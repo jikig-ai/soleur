@@ -1207,3 +1207,78 @@ describe("opencode guard registration triangle (review fix, 2026-10-19)", () => 
     expect(ledger.filter((r) => r[4] === "bind" && r[1].includes('permission.hook("evaluate")')).length).toBeGreaterThan(0);
   });
 });
+
+describe("opencode plugin — adapter freshness collaborator at setup (issue #14189)", () => {
+  test("a clean freshness check writes nothing, reports nothing, and binds hooks", async () => {
+    const lines: string[] = [];
+    const reports: string[] = [];
+    const { ctx, handlers } = fakeContext();
+    await createSetup(
+      fakeRunner().run,
+      pluginRoot,
+      (line) => void lines.push(line),
+      (line) => void reports.push(line),
+      () => ({ status: "clean" }),
+    )(ctx);
+    expect(lines).toEqual([]);
+    expect(reports).toEqual([]);
+    expect(typeof handlers["permission:evaluate"]).toBe("function");
+    expect(typeof handlers["tool:execute.before"]).toBe("function");
+  });
+
+  test("a refreshed adapter announces on stderr and the event log, and still binds hooks", async () => {
+    const lines: string[] = [];
+    const reports: string[] = [];
+    const { ctx, handlers } = fakeContext();
+    await createSetup(
+      fakeRunner().run,
+      pluginRoot,
+      (line) => void lines.push(line),
+      (line) => void reports.push(line),
+      () => ({ status: "refreshed", detail: "/tmp/stale-config" }),
+    )(ctx);
+    expect(reports.some((line) => line.includes("installed OpenCode adapter was stale and has been refreshed"))).toBe(true);
+    expect(reports.some((line) => line.includes("new session"))).toBe(true);
+    expect(lines.some((line) => line.includes("adapter-refreshed"))).toBe(true);
+    expect(typeof handlers["permission:evaluate"]).toBe("function");
+    expect(typeof handlers["tool:execute.before"]).toBe("function");
+    expect(typeof handlers["session:context"]).toBe("function");
+  });
+
+  test("a throwing freshness collaborator emits adapter-refresh-failed and never loses hook bindings", async () => {
+    const lines: string[] = [];
+    const reports: string[] = [];
+    const { ctx, handlers } = fakeContext();
+    await createSetup(
+      fakeRunner().run,
+      pluginRoot,
+      (line) => void lines.push(line),
+      (line) => void reports.push(line),
+      () => {
+        throw new Error("bun ENOENT");
+      },
+    )(ctx);
+    expect(reports.some((line) => line.includes("adapter-refresh-failed"))).toBe(true);
+    expect(lines.some((line) => line.includes("adapter-refresh-failed"))).toBe(true);
+    expect(typeof handlers["permission:evaluate"]).toBe("function");
+    expect(typeof handlers["tool:execute.before"]).toBe("function");
+    expect(typeof handlers["session:context"]).toBe("function");
+  });
+
+  test("a failed freshness result (missing bun / refused config) is announced and hooks still bind", async () => {
+    const lines: string[] = [];
+    const reports: string[] = [];
+    const { ctx, handlers } = fakeContext();
+    await createSetup(
+      fakeRunner().run,
+      pluginRoot,
+      (line) => void lines.push(line),
+      (line) => void reports.push(line),
+      () => ({ status: "failed", detail: "bun unavailable" }),
+    )(ctx);
+    expect(reports.some((line) => line.includes("adapter-refresh-failed") && line.includes("bun unavailable"))).toBe(true);
+    expect(lines.some((line) => line.includes("adapter-refresh-failed"))).toBe(true);
+    expect(typeof handlers["permission:evaluate"]).toBe("function");
+    expect(typeof handlers["tool:execute.before"]).toBe("function");
+  });
+});

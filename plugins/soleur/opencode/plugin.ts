@@ -51,7 +51,7 @@
 
 import { spawnSync } from "node:child_process";
 import { appendFileSync, existsSync, lstatSync, readFileSync, realpathSync, statSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { basename, join, resolve } from "node:path";
 
 /** Replaced in place by `install-opencode-adapter.ts` with the checkout path. */
 const INSTALLED_ROOT = "__SOLEUR_PLUGIN_ROOT__";
@@ -469,6 +469,51 @@ const defaultWriter = (() => {
   };
 })();
 
+export interface AdapterFreshnessResult {
+  status: "clean" | "refreshed" | "failed";
+  detail?: string;
+}
+
+/** Injected collaborator (tests) / default installer check (installed copy). */
+export type AdapterFreshness = () => AdapterFreshnessResult;
+
+/**
+ * Default adapter freshness check, run once per session from the installed plugin
+ * (`<configdir>/plugins/soleur-plugin.ts`, so `import.meta.dir`'s parent IS the config dir).
+ * In the checkout source `import.meta.dir` is `.../opencode`, so it is a no-op there.
+ *
+ * `--check` writes diagnostics (MISSING/STALE/EXTRA) to stderr and exits 1 on drift; any
+ * non-zero status is drift or a refusal, never clean. The installer is idempotent and
+ * refuses an unparseable `opencode.json` rather than replacing it, so a refusal is reported
+ * verbatim and never escalated to `--force`.
+ */
+export function defaultAdapterFreshness(pluginRoot: string = PLUGIN_ROOT): AdapterFreshnessResult {
+  if (basename(import.meta.dir) !== "plugins") return { status: "clean" };
+  const configDir = resolve(import.meta.dir, "..");
+  const installer = join(pluginRoot, "scripts", "install-opencode-adapter.ts");
+  const common = ["--target", configDir, "--plugin-root", pluginRoot];
+  const check = spawnSync("bun", [installer, "--check", ...common], {
+    encoding: "utf8",
+    timeout: 120_000,
+  });
+  if (check.error !== undefined) {
+    return { status: "failed", detail: `bun check failed: ${check.error.message}` };
+  }
+  if (check.status === 0) return { status: "clean" };
+  const install = spawnSync("bun", [installer, ...common], {
+    encoding: "utf8",
+    timeout: 120_000,
+  });
+  if (install.error !== undefined) {
+    return { status: "failed", detail: `bun install failed: ${install.error.message}` };
+  }
+  if (install.status !== 0) {
+    const detail = `${install.stderr ?? ""}${install.stdout ?? ""}`.trim();
+    return { status: "failed", detail: detail === "" ? `installer exited ${install.status}` : detail };
+  }
+  return { status: "refreshed", detail: configDir };
+}
+
 export interface PermissionEvaluateEvent {
   readonly action?: unknown;
   readonly resources?: readonly unknown[];
@@ -567,6 +612,7 @@ export function createSetup(
   pluginRoot: string = PLUGIN_ROOT,
   write: (line: string) => void = defaultWriter,
   report: (line: string) => void = (line) => console.error(line),
+  adapterFreshness: AdapterFreshness = () => defaultAdapterFreshness(pluginRoot),
 ): (ctx: SetupContext) => Promise<void> {
   const sessions = new Map<string, SessionState>();
   const calls = new Map<string, WorkdirCapture>();
@@ -610,6 +656,38 @@ export function createSetup(
 
   return async function setup(ctx: SetupContext): Promise<void> {
     const sessionCwd = ctx.location?.directory ?? process.cwd();
+
+    // Steady-state adapter freshness check (issue #14189), once per setup and BEFORE hooks
+    // bind. It never throws and never blocks guard binding: a missing `bun`, a refused
+    // `opencode.json`, or a throwing collaborator is announced, and the guards still bind.
+    try {
+      const freshness = adapterFreshness();
+      if (freshness?.status === "refreshed") {
+        announce(
+          "adapter-refreshed",
+          `config=${field(freshness.detail ?? "")}`,
+          "installed OpenCode adapter was stale and has been refreshed; start a new session for new agent stubs to register",
+        );
+      } else if (freshness?.status === "failed") {
+        const detail = freshness.detail ?? "unknown";
+        announce(
+          "adapter-refresh-failed",
+          `reason=${field(detail)}`,
+          `adapter-refresh-failed: ${clip(detail)} — run \`bun "${INSTALLED_ROOT}/scripts/install-opencode-adapter.ts" --check\``,
+        );
+      }
+    } catch (error) {
+      const detail = String(error);
+      try {
+        announce(
+          "adapter-refresh-failed",
+          `reason=${field(detail)}`,
+          `adapter-refresh-failed: ${clip(detail)} — run \`bun "${INSTALLED_ROOT}/scripts/install-opencode-adapter.ts" --check\``,
+        );
+      } catch {
+        // The diagnostic channel is best-effort; never let it block guard binding.
+      }
+    }
 
     /**
      * The one directory a `shell` decision is judged against, or the escalation to make instead.

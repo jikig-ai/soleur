@@ -8,6 +8,7 @@ import {
   PLUGIN_ROOT_TOKEN,
   expectedOpenCodeAdapter,
   openCodeAdapterProblems,
+  walkAgents,
   writeOpenCodeAdapter,
 } from "../scripts/sync-opencode-adapter";
 
@@ -252,5 +253,31 @@ describe("opencode adapter drift", () => {
   test("no source file is emitted, so nothing hand-written passes as a generated stub", () => {
     const files = expectedOpenCodeAdapter(fixture());
     for (const path of ADAPTER_SOURCE_FILES) expect(files.has(path)).toBe(false);
+  });
+});
+
+describe("opencode adapter drift — the committed real tree", () => {
+  test("the committed generated tree matches the canonical walk", () => {
+    expect(openCodeAdapterProblems(pluginRoot)).toEqual([]);
+  });
+
+  test("both named review agents are present with mode: subagent and no model line", () => {
+    const files = expectedOpenCodeAdapter(pluginRoot);
+    for (const name of ["typescript-reviewer", "session-forensics-analyst"]) {
+      const stub = files.get(`opencode/agents/engineering/review/${name}.md`);
+      expect(stub, `${name} stub missing`).toBeDefined();
+      expect(stub).toContain("mode: subagent");
+      expect(stub).not.toMatch(/^model:/m);
+    }
+  });
+
+  test("every canonical agent has a generated stub", () => {
+    const files = expectedOpenCodeAdapter(pluginRoot);
+    const agents = walkAgents(pluginRoot);
+    expect(agents.length).toBeGreaterThan(0);
+    for (const agent of agents) {
+      const rel = agent.path.replace(/^agents\//, "");
+      expect(files.has(`opencode/agents/${rel}`), `missing stub for ${rel}`).toBe(true);
+    }
   });
 });

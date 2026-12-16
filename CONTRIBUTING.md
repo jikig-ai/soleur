@@ -95,7 +95,11 @@ bun plugins/soleur/scripts/sync-opencode-adapter.ts --check  # opencode-adapter 
 ```
 
 **Re-install after any edit**, including a regeneration: `--check` validates the committed tree, it does not
-refresh an installed copy. Edited behaviour that "did nothing" is almost always a stale install.
+refresh an installed copy. After the checkout advances, the next `/go` runs the check and refreshes a stale
+installed copy (then stops routing so you restart OpenCode), or re-run
+`bun plugins/soleur/scripts/install-opencode-adapter.ts` yourself; `--check` reports `MISSING` / `STALE` /
+`EXTRA`, and `opencode debug agents` lists the registered agent ids. Edited behaviour that "did nothing" is almost
+always a stale install.
 
 **No CI job regenerates or checks this tree.** `--check` before pushing is the only gate, not belt-and-braces.
 

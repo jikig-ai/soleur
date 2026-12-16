@@ -24,6 +24,11 @@ function workspace(): { target: string; checkout: string } {
     join(checkout, "agents", "engineering", "cto.md"),
     '---\nname: cto\ndescription: "Cross-cutting technical assessment."\nmodel: inherit\n---\n\nCanonical body.\n',
   );
+  mkdirSync(join(checkout, "agents", "engineering", "review"), { recursive: true });
+  writeFileSync(
+    join(checkout, "agents", "engineering", "review", "typescript-reviewer.md"),
+    '---\nname: typescript-reviewer\ndescription: "Review TypeScript diffs."\nmodel: inherit\n---\n\nCanonical body.\n',
+  );
   mkdirSync(join(checkout, "commands"), { recursive: true });
   writeFileSync(join(checkout, "commands", "go.md"), "---\ndescription: Route\n---\n\nRun $ARGUMENTS.\n");
   mkdirSync(join(checkout, "skills"), { recursive: true });
@@ -138,6 +143,61 @@ describe("opencode adapter install", () => {
       const path = join(target, "agents", "engineering", "cto.md");
       writeFileSync(path, readFileSync(path, "utf-8").replace("mode: subagent", "mode: primary"));
       expect(installProblems(target, checkout)).toEqual(["STALE: agents/engineering/cto.md"]);
+    } finally {
+      rmSync(join(target, ".."), { recursive: true, force: true });
+    }
+  });
+
+  test("a missing review agent stub is MISSING, and reinstall restores it", () => {
+    const { target, checkout } = workspace();
+    try {
+      installOpenCodeAdapter(target, checkout);
+      const stub = join(target, "agents", "engineering", "review", "typescript-reviewer.md");
+      rmSync(stub);
+      expect(installProblems(target, checkout)).toContain(
+        "MISSING: agents/engineering/review/typescript-reviewer.md",
+      );
+      const result = installOpenCodeAdapter(target, checkout);
+      expect(result.written).toContain("agents/engineering/review/typescript-reviewer.md");
+      expect(existsSync(stub)).toBe(true);
+      expect(readFileSync(stub, "utf-8")).toContain("mode: subagent");
+      expect(installProblems(target, checkout)).toEqual([]);
+    } finally {
+      rmSync(join(target, ".."), { recursive: true, force: true });
+    }
+  });
+
+  test("a review agent stub that drifted to mode: primary is STALE and reinstall restores mode: subagent", () => {
+    const { target, checkout } = workspace();
+    try {
+      installOpenCodeAdapter(target, checkout);
+      const stub = join(target, "agents", "engineering", "review", "typescript-reviewer.md");
+      writeFileSync(stub, readFileSync(stub, "utf-8").replace("mode: subagent", "mode: primary"));
+      expect(installProblems(target, checkout)).toEqual([
+        "STALE: agents/engineering/review/typescript-reviewer.md",
+      ]);
+      const result = installOpenCodeAdapter(target, checkout);
+      expect(result.written).toContain("agents/engineering/review/typescript-reviewer.md");
+      expect(readFileSync(stub, "utf-8")).toContain("mode: subagent");
+      expect(installProblems(target, checkout)).toEqual([]);
+    } finally {
+      rmSync(join(target, ".."), { recursive: true, force: true });
+    }
+  });
+
+  test("a stale installed hook module and instructions file are STALE and restored", () => {
+    const { target, checkout } = workspace();
+    try {
+      installOpenCodeAdapter(target, checkout);
+      writeFileSync(join(target, "soleur", "INSTRUCTIONS.md"), "stale instructions\n");
+      writeFileSync(join(target, "plugins", "soleur-plugin.ts"), "// stale plugin\n");
+      const problems = installProblems(target, checkout);
+      expect(problems).toContain("STALE: soleur/INSTRUCTIONS.md");
+      expect(problems).toContain("STALE: plugins/soleur-plugin.ts");
+      const result = installOpenCodeAdapter(target, checkout);
+      expect(result.written).toContain("soleur/INSTRUCTIONS.md");
+      expect(result.written).toContain("plugins/soleur-plugin.ts");
+      expect(installProblems(target, checkout)).toEqual([]);
     } finally {
       rmSync(join(target, ".."), { recursive: true, force: true });
     }
