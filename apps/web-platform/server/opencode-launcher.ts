@@ -46,12 +46,19 @@ export function opencodeTenantSegment(tenantKey: string): string {
   return createHash("sha256").update(tenantKey).digest("hex").slice(0, 16);
 }
 
+// Branded sandbox config (#14220/#14228): brand registry + mint live in
+// opencode-sandbox.ts (module-private mint, frozen products); this module
+// only derives tenant roots.
+
 /**
  * Per-tenant HOME + all four XDG roots (measured necessity: setting only
  * HOME lets XDG_CACHE_HOME etc. resolve back to a shared host dir).
  * Every root is created 0700 — the opencode data dir holds the session DB
- * and logs and must be deny-read from the tenant's own tools; that wiring is
- * a recorded residual at the future production-caller seam (#14182).
+ * and logs and must be deny-read from the tenant's own tools. Wiring
+ * (#14220): the dispatch seam builds a branded sandbox config from these
+ * roots and the transport refuses spawn unless denyRead exactly covers
+ * them; OS-level bwrap enforcement on the second-order subprocess remains
+ * the recorded #9773 residual.
  * A missing/relative base fails closed typed (#14178): no silent /tmp.
  */
 export function createOpencodeTenantRoots(base: string, tenantKey: string): OpencodeTenantRoots {

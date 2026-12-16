@@ -101,7 +101,7 @@ export interface OpencodeRoute {
  * Gemini/Vertex backstop is a documented surface with no register cell.
  * A cell flip changes exactly the flipped route's state, in the flipping PR.
  */
-export const OPENCODE_PRODUCTION_ROUTES: readonly OpencodeRoute[] = Object.freeze([
+const OPENCODE_PRODUCTION_ROUTE_ROWS: readonly OpencodeRoute[] = [
   {
     routeId: "opencode-anthropic-model1",
     engineId: "opencode",
@@ -198,7 +198,14 @@ export const OPENCODE_PRODUCTION_ROUTES: readonly OpencodeRoute[] = Object.freez
     credentialShape: "env",
     egressHosts: ["api.deepseek.com"],
   },
-]);
+];
+
+export const OPENCODE_PRODUCTION_ROUTES: readonly OpencodeRoute[] = Object.freeze(
+  OPENCODE_PRODUCTION_ROUTE_ROWS.map((r) => Object.freeze({ ...r, egressHosts: Object.freeze([...r.egressHosts]) })),
+);
+
+/** Deep-freeze invariant (#14225): rows and egressHosts are frozen above —
+ *  array-only freezing left registerCellState/euEligible writable in-process. */
 
 export type OpencodeRouteDenyReason =
   | "route_missing"
@@ -212,6 +219,7 @@ export type OpencodeRouteDenyReason =
   | "qualification_unavailable"
   | "lease_mismatch"
   | "flag_off"
+  | "sandbox_deny_read_incomplete"
   | "verdict_invalid";
 
 /**
@@ -278,6 +286,49 @@ export const OPENCODE_RESERVED_ENV_VARS: ReadonlySet<string> = new Set([
 ]);
 
 /**
+ * Every applicable deny check for a FOUND route, in resolver order
+ * (#14222). Single check list shared by `resolveOpencodeRoute` (primary =
+ * first blocker) and `enumerateOpencodeEligibility` (full blocker list),
+ * so enumeration cannot drift from the factory gate.
+ */
+function collectOpencodeRouteBlockers(
+  route: OpencodeRoute,
+  request: OpencodeRouteRequest,
+): OpencodeRouteDenyReason[] {
+  const blockers: OpencodeRouteDenyReason[] = [];
+  const providerId = normalizeOpencodeProviderId(request.providerId);
+  const modelProvider = request.modelId.split("/")[0];
+  if (
+    !request.modelId.includes("/") ||
+    normalizeOpencodeProviderId(modelProvider) !== providerId ||
+    !/^[A-Z][A-Z0-9_]*$/.test(route.credentialEnvVar) ||
+    OPENCODE_RESERVED_ENV_VARS.has(route.credentialEnvVar) ||
+    route.credentialEnvVar.startsWith("LD_") ||
+    route.credentialEnvVar.startsWith("DYLD_")
+  ) {
+    blockers.push("route_shape_invalid");
+  }
+  if (route.registerCellState !== "CONFIRMED") blockers.push("register_unverified");
+  if (request.dataClass === "customer") blockers.push("qualification_unavailable");
+  if (isFixtureOpencodeModelId(route.modelId) || isFixtureOpencodeModelId(request.modelId)) {
+    blockers.push("fixture_model");
+  }
+  // Fail-closed residency (#14182): only an explicit boolean is a residency
+  // statement. `undefined` (omitted) denies; `true` denies EU-ineligible
+  // routes; only explicit `false` means non-EU and may use them.
+  if (request.euTenant !== true && request.euTenant !== false) blockers.push("residency");
+  else if (request.euTenant && !route.euEligible) blockers.push("residency");
+  if (request.capWithinLimit !== true) blockers.push("cap_exceeded");
+  if (
+    route.credentialShape === "env" &&
+    !OPENCODE_ENV_SHAPE_GAUNTLET_APPROVED_PROVIDERS.has(providerId)
+  ) {
+    blockers.push("credential_shape_env");
+  }
+  return blockers;
+}
+
+/**
  * THE Guard 1 mechanism (#14176): residency + cap + billing + subscription
  * + register + qualification + credential shape in one resolver. The web
  * factory, the enumerator, and composition enablement all derive from it.
@@ -302,88 +353,66 @@ export function resolveOpencodeRoute(
       r.engineId === OPENCODE_ENGINE_ID,
   );
   if (!route) return deny("route_missing");
-  // Route-shape validity (#14182 fix2, security P3): the model string must be
-  // `providerId/model[#variant]` for the route's own provider (a cross-provider
-  // model string would silently bill/route under the wrong provider), and the
-  // credential env var must be a plain provider-key name — never a reserved
-  // process variable (PATH/HOME/LD_*/NODE_OPTIONS clobber the launcher env).
-  const modelProvider = request.modelId.split("/")[0];
-  if (!request.modelId.includes("/") || normalizeOpencodeProviderId(modelProvider) !== providerId) {
-    return deny("route_shape_invalid");
-  }
-  if (
-    !/^[A-Z][A-Z0-9_]*$/.test(route.credentialEnvVar) ||
-    OPENCODE_RESERVED_ENV_VARS.has(route.credentialEnvVar) ||
-    route.credentialEnvVar.startsWith("LD_") ||
-    route.credentialEnvVar.startsWith("DYLD_")
-  ) {
-    return deny("route_shape_invalid");
-  }
-  if (route.registerCellState !== "CONFIRMED") return deny("register_unverified");
-  if (request.dataClass === "customer") return deny("qualification_unavailable");
-  if (isFixtureOpencodeModelId(route.modelId) || isFixtureOpencodeModelId(request.modelId)) {
-    return deny("fixture_model");
-  }
-  // Fail-closed residency (#14182): only an explicit boolean is a residency
-  // statement. `undefined` (omitted) denies; `true` denies EU-ineligible
-  // routes; only explicit `false` means non-EU and may use them.
-  if (request.euTenant !== true && request.euTenant !== false) return deny("residency");
-  if (request.euTenant && !route.euEligible) return deny("residency");
-  if (request.capWithinLimit !== true) return deny("cap_exceeded");
-  if (
-    route.credentialShape === "env" &&
-    !OPENCODE_ENV_SHAPE_GAUNTLET_APPROVED_PROVIDERS.has(providerId)
-  ) {
-    return deny("credential_shape_env");
-  }
+  // Shared check list (#14222): primary reason is the first blocker, in
+  // resolver order (shape, register, qualification, fixture, residency,
+  // cap, credential shape).
+  const blockers = collectOpencodeRouteBlockers(route, request);
+  if (blockers.length > 0) return deny(blockers[0]!);
   const verdict = { ok: true, route, [OPENCODE_VERDICT_BRAND_VALUE]: "opencode-route-verdict" } as OpencodeRouteVerdict;
   brandedVerdicts.add(verdict);
   return verdict;
 }
 
-/** Every route that would currently resolve — the FR2 enumeration surface,
- *  re-expressed on the resolver itself (#14176) so it can never drift from
- *  the factory gate (residency/cap/billing/shape included). */
-export function enumerateResolvableOpencodeRoutes(
-  routes: readonly OpencodeRoute[],
-  ctx: { euTenant: boolean; capWithinLimit?: boolean; dataClass?: "synthetic" | "customer" },
-): OpencodeRoute[] {
-  return routes.filter(
-    (r) =>
-      resolveOpencodeRoute(routes, {
-        providerId: r.providerId,
-        modelId: r.modelId,
-        billingModel: r.billingModel,
-        euTenant: ctx.euTenant,
-        capWithinLimit: ctx.capWithinLimit,
-        dataClass: ctx.dataClass,
-      }).ok,
-  );
+/** Per-route eligibility row (#14188 Phase 6, #14222): ids/states/reasons only. */
+export interface OpencodeRouteEligibility {
+  readonly routeId: string;
+  readonly providerId: string;
+  readonly modelId: string;
+  readonly billingModel: OpencodeBillingModel;
+  readonly registerCellState: OpencodeRegisterCellState;
+  readonly eligible: boolean;
+  /** Primary (first-match) deny reason; present only on ineligible rows. */
+  readonly reason?: OpencodeRouteDenyReason;
+  /** ALL applicable deny reasons, resolver order; empty when eligible. */
+  readonly blockers: readonly OpencodeRouteDenyReason[];
 }
 
-/** Read-only eligibility summary for the settings surface (#14181): why no
- *  production route can resolve today, mirroring the rollout fields. */
-export function describeOpencodeEligibility(
-  routes: readonly OpencodeRoute[] = OPENCODE_PRODUCTION_ROUTES,
-): { eligible: boolean; reason?: OpencodeRouteDenyReason } {
-  // Single pass (#14182): one resolution per candidate route; the first
-  // route's deny reason is the summary when none resolves (typed union,
-  // never a bare string cast). `euTenant:false` — the settings surface
-  // asks whether ANY route could resolve for a non-EU tenant.
-  let firstReason: OpencodeRouteDenyReason | undefined;
-  for (const route of routes) {
-    const resolution = resolveOpencodeRoute(routes, {
-      providerId: route.providerId,
-      modelId: route.modelId,
-      billingModel: route.billingModel,
-      euTenant: false,
-      capWithinLimit: true,
-      dataClass: "synthetic",
-    });
-    if (resolution.ok) return { eligible: true };
-    firstReason ??= resolution.reason;
-  }
-  return { eligible: false, reason: firstReason ?? "route_missing" };
+/**
+ * Per-route eligibility enumeration computed row-by-row through
+ * `resolveOpencodeRoute` — the single mechanism, so the enumeration can
+ * never drift from the factory gate (#14188 Phase 6).
+ */
+export function enumerateOpencodeEligibility(
+  routes: readonly OpencodeRoute[],
+  ctx: { euTenant: boolean; capWithinLimit?: boolean; dataClass?: "synthetic" | "customer" },
+): OpencodeRouteEligibility[] {
+  return routes.map((r) => {
+    const request: OpencodeRouteRequest = {
+      providerId: r.providerId,
+      modelId: r.modelId,
+      billingModel: r.billingModel,
+      euTenant: ctx.euTenant,
+      capWithinLimit: ctx.capWithinLimit,
+      dataClass: ctx.dataClass,
+    };
+    const resolution = resolveOpencodeRoute(routes, request);
+    if (resolution.ok) {
+      return {
+        routeId: r.routeId, providerId: r.providerId, modelId: r.modelId,
+        billingModel: r.billingModel, registerCellState: r.registerCellState,
+        eligible: true, blockers: [],
+      };
+    }
+    const collected = collectOpencodeRouteBlockers(r, request);
+    const blockers = collected.includes(resolution.reason)
+      ? collected
+      : [resolution.reason, ...collected];
+    return {
+      routeId: r.routeId, providerId: r.providerId, modelId: r.modelId,
+      billingModel: r.billingModel, registerCellState: r.registerCellState,
+      eligible: false, reason: resolution.reason, blockers,
+    };
+  });
 }
 
 /** FR7 audit event, emitted pre-spawn on ALLOW and on DENY (#14180).

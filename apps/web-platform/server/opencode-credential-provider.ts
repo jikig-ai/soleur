@@ -122,14 +122,30 @@ export function createOpencodeByokProviderForUser(userId: string, providerId: st
  * DC-2/DC-9: cap values are operator-set per tenant; this code wires the
  * check and invents no numbers.
  */
-export function createOpencodeModel1Provider(options: {
+/** Branded Model-1 providers (#14219): only providers minted by
+ *  `createOpencodeModel1Provider` (derived-cap lease) are members — a
+ *  caller-supplied look-alike is rejected at prepared production
+ *  construction. WeakSet brand mirrors the route-verdict brand. */
+const brandedModel1Providers = new WeakSet<object>();
+export function isBrandedOpencodeModel1Provider(value: unknown): boolean {
+  return typeof value === "object" && value !== null && brandedModel1Providers.has(value);
+}
+
+/**
+ * Module-private brand mint (#14228 F-02): NOT exported — no importer can
+ * brand a provider around an arbitrary cap callback. The only branded
+ * Model-1 providers are minted by `buildDispatchBrandedModel1Provider`
+ * below, called solely from dispatch prepare with the derived memoized
+ * cap callback (`facts.capCallback`).
+ */
+function createOpencodeModel1Provider(options: {
   providerId: string;
   loadKey: () => Promise<string | null>;
   capWithinLimit: () => Promise<boolean>;
   now?: () => number;
   leaseTtlMs?: number;
 }): OpencodeAuthProvider {
-  return createOpencodeLeaseProvider({
+  const provider = createOpencodeLeaseProvider({
     mode: "model1",
     providerId: options.providerId,
     now: options.now,
@@ -144,5 +160,31 @@ export function createOpencodeModel1Provider(options: {
       }
       return accessToken;
     },
+  });
+  brandedModel1Providers.add(provider);
+  // Frozen at mint (#14228): branding must not survive post-brand mutation
+  // of `acquire`/`mode` on the returned provider object.
+  return Object.freeze(provider);
+}
+
+/**
+ * Dispatch-seam Model-1 construction (#14228): the ONLY branded mint path,
+ * called solely by `prepareOpencodeRuntimeForBinding` with the single
+ * derived (memoized) cap callback. Census-pinned to that one importer in
+ * opencode-production-seams.test.ts.
+ */
+export function buildDispatchBrandedModel1Provider(options: {
+  providerId: string;
+  loadKey: () => Promise<string | null>;
+  derivedCapCallback: () => Promise<boolean>;
+  now?: () => number;
+  leaseTtlMs?: number;
+}): OpencodeAuthProvider {
+  return createOpencodeModel1Provider({
+    providerId: options.providerId,
+    loadKey: options.loadKey,
+    capWithinLimit: options.derivedCapCallback,
+    now: options.now,
+    leaseTtlMs: options.leaseTtlMs,
   });
 }

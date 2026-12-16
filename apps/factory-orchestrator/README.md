@@ -1,12 +1,12 @@
 # Factory Orchestrator (ADR-344 Gate 1 & Gate 2 Cloudflare Strangler)
 
-`Ref #14038` | `Ref #14053` | Governing ADR: `knowledge-base/engineering/architecture/decisions/ADR-344-factory-loop-orchestrator-and-internal-workflows.md` (`status: proposed`) | Gate 1 Report: `knowledge-base/engineering/audits/2026-12-12-adr-344-gate1-cf-strangler-spike-report.md`
+`Ref #14038` | `Ref #14053` | Governing ADR: `knowledge-base/engineering/architecture/decisions/ADR-344-factory-loop-orchestrator-and-internal-workflows.md` (`status: adopting`) | Gate 1 Report: `knowledge-base/engineering/audits/2026-12-12-adr-344-gate1-cf-strangler-spike-report.md` | Gate 2 Qualification Report: `knowledge-base/engineering/audits/2026-12-15-adr-344-gate2-qualification-report.md`
 
 ## Overview
 
 Zero-dependency TypeScript Cloudflare Worker, staging Cloudflare Terraform v5 (`~> 5.30`) root, and 51-scenario executable conformance harness for **Gates 1 & 2** of the ADR-344 Cloudflare Strangler Split (Workflows EU + Durable Objects EU + Queues EU + R2 EU behind pure provider-agnostic ports in `worker/src/contracts.ts`).
 
-> **Honesty boundary (`ADR-166`):** Gate 1 offline contract verification merged in PR `#14050` (`9f262d3ed3`) with `CONDITIONAL PASS`. Gate 2 authors the staging Terraform v5 root under `apps/factory-orchestrator/infra/`, compiled `workerd` runtime bundles (`worker/dist/index.js` and `worker/dist/dispatch-sink.js`), Gate 2 hardening modules, machine-readable reference workflow validator, 51-scenario `ADR-344 §4` conformance suite, and `ADR-344 §2.3` DR verification. Live provisioning and `live-staging-smoke.ts --live` require explicit per-command approval before agent execution (`hr-menu-option-ack-not-prod-write-auth`) on the main `Soleur` account (`66d4f93f7397f196544e9fe84c3557c2`) — strictly never reusing isolated `Soleur Keyward` (`ef4cdddb9aae42cb52055c99a4e8b912`, `ADR-341` Guard 3). Pre-Gate-3 legal sign-off (`L1a`) remains gated on `#14053`; `apps/web-platform/infra/tunnel.tf` and `docs/legal/*` are untouched.
+> **Honesty boundary (`ADR-166`):** Gate 1 offline contract verification merged in PR `#14050` (`9f262d3ed3`, `CONDITIONAL PASS`). Gate 2 live staging verification completed on `2026-12-15` (PR `#14213`, merge commit `62b339c2169f1fc774e65dacb7047785709a61d5`): 28 staging resources live on the main `Soleur` account (`66d4f93f7397f196544e9fe84c3557c2`) with 0-drift plan at apply, `dispatch-staging.soleur.ai` gated behind Cloudflare Access (`401` unauthenticated / `202` accepted on `live-staging-smoke.ts --live`), live `/health` HTTP `200`, live `X25519MLKEM768` PQC clean, `51/51` `ADR-344 §4` offline conformance scenarios, and `7/7` `§2.3` offline DR drills (`ADR-344` promoted `proposed` -> `adopting`). PR `#14236` adds the `EC-4` Worker Art. 17/15 privacy contract + `erased-tenants-30d` R2 lifecycle rule + rebuilt `dist/index.js` & `dist/dispatch-sink.js` (offline-verified; pending explicit operator go-ahead `G3-op1` or Gate 3 cutover before live staging apply). Isolated `Soleur Keyward` (`ef4cdddb9aae42cb52055c99a4e8b912`, `ADR-341` Guard 3), `apps/web-platform/infra/tunnel.tf`, `apps/web-platform/server/inngest/`, and `docs/legal/*` remain untouched. Pre-Gate-3 `L1a` external-counsel clearance (`#14053`) and Gate 3 live Postgres/Hetzner/DR verification (`#14038`) gate `adopting` -> `accepted` and any live customer personal data (`PA-42` remains `NOT LIVE`).
 
 ## Directory Layout
 
@@ -16,9 +16,9 @@ Zero-dependency TypeScript Cloudflare Worker, staging Cloudflare Terraform v5 (`
 - `worker/src/workflow.ts` — prefix-free bijective Cloudflare Workflows event codec (`_` -> `__`, `-` -> `_-`, `.` -> `-`), directional 9-field Web Crypto HMAC-SHA256 Tunnel dispatcher (`HTTP 202` + closed non-202 taxonomy), and `FactoryRunWorkflow` / `CloudflareOrchestratorAdapter`.
 - `worker/src/main-guard-do.ts` — EU-pinned hibernation-safe `MainGuardDO` (internal HMAC auth inside `MainGuardDO.fetch()`, 1-row `repo_guard_state`, unchanged-heartbeat no-op suppression, lazy on-read 3-signal freshness with `alarmCalls === 0`, signed non-deadlocking `repair_lane`).
 - `worker/src/merge-service.ts` — DIP `MergeService` implementing Tier 1 Merge Queue (`main-guard-admission` Check Run with advisory-safe last-check latch, active Andon `dequeuePullRequest` preserving `repair_lane`, `LOCKED`-window reconciliation) and Tier 2 direct-merge fail-closed ruleset preflight + serialized-MQ fallback.
-- `worker/src/compounding-pipeline.ts` — EU-pinned Queues + R2 `ArtifactStore` with retention-class-first prefixes, linear-time pre-LLM redaction (`<=256 KB`), `$0` novelty gate, paginated trailing-`/` Art. 17 purge, and erased-tenant tombstones.
+- `worker/src/compounding-pipeline.ts` — EU-pinned Queues + R2 `ArtifactStore` with retention-class-first prefixes, linear-time pre-LLM redaction (`<=256 KB`), `$0` novelty gate, paginated trailing-`/` Art. 17 purge, 30-day SHA-256 pseudonymous erased-tenant tombstones (`buildErasedTenantTombstoneKey`, fail-closed `isTenantErased`), and Art. 15 stateless cursor-paginated `exportTenantManifest()`.
 - `worker/src/metered-cogs.ts` — deterministic worst-case 3-retry Cloudflare metered COGS calculator (`G4a` unsubsidized marginal vs. `G4b` amortized fleet table + DO hibernation and Queue chunk traps).
-- `worker/src/index.ts` — Worker `export default { fetch, queue }` + named exports `FactoryRunWorkflow`, `MainGuardDO` (wired to optional durable cross-isolate `DurableCallbackInboxPort`).
+- `worker/src/index.ts` — Worker `export default { fetch, queue }` + named exports `FactoryRunWorkflow`, `MainGuardDO` (wired to optional durable cross-isolate `DurableCallbackInboxPort`), `cache-control: no-store`, Gate 2 `/health` metadata, and HMAC-authenticated `POST /v1/privacy/tenants/:tenantId/erase` & `POST /v1/privacy/tenants/:tenantId/export-manifest` endpoints (`PRIVACY_HMAC_DOMAIN`).
 - `worker/src/cf-adapters.ts` — pure `workerd` runtime storage/step adapters + `DoStorageCallbackInbox` / `CallbackInboxDO` / `CloudflareDurableCallbackInboxClient` (EU-pinned cross-isolate nonce & callback dedup).
 - `worker/src/telemetry.ts` — shared zero-side-effect allowlisted Sentry-compatible telemetry helpers (`buildSentryCompatibleEvent`, `createDefaultSentrySink`).
 - `worker/src/cf-entrypoint.ts` — thin Cloudflare Workers runtime entrypoint (`MainGuardDOEntrypoint`, `CallbackInboxDOEntrypoint`, `FactoryRunWorkflowEntrypoint`) compiled deterministically to `worker/dist/index.js` by `worker/scripts/build-worker.ts`.
@@ -45,7 +45,7 @@ apps/web-platform/node_modules/.bin/tsc --noEmit -p apps/factory-orchestrator/wo
 # Read-only Check 10 discoverability probe (/usr/bin/node compatible)
 node apps/factory-orchestrator/worker/scripts/probe-health.ts
 
-# Terraform v5 fmt, validate, bundle parity, closed-set HCL guard & 27 negative mutation tests
+# Terraform v5 fmt, validate, bundle parity, closed-set HCL guard & 35 negative mutation tests (M1..M35)
 bash apps/factory-orchestrator/infra/main.test.sh
 
 # Gated live staging smoke (only after explicit per-command go-ahead)
@@ -62,20 +62,27 @@ bash apps/factory-orchestrator/infra/main.test.sh
 - `ACCESS_AUD` — Cloudflare Access application audience tag verified against `Cf-Access-Jwt-Assertion` inside `dispatch-sink.ts`
 - `CALLBACK_HMAC_SECRET` — shared HMAC-SHA256 secret for Runner-to-Worker callback verification
 - `FACTORY_DISPATCH_HMAC_SECRET` — shared HMAC-SHA256 secret for Worker-to-Runner Tunnel dispatch signing (`live-staging-smoke.ts` / `workflow.ts`) and verification (`dispatch-sink.ts`)
-- `MAIN_GUARD_INTERNAL_SECRET` — internal HMAC-SHA256 secret verified at Worker edge and inside `MainGuardDO.fetch()`
+- `MAIN_GUARD_INTERNAL_SECRET` — internal HMAC-SHA256 secret verified at Worker edge and inside `MainGuardDO.fetch()` and `CallbackInboxDO.fetch()` (never used to authenticate `/v1/privacy/*`)
+- `PRIVACY_HMAC_SECRET` — dedicated optional HMAC-SHA256 secret required exclusively by `/v1/privacy/tenants/:tenantId/{erase,export-manifest}` (fails closed `503 privacy_not_configured` when unset/empty; provisioned by Gate 3 IaC before production cutover)
 - `REPAIR_ATTESTATION_SECRET` — HMAC-SHA256 secret signing `repair_lane` lease attestations
 - `CF_ACCOUNT_ID` — target Cloudflare account ID (allowlisted exclusively to `66d4f93f7397f196544e9fe84c3557c2` in `live-staging-smoke.ts`)
 - `FACTORY_STAGING_DISPATCH_URL` — allowlisted staging dispatch endpoint (`https://dispatch-staging.soleur.ai/v1/dispatch`)
 - `FACTORY_STAGING_ACCESS_CLIENT_ID` / `FACTORY_STAGING_ACCESS_CLIENT_SECRET` — dedicated Cloudflare Access service token for `dispatch-staging` (isolated from the production web-platform deploy trio per ADR-241 / CTO T4)
 
+## EC-4 Privacy API Contract (`/v1/privacy/tenants/:tenantId/{erase,export-manifest}`)
+
+- **Auth (`control-plane-to-worker`):** Signed with dedicated `PRIVACY_HMAC_SECRET` (zero fallback to `MAIN_GUARD_INTERNAL_SECRET`; returns `503 { reason: "privacy_not_configured" }` when unset) using `PRIVACY_HMAC_DOMAIN = "soleur-factory/v1/privacy"`, 9-field canonical HMAC headers (`x-soleur-timestamp`, `x-soleur-nonce`, `soleur-op-key`, `x-soleur-execution-epoch`, `x-soleur-signature`), `±300s` skew window, and isolated `"privacy"` nonce scope in `CallbackInboxDO`. Strict 16 KiB streaming cap (`413 payload_too_large`), `POST` only (`405`), no query string or dot-segment traversal (`404`), and `cache-control: no-store` on every response.
+- **`POST /v1/privacy/tenants/:tenantId/erase`** (body `{}` or empty): Installs/preserves a 30-day SHA-256 pseudonymous tombstone (`v1/erased-tenants/<tenantIdHash>.tombstone`), sweeps all 3 R2 retention classes within a bounded per-call page budget (`PURGE_DEFAULT_MAX_PAGES = 200`), and returns `200 { status: "erased", tenantId, deletedCount, pagesScanned, verifiedEmpty: true, tombstoneInstalled: true, tombstoneExpiresAtIso }` or resumable `503 { status: "incomplete", reason: "art17_purge_incomplete", verifiedEmpty: false, ... }`. Installed tombstones also fail-closed block `/v1/callbacks/stage` (`410 tenant_erased`) and cancel in-flight `FactoryRunWorkflow` stage dispatches.
+- **`POST /v1/privacy/tenants/:tenantId/export-manifest`** (body `{ maxItems?: 1..5000, cursor?: "v1:<classIdx>[:<r2Cursor>]" }`): Returns `200 TenantManifestExport` (`schemaVersion: "1.0"`, `tenantId`, `erased`, metadata-only `artifacts[]`, `truncated`, optional `nextCursor`). Always scans R2 even when `erased: true` so surviving objects after an incomplete `503` purge are truthfully reported.
+
 ## R2 Retention-Class-First Key Layout
 
 Cloudflare R2 lifecycle rules match strictly on **leading prefix** (no mid-key wildcards). Keys therefore lead with the retention class:
 
-- `v1/forensic-transcripts/${tenantId}/${projectId}/${runId}/${artifactId}.json` — **30-day** R2 lifecycle TTL
-- `v1/structured-evidence/${tenantId}/${projectId}/${runId}/${artifactId}.json` — **90-day** R2 lifecycle TTL
-- `v1/stage-manifests/${tenantId}/${projectId}/${runId}/${artifactId}.json` — **90-day** R2 lifecycle TTL
-- `v1/erased-tenants/${tenantId}.tombstone` — Art. 17 erasure sentinel blocking in-flight queue resurrection
+- `v1/erased-tenants/${tenantIdHash}.tombstone` — **30-day** R2 lifecycle TTL (`erased-tenants-30d`) + runtime fail-closed `expiresAtIso` Art. 17 erasure sentinel storing SHA-256 `tenantIdHash` only (Art. 4(5) pseudonymous personal data; blocks in-flight queue resurrection)
+- `v1/forensic-transcripts/${tenantId}/${projectId}/${runId}/${artifactId}.json` — **30-day** R2 lifecycle TTL (`forensic-transcripts-30d`)
+- `v1/stage-manifests/${tenantId}/${projectId}/${runId}/${artifactId}.json` — **90-day** R2 lifecycle TTL (`stage-manifests-90d`)
+- `v1/structured-evidence/${tenantId}/${projectId}/${runId}/${artifactId}.json` — **90-day** R2 lifecycle TTL (`structured-evidence-90d`)
 
 ## Gate 2 Staging Terraform v5 (`cloudflare ~> 5.30`) Root
 

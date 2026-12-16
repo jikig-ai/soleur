@@ -172,6 +172,119 @@ describe("dispatchBoundEngineRun", () => {
     expect(adapter.start).not.toHaveBeenCalled();
   });
 
+  it("fails closed before OpenCode dispatch when egress evidence is absent (#14188 Phase 3)", async () => {
+    const adapter = { start: vi.fn(async function* () {
+      yield { runId: "run-opencode-1", eventId: "evt-1", sequence: 1, payload: { type: "text", text: "should-not-run" } as const };
+    }) };
+    const registry = createEngineRegistry([{
+      id: "opencode",
+      version: "opencode-v1",
+      transport: "remote",
+      enabledForNewRuns: true,
+      enabledForExistingRuns: true,
+      authModes: ["byok"],
+      qualifications: [],
+    }]);
+    const repository = { getRun: vi.fn().mockResolvedValue({ id: "run-opencode-1", binding: { engineId: "opencode", authMode: "byok" } }) };
+    await expect((async () => {
+      for await (const _event of dispatchBoundEngineRunFromRegistry({
+        repository,
+        factories: { opencode: () => adapter as never },
+        registry,
+        runId: "run-opencode-1",
+        input: { text: "hi", attachmentIds: [] },
+        context: {} as never,
+      })) { /* no-op */ }
+    })()).rejects.toThrow("engine_egress_evidence_required");
+    expect(adapter.start).not.toHaveBeenCalled();
+  });
+
+  it("OpenCode with selection is gated by registry.resolve: disabled definition throws engine_disabled (#14188 Phase 3)", async () => {
+    const adapter = { start: vi.fn(async function* () {
+      yield { runId: "run-opencode-2", eventId: "evt-1", sequence: 1, payload: { type: "text", text: "should-not-run" } as const };
+    }) };
+    const registry = createEngineRegistry([{
+      id: "opencode",
+      version: "opencode-v1",
+      transport: "remote",
+      enabledForNewRuns: false,
+      enabledForExistingRuns: false,
+      authModes: ["byok"],
+      qualifications: [{ authMode: "byok", adapterVersion: "opencode-v1", workflow: "conversation", dataClass: "synthetic", expiresAt: 1_800_000_100_000, evidenceRef: "test", capabilities: {} }],
+    }]);
+    const repository = { getRun: vi.fn().mockResolvedValue({ id: "run-opencode-2", binding: { engineId: "opencode", authMode: "byok" } }) };
+    await expect((async () => {
+      for await (const _event of dispatchBoundEngineRunFromRegistry({
+        repository,
+        factories: { opencode: () => adapter as never },
+        registry,
+        egress: {
+          selection: {
+            engineId: "opencode", authMode: "byok", operation: "existing-run",
+            workflow: "conversation", dataClass: "synthetic",
+            requiredCapabilities: [], now: 1_800_000_000_000,
+          },
+          evidence: {
+            endpoint: "https://api.openai.com/v1",
+            allowedHosts: ["api.openai.com"],
+            acceptedDataClasses: ["synthetic"],
+            vendorDpaStatus: "verified",
+            transferGeography: "scc",
+            deletionSupport: "verified",
+            approvalRequired: false,
+          },
+        },
+        runId: "run-opencode-2",
+        input: { text: "hi", attachmentIds: [] },
+        context: {} as never,
+      })) { /* no-op */ }
+    })()).rejects.toThrow("engine_disabled");
+    expect(adapter.start).not.toHaveBeenCalled();
+  });
+
+  it("expired synthetic qualification throws engine_unqualified for an OpenCode selection (#14188 Phase 3)", async () => {
+    const adapter = { start: vi.fn(async function* () {
+      yield { runId: "run-opencode-3", eventId: "evt-1", sequence: 1, payload: { type: "text", text: "should-not-run" } as const };
+    }) };
+    const registry = createEngineRegistry([{
+      id: "opencode",
+      version: "opencode-v1",
+      transport: "remote",
+      enabledForNewRuns: true,
+      enabledForExistingRuns: true,
+      authModes: ["byok"],
+      qualifications: [{ authMode: "byok", adapterVersion: "opencode-v1", workflow: "conversation", dataClass: "synthetic", expiresAt: 1_700_000_000_000, evidenceRef: "test", capabilities: {} }],
+    }]);
+    const repository = { getRun: vi.fn().mockResolvedValue({ id: "run-opencode-3", binding: { engineId: "opencode", authMode: "byok" } }) };
+    await expect((async () => {
+      for await (const _event of dispatchBoundEngineRunFromRegistry({
+        repository,
+        factories: { opencode: () => adapter as never },
+        registry,
+        egress: {
+          selection: {
+            engineId: "opencode", authMode: "byok", operation: "existing-run",
+            workflow: "conversation", dataClass: "synthetic",
+            requiredCapabilities: [], now: 1_800_000_000_000,
+          },
+          evidence: {
+            endpoint: "https://api.openai.com/v1",
+            allowedHosts: ["api.openai.com"],
+            acceptedDataClasses: ["synthetic"],
+            vendorDpaStatus: "verified",
+            transferGeography: "scc",
+            deletionSupport: "verified",
+            approvalRequired: false,
+          },
+        },
+        runId: "run-opencode-3",
+        input: { text: "hi", attachmentIds: [] },
+        context: {} as never,
+      })) { /* no-op */ }
+    })()).rejects.toThrow("engine_unqualified");
+    expect(adapter.start).not.toHaveBeenCalled();
+  });
+
   it("applies reviewed qualification to an egress-selected engine before start", async () => {
     const adapter = { start: vi.fn(async function* () {
       yield { runId: "run-grok-qualified", eventId: "evt-1", sequence: 1, payload: { type: "text", text: "ok" } as const };
