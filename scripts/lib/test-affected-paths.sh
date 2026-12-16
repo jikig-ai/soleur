@@ -5643,8 +5643,15 @@ AFFECTED_SCRIPTS_LINT_ENCRYPTION_POSTURE_PATHS=(
   "apps/cla-evidence/freetsa/cacert.pem"
   "apps/cla-evidence/freetsa/tsa.crt"
   "apps/factory-orchestrator/worker/scripts/live-staging-smoke.ts"
+  "apps/factory-orchestrator/worker/src/cf-runtime.ts"
   "apps/factory-orchestrator/worker/src/dispatch-sink.ts"
+  "apps/factory-orchestrator/worker/src/index.ts"
+  "apps/factory-orchestrator/worker/src/runner-tunnel-bridge.ts"
+  "apps/factory-orchestrator/worker/src/supabase-run-repo.ts"
   "apps/factory-orchestrator/worker/src/workflow.ts"
+  "apps/web-platform/server/account-delete.ts"
+  "apps/web-platform/server/factory-orchestrator-privacy.ts"
+  "apps/web-platform/supabase/migrations/204_factory_orchestrator_state.sql"
   "apps/keyward/bin/keyward-admin.ts"
   "apps/keyward/host/internal/wire/roots.go"  # cited by the ledger row git-data host -> keyward (#13890)
   "apps/keyward/host/internal/wire/transport.go"  # same row

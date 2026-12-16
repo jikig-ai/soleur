@@ -653,26 +653,13 @@ export class CloudflareR2ArtifactStore implements ArtifactStore {
   }
 
   /**
-   * GDPR Art. 17 tenant erasure: installs a pseudonymous 30-day tombstone FIRST
-   * (preserving any existing valid, unexpired tombstone so retries never reset
-   * the Art. 5(1)(e) 30-day ceiling), removes any legacy raw-tenantId tombstone,
-   * sweeps EVERY retention class using a mandatory trailing `/` prefix within a
-   * bounded per-invocation R2 page budget (returning `verifiedEmpty: false` for
-   * idempotent `503 art17_purge_incomplete` continuation instead of risking
-   * Cloudflare Workers' 1,000-subrequest crash), and emits error telemetry if
-   * post-purge verification still observes residual keys.
+   * Installs a pseudonymous 30-day SHA-256 tombstone for `tenantId` (preserving any
+   * existing valid, unexpired tombstone so idempotent retries never reset the 30-day
+   * ceiling) and cleans up any legacy pre-EC-4 raw-tenantId tombstone key.
    */
-  async purgeTenantArtifacts(
+  async installTenantTombstone(
     tenantId: string,
-    options: TenantPurgeOptions = {},
-  ): Promise<TenantPurgeResult> {
-    const maxPages = options.maxPages ?? PURGE_DEFAULT_MAX_PAGES;
-    if (!Number.isSafeInteger(maxPages) || maxPages < 1) {
-      throw new GuardRefusalError("invalid_envelope_value", 400, "maxPages must be a positive integer", {
-        field: "maxPages",
-      });
-    }
-
+  ): Promise<{ readonly cleanTenant: string; readonly tombstoneExpiresAtIso: string; readonly tenantIdHash: string }> {
     const { cleanTenant, key: tombstoneKey, tenantIdHash } = await deriveTombstoneIdentity(tenantId);
     const now = this.nowMs();
 
@@ -693,6 +680,47 @@ export class CloudflareR2ArtifactStore implements ArtifactStore {
 
     // Best-effort cleanup of any legacy pre-EC-4 raw-tenantId tombstone key.
     await this.bucket.delete(`${TOMBSTONE_PREFIX}${cleanTenant}.tombstone`);
+
+    return { cleanTenant, tombstoneExpiresAtIso, tenantIdHash };
+  }
+
+  /**
+   * GDPR Art. 17 tenant erasure: installs a pseudonymous 30-day tombstone FIRST
+   * (preserving any existing valid, unexpired tombstone so retries never reset
+   * the Art. 5(1)(e) 30-day ceiling), removes any legacy raw-tenantId tombstone,
+   * sweeps EVERY retention class using a mandatory trailing `/` prefix within a
+   * bounded per-invocation R2 page budget (returning `verifiedEmpty: false` for
+   * idempotent `503 art17_purge_incomplete` continuation instead of risking
+   * Cloudflare Workers' 1,000-subrequest crash), and emits error telemetry if
+   * post-purge verification still observes residual keys.
+   */
+  async purgeTenantArtifacts(
+    tenantId: string,
+    options: TenantPurgeOptions = {},
+  ): Promise<TenantPurgeResult> {
+    const maxPages = options.maxPages ?? PURGE_DEFAULT_MAX_PAGES;
+    if (!Number.isSafeInteger(maxPages) || maxPages < 1) {
+      throw new GuardRefusalError("invalid_envelope_value", 400, "maxPages must be a positive integer", {
+        field: "maxPages",
+      });
+    }
+
+    let cleanTenant: string;
+    let tombstoneExpiresAtIso: string;
+    let tenantIdHash: string;
+    if (
+      options.skipTombstoneInstall === true &&
+      options.existingTombstoneExpiresAtIso !== undefined
+    ) {
+      cleanTenant = assertSegmentId(tenantId, "tenantId");
+      tombstoneExpiresAtIso = options.existingTombstoneExpiresAtIso;
+      tenantIdHash = await sha256HexString(cleanTenant);
+    } else {
+      const installed = await this.installTenantTombstone(tenantId);
+      cleanTenant = installed.cleanTenant;
+      tombstoneExpiresAtIso = installed.tombstoneExpiresAtIso;
+      tenantIdHash = installed.tenantIdHash;
+    }
 
     let deletedCount = 0;
     let pagesScanned = 0;

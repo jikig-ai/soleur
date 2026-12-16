@@ -57,6 +57,8 @@ Per `knowledge-base/legal/data-processing-agreement-template.md` §6.1
 written notice** when adding or replacing an Authorized Sub-processor in
 the Customer DPA's Schedule 2.
 
+**Scope note (2026-12-16, Wave 3A-2):** This register remains scoped exclusively to the `#3723` non-Soleur deploy-substrate flow (guarded by `scripts/tenant-dpa-register-guard.sh`). Customer-facing Web Platform and Segment B Design Partner DPA executions (and their §6.1 30-day sub-processor notification clock) are tracked in `knowledge-base/legal/customer-dpa-register.md` (`0` signed rows as of `2026-12-16`).
+
 **Baseline state at 2026-05-25:** the rows table above is **empty**
 (signed-row count = 0, per
 `bash scripts/tenant-dpa-register-guard.sh count-signed`). The §6.1 30-day notification clock

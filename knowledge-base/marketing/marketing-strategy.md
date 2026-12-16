@@ -1,6 +1,6 @@
 ---
-last_updated: 2026-12-12
-last_reviewed: 2026-12-12
+last_updated: 2026-12-16
+last_reviewed: 2026-12-16
 review_cadence: quarterly
 owner: CMO
 depends_on:
@@ -43,9 +43,9 @@ For **non-technical founders and small teams (`≤5` people) with an existing Sa
 | Level | Message | Paired Control |
 |---|---|---|
 | Hero H1 | "Your AI Engineering Department" | Led by a persistent AI CTO, reviewed by the Soleur team during beta. |
-| Hero Sub-line | "The technical co-founder you never had to hire: an AI CTO and AI engineering team that ships, operates and maintains your SaaS." | "You approve every change before it ships." |
-| How It Works | "We operate the agentic software factory for you" | "Watches your app and fixes what breaks, with your approval. During beta the Soleur team responds Mon–Fri, CET business hours." |
-| Commercial Model | "No public prices during beta. We agree scope and terms with you on a call, before any paid work." | Monthly AI CTO plan + capped metered execution (hard cap, no automatic overage) + third-party accounts in your name or passed through at cost. |
+| Hero Sub-line | "The technical co-founder you never had to hire: an AI CTO and AI engineering team that help you ship, operate and maintain your SaaS." | "You approve every change before it ships." |
+| How It Works | "Get access to an agentic software factory" | "Watches your app and fixes what breaks, with your approval. During beta the Soleur team responds Mon–Fri, CET business hours." |
+| Commercial Model | "No public prices during beta. We agree scope and terms with you on a call, before any paid work." | Monthly AI CTO plan + capped metered execution (hard cap, no automatic overage) + 100% direct founder-owned third-party infrastructure accounts (zero pass-through billing). |
 | Ownership | "You keep your code, your GitHub repo, your cloud accounts, and your domains." | Deploys flow through your own GitHub Actions and Environments; verifiable offboarding at any time. |
 | Phase 2+ Vision | "Company-as-a-Service — expanding from engineering to every business department over the same compounding memory." | Kept strictly on `/vision/`, `/company-as-a-service/`, `/agents/`, `/skills/` with an explicit Phase 2+ banner. |
 
