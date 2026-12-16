@@ -157,8 +157,8 @@ check "T3b: Stage 2 prints zero PEM bytes to stdout/stderr and passes zero secre
     && grep -q 'id=987654' '$TMP/t3.out' \
     && grep -q 'slug=soleur-customer' '$TMP/t3.out'
 "
-check "T3c: Stage 2 aligns webhook secret via PATCH /app/hook/config with --disable and -K config" bash -c "
-  grep -qE 'CURL --disable .* -X PATCH .*-K .* --data-binary @.*/hook-payload\.json .*app/hook/config' '$MOCK_LOG'
+check "T3c: Stage 2 aligns webhook secret via PATCH /app/hook/config with --disable --noproxy '*' and -K config" bash -c "
+  grep -qE \"CURL --disable --noproxy \\\\* .* -X PATCH .*-K .* --data-binary @.*/hook-payload\\.json .*app/hook/config\" '$MOCK_LOG'
 "
 check "T3d: Stage 2 writes byte-exact PEM ONLY to soleur-github-app/prd (mode 600) BEFORE PATCH, and App ID to soleur/prd LAST" bash -c "
   cmp -s '$TMP/synth.pem' '$CAPTURED_PEM' \

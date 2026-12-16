@@ -16,7 +16,9 @@
 set -euo pipefail
 
 # Refuse shell trace modes that would print secret values to stderr (#7797).
-case "$-" in *x*) echo "ERROR: refusing to run under xtrace (-x)" >&2; exit 78 ;; esac
+case "$-" in
+  *x*) printf '[FATAL] refusing to run under xtrace: this script handles a live credential and -x would print it (see #7797)\n' >&2; exit 78 ;;
+esac
 if [[ "${SHELLOPTS:-}" == *xtrace* ]]; then
   echo "ERROR: refusing to run with SHELLOPTS=xtrace" >&2
   exit 78
@@ -206,7 +208,7 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 
 # 1. Exchange single-use conversion code
-curl --disable -fsS -X POST \
+curl --disable --noproxy '*' -fsS -X POST \
   -H "Accept: application/vnd.github+json" \
   -H "X-GitHub-Api-Version: 2022-11-28" \
   "${GITHUB_API_BASE}/app-manifests/${CONVERSION_CODE}/conversions" \
@@ -294,7 +296,7 @@ unset WEBHOOK_SECRET
 attempt=1
 while :; do
   write_curl_auth_cfg
-  if curl --disable -fsS -X PATCH \
+  if curl --disable --noproxy '*' -fsS -X PATCH \
     -H "Accept: application/vnd.github+json" \
     -H "X-GitHub-Api-Version: 2022-11-28" \
     -H "Content-Type: application/json" \
@@ -317,7 +319,7 @@ echo "Aligned GitHub App webhook secret with Terraform CUSTOMER_GITHUB_APP_WEBHO
 attempt=1
 while :; do
   write_curl_auth_cfg
-  if curl --disable -fsS \
+  if curl --disable --noproxy '*' -fsS \
     -H "Accept: application/vnd.github+json" \
     -H "X-GitHub-Api-Version: 2022-11-28" \
     -K "$CURL_CFG" \
