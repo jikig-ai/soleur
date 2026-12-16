@@ -238,6 +238,12 @@ curl --config - "$URL"
 EOF
 check_true "a compliant trailing comment cannot satisfy a reverted executable constructor" scan_rejects direct "$WORK/direct-comment-copy.sh" '/organizations/example/events/?dataset=errors&query=x' 1
 
+cat > "$WORK/direct-separator-comment-copy.sh" <<'EOF'
+URL="https://sentry.io/api/0/organizations/example/events/?dataset=spans&query=x"
+curl --config - "$URL";# URL="https://sentry.io/api/0/organizations/example/events/?dataset=errors&query=x"
+EOF
+check_true "a compliant comment after a shell separator cannot satisfy the constructor pin" scan_rejects direct "$WORK/direct-separator-comment-copy.sh" '/organizations/example/events/?dataset=errors&query=x' 1
+
 cat > "$WORK/direct-inert-copy.sh" <<'EOF'
 INERT="https://sentry.io/api/0/organizations/example/events/?dataset=errors&query=x"
 URL="https://sentry.io/api/0/organizations/example/events/?dataset=spans&query=x"
@@ -324,6 +330,18 @@ PY
 # shellcheck disable=SC2016 # the needle is literal shell source text; its expansions must not expand here
 check_true "spans rejects rebinding QUERY before the shared QUERY_ENC derivation" scan_rejects spans "$WORK/cwv-query-rebound.sh" '/organizations/${ORG}/events/?dataset=spans&query=${QUERY_ENC}&start=${START}&end=${END}' 1
 
+cp "$REPO_ROOT/scripts/followthroughs/cwv-field-rum-9178.sh" "$WORK/cwv-query-printf-rebound.sh"
+python3 - "$WORK/cwv-query-printf-rebound.sh" <<'PY'
+import sys
+p = sys.argv[1]
+s = open(p, encoding="utf-8").read()
+needle = "QUERY='transaction:/dashboard is_transaction:true (transaction.op:pageload OR transaction.op:navigation)'\n"
+s = s.replace(needle, needle + 'printf -v QUERY "%s" "transaction:/other"\n', 1)
+open(p, "w", encoding="utf-8").write(s)
+PY
+# shellcheck disable=SC2016 # the needle is literal shell source text; its expansions must not expand here
+check_true "spans rejects printf -v overwrite of QUERY before the QUERY_ENC derivation" scan_rejects spans "$WORK/cwv-query-printf-rebound.sh" '/organizations/${ORG}/events/?dataset=spans&query=${QUERY_ENC}&start=${START}&end=${END}' 1
+
 cp "$REPO_ROOT/scripts/followthroughs/cwv-field-rum-9178.sh" "$WORK/cwv-query-enc-mutated.sh"
 python3 - "$WORK/cwv-query-enc-mutated.sh" <<'PY'
 import sys
@@ -336,6 +354,18 @@ PY
 # shellcheck disable=SC2016 # the needle is literal shell source text; its expansions must not expand here
 check_true "spans rejects mutating QUERY_ENC before the organization events constructor" scan_rejects spans "$WORK/cwv-query-enc-mutated.sh" '/organizations/${ORG}/events/?dataset=spans&query=${QUERY_ENC}&start=${START}&end=${END}' 1
 
+cp "$REPO_ROOT/scripts/followthroughs/cwv-field-rum-9178.sh" "$WORK/cwv-query-enc-array-mutated.sh"
+python3 - "$WORK/cwv-query-enc-array-mutated.sh" <<'PY'
+import sys
+p = sys.argv[1]
+s = open(p, encoding="utf-8").read()
+needle = 'QUERY_ENC=$(printf \'%s\' "$QUERY" | jq -sRr @uri)\n'
+s = s.replace(needle, needle + 'QUERY_ENC[0]="${QUERY_ENC//%20/}"\n', 1)
+open(p, "w", encoding="utf-8").write(s)
+PY
+# shellcheck disable=SC2016 # the needle is literal shell source text; its expansions must not expand here
+check_true "spans rejects array-element overwrite of QUERY_ENC before the organization events constructor" scan_rejects spans "$WORK/cwv-query-enc-array-mutated.sh" '/organizations/${ORG}/events/?dataset=spans&query=${QUERY_ENC}&start=${START}&end=${END}' 1
+
 # Builder cardinality and transport self-tests: grep -q can prove presence but not exact
 # occurrence count, and --data-urlencode becomes query text only under curl -G.
 printf '%s\n' 'curl -G --data-urlencode '"'"'dataset=errors'"'"' "https://sentry.io/api/0/organizations/acme/events/"' > "$WORK/builder-compliant.sh"
@@ -343,12 +373,14 @@ printf '%s\n' 'curl -G --data-urlencode '"'"'dataset=errors'"'"' --data-urlencod
 printf '%s\n' 'curl -G --data-urlencode '"'"'dataset=errors'"'"' --data-urlencode '"'"'dataset=spans'"'"' "https://sentry.io/api/0/organizations/acme/events/"' > "$WORK/builder-conflicting-spans.sh"
 printf '%s\n' 'curl -G --data-urlencode '"'"'dataset=errors'"'"' --data-urlencode '"'"'dataset=discover'"'"' "https://sentry.io/api/0/organizations/acme/events/"' > "$WORK/builder-conflicting-discover.sh"
 printf '%s\n' 'curl --data-urlencode '"'"'dataset=errors'"'"' "https://sentry.io/api/0/organizations/acme/events/"' > "$WORK/builder-no-g.sh"
+printf '%s\n' 'curl -G -X POST --data-urlencode '"'"'dataset=errors'"'"' "https://sentry.io/api/0/organizations/acme/events/"' > "$WORK/builder-explicit-post.sh"
 printf '%s\\ \n  --data-urlencode '"'"'dataset=errors'"'"' \\\n  "https://sentry.io/api/0/organizations/acme/events/"\n' 'curl -G' > "$WORK/builder-trailing-whitespace.sh"
 check_true "curl -G builder self-test accepts exactly one endpoint-paired dataset entry" scan_accepts builder "$WORK/builder-compliant.sh" errors
 check_true "curl -G builder self-test rejects a duplicated dataset entry" scan_rejects builder "$WORK/builder-duplicate.sh" errors
 check_true "curl -G builder self-test rejects an errors+spans contradictory pair" scan_rejects builder "$WORK/builder-conflicting-spans.sh" errors
 check_true "curl -G builder self-test rejects an errors+discover contradictory pair" scan_rejects builder "$WORK/builder-conflicting-discover.sh" errors
 check_true "--data-urlencode without -G is rejected as body data, not query text" scan_rejects builder "$WORK/builder-no-g.sh" errors
+check_true "curl -G with an explicit POST override is rejected as non-query transport" scan_rejects builder "$WORK/builder-explicit-post.sh" errors
 check_true "backslash followed by trailing whitespace is not folded as shell continuation" scan_rejects builder "$WORK/builder-trailing-whitespace.sh" errors
 
 # Fixed-member and negative-control self-tests against mutated copies. These copies stay under
@@ -414,6 +446,37 @@ s = s.replace(
 open(p, "w", encoding="utf-8").write(s)
 PY
 check_true "rotate rejects a probes reassignment after the readonly seal" scan_rejects rotate "$WORK/rotate-after-seal-probes.sh"
+
+cp "$REPO_ROOT/scripts/rotate-sentry-actions-ro-token.sh" "$WORK/rotate-after-seal-element.sh"
+python3 - "$WORK/rotate-after-seal-element.sh" <<'PY'
+import sys
+p = sys.argv[1]
+s = open(p, encoding="utf-8").read()
+s = s.replace(
+    'readonly PROFILE SECRET_NAME INTEGRATION EXPECTED_SCOPES probes\n',
+    'readonly PROFILE SECRET_NAME INTEGRATION EXPECTED_SCOPES probes\nprobes[0]="${CONTROL_HOST}/api/0/organizations/${ORG}/events/?per_page=1"\n',
+    1,
+)
+open(p, "w", encoding="utf-8").write(s)
+PY
+check_true "rotate rejects an array-element overwrite after the readonly seal" scan_rejects rotate "$WORK/rotate-after-seal-element.sh"
+
+cp "$REPO_ROOT/scripts/rotate-sentry-actions-ro-token.sh" "$WORK/rotate-inert-probe-text.sh"
+python3 - "$WORK/rotate-inert-probe-text.sh" <<'PY'
+import sys
+p = sys.argv[1]
+s = open(p, encoding="utf-8").read()
+control = '${CONTROL_HOST}/api/0/organizations/${ORG}/events/?dataset=errors&per_page=1&field=title&field=timestamp'
+org = '${ORG_HOST}/api/0/organizations/${ORG}/events/?dataset=errors&field=count()&statsPeriod=1h'
+s = s.replace('      "' + control + '"\n      "' + org + '"\n', '', 1)
+s = s.replace(
+    'readonly PROFILE SECRET_NAME INTEGRATION EXPECTED_SCOPES probes\n',
+    'echo \'' + control + '\'\necho \'' + org + '\'\nreadonly PROFILE SECRET_NAME INTEGRATION EXPECTED_SCOPES probes\n',
+    1,
+)
+open(p, "w", encoding="utf-8").write(s)
+PY
+check_true "rotate rejects compliant probe text outside the probes array while the array rows are empty" scan_rejects rotate "$WORK/rotate-inert-probe-text.sh"
 
 cp "$REPO_ROOT/scripts/sentry-issue.sh" "$WORK/sentry-no-g.sh"
 python3 - "$WORK/sentry-no-g.sh" <<'PY'
@@ -489,6 +552,26 @@ open(p, "w", encoding="utf-8").write(s)
 PY
 check_true "sentry-issue rejects rewriting URL inside the organization-events construction window" scan_rejects sentry "$WORK/sentry-url-late-rewrite.sh"
 
+cp "$REPO_ROOT/scripts/sentry-issue.sh" "$WORK/sentry-url-printf-rewrite.sh"
+python3 - "$WORK/sentry-url-printf-rewrite.sh" <<'PY'
+import sys
+p = sys.argv[1]
+s = open(p, encoding="utf-8").read()
+s = s.replace('  _body_f="$(mktemp -t sentry-disc.XXXXXXXX.json)"', '  printf -v URL "%s" "https://example.invalid/api/0/organizations/jikigai-eu/events/?dataset=errors"\n  _body_f="$(mktemp -t sentry-disc.XXXXXXXX.json)"', 1)
+open(p, "w", encoding="utf-8").write(s)
+PY
+check_true "sentry-issue rejects printf -v rewriting URL inside the organization-events construction window" scan_rejects sentry "$WORK/sentry-url-printf-rewrite.sh"
+
+cp "$REPO_ROOT/scripts/sentry-issue.sh" "$WORK/sentry-explicit-post.sh"
+python3 - "$WORK/sentry-explicit-post.sh" <<'PY'
+import sys
+p = sys.argv[1]
+s = open(p, encoding="utf-8").read()
+s = s.replace(' --max-time 30 -G -o ', ' --max-time 30 -G -X POST -o ', 1)
+open(p, "w", encoding="utf-8").write(s)
+PY
+check_true "sentry-issue rejects an explicit POST override on the data-urlencode curl invocation" scan_rejects sentry "$WORK/sentry-explicit-post.sh"
+
 # Manifest/affected-edge drift self-tests. A duplicate manifest row cannot replace an audited
 # file unnoticed, and an edge-only or manifest-only subject is a hard mismatch.
 cp "$WORK/manifest.rows" "$WORK/manifest-duplicate.rows"
@@ -516,7 +599,7 @@ check_true "parity self-test rejects an audited manifest row missing from affect
 
 # FLOORS AND CONSERVATION (ADR-193): reported with printf + exit, never through the helpers they
 # back-stop. MIN_CASES is a literal; raise it in the SAME edit that adds a row.
-MIN_CASES=59
+MIN_CASES=67
 if (( cases < MIN_CASES )); then
   printf 'FATAL: only %d cases ran, floor is %d (a gutted manifest reports green)\n' "$cases" "$MIN_CASES" >&2
   exit 1

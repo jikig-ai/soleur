@@ -30,6 +30,17 @@ URLENCODE_DATASET_RE = re.compile(
     r"--data-urlencode(?:\s+|=)([\"']?)dataset=([^\"'\s]+)\1"
 )
 G_RE = re.compile(r"(?:^|\s)(?:-G|--get)(?:\s|$)")
+EXPLICIT_POST_RE = re.compile(
+    r"(?:^|\s)(?:-XPOST|-X\s+POST|--request(?:=|\s+)POST)(?=\s|$)",
+    re.IGNORECASE,
+)
+BODY_WRITE_RE = re.compile(
+    r"(?:^|\s)(?:--data(?:\s|=)|--data-binary(?:\s|=)|--data-raw(?:\s|=)|--data-ascii(?:\s|=)|--form(?:\s|=))"
+)
+
+
+def _explicit_non_query_write(line):
+    return EXPLICIT_POST_RE.search(line) is not None or BODY_WRITE_RE.search(line) is not None
 
 
 def _strip_comment(raw, state):
@@ -56,7 +67,7 @@ def _strip_comment(raw, state):
             ch == "#"
             and not state["single"]
             and not state["double"]
-            and (i == 0 or raw[i - 1].isspace())
+            and (i == 0 or raw[i - 1].isspace() or raw[i - 1] in ";&|()")
         ):
             break
         out.append(ch)
@@ -328,6 +339,28 @@ def scan_fresh(path, needle, want):
     return errors
 
 
+def _array_assignment_bodies(lines, var):
+    """Return the fixed-corpus logical contents of each simple multiline array assignment.
+
+    Shell arrays in the rotate probe table use `probes=(` on one line and `)` on a later
+    line. This is deliberately not a general array grammar; it binds exactly that audited
+    table shape so inert text outside the array cannot pose as a probe row.
+    """
+    bodies = []
+    for i, line in enumerate(lines):
+        match = ASSIGN_RE.match(line)
+        if not match or match.group(1) != var:
+            continue
+        body = [line]
+        if re.search(r"=\s*\(\s*$", line):
+            for j in range(i + 1, len(lines)):
+                body.append(lines[j])
+                if lines[j].strip() == ")":
+                    break
+        bodies.append((i, body))
+    return bodies
+
+
 def scan_rotate(path):
     lines = logical_lines(path)
     errors = []
@@ -376,14 +409,42 @@ def scan_rotate(path):
     probe_assignments = _assignment_entries(lines, "probes")
     if len(probe_assignments) != 2:
         errors.append("rotate probe table does not contain exactly the ro and iac probes array assignments (found %s)" % len(probe_assignments))
+    probe_text = "\n".join(
+        line
+        for _index, body in _array_assignment_bodies(lines, "probes")
+        for line in body
+    )
+    for fragment in expected:
+        count = probe_text.count(fragment)
+        if count != 1:
+            errors.append("rotate probe table carries %s inside probes array assignments exactly %s time(s), wanted 1" % (fragment, count))
+    project_in_table = probe_text.count("/projects/${ORG}/${PROJECT}/events/?per_page=1")
+    if project_in_table != 1:
+        errors.append("rotate project probe is not carried inside probes array assignments exactly once (found %s)" % project_in_table)
     if len(readonly_indexes) == 1 and len(loop_indexes) == 1:
         readonly_index = readonly_indexes[0]
         loop_index = loop_indexes[0]
         if not readonly_index < loop_index:
             errors.append("rotate readonly probe-table seal does not precede the probe loop")
-        late = [i for i, _line in probe_assignments if readonly_index < i < loop_index]
+        late = [
+            i
+            for i in range(readonly_index + 1, loop_index)
+            if _is_variable_mutation(lines[i], "probes")
+        ]
         if late:
             errors.append("rotate probes array is reassigned after its readonly seal at logical line(s) %s" % ", ".join(str(i + 1) for i in late))
+        body_indexes = {
+            i
+            for _start, body in _array_assignment_bodies(lines, "probes")
+            for i in range(_start, _start + len(body))
+        }
+        early_mutations = [
+            i
+            for i in range(0, readonly_index)
+            if i not in body_indexes and _is_variable_mutation(lines[i], "probes", allow_append=True)
+        ]
+        if early_mutations:
+            errors.append("rotate probes array is overwritten outside its ro/iac table assignments at logical line(s) %s" % ", ".join(str(i + 1) for i in early_mutations))
     return errors
 
 
@@ -399,6 +460,8 @@ def scan_builder(path, dataset):
     line = lines[constructors[0]]
     if not G_RE.search(line):
         errors.append("%s: organization /events/ --data-urlencode constructor is missing curl -G" % path)
+    if _explicit_non_query_write(line):
+        errors.append("%s: organization /events/ constructor carries an explicit POST/body-write mode" % path)
     entries = URLENCODE_DATASET_RE.findall(line)
     if len(entries) != 1:
         errors.append(
@@ -458,6 +521,8 @@ def scan_sentry(path):
         errors.append("wanted exactly one curl invocation consuming QARGS and URL, found %s" % len(curl_indexed))
     elif not G_RE.search(curl_indexed[0][1]):
         errors.append("sentry-issue organization-events curl invocation is missing -G")
+    elif _explicit_non_query_write(curl_indexed[0][1]):
+        errors.append("sentry-issue organization-events curl invocation carries an explicit POST/body-write mode")
 
     qargs_entries = _assignment_entries(lines, "QARGS")
     nonappend_qargs = []
@@ -490,7 +555,11 @@ def scan_sentry(path):
     if len(curl_indexed) == 1 and len(outer_indexes) >= 2:
         construction_gate_index = outer_indexes[-1]
         curl_index = curl_indexed[0][0]
-        late_url = [i for i, _line in url_entries if construction_gate_index < i < curl_index]
+        late_url = [
+            i
+            for i in range(construction_gate_index + 1, curl_index)
+            if _is_variable_mutation(lines[i], "URL")
+        ]
         if late_url:
             errors.append("URL producer is reassigned inside the organization-events construction window at logical line(s) %s" % ", ".join(str(i + 1) for i in late_url))
 
@@ -536,8 +605,16 @@ def _bound_query_assignment(lines, errors, constructor_index):
         enc_index = enc_entries[0][0]
         if not query_index < enc_index:
             errors.append("QUERY_ENC is not derived after the sole QUERY assignment")
+        else:
+            query_mutations = _producer_mutations(lines, "QUERY", query_index, enc_index)
+            if query_mutations:
+                errors.append("QUERY is overwritten before the QUERY_ENC derivation at logical line(s) %s" % ", ".join(str(i + 1) for i in query_mutations))
         if constructor_index is not None and not enc_index < constructor_index:
             errors.append("QUERY_ENC is not derived before the organization /events/ constructor")
+        elif constructor_index is not None:
+            enc_mutations = _producer_mutations(lines, "QUERY_ENC", enc_index, constructor_index)
+            if enc_mutations:
+                errors.append("QUERY_ENC is overwritten before the organization /events/ constructor at logical line(s) %s" % ", ".join(str(i + 1) for i in enc_mutations))
 
 
 def scan_spans(path, needle, want):
