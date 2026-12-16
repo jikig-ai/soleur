@@ -1,5 +1,16 @@
 import { describe, expect, test } from "bun:test";
-import { decideRelease, decideEnroll, decideAdmin, decideWindow, validateWindow, isIPv4, LABEL_RE } from "../src/policy.js";
+import {
+  decideRelease,
+  decideEnroll,
+  decideAdmin,
+  decideWindow,
+  validateWindow,
+  validateResetLabel,
+  decideResetLabel,
+  LABEL_SCOPED_ADMIN_OPS,
+  isIPv4,
+  LABEL_RE,
+} from "../src/policy.js";
 
 const enrolled = {
   host_pub: "pub",
@@ -106,13 +117,13 @@ describe("decideAdmin", () => {
   const T = 1_000_000;
   const base = { op: "arm", role: "full", notAfter: T + 300, now: T, nonceSeen: false };
   test("full key may do everything", () => {
-    for (const op of ["window", "lock", "arm", "status", "ack-recovery"]) expect(decideAdmin({ ...base, op }).decision).toBe("allow");
+    for (const op of ["window", "lock", "arm", "status", "ack-recovery", "reset-label"]) expect(decideAdmin({ ...base, op }).decision).toBe("allow");
   });
   test("lock-only key can lock but cannot arm or anything else", () => {
     expect(decideAdmin({ ...base, op: "lock", role: "lock" }).decision).toBe("allow");
-    for (const op of ["arm", "window", "status", "ack-recovery"]) {
+    for (const op of ["arm", "window", "status", "ack-recovery", "reset-label"]) {
       const d = decideAdmin({ ...base, op, role: "lock" });
-      expect([d.decision, d.reason]).toEqual(["refuse", "key_role"]);
+      expect([d.decision, d.status, d.reason]).toEqual(["refuse", 403, "key_role"]);
     }
   });
   test("unsigned", () => expect(decideAdmin({ ...base, role: null }).reason).toBe("signature"));
@@ -144,6 +155,99 @@ describe("validateWindow", () => {
   test("already expired", () => expect(validateWindow({ ...base, window_not_after: T })).toBe("window_expired"));
   test("expect_kek must be boolean", () => expect(validateWindow({ ...base, expect_kek: "yes" })).toBe("expect_kek"));
   test("bad IPv4", () => expect(validateWindow({ ...base, pinned_ipv4: "300.1.1.1" })).toBe("pinned_ipv4"));
+});
+
+describe("validateResetLabel & decideResetLabel (#13895)", () => {
+  test("LABEL_SCOPED_ADMIN_OPS includes reset-label", () => {
+    expect(LABEL_SCOPED_ADMIN_OPS).toContain("reset-label");
+  });
+
+  test("validateResetLabel accepts >= 1 safe integers below MAX_SAFE_INTEGER or null and optional 1..200 non-blank safe reason", () => {
+    expect(validateResetLabel({ expect_kek_version: 1 })).toBeNull();
+    expect(validateResetLabel({ expect_kek_version: 42, reason: "kek_missing recovery" })).toBeNull();
+    expect(validateResetLabel({ expect_kek_version: null, reason: "a".repeat(200) })).toBeNull();
+    expect(validateResetLabel({ expect_kek_version: Number.MAX_SAFE_INTEGER - 1 })).toBeNull();
+  });
+
+  const badInputs = [
+    ["expect_kek_version 0", { expect_kek_version: 0 }, "expect_kek_version"],
+    ["expect_kek_version negative", { expect_kek_version: -1 }, "expect_kek_version"],
+    ["expect_kek_version float", { expect_kek_version: 1.5 }, "expect_kek_version"],
+    ["expect_kek_version string", { expect_kek_version: "1" }, "expect_kek_version"],
+    ["expect_kek_version undefined", { expect_kek_version: undefined }, "expect_kek_version"],
+    ["expect_kek_version NaN", { expect_kek_version: Number.NaN }, "expect_kek_version"],
+    ["expect_kek_version MAX_SAFE_INTEGER (would overflow next_kek_version)", { expect_kek_version: Number.MAX_SAFE_INTEGER }, "expect_kek_version"],
+    ["expect_kek_version above MAX_SAFE_INTEGER", { expect_kek_version: Number.MAX_SAFE_INTEGER + 1 }, "expect_kek_version"],
+    ["reason empty", { expect_kek_version: 1, reason: "" }, "reason"],
+    ["reason spaces-only (pure whitespace, no Cc)", { expect_kek_version: 1, reason: "   " }, "reason"],
+    ["reason 201 chars", { expect_kek_version: 1, reason: "a".repeat(201) }, "reason"],
+    ["reason non-string", { expect_kek_version: 1, reason: 42 }, "reason"],
+    ["reason null", { expect_kek_version: 1, reason: null }, "reason"],
+    ["reason newline (Cc)", { expect_kek_version: 1, reason: "line1\nline2" }, "reason"],
+    ["reason ESC (Cc)", { expect_kek_version: 1, reason: "bad\x1b[31m" }, "reason"],
+    ["reason DEL (Cc)", { expect_kek_version: 1, reason: "bad\x7f" }, "reason"],
+    ["reason line separator U+2028 (Zl)", { expect_kek_version: 1, reason: "bad\u2028text" }, "reason"],
+    ["reason paragraph separator U+2029 (Zp)", { expect_kek_version: 1, reason: "bad\u2029text" }, "reason"],
+    ["reason bidi override U+202E (Cf)", { expect_kek_version: 1, reason: "bad\u202etext" }, "reason"],
+    ["reason lone surrogate (Cs)", { expect_kek_version: 1, reason: "bad\ud800text" }, "reason"],
+  ];
+  test("validateResetLabel bad-input table is non-empty (anti-vacuity)", () => expect(badInputs.length).toBe(20));
+  for (const [name, input, want] of badInputs) {
+    test(`validateResetLabel rejects ${name}`, () => {
+      expect(validateResetLabel(input)).toBe(want);
+    });
+  }
+
+  const refusals = [
+    ["empty label (meta null, no kek)", { meta: null, hasKekKey: false, expectKekVersion: null }, 409, "no_kek"],
+    ["empty label with non-null expectKekVersion still returns no_kek first", { meta: null, hasKekKey: false, expectKekVersion: 1 }, 409, "no_kek"],
+    ["already reset label (has_kek false, no kek)", { meta: { has_kek: false, kek_version: null, next_kek_version: 2 }, hasKekKey: false, expectKekVersion: null }, 409, "no_kek"],
+    ["version mismatch (v2 vs expect 1)", { meta: { has_kek: true, kek_version: 2 }, hasKekKey: true, expectKekVersion: 1 }, 409, "kek_version_mismatch"],
+    ["version mismatch (v1 vs expect null)", { meta: { has_kek: true, kek_version: 1 }, hasKekKey: true, expectKekVersion: null }, 409, "kek_version_mismatch"],
+    ["orphan kek with non-null expectKekVersion", { meta: null, hasKekKey: true, expectKekVersion: 1 }, 409, "kek_version_mismatch"],
+    ["corrupt meta kek_version (0) with non-null expectKekVersion", { meta: { has_kek: true, kek_version: 0 }, hasKekKey: true, expectKekVersion: 1 }, 409, "kek_version_mismatch"],
+    ["corrupt meta kek_version (MAX_SAFE_INTEGER) with non-null expectKekVersion", { meta: { has_kek: true, kek_version: Number.MAX_SAFE_INTEGER }, hasKekKey: true, expectKekVersion: Number.MAX_SAFE_INTEGER }, 409, "kek_version_mismatch"],
+  ];
+  test("decideResetLabel refusal table is non-empty (anti-vacuity)", () => expect(refusals.length).toBe(8));
+  for (const [name, input, status, reason] of refusals) {
+    test(`decideResetLabel refuses ${name}`, () => {
+      const d = decideResetLabel(input);
+      expect([d.decision, d.status, d.reason]).toEqual(["refuse", status, reason]);
+    });
+  }
+
+  test("decideResetLabel allows normal v1->2, v2->3, kek_missing, orphan kek, and non-regressing next_kek_version", () => {
+    expect(decideResetLabel({ meta: { has_kek: true, kek_version: 1 }, hasKekKey: true, expectKekVersion: 1 })).toEqual({
+      decision: "allow",
+      previous_kek_version: 1,
+      next_kek_version: 2,
+    });
+    expect(decideResetLabel({ meta: { has_kek: true, kek_version: 2 }, hasKekKey: true, expectKekVersion: 2 })).toEqual({
+      decision: "allow",
+      previous_kek_version: 2,
+      next_kek_version: 3,
+    });
+    expect(decideResetLabel({ meta: { has_kek: true, kek_version: 1 }, hasKekKey: false, expectKekVersion: 1 })).toEqual({
+      decision: "allow",
+      previous_kek_version: 1,
+      next_kek_version: 2,
+    });
+    expect(decideResetLabel({ meta: null, hasKekKey: true, expectKekVersion: null })).toEqual({
+      decision: "allow",
+      previous_kek_version: null,
+      next_kek_version: 2,
+    });
+    expect(decideResetLabel({ meta: { has_kek: true, kek_version: null, next_kek_version: 5 }, hasKekKey: true, expectKekVersion: null })).toEqual({
+      decision: "allow",
+      previous_kek_version: null,
+      next_kek_version: 5,
+    });
+    expect(decideResetLabel({ meta: { has_kek: true, kek_version: Number.MAX_SAFE_INTEGER }, hasKekKey: true, expectKekVersion: null })).toEqual({
+      decision: "allow",
+      previous_kek_version: null,
+      next_kek_version: 2,
+    });
+  });
 });
 
 describe("shapes", () => {

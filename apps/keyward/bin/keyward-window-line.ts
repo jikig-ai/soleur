@@ -33,6 +33,7 @@ import {
   baseUrl,
   exitCodeFor,
   gitEnv,
+  isRecord,
   keywardHome,
   loadPrivateKey,
   run,
@@ -92,8 +93,6 @@ export function parseWindowLineArgs(argv: string[]): Opts {
   if (label === "prd" && commit === null) throw new UsageError("--commit <sha> is required for prd (D4: the pinned recipient is checked against your identity first)");
   return { label, pin: pinRaw ?? null, commit };
 }
-
-const isRecord = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === "object" && !Array.isArray(v);
 
 type StatusRecord = Record<string, unknown> & { labels: unknown[] };
 function assertStatusRecord(status: unknown): asserts status is StatusRecord {

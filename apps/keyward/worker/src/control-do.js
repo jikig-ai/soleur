@@ -26,6 +26,13 @@ export function doStub(env, name) {
   return env.KEYWARD.get(env.KEYWARD.jurisdiction("eu").idFromName(name));
 }
 
+// Bind a label-DO call's x-kw-label header to this Durable Object instance so
+// an in-account caller cannot replay one label's signed admin request against
+// another label's DO instance. Reuses doStub (no extra env.KEYWARD site).
+export function isLabelInstance(state, env, label) {
+  return state.id?.equals(doStub(env, label).id) === true;
+}
+
 export function internalRequest(kind, op, { sig = "", ip = "", label = "", bodyText = "" } = {}) {
   return new Request(`https://keyward.internal/${kind}/${op}`, {
     method: "POST",
@@ -110,8 +117,8 @@ export async function readControl(env) {
   }
 }
 
-// Ask _control to list this label in status. Enroll, window and ack succeed
-// without it, but a failure pages. The /health escrow alarm does not depend
+// Ask _control to list this label in status. Enroll, window, ack and reset-label
+// succeed without it, but a failure pages. The /health escrow alarm does not depend
 // on it: recoveryPending() asks every served label at read time.
 export async function registerLabel(state, env, label) {
   let ok = false;

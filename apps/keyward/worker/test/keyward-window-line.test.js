@@ -187,6 +187,39 @@ describe("through the in-memory Worker: only status is ever requested", () => {
     expect(outBuf).toEqual([]);
   });
 
+  test("after reset-label with acked recovery: omits --expect-kek and --discard-unacked-recovery", async () => {
+    const env = makeEnv();
+    const admin = await installAdminKeys();
+    expect((await openWindow(env, admin, { label: "prd", pinned_ipv4: IP })).status).toBe(200);
+    expect((await enroll(env, await genKey(), { label: "prd", ip: IP })).status).toBe(200);
+    const w = viaWorker(env, admin);
+    await w.request("ack-recovery", { label: "prd", r_sha256: "a".repeat(64) });
+    await w.request("reset-label", { label: "prd", expect_kek_version: 1 });
+    w.ops.length = 0;
+    const { d, outBuf, errBuf } = deps({ status: w.status });
+    const line = await windowLineCore({ label: "prd", pin: IP, commit: null }, d);
+    expect(line).toBe(`bun apps/keyward/bin/keyward-admin.ts window --label prd --minutes 30 --pin-ipv4 ${IP}`);
+    expect(outBuf).toEqual([`${line}\n`]);
+    expect(errBuf.join("")).not.toMatch(/unacknowledged recovery/);
+    expect(w.ops).toEqual(["status"]);
+  });
+
+  test("after reset-label with unacked recovery: omits --expect-kek and includes --discard-unacked-recovery", async () => {
+    const env = makeEnv();
+    const admin = await installAdminKeys();
+    expect((await openWindow(env, admin, { label: "prd", pinned_ipv4: IP })).status).toBe(200);
+    expect((await enroll(env, await genKey(), { label: "prd", ip: IP })).status).toBe(200);
+    const w = viaWorker(env, admin);
+    await w.request("reset-label", { label: "prd", expect_kek_version: 1 });
+    w.ops.length = 0;
+    const { d, outBuf, errBuf } = deps({ status: w.status });
+    const line = await windowLineCore({ label: "prd", pin: IP, commit: null }, d);
+    expect(line).toBe(`bun apps/keyward/bin/keyward-admin.ts window --label prd --minutes 30 --discard-unacked-recovery --pin-ipv4 ${IP}`);
+    expect(outBuf).toEqual([`${line}\n`]);
+    expect(errBuf.join("")).toMatch(/unacknowledged recovery/);
+    expect(w.ops).toEqual(["status"]);
+  });
+
 });
 
 describe("D4: --commit checks the pinned recipient against the operator's identity", () => {

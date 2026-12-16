@@ -107,8 +107,9 @@ func TestEnrollBodyPassesLabelDOValidation(t *testing.T) {
 	script := `import { handleLabel } from "./src/label-do.js";
 import { LIMITS } from "./src/config.js";
 globalThis.fetch = async () => { throw new Error("no network in the oracle"); };
-const state = { storage: { get: async () => undefined, transaction: async () => { throw new Error("no write"); } } };
-const env = { KEYWARD: { jurisdiction() { throw new Error("no DO"); } } };
+const mkId = (name) => ({ name, equals(o) { return o?.name === name; } });
+const state = { id: mkId("prd"), storage: { get: async () => undefined, transaction: async () => { throw new Error("no write"); } } };
+const env = { KEYWARD: { jurisdiction(j) { if (j !== "eu") throw new Error("no DO"); return { idFromName: mkId }; }, get(id) { return { id, fetch() { throw new Error("no DO"); } }; } } };
 const out = { maxAgeRBytes: LIMITS.maxAgeRBytes, rows: {} };
 for (const c of JSON.parse(process.env.KW_IN)) {
   const req = new Request("https://keyward.internal/label/enroll", { method: "POST", headers: { "x-kw-label": "prd", "x-kw-ip": "192.0.2.1", sig: "" }, body: c.body });

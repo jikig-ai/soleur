@@ -64,6 +64,8 @@ import {
   recoveryRToBase64,
   refuseInterceptionEnv,
   remoteJson,
+  resetLabelBody,
+  resetLabelCore,
   resolveDeployAccount,
   rotateCore,
   rotationMode,
@@ -1195,7 +1197,7 @@ describe("keyward-admin exit codes", () => {
   });
 
   test("--help: rotate-admin-keys needs a typed answer only without --promote (F24)", () => {
-    expect(HELP).toMatch(/\(window, arm, ack-recovery, deploy, and rotate-admin-keys without --promote\) needs a\s+typed answer/);
+    expect(HELP).toMatch(/\(window, arm, ack-recovery, reset-label, deploy, and rotate-admin-keys without --promote\) needs a\s+typed answer/);
     expect(HELP).toMatch(/attended; --promote asks nothing/);
   });
 
@@ -2285,7 +2287,7 @@ describe("keyward-admin ORIGIN (Guard 4, every command)", () => {
       await adminRequest("status", {}, {}).catch((e) => (err = e));
       expect(err).toBeInstanceOf(AdminError);
       expect(err.message).toMatch(/differs from the committed ORIGIN/);
-      for (const argv of [["status"], ["lock", "--lock-key"], ["arm"], ["window", "--label", "rehearsal", "--no-pin"]]) {
+      for (const argv of [["status"], ["lock", "--lock-key"], ["arm"], ["window", "--label", "rehearsal", "--no-pin"], ["reset-label", "--label", "rehearsal", "--expect-kek-version", "1"]]) {
         await expect(main(argv)).rejects.toThrow(/differs from the committed ORIGIN/); // not "missing: <key>"
       }
     });
@@ -3750,7 +3752,7 @@ describe("keyward-admin deploy key mode (CTO F2, G1, H1, H2, H7)", () => {
     putKey(join(home, "admin-lock.key.new"), neu.lock);
     if (matching) Object.assign(ADMIN_KEYS, { full: neu.full.pubB64, lock: neu.lock.pubB64 });
     await withProcessEnv({ KEYWARD_HOME: home, KEYWARD_URL: undefined }, async () => {
-      for (const argv of [["status"], ["arm"], ["window", "--label", "rehearsal", "--no-pin"]])
+      for (const argv of [["status"], ["arm"], ["window", "--label", "rehearsal", "--no-pin"], ["reset-label", "--label", "rehearsal", "--expect-kek-version", "1"]])
         await expect(main(argv)).rejects.toThrow(new RegExp(`^missing: \\S*admin-full\\.key \\(${esc(repair(home))}\\)$`));
       await expect(main(["lock", "--lock-key"])).rejects.toThrow(new RegExp(`^missing: \\S*admin-lock\\.key \\(${esc(pmRepair("admin-lock.key"))}\\)$`));
     });
@@ -3899,6 +3901,7 @@ describe("keyward-admin main against a Bun.serve fake Worker (CTO RV5, L2)", () 
     [["lock", "--lock-key"], null],
     [WINDOW_ARGV, "prd"],
     [["arm"], "arm"],
+    [["reset-label", "--label", "prd", "--expect-kek-version", "1"], "reset prd"],
     [["smoke"], ""],
   ])("main %j: a 401 signature while both .new keys match the committed keys prints 'a rotation is pending: run --promote' after the JSON (still exit 3); without the .new files it does not (L2, RV11)", async (argv, answer) => {
     const h = await homeWith({ news: true });
@@ -4562,6 +4565,436 @@ describe("keyward-admin B-1b docs (HELP and README anchors)", () => {
     expect(tri).toMatch(/config\.js` rotation PR[^]*expected/);
     expect(section("## Operating")).toMatch(/after a rotation deploy: `rotate-admin-keys --promote` first, then `smoke`/);
     expect(section("## Operating")).toMatch(/operator-only, and so is `rotate-admin-keys`/);
+  });
+});
+
+describe("keyward-admin reset-label (#13895)", () => {
+  test("parseArgs & resetLabelBody: valid inputs and exit-64 UsageError rejections before key/network", () => {
+    const p1 = parseArgs(["reset-label", "--label", "prd", "--expect-kek-version", "1"]);
+    expect(p1.cmd).toBe("reset-label");
+    expect(resetLabelBody(p1.flags)).toEqual({ label: "prd", expect_kek_version: 1 });
+
+    const p2 = parseArgs(["reset-label", "--label", "rehearsal", "--expect-kek-version", "none", "--reason", "orphan recovery"]);
+    expect(resetLabelBody(p2.flags)).toEqual({ label: "rehearsal", expect_kek_version: null, reason: "orphan recovery" });
+
+    const badArgvs = [
+      [["reset-label", "--expect-kek-version", "1"], /--label/],
+      [["reset-label", "--label", "staging", "--expect-kek-version", "1"], /--label/],
+      [["reset-label", "--label", "PRD", "--expect-kek-version", "1"], /--label/],
+      [["reset-label", "--label", "prd"], /--expect-kek-version/],
+      [["reset-label", "--label", "prd", "--expect-kek-version", "0"], /--expect-kek-version/],
+      [["reset-label", "--label", "prd", "--expect-kek-version", "01"], /--expect-kek-version/],
+      [["reset-label", "--label", "prd", "--expect-kek-version", "1e2"], /--expect-kek-version/],
+      [["reset-label", "--label", "prd", "--expect-kek-version", "-1"], /--expect-kek-version/],
+      [["reset-label", "--label", "prd", "--expect-kek-version", "abc"], /--expect-kek-version/],
+      [["reset-label", "--label", "prd", "--expect-kek-version", "9007199254740991"], /--expect-kek-version/], // MAX_SAFE_INTEGER
+      [["reset-label", "--label", "prd", "--expect-kek-version", "9007199254740992"], /--expect-kek-version/], // MAX_SAFE_INTEGER + 1
+      [["reset-label", "--label", "prd", "--expect-kek-version", "1", "--reason", ""], /--reason/],
+      [["reset-label", "--label", "prd", "--expect-kek-version", "1", "--reason", "   "], /--reason/],
+      [["reset-label", "--label", "prd", "--expect-kek-version", "1", "--reason", "a".repeat(201)], /--reason/],
+      [["reset-label", "--label", "prd", "--expect-kek-version", "1", "--reason", "bad\nline"], /--reason/],
+      [["reset-label", "--label", "prd", "--expect-kek-version", "1", "--reason", "bad\x1b[31m"], /--reason/],
+      [["reset-label", "--label", "prd", "--expect-kek-version", "1", "--reason", "bad\u202etext"], /--reason/],
+      [["reset-label", "--label", "prd", "--expect-kek-version", "1", "--expect-kek"], /unknown flag --expect-kek/],
+    ];
+    for (const [argv, msgRe] of badArgvs) {
+      let caught = null;
+      try {
+        parseArgs(argv);
+      } catch (e) {
+        caught = e;
+      }
+      expect(caught).toBeInstanceOf(UsageError);
+      expect(exitCodeFor(caught)).toBe(64);
+      expect(caught.message).toMatch(msgRe);
+    }
+    // Invalid CLI args exit 64 before touching KEYWARD_URL or KEYWARD_HOME
+    const r = spawnSync(process.execPath, [CLI, "reset-label", "--label", "prd", "--expect-kek-version", "0"], {
+      cwd: dir,
+      env: { PATH: process.env.PATH, HOME: dir, KEYWARD_HOME: join(dir, "no-home"), KEYWARD_URL: "https://wrong.example.invalid" },
+      encoding: "utf8",
+    });
+    expect(r.status).toBe(64);
+    expect(r.stdout).toBe("");
+
+    // Interception env var refuses BEFORE reading admin-full.key / KEYWARD_HOME (subprocess wiring)
+    for (const badEnv of [{ HTTPS_PROXY: "http://127.0.0.1:8080" }, { NODE_TLS_REJECT_UNAUTHORIZED: "0" }]) {
+      const ir = spawnSync(process.execPath, [CLI, "reset-label", "--label", "prd", "--expect-kek-version", "1"], {
+        cwd: dir,
+        env: { PATH: process.env.PATH, HOME: dir, KEYWARD_HOME: join(dir, "no-home"), ...badEnv },
+        encoding: "utf8",
+      });
+      expect(ir.status).toBe(1);
+      expect(ir.stdout).toBe("");
+      expect(ir.stderr).toMatch(/refusing with (HTTPS_PROXY|NODE_TLS_REJECT_UNAUTHORIZED)/);
+      expect(ir.stderr).not.toMatch(/missing:/);
+    }
+  });
+
+  const cleanStatus = (over = {}) => ({
+    global_lock: null,
+    labels: [
+      {
+        label: "prd",
+        has_kek: false,
+        kek_version: null,
+        host_key_fp: null,
+        last_counter: null,
+        pinned_ipv4: null,
+        window: null,
+        recovery: { acked: true, acked_at: 100, r_sha256: "a".repeat(64) },
+        ...over,
+      },
+    ],
+  });
+
+  const mkDeps = (over = {}) => {
+    const out = [];
+    const err = [];
+    const calls = [];
+    const d = {
+      body: { label: "prd", expect_kek_version: 1, reason: "drill" },
+      env: {},
+      execArgv: [],
+      attend: async (q, want) => {
+        calls.push(["attend", q, want]);
+      },
+      send: async (b) => {
+        calls.push(["send", b]);
+        return { reset: true, previous_kek_version: 1, next_kek_version: 2 };
+      },
+      status: async () => {
+        calls.push(["status"]);
+        return cleanStatus();
+      },
+      out: (s) => out.push(s),
+      err: (s) => err.push(s),
+      ...over,
+    };
+    return { d, out, err, calls };
+  };
+
+  test("resetLabelCore: refuses interception env vars and execArgv before prompting or sending", async () => {
+    for (const patch of [
+      { env: { HTTPS_PROXY: "http://127.0.0.1:8080" } },
+      { env: { NODE_TLS_REJECT_UNAUTHORIZED: "0" } },
+      { env: { BUN_INSPECT: "1" } },
+      { execArgv: ["--preload", "/tmp/x.js"] },
+      { execArgv: ["--inspect"] },
+    ]) {
+      const { d, calls, out } = mkDeps(patch);
+      await expect(resetLabelCore(d)).rejects.toThrow(AdminError);
+      expect(calls).toEqual([]);
+      expect(out).toEqual([]);
+    }
+  });
+
+  test("resetLabelCore: requires exact 'reset <label>' confirmation, reads back all 6 fields, prints stdout only on verified match, directionally controls stderr notes", async () => {
+    // Unacked recovery + --reason present -> both notes emitted
+    const { d, out, err, calls } = mkDeps({ status: async () => (calls.push(["status"]), cleanStatus({ recovery: { acked: false, acked_at: null, r_sha256: "a".repeat(64) } })) });
+    const res = await resetLabelCore(d);
+    expect(res).toEqual({ reset: true, previous_kek_version: 1, next_kek_version: 2 });
+    expect(calls.map((c) => c[0])).toEqual(["attend", "send", "status"]);
+    expect(calls[0][2]).toBe("reset prd");
+    expect(out).toEqual([JSON.stringify({ reset: true, previous_kek_version: 1, next_kek_version: 2 })]);
+    expect(err.join("")).toMatch(/unacknowledged recovery/i);
+    expect(err.join("")).toMatch(/--reason is sent verbatim to Sentry/);
+
+    // Positive direction control: acked recovery + no --reason -> neither note emitted
+    const { d: dAck, err: errAck } = mkDeps({ body: { label: "prd", expect_kek_version: 1 } });
+    await resetLabelCore(dAck);
+    expect(errAck.join("")).not.toMatch(/unacknowledged recovery/i);
+    expect(errAck.join("")).not.toMatch(/--reason is sent verbatim/);
+
+    // Rejects bare label confirmation without sending
+    const { d: d2, calls: c2, out: o2 } = mkDeps({
+      attend: async (_q, want) => {
+        if ("prd" !== want) throw new AdminError("not confirmed; nothing sent");
+      },
+    });
+    await expect(resetLabelCore(d2)).rejects.toThrow(/not confirmed; nothing sent/);
+    expect(c2).toEqual([]);
+    expect(o2).toEqual([]);
+  });
+
+  test("resetLabelCore: end-to-end against in-memory Worker (including 401 rotation hint on POST without calling status)", async () => {
+    const env = makeEnv();
+    const k = await cliKeys();
+    const w = await call(env, await adminRequest("window", windowBody({ label: "prd", "pin-ipv4": IP }), k.full, { base: BASE }));
+    expect(w.status).toBe(200);
+    const host = await genKey();
+    expect((await enroll(env, host, { label: "prd", ip: IP })).status).toBe(200);
+
+    const out = [];
+    const err = [];
+    const res = await resetLabelCore({
+      body: { label: "prd", expect_kek_version: 1 },
+      env: {},
+      execArgv: [],
+      attend: async () => {},
+      send: async (b) => {
+        const r = await call(env, await adminRequest("reset-label", b, k.full, { base: BASE }));
+        if (r.status !== 200) throw new AdminRefusal(r.status, r.json?.reason ?? "unknown");
+        return r.json;
+      },
+      status: async () => {
+        const r = await call(env, await adminRequest("status", {}, k.full, { base: BASE }));
+        if (r.status !== 200) throw new AdminRefusal(r.status, r.json?.reason ?? "unknown");
+        return r.json;
+      },
+      out: (s) => out.push(s),
+      err: (s) => err.push(s),
+    });
+    expect(res).toEqual({ reset: true, previous_kek_version: 1, next_kek_version: 2 });
+    expect(out).toEqual([JSON.stringify(res)]);
+    expect(err.join("")).toMatch(/unacknowledged recovery/i);
+
+    // 401 signature on POST with withRotationHint exits 3 and never calls status
+    const statusCalls = [];
+    const pendingClassify = async () => ({
+      full: { state: "pending", verifies: true, cur: "a", neu: "b", old: "c", hasCur: true },
+      lock: { state: "pending", verifies: true, cur: "d", neu: "e", old: "f", hasCur: true },
+    });
+    let caught = null;
+    try {
+      await resetLabelCore({
+        body: { label: "prd", expect_kek_version: 1 },
+        env: {},
+        execArgv: [],
+        attend: async () => {},
+        send: () => withRotationHint(Promise.reject(new AdminRefusal(401, "signature")), dir, pendingClassify),
+        status: async () => (statusCalls.push(1), cleanStatus()),
+        out: () => {},
+        err: () => {},
+      });
+    } catch (e) {
+      caught = e;
+    }
+    expect(caught).toBeInstanceOf(AdminRefusal);
+    expect(exitCodeFor(caught)).toBe(3);
+    expect(caught.hint).toContain(PROMOTE_CMD);
+    expect(statusCalls).toEqual([]);
+  });
+
+  test("resetLabelCore: malformed 200 and status read-back failures/mismatches exit 1 with empty stdout, H8-sanitized stderr, and explicitly advise not running reset-label again", async () => {
+    const cases = [
+      ["malformed 200 ({})", { send: async () => ({}) }, { noStatus: true }],
+      ["malformed 200 (null)", { send: async () => null }, { noStatus: true }],
+      ["status throws network error", { status: async () => Promise.reject(new Error("boom\x1b[31m")) }, {}],
+      ["status throws AdminRefusal", { status: async () => Promise.reject(new AdminRefusal(401, "signature")) }, {}],
+      ["status missing label", { status: async () => ({ labels: [] }) }, {}],
+      ["status duplicate label", { status: async () => ({ labels: [cleanStatus().labels[0], cleanStatus().labels[0]] }) }, {}],
+      ["status error entry", { status: async () => ({ labels: [{ label: "prd", error: "unreachable" }] }) }, {}],
+      ["has_kek still true", { status: async () => cleanStatus({ has_kek: true }) }, { expectText: "has_kek = true" }],
+      ["kek_version not null", { status: async () => cleanStatus({ kek_version: 1 }) }, { expectText: "kek_version = 1" }],
+      ["host_key_fp ANSI/control garbage", { status: async () => cleanStatus({ host_key_fp: "bad\x1b[31m" }) }, { expectText: "host_key_fp = <invalid>" }],
+      ["last_counter not null", { status: async () => cleanStatus({ last_counter: 4 }) }, { expectText: "last_counter = 4" }],
+      ["pinned_ipv4 not null", { status: async () => cleanStatus({ pinned_ipv4: "203.0.113.7" }) }, { expectText: "pinned_ipv4 = 203.0.113.7" }],
+      ["window non-null open object", { status: async () => cleanStatus({ window: { open: true, secret: "\x1b[31mevil" } }) }, { expectText: "window = <open>" }],
+      ["window non-null malformed object", { status: async () => cleanStatus({ window: { bogus: "evil\x1b[31m" } }) }, { expectText: "window = <invalid>" }],
+    ];
+    for (const [name, patch, check] of cases) {
+      const { d, out, calls } = mkDeps(patch);
+      let caught = null;
+      try {
+        await resetLabelCore(d);
+      } catch (e) {
+        caught = e;
+      }
+      expect(caught, name).toBeInstanceOf(AdminError);
+      expect(caught, name).not.toBeInstanceOf(AdminRefusal);
+      expect(exitCodeFor(caught), name).toBe(1);
+      expect(out, name).toEqual([]);
+      expect(caught.message, name).not.toContain("\x1b");
+      expect(caught.message, name).not.toContain("evil");
+      expect(caught.message, name).toMatch(/do not run reset-label again/i);
+      if (check.noStatus) expect(calls.map((c) => c[0]), name).not.toContain("status");
+      if (check.expectText) expect(caught.message, name).toContain(check.expectText);
+    }
+  });
+
+  // Wire main(["reset-label", ...]) through resetLabelCmd against Bun.serve fakeWorker (mirrors windowViaMain)
+  async function resetLabelViaMain({ editStatus, editReset, argv = ["reset-label", "--label", "prd", "--expect-kek-version", "1"], answer = "reset prd" } = {}) {
+    const env = makeEnv();
+    const pair = { full: await newKeyPair(), lock: await newKeyPair() };
+    ADMIN_KEYS.full = pair.full.pubB64;
+    ADMIN_KEYS.lock = pair.lock.pubB64;
+    const home = keyHome();
+    putKey(join(home, NAME.full), pair.full);
+    const fullKey = await loadPrivateKey(join(home, NAME.full));
+    expect((await call(env, await adminRequest("window", windowBody({ label: "prd", "pin-ipv4": IP }), fullKey, { base: BASE }))).status).toBe(200);
+    expect((await enroll(env, await genKey(), { label: "prd", ip: IP })).status).toBe(200);
+    const fw = fakeWorker(env, {
+      edit: (path, r) => {
+        if (path === "/v1/admin/status" && editStatus) return editStatus(r);
+        if (path === "/v1/admin/reset-label" && editReset && r.status === 200) return Response.json(editReset(structuredClone(r.json)));
+        return null;
+      },
+    });
+    const asked = [];
+    try {
+      const io = await withProcessEnv({ KEYWARD_HOME: home, KEYWARD_URL: undefined }, () =>
+        routeOrigin(fw.url, () => captureIo(() => main(argv, { tty: async (q) => (asked.push(q), answer) }))),
+      );
+      return { ...io, seen: fw.seen, asked };
+    } finally {
+      fw.srv.stop(true);
+    }
+  }
+
+  test("main reset-label: end-to-end wiring via resetLabelCmd (happy path, remoteJson escaping, tampered status, post-reset status 401 stays exit 1)", async () => {
+    const note = "x\u009b31my\u007fz\u2028w\u061cv";
+    const ok = await resetLabelViaMain({ editReset: (j) => ({ ...j, note }) });
+    expect(ok.e).toBeUndefined();
+    expect(ok.seen).toEqual(["/v1/admin/reset-label", "/v1/admin/status"]);
+    expect(ok.asked).toEqual(['Type "reset prd" to delete the KEK for prd: ']);
+    const outText = ok.stdout.join("\n");
+    expect(outText).toContain("x\\u009b31my\\u007fz\\u2028w\\u061cv");
+    expect(JSON.parse(outText)).toMatchObject({ reset: true, previous_kek_version: 1, next_kek_version: 2, note });
+
+    // Tampered post-reset status exits 1 with empty stdout
+    const tampered = await resetLabelViaMain({
+      editStatus: (r) => {
+        const j = structuredClone(r.json);
+        j.labels.find((l) => l.label === "prd").has_kek = true;
+        return Response.json(j);
+      },
+    });
+    expect(tampered.e).toBeInstanceOf(AdminError);
+    expect(exitCodeFor(tampered.e)).toBe(1);
+    expect(tampered.stdout).toEqual([]);
+    expect(tampered.seen).toEqual(["/v1/admin/reset-label", "/v1/admin/status"]);
+
+    // 401 on post-reset status stays exit 1 AdminError (no rotation hint)
+    const status401 = await resetLabelViaMain({
+      editStatus: () => Response.json({ error: "refused", reason: "signature" }, { status: 401 }),
+    });
+    expect(status401.e).toBeInstanceOf(AdminError);
+    expect(status401.e).not.toBeInstanceOf(AdminRefusal);
+    expect(exitCodeFor(status401.e)).toBe(1);
+    expect(status401.e.hint).toBeUndefined();
+    expect(status401.stdout).toEqual([]);
+  });
+
+  test("resetLabelCore: phase-split SignalSource handling (prompt vs in-flight POST vs post-reset status)", async () => {
+    const makeSig = () => {
+      const ee = new EventEmitter();
+      return { ee, signals: { on: (s, h) => ee.on(s, h), off: (s, h) => ee.off(s, h) } };
+    };
+
+    // 1. SIGINT at prompt -> exit 130 with "nothing sent"
+    {
+      const { ee, signals } = makeSig();
+      const codes = [];
+      const msgs = [];
+      const origErr = console.error;
+      console.error = (...a) => msgs.push(a.join(" "));
+      try {
+        const { d, out } = mkDeps({
+          signals,
+          exit: (c) => {
+            codes.push(c);
+            throw new Error(`EXIT:${c}`);
+          },
+          attend: async () => {
+            ee.emit("SIGINT", "SIGINT");
+            await new Promise(() => {});
+          },
+        });
+        await expect(resetLabelCore(d)).rejects.toThrow("EXIT:130");
+        expect(out).toEqual([]);
+        expect(codes).toEqual([130]);
+        expect(msgs.join("\n")).toContain("nothing sent");
+      } finally {
+        console.error = origErr;
+      }
+    }
+
+    // 2. SIGINT during POST -> held until POST settles, exit 130, empty stdout, status-check warning
+    {
+      const { ee, signals } = makeSig();
+      const codes = [];
+      const msgs = [];
+      let postSettled = false;
+      const origErr = console.error;
+      console.error = (...a) => msgs.push(a.join(" "));
+      try {
+        const { d, out, calls } = mkDeps({
+          signals,
+          exit: (c) => {
+            codes.push(c);
+            throw new Error(`EXIT:${c}`);
+          },
+          send: async (b) => {
+            calls.push(["send", b]);
+            ee.emit("SIGINT", "SIGINT");
+            await Promise.resolve();
+            await Promise.resolve();
+            expect(codes).toEqual([]); // deferred until POST settles
+            postSettled = true;
+            return { reset: true, previous_kek_version: 1, next_kek_version: 2 };
+          },
+        });
+        await expect(resetLabelCore(d)).rejects.toThrow("EXIT:130");
+        expect(postSettled).toBe(true);
+        expect(calls.map((c) => c[0])).toEqual(["attend", "send"]);
+        expect(out).toEqual([]);
+        expect(codes).toEqual([130]);
+        expect(msgs.join("\n")).not.toContain("nothing sent");
+        expect(msgs.join("\n")).toMatch(/keyward-admin status/);
+      } finally {
+        console.error = origErr;
+      }
+    }
+
+    // 3. SIGINT during post-reset status read-back -> exit 130, empty stdout, "already returned 200", NEVER "nothing sent"
+    {
+      const { ee, signals } = makeSig();
+      const codes = [];
+      const msgs = [];
+      const origErr = console.error;
+      console.error = (...a) => msgs.push(a.join(" "));
+      try {
+        const { d, out } = mkDeps({
+          signals,
+          exit: (c) => {
+            codes.push(c);
+            throw new Error(`EXIT:${c}`);
+          },
+          status: async () => {
+            ee.emit("SIGINT", "SIGINT");
+            await new Promise(() => {});
+          },
+        });
+        await expect(resetLabelCore(d)).rejects.toThrow("EXIT:130");
+        expect(out).toEqual([]);
+        expect(codes).toEqual([130]);
+        expect(msgs.join("\n")).toContain("already returned 200");
+        expect(msgs.join("\n")).not.toContain("nothing sent");
+      } finally {
+        console.error = origErr;
+      }
+    }
+  });
+
+  test("HELP and README document reset-label accurately after ack-recovery, in rotation lists, and outside Agent-safe first sentence", () => {
+    const ackIdx = HELP.indexOf("  ack-recovery ");
+    const rstIdx = HELP.indexOf("  reset-label ");
+    const preIdx = HELP.indexOf("  preflight ");
+    expect(ackIdx).toBeGreaterThan(-1);
+    expect(rstIdx).toBeGreaterThan(ackIdx);
+    expect(preIdx).toBeGreaterThan(rstIdx);
+    expect(HELP).toContain("reset-label --label L --expect-kek-version <N|none> [--reason TEXT]");
+    const rstEntry = HELP.slice(rstIdx, preIdx);
+    expect(rstEntry).toMatch(/delete the label's KEK/);
+    expect(rstEntry).toMatch(/no PII or secrets/);
+    const safe = HELP.slice(HELP.indexOf("Agent-safe"));
+    expect(firstSentence(safe)).not.toMatch(/reset-label/);
+
+    const readme = readFileSync(join(import.meta.dir, "../../README.md"), "utf8");
+    expect(readme).toContain("`status`, `lock`, `window`, `arm`, `ack-recovery`, `reset-label`");
+    expect(readme).toContain("`window`, `lock`, `arm`, `status`, `ack-recovery`, `reset-label`");
+    expect(readme).not.toContain("tracked in #13895");
   });
 });
 
