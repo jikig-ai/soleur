@@ -136,7 +136,7 @@ The row's "(none)" predates the job's `environment: infra-privileged` binding.
 | `apply-deploy-pipeline-fix.yml::apply` | push, workflow_dispatch | (none) | `DOPPLER_TOKEN` tf-var, R2 state `AWS_*` | **write** | **B** |
 | `apply-github-infra.yml::apply` | push, workflow_dispatch | (none) | `DOPPLER_TOKEN` tf-var, R2 state `AWS_*`, inline App-key mint (`GITHUB_APP_ID` / `GITHUB_APP_PRIVATE_KEY`) | **write** | **B** — apply plus an App key |
 | `apply-git-data-root-key.yml::apply` | workflow_dispatch | **`web-platform-infra-apply`** | `DOPPLER_TOKEN`, tf-var, `HCLOUD_TOKEN`, `api.hetzner.cloud`, R2 state `AWS_*` | **write** | **B** — apply of the root-key root |
-| `apply-ci-ssh-key-root.yml::apply` (#13786) | workflow_dispatch | **`web-platform-infra-apply`** | `DOPPLER_TOKEN_TF` tf-var & `bc_curl` 0-token teardown check (loader `doppler-token-tf: true`), R2 state `GIT_DATA_ROOT_STATE_*` only, `DOPPLER_TOKEN` for four named `prd_terraform` reads: three Terraform inputs (`CF_API_TOKEN`, `CF_ACCOUNT_ID`, `CF_ZONE_ID`) plus `CF_TUNNEL_ID` for the C2 gate, whose library also reads `CF_API_TOKEN` itself | **write** — apply or precondition-checked teardown | **B** — apply / teardown of the superseded ci-ssh key root |
+| RETIRED 2026-12-16 (Track B PR B): `apply-ci-ssh-key-root.yml::apply` (#13786) | deleted after live teardown run `49782295370` (`deleted=8 remaining=0`) | (none — deleted) | none — retired after Track A (`soleur-ssh-bridge/prd`, `#10582` CLOSED) superseded Track B and teardown destroyed all 8 resources | **retired** | **B (retired)** |
 | `git-data-rung2-rehearsal.yml::rehearse` | workflow_dispatch | **`web-platform-infra-apply`** | `DOPPLER_TOKEN` tf-var, `HCLOUD_TOKEN`, `api.hetzner.cloud`, R2 state `AWS_*` | **write** | **B** — applies the rehearsal root |
 | `git-data-rung2-rehearsal.yml::teardown` | workflow_dispatch (`needs: rehearse`, `if: always()`) | **`infra-privileged`** | `DOPPLER_TOKEN` tf-var, `HCLOUD_TOKEN`, `api.hetzner.cloud`, R2 state `AWS_*` | **write** — `terraform destroy` of the rehearsal root | **B** — destroys against the privileged state bucket; no reviewer, so teardown never waits on a second approval |
 | `apply-sentry-infra.yml::plan_pr` | **pull_request** | (none) | `DOPPLER_TOKEN` → `prd_terraform`, R2 state `AWS_*` | **read** — plan only | **A work on Tier-B credentials.** PR-reachable, so it must not hold a Tier-B secret: it takes the same split as `infra-validation::plan` — `-refresh=false`, placeholders, `github.token` |
@@ -166,7 +166,14 @@ operator authorizes the change in the App or installation settings
 (`hr-menu-option-ack-not-prod-write-auth`). Verify (agent): dispatch `apply-github-infra.yml` from
 `main` and find `app=soleur-infra` in the `app-token` notice.
 
-*Dated note, 2026-12-13 (#13786), on `apply-ci-ssh-key-root.yml::apply`:* the `GIT_DATA_ROOT_STATE_*` pair now
+*Dated note, 2026-12-16 (Track B decommission PR B, #13786, #14105):* Live teardown completed on 2026-12-16 in run
+`49782295370` (`SOLEUR_CI_SSH_KEY_ROOT_TEARDOWN result=destroyed deleted=8 remaining=0`, `soleur-ci-ssh` absent,
+Cloudflare `ssh.soleur.ai` back to precedence 1 only). Track B PR B deleted `apps/web-platform/infra/ci-ssh-key-root/`,
+`.github/workflows/apply-ci-ssh-key-root.yml`, `apps/web-platform/infra/ci-ssh-key-root.test.sh`, and its census/guard
+rows; `GIT_DATA_ROOT_STATE_*` again guards `git-data-root-key` alone. The historical 2026-12-13 / 2026-12-15 notes
+below are retained for audit history.
+
+*Dated note, 2026-12-13 (#13786), on `apply-ci-ssh-key-root.yml::apply` (historical — retired 2026-12-16):* the `GIT_DATA_ROOT_STATE_*` pair now
 guards **two** roots, `git-data-root-key` and `ci-ssh-key-root`, both in `soleur-terraform-state-privileged`. Rotating
 the pair touches both: dispatch both workflows from `main` after the new pair is set, before the old one is deleted.
 The extract step reads only that pair, never the loader's `AWS_*` alias and never `prd_terraform` (census row G1i-ck).
