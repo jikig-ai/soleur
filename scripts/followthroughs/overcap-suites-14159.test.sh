@@ -476,7 +476,14 @@ cat > "$FIXTURE_DIR/runs.json" <<'JSON'
 ]}
 JSON
 for r in 9005 9004 9003 9002 9001; do mk_qualifying_run "$r" 320000 350000 25000 90000; done
-expect_rc "pull_request and in_progress runs filtered out -> NOT YET" 2
+cases=$((cases + 1))
+run_probe
+if [ "$LAST_RC" = "2" ] && grep -qF 'only 3 qualifying' <<<"$LAST_OUT" \
+   && ! grep -qF 'STUB-UNEXPECTED:' "$FIXTURE_DIR/calls.log"; then
+  pass "pull_request and in_progress runs both filtered out (only 3 qualifying) -> NOT YET (rc=2)"
+else
+  fail "event/status filter: rc=$LAST_RC out=$(printf '%s' "$LAST_OUT" | tail -4)"
+fi
 
 # Case 19: exact boundary 600000 ms median passes -> PASS (0)
 setup; mk_tsvs clean
@@ -575,7 +582,15 @@ cat > "$FIXTURE_DIR/runs.json" <<'JSON'
   {"id": "../evil", "created_at": "2099-06-05T00:00:00Z", "conclusion": "success", "event": "merge_group", "status": "completed"}
 ]}
 JSON
-expect_rc "traversal-shaped run id rejected -> CANNOT ESTABLISH" 3
+cases=$((cases + 1))
+run_probe
+if [ "$LAST_RC" = "3" ] && grep -qF "non-numeric workflow run id '../evil'" <<<"$LAST_OUT" \
+   && ! grep -qF '/artifacts' "$FIXTURE_DIR/calls.log" \
+   && ! grep -qF 'STUB-UNEXPECTED:' "$FIXTURE_DIR/calls.log"; then
+  pass "traversal-shaped run id rejected before artifacts API call -> CANNOT ESTABLISH (rc=3)"
+else
+  fail "traversal-shaped run id: rc=$LAST_RC out=$(printf '%s' "$LAST_OUT" | tail -4)"
+fi
 
 # Case 26: malformed 1-column exemption TSV row rejected fail-closed -> CANNOT ESTABLISH (3)
 setup; mk_tsvs bad-exempt

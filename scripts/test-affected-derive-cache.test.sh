@@ -443,7 +443,7 @@ git -C "$FX3" init -q
 for _cf in scripts/test-all.sh scripts/lib/test-affected-paths.sh scripts/lib/test-relevance-paths.sh scripts/lib/test-affected-derive-cache.sh; do
   printf 'marker v1\n' > "$FX3/$_cf"
 done
-printf 'bash\tlib/dep.sh\ngrep -q "^find\t/proc\t.*\t-lname\t/dev/dm-3\t" /dev/null\n' > "$FX3/tab-suite.test.sh"
+printf 'bash\tlib/dep.sh\nbash -c '\''grep -q "^find\t/proc\t.*\t-lname\t/dev/dm-3\t" /dev/null'\''\n' > "$FX3/tab-suite.test.sh"
 : > "$FX3/lib/dep.sh"
 _t19a="$(cache_run "$FX3" "_affected_classify_cached tabsuite bash tab-suite.test.sh; printf 'BAD=%d\n' \"\${_ADC_REC_BAD:-0}\"; $_SNAP" 2>/dev/null)"
 _t19b="$(cache_run "$FX3" "_affected_classify_cached tabsuite bash tab-suite.test.sh; $_SNAP" 2>/dev/null)"
