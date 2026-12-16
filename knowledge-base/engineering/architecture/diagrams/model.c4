@@ -534,7 +534,7 @@ model {
         description "EU-pinned R2 bucket storing pre-redacted Factory evidence with 30d/90d lifecycle rules and 30d SHA-256 erased-tenant tombstones (erased-tenants-30d). Synthetic staging data only while PA-42 remains NOT LIVE."
       }
       factoryStateStore = database "Factory State Store" {
-        technology "Supabase EU Postgres (migration 204 — SHAPE_IV RPC-only)"
+        technology "Supabase EU Postgres (migrations 204–205 — SHAPE_IV RPC-only)"
         description "Dark, zero-row strict-RLS tables (factory_runs, factory_approvals, factory_action_intents) accessed solely via service_role-only SECURITY DEFINER RPCs for durable RunState OCC and ADR-309 typed approvals + AuthorizedActionIntent records (PA-42 NOT LIVE)."
       }
     }
@@ -555,7 +555,7 @@ model {
   platform.webapp.api -> platform.infra.factoryOrchestrator "Art. 17 solo-workspace erasure & active-run cancel via 9-field PRIVACY_HMAC_SECRET (disabled no-op while PA-42 NOT LIVE; Art. 15 manifest client staged in factory-orchestrator-privacy.ts)" { technology "HTTPS + HMAC-SHA256" }
   platform.infra.factoryOrchestrator -> platform.infra.factoryArtifactStore "Writes pre-redacted evidence & 30d SHA-256 erased-tenant tombstones" { technology "Cloudflare R2 EU binding" }
   platform.infra.factoryOrchestrator -> platform.infra.factoryStateStore "Persists RunState OCC and ADR-309 approvals/action intents via service_role-only SECURITY DEFINER RPCs (fail-closed 503 when unbound)" { technology "HTTPS PostgREST" }
-  platform.infra.factoryOrchestrator -> platform.infra.tunnel "Gate 3 runner-tunnel-bridge.ts dispatch & /v1/reconcile seam prepared; live staging uses disposable dispatch-staging.soleur.ai until cutover" { technology "HTTPS + CF Access + HMAC-SHA256" }
+  platform.infra.factoryOrchestrator -> cloudflare "Gate 2/3 staging dispatch targets disposable Cloudflare-fronted dispatch-staging.soleur.ai; runner-tunnel-bridge.ts /v1/reconcile seam is prepared offline and isolated from production tunnel.tf until Gate 3 cutover" { technology "HTTPS + CF Access + HMAC-SHA256" }
   platform.infra.factoryOrchestrator -> sentry "Emits allowlisted structured telemetry (zero secrets, hashed tenant IDs)" { technology "HTTPS" }
 
   // ---- External systems (third-party, outside the platform boundary) ------

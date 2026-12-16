@@ -413,31 +413,31 @@ erDiagram
 
 ```yaml
 liveness_signal:
-  what: "Factory Orchestrator Worker /health endpoint (HTTP 200 status=ok, surface=factory-orchestrator-gate2) + Cloudflare Workers observability logs + account-delete Sentry alert surface"
+  what: "Factory Orchestrator Worker /health endpoint (HTTP 200 status=ok, surface=factory-orchestrator-gate2) + Cloudflare Workers Logs + account-delete Sentry capture surface (steps 3.9995 & 3.9996)"
   cadence: "per-request (health probe on demand; account-delete and privacy endpoints emit per invocation)"
-  alert_target: "Sentry web-platform project (feature=account-delete, op=factory-orchestrator-erasure / factory-orchestrator-db-erasure) and Cloudflare Workers Logs (Layer 1/Layer 2 per hr-observability-layer-citation)"
+  alert_target: "Layer 2 (pino -> Sentry mirror via reportSilentFallback) on web-platform (feature=account-delete, op=factory-orchestrator-erasure / factory-orchestrator-db-erasure) and Cloudflare Workers Logs (not yet alert-routed while PA-42 remains NOT LIVE; Sentry/Better Stack alert routing tracked under #14038 Gate 3 live activation)"
   configured_in: "apps/factory-orchestrator/worker/src/index.ts (GET /health), apps/factory-orchestrator/infra/worker.tf (observability.enabled=true, invocation_logs=false), apps/web-platform/server/account-delete.ts (reportSilentFallback)"
 
 error_reporting:
-  destination: "Sentry web-platform via SENTRY_DSN (reportSilentFallback(null, ...), Layer 1) and structured JSON Workers telemetry via apps/factory-orchestrator/worker/src/telemetry.ts (Layer 2)"
-  fail_loud: "HTTP 503 { reason: run_repo_not_configured | privacy_not_configured | art17_purge_incomplete } on Factory Worker; { success: false, error: 'Account deletion failed at factory-orchestrator-erasure...' } + Sentry capture on web-platform"
+  destination: "Layer 2 (pino -> Sentry mirror via reportSilentFallback(null, ...)) on web-platform and structured JSON telemetry via apps/factory-orchestrator/worker/src/telemetry.ts to Cloudflare Workers Logs"
+  fail_loud: "HTTP 503 { reason: run_repo_not_configured | privacy_not_configured | art17_purge_incomplete } or 409 { reason: tenant_erase_refused } on Factory Worker; { success: false, error: 'Account deletion failed. Please try again.' } + Layer 2 reportSilentFallback Sentry capture on web-platform"
 
 failure_modes:
   - mode: "Supabase PostgREST unreachable or FACTORY_SUPABASE_* unbound on Factory Worker"
     detection: "In-worker structured telemetry event (code=run_repo_not_configured / supabase_rpc_error, hashed tenantId) + HTTP 503 response on /v1/callbacks/stage and /v1/privacy/tenants/:id/erase"
-    alert_route: "Cloudflare Workers Logs + caller Sentry capture (feature=account-delete)"
+    alert_route: "un-routed (PA-42 NOT LIVE; Cloudflare Workers Logs + Layer 2 web-platform Sentry capture; Gate 3 live alert routing tracked under #14038)"
   - mode: "Half-configured FACTORY_ORCHESTRATOR_URL / PRIVACY_HMAC_SECRET on web-platform"
-    detection: "reportSilentFallback(null, { feature: 'account-delete', op: 'factory-orchestrator-erasure', tags: { erasure_outcome: 'factory_privacy_half_configured' } })"
-    alert_route: "Sentry web-platform project alert"
-  - mode: "Factory Art. 17 erasure returns 503 art17_purge_incomplete after bounded retries"
-    detection: "In-worker art17_purge_incomplete event (deletedCount, residualCount, tenantIdHash) + web-platform reportSilentFallback(null, { feature: 'account-delete', op: 'factory-orchestrator-erasure', tags: { erasure_outcome: 'art17_purge_incomplete' } })"
-    alert_route: "Sentry web-platform project alert + fail-closed abort before auth.admin.deleteUser"
+    detection: "reportSilentFallback(null, { feature: 'account-delete', op: 'factory-orchestrator-erasure', tags: { erasure_outcome: 'factory_privacy_half_configured' } }) at step 3.9995"
+    alert_route: "un-routed (PA-42 NOT LIVE; captured in Layer 2 Sentry web-platform project; dedicated Sentry alert rule tracked under #14038)"
+  - mode: "Factory Art. 17 erasure returns 503 art17_purge_incomplete or Postgres erase/scrub fails (steps 3.9995 / 3.9996)"
+    detection: "In-worker art17_purge_incomplete event (phase, cause, errName, deletedCount, pagesScanned, tenantIdHash) + web-platform Layer 2 reportSilentFallback(null, { feature: 'account-delete', op: 'factory-orchestrator-erasure' | 'factory-orchestrator-db-erasure' })"
+    alert_route: "un-routed (PA-42 NOT LIVE; fail-closed abort before auth.admin.deleteUser + Layer 2 Sentry capture; dedicated Sentry alert rule tracked under #14038)"
   - mode: "Stale executionEpoch or erased-tenant callback races parked Workflow"
     detection: "In-worker structured refusal (409 stale_execution_epoch / 410 tenant_erased) + commitTerminalOutcome isTenantErased guard"
-    alert_route: "Cloudflare Workers Logs (Layer 2)"
+    alert_route: "un-routed (PA-42 NOT LIVE; Cloudflare Workers Logs; Gate 3 live alert routing tracked under #14038)"
 
 logs:
-  where: "Cloudflare Workers Logs (apps/factory-orchestrator/infra/worker.tf observability.enabled=true, invocation_logs=false — zero raw bodies/headers) and apps/web-platform pino JSON stdout mirrored to Better Stack / Sentry (Layer 1/Layer 2; zero SSH required)"
+  where: "Cloudflare Workers Logs (apps/factory-orchestrator/infra/worker.tf observability.enabled=true, invocation_logs=false — zero raw bodies/headers) and Layer 1/Layer 2 web-platform pino JSON stdout mirrored to Better Stack / Sentry (zero SSH required)"
   retention: "Cloudflare Workers Logs retention per Workers Paid plan; web-platform Sentry 90d / Better Stack per DPD §2.3(m)"
 
 discoverability_test:

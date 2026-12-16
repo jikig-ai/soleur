@@ -120,7 +120,8 @@ views {
     style element.tag == #external {
       color muted
     }
-    autoLayout TopBottom
+    // Explicit rank/node spacing (150 150) prevents the Graphviz WASM triangulation crash that silently dropped views.containers.
+    autoLayout TopBottom 150 150
   }
 
   // ---- C4 L3: Soleur Plugin components (drill-down target of `plugin`) ---
