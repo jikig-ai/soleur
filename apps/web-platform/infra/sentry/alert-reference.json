@@ -1376,6 +1376,55 @@
     "triggerConditions": [],
     "triggerLogicType": "single"
   },
+  "egress-chain-refused": {
+    "actionFilters": [
+      {
+        "actions": [
+          {
+            "fallthroughType": "ActiveMembers",
+            "targetIdentifier": null,
+            "targetType": "issue_owners",
+            "type": "email"
+          }
+        ],
+        "conditions": [
+          {
+            "comparison": {
+              "key": "feature",
+              "match": "eq",
+              "value": "egress-chain"
+            },
+            "type": "tagged_event"
+          },
+          {
+            "comparison": {
+              "key": "op",
+              "match": "eq",
+              "value": "chain-refused"
+            },
+            "type": "tagged_event"
+          },
+          {
+            "comparison": {
+              "key": "stage",
+              "match": "in",
+              "value": "mint-failed,spawn-failed"
+            },
+            "type": "tagged_event"
+          }
+        ],
+        "logicType": "all"
+      }
+    ],
+    "detectorIds": [
+      "1213799"
+    ],
+    "enabled": true,
+    "frequency": 54,
+    "name": "egress-chain-refused",
+    "triggerConditions": [],
+    "triggerLogicType": "single"
+  },
   "gh-pages-cert-reissue-failed": {
     "actionFilters": [
       {

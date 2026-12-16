@@ -197,6 +197,17 @@ export interface DeleteAccountResult {
  *                             is not FK-driven; this step exists to erase the
  *                             action text and the solo-workspace rows now, and to
  *                             settle live requests.
+ *   5.17 erase-credential-broker-b1-b11-user —
+ *                             erase_credential_broker_b1_b11_user RPC (migration
+ *                             202, #11637 PR-3c, PA-43). Deletes the user's rows
+ *                             in credential_broker_b1_personnel and
+ *                             credential_broker_b11_notices (with ON DELETE
+ *                             CASCADE as DB backstop) AND deletes any memberless
+ *                             solo credential_broker_b1_workspaces row
+ *                             (workspace_id = user_id; the workspace row survives
+ *                             erasure per mig 065) while keeping multi-member
+ *                             workspaces intact. Runs after 5.7/5.16 and before
+ *                             step 6. Idempotent; failure aborts before auth-delete.
  *   6. auth             — auth.admin.deleteUser(); FK cascade handles
  *                         public.users and all children atomically.
  *
@@ -1551,6 +1562,39 @@ export async function deleteAccount(
       message: "anonymise_approval_request threw — aborting deletion (Art. 17)",
     });
     return { success: false, error: "Account deletion failed at anonymise-approval-request. Please try again." };
+  }
+
+  // 3.999 Erase credential broker B-1 / B-11 rows for this user (migration 202,
+  //       #11637 PR-3c, step 5.17, AC-C1 / AC-L10). Both user_id FKs carry
+  //       ON DELETE CASCADE as a DB backstop; this explicit step deletes
+  //       credential_broker_b1_personnel, credential_broker_b11_notices, AND any
+  //       memberless solo credential_broker_b1_workspaces row (workspace_id ===
+  //       userId; the orphan workspace row survives erasure per mig 065) while
+  //       leaving multi-member workspaces intact. Runs after step 5.7
+  //       (anonymise_workspace_members) and step 5.16, before auth-delete.
+  //       Idempotent; failure aborts before auth-delete so a retry re-runs it.
+  try {
+    const { error: eraseBrokerErr } = await service.rpc(
+      "erase_credential_broker_b1_b11_user",
+      { p_user_id: userId },
+    );
+    if (eraseBrokerErr) {
+      reportSilentFallback(null, {
+        feature: "account-delete",
+        op: "erase-credential-broker-b1-b11-user",
+        extra: { userId, code: typeof eraseBrokerErr.code === "string" ? eraseBrokerErr.code : undefined },
+        message: "erase_credential_broker_b1_b11_user failed — aborting deletion (Art. 17)",
+      });
+      return { success: false, error: "Account deletion failed at erase-credential-broker-b1-b11-user. Please try again." };
+    }
+  } catch (err) {
+    reportSilentFallback(null, {
+      feature: "account-delete",
+      op: "erase-credential-broker-b1-b11-user",
+      extra: { userId, errName: err instanceof Error ? err.name : typeof err },
+      message: "erase_credential_broker_b1_b11_user threw — aborting deletion (Art. 17)",
+    });
+    return { success: false, error: "Account deletion failed at erase-credential-broker-b1-b11-user. Please try again." };
   }
 
   // 4. Delete auth record — FK cascade handles public.users and all children

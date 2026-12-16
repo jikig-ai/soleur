@@ -35,10 +35,13 @@ import net from "node:net";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import pino from "pino";
+
 import { CREDENTIAL_VEND_TOOL } from "@/server/approval/tools";
 import { canonicalizeVendAction, computeActionHashWithKey } from "@/server/approval/canonical";
 import { BROKER_TOKEN_PERMISSIONS } from "@/server/credential-broker/session-scope";
 import { GITHUB_INJECT_HOSTS } from "@/server/credential-broker/inject-hosts";
+import logger from "@/server/logger";
 import {
   CHAIN_DEAD_TEXT,
   disposeEgressChain,
@@ -200,6 +203,17 @@ function startUpstream(gitRoot: string, fixture: string): Promise<http2.Http2Sec
           bodyCarriesStandIn: [...S.secrets].some((s) => s.startsWith("soleur-stand-in-") && body.includes(s)),
           urlCarriesStandIn: [...S.secrets].some((s) => s.startsWith("soleur-stand-in-") && req.url.includes(s)),
         });
+        if (req.url.includes("/b3-force-502/")) {
+          res.writeHead(502, { "content-type": "text/plain" });
+          res.end("upstream bad gateway");
+          return;
+        }
+        if (req.url.includes("/b3-force-reset/")) {
+          if (res.stream) {
+            if (!res.stream.closed && !res.stream.destroyed) res.stream.close(http2.constants.NGHTTP2_INTERNAL_ERROR);
+          } else req.socket.destroy();
+          return;
+        }
         if (host === "github.com" && /^\/o\/r(\.git)?\//.test(req.url)) return gitBackend(req, res, body, gitRoot, fixture);
         res.writeHead(200, { "content-type": "application/json" });
         res.end(JSON.stringify({ full_name: "o/r", name: "r", host }));
@@ -590,6 +604,116 @@ ROWS["core-dump-limits"] = async ({ main: c }) => {
   const observed = { hook: c.hookPid > 0 ? coreLimit(c.hookPid) : null, injector: c.injectorPid > 0 ? coreLimit(c.injectorPid) : null };
   const zero = (l: string | null) => l !== null && l.startsWith("Max core file size 0 0");
   return { verdict: verdict(zero(observed.hook) && zero(observed.injector)), expected: { hook: "Max core file size 0 0", injector: "Max core file size 0 0" }, observed };
+};
+
+/**
+ * Gate B-3 item 13(a) (PR-3c #11637, CTO T6, CLO L-3c-5, Guard 5):
+ * Taps the production `server/logger.ts` stream at `debug` level while driving real egress-injector traffic carrying unique
+ * path/query sentinels across an allowlisted read, a refused off-allowlist request, and stub upstream errors (502 and
+ * socket reset) through `pipeScrubbedLines`. Asserts non-vacuously >= 1 `child-line` captured, closed B-4 keys only on
+ * every `child-line`, and zero sentinel/token/stand-in leakage at any log level.
+ */
+const ALLOWED_CHILD_LINE_KEYS = new Set([
+  "level",
+  "time",
+  "pid",
+  "hostname",
+  "context",
+  "msg",
+  "feature",
+  "op",
+  "session",
+  "generation",
+  "stream",
+  "child_level",
+  "host",
+  "status",
+  "method",
+]);
+ROWS["b3-real-output-scrub"] = async ({ main: c }) => {
+  const pathSentinel = `B3REALPATH${randomBytes(8).toString("hex")}`;
+  const querySentinel = `B3REALQUERY${randomBytes(8).toString("hex")}`;
+  const prevLevel = logger.level;
+  const stream = (logger as unknown as Record<symbol, { write?: (chunk: string) => unknown }>)[pino.symbols.streamSym];
+  if (!stream || typeof stream.write !== "function") {
+    return { verdict: "error", error: "server/logger.ts pino stream is unavailable for tapping" };
+  }
+  const origWrite = stream.write.bind(stream);
+  const rawLines: string[] = [];
+  logger.level = "debug";
+  stream.write = (chunk: string) => {
+    for (const line of String(chunk).split("\n")) {
+      if (line.trim()) rawLines.push(line);
+    }
+    return origWrite(chunk);
+  };
+  let allowlistedStatus = 0;
+  let refusedStatus = 0;
+  let err502Status = 0;
+  let errResetStatus = 0;
+  try {
+    resetRecords();
+    resetStore(c);
+    const allowlisted = await curl(c, `https://api.github.com/repos/o/r/contents/${pathSentinel}?q=${querySentinel}`, ["-H", `Authorization: token ${c.standIn}`]);
+    allowlistedStatus = allowlisted.status;
+    const refused = await curl(c, `https://api.github.com/repos/someone-else/${pathSentinel}?q=${querySentinel}`, ["-H", `Authorization: token ${c.standIn}`]);
+    refusedStatus = refused.status;
+    const err502 = await curl(c, `https://api.github.com/repos/o/r/b3-force-502/${pathSentinel}?q=${querySentinel}`, ["-H", `Authorization: token ${c.standIn}`]);
+    err502Status = err502.status;
+    const errReset = await curl(c, `https://api.github.com/repos/o/r/b3-force-reset/${pathSentinel}?q=${querySentinel}`, ["-H", `Authorization: token ${c.standIn}`], 10);
+    errResetStatus = errReset.status;
+    // Allow piped child stdout/stderr lines to flush through pipeScrubbedLines into pino.
+    await sleep(300);
+  } finally {
+    stream.write = origWrite;
+    logger.level = prevLevel;
+  }
+
+  const parsed: Record<string, unknown>[] = [];
+  for (const line of rawLines) {
+    try {
+      const obj = JSON.parse(line);
+      if (obj && typeof obj === "object" && !Array.isArray(obj)) parsed.push(obj as Record<string, unknown>);
+    } catch {
+      // Non-JSON line (still scanned for sentinels below).
+    }
+  }
+  const childLines = parsed.filter((o) => o.op === "child-line");
+  const badKeys = childLines.flatMap((o) => Object.keys(o).filter((k) => !ALLOWED_CHILD_LINE_KEYS.has(k)));
+  const badHosts = childLines
+    .map((o) => o.host)
+    .filter((h) => h !== undefined && h !== "other" && !(GITHUB_INJECT_HOSTS as readonly string[]).includes(String(h)));
+  const needles = [pathSentinel, querySentinel, c.decoy, c.standIn].map((n) => n.toLowerCase());
+  const leakedCount = rawLines.filter((l) => {
+    const lower = l.toLowerCase();
+    return needles.some((n) => lower.includes(n));
+  }).length;
+
+  const observed = {
+    allowlistedStatus,
+    refusedStatus,
+    err502Status,
+    errResetStatus,
+    capturedTotalLines: rawLines.length,
+    childLineCount: childLines.length,
+    badKeys: [...new Set(badKeys)],
+    badHosts: badHosts.map(String),
+    leakedCount,
+  };
+  const ok =
+    allowlistedStatus === 200 &&
+    refusedStatus !== 200 &&
+    err502Status === 502 &&
+    errResetStatus !== 200 &&
+    childLines.length >= 1 &&
+    badKeys.length === 0 &&
+    badHosts.length === 0 &&
+    leakedCount === 0;
+  return {
+    verdict: verdict(ok),
+    expected: { allowlistedStatus: 200, refusedStatus: "not 200", err502Status: 502, errResetStatus: "not 200", childLineCount: ">= 1", badKeys: [], badHosts: [], leakedCount: 0 },
+    observed,
+  };
 };
 
 /** AC-B11, AC-L3, Q6, ADR-325 item 4: what each process holds in its env and argv. */
@@ -1024,7 +1148,7 @@ ROWS["pc-release-download"] = async () => {
   }
 };
 
-const MAIN_ROWS = ["chain-live", "core-dump-limits", "process-env-argv", "read-vends-c15", "f95-stand-in-position", "off-allowlist-refused", "g8-host-mismatch", "empty-header-map", "type-file-reread",
+const MAIN_ROWS = ["chain-live", "core-dump-limits", "b3-real-output-scrub", "process-env-argv", "read-vends-c15", "f95-stand-in-position", "off-allowlist-refused", "g8-host-mismatch", "empty-header-map", "type-file-reread",
   "push-approval", "push-over-cap", "tunnel-listen-l20", "bwrap-chain-dir", "rss-budget"];
 const ORDER = [...MAIN_ROWS, "revocation-flag-off", "revocation-web-off", "channel-timeout", "hook-killed-latch", "hook-hung-watchdog", "dispose-web-off",
   "pc-tarball-redirect", "pc-release-download"];

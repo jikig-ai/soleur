@@ -78,6 +78,7 @@ import {
   INJECTOR_FILES,
   isEgressChainLive,
   markChainDead,
+  MAX_CHANNEL_IN_FLIGHT_REQUESTS,
   noteRouteLatched,
   READY_TIMEOUT_MS,
   reapOrphanEgressChains,
@@ -1001,9 +1002,9 @@ describe("chain-refused (F2, R14; memo item 4)", () => {
     reportEgressChainRefused(CID, "spawn-failed");
     reportEgressChainRefused(CID, "scope-empty");
     expect(refusedEvents()).toEqual([
-      { feature: "egress-chain", op: "chain-refused", message: "egress chain refused", tags: { stage: "b1-refused" }, extra: { conversationId: CID, workspaceId: "00000002-0000-4000-8000-000000000002", condition: "pr3c-pending" } },
-      { feature: "egress-chain", op: "chain-refused", message: "egress chain refused", tags: { stage: "mint-failed" }, extra: { conversationId: CID } },
-      { feature: "egress-chain", op: "chain-refused", message: "egress chain refused", tags: { stage: "spawn-failed" }, extra: { conversationId: CID } },
+      { feature: "egress-chain", op: "chain-refused", message: "egress chain refused", tags: { stage: "b1-refused" }, fingerprint: ["egress-chain-refused", "b1-refused"], extra: { conversationId: CID, workspaceId: "00000002-0000-4000-8000-000000000002", condition: "pr3c-pending" } },
+      { feature: "egress-chain", op: "chain-refused", message: "egress chain refused", tags: { stage: "mint-failed" }, fingerprint: ["egress-chain-refused", "mint-failed"], extra: { conversationId: CID } },
+      { feature: "egress-chain", op: "chain-refused", message: "egress chain refused", tags: { stage: "spawn-failed" }, fingerprint: ["egress-chain-refused", "spawn-failed"], extra: { conversationId: CID } },
     ]);
     for (const e of refusedEvents()) expect(Object.values(e.tags ?? {}).join()).not.toContain(CID);
   });
@@ -1624,5 +1625,107 @@ describe("cleanup emitters send an errno code, never the error (CLO L22)", () =>
       { feature: "egress-chain", op: "reap-scan", message: "egress chain reaper could not scan /proc", extra: { code: "EIO", error_class: "Error" } },
     ]);
     noText();
+  });
+});
+
+// ---------------------------------------------------------------------------------------------------------------------------
+// PR-3c: Socketpair in-flight request cap (CTO T4, S-F4 / CLO L31(c)), per-stage chain-refused fingerprint (CTO T5),
+// and Gate B-3 item 13(b) heap/diagnostic flag unit pin (CTO T6, CLO L-3c-5).
+// ---------------------------------------------------------------------------------------------------------------------------
+
+describe("socketpair in-flight request cap (CTO T4, S-F4 / CLO L31(c))", () => {
+  it("caps concurrent requests at MAX_CHANNEL_IN_FLIGHT_REQUESTS = 64, returns immediate error.res too_many_requests, logs warn once, counts in_flight_cap_hits on end line, and stays live", async () => {
+    expect(MAX_CHANNEL_IN_FLIGHT_REQUESTS).toBe(64);
+    const resolvers: Array<() => void> = [];
+    const readFlag = vi.fn(
+      () =>
+        new Promise<{ on: true }>((resolve) => {
+          resolvers.push(() => resolve({ on: true }));
+        }),
+    );
+    await live(world, { channel: channelDeps({ readFlag }) });
+    const gen = egressChainStatus(CID)!.generation;
+
+    // Fill all 64 slots.
+    for (let i = 1; i <= MAX_CHANNEL_IN_FLIGHT_REQUESTS; i += 1) {
+      world.hook.channel.emitFromHook({ v: CHANNEL_PROTOCOL_VERSION, type: "readFlag", id: i });
+    }
+    expect(readFlag).toHaveBeenCalledTimes(MAX_CHANNEL_IN_FLIGHT_REQUESTS);
+
+    // Send 3 excess requests (65, 66, 67): each gets immediate error.res too_many_requests without calling dep.
+    for (let i = 65; i <= 67; i += 1) {
+      world.hook.channel.emitFromHook({ v: CHANNEL_PROTOCOL_VERSION, type: "readFlag", id: i });
+    }
+    expect(readFlag).toHaveBeenCalledTimes(MAX_CHANNEL_IN_FLIGHT_REQUESTS);
+
+    const excessReplies = world.hook.channel.fromDispatcher.filter(
+      (m): m is Extract<DispatcherMessage, { type: "error.res" }> => m.type === "error.res" && m.id >= 65,
+    );
+    expect(excessReplies).toEqual([
+      { v: CHANNEL_PROTOCOL_VERSION, type: "error.res", id: 65, code: "too_many_requests" },
+      { v: CHANNEL_PROTOCOL_VERSION, type: "error.res", id: 66, code: "too_many_requests" },
+      { v: CHANNEL_PROTOCOL_VERSION, type: "error.res", id: 67, code: "too_many_requests" },
+    ]);
+
+    // First excess hit logged as warn once; chain remains live.
+    const capWarns = logged.filter((l) => l.level === "warn" && l.obj.op === "channel-in-flight-cap");
+    expect(capWarns).toEqual([
+      {
+        level: "warn",
+        obj: { feature: "egress-chain", op: "channel-in-flight-cap", session: CID, generation: gen, cap: 64 },
+        msg: "egress chain channel in-flight request cap reached",
+      },
+    ]);
+    expect(isEgressChainLive(CID)).toBe(true);
+
+    // Completing 1 slot frees capacity for a 68th request.
+    resolvers[0]();
+    await Promise.resolve();
+    await Promise.resolve();
+    world.hook.channel.emitFromHook({ v: CHANNEL_PROTOCOL_VERSION, type: "readFlag", id: 68 });
+    expect(readFlag).toHaveBeenCalledTimes(MAX_CHANNEL_IN_FLIGHT_REQUESTS + 1);
+
+    // Disposing logs the 2 subsequent cap hits (66 and 67) on endCounts.in_flight_cap_hits.
+    disposeEgressChain(CID, "web-off");
+    const end = logged.filter((l) => l.obj.op === "chain-ended");
+    expect(end).toEqual([
+      {
+        level: "warn",
+        obj: { feature: "egress-chain", op: "chain-ended", session: CID, generation: gen, cause: "web-off", in_flight_cap_hits: 2 },
+        msg: "egress chain ended",
+      },
+    ]);
+  });
+});
+
+describe("reportEgressChainRefused per-stage fingerprint (CTO T5)", () => {
+  it.each(["b1-refused", "mint-failed", "spawn-failed"] as const)("emits fingerprint ['egress-chain-refused', %s]", (stage) => {
+    reportEgressChainRefused(CID, stage);
+    expect(refusedEvents().at(-1)).toMatchObject({
+      feature: "egress-chain",
+      op: "chain-refused",
+      tags: { stage },
+      fingerprint: ["egress-chain-refused", stage],
+      extra: { conversationId: CID },
+    });
+  });
+});
+
+describe("Gate B-3 item 13(b): zero heap/diagnostic flags and NODE_OPTIONS excluded (CTO T6, CLO L-3c-5)", () => {
+  it("spawned hook argv carries --core=0 and zero --heapsnapshot-*/--report-*/--diagnostic-report* flags, and HOOK_ENV_KEYS excludes NODE_OPTIONS", async () => {
+    const saved = process.env.NODE_OPTIONS;
+    process.env.NODE_OPTIONS = "--heapsnapshot-signal=SIGUSR2 --report-on-fatalerror";
+    try {
+      await live();
+    } finally {
+      if (saved === undefined) delete process.env.NODE_OPTIONS;
+      else process.env.NODE_OPTIONS = saved;
+    }
+    const s = world.spawns[0];
+    expect(s.command).toBe(PRLIMIT_BIN);
+    expect(s.args).toContain("--core=0");
+    expect(s.args.filter((a) => /^--(heapsnapshot|report|diagnostic-report)/i.test(a))).toEqual([]);
+    expect(HOOK_ENV_KEYS as readonly string[]).not.toContain("NODE_OPTIONS");
+    expect(s.options.env.NODE_OPTIONS).toBeUndefined();
   });
 });

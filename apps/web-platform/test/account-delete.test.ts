@@ -1008,6 +1008,88 @@ describe("deleteAccount", () => {
     expect(JSON.stringify(call![1])).not.toContain("network down");
   });
 
+  test("Art. 17 — erase_credential_broker_b1_b11_user runs after member/approval anonymise and before auth-delete (#11637 PR-3c, step 5.17)", async () => {
+    setupSupabaseMocks();
+    const callOrder: string[] = [];
+    let erasedWith: unknown = null;
+
+    mockRpc.mockImplementation(async (name: string, args?: unknown) => {
+      callOrder.push(`rpc:${name}`);
+      if (name === "erase_credential_broker_b1_b11_user") erasedWith = args;
+      return { data: 0, error: null };
+    });
+    mockAuth.admin.deleteUser.mockImplementation(async () => {
+      callOrder.push("auth.deleteUser");
+      return { data: {}, error: null };
+    });
+
+    const result = await deleteAccount("user-123", "test@example.com");
+
+    expect(result.success).toBe(true);
+    expect(erasedWith).toEqual({ p_user_id: "user-123" });
+    const membersIdx = callOrder.indexOf("rpc:anonymise_workspace_members");
+    const approvalIdx = callOrder.indexOf("rpc:anonymise_approval_request");
+    const brokerIdx = callOrder.indexOf("rpc:erase_credential_broker_b1_b11_user");
+    const authIdx = callOrder.indexOf("auth.deleteUser");
+    expect(brokerIdx).toBeGreaterThanOrEqual(0);
+    expect(membersIdx).toBeLessThan(brokerIdx);
+    expect(approvalIdx).toBeLessThan(brokerIdx);
+    expect(brokerIdx).toBeLessThan(authIdx);
+  });
+
+  test("Art. 17 — erase_credential_broker_b1_b11_user failure aborts cascade BEFORE auth-delete (#11637 PR-3c)", async () => {
+    setupSupabaseMocks();
+
+    mockRpc.mockImplementation(async (name: string) => {
+      if (name === "erase_credential_broker_b1_b11_user") {
+        return { data: null, error: { message: "RPC unavailable", code: "XX000" } };
+      }
+      return { data: 0, error: null };
+    });
+
+    const result = await deleteAccount("user-123", "test@example.com");
+
+    expect(result.success).toBe(false);
+    expect(result.error).toMatch(/erase-credential-broker-b1-b11-user/);
+    expect(mockAuth.admin.deleteUser).not.toHaveBeenCalled();
+    const call = mockReportSilentFallback.mock.calls.find(
+      (c) => (c[1] as { op?: string })?.op === "erase-credential-broker-b1-b11-user",
+    );
+    expect(call).toBeDefined();
+    expect(call![0]).toBeNull();
+    expect(call![1]).toMatchObject({
+      feature: "account-delete",
+      op: "erase-credential-broker-b1-b11-user",
+      extra: { userId: "user-123", code: "XX000" },
+    });
+  });
+
+  test("Art. 17 — erase_credential_broker_b1_b11_user throwing aborts cascade BEFORE auth-delete (#11637 PR-3c)", async () => {
+    setupSupabaseMocks();
+
+    mockRpc.mockImplementation(async (name: string) => {
+      if (name === "erase_credential_broker_b1_b11_user") throw new Error("network down");
+      return { data: 0, error: null };
+    });
+
+    const result = await deleteAccount("user-123", "test@example.com");
+
+    expect(result.success).toBe(false);
+    expect(result.error).toMatch(/erase-credential-broker-b1-b11-user/);
+    expect(mockAuth.admin.deleteUser).not.toHaveBeenCalled();
+    const call = mockReportSilentFallback.mock.calls.find(
+      (c) => (c[1] as { op?: string })?.op === "erase-credential-broker-b1-b11-user",
+    );
+    expect(call).toBeDefined();
+    expect(call![0]).toBeNull();
+    expect(call![1]).toMatchObject({
+      feature: "account-delete",
+      op: "erase-credential-broker-b1-b11-user",
+      extra: { userId: "user-123", errName: "Error" },
+    });
+    expect(JSON.stringify(call![1])).not.toContain("network down");
+  });
+
   test("Art. 17 — anonymise_tc_acceptances precedes auth.admin.deleteUser (FK ON DELETE RESTRICT)", async () => {
     setupSupabaseMocks();
     const callOrder: string[] = [];

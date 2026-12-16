@@ -1,10 +1,10 @@
 # Sentry alerting for the web-platform project.
 #
-# THE COUNT, read from this file and never restated from memory (#11637 PR-3b2):
-# 63 `sentry_alert` resources here and 0 `sentry_issue_alert`
-#   grep -cE '^resource +"sentry_alert"' issue-alerts.tf        -> 63
+# THE COUNT, read from this file and never restated from memory (#11637 PR-3c):
+# 68 `sentry_alert` resources here and 0 `sentry_issue_alert`
+#   grep -cE '^resource +"sentry_alert"' issue-alerts.tf        -> 68
 #   grep -cE '^resource +"sentry_issue_alert"' issue-alerts.tf  -> 0
-# The root holds 64 (cron-monitor-alerts.tf has one more); README.md's opening
+# The root holds 69 (cron-monitor-alerts.tf has one more); README.md's opening
 # rule-count sentence states the root count and test/sentry-git-data-pin-fault-alert-op-contract.test.ts
 # pins it. The rest of this header is the history of the "28 + 2" count it
 # used to state, kept as a dated record and superseded by the two greps above.
@@ -3709,13 +3709,13 @@ resource "sentry_alert" "beta_apply_failure" {
   }
 }
 
-# ── credential broker (#11637 PR-3b2, CTO G9) ───────────────────────────────
-# Three rules beside their emitters, each with the EMPTY trigger group (#13559; the keyward shape): every matching event
+# ── credential broker (#11637 PR-3b2 + PR-3c, CTO G9 / T5, #13946 item 6) ─────
+# Four rules beside their emitters, each with the EMPTY trigger group (#13559; the keyward shape): every matching event
 # pages, throttled per issue by `frequency_minutes`. A lifecycle-only trigger group would let an open issue swallow every
 # later event, and every emitter below fingerprints its events so each discriminator is its own issue. Resolve, never
-# archive. Distinct `frequency_minutes` 53, 51 and 52 (free root-wide; taken: 5-50,60-63,120,180,240,360,720,1440-1442)
+# archive. Distinct `frequency_minutes` 51, 52, 53 and 54 (free root-wide; taken: 5-50,60-63,120,180,240,360,720,1440-1442)
 # avoid Sentry POST-time exact-duplicate dedup. Triage: knowledge-base/engineering/operations/runbooks/credential-broker-alerts.md.
-# The flag (FLAG_CREDENTIAL_BROKER) ships off, so none of the three can fire until it is turned on.
+# The flag (FLAG_CREDENTIAL_BROKER) ships off, so none of the four can fire until it is turned on.
 #
 # credential-vend-refused: `reportVendRefusal` (server/credential-broker/vend-audit.ts), the warning event
 # "credential-vend refused". By CLO B-4 it carries exactly two tags, `reason` and `subreason`, and no feature/op, so
@@ -3838,6 +3838,40 @@ resource "sentry_alert" "egress_chain_dead" {
       conditions = [
         { tagged_event = { key = "feature", match = "eq", value = "egress-chain" } },
         { tagged_event = { key = "op", match = "eq", value = "egress-chain-dead" } },
+      ]
+      actions = [
+        { email = { target_type = "issue_owners", fallthrough_type = "ActiveMembers" } },
+      ]
+    },
+  ]
+
+  lifecycle {
+    ignore_changes = [environment]
+  }
+}
+
+# egress-chain-refused: `reportEgressChainRefused` (server/egress-chain.ts), error level, sent when a cold-dispatched
+# session whose broker flag is on got no chain (F2; #13946 item 6, CTO T5). Tag `stage` is the refusal stage; fingerprint
+# ["egress-chain-refused", stage], one issue per stage so non-paging `b1-refused` cannot starve the `mint-failed` or
+# `spawn-failed` throttle. Only `mint-failed` and `spawn-failed` page; `b1-refused` reaches Sentry without paging, and
+# `scope-empty`, `web-off`, and `flag-unreadable` are pino info lines only. UNUSED frequency_minutes=54.
+# Contract: test/sentry-egress-chain-refused-alert-op-contract.test.ts.
+resource "sentry_alert" "egress_chain_refused" {
+  organization      = var.sentry_org
+  name              = "egress-chain-refused"
+  enabled           = true
+  frequency_minutes = 54
+  monitor_ids       = [data.sentry_project_issue_stream_monitor.web_platform.id]
+
+  trigger_conditions = []
+
+  action_filters = [
+    {
+      logic_type = "all"
+      conditions = [
+        { tagged_event = { key = "feature", match = "eq", value = "egress-chain" } },
+        { tagged_event = { key = "op", match = "eq", value = "chain-refused" } },
+        { tagged_event = { key = "stage", match = "in", value = "mint-failed,spawn-failed" } },
       ]
       actions = [
         { email = { target_type = "issue_owners", fallthrough_type = "ActiveMembers" } },

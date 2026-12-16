@@ -108,6 +108,10 @@ export const EXCLUDED_ISOLATION: Record<string, string> = {
     "member-action audit; authenticated has NO table grant at all (SELECT+INSERT both revoked) → direct base-table access is grant-blocked for every tenant; cross-tenant read is fuzzed via the list_workspace_member_actions RPC attack (AC8)",
   action_sends:
     "WORM outbound-send audit, user-keyed (user_id=auth.uid()) with a REAL INSERT WITH CHECK and BEFORE UPDATE/DELETE WORM triggers → now fuzzed with a faithful cross-tenant INSERT-forge (→42501) + SELECT-USING isolation in rls-excluded-deepened",
+  credential_broker_b1_workspaces:
+    "internal-test B-1 workspace & repo allowlist (mig 202, #11637 PR-3c, PA-43): carries workspace_id FK, RLS ENABLED with ZERO policies and ALL privileges revoked from PUBLIC/anon/authenticated/service_role (access only through service_role-only SECURITY DEFINER RPCs) → every direct read or write is denied by grant (42501), so a co-member positive control is schema-impossible; fuzzed in credential-broker-b1-b11.integration.test.ts",
+  credential_broker_b11_notices:
+    "internal-test B-11 prior-information notice record store (mig 202, #11637 PR-3c, PA-43): carries (user_id, workspace_id) FKs, RLS ENABLED with ZERO policies and ALL privileges revoked from PUBLIC/anon/authenticated (service_role holds SELECT ONLY for Art. 15 DSAR export; writes are RPC-only) → every anon/authenticated read or write is denied by grant (42501), so a co-member positive control is schema-impossible; fuzzed in credential-broker-b1-b11.integration.test.ts",
 };
 
 /**
