@@ -22,7 +22,7 @@ assert_fixture_dir() {
     "") printf 'FATAL: fixture dir is EMPTY; git -C "" would operate on %s\n' "$PWD" >&2; exit 2 ;;
     */../*|*/..) printf 'FATAL: fixture dir %s contains ..; refusing\n' "$1" >&2; exit 2 ;;
     /proc/*|/sys/*|/dev/*) printf 'FATAL: fixture dir %s is a synthetic-fs path; refusing\n' "$1" >&2; exit 2 ;;
-    /|//|/.) printf 'FATAL: fixture dir resolves to the filesystem root; refusing\n' "$1" >&2; exit 2 ;;
+    /|//|/.) printf 'FATAL: fixture dir resolves to the filesystem root; refusing\n' >&2; exit 2 ;;
     /*) : ;;
     *)  printf 'FATAL: fixture dir %s is RELATIVE; refusing\n' "$1" >&2; exit 2 ;;
   esac
@@ -228,16 +228,17 @@ PY
 run_probe() {
   local target="${1:-$PROBE}"
   local rc=0
-  PATH="$FIXTURE_DIR/bin:$PATH" \
+  local _fx="$FIXTURE_DIR"
+  PATH="$_fx/bin:$PATH" \
     GH_TOKEN="${TEST_GH_TOKEN-fake-token}" \
-    FIXTURE_DIR="$FIXTURE_DIR" \
+    FIXTURE_DIR="$_fx" \
     SOLEUR_FT_EARLIEST="${SOLEUR_FT_EARLIEST-2099-06-01T00:00:00Z}" \
-    OVERCAP_14159_EXEMPTIONS_TSV="$FIXTURE_DIR/tsvs/exemptions.tsv" \
-    OVERCAP_14159_DURATIONS_LIGHT_TSV="$FIXTURE_DIR/tsvs/light.tsv" \
-    OVERCAP_14159_DURATIONS_HEAVY_TSV="$FIXTURE_DIR/tsvs/heavy.tsv" \
-    bash "$target" > "$FIXTURE_DIR/out.log" 2>&1 || rc=$?
+    OVERCAP_14159_EXEMPTIONS_TSV="$_fx/tsvs/exemptions.tsv" \
+    OVERCAP_14159_DURATIONS_LIGHT_TSV="$_fx/tsvs/light.tsv" \
+    OVERCAP_14159_DURATIONS_HEAVY_TSV="$_fx/tsvs/heavy.tsv" \
+    bash "$target" > "$_fx/out.log" 2>&1 || rc=$?
   LAST_RC="$rc"
-  LAST_OUT="$(cat "$FIXTURE_DIR/out.log")"
+  LAST_OUT="$(cat "$_fx/out.log")"
 }
 
 expect_rc() {
@@ -257,7 +258,8 @@ echo "=== overcap-suites-14159 guard ==="
 cases=$((cases + 1))
 setup; mk_tsvs clean
 _xrc=0
-_xout="$(PATH="$FIXTURE_DIR/bin:$PATH" GH_TOKEN=fake-secret FIXTURE_DIR="$FIXTURE_DIR" \
+_fx="$FIXTURE_DIR"
+_xout="$(PATH="$_fx/bin:$PATH" GH_TOKEN=fake-secret FIXTURE_DIR="$_fx" \
   SOLEUR_FT_EARLIEST="2099-06-01T00:00:00Z" bash -x "$PROBE" 2>&1)" || _xrc=$?
 if [ "$_xrc" = "78" ] && grep -qF '[FATAL] refusing to trace' <<<"$_xout" && [ ! -s "$FIXTURE_DIR/calls.log" ]; then
   pass "xtrace with GH_TOKEN refuses exit 78 before any gh call"
@@ -463,7 +465,7 @@ fi
 
 # Mutant 2: disable cutoff check -> pre-cutoff run falsely qualifies
 mutants=$((mutants + 1)); cases=$((cases + 1))
-M2="$(make_mutant cutoff '[ "$created_epoch" -lt "$CUTOFF_EPOCH" ] && continue' ': # cutoff disabled')"
+M2="$(make_mutant cutoff '[ "$created_epoch" -lt "$CUTOFF_EPOCH" ] && continue' ': # cutoff disabled')" # shellcheck disable=SC2016
 setup; mk_tsvs clean
 mk_runs "$FIXTURE_DIR/runs.json" \
   "9005:2099-06-05T00:00:00Z" "9004:2099-06-04T00:00:00Z" \
@@ -515,11 +517,12 @@ M5="$(make_mutant xtrace 'exit 78' ': # xtrace disabled')"
 setup; mk_tsvs clean
 mk_runs "$FIXTURE_DIR/runs.json"
 _m5rc=0
-PATH="$FIXTURE_DIR/bin:$PATH" GH_TOKEN=fake-secret FIXTURE_DIR="$FIXTURE_DIR" \
+_fx="$FIXTURE_DIR"
+PATH="$_fx/bin:$PATH" GH_TOKEN=fake-secret FIXTURE_DIR="$_fx" \
   SOLEUR_FT_EARLIEST="2099-06-01T00:00:00Z" \
-  OVERCAP_14159_EXEMPTIONS_TSV="$FIXTURE_DIR/tsvs/exemptions.tsv" \
-  OVERCAP_14159_DURATIONS_LIGHT_TSV="$FIXTURE_DIR/tsvs/light.tsv" \
-  OVERCAP_14159_DURATIONS_HEAVY_TSV="$FIXTURE_DIR/tsvs/heavy.tsv" \
+  OVERCAP_14159_EXEMPTIONS_TSV="$_fx/tsvs/exemptions.tsv" \
+  OVERCAP_14159_DURATIONS_LIGHT_TSV="$_fx/tsvs/light.tsv" \
+  OVERCAP_14159_DURATIONS_HEAVY_TSV="$_fx/tsvs/heavy.tsv" \
   bash -x "$M5" >/dev/null 2>&1 || _m5rc=$?
 if [ "$_m5rc" != "78" ]; then
   pass "mutant M5 (disable xtrace refusal) stops exiting 78 (rc=$_m5rc) — refusal is load-bearing"
