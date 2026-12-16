@@ -111,9 +111,6 @@
 .github/actions/dispatch-web-redeploy/track.sh	CF_ACCESS_CLIENT_ID	sink	-	#9294:PR-2
 .github/actions/dispatch-web-redeploy/track.sh	CF_ACCESS_CLIENT_SECRET	sink	-	#9294:PR-2
 .github/actions/dispatch-web-redeploy/track.sh	WEBHOOK_DEPLOY_SECRET	sink	-	#9294:PR-2
-.github/workflows/apply-ci-ssh-key-root.yml	CI_SSH_ACCESS_TOKEN_ID	tier-a	2027-01-31	#9294:PR-2
-.github/workflows/apply-ci-ssh-key-root.yml	CI_SSH_ACCESS_TOKEN_SECRET	tier-a	2027-01-31	#9294:PR-2
-.github/workflows/apply-ci-ssh-key-root.yml	DEPLOY_SSH_PRIVATE_KEY	tier-a	2027-01-31	#9294:PR-2
 .github/workflows/apply-deploy-pipeline-fix.yml	CF_ACCESS_CLIENT_ID	tier-b	-	#9294:PR-2
 .github/workflows/apply-deploy-pipeline-fix.yml	CF_ACCESS_CLIENT_SECRET	tier-b	-	#9294:PR-2
 .github/workflows/apply-deploy-pipeline-fix.yml	WEBHOOK_DEPLOY_SECRET	tier-b	-	#9294:PR-2
@@ -135,12 +132,6 @@
 .github/workflows/web-platform-release.yml	WEBHOOK_DEPLOY_SECRET	tier-b	-	#9294:PR-3
 apps/web-platform/infra/cf-access-deploy-token-mint.test.sh	CF_ACCESS_CLIENT_ID	tier-a	2027-01-31	#9294:PR-2
 apps/web-platform/infra/cf-access-deploy-token-mint.test.sh	CF_ACCESS_CLIENT_SECRET	tier-a	2027-01-31	#9294:PR-2
-apps/web-platform/infra/ci-ssh-key-root.test.sh	CI_SSH_ACCESS_TOKEN_ID	tier-a	2027-01-31	#9294:PR-2
-apps/web-platform/infra/ci-ssh-key-root.test.sh	CI_SSH_ACCESS_TOKEN_SECRET	tier-a	2027-01-31	#9294:PR-2
-apps/web-platform/infra/ci-ssh-key-root.test.sh	DEPLOY_SSH_PRIVATE_KEY	tier-a	2027-01-31	#9294:PR-2
-apps/web-platform/infra/ci-ssh-key-root/access.tf	CI_SSH_ACCESS_TOKEN_ID	sink	-	#9294:PR-2
-apps/web-platform/infra/ci-ssh-key-root/access.tf	CI_SSH_ACCESS_TOKEN_SECRET	sink	-	#9294:PR-2
-apps/web-platform/infra/ci-ssh-key-root/key.tf	DEPLOY_SSH_PRIVATE_KEY	sink	-	#9294:PR-2
 apps/web-platform/infra/cloud-init.yml	WEBHOOK_DEPLOY_SECRET	sink	-	#9294:PR-2
 apps/web-platform/infra/git-data-cutover-access.test.sh	DEPLOY_SSH_PRIVATE_KEY	tier-a	2027-01-31	#9294:PR-2
 apps/web-platform/infra/hooks.json.tmpl	WEBHOOK_DEPLOY_SECRET	sink	-	#9294:PR-2
@@ -214,6 +205,4 @@ scripts/key-rotate.sh	WEBHOOK_DEPLOY_SECRET	sink	-	#9294:PR-2
 tests/scripts/argv-bearer-sweep/06-s4-guard2-rows13-24.sh	CF_ACCESS_CLIENT_ID	tier-a	2027-01-31	#9294:PR-2
 tests/scripts/argv-bearer-sweep/06-s4-guard2-rows13-24.sh	CF_ACCESS_CLIENT_SECRET	tier-a	2027-01-31	#9294:PR-2
 tests/scripts/argv-bearer-sweep/06-s4-guard2-rows13-24.sh	WEBHOOK_DEPLOY_SECRET	tier-a	2027-01-31	#9294:PR-2
-tests/scripts/test-infra-privileged-tier-census.sh	CI_SSH_ACCESS_TOKEN_ID	tier-a	2027-01-31	#9294:PR-2
-tests/scripts/test-infra-privileged-tier-census.sh	DEPLOY_SSH_PRIVATE_KEY	tier-a	2027-01-31	#9294:PR-2
 tests/scripts/test-jump-holder-gate.sh	DEPLOY_SSH_PRIVATE_KEY	tier-a	2027-01-31	#9294:PR-2

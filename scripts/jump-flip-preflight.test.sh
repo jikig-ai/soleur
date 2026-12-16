@@ -2063,11 +2063,11 @@ zd_excl() { # <preflight file> -> the sorted, comma-joined :(exclude) paths insi
 zd_sut="$(zd_excl "$SUT")"
 ok "zero_drift parity: the push apply's sub-root negations were read (non-empty)" "$([[ -n "$zd_wf" ]]; echo $?)"
 eq "zero_drift parity: the preflight's :(exclude) set equals apply-web-platform-infra.yml's push.paths !apps/web-platform/infra/<root>/** negations" "$zd_sut" "$zd_wf"
-# Mutant: the ci-ssh-key-root exclude moved out of it_zero_drift into a dead heredoc after it. A whole-file read would
-# still see five; the scoped read sees four and reds.
+# Mutant: the git-data-root-key exclude moved out of it_zero_drift into a dead heredoc after it. A whole-file read would
+# still see four; the scoped read sees three and reds.
 ZD_MUT="$WORK/zd-mut-preflight.sh"
-grep -vxF "    ':(exclude)apps/web-platform/infra/ci-ssh-key-root' \\" "$SUT" > "$ZD_MUT"
-printf '%s\n' ": <<'DEAD'" "    ':(exclude)apps/web-platform/infra/ci-ssh-key-root' \\" "DEAD" >> "$ZD_MUT"
+grep -vxF "    ':(exclude)apps/web-platform/infra/git-data-root-key' \\" "$SUT" > "$ZD_MUT"
+printf '%s\n' ": <<'DEAD'" "    ':(exclude)apps/web-platform/infra/git-data-root-key' \\" "DEAD" >> "$ZD_MUT"
 zd_whole="$(grep -oE "^[[:space:]]+':\(exclude\)[^']+' " "$ZD_MUT" | sed -E "s/^[[:space:]]+':\(exclude\)([^']+)' $/\1/" | LC_ALL=C sort | paste -sd, -)"
 ok "zero_drift parity mutant landed: the exclude line left it_zero_drift, a 3-line dead heredoc holds it (net +2 lines), and a whole-file read still sees the full set" \
   "$([[ "$(($(wc -l < "$SUT") - $(wc -l < "$ZD_MUT")))" == -2 && "$zd_whole" == "$zd_wf" ]]; echo $?)"
