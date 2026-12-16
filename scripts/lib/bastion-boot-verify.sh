@@ -187,17 +187,17 @@ _bbv_poweroff() {  # <pre-ids>: power off the one soleur-bastion outside the pre
 # _bbv_connector_guard <server-id>: F8 sole-live-connector gate before poweroff (#13915).
 # Reads tunnel-connector-holders.lock via connector_holders_expected (Option A, CTO ruling 2026-12-16):
 # expected == 1 -> bastion cannot hold a connector (pass); expected >= 2 -> invoke bastion-host-replace-gate.sh
-# `connector-guard bastion <id>` as a subprocess (never source); unreadable lock or non-zero guard exit -> fail
-# closed (return 1, caller leaves host running as refused_connector_guard). Test-only override seams
-# (BASTION_HOLDERS_LOCK, BASTION_CONNECTOR_GUARD_CMD) are refused under GITHUB_ACTIONS=true.
+# `connector-guard bastion <id>` as a subprocess (never source); non-numeric server id, unreadable lock/census/gate,
+# or non-zero guard exit -> fail closed (return 1, caller leaves host running as refused_connector_guard).
 _bbv_connector_guard() {
+  local LC_ALL=C
   local sid="${1:-}" root lock census gate expected=""
-  if [[ ( -n "${BASTION_HOLDERS_LOCK+set}" || -n "${BASTION_CONNECTOR_GUARD_CMD+set}" ) && "${GITHUB_ACTIONS:-}" == true ]]; then
-    echo "::error::bastion-boot-verify: connector guard REFUSED power-off of server ${sid} — BASTION_HOLDERS_LOCK / BASTION_CONNECTOR_GUARD_CMD are test-only overrides and are never honoured in a workflow run. Do NOT power soleur-bastion off until web-2's connector is confirmed live."
+  if [[ ! "$sid" =~ ^[1-9][0-9]{0,11}$ ]]; then
+    echo "::error::bastion-boot-verify: connector guard REFUSED power-off — server id '${sid}' is not numeric. Do NOT power soleur-bastion off until web-2's connector is confirmed live."
     return 1
   fi
   root="${GITHUB_WORKSPACE:-$(cd "${_BBV_DIR}/../.." 2>/dev/null && pwd)}"
-  lock="${BASTION_HOLDERS_LOCK:-${root}/apps/web-platform/infra/tunnel-connector-holders.lock}"
+  lock="${root}/apps/web-platform/infra/tunnel-connector-holders.lock"
   census="${root}/scripts/tunnel-connector-census.sh"
   if [[ ! -r "$census" ]]; then
     echo "::error::bastion-boot-verify: connector guard REFUSED power-off of server ${sid} — cannot read ${census}. Do NOT power soleur-bastion off until web-2's connector is confirmed live."
@@ -213,7 +213,7 @@ _bbv_connector_guard() {
   if [[ "$expected" -lt 2 ]]; then
     return 0
   fi
-  gate="${BASTION_CONNECTOR_GUARD_CMD:-${root}/tests/scripts/lib/bastion-host-replace-gate.sh}"
+  gate="${root}/tests/scripts/lib/bastion-host-replace-gate.sh"
   if [[ ! -r "$gate" ]]; then
     echo "::error::bastion-boot-verify: connector guard REFUSED power-off of server ${sid} — cannot read ${gate}. Do NOT power soleur-bastion off until web-2's connector is confirmed live."
     return 1
@@ -225,9 +225,9 @@ _bbv_connector_guard() {
   return 0
 }
 
-# _bbv_file_alert <label> <poweroff_note> <route>: file one action-required alert issue (#13127, #13915).
+# _bbv_file_alert <label> <poweroff_note> <route> [summary-tag]: file one action-required alert issue (#13127, #13915).
 _bbv_file_alert() {
-  local label="$1" poweroff_note="$2" route="$3"
+  local label="$1" poweroff_note="$2" route="$3" tag="${4:-boot-verify}"
   local repo=() url meta lvl=warning
   local not_filed="the issue '${BASTION_ALERT_TITLE}' was NOT filed. File it by hand with the run URL and label action-required."
   if [[ -n "${GH_TOKEN:-}" ]]; then
@@ -235,7 +235,11 @@ _bbv_file_alert() {
     # A new issue per run, never a reopened one: the action-required SLA ages from created_at (#13127).
     if url="$(gh issue create "${repo[@]}" --title "$BASTION_ALERT_TITLE" --label action-required \
       --body "${label} did not reach ready (${poweroff_note}). Run: ${RUN_URL:-unknown}. ${route} Close when handled.")"; then
+      if [[ "$tag" == boot-verify ]]; then
       _bbv_record_comment posted "- boot-verify: a new issue was filed: ${BASTION_ALERT_TITLE} (label action-required): ${url}"
+      else
+        _bbv_record_comment posted "- ${tag}: a new issue was filed: ${BASTION_ALERT_TITLE} (label action-required): ${url}"
+      fi
       # Only the load-bearing label is on the create, and the filing is already recorded. Each edit stands alone, so
       # a renamed label or milestone costs only itself.
       for meta in "--add-label=priority/p1-high" "--add-label=domain/engineering" "--milestone=Post-MVP / Later"; do
@@ -245,11 +249,11 @@ _bbv_file_alert() {
     else
       [[ "$label" != bastion-host-replace ]] || lvl=error
       echo "::${lvl}::bastion-boot-verify: ${not_filed}"
-      _bbv_record_comment failed "- boot-verify: ${not_filed}"
+      _bbv_record_comment failed "- ${tag}: ${not_filed}"
     fi
   else
     echo "::warning::bastion-boot-verify: GH_TOKEN is not set; ${not_filed}"
-    _bbv_record_comment no_token "- boot-verify: GH_TOKEN is not set; ${not_filed}"
+    _bbv_record_comment no_token "- ${tag}: GH_TOKEN is not set; ${not_filed}"
   fi
 }
 

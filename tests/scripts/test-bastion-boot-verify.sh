@@ -59,6 +59,8 @@ GATE
 WS1="$WORK/ws1"; _mkws "$WS1" "tunnel_connector_holders 1"
 WS2="$WORK/ws2"; _mkws "$WS2" "tunnel_connector_holders 2"
 WSBAD="$WORK/wsbad"; _mkws "$WSBAD" "tunnel_connector_holders bogus"
+WSNOLOCK="$WORK/wsnolock"; _mkws "$WSNOLOCK" "tunnel_connector_holders 1"; rm -f "$WSNOLOCK/apps/web-platform/infra/tunnel-connector-holders.lock"
+WSNOGATE="$WORK/wsnogate"; _mkws "$WSNOGATE" "tunnel_connector_holders 2"; rm -f "$WSNOGATE/tests/scripts/lib/bastion-host-replace-gate.sh"
 
 # Reader stub: prints $BBV_READER_OUT and exits $BBV_READER_RC; records its env.
 cat > "$WORK/reader.sh" <<'STUB'
@@ -686,7 +688,7 @@ mrow "no alert when the power-off is refused" 'if [[ -n "${GH_TOKEN:-}" ]]; then
 LABEL_ARG="" PRE_ARG=none
 
 echo "connector guard before poweroff (#13915)"
-cg_refused_shape() { filed && [[ "$RC" -eq 1 && "$PO" == refused_connector_guard && "$CURL" != *POST* && "$GATE" == "connector-guard bastion 4242" && "$SUM" == *"REFUSED by the connector guard"* && "$OUT" == *"restore web-2's connector first"* ]]; }
+cg_refused_shape() { filed && [[ "$RC" -eq 1 && "$PO" == refused_connector_guard && "$CURL" != *POST* && "$GATE" == "connector-guard bastion 4242" && "$SUM" == *"REFUSED by the connector guard"* && "$OUT" == *"restore web-2's connector first"*"expected_bastion_server_id=4242"* ]]; }
 run cg1 'verdict=not_ready\n' 1 success GITHUB_WORKSPACE="$WS1" BBV_GATE_RC=1
 t "lock=1: bastion cannot hold a connector, so connector-guard is skipped and host powers off" "$([[ "$RC" -eq 1 && "$PO" == powered_off && "$CURL" == *"$POWEROFF"* && -z "$GATE" ]]; echo $?)"
 run cg2pass 'verdict=not_ready\n' 1 success GITHUB_WORKSPACE="$WS2" BBV_GATE_RC=0
@@ -696,20 +698,24 @@ t "lock=2 + guard exit 1: poweroff is REFUSED (no POST), host left running, aler
 t "lock=2 + guard refusal: alert body warns not to power off until web-2 connector is live" "$(body_is "bastion-host-create did not reach ready (connector guard REFUSED power-off — server 4242 was left running to protect the sole live tunnel connector). Run: $RUNU. Do NOT power off soleur-bastion until web-2's connector is live; then replace. Close when handled."; echo $?)"
 run cgbadlock 'verdict=not_ready\n' 1 success GITHUB_WORKSPACE="$WSBAD" BBV_GATE_RC=0
 t "malformed holders lock fails closed as refused_connector_guard (no POST, alert filed)" "$(filed && [[ "$RC" -eq 1 && "$PO" == refused_connector_guard && "$CURL" != *POST* && -z "$GATE" ]]; echo $?)"
-run cgmissinglock 'verdict=not_ready\n' 1 success GITHUB_WORKSPACE="$WORK/no-such-ws" BBV_GATE_RC=0
-t "missing holders lock/census fails closed as refused_connector_guard (no POST, alert filed)" "$(filed && [[ "$RC" -eq 1 && "$PO" == refused_connector_guard && "$CURL" != *POST* ]]; echo $?)"
-cg_seam_shape() { filed && [[ "$RC" -eq 1 && "$PO" == refused_connector_guard && "$CURL" != *POST* && "$OUT" == *"BASTION_HOLDERS_LOCK / BASTION_CONNECTOR_GUARD_CMD are test-only overrides"* ]]; }
-run cgseam 'verdict=not_ready\n' 1 success GITHUB_WORKSPACE="$WS1" GITHUB_ACTIONS=true BASTION_HOLDERS_LOCK="$WS1/apps/web-platform/infra/tunnel-connector-holders.lock"
-t "BASTION_HOLDERS_LOCK under GITHUB_ACTIONS=true fails closed as refused_connector_guard" "$(cg_seam_shape; echo $?)"
+run cgnolock 'verdict=not_ready\n' 1 success GITHUB_WORKSPACE="$WSNOLOCK" BBV_GATE_RC=0
+t "readable census with missing lock fails closed as refused_connector_guard (no POST, alert filed)" "$(filed && [[ "$RC" -eq 1 && "$PO" == refused_connector_guard && "$CURL" != *POST* && -z "$GATE" && "$OUT" == *"tunnel-connector-holders.lock"* ]]; echo $?)"
+run cgnogate 'verdict=not_ready\n' 1 success GITHUB_WORKSPACE="$WSNOGATE" BBV_GATE_RC=0
+t "lock=2 with missing gate script fails closed as refused_connector_guard (no POST, alert filed)" "$(filed && [[ "$RC" -eq 1 && "$PO" == refused_connector_guard && "$CURL" != *POST* && "$OUT" == *"bastion-host-replace-gate.sh"* ]]; echo $?)"
+run cgmissingcensus 'verdict=not_ready\n' 1 success GITHUB_WORKSPACE="$WORK/no-such-ws" BBV_GATE_RC=0
+t "missing census script fails closed as refused_connector_guard (no POST, alert filed)" "$(filed && [[ "$RC" -eq 1 && "$PO" == refused_connector_guard && "$CURL" != *POST* && "$OUT" == *"tunnel-connector-census.sh"* ]]; echo $?)"
+CG_NONNUM_RC=0
+CG_NONNUM_OUT="$(env -i PATH="$BIN:/usr/bin:/bin" HOME="$WORK" TMPDIR="$TMPDIR" GITHUB_WORKSPACE="$WS2" BBV_LOG="$WORK/cg2refuse" \
+  bash -c 'source "$1" || exit 98; _bbv_connector_guard none' _ "$LIB_UNDER_TEST" 2>&1)" || CG_NONNUM_RC=$?
+t "non-numeric server id ('none') fails closed in _bbv_connector_guard" "$([[ "$CG_NONNUM_RC" -ne 0 && "$CG_NONNUM_OUT" == *"is not numeric"* ]]; echo $?)"
 BBV_WS="$WS2" BBV_GATE_RC=1 run_po cancelcg 4343
 t "cancel path (_bbv_poweroff direct): lock=2 + guard refusal returns 1, refused_connector_guard, no POST" "$([[ "$RC" -ne 0 && "$POR" == refused_connector_guard && "$CURL" != *POST* && "$GATE" == "connector-guard bastion 4242" ]]; echo $?)"
 BBV_WS="$WS1" BBV_GATE_RC=0
 mrow "the connector guard call dropped from _bbv_poweroff" '  if ! _bbv_connector_guard "$_BBV_SERVER_ID"; then' '  if false; then' cg_refused_shape cg2refuse 'verdict=not_ready\n' 1 success GITHUB_WORKSPACE="$WS2" BBV_GATE_RC=1
 mrow "the expected >= 2 threshold raised to 3" '  if [[ "$expected" -lt 2 ]]; then' '  if [[ "$expected" -lt 3 ]]; then' cg_refused_shape cg2refuse 'verdict=not_ready\n' 1 success GITHUB_WORKSPACE="$WS2" BBV_GATE_RC=1
-mrow "the GITHUB_ACTIONS=true override refusal dropped from _bbv_connector_guard" 'BASTION_CONNECTOR_GUARD_CMD+set}" ) && "${GITHUB_ACTIONS:-}" == true' 'BASTION_CONNECTOR_GUARD_CMD+set}" ) && "${GITHUB_ACTIONS:-}" == never' cg_seam_shape cgseam 'verdict=not_ready\n' 1 success GITHUB_WORKSPACE="$WS1" GITHUB_ACTIONS=true BASTION_HOLDERS_LOCK="$WS1/apps/web-platform/infra/tunnel-connector-holders.lock"
 
 echo
-MIN_CASES=180  # measured 2026-12-16 (#13915: 169 -> 180, +8 behavioral + 3 mutation rows for _bbv_connector_guard; earlier #13127: 105 -> 169)
+MIN_CASES=181  # measured 2026-12-16 (#13915: 169 -> 181, +10 behavioral + 2 mutation rows for _bbv_connector_guard; earlier #13127: 105 -> 169)
 if [[ "$cases" -lt "$MIN_CASES" ]]; then printf 'test-bastion-boot-verify: FAIL (only %d assertions ran; floor %d)\n' "$cases" "$MIN_CASES" >&2; exit 1; fi
 if [[ $((passes + fails)) -ne "$cases" ]]; then printf 'test-bastion-boot-verify: FAIL (accounting: passes+fails=%d != cases=%d)\n' "$((passes + fails))" "$cases" >&2; exit 1; fi
 if [[ "$fails" -gt 0 ]]; then printf 'test-bastion-boot-verify: FAIL (%d of %d assertions failed)\n' "$fails" "$cases" >&2; exit 1; fi

@@ -540,7 +540,7 @@ jobs:
           else
             echo "result=${_BBV_POWEROFF:-failed}" >> "$GITHUB_OUTPUT"
             if [[ "${_BBV_POWEROFF:-}" == refused_connector_guard ]]; then
-              _bbv_file_alert bastion-host-replace "cancelled run: connector guard REFUSED power-off — server ${_BBV_SERVER_ID:-unread} was left running to protect the sole live tunnel connector" "Do NOT power off soleur-bastion until web-2's connector is live; then replace."
+              _bbv_file_alert bastion-host-replace "cancelled run: connector guard REFUSED power-off — server ${_BBV_SERVER_ID:-unread} was left running to protect the sole live tunnel connector" "Do NOT power off soleur-bastion until web-2's connector is live; then replace." cancel-poweroff
             fi
             exit 1
           fi
@@ -586,6 +586,8 @@ jobs:
           POWEROFF_RESULT: ${{ steps.verify.outputs.poweroff_result }}
           COMMENT_TARGET: ${{ steps.verify.outputs.comment_target }}
           COMMENT_RESULT: ${{ steps.verify.outputs.comment_result }}
+          CANCEL_COMMENT_TARGET: ${{ steps.cancel_poweroff.outputs.comment_target }}
+          CANCEL_COMMENT_RESULT: ${{ steps.cancel_poweroff.outputs.comment_result }}
           CANCEL_POWEROFF: ${{ steps.cancel_poweroff.outputs.result }}
         run: |
           # The power-off line states what the library REPORTED, never what it was meant to do.
@@ -600,6 +602,10 @@ jobs:
             "") po="Power-off: no verdict recorded (boot-verify did not run to completion)." ;;
             *) po="**power-off: UNKNOWN verdict (boot-verify recorded a result this summary does not map) — the replacement may be running.** Power it off in the Hetzner console now." ;;
           esac
+          if [[ -n "${CANCEL_COMMENT_RESULT}" ]]; then
+            COMMENT_TARGET="${CANCEL_COMMENT_TARGET}"
+            COMMENT_RESULT="${CANCEL_COMMENT_RESULT}"
+          fi
           case "${COMMENT_RESULT}" in
             posted) cm="A new issue was filed: ${COMMENT_TARGET} (label action-required)." ;;
             failed) cm="**The issue \"${COMMENT_TARGET}\" was NOT filed**; file it by hand with the run URL and label action-required." ;;
@@ -666,7 +672,11 @@ jobs:
             success/success) ;;
             */failure) ;;
             skipped/skipped) echo "::notice::no apply ran (an earlier step failed or the run was cancelled); this is not a verdict on the host. ${next}" ;;
-            success/*) echo "::error::apply succeeded but boot-verify did not reach a verdict (outcome '${VERIFY_OUTCOME}') — the replacement is UNVERIFIED and may be running; power it off in the Hetzner console and read the runbook"; exit 1 ;;
+            success/*)
+              if [[ "${CANCEL_POWEROFF}" == refused_connector_guard ]]; then
+                echo "::error::apply succeeded, boot-verify did not reach a verdict (outcome '${VERIFY_OUTCOME}'), and connector guard REFUSED power-off — do NOT power it off in the Hetzner console until web-2's connector is live; read the runbook"; exit 1
+              fi
+              echo "::error::apply succeeded but boot-verify did not reach a verdict (outcome '${VERIFY_OUTCOME}') — the replacement is UNVERIFIED and may be running; power it off in the Hetzner console and read the runbook"; exit 1 ;;
             cancelled/*) echo "::warning::apply was cancelled mid-flight — inspect Terraform state and the Hetzner project before any re-dispatch. ${po} ${next}" ;;
             *) echo "::error::unrecognised outcome pair '${APPLY_OUTCOME}/${VERIFY_OUTCOME}' — do not treat this run as verified"; exit 1 ;;
           esac

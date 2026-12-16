@@ -750,7 +750,7 @@ Rules that hold from C-a on:
   Zero live passes; an unreadable census or Sentry read refuses; recovery is exempt. The same library's plan guard runs
   on the saved plan before every CI apply in the web-platform root, and refuses a plan deleting two or more holder
   candidates while any connector is live. The bastion's id goes to an infra-only Sentry project, `bastion-identity`.
-  Not covered: an operator-local apply (#13914) and the boot-verify poweroff (#13915).
+  Not covered: an operator-local apply (#13914). (The boot-verify and cancel poweroff path is covered by #13915.)
 - **A new plan dependency.** `hcloud_server.bastion` references the tunnel's token, so a `-target` plan of the bastion
   now pulls in the Cloudflare tunnel even with the connector off. A Cloudflare API failure fails a bastion birth or
   replace plan; it fails safe.
