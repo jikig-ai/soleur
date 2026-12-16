@@ -55,7 +55,8 @@ import { tmpdir } from "os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "path";
 import { ensureScratchSession } from "../test/lib/scratch-session";
 import { gitCleanEnv } from "../test/lib/git-clean-env";
-import { PLUGIN_ROOT_TOKEN } from "./sync-opencode-adapter";
+import { agentIdToPath, pathToAgentId } from "../lib/agent-registry";
+import { PLUGIN_ROOT_TOKEN, walkAgents } from "./sync-opencode-adapter";
 
 // Bind a per-process scratch session root (#7004, ADR-250) BEFORE anything
 // allocates: this script runs via `bun <file>` (ci.yml), where the bunfig
@@ -227,20 +228,86 @@ export function expectedOpenCodeSkillFiles(manifestPath: string, pluginRoot = PL
  */
 export function parseOpenCodeSkillList(raw: string, pluginRoot = PLUGIN_ROOT): Map<string, number> {
   const counts = new Map<string, number>();
-  let payload: { data?: unknown };
-  try {
-    payload = JSON.parse(raw) as { data?: unknown };
-  } catch {
-    return counts;
-  }
-  if (!Array.isArray(payload?.data)) return counts;
-  for (const entry of payload.data as Array<{ path?: unknown }>) {
+  const data = parseOpenCodeData(raw);
+  if (data === undefined) return counts;
+  for (const entry of data as Array<{ path?: unknown }>) {
     if (typeof entry?.path !== "string") continue;
     const rel = pluginRelative(pluginRoot, entry.path);
     if (!rel) continue;
     counts.set(rel, (counts.get(rel) ?? 0) + 1);
   }
   return counts;
+}
+
+/** Decode the `{data: [...]}` envelope both OpenCode list endpoints share. */
+function parseOpenCodeData(raw: string): unknown[] | undefined {
+  let payload: { data?: unknown };
+  try {
+    payload = JSON.parse(raw) as { data?: unknown };
+  } catch {
+    return undefined;
+  }
+  return payload !== null && typeof payload === "object" && Array.isArray(payload.data)
+    ? payload.data
+    : undefined;
+}
+
+export interface OpenCodeAgentListing {
+  /** The payload carried the `{data: [...]}` shape the parser reads. */
+  parseable: boolean;
+  /** Path-derived agent id -> observed mode (`subagent`, `primary`, ...). */
+  modes: Map<string, string>;
+}
+
+/**
+ * Expected OpenCode agent ids and modes, derived from the CANONICAL agent files through
+ * `walkAgents` — never from the generated stubs under `opencode/agents/`. A generator
+ * omission or a missing stub must red this check rather than shrink its expectation.
+ */
+export function expectedOpenCodeAgentModes(pluginRoot = PLUGIN_ROOT): Map<string, string> {
+  const modes = new Map<string, string>();
+  for (const agent of walkAgents(pluginRoot)) {
+    modes.set(agentIdToPath(pathToAgentId(agent.path)), "subagent");
+  }
+  return modes;
+}
+
+/**
+ * `GET /api/agent` returns `{location, data: [{id, name, mode, ...}]}`. `id` is the
+ * path-derived id (`engineering/review/typescript-reviewer`), which is what the `subagent`
+ * tool resolves; `mode: subagent` is the spawn gate. A payload without a `data` array is
+ * structurally unparseable and must grade UNRESOLVED (exit 3), never as a clean empty set.
+ */
+export function parseOpenCodeAgentList(raw: string): OpenCodeAgentListing {
+  const modes = new Map<string, string>();
+  const data = parseOpenCodeData(raw);
+  if (data === undefined) return { parseable: false, modes };
+  for (const entry of data as Array<{ id?: unknown; mode?: unknown }>) {
+    if (entry === null || typeof entry !== "object") continue;
+    if (typeof entry.id !== "string" || entry.id === "") continue;
+    modes.set(entry.id, typeof entry.mode === "string" && entry.mode !== "" ? entry.mode : "unknown");
+  }
+  return { parseable: true, modes };
+}
+
+export interface AgentVerdict {
+  missing: string[];
+  wrongMode: string[];
+}
+
+/** Compare every canonical agent id/mode against the registered listing. */
+export function agentVerdict(expected: Map<string, string>, observed: Map<string, string>): AgentVerdict {
+  const missing: string[] = [];
+  const wrongMode: string[] = [];
+  for (const [id, want] of expected) {
+    const got = observed.get(id);
+    if (got === undefined) {
+      missing.push(id);
+      continue;
+    }
+    if (got !== want) wrongMode.push(`${id}: mode=${got}, expected ${want}`);
+  }
+  return { missing: missing.sort(), wrongMode: wrongMode.sort() };
 }
 
 /**
@@ -278,12 +345,7 @@ export function isStructurallyParseable(harness: Harness, raw: string, discovere
     // exists (measurement §11.1), and a total loss must grade exit 1 naming the
     // missing skills rather than `unparseable-output` (exit 3, UNRESOLVED) — the
     // same AP-021 inversion the Devin arm below refuses.
-    try {
-      const payload = JSON.parse(raw) as { data?: unknown };
-      return Array.isArray(payload?.data);
-    } catch {
-      return false;
-    }
+    return parseOpenCodeData(raw) !== undefined;
   }
   // Devin has a structural marker too, and using it is what keeps the two arms
   // honest. Without it, "the CLI answered and listed NOTHING" — a total loss of
@@ -374,6 +436,10 @@ export interface ExitInput {
   pin?: string;
   parseable: boolean;
   verdict?: Verdict;
+  /** The `GET /api/agent` payload was structurally unreadable (exit 3 UNRESOLVED). */
+  agentParseable?: boolean;
+  /** Registered-vs-canonical comparison over `GET /api/agent`. */
+  agentVerdict?: AgentVerdict;
 }
 
 export interface ExitResult {
@@ -410,6 +476,18 @@ export function resolveExit(input: ExitInput): ExitResult {
   // of a regression that did not happen, from a run that could not measure one.
   if (input.probeFailed) return { code: 3, reason: "probe-failed" };
   if (!input.parseable) return { code: 3, reason: "unparseable-output" };
+  if (input.agentParseable === false) return { code: 3, reason: "unparseable-agent-output" };
+  if (input.agentVerdict) {
+    const { missing, wrongMode } = input.agentVerdict;
+    if (missing.length + wrongMode.length > 0) {
+      const missingList = missing.length > 0 ? ` (${missing.join(",")})` : "";
+      const modeList = wrongMode.length > 0 ? ` (${wrongMode.join("; ")})` : "";
+      return {
+        code: 1,
+        reason: `agent-mismatch: ${missing.length} missing${missingList}, ${wrongMode.length} wrong-mode${modeList}`,
+      };
+    }
+  }
   const v = input.verdict;
   if (!v) return { code: 3, reason: "unparseable-output" };
   const problems = v.missing.length + v.extra.length + v.badMultiplicity.length;
@@ -680,9 +758,11 @@ function runToFile(
  *     loss. The poll below is the whole reason this is not a single call.
  *   - The listing is read from a FILE, never from `run()`'s pipe — see `runToFile`.
  *
- * Deliberately NOT part of the recipe: `POST /api/session` (measured unnecessary — an
- * idle boot settles) and `POST /api/location/reload` (measured to CLEAR the listing
- * before rebuilding it, which would make the poll race its own reset).
+ * The AGENT listing (`GET /api/agent`) additionally requires a session: before one exists the
+ * server answers only the 7 built-ins (measurement §11.1), so this arm issues one
+ * `POST /api/session` when none of the canonical ids is present and keeps polling. Skills
+ * settle on an idle boot and need no `POST /api/session`; `POST /api/location/reload` is still
+ * not used (measured to CLEAR the listing before rebuilding it, making the poll race its reset).
  */
 /**
  * Is a child pid still alive? The `error`/`exit` events cannot fire while the boot loop blocks
@@ -704,7 +784,7 @@ function openCodeSkillProbe(
   project: string,
   env: Record<string, string>,
   expected: Map<string, number>,
-): { ok: boolean; raw: string } {
+): { ok: boolean; raw: string; agentOk: boolean; agentRaw: string } {
   const logPath = join(project, "serve.log");
   const fd = openSync(logPath, "w");
   const child = spawn(bin, ["serve", "--port", "0", "--hostname", "127.0.0.1"], {
@@ -747,11 +827,13 @@ function openCodeSkillProbe(
       // itself" would report a correct install as a set mismatch.
       if (spawnError !== undefined || !processAlive(child.pid)) {
         const why = spawnError?.message ?? `process ${String(child.pid)} is not running`;
-        return { ok: false, raw: `server failed to start: ${why}\n${readLog().slice(0, 4096)}` };
+        return { ok: false, raw: `server failed to start: ${why}\n${readLog().slice(0, 4096)}`, agentOk: false, agentRaw: "" };
       }
       return {
         ok: false,
         raw: `server did not announce itself within ${SERVER_BOOT_TIMEOUT_MS}ms:\n${readLog().slice(0, 4096)}`,
+        agentOk: false,
+        agentRaw: "",
       };
     }
 
@@ -776,12 +858,63 @@ function openCodeSkillProbe(
         last = `listing failed (status != 0): ${listing.err}\n--- partial payload ---\n${text.slice(0, 2048)}`;
         // A transport that keeps failing is a dead probe, not an empty listing: five
         // consecutive failures end the arm as UNRESOLVED rather than as a set mismatch.
-        if (++failures >= 5) return { ok: false, raw: last };
+        if (++failures >= 5) return { ok: false, raw: last, agentOk: false, agentRaw: "" };
       }
       if (Date.now() >= deadline) break;
       sleepMs(1000);
     }
-    return { ok: true, raw: last };
+
+    // Agent registration (issue #14189): `GET /api/agent` lists ids OpenCode's `subagent`
+    // tool can resolve. Before a session exists the server answers only the 7 built-ins
+    // (measurement §11.1), so open a session once and keep polling rather than grading a
+    // pre-session built-in-only listing as a loss.
+    const expectedAgents = expectedOpenCodeAgentModes(PLUGIN_ROOT);
+    const agentsOutPath = join(project, "agents.json");
+    let agentRaw = "";
+    let agentOk = true;
+    let sessionCreated = false;
+    let sessionFailures = 0;
+    let agentFailures = 0;
+    const agentDeadline = Date.now() + SKILL_SETTLE_TIMEOUT_MS;
+    for (;;) {
+      const listing = runToFile(bin, ["api", "--server", url, "GET", "/api/agent"], apiEnv, project, agentsOutPath);
+      let text = "";
+      try {
+        text = readFileSync(agentsOutPath, "utf8");
+      } catch {
+        text = "";
+      }
+      if (listing.ok) {
+        agentFailures = 0;
+        agentRaw = text;
+        const parsed = parseOpenCodeAgentList(text);
+        if (parsed.parseable) {
+          const verdictNow = agentVerdict(expectedAgents, parsed.modes);
+          if (verdictNow.missing.length === 0 && verdictNow.wrongMode.length === 0) break;
+          const noneExpected = [...expectedAgents.keys()].every((id) => !parsed.modes.has(id));
+          if (!sessionCreated && expectedAgents.size > 0 && noneExpected) {
+            const created = run(bin, ["api", "--server", url, "POST", "/api/session", "-d", "{}"], apiEnv, project);
+            if (created.ok) {
+              sessionCreated = true;
+            } else if (++sessionFailures >= 5) {
+              agentOk = false;
+              agentRaw = `session creation failed after ${sessionFailures} attempts: ${created.out}`;
+              break;
+            }
+          }
+        }
+      } else {
+        agentRaw = `agent listing failed (status != 0): ${listing.err}\n--- partial payload ---\n${text.slice(0, 2048)}`;
+        if (++agentFailures >= 5) {
+          agentOk = false;
+          break;
+        }
+      }
+      if (Date.now() >= agentDeadline) break;
+      sleepMs(1000);
+    }
+
+    return { ok: true, raw: last, agentOk, agentRaw };
   } finally {
     // Detached, so the child leads its own process group: signalling the group also
     // reaps anything the server forked, and leaves no listener behind on a red run.
@@ -843,16 +976,24 @@ function driveOpenCode(pin?: string): { input: ExitInput; raw: string } {
   const discovered = parseOpenCodeSkillList(probe.raw);
   const parseable = isStructurallyParseable("opencode", probe.raw, discovered);
   const usable = probe.ok && parseable;
+  const expectedAgents = expectedOpenCodeAgentModes(PLUGIN_ROOT);
+  const agentListing = parseOpenCodeAgentList(probe.agentRaw);
+  const agentUsable = probe.agentOk && agentListing.parseable;
+  const raw = agentListing.parseable
+    ? probe.raw
+    : `${probe.raw}\n--- agent listing ---\n${probe.agentRaw.slice(0, 2048)}`;
   return {
     input: {
       cliPresent: true,
-      probeFailed: !probe.ok,
+      probeFailed: !probe.ok || !probe.agentOk,
       parseable,
       version,
       pin,
       verdict: usable ? verdict(expected, discovered) : undefined,
+      agentParseable: agentListing.parseable,
+      ...(agentUsable ? { agentVerdict: agentVerdict(expectedAgents, agentListing.modes) } : {}),
     },
-    raw: probe.raw,
+    raw,
   };
 }
 
@@ -910,7 +1051,15 @@ function main(): void {
 
   if (input.verdict) {
     // Untrusted: `missing`/`extra` members come from directory names in the checkout.
-    writeUntrusted(JSON.stringify({ harness, ...input.verdict }, null, 2));
+    writeUntrusted(
+      JSON.stringify(
+        { harness, ...input.verdict, ...(input.agentVerdict ? { agents: input.agentVerdict } : {}) },
+        null,
+        2,
+      ),
+    );
+  } else if (input.agentVerdict) {
+    writeUntrusted(JSON.stringify({ harness, agents: input.agentVerdict }, null, 2));
   }
   // Trusted: every field here is produced by this file.
   process.stderr.write(`harness-discovery[${harness}]: exit=${result.code} reason=${result.reason}\n`);

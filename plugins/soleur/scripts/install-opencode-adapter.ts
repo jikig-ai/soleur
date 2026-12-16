@@ -277,12 +277,51 @@ export function expectedInstalled(
     expected.set(path, entry.content);
   }
   const fragment = configFragmentValues(effectiveRoot);
-  const merged = mergeFragment(config ?? readConfig(join(targetDir, "opencode.json")), {
+  const existing = pruneStaleSoleurConfigPaths(config ?? readConfig(join(targetDir, "opencode.json")), targetDir, effectiveRoot);
+  const merged = mergeFragment(existing, {
     skills: fragment.skills,
     instructions: [join(targetDir, "soleur", "INSTRUCTIONS.md")],
   });
   expected.set("opencode.json", `${JSON.stringify(merged, null, 2)}\n`);
   return expected;
+}
+
+/**
+ * Drop Soleur-owned skills/instructions entries that point at a DIFFERENT checkout or
+ * target than the one being installed (e.g. after moving the checkout or switching from a
+ * vendored npm install to a checkout install). Operator-authored paths are preserved.
+ */
+function pruneStaleSoleurConfigPaths(
+  config: Record<string, unknown>,
+  targetDir: string,
+  effectiveRoot: string,
+): Record<string, unknown> {
+  const currentSkills = join(effectiveRoot, "skills");
+  const currentInstructions = join(targetDir, "soleur", "INSTRUCTIONS.md");
+  const isSoleurSkillsRoot = (value: string): boolean => {
+    try {
+      const manifest = JSON.parse(readFileSync(join(value, "..", ".claude-plugin", "plugin.json"), "utf-8")) as {
+        name?: unknown;
+      };
+      return manifest?.name === "soleur";
+    } catch {
+      return false;
+    }
+  };
+  const isSoleurInstructionsPath = (value: string): boolean =>
+    value !== currentInstructions &&
+    (value.endsWith("/opencode/INSTRUCTIONS.md") || value.endsWith("/soleur/INSTRUCTIONS.md"));
+  const result: Record<string, unknown> = { ...config };
+  for (const key of ["skills", "instructions"] as const) {
+    const value = result[key];
+    if (!Array.isArray(value)) continue;
+    result[key] = value.filter((entry) => {
+      if (typeof entry !== "string") return true;
+      if (key === "skills") return entry === currentSkills || !isSoleurSkillsRoot(entry);
+      return !isSoleurInstructionsPath(entry);
+    });
+  }
+  return result;
 }
 
 function payloadExpected(
@@ -347,10 +386,10 @@ function walkFiles(targetDir: string, dir: string): string[] {
   return found.sort();
 }
 
-const STUB_SIGNATURES = ["Stub for the canonical agent `", "Run the canonical `"] as const;
+const STUB_SIGNATURES = ["Stub for the canonical agent `soleur:", "Run the canonical `"] as const;
 
-function isGeneratedStub(content: string, pluginRoot: string): boolean {
-  return content.includes(pluginRoot) && STUB_SIGNATURES.some((signature) => content.includes(signature));
+function isGeneratedStub(content: string): boolean {
+  return STUB_SIGNATURES.some((signature) => content.includes(signature));
 }
 
 export function installedExtras(
@@ -372,9 +411,10 @@ export function installedExtras(
       } catch {
         continue;
       }
-      if (isGeneratedStub(content, root)) extras.push(path);
+      if (isGeneratedStub(content)) extras.push(path);
     }
   }
+  void root;
   return extras.sort();
 }
 
@@ -519,13 +559,20 @@ export function runCli(
   validateArgs(argv, usage);
   const explicitTarget = parseArg(argv, "--target");
   const home = process.env["HOME"];
-  if (explicitTarget === undefined && (home === undefined || home === "")) {
+  const xdgConfigHome = process.env["XDG_CONFIG_HOME"];
+  const configBase =
+    xdgConfigHome !== undefined && xdgConfigHome !== ""
+      ? xdgConfigHome
+      : home !== undefined && home !== ""
+        ? join(home, ".config")
+        : undefined;
+  if (explicitTarget === undefined && configBase === undefined) {
     console.error(
-      "HOME is not set and --target was not given: refusing to install into a cwd-relative `.config/opencode`. Pass --target DIR.",
+      "HOME and XDG_CONFIG_HOME are not set and --target was not given: refusing to install into a cwd-relative `.config/opencode`. Pass --target DIR.",
     );
     process.exit(2);
   }
-  const targetDir = resolve(explicitTarget ?? join(home as string, ".config", "opencode"));
+  const targetDir = resolve(explicitTarget ?? join(configBase as string, "opencode"));
   const pluginRoot = resolve(parseArg(argv, "--plugin-root") ?? defaultPluginRoot);
   const options: InstallOptions = {
     force: argv.includes("--force"),
