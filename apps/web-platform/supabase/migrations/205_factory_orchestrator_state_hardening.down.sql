@@ -13,7 +13,6 @@ SET LOCAL lock_timeout = '5s';
 
 DROP FUNCTION IF EXISTS public.factory_can_erase_tenant(text);
 
-DROP INDEX IF EXISTS public.factory_approvals_active_expires_at_idx;
 DROP INDEX IF EXISTS public.factory_approvals_terminal_updated_at_idx;
 DROP INDEX IF EXISTS public.factory_runs_tenant_active_created_idx;
 DROP INDEX IF EXISTS public.factory_action_intents_approval_id_idx;

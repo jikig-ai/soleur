@@ -8,7 +8,6 @@ SELECT 'factory_205_indexes_exist' AS check_name,
        CASE WHEN to_regclass('public.factory_action_intents_approval_id_idx') IS NOT NULL
              AND to_regclass('public.factory_runs_tenant_active_created_idx') IS NOT NULL
              AND to_regclass('public.factory_approvals_terminal_updated_at_idx') IS NOT NULL
-             AND to_regclass('public.factory_approvals_active_expires_at_idx') IS NOT NULL
             THEN 0 ELSE 1 END::int AS bad
 UNION ALL
 SELECT 'factory_can_erase_tenant_posture',

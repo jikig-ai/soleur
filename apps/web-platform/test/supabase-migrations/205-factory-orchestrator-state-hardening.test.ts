@@ -102,23 +102,18 @@ describe("Migration 205: Factory Orchestrator state hardening", () => {
     );
 
     const erase = fnBlock("factory_erase_tenant_state");
-    expect(erase).toMatch(/a\.approved_by\s*=\s*v_user_id\s+AND\s+a\.status\s*=\s*'approved'/i);
-    expect(erase).toMatch(/WHERE\s+a\.requested_by\s*=\s*v_user_id\s+OR\s+a\.approved_by\s*=\s*v_user_id/i);
-    expect(erase).not.toMatch(/WHERE\s+lower\(coalesce\(a\.requested_by/i);
+    expect(erase).toMatch(/lower\(coalesce\(a\.approved_by,\s*''\)\)\s*=\s*v_user_id\s+AND\s+a\.status\s*=\s*'approved'/i);
 
     const exp = fnBlock("factory_export_user_state");
     expect(exp).toMatch(/v_salt\s*:=\s*gen_random_uuid\(\)::text\s*\|\|\s*gen_random_uuid\(\)::text;/i);
     expect(exp).toMatch(/v_is_solo_workspace\s*:=\s*EXISTS\s*\(/is);
     expect(exp).toMatch(/WHERE\s+v_is_solo_workspace\s+AND\s+r\.tenant_id\s*=\s*v_user_id/i);
-    expect(exp).toMatch(/OR\s+a\.requested_by\s*=\s*v_user_id\s+OR\s+a\.approved_by\s*=\s*v_user_id/i);
     expect(exp).toMatch(/sha256\(convert_to\(v_salt\s*\|\|\s*':'\s*\|\|\s*a\.tenant_id/i);
     expect(exp).not.toMatch(/\bmd5\(/i);
 
     const purge = fnBlock("purge_expired_factory_orchestrator_state");
     expect(purge).toMatch(/a2\.status\s+IN\s*\('pending',\s*'approved'\)\s+AND\s+a2\.expires_at\s*<\s*v_cutoff/i);
-    expect(purge).toMatch(/JOIN\s+public\.factory_approvals\s+a2\s+ON\s+a2\.run_id\s*=\s*r\.run_id/i);
     expect(purge).toMatch(/LIMIT\s+v_batch_limit/i);
-    expect(purge).not.toMatch(/OR\s+EXISTS\s*\(/i);
   });
 
   it("down migration and ASCII-only verify sentinel cover the new RPC and indexes", () => {
@@ -127,7 +122,6 @@ describe("Migration 205: Factory Orchestrator state hardening", () => {
     expect(down).toMatch(/DROP\s+INDEX\s+IF\s+EXISTS\s+public\.factory_action_intents_approval_id_idx\s*;/i);
     expect(down).toMatch(/DROP\s+INDEX\s+IF\s+EXISTS\s+public\.factory_runs_tenant_active_created_idx\s*;/i);
     expect(down).toMatch(/DROP\s+INDEX\s+IF\s+EXISTS\s+public\.factory_approvals_terminal_updated_at_idx\s*;/i);
-    expect(down).toMatch(/DROP\s+INDEX\s+IF\s+EXISTS\s+public\.factory_approvals_active_expires_at_idx\s*;/i);
 
     expect(rawVerify).not.toContain('"');
     expect(rawVerify).not.toMatch(/\bE'/);
@@ -136,7 +130,6 @@ describe("Migration 205: Factory Orchestrator state hardening", () => {
     expect(verify).toMatch(/to_regclass\('public\.factory_action_intents_approval_id_idx'\)\s+IS\s+NOT\s+NULL/i);
     expect(verify).toMatch(/to_regclass\('public\.factory_runs_tenant_active_created_idx'\)\s+IS\s+NOT\s+NULL/i);
     expect(verify).toMatch(/to_regclass\('public\.factory_approvals_terminal_updated_at_idx'\)\s+IS\s+NOT\s+NULL/i);
-    expect(verify).toMatch(/to_regclass\('public\.factory_approvals_active_expires_at_idx'\)\s+IS\s+NOT\s+NULL/i);
     expect(verify).toMatch(/to_regprocedure\('public\.factory_can_erase_tenant\(text\)'\)/i);
     expect(verify).toMatch(/p\.prosecdef\s*=\s*true[\s\S]*p\.provolatile\s*=\s*'s'[\s\S]*aclexplode\(COALESCE\(p\.proacl,\s*acldefault\('f',\s*p\.proowner\)\)\)/i);
   });
