@@ -469,7 +469,16 @@ app.prepare().then(() => {
       // Flagsmith client is configured, emit reportBrokerFlagUnreadable("fell-back", true)
       // at boot so Sentry pages immediately instead of waiting for a live dispatch.
       // Report-only and non-throwing; /health stays untouched.
-      void Promise.resolve().then(verifyBrokerMirrorBootPosture);
+      void Promise.resolve()
+        .then(verifyBrokerMirrorBootPosture)
+        .catch((err) =>
+          reportSilentFallback(null, {
+            feature: "egress-chain",
+            op: "broker-mirror-boot-selfprobe",
+            message: "broker mirror boot self-probe threw",
+            extra: { err: String(err) },
+          }),
+        );
     }
   });
 

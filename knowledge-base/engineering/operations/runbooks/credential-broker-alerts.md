@@ -22,7 +22,7 @@ Five Sentry issue alerts cover the credential broker. This runbook has one secti
 
 Each rule has an empty trigger group, so every matching event sends an email. The throttle is `frequency_minutes` per
 Sentry issue (52, 53, 51, 54 and 55). Every emitter sets a fingerprint, so each discriminator gets its own issue:
-(reason, subreason), the approval row, or the chain stage. **Resolve an issue after triage. Never archive it:** an
+`(reason, subreason)`, the approval row, the chain stage, or `(mirror, subreason)`. **Resolve an issue after triage. Never archive it:** an
 archived issue stops paging.
 
 The broker ships dark: `FLAG_CREDENTIAL_BROKER` is off in dev and prd, so none of these alerts can fire until the flag is
@@ -191,6 +191,33 @@ event's timestamp with the latest `web-platform-release.yml` deploy, turn off `c
 workspace (`soleur:flag-set-role`) if needed, and roll back through the normal release path. Resolve the Sentry issue
 after triage; never archive it.
 
+## egress-chain-flag-unreadable
+
+**Layer:** Sentry issue alert (`frequency_minutes = 55`, `trigger_conditions = []`), matching `feature:egress-chain`,
+`op:flag-unreadable`, and tag `mirror:1`, at error level (`fingerprint: ["egress-chain-flag-unreadable", "mirror-1", <subreason>]`).
+It is reported at most once per 5 minutes per process per subreason on cold dispatch (`resolveBrokerPosture`) and once at
+container boot (`verifyBrokerMirrorBootPosture` when `FLAG_CREDENTIAL_BROKER=1` and no Flagsmith client is configured).
+`extra.flagsmith_configured` says whether the process has a Flagsmith client. `mirror:0` warnings are excluded from this
+alert. The per-session `chain-refused` lines at stage `flag-unreadable` are info only.
+
+```bash
+doppler run -p soleur -c prd -- sh -c 'curl -sS -H "Authorization: Bearer $SENTRY_ISSUE_RO_TOKEN" \
+  "https://jikigai-eu.sentry.io/api/0/organizations/jikigai-eu/events/?query=feature:egress-chain+op:flag-unreadable&field=id&field=timestamp&field=mirror&field=subreason&statsPeriod=24h"'
+```
+
+**User effect** (CPO fix-round-2 P6, P6-c):
+
+> New repository sessions lose in-sandbox `git`/`gh` to GitHub. The push and read tools keep working, and running sessions are unaffected.
+
+**Fix.** Restore Flagsmith reads: check Flagsmith's status and the shared reader's own Sentry issue from the same
+window. With `flagsmith_configured: false`, the process has no Flagsmith client, so every read falls back. Restore
+the client configuration (`FLAGSMITH_ENVIRONMENT_KEY` in Doppler `prd`) and redeploy. Setting the mirror
+`FLAG_CREDENTIAL_BROKER` to 0 is not an outage fix while any production workspace has the flag on: it hands every
+session today's unscoped token (CTO R1). Resolve the Sentry issue after triage; never archive it.
+
+**If the window passes 30 minutes,** the incident owner posts the user-effect sentence above on the support channel
+in force.
+
 ## Egress-chain Sentry issues with no alert rule
 
 These events reach Sentry under `feature:egress-chain` but page nobody. Read them with the events endpoint above
@@ -210,7 +237,7 @@ These events reach Sentry under `feature:egress-chain` but page nobody. Read the
   reads 0, a read that fails or falls back resolves off and the session gets today's token. An unreadable flag is also
   reported, with no workspace or conversation id, as `feature:egress-chain op:flag-unreadable` (tags `mirror` and
   `subreason`; `extra.flagsmith_configured`), once per process per mirror value per subreason per 5-minute window: error
-  level while the mirror reads 1 (paged by `egress-chain-flag-unreadable`, below), a non-paging warning for a failed read
+  level while the mirror reads 1 (paged by `egress-chain-flag-unreadable`, above), a non-paging warning for a failed read
   while it reads 0, nothing for a fallen-back read at mirror 0 (CTO fix-round R2, fix-round-2 R2, CTO-4). Only `mirror:1`
   is an outage. `flagsmith_configured: false` means the process has no Flagsmith client, so every read falls back.
 - **`channel-dep-failed`** (tags `request` and `code` from closed sets; fingerprint
@@ -266,24 +293,3 @@ gh run view <run-id> --log-failed | grep SOLEUR_IRON_PROXY_FETCH_FAILED
 | `pull` | The pinned digest is not at the GHCR mirror | Run `iron-proxy-image-mirror.yml` (its `verify` mode first) and compare its digest with the pin in `apps/web-platform/infra/iron-proxy-image.provenance.md`. |
 | `verify` | The offline signature check failed: a possible tamper | Do not bypass, and do not re-run the release until `iron-proxy-image-mirror.yml` in `verify` mode has re-checked the pinned GHCR copy against `iron-proxy-cosign.env`. Open a security issue with the run link. |
 | `extract`, `sha256` | The binary is missing from the image or its sha256 differs from the committed constant | Do not bypass. Treat it as a supply-chain event: open a security issue with the run link. |
-
-## egress-chain-flag-unreadable
-
-**Layer:** Sentry issue alert (`frequency_minutes = 55`, `trigger_conditions = []`), matching `feature:egress-chain`,
-`op:flag-unreadable`, and tag `mirror:1`, at error level (`fingerprint: ["egress-chain-flag-unreadable", "mirror-1", <subreason>]`).
-It is reported at most once per 5 minutes per process per subreason on cold dispatch (`resolveBrokerPosture`) and once at
-container boot (`verifyBrokerMirrorBootPosture` when `FLAG_CREDENTIAL_BROKER=1` and no Flagsmith client is configured).
-`extra.flagsmith_configured` says whether the process has a Flagsmith client. `mirror:0` warnings are excluded from this
-alert. The per-session `chain-refused` lines at stage `flag-unreadable` are info only.
-
-**User effect.** New repository sessions lose in-sandbox `git`/`gh` to GitHub. The push and read tools keep working, and
-running sessions are unaffected (CPO fix-round-2 P6, P6-c).
-
-**Fix.** Restore Flagsmith reads: check Flagsmith's status and the shared reader's own Sentry issue from the same
-window. With `flagsmith_configured: false`, the process has no Flagsmith client, so every read falls back. Restore
-the client configuration (`FLAGSMITH_ENVIRONMENT_KEY` in Doppler `prd`) and redeploy. Setting the mirror
-`FLAG_CREDENTIAL_BROKER` to 0 is not an outage fix while any production workspace has the flag on: it hands every
-session today's unscoped token (CTO R1). Resolve the Sentry issue after triage; never archive it.
-
-**If the window passes 30 minutes,** the incident owner posts the user-effect sentence above on the support channel
-in force.

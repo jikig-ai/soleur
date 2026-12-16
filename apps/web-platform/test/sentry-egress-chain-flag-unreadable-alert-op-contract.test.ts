@@ -68,6 +68,9 @@ function flagUnreadableRuleViolations(tf: string): string[] {
   const rule = parseRule(tf, RULE_LABEL);
   const out = shapeViolations(rule, RULE_LABEL, { name: RULE_NAME, frequency: FREQUENCY });
   if (!rule) return out;
+  if (!/monitor_ids\s*=\s*\[\s*data\.sentry_project_issue_stream_monitor\.web_platform\.id\s*\]/.test(rule.block)) {
+    out.push("missing web_platform issue-stream monitor_ids binding");
+  }
   if (JSON.stringify(canonGroups(rule.groups)) !== JSON.stringify(canonGroups(expectedGroups()))) {
     out.push(`groups ${JSON.stringify(rule.groups)}`);
   }
@@ -75,7 +78,7 @@ function flagUnreadableRuleViolations(tf: string): string[] {
 }
 
 function flagUnreadableEmitterSites(files: ReadonlyArray<{ file: string; text: string }>): string[] {
-  return files.flatMap(({ file, text }) => [...text.matchAll(/\bop:\s*"flag-unreadable"/g)].map(() => file));
+  return files.flatMap(({ file, text }) => [...text.matchAll(/\bop:\s*["'`]flag-unreadable["'`]/g)].map(() => file));
 }
 
 function serverTsSources(): Array<{ file: string; text: string }> {
@@ -86,13 +89,16 @@ function serverTsSources(): Array<{ file: string; text: string }> {
   return walk("server").map((file) => ({ file, text: read(file) }));
 }
 
-function referenceDriftViolations(ref: ReferenceRule | undefined, rule: Rule | null): string[] {
+function referenceDriftViolations(ref: (ReferenceRule & { detectorIds?: string[] }) | undefined, rule: Rule | null): string[] {
   const out: string[] = [];
   if (!ref) return [`missing alert-reference.json entry for ${RULE_NAME}`];
   if (!rule) return [`missing .tf rule ${RULE_LABEL}`];
   if (ref.name !== RULE_NAME) out.push(`name ${ref.name} != ${RULE_NAME}`);
   if (ref.enabled !== true) out.push(`enabled ${String(ref.enabled)}`);
   if (ref.frequency !== FREQUENCY) out.push(`frequency ${ref.frequency} != ${FREQUENCY}`);
+  if (JSON.stringify(ref.detectorIds) !== JSON.stringify(["1213799"])) {
+    out.push(`detectorIds ${JSON.stringify(ref.detectorIds)} != ["1213799"]`);
+  }
   if (ref.triggerConditions.length !== 0) out.push(`triggerConditions ${JSON.stringify(ref.triggerConditions)}`);
   if (ref.triggerLogicType !== "single") out.push(`triggerLogicType ${ref.triggerLogicType} != single`);
   if (JSON.stringify(canonGroups(referenceGroups(ref))) !== JSON.stringify(canonGroups(rule.groups))) {
@@ -188,9 +194,35 @@ describe("egress-chain-flag-unreadable: Guard 1 negative controls (each must go 
     expect(flagUnreadableEmitterSites(augmented)).toEqual([SEAM_REL, "server/rogue-emitter.ts"]);
   });
 
-  it("row 5: removing egress-chain-flag-unreadable from alert-reference.json goes RED", () => {
+  it("row 5a: removing egress-chain-flag-unreadable from alert-reference.json goes RED", () => {
     const compliantRule = parseRule(render({}), RULE_LABEL);
     expect(referenceDriftViolations(undefined, compliantRule)).toEqual([`missing alert-reference.json entry for ${RULE_NAME}`]);
+  });
+
+  it("row 5b: drifting alert-reference.json actionFilters or detectorIds goes RED", () => {
+    const compliantRule = parseRule(render({}), RULE_LABEL);
+    const driftedRef = {
+      name: RULE_NAME,
+      enabled: true,
+      frequency: FREQUENCY,
+      detectorIds: [],
+      triggerConditions: [],
+      triggerLogicType: "single",
+      actionFilters: [
+        {
+          logicType: "all",
+          conditions: [
+            { type: "tagged_event", comparison: { key: "feature", match: "eq", value: "egress-chain" } },
+            { type: "tagged_event", comparison: { key: "op", match: "eq", value: "flag-unreadable" } },
+            { type: "tagged_event", comparison: { key: "mirror", match: "eq", value: "0" } },
+          ],
+          actions: [{ type: "email", targetType: "issue_owners", fallthroughType: "ActiveMembers" }],
+        },
+      ],
+    };
+    const errs = referenceDriftViolations(driftedRef, compliantRule);
+    expect(errs.some((e) => e.includes("detectorIds"))).toBe(true);
+    expect(errs.some((e) => e.includes("groups mismatch"))).toBe(true);
   });
 
   it("row 6 (must-PASS non-canonical input): reordering mirror, op, feature inside the same all group still passes", () => {

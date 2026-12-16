@@ -1746,11 +1746,13 @@ describe("host-wide concurrent chain cap (CTO-1, #13946 item 8a)", () => {
     const mintCallsBefore = world.mint.mock.calls.length;
     const dirsBefore = dirsUnder(world);
     const spawnCallsBefore = world.spawns.length;
+    const statfsType = vi.fn(() => world.statfsType);
     logged.length = 0;
     vi.mocked(reportSilentFallback).mockClear();
 
-    const fifth = await settle(spawnEgressChain(input(world, { conversationId: cid(5) }), world.io()));
+    const fifth = await settle(spawnEgressChain(input(world, { conversationId: cid(5) }), { ...world.io(), statfsType }));
     expect(fifth).toEqual({ ok: false, stage: "spawn-failed" });
+    expect(statfsType).not.toHaveBeenCalled();
     expect(world.mint.mock.calls.length).toBe(mintCallsBefore);
     expect(dirsUnder(world)).toEqual(dirsBefore);
     expect(world.spawns.length).toBe(spawnCallsBefore);
@@ -1791,27 +1793,27 @@ describe("host-wide concurrent chain cap (CTO-1, #13946 item 8a)", () => {
     expect(isEgressChainLive(cid(8))).toBe(true);
 
     // While cid(5) is mid-dispose (state === "disposing"), only 3 chains remain active so cid(9) is admitted.
-    let reentrantOutcome: Awaited<ReturnType<typeof spawnEgressChain>> | null = null;
+    // Capture observations inside world.kill (disposeEgressChain catches throws) and assert outside.
+    let stateAtKill: string | undefined;
+    let reentrantState: string | undefined;
+    let reentrantPromise: ReturnType<typeof spawnEgressChain> | null = null;
     const realKill = world.kill.bind(world);
     let triggered = false;
     world.kill = (pid: number, signal: string) => {
       realKill(pid, signal);
       if (!triggered) {
         triggered = true;
-        expect(egressChainStatus(cid(5))?.state).toBe("disposing");
-        // Synchronous cap check runs before first await; spawn must enter starting rather than refusing chain-cap.
-        const p = spawnEgressChain(input(world, { conversationId: cid(9) }), world.io());
-        expect(egressChainStatus(cid(9))?.state).toBe("starting");
-        void p.then((o) => {
-          reentrantOutcome = o;
-        });
+        stateAtKill = egressChainStatus(cid(5))?.state;
+        reentrantPromise = spawnEgressChain(input(world, { conversationId: cid(9) }), world.io());
+        reentrantState = egressChainStatus(cid(9))?.state;
       }
     };
     disposeEgressChain(cid(5), "web-off");
     expect(triggered).toBe(true);
-    await settle(Promise.resolve().then(async () => {
-      for (let i = 0; i < 40 && reentrantOutcome === null; i += 1) await vi.advanceTimersByTimeAsync(50);
-    }));
+    expect(stateAtKill).toBe("disposing");
+    expect(reentrantState).toBe("starting");
+    expect(reentrantPromise).not.toBeNull();
+    const reentrantOutcome = await settle(reentrantPromise!);
     expect(reentrantOutcome).toMatchObject({ ok: true });
     expect(isEgressChainLive(cid(9))).toBe(true);
   });
@@ -1857,5 +1859,19 @@ describe("host-wide concurrent chain cap (CTO-1, #13946 item 8a)", () => {
     disposeEgressChain(cid(1), "session-end");
     await expect(settle(spawnEgressChain(input(world, { conversationId: cid(3) }), customIo()))).resolves.toMatchObject({ ok: true });
     expect(isEgressChainLive(cid(3))).toBe(true);
+  });
+
+  it("handles undefined maxConcurrentChains by falling back to 4, and fails closed on NaN or Infinity", async () => {
+    for (const badCap of [Number.NaN, Number.POSITIVE_INFINITY]) {
+      const out = await settle(spawnEgressChain(input(world, { conversationId: cid(99) }), { ...world.io(), maxConcurrentChains: badCap }));
+      expect(out).toEqual({ ok: false, stage: "spawn-failed" });
+    }
+    for (let i = 1; i <= 4; i += 1) {
+      await live(world, { conversationId: cid(i) });
+    }
+    const fifth = await settle(
+      spawnEgressChain(input(world, { conversationId: cid(5) }), { ...world.io(), maxConcurrentChains: undefined }),
+    );
+    expect(fifth).toEqual({ ok: false, stage: "spawn-failed" });
   });
 });

@@ -1261,12 +1261,14 @@ export async function spawnEgressChain(input: EgressChainSpawnInput, ioOverrides
 
   // Host-wide concurrent active chain cap (CTO R16 / CTO-1, #13946 item 8a): count starting + live only (after
   // same-conversation supersede so re-spawning an active conversation reuses its own slot) and refuse synchronously
-  // before touching registry.chains, makeChainDir, or io.mint with zero new emitted field names.
+  // before registering a starting record in registry.chains, makeChainDir, or io.mint with zero new emitted field names.
+  // Non-finite overrides (NaN / Infinity) fail closed; undefined falls back to MAX_CONCURRENT_EGRESS_CHAINS.
+  const cap = io.maxConcurrentChains ?? MAX_CONCURRENT_EGRESS_CHAINS;
   let activeCount = 0;
   for (const r of registry.chains.values()) {
     if (r.state === "starting" || r.state === "live") activeCount += 1;
   }
-  if (activeCount >= io.maxConcurrentChains) {
+  if (!Number.isFinite(cap) || activeCount >= cap) {
     const capStep: SpawnStep = "chain-cap";
     log.warn({ feature: "egress-chain", op: "spawn-step-failed", session: conversationId, step: capStep }, "egress chain spawn failed");
     refuseEgressChain(conversationId, "spawn-failed");

@@ -101,6 +101,7 @@ import { BROKER_TOKEN_PERMISSIONS } from "@/server/credential-broker/session-sco
 import { BROKER_LIVE_PROMPT_ADDENDUM } from "@/server/credential-broker/vend-agent-text";
 import { __resetMirrorDebounceForTests } from "@/server/observability";
 import { noProxyMatches, WEB_EGRESS_NO_PROXY } from "@/server/sandbox-network-access";
+import { stripComments } from "../approval/source-scan";
 
 const APP = join(__dirname, "..", "..");
 const SEAM = "server/credential-broker/b1-seam.ts";
@@ -265,21 +266,65 @@ describe("the cold-dispatch posture", () => {
   });
 
   // CPO P6-d (#13946): a conversation refused at flag-unreadable must not stay wedged once Flagsmith answers.
+  // Drive the flag transition through readBrokerFlagForDispatch (covering both thrown reads and fell-back) and
+  // test recovery to off and admitted independently, including spending the recovered admission via startBrokerChain.
   it.each(["read-failed", "fell-back"] as const)(
-    "CPO P6-d: after flag-unreadable (%s) refusal at mirror 1, next cold dispatch resolves fresh off and admitted postures once Flagsmith answers",
+    "CPO P6-d: after flag-unreadable (%s) refusal at mirror 1, next cold dispatch resolves fresh off posture once Flagsmith answers",
     async (subreason) => {
       h.mirror = true;
-      const first = await resolveBrokerPosture(session(), reads({ on: false, subreason }));
+      if (subreason === "read-failed") h.flagThrows = true;
+      else h.flag = { on: false, subreason: "fell-back" };
+
+      const failedFlag = await readBrokerFlagForDispatch(WS);
+      const first = await resolveBrokerPosture(session(), { flag: failedFlag, webEntitled: true });
       expect(first).toEqual({ kind: "refused", stage: "flag-unreadable", generation: h.generation });
+      expect(h.refusals).toHaveLength(1);
 
-      // Recovery 1: non-broker workspace gets fresh kind: "off" once Flagsmith returns definite off.
-      const recoveredOff = await resolveBrokerPosture(session(), reads({ on: false, subreason: "off" }));
+      // Flagsmith answers definite off -> fresh kind: "off", zero additional refusals.
+      h.flagThrows = false;
+      h.flag = { on: false, subreason: "off" };
+      const recoveredFlag = await readBrokerFlagForDispatch(WS);
+      const recoveredOff = await resolveBrokerPosture(session(), { flag: recoveredFlag, webEntitled: true });
       expect(recoveredOff).toEqual({ kind: "off" });
+      expect(h.refusals).toHaveLength(1);
+    },
+  );
 
-      // Recovery 2: B-1-admitted workspace gets fresh kind: "admitted" once Flagsmith returns on.
+  it.each(["read-failed", "fell-back"] as const)(
+    "CPO P6-d: after flag-unreadable (%s) refusal at mirror 1, next cold dispatch resolves fresh admitted posture and spends admission via startBrokerChain",
+    async (subreason) => {
+      h.mirror = true;
+      if (subreason === "read-failed") h.flagThrows = true;
+      else h.flag = { on: false, subreason: "fell-back" };
+
+      const failedFlag = await readBrokerFlagForDispatch(WS);
+      const first = await resolveBrokerPosture(session(), { flag: failedFlag, webEntitled: true });
+      expect(first).toEqual({ kind: "refused", stage: "flag-unreadable", generation: h.generation });
+      expect(h.refusals).toHaveLength(1);
+
+      // Flagsmith answers on for a B-1-admitted workspace -> fresh kind: "admitted" spendable into spawnEgressChain.
+      h.flagThrows = false;
+      h.flag = { on: true };
       h.b1Decision = { admit: true };
-      const recoveredAdmitted = await resolveBrokerPosture(session(), reads(ON));
-      expect(recoveredAdmitted.kind).toBe("admitted");
+      const recoveredFlag = await readBrokerFlagForDispatch(WS);
+      const recovered = await resolveBrokerPosture(session(), { flag: recoveredFlag, webEntitled: true });
+      expect(recovered.kind).toBe("admitted");
+      expect(h.refusals).toHaveLength(1);
+      if (recovered.kind !== "admitted") throw new Error("expected admitted");
+
+      const prevPepper = process.env.SENTRY_USERID_PEPPER;
+      process.env.SENTRY_USERID_PEPPER = "synthesized-test-pepper-value";
+      try {
+        await startBrokerChain(recovered.admission, {
+          spawnForwarder: vi.fn(async () => ({ token: "tok", port: 41234 })),
+          armForwarder: vi.fn(async () => {}),
+          channelDepsFactory: vi.fn(() => ({}) as never),
+        });
+      } finally {
+        if (prevPepper === undefined) delete process.env.SENTRY_USERID_PEPPER;
+        else process.env.SENTRY_USERID_PEPPER = prevPepper;
+      }
+      expect(h.spawns).toBe(1);
     },
   );
 });
@@ -578,12 +623,14 @@ describe("CPO P6-a boot-time mirror posture self-check (CTO-2 limb 1)", () => {
   });
 
   it("server/index.ts invokes verifyBrokerMirrorBootPosture() non-blockingly inside server.listen", () => {
-    const src = readFileSync(join(APP, "server/index.ts"), "utf8").replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
+    const src = stripComments(readFileSync(join(APP, "server/index.ts"), "utf8"), "server/index.ts");
     const listenIdx = src.indexOf("server.listen(");
     expect(listenIdx).toBeGreaterThan(-1);
-    const afterListen = src.slice(listenIdx);
-    expect(afterListen).toMatch(/verifyBrokerMirrorBootPosture\s*\(\s*\)|\.then\(\s*verifyBrokerMirrorBootPosture\s*\)/);
-    expect(afterListen).not.toMatch(/await\s+verifyBrokerMirrorBootPosture\b/);
+    const sigtermIdx = src.indexOf('process.on("SIGTERM"', listenIdx);
+    expect(sigtermIdx).toBeGreaterThan(listenIdx);
+    const listenBlock = src.slice(listenIdx, sigtermIdx);
+    expect(listenBlock).toMatch(/\.then\(\s*verifyBrokerMirrorBootPosture\s*\)/);
+    expect(listenBlock).not.toMatch(/await\s+verifyBrokerMirrorBootPosture\b/);
   });
 });
 
