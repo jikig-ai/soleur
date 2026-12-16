@@ -94,14 +94,17 @@ bun plugins/soleur/scripts/sync-opencode-adapter.ts          # regenerate
 bun plugins/soleur/scripts/sync-opencode-adapter.ts --check  # opencode-adapter ok
 ```
 
-**Re-install after any edit**, including a regeneration: `--check` validates the committed tree, it does not
-refresh an installed copy. After the checkout advances, the next `/go` runs the check and refreshes a stale
-installed copy (then stops routing so you restart OpenCode), or re-run
-`bun plugins/soleur/scripts/install-opencode-adapter.ts` yourself; `--check` reports `MISSING` / `STALE` /
-`EXTRA`, and `opencode debug agents` lists the registered agent ids. Edited behaviour that "did nothing" is almost
-always a stale install.
+**Re-install after any edit**, including a regeneration: `--check` only inspects the committed tree and
+reports `MISSING` / `STALE` / `EXTRA`; it never refreshes an installed copy. After the checkout advances, the
+next `/go` checks and refreshes a stale installed copy on the default config dir (then stops routing so you
+restart OpenCode), or refresh by running `bun plugins/soleur/scripts/install-opencode-adapter.ts` **without**
+`--check`; `opencode debug agents` lists the registered agent ids. A custom `--target` install must be
+refreshed by re-running the installer for that target. Edited behaviour that "did nothing" is almost always
+a stale install.
 
-**No CI job regenerates or checks this tree.** `--check` before pushing is the only gate, not belt-and-braces.
+**No CI job regenerates this tree.** `--check` before pushing is the local check; the real-tree drift
+assertion in `plugins/soleur/test/opencode-adapter-drift.test.ts` runs in CI and fails when the committed
+stubs diverge from the canonical walk.
 
 **Names are bare here.** Commands are `/go`, `/sync`, `/help`, `/version`; skill ids are bare (`plan`, not
 `soleur:plan`); agents spawn by path id (`engineering/cto`). The full routing contract and the hook ledger are in

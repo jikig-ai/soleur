@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { join, resolve } from "path";
 import {
@@ -261,23 +261,22 @@ describe("opencode adapter drift — the committed real tree", () => {
     expect(openCodeAdapterProblems(pluginRoot)).toEqual([]);
   });
 
-  test("both named review agents are present with mode: subagent and no model line", () => {
-    const files = expectedOpenCodeAdapter(pluginRoot);
+  test("both named review agents are present on disk with mode: subagent and no model line", () => {
     for (const name of ["typescript-reviewer", "session-forensics-analyst"]) {
-      const stub = files.get(`opencode/agents/engineering/review/${name}.md`);
-      expect(stub, `${name} stub missing`).toBeDefined();
+      const path = join(pluginRoot, "opencode", "agents", "engineering", "review", `${name}.md`);
+      expect(existsSync(path), `${name} stub missing`).toBe(true);
+      const stub = readFileSync(path, "utf-8");
       expect(stub).toContain("mode: subagent");
       expect(stub).not.toMatch(/^model:/m);
     }
   });
 
-  test("every canonical agent has a generated stub", () => {
-    const files = expectedOpenCodeAdapter(pluginRoot);
+  test("every canonical agent has a committed generated stub on disk", () => {
     const agents = walkAgents(pluginRoot);
     expect(agents.length).toBeGreaterThan(0);
     for (const agent of agents) {
       const rel = agent.path.replace(/^agents\//, "");
-      expect(files.has(`opencode/agents/${rel}`), `missing stub for ${rel}`).toBe(true);
+      expect(existsSync(join(pluginRoot, "opencode", "agents", rel)), `missing stub for ${rel}`).toBe(true);
     }
   });
 });

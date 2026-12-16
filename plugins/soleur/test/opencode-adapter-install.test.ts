@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
-import { join } from "path";
+import { join, resolve } from "path";
 import {
   PLUGIN_ROOT_TOKEN,
   writeOpenCodeAdapter,
@@ -202,6 +202,70 @@ describe("opencode adapter install", () => {
       rmSync(join(target, ".."), { recursive: true, force: true });
     }
   });
+
+  test("two simultaneously missing agent stubs are both reported and restored", () => {
+    const { target, checkout } = workspace();
+    try {
+      installOpenCodeAdapter(target, checkout);
+      rmSync(join(target, "agents", "engineering", "cto.md"));
+      rmSync(join(target, "agents", "engineering", "review", "typescript-reviewer.md"));
+      const problems = installProblems(target, checkout);
+      expect(problems).toContain("MISSING: agents/engineering/cto.md");
+      expect(problems).toContain("MISSING: agents/engineering/review/typescript-reviewer.md");
+      const result = installOpenCodeAdapter(target, checkout);
+      expect(result.written).toContain("agents/engineering/cto.md");
+      expect(result.written).toContain("agents/engineering/review/typescript-reviewer.md");
+      expect(installProblems(target, checkout)).toEqual([]);
+    } finally {
+      rmSync(join(target, ".."), { recursive: true, force: true });
+    }
+  });
+
+  test("a stale config entry pointing at another Soleur root is pruned while operator entries survive", () => {
+    const { target, checkout } = workspace();
+    try {
+      const oldRoot = join(target, "..", "old-checkout");
+      mkdirSync(join(oldRoot, ".claude-plugin"), { recursive: true });
+      writeFileSync(join(oldRoot, ".claude-plugin", "plugin.json"), JSON.stringify({ name: "soleur" }));
+      writeFileSync(
+        join(target, "opencode.json"),
+        JSON.stringify(
+          {
+            theme: "tokyonight",
+            skills: ["/home/operator/.local/skills", join(oldRoot, "skills")],
+            instructions: [join(oldRoot, "opencode", "INSTRUCTIONS.md"), "/home/operator/extra.md"],
+          },
+          null,
+          2,
+        ),
+      );
+      installOpenCodeAdapter(target, checkout);
+      const config = JSON.parse(readFileSync(join(target, "opencode.json"), "utf-8"));
+      expect(config.theme).toBe("tokyonight");
+      expect(config.skills).toEqual(["/home/operator/.local/skills", join(checkout, "skills")]);
+      expect(config.instructions).toEqual(["/home/operator/extra.md", join(target, "soleur", "INSTRUCTIONS.md")]);
+    } finally {
+      rmSync(join(target, ".."), { recursive: true, force: true });
+    }
+  });
+
+  test("an old-root generated stub whose canonical agent is gone is EXTRA and removed", () => {
+    const { target, checkout } = workspace();
+    try {
+      installOpenCodeAdapter(target, checkout);
+      const stale = join(target, "agents", "engineering", "retired.md");
+      writeFileSync(
+        stale,
+        `---\nmode: subagent\ndescription: "retired"\n---\n\nStub for the canonical agent \`soleur:engineering:retired\`. Read and follow the canonical agent definition at \`/old/checkout/agents/engineering/retired.md\`.\n`,
+      );
+      expect(installProblems(target, checkout)).toContain("EXTRA: agents/engineering/retired.md");
+      const result = installOpenCodeAdapter(target, checkout);
+      expect(result.removed).toContain("agents/engineering/retired.md");
+      expect(existsSync(stale)).toBe(false);
+    } finally {
+      rmSync(join(target, ".."), { recursive: true, force: true });
+    }
+  });
 });
 
 describe("opencode adapter install — an unparseable operator config is refused, not replaced (review fix, 2026-10-19)", () => {
@@ -319,6 +383,70 @@ describe("opencode adapter install — stale generated files are swept (review f
       expect(installProblems(target, checkout)).toContain("EXTRA: soleur/old-notes.md");
     } finally {
       rmSync(join(target, ".."), { recursive: true, force: true });
+    }
+  });
+});
+
+describe("opencode freshness gate in canonical commands/go.md (issue #14189)", () => {
+  const pluginRoot = resolve(import.meta.dir, "..");
+  const goMd = readFileSync(join(pluginRoot, "commands", "go.md"), "utf-8");
+  const start = goMd.indexOf("# OpenCode adapter freshness gate");
+  const end = goMd.indexOf("\n```", start);
+  const gate = goMd.slice(start, end);
+
+  function runGate(home: string, verified = true): { status: number | null; out: string } {
+    const script = [
+      `ROOT='${pluginRoot}'`,
+      `VERIFIED=${verified ? "true" : "false"}`,
+      `export HOME='${home}'`,
+      `export XDG_CONFIG_HOME='${join(home, ".config")}'`,
+      `export OPENCODE=1`,
+      gate,
+    ].join("\n");
+    const proc = Bun.spawnSync(["bash", "-c", script], {
+      env: { ...process.env, HOME: home },
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    return { status: proc.exitCode, out: `${proc.stdout.toString()}${proc.stderr.toString()}` };
+  }
+
+  test("a clean install continues silently; a stale one refreshes and stops routing; a refusal prints the installer output", () => {
+    const home = mkdtempSync(join(tmpdir(), "opencode-gate-"));
+    const target = join(home, ".config", "opencode");
+    try {
+      installOpenCodeAdapter(target, pluginRoot);
+      expect(runGate(home)).toEqual({ status: 0, out: "" });
+
+      const stub = join(target, "agents", "engineering", "review", "typescript-reviewer.md");
+      rmSync(stub);
+      const stale = runGate(home);
+      expect(stale.status).toBe(0);
+      expect(stale.out).toContain("SOLEUR_OPENCODE_ADAPTER refreshed=1");
+      expect(stale.out).toContain("SOLEUR_OPENCODE_ADAPTER_STOP");
+      expect(stale.out).toContain("refresh");
+      expect(stale.out).not.toMatch(/soleur:go|\/go\b/);
+      expect(existsSync(stub)).toBe(true);
+
+      writeFileSync(join(target, "opencode.json"), "{ broken");
+      const refused = runGate(home);
+      expect(refused.status).toBe(0);
+      expect(refused.out).toContain("SOLEUR_OPENCODE_ADAPTER refreshed=0 reason=refused");
+      expect(refused.out).toContain("Refusing to overwrite");
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  test("an unverified plugin root fails closed with a root-unverified stop marker", () => {
+    const home = mkdtempSync(join(tmpdir(), "opencode-gate-root-"));
+    try {
+      const result = runGate(home, false);
+      expect(result.status).toBe(0);
+      expect(result.out).toContain("SOLEUR_OPENCODE_ADAPTER refreshed=0 reason=root-unverified");
+      expect(result.out).toContain("SOLEUR_OPENCODE_ADAPTER_STOP");
+    } finally {
+      rmSync(home, { recursive: true, force: true });
     }
   });
 });

@@ -228,20 +228,28 @@ export function expectedOpenCodeSkillFiles(manifestPath: string, pluginRoot = PL
  */
 export function parseOpenCodeSkillList(raw: string, pluginRoot = PLUGIN_ROOT): Map<string, number> {
   const counts = new Map<string, number>();
-  let payload: { data?: unknown };
-  try {
-    payload = JSON.parse(raw) as { data?: unknown };
-  } catch {
-    return counts;
-  }
-  if (!Array.isArray(payload?.data)) return counts;
-  for (const entry of payload.data as Array<{ path?: unknown }>) {
+  const data = parseOpenCodeData(raw);
+  if (data === undefined) return counts;
+  for (const entry of data as Array<{ path?: unknown }>) {
     if (typeof entry?.path !== "string") continue;
     const rel = pluginRelative(pluginRoot, entry.path);
     if (!rel) continue;
     counts.set(rel, (counts.get(rel) ?? 0) + 1);
   }
   return counts;
+}
+
+/** Decode the `{data: [...]}` envelope both OpenCode list endpoints share. */
+function parseOpenCodeData(raw: string): unknown[] | undefined {
+  let payload: { data?: unknown };
+  try {
+    payload = JSON.parse(raw) as { data?: unknown };
+  } catch {
+    return undefined;
+  }
+  return payload !== null && typeof payload === "object" && Array.isArray(payload.data)
+    ? payload.data
+    : undefined;
 }
 
 export interface OpenCodeAgentListing {
@@ -272,16 +280,9 @@ export function expectedOpenCodeAgentModes(pluginRoot = PLUGIN_ROOT): Map<string
  */
 export function parseOpenCodeAgentList(raw: string): OpenCodeAgentListing {
   const modes = new Map<string, string>();
-  let payload: { data?: unknown };
-  try {
-    payload = JSON.parse(raw) as { data?: unknown };
-  } catch {
-    return { parseable: false, modes };
-  }
-  if (payload === null || typeof payload !== "object" || !Array.isArray(payload?.data)) {
-    return { parseable: false, modes };
-  }
-  for (const entry of payload.data as Array<{ id?: unknown; mode?: unknown }>) {
+  const data = parseOpenCodeData(raw);
+  if (data === undefined) return { parseable: false, modes };
+  for (const entry of data as Array<{ id?: unknown; mode?: unknown }>) {
     if (entry === null || typeof entry !== "object") continue;
     if (typeof entry.id !== "string" || entry.id === "") continue;
     modes.set(entry.id, typeof entry.mode === "string" && entry.mode !== "" ? entry.mode : "unknown");
@@ -344,12 +345,7 @@ export function isStructurallyParseable(harness: Harness, raw: string, discovere
     // exists (measurement §11.1), and a total loss must grade exit 1 naming the
     // missing skills rather than `unparseable-output` (exit 3, UNRESOLVED) — the
     // same AP-021 inversion the Devin arm below refuses.
-    try {
-      const payload = JSON.parse(raw) as { data?: unknown };
-      return Array.isArray(payload?.data);
-    } catch {
-      return false;
-    }
+    return parseOpenCodeData(raw) !== undefined;
   }
   // Devin has a structural marker too, and using it is what keeps the two arms
   // honest. Without it, "the CLI answered and listed NOTHING" — a total loss of
@@ -762,9 +758,11 @@ function runToFile(
  *     loss. The poll below is the whole reason this is not a single call.
  *   - The listing is read from a FILE, never from `run()`'s pipe — see `runToFile`.
  *
- * Deliberately NOT part of the recipe: `POST /api/session` (measured unnecessary — an
- * idle boot settles) and `POST /api/location/reload` (measured to CLEAR the listing
- * before rebuilding it, which would make the poll race its own reset).
+ * The AGENT listing (`GET /api/agent`) additionally requires a session: before one exists the
+ * server answers only the 7 built-ins (measurement §11.1), so this arm issues one
+ * `POST /api/session` when none of the canonical ids is present and keeps polling. Skills
+ * settle on an idle boot and need no `POST /api/session`; `POST /api/location/reload` is still
+ * not used (measured to CLEAR the listing before rebuilding it, making the poll race its reset).
  */
 /**
  * Is a child pid still alive? The `error`/`exit` events cannot fire while the boot loop blocks
@@ -875,6 +873,7 @@ function openCodeSkillProbe(
     let agentRaw = "";
     let agentOk = true;
     let sessionCreated = false;
+    let sessionFailures = 0;
     let agentFailures = 0;
     const agentDeadline = Date.now() + SKILL_SETTLE_TIMEOUT_MS;
     for (;;) {
@@ -894,8 +893,14 @@ function openCodeSkillProbe(
           if (verdictNow.missing.length === 0 && verdictNow.wrongMode.length === 0) break;
           const noneExpected = [...expectedAgents.keys()].every((id) => !parsed.modes.has(id));
           if (!sessionCreated && expectedAgents.size > 0 && noneExpected) {
-            run(bin, ["api", "--server", url, "POST", "/api/session", "-d", "{}"], apiEnv, project);
-            sessionCreated = true;
+            const created = run(bin, ["api", "--server", url, "POST", "/api/session", "-d", "{}"], apiEnv, project);
+            if (created.ok) {
+              sessionCreated = true;
+            } else if (++sessionFailures >= 5) {
+              agentOk = false;
+              agentRaw = `session creation failed after ${sessionFailures} attempts: ${created.out}`;
+              break;
+            }
           }
         }
       } else {

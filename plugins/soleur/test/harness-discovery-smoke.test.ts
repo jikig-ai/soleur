@@ -580,7 +580,9 @@ describe("opencode agent registration — expected ids, listing parser and verdi
       const listing = parseOpenCodeAgentList(raw);
       expect(listing.parseable).toBe(false);
       expect(listing.modes.size).toBe(0);
-      expect(resolveExit({ cliPresent: true, parseable: true, verdict: clean, agentParseable: false })).toEqual({
+      expect(
+        resolveExit({ cliPresent: true, parseable: true, verdict: clean, agentParseable: listing.parseable }),
+      ).toEqual({
         code: 3,
         reason: "unparseable-agent-output",
       });
