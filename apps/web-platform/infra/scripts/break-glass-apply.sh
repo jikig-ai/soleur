@@ -1,16 +1,20 @@
 #!/usr/bin/env bash
 # Zero-TOCTOU break-glass full-apply wrapper for apps/web-platform/infra (#14149, ADR-341 D-9(ii)).
 #
-# Linear fail-closed flow:
-#   1. Refuse shell xtrace / SHELLOPTS=xtrace / TF_LOG* (exit 78) and TF_CLI_ARGS* (exit 2).
-#   2. Enforce a closed positive CLI flag allow-list (exit 2 on any unknown/forbidden flag or positional).
-#   3. Resolve symlink-safe INFRA_DIR and REPO_ROOT; verify dependencies and source libs.
-#   4. Plan (`-out=<private-plan>`) inside umask 077 mktemp dir with tf_redact_random_ids output filtering.
-#   5. Export JSON (`terraform show -json`, stderr redacted) and run break_glass_git_data_gate BEFORE prompting.
-#   6. Short-circuit cleanly (exit 0) on validated zero-changes plans; fail closed on malformed output_changes.
-#   7. Require literal `yes` on stdin, then apply the exact graded plan file with tf_redact_random_ids filtering.
+# Linear fail-closed flow (CTO rulings T1-r, T2-r, T3):
+#   1. Refuse shell xtrace / SHELLOPTS=xtrace / TF_LOG* (exit 78) and TF_CLI_ARGS* (exit 2); unset CDPATH.
+#   2. Enforce a closed positive CLI flag allow-list (exit 2 on any unknown/forbidden flag or positional)
+#      and capture apply-compatible flags (-lock, -lock-timeout, -parallelism, -compact-warnings).
+#   3. Resolve symlink-safe INFRA_DIR and REPO_ROOT; verify doppler, terraform, jq, doppler-read.sh, and libs.
+#   4. Plan via scripts/lib/doppler-read.sh tfapply (`-out=<private-plan>`) inside a canonicalized umask 077
+#      mktemp dir (refused if inside REPO_ROOT) with tf_redact_random_ids output filtering.
+#   5. Export JSON offline (`terraform show -json`, stderr redacted), run break_glass_git_data_gate BEFORE
+#      prompting, short-circuit cleanly (exit 0) on validated zero-changes plans, and immediately delete
+#      plaintext tfplan.json and show.err before waiting on stdin.
+#   6. Require literal `yes` on stdin, then apply the exact graded plan file via
+#      scripts/lib/doppler-read.sh tfapply with apply-compatible flags and tf_redact_random_ids filtering.
 #
-# Zero bypass flags or environment variables exist by design (CTO rulings T1-T3).
+# Zero bypass flags or environment variables exist by design.
 
 set -uo pipefail
 case "$-" in
@@ -39,22 +43,32 @@ while IFS= read -r _env_name; do
   esac
 done < <(compgen -e)
 
+unset CDPATH
+
 _bg_usage() {
   cat <<'EOF'
 Usage: break-glass-apply.sh [allowed-terraform-plan-flags...]
 
 Zero-TOCTOU break-glass apply wrapper for apps/web-platform/infra (ADR-341 D-9(ii)).
-Plans to a private temp file, grades the plan with break_glass_git_data_gate before
-prompting, requires literal 'yes' on stdin, and applies the exact graded plan file.
+Delegates Terraform plan and apply through scripts/lib/doppler-read.sh tfapply (the
+3-layer R2 + Tier-B + prd_terraform credential chain with RW state credentials), grades
+the saved plan with break_glass_git_data_gate before prompting, requires literal 'yes'
+on stdin, and applies the exact graded plan file.
 
-Allowed flags:
-  -var KEY=VALUE | -var=KEY=VALUE
-  -var-file FILE | -var-file=FILE  (relative paths resolve against apps/web-platform/infra)
-  -target ADDR   | -target=ADDR
-  -replace ADDR  | -replace=ADDR
-  -lock-timeout D | -lock-timeout=D
-  -parallelism N  | -parallelism=N
-  -no-color, -compact-warnings, -concise, -lock=true|false, -refresh=true|false
+Allowed plan-only flags (single or double dash):
+  -var KEY=VALUE       | -var=KEY=VALUE
+  -var-file FILE       | -var-file=FILE  (relative paths resolve against apps/web-platform/infra)
+  -target ADDR         | -target=ADDR
+  -replace ADDR        | -replace=ADDR
+  -refresh=true|false  | -concise
+
+Allowed plan+apply flags (single or double dash; forwarded to both plan and apply):
+  -lock-timeout D      | -lock-timeout=D
+  -parallelism N       | -parallelism=N
+  -lock=true|false     | -compact-warnings
+  -no-color            (always enforced on both plan and apply)
+
+Help:
   -h, -help, --help
 EOF
 }
@@ -69,26 +83,51 @@ if [[ $# -eq 1 ]]; then
 fi
 
 # Closed positive CLI argument allow-list (fail-closed; never echo -var values on error).
+# Populates APPLY_ARGS with apply-compatible flags since Terraform does not persist
+# lock/parallelism/compact-warnings flags inside saved plan files.
+APPLY_ARGS=()
 _bg_validate_args() {
   while [[ $# -gt 0 ]]; do
     case "$1" in
-      -var|--var|-var-file|--var-file|-target|--target|-replace|--replace|-lock-timeout|--lock-timeout|-parallelism|--parallelism)
+      -var|--var|-var-file|--var-file|-target|--target|-replace|--replace)
         if [[ $# -lt 2 || -z "$2" ]]; then
-          printf 'break-glass-apply.sh: ABORT — flag %s requires a non-empty value (exit 2).\n' "$1" >&2
+          printf 'break-glass-apply.sh: ABORT — flag %q requires a non-empty value (exit 2).\n' "$1" >&2
           return 2
         fi
         shift 2
         ;;
-      -var=*|--var=*|-var-file=*|--var-file=*|-target=*|--target=*|-replace=*|--replace=*|-lock-timeout=*|--lock-timeout=*|-parallelism=*|--parallelism=*)
+      -lock-timeout|--lock-timeout|-parallelism|--parallelism)
+        if [[ $# -lt 2 || -z "$2" ]]; then
+          printf 'break-glass-apply.sh: ABORT — flag %q requires a non-empty value (exit 2).\n' "$1" >&2
+          return 2
+        fi
+        APPLY_ARGS+=("$1" "$2")
+        shift 2
+        ;;
+      -var=*|--var=*|-var-file=*|--var-file=*|-target=*|--target=*|-replace=*|--replace=*)
         local _val="${1#*=}"
         local _flag="${1%%=*}"
         if [[ -z "$_val" ]]; then
-          printf 'break-glass-apply.sh: ABORT — flag %s= requires a non-empty value (exit 2).\n' "$_flag" >&2
+          printf 'break-glass-apply.sh: ABORT — flag %q requires a non-empty value (exit 2).\n' "${_flag}=" >&2
           return 2
         fi
         shift 1
         ;;
-      -no-color|--no-color|-compact-warnings|--compact-warnings|-concise|--concise|-lock=true|--lock=true|-lock=false|--lock=false|-refresh=true|--refresh=true|-refresh=false|--refresh=false)
+      -lock-timeout=*|--lock-timeout=*|-parallelism=*|--parallelism=*)
+        local _val="${1#*=}"
+        local _flag="${1%%=*}"
+        if [[ -z "$_val" ]]; then
+          printf 'break-glass-apply.sh: ABORT — flag %q requires a non-empty value (exit 2).\n' "${_flag}=" >&2
+          return 2
+        fi
+        APPLY_ARGS+=("$1")
+        shift 1
+        ;;
+      -compact-warnings|--compact-warnings|-lock=true|--lock=true|-lock=false|--lock=false)
+        APPLY_ARGS+=("$1")
+        shift 1
+        ;;
+      -no-color|--no-color|-concise|--concise|-refresh=true|--refresh=true|-refresh=false|--refresh=false)
         shift 1
         ;;
       *)
@@ -96,7 +135,7 @@ _bg_validate_args() {
         if [[ -z "$1" ]]; then
           _bad_token="<empty>"
         fi
-        printf 'break-glass-apply.sh: ABORT — refused CLI argument %s (only allowlisted plan flags are accepted; exit 2).\n' "$_bad_token" >&2
+        printf 'break-glass-apply.sh: ABORT — refused CLI argument %q (only allowlisted plan flags are accepted; exit 2).\n' "$_bad_token" >&2
         return 2
         ;;
     esac
@@ -149,6 +188,16 @@ command -v jq >/dev/null 2>&1 || {
   echo "break-glass-apply.sh: ABORT — jq not found in PATH." >&2
   exit 1
 }
+command -v doppler >/dev/null 2>&1 || {
+  echo "break-glass-apply.sh: ABORT — doppler not found in PATH (required for Tier-B / R2-O4 credential loading via scripts/lib/doppler-read.sh tfapply)." >&2
+  exit 1
+}
+
+DOPPLER_READ="${REPO_ROOT}/scripts/lib/doppler-read.sh"
+if [[ ! -f "$DOPPLER_READ" ]]; then
+  echo "break-glass-apply.sh: ABORT — expected ${DOPPLER_READ} not found." >&2
+  exit 1
+fi
 
 GATE_LIB="${REPO_ROOT}/tests/scripts/lib/break-glass-git-data-gate.sh"
 REDACT_LIB="${REPO_ROOT}/tests/scripts/lib/tf-redact-random-ids.sh"
@@ -169,6 +218,8 @@ declare -F break_glass_git_data_gate break_glass_plan_has_changes tf_redact_rand
   exit 1
 }
 
+assert_fixture_dir() { case "${1-}" in /*) : ;; *) exit 2 ;; esac; }
+
 umask 077
 TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/soleur-break-glass-apply.XXXXXXXX")" || {
   echo "break-glass-apply.sh: ABORT — failed to create private temp directory." >&2
@@ -179,6 +230,16 @@ chmod 700 "$TMP_DIR" || {
   echo "break-glass-apply.sh: ABORT — failed to chmod 700 temp directory." >&2
   exit 1
 }
+TMP_DIR="$(cd -P -- "$TMP_DIR" && pwd)" || {
+  echo "break-glass-apply.sh: ABORT — failed to canonicalize temp directory." >&2
+  exit 1
+}
+assert_fixture_dir "$TMP_DIR"
+if [[ "$TMP_DIR" == "$REPO_ROOT" || "$TMP_DIR" == "${REPO_ROOT}/"* ]]; then
+  rm -rf -- "$TMP_DIR"
+  echo "break-glass-apply.sh: ABORT — refusing TMPDIR inside repository checkout (${REPO_ROOT}); plaintext plan artifacts must stay outside the git working tree." >&2
+  exit 1
+fi
 
 # shellcheck disable=SC2329 # invoked via trap below
 _bg_cleanup() {
@@ -200,7 +261,7 @@ cd "$INFRA_DIR" || {
   exit 1
 }
 
-terraform plan -no-color -input=false -out="$PLAN_BIN" "$@" </dev/null 2>&1 | tf_redact_random_ids
+bash "$DOPPLER_READ" tfapply plan -no-color -input=false -out="$PLAN_BIN" "$@" </dev/null 2>&1 | tf_redact_random_ids
 pipe_rc=("${PIPESTATUS[@]}")
 plan_rc="${pipe_rc[0]}"
 redact_rc="${pipe_rc[1]}"
@@ -213,6 +274,7 @@ if [[ "$plan_rc" -ne 0 || "$redact_rc" -ne 0 || ! -s "$PLAN_BIN" ]]; then
   exit 1
 fi
 
+assert_fixture_dir "$PLAN_JSON"
 show_rc=0
 terraform show -json -no-color "$PLAN_BIN" </dev/null > "$PLAN_JSON" 2> "$SHOW_ERR" || show_rc=$?
 if [[ -s "$SHOW_ERR" ]]; then
@@ -229,6 +291,11 @@ fi
 
 hc_rc=0
 break_glass_plan_has_changes "$PLAN_JSON" || hc_rc=$?
+
+# Remove plaintext JSON and show stderr immediately after grading so secret-bearing
+# plan material does not linger on disk across the indefinite stdin confirmation wait.
+rm -f -- "$PLAN_JSON" "$SHOW_ERR"
+
 if [[ "$hc_rc" -eq 1 ]]; then
   echo "break-glass-apply.sh: No changes to apply."
   exit 0
@@ -256,7 +323,7 @@ if [[ "$reply" != "yes" ]]; then
   exit 1
 fi
 
-terraform apply -no-color -input=false "$PLAN_BIN" </dev/null 2>&1 | tf_redact_random_ids
+bash "$DOPPLER_READ" tfapply apply -no-color -input=false "${APPLY_ARGS[@]}" "$PLAN_BIN" </dev/null 2>&1 | tf_redact_random_ids
 pipe_rc=("${PIPESTATUS[@]}")
 apply_rc="${pipe_rc[0]}"
 redact_rc="${pipe_rc[1]}"

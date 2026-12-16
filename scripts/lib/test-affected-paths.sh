@@ -2034,13 +2034,23 @@ AFFECTED_TESTS_SCRIPTS_GIT_DATA_BIRTH_DISCLOSURE_WIRING_PATHS=(
 )
 
 # tests/scripts/break-glass-git-data-refusal (#14149, ADR-341 D-9(ii)) — unit, behavioral,
-# static wiring parity, and mutation suite for the break-glass git-data refusal wrapper and gate.
+# static wiring parity, HCL declaration parity, and mutation suite for the break-glass git-data refusal wrapper and gate.
 AFFECTED_TESTS_SCRIPTS_BREAK_GLASS_GIT_DATA_REFUSAL_PATHS=(
   ".github/workflows/apply-deploy-pipeline-fix.yml"
   ".github/workflows/apply-web-platform-infra.yml"
+  ".github/workflows/scheduled-terraform-drift.yml"
+  "apps/web-platform/infra/git-data-luks.tf"
+  "apps/web-platform/infra/git-data-primary-ip.tf"
   "apps/web-platform/infra/git-data.tf"
+  "apps/web-platform/infra/network.tf"
   "apps/web-platform/infra/scripts/break-glass-apply.sh"
+  "apps/web-platform/infra/variables.tf"
+  "knowledge-base/engineering/operations/runbooks/fresh-host-bootstrap-recovery.md"
+  "knowledge-base/engineering/operations/runbooks/git-data-luks-cutover-5274.md"
+  "knowledge-base/engineering/operations/runbooks/registry-luks-recut-6929.md"
   "knowledge-base/engineering/operations/runbooks/web-host-birth.md"
+  "scripts/derive-app-domain-base.sh"
+  "scripts/lib/doppler-read.sh"
   "scripts/lib/test-affected-paths.sh"
   "tests/scripts/lib/break-glass-git-data-gate.sh"
   "tests/scripts/lib/plan-gate-preamble.sh"

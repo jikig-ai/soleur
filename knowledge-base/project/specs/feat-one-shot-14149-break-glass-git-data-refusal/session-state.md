@@ -4,7 +4,7 @@
 - Plan file: /data/git-repositories/jikig-ai/soleur/.worktrees/feat-one-shot-14149-break-glass-git-data-refusal/knowledge-base/project/plans/2026-12-16-feat-14149-break-glass-git-data-refusal-plan.md
 - Status: complete
 - run_health_dir: .soleur/runs/feat-one-shot-14149-break-glass-git-data-refusal-20261216T170115Z
-- cto_spawns: 1
+- cto_spawns: 2
 
 ### Errors
 None

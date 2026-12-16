@@ -325,19 +325,13 @@ would find out when a user tells you `app.soleur.ai` is down.
 
 ### 4. Apply with the pin
 
-> **#8209 / ADR-241 — the single-loader form below is the PRE-cutover one.** After the Tier-B
-> cutover the same command is wrapped by an outer `soleur-infra-privileged` loader, and the inner
-> `prd_terraform` loader carries `--preserve-env` so the outer values win. Canonical form and
-> rationale: [`infra-credential-tiers-8209.md`](./infra-credential-tiers-8209.md) §Local Terraform
-> invocation.
+`apps/web-platform/infra/scripts/break-glass-apply.sh` delegates `plan` and `apply` through `scripts/lib/doppler-read.sh tfapply` (the post-Tier-B / post-R2-O4 3-layer credential chain covering `soleur-r2-account-tokens/prd`, `soleur-infra-privileged/prd`, `soleur/prd_terraform`, RW state backend `AWS_*`, and `TF_VAR_app_domain_base` per [`infra-credential-tiers-8209.md`](./infra-credential-tiers-8209.md) §Local Terraform invocation) — no outer `doppler run` wrapper is needed.
 
 ```bash
-cd apps/web-platform/infra
-doppler run -p soleur -c prd_terraform --name-transformer tf-var -- \
-  bash scripts/break-glass-apply.sh -var image_name="$PINNED"
+bash apps/web-platform/infra/scripts/break-glass-apply.sh -var image_name="$PINNED"
 ```
 
-`scripts/break-glass-apply.sh` plans to a private temp file, grades the plan with `break_glass_git_data_gate` (mechanically refusing any mutation, import, or move of `hcloud_server.git_data`, `hcloud_volume.git_data_luks`, `hcloud_primary_ip.git_data_v4`, `random_password.git_data_luks`, or `doppler_secret.git_data_luks_key` per ADR-341 before prompting), requires literal `yes` confirmation on stdin, and applies that exact graded plan file. Expect a create of `hcloud_server.web[<key>]` **and its private NIC** — a server create without `hcloud_server_network.web[<key>]` is the #6416 shape. Anything touching another host's data volume is a stop signal.
+`break-glass-apply.sh` plans to a private temp file, grades the plan with `break_glass_git_data_gate` (mechanically refusing any mutation, import, or move of the 11 protected git-data resources per ADR-341 before prompting), removes plaintext plan JSON before waiting on stdin, requires literal `yes` confirmation on stdin, and applies that exact graded plan file. Expect a create of `hcloud_server.web[<key>]` **and its private NIC** — a server create without `hcloud_server_network.web[<key>]` is the #6416 shape. Anything touching another host's data volume is a stop signal.
 
 ### 5. Verify the boot — MANDATORY
 
