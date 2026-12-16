@@ -1,6 +1,6 @@
 # Tasks — feat-one-shot-13776-pqc-gdpr-legal-guardrails (`#13776`)
 
-Derived from [2026-12-16-feat-pqc-gdpr-gate-legal-guardrails-plan.md](../../plans/2026-12-16-feat-pqc-gdpr-gate-legal-guardrails-plan.md) (Wave 2.4 of Epic `#13780`).
+Derived from [2026-12-16-feat-pqc-gdpr-gate-legal-guardrails-plan.md](../../../plans/2026-12-16-feat-pqc-gdpr-gate-legal-guardrails-plan.md) (Wave 2.4 of Epic `#13780`).
 
 ## Phase 1: Setup & Baseline Verification
 
