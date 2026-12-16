@@ -170,7 +170,9 @@ function runLint(
   const stdout = res.stdout ?? "";
   const stderr = res.stderr ?? "";
   let report: LintReport | undefined;
-  if (args.includes("--json") && stdout.trim().startsWith("{")) {
+  if (args.includes("--json") && (res.status === 0 || res.status === 1)) {
+    report = parseLintReport(stdout);
+  } else if (args.includes("--json") && stdout.trim().startsWith("{")) {
     report = parseLintReport(stdout);
   }
   return { status: res.status, stdout, stderr, report };
@@ -261,6 +263,7 @@ describe("pqc-crypto-lint must-PASS clean hybrid & compatible repo", () => {
         'export const defaultTls = { ecdhCurve: "default" };',
         'export const envTls = { ecdhCurve: "${TLS_GROUPS}" };',
         'export const hybridTls = { ecdhCurve: "X25519MLKEM768:X25519:P-256" };',
+        'export const hybridHyphen = { ecdhCurve: "X25519-ML-KEM-768:X25519" };',
         'export const sym = crypto.createCipheriv("aes-256-gcm", key, iv);',
         'export const chacha = crypto.createCipheriv("chacha20-poly1305", key, iv);',
         'export const sha256 = crypto.createHash("sha256").update(data).digest("hex");',
@@ -274,19 +277,18 @@ describe("pqc-crypto-lint must-PASS clean hybrid & compatible repo", () => {
       ].join("\n"),
     );
 
-    // Isolated file proving quoted "//" does NOT strip format_version on the same line
+    // Non-vacuous: quoted "//" precedes format_version on line 1, while crypto.publicEncrypt
+    // sits on line 2 (if quoted "//" wrongly stripped format_version, line 2 would fire!).
     writeFixture(
       repo,
       "src/quoted_slash.ts",
-      'const s = "a // b"; const format_version = 1; crypto.publicEncrypt(pub, dek);\n',
+      ['const s = "a // b"; const format_version = 1;', "crypto.publicEncrypt(pub, dek);"].join("\n") + "\n",
     );
 
-    // nginx/site.conf has a rule-bearing safe line AFTER `location /*` so unclosed-comment FP is tested
     writeFixture(
       repo,
       "nginx/site.conf",
       [
-        "location /* { return 200; }",
         "ssl_protocols TLSv1.2 TLSv1.3;",
         "ssl_ecdh_curve auto;",
       ].join("\n"),
@@ -488,6 +490,9 @@ describe("pqc-crypto-lint positive detection across all 10 rule IDs (13 Rule arm
         "  - P-256",
         "  - X25519",
         "  sibling_key: mlkem",
+        "clusters:",
+        "  - ecdh_curves:",
+        "      - X25519",
       ].join("\n"),
     );
     writeFixture(
@@ -577,6 +582,7 @@ describe("pqc-crypto-lint positive detection across all 10 rule IDs (13 Rule arm
       "haproxy/haproxy.cfg:2:tls13-cap",
       "haproxy/haproxy.cfg:2:classical-tls-kex",
       "envoy/bad.yaml:2:classical-tls-kex",
+      "envoy/bad.yaml:7:classical-tls-kex",
       "cmd/bad.go:2:classical-tls-kex",
       "cmd/bad.go:4:classical-tls-kex",
       "cmd/bad.go:8:unversioned-key-wrap",
@@ -665,6 +671,11 @@ describe("pqc-crypto-lint anti-bypass: language-scoped comments, multiline backt
         ")",
         "ok = hashlib.md5(x, usedforsecurity=False)",
         "n = 256 // 8; hashlib.md5(b'after-floor-div')",
+        'lit = hashlib.md5(b"usedforsecurity=False")',
+        "nested_one = hashlib.md5(hashlib.md5(x, usedforsecurity=False).digest())",
+        "nested = hashlib.md5(",
+        "    hashlib.md5(x, usedforsecurity=False).digest()",
+        ")",
       ].join("\n"),
     );
     writeFixture(
@@ -678,6 +689,9 @@ describe("pqc-crypto-lint anti-bypass: language-scoped comments, multiline backt
         'const c4 = { ecdhCurve: "auto:-X25519MLKEM768" };',
         'const c5 = { ecdhCurve: "X25519:-*MLKEM*" };',
         'const c6 = { ecdhCurve: "X25519:-?X25519MLKEM768" };',
+        'const c7 = { ecdhCurve: "X25519:-??MLKEM768" };',
+        'const c8 = { ecdhCurve: "X25519:-*25519*MLKEM*" };',
+        'const c9 = { ecdhCurve: "X25519:!X25519MLKEM768" };',
         "crypto.publicEncrypt(pub, dek)//envelopeVersion",
         "crypto.publicEncrypt(pub, dek)/*envelopeVersion*/",
         "class Svc {",
@@ -693,10 +707,27 @@ describe("pqc-crypto-lint anti-bypass: language-scoped comments, multiline backt
     );
     writeFixture(
       repo,
+      "nginx/slash_star.conf",
+      [
+        "location /* { return 200; }",
+        "ssl_protocols TLSv1.2;",
+      ].join("\n") + "\n",
+    );
+    writeFixture(
+      repo,
+      "Dockerfile",
+      [
+        "FROM alpine:3.21",
+        "RUN echo ${#key} && openssl enc -des3 -in a -out b",
+      ].join("\n") + "\n",
+    );
+    writeFixture(
+      repo,
       "scripts/shell_bypass.sh",
       [
         "#!/usr/bin/env bash",
         'echo "${#key}" "${in#*/}" && /usr//bin/openssl enc -des3 -in a -out b',
+        "echo $(printf x)#suffix && openssl enc -des3 -in a -out b",
       ].join("\n"),
     );
     writeFixture(
@@ -712,6 +743,9 @@ describe("pqc-crypto-lint anti-bypass: language-scoped comments, multiline backt
       "src/bypasses.py:1:crypto-md5",
       "src/bypasses.py:2:crypto-md5",
       "src/bypasses.py:7:crypto-md5",
+      "src/bypasses.py:8:crypto-md5",
+      "src/bypasses.py:9:crypto-md5",
+      "src/bypasses.py:10:crypto-md5",
       "src/bypasses.ts:1:tls13-cap",
       "src/bypasses.ts:2:classical-tls-kex",
       "src/bypasses.ts:3:classical-tls-kex",
@@ -719,12 +753,18 @@ describe("pqc-crypto-lint anti-bypass: language-scoped comments, multiline backt
       "src/bypasses.ts:5:classical-tls-kex",
       "src/bypasses.ts:6:classical-tls-kex",
       "src/bypasses.ts:7:classical-tls-kex",
-      "src/bypasses.ts:8:unversioned-key-wrap",
-      "src/bypasses.ts:9:unversioned-key-wrap",
-      "src/bypasses.ts:11:tls13-cap",
-      "src/bypasses.ts:13:tls13-cap",
-      "src/bypasses.ts:18:tls13-cap",
+      "src/bypasses.ts:8:classical-tls-kex",
+      "src/bypasses.ts:9:classical-tls-kex",
+      "src/bypasses.ts:10:classical-tls-kex",
+      "src/bypasses.ts:11:unversioned-key-wrap",
+      "src/bypasses.ts:12:unversioned-key-wrap",
+      "src/bypasses.ts:14:tls13-cap",
+      "src/bypasses.ts:16:tls13-cap",
+      "src/bypasses.ts:21:tls13-cap",
+      "nginx/slash_star.conf:2:tls13-cap",
+      "Dockerfile:2:broken-symmetric-cipher",
       "scripts/shell_bypass.sh:2:broken-symmetric-cipher",
+      "scripts/shell_bypass.sh:3:broken-symmetric-cipher",
       "ssh/sshd_config:1:classical-ssh-kex",
     ]) {
       expect(hits.has(expected)).toBe(true);
@@ -816,6 +856,24 @@ describe("pqc-crypto-lint --staged blob scanning, symlink confinement, and ReDoS
     expect(committed.report?.skipped_oversized).toBe(1);
   });
 
+  test("--staged scans 2,000 staged files without git cat-file --batch pipe deadlock", () => {
+    const script = renderScript("advisory");
+    const repo = makeTempDir("pqc-staged-2k-");
+    git(repo, ["init", "-q"]);
+    // 2,000 staged files > 64 KB stdin pipe buffer (2000 * 41 bytes = 82 KB)
+    for (let i = 0; i < 2000; i++) {
+      const content =
+        i === 1999 ? 'export const bad = { maxVersion: "TLSv1.2" };\n' : `export const n${i} = ${i};\n`;
+      writeFixture(repo, `src/d${String(i % 20).padStart(2, "0")}/f${String(i).padStart(4, "0")}.ts`, content);
+    }
+    git(repo, ["add", "src"]);
+    const res = runLint(script, ["--repo-root", repo, "--staged", "--strict", "--json"], { fixtureRoot: repo });
+    expect(res.status).toBe(1);
+    expect(res.report?.files_scanned).toBe(2000);
+    expect(res.report?.findings.length).toBe(1);
+    expect(res.report?.findings[0]?.rule_id).toBe("tls13-cap");
+  });
+
   test("enforces symlink escape confinement and dotfile ./ stripping without .lstrip('./') bug", () => {
     const script = renderScript("advisory");
     const outer = makeTempDir("pqc-outer-");
@@ -856,7 +914,7 @@ describe("pqc-crypto-lint --staged blob scanning, symlink confinement, and ReDoS
     writeFixture(
       repo,
       "adv4.yaml",
-      `# ${syntheticAge1Pq("q")}${"q".repeat(1890)}\nage: ${syntheticAge1Pq("p")}${"p".repeat(1890)}\n`,
+      `age: ${syntheticAge1("q")}\n# ${"q".repeat(1890)}\n`,
     );
     writeFixture(
       repo,
@@ -866,12 +924,20 @@ describe("pqc-crypto-lint --staged blob scanning, symlink confinement, and ReDoS
     writeFixture(
       repo,
       "adv6.ts",
-      "// " + "pqc-crypto-lint:allow[".repeat(2_000) + "\nconst ok = 1;\n",
+      'const bad = { maxVersion: "TLSv1.2" }; // ' + "pqc-crypto-lint:allow[".repeat(2_000) + "\n",
     );
     writeFixture(
       repo,
       "adv7.c",
       "SSL_CTX_set1_groups_list(" + " ".repeat(60_000) + ',"X25519");\n',
+    );
+    writeFixture(
+      repo,
+      "adv8.ts",
+      'const bad = { ecdhCurve: "X25519:-X25519MLKEM768" };\n' +
+        'const stress = { ecdhCurve: "' +
+        "-X25519ML".repeat(4_000) +
+        '" };\n',
     );
 
     const pyCheck = spawnSync(
@@ -883,24 +949,29 @@ describe("pqc-crypto-lint --staged blob scanning, symlink confinement, and ReDoS
 spec = importlib.util.spec_from_file_location("lint", sys.argv[1])
 mod = importlib.util.module_from_spec(spec); sys.modules["lint"] = mod; spec.loader.exec_module(mod)
 root = pathlib.Path(sys.argv[2])
+expected_nonempty = {"adv2.py", "adv4.yaml", "adv6.ts", "adv8.ts"}
 scanned = 0
 for p in sorted(root.iterdir()):
     raw = p.read_bytes()
-    t0 = time.perf_counter()
-    _, skip, _ = mod.scan_bytes(p.name, raw, 1024 * 1024)
-    dt = (time.perf_counter() - t0) * 1000
+    t0 = time.process_time()
+    findings, skip, _ = mod.scan_bytes(p.name, raw, 1024 * 1024)
+    dt = (time.process_time() - t0) * 1000
     assert skip is None, f"{p.name} unexpectedly skipped: {skip}"
-    assert dt < 250, f"{p.name} took {dt:.1f}ms"
+    assert dt < 250, f"{p.name} took {dt:.1f}ms CPU"
+    if p.name in expected_nonempty:
+        assert len(findings) >= 1, f"{p.name} expected >=1 finding, got 0"
     scanned += 1
-assert scanned == 7, f"expected 7 files, got {scanned}"
+assert scanned == 8, f"expected 8 files, got {scanned}"
 print("OK")`,
         script,
         repo,
       ],
       { encoding: "utf8", env: gitCleanEnv(), timeout: SPAWN_TIMEOUT_MS },
     );
-    if (pyCheck.status !== 0) {
-      throw new Error(`ReDoS benchmark failed (${String(pyCheck.status)}): ${pyCheck.stderr ?? ""}`);
+    if (pyCheck.error || pyCheck.status !== 0) {
+      throw new Error(
+        `ReDoS benchmark failed (status=${String(pyCheck.status)}, err=${pyCheck.error?.message ?? "none"}): ${pyCheck.stderr ?? ""}`,
+      );
     }
     expect(pyCheck.stdout.trim()).toBe("OK");
   });
@@ -987,11 +1058,11 @@ describe("Guard 1 mutation matrix & PREFILTER_LITERALS completeness", () => {
     expect(resMut.report?.warnings.length).toBe(0);
   });
 
-  test("Mutation 5: dropping TLS PQ-negation rule + HYBRID_KEX_RE lookbehind lets -X25519MLKEM768 suppress finding", () => {
+  test("Mutation 5: dropping TLS PQ-negation helper + HYBRID_KEX_RE lookbehind lets -X25519MLKEM768 suppress finding", () => {
     const mutated = renderScript("advisory", (src) =>
       src
         .replaceAll("(?<![A-Za-z0-9_!*?-])", "")
-        .replace('prefilter=("mlkem", "ml-kem", "kyber", "sntrup"),', 'prefilter=("__disabled__",),'),
+        .replace('_TLS_PQ_NEG_TOKENS: tuple[str, ...] = ("mlkem", "ml-kem", "kyber", "sntrup")', '_TLS_PQ_NEG_TOKENS: tuple[str, ...] = ("__disabled__",)'),
     );
     const repo = makeTempDir("pqc-mut5-");
     writeFixture(repo, "a.ts", 'const x = { ecdhCurve: "X25519:-X25519MLKEM768" };\n');

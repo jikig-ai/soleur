@@ -358,10 +358,13 @@ if [[ "$RC" == "0" && -x "$FX/scripts/verification/pqc-crypto-lint.py" ]] \
    && grep -qF '# verification-scaffold:begin:orphan-test' "$WF" \
    && test "$(grep -c 'continue-on-error: false' "$WF")" = 2 \
    && test "$(grep -c 'continue-on-error: true' "$WF")" = 1 \
-   && grep -qF 'custom.test.sh # user orphan row' "$FX/.github/verification-known-orphans.txt"; then
-  pass "incremental --guards pqc-crypto-lint merges into existing scaffold-owned workflow preserving promotions & orphan list"
+   && grep -qF 'custom.test.sh # user orphan row' "$FX/.github/verification-known-orphans.txt" \
+   && grep -qF '`pqc-crypto-lint`' "$FX/VERIFICATION.md" \
+   && grep -qF '`secret-scan`' "$FX/VERIFICATION.md" \
+   && [[ ! -e "$FX/README.md" ]]; then
+  pass "incremental --guards pqc-crypto-lint merges workflow, refreshes VERIFICATION.md in-place (all 5 guards, no README.md), preserves promotions & orphan list"
 else
-  fail "incremental merge arm failed: rc=$RC"
+  fail "incremental merge arm failed: rc=$RC readme_exists=$(test -e "$FX/README.md" && echo yes || echo no)"
 fi
 # Running pqc-crypto-lint --strict on the scaffolded repo itself must pass (no self-scan FP)
 RC=0; python3 -I "$FX/scripts/verification/pqc-crypto-lint.py" --repo-root "$FX" --strict >/dev/null 2>&1 || RC=$?
@@ -372,13 +375,60 @@ RC="$(run_gen "$FX" --guards pqc-crypto-lint --headless)"
 [[ "$RC" == "66" ]] && pass "exit 66: re-installing already-merged pqc-crypto-lint refused" \
   || fail "expected 66 on duplicate pqc-crypto-lint install, got $RC"
 
-# --- user-authored / symlinked verification-gates.yml refuses exit 66
+# --- user-authored / dangling-symlink / col-0-between-blocks workflow refuses exit 66
 FX="$(mkrepo userwf)"; assert_fixture_dir "$FX"
 mkdir -p "$FX/.github/workflows"
 printf 'name: custom\non: push\njobs:\n  build:\n    runs-on: ubuntu-latest\n' > "$FX/.github/workflows/verification-gates.yml"
 RC="$(run_gen "$FX" --guards pqc-crypto-lint --headless)"
 [[ "$RC" == "66" ]] && pass "exit 66: user-authored verification-gates.yml (no markers) refused" \
   || fail "expected 66 for user-authored workflow, got $RC"
+
+FX="$(mkrepo dangsym)"; assert_fixture_dir "$FX"
+mkdir -p "$FX/scripts/verification"
+ln -s "$TMPROOT/nonexistent-pqc-target" "$FX/scripts/verification/pqc-crypto-lint.py"
+RC="$(run_gen "$FX" --guards pqc-crypto-lint --headless)"
+if [[ "$RC" == "66" && ! -e "$TMPROOT/nonexistent-pqc-target" ]]; then
+  pass "exit 66: dangling symlink at emit target refused without creating external target"
+else
+  fail "dangling symlink arm failed: rc=$RC external=$(test -e "$TMPROOT/nonexistent-pqc-target" && echo created || echo absent)"
+fi
+
+FX="$(mkrepo col0wf)"; assert_fixture_dir "$FX"
+mkdir -p "$FX/.github/workflows"
+cat > "$FX/.github/workflows/verification-gates.yml" <<'YAML'
+name: Verification gates
+on: push
+jobs:
+  # verification-scaffold:begin:secret-scan
+  secret-scan:
+    runs-on: ubuntu-latest
+  # verification-scaffold:end:secret-scan
+env:
+  FOO: bar
+  # verification-scaffold:begin:orphan-test
+  orphan-test:
+    runs-on: ubuntu-latest
+  # verification-scaffold:end:orphan-test
+YAML
+RC="$(run_gen "$FX" --guards pqc-crypto-lint --headless)"
+[[ "$RC" == "66" ]] && pass "exit 66: workflow with col-0 key between marker blocks refused" \
+  || fail "expected 66 for col-0 key between marker blocks, got $RC"
+
+# --- --uninstall with missing end: marker fails closed without truncating workflow
+FX="$(mkrepo truncwf)"; assert_fixture_dir "$FX"
+RC="$(run_gen "$FX" --guards secret-scan,pqc-crypto-lint --headless)"
+[[ "$RC" == "0" ]] || fail "truncwf install failed rc=$RC"
+WF="$FX/.github/workflows/verification-gates.yml"
+grep -vF '# verification-scaffold:end:secret-scan' "$WF" > "$TMPROOT/wf-noend" && mv "$TMPROOT/wf-noend" "$WF"
+BEFORE_LINES="$(wc -l < "$WF")"
+OUT="$(run_gen_out "$FX" --uninstall secret-scan)"
+AFTER_LINES="$(wc -l < "$WF")"
+if [[ "${OUT%%|*}" == "0" && "$BEFORE_LINES" == "$AFTER_LINES" ]] \
+   && grep -qF '# verification-scaffold:begin:pqc-crypto-lint' "$WF"; then
+  pass "--uninstall with missing end: marker warns and leaves workflow untruncated"
+else
+  fail "missing-end uninstall arm failed: rc=${OUT%%|*} before=$BEFORE_LINES after=$AFTER_LINES"
+fi
 
 # --- shared workflow uninstall with trailing whitespace/comment on end: marker + custom .gitleaks.toml
 FX="$(mkrepo pqcuninstall)"; assert_fixture_dir "$FX"
@@ -407,13 +457,16 @@ fi
 # --- --guards pqc-crypto-lint without python3 on PATH loud-SKIPs bite-proof cleanly
 FX="$(mkrepo nopy)"; assert_fixture_dir "$FX"
 NOPATH="$TMPROOT/nopy-bin"; mkdir -p "$NOPATH"
-for tool in bash git awk sed grep mkdir rm mv cp chmod cat tr wc head tail dirname basename uname mktemp printf env; do
+for tool in bash git awk sed grep mkdir rm rmdir mv cp chmod cat tr wc head tail dirname basename uname mktemp printf env date; do
   tpath="$(command -v "$tool" 2>/dev/null || true)"
   [[ -n "$tpath" ]] && ln -sf "$tpath" "$NOPATH/$tool"
 done
 RC=0; OUT="$(PATH="$NOPATH" bash "$GEN" --target "$FX" --guards pqc-crypto-lint --headless 2>&1)" || RC=$?
-if [[ "$RC" == "0" && "$OUT" == *"bite-proof pqc-crypto-lint: SKIP"* && -x "$FX/scripts/verification/pqc-crypto-lint.py" ]]; then
-  pass "--guards pqc-crypto-lint succeeds without node/jq/python3 on PATH and loud-SKIPs bite-proof"
+if [[ "$RC" == "0" && "$OUT" == *"bite-proof pqc-crypto-lint: SKIP"* \
+   && "$OUT" != *"command not found"* \
+   && -x "$FX/scripts/verification/pqc-crypto-lint.py" ]] \
+   && grep -qE '[0-9]{4}-[0-9]{2}-[0-9]{2}' "$FX/VERIFICATION.md"; then
+  pass "--guards pqc-crypto-lint succeeds without node/jq/python3 on PATH, loud-SKIPs bite-proof, stamps ISO date with zero command-not-found"
 else
   fail "no-python3/no-node arm failed: rc=$RC out=$OUT"
 fi

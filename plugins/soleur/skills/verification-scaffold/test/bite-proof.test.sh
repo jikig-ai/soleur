@@ -47,6 +47,15 @@ mkrepo() { # mkrepo <name> -> committed fixture repo on main
 
 payload() { jq -nc --arg c "$1" --arg w "$2" '{tool_name:"Bash",tool_input:{command:$c},cwd:$w}'; }
 decide() { sed -n 's/.*"permissionDecision": *"\([a-z]*\)".*/\1/p' | head -n 1; }
+_python39_available() {
+  local pybin
+  pybin="$(command -v python3 2>/dev/null || true)"
+  [[ -n "$pybin" ]] || return 1
+  if [[ "$(uname -s 2>/dev/null || true)" == "Darwin" && "$pybin" == "/usr/bin/python3" ]]; then
+    xcode-select -p >/dev/null 2>&1 || return 1
+  fi
+  python3 -I -c 'import sys; sys.exit(0 if sys.version_info >= (3, 9) else 1)' >/dev/null 2>&1
+}
 
 # --- install into the fixture ---------------------------------------------------
 FX="$(mkrepo installed)"; assert_fixture_dir "$FX"
@@ -62,9 +71,9 @@ for g in secret-scan commit-on-main block-stash orphan-test pqc-crypto-lint; do
   elif [[ "$g" == "secret-scan" ]] && ! command -v gitleaks >/dev/null 2>&1 \
        && grep -q "bite-proof secret-scan: SKIP" <<<"$OUT"; then
     pass "internal bite-proof: secret-scan SKIP (no gitleaks on PATH — documented)"
-  elif [[ "$g" == "pqc-crypto-lint" ]] && ! command -v python3 >/dev/null 2>&1 \
+  elif [[ "$g" == "pqc-crypto-lint" ]] && ! _python39_available \
        && grep -q "bite-proof pqc-crypto-lint: SKIP" <<<"$OUT"; then
-    pass "internal bite-proof: pqc-crypto-lint SKIP (no python3 on PATH — documented)"
+    pass "internal bite-proof: pqc-crypto-lint SKIP (no Python 3.9+ on PATH — documented)"
   else
     fail "internal bite-proof arm missing or failed for $g: $(grep 'bite-proof' <<<"$OUT" | tr '\n' ';')"
   fi
@@ -158,9 +167,9 @@ else
   pass "secret-scan arms skipped (no gitleaks on PATH — the hook warns+allows per commit)"
 fi
 
-# --- pqc-crypto-lint (skipped without python3) ------------------------------------
+# --- pqc-crypto-lint (skipped without Python 3.9+) --------------------------------
 PQC_CHECK="$FX/scripts/verification/pqc-crypto-lint.py"
-if command -v python3 >/dev/null 2>&1; then
+if _python39_available; then
   # Self-scan check on the freshly scaffolded repo itself (CI invocation parity)
   OUT="$(python3 -I "$PQC_CHECK" --repo-root "$FX" --strict 2>&1)" \
     && pass "pqc-crypto-lint: freshly scaffolded repo passes --strict (no self-scan FP)" \

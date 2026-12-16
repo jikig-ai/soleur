@@ -19,6 +19,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -207,18 +208,31 @@ WAIVER_RE = re.compile(
 )
 _ALNUM_RE = re.compile(r"[A-Za-z0-9]")
 
-# Multi-line helper triggers (bounded to prevent quadratic backtracking).
-_ENVOY_BLOCK_START_RE = re.compile(r"(?i)\becdh_curves[ \t]*:[ \t]*$")
+# Multi-line & TLS PQ-negation helper triggers (bounded to prevent quadratic backtracking).
+_ENVOY_BLOCK_START_RE = re.compile(r"(?i)(?:^|[ \t]-?[ \t]*)ecdh_curves[ \t]*:[ \t]*$")
 _GO_CURVES_START_RE = re.compile(
     r"\bCurvePreferences[ \t]*:[ \t]*\[\][ \t]*tls\.CurveID[ \t]*\{([^}\n]{0,256})$"
 )
 _HASHLIB_MD5_CALL_RE = re.compile(r"(?i:\bhashlib\.(?:md5|new)[ \t]*\()")
 _USEDFORSECURITY_FALSE_RE = re.compile(r"usedforsecurity[ \t]*=[ \t]*False\b")
+_TLS_PQ_NEG_TOKENS: tuple[str, ...] = ("mlkem", "ml-kem", "kyber", "sntrup")
+_TLS_PQ_NEG_TOKEN_RE = re.compile(
+    r"(?i)(?<![A-Za-z0-9_])[!-][A-Za-z0-9_*?-]{0,24}(?:ml-?kem|kyber|sntrup)"
+)
+_TLS_DIRECTIVE_RE = re.compile(
+    r"(?i:\b(?:ecdhCurve|ssl_ecdh_curve|SSL_(?:CTX_)?set1_(?:groups|curves)_list"
+    r"|set_ecdh_curve|ecdh_curves|ssl-default-(?:bind|server)-curves|Groups|curves)"
+    r"(?:[ \t]*[:=(]|[ \t]+['\"]?[A-Za-z0-9_!*?:-]))"
+)
 
 _TLS_KEX_REMEDY = (
     "Omit ecdhCurve/groups or use 'auto' so OpenSSL 3.5+/Node 24+ negotiates "
     "X25519MLKEM768 without crashing Node 20/22 LTS (hardcoding X25519MLKEM768 "
     "requires OpenSSL 3.5+ runtime gating and preserving classical fallback)."
+)
+_TLS_PQ_NEG_REMEDY = (
+    "Do not negate or strip hybrid post-quantum TLS groups (e.g. -X25519MLKEM768); "
+    + _TLS_KEX_REMEDY
 )
 _SSH_KEX_REMEDY = (
     "Prefer hybrid OpenSSH KEX (mlkem768x25519-sha256 on OpenSSH 9.9+, or "
@@ -335,21 +349,6 @@ RULES: tuple[Rule, ...] = (
         remedy=_TLS_KEX_REMEDY,
     ),
     Rule(
-        rule_id="classical-tls-kex",
-        severity="MEDIUM",
-        pattern=re.compile(
-            r"(?i:\b(?:ecdhCurve|ssl_ecdh_curve|SSL_(?:CTX_)?set1_(?:groups|curves)_list"
-            r"|set_ecdh_curve|ecdh_curves|ssl-default-(?:bind|server)-curves|Groups|curves)"
-            r"[^\n]{0,200}[!-][*?]?(?:[A-Za-z0-9_]{0,16}(?:ml-?kem|kyber|sntrup)"
-            r"|(?:x25519|p-?256|p-?384|secp256r1|secp384r1)-ml-?kem))"
-        ),
-        prefilter=("mlkem", "ml-kem", "kyber", "sntrup"),
-        remedy=(
-            "Do not negate or strip hybrid post-quantum TLS groups (e.g. -X25519MLKEM768); "
-            + _TLS_KEX_REMEDY
-        ),
-    ),
-    Rule(
         rule_id="classical-ssh-kex",
         severity="MEDIUM",
         pattern=re.compile(
@@ -452,7 +451,6 @@ RULES: tuple[Rule, ...] = (
             "crypto/md5",
             "digest::md5",
         ),
-        exclude_match=_USEDFORSECURITY_FALSE_RE,
         remedy=(
             "Replace MD5 with SHA-256 (or SHA-384/SHA-512); for non-security checksums pass "
             "usedforsecurity=False in Python or waive with pqc-crypto-lint:allow <reason>."
@@ -533,6 +531,7 @@ PREFILTER_LITERALS: tuple[str, ...] = tuple(
     sorted(
         {tok for rule in RULES for tok in rule.prefilter}
         | {"ecdh_curves", "curvepreferences"}
+        | set(_TLS_PQ_NEG_TOKENS)
     )
 )
 
@@ -667,7 +666,7 @@ def _split_code_and_comment(
 
         if allow_hash_comment and ch == "#":
             if hash_word_start_only:
-                is_comment_start = i == 0 or line[i - 1] in (" ", "\t", ";", "&", "|", "(", ")")
+                is_comment_start = i == 0 or line[i - 1] in (" ", "\t", ";", "&", "|", "(")
             else:
                 is_comment_start = i == 0 or line[i - 1] not in (".", "$")
             if is_comment_start:
@@ -739,17 +738,19 @@ def _is_waived(
     return False
 
 
-def _compute_multiline_md5_exclusions(
+def _compute_md5_exclusions(
     code_lines: list[str],
     idx: int,
 ) -> set[int]:
-    """Return set of '(' indices on code_lines[idx] whose multiline call carries usedforsecurity=False.
+    """Return set of '(' indices on code_lines[idx] whose single-line or multiline call carries usedforsecurity=False.
 
-    Runs in O(len(line) + len(next_4_lines)) total per line (quote-aware, zero per-match slicing).
+    Runs in O(len(line) + len(next_4_lines)) total per line, quote-aware and exact-depth-scoped
+    so string literals or nested calls cannot suppress an outer vulnerable hashlib.md5(...) call.
     """
     line = code_lines[idx]
-    # Collect unclosed '(' positions on this line using a quote-aware stack.
     stack: list[int] = []
+    call_chunks: dict[int, list[str]] = {}
+    excluded_opens: set[int] = set()
     in_quote: str | None = None
     i = 0
     n = len(line)
@@ -767,27 +768,30 @@ def _compute_multiline_md5_exclusions(
             in_quote = ch
         elif ch == "(":
             stack.append(i)
+            call_chunks[i] = []
         elif ch == ")" and stack:
-            stack.pop()
+            open_idx = stack.pop()
+            if _USEDFORSECURITY_FALSE_RE.search("".join(call_chunks.pop(open_idx, []))):
+                excluded_opens.add(open_idx)
+        elif stack:
+            call_chunks[stack[-1]].append(ch)
         i += 1
 
     if not stack:
-        return set()
+        return excluded_opens
 
-    # Single quote-aware forward scan over at most 4 subsequent code lines.
-    # stack[-1] is innermost open (depth = len(stack)), stack[0] is outermost (depth = 1).
-    excluded_opens: set[int] = set()
-    # Map stack depth -> list of fragments seen while open at or below that depth
-    # Track the line index and char offset where each remaining stack entry closes.
-    depth = len(stack)
-    close_loc: dict[int, tuple[int, int]] = {}
-    uf_locs: list[tuple[int, int]] = []
+    # Collect unquoted code fragments strictly at each open stack depth d (1..len(stack))
+    # across up to 4 subsequent code lines until depth drops below d.
+    num_open = len(stack)
+    depth = num_open
+    closed_depths: set[int] = set()
+    depth_chunks: dict[int, list[str]] = {
+        d: call_chunks.get(stack[d - 1], []) for d in range(1, num_open + 1)
+    }
     limit = min(len(code_lines), idx + 5)
 
     for j in range(idx + 1, limit):
         nxt = code_lines[j]
-        for m in _USEDFORSECURITY_FALSE_RE.finditer(nxt):
-            uf_locs.append((j, m.start()))
         q: str | None = None
         k = 0
         m_len = len(nxt)
@@ -806,30 +810,40 @@ def _compute_multiline_md5_exclusions(
             elif ch == "(":
                 depth += 1
             elif ch == ")":
-                if depth <= len(stack) and depth not in close_loc:
-                    close_loc[depth] = (j, k)
+                if depth <= num_open:
+                    closed_depths.add(depth)
                 depth -= 1
+            elif depth <= num_open and depth not in closed_depths:
+                depth_chunks[depth].append(ch)
             k += 1
         if depth == 0:
             break
 
-    if not uf_locs:
-        return set()
-
-    first_uf = uf_locs[0]
-    for stack_idx, open_pos in enumerate(stack):
-        d = stack_idx + 1
-        end_loc = close_loc.get(d)
-        if end_loc is None or first_uf < end_loc:
-            excluded_opens.add(open_pos)
+    for d, chars in depth_chunks.items():
+        if _USEDFORSECURITY_FALSE_RE.search("".join(chars)):
+            excluded_opens.add(stack[d - 1])
     return excluded_opens
+
+
+def _check_tls_pq_negation(code_line: str) -> bool:
+    """Linear check for negated PQ TLS groups (e.g. DEFAULT:-X25519MLKEM768) without FPs on X25519-ML-KEM-768."""
+    if "-" not in code_line and "!" not in code_line:
+        return False
+    for m in _TLS_PQ_NEG_TOKEN_RE.finditer(code_line):
+        seg = code_line[max(0, m.start() - 200) : m.start()].rsplit(";", 1)[-1]
+        if _TLS_DIRECTIVE_RE.search(seg):
+            return True
+    return False
 
 
 def _check_multiline_envoy_curves(code_lines: list[str], idx: int) -> bool:
     line = code_lines[idx]
     if "ecdh_curves" not in line.lower() or not _ENVOY_BLOCK_START_RE.search(line):
         return False
-    base_indent = len(line) - len(line.lstrip(" "))
+    stripped_start = line.lstrip(" ")
+    base_indent = len(line) - len(stripped_start)
+    if stripped_start.startswith("- "):
+        base_indent += 2
     items: list[str] = []
     limit = min(len(code_lines), idx + 9)
     for j in range(idx + 1, limit):
@@ -888,16 +902,24 @@ def scan_text(
     active_rules = [r for r in RULES if any(tok in lower for tok in r.prefilter)]
     check_envoy = "ecdh_curves" in lower
     check_go = "curvepreferences" in lower
-    if not active_rules and not check_envoy and not check_go:
+    check_tls_pq_neg = any(tok in lower for tok in _TLS_PQ_NEG_TOKENS)
+    if not active_rules and not check_envoy and not check_go and not check_tls_pq_neg:
         return []
     del lower
 
-    ext = Path(rel_path).suffix.lower()
+    p = Path(rel_path)
+    ext = p.suffix.lower()
+    base_name = p.name
     is_sql = ext == ".sql"
     allow_c_block = ext in C_BLOCK_EXTS
     allow_slash_comment = ext in SLASH_COMMENT_EXTS
     allow_hash_comment = ext not in NO_HASH_COMMENT_EXTS
-    hash_word_start_only = ext in SHELL_EXTS
+    hash_word_start_only = (
+        ext in SHELL_EXTS
+        or ext in (".yml", ".yaml")
+        or base_name == "Dockerfile"
+        or base_name.startswith("Dockerfile.")
+    )
     allow_backtick_ml = ext in BACKTICK_ML_EXTS
     go_raw_backtick = ext == ".go"
 
@@ -945,7 +967,7 @@ def scan_text(
                     continue
                 if rule.rule_id == "crypto-md5" and _HASHLIB_MD5_CALL_RE.match(matched_text):
                     if md5_excluded_opens is None:
-                        md5_excluded_opens = _compute_multiline_md5_exclusions(code_lines, idx)
+                        md5_excluded_opens = _compute_md5_exclusions(code_lines, idx)
                     open_pos = code_line.find("(", match.start())
                     if open_pos in md5_excluded_opens:
                         continue
@@ -971,6 +993,20 @@ def scan_text(
                     "remedy": rule.remedy,
                 }
             )
+
+        if "classical-tls-kex" not in emitted_rule_ids and check_tls_pq_neg:
+            if _check_tls_pq_negation(code_line):
+                if not _is_waived(idx, "classical-tls-kex", line_waivers, is_standalone_comment):
+                    emitted_rule_ids.add("classical-tls-kex")
+                    findings.append(
+                        {
+                            "path": rel_path,
+                            "line": idx + 1,
+                            "severity": "MEDIUM",
+                            "rule_id": "classical-tls-kex",
+                            "remedy": _TLS_PQ_NEG_REMEDY,
+                        }
+                    )
 
         if "classical-tls-kex" not in emitted_rule_ids and (check_envoy or check_go):
             if (check_envoy and _check_multiline_envoy_curves(code_lines, idx)) or (
@@ -1223,51 +1259,66 @@ def scan_staged_blobs(
     if not to_fetch:
         return all_findings, files_scanned, skipped_oversized, truncated
 
-    # Stream blobs in a single git cat-file --batch invocation.
-    batch_proc = subprocess.Popen(
-        ["git", "-C", str(root_resolved), "cat-file", "--batch"],
-        stdin=subprocess.PIPE,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-    )
-    assert batch_proc.stdin is not None and batch_proc.stdout is not None and batch_proc.stderr is not None
-    try:
+    # Stream blobs in a single git cat-file --batch invocation using a seeked temp
+    # file for stdin so large staged commits never deadlock on OS pipe buffers.
+    with tempfile.TemporaryFile() as sha_fh:
         for _, sha in to_fetch:
-            batch_proc.stdin.write((sha + "\n").encode("ascii"))
-        batch_proc.stdin.close()
+            sha_fh.write((sha + "\n").encode("ascii"))
+        sha_fh.flush()
+        sha_fh.seek(0)
 
-        for rel, sha in to_fetch:
-            header = batch_proc.stdout.readline()
-            if not header:
-                raise RuntimeError(f"unexpected EOF from git cat-file --batch at {sha}")
-            hparts = header.decode("ascii", errors="replace").strip().split()
-            if len(hparts) < 3 or hparts[1] != "blob":
-                raise RuntimeError(f"unexpected git cat-file --batch header for {sha}: {hparts}")
-            bsize = int(hparts[2])
-            raw = batch_proc.stdout.read(bsize)
-            nl = batch_proc.stdout.read(1)
-            if len(raw) != bsize or nl != b"\n":
-                raise RuntimeError(f"truncated blob read from git cat-file --batch for {sha}")
-            if total_bytes >= DEFAULT_MAX_TOTAL_BYTES:
-                truncated = True
-                break
-            file_findings, skip_reason, nbytes = scan_bytes(
-                rel, raw, max_file_bytes, warnings=warnings
-            )
-            total_bytes += nbytes
-            if skip_reason == "oversized":
-                skipped_oversized += 1
-            elif skip_reason is None:
-                files_scanned += 1
-            all_findings.extend(file_findings)
-    finally:
-        batch_proc.stdout.close()
-        stderr_data = batch_proc.stderr.read()
-        batch_proc.stderr.close()
-        rc = batch_proc.wait()
-        if rc != 0 and not truncated:
-            err_msg = stderr_data.decode("utf-8", errors="replace").strip()
-            raise RuntimeError(f"git cat-file --batch failed ({rc}): {err_msg}")
+        batch_proc = subprocess.Popen(
+            ["git", "-C", str(root_resolved), "cat-file", "--batch"],
+            stdin=sha_fh,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+        assert batch_proc.stdout is not None and batch_proc.stderr is not None
+        primary_error = False
+        try:
+            for rel, sha in to_fetch:
+                if total_bytes >= DEFAULT_MAX_TOTAL_BYTES:
+                    truncated = True
+                    break
+                header = batch_proc.stdout.readline()
+                if not header:
+                    raise RuntimeError(f"unexpected EOF from git cat-file --batch at {sha}")
+                hparts = header.decode("ascii", errors="replace").strip().split()
+                if len(hparts) < 3 or hparts[0] != sha or hparts[1] != "blob":
+                    raise RuntimeError(f"unexpected git cat-file --batch header for {sha}: {hparts}")
+                try:
+                    bsize = int(hparts[2])
+                except ValueError as exc:
+                    raise RuntimeError(f"unparseable blob size header for {sha}: {hparts}") from exc
+                if bsize < 0 or bsize > max_file_bytes:
+                    raise RuntimeError(f"blob size out of bounds for {sha}: {bsize}")
+                raw = batch_proc.stdout.read(bsize)
+                nl = batch_proc.stdout.read(1)
+                if len(raw) != bsize or nl != b"\n":
+                    raise RuntimeError(f"truncated blob read from git cat-file --batch for {sha}")
+                file_findings, skip_reason, nbytes = scan_bytes(
+                    rel, raw, max_file_bytes, warnings=warnings
+                )
+                total_bytes += nbytes
+                if skip_reason == "oversized":
+                    skipped_oversized += 1
+                elif skip_reason is None:
+                    files_scanned += 1
+                all_findings.extend(file_findings)
+        except Exception:
+            primary_error = True
+            batch_proc.kill()
+            raise
+        finally:
+            if truncated and batch_proc.poll() is None:
+                batch_proc.terminate()
+            batch_proc.stdout.close()
+            stderr_data = batch_proc.stderr.read()
+            batch_proc.stderr.close()
+            rc = batch_proc.wait()
+            if not primary_error and not truncated and rc != 0:
+                err_msg = stderr_data.decode("utf-8", errors="replace").strip()
+                raise RuntimeError(f"git cat-file --batch failed ({rc}): {err_msg}")
 
     return all_findings, files_scanned, skipped_oversized, truncated
 
