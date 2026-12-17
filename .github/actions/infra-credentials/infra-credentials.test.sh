@@ -4920,9 +4920,13 @@ ifr_refused() { # <verdict>
   said "inngest_flip_read_token=refused" || { R2_WHY="$1 lacks inngest_flip_read_token=refused"; return 1; }
   said "$IFR_RUNBOOK_TITLE" || { R2_WHY="$1 lacks the runbook section"; return 1; }
 }
-# 0 when $GITHUB_ENV defines NO name carrying the stem in any case (plain or TF_VAR_).
+# 0 when $GITHUB_ENV defines NO name carrying the stem in any case (plain or TF_VAR_). (CQ-7) An unreadable
+# $GITHUB_ENV is a failure with its own cause, never "no stem keys": only grep's no-match is tolerated.
 ifr_no_stem_keys() {
-  local k; k="$(env_keys | grep -i 'inngest_flip_read' | paste -sd, - || true)"
+  [[ -f "$LOADER_DIR/github_env" && -r "$LOADER_DIR/github_env" ]] \
+    || { R2_WHY="could not read the loader's \$GITHUB_ENV ($LOADER_DIR/github_env)"; return 1; }
+  local keys k; keys="$(env_keys)" || { R2_WHY="env_keys could not parse the loader's \$GITHUB_ENV"; return 1; }
+  k="$(printf '%s\n' "$keys" | grep -i 'inngest_flip_read' | paste -sd, - || true)"
   [[ -z "$k" ]] || { R2_WHY="stem-named key(s) written to \$GITHUB_ENV: $k"; return 1; }
 }
 ifr_exported() { grep -m1 '^::notice title=infra-privileged::source=tier_b ' "$LOADER_DIR/stdout" | sed -n 's/.* exported=\([0-9]*\) .*/\1/p'; }
@@ -4943,6 +4947,7 @@ p_ifr_0() { # only the literal true/false, before any Doppler call or env write;
     r2_no_secrets_call || { R2_WHY="[$v] a Doppler call ran before the refusal"; return 1; }
     [[ ! -s "$LOADER_DIR/github_env" ]] || { R2_WHY="[$v] \$GITHUB_ENV was written before the refusal"; return 1; }
   done
+  python3 -I -c 'import yaml' 2>/dev/null || { R2_WHY="python3 cannot import yaml (PyYAML), so inputs.default could not be read"; return 1; }
   v="$(python3 -c 'import sys,yaml; d=yaml.safe_load(open(sys.argv[1]))["inputs"]["inngest-flip-read-token"]["default"]; print(type(d).__name__, d)' "$ACTION_YML" 2>/dev/null || true)"
   [[ "$v" == "str false" ]] || { R2_WHY="inputs.inngest-flip-read-token.default=[$v], want the string \"false\""; return 1; }
 }
@@ -5113,6 +5118,95 @@ p_ifr_9() { # Must-PASS: only unrelated keys, not opted in -> rc 0, state absent
   ifr_no_stem_keys || return 1
   env_has HCLOUD_TOKEN || { R2_WHY="the generic export did not run"; return 1; }
 }
+# ifr.10 (CQ-4): openssl FAILING on the flip-read delimiter draw is the named cause=delimiter refusal, not a
+# bare `set -e` exit. A jq shim writes a marker once the stem's alias/state programs ran (`--arg stem
+# INNGEST_FLIP_READ`, the last jq calls before the draw); an openssl shim fails every call after that mark,
+# so every earlier draw (export_pair stand-ins) still succeeds. The marker is an ABSOLUTE path baked into
+# both shims: the loader re-homes itself (HOME=$loader_home), so $HOME is not the case dir there.
+IFR_DELIMFAIL_BIN="$WORK/ifrdelimfailbin"
+IFR_DELIMFAIL_MARK="$WORK/ifr-stem-seen"
+assert_fixture_dir "$WORK"
+mkdir -p "$IFR_DELIMFAIL_BIN"
+printf '#!%s -p\np=""; for a in "$@"; do [[ "$p" == stem && "$a" == INNGEST_FLIP_READ ]] && : > %q; p="$a"; done\nexec %q "$@"\n' \
+  "$_stub_bash" "$IFR_DELIMFAIL_MARK" "$REAL_JQ" > "$IFR_DELIMFAIL_BIN/jq"
+printf '#!%s -p\n[[ ! -e %q ]] || exit 1\nexec %q "$@"\n' "$_stub_bash" "$IFR_DELIMFAIL_MARK" "$REAL_OPENSSL" > "$IFR_DELIMFAIL_BIN/openssl"
+chmod +x "$IFR_DELIMFAIL_BIN/jq" "$IFR_DELIMFAIL_BIN/openssl"
+p_ifr_10() {
+  rm -f -- "$IFR_DELIMFAIL_MARK"
+  LOADER_PATH="$IFR_DELIMFAIL_BIN:$LOADER_PATH" ifr_run true "$(ifr_payload)"
+  [[ -e "$IFR_DELIMFAIL_MARK" ]] || { R2_WHY="the shim never saw the stem's jq program, so openssl never failed (not live)"; return 1; }
+  rm -f -- "$IFR_DELIMFAIL_MARK"
+  ifr_refused inngest_flip_read_token_malformed || return 1
+  said "cause=delimiter" || { R2_WHY="a failed draw did not say cause=delimiter (rc=$LOADER_RC)"; return 1; }
+  ! env_has HCLOUD_TOKEN || { R2_WHY="the generic export ran after the failed draw"; return 1; }
+  ifr_no_stem_keys || return 1
+  r2_no_fixture "$IFR_FIX" || return 1
+}
+# ifr.11 (SEC-2): the skip lines' `${k^^}` and jq's `ascii_upcase` must fold the SAME way. The loader runs
+# under an inherited UTF-8 locale here, where bash alone would fold the dotless i (U+0131) and the long s
+# (U+017F) to I and S; the step's `export LC_ALL=C` makes `${k^^}` ASCII-only, like jq. So such a key,
+# with a distinct value, is exported and listed as a DOPPLER_ key by BOTH predicates, and one holding the
+# token's value is refused as an alias (the fail-closed direction), named byte-sanitised.
+IFR_FOLD_S=$'DOPPLER_TOKEN_INNGE\xc5\xbfT_FLIP_READ'
+IFR_FOLD_I=$'DOPPLER_TOKEN_\xc4\xb1NNGEST_FLIP_READ'
+p_ifr_11() {
+  LC_ALL=C.UTF-8 bash -c 'k=$1; [[ "${k^^}" == *INNGEST_FLIP_READ* ]]' _ "$IFR_FOLD_S" \
+    || { R2_WHY="harness: C.UTF-8 does not fold U+017F to S on this host, so the row cannot tell the folds apart"; return 1; }
+  local -a EXTRA_ENV=(LC_ALL=C.UTF-8 LANG=C.UTF-8)
+  ifr_run false "$(ifr_payload '. + {("DOPPLER_TOKEN_INNGE\u017fT_FLIP_READ"): "ifr-fold-s-fixture", ("DOPPLER_TOKEN_\u0131NNGEST_FLIP_READ"): "ifr-fold-i-fixture"}')"
+  [[ "$LOADER_RC" -eq 0 ]] || { R2_WHY="[distinct] rc=$LOADER_RC"; return 1; }
+  local n f
+  for n in "$IFR_FOLD_S" "$IFR_FOLD_I"; do
+    # One heredoc header for the name. Never spell a word right after the two `<`: guard-vacuity-floor
+    # reads that as a heredoc opener and blanks every later line, this file's floor included.
+    [[ "$(grep -c -F -- "$n<<" "$LOADER_DIR/github_env" || true)" == 1 ]] \
+      || { R2_WHY="[distinct] the Unicode-fold key was not exported: the skip folded it, jq did not"; return 1; }
+    said "$n" || { R2_WHY="[distinct] the DOPPLER_ key notice does not list the Unicode-fold key"; return 1; }
+  done
+  for f in ifr-fold-s-fixture ifr-fold-i-fixture; do
+    grep -qxF -- "$f" "$LOADER_DIR/github_env" || { R2_WHY="[distinct] value $f not in \$GITHUB_ENV"; return 1; }
+  done
+  r2_no_fixture "$IFR_FIX" || { R2_WHY="[distinct] $R2_WHY"; return 1; }
+  ifr_run false "$(ifr_payload '. + {("DOPPLER_TOKEN_INNGE\u017fT_FLIP_READ"): .DOPPLER_TOKEN_INNGEST_FLIP_READ}')"
+  ifr_refused inngest_flip_read_token_aliased || { R2_WHY="[alias] $R2_WHY"; return 1; }
+  said "aliased=DOPPLER_TOKEN_INNGE??T_FLIP_READ " || { R2_WHY="[alias] did not name the key byte-sanitised (aliased=DOPPLER_TOKEN_INNGE??T_FLIP_READ)"; return 1; }
+}
+# ifr.12 (TD-5): the stem's boundary on the over-withhold side. Keys NEAR the stem (a prefix of it, its words
+# reordered, another INNGEST key, the FLIP_READ tail alone) are still exported by both loops, so widening the
+# skip to *INNGEST* or *FLIP_READ* reds here.
+IFR_NEAR='. + {INNGEST_FLIP_REA: "ifr-near-prefix", INNGEST_READ_FLIP: "ifr-near-swap", DOPPLER_TOKEN_INNGEST_EVENT: "ifr-near-event", FLIP_READ_NEAR: "ifr-near-tail"}'
+ifr_near_exported() { # <arm label>
+  local kv
+  for kv in INNGEST_FLIP_REA=ifr-near-prefix INNGEST_READ_FLIP=ifr-near-swap DOPPLER_TOKEN_INNGEST_EVENT=ifr-near-event FLIP_READ_NEAR=ifr-near-tail; do
+    [[ "$(env_last "${kv%%=*}" || true)" == "${kv#*=}" ]] || { R2_WHY="[$1] the near-stem key ${kv%%=*} was not exported (the skip is wider than INNGEST_FLIP_READ)"; return 1; }
+  done
+}
+p_ifr_12() {
+  ifr_run false "$(ifr_payload "$IFR_NEAR")"
+  [[ "$LOADER_RC" -eq 0 ]] || { R2_WHY="[broad] rc=$LOADER_RC"; return 1; }
+  ifr_near_exported broad || return 1
+  ifr_no_stem_keys || { R2_WHY="[broad] $R2_WHY"; return 1; }
+  local pl; pl="$(dc_payload | "$REAL_JQ" -c --arg t "$IFR_FIX" ".DOPPLER_TOKEN_INNGEST_FLIP_READ = \$t | $IFR_NEAR")"
+  STUB_DEPLOY_PAYLOAD="" ifr_run false "$pl" "" "" soleur-deploy-channel dp.st.DEPLOY-FIXTURE
+  [[ "$LOADER_RC" -eq 0 ]] || { R2_WHY="[narrow] rc=$LOADER_RC"; return 1; }
+  ifr_near_exported narrow || return 1
+  ifr_no_stem_keys || { R2_WHY="[narrow] $R2_WHY"; return 1; }
+}
+# ifr.13 (OBS-3): the Tier-B state is `absent` only when NO stem-named key holds a value. A _NEXT or
+# lower-case copy alone (the literal name missing) is withheld, and says so; an empty literal name alone is absent.
+p_ifr_13() {
+  local f
+  for f in 'del(.DOPPLER_TOKEN_INNGEST_FLIP_READ) | . + {DOPPLER_TOKEN_INNGEST_FLIP_READ_NEXT: "ifr-next-fixture"}' \
+           'del(.DOPPLER_TOKEN_INNGEST_FLIP_READ) | . + {doppler_token_inngest_flip_read: "ifr-lower-fixture"}'; do
+    ifr_run false "$(ifr_payload "$f")"
+    [[ "$LOADER_RC" -eq 0 ]] || { R2_WHY="[$f] rc=$LOADER_RC"; return 1; }
+    said "inngest_flip_read_token=withheld" || { R2_WHY="[$f] a withheld stem-named copy did not read inngest_flip_read_token=withheld"; return 1; }
+    ifr_no_stem_keys || { R2_WHY="[$f] $R2_WHY"; return 1; }
+  done
+  ifr_run false "$(ifr_payload '.DOPPLER_TOKEN_INNGEST_FLIP_READ = ""')"
+  [[ "$LOADER_RC" -eq 0 ]] || { R2_WHY="[empty] rc=$LOADER_RC"; return 1; }
+  said "inngest_flip_read_token=absent" || { R2_WHY="[empty] an empty literal name alone did not read inngest_flip_read_token=absent"; return 1; }
+}
 
 r2_row p_ifr_0  "ifr.0: inngest-flip-read-token True/TRUE/1/yes/' true'/'true '/'' -> inngest_flip_read_token_input_invalid before any Doppler call or env write; default is the string false"
 r2_row p_ifr_1  "ifr.1: Tier B, not opted in -> no line and no TF_VAR_ twin for the name, the generic count and the exporting-keys notice exclude it (the control key listed), unrelated keys exported, notice withheld"
@@ -5131,6 +5225,10 @@ for _n in "${IFR_ENV_NAMES[@]}"; do
   else fail_id ifr.8 "ifr.8: $_n -- ${P_DEAD:-$P_WHY}"; fi
 done
 r2_row p_ifr_9  "ifr.9: Must-PASS: only unrelated keys, not opted in -> rc 0, notice absent, no stem line, generic export ran"
+r2_row p_ifr_10 "ifr.10: opted in, openssl FAILS on the flip-read delimiter draw -> inngest_flip_read_token_malformed cause=delimiter, nothing exported (not a bare set -e exit)"
+r2_row p_ifr_11 "ifr.11: under an inherited UTF-8 locale, a U+017F / U+0131 stem look-alike is folded ASCII-only by the skip AND jq: exported and listed with a distinct value, refused as an alias with the token's value"
+r2_row p_ifr_12 "ifr.12: near-stem keys (INNGEST_FLIP_REA, INNGEST_READ_FLIP, DOPPLER_TOKEN_INNGEST_EVENT, FLIP_READ_NEAR) are still exported by the broad and narrow loops"
+r2_row p_ifr_13 "ifr.13: a _NEXT or lower-case stem copy alone reads inngest_flip_read_token=withheld, an empty literal name alone reads absent"
 
 # HX.ifr-envfile (Guard 1 row 8): ifr.1 asserting against a fresh EMPTY file instead of the loader's
 # $GITHUB_ENV must not pass -- its unrelated-keys clause is what makes "no stem line" non-vacuous.
@@ -5165,6 +5263,14 @@ ifr_mutant "(i4b) malformed refusal disarmed"       tierb    's/^(\s*)if \[\[ "\
 r2_move_mutant "(i7) IFR absent refusal moved after the generic export" p_ifr_5 \
   "# (#12158, D5) An opted-in job whose broad project lacks" 'if [[ "$ifr_opted" == true && -z "$ifr_val" ]]; then' before \
   "the absent refusal moved after the generic export"
+# Review-round mutants: CQ-4 (i9), SEC-2 (IFR.lc-all), TD-5 (i8a/i8b/i8an/i8bn), OBS-3 (i11).
+ifr_mutant "(i9) delimiter draw failure unguarded"  tierb    's/ \|\| ifr_delim=""$//' p_ifr_10
+body_mutant IFR.lc-all $'        export LC_ALL=C\n' '' p_ifr_11
+ifr_mutant "(i8a) broad IFR skip widened to INNGEST"    tierb  's/"\$\{k\^\^\}" == \*"\$IFR_STEM"\*/"\${k^^}" == *"INNGEST"*/' p_ifr_12
+ifr_mutant "(i8b) broad IFR skip widened to FLIP_READ"  tierb  's/"\$\{k\^\^\}" == \*"\$IFR_STEM"\*/"\${k^^}" == *"FLIP_READ"*/' p_ifr_12
+ifr_mutant "(i8an) narrow IFR skip widened to INNGEST"  narrow 's/"\$\{k\^\^\}" == \*"\$IFR_STEM"\*/"\${k^^}" == *"INNGEST"*/' p_ifr_12
+ifr_mutant "(i8bn) narrow IFR skip widened to FLIP_READ" narrow 's/"\$\{k\^\^\}" == \*"\$IFR_STEM"\*/"\${k^^}" == *"FLIP_READ"*/' p_ifr_12
+ifr_mutant "(i11) state keyed on the literal name only" tierb 's/^(\s*)if \[\[ -z "\$ifr_val" && "\$ifr_stem_held" == 0 \]\]; then$/$1if [[ -z "\$ifr_val" ]]; then/' p_ifr_13
 # ifr.8's mutant: the exact-case allow-list widened to the flip-read name -> the environ refusal no longer fires.
 body_mutant G2.2e.ifr-allow 'DOPPLER_TOKEN_TF_OPT_IN|DOPPLER_TOKEN_TF)' 'DOPPLER_TOKEN_TF_OPT_IN|DOPPLER_TOKEN_TF|DOPPLER_TOKEN_INNGEST_FLIP_READ)' p_h2b "DOPPLER""_TOKEN_INNGEST_FLIP_READ"
 
@@ -5302,8 +5408,12 @@ fi
 # i4, i4b, i5a, i5b, i5c, i6, i6l, i6n (17), i7 (1), G2.2e.ifr-allow (1) and the r2.12 wiring mutant for
 # INNGEST_FLIP_READ_OPT_IN (1) = +35; r2.12 widened and nl3, nl4, nl5, ord2 re-aimed at the shared alias_names
 # helper in place (net 0). Measured: 593 real (558 before), rows 8.8 and 9 skipped.
+# 587 -> 603 (2026-12-17, #12158 review fix round, TD-6: the floor is now the EXACT measured count, no slack):
+# ifr.10 (CQ-4), ifr.11 (SEC-2), ifr.12 (TD-5), ifr.13 (OBS-3) (4); mutants i9, IFR.lc-all, i8a, i8b, i8an,
+# i8bn, i11 (7) = +11. Measured: 604 passed - 1 selftest = 603 real (592 real before this round), rows 8.8
+# and 9 skipped. Adding or removing an assertion moves this number in the same edit.
 SELFTEST_PASSES=1
-MIN_ASSERTIONS=587
+MIN_ASSERTIONS=603
 REAL=$((PASSES - SELFTEST_PASSES))
 if [[ "$REAL" -lt "$MIN_ASSERTIONS" ]]; then
   printf 'ANTI-VACUITY FLOOR: only %s real assertions ran, floor is %s — rows were skipped, truncated, or the assertion machinery was neutered.\n' "$REAL" "$MIN_ASSERTIONS" >&2

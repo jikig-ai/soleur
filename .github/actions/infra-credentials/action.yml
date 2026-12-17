@@ -1070,12 +1070,19 @@ runs:
         fi
         # Read by the LITERAL name only (D9: delivery is exact-name; a _NEXT copy is never delivered).
         ifr_val="$(printf '%s' "$payload" | jq -r --arg k "$IFR_NAME" '.[$k] // ""')"
+        # (OBS-3) How many keys whose upper-cased name contains the stem hold a non-empty value: every one
+        # is withheld by the skip lines, so the notice says `withheld` (not `absent`) when the literal name
+        # is missing but a _NEXT, lower-case or other stem-named copy is present. `ascii_upcase` is the
+        # same fold as the skip lines' `${k^^}` under the step's `LC_ALL=C` (SEC-2, row ifr.11).
+        ifr_stem_held="$(printf '%s' "$payload" | jq -r --arg stem "$IFR_STEM" '[to_entries[] | select((.key | ascii_upcase | contains($stem)) and .value != "")] | length')"
         # (#12158, D5) An opted-in job whose broad project lacks the key is refused HERE, before the generic export.
         if [[ "$ifr_opted" == true && -z "$ifr_val" ]]; then emit source "tier_b"; emit git_data_root_state_bucket ""; ifr_refuse_absent "soleur-infra-privileged/prd does not hold it (seed it with apps/web-platform/infra/scripts/relay-inngest-flip-read-token.sh)"; fi
         # (#12158, F2) Delivered only as one plain bearer line: a present value with a newline, whitespace or
         # another character is refused (an empty one is the absent refusal above), never written (its lines are masked above; it is never printed). The
         # delimiter is drawn HERE, also before the generic export, and its length checked, so a failed draw
-        # refuses with nothing exported rather than after.
+        # refuses with nothing exported rather than after. A FAILED openssl empties it (`|| ifr_delim=""`,
+        # since `set -e` would otherwise end the step on the assignment with no verdict), so the length
+        # check names both failures cause=delimiter (CQ-4, row ifr.10).
         if [[ "$ifr_opted" == true && -n "$ifr_val" ]] && ! _bearer_ok "$ifr_val"; then
           echo "::error title=infra-privileged::verdict=inngest_flip_read_token_malformed inngest_flip_read_token=refused — DOPPLER_TOKEN_INNGEST_FLIP_READ in soleur-infra-privileged/prd is not one line of [A-Za-z0-9._~+/=-] (it holds a newline, whitespace or another character), so it is not a Doppler service token. Its value is not printed. Nothing was exported. Fix: re-seed it with apps/web-platform/infra/scripts/relay-inngest-flip-read-token.sh. See infra-credential-tiers-8209.md section \"Inngest flip-read token: withheld by default (#12158)\"."
           emit source "tier_b"; emit git_data_root_state_bucket ""
@@ -1083,7 +1090,7 @@ runs:
         fi
         ifr_delim=""
         if [[ "$ifr_opted" == true ]]; then
-          ifr_delim="SOLEUR_EOF_$(openssl rand -hex 12)"
+          ifr_delim="SOLEUR_EOF_$(openssl rand -hex 12)" || ifr_delim=""
           if [[ "${#ifr_delim}" -ne 35 ]]; then
             echo "::error title=infra-privileged::verdict=inngest_flip_read_token_malformed inngest_flip_read_token=refused cause=delimiter — the random heredoc delimiter for DOPPLER_TOKEN_INNGEST_FLIP_READ is not SOLEUR_EOF_ plus 24 hex characters, so the value cannot be written safely. Nothing was exported. Fix: re-run once; if it repeats, openssl rand on the runner is broken. See infra-credential-tiers-8209.md section \"Inngest flip-read token: withheld by default (#12158)\"."
             emit source "tier_b"; emit git_data_root_state_bucket ""
@@ -1190,9 +1197,11 @@ runs:
         # reads it, F2). Every check (alias, absent, shape, delimiter) ran before the generic export, and
         # the value, one _bearer_ok line, is masked by the per-line ::add-mask:: loop above, before this
         # write (row ifr.4 pins the order). The random delimiter keeps the value from opening a second line.
-        if [[ -z "$ifr_val" ]]; then
+        # `absent` only when NO stem-named key holds a value (OBS-3): a withheld _NEXT or lower-case copy
+        # alone reads `withheld`. An opted-in run with an empty literal name was refused above.
+        if [[ -z "$ifr_val" && "$ifr_stem_held" == 0 ]]; then
           ifr_state="absent"
-        elif [[ "$ifr_opted" == true ]]; then
+        elif [[ "$ifr_opted" == true && -n "$ifr_val" ]]; then
           printf '%s<<%s\n%s\n%s\n' "$IFR_NAME" "$ifr_delim" "$ifr_val" "$ifr_delim" >> "$GITHUB_ENV"
           ifr_state="delivered"
         else
