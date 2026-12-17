@@ -702,7 +702,8 @@ the warning `tunnel_connector_id`. The id changes on every start, so always read
 `conns[].client_id` equals it is the bastion's; the other live one is the web host's.
 
 **Reading the census.** The `connector_census` job of `scheduled-inngest-health.yml` (every 15 minutes) logs
-`SOLEUR_ORIGIN_HOST_CHURN verdict=<v> count=<n> expected=<holders>` and one `... connector ... client_id=<uuid>` line
+`SOLEUR_ORIGIN_HOST_CHURN verdict=<v> count=<n> version_verdict=<vv> below_floor_conns=<b_n> unreadable_conns=<u_n> pqc_verdict=<pv> pq_connectors=<pq_ok> non_pq_connectors=<pq_miss> unreadable_pq_connectors=<pq_un> tunnel=<id>`
+(against the expected count in `tunnel-connector-holders.lock`) and one `... connector ... client_id=<uuid>` line
 per live connector. Read the next scheduled run's log (`gh run list -w scheduled-inngest-health.yml`, then
 `gh run view <id> --log`); do not dispatch it for a read, because that workflow also restarts Inngest when it is
 unhealthy.
@@ -717,7 +718,8 @@ unhealthy.
    `--stage tunnel_connector_install`, `--stage tunnel_connector_probe`, `--stage tunnel_connector_start` and
    `--stage tunnel_connector_id` returns no row, and the identity project holds a `tunnel_connector` event whose detail
    is `connector_id=<uuid>` for the new server's id. A warning row means: revert C-b, then replace.
-4. The after-read: census `ok 2` with the bastion's latest sent id among the live ids, `paused=false status=up`, and the
+4. The after-read: census `verdict=ok count=2 version_verdict=versions_ok pqc_verdict=pq_strict pq_connectors=2 non_pq_connectors=0`
+   with the bastion's latest sent id among the live ids, `paused=false status=up`, and the
    dials, 10 runs each, dispatched one at a time on main: `ssh.` by `jump-dial-probe.yml`, `registry.` by
    `registry-zot-inventory.yml`, `deploy.` by `canary-status.yml`. A `canary-status.yml` run counts only if it concludes
    `success` and its log has a line beginning `sandbox_canary={`. Record the result on #12867. A failure means: revert

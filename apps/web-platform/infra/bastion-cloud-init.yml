@@ -532,6 +532,7 @@ write_files:
       [Service]
       Type=notify
       User=cloudflared
+      Environment=TUNNEL_POST_QUANTUM=true
       EnvironmentFile=/etc/soleur/bastion-tunnel.env
       ExecStart=/usr/bin/cloudflared --no-autoupdate tunnel --metrics 127.0.0.1:20241 --grace-period 30s run
       ExecStartPost=-+/usr/local/sbin/bastion-connector.sh id

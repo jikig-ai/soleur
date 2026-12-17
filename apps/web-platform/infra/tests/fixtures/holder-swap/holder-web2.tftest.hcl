@@ -14,6 +14,9 @@ run "holder_is_web2" {
   plan_options {
     target = [cloudflare_zero_trust_tunnel_cloudflared_config.web]
   }
+  variables {
+    tunnel_connector_holders = ["web-2"]
+  }
   assert {
     condition     = local.jump_holder == "web-2" && local.jump_holder_private_ip == var.web_hosts["web-2"].private_ip
     error_message = "The sandbox's rewritten holder must be web-2, resolving to web-2's private address."

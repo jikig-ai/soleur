@@ -2197,12 +2197,12 @@ if jump_infra "$WEB2_LINE" "$WEB2_LINE
   BASTION_LINT_INFRA="$JI" EXPECT="is not exactly" check "jump: the real render against a widened web_hosts (the egress lint derives the set)" RED python3 "$LINT" egress "$WORK/real.raw" "$TF"
   BASTION_LINT_INFRA="$JI" EXPECT="PermitOpen is not exactly" check "jump: the real render against a widened web_hosts (the sshd lint derives PermitOpen)" RED python3 "$LINT" sshd "$WORK/real.raw" "$TF"
 else cases=$((cases + 1)); fail "jump: a web host added (did not land)" "$(cat "$WORK/ji.out")"; fi
-# (#12867 C-a) The source is the one web-host member of var.tunnel_connector_holders: the bastion alone holds none.
-if jump_infra '  default     = ["web-2"]' '  default     = ["bastion"]' > "$WORK/ji.out"; then
+# (#12867 C-a/C-b) The source is the one web-host member of var.tunnel_connector_holders: the bastion alone holds none.
+if jump_infra '  default     = ["web-2", "bastion"]' '  default     = ["bastion"]' > "$WORK/ji.out"; then
   EXPECT="ssh_source_ip" check "jump: the web holder removed from tunnel_connector_holders without updating the lock" RED python3 "$LINT" jump "$JI" "$JUMP_LOCK"
   BASTION_LINT_INFRA="$JI" EXPECT="no single connector row" check "jump: zero web-host connector holders (egress)" RED python3 "$LINT" egress "$WORK/real.raw" "$TF"
 else cases=$((cases + 1)); fail "jump: the web holder removed (did not land)" "$(cat "$WORK/ji.out")"; fi
-if jump_infra '  default     = ["web-2"]' '  default     = ["web-1", "bastion"]' > "$WORK/ji.out"; then
+if jump_infra '  default     = ["web-2", "bastion"]' '  default     = ["web-1", "bastion"]' > "$WORK/ji.out"; then
   EXPECT="ssh_source_ip" check "jump: the web holder moved to web-1 without updating the lock" RED python3 "$LINT" jump "$JI" "$JUMP_LOCK"
 else cases=$((cases + 1)); fail "jump: the web holder moved (did not land)" "$(cat "$WORK/ji.out")"; fi
 sed 's/^ssh_source_ip .*/ssh_source_ip 10.0.1.12/' "$JUMP_LOCK" > "$WORK/lock.bad"
@@ -2326,7 +2326,7 @@ PY
 }
 # The connector's artifacts: none may reach the off render (a connector line moved out of a block or put in a raw
 # script renders while off, though the stripped template carries it too).
-CONN_ART='cloudflared|bastion-connector|TUNNEL_TOKEN|dport 7844|connector_id|bastion_tunnel|webhook-tls-ca'
+CONN_ART='cloudflared|bastion-connector|TUNNEL_TOKEN|TUNNEL_POST_QUANTUM|dport 7844|connector_id|bastion_tunnel|webhook-tls-ca'
 # off_ok <template> <egress-script>: the off render equals the stripped template's render (same inputs) and names
 # no connector artifact.
 off_ok() {
@@ -2400,6 +2400,16 @@ u = [x for x in doc["write_files"] if x["path"] == "/etc/systemd/system/soleur-c
 assert len(u) == 1 and "EnvironmentFile=/etc/soleur/bastion-tunnel.env\n" in u[0]["content"] and "--token" not in u[0]["content"], "the unit does not read the token from its EnvironmentFile"
 for k in ("User=cloudflared", "--no-autoupdate", "--grace-period 30s", "TimeoutStopSec=45", "Restart=on-failure", "RestartSec=10", "StartLimitIntervalSec=0", "RestartSteps=5\n", "RestartMaxDelaySec=10min\n", "ExecStartPost=-+/usr/local/sbin/bastion-connector.sh id"):
     assert k in u[0]["content"], "the unit lacks %s" % k
+sec = ""
+svc_lines = []
+for raw_l in u[0]["content"].splitlines():
+    s = raw_l.strip()
+    if s.startswith("[") and s.endswith("]"):
+        sec = s
+    elif sec == "[Service]":
+        svc_lines.append(s)
+assert "Environment=TUNNEL_POST_QUANTUM=true" in svc_lines, "soleur-cloudflared.service [Service] lacks exact Environment=TUNNEL_POST_QUANTUM=true"
+assert not any("TUNNEL_POST_QUANTUM=false" in l for l in u[0]["content"].splitlines()), "soleur-cloudflared.service overrides TUNNEL_POST_QUANTUM=false"
 PY
 }
 check "connector on: the token rides only its b64 env file (root:cloudflared 0640, defer), never argv" PASS tok_ok "$WORK/on.raw"
@@ -2564,7 +2574,8 @@ one(r'^\s*ssh_source_ip\s*=\s*local\.bastion_ssh_source_ip != null \? local\.bas
 one(r'^\s*jump_authorized_key\s*=\s*local\.ci_ssh_pubkey\s*$', "the jump key value")
 one(r'^\s*bastion_jump_targets\s*=\s*sort\(concat\(\[for h in values\(var\.web_hosts\) : h\.private_ip\], \[local\.git_data_private_ip\]\)\)\s*$', "the jump targets local")
 one(r'^\s*bastion_ssh_source_ip\s*=\s*try\(var\.web_hosts\[one\(\[for k in var\.tunnel_connector_holders : k if k != "bastion"\]\)\]\.private_ip, null\)\s*$', "the ssh source local")
-# (#12867 C-a) The connector inputs' value expressions and the flag local.
+# (#12867 C-a/C-b) The connector inputs' value expressions, the flag local, and F17 graceful shutdown.
+one(r'^\s*shutdown_before_deletion\s*=\s*true\s*$', "graceful shutdown before deletion (#12867 F17)")
 one(r'^\s*bastion_tunnel_connector\s*=\s*contains\(var\.tunnel_connector_holders, "bastion"\)\s*$', "the connector flag local")
 one(r'^\s*bastion_tunnel_connector\s*=\s*local\.bastion_tunnel_connector\s*$', "the connector flag value")
 one(r'^\s*bastion_tunnel_token_env_b64\s*=\s*local\.bastion_tunnel_connector \? base64encode\("TUNNEL_TOKEN=\$\{cloudflare_zero_trust_tunnel_cloudflared\.web\.tunnel_token\}\\n"\) : ""\s*$', "the token env value")

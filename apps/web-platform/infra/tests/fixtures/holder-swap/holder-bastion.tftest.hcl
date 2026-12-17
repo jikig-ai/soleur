@@ -29,6 +29,9 @@ run "origins_equal_the_lock" {
   plan_options {
     target = [hcloud_server.bastion]
   }
+  variables {
+    tunnel_connector_holders = ["web-2"]
+  }
   assert {
     condition     = jsonencode(local.bastion_connector_origins) == jsonencode([for l in split("\n", file("bastion-connector-origins.lock")) : trimspace(l) if trimspace(l) != "" && !startswith(trimspace(l), "#")])
     error_message = "local.bastion_connector_origins must equal bastion-connector-origins.lock with the jump on the bastion (holder-free, F15)."

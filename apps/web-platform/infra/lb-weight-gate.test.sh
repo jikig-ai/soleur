@@ -414,8 +414,8 @@ assert_no_grep "C.1c: dns.tf does NOT reference hcloud_server.web[\"web-2\"] (li
 # "bastion", which no web host renders). web-2 is that one web host.
 assert_grep    "C.2: server.tf tunnel connector predicate is membership in var.tunnel_connector_holders" server.tf \
   '^[[:space:]]*web_tunnel_connector[[:space:]]*=[[:space:]]*contains\(var\.tunnel_connector_holders, each\.key\)[[:space:]]*$'
-assert_grep    "C.2b: var.tunnel_connector_holders defaults to web-2 alone" variables.tf \
-  '^[[:space:]]*default[[:space:]]*=[[:space:]]*\["web-2"\][[:space:]]*$'
+assert_grep    "C.2b: var.tunnel_connector_holders defaults to web-2 and bastion (C-b)" variables.tf \
+  '^[[:space:]]*default[[:space:]]*=[[:space:]]*\["web-2", "bastion"\][[:space:]]*$'
 assert_grep    "C.2c: variables.tf validates exactly one tunnel connector web host" variables.tf \
   'length\(\[for k in var\.tunnel_connector_holders : k if k != "bastion"\]\)[[:space:]]*==[[:space:]]*1'
 

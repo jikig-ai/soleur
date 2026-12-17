@@ -3,4 +3,4 @@
 # a tftest row holds the two equal. The connector census (scheduled-inngest-health.yml, connector_census) reads n
 # as its expected live-connector count: ok iff live == n, multi_connector above, under_expected between 0 and n.
 # A PR that changes var.tunnel_connector_holders changes this line in the same commit.
-tunnel_connector_holders 1
+tunnel_connector_holders 2

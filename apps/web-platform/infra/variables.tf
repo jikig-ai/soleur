@@ -233,10 +233,10 @@ variable "web_hosts" {
   }
 }
 
-# (#12867 C-a, F11) The hosts that run a tunnel connector: exactly one var.web_hosts key, plus "bastion" when the
-# bastion holds a second connector (ADR-114 I1 as amended by ADR-327's connector addendum). web-2 alone today; C-b's
-# flip is the one-line ["web-2", "bastion"]. tunnel-connector-holders.lock records length() for the connector census
-# (F7), and a tftest row holds the two equal.
+# (#12867 C-a/C-b, F11) The hosts that run a tunnel connector: exactly one var.web_hosts key, plus "bastion" when the
+# bastion holds a second connector (ADR-114 I1 as amended by ADR-327's connector addendum). C-b flips the default from
+# ["web-2"] to ["web-2", "bastion"] (active on the bastion after C-b's activation replace). tunnel-connector-holders.lock
+# records length() for the connector census (F7), and a tftest row holds the two equal.
 #
 # The validation is self-contained on purpose: membership in var.web_hosts and the jump-holder rule (F15) are
 # preconditions on cloudflare_zero_trust_tunnel_cloudflared_config.web and hcloud_server.bastion, because on Terraform
@@ -246,7 +246,7 @@ variable "web_hosts" {
 variable "tunnel_connector_holders" {
   description = "Tunnel connector holders: exactly one var.web_hosts key, plus optionally \"bastion\" (#12867, ADR-327)."
   type        = set(string)
-  default     = ["web-2"]
+  default     = ["web-2", "bastion"]
   validation {
     condition     = alltrue([for k in var.tunnel_connector_holders : can(regex("^(bastion|web-[0-9]+)$", k))]) && length([for k in var.tunnel_connector_holders : k if k != "bastion"]) == 1
     error_message = "tunnel_connector_holders must hold only bastion or web-N names, and exactly one element other than bastion (one web host, ADR-114 I1 as amended)."
