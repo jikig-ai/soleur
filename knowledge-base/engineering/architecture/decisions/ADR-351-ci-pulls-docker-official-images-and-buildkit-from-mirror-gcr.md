@@ -2,7 +2,7 @@
 title: "ADR-351 — CI and release builds pull Docker Official Images and BuildKit from mirror.gcr.io, digest-pinned; never anonymous docker.io"
 status: active
 date: 2026-12-16
-plan: knowledge-base/project/plans/2026-12-16-ci-eliminate-unauthenticated-docker-hub-pulls-plan.md
+plan: knowledge-base/project/plans/archive/20261217-092748-2026-12-16-ci-eliminate-unauthenticated-docker-hub-pulls-plan.md
 issue: 14288
 related: [ADR-299, ADR-325, ADR-096]
 ---

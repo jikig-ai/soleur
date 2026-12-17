@@ -32,7 +32,7 @@
 # moby/buildkit images are accepted. Never --push, never --cache-to. Operator-run only: it
 # refuses CI.
 #
-# Plan: knowledge-base/project/plans/2026-12-16-ci-eliminate-unauthenticated-docker-hub-pulls-plan.md
+# Plan: knowledge-base/project/plans/archive/20261217-092748-2026-12-16-ci-eliminate-unauthenticated-docker-hub-pulls-plan.md
 # (Phase 4b). Tests: apps/web-platform/scripts/buildkit-cache-ab.test.sh.
 case "$-" in
   *x*) printf '[FATAL] refusing to run under xtrace: this script hands a live GitHub token to docker and -x would print it (see #7797)\n' >&2; exit 3 ;;
