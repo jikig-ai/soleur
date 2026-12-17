@@ -26,3 +26,7 @@ soleur:plan, soleur:plan-review, soleur:deepen-plan, soleur:engineering:cto, arc
 
 run_health_dir: .soleur/runs/feat-one-shot-14081-peer-tls-pr2a-20261217T194201Z
 cto_spawns=1 (one-shot technical-ruling gate; planning subagent spawned its own)
+
+## Operator Constraints
+
+- ci-is-the-gate: shall we rely on CI instead as the machine is contended
