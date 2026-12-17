@@ -9,7 +9,7 @@
 #
 # What is checked. Every per-suite bound the matrix runner applies flows through three chokepoints in
 # run-registered-suites.sh (suites run by a dedicated or privileged workflow step, the runner's kill
-# grace and env set outside .github/ are not in scope): the one `_SUITE_BOUNDS=(` array literal, its one export
+# grace, a job's `timeout-minutes` leg cap and env set outside .github/ are not in scope): the one `_SUITE_BOUNDS=(` array literal, its one export
 # `SOLEUR_SUITE_TIMEOUTS="${_SUITE_BOUNDS[*]}"`, and the one `SOLEUR_SUITE_TIMEOUT_DEFAULT=`
 # assignment. The runner is parsed statically (never sourced) and compared, as a whole set, with
 # suite-bounds-baseline.tsv. It compares EFFECTIVE bounds: a suite with no entry runs under the default.
@@ -90,7 +90,7 @@ ratchet() {
     '^        set -- "\$SOLEUR_TIMEOUT_BIN" -k 30 "\$bound"$'
   )
   local sel stray a
-  sel=$(grep -E 'SOLEUR_SUITE_TIMEOUT|_SUITE_BOUNDS|(^|[^[:alnum:]_])bound\+?=|\$\{?bound\b' <<< "$code" | grep -vE '^[[:space:]]*(echo|printf) ')
+  sel=$(grep -E 'SOLEUR_SUITE_TIMEOUT|_SUITE_BOUNDS|(^|[^[:alnum:]_])bound([^[:alnum:]_]|$)' <<< "$code" | grep -vE '^[[:space:]]*(echo|printf) ')
   stray="$sel"
   for a in "${allow[@]}"; do
     n=$(grep -cE "$a" <<< "$sel")
@@ -286,14 +286,15 @@ case_run "10d an entry of 0 (no bound)" CLOSED 's.replace("cloud-init-plugin-see
 case_run "10e a unit suffix on the timeout argument" CLOSED 's.replace("-k 30 \"$bound\"", "-k 30 \"${bound}m\"", 1)'
 case_run "10f a quoted workflow env key" CLOSED 's' 'b' $'jobs:\n  t:\n    env:\n      "SOLEUR_SUITE_TIMEOUT_DEFAULT": 720'
 case_run "10g a duplicate baseline row hides a raise" CLOSED 's.replace("cloud-init-plugin-seed.test.sh=60\"", "cloud-init-plugin-seed.test.sh=90\"", 1)' 'b + "apps/web-platform/infra/cloud-init-plugin-seed.test.sh\t90\n"'
+case_run "10h the consumer doubles the bound in arithmetic" CLOSED 's.replace("      if [[ -n \"$SOLEUR_TIMEOUT_BIN\" ]]; then", "      (( bound *= 2 ))\n      if [[ -n \"$SOLEUR_TIMEOUT_BIN\" ]]; then", 1)'
 case_run "9c add an entry below the default" TIGHTEN 's.replace("\n)\nexport SOLEUR_SUITE_TIMEOUTS", "\n  \"apps/web-platform/infra/luks-monitor-install.test.sh=30\"\n)\nexport SOLEUR_SUITE_TIMEOUTS", 1)'
 
 printf '%s passed, %s failed\n' "$pass" "$fail"
 # Anti-vacuity floor over every verdict reached (pass + fail), so a P1 red is not misreported as a
-# truncated run: at least 2 real-tree verdicts + 23 self-tests. The threshold sits on the line directly
+# truncated run: at least 2 real-tree verdicts + 24 self-tests. The threshold sits on the line directly
 # above its `if`.
 total=$((pass + fail))
-MIN_ASSERTIONS=25
+MIN_ASSERTIONS=26
 if [[ "$total" -lt "$MIN_ASSERTIONS" ]]; then
   printf 'FAIL - only %s verdicts were reached (floor %s) — a block stopped running\n' "$total" "$MIN_ASSERTIONS"
   exit 1
