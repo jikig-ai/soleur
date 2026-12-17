@@ -98,3 +98,19 @@ resource "doppler_secret" "github_app_webhook_secret" {
   visibility = "masked"
   # NO ignore_changes — rotation is operator-explicit via -replace.
 }
+
+# ADR-350 (Wave 3B PR 1): Customer-facing least-privilege GitHub App webhook secret.
+# CUSTOMER_GITHUB_APP_PRIVATE_KEY lives strictly in Tier-B soleur-github-app/prd (never
+# in Terraform state); non-secret CUSTOMER_GITHUB_APP_ID lives in soleur/prd out-of-band.
+resource "random_id" "customer_github_webhook_secret" {
+  byte_length = 32
+}
+
+resource "doppler_secret" "customer_github_app_webhook_secret" {
+  project    = "soleur"
+  config     = "prd"
+  name       = "CUSTOMER_GITHUB_APP_WEBHOOK_SECRET"
+  value      = "ghwh-${random_id.customer_github_webhook_secret.hex}"
+  visibility = "masked"
+  # NO ignore_changes — rotation is via -replace once /api/webhooks/github-customer activates in PR 2.
+}

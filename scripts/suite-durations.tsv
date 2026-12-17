@@ -437,6 +437,7 @@ scripts/betterstack-emitter-read-live	1132	measured
 scripts/betterstack-incident-mirror	4884	measured
 scripts/betterstack-ingest-parity	151	measured
 scripts/board/set-board-status	513	measured
+scripts/bootstrap-customer-github-app	1740	floor
 scripts/capture-bastion-host-key	331	measured
 scripts/capture-web-1-host-key	354	measured
 scripts/capture-web-2-host-key	371	measured

@@ -439,6 +439,7 @@ scripts/betterstack-emitter-read-live	1
 scripts/betterstack-incident-mirror	1
 scripts/betterstack-ingest-parity	11
 scripts/board/set-board-status	12
+scripts/bootstrap-customer-github-app	6
 scripts/capture-bastion-host-key	12
 scripts/capture-web-1-host-key	6
 scripts/capture-web-2-host-key	6
