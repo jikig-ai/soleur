@@ -393,7 +393,11 @@ check_arm() { # <arm>: timeout -> 2, build error / broken cache import -> 3
 new_builder control "$BK_CONTROL"
 run_build control "$CUR_BUILDER"
 check_arm control
-if (($(npm_g_cached "$SCRATCH/control.cached") != NPM_G_EXPECTED)); then
+# Each count is computed in its OWN statement, never inside an if / (( )) condition: a failing
+# command substitution in a condition skips the ERR trap and reads as false. Here it exits 3.
+n_npm_control="$(npm_g_cached "$SCRATCH/control.cached")"
+[[ "$n_npm_control" =~ ^[0-9]+$ ]] || die "the control arm's npm -g CACHED count is not an integer: '$n_npm_control'"
+if ((n_npm_control != NPM_G_EXPECTED)); then
   printf '%s\n' "$INCONCLUSIVE_MSG"
   exit 2
 fi
@@ -407,13 +411,17 @@ assert_isolated_config
 # --- Verdict -----------------------------------------------------------------------------------
 reasons=()
 if ! cmp -s "$SCRATCH/control.cached" "$SCRATCH/treatment.cached"; then reasons+=("CACHED sets differ"); fi
-if (($(npm_g_cached "$SCRATCH/treatment.cached") != NPM_G_EXPECTED)); then
+n_npm_treatment="$(npm_g_cached "$SCRATCH/treatment.cached")"
+[[ "$n_npm_treatment" =~ ^[0-9]+$ ]] || die "the treatment arm's npm -g CACHED count is not an integer: '$n_npm_treatment'"
+if ((n_npm_treatment != NPM_G_EXPECTED)); then
   reasons+=("treatment did not take every cli-tools 'RUN npm install -g' step ($NPM_G_EXPECTED) from cache")
 fi
 if ! cmp -s "$SCRATCH/control.layers" "$SCRATCH/treatment.layers"; then reasons+=("layer digests differ"); fi
 
 print_list() { # <title> <file>
-  printf -- '-- %s (%s) --\n' "$1" "$(awk 'END { print NR }' "$2")"
+  local n # own statement: a failed substitution in printf's argv would print an empty count, not exit 3
+  n="$(awk 'END { print NR }' "$2")"
+  printf -- '-- %s (%s) --\n' "$1" "$n"
   cat "$2"
 }
 printf '```text\n'

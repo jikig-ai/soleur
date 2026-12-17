@@ -6,7 +6,8 @@
 # scripts/test-all.sh. It NEVER reaches a real docker or gh: both are strict-argv stubs on PATH.
 # Any argv a stub does not model exits 64 and lands in a refusal log the suite asserts empty, so
 # an unexpected call (a `docker login`, a `--push`, a dropped selector) turns the suite RED. A
-# `tar` stub passes through to the real tar except in the tar_fail scenario.
+# `tar` stub passes through to the real tar except in the tar_fail scenario, and an `awk` stub
+# passes through except when an awk_fail_<arm> scenario has it fail on <arm>.cached.
 #
 # The script under test is COPIED into synthesized git fixtures (cq-test-fixtures-synthesized-only):
 # it locates the repository from its own path, and each fixture carries one apps/web-platform
@@ -17,10 +18,10 @@
 # Cases: 0 instrument self-test (ADR-193) · 1 PASS (incl. a digest / byte count holding "401")
 # · 2 FAIL x2 · 3 INCONCLUSIVE (control miss, stub rc 124) · 4 exit 3 (no read:packages, low
 # disk, buildx version failing or drifting, CI / GITHUB_ACTIONS, cache-import 401 in preflight and
-# 401 / 403 in the build log, no import line, an unexpected tar failure, no npm -g step, no
-# layers, xtrace) · 5 isolation (after every case) · 6 INT and TERM on a FIFO-synchronised long
-# build · 7 argument validation and --help · 8 selector mutants refused by the stubs. The suite
-# ends with an exact assertion-count floor.
+# 401 / 403 in the build log, no import line, an unexpected tar failure, a failing npm -g count
+# in either arm, no npm -g step, no layers, xtrace) · 5 isolation (after every case) · 6 INT and
+# TERM on a FIFO-synchronised long build · 7 argument validation and --help · 8 selector mutants
+# refused by the stubs. The suite ends with an exact assertion-count floor.
 
 set -uo pipefail
 
@@ -314,7 +315,25 @@ if [[ "${AB_SCENARIO:-}" == tar_fail ]]; then echo "tar: This does not look like
 exec "$REAL_TAR" "$@"
 TARSTUB
 } >"$T/bin/tar"
-chmod +x "$T/bin/docker" "$T/bin/gh" "$T/bin/tar"
+REAL_AWK="$(command -v awk)" || { echo "harness: no awk" >&2; exit 2; }
+{
+  printf '#!/usr/bin/env bash\nREAL_AWK=%q\n' "$REAL_AWK"
+  cat <<'AWKSTUB'
+# awk_fail_<arm>: awk fails (rc 2) only when it reads <arm>.cached, i.e. the npm -g count of that arm,
+# which the script computes as a command substitution. It must reach the ERR trap (exit 3), never
+# read as a false condition (CQ-11). Every other awk call passes through.
+case "${AB_SCENARIO:-}" in
+  awk_fail_control|awk_fail_treatment)
+    for a in "$@"; do
+      if [[ "$a" == */"${AB_SCENARIO#awk_fail_}.cached" ]]; then
+        echo "awk: stub failure reading $a" >&2; exit 2
+      fi
+    done ;;
+esac
+exec "$REAL_AWK" "$@"
+AWKSTUB
+} >"$T/bin/awk"
+chmod +x "$T/bin/docker" "$T/bin/gh" "$T/bin/tar" "$T/bin/awk"
 
 BASE_PATH="$PATH"
 STUB_PATH="$T/bin:$BASE_PATH"
@@ -332,8 +351,8 @@ new_case() { # <title>
   echo "case $N: $1"
   # The stubs, not a real binary, must answer every call this case makes.
   [[ "$(PATH="$STUB_PATH" command -v docker)" == "$T/bin/docker" && "$(PATH="$STUB_PATH" command -v gh)" == "$T/bin/gh" \
-     && "$(PATH="$STUB_PATH" command -v tar)" == "$T/bin/tar" ]] \
-    || { echo "harness: docker/gh/tar do not resolve to the stubs" >&2; exit 2; }
+     && "$(PATH="$STUB_PATH" command -v tar)" == "$T/bin/tar" && "$(PATH="$STUB_PATH" command -v awk)" == "$T/bin/awk" ]] \
+    || { echo "harness: docker/gh/tar/awk do not resolve to the stubs" >&2; exit 2; }
 }
 case_env() { # sets CASE_ENV: the `env` argv for this case (a function is never backgrounded:
   # `fn &` forks a subshell, so $! would be the subshell and a signal would miss the script)
@@ -529,6 +548,28 @@ check "cleanup ran exactly once" test "$(grep -c '^buildkit-cache-ab: cleanup$' 
 check "no verdict line" bash -c '! grep -q "^VERDICT" "$1"' _ "$C/out"
 assert_no_create; assert_isolation
 
+# CQ-11: the npm -g count is a command substitution. In an if / (( )) condition its failure would skip
+# the ERR trap and read as false (no INCONCLUSIVE for control, no FAIL reason for treatment).
+for arm in control treatment; do
+  new_case "exit 3: awk fails counting the $arm arm's npm -g CACHED steps, never a verdict"
+  SCEN="awk_fail_$arm"; bk_args; run_sut "${BK_ARGS[@]}"
+  check "the awk stub really failed on $arm.cached (instrument)" grep -q "^awk: stub failure reading .*/$arm\.cached$" "$C/err"
+  check "exit 3 (got $RC)" test "$RC" -eq 3
+  check "the ERR trap named the failed npm -g count" \
+    grep -qE "^buildkit-cache-ab: ERROR: unexpected failure \(rc [0-9]+\) at line [0-9]+: n_npm_$arm=" "$C/err"
+  check "no verdict line" bash -c '! grep -q "^VERDICT" "$1"' _ "$C/out"
+  # It stops AT the failed count, not at a later unguarded awk: no treatment arm after a control
+  # failure, no verdict block after a treatment failure.
+  if [[ "$arm" == control ]]; then
+    check "the treatment arm never ran" test "$(obs_count '^docker buildx create')" -eq 1
+  else
+    check "no verdict block was opened" bash -c '! grep -q "^\`\`\`text" "$1"' _ "$C/out"
+  fi
+  check "cleanup ran exactly once" test "$(grep -c '^buildkit-cache-ab: cleanup$' "$C/err")" -eq 1
+  check "$arm builder removed" grep -qE "^  > rm buildkit-cache-ab-$arm-" "$C/obs.log"
+  assert_isolation
+done
+
 new_case "exit 3: HEAD's cli-tools stage has no 'RUN npm install -g' step (measured nothing)"
 SCEN=pass; bk_args; SUT_OVERRIDE="$SUT_NONPM" run_sut "${BK_ARGS[@]}"
 check "exit 3 (got $RC)" test "$RC" -eq 3
@@ -661,7 +702,7 @@ echo ""
 echo "=== Results: $PASS/$((PASS + FAIL)) passed, $FAIL failed ==="
 # Exact anti-vacuity floor (reported via printf, never via fail()): a skipped case, an early
 # return in a helper or a neutered check() changes the count and turns the suite RED.
-EXPECTED_ASSERTS=382
+EXPECTED_ASSERTS=408
 if ((PASS + FAIL != EXPECTED_ASSERTS)); then
   printf 'ANTI-VACUITY FLOOR TRIPPED: %d assertions ran, expected exactly %d\n' "$((PASS + FAIL))" "$EXPECTED_ASSERTS"
   exit 1

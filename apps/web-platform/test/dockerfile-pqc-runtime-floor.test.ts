@@ -152,12 +152,19 @@ interface HiddenPullResult {
 // pull its frontend from Docker Hub, and `COPY --from=<x>` or `RUN --mount=...,from=<x>` pulls <x> when it
 // names no stage. So: no parser directive, and every such <x> names an earlier `FROM ... AS <alias>` or an
 // earlier numeric stage index. Reads the raw text, so a directive is seen before comments would be stripped.
+// Every parser directive (syntax, escape, check) is refused ANYWHERE in the file: `# escape=` would change the
+// continuation character this check joins on, and the check cannot tell a directive position from a comment.
+// `BUILDKIT_SYNTAX` (an ARG/ENV frontend override) is refused anywhere for the same reason as `# syntax=`.
+// Flags are tokenised quote-aware, and quotes are stripped before parsing, because BuildKit unquotes a flag
+// value and reads a --mount value as CSV (`--mount="from=x,..."` and `--mount=...,"from=x"` both pull x).
 function checkNoHiddenImagePulls(src: string): HiddenPullResult {
   const raw = src.split("\n");
   const problems: string[] = [];
   raw.forEach((l, i) => {
-    if (/^\s*#\s*syntax\s*=/i.test(l)) {
-      problems.push(`line ${i + 1}: parser directive '${l.trim()}' makes BuildKit pull a frontend image from Docker Hub. Fix: delete it; the builder's built-in frontend parses this file`);
+    if (/^\s*#\s*(syntax|escape|check)\s*=/i.test(l)) {
+      problems.push(`line ${i + 1}: parser directive '${l.trim()}' is refused: syntax= makes BuildKit pull a frontend image from Docker Hub, and escape= changes line continuation so a hidden --from cannot be seen. Fix: delete it; the builder's built-in frontend parses this file`);
+    } else if (/BUILDKIT_SYNTAX/i.test(l)) {
+      problems.push(`line ${i + 1}: '${l.trim().slice(0, 160)}' names BUILDKIT_SYNTAX, which makes BuildKit pull a frontend image from Docker Hub. Fix: delete it; the builder's built-in frontend parses this file`);
     }
   });
   const declared = new Set<string>();
@@ -169,7 +176,8 @@ function checkNoHiddenImagePulls(src: string): HiddenPullResult {
     let ins = raw[i];
     while (/\\\s*$/.test(ins) && i + 1 < raw.length) {
       i++;
-      if (/^\s*#/.test(raw[i])) continue;
+      // BuildKit skips blank and comment lines inside a continuation; so must this join.
+      if (/^\s*(#|$)/.test(raw[i])) continue;
       ins = ins.replace(/\\\s*$/, " ") + raw[i];
     }
     if (/^\s*FROM\s/i.test(ins)) {
@@ -178,23 +186,24 @@ function checkNoHiddenImagePulls(src: string): HiddenPullResult {
       if (alias) declared.add(alias.toLowerCase());
       continue;
     }
-    const flagged = /^\s*(?:COPY|RUN)\s+((?:--\S+\s+)*)/i.exec(ins);
-    if (!flagged) continue;
+    const head = /^\s*(?:COPY|RUN)\s+/i.exec(ins);
+    if (!head) continue;
     const refs: string[] = [];
-    for (const flag of flagged[1].split(/\s+/).filter(Boolean)) {
+    for (const token of leadingFlagTokens(ins.slice(head[0].length))) {
+      const flag = token.replace(/["']/g, "");
       const copyFrom = /^--from=(.*)$/i.exec(flag);
       if (copyFrom) refs.push(copyFrom[1]);
       const mount = /^--mount=(.*)$/i.exec(flag);
       if (mount) {
         for (const opt of mount[1].split(",")) {
-          const m = /^from=(.*)$/i.exec(opt);
-          if (m) refs.push(m[1]);
+          const m = /^\s*from\s*=(.*)$/i.exec(opt);
+          if (m) refs.push(m[1].trim());
         }
       }
     }
     for (const ref of refs) {
       stageRefs++;
-      const name = ref.replace(/^["']|["']$/g, "").toLowerCase();
+      const name = ref.toLowerCase();
       const earlierIndex = /^\d+$/.test(name) && Number(name) < stageCount - 1;
       if (!declared.has(name) && !earlierIndex) {
         problems.push(`line ${lineNo}: '${ins.trim().slice(0, 160)}' reads from '${ref}', which names no earlier FROM ... AS <alias> stage, so BuildKit pulls it as an image. Fix: add a mirror-pinned FROM stage for it and read from that alias`);
@@ -202,6 +211,31 @@ function checkNoHiddenImagePulls(src: string): HiddenPullResult {
     }
   }
   return { problems, stageRefs };
+}
+
+// The leading `--flag` tokens of an instruction's arguments. A token ends at whitespace outside quotes, so a
+// quoted space in one flag (`"target=/a b"`) cannot shift the next flag out of view.
+function leadingFlagTokens(args: string): string[] {
+  const tokens: string[] = [];
+  let pos = 0;
+  for (;;) {
+    while (pos < args.length && /\s/.test(args[pos])) pos++;
+    if (!args.startsWith("--", pos)) return tokens;
+    let token = "";
+    let quote: string | undefined;
+    for (; pos < args.length; pos++) {
+      const c = args[pos];
+      if (quote) {
+        if (c === quote) quote = undefined;
+      } else if (c === '"' || c === "'") {
+        quote = c;
+      } else if (/\s/.test(c)) {
+        break;
+      }
+      token += c;
+    }
+    tokens.push(token);
+  }
 }
 
 function extractPqcFloorRun(src: string): { body?: string; afterOpensshInstall: boolean } {
@@ -355,6 +389,19 @@ describe("Guard 1: Dockerfile base-image Trixie Node 24 digest pin census & fina
     ["RUN --mount=...,from=<external image>", atRunner("RUN --mount=type=bind,from=busybox,target=/bb true"), /reads from 'busybox'/],
     ["COPY --from=<a stage declared later> (forward reference)", dockerfile.replace(/^FROM deps AS builder$/m, "FROM deps AS builder\nCOPY --from=runner /x /x"), /reads from 'runner'/],
     ["COPY --from=<the current stage's own index>", dockerfile.replace(/^FROM deps AS builder$/m, "FROM deps AS builder\nCOPY --from=1 /x /x"), /reads from '1'/],
+    // TD-9 / T3 / G2-HIDDEN-PULL-QUOTED-MOUNT: spellings BuildKit accepts that a naive tokeniser misses.
+    ["a blank line inside a backslash continuation before --mount from=", atRunner("RUN --mount=type=cache,target=/c \\\n\n    --mount=type=bind,from=busybox,target=/bb true"), /reads from 'busybox'/],
+    ["a whitespace-only line inside a backslash continuation before --from=", atRunner("COPY --chown=0:0 \\\n   \t\n    --from=alpine:3.20 /x /y"), /reads from 'alpine:3\.20'/],
+    ["a comment line inside a backslash continuation before --mount from=", atRunner("RUN --mount=type=cache,target=/c \\\n# a comment\n    --mount=type=bind,from=busybox,target=/bb true"), /reads from 'busybox'/],
+    ["a CSV-quoted mount field \"from=<image>\"", atRunner('RUN --mount=type=bind,"from=busybox",target=/bb true'), /reads from 'busybox'/],
+    ["a whole quoted mount value with from= first", atRunner('RUN --mount="from=node:22,target=/x" true'), /reads from 'node:22'/],
+    ["a single-quoted whole mount value with from= first", atRunner("RUN --mount='from=node:22,target=/x' true"), /reads from 'node:22'/],
+    ["a quoted space in an earlier flag before --mount from=", atRunner('RUN --mount=type=bind,"target=/a b" --mount=type=bind,from=busybox,target=/c true'), /reads from 'busybox'/],
+    ["an `# escape=` directive that makes backtick the continuation character", `# escape=\`\n${atRunner("COPY `\n  --from=alpine /x /y")}`, /^line 1: parser directive '# escape=`'/],
+    ["an `# escape=` directive below the first line", atRunner("# escape=`"), /^line \d+: parser directive '# escape=`'/],
+    ["a `# check=` parser directive", `# check=skip=all\n${dockerfile}`, /^line 1: parser directive '# check=skip=all'/],
+    ["an ARG BUILDKIT_SYNTAX frontend override", `ARG BUILDKIT_SYNTAX=docker/dockerfile:1\n${dockerfile}`, /^line 1: .*names BUILDKIT_SYNTAX/],
+    ["an ENV BUILDKIT_SYNTAX frontend override in a stage", atRunner("ENV BUILDKIT_SYNTAX=docker/dockerfile:1"), /^line \d+: .*names BUILDKIT_SYNTAX/],
   ])("the hidden-pull check reds on %s", (_label, src, why) => {
     expect(src, "the mutation applied").not.toBe(dockerfile);
     const res = checkNoHiddenImagePulls(src);
@@ -367,6 +414,9 @@ describe("Guard 1: Dockerfile base-image Trixie Node 24 digest pin census & fina
     ["RUN --mount=...,from=<real stage alias builder>", atRunner("RUN --mount=type=bind,from=builder,target=/b true")],
     ["COPY --from=<an earlier numeric stage index 0>", atRunner("COPY --from=0 /app/package.json ./package.json")],
     ["a `# syntax` mention that is not a directive", `${dockerfile}\n# the syntax of this file is plain Dockerfile\n`],
+    ["a quoted mount value naming a real stage", atRunner('RUN --mount="type=bind,from=builder,target=/b" true')],
+    ["a blank line inside a continuation before --from=<real stage>", atRunner("COPY \\\n\n  --from=builder /app/package.json ./package.json")],
+    ["a quoted space in an earlier flag before --from=<real stage>", atRunner('RUN --mount=type=bind,"target=/a b",from=builder true')],
   ])("the hidden-pull check accepts %s", (_label, src) => {
     expect(src, "the mutation applied").not.toBe(dockerfile);
     expect(checkNoHiddenImagePulls(src).problems).toEqual([]);
