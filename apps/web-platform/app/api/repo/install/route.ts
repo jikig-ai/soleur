@@ -12,7 +12,7 @@ import logger from "@/server/logger";
 /**
  * POST /api/repo/install
  *
- * Stores the GitHub App installation ID on the user record after
+ * Stores the GitHub App installation ID on the active workspace after
  * the user completes the GitHub App installation flow.
  * Verifies the authenticated user owns the installation before storing.
  *
@@ -54,8 +54,8 @@ export async function POST(request: Request) {
     "repo-install",
   );
   if (!resolution.ok) {
-    // Fail closed AND loud (mirrored to Sentry by the helper): a degraded read
-    // must not masquerade as "no GitHub identity".
+    // Fail closed AND loud (mirrored to Sentry by the helper): a degraded
+    // users or identity read must not masquerade as "no GitHub identity".
     return NextResponse.json(
       { error: "Failed to resolve GitHub identity" },
       { status: 500 },

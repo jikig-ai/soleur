@@ -44,7 +44,20 @@ export async function resolveGithubLogin(
   userId: string,
   storedGithubUsername?: string | null,
 ): Promise<string | null> {
-  let githubLogin: string | undefined;
+  const provider = await readProviderGithubLogin(service, userId);
+  // Fallback: stored github_username for email-only users.
+  return provider.login ?? storedGithubUsername ?? null;
+}
+
+/**
+ * Read the provider-controlled GitHub login from the GoTrue admin API.
+ * `failed` is true when the lookup errored or threw (logged here), so a caller
+ * can tell "no GitHub identity" apart from "could not read identities".
+ */
+async function readProviderGithubLogin(
+  service: AdminClientLike,
+  userId: string,
+): Promise<{ login: string | undefined; failed: boolean }> {
   try {
     const { data: adminUser, error: adminError } =
       await service.auth.admin.getUserById(userId);
@@ -57,22 +70,17 @@ export async function resolveGithubLogin(
     const githubIdentity = adminUser?.user?.identities?.find(
       (i) => i.provider === "github",
     );
-    githubLogin = githubIdentity?.identity_data?.user_name as
+    const login = githubIdentity?.identity_data?.user_name as
       | string
       | undefined;
+    return { login, failed: !login && Boolean(adminError) };
   } catch (err) {
     logger.error(
       { err, userId },
       "Failed to resolve GitHub identity for login resolution",
     );
+    return { login: undefined, failed: true };
   }
-
-  // Fallback: stored github_username for email-only users.
-  if (!githubLogin) {
-    githubLogin = storedGithubUsername ?? undefined;
-  }
-
-  return githubLogin ?? null;
 }
 
 /** Structural type for the service client's PostgREST `users` read. */
@@ -94,24 +102,28 @@ type UsersRowChain = {
   };
 };
 
-export type GithubLoginForUser =
+export type GithubLoginForUserResult =
   | { ok: true; login: string | null }
   | { ok: false };
 
 /**
- * Read the caller's stored `users.github_username` and resolve their GitHub
- * login via {@link resolveGithubLogin}.
+ * Resolve the caller's GitHub login: the provider identity (GoTrue admin API),
+ * else the stored `users.github_username` (written only by the GitHub OAuth
+ * callback).
  *
- * Unlike a bare `{ data }` read, a failed `users` read is NOT treated as "no
- * stored login": it is mirrored to Sentry and returned as `{ ok: false }`, so
- * the caller can fail with a 5xx instead of telling a linked user to connect
- * GitHub again. `{ ok: true, login: null }` means no verified login exists.
+ * A degraded lookup is never reported as "no login": a failed `users` read, or
+ * a failed GoTrue lookup with no stored fallback, is mirrored to Sentry and
+ * returned as `{ ok: false }` so the caller fails with a 5xx instead of telling
+ * a linked user to connect GitHub again. `{ ok: true, login: null }` means the
+ * user verifiably has no GitHub login. A missing `users` row is an error too:
+ * `handle_new_user` (mig 112) creates it with the auth user, so its absence is
+ * a broken invariant that an OAuth round trip could not repair.
  */
 export async function resolveGithubLoginForUser(
   service: AdminClientLike & UsersReaderLike,
   userId: string,
   feature: string,
-): Promise<GithubLoginForUser> {
+): Promise<GithubLoginForUserResult> {
   const { data: userRow, error } = await (service.from("users") as UsersRowChain)
     .select("github_username")
     .eq("id", userId)
@@ -125,10 +137,16 @@ export async function resolveGithubLoginForUser(
     });
     return { ok: false };
   }
-  const login = await resolveGithubLogin(
-    service,
-    userId,
-    userRow?.github_username,
-  );
+  const provider = await readProviderGithubLogin(service, userId);
+  const login = provider.login ?? userRow?.github_username ?? null;
+  if (!login && provider.failed) {
+    reportSilentFallback(new Error("GitHub identity lookup failed"), {
+      feature,
+      op: "read-github-identity",
+      extra: { userId },
+      message: "auth.admin.getUserById failed with no stored GitHub login to fall back on",
+    });
+    return { ok: false };
+  }
   return { ok: true, login };
 }

@@ -1,5 +1,5 @@
 // feat-repo-connect-block-offer-join — single source of truth for the repo-connect
-// 409 outcome codes. The PRODUCER (server/repo-connect-guard.ts + the
+// outcome codes (409 below; also the 503 quiet-window and 403 identity codes). The PRODUCER (server/repo-connect-guard.ts + the
 // app/api/repo/setup route that passes the guard's `code` through) and the CONSUMER
 // (components/connect-repo/failed-state.tsx ERROR_COPY keys) both import from here,
 // so a rename on either side is a tsc error rather than a silent ERROR_COPY miss that
@@ -20,7 +20,6 @@ export const WORKSPACE_SWITCH_REQUIRED_CODE = "workspace_switch_required" as con
 // new-sessions-paused kill-switch is on. The connect-repo page maps it to calm "try again in a few
 // minutes" copy instead of the generic "Project Setup Failed" (review P2).
 export const QUIET_WINDOW_CODE = "quiet_window" as const;
-
 
 // POST /api/repo/install answers 403 with this `code` when the caller has no verified GitHub login
 // (no GitHub identity and no OAuth-resolved `users.github_username`). The connect-repo page maps it

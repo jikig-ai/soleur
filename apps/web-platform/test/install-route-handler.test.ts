@@ -256,8 +256,45 @@ describe("POST /api/repo/install — identity resolution", () => {
     );
 
     const res = await POST(makeRequest({ installationId: 100 }));
-    expect(res.status).toBe(403);
+    // A failed identity lookup is an outage, not "no GitHub identity".
+    expect(res.status).toBe(500);
+    expect((await res.json()).code).toBeUndefined();
+    expect(mockReportSilentFallback).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ feature: "repo-install", op: "read-github-identity" }),
+    );
     expect(mockVerifyOwnership).not.toHaveBeenCalled();
+    expect(mockWriteRepoColsToWorkspace).not.toHaveBeenCalled();
+  });
+
+  test("getUserById fails but a stored github_username exists: verified against the stored login", async () => {
+    mockAdminGetUserById.mockResolvedValue({ data: null, error: { message: "gotrue down" } });
+    mockStoredGithubUsername("bob");
+
+    const res = await POST(makeRequest({ installationId: 100 }));
+    expect(res.status).toBe(200);
+    expect(mockVerifyOwnership).toHaveBeenCalledWith(100, "bob");
+    expect(mockReportSilentFallback).not.toHaveBeenCalled();
+  });
+
+  test("missing users row is a broken invariant: 500 and Sentry, not an identity prompt", async () => {
+    mockIdentitiesQuery("user-no-row", []);
+    mockServiceFrom.mockReturnValue({
+      select: () => ({
+        eq: () => ({
+          single: async () => ({ data: null, error: { code: "PGRST116", message: "0 rows" } }),
+        }),
+      }),
+      update: mockUsersUpdate,
+    });
+
+    const res = await POST(makeRequest({ installationId: 100 }));
+    expect(res.status).toBe(500);
+    expect((await res.json()).code).toBeUndefined();
+    expect(mockReportSilentFallback).toHaveBeenCalledWith(
+      expect.objectContaining({ code: "PGRST116" }),
+      expect.objectContaining({ op: "read-github-username" }),
+    );
     expect(mockWriteRepoColsToWorkspace).not.toHaveBeenCalled();
   });
 
