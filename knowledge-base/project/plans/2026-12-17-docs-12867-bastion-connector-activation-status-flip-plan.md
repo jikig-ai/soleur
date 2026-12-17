@@ -16,6 +16,39 @@ lane: cross-domain
 
 Spec lacks valid lane: — defaulted to cross-domain (TR2 fail-closed). (No `spec.md` exists for this branch.)
 
+## Enhancement Summary
+
+**Deepened on:** 2026-12-18
+**Sections enhanced:** Proposed Solution (F.3 added), Files to Edit, Observability, Acceptance Criteria (AC11b),
+Test Scenarios, Sharp Edges, Domain Review (Legal), Scope Check
+**Agents used:** soleur:legal:clo (ruling L4); halt gates 4.6-4.13 run inline; citation, anchor and baseline-gate
+checks run inline (see Key Improvements)
+
+### Key Improvements
+
+1. **Legal sweep completed (CLO L4).** The 2026-12-04 counsel review (#12742) recorded "accepted to 2027-01-31" as
+   `TRUE` six days after the void fired, and the Article 30 register carries two live copies of the same claim. Both
+   files join PR 1 with append-only markers (F.3, AC11b); this supersedes CLO L2(c) as to the register.
+2. **Observability gate satisfied.** `scripts/encryption-posture-ledger.json` is not a docs path, so deepen-plan
+   Phase 4.7 applies. The section now names the CI lint as the signal and a `jq` probe on the bastion row
+   (verb-gate checked: `probe-verb-gate.sh` exit 0).
+3. **Every plan anchor verified unique** in its target file (29 anchors, `grep -cF` each = 1). The wrapped legal phrase
+   is confirmed by `tr '\n' ' ' | grep -cF` = 1.
+4. **Baselines measured** on `4a838ef49b`: c4-model-freshness 4/4 and c4-count-parity pass (~22 s); markdown-lint on
+   the six original `.md` targets clean; no-human-steps lint OK; `lint-legal-registers.sh` and
+   `lint-art30-reverification.sh` exit 0; ledger lint PASS (12.7 s).
+
+### New Considerations Discovered
+
+- Citations verified live: commits `17e35e35a1` (#14293), `79025e9511` (#14272), `3ebe707679` (#14290),
+  `b5f61d53d6` (#14232) are on `origin/main` with matching subjects; #13479 merged 2026-12-04T05:51:57Z as the CLO
+  text states; all 22 cited issue and PR numbers (including #12742 and #13531, added by F.3) resolve with the stated state. Labels `legal` and `domain/legal` exist
+  for the Phase 1.1 issue.
+- `guards_pqc.py` MB-9 calls an `expires_on` lapse "a repo-wide merge freeze on the day it lands"; that is now a
+  named failure mode in `## Observability`, tied to the tracking issue.
+- No code path reads `[prod-unmeasured]`; the lint only requires `pqc_evidence` of at least 8 characters when
+  `pqc_kex` is `hybrid-mlkem` (`sweep.py`), which the new string satisfies.
+
 ## Overview
 
 Epic #12867 (web-1 retirement step 3, ADR-327; parent epic #9421) moves the management-plane roles from web-1 to the
@@ -89,7 +122,7 @@ PR body: `Ref #12867` (not `Closes`). The epic stays open until J-d and J-e land
 - Editing the `tunnel_connector_holders` comment in `apps/web-platform/infra/variables.tf` ("active on the bastion after C-b's activation replace") → property 3 → no `.tf` in scope; the comment dates when the change takes effect and stays true (CTO D12).
 - Editing `plugins/soleur/skills/registry-breakglass-mirror/SKILL.md` (D7), workflow guard strings (D10), `betterstack-log-query.md` "The post-cutover holder verdict" (D11), ADR-289's `it_connector_census()` bullet (D9) → still true; routed to named follow-ons.
 - A new ADR → no new decision; this PR records state against existing ADR-327 and ADR-114 decisions.
-- `breach-register.md`, `article-30-register.md`, the 2026-11-02 and 2026-11-13 A7 records → CLO L2(c): still true or windows ended before the bastion existed.
+- `breach-register.md`, the 2026-11-02 and 2026-11-13 A7 records → CLO L2(c): still true or windows ended before the bastion existed. (`article-30-register.md` was on this list until deepen-plan: CLO L4 moved it into scope, see F.3.)
 
 ### Relevant files
 
@@ -295,6 +328,19 @@ Copy every marker, frontmatter entry and the addendum **verbatim** from
    The quoted phrase "Until that merge, the acceptance above stands on its own terms" is wrapped across two lines in
    the file; confirm with `tr '\n' ' ' < <file> | grep -cF 'Until that merge, the acceptance above stands on its own terms'`
    (expect 1). Do not alter the CLO's quotation.
+3. **Added at deepen-plan (CLO L4).** Two more records state the acceptance as in force: premise 8 of the 2026-12-04
+   counsel review (`TRUE` for "accepted to 2027-01-31", signed six days after the void) and both live copies of the
+   PR #13531 marker text in the Article 30 register ("the plain-HTTP registry pulls (accepted to 2027-01-31, #10136)").
+   Copy Markers 1-4 verbatim from `clo-ruling.md` §L4:
+   - `2026-12-counsel-review-12742.md`: Marker 1 inside the Verdict cell of the row starting
+     `| 8 | The registry link is plain HTTP, accepted to 2027-01-31 |`; Marker 2 inside the Verdict cell of the row
+     starting `| "Other private-network links stay as recorded, including the plain-HTTP registry pulls`. Both after
+     `TRUE`, before the closing ` |`. No frontmatter edit.
+   - `article-30-register.md`: Marker 3 after the unique anchor
+     `(accepted to 2027-01-31, #10136). See Privacy Policy Section 11. This marker fires on the merge of PR #13531.]**`
+     (never the bare `This marker fires on the merge of PR #13531.]**`, which occurs 11 times), before the row's
+     closing ` |`; Marker 4 as a new line directly after the line starting `  > **Superseded 2026-12-04 (#12742)**`.
+   The review's DISCHARGED disposition and every public wording it approved stand; nothing in `docs/legal/` changes.
 
 ## Files to Edit
 
@@ -307,6 +353,8 @@ Copy every marker, frontmatter entry and the addendum **verbatim** from
 7. `knowledge-base/engineering/operations/runbooks/zot-registry-revert.md`
 8. `knowledge-base/legal/audits/2026-11-05-zot-private-network-accepted-risk-10136.md`
 9. `knowledge-base/legal/audits/2026-11-17-a7-leg2-owner-renewal-inngest-sdk-url-poll.md`
+10. `knowledge-base/legal/audits/2026-12-counsel-review-12742.md` (CLO L4)
+11. `knowledge-base/legal/article-30-register.md` (CLO L4; shared with draft PR #8626)
 
 ## Files to Create
 
@@ -321,7 +369,7 @@ Copy every marker, frontmatter entry and the addendum **verbatim** from
 1.1 File the CLO tracking issue (a GitHub write, not a production act). Title and body from `clo-ruling.md` §"L2(b)"
     plus the L3 owner item and `Ref #12867 #10136`; label from `gh label list` (a legal/compliance label if one
     exists, `domain/legal` style otherwise); milestone from `knowledge-base/product/roadmap.md`. Record `<ISSUE>`.
-1.2 Re-verify anchors against `origin/main`: `git fetch origin main && git diff HEAD origin/main --stat -- <the nine files>`;
+1.2 Re-verify anchors against `origin/main`: `git fetch origin main && git diff HEAD origin/main --stat -- <the eleven Files to Edit>`;
     if any moved, rebase first.
 
 ### Phase 2 — ADR-327 and ADR-114 (A, B)
@@ -407,8 +455,40 @@ Not soak-gated: the activation has happened; the records are written in their pr
 
 ## Observability
 
-Skipped: pure docs and records. No file under `apps/*/server/`, `apps/*/src/`, `apps/*/infra/` or `plugins/*/scripts/`
-is edited, and no infrastructure surface is introduced.
+No runtime code or infrastructure changes. The one non-docs file is `scripts/encryption-posture-ledger.json`, a data
+file read by the encryption-posture lint; its signal surface is that lint, so the fields below describe it
+(deepen-plan Phase 4.7 applies because `scripts/` is not a docs path).
+
+```yaml
+liveness_signal:
+  what: "CI job encryption-posture, step 'Encryption posture — Layer A repo-sweep (ADR-140)' (python3 scripts/lint-encryption-posture.py --repo-sweep)"
+  cadence: "per push and per pull request"
+  alert_target: "failing required check on the PR; on main, the CI failure notification"
+  configured_in: ".github/workflows/ci.yml job encryption-posture"
+
+error_reporting:
+  destination: "GitHub Actions job log and check status (no Sentry surface: the ledger is repo data, not runtime code)"
+  fail_loud: "a 'FAIL: <row label> ...' line and a non-zero exit from scripts/lint-encryption-posture.py"
+
+failure_modes:
+  - mode: "a ledger edit breaks JSON syntax or the schema (missing exception key, bad date)"
+    detection: "the lint exits non-zero in CI and locally in Phase 4"
+    alert_route: "PR required check fails; merge blocked"
+  - mode: "the zot rows' exception.expires_on (2027-01-31) passes before the tracking issue renews or cures the acceptance"
+    detection: "guards_pqc.py MB-9 emits '::warning::' inside the advance window, then FAILs the sweep on the expiry date (a repo-wide merge freeze, per the guard's own comment)"
+    alert_route: "the ::warning:: annotation on every CI run in the window, then a failing required check; tracked by the <ISSUE> tracking issue"
+  - mode: "the bastion connector row still reads [prod-unmeasured] after merge"
+    detection: "the discoverability_test below prints the row's first characters"
+    alert_route: "AC8 at work time; the probe at ship time (preflight Check 10)"
+
+logs:
+  where: "GitHub Actions logs for ci.yml job encryption-posture; the ledger history in git (git log -p scripts/encryption-posture-ledger.json)"
+  retention: "Actions logs per the repository's log retention setting; git history permanently"
+
+discoverability_test:
+  command: "jq -r '.connections[] | select(.connection|startswith(\"bastion cloudflared connector\")) | .in_transit.pqc_evidence[0:42]' scripts/encryption-posture-ledger.json"
+  expected_output: "Verified"
+```
 
 ## Encryption Posture
 
@@ -431,8 +511,10 @@ into PR 1; route D7/D9/D10/D11 to named follow-ons. Rows in `decision-challenges
 
 **Status:** reviewed
 **Assessment:** CLO agent ruled L1-L3 (2026-12-17): the #10136 void fired on 2026-11-28; append-only markers and an
-addendum in this PR; one non-blocking tracking issue; one owner item (new A7 acceptance) outside this PR. Article 30
-and the breach register are unaffected.
+addendum in this PR; one non-blocking tracking issue; one owner item (new A7 acceptance) outside this PR. At
+deepen-plan the CLO ruled L4 (2026-12-18): the 2026-12-04 counsel review's premise 8 and both Article 30 register
+copies of "accepted to 2027-01-31, #10136" get append-only markers (F.3), superseding L2(c) as to the register. The
+breach register is unaffected; no public legal document changes.
 
 No Product/UX gate: no UI surface in the file lists.
 
@@ -459,7 +541,7 @@ No Product/UX gate: no UI surface in the file lists.
 |---|---|---|
 | Files 1-6, A.1-A.3, A.5, B, C, D.1, E.2 | asks 1-8 | asked |
 | D.2, D.3 (zot rows, bastion `does_not_defend`) | — | inferred — justification: CLO ruling L2(a); the status-flip sweep (learning 2026-09-27) found the ledger cells rest on the voided "five servers" acceptance, and this PR already edits the file |
-| Files 8-9, F (legal markers and addendum) | — | inferred — justification: CLO ruling L2(a); the records state a void condition the bastion fired, and the connector this PR records live sits on record 1's link (2) |
+| Files 8-11, F (legal markers and addendum) | — | inferred — justification: CLO rulings L2(a) and L4; the records state a void condition the bastion fired, and the connector this PR records live sits on record 1's link (2) |
 | E.1 (bastion-host.md L12 state line) | — | inferred — justification: CTO ruling D6; the line says "no role; nothing dials it", which the activation this PR records makes false |
 | E.3, File 7 (zot-registry-revert.md) | — | inferred — justification: CTO ruling D8; an incident step that becomes incomplete with two holders |
 | A.4 jump-holder sentence (#14272), A.6 J-b2 marker | — | inferred — justification: CTO ruling D4; without them ADR-327 contradicts `jump_holder = "web-1"` in `tunnel.tf` |
@@ -470,7 +552,7 @@ No Product/UX gate: no UI surface in the file lists.
 ### Split Assessment
 
 - Subsystems touched: 2 — `knowledge-base`, `scripts`
-- Planned files: 9 edited (+1 generated already counted) + 1 spec file created | Estimated changed lines: ~120 hand-written plus the regenerated JSON (generator output, likely a few hundred lines of churn)
+- Planned files: 11 edited (+1 generated already counted) + 3 spec files | Estimated changed lines: ~120 hand-written plus the regenerated JSON (generator output, likely a few hundred lines of churn)
 - Thresholds: >= 4 subsystem roots OR > 25 planned files OR > 800 estimated lines
 - Recommendation: single PR
 
@@ -490,10 +572,11 @@ context only.
 - [ ] AC9: `jq empty scripts/encryption-posture-ledger.json` and `python3 scripts/lint-encryption-posture.py` both exit 0.
 - [ ] AC10: both zot rows' `exception.justification` contain `SUPERSEDED` and `#<ISSUE>`, their `exception.reevaluate_when` ends `FIRED 2026-11-28 (soleur-bastion, sixth server); see justification.`, their `pqc_evidence` contains `acceptance void from 2026-11-28`; and `git diff origin/main...HEAD -- scripts/encryption-posture-ledger.json | grep -c expires_on` prints `0`.
 - [ ] AC11: the #10136 record contains two lines starting `> **Superseded ` and a heading starting `## Addendum — ` that names `2026-11-28`, `soleur-bastion` and `#<ISSUE>`; the 2026-11-17 renewal contains one `> **Superseded ` line. Append-only check, per file: `git diff -U0 origin/main...HEAD -- <file> | grep -E '^-' | grep -vE '^--- ' | grep -vE '^-(related|addenda): \['` prints nothing (only the one-line frontmatter lists are rewritten).
+- [ ] AC11b (CLO L4): `grep -c 'Superseded <D> (#12867)' knowledge-base/legal/audits/2026-12-counsel-review-12742.md` prints `2` and the same count on `knowledge-base/legal/article-30-register.md` prints `2` (with `<D>` substituted); for both files `git diff --word-diff=porcelain origin/main...HEAD -- <file> | grep -c '^-[^-]'` prints `0` (pure word insertions, no removed words); `git diff --stat origin/main...HEAD -- docs/legal/` prints nothing.
 - [ ] AC12: `grep -c 'no role; nothing dials it' knowledge-base/engineering/operations/runbooks/bastion-host.md` prints `0`, and the rewritten bullet contains `181384015` and `#14272`; `grep -cF "no holder's" knowledge-base/engineering/operations/runbooks/zot-registry-revert.md` prints `1`.
 - [ ] AC13: `gh issue view <ISSUE> --json state,body --jq '.state'` prints `OPEN` and the body references `#10136` and `#12867`.
-- [ ] AC14: `git diff --name-only origin/main...HEAD` lists only the nine Files to Edit plus paths under `knowledge-base/project/plans/`, `knowledge-base/project/specs/` and `knowledge-base/project/learnings/`; no `.tf`, `.github/`, `apps/` or `plugins/` path.
-- [ ] AC15: `bash scripts/markdown-lint.sh <ADR-327> <ADR-114> <bastion-host.md> <zot-registry-revert.md> <the two legal records>` exits 0.
+- [ ] AC14: `git diff --name-only origin/main...HEAD` lists only the eleven Files to Edit plus paths under `knowledge-base/project/plans/`, `knowledge-base/project/specs/` and `knowledge-base/project/learnings/`; no `.tf`, `.github/`, `apps/` or `plugins/` path.
+- [ ] AC15: `bash scripts/markdown-lint.sh <ADR-327> <ADR-114> <bastion-host.md> <zot-registry-revert.md> <the four legal records> <article-30-register.md>` exits 0 (baseline on `4a838ef49b`: the first six are clean).
 - [ ] AC16: `python3 scripts/lint-infra-no-human-steps.py <ADR-327> <ADR-114> <bastion-host.md> <zot-registry-revert.md>` exits 0.
 - [ ] AC17: `bash plugins/soleur/skills/ship/scripts/technical-ruling-gate.sh --branch feat-one-shot-12867-bastion-roles-closeout` prints `[PASS]`.
 - [ ] AC18: CI's required checks on the pushed head are green.
@@ -513,7 +596,9 @@ two stage a mocked model and never read `model.c4`, and the third checks synthes
 | JSON validity | `jq empty scripts/encryption-posture-ledger.json` | a ledger edit broke the JSON |
 | Ledger lint | `python3 scripts/lint-encryption-posture.py` | schema, exception blocks, expiry clock, PQC guards |
 | Ledger lint suite | `bash scripts/lint-encryption-posture.test.sh` | the lint's own suite; heavy, run once at the end |
-| Markdown | `bash scripts/markdown-lint.sh <the six changed .md files>` | the lefthook `markdown-lint` command; needs explicit paths |
+| Markdown | `bash scripts/markdown-lint.sh <the eight changed .md files>` | the lefthook `markdown-lint` command; needs explicit paths |
+| Legal registers | `bash scripts/lint-legal-registers.sh` | blocking integrity predicate over the legal registers (reads `article-30-register.md`); baseline exit 0, ~3 s |
+| Art. 30 re-verification | `bash scripts/lint-art30-reverification.sh` | `pr-quality-guards.yml` step `enforce-art30`; baseline exit 0 |
 | No-human-steps | `python3 scripts/lint-infra-no-human-steps.py <ADR and runbook files>` | lefthook scans `runbooks/` and `architecture/decisions/` |
 | Ruling gate | `bash plugins/soleur/skills/ship/scripts/technical-ruling-gate.sh --branch feat-one-shot-12867-bastion-roles-closeout` | `decision-challenges.md` shape |
 | Residual sweep | `grep -n '^\*\*Status: adopting' <ADR-327>` | expect no output (the `was: adopting until` clauses and the dated "C-b flip note" do not match) |
@@ -543,3 +628,9 @@ two stage a mocked model and never read `model.c4`, and the third checks synthes
 - The `ssh.` dials ran with `holder=web-1`. They proved the `ssh.` route through either connector to web-1, not the
   bastion jump.
 - No `.tf` edit: the `variables.tf` comment "(active on the bastion after C-b's activation replace)" stays (CTO D12).
+- `article-30-register.md` is also edited by draft PR #8626, and its bare `This marker fires on the merge of PR #13531.]**`
+  occurs 11 times. Anchor Marker 3 on the full `(accepted to 2027-01-31, #10136). See Privacy Policy Section 11. ...`
+  string (unique), keep the insert inside that one line, and on a rebase conflict re-apply the insert on main's line
+  rather than merging two versions of the row.
+- Discoverability probe: the `## Observability` `discoverability_test` prints `[prod-unmeasured]...` until D.1 lands;
+  that is the expected pre-edit state, not a failure of the plan.

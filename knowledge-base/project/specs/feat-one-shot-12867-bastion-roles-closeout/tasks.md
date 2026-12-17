@@ -13,7 +13,7 @@ text from the plan's fenced blocks and from `clo-ruling.md`.
 ## 1. Tracking issue and anchors
 
 - [ ] 1.1 File the CLO tracking issue (plan Phase 1.1; text from `clo-ruling.md` §L2(b)); record `<ISSUE>` (AC13).
-- [ ] 1.2 `git fetch origin main && git diff HEAD origin/main --stat -- <the nine files>`; rebase first if any moved.
+- [ ] 1.2 `git fetch origin main && git diff HEAD origin/main --stat -- <the eleven Files to Edit>`; rebase first if any moved.
 
 ## 2. ADRs
 
@@ -41,9 +41,10 @@ text from the plan's fenced blocks and from `clo-ruling.md`.
 
 - [ ] 6.1 F.1 #10136 record: frontmatter, two markers, addendum (AC11).
 - [ ] 6.2 F.2 2026-11-17 renewal: frontmatter, one marker; wrapped-phrase check (AC11).
+- [ ] 6.3 F.3 (CLO L4): Markers 1-2 in `2026-12-counsel-review-12742.md`, Markers 3-4 in `article-30-register.md`, verbatim from `clo-ruling.md` §L4; anchor Marker 3 on the full unique string (AC11b).
 
 ## 7. Gates and PR
 
-- [ ] 7.1 Test Scenarios gates (markdown-lint with explicit paths, no-human-steps, ledger lint suite, ruling gate) (AC15-AC17).
+- [ ] 7.1 Test Scenarios gates (markdown-lint with explicit paths, no-human-steps, ledger lint suite, `lint-legal-registers.sh`, `lint-art30-reverification.sh`, ruling gate) (AC15-AC17).
 - [ ] 7.2 Rebase on `origin/main`, regenerate C4 and re-lint the ledger; AC14 diff path check.
 - [ ] 7.3 PR body: `Ref #12867`, `Ref #10136`, `Ref #<ISSUE>`, evidence table, link to `decision-challenges.md`, `expires_on` caveat, follow-on sequence, `## Changelog`; CI green (AC18).

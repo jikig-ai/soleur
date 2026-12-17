@@ -29,6 +29,8 @@ records (windows ended 11-12 and 11-20, before the bastion existed), the breach-
 2026-11-17T17:04Z enumeration; its window is 2026-11-16, before the bastion), or the Article 30 register (zot links
 carry no personal data; no server count stated).
 
+> **Superseded 2026-12-18 (L4), as to "or the Article 30 register (zot links carry no personal data; no server count stated)":** the register states no server count, but two copies of the PR #13531 marker text say "accepted to 2027-01-31, #10136", which has been false since 2026-11-28. Both get `<D>` markers (L4). The breach register and the 2026-11-02 and 2026-11-13 records remain untouched.
+
 ### Record 1: `knowledge-base/legal/audits/2026-11-05-zot-private-network-accepted-risk-10136.md`
 
 1. Frontmatter: add `12867, <ISSUE>` to `related`. Append to `addenda`:
@@ -109,3 +111,48 @@ When the tracking issue's record is drafted, the owner confirms in session, in t
 record naming six servers and the bastion as a link-2 connector (or the issue chooses a TLS cure). Until then both
 zot links run without an acceptance. Nothing for the owner on the Inngest leg-2 gap: that interval has ended and is
 recorded only.
+
+## L4 (2026-12-18, deepen-plan): the 2026-12-04 counsel review and the Article 30 register
+
+Ruled by CLO agent, 2026-12-18: add append-only markers under premise 8 of the #12742 counsel review and in its
+Artifact 5 row, and on both live copies of the PR #13531 marker text in the Article 30 register. The void does not
+change the review's DISCHARGED disposition or any public wording it approved: the kept sentences claim no TLS for the
+private-network links and say TLS is being evaluated, which remains true. No re-evaluation trigger of the review fires,
+nothing in `docs/legal/` or its published mirror changes, and no frontmatter edit is needed (the in-cell
+`*(Superseded …)*` note follows the file's own #13544 precedent).
+
+### Record 3: `knowledge-base/legal/audits/2026-12-counsel-review-12742.md`
+
+**Marker 1.** Append inside the Verdict cell of premise 8 (the row starting `| 8 | The registry link is plain HTTP, accepted to 2027-01-31 |`), after `TRUE`, before the closing ` |`:
+
+```text
+*(Superseded <D> (#12867), as to "accepted to 2027-01-31": TRUE against the ledger fields checked, not against the acceptance's own terms. Its void "a server beyond the five attached to 10.0.1.0/24" fired on 2026-11-28, when soleur-bastion (10.0.1.70) joined the network, six days before this review was signed; that fact was not before the CLO agent. "Plain HTTP" stands. No verdict, disposition or approved wording rested on the acceptance: the kept sentences claim no TLS for the private-network links and say TLS is being evaluated, which remains true. New acceptance or TLS cure: #<ISSUE>. See the <D> addendum to knowledge-base/legal/audits/2026-11-05-zot-private-network-accepted-risk-10136.md.)*
+```
+
+**Marker 2.** Append inside the Verdict cell of the Artifact 5 row starting `| "Other private-network links stay as recorded, including the plain-HTTP registry pulls (accepted to 2027-01-31, #10136)"` (its Verdict is `TRUE`), after `TRUE`, before the closing ` |`:
+
+```text
+*(Superseded <D> (#12867), as to "accepted to 2027-01-31, #10136": the premise 8 note applies. Both register copies, at Processing Activity 13 (g)(14) and in the Cross-Cutting encryption-in-transit block, carry their own <D> markers.)*
+```
+
+### Record 4: `knowledge-base/legal/article-30-register.md`
+
+**Marker 3.** Processing Activity 13 `**(g) TOMs (Art. 32)**` row. Anchor (unique):
+`(accepted to 2027-01-31, #10136). See Privacy Policy Section 11. This marker fires on the merge of PR #13531.]**`
+(the bare `This marker fires on the merge of PR #13531.]**` occurs 11 times; never anchor on it alone). Insert after
+that anchor and before the row's closing ` |`:
+
+```text
+ **[Superseded <D> (#12867), as to "the plain-HTTP registry pulls (accepted to 2027-01-31, #10136)" in the 2026-12-04 marker above: the pulls are still plain HTTP, but the #10136 acceptance has been void since 2026-11-28, when a sixth server, soleur-bastion (10.0.1.70), joined 10.0.1.0/24 (void "a server beyond the five"). No acceptance covers them until a new acceptance or a TLS cure (#<ISSUE>). See the <D> addendum to knowledge-base/legal/audits/2026-11-05-zot-private-network-accepted-risk-10136.md.]**
+```
+
+**Marker 4.** Cross-Cutting "Encryption in transit" block: a new line directly after the line starting
+`  > **Superseded 2026-12-04 (#12742)**`, same two-space indent:
+
+```text
+  > **Superseded <D> (#12867)**, as to "accepted to 2027-01-31, #10136" in the 2026-12-04 note above: the registry pulls are still plain HTTP, but the #10136 acceptance has been void since 2026-11-28 (a sixth server, soleur-bastion, 10.0.1.70, joined 10.0.1.0/24). No acceptance covers them until a new acceptance or a TLS cure (#<ISSUE>). See Processing Activity 13 (g)(14).
+```
+
+Edit footprint: in-place appends with no removed words, on two lines of the counsel review and one line of the
+register, plus one new register line. The register is shared with draft PR #8626: add text only at the end of an
+existing marker or on a new line, to keep any rebase conflict at line level.
