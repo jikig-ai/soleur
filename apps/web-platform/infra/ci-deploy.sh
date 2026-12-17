@@ -857,6 +857,108 @@ pqc_runtime_probe() {
   return 0
 }
 
+# Pre-canary mirror-1 env-file posture check (#11637 / #13946, CTO-2 limb 2).
+# Parses $ENV_FILE line-by-line (never sources it, never prints any value), applying docker
+# --env-file last-entry-wins semantics for FLAG_CREDENTIAL_BROKER and FLAGSMITH_ENVIRONMENT_KEY.
+# Non-blocking (`|| true` at call site, always returns 0; wg-dark-launch-deploy-gates).
+broker_mirror_env_check() {
+  local env_file="${1:-}"
+  local line key val
+  local broker_raw="" broker_seen=0 flagsmith_present=0
+  local broker_state="unset" msg
+
+  if [[ -n "$env_file" && -r "$env_file" ]]; then
+    while IFS= read -r line || [[ -n "$line" ]]; do
+      line="${line%$'\r'}"
+      [[ "$line" =~ ^[[:space:]]*(#|$) ]] && continue
+      [[ "$line" == *=* ]] || continue
+      key="${line%%=*}"
+      val="${line#*=}"
+      case "$key" in
+        FLAG_CREDENTIAL_BROKER)
+          broker_seen=1
+          val="${val#"${val%%[![:space:]]*}"}"
+          val="${val%"${val##*[![:space:]]}"}"
+          broker_raw="$val"
+          ;;
+        FLAGSMITH_ENVIRONMENT_KEY)
+          val="${val#"${val%%[![:space:]]*}"}"
+          val="${val%"${val##*[![:space:]]}"}"
+          if [[ -n "$val" ]]; then
+            flagsmith_present=1
+          else
+            flagsmith_present=0
+          fi
+          ;;
+      esac
+    done < "$env_file"
+  fi
+
+  if [[ "$broker_seen" -eq 0 || -z "$broker_raw" ]]; then
+    broker_state="unset"
+  elif [[ "$broker_raw" == "0" ]]; then
+    broker_state="0"
+  elif [[ "$broker_raw" == "1" ]]; then
+    broker_state="1"
+  else
+    broker_state="other"
+  fi
+
+  if [[ "$broker_state" == "1" && "$flagsmith_present" -eq 0 ]]; then
+    msg="broker_mirror_env_check status=misconfigured reason=missing_flagsmith_key flag_credential_broker=1 flagsmith_key_present=0"
+    printf '%s\n' "$msg"
+    logger -t "$LOG_TAG" -p user.err "$msg" || true
+  else
+    msg="broker_mirror_env_check status=ok flag_credential_broker=$broker_state flagsmith_key_present=$flagsmith_present"
+    printf '%s\n' "$msg"
+    logger -t "$LOG_TAG" "$msg" || true
+  fi
+  return 0
+}
+
+# Post-swap core-dump posture telemetry (#13946 D2).
+# Reads container PID 1 Max core file size via bounded docker exec and classifies host
+# core_pattern strictly as piped=true|false|unknown without ever emitting raw host text.
+# Non-blocking (`|| true` at call site, always returns 0; wg-dark-launch-deploy-gates).
+core_dump_posture_probe() {
+  local container="${PROD_CONTAINER:-soleur-web-platform}"
+  local core_pattern_path="${CORE_PATTERN_PATH:-/proc/sys/kernel/core_pattern}"
+  local limits_out="" limits_line="" rest="" raw_soft="" raw_hard=""
+  local soft="unknown" hard="unknown" piped="unknown" raw_pattern=""
+  local status="warn" msg
+
+  limits_out="$(timeout 8 docker exec "$container" grep '^Max core file size' /proc/1/limits 2>/dev/null)" || limits_out=""
+  IFS= read -r limits_line <<<"$limits_out"
+  if [[ "$limits_line" == "Max core file size"* ]]; then
+    rest="${limits_line#Max core file size}"
+    read -r raw_soft raw_hard _ <<<"$rest"
+    if [[ "${raw_soft:-}" == "unlimited" || "${raw_soft:-}" =~ ^[0-9]{1,20}$ ]]; then
+      soft="$raw_soft"
+    fi
+    if [[ "${raw_hard:-}" == "unlimited" || "${raw_hard:-}" =~ ^[0-9]{1,20}$ ]]; then
+      hard="$raw_hard"
+    fi
+  fi
+
+  if [[ -r "$core_pattern_path" ]]; then
+    IFS= read -r raw_pattern < "$core_pattern_path" || true
+    if [[ "$raw_pattern" == \|* ]]; then
+      piped="true"
+    elif [[ -n "$raw_pattern" ]]; then
+      piped="false"
+    fi
+  fi
+
+  if [[ "$soft" == "0" && "$hard" == "0" && "$piped" == "false" ]]; then
+    status="ok"
+  fi
+
+  msg="core_dump_posture_probe status=$status core_limit_soft=$soft core_limit_hard=$hard core_pattern_piped=$piped"
+  printf '%s\n' "$msg"
+  logger -t "$LOG_TAG" "$msg" || true
+  return 0
+}
+
 # -----------------------------------------------------------------------------
 # Cron drain (#5669 / ADR-078)
 # -----------------------------------------------------------------------------
@@ -6234,6 +6336,10 @@ case "$COMPONENT" in
       exit 1
     fi
 
+    # #11637 / #13946 (CTO-2 limb 2): non-blocking check for FLAG_CREDENTIAL_BROKER=1 with missing
+    # FLAGSMITH_ENVIRONMENT_KEY in $ENV_FILE (wg-dark-launch-deploy-gates; `|| true` is load-bearing).
+    broker_mirror_env_check "$ENV_FILE" || true
+
     # #13365 (R-PR3-CLAUDE-MOUNT): bind disjoint sibling per-container-generation LUKS
     # directories onto /var/lib/soleur/worktrees and /home/soleur/.claude. Distinct canary
     # and prod generation IDs ensure canary rollback or prod-start failure never touches
@@ -6277,6 +6383,7 @@ case "$COMPONENT" in
       --security-opt apparmor=soleur-bwrap \
       --security-opt seccomp=/etc/docker/seccomp-profiles/soleur-bwrap.json \
       --tmpfs /tmp:rw,nosuid,nodev,size=256m \
+      --ulimit core=0 \
       --env-file "$ENV_FILE" \
       --add-host host.docker.internal:host-gateway \
       -e INNGEST_BASE_URL="$INNGEST_BASE_URL_RESOLVED" \
@@ -6729,6 +6836,7 @@ case "$COMPONENT" in
         --security-opt apparmor=soleur-bwrap \
         --security-opt seccomp=/etc/docker/seccomp-profiles/soleur-bwrap.json \
         --tmpfs /tmp:rw,nosuid,nodev,size=256m \
+        --ulimit core=0 \
         --env-file "$ENV_FILE" \
         --add-host host.docker.internal:host-gateway \
         -e INNGEST_BASE_URL="$INNGEST_BASE_URL_RESOLVED" \
@@ -6828,6 +6936,9 @@ case "$COMPONENT" in
 
         # Post-swap PQC runtime telemetry (#13769, ADR-343): best-effort, bounded, journal-only; `|| true` is LOAD-BEARING (set -e).
         pqc_runtime_probe || true
+
+        # Post-swap core-dump posture probe (#13946 D2): best-effort, bounded; `|| true` is LOAD-BEARING (set -e).
+        core_dump_posture_probe || true
 
         echo "Deploy succeeded"
         # Local prod swap succeeded — now fan out to peer hosts (dormant/no-op at

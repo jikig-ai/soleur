@@ -38,7 +38,7 @@ esac
 
 APP_DIR="${PLUGIN_ROOT_PROBE_APP_DIR:-apps/web-platform}"
 # Pin to the same base as apps/web-platform/Dockerfile (keep in sync on a base bump).
-IMG="${PLUGIN_ROOT_PROBE_BASE_IMAGE:-node:24-trixie-slim@sha256:83079001d4ca6bf276035aa1c7b819b9542fc87a858a4fdc52ccc014bbf92143}"
+IMG="${PLUGIN_ROOT_PROBE_BASE_IMAGE:-mirror.gcr.io/library/node:24-trixie-slim@sha256:83079001d4ca6bf276035aa1c7b819b9542fc87a858a4fdc52ccc014bbf92143}"
 
 if [[ -z "${ANTHROPIC_API_KEY:-}" ]]; then
   printf '{"verdict":"infra_error","reason":"creds_absent"}\n'

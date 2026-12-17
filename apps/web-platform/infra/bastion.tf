@@ -161,9 +161,9 @@ resource "hcloud_server" "bastion" {
 
   user_data = local.bastion_user_data
 
-  # (#12867 F17) shutdown_before_deletion lands with C-b, not here: no per-merge apply targets this server, so the
-  # in-place diff would hold scheduled-terraform-drift.yml red from C-a's merge to C-b's activation replace, and the
-  # flag protects nothing while the bastion holds no connector (#13894 review, CTO ruling G).
+  # (#12867 F17, C-b, #13894 CTO ruling G) Request graceful ACPI shutdown before Hetzner destroys the bastion on
+  # replace so soleur-cloudflared.service can drain with its 30s grace period (TimeoutStopSec=45).
+  shutdown_before_deletion = true
 
   lifecycle {
     # (#12867 J-a, F5, Guard 3) No plan of the bastion passes unless the committed pin equals the Terraform key. A plan
