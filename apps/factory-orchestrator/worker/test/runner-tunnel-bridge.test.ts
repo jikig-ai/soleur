@@ -378,6 +378,8 @@ describe("Guard 1: runner credential isolation in resolveRunnerBridgeConfig", ()
       );
       expect(err.statusCode).toBe(503);
       expect(err.message).toContain(c.variable);
+      // The cause is "not set" (not the 32-byte minimum): an empty string is absence.
+      expect(err.message).toContain("is not set");
       expect(err.safeExtra).toEqual({ variable: c.variable });
       expectNoValueLeak(err);
     });
@@ -435,10 +437,13 @@ describe("Guard 1: runner credential isolation in resolveRunnerBridgeConfig", ()
       "runner_credentials_not_configured",
     );
     expect(err.safeExtra).toEqual({ variable: "FACTORY_RUNNER_DISPATCH_HMAC_SECRET" });
-    expectRefusal(
+    expect(err.message).toContain("whitespace");
+    const leading = expectRefusal(
       () => resolve(hetznerEnv({ FACTORY_RUNNER_ACCESS_CLIENT_ID: ` ${RUNNER_ID}` })),
       "runner_credentials_not_configured",
     );
+    expect(leading.message).toContain("whitespace");
+    expectNoValueLeak(leading);
   });
 
   test("Test 16b: runner HMAC = a distinct 31-byte value -> runner_credentials_not_configured; 32 bytes (incl. multi-byte) resolves", () => {
@@ -449,6 +454,7 @@ describe("Guard 1: runner credential isolation in resolveRunnerBridgeConfig", ()
       "runner_credentials_not_configured",
     );
     expect(err.safeExtra).toEqual({ variable: "FACTORY_RUNNER_DISPATCH_HMAC_SECRET" });
+    expect(err.message).toContain("shorter than 32 bytes");
 
     const thirtyTwo = `${thirtyOne}y`;
     expect(UTF8_ENCODER.encode(thirtyTwo).byteLength).toBe(32);
