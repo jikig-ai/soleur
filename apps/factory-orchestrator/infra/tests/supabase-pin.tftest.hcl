@@ -72,6 +72,16 @@ run "accept_dev_url_and_sb_secret_key" {
     condition     = doppler_secret.factory_supabase_service_role_key.project == "soleur" && doppler_secret.factory_supabase_service_role_key.config == "dev_factory_staging" && doppler_secret.factory_supabase_service_role_key.name == "FACTORY_SUPABASE_SERVICE_ROLE_KEY" && doppler_secret.factory_supabase_service_role_key.value == var.factory_supabase_service_role_key
     error_message = "doppler_secret.factory_supabase_service_role_key must mirror FACTORY_SUPABASE_SERVICE_ROLE_KEY into soleur/dev_factory_staging."
   }
+
+  assert {
+    condition     = cloudflare_workers_script.factory_orchestrator.compatibility_flags == toset(["fetch_redirect_error"])
+    error_message = "factory_orchestrator must pin compatibility_flags = [\"fetch_redirect_error\"] so workerd allows outbound fetch({ redirect: \"error\" })."
+  }
+
+  assert {
+    condition     = cloudflare_workers_script.factory_orchestrator.compatibility_date == "2026-11-01"
+    error_message = "factory_orchestrator must keep compatibility_date pinned to 2026-11-01 alongside explicit compatibility_flags."
+  }
 }
 
 run "accept_dev_url_and_jwt_shape_key" {
