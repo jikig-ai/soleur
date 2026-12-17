@@ -239,7 +239,13 @@ init_shm_dir() {
   if [[ "$fstype" != "tmpfs" ]]; then
     die 2 "reason=not-tmpfs"
   fi
-  SHM_WORK="$("$T_MKTEMP" -d "${base}/r2cem-XXXXXXXX")" || die 2 "reason=shm-mktemp"
+  # PATH is locked to /usr/bin:/bin before init_shm_dir runs; plain mktemp resolves to /usr/bin/mktemp
+  # and lets fixture-scan.py prove SHM_WORK inherits the absolute literal SHM_BASE (/dev/shm).
+  SHM_WORK="$(mktemp -d "${SHM_BASE}/r2cem-XXXXXXXX")" || die 2 "reason=shm-mktemp"
+  case "$SHM_WORK" in
+    "${SHM_BASE}/"*) ;;
+    *) die 2 "reason=shm-mktemp" ;;
+  esac
   "$T_CHMOD" 0700 "$SHM_WORK" || die 2 "reason=shm-chmod"
 }
 
