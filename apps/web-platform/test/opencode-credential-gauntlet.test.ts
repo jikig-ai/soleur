@@ -261,6 +261,7 @@ describe("Guard 1 harness row 5 — direct-adapter census (AST, #14182)", () => 
     const hits: string[] = [];
     for (const f of files) {
       if (ALLOWED_PATH.test(f.path.replaceAll("\\", "/"))) continue;
+      if (!f.content.includes(FACTORY) && !f.content.includes("opencode-code-adapter")) continue;
       const sf = ts.createSourceFile(f.path, f.content, ts.ScriptTarget.Latest, true);
       const resolved = new Set<string>([FACTORY]);
       const unwrap = (expr: ts.Expression): ts.Expression => {
@@ -514,7 +515,7 @@ describe("Guard 1 harness row 5 — direct-adapter census (AST, #14182)", () => 
     expectClean("server/destructure-no-call.ts", `${ns}const { createOpencodeCodeAdapter } = oc;`);
   });
 
-  it("real tree: recursive scan finds no direct call site outside the allowed files (server + app)", () => {
+  it("real tree: recursive scan finds no direct call site outside the allowed files (all production roots)", () => {
     const webPlatformDir = join(__dirname, "..");
     const files: { path: string; content: string }[] = [];
     const walk = (dir: string) => {
@@ -526,9 +527,11 @@ describe("Guard 1 harness row 5 — direct-adapter census (AST, #14182)", () => 
         }
       }
     };
-    walk(join(webPlatformDir, "server"));
-    walk(join(webPlatformDir, "app"));
-    expect(files.length).toBeGreaterThan(50);
+    for (const root of ["server", "app", "lib", "components", "hooks", "scripts"]) {
+      const dir = join(webPlatformDir, root);
+      if (existsSync(dir)) walk(dir);
+    }
+    expect(files.length).toBeGreaterThan(100);
     expect(findDirectCallSites(files)).toEqual([]);
   });
 });

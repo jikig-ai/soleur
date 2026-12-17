@@ -8,7 +8,6 @@ import type {
 } from "./agent-engine-contract";
 import type {
   OpencodeAuthMode,
-  OpencodeCodeAdapter,
   OpencodeCredentialSource,
   OpencodeRoute,
   OpencodeRouteDecisionEvent,
@@ -27,7 +26,7 @@ import {
 } from "./opencode-route-config";
 
 export { isOpencodeCodeAdapter } from "./opencode-route-config";
-export type { OpencodeCodeAdapter } from "./opencode-route-config";
+export type OpencodeCodeAdapter = EngineAdapter;
 import {
   buildOpencodeEnvironment,
   buildOpencodeRunArgs,
@@ -327,17 +326,17 @@ export interface OpencodeRunTransportOptions {
   sandboxConfig: AgentSandboxConfig;
 }
 
-export interface OpencodeRunTransportForTestOptions extends Omit<OpencodeRunTransportOptions, "cwd"> {
-  cwd?: string;
-  /** TEST-ONLY: inject a fake launcher for one spawn (gated + census). */
-  launcherFor?: (args: readonly string[], env: Record<string, string>, roots: OpencodeTenantRoots) => OpencodeLauncher;
-}
-
 type OpencodeLauncherFactory = (
   args: readonly string[],
   env: Record<string, string>,
   roots: OpencodeTenantRoots,
 ) => OpencodeLauncher;
+
+export interface OpencodeRunTransportForTestOptions extends Omit<OpencodeRunTransportOptions, "cwd"> {
+  cwd?: string;
+  /** TEST-ONLY: inject a fake launcher for one spawn (gated + census). */
+  launcherFor?: OpencodeLauncherFactory;
+}
 
 function createOpencodeRunTransportInternal(
   options: OpencodeRunTransportForTestOptions,

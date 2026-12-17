@@ -1,5 +1,3 @@
-import type { EngineAdapter } from "./agent-engine-contract";
-
 /**
  * OpenCode route eligibility chokepoint (ADR-349, Guard 1). Dependency-free
  * on purpose: the launcher, adapter, gauntlet census, and reviewed-engine
@@ -37,6 +35,14 @@ export const OPENCODE_SUBSCRIPTION_PROVIDER_IDS = Object.freeze([
 /** The ONE auth-mode union (#14181): billing model and credential source are
  *  the same "byok" | "model1" vocabulary, spelled once here. */
 export type OpencodeAuthMode = "byok" | "model1";
+
+/** Shared auth-mode validation (#14225 review): one predicate for every
+ *  persisted-binding/identity reader instead of duplicated literal checks. */
+export function assertOpencodeAuthMode(value: unknown): asserts value is OpencodeAuthMode {
+  if (value !== "byok" && value !== "model1") {
+    throw opencodeError("persisted OpenCode auth mode is invalid", "opencode_auth_mode_invalid");
+  }
+}
 export type OpencodeCredentialShape = "env" | "proxy";
 export type OpencodeBillingModel = OpencodeAuthMode;
 export type OpencodeCredentialSource = OpencodeAuthMode;
@@ -265,15 +271,23 @@ export function assertOpencodeRouteVerdict(value: unknown): asserts value is Ope
  * call is confined by census to opencode-code-adapter.ts; only the
  * predicate is imported by the factory.
  */
-export type OpencodeCodeAdapter = EngineAdapter;
 const brandedOpencodeCodeAdapters = new WeakSet<object>();
 
-export function brandOpencodeCodeAdapter(adapter: OpencodeCodeAdapter): void {
+export function brandOpencodeCodeAdapter(adapter: object): void {
   brandedOpencodeCodeAdapters.add(adapter);
 }
 
-export function isOpencodeCodeAdapter(value: unknown): value is OpencodeCodeAdapter {
+export function isOpencodeCodeAdapter(value: unknown): boolean {
   return typeof value === "object" && value !== null && brandedOpencodeCodeAdapters.has(value);
+}
+
+/** Route-to-proxy-endpoint mapping shared by production and ForTest launcher paths. */
+export function opencodeProxyEndpoint(
+  route: OpencodeRoute,
+): { url: string; allowedHosts: readonly string[] } | undefined {
+  return route.proxyBaseUrl
+    ? { url: route.proxyBaseUrl, allowedHosts: route.egressHosts }
+    : undefined;
 }
 
 /** Shared route-identity predicate (#14225 review): resolver, transport

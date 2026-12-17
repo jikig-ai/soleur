@@ -19,8 +19,8 @@ vi.mock("@/server/opencode-web-runtime", async (importOriginal) => {
       : actual.createOpencodeWebEngineFactoriesForBindingPrepared(...args),
   };
 });
-vi.mock("@/server/opencode-conversation-dispatch", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/server/opencode-conversation-dispatch")>();
+vi.mock("@/server/opencode-egress-evidence", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/server/opencode-egress-evidence")>();
   return {
     ...actual,
     resolveReviewedOpencodeEgressEvidence: (

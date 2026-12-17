@@ -9,9 +9,9 @@ import {
   buildOpencodeWrapperProvenance,
   prepareOpencodeRuntimeForBinding,
   readOpencodePersistedBinding,
-  resolveReviewedOpencodeEgressEvidence,
   type OpencodeDispatchRuntimeOptions,
 } from "./opencode-conversation-dispatch";
+import { resolveReviewedOpencodeEgressEvidence } from "./opencode-egress-evidence";
 
 interface RoutineBindingRepository {
   getRoutineRun(routineId: string, routineRunId: string): Promise<unknown>;

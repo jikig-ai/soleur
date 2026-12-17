@@ -8,6 +8,7 @@ import {
   assertOpencodeRouteVerdict,
   assertOpencodeTestEnvironment,
   opencodeError,
+  opencodeProxyEndpoint,
 } from "./opencode-route-config";
 import type { OpencodeRoute, OpencodeRouteVerdict } from "./opencode-route-config";
 import { warnSilentFallback } from "./observability";
@@ -412,9 +413,7 @@ export function createOpencodeRuntimeLauncher(options: {
     environment: options.environment,
     buildArgs: options.buildArgs,
     spawn: nodeSpawnFn(),
-    endpoint: route.proxyBaseUrl
-      ? { url: route.proxyBaseUrl, allowedHosts: route.egressHosts }
-      : undefined,
+    endpoint: opencodeProxyEndpoint(route),
     onDiagnostic: options.onDiagnostic,
   });
 }

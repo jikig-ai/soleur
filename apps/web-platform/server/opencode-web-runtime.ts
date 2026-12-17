@@ -15,10 +15,12 @@ import type { OpencodeRoute, OpencodeRouteDecisionEvent, OpencodeRouteDenyReason
 import {
   OPENCODE_ENGINE_ID,
   OPENCODE_PRODUCTION_ROUTES,
+  assertOpencodeAuthMode,
   assertOpencodeTestEnvironment,
   buildOpencodeRouteDecisionEvent,
   matchesOpencodeRouteIdentity,
   opencodeError,
+  opencodeProxyEndpoint,
   resolveOpencodeRoute,
   resolveOpencodeRouteForTest,
 } from "./opencode-route-config";
@@ -281,9 +283,7 @@ function createOpencodeWebEngineFactoriesInternal(
           environment: () => env,
           buildArgs: () => args,
           spawnImpl: options.spawnImpl,
-          endpoint: route.proxyBaseUrl
-            ? { url: route.proxyBaseUrl, allowedHosts: route.egressHosts }
-            : undefined,
+          endpoint: opencodeProxyEndpoint(route),
         }),
       })
     : createOpencodeRunTransport(transportOptions));
@@ -324,9 +324,7 @@ function resolveBindingAuthMode(binding: OpencodeWebBinding): OpencodeAuthMode {
   if (binding.engineId !== OPENCODE_ENGINE_ID) {
     throw opencodeError("persisted binding is not OpenCode", "opencode_binding_mismatch");
   }
-  if (binding.authMode !== "byok" && binding.authMode !== "model1") {
-    throw opencodeError("persisted OpenCode auth mode is invalid", "opencode_auth_mode_invalid");
-  }
+  assertOpencodeAuthMode(binding.authMode);
   return binding.authMode;
 }
 

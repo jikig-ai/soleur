@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { join, relative } from "path";
 import * as ts from "typescript";
@@ -235,8 +235,16 @@ describe("opencode production seams (#14188 Phase 1)", () => {
 afterEach(() => { vi.restoreAllMocks(); });
 
 describe("structural residual platform seams (#14225)", () => {
-  const serverDir = join(__dirname, "..", "server");
-  const appDir = join(__dirname, "..", "app");
+  const webRoot = join(__dirname, "..");
+  const serverDir = join(webRoot, "server");
+  const productionRoots = [
+    { dir: serverDir, label: "server" },
+    { dir: join(webRoot, "app"), label: "app" },
+    { dir: join(webRoot, "lib"), label: "lib" },
+    { dir: join(webRoot, "components"), label: "components" },
+    { dir: join(webRoot, "hooks"), label: "hooks" },
+    { dir: join(webRoot, "scripts"), label: "scripts" },
+  ].filter((entry) => existsSync(entry.dir));
 
   type SourceFile = { rel: string; content: string };
   const readSources = (roots: readonly { dir: string; label: string }[]): SourceFile[] => {
@@ -255,7 +263,10 @@ describe("structural residual platform seams (#14225)", () => {
     for (const { dir, label } of roots) walk(dir, label, dir);
     return files;
   };
-  const sourceCache = readSources([{ dir: serverDir, label: "server" }, { dir: appDir, label: "app" }]);
+  const topLevelSources: SourceFile[] = readdirSync(webRoot, { withFileTypes: true })
+    .filter((entry) => entry.isFile() && (entry.name.endsWith(".ts") || entry.name.endsWith(".tsx")))
+    .map((entry) => ({ rel: entry.name, content: readFileSync(join(webRoot, entry.name), "utf8") }));
+  const sourceCache = [...readSources(productionRoots), ...topLevelSources];
   const hitsFor = (
     symbol: string,
     allowedRel: readonly string[],
@@ -266,63 +277,149 @@ describe("structural residual platform seams (#14225)", () => {
       .filter((file) => !allowedRel.includes(file.rel) && pattern.test(file.content))
       .map((file) => file.rel);
   };
+  const memberName = (sf: ts.SourceFile, name: ts.PropertyName): string => {
+    if (
+      ts.isIdentifier(name)
+      || ts.isStringLiteral(name)
+      || ts.isNumericLiteral(name)
+      || ts.isNoSubstitutionTemplateLiteral(name)
+    ) return name.text;
+    if (ts.isComputedPropertyName(name) && ts.isStringLiteralLike(name.expression)) {
+      return name.expression.text;
+    }
+    return name.getText(sf);
+  };
+  const collectInterfaceMembers = (
+    sf: ts.SourceFile,
+    name: string,
+    seen = new Set<string>(),
+  ): string[] | null => {
+    if (seen.has(name)) return [];
+    seen.add(name);
+    let found = false;
+    const members: string[] = [];
+    for (const statement of sf.statements) {
+      if (!ts.isInterfaceDeclaration(statement) || statement.name.text !== name) continue;
+      found = true;
+      for (const member of statement.members) {
+        if (member.name) members.push(memberName(sf, member.name));
+      }
+      for (const heritage of statement.heritageClauses ?? []) {
+        for (const type of heritage.types) {
+          if (ts.isIdentifier(type.expression)) {
+            const inherited = collectInterfaceMembers(sf, type.expression.text, seen);
+            if (inherited) members.push(...inherited);
+          } else {
+            members.push(type.expression.getText(sf));
+          }
+        }
+      }
+    }
+    return found ? members : null;
+  };
   const interfaceMembers = (src: string, name: string): string[] | null => {
     const sf = ts.createSourceFile("source.ts", src, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
-    for (const statement of sf.statements) {
-      if (ts.isInterfaceDeclaration(statement) && statement.name.text === name) {
-        return statement.members
-          .map((member) => (member.name && ts.isIdentifier(member.name) ? member.name.text : null))
-          .filter((member): member is string => member !== null);
-      }
-    }
-    return null;
+    return collectInterfaceMembers(sf, name);
   };
-  const singleRequestFunction = (src: string, name: string): { params: number; optional: boolean } | null => {
+  const functionContracts = (
+    src: string,
+    name: string,
+  ): { params: number; optional: boolean; paramType: string }[] => {
     const sf = ts.createSourceFile("source.ts", src, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
+    const contracts: { params: number; optional: boolean; paramType: string }[] = [];
     for (const statement of sf.statements) {
-      if (ts.isFunctionDeclaration(statement) && statement.name?.text === name) {
-        const params = statement.parameters;
-        return {
-          params: params.length,
-          optional: params.some((param) => Boolean(param.questionToken || param.initializer || param.dotDotDotToken)),
-        };
+      if (!ts.isFunctionDeclaration(statement) || statement.name?.text !== name || !statement.body) continue;
+      const params = statement.parameters;
+      contracts.push({
+        params: params.length,
+        optional: params.some((param) => Boolean(param.questionToken || param.initializer || param.dotDotDotToken)),
+        paramType: params[0]?.type?.getText(sf) ?? "",
+      });
+    }
+    return contracts;
+  };
+  const callSitesOf = (
+    src: string,
+    calleeNames: readonly string[],
+  ): { callee: string; enclosing: string; args: string[] }[] => {
+    const sf = ts.createSourceFile("source.ts", src, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
+    const hits: { callee: string; enclosing: string; args: string[] }[] = [];
+    const visit = (node: ts.Node, enclosing: string): void => {
+      let nextEnclosing = enclosing;
+      if (ts.isFunctionDeclaration(node) && node.name) nextEnclosing = node.name.text;
+      if (
+        ts.isCallExpression(node)
+        && ts.isIdentifier(node.expression)
+        && calleeNames.includes(node.expression.text)
+      ) {
+        hits.push({
+          callee: node.expression.text,
+          enclosing: nextEnclosing,
+          args: node.arguments.map((arg) => arg.getText(sf)),
+        });
+      }
+      ts.forEachChild(node, (child) => visit(child, nextEnclosing));
+    };
+    visit(sf, "");
+    return hits;
+  };
+  const exportReexports = (src: string, symbolNames: readonly string[]): string[] => {
+    const sf = ts.createSourceFile("source.ts", src, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
+    const hits: string[] = [];
+    for (const statement of sf.statements) {
+      if (!ts.isExportDeclaration(statement)) continue;
+      if (!statement.exportClause) {
+        if (statement.moduleSpecifier) hits.push("*");
+        continue;
+      }
+      if (ts.isNamedExports(statement.exportClause)) {
+        for (const element of statement.exportClause.elements) {
+          const name = element.propertyName?.text ?? element.name.text;
+          if (symbolNames.includes(name)) hits.push(name);
+        }
       }
     }
-    return null;
+    return hits;
   };
 
-  it("census: ForTest/helper symbols are confined to defining/runtime modules (with planted-tree walker control)", () => {
+  it("census: ForTest/helper symbols are confined to defining/runtime modules (planted-tree control incl tsx/js decoys)", () => {
     const cases: [string, string[]][] = [
       ["resolveOpencodeRouteForTest", ["server/opencode-route-config.ts", "server/opencode-web-runtime.ts"]],
       ["resolveOpencodeBinaryForTest", ["server/opencode-launcher.ts", "server/opencode-web-runtime.ts"]],
       ["createOpencodeLauncherForTest", ["server/opencode-launcher.ts", "server/opencode-web-runtime.ts"]],
       ["createOpencodeRunTransportForTest", ["server/opencode-code-adapter.ts", "server/opencode-web-runtime.ts"]],
-      ["resolveReviewedOpencodeEgressEvidenceForTest", ["server/opencode-conversation-dispatch.ts"]],
+      ["resolveReviewedOpencodeEgressEvidenceForTest", ["server/opencode-egress-evidence.ts"]],
       ["brandOpencodeCodeAdapter", ["server/opencode-route-config.ts", "server/opencode-code-adapter.ts"]],
       ["createOpencodeRuntimeLauncher", ["server/opencode-launcher.ts", "server/opencode-code-adapter.ts"]],
     ];
     for (const [symbol, allowed] of cases) {
       expect(hitsFor(symbol, allowed), symbol).toEqual([]);
     }
-    // Own-dispatch planted RED control: the same walker/exemption logic finds a planted reference
-    // and excludes the allowed defining path for every symbol above.
     for (const [symbol, allowed] of cases) {
       const fixtureRoot = mkdtempSync(join(tmpdir(), "opencode-census-"));
       try {
         const fixtureServer = join(fixtureRoot, "server");
+        const fixtureApp = join(fixtureRoot, "app", "nested");
         mkdirSync(fixtureServer, { recursive: true });
+        mkdirSync(fixtureApp, { recursive: true });
         writeFileSync(join(fixtureServer, "planted.ts"), `export const ref = ${symbol};\n`);
+        writeFileSync(join(fixtureApp, "planted.tsx"), `export const ref = ${symbol};\n`);
+        writeFileSync(join(fixtureServer, "decoy.js"), `export const ref = ${symbol};\n`);
         const allowedFileName = allowed[0]!.slice("server/".length);
         writeFileSync(join(fixtureServer, allowedFileName), `export const allowed = ${symbol};\n`);
         const fixtureSources = readSources([{ dir: fixtureRoot, label: "" }]);
-        expect(hitsFor(symbol, allowed, fixtureSources), symbol).toEqual(["server/planted.ts"]);
+        expect(hitsFor(symbol, allowed, fixtureSources), symbol).toEqual([
+          "app/nested/planted.tsx",
+          "server/planted.ts",
+        ]);
       } finally {
         rmSync(fixtureRoot, { recursive: true, force: true });
       }
     }
   });
 
-  it("census: registry-channel dispatch entry points are referenced only by the allowed engine wrappers", () => {
+  it("census: registry-channel dispatch callers and the true-flag channel are narrowly pinned", () => {
+    const symbols = ["dispatchBoundEngineRunFromRegistry", "dispatchConversationEngineRun", "dispatchRoutineEngineRun"];
     const allowed = [
       "server/agent-engine-dispatch.ts",
       "server/opencode-conversation-dispatch.ts",
@@ -330,12 +427,35 @@ describe("structural residual platform seams (#14225)", () => {
       "server/codex-conversation-dispatch.ts",
       "server/codex-routine-dispatch.ts",
     ];
-    for (const symbol of ["dispatchBoundEngineRunFromRegistry", "dispatchConversationEngineRun", "dispatchRoutineEngineRun"]) {
-      expect(hitsFor(symbol, allowed), symbol).toEqual([]);
+    for (const symbol of symbols) expect(hitsFor(symbol, allowed), symbol).toEqual([]);
+    // No production file may re-export/alias the channel entry points elsewhere.
+    for (const file of sourceCache) {
+      expect(exportReexports(file.content, symbols), file.rel).toEqual([]);
     }
-    // Only agent-engine-dispatch.ts may call the internal reviewed-channel dispatcher with true.
     const dispatchSrc = readFileSync(join(serverDir, "agent-engine-dispatch.ts"), "utf8");
-    expect(dispatchSrc.match(/dispatchBoundEngineRunInternal\(\{[\s\S]*?\}, true\)/g)).toHaveLength(1);
+    const calls = callSitesOf(dispatchSrc, ["dispatchBoundEngineRunInternal", ...symbols]);
+    const internalCalls = calls.filter((call) => call.callee === "dispatchBoundEngineRunInternal");
+    expect(internalCalls).toHaveLength(2);
+    expect(internalCalls).toEqual(expect.arrayContaining([
+      expect.objectContaining({ enclosing: "dispatchBoundEngineRunFromRegistry", args: [expect.any(String), "true"] }),
+      expect.objectContaining({ enclosing: "dispatchBoundEngineRun", args: [expect.any(String), "false"] }),
+    ]));
+    const registryCalls = calls.filter((call) => call.callee === "dispatchBoundEngineRunFromRegistry");
+    expect(registryCalls.map((call) => call.enclosing).sort()).toEqual([
+      "dispatchConversationEngineRun",
+      "dispatchRoutineEngineRun",
+    ]);
+    const wrapperExpectations: Record<string, { callee: string; enclosing: string }> = {
+      "server/opencode-conversation-dispatch.ts": { callee: "dispatchConversationEngineRun", enclosing: "dispatchOpencodeConversationRun" },
+      "server/opencode-routine-dispatch.ts": { callee: "dispatchRoutineEngineRun", enclosing: "dispatchOpencodeRoutineRun" },
+      "server/codex-conversation-dispatch.ts": { callee: "dispatchConversationEngineRun", enclosing: "dispatchCodexConversationToWebSocket" },
+      "server/codex-routine-dispatch.ts": { callee: "dispatchRoutineEngineRun", enclosing: "dispatchCodexRoutineToEvents" },
+    };
+    for (const [rel, expected] of Object.entries(wrapperExpectations)) {
+      const src = readFileSync(join(webRoot, rel), "utf8");
+      const wrapperCalls = callSitesOf(src, symbols);
+      expect(wrapperCalls.map(({ callee, enclosing }) => ({ callee, enclosing })), rel).toEqual([expected]);
+    }
   });
 
   it("export census: raw launcher/binary primitives are module-private; production transport has no launcherFor", async () => {
@@ -373,7 +493,6 @@ describe("structural residual platform seams (#14225)", () => {
       expect(members).not.toContain("evidence");
     }
     for (const src of [conversationSrc, routineSrc]) {
-      expect(src).not.toMatch(/\boptions\.(selection|evidence)\b/);
       expect(src).toContain("buildOpencodeWrapperProvenance(");
       expect(src).toContain("resolveReviewedOpencodeEgressEvidence(");
     }
@@ -390,9 +509,11 @@ describe("structural residual platform seams (#14225)", () => {
     expect(rogue).not.toHaveBeenCalled();
   });
 
-  it("#14225 production resolver takes only one non-optional request parameter (AST contract)", () => {
+  it("#14225 production resolver takes only one non-optional OpencodeRouteRequest parameter (AST contract)", () => {
     const src = readFileSync(join(serverDir, "opencode-route-config.ts"), "utf8");
-    expect(singleRequestFunction(src, "resolveOpencodeRoute")).toEqual({ params: 1, optional: false });
+    expect(functionContracts(src, "resolveOpencodeRoute")).toEqual([
+      { params: 1, optional: false, paramType: "OpencodeRouteRequest" },
+    ]);
   });
 
   it("runtime owns OpenCode factory registration and refuses additionalFactories.opencode at shared composition", async () => {

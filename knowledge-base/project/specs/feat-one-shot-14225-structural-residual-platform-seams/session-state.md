@@ -87,3 +87,13 @@ dedup: 55 raw -> 30 unique
 - P3 fixed inline: runtime mode-fork dedup, route-identity reuse, dispatch refusal helper reuse, testenv alias removal, cwd error code, node: prefix, allowedHosts normalization, source-regex strengthening, perf single-scan cache, test context fixture, census path honesty.
 - P3 accepted residuals documented in plan/PR: DI-2 dataClass synthetic default (enablement blocker: persist explicit dataClass before customer routes); DI-3 eraseOpencodeTenantRoots path containment lacks caller-workspace authorization (enablement hardening); ARCH-P3-3 ForTest evidence helper not wired into wrapper runtime (tests use pure helper/routine mock); GH-14225-04 conversation wrapper runtime derivation covered by shared helper + failing-path test.
 - No findings deferred to GitHub issues: all P1/P2 fixed inline; accepted residuals recorded in plan audit/PR.
+
+## Fix Round 1 (panel snapshot f9e72b4b)
+
+- Targeted seats: 12 report-only over fix range f9e72b4b..d49c39ed; 12/12 returned.
+- P1 SE-1-R1: closed by expanding registry-channel/direct-adapter/ForTest censuses to all production roots (`server`, `app`, `lib`, `components`, `hooks`, `scripts`, root TS), AST call-site proof for the single `viaReviewedRegistry: true` channel and wrapper callers, and no-re-export check.
+- P2 TD-2/SE-4-R1: conversation wrapper provenance now asserted at runtime via mocked `opencode-egress-evidence` lookup + mocked dispatch (exact identity/workflow/evidence), lookup split into `server/opencode-egress-evidence.ts`; interface AST check handles merged declarations/heritage/string-literal member names; workflow literal pinned by runtime test.
+- P2 SE-5-R1: direct-adapter AST real-tree scan now covers all production roots.
+- P3 fixed: authMode validation centralized (`assertOpencodeAuthMode`), type-level contract cycle removed from route-config leaf, plan error-code naming corrected (`engine_selection_required` message + `opencode_adapter_selection_required` code), AST overload/string-key/param-type checks, planted census `.tsx`/`.js` controls, AST internal-dispatch check, shared `opencodeProxyEndpoint` helper, `OpencodeLauncherFactory` alias reuse.
+- P3 findings from fix round: code-quality CQ-FIX-1/2 fixed; simplicity CS-F1/2 fixed; pattern FIX1-PR-1/2/3 fixed; test-design TD-5/6 fixed.
+- No remaining P1/P2 from fix round.

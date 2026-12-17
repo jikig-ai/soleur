@@ -6,13 +6,20 @@ import {
   deriveOpencodeRequestFacts,
   dispatchOpencodeConversationRun,
   prepareOpencodeRuntimeForBinding,
-  resolveReviewedOpencodeEgressEvidence,
-  resolveReviewedOpencodeEgressEvidenceForTest,
   type OpencodeDispatchRuntimeOptions,
 } from "@/server/opencode-conversation-dispatch";
+import {
+  resolveReviewedOpencodeEgressEvidence,
+  resolveReviewedOpencodeEgressEvidenceForTest,
+} from "@/server/opencode-egress-evidence";
 import type { OpencodeAuthProvider } from "@/server/opencode-code-adapter";
 
 const runtimeFactoryOverride = vi.hoisted(() => ({ factory: null as null | (() => unknown) }));
+const evidenceLookupOverride = vi.hoisted(() => ({
+  inputs: [] as unknown[],
+  handler: null as null | ((input: unknown) => unknown),
+}));
+const dispatchCapture = vi.hoisted(() => ({ options: [] as unknown[] }));
 vi.mock("@/server/opencode-web-runtime", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/server/opencode-web-runtime")>();
   return {
@@ -22,6 +29,30 @@ vi.mock("@/server/opencode-web-runtime", async (importOriginal) => {
     ) => runtimeFactoryOverride.factory
       ? runtimeFactoryOverride.factory() as ReturnType<typeof actual.createOpencodeWebEngineFactoriesForBindingPrepared>
       : actual.createOpencodeWebEngineFactoriesForBindingPrepared(...args),
+  };
+});
+vi.mock("@/server/opencode-egress-evidence", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/server/opencode-egress-evidence")>();
+  return {
+    ...actual,
+    resolveReviewedOpencodeEgressEvidence: (
+      ...args: Parameters<typeof actual.resolveReviewedOpencodeEgressEvidence>
+    ) => {
+      evidenceLookupOverride.inputs.push(args[0]);
+      return evidenceLookupOverride.handler
+        ? evidenceLookupOverride.handler(args[0]) as ReturnType<typeof actual.resolveReviewedOpencodeEgressEvidence>
+        : actual.resolveReviewedOpencodeEgressEvidence(...args);
+    },
+  };
+});
+vi.mock("@/server/agent-engine-dispatch", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/server/agent-engine-dispatch")>();
+  return {
+    ...actual,
+    dispatchConversationEngineRun: (async function* (options: unknown) {
+      dispatchCapture.options.push(options);
+      yield { runId: "run-1", eventId: "e1", sequence: 1, payload: { type: "text", text: "ok" } };
+    }) as never,
   };
 });
 
@@ -247,6 +278,52 @@ describe("dispatchOpencodeConversationRun (#14188 Phase 4)", () => {
       input: { text: "hi", attachmentIds: [] },
       context: contextFor(),
     }))).rejects.toMatchObject({ code: "opencode_auth_mode_invalid" });
+  });
+
+  it("wrapper derives conversation selection and passes exact identity to the evidence lookup", async () => {
+    const persisted = { id: "run-1", binding: binding() };
+    const evidence = {
+      endpoint: "https://api.openai.com/v1",
+      allowedHosts: ["api.openai.com"],
+      acceptedDataClasses: ["synthetic" as const],
+      vendorDpaStatus: "verified" as const,
+      transferGeography: "scc" as const,
+      deletionSupport: "verified" as const,
+      approvalRequired: false,
+    };
+    runtimeFactoryOverride.factory = () => ({ opencode: () => ({}) as never });
+    evidenceLookupOverride.inputs.length = 0;
+    evidenceLookupOverride.handler = () => evidence;
+    dispatchCapture.options.length = 0;
+    try {
+      const events = await drain(dispatchOpencodeConversationRun({
+        repository: repositoryFor(persisted),
+        runtime: baseRuntime({ enabled: true, modelId: "openai/gpt-fixture" }),
+        conversationId: "conv-1",
+        input: { text: "hi", attachmentIds: [] },
+        context: contextFor(),
+      }));
+      expect(events).toHaveLength(1);
+      expect(evidenceLookupOverride.inputs).toEqual([{
+        providerId: "openai",
+        modelId: "openai/gpt-fixture",
+        authMode: "byok",
+        dataClass: "synthetic",
+      }]);
+      const options = dispatchCapture.options[0] as {
+        egress?: { selection?: { engineId?: string; workflow?: string; authMode?: string; dataClass?: string }; evidence?: unknown };
+      };
+      expect(options.egress?.selection).toMatchObject({
+        engineId: "opencode",
+        workflow: "conversation",
+        authMode: "byok",
+        dataClass: "synthetic",
+      });
+      expect(options.egress?.evidence).toEqual(evidence);
+    } finally {
+      runtimeFactoryOverride.factory = null;
+      evidenceLookupOverride.handler = null;
+    }
   });
 
   it("wrapper fails closed with opencode_egress_evidence_unavailable before dispatch when no reviewed record exists", async () => {
