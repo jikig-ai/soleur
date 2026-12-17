@@ -152,3 +152,30 @@ The wizard architecture is adapted from `mattpocock/skills`
 (`skills/engineering/wizard/`, MIT, Copyright (c) 2026 Matt Pocock). The Soleur
 implementation is an extraction rather than a port: five of the six library
 primitives already existed in this repository. See `plugins/soleur/NOTICE`.
+
+## Amendment log
+
+Entries are appended and dated. The Decision, Consequences and the rest of the text above are the dated record and are not edited.
+
+### 2026-12-17 (#12158, #9927 step D2-3 PR 1): a standing relay lives beside the root it serves
+
+This narrows the Consequences bullet that says a generated script lives at
+`knowledge-base/project/specs/feat-<name>/bootstrap.sh`. The spec directory stays the home for a
+one-off script whose follow-through issue closes. A **standing relay** is a script that has to be
+re-run whenever the credential it copies rotates. Such a script lives beside the Terraform root it
+serves, at `apps/<app>/infra/scripts/<name>.sh`, with its test beside it. It resolves the library
+from the repository root (`${REPO_ROOT}/plugins/soleur/scripts/lib/operator-script.sh`), never by a
+path relative to a spec directory.
+
+**Why.** At ship, `archive-kb` moves the spec directory to `specs/archive/<ts>-feat-<name>/`. The
+D2-2 relay `relay-inngest-write-token.sh` moved with it. Per CTO ruling R4, that move broke five
+test legs, and `runbooks/inngest-server.md` was left pointing at a dead path. A script that a later
+rotation must re-run needs a path that survives ship.
+
+**Instances.** `apps/web-platform/infra/scripts/g1b-ssh-trio-bootstrap.sh` (#10582, added
+2026-12-13) was the earlier instance, which was not recorded here at the time.
+`apps/web-platform/infra/scripts/relay-inngest-flip-read-token.sh` (#12158) is the first instance
+recorded here. Points 1 and 5 to 7 above, and ADR-264's staged contract, apply to both scripts
+unchanged. The `.env` and the ledger beside the script must still be covered by `.gitignore`.
+Ruled by the CTO agent, 2026-12-17 (ruling F3 in
+`knowledge-base/project/specs/feat-one-shot-12158-flip-read-tier-b/decision-challenges.md`).

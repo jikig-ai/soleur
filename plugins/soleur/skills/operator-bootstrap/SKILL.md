@@ -329,6 +329,8 @@ keeps that fixed name and is gitignored (re-runs would conflict on it); to keep 
 record, copy it to `bootstrap-runs-<issue>.jsonl` beside the archived script, a name the ignore
 rule does not match, and point to it from the spec's `tasks.md`.
 
+**Exception: a standing relay.** A script that has to be re-run on every rotation lives beside the root it serves, at `apps/<app>/infra/scripts/`, not in a spec directory (ADR-228 amendment log, 2026-12-17).
+
 That is the rule's own `<feature>/` prefix (`hr-multi-step-post-merge-bootstrap-script` names
 `<feature>/bootstrap.sh`, and the feature's tracked artifact home is its spec directory); it is
 tracked, so the script survives `ship` reaping the worktree and is visible to the credential linter

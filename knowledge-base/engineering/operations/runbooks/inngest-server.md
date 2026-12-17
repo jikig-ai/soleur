@@ -276,6 +276,17 @@ per-merge apply has not (yet) minted it, or a rotation went wrong.
    token is the preflight itself reading the names list on the next replace dispatch.
 <!-- lint-infra-ignore end -->
 
+*Dated note, 2026-12-17 (#12158, #9927 step D2-3 PR 1):* the token is becoming seed-capable in Tier B. After PR 1
+merges, the owner may seed a copy of it into `soleur-infra-privileged/prd` under the same name, using the relay
+`apps/web-platform/infra/scripts/relay-inngest-flip-read-token.sh`. The loader withholds that copy from every job
+that does not opt in. Until PR 2, the preflight above still reads the **repo** secret, so the repairs above are
+unchanged. After **any** change to the token's key (repair 2 above, or the rotation in #14331), the Tier-B copy
+is stale until the relay is re-run: run its `relay-tierb-secret` stage, then `verify` (`equal`). There is no
+standalone rotation of this token before #14331: a `-replace` writes the new key into the same Tier-A-readable
+state, so it burns nothing (ADR-241 amendment 2026-12-17). Repair 2 stays the recovery for a **dead** token only.
+Operating detail, verdicts and the seed order: `infra-credential-tiers-8209.md`, §Inngest flip-read token:
+withheld by default (#12158).
+
 **Measured 2026-09-17:** two replaces and 76 minutes with no live scheduler, because the cause
 was invisible until the host journal was read — see
 [§ Reading host state without SSH](#reading-host-state-without-ssh) for the read that finds it.
@@ -311,7 +322,9 @@ rollback/resume (the Tier-B move before the arm revoke, optionally a canary) and
 *Dated note, 2026-11-13 (#9927 step D2-2):* the replacement exists. `op=rollback` and `op=resume`
 now write with `DOPPLER_TOKEN_INNGEST_CUTOVER_WRITE`, an `inngest-cutover` **environment** secret
 (main-only + required-reviewer) relayed from `doppler_service_token.inngest_cutover_write` by the
-staged script `knowledge-base/project/specs/feat-one-shot-9927-d2-2-new-write-path/relay-inngest-write-token.sh`.
+staged script `knowledge-base/project/specs/archive/20261113-090857-feat-one-shot-9927-d2-2-new-write-path/relay-inngest-write-token.sh`
+(path corrected 2026-12-17, #12158: the ship-time archive moved the spec directory, and the earlier live path no
+longer exists; a standing relay now lives beside its root, ADR-228 amendment log).
 The first credential step of both ops refuses `verdict=write_token_stale` when the secret is unset
 or no longer authenticates — a `-replace` of the token mints a new key and strands the environment
 secret, so the recovery order is **replace, then re-run the relay script, then re-dispatch**. The
