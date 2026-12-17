@@ -7,16 +7,16 @@ Ref #11637, Ref #13946 (item 4). Dark: `FLAG_CREDENTIAL_BROKER` stays 0.
 ## Phase 0 — Preconditions
 
 - [ ] 0.1 Re-run the read-only checks:
-  - [ ] the `fr-s2-probe` environment: reviewers, the `{main}` policy, `prevent_self_review=false`;
+  - [x] the `fr-s2-probe` environment: reviewers, the `{main}` policy, `prevent_self_review=false`;
   - [ ] the Sentry monitor `scheduled-egress-injector-watch`: exists, check-ins, no open issue;
-  - [ ] `mu1-fixture`: public, no fork;
+  - [x] `mu1-fixture`: public, no fork;
   - [ ] the Doppler `dev_scheduled` names (names only);
   - [ ] whether GitHub smart-HTTP rejects a junk extraheader on public `mu1-fixture` (no secret involved). This decides the `upload_pack` wiring proof.
-- [ ] 0.2 File the pre-existing issue: the `kb-drift.tf` comment claims a narrow token, but the branch config inherits all of prd.
-- [ ] 0.3 Add #13946 checklist lines (AC-17):
-  - [ ] the blocking private pair (CLO L9b, OP-SCOPE-PRIVATE), with its reuse edits;
-  - [ ] end of life: retire the secrets, delete the workflow, scripts and suite, restore TR4, keep the fork;
-  - [ ] `expires_on: 2027-03-17`.
+- [x] 0.2 File the pre-existing issue: the `kb-drift.tf` comment claims a narrow token, but the branch config inherits all of prd. (Done: evidence added to existing audit #6167, which already tracks prd_kb_drift_walker inheritance; no duplicate filed.)
+- [x] 0.3 Add #13946 checklist lines (AC-17):
+  - [x] the blocking private pair (CLO L9b, OP-SCOPE-PRIVATE), with its reuse edits;
+  - [x] end of life: retire the secrets, delete the workflow, scripts and suite, restore TR4, keep the fork;
+  - [x] `expires_on: 2027-03-17`.
 
 ## Phase 1 — Tests first (RED)
 
@@ -79,11 +79,11 @@ Ref #11637, Ref #13946 (item 4). Dark: `FLAG_CREDENTIAL_BROKER` stays 0.
   - [x] `http.followRedirects=false`;
   - [x] the token file is written atomically;
   - [x] the measurement deadline stops new legs and reports them inconclusive.
-- [ ] 1.4 Invert `it("is unrouted until its first apply …")` in `apps/web-platform/test/server/inngest/sentry-monitor-iac-parity.test.ts` to routed:
-  - [ ] extract the `monitor_ids` and unrouted-map blocks, and assert both are non-empty;
-  - [ ] assert exactly one `sentry_cron_monitor.scheduled_egress_injector_watch.id,` line;
-  - [ ] assert no unrouted entry;
-  - [ ] update the describe header.
+- [x] 1.4 Invert `it("is unrouted until its first apply …")` in `apps/web-platform/test/server/inngest/sentry-monitor-iac-parity.test.ts` to routed:
+  - [x] extract the `monitor_ids` and unrouted-map blocks, and assert both are non-empty;
+  - [x] assert exactly one `sentry_cron_monitor.scheduled_egress_injector_watch.id,` line;
+  - [x] assert no unrouted entry;
+  - [x] update the describe header.
 
 ## Phase 2 — Implementation (GREEN)
 
@@ -111,12 +111,12 @@ Ref #11637, Ref #13946 (item 4). Dark: `FLAG_CREDENTIAL_BROKER` stays 0.
 
 ## Phase 3 — Sentry routing
 
-- [ ] 3.1 `cron-monitor-alerts.tf`:
-  - [ ] remove the unrouted entry and its comment;
-  - [ ] insert `sentry_cron_monitor.scheduled_egress_injector_watch.id` in sorted position;
-  - [ ] add nothing else (AC-18).
-- [ ] 3.2 `cron-monitors.tf`: update the ROUTING comment.
-- [ ] 3.3 Derive `alert-reference.json` locally (projection jq plus the detector id from a read-only Sentry API call). Confirm `plan_pr` is green on the FINAL head; fall back to the artifact byte-exact.
+- [x] 3.1 `cron-monitor-alerts.tf`:
+  - [x] remove the unrouted entry and its comment;
+  - [x] insert `sentry_cron_monitor.scheduled_egress_injector_watch.id` in sorted position;
+  - [x] add nothing else (AC-18).
+- [x] 3.2 `cron-monitors.tf`: update the ROUTING comment.
+- [x] 3.3 Derive `alert-reference.json` locally (projection jq plus the detector id from a read-only Sentry API call). Confirm `plan_pr` is green on the FINAL head; fall back to the artifact byte-exact.
 - [ ] 3.4 Before marking ready, read via the Sentry API that the first scheduled check-in (2026-12-18 06:17 UTC) is `ok`.
   - [ ] If it is not, fix the watcher, waiting at most 2 more cycles.
   - [ ] If it is still not ok, revert the routing to unrouted and file a follow-up issue.
@@ -128,19 +128,19 @@ Ref #11637, Ref #13946 (item 4). Dark: `FLAG_CREDENTIAL_BROKER` stays 0.
 - [x] 4.2 Run `python3 scripts/regenerate-shard-manifest.py --incremental --write` (`suite-durations.tsv`, `suite-shard-legs.tsv`).
 - [x] 4.3 Add an `S4_SCRIPT_MANIFEST` row for `scripts/fr-s2-probe.sh` in `tests/scripts/argv-bearer-sweep/05-s4-through-guard2-row12.sh`. Confirm the S3 workflow population is unchanged.
 - [x] 4.4 Run `bash scripts/lint-orphan-test-suites.sh`. If the census reports UNCLASSIFIED, add the `AFFECTED_*_PATHS` declaration.
-- [ ] 4.5 Add the Superseded marker (CLO L9a) after the L9 table in the archived PR-3b2 `decision-challenges.md`. Do not touch `knowledge-base/legal/**`.
+- [x] 4.5 Add the Superseded marker (CLO L9a) after the L9 table in the archived PR-3b2 `decision-challenges.md`. Do not touch `knowledge-base/legal/**`.
 
 ## Phase 5 — Verification
 
-- [ ] 5.1 `bun test plugins/soleur/test/terraform-target-parity.test.ts`
-- [ ] 5.2 `bash plugins/soleur/test/scheduled-egress-injector-watch.test.sh`; `bash plugins/soleur/test/fr-s2-probe.test.sh`; the argv-bearer-sweep suite (`tests/scripts/argv-bearer-sweep/`).
-- [ ] 5.3 Run vitest in `apps/web-platform` on:
-  - [ ] `sentry-monitor-iac-parity.test.ts`
-  - [ ] `sentry-cron-monitor-routing-parity.test.ts`
-  - [ ] `function-registry-count.test.ts`
-  - [ ] `test/infra/iron-proxy-image-pin.test.ts`
-- [ ] 5.4 `bash plugins/soleur/test/c4-count-parity.test.sh`; the `sentry-monitors-audit.sh` self-check.
-- [ ] 5.5 AC-11 trigger-path diff check, and an empty `.tf` diff outside `infra/sentry/` (AC-3). Read Doppler `FLAG_CREDENTIAL_BROKER=0` (dev, prd).
+- [x] 5.1 `bun test plugins/soleur/test/terraform-target-parity.test.ts`
+- [x] 5.2 `bash plugins/soleur/test/scheduled-egress-injector-watch.test.sh`; `bash plugins/soleur/test/fr-s2-probe.test.sh`; the argv-bearer-sweep suite (`tests/scripts/argv-bearer-sweep/`).
+- [x] 5.3 Run vitest in `apps/web-platform` on:
+  - [x] `sentry-monitor-iac-parity.test.ts`
+  - [x] `sentry-cron-monitor-routing-parity.test.ts`
+  - [x] `function-registry-count.test.ts`
+  - [x] `test/infra/iron-proxy-image-pin.test.ts`
+- [x] 5.4 `bash plugins/soleur/test/c4-count-parity.test.sh`; the `sentry-monitors-audit.sh` self-check.
+- [x] 5.5 AC-11 trigger-path diff check, and an empty `.tf` diff outside `infra/sentry/` (AC-3). Read Doppler `FLAG_CREDENTIAL_BROKER=0` (dev, prd).
 - [ ] 5.6 CI on the pushed head: the required `test` check, and `plan_pr` green.
 - [ ] 5.7 HOLD-MERGE: get the operator's go for the merge (it fires `apply-sentry-infra` and `apply-web-platform-infra`, and edits `.github/workflows/**`).
 
