@@ -145,7 +145,7 @@ apps/web-platform/infra/lb-weight-gate.test.sh	2000	measured
 apps/web-platform/infra/lib/mutation-scorer-consumers.test.sh	29500	measured
 apps/web-platform/infra/lib/mutation-scorer.test.sh	1000	measured
 apps/web-platform/infra/live-verify.tf.test.sh	0	measured
-apps/web-platform/infra/luks-monitor-install-g34.test.sh	30000	estimate
+apps/web-platform/infra/luks-monitor-install-g34.test.sh	77000	estimate
 apps/web-platform/infra/luks-monitor-install.test.sh	63000	estimate
 apps/web-platform/infra/luks-monitor.test.sh	8500	measured
 apps/web-platform/infra/mu1-runbook-cleanup.test.sh	500	measured
@@ -183,7 +183,7 @@ apps/web-platform/infra/soleur-host-bootstrap-observability.test.sh	1000	measure
 apps/web-platform/infra/ssl-full-mitigation-mutation.test.sh	4000	measured
 apps/web-platform/infra/ssl-full-mitigation.test.sh	0	measured
 apps/web-platform/infra/store-vs-data-mount-parity.test.sh	0	measured
-apps/web-platform/infra/suite-bounds-ratchet.test.sh	1000	estimate
+apps/web-platform/infra/suite-bounds-ratchet.test.sh	10000	estimate
 apps/web-platform/infra/supabase-advisor/scan-workflow-mutation.test.sh	13000	measured
 apps/web-platform/infra/supabase-advisor/scan-workflow.test.sh	0	measured
 apps/web-platform/infra/templatefile-bare-dollar-guard.test.sh	0	measured

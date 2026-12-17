@@ -42,13 +42,22 @@
 set -uo pipefail
 
 # Row selection comes ONLY from the argument, never from an inherited variable, so a stray env
-# cannot silently empty a half. Inner (LMI_MUTANT=1) runs take no argument and run no rows.
+# cannot silently empty a half. Inner runs take no argument and run no rows.
 [[ $# -le 1 ]] || { printf '[FATAL] at most one argument (--rows=g34)\n' >&2; exit 2; }
-case "${1:-}" in
-  "") _lmi_rows=g12; _lmi_sel_rows=32 ;;
-  --rows=g34) _lmi_rows=g34; _lmi_sel_rows=44 ;;
+_lmi_argv="${1:-}"
+case "$_lmi_argv" in
+  "") _lmi_rows=g12 ;;
+  --rows=g34) _lmi_rows=g34 ;;
   *) printf '[FATAL] unknown argument %s (want none, or --rows=g34)\n' "$1" >&2; exit 2 ;;
 esac
+# An inner run is one this file spawned: LMI_MUTANT then names the outer run's scratch dir, which holds
+# a .outer marker. Any other LMI_MUTANT under CI (a workflow env, $GITHUB_ENV, BASH_ENV, a sourced
+# file) would turn the outer run into an inner one that runs no mutation rows and still passes its
+# floor, so it is refused wherever it came from. Locally, LMI_MUTANT=1 still runs the checks alone.
+if [[ -n "${LMI_MUTANT:-}" && ! -f "${LMI_MUTANT}/.outer" && ( "${CI:-}" == true || "${GITHUB_ACTIONS:-}" == true ) ]]; then
+  printf '[FATAL] LMI_MUTANT=%s is set under CI, but no outer run of this file spawned this one; it would skip every mutation row\n' "$LMI_MUTANT" >&2
+  exit 2
+fi
 export TMPDIR="${TMPDIR:-/var/tmp}"
 
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -1085,6 +1094,7 @@ if [[ -z "${LMI_MUTANT:-}" ]]; then
   MUT="$SCRATCH/mut"
   mkdir -p "$MUT"
   assert_fixture_dir "$MUT"
+  : > "$MUT/.outer"
   # sel_ok <label>: is this row in the selected half? Keyed on the label's G<n>- prefix only.
   sel_ok() {
     case "${1%%-*}:$_lmi_rows" in
@@ -1110,7 +1120,7 @@ PY
       no "mutation $label: could not be applied (instrument)"; return
     fi
     got=0
-    env "$var=$copy" LMI_MUTANT=1 bash "$SELF" >"$copy.log" 2>&1 || got=$?
+    env "$var=$copy" LMI_MUTANT="$MUT" bash "$SELF" >"$copy.log" 2>&1 || got=$?
     grade "$label" "$want" "$got" "$copy.log"
   }
   # A caught mutation is rc 1 AND the named check's own [FAIL] line; rc alone would credit any
@@ -1119,6 +1129,7 @@ PY
     local label="$1" want="$2" got="$3" log="$4" key exp
     key="${label%% *}"; exp="${EXPECT_FAIL[$key]:-}"
     mut_rows=$((mut_rows + 1))
+    ran_g[${label%%-*}]=$(( ${ran_g[${label%%-*}]:-0} + 1 ))
     if [[ "$got" != "$want" ]]; then
       no "mutation $label: want rc $want, got $got (log $(tail -3 "$log" | tr '\n' ' '))"; return
     fi
@@ -1141,7 +1152,7 @@ PY
     f="$MUT/extra.$RANDOM$RANDOM${5:-.yml}"
     printf '%s\n' "$content" > "$f"
     got=0
-    env "$var=$f" LMI_MUTANT=1 bash "$SELF" >"$f.log" 2>&1 || got=$?
+    env "$var=$f" LMI_MUTANT="$MUT" bash "$SELF" >"$f.log" 2>&1 || got=$?
     grade "$label" "$want" "$got" "$f.log"
   }
   declare -A EXPECT_FAIL=(
@@ -1180,6 +1191,7 @@ PY
   # Rows whose named check must be the ONLY failure: the edit is invisible to every other row.
   declare -A EXPECT_ONLY=([G4-H1]=1 [G4-26]=1 [G4-27]=1)
   mut_rows=0; mut_skipped=0
+  declare -A ran_g=()
   A="$LMI_ALERTS_TF"; T="$LMI_LUKS_TF"; W="$LMI_WF"; U="$LMI_UPTIME_TF"
   ARM_LINE="systemctl enable --now luks-monitor.timer"
   SHOW_LINE="systemctl show -p LoadState,UnitFileState,ActiveState,NextElapseUSecRealtime,LastTriggerUSec luks-monitor.timer --no-pager || true"
@@ -1373,14 +1385,18 @@ X
   mutate "G4-P1 the dead-man unit renamed in workspaces-cutover.sh only" 1 LMI_CUTOVER_SH "$LMI_CUTOVER_SH" "re.sub(r'--unit=workspaces-luks-deadman\\b', '--unit=workspaces-luks-deadman-v2', s, 1)"
   mutate "G4-P2 the state print names another dead-man service" 1 LMI_LUKS_TF "$T" "s.replace('workspaces-luks-deadman.timer workspaces-luks-deadman.service --no-pager', 'workspaces-luks-deadman.timer workspaces-luks-deadman-old.service --no-pager', 1)"
   # Exact partition (three verdicts). A deleted row must not pass silently: 15 Guard 1 + 17 Guard 2
-  # rows run here, 14 Guard 3 + 30 Guard 4 rows run under --rows=g34. Every row reaches mutate() or
-  # extra() and is either run or skipped, so run + skipped is always all 76; a row whose label
-  # prefix no half claims is skipped in BOTH halves and drops each half below its literal.
+  # rows run here, 14 Guard 3 + 30 Guard 4 rows run under --rows=g34. The first verdict counts the rows
+  # that actually RAN, per guard, against the half the ARGUMENT asked for, so an edit to the selection
+  # (a case arm, a reassignment after it, sel_ok) that runs the wrong rows reds here, not only a
+  # deleted row. Every row reaches mutate() or extra() and is either run or skipped, so run + skipped
+  # is always all 76.
   MUT_ROWS_TOTAL=76
-  if [[ "$mut_rows" -eq "$_lmi_sel_rows" ]]; then
-    ok "partition: $mut_rows mutation rows ran in half $_lmi_rows (expected $_lmi_sel_rows)"
+  if [[ "$_lmi_argv" == --rows=g34 ]]; then _lmi_want="G1=0 G2=0 G3=14 G4=30"; else _lmi_want="G1=15 G2=17 G3=0 G4=0"; fi
+  _lmi_got="G1=${ran_g[G1]:-0} G2=${ran_g[G2]:-0} G3=${ran_g[G3]:-0} G4=${ran_g[G4]:-0}"
+  if [[ "$_lmi_got" == "$_lmi_want" ]]; then
+    ok "partition: the rows that ran are exactly the '${_lmi_argv:-<no argument>}' half ($_lmi_got)"
   else
-    no "partition: $mut_rows mutation rows ran in half $_lmi_rows, expected $_lmi_sel_rows"
+    no "partition: the '${_lmi_argv:-<no argument>}' half ran $_lmi_got, want $_lmi_want"
   fi
   if [[ $((mut_rows + mut_skipped)) -eq "$MUT_ROWS_TOTAL" ]]; then
     ok "partition: run + skipped rows = $MUT_ROWS_TOTAL"
@@ -1420,20 +1436,6 @@ WRAP
   else
     no "split: luks-monitor-install-g34.test.sh is missing or its code changed — the G3+G4 rows may not run in CI (want only the pinned exec body)"
   fi
-  # The half selection itself is pinned: rewriting the --rows=g34 arm to select G1+G2 would keep
-  # every count above self-consistent while G3+G4 never run. The halves must also sum to the total,
-  # and no CI file may set LMI_MUTANT, which turns any run into an inner run with no rows at all.
-  _lmi_sel_pins=0
-  for _lmi_pin in '  "") _lmi_rows=g12; _lmi_sel_rows=32 ;;' '  --rows=g34) _lmi_rows=g34; _lmi_sel_rows=44 ;;' \
-    '      G1:g12|G2:g12|G3:g34|G4:g34) return 0 ;;'; do
-    [[ "$(grep -cxF -- "$_lmi_pin" "$SELF")" -eq 1 ]] && _lmi_sel_pins=$((_lmi_sel_pins + 1))
-  done
-  _lmi_ci_mutant="$(grep -rlF LMI_MUTANT "$REPO/.github" "$DIR/run-registered-suites.sh" 2>/dev/null | tr '\n' ' ')"
-  if [[ "$_lmi_sel_pins" -eq 3 && $((32 + 44)) -eq "$MUT_ROWS_TOTAL" && -z "$_lmi_ci_mutant" ]]; then
-    ok "split: the half selection is pinned (g12=G1+G2=32, g34=G3+G4=44, sum $MUT_ROWS_TOTAL) and no CI file sets LMI_MUTANT"
-  else
-    no "split: half selection drifted (pins $_lmi_sel_pins/3, 32+44 vs total $MUT_ROWS_TOTAL) or CI sets LMI_MUTANT in:${_lmi_ci_mutant:- none}"
-  fi
   _lmi_legs="$DIR/suite-shard-legs.tsv"
   _lmi_leg_main="$(awk -F'\t' '$1=="apps/web-platform/infra/luks-monitor-install.test.sh"{print $2}' "$_lmi_legs" 2>/dev/null)"
   _lmi_leg_g34="$(awk -F'\t' '$1=="apps/web-platform/infra/luks-monitor-install-g34.test.sh"{print $2}' "$_lmi_legs" 2>/dev/null)"
@@ -1445,13 +1447,14 @@ WRAP
 fi
 
 printf '\n%s passed, %s failed\n' "$pass" "$fail"
+[[ "$_lmi_argv" != --rows=g34 ]] || _lmi_half_rows=44
 
 # Anti-vacuity floor. The threshold sits on the line directly above its `if`. It is EXACT: 111 is the
-# measured inner-run (LMI_MUTANT=1) assertion count, and the outer run adds its half's mutation rows
-# (32, or 44 under --rows=g34) plus the 3 partition and 3 split verdicts, so deleting any one check, not only a
-# whole block, trips it. Adding a check means raising 111 here.
+# measured inner-run assertion count, and the outer run adds the mutation rows its argument asks for
+# (32, or 44 under --rows=g34) plus the 3 partition and 2 split verdicts, so deleting any one check, not
+# only a whole block, trips it. Adding a check means raising 111 here.
 _lmi_mut_floor="${LMI_MUTANT:+0}"
-_lmi_outer_floor=$((${_lmi_sel_rows:-32} + 6))
+_lmi_outer_floor=$((${_lmi_half_rows:-32} + 5))
 MIN_ASSERTIONS=$((111 + ${_lmi_mut_floor:-$_lmi_outer_floor}))
 if [[ "$pass" -lt "$MIN_ASSERTIONS" ]]; then
   printf 'FAIL - only %s assertions passed (floor %s) — a block stopped running\n' "$pass" "$MIN_ASSERTIONS"
