@@ -1389,16 +1389,19 @@ assert_has "$OUT" "signer_check=skipped" "CE19c: verified line reports signer_ch
 assert_lack "$OUT" "signer_check=on" "CE19c: never claims signer_check=on without a ledger"
 
 # CE20: 1-byte tamper on Soleur fails verify
-cp "$R2_STORE/soleur/soleur-cla-evidence/allowlist/dependabot-bot/2026-q4.json" "$SUITE_ROOT/bak_allowlist.json" 2>/dev/null ||
+# TDF4-2: same if/else setup guard as CE20d/CE20f, so a failed setup copy never fabricates a 1-byte object
+if cp "$R2_STORE/soleur/soleur-cla-evidence/allowlist/dependabot-bot/2026-q4.json" "$SUITE_ROOT/bak_allowlist.json" 2>/dev/null; then
+  printf ' ' >> "$R2_STORE/soleur/soleur-cla-evidence/allowlist/dependabot-bot/2026-q4.json"
+  SUT_ARGS=(verify --cla-json "$CLA_DIR/cla.json")
+  run_sut \
+    P6_CLA_SOLEUR_ACCESS_KEY_ID="$KID_SOL" P6_CLA_SOLEUR_SECRET_ACCESS_KEY="$SEC_SOL" \
+    P6_CLA_LEGACY_READ_ACCESS_KEY_ID="$KID_LEG_RO" P6_CLA_LEGACY_READ_SECRET_ACCESS_KEY="$SEC_LEG_RO"
+  assert_eq 1 "$RRC" "CE20: 1-byte tamper on Soleur fails verify"
+  assert_has "$ERR" "reason=differ" "CE20: reports reason=differ"
+  cp "$SUITE_ROOT/bak_allowlist.json" "$R2_STORE/soleur/soleur-cla-evidence/allowlist/dependabot-bot/2026-q4.json" 2>/dev/null || fail "CE20: teardown - could not restore the Soleur allowlist object"
+else
   fail "CE20: setup - Soleur allowlist object missing before the row (upstream copy failed)"
-printf ' ' >> "$R2_STORE/soleur/soleur-cla-evidence/allowlist/dependabot-bot/2026-q4.json"
-SUT_ARGS=(verify --cla-json "$CLA_DIR/cla.json")
-run_sut \
-  P6_CLA_SOLEUR_ACCESS_KEY_ID="$KID_SOL" P6_CLA_SOLEUR_SECRET_ACCESS_KEY="$SEC_SOL" \
-  P6_CLA_LEGACY_READ_ACCESS_KEY_ID="$KID_LEG_RO" P6_CLA_LEGACY_READ_SECRET_ACCESS_KEY="$SEC_LEG_RO"
-assert_eq 1 "$RRC" "CE20: 1-byte tamper on Soleur fails verify"
-assert_has "$ERR" "reason=differ" "CE20: reports reason=differ"
-cp "$SUITE_ROOT/bak_allowlist.json" "$R2_STORE/soleur/soleur-cla-evidence/allowlist/dependabot-bot/2026-q4.json" 2>/dev/null || fail "CE20: teardown - could not restore the Soleur allowlist object"
+fi
 
 # CE20b (TD-2): legacy object carries a MULTIPART ETag, so the md5-vs-ETag check cannot fire; a same-size
 # 1-byte flip on Soleur must still be caught by the SHA-256 compare alone.
@@ -1896,6 +1899,45 @@ assert_eq "3" "$(count_doppler_sets)" "CE33d: the three Doppler writes did happe
 assert_lack "$OUT" "activity_at=" "CE33d: no activity_at certified when the post lookup fails"
 assert_lack "$ERR" "SOLEUR_OUTPUT_REFUSED" "CE33d: after-write tokens pass the closed-grammar allowlist"
 
+seed_prd_cla() {
+  python3 -c '
+import json, pathlib, sys
+p = pathlib.Path(sys.argv[1])
+d = json.loads(p.read_text())
+for k, v in zip(["R2_CLA_EVIDENCE_ACCESS_KEY_ID", "R2_CLA_EVIDENCE_SECRET", "R2_CLA_EVIDENCE_ENDPOINT"], sys.argv[2:5]):
+    d["secrets"]["soleur/prd_cla/" + k] = v
+p.write_text(json.dumps(d))
+' "$DOP_STORE/state.json" "$1" "$2" "$3"
+}
+
+# CE33d-ep (TDF4-3): endpoint already on Soleur, so only 2 keys are written. Pins the keys_written arithmetic
+# (a constant 3, or a dropped w_ep accumulator, reds this row; CE33d alone only sees the all-changed point).
+reset_doppler
+seed_prd_cla "$KID_LEG_OLD" "$SEC_LEG_OLD" "$SOLEUR_ENDPOINT"
+set_activity_fail exit 1
+SUT_ARGS=(overwrite-doppler)
+run_sut P6_CLA_SOLEUR_ACCESS_KEY_ID="$KID_SOL" P6_CLA_SOLEUR_SECRET_ACCESS_KEY="$SEC_SOL"
+assert_eq 2 "$RRC" "CE33d-ep: post-write activity lookup failure aborts (endpoint unchanged)"
+assert_has "$ERR" "error reason=activity-lookup-failed-after-write config=prd_cla keys_written=2 readback=ok" \
+  "CE33d-ep: reports keys_written=2 when the endpoint was already on Soleur"
+assert_eq "2" "$(count_doppler_sets)" "CE33d-ep: exactly the two changed keys were written"
+assert_lack "$ERR" "SOLEUR_OUTPUT_REFUSED" "CE33d-ep: keys_written=2 passes the closed-grammar allowlist"
+
+# CE33d-none (FR2-CQA-4 / FR2-PR2): all three keys already hold the staged values, so nothing is written. A
+# failed lookup after the readback must report the pre-write reason, never "after-write keys_written=0".
+reset_doppler
+seed_prd_cla "$KID_SOL" "$SEC_SOL" "$SOLEUR_ENDPOINT"
+set_activity_fail exit 1
+SUT_ARGS=(overwrite-doppler)
+run_sut P6_CLA_SOLEUR_ACCESS_KEY_ID="$KID_SOL" P6_CLA_SOLEUR_SECRET_ACCESS_KEY="$SEC_SOL"
+assert_eq 2 "$RRC" "CE33d-none: no-change post lookup failure aborts"
+assert_has "$ERR" "error reason=activity-lookup-failed config=prd_cla" "CE33d-none: reports the pre-write reason"
+assert_lack "$ERR" "after-write" "CE33d-none: never claims an after-write failure when nothing was written"
+assert_lack "$ERR" "keys_written=" "CE33d-none: never prints keys_written when nothing was written"
+assert_eq "0" "$(count_doppler_sets)" "CE33d-none: zero Doppler writes on the no-change path"
+assert_lack "$OUT" "overwritten" "CE33d-none: never prints overwritten"
+assert_zero_canary_leaks "$OUT$ERR" "CE33d-none"
+
 # CE34: Partial write sentinels (after SECRET, and after SECRET+ACCESS_KEY_ID)
 reset_doppler
 python3 -c '
@@ -2014,7 +2056,7 @@ fi
 # --- Anti-vacuity floor (AP-023: column-0 if, printf >&2, exit 1) --------------------------------
 # shellcheck disable=SC2031
 cla_ran=$((PASS + FAIL))
-CLA_FLOOR=605
+CLA_FLOOR=635
 if ((cla_ran < CLA_FLOOR)); then
   printf 'FLOOR TRIPPED: only %s assertions ran, expected at least %s; this is NOT a pass\n' "$cla_ran" "$CLA_FLOOR" >&2
   exit 1

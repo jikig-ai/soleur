@@ -108,7 +108,7 @@ say() {
       key_class=signature|key_class=allowlist|key_class=tombstone|key_class=timestamp|key_class=provenance|key_class=probe) ;;
       target=legacy-own|target=soleur-tfstate|target=soleur-tfstate-priv|target=soleur-luks-web1|target=soleur-luks-web) ;;
       activity=unchanged|tsr_verified=ok|tsr_verified=fail) ;;
-      keys_written=0|keys_written=1|keys_written=2|keys_written=3|readback=ok) ;;
+      keys_written=1|keys_written=2|keys_written=3|readback=ok) ;;
       signer_check=on|signer_check=skipped) ;;
       endpoint_ok=true|endpoint_ok=false|bucket_ok=true|bucket_ok=false) ;;
       written=R2_CLA_EVIDENCE_SECRET|written=R2_CLA_EVIDENCE_ACCESS_KEY_ID|written=R2_CLA_EVIDENCE_SECRET,R2_CLA_EVIDENCE_ACCESS_KEY_ID) ;;
@@ -2035,9 +2035,15 @@ do_overwrite_doppler() {
     die 2 "reason=readback-mismatch config=$cfg"
   fi
 
-  # The writes and the 3-key readback have already succeeded here: say so, so the operator knows the keys are live.
-  post_line="$(newest_activity_id_and_ts "$cfg")" ||
+  # The 3-key readback has already succeeded here. When a key was written, say so, so the operator knows the
+  # keys are live and must not re-run. When nothing changed, no write happened: report the pre-write reason
+  # (a re-run is harmless), never "after-write keys_written=0".
+  if ! post_line="$(newest_activity_id_and_ts "$cfg")"; then
+    if ((changed == 0)); then
+      die 2 "reason=activity-lookup-failed config=$cfg"
+    fi
     die 2 "reason=activity-lookup-failed-after-write config=$cfg keys_written=$((w_sec + w_kid + w_ep)) readback=ok"
+  fi
   post_id="${post_line%%$'\t'*}"
   post_ts="${post_line#*$'\t'}"
   [[ "$post_line" == *$'\t'* ]] || post_ts=""
