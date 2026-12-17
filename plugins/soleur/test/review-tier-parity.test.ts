@@ -20,6 +20,9 @@ const WORKFLOW = read("skills/review/workflows/review.workflow.js");
 const SCRIPT = read("skills/review/scripts/fix-round-seats.sh");
 const PREFLIGHT = read("skills/preflight/SKILL.md");
 const GDPR_SKILL = read("skills/gdpr-gate/SKILL.md");
+const PLAN_SKILL = read("skills/plan/SKILL.md");
+const SECURITY_SENTINEL = read("agents/engineering/review/security-sentinel.md");
+const ONE_SHOT = read("skills/one-shot/SKILL.md");
 
 const TIERS = ["none", "single-user incident", "aggregate pattern"];
 
@@ -419,5 +422,29 @@ describe("CI-red reduced round parity (D5)", () => {
       ),
       "one-shot Step 0d arms the default cap",
     ).toBe(1);
+  });
+});
+
+describe("constraint-first remediation contract", () => {
+  test("plan requires the structural-constraint fork before scanner hardening", () => {
+    expect(PLAN_SKILL).toContain("Constraint-first remediation fork");
+    expect(PLAN_SKILL).toContain("shared runtime constructor/validator");
+    expect(PLAN_SKILL).toContain("residual grammar/channels");
+    expect(PLAN_SKILL).toContain("Lexically scanning an ever-larger subset");
+  });
+
+  test("fix rounds require a class ledger before the first fix", () => {
+    expect(REF).toContain("### Constraint-first fix fork (before the first fix)");
+    expect(REF).toContain("at least one structural constraint rewrite");
+    expect(REF).toContain("Prefer the structural rewrite when it is feasible");
+    expect(REF).toContain("After a second sibling escape in the same family");
+    expect(REF).toContain("an explicit operator/CTO ruling accepting the residual");
+  });
+
+  test("review and orchestration surfaces point at the same fork", () => {
+    expect(SECURITY_SENTINEL).toContain("Guard/scanner bypasses are reported as a family");
+    expect(SECURITY_SENTINEL).toContain("structural chokepoint");
+    expect(ONE_SHOT).toContain("apply the constraint-first fix fork");
+    expect(ONE_SHOT).toContain("stop one-pattern-at-a-time scanner hardening");
   });
 });
