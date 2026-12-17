@@ -29,8 +29,8 @@ which is the least-advanced one — now `adopting` (D1, D3, D5–D8) after D2 an
   rests on. With G1 (#9294), G1b (#10582), G2 (#9295), and G3/G4 (#8609 R6–R9) closed and verified
   live, that enforcement-bypass path is closed.
 - **D9's residuals are standing constraints.** They are not accepted as closed; each is discharged
-  by the issue named with it (R1 is now closed by #8609; R6 #8610, R8 #9277, and non-R1 follow-up
-  #14265 remain open).
+  by the issue named with it (R1 is now closed by #8609; R6 #8610, R8 #9277, and non-R1 follow-ups
+  #14265 and #14247 remain open, alongside #8209 R5's prior-exposure assessment).
 - **D10 is `accepted` (2026-12-17, #8609; see the Amendment log).** Added 2026-09-30 (#8609, `adopting`);
   flips with D2 in PR-B closing #8609 now that residual R1's gates G1–G4 all hold.
 - **D11 is `accepted`** (added 2026-10-01, #9321; `adopting` 2026-10-03; `accepted` 2026-10-04, #9462;
