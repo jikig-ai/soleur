@@ -37,8 +37,6 @@ import {
   resolveReachableInstallationIds,
   resolveReachableInstallationIdsDetailed,
   resolveOwningInstallationForRepoDetailed,
-  resolveOwningInstallationForRepo,
-  resolveOwningInstallationForRepoSweepLegacy,
   type ReachableSet,
 } from "@/server/reachable-installations";
 
@@ -399,50 +397,5 @@ describe("resolveOwningInstallationForRepoDetailed", () => {
     mockCheckCallerRepoWriteAccess.mockResolvedValue("write");
     await resolveOwningInstallationForRepoDetailed({ ...base, reachable: reachable({ ids: [926] }) });
     expect(mockCheckRepoAccess).not.toHaveBeenCalled();
-  });
-});
-
-// ---------------------------------------------------------------------------
-// Transitional exports kept for callers that later phases move to the
-// resolver above. Behaviour unchanged.
-// ---------------------------------------------------------------------------
-
-describe("transitional sweep exports", () => {
-  test("the sweep returns the first install whose read probe is ok", async () => {
-    mockCheckRepoAccess.mockImplementation(async (id: number) => (id === 932 ? "ok" : "degraded"));
-    expect(await resolveOwningInstallationForRepoSweepLegacy([931, 932], "o", "r")).toEqual({
-      installId: 932,
-      allDegraded: false,
-    });
-  });
-
-  test("every probe degraded is allDegraded", async () => {
-    mockCheckRepoAccess.mockResolvedValue("degraded");
-    expect(await resolveOwningInstallationForRepoSweepLegacy([931, 932], "o", "r")).toEqual({
-      installId: null,
-      allDegraded: true,
-    });
-  });
-
-  test("a conclusive not_found is not allDegraded", async () => {
-    mockCheckRepoAccess.mockResolvedValue("not_found");
-    expect(await resolveOwningInstallationForRepoSweepLegacy([931], "o", "r")).toEqual({
-      installId: null,
-      allDegraded: false,
-    });
-  });
-
-  test("an empty set makes no probe", async () => {
-    expect(await resolveOwningInstallationForRepoSweepLegacy([], "o", "r")).toEqual({
-      installId: null,
-      allDegraded: false,
-    });
-    expect(mockCheckRepoAccess).not.toHaveBeenCalled();
-  });
-
-  test("the id-only wrapper returns the swept id or null", async () => {
-    mockCheckRepoAccess.mockImplementation(async (id: number) => (id === 933 ? "ok" : "not_found"));
-    expect(await resolveOwningInstallationForRepo([933], "o", "r")).toBe(933);
-    expect(await resolveOwningInstallationForRepo([934], "o", "r")).toBeNull();
   });
 });

@@ -293,10 +293,12 @@ export async function decideInstallationWriteForWorkspace(args: {
     identity.login,
     deadline,
   );
+  // GitHub path segments are case-insensitive: check the lowercased form, as
+  // the setup route does.
   const owning = await resolveOwningInstallationForRepoDetailed({
     reachable,
-    owner: parsed.owner,
-    repo: parsed.repo,
+    owner: parsed.owner.toLowerCase(),
+    repo: parsed.repo.toLowerCase(),
     callerLogin: identity.login,
     signal: deadline,
   });

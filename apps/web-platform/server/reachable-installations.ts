@@ -4,7 +4,6 @@ import {
   checkCallerRepoWriteAccess,
   generateInstallationToken,
   probeOrgMembership,
-  checkRepoAccess,
 } from "@/server/github-app";
 import { reportSilentFallback } from "@/server/observability";
 
@@ -285,53 +284,4 @@ export async function resolveOwningInstallationForRepoDetailed(args: {
       return unreachable;
     }
   }
-}
-
-// ---------------------------------------------------------------------------
-// TRANSITIONAL — kept only so the setup route and the workspace-sync-health
-// backfill keep compiling until they move to
-// resolveOwningInstallationForRepoDetailed in the same change set. Remove
-// both exports (and OwningInstallationResult) when those callers move.
-// ---------------------------------------------------------------------------
-
-/** @deprecated transitional; see the block comment above. */
-export interface OwningInstallationResult {
-  installId: number | null;
-  allDegraded: boolean;
-}
-
-/**
- * @deprecated transitional; see the block comment above. Sequential read-probe
- * sweep over `reachableIds`; `allDegraded` is true when every probe was
- * inconclusive.
- */
-export async function resolveOwningInstallationForRepoSweepLegacy(
-  reachableIds: number[],
-  owner: string,
-  repo: string,
-): Promise<OwningInstallationResult> {
-  let sawConclusive = false;
-  for (const id of reachableIds) {
-    const status = await checkRepoAccess(id, owner, repo);
-    if (status === "ok") return { installId: id, allDegraded: false };
-    if (status !== "degraded") sawConclusive = true;
-  }
-  return {
-    installId: null,
-    allDegraded: reachableIds.length > 0 && !sawConclusive,
-  };
-}
-
-/** @deprecated transitional; see the block comment above. */
-export async function resolveOwningInstallationForRepo(
-  reachableIds: number[],
-  owner: string,
-  repo: string,
-): Promise<number | null> {
-  const { installId } = await resolveOwningInstallationForRepoSweepLegacy(
-    reachableIds,
-    owner,
-    repo,
-  );
-  return installId;
 }
