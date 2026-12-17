@@ -1,5 +1,5 @@
 ---
-last_updated: 2026-12-12
+last_updated: 2026-12-17
 last_reviewed: 2026-12-12
 review_cadence: weekly
 owner: CMO
@@ -76,6 +76,7 @@ All new content queued since Wave 2b lifted the content pause maps to one of fou
 | "All Clear" From Your AI: Did It Actually Check, or Did It Just Not Look? | Trust explainer | 1,500–2,000 | **P2** | Separating verified evidence (tests, security checks, human review) from confident-sounding summaries. |
 | Your AI Follows Your Cloud Provider's Own Playbook. Who Read It First? (Cloudflare, AWS, Google Cloud, Microsoft Azure, HashiCorp Terraform as plain text, non-endorsement notice beside the names, no skill counts, no logos; Azure/Terraform proof points from #14117: pinned version, Markdown only, live-fetching skill excluded, no upstream scripts, hooks or MCP configs shipped; confirm the #14084 hold still applies; brief #14109) | Trust explainer section | 600–900 | **P3** | Can I rely on what my AI does inside my cloud account? Pinned playbook version, risky install steps removed, no vendor scripts or hooks run, and commands or templates from the playbook are shown to you before they run. |
 | Your AI Moved Your Encryption Key Store. Here Is Every Step It Had to Ask You First. | Founder-control case study | 1,200–1,600 | **P3** | Seeing which irreversible infrastructure acts an engineering agent must hold for the founder's typed go, and why (publish after the #13201 cutover; #14100). |
+| Our Own Gate Said NOT PASSED, and We Published It: How an Engineering Agent's Checks Are Built to Fail | Build-in-public engineering post + 3-tweet thread (blog engineering category, X, Discord dev; not LinkedIn or paid) | ~1,200 | **P3** | Telling a check that can fail from one that only reports green: 31 guard mutations each seen failing, 51 scenarios sorted by evidence strength. Publish only after #14326, #14327 and #14053 complete; say "synthetic tenants on staging"; never "erasure verified", "production-ready" or "compliant" (#14344). |
 | What Happens When You Leave Your Engineering Partner? Your Code, Cloud, and Offboarding Checklist | Ownership guide | 1,200–1,600 | **P2** | Ensuring founder-owned GitHub, cloud, domain, and clean credential revocation from day one. |
 
 ### Pillar 4: Phase 2+ Vision & Secondary Technical Surfaces
