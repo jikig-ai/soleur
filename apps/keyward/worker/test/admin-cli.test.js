@@ -3340,12 +3340,23 @@ describe("keyward-admin deployCore wiring (Guards 1, 4, 6)", () => {
     [1, /custody audit exit 1: it flagged holders/],
     [78, /custody audit exit 78: it refused to run with shell tracing on/],
     [2, /custody audit exit 2: it could not measure custody/],
+    [127, /custody audit exit 127: it could not measure custody/],
   ])("a custody audit exiting %d refuses before the PQ check and any terraform argv", async (code, re) => {
     const w = deployWorld({ run: { bash: () => ({ status: code, stdout: "" }) } });
     await expect(deployCore({}, w.d)).rejects.toThrow(re);
     expect(keyEvents(w.events).at(-1)).toBe("run:bash");
     expect(w.events).not.toContain("fetch:trace");
     expect(anyTerraform(w.events)).toBe(false);
+  });
+
+  test.each([2, 127])("a custody audit exiting %d names the classification file, the recovery cycle and the revoke step", async (code) => {
+    const w = deployWorld({ run: { bash: () => ({ status: code, stdout: "" }) } });
+    const err = await deployCore({}, w.d).then(() => null, (e) => e);
+    expect(err).toBeInstanceOf(AdminError);
+    expect(err.message.startsWith(`custody audit exit ${code}: it could not measure custody, so nothing was checked.`)).toBe(true);
+    expect(err.message).toContain("the classification PR for apps/keyward/bin/keyward-custody-names.json");
+    expect(err.message).toContain("check every name went to custody, merge, then update this checkout to origin/main");
+    expect(err.message).toContain("revoke this attempt's tokens with keyward-revoke.js");
   });
 
   test("the custody audit runs with a fresh, empty 0700 HOME (no ~/.jq), removed afterwards", async () => {

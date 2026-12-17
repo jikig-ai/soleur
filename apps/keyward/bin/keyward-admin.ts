@@ -474,6 +474,14 @@ function expectHex(v: unknown, flag: string, E: new (m: string) => AdminError = 
 const ackRefusedNext = (label: string) =>
   `Next, in this order: (1) re-check that the value came from the newest keyward_enroll line for ${label}: the stdout of the newest replace run for this label, never keyward_escrow, never by matching status and never an older line (a replayed older record would match an older line); if it did not, re-run ack-recovery with that line's values. (2) If it did, keyward's record may be substituted: run keyward-admin lock --lock-key, then keyward-admin status, and treat it as a security incident (README, ack-recovery refused). (3) Once the incident is understood (arm only when the cause is understood), re-enroll: keyward-admin arm first if keyward is locked (a global lock) or the label is locked, then keyward-admin window --label ${label} --expect-kek --discard-unacked-recovery (with --pin-ipv4), then a host replace, then ack-recovery with that run's keyward_enroll line`;
 
+// A custody audit that exits anything but 0, 1 or 78 measured nothing. Unknown permission-group
+// or role names (#13783) are the expected first cause; the recovery cycle is in README, Custody.
+const auditUnmeasured = (status: number | null) =>
+  `custody audit exit ${status}: it could not measure custody, so nothing was checked. ` +
+  `If "custody-audit: unclassified" lines are above, paste them into a session that prepares the classification PR for apps/keyward/bin/keyward-custody-names.json; ` +
+  "check every name went to custody, merge, then update this checkout to origin/main. Otherwise fix the API, token scope or listing it names. " +
+  "Then revoke this attempt's tokens with keyward-revoke.js, mint a new deploy token and re-run (README, Custody; Deploy token lifecycle)";
+
 const flagStr = (f: Readonly<Record<string, string | true>>, k: string) => (typeof f[k] === "string" ? f[k] : undefined);
 
 // Read one line from the controlling terminal (stdin may carry the age
@@ -2151,7 +2159,7 @@ export async function deployCore(f: Record<string, string | true>, d: DeployDeps
       auditHome = null;
       if (audit.status === 1) throw new AdminError("custody audit exit 1: it flagged holders above; narrow them (or name the member in custodians) before deploying (README, Custody)");
       if (audit.status === 78) throw new AdminError("custody audit exit 78: it refused to run with shell tracing on while holding the token; run it without -x or SHELLOPTS=xtrace");
-      if (audit.status !== 0) throw new AdminError(`custody audit exit ${audit.status}: it could not measure custody (API, token scope or unparsable names), so nothing was checked; fix that first`);
+      if (audit.status !== 0) throw new AdminError(auditUnmeasured(audit.status));
 
       const creds = stateCreds(d.dopplerGet);
       const dopplerTokenTf = d.dopplerGet("soleur-infra-privileged", "prd", "DOPPLER_TOKEN_TF");
