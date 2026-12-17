@@ -8,8 +8,8 @@ Out of scope: `docs/legal/**`, Eleventy legal mirrors, `LEGAL_DOC_SHAS`, `TC_VER
 
 ## Phase 1: Setup
 
-- [ ] 1.1 Confirm a clean tree on `feat-one-shot-14038-gate3-qual-hetzner-tunnel`.
-- [ ] 1.2 Record the baseline with `bun test apps/factory-orchestrator/worker/` and `bash apps/factory-orchestrator/infra/main.test.sh`.
+- [x] 1.1 Confirm a clean tree on `feat-one-shot-14038-gate3-qual-hetzner-tunnel`.
+- [x] 1.2 Record the baseline with `bun test apps/factory-orchestrator/worker/` and `bash apps/factory-orchestrator/infra/main.test.sh`.
 - [x] 1.3 List every Guard 1-4 row (mutation, its test name) here before GREEN (plan Phase 1).
 
 ### Guard row -> test name (written before GREEN)
@@ -62,49 +62,49 @@ Files: `B` = `apps/factory-orchestrator/worker/test/runner-tunnel-bridge.test.ts
 
 ## Phase 2: RED tests (`cq-write-failing-tests-before`)
 
-- [ ] 2.1 `test/runner-tunnel-bridge.test.ts`
-  - [ ] 2.1.1 Flip the dual-host test: `factory-runner.soleur.ai` is refused with `production_tunnel_forbidden` in both modes, for both the dispatch URL and the reconcile URL (Tests 6-8).
-  - [ ] 2.1.2 Make every pre-existing refusal case assert its exact `reason`. Add the three Guard 2 row 5 URL-ordering cases with all `FACTORY_RUNNER_*` unset.
-  - [ ] 2.1.3 Credential cases. Tests 1-5 and 16-20 cover the unset, empty (`""`), padded, Worker-internal, member-equal and staging-equal cases. H1 asserts the table shapes statically: 6 missing-member cases and a generated 30-row collision table. Add Test 16b (31-byte value) and Test 18b (`FACTORY_SUPABASE_SERVICE_ROLE_KEY`), plus the `worker.tf` `secret_text` drift test (CTO S1).
-  - [ ] 2.1.4 Host and mode cases. Tests 21-25 cover the sink host in hetzner mode, the runner host in staging mode, uppercase and blank mode, and an unset tunnel URL. Test 29 covers the `-dev` host and the `:443` variant. Guard 2 H3 adds the host-normalization rows, with expected results taken from bun `new URL`, and the ideographic-full-stop must-PASS row with exact `dispatchUrl` (CTO S8).
-  - [ ] 2.1.5 Unbound-target positive case (Test 26) and the equal non-runner entries case (Test 26b). Update the `toEqual({ mode, dispatchUrl })` assertions to include `credentials`.
-- [ ] 2.2 `test/workflow-tunnel.test.ts`
-  - [ ] 2.2.1 Stub `isTenantErased` to false in all of these.
-  - [ ] 2.2.2 First dispatch returns `410` with `code: "tenant_erased"`: the run ends `cancelled` / `tenant_erased` after 1 fetch (Test 9).
-  - [ ] 2.2.3 Redispatch after reconcile `not_found` returns the same 410: the run ends `cancelled` / `tenant_erased` after 3 fetches (Test 10).
-  - [ ] 2.2.4 Stray 410 (Test 11a, with `extra.status = 410` on `dispatch_failed`). Oversize erasure-shaped body, both with a declared `content-length` and streamed (Test 11b). Stray 410 on the redispatch ends `redispatch_unexpected_status` (Test 11c). Hostile 410 bodies (`null`, `[]`, a bare string, an array `code`, invalid UTF-8, deep nesting) end `unexpected_status` (Test 11d).
-  - [ ] 2.2.5 A 410 body with an extra field still maps to `tenant_erased`, and the event has the exact key set (Test 30).
-- [ ] 2.3 Create `test/cf-runtime-runner-credentials.test.ts` for the wiring tests. Signature checks use `nowMs = Number(capturedTimestamp) * 1000` and a fresh nonce store, and the wrong-secret check asserts `reason === "invalid_signature"`.
-  - [ ] 2.3.1 `hetzner_tunnel`, dispatch 524 then reconcile: both requests carry the runner Access id and secret, and each signature verifies with the runner secret and fails with the staging one (Test 12).
-  - [ ] 2.3.2 `staging_sink` passes credentials through byte-identical (Test 27).
-  - [ ] 2.3.3 `staging_sink` regression (Test 28). H4 checks that the step list contains `dispatch-stage` and `commit-run-outcome`, that the serialization contains the `opKey`, and that it contains none of the six credential values.
-  - [ ] 2.3.4 The `runner_credentials_reused` event carries `extra.collidingVarA` / `extra.collidingVarB` as names only (Test 31).
-- [ ] 2.4 `test/fixtures/canonical-hmac-golden-vectors.json` and `test/canonical-hmac-golden.test.ts`.
-  - [ ] 2.4.1 Fixture inputs are synthesized and gitleaks-clean. Record the `gitleaks dir` output over the fixture and the test for the PR body (CTO S6).
-  - [ ] 2.4.2 Each vector carries `domain`, plus one vector per direction that omits it; field values are pairwise distinct; one vector uses a lowercase method and one an empty body.
-  - [ ] 2.4.3 Each vector stores `canonicalInput` and an externally generated `expectedHex`, with `_provenance` naming the generator command; secrets are low-entropy literals under key names without `secret`, `token` or `key`. Assertions (a), (b1) and (b2) hold; `verifyCanonicalHmacHeader` accepts each vector with `nowMs = timestampSec*1000` and a fresh nonce store; direction coverage matches `HMAC_DIRECTIONS` (Test 13).
+- [x] 2.1 `test/runner-tunnel-bridge.test.ts`
+  - [x] 2.1.1 Flip the dual-host test: `factory-runner.soleur.ai` is refused with `production_tunnel_forbidden` in both modes, for both the dispatch URL and the reconcile URL (Tests 6-8).
+  - [x] 2.1.2 Make every pre-existing refusal case assert its exact `reason`. Add the three Guard 2 row 5 URL-ordering cases with all `FACTORY_RUNNER_*` unset.
+  - [x] 2.1.3 Credential cases. Tests 1-5 and 16-20 cover the unset, empty (`""`), padded, Worker-internal, member-equal and staging-equal cases. H1 asserts the table shapes statically: 6 missing-member cases and a generated 30-row collision table. Add Test 16b (31-byte value) and Test 18b (`FACTORY_SUPABASE_SERVICE_ROLE_KEY`), plus the `worker.tf` `secret_text` drift test (CTO S1).
+  - [x] 2.1.4 Host and mode cases. Tests 21-25 cover the sink host in hetzner mode, the runner host in staging mode, uppercase and blank mode, and an unset tunnel URL. Test 29 covers the `-dev` host and the `:443` variant. Guard 2 H3 adds the host-normalization rows, with expected results taken from bun `new URL`, and the ideographic-full-stop must-PASS row with exact `dispatchUrl` (CTO S8).
+  - [x] 2.1.5 Unbound-target positive case (Test 26) and the equal non-runner entries case (Test 26b). Update the `toEqual({ mode, dispatchUrl })` assertions to include `credentials`.
+- [x] 2.2 `test/workflow-tunnel.test.ts`
+  - [x] 2.2.1 Stub `isTenantErased` to false in all of these.
+  - [x] 2.2.2 First dispatch returns `410` with `code: "tenant_erased"`: the run ends `cancelled` / `tenant_erased` after 1 fetch (Test 9).
+  - [x] 2.2.3 Redispatch after reconcile `not_found` returns the same 410: the run ends `cancelled` / `tenant_erased` after 3 fetches (Test 10).
+  - [x] 2.2.4 Stray 410 (Test 11a, with `extra.status = 410` on `dispatch_failed`). Oversize erasure-shaped body, both with a declared `content-length` and streamed (Test 11b). Stray 410 on the redispatch ends `redispatch_unexpected_status` (Test 11c). Hostile 410 bodies (`null`, `[]`, a bare string, an array `code`, invalid UTF-8, deep nesting) end `unexpected_status` (Test 11d).
+  - [x] 2.2.5 A 410 body with an extra field still maps to `tenant_erased`, and the event has the exact key set (Test 30).
+- [x] 2.3 Create `test/cf-runtime-runner-credentials.test.ts` for the wiring tests. Signature checks use `nowMs = Number(capturedTimestamp) * 1000` and a fresh nonce store, and the wrong-secret check asserts `reason === "invalid_signature"`.
+  - [x] 2.3.1 `hetzner_tunnel`, dispatch 524 then reconcile: both requests carry the runner Access id and secret, and each signature verifies with the runner secret and fails with the staging one (Test 12).
+  - [x] 2.3.2 `staging_sink` passes credentials through byte-identical (Test 27).
+  - [x] 2.3.3 `staging_sink` regression (Test 28). H4 checks that the step list contains `dispatch-stage` and `commit-run-outcome`, that the serialization contains the `opKey`, and that it contains none of the six credential values.
+  - [x] 2.3.4 The `runner_credentials_reused` event carries `extra.collidingVarA` / `extra.collidingVarB` as names only (Test 31).
+- [x] 2.4 `test/fixtures/canonical-hmac-golden-vectors.json` and `test/canonical-hmac-golden.test.ts`.
+  - [x] 2.4.1 Fixture inputs are synthesized and gitleaks-clean. Record the `gitleaks dir` output over the fixture and the test for the PR body (CTO S6).
+  - [x] 2.4.2 Each vector carries `domain`, plus one vector per direction that omits it; field values are pairwise distinct; one vector uses a lowercase method and one an empty body.
+  - [x] 2.4.3 Each vector stores `canonicalInput` and an externally generated `expectedHex`, with `_provenance` naming the generator command; secrets are low-entropy literals under key names without `secret`, `token` or `key`. Assertions (a), (b1) and (b2) hold; `verifyCanonicalHmacHeader` accepts each vector with `nowMs = timestampSec*1000` and a fresh nonce store; direction coverage matches `HMAC_DIRECTIONS` (Test 13).
 
 ## Phase 3: GREEN (Worker hardening)
 
-- [ ] 3.1 `runner-tunnel-bridge.ts`
-  - [ ] 3.1.1 Validate URLs before resolving credentials.
-  - [ ] 3.1.2 `RunnerBridgeConfig.credentials`. Values are used verbatim. In `hetzner_tunnel` mode, an empty value, a padded value, or one under 32 UTF-8 bytes gives `runner_credentials_not_configured`; the set includes `FACTORY_SUPABASE_SERVICE_ROLE_KEY`; and the CTO R2-2 membership check gives `runner_credentials_reused`, skipping unbound entries.
-  - [ ] 3.1.3 `staging_sink` passes credentials through byte-identical.
-  - [ ] 3.1.4 Widen `RunnerBridgeEnvLike` to an explicit `Pick`.
-  - [ ] 3.1.5 Narrow `HETZNER_TUNNEL_HOST_RE` to `^factory-runner-staging\.soleur\.ai$`.
-  - [ ] 3.1.6 Export `RUNNER_PRODUCTION_HOSTS: ReadonlySet<string>`, checked right after `PRODUCTION_FORBIDDEN_HOSTS`.
-  - [ ] 3.1.7 Bridge reads `config.credentials`; correct the header comment.
-- [ ] 3.2 `cf-runtime.ts`: add three optional `FACTORY_RUNNER_*` env fields; pass `bridgeConfig.credentials` to the workflow deps. The refusal catch forwards `err.safeExtra` as the event's `extra` (names only). The order stays emit, then rethrow.
-- [ ] 3.3 `contracts.ts`: add two type-only `GuardRefusalReason` members. Leave `ALLOWED_GUARD_REFUSAL_REASONS` unchanged.
-- [ ] 3.4 `workflow.ts`
-  - [ ] 3.4.1 Dispatch `case 410`: read the body bounded to 64 KiB, call `JSON.parse` inside `try`, and check `isRecord(parsed) && parsed["code"] === "tenant_erased"`, mirroring `case 409`. The `dispatch_failed` emit for `unexpected_status` adds `extra: { status }`.
-  - [ ] 3.4.2 Export `HMAC_DIRECTIONS`.
-  - [ ] 3.4.3 Do not edit `buildCanonicalHmacInput`, `verifyCanonicalHmacHeader` or `BoundedNonceStore`.
-- [ ] 3.5 Rebuild with `bun apps/factory-orchestrator/worker/scripts/build-worker.ts`, then:
-  - [ ] 3.5.1 Confirm `--check` passes.
-  - [ ] 3.5.2 Confirm `dist/dispatch-sink.js` is unchanged.
-  - [ ] 3.5.3 Commit `dist/index.js` alone.
-- [ ] 3.6 Apply each Guard 1-4 mutation row, observe it fail, then revert. Record the mutation, test name and assertion message for the PR body (AC9).
+- [x] 3.1 `runner-tunnel-bridge.ts`
+  - [x] 3.1.1 Validate URLs before resolving credentials.
+  - [x] 3.1.2 `RunnerBridgeConfig.credentials`. Values are used verbatim. In `hetzner_tunnel` mode, an empty value, a padded value, or one under 32 UTF-8 bytes gives `runner_credentials_not_configured`; the set includes `FACTORY_SUPABASE_SERVICE_ROLE_KEY`; and the CTO R2-2 membership check gives `runner_credentials_reused`, skipping unbound entries.
+  - [x] 3.1.3 `staging_sink` passes credentials through byte-identical.
+  - [x] 3.1.4 Widen `RunnerBridgeEnvLike` to an explicit `Pick`.
+  - [x] 3.1.5 Narrow `HETZNER_TUNNEL_HOST_RE` to `^factory-runner-staging\.soleur\.ai$`.
+  - [x] 3.1.6 Export `RUNNER_PRODUCTION_HOSTS: ReadonlySet<string>`, checked right after `PRODUCTION_FORBIDDEN_HOSTS`.
+  - [x] 3.1.7 Bridge reads `config.credentials`; correct the header comment.
+- [x] 3.2 `cf-runtime.ts`: add three optional `FACTORY_RUNNER_*` env fields; pass `bridgeConfig.credentials` to the workflow deps. The refusal catch forwards `err.safeExtra` as the event's `extra` (names only). The order stays emit, then rethrow.
+- [x] 3.3 `contracts.ts`: add two type-only `GuardRefusalReason` members. Leave `ALLOWED_GUARD_REFUSAL_REASONS` unchanged.
+- [x] 3.4 `workflow.ts`
+  - [x] 3.4.1 Dispatch `case 410`: read the body bounded to 64 KiB, call `JSON.parse` inside `try`, and check `isRecord(parsed) && parsed["code"] === "tenant_erased"`, mirroring `case 409`. The `dispatch_failed` emit for `unexpected_status` adds `extra: { status }`.
+  - [x] 3.4.2 Export `HMAC_DIRECTIONS`.
+  - [x] 3.4.3 Do not edit `buildCanonicalHmacInput`, `verifyCanonicalHmacHeader` or `BoundedNonceStore`.
+- [x] 3.5 Rebuild with `bun apps/factory-orchestrator/worker/scripts/build-worker.ts`, then:
+  - [x] 3.5.1 Confirm `--check` passes.
+  - [x] 3.5.2 Confirm `dist/dispatch-sink.js` is unchanged.
+  - [x] 3.5.3 Commit `dist/index.js` alone.
+- [x] 3.6 Apply each Guard 1-4 mutation row, observe it fail, then revert. Record the mutation, test name and assertion message for the PR body (AC9). Table: `ac9-mutation-table.md` (31 runs, all RED; G1-10 and G4-4 needed test strengthening, recorded there).
 
 ## Phase 4: Documents
 
@@ -146,10 +146,10 @@ Files: `B` = `apps/factory-orchestrator/worker/test/runner-tunnel-bridge.test.ts
 ## Phase 5: Verification
 
 - [ ] 5.1 Worker checks (AC8):
-  - [ ] 5.1.1 `bun test apps/factory-orchestrator/worker/`
-  - [ ] 5.1.2 `apps/web-platform/node_modules/.bin/tsc --noEmit -p apps/factory-orchestrator/worker/tsconfig.json`
-  - [ ] 5.1.3 `build-worker.ts --check`
-  - [ ] 5.1.4 `main.test.sh`
+  - [x] 5.1.1 `bun test apps/factory-orchestrator/worker/`
+  - [x] 5.1.2 `apps/web-platform/node_modules/.bin/tsc --noEmit -p apps/factory-orchestrator/worker/tsconfig.json`
+  - [x] 5.1.3 `build-worker.ts --check`
+  - [x] 5.1.4 `main.test.sh`
   - [ ] 5.1.5 Web-platform parity: `vitest run test/server/factory-orchestrator-privacy.test.ts`
 - [ ] 5.2 C4 checks (AC7):
   - [ ] 5.2.1 `c4-model-freshness.test.sh`
