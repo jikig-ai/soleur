@@ -20,7 +20,7 @@ terraform {
       version = "~> 4.0"
     }
   }
-  required_version = ">= 1.6"
+  required_version = ">= 1.7"
 }
 
 provider "cloudflare" {

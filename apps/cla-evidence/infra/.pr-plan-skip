@@ -1,12 +1,15 @@
-This root is excluded from the infra-validation `plan` matrix (#10715).
+This root is excluded from the infra-validation `plan` matrix (#10715, updated in #13199 P6).
 
-`iam.tf` carries `data "cloudflare_api_token_permission_groups" "all" {}`, and
-`terraform plan` reads data sources even under `-refresh=false`. The plan job
-runs on `pull_request` under the Tier-A bounded-substitute credential set
-(ADR-241), whose Cloudflare token cannot list API Token Permission Groups — the
-leg can only ever fail 401/9109.
+`null_resource.cla_evidence_object_lock` enforces a non-empty `cf_admin_token`
+precondition and carries `triggers.token_hash = sha256(var.cf_admin_token)`
+for the Soleur R2 Lock Rules REST PUT (`CF_ADMIN_TOKEN_BOOTSTRAP` is an
+ephemeral operator/bootstrap token not stored in Tier-A `prd_terraform`). The
+PR `plan` job runs under the Tier-A bounded-substitute credential set
+(ADR-241) without a live `cf_admin_token`, so `terraform plan` fails the
+non-empty precondition by design.
 
-To re-enable plan coverage for this root: grant the plan credential
-`API Token Permission Groups:Read`, then delete this file. `validate` (fmt /
-`terraform validate` / root test hook) still runs on every change — it consumes
-`directories`, which this sentinel does not filter.
+To re-enable plan coverage for this root: migrate `object_lock.tf` from the
+`null_resource` + `cf_admin_token` shim to a native Cloudflare Terraform
+bucket-default Lock Rules resource, then delete this file. `validate` (fmt /
+`terraform validate` / `terraform test` / `main.test.sh`) still runs on every
+change — it consumes `directories`, which this sentinel does not filter.

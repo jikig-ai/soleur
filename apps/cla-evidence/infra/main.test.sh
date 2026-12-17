@@ -60,9 +60,9 @@ fi
 
 fail=0
 
-echo "→ terraform fmt -check"
-if ! terraform fmt -check; then
-  red "FAIL: terraform fmt found formatting violations. Run \`terraform fmt\` to fix."
+echo "→ terraform fmt -check -recursive"
+if ! terraform fmt -check -recursive; then
+  red "FAIL: terraform fmt found formatting violations. Run \`terraform fmt -recursive\` to fix."
   fail=1
 fi
 
@@ -97,36 +97,68 @@ if ! grep -qE 'r2/buckets/.*/lock' object_lock.tf; then
   red "FAIL: object_lock.tf must call the CF native Lock Rules PUT endpoint (.../r2/buckets/<name>/lock)."
   fail=1
 fi
-if grep -q 'allowed_ips' iam.tf; then
-  red "FAIL: iam.tf must NOT use allowed_ips on tokens (plan-review converged: no IP-allowlist)."
+# #14141 / #13199 P6: iam.tf is retired; zero cloudflare_api_token resources may exist
+# across a closed set of every .tf / .tf.json file (including dotfiles) in this root,
+# and any removed {} block present across *.tf MUST set lifecycle { destroy = false }.
+if [[ -e iam.tf ]]; then
+  red "FAIL: iam.tf must remain deleted (#14141 dead legacy tokens retired in #13199 P6)."
   fail=1
 fi
-# Bucket-scoping regression guard: tokens MUST scope to `com.cloudflare.edge.r2.bucket.*`
-# resource strings, NOT the account-wide `com.cloudflare.api.account.<id>` form.
-# Per PR #3201 multi-agent review (architecture-strategist + security-sentinel +
-# user-impact-reviewer convergence on token blast radius).
-if grep -qE '"com\.cloudflare\.api\.account\.\$\{var\.cf_account_id\}"\s*=' iam.tf; then
-  red "FAIL: iam.tf grants account-wide R2 scope; tokens MUST be bucket-scoped via com.cloudflare.edge.r2.bucket.<account>_default_<bucket>."
-  fail=1
-fi
-if ! grep -qE 'com\.cloudflare\.edge\.r2\.bucket\.\$\{var\.cf_account_id\}_default_' iam.tf; then
-  red "FAIL: iam.tf must declare at least one bucket-scoped R2 resource string."
-  fail=1
-fi
-# #12931 (ADR-329): this root is all R2, and R2 stays on the legacy account while CF_ACCOUNT_ID
-# names the Soleur account. bootstrap.sh must source the account id from CF_R2_ACCOUNT_ID, and
-# from nothing else. Comments stripped so the rationale prose cannot satisfy the check.
+shopt -s nullglob dotglob
+for f in ./*.tf ./*.tf.json; do
+  [[ -f "$f" ]] || continue
+  if [[ "$f" == *.tf ]]; then
+    stripped="$(sed -E 's/#.*$//; s,//.*$,,' "$f")"
+    if grep -qE '^[[:space:]]*resource[[:space:]]+"cloudflare_api_token"' <<<"$stripped"; then
+      red "FAIL: $f declares a cloudflare_api_token resource — forbidden after #14141 retirement."
+      fail=1
+    fi
+    # Check any removed {} blocks present across *.tf without requiring removed-legacy-tokens.tf
+    # to exist (so P7 deletion of removed-legacy-tokens.tf is zero-churn).
+    bad_removed="$(awk '
+      /^[[:space:]]*removed[[:space:]]*\{/ { inblk=1; blk=""; depth=0 }
+      inblk {
+        line = $0
+        sub(/#.*/, "", line)
+        sub(/\/\/.*/, "", line)
+        blk = blk line "\n"
+        n = gsub(/\{/, "{", line)
+        m = gsub(/\}/, "}", line)
+        depth += n - m
+        if (depth <= 0 && (n + m) > 0) {
+          inblk = 0
+          if (blk !~ /lifecycle[[:space:]]*\{[^}]*destroy[[:space:]]*=[[:space:]]*false/) {
+            print FILENAME ":" NR
+          }
+        }
+      }
+    ' "$f")"
+    if [[ -n "$bad_removed" ]]; then
+      red "FAIL: removed {} block without lifecycle { destroy = false } in $bad_removed."
+      fail=1
+    fi
+  else
+    if grep -q '"cloudflare_api_token"' "$f"; then
+      red "FAIL: $f references cloudflare_api_token — forbidden after #14141 retirement."
+      fail=1
+    fi
+  fi
+done
+shopt -u nullglob dotglob
+
+# #13199 P6 (ADR-329 addendum): soleur-cla-evidence moved to the Soleur account (CF_ACCOUNT_ID).
+# bootstrap.sh must source the account id from CF_ACCOUNT_ID, never CF_R2_ACCOUNT_ID.
 bs_src="$(sed 's/#.*$//' bootstrap.sh | grep -E 'doppler secrets get [A-Z0-9_]*ACCOUNT_ID' || true)"
-if [[ "$bs_src" != *"doppler secrets get CF_R2_ACCOUNT_ID "* ]] || grep -q 'doppler secrets get CF_ACCOUNT_ID ' <<<"$bs_src"; then
-  red "FAIL: bootstrap.sh must read the R2 account id from CF_R2_ACCOUNT_ID, never CF_ACCOUNT_ID (#12931)."
+if [[ "$bs_src" != *"doppler secrets get CF_ACCOUNT_ID "* ]] || grep -q 'doppler secrets get CF_R2_ACCOUNT_ID ' <<<"$bs_src"; then
+  red "FAIL: bootstrap.sh must read the Soleur R2 account id from CF_ACCOUNT_ID, never CF_R2_ACCOUNT_ID (#13199 P6)."
   fail=1
 fi
-# Same carve-out for the Art. 17 erasure runbook (§7.1): an operator pasting its export must
-# land on the R2 account. Comment lines stripped, so the rationale cannot satisfy it.
+# Same requirement for the Art. 17 erasure runbook (§7.1): an operator pasting its export must
+# land on the Soleur account. Comment lines stripped, so the rationale cannot satisfy it.
 rb="$INFRA_DIR/../../../knowledge-base/engineering/operations/runbooks/cla-signature-evidence-retrieval.md"
 rb_src="$(grep -vE '^[[:space:]]*#' "$rb" | grep -E 'doppler secrets get [A-Z0-9_]*ACCOUNT_ID' || true)"
-if [[ "$rb_src" != *"doppler secrets get CF_R2_ACCOUNT_ID "* ]] || grep -q 'doppler secrets get CF_ACCOUNT_ID ' <<<"$rb_src"; then
-  red "FAIL: cla-signature-evidence-retrieval.md must read the R2 account id from CF_R2_ACCOUNT_ID, never CF_ACCOUNT_ID (#12931)."
+if [[ "$rb_src" != *"doppler secrets get CF_ACCOUNT_ID "* ]] || grep -q 'doppler secrets get CF_R2_ACCOUNT_ID ' <<<"$rb_src"; then
+  red "FAIL: cla-signature-evidence-retrieval.md must read the Soleur R2 account id from CF_ACCOUNT_ID, never CF_R2_ACCOUNT_ID (#13199 P6)."
   fail=1
 fi
 
@@ -212,8 +244,11 @@ if [[ "$LIVE_MODE" -eq 1 ]]; then
   # the JSON body fed to jq.
   curl_err=$(mktemp)
   trap 'rm -f "$curl_err"' EXIT
-  if ! lock_json=$(curl --max-time 30 -fsS \
-        -H "Authorization: Bearer $CF_ADMIN_TOKEN_BOOTSTRAP" \
+  if ! [[ "$CF_ADMIN_TOKEN_BOOTSTRAP" =~ ^[A-Za-z0-9._~+/=-]+$ ]]; then
+    red "FAIL: CF_ADMIN_TOKEN_BOOTSTRAP contains invalid header characters."
+    fail=1
+    lock_json=""
+  elif ! lock_json=$(printf 'header = "Authorization: Bearer %s"\n' "$CF_ADMIN_TOKEN_BOOTSTRAP" | curl --disable --noproxy '*' --max-time 30 -fsS --config - \
         "https://api.cloudflare.com/client/v4/accounts/$CF_ACCOUNT_ID/r2/buckets/$bucket/lock" 2>"$curl_err"); then
     red "FAIL: GET /r2/buckets/$bucket/lock failed — the CF Lock Rules config is NOT readable."
     red "      The WORM guarantee may be void. Investigate the null_resource.cla_evidence_object_lock state."
@@ -233,7 +268,7 @@ if [[ "$LIVE_MODE" -eq 1 ]]; then
       fail=1
     else
       rule_count=$(printf '%s' "$lock_json" | jq -r '.result.rules | length')
-      max_age=$(printf '%s' "$lock_json" | jq -r '[.result.rules[]? | select(.condition.type == "Age") | .condition.maxAgeSeconds] | max // 0')
+      max_age=$(printf '%s' "$lock_json" | jq -r '[.result.rules[]? | select(.enabled == true and (.prefix == null or .prefix == "") and .condition.type == "Age") | .condition.maxAgeSeconds] | max // 0')
       # Defensive numeric coercion guards — jq can emit "null" if the
       # response shape is unexpected; without these, [[ -lt ]] would
       # silently coerce to 0 and pass the floor check.
