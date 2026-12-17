@@ -1376,6 +1376,55 @@
     "triggerConditions": [],
     "triggerLogicType": "single"
   },
+  "egress-chain-flag-unreadable": {
+    "actionFilters": [
+      {
+        "actions": [
+          {
+            "fallthroughType": "ActiveMembers",
+            "targetIdentifier": null,
+            "targetType": "issue_owners",
+            "type": "email"
+          }
+        ],
+        "conditions": [
+          {
+            "comparison": {
+              "key": "feature",
+              "match": "eq",
+              "value": "egress-chain"
+            },
+            "type": "tagged_event"
+          },
+          {
+            "comparison": {
+              "key": "mirror",
+              "match": "eq",
+              "value": "1"
+            },
+            "type": "tagged_event"
+          },
+          {
+            "comparison": {
+              "key": "op",
+              "match": "eq",
+              "value": "flag-unreadable"
+            },
+            "type": "tagged_event"
+          }
+        ],
+        "logicType": "all"
+      }
+    ],
+    "detectorIds": [
+      "1213799"
+    ],
+    "enabled": true,
+    "frequency": 55,
+    "name": "egress-chain-flag-unreadable",
+    "triggerConditions": [],
+    "triggerLogicType": "single"
+  },
   "egress-chain-refused": {
     "actionFilters": [
       {

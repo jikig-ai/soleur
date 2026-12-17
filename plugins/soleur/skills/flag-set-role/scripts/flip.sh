@@ -19,8 +19,9 @@
 #   2 — prerequisite missing, a usage error, or an unknown flag (including the
 #       removed confirm-skip flag)
 #   3 — Flagsmith API error
-#   4 — Doppler write failed (partial state — operator must reconcile), or the
-#       WORM audit append failed before any mutation
+#   4 — Doppler write or mandatory post-write read-back failed (partial state —
+#       operator must reconcile), FLAGSMITH_ENVIRONMENT_KEY missing/empty in prd
+#       for an ORG_MIRROR_FLAGS enable, or the WORM audit append failed before any mutation
 #  64 — no TTY on stdin for a write run (stdout: SOLEUR_BOOTSTRAP_INPUT_REQUIRED);
 #       refused before any credential fetch or network call
 
@@ -122,6 +123,13 @@ declare -A FLAG_ENV_VARS=(
   ["new-sessions-paused"]="FLAG_NEW_SESSIONS_PAUSED"
   ["workspace-tree-erasure-reconciler-paused"]="FLAG_WORKSPACE_TREE_ERASURE_RECONCILER_PAUSED"
   ["kb-semantic-search"]="FLAG_KB_SEMANTIC_SEARCH"
+)
+
+# Opt-in flags whose per-org `<flag>-orgs` segment MUST mirror to Doppler (both dev and prd)
+# because the segment is project-level and an outage with mirror=0 would fail open (#13946 D1(i), CTO-3).
+# Co-editor: if soleur:flag-delete (scripts/delete.sh) ever deletes an opted-in flag, remove its entry here too.
+declare -A ORG_MIRROR_FLAGS=(
+  ["credential-broker"]=1
 )
 
 # --- arg parsing ------------------------------------------------------------
@@ -344,9 +352,191 @@ print("ok:", d["uuid"])
 }
 
 doppler_mirror() {
-  local config="$1" value="$2"
+  local config="$1" value="$2" actual
   # Write via stdin so the value never appears in process listing.
   printf '%s' "$value" | doppler secrets set "${ENV_VAR}" -p soleur -c "$config" --silent || return 4
+  # Mandatory post-write read-back (CTO-3): fail closed with exit 4 if Doppler disagrees.
+  actual=$(doppler secrets get "${ENV_VAR}" -p soleur -c "$config" --plain 2>/dev/null) || {
+    echo "FATAL: Doppler read-back failed for ${ENV_VAR} in soleur/${config}" >&2
+    return 4
+  }
+  if [[ "$actual" != "$value" ]]; then
+    echo "FATAL: Doppler read-back mismatch for ${ENV_VAR} in soleur/${config} (expected '${value}', got '${actual}')" >&2
+    return 4
+  fi
+  return 0
+}
+
+# Like read_segment_state, but returns non-zero on any Flagsmith API or JSON parse error
+# (never collapses a read failure into "missing"), and also returns "env-default-true" if
+# the environment's default feature state (feature_segment=null) is enabled=true so
+# fail-closed mirror callers never clear Doppler while the flag is globally ON.
+read_segment_state_strict() {
+  local env_id="$1" feature_id="$2" segment_id="$3" live_uuid resp
+  [[ "$feature_id" =~ ^[0-9]+$ ]] || return 3
+  [[ "$segment_id" =~ ^[0-9]+$ ]] || return 3
+  live_uuid=$(get_live_version_uuid "$env_id" "$feature_id" 2>/dev/null) || return 3
+  [[ "$live_uuid" =~ ^[0-9a-fA-F-]+$ ]] || return 3
+  resp=$(fs_api "${FLAGSMITH_API}/environments/${env_id}/features/${feature_id}/versions/${live_uuid}/featurestates/" 2>/dev/null) || return 3
+  printf '%s' "$resp" | python3 -c '
+import json, sys
+target = int(sys.argv[1])
+d = json.load(sys.stdin)
+if not isinstance(d, list):
+    sys.exit(3)
+seg_state = "missing"
+env_default_on = False
+for fs in d:
+    seg = fs.get("feature_segment")
+    if seg is None:
+        if fs.get("enabled") is True:
+            env_default_on = True
+        continue
+    seg_id_val = seg.get("segment") if isinstance(seg, dict) else None
+    if seg_id_val == target:
+        seg_state = str(fs["enabled"]).lower()
+if env_default_on:
+    print("env-default-true")
+else:
+    print(seg_state)
+' "$segment_id" 2>/dev/null || return 3
+}
+
+is_org_mirror_flag() {
+  local flag="${1:-}"
+  [[ -n "$flag" && -n "${ORG_MIRROR_FLAGS[$flag]:-}" ]]
+}
+
+# CPO P6-a limb (3) / CTO-2 & CTO-3: verify non-empty (non-whitespace) FLAGSMITH_ENVIRONMENT_KEY
+# in Doppler prd before writing mirror=1 (never echoes the secret value). Fails closed with exit 4.
+verify_prd_flagsmith_key_present() {
+  local key
+  key=$(doppler secrets get FLAGSMITH_ENVIRONMENT_KEY -p soleur -c prd --plain 2>/dev/null) || {
+    echo "FATAL: failed to read FLAGSMITH_ENVIRONMENT_KEY from Doppler soleur/prd" >&2
+    return 4
+  }
+  if [[ -z "${key//[[:space:]]/}" ]]; then
+    echo "FATAL: FLAGSMITH_ENVIRONMENT_KEY is empty or missing in Doppler soleur/prd — refusing to set ${ENV_VAR}=1" >&2
+    return 4
+  fi
+  return 0
+}
+
+# Compute desired Doppler mirror value ("1" or "0") for an ORG_MIRROR_FLAGS --org flip.
+# Outputs ONLY "1" or "0" on stdout (diagnostics go to stderr). Fail-closed to "1" whenever
+# any org remains, role-prd or env default is true in either env, or state cannot be read cleanly.
+compute_org_mirror_value() {
+  local action="$1" new_orgs="$2" flag="$3"
+  if [[ "$action" == "on" ]]; then
+    printf '1'
+    return 0
+  fi
+  if [[ -n "$new_orgs" ]]; then
+    printf '1'
+    return 0
+  fi
+  local feat_id seg_prd_id dev_state prd_state
+  feat_id=$(resolve_feature_id "$flag" 2>/dev/null) || {
+    echo "WARN: unable to resolve feature '$flag' for role-prd check; keeping ${ENV_VAR}=1 (fail-closed)" >&2
+    printf '1'
+    return 0
+  }
+  seg_prd_id=$(resolve_segment_id "role-prd" 2>/dev/null) || {
+    echo "WARN: unable to resolve segment 'role-prd'; keeping ${ENV_VAR}=1 (fail-closed)" >&2
+    printf '1'
+    return 0
+  }
+  dev_state=$(read_segment_state_strict "$FLAGSMITH_ENV_DEV_ID" "$feat_id" "$seg_prd_id") || {
+    echo "WARN: unable to read role-prd in dev env; keeping ${ENV_VAR}=1 (fail-closed)" >&2
+    printf '1'
+    return 0
+  }
+  prd_state=$(read_segment_state_strict "$FLAGSMITH_ENV_PRD_ID" "$feat_id" "$seg_prd_id") || {
+    echo "WARN: unable to read role-prd in prd env; keeping ${ENV_VAR}=1 (fail-closed)" >&2
+    printf '1'
+    return 0
+  }
+  if [[ "$dev_state" == "true" || "$prd_state" == "true" || "$dev_state" == "env-default-true" || "$prd_state" == "env-default-true" ]]; then
+    printf '1'
+    return 0
+  fi
+  if [[ ( "$dev_state" == "false" || "$dev_state" == "missing" ) && ( "$prd_state" == "false" || "$prd_state" == "missing" ) ]]; then
+    printf '0'
+    return 0
+  fi
+  echo "WARN: unexpected role-prd state (dev=${dev_state}, prd=${prd_state}); keeping ${ENV_VAR}=1 (fail-closed)" >&2
+  printf '1'
+  return 0
+}
+
+# Compute desired Doppler mirror value ("1" or "0") for an ORG_MIRROR_FLAGS `role=prd off` flip.
+# Symmetric to compute_org_mirror_value: outputs ONLY "1" or "0" on stdout (diagnostics to stderr).
+# Clears to "0" ONLY when `<flag>-orgs` is authoritatively absent or has zero org conditions;
+# fails closed to "1" on any remaining org or any Flagsmith API / JSON parse error.
+compute_role_prd_off_mirror_value() {
+  local flag="$1" seg_name="${1}-orgs" segs_json seg_id seg_json org_count
+  segs_json=$(fs_api "${FLAGSMITH_API}/projects/${FLAGSMITH_PROJECT_ID}/segments/" 2>/dev/null) || {
+    echo "WARN: unable to list segments for ${seg_name} check; keeping ${ENV_VAR}=1 (fail-closed)" >&2
+    printf '1'
+    return 0
+  }
+  seg_id=$(printf '%s' "$segs_json" | python3 -c '
+import json, sys
+target = sys.argv[1]
+d = json.load(sys.stdin)
+if not isinstance(d, dict) or not isinstance(d.get("results"), list):
+    sys.exit(3)
+for s in d["results"]:
+    if s.get("name") == target:
+        print(s["id"])
+        sys.exit(0)
+print("ABSENT")
+' "$seg_name" 2>/dev/null) || {
+    echo "WARN: unable to parse segments list for ${seg_name}; keeping ${ENV_VAR}=1 (fail-closed)" >&2
+    printf '1'
+    return 0
+  }
+  if [[ "$seg_id" == "ABSENT" ]]; then
+    printf '0'
+    return 0
+  fi
+  [[ "$seg_id" =~ ^[0-9]+$ ]] || {
+    echo "WARN: unexpected segment id for ${seg_name}; keeping ${ENV_VAR}=1 (fail-closed)" >&2
+    printf '1'
+    return 0
+  }
+  seg_json=$(fs_api "${FLAGSMITH_API}/projects/${FLAGSMITH_PROJECT_ID}/segments/${seg_id}/" 2>/dev/null) || {
+    echo "WARN: unable to read segment ${seg_name} (id=${seg_id}); keeping ${ENV_VAR}=1 (fail-closed)" >&2
+    printf '1'
+    return 0
+  }
+  org_count=$(printf '%s' "$seg_json" | python3 -c '
+import json, sys
+seg = json.load(sys.stdin)
+conds = seg["rules"][0]["rules"][0]["conditions"]
+if not isinstance(conds, list):
+    sys.exit(3)
+print(len(conds))
+' 2>/dev/null) || {
+    echo "WARN: unable to parse ${seg_name} rules; keeping ${ENV_VAR}=1 (fail-closed)" >&2
+    printf '1'
+    return 0
+  }
+  if [[ "$org_count" == "0" ]]; then
+    printf '0'
+    return 0
+  fi
+  printf '1'
+  return 0
+}
+
+apply_org_doppler_mirror() {
+  local val="$1"
+  echo "→ Doppler org mirror: setting ${ENV_VAR}=${val} in soleur/dev…"
+  doppler_mirror dev "$val" || { echo "Doppler dev write/read-back FAILED" >&2; return 4; }
+  echo "→ Doppler org mirror: setting ${ENV_VAR}=${val} in soleur/prd…"
+  doppler_mirror prd "$val" || { echo "Doppler prd write/read-back FAILED (soleur/dev already set to ${val} — re-run this command or reconcile soleur/prd manually)" >&2; return 4; }
+  return 0
 }
 
 # The single gate every write arm passes (role, --org, --detach-shared). The ack
@@ -586,9 +776,10 @@ fi
 # When --org is provided, target the feature's OWN segment `<flag>-orgs` (NOT the
 # shared org-targeted segment): provision it (segment + ON override both envs), then
 # add/remove the org's EQUAL orgId condition, then re-verify by EVALUATING the flag
-# for the target org (must be enabled) and a control org (must be disabled). No Doppler
-# mirror — per-org segment membership is invisible to the FLAG_* env-var fallback
-# (ADR-038/ADR-043: a per-org-only flag falls back OFF on a Flagsmith outage).
+# for the target org (must be enabled) and a control org (must be disabled). Ordinary
+# flags skip Doppler mirroring (ADR-038/ADR-043); opt-in ORG_MIRROR_FLAGS flags
+# (e.g. credential-broker, #13946 D1(i) / CTO-3) mirror to both soleur/dev and
+# soleur/prd (pre-PUT on enable, post-PUT fail-closed on disable).
 if [[ "$TARGET_TYPE" == "org" ]]; then
   SEG_NAME="${FLAG}-orgs"
   echo "→ Per-feature org segment: $SEG_NAME"
@@ -634,18 +825,51 @@ print(','.join(orgs))
   echo "→ Proposed: $VALUE orgId $TARGET_ORG (control: $CONTROL_ORG)"
   echo "→ New membership:"
   if [[ -z "$NEW_ORGS" ]]; then echo "  (empty — feature OFF for all via $SEG_NAME)"; else echo "$NEW_ORGS" | tr ',' '\n' | sed 's/^/  /'; fi
+  if is_org_mirror_flag "$FLAG"; then
+    PLANNED_MIRROR=$(compute_org_mirror_value "$VALUE" "$NEW_ORGS" "$FLAG")
+    if [[ "$VALUE" == "on" ]]; then
+      echo "  + Doppler org mirror: ${ENV_VAR}=${PLANNED_MIRROR} in soleur/dev AND soleur/prd (verified FLAGSMITH_ENVIRONMENT_KEY in prd; written + read back BEFORE Flagsmith PUT)"
+    else
+      echo "  + Doppler org mirror: ${ENV_VAR}=${PLANNED_MIRROR} in soleur/dev AND soleur/prd (written + read back AFTER Flagsmith PUT + eval-verify)"
+    fi
+  fi
 
   if [[ $DRY_RUN -eq 1 ]]; then
-    echo "(dry-run — would provision $SEG_NAME (+ON override both envs), set membership above, then eval-verify; exiting 0 without mutation)"
+    if is_org_mirror_flag "$FLAG"; then
+      if [[ "$VALUE" == "on" ]]; then
+        echo "(dry-run — would verify FLAGSMITH_ENVIRONMENT_KEY, mirror ${ENV_VAR}=${PLANNED_MIRROR} to Doppler dev/prd, then provision $SEG_NAME (+ON override both envs), set membership above, and eval-verify; exiting 0 without mutation)"
+      else
+        echo "(dry-run — would provision $SEG_NAME (+ON override both envs), set membership above, eval-verify, then mirror ${ENV_VAR}=${PLANNED_MIRROR} to Doppler dev/prd; exiting 0 without mutation)"
+      fi
+    else
+      echo "(dry-run — would provision $SEG_NAME (+ON override both envs), set membership above, then eval-verify; exiting 0 without mutation)"
+    fi
     exit 0
   fi
   gate_or_confirm
 
-  # Append-before-flip: WORM audit precedes the first Flagsmith mutation (provision).
+  # Read-only pre-flight before WORM audit append so a missing key never writes an orphan audit row.
+  if is_org_mirror_flag "$FLAG" && [[ "$VALUE" == "on" ]]; then
+    echo "→ Verifying FLAGSMITH_ENVIRONMENT_KEY in Doppler soleur/prd…"
+    verify_prd_flagsmith_key_present || exit 4
+  fi
+
+  # Append-before-flip: WORM audit precedes the first mutation.
   audit_append "org:$TARGET_ORG"
 
+  # D1(i) & CPO P6-a limb (3) (CTO-2 / CTO-3): on enable of an ORG_MIRROR_FLAGS flag,
+  # set+read-back Doppler mirror=1 in dev and prd BEFORE mutating Flagsmith so no window runs with mirror=0.
+  if is_org_mirror_flag "$FLAG" && [[ "$VALUE" == "on" ]]; then
+    apply_org_doppler_mirror "1" || exit 4
+  fi
+
   echo "→ Provisioning $SEG_NAME (segment + ON override both envs)…"
-  ORG_SEG_ID=$(provision_feature_segment "$FLAG") || exit 3
+  ORG_SEG_ID=$(provision_feature_segment "$FLAG") || {
+    if is_org_mirror_flag "$FLAG" && [[ "$VALUE" == "on" ]]; then
+      echo "WARN: Flagsmith provision failed AFTER ${ENV_VAR}=1 was written to Doppler dev/prd (fail-closed; re-run to converge or flip off to reset)." >&2
+    fi
+    exit 3
+  }
 
   # Re-read immediately before the PUT to shrink the read-modify-write window (P1-1),
   # then rebuild the conditions from the fresh read + target delta.
@@ -716,9 +940,24 @@ print('  updated segment id=' + str(seg['id']))
   }
   echo "  ✓ control $CONTROL_ORG: enabled=$GOT_CONTROL"
 
+  # D1(i) (CTO-3): on disable of an ORG_MIRROR_FLAGS flag, recompute membership from the
+  # Flagsmith PUT response ($RESP) and clear Doppler to 0 only when no org and no role-prd override remains.
+  if is_org_mirror_flag "$FLAG" && [[ "$VALUE" == "off" ]]; then
+    POST_ORGS=$(printf '%s' "$RESP" | python3 -c "
+import json, sys
+seg = json.load(sys.stdin)
+print(','.join(c['value'] for c in seg['rules'][0]['rules'][0]['conditions']))
+") || { echo "WARN: failed to parse post-PUT membership; keeping ${ENV_VAR}=1 (fail-closed)" >&2; POST_ORGS="non-empty-fail-closed"; }
+    TARGET_MIRROR=$(compute_org_mirror_value "off" "$POST_ORGS" "$FLAG")
+    apply_org_doppler_mirror "$TARGET_MIRROR" || exit 4
+  fi
+
   echo
   echo "✓ Done. $SEG_NAME membership updated + flag eval-verified. Segment changes are"
   echo "  immediate; edge eval propagation completes within seconds."
+  if is_org_mirror_flag "$FLAG" && [[ "$VALUE" == "on" ]]; then
+    echo "⚠ NOTE: ${ENV_VAR}=1 was mirrored to Doppler, but already-running containers keep their boot-time env until redeployed."
+  fi
   exit 0
 fi
 
@@ -754,30 +993,67 @@ fi
 # --- proposed delta --------------------------------------------------------
 echo "→ Proposed: $FLAG / role=$ROLE → $VALUE (in BOTH dev and prd envs)"
 if [[ "$ROLE" == "prd" ]]; then
-  echo "  + Doppler mirror: ${ENV_VAR}=$([[ "$VALUE" == "on" ]] && echo 1 || echo 0)  in soleur/dev AND soleur/prd"
+  if is_org_mirror_flag "$FLAG" && [[ "$VALUE" == "off" ]]; then
+    PLANNED_ROLE_MIRROR=$(compute_role_prd_off_mirror_value "$FLAG")
+  else
+    PLANNED_ROLE_MIRROR=$([[ "$VALUE" == "on" ]] && echo 1 || echo 0)
+  fi
+  echo "  + Doppler mirror: ${ENV_VAR}=${PLANNED_ROLE_MIRROR}  in soleur/dev AND soleur/prd"
   echo "    (replacing $(doppler secrets get $ENV_VAR -p soleur -c prd --plain 2>/dev/null || echo unset) / $(doppler secrets get $ENV_VAR -p soleur -c dev --plain 2>/dev/null || echo unset))"
 fi
 
 gate_or_confirm
 
+# Read-only pre-flight before WORM audit append so a missing key never writes an orphan audit row.
+if [[ "$ROLE" == "prd" && "$VALUE" == "on" ]] && is_org_mirror_flag "$FLAG"; then
+  echo "→ Verifying FLAGSMITH_ENVIRONMENT_KEY in Doppler soleur/prd…"
+  verify_prd_flagsmith_key_present || exit 4
+fi
+
 # --- audit append (WORM) ---------------------------------------------------
 audit_append "role:$ROLE"
 
+# For ORG_MIRROR_FLAGS on role=prd on, write + read back Doppler mirror=1 BEFORE mutating Flagsmith
+# so no fail-open window runs with mirror=0 (symmetric with --org on, CTO-3).
+if [[ "$ROLE" == "prd" && "$VALUE" == "on" ]] && is_org_mirror_flag "$FLAG"; then
+  apply_org_doppler_mirror "1" || exit 4
+fi
+
 # --- write Flagsmith (both envs) -------------------------------------------
 echo "→ Writing Flagsmith dev env…"
-flip_segment_in_env "$FLAGSMITH_ENV_DEV_ID" "$FEATURE_ID" "$SEG_TARGET" "$PROPOSED_ENABLED"
+flip_segment_in_env "$FLAGSMITH_ENV_DEV_ID" "$FEATURE_ID" "$SEG_TARGET" "$PROPOSED_ENABLED" || {
+  if [[ "$ROLE" == "prd" && "$VALUE" == "on" ]] && is_org_mirror_flag "$FLAG"; then
+    echo "WARN: Flagsmith dev write failed AFTER ${ENV_VAR}=1 was written to Doppler dev/prd (fail-closed; re-run to converge or flip off to reset)." >&2
+  fi
+  exit 3
+}
 echo "→ Writing Flagsmith prd env…"
-flip_segment_in_env "$FLAGSMITH_ENV_PRD_ID" "$FEATURE_ID" "$SEG_TARGET" "$PROPOSED_ENABLED"
+flip_segment_in_env "$FLAGSMITH_ENV_PRD_ID" "$FEATURE_ID" "$SEG_TARGET" "$PROPOSED_ENABLED" || {
+  if [[ "$ROLE" == "prd" && "$VALUE" == "on" ]] && is_org_mirror_flag "$FLAG"; then
+    echo "WARN: Flagsmith prd write failed AFTER ${ENV_VAR}=1 was written to Doppler dev/prd (fail-closed; re-run to converge or flip off to reset)." >&2
+  fi
+  exit 3
+}
 
 # --- mirror Doppler (only on prd flips) -------------------------------------
 if [[ "$ROLE" == "prd" ]]; then
-  DOPPLER_VAL=$([[ "$VALUE" == "on" ]] && echo 1 || echo 0)
-  echo "→ Doppler: setting ${ENV_VAR}=${DOPPLER_VAL} in soleur/dev…"
-  doppler_mirror dev "$DOPPLER_VAL" || { echo "Doppler dev write FAILED" >&2; exit 4; }
-  echo "→ Doppler: setting ${ENV_VAR}=${DOPPLER_VAL} in soleur/prd…"
-  doppler_mirror prd "$DOPPLER_VAL" || { echo "Doppler prd write FAILED (dev already updated — manual fix needed)" >&2; exit 4; }
+  if is_org_mirror_flag "$FLAG"; then
+    if [[ "$VALUE" == "off" ]]; then
+      DOPPLER_VAL=$(compute_role_prd_off_mirror_value "$FLAG")
+      apply_org_doppler_mirror "$DOPPLER_VAL" || exit 4
+    fi
+  else
+    DOPPLER_VAL=$([[ "$VALUE" == "on" ]] && echo 1 || echo 0)
+    echo "→ Doppler: setting ${ENV_VAR}=${DOPPLER_VAL} in soleur/dev…"
+    doppler_mirror dev "$DOPPLER_VAL" || { echo "Doppler dev write/read-back FAILED" >&2; exit 4; }
+    echo "→ Doppler: setting ${ENV_VAR}=${DOPPLER_VAL} in soleur/prd…"
+    doppler_mirror prd "$DOPPLER_VAL" || { echo "Doppler prd write/read-back FAILED (dev already updated — manual fix needed)" >&2; exit 4; }
+  fi
 fi
 
 echo
 echo "✓ Done. Cache TTL is 30s per role — propagation per replica completes within 30s."
+if [[ "$ROLE" == "prd" && "$VALUE" == "on" ]] && is_org_mirror_flag "$FLAG"; then
+  echo "⚠ NOTE: ${ENV_VAR}=1 was mirrored to Doppler, but already-running containers keep their boot-time env until redeployed."
+fi
 exit 0

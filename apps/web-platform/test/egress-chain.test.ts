@@ -79,6 +79,7 @@ import {
   isEgressChainLive,
   markChainDead,
   MAX_CHANNEL_IN_FLIGHT_REQUESTS,
+  MAX_CONCURRENT_EGRESS_CHAINS,
   noteRouteLatched,
   READY_TIMEOUT_MS,
   reapOrphanEgressChains,
@@ -1727,5 +1728,150 @@ describe("Gate B-3 item 13(b): zero heap/diagnostic flags and NODE_OPTIONS exclu
     expect(s.args.filter((a) => /^--(heapsnapshot|report|diagnostic-report)/i.test(a))).toEqual([]);
     expect(HOOK_ENV_KEYS as readonly string[]).not.toContain("NODE_OPTIONS");
     expect(s.options.env.NODE_OPTIONS).toBeUndefined();
+  });
+});
+
+// ---------------------------------------------------------------------------------------------------------------------------
+// PR-3d1: Host-wide concurrent chain cap (CTO-1, #13946 item 8a)
+// ---------------------------------------------------------------------------------------------------------------------------
+
+describe("host-wide concurrent chain cap (CTO-1, #13946 item 8a)", () => {
+  const cid = (n: number) => `00000003-0000-4000-8000-${String(n).padStart(12, "0")}`;
+
+  it("exports MAX_CONCURRENT_EGRESS_CHAINS = 4, admits 4 live chains, and refuses a 5th before makeChainDir/mint with zero extra telemetry keys", async () => {
+    expect(MAX_CONCURRENT_EGRESS_CHAINS).toBe(4);
+    for (let i = 1; i <= 4; i += 1) {
+      await live(world, { conversationId: cid(i) });
+    }
+    const mintCallsBefore = world.mint.mock.calls.length;
+    const dirsBefore = dirsUnder(world);
+    const spawnCallsBefore = world.spawns.length;
+    const statfsType = vi.fn(() => world.statfsType);
+    logged.length = 0;
+    vi.mocked(reportSilentFallback).mockClear();
+
+    const fifth = await settle(spawnEgressChain(input(world, { conversationId: cid(5) }), { ...world.io(), statfsType }));
+    expect(fifth).toEqual({ ok: false, stage: "spawn-failed" });
+    expect(statfsType).not.toHaveBeenCalled();
+    expect(world.mint.mock.calls.length).toBe(mintCallsBefore);
+    expect(dirsUnder(world)).toEqual(dirsBefore);
+    expect(world.spawns.length).toBe(spawnCallsBefore);
+    expect(egressChainStatus(cid(5))).toMatchObject({ state: "ended", cause: "refused", stage: "spawn-failed" });
+
+    // Strict closed key set on spawn-step-failed (no cap / active_chains leakage)
+    const stepWarns = logged.filter((l) => l.level === "warn" && l.obj.op === "spawn-step-failed");
+    expect(stepWarns).toHaveLength(1);
+    expect(Object.keys(stepWarns[0].obj).sort()).toEqual(["feature", "op", "session", "step"]);
+    expect(stepWarns[0].obj).toEqual({ feature: "egress-chain", op: "spawn-step-failed", session: cid(5), step: "chain-cap" });
+
+    // Strict closed key set on chain-refused (no new Sentry fields; DPIA r3 invariant)
+    const refused = refusedEvents();
+    expect(refused).toHaveLength(1);
+    expect(Object.keys(refused[0]).sort()).toEqual(["extra", "feature", "fingerprint", "message", "op", "tags"]);
+    expect(refused[0]).toEqual({
+      feature: "egress-chain",
+      op: "chain-refused",
+      message: "egress chain refused",
+      tags: { stage: "spawn-failed" },
+      fingerprint: ["egress-chain-refused", "spawn-failed"],
+      extra: { conversationId: cid(5) },
+    });
+  });
+
+  it("ignores ended and disposing tombstones when counting active chains", async () => {
+    // 4 ended tombstones (2 disposed, 2 refused) must not block new chains.
+    await live(world, { conversationId: cid(1) });
+    await live(world, { conversationId: cid(2) });
+    disposeEgressChain(cid(1), "web-off");
+    disposeEgressChain(cid(2), "token-expiry");
+    refuseEgressChain(cid(3), "scope-empty");
+    refuseEgressChain(cid(4), "b1-refused", { workspaceId: "ws-1", condition: "store-absent" });
+
+    for (let i = 5; i <= 8; i += 1) {
+      await live(world, { conversationId: cid(i) });
+    }
+    expect(isEgressChainLive(cid(8))).toBe(true);
+
+    // While cid(5) is mid-dispose (state === "disposing"), only 3 chains remain active so cid(9) is admitted.
+    // Capture observations inside world.kill (disposeEgressChain catches throws) and assert outside.
+    let stateAtKill: string | undefined;
+    let reentrantState: string | undefined;
+    let reentrantPromise: ReturnType<typeof spawnEgressChain> | null = null;
+    const realKill = world.kill.bind(world);
+    let triggered = false;
+    world.kill = (pid: number, signal: string) => {
+      realKill(pid, signal);
+      if (!triggered) {
+        triggered = true;
+        stateAtKill = egressChainStatus(cid(5))?.state;
+        reentrantPromise = spawnEgressChain(input(world, { conversationId: cid(9) }), world.io());
+        reentrantState = egressChainStatus(cid(9))?.state;
+      }
+    };
+    disposeEgressChain(cid(5), "web-off");
+    expect(triggered).toBe(true);
+    expect(stateAtKill).toBe("disposing");
+    expect(reentrantState).toBe("starting");
+    expect(reentrantPromise).not.toBeNull();
+    const reentrantOutcome = await settle(reentrantPromise!);
+    expect(reentrantOutcome).toMatchObject({ ok: true });
+    expect(isEgressChainLive(cid(9))).toBe(true);
+  });
+
+  it("allows same-conversation re-spawn to supersede its own slot while at the 4-chain cap", async () => {
+    for (let i = 1; i <= 4; i += 1) {
+      await live(world, { conversationId: cid(i) });
+    }
+    const priorGen = egressChainStatus(cid(2))!.generation;
+    const resp = await settle(spawnEgressChain(input(world, { conversationId: cid(2) }), world.io()));
+    expect(resp).toMatchObject({ ok: true });
+    expect(egressChainStatus(cid(2))!.generation).toBeGreaterThan(priorGen);
+    expect(isEgressChainLive(cid(2))).toBe(true);
+  });
+
+  it("admits at most 4 chains under concurrent Promise.all burst of 6 distinct conversations", async () => {
+    const outcomes = await settle(
+      Promise.all([1, 2, 3, 4, 5, 6].map((i) => spawnEgressChain(input(world, { conversationId: cid(i) }), world.io()))),
+    );
+    const okCount = outcomes.filter((o) => o.ok).length;
+    const refused = outcomes.filter((o) => !o.ok);
+    expect(okCount).toBe(4);
+    expect(refused).toEqual([
+      { ok: false, stage: "spawn-failed" },
+      { ok: false, stage: "spawn-failed" },
+    ]);
+    expect(world.mint).toHaveBeenCalledTimes(4);
+    expect(logged.filter((l) => l.obj.op === "spawn-step-failed" && l.obj.step === "chain-cap")).toHaveLength(2);
+  });
+
+  it("recovers on next cold dispatch once a slot frees, and honors ioOverrides.maxConcurrentChains", async () => {
+    const customIo = () => ({ ...world.io(), maxConcurrentChains: 2 });
+    await expect(settle(spawnEgressChain(input(world, { conversationId: cid(1) }), customIo()))).resolves.toMatchObject({ ok: true });
+    await expect(settle(spawnEgressChain(input(world, { conversationId: cid(2) }), customIo()))).resolves.toMatchObject({ ok: true });
+
+    // 3rd conversation refused while cap=2 is full.
+    await expect(settle(spawnEgressChain(input(world, { conversationId: cid(3) }), customIo()))).resolves.toEqual({
+      ok: false,
+      stage: "spawn-failed",
+    });
+
+    // Dispose 1 slot -> previously refused conversation succeeds on next cold dispatch.
+    disposeEgressChain(cid(1), "session-end");
+    await expect(settle(spawnEgressChain(input(world, { conversationId: cid(3) }), customIo()))).resolves.toMatchObject({ ok: true });
+    expect(isEgressChainLive(cid(3))).toBe(true);
+  });
+
+  it("handles undefined maxConcurrentChains by falling back to 4, and fails closed on NaN or Infinity", async () => {
+    for (const badCap of [Number.NaN, Number.POSITIVE_INFINITY]) {
+      const out = await settle(spawnEgressChain(input(world, { conversationId: cid(99) }), { ...world.io(), maxConcurrentChains: badCap }));
+      expect(out).toEqual({ ok: false, stage: "spawn-failed" });
+    }
+    for (let i = 1; i <= 4; i += 1) {
+      await live(world, { conversationId: cid(i) });
+    }
+    const fifth = await settle(
+      spawnEgressChain(input(world, { conversationId: cid(5) }), { ...world.io(), maxConcurrentChains: undefined }),
+    );
+    expect(fifth).toEqual({ ok: false, stage: "spawn-failed" });
   });
 });

@@ -257,6 +257,7 @@ plugins/soleur/test/fixture-relative-assert.test.sh	38593	measured
 plugins/soleur/test/flag-detach-shared.test.sh	8142	measured
 plugins/soleur/test/flag-org-scoping-pr2.test.sh	4263	measured
 plugins/soleur/test/flagsmith-stdin-config.test.sh	159	measured
+plugins/soleur/test/flip-credential-broker-org-mirror.test.sh	1740	floor
 plugins/soleur/test/flip-flag-map-parity.test.sh	13	measured
 plugins/soleur/test/flip-update-existing-override.test.sh	602	measured
 plugins/soleur/test/gdpr-gate-glob-liveness.test.sh	7	measured
