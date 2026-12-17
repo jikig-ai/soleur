@@ -475,6 +475,7 @@ scripts/cosign-verify-live-8037	11
 scripts/cpx22-invoice-reconcile-7431	2
 scripts/cron-artifact-age	12
 scripts/cwv-field-rum-9178	5
+scripts/decompose-check-latency-14041	1
 scripts/deploy-channel-first-run-log-13587	6
 scripts/deploy-script-tests-legs-8736	5
 scripts/derive-app-domain-base	3
