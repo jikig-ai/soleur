@@ -540,6 +540,13 @@ s3_req() {
     luks-web)     bucket="$LUKS_WEB_BUCKET" ;;
     *) die 2 "reason=bad-slot" ;;
   esac
+  # No `--path-as-is`: curl >= 8.x refuses it with `--aws-sigv4` (exit 43, every request read as
+  # 000; #13199 P6 H4, 2026-12-17). Instead the path is refused here if it holds a `.` or `..`
+  # segment, so curl's dot-segment squashing can never change what is signed or sent.
+  local path_only="${path_q%%\?*}"
+  case "/${bucket}${path_only}/" in
+    */./*|*/../*) die 2 "reason=dot-segment-path" ;;
+  esac
   url="${host}/${bucket}${path_q}"
   cfg_f="$("$T_MKTEMP" "${SHM_WORK}/curl-cfg.XXXXXXXX")"
   "$T_CHMOD" 0600 "$cfg_f"
@@ -558,7 +565,7 @@ s3_req() {
     method_args=(-X "$method")
   fi
   local -a curl_args=(
-    --disable --globoff --path-as-is --proto '=https' --proto-redir '=https' --noproxy '*'
+    --disable --globoff --proto '=https' --proto-redir '=https' --noproxy '*'
     --silent --connect-timeout 10 --max-time 120 --aws-sigv4 'aws:amz:auto:s3'
     -K /dev/fd/3
     "${method_args[@]}"
