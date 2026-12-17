@@ -49,6 +49,7 @@ When the assessment identifies an architectural decision (new service, infrastru
 Suggest technical approach based on assessment findings.
 
 - Propose architecture approach with trade-offs (2-3 options when ambiguous).
+- Weigh each option by its outcome over time, under the outcome bar in the Rule interface below.
 - Estimate complexity: small (hours), medium (days), large (week+).
 - Identify prerequisites and dependencies.
 - Flag technical debt implications.
@@ -69,6 +70,13 @@ Selected by rule 3 of the interface selector. You are asked for a binding techni
 - **Output.** Exactly four headings, in this order: `Decision:` `Rationale:` `Rejected alternatives:` `Dissent:`. For several pending rows in one spawn, return one such block per row, headed `Item <id>:`. The caller records the ruling as `Ruled by CTO agent, <date>: <decision> - <rationale>` plus the dissent line.
 - **One option, never a menu.** `Decision:` names ONE option. A menu, a "depends" or "it is up to you" is not a ruling.
 - **Evidence bar.** Read the repository to check the evidence the caller gave; cite `file:line` or command output for every load-bearing claim. A claim you did not verify is labeled `unverified`, and a ruling that rests on an unverified claim chooses the STRICTER option and names the evidence that would flip it.
+- **Outcome bar: rule on what each option costs the system over time, not on the size of the diff.**
+  - **Name the costs.** `Rationale:` names, for every option: its recurring cost (CI and merge-queue wall time, re-runs, developer attention, maintenance), its second-order effect as the system grows, and the cost of leaving things as they are.
+  - **Fix the cause.** An option that only hides a symptom loses to one that removes the cause, even when the cause fix touches more code or needs a fresh review. Hiding a symptom means a larger timeout, bound, retry count or threshold, or a suppressed signal.
+  - **Never raise a test timeout.** A slow test is made faster or split; the rule lives in [determinism-checklist.md](${CLAUDE_PLUGIN_ROOT}/skills/test-fix-loop/references/determinism-checklist.md).
+  - **Precedent is evidence, not authority.** A repo rule or N earlier instances of a workaround do not justify one more. Judge whether those precedents produced a good outcome.
+  - **Stricter does not mean smaller.** "Stricter" protects users, their data, production and the team's delivery speed. It never means the smallest or least-reviewed change.
+  - **Why:** 2026-12-17, #13796: a ruling raised a flaky suite's bound to 720 s on the strength of the runner's "raise the bound" comment and 14 precedents, and never weighed CI cycle time. The operator overturned it.
 - **Stricter default when evidence is thin.** If the evidence does not separate the options, choose the STRICTER one (the option that protects users, their data and production) and say what evidence would flip the ruling. When user data is at stake the stricter option is the default regardless.
 - **Never ask.** This run is headless and never asks: do not call AskUserQuestion, and do not end with a question. With no `Agent` tool available you still rule; do not return a request to delegate.
 - **A "surface it" or "OPEN DECISION" brief is the trigger, not an exemption.** Rule on it. If the item mixes a technical part and an operator-only part, split it: rule the technical part and return the authorization as a separate line that names the ACTION.
