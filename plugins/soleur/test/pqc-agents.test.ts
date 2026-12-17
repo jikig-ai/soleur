@@ -19,6 +19,9 @@ import { describe, expect, test } from "bun:test";
 import { existsSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { PLUGIN_ROOT, parseComponent } from "./helpers";
+import { extractSection, stripHtmlComments } from "./lib/markdown-contract";
+
+export { extractSection, stripHtmlComments };
 
 export interface AgentContractFailure {
   agent: string;
@@ -52,69 +55,6 @@ interface AgentRule {
   pattern: RegExp;
   reason: string;
   mustNotMatch?: boolean;
-}
-
-/**
- * Strip HTML comments (both closed and unterminated trailing comments) outside inline
- * backtick code spans so commented-out directives cannot satisfy a contract while
- * inline code examples (such as `<!-- soleur-delegation v1 -->`) remain intact.
- */
-export function stripHtmlComments(markdown: string): string {
-  const placeholders: string[] = [];
-  const masked = markdown.replace(/`[^`\n]+`/g, (span) => {
-    const idx = placeholders.push(span) - 1;
-    return `\u0000CODE${idx}\u0000`;
-  });
-  let stripped = masked;
-  for (;;) {
-    const openIdx = stripped.indexOf("<!--");
-    if (openIdx === -1) break;
-    const closeIdx = stripped.indexOf("-->", openIdx + 4);
-    if (closeIdx === -1) {
-      stripped = stripped.slice(0, openIdx);
-      break;
-    }
-    stripped = stripped.slice(0, openIdx) + stripped.slice(closeIdx + 3);
-  }
-  return stripped.replace(/\u0000CODE(\d+)\u0000/g, (_m, i) => placeholders[Number(i)] ?? "");
-}
-
-/**
- * Extract the slice of a markdown document starting at a heading line matching `headingPrefix`
- * through the line before the next heading of equal or higher level (outside fenced blocks).
- */
-// window-assembly: extractSection — slices one target markdown heading through the next equal-or-higher-level heading (outside backtick code fences); used solely to narrow positive (!mustNotMatch) rules (fail-closed; cross-section relocation pinned by the cto.md Rule-interface mutation test), while negative mustNotMatch rules reject section scoping and scan the full rawBody.
-export function extractSection(markdown: string, headingPrefix: string): string {
-  const lines = markdown.split("\n");
-  const levelMatch = headingPrefix.match(/^(#{1,6})\s+/);
-  const targetLevel = levelMatch?.[1]?.length ?? 2;
-  let inFence = false;
-  let collecting = false;
-  const collected: string[] = [];
-
-  for (const line of lines) {
-    if (/^\s*```/.test(line)) {
-      inFence = !inFence;
-      if (collecting) collected.push(line);
-      continue;
-    }
-    if (!inFence) {
-      const heading = line.match(/^(#{1,6})\s+/);
-      const headingLevel = heading?.[1]?.length;
-      if (headingLevel !== undefined) {
-        if (!collecting && line.startsWith(headingPrefix)) {
-          collecting = true;
-          collected.push(line);
-          continue;
-        }
-        if (collecting && headingLevel <= targetLevel) {
-          break;
-        }
-      }
-    }
-    if (collecting) collected.push(line);
-  }
-  return collected.join("\n");
 }
 
 /**

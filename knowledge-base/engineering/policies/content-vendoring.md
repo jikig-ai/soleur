@@ -36,6 +36,7 @@ soleur-authored:
   - path: <repo-relative path inside the bundle>
     local-blob-sha: <local `git hash-object --no-filters` value>
     status: soleur-authored|soleur-authored-archived
+    # optional: last-verified: <YYYY-MM-DD> (per-item freshness; indented so it never shadows column-0 ADR-203 top-level last-verified)
 ---
 ```
 
