@@ -1,0 +1,397 @@
+import "./no-network.ts";
+
+import { describe, expect, test } from "bun:test";
+
+import { UTF8_ENCODER } from "../src/contracts.ts";
+import { runFactoryWorkflowEntrypoint, type CfRuntimeEnv } from "../src/cf-runtime.ts";
+import {
+  BoundedNonceStore,
+  verifyCanonicalHmacHeader,
+  type FactoryRunParams,
+  type WorkflowStepPort,
+} from "../src/workflow.ts";
+import {
+  FakeClock,
+  FakeR2Bucket,
+  InMemoryRunStateRepository,
+  InMemoryTelemetrySink,
+} from "./helpers.ts";
+
+/**
+ * Guard 1 wiring tests (plan Test Scenarios 12, 27, 28, 31; Guard 1 H2-H4): drive
+ * `runFactoryWorkflowEntrypoint` end to end with a scripted tunnel fetcher and
+ * assert which credentials actually reach the dispatch and reconcile requests.
+ */
+
+function synth(label: string, serial: string, fill: string): string {
+  return ["synthetic", label, serial, fill.repeat(12)].join("-");
+}
+
+const RUNNER_ID = synth("runner-access-id", "0001", "a");
+const RUNNER_ACCESS_SECRET = synth("runner-access-value", "0002", "b");
+const RUNNER_HMAC = synth("runner-dispatch-hmac", "0003", "c");
+const STAGING_ID = synth("staging-access-id", "0004", "d");
+const STAGING_ACCESS_SECRET = synth("staging-access-value", "0005", "e");
+const STAGING_HMAC = synth("staging-dispatch-hmac", "0006", "f");
+const CALLBACK_HMAC = synth("callback-hmac", "0007", "g");
+const SIX_CREDENTIAL_VALUES = [
+  RUNNER_ID,
+  RUNNER_ACCESS_SECRET,
+  RUNNER_HMAC,
+  STAGING_ID,
+  STAGING_ACCESS_SECRET,
+  STAGING_HMAC,
+];
+
+const RUNNER_VARS = [
+  "FACTORY_RUNNER_ACCESS_CLIENT_ID",
+  "FACTORY_RUNNER_ACCESS_CLIENT_SECRET",
+  "FACTORY_RUNNER_DISPATCH_HMAC_SECRET",
+] as const;
+
+const NOW_ISO = "2026-12-16T00:00:00.000Z";
+const PARAMS: FactoryRunParams = {
+  runId: "run-cred-001",
+  tenantId: "tenant-alpha",
+  projectId: "proj-001",
+  repoId: "repo-soleur",
+  stage: "implement",
+  stageAttempt: 1,
+  executionEpoch: 3,
+  opKey: "run-cred-001:implement:1:3",
+  timeoutMs: 60_000,
+};
+
+type EnvOverrides = Record<string, string | undefined>;
+
+function buildEnv(overrides: EnvOverrides = {}): CfRuntimeEnv {
+  const clock = new FakeClock(NOW_ISO);
+  const bucket = new FakeR2Bucket(clock);
+  const env = {
+    WORKER_ORIGIN: "https://soleur-factory-orchestrator-staging.soleur.workers.dev",
+    CALLBACK_HMAC_SECRET: CALLBACK_HMAC,
+    FACTORY_DISPATCH_HMAC_SECRET: STAGING_HMAC,
+    MAIN_GUARD_INTERNAL_SECRET: synth("main-guard-internal", "0008", "h"),
+    PRIVACY_HMAC_SECRET: synth("privacy-hmac", "0010", "j"),
+    REPAIR_ATTESTATION_SECRET: synth("repair-attestation", "0009", "i"),
+    FACTORY_SUPABASE_SERVICE_ROLE_KEY: synth("supabase-service-role", "0011", "k"),
+    FACTORY_STAGING_DISPATCH_URL: "https://dispatch-staging.soleur.ai/v1/dispatch",
+    FACTORY_STAGING_ACCESS_CLIENT_ID: STAGING_ID,
+    FACTORY_STAGING_ACCESS_CLIENT_SECRET: STAGING_ACCESS_SECRET,
+    FACTORY_RUNNER_ACCESS_CLIENT_ID: RUNNER_ID,
+    FACTORY_RUNNER_ACCESS_CLIENT_SECRET: RUNNER_ACCESS_SECRET,
+    FACTORY_RUNNER_DISPATCH_HMAC_SECRET: RUNNER_HMAC,
+    MAIN_GUARD_DO: {
+      idFromName: (name: string) => ({ name }),
+      get: () => ({ fetch: async () => new Response("{}", { status: 200 }) }),
+    },
+    CALLBACK_INBOX_DO: {
+      jurisdiction: () => ({
+        idFromName: (name: string) => ({ name }),
+        get: () => ({ fetch: async () => new Response(JSON.stringify({ ok: true }), { status: 200 }) }),
+      }),
+    },
+    FACTORY_WORKFLOW: {
+      create: async (opts: { readonly id: string }) => ({
+        id: opts.id,
+        sendEvent: async () => {},
+        terminate: async () => {},
+      }),
+      get: async (id: string) => ({ id, sendEvent: async () => {}, terminate: async () => {} }),
+    },
+    ARTIFACT_BUCKET: {
+      put: (k: string, v: string) => bucket.put(k, v),
+      get: (k: string) => bucket.get(k),
+      delete: (k: string | ReadonlyArray<string>) => bucket.delete(k),
+      list: (o?: { readonly prefix?: string; readonly cursor?: string; readonly limit?: number }) => bucket.list(o),
+    },
+    COMPOUNDING_QUEUE: { send: async () => {} },
+    ...overrides,
+  };
+  return env as unknown as CfRuntimeEnv;
+}
+
+interface CapturedRequest {
+  readonly url: string;
+  readonly path: string;
+  readonly headers: Record<string, string>;
+  readonly body: string;
+}
+
+/** Scripted tunnel fetcher keeping the raw header object (no Headers normalization). */
+function scriptedFetcher(respond: (req: CapturedRequest, index: number) => Response) {
+  const captured: CapturedRequest[] = [];
+  return {
+    captured,
+    fetcher: {
+      async fetch(input: Request | string, init?: RequestInit): Promise<Response> {
+        const url = String(input);
+        const req: CapturedRequest = {
+          url,
+          path: new URL(url).pathname,
+          headers: { ...(init?.headers as Record<string, string>) },
+          body: String(init?.body ?? ""),
+        };
+        captured.push(req);
+        return respond(req, captured.length - 1);
+      },
+    },
+  };
+}
+
+interface StepRecord {
+  readonly name: string;
+  readonly result: unknown;
+}
+
+/** Records every saved step result (step.do and waitForEvent), as Workflows persists them. */
+function recordingStep(opts: { readonly waitPayload?: unknown }): { readonly step: WorkflowStepPort; readonly records: StepRecord[] } {
+  const records: StepRecord[] = [];
+  const step: WorkflowStepPort = {
+    async do<T>(name: string, fn: () => Promise<T>): Promise<T> {
+      const result = await fn();
+      records.push({ name, result: structuredClone(result) });
+      return result;
+    },
+    async waitForEvent<T>(name: string, options: { readonly type: string; readonly timeout: string | number }) {
+      if (opts.waitPayload === undefined) {
+        const err = new Error(`Execution timed out waiting for event "${options.type}"`);
+        err.name = "WaitForEventTimeoutError";
+        throw err;
+      }
+      const evt = { payload: opts.waitPayload as T, timestamp: new Date(NOW_ISO), type: options.type };
+      records.push({ name, result: structuredClone(evt) });
+      return evt;
+    },
+  };
+  return { step, records };
+}
+
+async function seededRepo(): Promise<InMemoryRunStateRepository> {
+  const repo = new InMemoryRunStateRepository();
+  await repo.createRun({
+    runId: PARAMS.runId,
+    tenantId: PARAMS.tenantId,
+    projectId: PARAMS.projectId,
+    repoId: PARAMS.repoId,
+    status: "running",
+    stage: PARAMS.stage,
+    stageAttempt: PARAMS.stageAttempt,
+    executionEpoch: PARAMS.executionEpoch,
+    shipSubstate: "none",
+    retryCount: 0,
+    version: 1,
+    updatedAtIso: NOW_ISO,
+  });
+  return repo;
+}
+
+async function verifyCaptured(req: CapturedRequest, secret: string) {
+  return verifyCanonicalHmacHeader({
+    secret,
+    direction: "worker-to-runner",
+    method: "POST",
+    path: req.path,
+    timestampSec: req.headers["x-soleur-timestamp"] ?? "",
+    nonce: req.headers["x-soleur-nonce"] ?? "",
+    opKey: req.headers["soleur-op-key"] ?? "",
+    executionEpoch: req.headers["x-soleur-execution-epoch"] ?? "",
+    bodyBytes: UTF8_ENCODER.encode(req.body),
+    signatureHex: req.headers["x-soleur-signature"] ?? "",
+    nowMs: Number(req.headers["x-soleur-timestamp"]) * 1000,
+    nonceStore: new BoundedNonceStore(),
+  });
+}
+
+/** Guard 1 H4: step results carry the opKey (positive control) and no credential value. */
+function expectStepResultsClean(records: StepRecord[], extraValues: ReadonlyArray<string> = []): void {
+  const names = records.map((r) => r.name);
+  expect(names).toContain("dispatch-stage");
+  expect(names).toContain("commit-run-outcome");
+  const serialized = JSON.stringify(records);
+  expect(serialized).toContain(PARAMS.opKey);
+  for (const v of [...SIX_CREDENTIAL_VALUES, ...extraValues]) {
+    expect(v.length).toBeGreaterThanOrEqual(24);
+    expect(serialized.includes(v)).toBe(false);
+  }
+}
+
+const CALLBACK_PAYLOAD = {
+  runId: PARAMS.runId,
+  tenantId: PARAMS.tenantId,
+  projectId: PARAMS.projectId,
+  stage: PARAMS.stage,
+  stageAttempt: PARAMS.stageAttempt,
+  executionEpoch: PARAMS.executionEpoch,
+  opKey: PARAMS.opKey,
+  outcome: "succeeded",
+};
+
+describe("Guard 1 wiring: runFactoryWorkflowEntrypoint credential selection", () => {
+  test("Test 12 + H4: hetzner_tunnel dispatch 524 -> reconcile; both requests carry runner Access creds and verify only with the runner HMAC", async () => {
+    const telemetry = new InMemoryTelemetrySink();
+    const { captured, fetcher } = scriptedFetcher((req) => {
+      if (req.path === "/v1/dispatch") return new Response("edge timeout", { status: 524 });
+      return new Response(
+        JSON.stringify({ kind: "found_completed", opKey: PARAMS.opKey, outcome: "succeeded" }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    });
+    const { step, records } = recordingStep({});
+    const res = await runFactoryWorkflowEntrypoint(
+      buildEnv({
+        FACTORY_DISPATCH_MODE: "hetzner_tunnel",
+        FACTORY_RUNNER_TUNNEL_URL: "https://factory-runner-staging.soleur.ai/v1/dispatch",
+      }),
+      { payload: PARAMS, timestamp: new Date(NOW_ISO) },
+      step,
+      { telemetry, tunnelFetcher: fetcher, runRepoOverride: await seededRepo(), nowMs: () => Date.parse(NOW_ISO) },
+    );
+
+    expect(res.status).toBe("succeeded");
+    expect(captured.map((c) => c.path)).toEqual(["/v1/dispatch", "/v1/reconcile"]);
+    for (const req of captured) {
+      expect(req.url.startsWith("https://factory-runner-staging.soleur.ai/")).toBe(true);
+      expect(req.headers["cf-access-client-id"]).toBe(RUNNER_ID);
+      expect(req.headers["cf-access-client-secret"]).toBe(RUNNER_ACCESS_SECRET);
+      expect(await verifyCaptured(req, RUNNER_HMAC)).toEqual({ ok: true });
+      const wrong = await verifyCaptured(req, STAGING_HMAC);
+      expect(wrong.ok).toBe(false);
+      if (!wrong.ok) expect(wrong.reason).toBe("invalid_signature");
+    }
+    expectStepResultsClean(records);
+  });
+
+  test("Guard 1 H2: non-canonical runner values (interior spaces, non-ASCII printable) reach the dispatch verbatim", async () => {
+    const id = "synthetic runner id with spaces 0101 llllllllllll";
+    const accessValue = "synthetic-runner-zugang-ÄÖÜ-0102-mmmmmmmmmmmm";
+    const hmac = "synthetic-runner-hmac-é→✓-0103-nnnnnnnnnnnn";
+    const { captured, fetcher } = scriptedFetcher(() => new Response("{}", { status: 202 }));
+    const { step } = recordingStep({});
+    const res = await runFactoryWorkflowEntrypoint(
+      buildEnv({
+        FACTORY_DISPATCH_MODE: "hetzner_tunnel",
+        FACTORY_RUNNER_TUNNEL_URL: "https://factory-runner-staging.soleur.ai/v1/dispatch",
+        FACTORY_RUNNER_ACCESS_CLIENT_ID: id,
+        FACTORY_RUNNER_ACCESS_CLIENT_SECRET: accessValue,
+        FACTORY_RUNNER_DISPATCH_HMAC_SECRET: hmac,
+      }),
+      { payload: PARAMS, timestamp: new Date(NOW_ISO) },
+      step,
+      { tunnelFetcher: fetcher, runRepoOverride: await seededRepo(), nowMs: () => Date.parse(NOW_ISO) },
+    );
+    expect(res.status).toBe("timed_out");
+    expect(captured.length).toBe(1);
+    const dispatch = captured[0]!;
+    expect(dispatch.headers["cf-access-client-id"]).toBe(id);
+    expect(dispatch.headers["cf-access-client-secret"]).toBe(accessValue);
+    expect(await verifyCaptured(dispatch, hmac)).toEqual({ ok: true });
+  });
+
+  test("Test 27: staging_sink with a padded staging HMAC passes credentials byte-identical and never reads FACTORY_RUNNER_*", async () => {
+    const paddedHmac = `${STAGING_HMAC} `;
+    const env = buildEnv({ FACTORY_DISPATCH_HMAC_SECRET: paddedHmac }) as unknown as Record<string, unknown>;
+    let runnerReads = 0;
+    for (const name of RUNNER_VARS) {
+      Object.defineProperty(env, name, {
+        enumerable: true,
+        get() {
+          runnerReads += 1;
+          return synth("runner-never-read", "0099", "z");
+        },
+      });
+    }
+    const { captured, fetcher } = scriptedFetcher(() => new Response("{}", { status: 202 }));
+    const { step } = recordingStep({ waitPayload: CALLBACK_PAYLOAD });
+    const res = await runFactoryWorkflowEntrypoint(
+      env as unknown as CfRuntimeEnv,
+      { payload: PARAMS, timestamp: new Date(NOW_ISO) },
+      step,
+      { tunnelFetcher: fetcher, runRepoOverride: await seededRepo(), nowMs: () => Date.parse(NOW_ISO) },
+    );
+    expect(res.status).toBe("succeeded");
+    expect(captured.length).toBe(1);
+    const dispatch = captured[0]!;
+    expect(dispatch.url).toBe("https://dispatch-staging.soleur.ai/v1/dispatch");
+    expect(dispatch.headers["cf-access-client-id"]).toBe(STAGING_ID);
+    expect(dispatch.headers["cf-access-client-secret"]).toBe(STAGING_ACCESS_SECRET);
+    expect(await verifyCaptured(dispatch, paddedHmac)).toEqual({ ok: true });
+    expect((await verifyCaptured(dispatch, STAGING_HMAC)).ok).toBe(false);
+    expect(runnerReads).toBe(0);
+  });
+
+  test("Test 28 + H3 + H4: staging_sink regression with FACTORY_RUNNER_* set uses staging creds; saved step results hold no credential value", async () => {
+    const { captured, fetcher } = scriptedFetcher(() => new Response("{}", { status: 202 }));
+    const { step, records } = recordingStep({ waitPayload: CALLBACK_PAYLOAD });
+    const res = await runFactoryWorkflowEntrypoint(
+      buildEnv(),
+      { payload: PARAMS, timestamp: new Date(NOW_ISO) },
+      step,
+      { tunnelFetcher: fetcher, runRepoOverride: await seededRepo(), nowMs: () => Date.parse(NOW_ISO) },
+    );
+    expect(res.status).toBe("succeeded");
+    expect(captured.length).toBe(1);
+    const dispatch = captured[0]!;
+    expect(dispatch.headers["cf-access-client-id"]).toBe(STAGING_ID);
+    expect(dispatch.headers["cf-access-client-secret"]).toBe(STAGING_ACCESS_SECRET);
+    expect(await verifyCaptured(dispatch, STAGING_HMAC)).toEqual({ ok: true });
+    const runnerVerify = await verifyCaptured(dispatch, RUNNER_HMAC);
+    expect(runnerVerify).toEqual({ ok: false, reason: "invalid_signature" });
+    expectStepResultsClean(records);
+  });
+
+  test("Test 31: runner HMAC = CALLBACK_HMAC_SECRET -> runner_bridge_config_refused with names-only extra, no request sent", async () => {
+    const telemetry = new InMemoryTelemetrySink();
+    const { captured, fetcher } = scriptedFetcher(() => new Response("{}", { status: 202 }));
+    const { step, records } = recordingStep({});
+    await expect(
+      runFactoryWorkflowEntrypoint(
+        buildEnv({
+          FACTORY_DISPATCH_MODE: "hetzner_tunnel",
+          FACTORY_RUNNER_TUNNEL_URL: "https://factory-runner-staging.soleur.ai/v1/dispatch",
+          FACTORY_RUNNER_DISPATCH_HMAC_SECRET: CALLBACK_HMAC,
+        }),
+        { payload: PARAMS, timestamp: new Date(NOW_ISO) },
+        step,
+        { telemetry, tunnelFetcher: fetcher, runRepoOverride: await seededRepo(), nowMs: () => Date.parse(NOW_ISO) },
+      ),
+    ).rejects.toMatchObject({ reason: "runner_credentials_reused", statusCode: 503 });
+
+    expect(captured.length).toBe(0);
+    expect(records.length).toBe(0);
+    const refused = telemetry.events.filter((e) => e.event === "runner_bridge_config_refused");
+    expect(refused.length).toBe(1);
+    const evt = refused[0]!;
+    expect(evt.reason).toBe("runner_credentials_reused");
+    expect(evt.runId).toBe(PARAMS.runId);
+    expect(evt.extra).toEqual({
+      collidingVarA: "FACTORY_RUNNER_DISPATCH_HMAC_SECRET",
+      collidingVarB: "CALLBACK_HMAC_SECRET",
+    });
+    const dump = JSON.stringify(telemetry.events);
+    for (const v of [...SIX_CREDENTIAL_VALUES, CALLBACK_HMAC]) {
+      expect(dump.includes(v)).toBe(false);
+    }
+  });
+
+  test("hetzner_tunnel with a runner member unset -> runner_bridge_config_refused naming the variable only", async () => {
+    const telemetry = new InMemoryTelemetrySink();
+    const { captured, fetcher } = scriptedFetcher(() => new Response("{}", { status: 202 }));
+    const { step } = recordingStep({});
+    await expect(
+      runFactoryWorkflowEntrypoint(
+        buildEnv({
+          FACTORY_DISPATCH_MODE: "hetzner_tunnel",
+          FACTORY_RUNNER_TUNNEL_URL: "https://factory-runner-staging.soleur.ai/v1/dispatch",
+          FACTORY_RUNNER_ACCESS_CLIENT_SECRET: undefined,
+        }),
+        { payload: PARAMS, timestamp: new Date(NOW_ISO) },
+        step,
+        { telemetry, tunnelFetcher: fetcher, runRepoOverride: await seededRepo(), nowMs: () => Date.parse(NOW_ISO) },
+      ),
+    ).rejects.toMatchObject({ reason: "runner_credentials_not_configured", statusCode: 503 });
+    expect(captured.length).toBe(0);
+    const evt = telemetry.events.find((e) => e.event === "runner_bridge_config_refused");
+    expect(evt?.extra).toEqual({ variable: "FACTORY_RUNNER_ACCESS_CLIENT_SECRET" });
+  });
+});

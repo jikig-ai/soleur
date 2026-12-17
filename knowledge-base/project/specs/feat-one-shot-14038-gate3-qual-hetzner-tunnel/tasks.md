@@ -10,7 +10,55 @@ Out of scope: `docs/legal/**`, Eleventy legal mirrors, `LEGAL_DOC_SHAS`, `TC_VER
 
 - [ ] 1.1 Confirm a clean tree on `feat-one-shot-14038-gate3-qual-hetzner-tunnel`.
 - [ ] 1.2 Record the baseline with `bun test apps/factory-orchestrator/worker/` and `bash apps/factory-orchestrator/infra/main.test.sh`.
-- [ ] 1.3 List every Guard 1-4 row (mutation, its test name) here before GREEN (plan Phase 1).
+- [x] 1.3 List every Guard 1-4 row (mutation, its test name) here before GREEN (plan Phase 1).
+
+### Guard row -> test name (written before GREEN)
+
+Files: `B` = `apps/factory-orchestrator/worker/test/runner-tunnel-bridge.test.ts`, `W` = `test/cf-runtime-runner-credentials.test.ts`,
+`T` = `test/workflow-tunnel.test.ts`, `G` = `test/canonical-hmac-golden.test.ts`.
+
+| Guard row | Test name (file) |
+|---|---|
+| G1-1 | `Test 12 + H4: hetzner_tunnel dispatch 524 -> reconcile; ...` (W) |
+| G1-2 | `Test 12 + H4: ...` (W) — reconcile signature verifies with the runner HMAC, `invalid_signature` with the staging one |
+| G1-3 | `Guard 1 row 3: staging present, every runner value missing -> refused` (B); `Tests 2-3: <member> unset (staging present)` (B) |
+| G1-4 | `Tests 2-3: FACTORY_RUNNER_ACCESS_CLIENT_SECRET unset/empty string`, `Tests 2-3: FACTORY_RUNNER_DISPATCH_HMAC_SECRET unset/empty string` (B) |
+| G1-5 | `Test 16: runner HMAC = a distinct value + trailing newline (and leading space)` (B) |
+| G1-6 | `Test 17: runner HMAC = CALLBACK_HMAC_SECRET`; `Test 18: runner Access secret = MAIN_GUARD_INTERNAL_SECRET` (B) |
+| G1-7 | `Test 20: runner Access id = FACTORY_STAGING_ACCESS_CLIENT_ID`; `Test 20: runner Access secret = FACTORY_STAGING_ACCESS_CLIENT_SECRET` (B) |
+| G1-8 | `Test 26: ... unbound entries skipped`; `Test 26b: CALLBACK_HMAC_SECRET === FACTORY_DISPATCH_HMAC_SECRET ...` (B) |
+| G1-9 | `Guard 1 row 9: staging_sink credentials pass through byte-identical` (B); `Test 27: staging_sink with a padded staging HMAC ...` (W) |
+| G1-10 | `Tests 2-3: <member> empty string (staging present)` (B) |
+| G1-11 | `Guard 1 H1: missing-member table has 6 cases ...; collision table has 30 rows` (B) |
+| G1-12 | `worker.tf secret_text drift: ...` and `Test 18b: runner Access secret = FACTORY_SUPABASE_SERVICE_ROLE_KEY` (B) |
+| G1-13 | `Test 16b: runner HMAC = a distinct 31-byte value ...` (B) |
+| G1 H1 | `Guard 1 H1: ...` + 6 `Tests 2-3` cases + 30 `Guard 1 collision table: A = B` cases (B) |
+| G1 H2 | `Guard 1 H2: distinct runner values with interior spaces and non-ASCII printable characters resolve verbatim` (B); `Guard 1 H2: non-canonical runner values ... reach the dispatch verbatim` (W) |
+| G1 H3 | `Test 28 + H3 + H4: staging_sink regression with FACTORY_RUNNER_* set uses staging creds ...` (W) |
+| G1 H4 | `Test 12 + H4` and `Test 28 + H3 + H4` (W) via `expectStepResultsClean` |
+| G2-1 | `Test 29 / Guard 2 row 1: factory-runner-dev.soleur.ai -> host_not_in_staging_allowlist` (B) |
+| G2-1b | `Test 6: dispatch URL https://factory-runner.soleur.ai/v1/dispatch is refused in both modes` (B) |
+| G2-2 | `Test 6: ...` (B) (reason `production_tunnel_forbidden`, not `host_not_in_staging_allowlist`) |
+| G2-3 | `Test 7 / Guard 2 row 3: staging dispatch URL + explicit reconcile URL on factory-runner.soleur.ai` (B) |
+| G2-4 | `Test 8 / Guard 2 row 4: FACTORY-RUNNER.SOLEUR.AI. variant` (B) |
+| G2-5 | `Guard 2 row 5: URL validation precedes credential resolution (all FACTORY_RUNNER_* unset)` (B) |
+| G2-6 | `Guard 2 row 6: ideographic full stop host resolves to the rebuilt canonical dispatchUrl` (B) |
+| G2 H1 | `Test 29 / Guard 2 H1: factory-runner-staging.soleur.ai and its explicit :443 variant resolve` (B) |
+| G2 H2 | every refusal in B goes through `expectRefusal(fn, reason)` |
+| G2 H3 | `Guard 2 H3 host normalization: <url> -> <reason>` (7 rows) (B) |
+| G3-1 | `Test 9: first dispatch 410 {code:tenant_erased} ...` (T) |
+| G3-2 | `Test 11a: stray dispatch 410 with body ...` (T) |
+| G3-3 | `Test 10: dispatch 524 -> reconcile not_found -> redispatch 410 ...` (T) |
+| G3-4 | `Test 11b: ... declared content-length` and `Test 11b: ... streamed without content-length` (T) |
+| G3-5 | `Test 11d: hostile dispatch 410 body null ...` (T) |
+| G3 H1 | fetch-path assertions in Tests 9, 10, 11c (T) |
+| G3 H2/H3 | `Test 30 / Guard 3 H2-H3: ...` (T) |
+| G4-1 | `vector <id> (...)` assertion (a) (G) |
+| G4-2 | `vector <id> (..., default domain)` assertion (a) (G) |
+| G4-3 | `vector w2r-02 (..., lowercase method)` assertion (a) (G) |
+| G4-4 | `vector <id>` assertion (b2) (G) |
+| G4 H1 | `(d)/H1 direction coverage equals exported HMAC_DIRECTIONS ...` (G) |
+| G4 H2 | `vector r2w-02 (..., empty body)` (G) |
 
 ## Phase 2: RED tests (`cq-write-failing-tests-before`)
 

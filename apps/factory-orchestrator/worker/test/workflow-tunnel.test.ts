@@ -18,6 +18,7 @@ import {
 } from "../src/workflow.ts";
 import worker, { createWorkerFetchHandler, type FactoryWorkerEnv } from "../src/index.ts";
 import { assertStagingSmokeSafe } from "../scripts/live-staging-smoke.ts";
+import { createRunnerTunnelBridge } from "../src/runner-tunnel-bridge.ts";
 import {
   CF_WORKFLOW_EVENT_TYPE_MAX_LEN,
   CF_WORKFLOW_EVENT_TYPE_RE,
@@ -1101,3 +1102,232 @@ describe("Guard G4 — Offline Test Network Isolation & Staging Smoke Positive A
     expect(secretSample.length).toBeGreaterThan(20);
   });
 });
+
+// ---------------------------------------------------------------------------
+// Guard 3 — Runner dispatch 410 classification (plan Test Scenarios 9-11d, 30)
+// ---------------------------------------------------------------------------
+
+describe("Guard 3: runner dispatch 410 classification", () => {
+  const G3_RUN_ID = "run-g3-410";
+  const G3_OP_KEY = "run-g3-410:implement:1:3";
+  const G3_PARAMS = {
+    runId: G3_RUN_ID,
+    tenantId: "tenant-alpha",
+    projectId: "proj-001",
+    repoId: "repo-soleur",
+    stage: "implement" as const,
+    stageAttempt: 1,
+    executionEpoch: 3,
+    opKey: G3_OP_KEY,
+    timeoutMs: 60_000,
+  };
+  const G3_DISPATCH_URL = "https://factory-runner-staging.soleur.ai/v1/dispatch";
+  const G3_RECONCILE_URL = "https://factory-runner-staging.soleur.ai/v1/reconcile";
+  const G3_CREDENTIALS = {
+    accessClientId: ["synthetic", "g3-access-id", "0201", "p".repeat(12)].join("-"),
+    accessClientSecret: ["synthetic", "g3-access-value", "0202", "q".repeat(12)].join("-"),
+    hmacSecret: ["synthetic", "g3-dispatch-hmac", "0203", "r".repeat(12)].join("-"),
+  };
+
+  type Responder = () => Response;
+
+  /**
+   * Runs FactoryRunWorkflow with `isTenantErased` stubbed to false, so only the runner
+   * response can produce `tenant_erased`. `responses` are served in order to every
+   * tunnel request (dispatch, reconcile, redispatch); the reconciler is the real bridge.
+   */
+  async function runG3(responses: ReadonlyArray<Responder>) {
+    const clock = new FakeClock();
+    const runtime = new FakeWorkflowRuntime(clock);
+    const runRepo = new InMemoryRunStateRepository();
+    const telemetry = new InMemoryTelemetrySink();
+    await runRepo.createRun(makeBaseRun(clock, { runId: G3_RUN_ID }));
+    await runtime.create({ id: G3_RUN_ID, params: G3_PARAMS, jurisdiction: "eu" });
+
+    const paths: string[] = [];
+    const fetcher = {
+      async fetch(input: Request | string): Promise<Response> {
+        paths.push(new URL(String(input)).pathname);
+        const responder = responses[paths.length - 1];
+        if (responder === undefined) {
+          throw new Error(`unexpected tunnel request #${paths.length}`);
+        }
+        return responder();
+      },
+    };
+    const bridge = createRunnerTunnelBridge({
+      config: {
+        mode: "hetzner_tunnel",
+        dispatchUrl: G3_DISPATCH_URL,
+        reconcileUrl: G3_RECONCILE_URL,
+        credentials: G3_CREDENTIALS,
+      },
+      fetcher,
+      nowMs: () => clock.nowMs(),
+    });
+    let tenantChecks = 0;
+    const wf = new FactoryRunWorkflow({
+      tunnelFetcher: fetcher,
+      dispatchUrl: G3_DISPATCH_URL,
+      accessClientId: G3_CREDENTIALS.accessClientId,
+      accessClientSecret: G3_CREDENTIALS.accessClientSecret,
+      hmacSecret: G3_CREDENTIALS.hmacSecret,
+      runRepo,
+      telemetry,
+      ...(bridge.reconciler !== undefined ? { reconciler: bridge.reconciler } : {}),
+      isTenantErased: async () => {
+        tenantChecks += 1;
+        return false;
+      },
+      nowMs: () => clock.nowMs(),
+    });
+    const result = await wf.run(G3_PARAMS, runtime.createStepForInstance(G3_RUN_ID));
+    const persisted = await runRepo.getRun(G3_RUN_ID);
+    return { result, persisted, telemetry, paths, tenantChecks: () => tenantChecks };
+  }
+
+  const res410 = (body: BodyInit | null, headers: Record<string, string> = {}): Responder => () =>
+    new Response(body, { status: 410, headers: { "content-type": "application/json", ...headers } });
+  const res524: Responder = () => new Response("edge timeout", { status: 524 });
+  const resNotFound: Responder = () =>
+    new Response(JSON.stringify({ kind: "not_found", opKey: G3_OP_KEY }), {
+      status: 200,
+      headers: { "content-type": "application/json" },
+    });
+  const ERASED_BODY = JSON.stringify({ code: "tenant_erased" });
+
+  function expectTenantErasedEventShape(telemetry: InMemoryTelemetrySink): void {
+    const events = telemetry.events.filter((e) => e.event === "workflow_tenant_erased_cancelled");
+    expect(events.length).toBeGreaterThanOrEqual(1);
+    for (const evt of events) {
+      expect(Object.keys(evt).sort()).toEqual(["event", "level", "reason", "runId", "surface"]);
+    }
+  }
+
+  test("Test 9: first dispatch 410 {code:tenant_erased} -> cancelled / tenant_erased after 1 fetch", async () => {
+    const { result, persisted, telemetry, paths, tenantChecks } = await runG3([res410(ERASED_BODY)]);
+    expect(tenantChecks()).toBeGreaterThanOrEqual(1);
+    expect(result.status).toBe("cancelled");
+    expect(result.dispatchOutcome).toEqual({ kind: "tenant_erased", status: 410 });
+    expect(persisted?.status).toBe("cancelled");
+    expect(persisted?.terminationReason).toBe("tenant_erased");
+    expect(paths).toEqual(["/v1/dispatch"]);
+    expectTenantErasedEventShape(telemetry);
+  });
+
+  test("Test 10: dispatch 524 -> reconcile not_found -> redispatch 410 {code:tenant_erased} -> cancelled / tenant_erased after 3 fetches", async () => {
+    const { result, persisted, telemetry, paths } = await runG3([res524, resNotFound, res410(ERASED_BODY)]);
+    expect(result.status).toBe("cancelled");
+    expect(result.dispatchOutcome).toEqual({ kind: "tenant_erased", status: 410 });
+    expect(persisted?.status).toBe("cancelled");
+    expect(persisted?.terminationReason).toBe("tenant_erased");
+    expect(paths).toEqual(["/v1/dispatch", "/v1/reconcile", "/v1/dispatch"]);
+    expectTenantErasedEventShape(telemetry);
+  });
+
+  for (const [label, body] of [
+    ["{}", "{}"],
+    ["non-JSON", "gone"],
+    ['{"code":"other"}', JSON.stringify({ code: "other" })],
+  ] as const) {
+    test(`Test 11a: stray dispatch 410 with body ${label} -> failed / dispatch_unexpected_status with extra.status = 410`, async () => {
+      const { result, persisted, telemetry, paths } = await runG3([res410(body)]);
+      expect(result.status).toBe("failed");
+      expect(result.dispatchOutcome).toEqual({ kind: "unexpected_status", status: 410 });
+      expect(persisted?.status).toBe("failed");
+      expect(persisted?.terminationReason).toBe("dispatch_unexpected_status");
+      expect(paths).toEqual(["/v1/dispatch"]);
+      const failed = telemetry.events.filter((e) => e.event === "dispatch_failed");
+      expect(failed.length).toBe(1);
+      expect(failed[0]?.reason).toBe("unexpected_status");
+      expect(failed[0]?.extra).toEqual({ status: 410 });
+      // Telemetry never carries body text.
+      expect(JSON.stringify(telemetry.events).includes("gone")).toBe(false);
+    });
+  }
+
+  const OVERSIZE_BODY = JSON.stringify({ code: "tenant_erased", pad: "x".repeat(65 * 1024) });
+
+  test("Test 11b: oversize erasure-shaped 410 body with a declared content-length -> failed / dispatch_unexpected_status after 1 fetch", async () => {
+    const { result, persisted, paths } = await runG3([
+      res410(OVERSIZE_BODY, { "content-length": String(UTF8_ENCODER_G3.encode(OVERSIZE_BODY).byteLength) }),
+    ]);
+    expect(result.status).toBe("failed");
+    expect(persisted?.terminationReason).toBe("dispatch_unexpected_status");
+    expect(paths.length).toBe(1);
+  });
+
+  test("Test 11b: oversize erasure-shaped 410 body streamed without content-length -> failed / dispatch_unexpected_status after 1 fetch", async () => {
+    const bytes = UTF8_ENCODER_G3.encode(OVERSIZE_BODY);
+    const streamed: Responder = () => {
+      let offset = 0;
+      const stream = new ReadableStream<Uint8Array>({
+        pull(controller) {
+          if (offset >= bytes.byteLength) {
+            controller.close();
+            return;
+          }
+          controller.enqueue(bytes.slice(offset, offset + 8 * 1024));
+          offset += 8 * 1024;
+        },
+      });
+      return new Response(stream, { status: 410 });
+    };
+    const { result, persisted, paths } = await runG3([streamed]);
+    expect(result.status).toBe("failed");
+    expect(persisted?.terminationReason).toBe("dispatch_unexpected_status");
+    expect(paths.length).toBe(1);
+  });
+
+  test("Test 11c: dispatch 524 -> reconcile not_found -> redispatch 410 {} -> failed / redispatch_unexpected_status after 3 fetches", async () => {
+    const { result, persisted, telemetry, paths } = await runG3([res524, resNotFound, res410("{}")]);
+    expect(result.status).toBe("failed");
+    expect(persisted?.status).toBe("failed");
+    expect(persisted?.terminationReason).toBe("redispatch_unexpected_status");
+    expect(paths).toEqual(["/v1/dispatch", "/v1/reconcile", "/v1/dispatch"]);
+    expect(telemetry.events.some((e) => e.event === "workflow_tenant_erased_cancelled")).toBe(false);
+  });
+
+  const DEEP_NESTED = `${'{"code":'.repeat(2000)}"tenant_erased"${"}".repeat(2000)}`;
+  const HOSTILE_BODIES: ReadonlyArray<readonly [string, BodyInit]> = [
+    ["null", "null"],
+    ["[]", "[]"],
+    ['"tenant_erased"', '"tenant_erased"'],
+    ['{"code":["tenant_erased"]}', JSON.stringify({ code: ["tenant_erased"] })],
+    ["invalid UTF-8", new Uint8Array([0x7b, 0x22, 0x63, 0xff, 0xfe, 0x22, 0x7d])],
+    ["deep nesting under 64 KiB", DEEP_NESTED],
+  ];
+  for (const [label, body] of HOSTILE_BODIES) {
+    test(`Test 11d: hostile dispatch 410 body ${label} -> failed / dispatch_unexpected_status, no thrown step error`, async () => {
+      if (typeof body === "string") {
+        expect(UTF8_ENCODER_G3.encode(body).byteLength).toBeLessThan(64 * 1024);
+      }
+      const { result, persisted, paths } = await runG3([res410(body)]);
+      expect(result.status).toBe("failed");
+      expect(result.dispatchOutcome).toEqual({ kind: "unexpected_status", status: 410 });
+      expect(persisted?.terminationReason).toBe("dispatch_unexpected_status");
+      expect(paths.length).toBe(1);
+    });
+  }
+
+  test("Test 30 / Guard 3 H2-H3: 410 body with an extra field still maps to tenant_erased; the event key set is exact", async () => {
+    const { result, persisted, telemetry, paths } = await runG3([
+      res410(JSON.stringify({ code: "tenant_erased", detail: "x" })),
+    ]);
+    expect(result.status).toBe("cancelled");
+    expect(persisted?.terminationReason).toBe("tenant_erased");
+    expect(paths.length).toBe(1);
+    const events = telemetry.events.filter((e) => e.event === "workflow_tenant_erased_cancelled");
+    expect(events.length).toBe(1);
+    expect(Object.keys(events[0]!).sort()).toEqual(["event", "level", "reason", "runId", "surface"]);
+    expect(events[0]).toEqual({
+      event: "workflow_tenant_erased_cancelled",
+      level: "warning",
+      reason: "tenant_erased",
+      surface: "workflow",
+      runId: G3_RUN_ID,
+    });
+  });
+});
+
+const UTF8_ENCODER_G3 = new TextEncoder();
