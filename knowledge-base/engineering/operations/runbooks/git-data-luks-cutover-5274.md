@@ -2939,9 +2939,12 @@ re-publish it, then plan a replace with a `prd` window in a maintenance slot.
   then a replace. The keyslot added at enrollment stays in the LUKS header (add-only; slice C's
   `retire` removes it).
 - **Untargeted local applies are out of bounds.** This root is CI-only; no workflow gate can see a
-  local apply, so none is a rollback path. The printed break-glass full-apply texts say to abort if
-  the plan replaces `hcloud_server.git_data` or touches `hcloud_volume.git_data_luks` or
-  `hcloud_primary_ip.git_data_v4` (only `apply_target=git-data-host-replace` may, D-9).
+  raw local apply, so none is a rollback path. All printed break-glass full-apply routes invoke
+  `apps/web-platform/infra/scripts/break-glass-apply.sh` (#14149, ADR-341 D-9(ii)), which delegates
+  credentials through `scripts/lib/doppler-read.sh tfapply` and mechanically refuses any mutation,
+  import, or move of the 11 protected git-data resources (`hcloud_server.git_data` via
+  `apply_target=git-data-host-replace` only; LUKS volume/attachment/passphrase/network/firewall/boot-token
+  and primary IP never mutated in break-glass).
 - **Between merge and O4.** The merge changes the template hash, so the rung-2 interlock refuses
   every git-data replace until O4's evidence PR lands (as in "The rung-2 emergency-replace gap").
   If the host is lost in that gap, revert B-2 (as "Before O5" above): the reverted template matches
