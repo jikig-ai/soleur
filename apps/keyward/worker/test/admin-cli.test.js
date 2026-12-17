@@ -3418,6 +3418,15 @@ describe("keyward-admin deployCore wiring (Guards 1, 4, 6)", () => {
     expect([mode, entries]).toEqual([0o700, []]);
     expect(env.HOME).not.toBe(w.tfEnvs[0].HOME);
     expect(existsSync(env.HOME)).toBe(false);
+    // The audit's exit-1 guarantee assumes no BASH_ENV, PS4 or SHELLOPTS reaches it: pin the exact env.
+    expect(Object.keys(env).sort()).toEqual([
+      "CF_ACCOUNT_ID",
+      "CF_AUDIT_TOKEN",
+      "HOME",
+      "KEYWARD_ALLOW_TOKEN_IDS",
+      "KEYWARD_CUSTODIANS_FILE",
+      "PATH",
+    ]);
   });
 
   test("a failed deploy apply that left infra/errored.tfstate names the file and the push, shred, accept recovery", async () => {
