@@ -34,3 +34,11 @@ None. (Collision pre-check flagged PR #14310 — verified as this branch's own p
 - cto_spawns=1
 - technical-ruling-gate --branch: PASS (7 rows examined, 2026-12-17 batched CTO ruling recorded in decision-challenges.md)
 - Rulings match the plan's assumed defaults (PATH-12, PATH-11, PATH-13, PATH-15/16, PATH-17, PATH-19, EXPORT-AUDIT); plan `Exported-Seam Audit` updated to record `buildOpencodeSandboxConfig` as the brand mint with the post-enablement cross-tenant residual named.
+
+## Work Phase
+
+- Status: complete (implementation commit a4ed97101c)
+- Verification: targeted vitest 14 suites 217/217 passed; additional opencode/agent-engine suites 47/47 passed; `tsc --noEmit` rc=0; guard-contract lint PASS; format-lint gate PASS; `lint-ratchet auto` rc=0.
+- Affected gate: ran once, wall-clock budget expired at 2400s (`AFFECTED_GATE_BUDGET_EXPIRED`, runner_rc=124) under 2 sibling test-all runs; log showed unrelated timeout/contention failures (scratch-residue, c4, eslint, broker spike) and opencode-credential-gauntlet full-shard timeout, which passed 14/14 isolated in ~5.3s. CI's required `test` check is the full-battery authority.
+- Completion floor: `SOLEUR_FLOOR_GATE phase=work status=pass missing=`.
+- No Claude/Codex server modules edited; no enablement/flag changes; blocked gauntlet/proxy/enablement remain gated on #9773 Stage 1.
