@@ -7,8 +7,9 @@
 # owner: plugins/soleur/skills/test-fix-loop/references/determinism-checklist.md, section
 # "Slow or timing-out tests".
 #
-# What is checked. Every effective per-suite bound flows through three chokepoints in
-# run-registered-suites.sh: the one `_SUITE_BOUNDS=(` array literal, its one export
+# What is checked. Every per-suite bound the matrix runner applies flows through three chokepoints in
+# run-registered-suites.sh (suites run by a dedicated or privileged workflow step, the runner's kill
+# grace and env set outside .github/ are not in scope): the one `_SUITE_BOUNDS=(` array literal, its one export
 # `SOLEUR_SUITE_TIMEOUTS="${_SUITE_BOUNDS[*]}"`, and the one `SOLEUR_SUITE_TIMEOUT_DEFAULT=`
 # assignment. The runner is parsed statically (never sourced) and compared, as a whole set, with
 # suite-bounds-baseline.tsv. It compares EFFECTIVE bounds: a suite with no entry runs under the default.
