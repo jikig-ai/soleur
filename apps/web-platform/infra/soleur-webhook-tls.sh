@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 # soleur-webhook-tls — TLS 1.3 keypair fetch (ExecStartPre) and 5-minute health probe
-# for soleur-webhook-tls.service on web-1 (#13782, ADR-346).
+# for soleur-webhook-tls.service on every web host (#13782, #14081, ADR-346).
 #
 # Modes:
 #   fetch   Fetch WEBHOOK_TLS_KEY & WEBHOOK_TLS_CERT from isolated Doppler project
 #           soleur-webhook-tls/prd into tmpfs RuntimeDirectory /run/soleur-webhook-tls
 #           (0640 root:stunnel4 key, 0644 cert, DOPPLER_CONFIG_DIR inside tmpfs per #13634).
-#           On Doppler failure, preserves a valid matching tmpfs keypair (> 24h remaining).
+#           On Doppler failure, preserves a valid matching tmpfs keypair (> 24h remaining, notBefore <= now + 300s).
 #   health  (default) Probes soleur-webhook-tls.service liveness, :9443 bind, TLS 1.3
 #           verification against /etc/soleur/webhook-tls-ca.pem, TLS 1.2 refusal, served
 #           cert SHA-256 parity, and cert expiry (< 90d), emitting SOLEUR_WEBHOOK_TLS_HEALTH
@@ -52,6 +52,20 @@ _pubkey_match() {
   [ -n "$k" ] && [ "$k" = "$c" ]
 }
 
+_cert_time_ok() {
+  local cert_file="$1" raw nb nb_epoch now_epoch
+  openssl x509 -in "$cert_file" -noout -checkend 86400 >/dev/null 2>&1 || return 1
+  raw="$(openssl x509 -in "$cert_file" -noout -startdate 2>/dev/null)" || return 1
+  nb="${raw#notBefore=}"
+  [[ "$nb" =~ [A-Za-z0-9] ]] || return 1
+  [[ "$nb" != "$raw" ]] || return 1
+  nb_epoch="$(LC_ALL=C date -u -d "$nb" +%s 2>/dev/null)" || return 1
+  now_epoch="$(date -u +%s 2>/dev/null)" || return 1
+  [[ "$nb_epoch" =~ ^[0-9]+$ ]] || return 1
+  [[ "$now_epoch" =~ ^[0-9]+$ ]] || return 1
+  (( nb_epoch <= now_epoch + 300 )) || return 1
+}
+
 _fp() {
   openssl x509 -noout -fingerprint -sha256 2>/dev/null | cut -d= -f2 | tr -d ':' | tr 'A-F' 'a-f'
 }
@@ -69,13 +83,22 @@ if [ "${1:-health}" = "fetch" ]; then
   trap cleanup_fetch EXIT
 
   die() {
-    local code="$1"
-    if [ -d "$RUN_DIR" ] && [ ! -L "$RUN_DIR" ]; then
+    local code="$1" rc_tmp=""
+    if [ -d "$RUN_DIR" ] && [ ! -L "$RUN_DIR" ] && [ ! -L "$RUN_DIR/fetch.rc" ]; then
       assert_fixture_dir "$RUN_DIR"
-      printf '%s\n' "$code" > "$RUN_DIR/fetch.rc" 2>/dev/null || true
+      rc_tmp="$(mktemp "$RUN_DIR/.fetch.rc.XXXXXX" 2>/dev/null || true)"
+      if [ -n "$rc_tmp" ]; then
+        assert_fixture_dir "$rc_tmp"
+        if chmod 0600 "$rc_tmp" 2>/dev/null && printf '%s\n' "$code" > "$rc_tmp" 2>/dev/null \
+           && mv -f "$rc_tmp" "$RUN_DIR/fetch.rc" 2>/dev/null; then
+          rc_tmp=""
+        else
+          rm -f "$rc_tmp" 2>/dev/null || true
+        fi
+      fi
     fi
-    if [ ! -L "$RUN_DIR" ] && _pubkey_match "$RUN_DIR" \
-       && openssl x509 -in "$RUN_DIR/cert.pem" -noout -checkend 86400 >/dev/null 2>&1; then
+    if [ ! -L "$RUN_DIR" ] && [ ! -L "$RUN_DIR/key.pem" ] && [ ! -L "$RUN_DIR/cert.pem" ] \
+       && _pubkey_match "$RUN_DIR" && _cert_time_ok "$RUN_DIR/cert.pem"; then
       chgrp "$STUNNEL_GROUP" "$RUN_DIR" 2>/dev/null || true
       chmod 0750 "$RUN_DIR" 2>/dev/null || true
       chown "${STUNNEL_OWNER}:${STUNNEL_GROUP}" "$RUN_DIR/key.pem" 2>/dev/null || true
@@ -97,9 +120,12 @@ if [ "${1:-health}" = "fetch" ]; then
   export DOPPLER_CONFIG_DIR="$FETCH_TMP/.doppler"
   if ! mkdir -p "$DOPPLER_CONFIG_DIR" || ! chmod 0700 "$DOPPLER_CONFIG_DIR"; then die 92; fi
 
-  # Parse DOPPLER_TOKEN via sed; never source the env file as root (#9639 F5).
-  [ -r "$ENV_FILE" ] && [ ! -L "$ENV_FILE" ] || die 90
-  _tok="$(sed -n 's/^DOPPLER_TOKEN=//p' "$ENV_FILE" 2>/dev/null | tail -n 1)"
+  # Parse WEBHOOK_TLS_TOKEN (primary, #14081) with legacy DOPPLER_TOKEN fallback via sed; never source as root (#9639 F5).
+  [ -f "$ENV_FILE" ] && [ -r "$ENV_FILE" ] && [ ! -L "$ENV_FILE" ] || die 90
+  _tok="$(sed -n 's/^WEBHOOK_TLS_TOKEN=//p' "$ENV_FILE" 2>/dev/null | tail -n 1)"
+  if [ -z "$_tok" ]; then
+    _tok="$(sed -n 's/^DOPPLER_TOKEN=//p' "$ENV_FILE" 2>/dev/null | tail -n 1)"
+  fi
   [ -n "$_tok" ] || die 90
 
   _doppler_get() {
@@ -113,7 +139,7 @@ if [ "${1:-health}" = "fetch" ]; then
   _doppler_get WEBHOOK_TLS_KEY "$FETCH_TMP/key.pem" || die 93
   _doppler_get WEBHOOK_TLS_CERT "$FETCH_TMP/cert.pem" || die 94
   _pubkey_match "$FETCH_TMP" || die 95
-  openssl x509 -in "$FETCH_TMP/cert.pem" -noout -checkend 86400 >/dev/null 2>&1 || die 95
+  _cert_time_ok "$FETCH_TMP/cert.pem" || die 95
 
   _install_pair() {
     assert_fixture_dir "$FETCH_TMP"
@@ -121,9 +147,11 @@ if [ "${1:-health}" = "fetch" ]; then
     chown "${STUNNEL_OWNER}:${STUNNEL_GROUP}" "$FETCH_TMP/key.pem" \
       && chmod 0640 "$FETCH_TMP/key.pem" \
       && chmod 0644 "$FETCH_TMP/cert.pem" \
+      && printf '0\n' > "$FETCH_TMP/fetch.rc" \
+      && chmod 0600 "$FETCH_TMP/fetch.rc" \
       && mv -f "$FETCH_TMP/key.pem" "$RUN_DIR/key.pem" \
-      && mv -f "$FETCH_TMP/cert.pem" "$RUN_DIR/cert.pem" || return 1
-    printf '0\n' > "$RUN_DIR/fetch.rc"
+      && mv -f "$FETCH_TMP/cert.pem" "$RUN_DIR/cert.pem" \
+      && mv -f "$FETCH_TMP/fetch.rc" "$RUN_DIR/fetch.rc" || return 1
   }
 
   _install_pair || die 96

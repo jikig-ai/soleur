@@ -7,6 +7,7 @@
 .claude/hooks/grep-q-pipe-guard.test.sh	knowledge-base/engineering/architecture/decisions/ADR-282-sole-copy-luks-volume-protection-set.md
 .claude/hooks/grep-q-pipe-guard.test.sh	knowledge-base/engineering/operations/runbooks
 .claude/hooks/grep-q-pipe-guard.test.sh	knowledge-base/engineering/operations/runbooks/bastion-host.md
+.claude/hooks/grep-q-pipe-guard.test.sh	knowledge-base/engineering/operations/runbooks/build-image-pin-rotation.md
 .claude/hooks/grep-q-pipe-guard.test.sh	knowledge-base/engineering/operations/runbooks/cloudflare-service-token-rotation.md
 .claude/hooks/grep-q-pipe-guard.test.sh	knowledge-base/engineering/operations/runbooks/cron-egress-blocked.md
 .claude/hooks/grep-q-pipe-guard.test.sh	knowledge-base/engineering/operations/runbooks/followthrough-convention.md
@@ -74,6 +75,7 @@ apps/web-platform/infra/inngest-luks-sole-copy	knowledge-base/project/specs
 apps/web-platform/infra/inngest-luks-sole-copy	knowledge-base/project/specs/archive
 apps/web-platform/scripts/dev-ledger-parity.test.sh	knowledge-base/project/learnings/2026-05-21-dev-supabase-drift-from-unmerged-feature-branch-migrations.md
 apps/web-platform/scripts/home-census-trigger.test.sh	knowledge-base/legal/audits
+apps/web-platform/scripts/lib/in-image-copy-src.test.sh	knowledge-base/engineering/operations/runbooks/build-image-pin-rotation.md
 apps/web-platform/scripts/real-sdk-ask-probe.test.sh	knowledge-base/engineering/architecture/decisions/ADR-284-hosted-bash-must-ask-lane-for-destroy-families.md
 apps/web-platform/scripts/real-sdk-ask-probe.test.sh	knowledge-base/engineering/operations/post-mortems/2026-10-11-hosted-bash-ask-bypassed-by-sdk-auto-allow-postmortem.md
 apps/web-platform/test/parse-gitleaks-allowlists	knowledge-base/engineering/operations/post-mortems/dashboard-error-postmortem.md
@@ -104,6 +106,7 @@ plugins/soleur/skills/archive-kb/test/archive-kb-partial-run.test.sh	knowledge-b
 plugins/soleur/skills/code-to-prd/test/code-to-prd.test.sh	knowledge-base/engineering/operations/post-mortems/dashboard-error-postmortem.md
 plugins/soleur/skills/code-to-prd/test/code-to-prd.test.sh	knowledge-base/product
 plugins/soleur/skills/code-to-prd/test/code-to-prd.test.sh	knowledge-base/project/learnings/2026-05-15-fail-closed-redaction-enables-committed-default-output.md
+plugins/soleur/skills/community/test/community-argv.test.sh	knowledge-base/engineering/operations/runbooks/build-image-pin-rotation.md
 plugins/soleur/skills/compound/test/route-budget-fit.test.sh	knowledge-base/project/learnings
 plugins/soleur/skills/cve-exposure/test/host-state.test.sh	knowledge-base/engineering/operations/runbooks/betterstack-log-query.md
 plugins/soleur/skills/git-worktree/test/reap-archive-persistence.test.sh	knowledge-base/project
@@ -140,6 +143,8 @@ plugins/soleur/test/changed-path-readers.test.sh	knowledge-base/project/specs
 plugins/soleur/test/changed-path-readers.test.sh	knowledge-base/project/specs/.gitkeep
 plugins/soleur/test/changed-path-readers.test.sh	knowledge-base/project/specs/archive
 plugins/soleur/test/changed-path-readers.test.sh	knowledge-base/project/weakness-digest.md
+plugins/soleur/test/ci-buildx-mirror-pin.test.sh	knowledge-base
+plugins/soleur/test/ci-buildx-mirror-pin.test.sh	knowledge-base/engineering/operations/runbooks/build-image-pin-rotation.md
 plugins/soleur/test/ci-classify-step-exec.test.sh	knowledge-base
 plugins/soleur/test/ci-e2e-skip-anchors.test.sh	knowledge-base
 plugins/soleur/test/ci-e2e-skip-anchors.test.sh	knowledge-base/project/learnings
@@ -386,6 +391,7 @@ tests/hooks/emissions	knowledge-base/engineering/architecture/decisions/ADR-289-
 tests/hooks/emissions	knowledge-base/engineering/operations/runbooks
 tests/hooks/emissions	knowledge-base/engineering/operations/runbooks/ci-test-scripts-sharding.md
 tests/hooks/emissions	knowledge-base/engineering/operations/runbooks/origin-tls-strict-flip.md
+tests/scripts/argv-bearer-sweep	knowledge-base/engineering/operations/runbooks/build-image-pin-rotation.md
 tests/scripts/argv-bearer-sweep	knowledge-base/legal/audits/2026-12-counsel-review-12742.md
 tests/scripts/argv-bearer-sweep	knowledge-base/operations/expenses.md
 tests/scripts/argv-bearer-sweep	knowledge-base/project
