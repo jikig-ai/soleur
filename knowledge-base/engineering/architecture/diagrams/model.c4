@@ -562,6 +562,9 @@ model {
   platform.infra.factoryOrchestrator -> cloudflare "Current dispatch target (FACTORY_DISPATCH_MODE unbound = staging_sink): the disposable Cloudflare-fronted staging dispatch sink at dispatch-staging.soleur.ai, until the #14327 cutover" { technology "HTTPS + CF Access + HMAC-SHA256" }
   platform.infra.factoryOrchestrator -> platform.infra.factoryRunner "PLANNED: stage dispatch (POST /v1/dispatch) and reconcile (POST /v1/reconcile) in hetzner_tunnel mode, staging runner host only" { technology "HTTPS + dedicated CF Tunnel + CF Access service token + HMAC-SHA256 (PLANNED)" }
   platform.infra.factoryRunner -> platform.infra.factoryOrchestrator "PLANNED: stage-completion callbacks (POST /v1/callbacks/stage)" { technology "HTTPS to WORKER_ORIGIN + HMAC-SHA256 runner-to-worker (PLANNED)" }
+  platform.infra.factoryRunner -> github "PLANNED (#14326): clones tenant repositories and pushes stage commits with the repository credentials in the #14326 credential inventory; synthetic tenant-staging-* repositories only while PA-42 is NOT LIVE" { technology "HTTPS git (PLANNED)" }
+  platform.infra.factoryRunner -> doppler "PLANNED (#14326): reads the runner tunnel token from its dev-rooted staging Doppler config through a scoped Doppler service token (never prd)" { technology "HTTPS + scoped Doppler service token (PLANNED)" }
+  platform.infra.factoryRunner -> betterstack "PLANNED (#14326): ships runner-host cloudflared and runner-service journald (allowlisted SyslogIdentifiers, credential-shape scrubbed)" { technology "Vector -> Better Stack HTTPS (PLANNED)" }
   platform.infra.factoryOrchestrator -> sentry "Emits allowlisted structured telemetry (zero secrets, hashed tenant IDs)" { technology "HTTPS" }
 
   // ---- External systems (third-party, outside the platform boundary) ------

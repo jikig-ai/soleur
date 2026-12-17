@@ -19,8 +19,8 @@ related: [14038, 14326, 14327]
 **What this does.** Moves the Factory Orchestrator staging Worker (`soleur-factory-orchestrator-staging`, resource
 `cloudflare_workers_script.factory_orchestrator` in `apps/factory-orchestrator/infra/worker.tf`) from dispatching to the
 disposable staging sink (`dispatch-staging.soleur.ai`, `cloudflare_workers_script.factory_dispatch_sink` in
-`apps/factory-orchestrator/infra/dispatch-sink.tf`) to a dedicated Hetzner runner reached through its own Cloudflare
-Tunnel at `factory-runner-staging.soleur.ai`. The Worker side of this already exists as the `hetzner_tunnel` mode of
+`apps/factory-orchestrator/infra/dispatch-sink.tf`) to a dedicated Hetzner runner (PLANNED, #14326) to be reached
+through its own Cloudflare Tunnel at `factory-runner-staging.soleur.ai`. The Worker side of this already exists as the `hetzner_tunnel` mode of
 `resolveRunnerBridgeConfig` in `apps/factory-orchestrator/worker/src/runner-tunnel-bridge.ts`.
 
 **What this does not do.** It does not authorize production customer runs, it does not touch the production
@@ -82,7 +82,7 @@ Factory Orchestrator Worker
   `runner_credentials_not_configured` (503), and a value equal to any other runner member, a staging credential or a
   Worker-internal secret refuses `runner_credentials_reused` (503). `/v1/reconcile` shares the dispatch credentials;
   the callback keeps `CALLBACK_HMAC_SECRET`.
-- **Wire contract.** Worker-side contract v0 (proposed), ratified by the #14326 runner ADR; the authoritative text is
+- **Wire contract.** Worker-side contract v0 (proposed), to be ratified by the #14326 runner ADR; the authoritative text is
   ADR-344 `#### 2.3.1 Gate 3 runner topology and runner wire contract`. Runner responses are unsigned in v0 (CTO S4).
 
 ## 2. Preconditions
@@ -172,14 +172,20 @@ evidence for the runner. Each item below is false as of 2026-12-17; the runbook 
 
 | # | Tooling | `Gate:` predicate | Tracking |
 |---|---|---|---|
-| (i) | Global admission stop that refuses new runs with a named reason, plus a signed, Access-gated active-run count read (count only, no tenant identifiers) | The stop refuses a synthetic run with its named reason, and the count read returns an integer | #14327 |
+| (i) | Admission control with two modes, each refusing with a named reason: a global stop (refuses every new run) and a synthetic-only mode (admits only `tenant-staging-*` tenants), plus a signed, Access-gated active-run count read (count only, no tenant identifiers) | The global stop refuses a synthetic run with its named reason; the synthetic-only mode admits a `tenant-staging-*` run and refuses a non-synthetic tenantId with its named reason; the count read returns an integer | #14327 |
 | (ii) | Runner-side synthetic tombstone seeding through the signed purge call | A synthetic tenant can be tombstoned on the runner without an R2 tombstone | #14326 |
 | (iii) | Runner workspace status, served as a `/v1/reconcile` result or as a contract row added to ADR-344 §2.3.1 | A signed status read reports present / absent for a synthetic `opKey` | #14326 |
 | (iv) | `hetzner_tunnel` variants of `live-staging-smoke.ts` and `live-staging-dr-drill.ts` | Both variants exist and refuse to run against `dispatch-staging.soleur.ai` | #14326 |
-| (v) | Closed `source` enum on `workflow_tenant_erased_cancelled`: `worker_precheck`, `runner_dispatch_410`, `runner_reconcile_410`, `commit_tombstone` (CTO F5-2) | The enum is in `telemetry.ts` with a test; without it the live 410 probe does not count as evidence | #14327 |
-| (vi) | Reconcile-410 `tenant_erased` mapping in the Worker, and the runner's tombstone-before-purge obligation (CTO F5-2) | A reconcile 410 with `code: "tenant_erased"` commits `cancelled` / `tenant_erased` in tests | #14326 |
+| (v) | Closed `source` enum on `workflow_tenant_erased_cancelled`: `worker_precheck`, `runner_dispatch_410`, `runner_reconcile_410`, `commit_tombstone` (CTO F5-2) | The enum is in `telemetry.ts` with a test; without it a `workflow_tenant_erased_cancelled` event cannot be attributed to the runner | #14327 |
+| (vi) | Reconcile-410 `tenant_erased` mapping in the Worker, and the runner's tombstone-before-purge obligation (CTO F5-2) | A reconcile 410 with `code: "tenant_erased"` commits `cancelled` / `tenant_erased` in tests only when the Worker's own tombstone (`isTenantErased`) confirms, and `failed` otherwise (the dispatch rule in ADR-344 §2.3.1) | #14326 |
 | (vii) | Runner-host cloudflared and runner-service journald ship to Better Stack, each `SyslogIdentifier` in the Vector allowlist with its drift fixture, credential-shape scrubbed | A test marker emitted on the runner host is returned by `scripts/betterstack-query.sh` | #14326 |
-| (viii) | `runner_bridge_config_refused`, `dispatch_failed` (reason `unexpected_status`) and `workflow_tenant_erased_cancelled` reach an alert routed to a person (a Worker `tail_consumer` -> Sentry, or a Workers Observability alert); the read token used in [§9](#diagnosis-no-ssh) has Workers Observability read scope | A synthetic refusal produces a delivered alert | #14327 |
+| (viii) | `runner_bridge_config_refused`, `dispatch_failed` (reason `unexpected_status`), `dispatch_runner_erased_unconfirmed` and `workflow_tenant_erased_cancelled` reach an alert routed to a person (a Worker `tail_consumer` -> Sentry, or a Workers Observability alert); the read token used in [Diagnosis (no SSH)](#diagnosis-no-ssh) has Workers Observability read scope | A synthetic refusal produces a delivered alert | #14327 |
+| (ix) | In `hetzner_tunnel` mode the Worker refuses dispatch for any tenantId outside `tenant-staging-*` with a named reason that alerts | A non-synthetic tenantId is refused | #14327 |
+
+**Tenant admission precondition.** Apply B, every §6 run, and all runner traffic until production authorization admit
+synthetic `tenant-staging-*` tenants only. A customer tenant's repository must not be cloned onto this host while PA-42
+is not live. Admission for customer tenants stays refused until PA-42 is LIVE and the production-authorization PR
+merges.
 
 Also required before §7 R-compromise can complete step 8: an accepted-callback signal. Today the Worker emits only
 `callback_refusal` for `/v1/callbacks/stage` (no accepted-callback event), so #14327 adds an accepted-callback event
@@ -208,6 +214,7 @@ factory_tf() {
 # Plan-review checks used after every plan below (read-only).
 plan_changes() { factory_tf show -json "$1" | jq -r '.resource_changes[] | select(.change.actions != ["no-op"]) | "\(.change.actions | join(",")) \(.address)"'; }
 plan_deletes() { factory_tf show -json "$1" | jq '[.resource_changes[] | select(.change.actions | index("delete"))] | length'; }
+plan_creates() { factory_tf show -json "$1" | jq -r '.resource_changes[] | select(.change.actions | index("create")) | .address'; }
 ```
 
 Rule for every stage: the printed change list must equal the stage's expected set, and `plan_deletes` must print `0`
@@ -223,7 +230,10 @@ plan_changes a1.tfplan; plan_deletes a1.tfplan
 Expected set: the runner `cloudflare_zero_trust_access_application`, its `cloudflare_zero_trust_access_policy` and
 `cloudflare_zero_trust_access_service_token` (resource names chosen by #14326, in `runner-access.tf`), the minted
 `random_password.runner_dispatch_hmac_secret`, and their Doppler mirrors. Nothing on `factory_orchestrator`, the sink or
-the existing `factory_staging_dispatch` Access trio changes.
+the existing `factory_staging_dispatch` Access trio changes. The runner Access application must set
+`service_auth_401_redirect = true`, as the Gate 2 precedent `cloudflare_zero_trust_access_application.factory_staging_dispatch`
+in `apps/factory-orchestrator/infra/access.tf` does (pinned there by the `service_auth_401_redirect must be true` check in
+`apps/factory-orchestrator/infra/main.test.sh`); #14326 extends that check to the runner app.
 
 ```bash
 factory_tf apply a1.tfplan
@@ -238,7 +248,7 @@ probes run after A2 (§3.2), before any connector exists:
 ```bash
 doppler run -p soleur-infra-privileged -c prd -- bash -c 'printf "Authorization: Bearer %s\n" "$CF_FACTORY_API_TOKEN"' \
   | curl -fsS -H @- "https://api.cloudflare.com/client/v4/accounts/66d4f93f7397f196544e9fe84c3557c2/access/apps" \
-  | jq -e '[.result[] | select(.domain == "factory-runner-staging.soleur.ai")] | length == 1'
+  | jq -e '[.result[] | select(.domain == "factory-runner-staging.soleur.ai" and .service_auth_401_redirect == true)] | length == 1'
 ```
 
 Then re-run the §2.2 item 5 expiry predicate against the new runner token's `expires_at`.
@@ -265,7 +275,9 @@ this exact command in the session.
 
 Verify A2 with the paired Access probes (read-only). No connector runs yet, so a request that got past Access would
 surface as a Cloudflare tunnel error (502 / 530 / 1033), never as an Access 401 or 403. Both probes must return 401 or
-403 from Access; a 404, 5xx or 2xx fails the step:
+403 from Access; a 404, 5xx, 3xx or 2xx fails the step. A 302 means the runner Access application lacks
+`service_auth_401_redirect = true` (§3.1), so Access redirects a request without service-token headers to its login page
+instead of answering 401; fix that in `runner-access.tf` through a full-plan apply, never by accepting a 302 here:
 
 ```bash
 a2_body="$(mktemp)"
@@ -315,19 +327,30 @@ doppler run -p soleur-infra-privileged -c prd -- bash -c 'printf "Authorization:
 
 Then re-run both paired probes from §3.2: they must still return Access 401 or 403 with a running connector. Finally,
 the runner host's cloudflared and runner-service identifiers must be visible in Better Stack (precondition (vii), query
-in §9). A failed check stops the sequence; the rollback is the §3.2 shape with `runner_stage=host`.
+in [Diagnosis (no SSH)](#diagnosis-no-ssh) step 4). A failed check stops the sequence; the rollback is the §3.2 shape with `runner_stage=host`.
 
 ## 4. Drain gate
 
 Required before Apply B and before an R-functional rollback. Not used by R-compromise, which skips the drain.
 
-1. Stop new run admission with tooling (i) and confirm the refusal carries its named reason.
+1. Stop new run admission with the global stop of tooling (i) and confirm the refusal carries its named reason.
 2. Poll the signed active-run count (tooling (i)) until it is `0`, or until every active run is past its TTL. Polling
    uses a bounded loop in one foreground command (no background polling), for example at most 60 reads 30 s apart.
 3. Record the count reading and timestamp on #14327 before Apply B.
 
 A mode flip while runs are active can double-dispatch a run across two targets; the #14327 mode-flip replay guard
 (§2.2 item 8) is the second barrier, never the first.
+
+**Admission windows.** The global stop refuses every new run, synthetic ones included, from step 1 until the
+synthetic-only mode replaces it after Apply B (§5). Expected refusal window: the drain poll budget (at most 30 minutes,
+60 reads 30 s apart) plus the Apply B pre-checks and apply (minutes); if the drain has to wait for an active run's TTL,
+the window extends to that TTL. From §5 onward the synthetic-only mode admits `tenant-staging-*` runs, which §6 needs,
+and keeps refusing every other tenant (see the Tenant admission precondition in §2.3). Per-run target pinning (record
+each run's dispatch target at admission, so in-flight runs finish on the sink while new runs go to the runner; the
+Pin-Route-Drain pattern of ADR-344 §2.2) was considered as the zero-downtime alternative. It is not used here: it needs
+a persisted per-run target and replay routing that honors it across resumes, which is new Worker state for a staging
+cutover whose only admitted traffic is synthetic, so a bounded refusal window costs no user. The production-authorization
+PR revisits pinning for customer traffic.
 
 ## 5. Apply B: flip the Worker to `hetzner_tunnel`
 
@@ -358,23 +381,31 @@ factory_tf apply b.tfplan
 Authorization hold: the Apply B command above moves staging dispatch onto the runner. The agent runs it only after the
 owner names this exact command in the session, and only with the drain-gate reading from §4 recorded on #14327.
 
-After the apply, lift the admission stop (tooling (i)) only once §6 passes.
+Tenant admission: synthetic `tenant-staging-*` tenants only (Tenant admission precondition, §2.3).
+
+After the apply and before §6, replace the global stop with the synthetic-only mode of tooling (i): §6 items 3-5 start
+synthetic runs, which the global stop would refuse. Customer tenants stay refused. Nothing in this runbook admits a
+customer tenant; the synthetic-only mode stays in force after §6 passes.
 
 ## 6. Verification in `hetzner_tunnel` mode
 
-All checks are agent-run. Every Workers Logs check uses the §9 telemetry query call and asserts on the returned
-`reason`, never on a dashboard.
+All checks are agent-run, under the synthetic-only admission mode set in §5. Every Workers Logs check uses the telemetry
+query in [Diagnosis (no SSH)](#diagnosis-no-ssh) step 2 and asserts on the returned `reason`, never on a dashboard.
 
 1. **Mode.** `/health` reports `dispatchMode: "hetzner_tunnel"` (field added by #14327 per CTO F4b; #14326's body also
-   lists it, whichever lands first; confirmed reporting `staging_sink` before the flip). Command in §9.
+   lists it, whichever lands first; confirmed reporting `staging_sink` before the flip). Command: Diagnosis (no SSH)
+   step 1.
 2. **Paired Access probes.** The §3.2 pair still returns Access 401 or 403 with no runner reason code.
 3. **Mode-variant smoke.** The `hetzner_tunnel` variant of `live-staging-smoke.ts` (tooling (iv)) exits 0.
 4. **Mode-variant DR drill.** The `hetzner_tunnel` variant of `live-staging-dr-drill.ts` (tooling (iv)) exits 0 with
    every check PASS and cleanup `postgresOk: true`, `r2Ok: true`, on synthetic tenants only.
 5. **Live 410 probe that proves the runner answered.** Seed a synthetic tenant tombstone on the runner only (tooling
-   (ii)), with no R2 tombstone, then start a run for it. Pass requires the run to commit `cancelled` /
-   `tenant_erased`, Workers Logs to show the `dispatch-stage` step fetched (no `isTenantErased` short-circuit), and the
-   `workflow_tenant_erased_cancelled` event to carry `source: "runner_dispatch_410"` (tooling (v)).
+   (ii)), with no R2 tombstone, then start a run for it. The runner answers `410` `{code: "tenant_erased"}`, and the
+   Worker's own tombstone does not confirm it, so pass requires the run to commit `failed` /
+   `dispatch_runner_erased_unconfirmed`, Workers Logs to show the `dispatch-stage` step fetched (no `isTenantErased`
+   short-circuit), and one `dispatch_runner_erased_unconfirmed` event for that run. That outcome still proves the runner
+   answered: only a runner `410` with `code: "tenant_erased"` produces it. A `cancelled` / `tenant_erased` commit here
+   fails the check, because the Worker must never cancel on the runner's word alone.
 6. **Synthetic mid-stage erasure.** Erase a synthetic tenant while its stage runs; the runner's signed status read
    (tooling (iii)) then reports the workspace for that `opKey` absent.
 7. **PQC probe** on the runner hostname:
@@ -385,7 +416,8 @@ All checks are agent-run. Every Workers Logs check uses the §9 telemetry query 
 
    Exit 0 required. #14326 adds the `factory-runner-staging.soleur.ai` row to `scripts/encryption-posture-ledger.json`
    (Worker -> runner, and cloudflared -> localhost) before its apply.
-8. **No refusals.** The §9 telemetry query for `runner_bridge_config_refused` returns no events since the apply.
+8. **No refusals.** The Diagnosis (no SSH) step 2 query for `runner_bridge_config_refused` returns no events since the
+   apply.
 
 A failed check triggers R-functional (§7.1) after the drain gate.
 
@@ -406,10 +438,13 @@ factory_tf apply rf.tfplan
 ```
 
 Authorization hold: the R-functional apply above returns staging dispatch to the sink. The agent runs it only after the
-owner names this exact command in the session. Verify with §9 item 1 (`staging_sink`) and the sink-pinned
+owner names this exact command in the session. Verify with Diagnosis (no SSH) step 1 (`staging_sink`) and the sink-pinned
 `live-staging-smoke.ts`.
 
 ### 7.2 R-compromise (a runner credential or the runner host is suspected)
+
+Tenant admission: synthetic `tenant-staging-*` tenants only (Tenant admission precondition, §2.3), so that no customer
+repository is cloned onto the host while PA-42 is not live.
 
 No drain. Run in this order (CTO S2: revoke what the runner holds before rotating anything, or an attacker on the host
 reads the rotated values). Each mutating step carries its own authorization hold, and the agent runs each only after
@@ -421,21 +456,34 @@ the owner names that exact command in the session.
    the repository credentials listed in #14326's credential inventory.
 2. **Rotate `CALLBACK_HMAC_SECRET`** through a Worker binding apply, because `/v1/callbacks/stage` is on the public Worker
    origin. `random_password.callback_hmac_secret` (in `variables.tf`) feeds both the Worker binding and
-   `doppler_secret.callback_hmac_secret`:
+   `doppler_secret.callback_hmac_secret`. The plan runs at `runner_stage=host`, never `tunnel_up`: a full plan at
+   `tunnel_up` would see the step 1 Doppler service token as missing and create a fresh one, handing the host a working
+   credential (and with it the rotated secret) before step 5 destroys it. At `host` the A3 resources are planned for
+   deletion instead, and the Worker refuses every dispatch with `runner_credentials_not_configured` from this apply on:
 
    ```bash
-   factory_tf plan -replace=random_password.callback_hmac_secret -var runner_stage=tunnel_up -var factory_dispatch_mode=hetzner_tunnel -out=rc2.tfplan
-   plan_changes rc2.tfplan
+   factory_tf plan -replace=random_password.callback_hmac_secret -var runner_stage=host -var factory_dispatch_mode=hetzner_tunnel -out=rc2.tfplan
+   plan_changes rc2.tfplan; plan_deletes rc2.tfplan; plan_creates rc2.tfplan
    factory_tf apply rc2.tfplan
    ```
+
+   Expected set: replace of `random_password.callback_hmac_secret`; in-place update of
+   `cloudflare_workers_script.factory_orchestrator` and `doppler_secret.callback_hmac_secret`; delete of the A3
+   resources (the runner Doppler config secret carrying the tunnel token and the scoped Doppler service token, names
+   chosen by #14326). `plan_creates` must print exactly `random_password.callback_hmac_secret`: any create of a runner
+   Doppler service token or runner config secret stops the step. `plan_deletes` must print 1 plus the A3 resource count
+   #14326 records. No update on the runner `cloudflare_zero_trust_tunnel_cloudflared` may appear (it would restore the
+   pre-rotation tunnel secret). #14326 must let this apply succeed when step 1 already revoked the Doppler service token
+   out of band.
 
 3. **Revoke the runner Access service token** through the Cloudflare API
    (`DELETE /accounts/{account_id}/access/service_tokens/{token_id}`); the step 5 apply then reconciles state.
 4. **Destroy the runner's `cloudflare_zero_trust_tunnel_cloudflared`** through the Cloudflare API
    (`DELETE /accounts/{account_id}/cfd_tunnel/{tunnel_id}`); the step 5 apply reconciles state.
 5. **Forensic snapshot, then destroy the host by lowering the stage.** Take an `hcloud` snapshot of the runner host
-   first (`POST /v1/servers/{id}/actions/create_image`, `type: snapshot`, labelled with the incident issue). It holds
-   customer repository clones, so it carries a retention limit of 30 days and a deletion step
+   first (`POST /v1/servers/{id}/actions/create_image`, `type: snapshot`, labelled with the incident issue). It may hold
+   tenant repository clones (synthetic `tenant-staging-*` only while PA-42 is not live), so it carries a retention limit
+   of 30 days and a deletion step
    (`DELETE /v1/images/{id}`) recorded on the incident issue. Then lower the stage in a full-plan apply, never a raw
    API delete of the host:
 
@@ -446,8 +494,9 @@ the owner names that exact command in the session.
    ```
 
    #14326 must let `var.runner_stage` drop below `tunnel_up` while `var.factory_dispatch_mode` is still
-   `hetzner_tunnel`. In that window the runner bindings resolve empty and the Worker refuses every dispatch with
-   `runner_credentials_not_configured`, which is the intended fail-closed state between steps 5 and 7.
+   `hetzner_tunnel` (step 2 already relies on this at `host`). In that window the runner bindings resolve empty and the
+   Worker refuses every dispatch with `runner_credentials_not_configured`, which is the intended fail-closed state
+   between steps 2 and 7.
 6. **Rotate `FACTORY_RUNNER_DISPATCH_HMAC_SECRET`.** If #14326 count-gates `random_password.runner_dispatch_hmac_secret`
    on `var.runner_stage`, step 5 already destroyed it and the next stage-up mints a fresh value; confirm its state
    address is absent with `factory_tf state list`. Otherwise replace it in a full-plan apply with
@@ -461,12 +510,59 @@ the owner names that exact command in the session.
    ```
 
 8. **Mark suspect runs.** List runs whose callbacks were accepted between the first compromise indicator and step 2,
-   through the §9 telemetry query on the accepted-callback event (§2.3, #14327), and mark them suspect with the #14327
-   marking mechanism.
+   through the Diagnosis (no SSH) step 2 telemetry query on the accepted-callback event (§2.3, #14327), and mark them
+   suspect with the #14327 marking mechanism.
 
 Authorization hold for §7.2: steps 1-7 are production-class writes on staging infrastructure. The agent runs each
 command only after the owner names that exact command in the session; step 8 is read-only apart from the marking write,
 which carries the same hold.
+
+### 7.3 Normal teardown (no credential is suspected)
+
+Use this order whenever the runner is removed outside §7.2. Two rules: revoke runner-held credentials first, and never
+leave a public route to the hostname without its Access application.
+
+1. **Return dispatch to the sink** with §7.1 if the Worker is in `hetzner_tunnel` mode (after §8 retirement, flip to the
+   refusing mode instead).
+2. **Revoke runner-held credentials** by lowering to `runner_stage=host`, which deletes the A3 resources (the runner
+   Doppler config secret and its scoped Doppler service token). Revoke the repository credentials in #14326's
+   credential inventory in the same step, through IaC where #14326 manages them.
+
+   ```bash
+   factory_tf plan -var runner_stage=host -var factory_dispatch_mode=staging_sink -out=td2.tfplan
+   plan_changes td2.tfplan; plan_deletes td2.tfplan; plan_creates td2.tfplan
+   factory_tf apply td2.tfplan
+   ```
+
+   Expected set: deletes of the A3 resources only; `plan_creates` prints nothing.
+3. **Remove the DNS route, tunnel ingress, tunnel and host while Access still stands**, by lowering to
+   `runner_stage=access` (the §3.2 A2 rollback shape: deletes of exactly the A2 resources, `plan_creates` prints
+   nothing):
+
+   ```bash
+   factory_tf plan -var runner_stage=access -var factory_dispatch_mode=staging_sink -out=td3.tfplan
+   plan_changes td3.tfplan; plan_deletes td3.tfplan; plan_creates td3.tfplan
+   factory_tf apply td3.tfplan
+   ```
+
+   Then confirm the hostname no longer resolves (read-only):
+
+   ```bash
+   curl -fsS -H 'accept: application/dns-json' 'https://cloudflare-dns.com/dns-query?name=factory-runner-staging.soleur.ai&type=A' \
+     | jq -e '(.Answer // []) | length == 0'
+   ```
+
+4. **Remove the Access application last**, by lowering to `runner_stage=none` (deletes of the A1 resources and the
+   runner HMAC secret; `plan_creates` prints nothing). This step runs only after step 3's resolution check passes.
+
+   ```bash
+   factory_tf plan -var runner_stage=none -var factory_dispatch_mode=staging_sink -out=td4.tfplan
+   plan_changes td4.tfplan; plan_deletes td4.tfplan; plan_creates td4.tfplan
+   factory_tf apply td4.tfplan
+   ```
+
+Authorization hold for §7.3: each apply above deletes runner resources. The agent runs each only after the owner names
+that exact command in the session.
 
 ## 8. Sink retirement and the 2027-03-06 deadline
 
@@ -483,7 +579,7 @@ becomes a flip to a refusing mode (#14327 scope).
 
 ## Diagnosis (no SSH)
 
-Section 9 of this runbook (cited as §9 above). Run in this order. Every step is an agent-run read; none opens a shell on any host.
+Cited above as "Diagnosis (no SSH)" with a step number. Run in this order. Every step is an agent-run read; none opens a shell on any host.
 
 1. **`/health` `dispatchMode`** (field added by #14327, CTO F4b). `WORKER_ORIGIN` lives in Doppler
    `soleur/dev_factory_staging`:
@@ -492,14 +588,15 @@ Section 9 of this runbook (cited as §9 above). Run in this order. Every step is
    doppler run -p soleur -c dev_factory_staging -- bash -c 'curl -fsS "$WORKER_ORIGIN/health"' | jq -r '.dispatchMode'
    ```
 
-2. **Workers Observability telemetry query API** for `runner_bridge_config_refused` and `dispatch_failed`. Worker
+2. **Workers Observability telemetry query API** for `runner_bridge_config_refused`, `dispatch_failed`,
+   `dispatch_runner_erased_unconfirmed` and `workflow_tenant_erased_cancelled`. Worker
    events reach Cloudflare Workers Logs only (no `tail_consumer`, logpush or DSN in `worker.tf`), so this API is the read
    path; assert on the returned `reason`, never read a dashboard:
 
    ```bash
    obs_query="$(mktemp)"
    to=$(( $(date +%s) * 1000 )); from=$(( to - 3600000 ))
-   for ev in runner_bridge_config_refused dispatch_failed workflow_tenant_erased_cancelled; do
+   for ev in runner_bridge_config_refused dispatch_failed dispatch_runner_erased_unconfirmed workflow_tenant_erased_cancelled; do
      jq -n --arg ev "$ev" --argjson from "$from" --argjson to "$to" '{
        queryId: "factory-runner-cutover", view: "events", limit: 100,
        timeframe: {from: $from, to: $to},
@@ -519,7 +616,9 @@ Section 9 of this runbook (cited as §9 above). Run in this order. Every step is
    never values), `production_tunnel_forbidden` (a URL names `factory-runner.soleur.ai`), `host_not_in_staging_allowlist`
    (a URL is not `factory-runner-staging.soleur.ai`, or the reconcile origin differs), `invalid_dispatch_mode`. A
    `dispatch_failed` with reason `unexpected_status` and `extra.status` 410 is a stray 410 without
-   `code: "tenant_erased"`. The request body shape and filter keys follow the Cloudflare Workers Observability API
+   `code: "tenant_erased"`. A `dispatch_runner_erased_unconfirmed` event is a runner `410` with `code: "tenant_erased"`
+   that the Worker's own tombstone (`isTenantErased`) did not confirm; the run committed `failed` with that reason, never
+   `cancelled`. The request body shape and filter keys follow the Cloudflare Workers Observability API
    reference and were not exercised against the live API on 2026-12-17; precondition (viii) pins this call in a
    committed script.
 

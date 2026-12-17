@@ -19,7 +19,7 @@ Excalidraw Architecture & Sequence Diagrams:
 - Feature / Bug Fix Full Loop: <https://app.excalidraw.com/s/GsZKtODg2s/9d5K4eRgUbh>
 - Parallel Agents & Red-Main Andon Cord: <https://app.excalidraw.com/s/GsZKtODg2s/1qryOP1EPiJ>
 
-> **Status: `adopting` (Gate 1 + Gate 2 qualified 2026-12-15; Gate 3 `NOT PASSED (PARTIAL)` as of 2026-12-17; production cutover gated on `#14038`, `#14326`, `#14327` and `#14053` `L1a`).** Gate 1 (`CONDITIONAL PASS`, PR `#14050`) and Gate 2 (`51/51` §4 offline conformance, `7/7` §2.3 offline DR drills, `workflow-validator.ts`, live staging smoke and `X25519MLKEM768` PQC clean) are complete (`knowledge-base/engineering/audits/2026-12-15-adr-344-gate2-qualification-report.md`). Gate 3 progress is recorded in `knowledge-base/engineering/audits/2026-12-17-adr-344-gate3-qualification-report.md`: `G3-op1` is done (staging IaC applied and converged at 0 drift, 32 resources, at `847db5f7d979e083c70d20391205b9970ab3c947`), and the live staging DR and Art. 17/15 drill passed 7/7 against the staging dispatch sink. Per CTO Ruling T2 and `ADR-166`, promotion from `adopting` -> `accepted` stays gated on the rest of Gate 3: the stage runner built on its own dedicated Hetzner host behind its own Cloudflare Tunnel and Access app (`#14326`, contract in §2.3.1), the `hetzner_tunnel` cutover and sink retirement (`#14327`, runbook `knowledge-base/engineering/operations/runbooks/adr-344-factory-runner-tunnel-cutover.md`), and `#14053` `L1a` external-counsel clearance (`EC-1..EC-5`) + lockstep `docs/legal/*` publication. Parked behind Epic `#13980`'s off-ICP soft freeze for full build-out until triggered by **Safety**, **Reliability**, or **Economics** thresholds (§3), while customer-critical safety prerequisites apply immediately regardless of architecture.
+> **Status: `adopting` (Gate 1 + Gate 2 qualified 2026-12-15; Gate 3 `NOT PASSED (PARTIAL)` as of 2026-12-17; production cutover gated on `#14038`, `#14326`, `#14327` and `#14053` `L1a`).** Gate 1 (`CONDITIONAL PASS`, PR `#14050`) and Gate 2 (`51/51` §4 offline conformance, `7/7` §2.3 offline DR drills, `workflow-validator.ts`, live staging smoke and `X25519MLKEM768` PQC clean) are complete (`knowledge-base/engineering/audits/2026-12-15-adr-344-gate2-qualification-report.md`). Gate 3 progress is recorded in `knowledge-base/engineering/audits/2026-12-17-adr-344-gate3-qualification-report.md`: `G3-op1` is done (staging IaC applied and converged at 0 drift, 32 resources, at `847db5f7d979e083c70d20391205b9970ab3c947`), and the live staging DR + Art. 17 erasure drill (Art. 15 export not exercised) passed 7/7 against the staging dispatch sink. Per CTO Ruling T2 and `ADR-166`, promotion from `adopting` -> `accepted` stays gated on the rest of Gate 3: the stage runner built on its own dedicated Hetzner host behind its own Cloudflare Tunnel and Access app (`#14326`, contract in §2.3.1), the `hetzner_tunnel` cutover and sink retirement (`#14327`, runbook `knowledge-base/engineering/operations/runbooks/adr-344-factory-runner-tunnel-cutover.md`), and `#14053` `L1a` external-counsel clearance (`EC-1..EC-5`) + lockstep `docs/legal/*` publication. Parked behind Epic `#13980`'s off-ICP soft freeze for full build-out until triggered by **Safety**, **Reliability**, or **Economics** thresholds (§3), while customer-critical safety prerequisites apply immediately regardless of architecture.
 
 ## Context
 
@@ -531,7 +531,7 @@ To eliminate customer SPOF, Redis/LUKS ops overhead, and SSPL 1.0 exposure from 
 
 - **Legacy internal crons (`~74` functions) — Do NOT migrate now:** Remain untouched on existing self-hosted Inngest (`v1.53.0` / SDK `^4.26.0`) until naturally retired. Any customer-facing fallback paths still on Inngest while Gate 1 runs retain a **documented, tested `/mnt/data` + Postgres backup/restore/reconciliation runbook** and CLO verification of the **SSPL 1.0 + 3-year Apache-2.0 future license** boundary.
 - **New customer-facing Factory Loop, `MainGuardDO`, and Async `Compound & Forensics` — Preferred Strangler candidate (`Cloudflare Workflows + Durable Objects (EU) + Cloudflare Queues (EU) + R2 (EU)`):** Build new customer-critical Factory orchestration directly on Cloudflare's managed durable stack behind `OrchestratorProvider`, subject to Gate 1–3 verification:
-  1. **Async Tunnel dispatch & Cloudflare Workflows event contract:** Verify Worker → Hetzner (`bwrap` + `keyward`) dispatch over mTLS/Cloudflare Tunnel releases the HTTP request immediately and suspends via the API-valid shape `step.waitForEvent("wait-stage-completion", { type: "stage-completed", timeout })`, resumed by `instance.sendEvent({ type: "stage-completed", payload })` (`$0` CPU during long coding runs or multi-day founder approvals). Because Cloudflare Workflows enforces `^[a-zA-Z0-9_][a-zA-Z0-9-_]*$` (no dots `.` in event `type`), the Cloudflare `OrchestratorProvider` adapter MUST normalize dotted domain event names (e.g., `approval.spec.approved` -> `approval-spec-approved`). Gate 1 MUST also verify catching `waitForEvent` timeout exceptions cleanly to transition the run to `status: "timed_out"`.
+  1. **Async Tunnel dispatch & Cloudflare Workflows event contract:** Verify Worker → Hetzner (`bwrap` + `keyward`) dispatch over Cloudflare Tunnel (authenticated by a Cloudflare Access service token plus the 9-field canonical HMAC of §2.3.1; not mTLS) releases the HTTP request immediately and suspends via the API-valid shape `step.waitForEvent("wait-stage-completion", { type: "stage-completed", timeout })`, resumed by `instance.sendEvent({ type: "stage-completed", payload })` (`$0` CPU during long coding runs or multi-day founder approvals). Because Cloudflare Workflows enforces `^[a-zA-Z0-9_][a-zA-Z0-9-_]*$` (no dots `.` in event `type`), the Cloudflare `OrchestratorProvider` adapter MUST normalize dotted domain event names (e.g., `approval.spec.approved` -> `approval-spec-approved`). Gate 1 MUST also verify catching `waitForEvent` timeout exceptions cleanly to transition the run to `status: "timed_out"`.
   2. **`MainGuardDO` fencing, `main-guard-admission` check & `Queues (EU)` batching:** Verify 1 EU-pinned Durable Object per `repoId` enforces exact fencing-token equality on the trusted merge service, verify GitHub `merge_group` required-check enforcement tightness when Main Guard trips mid-queue (R21), and confirm Cloudflare Queues (EU jurisdiction, supported as of Sept 2026) cleanly drives `compound_event` + `forensics_batch` into Cloudflare R2 (EU).
   3. **Metered cost check:** Model total metered cost (Workflows steps + DO requests + Queues ops + R2 storage) under worst-case retry loops against the `<40%` Segment B COGS target.
   4. **Full-path CLO / GDPR & DPA gate (`soleur:gdpr-gate`):** Confirm contractual DPA scope covers **Workflows, Durable Objects, Queues, and R2**, record the Article 30 processing activity, and assess the **complete execution path** (jurisdiction restrictions on Workflows, DO, Queues, and R2 do not automatically guarantee every surrounding Worker, ingress hop, log, or management surface remains strictly inside the EU, and Cloudflare Inc remains a US corporate importer under DPF + SCCs).
@@ -540,13 +540,13 @@ To eliminate customer SPOF, Redis/LUKS ops overhead, and SSPL 1.0 exposure from 
 
 #### 2.3.1 Gate 3 runner topology and runner wire contract
 
-**Status: Worker-side contract v0 (proposed), ratified by the `#14326` runner ADR.** `dispatch-sink.ts` (the Gate 2
+**Status: Worker-side contract v0 (proposed), to be ratified by the `#14326` runner ADR.** `dispatch-sink.ts` (the Gate 2
 staging sink) is reference behavior only; it is not the runner.
 
-**Topology (CTO Ruling T2, 2026-12-17).** The stage runner is a dedicated Hetzner host in the EU set `hel1` / `fsn1` /
-`nbg1`, reachable only through its own Cloudflare Tunnel and Access application scoped to
-`factory-runner-staging.soleur.ai`. It is not routed through the production `soleur-web-platform` tunnel. The Worker
-reaches it in `FACTORY_DISPATCH_MODE=hetzner_tunnel` with dedicated credentials (`FACTORY_RUNNER_ACCESS_CLIENT_ID`,
+**Topology (CTO Ruling T2, 2026-12-17; PLANNED, `#14326`).** The stage runner is to be built as a dedicated Hetzner host
+in the EU set `hel1` / `fsn1` / `nbg1`, to be reachable only through its own Cloudflare Tunnel and Access application
+scoped to `factory-runner-staging.soleur.ai`, and not routed through the production `soleur-web-platform` tunnel. No
+such host exists until `#14326` builds it. The Worker would reach it in `FACTORY_DISPATCH_MODE=hetzner_tunnel` with dedicated credentials (`FACTORY_RUNNER_ACCESS_CLIENT_ID`,
 `FACTORY_RUNNER_ACCESS_CLIENT_SECRET`, `FACTORY_RUNNER_DISPATCH_HMAC_SECRET`) that `runner-tunnel-bridge.ts` refuses
 when missing, whitespace-padded, shorter than 32 bytes, or equal to any other Worker secret. The bridge accepts only the
 staging runner host and refuses `factory-runner.soleur.ai` in every mode until a production-authorization PR.
@@ -562,13 +562,26 @@ Canonical HMAC input (`buildCanonicalHmacInput` in `workflow.ts`): domain `soleu
 method, path, `timestampSec`, nonce, `opKey`, `executionEpoch`, `sha256hex(body)`, joined by `\n`; HMAC-SHA256 hex in
 `x-soleur-signature`; skew window ±300 s; nonce replay window 600 s. The committed golden vectors
 (`apps/factory-orchestrator/worker/test/fixtures/canonical-hmac-golden-vectors.json`) pin this for every direction, and
-the `#14326` runner tests against the same fixture.
+the `#14326` runner is to test against the same fixture (PLANNED, `#14326`).
 
-A dispatch `410` ends the run `cancelled` / `tenant_erased` only when its bounded JSON body carries
-`code: "tenant_erased"`; any other `410` ends `failed`. Runner obligations owned by `#14326`: on a callback `410` or any
-rejection for a run the Worker holds terminal, abort the stage, delete the `opKey` workspace and never retry; write the
-Worker R2 tombstone before invoking the runner purge; keep a runner-side erasure source of truth; never accept, after a
-restart, a request accepted before it within the nonce window.
+A dispatch `410` whose bounded JSON body carries `code: "tenant_erased"` ends the run `cancelled` / `tenant_erased`
+only when the Worker's own tombstone (`isTenantErased`) confirms the erasure; when the Worker tombstone does not
+confirm, the run ends `failed` with reason `dispatch_runner_erased_unconfirmed` and emits the distinct telemetry event
+`dispatch_runner_erased_unconfirmed`. Any other `410` ends `failed`. Runner obligations owned by `#14326`: on a
+callback `410` or any rejection for a run the Worker holds terminal, abort the stage, delete the `opKey` workspace and
+never retry; write the Worker R2 tombstone before invoking the runner purge; keep a runner-side erasure source of truth;
+never accept, after a restart, a request accepted before it within the nonce window.
+
+Open contract items for the `#14326` runner ADR (none is built yet; each must close before production authorization):
+
+- **Reconcile response signing.** Runner -> Worker reconcile `200` responses are unsigned in v0, and a
+  `found_completed` body can mark a run finished. The `#14326` runner ADR will make reconcile response signing a
+  contract item.
+- **Reconcile reply binding.** The Worker binds a reconcile reply only on `opKey` in v0, not on `runId`,
+  `executionEpoch` or `stageAttempt`. The `#14326` runner will echo and bind all four, and the Worker check will widen
+  to match in the same change.
+- **Dispatch dedupe by `opKey`.** The `#14326` runner will dedupe dispatch by `opKey`, so that a step retry, or a
+  reconcile that returns `not_found` before the runner has recorded the dispatch, cannot run a stage twice.
 
 #### 2.4 Technology Stack & Managed-Provider Boundaries (Keep vs. Adopt on Cloudflare)
 
@@ -592,7 +605,7 @@ To maximize time-to-market and minimize 4-person ops overhead without introducin
 
 3. **Existing-stack simplification & opportunistic pruning guardrails (for `#13980` Waves 1–3 — no standalone pre-partner rewrite):**
    - **Keep core SaaS backbone untouched:** Next.js 16 + React 19 + Tailwind 4 + Zod, Supabase EU, Stripe, Resend, GitHub App (`@octokit/app`), Doppler, Sentry, Better Stack, Terraform, Eleventy on Cloudflare Pages, and Go `apps/keyward`.
-   - **Stop expanding heavy self-hosted / enterprise tooling:** Do **not** add new VM-managed Hetzner services, custom bastion/jump infrastructure, or complex multi-segment Flagsmith setups for Partners 1–5; default all net-new infrastructure to managed Cloudflare primitives + Cloudflare Tunnel (`ADR-331`). The ADR-344 stage runner (§2.3 item 1, §2.3.1) is the Factory's own execution substrate, not an expansion of self-hosted tooling for Partners 1-5; it is a single isolated host behind its own Tunnel + Access app placed per `ADR-331`.
+   - **Stop expanding heavy self-hosted / enterprise tooling:** Do **not** add new VM-managed Hetzner services, custom bastion/jump infrastructure, or complex multi-segment Flagsmith setups for Partners 1–5; default all net-new infrastructure to managed Cloudflare primitives + Cloudflare Tunnel (`ADR-331`). The ADR-344 stage runner (§2.3 item 1, §2.3.1) is the Factory's own execution substrate, not an expansion of self-hosted tooling for Partners 1-5; it is planned as a single isolated host behind its own Tunnel + Access app placed per `ADR-331` (PLANNED, `#14326`; to be ratified by the `#14326` runner ADR).
    - **Opportunistic pruning when `#13980` touches those surfaces:**
 
 | Surface in `apps/web-platform` | Direction When Touched | Rationale |
