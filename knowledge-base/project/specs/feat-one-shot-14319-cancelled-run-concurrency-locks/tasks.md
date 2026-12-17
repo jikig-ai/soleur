@@ -11,24 +11,24 @@ Rulings: `decision-challenges.md` (T1-T14). Issue #14319, epic #11556, draft PR 
 
 ## Phase 1: Workflow fix and A8 census (Guard 1)
 
-- [ ] 1.1 Lift `_split_top`, `_wrapped_in_parens`, `on_of`/`triggers` from `scripts/probe-merge-group-coverage.sh` into one shared Python module. Re-run that probe's existing test, which must pass unchanged. If it fails, stop and record why; do not copy.
+- [ ] 1.1 Lift `_split_top`, `_wrapped_in_parens`, `on_of`/`triggers` from `scripts/probe-merge-group-coverage.sh` into `scripts/lib/gha_if_split.py`, and add `classify(if_str) -> (member, in_scope, complies)`. Import it via the caller's `SCRIPT_DIR` (passed into the stdin heredoc), never the repo root. Add one line to `plugins/soleur/test/required-checks-merge-group-coverage.test.sh` `build_pristine()` that copies the module. Then re-run that test; every existing assertion and mutant must stay GREEN untouched. If anything else is needed, stop and record why; do not copy the splitter.
 - [ ] 1.2 Add Part A row A8 to `plugins/soleur/test/pr-fanout-ledger.test.sh`:
-  - [ ] 1.2.1 Enumerator: firing workflows with a top-level `concurrency:` key; evaluate scope and compliance in Python; emit only `CANC\t<file>\t<job>\t<in|out>\t<complies>`.
+  - [ ] 1.2.1 Enumerator: firing workflows with a top-level `concurrency:` key; call only `classify()` per job `if:`; emit only `CANC\t<file>\t<job>\t<in|out>\t<complies>`.
   - [ ] 1.2.2 Scope rule (fail-closed), `pull_request_target` precondition, `EXEMPT` literal (5 keys with reasons), stale rule "for any reason", failure messages.
-  - [ ] 1.2.3 Anti-vacuity: exact compliant set {oracle-index-check, quality-advisory, calibration, validate-vector-config}.
+  - [ ] 1.2.3 Anti-vacuity: compliant records contain at least {oracle-index-check, quality-advisory, calibration, validate-vector-config} (superset). Named PASS lines for `vendor-pin-verify.yml` out of scope and `cla-evidence.yml` precondition clear.
   - [ ] 1.2.4 A7 floors: extend the `A0_FLOOR` derivation (never the measured count); keep `MIN_CASES=` next to its `if`.
-- [ ] 1.3 Add Part B mutants (Guard 1 rows 1-13; rows 5 and 12 by raw `sed`) and predicate unit rows (4, 6, H2, H3, H6, H7). Add harness rows H4, H5, H8; run H1 once.
+- [ ] 1.3 Add Part B child-run mutants (Guard 1 rows 1-5, 7, 8, 10, 12-14; rows 5 and 12 by raw `sed`, row 5 with its landed assertion) and `classify` unit rows in Part B only (6, 11, H2, H3, H5, H6, H7, H9). Run H1 once.
 - [ ] 1.4 Run the suite on the unedited tree: it must be RED, naming exactly the three jobs. Save the excerpt for the PR body.
 - [ ] 1.5 Edit the three job `if:` lines (`quality-advisory` plus its comment sentence, `calibration`, `validate-vector-config`).
 - [ ] 1.6 GREEN: `pr-fanout-ledger.test.sh`, `ci-path-gating.test.sh` (B4a), `lint-umbrella-aggregate.sh`, `ci-parked-hold.test.sh`, `actionlint` on the three workflows. `ci.yml` is unchanged against origin/main.
 
 ## Phase 2: Ratchet-lane derived bound and hint (Guards 2 and 3, lane side)
 
-- [ ] 2.1 `scripts/pre-push-ratchet-lane.test.sh`: `unset` the three `PREPUSH_LANE_*` bound vars at the top. Extend the arm-27 shim to log its bound. Add Guard 2 rows 1-10 and H1, and Guard 3 rows 5-6. All RED first.
+- [ ] 2.1 `scripts/pre-push-ratchet-lane.test.sh`: `unset` the three `PREPUSH_LANE_*` bound vars at the top. Extend the arm-27 shim to append `$*`; select each member's line by `-- <member path>$`. One shared fixture (up to 12 members, stub `scripts/test-all.sh` for the label row) covers rows 1, 3-6, 11, 13; separate runs for 7, 9, 10, 12; row 2 with the committed-on-main and untracked-table fixture; row 8 as the exact 7-field TIMEOUT line plus `killed at its 545s timeout`. Add Guard 3 row 5 (three exports) and row 6. Land SUT mutations with the arm-15b splice idiom and record outcomes. All RED first.
 - [ ] 2.2 `scripts/pre-push-ratchet-lane.sh`:
   - [ ] 2.2.1 `MEMBER_TIMEOUT_EXPLICIT=${PREPUSH_LANE_MEMBER_TIMEOUT:+1}` before the default assigns; named default constant.
   - [ ] 2.2.2 Store `SUITE_LABEL[$tok]` from `_erest`'s first field in the enumeration loop.
-  - [ ] 2.2.3 `branch_bound`: `$SCRATCH` table, `measured` rows only, exact path then label key, floor rule for explicit >= default, verbatim below it, ceiling `COND_TIMEOUT`.
+  - [ ] 2.2.3 `branch_bound`: `$SCRATCH` table, `measured` rows only, `measured_s` = ms/1000 truncated, exact path then label key (path wins), floor rule for explicit >= default, verbatim below it, ceiling `COND_TIMEOUT`.
   - [ ] 2.2.4 Separate `RATCHET_LANE bound …` line; never widen `member_line`. Use the bound at `run_bounded` and `tally_member`.
   - [ ] 2.2.5 UNMEASURED hint: default text byte-identical (R35); non-default variant names no `PREPUSH_LANE_` assignment.
   - [ ] 2.2.6 Header comment: bound derivation, `bound` line, override rule.
@@ -36,11 +36,11 @@ Rulings: `decision-challenges.md` (T1-T14). Issue #14319, epic #11556, draft PR 
 
 ## Phase 3: Ready-path docs and fence (Guard 3, doc side)
 
-- [ ] 3.1 `plugins/soleur/test/ready-ratchet-lane-fence.test.sh`: re-target GU5/GU6, add the load-wait extraction, `RLF_MODE`/`RLF_LOADAVG`/`RLF_CORES` seams, R32/R33 updates, extended R35, Guard 3 rows 1-4, 7-9 and H1-H3, and update `FLOOR`. All RED first.
+- [ ] 3.1 `plugins/soleur/test/ready-ratchet-lane-fence.test.sh`: re-target GU5/GU6, add the load-wait extraction, `RLF_MODE`/`RLF_LOADAVG`/`RLF_CORES` seams (next to `:144`), R32/R33 updates, extended R35, Guard 3 rows 1-4, 7-9 and H1-H3 (load-wait rows: `to=60`, a sleep-stub call log, distinct per-field seams, printed values asserted; `gmrow` literals unique with `count == 1`), and update `FLOOR`. All RED first.
 - [ ] 3.2 `ready-run-wait.md` step 2 sentence: run the wait fence as written; only step 3 decides.
 - [ ] 3.3 Launch fence: write `${RATCHET_READY_MODE:+$RATCHET_READY_MODE:}${PREPUSH_LANE_BUDGET:-default}` to `$D/bounds`.
 - [ ] 3.4 Verdict fence: `default` gives the retry line; a value containing `:` gives the unchanged stop line; any other value gives the `READY_LANE load-wait:` line with full exports.
-- [ ] 3.5 Load-wait fence (`<!-- ready-ratchet-lane-loadwait:start -->`): 29 polls x 60 s, strict `<`, non-numeric keeps waiting, `load-ok`/`load-timeout` lines. State the caps and the ~5.5 h worst case.
+- [ ] 3.5 Load-wait fence (`<!-- ready-ratchet-lane-loadwait:start -->`): 29 polls x 60 s, numeric regex guard then `awk` strict `<` on field 2, non-numeric keeps waiting, `load-ok`/`load-timeout` lines. State the caps and the ~5.5 h worst case.
 - [ ] 3.6 Rewrite the UNMEASURED bullet; `rely-on-ci-reply.md` item 5. `grep -c 'do not retry again in this session'` prints 0.
 - [ ] 3.7 Re-check any byte-budget lint on the two references.
 
