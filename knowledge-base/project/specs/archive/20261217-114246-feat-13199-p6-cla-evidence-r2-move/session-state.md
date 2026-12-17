@@ -26,3 +26,15 @@ tier: single-user incident; class: code; seats 13/13 returned (canary denied, gu
 | other P3 | P3 | see seat files | tracked in follow-up issue |
 
 Fix round 1: suite 447/0; 7 mutation probes red.
+
+## Fix round 1 verification (9 seats, range d7f5daa..30526ec) and round 2
+
+| Key | Sev | Seats | Disposition |
+|---|---|---|---|
+| legal-only exception PR gate first checked at Step 5; untracked; no live check; conflict rule | P2 | UIR-5, ANR-FR1-1, arch F1 | fixed: Gate 0 / H0 before H1, #14330 filed, gh + curl checks, rebase rule |
+| Branch B lacks revert of #14284 if merged | P2 | ANR-FR1-2 | fixed |
+| strict-equal: last-sorted extra key / same-count swap untested | P2 | TDF-1 | fixed (CE20e, CE20f; both single-check mutants red) |
+| P3s: post-write lookup message, signer_check in runbook, leak check in run_sut, refuse() positive control, guarded cp, admin-key prefix check, tfplan in /dev/shm, rc capture in TF blocks, Step 7.3/8.2/5.4 commands, audit front-matter | P3 | various | fixed |
+| P3 not taken: FR1-SIM-A (kept with comment), FR1-SIM-B, FR1-SIM-C, FR1-PR2, ANR-FR1-3, GH-FR1-P3-01 | P3 | various | accepted residual |
+
+Round 2: suite 605/0.
