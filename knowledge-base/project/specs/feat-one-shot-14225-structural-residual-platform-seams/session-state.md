@@ -93,7 +93,28 @@ dedup: 55 raw -> 30 unique
 - Targeted seats: 12 report-only over fix range f9e72b4b..d49c39ed; 12/12 returned.
 - P1 SE-1-R1: closed by expanding registry-channel/direct-adapter/ForTest censuses to all production roots (`server`, `app`, `lib`, `components`, `hooks`, `scripts`, root TS), AST call-site proof for the single `viaReviewedRegistry: true` channel and wrapper callers, and no-re-export check.
 - P2 TD-2/SE-4-R1: conversation wrapper provenance now asserted at runtime via mocked `opencode-egress-evidence` lookup + mocked dispatch (exact identity/workflow/evidence), lookup split into `server/opencode-egress-evidence.ts`; interface AST check handles merged declarations/heritage/string-literal member names; workflow literal pinned by runtime test.
-- P2 SE-5-R1: direct-adapter AST real-tree scan now covers all production roots.
+- P2 SE-5-R1: direct-adapter AST real-tree scan now covers all six production subdirectories (`server`, `app`, `lib`, `components`, `hooks`, `scripts`); root-level Next.js config TS files remain an accepted P3 residual (FRESH-1) documented in review evidence/plan/PR.
 - P3 fixed: authMode validation centralized (`assertOpencodeAuthMode`), type-level contract cycle removed from route-config leaf, plan error-code naming corrected (`engine_selection_required` message + `opencode_adapter_selection_required` code), AST overload/string-key/param-type checks, planted census `.tsx`/`.js` controls, AST internal-dispatch check, shared `opencodeProxyEndpoint` helper, `OpencodeLauncherFactory` alias reuse.
 - P3 findings from fix round: code-quality CQ-FIX-1/2 fixed; simplicity CS-F1/2 fixed; pattern FIX1-PR-1/2/3 fixed; test-design TD-5/6 fixed.
-- No remaining P1/P2 from fix round.
+- No remaining P1/P2 from fix round. Fresh-eyes verification: 0 P1 / 0 P2 / 1 accepted P3 residual (FRESH-1 direct-adapter census root TS omission).
+
+## Review Attestation
+
+- Main trailer: `Reviewed-By-Soleur: soleur:review`, `Reviewed-Coverage: full 13/13 agents`, `Reviewed-Risk-Tier: none`; fix-round trailer over f9e72b4b..55f82ab (`Reviewed-Fix-Round: full 12/12 agents`).
+- Review-Evidence comment updated to final local head after compound learning commit so no non-merge commit sits after the evidence head (arm check).
+- typescript-reviewer seat ran via general fallback applying canonical definition (OpenCode loaded registry reported `Unknown agent: engineering/review/typescript-reviewer`); disclosed in evidence/PR.
+
+## QA Phase
+
+- Plan Test Scenarios are integration-level Given/When/Then prose with no `Browser:`, `API verify:`, or `Cleanup:` executable steps; skipped automated browser QA per QA Step 1. Covered by unit suite + verification (tsc, vitest structural suites 211/211, eslint, scan gate, ratchet lane, token sweeps).
+
+## Compound Phase
+
+- Learning: `knowledge-base/project/learnings/2026-12-17-opencode-seam-census-ast-and-symmetric-provenance-tests.md`
+- Session error inventory: 8 items (affected-gate budget expiry, stale OpenCode registry fallback, one-arm wrapper fix, root-TS census omission residual, eslint path error, seat-liveness flags, late fix-round trailer, Review-Evidence ordering vs learning commit); all recorded with recovery + prevention.
+- Triage: all one-off/context missteps or already-covered (no recurrence vector) except the census-root/paired-wrapper guidance recorded in the learning and covered by existing review Sharp Edges; no fix-now-inline or file-tracked items.
+- Rule budget: linter exit 0, `[WARN] B_ALWAYS=44628 >= 44000` (below 46000 ratchet; no edits to AGENTS files). Rule-metrics aggregate ran (untracked cache).
+- Constitution promotion: no non-duplicate principle warranted (existing review/test-design guidance covers the vacuous-guard and both-arms classes).
+- Route learning to definition: existing `plugins/soleur/skills/review/SKILL.md` Sharp Edges already carry the vacuous placement/behavior, endpoint/wire, and mutation-battery classes; no direct edit warranted (avoids unreviewed plugin-scope change).
+- Auto-consolidation/archival: deliberately deferred to `soleur:ship` Phase 6.45 (in-PR `archive-kb.sh`), because ship Phase 6 steps 2.5 and 5 read `decision-challenges.md` / live plan paths; ship Phase 6.45 archives before merge. No plan/spec archival-deferral prohibition conflicts; record so ship runs `archive-kb.sh` and commits the move.
+- Token-efficiency report: skipped (small diff).
