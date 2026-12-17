@@ -194,7 +194,8 @@ const REPO_ROOT = resolve(import.meta.dir, "../../..");
 // 586 -> 591 (merge of #12867 J-b2 Guard 2 from main, +5): tunnel config refClosure/tlsDependencyClosure bastion-free, tunnel write step order and ungated if:, mutations M1-M5, anti-vacuity, must-PASS control. Exact: grep -cE '^\s*test\(' = 591.
 // 591 -> 592 (merge of #10582 G1b PR-B from main, +1): apply::ssh_token_gate reads soleur-ssh-bridge/prd and retired Tier-A sync steps are absent. Exact: grep -cE '^\s*test\(' = 592.
 // 592 -> 595 (merge of keyward B-2 #13890 from main, +3): Guard 7 rows GD7-1 and GD7-2 (the git-data primary IPv4 is per-merge only) plus the release-publish pin for the two pinned-release publishers (one looped test( line, two runtime tests). Exact: grep -cE '^\s*test\(' = 595.
-const TEST_FLOOR = 599;
+// 595 -> 600 (#11637 PR-3d3b Part 1, #13946, +5): fr_s2_probe saved-plan/per-merge -target pins, per-block HCL protection pin, TR4 two-PR workflow scan, and exactly-{main} policy membership pin. Exact: grep -cE '^\s*test\(' = 600.
+const TEST_FLOOR = 600;
 const INFRA_DIR = resolve(REPO_ROOT, "apps/web-platform/infra");
 const WEB_PLATFORM_WORKFLOW = resolve(
   REPO_ROOT,
@@ -4848,6 +4849,16 @@ describe("github_repository_environment declares a non-empty reviewers.users (DP
     ).toBe(true);
   });
 
+  test("fr_s2_probe is in the exactly-{main} policy set (#11637, #13946)", () => {
+    expect(
+      mainOnlyPolicyEnvs.has("fr_s2_probe"),
+      `fr_s2_probe is in REVIEWERS_RATCHET (reviewers stay) AND must carry an exactly-{main} ` +
+        `deployment-policy set across all *.tf files ` +
+        `(saw ${JSON.stringify([...(policyPatterns.get("fr_s2_probe") ?? [])])}). ` +
+        `A second wider deployment policy in any *.tf file would re-open it to non-main branches.`,
+    ).toBe(true);
+  });
+
   // The must-trip side of the branch-policy limb. Every deployment policy on the live
   // tree says `branch_pattern = "main"`, so on the real tree the limb is green whether
   // the pattern test works or is deleted outright — the guard above can only ever
@@ -5076,30 +5087,95 @@ describe("fr-s2-probe env + main-only deployment policy are per-merge -targeted 
   });
 
   test("fr_s2_probe enforces reviewers, main-only branch policy, and prevent_destroy = true", () => {
-    const tf = stripHclComments(
+    const tf = stripCommentsBlankHeredoc(
       readFileSync(resolve(INFRA_DIR, "fr-s2-probe-environment.tf"), "utf8"),
     );
-    expect(tf).toMatch(/resource\s+"github_repository_environment"\s+"fr_s2_probe"\s*\{/);
-    expect(tf).toMatch(/environment\s*=\s*"fr-s2-probe"/);
-    expect(tf).toMatch(/reviewers\s*\{[^}]*users\s*=\s*\[\s*54279\s*\]/);
-    expect(tf).toMatch(/deployment_branch_policy\s*\{[^}]*protected_branches\s*=\s*false/);
-    expect(tf).toMatch(/deployment_branch_policy\s*\{[^}]*custom_branch_policies\s*=\s*true/);
-    expect(tf).toMatch(
-      /resource\s+"github_repository_environment_deployment_policy"\s+"fr_s2_probe_main"\s*\{/,
+    const extractBlock = (type: string, name: string): string => {
+      const re = new RegExp(`resource\\s+"${type}"\\s+"${name}"\\s*\\{`, "g");
+      const matches = [...tf.matchAll(re)];
+      expect(matches, `expected exactly one resource "${type}" "${name}"`).toHaveLength(1);
+      const open = (matches[0].index ?? 0) + matches[0][0].length - 1;
+      const end = hclBlockEnd(hclBlankText(tf), open);
+      expect(end, `unbalanced braces in ${type}.${name}`).toBeGreaterThan(open);
+      return tf.slice(open, end + 1);
+    };
+
+    const envBlock = extractBlock("github_repository_environment", "fr_s2_probe");
+    expect(envBlock).toMatch(/\brepository\s*=\s*"soleur"/);
+    expect(envBlock).toMatch(/\benvironment\s*=\s*"fr-s2-probe"/);
+    expect(
+      someHclBlock(envBlock, /\breviewers\s*\{/g, (_blank, open, end) =>
+        /\busers\s*=\s*\[\s*54279\s*\]/.test(envBlock.slice(open, end)),
+      ),
+      "fr_s2_probe must declare reviewers { users = [54279] }",
+    ).toBe(true);
+    expect(
+      someHclBlock(envBlock, /\bdeployment_branch_policy\s*\{/g, (_blank, open, end) => {
+        const sub = envBlock.slice(open, end);
+        return (
+          /\bprotected_branches\s*=\s*false\b/.test(sub) &&
+          /\bcustom_branch_policies\s*=\s*true\b/.test(sub)
+        );
+      }),
+      "fr_s2_probe must declare deployment_branch_policy with protected_branches = false and custom_branch_policies = true",
+    ).toBe(true);
+
+    const policyBlock = extractBlock(
+      "github_repository_environment_deployment_policy",
+      "fr_s2_probe_main",
     );
-    expect(tf).toMatch(/environment\s*=\s*github_repository_environment\.fr_s2_probe\.environment/);
-    expect(tf).toMatch(/branch_pattern\s*=\s*"main"/);
-    expect(tf).toMatch(/lifecycle\s*\{[^}]*prevent_destroy\s*=\s*true/);
+    expect(policyBlock).toMatch(/\brepository\s*=\s*"soleur"/);
+    expect(policyBlock).toMatch(
+      /\benvironment\s*=\s*github_repository_environment\.fr_s2_probe\.environment\b/,
+    );
+    expect(policyBlock).toMatch(/\bbranch_pattern\s*=\s*"main"/);
+    expect(
+      someHclBlock(policyBlock, /\blifecycle\s*\{/g, (_blank, open, end) =>
+        /\bprevent_destroy\s*=\s*true\b/.test(policyBlock.slice(open, end)),
+      ),
+      "fr_s2_probe_main must declare lifecycle { prevent_destroy = true }",
+    ).toBe(true);
   });
 
   test("no workflow in PR 1 references environment: fr-s2-probe (TR4 two-PR boundary)", () => {
     const wfDir = resolve(REPO_ROOT, ".github/workflows");
     const workflows = readdirSync(wfDir).filter((f) => /\.ya?ml$/.test(f));
     expect(workflows.length).toBeGreaterThan(20); // non-vacuity
-    const offenders = workflows.filter((f) => {
+    const offenders: string[] = [];
+    for (const f of workflows) {
       const src = readFileSync(resolve(wfDir, f), "utf8");
-      return /^\s*environment\s*:\s*["']?fr-s2-probe["']?\s*(?:#.*)?$/m.test(src);
-    });
+      if (/^\s*environment\s*:\s*["']?fr-s2-probe["']?\s*(?:#.*)?$/m.test(src)) {
+        offenders.push(`${f} (raw-regex)`);
+        continue;
+      }
+      let doc: unknown;
+      try {
+        doc = parseYaml(src);
+      } catch {
+        offenders.push(`${f} (yaml-parse-error)`);
+        continue;
+      }
+      const jobs =
+        doc && typeof doc === "object" && "jobs" in doc
+          ? (doc as { jobs?: Record<string, unknown> }).jobs
+          : undefined;
+      if (!jobs || typeof jobs !== "object") continue;
+      for (const [jobId, jobDef] of Object.entries(jobs)) {
+        if (!jobDef || typeof jobDef !== "object") continue;
+        const env = (jobDef as { environment?: unknown }).environment;
+        if (typeof env === "string" && env.trim() === "fr-s2-probe") {
+          offenders.push(`${f}:${jobId}`);
+        } else if (
+          env &&
+          typeof env === "object" &&
+          "name" in env &&
+          typeof (env as { name?: unknown }).name === "string" &&
+          (env as { name: string }).name.trim() === "fr-s2-probe"
+        ) {
+          offenders.push(`${f}:${jobId}`);
+        }
+      }
+    }
     expect(offenders).toEqual([]);
   });
 });

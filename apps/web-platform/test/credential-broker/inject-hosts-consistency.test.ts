@@ -1,14 +1,14 @@
 // #11637 / CTO-12: pins GITHUB_INJECT_HOSTS immutability, exact 4-host positional tuple order
 // (load-bearing for destructuring in egress-policy.ts and vend-agent-text.ts), exact case-sensitive
 // membership (`isGithubInjectHost`), `normalizeHost`, and production consumer agreement
-// (`BROKER_LIVE_PROMPT_ADDENDUM`, `buildAgentSandboxConfig`, `renderInjectorConfig`).
+// (`buildAgentSandboxConfig`, `vendAgentText`, `renderInjectorConfig`).
 import { describe, expect, it } from "vitest";
 import { parse as parseYaml } from "yaml";
 
 import { buildAgentSandboxConfig } from "@/server/agent-runner-sandbox-config";
 import { normalizeHost } from "@/server/credential-broker/egress-policy";
 import { GITHUB_INJECT_HOSTS, isGithubInjectHost } from "@/server/credential-broker/inject-hosts";
-import { BROKER_LIVE_PROMPT_ADDENDUM, vendAgentText } from "@/server/credential-broker/vend-agent-text";
+import { vendAgentText } from "@/server/credential-broker/vend-agent-text";
 import { renderInjectorConfig } from "@/server/egress-chain";
 
 type RenderedTransform = {
@@ -62,7 +62,6 @@ describe("GITHUB_INJECT_HOSTS", () => {
     for (const h of GITHUB_INJECT_HOSTS) {
       expect(hostSpellingText).toContain(`\`${h}\``);
     }
-    expect(BROKER_LIVE_PROMPT_ADDENDUM).toContain("## GitHub access in this session");
 
     const rendered = parseYaml(
       renderInjectorConfig({

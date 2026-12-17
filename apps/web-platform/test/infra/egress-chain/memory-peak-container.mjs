@@ -15,7 +15,8 @@
  *   - /app/infra/egress-hook.mjs
  *   - /app/infra/egress-forwarder.mjs
  *
- * Spawns 4 concurrent live chains, verifies a 5th concurrent spawn is refused at `chain-cap` (`spawn-failed`),
+ * Spawns 4 concurrent live chains bounded at `HARNESS_CAP_BOUND = 4` (matching production `MAX_CONCURRENT_EGRESS_CHAINS = 4`,
+ * whose real `spawnEgressChain` cap enforcement is tested in `session-rows.ts` `concurrent-4-chains-cap`),
  * drives concurrent HTTPS/CONNECT traffic across all 4 chains against an in-container stub gateway & stub upstream,
  * reads `/sys/fs/cgroup/memory.peak` fail-closed, asserts `< 4096 MiB`, records headroom against the 1024 MiB
  * R16 4-chain share, cleans up all processes and tmpfs dirs, and prints structured output.
@@ -34,7 +35,8 @@ const EGRESS_HOOK_PATH = "/app/infra/egress-hook.mjs";
 const EGRESS_FORWARDER_PATH = "/app/infra/egress-forwarder.mjs";
 const PRLIMIT_BIN = "/usr/bin/prlimit";
 const INJECT_HOSTS = Object.freeze(["github.com", "api.github.com", "uploads.github.com", "codeload.github.com"]);
-const MAX_CONCURRENT_EGRESS_CHAINS = 4;
+// Local harness bound matching production MAX_CONCURRENT_EGRESS_CHAINS = 4 (real production cap enforcement is tested in session-rows.ts `concurrent-4-chains-cap`).
+const HARNESS_CAP_BOUND = 4;
 const CONTAINER_LIMIT_BYTES = 4096 * 1024 * 1024;
 const R16_FOUR_CHAIN_SHARE_MIB = 1024;
 const VEND_BODY_CAP_BYTES = 3 * 1024 * 1024;
@@ -158,15 +160,24 @@ const mintLeaf = (issuer, subject, dnsNames, usage) =>
   ]);
 
 // ── Network / /proc helpers ─────────────────────────────────────────────────────────────────────────────────
-function freePort() {
-  return new Promise((resolve, reject) => {
-    const s = net.createServer();
-    s.once("error", reject);
-    s.listen(0, "127.0.0.1", () => {
-      const { port } = s.address();
-      s.close(() => resolve(port));
+const claimedPorts = new Set();
+
+async function freePort() {
+  for (let attempt = 0; attempt < 64; attempt++) {
+    const port = await new Promise((resolve, reject) => {
+      const s = net.createServer();
+      s.once("error", reject);
+      s.listen(0, "127.0.0.1", () => {
+        const { port: p } = s.address();
+        s.close(() => resolve(p));
+      });
     });
-  });
+    if (!claimedPorts.has(port)) {
+      claimedPorts.add(port);
+      return port;
+    }
+  }
+  throw new Error("failed to claim a distinct ephemeral port after 64 attempts");
 }
 
 function loopbackConnects(port) {
@@ -293,6 +304,7 @@ async function startStubInfra() {
   });
   await new Promise((r) => upstream.listen(0, "127.0.0.1", r));
   const upstreamPort = upstream.address().port;
+  claimedPorts.add(upstreamPort);
 
   const validCreds = new Set();
   const gwConnects = [];
@@ -328,6 +340,7 @@ async function startStubInfra() {
   });
   await new Promise((r) => gateway.listen(0, "127.0.0.1", r));
   const gwPort = gateway.address().port;
+  claimedPorts.add(gwPort);
   return { upstream, gateway, gwPort, upstreamCaPem: upstreamCa.certPem, validCreds, gwConnects };
 }
 
@@ -389,8 +402,8 @@ function httpsViaProxy({ proxyPort, proxyAuth, targetHost, path, headers = {}, c
 const activeChains = new Map();
 
 async function spawnRealChain(index, infra) {
-  if (activeChains.size >= MAX_CONCURRENT_EGRESS_CHAINS) {
-    return { ok: false, stage: "spawn-failed", step: "chain-cap" };
+  if (activeChains.size >= HARNESS_CAP_BOUND) {
+    return { ok: false, stage: "harness-bound", step: "harness-cap" };
   }
   const conversationId = randomUUID();
   const workspaceId = randomUUID();
@@ -406,214 +419,240 @@ async function spawnRealChain(index, infra) {
 
   infra.validCreds.add(`${workspaceId}:${forwarderToken}`);
 
-  // 1. Spawn baked forwarder in chain mode
-  const fwd = spawn(process.execPath, [EGRESS_FORWARDER_PATH], {
-    env: {
-      PATH: process.env.PATH ?? "/usr/local/bin:/usr/bin:/bin",
-      EGRESS_GW_HOST: "127.0.0.1",
-      EGRESS_GW_PORT: String(infra.gwPort),
-      EGRESS_SESSION_TOKEN: forwarderToken,
-      EGRESS_WORKSPACE_ID: workspaceId,
-      EGRESS_INJECT_HOSTS: INJECT_HOSTS.join(","),
-    },
-    stdio: ["pipe", "pipe", "pipe"],
-  });
-  let fwdPort = 0;
-  let armedResolve = null;
-  let fwdBuf = "";
-  const listenPromise = new Promise((resolve, reject) => {
-    const t = setTimeout(() => reject(new Error(`chain ${index}: forwarder listen timeout`)), 8000);
-    fwd.stdout.setEncoding("utf8");
-    fwd.stdout.on("data", (d) => {
-      fwdBuf += d;
+  let fwd = null;
+  let hook = null;
+  let chainDir = null;
+  try {
+    // 1. Spawn baked forwarder in chain mode
+    fwd = spawn(process.execPath, [EGRESS_FORWARDER_PATH], {
+      env: {
+        PATH: process.env.PATH ?? "/usr/local/bin:/usr/bin:/bin",
+        EGRESS_GW_HOST: "127.0.0.1",
+        EGRESS_GW_PORT: String(infra.gwPort),
+        EGRESS_SESSION_TOKEN: forwarderToken,
+        EGRESS_WORKSPACE_ID: workspaceId,
+        EGRESS_INJECT_HOSTS: INJECT_HOSTS.join(","),
+      },
+      stdio: ["pipe", "pipe", "pipe"],
+    });
+    fwd.stdin.on("error", () => {});
+    let fwdPort = 0;
+    let armedResolve = null;
+    let fwdBuf = "";
+    const listenPromise = new Promise((resolve, reject) => {
+      const t = setTimeout(() => reject(new Error(`chain ${index}: forwarder listen timeout`)), 8000);
+      fwd.stdout.setEncoding("utf8");
+      fwd.stdout.on("data", (d) => {
+        fwdBuf += d;
+        let nl;
+        while ((nl = fwdBuf.indexOf("\n")) !== -1) {
+          const line = fwdBuf.slice(0, nl).trim();
+          fwdBuf = fwdBuf.slice(nl + 1);
+          const m = /^egress-forwarder-listening (\d+)$/.exec(line);
+          if (m) {
+            clearTimeout(t);
+            fwdPort = Number(m[1]);
+            claimedPorts.add(fwdPort);
+            resolve(fwdPort);
+          } else if (line === "egress-forwarder-armed" && armedResolve) {
+            armedResolve(true);
+            armedResolve = null;
+          } else if (line === "egress-forwarder-arm-refused" && armedResolve) {
+            armedResolve(false);
+            armedResolve = null;
+          }
+        }
+      });
+      fwd.once("exit", (code) => {
+        clearTimeout(t);
+        if (!fwdPort) reject(new Error(`chain ${index}: forwarder exited early code=${code}`));
+      });
+    });
+    await listenPromise;
+
+    // 2. Prepare /dev/shm tmpfs chain dir + certs + injector config
+    mkdirSync(EGRESS_CHAIN_ROOT, { recursive: true, mode: 0o700 });
+    chainDir = join(EGRESS_CHAIN_ROOT, `mempeak-${index}-${randomBytes(8).toString("hex")}`);
+    mkdirSync(chainDir, { mode: 0o700 });
+    chmodSync(chainDir, 0o700);
+
+    const sessionCa = mintNameConstrainedCa("soleur egress chain session ca", INJECT_HOSTS);
+    const serverRoot = mintRoot("soleur egress hook server root");
+    const clientRoot = mintRoot("soleur egress hook client root");
+    const hookServer = mintLeaf(serverRoot, "soleur egress hook", ["localhost"], "serverAuth");
+    const hookClient = mintLeaf(clientRoot, "soleur egress injector", [], "clientAuth");
+
+    const tunnelPort = await freePort();
+    const httpPort = await freePort();
+    const httpsPort = await freePort();
+    const metricsPort = await freePort();
+
+    const writeSecret = (name, content) => {
+      const p = join(chainDir, name);
+      writeFileSync(p, content, { mode: 0o600, flag: "wx" });
+      chmodSync(p, 0o600);
+    };
+    writeSecret("session-ca.crt", sessionCa.certPem);
+    writeSecret("session-ca.key", sessionCa.keyPem);
+    writeSecret("hook-server-root.crt", serverRoot.certPem);
+    writeSecret("hook-client.crt", hookClient.certPem);
+    writeSecret("hook-client.key", hookClient.keyPem);
+    writeSecret("hook-server.crt", hookServer.certPem);
+    writeSecret("hook-server.key", hookServer.keyPem);
+    writeSecret("hook-client-root.crt", clientRoot.certPem);
+    writeSecret("github-token", decoy);
+    writeSecret(
+      "injector.yaml",
+      renderInjectorConfig({ dir: chainDir, tunnelPort, httpPort, httpsPort, metricsPort, forwarderPort: fwdPort, upstreamCredential }),
+    );
+
+    // 3. Spawn baked hook bundle through prlimit --core=0
+    const usePrlimit = existsSync(PRLIMIT_BIN);
+    const spawnCmd = usePrlimit ? PRLIMIT_BIN : process.execPath;
+    const spawnArgs = usePrlimit
+      ? ["--core=0", "--", process.execPath, "--max-old-space-size=128", EGRESS_HOOK_PATH, "--chain-dir", chainDir]
+      : ["--max-old-space-size=128", EGRESS_HOOK_PATH, "--chain-dir", chainDir];
+    hook = spawn(spawnCmd, spawnArgs, {
+      detached: true,
+      env: { PATH: "/usr/local/bin:/usr/bin:/bin" },
+      stdio: ["ignore", "pipe", "pipe", "pipe"],
+    });
+    hook.stdout.resume();
+    hook.stderr.resume();
+    const channel = hook.stdio[3];
+    channel.on("error", () => {});
+    let flagReads = 0;
+    let refusedAudits = 0;
+    let probeResolve = null;
+    let chBuf = "";
+    channel.setEncoding("utf8");
+    channel.on("data", (chunk) => {
+      chBuf += chunk;
       let nl;
-      while ((nl = fwdBuf.indexOf("\n")) !== -1) {
-        const line = fwdBuf.slice(0, nl).trim();
-        fwdBuf = fwdBuf.slice(nl + 1);
-        const m = /^egress-forwarder-listening (\d+)$/.exec(line);
-        if (m) {
-          clearTimeout(t);
-          fwdPort = Number(m[1]);
-          resolve(fwdPort);
-        } else if (line === "egress-forwarder-armed" && armedResolve) {
-          armedResolve(true);
-          armedResolve = null;
-        } else if (line === "egress-forwarder-arm-refused" && armedResolve) {
-          armedResolve(false);
-          armedResolve = null;
+      while ((nl = chBuf.indexOf("\n")) !== -1) {
+        const line = chBuf.slice(0, nl);
+        chBuf = chBuf.slice(nl + 1);
+        if (!line) continue;
+        let msg;
+        try {
+          msg = JSON.parse(line);
+        } catch {
+          continue;
+        }
+        if (msg.type === "probe.ok" && probeResolve) {
+          probeResolve();
+          probeResolve = null;
+        } else if (msg.type === "readFlag") {
+          flagReads += 1;
+          channel.write(`${JSON.stringify({ v: 1, type: "readFlag.res", id: msg.id, flag: { on: true } })}\n`);
+        } else if (msg.type === "readWebAccess") {
+          channel.write(`${JSON.stringify({ v: 1, type: "readWebAccess.res", id: msg.id, on: true })}\n`);
+        } else if (msg.type === "listLive") {
+          channel.write(`${JSON.stringify({ v: 1, type: "listLive.res", id: msg.id, rows: [] })}\n`);
+        } else if (msg.type === "consume") {
+          channel.write(`${JSON.stringify({ v: 1, type: "consume.res", id: msg.id, result: { consumed: false, reason: "not-approved" } })}\n`);
+        } else if (msg.type === "audit.refused") {
+          refusedAudits += 1;
         }
       }
     });
-    fwd.once("exit", (code) => {
-      clearTimeout(t);
-      if (!fwdPort) reject(new Error(`chain ${index}: forwarder exited early code=${code}`));
-    });
-  });
-  await listenPromise;
 
-  // 2. Prepare /dev/shm tmpfs chain dir + certs + injector config
-  mkdirSync(EGRESS_CHAIN_ROOT, { recursive: true, mode: 0o700 });
-  const chainDir = join(EGRESS_CHAIN_ROOT, `mempeak-${index}-${randomBytes(8).toString("hex")}`);
-  mkdirSync(chainDir, { mode: 0o700 });
-  chmodSync(chainDir, 0o700);
-
-  const sessionCa = mintNameConstrainedCa("soleur egress chain session ca", INJECT_HOSTS);
-  const serverRoot = mintRoot("soleur egress hook server root");
-  const clientRoot = mintRoot("soleur egress hook client root");
-  const hookServer = mintLeaf(serverRoot, "soleur egress hook", ["localhost"], "serverAuth");
-  const hookClient = mintLeaf(clientRoot, "soleur egress injector", [], "clientAuth");
-
-  const ports = new Set();
-  for (let i = 0; ports.size < 4 && i < 16; i++) ports.add(await freePort());
-  const [tunnelPort, httpPort, httpsPort, metricsPort] = [...ports];
-
-  const writeSecret = (name, content) => {
-    const p = join(chainDir, name);
-    writeFileSync(p, content, { mode: 0o600, flag: "wx" });
-    chmodSync(p, 0o600);
-  };
-  writeSecret("session-ca.crt", sessionCa.certPem);
-  writeSecret("session-ca.key", sessionCa.keyPem);
-  writeSecret("hook-server-root.crt", serverRoot.certPem);
-  writeSecret("hook-client.crt", hookClient.certPem);
-  writeSecret("hook-client.key", hookClient.keyPem);
-  writeSecret("hook-server.crt", hookServer.certPem);
-  writeSecret("hook-server.key", hookServer.keyPem);
-  writeSecret("hook-client-root.crt", clientRoot.certPem);
-  writeSecret("github-token", decoy);
-  writeSecret(
-    "injector.yaml",
-    renderInjectorConfig({ dir: chainDir, tunnelPort, httpPort, httpsPort, metricsPort, forwarderPort: fwdPort, upstreamCredential }),
-  );
-
-  // 3. Spawn baked hook bundle through prlimit --core=0
-  const usePrlimit = existsSync(PRLIMIT_BIN);
-  const spawnCmd = usePrlimit ? PRLIMIT_BIN : process.execPath;
-  const spawnArgs = usePrlimit
-    ? ["--core=0", "--", process.execPath, "--max-old-space-size=128", EGRESS_HOOK_PATH, "--chain-dir", chainDir]
-    : ["--max-old-space-size=128", EGRESS_HOOK_PATH, "--chain-dir", chainDir];
-  const hook = spawn(spawnCmd, spawnArgs, {
-    detached: true,
-    env: { PATH: "/usr/local/bin:/usr/bin:/bin" },
-    stdio: ["ignore", "pipe", "pipe", "pipe"],
-  });
-  hook.stdout.resume();
-  hook.stderr.resume();
-  const channel = hook.stdio[3];
-  let flagReads = 0;
-  let refusedAudits = 0;
-  let probeResolve = null;
-  let chBuf = "";
-  channel.setEncoding("utf8");
-  channel.on("data", (chunk) => {
-    chBuf += chunk;
-    let nl;
-    while ((nl = chBuf.indexOf("\n")) !== -1) {
-      const line = chBuf.slice(0, nl);
-      chBuf = chBuf.slice(nl + 1);
-      if (!line) continue;
-      let msg;
-      try {
-        msg = JSON.parse(line);
-      } catch {
-        continue;
-      }
-      if (msg.type === "probe.ok" && probeResolve) {
-        probeResolve();
-        probeResolve = null;
-      } else if (msg.type === "readFlag") {
-        flagReads += 1;
-        channel.write(`${JSON.stringify({ v: 1, type: "readFlag.res", id: msg.id, flag: { on: true } })}\n`);
-      } else if (msg.type === "readWebAccess") {
-        channel.write(`${JSON.stringify({ v: 1, type: "readWebAccess.res", id: msg.id, on: true })}\n`);
-      } else if (msg.type === "listLive") {
-        channel.write(`${JSON.stringify({ v: 1, type: "listLive.res", id: msg.id, rows: [] })}\n`);
-      } else if (msg.type === "consume") {
-        channel.write(`${JSON.stringify({ v: 1, type: "consume.res", id: msg.id, result: { consumed: false, reason: "not-approved" } })}\n`);
-      } else if (msg.type === "audit.refused") {
-        refusedAudits += 1;
-      }
-    }
-  });
-
-  // 4. Send handshake
-  const routerAuthVal = `Basic ${Buffer.from(`router:${routerCredential}`, "utf8").toString("base64")}`;
-  const routerVerifier = createHash("sha256").update(routerAuthVal, "utf8").digest("hex");
-  channel.write(
-    `${JSON.stringify({
-      v: 1,
-      type: "handshake",
-      session: {
-        binding: { sessionId, workspaceId, conversationId, requesterUserId },
-        repositories: ["o/r"],
-        credentialStandIn: standIn,
-      },
-      subkey: subkey.toString("base64"),
-      routerVerifier,
-    })}\n`,
-  );
-
-  // 5. Wait for injector readiness on tunnelPort
-  const deadline = Date.now() + 15_000;
-  let injectorPid = 0;
-  let ready = false;
-  while (Date.now() < deadline) {
-    if (!injectorPid) injectorPid = findInjectorPid(chainDir);
-    if (injectorPid > 0 && (await loopbackConnects(tunnelPort))) {
-      ready = true;
-      break;
-    }
-    await sleep(50);
-  }
-  if (!ready) throw new Error(`chain ${index}: injector did not become ready on 127.0.0.1:${tunnelPort}`);
-
-  // 6. Probe hook round-trip
-  await new Promise((resolve, reject) => {
-    const t = setTimeout(() => reject(new Error(`chain ${index}: hook probe timeout`)), 5000);
-    probeResolve = () => {
-      clearTimeout(t);
-      resolve();
-    };
-    channel.write(`${JSON.stringify({ v: 1, type: "probe", id: 1 })}\n`);
-  });
-
-  // 7. Arm forwarder
-  const armed = await new Promise((resolve, reject) => {
-    const t = setTimeout(() => reject(new Error(`chain ${index}: forwarder arm timeout`)), 5000);
-    armedResolve = (ok) => {
-      clearTimeout(t);
-      resolve(ok);
-    };
-    fwd.stdin.write(
+    // 4. Send handshake
+    const routerAuthVal = `Basic ${Buffer.from(`router:${routerCredential}`, "utf8").toString("base64")}`;
+    const routerVerifier = createHash("sha256").update(routerAuthVal, "utf8").digest("hex");
+    channel.write(
       `${JSON.stringify({
-        routerCredential,
-        upstreamCredential,
-        tunnelPath: `127.0.0.1:${tunnelPort}`,
-        injectHosts: [...INJECT_HOSTS],
-        deadText: "egress chain dead",
+        v: 1,
+        type: "handshake",
+        session: {
+          binding: { sessionId, workspaceId, conversationId, requesterUserId },
+          repositories: ["o/r"],
+          credentialStandIn: standIn,
+        },
+        subkey: subkey.toString("base64"),
+        routerVerifier,
       })}\n`,
     );
-  });
-  if (!armed) throw new Error(`chain ${index}: forwarder refused arm line`);
 
-  const handle = {
-    index,
-    conversationId,
-    workspaceId,
-    forwarderToken,
-    standIn,
-    fwd,
-    fwdPort,
-    hook,
-    hookPid: hook.pid ?? 0,
-    injectorPid,
-    chainDir,
-    sessionCaPem: sessionCa.certPem,
-    getFlagReads: () => flagReads,
-    getRefusedAudits: () => refusedAudits,
-  };
-  activeChains.set(conversationId, handle);
-  return { ok: true, handle };
+    // 5. Wait for injector readiness on tunnelPort
+    const deadline = Date.now() + 15_000;
+    let injectorPid = 0;
+    let ready = false;
+    while (Date.now() < deadline) {
+      if (!injectorPid) injectorPid = findInjectorPid(chainDir);
+      if (injectorPid > 0 && (await loopbackConnects(tunnelPort))) {
+        ready = true;
+        break;
+      }
+      await sleep(50);
+    }
+    if (!ready) throw new Error(`chain ${index}: injector did not become ready on 127.0.0.1:${tunnelPort}`);
+
+    // 6. Probe hook round-trip
+    await new Promise((resolve, reject) => {
+      const t = setTimeout(() => reject(new Error(`chain ${index}: hook probe timeout`)), 5000);
+      probeResolve = () => {
+        clearTimeout(t);
+        resolve();
+      };
+      channel.write(`${JSON.stringify({ v: 1, type: "probe", id: 1 })}\n`);
+    });
+
+    // 7. Arm forwarder
+    const armed = await new Promise((resolve, reject) => {
+      const t = setTimeout(() => reject(new Error(`chain ${index}: forwarder arm timeout`)), 5000);
+      armedResolve = (ok) => {
+        clearTimeout(t);
+        resolve(ok);
+      };
+      fwd.stdin.write(
+        `${JSON.stringify({
+          routerCredential,
+          upstreamCredential,
+          tunnelPath: `127.0.0.1:${tunnelPort}`,
+          injectHosts: [...INJECT_HOSTS],
+          deadText: "egress chain dead",
+        })}\n`,
+      );
+    });
+    if (!armed) throw new Error(`chain ${index}: forwarder refused arm line`);
+
+    const handle = {
+      index,
+      conversationId,
+      workspaceId,
+      forwarderToken,
+      standIn,
+      fwd,
+      fwdPort,
+      hook,
+      hookPid: hook.pid ?? 0,
+      injectorPid,
+      chainDir,
+      sessionCaPem: sessionCa.certPem,
+      getFlagReads: () => flagReads,
+      getRefusedAudits: () => refusedAudits,
+    };
+    activeChains.set(conversationId, handle);
+    return { ok: true, handle };
+  } catch (err) {
+    try {
+      hook?.stdio?.[3]?.destroy();
+    } catch {}
+    try {
+      if (hook?.pid && hook.pid > 0) process.kill(-hook.pid, "SIGKILL");
+    } catch {}
+    try {
+      hook?.kill("SIGKILL");
+    } catch {}
+    try {
+      fwd?.kill("SIGKILL");
+    } catch {}
+    try {
+      if (chainDir) rmSync(chainDir, { recursive: true, force: true });
+    } catch {}
+    throw err;
+  }
 }
 
 function disposeRealChain(handle) {
@@ -659,17 +698,17 @@ async function main() {
   const infra = await startStubInfra();
   const spawned = [];
   try {
-    // Spawn 4 concurrent live chains simultaneously (reaching MAX_CONCURRENT_EGRESS_CHAINS = 4)
+    // Spawn 4 concurrent live chains simultaneously (matching production MAX_CONCURRENT_EGRESS_CHAINS = 4)
     const outcomes = await Promise.all([0, 1, 2, 3].map((i) => spawnRealChain(i, infra)));
     for (const o of outcomes) {
       if (!o.ok) throw new Error(`expected 4 concurrent chains to spawn; failed stage=${o.stage}`);
       spawned.push(o.handle);
     }
 
-    // Verify 5th concurrent chain is refused at MAX_CONCURRENT_EGRESS_CHAINS = 4
+    // Local harness bound check (production MAX_CONCURRENT_EGRESS_CHAINS = 4 enforcement is tested in session-rows.ts `concurrent-4-chains-cap`)
     const fifth = await spawnRealChain(4, infra);
-    if (fifth.ok || fifth.stage !== "spawn-failed" || fifth.step !== "chain-cap") {
-      throw new Error(`expected 5th concurrent chain to refuse with spawn-failed/chain-cap; got ${JSON.stringify(fifth)}`);
+    if (fifth.ok || fifth.stage !== "harness-bound" || fifth.step !== "harness-cap") {
+      throw new Error(`expected 5th spawn to stop at harness cap bound; got ${JSON.stringify(fifth)}`);
     }
 
     // Drive concurrent HTTP/CONNECT requests across all 4 chains simultaneously
@@ -724,6 +763,7 @@ async function main() {
     const sumHookInjectorVmHwmKb = traffic.reduce((acc, t) => acc + t.hookVmHwmKb + t.injectorVmHwmKb, 0);
     const sumAllChainsVmHwmKb = traffic.reduce((acc, t) => acc + t.hookVmHwmKb + t.injectorVmHwmKb + t.forwarderVmHwmKb, 0);
 
+    // `allowlistedStatus` is expected to be 502 because the unprivileged container cannot install stub `upstreamCa` into `/etc/ssl/certs` and the hook strips env to `PATH`, so `apiGwConnects >= 4` + `flagReads >= 2` is the `CONTINUE` proof.
     const trafficOk =
       traffic.length === 4 &&
       traffic.every((t) => t.nonInjectStatus === 200 && t.offAllowlistStatus === 403 && t.flagReads >= 2 && t.refusedAudits >= 1 && t.hookVmHwmKb > 0 && t.injectorVmHwmKb > 0) &&
@@ -735,8 +775,8 @@ async function main() {
       row: "memory-peak-container",
       verdict,
       liveChains: spawned.length,
-      maxConcurrentChains: MAX_CONCURRENT_EGRESS_CHAINS,
-      fifthChainRefusal: { stage: fifth.stage, step: fifth.step },
+      harnessCapBound: HARNESS_CAP_BOUND,
+      harnessFifthCheck: { stage: fifth.stage, step: fifth.step },
       apiGatewayConnectsFromInjectors: apiGwConnects,
       cgroupMemoryPeakPath: CGROUP_MEMORY_PEAK_PATH,
       memoryPeakBytes,
@@ -753,11 +793,11 @@ async function main() {
 
     console.log(JSON.stringify(report, null, 2));
     console.log(
-      `EGRESS_CHAIN_MEASURE row=memory-peak-container verdict=${verdict} chains=${spawned.length} fifth=${fifth.stage}/${fifth.step} memory_peak_bytes=${memoryPeakBytes} memory_peak_mib=${memoryPeakMiB} headroom_4096_mib=${headroomVsContainerMiB} headroom_r16_1024_mib=${headroomVsR16ShareMiB}`,
+      `EGRESS_CHAIN_MEASURE row=memory-peak-container verdict=${verdict} chains=${spawned.length} harness_cap_bound=${HARNESS_CAP_BOUND} memory_peak_bytes=${memoryPeakBytes} memory_peak_mib=${memoryPeakMiB} headroom_4096_mib=${headroomVsContainerMiB} headroom_r16_1024_mib=${headroomVsR16ShareMiB}`,
     );
     if (verdict !== "pass") process.exitCode = 1;
   } finally {
-    for (const c of spawned) disposeRealChain(c);
+    for (const c of [...activeChains.values()]) disposeRealChain(c);
     try {
       rmSync(EGRESS_CHAIN_ROOT, { recursive: true, force: true });
     } catch {}

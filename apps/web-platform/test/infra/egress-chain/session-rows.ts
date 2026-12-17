@@ -22,14 +22,14 @@
  * the minimum scope the workflow has; never printed, never revoked, scrubbed from the results). The channel's dispatcher
  * side is an in-memory approval store built from the production hash (`canonicalizeVendAction` + `computeActionHashWithKey`).
  *
- * Usage: tsx session-rows.ts --work <empty dir> --stub-ca <dir with ca.pem, leaf.pem, leaf.key> [--rows a,b] [--out f]
+ * Usage: tsx session-rows.ts --work <empty dir> --stub-ca <dir with ca.pem, leaf.pem, leaf.key> [--rows a,b] [--out f] [--summary-out summary.md]
  * Every row prints `SESSION_ROW row=<id> verdict=<pass|fail|skipped|error>`; exit 0 when no row failed or errored, 1 on a
  * failed row, 2 on a harness error, 64 on usage. Rows that need real GitHub report `skipped` without
  * `EGRESS_MEASURE_GITHUB_TOKEN` (measure.test.sh writes it to a 0600 file and passes `EGRESS_MEASURE_GITHUB_TOKEN_FILE`) unless `EGRESS_MEASURE_REQUIRE_REAL=1` (the workflow sets both), which makes a skip a failure.
  */
 import { execFile, spawn } from "node:child_process";
 import { randomBytes, randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { closeSync, constants as fsConstants, existsSync, fstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, rmSync, statSync, writeFileSync } from "node:fs";
 import http2 from "node:http2";
 import net from "node:net";
 import { dirname, join } from "node:path";
@@ -1112,8 +1112,22 @@ ROWS["pc-tarball-redirect"] = async () => {
     resetStore(c);
     const out = join(c.home, "tarball.tgz");
     const r = await clients(c, ["gh-api-out", `repos/${OWN_REPO}/tarball/main`, out], 600_000);
-    const size = existsSync(out) ? statSync(out).size : 0;
-    const magic = size >= 2 ? readFileSync(out).subarray(0, 2).toString("hex") : "";
+    let size = 0;
+    let magic = "";
+    let fd: number | null = null;
+    try {
+      fd = openSync(out, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW);
+      size = fstatSync(fd).size;
+      if (size >= 2) {
+        const buf = Buffer.alloc(2);
+        const n = readSync(fd, buf, 0, 2, 0);
+        if (n === 2) magic = buf.toString("hex");
+      }
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException)?.code !== "ENOENT") throw err;
+    } finally {
+      if (fd !== null) closeSync(fd);
+    }
     const observed = { rc: r.rc, bytes: size, gzipMagic: magic === "1f8b", hookDecisions: c.store.flagReads, gatewayTargets: S.gw.map((g) => `${g.target} ${g.routed}`), audit: audits(c), stderr: short(r.stderr, 300) };
     // A read that injects is not audited (only vends and refusals are), so the evidence that both hops went through the hook
     // is its decision count: the gate reads the flag once per request, and the API request plus the codeload hop are two.
@@ -1182,10 +1196,15 @@ ROWS["concurrent-4-chains-cap"] = async () => {
   }
   let fifth: Chain | null = null;
   try {
-    const started = await Promise.all(
-      [0, 1, 2, 3].map((i) => startChain(`cap-${i}`, { repositories: ["o/r"], tokenRepositoryNames: ["r"] })),
+    const settled = await Promise.allSettled(
+      [0, 1, 2, 3].map(async (i) => {
+        const startedChain = await startChain(`cap-${i}`, { repositories: ["o/r"], tokenRepositoryNames: ["r"] });
+        chains.push(startedChain);
+        return startedChain;
+      }),
     );
-    chains.push(...started);
+    const rejected = settled.find((s): s is PromiseRejectedResult => s.status === "rejected");
+    if (rejected) throw rejected.reason;
     const liveChains = chains.filter((c) => c.ok && egressChainStatus(c.conversationId)?.state === "live");
     fifth = await startChain("cap-fifth", { repositories: ["o/r"], tokenRepositoryNames: ["r"] });
     resetRecords();
@@ -1356,7 +1375,7 @@ function parseArgs(argv: string[]): { work: string; stubCa: string; rows: string
 async function main(): Promise<number> {
   const args = parseArgs(process.argv.slice(2));
   if (!args) {
-    console.error("usage: session-rows.ts --work <empty dir> --stub-ca <dir> [--rows a,b] [--out results.json]");
+    console.error("usage: session-rows.ts --work <empty dir> --stub-ca <dir> [--rows a,b] [--out results.json] [--summary-out summary.md]");
     return 64;
   }
   const rows = args.rows ?? ORDER;
@@ -1394,19 +1413,22 @@ async function main(): Promise<number> {
   const results: { harness: string; node: string; startedAt: string; finishedAt?: string; rows: Record<string, RowResult> } = {
     harness: "egress-chain session rows (PR-3b2 #11637, Phase 10)", node: process.version, startedAt: new Date().toISOString(), rows: {},
   };
-  const needsMain = rows.some((r) => MAIN_ROWS.includes(r));
-  let main: Chain | null = needsMain ? await startChain("main", { repositories: ["o/r"], tokenRepositoryNames: ["r"] }) : null;
+  let main: Chain | null = null;
   let worst = 0;
   for (let idx = 0; idx < rows.length; idx++) {
     const id = rows[idx];
-    // Release the shared `main` chain as soon as no remaining row needs it, so `concurrent-4-chains-cap` starts with 0 active chains.
-    if (main && !rows.slice(idx).some((r) => MAIN_ROWS.includes(r))) {
+    // Release the shared `main` chain before `concurrent-4-chains-cap` (which requires all 4 slots free)
+    // or once no remaining row needs it; a later MAIN_ROW re-creates `main` lazily if custom `--rows` puts one after.
+    if (main && (id === "concurrent-4-chains-cap" || !rows.slice(idx).some((r) => MAIN_ROWS.includes(r)))) {
       endChain(main);
       main = null;
     }
     let r: RowResult;
     try {
-      if (MAIN_ROWS.includes(id) && (!main || !main.ok)) throw new Error(`the main chain did not start: ${main?.stage ?? "none"}`);
+      if (MAIN_ROWS.includes(id)) {
+        if (!main) main = await startChain("main", { repositories: ["o/r"], tokenRepositoryNames: ["r"] });
+        if (!main.ok) throw new Error(`the main chain did not start: ${main.stage}`);
+      }
       r = await ROWS[id]({ main: main as Chain, gitRoot });
     } catch (e) {
       r = { verdict: "error", error: short((e as Error)?.stack ?? e, 800) };

@@ -1046,8 +1046,7 @@ describe("scheduled-egress-injector-watch monitor (PR-3d3b Part 1, #13946)", () 
     expect(expr).not.toMatch(/!=/);
     const job = (workflowDoc(FILE).jobs as Record<string, { needs?: string[]; if?: string }>).heartbeat;
     expect(job.needs).toEqual(["watch"]);
-    expect(String(job.if)).toContain("always()");
-    expect(String(job.if)).toContain("github.event_name == 'schedule'");
+    expect(job.if).toBe("always() && github.event_name == 'schedule'");
   });
 
   it("is unrouted until its first apply (two-PR rule): an unrouted-map entry, not a monitor_ids element", () => {

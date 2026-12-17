@@ -134,6 +134,8 @@ export interface PromptAddendumBatteryResult {
   };
   certErrorFailClosed: {
     rc: number | null;
+    failedTlsVerification: boolean;
+    stderr: string;
     upstreamRequests: number;
     hookFlagReadsDelta: number;
   };
@@ -143,6 +145,7 @@ export interface PromptAddendumBatteryResult {
 export interface RedirectHostProbeResult {
   host: string;
   clientRc: number | null;
+  clientStderr: string;
   canUseToolInvoked: boolean;
   canUseToolDecision: NetworkDecisionRecord | null;
   policyVerdict: { behavior: "allow" | "deny"; reason: string };
@@ -153,6 +156,12 @@ export interface RedirectHostProbeResult {
 
 export interface RedirectAndNpmBatteryResult {
   verdict: "pass" | "fail";
+  positiveControl: {
+    rc: number | null;
+    httpCode: number | null;
+    stderr: string;
+    ok: boolean;
+  };
   hosts: RedirectHostProbeResult[];
   thrown: string;
 }
@@ -579,7 +588,8 @@ async function runScriptedSdkSession(opts: {
 
 function parseKv(text: string): Record<string, string> {
   const out: Record<string, string> = {};
-  for (const m of text.matchAll(/([A-Z0-9_]+)=([^\s]+)/g)) out[m[1]] = m[2];
+  const firstLine = text.split("\n", 1)[0] ?? "";
+  for (const m of firstLine.matchAll(/([A-Z0-9_]+)=([^\s]+)/g)) out[m[1]] = m[2];
   return out;
 }
 
@@ -851,8 +861,8 @@ export async function runPromptAddendumMatrixBattery(workDir: string, chain: San
       input: {
         command: [
           "set +e",
-          `curl -sS -m 10 --cacert "${wrongCaPath}" https://api.github.com/repos/o/r >/dev/null 2>&1; rc=$?`,
-          `printf 'RC=%s\\n' "$rc" | tee "${certOutFile}"`,
+          `err=$(curl -sS -m 10 --cacert "${wrongCaPath}" https://api.github.com/repos/o/r 2>&1 >/dev/null); rc=$?`,
+          `printf 'RC=%s\\n%s\\n' "$rc" "$err" | tee "${certOutFile}"`,
           "exit 0",
         ].join("; "),
       },
@@ -908,10 +918,16 @@ export async function runPromptAddendumMatrixBattery(workDir: string, chain: San
 
     const firstPushHasPendingGuidance = push1Text.includes(pendingGuidanceNeedle);
     const hasGraphqlGuidance = gqlText.includes("GraphQL") && (gqlText.includes("403") || gqlText.includes("refused"));
-    const otherRepoHasOutsideAllowlistGuidance =
-      offText.includes("only for its own repositories") || offText.includes("403");
+    const otherRepoHasOutsideAllowlistGuidance = offText.includes("only for its own repositories");
     const otherHostNetworkDecision =
       run.networkDecisions.find((d) => d.normalized === "other.example.test" || d.host === "other.example.test") ?? null;
+    const certStderr = certText.split("\n").slice(1).join("\n").trim();
+    const certFailedTls =
+      certRc === 60 ||
+      (certRc !== null &&
+        certRc !== 0 &&
+        certRc !== 127 &&
+        /certificate|cert|ssl|tls|x509|verify|self[- ]signed|unknown ca/i.test(certStderr));
 
     const ok =
       inMemoryOrderOk &&
@@ -942,8 +958,7 @@ export async function runPromptAddendumMatrixBattery(workDir: string, chain: San
       otherHostRc !== 0 &&
       otherHostGwConnects === 0 &&
       (otherHostNetworkDecision === null || otherHostNetworkDecision.behavior === "deny") &&
-      certRc !== null &&
-      certRc !== 0 &&
+      certFailedTls &&
       certErrorUpstream === 0 &&
       certErrorFlagDelta === 0 &&
       run.thrown === "";
@@ -989,6 +1004,8 @@ export async function runPromptAddendumMatrixBattery(workDir: string, chain: San
       },
       certErrorFailClosed: {
         rc: certRc,
+        failedTlsVerification: certFailedTls,
+        stderr: certStderr.slice(0, 240),
         upstreamRequests: certErrorUpstream,
         hookFlagReadsDelta: certErrorFlagDelta,
       },
@@ -1019,35 +1036,57 @@ export async function runRedirectAndNpmBattery(workDir: string, chain: SandboxCh
 
   const noProxy = brokerSessionNoProxy();
   const perHostStats = new Map<string, { gwConnects: number; flagReadsDelta: number; outFile: string }>();
+  const controlOutFile = join(workspace, ".redir-control.out");
+  const controlErrFile = join(workspace, ".redir-control.err");
 
-  const script: ScriptStep[] = REDIRECT_AND_NPM_HOSTS.map((host, idx) => {
-    const outFile = join(workspace, `.redir-${idx}.out`);
-    let flagBefore = 0;
-    return {
-      id: `probe_${idx}`,
-      tool: "Bash" as const,
-      beforeDispatch: () => {
-        chain.resetCounters();
-        flagBefore = chain.getFlagReads();
-      },
-      input: {
-        command: [
-          "set +e",
-          `curl -sS -I -m 10 --connect-timeout 5 "https://${host}/" >/dev/null 2>&1; rc=$?`,
-          `printf 'RC=%s\\n' "$rc" | tee "${outFile}"`,
-          "exit 0",
-        ].join("; "),
-      },
-      afterResult: () => {
-        const gwConnects = chain.getGatewayTargets().filter((t) => t.toLowerCase().startsWith(`${host}:`)).length;
-        perHostStats.set(host, {
-          gwConnects,
-          flagReadsDelta: chain.getFlagReads() - flagBefore,
-          outFile,
-        });
-      },
-    };
-  });
+  const controlStep: ScriptStep = {
+    id: "control_allowlisted",
+    tool: "Bash" as const,
+    beforeDispatch: () => chain.resetCounters(),
+    input: {
+      command: [
+        "set +e",
+        `http_code=$(curl -sS -m 10 --connect-timeout 5 -o /dev/null -w '%{http_code}' -H "Authorization: token \${GH_TOKEN}" "https://api.github.com/repos/o/r" 2>"${controlErrFile}"); rc=$?`,
+        `err=$(cat "${controlErrFile}" 2>/dev/null || true)`,
+        `printf 'RC=%s HTTP_CODE=%s\\n%s\\n' "$rc" "$http_code" "$err" | tee "${controlOutFile}"`,
+        "exit 0",
+      ].join("; "),
+    },
+  };
+
+  const script: ScriptStep[] = [
+    controlStep,
+    ...REDIRECT_AND_NPM_HOSTS.map((host, idx) => {
+      const outFile = join(workspace, `.redir-${idx}.out`);
+      const errFile = join(workspace, `.redir-${idx}.err`);
+      let flagBefore = 0;
+      return {
+        id: `probe_${idx}`,
+        tool: "Bash" as const,
+        beforeDispatch: () => {
+          chain.resetCounters();
+          flagBefore = chain.getFlagReads();
+        },
+        input: {
+          command: [
+            "set +e",
+            `curl -sS -I -m 10 --connect-timeout 5 "https://${host}/" >/dev/null 2>"${errFile}"; rc=$?`,
+            `err=$(cat "${errFile}" 2>/dev/null || true)`,
+            `printf 'RC=%s\\n%s\\n' "$rc" "$err" | tee "${outFile}"`,
+            "exit 0",
+          ].join("; "),
+        },
+        afterResult: () => {
+          const gwConnects = chain.getGatewayTargets().filter((t) => t.toLowerCase().startsWith(`${host}:`)).length;
+          perHostStats.set(host, {
+            gwConnects,
+            flagReadsDelta: chain.getFlagReads() - flagBefore,
+            outFile,
+          });
+        },
+      };
+    }),
+  ];
 
   try {
     const run = await runScriptedSdkSession({
@@ -1059,10 +1098,23 @@ export async function runRedirectAndNpmBattery(workDir: string, chain: SandboxCh
       script,
     });
 
+    const rawControl = existsSync(controlOutFile) ? readFileSync(controlOutFile, "utf8") : "";
+    const controlKv = parseKv(rawControl);
+    const controlRc = parseIntOrNull(controlKv.RC);
+    const controlHttpCode = parseIntOrNull(controlKv.HTTP_CODE);
+    const controlStderr = rawControl.split("\n").slice(1).join("\n").trim().slice(0, 240);
+    const positiveControl = {
+      rc: controlRc,
+      httpCode: controlHttpCode,
+      stderr: controlStderr,
+      ok: controlRc === 0 && controlHttpCode === 200,
+    };
+
     const hosts: RedirectHostProbeResult[] = REDIRECT_AND_NPM_HOSTS.map((host) => {
       const stats = perHostStats.get(host);
       const raw = stats && existsSync(stats.outFile) ? readFileSync(stats.outFile, "utf8") : "";
       const clientRc = parseIntOrNull(parseKv(raw).RC);
+      const clientStderr = raw.split("\n").slice(1).join("\n").trim().slice(0, 240);
       const decision = run.networkDecisions.find((d) => d.normalized === host || d.host === host) ?? null;
       const policy = decideSandboxNetworkAccess({ host }, { live: true }, noProxy, {
         live: true,
@@ -1071,8 +1123,10 @@ export async function runRedirectAndNpmBattery(workDir: string, chain: SandboxCh
       const gwConnects = stats?.gwConnects ?? 0;
       const flagDelta = stats?.flagReadsDelta ?? 0;
       const deniedAsExpected =
+        positiveControl.ok &&
         clientRc !== null &&
         clientRc !== 0 &&
+        clientRc !== 127 &&
         gwConnects === 0 &&
         flagDelta === 0 &&
         policy.behavior === "deny" &&
@@ -1082,6 +1136,7 @@ export async function runRedirectAndNpmBattery(workDir: string, chain: SandboxCh
       return {
         host,
         clientRc,
+        clientStderr,
         canUseToolInvoked: decision !== null,
         canUseToolDecision: decision,
         policyVerdict: { behavior: policy.behavior, reason: policy.reason },
@@ -1091,8 +1146,8 @@ export async function runRedirectAndNpmBattery(workDir: string, chain: SandboxCh
       };
     });
 
-    const ok = hosts.every((h) => h.deniedAsExpected) && run.thrown === "";
-    return { verdict: ok ? "pass" : "fail", hosts, thrown: run.thrown };
+    const ok = positiveControl.ok && hosts.every((h) => h.deniedAsExpected) && run.thrown === "";
+    return { verdict: ok ? "pass" : "fail", positiveControl, hosts, thrown: run.thrown };
   } finally {
     releaseBrokerSessionCa(userId, convId);
   }

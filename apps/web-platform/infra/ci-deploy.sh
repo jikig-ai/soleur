@@ -908,7 +908,6 @@ broker_mirror_env_check() {
     msg="broker_mirror_env_check status=misconfigured reason=missing_flagsmith_key flag_credential_broker=1 flagsmith_key_present=0"
     printf '%s\n' "$msg"
     logger -t "$LOG_TAG" -p user.err "$msg" || true
-    logger -t soleur-deploy -p user.err "$msg" || true
   else
     msg="broker_mirror_env_check status=ok flag_credential_broker=$broker_state flagsmith_key_present=$flagsmith_present"
     printf '%s\n' "$msg"

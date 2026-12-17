@@ -1992,10 +1992,11 @@ describe("Guard 3 — A-5 scope: only reviewed files name the image or its diges
 
   it("among production files, only the fetch script names the digest, and only it and the Dockerfile name the binary sha256 (Guard 5)", () => {
     const hex = parsePin(read(SIDECAR)).digest.slice("sha256:".length);
+    const GUARD5_PRODUCTION = new RegExp(`${PRODUCTION.source}|^scripts/`);
     const prod = (needle: string) => {
-      const r = spawnSync("git", ["grep", "-lIF", needle], { encoding: "utf8", cwd: REPO_ROOT });
+      const r = spawnSync("git", ["grep", "-lIFi", needle], { encoding: "utf8", cwd: REPO_ROOT });
       expect([0, 1]).toContain(r.status);
-      return r.stdout.split("\n").filter(Boolean).filter((f) => PRODUCTION.test(f) && !/\.test\.(sh|ts)$/.test(f) && f !== "apps/web-platform/infra/iron-proxy-image.provenance.md");
+      return r.stdout.split("\n").filter(Boolean).filter((f) => GUARD5_PRODUCTION.test(f) && !/\.test\.(sh|ts)$/.test(f) && f !== "apps/web-platform/infra/iron-proxy-image.provenance.md");
     };
     expect(prod(hex).sort()).toEqual(["apps/web-platform/infra/fetch-iron-proxy-binary.sh"]);
     expect(prod(binarySha()).sort()).toEqual(["apps/web-platform/Dockerfile", "apps/web-platform/infra/fetch-iron-proxy-binary.sh"]);
@@ -2007,14 +2008,28 @@ describe("Guard 3 — A-5 scope: only reviewed files name the image or its diges
     expect(IRON_PROXY_ADAPTER_FILES.length).toBe(8);
     expect(new Set(IRON_PROXY_ADAPTER_FILES).size).toBe(8);
     for (const f of IRON_PROXY_ADAPTER_FILES) expect(ADAPTER_FILE.test(f), f).toBe(true);
-    // No prefix may reach into server/ (a prefix admits files nobody reviewed). CLO C1 (P3-7a): a prefix reaches into server/ if
-    // it starts below server/ OR is itself a prefix of server/ (an ancestor admits all of it).
-    const reachesServer = (p: string): boolean => "apps/web-platform/server/".startsWith(p) || p.startsWith("apps/web-platform/server/");
-    for (const planted of ["apps/web-platform/server", "apps/web-platform/", "apps/", "", "apps/web-platform/server/egress-adapters/"]) {
-      expect(reachesServer(planted), planted).toBe(true);
+    // No prefix may reach into server/, .github/workflows/ or .github/actions/ (a prefix admits files nobody reviewed).
+    // CLO C1 (P3-7a): a prefix reaches into a protected root if it starts below it OR is itself a prefix of it (an ancestor admits all of it).
+    const PROTECTED_ROOTS = ["apps/web-platform/server/", ".github/workflows/", ".github/actions/"] as const;
+    const reachesProtectedRoot = (p: string): boolean => PROTECTED_ROOTS.some((root) => root.startsWith(p) || p.startsWith(root));
+    for (const planted of [
+      "apps/web-platform/server",
+      "apps/web-platform/",
+      "apps/",
+      "",
+      "apps/web-platform/server/egress-adapters/",
+      ".github/",
+      ".github",
+      ".github/workflows/",
+      ".github/workflows/sub/",
+      ".github/actions/",
+      ".github/actions/sub/",
+    ]) {
+      expect(reachesProtectedRoot(planted), planted).toBe(true);
     }
-    expect(reachesServer("apps/web-platform/serverless/")).toBe(false);
-    for (const p of ALLOWED_PREFIXES) expect(reachesServer(p), p).toBe(false);
+    expect(reachesProtectedRoot("apps/web-platform/serverless/")).toBe(false);
+    expect(reachesProtectedRoot(".github-other/")).toBe(false);
+    for (const p of ALLOWED_PREFIXES) expect(reachesProtectedRoot(p), p).toBe(false);
     // The only admitted paths under server/ are exactly the adapter constant.
     const underServer = [...ALLOWED_FILES, ...IRON_PROXY_ADAPTER_FILES].filter((f) => f.startsWith("apps/web-platform/server/"));
     expect(underServer.sort()).toEqual([...IRON_PROXY_ADAPTER_FILES].sort());

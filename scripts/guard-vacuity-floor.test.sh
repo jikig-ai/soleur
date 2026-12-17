@@ -1240,7 +1240,7 @@ DEFERRED_DIRS='^(apps/web-platform/infra/|apps/web-platform/scripts/|apps/web-pl
 # `apps/web-platform/infra/ci-deploy-broker-probes.test.sh` added by #11637/#13946 (PR #14308): Guard 5
 # behavioral, redaction, and mutation suite for `ci-deploy.sh` broker_mirror_env_check + core_dump_posture_probe,
 # born floor-bearing in the deferred infra directory. PROMOTED as a FILE (never raising shrink-only MAX_DEFERRED):
-# its floor is `-lt "$MIN_CASES"` over `$CASES` with literal `MIN_CASES=10` directly above, emitted via
+# its floor is `-lt "$MIN_CASES"` over `$CASES` with literal `MIN_CASES=13` directly above, emitted via
 # `printf >&2` + `exit 1` alongside an instrument self-test and `PASS + FAIL == CASES` conservation check (ADR-193).
 # THE SINGLE CANONICAL PROMOTED_FILES ASSIGNMENT — every promotion edits THIS line; the
 # `apps/web-platform/infra/webhook-tls.test.sh` and `apps/web-platform/infra/firewall-9000-deny.test.sh`
