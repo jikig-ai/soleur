@@ -137,11 +137,16 @@ done
 # reads the mount source, so deploy-user readability is not required.
 FAILED_FILE=cosign-trusted-root.json
 install -D -m 0644 -o root -g root "$SEED/cosign-trusted-root.json" /etc/soleur/cosign-trusted-root.json
-# Deploy webhook TLS 1.3 stunnel4 config (#13782, ADR-346). Rendered on fresh boots with the
-# host's private IP (units remain disabled on fresh hosts until role-activated).
+# Deploy webhook TLS 1.3 stunnel4 config (#13782, #14081, ADR-346). Rendered on fresh boots with
+# the host's validated non-loopback private IP; activated fail-closed in cloud-init.yml after
+# webhook_bound and 99-soleur-nonlocal-bind.conf via /usr/local/bin/soleur-webhook-tls-activate.
 FAILED_FILE=webhook-tls.conf
 install -d -o root -g root -m 0755 /etc/soleur
-sed "s|\${bind_ip}|${SOLEUR_PRIVATE_IP:-127.0.0.1}|g" "$SEED/webhook-tls.conf.tmpl" > /etc/soleur/webhook-tls.conf
+case "${SOLEUR_PRIVATE_IP:-}" in
+  ""|127.*|0.0.0.0|*[!0-9.]*) exit 1 ;;
+esac
+printf '%s\n' "${SOLEUR_PRIVATE_IP}" | grep -qxE '[0-9]{1,3}(\.[0-9]{1,3}){3}'
+sed "s|\${bind_ip}|${SOLEUR_PRIVATE_IP}|g" "$SEED/webhook-tls.conf.tmpl" > /etc/soleur/webhook-tls.conf
 chown root:root /etc/soleur/webhook-tls.conf
 chmod 0644 /etc/soleur/webhook-tls.conf
 # Squid gateway config (#9534) — mounted :ro into soleur-egress-gw; the deny
@@ -820,6 +825,113 @@ exit 0
 GAKEOF
 chmod 0755 /usr/local/bin/soleur-github-app-key-check
 
+# (#14081, ADR-346) Fresh-host fail-closed terminator activator (0 user_data bytes; authored
+# before STAGE=cloudflared_pq to stay outside PQ-2's awk slice). Uses `set -u` ONLY so
+# webhook-tls.test.sh wca_stage.py / mbse stay invariant on top-level `set -e`.
+cat > /usr/local/bin/soleur-webhook-tls-activate <<'WTLSACTEOF'
+#!/bin/sh
+# usage: soleur-webhook-tls-activate (invoked from cloud-init.yml after webhook_bound + nonlocal-bind)
+set -u
+STUNNEL_BIN="${SOLEUR_WTLS_STUNNEL_BIN:-/usr/bin/stunnel4}"
+ENV_FILE="${SOLEUR_WTLS_ENV_FILE:-/etc/default/webhook-tls-doppler}"
+CONF_FILE="${SOLEUR_WTLS_CONF_FILE:-/etc/soleur/webhook-tls.conf}"
+CA_FILE="${SOLEUR_WTLS_CA_FILE:-/etc/soleur/webhook-tls-ca.pem}"
+RUN_DIR="${SOLEUR_WTLS_RUN_DIR:-/run/soleur-webhook-tls}"
+DDIR="${SOLEUR_STAGE_DETAIL_DIR:-/run/soleur-stage-detail.d}"
+BIND_IP=""
+
+_fail() {
+  _reason="$1"
+  _unit=$(systemctl is-active soleur-webhook-tls.service 2>/dev/null)
+  [ -n "$_unit" ] || _unit="unknown"
+  _frc=$(cat "$RUN_DIR/fetch.rc" 2>/dev/null)
+  [ -n "$_frc" ] || _frc="missing"
+  _bind=$(ss -ltnH 'sport = :9443' 2>/dev/null | awk '{print $4}' | head -n 1)
+  [ -n "$_bind" ] || _bind="none"
+  _summary=$(printf 'reason=%s unit=%s fetch_rc=%s bind=%s' "$_reason" "$_unit" "$_frc" "$_bind" \
+    | sed -E 's/dp\.(st|pt|sa|ct|scim|audit)\.[A-Za-z0-9._-]{10,}/[REDACTED]/g; s/PRIVATE KEY/[REDACTED]/g')
+  if [ ! -L "$DDIR" ]; then
+    [ -d "$DDIR" ] || mkdir -m 700 "$DDIR" 2>/dev/null || true
+    if [ -d "$DDIR" ] && [ ! -L "$DDIR/webhook_tls_ready" ]; then
+      ( umask 077; printf '%s\n' "$_summary" > "$DDIR/webhook_tls_ready" ) 2>/dev/null || true
+    fi
+  fi
+  soleur-boot-emit webhook_tls_ready fatal
+  exit 1
+}
+
+if [ ! -x "$STUNNEL_BIN" ]; then
+  _fail "stunnel4_missing"
+fi
+for _req in "$ENV_FILE" "$CONF_FILE" "$CA_FILE"; do
+  if [ ! -f "$_req" ] || [ ! -r "$_req" ] || [ -L "$_req" ]; then
+    _fail "prereq_file_invalid"
+  fi
+done
+BIND_IP=$(sed -n 's/^[[:space:]]*accept[[:space:]]*=[[:space:]]*\([^:[:space:]]*\):9443.*/\1/p' "$CONF_FILE" 2>/dev/null | head -n 1)
+case "$BIND_IP" in
+  ""|127.*|0.0.0.0|*[!0-9.]*) _fail "bind_ip_invalid" ;;
+esac
+if ! printf '%s\n' "$BIND_IP" | grep -qxE '[0-9]{1,3}(\.[0-9]{1,3}){3}'; then
+  _fail "bind_ip_invalid"
+fi
+
+if ! systemctl enable soleur-webhook-tls.service soleur-webhook-tls-health.timer >/dev/null 2>&1; then
+  _fail "systemctl_enable_failed"
+fi
+
+READY=0
+_try=0
+while [ "$_try" -lt 3 ]; do
+  _try=$((_try + 1))
+  if systemctl restart soleur-webhook-tls.service >/dev/null 2>&1; then
+    _p=0
+    while [ "$_p" -lt 20 ]; do
+      _p=$((_p + 1))
+      _frc=$(cat "$RUN_DIR/fetch.rc" 2>/dev/null)
+      if [ "$_frc" = "0" ] \
+         && systemctl is-active --quiet soleur-webhook-tls.service 2>/dev/null \
+         && ss -ltnH 'sport = :9443' 2>/dev/null | awk -v want="${BIND_IP}:9443" '$4 == want {found=1} END {exit !found}'; then
+        READY=1
+        break
+      fi
+      sleep 0.5
+    done
+  fi
+  if [ "$READY" -eq 1 ]; then
+    break
+  fi
+  if [ "$_try" -lt 3 ]; then
+    sleep 5
+  fi
+done
+if [ "$READY" -ne 1 ]; then
+  _fail "not_ready"
+fi
+
+IP_BIN="${SOLEUR_WTLS_IP_BIN:-}"
+if [ -z "$IP_BIN" ]; then
+  IP_BIN=$(command -v ip 2>/dev/null)
+  [ -n "$IP_BIN" ] || IP_BIN="/usr/sbin/ip"
+fi
+IP_RC=0
+IP_OUT=$("$IP_BIN" -4 -o addr show 2>/dev/null) || IP_RC=$?
+if [ "$IP_RC" -eq 0 ] && ! printf '%s\n' "$IP_OUT" | grep -qF "inet ${BIND_IP}/"; then
+  soleur-boot-emit webhook_tls_nic_deferred warning
+else
+  if ! timeout -k 3 10 openssl s_client -connect "${BIND_IP}:9443" -tls1_3 \
+       -CAfile "$CA_FILE" -verify_return_error -verify_ip "$BIND_IP" </dev/null >/dev/null 2>&1; then
+    _fail "tls13_handshake_failed"
+  fi
+fi
+
+systemctl restart soleur-webhook-tls-health.timer >/dev/null 2>&1 || true
+soleur-webhook-tls >/dev/null 2>&1 || true
+soleur-boot-emit webhook_tls_ready info
+exit 0
+WTLSACTEOF
+chmod 0755 /usr/local/bin/soleur-webhook-tls-activate
+
 # (#13770, ADR-343 Wave 1.3) Strict hybrid post-quantum KEX on the cloudflared tunnel
 # connector (web-2). Written before `cloudflared service install` runs in cloud-init.yml
 # so systemd loads TUNNEL_POST_QUANTUM=true on first start with 0 user_data bytes.
@@ -865,6 +977,8 @@ FAILED_FILE=soleur-webhook-tls
 test -x /usr/local/bin/soleur-webhook-tls
 FAILED_FILE=webhook-tls.conf
 test -f /etc/soleur/webhook-tls.conf
+FAILED_FILE=soleur-webhook-tls-activate
+test -x /usr/local/bin/soleur-webhook-tls-activate
 FAILED_FILE=cloudflared-10-post-quantum.conf
 [ ! -L /etc/systemd/system/cloudflared.service.d ]
 [ ! -L /etc/systemd/system/cloudflared.service.d/10-post-quantum.conf ]
@@ -882,8 +996,8 @@ test -f /etc/systemd/system/cloudflared.service.d/10-post-quantum.conf
 # gate line that `set -e` stops on (the EXIT trap then exits 1). Each gate is its own line: in
 # `a && b` a failing `a` does not trip `set -e`, so the byte-count bounds are two lines. No pipefail
 # is set, so a `base64 -d` error in the decode pipeline is masked (tr's status wins); the byte-count
-# and PEM gates then judge whatever bytes were decoded. The cert is checked once (the
-# `-checkend 86400` on the temp file) before it is normalised and installed.
+# and PEM gates then judge whatever bytes were decoded. The cert is checked once (-checkend 86400
+# plus notBefore <= now + 300s skew, #14081 CTO R7) on the temp file before it is normalised and installed.
 # webhook-tls.test.sh T3n runs this block with plain `sh`, behind this file's own `set` lines above
 # it (so the top-level `set -e` is what arms the gates), on synthesized certs (behavioural rows).
 STAGE=webhook_tls_ca; FAILED_FILE=webhook-tls-ca.pem
@@ -918,6 +1032,14 @@ if [ -n "$WTLS_B64" ]; then
   [ "$(grep -c 'BEGIN CERTIFICATE' "$WTLS_CA_TMP")" -eq 1 ]
   [ "$(grep -c 'END CERTIFICATE' "$WTLS_CA_TMP")" -eq 1 ]
   openssl x509 -in "$WTLS_CA_TMP" -noout -checkend 86400 >/dev/null
+  WTLS_CA_NB_RAW=$(openssl x509 -in "$WTLS_CA_TMP" -noout -startdate)
+  WTLS_CA_NB=${WTLS_CA_NB_RAW#notBefore=}
+  printf '%s\n' "$WTLS_CA_NB" | grep -q '[A-Za-z0-9]'
+  [ "$WTLS_CA_NB" != "$WTLS_CA_NB_RAW" ]
+  WTLS_CA_NB_EPOCH=$(LC_ALL=C date -u -d "$WTLS_CA_NB" +%s)
+  WTLS_NOW_EPOCH=$(date -u +%s)
+  printf '%s\n' "$WTLS_CA_NB_EPOCH" | grep -qxE '[0-9]+'
+  [ "$WTLS_CA_NB_EPOCH" -le $((WTLS_NOW_EPOCH + 300)) ]
   WTLS_CA_TEXT=$(openssl x509 -in "$WTLS_CA_TMP" -noout -text)
   case "$WTLS_CA_TEXT" in
     *'CA:TRUE'*|*'Certificate Sign'*)

@@ -478,6 +478,8 @@ runcmd:
   # (#6604/DP-9, #6931) luks-monitor env: baked DSN + the fresh-host scoped token (never co-rotated; ADR-263). 0600 from creation.
   - install -m 600 -o root -g root /dev/null /etc/default/luks-monitor
   - printf 'SOLEUR_SENTRY_DSN=%s\nDOPPLER_TOKEN=%s\nLUKS_MONITOR_PROFILE=standby\n' '${sentry_dsn}' '${workspaces_luks_fresh_boot_token}' > /etc/default/luks-monitor
+  - install -m 600 -o root -g root /dev/null /etc/default/webhook-tls-doppler
+  - printf 'WEBHOOK_TLS_TOKEN=%s\n' '${webhook_tls_token}' > /etc/default/webhook-tls-doppler
 
   # Install Docker via official APT repository with GPG key verification (#1615).
   # Replaces pipe-to-shell (curl | sh) with a signed APT repo.
@@ -651,6 +653,7 @@ runcmd:
   - systemctl enable --now bwrap-userns-sysctl.service
   # (#12167 PR-G) write_files lands AFTER the sysinit systemd-sysctl pass on first boot; load it now.
   - sysctl -p /etc/sysctl.d/99-soleur-nonlocal-bind.conf
+  - /usr/local/bin/soleur-webhook-tls-activate || exit 1
 
   # (#6459 Phase 2.2 PART 2) fresh-boot parity for the 5 web-host probes (#6438/#6548, #10455 b). The baked
   # web-probe-envwrite.sh writes the 5 probe EnvironmentFiles (per-host token +

@@ -1170,6 +1170,8 @@ jobs:
               -target=terraform_data.disk_monitor_install_web2 \
               -target=terraform_data.webhook_tls_install \
               -target=terraform_data.webhook_tls_ca_web2 \
+              -target=terraform_data.webhook_tls_install_web2 \
+              -target=terraform_data.webhook_tls_verify_web2_from_web1 \
               -target=terraform_data.root_authorized_keys \
               -target=terraform_data.root_authorized_keys_web2 \
               -target=terraform_data.egress_gateway_web2 2>&1 | tf_redact_random_ids

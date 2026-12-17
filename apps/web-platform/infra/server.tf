@@ -650,6 +650,15 @@ resource "hcloud_server" "web" {
     # file, not from a holder of this token. Reaches only hosts created after this change
     # (ignore_changes = [user_data]); web-1 sees no diff.
     workspaces_luks_fresh_boot_token = doppler_service_token.workspaces_luks_fresh_boot_web.key
+    # (#14081, ADR-346, CTO R3) Revocable read-only Doppler service token for isolated project
+    # soleur-webhook-tls/prd, mirroring workspaces_luks_fresh_boot_token above so fresh cattle web
+    # hosts can activate soleur-webhook-tls.service at boot via /usr/local/bin/soleur-webhook-tls-activate.
+    # Only this revocable token crosses into user_data; tls_*.webhook_tls and doppler_secret.webhook_tls_*
+    # remain banned. CI-1 note: because this transitively references prevent_destroy = true resources
+    # (doppler_project.webhook_tls / doppler_environment.webhook_tls_prd), no tftest.hcl may run
+    # `command = apply` targeting hcloud_server.web. Reaches only hosts created after this change
+    # (ignore_changes = [user_data]); running hosts see no diff.
+    webhook_tls_token = doppler_service_token.webhook_tls_web.key
     # #6441 — the address the first-boot NIC gate waits on, before `cloudflared service
     # install` registers this host as the tunnel's sole connector (ADR-114 I1). Single-sourced
     # from var.web_hosts per ADR-115's single-definition doctrine: a hardcoded literal in
@@ -3492,8 +3501,9 @@ resource "terraform_data" "egress_gateway_web2" {
 
 # (#13782, ADR-346) Running-host SSH delivery of the deploy.soleur.ai private-network TLS 1.3
 # terminator (soleur-webhook-tls.service, stunnel4 <web-1 private_ip>:9443 -> 127.0.0.1:9000)
-# and 5-minute health timer on LUKS-pinned web-1. Fresh web hosts receive the same 5 baked files
-# via Dockerfile + .dockerignore + soleur-host-bootstrap.sh (units left disabled on fresh hosts).
+# and 5-minute health timer on LUKS-pinned web-1 (twin webhook_tls_install_web2 covers web-2;
+# fresh web hosts bake the same 5 files via soleur-host-bootstrap.sh and activate via
+# /usr/local/bin/soleur-webhook-tls-activate in cloud-init.yml, #14081 CTO R2/R3).
 # Split into secret-only (rm -f -- "$0" first, umask 0177, install -m 0600) and non-secret
 # remote-exec blocks so Terraform's sensitive-output suppression never blinds diagnostics.
 resource "terraform_data" "webhook_tls_install" {
@@ -3581,7 +3591,7 @@ resource "terraform_data" "webhook_tls_install" {
       "rm -f -- \"$0\"",
       "umask 0177",
       "install -m 0600 -o root -g root /dev/null /etc/default/webhook-tls-doppler",
-      "printf 'DOPPLER_TOKEN=%s\\n' '${doppler_service_token.webhook_tls_web.key}' > /etc/default/webhook-tls-doppler",
+      "printf 'WEBHOOK_TLS_TOKEN=%s\\n' '${doppler_service_token.webhook_tls_web.key}' > /etc/default/webhook-tls-doppler",
     ]
   }
 
@@ -3661,6 +3671,166 @@ resource "terraform_data" "webhook_tls_ca_web2" {
       "RC_O=0; timeout -k 3 15 openssl s_client -connect \"$${WEB1_IP}:9443\" -tls1_2 </dev/null >/dev/null 2>&1 || RC_O=$?",
       "test \"$${RC_O}\" -ne 0 || { echo \"WEBHOOK_TLS_WEB2_TLS12_OPEN rc=$${RC_O}\" >&2; exit 1; }",
       "echo \"WEBHOOK_TLS_WEB2_VERIFY_OK target=$${WEB1_IP}:9443 legA=$${CODE_A} legB_rc=$${RC_B} legC_rc=$${RC_C} tls12_rc=$${RC_O}\"",
+    ]
+  }
+}
+
+# (#14081 PR 1, ADR-346, CTO R2) Symmetric web-2 twin of webhook_tls_install: deploys stunnel4 TLS 1.3
+# terminator (10.0.1.11:9443 -> 127.0.0.1:9000) and 5-minute health timer on web-2. Placed AFTER
+# webhook_tls_ca_web2 so M3b (webhook-tls.test.sh) still mutates webhook_tls_ca_web2 first, and
+# depends_on includes webhook_tls_ca_web2 to serialize /etc/soleur/webhook-tls-ca.pem writes.
+# Writes WEBHOOK_TLS_TOKEN= (never soleur/prd credentials; W2_CRED_RE stays byte-unmodified).
+resource "terraform_data" "webhook_tls_install_web2" {
+  depends_on = [
+    terraform_data.journald_persistent_web2,
+    terraform_data.nonlocal_bind_sysctl_web2,
+    terraform_data.webhook_tls_ca_web2,
+    doppler_secret.webhook_tls_key,
+    doppler_secret.webhook_tls_cert,
+  ]
+
+  triggers_replace = {
+    server_id            = hcloud_server.web["web-2"].id
+    bind_ip              = var.web_hosts["web-2"].private_ip
+    token_sha256         = nonsensitive(sha256(doppler_service_token.webhook_tls_web.key))
+    ca_sha256            = sha256(tls_self_signed_cert.webhook_tls.cert_pem)
+    reinstall_generation = "1"
+    files_hash = sha256(join(",", [
+      file("${path.module}/webhook-tls.conf.tmpl"),
+      file("${path.module}/soleur-webhook-tls.sh"),
+      file("${path.module}/soleur-webhook-tls.service"),
+      file("${path.module}/soleur-webhook-tls-health.service"),
+      file("${path.module}/soleur-webhook-tls-health.timer"),
+    ]))
+  }
+
+  connection {
+    type        = "ssh"
+    host        = hcloud_server.web["web-2"].ipv4_address
+    user        = "root"
+    private_key = var.ci_ssh_private_key
+    agent       = var.ci_ssh_private_key == null
+    host_key    = local.web_2_ssh_host_key
+    script_path = "/root/tf-webhook-tls-install-web2-%RAND%.sh"
+    timeout     = "10m"
+  }
+
+  provisioner "remote-exec" {
+    inline = [
+      "set -e",
+      "install -d -m 0755 -o root -g root /etc/soleur",
+    ]
+  }
+
+  provisioner "file" {
+    source      = "${path.module}/soleur-webhook-tls.sh"
+    destination = "/usr/local/bin/soleur-webhook-tls"
+  }
+
+  provisioner "file" {
+    source      = "${path.module}/soleur-webhook-tls.service"
+    destination = "/etc/systemd/system/soleur-webhook-tls.service"
+  }
+
+  provisioner "file" {
+    source      = "${path.module}/soleur-webhook-tls-health.service"
+    destination = "/etc/systemd/system/soleur-webhook-tls-health.service"
+  }
+
+  provisioner "file" {
+    source      = "${path.module}/soleur-webhook-tls-health.timer"
+    destination = "/etc/systemd/system/soleur-webhook-tls-health.timer"
+  }
+
+  provisioner "file" {
+    content = templatefile("${path.module}/webhook-tls.conf.tmpl", {
+      bind_ip = var.web_hosts["web-2"].private_ip
+    })
+    destination = "/etc/soleur/webhook-tls.conf"
+  }
+
+  provisioner "file" {
+    content     = tls_self_signed_cert.webhook_tls.cert_pem
+    destination = "/etc/soleur/webhook-tls-ca.pem"
+  }
+
+  # Secret-only remote-exec: rm -f -- "$0" immediately after set -e so a failed run never leaves
+  # the isolated webhook-tls read key in /root/tf-webhook-tls-install-web2-*.sh.
+  provisioner "remote-exec" {
+    inline = [
+      "set -e",
+      "rm -f -- \"$0\"",
+      "umask 0177",
+      "install -m 0600 -o root -g root /dev/null /etc/default/webhook-tls-doppler",
+      "printf 'WEBHOOK_TLS_TOKEN=%s\\n' '${doppler_service_token.webhook_tls_web.key}' > /etc/default/webhook-tls-doppler",
+    ]
+  }
+
+  # Non-secret remote-exec: full stdout/stderr visibility; bare command names for parity parser.
+  provisioner "remote-exec" {
+    inline = [
+      "set -e",
+      "export DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l NEEDRESTART_SUSPEND=1",
+      "if ! command -v stunnel4 >/dev/null 2>&1; then timeout -k 10 180 apt-get update -o Acquire::Retries=3 -o DPkg::Lock::Timeout=180; timeout -k 10 240 apt-get install -y --no-install-recommends -o DPkg::Lock::Timeout=180 stunnel4; fi",
+      "systemctl disable --now stunnel4.service 2>/dev/null || true",
+      "chown root:root /usr/local/bin/soleur-webhook-tls /etc/soleur/webhook-tls.conf /etc/soleur/webhook-tls-ca.pem /etc/systemd/system/soleur-webhook-tls.service /etc/systemd/system/soleur-webhook-tls-health.service /etc/systemd/system/soleur-webhook-tls-health.timer",
+      "chmod 0755 /usr/local/bin/soleur-webhook-tls",
+      "chmod 0644 /etc/soleur/webhook-tls.conf /etc/soleur/webhook-tls-ca.pem /etc/systemd/system/soleur-webhook-tls.service /etc/systemd/system/soleur-webhook-tls-health.service /etc/systemd/system/soleur-webhook-tls-health.timer",
+      "systemctl daemon-reload",
+      "systemctl enable soleur-webhook-tls.service soleur-webhook-tls-health.timer",
+      "RS_RC=0; systemctl restart soleur-webhook-tls.service || RS_RC=$?",
+      "WEB2_IP=\"$(sed -n 's/^[[:space:]]*accept[[:space:]]*=[[:space:]]*\\([^:[:space:]]*\\):9443.*/\\1/p' /etc/soleur/webhook-tls.conf | head -n 1)\"",
+      "test -n \"$${WEB2_IP}\"",
+      "READY=0; if [ \"$${RS_RC}\" -eq 0 ]; then for _i in $(seq 1 20); do if systemctl is-active --quiet soleur-webhook-tls.service && ss -ltnH 'sport = :9443' | awk -v want=\"$${WEB2_IP}:9443\" '$4 == want {found=1} END {exit !found}'; then READY=1; break; fi; sleep 0.5; done; fi; FETCH_RC=\"$(cat /run/soleur-webhook-tls/fetch.rc 2>/dev/null || echo missing)\"; if [ \"$${READY}\" -ne 1 ] || [ \"$${FETCH_RC}\" != \"0\" ]; then echo \"WEBHOOK_TLS_INSTALL_NOT_READY rs_rc=$${RS_RC} unit=$(systemctl is-active soleur-webhook-tls.service 2>/dev/null || true) fetch_rc=$${FETCH_RC} bind=$(ss -ltnH 'sport = :9443' 2>/dev/null | awk '{print $4}' | head -n 1)\" >&2; exit 1; fi",
+      "systemctl restart soleur-webhook-tls-health.timer",
+      "timeout -k 3 15 openssl s_client -connect \"$${WEB2_IP}:9443\" -tls1_3 -CAfile /etc/soleur/webhook-tls-ca.pem -verify_return_error -verify_ip \"$${WEB2_IP}\" </dev/null >/dev/null",
+      "soleur-webhook-tls",
+      "echo \"WEBHOOK_TLS_INSTALL_WEB2_OK bind=$${WEB2_IP}:9443 fetch_rc=$(cat /run/soleur-webhook-tls/fetch.rc 2>/dev/null || echo unknown)\"",
+    ]
+  }
+}
+
+# (#14081 PR 1, ADR-346, CTO R9, CPO-4) Read-only cross-host 3-leg TLS 1.3 verifier from primary web
+# host to web-2:9443. Carries ZERO credentials and ZERO host file writes; proves private-network
+# reachability, CA pin, and TLS 1.2 refusal live before PR 2a cuts peer fan-out clients over.
+resource "terraform_data" "webhook_tls_verify_web2_from_web1" {
+  depends_on = [
+    terraform_data.webhook_tls_install,
+    terraform_data.webhook_tls_install_web2,
+  ]
+
+  triggers_replace = {
+    server_id       = hcloud_server.web["web-1"].id
+    web2_install_id = terraform_data.webhook_tls_install_web2.id
+    web2_ip         = var.web_hosts["web-2"].private_ip
+    ca_sha256       = sha256(tls_self_signed_cert.webhook_tls.cert_pem)
+  }
+
+  connection {
+    type        = "ssh"
+    host        = hcloud_server.web["web-1"].ipv4_address
+    user        = "root"
+    private_key = var.ci_ssh_private_key
+    agent       = var.ci_ssh_private_key == null
+    host_key    = local.web_1_ssh_host_key
+    script_path = "/root/tf-webhook-tls-verify-web2-%RAND%.sh"
+    timeout     = "5m"
+  }
+
+  provisioner "remote-exec" {
+    inline = [
+      "set -e",
+      "WEB2_IP='${var.web_hosts["web-2"].private_ip}'",
+      "URL=\"https://$${WEB2_IP}:9443/hooks/deploy-status\"",
+      "RC_A=0; CODE_A=\"$(curl --disable --noproxy '*' --max-time 15 --tlsv1.3 --cacert /etc/soleur/webhook-tls-ca.pem -sS -o /dev/null -w '%%{http_code}' \"$${URL}\")\" || RC_A=$?",
+      "test \"$${RC_A}\" -eq 0 && test \"$${CODE_A}\" = '403' || { echo \"WEBHOOK_TLS_WEB1_VERIFY_WEB2_LEGA_FAIL rc=$${RC_A} code=$${CODE_A}\" >&2; exit 1; }",
+      "RC_B=0; curl --disable --noproxy '*' --max-time 15 --tlsv1.3 -s -o /dev/null \"$${URL}\" || RC_B=$?",
+      "test \"$${RC_B}\" -eq 60 || { echo \"WEBHOOK_TLS_WEB1_VERIFY_WEB2_LEGB_FAIL rc=$${RC_B}\" >&2; exit 1; }",
+      "RC_C=0; CODE_C=\"$(curl --disable --noproxy '*' --max-time 15 --tls-max 1.2 --cacert /etc/soleur/webhook-tls-ca.pem -s -o /dev/null -w '%%{http_code}' \"$${URL}\")\" || RC_C=$?",
+      "test \"$${CODE_C}\" = '000' && { test \"$${RC_C}\" -eq 35 || test \"$${RC_C}\" -eq 56; } || { echo \"WEBHOOK_TLS_WEB1_VERIFY_WEB2_LEGC_FAIL rc=$${RC_C} code=$${RC_C}\" >&2; exit 1; }",
+      "RC_O=0; timeout -k 3 15 openssl s_client -connect \"$${WEB2_IP}:9443\" -tls1_2 </dev/null >/dev/null 2>&1 || RC_O=$?",
+      "test \"$${RC_O}\" -ne 0 || { echo \"WEBHOOK_TLS_WEB1_VERIFY_WEB2_TLS12_OPEN rc=$${RC_O}\" >&2; exit 1; }",
+      "echo \"WEBHOOK_TLS_WEB1_VERIFY_WEB2_OK target=$${WEB2_IP}:9443 legA=$${CODE_A} legB_rc=$${RC_B} legC_rc=$${RC_C} tls12_rc=$${RC_O}\"",
     ]
   }
 }

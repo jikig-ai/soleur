@@ -208,7 +208,11 @@ const HETZNER_CAP = 32_768;
 // comments) must live inline in cloud-init write_files so sshd boots hardened before any post-Docker step.
 // Measured 25,468 B local; CI ~= local + 32 -> ~25,500; 25,700 leaves ~200 B of headroom (matching the
 // #12008/#12167 margin) and stays ~7.0 KB below HETZNER_CAP so a ~1.5 KB re-inlining still trips it.
-const WEB_GZIP_BUDGET = 25_700;
+// #14081 PR 1 (Epic #13780, ADR-346): +300 B modest re-baseline (25,700 -> 26,000). Adds the irreducibly-inline
+// 0600 /etc/default/webhook-tls-doppler write (modeled with real-entropy 60-char WEBHOOK_TLS_TOKEN_FIXTURE) +
+// `/usr/local/bin/soleur-webhook-tls-activate || exit 1` call-site (activator body baked in soleur-host-bootstrap.sh,
+// 0 user_data bytes; zero inline comments). Stays >6.7 KB below HETZNER_CAP so a ~1.5 KB re-inlining still trips it.
+const WEB_GZIP_BUDGET = 26_000;
 const WEB_GZIP_FLOOR = 10_000;
 // git-data base64gzip'd budget (#5927). Measured base64gzip output ~21,929 B; the 28,000 B
 // budget leaves ~6 KB headroom over that — loose enough for Go(terraform)-vs-node(zlib) header/
@@ -472,6 +476,15 @@ const GITHUB_APP_TOKEN_FIXTURE: string = (() => {
   return "dp." + "st." + "prd." + s;
 })();
 
+// Deterministic high-entropy 60-char Doppler service token model for webhook_tls_token (#14081 PR 1, CTO R3).
+const WEBHOOK_TLS_TOKEN_FIXTURE: string = (() => {
+  const b62 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+  const bytes = createHash("sha512").update("soleur-14081-webhook-tls-budget-fixture").digest();
+  let s = "";
+  for (let i = 0; i < 50; i++) s += b62[bytes[i] % 62];
+  return "dp." + "st." + "prd." + s;
+})();
+
 // (#13782 D4) The bastion connector's webhook TLS trust anchor, base64encode(tls_self_signed_cert.webhook_tls.cert_pem):
 // public, but high-entropy (a DER certificate base64'd twice), so an x-run would gzip ~1000:1 and read as headroom.
 // 908 chars is the base64 of a 680 B PEM of webhook-tls.tf's shape (P-256, O/CN subject, two IP SANs, 10 y),
@@ -575,6 +588,9 @@ function modeledLen(
   }
   const caModel = webhookTlsCaModel(name, expr);
   if (caModel !== null) return caModel.length;
+  if (name === "webhook_tls_token" && expr === "doppler_service_token.webhook_tls_web.key") {
+    return WEBHOOK_TLS_TOKEN_FIXTURE.length;
+  }
   // #7095 — CLASS guard, not just an instance. The base64encode(file(...)) shape above has had a
   // fail-loud arm since #5927; base64encode(local....) did not, so a new local fell through to
   // DEFAULT_REF_LEN and was scored at 80 bytes regardless of its real size. Any local-backed
@@ -705,6 +721,9 @@ function modeledValue(
   }
   const caModel = webhookTlsCaModel(name, expr);
   if (caModel !== null) return caModel;
+  if (name === "webhook_tls_token" && expr === "doppler_service_token.webhook_tls_web.key") {
+    return WEBHOOK_TLS_TOKEN_FIXTURE;
+  }
   return "x".repeat(modeledLen(name, expr, tfSrc, lengths));
 }
 
