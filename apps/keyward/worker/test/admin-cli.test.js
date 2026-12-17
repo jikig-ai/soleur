@@ -3368,8 +3368,7 @@ describe("keyward-admin deployCore wiring (Guards 1, 4, 6)", () => {
     [3, ""],
     [
       127,
-      "Exit 127 most likely means bin/keyward-custody-audit.sh is missing from this checkout: update it to origin/main (README, Deploy token lifecycle); " +
-        "otherwise install the command bash names above. ",
+      "Exit 127 means a command the audit calls (bash names it above) is missing from PATH: install it and re-run. ",
     ],
   ])("a custody audit exiting %d names the classification file, the recovery cycle and the revoke step (full message)", async (code, cause) => {
     const w = deployWorld({ run: { bash: () => ({ status: code, stdout: "" }) } });

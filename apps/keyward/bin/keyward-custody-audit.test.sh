@@ -40,7 +40,7 @@ mem() {
 # pmem <id> <email> <access> <permission-group-name>   (role-less member granted by a policy)
 pmem() {
   jq -nc --arg id "$1" --arg em "$2" --arg acc "$3" --arg pg "$4" \
-    '{id:$id, status:"accepted", user:{email:$em}, roles:[{name:"Analytics"}],
+    '{id:$id, status:"accepted", user:{email:$em}, roles:[{name:"Billing Read"}],
       policies:[{access:$acc, permission_groups:[{id:"pg", name:$pg}], resource_groups:[]}]}'
 }
 # ugroup <id> <access> <permission-group-name>
@@ -88,7 +88,7 @@ case_() {
 }
 
 OWNER="$(mem m-owner op@example.test 'Super Administrator - All Privileges')"
-READER="$(mem m-ro ro@example.test 'Analytics')"
+READER="$(mem m-ro ro@example.test 'Billing Read')"
 DEPLOY="$(tok deploy1 active 'Workers Scripts Write' 'Workers Routes Write')"
 WATCH="$(tok watch1 active 'Workers Scripts Read')"
 
@@ -177,6 +177,9 @@ case_ deny-effect-token-not-flagged 0 "flags=0" "[$DEPLOY,$DENY_TOK]" "[$OWNER]"
 # A policy is deny only when every field present says deny: effect allow beside access deny is allow.
 MIXED_TOK="$(jq -nc '{id:"ci15", name:"mixed", status:"active", policies:[{effect:"allow", access:"deny", permission_groups:[{id:"g", name:"Workers Scripts Write"}]}]}')"
 case_ effect-allow-access-deny-token-flagged 1 'FLAG token "ci15" ("mixed"): Workers Scripts Write' "[$DEPLOY,$MIXED_TOK]" "[$OWNER]" "m-owner"
+# The same conflict the other way round: effect deny beside access allow is allow too.
+MIXED2_TOK="$(jq -nc '{id:"ci18", name:"mixed2", status:"active", policies:[{effect:"deny", access:"allow", permission_groups:[{id:"g", name:"Workers Scripts Write"}]}]}')"
+case_ effect-deny-access-allow-token-flagged 1 'FLAG token "ci18" ("mixed2"): Workers Scripts Write' "[$DEPLOY,$MIXED2_TOK]" "[$OWNER]" "m-owner"
 # A policy with neither effect nor access is allow, never deny (all() over no field is true).
 NOEFF_TOK="$(jq -nc '{id:"ci16", name:"noeffect", status:"active", policies:[{permission_groups:[{id:"g", name:"Workers Scripts Write"}]}]}')"
 case_ no-effect-no-access-token-flagged 1 'FLAG token "ci16" ("noeffect"): Workers Scripts Write' "[$DEPLOY,$NOEFF_TOK]" "[$OWNER]" "m-owner"
@@ -198,7 +201,7 @@ IPG="$(lst 'Account Settings Read' 'Load Balancer' 'Administrator Read Only')" \
 UGROUPS="[$(ugroup ug1 allow 'Administrator')]" case_ user-group-admin-flagged 1 "FLAG group \"ug1\"" "[$DEPLOY]" "[$OWNER]" "m-owner"
 UGROUPS="[$(ugroup ug2 allow 'Workers Scripts Write')]" case_ user-group-workers-flagged 1 "FLAG group \"ug2\"" "[$DEPLOY]" "[$OWNER]" "m-owner"
 UGROUPS="[$(ugroup ug7 allow 'Workers Namespace Editor')]" case_ user-group-workers-namespace-flagged 1 'FLAG group "ug7" ("group-ug7"): Workers Namespace Editor' "[$DEPLOY]" "[$OWNER]" "m-owner"
-UGROUPS="[$(ugroup ug3 deny 'Administrator'),$(ugroup ug4 allow 'Analytics')]" \
+UGROUPS="[$(ugroup ug3 deny 'Administrator'),$(ugroup ug4 allow 'Billing Read')]" \
   case_ user-group-harmless 0 "flags=0" "[$DEPLOY]" "[$OWNER]" "m-owner"
 UGROUPS='[{"id":"ug5","name":"g","policies":[{"access":"allow","permission_groups":[{"id":"pg"}]}]}]' \
   case_ user-group-nameless-permission-group-blind 2 "without a name" "[$DEPLOY]" "[$OWNER]" "m-owner"
@@ -211,8 +214,8 @@ case_ member-without-roles-or-policies-blind 2 "member m-12 has no roles array" 
 case_ member-null-roles-blind 2 "member m-13 has no roles array" "[$DEPLOY]" "[$OWNER,{\"id\":\"m-13\",\"status\":\"accepted\",\"roles\":null}]" "m-owner"
 case_ member-null-policies-blind 2 "member m-14 has no policies array" "[$DEPLOY]" "[$OWNER,{\"id\":\"m-14\",\"status\":\"accepted\",\"roles\":[],\"policies\":null}]" "m-owner"
 # A member needs a roles array, even beside policies (RV1); an empty one is fine.
-case_ member-policies-without-roles-blind 2 "member m-17 has no roles array" "[$DEPLOY]" "[$OWNER,{\"id\":\"m-17\",\"status\":\"accepted\",\"policies\":[{\"access\":\"allow\",\"permission_groups\":[{\"id\":\"pg\",\"name\":\"Analytics\"}]}]}]" "m-owner"
-case_ member-policies-only-harmless 0 "flags=0" "[$DEPLOY]" "[$OWNER,{\"id\":\"m-15\",\"status\":\"accepted\",\"roles\":[],\"policies\":[{\"access\":\"allow\",\"permission_groups\":[{\"id\":\"pg\",\"name\":\"Analytics\"}]}]}]" "m-owner"
+case_ member-policies-without-roles-blind 2 "member m-17 has no roles array" "[$DEPLOY]" "[$OWNER,{\"id\":\"m-17\",\"status\":\"accepted\",\"policies\":[{\"access\":\"allow\",\"permission_groups\":[{\"id\":\"pg\",\"name\":\"Billing Read\"}]}]}]" "m-owner"
+case_ member-policies-only-harmless 0 "flags=0" "[$DEPLOY]" "[$OWNER,{\"id\":\"m-15\",\"status\":\"accepted\",\"roles\":[],\"policies\":[{\"access\":\"allow\",\"permission_groups\":[{\"id\":\"pg\",\"name\":\"Billing Read\"}]}]}]" "m-owner"
 case_ member-policies-only-flagged 1 "FLAG member \"m-16\"" "[$DEPLOY]" "[$OWNER,{\"id\":\"m-16\",\"status\":\"accepted\",\"roles\":[],\"policies\":[{\"access\":\"allow\",\"permission_groups\":[{\"id\":\"pg\",\"name\":\"Administrator\"}]}]}]" "m-owner"
 UGROUPS='[{"id":"ug6","name":"g"}]' case_ user-group-without-policies-blind 2 "user group ug6 has no policies array" "[$DEPLOY]" "[$OWNER]" "m-owner"
 
@@ -221,7 +224,7 @@ UGROUPS='[{"id":"ug6","name":"g"}]' case_ user-group-without-policies-blind 2 "u
 # its namespace and the holder, and no holder verdict at all.
 U='Brand New Workers Thing Write'
 UQ="\"$U\""
-NOVERDICT=$'custody-audit: no holder verdict rendered\nadd each name to custody'
+NOVERDICT=$'custody-audit: no holder verdict rendered\nadd each name to custody\na roles name is added to both roles and permission_groups with the same class (CI checks it)'
 ALSO="$NOVERDICT" NOT=$'FLAG \nscanned ' case_ unknown-held-token 2 "unclassified permission_groups name $UQ (seen in: token:\"u1\")" "[$DEPLOY,$(tok u1 active "$U")]" "[$OWNER]" "m-owner"
 ALSO="$NOVERDICT" case_ unknown-held-disabled-token 2 "unclassified permission_groups name $UQ (seen in: token:\"u2\")" "[$DEPLOY,$(tok u2 disabled "$U")]" "[$OWNER]" "m-owner"
 ALSO="$NOVERDICT" case_ unknown-held-expired-token 2 "unclassified permission_groups name $UQ (seen in: token:\"u3\")" "[$DEPLOY,$(tok u3 expired "$U")]" "[$OWNER]" "m-owner"
@@ -286,7 +289,7 @@ ALSO=$'unclassified permission_groups name "Zz Held Write"\ncustody-audit: no ho
   case_ partial-report-still-names-unknowns 2 "$PARTIAL_T" "[$DEPLOY,$(tok u10 active 'Zz Held Write')]" "[$OWNER]" "m-owner"
 
 # --- stale names: one line on exit 0 and 1, never beside an unknown (fixture file) --
-SMALL='{"source":"fixture","permission_groups":{"custody":["Workers Routes Write","Workers Scripts Write","Zz Stale Write"],"safe":["Account Settings Read","Workers Scripts Read"]},"roles":{"custody":["Super Administrator - All Privileges"],"safe":["Analytics"]}}'
+SMALL='{"source":"fixture","permission_groups":{"custody":["Workers Routes Write","Workers Scripts Write","Zz Stale Write"],"safe":["Account Settings Read","Workers Scripts Read"]},"roles":{"custody":["Super Administrator - All Privileges"],"safe":["Billing Read"]}}'
 NAMES_JSON="$SMALL" ALSO="scanned tokens=2 members=2 user_groups=0 flags=0 stale=1" \
   case_ stale-name-one-line 0 'stale permission_groups: ["Zz Stale Write"]' "[$DEPLOY,$WATCH]" "[$OWNER,$READER]" "m-owner"
 NAMES_JSON="$SMALL" TPG="$(lst 'Workers Scripts Write' 'Zz Stale Write')" NOT="stale permission_groups:" \
@@ -298,8 +301,8 @@ NAMES_JSON="$SMALL" NOT=$'stale\nscanned ' \
 # A roles name copied into permission_groups (RV2) is in no listing by design: never stale.
 NAMES_JSON="$(jq -c '.permission_groups.custody -= ["Zz Stale Write"] | .permission_groups.custody += ["Super Administrator - All Privileges"]' <<<"$SMALL")" \
   NOT="stale permission_groups:" case_ role-copy-in-permission-groups-not-stale 0 "flags=0 stale=0" "[$DEPLOY,$WATCH]" "[$OWNER,$READER]" "m-owner"
-# The same for a safe role: Analytics copied into permission_groups.safe, in no listing, is not stale.
-NAMES_JSON="$(jq -c '.permission_groups.custody -= ["Zz Stale Write"] | .permission_groups.safe = (.permission_groups.safe + ["Analytics"] | sort)' <<<"$SMALL")" \
+# The same for a safe role: Billing Read copied into permission_groups.safe, in no listing, is not stale.
+NAMES_JSON="$(jq -c '.permission_groups.custody -= ["Zz Stale Write"] | .permission_groups.safe = (.permission_groups.safe + ["Billing Read"] | sort)' <<<"$SMALL")" \
   NOT="stale permission_groups:" case_ safe-role-copy-in-permission-groups-not-stale 0 "flags=0 stale=0" "[$DEPLOY,$WATCH]" "[$OWNER,$READER]" "m-owner"
 
 # --- a fixture run never holds a live credential --------------------------------------
@@ -380,10 +383,12 @@ FLOOR=(
   "permission_groups|Access: Users Write"
   "permission_groups|Account API Gateway Write"
   "permission_groups|Account API Tokens Write"
+  "permission_groups|Account Analytics Read"
   "permission_groups|Account Custom Pages Write"
   "permission_groups|Account Firewall Access Rules Write"
   "permission_groups|Account Rule Lists Write"
   "permission_groups|Account Rulesets Write"
+  "permission_groups|Account Security Center Insights Read"
   "permission_groups|Account Security Center Insights Write"
   "permission_groups|Account Settings Write"
   "permission_groups|Account WAF Write"
@@ -391,6 +396,9 @@ FLOOR=(
   "permission_groups|Address Maps Write"
   "permission_groups|Administrator"
   "permission_groups|Administrator Read Only"
+  "permission_groups|Analytics"
+  "permission_groups|Analytics Read"
+  "permission_groups|Application Security Reports Read"
   "permission_groups|Apps Write"
   "permission_groups|Audit Logs Viewer"
   "permission_groups|Billing Write"
@@ -410,8 +418,10 @@ FLOOR=(
   "permission_groups|Cloudchamber Write"
   "permission_groups|Cloudflare Access"
   "permission_groups|Cloudflare CASB"
+  "permission_groups|Cloudflare CASB Read"
   "permission_groups|Cloudflare CASB Write"
   "permission_groups|Cloudflare DEX"
+  "permission_groups|Cloudflare DEX Read"
   "permission_groups|Cloudflare DEX Write"
   "permission_groups|Cloudflare Gateway"
   "permission_groups|Cloudflare Images"
@@ -458,6 +468,7 @@ FLOOR=(
   "permission_groups|Domain Administrator"
   "permission_groups|Domain Administrator Read Only"
   "permission_groups|Domain DNS"
+  "permission_groups|Domain Page Shield Read"
   "permission_groups|Domain Page Shield Write"
   "permission_groups|Dynamic URL Redirects Write"
   "permission_groups|Email Configuration Admin"
@@ -465,6 +476,7 @@ FLOOR=(
   "permission_groups|Email Routing Addresses Write"
   "permission_groups|Email Routing Rules Write"
   "permission_groups|Email Security Analyst"
+  "permission_groups|Email Security DMARC Reports Read"
   "permission_groups|Email Security DMARC Reports Write"
   "permission_groups|Email Security Policy Admin"
   "permission_groups|Email Security Read only"
@@ -500,6 +512,8 @@ FLOOR=(
   "permission_groups|Magic Firewall Write"
   "permission_groups|Magic Network Monitoring"
   "permission_groups|Magic Network Monitoring Admin"
+  "permission_groups|Magic Network Monitoring Read"
+  "permission_groups|Magic Network Monitoring Read-Only"
   "permission_groups|Magic Network Monitoring Write"
   "permission_groups|Magic Transit Write"
   "permission_groups|Managed headers Write"
@@ -513,6 +527,7 @@ FLOOR=(
   "permission_groups|Origin Write"
   "permission_groups|Page Rules Write"
   "permission_groups|Page Shield"
+  "permission_groups|Page Shield Read"
   "permission_groups|Page Shield Write"
   "permission_groups|Pages Admin"
   "permission_groups|Pages Write"
@@ -531,6 +546,7 @@ FLOOR=(
   "permission_groups|Secrets Store Admin"
   "permission_groups|Secrets Store Deployer"
   "permission_groups|Security Center Admin"
+  "permission_groups|Security Center Read"
   "permission_groups|Snippets Write"
   "permission_groups|Stream Read"
   "permission_groups|Stream Write"
@@ -581,6 +597,7 @@ FLOOR=(
   "permission_groups|Zero Trust Egress Policies Admin"
   "permission_groups|Zero Trust Gateway Firewall Policies Admin"
   "permission_groups|Zero Trust Gateway Policies Admin"
+  "permission_groups|Zero Trust Gateway Policies Read"
   "permission_groups|Zero Trust Gateway Read Only"
   "permission_groups|Zero Trust HTTP Policies Admin"
   "permission_groups|Zero Trust Network Policies Admin"
@@ -594,6 +611,7 @@ FLOOR=(
   "permission_groups|Zone Admin"
   "permission_groups|Zone Observability Read"
   "permission_groups|Zone Observability Write"
+  "permission_groups|Zone Security Center Insights Read"
   "permission_groups|Zone Security Center Insights Write"
   "permission_groups|Zone Settings Write"
   "permission_groups|Zone Transform Rules Write"
@@ -605,6 +623,8 @@ FLOOR=(
   "roles|API Token Provisioning"
   "roles|Administrator"
   "roles|Administrator Read Only"
+  "roles|Analytics"
+  "roles|Application Security Reports Read"
   "roles|Audit Logs Viewer"
   "roles|Bot Management (Account-Wide)"
   "roles|Brand Protection"
@@ -613,6 +633,7 @@ FLOOR=(
   "roles|Cloudchamber Admin Read Only"
   "roles|Cloudflare Access"
   "roles|Cloudflare CASB"
+  "roles|Cloudflare CASB Read"
   "roles|Cloudflare DEX"
   "roles|Cloudflare Gateway"
   "roles|Cloudflare Images"
@@ -653,8 +674,10 @@ FLOOR=(
   "roles|Log Share Reader"
   "roles|Magic Network Monitoring"
   "roles|Magic Network Monitoring Admin"
+  "roles|Magic Network Monitoring Read-Only"
   "roles|Network Services Write (Magic)"
   "roles|Page Shield"
+  "roles|Page Shield Read"
   "roles|Pages Admin"
   "roles|Realtime"
   "roles|Realtime Admin"
@@ -662,6 +685,7 @@ FLOOR=(
   "roles|Secrets Store Admin"
   "roles|Secrets Store Deployer"
   "roles|Security Center Admin"
+  "roles|Security Center Read"
   "roles|Super Administrator"
   "roles|Super Administrator - All Privileges"
   "roles|Trust and Safety"
@@ -684,6 +708,7 @@ FLOOR=(
   "roles|Zero Trust Egress Policies Admin"
   "roles|Zero Trust Gateway Firewall Policies Admin"
   "roles|Zero Trust Gateway Policies Admin"
+  "roles|Zero Trust Gateway Policies Read"
   "roles|Zero Trust Gateway Read Only"
   "roles|Zero Trust HTTP Policies Admin"
   "roles|Zero Trust Network Policies Admin"
@@ -692,11 +717,17 @@ FLOOR=(
   "roles|Zone Admin"
   "roles|Zone Versioning (Account-Wide)"
 )
-FLOOR_COUNT=343
+FLOOR_COUNT=365
 # Anti-vacuity for the floor itself, outside the helper it backstops: a truncated, reordered or
 # duplicated array stops the suite.
-if [[ "${#FLOOR[@]}" -ne "$FLOOR_COUNT" ]] || ! printf '%s\n' "${FLOOR[@]}" | LC_ALL=C sort -cu 2>/dev/null; then
-  printf 'instrument broken: the floor holds %s pairs (want %s), or is not sorted and unique\n' "${#FLOOR[@]}" "$FLOOR_COUNT"
+#   floor_array_check <want-count> <pair>...: prints the defect and returns 1.
+floor_array_check() {
+  local want="$1"; shift
+  [[ "$#" -eq "$want" ]] || { echo "the floor holds $# pairs (want $want)"; return 1; }
+  printf '%s\n' "$@" | LC_ALL=C sort -cu 2>/dev/null || { echo "the floor is not sorted and unique"; return 1; }
+}
+if ! why="$(floor_array_check "$FLOOR_COUNT" "${FLOOR[@]}")"; then
+  printf 'instrument broken: %s\n' "$why"
   exit 1
 fi
 # floor_check <file>: every floor pair is in its namespace's custody, in one jq call that prints
@@ -726,8 +757,8 @@ old_danger_check() {
   [[ "$(jq -r '.n' <<<"$out")" -ge 48 ]] || { echo "the old deny patterns match only $(jq -r '.n' <<<"$out") names (want >= 48)"; return 1; }
   [[ "$(jq -c '.bad' <<<"$out")" == "[]" ]] || { echo "names the pre-#13783 deny patterns flagged are not custody: $(jq -c '.bad' <<<"$out")"; return 1; }
 }
-# Names the tests use and the committed file must not carry (R11), and no account id. Analytics
-# is a real role, so RV2 classifies it in permission_groups too: it is no longer test-only.
+# Names the tests use and the committed file must not carry (R11), and no account id. Billing Read,
+# the harmless role the fixtures hold, is a real role classified safe in both namespaces (RV2).
 # Developer Platform Content Read-Only stays banned: it is not in Cloudflare's published roles list
 # the file was captured from, so it is a fixture name.
 placeholder_check() {
@@ -854,12 +885,12 @@ check_bad ns_agree_check "a role classed differently in permission_groups" "$T/n
 # Each clause on its own: a custody role also in pg.safe; a safe role also in pg.custody; a role in neither class.
 jq --indent 2 '.permission_groups.safe = (.permission_groups.safe + ["Load Balancer"] | sort)' "$NAMES" >"$T/n2.json"
 check_bad ns_agree_check "a custody role copied into permission_groups.safe too" "$T/n2.json" 'classed differently in roles and permission_groups: ["Load Balancer"]'
-jq --indent 2 '.permission_groups.custody = (.permission_groups.custody + ["Analytics"] | sort)' "$NAMES" >"$T/n3.json"
-check_bad ns_agree_check "a safe role copied into permission_groups.custody too" "$T/n3.json" 'classed differently in roles and permission_groups: ["Analytics"]'
+jq --indent 2 '.permission_groups.custody = (.permission_groups.custody + ["Billing Read"] | sort)' "$NAMES" >"$T/n3.json"
+check_bad ns_agree_check "a safe role copied into permission_groups.custody too" "$T/n3.json" 'classed differently in roles and permission_groups: ["Billing Read"]'
 jq --indent 2 '.permission_groups.custody -= ["Load Balancer"]' "$NAMES" >"$T/n4.json"
 check_bad ns_agree_check "a custody role missing from permission_groups" "$T/n4.json" 'roles names not in permission_groups with the same class: ["Load Balancer"]'
-jq --indent 2 '.permission_groups.safe -= ["Analytics"]' "$NAMES" >"$T/n5.json"
-check_bad ns_agree_check "a safe role missing from permission_groups" "$T/n5.json" 'roles names not in permission_groups with the same class: ["Analytics"]'
+jq --indent 2 '.permission_groups.safe -= ["Billing Read"]' "$NAMES" >"$T/n5.json"
+check_bad ns_agree_check "a safe role missing from permission_groups" "$T/n5.json" 'roles names not in permission_groups with the same class: ["Billing Read"]'
 # Controls: the floor and token-group checks redden on a bad copy, naming the pair.
 jq --indent 2 '.permission_groups.custody -= ["Workers Tail Read"] | .permission_groups.safe = (.permission_groups.safe + ["Workers Tail Read"] | sort)' "$NAMES" >"$T/f1.json"
 if why="$(floor_check "$T/f1.json")"; then bad "floor_check accepted Workers Tail Read in safe"; elif [[ "$why" == *"[permission_groups: Workers Tail Read]"* ]]; then ok "floor_check rejects Workers Tail Read moved to safe"; else bad "floor_check: $why"; fi
@@ -871,6 +902,21 @@ jq --indent 2 '.permission_groups.custody -= ["Workers Custom Domains Write"] | 
 check_bad old_danger_check "a name the old DANGER pattern flagged, moved to safe" "$T/d1.json" '["permission_groups: Workers Custom Domains Write"]'
 jq --indent 2 '.roles.custody -= ["Zone Admin"] | .roles.safe = (.roles.safe + ["Zone Admin"] | sort)' "$NAMES" >"$T/d2.json"
 check_bad old_danger_check "a role the old DANGER_ROLE pattern flagged, moved to safe" "$T/d2.json" '["roles: Zone Admin"]'
+# The old patterns matched case-insensitively: a case variant in safe is still a name they flagged.
+jq --indent 2 '.permission_groups.safe = (.permission_groups.safe + ["workers scripts write"] | sort)' "$NAMES" >"$T/d3.json"
+check_bad old_danger_check "a case variant of a name the old DANGER pattern flagged, in safe" "$T/d3.json" '["permission_groups: workers scripts write"]'
+# The anti-vacuity bound bites at 47: drop matched names until exactly 47 remain.
+# shellcheck disable=SC2016  # jq program, not shell expansions
+jq --indent 2 --arg d "$OLD_DANGER" --arg r "$OLD_DANGER_ROLE" '. as $f
+  | [ ("permission_groups", "roles") as $ns | ($f[$ns].custody + $f[$ns].safe)[]
+      | select(test($d; "i") or test($r; "i")) | {ns: $ns, name: .} ] as $m
+  | reduce $m[47:][] as $x ($f; .[$x.ns].custody -= [$x.name] | .[$x.ns].safe -= [$x.name])' "$NAMES" >"$T/d4.json"
+check_bad old_danger_check "a file the old patterns match only 47 names in" "$T/d4.json" "match only 47 names (want >= 48)"
+# The floor array guard fails on a duplicated pair and on a short array.
+if why="$(floor_array_check "$((FLOOR_COUNT + 1))" "${FLOOR[0]}" "${FLOOR[@]}")"; then bad "floor_array_check accepted a duplicated pair"
+elif [[ "$why" == "the floor is not sorted and unique" ]]; then ok "floor_array_check rejects a duplicated pair"; else bad "floor_array_check dup: $why"; fi
+if why="$(floor_array_check "$FLOOR_COUNT" "${FLOOR[@]:1}")"; then bad "floor_array_check accepted a short array"
+elif [[ "$why" == "the floor holds $((FLOOR_COUNT - 1)) pairs (want $FLOOR_COUNT)" ]]; then ok "floor_array_check rejects a short array"; else bad "floor_array_check short: $why"; fi
 sed "s/'Account API Tokens Write'/'Account API Tokens Writer'/" "$MINT" >"$T/mint-renamed.js"
 if why="$(token_groups_check "$T/mint-renamed.js" "$TOKENS_TF" "$NAMES")"; then bad "token_groups_check accepted a renamed mint group"; elif [[ "$why" == *"[Account API Tokens Writer: unclassified]"* ]]; then ok "token_groups_check rejects a renamed mint group"; else bad "token_groups_check: $why"; fi
 sed "s/'Account Settings Read'/'Account Settingz Read'/" "$MINT" >"$T/mint-renamed-read.js"
@@ -996,7 +1042,7 @@ live_names
 # A refused name listing (the deploy token without the read group): a partial report that still
 # names the other listing's unknowns, the endpoint, 9109 and the read-scope remedy; with every
 # other name classified it still exits 2. The token never reaches the output.
-REMEDY="means the deploy token lacks the read group that listing needs (Account API Tokens Read for tokens/permission_groups, Account Settings Read for iam/permission_groups); re-minting the same shape gives the same refusal: the fix is a keyward-mint.js deploy-group change in its own PR (README, Custody names, Recovery cycle)."
+REMEDY="(error 9109, or HTTP 403) means the deploy token lacks the read group that listing needs (Account API Tokens Read for tokens/permission_groups, Account Settings Read for iam/permission_groups); re-minting the same shape gives the same refusal: the fix is a keyward-mint.js deploy-group change in its own PR (README, Custody names, Recovery cycle)."
 refused() {  # refused <refused-stem> <partial-line> <other-stem-fixture> <other-body> <name>
   live_names
   touch "$FX/$1.refuse"
@@ -1174,7 +1220,7 @@ if [[ "$rc" -eq 2 && "$out" == *"failed: readonly variable"* && "$out" != *"scan
 if [[ "$fail" -ne 0 ]]; then printf '%s passed, %s failed\n' "$pass" "$fail"; exit 1; fi
 # The bound sits directly above a multi-line `if`: scripts/guard-vacuity-floor.test.sh slices back
 # through adjacent assignments only and forward to a `fi` on its own line.
-EXPECTED=233
+EXPECTED=238
 if [[ "$pass" -lt "$EXPECTED" ]]; then
   printf 'anti-vacuity: %s < %s\n' "$pass" "$EXPECTED" >&2
   exit 1

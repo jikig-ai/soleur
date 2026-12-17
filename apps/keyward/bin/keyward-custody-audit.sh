@@ -46,7 +46,7 @@
 # The listings carry only some of those copies, so a roles name is never
 # reported stale in permission_groups.
 #
-# Env: CF_AUDIT_TOKEN (needs Account API Tokens:Read, Account Settings:Read and
+# Env: CF_AUDIT_TOKEN (needs Account API Tokens Read, Account Settings Read and
 #      read access to account members and user groups; keyward-admin passes the
 #      deploy token, which can edit the Worker, so the request is confined
 #      below), CF_ACCOUNT_ID,
@@ -329,7 +329,7 @@ case "$v" in
     msg="$(jq -er '(.failed[] | "custody-audit: partial report (listing \(.) unreadable: see the custody-audit line above)"),
       (if (.failed | length) > 0 then "custody-audit: a refusal there (error 9109, or HTTP 403) means the deploy token lacks the read group that listing needs (Account API Tokens Read for tokens/permission_groups, Account Settings Read for iam/permission_groups); re-minting the same shape gives the same refusal: the fix is a keyward-mint.js deploy-group change in its own PR (README, Custody names, Recovery cycle). A response-shape failure (result_info or a page count) is a code fix in bin/keyward-custody-audit.sh, not a classification PR; any other failure: re-run the audit once" else empty end),
       .unknown[],
-      (if (.unknown | length) > 0 then "custody-audit: add each name to custody (no research needed), or to safe only with a cited Cloudflare source (ADR-341 amendment 2026-12-17). A name held by a source not marked (allowed) will flag that holder once classified custody (exit 1): narrow or remove that holder first; name a member in custodians only if they are a real KEK custodian (README, Custody)" else empty end),
+      (if (.unknown | length) > 0 then "custody-audit: add each name to custody (no research needed), or to safe only with a cited Cloudflare source (ADR-341 amendment 2026-12-17); a roles name is added to both roles and permission_groups with the same class (CI checks it). A name held by a source not marked (allowed) will flag that holder once classified custody (exit 1): narrow or remove that holder first; name a member in custodians only if they are a real KEK custodian (README, Custody)" else empty end),
       "custody-audit: no holder verdict rendered"' <<<"$report")" \
       || die "could not render the unclassified-name report"
     printf '%s\n' "$msg" >&2 || die "could not write the report"

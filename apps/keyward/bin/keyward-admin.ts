@@ -490,10 +490,10 @@ const auditUnmeasured = (how: string, cause = "") =>
 const AUDIT_FLAGGED =
   "custody audit exit 1: it flagged holders above; narrow or remove each one before deploying. " +
   "Name a member in custodians only if they are a real KEK custodian (README, Custody)";
-// bash, jq and curl are checked (need) before the audit runs, so a 127 is most likely the script itself.
+// bash, jq and curl are checked (need), and gitPreflight has pinned the checkout (the audit script
+// included) to origin/main before the audit runs, so a 127 is a command the audit calls.
 const AUDIT_127_CAUSE =
-  "Exit 127 most likely means bin/keyward-custody-audit.sh is missing from this checkout: update it to origin/main (README, Deploy token lifecycle); " +
-  "otherwise install the command bash names above. ";
+  "Exit 127 means a command the audit calls (bash names it above) is missing from PATH: install it and re-run. ";
 
 const flagStr = (f: Readonly<Record<string, string | true>>, k: string) => (typeof f[k] === "string" ? f[k] : undefined);
 
