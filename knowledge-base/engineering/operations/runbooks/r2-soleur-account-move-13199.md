@@ -1367,7 +1367,8 @@ git diff --quiet <step2_head> <new_head> -- apps/cla-evidence/infra && echo infr
 ```
 
 On `infra-unchanged`, fast-forward the checkout (`git merge --ff-only <new_head>`), re-run Step 0 item 4 (every
-required check passes on the new head) and this check, then continue. No output (a diff under
+required check other than `test` passes on the new head, and a new `workflow_dispatch` full-battery `test`
+passes on that same head) and this check, then continue. No output (a diff under
 `apps/cla-evidence/infra`): stop for a CTO ruling before any Terraform command.
 
 ### P6 steps
@@ -1483,16 +1484,33 @@ uses the 1-hour fallback token. A GET proves read scope only. If Step 5's Lock R
 auth error, switch to `lock_token=fallback` and re-run Step 5.
 
 4. Re-confirm that PR `#14284` is still draft with auto-merge disarmed (the Draft gate above did the
-   conversion), and that every required check passes on the current head (after any Rebase rule push):
+   conversion), that every required check other than `test` passes on the current head (after any Rebase rule
+   push), and that a full-battery `test` passes on that same head. While `CI_DRAFT_LIGHT` is `on`, the PR's own
+   `test` concludes red by design on a draft (`draft: full battery owed at ready`, ADR-276 S3), so the test
+   evidence comes from a `workflow_dispatch` run of `ci.yml` on this branch, which has no draft-light skip.
+   The dispatch is not a push and does not change the draft state, so it needs no hold:
 
 ```bash
 gh pr view 14284 --json state,isDraft,autoMergeRequest --jq '"\(.state) draft=\(.isDraft) auto=\(.autoMergeRequest)"'
-gh pr checks 14284 --required
+gh pr checks 14284 --required --json name,bucket --jq '.[] | select(.name != "test") | "\(.bucket) \(.name)"'
+head=$(gh pr view 14284 --json headRefOid --jq .headRefOid); test "$(git rev-parse HEAD)" = "$head" && echo "head-ok $head"
+gh workflow run ci.yml --ref feat-13199-p6-cla-evidence-r2-move
+gh run list --workflow ci.yml --event workflow_dispatch --branch feat-13199-p6-cla-evidence-r2-move --limit 1 --json databaseId,headSha,createdAt --jq '.[0] | "\(.databaseId) \(.headSha) \(.createdAt)"'
+gh run watch <dispatch_run_id> --interval 60 > /dev/null; gh run view <dispatch_run_id> --json headSha,jobs --jq '"\(.headSha) " + ([.jobs[] | select(.name == "test") | .conclusion] | join(","))'
 ```
 
-Expected: `OPEN draft=true auto=null`, and every required check `pass`. Anything other than
-`OPEN draft=true auto=null`: stop and re-run the Draft gate. The PR stays draft until Step 9. Do NOT mark it
-ready or arm `--auto` before Step 9.
+`<dispatch_run_id>` is the first field of the `gh run list` line. Use it only if its `headSha` is `$head` and its
+`createdAt` is after the dispatch; otherwise wait a few seconds and re-run that line.
+
+Expected: `OPEN draft=true auto=null`; every line of the second command starts `pass`; `head-ok <sha>`; and the
+last command prints exactly `<head> success` for the same `<head>`. A `pending` line: wait and re-run the second
+command. Any other `bucket`, a `test` conclusion other than `success`, or a SHA mismatch: stop, and do not start
+H1. Anything other than `OPEN draft=true auto=null`: stop and re-run the Draft gate. The PR's own `test` is not
+read here; the ready run at Step 9 owes the full battery on the PR itself. The PR stays draft until Step 9. Do
+NOT mark it ready or arm `--auto` before Step 9. (Ruled by CTO agent, 2026-12-17: a light-run `test` gives no
+test evidence before the irreversible holds, so the dispatched full run on the same head is the evidence. A
+failure that appears only on the merge with `main` stays unseen until the Step 9 ready run and the merge queue;
+if `main` changes `apps/cla-evidence` between Step 0 and H1, re-run the Rebase rule first.)
 
 5. File the dated, CLO-gated **T+30 legacy `soleur-cla-evidence` deletion issue** carrying the
    `<receipt: post-cutover date + 30 days>` placeholder, separate typed go `O-2`, fresh Soleur manifest proof,
@@ -1938,6 +1956,20 @@ the two branch deletes run after the state check. Expected: `MERGED`, then the t
 never re-upload to R2 (the R2 copies are WORM-locked).
 
 #### Step 9: live PR `#14284` check on Soleur and merge (`Operator-authorizes:` H9)
+
+Before item 1 (still draft), check the date of this PR's own GDPR `Last Updated` entry (CLO, 2026-12-17: the
+entry must carry the day the PR publishes, and #14337's December 17 entry after it stays exactly as merged):
+
+```bash
+grep -m1 -o '^\*\*Last Updated:\*\* [A-Z][a-z]* [0-9]*, [0-9]* \*(Updated Section 6' docs/legal/gdpr-policy.md
+date -u '+%B %-d, %Y'
+```
+
+If the two dates differ, change only that first entry's date (and the mirror's header and first entry in
+`plugins/soleur/docs/pages/legal/gdpr-policy.md`) to the second line's date, re-pin `gdpr-policy` in
+`LEGAL_DOC_SHAS`, run `bash apps/web-platform/scripts/check-tc-document-sha.sh` (expected exit 0), commit,
+re-run the Draft gate's third line (expected `draft=true auto=null`), push, and re-run Step 0 item 4 on the new
+head. Equal dates: nothing to change.
 
 1. Mark PR `#14284` ready (the first act of H9; it was draft since Step 0), find its `cla-evidence` run, rerun
    it (without `--failed`) and wait for green against Soleur (`worm-duplicate-quarter` or HTTP `200` on a
