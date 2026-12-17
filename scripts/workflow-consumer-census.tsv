@@ -38,6 +38,7 @@ census	plugins/soleur/test/required-checks-canonical-parity.test.sh	live-tree: c
 census	plugins/soleur/test/required-checks-merge-group-coverage.test.sh	live-tree: cp -R live .github/workflows into $PRISTINE, run_engine "$PRISTINE" un-overridden
 census	plugins/soleur/test/reusable-release-caller-permissions.test.sh	live-tree: WF_DIR=$REPO_ROOT/.github/workflows, grep -rlE over it
 exclude	plugins/soleur/test/schedule-task-design.test.sh	string-literal: '.github/workflows/*.yml' is assert_contains needle text
+exclude	plugins/soleur/test/scheduled-egress-injector-watch.test.sh	cost: 60000 ms floor default weight, CI runs it (reads the live tree: TR4 YAML AST scan walks $REPO_ROOT/.github/workflows for environment: fr-s2-probe; exceeds 15617 ms census budget headroom until CI measures duration)
 census	plugins/soleur/test/scripts-shard-runtime-coverage.test.sh	live-tree: grep -rlE over "$REPO_ROOT/.github/workflows"
 exclude	plugins/soleur/test/ship-battery-owed.test.sh	cost: 43137 ms, CI runs it (summed suite-durations; reads the live tree: CALLERS19 runs grep -rlE 'gate-or-skip|--token-only' over the live .github/workflows; its other workflow paths are in_fixture repos; moved to exclude after 2026-12-14 #14042 reprice pushed census total to 477520 ms > 450000 ms)
 exclude	plugins/soleur/test/ship-battery-refusal-wait.test.sh	fixture-only: workflows written only in infra_fixture repos (IW_WF, IW_CIYML); M29 mutates SUT text
