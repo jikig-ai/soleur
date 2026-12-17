@@ -2088,6 +2088,21 @@ async function dispatchStageOverTunnel(input) {
       }
       return { kind: "duplicate_in_flight", status: 409 };
     }
+    case 410: {
+      const bodyRead = await readBoundedResponseText(res, 64 * 1024);
+      let parsed;
+      if (bodyRead.ok) {
+        try {
+          parsed = JSON.parse(bodyRead.text);
+        } catch {
+          parsed = undefined;
+        }
+      }
+      if (isRecord(parsed) && parsed["code"] === "tenant_erased") {
+        return { kind: "tenant_erased", status: 410 };
+      }
+      return { kind: "unexpected_status", status: 410 };
+    }
     case 429:
       await res.body?.cancel().catch(() => {
         return;
@@ -2373,7 +2388,8 @@ class FactoryRunWorkflow {
               level: "error",
               reason: `redispatch_${retryOutcome.kind}`,
               surface: "workflow",
-              runId: params.runId
+              runId: params.runId,
+              ...retryOutcome.kind === "unexpected_status" ? { extra: { status: retryOutcome.status } } : {}
             });
             const finalStatus = await step.do(commitStepName, async () => this.commitTerminalOutcome(params, "failed", `redispatch_${retryOutcome.kind}`));
             return { status: finalStatus, dispatchOutcome: effectiveDispatchOutcome, reconcileResult };
@@ -2423,7 +2439,8 @@ class FactoryRunWorkflow {
           level: "error",
           reason: dispatchOutcome.kind,
           surface: "workflow",
-          runId: params.runId
+          runId: params.runId,
+          ...dispatchOutcome.kind === "unexpected_status" ? { extra: { status: dispatchOutcome.status } } : {}
         });
         const finalStatus = await step.do(commitStepName, async () => this.commitTerminalOutcome(params, "failed", `dispatch_${dispatchOutcome.kind}`));
         return {
@@ -4113,7 +4130,19 @@ var DEFAULT_ISOLATE_STATE = createWorkerRuntimeState();
 
 // src/runner-tunnel-bridge.ts
 var STAGING_SINK_HOST = ALLOWED_STAGING_HOST;
-var HETZNER_TUNNEL_HOST_RE = /^factory-runner(?:-staging)?\.soleur\.ai$/;
+var RUNNER_PRODUCTION_HOSTS = new Set(["factory-runner.soleur.ai"]);
+var HETZNER_TUNNEL_HOST_RE = /^factory-runner-staging\.soleur\.ai$/;
+var MIN_RUNNER_CREDENTIAL_BYTES = 32;
+var RUNNER_CREDENTIAL_REUSE_BINDINGS = [
+  "FACTORY_STAGING_ACCESS_CLIENT_ID",
+  "FACTORY_STAGING_ACCESS_CLIENT_SECRET",
+  "FACTORY_DISPATCH_HMAC_SECRET",
+  "CALLBACK_HMAC_SECRET",
+  "MAIN_GUARD_INTERNAL_SECRET",
+  "REPAIR_ATTESTATION_SECRET",
+  "PRIVACY_HMAC_SECRET",
+  "FACTORY_SUPABASE_SERVICE_ROLE_KEY"
+];
 var DEFAULT_RECONCILE_TIMEOUT_MS = 1e4;
 var MAX_RECONCILE_RESPONSE_BYTES = 64 * 1024;
 function assertRunnerEndpointAllowed(rawUrl, mode, expectedPath) {
@@ -4139,6 +4168,9 @@ function assertRunnerEndpointAllowed(rawUrl, mode, expectedPath) {
   if (PRODUCTION_FORBIDDEN_HOSTS.has(normalizedHost)) {
     throw new GuardRefusalError("production_tunnel_forbidden", 403, "Refusing production Soleur host in runner tunnel bridge");
   }
+  if (RUNNER_PRODUCTION_HOSTS.has(normalizedHost)) {
+    throw new GuardRefusalError("production_tunnel_forbidden", 403, "Refusing production runner host; Gate 3 permits factory-runner-staging.soleur.ai only");
+  }
   switch (mode) {
     case "staging_sink":
       if (normalizedHost !== STAGING_SINK_HOST) {
@@ -4147,7 +4179,7 @@ function assertRunnerEndpointAllowed(rawUrl, mode, expectedPath) {
       break;
     case "hetzner_tunnel":
       if (!HETZNER_TUNNEL_HOST_RE.test(normalizedHost)) {
-        throw new GuardRefusalError("host_not_in_staging_allowlist", 403, "hetzner_tunnel mode permits factory-runner(-staging).soleur.ai only");
+        throw new GuardRefusalError("host_not_in_staging_allowlist", 403, "hetzner_tunnel mode permits factory-runner-staging.soleur.ai only");
       }
       break;
     default: {
@@ -4160,13 +4192,56 @@ function assertRunnerEndpointAllowed(rawUrl, mode, expectedPath) {
   }
   return `https://${normalizedHost}${expectedPath}`;
 }
+function requireRunnerCredential(env, variable) {
+  const value = env[variable];
+  if (typeof value !== "string" || value.length === 0 || value !== value.trim() || UTF8_ENCODER.encode(value).byteLength < MIN_RUNNER_CREDENTIAL_BYTES) {
+    throw new GuardRefusalError("runner_credentials_not_configured", 503, `${variable} must be set to a dedicated value of at least ${MIN_RUNNER_CREDENTIAL_BYTES} bytes without surrounding whitespace`, { variable });
+  }
+  return value;
+}
+function resolveRunnerCredentials(env) {
+  const credentials = {
+    accessClientId: requireRunnerCredential(env, "FACTORY_RUNNER_ACCESS_CLIENT_ID"),
+    accessClientSecret: requireRunnerCredential(env, "FACTORY_RUNNER_ACCESS_CLIENT_SECRET"),
+    hmacSecret: requireRunnerCredential(env, "FACTORY_RUNNER_DISPATCH_HMAC_SECRET")
+  };
+  const runnerMembers = [
+    { name: "FACTORY_RUNNER_ACCESS_CLIENT_ID", value: credentials.accessClientId },
+    { name: "FACTORY_RUNNER_ACCESS_CLIENT_SECRET", value: credentials.accessClientSecret },
+    { name: "FACTORY_RUNNER_DISPATCH_HMAC_SECRET", value: credentials.hmacSecret }
+  ];
+  const membershipSet = [
+    ...runnerMembers,
+    ...RUNNER_CREDENTIAL_REUSE_BINDINGS.map((name) => ({ name, value: env[name] }))
+  ];
+  for (const runner of runnerMembers) {
+    for (const other of membershipSet) {
+      if (other.name === runner.name)
+        continue;
+      if (typeof other.value !== "string" || other.value.length === 0)
+        continue;
+      if (other.value === runner.value) {
+        throw new GuardRefusalError("runner_credentials_reused", 503, `${runner.name} must not reuse the value of ${other.name}`, { collidingVarA: runner.name, collidingVarB: other.name });
+      }
+    }
+  }
+  return credentials;
+}
 function resolveRunnerBridgeConfig(env) {
   const rawMode = env.FACTORY_DISPATCH_MODE?.trim();
   const mode = rawMode === undefined || rawMode.length === 0 ? "staging_sink" : rawMode;
   switch (mode) {
     case "staging_sink": {
       const dispatchUrl = assertRunnerEndpointAllowed(env.FACTORY_STAGING_DISPATCH_URL, "staging_sink", "/v1/dispatch");
-      return { mode: "staging_sink", dispatchUrl };
+      return {
+        mode: "staging_sink",
+        dispatchUrl,
+        credentials: {
+          accessClientId: env.FACTORY_STAGING_ACCESS_CLIENT_ID,
+          accessClientSecret: env.FACTORY_STAGING_ACCESS_CLIENT_SECRET,
+          hmacSecret: env.FACTORY_DISPATCH_HMAC_SECRET
+        }
+      };
     }
     case "hetzner_tunnel": {
       const dispatchUrl = assertRunnerEndpointAllowed(env.FACTORY_RUNNER_TUNNEL_URL, "hetzner_tunnel", "/v1/dispatch");
@@ -4176,7 +4251,8 @@ function resolveRunnerBridgeConfig(env) {
       if (new URL(reconcileUrl).origin !== dispatchOrigin) {
         throw new GuardRefusalError("host_not_in_staging_allowlist", 403, "Reconcile origin must match dispatch origin");
       }
-      return { mode: "hetzner_tunnel", dispatchUrl, reconcileUrl };
+      const credentials = resolveRunnerCredentials(env);
+      return { mode: "hetzner_tunnel", dispatchUrl, reconcileUrl, credentials };
     }
     default:
       throw new GuardRefusalError("invalid_dispatch_mode", 400, "FACTORY_DISPATCH_MODE must be staging_sink or hetzner_tunnel");
@@ -4188,6 +4264,7 @@ function createRunnerTunnelBridge(deps) {
   let reconciler;
   if (deps.config.mode === "hetzner_tunnel") {
     const reconcileUrl = deps.config.reconcileUrl;
+    const credentials = deps.config.credentials;
     const reconcilePath = new URL(reconcileUrl).pathname;
     reconciler = {
       async reconcileByOpKey(params) {
@@ -4205,7 +4282,7 @@ function createRunnerTunnelBridge(deps) {
         });
         const bodyBytes = UTF8_ENCODER.encode(bodyText);
         const signature = await createCanonicalHmacHeader({
-          secret: deps.hmacSecret,
+          secret: credentials.hmacSecret,
           direction: "worker-to-runner",
           method: "POST",
           path: reconcilePath,
@@ -4223,8 +4300,8 @@ function createRunnerTunnelBridge(deps) {
             signal: AbortSignal.timeout(reconcileTimeoutMs),
             headers: {
               "content-type": "application/json",
-              "cf-access-client-id": deps.accessClientId,
-              "cf-access-client-secret": deps.accessClientSecret,
+              "cf-access-client-id": credentials.accessClientId,
+              "cf-access-client-secret": credentials.accessClientSecret,
               "soleur-op-key": params.opKey,
               "x-soleur-timestamp": timestampSec,
               "x-soleur-nonce": nonce,
@@ -4794,29 +4871,28 @@ async function runFactoryWorkflowEntrypoint(env, event, step, deps = {}) {
   try {
     bridgeConfig = resolveRunnerBridgeConfig(env);
   } catch (err) {
+    const safeExtra = err instanceof GuardRefusalError && Object.keys(err.safeExtra).length > 0 ? { extra: err.safeExtra } : {};
     telemetry.emit({
       event: "runner_bridge_config_refused",
       level: "error",
       reason: err instanceof GuardRefusalError ? err.reason : "invalid_dispatch_mode",
       surface: "workflow",
-      runId: event.payload.runId
+      runId: event.payload.runId,
+      ...safeExtra
     });
     throw err;
   }
   const bridge = createRunnerTunnelBridge({
     config: bridgeConfig,
-    accessClientId: env.FACTORY_STAGING_ACCESS_CLIENT_ID,
-    accessClientSecret: env.FACTORY_STAGING_ACCESS_CLIENT_SECRET,
-    hmacSecret: env.FACTORY_DISPATCH_HMAC_SECRET,
     fetcher: tunnelFetcher,
     nowMs
   });
   const artifactStore = new CloudflareR2ArtifactStore(adaptCfR2Bucket(env.ARTIFACT_BUCKET, "eu"), telemetry, nowMs);
   const workflow = new FactoryRunWorkflow({
     dispatchUrl: bridge.dispatchUrl,
-    accessClientId: env.FACTORY_STAGING_ACCESS_CLIENT_ID,
-    accessClientSecret: env.FACTORY_STAGING_ACCESS_CLIENT_SECRET,
-    hmacSecret: env.FACTORY_DISPATCH_HMAC_SECRET,
+    accessClientId: bridgeConfig.credentials.accessClientId,
+    accessClientSecret: bridgeConfig.credentials.accessClientSecret,
+    hmacSecret: bridgeConfig.credentials.hmacSecret,
     telemetry,
     runRepo,
     ...bridge.reconciler !== undefined ? { reconciler: bridge.reconciler } : {},
