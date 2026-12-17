@@ -360,6 +360,9 @@ COPY --from=builder /app/scripts/sandbox-canary.mjs ./scripts/sandbox-canary.mjs
 # GitHub App key acceptance probe (#8609): ci-deploy.sh `docker exec`s it in the canary before the
 # swap and the boot path in the booted container. Standalone node:crypto + fetch, like the canary.
 COPY --from=builder /app/scripts/github-app-key-probe.mjs ./scripts/github-app-key-probe.mjs
+# Dual-App drift-guard manifests (ADR-350): cron-github-app-drift-guard.ts reads committed manifests at runtime.
+COPY --from=builder /app/infra/github-app-manifest.json ./infra/github-app-manifest.json
+COPY --from=builder /app/infra/github-app-customer-manifest.json ./infra/github-app-customer-manifest.json
 # Stage 3 KB semantic (#13311, ADR-337): 4-file offline-core mirror (loaded via
 # native Node ESM import(pathToFileURL) so dist/server and .next/server share
 # one vectorMatrixLru) plus weight-free canary probe. Never copy bake-kb-semantic-weights.mjs.

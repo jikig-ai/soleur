@@ -1735,6 +1735,15 @@ jobs:
              - **A create (`+`) that no recent merge added.** Re-add it through a PR — the apply's create direction is ungated by design; additive live drift is the set-equality probe's job (check its output in the same drift run).
              - **A destroy (`-`) or a replace.** A dispatch can never carry `[ack-destroy]`, so the destroy gate refuses it. Re-run the failed push-triggered apply, which still has its merge commit and its ack, or land a PR whose merge commit carries `[ack-destroy]`.
           RUNDEVOO_STEP
+              elif [[ "$MATRIX_DIR" == "apps/web-platform/infra" ]]; then
+                # (#14149, ADR-341 D-9(ii)) Never steer apps/web-platform/infra drift to raw
+                # local `terraform apply` — routine drift converges via apply-web-platform-infra.yml,
+                # and any break-glass local full apply routes through break-glass-apply.sh so the
+                # 11 protected git-data resources are mechanically refused.
+                cat <<'WEB_PLATFORM_STEP'
+          2. If the drift is intentional, routine changes converge through `apply-web-platform-infra.yml` (check recent runs on `main` first). Never run raw `terraform apply` locally on `apps/web-platform/infra`: if a break-glass local full apply is required per `OPERATOR_APPLIED_EXCLUSIONS` (ADR-096), run `bash apps/web-platform/infra/scripts/break-glass-apply.sh` (which loads the 3-layer R2 + Tier-B + `prd_terraform` credentials via `scripts/lib/doppler-read.sh tfapply` and mechanically refuses any mutation/import/move of the 11 protected git-data resources per ADR-341).
+          3. If the drift is unintentional, revert the manual change
+          WEB_PLATFORM_STEP
               else
                 echo "2. If the drift is intentional, run \`terraform apply\` locally to update state"
                 echo "3. If the drift is unintentional, revert the manual change"

@@ -15,7 +15,12 @@ resource "cloudflare_workers_script" "factory_orchestrator" {
   content_sha256 = filesha256(local.worker_dist_file)
   content_type   = "application/javascript+module"
 
-  compatibility_date = "2026-11-01"
+  # Keep compatibility_date pinned to 2026-11-01 while explicitly opting into
+  # WHATWG fetch({ redirect: "error" }) (default only at >= 2026-12-22 in workerd),
+  # preserving SSRF/credential-forwarding protection across Supabase PostgREST,
+  # tunnel dispatch, and GitHub App calls (ADR-344 Gate 3 DR-5/DR-7).
+  compatibility_date  = "2026-11-01"
+  compatibility_flags = ["fetch_redirect_error"]
 
   bindings = [
     {
@@ -89,6 +94,16 @@ resource "cloudflare_workers_script" "factory_orchestrator" {
       type = "secret_text"
       name = "FACTORY_STAGING_ACCESS_CLIENT_SECRET"
       text = cloudflare_zero_trust_access_service_token.factory_staging_dispatch.client_secret
+    },
+    {
+      type = "plain_text"
+      name = "FACTORY_SUPABASE_URL"
+      text = var.factory_supabase_url
+    },
+    {
+      type = "secret_text"
+      name = "FACTORY_SUPABASE_SERVICE_ROLE_KEY"
+      text = var.factory_supabase_service_role_key
     },
   ]
 

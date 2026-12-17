@@ -257,6 +257,7 @@ plugins/soleur/test/fixture-relative-assert.test.sh	38593	measured
 plugins/soleur/test/flag-detach-shared.test.sh	8142	measured
 plugins/soleur/test/flag-org-scoping-pr2.test.sh	4263	measured
 plugins/soleur/test/flagsmith-stdin-config.test.sh	159	measured
+plugins/soleur/test/flip-credential-broker-org-mirror.test.sh	1740	floor
 plugins/soleur/test/flip-flag-map-parity.test.sh	13	measured
 plugins/soleur/test/flip-update-existing-override.test.sh	602	measured
 plugins/soleur/test/gdpr-gate-glob-liveness.test.sh	7	measured
@@ -436,6 +437,7 @@ scripts/betterstack-emitter-read-live	1132	measured
 scripts/betterstack-incident-mirror	4884	measured
 scripts/betterstack-ingest-parity	151	measured
 scripts/board/set-board-status	513	measured
+scripts/bootstrap-customer-github-app	1740	floor
 scripts/capture-bastion-host-key	331	measured
 scripts/capture-web-1-host-key	354	measured
 scripts/capture-web-2-host-key	371	measured
@@ -661,6 +663,7 @@ scripts/monitor-streak-state	11222	measured
 scripts/no-dangling-committed-symlinks	20	measured
 scripts/orphan-process-reaper	8515	measured
 scripts/orphan-process-reaper-mutations	86243	measured
+scripts/overcap-suites-14159	1740	floor
 scripts/plugin-delivery-canary	3009	measured
 scripts/plugin-legacy-resolver-probe	1093	measured
 scripts/pre-push-ratchet-lane	107995	measured
@@ -767,6 +770,7 @@ tests/scripts/betterstack-ingest-probe	91	measured
 tests/scripts/betterstack-query-archive	148	measured
 tests/scripts/betterstack-read-classify	151	measured
 tests/scripts/betterstack-roundtrip-latency	167445	measured
+tests/scripts/break-glass-git-data-refusal	1740	floor
 tests/scripts/cf-account-migration-runbook	6169	measured
 tests/scripts/cf-account-migration-scope	22053	measured
 tests/scripts/cf-lb-overlay-gate	23686	measured

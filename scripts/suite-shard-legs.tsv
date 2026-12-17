@@ -259,6 +259,7 @@ plugins/soleur/test/fixture-relative-assert.test.sh	3
 plugins/soleur/test/flag-detach-shared.test.sh	5
 plugins/soleur/test/flag-org-scoping-pr2.test.sh	7
 plugins/soleur/test/flagsmith-stdin-config.test.sh	1
+plugins/soleur/test/flip-credential-broker-org-mirror.test.sh	6
 plugins/soleur/test/flip-flag-map-parity.test.sh	12
 plugins/soleur/test/flip-update-existing-override.test.sh	1
 plugins/soleur/test/gdpr-gate-glob-liveness.test.sh	1
@@ -438,6 +439,7 @@ scripts/betterstack-emitter-read-live	1
 scripts/betterstack-incident-mirror	1
 scripts/betterstack-ingest-parity	11
 scripts/board/set-board-status	12
+scripts/bootstrap-customer-github-app	6
 scripts/capture-bastion-host-key	12
 scripts/capture-web-1-host-key	6
 scripts/capture-web-2-host-key	6
@@ -663,6 +665,7 @@ scripts/monitor-streak-state	1
 scripts/no-dangling-committed-symlinks	5
 scripts/orphan-process-reaper	4
 scripts/orphan-process-reaper-mutations	8
+scripts/overcap-suites-14159	6
 scripts/plugin-delivery-canary	7
 scripts/plugin-legacy-resolver-probe	3
 scripts/pre-push-ratchet-lane	9
@@ -769,6 +772,7 @@ tests/scripts/betterstack-ingest-probe	12
 tests/scripts/betterstack-query-archive	2
 tests/scripts/betterstack-read-classify	8
 tests/scripts/betterstack-roundtrip-latency	1
+tests/scripts/break-glass-git-data-refusal	6
 tests/scripts/cf-account-migration-runbook	3
 tests/scripts/cf-account-migration-scope	8
 tests/scripts/cf-lb-overlay-gate	11

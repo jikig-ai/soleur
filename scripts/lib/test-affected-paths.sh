@@ -2039,6 +2039,31 @@ AFFECTED_TESTS_SCRIPTS_GIT_DATA_BIRTH_DISCLOSURE_WIRING_PATHS=(
   "tests/scripts/test-git-data-birth-disclosure-wiring.sh"
 )
 
+# tests/scripts/break-glass-git-data-refusal (#14149, ADR-341 D-9(ii)) — unit, behavioral,
+# static wiring parity, HCL declaration parity, and mutation suite for the break-glass git-data refusal wrapper and gate.
+AFFECTED_TESTS_SCRIPTS_BREAK_GLASS_GIT_DATA_REFUSAL_PATHS=(
+  ".github/workflows/apply-deploy-pipeline-fix.yml"
+  ".github/workflows/apply-web-platform-infra.yml"
+  ".github/workflows/scheduled-terraform-drift.yml"
+  "apps/web-platform/infra/git-data-luks.tf"
+  "apps/web-platform/infra/git-data-primary-ip.tf"
+  "apps/web-platform/infra/git-data.tf"
+  "apps/web-platform/infra/network.tf"
+  "apps/web-platform/infra/scripts/break-glass-apply.sh"
+  "apps/web-platform/infra/variables.tf"
+  "knowledge-base/engineering/operations/runbooks/fresh-host-bootstrap-recovery.md"
+  "knowledge-base/engineering/operations/runbooks/git-data-luks-cutover-5274.md"
+  "knowledge-base/engineering/operations/runbooks/registry-luks-recut-6929.md"
+  "knowledge-base/engineering/operations/runbooks/web-host-birth.md"
+  "scripts/derive-app-domain-base.sh"
+  "scripts/lib/doppler-read.sh"
+  "scripts/lib/test-affected-paths.sh"
+  "tests/scripts/lib/break-glass-git-data-gate.sh"
+  "tests/scripts/lib/plan-gate-preamble.sh"
+  "tests/scripts/lib/tf-redact-random-ids.sh"
+  "tests/scripts/test-break-glass-git-data-refusal.sh"
+)
+
 # tests/scripts/workspaces-luks-recut-gate (#8385 slice 3, #13782) — the suite parses caller/callee
 # workflow files, sweeps .github/workflows/*.{yml,yaml} for stray callers, and sources the gate library.
 AFFECTED_TESTS_SCRIPTS_WORKSPACES_LUKS_RECUT_GATE_PATHS=(
@@ -2061,6 +2086,8 @@ AFFECTED_TESTS_SCRIPTS_BASTION_BOOT_VERIFY_PATHS=(
   "scripts/lib/bastion-boot-verify.sh"
   "scripts/lib/bearer-curl.sh"
   "scripts/lib/test-affected-paths.sh"
+  "scripts/tunnel-connector-census.sh"
+  "tests/scripts/lib/bastion-host-replace-gate.sh"
   "tests/scripts/test-bastion-boot-verify.sh"
 )
 
@@ -2107,6 +2134,8 @@ AFFECTED_TESTS_SCRIPTS_BASTION_HOST_REPLACE_WORKFLOW_PATHS=(
   "scripts/lib/bastion-boot-verify.sh"
   "scripts/lib/bearer-curl.sh"
   "scripts/lib/test-affected-paths.sh"
+  "scripts/tunnel-connector-census.sh"
+  "tests/scripts/lib/bastion-host-replace-gate.sh"
   "tests/scripts/test-bastion-host-replace-workflow.sh"
 )
 
@@ -2853,6 +2882,15 @@ AFFECTED_PLUGINS_SOLEUR_TEST_FLAG_DETACH_SHARED_TEST_SH_PATHS=(
 AFFECTED_PLUGINS_SOLEUR_TEST_FLIP_UPDATE_EXISTING_OVERRIDE_TEST_SH_PATHS=(
   "plugins/soleur/skills/flag-set-role/scripts/flip.sh"
   "plugins/soleur/test/flip-update-existing-override.test.sh"
+  "scripts/lib/test-affected-paths.sh"
+)
+
+# plugins/soleur/test/flip-credential-broker-org-mirror.test.sh — extracts ORG_MIRROR_FLAGS and the
+# Doppler mirror / read-back helpers out of flip.sh by content at run time, so no derived import edge
+# reaches its subject; declared from the script it names (#13946 D1(i), CTO-3).
+AFFECTED_PLUGINS_SOLEUR_TEST_FLIP_CREDENTIAL_BROKER_ORG_MIRROR_TEST_SH_PATHS=(
+  "plugins/soleur/skills/flag-set-role/scripts/flip.sh"
+  "plugins/soleur/test/flip-credential-broker-org-mirror.test.sh"
   "scripts/lib/test-affected-paths.sh"
 )
 
@@ -6108,5 +6146,14 @@ AFFECTED_SCRIPTS_LINT_SUBPROCESSORS_PARITY_LIVE_PATHS=(
   "knowledge-base/legal/compliance-posture.md"
   "docs/legal/sub-processors.md"
   "plugins/soleur/docs/pages/legal/sub-processors.md"
+  "scripts/lib/test-affected-paths.sh"
+)
+
+# scripts/bootstrap-customer-github-app (Wave 3B PR 1, ADR-350): reads and asserts the
+# committed customer manifest alongside the bootstrap script and test.
+AFFECTED_SCRIPTS_BOOTSTRAP_CUSTOMER_GITHUB_APP_PATHS=(
+  "scripts/bootstrap-customer-github-app.sh"
+  "scripts/bootstrap-customer-github-app.test.sh"
+  "apps/web-platform/infra/github-app-customer-manifest.json"
   "scripts/lib/test-affected-paths.sh"
 )

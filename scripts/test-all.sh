@@ -4010,7 +4010,10 @@ _affected_file_edges_uncached() {
     # `/`-or-`$` early-out keeps the per-token substitution chain off the ~95%
     # of argv that are flags, numbers and keywords.
     local -a _toks=()
-    IFS=' ' read -ra _toks <<< "$_l"
+    # Split on both spaces and tabs (#14159): space-only IFS left tab-separated literals
+    # intact as single tokens, poisoning _ADC_REC_BAD=1 in _affected_probe and preventing
+    # scripts/lint-orphan-test-suites from ever caching across runs.
+    IFS=$' \t' read -ra _toks <<< "$_l"
     for _tok in ${_toks[@]+"${_toks[@]}"}; do
       [[ "$_tok" == */* || "$_tok" == *\$* ]] || continue
       _affected_edge_token "$_tok"
@@ -4056,7 +4059,7 @@ _affected_derive() {
         # set -f around the split: unquoted expansion would ALSO pathname-expand `*`/`?`/`[]`
         # tokens against cwd — a directory-listing input no recorded probe can later invalidate
         # (#9812 structural-enum review). The sibling invocation arm already splits glob-free
-        # via `IFS=' ' read -ra`; this arm matches it.
+        # via `IFS=$' \t' read -ra`; this arm matches it.
         local _w _pw="" _gw=$-
         set -f
         for _w in $_tok; do
@@ -6453,6 +6456,8 @@ if want_scripts; then
   # #13706: exit-code harness for the live-verify runner-pin probe (0 on a pinned RESULT: PASS, else 2; never 1;
   # a strict gh stub refuses any argv the probe is not specified to send). Registered explicitly (orphan-suite class above).
   run_suite "scripts/live-verify-runner-pin-13706" bash scripts/followthroughs/live-verify-runner-pin-13706.test.sh
+  # #14159: post-merge 5-run merge_group verification probe for the 4 over-cap suites.
+  run_suite "scripts/overcap-suites-14159" bash scripts/followthroughs/overcap-suites-14159.test.sh
   # #12008: exit-code harness for the host kernel cadence probe (notify-only; exits 2, 3 or 5, never 0 or 1).
   # Registered explicitly (orphan-suite class above); an unknown row read as within-cadence would turn the
   # tracker's all-clear into a false assurance about host patching.
@@ -6920,6 +6925,8 @@ if want_scripts; then
   # is not in the auto-glob; orphan suites are the #5417 class (green CI, zero coverage).
   run_suite "scripts/dogfood/grok-gpu-bootstrap" bash scripts/dogfood/grok-gpu-bootstrap.test.sh
   run_suite "scripts/dogfood/grok-measure" bash scripts/dogfood/grok-measure.test.sh
+  # ADR-350 (Wave 3B PR 1): Customer GitHub App manifest-conversion bootstrap tests.
+  run_suite "scripts/bootstrap-customer-github-app" bash scripts/bootstrap-customer-github-app.test.sh
   # Stock preflight gate (#6453). Registered HERE because nothing auto-discovers
   # tests/scripts/ — the bash *.test.sh glob further down does NOT include it, and
   # infra-validation.yml dispatches only apps/web-platform/infra/*.test.sh (via the runner glob). Without this line
@@ -6948,6 +6955,9 @@ if want_scripts; then
   # readback; tests/scripts/ is outside both auto-globs, so these lines are their only registration.
   run_suite "tests/scripts/git-data-keyward-preconditions" bash tests/scripts/test-git-data-keyward-preconditions.sh
   run_suite "tests/scripts/keyward-enroll-readback" bash tests/scripts/test-keyward-enroll-readback.sh
+  # (#14149, ADR-341 D-9(ii)) Break-glass full-apply mechanical refusal gate + wrapper + printed-text wiring;
+  # tests/scripts/ is outside both auto-globs, so this line is its only registration.
+  run_suite "tests/scripts/break-glass-git-data-refusal" bash tests/scripts/test-break-glass-git-data-refusal.sh
   # #8385 slice 2: the birth disclosure's caller, needs: edge and reusable-file pins; same reason.
   run_suite "tests/scripts/git-data-birth-disclosure-wiring" bash tests/scripts/test-git-data-birth-disclosure-wiring.sh
   # #12866 (ADR-327 step 2a): the bastion birth gate and its boot-verify decision; same
@@ -7928,8 +7938,8 @@ if want_scripts; then
   if _diff_touches --pr-gated "${TEST_ALL_AFFECTED_BATTERY_PATHS[@]}"; then
     run_suite "scripts/test-all-affected-a" bash scripts/test-all-affected.test.sh --rows 1-13
     run_suite "scripts/test-all-affected-b" bash scripts/test-all-affected.test.sh --rows 14-32
-    run_suite "scripts/test-all-affected-c" bash scripts/test-all-affected.test.sh --rows 33-36
-    run_suite "scripts/test-all-affected-d" bash scripts/test-all-affected.test.sh --rows 37-38
+    run_suite "scripts/test-all-affected-c" bash scripts/test-all-affected.test.sh --rows 33-35
+    run_suite "scripts/test-all-affected-d" bash scripts/test-all-affected.test.sh --rows 36-38
   else
     _relevance_declined=$((_relevance_declined + 4))
     skip_suite "scripts/test-all-affected-a" "relevance" \
@@ -7937,9 +7947,9 @@ if want_scripts; then
     skip_suite "scripts/test-all-affected-b" "relevance" \
       "bash scripts/test-all-affected.test.sh --rows 14-32"
     skip_suite "scripts/test-all-affected-c" "relevance" \
-      "bash scripts/test-all-affected.test.sh --rows 33-36"
+      "bash scripts/test-all-affected.test.sh --rows 33-35"
     skip_suite "scripts/test-all-affected-d" "relevance" \
-      "bash scripts/test-all-affected.test.sh --rows 37-38"
+      "bash scripts/test-all-affected.test.sh --rows 36-38"
   fi
   # TEST_GROUP=affected (#8621) — the compat alias of the --affected axis
   # (the #8591 heuristic it replaced was folded in). Registered explicitly beside

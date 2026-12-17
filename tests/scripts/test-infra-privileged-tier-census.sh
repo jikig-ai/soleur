@@ -451,7 +451,7 @@ missing = [t for t in tracked if os.path.realpath(os.path.join(REPO, t)) not in 
 # Global flags before `secrets`, flags before the name, and a quoted name are all the same
 # read (#9360 review): `doppler -p soleur secrets get --plain "GITHUB_APP_PRIVATE_KEY"`. The
 # argument runs stop at a shell separator, so a later command on the line is not absorbed.
-APP_PEM_READ = re.compile(r"doppler\s+(?:[^\s;|&)]+\s+)*?secrets\s+get\s+(?:[^\s;|&)]+\s+)*?[\"']?(GITHUB_APP_PRIVATE_KEY)\b")
+APP_PEM_READ = re.compile(r"doppler\s+(?:[^\s;|&)]+\s+)*?secrets\s+get\s+(?:[^\s;|&)]+\s+)*?[\"']?((?:CUSTOMER_)?GITHUB_APP_PRIVATE_KEY)\b")
 # Anchored on the `if`, not on the `[[`: cmd_sites tests what precedes the MATCH START for a
 # command boundary, and a bare `[[` is preceded by `if ` -- which is a keyword, not a boundary
 # token, so the match was rejected at all four live sites. Starting at `if` puts the match at
@@ -1564,15 +1564,29 @@ check("G4a: every `removed` block under the touched roots carries `lifecycle { d
       "a `from` address — without it `removed` is a DELETE [%d blocks over %d .tf files]"
       % (len(removed_blocks), g4_files), g4_files >= 1 and not ungrd, ungrd[:8])
 
-# which workflow applies which root, and with what -target list
+# which workflow applies which root, and with what -target list (including any sibling
+# `terraform plan ... -out=` step in the same job & working-directory whose saved plan
+# is applied by `terraform apply ... <plan>`, rather than relying on prose in the plan step).
 TARGET = re.compile(r"-target=([A-Za-z0-9_]+\.[A-Za-z0-9_]+)(?![\w.\[\"])")
+PLAN_OUT = re.compile(r"(?<![-\w])terraform\s+plan\b[^\n]*-out=")
 root_targets, root_targeted = {}, {}
 for j in jobs:
+    apply_wds = set()
     for s in apply_steps(j):
         wd = step_wd(j, s)
+        apply_wds.add(wd)
         body = CONT.sub(" ", str(s.get("run") or ""))
         root_targets.setdefault(wd, set()).update(TARGET.findall(body))
         root_targeted[wd] = root_targeted.get(wd, False) or ("-target=" in body)
+    if apply_wds:
+        for s in j.steps:
+            wd = step_wd(j, s)
+            if wd not in apply_wds:
+                continue
+            body = CONT.sub(" ", str(s.get("run") or ""))
+            if PLAN_OUT.search(body):
+                root_targets.setdefault(wd, set()).update(TARGET.findall(body))
+                root_targeted[wd] = root_targeted.get(wd, False) or ("-target=" in body)
 
 # EVERY `-target`/`-replace` operand in ANY step of ANY job (plan steps included). `root_targets` above reads only
 # `terraform apply` bodies, but the dispatch jobs name their addresses on a `terraform plan -out=` step and apply the
@@ -2186,6 +2200,29 @@ check("G6c: no root declares a doppler_secret / doppler_service_token / data dop
       "tf=%d bad=%s" % (len(g6_tf), g6_bad_c[:5]))
 check("G6c2: no terraform_data stores the token -- no `input` naming it and no `triggers_replace` "
       "naming it outside sha256(...)", not g6_bad_c2, g6_bad_c2[:5])
+
+# G6c3 (ADR-350) -- customer GitHub App signing key and App ID never enter Terraform state.
+# Scans comment-scrubbed *.tf (catching inline comments, locals, for_each, github_actions_secret,
+# output, terraform_data, doppler_*) AND *.tf.json across all Terraform roots.
+G6_CUST_IDENTITY = re.compile(r'"CUSTOMER_GITHUB_APP_(?:PRIVATE_KEY|ID)"')
+g6_bad_c3 = []
+for r, fl in sorted(tf_root_files.items()):
+    for p in fl:
+        rel = os.path.relpath(p, REPO)
+        scrubbed = hcl_code_only(open(p, encoding="utf-8", errors="replace").read())
+        if G6_CUST_IDENTITY.search(scrubbed):
+            g6_bad_c3.append(rel)
+    root_dir = os.path.join(REPO, r)
+    if os.path.isdir(root_dir):
+        for f in sorted(os.listdir(root_dir)):
+            if not f.endswith(".tf.json"):
+                continue
+            raw = open(os.path.join(root_dir, f), encoding="utf-8", errors="replace").read()
+            if G6_CUST_IDENTITY.search(raw):
+                g6_bad_c3.append("%s/%s" % (r, f))
+check("G6c3: no root declares CUSTOMER_GITHUB_APP_PRIVATE_KEY or CUSTOMER_GITHUB_APP_ID in Terraform "
+      "(.tf or .tf.json; customer PEM lives in Tier-B soleur-github-app/prd; ADR-350) [%d .tf files]" % len(g6_tf),
+      len(g6_tf) >= 1 and not g6_bad_c3, g6_bad_c3[:5])
 
 # G6d -- nothing in CI mints a token on the project (runbook R2 is the one, operator-run, mint).
 G6_MINT = re.compile(r"doppler\s+(?:configs\s+tokens|service-tokens)\s+create\b")
@@ -8872,9 +8909,31 @@ fi
 
 mutant_red g8h-ssh-empty-scan wf_row "$T/empty-gh.tsv" "G8h-ssh:"
 
+# G6c3 / G4e customer-key mutation controls (ADR-350): inline comment in .tf, .tf.json, and workflow PEM read.
+MUTDIR="$(fixcopy g6c3-tf-comment)"; assert_fixture_dir "$MUTDIR"
+printf '\nresource "doppler_secret" "zz_cust" {\n  project = "soleur"\n  config  = "prd"\n  name    = "CUSTOMER_GITHUB_APP_PRIVATE_KEY" # inline comment\n  value   = "x"\n}\n' >> "$MUTDIR/tree/apps/web-platform/infra/github-app.tf"
+if fixture_written g6c3-tf-inline-comment "$MUTDIR/tree/apps/web-platform/infra/github-app.tf"; then
+  fixcensus "$MUTDIR" "$T/mut/g6c3-tf-comment.tsv" ""
+  mutant_red g6c3-tf-inline-comment wf_row "$T/mut/g6c3-tf-comment.tsv" "G6c3:"
+fi
+
+MUTDIR="$(fixcopy g6c3-tfjson)"; assert_fixture_dir "$MUTDIR"
+printf '{"resource":{"doppler_secret":{"zz_cust":{"project":"soleur","config":"prd","name":"CUSTOMER_GITHUB_APP_PRIVATE_KEY","value":"x"}}}}\n' > "$MUTDIR/tree/apps/web-platform/infra/zz-cust.tf.json"
+if fixture_written g6c3-tfjson "$MUTDIR/tree/apps/web-platform/infra/zz-cust.tf.json"; then
+  fixcensus "$MUTDIR" "$T/mut/g6c3-tfjson.tsv" ""
+  mutant_red g6c3-tfjson wf_row "$T/mut/g6c3-tfjson.tsv" "G6c3:"
+fi
+
+MUTDIR="$(fixcopy g4e-cust-pem)"; assert_fixture_dir "$MUTDIR"
+printf 'name: zz\non: workflow_dispatch\njobs:\n  read:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: doppler secrets get CUSTOMER_GITHUB_APP_PRIVATE_KEY --project soleur-github-app --config prd --plain\n' > "$MUTDIR/tree/.github/workflows/zz-cust-pem.yml"
+if fixture_written g4e-customer-pem "$MUTDIR/tree/.github/workflows/zz-cust-pem.yml"; then
+  fixcensus "$MUTDIR" "$T/mut/g4e-cust-pem.tsv" ""
+  mutant_red g4e-customer-pem wf_row "$T/mut/g4e-cust-pem.tsv" "G4e:"
+fi
+
 # G6h2 — PRESENCE of every named G6 row (a count floor cannot tell a renamed or dropped row from
 # a duplicated one). Positive on the live and control TSVs, negative on a control with one removed.
-G6_ROW_IDS="G6a G6a2 G6a3 G6b G6c G6c2 G6d G6e G6m G6n G6l G6o G6q G6s G6u"
+G6_ROW_IDS="G6a G6a2 G6a3 G6b G6c G6c2 G6c3 G6d G6e G6m G6n G6l G6o G6q G6s G6u"
 g6_present() { rows_present "$1" "$G6_ROW_IDS"; }
 # The presence helpers get the same third direction as wf_row (a missing or empty TSV is UNRESOLVED, rc 2, never the
 # "a row is absent" verdict that mutant_red reads as RED); subshells roll the counters back, printf + exit on a miss.
@@ -9036,7 +9095,8 @@ fi
 # 328 -> 346 (#10582 G1b PR-B + review): +18 ssh-bridge G1g/G1l/G1j-ssh/G8h-ssh/G8j mutants.
 # 346 -> 358 (#13786 + review rounds 1-2): +12 ci-ssh-key-root CK/G7c mutants (g1-ck1..7, g7c-owned-project-secret-outside-owner, g7c-owner-root-aliased-local-project, g7c-owner-root-secrets-sync, g7c-owner-root-subdirectory-secret, g7c-owned-project-declared-outside-owner).
 # 358 -> 346 (Track B decommission PR B): -12 ci-ssh-key-root CK/G7c mutants retired with apply-ci-ssh-key-root.yml and ci-ssh-key-root/.
-MUTANT_FLOOR=346
+# 346 -> 349 (ADR-350 Wave 3B PR 1): +3 customer-key G6c3/G4e mutants (g6c3-tf-inline-comment, g6c3-tfjson, g4e-customer-pem).
+MUTANT_FLOOR=349
 if [ "$MUTANTS_RUN" -lt "$MUTANT_FLOOR" ]; then
   printf 'FAIL MUTANT FLOOR: only %s mutants executed, floor is %s — a matrix row did not land or was deleted.\n' "$MUTANTS_RUN" "$MUTANT_FLOOR" >&2
   exit 1

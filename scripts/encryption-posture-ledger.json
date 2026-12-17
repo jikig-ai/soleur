@@ -1155,7 +1155,7 @@
   },
   {
    "connection": "factory-orchestrator Worker -> Supabase PostgREST (factory_* RPCs)",
-   "enforced_at": "apps/factory-orchestrator/worker/src/supabase-run-repo.ts (SupabasePostgrestRunStateRepository); apps/factory-orchestrator/worker/src/cf-runtime.ts (resolveSupabaseRunRepo); apps/web-platform/supabase/migrations/204_factory_orchestrator_state.sql",
+   "enforced_at": "apps/factory-orchestrator/worker/src/supabase-run-repo.ts (SupabasePostgrestRunStateRepository); apps/factory-orchestrator/worker/src/cf-runtime.ts (resolveSupabaseRunRepo); apps/web-platform/supabase/migrations/204_factory_orchestrator_state.sql; apps/factory-orchestrator/infra/worker.tf (FACTORY_SUPABASE_URL + FACTORY_SUPABASE_SERVICE_ROLE_KEY); apps/factory-orchestrator/infra/variables.tf (factory_supabase_url + factory_supabase_service_role_key validation)",
    "in_transit": {
     "tls": "HTTPS / TLS 1.2+ to Supabase PostgREST edge with Bearer service_role auth and redirect: error",
     "cert_verification": "on",

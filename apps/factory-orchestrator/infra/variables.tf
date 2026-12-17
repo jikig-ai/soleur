@@ -37,6 +37,34 @@ variable "worker_origin" {
   }
 }
 
+variable "factory_supabase_url" {
+  description = "Dev Supabase project URL for staging Factory Orchestrator RunState persistence (reuses existing soleur/dev NEXT_PUBLIC_SUPABASE_URL; strictly pinned to soleur-dev)."
+  type        = string
+  nullable    = false
+
+  validation {
+    condition     = can(regex("^https://[a-z0-9]{20}\\.supabase\\.co$", var.factory_supabase_url))
+    error_message = "factory_supabase_url must be a canonical https://<20-char-ref>.supabase.co origin with no path, port, or trailing slash."
+  }
+
+  validation {
+    condition     = var.factory_supabase_url == "https://mlwiodleouzwniehynfz.supabase.co"
+    error_message = "factory_supabase_url must be pinned strictly to the soleur-dev Supabase project (mlwiodleouzwniehynfz)."
+  }
+}
+
+variable "factory_supabase_service_role_key" {
+  description = "Dev Supabase service_role key for staging Factory Orchestrator PostgREST RPCs (reuses existing soleur/dev SUPABASE_SERVICE_ROLE_KEY; never pass a production key)."
+  type        = string
+  sensitive   = true
+  nullable    = false
+
+  validation {
+    condition     = length(var.factory_supabase_service_role_key) >= 32 && can(regex("^[!-~]+$", var.factory_supabase_service_role_key))
+    error_message = "factory_supabase_service_role_key must be at least 32 printable non-whitespace ASCII characters."
+  }
+}
+
 # Provider-side HMAC secret minting (hr-tf-variable-no-operator-mint-default):
 # eliminates manual operator secret generation while keeping every staging secret
 # isolated from production credentials.

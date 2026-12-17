@@ -111,7 +111,7 @@ DEFER_VALUE="defer"
 # run waits and the approval hook's receipt is left unused until it expires. Rule 4 itself is unchanged; it still backstops the legacy v1
 # typed-yes scripts, which the approval hook never mints for.
 OPACK_RULE="prod-write-defer-operator-ack-script"
-OPACK_UNIQUE='flip\.sh|set-role\.sh|provision-hetzner\.sh|audit-sentry-extra-text-references\.sh'
+OPACK_UNIQUE='flip\.sh|set-role\.sh|provision-hetzner\.sh|audit-sentry-extra-text-references\.sh|break-glass-apply\.sh'
 OPACK_QUALIFIED='flag-create/scripts/create\.sh|flag-delete/scripts/delete\.sh'
 OPACK_CALL_RE="(^|[^A-Za-z0-9_.-])(${OPACK_QUALIFIED}|${OPACK_UNIQUE})([^A-Za-z0-9_.-].*)?\$"
 OPACK_CD_CONTEXT_RE='(^|[;&|(]|[[:space:]])cd[[:space:]]+[^;&|]*flag-(create|delete)(/scripts)?/?["'"'"']?[[:space:]]*(;|&&|\|\||$)'
@@ -130,7 +130,7 @@ OPACK_SEG_BOUNDARY=$';&|(\n`'
 # opack_prefilter <cmd> — a fixed-string test so the common command pays nothing.
 opack_prefilter() {
   [[ "$1" == *flip.sh* || "$1" == *set-role.sh* || "$1" == *provision-hetzner.sh* \
-     || "$1" == *audit-sentry-extra-text-references.sh* || "$1" == *create.sh* || "$1" == *delete.sh* ]]
+     || "$1" == *audit-sentry-extra-text-references.sh* || "$1" == *break-glass-apply.sh* || "$1" == *create.sh* || "$1" == *delete.sh* ]]
 }
 
 # opack_verdict <cmd> -> rc 0 = at least one call is a write (defer);

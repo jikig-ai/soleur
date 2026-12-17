@@ -283,3 +283,8 @@ connected; until then its row reads `unknown` with `source_marker=source-unreada
    `unknown source_marker=invalid-marker`, never `silent` and never `observed`.
 4. **Decisions 1 to 6 and the earlier addenda are otherwise unchanged.** git-data (#12385) and grok-dogfood stay `unknown`
    by design.
+
+**Delivery update (2026-12-16, #13554, Ref #12867):** **Rollout status: live (delivered 2026-12-04).** The post-merge
+replace that delivered the bastion kernel marker ran on 2026-12-04 (`bastion-host-replace` run `47296484060` at
+`85af3093c6`, server `178955730`, READY `09:19:54 UTC`). The delivery read at `09:25 UTC` returned `fresh`,
+`kernel_state=observed`, `age_hours=0`, `uptime_s=76`.

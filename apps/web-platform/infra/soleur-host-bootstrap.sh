@@ -551,6 +551,7 @@ overlay_github_app_key() {
     return 1
   fi
   if [ -z "${GITHUB_APP_DOPPLER_TOKEN:-}" ]; then
+    _gak_strip_customer_key "$1"
     github_app_key_emit no_token info
     return 0
   fi
@@ -560,6 +561,7 @@ overlay_github_app_key() {
     *) if printf '%s\n' "$2" | grep -cxE '([A-Za-z0-9._:/-]+@)?sha256:[0-9a-f]{64}' >/dev/null; then _gak_ref_ok=1; fi ;;
   esac
   if [ "$_gak_ref_ok" -ne 1 ]; then
+    _gak_strip_customer_key "$1"
     GITHUB_APP_KEY_FETCH=unverified_image
     github_app_key_emit unverified_image error
     return 0
@@ -598,6 +600,7 @@ overlay_github_app_key() {
   unset _gak_raw
   _gak_n=$(printf '%s\n' "$_gak_dl" | grep -cE '^GITHUB_APP_PRIVATE_KEY=.') || _gak_n=0
   if [ "$_gak_rc" -ne 0 ] || [ "$_gak_n" -ne 1 ]; then
+    _gak_strip_customer_key "$1"
     GITHUB_APP_KEY_FETCH=failed
     github_app_key_emit fetch_failed error "rc=$_gak_rc key_lines=$_gak_n len=${#_gak_dl} attempts=$_gak_try"
     unset _gak_dl
@@ -622,7 +625,83 @@ overlay_github_app_key() {
   GITHUB_APP_KEY_FETCH=ok
   github_app_key_emit ok info "len=${#_gak_line} attempts=$_gak_try"
   unset _gak_dl _gak_line _gak_rest
+  # ADR-350 (Wave 3B PR 1): optional least-privilege customer App key overlay from the same
+  # isolated Tier-B project. Runs ONLY when non-secret numeric CUSTOMER_GITHUB_APP_ID is present
+  # in prd, so unprovisioned hosts incur zero extra Doppler calls and ops deploys never degrade.
+  # Any soleur/prd-planted CUSTOMER_GITHUB_APP_PRIVATE_KEY is stripped on unprovisioned/failed paths.
+  if grep -qE '^CUSTOMER_GITHUB_APP_ID=[1-9][0-9]*$' "$1" 2>/dev/null; then
+    _cgak_try=1
+    while :; do
+      _cgak_rc=0
+      _cgak_sent=$(printf '\036')
+      _cgak_raw=$(DOPPLER_TOKEN="$GITHUB_APP_DOPPLER_TOKEN" timeout -k 5 20 doppler secrets get CUSTOMER_GITHUB_APP_PRIVATE_KEY --plain --raw --project soleur-github-app --config prd 2>/dev/null; printf '%s%s' "$_cgak_sent" "$?")
+      _cgak_rc=${_cgak_raw##*"$_cgak_sent"}
+      _cgak_raw=${_cgak_raw%"$_cgak_sent$_cgak_rc"}
+      case $_cgak_rc in '' | *[!0-9]*) _cgak_rc=1 ;; esac
+      if [ "$_cgak_rc" -eq 0 ] || [ "$_cgak_try" -ge "$_gak_max" ]; then break; fi
+      sleep $((_cgak_try * _gak_bo))
+      _cgak_try=$((_cgak_try + 1))
+    done
+    _cgak_line=
+    if [ "$_cgak_rc" -eq 0 ] && [ -n "$_cgak_raw" ]; then
+      _cgak_line="CUSTOMER_GITHUB_APP_PRIVATE_KEY=$(printf '%s' "$_cgak_raw" | python3 -c 'import sys; d=sys.stdin.buffer.read(); d=d[:-1] if d.endswith(b"\n") else d; sys.stdout.write(d.decode("ascii").replace("\\", "\\\\").replace("\r", "\\r").replace("\n", "\\n"))' 2>/dev/null)"
+    fi
+    unset _cgak_raw
+    _cgak_n=$(printf '%s\n' "$_cgak_line" | grep -cE '^CUSTOMER_GITHUB_APP_PRIVATE_KEY=.') || _cgak_n=0
+    if [ "$_cgak_rc" -ne 0 ] || [ "$_cgak_n" -ne 1 ]; then
+      _gak_strip_customer_key "$1"
+      github_app_key_emit customer_fetch_failed error "rc=$_cgak_rc key_lines=$_cgak_n attempts=$_cgak_try"
+    else
+      _cgak_grc=0
+      _cgak_rest=$(grep -vE '^CUSTOMER_GITHUB_APP_PRIVATE_KEY=' "$1") || _cgak_grc=$?
+      if [ "$_cgak_grc" -le 1 ] \
+        && printf '%s\n%s\n' "$_cgak_rest" "$_cgak_line" | _gak_write_env_atomic "$1"; then
+        github_app_key_emit customer_ok info "len=${#_cgak_line} attempts=$_cgak_try"
+      else
+        _gak_strip_customer_key "$1"
+        github_app_key_emit customer_merge_failed error "grep_rc=$_cgak_grc"
+      fi
+      unset _cgak_rest
+    fi
+    unset _cgak_line _cgak_sent _cgak_try
+  else
+    _gak_strip_customer_key "$1"
+  fi
   return 0
+}
+
+# _gak_write_env_atomic <env-file>: atomically replaces <env-file> from stdin via 0600 same-dir tempfile.
+_gak_write_env_atomic() {
+  python3 -I -c 'import os, sys, tempfile
+target = sys.argv[1]
+data = sys.stdin.buffer.read()
+d = os.path.dirname(os.path.abspath(target))
+fd, tmp = tempfile.mkstemp(prefix=".cgak.", dir=d)
+try:
+    with os.fdopen(fd, "wb") as fh:
+        fh.write(data)
+    os.chmod(tmp, 0o600)
+    os.replace(tmp, target)
+except Exception:
+    try:
+        os.unlink(tmp)
+    except OSError:
+        pass
+    raise
+' "$1" 2>/dev/null
+}
+
+# _gak_strip_customer_key <env-file>: fail-closed strip of any soleur/prd-planted
+# CUSTOMER_GITHUB_APP_PRIVATE_KEY when Tier-B overlay is skipped or failed (ADR-350).
+# No-op (zero writes) when the env-file contains no CUSTOMER_GITHUB_APP_PRIVATE_KEY line.
+_gak_strip_customer_key() {
+  grep -qE '^CUSTOMER_GITHUB_APP_PRIVATE_KEY=' "$1" 2>/dev/null || return 0
+  _sgak_grc=0
+  _sgak_rest=$(grep -vE '^CUSTOMER_GITHUB_APP_PRIVATE_KEY=' "$1") || _sgak_grc=$?
+  if [ "$_sgak_grc" -le 1 ]; then
+    printf '%s\n' "$_sgak_rest" | _gak_write_env_atomic "$1" || true
+  fi
+  unset _sgak_rest _sgak_grc
 }
 
 # github_app_key_present <env-file>: exactly one GITHUB_APP_PRIVATE_KEY line, neither empty nor the
