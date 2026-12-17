@@ -1,0 +1,744 @@
+---
+title: "feat: Wave 3B PR 2 — fail-closed ops/customer GitHub App runtime split and customer webhook ingress"
+date: 2026-12-17
+slug: feat-wave-3b-pr2-customer-app-runtime-split
+branch: feat-one-shot-wave-3b-pr2-customer-app-runtime
+issue: 13980
+pr: 14324
+lane: cross-domain
+type: feat
+brand_survival_threshold: single-user incident
+requires_cpo_signoff: true
+spec: knowledge-base/project/specs/archive/20261216-192451-feat-wave-3b-ops-security-github-app/spec.md
+brainstorm: knowledge-base/project/brainstorms/archive/20261216-192451-2026-12-16-wave-3b-ops-security-github-app-brainstorm.md
+adr: ADR-350
+---
+
+# feat: Wave 3B PR 2 — fail-closed ops/customer GitHub App runtime split and customer webhook ingress
+
+## Overview
+
+Second slice of Wave 3B under the Segment B epic. PR 1 shipped the least-privilege customer GitHub App manifest, its Terraform-managed webhook secret, Tier-B key custody, the staged bootstrap, and the dual-App drift guard; the customer App now exists and its credentials are provisioned. This slice makes the runtime use it: an explicit, fail-closed choice between the internal ops App and the customer App for every token/JWT mint, a dedicated customer webhook ingress that only acts on installations bound to an approved design partner, rotation enrollment for the customer webhook secret, a GDPR gate pass, and the ADR-350 status flip.
+
+## Research Insights
+
+### Premise Validation (Phase 0.6)
+
+- `#13980` (Segment B epic) is OPEN — this PR uses `Ref #13980`, never `Closes`.
+- PR 1 `#14274` MERGED 2026-12-17T11:20:03Z (commit `6463814229`); ADR-350 is on `main` with `status: adopting` and its own text names this PR as the flip trigger.
+- Draft PR `#14324` is OPEN on this branch. Open PR `#14308` (credential broker) edits `plugins/soleur/test/terraform-target-parity.test.ts` and `apps/web-platform/infra/ci-deploy.sh` — the parity-test edit here stays to the one array literal + one row-count line (rebase-conflict surface).
+- Every cited path exists on `origin/main`: `server/github-app.ts` (1647 lines), `server/github/app-client.ts` (144), `app/api/webhooks/github/route.ts` (537), `scripts/key-rotate.sh` (1506), `.github/workflows/key-rotate.yml`, `random_id.customer_github_webhook_secret` + `doppler_secret.customer_github_app_webhook_secret` in `apps/web-platform/infra/github-app.tf`, `KR_OUT_OF_SCOPE_RANDOM_IDS` at `terraform-target-parity.test.ts` (the `const KR_OUT_OF_SCOPE_RANDOM_IDS` line).
+- `/api/webhooks/github-customer` does NOT exist (only `github`, `resend-inbound`, `stripe` under `app/api/webhooks/`) — this is a build, not a fix.
+- Collision pre-check (`collision-precheck.sh 13980`): no open PR names `#13980`; three foreign `test-all.sh` processes belong to an unrelated worktree (`feat-one-shot-14225-structural-residual-platform-seams`) — reported, not a duplicate of this work.
+- The archived brainstorm lives at `knowledge-base/project/brainstorms/archive/20261216-192451-2026-12-16-wave-3b-ops-security-github-app-brainstorm.md` (the un-prefixed path in the brief was archived by PR 1).
+
+### Property List (Phase 0.6b)
+
+- **P1** — A GitHub App JWT or installation token is only ever minted with the credentials of the App the caller explicitly named; a missing credential for that App throws, never borrows the other App's credential.
+- **P2** — A token minted for one App can never be served to a caller that named the other App (process-local caches are partitioned by App).
+- **P3** — Customer-App webhook deliveries are authenticated with `CUSTOMER_GITHUB_APP_WEBHOOK_SECRET` only, at a route distinct from the ops route; neither route ever tries the other's secret.
+- **P4** — A delivery (or a token mint) for a customer-App installation that is not bound to an executed Gate-A design partner causes no DB write and no LLM-bound dispatch.
+- **P5** — The customer webhook secret has a rotation path (dispatchable rotation + gated verdicts), and the Terraform/rotation parity guard no longer exempts it.
+- **P6** — ADR-350 truthfully reads `accepted` once the runtime split and the customer ingress are live.
+
+### Cut List (Phase 0.6b)
+
+- *Trial-HMAC of both secrets on `/api/webhooks/github`* → P3 → cut (ADR-350 Decision 4 already rejects it; a dedicated route buys the property).
+- *New credential reader for customer PEM normalization* → P1 → cut: `server/github/app-private-key.ts` (`normalizeAppPrivateKey`, `readAppId`) already covers it.
+- *New env-name-parameterized JWT Octokit for the drift guard* → P1 → cut: `probe-octokit.ts` `createAppJwtOctokit({ appIdEnv, privateKeyEnv })` already exists (PR 1).
+- *New dedup table for customer deliveries* → P4 → cut: `processed_github_events(delivery_id PK)` is App-agnostic (delivery GUIDs are globally unique); drop-before-dedup already guarantees unbound drops write nothing.
+- *Feature flag around the split* → P1 → cut (ADR-350 Alternatives rejects `FLAG_CUSTOMER_GITHUB_APP`: it retains an ops fallback).
+
+### Key repo paths
+
+- **Credential readers (three, all `GITHUB_APP_*`):** `server/github-app.ts` `getAppId`/`getPrivateKey`/`createAppJwt`/`getAppSlug` (module-global `cachedSlug`, `tokenCache` keyed by `installationTokenCacheKey(installationId, permissions, repositories)` with no App identity); `server/github/app-client.ts` `createGitHubAppClient` (`APP_ID_ENV`/`PRIVATE_KEY_ENV` constants, per-call `new App(...)`); `server/github/probe-octokit.ts` `createProbeOctokit` / `createAppJwtOctokit` (already env-name-parameterized).
+- **Customer callers of `github-app.ts`:** `app/api/repo/{app-info,create,detect-installation,install,repos,setup}/route.ts`, `server/cc-dispatcher.ts`, `server/cc-effective-installation.ts`, `server/egress-chain.ts` (`mintScopedInstallationToken`/`revokeInstallationToken`), `server/git-auth.ts`, `server/github-api.ts`, `server/github-tools.ts`, `server/kb-sync-side-pr.ts` (dynamic import), `server/reachable-installations.ts`, `server/workspace.ts`, `server/session-sync.ts`, `server/workstream/get-workstream-issues.ts` (`getAppSlug` for `[bot]` attribution), `server/inngest/functions/cron-workspace-sync-health.ts`.
+- **Customer callers of `app-client.ts`:** `app/api/dashboard/today/[id]/undo/route.ts`, `server/inngest/functions/agent-on-spawn-requested.ts`, `server/workstream/mutate-workstream-issue.ts`.
+- **Ops callers:** `server/inngest/functions/_cron-shared.ts` (`mintInstallationToken`), `cron-community-monitor.ts` (`getAppSlug` as PATCH-author gate), `oneshot-gdpr-gate-50d-eval.ts`, `server/watchdog-dispatch-clock.ts`, and every `probe-octokit.ts` consumer (`cron-bug-fixer`, `cron-content-generator`, `cron-kb-template-health`, `cron-oauth-probe`, `cron-stale-deferred-scope-outs`, `cron-github-app-drift-guard`).
+- **Installation binding:** `public.workspaces.github_installation_id` (migration `079_workspace_repo_ownership_schema.sql`, column revoked from `authenticated`, read via SECURITY DEFINER `resolve_workspace_installation_id` wrapped by `server/resolve-installation-id.ts`); written by `app/api/repo/install/route.ts` and `app/api/repo/setup/route.ts`. Every existing row holds an OPS-App (`soleur-ai`) installation id — GitHub installation ids are per-App, so a customer-App JWT 404s on them.
+- **Install URL:** `app/(auth)/connect-repo/page.tsx` builds `https://github.com/apps/${appSlug}/installations/new` from `/api/repo/app-info` (`getAppSlug`, ops JWT) with a client constant fallback `NEXT_PUBLIC_GITHUB_APP_SLUG ?? "soleur-ai"` (build-time inlined via `Dockerfile` + `reusable-release.yml`).
+- **Ops webhook:** `app/api/webhooks/github/route.ts` inlines `readWebhookSecret`, `MAX_WEBHOOK_BODY_BYTES` (1 MiB, measured in UTF-16 units), `verifySignature` (`timingSafeEqual`), `claimDedupRow`/`releaseDedupRow` (ADR-036 drop-before-dedup), founder resolution (`resolveSoloFounderForInstallation`), `isGranted`, and `sendInngestWithRetry`. Drop filters return before any write.
+- **No partner/Gate-A concept exists in code or DB** (grep of `design_partner|designPartner|gate_a|partner|CUSTOMER_GITHUB` across `app/ server/ lib/ supabase/`); the only Gate-A source of truth is `knowledge-base/legal/customer-dpa-register.md` (`executed_rows: 0`).
+- **Key rotation:** `scripts/key-rotate.sh` `KR_GATE_TABLE` (16 rows) / `KK_COPIES` / `KK_KEYS`, with `github_webhook_secret` special cases (`kk_chk_webhook_ready`, `kk_chk_owner_step`, `owner_step_pending` verdict, `kk_consequence`, `kk_degrade`, `kr_converge_cmd`); `.github/workflows/key-rotate.yml` `key` choice list + `webhook_patch_ready` input; `apps/web-platform/infra/key-rotate-workflow.test.sh` pins (`KEYS`/`ROTATABLE` literals, A-series options JSON, `B14` 16-row count `16|7|9`, `C2.14b` redeploy-key set, `CONSEQ` map); `terraform-target-parity.test.ts` `expect(real.rows.length).toBe(16)`; runbook `knowledge-base/engineering/operations/runbooks/key-rotation.md`.
+
+### Institutional learnings applied
+
+- `integration-issues/2026-12-16-github-app-customer-manifest-public-and-org-conversion.md` — the customer App is `public: true`; access control MUST be the installation-binding allowlist (P4), not GitHub visibility.
+- `2026-06-09-cron-containment-retriage-and-token-cache-scope-collision.md` — a cache keyed on too little cross-serves tokens; App identity joins the key (P2).
+- `runtime-errors/2026-04-28-module-load-throw-collapses-auth-surface.md` — credential validation stays at call time; no module-scope throw for a missing `CUSTOMER_*` var (one missing var must not 500 every route that imports `github-app.ts`).
+- `bug-fixes/2026-12-07-pino-mirror-dedupe-swallows-sentry-fallback-ops.md` — pass `{ name, message }` (not an `Error`) to `reportSilentFallback`; no `log.error({ err })` immediately above it.
+- `test-failures/2026-05-20-vitest-unstub-does-not-clear-process-inherited-env-vars.md` — set/delete every `GITHUB_APP_*` and `CUSTOMER_GITHUB_APP_*` key explicitly per test; `doppler run` inherits real values.
+- `security-issues/2026-06-04-concierge-403-wrong-installation-and-owner-match-needs-entitlement-gate.md` and `integration-issues/2026-06-18-multi-workspace-per-installation-breaks-founder-resolve-and-ready-clone.md` — one installation maps to many workspaces; binding decisions key on the installation, resolution keys on `(installation_id, repo_url)`.
+- `best-practices/2026-07-15-silent-fallback-masked-a-dead-primary-for-14-days.md` — alarm on the refusal path itself (a customer-kind refusal is a Sentry event, not a quiet `null`).
+- `2026-06-17-terraform-target-parity-test-guards-only-terraform-data-subset.md` — the KR Guard 5 block is the only parity surface that sees `random_id`; name the enrollment explicitly.
+
+### CLAUDE.md / AGENTS conventions in play
+
+`hr-github-app-auth-not-pat`, `cq-silent-fallback-must-mirror-to-sentry`, `hr-gdpr-gate-on-regulated-data-surfaces`, `hr-observability-as-plan-quality-gate`, `hr-type-widening-cross-consumer-grep` / `cq-union-widening-grep-three-patterns` (a required `appKind` param widens every call site), `cq-nextjs-route-files-http-only-exports` (the new `route.ts` exports only `POST`), `cq-write-failing-tests-before`, `cq-test-fixtures-synthesized-only`, client/server import boundary (`apps/web-platform/server/README.md`).
+
+### Technical rulings (CTO agent, 2026-12-17)
+
+All forks are persisted in `knowledge-base/project/specs/feat-one-shot-wave-3b-pr2-customer-app-runtime/decision-challenges.md`. Summary:
+
+- **F1 hard cutover, binding set as the switch.** Every customer caller uses `"customer"` only; no per-row kind column, no RPC change. An unbound installation throws `InstallationNotBoundError` before any token mint. Measured prod (CTO, service-role counts only): 5 workspace rows hold an installation id — 4 on ops installation `122213433` (jikig-ai, dogfood), 1 on an installation whose owner is unverified.
+- **F2 split binding record.** Committed `apps/web-platform/server/github/customer-bindings.json` = gate-a register Record IDs (no GitHub identifiers; empty today) + one `internal-dogfood` entry pinned to jikig-ai account id `145963795`. Gate-a runtime identifiers come from Doppler prd `CUSTOMER_GITHUB_APP_BINDINGS` (`record_id → {installation_id, account_id}`), absent in this PR → empty gate-a set. The account id is only ever read from `GET /app/installations/{id}` (customer JWT), never from a payload.
+- **F3 three chokepoints, one predicate** (`assertCustomerInstallationBound`): customer webhook (after HMAC, before any DB access), `POST /api/repo/install` + `POST /api/repo/setup` (before the `github_installation_id` write), and inside every customer-kind installation-token mint.
+- **F4 shared webhook handler factory**; customer route = binding gate + the unchanged ADR-036 pipeline, event table limited to the customer App's subscribed events (`issues`, `pull_request`, `push`, `workflow_run`).
+- **F5 required leading positional `kind: AppKind`** on every exported credential-reading function; `tokenCache` key and `cachedSlug` partitioned by kind.
+- **F6 (revised under the UI-gate constraint)**: no `page.tsx` edit; build-arg literal `NEXT_PUBLIC_GITHUB_APP_SLUG=soleur-customer`; ops slug fallback literal `"soleur-ai"`; customer slug fallback code constant `"soleur-customer"` with a throw on empty/`"soleur-ai"`.
+- **C3 (CPO condition, CTO ruling (a))**: the install route's typed refusal `403 { code: "installation_not_bound", message }` is rendered on the connect page as a truthful, copy-only refusal state instead of the false "No changes were made to your GitHub account" interrupted state, and that ships in THIS PR. It is a UI-surface change, so the BLOCKING Product/UX gate applies: the wireframe is produced at plan Phase 2.5. Because `page.tsx` is now edited anyway, the planner folds in F6a (the `"soleur-ai"` client literal becomes `"soleur-customer"`). This is a mechanical consequence: CTO F6 rejected the `page.tsx` edit only because it tripped the gate.
+- **F7** agent-runnable `--stage webhook-align` in `scripts/bootstrap-customer-github-app.sh`; the customer rotation's `owner_step_pending` verdict names it.
+
+## Research Reconciliation — Spec vs. Codebase
+
+| Spec / brief claim | Reality | Plan response |
+|---|---|---|
+| FR5 lists `cc-effective-installation.ts`, `reachable-installations.ts`, `workspace.ts`, etc. as the customer caller set | Research found more: `app/api/repo/{app-info,create,detect-installation,install,repos,setup}`, `session-sync.ts`, `kb-sync-side-pr.ts` (dynamic import), `workstream/get-workstream-issues.ts` + `mutate-workstream-issue.ts` (`getAppSlug` bot attribution), and three `app-client.ts` callers | The authoritative set is whatever the compiler names once `kind` is a required parameter (Phase 2); the plan lists the known set and the compile step is the census |
+| FR5: `probe-octokit.ts` consumers listed as ops callers needing a binding | `createProbeOctokit` already reads only `GITHUB_APP_*` and `createAppJwtOctokit` already takes env names (PR 1) | No change to `probe-octokit.ts` (Cut List) |
+| ADR-350: "`.github/workflows/key-rotate.yml`" enrollment | `key-rotate.yml` hard-codes the `key` choice list and a `github_webhook_secret`-only `webhook_patch_ready` input; `key-rotate-workflow.test.sh` pins 16 rows / 7 keys / 4 redeploy keys | Enrollment touches the script tables, the workflow choice list, the workflow suite pins, the parity row count, and the runbook table |
+| Brief: allowlist scoped to the webhook endpoint | LLM egress happens through agent sessions that mint tokens, not through the webhook; the App is `public: true` so anyone can install it and call `/api/repo/install` | Binding predicate enforced at the webhook, the bind routes, and the mint chokepoints (F3) |
+| Brief: "missing customer credentials must error" | `getAppSlug()` falls back to `NEXT_PUBLIC_GITHUB_APP_SLUG ?? "soleur-ai"` and the connect page to the same literal — an ops fallback on the customer install URL | F6 removes every reachable ops fallback on the customer path |
+| ADR-350: dogfood not mentioned | Operator's own workspaces are on the ops App installation on jikig-ai | `internal-dogfood` binding + operator install of `soleur-customer` on `jikig-ai/soleur` before deploy (F1b) |
+| C4: GitHub webhook ingress | No `github -> api` webhook edge exists in `model.c4` (grep for `ADR-036`/`processed_github_events` returns nothing) | Add the inbound edge covering both routes (ADR/C4 section) |
+
+## User-Brand Impact
+
+- **If this lands broken, the user experiences:** a founder's connected repository stops syncing, and Concierge agents fail to read or write it (failed PR or issue creation, stalled KB sync), because a customer-kind mint refuses or the wrong App's credential is read. Or a Design Partner is sent to install the privileged `soleur-ai` App through the connect page. Or the operator's own dogfood workspace goes dark between deploy and reconnect, if the jikig-ai install of `soleur-customer` has not happened first.
+- **If this leaks, the user's data / workflow is exposed via:** (1) an unbound third party installs the public `soleur-customer` App, and their repository content is cloned and sent to Anthropic by an agent session; or their webhook payload (org login, repo names, issue text) is persisted to `processed_github_events`, logs or Inngest. (2) A customer-kind call silently uses the ops App credential, which holds `administration:write`/`secrets:write`, and can rewrite a partner's Environment protections (ADR-030 Approach A / CLO C3). (3) A token cached for one App is served to the other.
+- **Brand-survival threshold:** `single-user incident`
+- **Sign-off & review gates:** `requires_cpo_signoff: true`. The CPO is consulted at plan time (see `## Domain Review`). `soleur:engineering:review:user-impact-reviewer` and `soleur:engineering:review:security-sentinel` are mandatory at review. `soleur:gdpr-gate` runs at plan Phase 2.7 and on the diff at work Phase 2 exit (brief item 4).
+
+## Files to Create
+
+- `apps/web-platform/server/github/app-credentials.ts` — `AppKind = "ops" | "customer"`, `appCredentials(kind)` (reads ONLY `GITHUB_APP_ID`/`GITHUB_APP_PRIVATE_KEY` for `ops`, ONLY `CUSTOMER_GITHUB_APP_ID`/`CUSTOMER_GITHUB_APP_PRIVATE_KEY` for `customer`, through `readAppId` / `normalizeAppPrivateKey`; throws `AppCredentialsMissingError(kind, varName)` at call time), `APP_SLUG_LITERAL = { ops: "soleur-ai", customer: "soleur-customer" }`.
+- `apps/web-platform/server/github/customer-bindings.ts` — `isCustomerInstallationBound(installationId)`, `assertCustomerInstallationBound(installationId)`, `InstallationNotBoundError`, bounded positive (≤ 1 h TTL) and negative (short TTL, size-capped) per-process caches, Doppler `CUSTOMER_GITHUB_APP_BINDINGS` parser (absent/malformed → empty gate-a set, Sentry-mirrored once), `suspended_at` → unbound.
+- `apps/web-platform/server/github/customer-bindings.json` — `{ "gate_a": [], "internal_dogfood": [{ "account_id": 145963795, "note": "jikig-ai org (Soleur's own repos)" }] }`.
+- `apps/web-platform/server/github-webhook-handler.ts` — `createGithubWebhookHandler({ appKind, secretEnv, bindingGate, eventTable })`, extracted verbatim from `app/api/webhooks/github/route.ts` (bounded read, `verifySignature`, `claimDedupRow`/`releaseDedupRow`, drop filters, founder resolution, `isGranted`, `sendInngestWithRetry`).
+- `apps/web-platform/app/api/webhooks/github-customer/route.ts` — exports only `POST = createGithubWebhookHandler({ appKind: "customer", secretEnv: "CUSTOMER_GITHUB_APP_WEBHOOK_SECRET", bindingGate: assertCustomerInstallationBound, eventTable: CUSTOMER_EVENTS })` (`cq-nextjs-route-files-http-only-exports`).
+- `apps/web-platform/test/server/github/app-credentials.test.ts`
+- `apps/web-platform/test/server/github/customer-bindings.test.ts`
+- `apps/web-platform/test/server/github/customer-bindings-register-parity.test.ts`
+- `apps/web-platform/test/server/webhooks/github-customer-route.test.ts`
+- `apps/web-platform/test/github-app-kind-isolation.test.ts`
+- `apps/web-platform/test/release-customer-app-slug-pin.test.ts`
+
+## Files to Edit
+
+**Runtime split (brief item 1):**
+
+- `apps/web-platform/server/github-app.ts` — required leading `kind: AppKind` on `getAppSlug`, `getInstallationAccount`, `verifyInstallationOwnership`, `findInstallationForLogin`, `findInstallationByAccountLogin`, `findRepoOwnerInstallationForUser`, `generateInstallationToken`, `mintScopedInstallationToken`, `checkRepoAccess`, `getDefaultBranchHeadCommitAt`, `listInstallationRepos`, `createRepo`, `createPullRequest`, `findOpenPullRequest`, `listPullRequestsForHead`, `createIssue` (`revokeInstallationToken` is token-authenticated and stays kind-free). `getAppId`/`getPrivateKey`/`createAppJwt` become `appCredentials(kind)`-backed. `tokenCache` key → `${kind}:${installationTokenCacheKey(...)}`; `cachedSlug` → `Record<AppKind, string | null>`. Customer-kind mints call `assertCustomerInstallationBound` before the JWT exchange. `getAppSlug` fallbacks per F6.
+- `apps/web-platform/server/github/app-client.ts` — `createGitHubAppClient(kind, installationId, founderId)` reading `appCredentials(kind)`; customer kind asserts the binding before `getInstallationOctokit`.
+- Customer callers → `"customer"`: `app/api/repo/{app-info,create,detect-installation,install,repos,setup}/route.ts`, `app/api/dashboard/today/[id]/undo/route.ts`, `server/cc-dispatcher.ts`, `server/cc-effective-installation.ts`, `server/egress-chain.ts`, `server/git-auth.ts`, `server/github-api.ts`, `server/github-tools.ts`, `server/kb-sync-side-pr.ts`, `server/reachable-installations.ts`, `server/workspace.ts`, `server/session-sync.ts`, `server/workstream/get-workstream-issues.ts`, `server/workstream/mutate-workstream-issue.ts`, `server/inngest/functions/agent-on-spawn-requested.ts`, `server/inngest/functions/cron-workspace-sync-health.ts`.
+- Ops callers → `"ops"`: `server/inngest/functions/_cron-shared.ts`, `server/inngest/functions/cron-community-monitor.ts`, `server/inngest/functions/oneshot-gdpr-gate-50d-eval.ts`, `server/watchdog-dispatch-clock.ts`.
+- `apps/web-platform/server/workstream/{get,mutate}-workstream-issue*.ts` — bot attribution accepts both `soleur-ai[bot]` (historical items) and `soleur-customer[bot]`.
+- `apps/web-platform/lib/repo-status.ts` — `resolveNeedsReconnect` returns `true` when the resolved workspace installation is not customer-bound (reuses the existing `ReconnectNotice`; no UI file changes).
+- `apps/web-platform/app/api/repo/install/route.ts`, `app/api/repo/setup/route.ts` — refuse the bind (403, user-facing message "This GitHub installation isn't enabled for Soleur yet.") before the `github_installation_id` write.
+- Existing tests whose env or call signatures change (the compiler names them): `test/github-app-*.test.ts`, `test/github-api.test.ts`, `test/install-route.test.ts`, `test/app-info-route.test.ts`, `test/kb-sync-list-pull-requests.test.ts`, `test/workspace-delete-reap.test.ts`, `test/workspace-reap-guard.test.ts`, `test/server/github/app-client.test.ts`, `test/server/webhooks/github-route.test.ts`, `test/github-webhook-founder-attribution.test.ts`, `test/server/webhooks/webhook-push-dispatch.test.ts`, and the ~41 `vi.mock("@/server/github-app"…)` suites whose mocked call assertions gain the `kind` argument.
+
+**Customer ingress (brief item 2):**
+
+- `apps/web-platform/app/api/webhooks/github/route.ts` — becomes `POST = createGithubWebhookHandler({ appKind: "ops", secretEnv: "GITHUB_APP_WEBHOOK_SECRET", bindingGate: null, eventTable: OPS_EVENTS })`. Behavior is byte-identical, proven by the unchanged `github-route.test.ts` suite.
+
+**Rotation enrollment (brief item 3):**
+
+- `plugins/soleur/test/terraform-target-parity.test.ts` — remove `"customer_github_webhook_secret"` (and its trailing comment clause) from `KR_OUT_OF_SCOPE_RANDOM_IDS`; `expect(real.rows.length).toBe(16)` → `18`. Nothing else (rebase surface with `#14308`).
+- `scripts/key-rotate.sh` — `KR_GATE_TABLE` +2 rows (`A|customer_github_webhook_secret|random_id.customer_github_webhook_secret|replace|delete,create`, `B|customer_github_webhook_secret|doppler_secret.customer_github_app_webhook_secret|target|update` — the doppler_secret has no `ignore_changes`, so Guard 5 derives `target|update`), `KK_COPIES` +1, `KK_KEYS` +1. A `KK_WEBHOOK_KEYS` set generalizes the `github_webhook_secret` special cases (`kk_chk_webhook_ready`, `kk_chk_owner_step` title regex, `kr_converge_cmd`, `kk_redeploy_verdict` owner-step arm, `kk_consequence`, `kk_degrade`). The customer owner-step text names `bash scripts/bootstrap-customer-github-app.sh --stage webhook-align` plus "redeliver failed deliveries". Header comment key count updated.
+- `.github/workflows/key-rotate.yml` — `key` options +`customer_github_webhook_secret`; `webhook_patch_ready` description covers both webhook keys.
+- `apps/web-platform/infra/key-rotate-workflow.test.sh` — `KEYS`/`ROTATABLE` literals, A-series options JSON, `B14` (`16|7|9` → `18|8|10`), `C2.14b` redeploy set (4 → 5), `CONSEQ` map, and customer twins of `C2.16`/`C2.17`/`C6.10`/`C6.11`/`C7.9`.
+- `scripts/bootstrap-customer-github-app.sh` + `scripts/bootstrap-customer-github-app.test.sh` — `--stage webhook-align` (preflight → PEM from `soleur-github-app/prd` and secret from `soleur/prd` into 0600 tmpfs, no argv secrets → existing `PATCH /app/hook/config` with bounded 401 retry → shred; idempotent and repeatable).
+- `apps/web-platform/infra/github-app.tf` — comment-only update on `doppler_secret.customer_github_app_webhook_secret` (rotation is now `key-rotate.yml`).
+- `knowledge-base/engineering/operations/runbooks/key-rotation.md` — customer key row in the per-key table, the order list, and the verdict table.
+
+**Slug and build (F6):**
+
+- `.github/workflows/reusable-release.yml` — build-arg `NEXT_PUBLIC_GITHUB_APP_SLUG=soleur-customer` (literal; the value is the public slug).
+
+**Connect-page refusal state (CPO C3, CTO ruling (a) — UI surface, BLOCKING Product/UX gate):**
+
+- `apps/web-platform/app/(auth)/connect-repo/page.tsx`:
+  - In the `/api/repo/install` failure branch (`if (!installRes.ok) { setState("interrupted"); … }`), parse the body. On `403` + `code === "installation_not_bound"`, set the server `message` and route to the not-bound refusal state. Every other failure keeps `"interrupted"`.
+  - Fold F6a into the same file: the `DEFAULT_GITHUB_APP_SLUG` literal becomes `"soleur-customer"`.
+- `apps/web-platform/components/connect-repo/failed-state.tsx` (or a sibling `not-bound-state.tsx` if `failed-state.tsx` cannot take the variant without structural change): a copy-only refusal variant per the wireframe. It says repo connection is currently limited to Soleur design partners, that the Soleur Customer App was installed on the user's GitHub account and how to remove it (link to `https://github.com/settings/installations`), and links to `/apply`. There is no "Resume on GitHub".
+- `apps/web-platform/components/connect-repo/types.ts`: the new state value, if one is added.
+- Wireframe: produced at plan time at `knowledge-base/project/specs/feat-one-shot-wave-3b-pr2-customer-app-runtime/design/connect-repo-installation-not-bound.pen`. The orchestrator limited this planning phase to the specs directory. The work phase's first task is `git mv` into `knowledge-base/product/design/onboarding/`, including its screenshots.
+- Tests: `apps/web-platform/test/connect-repo-not-bound-state.test.tsx`. A 403 `installation_not_bound` renders the refusal copy and has no "Resume on GitHub". Other non-ok statuses still render the interrupted state.
+
+**ADR / runbook / C4 (brief item 4):**
+
+- `knowledge-base/engineering/architecture/decisions/ADR-350-dual-github-app-ops-vs-customer-repos.md` — `status: accepted`, plus a dated amendment recording F1–F7 (binding set, three chokepoints, hard cutover, slug literals, webhook-align).
+- `knowledge-base/engineering/architecture/diagrams/model.c4` (+ regenerated `model.likec4.json`) — `api -> github` dual-App clause `adopting` → `accepted` + binding gate; new inbound `github -> api` webhook-ingress edge.
+- `knowledge-base/engineering/operations/runbooks/segment-b-takeover-offboarding.md` — Gate-A step "bind the installation" (append the register Record ID to `customer-bindings.json` via PR, add the Doppler `CUSTOMER_GITHUB_APP_BINDINGS` entry, redeploy) and offboarding step "unbind" (reverse order).
+
+## Open Code-Review Overlap
+
+- `#2246` (kb polish; suggests moving `parseOwnerRepo` into `server/github-app.ts`): **Acknowledge.** It is a different concern, and folding it in widens a security-critical diff.
+- `#3414` (Playwright E2E smoke for `/api/repo/create`): **Acknowledge.** The route changes signature only; E2E coverage belongs to its own PR.
+- `#3243` (decompose `cc-dispatcher.ts`): **Acknowledge.** The one-line kind argument does not affect the decomposition.
+- `#13854` (graded apply-line pins in other workflows; names `terraform-target-parity.test.ts`): **Acknowledge.** The edit here is two lines, in a different block (Guard 5).
+- `#14135`, `#9188`, `#3739`, `#3351`, `#3564`, `#2961`, `#3242`: matched on shared path fragments only and are unrelated. **Acknowledge.**
+
+## Implementation Phases
+
+### Phase 0: Preconditions (read-only, before any code)
+
+0. Move the plan-time wireframe into the design tree: `git mv knowledge-base/project/specs/feat-one-shot-wave-3b-pr2-customer-app-runtime/design/ knowledge-base/product/design/onboarding/connect-repo-installation-not-bound/` (the `.pen` and its screenshots). Then reference its new path in `tasks.md`. The planning phase was limited to the specs directory.
+1. Classify the one prod workspace on an unverified installation (CPO C2 / decision row F1a). Mint an **ops** App JWT locally from Doppler (`doppler run -p soleur-github-app -c prd`), read-only. Call `GET /app/installations/<id>`. Record only `account.type` and whether `account.id == 145963795` in the PR body. Do not paste logins into the public PR. If the owner is not jikig-ai and not the operator, the F1a row escalates to the operator: notify the owner, or accept the loss of access, before merge.
+2. Re-verify that the live `soleur-customer` App's events still equal `issues, pull_request, push, workflow_run` (`gh api apps/soleur-customer --jq .events`), so the customer event table (F4) matches.
+3. Confirm that `soleur-customer` is installed on jikig-ai with selected repositories including `jikig-ai/soleur` (`gh api orgs/jikig-ai/installations --jq '.installations[] | select(.app_slug=="soleur-customer") | .repository_selection'`). If it is not installed, the F1b operator item stays open and blocks PR-ready.
+
+### Phase 1: Failing tests first (`cq-write-failing-tests-before`)
+
+Write the RED suites listed under `## Test Scenarios` before any production edit:
+
+- `app-credentials.test.ts`
+- `github-app-kind-isolation.test.ts`
+- `customer-bindings.test.ts`
+- `customer-bindings-register-parity.test.ts`
+- `github-customer-route.test.ts`
+- `release-customer-app-slug-pin.test.ts`
+- the `resolveNeedsReconnect` case
+- `connect-repo-not-bound-state.test.tsx` (C3)
+- the bootstrap `webhook-align` cases
+- the key-rotate suite rows
+
+Each Guard Contract mutation row gets its fixture here.
+
+### Phase 2: `appKind` runtime split (brief item 1)
+
+1. Create `server/github/app-credentials.ts`. Rewire `github-app.ts` private `getAppId`/`getPrivateKey`/`createAppJwt` to take `kind`. Rewire `app-client.ts` the same way.
+2. Add the required `kind` to every exported credential-reading function (list in `## Files to Edit`). Run `cd apps/web-platform && ./node_modules/.bin/tsc --noEmit` and treat its error list as the authoritative call-site census (`hr-type-widening-cross-consumer-grep`). Also grep all three patterns (`cq-union-widening-grep-three-patterns`): static imports, dynamic `import("…/github-app")` (`kb-sync-side-pr.ts`), and `vi.mock` factories.
+3. Partition `tokenCache` and `cachedSlug` by kind. Apply the F6 `getAppSlug` fallbacks. Edit the `reusable-release.yml` build-arg literal.
+4. Sweep the callers to `"customer"` or `"ops"` per `## Files to Edit`. Update workstream bot attribution to accept both bot logins.
+
+### Phase 3: Gate-A binding set and chokepoints (brief item 2, part 1)
+
+1. Create `customer-bindings.ts` and `.json`, with the account id read only from `getInstallationAccount("customer", id)`. The JWT-only path is ungated, so there is no recursion into the mint gate.
+2. Customer-kind mint gate: `generateInstallationToken`, `mintScopedInstallationToken`, `createGitHubAppClient` call `assertCustomerInstallationBound` first. A refusal throws `InstallationNotBoundError`, mirrored via `reportSilentFallback` with `{ name, message }`, debounced to once per installation per process (learning 2026-12-07).
+3. Bind routes: `install`/`setup` refuse before the DB write with 403 `{ code: "installation_not_bound", message }`. The connect page (`page.tsx` install-failure branch) renders that code on the copy-only refusal state from the wireframe, not on `"interrupted"`. This is CPO C3: the existing interrupted screen's "No changes were made to your GitHub account" is false once the user has installed the App, and its "Resume on GitHub" loops. Fold in the F6a literal swap in the same file.
+4. `cc-dispatcher.ts` audit: confirm that a customer-kind mint failure at session start **refuses the dispatch**. It must not degrade to a token-less session that can still read an on-disk clone and send it to the LLM (P4). If a degrade branch exists, make it refuse for `InstallationNotBoundError` and pin that with a test.
+5. Make `session-sync.ts` and `cron-workspace-sync-health.ts` treat `InstallationNotBoundError` as a typed skip (one breadcrumb per workspace, no per-tick Sentry error).
+6. `lib/repo-status.ts`: `resolveNeedsReconnect` returns `true` for a ready workspace whose resolved installation is not customer-bound (CPO C1). Today it returns `false` whenever the user column is non-null. Read that branch and make the not-bound check run on the workspace-resolved id as well.
+
+### Phase 4: Customer webhook ingress (brief item 2, part 2)
+
+1. Extract `server/github-webhook-handler.ts` from the ops route, keeping the code verbatim. The ops route becomes a one-line factory call, and the existing `github-route.test.ts` suite must pass unmodified. That suite is the refactor's behavioral oracle.
+2. Order of operations in the customer route:
+   - bounded read
+   - HMAC with `CUSTOMER_GITHUB_APP_WEBHOOK_SECRET` only
+   - missing-header checks
+   - JSON parse
+   - `installation.id` extract
+   - **binding gate**
+   - `createServiceClient()` and every existing step after it
+
+   Unbound deliveries return `200 { received: true }`. Their log line carries only `{ deliveryId, githubEvent, installationId, reason: "unbound" }`: no account login, no repository name, no body excerpt.
+3. Customer event table: `issues`, `pull_request`, `push`, `workflow_run`. Any other header is acknowledged and dropped pre-DB.
+
+### Phase 5: Rotation enrollment (brief item 3)
+
+1. Edit `terraform-target-parity.test.ts`: drop the exemption and change the row count from 16 to 18.
+2. Make the `key-rotate.sh` table, `KK_WEBHOOK_KEYS` and verdict-text edits, the `key-rotate.yml` option edit, and the `key-rotate-workflow.test.sh` pin edits.
+3. Add `--stage webhook-align` to `scripts/bootstrap-customer-github-app.sh`, with its test cases:
+   - zero secrets on argv or stdout
+   - tmpfs shredded on success and on error
+   - bounded 401 retry
+   - refuses when either Doppler read fails
+4. Update the runbook `key-rotation.md` table, order list and verdict rows, plus the `github-app.tf` comment.
+
+### Phase 6: ADR, C4, runbook, gates (brief item 4)
+
+1. ADR-350: set `status: accepted`, update the status note, and add `## Amendment 2026-12-17 (Wave 3B PR 2)` recording F1–F7 and the dogfood binding.
+2. C4 (`soleur:architecture` conventions):
+   - Read all three `.c4` files in full.
+   - Update the `api -> github` dual-App clause.
+   - Add the inbound `github -> api` webhook edge plus its `views.c4` include if it is not already rendered.
+   - Run `bash scripts/regenerate-c4-model.sh`, `npx vitest run test/c4-code-syntax.test.ts test/c4-render.test.ts`, and `bash plugins/soleur/test/c4-count-parity.test.sh`.
+3. Runbook `segment-b-takeover-offboarding.md`: add the bind and unbind steps. Run `python3 scripts/lint-infra-no-human-steps.py`.
+4. Run `soleur:gdpr-gate` on the diff at work Phase 2 exit (brief item 4) and record the output in the PR body.
+5. File the follow-up issues, each with a milestone and `Ref #13980`:
+   - fix the Doppler/GH-secret `NEXT_PUBLIC_GITHUB_APP_SLUG` value (F6b, operator)
+   - ops `github_webhook_secret` webhook-align parity (F7 dissent)
+   - the CPO follow-ups: eligibility before the GitHub redirect, a not-eligible `ReconnectNotice` variant, and the Partner #1 binding onboarding procedure, if the runbook step does not already cover it
+
+### Phase 7: Verification and ship
+
+Affected gates only. Never run a bare `test-all.sh`.
+
+- `cd apps/web-platform && npx vitest run` on the touched suites
+- `cd apps/web-platform && ./node_modules/.bin/tsc --noEmit`
+- `bash apps/web-platform/infra/key-rotate-workflow.test.sh`
+- `bash scripts/bootstrap-customer-github-app.test.sh`
+- `bun test plugins/soleur/test/terraform-target-parity.test.ts` (a `bun:test` suite)
+- the C4 suites
+- `python3 scripts/lint-infra-no-human-steps.py`
+
+After those pass, CI's required `test` check runs on the pushed head. Review must include `user-impact-reviewer`, `security-sentinel`, `observability-coverage-reviewer` and `test-design-reviewer`.
+
+## Production Envelope (deploy order)
+
+1. **Before merge (F1b / CPO C4, a GitHub consent screen):** install `soleur-customer` on jikig-ai with selected repositories (`jikig-ai/soleur` at minimum). This is GitHub's interactive install consent; no API creates an org installation. An agent can drive Playwright up to the consent click.
+2. **Merge, then automatic deploy.** No Terraform apply or Doppler write is required: the bindings env is absent, so the gate-a set is empty and only dogfood is bound.
+3. **After deploy:** the jikig-ai dogfood workspaces show the reconnect banner (C1). Reconnect goes through the existing flow (`detect-installation` → customer install), which rewrites `workspaces.github_installation_id` to the customer installation.
+4. **Verify:** the discoverability probe (below) returns `401` for an unsigned POST. A dogfood KB sync succeeds, and Better Stack shows `Minted installation token` with the customer `appId`.
+5. **Rollback:** revert the PR and redeploy. Ops installation `122213433` stays installed on jikig-ai throughout, so reverting restores the previous behavior. Workspaces that were already reconnected hold customer installation ids and need a reconnect back.
+
+## Infrastructure (IaC)
+
+### Terraform changes
+
+None functional. There is a comment-only edit on `doppler_secret.customer_github_app_webhook_secret` in `apps/web-platform/infra/github-app.tf`. `random_id.customer_github_webhook_secret` and its `doppler_secret` already exist (PR 1). No `-target=` additions are needed.
+
+### Apply path
+
+No apply. Rotation of the webhook secret becomes dispatchable through `key-rotate.yml` (targeted `-replace` → fleet redeploy → `owner_step_pending` naming `--stage webhook-align`).
+
+### Host fan-out
+
+None. There are no `terraform_data` provisioners.
+
+### Distinctness / drift safeguards
+
+- `CUSTOMER_GITHUB_APP_BINDINGS` (future Gate-A use) is deliberately **not** Terraform-managed. A Terraform variable or state would put partner identifiers in Tier-A-readable `terraform.tfstate` (ADR-241 R8 class). It is a Doppler prd entry written at Gate A per the runbook, and its committed half (`customer-bindings.json` register Record IDs) is PR-reviewed.
+- `CUSTOMER_GITHUB_APP_ID`/`_PRIVATE_KEY` custody is unchanged (PR 1, Guard 6).
+
+### Vendor-tier reality check
+
+GitHub Apps have no tier gate. Doppler secret count +0 in this PR.
+
+## Encryption Posture
+
+```yaml
+at_rest:
+  - store: "Doppler soleur/prd CUSTOMER_GITHUB_APP_WEBHOOK_SECRET; Doppler soleur-github-app/prd CUSTOMER_GITHUB_APP_PRIVATE_KEY (both pre-existing, PR 1)"
+    mechanism: "Doppler-managed secret store (unchanged); webhook-align tmpfs copy is 0600 and shredded on EXIT"
+    evidence: "scripts/bootstrap-customer-github-app.sh tmpfs + trap; ADR-241 D10 Tier-B project"
+    defends_against: "secret disclosure via disk remnants of the align stage"
+    does_not_defend: "a compromised Doppler read token for soleur/prd (webhook secret) — ADR-241 R8 residual #9277"
+    disclosed_as: "not-publicly-claimed"
+    live_verification: "bash scripts/bootstrap-customer-github-app.test.sh (tmpfs shred + zero-stdout cases)"
+in_transit:
+  - connection: "web app -> api.github.com with the customer App JWT / installation tokens (new identity on an existing connection class)"
+    tls: "TLS 1.2+ via Node fetch/undici to api.github.com (egress pinned by githubEgressUrl)"
+    cert_verification: on
+    does_not_defend: "a compromised customer PEM (mitigated by Tier-B custody + drift guard)"
+    disclosed_as: "not-publicly-claimed"
+  - connection: "GitHub -> https://app.soleur.ai/api/webhooks/github-customer (new ingress route on the existing Cloudflare-fronted origin)"
+    tls: "Cloudflare edge TLS to origin (same as /api/webhooks/github)"
+    cert_verification: on
+    does_not_defend: "payload authenticity — that is the HMAC-SHA256 check with CUSTOMER_GITHUB_APP_WEBHOOK_SECRET, not TLS"
+    disclosed_as: "not-publicly-claimed"
+```
+
+## Observability
+
+```yaml
+liveness_signal:
+  what: "GitHub webhook deliveries to /api/webhooks/github-customer answered 2xx (GET /app/hook/deliveries on the customer App) plus pino log lines github-customer-webhook {received|drop reason=unbound|signature-failed}"
+  cadence: "per delivery (event-driven); drift guard hourly for the App definition"
+  alert_target: "Sentry (signature failure, secret unset, InstallationNotBoundError mint refusals) + Better Stack Logs"
+  configured_in: "apps/web-platform/server/github-webhook-handler.ts; apps/web-platform/server/github/customer-bindings.ts"
+error_reporting:
+  destination: "Sentry via Sentry.captureMessage (secret unset / signature) and reportSilentFallback (mint refusal, bindings env malformed, slug fallback) — feature tags github-customer-webhook / github-app"
+  fail_loud: true
+failure_modes:
+  - mode: "CUSTOMER_GITHUB_APP_WEBHOOK_SECRET absent in the container"
+    detection: "handler factory secret read -> 500 + Sentry captureMessage op=secret appKind=customer (route layer)"
+    alert_route: "Sentry issue"
+  - mode: "Signature mismatch (rotation window before webhook-align, or forged delivery)"
+    detection: "verifySignature false -> 401 + Sentry op=signature appKind=customer (route layer)"
+    alert_route: "Sentry issue; key-rotate owner_step_pending issue names webhook-align"
+  - mode: "Customer-kind mint refused for an unbound installation (stale ops id, unbound third party)"
+    detection: "InstallationNotBoundError -> reportSilentFallback op=customer-installation-not-bound, debounced per installation (server layer)"
+    alert_route: "Sentry issue; ReconnectNotice banner in product (needsReconnect=true)"
+  - mode: "Customer credentials missing (CUSTOMER_GITHUB_APP_ID/PRIVATE_KEY) — e.g. Tier-B overlay failure"
+    detection: "AppCredentialsMissingError at call time -> reportSilentFallback op=app-credentials-missing kind=customer (server layer); never reads GITHUB_APP_*"
+    alert_route: "Sentry issue + drift guard ci/guard-broken half-provisioned issue"
+  - mode: "Bindings env malformed"
+    detection: "customer-bindings.ts parser -> empty gate-a set + reportSilentFallback op=bindings-malformed once per process"
+    alert_route: "Sentry issue"
+  - mode: "Unbound third-party deliveries"
+    detection: "log.info drop reason=unbound with numeric installationId only (route layer)"
+    alert_route: "Better Stack Logs (no page; expected traffic)"
+logs:
+  where: "Better Stack Logs (vector -> pino JSON from the web container); Sentry for errors"
+  retention: "Better Stack plan retention (90 days); Sentry 90 days"
+discoverability_test:
+  command: "curl -s -o /dev/null -w '%{http_code}' -X POST https://app.soleur.ai/api/webhooks/github-customer"
+  expected_output: "401"
+```
+
+## Architecture Decision (ADR/C4)
+
+### ADR
+
+- **Amend ADR-350** (no new ordinal, so the ordinal-collision gate does not apply):
+  - Flip `status: adopting` to `accepted` and rewrite the status note.
+  - Add `## Amendment 2026-12-17 (Wave 3B PR 2)`. It records the Gate-A binding set (split record, keys, dogfood account-id pin, empty gate-a set until the first executed register row), the three enforcement chokepoints, the hard cutover (no per-row kind), the slug literals, `webhook-align`, and the connect-page refusal state.
+- Add to `## Alternatives Considered`:
+  - per-workspace `github_app_kind` column: rejected, because it is a lasting privileged path and needs a migration plus an RPC change
+  - webhook-only allowlist: rejected, because LLM egress happens through token mints
+  - committing partner account ids: rejected, because the repo is public
+  - Supabase bindings table: rejected, because it is an unreviewed write surface
+
+### C4 views
+
+The work phase must READ `knowledge-base/engineering/architecture/diagrams/{model.c4,views.c4,spec.c4}` in full. Enumeration done at plan time:
+
+- **External human actors:**
+  - `founder` ("Founder / Operator") already covers both the operator and a Design Partner's founder, who uses the same app surface.
+  - An unbound third party who installs the public App is not a relationship we keep, because their deliveries are dropped before persistence.
+  - The other actors (`betaContact`, `emailSender`, `publicReader`, `supportUser`, `contributor`) are unaffected.
+  - No new actor.
+- **External systems:**
+  - `github` (modeled) carries both Apps.
+  - `doppler` (modeled) gains only a future container-env read of `CUSTOMER_GITHUB_APP_BINDINGS`.
+  - No new vendor.
+- **Containers / stores:**
+  - `api` (modeled).
+  - `processed_github_events` and `workspaces` get no schema change, and are written only for bound deliveries and binds.
+  - No new store.
+- **Relationships that change:**
+  - (1) The `api -> github` edge in `model.c4` (the "Workstream tab … Dual-App separation (ADR-350, adopting)" text) moves to `accepted` and gains "customer calls refuse installations outside the Gate-A binding set".
+  - (2) **Missing today:** an inbound `github -> api` webhook edge. A grep for `ADR-036` / `processed_github_events` in `model.c4` returns nothing. Add it for `/api/webhooks/github` (ops) and `/api/webhooks/github-customer` (customer, binding-gated): HMAC-verified, drop-before-dedup. Add a `views.c4` include if `api` and `github` are not already co-rendered.
+- **Cardinality phrases:** edge text must not move any count phrase that `c4-count-parity` gates. Evidence is a green run of `bash plugins/soleur/test/c4-count-parity.test.sh`, then `c4-code-syntax.test.ts` and `c4-render.test.ts`.
+
+### Sequencing
+
+The ADR flips to `accepted` in this PR because both flip conditions ADR-350 names ship here: fail-closed `appKind` routing and `/api/webhooks/github-customer`. Binding Partner #1 is a later runbook action, not an architecture change.
+
+## Guard Contract
+
+### Guard 1 — App credential isolation (no cross-App fallback)
+
+**Property.** Every App JWT and installation token is signed with the credentials of exactly the `AppKind` the caller passed. A missing credential for that kind throws; it never reads the other kind's env.
+
+**Assembly.** The chokepoint is `appCredentials(kind)` in `server/github/app-credentials.ts`. It is the only reader of the four env names except `probe-octokit.ts`, whose `createProbeOctokit` and `createAppJwtOctokit` are env-name-parameterized and used by the drift guard. Consumers: `github-app.ts` (`createAppJwt` → every JWT/mint/slug path) and `app-client.ts` (`createGitHubAppClient`). A source-scan census asserts that the set of non-test files reading `process.env.(GITHUB_APP_ID|GITHUB_APP_PRIVATE_KEY|CUSTOMER_GITHUB_APP_ID|CUSTOMER_GITHUB_APP_PRIVATE_KEY)` (comments stripped; bracket-access `process.env["…"]` included) equals `{app-credentials.ts, probe-octokit.ts, cron-github-app-drift-guard.ts}`.
+
+**Mutation matrix.**
+
+| # | Mutation | Must go RED |
+|---|---|---|
+| 1 | `appCredentials("customer")` falls back to `GITHUB_APP_ID` when `CUSTOMER_GITHUB_APP_ID` is unset | `app-credentials.test.ts` "customer missing → throws, never reads ops" |
+| 2 | `appCredentials("ops")` falls back to `CUSTOMER_*` (reverse direction) | `app-credentials.test.ts` reverse case |
+| 3 | `tokenCache` key drops the kind prefix (same installation id minted for both kinds) | `github-app-kind-isolation.test.ts` "ops-cached token never served to customer" |
+| 4 | A second reader of `process.env.GITHUB_APP_PRIVATE_KEY` is added in a new server file after the compliant first | source-scan census (set equality, not "≥ 1") |
+| 5 | The census scans 0 files (wrong root/glob: its own dispatch) | census floor: scanned-file count ≥ 200 and the reader set is non-empty |
+| 6 | `getAppSlug("customer")` returns `"soleur-ai"` through any fallback | `github-app-kind-isolation.test.ts` slug cases (GET /app 500, malformed slug) |
+| 7 | The natural repair: a caller on a customer-repo path (KB sync, workspace clone/push, `cc-dispatcher`, `/api/repo/*`, workstream) is flipped from `"customer"` to `"ops"` to get past an `InstallationNotBoundError` | caller-kind census in `github-app-kind-isolation.test.ts`. Every call site of a kind-taking function is classified by file into an explicit `OPS_CALLERS` allowlist (drift guard, ops-repo automation) or customer. A literal `"ops"` in a non-allowlisted file goes RED, and so does an unclassified call site |
+
+**Harness rows.** (H1) Suite edit: turn the per-test `delete process.env.CUSTOMER_GITHUB_APP_ID` into a no-op. Row 1's case must then go RED under `doppler run`, because `vi.unstubAllEnvs` does not clear inherited env (learning 2026-05-20). The suite also asserts the var is absent at case start. (H2) Must-PASS non-canonical: both kinds provisioned with DIFFERENT synthesized PEMs. Each JWT's `iss` equals its own kind's id.
+
+**Anchor.** The env names are fixed outside this diff by PR 1's Tier-B overlay (`ci-deploy.sh` `# >>> github-app-key-overlay >>>`) and by Guard 6 of `tests/scripts/test-infra-privileged-tier-census.sh`, both unchanged here.
+
+### Guard 2 — Gate-A binding gate (zero persistence, zero dispatch, zero mint for unbound)
+
+**Property.** For a customer-App installation outside the binding set, no code path writes to the DB (`processed_github_events`, `workspaces`), dispatches an Inngest event, or mints an installation token.
+
+**Assembly.** The predicate `assertCustomerInstallationBound` is enforced at every structural entry: (a) the customer webhook handler before `createServiceClient()`; (b) `app/api/repo/install` and `app/api/repo/setup` before the `github_installation_id` write; (c) the three customer-kind mints `generateInstallationToken`, `mintScopedInstallationToken`, `createGitHubAppClient`. Every agent/LLM path that reads repo content needs (c), and `cc-dispatcher` session start refuses on a (c) failure (Phase 3 step 4).
+
+**Mutation matrix.**
+
+| # | Mutation | Must go RED |
+|---|---|---|
+| 1 | Customer route moves the binding gate after `claimDedupRow` | `github-customer-route.test.ts` "unbound: zero supabase calls" (spies on `createServiceClient` and `.from`) |
+| 2 | Gate removed from `mintScopedInstallationToken` while kept on `generateInstallationToken` (second member) | `customer-bindings.test.ts` per-mint table: each of the 3 mints refuses unbound |
+| 3 | Gate trusts `body.installation.account.id` instead of `GET /app/installations/{id}` | route test: forged payload account id `145963795`, mocked GET returns another account → drop |
+| 4 | A lookup error, 404 or `suspended_at` is treated as bound (fail-open) | `customer-bindings.test.ts` 404/500/network/suspended → unbound |
+| 5 | The per-mint table iterates 0 rows (its own dispatch) | assert table length is exactly 3 and that each row's predicate spy recorded one call |
+| 6 | Install route performs the `workspaces` update, then refuses (ORDER) | `install-route.test.ts` asserts the update spy has 0 calls at the moment the 403 is built (spy checked inside the refusal path via call-order recording, not by final DB state) |
+| 7 | `cc-dispatcher` degrades to a token-less session on `InstallationNotBoundError` | dispatcher test: unbound → no spawn |
+
+**Harness rows.** (H1) Suite edit: the supabase mock's `.from` is not wired to the spy. A meta-assertion requires ≥ 1 recorded call on the BOUND fixture, so a dead spy turns row 1 RED, not green. (H2) Must-PASS non-canonical: a bound dogfood `push` with extra unknown payload fields and a mixed-case `repository.full_name` dispatches exactly one event.
+
+**Anchor.** Account id `145963795` is pinned in the committed JSON and re-checked by Guard 3. A gate-a binding needs BOTH a reviewed PR (record id) AND a prd secret entry. Neither alone binds.
+
+### Guard 3 — Bindings ⊆ executed register rows
+
+**Property.** Every `gate_a` record id in `customer-bindings.json` names a `customer-dpa-register.md` row whose status is `dpa-signed` or `active`. `internal_dogfood` holds exactly account id `145963795`.
+
+**Assembly.** The JSON and the register's markdown table, parsed by header name, plus the runtime filter in `customer-bindings.ts`. The filter discards any Doppler `CUSTOMER_GITHUB_APP_BINDINGS` record id absent from the JSON.
+
+**Mutation matrix.**
+
+| # | Mutation | Must go RED |
+|---|---|---|
+| 1 | `gate_a: ["R-0001"]` while the register has 0 executed rows | parity test |
+| 2 | A second `internal_dogfood` account id after the compliant first | parity test |
+| 3 | Register heading renamed, so the parser finds 0 rows (its own dispatch) | parity test requires the table header found AND frontmatter `executed_rows` == parsed executed count |
+| 4 | Doppler env maps a record id NOT in the JSON | `customer-bindings.test.ts` → unbound |
+
+**Harness rows.** (H1) Suite edit: point the parser at a fixture whose frontmatter disagrees with its table. Row 3's cross-check must go RED. (H2) Must-PASS non-canonical: a synthesized register fixture with one `active` row `R-TEST-1` and JSON `gate_a: ["R-TEST-1"]` passes (`cq-test-fixtures-synthesized-only`).
+
+**Anchor.** `customer-dpa-register.md` is an append-only legal register maintained under the CLO process, outside this guard's diff. Widening the gate-a set requires a reviewed register edit.
+
+### Guard 4 — Key-rotate enrollment (parity Guard 5, edited)
+
+**Property.** Every `random_id` in the web-platform HCL has a key-rotate disposition or an explicit out-of-scope listing, and `customer_github_webhook_secret` is now rotatable, not exempt.
+
+**Assembly.** The existing `keyRotateViolations` over `KR_GATE_TABLE` / `KK_COPIES` / HCL (logic unchanged), plus `key-rotate-workflow.test.sh` pins.
+
+**Mutation matrix.**
+
+| # | Mutation | Must go RED |
+|---|---|---|
+| 1 | Customer rows absent from `KR_GATE_TABLE` with the exemption removed | `undisposed-random_id:customer_github_webhook_secret` |
+| 2 | Rows present, `KK_COPIES` entry missing | `copies-count:customer_github_webhook_secret` |
+| 3 | `key-rotate.yml` option added, `KK_KEYS` not | workflow suite A-series options pin |
+| 4 | Customer `owner_step_pending` text omits `--stage webhook-align` | new C6.10-twin row |
+| 5 | Customer key added to `KK_NO_REDEPLOY_KEYS` (prd key would skip redeploy) | existing B40-series invariant (prd key in the no-redeploy set refuses) |
+
+**Harness rows.** (H1) The existing parser-floor row (`< 10 resources`) remains the vacuity row. (H2) The existing must-PASS fixture with unrelated resources plus a prose mention stays green.
+
+**Anchor.** The HCL resource set in `github-app.tf` (PR 1, reviewed) is the independent side. The table cannot drop a resource the HCL declares.
+
+### Guard 5 — Release-build slug pin
+
+**Property.** A release build can never inline the ops slug as the customer install slug.
+
+**Assembly.** `.github/workflows/reusable-release.yml` build-args, the only build source of `NEXT_PUBLIC_GITHUB_APP_SLUG` (`Dockerfile` only declares the ARG).
+
+**Mutation matrix.**
+
+| # | Mutation | Must go RED |
+|---|---|---|
+| 1 | Build-arg reverts to `${{ secrets.NEXT_PUBLIC_GITHUB_APP_SLUG }}` | `release-customer-app-slug-pin.test.ts` |
+| 2 | Build-arg set to `soleur-ai` | same |
+| 3 | A second `NEXT_PUBLIC_GITHUB_APP_SLUG=` occurrence elsewhere in the workflow with another value (second member) | test asserts EVERY occurrence equals `soleur-customer` and the count is ≥ 1 |
+
+**Harness rows.** (H1) If the workflow path is wrong, the 0-occurrence floor fails. (H2) Must-PASS: whitespace around `=` still parses.
+
+**Anchor.** The live App slug (`GET /app` → `soleur-customer`) is re-read hourly by `cron-github-app-drift-guard.ts`, outside the repo.
+
+## Scope Check
+
+### Ask Mapping
+
+| Brief ask | Plan items |
+|---|---|
+| 1. Fail-closed `appKind` runtime split, no silent fallback either way | Phase 2; `app-credentials.ts`; required `kind` positional; kind-partitioned `tokenCache`/`cachedSlug`; F6 slug fallbacks; Guard 1, Guard 5 |
+| 2. `/api/webhooks/github-customer` verifying `CUSTOMER_GITHUB_APP_WEBHOOK_SECRET` with a fail-closed binding allowlist: zero persistence and zero LLM egress for unbound | Phases 3 and 4; shared handler factory; `customer-bindings.ts`/`.json`; three chokepoints (webhook, bind routes, customer mints); `cc-dispatcher` refuse; Guards 2 and 3. Note: "zero LLM egress" cannot be met at the webhook alone, because agent sessions reach repo content via token mints. That is why the gate also sits on the mints (CTO F2). |
+| 3. Drop the parity exemption; enroll the secret in `key-rotate.sh` | Phase 5; parity test row count 16→18; `KR_GATE_TABLE`/`KK_*`; `key-rotate.yml`; workflow test pins; `--stage webhook-align`; Guard 4 |
+| 4. `soleur:gdpr-gate` on the diff; ADR-350 `adopting`→`accepted` | Phase 6 steps 1 and 4; plan-time gate run below; ADR amendment + C4 edges |
+
+### Plan-Item Provenance
+
+| Item | Provenance |
+|---|---|
+| Install/setup route refusal (chokepoint b) | inferred, from ask 2: a bind route that writes an unbound installation id is DB persistence for an unbound installation, and then feeds the mint path |
+| Customer-mint gate (chokepoint c) | inferred, from ask 2 ("zero LLM egress"); CTO F2 |
+| `resolveNeedsReconnect` change (C1) | inferred, from ask 1: a hard cutover without a user-visible signal strands dogfood workspaces silently (CPO C1) |
+| Connect-page refusal state + F6a literal (C3) | inferred, from ask 2: a refusal the user cannot read is a dead end; CTO ruling (a) |
+| `--stage webhook-align` | inferred, from ask 3: rotation enrollment without an agent-runnable GitHub-side re-align leaves a manual step (`hr-never-label-any-step-as-manual-without`); CTO F7 |
+| C4 inbound webhook edge | inferred, from ask 4: flipping the ADR to `accepted` requires the model to show the edge the ADR governs |
+| Runbook bind/unbind steps | inferred, from ask 2: the allowlist has no documented way to add an entry otherwise |
+
+### Split Assessment
+
+The diff crosses the file-count threshold (about 40 files with tests). Single PR, recorded as decision row "Split assessment" (operator scope, pending-assumed). Reasons:
+
+- Asks 1 and 2 are not separable safely. An `appKind` split without the binding gate would let any public installer of `soleur-customer` mint tokens. A gate without the split has no customer kind to gate.
+- Ask 3 depends on ask 2's route existing: rotating a secret that no route verifies is a no-op.
+- Ask 4 flips the ADR only when both flip conditions ship.
+
+Splitting would land an intermediate state that is either fail-open or meaningless.
+
+## Acceptance Criteria
+
+Pre-merge (all checked in CI or by the named command):
+
+- [ ] AC1 (ask 1): `appCredentials("customer")` throws when `CUSTOMER_GITHUB_APP_ID` or `CUSTOMER_GITHUB_APP_PRIVATE_KEY` is unset, even when the `GITHUB_APP_*` pair is set, and the reverse holds. Evidence: `app-credentials.test.ts` green, Guard 1 rows 1–2.
+- [ ] AC2 (ask 1): every exported credential-reading function in `github-app.ts` and `app-client.ts` takes a required leading `kind: AppKind`, and `cd apps/web-platform && ./node_modules/.bin/tsc --noEmit` is clean. The source-scan census of env readers equals the three-file set (Guard 1 row 4).
+- [ ] AC3 (ask 1): `tokenCache` and `cachedSlug` are partitioned by kind (Guard 1 row 3). `getAppSlug("customer")` never returns `soleur-ai` (Guard 1 row 6).
+- [ ] AC4 (ask 2): `POST /api/webhooks/github-customer` returns 401 for a bad or missing signature computed with any secret other than `CUSTOMER_GITHUB_APP_WEBHOOK_SECRET`. That includes a body signed with the ops `GITHUB_APP_WEBHOOK_SECRET`.
+- [ ] AC5 (ask 2): for an unbound installation, the customer route returns `200 { received: true }` with zero `createServiceClient()` calls, zero Inngest sends and no payload content in logs (Guard 2 rows 1, 3, 4).
+- [ ] AC6 (ask 2): all three customer-kind mints refuse an unbound installation with `InstallationNotBoundError` (Guard 2 rows 2, 5). `cc-dispatcher` refuses the session (Guard 2 row 7).
+- [ ] AC7 (ask 2): `/api/repo/install` and `/api/repo/setup` return `403 { code: "installation_not_bound" }` before any `workspaces` write (Guard 2 row 6).
+- [ ] AC8 (C3): the connect page renders the not-bound refusal copy on a 403 `installation_not_bound`, with no "Resume on GitHub". Other failures still render the interrupted state. The wireframe `.pen` is committed under `knowledge-base/product/design/onboarding/` and referenced in `tasks.md`.
+- [ ] AC9 (C1): `resolveNeedsReconnect` returns `true` for a ready workspace whose installation is not customer-bound.
+- [ ] AC10 (Guard 3): the bindings-register parity test passes; `gate_a` is empty and `internal_dogfood` is exactly `[145963795]`.
+- [ ] AC11 (ask 3): `random_id.customer_github_webhook_secret` is absent from `KR_OUT_OF_SCOPE_RANDOM_IDS`. `bun test plugins/soleur/test/terraform-target-parity.test.ts` is green with `rows.length` 18. `bash apps/web-platform/infra/key-rotate-workflow.test.sh` is green with the updated pins.
+- [ ] AC12 (ask 3): `scripts/bootstrap-customer-github-app.sh --stage webhook-align` exists, and `bash scripts/bootstrap-customer-github-app.test.sh` covers no secrets on argv or stdout, tmpfs cleanup and the refusal paths.
+- [ ] AC13 (ask 4): ADR-350 frontmatter reads `status: accepted` with the dated amendment. The C4 suites (`c4-count-parity`, `c4-code-syntax`, `c4-render`) are green.
+- [ ] AC14 (ask 4): `soleur:gdpr-gate` ran on the diff at work Phase 2 exit, and its output is in the PR body.
+- [ ] AC15 (Guard 5): every `NEXT_PUBLIC_GITHUB_APP_SLUG=` build-arg in `reusable-release.yml` equals `soleur-customer`.
+- [ ] AC16: the existing `github-route.test.ts` (ops webhook) passes unmodified after the handler-factory extraction.
+- [ ] AC17 (operator, blocks PR-ready per `wg-block-pr-ready-on-undeferred-operator-steps`): `soleur-customer` is installed on jikig-ai with `jikig-ai/soleur` selected. Verified by the Phase 0 step 3 `gh api` read; decision row F1b.
+- [ ] AC18 (CPO C2): the one unverified prod workspace is classified (`account.type` and dogfood or not), and the result is recorded in the PR body without logins.
+
+Post-merge (verified by `soleur:postmerge`):
+
+- [ ] AC19: an unsigned `curl -X POST https://app.soleur.ai/api/webhooks/github-customer` returns `401`.
+- [ ] AC20: after the dogfood reconnect, Better Stack shows `Minted installation token` with the customer `appId` for jikig-ai's installation, and a dogfood KB sync succeeds.
+
+## Domain Review
+
+**Domains relevant:** Engineering, Legal, Product, Operations
+
+### Engineering
+
+**Status:** reviewed
+**Assessment:** CTO rulings F1–F7 and C3 (2026-12-17), all recorded in `decision-challenges.md`. Key points:
+
+- hard cutover with no per-row kind column;
+- Gate-A binding set split between a committed JSON (record ids, dogfood account id) and a prd Doppler map;
+- the account id is read only from `GET /app/installations/{id}`;
+- three chokepoints;
+- a shared webhook handler factory;
+- a required positional `kind`;
+- slug literals in place of the GH secret;
+- agent-runnable `webhook-align`.
+
+The CTO verified live state read-only: the App metadata, that `soleur-customer` is not installed on jikig-ai, 5 prod workspace rows with an installation id (4 on ops installation 122213433), that the repo is public, and the org id.
+
+### Legal
+
+**Status:** reviewed (carry-forward)
+**Assessment:** Carried forward from the brainstorm's CLO assessment, and the plan-time `soleur:gdpr-gate` run below. ADR-030 Approach A / CLO C3 requires that the customer surface never holds `administration:write`/`secrets:write`; Guard 1 enforces this mechanically. Gate-A requires an executed register row before any partner binding; Guard 3 enforces it against `customer-dpa-register.md` (executed_rows: 0). Executing Partner #1's Agreement and DPA is out of scope.
+
+### Operations
+
+**Status:** reviewed (carry-forward)
+**Assessment:** Carried forward from the brainstorm and PR 1's runbook (`segment-b-takeover-offboarding.md`). This PR changes no IaC and writes no Doppler value. The one consent-gated step is GitHub's interactive install screen for `soleur-customer` on jikig-ai (F1b), which blocks PR-ready. Rotation of the customer webhook secret becomes agent-runnable end to end via `key-rotate.sh` and `--stage webhook-align`.
+
+### Product/UX Gate
+
+**Tier:** blocking (mechanical UI-surface override: `app/(auth)/connect-repo/page.tsx` and `components/connect-repo/*.tsx` in `## Files to Edit`)
+**Decision:** reviewed
+**Agents invoked:** soleur:product:cpo, soleur:product:spec-flow-analyzer, soleur:product:design:ux-design-lead
+**Skipped specialists:** none
+**Pencil available:** yes (`connect-repo-installation-not-bound.pen`, 20,568 bytes, 2 frames, staged)
+
+#### Findings
+
+The CPO signed off with conditions:
+
+- **C1:** `needsReconnect` must flip for workspaces whose mints are refused. Folded into Phase 3 step 6 and AC9.
+- **C2:** classify the unknown workspace's owner before merge. Phase 0 step 1 and AC18.
+- **C3:** truthful typed refusal on the connect page. CTO ruling (a), Phase 3 step 3, AC8.
+- **C4:** install `soleur-customer` on jikig-ai before deploy, then reconnect the 4 dogfood workspaces. Production Envelope step 1 and AC17.
+
+**Product consequence, stated plainly:** with open signup and zero executed Gate-A partners, this PR closes GitHub repo connection to everyone except jikig-ai dogfood. New signups who try to connect a repo see the refusal state. This is the intended Approach A posture (ADR-350, roadmap T2: white-glove Gate-A onboarding). Decision row C3a records it as operator scope, pending-assumed: proceed.
+
+CPO follow-ups, to be filed in work Phase 6:
+
+- an eligibility check before the GitHub redirect, so a non-partner never installs the App;
+- a not-eligible `ReconnectNotice` variant;
+- Partner #1 binding onboarding, if the runbook step does not cover it.
+
+#### Wireframe
+
+Headless pipeline arm: no review pause. Wireframes are ready for async review at `knowledge-base/project/specs/feat-one-shot-wave-3b-pr2-customer-app-runtime/design/`. Work Phase 0 step 0 moves them to `knowledge-base/product/design/onboarding/connect-repo-installation-not-bound/`. The PNG exports are gitignored at the specs path, so they become committable only after that move.
+
+Two frames:
+
+- **Frame A, the new refusal.** A copy-only `FailedState` variant: same 512px column, XCircle icon and "What you can do" card.
+  - Headline: "Repo connection isn't available for your account yet".
+  - The server message goes in the body slot.
+  - Three numbered steps: the App is still installed and how to uninstall it; apply to become a design partner; already a partner, email `hello@soleur.ai`.
+  - Gold button "Apply to be a design partner". Outlined button "Remove app on GitHub", linking to `https://github.com/settings/installations` in a new tab.
+  - No "Resume on GitHub" and no "Try Again".
+- **Frame B.** The existing interrupted state, unchanged, for the comparison.
+
+Implementation consequences from the wireframe:
+
+1. `FailedState` hardcodes its outlined "GitHub Status Page" button. Add an optional `secondaryCta` field to the copy object; when it is absent, today's button stays. Also add a `link` primary action next to retry, reinstall, choose and switch. These are data changes, not structural ones.
+2. Render the server message in the body slot. Do NOT pass it as `errorMessage`, which would also show the "Error details (for support)" block and repeat the body.
+3. The apply form lives on the marketing site, at `https://soleur.ai/pricing/#apply`: the `apply-section` in `plugins/soleur/docs/pages/pricing.njk`. `https://soleur.ai/apply/` returns 404, so the button must use the absolute pricing anchor.
+4. Copy term: decision row C3b ("design partner" vs. the brand guide's public "Beta Tester").
+
+## GDPR Gate (plan-time, Phase 2.7)
+
+**This is not legal review. Findings are heuristic. Consult `soleur:legal:clo` + `soleur:legal:legal-compliance-auditor` before merging.**
+
+Scope: this plan. Regulated-path matches among the planned files:
+
+- `app/api/webhooks/github-customer/route.ts` (new)
+- `app/api/webhooks/github/route.ts`
+- `app/api/repo/install/route.ts`
+- `app/api/repo/setup/route.ts`
+
+No migration, no `.sql` and no new column, so `GDPR-Art-6`, `GDPR-Art-5e`, `GDPR-Art-17`, `GDPR-Art-17-caller` and `GDPR-Art-9` do not fire. Corpus is 10 days stale, under the 30-day banner threshold.
+
+### `GDPR-Chapter-V` — GitHub DPA row scope covers operator installations only
+
+**Severity:** Important
+**Article:** GDPR Art. 28(3), Art. 44–46
+**Location:** plan section `## Files to Create` (customer webhook route, `customer-bindings.ts`); `knowledge-base/legal/compliance-posture.md` Vendor DPAs, row "GitHub Inc"
+**Pattern matched:** new ingress of a non-EEA vendor's payloads (`/api/webhooks/github-customer`) with the vendor row at status `PENDING`. Its scope text reads "Sub-processor for operator GitHub App installations".
+**Why this matters:** after this PR, GitHub delivers Design Partner (customer) repository events and serves customer installation tokens. The vendor is not new, but the data subjects are: the partner's contributors (commit author emails, issue bodies). The register row describes only operator installations and is still `PENDING`.
+**What to do:** at work Phase 6, widen the row's scope cell to name customer-App installations (`soleur-customer`, gated by the Gate-A binding set), and keep the status truthful. Binding a partner stays blocked on Gate A, which already requires an executed DPA. Route through `soleur:legal:clo` if the row's status needs to change.
+
+### `AP` (Suggestion) — log minimisation on dropped deliveries
+
+**Severity:** Suggestion
+**Article:** Art. 5(1)(c), Art. 25
+**Location:** Phase 4 step 2
+**Pattern matched:** webhook drop path logging
+**Why this matters:** an unbound installer's org login and repo names are personal or confidential data of a party we have no agreement with.
+**What to do:** already prescribed. The drop log carries only `{ deliveryId, githubEvent, installationId, reason }`. Guard 2 row 3's route test should also assert that the logger spy received no `account`/`repository` keys.
+
+### `DL` (Suggestion) — Doppler binding map holds partner account identifiers
+
+**Severity:** Suggestion
+**Article:** Art. 5(1)(e), Art. 30
+**Location:** `CUSTOMER_GITHUB_APP_BINDINGS` (prd, absent in this PR)
+**Pattern matched:** new identifier store
+**Why this matters:** a GitHub `User`-type account id identifies a natural person. The map must be pruned on offboarding.
+**What to do:** the runbook's unbind step (Phase 6 step 3) removes the Doppler entry and the JSON record id in the same offboarding. The Doppler vendor row already covers secret storage.
+
+`gdpr-gate: path scan complete — 4 examined, 4 matched` (counts of planned regulated paths).
+
+## Test Scenarios
+
+| # | Suite | Scenario | Expect |
+|---|---|---|---|
+| T1 | `app-credentials.test.ts` | customer env unset, ops env set | throws; never reads `GITHUB_APP_*` |
+| T2 | `app-credentials.test.ts` | ops env unset, customer set | throws |
+| T3 | `app-credentials.test.ts` | both set, different synthesized PEMs | each JWT `iss` equals its own id |
+| T4 | `github-app-kind-isolation.test.ts` | same installation id minted under both kinds | two distinct cache entries; ops token never returned for customer |
+| T5 | `github-app-kind-isolation.test.ts` | `GET /app` 500 / malformed slug for customer | `"soleur-customer"` constant plus a Sentry mirror; never `soleur-ai` |
+| T6 | `github-app-kind-isolation.test.ts` | source-scan census | reader set equals the three files; scanned ≥ 200 files |
+| T7 | `customer-bindings.test.ts` | dogfood account `145963795` | bound |
+| T8 | `customer-bindings.test.ts` | lookup 404 / 500 / network error / `suspended_at` | unbound |
+| T9 | `customer-bindings.test.ts` | Doppler map has a record id absent from the JSON | unbound |
+| T10 | `customer-bindings.test.ts` | each of 3 mints, unbound | `InstallationNotBoundError`; table length 3 |
+| T11 | `customer-bindings.test.ts` | negative cache expiry, then the binding is added | bound after TTL |
+| T12 | `customer-bindings-register-parity.test.ts` | `gate_a` has an id with no executed register row | RED |
+| T13 | `customer-bindings-register-parity.test.ts` | synthesized register with one `active` row, matching JSON | PASS |
+| T14 | `github-customer-route.test.ts` | ops-secret signature | 401 |
+| T15 | `github-customer-route.test.ts` | valid signature, unbound | 200; zero `createServiceClient`/`.from`/Inngest calls; log has no account or repo keys |
+| T16 | `github-customer-route.test.ts` | forged payload account id `145963795`, GET returns another account | dropped |
+| T17 | `github-customer-route.test.ts` | bound dogfood `push` with extra fields | exactly one dispatch |
+| T18 | `github-customer-route.test.ts` | bound, event `installation_repositories` (not in table) | acknowledged, dropped pre-DB |
+| T19 | `github-route.test.ts` (existing) | unchanged | green after the factory extraction |
+| T20 | `install-route.test.ts` | unbound installation | 403 `installation_not_bound`; update spy 0 calls at refusal |
+| T21 | `setup-route.test.ts` | unbound installation | 403 before the write |
+| T22 | `connect-repo-not-bound-state.test.tsx` | install POST returns 403 `installation_not_bound` | refusal copy, `/apply` link, settings link; no "Resume on GitHub" |
+| T23 | `connect-repo-not-bound-state.test.tsx` | install POST returns 500 | interrupted state unchanged |
+| T24 | `repo-status.test.ts` | ready workspace, installation not bound | `needsReconnect: true` |
+| T25 | `cc-dispatcher` test | mint throws `InstallationNotBoundError` | no session spawn |
+| T26 | `session-sync` / `cron-workspace-sync-health` tests | unbound workspace | typed skip; one breadcrumb; no per-tick Sentry error |
+| T27 | `release-customer-app-slug-pin.test.ts` | every build-arg occurrence | equals `soleur-customer`; count ≥ 1 |
+| T28 | `terraform-target-parity.test.ts` | exemption removed, rows added | green; mutation rows from Guard 4 go RED |
+| T29 | `key-rotate-workflow.test.sh` | updated pins (B14, C2.14b, options) | green |
+| T30 | `bootstrap-customer-github-app.test.sh` | `--stage webhook-align` | no secret on argv or stdout; tmpfs shredded on success and error; bounded 401 retry; refusal when a Doppler read fails |
+
+## Sharp Edges
+
+- **User-Brand Impact is filled, and the threshold is `single-user incident`.** `requires_cpo_signoff: true`; the CPO signed off with conditions C1–C4. Review must include `user-impact-reviewer`.
+- **Deploy-ordering hazard.** If the PR merges before `soleur-customer` is installed on jikig-ai (F1b), every dogfood KB sync and Concierge session refuses until that install and a reconnect. AC17 blocks PR-ready on it.
+- **Stale ops installation ids keep receiving ops-route events.** After deploy, the 4 dogfood rows still hold ops installation `122213433` until reconnect. The ops webhook route dispatches events for them, while the customer mints refuse. The reconnect banner (C1) is the user-visible signal; no data is written for unbound customer installs.
+- **`cc-dispatcher` degrade risk.** Any branch that continues a session without a token after a mint failure still has an on-disk clone, and that clone can reach the LLM. Phase 3 step 4 must read the code, not assume it refuses. T25 pins the refusal.
+- **`vi.unstubAllEnvs` does not clear inherited env under `doppler run`.** Credential-isolation tests must delete the variable and assert its absence at case start (Guard 1 H1).
+- **Negative-cache TTL vs. partner onboarding.** A partner who installs before their binding lands is refused until the negative-cache TTL expires. Keep it short (minutes), and the runbook bind step says so.
+- **#14308 rebase overlap.** It also edits `terraform-target-parity.test.ts`. Keep this PR's edit to the exemption line plus the row count, and rebase on whichever lands second.
+- **Public repo.** Only the jikig-ai org id is committed. Partner account and installation ids live only in prd Doppler.
+- **Fail-closed repairs must also be refused** (`plan-sharp-edges.md`, #7453). The one-line repairs a stuck agent would type, and what refuses each:
+  - flip a call site to `"ops"`: refused by Guard 1 row 7, the caller-kind census;
+  - add a record id to `gate_a`: refused by Guard 3 unless an executed register row exists;
+  - add a second `internal_dogfood` id: refused by Guard 3 row 2;
+  - set `CUSTOMER_GITHUB_APP_BINDINGS` with an id absent from the JSON: refused by Guard 3 row 4;
+  - export `CUSTOMER_GITHUB_APP_ID=$GITHUB_APP_ID`: not refused by code. It would make the customer kind mint with the ops App, so the drift guard's hourly `GET /app` per kind (`cron-github-app-drift-guard.ts`) is the detector, and the work phase must confirm it compares the id to the expected slug per kind.
+- **Legal sweep for the ADR status flip** (`plan-sharp-edges.md`, #9094). Checked at plan time: `knowledge-base/legal/` has no future-tense or NOT-YET-ACTIVE claim about the dual-App mechanism. `segment-b-design-partner-agreement-draft.md` already describes a "scoped GitHub App installation", which matches the customer App. The work phase re-runs `grep -rn -i 'github app' knowledge-base/legal/` after the ADR edit.
+- **Typecheck command.** Use `cd apps/web-platform && ./node_modules/.bin/tsc --noEmit`. The root has no npm workspaces, so the `npm run -w` form aborts.
+- **Wireframe location.** The `.pen` was produced under the specs directory because of the planning-phase write constraint. Work Phase 0 step 0 moves it into `knowledge-base/product/design/onboarding/`. Do not leave it under specs, or the archive step will bury it.
