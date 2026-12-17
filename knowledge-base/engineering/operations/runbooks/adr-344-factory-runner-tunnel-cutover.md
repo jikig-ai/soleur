@@ -533,6 +533,7 @@ leave a public route to the hostname without its Access application.
    ```bash
    TEARDOWN_MODE=staging_sink   # after §8 retirement: the refusing mode #14327 defines, never staging_sink
    ```
+
 2. **Revoke runner-held credentials** by lowering to `runner_stage=host`, which deletes the A3 resources (the runner
    Doppler config secret and its scoped Doppler service token). Revoke the repository credentials in #14326's
    credential inventory in the same step, through IaC where #14326 manages them.
