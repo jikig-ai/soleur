@@ -14,7 +14,7 @@ import { z } from "zod/v4";
 import { createChildLogger } from "./logger";
 import { reportSilentFallback } from "./observability";
 import { readAppId } from "./github/app-private-key";
-import { isRetryable, delay } from "./github-retry";
+import { isRetryable, delay, MAX_RETRIES, BASE_DELAY_MS } from "./github-retry";
 import { githubEgressUrl } from "./github-url";
 
 const log = createChildLogger("github-app");
@@ -50,11 +50,22 @@ interface InstallationAccount {
   type: string; // "User" or "Organization"
 }
 
-interface VerifyResult {
-  verified: boolean;
-  error?: string;
-  status?: number; // HTTP status to return to client
-}
+/**
+ * Result of {@link verifyInstallationOwnership}. Every refusal carries the one
+ * shared 403 body and every upstream fault the one shared 502 body, so the
+ * bodies are deep-equal by construction. The reason is logged inside the
+ * function and never returned.
+ */
+export type VerifyResult =
+  | { verified: true }
+  | { verified: false; status: 403 | 502; error: string };
+
+/** The one body every installation-ownership refusal returns (403). */
+export const INSTALLATION_REFUSAL_ERROR =
+  "This GitHub installation can't be connected to your account.";
+/** The one body every installation-ownership upstream fault returns (502). */
+export const INSTALLATION_FAULT_ERROR =
+  "Couldn't verify the GitHub installation right now. Please retry.";
 
 class InstallationError extends Error {
   constructor(
@@ -252,7 +263,15 @@ async function githubFetch(
   // (server/github-url.ts › githubEgressUrl, which also mirrors the refusal to
   // pino + Sentry so this arm shares the url-refused liveness signal).
   url = githubEgressUrl(url, "github-app");
-  const { timeoutMs, ...rest } = options;
+  // An optional caller `signal` (e.g. a per-request deadline shared by every
+  // GitHub check in one request) is combined with the per-call timeout, so
+  // either one aborts the request. Existing callers pass no signal and keep
+  // the timeout-only behaviour.
+  const { timeoutMs, signal: callerSignal, ...rest } = options;
+  const timeoutSignal = AbortSignal.timeout(timeoutMs ?? GITHUB_FETCH_TIMEOUT_MS);
+  const signal = callerSignal
+    ? AbortSignal.any([callerSignal, timeoutSignal])
+    : timeoutSignal;
   // The initial request URL is egress-pinned to https://api.github.com by
   // githubEgressUrl above (throws on any other origin), so alert #268 is a
   // false positive — the query cannot model a throwing hostname pin as a
@@ -261,7 +280,7 @@ async function githubFetch(
   // codeql[js/request-forgery]
   const response = await fetch(url, {
     ...rest,
-    signal: AbortSignal.timeout(timeoutMs ?? GITHUB_FETCH_TIMEOUT_MS),
+    signal,
     headers: {
       Accept: "application/vnd.github+json",
       "X-GitHub-Api-Version": "2022-11-28",
@@ -275,19 +294,53 @@ async function githubFetch(
 // Installation account lookup
 // ---------------------------------------------------------------------------
 
+const InstallationSuspendedAtSchema = z.string().nullable().optional();
+
+interface InstallationDetails {
+  account: InstallationAccount;
+  /** Raw `suspended_at` when it parsed; `null` when absent or null. */
+  suspendedAt: string | null;
+  /**
+   * True when `suspended_at` is a timestamp OR does not parse. The new
+   * authorization checks treat an unparseable value as suspended.
+   */
+  suspended: boolean;
+}
+
 /**
- * Fetch the account (user or org) that owns a GitHub App installation.
- * Used by verifyInstallationOwnership and createRepo to determine
- * whether the installation is on a user account or an organization.
+ * Fetch an installation (GET /app/installations/{id}, App JWT) and return its
+ * account plus suspension state. Non-exported: `getInstallationAccount` keeps
+ * its exported type for its existing callers.
+ *
+ * `opts.retry` routes the read through `fetchWithTransientRetry` (5xx / network
+ * retried, redirects not followed) for the authorization checks; without it
+ * the read is the single fetch `getInstallationAccount` has always made.
+ * Throws `InstallationError` (NOT_FOUND / NO_ACCOUNT / FETCH_FAILED); any other
+ * throw (network, abort, JWT signing) propagates.
  */
-export async function getInstallationAccount(
+async function getInstallationDetails(
   installationId: number,
-): Promise<InstallationAccount> {
-  const jwt = createAppJwt();
-  const response = await githubFetch(
-    `${GITHUB_API}/app/installations/${installationId}`,
-    { headers: { Authorization: `Bearer ${jwt}` } },
-  );
+  opts: { signal?: AbortSignal; retry?: boolean } = {},
+): Promise<InstallationDetails> {
+  const url = `${GITHUB_API}/app/installations/${installationId}`;
+  let response: Response;
+  if (opts.retry) {
+    const res = await fetchWithTransientRetry(
+      url,
+      () => ({ headers: { Authorization: `Bearer ${createAppJwt()}` } }),
+      { signal: opts.signal },
+    );
+    if (res === "exhausted") {
+      throw new InstallationError("Failed to fetch installation: exhausted", "FETCH_FAILED");
+    }
+    response = res;
+  } else {
+    const jwt = createAppJwt();
+    response = await githubFetch(url, {
+      headers: { Authorization: `Bearer ${jwt}` },
+      ...(opts.signal ? { signal: opts.signal } : {}),
+    });
+  }
 
   if (!response.ok) {
     if (response.status === 404) {
@@ -301,6 +354,7 @@ export async function getInstallationAccount(
 
   const data = (await response.json()) as {
     account?: InstallationAccount;
+    suspended_at?: unknown;
   };
   if (!data.account?.login) {
     throw new InstallationError("Installation has no account", "NO_ACCOUNT");
@@ -311,72 +365,125 @@ export async function getInstallationAccount(
       "NO_ACCOUNT",
     );
   }
-  return data.account;
+  const parsedSuspendedAt = InstallationSuspendedAtSchema.safeParse(data.suspended_at);
+  const suspendedAt = parsedSuspendedAt.success ? (parsedSuspendedAt.data ?? null) : null;
+  return {
+    account: data.account,
+    suspendedAt,
+    suspended: !parsedSuspendedAt.success || suspendedAt !== null,
+  };
+}
+
+/**
+ * Fetch the account (user or org) that owns a GitHub App installation.
+ * Used by verifyInstallationOwnership and createRepo to determine
+ * whether the installation is on a user account or an organization.
+ */
+export async function getInstallationAccount(
+  installationId: number,
+): Promise<InstallationAccount> {
+  return (await getInstallationDetails(installationId)).account;
 }
 
 // ---------------------------------------------------------------------------
 // Installation ownership verification
 // ---------------------------------------------------------------------------
 
+type VerifyRefusalReason =
+  | "not-found"
+  | "no-account"
+  | "invalid-login"
+  | "suspended"
+  | "org-not-member"
+  | "personal-not-owner";
+type VerifyFaultReason =
+  | "installation-fetch-failed"
+  | "token-mint-failed"
+  | "membership-indeterminate";
+
 /**
- * Verify that a GitHub App installation belongs to the expected user.
- * Calls GET /app/installations/{id} with the App JWT and compares
- * account.login against the expected GitHub username.
+ * Verify that a GitHub App installation belongs to the expected user:
+ * GET /app/installations/{id} (App JWT), then either a case-insensitive
+ * account-login match (personal) or a confirmed org membership (org).
+ *
+ * Contract (authorization hardening on the repo-setup path):
+ *   - a suspended installation is refused before any token mint;
+ *   - every refusal returns the one {@link INSTALLATION_REFUSAL_ERROR} 403 body,
+ *     every upstream fault the one {@link INSTALLATION_FAULT_ERROR} 502 body;
+ *   - the reason is logged here only (warn for refusals, error + a message-path
+ *     Sentry event for faults) and never returned;
+ *   - it never throws.
  */
 export async function verifyInstallationOwnership(
   installationId: number,
   expectedLogin: string,
 ): Promise<VerifyResult> {
-  let account: InstallationAccount;
-  try {
-    account = await getInstallationAccount(installationId);
-  } catch (err) {
-    if (err instanceof InstallationError) {
-      if (err.code === "NOT_FOUND") {
-        return { verified: false, error: "Installation not found", status: 404 };
-      }
-      if (err.code === "NO_ACCOUNT") {
-        return { verified: false, error: "Installation has no account", status: 502 };
-      }
-    }
-    log.error(
-      { installationId, err },
-      "GitHub API error during installation verification",
-    );
-    return { verified: false, error: "Failed to verify installation", status: 502 };
-  }
-
-  // Organization installations: verify the user is a member of the org.
-  if (account.type === "Organization") {
-    const token = await generateInstallationToken(installationId);
-    const memberResponse = await githubFetch(
-      `${GITHUB_API}/orgs/${account.login}/members/${expectedLogin}`,
-      { headers: { Authorization: `token ${token}` }, redirect: "manual" },
-    );
-    if (memberResponse.status === 204) {
-      return { verified: true };
-    }
-    if (memberResponse.status === 404 || memberResponse.status === 302) {
-      return {
-        verified: false,
-        error: "User is not a member of the organization",
-        status: 403,
-      };
-    }
-    log.error(
-      { status: memberResponse.status, installationId, org: account.login, expectedLogin },
-      "Failed to verify organization membership",
-    );
-    return { verified: false, error: "Failed to verify organization membership", status: 502 };
-  }
-
-  // SECURITY: Case-insensitive comparison — GitHub usernames are case-insensitive
-  const matches = account.login.toLowerCase() === expectedLogin.toLowerCase();
-  return {
-    verified: matches,
-    error: matches ? undefined : "Installation does not belong to this user",
-    status: matches ? undefined : 403,
+  const refuse = (reason: VerifyRefusalReason): VerifyResult => {
+    log.warn({ installationId, reason }, "Installation ownership refused");
+    return { verified: false, status: 403, error: INSTALLATION_REFUSAL_ERROR };
   };
+  const fault = (reason: VerifyFaultReason, err?: unknown): VerifyResult => {
+    log.error(
+      { installationId, reason, ...(err ? { errMessage: (err as Error)?.message } : {}) },
+      "Installation ownership could not be verified",
+    );
+    reportSilentFallback(null, {
+      feature: "github-app",
+      op: "verify-installation-ownership",
+      tags: { reason },
+      extra: { installationId },
+      message: "installation ownership could not be verified",
+    });
+    return { verified: false, status: 502, error: INSTALLATION_FAULT_ERROR };
+  };
+
+  try {
+    if (!HELPER_LOGIN_RE.test(expectedLogin)) return refuse("invalid-login");
+
+    let details: InstallationDetails;
+    try {
+      details = await getInstallationDetails(installationId);
+    } catch (err) {
+      if (err instanceof InstallationError) {
+        if (err.code === "NOT_FOUND") return refuse("not-found");
+        if (err.code === "NO_ACCOUNT") return refuse("no-account");
+      }
+      return fault("installation-fetch-failed", err);
+    }
+
+    // Checked before any token mint.
+    if (details.suspended) return refuse("suspended");
+
+    const { account } = details;
+    if (account.type === "Organization") {
+      let token: string;
+      try {
+        token = await generateInstallationToken(installationId);
+      } catch (err) {
+        return fault("token-mint-failed", err);
+      }
+      const outcome = await probeOrgMembership(account.login, expectedLogin, token);
+      switch (outcome) {
+        case "member":
+          return { verified: true };
+        case "not-member":
+          return refuse("org-not-member");
+        case "indeterminate":
+          return fault("membership-indeterminate");
+        default: {
+          const unreachable: never = outcome;
+          return unreachable;
+        }
+      }
+    }
+
+    // GitHub logins are case-insensitive.
+    return account.login.toLowerCase() === expectedLogin.toLowerCase()
+      ? { verified: true }
+      : refuse("personal-not-owner");
+  } catch (err) {
+    return fault("installation-fetch-failed", err);
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -389,32 +496,50 @@ export async function verifyInstallationOwnership(
  * First checks GET /users/{login}/installation for a personal installation.
  * If not found, iterates all app installations to find org installations
  * where the user is a member. Returns the installation ID if found, null
- * otherwise.
+ * otherwise. Delegates to {@link findInstallationForLoginDetailed}.
  */
 export async function findInstallationForLogin(
   githubLogin: string,
 ): Promise<number | null> {
+  return (await findInstallationForLoginDetailed(githubLogin)).installationId;
+}
+
+/**
+ * {@link findInstallationForLogin} plus a `degraded` flag, set on every fault
+ * the plain form swallows: a non-404 personal lookup, a failed installation
+ * list, a token-mint failure for an org, and an inconclusive org probe.
+ * `degraded` lets an empty answer be told apart from a clean "no install".
+ */
+export async function findInstallationForLoginDetailed(
+  githubLogin: string,
+  signal?: AbortSignal,
+): Promise<{ installationId: number | null; degraded: boolean }> {
   const jwt = createAppJwt();
+  let degraded = false;
 
   // 1. Check personal account installation
   const response = await githubFetch(
     `${GITHUB_API}/users/${encodeURIComponent(githubLogin)}/installation`,
-    { headers: { Authorization: `Bearer ${jwt}` } },
+    { headers: { Authorization: `Bearer ${jwt}` }, ...(signal ? { signal } : {}) },
   );
 
   if (response.ok) {
     const data = (await response.json()) as { id?: number };
-    if (typeof data.id === "number") return data.id;
+    if (typeof data.id === "number") {
+      return { installationId: data.id, degraded: false };
+    }
   } else if (response.status !== 404) {
+    degraded = true;
     log.warn(
-      { status: response.status, githubLogin },
+      { status: response.status },
       "Unexpected status from /users/{login}/installation",
     );
   }
 
   // 2. Check org installations — iterate all app installations and look for
   //    orgs where the user is a member
-  return findOrgInstallationForUser(jwt, githubLogin);
+  const org = await findOrgInstallationForUser(jwt, githubLogin, signal);
+  return { installationId: org.installationId, degraded: degraded || org.degraded };
 }
 
 // ---------------------------------------------------------------------------
@@ -443,7 +568,7 @@ export async function findInstallationForLogin(
 const MEMBER_PROBE_MAX_RETRIES = 2; // 3 total attempts
 const MEMBER_PROBE_BASE_DELAY_MS = 1_000; // 1s, 2s
 
-type MembershipProbeOutcome = "member" | "not-member" | "indeterminate";
+export type MembershipProbeOutcome = "member" | "not-member" | "indeterminate";
 
 /**
  * Probe whether `githubLogin` is a member of org `owner`, using the org
@@ -455,18 +580,24 @@ type MembershipProbeOutcome = "member" | "not-member" | "indeterminate";
  *                       MEMBER_PROBE_MAX_RETRIES), or any other non-authoritative
  *                       status (e.g. 403) after retries. Fail-closed: the caller
  *                       must DENY promotion on `indeterminate`.
+ *
+ * An optional `signal` (a caller deadline) is combined with the per-call
+ * timeout; once it aborts the probe stops retrying and returns `indeterminate`.
  */
-async function probeOrgMembership(
+export async function probeOrgMembership(
   owner: string,
   githubLogin: string,
   installationToken: string,
+  signal?: AbortSignal,
 ): Promise<MembershipProbeOutcome> {
   const url = `${GITHUB_API}/orgs/${encodeURIComponent(owner)}/members/${encodeURIComponent(githubLogin)}`;
   for (let attempt = 0; attempt <= MEMBER_PROBE_MAX_RETRIES; attempt++) {
+    if (signal?.aborted) return "indeterminate";
     let response: Response;
     try {
       response = await githubFetch(url, {
         headers: { Authorization: `token ${installationToken}` },
+        ...(signal ? { signal } : {}),
         // Do NOT follow the 302 GitHub returns for "requester not visible as an
         // org member" — following it lands on /public_members and turns one
         // authoritative deny into a second probe. Surface 302 as not-member,
@@ -476,8 +607,8 @@ async function probeOrgMembership(
     } catch (err) {
       // AbortSignal.timeout fires a DOMException; undici network errors throw.
       // Retry the transient class, else fail-closed → indeterminate.
-      if (attempt < MEMBER_PROBE_MAX_RETRIES && isRetryable(err)) {
-        await delay(MEMBER_PROBE_BASE_DELAY_MS * 2 ** attempt);
+      if (!signal?.aborted && attempt < MEMBER_PROBE_MAX_RETRIES && isRetryable(err)) {
+        await abortableDelay(MEMBER_PROBE_BASE_DELAY_MS * 2 ** attempt, signal);
         continue;
       }
       return "indeterminate";
@@ -494,7 +625,7 @@ async function probeOrgMembership(
     await response.text().catch(() => {});
     // 5xx = transient → retry. Anything else (403, …) → indeterminate (no retry).
     if (response.status >= 500 && attempt < MEMBER_PROBE_MAX_RETRIES) {
-      await delay(MEMBER_PROBE_BASE_DELAY_MS * 2 ** attempt);
+      await abortableDelay(MEMBER_PROBE_BASE_DELAY_MS * 2 ** attempt, signal);
       continue;
     }
     return "indeterminate";
@@ -504,15 +635,18 @@ async function probeOrgMembership(
 
 /**
  * Iterate all app installations looking for org installations where the
- * given user is a member. Returns the first matching installation ID.
+ * given user is a member. Returns the first matching installation ID, plus a
+ * `degraded` flag set when the list failed, a token mint failed, or a
+ * membership probe was inconclusive.
  */
 async function findOrgInstallationForUser(
   jwt: string,
   githubLogin: string,
-): Promise<number | null> {
+  signal?: AbortSignal,
+): Promise<{ installationId: number | null; degraded: boolean }> {
   const response = await githubFetch(
     `${GITHUB_API}/app/installations?per_page=100`,
-    { headers: { Authorization: `Bearer ${jwt}` } },
+    { headers: { Authorization: `Bearer ${jwt}` }, ...(signal ? { signal } : {}) },
   );
 
   if (!response.ok) {
@@ -520,7 +654,7 @@ async function findOrgInstallationForUser(
       { status: response.status },
       "Failed to list app installations for org detection",
     );
-    return null;
+    return { installationId: null, degraded: true };
   }
 
   interface AppInstallation {
@@ -533,6 +667,7 @@ async function findOrgInstallationForUser(
     (i) => i.account?.type === "Organization",
   );
 
+  let degraded = false;
   for (const inst of orgInstallations) {
     // Use installation token (not App JWT) for org membership check —
     // GET /orgs/{org}/members/{user} requires members:read permission
@@ -544,6 +679,7 @@ async function findOrgInstallationForUser(
         { err, installationId: inst.id },
         "Failed to generate installation token for membership check",
       );
+      degraded = true;
       continue;
     }
 
@@ -554,17 +690,19 @@ async function findOrgInstallationForUser(
       inst.account.login,
       githubLogin,
       installationToken,
+      signal,
     );
     if (outcome === "member") {
       log.info(
         { githubLogin, orgLogin: inst.account.login, installationId: inst.id },
         "Found org installation for user",
       );
-      return inst.id;
+      return { installationId: inst.id, degraded };
     }
+    if (outcome === "indeterminate") degraded = true;
   }
 
-  return null;
+  return { installationId: null, degraded };
 }
 
 /**
@@ -892,6 +1030,349 @@ export async function generateInstallationToken(
   });
 
   return data.token;
+}
+
+// ---------------------------------------------------------------------------
+// Repo-setup authorization helpers (authorization hardening on the repo-setup
+// path). Shared rules:
+//   - the JWT comes only from createAppJwt(), the token only from
+//     generateInstallationToken;
+//   - every request goes through fetchWithTransientRetry (redirects are never
+//     followed) and every body through a zod safeParse; a failed parse or a
+//     .json() throw is `indeterminate`;
+//   - an abort (the caller's deadline) is `indeterminate`, never a refusal;
+//   - logins are checked against HELPER_LOGIN_RE and every path segment is
+//     encodeURIComponent-ed.
+// A future typed "not bound" error must be re-thrown by these catches, never
+// mapped to `indeterminate`.
+// ---------------------------------------------------------------------------
+
+/**
+ * Login shape accepted by the authorization helpers: letters, digits, hyphen
+ * and underscore, up to 100 characters (managed-user logins contain `_`).
+ * GITHUB_LOGIN_RE above is intentionally unchanged.
+ */
+const HELPER_LOGIN_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,99}$/;
+
+/** `delay` that resolves early once `signal` aborts. */
+function abortableDelay(ms: number, signal?: AbortSignal): Promise<void> {
+  if (!signal) return delay(ms);
+  if (signal.aborted) return Promise.resolve();
+  return new Promise((resolve) => {
+    const done = () => {
+      clearTimeout(timer);
+      signal.removeEventListener("abort", done);
+      resolve();
+    };
+    const timer = setTimeout(done, ms);
+    signal.addEventListener("abort", done, { once: true });
+  });
+}
+
+async function drain(response: Response): Promise<void> {
+  if (typeof response.text === "function") {
+    await response.text().catch(() => {});
+  }
+}
+
+/**
+ * GET with the shared transient-retry budget (github-retry.ts MAX_RETRIES /
+ * BASE_DELAY_MS: 3 attempts, 1 s then 2 s). Retries 5xx and retryable network
+ * errors always, 401 / 404 only when asked. The body is drained before every
+ * sleep; an abort stops the loop early. Redirects are never followed.
+ *
+ * Returns the last Response, or `"exhausted"` when no usable response was
+ * obtained (network failure after retries, or the signal aborted).
+ * `init` may be a factory so every attempt gets a fresh App JWT.
+ */
+async function fetchWithTransientRetry(
+  url: string,
+  init: RequestInit | (() => RequestInit),
+  opts: { retryOn401?: boolean; retryOn404?: boolean; signal?: AbortSignal } = {},
+): Promise<Response | "exhausted"> {
+  const { signal } = opts;
+  for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
+    if (signal?.aborted) return "exhausted";
+    const base = typeof init === "function" ? init() : init;
+    let response: Response;
+    try {
+      response = await githubFetch(url, {
+        ...base,
+        redirect: "manual",
+        ...(signal ? { signal } : {}),
+      });
+    } catch (err) {
+      if (!signal?.aborted && attempt < MAX_RETRIES && isRetryable(err)) {
+        await abortableDelay(BASE_DELAY_MS * 2 ** attempt, signal);
+        continue;
+      }
+      return "exhausted";
+    }
+    const retryable =
+      response.status >= 500 ||
+      (opts.retryOn401 === true && response.status === 401) ||
+      (opts.retryOn404 === true && response.status === 404);
+    if (retryable && attempt < MAX_RETRIES) {
+      await drain(response);
+      await abortableDelay(BASE_DELAY_MS * 2 ** attempt, signal);
+      continue;
+    }
+    return response;
+  }
+  return "exhausted";
+}
+
+/** Parse a 200 body with `schema`; `null` on a .json() throw or a failed parse. */
+async function readBody<T>(response: Response, schema: z.ZodType<T>): Promise<T | null> {
+  let raw: unknown;
+  try {
+    raw = await response.json();
+  } catch {
+    return null;
+  }
+  const parsed = schema.safeParse(raw);
+  return parsed.success ? parsed.data : null;
+}
+
+const RepoInstallationLookupSchema = z.object({
+  id: z.number().int().positive(),
+  suspended_at: z.string().nullable().optional(),
+  account: z.object({ login: z.string(), type: z.string() }),
+});
+const CollaboratorPermissionSchema = z.object({ permission: z.string() });
+const OrgMembershipSchema = z.object({ role: z.string(), state: z.string() });
+
+export type RepoInstallationLookup =
+  | {
+      status: "found";
+      installationId: number;
+      suspended: boolean;
+      account: { login: string; type: string };
+    }
+  | { status: "not-found" }
+  | { status: "indeterminate" };
+
+/**
+ * Ask GitHub which installation of this App covers `owner/repo`
+ * (GET /repos/{owner}/{repo}/installation, App JWT).
+ *
+ *   200                      → found (with `suspended` and `account`)
+ *   404                      → retried twice (1 s, 2 s), then not-found
+ *   3xx                      → not-found, not retried
+ *   401                      → retried, then indeterminate
+ *   5xx / network failure    → retried, then indeterminate
+ *   403 / any other / abort  → indeterminate
+ */
+export async function findRepoInstallation(args: {
+  owner: string;
+  repo: string;
+  signal?: AbortSignal;
+}): Promise<RepoInstallationLookup> {
+  const { owner, repo, signal } = args;
+  try {
+    const url = `${GITHUB_API}/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/installation`;
+    const response = await fetchWithTransientRetry(
+      url,
+      () => ({ headers: { Authorization: `Bearer ${createAppJwt()}` } }),
+      { retryOn401: true, retryOn404: true, signal },
+    );
+    if (response === "exhausted") return { status: "indeterminate" };
+    if (response.status === 200) {
+      const body = await readBody(response, RepoInstallationLookupSchema);
+      if (!body) return { status: "indeterminate" };
+      return {
+        status: "found",
+        installationId: body.id,
+        suspended: body.suspended_at != null,
+        account: { login: body.account.login, type: body.account.type },
+      };
+    }
+    await drain(response);
+    if (response.status === 404) return { status: "not-found" };
+    if (response.status >= 300 && response.status < 400) return { status: "not-found" };
+    return { status: "indeterminate" };
+  } catch (err) {
+    log.warn({ errName: (err as Error)?.name }, "findRepoInstallation: lookup failed");
+    return { status: "indeterminate" };
+  }
+}
+
+export type CallerRepoWriteStatus = "write" | "no-write" | "indeterminate";
+
+/**
+ * Does `login` hold GitHub's Write role or higher on `owner/repo`? One
+ * GET /repos/{owner}/{repo}/collaborators/{login}/permission with the token of
+ * `installationId` (the id findRepoInstallation found).
+ *
+ *   200 permission exactly "admin" | "write"  → write (`role_name` ignored)
+ *   200 any other permission / 404            → no-write
+ *   invalid login                             → no-write, no fetch
+ *   mint failure / 3xx / 401 / 403 / other 4xx → indeterminate
+ *   5xx (retried) / network / abort / bad body → indeterminate
+ */
+export async function checkCallerRepoWriteAccess(args: {
+  installationId: number;
+  owner: string;
+  repo: string;
+  login: string;
+  signal?: AbortSignal;
+}): Promise<CallerRepoWriteStatus> {
+  const { installationId, owner, repo, login, signal } = args;
+  if (!HELPER_LOGIN_RE.test(login)) return "no-write";
+  if (signal?.aborted) return "indeterminate";
+  try {
+    let token: string;
+    try {
+      token = await generateInstallationToken(installationId);
+    } catch {
+      return "indeterminate";
+    }
+    const url = `${GITHUB_API}/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/collaborators/${encodeURIComponent(login)}/permission`;
+    const response = await fetchWithTransientRetry(
+      url,
+      { headers: { Authorization: `token ${token}` } },
+      { signal },
+    );
+    if (response === "exhausted") return "indeterminate";
+    if (response.status === 200) {
+      const body = await readBody(response, CollaboratorPermissionSchema);
+      if (!body) return "indeterminate";
+      return body.permission === "admin" || body.permission === "write"
+        ? "write"
+        : "no-write";
+    }
+    await drain(response);
+    if (response.status === 404) return "no-write";
+    return "indeterminate";
+  } catch (err) {
+    log.warn({ installationId, errName: (err as Error)?.name }, "checkCallerRepoWriteAccess: check failed");
+    return "indeterminate";
+  }
+}
+
+export type CallerCreateStatus = "allowed" | "denied" | "indeterminate";
+/** Why checkCallerCanCreateRepoUnder decided as it did — for logs only. */
+export type CallerCreateReasonClass =
+  | "invalid-login"
+  | "installation-unavailable"
+  | "installation-fault"
+  | "suspended"
+  | "personal-owner"
+  | "personal-not-owner"
+  | "org-admin"
+  | "org-not-admin"
+  | "org-not-member"
+  | "org-check-fault"
+  | "token-mint-failed"
+  | "unsupported-account-type"
+  | "aborted";
+export interface CallerCreateCheck {
+  status: CallerCreateStatus;
+  reasonClass: CallerCreateReasonClass;
+}
+
+/**
+ * Can `callerLogin` connect a repository the App creates under
+ * `installationId`? Checked in order:
+ *   1. invalid login → denied, no fetch
+ *   2. installation details; suspended → denied before any mint
+ *   3. personal account → allowed only when the account login equals
+ *      `callerLogin` (case-insensitive)
+ *   4. org account → GET /orgs/{org}/memberships/{login} with the installation
+ *      token: allowed only for role admin + state active; another role/state or
+ *      404 → denied; mint failure / 5xx / network / abort / bad body →
+ *      indeterminate
+ *   5. any other account type → denied
+ * `reasonClass` is returned beside the status for logging only.
+ */
+export async function checkCallerCanCreateRepoUnder(args: {
+  installationId: number;
+  callerLogin: string;
+  signal?: AbortSignal;
+}): Promise<CallerCreateCheck> {
+  const { installationId, callerLogin, signal } = args;
+  const result = (status: CallerCreateStatus, reasonClass: CallerCreateReasonClass): CallerCreateCheck => ({
+    status,
+    reasonClass,
+  });
+  if (!HELPER_LOGIN_RE.test(callerLogin)) return result("denied", "invalid-login");
+  if (signal?.aborted) return result("indeterminate", "aborted");
+
+  try {
+    let details: InstallationDetails;
+    try {
+      details = await getInstallationDetails(installationId, { signal, retry: true });
+    } catch (err) {
+      if (signal?.aborted) return result("indeterminate", "aborted");
+      if (
+        err instanceof InstallationError &&
+        (err.code === "NOT_FOUND" || err.code === "NO_ACCOUNT")
+      ) {
+        return result("denied", "installation-unavailable");
+      }
+      return result("indeterminate", "installation-fault");
+    }
+
+    // Checked before any token mint.
+    if (details.suspended) return result("denied", "suspended");
+
+    const { account } = details;
+    if (account.type === "User") {
+      return account.login.toLowerCase() === callerLogin.toLowerCase()
+        ? result("allowed", "personal-owner")
+        : result("denied", "personal-not-owner");
+    }
+    if (account.type !== "Organization") {
+      return result("denied", "unsupported-account-type");
+    }
+
+    let token: string;
+    try {
+      token = await generateInstallationToken(installationId);
+    } catch {
+      return result("indeterminate", "token-mint-failed");
+    }
+    // uses /memberships because the role is needed
+    const url = `${GITHUB_API}/orgs/${encodeURIComponent(account.login)}/memberships/${encodeURIComponent(callerLogin)}`;
+    const response = await fetchWithTransientRetry(
+      url,
+      { headers: { Authorization: `token ${token}` } },
+      { signal },
+    );
+    if (response === "exhausted") {
+      return result("indeterminate", signal?.aborted ? "aborted" : "org-check-fault");
+    }
+    if (response.status === 200) {
+      const body = await readBody(response, OrgMembershipSchema);
+      if (!body) return result("indeterminate", "org-check-fault");
+      return body.role === "admin" && body.state === "active"
+        ? result("allowed", "org-admin")
+        : result("denied", "org-not-admin");
+    }
+    await drain(response);
+    if (response.status === 404) return result("denied", "org-not-member");
+    return result("indeterminate", "org-check-fault");
+  } catch (err) {
+    log.warn({ installationId, errName: (err as Error)?.name }, "checkCallerCanCreateRepoUnder: check failed");
+    return result("indeterminate", signal?.aborted ? "aborted" : "installation-fault");
+  }
+}
+
+/**
+ * One App-JWT GET /app: true only on a 200. Read-only preflight for the
+ * post-deploy re-check; never throws.
+ */
+export async function checkAppAuth(): Promise<boolean> {
+  try {
+    const response = await githubFetch(`${GITHUB_API}/app`, {
+      headers: { Authorization: `Bearer ${createAppJwt()}` },
+      redirect: "manual",
+    });
+    await drain(response);
+    return response.status === 200;
+  } catch {
+    return false;
+  }
 }
 
 // ---------------------------------------------------------------------------
