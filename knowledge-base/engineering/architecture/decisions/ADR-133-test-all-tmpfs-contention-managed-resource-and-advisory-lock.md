@@ -662,3 +662,18 @@ set at width 1 — evidence-gated: it ships only if kill-class evidence lands
 Contention-slowdown stays owned by `_SUITE_BOUNDS` (rc=124 renders as a named
 RED). Recorded in
 `knowledge-base/project/specs/feat-one-shot-7376-suite-flake/decision-challenges.md`.
+
+## Addendum — 2026-12-17 (#13796): contention-slowdown is owned by the suite, not by `_SUITE_BOUNDS`
+
+The 2026-10-20 addendum above says "Contention-slowdown stays owned by `_SUITE_BOUNDS`". That
+ownership is superseded by operator policy P1 (2026-12-17): a suite that runs past its bound is
+made faster or split onto another leg, never given a new or larger `_SUITE_BOUNDS` entry or a
+higher 360 s default, because a larger bound grows CI and merge-queue cycle time (policy P2: work
+toward under five minutes, #14345). The rc=124 named RED is unchanged; what changes is the remedy
+it points to. The map is now shrink-only, pinned by
+`apps/web-platform/infra/suite-bounds-ratchet.test.sh` against
+`apps/web-platform/infra/suite-bounds-baseline.tsv`, and the runner's H4 attribution line says
+so. The rule and techniques live in
+`plugins/soleur/skills/test-fix-loop/references/determinism-checklist.md`, section "Slow or
+timing-out tests". First application: `luks-monitor-install.test.sh` (#13349, #13796, #14339),
+sped up and split in two with no bound changed.
