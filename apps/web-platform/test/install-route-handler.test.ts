@@ -267,6 +267,29 @@ describe("POST /api/repo/install — identity resolution", () => {
     expect(mockWriteRepoColsToWorkspace).not.toHaveBeenCalled();
   });
 
+  test("getUserById returns an error and no login is stored: 500 outage, not an identity prompt", async () => {
+    mockAdminGetUserById.mockResolvedValue({ data: null, error: { message: "gotrue down" } });
+
+    const res = await POST(makeRequest({ installationId: 100 }));
+    expect(res.status).toBe(500);
+    expect((await res.json()).code).toBeUndefined();
+    expect(mockReportSilentFallback).toHaveBeenCalledWith(
+      expect.objectContaining({ message: "GitHub identity lookup failed" }),
+      expect.objectContaining({ feature: "repo-install", op: "read-github-identity" }),
+    );
+    expect(mockVerifyOwnership).not.toHaveBeenCalled();
+    expect(mockWriteRepoColsToWorkspace).not.toHaveBeenCalled();
+  });
+
+  test("empty provider user_name falls back to the stored github_username", async () => {
+    mockIdentitiesQuery("user-empty", [{ provider: "github", identity_data: { user_name: "" } }]);
+    mockStoredGithubUsername("bob");
+
+    const res = await POST(makeRequest({ installationId: 100 }));
+    expect(res.status).toBe(200);
+    expect(mockVerifyOwnership).toHaveBeenCalledWith(100, "bob");
+  });
+
   test("getUserById fails but a stored github_username exists: verified against the stored login", async () => {
     mockAdminGetUserById.mockResolvedValue({ data: null, error: { message: "gotrue down" } });
     mockStoredGithubUsername("bob");

@@ -452,7 +452,8 @@ describe("install route structural enforcement", () => {
       "utf-8",
     )
       .replace(/\/\*[\s\S]*?\*\//g, "")
-      .replace(/^\s*\/\/.*$/gm, "");
+      .replace(/\/\/.*$/gm, ""); // route has no "//" inside string literals
+    expect(code).not.toMatch(/https?:/);
     expect(code).not.toMatch(/getInstallationAccount/);
     expect(code.match(/await resolveGithubLoginForUser\(/g)).toHaveLength(1);
     // The login gate sits before the ownership check, which sits before the write.

@@ -46,13 +46,14 @@ export async function resolveGithubLogin(
 ): Promise<string | null> {
   const provider = await readProviderGithubLogin(service, userId);
   // Fallback: stored github_username for email-only users.
-  return provider.login ?? storedGithubUsername ?? null;
+  return provider.login || storedGithubUsername || null;
 }
 
 /**
  * Read the provider-controlled GitHub login from the GoTrue admin API.
- * `failed` is true when the lookup errored or threw (logged here), so a caller
- * can tell "no GitHub identity" apart from "could not read identities".
+ * `failed` is true when no login was read AND the lookup errored or threw
+ * (logged here), so a caller can tell "no GitHub identity" apart from "could
+ * not read identities". A non-string or empty `user_name` counts as no login.
  */
 async function readProviderGithubLogin(
   service: AdminClientLike,
@@ -70,9 +71,8 @@ async function readProviderGithubLogin(
     const githubIdentity = adminUser?.user?.identities?.find(
       (i) => i.provider === "github",
     );
-    const login = githubIdentity?.identity_data?.user_name as
-      | string
-      | undefined;
+    const raw = githubIdentity?.identity_data?.user_name;
+    const login = typeof raw === "string" && raw ? raw : undefined;
     return { login, failed: !login && Boolean(adminError) };
   } catch (err) {
     logger.error(
@@ -94,7 +94,7 @@ type UsersRowChain = {
       col: string,
       val: string,
     ) => {
-      single: () => Promise<{
+      single: () => PromiseLike<{
         data: { github_username?: string | null } | null;
         error: unknown;
       }>;
@@ -138,7 +138,7 @@ export async function resolveGithubLoginForUser(
     return { ok: false };
   }
   const provider = await readProviderGithubLogin(service, userId);
-  const login = provider.login ?? userRow?.github_username ?? null;
+  const login = provider.login || userRow?.github_username || null;
   if (!login && provider.failed) {
     reportSilentFallback(new Error("GitHub identity lookup failed"), {
       feature,
