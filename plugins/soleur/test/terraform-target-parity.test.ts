@@ -195,6 +195,7 @@ const REPO_ROOT = resolve(import.meta.dir, "../../..");
 // 591 -> 592 (merge of #10582 G1b PR-B from main, +1): apply::ssh_token_gate reads soleur-ssh-bridge/prd and retired Tier-A sync steps are absent. Exact: grep -cE '^\s*test\(' = 592.
 // 592 -> 595 (merge of keyward B-2 #13890 from main, +3): Guard 7 rows GD7-1 and GD7-2 (the git-data primary IPv4 is per-merge only) plus the release-publish pin for the two pinned-release publishers (one looped test( line, two runtime tests). Exact: grep -cE '^\s*test\(' = 595.
 // 595 -> 600 (#11637 PR-3d3b Part 1, #13946, +5): fr_s2_probe saved-plan/per-merge -target pins, per-block HCL protection pin, TR4 two-PR workflow scan, and exactly-{main} policy membership pin. Exact: grep -cE '^\s*test\(' = 600.
+// 600 -> 600 (#11637 PR-3d remainder PR 2, #13946 item 4, +0): TR4 rewritten IN PLACE under the same single test( to "exactly one dispatch-only workflow binds environment: fr-s2-probe" (always-YAML, raw hits subset of YAML hits, case-insensitive, templated-environment offender, normalized on-trigger list). Exact: grep -cE '^\s*test\(' = 600.
 const TEST_FLOOR = 600;
 const INFRA_DIR = resolve(REPO_ROOT, "apps/web-platform/infra");
 const WEB_PLATFORM_WORKFLOW = resolve(
@@ -5137,17 +5138,24 @@ describe("fr-s2-probe env + main-only deployment policy are per-merge -targeted 
     ).toBe(true);
   });
 
-  test("no workflow in PR 1 references environment: fr-s2-probe (TR4 two-PR boundary)", () => {
+  test("exactly one dispatch-only workflow binds environment: fr-s2-probe (TR4, PR 2)", () => {
+    // PR-3d remainder PR 2 (#13946 item 4) inverts PR 1's "zero binders": exactly fr-s2-probe.yml job `probe`,
+    // dispatch-only. The YAML pass ALWAYS runs (a raw-regex hit no longer short-circuits it), the raw regex is
+    // case-insensitive and only collects file names (raw hits must be a subset of YAML hits), names compare
+    // trimmed and lowercased, and a templated environment is an offender unless it is the closed
+    // `cond && 'a' || 'b'` form with neither literal naming fr-s2-probe. Bash twin: fr-s2-probe.test.sh (TR4).
     const wfDir = resolve(REPO_ROOT, ".github/workflows");
     const workflows = readdirSync(wfDir).filter((f) => /\.ya?ml$/.test(f));
     expect(workflows.length).toBeGreaterThan(20); // non-vacuity
+    const target = "fr-s2-probe";
     const offenders: string[] = [];
+    const binders: string[] = [];
+    const rawHits = new Set<string>();
+    const yamlHits = new Set<string>();
+    const docs = new Map<string, unknown>();
     for (const f of workflows) {
       const src = readFileSync(resolve(wfDir, f), "utf8");
-      if (/^\s*environment\s*:\s*["']?fr-s2-probe["']?\s*(?:#.*)?$/m.test(src)) {
-        offenders.push(`${f} (raw-regex)`);
-        continue;
-      }
+      if (/^\s*environment\s*:\s*["']?fr-s2-probe["']?\s*(?:#.*)?$/im.test(src)) rawHits.add(f);
       let doc: unknown;
       try {
         doc = parseYaml(src);
@@ -5155,6 +5163,7 @@ describe("fr-s2-probe env + main-only deployment policy are per-merge -targeted 
         offenders.push(`${f} (yaml-parse-error)`);
         continue;
       }
+      docs.set(f, doc);
       const jobs =
         doc && typeof doc === "object" && "jobs" in doc
           ? (doc as { jobs?: Record<string, unknown> }).jobs
@@ -5163,20 +5172,42 @@ describe("fr-s2-probe env + main-only deployment policy are per-merge -targeted 
       for (const [jobId, jobDef] of Object.entries(jobs)) {
         if (!jobDef || typeof jobDef !== "object") continue;
         const env = (jobDef as { environment?: unknown }).environment;
-        if (typeof env === "string" && env.trim() === "fr-s2-probe") {
-          offenders.push(`${f}:${jobId}`);
-        } else if (
-          env &&
-          typeof env === "object" &&
-          "name" in env &&
-          typeof (env as { name?: unknown }).name === "string" &&
-          (env as { name: string }).name.trim() === "fr-s2-probe"
-        ) {
-          offenders.push(`${f}:${jobId}`);
+        const name =
+          typeof env === "string"
+            ? env
+            : env && typeof env === "object" && "name" in env
+              ? String((env as { name?: unknown }).name ?? "")
+              : undefined;
+        if (name === undefined) continue;
+        if (name.includes("${{")) {
+          const closed = /&&\s*'([^']+)'\s*\|\|\s*'([^']+)'\s*\}\}\s*$/.exec(name);
+          if (!closed || [closed[1], closed[2]].some((v) => v.trim().toLowerCase() === target)) {
+            offenders.push(`${f}:${jobId} (templated)`);
+          }
+          continue;
+        }
+        if (name.trim().toLowerCase() === target) {
+          binders.push(`${f}:${jobId}`);
+          yamlHits.add(f);
         }
       }
     }
+    for (const f of rawHits) if (!yamlHits.has(f)) offenders.push(`${f} (raw-only)`);
     expect(offenders).toEqual([]);
+    expect(binders).toEqual(["fr-s2-probe.yml:probe"]);
+    const probeDoc = docs.get("fr-s2-probe.yml") as Record<string, unknown> | undefined;
+    // The npm `yaml` package keeps the key as the string "on" (PyYAML loads it as True).
+    expect(probeDoc && "on" in probeDoc, "fr-s2-probe.yml must declare on:").toBe(true);
+    const on = (probeDoc as { on?: unknown }).on;
+    const triggers =
+      typeof on === "string"
+        ? [on]
+        : Array.isArray(on)
+          ? on.map(String)
+          : on && typeof on === "object"
+            ? Object.keys(on)
+            : [];
+    expect(triggers.sort()).toEqual(["workflow_dispatch"]);
   });
 });
 
