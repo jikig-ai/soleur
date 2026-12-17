@@ -26,10 +26,6 @@ import { parse as parseYaml } from "yaml";
 const reEscape = (v: string): string => v.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 const REPO_ROOT = path.resolve(__dirname, "..", "..", "..", "..");
 const SIDECAR = path.join(REPO_ROOT, "apps/web-platform/infra/iron-proxy-image.provenance.md");
-const SPIKE_SIDECAR = path.join(
-  REPO_ROOT,
-  "apps/web-platform/test/infra/egress-injector-spike/iron-proxy-image.provenance.md",
-);
 const ENGINE = path.join(REPO_ROOT, "scripts/iron-proxy-image-mirror.sh");
 const WORKFLOW = path.join(REPO_ROOT, ".github/workflows/iron-proxy-image-mirror.yml");
 const ZOT_CLOUD_INIT = path.join(REPO_ROOT, "apps/web-platform/infra/cloud-init-registry.yml");
@@ -1922,7 +1918,6 @@ describe("Guard 3 — A-5 scope: only reviewed files name the image or its diges
   ];
   const ALLOWED_PREFIXES = [
     "knowledge-base/",
-    "apps/web-platform/test/infra/egress-injector-spike/",
     // the adapter's unit tests (PR-3b1); a test directory, not shipped to any host
     "apps/web-platform/test/egress-adapters/iron-proxy/",
   ];
@@ -1949,10 +1944,12 @@ describe("Guard 3 — A-5 scope: only reviewed files name the image or its diges
     "apps/web-platform/infra/registry-zot-inventory-workflow-guard.test.sh",
     // a certificate-path denylist regex (`iron-?proxy`); names no image
     "apps/web-platform/test/credential-broker/a1-env-parity.test.ts",
-    "apps/web-platform/test/credential-broker/inject-hosts-consistency.test.ts",
-    "apps/web-platform/test/egress-injector-policy.test.ts",
-    "apps/web-platform/test/egress-injector-router.test.ts",
     "apps/web-platform/test/infra/iron-proxy-image-pin.test.ts",
+    // PR-3d3b Part 1 (#13946 Obligations 9 & 11, CTO-10): read-only scheduled watcher polling upstream releases/GHSAs,
+    // scanning pinned GHCR image CVEs (counts-only), and verifying private GHCR visibility on both packages
+    ".github/workflows/scheduled-egress-injector-watch.yml",
+    "scripts/egress-injector-watch.sh",
+    "plugins/soleur/test/scheduled-egress-injector-watch.test.sh",
     // PR-3b2 of #11637 (plan Phase 1.5, CTO F6/R4/G11): the premise probe runs the pinned injector binary against stubs and
     // names it only through the fetch script's file name and the probe's prose; a test directory, not shipped to any host
     "apps/web-platform/test/infra/egress-chain/measure.test.sh",
@@ -1979,9 +1976,14 @@ describe("Guard 3 — A-5 scope: only reviewed files name the image or its diges
   ];
   const PRODUCTION = /^apps\/web-platform\/(server|lib|supabase|app|infra)\/|^apps\/web-platform\/Dockerfile|^\.github\/(workflows|actions)\//;
 
-  it("no allowlisted path is production configuration, except the pin file, this workflow, tests and the reviewed PR-3b2 references", () => {
+  it("no allowlisted path is production configuration, except the pin file, mirror/watcher workflows, tests and the reviewed PR-3b2 references", () => {
     for (const f of [...ALLOWED_FILES, ...ALLOWED_PREFIXES]) {
-      if (f === "apps/web-platform/infra/iron-proxy-image.provenance.md" || f === ".github/workflows/iron-proxy-image-mirror.yml") continue;
+      if (
+        f === "apps/web-platform/infra/iron-proxy-image.provenance.md" ||
+        f === ".github/workflows/iron-proxy-image-mirror.yml" ||
+        f === ".github/workflows/scheduled-egress-injector-watch.yml"
+      )
+        continue;
       if ((PRODUCTION_REFERENCES as readonly string[]).includes(f)) continue;
       if (/\.test\.(sh|ts)$/.test(f)) continue;
       expect(PRODUCTION.test(f), f).toBe(false);
@@ -1990,10 +1992,11 @@ describe("Guard 3 — A-5 scope: only reviewed files name the image or its diges
 
   it("among production files, only the fetch script names the digest, and only it and the Dockerfile name the binary sha256 (Guard 5)", () => {
     const hex = parsePin(read(SIDECAR)).digest.slice("sha256:".length);
+    const GUARD5_PRODUCTION = new RegExp(`${PRODUCTION.source}|^scripts/`);
     const prod = (needle: string) => {
-      const r = spawnSync("git", ["grep", "-lIF", needle], { encoding: "utf8", cwd: REPO_ROOT });
+      const r = spawnSync("git", ["grep", "-lIFi", needle], { encoding: "utf8", cwd: REPO_ROOT });
       expect([0, 1]).toContain(r.status);
-      return r.stdout.split("\n").filter(Boolean).filter((f) => PRODUCTION.test(f) && !/\.test\.(sh|ts)$/.test(f) && f !== "apps/web-platform/infra/iron-proxy-image.provenance.md");
+      return r.stdout.split("\n").filter(Boolean).filter((f) => GUARD5_PRODUCTION.test(f) && !/\.test\.(sh|ts)$/.test(f) && f !== "apps/web-platform/infra/iron-proxy-image.provenance.md");
     };
     expect(prod(hex).sort()).toEqual(["apps/web-platform/infra/fetch-iron-proxy-binary.sh"]);
     expect(prod(binarySha()).sort()).toEqual(["apps/web-platform/Dockerfile", "apps/web-platform/infra/fetch-iron-proxy-binary.sh"]);
@@ -2005,14 +2008,28 @@ describe("Guard 3 — A-5 scope: only reviewed files name the image or its diges
     expect(IRON_PROXY_ADAPTER_FILES.length).toBe(8);
     expect(new Set(IRON_PROXY_ADAPTER_FILES).size).toBe(8);
     for (const f of IRON_PROXY_ADAPTER_FILES) expect(ADAPTER_FILE.test(f), f).toBe(true);
-    // No prefix may reach into server/ (a prefix admits files nobody reviewed). CLO C1 (P3-7a): a prefix reaches into server/ if
-    // it starts below server/ OR is itself a prefix of server/ (an ancestor admits all of it).
-    const reachesServer = (p: string): boolean => "apps/web-platform/server/".startsWith(p) || p.startsWith("apps/web-platform/server/");
-    for (const planted of ["apps/web-platform/server", "apps/web-platform/", "apps/", "", "apps/web-platform/server/egress-adapters/"]) {
-      expect(reachesServer(planted), planted).toBe(true);
+    // No prefix may reach into server/, .github/workflows/ or .github/actions/ (a prefix admits files nobody reviewed).
+    // CLO C1 (P3-7a): a prefix reaches into a protected root if it starts below it OR is itself a prefix of it (an ancestor admits all of it).
+    const PROTECTED_ROOTS = ["apps/web-platform/server/", ".github/workflows/", ".github/actions/"] as const;
+    const reachesProtectedRoot = (p: string): boolean => PROTECTED_ROOTS.some((root) => root.startsWith(p) || p.startsWith(root));
+    for (const planted of [
+      "apps/web-platform/server",
+      "apps/web-platform/",
+      "apps/",
+      "",
+      "apps/web-platform/server/egress-adapters/",
+      ".github/",
+      ".github",
+      ".github/workflows/",
+      ".github/workflows/sub/",
+      ".github/actions/",
+      ".github/actions/sub/",
+    ]) {
+      expect(reachesProtectedRoot(planted), planted).toBe(true);
     }
-    expect(reachesServer("apps/web-platform/serverless/")).toBe(false);
-    for (const p of ALLOWED_PREFIXES) expect(reachesServer(p), p).toBe(false);
+    expect(reachesProtectedRoot("apps/web-platform/serverless/")).toBe(false);
+    expect(reachesProtectedRoot(".github-other/")).toBe(false);
+    for (const p of ALLOWED_PREFIXES) expect(reachesProtectedRoot(p), p).toBe(false);
     // The only admitted paths under server/ are exactly the adapter constant.
     const underServer = [...ALLOWED_FILES, ...IRON_PROXY_ADAPTER_FILES].filter((f) => f.startsWith("apps/web-platform/server/"));
     expect(underServer.sort()).toEqual([...IRON_PROXY_ADAPTER_FILES].sort());
@@ -2071,19 +2088,16 @@ describe("Guard 3 — A-5 scope: only reviewed files name the image or its diges
   }, 60_000);
 });
 
+// Historical spike measurement pin (retired in PR-3d3a, #11637 / #13946; archived results:
+// knowledge-base/project/specs/archive/20261110-211546-feat-agent-runtime-sandbox-eval/injector-spike-results.md).
+const HISTORICAL_SPIKE_UPSTREAM_REPO = "docker.io/ironsh/iron-proxy";
+const HISTORICAL_SPIKE_DIGEST = "sha256:727da0cc35a6d73ed2913a38d56c4b9b4476c075149492e4fbf75552e83361ff";
+
 describe("Guard 4 — spike-measured digest equals the production pin", () => {
-  it("the spike sidecar holds exactly one image ref, in its Image row, equal to the pin", () => {
-    const text = read(SPIKE_SIDECAR);
-    const refs = [...text.matchAll(/`docker\.io\/ironsh\/iron-proxy@(sha256:[0-9a-f]{64})`/g)];
-    expect(refs.length).toBe(1);
-    const rows = text.split("\n").filter((l) => /^\|\s*Image\s*\|/.test(l));
-    expect(rows.length, "spike Image rows").toBe(1);
-    const row = rows[0];
-    const m = /`(docker\.io\/[^@`]+)@(sha256:[0-9a-f]{64})`/.exec(row!);
-    expect(m, "image ref in the Image row").not.toBeNull();
+  it("the production pin matches the retired spike's measured upstream_repo and digest literal", () => {
     const pin = parsePin(read(SIDECAR));
-    expect(m![1]).toBe(pin.upstream_repo);
-    expect(m![2]).toBe(pin.digest);
+    expect(pin.upstream_repo).toBe(HISTORICAL_SPIKE_UPSTREAM_REPO);
+    expect(pin.digest).toBe(HISTORICAL_SPIKE_DIGEST);
   });
 });
 
@@ -2481,7 +2495,19 @@ describe("AC-B22 — the fetch script, test mode (the measure workflow's Docker 
 function dockerfileBakeProblems(text: string, sha: string): string[] {
   const lines = text.split("\n").map((l) => l.trim());
   const problems: string[] = [];
-  const nodeFrom = /^FROM (node:24-trixie-slim@sha256:[0-9a-f]{64}) AS deps$/.exec(lines.find((l) => / AS deps$/.test(l)) ?? "")?.[1];
+  // The deps base must be the mirror-pinned node image, never bare Docker Hub (#14288).
+  const depsLine = lines.find((l) => / AS deps$/.test(l)) ?? "";
+  const nodeFrom = /^FROM (mirror\.gcr\.io\/library\/node:24-trixie-slim@sha256:[0-9a-f]{64}) AS deps$/.exec(depsLine)?.[1];
+  if (nodeFrom === undefined) {
+    // Name the part that mismatched, so the Fix fits the fault (a tag or digest fault is not a prefix fault).
+    const ref = /^FROM (\S+) AS deps$/.exec(depsLine)?.[1] ?? "";
+    const m = /^(.*?)(?::([^/@:]+))?(?:@(.*))?$/.exec(ref)!;
+    const parts: string[] = [];
+    if (m[1] !== "mirror.gcr.io/library/node") parts.push(`registry prefix mismatch ('${m[1] || "(no deps FROM)"}'; fix: restore the mirror.gcr.io/library/ prefix)`);
+    if (m[2] !== "24-trixie-slim") parts.push(`tag mismatch ('${m[2] ?? "(none)"}'; fix: restore 24-trixie-slim, or on an intentional Node major bump change every node pin reader together)`);
+    if (!/^sha256:[0-9a-f]{64}$/.test(m[3] ?? "")) parts.push(`digest mismatch ('${m[3] ?? "(none)"}'; fix: pin @sha256:<64hex>)`);
+    problems.push(`deps is not FROM the mirror-pinned node base (expected FROM mirror.gcr.io/library/node:24-trixie-slim@sha256:<64hex> AS deps): ${parts.join("; ")}. Do not loosen this test. Rotation: knowledge-base/engineering/operations/runbooks/build-image-pin-rotation.md`);
+  }
   const want = [
     "FROM scratch AS egress-injector",
     `FROM ${nodeFrom} AS egress-injector-verified`,
@@ -2513,11 +2539,27 @@ describe("Guard 5 / AC-L9 — the Dockerfile bake and the constant spawn path", 
     ["a writable binary", (t: string) => t.replace("--chown=0:0 --chmod=0755 /out/egress-injector", "--chown=1001:1001 --chmod=0755 /out/egress-injector")],
     ["the Alpine userland copied", (t: string) => t.replace(/^FROM cli-tools AS runner$/m, "FROM cli-tools AS runner\nCOPY --from=egress-injector / /opt/iron")],
     ["a registry fallback for the context", (t: string) => t.replace(/^FROM scratch AS egress-injector$/m, "FROM docker.io/ironsh/iron-proxy@sha256:x AS egress-injector")],
+    ["the deps base reverts to Docker Hub", (t: string) => t.replace(/^FROM mirror\.gcr\.io\/library\/(node:\S+) AS deps$/m, "FROM $1 AS deps")],
   ])("reds when the Dockerfile mutant does: %s", (_label, mutate) => {
     const text = read(DOCKERFILE);
     const mutant = mutate(text);
     expect(mutant, "the mutation applied").not.toBe(text);
     expect(dockerfileBakeProblems(mutant, binarySha()).length).toBeGreaterThan(0);
+  });
+
+  // T1: the rows above only count problems, and a reverted deps also trips "missing or repeated", so pin the deps branch itself.
+  it.each<[string, (t: string) => string, string[]]>([
+    ["the deps base reverts to Docker Hub", (t) => t.replace(/^FROM mirror\.gcr\.io\/library\/(node:\S+) AS deps$/m, "FROM $1 AS deps"), ["registry prefix"]],
+    ["the deps tag moves to node:26-trixie-slim", (t) => t.replace(/^(FROM mirror\.gcr\.io\/library\/node):24-trixie-slim(@\S+ AS deps)$/m, "$1:26-trixie-slim$2"), ["tag"]],
+    ["the deps digest is dropped", (t) => t.replace(/^(FROM mirror\.gcr\.io\/library\/node:24-trixie-slim)@sha256:[0-9a-f]{64}( AS deps)$/m, "$1$2"), ["digest"]],
+  ])("the deps-base problem names only the mismatched part: %s", (_label, mutate, parts) => {
+    const text = read(DOCKERFILE);
+    const mutant = mutate(text);
+    expect(mutant, "the mutation applied").not.toBe(text);
+    const deps = dockerfileBakeProblems(mutant, binarySha()).filter((p) => /^deps is not FROM the mirror-pinned node base /.test(p));
+    expect(deps).toHaveLength(1);
+    expect([...deps[0].matchAll(/(registry prefix|tag|digest) mismatch /g)].map((m) => m[1]), deps[0]).toEqual(parts);
+    if (!parts.includes("registry prefix")) expect(deps[0]).not.toMatch(/restore the mirror\.gcr\.io\/library\/ prefix/);
   });
 
   it("the checker parses something: an empty Dockerfile reds", () => {

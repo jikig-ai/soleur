@@ -1,12 +1,60 @@
 import { describe, expect, it, vi } from "vitest";
+import { withProductionEnv } from "./helpers/opencode-test-env";
 import { createEngineRegistry } from "@/server/agent-engine-registry";
 import {
+  buildOpencodeWrapperProvenance,
   deriveOpencodeRequestFacts,
   dispatchOpencodeConversationRun,
   prepareOpencodeRuntimeForBinding,
   type OpencodeDispatchRuntimeOptions,
 } from "@/server/opencode-conversation-dispatch";
+import {
+  resolveReviewedOpencodeEgressEvidence,
+  resolveReviewedOpencodeEgressEvidenceForTest,
+} from "@/server/opencode-egress-evidence";
 import type { OpencodeAuthProvider } from "@/server/opencode-code-adapter";
+
+const runtimeFactoryOverride = vi.hoisted(() => ({ factory: null as null | (() => unknown) }));
+const evidenceLookupOverride = vi.hoisted(() => ({
+  inputs: [] as unknown[],
+  handler: null as null | ((input: unknown) => unknown),
+}));
+const dispatchCapture = vi.hoisted(() => ({ options: [] as unknown[] }));
+vi.mock("@/server/opencode-web-runtime", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/server/opencode-web-runtime")>();
+  return {
+    ...actual,
+    createOpencodeWebEngineFactoriesForBindingPrepared: (
+      ...args: Parameters<typeof actual.createOpencodeWebEngineFactoriesForBindingPrepared>
+    ) => runtimeFactoryOverride.factory
+      ? runtimeFactoryOverride.factory() as ReturnType<typeof actual.createOpencodeWebEngineFactoriesForBindingPrepared>
+      : actual.createOpencodeWebEngineFactoriesForBindingPrepared(...args),
+  };
+});
+vi.mock("@/server/opencode-egress-evidence", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/server/opencode-egress-evidence")>();
+  return {
+    ...actual,
+    resolveReviewedOpencodeEgressEvidence: (
+      ...args: Parameters<typeof actual.resolveReviewedOpencodeEgressEvidence>
+    ) => {
+      evidenceLookupOverride.inputs.push(args[0]);
+      return evidenceLookupOverride.handler
+        ? evidenceLookupOverride.handler(args[0]) as ReturnType<typeof actual.resolveReviewedOpencodeEgressEvidence>
+        : actual.resolveReviewedOpencodeEgressEvidence(...args);
+    },
+  };
+});
+vi.mock("@/server/agent-engine-dispatch", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/server/agent-engine-dispatch")>();
+  return {
+    ...actual,
+    dispatchConversationEngineRun: (async function* (options: unknown) {
+      dispatchCapture.options.push(options);
+      yield { runId: "run-1", eventId: "e1", sequence: 1, payload: { type: "text", text: "ok" } };
+    }) as never,
+  };
+});
 
 // #14188 Phase 4: production dispatch caller mirroring the Codex wrapper.
 // Happy-path end-to-end dispatch through a CONFIRMED fixture route cannot
@@ -50,21 +98,6 @@ const repositoryFor = (persisted: unknown) => ({
   getRun: vi.fn().mockResolvedValue(persisted),
   appendEvent: vi.fn(async () => undefined),
 });
-
-const selection = {
-  engineId: "opencode", authMode: "byok", operation: "existing-run" as const,
-  workflow: "conversation", dataClass: "synthetic" as const,
-  requiredCapabilities: [], now: 1_800_000_000_000,
-};
-const evidence = {
-  endpoint: "https://api.openai.com/v1",
-  allowedHosts: ["api.openai.com"],
-  acceptedDataClasses: ["synthetic" as const],
-  vendorDpaStatus: "verified" as const,
-  transferGeography: "scc" as const,
-  deletionSupport: "verified" as const,
-  approvalRequired: false,
-};
 
 const contextFor = (workspaceId = "ws-1") => ({
   runId: "run-1",
@@ -189,7 +222,6 @@ describe("dispatchOpencodeConversationRun (#14188 Phase 4)", () => {
       conversationId: "conv-1",
       input: { text: "hi", attachmentIds: [] },
       context: contextFor(),
-      selection, evidence,
     }))).rejects.toMatchObject({ code: "opencode_binding_mismatch" });
   });
 
@@ -201,7 +233,6 @@ describe("dispatchOpencodeConversationRun (#14188 Phase 4)", () => {
       conversationId: "conv-1",
       input: { text: "hi", attachmentIds: [] },
       context: contextFor(),
-      selection, evidence,
     }))).rejects.toMatchObject({ code: "opencode_adapter_unavailable" });
   });
 
@@ -213,7 +244,6 @@ describe("dispatchOpencodeConversationRun (#14188 Phase 4)", () => {
       conversationId: "conv-1",
       input: { text: "hi", attachmentIds: [] },
       context: contextFor(),
-      selection, evidence,
     }))).rejects.toMatchObject({ code: "opencode_test_seam_forbidden" });
   });
 
@@ -225,8 +255,6 @@ describe("dispatchOpencodeConversationRun (#14188 Phase 4)", () => {
       conversationId: "conv-1",
       input: { text: "hi", attachmentIds: [] },
       context: contextFor("ws-1"),
-      selection, evidence,
-      workspaceId: "ws-1",
     } as never))).rejects.toMatchObject({ code: "opencode_binding_mismatch" });
   });
 
@@ -238,8 +266,80 @@ describe("dispatchOpencodeConversationRun (#14188 Phase 4)", () => {
       conversationId: "conv-1",
       input: { text: "hi", attachmentIds: [] },
       context: contextFor("ws-1"),
-      selection, evidence,
     }))).rejects.toMatchObject({ code: "opencode_binding_mismatch" });
+  });
+
+  it("refuses a persisted binding with an invalid authMode typed before derivation", async () => {
+    const persisted = { id: "run-1", binding: binding({ authMode: "managed" }) };
+    await expect(drain(dispatchOpencodeConversationRun({
+      repository: repositoryFor(persisted),
+      runtime: baseRuntime(),
+      conversationId: "conv-1",
+      input: { text: "hi", attachmentIds: [] },
+      context: contextFor(),
+    }))).rejects.toMatchObject({ code: "opencode_auth_mode_invalid" });
+  });
+
+  it("wrapper derives conversation selection and passes exact identity to the evidence lookup", async () => {
+    const persisted = { id: "run-1", binding: binding() };
+    const evidence = {
+      endpoint: "https://api.openai.com/v1",
+      allowedHosts: ["api.openai.com"],
+      acceptedDataClasses: ["synthetic" as const],
+      vendorDpaStatus: "verified" as const,
+      transferGeography: "scc" as const,
+      deletionSupport: "verified" as const,
+      approvalRequired: false,
+    };
+    runtimeFactoryOverride.factory = () => ({ opencode: () => ({}) as never });
+    evidenceLookupOverride.inputs.length = 0;
+    evidenceLookupOverride.handler = () => evidence;
+    dispatchCapture.options.length = 0;
+    try {
+      const events = await drain(dispatchOpencodeConversationRun({
+        repository: repositoryFor(persisted),
+        runtime: baseRuntime({ enabled: true, modelId: "openai/gpt-fixture" }),
+        conversationId: "conv-1",
+        input: { text: "hi", attachmentIds: [] },
+        context: contextFor(),
+      }));
+      expect(events).toHaveLength(1);
+      expect(evidenceLookupOverride.inputs).toEqual([{
+        providerId: "openai",
+        modelId: "openai/gpt-fixture",
+        authMode: "byok",
+        dataClass: "synthetic",
+      }]);
+      const options = dispatchCapture.options[0] as {
+        egress?: { selection?: { engineId?: string; workflow?: string; authMode?: string; dataClass?: string }; evidence?: unknown };
+      };
+      expect(options.egress?.selection).toMatchObject({
+        engineId: "opencode",
+        workflow: "conversation",
+        authMode: "byok",
+        dataClass: "synthetic",
+      });
+      expect(options.egress?.evidence).toEqual(evidence);
+    } finally {
+      runtimeFactoryOverride.factory = null;
+      evidenceLookupOverride.handler = null;
+    }
+  });
+
+  it("wrapper fails closed with opencode_egress_evidence_unavailable before dispatch when no reviewed record exists", async () => {
+    const persisted = { id: "run-1", binding: binding() };
+    runtimeFactoryOverride.factory = () => ({ opencode: () => ({}) as never });
+    try {
+      await expect(drain(dispatchOpencodeConversationRun({
+        repository: repositoryFor(persisted),
+        runtime: baseRuntime({ enabled: true, modelId: "openai/gpt-fixture" }),
+        conversationId: "conv-1",
+        input: { text: "hi", attachmentIds: [] },
+        context: contextFor(),
+      }))).rejects.toMatchObject({ code: "opencode_egress_evidence_unavailable" });
+    } finally {
+      runtimeFactoryOverride.factory = null;
+    }
   });
 
   it("fixture model refuses at the production resolver before dispatch (selection gating pinned in agent-engine-dispatch.test.ts)", async () => {
@@ -261,7 +361,101 @@ describe("dispatchOpencodeConversationRun (#14188 Phase 4)", () => {
       conversationId: "conv-1",
       input: { text: "hi", attachmentIds: [] },
       context: contextFor(),
-      selection, evidence, registry,
+      registry,
     }))).rejects.toMatchObject({ code: "opencode_route_unavailable", reason: "route_missing" });
   });
+});
+
+describe("OpenCode reviewed egress evidence lookup (#14225 PATH-17)", () => {
+  const productionInput = {
+    providerId: "openai",
+    modelId: "openai/gpt-fixture",
+    authMode: "byok" as const,
+    dataClass: "synthetic" as const,
+  };
+  const fixtureRecord = {
+    routeId: "opencode-openai-byok",
+    dataClass: "synthetic" as const,
+    endpoint: "https://api.openai.com/v1",
+    vendorDpaStatus: "verified" as const,
+    transferGeography: "scc" as const,
+    deletionSupport: "verified" as const,
+    approvalRequired: false,
+  };
+
+  it("production lookup fails closed with opencode_egress_evidence_unavailable when no reviewed record exists", () => {
+    expect(() => resolveReviewedOpencodeEgressEvidence(productionInput))
+      .toThrowError(expect.objectContaining({ code: "opencode_egress_evidence_unavailable" }));
+  });
+
+  it("production lookup fails closed for an unknown route identity", () => {
+    expect(() => resolveReviewedOpencodeEgressEvidence({
+      providerId: "openai", modelId: "openai/not-a-route", authMode: "byok", dataClass: "synthetic",
+    })).toThrowError(expect.objectContaining({ code: "opencode_egress_evidence_unavailable" }));
+  });
+
+  it("ForTest fixture lookup resolves only with a matching routeId + dataClass and valid host/fields", () => {
+    const evidence = resolveReviewedOpencodeEgressEvidenceForTest(productionInput, [fixtureRecord]);
+    expect(evidence).toEqual(expect.objectContaining({
+      endpoint: "https://api.openai.com/v1",
+      allowedHosts: ["api.openai.com"],
+      acceptedDataClasses: ["synthetic"],
+      vendorDpaStatus: "verified",
+      transferGeography: "scc",
+      deletionSupport: "verified",
+    }));
+    expect(() => resolveReviewedOpencodeEgressEvidenceForTest(productionInput, []))
+      .toThrowError(expect.objectContaining({ code: "opencode_egress_evidence_unavailable" }));
+    expect(() => resolveReviewedOpencodeEgressEvidenceForTest(productionInput, [
+      { ...fixtureRecord, endpoint: "https://evil.example/v1" },
+    ])).toThrowError(expect.objectContaining({ code: "opencode_egress_evidence_unavailable" }));
+    expect(() => resolveReviewedOpencodeEgressEvidenceForTest(productionInput, [
+      { ...fixtureRecord, dataClass: "customer" as const },
+    ])).toThrowError(expect.objectContaining({ code: "opencode_egress_evidence_unavailable" }));
+    expect(() => resolveReviewedOpencodeEgressEvidenceForTest(productionInput, [
+      { ...fixtureRecord, vendorDpaStatus: "unverified" as const },
+    ])).toThrowError(expect.objectContaining({ code: "opencode_egress_evidence_unavailable" }));
+  });
+
+  it("shared provenance helper derives selection and lookup identity for both workflows", () => {
+    const conversation = buildOpencodeWrapperProvenance({
+      workflow: "conversation",
+      providerId: "openai",
+      modelId: "openai/gpt-fixture",
+      authMode: "byok",
+      dataClass: "synthetic",
+      now: 1_800_000_000_000,
+    });
+    expect(conversation.selection).toEqual({
+      engineId: "opencode",
+      authMode: "byok",
+      operation: "existing-run",
+      workflow: "conversation",
+      dataClass: "synthetic",
+      requiredCapabilities: [],
+      now: 1_800_000_000_000,
+    });
+    expect(conversation.evidenceInput).toEqual({
+      providerId: "openai",
+      modelId: "openai/gpt-fixture",
+      authMode: "byok",
+      dataClass: "synthetic",
+    });
+    const routine = buildOpencodeWrapperProvenance({
+      workflow: "routine",
+      providerId: "openai",
+      modelId: "openai/gpt-fixture",
+      authMode: "byok",
+      dataClass: "synthetic",
+    });
+    expect(routine.selection.workflow).toBe("routine");
+    expect(routine.evidenceInput).toEqual(conversation.evidenceInput);
+  });
+
+  it("ForTest evidence helper refuses outside a test environment", () => {
+    expect(() => withProductionEnv(() =>
+      resolveReviewedOpencodeEgressEvidenceForTest(productionInput, [fixtureRecord])))
+      .toThrowError(expect.objectContaining({ code: "opencode_test_seam_forbidden" }));
+  });
+
 });

@@ -4437,7 +4437,9 @@ _aff_runner_banner() {
 # 5-run re-price put its measured median over the 10s fast-tier cap); count 119, floor re-pinned at 119-5.
 # #13849: -1 always-on (scripts/rename-guard re-priced to 13,568 ms, >10s on 5/5 runs, withdrawn
 # to edge-selection per CTO ruling 2026-12-10); count 118, floor re-pinned at 118-5.
-_MIN_ALWAYS_ON_DECLARED=113
+# #14288: +1 always-on (plugins/soleur/test/ci-buildx-mirror-pin-live.test.sh, the live setup-buildx pin scan;
+# its unit suite is edge-selected); count 119, floor re-pinned at 119-5.
+_MIN_ALWAYS_ON_DECLARED=114
 # An explicit non-`all` TEST_GROUP ask scopes the walk itself — every
 # registration that reaches the chokepoint is in the named group and the
 # classifier's `group` rung selects it unconditionally. The nested enumerate

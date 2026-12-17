@@ -132,6 +132,9 @@ _CLOSURE_LEAF_INCIDENTS_LIBS=(
 ALWAYS_ON_SUITES=(
   # --- repo-global scanners: -live convention ----------------------------------
   "apps/web-platform/scripts/seed-live-verify-user.test.sh"
+  # #14288 Guard 1: every tracked setup-buildx step pins the one mirror BuildKit image; a `buildx create` or a
+  # BuildKit registry override anywhere in the tree breaks it, so the verdict is repo-global.
+  "plugins/soleur/test/ci-buildx-mirror-pin-live.test.sh"
   "plugins/soleur/test/gdpr-gate-glob-liveness.test.sh"
   "scripts/assert-dependabot-drain-live"
   # #8875: the emitter-selection census walks the whole tracked tree — repo-global by
@@ -453,6 +456,13 @@ AFFECTED_APPS_WEB_PLATFORM_SCRIPTS_LINT_MIGRATION_IMMUTABILITY_TEST_SH_PATHS=(
   "apps/web-platform/scripts/lint-migration-immutability.test.sh"
   "scripts/lib/test-affected-paths.sh"  # THIS FILE
 )
+# The suite's walks (find / grep -r) are scoped to its own mktemp fixture, never the tree: its
+# verdict is a property of the script under test and the suite itself.
+AFFECTED_APPS_WEB_PLATFORM_SCRIPTS_BUILDKIT_CACHE_AB_TEST_SH_PATHS=(
+  "apps/web-platform/scripts/buildkit-cache-ab.sh"
+  "apps/web-platform/scripts/buildkit-cache-ab.test.sh"
+  "scripts/lib/test-affected-paths.sh"  # THIS FILE
+)
 AFFECTED_CLAUDE_HOOKS_IAC_PLAN_WRITE_GUARD_TEST_SH_PATHS=(
   ".claude/hooks/iac-plan-write-guard.test.sh"
   ".claude/settings.json"  # .claude/hooks/iac-plan-write-guard.test.sh:235
@@ -623,6 +633,17 @@ AFFECTED_PLUGINS_SOLEUR_TEST_BEARER_FETCH_TEST_SH_PATHS=(
   "plugins/soleur/scripts/lib/bearer-fetch.sh"  # SUT (plugins/soleur/test/bearer-fetch.test.sh:32)
   "plugins/soleur/test/bearer-fetch.test.sh"
   "scripts/lib/bearer-curl.sh"  # real read: the env -u list parity test (plugins/soleur/test/bearer-fetch.test.sh:292)
+  "scripts/lib/test-affected-paths.sh"  # THIS FILE
+)
+# plugins/soleur/test/ci-buildx-mirror-pin.test.sh (#14288 Guard 1 unit) — synthetic trees plus one integration
+# row over copies of the real setup-buildx workflows; the tracked-tree property is the -live label in
+# ALWAYS_ON_SUITES (CTO T1). Selected by the prefix edges a setup-buildx step can live under.
+AFFECTED_PLUGINS_SOLEUR_TEST_CI_BUILDX_MIRROR_PIN_TEST_SH_PATHS=(
+  ".github/actions/"
+  ".github/workflows/"  # row 23 copies ci.yml, reusable-release.yml, build-inngest-config-bundle.yml, egress-chain-measure.yml
+  "plugins/soleur/test/ci-buildx-mirror-pin.test.sh"
+  "plugins/soleur/test/lib/buildx-pins-yaml.py"  # SUT (YAML enumerator)
+  "plugins/soleur/test/lib/check-buildx-pins.sh"  # SUT
   "scripts/lib/test-affected-paths.sh"  # THIS FILE
 )
 AFFECTED_PLUGINS_SOLEUR_TEST_CI_HEAD_VERDICT_TEST_SH_PATHS=(

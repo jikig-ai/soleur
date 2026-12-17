@@ -318,12 +318,13 @@ done
 echo "9: digest parity — Dockerfile (leader) and both helper pins agree"
 a9_ok=1
 digests=""
-df_n="$(grep -cE '^FROM node:24-trixie-slim@sha256:[0-9a-f]{64}' "$DOCKERFILE" || true)"
+MIRROR_PIN_RE='mirror\.gcr\.io/library/node:24-trixie-slim@sha256:[0-9a-f]{64}'
+df_n="$(grep -cE "^FROM ${MIRROR_PIN_RE}" "$DOCKERFILE" || true)"
 if [ "$df_n" -lt 1 ]; then
-  fail "no pinned FROM node:24-trixie-slim@sha256 in $(basename "$DOCKERFILE")"
+  fail "$(basename "$DOCKERFILE"): no FROM mirror.gcr.io/library/node:24-trixie-slim@sha256:<64hex>. Fix: restore the mirror.gcr.io/library/ prefix; do not loosen this test. Rotation: knowledge-base/engineering/operations/runbooks/build-image-pin-rotation.md"
   a9_ok=0
 else
-  digests="$(grep -oE '^FROM node:24-trixie-slim@sha256:[0-9a-f]{64}' "$DOCKERFILE" | sed 's/^FROM //' || true)"
+  digests="$(grep -oE "^FROM ${MIRROR_PIN_RE}" "$DOCKERFILE" | sed 's/^FROM //' || true)"
 fi
 for h in "$H1" "$H2"; do
   hname="$(basename "$h")"
@@ -333,9 +334,9 @@ for h in "$H1" "$H2"; do
     a9_ok=0
     continue
   fi
-  d="$(grep -E '^IMG=' "$h" | grep -oE 'node:24-trixie-slim@sha256:[0-9a-f]{64}' || true)"
+  d="$(grep -E '^IMG=' "$h" | grep -oE "${MIRROR_PIN_RE}" || true)"
   if [ -z "$d" ]; then
-    fail "$hname has a digest but not on its IMG= pin line — the docker run image is unpinned"
+    fail "$hname: its IMG= pin line is not mirror.gcr.io/library/node:24-trixie-slim@sha256:<64hex> (the docker run image is unpinned or pulls bare Docker Hub). Fix: restore the mirror.gcr.io/library/ prefix; do not loosen this test. Rotation: knowledge-base/engineering/operations/runbooks/build-image-pin-rotation.md"
     a9_ok=0
     continue
   fi

@@ -1,16 +1,17 @@
-import type { EngineEvent, EngineInput, EngineRunContext, EngineSelection } from "./agent-engine-contract";
+import type { EngineEvent, EngineInput, EngineRunContext } from "./agent-engine-contract";
 import { dispatchRoutineEngineRun } from "./agent-engine-dispatch";
-import type { EngineDataEgressEvidence } from "./agent-engine-data-egress-policy";
 import type { ReviewedEngineRegistry } from "./agent-engine-adapter-factory";
 import { OPENCODE_ENGINE_ID, opencodeError } from "./opencode-route-config";
 import {
   createOpencodeWebEngineFactoriesForBindingPrepared,
 } from "./opencode-web-runtime";
 import {
+  buildOpencodeWrapperProvenance,
   prepareOpencodeRuntimeForBinding,
   readOpencodePersistedBinding,
   type OpencodeDispatchRuntimeOptions,
 } from "./opencode-conversation-dispatch";
+import { resolveReviewedOpencodeEgressEvidence } from "./opencode-egress-evidence";
 
 interface RoutineBindingRepository {
   getRoutineRun(routineId: string, routineRunId: string): Promise<unknown>;
@@ -25,9 +26,6 @@ export interface OpencodeRoutineDispatchOptions {
   routineRunId: string;
   input: EngineInput;
   context: EngineRunContext;
-  /** Required (#14188 Phase 3): no selection-less OpenCode dispatch path. */
-  selection: EngineSelection;
-  evidence: EngineDataEgressEvidence;
   registry?: ReviewedEngineRegistry;
 }
 
@@ -46,6 +44,14 @@ export async function* dispatchOpencodeRoutineRun(
   if (!factories.opencode) {
     throw opencodeError("OpenCode adapter factory is unavailable", "opencode_adapter_unavailable");
   }
+  const { selection, evidenceInput } = buildOpencodeWrapperProvenance({
+    workflow: "routine",
+    providerId: options.runtime.providerId,
+    modelId: options.runtime.modelId,
+    authMode: binding.authMode,
+    dataClass: runtime.dataClass ?? "synthetic",
+  });
+  const evidence = resolveReviewedOpencodeEgressEvidence(evidenceInput);
   yield* dispatchRoutineEngineRun({
     repository: options.repository,
     factories: { opencode: factories.opencode },
@@ -54,7 +60,7 @@ export async function* dispatchOpencodeRoutineRun(
     routineRunId: options.routineRunId,
     input: options.input,
     context: options.context,
-    egress: { selection: options.selection, evidence: options.evidence },
+    egress: { selection, evidence },
     eventSink: options.repository.appendEvent
       ? { appendEvent: options.repository.appendEvent.bind(options.repository) }
       : undefined,
