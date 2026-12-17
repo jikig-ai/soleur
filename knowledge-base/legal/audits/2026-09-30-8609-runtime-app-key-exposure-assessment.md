@@ -325,3 +325,62 @@ The App settings page for `soleur-ai` (App id 3261325) lists **exactly two** pri
 - The `prd_terraform` key's added date, **2026-05-25T14:09:31Z**, is now recorded. That also serves the #8209 record, whose O13 deletes that row.
 
 **Still open under K0:** R0's installation-id set, read from `GET /app/installations`. It is recorded at R0. This addendum does not close K0.
+
+## Addendum — 2026-12-17 (#8609): R6/R7/R9/R8 closure, K0–K3 results, K4 finality & DC-1 controller decisions
+
+*Internal v1 CLO closure addendum (Soleur-as-tenant-zero posture; requires external counsel review on standing re-evaluation triggers — first arms-length user, EEA-out, regulated industry; not legal advice). Append-only per §Amendment convention: nothing above is edited. Annotates §The exposure window, §Evidence limbs K0–K4, §Findings, §Notification, and §Conditions / residual actions. Zero secrets, raw secret digests, or non-Jikigai account identities are recorded here (counts only).*
+
+### Disposition — `REACHABILITY-ONLY`, **`FINAL (by decision 2026-12-17)`**
+
+- **`art_33_triggered: false`**, **`art_34_triggered: false`**. No Art. 33(1), Art. 33(2), Art. 34, or Data Protection Disclosure §7.2 notification duty arose on the facts established across K0–K4.
+- **Controller finality decision (2026-12-17, operator-recorded in session, following the 2026-09-14 `#7945` precedent):** The operator elected to close K4 (third-party installation-token minting invisibility) and the permanently unobservable sub-limbs of K1–K3 (pre-`2026-07-14` K1 retention horizon + attribution-only scope; K2(a) Doppler Developer read-access log absence; K3(a) GitHub Enterprise Cloud org audit-log unavailability; K3(b) point-in-time limit) as **`INCONCLUSIVE-BY-DECISION`**, moving the assessment from `PROVISIONAL` → **`FINAL (by decision 2026-12-17)`**. Consistent with `#7945`, `Evidentiary limbs inconclusive?` in `knowledge-base/legal/breach-register.md` remains **`Yes`** — this decision closes the open provisional posture without certifying unobservable limbs `CLEAN`.
+- **Re-opener unchanged (§If the finding flips):** Any subsequent evidence of unauthorized use of retired Keys A or B starts a **FRESH 72h Art. 33(1) clock** from awareness of that evidence, engages Art. 33(2) and Data Protection Disclosure §7.2 (neither conditioned on the Art. 33(1) risk threshold), re-runs Art. 34 on the flipped facts, and re-opens `#8209` if a K3 rewrite is surfaced.
+
+### Closed exposure windows (annotates §The exposure window & §Conditions / residual actions)
+
+Two runtime private keys of `soleur-ai` (App `3261325`) existed during the branch-reachable period; both are now evicted from branch-reachable Doppler and proven rejected (`HTTP 401`) at GitHub:
+
+1. **Key A (the original `soleur/prd` runtime key; GitHub `key/3392063`, added `2026-05-29T15:15:46Z`):**
+   - Evicted from `soleur/prd` (R-step 6) at **`2026-12-16T17:11:39Z`** (verified `absent` across all 9 `prd`/`prd_*` configs except `prd_terraform`'s non-key `#8209` sentinel; `0` `${soleur-github-app.` cross-project references).
+   - Deleted at GitHub (R-step 7) and proven **`HTTP 401`** at **`2026-12-17T09:03:28Z`** (parked copy deleted from `soleur-github-app/prd_retired` at `2026-12-17T09:05:45Z`).
+   - **Closed window:** `2026-05-29T15:15:46Z` → `2026-12-17T09:03:28Z`.
+2. **Key B (the initial isolated key in `soleur-github-app/prd`; GitHub `key/4715426`, added `2026-10-03T19:54:00Z`):**
+   - Born before G1 (`#9294`, closed `2026-12-13T16:57:01Z`), G1b (`#10582`, closed `2026-12-16T10:46:18Z`), and G2 (`#9295`, closed `2026-12-16T11:05:56Z`) closed; treated as reachable across the same bounded principal class per ADR-241 D10 G3.
+   - Replaced by **Key C** (`key/5876068`, born `2026-12-16T17:16:55Z` — strictly after G1, G1b, and G2 closures) and **Token 2** (`web-host-github-app-read`, `dcdce505-9a7e-47a8-85bd-dc7e07d8adf5`, created `2026-12-16T17:17:59Z`) delivered to `web-1` (PR `#14277`, `apply-deploy-pipeline-fix` `49887470267`, releases `v0.461.1`/`v0.461.2`/`v0.462.2` `isolated`/`ok`/`ok`) and `web-2` (`web_host_replace` `49906764724`, `181190882` booted `github_app_key_ok` `source=isolated`, PR `#14286`, `apply-deploy-pipeline-fix` `49948055024`).
+   - Deleted at GitHub (R-step 9) and proven **`HTTP 401`** at **`2026-12-17T09:04:43Z`** (parked copy deleted at `2026-12-17T09:08:06Z`; prior Token 1 `1977b2bc-6ab0-494d-bdfe-8e2b00f36de3` revoked at `2026-12-17T09:09:05Z`).
+   - **Closed window:** `2026-10-03T19:54:00Z` → `2026-12-17T09:04:43Z`.
+3. **Transient G1b overlap & non-R1 residuals (recorded precisely, no overclaim):**
+   - G1b's prior CF Access `ci-ssh` client secret expires at `2026-12-17T14:37:17Z` (non-blocking post-expiry canary queued after expiry); `DEPLOY_SSH_PRIVATE_KEY` was already rotated, old SSH key rejected on `web-1`/`web-2`, and `soleur-bastion` rebaked (`#10582`, `#14266`), so the Access overlap alone cannot reach any host or Key C.
+   - Open non-R1 residuals remain tracked separately: `#9277` (ADR-241 R8 webhook/OAuth client secrets in `soleur/prd`), `#14265` (`workspaces-luks-marker-write`, scoped to `soleur/prd_workspaces_luks_marker` with zero path to `soleur-github-app/prd` now that `soleur/prd` is evicted), and `#14247` (remaining Sentry `/events/` `dataset=errors` callers).
+
+### Findings — Evidence limbs K0–K4 (annotates §Evidence limbs K0–K4 & §Findings)
+
+- **K0 — App key inventory & installation set (`CLEAN`):**
+  - Pre-rotation read (`2026-12-16T17:15Z`, `soleur-ai` `/key_pairs`): **2** rows (`key/3392063` added `2026-05-29T15:15:46Z`; `key/4715426` added `2026-10-03T19:54:00Z`), both by the owner account; `#8209` `2026-05-25` row confirmed absent; **0 unattributed rows**.
+  - R0 installation-id set (`2026-10-03`): `122213433`, `130018654`, `155949044` (`3` total: `1` `jikig-ai`, `2` non-`jikig-ai`). Closing Key C read (`2026-12-16`): `122213433`, `130018654`, `155949044`, `188936549` (`4` total: `1` `jikig-ai`, `3` non-`jikig-ai`; superset of R0, `0` missing; counts only, no non-`jikig-ai` identities recorded here).
+  - Post-delete R8 / Gate G4 read (`2026-12-17T09:04Z`–`10:05:48Z`): `/key_pairs` lists **exactly 1** key (`key/5876068`, born `2026-12-16T17:16:55Z`, `GET /app` `200`); Keys A & B both `401`; `soleur-github-app/prd` lists **exactly 1** token (`web-host-github-app-read`, `dcdce505-9a7e-47a8-85bd-dc7e07d8adf5`); `prd_retired` holds `0` tokens and `0` `_RETIRED*` secrets; `soleur-github-app` holds `0` non-user members, `0` webhooks, `0` integrations; **1-hour Sentry `dataset=errors` mint-failure watch** (`feature:github-app op:generate-installation-token`, `2026-12-17T09:03:28Z`–`10:05:48Z`, `HTTP 200`, valid shape, `< 100` rows, positive control `count=2`) returned **`0` events**; post-delete cron probes (`09:08:12`–`09:14:49Z`) returned **`0` error/fatal events**.
+- **K1 — Closing non-`main` GitHub run census (`CLEAN` in `[2026-07-14, 2026-12-16T17:12:00Z]`, attribution-only; pre-`2026-07-14` `INCONCLUSIVE-BY-DECISION`):**
+  - Prior committed census (`knowledge-base/legal/audits/2026-10-12-8209-k1-nonmain-run-census-addendum.md`): covered `[2026-07-14T20:21:49Z, 2026-10-12T20:21:49Z]`.
+  - Closing census (read-only, `2026-12-16T17:12Z–17:27Z`, 54 matching workflows on `origin/main` widened to include G1b SSH bridge & `DOPPLER_TOKEN_WORKSPACES_LUKS_MARKER` patterns, plus 4 deleted-in-window workflows checked separately = `0` non-`main` runs; 169 adaptive date slices, max leaf `897 <= 1,000`, `0` truncated slices):
+    - **`K1 CLEAN within [2026-10-12T20:21:49Z, 2026-12-16T17:12:00Z] (ATTRIBUTION RESULT ONLY: not a finding that no run resolved a prd token, that the App key was unused, or that no breach occurred)`**
+    - Total runs: `78,268` (`28,575` `main`, `49,693` non-`main`; SHA-256 of sorted non-`main` run IDs: `11838fe84c36b0ae6843fdaf4080d17ef54432943b83a7dd78ff530158d845ec`).
+    - Fork runs across all `78,268` runs: **`0`** (`100%` `head_repository.full_name == "jikig-ai/soleur"`, `fork == false`). Separate PR check (`1,404` PRs updated `>= 2026-10-12`): **`0` fork PRs**, **`0` null-repo PRs**, **`0` PRs with `head.ref == "main"`**.
+    - Distinct non-`main` head SHAs: `12,806`; unresolved head SHAs: **`0`** (`12,806/12,806` resolved). Dependabot secrets store: empty (`0`).
+    - Actor breakdown (non-`main`, `49,693` total): pooled human collaborators (2 active of 3 current write/maintain/admin collaborators): `47,862`; `soleur-ai[bot]`: `1,286` (`24` tip-workflow-touching runs, attributed to App identity — same caveat as 2026-10-12); `soleur-infra[bot]`: `325` (`7` tip-workflow-touching); `dependabot[bot]`: `220` (`0` workflow-touching); outside-allowlist / third-party actors: **`0`** (`0` workflow-touching).
+    - Closing reachable-principal class (`2026-12-16T17:12Z`): `3` write/maintain/admin collaborators on `jikig-ai/soleur`; `6` org App installations holding `contents:write` (`2` Jikigai-owned: `soleur-ai`, `soleur-infra`; `4` third-party with `0` runs in window).
+    - Pre-`2026-07-14` (`2026-05-29` → `2026-07-14`) remains outside GitHub's 90-day retention horizon: **`INCONCLUSIVE-BY-DECISION`**.
+- **K2 — Doppler logs:**
+  - **K2(a) (read-access logs):** **`API-UNAVAILABLE — INCONCLUSIVE-BY-DECISION`** (Doppler Developer plan does not expose secret read-access logs).
+  - **K2(b) (config change logs, metadata only, zero values/digests):**
+    - `soleur/prd`: `201` retained entries (`2026-09-24T09:08:39Z` → `2026-12-16T17:11:38Z`); only `GITHUB_APP_PRIVATE_KEY` entries were the `2026-12-16T17:11:38Z` R-step 6 dismiss/delete (`YUns7RpSFOffHY2Ut2lhB2uH`, `jwseX64wgEI5LOkGSYGXfWEV`, by owner). Pre-retention period (`< 2026-09-24`) is **`INCONCLUSIVE-BY-DECISION`**.
+    - `soleur-github-app/prd`: complete lifecycle (`6` entries, all by owner): created `2026-09-30T17:28:32Z` (`Ee8V4gDor64uSll17arxSMMb`), Key B stored `2026-10-03T19:54:09Z` (`2Bkh3cJr0ifZesPnhkSGOxYh`), Token 1 created `2026-10-03T19:56:06Z` (`ehGXoTiCXuuiA8RSUtKhc0Fu`), Key C stored `2026-12-16T17:17:19Z` (`41r3gLDLnA43v0T7s7XJtsIl`), Token 2 created `2026-12-16T17:17:59Z` (`cs5Z9t4wV4xWQm9FJAMVZYz1`), Token 1 revoked `2026-12-17T09:09:05Z` (`at3IIeAAwNmJkY8m85mh0czZ`).
+- **K3 — Org audit log & boundary state:**
+  - **K3(a) (org audit log for `soleur-ai[bot]`):** Re-probed `2026-12-16T17:12:31Z` (`HTTP/2.0 404 Not Found` — requires GitHub Enterprise Cloud): **`API-UNAVAILABLE — INCONCLUSIVE-BY-DECISION`**.
+  - **K3(b) (current deployment-branch policies):** Re-read `2026-12-17T09:04:43Z` **after** Keys A and B both returned `401`: all 5 Tier-B environments (`infra-privileged`, `web-platform-infra-apply`, `inngest-cutover`, `workspaces-luks-cutover`, `ssh-bridge`) returned `custom_branch_policies=true`, `protected_branches=false`, `branches=["main"]`. Recorded with its standing limit: **current state only; cannot exclude a prior rewrite-and-restore** (historical rewrite-and-restore closed as **`INCONCLUSIVE-BY-DECISION`**).
+- **K4 — Third-party installation-token issuance:**
+  - Jikigai has no instrument to inspect third-party installers' audit logs. Closed by controller decision (2026-12-17) as **`INCONCLUSIVE-BY-DECISION`**, never `CLEAN`.
+
+### Notification — Controller decision DC-1 recorded (`2026-12-17`, annotates §Notification)
+
+- **DC-1 (voluntary courtesy notice):** Operator explicitly confirmed the default (**no voluntary notice sent**). No Art. 33(1), Art. 33(2), Art. 34, or Data Protection Disclosure §7.2 notice is owed or sent.
+- **Register & Article 30 cross-references updated in PR-B:** `knowledge-base/legal/breach-register.md` (2026-09-30 row + `## Corrections — 2026-12-17 (#8609)`), `knowledge-base/legal/compliance-posture.md` (R1 technical row → `CLOSED`; R1 assessment row → `RESOLVED`), and `knowledge-base/legal/article-30-register.md` (Cross-Cutting `Secrets management` and PA-12 §(g)(3) closure markers). Tier 1 internal record only — zero `docs/legal/*` edits, zero `TC_VERSION` bump.

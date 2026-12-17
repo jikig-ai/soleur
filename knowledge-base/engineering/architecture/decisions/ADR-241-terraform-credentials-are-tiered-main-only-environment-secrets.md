@@ -1,6 +1,6 @@
 ---
 title: "ADR-241: Terraform credentials are tiered; Tier B is delivered only through main-only environment secrets"
-status: proposed
+status: adopting
 date: 2026-09-22
 issue: 8209
 supersedes: []
@@ -14,23 +14,25 @@ tags: [credentials, terraform, doppler, github-environments, r2, secrets, securi
 
 ## Status
 
-`proposed` in frontmatter, because the frontmatter holds one value and the decisions below do not
-share one. Each decision's own status is in the **Statuses** table. This follows ADR-220's
-convention: `architecture list` shows the frontmatter's single status, which is the least-advanced
-one, and D2's is `proposed`.
+`adopting` in frontmatter (moved from `proposed` on 2026-12-17, #8609), because the frontmatter holds
+one value and the decisions below do not share one. Each decision's own status is in the **Statuses**
+table. This follows ADR-220's convention: `architecture list` shows the frontmatter's single status,
+which is the least-advanced one — now `adopting` (D1, D3, D5–D8) after D2 and D10 flipped to
+`accepted`.
 
 - **D1, D3 and D5–D8 are `adopting`; D4 is `accepted` (2026-10-12, see the Amendment log).** The adopting decisions are implemented by the PR that carries this ADR
   (references #8209; it does not close it). The others flip to `accepted` when the runbook's post-operator
   verification passes — AC12 through AC16 of the plan.
-- **D2 stays `proposed` until residual R1 closes.** This is explicit, and it is the CPO sign-off
-  condition. Until R1 closes, D2 stops a branch workflow from *naming* a Tier-B secret; it does not
-  stop an actor who already holds a `prd` repo-secret token, because that actor can rewrite the very
-  deployment-branch policy D2 rests on. A boundary whose own enforcement is inside the blast radius
-  is not `accepted`.
+- **D2 is `accepted` (2026-12-17, #8609; see the Amendment log).** Previously held at `proposed` until
+  residual R1 closed (the CPO sign-off condition), because an actor holding a `prd` repo-secret token
+  could reach the runtime App key (`administration:write`) and rewrite the deployment-branch policy D2
+  rests on. With G1 (#9294), G1b (#10582), G2 (#9295), and G3/G4 (#8609 R6–R9) closed and verified
+  live, that enforcement-bypass path is closed.
 - **D9's residuals are standing constraints.** They are not accepted as closed; each is discharged
-  by the issue named with it.
-- **D10 is `adopting`** (added 2026-09-30, #8609; see the Amendment log). It flips with D2, in the
-  PR that closes #8609, once residual R1's gates G1–G4 hold.
+  by the issue named with it (R1 is now closed by #8609; R6 #8610, R8 #9277, and non-R1 follow-up
+  #14265 remain open).
+- **D10 is `accepted` (2026-12-17, #8609; see the Amendment log).** Added 2026-09-30 (#8609, `adopting`);
+  flips with D2 in PR-B closing #8609 now that residual R1's gates G1–G4 all hold.
 - **D11 is `accepted`** (added 2026-10-01, #9321; `adopting` 2026-10-03; `accepted` 2026-10-04, #9462;
   see the Amendment log). The first change added the container, the bootstrap script and census Guard 7
   and switched nothing; the second change (the composite action and both release workflows) is the
@@ -384,6 +386,16 @@ These are **not** accepted as closed.
 >
 > The runbook's §Runtime App key (#8609) holds the gates' evidence commands. See the Amendment log.
 
+> **Superseded 2026-12-17 (#8609), as to R1's status:** **CLOSED.** All four closure gates G1
+> ([#9294](https://github.com/jikig-ai/soleur/issues/9294) + G1b
+> [#10582](https://github.com/jikig-ai/soleur/issues/10582)), G2
+> ([#9295](https://github.com/jikig-ai/soleur/issues/9295)), G3 (R-step 9 closure rotation: post-G1/G1b/G2
+> Key C `key/5876068` born `2026-12-16T17:16:55Z` + Token 2 `dcdce505-9a7e-47a8-85bd-dc7e07d8adf5`;
+> Keys A and B proven `401`; Token 1 revoked), and G4 (R-step 8: 1-hour Sentry mint-failure watch
+> `0` events, 1 App key, 1 read token, 0 attachments, `soleur/prd` evicted) hold and are verified live.
+> D2 and D10 flip to `accepted`. Open non-R1 residuals (`#9277` R8, `#8610` R6, `#14265`
+> `workspaces-luks-marker-write`) remain tracked separately. See the 2026-12-17 Amendment log entry.
+
 ### D10 — The runtime App key lives in its own Doppler project, `soleur-github-app`
 
 *Added 2026-09-30 (#8609); see the Amendment log. This is R1's mechanism.*
@@ -621,7 +633,7 @@ instead.
 | Decision | Status | Flips when |
 |---|---|---|
 | D1 tiers | `adopting` | AC12–AC16 pass: the three names are absent from `prd_terraform`, the App key there hashes equal to the sentinel, and the per-credential invalidation probes return `401`/verify-failure. |
-| D2 boundary | `proposed` | **R1 (#8609) closes** (and R7 closes at O5b, which was met on 2026-09-29: see the 2026-10-12 amendment, so R1 is the only open limb). Until then the boundary is nominal against a `prd` repo-secret holder. This is the CPO sign-off condition. |
+| D2 boundary | `accepted` | **Met 2026-12-17 (#8609).** R7 closed at O5b (2026-09-29, recorded 2026-10-12) and R1 (#8609) closed on 2026-12-17 with G1 (#9294 + G1b #10582), G2 (#9295), G3 (R-step 9 closure rotation), and G4 (R-step 8) all verified live. All 5 Tier-B environments (`infra-privileged`, `web-platform-infra-apply`, `inngest-cutover`, `workspaces-luks-cutover`, `ssh-bridge`) verified `custom_branch_policies=true`, `branches=["main"]` after old-key `401` proofs. |
 | D3 carrier | `adopting` | The Tier-B project is populated and its read token is seeded on all four environments, and the canary reads `source=tier_b`. |
 | D4 Tier-A substitutes | `accepted` | **Met 2026-09-29 (O5, O5b; accepted 2026-10-12).** The read-only Hetzner token is refused on a write (`forbidden`; the plan's `token_readonly` is the older Hetzner wording), and the Tier-A state pair returns `403` on a put and `200` on a get. |
 | D5 GitHub identity | `adopting` | The infra App's write scopes are exercised by a green no-op apply-on-merge from `main`, and board sync runs with no legacy warning. **Amended 2026-09-30 (#9262):** and O4c's evidence (#9262 plan AC15): one `main`-dispatched build whose `bump-cloud-init-pin` job is green under `infra-privileged` with the `app-token` notice naming `app=soleur-infra`. D5 cannot reach `accepted` until the new scopes have been exercised. **Amended 2026-10-01 (#9360):** and the marketplace bypass-actor follow-up (#9361) has landed, with a manifest write exercised as soleur-infra. |
@@ -629,7 +641,7 @@ instead.
 | D7 state custody | `adopting` | The privileged bucket's object matches the source by sha256, lineage and serial; a Tier-A key gets `403` on it; the two custody forgets have applied. |
 | D8 census | `adopting` | Every mutation row of the Guard Contract is measured RED, and the suite is green on the PR head. |
 | D9 residuals | Standing constraints | Not accepted. Each is discharged by the issue named with it. |
-| D10 runtime App key | `adopting` | Residual R1's gates G1–G4 hold (see the blockquote under the D9 table): #9294 and #9295 closed; the live key born after both closures, or rotated by the runbook's R-step 9 with the previous key at `401`; and the runbook's R-steps 7 and 8 pass — the old key's JWT gets `401`, both web hosts report the isolated key, the App lists exactly one key, and the project lists exactly one token after #8209 O13. Flips to `accepted` with D2, in PR-B, which is not opened until G1–G3 are evidenced with links. |
+| D10 runtime App key | `accepted` | **Met 2026-12-17 (#8609).** Residual R1's gates G1–G4 all hold: G1 (#9294 closed `2026-12-13T16:57:01Z`, G1b #10582 closed `2026-12-16T10:46:18Z`), G2 (#9295 closed `2026-12-16T11:05:56Z`), G3 (R-step 9 closure rotation: Key C `key/5876068` born `2026-12-16T17:16:55Z` + Token 2 `dcdce505-9a7e-47a8-85bd-dc7e07d8adf5` delivered to `web-1` and `web-2`; Keys A and B both proven `401`; Token 1 revoked), and G4 (R-step 8: 1-hour Sentry `dataset=errors` watch `0` mint failures, 1 App key, 1 read token, 0 non-user members/webhooks/integrations, `soleur/prd` evicted). Flipped to `accepted` with D2 in PR-B closing #8609. |
 | D11 release-job App source | `accepted` | The first change (container, bootstrap script, census Guard 7) is merged and its bootstrap has run; the switch change (2026-10-03) moved D11 to `adopting`. It flipped to `accepted` on 2026-10-04 (#9462): a `main`-dispatched build run at or after the switch merge (run 37222544138) was green through `Verify DOPPLER_TOKEN_INFRA_APP present` and the mint, and its `app-token` notice carried `source=soleur-infra-app/prd` (the notice's `source=` field is the discriminator between the narrow and the broad source). That run exercises the build job's caller only; the mint job's credential steps run only when its `Decide` step returns `would-mint`, and `apply-github-infra.yml` keeps its token and reads the same project, now named explicitly, so `accepted` is claimed on the build-job proof plus the static suites (the two release suites, the shape suite, census G7f) for the others. |
 
 > **Superseded 2026-09-30 (#8609), as to D2's row:** D2 flips when **residual R1 closes (G1–G4)**
@@ -1746,3 +1758,25 @@ Appended; no status or earlier entry is edited. D1 stays `adopting`, D2 stays `p
 - **Stage C shrink & 6-stem trio-baseline enrollment (PR-D):** Shrunk `local.ci_ssh_public_keys` to `[new_pub]`, removed converged `removed {}` blocks and retired Stage-1 `-target=` lines, added narrow verified `tier-b` classification for `.github/actions/cf-tunnel-ssh-bridge/action.yml`, and widened `tests/scripts/trio-baseline.tsv` `@stems` to all 6 Tier-B stems (enrolling the SSH trio in twice-daily `deploy-channel-absent-check` and `sweep-followthroughs.sh`).
 - Widen-stems: CI_SSH_ACCESS_TOKEN_ID,CI_SSH_ACCESS_TOKEN_SECRET,DEPLOY_SSH_PRIVATE_KEY (#10582 G1b PR-D) — Ruled by CTO agent
 - Plan: `knowledge-base/project/plans/archive/20261213-231435-2026-12-13-feat-g1b-ssh-trio-tier-b-plan.md`.
+
+### 2026-12-17 (#8609): Residual R1 closed — G3/G4 runtime App key closure rotation complete; D2 and D10 flip to `accepted`
+
+Appended; no earlier amendment entry is edited. **D2** flips from `proposed` → `accepted`, **D10** flips from `adopting` → `accepted`, frontmatter `status:` moves from `proposed` → `adopting` (least-advanced remaining status across D1, D3, D5–D8), and **D9 Residual R1** closes. Zero secrets or raw secret digests are recorded here.
+
+- **CTO sequencing & evidence ruling (`Ruled by CTO agent`, 2026-12-16):** Approved the consolidated single-pass R6 + R7 + R9 sequence (deferring Key A's irreversible GitHub delete until after the post-R6 release and `web-2` replace so R7's post-R6 verification held on both hosts before either delete, followed by one 1-hour Sentry watch covering `[Key A delete, Key B delete + 1h]`), direct `plan_only=false` dispatch for `web_host_replace` on `web-2`, and direct Sentry `/api/0/organizations/jikigai-eu/events/?dataset=errors` queries (with shape, `< 100` truncation, and positive-control guards) while `#14247` updates `scripts/sentry-issue.sh`.
+- **Gate G1 (`#9294` + G1b `#10582`):** Closed `2026-12-13T16:57:01Z` (`#9294`, deploy-channel trio moved to `soleur-deploy-channel/prd` and rotated) and `2026-12-16T10:46:18Z` (`#10582`, SSH bridge trio moved to `soleur-ssh-bridge/prd`, evicted from state, SSH key rotated and old key rejected, bastion rebaked, `local.jump_holder` restored to `"bastion"` in `#14266` / apply `49851286309`; G1b CF Access previous secret expires `2026-12-17T14:37:17Z`, non-blocking post-expiry canary tracked separately).
+- **Gate G2 (`#9295`):** Closed `2026-12-16T11:05:56Z` (refreshed Doppler Workplace > Tokens audit confirmed no branch-nameable token can write `soleur/prd`; least-privilege follow-up `#14265` filed for `workspaces-luks-marker-write`).
+- **R-step 6 (evict `soleur/prd`, `2026-12-16T17:11:39Z`):** Deleted `GITHUB_APP_PRIVATE_KEY` from `soleur/prd` (operator-authorized). Verified `absent` across every `prd`/`prd_*` config in `apps/web-platform/infra/doppler-config-inventory.txt` (`prd`, `prd_cla`, `prd_ghcr`, `prd_git_data`, `prd_kb_drift_walker`, `prd_scheduled`, `prd_workspaces_luks`, `prd_workspaces_luks_marker`, `prd_workspaces_luks_web`), leaving only `soleur/prd_terraform`'s non-key `#8209` sentinel; `0` `${soleur-github-app.` cross-project refs across `soleur`; `0` `soleur` webhooks; `0` Doppler integrations reading `soleur-github-app`.
+- **Gate G3 (R-step 9 closure rotation, `2026-12-16`–`2026-12-17`, all prod writes operator-authorized):**
+  - Parked prior isolated Key B (born `2026-10-03T19:54:00Z`, pre-G1/G2) into `soleur-github-app/prd_retired` (`GITHUB_APP_PRIVATE_KEY_RETIRED_B`, keeping Key A in `GITHUB_APP_PRIVATE_KEY_RETIRED`).
+  - Generated **Key C** (`key/5876068`, born `2026-12-16T17:16:55Z` — strictly after G1, G1b, and G2 closures), stored into `soleur-github-app/prd` (`2026-12-16T17:17:19Z`), verified read-back equality and `GET /app` `200` (`slug=soleur-ai`, `id=3261325`), shredded/deleted downloaded PEM.
+  - Minted read-only **Token 2** (`web-host-github-app-read`, slug `dcdce505-9a7e-47a8-85bd-dc7e07d8adf5`, created `2026-12-16T17:17:59Z`) directly into Tier-B `soleur-infra-privileged/prd` `GITHUB_APP_RUNTIME_DOPPLER_TOKEN`; verified Token 2 reads Key C and is refused on `soleur/prd` and `soleur-github-app/prd_retired`.
+  - **R3:** Merged PR `#14277` (`6a801b4a77`, `github_app_runtime_token_generation=2`); `apply-deploy-pipeline-fix.yml` run `49887470267` concluded `success` (`source=tier_b`, `github_app_runtime_token=delivered`, `25/25` files written, `/etc/default/soleur-doppler-token` `changed=true`).
+  - **R4:** Post-R6/R3 release `v0.461.1` (`6a801b4a77`, run `49888134661`) deployed cleanly (`web-1` `isolated`/`ok`/`ok`, `verify-peer-deploy` confirmed `10.0.1.11` complete, Key C installations superset `4` total / `0` missing, `201` mint on `jikig-ai`, both cron probes clean with `0` Sentry `dataset=errors` errors). Subsequent live releases (`v0.461.2`, `v0.462.2`) likewise deployed `isolated`/`ok`/`ok` with `soleur/prd` empty.
+  - **R5 + R5b:** Replaced `soleur-web-2` via `apply-web-platform-infra.yml` run `49906764724` (`179983042` → `181190882`, `2026-12-16T21:20:24Z`); Sentry `dataset=errors` (all 7 `github_app_key_*` stages) and Better Stack `GITHUB_APP_KEY_BOOT` both confirmed `stage=github_app_key_ok source=isolated fetch=ok present=1 vref=match probe=ok rc=0 up=1` (`2026-12-16T21:24:13Z`), Cloudflare tunnel `healthy`. Re-pinned `web-2` SSH host key in PR `#14286` (`a39f80bb30`); `apply-deploy-pipeline-fix.yml` run `49948055024` concluded `success` (`target_login_ok` on `web-1` and `web-2`, `deploy_pipeline_fix_web2` `Creation complete`).
+  - **R7 + R9 retire (`2026-12-17T09:03Z`–`09:09Z`):** Deleted Key A (`key/3392063`, `2026-05-29T15:15:46Z`) at `09:03:28Z` → Key C `200`, parked Key A `401`; deleted Key B (`key/4715426`, `2026-10-03T19:54:00Z`) at `09:04:43Z` → Key C `200`, parked Key B `401`. Deleted both parked secrets from `soleur-github-app/prd_retired`, revoked Token 1 (`1977b2bc-6ab0-494d-bdfe-8e2b00f36de3`) at `09:09:05Z`, verified post-delete cron probes `0` errors (`09:08:12`–`09:14:49Z`), and re-verified K3(b) across all 5 Tier-B environments (`custom_branch_policies=true`, `branches=["main"]`).
+- **Gate G4 (R-step 8, verified `2026-12-17T10:05:48Z`):**
+  - 1-hour Sentry `dataset=errors` mint-failure watch (`feature:github-app op:generate-installation-token`, `2026-12-17T09:03:28Z`–`10:05:48Z`, `HTTP 200`, valid shape, `< 100` rows, positive control `host_name:soleur-web-2 stage:github_app_key_ok` `count=2`): **`0` events**.
+  - App `/key_pairs` lists **1** key (`key/5876068`, born `2026-12-16T17:16:55Z`, `GET /app` `200`); `soleur-github-app/prd` lists **1** token (`web-host-github-app-read`, `dcdce505-9a7e-47a8-85bd-dc7e07d8adf5`); `prd_retired` holds `0` tokens and `0` `_RETIRED*` secrets; `soleur-github-app` holds `0` non-user members, `0` webhooks, `0` integrations.
+- **Open non-R1 residuals (explicitly preserved):** `#9277` (ADR-241 R8 webhook/OAuth client secrets in `soleur/prd`), `#8610` (ADR-241 R6), `#14265` (`workspaces-luks-marker-write`), `#14247` (remaining Sentry `/events/` `dataset=errors` callers), and the post-`2026-12-17T14:37:17Z` non-blocking G1b CF Access post-expiry canary.
+- **Legal closure records:** `knowledge-base/legal/audits/2026-09-30-8609-runtime-app-key-exposure-assessment.md` (2026-12-17 closure addendum), `knowledge-base/legal/breach-register.md`, `knowledge-base/legal/compliance-posture.md`, and `knowledge-base/legal/article-30-register.md` (Cross-Cutting `Secrets management` and PA-12 §(g)(3)).
