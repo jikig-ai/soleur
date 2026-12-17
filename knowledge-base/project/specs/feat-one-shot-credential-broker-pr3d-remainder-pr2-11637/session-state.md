@@ -20,3 +20,13 @@
 
 ### Components Invoked
 soleur:plan, soleur:plan-review, soleur:deepen-plan; agents repo-research-analyst, learnings-researcher, best-practices-researcher x2, spec-flow-analyzer x2, cto, clo, code-simplicity-reviewer, architecture-strategist, typescript-reviewer, security-sentinel, general-purpose fact-check.
+
+## Work Phase
+- Status: complete (2026-12-18)
+- Commits: 18f43636c6 (routing), b0ace70b40 (alert-reference.json, detector 2914299 read from apply run 50127723658), 1c07c811d2 / 123ac8c71a / 60095470b3 (FR-S2 probe, TR4 move, ledgers), plus tasks tick.
+- Suites: fr-s2-probe.test.sh 227/0; terraform-target-parity 627/0; argv-bearer-sweep 831/0; fixture-relative-assert 63/63; fixture-dir-operand-assert 71/71; guard-vacuity-floor 32/32; vitest sentry-monitor-iac-parity + routing-parity + function-registry-count + iron-proxy-image-pin 370/370; c4-count-parity pass; sentry-monitors-audit.test.sh 82/0.
+- Mutation-checked: routing test (control pass, 2 mutants red); FR-S2 Guards 1-4, revoke, retry bound, fork-only proof, TR4 (agent report).
+- Phase 2 affected gate: LOCAL_SUITES_DEFERRED reason=host-load load=56.01 (owed at ship Phase 4; CI full battery is the merge gate).
+- Deviations: (1) watcher suite floor 65 -> 64 (moved assertion); (2) TR4 exempts the closed `&& 'a' || 'b'` templated-environment form where neither literal is fr-s2-probe, because cutover-inngest.yml and mint-origin-ca-cert.yml already use it on main; (3) new suite measured ~190-285 s vs 1740 ms shard estimate.
+- 0.2: evidence added to #6167 (existing audit) instead of a duplicate issue. 0.3: #13946 carries the three FR-S2 checklist lines.
+- Pending: 2.5 OP-GO-BOOTSTRAP hold; 3.4 first scheduled check-in (2026-12-18 06:17 UTC) read before ready; 3.5; 5.6-5.7; Phase 6 post-merge.
