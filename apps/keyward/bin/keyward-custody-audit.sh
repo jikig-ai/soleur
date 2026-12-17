@@ -63,7 +63,8 @@ set -euo pipefail
 case "$-" in
   *x*)
     if [ -n "${CF_AUDIT_TOKEN:+x}" ]; then
-      printf '[FATAL] refusing to trace with a live credential set (see #7797)\n' >&2
+      # || : keeps a failed write (stderr closed or full) from errexiting as 1 before the EXIT trap exists.
+      printf '[FATAL] refusing to trace with a live credential set (see #7797)\n' >&2 || :
       exit 78
     fi
     ;;

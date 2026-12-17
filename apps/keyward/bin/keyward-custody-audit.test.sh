@@ -1194,6 +1194,13 @@ rc=0; out="$(PATH="$FX/bin:$PATH" FAKE_CURL_DIR="$FX" FAKE_CURL_LOG="$FX/log" FA
 if [[ "$rc" -eq 78 && "$out" == *"refusing to trace"* && "$out" != *"tok-secret"* && ! -s "$FX/log" ]]; then
   ok "xtrace with a live token is refused before any request"
 else bad "xtrace refusal: rc=$rc"; fi
+# The refusal runs before the EXIT trap exists, so its own failed write (stderr closed) must still
+# exit 78, never errexit's 1 ("flagged holders").
+: >"$FX/log"
+rc=0; PATH="$FX/bin:$PATH" FAKE_CURL_DIR="$FX" FAKE_CURL_LOG="$FX/log" FAKE_CURL_ACCT=$ACCT FAKE_CURL_TOKEN=tok-secret \
+  CF_ACCOUNT_ID=$ACCT CF_AUDIT_TOKEN=tok-secret KEYWARD_ALLOW_TOKEN_IDS=deploy1 KEYWARD_CUSTODIANS_FILE="$FX/custodians" \
+  bash -x "$AUDIT" >/dev/null 2>&- || rc=$?
+if [[ "$rc" -eq 78 && ! -s "$FX/log" ]]; then ok "xtrace refusal with stderr closed still exits 78"; else bad "xtrace refusal, stderr closed: rc=$rc"; fi
 # The refusal keys on the token: a traced fixture run without one still audits.
 rc=0; out="$(env -u CF_AUDIT_TOKEN CF_ACCOUNT_ID=$ACCT KEYWARD_ALLOW_TOKEN_IDS=deploy1 KEYWARD_CUSTODIANS_FILE="$T/clean/custodians" \
   KEYWARD_AUDIT_FIXTURE_DIR="$T/clean" bash -x "$AUDIT" 2>&1)" || rc=$?
@@ -1220,7 +1227,7 @@ if [[ "$rc" -eq 2 && "$out" == *"failed: readonly variable"* && "$out" != *"scan
 if [[ "$fail" -ne 0 ]]; then printf '%s passed, %s failed\n' "$pass" "$fail"; exit 1; fi
 # The bound sits directly above a multi-line `if`: scripts/guard-vacuity-floor.test.sh slices back
 # through adjacent assignments only and forward to a `fi` on its own line.
-EXPECTED=238
+EXPECTED=239
 if [[ "$pass" -lt "$EXPECTED" ]]; then
   printf 'anti-vacuity: %s < %s\n' "$pass" "$EXPECTED" >&2
   exit 1

@@ -41,7 +41,9 @@ The conversion was simple; keeping it from regressing was not. What the review r
    and `ns_agree_check` requires roles ⊆ permission_groups with equal class.
 4. **Make "could not measure" a distinct exit.** An EXIT trap maps any exit 1 that is not the flag
    verdict to 2, so an `errexit`, unbound variable or pipefail can never masquerade as "FLAG found"
-   (exit 1) or as clean (exit 0).
+   (exit 1); errexit itself keeps them from reading as clean (exit 0). Anything that runs before the
+   trap is installed (the #7797 xtrace refusal must sit in the prologue) gets no such mapping, so each
+   of its writes ends `|| :` and it exits with its own code.
 5. **Classify by what a read EXPOSES, not by its verb.** "Read" groups that return logs, telemetry,
    PII or stored content are custody (CTO rulings RV3, RV5). The policy line was sharpened across
    three rounds; the residual set of arguable safe reads is tracked in #14341.
