@@ -48,7 +48,7 @@ views {
       // ADR-274: cursorCli is the local Cursor CLI. founder and platform.plugin
       // are already in this view, so both edges render (#7332).
       cursorCli,
-      anthropic, github, cloudflare, doppler, discord, stripe, plausible, buttondown, resend, pushService, ghcr, projectZot, dockerHub, inngestReleases, anchoreGrype, zotRegistry, betterstack, sentry, flagsmith, sigstore, letsencrypt, publicResolvers, systemdUser,
+      anthropic, github, cloudflare, doppler, discord, stripe, plausible, buttondown, resend, pushService, ghcr, projectZot, dockerHub, gcrMirror, inngestReleases, anchoreGrype, zotRegistry, betterstack, sentry, flagsmith, sigstore, letsencrypt, publicResolvers, systemdUser,
       // #9168/ADR-260: slack is an L1 external; both its edge endpoints
       // (betterstack, founder) are already in this view so the
       // betterstack -> slack -> founder wake path renders (#7332).
@@ -87,7 +87,7 @@ views {
       platform.infra.coordinator, platform.infra.scheduler,
       platform.infra.gitDataStore, platform.infra.bastion, platform.infra.sessionStore, platform.infra.workspacesVolume,
       platform.infra.factoryOrchestrator, platform.infra.factoryArtifactStore, platform.infra.factoryStateStore,
-      anthropic, github, cloudflare, doppler, stripe, plausible, buttondown, resend, pushService, ghcr, projectZot, dockerHub, inngestReleases, anchoreGrype, zotRegistry, betterstack, sentry, systemdUser,
+      anthropic, github, cloudflare, doppler, stripe, plausible, buttondown, resend, pushService, ghcr, projectZot, dockerHub, gcrMirror, inngestReleases, anchoreGrype, zotRegistry, betterstack, sentry, systemdUser,
       // #9168/ADR-260: slack renders the betterstack -> slack -> founder wake path
       // here too — both endpoints are already included (#7332).
       slack,

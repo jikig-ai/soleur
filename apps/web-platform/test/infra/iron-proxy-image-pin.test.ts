@@ -2495,7 +2495,19 @@ describe("AC-B22 — the fetch script, test mode (the measure workflow's Docker 
 function dockerfileBakeProblems(text: string, sha: string): string[] {
   const lines = text.split("\n").map((l) => l.trim());
   const problems: string[] = [];
-  const nodeFrom = /^FROM (node:24-trixie-slim@sha256:[0-9a-f]{64}) AS deps$/.exec(lines.find((l) => / AS deps$/.test(l)) ?? "")?.[1];
+  // The deps base must be the mirror-pinned node image, never bare Docker Hub (#14288).
+  const depsLine = lines.find((l) => / AS deps$/.test(l)) ?? "";
+  const nodeFrom = /^FROM (mirror\.gcr\.io\/library\/node:24-trixie-slim@sha256:[0-9a-f]{64}) AS deps$/.exec(depsLine)?.[1];
+  if (nodeFrom === undefined) {
+    // Name the part that mismatched, so the Fix fits the fault (a tag or digest fault is not a prefix fault).
+    const ref = /^FROM (\S+) AS deps$/.exec(depsLine)?.[1] ?? "";
+    const m = /^(.*?)(?::([^/@:]+))?(?:@(.*))?$/.exec(ref)!;
+    const parts: string[] = [];
+    if (m[1] !== "mirror.gcr.io/library/node") parts.push(`registry prefix mismatch ('${m[1] || "(no deps FROM)"}'; fix: restore the mirror.gcr.io/library/ prefix)`);
+    if (m[2] !== "24-trixie-slim") parts.push(`tag mismatch ('${m[2] ?? "(none)"}'; fix: restore 24-trixie-slim, or on an intentional Node major bump change every node pin reader together)`);
+    if (!/^sha256:[0-9a-f]{64}$/.test(m[3] ?? "")) parts.push(`digest mismatch ('${m[3] ?? "(none)"}'; fix: pin @sha256:<64hex>)`);
+    problems.push(`deps is not FROM the mirror-pinned node base (expected FROM mirror.gcr.io/library/node:24-trixie-slim@sha256:<64hex> AS deps): ${parts.join("; ")}. Do not loosen this test. Rotation: knowledge-base/engineering/operations/runbooks/build-image-pin-rotation.md`);
+  }
   const want = [
     "FROM scratch AS egress-injector",
     `FROM ${nodeFrom} AS egress-injector-verified`,
@@ -2527,11 +2539,27 @@ describe("Guard 5 / AC-L9 — the Dockerfile bake and the constant spawn path", 
     ["a writable binary", (t: string) => t.replace("--chown=0:0 --chmod=0755 /out/egress-injector", "--chown=1001:1001 --chmod=0755 /out/egress-injector")],
     ["the Alpine userland copied", (t: string) => t.replace(/^FROM cli-tools AS runner$/m, "FROM cli-tools AS runner\nCOPY --from=egress-injector / /opt/iron")],
     ["a registry fallback for the context", (t: string) => t.replace(/^FROM scratch AS egress-injector$/m, "FROM docker.io/ironsh/iron-proxy@sha256:x AS egress-injector")],
+    ["the deps base reverts to Docker Hub", (t: string) => t.replace(/^FROM mirror\.gcr\.io\/library\/(node:\S+) AS deps$/m, "FROM $1 AS deps")],
   ])("reds when the Dockerfile mutant does: %s", (_label, mutate) => {
     const text = read(DOCKERFILE);
     const mutant = mutate(text);
     expect(mutant, "the mutation applied").not.toBe(text);
     expect(dockerfileBakeProblems(mutant, binarySha()).length).toBeGreaterThan(0);
+  });
+
+  // T1: the rows above only count problems, and a reverted deps also trips "missing or repeated", so pin the deps branch itself.
+  it.each<[string, (t: string) => string, string[]]>([
+    ["the deps base reverts to Docker Hub", (t) => t.replace(/^FROM mirror\.gcr\.io\/library\/(node:\S+) AS deps$/m, "FROM $1 AS deps"), ["registry prefix"]],
+    ["the deps tag moves to node:26-trixie-slim", (t) => t.replace(/^(FROM mirror\.gcr\.io\/library\/node):24-trixie-slim(@\S+ AS deps)$/m, "$1:26-trixie-slim$2"), ["tag"]],
+    ["the deps digest is dropped", (t) => t.replace(/^(FROM mirror\.gcr\.io\/library\/node:24-trixie-slim)@sha256:[0-9a-f]{64}( AS deps)$/m, "$1$2"), ["digest"]],
+  ])("the deps-base problem names only the mismatched part: %s", (_label, mutate, parts) => {
+    const text = read(DOCKERFILE);
+    const mutant = mutate(text);
+    expect(mutant, "the mutation applied").not.toBe(text);
+    const deps = dockerfileBakeProblems(mutant, binarySha()).filter((p) => /^deps is not FROM the mirror-pinned node base /.test(p));
+    expect(deps).toHaveLength(1);
+    expect([...deps[0].matchAll(/(registry prefix|tag|digest) mismatch /g)].map((m) => m[1]), deps[0]).toEqual(parts);
+    if (!parts.includes("registry prefix")) expect(deps[0]).not.toMatch(/restore the mirror\.gcr\.io\/library\/ prefix/);
   });
 
   it("the checker parses something: an empty Dockerfile reds", () => {
