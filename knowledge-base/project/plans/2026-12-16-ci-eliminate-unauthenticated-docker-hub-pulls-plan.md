@@ -789,43 +789,43 @@ path in Files to Edit / Files to Create; zero matches.
 
 ### Pre-merge (PR)
 
-- [ ] AC1: Guard 1's live run prints `4 setup-buildx steps checked` and `Failed: 0`, and
+- [x] AC1: Guard 1's live run prints `4 setup-buildx steps checked` and `Failed: 0`, and
       `git grep -hoE 'image=mirror\.gcr\.io/moby/buildkit:[^[:space:]]+' -- .github | sort | uniq -c`
       prints exactly one line:
       `4 image=mirror.gcr.io/moby/buildkit:v0.35.2@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c`.
-- [ ] AC2: `grep -cE '^FROM mirror\.gcr\.io/library/node:24-trixie-slim@sha256:83079001d4ca6bf276035aa1c7b819b9542fc87a858a4fdc52ccc014bbf92143 AS ' apps/web-platform/Dockerfile`
+- [x] AC2: `grep -cE '^FROM mirror\.gcr\.io/library/node:24-trixie-slim@sha256:83079001d4ca6bf276035aa1c7b819b9542fc87a858a4fdc52ccc014bbf92143 AS ' apps/web-platform/Dockerfile`
       prints `3`, and `grep -ciE '^\s*FROM\s+(--\S+\s+)*((index\.|registry-1\.)?docker\.io/)?(library/)?node:' apps/web-platform/Dockerfile` prints `0`.
-- [ ] AC3: `git grep -lE '83079001d4ca6bf276035aa1c7b819b9542fc87a858a4fdc52ccc014bbf92143' -- ':!knowledge-base'`
+- [x] AC3: `git grep -lE '83079001d4ca6bf276035aa1c7b819b9542fc87a858a4fdc52ccc014bbf92143' -- ':!knowledge-base'`
       lists exactly `apps/web-platform/Dockerfile`, the two `*-verify-in-image.sh` helpers and
       `community-argv.test.sh` (measured: these 4 today), and
       `git grep -nE '83079001d4ca6bf2' -- ':!knowledge-base' | grep -vcF 'mirror.gcr.io/library/node:24-trixie-slim@sha256:83079001'` prints `0`.
-- [ ] AC4: both Guard 1 suites exit 0 printing `Failed: 0` through `print_results <floor>`; every
+- [x] AC4: both Guard 1 suites exit 0 printing `Failed: 0` through `print_results <floor>`; every
       mutation row's violation text names the fixture path and the runbook path; the suite header
       records the checker-mutant audit (each neutered clause and each wrong implementation turns >= 1
       row RED; the pristine checker exits 0).
-- [ ] AC5: these pass — `dockerfile-pqc-runtime-floor.test.ts`, `infra/iron-proxy-image-pin.test.ts`,
+- [x] AC5: these pass — `dockerfile-pqc-runtime-floor.test.ts`, `infra/iron-proxy-image-pin.test.ts`,
       `c4-likec4-version-pin.test.ts` (vitest), `in-image-copy-src.test.sh`, `community-argv.test.sh`
       (still `expected exactly 1596`), `reusable-release-push-failed-marker.test.sh`,
       `scripts/ci-draft-light.test.sh`, `buildkit-cache-ab.test.sh` — AND reverting each of
       `TRIXIE_PIN_RE`, the iron-proxy `nodeFrom` regex and `NODE_DIGEST_FROM` to its pre-change form
       turns the corresponding new row RED (recorded in the PR body).
-- [ ] AC6: `gh run view <run-id> --repo jikig-ai/soleur --log --job <web-platform-build job id>` for this
+- [x] AC6: `gh run view <run-id> --repo jikig-ai/soleur --log --job <web-platform-build job id>` for this
       PR's green `web-platform-build` contains `pulling image mirror.gcr.io/moby/buildkit:v0.35.2@sha256:806a47f6`
       and `load metadata for mirror.gcr.io/library/node:24-trixie-slim@sha256:83079001`, and contains
       neither `pulling image moby/buildkit` nor `load metadata for docker.io/`;
       `git diff origin/main...HEAD -- .github/workflows/ci.yml` shows only the added `with:` lines.
-- [ ] AC7: ADR-351 (or its re-probed ordinal) exists with `## Decision`, `## Alternatives Considered`
+- [x] AC7: ADR-351 (or its re-probed ordinal) exists with `## Decision`, `## Alternatives Considered`
       and the AP-012 line; C4 adds `gcrMirror` + the `github -> gcrMirror` edge and includes it in
       `views.c4`; `c4-code-syntax`, `c4-render`, `c4-count-parity` and `c4-model-freshness` pass.
-- [ ] AC8: the runbook exists; `grep -c 'build-image-pin-rotation.md'` is >= 1 in the Dockerfile and in
+- [x] AC8: the runbook exists; `grep -c 'build-image-pin-rotation.md'` is >= 1 in the Dockerfile and in
       each of the four workflows (counts in the PR body); Guard 1 harness row (a) asserts at runtime that
       the runbook path appears in every violation line.
-- [ ] AC9: The PR body records the two-registry digest-identity measurement (command + output) for both
+- [x] AC9: The PR body records the two-registry digest-identity measurement (command + output) for both
       images, and `Closes #14288`.
-- [ ] AC10: A comment on #7288 links the runbook and records the BuildKit pin; ONE deferral tracker
+- [x] AC10: A comment on #7288 links the runbook and records the BuildKit pin; ONE deferral tracker
       issue lists the CTO R7 rows (plus the ledger note and the BuildKit pin-freshness poll) and is
       linked from the PR body.
-- [ ] AC11: `buildkit-cache-ab.sh --dockerfile-control origin/main` exited 0 — or exited 2
+- [x] AC11: `buildkit-cache-ab.sh --dockerfile-control origin/main` exited 0 — or exited 2
       (INCONCLUSIVE) and the PR body says so — its output block is in the PR body, and
       the sha256 of the operator's Docker client config (or ABSENT) plus the
       `secret-tool search server ghcr.io` / `pass ls` listing (whichever exists) are identical before and
