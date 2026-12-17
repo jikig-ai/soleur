@@ -15,7 +15,9 @@ forward its exact positional URL to the fixed `fetch` call, query operands must 
 literal `key=` names, a credentialed producer must be exactly one unconditional positional
 request URL (never a sibling or `--url` operand), function-body references count only for
 declared-local producers, direct and intermediate producer dataflow rewrites are rejected
-(including `printf -v`, `read`, `mapfile`, and `readarray` write channels), statically dead
+(including `printf -v`, `read`, `mapfile`, and `readarray` write channels), non-exact
+producer expansions such as parameter-editing substitutions cannot feed a sibling credentialed
+request while an exact expansion witnesses only the first one, statically dead
 control branches and unconditional `return`/`exit` paths cannot manufacture a witness,
 selector keys are compared after the fixed ANSI-C/percent decoding curl and Sentry apply,
 unrecognized curl options fail closed rather than consuming the next word as a phantom
@@ -51,7 +53,7 @@ URLENCODE_DATASET_RE = re.compile(
     r"--data-urlencode(?:\s+|=)([\"']?)dataset=([^\"'\s]+)\1"
 )
 DATASET_VALUE_RE = re.compile(r"dataset=([^\s&;`]+)")
-COMMAND_NAMES = ("curl", "bc_curl", "_sentry_get", "read_sentry")
+COMMAND_NAMES = ("curl", "bc_curl", "_sentry_get", "read_sentry", "fetch")
 CURL_LIKE_NAMES = ("curl", "bc_curl")
 SHELL_BOUNDARY_TOKENS = {
     ";", ";;", ";;&", ";&", "&&", "||", "|", "(", ")", "<", ">", "<<", ">>", "<(", ">(",
@@ -1441,13 +1443,21 @@ def _shell_write_assignment_events(line):
     return events
 
 
-def _producer_invocation_var_refs(line):
+def _producer_invocation_var_expansions(line, names=COMMAND_NAMES):
     refs = set()
-    for tokens, invocation in _line_invocations(line):
+    nonexact_refs = set()
+    for tokens, invocation in _line_invocations(line, names):
         args = _command_args(tokens, invocation["index"])
         for token in args:
-            refs.update(_var_refs_in_text(token))
-    return refs
+            for name, nonexact in _var_expansions_in_text(token):
+                refs.add(name)
+                if nonexact:
+                    nonexact_refs.add(name)
+    return refs, nonexact_refs
+
+
+def _producer_invocation_var_refs(line):
+    return _producer_invocation_var_expansions(line)[0]
 
 
 def _builtin_assignment_mutates(line, var, allow_append=False):
@@ -1524,10 +1534,31 @@ def _producer_mutations(lines, var, assignment_index, consumer_index, allow_appe
 GENERAL_VAR_EXPANSION_RE = re.compile(
     r"\$(?:\{([A-Za-z_][A-Za-z0-9_]*)(?=[^A-Za-z0-9_])|([A-Za-z_][A-Za-z0-9_]*))"
 )
+SHELL_EXPANSION_RE = re.compile(
+    r"\$(?:\{([A-Za-z_][A-Za-z0-9_]*)([^}]*)\}|([A-Za-z_][A-Za-z0-9_]*))"
+)
 
 
 def _var_refs_in_text(text):
     return {plain or braced for braced, plain in GENERAL_VAR_EXPANSION_RE.findall(text)}
+
+
+def _var_expansions_in_text(text):
+    """Return (name, nonexact) pairs for plain and braced shell expansions.
+
+    Only `$NAME` and exactly `${NAME}` are the fixed-corpus exact producer reference.
+    Parameter-editing, substring, defaulting, case-editing, and subscript expansions all
+    arrive here with non-empty text between the name and the closing brace and are a
+    rewrite of the producer word even when the same primitive is only used to alter the
+    dataset in a test fixture.
+    """
+    expansions = []
+    for braced, suffix, plain in SHELL_EXPANSION_RE.findall(text):
+        if plain:
+            expansions.append((plain, False))
+        else:
+            expansions.append((braced, suffix != ""))
+    return expansions
 
 
 def _simple_assignment_events(line):
@@ -1569,7 +1600,7 @@ def _simple_assignment_events(line):
     return events
 
 
-def _producer_dataflow_rewrite_errors(lines, var, assignment_index):
+def _producer_dataflow_rewrite_errors(lines, var, assignment_index, names=COMMAND_NAMES):
     """Reject direct or intermediate dataflow rewrites of a pinned producer.
 
     Independent reuse of a short shell variable is legitimate in this corpus. The first
@@ -1584,7 +1615,13 @@ def _producer_dataflow_rewrite_errors(lines, var, assignment_index):
     tainted = {var}
     for i in range(assignment_index + 1, len(lines)):
         line = lines[i]
-        invocation_refs = _producer_invocation_var_refs(line)
+        invocation_refs, invocation_nonexact_refs = _producer_invocation_var_expansions(line, names)
+        nonexact_tainted = sorted(invocation_nonexact_refs & tainted)
+        if nonexact_tainted:
+            return [
+                "producer variable(s) %s derived from %s are consumed through non-exact shell expansion(s) at logical line %d"
+                % (", ".join(nonexact_tainted), var, i + 1)
+            ]
         tainted_consumed = sorted((invocation_refs & tainted) - {var})
         if tainted_consumed:
             return [
@@ -1973,6 +2010,7 @@ def scan_rotate(path):
             ]
             if loop_mutations:
                 errors.append("rotate loop variable u is rewritten inside the probe loop at logical line(s) %s" % ", ".join(str(i + 1) for i in loop_mutations))
+        errors.extend(_producer_dataflow_rewrite_errors(lines, "u", loop_index, COMMAND_NAMES + ("get",)))
     return errors
 
 
@@ -2136,6 +2174,10 @@ def scan_sentry(path):
         ]
         if late_url:
             errors.append("URL producer is overwritten after the pinned/unpinned host selection before curl at logical line(s) %s" % ", ".join(str(i + 1) for i in late_url))
+
+    if url_entries:
+        for url_index in sorted(i for i, _line in url_entries):
+            errors.extend(_producer_dataflow_rewrite_errors(lines, "URL", url_index))
 
     modes = {
         "issue": re.compile(r"^\s*issue\)\s+PATH_PART="),
