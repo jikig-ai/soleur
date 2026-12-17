@@ -57,5 +57,5 @@ Rulings: `decision-challenges.md` in this directory (T, R, V rows). Out of scope
 
 ## Phase 6: Ship follow-through
 
-- [ ] 6.1 Precondition comments on #14171 and Epic #13620: O5 and slice C wait for an exit-0 audit receipt (R13, V23)
-- [ ] 6.2 Forecast comment on #14249: first deploy after merge expected to exit 2 once (V22)
+- [x] 6.1 Precondition comments on #14171 and Epic #13620: O5 and slice C wait for an exit-0 audit receipt (R13, V23)
+- [x] 6.2 Forecast comment on #14249: first deploy after merge expected to exit 2 once (V22)

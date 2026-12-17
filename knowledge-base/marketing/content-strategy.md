@@ -50,7 +50,7 @@ All new content queued since Wave 2b lifted the content pause maps to one of fou
 | You Built Your SaaS MVP With Lovable or Bolt — Now What? How to Take It to Production Safely | Pillar guide | 2,000–2,500 | **P1** | Prototype works in a demo, but founder doesn't know what breaks with paying users. |
 | The Non-Technical Founder's Production Readiness Checklist (Before Your First 10 Paying Customers) | Checklist / pillar | 2,000–2,500 | **P1** | Fear of silent security, auth, backup, or billing failures at launch. |
 | Your Freelancer or Agency Just Handed Over the Codebase. Here Is What to Check First. | Practical guide | 1,500–2,000 | **P1** | Founder owns a GitHub repo they cannot read and doesn't know if they truly control their accounts. |
-| Your First Business Customer Sent a Security Questionnaire. How to Answer Honestly Without Overclaiming. | Practical guide | 1,500–2,000 | **P2** | Early customer asks about security/privacy; founder needs evidence-backed answers, not fake certifications. |
+| Your First Business Customer Sent a Security Questionnaire. How to Answer Honestly Without Overclaiming. | Practical guide | 1,500–2,000 | **P2** | Early customer asks about security/privacy; founder needs evidence-backed answers, not fake certifications. Scheduled proof point: key-custody release check (brief on #13620; publish after that epic closes). |
 
 ### Pillar 2: Comparing Your Engineering Options (Commercial Intent)
 
