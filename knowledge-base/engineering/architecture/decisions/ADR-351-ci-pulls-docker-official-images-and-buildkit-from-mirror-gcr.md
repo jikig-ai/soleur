@@ -24,9 +24,13 @@ stay secret-free for fork PRs, so a Docker Hub credential is not an option.
   `driver-opts: image=mirror.gcr.io/moby/buildkit:vX.Y.Z@sha256:<digest>`. The digests are the ones Docker
   Hub serves for the same tags (measured identical on both registries), so image content is unchanged and
   the mirror is transport only.
-- BuildKit is pinned, not floated with `buildx-stable-1`: a new BuildKit can change how layers are produced,
-  which forced a multi-GB re-pull and a deploy timeout the last time the builder changed (v0116-1).
-- No `docker.io` fallback. If the mirror lacks a new digest, the rotation waits. Rotation is one procedure:
+- BuildKit is pinned, not floated with `buildx-stable-1`. A builder change that alters layer digests forces a
+  cold release cache and a multi-GB host re-pull; the last such event (v0116-1) was a builder **driver** switch
+  (`docker` to `docker-container`), and a BuildKit version bump can do the same, so a bump is now a reviewed
+  rotation with a cache A/B instead of a silent float. The pin equals what `buildx-stable-1` served when this
+  was written (both `sha256:806a47f6…`, measured 2026-12-17), so adopting it changes no builder.
+- No `docker.io` fallback. If the mirror lacks a new digest, the rotation waits; if it evicts the pinned
+  digest (HTTP 404), the runbook rotates. Rotation is one procedure:
   `knowledge-base/engineering/operations/runbooks/build-image-pin-rotation.md`.
 - Enforcement: `plugins/soleur/test/ci-buildx-mirror-pin.test.sh` (unit) and
   `ci-buildx-mirror-pin-live.test.sh` (live, always on) require the one pinned BuildKit image in every
@@ -35,20 +39,30 @@ stay secret-free for fork PRs, so a Docker Hub credential is not an option.
 
 ## Alternatives Considered
 
-Public ECR, a self-hosted `ghcr.io` mirror, a buildkitd `docker.io` mirror config, `driver: docker` for the CI
-leg, a floating BuildKit tag, a Docker Hub PAT, and a `docker.io` fallback were each rejected; the reasons
-are in the plan's `## Alternative Approaches Considered` table (linked in frontmatter). The self-hosted `ghcr.io`
-mirror is the next step if `mirror.gcr.io` ever throttles runner IPs.
+| Alternative | Why rejected |
+|---|---|
+| Docker Hub PAT | `web-platform-build` must stay secret-free for fork PRs. |
+| `docker.io` fallback | Brings back the anonymous rate limit, and which registry served a build cannot be observed. |
+| Floating `buildx-stable-1` | An unreviewed builder change can cold the release cache (see Decision). |
+| `driver: docker` for the CI leg | Removes one pull but drifts from the release's pinned builder, and the leg still needs the mirror for the node base. |
+| buildkitd `docker.io` mirror config | A silent fallback: logs still say `docker.io`, so the fix is unobservable, and it misses local builds and helper `docker run`s. |
+| Public ECR | In-repo evidence of ECR throttling shared runner IPs, and no official `moby/buildkit` there, so two registries would be needed. |
+| Self-mirror into GHCR or zot | A new mirror workflow, a public package for fork PRs and one more rotation site, to fix what a free mirror fixes. zot (ADR-096) and private GHCR are pulled with credentials (`iron-proxy-image-mirror.yml` reaches zot through a tunnel with Doppler pull tokens), which the secret-free fork-PR leg cannot use; a self-mirror for these images would need a registry runners can pull anonymously. |
+
+If `mirror.gcr.io` ever throttles runner IPs for good, the next step is that anonymous self-mirror, built
+the way `iron-proxy-image-mirror.yml` mirrors iron-proxy (ADR-325). The full comparison is in the plan
+linked in frontmatter.
 
 ## Consequences
 
 - CI and release builds no longer depend on Docker Hub's anonymous quota; they depend on `mirror.gcr.io`,
-  which has no published SLA or retention promise for old digests. A mirror outage fails the build loudly
-  (re-run), never silently.
+  which has no published SLA and evicts images that are no longer requested. A mirror outage (5xx) fails
+  the build loudly and a re-run fixes it; an evicted pin (404) fails every build until it is rotated, which
+  the runbook's "When the mirror fails" section handles.
 - BuildKit joins the manual rotation set (#7288). A BuildKit bump runs
   `apps/web-platform/scripts/buildkit-cache-ab.sh`, because the Dockerfile has no `# syntax=` line.
-- `mirror.gcr.io` answers the registry `tags/list` API, so it does not block later Dependabot or Renovate
-  automation of these pins.
+- `mirror.gcr.io` answers the registry `tags/list` API (HTTP 200 for `moby/buildkit`, measured 2026-12-17),
+  so it does not block later Dependabot or Renovate automation of these pins.
 - Local builds on networks that block `*.gcr.io` need the README's `--build-context` override.
 - AP-012 (New vendor checklist): N/A — no account, no credential, no env var, no Soleur-paid vendor; a free
   anonymous mirror of content-addressed images.

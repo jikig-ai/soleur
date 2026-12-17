@@ -910,3 +910,14 @@ Product/UX Gate: not applicable — no UI surface (no file matches the UI-surfac
 - Failing run: <https://github.com/jikig-ai/soleur/actions/runs/49905621011>
 - `docker/setup-buildx-action` v3.12.0 `driver-opts` input (multi-line list, passed to `docker buildx create --driver-opt`), verified locally (measurement 3)
 - ADR-299 (inline registry cache), ADR-325 (Docker Hub iron-proxy edge), ADR-096 (zot)
+
+## Addendum — 2026-12-17 (#14288, review of PR #14289)
+
+- The `--dockerfile-control` mode of `buildkit-cache-ab.sh` produced the AC11 measurement above and was
+  then removed by review finding S1: once this PR merges, no `docker.io` FROM exists for it to compare. The
+  AC11 evidence stays in `.soleur/evidence/ab-run.log` and the PR body. The `--buildkit-*` mode remains for
+  BuildKit rotations.
+- The tool's INCONCLUSIVE line quoted above now starts with `VERDICT:` and names a next step instead of AC12.
+- Registry claims re-measured 2026-12-17 (anonymous HEAD): `moby/buildkit:buildx-stable-1` and `:v0.35.2`
+  both resolve to `sha256:806a47f6…` on Docker Hub; `mirror.gcr.io` serves both pinned digests (200), answers
+  `tags/list` (200), and returns 404 for an absent digest.
