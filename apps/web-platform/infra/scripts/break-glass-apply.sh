@@ -56,7 +56,7 @@ the saved plan with break_glass_git_data_gate before prompting, requires literal
 on stdin, and applies the exact graded plan file.
 
 Allowed plan-only flags (single or double dash):
-  -var KEY=VALUE       | -var=KEY=VALUE
+  -var NAME=VALUE      | -var=NAME=VALUE
   -target ADDR         | -target=ADDR
   -replace ADDR        | -replace=ADDR
   -refresh=true|false  | -concise
@@ -178,6 +178,26 @@ if [[ ! -f "${INFRA_DIR}/git-data.tf" ]]; then
   echo "break-glass-apply.sh: ABORT — expected ${INFRA_DIR}/git-data.tf not found." >&2
   exit 1
 fi
+
+# Human-presence gate (#8486, ADR-249): source the shared operator-script library
+# for its class-2 TTY-only, agent-harness-refusing ack (`soleur_op_ack_or_die`).
+unset _SOLEUR_OPERATOR_SCRIPT_LOADED SOLEUR_OP_ACKED
+unset -f soleur_op_ack_or_die soleur_op_input_required soleur_op_aborted soleur_op_in_agent_harness
+OP_LIB="${REPO_ROOT}/plugins/soleur/scripts/lib/operator-script.sh"
+if [[ ! -r "$OP_LIB" ]]; then
+  printf 'SOLEUR_BOOTSTRAP_LIB_MISSING path=%s\n' "$OP_LIB"
+  exit 64
+fi
+# shellcheck source=/dev/null
+source "$OP_LIB"
+[[ ${SOLEUR_OP_LIB_API:-0} -eq 1 ]] || {
+  printf 'SOLEUR_BOOTSTRAP_LIB_INCOMPATIBLE need=1 got=%s\n' "${SOLEUR_OP_LIB_API:-0}"
+  exit 64
+}
+if soleur_op_in_agent_harness; then
+  soleur_op_input_required "destructive-write-ack(agent-harness-no-typed-ack)" ack
+fi
+[[ -t 0 ]] || soleur_op_input_required "destructive-write-ack(no-skip-variable-by-design)" ack
 
 command -v terraform >/dev/null 2>&1 || {
   echo "break-glass-apply.sh: ABORT — terraform not found in PATH." >&2
@@ -318,18 +338,9 @@ fi
   echo "break-glass-apply.sh: git-data refusal gate PASSED. Review the plan above carefully (also verify inngest, bastion, and app.soleur.ai load balancer per ADR-096 / cf-lb-a-record-gaplessness-verify.md)."
   echo "Only 'yes' will be accepted to approve."
   echo ""
-  printf 'Enter a value: '
 } >&2
 
-reply=""
-if ! IFS= read -r reply; then
-  echo "break-glass-apply.sh: Apply cancelled (EOF)." >&2
-  exit 1
-fi
-if [[ "$reply" != "yes" ]]; then
-  echo "break-glass-apply.sh: Apply cancelled." >&2
-  exit 1
-fi
+soleur_op_ack_or_die "Apply this graded plan to apps/web-platform/infra now? Type 'yes': "
 
 bash "$DOPPLER_READ" tfapply apply -no-color -input=false ${APPLY_ARGS[@]+"${APPLY_ARGS[@]}"} "$PLAN_BIN" </dev/null 2>&1 | tf_redact_random_ids
 pipe_rc=("${PIPESTATUS[@]}")

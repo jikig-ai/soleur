@@ -313,7 +313,7 @@ _bg_exec_wrapper() {
     cd "$workdir" || exit 98
     while IFS= read -r _ev; do
       case "$_ev" in
-        TF_CLI_ARGS|TF_CLI_ARGS_*|TF_LOG|TF_LOG_*|CDPATH) unset "$_ev" ;;
+        TF_CLI_ARGS|TF_CLI_ARGS_*|TF_LOG|TF_LOG_*|CDPATH|CLAUDECODE|CLAUDE_CODE_ENTRYPOINT|OPENCODE) unset "$_ev" ;;
       esac
     done < <(compgen -e)
     export PATH="${STUB_BIN}:${PATH}"
@@ -341,7 +341,69 @@ _bg_exec_wrapper() {
     case "$stdin_mode" in
       devnull) "${env_cmd[@]}" bash ${bash_opts[@]+"${bash_opts[@]}"} "$wrapper_path" "$@" </dev/null ;;
       raw)     printf '%s' "$stdin_data" | "${env_cmd[@]}" bash ${bash_opts[@]+"${bash_opts[@]}"} "$wrapper_path" "$@" ;;
-      *)       "${env_cmd[@]}" bash ${bash_opts[@]+"${bash_opts[@]}"} "$wrapper_path" "$@" <<<"$stdin_data" ;;
+      pty-eof)
+        python3 - "$stdin_data" "${env_cmd[@]}" bash ${bash_opts[@]+"${bash_opts[@]}"} "$wrapper_path" "$@" <<'PY'
+import os, pty, select, subprocess, sys, time
+argv = sys.argv[2:]
+mfd, sfd = pty.openpty()
+proc = subprocess.Popen(argv, stdin=sfd, stdout=sfd, stderr=sfd, close_fds=True)
+os.close(sfd)
+out = bytearray()
+sent = False
+deadline = time.monotonic() + 20.0
+while time.monotonic() < deadline:
+    r, _, _ = select.select([mfd], [], [], 0.05)
+    if r:
+        try:
+            chunk = os.read(mfd, 4096)
+        except OSError:
+            break
+        if not chunk:
+            break
+        out.extend(chunk)
+        if not sent and b"Type 'yes':" in out:
+            os.write(mfd, b"\x04")
+            sent = True
+    elif proc.poll() is not None:
+        break
+os.close(mfd)
+rc = proc.wait(timeout=5)
+sys.stdout.buffer.write(out)
+sys.exit(rc)
+PY
+        ;;
+      *)
+        python3 - "$stdin_data" "${env_cmd[@]}" bash ${bash_opts[@]+"${bash_opts[@]}"} "$wrapper_path" "$@" <<'PY'
+import os, pty, select, subprocess, sys, time
+reply = sys.argv[1]
+argv = sys.argv[2:]
+mfd, sfd = pty.openpty()
+proc = subprocess.Popen(argv, stdin=sfd, stdout=sfd, stderr=sfd, close_fds=True)
+os.close(sfd)
+out = bytearray()
+sent = False
+deadline = time.monotonic() + 20.0
+while time.monotonic() < deadline:
+    r, _, _ = select.select([mfd], [], [], 0.05)
+    if r:
+        try:
+            chunk = os.read(mfd, 4096)
+        except OSError:
+            break
+        if not chunk:
+            break
+        out.extend(chunk)
+        if not sent and b"Type 'yes':" in out:
+            os.write(mfd, (reply + "\n").encode("utf-8"))
+            sent = True
+    elif proc.poll() is not None:
+        break
+os.close(mfd)
+rc = proc.wait(timeout=5)
+sys.stdout.buffer.write(out)
+sys.exit(rc)
+PY
+        ;;
     esac
   ) 2>&1 || rc=$?
   if [[ "$owns_tmp" -eq 1 ]]; then
@@ -801,17 +863,37 @@ if [[ -x "$WRAPPER" ]]; then
     fi
   done
 
-  for _eof_case in "devnull" "raw"; do
-    _log="${TMP}/ts5-eof-${_eof_case}.log"
+  for _notty_case in "devnull" "raw"; do
+    _log="${TMP}/ts5-notty-${_notty_case}.log"
     _out=""
     _rc=0
-    _out="$(_bg_exec_wrapper "$WRAPPER" "$ROOT" "$_eof_case" "yes" "$_clean_p" "$_log")" || _rc=$?
-    if [[ "$_rc" -ne 0 && "$(cat "$_log")" != *"CALL apply"* ]]; then
-      _bg_pass "TS-5 EOF (${_eof_case}): exits non-zero and never calls terraform apply"
+    _out="$(_bg_exec_wrapper "$WRAPPER" "$ROOT" "$_notty_case" "yes" "$_clean_p" "$_log")" || _rc=$?
+    if [[ "$_rc" -eq 64 && "$_out" == *"SOLEUR_BOOTSTRAP_INPUT_REQUIRED"* && ! -s "$_log" ]]; then
+      _bg_pass "TS-5 non-TTY (${_notty_case}): exits 64 (SOLEUR_BOOTSTRAP_INPUT_REQUIRED) with zero doppler/terraform calls"
     else
-      _bg_fail "TS-5 EOF (${_eof_case})" "$_rc" "LOG=$(cat "$_log") OUT=${_out}"
+      _bg_fail "TS-5 non-TTY (${_notty_case})" "$_rc" "LOG=$(cat "$_log") OUT=${_out}"
     fi
   done
+
+  _log="${TMP}/ts5-pty-eof.log"
+  _out=""
+  _rc=0
+  _out="$(_bg_exec_wrapper "$WRAPPER" "$ROOT" "pty-eof" "" "$_clean_p" "$_log")" || _rc=$?
+  if [[ "$_rc" -ne 0 && "$(cat "$_log")" != *"CALL apply"* ]]; then
+    _bg_pass "TS-5 PTY EOF: exits non-zero and never calls terraform apply"
+  else
+    _bg_fail "TS-5 PTY EOF" "$_rc" "LOG=$(cat "$_log") OUT=${_out}"
+  fi
+
+  _log="${TMP}/ts5-agent-harness.log"
+  _out=""
+  _rc=0
+  _out="$(BG_TEST_EXTRA_ENV_NAME="CLAUDECODE" BG_TEST_EXTRA_ENV_VAL="1" _bg_exec_wrapper "$WRAPPER" "$ROOT" "line" "yes" "$_clean_p" "$_log")" || _rc=$?
+  if [[ "$_rc" -eq 64 && "$_out" == *"SOLEUR_BOOTSTRAP_INPUT_REQUIRED"* && ! -s "$_log" ]]; then
+    _bg_pass "TS-5 agent harness (CLAUDECODE=1 even on PTY): exits 64 with zero doppler/terraform calls"
+  else
+    _bg_fail "TS-5 agent harness refusal" "$_rc" "LOG=$(cat "$_log") OUT=${_out}"
+  fi
 
   # TS-6 integration: zero-changes short-circuit and malformed output_changes fail-closed
   _noop_p="${TMP}/ts6-noop.json"
@@ -820,7 +902,7 @@ if [[ -x "$WRAPPER" ]]; then
   _out=""
   _rc=0
   _out="$(_bg_exec_wrapper "$WRAPPER" "$ROOT" "line" "" "$_noop_p" "$_log")" || _rc=$?
-  if [[ "$_rc" -eq 0 && "$_out" == *"No changes to apply"* && "$(cat "$_log")" != *"CALL apply"* && "$_out" != *"Enter a value:"* ]]; then
+  if [[ "$_rc" -eq 0 && "$_out" == *"No changes to apply"* && "$(cat "$_log")" != *"CALL apply"* && "$_out" != *"Apply this graded plan"* ]]; then
     _bg_pass "TS-6i1: zero-changes plan short-circuits exit 0 without prompt or apply"
   else
     _bg_fail "TS-6i1: zero-changes short-circuit failed" "$_rc" "OUT=${_out}"
@@ -846,6 +928,7 @@ if [[ -x "$WRAPPER" ]]; then
     "-out=x"
     "-destroy"
     "-chdir=/tmp"
+    "-var""-file=inert.tfvars"
     "-input=true"
     "-json"
     "-refresh-only"
@@ -1172,11 +1255,12 @@ if [[ -f "$GATE_LIB" && -x "$WRAPPER" ]]; then
   # Guard 2 scratch repo (mirrors layout including scripts/lib/doppler-read.sh & scripts/derive-app-domain-base.sh)
   _m_repo="${TMP}/m-repo"
   _m_wrap_dir="${_m_repo}/apps/web-platform/infra/scripts"
-  mkdir -p "$_m_wrap_dir" "${_m_repo}/tests/scripts/lib" "${_m_repo}/scripts/lib"
+  mkdir -p "$_m_wrap_dir" "${_m_repo}/tests/scripts/lib" "${_m_repo}/scripts/lib" "${_m_repo}/plugins/soleur/scripts/lib"
   cp "$ROOT/apps/web-platform/infra/git-data.tf" "${_m_repo}/apps/web-platform/infra/git-data.tf"
   cp "$ROOT/apps/web-platform/infra/variables.tf" "${_m_repo}/apps/web-platform/infra/variables.tf"
   cp "$ROOT/scripts/lib/doppler-read.sh" "${_m_repo}/scripts/lib/doppler-read.sh"
   cp "$ROOT/scripts/derive-app-domain-base.sh" "${_m_repo}/scripts/derive-app-domain-base.sh"
+  cp "$ROOT/plugins/soleur/scripts/lib/operator-script.sh" "${_m_repo}/plugins/soleur/scripts/lib/operator-script.sh"
   cp "$GATE_LIB" "${_m_repo}/tests/scripts/lib/break-glass-git-data-gate.sh"
   cp "$ROOT/tests/scripts/lib/plan-gate-preamble.sh" "${_m_repo}/tests/scripts/lib/plan-gate-preamble.sh"
   cp "$ROOT/tests/scripts/lib/tf-redact-random-ids.sh" "${_m_repo}/tests/scripts/lib/tf-redact-random-ids.sh"
