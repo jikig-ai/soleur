@@ -43,7 +43,8 @@ The conversion was simple; keeping it from regressing was not. What the review r
    verdict to 2, so an `errexit`, unbound variable or pipefail can never masquerade as "FLAG found"
    (exit 1); errexit itself keeps them from reading as clean (exit 0). Anything that runs before the
    trap is installed (the #7797 xtrace refusal must sit in the prologue) gets no such mapping, so each
-   of its writes ends `|| :` and it exits with its own code.
+   of its writes ends `|| :` and it exits with its own code. A sibling with the same pre-trap write,
+   `scripts/apply-actions-event-policy.sh`, is recorded on #7842.
 5. **Classify by what a read EXPOSES, not by its verb.** "Read" groups that return logs, telemetry,
    PII or stored content are custody (CTO rulings RV3, RV5). The policy line was sharpened across
    three rounds; the residual set of arguable safe reads is tracked in #14341.

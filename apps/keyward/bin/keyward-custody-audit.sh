@@ -71,7 +71,9 @@ case "$-" in
 esac
 # Exit 1 means "flagged holders" and only the flag verdict may give it: flagged is set right
 # before that exit, and any other status 1 (a shell-level abort such as an unbound variable,
-# or errexit on a failed command) leaves as 2, could not measure.
+# or errexit on a failed command) leaves as 2, could not measure. Code the environment runs
+# before line 1 (BASH_ENV, a PS4 naming the token) is outside this guarantee; keyward-admin
+# runs the audit with neither.
 flagged=""
 # shellcheck disable=SC2329  # invoked by the EXIT trap
 on_exit() { local s=$?; if [[ "$s" -eq 1 && -z "$flagged" ]]; then exit 2; fi; }
