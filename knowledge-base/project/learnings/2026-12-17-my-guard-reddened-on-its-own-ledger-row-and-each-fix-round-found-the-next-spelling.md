@@ -86,3 +86,8 @@ enumerator that decodes the format, required to agree with the first.
 12. **My runbook draft said "a fresh pull usually re-populates the mirror", which nobody had
     measured.** Recovery: removed it before commit. **Prevention:** give every causal sentence
     added to a runbook a falsifying command; if none was run, phrase it as unknown.
+13. **The same defect recurred in the compound route commit.** The Sharp Edge bullet routed to
+    `work-test-harness-sharp-edges.md` quoted the forbidden command as its example, and the live
+    suite went red again after the `origin/main` sync. Recovery: reworded the bullet to describe
+    the command instead of quoting it. **Prevention:** the bullet itself: re-run the live suite
+    after the last commit, and the route commit counts.
