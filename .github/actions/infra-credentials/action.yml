@@ -118,6 +118,17 @@ inputs:
       section "DOPPLER_TOKEN_TF: withheld by default (#13626)".
     required: false
     default: "false"
+  inngest-flip-read-token:
+    description: >-
+      #12158 / ADR-241 D2-3. `"true"` hands this job the REAL `DOPPLER_TOKEN_INNGEST_FLIP_READ` (the
+      plain name only, never a TF_VAR_ twin), the read service token on `soleur-inngest/prd`, which
+      reads the Inngest Redis LUKS passphrase, TLS key and signing and event keys. Only a job that
+      reads that config with it opts in (none until #12158 PR 2); every other job gets no line at all
+      for any key whose name contains INNGEST_FLIP_READ, and an opted-in job that cannot be given the
+      value is refused on every arm. Exactly `true` or `false`. Runbook: infra-credential-tiers-8209.md,
+      section "Inngest flip-read token: withheld by default (#12158)".
+    required: false
+    default: "false"
   doppler-project:
     description: >-
       #9294 / ADR-241. The Doppler project this loader reads. Exactly two values are
@@ -228,6 +239,7 @@ runs:
         R2_ACCOUNT_TOKENS_OPT_IN: ${{ inputs.r2-account-tokens }}
         DP_R2: ${{ inputs.doppler-token-r2-account-tokens }}
         DOPPLER_TOKEN_TF_OPT_IN: ${{ inputs.doppler-token-tf }}
+        INNGEST_FLIP_READ_OPT_IN: ${{ inputs.inngest-flip-read-token }}
       run: |
         set -euo pipefail
         # (#13627 review) Two inputs the shell string does not strip, cleared before any read.
@@ -352,7 +364,9 @@ runs:
         # refused run leaves nothing half-written. `yes`, `True`, a trailing space or a typo is a
         # named refusal, never a silent "not opted in". Runbook: infra-credential-tiers-8209.md,
         # section "R2 account tokens: withheld by default (#13199 P3)" (and "DOPPLER_TOKEN_TF:
-        # withheld by default (#13626)" for the third).
+        # withheld by default (#13626)" for the third, "Inngest flip-read token: withheld by default
+        # (#12158)" for the fourth). The fourth's binding, INNGEST_FLIP_READ_OPT_IN, is deliberately not
+        # DOPPLER_-prefixed: the environ refusal above would refuse it.
         r2_refuse_input() {
           echo "::error title=infra-privileged::verdict=r2_account_tokens_input_invalid r2_account_tokens=refused — the r2-account-tokens input must be exactly true or false. Fix: set it to true on a job that manages R2 buckets, or remove the line. See infra-credential-tiers-8209.md section \"R2 account tokens: withheld by default (#13199 P3)\"."
           exit 1
@@ -367,7 +381,12 @@ runs:
         }
         case "${R2_ACCOUNT_TOKENS_OPT_IN:-}" in true|false) ;; *) r2_refuse_input ;; esac
         case "${GITHUB_APP_RUNTIME_OPT_IN:-}" in true|false) ;; *) gar_refuse_input ;; esac
+        ifr_refuse_input() {
+          echo "::error title=infra-privileged::verdict=inngest_flip_read_token_input_invalid inngest_flip_read_token=refused — the inngest-flip-read-token input must be exactly true or false. Fix: set it to true only on a job that reads soleur-inngest/prd with DOPPLER_TOKEN_INNGEST_FLIP_READ, or remove the line. See infra-credential-tiers-8209.md section \"Inngest flip-read token: withheld by default (#12158)\"."
+          exit 1
+        }
         case "${DOPPLER_TOKEN_TF_OPT_IN:-}" in true|false) ;; *) dtf_refuse_input ;; esac
+        case "${INNGEST_FLIP_READ_OPT_IN:-}" in true|false) ;; *) ifr_refuse_input ;; esac
 
         # (#13623-B) The R2 read token (r2_tok, taken out of the environment at the top of this
         # body). Only the Tier-B arm of an opted-in job can use it. A non-empty token in a job that
@@ -477,6 +496,25 @@ runs:
           exit 1
         }
 
+        # ---- #12158 (#9927 D2-3): the inngest flip-read token, WITHHELD by default ----
+        #
+        # DOPPLER_TOKEN_INNGEST_FLIP_READ reads soleur-inngest/prd: the Redis LUKS passphrase, the TLS key,
+        # the Inngest signing and event keys. A key whose upper-cased name contains IFR_STEM is skipped by
+        # BOTH export loops and left out of unknown_doppler_keys (the R2 stem precedent, CTO ruling D9: a
+        # _NEXT or _OLD copy during a rotation is withheld too). Only the EXACT name is ever delivered, and
+        # only to a job with inngest-flip-read-token: true on the Tier-B arm (the writer below the generic
+        # export). Unlike DOPPLER_TOKEN_TF there is NO stand-in and NO TF_VAR_ twin: no Terraform variable
+        # reads this name, so a job that did not opt in gets no line at all (F2). An opted-in job that
+        # cannot be given the value is refused on EVERY arm with the one verdict below (D5): there is no
+        # stand-in to fail later by name, so the refusal names the cause here. Runbook:
+        # infra-credential-tiers-8209.md, "Inngest flip-read token: withheld by default (#12158)".
+        readonly IFR_NAME="DOPPLER_TOKEN_INNGEST_FLIP_READ"
+        readonly IFR_STEM="INNGEST_FLIP_READ"
+        ifr_refuse_absent() { # <why this run cannot deliver it>
+          echo "::error title=infra-privileged::verdict=inngest_flip_read_token_absent inngest_flip_read_token=refused — this job set inngest-flip-read-token: true but $1, so DOPPLER_TOKEN_INNGEST_FLIP_READ was not delivered: it is delivered only on the Tier-B arm (doppler-project soleur-infra-privileged with DOPPLER_TOKEN_INFRA_PRIVILEGED present), from soleur-infra-privileged/prd. Nothing was delivered. See infra-credential-tiers-8209.md section \"Inngest flip-read token: withheld by default (#12158)\"."
+          exit 1
+        }
+
         # SHAPE FIRST, for every payload this loader downloads (review round 2 SEC2/SEC3): exactly ONE
         # JSON document, an object, every value a string. jq quotes bad input in its error message,
         # so a jq call that met a top-level string would print it unmasked before any mask loop ran;
@@ -486,24 +524,38 @@ runs:
         # pipe, not a here-string: bash spools a here-string over the 64 KiB pipe buffer to a temp
         # file, which would put the payload's values on runner disk (review round 3 PERF).
         payload_shape_ok() { printf '%s' "$1" | jq -se 'length == 1 and (.[0] | type == "object" and all(.[]; type == "string"))' >/dev/null 2>&1; }
+        # A bearer token is one line of [A-Za-z0-9._~+/=-]. `[[ -n ]]` accepts a whitespace-only or
+        # multi-line value, which would then be masked, exported and used. Defined here, before the arm
+        # split, because the legacy arm (HCLOUD_TOKEN_READONLY) and the Tier-B arm (the opt-in
+        # DOPPLER_TOKEN_INNGEST_FLIP_READ, #12158) both judge a value with it. `LC_ALL=C` so the ranges
+        # are ASCII, not the runner locale's collation.
+        _bearer_ok() { local LC_ALL=C; case "${1:-}" in ''|*[!A-Za-z0-9._~+/=-]*) return 1 ;; esac; }
         # The remedy every shape=invalid refusal carries: the payload's format is the CLI's and the API's.
         readonly SHAPE_FIX="Fix: re-run once; if it repeats, the Doppler CLI or API output changed: pin or upgrade the CLI."
         # The staleness probe both arms run: DOPPLER_-prefixed keys that are not CLI config
-        # (META_NAMES). The one special-cased name that also carries the DOPPLER_ prefix is $DTF_NAME
-        # (withheld or delivered by its own rule above, never by the generic export, so naming it as
-        # "exported" would contradict its own notice field); every other special-cased name fails the
-        # prefix filter first. Case-folded like the export loops' `${k^^}` skips. Names only; call it on
-        # a payload that passed the shape check. jq's stderr is discarded, and a jq failure is not
-        # silent: the caller's `|| probe_failed` turns it into a named verdict.
-        # (#13696) Coupling note: because both infra-credentials and mint-infra-app-token refuse any
-        # unexpected DOPPLER_* env var by default, adding a new DOPPLER_* secret to
-        # soleur-infra-privileged/prd would cause downstream loader/mint steps in dual-step jobs
-        # (cutover-inngest.yml::cutover op=backup, apply-github-infra.yml::apply) to fail closed
-        # with verdict=doppler_cli_env_refused unless explicitly reviewed and allow-listed.
+        # (META_NAMES). The special-cased names that also carry the DOPPLER_ prefix are $DTF_NAME and
+        # every key whose upper-cased name contains $IFR_STEM (each withheld or delivered by its own rule,
+        # never by the generic export, so naming one as "exported" would contradict its own notice field);
+        # every other special-cased name fails the prefix filter first. Case-folded like the export loops'
+        # `${k^^}` skips. Names only; call it on a payload that passed the shape check. jq's stderr is
+        # discarded, and a jq failure is not silent: the caller's `|| probe_failed` turns it into a named
+        # verdict.
+        # (#13696, PR #14045) Coupling note: THREE actions refuse any non-empty DOPPLER_* name in their own
+        # environment (/proc/self/environ): this loader (exact-case allow-list DOPPLER_TOKEN_TF_OPT_IN and
+        # DOPPLER_TOKEN_TF, above), .github/actions/mint-infra-app-token and .github/actions/cf-tunnel-ssh-bridge.
+        # A new DOPPLER_* secret in soleur-infra-privileged/prd that the generic export hands out therefore
+        # fails every later refuser in the same job with verdict=doppler_cli_env_refused: a second loader
+        # (cutover-inngest.yml::cutover op=backup), the mint (apply-github-infra.yml::apply), and through the
+        # bridge the per-merge apply (apply-web-platform-infra.yml::apply) among others, unless it is reviewed.
+        # (#12158) DOPPLER_TOKEN_INNGEST_FLIP_READ is deliberately NOT allow-listed in any of the three: it is
+        # withheld here (the $IFR_STEM skips), and if that withhold ever breaks, the refusers must turn the
+        # per-merge apply red rather than let the token ride along (CTO rulings R3, F1, D8). An opted-in job
+        # holds the name in its environment after this step, so it must run no refuser after its loader step.
         unknown_doppler_keys() { # <payload>
-          printf '%s' "$1" | jq -r --arg dtf "$DTF_NAME" "
+          printf '%s' "$1" | jq -r --arg dtf "$DTF_NAME" --arg ifr "$IFR_STEM" "
             keys[] | select(startswith(\"DOPPLER_\"))
                    | select(IN(${META_NAMES}) | not)
+                   | select(ascii_upcase | contains(\$ifr) | not)
                    | select(ascii_upcase != \$dtf)" 2>/dev/null | paste -sd, -
         }
         probe_failed() { # <project> — the staleness probe's jq failed on a payload that passed the shape check
@@ -562,6 +614,8 @@ runs:
           # (#13626) The narrow arm never delivers DOPPLER_TOKEN_TF (the project does not hold it,
           # and the loop below skips the name): an opted-in job is refused before its read.
           if [[ "${DOPPLER_TOKEN_TF_OPT_IN}" == "true" ]]; then dtf_refuse_arm doppler_token_tf_deploy_channel_arm "narrow soleur-deploy-channel arm"; fi
+          # (#12158, D5) Nor the inngest flip-read token: an opted-in job is refused before the read.
+          if [[ "${INNGEST_FLIP_READ_OPT_IN}" == "true" ]]; then ifr_refuse_absent "ran on the narrow soleur-deploy-channel arm"; fi
           # Broad-mode inputs set alongside the narrow project are not used to LOAD, and not
           # merged: a job that passed doppler-token-infra-privileged must not believe its
           # privileged token served. Remove them from a deploy-channel-only job.
@@ -624,6 +678,8 @@ runs:
             [[ "${k^^}" == *"$R2_NAME_STEM"* ]] && continue
             # Nor DOPPLER_TOKEN_TF (#13626): a copy in this project would override the stand-in.
             [[ "${k^^}" == "$DTF_NAME" ]] && continue
+            # Nor any key whose upper-cased name contains the flip-read stem (#12158; D9, F2).
+            [[ "${k^^}" == *"$IFR_STEM"* ]] && continue
             v="$(printf '%s' "$payload" | jq -r --arg k "$k" '.[$k]')"
             delim="SOLEUR_EOF_$(openssl rand -hex 12)"
             { printf '%s<<%s\n' "$k" "$delim"
@@ -649,7 +705,7 @@ runs:
           # Later $GITHUB_ENV lines win: the narrow arm NEVER delivers the App-runtime
           # token, so the pre-split delivered flag is pinned back to false.
           printf 'TF_VAR_github_app_runtime_token_delivered=false\n' >> "$GITHUB_ENV"
-          echo "::notice title=infra-privileged::source=tier_b_deploy_channel exported=${n} r2_account_tokens=withheld doppler_token_tf=withheld"
+          echo "::notice title=infra-privileged::source=tier_b_deploy_channel exported=${n} r2_account_tokens=withheld doppler_token_tf=withheld inngest_flip_read_token=withheld"
           emit source "tier_b_deploy_channel"
           emit git_data_root_state_bucket ""
           exit 0
@@ -693,7 +749,9 @@ runs:
           if [[ "${R2_ACCOUNT_TOKENS_OPT_IN}" == "true" ]]; then r2_refuse_legacy; fi
           # (#13626) The same for DOPPLER_TOKEN_TF: the legacy arm only ever has the stand-in.
           if [[ "${DOPPLER_TOKEN_TF_OPT_IN}" == "true" ]]; then emit source "legacy"; emit git_data_root_state_bucket ""; dtf_refuse_arm doppler_token_tf_legacy_arm "legacy Tier-A arm (DOPPLER_TOKEN_INFRA_PRIVILEGED is empty in this job: no Tier-B environment, a run outside main, or the environment secret is missing)"; fi
-          echo "::warning title=infra-privileged::source=legacy verdict=privileged_source_missing r2_account_tokens=withheld doppler_token_tf=withheld — this job read its credentials from Doppler prd_terraform (Tier A). Expected before operator step O3; after O10 it means the Tier-B environment secret is missing and this run is using credentials that no longer exist."
+          # (#12158, D5) The same for the inngest flip-read token, before any legacy Doppler read.
+          if [[ "${INNGEST_FLIP_READ_OPT_IN}" == "true" ]]; then emit source "legacy"; emit git_data_root_state_bucket ""; ifr_refuse_absent "ran on the legacy Tier-A arm (DOPPLER_TOKEN_INFRA_PRIVILEGED is empty in this job: no Tier-B environment, a run outside main, or the environment secret is missing)"; fi
+          echo "::warning title=infra-privileged::source=legacy verdict=privileged_source_missing r2_account_tokens=withheld doppler_token_tf=withheld inngest_flip_read_token=withheld — this job read its credentials from Doppler prd_terraform (Tier A). Expected before operator step O3; after O10 it means the Tier-B environment secret is missing and this run is using credentials that no longer exist."
 
           # THE LEGACY ARM SUPPLIES A READ-ONLY HETZNER TOKEN AND NOTHING ELSE (#9927 item 8b).
           #
@@ -730,13 +788,10 @@ runs:
           legacy_hcloud=""
           new_err_file legacy-hcloud-err legacy_read_failed soleur prd_terraform || exit 1
           if legacy_hcloud="$(DOPPLER_TOKEN="$DP_LEGACY" doppler secrets get HCLOUD_TOKEN_READONLY --plain -p soleur -c prd_terraform 2>>"$ERR_FILE")"; then :; else legacy_hcloud=""; fi
-          # A bearer token is one line of [A-Za-z0-9._~+/=-]. `[[ -n ]]` accepts a whitespace-only
-          # or multi-line value, which would then be masked, exported and used. The value comes
-          # from `prd_terraform`, which the branch-nameable `DOPPLER_TOKEN_WRITE` repo secret can
-          # write until operator step O11, so a value that is not a plain token is refused here,
-          # before it can reach $GITHUB_ENV, rather than contained afterwards.
-          # `LC_ALL=C` so the ranges are ASCII, not the runner locale's collation.
-          _bearer_ok() { local LC_ALL=C; case "${1:-}" in ''|*[!A-Za-z0-9._~+/=-]*) return 1 ;; esac; }
+          # _bearer_ok (defined above the arm split): the value comes from `prd_terraform`, which the
+          # branch-nameable `DOPPLER_TOKEN_WRITE` repo secret can write until operator step O11, so a
+          # value that is not a plain one-line token is refused here, before it can reach $GITHUB_ENV,
+          # rather than contained afterwards.
           legacy_shape_ok=true
           if [[ -n "$legacy_hcloud" ]] && ! _bearer_ok "$legacy_hcloud"; then
             legacy_shape_ok=false
@@ -779,12 +834,13 @@ runs:
 
         # ---- Arm 2: Tier B ---------------------------------------------------
         #
-        # The two opt-ins as booleans for the Tier-B decisions below (the isolated R2 read, the R2
-        # delivery and the DOPPLER_TOKEN_TF delivery). The checks ABOVE the arm split still read the
-        # raw inputs (token_unrequested, the narrow and legacy refusals); all of them are exactly
-        # true or false by then, so the two spellings cannot disagree.
+        # The opt-ins as booleans for the Tier-B decisions below (the isolated R2 read, the R2
+        # delivery, the DOPPLER_TOKEN_TF delivery and the inngest flip-read delivery). The checks ABOVE
+        # the arm split still read the raw inputs (token_unrequested, the narrow and legacy refusals);
+        # all of them are exactly true or false by then, so the two spellings cannot disagree.
         if [[ "${R2_ACCOUNT_TOKENS_OPT_IN}" == "true" ]]; then r2_opted=true; else r2_opted=false; fi
         if [[ "${DOPPLER_TOKEN_TF_OPT_IN}" == "true" ]]; then dtf_opted=true; else dtf_opted=false; fi
+        if [[ "${INNGEST_FLIP_READ_OPT_IN}" == "true" ]]; then ifr_opted=true; else ifr_opted=false; fi
         #
         # Download the WHOLE project. One call, no name list to drift (see header).
         # `--no-file --format json` writes the payload to stdout. `--no-fallback`: without it the
@@ -971,12 +1027,24 @@ runs:
           . as $p | keys[] | select((ascii_upcase | contains($stem)) and $p[.] != "")' \
           | tr -c 'A-Za-z0-9_\n' '?' | paste -sd, -)"
         [[ -z "$r2_broad_present" ]] || echo "::warning title=infra-privileged::verdict=r2_broad_copy_present names=${r2_broad_present} — soleur-infra-privileged/prd holds a key named like an R2 account token (upper-cased name contains CF_API_TOKEN_R2). It was not exported. The only copy belongs in soleur-r2-account-tokens/prd. Fix: run the \"R2 alias sweep (names-only)\" in infra-credential-tiers-8209.md first (an equal copy also needs a rotation), then delete the named key(s) from soleur-infra-privileged/prd, or rename one that is not an R2 token. See infra-credential-tiers-8209.md section \"R2 account tokens: withheld by default (#13199 P3)\"."
+        # (#12158, E1) ONE alias program for DOPPLER_TOKEN_TF and the inngest flip-read token. The reference
+        # set is the value of the key named exactly <name> and, with a non-empty <stem>, of every key whose
+        # upper-cased name contains <stem>; trailing newlines are dropped first (#13909: the `$(...)` that
+        # reads each exported value drops them too) and empty values after that. It prints, sanitised and
+        # comma-joined, the name of every key OUTSIDE that set whose normalised value is in it. The payload
+        # goes on stdin, never argv. (r2_aliased keeps its own program: its set also takes the isolated
+        # payload.)
+        alias_names() { # <payload> <exact name> <stem, or "" for the exact name alone>
+          printf '%s' "$1" | jq -r --arg k "$2" --arg stem "$3" '
+            def ref: . == $k or ($stem != "" and (ascii_upcase | contains($stem)));
+            [to_entries[] | select(.key | ref) | .value | sub("\n+$"; "") | select(. != "")] as $refs
+            | to_entries[] | select((.key | ref | not) and ((.value | sub("\n+$"; "")) as $c | any($refs[]; . == $c)))
+            | .key' | tr -c 'A-Za-z0-9_\n' '?' | paste -sd, -
+        }
         # (#13626) The same alias rule for DOPPLER_TOKEN_TF, whatever the opt-in: any other key
         # holding its value would reach every Tier-B job through the generic export. (#13909) Trailing
         # newlines dropped on both sides, as for r2_aliased.
-        dtf_aliased="$(printf '%s' "$payload" | jq -r --arg k "$DTF_NAME" '
-          (.[$k] // "" | sub("\n+$"; "")) as $t | select($t != "") | to_entries[] | select(.key != $k and (.value | sub("\n+$"; "")) == $t)
-          | .key' | tr -c 'A-Za-z0-9_\n' '?' | paste -sd, -)"
+        dtf_aliased="$(alias_names "$payload" "$DTF_NAME" "")"
         if [[ -n "$dtf_aliased" ]]; then
           echo "::error title=infra-privileged::verdict=doppler_token_tf_aliased doppler_token_tf=refused aliased=${dtf_aliased} — these key(s) in soleur-infra-privileged/prd hold the same value as DOPPLER_TOKEN_TF, so the generic export would hand that token to every Tier-B job. Nothing was exported. Fix: delete the alias key(s) from that Doppler config. See infra-credential-tiers-8209.md section \"DOPPLER_TOKEN_TF: withheld by default (#13626)\"."
           emit source "tier_b"; emit git_data_root_state_bucket ""
@@ -989,6 +1057,38 @@ runs:
           echo "::error title=infra-privileged::verdict=doppler_token_tf_absent doppler_token_tf=refused — this job set doppler-token-tf: true and DOPPLER_TOKEN_TF is not in soleur-infra-privileged/prd, so Terraform's doppler provider would authenticate with the stand-in. Nothing was exported. See infra-credential-tiers-8209.md section \"DOPPLER_TOKEN_TF: withheld by default (#13626)\"."
           emit source "tier_b"; emit git_data_root_state_bucket ""
           exit 1
+        fi
+        # (#12158, E1) The alias rule for the inngest flip-read token, whatever the opt-in. The reference
+        # set is EVERY stem-named key's value, so a stemless copy of a _NEXT key is caught even when the
+        # canonical key is absent; a homoglyph or split-stem rename of the only copy is the residual
+        # ADR-241 records (its writer already holds every Tier-B value).
+        ifr_aliased="$(alias_names "$payload" "$IFR_NAME" "$IFR_STEM")"
+        if [[ -n "$ifr_aliased" ]]; then
+          echo "::error title=infra-privileged::verdict=inngest_flip_read_token_aliased inngest_flip_read_token=refused aliased=${ifr_aliased} — these key(s) in soleur-infra-privileged/prd hold the same value as a key whose upper-cased name contains INNGEST_FLIP_READ, so the generic export would hand the inngest flip-read token to every Tier-B job. Nothing was exported. Fix: delete the alias key(s) from that Doppler config. See infra-credential-tiers-8209.md section \"Inngest flip-read token: withheld by default (#12158)\"."
+          emit source "tier_b"; emit git_data_root_state_bucket ""
+          exit 1
+        fi
+        # Read by the LITERAL name only (D9: delivery is exact-name; a _NEXT copy is never delivered).
+        ifr_val="$(printf '%s' "$payload" | jq -r --arg k "$IFR_NAME" '.[$k] // ""')"
+        # (#12158, D5) An opted-in job whose broad project lacks the key is refused HERE, before the generic export.
+        if [[ "$ifr_opted" == true && -z "$ifr_val" ]]; then emit source "tier_b"; emit git_data_root_state_bucket ""; ifr_refuse_absent "soleur-infra-privileged/prd does not hold it (seed it with apps/web-platform/infra/scripts/relay-inngest-flip-read-token.sh)"; fi
+        # (#12158, F2) Delivered only as one plain bearer line: a present value with a newline, whitespace or
+        # another character is refused (an empty one is the absent refusal above), never written (its lines are masked above; it is never printed). The
+        # delimiter is drawn HERE, also before the generic export, and its length checked, so a failed draw
+        # refuses with nothing exported rather than after.
+        if [[ "$ifr_opted" == true && -n "$ifr_val" ]] && ! _bearer_ok "$ifr_val"; then
+          echo "::error title=infra-privileged::verdict=inngest_flip_read_token_malformed inngest_flip_read_token=refused — DOPPLER_TOKEN_INNGEST_FLIP_READ in soleur-infra-privileged/prd is not one line of [A-Za-z0-9._~+/=-] (it holds a newline, whitespace or another character), so it is not a Doppler service token. Its value is not printed. Nothing was exported. Fix: re-seed it with apps/web-platform/infra/scripts/relay-inngest-flip-read-token.sh. See infra-credential-tiers-8209.md section \"Inngest flip-read token: withheld by default (#12158)\"."
+          emit source "tier_b"; emit git_data_root_state_bucket ""
+          exit 1
+        fi
+        ifr_delim=""
+        if [[ "$ifr_opted" == true ]]; then
+          ifr_delim="SOLEUR_EOF_$(openssl rand -hex 12)"
+          if [[ "${#ifr_delim}" -ne 35 ]]; then
+            echo "::error title=infra-privileged::verdict=inngest_flip_read_token_malformed inngest_flip_read_token=refused cause=delimiter — the random heredoc delimiter for DOPPLER_TOKEN_INNGEST_FLIP_READ is not SOLEUR_EOF_ plus 24 hex characters, so the value cannot be written safely. Nothing was exported. Fix: re-run once; if it repeats, openssl rand on the runner is broken. See infra-credential-tiers-8209.md section \"Inngest flip-read token: withheld by default (#12158)\"."
+            emit source "tier_b"; emit git_data_root_state_bucket ""
+            exit 1
+          fi
         fi
 
         # Export each key twice: the plain name (scripts read `$HCLOUD_TOKEN`) and the
@@ -1013,6 +1113,9 @@ runs:
           [[ "${k^^}" == *"$R2_NAME_STEM"* ]] && continue
           # Exported below, and only on opt-in (#13626). Not counted in n either.
           [[ "${k^^}" == "$DTF_NAME" ]] && continue
+          # (#12158; D9, F2) PERMANENT: a key whose upper-cased name contains the flip-read stem is never
+          # exported here; an opted-in job gets the exact name alone, below. Not counted in n either.
+          [[ "${k^^}" == *"$IFR_STEM"* ]] && continue
           v="$(printf '%s' "$payload" | jq -r --arg k "$k" '.[$k]')"
           # A multi-line value (a PEM) needs heredoc delimiter syntax in $GITHUB_ENV;
           # the `printf 'K=V\n'` form silently truncates at the first newline and the
@@ -1081,6 +1184,21 @@ runs:
           dtf_state="withheld"
         fi
 
+        # ---- #12158: DOPPLER_TOKEN_INNGEST_FLIP_READ, delivered only on opt-in ----
+        #
+        # ONE plain line by the literal name, never export_pair (no TF_VAR_ twin: no Terraform variable
+        # reads it, F2). Every check (alias, absent, shape, delimiter) ran before the generic export, and
+        # the value, one _bearer_ok line, is masked by the per-line ::add-mask:: loop above, before this
+        # write (row ifr.4 pins the order). The random delimiter keeps the value from opening a second line.
+        if [[ -z "$ifr_val" ]]; then
+          ifr_state="absent"
+        elif [[ "$ifr_opted" == true ]]; then
+          printf '%s<<%s\n%s\n%s\n' "$IFR_NAME" "$ifr_delim" "$ifr_val" "$ifr_delim" >> "$GITHUB_ENV"
+          ifr_state="delivered"
+        else
+          ifr_state="withheld"
+        fi
+
         # ---- Alias the Tier-B state key onto the plain backend names ---------
         #
         # (#8209 R7) The R2 backend reads AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY, and
@@ -1146,6 +1264,6 @@ runs:
           exit 1
         fi
 
-        echo "::notice title=infra-privileged::source=tier_b exported=${n} git_data_root_state=$([[ "$bucket" == "$PRIV_BUCKET" ]] && echo privileged || echo legacy) github_app_runtime_token=${gar_state} r2_account_tokens=${r2_state} doppler_token_tf=${dtf_state}"
+        echo "::notice title=infra-privileged::source=tier_b exported=${n} git_data_root_state=$([[ "$bucket" == "$PRIV_BUCKET" ]] && echo privileged || echo legacy) github_app_runtime_token=${gar_state} r2_account_tokens=${r2_state} doppler_token_tf=${dtf_state} inngest_flip_read_token=${ifr_state}"
         emit source "tier_b"
         emit git_data_root_state_bucket "$bucket"

@@ -110,7 +110,9 @@ for marker in ("PRIV_BUCKET=", "META_FILTER=", "git_data_root_state_pair_half_se
                "#13623-B: the isolated R2 read (BEGIN)", "#13623-B: the isolated R2 read (END)",
                "r2_account_tokens_token_missing", "r2_account_tokens_token_unrequested",
                "r2_account_tokens_unexpected_keys", "DTF_STANDIN=", "doppler_token_tf_absent",
-               "doppler_token_tf_aliased", "doppler_token_tf_input_invalid"):
+               "doppler_token_tf_aliased", "doppler_token_tf_input_invalid",
+               "IFR_STEM=", "inngest_flip_read_token_absent", "inngest_flip_read_token_aliased",
+               "inngest_flip_read_token_input_invalid", "inngest_flip_read_token_malformed"):
     if marker not in body:
         print(f"EXTRACTION LOST A DEFINING CONSTRUCT: {marker!r}", file=sys.stderr)
         sys.exit(3)
@@ -336,6 +338,9 @@ run_loader() {
   # opt-in. `-` not `:-` for both, so an explicit "" reaches the loader (r2i.2, dtf.4). The
   # isolated project's answer is R2_ISO_JSON (default: the r2_iso_payload fixture).
   local r2tok="${10-}" dtfoptin="${11-false}"
+  # (#12158) The inngest-flip-read-token opt-in is NOT positional: rows pass it as IFR_OPTIN=<v> on the
+  # call (scoped to that call), and every other row gets "false", the composite default. `-` not `:-`,
+  # so an explicit "" reaches the loader (ifr.0).
   local case_dir; case_dir="$(mktemp -d "$WORK/case.XXXXXXXX")"
   assert_fixture_dir "$case_dir"
   printf '%s' "$payload_json" > "$case_dir/payload.json"
@@ -363,6 +368,7 @@ run_loader() {
     R2_ACCOUNT_TOKENS_OPT_IN="$r2optin" \
     DP_R2="$r2tok" \
     DOPPLER_TOKEN_TF_OPT_IN="$dtfoptin" \
+    INNGEST_FLIP_READ_OPT_IN="${IFR_OPTIN-false}" \
     STUB_R2_PAYLOAD="$case_dir/r2.json" \
     STUB_EXPECT_R2_TOKEN="${STUB_EXPECT_R2_TOKEN:-dp.st.R2-FIXTURE}" \
     STUB_R2_RC="${STUB_R2_RC:-0}" \
@@ -381,11 +387,14 @@ run_loader() {
     GITHUB_OUTPUT="$case_dir/github_output" \
     "${EXTRA_ENV[@]}" \
     "${SHELL_ARGV[@]}" \
-    > "$case_dir/stdout" 2> "$case_dir/stderr" 3> "$case_dir/fd3"
+    >> "$case_dir/stdout" 2> "$case_dir/stderr" 3> "$case_dir/fd3"
   LOADER_RC=$?
   set -e
   LOADER_DIR="$case_dir"
 }
+# (#12158) stdout is opened for APPEND (`>>`, a fresh file either way), so a row that sets
+# GITHUB_ENV=/dev/stdout through EXTRA_ENV gets the step's log and its $GITHUB_ENV writes in ONE file,
+# in the order they happened (both descriptions append). Row ifr.4 reads the mask-before-write order there.
 
 out_get() { grep -E "^$1=" "$LOADER_DIR/github_output" | tail -1 | cut -d= -f2- || true; }
 
@@ -4004,18 +4013,20 @@ env = st[0].get("env") or {}
 want = {"R2_ACCOUNT_TOKENS_OPT_IN": "${{ inputs.r2-account-tokens }}",
         "GITHUB_APP_RUNTIME_OPT_IN": "${{ inputs.github-app-runtime-token }}",
         "DP_R2": "${{ inputs.doppler-token-r2-account-tokens }}",
-        "DOPPLER_TOKEN_TF_OPT_IN": "${{ inputs.doppler-token-tf }}"}
+        "DOPPLER_TOKEN_TF_OPT_IN": "${{ inputs.doppler-token-tf }}",
+        "INNGEST_FLIP_READ_OPT_IN": "${{ inputs.inngest-flip-read-token }}"}
 bad = [f"{k}={env.get(k)!r}" for k, v in want.items() if env.get(k) != v]
 print("OK" if not bad else "; ".join(bad))
 PY2
 }
 r2_w="$(r2_wire "$ACTION_YML")"
-[[ "$r2_w" == "OK" ]] && pass "r2.12: the load step binds the three opt-in flags and the R2 read token to their own inputs, exactly" \
+[[ "$r2_w" == "OK" ]] && pass "r2.12: the load step binds the four opt-in flags and the R2 read token to their own inputs, exactly" \
   || fail "r2.12: load step env wiring: $r2_w"
 for spec in 'R2_ACCOUNT_TOKENS_OPT_IN: ${{ inputs.r2-account-tokens }}|R2_ACCOUNT_TOKENS_OPT_IN: "true"' \
             'R2_ACCOUNT_TOKENS_OPT_IN: ${{ inputs.r2-account-tokens }}|R2_ACCOUNT_TOKENS_OPT_IN: ${{ inputs.github-app-runtime-token }}' \
             'GITHUB_APP_RUNTIME_OPT_IN: ${{ inputs.github-app-runtime-token }}|GITHUB_APP_RUNTIME_OPT_IN: "true"' \
             'DOPPLER_TOKEN_TF_OPT_IN: ${{ inputs.doppler-token-tf }}|DOPPLER_TOKEN_TF_OPT_IN: "true"' \
+            'INNGEST_FLIP_READ_OPT_IN: ${{ inputs.inngest-flip-read-token }}|INNGEST_FLIP_READ_OPT_IN: "true"' \
             'DP_R2: ${{ inputs.doppler-token-r2-account-tokens }}|DP_R2: ${{ inputs.doppler-token-infra-privileged }}'; do
   r2_wm="$WORK/action.wiremut.yml"
   python3 -I -c 'import sys; s=open(sys.argv[1]).read(); o,n=sys.argv[2].split("|",1); assert s.count(o)==1, s.count(o); open(sys.argv[3],"w").write(s.replace(o,n))' \
@@ -4773,16 +4784,17 @@ r2_mutant "(sd2) stem self-check reads only R2_NAMES[0]" inputs  's/^(\s*for r2n
 r2_mutant "(w14l) stem front truncated to F_API_TOKEN_R2" inputs 's/^(\s*readonly R2_NAME_STEM=)CF_API_TOKEN_R2$/$1F_API_TOKEN_R2/' p_r2i_8
 r2_mutant "(w16) compared set keeps empty values"       tierb    's/ \| select\(\. != ""\)(\)\) as \$vals)$/$1/' p_r2i_8
 r2_mutant "(w17) warning names left unsanitised"        tierb    's/^(\s*)\| tr -c .A-Za-z0-9_\\n. .\?. (\| paste -sd, -\)"$)/$1$2/' p_r2i_8
-# (#13909) one mutant per trailing-newline normalisation: nl1/nl2 in r2_aliased, nl3/nl4 in dtf_aliased.
+# (#13909) one mutant per trailing-newline normalisation: nl1/nl2 in r2_aliased, nl3/nl4 in the alias_names
+# helper dtf_aliased calls (#12158: shared with the inngest flip-read alias check; dtf.7 still owns them).
 r2_mutant "(nl1) alias candidate compared raw"          tierb    's/and \(\(\.value \| sub\("\\n\+\$"; ""\)\) as \$v/and (.value as \$v/' p_r2i_19
 r2_mutant "(nl2) R2 compared set kept raw"              tierb    's/\| map\(sub\("\\n\+\$"; ""\) \| select/| map(select/' p_r2i_19
-dtf_mutant "(nl3) DOPPLER_TOKEN_TF compared raw"        tierb    's/\(\.\[\$k\] \/\/ "" \| sub\("\\n\+\$"; ""\)\) as \$t/(.[\$k] \/\/ "") as \$t/' p_dtf_7
-dtf_mutant "(nl4) DOPPLER_TOKEN_TF alias candidate compared raw" tierb 's/\(\.value \| sub\("\\n\+\$"; ""\)\) == \$t/.value == \$t/' p_dtf_7
-# (#13909 post-final-panel) nl5: every normalisation strips one newline, not all (3 lines: both r2_aliased
-# lines and the dtf_aliased line); ord1/ord2: the empty filter runs before the normalisation, or not at all.
-MUT_LINES=3 r2_mutant "(nl5) one trailing newline stripped, not all" tierb 's/"\\n\+\$"/"\\n\$"/g' p_r2i_19
+dtf_mutant "(nl3) DOPPLER_TOKEN_TF compared raw"        tierb    's/\| \.value \| sub\("\\n\+\$"; ""\) \| select\(\. != ""\)\] as \$refs/| .value | select(. != "")] as \$refs/' p_dtf_7
+dtf_mutant "(nl4) DOPPLER_TOKEN_TF alias candidate compared raw" tierb 's/\(\(\.value \| sub\("\\n\+\$"; ""\)\) as \$c/(.value as \$c/' p_dtf_7
+# (#13909 post-final-panel) nl5: every normalisation strips one newline, not all (4 lines: both r2_aliased
+# lines and both alias_names lines, #12158); ord1/ord2: the empty filter runs before the normalisation, or not at all.
+MUT_LINES=4 r2_mutant "(nl5) one trailing newline stripped, not all" tierb 's/"\\n\+\$"/"\\n\$"/g' p_r2i_19
 r2_mutant "(ord1) R2 compared set filtered before normalising" tierb 's/map\(sub\("\\n\+\$"; ""\) \| select\(\. != ""\)\)/map(select(. != "") | sub("\\n+\$"; ""))/' p_r2i_8
-dtf_mutant "(ord2) DOPPLER_TOKEN_TF empty filter deleted" tierb 's/ as \$t \| select\(\$t != ""\) \|/ as \$t |/' p_dtf_7
+dtf_mutant "(ord2) DOPPLER_TOKEN_TF empty filter deleted" tierb 's/ \| select\(\. != ""\)\] as \$refs/] as \$refs/' p_dtf_7
 # Guard 3 #2, #3, #4, #6.
 dtf_mutant "(G3.2) DOPPLER_TOKEN_TF skip case-sensitive" tierb   's/"\$\{k\^\^\}" == "\$DTF_NAME"/"\$k" == "\$DTF_NAME"/' p_dtf_8
 dtf_mutant "(G3.3) pre-split stand-in export deleted"    presplit 's/^(\s*)export_pair "\$DTF_NAME" "\$DTF_STANDIN"$/$1:/' p_dtf_5
@@ -4879,6 +4891,282 @@ _hx_r2l="$(r2_lines_mutant "(hx)" p_r2_no_such_predicate)"
 [[ "$_hx_r2l" == *"HARNESS-BLIND: r2 mutant (hx): predicate p_r2_no_such_predicate is not a defined function"* ]] \
   && pass "HX.r2-lines-dispatch: r2_lines_mutant refuses an undefined predicate instead of scoring it caught" \
   || fail "HARNESS-BLIND: HX.r2-lines-dispatch: r2_lines_mutant gave [${_hx_r2l:0:160}] for an undefined predicate"
+
+# ======================================================================
+# GUARD IFR (#12158, #9927 step D2-3 PR 1; plan Guard 1, rows ifr.0-ifr.9). DOPPLER_TOKEN_INNGEST_FLIP_READ
+# reads soleur-inngest/prd (the Redis LUKS passphrase, the TLS key, the Inngest signing and event keys).
+# PROPERTY: no loader run that did not opt in leaves a variable whose name carries the stem
+# INNGEST_FLIP_READ (any case), or a TF_VAR_ twin of one, in $GITHUB_ENV, whatever the project holds; an
+# opted-in Tier-B run gets exactly one plain line for the exact name, masked first. Unlike DOPPLER_TOKEN_TF
+# there is no stand-in and no TF_VAR_ twin (CTO ruling F2), and an opted-in job that cannot be given the
+# value is refused on every arm with ONE verdict, inngest_flip_read_token_absent (D5). Fixtures are
+# synthesized and token-SHAPED only (split so no contiguous dp.st literal sits here).
+# ======================================================================
+IFR_RUNBOOK_TITLE="Inngest flip-read token: withheld by default (#12158)"
+IFR_KEY="DOPPLER_TOKEN_INNGEST_FLIP_READ"
+IFR_FIX="dp.st"".IFR-FIXTURE-q7Z3k9"
+IFR_CONTROL_KEY="DOPPLER_TOKEN_SYNTH_OTHER"
+IFR_CONTROL_FIX="ifr-control-fixture"
+# The canonical key, plus a DOPPLER_-prefixed control key: the exporting-keys notice is printed only for a
+# non-empty list, so without the control an ifr.1 "the notice lacks the stem" check would be vacuous.
+ifr_payload() { full_payload | "$REAL_JQ" -c --arg t "$IFR_FIX" --arg ck "$IFR_CONTROL_KEY" --arg cv "$IFR_CONTROL_FIX" \
+  ".DOPPLER_TOKEN_INNGEST_FLIP_READ = \$t | .[\$ck] = \$cv | ${1:-.}"; }
+ifr_run() { # <ifr-optin> <payload> [infra] [legacy] [project] [deploy-token]
+  IFR_OPTIN="$1" run_loader "${3-dp.st.TIERB-FIXTURE}" "${4-}" "" "$2" 0 false "${5:-soleur-infra-privileged}" "${6:-}" false "" false
+}
+ifr_refused() { # <verdict>
+  [[ "$LOADER_RC" -ne 0 ]] || { R2_WHY="rc 0, want the $1 refusal"; return 1; }
+  said "verdict=$1 " || { R2_WHY="no verdict=$1"; return 1; }
+  said "inngest_flip_read_token=refused" || { R2_WHY="$1 lacks inngest_flip_read_token=refused"; return 1; }
+  said "$IFR_RUNBOOK_TITLE" || { R2_WHY="$1 lacks the runbook section"; return 1; }
+}
+# 0 when $GITHUB_ENV defines NO name carrying the stem in any case (plain or TF_VAR_).
+ifr_no_stem_keys() {
+  local k; k="$(env_keys | grep -i 'inngest_flip_read' | paste -sd, - || true)"
+  [[ -z "$k" ]] || { R2_WHY="stem-named key(s) written to \$GITHUB_ENV: $k"; return 1; }
+}
+ifr_exported() { grep -m1 '^::notice title=infra-privileged::source=tier_b ' "$LOADER_DIR/stdout" | sed -n 's/.* exported=\([0-9]*\) .*/\1/p'; }
+# The payload keys whose value did NOT reach $GITHUB_ENV as the LAST value of their own name (sorted).
+ifr_withheld_set() { # <payload>
+  local k v
+  while IFS= read -r k; do
+    v="$(printf '%s' "$1" | "$REAL_JQ" -r --arg k "$k" '.[$k]')"
+    [[ "$(env_last "$k" || true)" == "$v" ]] || printf '%s\n' "$k"
+  done < <(printf '%s' "$1" | "$REAL_JQ" -r 'keys[]')
+}
+
+p_ifr_0() { # only the literal true/false, before any Doppler call or env write; the default is the string "false".
+  local v
+  for v in True TRUE 1 yes " true" "true " ""; do
+    ifr_run "$v" "$(ifr_payload)"
+    ifr_refused inngest_flip_read_token_input_invalid || { R2_WHY="[$v] $R2_WHY"; return 1; }
+    r2_no_secrets_call || { R2_WHY="[$v] a Doppler call ran before the refusal"; return 1; }
+    [[ ! -s "$LOADER_DIR/github_env" ]] || { R2_WHY="[$v] \$GITHUB_ENV was written before the refusal"; return 1; }
+  done
+  v="$(python3 -c 'import sys,yaml; d=yaml.safe_load(open(sys.argv[1]))["inputs"]["inngest-flip-read-token"]["default"]; print(type(d).__name__, d)' "$ACTION_YML" 2>/dev/null || true)"
+  [[ "$v" == "str false" ]] || { R2_WHY="inputs.inngest-flip-read-token.default=[$v], want the string \"false\""; return 1; }
+}
+p_ifr_1() { # Tier B, not opted in: no stem line, no twin, count and notice exclude it, everything else exported.
+  ifr_run false "$(ifr_payload)"
+  [[ "$LOADER_RC" -eq 0 ]] || { R2_WHY="rc=$LOADER_RC"; return 1; }
+  ifr_no_stem_keys || return 1
+  r2_no_fixture "$IFR_FIX" || return 1
+  env_has HCLOUD_TOKEN && env_has TF_VAR_github_infra_app_private_key && env_has "$IFR_CONTROL_KEY" \
+    || { R2_WHY="withholding the flip-read token withheld the unrelated keys too (or \$GITHUB_ENV is not the loader's)"; return 1; }
+  [[ "$(env_last "$IFR_CONTROL_KEY")" == "$IFR_CONTROL_FIX" ]] || { R2_WHY="the control key's value was not exported"; return 1; }
+  [[ "$(an5_list)" == "$IFR_CONTROL_KEY" ]] || { R2_WHY="the exporting-keys notice lists [$(an5_list)], want exactly $IFR_CONTROL_KEY"; return 1; }
+  said "inngest_flip_read_token=withheld" || { R2_WHY="no inngest_flip_read_token=withheld on the tier_b notice"; return 1; }
+  local with without; with="$(ifr_exported)"
+  ifr_run false "$(ifr_payload 'del(.DOPPLER_TOKEN_INNGEST_FLIP_READ)')"
+  without="$(ifr_exported)"
+  [[ -n "$with" && "$with" == "$without" ]] || { R2_WHY="exported=[$with] with the key, [$without] without it: the generic count includes it"; return 1; }
+}
+IFR_SPELLINGS='. + {doppler_token_inngest_flip_read: "ifr-lower-fixture", Doppler_Token_Inngest_Flip_Read: "ifr-mixed-fixture",
+  DOPPLER_TOKEN_INNGEST_FLIP_READ_NEXT: "ifr-next-fixture", DOPPLER_TOKEN_INNGEST_FLIP_READ_OLD: "ifr-old-fixture"}'
+IFR_SPELLING_FIX=(ifr-lower-fixture ifr-mixed-fixture ifr-next-fixture ifr-old-fixture)
+p_ifr_2() { # stem and case: lower, mixed, _NEXT, _OLD (distinct values) never exported, either loop, either opt-in.
+  local o
+  for o in false true; do
+    ifr_run "$o" "$(ifr_payload "$IFR_SPELLINGS")"
+    [[ "$LOADER_RC" -eq 0 ]] || { R2_WHY="[broad opt-in=$o] rc=$LOADER_RC"; return 1; }
+    r2_no_fixture "${IFR_SPELLING_FIX[@]}" || { R2_WHY="[broad opt-in=$o] $R2_WHY"; return 1; }
+    if [[ "$o" == true ]]; then
+      [[ "$(env_keys | grep -ci 'inngest_flip_read' || true)" == 1 && "$(env_last "$IFR_KEY")" == "$IFR_FIX" ]] \
+        || { R2_WHY="[broad opt-in=$o] want exactly the canonical name, delivered; got [$(env_keys | grep -i 'inngest_flip_read' | paste -sd, -)]"; return 1; }
+    else
+      ifr_no_stem_keys || { R2_WHY="[broad opt-in=$o] $R2_WHY"; return 1; }
+    fi
+  done
+  # The stem skip works without the canonical name: only a _NEXT copy in the project.
+  ifr_run false "$(ifr_payload 'del(.DOPPLER_TOKEN_INNGEST_FLIP_READ) | . + {DOPPLER_TOKEN_INNGEST_FLIP_READ_NEXT: "ifr-next-fixture"}')"
+  [[ "$LOADER_RC" -eq 0 ]] || { R2_WHY="[next-only] rc=$LOADER_RC"; return 1; }
+  ifr_no_stem_keys || { R2_WHY="[next-only] $R2_WHY"; return 1; }
+  r2_no_fixture ifr-next-fixture || { R2_WHY="[next-only] $R2_WHY"; return 1; }
+  # The NARROW loop: the same spellings in soleur-deploy-channel/prd.
+  local pl; pl="$(dc_payload | "$REAL_JQ" -c --arg t "$IFR_FIX" ".DOPPLER_TOKEN_INNGEST_FLIP_READ = \$t | $IFR_SPELLINGS")"
+  STUB_DEPLOY_PAYLOAD="" ifr_run false "$pl" "" "" soleur-deploy-channel dp.st.DEPLOY-FIXTURE
+  [[ "$LOADER_RC" -eq 0 ]] || { R2_WHY="[narrow] rc=$LOADER_RC"; return 1; }
+  ifr_no_stem_keys || { R2_WHY="[narrow] $R2_WHY"; return 1; }
+  r2_no_fixture "$IFR_FIX" "${IFR_SPELLING_FIX[@]}" || { R2_WHY="[narrow] $R2_WHY"; return 1; }
+}
+# ifr.3 (D15): the four withheld families, each in canonical, lower-case and _NEXT spellings with distinct
+# values, plus a control, through BOTH loops: the set of names each loop withholds must be identical.
+IFR_SKIPSET_PAYLOAD="$("$REAL_JQ" -cn '{
+  GITHUB_APP_RUNTIME_DOPPLER_TOKEN: "ss-gar-canon", github_app_runtime_doppler_token: "ss-gar-lower", GITHUB_APP_RUNTIME_DOPPLER_TOKEN_NEXT: "ss-gar-next",
+  CF_API_TOKEN_R2: "ss-r2-canon", cf_api_token_r2: "ss-r2-lower", CF_API_TOKEN_R2_NEXT: "ss-r2-next",
+  DOPPLER_TOKEN_TF: "ss-dtf-canon", doppler_token_tf: "ss-dtf-lower", DOPPLER_TOKEN_TF_NEXT: "ss-dtf-next",
+  DOPPLER_TOKEN_INNGEST_FLIP_READ: "ss-ifr-canon", doppler_token_inngest_flip_read: "ss-ifr-lower", DOPPLER_TOKEN_INNGEST_FLIP_READ_NEXT: "ss-ifr-next",
+  SKIPSET_CONTROL_FIXTURE: "ss-control"}')"
+p_ifr_3() {
+  local broad narrow k
+  ifr_run false "$IFR_SKIPSET_PAYLOAD"
+  [[ "$LOADER_RC" -eq 0 ]] || { R2_WHY="[broad] rc=$LOADER_RC"; return 1; }
+  broad="$(ifr_withheld_set "$IFR_SKIPSET_PAYLOAD" | paste -sd, -)"
+  STUB_DEPLOY_PAYLOAD="" ifr_run false "$IFR_SKIPSET_PAYLOAD" "" "" soleur-deploy-channel dp.st.DEPLOY-FIXTURE
+  [[ "$LOADER_RC" -eq 0 ]] || { R2_WHY="[narrow] rc=$LOADER_RC"; return 1; }
+  narrow="$(ifr_withheld_set "$IFR_SKIPSET_PAYLOAD" | paste -sd, -)"
+  [[ "$broad" == "$narrow" ]] || { R2_WHY="the loops withhold different sets: broad [$broad], narrow [$narrow]"; return 1; }
+  for k in DOPPLER_TOKEN_INNGEST_FLIP_READ doppler_token_inngest_flip_read DOPPLER_TOKEN_INNGEST_FLIP_READ_NEXT \
+           GITHUB_APP_RUNTIME_DOPPLER_TOKEN CF_API_TOKEN_R2 DOPPLER_TOKEN_TF; do
+    [[ ",$broad," == *",$k,"* ]] || { R2_WHY="$k is not withheld (set [$broad])"; return 1; }
+  done
+  [[ ",$broad," != *",SKIPSET_CONTROL_FIXTURE,"* ]] || { R2_WHY="the control key is withheld (set [$broad])"; return 1; }
+}
+p_ifr_4() { # opted in, Tier B, key present: exactly one plain line, no TF_VAR_ twin, masked BEFORE the write, delivered.
+  ifr_run true "$(ifr_payload)"
+  [[ "$LOADER_RC" -eq 0 ]] || { R2_WHY="rc=$LOADER_RC"; return 1; }
+  local n; n="$(grep -c "^${IFR_KEY}<<" "$LOADER_DIR/github_env" || true)"
+  [[ "$n" == 1 ]] || { R2_WHY="$n heredoc headers for $IFR_KEY in \$GITHUB_ENV, want exactly 1"; return 1; }
+  [[ "$(env_last "$IFR_KEY")" == "$IFR_FIX" ]] || { R2_WHY="$IFR_KEY is not the payload value"; return 1; }
+  [[ -z "$(env_keys | grep -i '^TF_VAR_.*inngest_flip_read' || true)" ]] || { R2_WHY="a TF_VAR_ twin was written: $(env_keys | grep -i '^TF_VAR_.*inngest_flip_read' | paste -sd, -)"; return 1; }
+  [[ "$(env_keys | grep -ci 'inngest_flip_read' || true)" == 1 ]] || { R2_WHY="stem names written: $(env_keys | grep -i 'inngest_flip_read' | paste -sd, -)"; return 1; }
+  r2i_only_in_mask "$IFR_FIX" || return 1
+  said "inngest_flip_read_token=delivered" || { R2_WHY="no inngest_flip_read_token=delivered"; return 1; }
+  env_has HCLOUD_TOKEN || { R2_WHY="the opted-in run lost the generic export"; return 1; }
+  # The order, in one append-only file (run_loader's note): the exact mask line precedes the write.
+  local m w
+  EXTRA_ENV=("GITHUB_ENV=/dev/stdout")
+  ifr_run true "$(ifr_payload)"
+  EXTRA_ENV=()
+  [[ "$LOADER_RC" -eq 0 ]] || { R2_WHY="[order] rc=$LOADER_RC"; return 1; }
+  m="$(grep -nxF -- "::add-mask::$IFR_FIX" "$LOADER_DIR/stdout" | head -1 | cut -d: -f1)"
+  w="$(grep -n "^${IFR_KEY}<<" "$LOADER_DIR/stdout" | head -1 | cut -d: -f1)"
+  [[ -n "$m" && -n "$w" && "$m" -lt "$w" ]] || { R2_WHY="[order] mask line ${m:-none}, write line ${w:-none}: the mask must come first"; return 1; }
+}
+p_ifr_4b() { # opted in, the value is not one _bearer_ok line -> malformed, zero lines for the name, nothing exported.
+  local f n
+  # <jq value>|<each line of it, as the mask loop prints it, |-separated>
+  for f in '"dp.st.IFR-MULTI\nSECOND-LINE"|dp.st.IFR-MULTI|SECOND-LINE' '"dp.st.IFR bad-space"|dp.st.IFR bad-space' \
+           '"dp.st.IFR;semicolon"|dp.st.IFR;semicolon' '"   "'; do
+    ifr_run true "$(ifr_payload ".DOPPLER_TOKEN_INNGEST_FLIP_READ = ${f%%|*}")"
+    ifr_refused inngest_flip_read_token_malformed || { R2_WHY="[${f%%|*}] $R2_WHY"; return 1; }
+    ifr_no_stem_keys || { R2_WHY="[${f%%|*}] $R2_WHY"; return 1; }
+    r2i_presplit_only || { R2_WHY="[${f%%|*}] $R2_WHY"; return 1; }
+    [[ "$f" == *"|"* ]] || continue
+    while IFS= read -r -d '|' n; do
+      ! leaked_outside_mask "$n" || { R2_WHY="[${f%%|*}] the malformed value's line [$n] was printed outside its mask line"; return 1; }
+    done <<< "${f#*|}|"
+  done
+}
+p_ifr_5() { # opted in, key absent from the broad project: refused BEFORE the generic export.
+  ifr_run true "$(ifr_payload 'del(.DOPPLER_TOKEN_INNGEST_FLIP_READ)')"
+  ifr_refused inngest_flip_read_token_absent || return 1
+  [[ "$LOADER_RC" -eq 1 ]] || { R2_WHY="rc=$LOADER_RC, want 1"; return 1; }
+  # Only the pre-split stand-ins: none of the fixture's own project keys (HCLOUD_TOKEN, the control, ...).
+  r2i_presplit_only || return 1
+  ! env_has HCLOUD_TOKEN && ! env_has "$IFR_CONTROL_KEY" || { R2_WHY="a project key was exported before the refusal"; return 1; }
+}
+p_ifr_6() { # legacy arm: opted in -> the same not-delivered refusal before any read; not opted -> warning says withheld.
+  ifr_run true "{}" "" "dp.st.LEGACY-FIXTURE"
+  ifr_refused inngest_flip_read_token_absent || { R2_WHY="[opted] $R2_WHY"; return 1; }
+  r2_no_secrets_call || { R2_WHY="[opted] a Doppler read ran before the refusal"; return 1; }
+  ifr_no_stem_keys || { R2_WHY="[opted] $R2_WHY"; return 1; }
+  STUB_HCLOUD_RO="hcloud-ro-ifr-fixture" ifr_run false "{}" "" "dp.st.LEGACY-FIXTURE"
+  [[ "$LOADER_RC" -eq 0 ]] || { R2_WHY="[not opted] rc=$LOADER_RC"; return 1; }
+  grep -q '^::warning title=infra-privileged::source=legacy .*inngest_flip_read_token=withheld' "$LOADER_DIR/stdout" \
+    || { R2_WHY="[not opted] the legacy ::warning line lacks inngest_flip_read_token=withheld"; return 1; }
+  ifr_no_stem_keys || { R2_WHY="[not opted] $R2_WHY"; return 1; }
+}
+p_ifr_6b() { # narrow arm: opted in -> the same refusal before its read; not opted -> notice says withheld, never delivered.
+  local pl; pl="$(dc_payload | "$REAL_JQ" -c --arg t "$IFR_FIX" '. + {DOPPLER_TOKEN_INNGEST_FLIP_READ: $t}')"
+  ifr_run true "$pl" "" "" soleur-deploy-channel dp.st.DEPLOY-FIXTURE
+  ifr_refused inngest_flip_read_token_absent || { R2_WHY="[opted] $R2_WHY"; return 1; }
+  r2_no_secrets_call || { R2_WHY="[opted] a Doppler read ran before the refusal"; return 1; }
+  STUB_DEPLOY_PAYLOAD="" ifr_run false "$pl" "" "" soleur-deploy-channel dp.st.DEPLOY-FIXTURE
+  [[ "$LOADER_RC" -eq 0 ]] || { R2_WHY="[not opted] rc=$LOADER_RC"; return 1; }
+  grep -q '^::notice title=infra-privileged::source=tier_b_deploy_channel .*inngest_flip_read_token=withheld' "$LOADER_DIR/stdout" \
+    || { R2_WHY="[not opted] the narrow notice lacks inngest_flip_read_token=withheld"; return 1; }
+  ifr_no_stem_keys || { R2_WHY="[not opted] $R2_WHY"; return 1; }
+  r2_no_fixture "$IFR_FIX" || { R2_WHY="[not opted] $R2_WHY"; return 1; }
+}
+p_ifr_7() { # another key holding a stem key's value: aliased, by name, nothing exported (either opt-in); trailing newlines.
+  local o
+  for o in false true; do
+    ifr_run "$o" "$(ifr_payload '. + {IFR_ALIAS_FIXTURE: .DOPPLER_TOKEN_INNGEST_FLIP_READ}')"
+    ifr_refused inngest_flip_read_token_aliased || { R2_WHY="[opt-in=$o] $R2_WHY"; return 1; }
+    said "aliased=IFR_ALIAS_FIXTURE " || { R2_WHY="[opt-in=$o] did not name exactly aliased=IFR_ALIAS_FIXTURE"; return 1; }
+    r2i_presplit_only || { R2_WHY="[opt-in=$o] $R2_WHY"; return 1; }
+    ! leaked_outside_mask "$IFR_FIX" || { R2_WHY="[opt-in=$o] the value was printed outside its mask line"; return 1; }
+  done
+  local w f
+  for w in alias-nl token-nl; do
+    f='. + {IFR_NL_ALIAS_FIXTURE: (.DOPPLER_TOKEN_INNGEST_FLIP_READ + "\n")}'
+    [[ "$w" == token-nl ]] && f='. + {IFR_NL_ALIAS_FIXTURE: .DOPPLER_TOKEN_INNGEST_FLIP_READ} | .DOPPLER_TOKEN_INNGEST_FLIP_READ += "\n\n"'
+    ifr_run false "$(ifr_payload "$f")"
+    ifr_refused inngest_flip_read_token_aliased || { R2_WHY="[$w] $R2_WHY"; return 1; }
+    said "aliased=IFR_NL_ALIAS_FIXTURE " || { R2_WHY="[$w] did not name exactly aliased=IFR_NL_ALIAS_FIXTURE"; return 1; }
+  done
+}
+p_ifr_7b() { # E1: canonical key absent, a _NEXT key's value copied under a NON-stem name -> aliased.
+  ifr_run false "$(ifr_payload 'del(.DOPPLER_TOKEN_INNGEST_FLIP_READ) | . + {DOPPLER_TOKEN_INNGEST_FLIP_READ_NEXT: "ifr-next-alias-fixture", INNGEST_FLIPREAD: "ifr-next-alias-fixture"}')"
+  ifr_refused inngest_flip_read_token_aliased || return 1
+  said "aliased=INNGEST_FLIPREAD " || { R2_WHY="did not name exactly aliased=INNGEST_FLIPREAD"; return 1; }
+  r2i_presplit_only || return 1
+}
+# ifr.8: the loader's OWN environ refusal still covers the name (and a lower-case spelling): the exact-case
+# allow-list is not widened, so a broken withhold upstream turns a later loader red (CTO R3, F1).
+IFR_ENV_NAMES=("DOPPLER""_TOKEN_INNGEST_FLIP_READ" "doppler""_token_inngest_flip_read")
+p_ifr_9() { # Must-PASS: only unrelated keys, not opted in -> rc 0, state absent, no stem line.
+  ifr_run false "$(ifr_payload 'del(.DOPPLER_TOKEN_INNGEST_FLIP_READ)')"
+  [[ "$LOADER_RC" -eq 0 ]] || { R2_WHY="rc=$LOADER_RC"; return 1; }
+  said "inngest_flip_read_token=absent" || { R2_WHY="no inngest_flip_read_token=absent on the tier_b notice"; return 1; }
+  ifr_no_stem_keys || return 1
+  env_has HCLOUD_TOKEN || { R2_WHY="the generic export did not run"; return 1; }
+}
+
+r2_row p_ifr_0  "ifr.0: inngest-flip-read-token True/TRUE/1/yes/' true'/'true '/'' -> inngest_flip_read_token_input_invalid before any Doppler call or env write; default is the string false"
+r2_row p_ifr_1  "ifr.1: Tier B, not opted in -> no line and no TF_VAR_ twin for the name, the generic count and the exporting-keys notice exclude it (the control key listed), unrelated keys exported, notice withheld"
+r2_row p_ifr_2  "ifr.2: lower/mixed/_NEXT/_OLD spellings (distinct values) never exported by the broad loop (either opt-in) nor the narrow loop; a _NEXT copy alone is withheld too"
+r2_row p_ifr_3  "ifr.3: skip-set parity as behaviour -> GAR, the R2 stem, DOPPLER_TOKEN_TF and the flip-read stem (canonical/lower/_NEXT) are withheld identically by the broad and narrow loops; the control is exported by both"
+r2_row p_ifr_4  "ifr.4: opted in, Tier B, present -> exactly one plain line, no TF_VAR_ twin, the ::add-mask:: line before the \$GITHUB_ENV write, notice delivered"
+r2_row p_ifr_4b "ifr.4b: opted in, a multi-line / spaced / ';' / blank value -> inngest_flip_read_token_malformed, zero lines for the name, nothing exported, the value never printed"
+r2_row p_ifr_5  "ifr.5: opted in, absent -> inngest_flip_read_token_absent, exit 1, none of the fixture's project keys in \$GITHUB_ENV (refused before the generic export)"
+r2_row p_ifr_6  "ifr.6: legacy arm -> opted: inngest_flip_read_token_absent before any read; not opted: the ::warning line says inngest_flip_read_token=withheld"
+r2_row p_ifr_6b "ifr.6b: narrow arm -> opted: inngest_flip_read_token_absent before its read; not opted: the notice says inngest_flip_read_token=withheld, never delivered"
+r2_row p_ifr_7  "ifr.7: another key holding the token's value (also with trailing newlines on either side) -> inngest_flip_read_token_aliased naming it, either opt-in, nothing but stand-ins written"
+r2_row p_ifr_7b "ifr.7b: canonical absent, a _NEXT value copied under the non-stem INNGEST_FLIPREAD -> inngest_flip_read_token_aliased (the stem-wide reference set, E1)"
+for _n in "${IFR_ENV_NAMES[@]}"; do
+  if pred_call p_h2b "$_n"; then pass "ifr.8: $_n in the loader's own environment is refused and named (doppler_cli_env_refused set=$_n, exit 1, no Doppler call)"
+  elif [[ "$P_DEAD" == HARNESS-BLIND* ]]; then fail_id ifr.8 "ifr.8: $_n -- $P_DEAD"
+  else fail_id ifr.8 "ifr.8: $_n -- ${P_DEAD:-$P_WHY}"; fi
+done
+r2_row p_ifr_9  "ifr.9: Must-PASS: only unrelated keys, not opted in -> rc 0, notice absent, no stem line, generic export ran"
+
+# HX.ifr-envfile (Guard 1 row 8): ifr.1 asserting against a fresh EMPTY file instead of the loader's
+# $GITHUB_ENV must not pass -- its unrelated-keys clause is what makes "no stem line" non-vacuous.
+_hx_ifr="$(eval "$(declare -f run_loader | sed '1s/^run_loader/_hx_real_run_loader/')"
+  run_loader() { _hx_real_run_loader "$@"; : > "$LOADER_DIR/github_env"; }
+  R2_WHY=""; p_ifr_1 && echo GREEN; echo "$R2_WHY")"
+[[ "$_hx_ifr" != *GREEN* && "$_hx_ifr" == *"withheld the unrelated keys too"* ]] \
+  && pass "HX.ifr-envfile: ifr.1 refuses to pass when it reads an empty file instead of the loader's \$GITHUB_ENV" \
+  || fail "HARNESS-BLIND: HX.ifr-envfile: ifr.1 gave [${_hx_ifr:0:160}] against an empty \$GITHUB_ENV"
+
+# ---- IFR mutants (plan Guard 1 rows 1-7). Each is the REAL action.yml with ONE line changed inside a
+# named range (i7 is a block MOVE), extracted through the same function, and must turn its NAMED row red.
+ifr_mutant() { MUT_KIND=ifr r2_mutant "$@"; }
+ifr_mutant "(i1) broad IFR skip removed"            tierb    's/^(\s*)\[\[ "\$\{k\^\^\}" == \*"\$IFR_STEM"\* \]\] && continue$/$1:/' p_ifr_1
+ifr_mutant "(i1b) broad IFR skip removed"           tierb    's/^(\s*)\[\[ "\$\{k\^\^\}" == \*"\$IFR_STEM"\* \]\] && continue$/$1:/' p_ifr_3
+ifr_mutant "(i2) narrow IFR skip removed"           narrow   's/^(\s*)\[\[ "\$\{k\^\^\}" == \*"\$IFR_STEM"\* \]\] && continue$/$1:/' p_ifr_2
+ifr_mutant "(i2b) narrow IFR skip removed"          narrow   's/^(\s*)\[\[ "\$\{k\^\^\}" == \*"\$IFR_STEM"\* \]\] && continue$/$1:/' p_ifr_3
+ifr_mutant "(i3a) broad IFR skip exact-name"        tierb    's/"\$\{k\^\^\}" == \*"\$IFR_STEM"\*/"\${k^^}" == "\$IFR_NAME"/' p_ifr_2
+ifr_mutant "(i3an) narrow IFR skip exact-name"      narrow   's/"\$\{k\^\^\}" == \*"\$IFR_STEM"\*/"\${k^^}" == "\$IFR_NAME"/' p_ifr_2
+ifr_mutant "(i3b) broad IFR skip case-sensitive"    tierb    's/"\$\{k\^\^\}" == \*"\$IFR_STEM"\*/"\$k" == *"\$IFR_STEM"*/' p_ifr_2
+ifr_mutant "(i3bn) narrow IFR skip case-sensitive"  narrow   's/"\$\{k\^\^\}" == \*"\$IFR_STEM"\*/"\$k" == *"\$IFR_STEM"*/' p_ifr_2
+ifr_mutant "(i4) opt-in writer switched to export_pair" tierb 's/^(\s*)printf .%s<<%s\\n%s\\n%s\\n. "\$IFR_NAME" .*$/$1export_pair "\$IFR_NAME" "\$ifr_val"/' p_ifr_4
+ifr_mutant "(i5a) IFR alias reference set exact-name only" tierb 's/^(\s*ifr_aliased="\$\(alias_names "\$payload" "\$IFR_NAME" )"\$IFR_STEM"\)"$/$1"")"/' p_ifr_7b
+ifr_mutant "(i5b) shared alias helper's DOPPLER_TOKEN_TF call broken" tierb 's/^(\s*dtf_aliased="\$\(alias_names "\$payload" )"\$DTF_NAME" ""\)"$/$1"" "")"/' p_dtf_7
+ifr_mutant "(i5c) IFR alias check only when opted in" tierb   's/^(\s*)if \[\[ -n "\$ifr_aliased" \]\]; then$/$1if [[ -n "\$ifr_aliased" \&\& "\$ifr_opted" == true ]]; then/' p_ifr_7
+ifr_mutant "(i6) unknown_doppler_keys stem exclusion dropped" presplit 's/^(\s*)\| select\(ascii_upcase \| contains\(\\\$ifr\) \| not\)$/$1| ./' p_ifr_1
+ifr_mutant "(i0) input check deleted"               inputs   's/^(\s*)case "\$\{INNGEST_FLIP_READ_OPT_IN:-\}" in true\|false\) ;; \*\) ifr_refuse_input ;; esac$/$1:/' p_ifr_0
+ifr_mutant "(i6l) legacy-arm opt-in refusal deleted" legacy  's/^(\s*)if \[\[ "\$\{INNGEST_FLIP_READ_OPT_IN\}" == "true" \]\]; then .*ifr_refuse_absent .*; fi$/$1:/' p_ifr_6
+ifr_mutant "(i6n) narrow-arm opt-in refusal deleted" narrow  's/^(\s*)if \[\[ "\$\{INNGEST_FLIP_READ_OPT_IN\}" == "true" \]\]; then ifr_refuse_absent .*; fi$/$1:/' p_ifr_6b
+ifr_mutant "(i4b) malformed refusal disarmed"       tierb    's/^(\s*)if \[\[ "\$ifr_opted" == true && -n "\$ifr_val" \]\] && ! _bearer_ok "\$ifr_val"; then$/$1if false; then/' p_ifr_4b
+# (i7, Guard 1 row 7) The opted-in-and-absent refusal MOVED to after the generic export loop.
+r2_move_mutant "(i7) IFR absent refusal moved after the generic export" p_ifr_5 \
+  "# (#12158, D5) An opted-in job whose broad project lacks" 'if [[ "$ifr_opted" == true && -z "$ifr_val" ]]; then' before \
+  "the absent refusal moved after the generic export"
+# ifr.8's mutant: the exact-case allow-list widened to the flip-read name -> the environ refusal no longer fires.
+body_mutant G2.2e.ifr-allow 'DOPPLER_TOKEN_TF_OPT_IN|DOPPLER_TOKEN_TF)' 'DOPPLER_TOKEN_TF_OPT_IN|DOPPLER_TOKEN_TF|DOPPLER_TOKEN_INNGEST_FLIP_READ)' p_h2b "DOPPLER""_TOKEN_INNGEST_FLIP_READ"
 
 # ---- Verdict --------------------------------------------------------------
 #
@@ -5008,8 +5296,13 @@ fi
 # +36 S2.* closed-subset & cause-asserted parser mutants (incl. param-exp, flat adjacent-)) (( ))/$(( )),
 # for((, ANSI-C/locale quoting, closed sed s/// allow-list, nested-dq-subst-case), +1 S3.exec.authrc0
 # (+1 pre-existing headroom = +44). Measured: 552 real.
+# 552 -> 587 (2026-12-17, #12158 D2-3 PR 1: the inngest flip-read token withheld by default): ifr.0-ifr.7b
+# and ifr.9 (12), ifr.8 x2 names (2), HX.ifr-envfile (1), mutants i0, i1, i1b, i2, i2b, i3a, i3an, i3b, i3bn,
+# i4, i4b, i5a, i5b, i5c, i6, i6l, i6n (17), i7 (1), G2.2e.ifr-allow (1) and the r2.12 wiring mutant for
+# INNGEST_FLIP_READ_OPT_IN (1) = +35; r2.12 widened and nl3, nl4, nl5, ord2 re-aimed at the shared alias_names
+# helper in place (net 0). Measured: 593 real (558 before), rows 8.8 and 9 skipped.
 SELFTEST_PASSES=1
-MIN_ASSERTIONS=552
+MIN_ASSERTIONS=587
 REAL=$((PASSES - SELFTEST_PASSES))
 if [[ "$REAL" -lt "$MIN_ASSERTIONS" ]]; then
   printf 'ANTI-VACUITY FLOOR: only %s real assertions ran, floor is %s — rows were skipped, truncated, or the assertion machinery was neutered.\n' "$REAL" "$MIN_ASSERTIONS" >&2
