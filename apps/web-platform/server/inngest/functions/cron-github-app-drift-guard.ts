@@ -67,12 +67,26 @@ const RESEND_TIMEOUT_MS = 10_000;
 const ISSUE_TITLE_AUTH_BROKEN = "[ci/auth-broken] GitHub App drift-guard fired";
 const ISSUE_TITLE_GUARD_BROKEN =
   "[ci/guard-broken] GitHub App drift-guard malfunctioned";
+const ISSUE_TITLE_CUSTOMER_AUTH_BROKEN =
+  "[ci/auth-broken] Customer GitHub App drift-guard fired";
+const ISSUE_TITLE_CUSTOMER_GUARD_BROKEN =
+  "[ci/guard-broken] Customer GitHub App drift-guard malfunctioned";
 const ISSUE_TITLE_LEAK_SUSPECTED =
   "[security/leak-suspected] GitHub App drift-guard log-leak tripwire";
 
-// Manifest paths (workflow line 315-316).
+// Manifest paths (workflow line 315-316 + Docker /app/infra fallback for prod runner).
 const MANIFEST_FILE = "apps/web-platform/infra/github-app-manifest.json";
+const MANIFEST_FILE_RUNNER = "infra/github-app-manifest.json";
+const CUSTOMER_MANIFEST_FILE =
+  "apps/web-platform/infra/github-app-customer-manifest.json";
+const CUSTOMER_MANIFEST_FILE_RUNNER = "infra/github-app-customer-manifest.json";
 const SUPPRESS_FILE = "apps/web-platform/infra/MANIFEST_DRIFT_SUPPRESS_UNTIL";
+
+function resolveManifestPath(repoRel: string, runnerRel: string): string | null {
+  if (existsSync(repoRel)) return repoRel;
+  if (existsSync(runnerRel)) return runnerRel;
+  return null;
+}
 
 // Suppression: strict ISO-8601 UTC + 30-day cap (workflow lines 328-334).
 const SUPPRESS_TIMESTAMP_RE =
@@ -144,29 +158,37 @@ export function assertNoLeak(label: string, s: string): void {
 export function redactedError(e: unknown): Error {
   const orig = e instanceof Error ? e : new Error(String(e));
   const msg = orig.message ?? "";
-  if (LEAK_TRIPWIRE_RE.test(msg)) {
-    const redacted = new Error("[REDACTED — error message contained PEM/JWT shape]");
-    redacted.name = orig.name;
-    return redacted;
-  }
-  return orig;
+  const safeMsg = LEAK_TRIPWIRE_RE.test(msg)
+    ? "[REDACTED — error message contained PEM/JWT shape]"
+    : msg;
+  const clean = new Error(safeMsg);
+  clean.name = orig.name;
+  return clean;
 }
 
 /**
  * Does a thrown error carry a PEM/JWT shape anywhere Inngest would persist it
- * (message, stack, or the `cause` chain it serializes to depth 5)? A leak that
- * arrives as a THROWN error must take the leak path, not be redacted into a
- * routine `github_api_network` failure (#8726).
+ * (message, stack, Octokit request Authorization header, or the `cause` chain
+ * it serializes to depth 5)? A leak that arrives as a THROWN error must take
+ * the leak path, not be redacted into a routine `github_api_network` failure (#8726).
  */
 function errorCarriesLeak(e: unknown, depth = 0): boolean {
   if (depth > 5 || e === null || e === undefined) return false;
   if (typeof e === "string") return LEAK_TRIPWIRE_RE.test(e);
   if (typeof e !== "object") return false;
-  const { message, stack, cause } = e as { message?: unknown; stack?: unknown; cause?: unknown };
+  const rec = e as {
+    message?: unknown;
+    stack?: unknown;
+    cause?: unknown;
+    request?: { headers?: { authorization?: unknown; Authorization?: unknown } };
+  };
+  const authHdr =
+    rec.request?.headers?.authorization ?? rec.request?.headers?.Authorization;
   return (
-    LEAK_TRIPWIRE_RE.test(String(message ?? "")) ||
-    LEAK_TRIPWIRE_RE.test(String(stack ?? "")) ||
-    errorCarriesLeak(cause, depth + 1)
+    LEAK_TRIPWIRE_RE.test(String(rec.message ?? "")) ||
+    LEAK_TRIPWIRE_RE.test(String(rec.stack ?? "")) ||
+    LEAK_TRIPWIRE_RE.test(String(authHdr ?? "")) ||
+    errorCarriesLeak(rec.cause, depth + 1)
   );
 }
 
@@ -222,6 +244,7 @@ function routeDiffResult(
   result: ManifestDiffResult,
   scopePrefix: "" | "installation_",
   installId?: string,
+  unexpectedGrantLabel: FailureLabel = "ci/guard-broken",
 ): DriftResult | null {
   if (result.kind === "ok") return null;
   const installSuffix = installId ? `installation_id=${installId} ` : "";
@@ -240,13 +263,13 @@ function routeDiffResult(
         return makeFailure(
           "installation_unexpected_grant",
           `${installSuffix}${result.detail}`,
-          "ci/guard-broken",
+          unexpectedGrantLabel,
         );
       }
       return makeFailure(
         "permission_unexpected_grant",
         result.detail,
-        "ci/guard-broken",
+        unexpectedGrantLabel,
       );
     case "response_shape_unparseable":
       if (scopePrefix === "installation_") {
@@ -442,8 +465,8 @@ async function probeDriftGuard(args: {
   }
 
   // P3.4: single existsSync read (was twice — wasteful + race-y).
-  const manifestPresent = existsSync(MANIFEST_FILE);
-  if (suppress.active || !manifestPresent) {
+  const manifestPath = resolveManifestPath(MANIFEST_FILE, MANIFEST_FILE_RUNNER);
+  if (suppress.active || !manifestPath) {
     return EMPTY_RESULT;
   }
 
@@ -451,13 +474,13 @@ async function probeDriftGuard(args: {
   // not a drift signal — route to ci/guard-broken via a dedicated failure mode.
   let manifest: AppManifest;
   try {
-    const raw = await readFile(MANIFEST_FILE, "utf-8");
+    const raw = await readFile(manifestPath, "utf-8");
     manifest = JSON.parse(raw) as AppManifest;
   } catch (err) {
     const e = err as Error;
     return makeFailure(
       "manifest_unparseable",
-      `Could not read/parse ${MANIFEST_FILE}: ${e.name}: ${e.message}`,
+      `Could not read/parse ${manifestPath}: ${e.name}: ${e.message}`,
       "ci/guard-broken",
     );
   }
@@ -527,6 +550,256 @@ async function probeDriftGuard(args: {
   return EMPTY_RESULT;
 }
 
+type CustomerDriftStatus = "unprovisioned" | "ok" | "failed";
+
+/**
+ * ADR-350 (Wave 3B PR 1): Least-privilege Customer GitHub App drift probe.
+ * Skips cleanly ONLY when BOTH CUSTOMER_GITHUB_APP_ID and CUSTOMER_GITHUB_APP_PRIVATE_KEY
+ * are unset. Half-provisioned state fails loud (ci/guard-broken).
+ */
+async function probeCustomerDriftGuard(args: {
+  logger: HandlerArgs["logger"];
+}): Promise<{ status: CustomerDriftStatus; result: DriftResult }> {
+  const { logger } = args;
+  const appId = (process.env.CUSTOMER_GITHUB_APP_ID ?? "").trim();
+  const privateKey = process.env.CUSTOMER_GITHUB_APP_PRIVATE_KEY ?? "";
+
+  if (!appId && !privateKey) {
+    return { status: "unprovisioned", result: EMPTY_RESULT };
+  }
+  if (!appId) {
+    return {
+      status: "failed",
+      result: makeFailure(
+        "customer_missing_app_id",
+        "CUSTOMER_GITHUB_APP_PRIVATE_KEY is set but CUSTOMER_GITHUB_APP_ID is unset",
+        "ci/guard-broken",
+      ),
+    };
+  }
+  if (!/^[1-9][0-9]+$/.test(appId)) {
+    return {
+      status: "failed",
+      result: makeFailure(
+        "customer_app_id_not_numeric",
+        "CUSTOMER_GITHUB_APP_ID is not a positive integer",
+        "ci/guard-broken",
+      ),
+    };
+  }
+  if (!privateKey) {
+    return {
+      status: "failed",
+      result: makeFailure(
+        "customer_missing_private_key",
+        "CUSTOMER_GITHUB_APP_ID is set but CUSTOMER_GITHUB_APP_PRIVATE_KEY is unset",
+        "ci/guard-broken",
+      ),
+    };
+  }
+
+  const { octokit } = await createAppJwtOctokit({
+    appIdEnv: "CUSTOMER_GITHUB_APP_ID",
+    privateKeyEnv: "CUSTOMER_GITHUB_APP_PRIVATE_KEY",
+  });
+
+  let appData: {
+    id?: number | string;
+    permissions?: Record<string, string>;
+    events?: string[];
+    [k: string]: unknown;
+  };
+  try {
+    const res = await withGithubRetry(() =>
+      (octokit as unknown as Octokit).request("GET /app"),
+    );
+    appData = res.data as typeof appData;
+  } catch (err) {
+    if (err instanceof LeakDetectedError || errorCarriesLeak(err)) throw err;
+    const e = err as Error & { status?: number; message?: string };
+    if (e.status === 401) {
+      return {
+        status: "failed",
+        result: makeFailure(
+          "github_app_401",
+          `Customer GET /app -> 401 Bad credentials for App ID ${appId}`,
+          "ci/auth-broken",
+        ),
+      };
+    }
+    if (typeof e.status === "number") {
+      return {
+        status: "failed",
+        result: makeFailure(
+          "github_api_http",
+          `Customer GET /app -> HTTP ${e.status}`,
+          "ci/guard-broken",
+        ),
+      };
+    }
+    return {
+      status: "failed",
+      result: makeFailure(
+        "github_api_network",
+        `Customer GET /app -> network error: ${e.name}: ${e.message ?? ""}`,
+        "ci/guard-broken",
+      ),
+    };
+  }
+
+  if (!appData || typeof appData !== "object") {
+    return {
+      status: "failed",
+      result: makeFailure(
+        "github_api_invalid_json",
+        "Customer GET /app returned non-object body",
+        "ci/guard-broken",
+      ),
+    };
+  }
+
+  const actualId =
+    appData.id === undefined || appData.id === null ? "" : String(appData.id);
+  if (!actualId) {
+    return {
+      status: "failed",
+      result: makeFailure(
+        "github_api_missing_fields",
+        "Customer GET /app response missing id field",
+        "ci/guard-broken",
+      ),
+    };
+  }
+  if (actualId !== appId) {
+    return {
+      status: "failed",
+      result: makeFailure(
+        "app_id_mismatch",
+        `Customer GitHub App ID drift: expected ${appId}, got ${actualId}`,
+        "ci/auth-broken",
+      ),
+    };
+  }
+
+  const suppress = await readSuppression(new Date());
+  if (suppress.active) {
+    return { status: "ok", result: EMPTY_RESULT };
+  }
+  const manifestPath = resolveManifestPath(
+    CUSTOMER_MANIFEST_FILE,
+    CUSTOMER_MANIFEST_FILE_RUNNER,
+  );
+  if (!manifestPath) {
+    return {
+      status: "failed",
+      result: makeFailure(
+        "manifest_unparseable",
+        `Customer manifest missing at ${CUSTOMER_MANIFEST_FILE} and ${CUSTOMER_MANIFEST_FILE_RUNNER}`,
+        "ci/guard-broken",
+      ),
+    };
+  }
+
+  let manifest: AppManifest;
+  try {
+    manifest = JSON.parse(await readFile(manifestPath, "utf-8")) as AppManifest;
+  } catch (err) {
+    const e = err as Error;
+    return {
+      status: "failed",
+      result: makeFailure(
+        "manifest_unparseable",
+        `Could not read/parse ${manifestPath}: ${e.name}: ${e.message}`,
+        "ci/guard-broken",
+      ),
+    };
+  }
+
+  // On the least-privilege Customer App (ADR-350 / CLO C3), ANY unexpected permission grant
+  // (e.g. secrets:write, administration:write) is a high-priority privilege-escalation alarm
+  // routed to ci/auth-broken rather than low-priority ci/guard-broken.
+  const appDiff = routeDiffResult(
+    diffGithubAppManifest(manifest, {
+      permissions: appData.permissions,
+      events: appData.events,
+    }),
+    "",
+    undefined,
+    "ci/auth-broken",
+  );
+  if (appDiff) return { status: "failed", result: appDiff };
+
+  let installRes: {
+    data: unknown;
+    headers: Record<string, string | undefined>;
+  };
+  try {
+    const r = await withGithubRetry(() =>
+      (octokit as unknown as Octokit).request("GET /app/installations", {
+        per_page: 100,
+      }),
+    );
+    installRes = {
+      data: r.data,
+      headers: (r.headers ?? {}) as Record<string, string | undefined>,
+    };
+  } catch (err) {
+    if (err instanceof LeakDetectedError || errorCarriesLeak(err)) throw err;
+    const e = err as Error & { status?: number };
+    return {
+      status: "failed",
+      result: makeFailure(
+        "installation_api_http",
+        `Customer GET /app/installations -> HTTP ${e.status ?? "network_error"}`,
+        "ci/guard-broken",
+      ),
+    };
+  }
+  if ((installRes.headers.link ?? "").includes('rel="next"')) {
+    return {
+      status: "failed",
+      result: makeFailure(
+        "installation_list_truncated",
+        "Customer GET /app/installations returned paginated response",
+        "ci/guard-broken",
+      ),
+    };
+  }
+  if (!Array.isArray(installRes.data)) {
+    return {
+      status: "failed",
+      result: makeFailure(
+        "installation_list_shape_unparseable",
+        "Customer GET /app/installations response root is not an array",
+        "ci/guard-broken",
+      ),
+    };
+  }
+  for (const install of installRes.data as Array<{
+    id?: number;
+    permissions?: Record<string, string>;
+    events?: string[];
+  }>) {
+    const installId = install.id ? String(install.id) : "unknown";
+    const routed = routeDiffResult(
+      diffGithubAppManifest(manifest, {
+        permissions: install.permissions ?? {},
+        events: install.events ?? [],
+      }),
+      "installation_",
+      installId,
+      "ci/auth-broken",
+    );
+    if (routed) return { status: "failed", result: routed };
+  }
+
+  logger.info(
+    { fn: "cron-github-app-drift-guard", target: "customer" },
+    "Customer GitHub App drift-guard green",
+  );
+  return { status: "ok", result: EMPTY_RESULT };
+}
+
 // =============================================================================
 // Issue body builders + filing (AC4, AC6)
 // =============================================================================
@@ -586,14 +859,18 @@ async function handleFailureIssue(args: {
   detectedAtIso: string;
   runUrl: string;
   runbookUrl: string;
+  authBrokenTitle?: string;
+  guardBrokenTitle?: string;
 }): Promise<void> {
   const { octokit, result } = args;
   const owner = PROBE_ISSUE_OWNER;
   const repo = PROBE_ISSUE_REPO;
+  const authBrokenTitle = args.authBrokenTitle ?? ISSUE_TITLE_AUTH_BROKEN;
+  const guardBrokenTitle = args.guardBrokenTitle ?? ISSUE_TITLE_GUARD_BROKEN;
   const title =
     result.failureLabel === "ci/auth-broken"
-      ? ISSUE_TITLE_AUTH_BROKEN
-      : ISSUE_TITLE_GUARD_BROKEN;
+      ? authBrokenTitle
+      : guardBrokenTitle;
   const body = buildFailureIssueBody({
     failureMode: result.failureMode,
     failureDetail: result.failureDetail,
@@ -607,22 +884,23 @@ async function handleFailureIssue(args: {
   // accidentally containing a PEM/JWT (e.g., a future bug echoing $JWT).
   assertNoLeak("issue-body", body);
 
-  // Failure path: file new issue OR add comment to existing one.
+  // Failure path: file new issue OR add comment to existing one matching EXACT title
+  // (prevents ops/customer drift issues from colliding under substring search).
   if (result.failureMode !== "") {
-    // Dedup search scoped by label + title-phrase per workflow line 634-637.
-    // Each call is wrapped INDIVIDUALLY in withGithubRetry (#5230) —
-    // non-idempotent POSTs never share a retry wrapper with a sibling call.
     const search = await withGithubRetry(() =>
       octokit.request("GET /search/issues", {
         q: `repo:${owner}/${repo} is:issue is:open label:"${result.failureLabel}" in:title "GitHub App drift-guard"`,
-        per_page: 1,
+        per_page: 20,
       }),
     );
-    const existing = (search.data.items ?? [])[0];
+    const items = (search.data.items ?? []) as Array<{
+      number: number;
+      title?: string;
+    }>;
+    const existing = items.find((i) => i.title === title);
     if (existing) {
       const commentBody = `Drift-guard failed again at ${args.detectedAtIso} — \`${result.failureMode}\`: ${result.failureDetail}. Run: ${args.runUrl}`;
       assertNoLeak("issue-comment", commentBody);
-      // Non-idempotent POST — own wrapper.
       await withGithubRetry(() =>
         octokit.request(
           "POST /repos/{owner}/{repo}/issues/{issue_number}/comments",
@@ -636,7 +914,6 @@ async function handleFailureIssue(args: {
       );
       return;
     }
-    // Non-idempotent POST — own wrapper.
     await withGithubRetry(() =>
       octokit.request("POST /repos/{owner}/{repo}/issues", {
         owner,
@@ -649,18 +926,22 @@ async function handleFailureIssue(args: {
     return;
   }
 
-  // Success path: auto-close stale issues for both labels (workflow 666-687).
+  // Success path: auto-close stale issues ONLY when title matches this target's exact title.
   for (const label of ["ci/auth-broken", "ci/guard-broken"] as const) {
+    const expectedTitle =
+      label === "ci/auth-broken" ? authBrokenTitle : guardBrokenTitle;
     const search = await withGithubRetry(() =>
       octokit.request("GET /search/issues", {
         q: `repo:${owner}/${repo} is:issue is:open label:"${label}" in:title "GitHub App drift-guard"`,
-        per_page: 1,
+        per_page: 20,
       }),
     );
-    const stale = (search.data.items ?? [])[0];
+    const items = (search.data.items ?? []) as Array<{
+      number: number;
+      title?: string;
+    }>;
+    const stale = items.find((i) => i.title === expectedTitle);
     if (!stale) continue;
-    // POST comment and PATCH close get SEPARATE wrappers so a PATCH-timeout
-    // retry never re-issues the (non-idempotent) green comment.
     await withGithubRetry(() =>
       octokit.request(
         "POST /repos/{owner}/{repo}/issues/{issue_number}/comments",
@@ -668,7 +949,7 @@ async function handleFailureIssue(args: {
           owner,
           repo,
           issue_number: stale.number,
-          body: `Drift-guard green at ${args.detectedAtIso}. id + client_id matched expected sentinels; leak tripwire passed. Run: ${args.runUrl}`,
+          body: `Drift-guard green at ${args.detectedAtIso}. App identity and manifest permissions matched; leak tripwire passed. Run: ${args.runUrl}`,
         },
       ),
     );
@@ -714,13 +995,16 @@ async function notifyOpsEmail(args: {
   result: DriftResult;
   leakDetected: boolean;
   runUrl: string;
+  target?: "ops" | "customer";
 }): Promise<void> {
   const apiKey = process.env.RESEND_API_KEY;
   if (!apiKey) return; // silent skip mirrors GHA composite action gate
   const runbookUrl =
     "https://github.com/jikig-ai/soleur/blob/main/knowledge-base/engineering/operations/runbooks/github-app-drift.md";
+  const target = args.target ?? "ops";
+  const targetPrefix = target === "customer" && !args.leakDetected ? "Customer " : "";
   const subjectMode = args.leakDetected ? "leak-suspected" : args.result.failureMode;
-  const subject = `[Soleur Ops] GitHub App drift-guard: ${subjectMode}`;
+  const subject = `[Soleur Ops] ${targetPrefix}GitHub App drift-guard: ${subjectMode}`;
   const failureMode = args.leakDetected
     ? "leak_tripwire_fired"
     : args.result.failureMode;
@@ -731,6 +1015,7 @@ async function notifyOpsEmail(args: {
     ? "security/leak-suspected"
     : args.result.failureLabel;
   const html = [
+    `<p><strong>Target:</strong> ${target}</p>`,
     `<p><strong>Failure mode:</strong> ${failureMode}</p>`,
     `<p><strong>Detail:</strong> ${detail}</p>`,
     `<p><strong>Label:</strong> ${label}</p>`,
@@ -809,6 +1094,7 @@ export async function cronGithubAppDriftGuardHandler({
   failureMode: string;
   failureLabel: FailureLabel | "security/leak-suspected";
   leakDetected: boolean;
+  customerStatus: CustomerDriftStatus;
 }> {
   // Step 1: drift-check (env guards + /app + manifest-diff + install-diff).
   // App-level JWT Octokit — the only auth that hits GET /app + GET /app/installations.
@@ -875,6 +1161,65 @@ export async function cronGithubAppDriftGuardHandler({
   const result = drift.result;
   let leakDetected = drift.leakDetected;
 
+  // Step 1b (ADR-350): isolated customer GitHub App drift check.
+  const customerDrift = await step.run(
+    "drift-check-customer",
+    async (): Promise<{
+      status: CustomerDriftStatus;
+      result: DriftResult;
+      leakDetected: boolean;
+    }> => {
+      let probedMode = "";
+      try {
+        let probed = await probeCustomerDriftGuard({ logger });
+        if (probed.result.failureMode === "github_app_401") {
+          logger.warn(
+            { fn: "cron-github-app-drift-guard", target: "customer", attempt: 1 },
+            "Customer drift-guard hit transient github_app_401; retrying once after 1s with fresh JWT",
+          );
+          await new Promise((r) => setTimeout(r, 1_000));
+          probed = await probeCustomerDriftGuard({ logger });
+        }
+        probedMode = probed.result.failureMode;
+        assertNoLeak("customer-drift-result", JSON.stringify(probed.result));
+        return {
+          status: probed.status,
+          result: probed.result,
+          leakDetected: false,
+        };
+      } catch (err) {
+        if (err instanceof LeakDetectedError || errorCarriesLeak(err)) {
+          reportLeakTripwire("drift-check-customer", probedMode);
+          return {
+            status: "failed",
+            result: EMPTY_RESULT,
+            leakDetected: true,
+          };
+        }
+        if (!isFinalAttempt({ attempt, maxAttempts })) throw err;
+        const e = redactedError(err);
+        reportSilentFallback(e, {
+          feature: "cron-github-app-drift-guard",
+          op: "probeCustomerDriftGuard",
+          message: "Customer drift probe threw — converting to github_api_network",
+          extra: { fn: "cron-github-app-drift-guard", target: "customer" },
+        });
+        return {
+          status: "failed",
+          result: makeFailure(
+            "github_api_network",
+            `probeCustomerDriftGuard threw: ${e.name}: ${e.message}`,
+            "ci/guard-broken",
+          ),
+          leakDetected: false,
+        };
+      }
+    },
+  );
+  const customerStatus = customerDrift.status;
+  const customerResult = customerDrift.result;
+  leakDetected = leakDetected || customerDrift.leakDetected;
+
   const detectedAtIso = new Date().toISOString();
   // P2.3: previously a dead GHA actions URL. The drift-guard now lives in
   // Inngest + Sentry Crons, so point operator triage at the Sentry monitor.
@@ -896,44 +1241,7 @@ export async function cronGithubAppDriftGuardHandler({
   // callback would be lost when Inngest re-enters the handler (#8726).
   const issueHandling = await step.run("issue-handling", async () => {
     let leak = false;
-    try {
-      const octokit = await createProbeOctokit();
-      if (leakDetected) {
-        await handleLeakIssue({
-          octokit: octokit as unknown as Octokit,
-          detectedAtIso,
-          runUrl,
-        });
-      } else {
-        try {
-          await handleFailureIssue({
-            octokit: octokit as unknown as Octokit,
-            result,
-            detectedAtIso,
-            runUrl,
-            runbookUrl,
-          });
-        } catch (innerErr) {
-          if (innerErr instanceof LeakDetectedError) {
-            // assertNoLeak inside handleFailureIssue tripped — file leak issue.
-            leak = true;
-            reportLeakTripwire("issue-handling");
-            await handleLeakIssue({
-              octokit: octokit as unknown as Octokit,
-              detectedAtIso,
-              runUrl,
-            });
-          } else {
-            throw innerErr;
-          }
-        }
-      }
-    } catch (err) {
-      // Discriminate the issues:write-missing 403 so the operator can
-      // alert-route on it directly (see #4189). Read `.status` off the
-      // ORIGINAL octokit error BEFORE redactedError(err) — redactedError
-      // returns a fresh Error WITHOUT `.status` when the message matches the
-      // leak regex, which would silently defeat the discriminator.
+    const reportIssueWriteError = (err: unknown, targetFailureMode: string) => {
       const op =
         (err as { status?: number }).status === 403
           ? "issue_write_403"
@@ -944,38 +1252,113 @@ export async function cronGithubAppDriftGuardHandler({
         message: "GitHub tracking-issue file/comment/close failed",
         extra: {
           fn: "cron-github-app-drift-guard",
-          failureMode: result.failureMode,
+          failureMode: targetFailureMode,
           leakDetected: leakDetected || leak,
         },
       });
+    };
+    let octokit: Octokit;
+    try {
+      octokit = (await createProbeOctokit()) as unknown as Octokit;
+    } catch (err) {
+      reportIssueWriteError(
+        err,
+        result.failureMode !== "" ? result.failureMode : customerResult.failureMode,
+      );
+      return { leakDetected: leak };
     }
-    // After the outer try/catch, so a leak followed by a failed leak-issue
-    // write (e.g. a 403, reported and swallowed above) still returns true.
+    if (leakDetected) {
+      try {
+        await handleLeakIssue({ octokit, detectedAtIso, runUrl });
+      } catch (err) {
+        reportIssueWriteError(err, result.failureMode);
+      }
+      return { leakDetected: leak };
+    }
+
+    const targets: Array<{
+      res: DriftResult;
+      authBrokenTitle?: string;
+      guardBrokenTitle?: string;
+    }> = [{ res: result }];
+    if (customerStatus !== "unprovisioned") {
+      targets.push({
+        res: customerResult,
+        authBrokenTitle: ISSUE_TITLE_CUSTOMER_AUTH_BROKEN,
+        guardBrokenTitle: ISSUE_TITLE_CUSTOMER_GUARD_BROKEN,
+      });
+    }
+
+    for (const t of targets) {
+      try {
+        await handleFailureIssue({
+          octokit,
+          result: t.res,
+          detectedAtIso,
+          runUrl,
+          runbookUrl,
+          authBrokenTitle: t.authBrokenTitle,
+          guardBrokenTitle: t.guardBrokenTitle,
+        });
+      } catch (err) {
+        if (err instanceof LeakDetectedError) {
+          leak = true;
+          reportLeakTripwire("issue-handling");
+          try {
+            await handleLeakIssue({ octokit, detectedAtIso, runUrl });
+          } catch (leakWriteErr) {
+            reportIssueWriteError(leakWriteErr, t.res.failureMode);
+          }
+          break;
+        }
+        reportIssueWriteError(err, t.res.failureMode);
+      }
+    }
     return { leakDetected: leak };
   });
   leakDetected = leakDetected || issueHandling?.leakDetected === true;
 
-  // Step 3: notify-ops-email — fires on either failure OR leak.
-  if (result.failureMode !== "" || leakDetected) {
+  const effectiveResult =
+    result.failureMode !== "" ? result : customerResult;
+
+  // Step 3: notify-ops-email — fires on failure (ops, customer, or BOTH) OR leak.
+  if (effectiveResult.failureMode !== "" || leakDetected) {
     const notify = await step.run("notify-ops-email", async () => {
       let leak = false;
-      try {
-        await notifyOpsEmail({ result, leakDetected, runUrl });
-      } catch (err) {
-        if (err instanceof LeakDetectedError) {
-          leak = true;
-          reportLeakTripwire("notify-ops-email");
-        } else {
-          reportSilentFallback(redactedError(err), {
-            feature: "cron-github-app-drift-guard",
-            op: "notify-ops-email",
-            message: "Resend HTTP POST failed",
-            extra: {
-              fn: "cron-github-app-drift-guard",
-              failureMode: result.failureMode,
-              leakDetected,
-            },
-          });
+      const sendTarget = async (
+        res: DriftResult,
+        target: "ops" | "customer",
+        isLeak: boolean,
+      ) => {
+        try {
+          await notifyOpsEmail({ result: res, leakDetected: isLeak, runUrl, target });
+        } catch (err) {
+          if (err instanceof LeakDetectedError) {
+            leak = true;
+            reportLeakTripwire("notify-ops-email");
+          } else {
+            reportSilentFallback(redactedError(err), {
+              feature: "cron-github-app-drift-guard",
+              op: "notify-ops-email",
+              message: "Resend HTTP POST failed",
+              extra: {
+                fn: "cron-github-app-drift-guard",
+                target,
+                failureMode: res.failureMode,
+                leakDetected: isLeak,
+              },
+            });
+          }
+        }
+      };
+      if (leakDetected) {
+        await sendTarget(effectiveResult, result.failureMode !== "" ? "ops" : "customer", true);
+      } else {
+        if (result.failureMode !== "") {
+          await sendTarget(result, "ops", false);
+        }
+        if (customerResult.failureMode !== "") {
+          await sendTarget(customerResult, "customer", false);
         }
       }
       return { leakDetected: leak };
@@ -986,7 +1369,7 @@ export async function cronGithubAppDriftGuardHandler({
   // Step 4: sentry-heartbeat — single end-of-job POST.
   await step.run("sentry-heartbeat", async () => {
     await postSentryHeartbeat({
-      ok: result.failureMode === "" && !leakDetected,
+      ok: effectiveResult.failureMode === "" && !leakDetected,
       sentryMonitorSlug: SENTRY_MONITOR_SLUG,
       cronName: "cron-github-app-drift-guard",
       logger,
@@ -994,9 +1377,12 @@ export async function cronGithubAppDriftGuardHandler({
   });
 
   return {
-    failureMode: leakDetected ? "leak_tripwire_fired" : result.failureMode,
-    failureLabel: leakDetected ? "security/leak-suspected" : result.failureLabel,
+    failureMode: leakDetected ? "leak_tripwire_fired" : effectiveResult.failureMode,
+    failureLabel: leakDetected
+      ? "security/leak-suspected"
+      : effectiveResult.failureLabel,
     leakDetected,
+    customerStatus,
   };
 }
 

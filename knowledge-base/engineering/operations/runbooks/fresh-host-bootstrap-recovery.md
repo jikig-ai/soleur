@@ -72,7 +72,7 @@ There is **no SSH remediation**. The fresh-host path runs only cloud-init.
    - **The break-glass PINNED-IMAGE CHAIN** that the apply job's `host_creates` HALT prints is the
      operator-local route for a non-web-1 host when a dispatch cannot run: resolve the digest, run the
      preflight with the inherited inputs unset (`env -u …`), check `SENTRY_DSN`, then
-     `terraform apply -var image_name="$PINNED"` (#6712). It is pinned and preflighted, so it is not
+     `bash apps/web-platform/infra/scripts/break-glass-apply.sh -var image_name="$PINNED"` (#6712, #14149; delegates credentials through `scripts/lib/doppler-read.sh tfapply` and mechanically refuses any mutation of the 11 protected git-data resources per ADR-341). It is pinned, preflighted, and git-data-gated, so it is not
      the apply this step forbids.
    On the break-glass chain you read the plan yourself: abort if it creates, changes or deletes `cloudflare_load_balancer_monitor.web`, `cloudflare_load_balancer_pool.web_1`, `cloudflare_load_balancer.app` or
    `cloudflare_notification_policy.web_lb_health`

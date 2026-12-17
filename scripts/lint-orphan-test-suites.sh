@@ -751,7 +751,7 @@ else
     # committed consumed-workflows enumeration, so the floor carries the enumeration.
     "LINT_ORPHAN_BATTERY_PATHS|scripts/lint-orphan-test-suites.test.sh|74"
     "TAG_AUTHORSHIP_BATTERY_PATHS|scripts/battery-tag-authorship-mutations.test.sh|15"
-    "TEST_ALL_AFFECTED_BATTERY_PATHS|scripts/test-all-affected.test.sh|9"
+    "TEST_ALL_AFFECTED_BATTERY_PATHS|scripts/test-all-affected.test.sh|10"
     "AFFECTED_SCRIPTS_ORPHAN_PROCESS_REAPER_MUTATIONS_PATHS|scripts/orphan-process-reaper-mutation.test.sh|12"
     # #9340 next-tier admits (ADR-262 2026-11-12 addendum). The first three gained
     # PR_GATE_MACHINERY_PATHS when they were admitted, so their floors moved.

@@ -202,14 +202,19 @@ export async function createProbeOctokit(opts?: { signal?: AbortSignal }) {
  * dead-store + reduce the leak surface (the JWT is never materialized into a
  * caller-visible string).
  *
- * @throws if GITHUB_APP_ID or GITHUB_APP_PRIVATE_KEY is missing.
+ * @throws if the configured App ID or private key env var (default: GITHUB_APP_ID / GITHUB_APP_PRIVATE_KEY) is missing.
  */
-export async function createAppJwtOctokit(): Promise<{
+export async function createAppJwtOctokit(opts?: {
+  appIdEnv?: string;
+  privateKeyEnv?: string;
+}): Promise<{
   octokit: InstanceType<typeof App>["octokit"];
 }> {
+  const appIdName = opts?.appIdEnv ?? APP_ID_ENV;
+  const privateKeyName = opts?.privateKeyEnv ?? PRIVATE_KEY_ENV;
   const app = new App({
-    appId: readAppId(readEnv(APP_ID_ENV)),
-    privateKey: normalizeAppPrivateKey(readEnv(PRIVATE_KEY_ENV)),
+    appId: readAppId(readEnv(appIdName)),
+    privateKey: normalizeAppPrivateKey(readEnv(privateKeyName)),
   });
   return { octokit: app.octokit };
 }

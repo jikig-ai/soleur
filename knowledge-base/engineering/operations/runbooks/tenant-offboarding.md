@@ -41,6 +41,14 @@ That exit path is owned by
 revoke collaborator access on every tester repository, delete local clones and retained feedback
 artifacts, and confirm in writing to the tester within 30 days.
 
+**Segment B Design Partners are not offboarded here.** Design Partners under the Segment B
+bilateral agreement hold 100% direct founder-owned third-party infrastructure accounts, connect
+through the dedicated least-privilege Customer GitHub App (`ADR-350`), and are tracked in
+`knowledge-base/legal/customer-dpa-register.md` and `article-30-2-register.md` (`P-4`) rather than
+`tenant-dpa-register.md` (`#3723`). Their onboarding, Mon–Fri CET support boundaries, and 30-day
+Art. 28(3)(g) / Art. 17 offboarding are owned by
+[`segment-b-takeover-offboarding.md`](./segment-b-takeover-offboarding.md).
+
 **This is a cross-link, not a copy, on purpose.** Duplicating the procedure here would create a
 second version to drift against the first — the same defect class #7349 fixed across the published
 legal corpus. The case is stated explicitly so the absence reads as a boundary rather than as a
