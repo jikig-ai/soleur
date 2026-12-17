@@ -53,6 +53,21 @@
 #   C6d  docker-image:// dropped from BX_RELAX_RE                  row 22d
 #   I1   assert helpers forced to PASS++ and the checker stubbed   instrument self-test (exit 1)
 #   I2   a block of rows deleted                                   assertion floor (exit 1)
+# Third audit, 2026-12-17 (fix round 2: YAML enumerator, CQ-8, CQ-10, TD-7, G-BUILDKIT-SYNTAX-ARG), run on a
+# sandbox copy, never the live tree. Each mutant exited 1 with the rows below RED:
+#   Y1   YAML enumerator: driver-opts check neutered               rows Y7, Y10, Y11; and Y1-Y6 stay RED via "no with:"
+#   Y2   YAML enumerator: with:-mapping check neutered             rows Y1-Y6, Y14, Y15
+#   Y3   YAML enumerator: stray-reference census removed           row Y13
+#   Y4   YAML enumerator: run: create scan removed                 row Y8
+#   Y5   YAML enumerator: unparseable file skipped, not reported   row Y9
+#   Y6   YAML enumerator: denied-key list emptied                  row Y11
+#   Y7   YAML enumerator: pins-disagree check removed              row Y12
+#   Y8   YAML enumerator: case-sensitive setup-buildx-action@ match  row Y15
+#   C8b  BX_WITH_RE without the optional `- ` dash prefix (CQ-8)  must-PASS P15
+#   C8   BX_WITH_RE back to `^\s*with:\s*$` (CQ-8)                 must-PASS P14, P15
+#   C10  clause-5 pipeline status ignored again (CQ-10)            row 26
+#   C6s  BUILDKIT_SYNTAX dropped from BX_RELAX_RE                  row 22e
+#   I3   assert_eq forced to PASS++ (TD-7)                         instrument self-test (exit 1)
 # Rows 2 and 19 survive C2 / W9 on purpose: the step still has no canonical pin, so clause 1 keeps them RED.
 #
 # Run: bash plugins/soleur/test/ci-buildx-mirror-pin.test.sh
@@ -85,15 +100,25 @@ assert_fixture_dir "$TMP_ROOT"
 # shellcheck source=lib/check-buildx-pins.sh
 source "$CHECKER"
 
-# Instrument self-test (ADR-193): a known pass and a known fail must each move their counter, so an
-# assert helper forced to always pass (or always fail) cannot report this suite green. Reset after.
-assert_eq instrument instrument "instrument self-test: known pass" >/dev/null
-assert_contains "instrument" "tampered" "instrument self-test: known fail" >/dev/null
-if [[ "$PASS" -ne 1 || "$FAIL" -ne 1 ]]; then
-  printf 'INSTRUMENT SELF-TEST FAILED: known pass/fail moved PASS=%s FAIL=%s (want 1/1); the assert helpers are broken\n' "$PASS" "$FAIL" >&2
+# Instrument self-test (ADR-193, TD-7): a known pass and a known fail through EACH assert helper this suite
+# uses (assert_eq, assert_contains) must each move their counter, so any one helper forced to always pass
+# (or always fail) cannot report this suite green. Reset after.
+assert_eq instrument instrument "instrument self-test: assert_eq known pass" >/dev/null
+assert_eq instrument tampered "instrument self-test: assert_eq known fail" >/dev/null
+assert_contains "instrument" "instr" "instrument self-test: assert_contains known pass" >/dev/null
+assert_contains "instrument" "tampered" "instrument self-test: assert_contains known fail" >/dev/null
+if [[ "$PASS" -ne 2 || "$FAIL" -ne 2 ]]; then
+  printf 'INSTRUMENT SELF-TEST FAILED: known pass/fail per helper moved PASS=%s FAIL=%s (want 2/2); the assert helpers are broken\n' "$PASS" "$FAIL" >&2
   exit 1
 fi
 PASS=0; FAIL=0
+
+# The YAML enumerator (the parser-backed second opinion the live suite also requires). PyYAML missing is
+# FATAL, never a skip: a cross-check that cannot run must not look like one that passed.
+YAML_EN="$SCRIPT_DIR/lib/buildx-pins-yaml.py"
+[[ -f "$YAML_EN" ]] || { echo "FATAL: YAML enumerator missing at $YAML_EN" >&2; exit 2; }
+command -v python3 >/dev/null 2>&1 || { echo "FATAL: python3 not on PATH; the YAML enumerator cannot run" >&2; exit 2; }
+python3 -I -c 'import yaml' 2>/dev/null || { echo "FATAL: PyYAML is not importable under python3 -I; the YAML enumerator cannot run (install python3-yaml)" >&2; exit 2; }
 
 A64="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 B64="bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
@@ -194,12 +219,22 @@ run_check() {
   OUT="$(check_buildx_pins "$T" ${files[@]+"${files[@]}"})" || RC=$?
 }
 
-# names <path>: "yes" when one violation line starts with <path>: and cites the rotation runbook.
+YOUT=""
+YRC=0
+# run_yaml: run the YAML enumerator over every file of $T.
+run_yaml() {
+  local -a files=()
+  mapfile -t files < <(find "$T" -type f | LC_ALL=C sort)
+  YRC=0
+  YOUT="$(python3 -I "$YAML_EN" "$T" ${files[@]+"${files[@]}"})" || YRC=$?
+}
+
+# names <path> [output]: "yes" when one violation line starts with <path>: and cites the rotation runbook.
 names() {
   local l
   while IFS= read -r l; do
     if [[ "$l" == "$1:"* && "$l" == *"Rotation: $RUNBOOK" ]]; then printf yes; return 0; fi
-  done <<< "$OUT"
+  done <<< "${2-$OUT}"
   printf no
 }
 
@@ -211,11 +246,29 @@ expect_red() {
   if [[ -n "${3-}" ]]; then assert_contains "$OUT" "$3" "$1: violation says '$3'"; fi
 }
 
-# expect_pass <label> <steps>
+# expect_pass <label> <steps>: the line checker AND the YAML enumerator both accept, with the same count.
 expect_pass() {
   run_check
   assert_eq 0 "$RC" "$1: checker exits 0"
   assert_eq "$2 setup-buildx steps checked" "$OUT" "$1: no violation, $2 steps counted"
+  run_yaml
+  assert_eq 0 "$YRC" "$1: YAML enumerator exits 0"
+  assert_eq "$2 setup-buildx steps (yaml)" "$YOUT" "$1: YAML enumerator agrees, $2 steps"
+}
+
+# expect_yaml_red <label> <path> <needle>: the YAML enumerator reds and names <path>; and the COMBINED verdict
+# the live suite takes (line rc 0 AND yaml rc 0 AND equal step counts) is RED. The line checker's own verdict
+# is printed as a note only: for the YAML-decoded escapes it is expected to MISS (rc 0).
+expect_yaml_red() {
+  run_yaml
+  assert_eq 1 "$YRC" "$1: YAML enumerator exits 1"
+  assert_eq yes "$(names "$2" "$YOUT")" "$1: a YAML violation line names $2 and cites the runbook"
+  assert_contains "$YOUT" "$3" "$1: YAML violation says '$3'"
+  run_check
+  local ln="${OUT##*$'\n'}" yn="${YOUT##*$'\n'}"
+  ln="${ln%% *}"; yn="${yn%% *}"
+  echo "    note: line checker alone: rc $RC, $ln step(s); YAML: rc $YRC, $yn step(s)"
+  assert_eq RED "$( (( RC != 0 || YRC != 0 )) || [[ "$ln" != "$yn" ]] && echo RED || echo GREEN)" "$1: combined live verdict (line + YAML + count agreement) is RED"
 }
 
 echo "=== ci-buildx-mirror-pin (Guard 1 unit) ==="
@@ -329,6 +382,22 @@ put .github/scripts/test/fixtures-ctx.sh <<'SH'
 printf 'build-contexts: base=docker-image://alpine:3.20\n'
 SH
 expect_pass "P13 docker-image:// only in .github/scripts/test/fixtures-*" 2
+
+new_tree p14
+rewrite .github/workflows/ci.yml "        with:
+          $PIN" "        with:   # BuildKit from mirror.gcr.io (#14288)
+          $PIN"
+expect_pass "P14 (CQ-8, ACCEPT under both) with: carrying a trailing comment" 2
+
+new_tree p15
+rewrite .github/workflows/ci.yml "      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@1111111111111111111111111111111111111111 # v3.12.0
+        with:
+          $PIN" "      - with:
+          $PIN
+        uses: docker/setup-buildx-action@1111111111111111111111111111111111111111 # v3.12.0
+        name: Set up Docker Buildx"
+expect_pass "P15 (CQ-8) - with: on the step's dash line, uses: below" 2
 
 # ---------------------------------------------------------------- mutation matrix (RED rows)
 new_tree r1
@@ -554,24 +623,47 @@ rewrite .github/workflows/ci.yml "          context: app
           build-contexts: base=docker-image://alpine:3.20"
 expect_red "row 22d build-contexts docker-image:// named-context override" .github/workflows/ci.yml "docker-image:// named context"
 
+new_tree r22e
+rewrite .github/workflows/ci.yml "          context: app
+          push: false" "          context: app
+          push: false
+          build-args: |
+            BUILDKIT_SYNTAX=docker/dockerfile:1"
+expect_red "row 22e BUILDKIT_SYNTAX build-arg (frontend pulled from Docker Hub)" .github/workflows/ci.yml "BUILDKIT_SYNTAX frontend override"
+
+# ---------------------------------------------------------------- clause 5 fails closed when its scan cannot run (CQ-10)
+new_tree r26
+put scripts/prose.sh <<'SH'
+#!/usr/bin/env bash
+echo "the buildx cache: we create it later"
+SH
+STUB_BIN="$TMP_ROOT/stub-bin"
+mkdir -p "$STUB_BIN"
+printf '#!/bin/sh\nexit 2\n' > "$STUB_BIN/awk"
+chmod +x "$STUB_BIN/awk"
+PATH="$STUB_BIN:$PATH" run_check
+assert_eq 1 "$RC" "row 26 awk fails on a clause-5 file: checker exits 1"
+assert_eq yes "$(names scripts/prose.sh)" "row 26: a violation line names scripts/prose.sh and cites the runbook"
+assert_contains "$OUT" "clause-5 scan failed (awk rc, grep rc = 2 1)" "row 26: the failed scan is reported, not passed"
+
 # ---------------------------------------------------------------- the pin must be an input under with:
 new_tree r24a
 rewrite .github/workflows/ci.yml "        with:
           $PIN" "        env:
           $PIN"
-expect_red "row 24a pin under env: instead of with:" .github/workflows/ci.yml "not an input under this setup-buildx step's with:"
+expect_red "row 24a pin under env: instead of with:" .github/workflows/ci.yml "not a direct child of this setup-buildx step's with: block"
 
 new_tree r24b
 rewrite .github/workflows/ci.yml "          $PIN" "          platforms: |
             $PIN"
-expect_red "row 24b pin inside another input's block scalar" .github/workflows/ci.yml "not an input under this setup-buildx step's with:"
+expect_red "row 24b pin inside another input's block scalar" .github/workflows/ci.yml "not a direct child of this setup-buildx step's with: block"
 
 new_tree r24c
 rewrite .github/workflows/ci.yml "        with:
           $PIN" "        env:
           with:
             $PIN"
-expect_red "row 24c pin under a with: nested below the step key column" .github/workflows/ci.yml "not an input under this setup-buildx step's with:"
+expect_red "row 24c pin under a with: nested below the step key column" .github/workflows/ci.yml "not a direct child of this setup-buildx step's with: block"
 
 # ---------------------------------------------------------------- composite actions outside .github/
 new_tree r25a
@@ -596,6 +688,80 @@ runs:
     - uses: docker/setup-buildx-action@1111111111111111111111111111111111111111 # v3.12.0
 YAML
 expect_red "row 25b unpinned step in tools/x/action.yaml" tools/x/action.yaml "no pinned driver-opts line"
+
+# ---------------------------------------------------------------- YAML enumerator (lib/buildx-pins-yaml.py)
+# Each Y row is a spelling a YAML parser decodes but a line matcher does not (or a clause of the YAML
+# enumerator itself). Every one must red under the YAML enumerator; the note line records whether the
+# line checker alone would also have caught it (for Y1-Y8 it does not: that is why the live suite
+# requires both enumerators AND equal step counts).
+UNPINNED_STEP="        uses: docker/setup-buildx-action@1111111111111111111111111111111111111111 # v3.12.0
+        with:
+          $PIN
+"
+yaml_escape_row() { # <tree> <label> <replacement uses text>
+  new_tree "$1"
+  rewrite .github/workflows/ci.yml "$UNPINNED_STEP" "$3
+"
+  expect_yaml_red "$2" .github/workflows/ci.yml "has no with: mapping"
+}
+yaml_escape_row y1 'row Y1 quoted key "uses": without a pin' '        "uses": docker/setup-buildx-action@1111111111111111111111111111111111111111'
+yaml_escape_row y2 'row Y2 space before the colon (uses :) without a pin' '        uses : docker/setup-buildx-action@1111111111111111111111111111111111111111'
+yaml_escape_row y3 'row Y3 folded uses: >- with the ref on the next line, no pin' '        uses: >-
+          docker/setup-buildx-action@1111111111111111111111111111111111111111'
+yaml_escape_row y4 'row Y4 \x2d escape in a double-quoted uses value, no pin' '        uses: "docker/setup-buildx\x2daction@1111111111111111111111111111111111111111"'
+yaml_escape_row y5 'row Y5 \x40 escape in a double-quoted uses value, no pin' '        uses: "docker/setup-buildx-action\x401111111111111111111111111111111111111111"'
+yaml_escape_row y6 'row Y6 explicit ? uses complex key, no pin' '        ? uses
+        : docker/setup-buildx-action@1111111111111111111111111111111111111111'
+yaml_escape_row y15 'row Y15 mixed-case Docker/Setup-Buildx-Action uses value, no pin' '        uses: Docker/Setup-Buildx-Action@1111111111111111111111111111111111111111'
+
+new_tree y7
+rewrite .github/workflows/ci.yml "        with:
+          $PIN" "        with:
+          version: \"latest
+          $PIN
+          \""
+expect_yaml_red "row Y7 (CQ-9) pin folded into a sibling input's multi-line quoted value" .github/workflows/ci.yml "has no driver-opts input"
+
+new_tree y8
+rewrite .github/workflows/other.yml "      - name: Lint" "      - name: Make a builder
+        run: >
+          docker buildx
+          create --driver docker-container --use
+      - name: Lint"
+expect_yaml_red "row Y8 folded run: > splitting docker buildx / create across lines" .github/workflows/other.yml "hand-rolled 'buildx create'"
+
+new_tree y9
+put .github/workflows/bad.yml <<'YAML'
+name: bad
+jobs: [unclosed
+YAML
+expect_yaml_red "row Y9 unparseable workflow file" .github/workflows/bad.yml "does not parse as YAML"
+
+new_tree y10
+rewrite .github/workflows/ci.yml "image=mirror.gcr.io/moby/buildkit:" "image=moby/buildkit:"
+expect_yaml_red "row Y10 non-mirror image" .github/workflows/ci.yml "not exactly image=mirror.gcr.io"
+
+new_tree y11
+rewrite .github/workflows/ci.yml "        with:
+          $PIN" "        with:
+          endpoint: tcp://buildkitd:1234
+          $PIN"
+expect_yaml_red "row Y11 denied key endpoint: under with:" .github/workflows/ci.yml "carries key 'endpoint'"
+
+new_tree y12
+rewrite .github/workflows/ci.yml "sha256:$A64" "sha256:$B64"
+expect_yaml_red "row Y12 pins disagree" .github/workflows/ci.yml "disagree"
+
+new_tree y13
+rewrite .github/workflows/other.yml "      - name: Lint" "      - name: Lint
+        env:
+          REF: docker/setup-buildx-action@1111111111111111111111111111111111111111"
+expect_yaml_red "row Y13 setup-buildx-action@ outside a step uses: value" .github/workflows/other.yml "a setup-buildx reference sits where this walk does not look"
+
+new_tree y14
+rewrite .github/workflows/ci.yml "        with:
+          $PIN" "        with: \"$PIN\""
+expect_yaml_red "row Y14 with: is a string, not a mapping" .github/workflows/ci.yml "has no with: mapping"
 
 # ---------------------------------------------------------------- row 23: integration over the four real files
 REAL=(
@@ -624,7 +790,7 @@ after=$(wc -l < "$T/.github/workflows/egress-chain-measure.yml")
 expect_red "row 23 pin deleted from the real egress-chain-measure.yml copy" .github/workflows/egress-chain-measure.yml "no pinned driver-opts line"
 
 # Assertion floor (ADR-193): reported directly, never through the assert helpers.
-UNIT_FLOOR=164
+UNIT_FLOOR=266
 if (( PASS + FAIL < UNIT_FLOOR )); then
   printf 'ANTI-VACUITY FLOOR TRIPPED: %s assertion(s) ran, expected %s\n' "$((PASS + FAIL))" "$UNIT_FLOOR" >&2
   exit 1

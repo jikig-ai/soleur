@@ -642,6 +642,7 @@ AFFECTED_PLUGINS_SOLEUR_TEST_CI_BUILDX_MIRROR_PIN_TEST_SH_PATHS=(
   ".github/actions/"
   ".github/workflows/"  # row 23 copies ci.yml, reusable-release.yml, build-inngest-config-bundle.yml, egress-chain-measure.yml
   "plugins/soleur/test/ci-buildx-mirror-pin.test.sh"
+  "plugins/soleur/test/lib/buildx-pins-yaml.py"  # SUT (YAML enumerator)
   "plugins/soleur/test/lib/check-buildx-pins.sh"  # SUT
   "scripts/lib/test-affected-paths.sh"  # THIS FILE
 )

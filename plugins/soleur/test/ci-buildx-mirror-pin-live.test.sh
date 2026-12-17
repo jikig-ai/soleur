@@ -23,6 +23,12 @@
 # across the clause 1-4 files, so a step the checker's step parser misses (e.g. a folded `uses: >-`)
 # cannot drop out of the census silently. It and the assertion floor report via printf + exit 1, never
 # through the assert helpers (ADR-193); an instrument self-test proves the helpers move both counters.
+# YAML CROSS-CHECK. Both counts above key on the literal `setup-buildx-action@` on one line, so a spelling a
+# YAML parser decodes (a quoted or `? ` key, `uses :`, a folded `uses: >-`, `\x40`/`\x2d` escapes, a pin
+# swallowed by a sibling's multi-line quoted value, a folded `run: >` create) escapes both. The PyYAML
+# enumerator lib/buildx-pins-yaml.py reads the same population from the DECODED documents: it must exit 0
+# AND its step count must equal the checker's AND the grep count (all three agree). PyYAML not importable
+# under python3 -I is FATAL (exit 2), never a skip.
 #
 # Run: bash plugins/soleur/test/ci-buildx-mirror-pin-live.test.sh
 
@@ -40,6 +46,10 @@ esac
 # shellcheck source=test-helpers.sh
 source "$SCRIPT_DIR/test-helpers.sh"
 [[ -f "$CHECKER" ]] || { echo "FATAL: checker missing at $CHECKER" >&2; exit 2; }
+YAML_EN="$SCRIPT_DIR/lib/buildx-pins-yaml.py"
+[[ -f "$YAML_EN" ]] || { echo "FATAL: YAML enumerator missing at $YAML_EN" >&2; exit 2; }
+command -v python3 >/dev/null 2>&1 || { echo "FATAL: python3 not on PATH; the YAML cross-check cannot run, so this suite asserts nothing" >&2; exit 2; }
+python3 -I -c 'import yaml' 2>/dev/null || { echo "FATAL: PyYAML is not importable under python3 -I; the YAML cross-check cannot run, so this suite asserts nothing (install python3-yaml)" >&2; exit 2; }
 # shellcheck source=lib/check-buildx-pins.sh
 source "$CHECKER"
 
@@ -108,8 +118,27 @@ if [[ -z "$steps" || "$steps" -ne "$uses_lines" ]]; then
 fi
 echo "  conservation: $steps setup-buildx steps == $uses_lines setup-buildx-action@ lines over ${#wf_files[@]} workflow/action files"
 
+# YAML cross-check: the decoded documents, an enumerator that shares no matcher with the two counts above.
+yrc=0
+yaml_out="$(python3 -I "$YAML_EN" "$REPO_ROOT" "${FILES[@]}")" || yrc=$?
+printf '%s\n' "$yaml_out"
+if (( yrc == 2 )); then
+  echo "FATAL: YAML enumerator usage/PyYAML error (rc 2); this suite asserted nothing about the decoded tree" >&2
+  exit 2
+fi
+ylast="${yaml_out##*$'\n'}"
+ysteps=""
+if [[ "$ylast" =~ ^([0-9]+)\ setup-buildx\ steps\ \(yaml\)$ ]]; then ysteps="${BASH_REMATCH[1]}"; fi
+assert_eq 0 "$yrc" "YAML enumerator exits 0 over the same ${#FILES[@]} tracked file(s)"
+assert_eq "$ylast" "$yaml_out" "YAML enumerator: no violation line (output is only the step count)"
+if [[ -z "$ysteps" || "$ysteps" -ne "$steps" || "$ysteps" -ne "$uses_lines" ]]; then
+  printf 'YAML CROSS-CHECK FAILED: the YAML enumerator decoded %s setup-buildx step(s), the line checker counted %s and the grep census %s; a step is spelled so that only a YAML parser sees it (or the reverse)\n' "${ysteps:-none}" "$steps" "$uses_lines" >&2
+  exit 1
+fi
+echo "  yaml cross-check: $ysteps decoded steps == $steps checker steps == $uses_lines grep lines"
+
 # Assertion floor (ADR-193): reported directly, never through the assert helpers.
-LIVE_FLOOR=5
+LIVE_FLOOR=7
 if (( PASS + FAIL < LIVE_FLOOR )); then
   printf 'ANTI-VACUITY FLOOR TRIPPED: %s assertion(s) ran, expected %s\n' "$((PASS + FAIL))" "$LIVE_FLOOR" >&2
   exit 1

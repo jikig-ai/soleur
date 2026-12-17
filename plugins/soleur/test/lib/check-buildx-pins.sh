@@ -21,10 +21,15 @@
 #      LESS than the `uses:` key, and ends before the next non-blank line indented at or below that
 #      dash -- never at every dash-space line, which would cut a step at a `- ` inside a `run: |`
 #      block. Each step holds exactly one BX_PIN_RE line, and that line is an input of the step:
-#      its nearest preceding non-blank, non-comment line indented LESS than it is exactly `with:`,
-#      at the column of the step's `uses:` key (setup-buildx reads INPUT_DRIVER-OPTS only; a pin
-#      under `env:` or inside another input's block scalar is refused). Every `driver-opts:` line
-#      of a scanned workflow/action file sits inside such a step.
+#      its nearest preceding non-blank, non-comment line indented LESS than it is `with:` (optionally
+#      `- with:` on the step's dash line, optionally followed by a `# comment`), with `with` at the
+#      column of the step's `uses:` key (setup-buildx reads INPUT_DRIVER-OPTS only; a pin under `env:`
+#      or inside another input's block scalar is refused as an unsupported layout). Every
+#      `driver-opts:` line of a scanned workflow/action file sits inside such a step.
+#      Being line-based, this clause cannot see YAML-decoded spellings (a quoted or `? ` key, `\x40`
+#      escapes, a folded `uses: >-`, a pin swallowed by a sibling's multi-line quoted value). The
+#      live suite therefore also runs lib/buildx-pins-yaml.py (PyYAML) and requires both step
+#      counts to agree.
 #      Scanned for clauses 1-4: *.yml|*.yaml under .github/workflows/ and .github/actions/, plus
 #      every file named action.yml|action.yaml anywhere (a composite action used as `./ci/build`).
 #   2  every `driver-opts:` line is exactly the single-line pinned form (no block scalar, no list,
@@ -34,9 +39,11 @@
 #      deprecated aliases config/config-inline.
 #   5  no file outside knowledge-base/ and BX_CREATE_ALLOWED matches BX_CREATE_RE (`buildx` or
 #      `builder`, any number of -f/--flag[=value] [value] global-flag tokens, then the word
-#      `create`), after trailing-backslash continuation lines are joined.
+#      `create`), after trailing-backslash continuation lines are joined. A failed awk/grep scan of
+#      a file is itself a violation (could not measure is never a pass).
 #   6  no file under .github/ outside .github/scripts/test/fixtures-* matches BX_RELAX_RE
-#      (including a `docker-image://` named-context override, which can repoint a FROM at Hub).
+#      (including a `docker-image://` named-context override, which can repoint a FROM at Hub, and
+#      a BUILDKIT_SYNTAX build-arg, which makes BuildKit pull a Dockerfile frontend from Hub).
 #
 # The tag inside the pin is informational (the digest decides the image); nothing offline can
 # check that the tag belongs to the digest, so the rotation runbook does that at rotation time.
@@ -48,8 +55,8 @@ BX_REFERENCE_FILE=".github/workflows/reusable-release.yml"
 
 # Clause 5 allowlist -- EXACT paths, never a directory prefix (a `docker buildx create` in any
 # other plugins/soleur/test/ file must stay RED, mutation row 13).
-#   - this guard's own three files: the checker names the pattern and the unit suite's fixtures
-#     carry `docker buildx create` as mutation data.
+#   - this guard's own four files: the checker and the YAML enumerator name the pattern in their
+#     messages, and the unit suite's fixtures carry `docker buildx create` as mutation data.
 #   - apps/web-platform/scripts/buildkit-cache-ab.sh and its suite: the operator-only pre-merge
 #     cache A/B tool (plan Phase 4b). It never runs in CI; it creates a throwaway docker-container
 #     builder whose image is the A/B arm's own pinned BuildKit reference (control or treatment),
@@ -57,6 +64,7 @@ BX_REFERENCE_FILE=".github/workflows/reusable-release.yml"
 #     setup-buildx step input.
 BX_CREATE_ALLOWED=(
   "plugins/soleur/test/lib/check-buildx-pins.sh"
+  "plugins/soleur/test/lib/buildx-pins-yaml.py"
   "plugins/soleur/test/ci-buildx-mirror-pin.test.sh"
   "plugins/soleur/test/ci-buildx-mirror-pin-live.test.sh"
   "apps/web-platform/scripts/buildkit-cache-ab.sh"
@@ -69,8 +77,8 @@ BX_DOPTS_RE='(^|[^A-Za-z0-9_-])driver-opts[[:space:]]*:'
 BX_DASH_RE='^([[:space:]]*)-([[:space:]]|$)'
 BX_KEY_RE="^[[:space:]]*(-[[:space:]]+)?['\"]?(driver|append|endpoint|buildkitd-config|buildkitd-config-inline|buildkitd-flags|config|config-inline)['\"]?[[:space:]]*:"
 BX_CREATE_RE='(^|[^A-Za-z0-9_])(buildx|builder)([[:space:]]+-{1,2}[A-Za-z][A-Za-z0-9-]*(=[^[:space:]]*)?([[:space:]]+[^-[:space:]][^[:space:]]*)?)*[[:space:]]+create([^A-Za-z0-9_-]|$)'
-BX_WITH_RE='^[[:space:]]*with:[[:space:]]*$'
-BX_RELAX_RE='buildkitd\.default\.toml|BUILDX_CONFIG|insecure-registries|registry-mirrors|docker-image://'
+BX_WITH_RE='^([[:space:]]*)(-[[:space:]]+)?with:[[:space:]]*(#.*)?$'
+BX_RELAX_RE='buildkitd\.default\.toml|BUILDX_CONFIG|insecure-registries|registry-mirrors|docker-image://|BUILDKIT_SYNTAX'
 BX_COMMENT_RE='^[[:space:]]*#'
 BX_PLACEHOLDER='mirror.gcr.io/moby/buildkit:vX.Y.Z@sha256:<64 lowercase hex>'
 
@@ -158,7 +166,8 @@ check_buildx_pins() {
             [[ "${L[k]}" =~ $BX_COMMENT_RE ]] && continue
             [[ "${L[k]}" =~ $BX_PIN_RE ]] || continue
             # The pin counts only as an input: its parent (nearest preceding non-blank, non-comment
-            # line indented less than it) is exactly `with:` at the step's key column.
+            # line indented less than it) is `with:` (or `- with:`) whose `with` sits at the step's
+            # key column.
             ind="${L[k]%%[![:space:]]*}"; kind=${#ind}
             parent=""; pind=-1
             for (( pj = k - 1; pj >= st_start[s]; pj-- )); do
@@ -167,12 +176,13 @@ check_buildx_pins() {
               ind="${L[pj]%%[![:space:]]*}"
               if (( ${#ind} < kind )); then parent="${L[pj]}"; pind=${#ind}; break; fi
             done
-            if [[ "$parent" =~ $BX_WITH_RE ]] && (( pind == st_col[s] )); then
+            if (( pind >= 0 )) && [[ "$parent" =~ $BX_WITH_RE ]] \
+                && (( ${#BASH_REMATCH[1]} + ${#BASH_REMATCH[2]} == st_col[s] )); then
               cnt=$((cnt + 1)); lines+="${lines:+,}$((k + 1))"; okpin[$k]=1
             else
-              _bx_v "$rel" $((k + 1)) "pinned driver-opts line is not an input under this setup-buildx step's with:, so the action never reads it and BuildKit is pulled from anonymous Docker Hub" \
+              _bx_v "$rel" $((k + 1)) "pinned driver-opts line is not a direct child of this setup-buildx step's with: block (unsupported layout; a pin under env: or inside another input's value is not an input)" \
                 "$(_bx_trim "${L[k]}"), parent line: $(_bx_trim "${parent:-<none>}")" "driver-opts: image=@REF@ as a direct child of the step's with: key" \
-                "move the pin line directly under this step's with: (not under env:, not inside another input's value)"
+                "unsupported layout: put the pin as its own line under the step's with: block"
             fi
           done
           if (( cnt == 0 )); then
@@ -236,21 +246,33 @@ check_buildx_pins() {
       # pending join and is otherwise skipped) and prints `<first line no><TAB><joined text>`; the
       # bash ERE then decides. awk, not a bash per-line loop: the population is every tracked text
       # file naming buildx/builder, and a bash loop over it cost ~10x the whole suite.
-      local jl jn jt
+      # The pipeline's exit statuses ride out on the last line (`<awk rc> <grep rc>`): awk must
+      # exit 0 and grep 0 (match) or 1 (no match); anything else means the file was NOT scanned,
+      # which is a violation, never a silent pass (CQ-10). `set +e` is local to the substitution, so
+      # a caller's inherited errexit cannot drop the status line.
+      local jl jn jt jout jst
+      jout="$(set +e; LC_ALL=C awk '
+        function flush() { printf "%d\t%s\n", bs, buf; buf = "" }
+        /^[[:space:]]*#/ { if (buf == "") next; flush(); next }
+        /\\$/ { if (buf == "") bs = NR; buf = buf substr($0, 1, length($0) - 1) " "; next }
+        { if (buf == "") bs = NR; buf = buf $0; flush() }
+        END { if (buf != "") flush() }
+      ' "$abs" | LC_ALL=C grep -aE "$BX_CREATE_RE"; printf '\n%s %s' "${PIPESTATUS[0]}" "${PIPESTATUS[1]}")"
+      jst="${jout##*$'\n'}"; jout="${jout%$'\n'*}"
+      if [[ "$jst" != "0 0" && "$jst" != "0 1" ]]; then
+        _bx_v "$rel" 0 "clause-5 scan failed (awk rc, grep rc = ${jst:-<none>}), so this file was not checked for a hand-rolled builder" \
+          "a failed scan" "a clean awk/grep scan of every clause-5 file" \
+          "make awk and grep runnable on this file; a scan that could not run is never a pass"
+      fi
       while IFS= read -r jl; do
+        [[ -n "$jl" ]] || continue
         jn="${jl%%$'\t'*}"; jt="${jl#*$'\t'}"
         if [[ "$jt" =~ $BX_CREATE_RE ]]; then
           _bx_v "$rel" "$jn" "hand-rolled 'buildx create' / 'builder create' builder bypasses the pinned setup-buildx BuildKit image" \
             "$(_bx_trim "$jt")" "BuildKit only via docker/setup-buildx-action with driver-opts: image=@REF@" \
             "use a setup-buildx step instead of buildx/builder create"
         fi
-      done < <(LC_ALL=C awk '
-        function flush() { printf "%d\t%s\n", bs, buf; buf = "" }
-        /^[[:space:]]*#/ { if (buf == "") next; flush(); next }
-        /\\$/ { if (buf == "") bs = NR; buf = buf substr($0, 1, length($0) - 1) " "; next }
-        { if (buf == "") bs = NR; buf = buf $0; flush() }
-        END { if (buf != "") flush() }
-      ' "$abs" | LC_ALL=C grep -aE "$BX_CREATE_RE")
+      done <<< "$jout"
     fi
 
     # ---- clause 6: no registry-TLS / BuildKit-config override under .github/ ----
@@ -259,8 +281,8 @@ check_buildx_pins() {
       while IFS= read -r hl; do
         hn="${hl%%:*}"; ht="${hl#*:}"
         [[ "$ht" =~ $BX_COMMENT_RE ]] && continue
-        _bx_v "$rel" "$hn" "BuildKit registry/config override (buildkitd.default.toml, BUILDX_CONFIG, insecure-registries, registry-mirrors, docker-image:// named context) outside the setup-buildx inputs" \
-          "$(_bx_trim "$ht")" "no BuildKit config override or docker-image:// build context under .github/; BuildKit configured only by driver-opts: image=@REF@" \
+        _bx_v "$rel" "$hn" "BuildKit registry/config override (buildkitd.default.toml, BUILDX_CONFIG, insecure-registries, registry-mirrors, docker-image:// named context, BUILDKIT_SYNTAX frontend override that pulls from Docker Hub) outside the setup-buildx inputs" \
+          "$(_bx_trim "$ht")" "no BuildKit config override, docker-image:// build context or BUILDKIT_SYNTAX under .github/; BuildKit configured only by driver-opts: image=@REF@" \
           "remove the override"
       done < <(grep -nE "$BX_RELAX_RE" "$abs")
     fi
