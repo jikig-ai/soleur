@@ -72,8 +72,8 @@ lane: cross-domain
 
 ## Phase 5 — CI and ship
 
-- [ ] 5.1 Push. Dispatch Infra Validation at least 4 more times (`gh workflow run infra-validation.yml --ref feat-one-shot-13796-luks-monitor-suite-bound`).
-- [ ] 5.2 **AC8.** Across at least 5 observations: every g34-half observation at or under 120 s; none at or above 180 s; no rc=124; each half `PASS`. Read attempt-1 logs for any re-run.
+- [x] 5.1 Push. Dispatch Infra Validation at least 4 more times (`gh workflow run infra-validation.yml --ref feat-one-shot-13796-luks-monitor-suite-bound`). Done: dispatched 50126337883, 50127833913, 50142367858, 50145636921; PR run 50127683177.
+- [x] 5.2 **AC8.** Across at least 5 observations: every g34-half observation at or under 120 s; none at or above 180 s; no rc=124; each half `PASS`. Read attempt-1 logs for any re-run. Done: G1+G2 (leg 2) 70/52/87/63/51 s; G3+G4 (leg 3) 28/30/30/40/30 s; all PASS, max 87 s, no rc=124. suite-bounds-ratchet 1 s. TSV weights re-set to CI medians (67000/30000, still `estimate`).
 - [ ] 5.3 **AC9, the PR body:**
   - **First line:** merging fires `web-platform-release.yml` (identical image) and `apply-web-platform-infra.yml` (expected `No changes`).
   - **Issue refs:** `Closes #13349`, `Closes #13796` and `Closes #14339` on their own lines.
