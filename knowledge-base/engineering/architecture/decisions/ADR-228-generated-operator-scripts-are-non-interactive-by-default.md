@@ -178,4 +178,4 @@ rotation must re-run needs a path that survives ship.
 recorded here. Points 1 and 5 to 7 above, and ADR-264's staged contract, apply to both scripts
 unchanged. The `.env` and the ledger beside the script must still be covered by `.gitignore`.
 Ruled by the CTO agent, 2026-12-17 (ruling F3 in
-`knowledge-base/project/specs/feat-one-shot-12158-flip-read-tier-b/decision-challenges.md`).
+`knowledge-base/project/specs/archive/20261217-230839-feat-one-shot-12158-flip-read-tier-b/decision-challenges.md`).
