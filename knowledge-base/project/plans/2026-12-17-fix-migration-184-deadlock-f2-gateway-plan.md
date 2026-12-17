@@ -20,22 +20,22 @@ Spec lacks valid lane: — defaulted to cross-domain (TR2 fail-closed).
 
 **Deepened on:** 2026-12-17
 **Sections enhanced:** 4
-**Research agents used:** spec-flow analyzer, advisor consult, typescript reviewer, code-simplicity reviewer, CTO devex advisory
+**Research agents used:** soleur-engineering-cto (binding ruling)
 
 ### Key Improvements
 
-1. The replay helper takes an injected thunk and reads `.code` off a plain object, so the synthetic tests do not enter `sql.begin`.
-2. The F2 arm drains bytes already buffered and detaches `data` before it slices, so a later event cannot change the marker.
-3. `never-reached` and `incomplete-headers` are classifier preconditions only for an empty list. A wrong present line stays `candidate:teardown`. `line-mismatch` stays the runtime assertion.
+1. Replay is three attempts total, and only SQLSTATE 40P01 starts a replay. Any other error fails on that attempt.
+2. F2 teardown timing stays. An empty gateway list fails as `f2-gateway-never-delivered`. A present wrong line list stays `candidate:teardown`.
+3. `apps/web-platform/test/helpers/netns-egress-harness.mts` is not edited. The slice already keeps a line that was appended.
 
 ### New Considerations Discovered
 
 - A missing SQLSTATE is not replayed.
-- ADR-278 is not edited. Its dated teardown sentences stay history.
+- Waiting for a gateway line after curl has returned cannot create a header f2-1 never sent.
 
 ## Overview
 
-The required tenant-integration gate runs the legal-acceptance migration 184 suite against the shared dev database. That suite can still abort with Postgres SQLSTATE 40P01, and a later green rerun was recorded without removing the deadlock. In the same pull request, the sandbox-network-access runtime suite can record the expected F2 host asks while the F2 gateway list is empty, which fails the floor check. The remeasure classifier treats that empty list as an inconclusive teardown. This plan makes the migration 184 suite fail the gate only on a non-transient error, and makes an empty F2 gateway list name whether the first F2 request never reached the recording gateway or a completed request was dropped. The production-phase egress-not-running flake stays a sibling and is not closed here. Draft pull request 14351 stays a draft.
+The required tenant-integration gate runs the legal-acceptance migration 184 suite against the shared dev database. That suite can still abort with Postgres SQLSTATE 40P01, and a later green rerun was recorded without removing the deadlock. In the same pull request, the sandbox-network-access runtime suite can record the expected F2 host asks while the F2 gateway list is empty, which fails the floor check. The remeasure classifier treats that empty list as an inconclusive teardown. This plan makes the migration 184 suite fail the gate only after three SQLSTATE 40P01 escapes, and makes an empty F2 gateway list fail as `f2-gateway-never-delivered` instead of the same teardown class as a wrong line list. The production-phase egress-not-running flake stays a sibling and is not closed here. Draft pull request 14351 stays a draft.
 
 ## Research Insights
 
@@ -91,41 +91,33 @@ External research is skipped. The mechanisms are local harness code with existin
 
 The tenant-integration job is a required gate. `scenario()` in `apps/web-platform/test/server/legal-acceptance.tenant-isolation.test.ts` lets SQLSTATE 40P01 escape, so one deadlock fails the gate. A later green run of the same code was recorded as the resolution. That leaves the next shared-dev collision red.
 
-On the sandbox measurement arm, F2 can ask for `198.51.100.1` and `example.test` while `gateway` for f2-1 is `[]`. The recording gateway appends a line only after a buffer contains a full header block. The arm slices that list after `.f2-step1` and teardown. A socket can still complete a header after the slice, because the listener stays up. An empty slice is therefore ambiguous until the harness drains bytes already buffered and then stops those sockets. The classifier then maps an empty list to the same inconclusive teardown outcome as a wrong-but-present line list. Neither shape may pass.
+On the sandbox measurement arm, F2 can ask for `198.51.100.1` and `example.test` while `gateway` for f2-1 is `[]`. The recording gateway appends a line only after a buffer contains a full header block. The arm slices that list after `.f2-step1` and teardown, and the slice keeps a line that was already appended. An empty list means f2-1 never delivered a complete line. The classifier maps that empty list to the same inconclusive teardown outcome as a wrong-but-present line list. Neither shape may pass.
 
 Issue 12914 is a sibling: production-phase entitled arms observed egress-not-running where the expected result was gateway-unverified. This plan does not close it.
 
 ## Proposed Solution
 
-Ruled by CTO agent, 2026-12-17. Two harness changes, no production path change.
+Ruled by CTO agent, 2026-12-17. Two harness changes, no production path change, and no edit to `apps/web-platform/test/helpers/netns-egress-harness.mts`.
 
-**Deadlock replay.** One helper takes an injected `() => Promise<void>`. Production passes `() => scenario(fn)`. The helper reads SQLSTATE with a narrow function that accepts a plain object `{ code: "40P01" }` and rejects a missing code, a number, and any code that is not five characters. Attempt 1 is the first call. A success on attempt 1, 2, 3, or 4 passes. SQLSTATE 40P01 or 55P03 on attempt 1, 2, or 3 starts one replay and logs `legal-acceptance scenario replay` plus that SQLSTATE. The same SQLSTATE on attempt 4 fails, with no fourth log. Any other failure, including a missing SQLSTATE, fails on that attempt and is not replayed. The synthetic tests live outside `describe.skipIf(!ENABLED)` and never call `scenario()`, because `scenario()` always enters `sql.begin`. Do not import `withTransientRetry`. Do not pass the inner transaction handle into the helper. Postgres rolls the deadlocked transaction back inside the driver before the error leaves `scenario()`, so a fresh `scenario()` call starts a new transaction. A green CI rerun of an unchanged file is not the fix.
+**Deadlock replay.** One helper in `legal-acceptance.tenant-isolation.test.ts` takes `() => Promise<void>`. Production passes `() => scenario(fn)`. Attempt 1 is the first call. A success on attempt 1, 2, or 3 passes. SQLSTATE exactly `40P01` on attempt 1 or 2 starts one replay and logs `legal-acceptance scenario replay` and `40P01`. The same SQLSTATE on attempt 3 fails, with no further replay. Any other error, including a missing code and SQLSTATE `55P03`, fails on that attempt and is not replayed. The synthetic tests live outside `describe.skipIf(!ENABLED)` and throw plain `{ code }` objects. They do not call `scenario()`, because `scenario()` always enters `sql.begin`. Do not import `withTransientRetry`. Do not pass the inner transaction handle into the helper. Postgres aborts the deadlocked transaction before the error leaves `scenario()`, so the next `scenario()` call is a new transaction. A green CI rerun of an unchanged file is not the fix.
 
 ### Research Insights
 
 **Best Practices:**
 
 - Read `.code` on `unknown`. A class check misses the plain objects the synthetic tests throw.
-- Drain bytes already buffered and detach `data` before slicing. Destroying first drops a header that is already in the buffer.
+- Keep the F2 teardown order. The recorded slice already keeps a line that was appended.
 
 **Edge Cases:**
 
-- A missing SQLSTATE is not replayed.
-- Header bytes that exist only in the pre-drain buffer are not `never-reached`.
-- A `data` event after detach does not add a line.
+- A missing SQLSTATE is not replayed. SQLSTATE `55P03` is not replayed.
+- An empty F2 list is `f2-gateway-never-delivered`. A second CONNECT line stays `candidate:teardown`.
 
 **References:**
 
-- TypeScript review of this plan, 2026-12-17.
-- Advisor consult on Phase 2, 2026-12-17.
+- Binding CTO ruling, 2026-12-17, recorded in `knowledge-base/project/specs/feat-one-shot-13831-12978/decision-challenges.md`.
 
-**F2 capture.** On the F2 arm, after `duringTurn` returns, snapshot the sockets accepted during that arm. Detach their `data` listeners, append only bytes already buffered, then destroy sockets whose buffer never contained `\r\n\r\n`, then slice `gatewayRecords`. A `data` event after detach is ignored. There is no await between the drain and the slice. The reason is stored on the `NETNS_ARM` object at that same slice. The runtime test fails with exactly one of these reasons, in this order:
-
-- `line-mismatch` — the sliced list is non-empty and is not exactly the existing teardown CONNECT line for the decoy host (`CONNECT ${DECOY}:443 HTTP/1.1`, the same line `TEARDOWN_GATEWAY` already names).
-- `never-reached` — the sliced list is empty and the accepted socket count is 0.
-- `incomplete-headers` — the sliced list is empty and the accepted socket count is greater than 0.
-
-If the drain or the destroy throws, the arm fails and does not emit that CONNECT line. The classifier adds `never-reached` and `incomplete-headers` as preconditions that run before teardown, and they fail only when that arm's gateway list is empty and the arm field is exactly that token. A present line list that is not the single CONNECT line still fails teardown as `candidate:teardown` with a non-zero exit. `line-mismatch` is the runtime assertion, not a new verdict word. An empty list with no marker keeps today's `candidate:teardown` mapping so older records stay classified as they are. Neither the named empty-list failure nor the teardown failure exits 0. `example.test` stays an ask that is not expected to add a gateway line.
+**F2 verdict.** Teardown timing stays. `duringTurn` still waits for `.f2-step1` and then tears the forwarder down. The runtime assertion and `sandbox-network-cache-verdict.ts` change. An empty F2 gateway list fails as `f2-gateway-never-delivered` and does not exit 0. That check runs only for F2, only when `gateway` is empty, and it is ordered before the teardown precondition. A non-empty F2 line list that is not the single teardown CONNECT line still fails as `candidate:teardown` and does not exit 0. `example.test` stays an ask that is not expected to add a gateway line. Do not edit `apps/web-platform/server/sandbox-network-access.ts`.
 
 ## Technical Considerations
 
@@ -134,15 +126,14 @@ If the drain or the destroy throws, the arm fails and does not emit that CONNECT
 - Asks come from the `canUseTool` tap. Gateway lines come from the recording listener. Matching asks with an empty gateway list is possible today.
 - The F2 shell joins `curl` and `touch .f2-step1` with a semicolon, so a failed curl still creates the marker and teardown still runs.
 - No new route, Client Component, Server Function, migration, workflow, or autonomous task.
-- Canonical strings. Replay log: `legal-acceptance scenario replay` plus the SQLSTATE. Empty-list arm tokens, also the classifier precondition names: `never-reached`, `incomplete-headers`. Runtime-only assertion when the sliced list is present and wrong: `line-mismatch`. The classifier does not grow a `line-mismatch` verdict word.
+- Canonical strings. Replay log: `legal-acceptance scenario replay` and `40P01`. Empty F2 gateway reason: `f2-gateway-never-delivered`. A present wrong F2 line list stays `candidate:teardown`.
 
 ## Files to Edit
 
 - `apps/web-platform/test/server/legal-acceptance.tenant-isolation.test.ts` — replay helper around `scenario()`, synthetic unit tests for the helper.
-- `apps/web-platform/test/helpers/netns-egress-harness.mts` — F2 socket snapshot, drain buffered bytes, destroy incomplete sockets, then slice; store the reason on `NETNS_ARM`.
-- `apps/web-platform/test/sandbox-network-access-runtime.test.ts` — fail with `never-reached`, `incomplete-headers`, or `line-mismatch`. Do not skip the assertion.
-- `apps/web-platform/scripts/lib/sandbox-network-cache-verdict.ts` — empty list plus `never-reached` or `incomplete-headers` is its own failing precondition; a present non-matching line list still fails teardown; neither exits 0.
-- `apps/web-platform/test/sandbox-network-cache-verdict.test.ts` — keep unmarked `gateway: []` as `candidate:teardown`; add `never-reached` and `incomplete-headers` cases that fail and are not teardown.
+- `apps/web-platform/test/sandbox-network-access-runtime.test.ts` — an empty F2 gateway list fails as `f2-gateway-never-delivered`. Do not skip the assertion.
+- `apps/web-platform/scripts/lib/sandbox-network-cache-verdict.ts` — F2-only empty-list precondition `f2-gateway-never-delivered`, ordered before teardown. A present non-matching line list still fails teardown. Neither exits 0.
+- `apps/web-platform/test/sandbox-network-cache-verdict.test.ts` — empty F2 gateway is `f2-gateway-never-delivered` and not a pass. A second CONNECT line stays `candidate:teardown`.
 
 ## Files to Create
 
@@ -152,15 +143,11 @@ None.
 
 ### Phase 1: Replay helper
 
-Add the injected-thunk helper and its synthetic tests outside `describe.skipIf(!ENABLED)`. Drive it red on a fourth 40P01, on a missing SQLSTATE, and on a helper that ignores `.code`. Then make the file's `scenario()` calls use the helper.
+Add the injected-thunk helper and its synthetic tests outside `describe.skipIf(!ENABLED)`. Drive it red on a third 40P01, on a missing code, and on a helper that also replays 55P03. Then make the file's `scenario()` calls use the helper.
 
-### Phase 2: F2 drain and named failure
+### Phase 2: Distinct empty-list failure
 
-After `duringTurn`, detach `data` listeners, drain bytes already buffered, destroy incomplete sockets, then slice. Store the reason on `NETNS_ARM`. The runtime test fails with `line-mismatch`, `never-reached`, or `incomplete-headers` in that order.
-
-### Phase 3: Classifier precondition
-
-Add `never-reached` and `incomplete-headers` ahead of the teardown precondition. They match only an empty gateway list whose arm field is that token. Keep unmarked empty lists and wrong present line lists on `candidate:teardown` with a non-zero exit. Add the unit cases. Do not edit ADR-278. Its dated teardown sentences stay the record of those earlier runs.
+Leave F2 teardown timing as it is. In the runtime test, an empty F2 gateway list fails as `f2-gateway-never-delivered`. In the verdict helper, that check is F2-only, runs only when `gateway` is empty, and runs before teardown. A present wrong line list stays `candidate:teardown`. Add the unit cases. Do not edit the egress harness or ADR-278.
 
 ## Observability
 
@@ -174,9 +161,9 @@ liveness_signal:
   configured_in: .github/workflows/tenant-integration.yml
 error_reporting:
   destination: vitest output in the tenant-integration job and the unit project
-  fail_loud: a non-zero exit whose log contains never-reached, incomplete-headers, or 40P01
+  fail_loud: a non-zero exit whose log contains f2-gateway-never-delivered or 40P01
 failure_modes:
-  - mode: a fourth 40P01, or an empty F2 gateway list
+  - mode: a third 40P01, or an empty F2 gateway list
     detection: the unit fixture exits non-zero and the log contains the reason token
     alert_route: the required test check on the pull request
 logs:
@@ -198,7 +185,7 @@ discoverability_test:
 
 ### Guard 1 — scenario replay
 
-**Property.** An error that escapes a whole `scenario()` call is replayed as a new `scenario()` at most three times when its SQLSTATE is 40P01 or 55P03, and any other SQLSTATE fails on that escape.
+**Property.** An error that escapes a whole `scenario()` call is replayed as a new `scenario()` only when its SQLSTATE is exactly 40P01, for at most three attempts total, and any other error fails on that escape.
 
 **Assembly.** One chokepoint: the helper that every `scenario()` call in `legal-acceptance.tenant-isolation.test.ts` must pass through. The helper reads the SQLSTATE on the error object that left `scenario()`. It does not receive the inner transaction handle. A second `it` that calls `scenario()` is a second member of the same chokepoint, not a second helper.
 
@@ -206,29 +193,29 @@ discoverability_test:
 
 | # | Mutation | Expected |
 |---|---|---|
-| 1 | Four escapes of 40P01 still resolve success | RED |
+| 1 | Three escapes of 40P01 still resolve success | RED |
 | 2 | The helper returns success without reading SQLSTATE | RED |
 | 3 | The first `scenario()` call replays, and a second `it` calls `scenario()` with no helper | RED |
 | 4 | The helper wraps the inner transaction handle instead of the whole `scenario()` | RED |
 | 5 | Synthetic 40P01 followed by success, through the helper | PASS |
-| 6 | Synthetic 55P03 followed by success, through the helper | PASS |
+| 6 | Synthetic 55P03 is replayed and then succeeds | RED |
 
 ### Guard 2 — F2 empty gateway
 
-**Property.** After the F2 arm drains buffered bytes and then stops the sockets it accepted, an empty gateway list is `never-reached` or `incomplete-headers` from those counts, a non-empty list other than the single expected CONNECT line fails the runtime test as `line-mismatch` and fails the classifier as teardown, and none of those outcomes passes.
+**Property.** An empty F2 gateway list fails as `f2-gateway-never-delivered` and does not exit 0, and a non-empty F2 line list that is not the single teardown CONNECT line fails as `candidate:teardown` and does not exit 0.
 
-**Assembly.** Two chokepoints that must share the three reason strings. The harness chokepoint is the F2 arm in `netns-egress-harness.mts`: it counts accepted sockets and incomplete headers, flushes and stops those sockets, then slices. The classifier chokepoint is the teardown precondition in `sandbox-network-cache-verdict.ts`: it reads the marker the harness attached. The runtime test asserts the same strings. F and F2 are two members; a check that only reads F does not cover F2.
+**Assembly.** One chokepoint: the precondition list in `sandbox-network-cache-verdict.ts`. The F2-empty check is a member of that list, ordered before teardown, and it matches only arm F2 when `gateway` is empty. The runtime assertion in `sandbox-network-access-runtime.test.ts` reads the same reason. Arm F is a second member and still uses the teardown line comparison. Teardown timing in `netns-egress-harness.mts` is not a member of this change.
 
 **Mutation matrix:**
 
 | # | Mutation | Expected |
 |---|---|---|
-| 1 | Empty list carrying `never-reached` is classified as teardown and the process exits 0 | RED |
-| 2 | The classifier ignores the marker and compares line lists only | RED |
-| 3 | F is checked and F2's empty marked list is not | RED |
-| 4 | The slice runs before the drain, or a `data` event after detach still appends a line | RED |
-| 5 | Accepted sockets are greater than 0, an incomplete header remains, and the list is empty, reported as `never-reached` | RED |
-| 6 | The sliced list is exactly `CONNECT 198.51.100.1:443 HTTP/1.1` and no empty-list marker is set | PASS |
+| 1 | An empty F2 gateway list is classified as `candidate:teardown` and the process exits 0 | RED |
+| 2 | The classifier skips the empty-list precondition and compares line lists only | RED |
+| 3 | Arm F is checked and an empty F2 list is not | RED |
+| 4 | The teardown precondition runs before the F2-empty check, so an empty F2 list is `candidate:teardown` | RED |
+| 5 | An empty F2 gateway list is treated as a pass | RED |
+| 6 | The F2 line list is exactly the single teardown CONNECT line and the teardown flags hold | PASS |
 
 ## Scope Check
 
@@ -236,13 +223,13 @@ discoverability_test:
 
 | # | User ask (verbatim) | Plan item | Status |
 |---|---------------------|-----------|--------|
-| 1 | "Implement open issues #13831 and #12978 in one pull request." [brief] | Phase 1, Phase 2, Phase 3 | mapped |
-| 2 | "Draft pull request number 14351 already exists on this branch and must stay a draft." [brief] | Phase 3 leaves the pull request a draft | mapped |
+| 1 | "Implement open issues #13831 and #12978 in one pull request." [brief] | Phase 1, Phase 2 | mapped |
+| 2 | "Draft pull request number 14351 already exists on this branch and must stay a draft." [brief] | Phase 2 leaves the pull request a draft | mapped |
 | 3 | "Close only #13831 and #12978." [brief] | frontmatter `closes` | mapped |
 | 4 | "Do not add any other issue number to frontmatter closes: or issue:." [brief] | frontmatter `issue` and `closes` | mapped |
 | 5 | "tenant-integration legal-acceptance migration-184 test deadlocks with Postgres SQLSTATE 40P01 and fails the required gate." [brief] | `legal-acceptance.tenant-isolation.test.ts` | mapped |
 | 6 | "A merged pull request only noted that this deadlock passed on a rerun; that is not a fix." [brief] | Guard 1 | mapped |
-| 7 | "Find why F2's gateway list can be empty (capture race versus f2-1 never reaching the gateway) and plan a harness fix or an explicit assertion precondition." [brief] | `netns-egress-harness.mts`, `sandbox-network-access-runtime.test.ts`, `sandbox-network-cache-verdict.ts` | mapped |
+| 7 | "Find why F2's gateway list can be empty (capture race versus f2-1 never reaching the gateway) and plan a harness fix or an explicit assertion precondition." [brief] | `sandbox-network-access-runtime.test.ts`, `sandbox-network-cache-verdict.ts` | mapped |
 | 8 | "Do not close open issue #12914." [brief] | sibling note in Overview; not in `closes` | mapped |
 
 ### Plan-Item Provenance
@@ -250,16 +237,15 @@ discoverability_test:
 | Plan item | User words cited (verbatim quote) | Verdict |
 |-----------|-----------------------------------|---------|
 | `legal-acceptance.tenant-isolation.test.ts` | "tenant-integration legal-acceptance migration-184 test deadlocks with Postgres SQLSTATE 40P01 and fails the required gate." | asked |
-| `netns-egress-harness.mts` | "Find why F2's gateway list can be empty (capture race versus f2-1 never reaching the gateway) and plan a harness fix or an explicit assertion precondition." | asked |
 | `sandbox-network-access-runtime.test.ts` | "Find why F2's gateway list can be empty (capture race versus f2-1 never reaching the gateway) and plan a harness fix or an explicit assertion precondition." | asked |
 | `sandbox-network-cache-verdict.ts` | "Find why F2's gateway list can be empty (capture race versus f2-1 never reaching the gateway) and plan a harness fix or an explicit assertion precondition." | asked |
-| `sandbox-network-cache-verdict.test.ts` | "Find why F2's gateway list can be empty (capture race versus f2-1 never reaching the gateway) and plan a harness fix or an explicit assertion precondition." | inferred — justification: the classifier change is untestable without a fixture that drives `never-reached` and `incomplete-headers` red, and a guard that cannot be driven red is vacuous. |
-| Phase 3 draft hold | "Draft pull request number 14351 already exists on this branch and must stay a draft." | asked |
+| `sandbox-network-cache-verdict.test.ts` | "Find why F2's gateway list can be empty (capture race versus f2-1 never reaching the gateway) and plan a harness fix or an explicit assertion precondition." | inferred — justification: the new precondition is untestable without a fixture that drives `f2-gateway-never-delivered` red, and a guard that cannot be driven red is vacuous. |
+| Phase 2 draft hold | "Draft pull request number 14351 already exists on this branch and must stay a draft." | asked |
 
 ### Split Assessment
 
 - Subsystems touched: 1 — apps/web-platform
-- Planned files: 5 | Estimated changed lines: 380
+- Planned files: 4 | Estimated changed lines: 220
 - Thresholds: >= 4 subsystem roots OR > 25 planned files OR > 800 estimated lines
 - Recommendation: single PR
 
@@ -267,7 +253,7 @@ The operator already chose one pull request for both issues. That scope choice s
 
 ## Open Code-Review Overlap
 
-None. Open issues labeled `code-review` were listed on 2026-12-17 and none of their bodies contain the five planned paths.
+None. Open issues labeled `code-review` were listed on 2026-12-17 and none of their bodies contain the four planned paths.
 
 ## Domain Review
 
@@ -283,7 +269,7 @@ Product/UX gate skipped. Files to Edit and Files to Create contain no page, comp
 
 ### ADR
 
-No ADR write. The classifier and `sandbox-network-cache-verdict.test.ts` are the contract for `never-reached` and `incomplete-headers`. ADR-278's dated teardown sentences stay the record of earlier inconclusive runs, including the 2026-11-29 note. They are not the response to a marked empty list. A present line list that is not the single CONNECT line still fails teardown there in the classifier, which matches that record. Plan review cut an amendment of that file because it does not change the gate.
+No ADR write. The classifier and its unit test are the contract for `f2-gateway-never-delivered`. ADR-278's dated teardown sentences stay the record of earlier inconclusive runs, including the 2026-11-29 note. A present line list that is not the single CONNECT line still fails teardown. An empty F2 list does not.
 
 ### C4 views
 
@@ -303,39 +289,33 @@ The classifier change and its unit tests land together. No later ADR slice.
 
 ## Acceptance Criteria
 
-- [ ] The replay helper accepts `() => Promise<void>`. Production passes `() => scenario(fn)`. Synthetic tests sit outside `describe.skipIf(!ENABLED)`, throw plain `{ code }` objects, and do not open the shared dev database. A 40P01 then success passes. Four 40P01 failures fail, with three `legal-acceptance scenario replay` logs and none on the failing fourth call. A missing code, and SQLSTATE 23505, fail on that attempt with no replay.
+- [ ] The replay helper accepts `() => Promise<void>`. Production passes `() => scenario(fn)`. Synthetic tests sit outside `describe.skipIf(!ENABLED)`, throw plain `{ code }` objects, and do not open the shared dev database. A 40P01 then success passes and logs `legal-acceptance scenario replay` and `40P01` once. Three 40P01 failures fail after three calls and two replay logs. A missing code, SQLSTATE 23505, and SQLSTATE 55P03 fail on that attempt with no replay.
 - [ ] The helper does not import `withTransientRetry` and it does not take the inner transaction handle.
-- [ ] On F2, the harness detaches `data` listeners, drains bytes already buffered, destroys incomplete sockets, then slices, with no await between drain and slice. The reason is on the `NETNS_ARM` object. Empty plus zero accepted sockets is `never-reached`. Empty plus at least one accepted socket is `incomplete-headers`. A non-empty list other than the existing decoy CONNECT line is `line-mismatch`. A drain or destroy throw fails the arm. None of these pass.
-- [ ] `sandbox-network-cache-verdict.ts` checks `never-reached` and `incomplete-headers` before teardown, and only when that arm's gateway list is empty and the arm field is exactly that token. A present line list that is not the single decoy CONNECT line stays `candidate:teardown`. Unmarked `gateway: []` stays `candidate:teardown`. The named empty-list results and teardown do not exit 0. There is no `line-mismatch` verdict word.
-- [ ] The natural repair of deleting the empty-list assertion does not pass: a unit fixture with marker `never-reached` and gateway `[]` is non-zero and is not `candidate:teardown`.
-- [ ] Frontmatter `closes` lists 13831 and 12978 only. Issue 12914 stays open. Pull request 14351 stays a draft. This plan does not edit ADR-278.
+- [ ] F2 teardown timing is unchanged. `apps/web-platform/test/helpers/netns-egress-harness.mts` is not edited. An empty F2 gateway list fails the runtime test as `f2-gateway-never-delivered` and does not pass.
+- [ ] `sandbox-network-cache-verdict.ts` checks `f2-gateway-never-delivered` before teardown, only for arm F2, and only when that arm's gateway list is empty. A present line list that is not the single teardown CONNECT line stays `candidate:teardown`. Neither result exits 0.
+- [ ] The natural repair of treating an empty F2 list as `candidate:teardown` and exiting 0 does not pass. A unit fixture with F2 gateway `[]` is non-zero and names `f2-gateway-never-delivered`.
+- [ ] Frontmatter `closes` lists 13831 and 12978 only. Issue 12914 stays open. Pull request 14351 stays a draft. This plan does not edit ADR-278 or `apps/web-platform/server/sandbox-network-access.ts`.
 
 ## Test Scenarios
 
 - **unit.** Given an injected thunk that throws `{ code: "40P01" }` once and then returns, when the helper runs it, then the test passes and one log contains `legal-acceptance scenario replay` and `40P01`.
-- **unit.** Given an injected thunk that throws `{ code: "40P01" }` four times, when the helper runs it, then the test fails after four calls and three replay logs.
+- **unit.** Given an injected thunk that throws `{ code: "40P01" }` three times, when the helper runs it, then the test fails after three calls and two replay logs.
 - **unit.** Given an injected thunk that throws `{ code: "23505" }`, when the helper runs it, then the test fails without a second call.
 - **unit.** Given an injected thunk that throws an `Error` with no `code`, when the helper runs it, then the test fails without a second call.
-- **unit.** Given an injected thunk that throws `{ code: "55P03" }` once and then returns, when the helper runs it, then the test passes.
-- **unit.** Given an F2 record with gateway `[]` and marker `never-reached`, when the classifier runs, then the result names `never-reached` and is not teardown and is not a pass.
-- **unit.** Given an F2 record with gateway `[]` and marker `incomplete-headers`, when the classifier runs, then the result names `incomplete-headers` and is not a pass.
-- **unit.** Given an F2 record with gateway `[]` and no marker, when the classifier runs, then the result is `candidate:teardown`.
-- **unit.** Given an F2 record whose gateway line is not the single decoy CONNECT line, when the classifier runs, then the result is `candidate:teardown` and the exit is not 0.
-- **unit.** Given accepted sockets 0 after the drain, when the harness builds the F2 failure, then the reason on `NETNS_ARM` is `never-reached`.
-- **unit.** Given header bytes only in the pre-drain buffer, when the harness drains then slices, then the reason is not `never-reached`.
-- **unit.** Given a `data` event after detach, when the harness slices, then that event does not add a gateway line.
-- **unit.** Given accepted sockets greater than 0 and an incomplete header after the drain, when the harness builds the F2 failure, then the reason is `incomplete-headers`.
+- **unit.** Given an injected thunk that throws `{ code: "55P03" }` once and then returns, when the helper runs it, then the test fails without a second call.
+- **unit.** Given an F2 record with gateway `[]`, when the classifier runs, then the result names `f2-gateway-never-delivered`, is not `candidate:teardown`, and the exit is not 0.
+- **unit.** Given an F2 record whose gateway line is not the single teardown CONNECT line, when the classifier runs, then the result is `candidate:teardown` and the exit is not 0.
+- **unit.** Given an F record with gateway `[]`, when the classifier runs, then the result is not `f2-gateway-never-delivered`.
 
 ## Success Metrics
 
-The tenant-integration gate fails this suite only when a non-transient error escapes the fourth attempt. An empty F2 gateway list names `never-reached` or `incomplete-headers` instead of an inconclusive teardown.
+The tenant-integration gate fails this suite when a third SQLSTATE 40P01 escapes, and on any other error at the first escape. An empty F2 gateway list names `f2-gateway-never-delivered` and does not pass.
 
 ## Dependencies & Risks
 
-- Replay can hide a deterministic self-deadlock. The file has no single-session cycle: the second client uses `pg_try_advisory_xact_lock` and does not wait. Three failures stay red.
-- A slice taken before the flush would report `never-reached` for a header that was still in a buffer. Guard 2 row 4 exists for that order.
-- A slice taken before the drain reports `never-reached` for bytes still in the buffer. Guard 2 row 4 exists for that order.
-- ADR-278 is not edited. Its 2026-11-29 teardown note is history. The unit fixture with `never-reached` is what refuses reading a marked empty list as that re-run.
+- Replay can hide a deterministic self-deadlock. The file has no single-session cycle: the second client uses `pg_try_advisory_xact_lock` and does not wait. Three 40P01 failures stay red. Precedent for a lock is the existing `lock table public.legal_acceptance in share row exclusive mode` before `disable trigger`. That precedent is not copied onto the migration-184 body: the ruling rejected it because a lock in this file does not bind another ref, and those cases still upgrade to `ACCESS EXCLUSIVE`.
+- Reordering the verdict preconditions so teardown runs first would name an empty F2 list `candidate:teardown`. Guard 2 row 4 exists for that order.
+- ADR-278 is not edited. Its 2026-11-29 teardown note is history. The unit fixture with `f2-gateway-never-delivered` is what refuses reading an empty F2 list as that re-run.
 
 ## References & Research
 
