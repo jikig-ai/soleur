@@ -824,40 +824,40 @@ must fail naming the pair, so the floor check is shown to redden without a one-t
 
 ## Acceptance Criteria
 
-- [ ] `git grep -n -e 'DANGER' -e 'DANGER_ROLE' -- apps/keyward/bin/keyward-custody-audit.sh` prints nothing, and `git grep -n -i 'case-insensitiv' -- apps/keyward/bin/keyward-custody-audit.sh apps/keyward/README.md` prints nothing.
-- [ ] A held-but-unlisted unknown name on each holder site (token policy, disabled token, expired token, allowed token, member role, member policy, custodian member's policy, user-group policy, deny policy) exits 2, and stderr names it with its namespace.
-- [ ] An unheld unknown name in each of the two name listings exits 2.
-- [ ] Two unknown names in one run are both printed; the same unknown on three holders prints one line listing all three sources, the allowed one marked `(allowed)`.
-- [ ] An unknown name beside a flagged holder exits 2, prints `no holder verdict rendered`, and no `FLAG`, stale or summary line.
-- [ ] An allowed token whose only group is unknown reports `unclassified`, not `names not parsed`; an absent allowed token id beside an unknown name reports the absent id.
-- [ ] A case variant of a classified name (for example `workers scripts write`) exits 2 as `unclassified`.
-- [ ] A holder name `Workers` exits 2; an unknown resource-group name on a member and a user-group policy exits 0.
-- [ ] `Workers Tail Read`, `Observability Write`, `Workers Observability Write`, `Logs Write`, `Snippets Write`, and the group `Workers Editor` each flag a non-allowed token holder (exit 1); the role `Workers Editor` flags a member (exit 1).
-- [ ] A token holding exactly `Workers Scripts Read` and `Pages Read` is not flagged; a member with `Minimal Account Access` is not flagged.
-- [ ] A file that fails the audit's check (invalid JSON, missing `roles`, non-array class, number or empty-string element, overlap in either namespace) exits exactly 2 and the fake `curl` log stays empty; the file absent in live mode exits 2 naming the path.
-- [ ] The CI canonical-form row fails on an unsorted array, a duplicate, an extra top-level key, or an empty `source`, and passes on the committed file.
-- [ ] Unset `CF_ACCOUNT_ID`, and unset `CF_AUDIT_TOKEN` in live mode, each exit exactly 2; a name listing body that is not JSON exits exactly 2.
-- [ ] `fetch_one` exits 2 (partial report) on `success:false`, `total_pages: 2`, `page: 2`, `total_count` unequal to its length, or `count` unequal to its length; an empty listing in either name listing exits 2.
-- [ ] A full `iam/permission_groups` page without `total_pages` exits 2 and prints the `seen:` shape.
-- [ ] A refusal (curl exit 22, error 9109) on each name listing exits 2 with `partial report`, the endpoint, `9109` and the mint-group remedy, and still prints an unknown name carried by the other listing; with every other name classified it still exits 2 with `no holder verdict rendered` and no `scanned` line; stderr never contains the token.
-- [ ] A non-object or null listing item, and a holder policy with `permission_groups: null` or `[null]`, each exit 2.
-- [ ] `KEYWARD_AUDIT_FIXTURE_DIR` and `CF_AUDIT_TOKEN` both set exits 2.
-- [ ] The CI canonical-form row also fails on a duplicate key, a two-value file, and a non-printable-ASCII name; an unknown name with a non-ASCII code point prints `(non-ASCII)`.
-- [ ] One exact name listed twice under two ids exits 0.
-- [ ] A stale entry prints one `stale permission_groups:` line after the `FLAG` lines and leaves the exit code unchanged (rows at exit 0 and exit 1).
-- [ ] The live path calls `tokens/permission_groups` exactly once with no query string (exact-URL count in the fake's log equals 1), serves it more than 50 entries without `result_info`, and the audit does not exit 2 for it.
-- [ ] The floor check finds every floor pair in `custody` of its namespace and asserts the array's fixed length.
-- [ ] The real-file row generates its listings from the committed file and exits 0 with `stale=0`; appending a made-up name to `permission_groups.custody` in a copy keeps it at exit 0, so a classification PR needs no change outside the JSON file.
-- [ ] The production file contains no placeholder name used only by tests (`Analytics` as a permission group, `Domain DNS`), and its `source` contains `developers.cloudflare.com` and no 32-hex account id.
-- [ ] `EXPECTED=` equals the new passing-row count, sits directly above its `if`, and `bash scripts/guard-vacuity-floor.test.sh` passes.
-- [ ] `admin-cli.test.js`'s exit-2 row asserts the prefix `custody audit exit 2: it could not measure custody`, `keyward-custody-names.json` and `keyward-revoke.js`; an exit-127 row asserts `custody audit exit 127: it could not measure custody`; the suite passes.
-- [ ] ADR-341 principle 5 contains "Unknown permission-group or role names fail closed (exit 2)."; the amendment and the `amended_by` entry exist.
-- [ ] README `## Custody` describes the three-way classification, the file, exact matching, exit 2 for unknown names, the stale line, the fast-unblock rule, and both emergency branches (`lock --lock-key` for suspected compromise; the custody-only classification in the fix PR for a blocked fix).
-- [ ] README states the enrollment and slice C precondition (a deploy's audit exits 0).
-- [ ] Every group in `keyward-mint.js` `SHAPES` and the watch token's groups in `apps/keyward/infra/tokens.tf`, read from those files at test time, are classified; the control copy with a renamed group fails. (Amended at review, DS-1: the earlier "`* Read` in `safe`" rule contradicted the custody reads that T5 and T8 put in custody, such as Logs Read and Workers Tail Read.)
-- [ ] `.github/CODEOWNERS` has the row for `keyward-custody-names.json`.
-- [ ] `bash plugins/soleur/test/c4-count-parity.test.sh` passes; no `.c4` file changes.
-- [ ] No deploy, mint, revoke or read of any Cloudflare account is performed by this work (O1 and O3 untouched).
+- [x] `git grep -n -e 'DANGER' -e 'DANGER_ROLE' -- apps/keyward/bin/keyward-custody-audit.sh` prints nothing, and `git grep -n -i 'case-insensitiv' -- apps/keyward/bin/keyward-custody-audit.sh apps/keyward/README.md` prints nothing.
+- [x] A held-but-unlisted unknown name on each holder site (token policy, disabled token, expired token, allowed token, member role, member policy, custodian member's policy, user-group policy, deny policy) exits 2, and stderr names it with its namespace.
+- [x] An unheld unknown name in each of the two name listings exits 2.
+- [x] Two unknown names in one run are both printed; the same unknown on three holders prints one line listing all three sources, the allowed one marked `(allowed)`.
+- [x] An unknown name beside a flagged holder exits 2, prints `no holder verdict rendered`, and no `FLAG`, stale or summary line.
+- [x] An allowed token whose only group is unknown reports `unclassified`, not `names not parsed`; an absent allowed token id beside an unknown name reports the absent id.
+- [x] A case variant of a classified name (for example `workers scripts write`) exits 2 as `unclassified`.
+- [x] A holder name `Workers` exits 2; an unknown resource-group name on a member and a user-group policy exits 0.
+- [x] `Workers Tail Read`, `Observability Write`, `Workers Observability Write`, `Logs Write`, `Snippets Write`, and the group `Workers Editor` each flag a non-allowed token holder (exit 1); the role `Workers Editor` flags a member (exit 1).
+- [x] A token holding exactly `Workers Scripts Read` and `Pages Read` is not flagged; a member with `Minimal Account Access` is not flagged.
+- [x] A file that fails the audit's check (invalid JSON, missing `roles`, non-array class, number or empty-string element, overlap in either namespace) exits exactly 2 and the fake `curl` log stays empty; the file absent in live mode exits 2 naming the path.
+- [x] The CI canonical-form row fails on an unsorted array, a duplicate, an extra top-level key, or an empty `source`, and passes on the committed file.
+- [x] Unset `CF_ACCOUNT_ID`, and unset `CF_AUDIT_TOKEN` in live mode, each exit exactly 2; a name listing body that is not JSON exits exactly 2.
+- [x] `fetch_one` exits 2 (partial report) on `success:false`, `total_pages: 2`, `page: 2`, `total_count` unequal to its length, or `count` unequal to its length; an empty listing in either name listing exits 2.
+- [x] A full `iam/permission_groups` page without `total_pages` exits 2 and prints the `seen:` shape.
+- [x] A refusal (curl exit 22, error 9109) on each name listing exits 2 with `partial report`, the endpoint, `9109` and the mint-group remedy, and still prints an unknown name carried by the other listing; with every other name classified it still exits 2 with `no holder verdict rendered` and no `scanned` line; stderr never contains the token.
+- [x] A non-object or null listing item, and a holder policy with `permission_groups: null` or `[null]`, each exit 2.
+- [x] `KEYWARD_AUDIT_FIXTURE_DIR` and `CF_AUDIT_TOKEN` both set exits 2.
+- [x] The CI canonical-form row also fails on a duplicate key, a two-value file, and a non-printable-ASCII name; an unknown name with a non-ASCII code point prints `(non-ASCII)`.
+- [x] One exact name listed twice under two ids exits 0.
+- [x] A stale entry prints one `stale permission_groups:` line after the `FLAG` lines and leaves the exit code unchanged (rows at exit 0 and exit 1).
+- [x] The live path calls `tokens/permission_groups` exactly once with no query string (exact-URL count in the fake's log equals 1), serves it more than 50 entries without `result_info`, and the audit does not exit 2 for it.
+- [x] The floor check finds every floor pair in `custody` of its namespace and asserts the array's fixed length.
+- [x] The real-file row generates its listings from the committed file and exits 0 with `stale=0`; appending a made-up name to `permission_groups.custody` in a copy keeps it at exit 0, so a classification PR needs no change outside the JSON file.
+- [x] The production file contains no name used only by tests, and its `source` contains `developers.cloudflare.com` and no 32-hex account id. (Amended at review, PAT-1 and RV2: `Domain DNS` and `Analytics` are real Cloudflare role names, so both are now in the file in both namespaces; they are no longer placeholders.)
+- [x] `EXPECTED=` equals the new passing-row count, sits directly above its `if`, and `bash scripts/guard-vacuity-floor.test.sh` passes.
+- [x] `admin-cli.test.js`'s exit-2 row asserts the prefix `custody audit exit 2: it could not measure custody`, `keyward-custody-names.json` and `keyward-revoke.js`; an exit-127 row asserts `custody audit exit 127: it could not measure custody`; the suite passes.
+- [x] ADR-341 principle 5 contains "Unknown permission-group or role names fail closed (exit 2)."; the amendment and the `amended_by` entry exist.
+- [x] README `## Custody` describes the three-way classification, the file, exact matching, exit 2 for unknown names, the stale line, the fast-unblock rule, and both emergency branches (`lock --lock-key` for suspected compromise; the custody-only classification in the fix PR for a blocked fix).
+- [x] README states the enrollment and slice C precondition (a deploy's audit exits 0).
+- [x] Every group in `keyward-mint.js` `SHAPES` and the watch token's groups in `apps/keyward/infra/tokens.tf`, read from those files at test time, are classified; the control copy with a renamed group fails. (Amended at review, DS-1: the earlier "`* Read` in `safe`" rule contradicted the custody reads that T5 and T8 put in custody, such as Logs Read and Workers Tail Read.)
+- [x] `.github/CODEOWNERS` has the row for `keyward-custody-names.json`.
+- [x] `bash plugins/soleur/test/c4-count-parity.test.sh` passes; no `.c4` file changes.
+- [x] No deploy, mint, revoke or read of any Cloudflare account is performed by this work (O1 and O3 untouched).
 
 ## Domain Review
 
