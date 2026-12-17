@@ -431,12 +431,35 @@ else
   fail "T18: warm=[${_o//$'\n'/|}]"
 fi
 
+# T19 — tab-separated invocation line (#14159): Pass 2 splits on both spaces and tabs
+# (`IFS=$' \t' read -ra`), so a tab-separated invocation (`bash<TAB>lib/dep.sh`) derives
+# `lib/dep.sh` AND a tab-bearing quoted regex on an invocation line does not arrive as a
+# single tab-contaminated probe operand that poisons _ADC_REC_BAD=1.
+cases=$((cases + 1))
+FX3="$TESTROOT/fx3"
+assert_fixture_dir "$FX3"
+mkdir -p "$FX3/scripts/lib" "$FX3/lib"
+git -C "$FX3" init -q
+for _cf in scripts/test-all.sh scripts/lib/test-affected-paths.sh scripts/lib/test-relevance-paths.sh scripts/lib/test-affected-derive-cache.sh; do
+  printf 'marker v1\n' > "$FX3/$_cf"
+done
+printf 'bash\tlib/dep.sh\nbash -c '\''grep -q "^find\t/proc\t.*\t-lname\t/dev/dm-3\t" /dev/null'\''\n' > "$FX3/tab-suite.test.sh"
+: > "$FX3/lib/dep.sh"
+_t19a="$(cache_run "$FX3" "_affected_classify_cached tabsuite bash tab-suite.test.sh; printf 'BAD=%d\n' \"\${_ADC_REC_BAD:-0}\"; $_SNAP" 2>/dev/null)"
+_t19b="$(cache_run "$FX3" "_affected_classify_cached tabsuite bash tab-suite.test.sh; $_SNAP" 2>/dev/null)"
+if grep -q '^BAD=0$' <<<"$_t19a" && grep -q 'lib/dep\.sh' <<<"$_t19a" \
+   && grep -q '^H=1 M=0 D=0$' <<<"$_t19b" && grep -q 'lib/dep\.sh' <<<"$_t19b"; then
+  pass "T19: tab-separated invocation derives edge without poisoning _ADC_REC_BAD and hits cache on 2nd call"
+else
+  fail "T19: cold=[${_t19a//$'\n'/|}] warm=[${_t19b//$'\n'/|}]"
+fi
+
 echo
 if (( PASS + FAIL != cases )); then
   echo "[FATAL] verdict mismatch: PASS($PASS)+FAIL($FAIL) != cases($cases) — a row was skipped" >&2
   exit 2
 fi
-MIN_CASES=19
+MIN_CASES=20
 if (( cases < MIN_CASES )); then
   echo "[FATAL] only $cases cases ran — below the $MIN_CASES floor" >&2
   exit 2

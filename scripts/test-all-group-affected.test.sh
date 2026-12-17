@@ -149,19 +149,96 @@ fi
 echo ""
 echo "--- Part B: the alias behaves like --affected ---"
 
+# Build a trimmed Part-B sandbox copy of $TARGET (#14159) spanning all four
+# classification classes (always_on, edge:declared, edge:derived, edge:consumed)
+# with an isolated $TMP/adc-cache/$_ADC_SCHEMA derive cache enabled ONLY when
+# TARGET is the canonical unmodified runner (CTO ruling T4). Copy + patch runs
+# inside python3 so fixture-relative-assert stays at 0 rows.
+SB_B="$TMP/sb-b"
+_B_CAN_CACHE=0
+if [[ "$TARGET" == "$REPO_ROOT/scripts/test-all.sh" ]]; then
+  _B_CAN_CACHE=1
+fi
+python3 - "$TARGET" "$REPO_ROOT" "$SB_B" "$TMP" "$_B_CAN_CACHE" <<'PY' || exit 2
+import os, shlex, shutil, sys
+
+target, repo_root, sb_b, tmp_root, can_cache = sys.argv[1:6]
+lib_dir = os.path.join(sb_b, "lib")
+os.makedirs(lib_dir, exist_ok=True)
+
+for lib_name in (
+    "repo-write-boundary.sh",
+    "test-relevance-paths.sh",
+    "test-affected-paths.sh",
+    "affected-glob.sh",
+):
+    shutil.copy2(
+        os.path.join(repo_root, "scripts", "lib", lib_name),
+        os.path.join(lib_dir, lib_name),
+    )
+
+if can_cache == "1":
+    cache_src = os.path.join(repo_root, "scripts", "lib", "test-affected-derive-cache.sh")
+    cs = open(cache_src, encoding="utf-8").read()
+    old_dir = '_ADC_DIR="$_r/.soleur/cache/affected-derive/$_ADC_SCHEMA"'
+    new_dir = f'_ADC_DIR={shlex.quote(tmp_root + "/adc-cache")}"/$_ADC_SCHEMA"'
+    assert cs.count(old_dir) == 1, f"expected 1 _ADC_DIR anchor, found {cs.count(old_dir)}"
+    cs = cs.replace(old_dir, new_dir, 1)
+    old_chmod = 'chmod 700 "$_ADC_ROOT/.soleur" "$_ADC_ROOT/.soleur/cache" "${_ADC_DIR%/*}" "$_ADC_DIR"'
+    new_chmod = 'chmod 700 "${_ADC_DIR%/*}" "$_ADC_DIR"'
+    assert cs.count(old_chmod) == 1, f"expected 1 chmod anchor, found {cs.count(old_chmod)}"
+    cs = cs.replace(old_chmod, new_chmod, 1)
+    open(os.path.join(lib_dir, "test-affected-derive-cache.sh"), "w", encoding="utf-8").write(cs)
+
+s = open(target, encoding="utf-8").read()
+head = 'run_suite() {\n  local label="$1"; shift\n'
+assert s.count(head) == 1, f"expected 1 run_suite head, found {s.count(head)}"
+trim = '''  # SANDBOX Part B keep-list (#14159): 8 representative suites across all 4 classes
+  # (always_on, edge:declared, edge:derived, edge:consumed — apps/web-platform
+  # [repo-wide+component] is ungated in test-all.sh so edge:consumed always emits).
+  case "$label" in
+    scripts/lint-guard-contract|scripts/lint-dual-lockfile|\\
+    tests/scripts/lint-rule-ids|plugins/soleur|\\
+    scripts/test-affected-kb-consumers|test/x-community|\\
+    scripts/lint-workflow-install-sites|"apps/web-platform [repo-wide+component]") : ;;
+    *) return 0 ;;
+  esac
+'''
+s = s.replace(head, head + trim, 1)
+runner_out = os.path.join(sb_b, "runner.sh")
+open(runner_out, "w", encoding="utf-8").write(s)
+os.chmod(runner_out, 0o755)
+PY
+
 # B1 — selection parity: --print-selection under the alias is BYTE-IDENTICAL to
 # the flag spelling on the same pathset (stdout only; stderr telemetry may
-# legitimately differ — derive-cache hits depend on call order).
+# legitimately differ — derive-cache hits depend on call order). Also pin that
+# all 4 classification classes emit and the sandbox cache lib respects CTO T4.
 P1=plugins/soleur/skills/ship/SKILL.md
-env -u CI bash "$TARGET" --print-selection --paths="$P1" > "$TMP/decl-p1.out" 2>/dev/null
+( cd "$REPO_ROOT" && env -u CI -u SOLEUR_AFFECTED_DERIVE_CACHE \
+    SOLEUR_DISABLE_SESSION_STATE=1 SOLEUR_AFFECTED_DERIVE_CACHE="$_B_CAN_CACHE" \
+    bash "$SB_B/runner.sh" --print-selection --paths="$P1" ) > "$TMP/decl-p1.out" 2>/dev/null
 DRC1=$?
-env -u CI TEST_GROUP=affected bash "$TARGET" --print-selection --paths="$P1" > "$TMP/tg-p1.out" 2>/dev/null
+( cd "$REPO_ROOT" && env -u CI -u SOLEUR_AFFECTED_DERIVE_CACHE \
+    SOLEUR_DISABLE_SESSION_STATE=1 SOLEUR_AFFECTED_DERIVE_CACHE="$_B_CAN_CACHE" \
+    TEST_GROUP=affected bash "$SB_B/runner.sh" --print-selection --paths="$P1" ) > "$TMP/tg-p1.out" 2>/dev/null
 TRC1=$?
-if [[ "$DRC1" == 0 && "$TRC1" == 0 ]] && cmp -s "$TMP/decl-p1.out" "$TMP/tg-p1.out" \
-   && grep -q 'AFFECTED_SELECTED' "$TMP/tg-p1.out"; then
-  pass "B1 — alias --print-selection is byte-identical to --affected's ($(grep -c AFFECTED_SELECTED "$TMP/tg-p1.out") rows)"
+_b1_cache_ok=0
+if (( _B_CAN_CACHE == 1 )); then
+  [[ -f "$SB_B/lib/test-affected-derive-cache.sh" ]] \
+    && ! grep -qE '^[[:space:]]*[^#]*\.soleur' "$SB_B/lib/test-affected-derive-cache.sh" && _b1_cache_ok=1
 else
-  fail "B1 — alias selection output diverges (rc=$DRC1/$TRC1)"; diff "$TMP/decl-p1.out" "$TMP/tg-p1.out" | head -10
+  [[ ! -f "$SB_B/lib/test-affected-derive-cache.sh" ]] && _b1_cache_ok=1
+fi
+if [[ "$DRC1" == 0 && "$TRC1" == 0 && "$_b1_cache_ok" == 1 ]] \
+   && cmp -s "$TMP/decl-p1.out" "$TMP/tg-p1.out" \
+   && grep -qF $'\talways_on\t' "$TMP/tg-p1.out" \
+   && grep -qF $'\tedge:declared\t' "$TMP/tg-p1.out" \
+   && grep -qF $'\tedge:derived\t' "$TMP/tg-p1.out" \
+   && grep -qF $'\tedge:consumed\t' "$TMP/tg-p1.out"; then
+  pass "B1 — alias --print-selection is byte-identical to --affected's ($(grep -c AFFECTED_SELECTED "$TMP/tg-p1.out") rows, all 4 classes, cache isolated)"
+else
+  fail "B1 — alias selection output diverges or missing class/cache guard (rc=$DRC1/$TRC1 cache_ok=$_b1_cache_ok)"; diff "$TMP/decl-p1.out" "$TMP/tg-p1.out" | head -10
 fi
 
 # B2 — the surviving selector's contract on fixture diffs: an edge-class suite
@@ -169,8 +246,12 @@ fi
 # always-on floor selects on both (the census backstop that outlived the fold).
 P_IRREL='knowledge-base/support/community/2026-10-26-digest.md'
 P_SUBJ='scripts/lint-rule-ids.py'
-env -u CI bash "$TARGET" --print-selection --paths="$P_IRREL" > "$TMP/irrel.out" 2>/dev/null
-env -u CI bash "$TARGET" --print-selection --paths="$P_SUBJ" > "$TMP/subj.out" 2>/dev/null
+( cd "$REPO_ROOT" && env -u CI -u SOLEUR_AFFECTED_DERIVE_CACHE \
+    SOLEUR_DISABLE_SESSION_STATE=1 SOLEUR_AFFECTED_DERIVE_CACHE="$_B_CAN_CACHE" \
+    bash "$SB_B/runner.sh" --print-selection --paths="$P_IRREL" ) > "$TMP/irrel.out" 2>/dev/null
+( cd "$REPO_ROOT" && env -u CI -u SOLEUR_AFFECTED_DERIVE_CACHE \
+    SOLEUR_DISABLE_SESSION_STATE=1 SOLEUR_AFFECTED_DERIVE_CACHE="$_B_CAN_CACHE" \
+    bash "$SB_B/runner.sh" --print-selection --paths="$P_SUBJ" ) > "$TMP/subj.out" 2>/dev/null
 _row() { grep -P "^AFFECTED_SELECTED\t$1\t" "$2" | cut -f3; }
 if [[ "$(_row 'tests/scripts/lint-rule-ids' "$TMP/irrel.out")" == "0" ]]; then
   pass "B2 — edge suite declines on a known-irrelevant diff"
@@ -204,7 +285,9 @@ else
 fi
 # ...while the non-contradictory spellings compose: positional `affected` and
 # --print-selection both work under the alias.
-env -u CI bash "$TARGET" --print-selection --paths="$P1" affected > "$TMP/pos-p1.out" 2>/dev/null; RC=$?
+( cd "$REPO_ROOT" && env -u CI -u SOLEUR_AFFECTED_DERIVE_CACHE \
+    SOLEUR_DISABLE_SESSION_STATE=1 SOLEUR_AFFECTED_DERIVE_CACHE="$_B_CAN_CACHE" \
+    bash "$SB_B/runner.sh" --print-selection --paths="$P1" affected ) > "$TMP/pos-p1.out" 2>/dev/null; RC=$?
 if [[ "$RC" == "0" ]] && cmp -s "$TMP/pos-p1.out" "$TMP/tg-p1.out"; then
   pass "B3 — positional 'affected' + --print-selection selects identically"
 else

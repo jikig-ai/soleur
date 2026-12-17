@@ -1837,6 +1837,72 @@ if [[ -z "$_g13_gaps" && "$_g13_both" -gt 0 && -n "$(_gak_dispatch_gaps _g13_dec
 else
   FAIL=$((FAIL + 1)); echo "  FAIL: 7.13 dispatch gaps: [${_g13_gaps}] (both-site rows: $_g13_both)"
 fi
+# ADR-350 (Wave 3B PR 1): optional CUSTOMER_GITHUB_APP_PRIVATE_KEY overlay from soleur-github-app/prd.
+# Fires ONLY when numeric CUSTOMER_GITHUB_APP_ID is present in prd env-file (so existing Guard-7 scenarios
+# stay at 1 isolated fetch and intact prd.env); strips any soleur/prd-planted CUSTOMER_GITHUB_APP_PRIVATE_KEY
+# on unprovisioned/failed paths. Tested on BOTH ci-deploy.sh and soleur-host-bootstrap.sh.
+GAK_CUST_KEY="$(_gak_pem cust)"
+GAK_CUST_PLANTED="PLANTED_PRD_CUSTOMER_KEY_MUST_NOT_SURVIVE"
+{ cat "$GAK_FIX/prd.env"; printf 'CUSTOMER_GITHUB_APP_ID=54321\nCUSTOMER_GITHUB_APP_PRIVATE_KEY=%s\n' "$GAK_CUST_PLANTED"; } > "$GAK_FIX/prd-cust.env"
+{ cat "$GAK_FIX/prd.env"; printf 'CUSTOMER_GITHUB_APP_PRIVATE_KEY=%s\n' "$GAK_CUST_PLANTED"; } > "$GAK_FIX/prd-cust-unprov.env"
+printf 'CUSTOMER_GITHUB_APP_PRIVATE_KEY=%s\n' "$GAK_CUST_KEY" > "$GAK_FIX/cust-app.env"
+
+for _csite in $GAK_BOTH; do
+  TOTAL=$((TOTAL + 1))
+  _cd="$(mktemp -d)"
+  if [[ "$_csite" == ci ]]; then
+    gak_run_ci "$_cd" yes "$GAK_FIX/prd-cust.env" "$DEPLOY_SCRIPT" "export MOCK_GAK_CUST_BODY='$GAK_FIX/cust-app.env'"
+  else
+    gak_run_boot "$_cd" yes "$GAK_FIX/prd-cust.env" "$GAK_BOOT" "export MOCK_GAK_CUST_BODY='$GAK_FIX/cust-app.env'"
+  fi
+  _c_env="$(grep -m1 '^CUSTOMER_GITHUB_APP_PRIVATE_KEY=' "$_cd/envfile.soleur-web-platform" 2>/dev/null | cut -d= -f2- || true)"
+  _c_ops="$(_gak_keyval "$_cd" soleur-web-platform)"
+  _c_call_ok=no; grep -qxF "project=soleur-github-app config=prd secret=CUSTOMER_GITHUB_APP_PRIVATE_KEY token=$GAK_TOKEN" "$_cd/calls.log" 2>/dev/null && _c_call_ok=yes
+  if [[ "$_c_env" == "$GAK_CUST_KEY" && "$_c_ops" == "$GAK_ISO_KEY" && "$_c_call_ok" == yes ]] && ! grep -qF "$GAK_CUST_PLANTED" "$_cd/envfile.soleur-web-platform"; then
+    PASS=$((PASS + 1)); echo "  PASS: 7.c1/$_csite CUSTOMER_GITHUB_APP_ID present overlays CUSTOMER_GITHUB_APP_PRIVATE_KEY from soleur-github-app/prd (with exact app token, overwriting any prd decoy) without disturbing ops key (ADR-350)"
+  else
+    FAIL=$((FAIL + 1)); echo "  FAIL: 7.c1/$_csite customer overlay (got_cust='${_c_env:0:40}' ops_ok=$([[ "$_c_ops" == "$GAK_ISO_KEY" ]] && echo yes || echo no) call_ok=$_c_call_ok)"
+  fi
+  rm -rf "$_cd"
+
+  TOTAL=$((TOTAL + 1))
+  _cd="$(mktemp -d)"
+  if [[ "$_csite" == ci ]]; then
+    gak_run_ci "$_cd" yes "$GAK_FIX/prd-cust.env" "$DEPLOY_SCRIPT" "export MOCK_GAK_CUST_FAIL=1"
+    _c_err_seen=no; grep -q 'customer_fetch_failed' "$_cd/logger.txt" 2>/dev/null && _c_err_seen=yes
+  else
+    gak_run_boot "$_cd" yes "$GAK_FIX/prd-cust.env" "$GAK_BOOT" "export MOCK_GAK_CUST_FAIL=1"
+    _c_err_seen=no; grep -q 'customer_fetch_failed' "$_cd/logger.txt" "$_cd/emits.txt" 2>/dev/null && _c_err_seen=yes
+  fi
+  _c_ops="$(_gak_keyval "$_cd" soleur-web-platform)"
+  _c_stripped=yes; grep -q '^CUSTOMER_GITHUB_APP_PRIVATE_KEY=' "$_cd/envfile.soleur-web-platform" 2>/dev/null && _c_stripped=no
+  _c_no_stderr=yes; grep -qF "$GAK_STDERR_CANARY" "$_cd/logger.txt" "$_cd/sentry.txt" 2>/dev/null && _c_no_stderr=no
+  if [[ "$_c_ops" == "$GAK_ISO_KEY" && "$_c_err_seen" == yes && "$_c_stripped" == yes && "$_c_no_stderr" == yes ]]; then
+    PASS=$((PASS + 1)); echo "  PASS: 7.c2/$_csite customer key Doppler failure emits customer_fetch_failed (no stderr leak), strips any prd decoy, and keeps ops key intact (ADR-350)"
+  else
+    FAIL=$((FAIL + 1)); echo "  FAIL: 7.c2/$_csite customer failure degradation (ops_ok=$([[ "$_c_ops" == "$GAK_ISO_KEY" ]] && echo yes || echo no) err_seen=$_c_err_seen stripped=$_c_stripped no_stderr=$_c_no_stderr)"
+  fi
+  rm -rf "$_cd"
+
+  TOTAL=$((TOTAL + 1))
+  _cd="$(mktemp -d)"
+  if [[ "$_csite" == ci ]]; then
+    gak_run_ci "$_cd" yes "$GAK_FIX/prd-cust-unprov.env" "$DEPLOY_SCRIPT" ""
+  else
+    gak_run_boot "$_cd" yes "$GAK_FIX/prd-cust-unprov.env" "$GAK_BOOT" ""
+  fi
+  _c_ops="$(_gak_keyval "$_cd" soleur-web-platform)"
+  _c_stripped=yes; grep -q '^CUSTOMER_GITHUB_APP_PRIVATE_KEY=' "$_cd/envfile.soleur-web-platform" 2>/dev/null && _c_stripped=no
+  _c_calls="$(grep -c 'secret=CUSTOMER_GITHUB_APP_PRIVATE_KEY' "$_cd/calls.log" 2>/dev/null || true)"
+  if [[ "$_c_ops" == "$GAK_ISO_KEY" && "$_c_stripped" == yes && "$_c_calls" == 0 ]]; then
+    PASS=$((PASS + 1)); echo "  PASS: 7.c3/$_csite unprovisioned host makes 0 customer Doppler calls and strips any soleur/prd-planted customer key (ADR-350)"
+  else
+    FAIL=$((FAIL + 1)); echo "  FAIL: 7.c3/$_csite unprovisioned strip (ops_ok=$([[ "$_c_ops" == "$GAK_ISO_KEY" ]] && echo yes || echo no) stripped=$_c_stripped calls=$_c_calls)"
+  fi
+  rm -rf "$_cd"
+done
+unset GAK_CUST_KEY GAK_CUST_PLANTED _csite _cd _c_env _c_ops _c_err_seen _c_call_ok _c_stripped _c_no_stderr _c_calls
+
 rm -rf "$GAK_FIX"
 unset GAK_PRD_KEY GAK_ISO_KEY GAK_RETIRED_KEY GAK_ISO_MARK GAK_PRD_MARK
 
