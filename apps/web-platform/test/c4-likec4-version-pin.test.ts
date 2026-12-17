@@ -311,7 +311,7 @@ function checkImageStructure(dockerfile: string, ci: string): string[] {
   // SENTRY_AUTH_TOKEN build ARGs, which a stage inheriting from it would carry.
   if (!NODE_DIGEST_FROM.test(cliTools.from)) {
     violations.push(
-      `Dockerfile: \`cli-tools\` must be FROM the pinned node base digest (never builder), found FROM ${cliTools.from}. Expected: mirror.gcr.io/library/node:<tag>@sha256:<64hex>. Fix: restore the mirror.gcr.io/library/ prefix; do not loosen this test. Rotation: knowledge-base/engineering/operations/runbooks/build-image-pin-rotation.md`,
+      `Dockerfile: \`cli-tools\` must be FROM the pinned node base digest (never builder), found FROM ${cliTools.from}. Expected: mirror.gcr.io/library/node:<tag>@sha256:<64hex>. Fix: make it a FROM of the mirror-pinned node base (the mirror.gcr.io/library/ prefix, a tag, and an @sha256 digest), the same reference as \`deps\`; do not loosen this test. Rotation: knowledge-base/engineering/operations/runbooks/build-image-pin-rotation.md`,
     );
   } else if (cliTools.from !== stages[0].from) {
     // runner inherits its node runtime from cli-tools, so a base bumped only in `deps` would ship unnoticed.

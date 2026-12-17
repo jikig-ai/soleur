@@ -19,6 +19,31 @@ const TRIXIE_PIN_RE = /^mirror\.gcr\.io\/library\/node:24-trixie-slim@sha256:[0-
 // image to pin; it is admitted only under this exact alias, and nothing may descend from it.
 const NAMED_CONTEXT_PLACEHOLDER = { image: "scratch", alias: "egress-injector" } as const;
 
+const PIN_ROTATION_RUNBOOK = "knowledge-base/engineering/operations/runbooks/build-image-pin-rotation.md";
+
+// Names which part of an external base reference misses TRIXIE_PIN_RE, each with its own Fix (AN-3).
+// Parts: "registry prefix" (repository), "tag", "digest". Returns [] only when the reference matches.
+function nodePinMismatches(ref: string): string[] {
+  const at = ref.indexOf("@");
+  const base = at === -1 ? ref : ref.slice(0, at);
+  const digest = at === -1 ? "" : ref.slice(at + 1);
+  const colon = base.lastIndexOf(":");
+  const hasTag = colon > base.lastIndexOf("/");
+  const repo = hasTag ? base.slice(0, colon) : base;
+  const tag = hasTag ? base.slice(colon + 1) : "";
+  const out: string[] = [];
+  if (repo !== "mirror.gcr.io/library/node") {
+    out.push(`registry prefix mismatch: repository '${repo}' is not 'mirror.gcr.io/library/node'. Fix: restore the mirror.gcr.io/library/ prefix; do not loosen this test`);
+  }
+  if (tag !== "24-trixie-slim") {
+    out.push(`tag mismatch: tag '${tag || "(none)"}' is not '24-trixie-slim'. Fix: restore the 24-trixie-slim tag; on an intentional Node major or distro bump, change TRIXIE_PIN_RE and its sibling pin readers together`);
+  }
+  if (!/^sha256:[0-9a-f]{64}$/.test(digest)) {
+    out.push(`digest mismatch: '${digest ? `@${digest}` : "(none)"}' is not '@sha256:<64 lowercase hex>'. Fix: pin the image by its manifest-list digest`);
+  }
+  return out;
+}
+
 function stripCommentsAndJoinContinuations(src: string): string {
   return src.replace(/^\s*#.*$/gm, "").replace(/\\\n\s*/g, " ");
 }
@@ -69,7 +94,7 @@ function checkBaseImageCensus(src: string): BaseImageCheckResult {
       if (!TRIXIE_PIN_RE.test(st.image)) {
         return {
           ok: false,
-          reason: `external base image '${st.image}' is not a digest-pinned mirror.gcr.io/library/node:24-trixie-slim image. Fix: restore the mirror.gcr.io/library/ prefix; do not loosen this test. Rotation: knowledge-base/engineering/operations/runbooks/build-image-pin-rotation.md`,
+          reason: `external base image '${st.image}' is not a digest-pinned mirror.gcr.io/library/node:24-trixie-slim image. ${nodePinMismatches(st.image).join(". ")}. Rotation: ${PIN_ROTATION_RUNBOOK}`,
           digests: externalRefs,
         };
       }
@@ -116,6 +141,67 @@ function checkBaseImageCensus(src: string): BaseImageCheckResult {
     };
   }
   return { ok: true, digests: unique };
+}
+
+interface HiddenPullResult {
+  problems: string[];
+  stageRefs: number;
+}
+
+// A Dockerfile pulls images outside FROM lines too (#14288): a `# syntax=` parser directive makes BuildKit
+// pull its frontend from Docker Hub, and `COPY --from=<x>` or `RUN --mount=...,from=<x>` pulls <x> when it
+// names no stage. So: no parser directive, and every such <x> names an earlier `FROM ... AS <alias>` or an
+// earlier numeric stage index. Reads the raw text, so a directive is seen before comments would be stripped.
+function checkNoHiddenImagePulls(src: string): HiddenPullResult {
+  const raw = src.split("\n");
+  const problems: string[] = [];
+  raw.forEach((l, i) => {
+    if (/^\s*#\s*syntax\s*=/i.test(l)) {
+      problems.push(`line ${i + 1}: parser directive '${l.trim()}' makes BuildKit pull a frontend image from Docker Hub. Fix: delete it; the builder's built-in frontend parses this file`);
+    }
+  });
+  const declared = new Set<string>();
+  let stageCount = 0;
+  let stageRefs = 0;
+  for (let i = 0; i < raw.length; i++) {
+    if (/^\s*(#|$)/.test(raw[i])) continue;
+    const lineNo = i + 1;
+    let ins = raw[i];
+    while (/\\\s*$/.test(ins) && i + 1 < raw.length) {
+      i++;
+      if (/^\s*#/.test(raw[i])) continue;
+      ins = ins.replace(/\\\s*$/, " ") + raw[i];
+    }
+    if (/^\s*FROM\s/i.test(ins)) {
+      stageCount++;
+      const alias = /\sAS\s+(\S+)\s*$/i.exec(ins)?.[1];
+      if (alias) declared.add(alias.toLowerCase());
+      continue;
+    }
+    const flagged = /^\s*(?:COPY|RUN)\s+((?:--\S+\s+)*)/i.exec(ins);
+    if (!flagged) continue;
+    const refs: string[] = [];
+    for (const flag of flagged[1].split(/\s+/).filter(Boolean)) {
+      const copyFrom = /^--from=(.*)$/i.exec(flag);
+      if (copyFrom) refs.push(copyFrom[1]);
+      const mount = /^--mount=(.*)$/i.exec(flag);
+      if (mount) {
+        for (const opt of mount[1].split(",")) {
+          const m = /^from=(.*)$/i.exec(opt);
+          if (m) refs.push(m[1]);
+        }
+      }
+    }
+    for (const ref of refs) {
+      stageRefs++;
+      const name = ref.replace(/^["']|["']$/g, "").toLowerCase();
+      const earlierIndex = /^\d+$/.test(name) && Number(name) < stageCount - 1;
+      if (!declared.has(name) && !earlierIndex) {
+        problems.push(`line ${lineNo}: '${ins.trim().slice(0, 160)}' reads from '${ref}', which names no earlier FROM ... AS <alias> stage, so BuildKit pulls it as an image. Fix: add a mirror-pinned FROM stage for it and read from that alias`);
+      }
+    }
+  }
+  return { problems, stageRefs };
 }
 
 function extractPqcFloorRun(src: string): { body?: string; afterOpensshInstall: boolean } {
@@ -185,10 +271,10 @@ describe("Guard 1: Dockerfile base-image Trixie Node 24 digest pin census & fina
     expect(externalStages.length).toBeGreaterThanOrEqual(2);
   });
 
-  it("rejects Bookworm bare node:24-slim, node:22-slim, registry-qualified, ARG, lowercase, and non-runner final stages", () => {
+  it("rejects a mirror node:24-slim (Bookworm) tag, node:22-slim, registry-qualified, ARG, lowercase, and non-runner final stages", () => {
     const h = "a".repeat(64);
     const cases: Array<[string, string]> = [
-      ["bare node:24-slim", `FROM mirror.gcr.io/library/node:24-slim@sha256:${h} AS deps\nFROM deps AS runner\n`],
+      ["mirror node:24-slim (Bookworm tag)", `FROM mirror.gcr.io/library/node:24-slim@sha256:${h} AS deps\nFROM deps AS runner\n`],
       ["node:22-slim", `FROM mirror.gcr.io/library/node:22-slim@sha256:${h} AS deps\nFROM deps AS runner\n`],
       ["registry-qualified docker.io/library/node", `FROM docker.io/library/node:24-bookworm-slim@sha256:${h} AS runner\n`],
       ["ARG indirection FROM $BASE", `ARG BASE=node:22-slim\nFROM $BASE AS runner\n`],
@@ -231,17 +317,59 @@ describe("Guard 1: Dockerfile base-image Trixie Node 24 digest pin census & fina
   it("the cli-tools revert fixture differs from the real Dockerfile", () => {
     expect(revertCliTools).not.toBe(dockerfile);
   });
-  it.each<[string, string]>([
-    ["every stage reverts to bare Docker Hub", dockerfile.replace(BARE_PIN, "FROM $1 AS $2")],
-    ["explicit docker.io/library/ prefix", dockerfile.replace(BARE_PIN, "FROM docker.io/library/$1 AS $2")],
-    ["only cli-tools reverts (third external FROM)", revertCliTools],
-    ["tag-only mirror reference", `FROM mirror.gcr.io/library/node:24-trixie-slim AS deps\nFROM deps AS runner\n`],
-    ["unescaped-dot host mirrorXgcrXio", `FROM mirrorXgcrXio/library/node:24-trixie-slim@sha256:${"a".repeat(64)} AS deps\nFROM deps AS runner\n`],
-    ["mirror without library/", `FROM mirror.gcr.io/node:24-trixie-slim@sha256:${"a".repeat(64)} AS deps\nFROM deps AS runner\n`],
-  ])("rejects %s", (_label, src) => {
+  // The third column is the exact set of parts the reason must name as mismatched (AN-3): an agent told
+  // "restore the prefix" for a tag or digest fault is sent the wrong way.
+  type PinPart = "registry prefix" | "tag" | "digest";
+  it.each<[string, string, PinPart[]]>([
+    ["every stage reverts to bare Docker Hub", dockerfile.replace(BARE_PIN, "FROM $1 AS $2"), ["registry prefix"]],
+    ["explicit docker.io/library/ prefix", dockerfile.replace(BARE_PIN, "FROM docker.io/library/$1 AS $2"), ["registry prefix"]],
+    ["only cli-tools reverts (third external FROM)", revertCliTools, ["registry prefix"]],
+    ["tag-only mirror reference", `FROM mirror.gcr.io/library/node:24-trixie-slim AS deps\nFROM deps AS runner\n`, ["digest"]],
+    ["unescaped-dot host mirrorXgcrXio", `FROM mirrorXgcrXio/library/node:24-trixie-slim@sha256:${"a".repeat(64)} AS deps\nFROM deps AS runner\n`, ["registry prefix"]],
+    ["mirror without library/", `FROM mirror.gcr.io/node:24-trixie-slim@sha256:${"a".repeat(64)} AS deps\nFROM deps AS runner\n`, ["registry prefix"]],
+    ["a Node major bump on the mirror (node:26-trixie-slim)", `FROM mirror.gcr.io/library/node:26-trixie-slim@sha256:${"a".repeat(64)} AS deps\nFROM deps AS runner\n`, ["tag"]],
+    ["a 63-hex digest on the mirror", `FROM mirror.gcr.io/library/node:24-trixie-slim@sha256:${"a".repeat(63)} AS deps\nFROM deps AS runner\n`, ["digest"]],
+    ["ARG indirection FROM $BASE", `ARG BASE=node:22-slim\nFROM $BASE AS runner\n`, ["registry prefix", "tag", "digest"]],
+  ])("rejects %s, naming only the mismatched part", (_label, src, parts) => {
     const res = checkBaseImageCensus(src);
     expect(res.ok).toBe(false);
     expect(res.reason).toMatch(/is not a digest-pinned/);
+    const named = [...(res.reason ?? "").matchAll(/(registry prefix|tag|digest) mismatch:/g)].map((m) => m[1]);
+    expect(named.sort(), res.reason).toEqual([...parts].sort());
+    if (!parts.includes("registry prefix")) expect(res.reason).not.toMatch(/restore the mirror\.gcr\.io\/library\/ prefix/);
+  });
+
+  // #14288 (structural 4a-4c): an image pull can hide outside FROM lines. Guard the real Dockerfile directly.
+  it("the real Dockerfile has no parser directive and every COPY --from / RUN --mount from= names an earlier stage", () => {
+    const res = checkNoHiddenImagePulls(dockerfile);
+    expect(res.problems).toEqual([]);
+    // Anti-vacuity: the real file reads from stages (builder, egress-injector, egress-injector-verified).
+    expect(res.stageRefs).toBeGreaterThanOrEqual(3);
+  });
+  const atRunner = (insert: string) => dockerfile.replace(/^FROM cli-tools AS runner$/m, `FROM cli-tools AS runner\n${insert}`);
+  it.each<[string, string, RegExp]>([
+    ["a `# syntax=` parser directive at the top", `# syntax=docker/dockerfile:1\n${dockerfile}`, /^line 1: parser directive/],
+    ["a spaced, upper-case `#  SYNTAX = ` directive", `#  SYNTAX = docker/dockerfile:1.7\n${dockerfile}`, /^line 1: parser directive/],
+    ["COPY --from=<external image>", atRunner("COPY --from=alpine:3.20 /bin/busybox /usr/local/bin/"), /reads from 'alpine:3\.20'/],
+    ["lower-case copy --from=<bare image name>", atRunner("copy --chown=0:0 --from=busybox /bin/busybox /usr/local/bin/"), /reads from 'busybox'/],
+    ["RUN --mount=...,from=<external image>", atRunner("RUN --mount=type=bind,from=busybox,target=/bb true"), /reads from 'busybox'/],
+    ["COPY --from=<a stage declared later> (forward reference)", dockerfile.replace(/^FROM deps AS builder$/m, "FROM deps AS builder\nCOPY --from=runner /x /x"), /reads from 'runner'/],
+    ["COPY --from=<the current stage's own index>", dockerfile.replace(/^FROM deps AS builder$/m, "FROM deps AS builder\nCOPY --from=1 /x /x"), /reads from '1'/],
+  ])("the hidden-pull check reds on %s", (_label, src, why) => {
+    expect(src, "the mutation applied").not.toBe(dockerfile);
+    const res = checkNoHiddenImagePulls(src);
+    expect(res.problems).toHaveLength(1);
+    expect(res.problems[0]).toMatch(why);
+  });
+  it.each<[string, string]>([
+    ["COPY --from=<real stage alias builder>", atRunner("COPY --from=builder /app/package.json ./package.json")],
+    ["COPY --from=<alias in another case, BUILDER>", atRunner("COPY --from=BUILDER /app/package.json ./package.json")],
+    ["RUN --mount=...,from=<real stage alias builder>", atRunner("RUN --mount=type=bind,from=builder,target=/b true")],
+    ["COPY --from=<an earlier numeric stage index 0>", atRunner("COPY --from=0 /app/package.json ./package.json")],
+    ["a `# syntax` mention that is not a directive", `${dockerfile}\n# the syntax of this file is plain Dockerfile\n`],
+  ])("the hidden-pull check accepts %s", (_label, src) => {
+    expect(src, "the mutation applied").not.toBe(dockerfile);
+    expect(checkNoHiddenImagePulls(src).problems).toEqual([]);
   });
 
   it("rejects an empty Dockerfile or comment-only FROM (anti-vacuity)", () => {
