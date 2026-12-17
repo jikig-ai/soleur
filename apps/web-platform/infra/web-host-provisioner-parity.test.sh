@@ -203,10 +203,6 @@ ALLOWLIST: dict[str, str] = {
     "/etc/systemd/system/inngest-redis.service.d/10-inngest-redis-doppler-token.conf":
         "FILE_MAP running-host artifact (#9151): never on the bake path; a rebuilt web-2 "
         "receives it via the sibling's host-id re-fire, not cloud-init.",
-    "/etc/default/webhook-tls-doppler":
-        "web-1-only role credential (#13782, ADR-346): carries the isolated "
-        "doppler_service_token.webhook_tls_web read token for soleur-webhook-tls.service on "
-        "web-1 only; fresh cattle web hosts and web-2 never receive this token.",
 }
 
 # ── §0. Parse the three fresh-boot channels ──────────────────────────────────────────
@@ -291,7 +287,7 @@ for name, body in hcl_blocks(srv, "terraform_data"):
                "two terraform_data resources must not resolve to one identity")
         ssh_resources[nk] = body
 
-FLOOR_RESOURCES = 31  # +2 #13782: webhook_tls_install + webhook_tls_ca_web2; +1 #13311: disk_monitor_install_web2; +2 #12007: host_kernel_marker_install + host_kernel_marker_install_web2; +2 #12167 PR-G: nonlocal_bind_sysctl + nonlocal_bind_sysctl_web2; +1 #9151: deploy_pipeline_fix_web2; +2 #9534: egress_gateway + egress_gateway_web2; +1 journald_persistent_web2; +2 #10455: web_bash_synthetic_install + web_bash_synthetic_install_web2
+FLOOR_RESOURCES = 33  # +2 #14081 PR 1: webhook_tls_install_web2 + webhook_tls_verify_web2_from_web1; +2 #13782: webhook_tls_install + webhook_tls_ca_web2; +1 #13311: disk_monitor_install_web2; +2 #12007: host_kernel_marker_install + host_kernel_marker_install_web2; +2 #12167 PR-G: nonlocal_bind_sysctl + nonlocal_bind_sysctl_web2; +1 #9151: deploy_pipeline_fix_web2; +2 #9534: egress_gateway + egress_gateway_web2; +1 journald_persistent_web2; +2 #10455: web_bash_synthetic_install + web_bash_synthetic_install_web2
 if len(ssh_resources) >= FLOOR_RESOURCES:
     ok(f"1: swept {len(ssh_resources)} SSH-connected terraform_data resources (floor {FLOOR_RESOURCES})")
 else:
@@ -344,7 +340,7 @@ else:
 # carries all three — the failure that puts the prd credential on a host the issue
 # explicitly scopes out of this change.
 W2_DIALERS = [n for n, b in ssh_resources.items() if re.search(DIAL_W2, b)]
-W2_ALLOWED = {"deploy_pipeline_fix_web2", "disk_monitor_install_web2", "egress_gateway_web2", "host_kernel_marker_install_web2", "journald_persistent_web2", "nonlocal_bind_sysctl_web2", "web_bash_synthetic_install_web2", "webhook_tls_ca_web2"}
+W2_ALLOWED = {"deploy_pipeline_fix_web2", "disk_monitor_install_web2", "egress_gateway_web2", "host_kernel_marker_install_web2", "journald_persistent_web2", "nonlocal_bind_sysctl_web2", "web_bash_synthetic_install_web2", "webhook_tls_ca_web2", "webhook_tls_install_web2"}
 w2_bad_key = [n for n in W2_DIALERS
               if not re.search(r'host_key\s*=\s*local\.web_2_ssh_host_key', ssh_resources[n])]
 # Credential-boundary token set, widened at review: a bare `doppler_token` covers
@@ -358,7 +354,7 @@ W2_CRED_RE = r'doppler_token|DOPPLER_TOKEN|soleur-doppler-token|push-infra-confi
 w2_creds = [n for n in W2_DIALERS if re.search(W2_CRED_RE, ssh_resources[n])]
 w2_named = "deploy_pipeline_fix_web2" in W2_DIALERS
 if w2_named and not w2_bad_key and not w2_creds and set(W2_DIALERS) == W2_ALLOWED:
-    ok(f"1: web-2 siblings {sorted(W2_ALLOWED)} pin local.web_2_ssh_host_key and carry no credential material "
+    ok(f"1: web-2 siblings {sorted(W2_ALLOWED)} pin local.web_2_ssh_host_key and carry no soleur/prd credential material "
        f"(exactly {len(W2_ALLOWED)} web-2 dialers)")
 else:
     no(f"1: web-2 sibling class broken: vetted={sorted(W2_ALLOWED)}, "
@@ -417,7 +413,7 @@ ONLY_JUSTIFIED = {
     "send_failed_alert_probe@web-2": "birth-covered: predates web-2 birth",
     "web_1_host_key_probe@web-2": "role-only: probes web-1's own committed host key; web-2's is local.web_2_ssh_host_key",
     "webhook_tls_ca_web2@web-1": "role-only: web-1 already receives /etc/soleur/webhook-tls-ca.pem via webhook_tls_install (#13782)",
-    "webhook_tls_install@web-2": "role-only: web-2 is the tunnel connector client, not the deploy.soleur.ai TLS terminator origin, and carries zero webhook_tls_web credential material (#13782)",
+    "webhook_tls_verify_web2_from_web1@web-2": "role-only: probes web-2:9443 from web-1 over private net, mirroring webhook_tls_ca_web2@web-1 (#14081 CTO R9)",
     "zot_consumer_probe_install@web-2": "birth-covered: predates web-2 birth",
 }
 _sib_suffix = {h: h.replace("-", "") for h in FLEET_SSH_HOSTS}  # web-2 -> _web2
