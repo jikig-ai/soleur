@@ -22,7 +22,7 @@ During Phase 1–3 implementation and 4-seat pre-cutover review of `scripts/r2-c
 ## Solution
 
 1. **Portably bound digits in `awk` + validate in Bash:** Replaced `/<KeyCount>[0-9]{1,6}<\/KeyCount>/` with `/<KeyCount>[0-9]+<\/KeyCount>/`, checked `if (length(kc) > 6) { kc = "" }` in `awk`, and verified `[[ "$kc" =~ ^[0-9]{1,6}$ ]]` in Bash.
-2. **Use `--head` for HEAD requests and reject `-X HEAD` in test stubs:** Switched `s3_req()` HEAD invocations from `-X HEAD` to `--head` (plus `--path-as-is` to prevent dot-segment normalization) and made the fake `curl` stub in `plugins/soleur/test/r2-cla-evidence-move.test.sh` fail loudly if `-X HEAD` is ever passed.
+2. **Use `--head` for HEAD requests and reject `-X HEAD` in test stubs:** Switched `s3_req()` HEAD invocations from `-X HEAD` to `--head` and made the fake `curl` stub in `plugins/soleur/test/r2-cla-evidence-move.test.sh` fail loudly if `-X HEAD` is ever passed.
 3. **Require single-document slurp validation in `jq`:** Replaced `jq -e '<pred>'` with `jq -e -s 'length == 1 and (.[0] | <pred>)'` across `load_and_validate_cla_json()` and all three single-object validators in `validate_legacy_object()`, clamped `VALIDATE_SIGNER_VERDICT` fail-closed (`!= "signer"`), and added regression `CE14e` (multi-JSON stream rejection).
 4. **Escape `&` in parameter expansion or avoid unescaped `&` under Bash 5.2+:** Escaped `\&` (or decoded XML entities without relying on `patsub_replacement` defaults) and pinned XML-unescaping coverage in the deterministic suite.
 
@@ -31,6 +31,7 @@ During Phase 1–3 implementation and 4-seat pre-cutover review of `scripts/r2-c
 - **Never use `{m,n}` interval expressions in `/usr/bin/awk` scripts that run on Ubuntu CI (`mawk 1.3.4`)** — use `[0-9]+` plus `length()` inside `awk` and exact bounds in Bash `[[ ... =~ ... ]]`.
 - **Never use `curl -X HEAD`** — always use `--head` (`-I`), and make HTTP test stubs explicitly reject `-X HEAD` so the bug cannot regress silently.
 - **Every security-relevant single-file `jq -e` validation must use `jq -e -s 'length == 1 and (.[0] | ...)'`** so concatenated JSON streams fail closed.
+- **Never combine `--path-as-is` with `--aws-sigv4`:** real curl >= 8.x refuses the pair (`curl: (43) Cannot use sigv4 authentication with path-as-is flag`), so every signed request reads as `000`. Validate object keys and refuse `.`/`..` path segments in the request builder instead. A stub-curl suite cannot catch a refusal inside real curl; make the stub refuse the same pair.
 - **When moving a `prevent_destroy = true` Terraform resource to a new account (`apps/cla-evidence/infra/`), guard `terraform state rm` with `terraform state show | grep <old_account_id>` before targeted `apply`** so Terraform neither attempts to destroy the live legacy bucket nor drifts state.
 
 ## Session Errors
@@ -42,6 +43,7 @@ During Phase 1–3 implementation and 4-seat pre-cutover review of `scripts/r2-c
 5. **CLO counsel review polish (`compliance-posture.md` `## Legal Documents` table dates out of sync with `2026-12-17`; Step 4 `classify-signers` missing `--staged`)** — Recovery: synced table dates and added `--staged` flag in `3ce3149745`. — **Prevention:** Whenever updating `last_updated` in `compliance-posture.md`, grep all modified legal slugs in the same file's `## Legal Documents` table and sync their dates in the same edit.
 6. **`CE14e` test initially referenced undefined `SIG1_JSON`** — Recovery: constructed `ok_sig` inline and re-ran `r2-cla-evidence-move.test.sh` (`210/210` passed). — **Prevention:** Run the targeted shell suite immediately after adding each new test case before bundling commits.
 7. **`pre-push-ratchet-lane.sh` conditional `test-affected-kb-consumers` timed out at 900s under host load `16.80/16` (14/14 fast-tier members passed)** — Recovery: verified all 14 fast-tier members passed and relied on CI shard verification for the slow consumer check. — **Prevention:** Check host load before attributing a 900s ratchet timeout to a functional regression, and verify full CI shard completion on the PR.
+8. **P6 H4 Step 4 item 1 (`probe-legacy --expect open`) failed `code=000 reason=probe-failed` on the operator host (curl 8.23.0): `s3_req()` passed `--path-as-is` with `--aws-sigv4`, which curl >= 8.x refuses with exit 43; CI's stub curl and older `ubuntu-24.04` curl never showed it.** No request left curl, so neither bucket changed. — Recovery: CTO ruling 2026-12-17 (option A) removed `--path-as-is`, added a fail-closed `reason=dot-segment-path` guard in `s3_req()`, made the stub refuse the pair (`TDF-3`), re-ran Step 0 item 4 on the new head, then re-ran H4. — **Prevention:** Before an irreversible cutover, run one real-curl smoke of the signed-request argv with dummy credentials (expect an HTTP code, never `000`) on the host that will run it.
 
 ## Tags
 category: security-issues

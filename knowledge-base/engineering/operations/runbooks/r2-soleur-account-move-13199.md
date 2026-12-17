@@ -1648,6 +1648,14 @@ token on `soleur-cla-evidence` only. The second takes the Legacy (`4d5ba6f0...`)
 `soleur-cla-evidence` only, TTL 1 day. The owner then posts one `H3 token-row` paste line per token
 ([P6 owner paste lines](#p6-owner-paste-lines)).
 
+Current Chrome blocks the dashboard's `fetch` to `127.0.0.1` (Local Network Access: "Permission was denied
+for this request to access the `loopback` address space") unless `https://dash.cloudflare.com` holds the
+`local-network-access` permission. In a Playwright-driven browser, grant it before the first mint
+(`page.context().grantPermissions(['local-network-access'], { origin: 'https://dash.cloudflare.com' })`) and
+probe with a no-cors `GET` to `http://127.0.0.1:<port>/` (a non-nonce path, so the receiver is not consumed).
+The success page shows the secret once: on a failed hand-off the token is unusable and must be deleted before
+re-minting (observed 2026-12-17, H3).
+
 2. **`Operator-reserved:` H3, owner.** Read the legacy account's R2 token list and post the `H3 admin-audit`
    paste line, saying whether any live legacy token backs a deprecated `R2_CLA_EVIDENCE_ADMIN_*` name. This
    runbook stages no legacy-account credential with API-token read scope, so this read stays with the owner.

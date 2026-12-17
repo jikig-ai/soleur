@@ -254,12 +254,15 @@ for a in args:
         refuse(f"forbidden transport flag {a!r}")
 if not args or args[0] != "--disable":
     refuse("--disable must be argv[0]")
+# Real curl >= 8.x exits 43 on this pair (#13199 P6 H4, 2026-12-17); the stub must refuse it too.
+if "--path-as-is" in args and "--aws-sigv4" in args:
+    refuse("--path-as-is with --aws-sigv4: curl>=8.x exits 43")
 
 PINNED = {"--proto": "=https", "--proto-redir": "=https", "--noproxy": "*", "--aws-sigv4": "aws:amz:auto:s3",
           "-K": "/dev/fd/3", "-w": "%{http_code}"}
 VALUED = ("-X", "-D", "-o", "-w", "-T", "--data-binary", "-K", "-H", "--proto", "--proto-redir",
           "--noproxy", "--max-time", "--connect-timeout", "--aws-sigv4")
-BARE = ("--disable", "--globoff", "--path-as-is", "--silent", "--head")
+BARE = ("--disable", "--globoff", "--silent", "--head")
 i = 0
 while i < len(args):
     a = args[i]
@@ -317,7 +320,7 @@ for req in ("--disable", "--globoff", "--proto", "--proto-redir", "--noproxy", "
     if seen.get(req, 0) != 1:
         refuse(f"{req} must appear exactly once (got {seen.get(req, 0)})")
 if url != "https://freetsa.org/tsr":
-    for req in ("--aws-sigv4", "-K", "--path-as-is"):
+    for req in ("--aws-sigv4", "-K"):
         if seen.get(req, 0) != 1:
             refuse(f"{req} must appear exactly once on S3 requests (got {seen.get(req, 0)})")
     if seen.get("--data-binary"):
@@ -2058,6 +2061,19 @@ assert_eq 64 "$ctl_rc" "TDF-2: fake curl exits 64 on an unmodeled --noproxy valu
 ctl_log="$(cat "$REFUSE_CTL/curl-refused.log" 2>/dev/null || true)"
 assert_eq "--noproxy value 'localhost' != '*'" "$ctl_log" "TDF-2: fake curl refuse() writes the exact refusal line to curl-refused.log"
 
+# TDF-3: the fake refuses --path-as-is next to --aws-sigv4, as real curl >= 8.x does (exit 43). Drives the
+# exact pre-fix argv shape into an isolated store so the guard is shown live, not just present.
+SIGV4_CTL="$SUITE_ROOT/sigv4-path-as-is-control"
+assert_fixture_dir "$SIGV4_CTL"
+mkdir -p "$SIGV4_CTL"
+cp "$R2_STORE/policy.json" "$SIGV4_CTL/policy.json"
+sig_rc=0
+/usr/bin/env -i PATH="/usr/bin:/bin" FAKE_R2_STORE="$SIGV4_CTL" "$TOOLDIR/curl" --disable --globoff --path-as-is \
+  --aws-sigv4 'aws:amz:auto:s3' >/dev/null 2>&1 || sig_rc=$?
+assert_eq 64 "$sig_rc" "TDF-3: fake curl exits 64 on --path-as-is with --aws-sigv4"
+sig_log="$(cat "$SIGV4_CTL/curl-refused.log" 2>/dev/null || true)"
+assert_eq "--path-as-is with --aws-sigv4: curl>=8.x exits 43" "$sig_log" "TDF-3: refusal names the sigv4/path-as-is pair"
+
 # TD-3: the fake curl refuses (exit 64 + log) any argv it does not model; no run may have tripped it
 if [[ -s "$R2_STORE/curl-refused.log" ]]; then
   fail "TD-3: fake curl refused unmodeled argv: $(head -n 5 "$R2_STORE/curl-refused.log")"
@@ -2068,7 +2084,7 @@ fi
 # --- Anti-vacuity floor (AP-023: column-0 if, printf >&2, exit 1) --------------------------------
 # shellcheck disable=SC2031
 cla_ran=$((PASS + FAIL))
-CLA_FLOOR=639
+CLA_FLOOR=641
 if ((cla_ran < CLA_FLOOR)); then
   printf 'FLOOR TRIPPED: only %s assertions ran, expected at least %s; this is NOT a pass\n' "$cla_ran" "$CLA_FLOOR" >&2
   exit 1
