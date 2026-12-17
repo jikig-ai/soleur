@@ -600,7 +600,9 @@ for sig in INT TERM; do
   exec 7<>"$C/started"          # read-write open never blocks; the stub's write lands here
   SCEN=long; bk_args; case_env
   set -m                        # own process group, SIGINT not ignored in the background job
-  env "${CASE_ENV[@]}" bash "$SUT" "${BK_ARGS[@]}" >"$C/out" 2>"$C/err" &
+  # --default-signal=INT,TERM: a suite started with `&` or under nohup inherits SIGINT ignored, and bash
+  # cannot trap a signal that was ignored on entry (set -m alone does not reset it).
+  env --default-signal=INT,TERM "${CASE_ENV[@]}" bash "$SUT" "${BK_ARGS[@]}" >"$C/out" 2>"$C/err" &
   spid=$!
   set +m
   started=""
