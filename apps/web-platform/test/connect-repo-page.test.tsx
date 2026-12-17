@@ -144,6 +144,67 @@ describe("Phase 1: Callback handler", () => {
     expect(installBody.installationId).toBe(123);
   });
 
+  test("install refused with github_identity_required routes to the GitHub sign-in step", async () => {
+    setupFetchMock({
+      "/api/repo/install": () =>
+        Promise.resolve(
+          new Response(
+            JSON.stringify({ error: "Connect your GitHub account first.", code: "github_identity_required" }),
+            { status: 403 },
+          ),
+        ),
+    });
+    setCallbackParams("?installation_id=456&setup_action=install");
+    render(<ConnectRepoPage />);
+    expect(await screen.findByRole("button", { name: "Continue with GitHub" })).toBeInTheDocument();
+  });
+
+  test("identity refusal drops a pending Start Fresh create so it cannot fire on a later install", async () => {
+    sessionStorage.setItem("soleur_create_flow", "true");
+    sessionStorage.setItem("soleur_create_project", JSON.stringify({ name: "stale", isPrivate: true }));
+    setupFetchMock({
+      "/api/repo/install": () =>
+        Promise.resolve(
+          new Response(JSON.stringify({ error: "x", code: "github_identity_required" }), { status: 403 }),
+        ),
+    });
+    setCallbackParams("?installation_id=456&setup_action=install");
+    render(<ConnectRepoPage />);
+    await screen.findByRole("button", { name: "Continue with GitHub" });
+    expect(sessionStorage.getItem("soleur_create_project")).toBeNull();
+    expect(sessionStorage.getItem("soleur_create_flow")).toBeNull();
+    expect(mockFetch.mock.calls.some((c) => c[0] === "/api/repo/create")).toBe(false);
+  });
+
+  test.each([
+    ["ownership 403 without a code", 403, JSON.stringify({ error: "Installation does not belong to your GitHub account" })],
+    ["server error", 500, JSON.stringify({ error: "Failed to resolve GitHub identity" })],
+    ["non-JSON body", 502, "<html>bad gateway</html>"],
+  ])("install refused with %s shows the interrupted screen, not the GitHub sign-in step", async (_label, status, body) => {
+    setupFetchMock({
+      "/api/repo/install": () => Promise.resolve(new Response(body, { status })),
+    });
+    setCallbackParams("?installation_id=456&setup_action=install");
+    render(<ConnectRepoPage />);
+    expect(await screen.findByRole("button", { name: "Resume on GitHub" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Continue with GitHub" })).toBeNull();
+  });
+
+  test("a non-identity refusal keeps a pending Start Fresh create for the resume", async () => {
+    const pending = JSON.stringify({ name: "keep-me", isPrivate: true });
+    sessionStorage.setItem("soleur_create_flow", "true");
+    sessionStorage.setItem("soleur_create_project", pending);
+    setupFetchMock({
+      "/api/repo/install": () =>
+        Promise.resolve(new Response(JSON.stringify({ error: "Failed to resolve GitHub identity" }), { status: 500 })),
+    });
+    setCallbackParams("?installation_id=456&setup_action=install");
+    render(<ConnectRepoPage />);
+    await screen.findByRole("button", { name: "Resume on GitHub" });
+    expect(sessionStorage.getItem("soleur_create_project")).toBe(pending);
+    expect(sessionStorage.getItem("soleur_create_flow")).toBe("true");
+  });
+
   test("processes setup_action=install callback (regression)", async () => {
     setCallbackParams("?installation_id=456&setup_action=install");
 

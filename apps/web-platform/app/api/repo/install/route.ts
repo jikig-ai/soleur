@@ -1,16 +1,18 @@
 import { NextResponse } from "next/server";
 import { createClient, createServiceClient } from "@/lib/supabase/server";
 import { validateOrigin, rejectCsrf } from "@/lib/auth/validate-origin";
-import { verifyInstallationOwnership, getInstallationAccount } from "@/server/github-app";
+import { verifyInstallationOwnership } from "@/server/github-app";
+import { resolveGithubLoginForUser } from "@/server/github-login";
 import { resolveActiveWorkspace } from "@/server/workspace-resolver";
 import { writeRepoColsToWorkspace } from "@/server/workspace-repo-mirror";
 import { verifiedUserId } from "@/server/request-auth";
+import { GITHUB_IDENTITY_REQUIRED_CODE } from "@/lib/repo-connect-codes";
 import logger from "@/server/logger";
 
 /**
  * POST /api/repo/install
  *
- * Stores the GitHub App installation ID on the user record after
+ * Stores the GitHub App installation ID on the active workspace after
  * the user completes the GitHub App installation flow.
  * Verifies the authenticated user owns the installation before storing.
  *
@@ -40,79 +42,54 @@ export async function POST(request: Request) {
     );
   }
 
-  // SECURITY: Extract GitHub username via the GoTrue admin API.
-  // user.identities from getUser() can be null for email-first users who
-  // later linked GitHub. user_metadata is user-mutable via auth.updateUser()
-  // — never trust it for security decisions.
-  // auth.admin.getUserById() returns provider-controlled identity data.
-  // NOTE: PostgREST does not expose the auth schema, so querying
-  // auth.identities via .schema("auth") silently fails in production.
+  // SECURITY: store an installation only after verifying it is owned by the
+  // caller's GitHub login (provider identity, else the OAuth-callback-written
+  // `users.github_username`; never `user_metadata`). No login -> refuse before
+  // any GitHub call or write: an installation existing proves nothing about who
+  // owns it.
   const serviceClient = createServiceClient();
-  let githubLogin: string | undefined;
-  try {
-    const { data: adminUser, error: adminError } =
-      await serviceClient.auth.admin.getUserById(userId);
-    if (adminError) {
-      logger.error(
-        { err: adminError, userId },
-        "auth.admin.getUserById failed",
-      );
-    }
-    const githubIdentity = adminUser?.user?.identities?.find(
-      (i) => i.provider === "github",
-    );
-    githubLogin = githubIdentity?.identity_data?.user_name as
-      | string
-      | undefined;
-  } catch (err) {
-    logger.error(
-      { err, userId },
-      "auth.admin.getUserById threw — check SUPABASE_SERVICE_ROLE_KEY and server connectivity",
-    );
+  const resolution = await resolveGithubLoginForUser(
+    serviceClient,
+    userId,
+    "repo-install",
+  );
+  if (!resolution.ok) {
+    // Fail closed AND loud (mirrored to Sentry by the helper): a degraded
+    // users or identity read must not masquerade as "no GitHub identity".
     return NextResponse.json(
       { error: "Failed to resolve GitHub identity" },
       { status: 500 },
     );
   }
+  const githubLogin = resolution.login;
 
-  if (githubLogin) {
-    // Full ownership verification for users with a GitHub identity
-    const verification = await verifyInstallationOwnership(
-      body.installationId,
-      githubLogin,
-    );
-
-    if (!verification.verified) {
-      logger.warn(
-        { userId, installationId: body.installationId, error: verification.error },
-        "Installation ownership verification failed",
-      );
-      return NextResponse.json(
-        { error: verification.error },
-        { status: verification.status ?? 403 },
-      );
-    }
-  } else {
-    // Email-only user: verify the installation exists (is a valid Soleur App
-    // installation) but skip per-user ownership check. The user went through
-    // GitHub's App install/configure flow which authenticated them on GitHub
-    // and provided the installation_id via callback redirect. CSRF protection
-    // on this endpoint ensures the call originates from our frontend.
-    try {
-      await getInstallationAccount(body.installationId);
-    } catch (err) {
-      logger.warn(
-        { userId, installationId: body.installationId, err },
-        "Installation not found for email-only user",
-      );
-      return NextResponse.json(
-        { error: "Installation not found" },
-        { status: 404 },
-      );
-    }
-    logger.info(
+  if (!githubLogin) {
+    logger.warn(
       { userId, installationId: body.installationId },
-      "Email-only user registering installation (existence-verified)",
+      "Installation registration refused: no verified GitHub identity",
+    );
+    return NextResponse.json(
+      {
+        error: "Connect your GitHub account before connecting a repository.",
+        code: GITHUB_IDENTITY_REQUIRED_CODE,
+      },
+      { status: 403 },
+    );
+  }
+
+  const verification = await verifyInstallationOwnership(
+    body.installationId,
+    githubLogin,
+  );
+
+  if (!verification.verified) {
+    logger.warn(
+      { userId, installationId: body.installationId, error: verification.error },
+      "Installation ownership verification failed",
+    );
+    return NextResponse.json(
+      { error: verification.error },
+      { status: verification.status ?? 403 },
     );
   }
 
