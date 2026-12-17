@@ -259,7 +259,7 @@ export function handlerArgsKey(tool: string, input: unknown): string {
 /** A ref update sha: a full commit sha (COMMIT_SHA_RE), which includes the all-zero sha of a create or a delete. */
 const vendSha = z.string().regex(COMMIT_SHA_RE);
 
-/** Lowercase `owner/repo` (the shapes of the spike policy, test/infra/egress-injector-spike/policy.mjs). The repository is never `.` or `..`. */
+/** Lowercase `owner/repo` (matching the retired ADR-325 spike policy contract). The repository is never `.` or `..`. */
 const vendRepository = z.string().regex(/^[a-z0-9](?:[a-z0-9-]{0,38})\/(?!\.{1,2}$)[a-z0-9._-]{1,100}$/);
 const printable = (max: number) => z.string().regex(/^[\x21-\x7e]*$/).max(max);
 /**

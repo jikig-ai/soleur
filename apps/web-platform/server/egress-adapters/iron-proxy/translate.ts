@@ -1,6 +1,6 @@
 /**
  * iron-proxy's decoded `TransformRequestRequest` -> the core's `InterceptedRequest` (#11637 PR-3b1; CTO F67, F71, F98). The
- * port of the spike's `fromTransformRequest` (test/infra/egress-injector-spike/approval-hook.mjs), narrowed to the contract:
+ * port of the retired ADR-325 spike's `fromTransformRequest` contract, narrowed to production invariants:
  *
  * - `request.url` is the request-target byte for byte. It is never handed to a URL parser (WHATWG URL resolves `..` and
  *   `%2e%2e`, turns `\` into `/` and reads `//x` as an authority) and never cleaned or re-split here: the core's one

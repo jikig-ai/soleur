@@ -60,6 +60,10 @@ locals {
     # probe), added under the two-PR rule; the move into monitor_ids rides the B-2 evidence PR (a named row in the
     # B-2 tracking issue #14171; #13890 closes with the merge).
     scheduled_keyward_host_watch = "route after first apply (#14171)"
+    # #13946 (#11637 PR-3d3b Part 1) — Obligations 9 & 11 daily egress-injector watch
+    # (scheduled-egress-injector-watch.yml), added under the two-PR rule; PR 2 moves it
+    # into monitor_ids and regenerates alert-reference.json after first apply.
+    scheduled_egress_injector_watch = "route after first apply (#13946)"
   }
 }
 

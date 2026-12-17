@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
 import { cancelBoundEngineRun, continueBoundEngineRun, dispatchBoundEngineRun, dispatchNewEngineRun, dispatchBoundEngineRunFromRegistry, dispatchConversationEngineRun, dispatchRoutineEngineRun, eraseBoundEngineRun, reconcileBoundEngineRun, respondToApprovalBoundEngineRun, resumeBoundEngineRun } from "@/server/agent-engine-dispatch";
 import { createEngineRegistry } from "@/server/agent-engine-registry";
+import { createOpencodeAuthBoundary, createOpencodeCodeAdapter } from "@/server/opencode-code-adapter";
+import type { EngineRunContext } from "@/server/agent-engine-contract";
 
 describe("dispatchBoundEngineRun", () => {
   it("resolves a conversation binding before selecting its adapter", async () => {
@@ -674,5 +676,157 @@ describe("dispatchBoundEngineRun", () => {
     await expect(eraseBoundEngineRun({ repository, adapter, adapterEngineId: "claude-code", runId: "run-1", context: {} as never, session })).resolves.toBe("confirmed");
     expect(adapter.respondToApproval).toHaveBeenCalledWith(expect.anything(), "approval-1", "allow");
     expect(repository.getRun).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("OpenCode caller-adapter channel hardening (#14225 PATH-16)", () => {
+  const opencodeAdapter = () => {
+    const start = vi.fn(async function* () {
+      yield { runId: "run-opencode", eventId: "evt-1", sequence: 1, payload: { type: "text", text: "ok" } as const };
+    });
+    const cont = vi.fn(async function* () {
+      yield { runId: "run-opencode", eventId: "evt-2", sequence: 2, payload: { type: "text", text: "ok" } as const };
+    });
+    const cancel = vi.fn().mockResolvedValue("confirmed" as const);
+    const reconcile = vi.fn().mockResolvedValue("failed" as const);
+    const resumeFromCursor = vi.fn(async function* () { yield* []; });
+    const respondToApproval = vi.fn().mockResolvedValue(undefined);
+    const erase = vi.fn().mockResolvedValue("confirmed" as const);
+    const adapter = createOpencodeCodeAdapter({
+      start,
+      continue: cont,
+      cancel,
+      reconcile,
+      resumeFromCursor,
+      respondToApproval,
+      erase,
+      dispose: vi.fn().mockResolvedValue(undefined),
+    }, createOpencodeAuthBoundary({
+      mode: "byok",
+      acquire: vi.fn(async () => ({ accessToken: "tok", expiresAt: Date.now() + 60_000, credentialSource: "byok" as const, providerId: "openai" })),
+      refresh: vi.fn(),
+      logout: vi.fn(async () => undefined),
+    }));
+    return { adapter, start, continue: cont, cancel, reconcile, resumeFromCursor, respondToApproval, erase };
+  };
+  const context = (): EngineRunContext => ({
+    runId: "context-run",
+    binding: {
+      workspaceId: "ws-1",
+      execution: { kind: "conversation", conversationId: "conv-1" },
+      engineId: "claude-code",
+      authMode: "managed",
+      adapterVersion: "claude-v1",
+      boundAt: "2026-12-17T00:00:00Z",
+    },
+    idempotencyKey: "idem-context",
+    signal: new AbortController().signal,
+  });
+
+  it("dispatchBoundEngineRun refuses an OpenCode persisted binding before adapter.start", async () => {
+    const { adapter, start } = opencodeAdapter();
+    const repository = { getRun: vi.fn().mockResolvedValue({ id: "run-opencode", binding: { engineId: "opencode", authMode: "byok" } }) };
+    await expect((async () => {
+      for await (const _event of dispatchBoundEngineRun({
+        repository, adapter, runId: "run-opencode", input: { text: "hi", attachmentIds: [] }, context: context(),
+      })) { /* no-op */ }
+    })()).rejects.toMatchObject({ code: "opencode_dispatch_requires_registry" });
+    expect(start).not.toHaveBeenCalled();
+  });
+
+  it("dispatchNewEngineRun refuses an OpenCode binding before repository.bind", async () => {
+    const { adapter, start } = opencodeAdapter();
+    const repository = {
+      bind: vi.fn(),
+      getRun: vi.fn(),
+    };
+    await expect((async () => {
+      for await (const _event of dispatchNewEngineRun({
+        repository, adapter, binding: { engineId: "opencode", workspaceId: "ws-1" },
+        input: { text: "hi", attachmentIds: [] }, context: context(),
+      })) { /* no-op */ }
+    })()).rejects.toMatchObject({ code: "opencode_dispatch_requires_registry" });
+    expect(repository.bind).not.toHaveBeenCalled();
+    expect(start).not.toHaveBeenCalled();
+  });
+
+  it("continueBoundEngineRun refuses an OpenCode persisted binding before adapter.continue", async () => {
+    const { adapter, continue: cont } = opencodeAdapter();
+    const repository = { getRun: vi.fn().mockResolvedValue({ id: "run-opencode", binding: { engineId: "opencode", authMode: "byok" } }) };
+    await expect((async () => {
+      for await (const _event of continueBoundEngineRun({
+        repository, adapter, runId: "run-opencode", context: context(),
+        session: { resumeHandle: "opaque", sessionId: null },
+        input: { text: "next", attachmentIds: [] },
+      })) { /* no-op */ }
+    })()).rejects.toMatchObject({ code: "opencode_dispatch_requires_registry" });
+    expect(cont).not.toHaveBeenCalled();
+  });
+
+  it("dispatchBoundEngineRunFromRegistry still reaches start for a qualified OpenCode selection with a branded adapter", async () => {
+    const { adapter, start } = opencodeAdapter();
+    const registry = createEngineRegistry([{
+      id: "opencode",
+      version: "opencode-v1",
+      transport: "remote",
+      enabledForNewRuns: true,
+      enabledForExistingRuns: true,
+      authModes: ["byok"],
+      qualifications: [{
+        authMode: "byok", adapterVersion: "opencode-v1", workflow: "conversation",
+        dataClass: "synthetic", expiresAt: 1_800_000_100_000, evidenceRef: "test", capabilities: {},
+      }],
+    }]);
+    const repository = { getRun: vi.fn().mockResolvedValue({ id: "run-opencode", binding: { engineId: "opencode", authMode: "byok" } }) };
+    const events = [];
+    for await (const event of dispatchBoundEngineRunFromRegistry({
+      repository,
+      factories: { opencode: () => adapter },
+      registry,
+      egress: {
+        selection: {
+          engineId: "opencode", authMode: "byok", operation: "existing-run",
+          workflow: "conversation", dataClass: "synthetic",
+          requiredCapabilities: [], now: 1_800_000_000_000,
+        },
+        evidence: {
+          endpoint: "https://api.openai.com/v1",
+          allowedHosts: ["api.openai.com"],
+          acceptedDataClasses: ["synthetic"],
+          vendorDpaStatus: "verified",
+          transferGeography: "scc",
+          deletionSupport: "verified",
+          approvalRequired: false,
+        },
+      },
+      runId: "run-opencode",
+      input: { text: "hi", attachmentIds: [] },
+      context: context(),
+    })) events.push(event);
+    expect(start).toHaveBeenCalledOnce();
+    expect(events).toHaveLength(1);
+  });
+
+  it("bound lifecycle entries refuse an OpenCode persisted binding before adapter calls", async () => {
+    const spies = opencodeAdapter();
+    const repository = { getRun: vi.fn().mockResolvedValue({ id: "run-opencode", binding: { engineId: "opencode", authMode: "byok" } }) };
+    const session = { resumeHandle: "opaque", sessionId: null };
+    const expectRefused = async (run: () => Promise<unknown>) => {
+      await expect(run()).rejects.toMatchObject({ code: "opencode_dispatch_requires_registry" });
+    };
+    await expectRefused(() => cancelBoundEngineRun({ repository, adapter: spies.adapter, runId: "run-opencode", context: context(), session }));
+    await expectRefused(() => reconcileBoundEngineRun({ repository, adapter: spies.adapter, runId: "run-opencode", context: context(), session }));
+    await expectRefused(async () => {
+      for await (const _e of resumeBoundEngineRun({ repository, adapter: spies.adapter, runId: "run-opencode", context: context(), cursor: null })) { /* no-op */ }
+    });
+    await expectRefused(() => respondToApprovalBoundEngineRun({
+      repository, adapter: spies.adapter, runId: "run-opencode", context: context(), requestId: "approval-1", decision: "allow",
+    }));
+    await expectRefused(() => eraseBoundEngineRun({ repository, adapter: spies.adapter, runId: "run-opencode", context: context(), session }));
+    expect(spies.cancel).not.toHaveBeenCalled();
+    expect(spies.reconcile).not.toHaveBeenCalled();
+    expect(spies.resumeFromCursor).not.toHaveBeenCalled();
+    expect(spies.respondToApproval).not.toHaveBeenCalled();
+    expect(spies.erase).not.toHaveBeenCalled();
   });
 });

@@ -2280,3 +2280,39 @@ Post-cutover procedure:
 Any other change to a `triggers_replace` input restarts stunnel in the same way, with the same release interaction when the
 change is under `apps/web-platform/`: an edit to any file in `files_hash` (`webhook-tls.conf.tmpl`, `soleur-webhook-tls.sh`,
 its two health units, its service unit), a `token_sha256` rotation, a `ca_sha256` change, or a new `bind_ip` / `server_id`.
+
+### Peer-host staging readback (`soleur-web-2`, `#14081` PR 1)
+
+Since `#14081` PR 1 (`ADR-346` "Peer Fan-out Staging"), `web-2` also runs `soleur-webhook-tls.service` (`10.0.1.11:9443 -> 127.0.0.1:9000`) and `soleur-webhook-tls-health.timer`, with its own no-SSH `reinstall_generation` lever in `terraform_data.webhook_tls_install_web2.triggers_replace` (`apps/web-platform/infra/server.tf`).
+
+- **Confirming PR 1 Leg 2 apply markers (runtime-anchored on `bind=`/`target=`/`rs_rc=`/`rc=` so workflow-echo lines do not match; no `-m1`, captures all OK and failure markers):**
+
+  ```bash
+  gh run view <apply-id> --log | grep -E 'WEBHOOK_TLS_(INSTALL_OK|INSTALL_NOT_READY|INSTALL_WEB2_OK|INSTALL_WEB2_NOT_READY|WEB1_VERIFY_WEB2_OK|WEB1_VERIFY_WEB2_(LEGA|LEGB|LEGC)_FAIL|WEB1_VERIFY_WEB2_TLS12_OPEN) (bind|target|rs_rc|rc)=[0-9]+'
+  ```
+
+  Expect `WEBHOOK_TLS_INSTALL_OK bind=<web-1>:9443`, `WEBHOOK_TLS_INSTALL_WEB2_OK bind=<web-2>:9443`, and `WEBHOOK_TLS_WEB1_VERIFY_WEB2_OK target=<web-2>:9443 legA=403 legB_rc=60`, with zero `NOT_READY`/`FAIL`/`TLS12_OPEN` lines.
+- **Confirming `soleur-web-2` 5-minute health rows before PR 2a (self-contained multi-host SQL query, pinned to `SYSLOG_IDENTIFIER` and health marker):**
+
+  ```bash
+  doppler run -p soleur -c prd_terraform -- scripts/betterstack-query.sh \
+    "SELECT dt,
+            JSONExtractString(raw,'host_name') AS host_name,
+            extract(JSONExtractString(raw,'message'), 'nrestarts=([^ ]+)') AS nrestarts,
+            extract(JSONExtractString(raw,'message'), 'fetch_rc=([^ ]+)') AS fetch_rc,
+            extract(JSONExtractString(raw,'message'), 'tls13_ok=([^ ]+)') AS tls13_ok,
+            extract(JSONExtractString(raw,'message'), 'tls12_refused=([^ ]+)') AS tls12_refused,
+            extract(JSONExtractString(raw,'message'), 'peer_sessions=([^ ]+)') AS peer_sessions,
+            extract(JSONExtractString(raw,'message'), 'self_sessions=([^ ]+)') AS self_sessions
+     FROM (SELECT dt, raw FROM remote(\$BS_TABLE)
+           UNION ALL SELECT dt, raw FROM s3Cluster(primary, \$BS_TABLE_S3) WHERE _row_type = 1)
+     WHERE dt > now() - INTERVAL 45 MINUTE
+       AND JSONExtractString(raw,'host_name') IN ('soleur-web-platform', 'soleur-web-2')
+       AND JSONExtractString(raw,'SYSLOG_IDENTIFIER') = 'webhook-tls-health'
+       AND startsWith(JSONExtractString(raw,'message'), 'SOLEUR_WEBHOOK_TLS_HEALTH ')
+     ORDER BY dt DESC LIMIT 20
+     FORMAT JSONEachRow"
+  ```
+
+  Require at least 2 consecutive healthy rows from `soleur-web-2` (`tls13_ok=1`, `tls12_refused=1`, `fetch_rc=0`, `self_sessions>=1`) alongside healthy `soleur-web-platform` rows before cutting over `ci-deploy.sh` / `cat-deploy-state.sh` in PR 2a.
+- **No-SSH reinstall on `web-2`:** Increment `reinstall_generation` (`"1"` -> `"2"`) on `terraform_data.webhook_tls_install_web2` in `apps/web-platform/infra/server.tf` (same zero-in-flight constraint as above once PR 2a moves peer fan-out onto `:9443`). Confirm both `WEBHOOK_TLS_INSTALL_WEB2_OK` and `WEBHOOK_TLS_WEB1_VERIFY_WEB2_OK` (and zero `WEBHOOK_TLS_INSTALL_WEB2_NOT_READY`) with the marker grep above.
