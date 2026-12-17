@@ -1089,7 +1089,8 @@ if [[ -z "${LMI_MUTANT:-}" ]]; then
   sel_ok() {
     case "${1%%-*}:$_lmi_rows" in
       G1:g12|G2:g12|G3:g34|G4:g34) return 0 ;;
-      *) return 1 ;;
+      G1:*|G2:*|G3:*|G4:*) return 1 ;;
+      *) no "partition: row '$1' has no G1-G4 prefix, so neither half would run it"; return 1 ;;
     esac
   }
   # mutate <label> <want-rc> <env-var> <source> <python replace expr on s>
@@ -1400,15 +1401,38 @@ X
   # 44 rows from CI while both counts above stay green (CTO review ruling 2026-12-17, #13796). Both
   # halves assert the wrapper: it exists, carries exactly one uncommented exec line naming this file's
   # half argument, and holds a shard-leg row distinct from this file's (P2: the halves run in parallel).
+  # The wrapper's whole code body is pinned, not two of its lines: an `exit 0` above the exec keeps
+  # any line-presence check green while the wrapper runs nothing and the runner grades it PASS.
   _lmi_wrap="$DIR/luks-monitor-install-g34.test.sh"
-  _lmi_exec_n=0
-  if [[ -r "$_lmi_wrap" ]]; then
-    _lmi_exec_n="$(grep -cxF 'exec bash "$main" --rows=g34' "$_lmi_wrap")"
-  fi
-  if [[ "$_lmi_exec_n" -eq 1 ]] && grep -qxF 'main="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/luks-monitor-install.test.sh"' "$_lmi_wrap"; then
-    ok "split: the g34 wrapper exists and execs this file with --rows=g34 exactly once"
+  _lmi_wrap_want="$(cat <<'WRAP'
+set -uo pipefail
+shopt -s execfail
+main="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/luks-monitor-install.test.sh"
+[[ -r "$main" ]] || { printf 'FAIL - %s is missing or unreadable; the G3+G4 rows did not run\n' "$main"; exit 2; }
+exec bash "$main" --rows=g34
+printf 'FAIL - could not exec %s --rows=g34 (rc %s)\n' "$main" "$?"
+exit 2
+WRAP
+)"
+  _lmi_wrap_got="$(grep -vE '^[[:space:]]*(#|$)' "$_lmi_wrap" 2>/dev/null)"
+  if [[ -n "$_lmi_wrap_got" && "$_lmi_wrap_got" == "$_lmi_wrap_want" ]]; then
+    ok "split: the g34 wrapper's code is exactly the exec of this file with --rows=g34"
   else
-    no "split: luks-monitor-install-g34.test.sh is missing or no longer execs this file with --rows=g34 (exec lines: $_lmi_exec_n) — the G3+G4 rows would not run in CI"
+    no "split: luks-monitor-install-g34.test.sh is missing or its code changed — the G3+G4 rows may not run in CI (want only the pinned exec body)"
+  fi
+  # The half selection itself is pinned: rewriting the --rows=g34 arm to select G1+G2 would keep
+  # every count above self-consistent while G3+G4 never run. The halves must also sum to the total,
+  # and no CI file may set LMI_MUTANT, which turns any run into an inner run with no rows at all.
+  _lmi_sel_pins=0
+  for _lmi_pin in '  "") _lmi_rows=g12; _lmi_sel_rows=32 ;;' '  --rows=g34) _lmi_rows=g34; _lmi_sel_rows=44 ;;' \
+    '      G1:g12|G2:g12|G3:g34|G4:g34) return 0 ;;'; do
+    [[ "$(grep -cxF -- "$_lmi_pin" "$SELF")" -eq 1 ]] && _lmi_sel_pins=$((_lmi_sel_pins + 1))
+  done
+  _lmi_ci_mutant="$(grep -rlF LMI_MUTANT "$REPO/.github" "$DIR/run-registered-suites.sh" 2>/dev/null | tr '\n' ' ')"
+  if [[ "$_lmi_sel_pins" -eq 3 && $((32 + 44)) -eq "$MUT_ROWS_TOTAL" && -z "$_lmi_ci_mutant" ]]; then
+    ok "split: the half selection is pinned (g12=G1+G2=32, g34=G3+G4=44, sum $MUT_ROWS_TOTAL) and no CI file sets LMI_MUTANT"
+  else
+    no "split: half selection drifted (pins $_lmi_sel_pins/3, 32+44 vs total $MUT_ROWS_TOTAL) or CI sets LMI_MUTANT in:${_lmi_ci_mutant:- none}"
   fi
   _lmi_legs="$DIR/suite-shard-legs.tsv"
   _lmi_leg_main="$(awk -F'\t' '$1=="apps/web-platform/infra/luks-monitor-install.test.sh"{print $2}' "$_lmi_legs" 2>/dev/null)"
@@ -1424,10 +1448,10 @@ printf '\n%s passed, %s failed\n' "$pass" "$fail"
 
 # Anti-vacuity floor. The threshold sits on the line directly above its `if`. It is EXACT: 111 is the
 # measured inner-run (LMI_MUTANT=1) assertion count, and the outer run adds its half's mutation rows
-# (32, or 44 under --rows=g34) plus the 3 partition and 2 split verdicts, so deleting any one check, not only a
+# (32, or 44 under --rows=g34) plus the 3 partition and 3 split verdicts, so deleting any one check, not only a
 # whole block, trips it. Adding a check means raising 111 here.
 _lmi_mut_floor="${LMI_MUTANT:+0}"
-_lmi_outer_floor=$((${_lmi_sel_rows:-32} + 5))
+_lmi_outer_floor=$((${_lmi_sel_rows:-32} + 6))
 MIN_ASSERTIONS=$((111 + ${_lmi_mut_floor:-$_lmi_outer_floor}))
 if [[ "$pass" -lt "$MIN_ASSERTIONS" ]]; then
   printf 'FAIL - only %s assertions passed (floor %s) — a block stopped running\n' "$pass" "$MIN_ASSERTIONS"

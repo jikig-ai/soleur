@@ -73,21 +73,38 @@ ratchet() {
   [[ "$n" -eq 1 ]] || printf 'CLOSED: %s `_SUITE_BOUNDS=(` lines (want exactly 1)\n' "$n"
   n=$(grep -cE '_SUITE_BOUNDS(\[[^]]*\])?\+?=' <<< "$code")
   [[ "$n" -eq 1 ]] || printf 'CLOSED: %s assignments to _SUITE_BOUNDS (want only the one literal; no += and no [k]=)\n' "$n"
-  n=$(grep -c 'SOLEUR_SUITE_TIMEOUTS=' <<< "$code")
-  local exp_n
-  exp_n=$(grep -cxF 'export SOLEUR_SUITE_TIMEOUTS="${_SUITE_BOUNDS[*]}"' <<< "$code")
-  [[ "$n" -eq 1 && "$exp_n" -eq 1 ]] \
-    || printf 'CLOSED: SOLEUR_SUITE_TIMEOUTS is assigned %s time(s), %s in the canonical export form (want 1 and 1)\n' "$n" "$exp_n"
-  n=$(grep -c 'SOLEUR_SUITE_TIMEOUT_DEFAULT=' <<< "$code")
+  # Every code line that names a bound variable, or assigns or applies `bound`, must be one of these
+  # exact lines, each present exactly once. An allowlist, not a list of forbidden spellings: `+=`,
+  # `${V:=x}`, `printf -v`, a nameref, a unit suffix on the timeout argument or an edited lookup all
+  # produce a line that is not on it (#13796 review: each of those raised a bound past a count of
+  # `V=` lines). Integers are positive and have no leading zero: bash reads 0900 as octal, timeout(1)
+  # reads it as 900 s, and 0 means no bound at all.
+  local -a allow=(
+    '^SOLEUR_SUITE_TIMEOUT_DEFAULT="\$\{SOLEUR_SUITE_TIMEOUT_DEFAULT:-[1-9][0-9]*\}"$'
+    '^_SUITE_BOUNDS=\($'
+    '^export SOLEUR_SUITE_TIMEOUTS="\$\{_SUITE_BOUNDS\[\*\]\}"$'
+    '^export SOLEUR_SUITE_TIMEOUT_DEFAULT$'
+    '^      bound="\$SOLEUR_SUITE_TIMEOUT_DEFAULT"$'
+    '^      for kv in \$SOLEUR_SUITE_TIMEOUTS; do$'
+    '^        \[\[ "\$\{kv%%=\*\}" == "\$s" \]\] && bound="\$\{kv##\*=\}"$'
+    '^        set -- "\$SOLEUR_TIMEOUT_BIN" -k 30 "\$bound"$'
+  )
+  local sel stray a
+  sel=$(grep -E 'SOLEUR_SUITE_TIMEOUT|_SUITE_BOUNDS|(^|[^[:alnum:]_])bound\+?=|\$\{?bound\b' <<< "$code" | grep -vE '^[[:space:]]*(echo|printf) ')
+  stray="$sel"
+  for a in "${allow[@]}"; do
+    n=$(grep -cE "$a" <<< "$sel")
+    [[ "$n" -eq 1 ]] || printf 'CLOSED: %s line(s) match the bound line /%s/ (want exactly 1)\n' "$n" "$a"
+    stray=$(grep -vE "$a" <<< "$stray")
+  done
+  [[ -z "$stray" ]] || printf 'CLOSED: a line touches a bound outside the allowlist: %s\n' "$(head -n 1 <<< "$stray")"
   local def
-  def=$(sed -n 's/^SOLEUR_SUITE_TIMEOUT_DEFAULT="\${SOLEUR_SUITE_TIMEOUT_DEFAULT:-\([0-9][0-9]*\)}"$/\1/p' <<< "$code")
-  if [[ "$n" -ne 1 || -z "$def" ]]; then
-    printf 'CLOSED: SOLEUR_SUITE_TIMEOUT_DEFAULT is assigned %s time(s) and its literal reads [%s] (want 1 assignment carrying an integer)\n' "$n" "$def"
-  fi
+  def=$(sed -n 's/^SOLEUR_SUITE_TIMEOUT_DEFAULT="\${SOLEUR_SUITE_TIMEOUT_DEFAULT:-\([1-9][0-9]*\)}"$/\1/p' <<< "$code" | head -n 1)
   if [[ -d "$ghdir" ]]; then
     local hits
-    hits=$(grep -rlE 'SOLEUR_SUITE_TIMEOUT(S|_DEFAULT)[[:space:]]*[:=]' "$ghdir" 2>/dev/null | LC_ALL=C sort | tr '\n' ' ')
-    [[ -z "$hits" ]] || printf 'CLOSED: %s sets a suite bound from outside the runner: %s\n' "${ghdir##*/}" "$hits"
+    # Any mention, not an assignment shape: YAML has quoted keys, `env:` maps and `export` lines.
+    hits=$(grep -rlE 'SOLEUR_SUITE_TIMEOUT' "$ghdir" 2>/dev/null | LC_ALL=C sort | tr '\n' ' ')
+    [[ -z "$hits" ]] || printf 'CLOSED: %s names a suite-bound variable outside the runner: %s\n' "${ghdir##*/}" "$hits"
   else
     printf 'CLOSED: no %s directory to scan for bound overrides\n' "$ghdir"
   fi
@@ -97,7 +114,7 @@ ratchet() {
   local entries
   entries=$(awk '
     /^[[:space:]]*$/ || /^[[:space:]]*#/ { next }
-    /^  "[^"=[:space:]]+=[0-9]+"$/ { s = $0; gsub(/^  "|"$/, "", s); i = index(s, "="); printf "%s\t%s\n", substr(s, 1, i - 1), substr(s, i + 1); next }
+    /^  "[^"=[:space:]]+=[1-9][0-9]*"$/ { s = $0; gsub(/^  "|"$/, "", s); i = index(s, "="); printf "%s\t%s\n", substr(s, 1, i - 1), substr(s, i + 1); next }
     { printf "UNREADABLE\t%s\n", $0 }' <<< "$block")
   if grep -q '^UNREADABLE' <<< "$entries"; then
     printf 'CLOSED: a _SUITE_BOUNDS line this parser cannot read: %s\n' "$(grep -m1 '^UNREADABLE' <<< "$entries" | cut -f2-)"
@@ -111,10 +128,11 @@ ratchet() {
   [[ -z "$dups" ]] || printf 'CLOSED: duplicate _SUITE_BOUNDS keys: %s\n' "$dups"
   # Baseline.
   local bdef brows
-  bdef=$(sed -n 's/^# default=\([0-9][0-9]*\)$/\1/p' "$baseline" | head -n 1)
+  bdef=$(sed -n 's/^# default=\([1-9][0-9]*\)$/\1/p' "$baseline")
+  [[ "$(grep -c '^# default=' "$baseline")" -le 1 ]] || { printf 'CLOSED: the baseline has more than one `# default=` line\n'; bdef=""; }
   brows=$(grep -v '^#' "$baseline" | grep .)
   [[ -n "$bdef" ]] || printf 'CLOSED: the baseline has no `# default=<int>` line\n'
-  if grep -qvE '^[^[:space:]]+	[0-9]+$' <<< "$brows"; then
+  if grep -qvE '^[^[:space:]]+	[1-9][0-9]*$' <<< "$brows"; then
     printf 'CLOSED: a baseline row is not `<path><TAB><int>`\n'
   fi
   # Compare EFFECTIVE bounds, both directions, as one set. A suite with no entry runs under the
@@ -139,9 +157,12 @@ ratchet() {
       }
     }
   ' <(printf '%s\n' "$brows") <(printf '%s\n' "$entries") | LC_ALL=C sort
+  local bdups
+  bdups=$(cut -f1 <<< "$brows" | LC_ALL=C sort | uniq -d | tr '\n' ' ')
+  [[ -z "${bdups// /}" ]] || printf 'CLOSED: duplicate baseline rows: %s\n' "$bdups"
   if [[ -n "$def" && -n "$bdef" ]]; then
-    if (( def > bdef )); then printf 'P1: raised default %s -> %s\n' "$bdef" "$def"
-    elif (( def < bdef )); then printf 'TIGHTEN: the default is %s in the runner but %s in the baseline\n' "$def" "$bdef"
+    if (( 10#$def > 10#$bdef )); then printf 'P1: raised default %s -> %s\n' "$bdef" "$def"
+    elif (( 10#$def < 10#$bdef )); then printf 'TIGHTEN: the default is %s in the runner but %s in the baseline\n' "$def" "$bdef"
     fi
   fi
   return 0
@@ -150,6 +171,17 @@ ratchet() {
 P1_MSG='operator policy P1 (2026-12-17) forbids adding or raising a suite bound or the default: make the suite faster or split it (plugins/soleur/skills/test-fix-loop/references/determinism-checklist.md, "Slow or timing-out tests")'
 
 # ─────────────── the real tree ───────────────
+# A key that names no suite is a silent raise: renaming a suite with a below-default entry moves it
+# to the default. Every key must be a tracked file.
+orphans=""
+while IFS= read -r k; do
+  [[ -f "$REPO/$k" ]] || orphans+=" $k"
+done < <(awk '/^_SUITE_BOUNDS=\($/{f=1; next} f && /^\)$/{exit} f && /^  "/{s=$0; gsub(/^  "|=[0-9]+"$/, "", s); print s}' "$RUNNER")
+if [[ -z "$orphans" ]]; then
+  ok "every _SUITE_BOUNDS key names an existing suite"
+else
+  no "_SUITE_BOUNDS keys name no file (a renamed suite falls back to the default, a raise):$orphans"
+fi
 out="$(ratchet "$RUNNER" "$BASELINE" "$GH_DIR")"
 if [[ -z "$out" ]]; then
   ok "run-registered-suites.sh bounds equal suite-bounds-baseline.tsv ($(grep -vc '^#' "$BASELINE") entries + default)"
@@ -191,6 +223,16 @@ _SUITE_BOUNDS=(
 )
 export SOLEUR_SUITE_TIMEOUTS="${_SUITE_BOUNDS[*]}"
 export SOLEUR_SUITE_TIMEOUT_DEFAULT
+run_one() {
+      bound="$SOLEUR_SUITE_TIMEOUT_DEFAULT"
+      for kv in $SOLEUR_SUITE_TIMEOUTS; do
+        [[ "${kv%%=*}" == "$s" ]] && bound="${kv##*=}"
+      done
+      if [[ -n "$SOLEUR_TIMEOUT_BIN" ]]; then
+        set -- "$SOLEUR_TIMEOUT_BIN" -k 30 "$bound"
+      fi
+      echo "::error::suite exceeded its ${bound}s bound"
+}
 """
 b = """# synthesized baseline
 # default=360
@@ -237,14 +279,21 @@ case_run "7b shrink with the baseline tightened too" CLEAN 's.replace("cloud-ini
 case_run "8 lower the default" TIGHTEN 's.replace("TIMEOUT_DEFAULT:-360}", "TIMEOUT_DEFAULT:-300}", 1)'
 case_run "9 remove an entry below the default" P1 's.replace("  \"apps/web-platform/infra/cloud-init-plugin-seed.test.sh=60\"\n", "", 1)'
 case_run "9b remove an entry above the default" TIGHTEN 's.replace("  \"apps/web-platform/infra/ci-deploy.test.sh=900\"\n", "", 1)'
+case_run "10 append to the exported map with +=" CLOSED 's.replace("export SOLEUR_SUITE_TIMEOUT_DEFAULT\n", "export SOLEUR_SUITE_TIMEOUT_DEFAULT\nSOLEUR_SUITE_TIMEOUTS+=\" x.test.sh=3600\"\n", 1)'
+case_run "10b default reassigned with :=" CLOSED 's.replace("SOLEUR_SUITE_TIMEOUT_DEFAULT=\"", ": \"${SOLEUR_SUITE_TIMEOUT_DEFAULT:=900}\"\nSOLEUR_SUITE_TIMEOUT_DEFAULT=\"", 1)'
+case_run "10c octal-looking default 0900" CLOSED 's.replace("TIMEOUT_DEFAULT:-360}", "TIMEOUT_DEFAULT:-0900}", 1)' 'b.replace("# default=360", "# default=0900", 1)'
+case_run "10d an entry of 0 (no bound)" CLOSED 's.replace("cloud-init-plugin-seed.test.sh=60\"", "cloud-init-plugin-seed.test.sh=0\"", 1)'
+case_run "10e a unit suffix on the timeout argument" CLOSED 's.replace("-k 30 \"$bound\"", "-k 30 \"${bound}m\"", 1)'
+case_run "10f a quoted workflow env key" CLOSED 's' 'b' $'jobs:\n  t:\n    env:\n      "SOLEUR_SUITE_TIMEOUT_DEFAULT": 720'
+case_run "10g a duplicate baseline row hides a raise" CLOSED 's.replace("cloud-init-plugin-seed.test.sh=60\"", "cloud-init-plugin-seed.test.sh=90\"", 1)' 'b + "apps/web-platform/infra/cloud-init-plugin-seed.test.sh\t90\n"'
 case_run "9c add an entry below the default" TIGHTEN 's.replace("\n)\nexport SOLEUR_SUITE_TIMEOUTS", "\n  \"apps/web-platform/infra/luks-monitor-install.test.sh=30\"\n)\nexport SOLEUR_SUITE_TIMEOUTS", 1)'
 
 printf '%s passed, %s failed\n' "$pass" "$fail"
 # Anti-vacuity floor over every verdict reached (pass + fail), so a P1 red is not misreported as a
-# truncated run: at least 1 real-tree verdict + 16 self-tests. The threshold sits on the line directly
+# truncated run: at least 2 real-tree verdicts + 23 self-tests. The threshold sits on the line directly
 # above its `if`.
 total=$((pass + fail))
-MIN_ASSERTIONS=17
+MIN_ASSERTIONS=25
 if [[ "$total" -lt "$MIN_ASSERTIONS" ]]; then
   printf 'FAIL - only %s verdicts were reached (floor %s) — a block stopped running\n' "$total" "$MIN_ASSERTIONS"
   exit 1

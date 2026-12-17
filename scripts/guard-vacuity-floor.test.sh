@@ -1089,9 +1089,9 @@ DEFERRED_DIRS='^(apps/web-platform/infra/|apps/web-platform/scripts/|apps/web-pl
 # on all three counts: (a) the floor is `-lt` over its own `pass` count, emitted by `printf` + `exit 1`
 # (ADR-193), never through ok()/no(); (b) an ok()/no() self-test exits 2 unless both counters moved;
 # (c) MIN_ASSERTIONS is a literal on the line directly above its `if`.
-# #13796 split that suite's 76 mutation rows across it and `luks-monitor-install-g34.test.sh` (a one-line
-# `exec … --rows=g34` wrapper with no floor of its own); the floor became 111 + the half's rows + 3
-# partition verdicts, computed on the lines above the literal, and the literal stays directly above its `if`.
+# #13796 split that suite's 76 mutation rows across it and `luks-monitor-install-g34.test.sh` (a thin
+# `exec … --rows=g34` wrapper with no floor of its own); the floor became 111 + the half's rows + 6
+# partition and split verdicts, computed on the lines above the literal, and the literal stays directly above its `if`.
 # `apps/web-platform/infra/suite-bounds-ratchet.test.sh` born floor-bearing in #13796 (the shrink-only
 # `_SUITE_BOUNDS` ratchet, operator policy P1), which grew the ledger 47 -> 48 and reddened ARM 5c.
 # PROMOTED as a FILE, not deferred, and not by raising MAX_DEFERRED (the ledger is shrink-only): (a) the

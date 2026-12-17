@@ -146,7 +146,7 @@ apps/web-platform/infra/lib/mutation-scorer-consumers.test.sh	29500	measured
 apps/web-platform/infra/lib/mutation-scorer.test.sh	1000	measured
 apps/web-platform/infra/live-verify.tf.test.sh	0	measured
 apps/web-platform/infra/luks-monitor-install-g34.test.sh	30000	estimate
-apps/web-platform/infra/luks-monitor-install.test.sh	67000	estimate
+apps/web-platform/infra/luks-monitor-install.test.sh	63000	estimate
 apps/web-platform/infra/luks-monitor.test.sh	8500	measured
 apps/web-platform/infra/mu1-runbook-cleanup.test.sh	500	measured
 apps/web-platform/infra/nic-wait-gate.test.sh	1000	measured
