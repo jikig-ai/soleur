@@ -1106,7 +1106,7 @@ Not triggered. The change touches no `.tf`, migration, cloud-init or compose fil
   - Org: admin and active → `allowed`. A member, a pending state, or a 404 → `denied`. A body missing `state` → `indeterminate`.
   - Any other account type → `denied`.
   - A mint failure or 5xx ×3 → `indeterminate`.
-- [ ] AC-P5 Reachable set and resolver:
+- [x] AC-P5 Reachable set and resolver:
   - Object args are required (`@ts-expect-error` row).
   - `membershipDegraded` → `indeterminate/membership-degraded`, with zero GitHub fetches.
   - A found installation in `membershipIds`, with write → `owned`.
@@ -1117,7 +1117,7 @@ Not triggered. The change touches no `.tf`, migration, cloud-init or compose fil
   - Zero permission calls on not-reachable, 404 or suspended.
   - `checkRepoAccess` is never called.
   - `git grep -n "resolveOwningInstallationForRepo\b" -- apps/web-platform ':!*.md'` exits 1.
-- [ ] AC-P6 Setup route:
+- [x] AC-P6 Setup route:
   - Strict-parse failure → 400.
   - `{ok:false}` → 500. `login:null` → 403 `github_identity_required`. Neither makes a GitHub call.
   - Empty set, not degraded → 400. Empty set, degraded → 503.
@@ -1127,8 +1127,8 @@ Not triggered. The change touches no `.tf`, migration, cloud-init or compose fil
   - No refusal updates a workspace or calls `provisionWorkspaceWithRepo`.
   - Each refusal emits one `logger.warn` with no login, URL or installation id.
   - `Owner/Repo` and `owner/repo` produce identical helper calls and outcomes.
-- [ ] AC-P7 Setup route, fallback removed: with stored id 42 and resolver `installId` 77, the flip writes 77. With a stored id and `indeterminate` → 503 and no write.
-- [ ] AC-P8 Create route:
+- [x] AC-P7 Setup route, fallback removed: with stored id 42 and resolver `installId` 77, the flip writes 77. With a stored id and `indeterminate` → 503 and no write.
+- [x] AC-P8 Create route:
   - Order: quiet window → owner gate → no installation (400) → identity → create check.
   - A non-owner org admin → setup's 403, and `createRepo` is not called.
   - An email-only user with no installation → 400.
@@ -1136,7 +1136,7 @@ Not triggered. The change touches no `.tf`, migration, cloud-init or compose fil
   - `denied` → 403 `repo_access_denied`, a warn line with `reasonClass`, and no `createRepo`.
   - `indeterminate` → 503 with `Retry-After: 30` and a `null`-first `reportSilentFallback`.
   - The `users` read returning `{ data: null, error }` → 500. `login:null` → 403.
-- [ ] AC-P9 Cron arm-1 (solo):
+- [x] AC-P9 Cron arm-1 (solo):
   - A strict-parse failure → `malformed-repo-url`.
   - The login comes from `resolveGithubLoginForUser`. `{ok:false}` → transient. `login:null` → `owner-login-unresolved` with zero fetches.
   - `no-write` → `owner-lacks-repo-write`. `not-visible` → `needs-reauth`. `indeterminate` → transient with no write.
@@ -1152,7 +1152,7 @@ Not triggered. The change touches no `.tf`, migration, cloud-init or compose fil
   - Suspended → no `/access_tokens` URL fetched. The paired control does fetch it.
   - No log line contains `expectedLogin` or `org`.
   - `getInstallationAccount` keeps its exported type. `test/github-app-create-repo.test.ts` and `test/cc-effective-installation.test.ts` stay green.
-- [ ] AC-P11 Detect and install (G1):
+- [x] AC-P11 Detect and install (G1):
   - A workspace with `repo_url` set and the resolver returning `no-write` → no write. Detect returns `installed:true, bound:false`. Install returns 200 `{ok:true}`.
   - `indeterminate` → no write. Install returns 503.
   - `owned` with an equal id → a conditional write with `match: { repo_url }`.
