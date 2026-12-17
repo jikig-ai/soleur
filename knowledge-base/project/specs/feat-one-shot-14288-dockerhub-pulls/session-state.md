@@ -27,3 +27,10 @@
 
 ## Operator Constraints
 
+
+## Work Phase
+- Status: complete (commits 8a90dcd8c9, 4749ee9869, f72fdf9451, b75ad536aa, d9eee3d9cb)
+- AC11 cache A/B vs origin/main: PASS (exit 0); Docker client config hash and keyring unchanged
+- AC6: web-platform-build (run 49925345844) pulls BuildKit and node from mirror.gcr.io, zero docker.io pulls
+- Affected gate: 361 suites ok / 0 failed, incomplete at timeout (workflow edge selects ~full battery); CI full battery is the complete gate
+- Tracker: #14291; #7288 comment posted
