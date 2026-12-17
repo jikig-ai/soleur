@@ -431,6 +431,7 @@ def lex(t):
 
 def parse_body(toks, pos, top):
     items = []
+    seen_attrs = set()
     while True:
         while pos < len(toks) and toks[pos][0] == "NL":
             pos += 1
@@ -448,6 +449,9 @@ def parse_body(toks, pos, top):
         pos += 1
         if pos < len(toks) and toks[pos][:2] == ("P", "="):
             pos += 1
+            if val in seen_attrs:
+                raise Bad(f"duplicate attribute {val}")
+            seen_attrs.add(val)
             expr, depth = [], 0
             while pos < len(toks):
                 k = toks[pos]
@@ -542,6 +546,8 @@ def blocks(body, name=None):
 def has_prevent_destroy(body):
     lcs = blocks(body, "lifecycle")
     if len(lcs) != 1:
+        return False
+    if lcs[0]["labels"] or blocks(lcs[0]["body"]):
         return False
     la = attrs(lcs[0]["body"])
     if set(la.keys()) != {"prevent_destroy"}:
@@ -1726,6 +1732,14 @@ MUTATIONS = [
      '  compatibility_flags = ["fetch_redirect_error"]',
      '  compatibility_flags = ["fetch_redirect_error"]\n  dispatch_namespace  = "rogue"',
      "disallowed attribute(s) ['dispatch_namespace']"),
+    ("M85_worker_duplicate_compat_flags_attr", "worker.tf",
+     '  compatibility_flags = ["fetch_redirect_error"]',
+     '  compatibility_flags = ["nodejs_compat"]\n  compatibility_flags = ["fetch_redirect_error"]',
+     "parse error (duplicate attribute compatibility_flags)"),
+    ("M86_worker_lifecycle_precondition_disallowed", "worker.tf",
+     '  lifecycle {\n    prevent_destroy = true\n  }',
+     '  lifecycle {\n    prevent_destroy = true\n    precondition {\n      condition     = true\n      error_message = "leak"\n    }\n  }',
+     "lifecycle { prevent_destroy = true } is required"),
 ]
 
 for label, fname, old, new, expect in MUTATIONS:

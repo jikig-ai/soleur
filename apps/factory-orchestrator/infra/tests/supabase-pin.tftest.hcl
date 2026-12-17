@@ -1,4 +1,5 @@
-# Offline Terraform validation suite for dev-only Supabase staging pin (Ref #14038).
+# Offline Terraform validation suite for dev-only Supabase staging pin and
+# workerd compatibility_flags / compatibility_date pins (Ref #14038).
 # Runs credential-free under mock providers with command = plan so prevent_destroy
 # resources are never created or destroyed. Note: Validation 1's canonical regex is
 # independently mutation-guarded by main.test.sh M46; the URL-shape negative runs
