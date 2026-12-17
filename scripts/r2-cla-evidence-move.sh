@@ -1995,7 +1995,7 @@ do_overwrite_doppler() {
     if ! printf '%s' "$sec" | "$T_DOPPLER" secrets set R2_CLA_EVIDENCE_SECRET -p soleur -c "$cfg" --silent >/dev/null 2>&1; then
       die 2 "reason=write-secret-failed config=$cfg"
     fi
-    w_sec=1; changed=1
+    w_sec=1
   fi
 
   # 2. R2_CLA_EVIDENCE_ACCESS_KEY_ID SECOND
@@ -2007,7 +2007,7 @@ do_overwrite_doppler() {
         die 2 "reason=write-key-id-failed config=$cfg"
       fi
     fi
-    w_kid=1; changed=1
+    w_kid=1
   fi
 
   # 3. R2_CLA_EVIDENCE_ENDPOINT THIRD
@@ -2023,7 +2023,7 @@ do_overwrite_doppler() {
         die 2 "reason=write-endpoint-failed config=$cfg"
       fi
     fi
-    w_ep=1; changed=1
+    w_ep=1
   fi
 
   # 3-key readback verification
@@ -2034,6 +2034,9 @@ do_overwrite_doppler() {
   if [[ "$rb_sec" != "$sec" || "$rb_kid" != "$kid" || "$rb_ep" != "$ep" ]]; then
     die 2 "reason=readback-mismatch config=$cfg"
   fi
+
+  # Single source for "was anything written" (TDF5-1): derived from the per-key flags, never a separate latch.
+  changed=$((w_sec + w_kid + w_ep))
 
   # The 3-key readback has already succeeded here. When a key was written, say so, so the operator knows the
   # keys are live and must not re-run. When nothing changed, no write happened: report the pre-write reason

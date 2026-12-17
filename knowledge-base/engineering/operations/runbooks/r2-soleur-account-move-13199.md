@@ -1407,7 +1407,7 @@ H1 go until every check below passes. Checking does not need a go:
 gh issue view 14330 --json state --jq .state
 gh pr list --search "14330 in:body" --state merged --json number,mergedAt --jq '.[] | "\(.number) \(.mergedAt)"'
 for p in privacy-policy data-protection-disclosure gdpr-policy; do printf '%s ' "$p"; curl -fsS --max-time 20 "https://soleur.ai/legal/$p/" | grep -c -F 'aborted-migration cleanup of a duplicate bucket copy'; done
-for p in privacy-policy data-protection-disclosure gdpr-policy; do printf '%s post-cutover=' "$p"; curl -fsS --max-time 20 "https://soleur.ai/legal/$p/" | grep -c -F 'Cloudflare Self-Serve Subscription Agreement (verified 2026-12-13)'; done
+for p in privacy-policy data-protection-disclosure gdpr-policy; do if body=$(curl -fsS --max-time 20 "https://soleur.ai/legal/$p/"); then printf '%s post-cutover=%s\n' "$p" "$(printf '%s' "$body" | grep -c -F 'Cloudflare Self-Serve Subscription Agreement (verified 2026-12-13)')"; else echo "$p post-cutover=fetch-failed"; fi; done
 ```
 
 Expected: `CLOSED`; at least one `<legal_pr> <mergedAt>` line (record `<legal_pr>`); then three lines, each
@@ -1424,7 +1424,7 @@ and data protection disclosure, which carry no other post-cutover-only public te
 exception sentence and its `Last Updated` entry), so the probe runs on all three pages and must print `0` on
 each. Re-confirm the phrase is still absent from `main` before relying on it:
 `git show origin/main:docs/legal/gdpr-policy.md | grep -c -F 'Cloudflare Self-Serve Subscription Agreement (verified 2026-12-13)'`
-(expected `0`). Any `post-cutover=` value other than `0`: stop. The live site states post-cutover text before
+(expected `0`). Any `post-cutover=` value other than `0`, including `fetch-failed`: stop. The live site states post-cutover text before
 the cutover; escalate to CLO for a corrective legal-only PR before H1.
 
 **Rebase rule.** After the legal-only PR merges, merge `origin/main` into this PR's branch before item 1:
@@ -1921,9 +1921,11 @@ git -C <out_dir>/cla-sig-wt push -u origin p6-provenance-13199
 gh pr create --base cla-signatures --head p6-provenance-13199 --title "chore(cla-evidence): P6 migration provenance seal" --body "Adds timestamps/migration-13199-p6/provenance.{jsonl,tsr} (RFC 3161 provenance bridge, L6-2 Step 3). pre_migration_git_sha=<step1_git_sha>. Ref #13199."
 git worktree remove <out_dir>/cla-sig-wt
 gh pr merge <prov_pr> --squash
-gh pr view <prov_pr> --json state --jq .state
-git push origin --delete p6-provenance-13199
-git branch -D p6-provenance-13199
+if [ "$(gh pr view <prov_pr> --json state --jq .state)" = MERGED ]; then
+  git push origin --delete p6-provenance-13199 && git branch -D p6-provenance-13199 && echo "merged branch-deleted"
+else
+  echo "not-merged: stop (keep the branch; do not close the PR)"
+fi
 git fetch --no-tags origin +refs/heads/cla-signatures:refs/remotes/origin/cla-signatures
 git show origin/cla-signatures:timestamps/migration-13199-p6/provenance.jsonl | sha256sum
 git show origin/cla-signatures:timestamps/migration-13199-p6/provenance.tsr | sha256sum
@@ -2263,9 +2265,11 @@ cannot delete a branch that a worktree has checked out), then delete the branch:
 ```bash
 git worktree remove <out_dir>/revert-wt
 gh pr merge <revert_pr> --squash
-gh pr view <revert_pr> --json state --jq .state
-git push origin --delete revert-14284-p6-rollback
-git branch -D revert-14284-p6-rollback
+if [ "$(gh pr view <revert_pr> --json state --jq .state)" = MERGED ]; then
+  git push origin --delete revert-14284-p6-rollback && git branch -D revert-14284-p6-rollback && echo "merged branch-deleted"
+else
+  echo "not-merged: stop (keep the branch; do not close the PR)"
+fi
 ```
 
 Expected: `MERGED`. Any other state: stop and escalate.

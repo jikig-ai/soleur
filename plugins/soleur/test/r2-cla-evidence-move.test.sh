@@ -1923,6 +1923,18 @@ assert_has "$ERR" "error reason=activity-lookup-failed-after-write config=prd_cl
 assert_eq "2" "$(count_doppler_sets)" "CE33d-ep: exactly the two changed keys were written"
 assert_lack "$ERR" "SOLEUR_OUTPUT_REFUSED" "CE33d-ep: keys_written=2 passes the closed-grammar allowlist"
 
+# CE33d-only-ep (TDF5-1): keys already Soleur, only the endpoint is stale (the resume path after a partial
+# write). Exactly one key is written, so the post-write failure must report keys_written=1, not the pre-write reason.
+reset_doppler
+seed_prd_cla "$KID_SOL" "$SEC_SOL" "$LEGACY_ENDPOINT"
+set_activity_fail exit 1
+SUT_ARGS=(overwrite-doppler)
+run_sut P6_CLA_SOLEUR_ACCESS_KEY_ID="$KID_SOL" P6_CLA_SOLEUR_SECRET_ACCESS_KEY="$SEC_SOL"
+assert_eq 2 "$RRC" "CE33d-only-ep: post-write activity lookup failure aborts (endpoint-only write)"
+assert_has "$ERR" "error reason=activity-lookup-failed-after-write config=prd_cla keys_written=1 readback=ok" \
+  "CE33d-only-ep: reports keys_written=1 after an endpoint-only write"
+assert_eq "1" "$(count_doppler_sets)" "CE33d-only-ep: exactly the endpoint key was written"
+
 # CE33d-none (FR2-CQA-4 / FR2-PR2): all three keys already hold the staged values, so nothing is written. A
 # failed lookup after the readback must report the pre-write reason, never "after-write keys_written=0".
 reset_doppler
@@ -2056,7 +2068,7 @@ fi
 # --- Anti-vacuity floor (AP-023: column-0 if, printf >&2, exit 1) --------------------------------
 # shellcheck disable=SC2031
 cla_ran=$((PASS + FAIL))
-CLA_FLOOR=635
+CLA_FLOOR=639
 if ((cla_ran < CLA_FLOOR)); then
   printf 'FLOOR TRIPPED: only %s assertions ran, expected at least %s; this is NOT a pass\n' "$cla_ran" "$CLA_FLOOR" >&2
   exit 1
