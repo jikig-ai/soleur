@@ -15,6 +15,36 @@ lane: cross-domain
 
 # fix: no Doppler fallback file on host root disks (git-data, inngest, registry cloud-init)
 
+## Enhancement Summary
+
+**Deepened on:** 2026-12-18 (after plan review). **Gates:** 4.6 User-Brand pass; 4.7 Observability —
+the suite-shaped discoverability command was replaced by a single `grep` (verified to print `2` on a
+patched copy); 4.8 PAT sweep — one false positive (a Better Stack Terraform variable name) reworded;
+4.9 n/a; 4.10 Encryption Posture pass; 4.11 `lint-guard-contract.py` green, assembly structural (tracked
+tree + one chokepoint); 4.12 Scope Check present, no unmapped row; 4.13 n/a (no new scheduled task);
+4.55 Downtime & Cutover section added. **Research used:** verify-the-negative + post-edit self-audit pass
+(7/7 negatives confirmed), live `gh` checks of every cited issue and label, DopplerHQ/cli source for
+`secrets download`, budget measurements on a mirrored tree. The full all-agents fan-out was not
+repeated: a five-reviewer plan-review panel, a sharp-edges pass and three CTO rulings ran on this
+plan in the same session.
+
+### Key Improvements
+
+1. git-data bound narrowed to `GIT_DATA_LUKS_KEY` (CTO G1): removes a log-token-rename outage path and
+   lifts the budget margin from 12 B to ≈36 B.
+2. Guard 1 matcher hardened against eight measured bypasses (global flags, `--command`, two calls per
+   line, cross-line variables, comment-then-backslash, `=false`, unclassified file types,
+   `secrets download`); ack integrity follows the sibling suite (CTO G2).
+3. Missed test pin (`cloud-init-inngest-provision-unit.test.sh` `ISO_OPEN`) and a missed fallback writer
+   (the inngest redactor's `doppler secrets download`) added.
+
+### New Considerations Discovered
+
+- `/etc/default/inngest-luks` holds `INNGEST_REDIS_LUKS_KEY` in plaintext by design; disclosed (#8620).
+- A `break-glass-apply.sh` full apply after this merge would plan an inngest replace, and
+  `apply_target=inngest-host` refuses until the inngest replace runs; both recorded on follow-up 2.
+- gzip is non-monotonic on the git-data render; only the budget script's measurement counts.
+
 ## Overview
 
 Spec lacks valid lane: — defaulted to cross-domain (TR2 fail-closed).
@@ -130,7 +160,7 @@ the child, so it is deliberately NOT listed (CTO G1). `INNGEST_REDIS_LUKS_KEY` i
 
 | Host | Headroom today | CI floor | `--no-fallback` only | With proposed `--only-secrets` |
 |---|---|---|---|---|
-| git-data (`git-data-userdata-budget.sh`) | 532 B | 512 (`infra-validation.yml` `--min-headroom 512`, plus 3 suites) | 524-528 B | **chosen, `--only-secrets GIT_DATA_LUKS_KEY --no-fallback`: +16 B vs baseline on the mirror (520 → 536), so ≈ 548 B on the tree (36 B margin)**; both names comma form: 524 B; two flags: 520 B; comma + `--no-exit-on-missing-only-secrets`: **492 B — fails the floor**. gzip is non-monotonic here (a longer line measured MORE headroom), so re-measure on the real tree |
+| git-data (`git-data-userdata-budget.sh`) | 532 B | 512 (`infra-validation.yml` `--min-headroom 512`, plus 3 suites) | 524-528 B | **chosen, `--only-secrets GIT_DATA_LUKS_KEY --no-fallback`: +16 B vs baseline on the mirror (520 → 536), so ≈ 548 B on the tree (36 B margin)**; rejected G1 option `GIT_DATA_LUKS_KEY,BETTERSTACK_LOGS_TOKEN` comma form: 524 B; two flags: 520 B; comma + `--no-exit-on-missing-only-secrets`: **492 B — fails the floor**. gzip is non-monotonic here (a longer line measured MORE headroom), so re-measure on the real tree |
 | inngest (`inngest-userdata-budget.sh`) | 488 B | 384 | 464 B | LUKS heredoc comma list + `--no-exit-on-missing-only-secrets`: 460 B |
 | registry (`registry-userdata-budget.sh`) | 11,184 B | — | unchanged | ample |
 
@@ -237,7 +267,7 @@ Nobody has measured whether the running hosts hold such a file.
    `--config ${doppler_config_name}` (keeps the `git-data-luks.test.sh` A20 anchor prefix intact).
    Only the LUKS key is listed (CTO G1, revising F4): `BETTERSTACK_LOGS_TOKEN` is optional to the child
    (`git-data-emit` falls back to the baked 0600 copy, which the same replace writes from
-   `var.git_data_betterstack_logs_token`), so listing it fail-closed would let a renamed or missing
+   the Better Stack logs-token Terraform variable in `git-data.tf`), so listing it fail-closed would let a renamed or missing
    log token abort the LUKS open and make every user's repositories unreachable. Known cost, recorded:
    after a Better Stack token rotation the emitter keeps using the baked copy until the next replace,
    and because that token is what ships logs, `BS_TOKEN_SOURCE=baked` may not reach Better Stack to
@@ -260,8 +290,8 @@ Nobody has measured whether the running hosts hold such a file.
    every host-delivered `doppler run` / `doppler secrets download` under `apps/web-platform/infra/`
    carries `--no-fallback` as a Doppler flag, or is acknowledged. Ack table for the deferred groups
    (registry follow-up, web-host units on #7775, image-staged inngest files follow-up) and for
-   non-invocation text, keyed by stable site id. Plus an exact-bound and read-set check on the two
-   git-data calls.
+   non-invocation text, keyed by stable site id. Plus a git-data-only exact-bound and read-set
+   check on the two git-data calls.
 5. **Test pins that the edits break**, updated in the same commit: `inngest-redis-luks.test.sh`
    (whole-line `grep -cxF` of the LUKS `doppler run` line; awk block-start patterns keyed on
    `} -- bash -s`), `inngest-redis-luks-loopback.test.sh` (same awk start pattern) and
@@ -402,16 +432,37 @@ logs:
   where: "GitHub Actions job logs (CI); Better Stack Logs source for git-data / inngest boot events"
   retention: "GitHub Actions default 90 days; Better Stack per source plan"
 discoverability_test:
-  command: "bash apps/web-platform/infra/doppler-no-fallback.test.sh --census"
-  expected_output: "findings=0"
+  command: "grep -cE 'doppler run --project soleur --config [$][{]doppler_config_name[}] --only-secrets GIT_DATA_LUKS_KEY --no-fallback -- ' apps/web-platform/infra/cloud-init-git-data.yml"
+  expected_output: "2"
 ```
 
-The `--census` mode runs only the scan stage (no mutation harness) and prints one line
+The discoverability probe is a single `grep` (Check 10's 15 s cap rejects a suite-shaped command); it
+prints the count of bounded, no-fallback git-data first-boot calls. The suite's `--census` mode is the
+full-tree equivalent for humans and CI. The `--census` mode runs only the scan stage (no mutation harness) and prints one line
 `doppler-no-fallback census: files=<n> invocations=<n> compliant=<n> acked=<n> findings=<n>`, so it
 finishes well inside preflight Check 10's 15 s cap. On-host proof that no fallback file exists is not
 added in user_data: the git-data render has ≈36 B of budget left. Follow-up 3 tracks an on-host
 `fallback-absent` probe; its preferred form reads the boot trail from the O4 evidence or rehearsal
 workflow (no user_data bytes), falling back to an in-surface boot field only if that is impossible.
+
+## Downtime & Cutover
+
+- **Offline-inducing operation.** `user_data` is ForceNew on `hcloud_server.git_data` and
+  `hcloud_server.inngest`, so the edited renders reach a host only by replacing it: git-data (every
+  user's repository store, unavailable while the singleton host is replaced) and inngest (scheduled
+  agent runs stall while Redis is down).
+- **Zero-downtime path evaluated.** Blue-green is not available for either singleton: each stores its
+  state on one LUKS volume that attaches to one server at a time, and the git-data birth route is the
+  rung-2-gated replace. `ignore_changes = [user_data]` would avoid the replace only by never delivering
+  the fix. Expand-contract and state-only re-address do not apply (no schema or address change).
+- **Default chosen: add zero new downtime.** This PR triggers no replace (merge-time workflows
+  enumerated in Research Insights). The renders ride replace windows that already exist and are
+  already operator-authorized acts: O5 on #14171 for git-data (its own maintenance slot), and the next
+  `inngest-host-replace` for inngest, coalesced with follow-up 2's image pin bump so one window
+  delivers both. Bounded window and sign-off: those acts' own; per-stage verification: O3 before O5
+  (rehearsal boot of this render), `inngest-provision-rehearsal.yml` before the inngest replace;
+  rollback: the existing replace workflows re-run from the prior render.
+- **Registry:** no replace from this PR; the follow-up's merge is its own operator-authorized window.
 
 ## Encryption Posture
 
@@ -583,8 +634,8 @@ not hidden. A merge-base comparison was considered and rejected (CTO G2).
 **Property.** The two git-data calls inject exactly `{GIT_DATA_LUKS_KEY}`, and every Doppler-managed
 name the bounded children read is either listed or in a named optional set with a stated fallback
 (`BETTERSTACK_LOGS_TOKEN`: baked `/etc/default/git-data-betterstack` copy). The inngest LUKS line is
-already pinned byte for byte by `inngest-redis-luks.test.sh` T1.16m, and its no-exit/fatal-check
-pairing is asserted there (Proposed Solution 2), so Guard 2 does not duplicate either.
+already pinned byte for byte by `inngest-redis-luks.test.sh` T1.16m, and the fatal empty-key check
+gets a presence assertion there (Proposed Solution 2), so Guard 2 does not duplicate either.
 
 **Assembly.** The same stage-2 logical lines, selected by content anchor (the `LUKSEOF` heredoc in
 `cloud-init-git-data.yml` and the `git-data-bootstrap.sh` target), parsed with the copied anchored
@@ -609,8 +660,10 @@ the `doppler_secret` names Terraform assigns to the git-data config (`git-data*.
    until the merge. Its merge IS a production registry replace (`registry-host-replace-dispatch.yml`),
    so: the body carries `Operator-authorizes:` and says the implementing plan's `## Operator Holds`
    must carry it verbatim (holds are evaluated from the plan file, not the issue,
-   `plugins/soleur/skills/ship/references/operator-holds.md`); it gets a label the drain / fix-issue /
-   auto-merge flows skip; the PR is never armed for auto-merge. Its ACs include a names-only existence
+   `plugins/soleur/skills/ship/references/operator-holds.md`); the issue carries `action-required`
+   and the PR `no-auto-ship` (both labels verified to exist 2026-12-18; `git grep` finds `no-auto-ship`
+   enforced only in `scripts/lib/tweet-eligibility.sh`, so the hold in the plan file, not the label, is
+   the load-bearing control); the PR is never armed for auto-merge. Its ACs include a names-only existence
    check of every listed name in `soleur-registry/prd`, `--no-exit-on-missing-only-secrets` on the
    non-critical heartbeat / NIC-guard names, the rollback (a revert PR is itself a replace), the
    availability trade of `--no-fallback` on `<<'REGOPENEOF'` (runs on reboot / reopen, not only first
@@ -718,9 +771,11 @@ legal page mentions `--no-fallback`, so no mirror edit.
 ### Product/UX Gate
 
 Not applicable (no UI surface). CPO consulted only for the `single-user incident` sign-off:
-approved-with-conditions (rehearsal before replace recorded on #14171; rehearsal config must carry the
-listed names; ledger/register wording says exposure ends at replace; registry follow-up links #13620
-and is visible in the ack table; budget-recovery follow-up milestoned ahead of other git-data edits).
+approved-with-conditions (rehearsal before replace recorded on #14171; rehearsal config must carry
+`GIT_DATA_LUKS_KEY`; ledger/register wording says exposure ends at replace; registry follow-up mentions
+#13620 as related and is visible in the ack table; condition 5 reshaped: follow-up 3, the
+fallback-absent probe, is milestoned and lands before O3 or after O5, never between — see
+`decision-challenges.md`).
 
 ## Scope Check
 
