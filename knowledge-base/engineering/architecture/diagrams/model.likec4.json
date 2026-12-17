@@ -2169,6 +2169,17 @@
 "id": "1s27bdz1x9muo",
 "title": "cron-keyward-deploy-watch (ADR-341 Guard 2): hourly read-only fetch, on the committed dedicated account id, of the keyward script's modules, bindings, workers.dev state (on, previews off), custom domains (must be none) and the account workers.dev subdomain with KEYWARD_WATCH_CF_TOKEN; compared with main, drift or a blind read pages Sentry"
 },
+"1s9yigulqg8f6": {
+"technology": "curl -> Better Stack Logs (HTTPS)",
+"source": {
+"model": "platform.infra.bastion"
+},
+"target": {
+"model": "betterstack"
+},
+"id": "1s9yigulqg8f6",
+"title": "kernel marker: SOLEUR_HOST_KERNEL every 6 h, and (#12867 J-log) the jump login log: every soleur-jump login, failed login and new jump connection as SOLEUR_BASTION_JUMP within about a minute, to the bastion-only Logs source soleur-bastion-logs-prd (HTTPS POST, token baked 0600). source minted 2026-12-03 (2868384); TARGET state until the next owner-gated replace (#13157). Delivered 2026-12-04 (bastion-host-replace run 47296484060 at 85af3093c6, server 178955730, READY 09:19:54 UTC; 09:25 UTC delivery read returned fresh, kernel_state=observed, age_hours=0, uptime_s=76; #13554, #12867)"
+},
 "1sqwkvp8bvaqw": {
 "technology": "HTTPS/SSH",
 "source": {
@@ -2342,17 +2353,6 @@
 },
 "id": "1ylo1xvrn98z9",
 "title": "PHASE-1 FALLBACK since keyward slice B-2 (#13890, ADR-341 amendment 2026-12-14, B11): a reopen asks keyward first (gitDataStore -> cloudflare) and opens with the Doppler passphrase only when keyward exits non-zero, is killed, is absent or mismatches its pin, or the host is unenrolled (exit 19); slice C removes this path. Doppler is still a precondition of every reopen, not only its fallback: the unit runs the script under doppler run, so a Doppler outage at reboot fails the reopen even when keyward is healthy (slice C restructures this). The read itself is unchanged: GIT_DATA_LUKS_KEY on every boot (git-data-luks-reopen.service runs under doppler run, #8210) as well as at birth (where the enroll also pipes it once into keyward-host) and at the weekly gc, under the baked read-only prd_git_data service token, always with --only-secrets and --no-fallback (the fallback cache would write the passphrase to the root disk — ADR-198 amendment). This makes a Doppler read a STORE-AVAILABILITY dependency of every boot: the mapper is opened once per instance by cloud-init runcmd, so without this unit a reboot left /mnt without its backing device, silently (ADR-115's first normative blocker, cleared 2026-09-18). A failure at any phase is reported once, off-host, at level:fatal on stage luks_reopen. Since #9438 (ADR-283) the host also reads GIT_DATA_HOST_HEARTBEAT_URL from the same config at runtime, for its liveness feeder: cached on tmpfs after the first successful read, retried every tick while the secret is absent, and re-read after a rejected ping (never baked into user_data)"
-},
-"1znxrryemygiq": {
-"technology": "curl -> Better Stack Logs (HTTPS)",
-"source": {
-"model": "platform.infra.bastion"
-},
-"target": {
-"model": "betterstack"
-},
-"id": "1znxrryemygiq",
-"title": "kernel marker: SOLEUR_HOST_KERNEL every 6 h, and (#12867 J-log) the jump login log: every soleur-jump login, failed login and new jump connection as SOLEUR_BASTION_JUMP within about a minute, to the bastion-only Logs source soleur-bastion-logs-prd (HTTPS POST, token baked 0600). source minted 2026-12-03 (2868384); TARGET state until the next owner-gated replace (#13157)"
 },
 "20mxc9i97mhst": {
 "technology": "File I/O",
@@ -8855,7 +8855,7 @@
 "parent": null,
 "relations": [
 "1eiqdhwmybug3",
-"1znxrryemygiq",
+"1s9yigulqg8f6",
 "21me4id9zxkr",
 "297phgcjd6fne",
 "2prv3rd7qvp6e",
@@ -28439,7 +28439,7 @@
 },
 "parent": null,
 "relations": [
-"1znxrryemygiq",
+"1s9yigulqg8f6",
 "21me4id9zxkr"
 ],
 "color": "gray",
