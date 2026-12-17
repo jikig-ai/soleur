@@ -235,7 +235,7 @@ describe("opencode sandbox deny-read of tenant roots (Phase 4.3)", () => {
 describe("Guard 1 harness row 5 — direct-adapter census (AST, #14182)", () => {
   // Exact location, not basename anywhere: a same-named file in a subdirectory
   // of server/ is NOT the allowed module (basename exemption survivor, fix2).
-  const ALLOWED_PATH = /(^|\/)server\/(opencode-code-adapter|agent-engine-adapter-composition)\.ts$/;
+  const ALLOWED_PATH = /(^|\/)server\/(opencode-code-adapter|opencode-web-runtime)\.ts$/;
 
   /**
    * AST census on the TypeScript compiler API: a direct call site is a call,
@@ -261,6 +261,7 @@ describe("Guard 1 harness row 5 — direct-adapter census (AST, #14182)", () => 
     const hits: string[] = [];
     for (const f of files) {
       if (ALLOWED_PATH.test(f.path.replaceAll("\\", "/"))) continue;
+      if (!f.content.includes(FACTORY) && !f.content.includes("opencode-code-adapter")) continue;
       const sf = ts.createSourceFile(f.path, f.content, ts.ScriptTarget.Latest, true);
       const resolved = new Set<string>([FACTORY]);
       const unwrap = (expr: ts.Expression): ts.Expression => {
@@ -403,7 +404,7 @@ describe("Guard 1 harness row 5 — direct-adapter census (AST, #14182)", () => 
     }];
     expect(findDirectCallSites(compliant)).toEqual([]);
     const canonical = [{
-      path: "server/agent-engine-adapter-composition.ts",
+      path: "server/opencode-web-runtime.ts",
       content: "factories.opencode = () => createOpencodeCodeAdapter(transport, auth);",
     }];
     expect(findDirectCallSites(canonical)).toEqual([]);
@@ -412,6 +413,11 @@ describe("Guard 1 harness row 5 — direct-adapter census (AST, #14182)", () => 
       content: "const a = createOpencodeCodeAdapter(fakeTransport, fakeAuth);",
     }];
     expect(findDirectCallSites(bypass)).toEqual(["server/some-dispatch.ts"]);
+    const appBypass = [{
+      path: "app/api/dashboard/opencode/route.ts",
+      content: "const a = createOpencodeCodeAdapter(fakeTransport, fakeAuth);",
+    }];
+    expect(findDirectCallSites(appBypass)).toEqual(["app/api/dashboard/opencode/route.ts"]);
     // Multiline call site.
     const multiline = [{
       path: "server/multiline-dispatch.ts",
@@ -509,18 +515,23 @@ describe("Guard 1 harness row 5 — direct-adapter census (AST, #14182)", () => 
     expectClean("server/destructure-no-call.ts", `${ns}const { createOpencodeCodeAdapter } = oc;`);
   });
 
-  it("real tree: recursive scan finds no direct call site outside the allowed files", () => {
-    const serverDir = join(__dirname, "..", "server");
+  it("real tree: recursive scan finds no direct call site outside the allowed files (all production roots)", () => {
+    const webPlatformDir = join(__dirname, "..");
     const files: { path: string; content: string }[] = [];
     const walk = (dir: string) => {
       for (const e of readdirSync(dir, { withFileTypes: true })) {
         const p = join(dir, e.name);
         if (e.isDirectory()) walk(p);
-        else if (e.isFile() && e.name.endsWith(".ts")) files.push({ path: p, content: readFileSync(p, "utf8") });
+        else if (e.isFile() && (e.name.endsWith(".ts") || e.name.endsWith(".tsx"))) {
+          files.push({ path: p, content: readFileSync(p, "utf8") });
+        }
       }
     };
-    walk(serverDir);
-    expect(files.length).toBeGreaterThan(50);
+    for (const root of ["server", "app", "lib", "components", "hooks", "scripts"]) {
+      const dir = join(webPlatformDir, root);
+      if (existsSync(dir)) walk(dir);
+    }
+    expect(files.length).toBeGreaterThan(100);
     expect(findDirectCallSites(files)).toEqual([]);
   });
 });

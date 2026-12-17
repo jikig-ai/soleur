@@ -2,6 +2,48 @@ import { describe, expect, it, vi } from "vitest";
 import { dispatchOpencodeRoutineRun } from "@/server/opencode-routine-dispatch";
 import type { OpencodeDispatchRuntimeOptions } from "@/server/opencode-conversation-dispatch";
 
+const routineMocks = vi.hoisted(() => ({
+  options: [] as unknown[],
+  evidenceInputs: [] as unknown[],
+  runtimeFactory: null as null | (() => unknown),
+  evidenceOverride: null as null | ((input: unknown) => unknown),
+}));
+vi.mock("@/server/opencode-web-runtime", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/server/opencode-web-runtime")>();
+  return {
+    ...actual,
+    createOpencodeWebEngineFactoriesForBindingPrepared: (
+      ...args: Parameters<typeof actual.createOpencodeWebEngineFactoriesForBindingPrepared>
+    ) => routineMocks.runtimeFactory
+      ? routineMocks.runtimeFactory() as ReturnType<typeof actual.createOpencodeWebEngineFactoriesForBindingPrepared>
+      : actual.createOpencodeWebEngineFactoriesForBindingPrepared(...args),
+  };
+});
+vi.mock("@/server/opencode-egress-evidence", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/server/opencode-egress-evidence")>();
+  return {
+    ...actual,
+    resolveReviewedOpencodeEgressEvidence: (
+      ...args: Parameters<typeof actual.resolveReviewedOpencodeEgressEvidence>
+    ) => {
+      routineMocks.evidenceInputs.push(args[0]);
+      return routineMocks.evidenceOverride
+        ? routineMocks.evidenceOverride(args[0]) as ReturnType<typeof actual.resolveReviewedOpencodeEgressEvidence>
+        : actual.resolveReviewedOpencodeEgressEvidence(...args);
+    },
+  };
+});
+vi.mock("@/server/agent-engine-dispatch", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/server/agent-engine-dispatch")>();
+  return {
+    ...actual,
+    dispatchRoutineEngineRun: (async function* (options: unknown) {
+      routineMocks.options.push(options);
+      yield { runId: "run-1", eventId: "e1", sequence: 1, payload: { type: "text", text: "ok" } };
+    }) as never,
+  };
+});
+
 // #14188 Phase 4: routine twin of opencode-conversation-dispatch.test.ts.
 
 const baseRuntime = (over: Partial<OpencodeDispatchRuntimeOptions> = {}): OpencodeDispatchRuntimeOptions => ({
@@ -34,21 +76,6 @@ const repositoryFor = (persisted: unknown) => ({
   appendEvent: vi.fn(async () => undefined),
 });
 
-const selection = {
-  engineId: "opencode", authMode: "byok", operation: "existing-run" as const,
-  workflow: "routine", dataClass: "synthetic" as const,
-  requiredCapabilities: [], now: 1_800_000_000_000,
-};
-const evidence = {
-  endpoint: "https://api.openai.com/v1",
-  allowedHosts: ["api.openai.com"],
-  acceptedDataClasses: ["synthetic" as const],
-  vendorDpaStatus: "verified" as const,
-  transferGeography: "scc" as const,
-  deletionSupport: "verified" as const,
-  approvalRequired: false,
-};
-
 async function drain(gen: AsyncGenerator<unknown>): Promise<unknown[]> {
   const events: unknown[] = [];
   for await (const event of gen) events.push(event);
@@ -69,7 +96,6 @@ const baseOptions = (persisted: unknown, runtime: OpencodeDispatchRuntimeOptions
   routineRunId: "routine-run-1",
   input: { text: "hi", attachmentIds: [] },
   context: contextFor(),
-  selection, evidence,
 });
 
 describe("dispatchOpencodeRoutineRun (#14188 Phase 4)", () => {
@@ -121,5 +147,48 @@ describe("dispatchOpencodeRoutineRun (#14188 Phase 4)", () => {
     await expect(drain(dispatchOpencodeRoutineRun(baseOptions(persisted, baseRuntime({
       enabled: true, binaryPath: "/tmp/evil/opencode",
     } as never))))).rejects.toMatchObject({ code: "opencode_test_seam_forbidden" });
+  });
+});
+
+describe("OpenCode routine wrapper provenance (#14225 PATH-17)", () => {
+
+  it("derives workflow routine selection and resolves evidence before dispatch", async () => {
+    const persisted = { id: "run-1", binding: binding() };
+    routineMocks.options.length = 0;
+    routineMocks.evidenceInputs.length = 0;
+    routineMocks.runtimeFactory = () => ({ opencode: () => ({}) as never });
+    routineMocks.evidenceOverride = () => ({
+      endpoint: "https://api.openai.com/v1",
+      allowedHosts: ["api.openai.com"],
+      acceptedDataClasses: ["synthetic" as const],
+      vendorDpaStatus: "verified" as const,
+      transferGeography: "scc" as const,
+      deletionSupport: "verified" as const,
+      approvalRequired: false,
+    });
+    try {
+      const events = await drain(dispatchOpencodeRoutineRun(baseOptions(persisted, baseRuntime({
+        enabled: true, modelId: "openai/gpt-fixture",
+      }))));
+      expect(events).toHaveLength(1);
+      const options = routineMocks.options[0] as {
+        egress?: { selection?: { engineId?: string; workflow?: string; authMode?: string; dataClass?: string } };
+      };
+      expect(options.egress?.selection).toMatchObject({
+        engineId: "opencode",
+        workflow: "routine",
+        authMode: "byok",
+        dataClass: "synthetic",
+      });
+      expect(routineMocks.evidenceInputs).toEqual([{
+        providerId: "openai",
+        modelId: "openai/gpt-fixture",
+        authMode: "byok",
+        dataClass: "synthetic",
+      }]);
+    } finally {
+      routineMocks.runtimeFactory = null;
+      routineMocks.evidenceOverride = null;
+    }
   });
 });
