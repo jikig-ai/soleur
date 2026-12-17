@@ -1271,7 +1271,7 @@ import sys
 p = sys.argv[1]
 s = open(p, encoding="utf-8").read()
 needle = 'get() { # get <url> -> prints http code'
-replacement = 'get() { # get <url> -> prints http code\n  if false; then curl "$1"; fi\n  indirect="$1"'
+replacement = 'get() { # get <url> -> prints http code\n  curl "$1"\n  indirect="$1"'
 assert needle in s
 s = s.replace(needle, replacement, 1)
 needle = ' -H @"$HDR" "$1" 2>"$TOKEN_DIR/curl.err")'
@@ -1973,9 +1973,35 @@ curl --disable -G --upload-file /tmp/body --data-urlencode "dataset=errors" --co
 EOF
 check_true "a builder constructor rejects curl's upload-file body-write mode" scan_rejects_matching 'explicit method/body-write mode' builder "$WORK/builder-upload-file.sh" errors
 
+mkdir -p "$WORK/rotate-dead-if-helper-curl"
+cp "$REPO_ROOT/scripts/rotate-sentry-actions-ro-token.sh" "$WORK/rotate-dead-if-helper-curl/rotate-sentry-actions-ro-token.sh"
+python3 - "$WORK/rotate-dead-if-helper-curl/rotate-sentry-actions-ro-token.sh" <<'PY'
+import sys
+p = sys.argv[1]
+s = open(p, encoding="utf-8").read()
+needle = '  code="$(env -u SSLKEYLOGFILE curl --disable --noproxy \'*\' -sS --max-time 25 -o "$TOKEN_DIR/body" -w \'%{http_code}\' -H @"$HDR" "$1" 2>"$TOKEN_DIR/curl.err")"'
+assert needle in s
+s = s.replace(needle, '  if false; then\n' + needle + '\n  fi', 1)
+open(p, "w", encoding="utf-8").write(s)
+PY
+check_true "rotate rejects the sole helper curl inside a dead conditional" scan_rejects_matching 'conditional curl outside the fixed simple shape' rotate "$WORK/rotate-dead-if-helper-curl/rotate-sentry-actions-ro-token.sh"
+
+mkdir -p "$WORK/dispatch-dead-if-read-sentry-fetch"
+cp "$REPO_ROOT/scripts/followthroughs/dispatch-recovery-sweeper-11211.sh" "$WORK/dispatch-dead-if-read-sentry-fetch/dispatch-recovery-sweeper-11211.sh"
+python3 - "$WORK/dispatch-dead-if-read-sentry-fetch/dispatch-recovery-sweeper-11211.sh" <<'PY'
+import sys
+p = sys.argv[1]
+s = open(p, encoding="utf-8").read()
+needle = '  fetch "$SENTRY_ACTIONS_RO_TOKEN" "$1" -H \'Accept: application/json\''
+assert needle in s
+s = s.replace(needle, '  if false; then\n' + needle + '\n  fi', 1)
+open(p, "w", encoding="utf-8").write(s)
+PY
+check_true "dispatch rejects the sole read_sentry fetch inside a dead conditional" scan_rejects_matching 'fetch invocation is conditional' control "$WORK/dispatch-dead-if-read-sentry-fetch/dispatch-recovery-sweeper-11211.sh" '/organizations/jikigai-eu/events/?query=feature%3Aspawn-agent' 2
+
 # FLOORS AND CONSERVATION (ADR-193): reported with printf + exit, never through the helpers they
 # back-stop. MIN_CASES is a literal; raise it in the SAME edit that adds a row.
-MIN_CASES=192
+MIN_CASES=194
 if (( cases < MIN_CASES )); then
   printf 'FATAL: only %d cases ran, floor is %d (a gutted manifest reports green)\n' "$cases" "$MIN_CASES" >&2
   exit 1

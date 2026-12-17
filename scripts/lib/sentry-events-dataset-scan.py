@@ -593,6 +593,7 @@ def _curl_shape(tokens, command_index):
         "url_option_count": url_option_count,
         "args": args,
         "positional": positional,
+        "command_index": command_index,
     }
 
 
@@ -658,12 +659,19 @@ def _helper_positional_errors(lines, name, operand, missing_message, allowed_bra
     curl_lines = []
     conditional_curl_lines = []
     shapes = []
+    control_map = _control_conditional_map(lines)
     for i in body:
         line_shapes = _curl_shapes_on_line(lines[i])
         if line_shapes:
             curl_lines.append(i)
+        invocations = _line_invocations(lines[i], CURL_LIKE_NAMES)
+        nested_by_command = {
+            invocation["index"]: control_map[i].get(invocation["index"], False)
+            for _tokens, invocation in invocations
+        }
         for shape in line_shapes:
-            if shape["conditional"]:
+            command_index = shape.get("command_index")
+            if shape["conditional"] or nested_by_command.get(command_index, False):
                 conditional_curl_lines.append(i)
             else:
                 shapes.append(shape)
@@ -700,6 +708,7 @@ def _read_sentry_positional_errors(lines):
     set_lines = []
     shift_lines = []
     fetch_refs = []
+    nested_control = _nested_control_conditional_map(lines, min(body), max(body) + 1, ("fetch",))
     for i in body:
         line = lines[i]
         if _line_invocations(line, ("set",)):
@@ -711,7 +720,8 @@ def _read_sentry_positional_errors(lines):
                 rewrite_lines.append(i)
                 break
         for tokens, invocation in _line_invocations(line, ("fetch",)):
-            fetch_refs.append((i, _command_args(tokens, invocation["index"]), invocation["conditional"]))
+            conditional = invocation["conditional"] or nested_control.get(i, {}).get(invocation["index"], False)
+            fetch_refs.append((i, _command_args(tokens, invocation["index"]), conditional))
     for label, lines_found in (("set", set_lines), ("shift", shift_lines)):
         if lines_found:
             errors.append(
