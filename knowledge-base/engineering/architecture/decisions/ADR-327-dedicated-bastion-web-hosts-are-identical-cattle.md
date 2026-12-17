@@ -465,6 +465,10 @@ marker is live only once the owner-approved bastion replace boots from this temp
   base64 (the credential env files, heartbeat and kernel-marker, stay base64; bastion-egress.env is raw by design), because base64 inside the gzip hid their repetition: measured 2026-12-04
   (terraform 1.10.5, fixture inputs) at 46.0 KB raw and 20.2 KB stored, from 49.3 KB and 26.5 KB, leaving
   12.6 KB under the cap.
+- **Delivery update (2026-12-16, #13554, Ref #12867):** **Status: live (delivered 2026-12-04).** The post-merge replace
+  that delivered the kernel marker ran on 2026-12-04 (`bastion-host-replace` run `47296484060` at `85af3093c6`, server
+  `178955730`, READY `09:19:54 UTC`). The delivery read at `09:25 UTC` returned `fresh`, `kernel_state=observed`,
+  `age_hours=0`, `uptime_s=76`.
 
 ## Addendum — 2026-12-05 (#12867 PR B, sshd behind the closed ruleset and the host-key proof)
 
