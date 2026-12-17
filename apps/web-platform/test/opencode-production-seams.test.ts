@@ -241,3 +241,108 @@ describe("opencode production seams (#14188 Phase 1)", () => {
 });
 
 afterEach(() => { vi.restoreAllMocks(); });
+
+describe("structural residual platform seams (#14225)", () => {
+  const serverDir = join(__dirname, "..", "server");
+  const appDir = join(__dirname, "..", "app");
+
+  const extractInterface = (src: string, name: string): string => {
+    const start = src.indexOf(`export interface ${name}`);
+    if (start < 0) return "";
+    return src.slice(start, src.indexOf("}", start));
+  };
+
+  const walkSources = (symbolPattern: RegExp, allowedBasenames: readonly string[]): string[] => {
+    const hits: string[] = [];
+    const walk = (dir: string): void => {
+      for (const e of readdirSync(dir, { withFileTypes: true })) {
+        const p = join(dir, e.name);
+        if (e.isDirectory()) walk(p);
+        else if (e.isFile() && (e.name.endsWith(".ts") || e.name.endsWith(".tsx"))) {
+          if (allowedBasenames.some((name) => p.endsWith(join("server", name)))) continue;
+          if (symbolPattern.test(readFileSync(p, "utf8"))) hits.push(p);
+        }
+      }
+    };
+    walk(serverDir);
+    walk(appDir);
+    return hits;
+  };
+
+  it("census: PATH-11/13/17 ForTest helpers are confined to defining/runtime test-entry modules", () => {
+    const cases: [RegExp, string[]][] = [
+      [/\bresolveOpencodeRouteForTest\b/, ["opencode-route-config.ts", "opencode-web-runtime.ts"]],
+      [/\bresolveOpencodeBinaryForTest\b/, ["opencode-launcher.ts", "opencode-web-runtime.ts"]],
+      [/\bcreateOpencodeLauncherForTest\b/, ["opencode-launcher.ts", "opencode-web-runtime.ts"]],
+      [/\bcreateOpencodeRunTransportForTest\b/, ["opencode-code-adapter.ts", "opencode-web-runtime.ts"]],
+      [/\bresolveReviewedOpencodeEgressEvidenceForTest\b/, ["opencode-conversation-dispatch.ts"]],
+    ];
+    for (const [pattern, allowed] of cases) {
+      expect(walkSources(pattern, allowed), pattern.source).toEqual([]);
+      // Own-dispatch planted RED control: the matcher finds a planted reference by symbol name.
+      const symbol = pattern.source.replaceAll("\\b", "");
+      expect(pattern.test(`export { ${symbol} } from "./opencode-route-config";`), pattern.source).toBe(true);
+    }
+  });
+
+  it("export census: raw launcher/binary primitives are module-private; production transport has no launcherFor", () => {
+    const launcherSrc = readFileSync(join(serverDir, "opencode-launcher.ts"), "utf8");
+    expect(launcherSrc).toMatch(/^function resolveOpencodeBinary\(/m);
+    expect(launcherSrc).toMatch(/^function createOpencodeLauncher\(/m);
+    expect(launcherSrc).not.toMatch(/^export\s+(?:function|const)\s+resolveOpencodeBinary\b/m);
+    expect(launcherSrc).not.toMatch(/^export\s+(?:function|const)\s+createOpencodeLauncher\b/m);
+    expect(launcherSrc).toMatch(/^export function createOpencodeRuntimeLauncher\(/m);
+    const adapterSrc = readFileSync(join(serverDir, "opencode-code-adapter.ts"), "utf8");
+    const start = adapterSrc.indexOf("export interface OpencodeRunTransportOptions");
+    const end = adapterSrc.indexOf("export interface OpencodeRunTransportTestOptions", start);
+    const productionInterface = adapterSrc.slice(start, end);
+    expect(productionInterface).not.toMatch(/\blauncherFor\b/);
+    expect(adapterSrc).toMatch(/if \("launcherFor" in options\)/);
+    expect(adapterSrc).toContain("createOpencodeRunTransportForTest");
+  });
+
+  it("wrapper provenance: Both wrappers drop caller selection/evidence and share the reviewed-evidence lookup", () => {
+    const conversationSrc = readFileSync(join(serverDir, "opencode-conversation-dispatch.ts"), "utf8");
+    const routineSrc = readFileSync(join(serverDir, "opencode-routine-dispatch.ts"), "utf8");
+    const conversationIface = extractInterface(conversationSrc, "OpencodeConversationDispatchOptions");
+    const routineIface = extractInterface(routineSrc, "OpencodeRoutineDispatchOptions");
+    expect(conversationIface).toBeTruthy();
+    expect(routineIface).toBeTruthy();
+    for (const iface of [conversationIface, routineIface]) {
+      expect(iface).not.toMatch(/\bselection\s*:/);
+      expect(iface).not.toMatch(/\bevidence\s*:/);
+    }
+    for (const src of [conversationSrc, routineSrc]) {
+      expect(src).toContain("resolveReviewedOpencodeEgressEvidence(");
+    }
+    expect(conversationSrc).toContain('workflow: "conversation"');
+    expect(routineSrc).toContain('workflow: "routine"');
+  });
+
+  it("runtime refuses additionalFactories.opencode after a compliant non-opencode key (second-member)", () => {
+    const grok = vi.fn(() => ({}) as never);
+    const rogue = vi.fn(() => ({}) as never);
+    expect(() => createOpencodeWebEngineFactories({
+      ...base,
+      additionalFactories: { "grok-build": grok, opencode: rogue },
+    } as never)).toThrowError(expect.objectContaining({ code: "opencode_test_seam_forbidden" }));
+    expect(grok).not.toHaveBeenCalled();
+    expect(rogue).not.toHaveBeenCalled();
+  });
+
+  it("#14225 production resolver takes only a request (source contract)", () => {
+    const src = readFileSync(join(serverDir, "opencode-route-config.ts"), "utf8");
+    expect(src).toMatch(/export function resolveOpencodeRoute\(request: OpencodeRouteRequest\): OpencodeRouteResolution/);
+    expect(src).not.toMatch(/export function resolveOpencodeRoute\([^)]*routes/);
+  });
+
+  it("runtime owns OpenCode factory registration and refuses additionalFactories.opencode at shared composition", async () => {
+    const { composeReviewedEngineFactories } = await import("@/server/agent-engine-adapter-composition");
+    expect(() => composeReviewedEngineFactories({
+      additionalFactories: { opencode: () => ({}) as never },
+    })).toThrowError(expect.objectContaining({ code: "opencode_test_seam_forbidden" }));
+    const runtimeSrc = readFileSync(join(serverDir, "opencode-web-runtime.ts"), "utf8");
+    expect(runtimeSrc).toMatch(/factories\.opencode\s*=/);
+    expect(runtimeSrc).not.toMatch(/opencodeTransport:\s*transport/);
+  });
+});

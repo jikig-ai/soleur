@@ -1,4 +1,5 @@
-import { readFileSync } from "fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "fs";
+import { tmpdir } from "os";
 import { join } from "path";
 import { describe, expect, it } from "vitest";
 import {
@@ -10,6 +11,7 @@ import {
   enumerateOpencodeEligibility,
   isOpencodeRouteVerdict,
   resolveOpencodeRoute,
+  resolveOpencodeRouteForTest,
   type OpencodeRoute,
 } from "@/server/opencode-route-config";
 
@@ -34,7 +36,7 @@ const confirmed = (over: Partial<OpencodeRoute> = {}): OpencodeRoute => ({
   ...over,
 });
 
-const byokRequest = (over: Partial<Parameters<typeof resolveOpencodeRoute>[1]> = {}) => ({
+const byokRequest = (over: Partial<Parameters<typeof resolveOpencodeRouteForTest>[1]> = {}) => ({
   providerId: "openai", modelId: "openai/gpt-synthetic#default", billingModel: "byok" as const,
   // #14182: euTenant is REQUIRED — explicit false = non-EU baseline here.
   euTenant: false, capWithinLimit: true, ...over,
@@ -42,17 +44,17 @@ const byokRequest = (over: Partial<Parameters<typeof resolveOpencodeRoute>[1]> =
 
 describe("opencode route config — default-deny chokepoint (Guard 1)", () => {
   it("fix2: reserved credential env var and cross-provider model prefix deny route_shape_invalid", () => {
-    const clobber = resolveOpencodeRoute(
+    const clobber = resolveOpencodeRouteForTest(
       [confirmed({ credentialEnvVar: "PATH" })],
       byokRequest(),
     );
     expect(clobber).toEqual({ ok: false, code: "opencode_route_unavailable", reason: "route_shape_invalid" });
-    const ld = resolveOpencodeRoute(
+    const ld = resolveOpencodeRouteForTest(
       [confirmed({ credentialEnvVar: "LD_PRELOAD" })],
       byokRequest(),
     );
     expect(ld).toEqual({ ok: false, code: "opencode_route_unavailable", reason: "route_shape_invalid" });
-    const crossProvider = resolveOpencodeRoute(
+    const crossProvider = resolveOpencodeRouteForTest(
       [confirmed({ modelId: "anthropic/claude-synthetic#default" })],
       byokRequest({ modelId: "anthropic/claude-synthetic#default" }),
     );
@@ -87,6 +89,74 @@ describe("opencode route config — default-deny chokepoint (Guard 1)", () => {
     ]);
   });
 
+  it("#14225 production resolver accepts only a request and has no caller-table path", () => {
+    // Production resolver is one-argument: a fixture route (non-production identity) cannot mint.
+    expect(resolveOpencodeRoute.length).toBe(1);
+    const fixture = resolveOpencodeRoute({
+      providerId: "openai", modelId: "openai/gpt-synthetic#default", billingModel: "byok",
+      euTenant: false, capWithinLimit: true,
+    });
+    expect(fixture).toMatchObject({ ok: false, code: "opencode_route_unavailable", reason: "route_missing" });
+    expect(isOpencodeRouteVerdict(fixture)).toBe(false);
+    // A production identity still resolves deny against the frozen production table.
+    const production = resolveOpencodeRoute({
+      providerId: "openai", modelId: "openai/gpt-fixture", billingModel: "byok",
+      euTenant: false, capWithinLimit: true,
+    });
+    expect(production).toMatchObject({ ok: false, code: "opencode_route_unavailable", reason: "register_unverified" });
+  });
+
+  it("#14225 resolveOpencodeRouteForTest refuses outside a test environment", () => {
+    const env = process.env as Record<string, string | undefined>;
+    const savedVitest = env.VITEST;
+    const savedNodeEnv = env.NODE_ENV;
+    delete env.VITEST;
+    env.NODE_ENV = "production";
+    try {
+      expect(() => resolveOpencodeRouteForTest([confirmed()], byokRequest()))
+        .toThrowError(expect.objectContaining({ code: "opencode_test_seam_forbidden" }));
+    } finally {
+      if (savedVitest === undefined) delete env.VITEST; else env.VITEST = savedVitest;
+      if (savedNodeEnv === undefined) delete env.NODE_ENV; else env.NODE_ENV = savedNodeEnv;
+    }
+  });
+
+  it("#14225 census: resolveOpencodeRouteForTest is referenced only by tests and the defining/runtime modules", async () => {
+    const { readdirSync } = await import("fs");
+    const root = join(__dirname, "..");
+    const collectHits = (dirs: readonly string[]): string[] => {
+      const hits: string[] = [];
+      const walk = (dir: string): void => {
+        for (const e of readdirSync(dir, { withFileTypes: true })) {
+          const p = join(dir, e.name);
+          if (e.isDirectory()) walk(p);
+          else if (e.isFile() && (e.name.endsWith(".ts") || e.name.endsWith(".tsx"))) {
+            if (
+              p.endsWith(join("server", "opencode-route-config.ts")) ||
+              p.endsWith(join("server", "opencode-web-runtime.ts"))
+            ) continue;
+            if (/\bresolveOpencodeRouteForTest\b/.test(readFileSync(p, "utf8"))) hits.push(p);
+          }
+        }
+      };
+      for (const dir of dirs) walk(dir);
+      return hits;
+    };
+    expect(collectHits([join(root, "server"), join(root, "app")])).toEqual([]);
+    // Own-dispatch RED control: the same walker finds a planted reference under a fixture server/ tree.
+    const fixtureRoot = mkdtempSync(join(tmpdir(), "opencode-census-"));
+    try {
+      mkdirSync(join(fixtureRoot, "server"), { recursive: true });
+      writeFileSync(
+        join(fixtureRoot, "server", "planted.ts"),
+        "import { resolveOpencodeRouteForTest } from './opencode-route-config';\n",
+      );
+      expect(collectHits([join(fixtureRoot, "server")])).toEqual([join(fixtureRoot, "server", "planted.ts")]);
+    } finally {
+      rmSync(fixtureRoot, { recursive: true, force: true });
+    }
+  });
+
   it("#14225 production route rows are deep-frozen (array, row, egressHosts)", () => {
     expect(Object.isFrozen(OPENCODE_PRODUCTION_ROUTES)).toBe(true);
     // #14228 TD-F02: every row + egressHosts, not a row-0 sample.
@@ -100,9 +170,9 @@ describe("opencode route config — default-deny chokepoint (Guard 1)", () => {
 
   it("row 1: flipping a fixture cell to UNVERIFIED disables the route", () => {
     const routes = [confirmed(), confirmed({ routeId: "fixture-b", registerCellState: "UNVERIFIED" })];
-    const r = resolveOpencodeRoute(routes, byokRequest());
+    const r = resolveOpencodeRouteForTest(routes, byokRequest());
     expect(r.ok).toBe(true);
-    const onlyUnverified = resolveOpencodeRoute(
+    const onlyUnverified = resolveOpencodeRouteForTest(
       [confirmed({ registerCellState: "UNVERIFIED" })],
       byokRequest(),
     );
@@ -122,12 +192,12 @@ describe("opencode route config — default-deny chokepoint (Guard 1)", () => {
     for (const providerId of EXPECTED_SUBSCRIPTION_DENIALS) {
       const bad = routes.find((r) => r.providerId === providerId)!;
       expect(
-        resolveOpencodeRoute(routes, byokRequest({ providerId, modelId: bad.modelId })),
+        resolveOpencodeRouteForTest(routes, byokRequest({ providerId, modelId: bad.modelId })),
         providerId,
       ).toMatchObject({ ok: false, reason: "subscription_provider" });
       // Case/whitespace normalised before membership (#14180).
       expect(
-        resolveOpencodeRoute(routes, byokRequest({ providerId: ` ${providerId.toUpperCase()} `, modelId: bad.modelId })),
+        resolveOpencodeRouteForTest(routes, byokRequest({ providerId: ` ${providerId.toUpperCase()} `, modelId: bad.modelId })),
         providerId,
       ).toMatchObject({ ok: false, reason: "subscription_provider" });
     }
@@ -138,10 +208,10 @@ describe("opencode route config — default-deny chokepoint (Guard 1)", () => {
   it("row 4: EU tenant data to a residency-ineligible route is refused despite enablement", () => {
     const routes = [confirmed({ providerId: "deepseek", modelId: "deepseek/deepseek-chat", credentialEnvVar: "DEEPSEEK_API_KEY", euEligible: false, egressHosts: ["api.deepseek.com"] })];
     expect(
-      resolveOpencodeRoute(routes, byokRequest({ providerId: "deepseek", modelId: "deepseek/deepseek-chat", euTenant: true })),
+      resolveOpencodeRouteForTest(routes, byokRequest({ providerId: "deepseek", modelId: "deepseek/deepseek-chat", euTenant: true })),
     ).toMatchObject({ ok: false, code: "opencode_route_unavailable", reason: "residency" });
     expect(
-      resolveOpencodeRoute(routes, byokRequest({ providerId: "deepseek", modelId: "deepseek/deepseek-chat", euTenant: false })).ok,
+      resolveOpencodeRouteForTest(routes, byokRequest({ providerId: "deepseek", modelId: "deepseek/deepseek-chat", euTenant: false })).ok,
     ).toBe(true);
     const prod = OPENCODE_PRODUCTION_ROUTES.find((r) => r.providerId === "deepseek")!;
     expect(prod.registerCellState).toBe("EXCLUDED");
@@ -151,17 +221,17 @@ describe("opencode route config — default-deny chokepoint (Guard 1)", () => {
   it("#14182 euTenant fail-closed: omission denies residency (CONFIRMED euEligible:false repro + euEligible:true); explicit true denies ineligible, explicit false allows", () => {
     const ineligible = [confirmed({ providerId: "deepseek", modelId: "deepseek/deepseek-chat", credentialEnvVar: "DEEPSEEK_API_KEY", euEligible: false })];
     const omitted = byokRequest({ providerId: "deepseek", modelId: "deepseek/deepseek-chat", euTenant: undefined as never });
-    expect(resolveOpencodeRoute(ineligible, omitted)).toMatchObject({ ok: false, reason: "residency" });
+    expect(resolveOpencodeRouteForTest(ineligible, omitted)).toMatchObject({ ok: false, reason: "residency" });
     // Omission denies even an EU-eligible route: unknown residency ≠ non-EU.
-    expect(resolveOpencodeRoute([confirmed()], byokRequest({ euTenant: undefined as never })))
+    expect(resolveOpencodeRouteForTest([confirmed()], byokRequest({ euTenant: undefined as never })))
       .toMatchObject({ ok: false, reason: "residency" });
-    expect(resolveOpencodeRoute(ineligible, byokRequest({ providerId: "deepseek", modelId: "deepseek/deepseek-chat", euTenant: true })))
+    expect(resolveOpencodeRouteForTest(ineligible, byokRequest({ providerId: "deepseek", modelId: "deepseek/deepseek-chat", euTenant: true })))
       .toMatchObject({ ok: false, reason: "residency" });
-    expect(resolveOpencodeRoute(ineligible, byokRequest({ providerId: "deepseek", modelId: "deepseek/deepseek-chat", euTenant: false })).ok).toBe(true);
+    expect(resolveOpencodeRouteForTest(ineligible, byokRequest({ providerId: "deepseek", modelId: "deepseek/deepseek-chat", euTenant: false })).ok).toBe(true);
   });
 
   it("#14182 branded verdict: resolver-minted passes, fabricated/spread look-alikes fail", () => {
-    const ok = resolveOpencodeRoute([confirmed()], byokRequest());
+    const ok = resolveOpencodeRouteForTest([confirmed()], byokRequest());
     expect(ok.ok).toBe(true);
     expect(isOpencodeRouteVerdict(ok)).toBe(true);
     expect(isOpencodeRouteVerdict({ ok: true, route: confirmed() })).toBe(false);
@@ -173,48 +243,48 @@ describe("opencode route config — default-deny chokepoint (Guard 1)", () => {
   it("billing model is part of route identity: BYOK never resolves a Model-1 route", () => {
     const routes = [confirmed({ billingModel: "model1" })];
     expect(
-      resolveOpencodeRoute(routes, byokRequest()),
+      resolveOpencodeRouteForTest(routes, byokRequest()),
     ).toMatchObject({ ok: false, reason: "route_missing" });
   });
 
   it("founder cap: absent hook denies for ALL billing models; explicit false denies (#14180)", () => {
     expect(
-      resolveOpencodeRoute([confirmed()], byokRequest({ capWithinLimit: undefined })),
+      resolveOpencodeRouteForTest([confirmed()], byokRequest({ capWithinLimit: undefined })),
     ).toMatchObject({ ok: false, reason: "cap_exceeded" });
     expect(
-      resolveOpencodeRoute([confirmed({ billingModel: "model1" })], byokRequest({ billingModel: "model1", capWithinLimit: undefined })),
+      resolveOpencodeRouteForTest([confirmed({ billingModel: "model1" })], byokRequest({ billingModel: "model1", capWithinLimit: undefined })),
     ).toMatchObject({ ok: false, reason: "cap_exceeded" });
     expect(
-      resolveOpencodeRoute([confirmed()], byokRequest({ capWithinLimit: false })),
+      resolveOpencodeRouteForTest([confirmed()], byokRequest({ capWithinLimit: false })),
     ).toMatchObject({ ok: false, reason: "cap_exceeded" });
   });
 
   it("env-shape delivery fails closed until a per-provider gauntlet record exists (#14177)", () => {
     expect(
-      resolveOpencodeRoute([confirmed({ credentialShape: "env", proxyBaseUrl: undefined })], byokRequest()),
+      resolveOpencodeRouteForTest([confirmed({ credentialShape: "env", proxyBaseUrl: undefined })], byokRequest()),
     ).toMatchObject({ ok: false, reason: "credential_shape_env" });
   });
 
   it("fixture-suffixed and empty modelIds are refused on enabled routes (#14180)", () => {
     expect(
-      resolveOpencodeRoute([confirmed({ modelId: "openai/gpt-fixture" })], byokRequest({ modelId: "openai/gpt-fixture" })),
+      resolveOpencodeRouteForTest([confirmed({ modelId: "openai/gpt-fixture" })], byokRequest({ modelId: "openai/gpt-fixture" })),
     ).toMatchObject({ ok: false, reason: "fixture_model" });
     expect(
-      resolveOpencodeRoute([confirmed({ modelId: "openai/gpt-fixture#default" })], byokRequest({ modelId: "openai/gpt-fixture#default" })),
+      resolveOpencodeRouteForTest([confirmed({ modelId: "openai/gpt-fixture#default" })], byokRequest({ modelId: "openai/gpt-fixture#default" })),
     ).toMatchObject({ ok: false, reason: "fixture_model" });
     expect(
-      resolveOpencodeRoute([confirmed()], byokRequest({ modelId: "" })),
+      resolveOpencodeRouteForTest([confirmed()], byokRequest({ modelId: "" })),
     ).toMatchObject({ ok: false, reason: "fixture_model" });
   });
 
   it("customer dataClass is refused by the resolver itself (synthetic-only qualification)", () => {
     expect(
-      resolveOpencodeRoute([confirmed()], byokRequest({ dataClass: "customer" })),
+      resolveOpencodeRouteForTest([confirmed()], byokRequest({ dataClass: "customer" })),
     ).toMatchObject({ ok: false, reason: "qualification_unavailable" });
   });
 
   it("provider ids are normalised (trim+lowercase) before route matching", () => {
-    expect(resolveOpencodeRoute([confirmed()], byokRequest({ providerId: " OpenAI " })).ok).toBe(true);
+    expect(resolveOpencodeRouteForTest([confirmed()], byokRequest({ providerId: " OpenAI " })).ok).toBe(true);
   });
 
   it("FR3 any-model: two different fake providers both resolve with their own model strings", () => {
@@ -223,9 +293,9 @@ describe("opencode route config — default-deny chokepoint (Guard 1)", () => {
       routeId: "fixture-b", providerId: "provider-b", modelId: "provider-b/model-b#variant-x",
       credentialEnvVar: "PROVIDER_B_API_KEY", egressHosts: ["api.provider-b.example"],
     });
-    expect(resolveOpencodeRoute([a, b], byokRequest()))
+    expect(resolveOpencodeRouteForTest([a, b], byokRequest()))
       .toMatchObject({ ok: true, route: { modelId: "openai/gpt-synthetic#default" } });
-    expect(resolveOpencodeRoute([a, b], byokRequest({ providerId: "provider-b", modelId: "provider-b/model-b#variant-x" })))
+    expect(resolveOpencodeRouteForTest([a, b], byokRequest({ providerId: "provider-b", modelId: "provider-b/model-b#variant-x" })))
       .toMatchObject({ ok: true, route: { modelId: "provider-b/model-b#variant-x" } });
   });
 

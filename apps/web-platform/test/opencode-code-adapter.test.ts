@@ -6,12 +6,14 @@ import {
   createOpencodeAuthBoundary,
   createOpencodeCodeAdapter,
   createOpencodeRunTransport,
+  createOpencodeRunTransportForTest,
+  isOpencodeCodeAdapter,
   sanitizeOpencodeError,
   translateOpencodeRunStream,
   validateOpencodeEvent,
   type OpencodeAuthProvider,
 } from "@/server/opencode-code-adapter";
-import { OPENCODE_ENGINE_ID, resolveOpencodeRoute, type OpencodeRoute } from "@/server/opencode-route-config";
+import { OPENCODE_ENGINE_ID, resolveOpencodeRouteForTest, type OpencodeRoute } from "@/server/opencode-route-config";
 import { createOpencodeTenantRoots, type OpencodeRunProcess } from "@/server/opencode-launcher";
 import { buildOpencodeSandboxConfig } from "@/server/opencode-conversation-dispatch";
 
@@ -201,7 +203,7 @@ describe("OpenCode run transport (fake launcher)", () => {
 
   // #14182: transport takes a resolver-minted branded verdict, not a route.
   const verdictOf = (r: OpencodeRoute) => {
-    const res = resolveOpencodeRoute([r], {
+    const res = resolveOpencodeRouteForTest([r], {
       providerId: r.providerId, modelId: r.modelId, billingModel: r.billingModel,
       euTenant: false, capWithinLimit: true,
     });
@@ -213,7 +215,7 @@ describe("OpenCode run transport (fake launcher)", () => {
     const order: string[] = [];
     const spawns: { args: readonly string[] }[] = [];
     base = mkdtempSync(join(tmpdir(), "opencode-adapter-"));
-    const transport = createOpencodeRunTransport({
+    const transport = createOpencodeRunTransportForTest({
       verdict: verdictOf(route),
       tenantBase: () => base,
       tenantKey: "tenant-1",
@@ -248,7 +250,7 @@ describe("OpenCode run transport (fake launcher)", () => {
   it("env-shape route refuses at the resolver; a forged env verdict refuses at spawn typed, zero spawns (#14177/#14182)", async () => {
     const envRoute = { ...route, credentialShape: "env" as const, proxyBaseUrl: undefined };
     // The resolver is the Guard-1 gate: env shape never mints a verdict.
-    expect(resolveOpencodeRoute([envRoute], {
+    expect(resolveOpencodeRouteForTest([envRoute], {
       providerId: envRoute.providerId, modelId: envRoute.modelId, billingModel: envRoute.billingModel,
       euTenant: false, capWithinLimit: true,
     })).toMatchObject({ ok: false, reason: "credential_shape_env" });
@@ -257,7 +259,7 @@ describe("OpenCode run transport (fake launcher)", () => {
     const decisions: unknown[] = [];
     const launcherFor = vi.fn(() => { throw new Error("must not spawn"); });
     base = mkdtempSync(join(tmpdir(), "opencode-adapter-"));
-    const transport = createOpencodeRunTransport({
+    const transport = createOpencodeRunTransportForTest({
       verdict: { ok: true, route: envRoute } as never,
       tenantBase: () => base,
       tenantKey: "tenant-1",
@@ -276,11 +278,11 @@ describe("OpenCode run transport (fake launcher)", () => {
   // #14228 round 2 (F-01): direct transport construction without a branded
   // sandboxConfig refuses fail-closed; unbranded plain objects refuse too.
   it("#14228 transport without sandboxConfig refuses at construction", () => {
-    expect(() => createOpencodeRunTransport({
+    expect(() => createOpencodeRunTransportForTest({
       verdict: verdictOf(route), tenantBase: () => "/tmp/opencode-no-sandbox", tenantKey: "tenant-1",
       launcherFor: () => { throw new Error("must not construct"); }, dataClass: "synthetic",
     } as never)).toThrowError(expect.objectContaining({ code: "opencode_sandbox_config_invalid" }));
-    expect(() => createOpencodeRunTransport({
+    expect(() => createOpencodeRunTransportForTest({
       verdict: verdictOf(route), tenantBase: () => "/tmp/opencode-no-sandbox", tenantKey: "tenant-1",
       launcherFor: () => { throw new Error("must not construct"); }, dataClass: "synthetic",
       sandboxConfig: { filesystem: { denyRead: [] } } as never,
@@ -292,7 +294,7 @@ describe("OpenCode run transport (fake launcher)", () => {
     const sandboxConfig = buildOpencodeSandboxConfig(join(tenantBase, "ws-own"), { tenantBase, tenantKey: "tenant-1" });
     const launcherFor = vi.fn(() => ({ spawnRun: () => fakeProc([]) }) as never);
     const siblingDecisions: { enabled: boolean; reason?: string }[] = [];
-    const sibling = createOpencodeRunTransport({
+    const sibling = createOpencodeRunTransportForTest({
       verdict: verdictOf(route), tenantBase: () => tenantBase, tenantKey: "tenant-2",
       launcherFor, dataClass: "synthetic", sandboxConfig,
       onRouteDecision: (ev) => siblingDecisions.push({ enabled: ev.enabled, reason: ev.reason }),
@@ -305,7 +307,7 @@ describe("OpenCode run transport (fake launcher)", () => {
     // a matching DENY for a spawn that refused at the deny-read gate.
     expect(siblingDecisions).toEqual([{ enabled: false, reason: "sandbox_deny_read_incomplete" }]);
 
-    const matching = createOpencodeRunTransport({
+    const matching = createOpencodeRunTransportForTest({
       verdict: verdictOf(route), tenantBase: () => tenantBase, tenantKey: "tenant-1",
       launcherFor, dataClass: "synthetic", sandboxConfig,
     });
@@ -353,12 +355,12 @@ describe("OpenCode run transport (fake launcher)", () => {
     try {
       const sandboxConfig = sandboxFor(tenantBase, "tenant-1");
       const fabricated = createOpencodeTenantRoots(tenantBase, "tenant-2");
-      expect(() => createOpencodeRunTransport({
+      expect(() => createOpencodeRunTransportForTest({
         verdict: verdictOf(route), tenantBase: () => tenantBase, tenantKey: "tenant-1",
         launcherFor: () => { throw new Error("must not construct"); }, dataClass: "synthetic",
         sandboxConfig, tenantRoots: fabricated,
       } as never)).toThrowError(expect.objectContaining({ code: "opencode_test_seam_forbidden" }));
-      expect(() => createOpencodeRunTransport({
+      expect(() => createOpencodeRunTransportForTest({
         verdict: verdictOf(route), tenantBase: () => tenantBase, tenantKey: "tenant-1",
         launcherFor: () => { throw new Error("must not construct"); }, dataClass: "synthetic",
         sandboxConfig, rootsFor: () => fabricated,
@@ -373,7 +375,7 @@ describe("OpenCode run transport (fake launcher)", () => {
   it("abandoning iteration kills the subprocess (#14179)", async () => {
     const kill = vi.fn();
     base = mkdtempSync(join(tmpdir(), "opencode-adapter-"));
-    const transport = createOpencodeRunTransport({
+    const transport = createOpencodeRunTransportForTest({
       verdict: verdictOf(route),
       tenantBase: () => base,
       tenantKey: "tenant-1",
@@ -400,7 +402,7 @@ describe("OpenCode run transport (fake launcher)", () => {
 
   it("respondToApproval is typed-unsupported — approvals are never auto-granted", async () => {
     base = mkdtempSync(join(tmpdir(), "opencode-adapter-"));
-    const transport = createOpencodeRunTransport({
+    const transport = createOpencodeRunTransportForTest({
       verdict: verdictOf(route), tenantBase: () => base,
       tenantKey: "tenant-1", sandboxConfig: sandboxFor(base, "tenant-1"),
       launcherFor: () => { throw new Error("must not spawn"); },
@@ -419,7 +421,7 @@ describe("OpenCode run transport (fake launcher)", () => {
     const kill = vi.fn();
     let resolveExit: (r: { kind: "exit"; code: number | null; signal: string | null }) => void = () => undefined;
     const exitPromise = new Promise<{ kind: "exit"; code: number | null; signal: string | null }>((res) => { resolveExit = res; });
-    const transport = createOpencodeRunTransport({
+    const transport = createOpencodeRunTransportForTest({
       verdict: verdictOf(route), tenantBase: () => base,
       tenantKey: "tenant-erase",
       sandboxConfig: sandboxFor(base, "tenant-erase"),
@@ -459,7 +461,7 @@ describe("OpenCode run transport (fake launcher)", () => {
     const siblingKill = vi.fn();
     let resolveSiblingExit: (r: { kind: "exit"; code: number | null; signal: string | null }) => void = () => undefined;
     const siblingExit = new Promise<{ kind: "exit"; code: number | null; signal: string | null }>((res) => { resolveSiblingExit = res; });
-    const sibling = createOpencodeRunTransport({
+    const sibling = createOpencodeRunTransportForTest({
       verdict: verdictOf(route), tenantBase: () => base, tenantKey: "tenant-sibling",
       sandboxConfig: sandboxFor(base, "tenant-sibling"),
       launcherFor: () => ({
@@ -475,7 +477,7 @@ describe("OpenCode run transport (fake launcher)", () => {
       }),
       dataClass: "synthetic",
     });
-    const eraser = createOpencodeRunTransport({
+    const eraser = createOpencodeRunTransportForTest({
       verdict: verdictOf(route), tenantBase: () => base, tenantKey: "tenant-sibling",
       sandboxConfig: sandboxFor(base, "tenant-sibling"),
       launcherFor: () => { throw new Error("eraser must not spawn"); },
@@ -499,7 +501,7 @@ describe("OpenCode run transport (fake launcher)", () => {
 
   it("erase refuses traversal tenant keys typed (#14178)", async () => {
     base = mkdtempSync(join(tmpdir(), "opencode-adapter-"));
-    const transport = createOpencodeRunTransport({
+    const transport = createOpencodeRunTransportForTest({
       verdict: verdictOf(route), tenantBase: () => base,
       tenantKey: "../escape",
       sandboxConfig: sandboxFor(base, "tenant-1"),
@@ -555,5 +557,87 @@ describe("OpenCode neutral adapter wrapper", () => {
     )).resolves.toBe("confirmed");
     expect(revoked.acquire).not.toHaveBeenCalled();
     expect(transport.erase).toHaveBeenCalledOnce();
+  });
+});
+
+describe("OpenCode production transport and adapter brand (#14225)", () => {
+  const route: OpencodeRoute = {
+    routeId: "fixture", engineId: "opencode", providerId: "openai",
+    modelId: "openai/gpt-synthetic#default", billingModel: "byok",
+    registerCellState: "CONFIRMED", registerCellRef: "fixture", euEligible: true,
+    credentialEnvVar: "OPENAI_API_KEY", credentialShape: "proxy",
+    proxyBaseUrl: "http://127.0.0.1:4010/v1", egressHosts: ["127.0.0.1"],
+  };
+  const lease = { accessToken: "tok", expiresAt: Date.now() + 60_000, credentialSource: "byok" as const, providerId: "openai" };
+  const verdictOf = (r: OpencodeRoute) => {
+    const res = resolveOpencodeRouteForTest([r], {
+      providerId: r.providerId, modelId: r.modelId, billingModel: r.billingModel,
+      euTenant: false, capWithinLimit: true,
+    });
+    if (!res.ok) throw new Error("fixture denied");
+    return res;
+  };
+
+  it("production transport refuses a smuggled launcherFor option typed", () => {
+    const base = mkdtempSync(join(tmpdir(), "opencode-prod-transport-"));
+    try {
+      const sandboxConfig = buildOpencodeSandboxConfig(join(base, "ws"), { tenantBase: base, tenantKey: "tenant-1" });
+      expect(() => createOpencodeRunTransport({
+        verdict: verdictOf(route), tenantBase: () => base, tenantKey: "tenant-1",
+        dataClass: "synthetic", sandboxConfig, cwd: base,
+        launcherFor: () => { throw new Error("must not construct"); },
+      } as never)).toThrowError(expect.objectContaining({ code: "opencode_test_seam_forbidden" }));
+    } finally { rmSync(base, { recursive: true, force: true }); }
+  });
+
+  it("production transport requires cwd and re-checks the verdict at spawn", async () => {
+    const base = mkdtempSync(join(tmpdir(), "opencode-prod-transport-"));
+    try {
+      const sandboxConfig = buildOpencodeSandboxConfig(join(base, "ws"), { tenantBase: base, tenantKey: "tenant-1" });
+      expect(() => createOpencodeRunTransport({
+        verdict: verdictOf(route), tenantBase: () => base, tenantKey: "tenant-1",
+        dataClass: "synthetic", sandboxConfig,
+      } as never)).toThrowError(expect.objectContaining({ code: "opencode_tenant_base_unconfigured" }));
+      const transport = createOpencodeRunTransport({
+        verdict: { ok: true, route } as never, tenantBase: () => base, tenantKey: "tenant-1",
+        dataClass: "synthetic", sandboxConfig, cwd: base,
+      });
+      const gen = transport.start({ runId: "run-forged" } as never, { text: "hi", attachmentIds: [] }, lease);
+      await expect((async () => { for await (const _e of gen) { /* drain */ } })())
+        .rejects.toMatchObject({ code: "opencode_route_verdict_invalid" });
+    } finally { rmSync(base, { recursive: true, force: true }); }
+  });
+
+  it("ForTest transport helper refuses outside a test environment", () => {
+    const env = process.env as Record<string, string | undefined>;
+    const savedVitest = env.VITEST;
+    const savedNodeEnv = env.NODE_ENV;
+    delete env.VITEST;
+    env.NODE_ENV = "production";
+    try {
+      expect(() => createOpencodeRunTransportForTest({} as never))
+        .toThrowError(expect.objectContaining({ code: "opencode_test_seam_forbidden" }));
+    } finally {
+      if (savedVitest === undefined) delete env.VITEST; else env.VITEST = savedVitest;
+      if (savedNodeEnv === undefined) delete env.NODE_ENV; else env.NODE_ENV = savedNodeEnv;
+    }
+  });
+
+  it("adapter brand: minted adapters pass, plain look-alikes fail", () => {
+    const auth = createOpencodeAuthBoundary(provider("byok"));
+    const transport = {
+      start: vi.fn(async function* () { yield* []; }),
+      continue: vi.fn(async function* () { yield* []; }),
+      cancel: vi.fn().mockResolvedValue("confirmed" as const),
+      reconcile: vi.fn().mockResolvedValue("failed" as const),
+      resumeFromCursor: vi.fn(async function* () { yield* []; }),
+      respondToApproval: vi.fn().mockResolvedValue(undefined),
+      erase: vi.fn().mockResolvedValue("confirmed" as const),
+      dispose: vi.fn().mockResolvedValue(undefined),
+    };
+    expect(isOpencodeCodeAdapter(createOpencodeCodeAdapter(transport, auth))).toBe(true);
+    expect(isOpencodeCodeAdapter({ ...createOpencodeCodeAdapter(transport, auth) })).toBe(false);
+    expect(isOpencodeCodeAdapter({})).toBe(false);
+    expect(isOpencodeCodeAdapter(undefined)).toBe(false);
   });
 });

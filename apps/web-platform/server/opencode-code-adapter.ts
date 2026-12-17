@@ -15,6 +15,7 @@ import type {
 } from "./opencode-route-config";
 import {
   OPENCODE_ENV_SHAPE_GAUNTLET_APPROVED_PROVIDERS,
+  assertOpencodeTestEnvironment,
   buildOpencodeRouteDecisionEvent,
   isOpencodeRouteVerdict,
   normalizeOpencodeProviderId,
@@ -24,6 +25,7 @@ import {
 import {
   buildOpencodeEnvironment,
   buildOpencodeRunArgs,
+  createOpencodeRuntimeLauncher,
   createOpencodeTenantRoots,
   eraseOpencodeTenantRoots,
   registerLiveOpencodeRun,
@@ -307,8 +309,8 @@ export interface OpencodeRunTransportOptions {
   tenantKey: string;
   dataClass: "synthetic" | "customer";
   onRouteDecision?: (event: OpencodeRouteDecisionEvent) => void;
-  /** Builds the launcher for one spawn; tests inject a fake binary process. */
-  launcherFor: (args: readonly string[], env: Record<string, string>, roots: OpencodeTenantRoots) => OpencodeLauncher;
+  /** Production launcher cwd (#14225): the runtime launcher builds itself. */
+  cwd: string;
   /** Branded dispatch-built sandbox config (#14220/#14228): REQUIRED —
    *  absent or unbranded configs refuse at creation (fail-closed; the
    *  ForTest factory's injected-transport path is the only exemption).
@@ -319,12 +321,16 @@ export interface OpencodeRunTransportOptions {
   sandboxConfig: AgentSandboxConfig;
 }
 
-/**
- * Subprocess transport: one `opencode run --standalone --format json`
- * invocation per turn, under per-tenant HOME/XDG roots, FR7 route-decision
- * emitted pre-spawn. Continue resumes via `--session <nativeId>`.
- */
-export function createOpencodeRunTransport(options: OpencodeRunTransportOptions): OpencodeCodeAdapterTransport {
+export interface OpencodeRunTransportTestOptions extends Omit<OpencodeRunTransportOptions, "cwd"> {
+  cwd?: string;
+  /** TEST-ONLY: inject a fake launcher for one spawn (gated + census). */
+  launcherFor?: (args: readonly string[], env: Record<string, string>, roots: OpencodeTenantRoots) => OpencodeLauncher;
+}
+
+function createOpencodeRunTransportInternal(
+  options: OpencodeRunTransportTestOptions,
+  launcherFor?: (args: readonly string[], env: Record<string, string>, roots: OpencodeTenantRoots) => OpencodeLauncher,
+): OpencodeCodeAdapterTransport {
   // SEC-F1 (#14228): smuggled roots-override keys refuse at construction —
   // roots derive from (tenantBase(), tenantKey) only, so a fabricated
   // self-consistent (tenantKey, roots) pair can never bind here.
@@ -338,6 +344,12 @@ export function createOpencodeRunTransport(options: OpencodeRunTransportOptions)
     throw opencodeError(
       "OpenCode sandbox config is not a dispatch-built branded config",
       "opencode_sandbox_config_invalid",
+    );
+  }
+  if (!launcherFor && (!options.cwd || !options.cwd.trim())) {
+    throw opencodeError(
+      "OpenCode transport requires a launcher cwd in production",
+      "opencode_tenant_base_unconfigured",
     );
   }
   const route: OpencodeRoute = options.verdict?.route;
@@ -420,7 +432,17 @@ export function createOpencodeRunTransport(options: OpencodeRunTransportOptions)
       model: route.modelId, message: input.text, sessionId,
     });
     const env = buildOpencodeEnvironment(lease, route, roots);
-    const launcher = options.launcherFor(args, env, roots);
+    const launcher = launcherFor
+      ? launcherFor(args, env, roots)
+      : createOpencodeRuntimeLauncher({
+          verdict: options.verdict,
+          cwd: options.cwd!,
+          environment: () => env,
+          buildArgs: () => args,
+          endpoint: route.proxyBaseUrl
+            ? { url: route.proxyBaseUrl, allowedHosts: route.egressHosts }
+            : undefined,
+        });
     const proc = launcher.spawnRun();
     // Guarded registration (#14182): a second run for the same runId kills
     // the displaced predecessor instead of silently overwriting it.
@@ -498,6 +520,43 @@ export function createOpencodeRunTransport(options: OpencodeRunTransportOptions)
   };
 }
 
+/**
+ * Production transport entry (#14225 PATH-13): branded verdict + branded
+ * sandbox + required cwd; the runtime launcher is constructed internally
+ * with no injectable `launcherFor` callback. A smuggled launcherFor key
+ * refuses typed even through a JS cast.
+ */
+export function createOpencodeRunTransport(options: OpencodeRunTransportOptions): OpencodeCodeAdapterTransport {
+  if ("launcherFor" in options) {
+    throw opencodeError(
+      "OpenCode production transport forbids a launcherFor seam",
+      "opencode_test_seam_forbidden",
+    );
+  }
+  return createOpencodeRunTransportInternal(options, undefined);
+}
+
+/** TEST-ONLY transport entry (#14225): retains the injectable launcher
+ *  seam for fixtures, gated to VITEST / NODE_ENV=test. */
+export function createOpencodeRunTransportForTest(
+  options: OpencodeRunTransportTestOptions,
+): OpencodeCodeAdapterTransport {
+  assertOpencodeTestEnvironment();
+  const { launcherFor, ...rest } = options;
+  return createOpencodeRunTransportInternal(rest, launcherFor);
+}
+
+const brandedOpencodeCodeAdapters = new WeakSet<object>();
+
+export type OpencodeCodeAdapter = EngineAdapter;
+
+/** Adapter brand predicate (#14225 PATH-15/16): only adapters minted by
+ *  `createOpencodeCodeAdapter` are branded; a rogue factory's plain object
+ *  is refused by the reviewed adapter factory. */
+export function isOpencodeCodeAdapter(value: unknown): value is OpencodeCodeAdapter {
+  return typeof value === "object" && value !== null && brandedOpencodeCodeAdapters.has(value);
+}
+
 /** Neutral adapter wrapper (codex wrapper mirror): lease, validate, refresh-once. */
 export function createOpencodeCodeAdapter(
   transport: OpencodeCodeAdapterTransport,
@@ -537,7 +596,7 @@ export function createOpencodeCodeAdapter(
       return await runWithOpencodeRecovery(auth, operation);
     } catch (error) { throw sanitizeOpencodeError(error); }
   };
-  return {
+  const adapter: OpencodeCodeAdapter = {
     start: (context, input) => stream(async (lease) => transport.start(context, input, lease), context.runId),
     continue: (context, session, input) => stream(async (lease) => transport.continue(context, session, input, lease), context.runId),
     cancel: async (context, session) => call((lease) => transport.cancel(context, session, lease)),
@@ -553,6 +612,6 @@ export function createOpencodeCodeAdapter(
     },
     dispose: () => transport.dispose(),
   };
+  brandedOpencodeCodeAdapters.add(adapter);
+  return adapter;
 }
-
-export type OpencodeCodeAdapter = EngineAdapter;

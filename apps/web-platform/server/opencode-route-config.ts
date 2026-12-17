@@ -53,6 +53,17 @@ export function opencodeError(
   return Object.assign(new Error(message), { code }, extra) as OpencodeCodedError;
 }
 
+/** Shared test-environment gate (#14225): ForTest helpers refuse outside
+ *  VITEST / NODE_ENV=test. Lives in this dependency-free module because the
+ *  route resolver, launcher, transport, and runtime all gate test seams. */
+export function assertOpencodeTestEnvironment(): void {
+  if (process.env.VITEST || process.env.NODE_ENV === "test") return;
+  throw opencodeError(
+    "OpenCode ForTest helpers are test-only",
+    "opencode_test_seam_forbidden",
+  );
+}
+
 /** True only for errors minted by {@link opencodeError} (`opencode_*` code) —
  *  foreign coded errors (crypto, Node) are NOT rethrown verbatim by callers. */
 export function isOpencodeCodedError(error: unknown): error is OpencodeCodedError {
@@ -328,16 +339,21 @@ function collectOpencodeRouteBlockers(
   return blockers;
 }
 
+type OpencodeRouteMatch =
+  | { ok: true; route: OpencodeRoute }
+  | { ok: false; code: "opencode_route_unavailable"; reason: OpencodeRouteDenyReason };
+
 /**
- * THE Guard 1 mechanism (#14176): residency + cap + billing + subscription
- * + register + qualification + credential shape in one resolver. The web
- * factory, the enumerator, and composition enablement all derive from it.
+ * Module-private matching core (#14225): resolver and eligibility
+ * enumeration both call this single check list, but only the resolver
+ * wrapper mints a branded verdict. `enumerateOpencodeEligibility` never
+ * receives a verdict.
  */
-export function resolveOpencodeRoute(
+function matchOpencodeRoute(
   routes: readonly OpencodeRoute[],
   request: OpencodeRouteRequest,
-): OpencodeRouteResolution {
-  const deny = (reason: OpencodeRouteDenyReason): OpencodeRouteResolution => ({
+): OpencodeRouteMatch {
+  const deny = (reason: OpencodeRouteDenyReason): OpencodeRouteMatch => ({
     ok: false, code: "opencode_route_unavailable", reason,
   });
   // DC-6 / FR2: a subscription-billed provider is denied by construction,
@@ -358,9 +374,48 @@ export function resolveOpencodeRoute(
   // cap, credential shape).
   const blockers = collectOpencodeRouteBlockers(route, request);
   if (blockers.length > 0) return deny(blockers[0]!);
-  const verdict = { ok: true, route, [OPENCODE_VERDICT_BRAND_VALUE]: "opencode-route-verdict" } as OpencodeRouteVerdict;
+  return { ok: true, route };
+}
+
+/** Mint a branded verdict from a private matching core result. */
+function mintOpencodeRouteVerdict(match: { ok: true; route: OpencodeRoute }): OpencodeRouteVerdict {
+  const verdict = {
+    ok: true,
+    route: match.route,
+    [OPENCODE_VERDICT_BRAND_VALUE]: "opencode-route-verdict",
+  } as OpencodeRouteVerdict;
   brandedVerdicts.add(verdict);
   return verdict;
+}
+
+function resolveOpencodeRouteFromTable(
+  routes: readonly OpencodeRoute[],
+  request: OpencodeRouteRequest,
+): OpencodeRouteResolution {
+  const match = matchOpencodeRoute(routes, request);
+  if (!match.ok) return match;
+  return mintOpencodeRouteVerdict(match);
+}
+
+/**
+ * THE Guard 1 mechanism (#14176, #14225): residency + cap + billing +
+ * subscription + register + qualification + credential shape in one
+ * resolver. Production resolves ONLY against the frozen production table;
+ * the caller-table parameter is gone, so no production caller can mint a
+ * verdict from a fabricated table (#14225 PATH-11).
+ */
+export function resolveOpencodeRoute(request: OpencodeRouteRequest): OpencodeRouteResolution {
+  return resolveOpencodeRouteFromTable(OPENCODE_PRODUCTION_ROUTES, request);
+}
+
+/** TEST-ONLY fixture resolver (#14225): gated to VITEST / NODE_ENV=test
+ *  and confined by an import census over `server/` and `app/`. */
+export function resolveOpencodeRouteForTest(
+  routes: readonly OpencodeRoute[],
+  request: OpencodeRouteRequest,
+): OpencodeRouteResolution {
+  assertOpencodeTestEnvironment();
+  return resolveOpencodeRouteFromTable(routes, request);
 }
 
 /** Per-route eligibility row (#14188 Phase 6, #14222): ids/states/reasons only. */
@@ -378,9 +433,10 @@ export interface OpencodeRouteEligibility {
 }
 
 /**
- * Per-route eligibility enumeration computed row-by-row through
- * `resolveOpencodeRoute` — the single mechanism, so the enumeration can
- * never drift from the factory gate (#14188 Phase 6).
+ * Per-route eligibility enumeration computed row-by-row through the
+ * module-private matching core — the single check list, so enumeration
+ * cannot drift from the factory gate (#14188 Phase 6), and it never mints
+ * or returns a branded verdict (#14225).
  */
 export function enumerateOpencodeEligibility(
   routes: readonly OpencodeRoute[],
@@ -395,7 +451,7 @@ export function enumerateOpencodeEligibility(
       capWithinLimit: ctx.capWithinLimit,
       dataClass: ctx.dataClass,
     };
-    const resolution = resolveOpencodeRoute(routes, request);
+    const resolution = matchOpencodeRoute(routes, request);
     if (resolution.ok) {
       return {
         routeId: r.routeId, providerId: r.providerId, modelId: r.modelId,

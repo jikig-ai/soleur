@@ -235,7 +235,7 @@ describe("opencode sandbox deny-read of tenant roots (Phase 4.3)", () => {
 describe("Guard 1 harness row 5 — direct-adapter census (AST, #14182)", () => {
   // Exact location, not basename anywhere: a same-named file in a subdirectory
   // of server/ is NOT the allowed module (basename exemption survivor, fix2).
-  const ALLOWED_PATH = /(^|\/)server\/(opencode-code-adapter|agent-engine-adapter-composition)\.ts$/;
+  const ALLOWED_PATH = /(^|\/)server\/(opencode-code-adapter|opencode-web-runtime)\.ts$/;
 
   /**
    * AST census on the TypeScript compiler API: a direct call site is a call,
@@ -403,7 +403,7 @@ describe("Guard 1 harness row 5 — direct-adapter census (AST, #14182)", () => 
     }];
     expect(findDirectCallSites(compliant)).toEqual([]);
     const canonical = [{
-      path: "server/agent-engine-adapter-composition.ts",
+      path: "server/opencode-web-runtime.ts",
       content: "factories.opencode = () => createOpencodeCodeAdapter(transport, auth);",
     }];
     expect(findDirectCallSites(canonical)).toEqual([]);

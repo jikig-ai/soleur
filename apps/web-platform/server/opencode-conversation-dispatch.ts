@@ -13,8 +13,13 @@ import { buildDispatchBrandedModel1Provider } from "./opencode-credential-provid
 import { buildOpencodeSandboxConfig, denyReadRootsForTenantRoots } from "./opencode-sandbox";
 import {
   OPENCODE_ENGINE_ID,
+  OPENCODE_PRODUCTION_ROUTES,
+  assertOpencodeTestEnvironment,
   isOpencodeCodedError,
+  normalizeOpencodeProviderId,
   opencodeError,
+  type OpencodeAuthMode,
+  type OpencodeRoute,
 } from "./opencode-route-config";
 
 /**
@@ -169,6 +174,100 @@ export async function prepareOpencodeRuntimeForBinding(
   };
 }
 
+export interface ReviewedOpencodeEgressEvidenceInput {
+  providerId: string;
+  modelId: string;
+  authMode: OpencodeAuthMode;
+  dataClass: "synthetic" | "customer";
+}
+
+export interface ReviewedOpencodeEgressRecord {
+  routeId: string;
+  dataClass: "synthetic" | "customer";
+  endpoint: string;
+  vendorDpaStatus: "verified" | "unverified";
+  transferGeography: "eea" | "adequacy" | "scc" | "unknown";
+  deletionSupport: "verified" | "unsupported" | "unknown";
+  approvalRequired: boolean;
+  approvalGranted?: boolean;
+}
+
+/** No production reviewed-evidence record exists while every route is
+ *  non-CONFIRMED/config-off; the enablement PR authors records here. */
+const REVIEWED_OPENCODE_EGRESS_RECORDS: readonly ReviewedOpencodeEgressRecord[] = Object.freeze([]);
+
+function resolveReviewedOpencodeEgressEvidenceFrom(
+  input: ReviewedOpencodeEgressEvidenceInput,
+  records: readonly ReviewedOpencodeEgressRecord[],
+  routes: readonly OpencodeRoute[] = OPENCODE_PRODUCTION_ROUTES,
+): EngineDataEgressEvidence {
+  const unavailable = () => opencodeError(
+    "OpenCode reviewed egress evidence is unavailable",
+    "opencode_egress_evidence_unavailable",
+  );
+  const providerId = normalizeOpencodeProviderId(input.providerId);
+  const route = routes.find(
+    (r) =>
+      normalizeOpencodeProviderId(r.providerId) === providerId &&
+      r.modelId === input.modelId &&
+      r.billingModel === input.authMode &&
+      r.engineId === OPENCODE_ENGINE_ID,
+  );
+  if (!route) throw unavailable();
+  const record = records.find((r) => r.routeId === route.routeId && r.dataClass === input.dataClass);
+  if (!record) throw unavailable();
+  const allowedHosts: string[] = [...route.egressHosts];
+  if (route.proxyBaseUrl) {
+    try {
+      allowedHosts.push(new URL(route.proxyBaseUrl).hostname.toLowerCase());
+    } catch {
+      throw unavailable();
+    }
+  }
+  let endpointHost: string;
+  try {
+    endpointHost = new URL(record.endpoint).hostname.toLowerCase();
+  } catch {
+    throw unavailable();
+  }
+  if (!allowedHosts.some((host) => host.toLowerCase() === endpointHost)) throw unavailable();
+  if (
+    record.vendorDpaStatus !== "verified" ||
+    record.transferGeography === "unknown" ||
+    record.deletionSupport === "unknown"
+  ) {
+    throw unavailable();
+  }
+  return {
+    endpoint: record.endpoint,
+    allowedHosts,
+    acceptedDataClasses: [input.dataClass],
+    vendorDpaStatus: record.vendorDpaStatus,
+    transferGeography: record.transferGeography,
+    deletionSupport: record.deletionSupport,
+    approvalRequired: record.approvalRequired,
+    ...(record.approvalGranted !== undefined ? { approvalGranted: record.approvalGranted } : {}),
+  };
+}
+
+/** Production reviewed-evidence lookup (#14225 PATH-17): fail-closed until a
+ *  reviewed record exists for the matched production route + data class. */
+export function resolveReviewedOpencodeEgressEvidence(
+  input: ReviewedOpencodeEgressEvidenceInput,
+): EngineDataEgressEvidence {
+  return resolveReviewedOpencodeEgressEvidenceFrom(input, REVIEWED_OPENCODE_EGRESS_RECORDS);
+}
+
+/** TEST-ONLY fixture lookup (#14225): gated and confined by import census. */
+export function resolveReviewedOpencodeEgressEvidenceForTest(
+  input: ReviewedOpencodeEgressEvidenceInput,
+  records: readonly ReviewedOpencodeEgressRecord[],
+  routes: readonly OpencodeRoute[] = OPENCODE_PRODUCTION_ROUTES,
+): EngineDataEgressEvidence {
+  assertOpencodeTestEnvironment();
+  return resolveReviewedOpencodeEgressEvidenceFrom(input, records, routes);
+}
+
 interface ConversationBindingRepository {
   getConversationRun(conversationId: string): Promise<unknown>;
   getRun(runId: string): Promise<unknown>;
@@ -181,9 +280,6 @@ export interface OpencodeConversationDispatchOptions {
   conversationId: string;
   input: EngineInput;
   context: EngineRunContext;
-  /** Required (#14188 Phase 3): no selection-less OpenCode dispatch path. */
-  selection: EngineSelection;
-  evidence: EngineDataEgressEvidence;
   registry?: ReviewedEngineRegistry;
 }
 
@@ -232,6 +328,23 @@ export async function* dispatchOpencodeConversationRun(
   if (!factories.opencode) {
     throw opencodeError("OpenCode adapter factory is unavailable", "opencode_adapter_unavailable");
   }
+  const dataClass = runtime.dataClass ?? "synthetic";
+  const authMode = binding.authMode as OpencodeAuthMode;
+  const selection: EngineSelection = {
+    engineId: OPENCODE_ENGINE_ID,
+    authMode,
+    operation: "existing-run",
+    workflow: "conversation",
+    dataClass,
+    requiredCapabilities: [],
+    now: Date.now(),
+  };
+  const evidence = resolveReviewedOpencodeEgressEvidence({
+    providerId: options.runtime.providerId,
+    modelId: options.runtime.modelId,
+    authMode,
+    dataClass,
+  });
   yield* dispatchConversationEngineRun({
     repository: options.repository,
     factories: { opencode: factories.opencode },
@@ -239,7 +352,7 @@ export async function* dispatchOpencodeConversationRun(
     input: options.input,
     context: options.context,
     registry: options.registry,
-    egress: { selection: options.selection, evidence: options.evidence },
+    egress: { selection, evidence },
     eventSink: options.repository.appendEvent
       ? { appendEvent: options.repository.appendEvent.bind(options.repository) }
       : undefined,

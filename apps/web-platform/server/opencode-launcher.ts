@@ -1,12 +1,15 @@
 import { createHash } from "node:crypto";
+import { spawn as nodeSpawn } from "child_process";
 import { accessSync, chmodSync, constants, existsSync, mkdirSync, realpathSync, rmSync } from "fs";
 import { isAbsolute, join, resolve, sep } from "path";
 import {
   OPENCODE_BINARY_PATH,
   assertOpencodeEndpoint,
+  assertOpencodeRouteVerdict,
+  assertOpencodeTestEnvironment,
   opencodeError,
 } from "./opencode-route-config";
-import type { OpencodeRoute } from "./opencode-route-config";
+import type { OpencodeRoute, OpencodeRouteVerdict } from "./opencode-route-config";
 import { warnSilentFallback } from "./observability";
 
 /** Non-secret value placed in a proxy-shape route's credential env slot. */
@@ -203,7 +206,7 @@ export function buildOpencodeEnvironment(
  * `/usr/bin/opencode` fallback, no PATH discovery. Tests inject an explicit
  * `binaryPath` via this opts seam. Absent → typed unavailable.
  */
-export function resolveOpencodeBinary(options: {
+function resolveOpencodeBinary(options: {
   exists?: (path: string) => boolean;
   /** Explicit injected path (tests only); replaces the pinned default. */
   binaryPath?: string;
@@ -216,6 +219,15 @@ export function resolveOpencodeBinary(options: {
   throw opencodeError("opencode binary unavailable", "opencode_binary_unavailable", {
     resolvedCandidates: [candidate],
   });
+}
+
+/** TEST-ONLY binary resolution seam (#14225): gated and census-confined. */
+export function resolveOpencodeBinaryForTest(options: {
+  exists?: (path: string) => boolean;
+  binaryPath?: string;
+} = {}): string {
+  assertOpencodeTestEnvironment();
+  return resolveOpencodeBinary(options);
 }
 
 interface ChildProcessLike {
@@ -259,7 +271,30 @@ export type OpencodeSpawnFn = (
  * child. When `endpoint` is supplied it is asserted against the route's
  * exact-host allowlist before every spawn (#14177).
  */
-export function createOpencodeLauncher(options: {
+function nodeSpawnFn(impl: typeof nodeSpawn = nodeSpawn): OpencodeSpawnFn {
+  return (command, args, opts) => {
+    const child = impl(command, [...args], {
+      cwd: opts.cwd,
+      // Node's ProcessEnv typing requires NODE_ENV; the launcher's minimal
+      // env deliberately omits it — cast once at this boundary only.
+      env: opts.env as unknown as NodeJS.ProcessEnv,
+      stdio: ["pipe", "pipe", "pipe"],
+    });
+    // Structural adaptation at the node boundary (no wholesale cast): the
+    // real child's streams satisfy ChildProcessLike; only kill's signal
+    // typing needs narrowing to NodeJS.Signals.
+    return {
+      stdin: child.stdin,
+      stdout: child.stdout,
+      stderr: child.stderr,
+      kill: (signal) => child.kill(signal as NodeJS.Signals | undefined),
+      once: child.once.bind(child),
+      on: child.on.bind(child),
+    };
+  };
+}
+
+function createOpencodeLauncher(options: {
   command: string;
   cwd: string;
   environment: () => Record<string, string>;
@@ -354,4 +389,51 @@ export function createOpencodeLauncher(options: {
       };
     },
   };
+}
+
+/**
+ * Production launcher entry (#14225 PATH-13): requires a resolver-minted
+ * branded verdict, resolves the pinned Dockerfile binary with no override,
+ * and spawns through the real node child_process boundary with no injected
+ * command/path/spawn. Raw primitives stay module-private.
+ */
+export function createOpencodeRuntimeLauncher(options: {
+  verdict: OpencodeRouteVerdict;
+  cwd: string;
+  environment: () => Record<string, string>;
+  buildArgs: () => readonly string[];
+  endpoint?: { url: string; allowedHosts: readonly string[] };
+  onDiagnostic?: (error: unknown) => void;
+}): OpencodeLauncher {
+  assertOpencodeRouteVerdict(options.verdict);
+  return createOpencodeLauncher({
+    command: resolveOpencodeBinary(),
+    cwd: options.cwd,
+    environment: options.environment,
+    buildArgs: options.buildArgs,
+    spawn: nodeSpawnFn(),
+    endpoint: options.endpoint,
+    onDiagnostic: options.onDiagnostic,
+  });
+}
+
+/** TEST-ONLY launcher seam (#14225): retains the injected spawn/command
+ *  surface for unit fixtures, gated to VITEST / NODE_ENV=test. */
+export function createOpencodeLauncherForTest(options: {
+  command: string;
+  cwd: string;
+  environment: () => Record<string, string>;
+  buildArgs: () => readonly string[];
+  spawn?: OpencodeSpawnFn;
+  spawnImpl?: typeof nodeSpawn;
+  killEscalationMs?: number;
+  endpoint?: { url: string; allowedHosts: readonly string[] };
+  onDiagnostic?: (error: unknown) => void;
+}): OpencodeLauncher {
+  assertOpencodeTestEnvironment();
+  const { spawnImpl, spawn: injectedSpawn, ...rest } = options;
+  return createOpencodeLauncher({
+    ...rest,
+    spawn: injectedSpawn ?? nodeSpawnFn(spawnImpl),
+  });
 }

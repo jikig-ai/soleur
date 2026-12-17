@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { cancelBoundEngineRun, continueBoundEngineRun, dispatchBoundEngineRun, dispatchNewEngineRun, dispatchBoundEngineRunFromRegistry, dispatchConversationEngineRun, dispatchRoutineEngineRun, eraseBoundEngineRun, reconcileBoundEngineRun, respondToApprovalBoundEngineRun, resumeBoundEngineRun } from "@/server/agent-engine-dispatch";
 import { createEngineRegistry } from "@/server/agent-engine-registry";
+import { createOpencodeAuthBoundary, createOpencodeCodeAdapter } from "@/server/opencode-code-adapter";
 
 describe("dispatchBoundEngineRun", () => {
   it("resolves a conversation binding before selecting its adapter", async () => {
@@ -674,5 +675,116 @@ describe("dispatchBoundEngineRun", () => {
     await expect(eraseBoundEngineRun({ repository, adapter, adapterEngineId: "claude-code", runId: "run-1", context: {} as never, session })).resolves.toBe("confirmed");
     expect(adapter.respondToApproval).toHaveBeenCalledWith(expect.anything(), "approval-1", "allow");
     expect(repository.getRun).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("OpenCode caller-adapter channel hardening (#14225 PATH-16)", () => {
+  const opencodeAdapter = () => {
+    const start = vi.fn(async function* () {
+      yield { runId: "run-opencode", eventId: "evt-1", sequence: 1, payload: { type: "text", text: "ok" } as const };
+    });
+    const cont = vi.fn(async function* () {
+      yield { runId: "run-opencode", eventId: "evt-2", sequence: 2, payload: { type: "text", text: "ok" } as const };
+    });
+    const adapter = createOpencodeCodeAdapter({
+      start,
+      continue: cont,
+      cancel: vi.fn().mockResolvedValue("confirmed" as const),
+      reconcile: vi.fn().mockResolvedValue("failed" as const),
+      resumeFromCursor: vi.fn(async function* () { yield* []; }),
+      respondToApproval: vi.fn().mockResolvedValue(undefined),
+      erase: vi.fn().mockResolvedValue("confirmed" as const),
+      dispose: vi.fn().mockResolvedValue(undefined),
+    }, createOpencodeAuthBoundary({
+      mode: "byok",
+      acquire: vi.fn(async () => ({ accessToken: "tok", expiresAt: Date.now() + 60_000, credentialSource: "byok" as const, providerId: "openai" })),
+      refresh: vi.fn(),
+      logout: vi.fn(async () => undefined),
+    }));
+    return { adapter, start, continue: cont };
+  };
+
+  it("dispatchBoundEngineRun refuses an OpenCode persisted binding before adapter.start", async () => {
+    const { adapter, start } = opencodeAdapter();
+    const repository = { getRun: vi.fn().mockResolvedValue({ id: "run-opencode", binding: { engineId: "opencode", authMode: "byok" } }) };
+    await expect((async () => {
+      for await (const _event of dispatchBoundEngineRun({
+        repository, adapter, runId: "run-opencode", input: { text: "hi", attachmentIds: [] }, context: {} as never,
+      })) { /* no-op */ }
+    })()).rejects.toMatchObject({ code: "opencode_dispatch_requires_registry" });
+    expect(start).not.toHaveBeenCalled();
+  });
+
+  it("dispatchNewEngineRun refuses an OpenCode binding before repository.bind", async () => {
+    const { adapter, start } = opencodeAdapter();
+    const repository = {
+      bind: vi.fn(),
+      getRun: vi.fn(),
+    };
+    await expect((async () => {
+      for await (const _event of dispatchNewEngineRun({
+        repository, adapter, binding: { engineId: "opencode", workspaceId: "ws-1" },
+        input: { text: "hi", attachmentIds: [] }, context: {} as never,
+      })) { /* no-op */ }
+    })()).rejects.toMatchObject({ code: "opencode_dispatch_requires_registry" });
+    expect(repository.bind).not.toHaveBeenCalled();
+    expect(start).not.toHaveBeenCalled();
+  });
+
+  it("continueBoundEngineRun refuses an OpenCode persisted binding before adapter.continue", async () => {
+    const { adapter, continue: cont } = opencodeAdapter();
+    const repository = { getRun: vi.fn().mockResolvedValue({ id: "run-opencode", binding: { engineId: "opencode", authMode: "byok" } }) };
+    await expect((async () => {
+      for await (const _event of continueBoundEngineRun({
+        repository, adapter, runId: "run-opencode", context: {} as never,
+        session: { resumeHandle: "opaque", sessionId: null },
+        input: { text: "next", attachmentIds: [] },
+      })) { /* no-op */ }
+    })()).rejects.toMatchObject({ code: "opencode_dispatch_requires_registry" });
+    expect(cont).not.toHaveBeenCalled();
+  });
+
+  it("dispatchBoundEngineRunFromRegistry still reaches start for a qualified OpenCode selection with a branded adapter", async () => {
+    const { adapter, start } = opencodeAdapter();
+    const registry = createEngineRegistry([{
+      id: "opencode",
+      version: "opencode-v1",
+      transport: "remote",
+      enabledForNewRuns: true,
+      enabledForExistingRuns: true,
+      authModes: ["byok"],
+      qualifications: [{
+        authMode: "byok", adapterVersion: "opencode-v1", workflow: "conversation",
+        dataClass: "synthetic", expiresAt: 1_800_000_100_000, evidenceRef: "test", capabilities: {},
+      }],
+    }]);
+    const repository = { getRun: vi.fn().mockResolvedValue({ id: "run-opencode", binding: { engineId: "opencode", authMode: "byok" } }) };
+    const events = [];
+    for await (const event of dispatchBoundEngineRunFromRegistry({
+      repository,
+      factories: { opencode: () => adapter },
+      registry,
+      egress: {
+        selection: {
+          engineId: "opencode", authMode: "byok", operation: "existing-run",
+          workflow: "conversation", dataClass: "synthetic",
+          requiredCapabilities: [], now: 1_800_000_000_000,
+        },
+        evidence: {
+          endpoint: "https://api.openai.com/v1",
+          allowedHosts: ["api.openai.com"],
+          acceptedDataClasses: ["synthetic"],
+          vendorDpaStatus: "verified",
+          transferGeography: "scc",
+          deletionSupport: "verified",
+          approvalRequired: false,
+        },
+      },
+      runId: "run-opencode",
+      input: { text: "hi", attachmentIds: [] },
+      context: {} as never,
+    })) events.push(event);
+    expect(start).toHaveBeenCalledOnce();
+    expect(events).toHaveLength(1);
   });
 });
