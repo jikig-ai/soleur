@@ -6178,3 +6178,13 @@ AFFECTED_SCRIPTS_BOOTSTRAP_CUSTOMER_GITHUB_APP_PATHS=(
   "apps/web-platform/infra/github-app-customer-manifest.json"
   "scripts/lib/test-affected-paths.sh"
 )
+
+# scripts/decompose-check-latency-14041 (#14041, epic #11556): re-run when its script,
+# test suite, or the required-checks / wallclock-bounds SSOT tables change.
+AFFECTED_SCRIPTS_DECOMPOSE_CHECK_LATENCY_14041_PATHS=(
+  "scripts/decompose-check-latency-14041.sh"
+  "scripts/decompose-check-latency-14041.test.sh"
+  "scripts/required-checks.txt"
+  "scripts/required-check-wallclock-bounds.tsv"
+  "scripts/lib/test-affected-paths.sh"
+)

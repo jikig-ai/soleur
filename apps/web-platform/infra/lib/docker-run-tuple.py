@@ -16,7 +16,7 @@ Usage (stdlib only, run as `python3 -I`):
       violation on stdout (exit 1).
   docker-run-tuple.py posture --tuple canary|prod|first-boot [--root DIR]
       runs the same checks, then prints the docker options a suite container should start with, one per line
-      (`--init` when the tuple has it, the two `--security-opt` pairs, the `--tmpfs` pair). On a violation it
+      (`--init` when the tuple has it, the two `--security-opt` pairs, the `--tmpfs` pair, the `--ulimit` pair). On a violation it
       prints nothing on stdout, the FAIL lines on stderr, and exits 1.
 
 --root is a repo-root-shaped directory (it holds apps/web-platform/infra/{ci-deploy.sh,cloud-init.yml} and,
@@ -73,6 +73,7 @@ MAIN_FILES = ("ci-deploy.sh", "cloud-init.yml")
 APPARMOR = "apparmor=soleur-bwrap"
 SECCOMP = "seccomp=/etc/docker/seccomp-profiles/soleur-bwrap.json"
 TMPFS = "/tmp:rw,nosuid,nodev,size=256m"
+ULIMIT_CORE = "core=0"
 LOG_DRIVERS = {"journald"}
 ADD_HOSTS = {"host.docker.internal:host-gateway"}
 # a positive limit only: `--memory 0` means UNLIMITED in docker, which would pass a bare [0-9]+ pattern
@@ -136,7 +137,7 @@ _VOLS = {"/mnt/data/workspaces:/workspaces", "/mnt/data/plugins/soleur:/app/shar
 # Scalar options a start must CARRY (MISSING_DECLARED); their allowed VALUES are checked separately. The memory cap and
 # --init are required on the two deploy starts only: ADR-062 scopes them to ci-deploy.sh's two blocks, and the
 # first-boot start has neither today (not required there).
-_SCALARS = {"-d", "--log-driver", "--restart", "--env-file", "--add-host"}
+_SCALARS = {"-d", "--log-driver", "--restart", "--env-file", "--add-host", "--ulimit"}
 _SCALARS_APP = _SCALARS | {"--init", "--memory", "--memory-swap"}
 # The host session-token dir (server.tf: 1001:1001, 0711). Prod and first-boot mount it and set SOLEUR_EGRESS_REAPER;
 # the canary's argv neither mounts it nor reaps (ADR-278 canary isolation: its /proc cannot see prod forwarders).
@@ -235,7 +236,7 @@ EXEMPT_CREATE = {
 # option table: name -> kind. Whole-token match only (`-ePATH=x`, `-dit`, `-v/h:/c` match nothing).
 FLAGS = {"-d", "--init"}
 VALUE_OPTS = {"--name", "--log-driver", "--restart", "--memory", "--memory-swap", "--security-opt", "--tmpfs",
-              "--env-file", "--add-host", "-e", "--env", "-v", "-p"}
+              "--ulimit", "--env-file", "--add-host", "-e", "--env", "-v", "-p"}
 
 NAME_RE = re.compile(r"--name(?:=|\s+)[\"']?soleur-web-platform")
 HEREDOC_RE = re.compile(r"(?<!<)<<-?\s*([\"']?)([A-Za-z_][A-Za-z0-9_]*)\1")
@@ -559,6 +560,7 @@ class Record:
         self.apparmor = []
         self.seccomp = []
         self.tmpfs = []
+        self.ulimit = []
         self.init = False
         self.volumes = set()      # the -v, -e NAME and -p values the tuple actually carries (check_declared)
         self.env = set()
@@ -699,6 +701,12 @@ def check_value(name, val, spec, rec, seen, env_seen, v):
         rec.tmpfs.append(val)
         if val != TMPFS:
             bad("POSTURE_VALUE", "--tmpfs %s" % val)
+    elif name == "--ulimit":
+        if rec.ulimit:
+            v("DUPLICATE_OPTION", "--ulimit")
+        rec.ulimit.append(val)
+        if val != ULIMIT_CORE:
+            bad("POSTURE_VALUE", "--ulimit %s" % val)
     elif name == "--env-file":
         once(name, name)
         if val not in spec["env_files"]:
@@ -777,18 +785,19 @@ def check_count(app_sites, unreadable):
 
 
 def projection_of(rec):
-    return (tuple(rec.apparmor), tuple(rec.seccomp), tuple(rec.tmpfs))
+    return (tuple(rec.apparmor), tuple(rec.seccomp), tuple(rec.tmpfs), tuple(rec.ulimit))
 
 
 def check_projection(app_sites):
     out = []
-    want = ((APPARMOR,), (SECCOMP,), (TMPFS,))
+    want = ((APPARMOR,), (SECCOMP,), (TMPFS,), (ULIMIT_CORE,))
     for s in app_sites:
         got = projection_of(s.rec)
         if got != want:
             missing = [lbl for lbl, g, w in (("--security-opt %s" % APPARMOR, got[0], want[0]),
                                             ("--security-opt %s" % SECCOMP, got[1], want[1]),
-                                            ("--tmpfs %s" % TMPFS, got[2], want[2])) if g != w]
+                                            ("--tmpfs %s" % TMPFS, got[2], want[2]),
+                                            ("--ulimit %s" % ULIMIT_CORE, got[3], want[3])) if g != w]
             out.append("FAIL POSTURE_DIVERGENCE: %s %s posture differs from the declared projection, missing or wrong: %s"
                        % (s.file, s.tuple, "; ".join(missing)))
     return out
@@ -1157,7 +1166,7 @@ def run_checks(root):
 
 
 def digest():
-    proj = "%s\n%s\n%s\n" % (APPARMOR, SECCOMP, "tmpfs=" + TMPFS)
+    proj = "%s\n%s\n%s\n%s\n" % (APPARMOR, SECCOMP, "tmpfs=" + TMPFS, "ulimit=" + ULIMIT_CORE)
     return hashlib.sha256(proj.encode()).hexdigest()[:12]
 
 
@@ -1171,7 +1180,7 @@ HINTS = {
     "TUPLE_COUNT": "a start site was added, moved or renamed: declare it together with the site and keep the three-tuple expectation; never lower the count (when the line says `cannot read`, a scanned file is missing, unreadable or not a regular file: restore it)",
     "UNCLASSIFIED_DOCKER_RUN": "declare it as an app tuple, or add a NAMED non-app exemption (EXEMPT_RUN / EXEMPT_CREATE) ONLY with a security review: an exempt site is closed-world too (a create is exactly `--name NAME IMAGE`)",
     "MISSING_DECLARED": "restore the named volume, env, port or scalar option on the tuple, or remove it from TUPLES in the same commit with the reason (a tuple that drops a declared member silently loses that behaviour)",
-    "POSTURE_DIVERGENCE": "restore the apparmor, seccomp and tmpfs options on the named tuple",
+    "POSTURE_DIVERGENCE": "restore the apparmor, seccomp, tmpfs and ulimit options on the named tuple",
     "UNPARSEABLE_OPTION": "make the option literal; a variable, substitution or ambiguous heredoc opener is refused, and a file that cannot be read cannot be shown free of a start site",
 }
 
@@ -1220,6 +1229,7 @@ def main(argv):
     print("--security-opt " + APPARMOR)
     print("--security-opt " + SECCOMP)
     print("--tmpfs " + TMPFS)
+    print("--ulimit " + ULIMIT_CORE)
     return 0
 
 

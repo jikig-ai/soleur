@@ -9,7 +9,7 @@
 #            injector at the constant /app/bin/egress-injector) against a stub gateway and a stub upstream; the P-c rows
 #            reach real GitHub with EGRESS_MEASURE_GITHUB_TOKEN (the workflow's own token; never printed).
 #
-# Usage: measure.test.sh [--suite premise|session] [--rows <a,b,...>] [--binary <path>] [--out <results.json>]
+# Usage: measure.test.sh [--suite premise|session] [--rows <a,b,...>] [--binary <path>] [--out <results.json>] [--summary-out <summary.md>]
 #   --binary  the injector binary (default: $IRON_PROXY_BIN, else fetched here with
 #             apps/web-platform/infra/fetch-iron-proxy-binary.sh --mode test, which needs crane on PATH)
 #   --rows    a subset of the suite's rows (default: all)
@@ -29,13 +29,15 @@ SUITE="premise"
 ROWS=""
 BINARY="${IRON_PROXY_BIN:-}"
 OUT=""
+SUMMARY_OUT=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --suite) SUITE="${2:?--suite needs a value}"; shift 2 ;;
     --rows) ROWS="${2:?--rows needs a value}"; shift 2 ;;
     --binary) BINARY="${2:?--binary needs a value}"; shift 2 ;;
     --out) OUT="${2:?--out needs a value}"; shift 2 ;;
-    *) echo "usage: measure.test.sh [--suite premise|session] [--rows <a,b>] [--binary <path>] [--out <results.json>]" >&2; exit 64 ;;
+    --summary-out) SUMMARY_OUT="${2:?--summary-out needs a value}"; shift 2 ;;
+    *) echo "usage: measure.test.sh [--suite premise|session] [--rows <a,b>] [--binary <path>] [--out <results.json>] [--summary-out <summary.md>]" >&2; exit 64 ;;
   esac
 done
 [[ "$SUITE" == "premise" || "$SUITE" == "session" ]] || { echo "measure.test.sh: --suite is premise or session" >&2; exit 64; }
@@ -111,6 +113,7 @@ if [[ "$SUITE" == "session" ]]; then
   sargs=(--work "$WORK/session" --stub-ca "$ca")
   [[ -n "$ROWS" ]] && sargs+=(--rows "$ROWS")
   [[ -n "$OUT" ]] && sargs+=(--out "$OUT")
+  [[ -n "$SUMMARY_OUT" ]] && sargs+=(--summary-out "$SUMMARY_OUT")
   # A clean environment plus two synthesized markers the hook must never receive (AC-B11, AC-L3), and, when the caller set
   # them, the P-c token's file and the require-real switch. xtrace stays off: nothing here echoes the token.
   senv=(PATH="$PATH" HOME="$WORK/session-home" TMPDIR="${TMPDIR:-/tmp}" NODE_ENV=test LOG_LEVEL=warn
@@ -123,6 +126,9 @@ if [[ "$SUITE" == "session" ]]; then
   [[ -n "${EGRESS_MEASURE_REQUIRE_REAL:-}" ]] && senv+=(EGRESS_MEASURE_REQUIRE_REAL="$EGRESS_MEASURE_REQUIRE_REAL")
   rc=0
   (cd "$WP" && env -i "${senv[@]}" "$WP/node_modules/.bin/tsx" "$HERE/session-rows.ts" "${sargs[@]}") || rc=$?
+  if [[ -n "$SUMMARY_OUT" && -f "$SUMMARY_OUT" && -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
+    cat "$SUMMARY_OUT" >> "$GITHUB_STEP_SUMMARY"
+  fi
   echo "EGRESS_CHAIN_MEASURE row=session-rows rc=$rc"
   exit "$rc"
 fi

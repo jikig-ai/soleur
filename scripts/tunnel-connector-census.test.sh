@@ -301,7 +301,7 @@ assert_eq "census_live_client_ids: a client_id that is not a UUID makes the read
 LOCK_DIR=$(mktemp -d -t census-lock.XXXXXXXX) || exit 2
 trap '_census_rc=$?; rm -rf "$LOCK_DIR"; _census_floor "$_census_rc"' EXIT
 REAL_LOCK="$SCRIPT_DIR/../apps/web-platform/infra/tunnel-connector-holders.lock"
-assert_eq "the committed lock reads 1 (C-a: holders [\"web-2\"])" "1" "$(connector_holders_expected "$REAL_LOCK" 2>/dev/null)"
+assert_eq "the committed lock reads 2 (C-b: holders [\"web-2\", \"bastion\"])" "2" "$(connector_holders_expected "$REAL_LOCK" 2>/dev/null)"
 lockcase() { printf '%b' "$2" > "$LOCK_DIR/l"; assert_eq "lock reader: $1" "$3" "$(o=$(connector_holders_expected "$LOCK_DIR/l" 2>/dev/null) && echo "ok:$o" || echo "refused")"; }
 lockcase "a comment header and n=2" '# x\n\ntunnel_connector_holders 2\n' "ok:2"
 lockcase "the data line missing" '# x\n' "refused"

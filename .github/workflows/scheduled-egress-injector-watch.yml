@@ -1,0 +1,89 @@
+# <!-- gate-override: new-scheduled-cron-prefer-inngest -->
+# Override (ADR-033): this watcher must run in GitHub Actions, not as an Inngest cron. Its checks
+# require a SHA256-pinned Grype binary scanning a private GHCR container image, a GitHub Actions
+# `packages: read` token for recurring GHCR private-visibility checks on both container packages,
+# and upstream GitHub API access — none of which exist in the web app's Inngest runtime. It holds
+# strictly read-only permissions (`contents: read`, `packages: read`, zero `id-token`, zero
+# `issues: write`) and no secret beyond the run's own GITHUB_TOKEN and Sentry heartbeat secrets.
+#
+# Credential Broker Obligations 9 & 11 (#11637 PR-3d3b Part 1, #13946, CLO L3/L24, CTO-10):
+#   watch      runs scripts/egress-injector-watch.sh against the single-source pin in
+#              apps/web-platform/infra/iron-proxy-image.provenance.md (zero digest or binary-sha256
+#              literals in this workflow or script — Guard 5). Public-repo counts-only CVE output,
+#              zero artifact uploads.
+#   heartbeat  posts one Sentry Crons check-in (`scheduled-egress-injector-watch`) on scheduled
+#              runs only (`github.event_name == 'schedule'`), `ok` iff `watch` succeeded.
+name: "Scheduled: egress-injector watch"
+
+on:
+  schedule:
+    - cron: '17 6 * * *'
+  workflow_dispatch: {}
+
+concurrency:
+  group: scheduled-egress-injector-watch
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  packages: read
+
+jobs:
+  watch:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      GRYPE_VERSION: "0.119.0"
+      # sha256 of grype_0.119.0_linux_amd64.tar.gz (kept identical to image-cve-scan.yml)
+      GRYPE_SHA256: "3fa2dc4b924621ab65404cf08d0b8438d896d80ab949c9d5a4ca283c36004c9b"
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+
+      - name: Log in to GHCR (read-only pull of pinned image)
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Install Grype (SHA256-pinned)
+        run: |
+          set -euo pipefail
+          url="https://github.com/anchore/grype/releases/download/v${GRYPE_VERSION}/grype_${GRYPE_VERSION}_linux_amd64.tar.gz"
+          dir="${RUNNER_TEMP}/grype"
+          mkdir -p "$dir"
+          curl -fsSL --proto '=https' --proto-redir '=https' --retry 3 -o "${dir}/grype.tgz" "$url"
+          echo "${GRYPE_SHA256}  ${dir}/grype.tgz" | sha256sum -c -
+          tar -xzf "${dir}/grype.tgz" -C "$dir" grype
+          echo "$dir" >> "$GITHUB_PATH"
+
+      - name: Run egress-injector watch (Obligations 9 & 11)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          bash scripts/egress-injector-watch.sh
+
+  heartbeat:
+    needs: [watch]
+    if: always() && github.event_name == 'schedule'
+    permissions:
+      contents: read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+      - name: Sentry check-in (final)
+        if: always()
+        continue-on-error: true
+        uses: ./.github/actions/sentry-heartbeat
+        with:
+          monitor-slug: scheduled-egress-injector-watch
+          status: ${{ needs.watch.result == 'success' && 'ok' || 'error' }}
+          sentry-ingest-domain: ${{ secrets.SENTRY_INGEST_DOMAIN }}
+          sentry-project-id: ${{ secrets.SENTRY_PROJECT_ID }}
+          sentry-public-key: ${{ secrets.SENTRY_PUBLIC_KEY }}

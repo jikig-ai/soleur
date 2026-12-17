@@ -36,7 +36,7 @@ Keeping more than five versions side by side is a PR-3 question.
 | Licence at that commit | Apache License 2.0 (`LICENSE` at `v0.56.0`) | measured 2026-12-01 |
 | Base image | upstream `Dockerfile.release` is `alpine:latest` plus the release binary. Inside this digest: Alpine 3.24.3, 18 apk packages; eight are GPL-2.0-only (busybox, busybox-binsh, ssl_client, apk-tools, libapk, scanelf, alpine-baselayout, alpine-baselayout-data), musl-utils includes GPL-2.0-or-later, ca-certificates is MPL-2.0 AND MIT, the rest MIT, Apache-2.0 or Zlib. The SBOM asserts no licence for the 90 Go modules in the binary. Every copy stays private (CLO ruling L3) | measured 2026-12-01 (upstream SPDX SBOM attestation, amd64) |
 | Attestations | the amd64 SLSA provenance layer (`sha256:cc74434ef425fdd7e38bf6a430b50e947976720e98132931ad83347c2988b962`) carries the upstream release actor's GitHub login and id and the pusher's and head-commit author's names and email addresses; kept unchanged because the digest must stay the pin (CLO ruling R-L7). The arm64 attestation was not read | measured 2026-12-01 |
-| Spike measurement | the same digest, measured by the spike (`apps/web-platform/test/infra/egress-injector-spike/iron-proxy-image.provenance.md`) | measured 2026-11-09 |
+| Spike measurement | the same digest, measured by the retired spike (`knowledge-base/project/specs/archive/20261110-211546-feat-agent-runtime-sandbox-eval/injector-spike-results.md`) | measured 2026-11-09 |
 | Retrieved | 2026-12-01 | measured |
 
 ## Copies
