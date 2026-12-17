@@ -33,7 +33,22 @@
 # Mutation rows live at the bottom. They mutate COPIES and re-run this file against them through
 # the LMI_* overrides, so tracked files are never written. rc 1 = the mutation was caught; rc 2 = a
 # broken instrument, never counted as a catch.
+#
+# The 76 rows are split across two registered suites so neither outgrows the runner's per-suite
+# bound (#13349, #13796, #14339). This file runs the G1+G2 rows (32); luks-monitor-install-g34.test.sh
+# execs it with --rows=g34 for the G3+G4 rows (44), on another shard leg. The checker stays in this
+# one file. A slow suite is made faster or split, never given a larger bound (operator policy P1,
+# 2026-12-17; plugins/soleur/skills/test-fix-loop/references/determinism-checklist.md).
 set -uo pipefail
+
+# Row selection comes ONLY from the argument, never from an inherited variable, so a stray env
+# cannot silently empty a half. Inner (LMI_MUTANT=1) runs take no argument and run no rows.
+[[ $# -le 1 ]] || { printf '[FATAL] at most one argument (--rows=g34)\n' >&2; exit 2; }
+case "${1:-}" in
+  "") _lmi_rows=g12; _lmi_sel_rows=32 ;;
+  --rows=g34) _lmi_rows=g34; _lmi_sel_rows=44 ;;
+  *) printf '[FATAL] unknown argument %s (want none, or --rows=g34)\n' "$1" >&2; exit 2 ;;
+esac
 export TMPDIR="${TMPDIR:-/var/tmp}"
 
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -109,6 +124,9 @@ def strip(src):
     # Remove # and // comments outside double-quoted strings, line by line.
     res = []
     for line in src.splitlines():
+        # Fast path, exact: with no "#" and no "//" the loop below keeps every character.
+        if "#" not in line and "//" not in line:
+            res.append(line); continue
         buf, q, i = [], False, 0
         while i < len(line):
             ch = line[i]
@@ -120,11 +138,16 @@ def strip(src):
         res.append("".join(buf))
     return "\n".join(res)
 
+_BRACE = re.compile(r'[{}]')
 def balanced(src, start):
     # src[start-1] is the opening "{"; return the body up to its matching "}".
-    depth, i = 1, start
-    while i < len(src) and depth:
-        depth += {"{": 1, "}": -1}.get(src[i], 0); i += 1
+    # Same depth arithmetic as a char-by-char walk, visiting only braces; unbalanced input still
+    # returns src[start:len(src) - 1].
+    depth, i = 1, len(src)
+    for m in _BRACE.finditer(src, start):
+        depth += 1 if m.group() == "{" else -1
+        if not depth:
+            i = m.end(); break
     return src[start:i - 1]
 
 def block(src, kind, name):
@@ -221,7 +244,11 @@ uptime_raw = open(E["LMI_UPTIME_TF"]).read()
 uptime = strip(uptime_raw)
 monitor = open(E["LMI_MONITOR_SH"]).read()
 cutover = open(E["LMI_CUTOVER_SH"]).read()
-wf = yaml.safe_load(open(E["LMI_WF"]))
+# CSafeLoader (libyaml) parses this 6k-line workflow ~30x faster than SafeLoader and yields an
+# equal object; a runner without libyaml falls back to SafeLoader, and the NOTE line says which ran.
+_yaml_loader = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
+print("NOTE\tyaml loader=%s" % _yaml_loader.__name__, file=sys.stderr)
+wf = yaml.load(open(E["LMI_WF"]), Loader=_yaml_loader)
 jobs = wf.get("jobs") or {}
 
 # ─────────────────────────────── Guard 1 — the liveness heartbeat ───────────────────────────────
@@ -390,6 +417,10 @@ for p in scan:
         else:
             lines = open(p, errors="replace").read().splitlines()
     except OSError:
+        continue
+    # Exact skip: START, DEP and BUS all require the literal "luks-monitor" on the matched line, and
+    # dropping a comment or strip() only removes characters, so a file without it cannot match.
+    if not any("luks-monitor" in l for l in lines):
         continue
     for n, line in enumerate(lines, 1):
         # Only FULL-line comments are dropped: a `#` later on a line (a quoted "#x", a URL) must not
@@ -1054,9 +1085,17 @@ if [[ -z "${LMI_MUTANT:-}" ]]; then
   MUT="$SCRATCH/mut"
   mkdir -p "$MUT"
   assert_fixture_dir "$MUT"
+  # sel_ok <label>: is this row in the selected half? Keyed on the label's G<n>- prefix only.
+  sel_ok() {
+    case "${1%%-*}:$_lmi_rows" in
+      G1:g12|G2:g12|G3:g34|G4:g34) return 0 ;;
+      *) return 1 ;;
+    esac
+  }
   # mutate <label> <want-rc> <env-var> <source> <python replace expr on s>
   mutate() {
     local label="$1" want="$2" var="$3" src="$4" expr="$5" copy got
+    if ! sel_ok "$label"; then mut_skipped=$((mut_skipped + 1)); return 0; fi
     copy="$MUT/$(basename "$src").$RANDOM$RANDOM"
     if ! MUT_SRC="$src" MUT_DST="$copy" MUT_EXPR="$expr" python3 - <<'PY'
 import os, sys
@@ -1097,6 +1136,7 @@ PY
   # extra-file rows: <label> <want> <env-var> <content>
   extra() {
     local label="$1" want="$2" var="$3" content="$4" f got
+    if ! sel_ok "$label"; then mut_skipped=$((mut_skipped + 1)); return 0; fi
     f="$MUT/extra.$RANDOM$RANDOM${5:-.yml}"
     printf '%s\n' "$content" > "$f"
     got=0
@@ -1138,7 +1178,7 @@ PY
   )
   # Rows whose named check must be the ONLY failure: the edit is invisible to every other row.
   declare -A EXPECT_ONLY=([G4-H1]=1 [G4-26]=1 [G4-27]=1)
-  mut_rows=0
+  mut_rows=0; mut_skipped=0
   A="$LMI_ALERTS_TF"; T="$LMI_LUKS_TF"; W="$LMI_WF"; U="$LMI_UPTIME_TF"
   ARM_LINE="systemctl enable --now luks-monitor.timer"
   SHOW_LINE="systemctl show -p LoadState,UnitFileState,ActiveState,NextElapseUSecRealtime,LastTriggerUSec luks-monitor.timer --no-pager || true"
@@ -1331,22 +1371,41 @@ X
   mutate "G4-27 apt-config proxy key appended (no deny row sees it; only the pin)" 1 LMI_LUKS_TF "$T" "s.replace('apt-config shell AR Unattended-Upgrade::Automatic-Reboot 2>', 'apt-config shell AR Unattended-Upgrade::Automatic-Reboot P Acquire::http::Proxy 2>', 1)"
   mutate "G4-P1 the dead-man unit renamed in workspaces-cutover.sh only" 1 LMI_CUTOVER_SH "$LMI_CUTOVER_SH" "re.sub(r'--unit=workspaces-luks-deadman\\b', '--unit=workspaces-luks-deadman-v2', s, 1)"
   mutate "G4-P2 the state print names another dead-man service" 1 LMI_LUKS_TF "$T" "s.replace('workspaces-luks-deadman.timer workspaces-luks-deadman.service --no-pager', 'workspaces-luks-deadman.timer workspaces-luks-deadman-old.service --no-pager', 1)"
-  # A deleted row must not pass silently: 15 Guard 1 + 17 Guard 2 + 14 Guard 3 + 30 Guard 4 rows.
-  MUT_ROWS_EXPECTED=76
-  if [[ "$mut_rows" -ne "$MUT_ROWS_EXPECTED" ]]; then
-    printf 'FAIL - %s mutation rows ran, expected %s\n' "$mut_rows" "$MUT_ROWS_EXPECTED"
-    exit 1
+  # Exact partition (three verdicts). A deleted row must not pass silently: 15 Guard 1 + 17 Guard 2
+  # rows run here, 14 Guard 3 + 30 Guard 4 rows run under --rows=g34. Every row reaches mutate() or
+  # extra() and is either run or skipped, so run + skipped is always all 76; a row whose label
+  # prefix no half claims is skipped in BOTH halves and drops each half below its literal.
+  MUT_ROWS_TOTAL=76
+  if [[ "$mut_rows" -eq "$_lmi_sel_rows" ]]; then
+    ok "partition: $mut_rows mutation rows ran in half $_lmi_rows (expected $_lmi_sel_rows)"
+  else
+    no "partition: $mut_rows mutation rows ran in half $_lmi_rows, expected $_lmi_sel_rows"
+  fi
+  if [[ $((mut_rows + mut_skipped)) -eq "$MUT_ROWS_TOTAL" ]]; then
+    ok "partition: run + skipped rows = $MUT_ROWS_TOTAL"
+  else
+    no "partition: run $mut_rows + skipped $mut_skipped rows != $MUT_ROWS_TOTAL"
+  fi
+  bad_keys=""
+  for k in "${!EXPECT_FAIL[@]}"; do
+    case "${k%%-*}" in G1|G2|G3|G4) ;; *) bad_keys+=" $k" ;; esac
+  done
+  if [[ -z "$bad_keys" ]]; then
+    ok "partition: every EXPECT_FAIL key belongs to exactly one half (G1/G2 or G3/G4)"
+  else
+    no "partition: EXPECT_FAIL keys in no half:$bad_keys"
   fi
 fi
 
 printf '\n%s passed, %s failed\n' "$pass" "$fail"
 
 # Anti-vacuity floor. The threshold sits on the line directly above its `if`. It is EXACT: 111 is the
-# measured inner-run (LMI_MUTANT=1) assertion count, and the outer run adds the 76 mutation rows
-# (MUT_ROWS_EXPECTED), so deleting any one check, not only a whole block, trips it. Adding a check
-# means raising 111 here.
+# measured inner-run (LMI_MUTANT=1) assertion count, and the outer run adds its half's mutation rows
+# (32, or 44 under --rows=g34) plus the 3 partition verdicts, so deleting any one check, not only a
+# whole block, trips it. Adding a check means raising 111 here.
 _lmi_mut_floor="${LMI_MUTANT:+0}"
-MIN_ASSERTIONS=$((111 + ${_lmi_mut_floor:-76}))
+_lmi_outer_floor=$((${_lmi_sel_rows:-32} + 3))
+MIN_ASSERTIONS=$((111 + ${_lmi_mut_floor:-$_lmi_outer_floor}))
 if [[ "$pass" -lt "$MIN_ASSERTIONS" ]]; then
   printf 'FAIL - only %s assertions passed (floor %s) — a block stopped running\n' "$pass" "$MIN_ASSERTIONS"
   exit 1
