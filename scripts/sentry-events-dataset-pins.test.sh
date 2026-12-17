@@ -2536,6 +2536,7 @@ assert "CHECKINS_URL" in s
 s = s.replace("CHECKINS_URL", "URL")
 open(p, "w", encoding="utf-8").write(s)
 PY
+# shellcheck disable=SC2016 # scanner needle text is literal shell source here
 check_true "cron cannot reuse the events producer variable for paginated checkins" scan_rejects_matching 'fixed-corpus dataflow' direct "$WORK/cron-producer-variable-reuse/cron-machinery-soak-9272.sh" '/organizations/${ORG}/events/?dataset=errors&query=${QUERY_ENC}&statsPeriod=${WINDOW_DAYS}d&per_page=10&field=title&field=timestamp&sort=-timestamp' 1
 
 
