@@ -124,7 +124,7 @@
     "undici": "^7.30.2",
     "@babel/core": "^7.29.6",
     "@babel/generator": "^7.29.15",
-    "protobufjs": "^7.6.5",
+    "protobufjs": "^7.6.6",
     "inngest": {
       "zod": "^4.6.6"
     },
