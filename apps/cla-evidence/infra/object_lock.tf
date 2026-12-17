@@ -79,7 +79,7 @@ resource "null_resource" "cla_evidence_object_lock" {
       if ! printf '%s' "$response" | jq -e --argjson floor "$CF_MAX_AGE_FLOOR" '
         .success == true
         and (.result.rules | length >= 1)
-        and ([.result.rules[]? | select(.enabled == true and (.prefix == null or .prefix == "") and .condition.type == "Age") | .condition.maxAgeSeconds] | max // 0) >= $floor
+        and ([.result.rules[]? | select(.enabled == true and (.prefix == null or .prefix == "") and .condition.type == "Age" and (.condition.maxAgeSeconds | type == "number")) | .condition.maxAgeSeconds] | max // 0) >= $floor
       ' >/dev/null; then
         err_msg=$(printf '%s' "$response" | jq -r '.errors // [] | map("\(.code // "?"): \(.message // "?")") | join("; ")' 2>/dev/null || echo "unparseable-response")
         echo "CF Lock Rules PUT failed or rule shape regressed: $err_msg" >&2

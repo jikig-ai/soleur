@@ -9,7 +9,7 @@
 #       - prevent_destroy = true on the bucket
 #       - CF native Lock Rules age-based retention (maxAgeSeconds=315360000)
 #       - Lock Rules PUT URL substring (r2/buckets/.../lock)
-#       - no IP-allowlist on the API tokens
+#       - dead iam.tf API tokens retired (#14141)
 #
 # Optional --live flag adds:
 #   4. live CF Lock Rules assertion — GETs the bucket lock-rule config from

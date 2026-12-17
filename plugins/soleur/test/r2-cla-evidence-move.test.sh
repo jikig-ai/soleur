@@ -241,6 +241,11 @@ while i < len(args):
     a = args[i]
     if a == "-X":
         method = args[i + 1]; i += 2
+        if method == "HEAD":
+            sys.stderr.write("refused: -X HEAD hangs real curl; use --head/-I\n")
+            sys.exit(2)
+    elif a in ("--head", "-I"):
+        method = "HEAD"; i += 1
     elif a == "-D":
         hdr_out = args[i + 1]; i += 2
     elif a == "-o":
@@ -259,7 +264,7 @@ while i < len(args):
         i += 2
     elif a in ("--proto", "--proto-redir", "--noproxy", "--max-time", "--connect-timeout", "--aws-sigv4"):
         i += 2
-    elif a in ("--disable", "--globoff", "--silent", "--show-error", "-s", "-S", "-f"):
+    elif a in ("--disable", "--globoff", "--path-as-is", "--silent", "--show-error", "-s", "-S", "-f"):
         i += 1
     elif a.startswith("http"):
         url = a; i += 1
@@ -1036,6 +1041,41 @@ run_sut P6_CLA_LEGACY_READ_ACCESS_KEY_ID="$KID_LEG_RO" P6_CLA_LEGACY_READ_SECRET
 assert_eq 1 "$RRC" "CE14c: cross-signer comment_id + non-phrase rejected (#7813)"
 assert_has "$OUT" "non_signer_count=1" "CE14c: reports non_signer_count=1"
 
+# 14d: Cross-signer (actor.id of signer A, comment_id of signer B, WITH CLA sign phrase!)
+seed_canonical_legacy
+xp_body="I have read the CLA Document and I hereby sign the CLA"
+xp_sha="$(printf '%s' "$xp_body" | /usr/bin/sha256sum | /usr/bin/awk '{print $1}')"
+xp_sig="$(/usr/bin/jq -nc --arg cb "$xp_body" --arg csha "$xp_sha" --argjson aid "$CANARY_ID" \
+  '{schema_version:"1.0",comment_id:5550002,comment_body:$cb,comment_body_sha256:$csha,actor:{login:"x-signer-phrase",id:$aid,type:"User"},pr_of_record:{number:2004,repo:"jikig-ai/soleur"},cla_doc:{path:"docs/legal/individual-cla.md",git_sha:"abcdef1234567",content_sha256:"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},signed_at:"2026-12-05T00:00:00Z",capture_method:"live",workflow_run_id:2004}')"
+seed_sig_json legacy "$xp_sig" >/dev/null
+SUT_ARGS=(classify-signers --staged --cla-json "$CLA_DIR/cla.json")
+run_sut P6_CLA_LEGACY_READ_ACCESS_KEY_ID="$KID_LEG_RO" P6_CLA_LEGACY_READ_SECRET_ACCESS_KEY="$SEC_LEG_RO"
+assert_eq 1 "$RRC" "CE14d: cross-signer comment_id WITH sign phrase still rejected"
+assert_has "$OUT" "non_signer_count=1" "CE14d: reports non_signer_count=1"
+
+# 14e: Concatenated multi-JSON object stream (first non-signer, second valid signer) fails closed
+seed_canonical_legacy
+ok_body="I have read the CLA Document and I hereby sign the CLA"
+ok_sha="$(printf '%s' "$ok_body" | /usr/bin/sha256sum | /usr/bin/awk '{print $1}')"
+ok_sig="$(/usr/bin/jq -nc --arg cb "$ok_body" --arg csha "$ok_sha" --argjson aid "$CANARY_ID" \
+  '{schema_version:"1.0",comment_id:5550001,comment_body:$cb,comment_body_sha256:$csha,actor:{login:"ok-signer",id:$aid,type:"User"},pr_of_record:{number:2005,repo:"jikig-ai/soleur"},cla_doc:{path:"docs/legal/individual-cla.md",git_sha:"abcdef1234567",content_sha256:"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},signed_at:"2026-12-05T00:00:00Z",capture_method:"live",workflow_run_id:2005}')"
+multi_json="${x_sig}"$'\n'"${ok_sig}"
+seed_sig_json legacy "$multi_json" >/dev/null
+SUT_ARGS=(copy --cla-json "$CLA_DIR/cla.json")
+run_sut \
+  P6_CLA_SOLEUR_ACCESS_KEY_ID="$KID_SOL" P6_CLA_SOLEUR_SECRET_ACCESS_KEY="$SEC_SOL" \
+  P6_CLA_LEGACY_READ_ACCESS_KEY_ID="$KID_LEG_RO" P6_CLA_LEGACY_READ_SECRET_ACCESS_KEY="$SEC_LEG_RO"
+assert_ne 0 "$RRC" "CE14e: concatenated multi-JSON stream fails closed before any PUT"
+assert_eq "0" "$(count_s3_puts)" "CE14e: 0 PUTs on multi-JSON stream"
+
+# 14f: Stray bootstrap-probe/* on Soleur fails closed as unknown-key
+seed_canonical_legacy
+seed_obj soleur "bootstrap-probe/20261216T010203Z.json" '{"probe":true}'
+SUT_ARGS=(inventory --side soleur --staged)
+run_sut P6_CLA_SOLEUR_ACCESS_KEY_ID="$KID_SOL" P6_CLA_SOLEUR_SECRET_ACCESS_KEY="$SEC_SOL"
+assert_ne 0 "$RRC" "CE14f: bootstrap-probe/* on Soleur fails closed as unknown-key"
+assert_has "$ERR" "reason=unknown-key" "CE14f: reports reason=unknown-key"
+
 # CE15: Content-addressed SHA mismatch + schema_version != 1.0 across signatures/, allowlist/, tombstones/
 seed_canonical_legacy
 seed_obj legacy "signatures/0000000000000000000000000000000000000000000000000000000000000000.json" \
@@ -1586,7 +1626,7 @@ done
 # --- Anti-vacuity floor (AP-023: column-0 if, printf >&2, exit 1) --------------------------------
 # shellcheck disable=SC2031
 cla_ran=$((PASS + FAIL))
-CLA_FLOOR=204
+CLA_FLOOR=210
 if ((cla_ran < CLA_FLOOR)); then
   printf 'FLOOR TRIPPED: only %s assertions ran, expected at least %s; this is NOT a pass\n' "$cla_ran" "$CLA_FLOOR" >&2
   exit 1

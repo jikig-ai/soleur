@@ -5,7 +5,6 @@ variables {
   cf_account_id  = "66d4f93f7397f196544e9fe84c3557c2"
   cf_api_token   = "synthetic-test-api-token-value-01"
   cf_admin_token = "synthetic-test-admin-token-value-01"
-  r2_s3_endpoint = "https://66d4f93f7397f196544e9fe84c3557c2.r2.cloudflarestorage.com"
 }
 
 run "valid_soleur_defaults" {
@@ -14,6 +13,11 @@ run "valid_soleur_defaults" {
   assert {
     condition     = cloudflare_r2_bucket.cla_evidence.account_id == "66d4f93f7397f196544e9fe84c3557c2"
     error_message = "Expected bucket account_id to match Soleur account ID."
+  }
+
+  assert {
+    condition     = output.bucket_endpoint == "https://66d4f93f7397f196544e9fe84c3557c2.r2.cloudflarestorage.com/soleur-cla-evidence"
+    error_message = "Expected default r2_s3_endpoint to target Soleur account ID."
   }
 }
 
