@@ -214,6 +214,8 @@ export function ProjectSetupCard({
  * On a terminal background-clone failure (`resetupError`) it surfaces an
  * actionable terminal state with a `/connect-repo` escape hatch, so the user is
  * never stuck on a spinner-forever (only the connect-repo page polls otherwise).
+ * A `repo_access_denied` refusal (`resetupError === "access_denied"`) shows the
+ * refusal, hides Reconnect and relabels the escape hatch.
  */
 function RepoErrorRecovery({ repoUrl }: { repoUrl: string | null }) {
   const router = useRouter();
@@ -222,15 +224,21 @@ function RepoErrorRecovery({ repoUrl }: { repoUrl: string | null }) {
     { repoUrl, repoStatus: "error" },
   );
 
+  // Setup refused this account on this repository: Reconnect would be refused
+  // again, so it is hidden and the forward path is choosing another repository.
+  const accessDenied = resetupError === "access_denied";
+
   return (
     <div>
       <p className="mb-4 text-sm text-red-400">
-        {resetupError
-          ? "We couldn't finish setting up your project. Try reconnecting, or re-select the repository."
-          : "Something went wrong during project setup."}
+        {accessDenied
+          ? "Your GitHub account can't make changes to this repository, so Soleur can't reconnect it. Choose a different repository, or ask the repository's owner to give your GitHub account the Write role."
+          : resetupError
+            ? "We couldn't finish setting up your project. Try reconnecting, or re-select the repository."
+            : "Something went wrong during project setup."}
       </p>
       <div className="flex flex-wrap items-center gap-3">
-        {repoUrl ? (
+        {repoUrl && !accessDenied ? (
           <Button
             variant="danger"
             type="button"
@@ -246,7 +254,7 @@ function RepoErrorRecovery({ repoUrl }: { repoUrl: string | null }) {
           href="/connect-repo?return_to=/dashboard/settings"
           className="inline-block rounded-lg border border-red-800 bg-red-950/50 px-4 py-2 text-sm font-medium text-red-400 transition-colors hover:bg-red-900/50 hover:text-red-300"
         >
-          Retry Setup
+          {accessDenied ? "Choose a different repository" : "Retry Setup"}
         </NavLink>
       </div>
     </div>
