@@ -20,22 +20,30 @@
 #      It starts at the nearest line at or above that line which is a list item (`- `) indented
 #      LESS than the `uses:` key, and ends before the next non-blank line indented at or below that
 #      dash -- never at every dash-space line, which would cut a step at a `- ` inside a `run: |`
-#      block. Each step holds exactly one BX_PIN_RE line, and every `driver-opts:` line of a
-#      scanned workflow/action file sits inside such a step.
+#      block. Each step holds exactly one BX_PIN_RE line, and that line is an input of the step:
+#      its nearest preceding non-blank, non-comment line indented LESS than it is exactly `with:`,
+#      at the column of the step's `uses:` key (setup-buildx reads INPUT_DRIVER-OPTS only; a pin
+#      under `env:` or inside another input's block scalar is refused). Every `driver-opts:` line
+#      of a scanned workflow/action file sits inside such a step.
+#      Scanned for clauses 1-4: *.yml|*.yaml under .github/workflows/ and .github/actions/, plus
+#      every file named action.yml|action.yaml anywhere (a composite action used as `./ci/build`).
 #   2  every `driver-opts:` line is exactly the single-line pinned form (no block scalar, no list,
 #      no extra option such as network=host).
 #   3  the set of full image= values has exactly one member, and the step total is >= 1.
 #   4  a file holding a setup-buildx step holds no driver/append/endpoint/buildkitd-* key, nor the
 #      deprecated aliases config/config-inline.
-#   5  no file outside knowledge-base/ and BX_CREATE_ALLOWED matches `buildx[[:space:]]+create`,
-#      after trailing-backslash continuation lines are joined.
-#   6  no file under .github/ outside .github/scripts/test/fixtures-* matches BX_RELAX_RE.
+#   5  no file outside knowledge-base/ and BX_CREATE_ALLOWED matches BX_CREATE_RE (`buildx` or
+#      `builder`, any number of -f/--flag[=value] [value] global-flag tokens, then the word
+#      `create`), after trailing-backslash continuation lines are joined.
+#   6  no file under .github/ outside .github/scripts/test/fixtures-* matches BX_RELAX_RE
+#      (including a `docker-image://` named-context override, which can repoint a FROM at Hub).
 #
 # The tag inside the pin is informational (the digest decides the image); nothing offline can
 # check that the tag belongs to the digest, so the rotation runbook does that at rotation time.
 
 BX_RUNBOOK="knowledge-base/engineering/operations/runbooks/build-image-pin-rotation.md"
-# For "not identical", Expected: names this file's value (failure-message contract).
+# For "pins disagree", the message quotes this file's value as a reference only: in a partial
+# rotation it may be the OLD pin, so it is never presented as the correct one.
 BX_REFERENCE_FILE=".github/workflows/reusable-release.yml"
 
 # Clause 5 allowlist -- EXACT paths, never a directory prefix (a `docker buildx create` in any
@@ -60,8 +68,9 @@ BX_PIN_RE='^[[:space:]]*driver-opts:[[:space:]]*image=(mirror\.gcr\.io/moby/buil
 BX_DOPTS_RE='(^|[^A-Za-z0-9_-])driver-opts[[:space:]]*:'
 BX_DASH_RE='^([[:space:]]*)-([[:space:]]|$)'
 BX_KEY_RE="^[[:space:]]*(-[[:space:]]+)?['\"]?(driver|append|endpoint|buildkitd-config|buildkitd-config-inline|buildkitd-flags|config|config-inline)['\"]?[[:space:]]*:"
-BX_CREATE_RE='buildx[[:space:]]+create'
-BX_RELAX_RE='buildkitd\.default\.toml|BUILDX_CONFIG|insecure-registries|registry-mirrors'
+BX_CREATE_RE='(^|[^A-Za-z0-9_])(buildx|builder)([[:space:]]+-{1,2}[A-Za-z][A-Za-z0-9-]*(=[^[:space:]]*)?([[:space:]]+[^-[:space:]][^[:space:]]*)?)*[[:space:]]+create([^A-Za-z0-9_-]|$)'
+BX_WITH_RE='^[[:space:]]*with:[[:space:]]*$'
+BX_RELAX_RE='buildkitd\.default\.toml|BUILDX_CONFIG|insecure-registries|registry-mirrors|docker-image://'
 BX_COMMENT_RE='^[[:space:]]*#'
 BX_PLACEHOLDER='mirror.gcr.io/moby/buildkit:vX.Y.Z@sha256:<64 lowercase hex>'
 
@@ -102,12 +111,15 @@ check_buildx_pins() {
     [[ -f "$abs" ]] || continue
 
     # ---- clauses 1-4: workflow and composite-action YAML, recursive, .yml and .yaml ----
-    if [[ ( "$rel" == .github/workflows/* || "$rel" == .github/actions/* ) && ( "$rel" == *.yml || "$rel" == *.yaml ) ]]; then
+    local base="${rel##*/}"
+    if [[ ( ( "$rel" == .github/workflows/* || "$rel" == .github/actions/* ) && ( "$rel" == *.yml || "$rel" == *.yaml ) ) \
+          || "$base" == action.yml || "$base" == action.yaml ]]; then
       scanned_wf=$((scanned_wf + 1))
       if grep -qiE 'setup-buildx-action@|driver-opts' "$abs"; then
         mapfile -t L < "$abs"
         local n=${#L[@]} i j k line lower pre col ind
-        local -a st_start=() st_end=() st_uses=()
+        local -a st_start=() st_end=() st_uses=() st_col=()
+        local -A okpin=()
         for (( i = 0; i < n; i++ )); do
           line="${L[i]}"
           [[ "$line" =~ $BX_COMMENT_RE ]] && continue
@@ -135,16 +147,33 @@ check_buildx_pins() {
             ind="${L[k]%%[![:space:]]*}"
             if (( ${#ind} <= dash )); then end=$k; break; fi
           done
-          st_start+=("$start"); st_end+=("$end"); st_uses+=("$i")
+          st_start+=("$start"); st_end+=("$end"); st_uses+=("$i"); st_col+=("$col")
         done
 
-        local s nst=${#st_start[@]} cnt lines
+        local s nst=${#st_start[@]} cnt lines kind pj pind parent
         for (( s = 0; s < nst; s++ )); do
           steps=$((steps + 1))
           cnt=0; lines=""
           for (( k = st_start[s]; k < st_end[s]; k++ )); do
             [[ "${L[k]}" =~ $BX_COMMENT_RE ]] && continue
-            if [[ "${L[k]}" =~ $BX_PIN_RE ]]; then cnt=$((cnt + 1)); lines+="${lines:+,}$((k + 1))"; fi
+            [[ "${L[k]}" =~ $BX_PIN_RE ]] || continue
+            # The pin counts only as an input: its parent (nearest preceding non-blank, non-comment
+            # line indented less than it) is exactly `with:` at the step's key column.
+            ind="${L[k]%%[![:space:]]*}"; kind=${#ind}
+            parent=""; pind=-1
+            for (( pj = k - 1; pj >= st_start[s]; pj-- )); do
+              [[ "${L[pj]}" =~ ^[[:space:]]*$ ]] && continue
+              [[ "${L[pj]}" =~ $BX_COMMENT_RE ]] && continue
+              ind="${L[pj]%%[![:space:]]*}"
+              if (( ${#ind} < kind )); then parent="${L[pj]}"; pind=${#ind}; break; fi
+            done
+            if [[ "$parent" =~ $BX_WITH_RE ]] && (( pind == st_col[s] )); then
+              cnt=$((cnt + 1)); lines+="${lines:+,}$((k + 1))"; okpin[$k]=1
+            else
+              _bx_v "$rel" $((k + 1)) "pinned driver-opts line is not an input under this setup-buildx step's with:, so the action never reads it and BuildKit is pulled from anonymous Docker Hub" \
+                "$(_bx_trim "${L[k]}"), parent line: $(_bx_trim "${parent:-<none>}")" "driver-opts: image=@REF@ as a direct child of the step's with: key" \
+                "move the pin line directly under this step's with: (not under env:, not inside another input's value)"
+            fi
           done
           if (( cnt == 0 )); then
             _bx_v "$rel" $((st_uses[s] + 1)) "setup-buildx step (lines $((st_start[s] + 1))-${st_end[s]}) has no pinned driver-opts line, so BuildKit is pulled from anonymous Docker Hub" \
@@ -171,7 +200,7 @@ check_buildx_pins() {
               "move the pin into the setup-buildx step it belongs to"
           fi
           if [[ "$line" =~ $BX_PIN_RE ]]; then
-            if (( inside == 1 )); then
+            if (( inside == 1 )) && [[ -n "${okpin[$k]-}" ]]; then
               pin_file+=("$rel"); pin_line+=($((k + 1))); pin_val+=("${BASH_REMATCH[1]}")
             fi
           else
@@ -192,7 +221,7 @@ check_buildx_pins() {
             fi
           done
         fi
-        unset st_start st_end st_uses
+        unset st_start st_end st_uses st_col okpin
       fi
     fi
 
@@ -200,33 +229,28 @@ check_buildx_pins() {
     local allowed=0 a
     [[ "$rel" == knowledge-base/* ]] && allowed=1
     for a in "${BX_CREATE_ALLOWED[@]}"; do [[ "$rel" == "$a" ]] && allowed=1; done
-    if (( allowed == 0 )) && grep -qI 'buildx' "$abs"; then
-      mapfile -t L < "$abs"
-      local n5=${#L[@]} q buf="" bstart=0 cur
-      for (( q = 0; q <= n5; q++ )); do
-        if (( q == n5 )); then
-          cur=""
-          [[ -n "$buf" ]] || break
-        else
-          cur="${L[q]}"
-          if [[ "$cur" =~ $BX_COMMENT_RE ]]; then
-            [[ -z "$buf" ]] && continue
-            cur=""
-          elif [[ "$cur" == *\\ ]]; then
-            [[ -z "$buf" ]] && bstart=$q
-            buf+="${cur%\\} "
-            continue
-          fi
+    # Pre-filter only: a joined line matching BX_CREATE_RE holds both tokens, so a file lacking
+    # either cannot match.
+    if (( allowed == 0 )) && grep -qIE 'buildx|builder' "$abs" && grep -qI 'create' "$abs"; then
+      # awk joins trailing-backslash continuation lines into one logical line (a comment line ends a
+      # pending join and is otherwise skipped) and prints `<first line no><TAB><joined text>`; the
+      # bash ERE then decides. awk, not a bash per-line loop: the population is every tracked text
+      # file naming buildx/builder, and a bash loop over it cost ~10x the whole suite.
+      local jl jn jt
+      while IFS= read -r jl; do
+        jn="${jl%%$'\t'*}"; jt="${jl#*$'\t'}"
+        if [[ "$jt" =~ $BX_CREATE_RE ]]; then
+          _bx_v "$rel" "$jn" "hand-rolled 'buildx create' / 'builder create' builder bypasses the pinned setup-buildx BuildKit image" \
+            "$(_bx_trim "$jt")" "BuildKit only via docker/setup-buildx-action with driver-opts: image=@REF@" \
+            "use a setup-buildx step instead of buildx/builder create"
         fi
-        [[ -z "$buf" ]] && bstart=$q
-        buf+="$cur"
-        if [[ "$buf" =~ $BX_CREATE_RE ]]; then
-          _bx_v "$rel" $((bstart + 1)) "hand-rolled 'buildx create' builder bypasses the pinned setup-buildx BuildKit image" \
-            "$(_bx_trim "$buf")" "BuildKit only via docker/setup-buildx-action with driver-opts: image=@REF@" \
-            "use a setup-buildx step instead of buildx create"
-        fi
-        buf=""
-      done
+      done < <(LC_ALL=C awk '
+        function flush() { printf "%d\t%s\n", bs, buf; buf = "" }
+        /^[[:space:]]*#/ { if (buf == "") next; flush(); next }
+        /\\$/ { if (buf == "") bs = NR; buf = buf substr($0, 1, length($0) - 1) " "; next }
+        { if (buf == "") bs = NR; buf = buf $0; flush() }
+        END { if (buf != "") flush() }
+      ' "$abs" | LC_ALL=C grep -aE "$BX_CREATE_RE")
     fi
 
     # ---- clause 6: no registry-TLS / BuildKit-config override under .github/ ----
@@ -235,24 +259,24 @@ check_buildx_pins() {
       while IFS= read -r hl; do
         hn="${hl%%:*}"; ht="${hl#*:}"
         [[ "$ht" =~ $BX_COMMENT_RE ]] && continue
-        _bx_v "$rel" "$hn" "BuildKit registry/config override (buildkitd.default.toml, BUILDX_CONFIG, insecure-registries, registry-mirrors) outside the setup-buildx inputs" \
-          "$(_bx_trim "$ht")" "no BuildKit config override under .github/; BuildKit configured only by driver-opts: image=@REF@" \
+        _bx_v "$rel" "$hn" "BuildKit registry/config override (buildkitd.default.toml, BUILDX_CONFIG, insecure-registries, registry-mirrors, docker-image:// named context) outside the setup-buildx inputs" \
+          "$(_bx_trim "$ht")" "no BuildKit config override or docker-image:// build context under .github/; BuildKit configured only by driver-opts: image=@REF@" \
           "remove the override"
       done < <(grep -nE "$BX_RELAX_RE" "$abs")
     fi
   done
 
   # ---- clause 3: one pinned value; step-total floor ----
-  local ref="" ref_at="" p
+  local ref="" ref_label="" p
   for (( p = 0; p < ${#pin_val[@]}; p++ )); do
-    if [[ "${pin_file[p]}" == "$BX_REFERENCE_FILE" ]]; then ref="${pin_val[p]}"; ref_at="${pin_file[p]}:${pin_line[p]}"; break; fi
+    if [[ "${pin_file[p]}" == "$BX_REFERENCE_FILE" ]]; then ref="${pin_val[p]}"; ref_label="the value in ${BX_REFERENCE_FILE##*/} (line ${pin_line[p]})"; break; fi
   done
-  if [[ -z "$ref" && ${#pin_val[@]} -gt 0 ]]; then ref="${pin_val[0]}"; ref_at="${pin_file[0]}:${pin_line[0]}"; fi
+  if [[ -z "$ref" && ${#pin_val[@]} -gt 0 ]]; then ref="${pin_val[0]}"; ref_label="the value at ${pin_file[0]}:${pin_line[0]}"; fi
   for (( p = 0; p < ${#pin_val[@]}; p++ )); do
     if [[ "${pin_val[p]}" != "$ref" ]]; then
-      _bx_v "${pin_file[p]}" "${pin_line[p]}" "pinned BuildKit image is not identical to the other setup-buildx steps (2+ distinct values)" \
-        "${pin_val[p]}" "image=$ref (the value at $ref_at)" \
-        "make every setup-buildx pin byte-identical; rotate all of them together"
+      _bx_v "${pin_file[p]}" "${pin_line[p]}" "pinned BuildKit images disagree across setup-buildx steps (2+ distinct values; this does not say which one is correct)" \
+        "${pin_val[p]}" "one byte-identical value at every setup-buildx site; for reference only, $ref_label is $ref, which may be the old or the new pin" \
+        "decide the intended pin and rotate EVERY setup-buildx site to it per the runbook; do not copy either value blindly"
     fi
   done
   if (( steps == 0 )); then

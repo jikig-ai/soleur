@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# shellcheck source-path=SCRIPTDIR
 # Guard 1 UNIT suite (#14288, plan 2026-12-16-ci-eliminate-unauthenticated-docker-hub-pulls, Guard Contract):
 # every docker/setup-buildx-action step bootstraps BuildKit only from the pinned mirror.gcr.io image.
 #
@@ -12,7 +13,9 @@
 # runbook (harness row a). Every must-PASS row asserts rc 0 AND that the output is exactly the
 # `<N> setup-buildx steps checked` line (harness row b). Every mutation is applied by `rewrite`, which
 # refuses (rc 2) when the edit did not change the file, so a stale anchor cannot turn a RED row into a
-# fixture that never mutated. print_results takes the assertion count as its floor (harness row c).
+# fixture that never mutated. The assertion floor is checked with printf + exit 1 before print_results,
+# never through the assert helpers, and an instrument self-test at the top proves a known pass and a known
+# fail each move their counter (ADR-193; harness row c).
 #
 # CHECKER-MUTANT AUDIT (harness row d) -- run 2026-12-16, each mutant applied in place to the checker from a
 # pristine copy, which was restored and cmp-verified byte-identical after every row. Instrument control:
@@ -37,6 +40,19 @@
 #   W10  clause 5 allowlist widened to a plugins/soleur/test/ prefix  row 13b
 #   W11  clause 6 exclusion widened from fixtures-* to .github/scripts/test/  row 22c
 #   H1   the runbook citation dropped from the failure message      every RED row (harness row a)
+# Second audit, 2026-12-17 (review fixes TD-2, G1-ESCAPE-COMPOSITE, structural 1c/3a, AN-4, TD-6), run on a
+# sandbox copy of the checker/suite, never the live tree. Instrument control: unmutated, GREEN 164/164, rc 0.
+# Each mutant exited 1 with the rows below RED:
+#   C1w  pin counted anywhere in the step (no with: parent check)  rows 24a, 24b, 24c
+#   C1c  with: parent accepted at any column (no step-key column)  row 24c
+#   C3m  old "Expected: image=<reference>" not-identical message   row 6
+#   S1   clause 1-4 scope back to .github/workflows|actions only   P11, rows 25a, 25b
+#   C5r  BX_CREATE_RE back to buildx[[:space:]]+create             rows 13d, 13e, 13f, 13g
+#   C5b  BX_CREATE_RE without its word boundaries                  must-PASS P12
+#   W6'  clause 5 awk continuation join removed                    rows 13c, 13g
+#   C6d  docker-image:// dropped from BX_RELAX_RE                  row 22d
+#   I1   assert helpers forced to PASS++ and the checker stubbed   instrument self-test (exit 1)
+#   I2   a block of rows deleted                                   assertion floor (exit 1)
 # Rows 2 and 19 survive C2 / W9 on purpose: the step still has no canonical pin, so clause 1 keeps them RED.
 #
 # Run: bash plugins/soleur/test/ci-buildx-mirror-pin.test.sh
@@ -62,12 +78,22 @@ TMP_ROOT=$(mktemp -d -t buildx-mirror-pin.XXXXXXXX) || { echo "FATAL: cannot cre
 readonly TMP_ROOT
 trap 'rm -rf -- "$TMP_ROOT"' EXIT INT TERM
 
-# shellcheck source=plugins/soleur/test/test-helpers.sh
+# shellcheck source=test-helpers.sh
 source "$SCRIPT_DIR/test-helpers.sh"
 assert_fixture_dir "$TMP_ROOT"
 [[ -f "$CHECKER" ]] || { echo "FATAL: checker missing at $CHECKER" >&2; exit 2; }
-# shellcheck source=plugins/soleur/test/lib/check-buildx-pins.sh
+# shellcheck source=lib/check-buildx-pins.sh
 source "$CHECKER"
+
+# Instrument self-test (ADR-193): a known pass and a known fail must each move their counter, so an
+# assert helper forced to always pass (or always fail) cannot report this suite green. Reset after.
+assert_eq instrument instrument "instrument self-test: known pass" >/dev/null
+assert_contains "instrument" "tampered" "instrument self-test: known fail" >/dev/null
+if [[ "$PASS" -ne 1 || "$FAIL" -ne 1 ]]; then
+  printf 'INSTRUMENT SELF-TEST FAILED: known pass/fail moved PASS=%s FAIL=%s (want 1/1); the assert helpers are broken\n' "$PASS" "$FAIL" >&2
+  exit 1
+fi
+PASS=0; FAIL=0
 
 A64="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 B64="bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
@@ -255,6 +281,55 @@ rewrite .github/workflows/other.yml "          echo lint" "          echo lint
           # registry-mirrors and BUILDX_CONFIG are never set here"
 expect_pass "P8 registry override only in .github/scripts/test/fixtures-* and in a comment" 2
 
+new_tree p9
+rewrite .github/workflows/ci.yml "        with:
+          $PIN" "        with:
+          install: false
+
+          # a comment between sibling inputs
+          $PIN
+          use: true
+          platforms: linux/amd64"
+expect_pass "P9 with: pin with sibling inputs before and after, a blank and a comment line" 2
+
+new_tree p10
+rewrite .github/workflows/ci.yml "      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@1111111111111111111111111111111111111111 # v3.12.0" "      - uses: docker/setup-buildx-action@1111111111111111111111111111111111111111 # v3.12.0
+        name: Set up Docker Buildx"
+expect_pass "P10 uses: on the step's dash line, with: at the step key column" 2
+
+new_tree p11
+put ci/build/action.yml <<YAML
+name: build
+description: synthetic composite action outside .github/
+runs:
+  using: composite
+  steps:
+    - name: Set up Docker Buildx
+      uses: docker/setup-buildx-action@1111111111111111111111111111111111111111 # v3.12.0
+      with:
+        $PIN
+YAML
+expect_pass "P11 compliant composite action at ci/build/action.yml is scanned and counted" 3
+
+new_tree p12
+put scripts/prose.sh <<'SH'
+#!/usr/bin/env bash
+echo "the builder creates a cache, then the builder will create layers"
+docker buildx build --builder ci-builder --push .
+docker buildx inspect --bootstrap && echo create
+echo "rebuilder create is not docker"
+# docker buildx create --use   (a comment is not a command)
+SH
+expect_pass "P12 builder/buildx prose and non-create commands in a script" 2
+
+new_tree p13
+put .github/scripts/test/fixtures-ctx.sh <<'SH'
+#!/usr/bin/env bash
+printf 'build-contexts: base=docker-image://alpine:3.20\n'
+SH
+expect_pass "P13 docker-image:// only in .github/scripts/test/fixtures-*" 2
+
 # ---------------------------------------------------------------- mutation matrix (RED rows)
 new_tree r1
 rewrite .github/workflows/ci.yml "        with:
@@ -288,7 +363,9 @@ expect_red "row 5b no setup-buildx step in the tree" .github/workflows "no docke
 
 new_tree r6
 rewrite .github/workflows/ci.yml "sha256:$A64" "sha256:$B64"
-expect_red "row 6 one file with a different well-formed digest" .github/workflows/ci.yml "not identical"
+expect_red "row 6 one file with a different well-formed digest" .github/workflows/ci.yml "disagree"
+assert_contains "$OUT" "for reference only, the value in reusable-release.yml" "row 6: the reference value is labelled reference-only, not as the expected pin"
+assert_contains "$OUT" "rotate EVERY setup-buildx site to it per the runbook" "row 6: the fix says rotate every site per the runbook"
 
 new_tree r7
 rewrite .github/workflows/ci.yml "        with:
@@ -374,6 +451,35 @@ docker buildx \
 SH
 expect_red "row 13c buildx create split across a trailing backslash" scripts/y.sh "buildx create"
 
+new_tree r13d
+put scripts/d.sh <<'SH'
+#!/usr/bin/env bash
+docker buildx --debug create --use
+SH
+expect_red "row 13d buildx --debug create (global flag before create)" scripts/d.sh "builder create"
+
+new_tree r13e
+put scripts/e.sh <<'SH'
+#!/usr/bin/env bash
+docker buildx --builder ci-builder create --use
+SH
+expect_red "row 13e buildx --builder <name> create (flag with a separate value)" scripts/e.sh "builder create"
+
+new_tree r13f
+put scripts/f.sh <<'SH'
+#!/usr/bin/env bash
+docker builder create --use
+SH
+expect_red "row 13f docker builder create" scripts/f.sh "builder create"
+
+new_tree r13g
+put scripts/g.sh <<'SH'
+#!/usr/bin/env bash
+docker buildx --builder=ci --debug \
+  create --use
+SH
+expect_red "row 13g buildx --builder=x --debug create split across a backslash" scripts/g.sh "builder create"
+
 new_tree r14
 rewrite .github/workflows/ci.yml "        with:
           $PIN
@@ -405,7 +511,7 @@ expect_red "row 17 quoted uses: without a pin" .github/workflows/ci.yml "no pinn
 
 new_tree r18
 rewrite .github/workflows/ci.yml "buildkit:v0.0.0@sha256:$A64" "buildkit:v0.0.1@sha256:$A64"
-expect_red "row 18 same digest, different tag" .github/workflows/ci.yml "not identical"
+expect_red "row 18 same digest, different tag" .github/workflows/ci.yml "disagree"
 
 new_tree r19
 rewrite .github/workflows/ci.yml "          $PIN" "          # $PIN"
@@ -441,6 +547,56 @@ printf '{"registry-mirrors": ["https://mirror.example.invalid"]}\n'
 SH
 expect_red "row 22c override in .github/scripts/test/ outside fixtures-*" .github/scripts/test/run-fixtures.sh "BuildKit registry/config override"
 
+new_tree r22d
+rewrite .github/workflows/ci.yml "          context: app
+          push: false" "          context: app
+          push: false
+          build-contexts: base=docker-image://alpine:3.20"
+expect_red "row 22d build-contexts docker-image:// named-context override" .github/workflows/ci.yml "docker-image:// named context"
+
+# ---------------------------------------------------------------- the pin must be an input under with:
+new_tree r24a
+rewrite .github/workflows/ci.yml "        with:
+          $PIN" "        env:
+          $PIN"
+expect_red "row 24a pin under env: instead of with:" .github/workflows/ci.yml "not an input under this setup-buildx step's with:"
+
+new_tree r24b
+rewrite .github/workflows/ci.yml "          $PIN" "          platforms: |
+            $PIN"
+expect_red "row 24b pin inside another input's block scalar" .github/workflows/ci.yml "not an input under this setup-buildx step's with:"
+
+new_tree r24c
+rewrite .github/workflows/ci.yml "        with:
+          $PIN" "        env:
+          with:
+            $PIN"
+expect_red "row 24c pin under a with: nested below the step key column" .github/workflows/ci.yml "not an input under this setup-buildx step's with:"
+
+# ---------------------------------------------------------------- composite actions outside .github/
+new_tree r25a
+put ci/build/action.yml <<'YAML'
+name: build
+description: synthetic composite action outside .github/
+runs:
+  using: composite
+  steps:
+    - name: Set up Docker Buildx
+      uses: docker/setup-buildx-action@1111111111111111111111111111111111111111 # v3.12.0
+YAML
+expect_red "row 25a unpinned step in ci/build/action.yml (used as ./ci/build)" ci/build/action.yml "no pinned driver-opts line"
+
+new_tree r25b
+put tools/x/action.yaml <<'YAML'
+name: x
+description: synthetic composite action outside .github/
+runs:
+  using: composite
+  steps:
+    - uses: docker/setup-buildx-action@1111111111111111111111111111111111111111 # v3.12.0
+YAML
+expect_red "row 25b unpinned step in tools/x/action.yaml" tools/x/action.yaml "no pinned driver-opts line"
+
 # ---------------------------------------------------------------- row 23: integration over the four real files
 REAL=(
   .github/workflows/ci.yml
@@ -467,5 +623,12 @@ after=$(wc -l < "$T/.github/workflows/egress-chain-measure.yml")
 [[ $((before - after)) -eq 1 ]] || { echo "FATAL: row 23 mutation removed $((before - after)) lines, expected 1" >&2; exit 2; }
 expect_red "row 23 pin deleted from the real egress-chain-measure.yml copy" .github/workflows/egress-chain-measure.yml "no pinned driver-opts line"
 
+# Assertion floor (ADR-193): reported directly, never through the assert helpers.
+UNIT_FLOOR=164
+if (( PASS + FAIL < UNIT_FLOOR )); then
+  printf 'ANTI-VACUITY FLOOR TRIPPED: %s assertion(s) ran, expected %s\n' "$((PASS + FAIL))" "$UNIT_FLOOR" >&2
+  exit 1
+fi
+
 echo ""
-print_results 122
+print_results "$UNIT_FLOOR"
