@@ -18,6 +18,47 @@ lane: cross-domain
 
 Spec lacks valid lane: — defaulted to cross-domain (TR2 fail-closed). (No `spec.md` exists for this branch.)
 
+## Enhancement Summary
+
+**Deepened on:** 2026-12-17
+**Sections enhanced:** 12 (Proposed Solution, Technical Approach, Runner wire contract, Runbook structure, Observability,
+Encryption Posture, Guard Contract 1-4, Test Scenarios, Acceptance Criteria, User-Brand Impact, Dependencies & Risks,
+Scope Check)
+**Agents used:** a general-purpose verify-the-negative and citation pass, a general-purpose post-edit self-audit,
+security-sentinel, observability-coverage-reviewer, test-design-reviewer, soleur:engineering:cto (rulings S1-S8, O1).
+Context7 hit its quota; the Cloudflare Workflows replay claim was checked against the Cloudflare "Rules of Workflows"
+page instead (code outside `step.do` can run again on restart, and completed steps are cached by name), which supports
+the F4a-2 and F10b-2 deferrals.
+
+### Key Improvements
+
+1. The runner-credential reuse set now covers `FACTORY_SUPABASE_SERVICE_ROLE_KEY`. A drift test pins it to every
+   `secret_text` binding in `worker.tf`, and runner values need at least 32 bytes (CTO S1, S5).
+2. The dispatch 410 body check mirrors `case 409` (`isRecord` inside `try`), so a hostile body cannot throw. The guard
+   now has hostile-body, oversize (declared and streamed) and redispatch stray-410 tests (CTO S3; Tests 11a-11d).
+3. R-compromise revokes the credentials the runner holds before rotating anything, and destroys the host through
+   `var.runner_stage`, not an API delete (CTO S2).
+4. Observability is honest about the gap: Worker events reach Cloudflare Workers Logs only. The read path is the
+   telemetry query API, and log shipping plus person-routed alerting are `Gate:` preconditions (vii) and (viii) before
+   the mode flip. Refusal and stray-410 events now carry `collidingVarA`/`collidingVarB` and `extra.status`.
+5. The Guard mutation rows that would have survived as equivalent mutants were rewritten, and new rows were added:
+   - credential ordering with unset credentials;
+   - an empty-string presence check;
+   - a duplicate-detection membership check;
+   - the oversize 410 read;
+   - `rawUrl` returned instead of the rebuilt URL.
+   Golden vectors now store the canonical pre-image and an externally generated hex.
+
+### New Considerations Discovered
+
+- Runner responses are unsigned in contract v0. The #14326 ADR decides on response signing before production
+  authorization (CTO S4).
+- The "Post-MVP / Later" milestone was due 2026-05-29 and is now overdue. It gives the 2027-03-06 sink PQC expiry no
+  protection.
+- A stray 410 on the redispatch ends `redispatch_unexpected_status`, not `dispatch_unexpected_status`.
+- Host normalization is correct today, but the expected results were taken from bun's URL parser. Parity with workerd
+  is unverified.
+
 ## Overview
 
 Record the ADR-344 Gate 3 evidence gathered so far (live staging IaC convergence, live DR and privacy drill) in a
@@ -71,7 +112,7 @@ scope.
   (`runner-tunnel-bridge.ts` `resolveRunnerBridgeConfig`). No new flag.
 - A new live DR harness for Gate 3 -> P1 -> `live-staging-dr-drill.ts --live` already exists and already passed 7/7.
   The report cites its receipt; it is not rebuilt.
-- A new readiness probe for the report -> P1 -> `scripts/probe-health.ts` and the `/health` endpoint already exist.
+- A new readiness probe for the report -> P1 -> `apps/factory-orchestrator/worker/scripts/probe-health.ts` and the `/health` endpoint already exist.
 
 ### Relevant Files (verified paths)
 
@@ -104,7 +145,7 @@ scope.
 - `knowledge-base/project/learnings/2026-07-15-silent-fallback-masked-a-dead-primary-for-14-days.md` — keeping the sink as
   a fallback can mask a dead runner path; rollback must be an explicit mode flip, never an automatic fallback.
 - `knowledge-base/project/learnings/workflow-patterns/2026-07-07-agent-runs-terraform-apply-never-route-to-operator.md`
-  and `2026-05-18-plan-baked-in-operator-ssh-violated-iac-rule.md` — cutover steps are agent-run Terraform, never
+  and `knowledge-base/project/learnings/2026-05-18-plan-baked-in-operator-ssh-violated-iac-rule.md` — cutover steps are agent-run Terraform, never
   operator SSH or dashboard work.
 - `knowledge-base/project/learnings/security-issues/2026-07-07-doppler-branch-config-does-not-isolate-secrets.md` —
   branch configs inherit root secrets; do not rely on branch scoping for runner credentials.
@@ -147,7 +188,7 @@ filed **#14326** (runner-build epic) and **#14327** (cutover execution + sink re
 ## Decisions & Rulings
 
 All rows are persisted in `knowledge-base/project/specs/feat-one-shot-14038-gate3-qual-hetzner-tunnel/decision-challenges.md`
-(`bash plugins/soleur/skills/ship/scripts/technical-ruling-gate.sh --branch` passes, 21 rows).
+(`bash plugins/soleur/skills/ship/scripts/technical-ruling-gate.sh --branch` passes).
 
 | Item | Ruling (short) |
 |---|---|
@@ -183,10 +224,11 @@ One PR, zero live mutations (no `terraform apply`, no Doppler write, no `gh work
    "Gate 3 runner topology and runner wire contract" subsection carrying the Worker-side contract v0 (proposed),
    ratified by the #14326 runner ADR; `dispatch-sink.ts` is reference behavior only. C4 gains a runner container and
    edges marked "PLANNED - not built (Gate 3 target)".
-3. **Offline Worker hardening the cutover depends on** — dedicated runner credentials (fail closed, widened reuse set),
-   staging-only runner host, runner 410 -> `tenant_erased` on dispatch and reconcile, terminal commit on bridge-config
-   refusal, mode-flip replay guard, committed golden HMAC vectors with an independent in-test reference, rebuilt
-   `dist/index.js`.
+3. **Offline Worker hardening the cutover depends on** — dedicated runner credentials (fail closed on missing or
+   padded values, one reuse check against runner, staging and Worker-internal values), staging-only runner host with a
+   bridge-local production-host set, body-gated dispatch 410 `tenant_erased` classification, committed golden HMAC
+   vectors with an independent in-test reference, rebuilt `dist/index.js`. The bridge-config-refusal commit, the
+   mode-flip replay guard and reconcile-410 mapping are deferred to #14327 / #14326 (CTO F4a-2, F10b-2, F5-2).
 
 The default `staging_sink` path is behaviorally unchanged: `FACTORY_DISPATCH_MODE` stays unbound in `worker.tf`, so the
 live staging Worker keeps dispatching to the sink with the sink credentials. A regression test pins that path's
@@ -208,6 +250,7 @@ the apply at `847db5f7d979e083c70d20391205b9970ab3c947` on 2026-12-17 and states
 |---|---|---|---|---|---|
 | Dispatch | Worker -> runner | `POST /v1/dispatch` | Access service token headers + 9-field canonical HMAC (domain `soleur-factory/v1`, direction `worker-to-runner`, `FACTORY_RUNNER_DISPATCH_HMAC_SECRET` at cutover) | `202` | `409` (`{"code":"stale_execution_epoch"}` or duplicate in flight), `410` `{"code":"tenant_erased"}`, `429`, `502`, `503`; `504`/`524`/timeout -> Worker reconciles by `opKey` |
 | Reconcile | Worker -> runner | `POST /v1/reconcile` | same as dispatch | `200` `{kind: found_running \| not_found \| found_completed, opKey, outcome?, headSha?}` | `410` `{"code":"tenant_erased"}` (Worker mapping lands with #14326; until then `probe_error`); any other non-200 -> `probe_error` |
+| Response authenticity | runner -> Worker (responses) | dispatch `410` body; reconcile `200` `found_completed` + `headSha` | unsigned in v0: the trust root is the runner tunnel credential plus the Access service token (CTO S4) | n/a | the #14326 runner ADR decides response signing before production authorization |
 | Callback | runner -> Worker | `POST /v1/callbacks/stage` | 9-field canonical HMAC (direction `runner-to-worker`, `CALLBACK_HMAC_SECRET`) | `202` / `200` deduplicated | `401`, `400`, `404`, `409`, `410`, `413`, `503` |
 
 Canonical HMAC string (`workflow.ts` `buildCanonicalHmacInput`): `domain`, `direction`, uppercased `METHOD`, `path`,
@@ -226,6 +269,8 @@ Runner obligations the contract states for #14326 (not implemented here):
   documented maximum on-disk lifetime that bounds Art. 17 latency; the live 410 probe needs the purge-call option. Runner workspaces (cloned repositories) are an
   at_rest row in #14326.
 - Runner hosting stays inside the EU set `hel1` / `fsn1` / `nbg1` (Article 30 PA-42 names `hel1`).
+- No request accepted before a runner restart is accepted after it within the 600 s nonce window; #14326 chooses the
+  mechanism (CTO S7).
 
 ### Worker hardening design
 
@@ -239,17 +284,22 @@ its own reason. `RunnerBridgeConfig` gains `credentials: { accessClientId, acces
   `FACTORY_RUNNER_*` never read (today's `cf-runtime.ts` path, unchanged).
 - `hetzner_tunnel` (CTO R2-2) -> `FACTORY_RUNNER_ACCESS_CLIENT_ID`, `FACTORY_RUNNER_ACCESS_CLIENT_SECRET`,
   `FACTORY_RUNNER_DISPATCH_HMAC_SECRET`, used verbatim, never trimmed. A value that is unset, empty, or not equal to its
-  own `.trim()` -> `GuardRefusalError` `runner_credentials_not_configured` (503). One membership check: no runner value
+  own `.trim()`, or shorter than 32 UTF-8 bytes (CTO S5; every existing Worker secret is a 48-character
+  `random_password`) -> `GuardRefusalError` `runner_credentials_not_configured` (503). One membership check: no runner value
   may equal any other value in {the other runner members, `FACTORY_STAGING_ACCESS_CLIENT_ID`,
   `FACTORY_STAGING_ACCESS_CLIENT_SECRET`, `FACTORY_DISPATCH_HMAC_SECRET`, `CALLBACK_HMAC_SECRET`,
-  `MAIN_GUARD_INTERNAL_SECRET`, `REPAIR_ATTESTATION_SECRET`, `PRIVACY_HMAC_SECRET`}; an unbound or empty entry in that
+  `MAIN_GUARD_INTERNAL_SECRET`, `REPAIR_ATTESTATION_SECRET`, `PRIVACY_HMAC_SECRET`,
+  `FACTORY_SUPABASE_SERVICE_ROLE_KEY`} (CTO S1: the non-runner set equals every `type = "secret_text"` binding in
+  `apps/factory-orchestrator/infra/worker.tf`, pinned by a drift test in `test/runner-tunnel-bridge.test.ts` that parses
+  `worker.tf`, asserts the parsed-name count equals the `secret_text` occurrence count, and asserts set equality after
+  removing `FACTORY_RUNNER_*`); an unbound or empty entry in that
   set is skipped, never a collision (this matters after #14327 removes the staging bindings). A collision ->
   `runner_credentials_reused` (503). The refusal message and telemetry name the colliding variables only, never a value
   or prefix. No `??` fallback to `FACTORY_STAGING_*` anywhere.
 
 `RunnerBridgeEnvLike` widens to an explicit `Pick<CfRuntimeEnv, …>` of `FACTORY_DISPATCH_MODE`, the three URL bindings,
-the three staging credential bindings, the three optional `FACTORY_RUNNER_*`, and the four Worker-internal secrets
-above; the bridge never takes the whole `CfRuntimeEnv`. `createRunnerTunnelBridge` reads `config.credentials` (its
+the three staging credential bindings, the three optional `FACTORY_RUNNER_*`, and the five Worker-internal secrets
+above (including `FACTORY_SUPABASE_SERVICE_ROLE_KEY`); the bridge never takes the whole `CfRuntimeEnv`. `createRunnerTunnelBridge` reads `config.credentials` (its
 separate credential deps are removed); `RunnerTunnelBridge` does not expose credentials. `cf-runtime.ts` passes
 `bridgeConfig.credentials` (from `resolveRunnerBridgeConfig`) to the in-memory `FactoryRunWorkflow` deps instead of
 `env.FACTORY_STAGING_*`. The `toEqual({ mode, dispatchUrl })` assertions in `test/runner-tunnel-bridge.test.ts` are
@@ -268,8 +318,10 @@ file header comment is corrected. A comment names the production-authorization P
 set.
 
 **Dispatch 410 classification (CTO T1, CLO).** In `dispatchStageOverTunnel` add `case 410`: bounded read (64 KiB,
-`readBoundedResponseText`, as the 409 case does), parse JSON, return `{ kind: "tenant_erased", status: 410 }` only when
-`parsed.code === "tenant_erased"`, else `{ kind: "unexpected_status", status: 410 }`. `DispatchOutcome` already declares
+`readBoundedResponseText`, as the 409 case does), `JSON.parse` inside `try`, mirroring `case 409` exactly; return
+`{ kind: "tenant_erased", status: 410 }` only when `isRecord(parsed) && parsed["code"] === "tenant_erased"`; a read
+failure, parse failure or non-record body returns `{ kind: "unexpected_status", status: 410 }`, and telemetry never
+carries body text (CTO S3). `DispatchOutcome` already declares
 the variant, so no union widens. Both existing consumers (first-dispatch switch, redispatch after reconcile
 `not_found`) already route `tenant_erased` to `commitTerminalOutcome(params, "cancelled", "tenant_erased")` and emit
 `workflow_tenant_erased_cancelled`, whose key set stays `{event, level, reason, surface, runId}`. `reconcileByOpKey` is
@@ -287,9 +339,14 @@ in `main-guard-do.ts` intentionally does not gain them (they never cross the Dur
 language-neutral fixture of synthesized inputs (gitleaks-clean) and expected hex. Rules: every vector carries its
 `domain` value; at least one vector per direction also omits `domain` from the call to exercise the
 `soleur-factory/v1` default; in every vector the nine canonical field values are pairwise distinct; `timestampSec`
-matches `^\d{9,12}$`; one vector has a lowercase method and one an empty body. `test/canonical-hmac-golden.test.ts`
-asserts per vector: (a) `createCanonicalHmacHeader` (Web Crypto) equals the stored hex; (b) an independent reference
-assembled in the test from the documented field order with `node:crypto` `createHmac` equals the stored hex; (c)
+matches `^\d{9,12}$`; one vector has a lowercase method and one an empty body. Each vector also stores
+`canonicalInput` (the literal nine-line `\n`-joined pre-image) and an `expectedHex` produced outside the repo code, with
+the generator command recorded in the fixture's `_provenance` (for example
+`printf '%s' "$canonicalInput" | openssl dgst -sha256 -hmac "$key"`). Secrets are low-entropy literals such as
+`golden-vector-w2r-01`, under key names without `secret`/`token`/`key` substrings, so gitleaks stays clean without an
+allowlist. `test/canonical-hmac-golden.test.ts` asserts per vector: (a) `createCanonicalHmacHeader` (Web Crypto) equals
+`expectedHex`; (b1) the reference assembled in the test from the documented field order `===` `vector.canonicalInput`;
+(b2) the `node:crypto` `createHmac` of `vector.canonicalInput` equals `expectedHex`; (c)
 `verifyCanonicalHmacHeader` accepts it with `nowMs = timestampSec * 1000` and a fresh nonce store per vector; (d)
 direction coverage: `src/workflow.ts` exports `HMAC_DIRECTIONS: Readonly<Record<HmacDirection, true>>` (so `tsc` on
 `src` enforces exhaustiveness — the worker `tsconfig.json` includes `src` only and nothing type-checks `test/`), and the
@@ -300,13 +357,15 @@ test asserts at runtime that the fixture's direction set equals `Object.keys(HMA
 **Phase 0 — Setup.** Confirm a clean tree; run `bun test apps/factory-orchestrator/worker/` and
 `bash apps/factory-orchestrator/infra/main.test.sh` to record the baseline.
 
-**Phase 1 — RED tests** (`cq-write-failing-tests-before`). Write Test Scenarios rows 1-30, plus every test named in a
+**Phase 1 — RED tests** (`cq-write-failing-tests-before`). Write Test Scenarios rows 1-31, plus every test named in a
 Guard 1-4 "Must go RED in" cell or harness row that no scenario row already covers (list each Guard row with its test
 name in `tasks.md` before GREEN), into
-`test/runner-tunnel-bridge.test.ts`, `test/workflow-tunnel.test.ts`, the cf-runtime wiring test (extend
-`test/supabase-run-repo.test.ts` if its scope fits, else create `test/cf-runtime-runner-credentials.test.ts`), and
-`test/canonical-hmac-golden.test.ts` + fixture. Give every pre-existing refusal case in `runner-tunnel-bridge.test.ts`
-valid, distinct runner credentials and make it assert its exact `reason` (not only "throws").
+`test/runner-tunnel-bridge.test.ts`, `test/workflow-tunnel.test.ts`, the new `test/cf-runtime-runner-credentials.test.ts`
+(wiring tests), and `test/canonical-hmac-golden.test.ts` + fixture. Make every pre-existing refusal case in
+`runner-tunnel-bridge.test.ts` assert its exact `reason` (not only "throws"), and add the three URL-ordering cases of
+Guard 2 row 5 with all `FACTORY_RUNNER_*` unset (they must not get valid credentials). Signature checks in rows 12, 27
+and 28 use `nowMs = Number(capturedTimestamp) * 1000` and a fresh nonce store, and the wrong-secret check asserts
+`reason === "invalid_signature"`.
 
 **Phase 2 — GREEN.** Implement the design in `runner-tunnel-bridge.ts`, `cf-runtime.ts`, `contracts.ts` (reason
 literals only), `workflow.ts`. Rebuild with `bun apps/factory-orchestrator/worker/scripts/build-worker.ts` and confirm
@@ -346,15 +405,15 @@ commands and CI's required `test` check on the pushed head.
 
 | Path | Content |
 |---|---|
-| `knowledge-base/engineering/audits/2026-12-17-adr-344-gate3-qualification-report.md` | Frontmatter (`title`, `date`, `issue: 14038`, `related`, `adr: ADR-344`, `verdict: NOT PASSED (PARTIAL)`, `brand_survival_threshold`); "Ref #14038, Ref #14053 — not Closes" banner; Executive Verdict (first line `Gate 3: NOT PASSED (PARTIAL)`, then `This report does not authorize production customer runs.`, ADR-344 stays `adopting`); Gate 3 evidence matrix (RunStateRepository + ADR-309 wiring, staging IaC 32 resources 0 drift at `847db5f7`, live DR + Art. 17/15 drill 7/7 with per-check names and timings from the receipt, privacy endpoints live, C4, this PR's hardening, runner tunnel NOT built, L1a NOT cleared); `## Scenario Applicability Matrix` (51 rows, first cell `<Category> #k`, per-category counts equal ADR-344 §4's `(N)` headers); Gate 3 closeout prerequisites (each with an issue); cutover summary linking the runbook; drift honesty note; `## Wording constraints` section recording the CLO rules; contains `not a legal determination`, `synthetic-only`, `#14053`, `DPIA-1 Trigger #1`; states the factory orchestrator is not on the path to Segment B Partner #1-5 acceptance |
+| `knowledge-base/engineering/audits/2026-12-17-adr-344-gate3-qualification-report.md` | Frontmatter (`title`, `date`, `issue: 14038`, `related`, `adr: ADR-344`, `verdict: NOT PASSED (PARTIAL)`, `brand_survival_threshold`); "Ref #14038, Ref #14053 — not Closes" banner; Executive Verdict (first line `Gate 3: NOT PASSED (PARTIAL)`, then `This report does not authorize production customer runs.`, ADR-344 stays `adopting`); Gate 3 evidence matrix (RunStateRepository + ADR-309 wiring, staging IaC 32 resources 0 drift at `847db5f7`, live DR + Art. 17/15 drill 7/7 with per-check names and timings from the receipt, privacy endpoints live, C4, this PR's hardening, runner tunnel NOT built, L1a NOT cleared); `## Scenario Applicability Matrix` (51 rows, first cell `<Category> #k`, per-category counts equal ADR-344 §4's `(N)` headers); Gate 3 closeout prerequisites (each with an issue, including the deferred hardening: refusal commit and mode-flip replay guard — #14327, F4a-2/F10b-2; event `source` enum and `/health` `dispatchMode` — #14327, F5-2/F4b; reconcile-410 mapping and tombstone-before-purge — #14326, F5-2; runner response signing — #14326 ADR, CTO S4); cutover summary linking the runbook; drift honesty note; `## Wording constraints` section recording the CLO rules; contains `not a legal determination`, `synthetic-only`, `#14053`, `DPIA-1 Trigger #1`; states the factory orchestrator is not on the path to Segment B Partner #1-5 acceptance |
 | `knowledge-base/engineering/operations/runbooks/adr-344-factory-runner-tunnel-cutover.md` | See "Runbook structure" below |
+| `apps/factory-orchestrator/worker/test/cf-runtime-runner-credentials.test.ts` | Wiring tests: rows 12, 27, 28, 31 |
 | `apps/factory-orchestrator/worker/test/canonical-hmac-golden.test.ts` | Golden-vector test with independent `node:crypto` reference |
 | `apps/factory-orchestrator/worker/test/fixtures/canonical-hmac-golden-vectors.json` | Synthesized vectors per the fixture rules |
 | `knowledge-base/project/specs/feat-one-shot-14038-gate3-qual-hetzner-tunnel/decision-challenges.md` | Rulings table (written at plan time) |
 | `knowledge-base/project/specs/feat-one-shot-14038-gate3-qual-hetzner-tunnel/tasks.md` | Task breakdown |
 
-Conditional: `apps/factory-orchestrator/worker/test/cf-runtime-runner-credentials.test.ts`, only if no existing test
-file fits the wiring tests.
+
 
 **Runbook structure.** Frontmatter (`title`, `category`, `tags`, `date`, `related: [14038, 14326, 14327]`). STOP banner:
 the runner is not built; do not execute before #14326 merges and the verification tooling below exists. Sections:
@@ -366,12 +425,21 @@ the runner is not built; do not execute before #14326 merges and the verificatio
    variants of `live-staging-smoke.ts` and `live-staging-dr-drill.ts` delivered by #14326 (today's scripts are pinned to
    the sink, so a green run of them is not evidence for the runner); the hardened bundle from this PR deployed (Apply B
    precondition: `build-worker.ts --check` passes on the apply checkout and the planned `content_sha256` matches it;
-   never `-target` bindings alone). Tooling preconditions, each written as a `Gate:` predicate with its tracking
+   never `-target` bindings alone; the #14327 Apply B bundle contains the bridge-config-refusal commit inside the dispatch
+   step, with a resumed-run test, and the mode-flip replay guard inside the reconcile/redispatch step callbacks). Tooling preconditions, each written as a `Gate:` predicate with its tracking
    issue; the runbook is not executable while any is false: (i) a global admission stop that refuses new runs with a
    named reason, and a signed, Access-gated active-run count read (count only, no tenant identifiers) — #14327;
    (ii) runner-side synthetic tombstone seeding through the signed purge call — #14326; (iii) runner workspace status
    served as a `/v1/reconcile` result or a contract row added to ADR-344 §2.3.1 — #14326; (iv) `hetzner_tunnel`
-   variants of `live-staging-smoke.ts` and `live-staging-dr-drill.ts` — #14326.
+   variants of `live-staging-smoke.ts` and `live-staging-dr-drill.ts` — #14326; (v) the `workflow_tenant_erased_cancelled`
+   closed `source` enum (`worker_precheck`, `runner_dispatch_410`, `runner_reconcile_410`, `commit_tombstone`) before the
+   live 410 probe counts as evidence — #14327 (CTO F5-2); (vi) the reconcile-410 `tenant_erased` mapping and the
+   tombstone-before-purge runner obligation — #14326 (CTO F5-2); (vii) runner-host cloudflared and runner-service
+   journald ship to Better Stack, with each `SyslogIdentifier` in the Vector allowlist and its drift fixture, and
+   credential-shape scrubbed — #14326, `Gate:` false until a test marker from the host is returned by
+   `betterstack-query.sh`; (viii) `runner_bridge_config_refused`, `dispatch_failed` (reason `unexpected_status`) and
+   `workflow_tenant_erased_cancelled` reach an alert routed to a person (a Worker `tail_consumer` -> Sentry, or a Workers
+   Observability alert) — #14327, `Gate:` false until a synthetic refusal produces a delivered alert.
 3. Apply A, split and gated: A1 Access app, policy and service token -> verify with paired probes (`GET /` expects an
    Access 401/403, unauthenticated `POST /v1/dispatch` expects an Access 403 that never reaches origin); A2 host,
    zero-inbound firewall, tunnel, tunnel config, DNS; A3 cloudflared start via the Doppler-scoped token -> verify tunnel
@@ -384,12 +452,25 @@ the runner is not built; do not execute before #14326 merges and the verificatio
    probe that proves the runner answered (Workers Logs show the `dispatch-stage` step fetched — no `isTenantErased`
    short-circuit — with a synthetic tenant tombstoned on the runner but not in R2), a synthetic mid-stage erasure that
    confirms the runner workspace for that `opKey` is gone (through the runner's signed status endpoint), the PQC probe,
-   and the `/health` `dispatchMode` check (scoped in #14326's body; #14327 verifies it before the flip).
+   and the `/health` `dispatchMode` check (added by #14327 per CTO F4b; #14326's body also lists it, whichever lands first;
+   verified before the flip).
 7. Rollback classes: R-functional (drain, then flip the mode back to `staging_sink`); R-compromise skips the drain
-   (revoke the runner Access token; rotate `CALLBACK_HMAC_SECRET` through a Worker binding apply; destroy the runner's
-   `cloudflare_zero_trust_tunnel_cloudflared` resource; rotate `FACTORY_RUNNER_DISPATCH_HMAC_SECRET`; flip the mode). Rollback to the sink is unavailable after #14327 retires it or after
+   and runs, in order (CTO S2): (1) revoke every credential the runner host holds — its Doppler service tokens, the
+   cloudflared tunnel token, and the repository credentials in #14326's credential inventory; (2) rotate
+   `CALLBACK_HMAC_SECRET` through a Worker binding apply (`/v1/callbacks/stage` is on the public Worker origin); (3)
+   revoke the runner Access service token; (4) destroy the runner's `cloudflare_zero_trust_tunnel_cloudflared`; (5) take
+   a forensic `hcloud` snapshot (with a stated retention limit and deletion step, since it holds customer repository
+   clones), then destroy the host by lowering `var.runner_stage` in a full-plan apply, never a raw API delete; (6)
+   rotate `FACTORY_RUNNER_DISPATCH_HMAC_SECRET`; (7) flip the mode; (8) list runs whose callbacks were accepted between
+   the first compromise indicator and step 2 via the telemetry query API and mark them suspect (marking mechanism:
+   #14327). Rollback to the sink is unavailable after #14327 retires it or after
    2027-03-06, whichever is first; from then the halt state is a refusing mode (#14327 scope).
 8. Sink retirement (#14327, later PR) and the 2027-03-06 deadline.
+9. `## Diagnosis (no SSH)`, in order: `/health` `dispatchMode`; the Workers Observability telemetry query API for
+   `runner_bridge_config_refused` / `dispatch_failed` (asserting on the returned reason, never reading a dashboard);
+   the Cloudflare API tunnel-connections endpoint for the runner tunnel; `betterstack-query.sh` for the runner host's
+   cloudflared and runner-service identifiers (precondition (vii)). Every §6 Workers Logs check uses the same query
+   call. The Bot Fight Mode and Access-token-expiry checks in §2 name their Cloudflare API calls.
 
 Staging of the single root is variable-gated, never `-target`: `var.runner_stage` validated to
 `["none","access","host","tunnel_up"]` count-gates the A1/A2/A3 resources, and `var.factory_dispatch_mode` validated to
@@ -403,9 +484,9 @@ agent-run; no `ssh` command appears.
 | Path | Change |
 |---|---|
 | `apps/factory-orchestrator/worker/src/runner-tunnel-bridge.ts` | URL-then-credential resolution; credential chokepoint + R2-2 membership check; `RunnerBridgeEnvLike` widened to an explicit `Pick`; staging-only regex; exported `RUNNER_PRODUCTION_HOSTS`; header comment |
-| `apps/factory-orchestrator/worker/src/cf-runtime.ts` | Env interface gains three optional `FACTORY_RUNNER_*`; workflow deps take `bridgeConfig.credentials` |
+| `apps/factory-orchestrator/worker/src/cf-runtime.ts` | Env interface gains three optional `FACTORY_RUNNER_*`; workflow deps take `bridgeConfig.credentials`; the refusal catch forwards `err.safeExtra` as the event's `extra` (variable names only) |
 | `apps/factory-orchestrator/worker/src/contracts.ts` | Type-only reason literals (`runner_credentials_not_configured`, `runner_credentials_reused`); `PRODUCTION_FORBIDDEN_HOSTS` unchanged; `ALLOWED_GUARD_REFUSAL_REASONS` (`main-guard-do.ts`) intentionally unchanged |
-| `apps/factory-orchestrator/worker/src/workflow.ts` | Dispatch `case 410` with bounded body `code` check; exported `HMAC_DIRECTIONS` (no edit to `buildCanonicalHmacInput` / `verifyCanonicalHmacHeader` / `BoundedNonceStore`) |
+| `apps/factory-orchestrator/worker/src/workflow.ts` | Dispatch `case 410` with bounded body `code` check; the `dispatch_failed` emit for `unexpected_status` adds `extra: { status }`; exported `HMAC_DIRECTIONS` (no edit to `buildCanonicalHmacInput` / `verifyCanonicalHmacHeader` / `BoundedNonceStore`) |
 | `apps/factory-orchestrator/worker/test/runner-tunnel-bridge.test.ts` | Flip the dual-host test; credential, reuse, host and ordering tests; exact reasons on existing refusals |
 | `apps/factory-orchestrator/worker/test/workflow-tunnel.test.ts` | Dispatch and redispatch 410 tests; stray/oversize 410 |
 | `apps/factory-orchestrator/worker/dist/index.js` | Regenerated by `build-worker.ts` |
@@ -435,7 +516,7 @@ None. Checked the 106 open `code-review` issues for `factory-orchestrator`, `ADR
 | New ADR-351 for the topology | ADR-344 already owns the Gate 3 topology; #14326 opens an ADR for the execution-engine choice (CTO T7) |
 | Map any 410 to `tenant_erased` | A stray 410 from anything in the path would read as an erasure (CLO) |
 | Add the production runner host to `PRODUCTION_FORBIDDEN_HOSTS` | A web-platform parity test pins that set; the sink bundle inlines it (CTO R1) |
-| Record the dispatch mode on the run row | Needs a Supabase migration, outside this PR's zero-live-mutation scope (CTO F10b) |
+| Record the dispatch mode on the run row | Needs a Supabase migration, outside this PR's zero-live-mutation scope (CTO F10b-2: the replay guard is deferred to #14327 and records `bridgeMode` in the dispatch step result instead) |
 | Add a contract version field | The canonical domain `soleur-factory/v1` already versions the wire (CTO R4) |
 
 ## User-Brand Impact
@@ -443,8 +524,9 @@ None. Checked the 106 open `code-review` issues for `factory-orchestrator`, `ADR
 - **If this lands broken, the user experiences:** a founder's repository and code run on an execution path nobody
   qualified, because a reader took the Gate 3 report as a pass and authorized customer production runs; or work
   continues for a tenant whose data was erased, because a runner's `410 tenant_erased` was treated as a generic failure
-  that an operator or escalation path can re-run (an Art. 17 failure, not a labeling issue); or a run executes twice on
-  two targets across a mode flip.
+  that an operator or escalation path can re-run (an Art. 17 failure, not a labeling issue); or, after #14327 flips the
+  mode, a run replayed across a mode flip executes twice on two targets (guarded by the #14327 Apply B bundle, not by
+  this PR).
 - **If this leaks, the user's code and workflow are exposed via:** a runner dispatch credential shared with the
   disposable sink or with a Worker-internal secret, or exposed in logs, traces, Workflow state or the sink's environment,
   that lets someone forge HMAC-signed dispatches to the runner that executes customer code; or a too-wide host allowlist
@@ -462,35 +544,38 @@ CPO sign-off obtained at plan time (conditions folded into the Acceptance Criter
 liveness_signal:
   what: "Factory Orchestrator Worker /health (status ok, mode staging-qualified) as boot liveness, and the runner_bridge_config_refused telemetry event emitted by cf-runtime.ts whenever bridge resolution refuses"
   cadence: "per workflow run (config resolution) and on-demand health probe"
-  alert_target: "Cloudflare Workers Logs + Sentry-compatible sink (apps/factory-orchestrator/worker/src/telemetry.ts); not alert-routed while PA-42 is NOT LIVE — alert routing is a #14327 cutover precondition"
-  configured_in: "apps/factory-orchestrator/worker/src/cf-runtime.ts, apps/factory-orchestrator/worker/src/index.ts, apps/factory-orchestrator/infra/worker.tf (observability.enabled=true, invocation_logs=false)"
+  alert_target: "none today: events are console JSON in Cloudflare Workers Logs only; routing to a person is runbook tooling precondition (viii), owned by #14327, and must hold before the mode flip"
+  configured_in: "apps/factory-orchestrator/worker/src/cf-runtime.ts, apps/factory-orchestrator/worker/src/telemetry.ts, apps/factory-orchestrator/worker/src/index.ts, apps/factory-orchestrator/infra/worker.tf (observability.enabled=true, invocation_logs=false)"
 
 error_reporting:
-  destination: "structured JSON telemetry via apps/factory-orchestrator/worker/src/telemetry.ts to Cloudflare Workers Logs (Sentry-compatible event shape)"
-  fail_loud: "GuardRefusalError 503 runner_credentials_not_configured | runner_credentials_reused, 403 production_tunnel_forbidden | host_not_in_staging_allowlist, a runner_bridge_config_refused event carrying the reason and colliding variable names (the entrypoint rethrows; committing the run terminal on refusal is #14327's), and dispatch_failed with reason unexpected_status for a stray dispatch 410"
+  destination: "console JSON in Sentry event shape via apps/factory-orchestrator/worker/src/telemetry.ts createDefaultSentrySink, NOT sent to Sentry (worker.tf has no tail_consumer, logpush or DSN); readable only in Cloudflare Workers Logs. Layer citation: none of layers 1-7 reaches a Cloudflare Worker today, a declared gap; read path is the Workers Observability telemetry query API (POST https://api.cloudflare.com/client/v4/accounts/<account>/workers/observability/telemetry/query, filtered on $metadata.service = soleur-factory-orchestrator-staging and the event name)"
+  fail_loud: "GuardRefusalError 503 runner_credentials_not_configured | runner_credentials_reused, 403 production_tunnel_forbidden | host_not_in_staging_allowlist, and a runner_bridge_config_refused event carrying the reason plus, for runner_credentials_reused, extra.collidingVarA / extra.collidingVarB (variable names only, from GuardRefusalError.safeExtra); the entrypoint rethrows (committing the run terminal on refusal is #14327's); dispatch_failed with reason unexpected_status and extra.status for a stray dispatch 410"
 
 failure_modes:
-  - mode: "hetzner_tunnel selected with a missing or empty FACTORY_RUNNER_* credential"
+  - mode: "hetzner_tunnel selected with a missing, empty or whitespace-padded FACTORY_RUNNER_* credential"
     detection: "runner_bridge_config_refused event, reason runner_credentials_not_configured, before any request leaves the Worker (the instance errors; the run row terminal commit lands with #14327)"
-    alert_route: "Cloudflare Workers Logs (un-routed while PA-42 NOT LIVE; routing tracked in #14327)"
-  - mode: "Runner credential whitespace-padded"
-    detection: "runner_bridge_config_refused event, reason runner_credentials_not_configured"
-    alert_route: "Cloudflare Workers Logs (un-routed while PA-42 NOT LIVE; routing tracked in #14327)"
+    alert_route: "Cloudflare Workers Logs via the telemetry query API (no person-routed alert until precondition (viii), #14327)"
   - mode: "Runner credential reused (staging value, another runner member, or a Worker-internal secret)"
-    detection: "runner_bridge_config_refused event, reason runner_credentials_reused, naming the colliding variables only"
-    alert_route: "Cloudflare Workers Logs (un-routed while PA-42 NOT LIVE; routing tracked in #14327)"
+    detection: "runner_bridge_config_refused event, reason runner_credentials_reused, extra.collidingVarA / extra.collidingVarB naming the variables only"
+    alert_route: "Cloudflare Workers Logs via the telemetry query API (no person-routed alert until precondition (viii), #14327)"
   - mode: "Dispatch or reconcile URL set to the production runner host"
     detection: "runner_bridge_config_refused event, reason production_tunnel_forbidden"
-    alert_route: "Cloudflare Workers Logs (un-routed while PA-42 NOT LIVE; routing tracked in #14327)"
+    alert_route: "Cloudflare Workers Logs via the telemetry query API (no person-routed alert until precondition (viii), #14327)"
+  - mode: "Dispatch or reconcile URL not factory-runner-staging.soleur.ai (sink host, dev host, unset runner URL)"
+    detection: "runner_bridge_config_refused event, reason host_not_in_staging_allowlist, emitted before credentials resolve or any fetch"
+    alert_route: "Cloudflare Workers Logs via the telemetry query API (no person-routed alert until precondition (viii), #14327)"
+  - mode: "FACTORY_DISPATCH_MODE has an unknown value"
+    detection: "runner_bridge_config_refused event, reason invalid_dispatch_mode"
+    alert_route: "Cloudflare Workers Logs via the telemetry query API (no person-routed alert until precondition (viii), #14327)"
   - mode: "Runner reports an erased tenant (410 code tenant_erased) on dispatch"
     detection: "workflow_tenant_erased_cancelled warning event (runId only) and terminal cancelled / tenant_erased in RunStateRepository"
     alert_route: "Cloudflare Workers Logs (warning level; expected outcome, not paged)"
-  - mode: "Stray 410 without the tenant_erased code"
-    detection: "dispatch_failed error event, reason unexpected_status, terminal failed / dispatch_unexpected_status (a reconcile 410 stays probe_error / reconcile_probe_error until #14326)"
-    alert_route: "Cloudflare Workers Logs (un-routed while PA-42 NOT LIVE; routing tracked in #14327)"
+  - mode: "Stray dispatch 410 without the tenant_erased code"
+    detection: "dispatch_failed error event, reason unexpected_status, extra.status = 410; terminal failed / dispatch_unexpected_status (a reconcile 410 stays probe_error / reconcile_probe_error until #14326)"
+    alert_route: "Cloudflare Workers Logs via the telemetry query API (no person-routed alert until precondition (viii), #14327)"
 
 logs:
-  where: "Cloudflare Workers Logs for soleur-factory-orchestrator-staging (observability.enabled=true, invocation_logs=false — no raw bodies or headers)"
+  where: "Cloudflare Workers Logs for soleur-factory-orchestrator-staging (observability.enabled=true, invocation_logs=false — no raw bodies or headers), read through the Workers Observability telemetry query API"
   retention: "Cloudflare Workers Logs retention of the Workers Paid plan (events carry runId only, no tenant identifier)"
 
 discoverability_test:
@@ -522,7 +607,7 @@ in_transit:
     enforced_at: "apps/factory-orchestrator/worker/src/runner-tunnel-bridge.ts; apps/factory-orchestrator/worker/src/workflow.ts; apps/factory-orchestrator/worker/src/cf-runtime.ts"
     tls: "HTTPS / TLS 1.2+ to the Cloudflare edge, Cloudflare Tunnel (outbound-only cloudflared) to the runner, dedicated Access service token + 9-field directional HMAC-SHA256 with a dedicated runner secret + redirect: error"
     cert_verification: on
-    does_not_defend: "Cloudflare edge TLS termination, a leaked runner Access token plus runner HMAC secret pair, classical TLS 1.2 key exchange on soleur.ai, or the cloudflared-to-localhost leg on the runner host"
+    does_not_defend: "Cloudflare edge TLS termination, a leaked runner Access token plus runner HMAC secret pair, classical TLS 1.2 key exchange on soleur.ai, the cloudflared-to-localhost leg on the runner host, or forged dispatch 410 / reconcile found_completed+headSha responses from anything that can answer as the runner origin (v0 responses are unsigned; signing decided by the #14326 ADR)"
     disclosed_as: not-publicly-claimed
 ```
 
@@ -590,7 +675,8 @@ Amend ADR-344 (no new ADR): add `#### 2.3.1 Gate 3 runner topology and runner wi
 runner host behind its own tunnel + Access app in the zone-owning account (ADR-331), staging hostname only until
 production authorization, dedicated runner credentials and the R2 reuse set, the Worker-side contract v0 (proposed,
 ratified by the #14326 runner ADR) with the domain `soleur-factory/v1` stated, the runner obligations above,
-`dispatch-sink.ts` as reference behavior only, the shared-HMAC-module + golden-vector rule, the mode-flip replay guard,
+`dispatch-sink.ts` as reference behavior only, the shared-HMAC-module + golden-vector rule, the #14327 Apply B-bundle
+requirements (refusal commit through the dispatch step, mode-flip replay guard; both deferred, not implemented here),
 and the drained-rollback-while-sink-exists rule. Fix §2.3 item 1's ADR-331 citation; keep the §2.4 Tunnel-row
 citation; add the runner carve-out sentence to the §2.4 "Stop expanding" bullet (a dedicated Hetzner host otherwise
 contradicts it). Refresh the `> **Status:` line (stays `adopting`; verdict string
@@ -630,6 +716,8 @@ missing, empty, whitespace-padded, or equal to another runner member, a staging 
 (dispatch headers + HMAC via `dispatchStageOverTunnel`). `live-staging-smoke.ts` reads `FACTORY_STAGING_*` directly and
 is `staging_sink`-only by design; it is outside the assembly.
 
+**Mutation matrix.**
+
 | # | Mutation (edit to the system under test) | Must go RED in |
 |---|---|---|
 | 1 | `cf-runtime.ts` passes `env.FACTORY_STAGING_ACCESS_CLIENT_ID` to the workflow while the bridge uses runner creds | wiring test (captured dispatch header is the runner id) |
@@ -639,15 +727,21 @@ is `staging_sink`-only by design; it is outside the assembly.
 | 5 | Padding check removed (padded value accepted) | "runner HMAC = distinct value + `\n`" -> `runner_credentials_not_configured` |
 | 6 | Worker-internal secrets removed from the membership set | "runner HMAC = `CALLBACK_HMAC_SECRET`" and "runner Access secret = `MAIN_GUARD_INTERNAL_SECRET`" cases |
 | 7 | Staging values removed from the membership set | "runner Access id = `FACTORY_STAGING_ACCESS_CLIENT_ID`" and "runner Access secret = `FACTORY_STAGING_ACCESS_CLIENT_SECRET`" cases (no Worker-internal collision) |
-| 8 | Unbound set entry treated as a collision value (`undefined === undefined` or `"" === ""`) | unbound-target positive case resolves |
+| 8 | Membership check implemented as duplicate detection over the whole set with the unbound/empty skip removed | rows 26 and 26b (unbound entries; two equal non-runner entries) resolve |
 | 9 | `staging_sink` credentials trimmed or presence-checked | byte-identical case: a staging HMAC with a trailing space still signs with the raw value (`toBe` on headers) |
-| 10 | Guard dispatch: the missing-member case table is emptied | harness assertion that exactly 3 missing-member cases ran |
+| 10 | Presence check written as `v === undefined` (empty string accepted) | rows 2-3 `""` arms |
+| 11 | Guard dispatch: the missing-member or collision table is emptied | H1 static table-shape assertions (6 missing-member cases; 30 collision cases) |
+| 12 | `FACTORY_SUPABASE_SERVICE_ROLE_KEY` removed from the membership set | `worker.tf` `secret_text` drift test and row 18b |
+| 13 | 32-byte minimum removed | row 16b (a distinct 31-byte runner HMAC -> `runner_credentials_not_configured`) |
 
-Harness rows: (H1) the missing-member and collision tables assert their executed-case counts, so an emptied table is
-RED; (H2) must-PASS non-canonical input: distinct runner values containing interior spaces and non-ASCII printable
+Harness rows: (H1) static table-shape assertions: the missing-member table has length 6 and its member names equal the
+three binding names; the generated collision table (3 runner members x 8 other entries, plus the 3 pairs within the
+runner members, 3 x 9 + 3) has exactly 30 rows; (H2) must-PASS non-canonical input: distinct runner values containing interior spaces and non-ASCII printable
 characters, with staging values present — resolves, and the captured dispatch carries them verbatim; (H3) must-PASS: `staging_sink` with
 `FACTORY_RUNNER_*` set still uses the staging values and its dispatch HMAC verifies with `FACTORY_DISPATCH_HMAC_SECRET`;
-(H4) every `step.do` saved result serialized in the wiring test contains no credential value.
+(H4) the recorded step-result list contains `dispatch-stage` and `commit-run-outcome`, its serialization contains the
+run's `opKey` (positive control), and it contains none of the six synthetic credential values (each at least 24
+distinctive characters). Every synthetic runner value in H2 and H4 is at least 32 bytes.
 
 Anchor: no stored value is compared; not applicable.
 
@@ -661,6 +755,8 @@ mode, before any credential is resolved.
 `FACTORY_RUNNER_RECONCILE_URL` (explicit or derived) and `FACTORY_STAGING_DISPATCH_URL` all pass through it.
 `RUNNER_PRODUCTION_HOSTS` and `PRODUCTION_FORBIDDEN_HOSTS` are both consulted there.
 
+**Mutation matrix.**
+
 | # | Mutation | Must go RED in |
 |---|---|---|
 | 1 | Regex widened to `^factory-runner[a-z0-9-]*\.soleur\.ai$` | `https://factory-runner-dev.soleur.ai/v1/dispatch` refused with `host_not_in_staging_allowlist` |
@@ -668,10 +764,15 @@ mode, before any credential is resolved.
 | 2 | `RUNNER_PRODUCTION_HOSTS` emptied alone | prod-host test asserts reason `production_tunnel_forbidden` (the regex alone would give `host_not_in_staging_allowlist`) |
 | 3 | Reconcile URL skips the allowlist (second member after a compliant dispatch URL) | explicit `FACTORY_RUNNER_RECONCILE_URL=https://factory-runner.soleur.ai/v1/reconcile` test |
 | 4 | Trailing-dot strip removed | `FACTORY-RUNNER.SOLEUR.AI.` test asserts `production_tunnel_forbidden` (lowercasing is an equivalent mutant: `new URL` lowercases) |
-| 5 | Credential resolution moved ahead of URL validation | the pre-existing refusal cases, now given valid runner creds, assert `host_not_in_staging_allowlist` / `https_required` / `production_tunnel_forbidden` |
+| 6 | `assertRunnerEndpointAllowed` returns `rawUrl` instead of the rebuilt URL | must-PASS `https://factory-runner-staging。soleur.ai/v1/dispatch` (ideographic full stop) asserts `dispatchUrl` `toBe` `https://factory-runner-staging.soleur.ai/v1/dispatch` |
+| 5 | Credential resolution moved ahead of (or between) URL validations | `hetzner_tunnel` with all three `FACTORY_RUNNER_*` unset: (a) tunnel URL `https://factory-runner.soleur.ai/v1/dispatch` -> `production_tunnel_forbidden`; (b) `http://factory-runner-staging.soleur.ai/v1/dispatch` -> `https_required`; (c) valid dispatch URL + reconcile URL on `factory-runner.soleur.ai` -> `production_tunnel_forbidden` |
 
 Harness rows: (H1) must-PASS `https://factory-runner-staging.soleur.ai/v1/dispatch` and the explicit `:443` variant;
-(H2) refusal tests assert the reason string, never only "throws".
+(H2) refusal tests assert the reason string, never only "throws"; (H3) host-normalization rows, expected results
+checked by running `new URL` in bun (CTO S8; workerd parity unverified): `factory%2Drunner.soleur.ai`, an embedded tab
+in `factory-runner.soleur.ai` and `factory-runner.soleur。ai.` -> `production_tunnel_forbidden`; a Cyrillic lookalike
+of the staging host and `[::1]` -> `host_not_in_staging_allowlist`; port `:8443` and `u:p@` userinfo -> the existing
+embedded-credentials-or-port refusal reason.
 
 Anchor: not applicable.
 
@@ -679,18 +780,22 @@ Anchor: not applicable.
 
 **Property.** A runner dispatch `410` whose bounded JSON body has `code: "tenant_erased"` ends the run `cancelled` /
 `tenant_erased` with no further runner call, whether it arrives on the first dispatch or on the redispatch after
-reconcile `not_found`; any other dispatch `410` ends `failed` / `dispatch_unexpected_status`. (Reconcile 410 is #14326.)
+reconcile `not_found`; any other dispatch `410` ends `failed` / `dispatch_unexpected_status` on the first dispatch and `failed` /
+`redispatch_unexpected_status` on the redispatch (`workflow.ts` redispatch branch). (Reconcile 410 is #14326.)
 
 **Assembly.** One classifier (`dispatchStageOverTunnel` response switch) and two consumers in
 `FactoryRunWorkflow.run()`: the first-dispatch outcome switch and the redispatch-after-`not_found` branch. Tests stub
 `isTenantErased` to false so the pre-check cannot satisfy them.
+
+**Mutation matrix.**
 
 | # | Mutation | Must go RED in |
 |---|---|---|
 | 1 | Dispatch `case 410` deleted | first-dispatch 410 test |
 | 2 | Dispatch 410 mapped without the body `code` check | stray-410 test expects `failed` |
 | 3 | Redispatch branch treats `tenant_erased` as failed | redispatch-410 test |
-| 4 | Unbounded body read | oversize-body 410 test expects `unexpected_status` |
+| 4 | Unbounded body read | row 11b, both arms (declared `content-length`; streamed body without it) |
+| 5 | `isRecord(parsed)` guard removed from the 410 body check | row 11d (`null` body ends `unexpected_status`, not a thrown step error) |
 
 Harness rows: (H1) fetch counts are asserted (first dispatch 1; redispatch path 3); (H2) must-PASS
 non-canonical input: `{"code":"tenant_erased","detail":"x"}` still maps to `tenant_erased`; (H3) the captured
@@ -705,6 +810,8 @@ vectors equal an independent reference implementation of the documented field or
 
 **Assembly.** `buildCanonicalHmacInput`, `createCanonicalHmacHeader`, `verifyCanonicalHmacHeader` in `workflow.ts`; the
 fixture JSON; the in-test `node:crypto` reference.
+
+**Mutation matrix.**
 
 | # | Mutation | Must go RED in |
 |---|---|---|
@@ -754,7 +861,7 @@ third place that review sees. #14326 tests its runner against the same fixture.
 ### Split Assessment
 
 - Subsystems touched: 2 — `apps/factory-orchestrator`, `knowledge-base`
-- Planned files: 19 (6 create, 12 edit, 1 conditional create) | Estimated changed lines: ~900 (prose ~500: report,
+- Planned files: 19 (7 create, 12 edit) | Estimated changed lines: ~900 (prose ~500: report,
   runbook, ADR, README, C4; code ~100; tests ~300), excluding the regenerated `dist/index.js`
 - Thresholds: >= 4 subsystem roots OR > 25 planned files OR > 800 estimated lines
 - Recommendation: split — PR-A offline Worker hardening (code, tests, fixture, bundle) / PR-B documents (report,
@@ -816,7 +923,7 @@ third place that review sees. #14326 tests its runner against the same fixture.
 ### Non-Functional Requirements
 
 - [ ] No `terraform apply`, Doppler write, or `gh workflow run` is executed by this change.
-- [ ] Test fixtures are synthesized and gitleaks-clean (`cq-test-fixtures-synthesized-only`).
+- [ ] Test fixtures are synthesized and gitleaks-clean (`cq-test-fixtures-synthesized-only`): `gitleaks dir` over the golden-vector fixture and test file exits 0, output recorded in the PR body (CTO S6). Vector keys stay under 32 bytes (for example `golden-vector-w2r-01`), so the 32-byte minimum refuses them as runner values.
 - [ ] No raw tenant identifier and no credential value is added to any telemetry event or saved step result (Guard 1 H4,
   Guard 3 H3).
 
@@ -833,7 +940,7 @@ third place that review sees. #14326 tests its runner against the same fixture.
 
 **Status:** reviewed
 **Assessment:** Rulings T1-T8, F4b, R3-R4 and the plan-review re-rulings F4a-2/F5-2/F10b-2 (deferred) and R1-2/R2-2 (see Decisions & Rulings). Docs + offline Worker hardening in
-one PR; dedicated runner host and tunnel; dedicated credentials with a widened reuse set; staging-only host through a
+one PR; dedicated runner host and tunnel; dedicated credentials with a single verbatim-value reuse check (CTO R2-2); staging-only host through a
 bridge-local production-host set; ADR-344 stays `adopting`; sink retired later; runner build is its own epic.
 
 ### Legal (CLO + `soleur:gdpr-gate`)
@@ -874,23 +981,28 @@ no-authorization sentence (AC1, CTO R3); a failing test for each hardening claim
 | # | Layer | Scenario | Expected |
 |---|---|---|---|
 | 1 | unit | `hetzner_tunnel`, three distinct runner values (one containing interior spaces), staging values present | resolves; credentials are the runner values, verbatim |
-| 2 | unit | runner Access id missing (staging present) | `runner_credentials_not_configured` |
-| 3 | unit | runner Access secret missing / runner HMAC missing | `runner_credentials_not_configured` (one case each) |
+| 2 | unit | runner Access id unset, and `""` (staging present) | `runner_credentials_not_configured` (two cases) |
+| 3 | unit | runner Access secret, then runner HMAC, each unset and `""` | `runner_credentials_not_configured` (four cases) |
 | 4 | unit | runner HMAC equals `FACTORY_DISPATCH_HMAC_SECRET` | `runner_credentials_reused` |
 | 5 | unit | `staging_sink` with runner values set | staging values used |
 | 6 | unit | dispatch URL `https://factory-runner.soleur.ai/v1/dispatch` (both modes) | `production_tunnel_forbidden` |
 | 7 | unit | staging dispatch URL + reconcile URL on `factory-runner.soleur.ai` | `production_tunnel_forbidden` |
 | 8 | unit | `FACTORY-RUNNER.SOLEUR.AI.` variant | `production_tunnel_forbidden` |
-| 9 | integration | first dispatch returns `410 {"code":"tenant_erased"}`, `isTenantErased` stubbed false | `cancelled` / `tenant_erased`; fetch count 1 |
-| 10 | integration | dispatch 524 -> reconcile `not_found` -> redispatch returns 410 + code | `cancelled` / `tenant_erased`; fetch count 3 |
-| 11 | integration | 410 without code / with oversize body | `failed` / `dispatch_unexpected_status` |
-| 12 | integration | `hetzner_tunnel` wiring, dispatch 524 so the workflow reconciles | both requests carry the runner Access id/secret; each signature verifies with the runner secret and fails with `FACTORY_DISPATCH_HMAC_SECRET` |
+| 9 | unit | first dispatch returns `410 {"code":"tenant_erased"}`, `isTenantErased` stubbed false | `cancelled` / `tenant_erased`; fetch count 1 |
+| 10 | unit | dispatch 524 -> reconcile `not_found` -> redispatch returns 410 + code | `cancelled` / `tenant_erased`; fetch count 3 |
+| 11a | unit | 410 with body `{}` / non-JSON / `{"code":"other"}` | `failed` / `dispatch_unexpected_status`; `dispatch_failed` carries `extra.status = 410` |
+| 11b | unit | 410 with body `{"code":"tenant_erased","pad":"<65 KiB of x>"}`, once with declared `content-length`, once as a `ReadableStream` without it | both `failed` / `dispatch_unexpected_status`; fetch count 1 |
+| 11c | unit | dispatch 524 -> reconcile `not_found` -> redispatch returns 410 with body `{}` | `failed` / `redispatch_unexpected_status`; fetch count 3 |
+| 11d | unit | dispatch 410 with body `null`, `[]`, `"tenant_erased"`, `{"code":["tenant_erased"]}`, invalid UTF-8, deep nesting under 64 KiB | each `failed` / `dispatch_unexpected_status`; no thrown step error |
+| 12 | unit | `hetzner_tunnel` wiring, dispatch 524 so the workflow reconciles | both requests carry the runner Access id/secret; each signature verifies with the runner secret and fails with `FACTORY_DISPATCH_HMAC_SECRET` |
 | 13 | unit | golden vectors | Worker == fixture == independent `node:crypto` reference; directions exhaustive |
 | 14 | gate | C4 freshness / count parity / every `model.c4` suite | pass |
 | 15 | gate | `lint-infra-no-human-steps.py --changed` and explicit report path | exit 0, report scanned |
 | 16 | unit | runner HMAC = a distinct value + trailing `\n` | `runner_credentials_not_configured` |
+| 16b | unit | runner HMAC = a distinct 31-byte value | `runner_credentials_not_configured` |
 | 17 | unit | runner HMAC = `CALLBACK_HMAC_SECRET` | `runner_credentials_reused` |
 | 18 | unit | runner Access secret = `MAIN_GUARD_INTERNAL_SECRET` / `REPAIR_ATTESTATION_SECRET` / `PRIVACY_HMAC_SECRET` | `runner_credentials_reused` (one case each) |
+| 18b | unit | runner Access secret = `FACTORY_SUPABASE_SERVICE_ROLE_KEY` | `runner_credentials_reused` |
 | 19 | unit | two runner members equal | `runner_credentials_reused` |
 | 20 | unit | runner Access id = `FACTORY_STAGING_ACCESS_CLIENT_ID` / runner Access secret = `FACTORY_STAGING_ACCESS_CLIENT_SECRET` (no Worker-internal collision) | `runner_credentials_reused` (one case each) |
 | 21 | unit | `hetzner_tunnel` + `FACTORY_RUNNER_TUNNEL_URL=https://dispatch-staging.soleur.ai/v1/dispatch` | `host_not_in_staging_allowlist` (runner creds never sent to the sink) |
@@ -899,26 +1011,31 @@ no-authorization sentence (AC1, CTO R3); a failing test for each hardening claim
 | 24 | unit | `FACTORY_DISPATCH_MODE="  "` | resolves `staging_sink` |
 | 25 | unit | `hetzner_tunnel`, `FACTORY_RUNNER_TUNNEL_URL` unset, creds valid | `host_not_in_staging_allowlist` (reason asserted) |
 | 26 | unit | `hetzner_tunnel`, distinct runner values, `PRIVACY_HMAC_SECRET` and the staging credential bindings unset | resolves (unbound set entries are skipped) |
-| 27 | integration | `staging_sink` with a staging HMAC secret carrying a trailing space | dispatch headers `toBe` the raw staging values; the HMAC verifies with the raw secret; `FACTORY_RUNNER_*` never read |
-| 28 | integration | `staging_sink` regression | dispatch headers carry the staging Access id and the HMAC verifies with `FACTORY_DISPATCH_HMAC_SECRET`; every saved step result contains no credential value |
+| 26b | unit | `hetzner_tunnel`, distinct runner values, `CALLBACK_HMAC_SECRET === FACTORY_DISPATCH_HMAC_SECRET` | resolves (only runner values are checked) |
+| 27 | unit | `staging_sink` with a staging HMAC secret carrying a trailing space | dispatch headers `toBe` the raw staging values; the HMAC verifies with the raw secret; `FACTORY_RUNNER_*` never read |
+| 28 | unit | `staging_sink` regression | dispatch headers carry the staging Access id and the HMAC verifies with `FACTORY_DISPATCH_HMAC_SECRET`; every saved step result contains no credential value |
 | 29 | unit | `https://factory-runner-dev.soleur.ai/v1/dispatch`; `https://factory-runner-staging.soleur.ai:443/v1/dispatch` | `host_not_in_staging_allowlist`; resolves |
-| 30 | integration | dispatch 410 body `{"code":"tenant_erased","detail":"x"}` | `cancelled` / `tenant_erased`; the `workflow_tenant_erased_cancelled` key set equals exactly `{event, level, reason, surface, runId}` |
+| 30 | unit | dispatch 410 body `{"code":"tenant_erased","detail":"x"}` | `cancelled` / `tenant_erased`; the `workflow_tenant_erased_cancelled` key set equals exactly `{event, level, reason, surface, runId}` |
+| 31 | unit | `hetzner_tunnel`, runner HMAC equal to `CALLBACK_HMAC_SECRET` | the `runner_bridge_config_refused` event's `extra` equals `{ collidingVarA: "FACTORY_RUNNER_DISPATCH_HMAC_SECRET", collidingVarB: "CALLBACK_HMAC_SECRET" }` and contains no secret value |
 
 No e2e layer: nothing user-facing changes, and the live runner path does not exist yet.
 
 ## Dependencies & Risks
 
 - **Bundle drift after merge** — the live staging Worker runs the previous bundle until an authorized apply; the next
-  unrelated apply deploys this code, which is why row 30 pins the `staging_sink` path. The report and PR body say so.
+  unrelated apply deploys this code, which is why rows 27-28 pin the `staging_sink` path. The report and PR body say so.
 - **Superseding prior rulings** — the 2026-12-16 T4 ruling accepted both runner hosts; T4 + R1 supersede it in the
   append-only log. The flipped test documents the change.
 - **Two forbidden-host sources** — `PRODUCTION_FORBIDDEN_HOSTS` and `RUNNER_PRODUCTION_HOSTS`; acceptable while the
   bridge is the single runner-URL resolver (CTO R1). Merge them if a second resolver appears.
 - **Runner contract drift** — mitigated by the golden vectors, the explicit domain, and "v0 (proposed)" status.
 - **Verification tooling pinned to the sink** — the runbook's T6 gate depends on #14326 delivering mode variants;
-  tooling items (i)-(iv) are listed as issue comments on #14326 and #14327 at plan time.
-- **Sink PQC deadline in an undated milestone** — #14327 sits in "Post-MVP / Later", which has no due date; recorded as
-  an `operator (schedule)` row in `decision-challenges.md`.
+  tooling items (i)-(vi) and the deferred hardening (F4a-2, F10b-2, F5-2, F4b) are recorded as comments on #14326 and
+  #14327 at plan time (issuecomment-7808862528, -7808863150, -7809176585, -7809177384); items (vii)-(viii) and the CTO S2/S4/S7
+  rulings are recorded at deepen time (issuecomment-7809496329, -7809496984).
+- **Sink PQC deadline vs an overdue milestone** — #14327 sits in "Post-MVP / Later", whose due date (2026-05-29) is
+  already past and precedes the 2027-03-06 deadline, so the milestone gives no deadline protection; recorded as an
+  `operator (schedule)` row in `decision-challenges.md` (row wording corrected by a superseding row).
 - **Sink PQC exception expiry 2027-03-06** — tracked on #14327.
 - **Hetzner project creation has no API** — named hold on #14326.
 
