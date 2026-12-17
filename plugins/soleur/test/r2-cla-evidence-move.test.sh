@@ -235,41 +235,90 @@ data_bin = None
 cfg_path = None
 headers_in = {}
 url = None
+seen = {}
 
+def refuse(msg):
+    # TD-3: the fake models EXACTLY the wrapper's argv; anything else is a refusal the suite asserts on.
+    with (store / "curl-refused.log").open("a") as fh:
+        fh.write(msg + "\n")
+    sys.stderr.write(f"fake-curl refused: {msg}\n")
+    sys.exit(64)
+
+FORBIDDEN = ("--proxy", "-x", "-k", "--insecure", "--proxy-insecure", "--socks5", "--socks5-hostname",
+             "--preproxy", "-p", "--proxytunnel", "--resolve", "--connect-to")
+for a in args:
+    if a in FORBIDDEN or a.startswith("--proxy") or a.startswith("--socks") or a.startswith("-x"):
+        refuse(f"forbidden transport flag {a!r}")
+if not args or args[0] != "--disable":
+    refuse("--disable must be argv[0]")
+
+PINNED = {"--proto": "=https", "--proto-redir": "=https", "--noproxy": "*", "--aws-sigv4": "aws:amz:auto:s3",
+          "-K": "/dev/fd/3", "-w": "%{http_code}"}
+VALUED = ("-X", "-D", "-o", "-w", "-T", "--data-binary", "-K", "-H", "--proto", "--proto-redir",
+          "--noproxy", "--max-time", "--connect-timeout", "--aws-sigv4")
+BARE = ("--disable", "--globoff", "--path-as-is", "--silent", "--head")
 i = 0
 while i < len(args):
     a = args[i]
-    if a == "-X":
-        method = args[i + 1]; i += 2
-        if method == "HEAD":
-            sys.stderr.write("refused: -X HEAD hangs real curl; use --head/-I\n")
-            sys.exit(2)
-    elif a in ("--head", "-I"):
-        method = "HEAD"; i += 1
-    elif a == "-D":
-        hdr_out = args[i + 1]; i += 2
-    elif a == "-o":
-        body_out = args[i + 1]; i += 2
-    elif a == "-w":
-        write_fmt = args[i + 1]; i += 2
-    elif a == "-T":
-        upload_file = args[i + 1]; i += 2
-    elif a == "--data-binary":
-        data_bin = args[i + 1]; i += 2
-    elif a == "-K":
-        cfg_path = args[i + 1]; i += 2
-    elif a == "-H":
-        k, _, v = args[i + 1].partition(":")
-        headers_in[k.strip().lower()] = v.strip()
+    if a in VALUED:
+        if i + 1 >= len(args):
+            refuse(f"{a} missing value")
+        v = args[i + 1]
+        seen[a] = seen.get(a, 0) + 1
+        if a != "-H" and seen[a] > 1:
+            refuse(f"{a} given {seen[a]} times")
+        if a in PINNED and v != PINNED[a]:
+            refuse(f"{a} value {v!r} != {PINNED[a]!r}")
+        if a in ("--max-time", "--connect-timeout") and not v.isdigit():
+            refuse(f"{a} value {v!r} not integer seconds")
+        if a == "-X":
+            method = v
+            if method == "HEAD":
+                refuse("-X HEAD hangs real curl; use --head")
+            if method not in ("GET", "PUT", "DELETE", "POST"):
+                refuse(f"-X {method!r} not modeled")
+        elif a == "-D":
+            hdr_out = v
+        elif a == "-o":
+            body_out = v
+        elif a == "-w":
+            write_fmt = v
+        elif a == "-T":
+            upload_file = v
+        elif a == "--data-binary":
+            data_bin = v
+        elif a == "-K":
+            cfg_path = v
+        elif a == "-H":
+            k, _, hv = v.partition(":")
+            headers_in[k.strip().lower()] = hv.strip()
         i += 2
-    elif a in ("--proto", "--proto-redir", "--noproxy", "--max-time", "--connect-timeout", "--aws-sigv4"):
-        i += 2
-    elif a in ("--disable", "--globoff", "--path-as-is", "--silent", "--show-error", "-s", "-S", "-f"):
+    elif a in BARE:
+        seen[a] = seen.get(a, 0) + 1
+        if seen[a] > 1:
+            refuse(f"{a} given {seen[a]} times")
+        if a == "--head":
+            method = "HEAD"
         i += 1
-    elif a.startswith("http"):
+    elif a.startswith("https://"):
+        if url is not None:
+            refuse("more than one URL operand")
         url = a; i += 1
     else:
-        i += 1
+        refuse(f"unmodeled argument {a!r}")
+
+if url is None:
+    refuse("no https:// URL operand")
+for req in ("--disable", "--globoff", "--proto", "--proto-redir", "--noproxy", "--silent",
+            "--connect-timeout", "--max-time", "-D", "-o", "-w"):
+    if seen.get(req, 0) != 1:
+        refuse(f"{req} must appear exactly once (got {seen.get(req, 0)})")
+if url != "https://freetsa.org/tsr":
+    for req in ("--aws-sigv4", "-K", "--path-as-is"):
+        if seen.get(req, 0) != 1:
+            refuse(f"{req} must appear exactly once on S3 requests (got {seen.get(req, 0)})")
+    if seen.get("--data-binary"):
+        refuse("--data-binary not modeled on S3 requests")
 
 def log_req(entry):
     with log_path.open("a") as fh:
@@ -296,7 +345,7 @@ def emit(code, body=b"", extra_hdrs=None, date_override=None):
 # FreeTSA RFC 3161 endpoint
 if url == "https://freetsa.org/tsr" and method == "POST":
     tsa_dir = pathlib.Path(os.environ["FAKE_FREETSA_DIR"])
-    log_req({"kind": "freetsa", "method": method})
+    log_req({"kind": "freetsa", "method": method, "argv": args})
     if policy.get("freetsa_status_override") is not None:
         emit(int(policy["freetsa_status_override"]), b"TSA error")
     if not data_bin or not data_bin.startswith("@"):
@@ -340,7 +389,7 @@ bdir.mkdir(parents=True, exist_ok=True)
 meta_path = store / side / f"{bucket}.meta.json"
 meta = json.loads(meta_path.read_text()) if meta_path.is_file() else {}
 
-log_req({"kind": "s3", "side": side, "bucket": bucket, "method": method, "key": key_path, "query": query, "kid8": kid[:8]})
+log_req({"kind": "s3", "side": side, "bucket": bucket, "method": method, "key": key_path, "query": query, "kid8": kid[:8], "argv": args})
 
 # Per-key transient status sequence (for 5xx/429 retry tests)
 seq_map = policy.get("put_status_seq", {})
@@ -547,6 +596,18 @@ if len(args) >= 1 and args[0] == "activity":
         st_path.write_text(json.dumps(st))
         sys.stderr.write("Error: unknown shorthand flag: 'p' in -p\n")
         sys.exit(1)
+    # CQA-1 knob: fail ONLY the next N activity lookups ("exit" -> CLI error, "garbage" -> non-JSON)
+    fail_mode = st.get("activity_fail_mode")
+    if fail_mode and st.get("activity_fail_skip", 0) > 0:
+        st["activity_fail_skip"] -= 1
+    elif fail_mode and st.get("activity_fail_remaining", 0) > 0:
+        st["activity_fail_remaining"] -= 1
+        st_path.write_text(json.dumps(st))
+        if fail_mode == "exit":
+            sys.stderr.write("Error: Unable to fetch activity logs (injected)\n")
+            sys.exit(1)
+        sys.stdout.write("<html>502 Bad Gateway</html>")
+        sys.exit(0)
     st_path.write_text(json.dumps(st))
     if st.get("activity_wrapped"):
         sys.stdout.write(json.dumps({"logs": st.get("activity", [])}))
@@ -736,6 +797,8 @@ JSON
 }
 
 OUT="" ERR="" RRC=0
+SIG1_KEY=""
+RUN_SUT_BIN=""
 SUT_ARGS=()
 run_sut() {
   local out_f="$SUITE_ROOT/sut.out" err_f="$SUITE_ROOT/sut.err"
@@ -749,7 +812,7 @@ run_sut() {
     FAKE_DOPPLER_STATE="$DOP_STORE/state.json" \
     FAKE_FREETSA_DIR="$TSA_DIR" \
     "$@" \
-    /usr/bin/bash --noprofile --norc -p "$SUT" "${SUT_ARGS[@]}" \
+    /usr/bin/bash --noprofile --norc -p "${RUN_SUT_BIN:-$SUT}" "${SUT_ARGS[@]}" \
     >"$out_f" 2>"$err_f" || RRC=$?
   OUT="$(cat "$out_f")"
   ERR="$(cat "$err_f")"
@@ -785,15 +848,60 @@ print(n)
 ' "$R2_STORE/requests.jsonl"
 }
 
+# TD-3: every logged curl argv pins --disable first, --noproxy '*' exactly once, --proto/--proto-redir
+# '=https', SigV4 scope 'aws:amz:auto:s3' on S3 calls, and carries no proxy/insecure flag anywhere.
+argv_contract() {
+  python3 -c '
+import json, pathlib, sys
+p = pathlib.Path(sys.argv[1])
+if not p.is_file():
+    print("bad: no requests.jsonl"); sys.exit(0)
+FORB = {"--proxy", "-x", "-k", "--insecure", "--proxy-insecure", "--preproxy", "--socks5", "--socks5-hostname"}
+def vals(argv, flag):
+    return [argv[i + 1] for i, a in enumerate(argv) if a == flag and i + 1 < len(argv)]
+n, bad = 0, set()
+for line in p.read_text().splitlines():
+    r = json.loads(line)
+    argv = r.get("argv")
+    if not argv:
+        bad.add("no-argv"); continue
+    n += 1
+    if argv[0] != "--disable":
+        bad.add("disable-not-first")
+    for flag, want in (("--noproxy", ["*"]), ("--proto", ["=https"]), ("--proto-redir", ["=https"])):
+        if vals(argv, flag) != want:
+            bad.add(f"{flag}={vals(argv, flag)}")
+    sig = vals(argv, "--aws-sigv4")
+    if r.get("kind") == "s3" and sig != ["aws:amz:auto:s3"]:
+        bad.add(f"--aws-sigv4={sig}")
+    for a in argv:
+        if a in FORB or a.startswith("--proxy") or a.startswith("--socks"):
+            bad.add(f"forbidden:{a}")
+print("ok n>0" if n > 0 and not bad else f"bad n={n} {sorted(bad)}")
+' "$R2_STORE/requests.jsonl"
+}
+
 assert_zero_canary_leaks() {
   local blob="$1" label="$2"
   assert_lack "$blob" "$CANARY_LOGIN" "$label: zero canary login leak"
   assert_lack "$blob" "$CANARY_ID" "$label: zero canary actor.id leak"
   assert_lack "$blob" "$CANARY_PR" "$label: zero canary PR number leak"
   assert_lack "$blob" "CANARY_COMMENT_BODY_XYZ" "$label: zero canary comment_body leak"
-  assert_lack "$blob" "$SIG1_KEY" "$label: zero full signature key leak"
-  assert_lack "$blob" "$KID_SOL" "$label: zero full Soleur key id leak"
-  assert_lack "$blob" "$SEC_SOL" "$label: zero full Soleur secret leak"
+  if [[ -n "$SIG1_KEY" ]]; then
+    assert_lack "$blob" "$SIG1_KEY" "$label: zero full signature key leak"
+  fi
+  # PR1: every fixture credential family (Soleur, legacy-read, legacy-old/live, legacy-restore)
+  local cred
+  for cred in "$KID_SOL" "$SEC_SOL" "$KID_LEG_RO" "$SEC_LEG_RO" "$KID_LEG_OLD" "$SEC_LEG_OLD" \
+    "$KID_LEG_RESTORE" "$SEC_LEG_RESTORE"; do
+    assert_lack "$blob" "$cred" "$label: zero full credential leak (prefix ${cred:0:8}, len ${#cred})"
+  done
+  # Shape canary: every fixture secret/key id body is 8-hex then a b/a run; no fragment may surface
+  if grep -qE '[0-9a-f]{8}(b{20,}|a{12,}f170)' <<<"$blob"; then
+    fail "$label: credential-shaped fragment leaked"
+  else
+    pass
+  fi
 }
 
 # ==================================================================================================
@@ -849,9 +957,11 @@ SUT_ARGS=(key-prefixes)
 run_sut DOPPLER_API_HOST="https://evil.test" R2_CLA_EVIDENCE_ACCESS_KEY_ID="$KID_LEG_OLD" R2_CLA_EVIDENCE_SECRET="$SEC_LEG_OLD"
 assert_eq 78 "$RRC" "CE3a: refuses DOPPLER_API_HOST with exit 78"
 assert_has "$ERR" "reason=redirect-env" "CE3a: reports reason=redirect-env"
+assert_zero_canary_leaks "$OUT$ERR" "CE3a"
 
 run_sut HTTPS_PROXY="http://proxy.test:8080" R2_CLA_EVIDENCE_ACCESS_KEY_ID="$KID_LEG_OLD" R2_CLA_EVIDENCE_SECRET="$SEC_LEG_OLD"
 assert_eq 78 "$RRC" "CE3b: refuses HTTPS_PROXY with exit 78"
+assert_zero_canary_leaks "$OUT$ERR" "CE3b"
 
 # CE4: FORBIDDEN_ADMIN_PREFIX bb4a334a refusal
 SUT_ARGS=(key-prefixes)
@@ -1001,6 +1111,76 @@ SUT_ARGS=(classify-signers --staged --cla-json "$CLA_DIR/does-not-exist.json")
 run_sut P6_CLA_LEGACY_READ_ACCESS_KEY_ID="$KID_LEG_RO" P6_CLA_LEGACY_READ_SECRET_ACCESS_KEY="$SEC_LEG_RO"
 assert_ne 0 "$RRC" "CE13b: unreadable cla.json fails closed"
 assert_has "$ERR" "reason=cla-ledger-invalid" "CE13b: reports reason=cla-ledger-invalid"
+
+# CE13c (SIM-1): --cla-json is a test-only ledger override; with no fixture seam it is refused at argument
+# parse, before any credential load (no creds are supplied, so a regression fails closed on missing-creds).
+for ns_sub in classify-signers verify copy; do
+  ns_rc=0
+  ns_extra=()
+  [[ "$ns_sub" == classify-signers ]] && ns_extra=(--staged)
+  /usr/bin/env -i PATH="/usr/bin:/bin" HOME="$SUITE_ROOT" \
+    /usr/bin/bash --noprofile --norc -p "$SUT" "$ns_sub" "${ns_extra[@]}" --cla-json "$CLA_DIR/cla.json" \
+    >"$SUITE_ROOT/noseam.out" 2>"$SUITE_ROOT/noseam.err" || ns_rc=$?
+  assert_eq 78 "$ns_rc" "CE13c: $ns_sub --cla-json refused without the fixture seam"
+  assert_has "$(cat "$SUITE_ROOT/noseam.err")" "reason=cla-json-seam-refused" "CE13c: $ns_sub reports cla-json-seam-refused"
+done
+
+# CE13d (SIM-1): production L6-4c ledger path (no --cla-json) reads origin/cla-signatures:signatures/cla.json
+# from the wrapper's REPO_ROOT. Exercised against a hermetic fixture repo holding a synthesized ledger ref.
+PROD_REPO="$SUITE_ROOT/prod-repo"
+assert_fixture_dir "$PROD_REPO"
+mkdir -p "$PROD_REPO/scripts" "$PROD_REPO/apps/cla-evidence/freetsa"
+cp "$SUT" "$PROD_REPO/scripts/r2-cla-evidence-move.sh"
+cp "$REPO_ROOT/apps/cla-evidence/freetsa/cacert.pem" "$PROD_REPO/apps/cla-evidence/freetsa/cacert.pem"
+cp "$REPO_ROOT/apps/cla-evidence/freetsa/tsa.crt" "$PROD_REPO/apps/cla-evidence/freetsa/tsa.crt"
+set_prod_ledger_ref() {
+  local ledger_f="$1"
+  assert_fixture_dir "$PROD_REPO"
+  (
+    # shellcheck source=lib/git-fixture-env.sh
+    source "$SCRIPT_DIR/lib/git-fixture-env.sh"
+    git_fixture_env "$PROD_REPO" || exit 2
+    [[ -d "$PROD_REPO/.git" ]] || git -C "$PROD_REPO" init -q || exit 2
+    blob="$(git -C "$PROD_REPO" hash-object -w "$ledger_f")" || exit 2
+    sub="$(printf '100644 blob %s\tcla.json\n' "$blob" | git -C "$PROD_REPO" mktree)" || exit 2
+    root="$(printf '040000 tree %s\tsignatures\n' "$sub" | git -C "$PROD_REPO" mktree)" || exit 2
+    commit="$(git -C "$PROD_REPO" commit-tree "$root" -m "fixture cla-signatures ledger")" || exit 2
+    git -C "$PROD_REPO" update-ref refs/remotes/origin/cla-signatures "$commit" || exit 2
+  )
+}
+seed_canonical_legacy
+prod_rc=0
+set_prod_ledger_ref "$CLA_DIR/cla.json" || prod_rc=$?
+assert_eq 0 "$prod_rc" "CE13d: built fixture repo with origin/cla-signatures ledger ref"
+RUN_SUT_BIN="$PROD_REPO/scripts/r2-cla-evidence-move.sh"
+SUT_ARGS=(classify-signers --staged)
+run_sut P6_CLA_LEGACY_READ_ACCESS_KEY_ID="$KID_LEG_RO" P6_CLA_LEGACY_READ_SECRET_ACCESS_KEY="$SEC_LEG_RO"
+assert_eq 0 "$RRC" "CE13d: production ledger path (git show origin/cla-signatures) classifies all signers"
+assert_has "$OUT" "signer_count=4 non_signer_count=0" "CE13d: production ledger yields signer_count=4"
+assert_zero_canary_leaks "$OUT$ERR" "CE13d"
+
+# Ledger CONTENT on the ref is what gates: drop the canary signer from the ref -> non-signer abort
+/usr/bin/jq 'del(.signedContributors[0])' "$CLA_DIR/cla.json" > "$CLA_DIR/cla-minus-one.json"
+prod_rc=0
+set_prod_ledger_ref "$CLA_DIR/cla-minus-one.json" || prod_rc=$?
+assert_eq 0 "$prod_rc" "CE13d: moved origin/cla-signatures to a ledger missing one signer"
+SUT_ARGS=(classify-signers --staged)
+run_sut P6_CLA_LEGACY_READ_ACCESS_KEY_ID="$KID_LEG_RO" P6_CLA_LEGACY_READ_SECRET_ACCESS_KEY="$SEC_LEG_RO"
+assert_eq 1 "$RRC" "CE13d: production ledger missing a signer aborts classify-signers"
+assert_has "$OUT" "non_signer_count=1" "CE13d: production ledger reports non_signer_count=1"
+
+# Missing ref fails closed
+(
+  # shellcheck source=lib/git-fixture-env.sh
+  source "$SCRIPT_DIR/lib/git-fixture-env.sh"
+  git_fixture_env "$PROD_REPO" || exit 2
+  git -C "$PROD_REPO" update-ref -d refs/remotes/origin/cla-signatures
+) || fail "CE13d: could not delete fixture ledger ref"
+SUT_ARGS=(classify-signers --staged)
+run_sut P6_CLA_LEGACY_READ_ACCESS_KEY_ID="$KID_LEG_RO" P6_CLA_LEGACY_READ_SECRET_ACCESS_KEY="$SEC_LEG_RO"
+assert_eq 1 "$RRC" "CE13d: missing origin/cla-signatures ref fails closed"
+assert_has "$ERR" "reason=cla-ledger-invalid" "CE13d: missing ref reports cla-ledger-invalid"
+RUN_SUT_BIN=""
 
 # CE14: Guard 1 mutation 1 — unsigned actor.id, Bot actor, cross-signer comment_id, and discussion comment (#7813)
 # 14a: unsigned actor.id (after valid signers) -> copy aborts with non_signer_count=1 and 0 PUTs
@@ -1154,6 +1334,7 @@ run_sut \
 assert_eq 0 "$RRC" "CE19a: initial copy exits 0"
 assert_has "$OUT" "copied mode=initial count=8 copied_count=8 skipped_count=0 probe_count=1" "CE19a: copied 8 canonical keys, excluded 1 probe"
 assert_zero_canary_leaks "$OUT$ERR" "CE19a"
+assert_eq "ok n>0" "$(argv_contract)" "CE19a: curl argv contract (list/GET/PUT)"
 RECEIPT_MANIFEST="$(grep -oE 'manifest=[0-9a-f]{64}' <<<"$OUT" | tail -n 1 | cut -d= -f2 || true)"
 assert_ne "" "$RECEIPT_MANIFEST" "CE19a: captured 64-hex receipt manifest"
 if [[ ! -f "$R2_STORE/soleur/soleur-cla-evidence/bootstrap-probe/20260518T120000Z.json" ]]; then
@@ -1170,6 +1351,17 @@ run_sut \
 assert_eq 0 "$RRC" "CE19b: verify --strict-equal exits 0"
 assert_has "$OUT" "verified mode=strict-equal count=8 extra_count=0 probe_count=1 manifest=$RECEIPT_MANIFEST" "CE19b: manifest matches"
 assert_zero_canary_leaks "$OUT$ERR" "CE19b"
+assert_has "$OUT" "signer_check=on" "CE19b: verified line reports signer_check=on when the ledger was checked"
+
+# CE19c (DIG-3): verify without a ledger says so instead of looking identical to a signer-checked verify
+SUT_ARGS=(verify --receipt-manifest "$RECEIPT_MANIFEST")
+run_sut \
+  P6_CLA_SOLEUR_ACCESS_KEY_ID="$KID_SOL" P6_CLA_SOLEUR_SECRET_ACCESS_KEY="$SEC_SOL" \
+  P6_CLA_LEGACY_READ_ACCESS_KEY_ID="$KID_LEG_RO" P6_CLA_LEGACY_READ_SECRET_ACCESS_KEY="$SEC_LEG_RO"
+assert_eq 0 "$RRC" "CE19c: verify without ledger exits 0"
+assert_has "$OUT" "verified mode=strict-equal count=8" "CE19c: emits verified line"
+assert_has "$OUT" "signer_check=skipped" "CE19c: verified line reports signer_check=skipped"
+assert_lack "$OUT" "signer_check=on" "CE19c: never claims signer_check=on without a ledger"
 
 # CE20: 1-byte tamper on Soleur fails verify
 cp "$R2_STORE/soleur/soleur-cla-evidence/allowlist/dependabot-bot/2026-q4.json" "$SUITE_ROOT/bak_allowlist.json"
@@ -1180,6 +1372,68 @@ run_sut \
   P6_CLA_LEGACY_READ_ACCESS_KEY_ID="$KID_LEG_RO" P6_CLA_LEGACY_READ_SECRET_ACCESS_KEY="$SEC_LEG_RO"
 assert_eq 1 "$RRC" "CE20: 1-byte tamper on Soleur fails verify"
 assert_has "$ERR" "reason=differ" "CE20: reports reason=differ"
+cp "$SUITE_ROOT/bak_allowlist.json" "$R2_STORE/soleur/soleur-cla-evidence/allowlist/dependabot-bot/2026-q4.json"
+
+# CE20b (TD-2): legacy object carries a MULTIPART ETag, so the md5-vs-ETag check cannot fire; a same-size
+# 1-byte flip on Soleur must still be caught by the SHA-256 compare alone.
+python3 -c '
+import json, pathlib, sys
+p = pathlib.Path(sys.argv[1])
+d = json.loads(p.read_text())
+d["legacy_multipart_etags"] = {"allowlist/dependabot-bot/2026-q4.json": "0123456789abcdef0123456789abcdef-2"}
+p.write_text(json.dumps(d))
+' "$R2_STORE/policy.json"
+SUT_ARGS=(verify --cla-json "$CLA_DIR/cla.json")
+run_sut \
+  P6_CLA_SOLEUR_ACCESS_KEY_ID="$KID_SOL" P6_CLA_SOLEUR_SECRET_ACCESS_KEY="$SEC_SOL" \
+  P6_CLA_LEGACY_READ_ACCESS_KEY_ID="$KID_LEG_RO" P6_CLA_LEGACY_READ_SECRET_ACCESS_KEY="$SEC_LEG_RO"
+assert_eq 0 "$RRC" "CE20b: control - multipart legacy ETag with identical bytes verifies"
+python3 -c '
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+b = p.read_bytes()
+i = b.index(b"2026-q4")
+p.write_bytes(b[:i] + b"2026-q5" + b[i + 7:])
+' "$R2_STORE/soleur/soleur-cla-evidence/allowlist/dependabot-bot/2026-q4.json"
+tamper_sz="$(stat -c '%s' "$R2_STORE/soleur/soleur-cla-evidence/allowlist/dependabot-bot/2026-q4.json")"
+orig_sz="$(stat -c '%s' "$SUITE_ROOT/bak_allowlist.json")"
+assert_eq "$orig_sz" "$tamper_sz" "CE20b: tamper is same-size (size compare cannot catch it)"
+SUT_ARGS=(verify --cla-json "$CLA_DIR/cla.json")
+run_sut \
+  P6_CLA_SOLEUR_ACCESS_KEY_ID="$KID_SOL" P6_CLA_SOLEUR_SECRET_ACCESS_KEY="$SEC_SOL" \
+  P6_CLA_LEGACY_READ_ACCESS_KEY_ID="$KID_LEG_RO" P6_CLA_LEGACY_READ_SECRET_ACCESS_KEY="$SEC_LEG_RO"
+assert_eq 1 "$RRC" "CE20b: same-size tamper behind a multipart legacy ETag fails verify (SHA-256 compare)"
+assert_has "$ERR" "reason=differ" "CE20b: reports reason=differ"
+cp "$SUITE_ROOT/bak_allowlist.json" "$R2_STORE/soleur/soleur-cla-evidence/allowlist/dependabot-bot/2026-q4.json"
+python3 -c '
+import json, pathlib, sys
+p = pathlib.Path(sys.argv[1])
+d = json.loads(p.read_text())
+d.pop("legacy_multipart_etags", None)
+p.write_text(json.dumps(d))
+' "$R2_STORE/policy.json"
+
+# CE20c (TD-1): strict-equal verify refuses a Soleur-only EXTRA canonical key
+seed_obj soleur "allowlist/extra-bot/2026-q4.json" \
+  '{"schema_version":"1.0","principal":"extra[bot]","principal_safe":"extra-bot","db_id":4242,"quarter":"2026-q4","first_seen_at":"2026-12-16T01:00:00Z","first_pr":4242,"allowlist_source":"cla.yml#with.allowlist"}'
+SUT_ARGS=(verify --cla-json "$CLA_DIR/cla.json")
+run_sut \
+  P6_CLA_SOLEUR_ACCESS_KEY_ID="$KID_SOL" P6_CLA_SOLEUR_SECRET_ACCESS_KEY="$SEC_SOL" \
+  P6_CLA_LEGACY_READ_ACCESS_KEY_ID="$KID_LEG_RO" P6_CLA_LEGACY_READ_SECRET_ACCESS_KEY="$SEC_LEG_RO"
+assert_eq 1 "$RRC" "CE20c: strict-equal verify fails on a Soleur-only extra key"
+assert_has "$ERR" "reason=key-set-differ" "CE20c: reports reason=key-set-differ"
+assert_lack "$OUT" "verified" "CE20c: never prints verified with an extra Soleur key"
+rm -f "$R2_STORE/soleur/soleur-cla-evidence/allowlist/extra-bot/2026-q4.json"
+
+# CE20d (TD-1): strict-equal verify refuses when a Soleur object is MISSING
+cp "$R2_STORE/soleur/soleur-cla-evidence/allowlist/dependabot-bot/2026-q4.json" "$SUITE_ROOT/bak_allowlist.json"
+rm -f "$R2_STORE/soleur/soleur-cla-evidence/allowlist/dependabot-bot/2026-q4.json"
+SUT_ARGS=(verify --cla-json "$CLA_DIR/cla.json")
+run_sut \
+  P6_CLA_SOLEUR_ACCESS_KEY_ID="$KID_SOL" P6_CLA_SOLEUR_SECRET_ACCESS_KEY="$SEC_SOL" \
+  P6_CLA_LEGACY_READ_ACCESS_KEY_ID="$KID_LEG_RO" P6_CLA_LEGACY_READ_SECRET_ACCESS_KEY="$SEC_LEG_RO"
+assert_eq 1 "$RRC" "CE20d: strict-equal verify fails when a Soleur object is missing"
+assert_has "$ERR" "reason=key-set-differ" "CE20d: missing Soleur object reports reason=key-set-differ"
 cp "$SUITE_ROOT/bak_allowlist.json" "$R2_STORE/soleur/soleur-cla-evidence/allowlist/dependabot-bot/2026-q4.json"
 
 # CE21: copy --delta with active WORM lock on Soleur (skips existing identical keys; enforces L6-4c on new delta key!)
@@ -1277,6 +1531,7 @@ run_sut \
 assert_eq 2 "$RRC" "CE24a: delete-destination refuses unexpected Soleur-only key in Pass 1"
 assert_has "$ERR" "reason=legacy-missing" "CE24a: reports legacy-missing"
 assert_eq "0" "$(count_s3_deletes)" "CE24a: 0 DELETEs issued when Pass 1 aborts"
+assert_zero_canary_leaks "$OUT$ERR" "CE24a"
 
 # Remove extra post-cutover key, keep WORM=409 -> delete-destination must refuse WORM delete (EC3)
 rm -f "$R2_STORE/soleur/soleur-cla-evidence/allowlist/postcutover-bot/2026-q4.json"
@@ -1302,6 +1557,8 @@ run_sut \
 assert_eq 0 "$RRC" "CE25: two-pass delete-destination succeeds when unlocked (exempting provenance pair)"
 assert_has "$OUT" "deleted count=11" "CE25: deleted 9 canonical + 2 provenance keys"
 assert_has "$OUT" "listing-empty side=soleur" "CE25: ends listing-empty side=soleur"
+assert_zero_canary_leaks "$OUT$ERR" "CE25"
+assert_eq "ok n>0" "$(argv_contract)" "CE25: curl argv contract (list/GET/HEAD/DELETE)"
 
 # ==================================================================================================
 echo "--- CE26-CE28: L6-2 Step 3 provenance-seal (real openssl ts, pre-PUT out-dir, retry, --resume-from) ---"
@@ -1368,6 +1625,7 @@ assert_eq 0 "$RRC" "CE27a: provenance-seal succeeds with 503 retry and real open
 assert_has "$OUT" "provenance-sealed count=8" "CE27a: sealed exact 8 frozen legacy objects (ignored post-cutover Soleur key)"
 assert_has "$OUT" "tsr_verified=ok" "CE27a: tsr_verified=ok"
 assert_zero_canary_leaks "$OUT$ERR" "CE27a-stdio"
+assert_eq "ok n>0" "$(argv_contract)" "CE27a: curl argv contract (S3 + FreeTSA POST)"
 prov_text="$(cat "$PROV_OUT/provenance.jsonl")"
 assert_zero_canary_leaks "$prov_text" "CE27a-provenance-jsonl"
 prov_lines="$(wc -l < "$PROV_OUT/provenance.jsonl" | tr -d ' ')"
@@ -1524,12 +1782,53 @@ ep = st["secrets"]["soleur/prd_cla/R2_CLA_EVIDENCE_ENDPOINT"]
 print("yes" if (sets == want and ep == sys.argv[2]) else f"no:{sets}:{ep}")
 ' "$DOP_STORE/state.json" "$SOLEUR_ENDPOINT")"
 assert_eq "yes" "$order_ok" "CE33a: 3-key secret-first order and Soleur endpoint verified"
+assert_zero_canary_leaks "$OUT$ERR" "CE33a"
 
 # CE33b: Idempotent retry -> activity=unchanged
 SUT_ARGS=(overwrite-doppler)
 run_sut P6_CLA_SOLEUR_ACCESS_KEY_ID="$KID_SOL" P6_CLA_SOLEUR_SECRET_ACCESS_KEY="$SEC_SOL"
 assert_eq 0 "$RRC" "CE33b: idempotent overwrite-doppler exits 0"
 assert_has "$OUT" "activity=unchanged" "CE33b: emits activity=unchanged"
+
+# CE33c-e (CQA-1): a FAILED activity lookup is never read as "no prior event"
+count_doppler_sets() {
+  python3 -c '
+import json, pathlib, sys
+st = json.loads(pathlib.Path(sys.argv[1]).read_text())
+print(sum(1 for c in st["calls"] if len(c) >= 2 and c[0] == "secrets" and c[1] == "set"))
+' "$DOP_STORE/state.json"
+}
+set_activity_fail() {
+  python3 -c '
+import json, pathlib, sys
+p = pathlib.Path(sys.argv[1])
+d = json.loads(p.read_text())
+d["activity_fail_mode"] = sys.argv[2]
+d["activity_fail_skip"] = int(sys.argv[3])
+d["activity_fail_remaining"] = 1
+p.write_text(json.dumps(d))
+' "$DOP_STORE/state.json" "$1" "$2"
+}
+for af_mode in exit garbage; do
+  reset_doppler
+  set_activity_fail "$af_mode" 0
+  SUT_ARGS=(overwrite-doppler)
+  run_sut P6_CLA_SOLEUR_ACCESS_KEY_ID="$KID_SOL" P6_CLA_SOLEUR_SECRET_ACCESS_KEY="$SEC_SOL"
+  assert_eq 2 "$RRC" "CE33c: pre-write activity lookup failure ($af_mode) aborts"
+  assert_has "$ERR" "reason=activity-lookup-failed config=prd_cla" "CE33c: reports activity-lookup-failed ($af_mode)"
+  assert_eq "0" "$(count_doppler_sets)" "CE33c: zero Doppler writes when the pre-write lookup fails ($af_mode)"
+  assert_lack "$OUT" "overwritten" "CE33c: never prints overwritten ($af_mode)"
+  assert_zero_canary_leaks "$OUT$ERR" "CE33c-$af_mode"
+done
+
+# Post-write lookup failure (pre-write succeeds) also fails closed instead of certifying a stale activity_at
+reset_doppler
+set_activity_fail exit 1
+SUT_ARGS=(overwrite-doppler)
+run_sut P6_CLA_SOLEUR_ACCESS_KEY_ID="$KID_SOL" P6_CLA_SOLEUR_SECRET_ACCESS_KEY="$SEC_SOL"
+assert_eq 2 "$RRC" "CE33d: post-write activity lookup failure aborts"
+assert_has "$ERR" "reason=activity-lookup-failed" "CE33d: reports activity-lookup-failed"
+assert_lack "$OUT" "activity_at=" "CE33d: no activity_at certified when the post lookup fails"
 
 # CE34: Partial write sentinels (after SECRET, and after SECRET+ACCESS_KEY_ID)
 reset_doppler
@@ -1544,6 +1843,7 @@ SUT_ARGS=(overwrite-doppler)
 run_sut P6_CLA_SOLEUR_ACCESS_KEY_ID="$KID_SOL" P6_CLA_SOLEUR_SECRET_ACCESS_KEY="$SEC_SOL"
 assert_eq 2 "$RRC" "CE34a: partial fail on ACCESS_KEY_ID exits 2"
 assert_has "$ERR" "written=R2_CLA_EVIDENCE_SECRET" "CE34a: emits written=R2_CLA_EVIDENCE_SECRET"
+assert_zero_canary_leaks "$OUT$ERR" "CE34a"
 
 reset_doppler
 python3 -c '
@@ -1571,6 +1871,7 @@ SUT_ARGS=(overwrite-doppler)
 run_sut P6_CLA_SOLEUR_ACCESS_KEY_ID="$KID_SOL" P6_CLA_SOLEUR_SECRET_ACCESS_KEY="$SEC_SOL"
 assert_eq 2 "$RRC" "CE35: rejects cross-config prefix collision (prd_cla_staging)"
 assert_has "$ERR" "reason=activity-missing" "CE35: reports reason=activity-missing"
+assert_zero_canary_leaks "$OUT$ERR" "CE35"
 
 # CE36: overwrite-doppler --source legacy reads ONLY P6_CLA_LEGACY_RESTORE_* (refuses P6_CLA_LEGACY_READ_*)
 reset_doppler
@@ -1593,6 +1894,7 @@ run_sut \
   P6_CLA_LEGACY_RESTORE_SECRET_ACCESS_KEY="$SEC_LEG_RESTORE"
 assert_eq 0 "$RRC" "CE36b: --source legacy succeeds with P6_CLA_LEGACY_RESTORE_*"
 assert_has "$OUT" "overwritten config=prd_cla source=legacy key_prefix=${KID_LEG_RESTORE:0:8}" "CE36b: writes restore prefix"
+assert_zero_canary_leaks "$OUT$ERR" "CE36b"
 restored_ep="$(python3 -c 'import json, pathlib, sys; print(json.loads(pathlib.Path(sys.argv[1]).read_text())["secrets"]["soleur/prd_cla/R2_CLA_EVIDENCE_ENDPOINT"])' "$DOP_STORE/state.json")"
 assert_eq "$LEGACY_ENDPOINT" "$restored_ep" "CE36b: restored R2_CLA_EVIDENCE_ENDPOINT to legacy host"
 
@@ -1623,10 +1925,17 @@ for cmd in key-prefixes inventory classify-signers copy verify provenance-seal b
   fi
 done
 
+# TD-3: the fake curl refuses (exit 64 + log) any argv it does not model; no run may have tripped it
+if [[ -s "$R2_STORE/curl-refused.log" ]]; then
+  fail "TD-3: fake curl refused unmodeled argv: $(head -n 5 "$R2_STORE/curl-refused.log")"
+else
+  pass
+fi
+
 # --- Anti-vacuity floor (AP-023: column-0 if, printf >&2, exit 1) --------------------------------
 # shellcheck disable=SC2031
 cla_ran=$((PASS + FAIL))
-CLA_FLOOR=210
+CLA_FLOOR=447
 if ((cla_ran < CLA_FLOOR)); then
   printf 'FLOOR TRIPPED: only %s assertions ran, expected at least %s; this is NOT a pass\n' "$cla_ran" "$CLA_FLOOR" >&2
   exit 1

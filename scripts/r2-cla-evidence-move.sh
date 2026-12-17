@@ -108,6 +108,7 @@ say() {
       key_class=signature|key_class=allowlist|key_class=tombstone|key_class=timestamp|key_class=provenance|key_class=probe) ;;
       target=legacy-own|target=soleur-tfstate|target=soleur-tfstate-priv|target=soleur-luks-web1|target=soleur-luks-web) ;;
       activity=unchanged|tsr_verified=ok|tsr_verified=fail) ;;
+      signer_check=on|signer_check=skipped) ;;
       endpoint_ok=true|endpoint_ok=false|bucket_ok=true|bucket_ok=false) ;;
       written=R2_CLA_EVIDENCE_SECRET|written=R2_CLA_EVIDENCE_ACCESS_KEY_ID|written=R2_CLA_EVIDENCE_SECRET,R2_CLA_EVIDENCE_ACCESS_KEY_ID) ;;
       index=*|count=*|canonical_count=*|copied_count=*|skipped_count=*|signer_count=*|non_signer_count=*|signature_count=*|allowlist_count=*|tombstone_count=*|timestamp_count=*|provenance_count=*|probe_count=*|extra_count=*|pages=*|bytes=*|code=*)
@@ -239,13 +240,12 @@ init_shm_dir() {
   if [[ "$fstype" != "tmpfs" ]]; then
     die 2 "reason=not-tmpfs"
   fi
-  # PATH is locked to /usr/bin:/bin before init_shm_dir runs; plain mktemp resolves to /usr/bin/mktemp
-  # and lets fixture-scan.py prove SHM_WORK inherits the absolute literal SHM_BASE (/dev/shm).
-  SHM_WORK="$(mktemp -d "${SHM_BASE}/r2cem-XXXXXXXX")" || die 2 "reason=shm-mktemp"
-  case "$SHM_WORK" in
-    "${SHM_BASE}/"*) ;;
-    *) die 2 "reason=shm-mktemp" ;;
-  esac
+  # Pinned $T_MKTEMP creates the dir; SHM_WORK is then rebound from the absolute SHM_BASE root so
+  # fixture-scan.py --rule relative can prove SHM_WORK inherits /dev/shm, and must equal what mktemp made.
+  local made
+  made="$("$T_MKTEMP" -d "${SHM_BASE}/r2cem-XXXXXXXX")" || die 2 "reason=shm-mktemp"
+  [[ "${SHM_BASE}/${made##*/}" == "$made" ]] || die 2 "reason=shm-mktemp"
+  SHM_WORK="${SHM_BASE}/${made##*/}"
   "$T_CHMOD" 0700 "$SHM_WORK" || die 2 "reason=shm-chmod"
 }
 
@@ -311,7 +311,17 @@ while (($# > 0)); do
         --reject-key-prefix) [[ "$val" =~ $PREFIX_RE ]] || usage_error; A_REJECT_PREFIX="$val" ;;
         --receipt-manifest) [[ "$val" =~ $SHA256_RE ]] || usage_error; A_MANIFEST="$val" ;;
         --source) [[ "$val" == soleur || "$val" == legacy ]] || usage_error; A_SOURCE="$val" ;;
-        --cla-json) [[ -n "$val" ]] || usage_error; A_CLA_JSON="$val" ;;
+        --cla-json)
+          [[ -n "$val" ]] || usage_error
+          # Test-only ledger override: production reads origin/cla-signatures (L6-4c). Refused before
+          # any credential load unless the fixture seam is requested; resolve_tools then proves it.
+          if [[ -z "${R2_CLA_MOVE_TOOLDIR:-}" ]]; then
+            printf 'error reason=cla-json-seam-refused\n' >&2
+            exit 78
+            # shellcheck disable=SC2317
+            : "${!:?refusal bypassed}"
+          fi
+          A_CLA_JSON="$val" ;;
         --pre-migration-manifest) [[ "$val" =~ $SHA256_RE ]] || usage_error; A_PRE_MANIFEST="$val" ;;
         --pre-migration-r2-key) [[ "$val" =~ $TS_MANIFEST_KEY_RE && "$val" == *.jsonl ]] || usage_error; A_PRE_R2_KEY="$val" ;;
         --pre-migration-git-sha) [[ "$val" =~ $GIT_SHA_RE ]] || usage_error; A_PRE_GIT_SHA="$val" ;;
@@ -950,6 +960,12 @@ list_bucket_or_die() {
 load_and_validate_cla_json() {
   local out_f="$SHM_WORK/cla_ledger.json"
   if [[ -n "$A_CLA_JSON" ]]; then
+    if ((FIXTURE_SEAM_ACTIVE != 1)); then
+      printf 'error reason=cla-json-seam-refused\n' >&2
+      exit 78
+      # shellcheck disable=SC2317
+      : "${!:?refusal bypassed}"
+    fi
     if [[ ! -r "$A_CLA_JSON" ]]; then
       die 1 "reason=cla-ledger-invalid"
     fi
@@ -1566,7 +1582,9 @@ do_verify() {
   if [[ -n "$A_MANIFEST" && "$DUAL_MANIFEST" != "$A_MANIFEST" ]]; then
     die 1 "reason=manifest-differ"
   fi
-  say "verified mode=$vmode count=$DUAL_COUNT extra_count=$DUAL_EXTRA_COUNT probe_count=$DUAL_PROBE_COUNT manifest=$DUAL_MANIFEST"
+  local signer_check="skipped"
+  [[ -n "$cla_f" ]] && signer_check="on"
+  say "verified mode=$vmode count=$DUAL_COUNT extra_count=$DUAL_EXTRA_COUNT probe_count=$DUAL_PROBE_COUNT manifest=$DUAL_MANIFEST signer_check=$signer_check"
 }
 
 # --- Mode 6: provenance-seal (L6-2 Step 3, pre-PUT out-dir, retry, --resume-from) -----------------
@@ -1925,17 +1943,23 @@ do_probe_worm() {
 }
 
 # --- Mode 11: overwrite-doppler (3-key secret-first, #14209-safe activity check) ------------------
+# Returns non-zero when the lookup itself fails (CLI error, empty or unparseable JSON, unexpected
+# shape): a failed lookup must never read as "no prior event". Empty id only for a parsed log with no match.
 newest_activity_id_and_ts() {
   local cfg="$1" act_json
-  act_json="$("$T_DOPPLER" activity --json 2>/dev/null || true)"
+  act_json="$("$T_DOPPLER" activity --json 2>/dev/null)" || return 1
+  [[ -n "$act_json" ]] || return 1
   # shellcheck disable=SC2016
-  printf '%s' "$act_json" | "$T_JQ" -r --arg cfg "$cfg" '
-    (if type == "array" then . else (.logs // []) end)
+  printf '%s' "$act_json" | "$T_JQ" -s -r --arg cfg "$cfg" '
+    if length != 1 then error("activity-stream") else .[0] end
+    | if type == "array" then .
+      elif type == "object" and ((.logs | type) == "array") then .logs
+      else error("activity-shape") end
     | [.[] | select(((.project // .enclave_project // "") == "soleur")
         and ((.text // "") | test("secrets in " + $cfg + " of soleur project ")))]
     | .[0] // {}
     | [(.id // ""), (.created_at // "")] | @tsv
-  ' 2>/dev/null || true
+  ' 2>/dev/null || return 1
 }
 
 do_overwrite_doppler() {
@@ -1961,7 +1985,7 @@ do_overwrite_doppler() {
   cur_kid="$("$T_DOPPLER" secrets get R2_CLA_EVIDENCE_ACCESS_KEY_ID -p soleur -c "$cfg" --plain 2>/dev/null || true)"
   cur_ep="$("$T_DOPPLER" secrets get R2_CLA_EVIDENCE_ENDPOINT -p soleur -c "$cfg" --plain 2>/dev/null || true)"
 
-  pre_line="$(newest_activity_id_and_ts "$cfg")"
+  pre_line="$(newest_activity_id_and_ts "$cfg")" || die 2 "reason=activity-lookup-failed config=$cfg"
   pre_id="${pre_line%%$'\t'*}"
 
   # 1. R2_CLA_EVIDENCE_SECRET FIRST
@@ -2009,7 +2033,7 @@ do_overwrite_doppler() {
     die 2 "reason=readback-mismatch config=$cfg"
   fi
 
-  post_line="$(newest_activity_id_and_ts "$cfg")"
+  post_line="$(newest_activity_id_and_ts "$cfg")" || die 2 "reason=activity-lookup-failed config=$cfg"
   post_id="${post_line%%$'\t'*}"
   post_ts="${post_line#*$'\t'}"
   [[ "$post_line" == *$'\t'* ]] || post_ts=""

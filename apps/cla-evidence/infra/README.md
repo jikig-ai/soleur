@@ -78,6 +78,22 @@ unprotected.
   to `.github/workflows/cla-evidence.yml` and `.github/workflows/cla-evidence-timestamp.yml`
   via `DOPPLER_TOKEN_CLA`). Generic `cloudflare_api_token` values cannot be used
   as R2 SigV4 HMAC credentials (`2026-05-18-cla-evidence-r2-s3-creds-not-derived.md`).
+- **Permission change vs the retired `iam.tf` token (recorded, not an accident):** the retired
+  `cla_evidence_object_write` token was write-only (permission group
+  `Workers R2 Storage Bucket Item Write`; `iam.tf` split object-write from state-write so a
+  compromised object-write token could not rewrite state). The runtime pair is **Object Read & Write**
+  because its consumers read as well as write:
+  `.github/workflows/cla-evidence-timestamp.yml` (`Build manifest` step) runs
+  `aws s3api list-objects-v2` over `signatures/`, `allowlist/` and `tombstones/` with this pair;
+  `apps/cla-evidence/scripts/inspect-evidence.sh` (the operator retrieval path) runs
+  `s3api list-objects-v2` and `s3 cp s3://<bucket>/<key> -` (GET) with it; and the `#13199` P6
+  cutover's `probe-legacy` / `boundary-check --live` modes list and GET with it. A write-only pair would
+  fail all of these. The retired `iam.tf` token never served them (zero live consumers), and the runtime
+  pair it is compared with was already Object Read & Write before P6 (`bootstrap.sh` mint instructions).
+  The object-write vs state-write separation is now enforced by bucket scoping: this pair is scoped to
+  `soleur-cla-evidence` only, and Terraform state (`soleur-terraform-state`) is reachable only with
+  `TF_STATE_AWS_*` in `soleur-infra-privileged/prd`. The pair is dashboard-minted, so its scope and
+  rotation are recorded here and in the `#13199` P6 receipt, not in Terraform.
 - **Retired Terraform tokens (`#14141`, `#13199` P6):** the two legacy
   `cloudflare_api_token` resources previously declared in `iam.tf`
   (`cla_evidence_object_write` and `cla_evidence_state_write`) had zero live
