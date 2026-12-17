@@ -287,6 +287,7 @@ TEST_ALL_AFFECTED_BATTERY_PATHS=(
   "${PR_GATE_MACHINERY_PATHS[@]}"
   "scripts/lib/rows-range.sh"                               # sourced --rows preamble/gate (#11647 S2)
   "scripts/lib/repo-write-boundary.sh"                      # RWB_LIB
+  "scripts/lib/test-affected-derive-cache.sh"               # copied & patched by build_sandbox (#14159)
   "scripts/lint-orphan-test-suites.sh"                      # the census linter the sandbox arms drive
   "scripts/test-all-affected.test.sh"                       # SELF — see the note above
   "scripts/lib/test-relevance-paths.sh"                      # THIS FILE — see the self-reference note above

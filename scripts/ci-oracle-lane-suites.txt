@@ -42,8 +42,8 @@
 scripts/lint-orphan-test-suites	bash scripts/lint-orphan-test-suites.sh
 scripts/test-all-affected-a	bash scripts/test-all-affected.test.sh --rows 1-13
 scripts/test-all-affected-b	bash scripts/test-all-affected.test.sh --rows 14-32
-scripts/test-all-affected-c	bash scripts/test-all-affected.test.sh --rows 33-36
-scripts/test-all-affected-d	bash scripts/test-all-affected.test.sh --rows 37-38
+scripts/test-all-affected-c	bash scripts/test-all-affected.test.sh --rows 33-35
+scripts/test-all-affected-d	bash scripts/test-all-affected.test.sh --rows 36-38
 scripts/test-all-group-affected	bash scripts/test-all-group-affected.test.sh
 scripts/test-affected-derive	bash scripts/test-affected-derive.test.sh
 scripts/test-affected-derive-cache	bash scripts/test-affected-derive-cache.test.sh
