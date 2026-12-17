@@ -1,14 +1,15 @@
 #!/usr/bin/env bash
-# buildkit-cache-ab.sh — pre-merge BuildKit cache A/B for the web-platform `cli-tools` stage.
+# buildkit-cache-ab.sh — BuildKit cache A/B for the web-platform `cli-tools` stage, run by an
+# operator before rotating the BuildKit pin.
 #
-# Builds `--target cli-tools` twice, each time on a fresh docker-container builder with
-# --cache-from the GHCR `:latest` image (resolved ONCE to a digest), and compares
-# which steps came from cache and which layers came out. It changes ONE thing per run:
+# Builds HEAD's `--target cli-tools` twice, each time on a fresh docker-container builder
+# running its own BuildKit image, with --cache-from the GHCR `:latest` image (resolved ONCE to a
+# digest), and compares which steps came from cache and which layers came out:
 #
-#   --dockerfile-control <git-ref>     control = <git-ref>, treatment = HEAD, both on the
-#                                      BuildKit pin that HEAD's reusable-release.yml uses.
 #   --buildkit-control <img> --buildkit-treatment <img>
-#                                      both arms build HEAD, each on its own BuildKit image.
+#                                      the current pin and the candidate pin. Each must be
+#                                      moby/buildkit (registry-less, docker.io/ or
+#                                      mirror.gcr.io/), digest-pinned.
 #   --scratch <parent>                 PARENT directory for the run's scratch dir
 #                                      (default $HOME/.cache). The script creates one
 #                                      buildkit-cache-ab.XXXXXX dir there and deletes only it.
@@ -18,38 +19,48 @@
 #                 among them) and identical layer digests.
 #   INCONCLUSIVE  the control arm imported the cache cleanly and still missed it, or a
 #                 build timed out.
-#   3             includes a cache-import auth/fetch error and a log with no
-#                 "importing cache manifest from" line: a broken --cache-from is an ERROR,
-#                 never an INCONCLUSIVE.
+#   3             includes a cache-import auth/fetch error, a log with no
+#                 "importing cache manifest from" line (a broken --cache-from is an ERROR,
+#                 never an INCONCLUSIVE), an xtrace run, and ANY unexpected command failure
+#                 (the ERR trap maps it to 3, so it can never read as FAIL or INCONCLUSIVE).
 #
 # Credentials: the script NEVER runs `docker login` (an empty DOCKER_CONFIG lets docker pick
 # the OS keyring as its default store, which would overwrite an existing ghcr.io credential
 # and outlive the scratch dir). It points DOCKER_CONFIG at a throwaway config whose only entry
 # is a ghcr.io-only credential helper; the helper asks `gh` for the token on every request and
-# writes nothing. Never --push, never --cache-to. Operator-run only: it refuses CI.
+# writes nothing. The buildkitd in each arm can ask that helper for the token, so only
+# moby/buildkit images are accepted. Never --push, never --cache-to. Operator-run only: it
+# refuses CI.
 #
 # Plan: knowledge-base/project/plans/2026-12-16-ci-eliminate-unauthenticated-docker-hub-pulls-plan.md
 # (Phase 4b). Tests: apps/web-platform/scripts/buildkit-cache-ab.test.sh.
 case "$-" in
-  *x*) printf '[FATAL] refusing to run under xtrace: this script hands a live GitHub token to docker and -x would print it (see #7797)\n' >&2; exit 78 ;;
+  *x*) printf '[FATAL] refusing to run under xtrace: this script hands a live GitHub token to docker and -x would print it (see #7797)\n' >&2; exit 3 ;;
 esac
-set -euo pipefail
+set -Eeuo pipefail
 
 readonly CACHE_REPO="ghcr.io/jikig-ai/soleur-web-platform"
 readonly IMPORT_MARK="importing cache manifest from $CACHE_REPO"
-readonly PIN_FILE=".github/workflows/reusable-release.yml"
 readonly HELPER_NAME="soleurab"
 readonly BUILD_TIMEOUT="45m"
-readonly IMG_RE='^[a-z0-9][a-z0-9._/-]*(:[A-Za-z0-9._-]+)?@sha256:[0-9a-f]{64}$'
+readonly IMG_RE='^((docker\.io|mirror\.gcr\.io)/)?moby/buildkit(:[A-Za-z0-9._-]+)?@sha256:[0-9a-f]{64}$'
 readonly DIGEST_RE='^sha256:[0-9a-f]{64}$'
-readonly INCONCLUSIVE_MSG="INCONCLUSIVE: control arm missed ghcr :latest; the next release is cold regardless of this change; AC12 decides"
+readonly NEXT_STEP="re-run; if it persists, keep the current pin and investigate the cache import"
+readonly INCONCLUSIVE_MSG="VERDICT: INCONCLUSIVE: the control arm imported ghcr :latest and still missed it; next: $NEXT_STEP"
 
 log() { printf 'buildkit-cache-ab: %s\n' "$*" >&2; }
 die() { printf 'buildkit-cache-ab: ERROR: %s\n' "$*" >&2; exit 3; }
+# Under set -e a failing command would exit with ITS OWN code (tar's 2 would read as
+# INCONCLUSIVE, a 1 as FAIL). set -E + this trap turn every unexpected failure into exit 3;
+# commands tested by if / || / && never reach it.
+# shellcheck disable=SC2329  # invoked by the ERR trap below
+on_err() { die "unexpected failure (rc $1) at line $2: $3"; }
+trap 'on_err "$?" "$LINENO" "$BASH_COMMAND"' ERR
 usage() {
   cat <<'USAGE'
-usage: buildkit-cache-ab.sh --dockerfile-control <git-ref> [--scratch <parent>]
-       buildkit-cache-ab.sh --buildkit-control <img@sha256:...> --buildkit-treatment <img@sha256:...> [--scratch <parent>]
+usage: buildkit-cache-ab.sh --buildkit-control <img@sha256:...> --buildkit-treatment <img@sha256:...> [--scratch <parent>]
+  Both images: moby/buildkit, registry-less, docker.io/ or mirror.gcr.io/, digest-pinned.
+exit codes: 0 PASS · 1 FAIL · 2 INCONCLUSIVE (re-run) · 3 preflight / environment / unexpected error
 USAGE
 }
 usage_err() { printf 'buildkit-cache-ab: ERROR: %s\n' "$1" >&2; usage >&2; exit 3; }
@@ -61,16 +72,14 @@ if [[ -n "${CI:-}" || -n "${GITHUB_ACTIONS:-}" ]]; then
 fi
 
 # --- Arguments --------------------------------------------------------------------------------
-DF_CONTROL=""
 BK_CONTROL=""
 BK_TREATMENT=""
 SCRATCH_PARENT="${HOME:-}/.cache"
 while (($#)); do
   case "$1" in
-    --dockerfile-control|--buildkit-control|--buildkit-treatment|--scratch)
+    --buildkit-control|--buildkit-treatment|--scratch)
       if (($# < 2)) || [[ -z "$2" || "$2" == --* ]]; then usage_err "$1 needs a value"; fi
       case "$1" in
-        --dockerfile-control) DF_CONTROL="$2" ;;
         --buildkit-control) BK_CONTROL="$2" ;;
         --buildkit-treatment) BK_TREATMENT="$2" ;;
         --scratch) SCRATCH_PARENT="$2" ;;
@@ -82,18 +91,12 @@ while (($#)); do
   esac
 done
 
-if [[ -n "$DF_CONTROL" && ( -n "$BK_CONTROL" || -n "$BK_TREATMENT" ) ]]; then
-  usage_err "vary ONE axis per run: --dockerfile-control cannot be combined with --buildkit-*"
-elif [[ -n "$DF_CONTROL" ]]; then
-  MODE="dockerfile"
-elif [[ -n "$BK_CONTROL" && -n "$BK_TREATMENT" ]]; then
-  MODE="buildkit"
-elif [[ -n "$BK_CONTROL" ]]; then
+if [[ -z "$BK_CONTROL" && -z "$BK_TREATMENT" ]]; then
+  usage_err "name both images: --buildkit-control and --buildkit-treatment"
+elif [[ -z "$BK_TREATMENT" ]]; then
   usage_err "--buildkit-control needs --buildkit-treatment"
-elif [[ -n "$BK_TREATMENT" ]]; then
+elif [[ -z "$BK_CONTROL" ]]; then
   usage_err "--buildkit-treatment needs --buildkit-control"
-else
-  usage_err "name an axis: --dockerfile-control <git-ref> or --buildkit-control/--buildkit-treatment"
 fi
 # Refuse here, with exit 3, every parent assert_fixture_dir would refuse later (with its exit 2).
 case "$SCRATCH_PARENT" in
@@ -103,46 +106,32 @@ case "$SCRATCH_PARENT" in
 esac
 [[ -d "$SCRATCH_PARENT" ]] || usage_err "--scratch parent must be an existing directory (got: $SCRATCH_PARENT)"
 
-for tool in docker gh git jq tar timeout df awk sort cmp; do
+for tool in docker gh git jq tar df awk sort cmp; do
   command -v "$tool" >/dev/null 2>&1 || die "missing tool: $tool"
 done
+# GNU timeout: Homebrew coreutils installs it as gtimeout unless gnubin is on PATH.
+if command -v timeout >/dev/null 2>&1; then
+  TIMEOUT_BIN="timeout"
+elif command -v gtimeout >/dev/null 2>&1; then
+  TIMEOUT_BIN="gtimeout"
+else
+  die "missing tool: timeout (GNU coreutils; on macOS 'brew install coreutils' provides it as gtimeout)"
+fi
 
-# --- Refs and pins (read-only; nothing created yet) --------------------------------------------
+# --- Images and HEAD (read-only; nothing created yet) ------------------------------------------
+[[ "$BK_CONTROL" != "$BK_TREATMENT" ]] || die "--buildkit-control and --buildkit-treatment are the same image"
+for img in "$BK_CONTROL" "$BK_TREATMENT"; do
+  [[ "$img" =~ $IMG_RE ]] \
+    || die "BuildKit image must be moby/buildkit (registry-less, docker.io/ or mirror.gcr.io/) and digest-pinned (<name>[:tag]@sha256:<64 hex>): $img"
+done
+
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 rc=0
 REPO_ROOT="$(git -C "$SCRIPT_DIR" rev-parse --show-toplevel)" || rc=$?
 if ((rc != 0)) || [[ "$REPO_ROOT" != /* ]]; then die "cannot locate the repository root from $SCRIPT_DIR"; fi
-
-resolve_commit() { # <ref> -> prints the commit, non-zero when it does not name one
-  git -C "$REPO_ROOT" rev-parse --verify --quiet --end-of-options "$1^{commit}"
-}
 rc=0
-TREAT_COMMIT="$(resolve_commit HEAD)" || rc=$?
+HEAD_COMMIT="$(git -C "$REPO_ROOT" rev-parse --verify --quiet 'HEAD^{commit}')" || rc=$?
 ((rc == 0)) || die "HEAD does not resolve to a commit"
-if [[ "$MODE" == "dockerfile" ]]; then
-  rc=0
-  CONTROL_COMMIT="$(resolve_commit "$DF_CONTROL")" || rc=$?
-  ((rc == 0)) || die "--dockerfile-control '$DF_CONTROL' does not resolve to a commit"
-  [[ "$CONTROL_COMMIT" != "$TREAT_COMMIT" ]] \
-    || die "--dockerfile-control '$DF_CONTROL' is HEAD itself: commit the change first (the treatment is HEAD)"
-  CONTROL_LABEL="$DF_CONTROL"
-  rc=0
-  pin_src="$(git -C "$REPO_ROOT" show "$TREAT_COMMIT:$PIN_FILE")" || rc=$?
-  ((rc == 0)) || die "cannot read $PIN_FILE at HEAD"
-  pins="$(printf '%s\n' "$pin_src" \
-    | sed -nE 's/^[[:space:]]*driver-opts:[[:space:]]*image=([^[:space:]]+)[[:space:]]*$/\1/p' | sort -u)"
-  [[ -n "$pins" && "$pins" != *$'\n'* ]] \
-    || die "expected exactly one 'driver-opts: image=' BuildKit pin in $PIN_FILE at HEAD, found: ${pins:-none}"
-  BK_CONTROL="$pins"
-  BK_TREATMENT="$pins"
-else
-  CONTROL_COMMIT="$TREAT_COMMIT"
-  CONTROL_LABEL="HEAD"
-  [[ "$BK_CONTROL" != "$BK_TREATMENT" ]] || die "--buildkit-control and --buildkit-treatment are the same image"
-fi
-for img in "$BK_CONTROL" "$BK_TREATMENT"; do
-  [[ "$img" =~ $IMG_RE ]] || die "BuildKit image must be digest-pinned (<name>[:tag]@sha256:<64 hex>): $img"
-done
 
 # Every write under $SCRATCH is guarded by the repo's canonical absolute-path assertion (the
 # fixture-relative-assert scanner recognises only this helper). The --scratch checks above make
@@ -168,6 +157,7 @@ CLEANED=0
 cleanup() {
   local rc=$? b
   trap '' INT TERM HUP
+  trap - ERR   # best-effort from here: a failed kill / rm must not re-enter die
   if ((CLEANED)); then return "$rc"; fi
   CLEANED=1
   set +e
@@ -178,7 +168,8 @@ cleanup() {
     BUILD_PID=""
   fi
   # Builders FIRST: buildx keeps their metadata under $DOCKER_CONFIG/buildx, inside $SCRATCH.
-  for b in "${BUILDERS[@]}"; do
+  # ${arr[@]+...}: an empty array under set -u is an unbound-variable error on bash < 4.4.
+  for b in ${BUILDERS[@]+"${BUILDERS[@]}"}; do
     if [[ -n "$b" ]]; then
       if ! docker buildx rm -f "$b" >/dev/null 2>&1; then log "WARN: could not remove builder $b"; fi
     fi
@@ -308,16 +299,14 @@ if ((scratch_kib < need_kib || root_kib < need_kib)); then die "not enough free 
 # --- Contexts: committed trees only, via git archive -------------------------------------------
 dirty="$(git -C "$REPO_ROOT" status --porcelain -- apps/web-platform)"
 if [[ -n "$dirty" ]]; then log "WARN: uncommitted changes under apps/web-platform are NOT in the treatment context (HEAD)"; fi
-materialise() { # <arm> <commit>
-  mkdir "$SCRATCH/$1-ctx"
-  git -C "$REPO_ROOT" archive "$2" apps/web-platform | tar -x -C "$SCRATCH/$1-ctx"
-  [[ -f "$SCRATCH/$1-ctx/apps/web-platform/Dockerfile" ]] || die "no apps/web-platform/Dockerfile at $2"
-}
-materialise control "$CONTROL_COMMIT"
-materialise treatment "$TREAT_COMMIT"
+# Both arms build the same HEAD tree; any failure here reaches the ERR trap (exit 3).
+CTX="$SCRATCH/ctx"
+mkdir "$CTX"
+git -C "$REPO_ROOT" archive "$HEAD_COMMIT" apps/web-platform | tar -x -C "$CTX"
+[[ -f "$CTX/apps/web-platform/Dockerfile" ]] || die "no apps/web-platform/Dockerfile at HEAD"
 NPM_G_EXPECTED="$(awk 'toupper($1) == "FROM" { in_stage = (tolower($NF) == "cli-tools"); next }
-  in_stage && /^RUN npm install -g / { n++ } END { print n + 0 }' "$SCRATCH/treatment-ctx/apps/web-platform/Dockerfile")"
-((NPM_G_EXPECTED > 0)) || die "the treatment Dockerfile has no 'RUN npm install -g' step in stage cli-tools"
+  in_stage && /^RUN npm install -g / { n++ } END { print n + 0 }' "$CTX/apps/web-platform/Dockerfile")"
+((NPM_G_EXPECTED > 0)) || die "the HEAD Dockerfile has no 'RUN npm install -g' step in stage cli-tools: the A/B would measure nothing"
 
 # --- Per-arm build -----------------------------------------------------------------------------
 new_builder() { # <arm> <buildkit image>; sets CUR_BUILDER
@@ -329,7 +318,7 @@ new_builder() { # <arm> <buildkit image>; sets CUR_BUILDER
 }
 drop_builders() {
   local b
-  for b in "${BUILDERS[@]}"; do
+  for b in ${BUILDERS[@]+"${BUILDERS[@]}"}; do
     docker buildx rm -f "$b" >/dev/null || die "docker buildx rm failed for $b"
   done
   BUILDERS=()
@@ -338,9 +327,9 @@ run_build() { # <arm> <builder>; sets BUILD_RC. Backgrounded + wait, so a signal
   local log_file="$SCRATCH/$1.log"
   assert_fixture_dir "$log_file"
   printf 'building the %s arm (log: %s)\n' "$1" "$log_file"
-  timeout --foreground --kill-after=30s "$BUILD_TIMEOUT" docker buildx build --builder "$2" \
+  "$TIMEOUT_BIN" --foreground --kill-after=30s "$BUILD_TIMEOUT" docker buildx build --builder "$2" \
     --progress plain --target cli-tools --cache-from "type=registry,ref=$CACHE_REF" \
-    --output "type=oci,dest=$SCRATCH/$1,tar=false" "$SCRATCH/$1-ctx/apps/web-platform" \
+    --output "type=oci,dest=$SCRATCH/$1,tar=false" "$CTX/apps/web-platform" \
     >"$log_file" 2>&1 &
   BUILD_PID=$!
   BUILD_RC=0
@@ -348,10 +337,13 @@ run_build() { # <arm> <builder>; sets BUILD_RC. Backgrounded + wait, so a signal
   BUILD_PID=""
 }
 import_status() { # <log> -> ok | missing | error
+  # 401/403 only as a standalone HTTP status token: a digest or byte count that merely
+  # contains the digits (sha256:...0401..., 1401kB) is not an auth error.
   awk -v mark="$IMPORT_MARK" -v repo="$CACHE_REPO" '
+    function http_denied(s) { return s ~ /(^|[^0-9A-Za-z])40[13]([^0-9A-Za-z]|$)/ }
     /^#[0-9]+ / && substr($0, length($1) + 2, length(mark)) == mark { ids[$1] = 1; seen = 1; next }
-    ($1 in ids) && /401|403|[Ff]ailed to|ERROR/ { bad = 1 }
-    index($0, repo) && /401|403|[Uu]nauthorized|denied/ { bad = 1 }
+    ($1 in ids) && (http_denied($0) || /[Ff]ailed to|ERROR|[Ff]orbidden/) { bad = 1 }
+    index($0, repo) && (http_denied($0) || /[Uu]nauthorized|[Ff]orbidden|denied/) { bad = 1 }
     END { print (bad ? "error" : (seen ? "ok" : "missing")) }' "$1"
 }
 cached_set() { # <log> -> sorted CACHED step descriptions, FROM / [internal] excluded
@@ -371,13 +363,16 @@ oci_layers() { # <oci layout dir> -> layer digests of the image manifest (attest
     [[ "$d" =~ $DIGEST_RE ]] || return 1
     blob="$1/blobs/sha256/${d#sha256:}"
   fi
-  jq -er '.layers[].digest' "$blob"
+  # -r, not -er: an empty .layers prints nothing and exits 0, so check_arm's "has no layers"
+  # refusal (not this parse error) names it; a missing .layers still fails here.
+  jq -r '.layers[].digest' "$blob"
 }
 check_arm() { # <arm>: timeout -> 2, build error / broken cache import -> 3
   local st
   assert_fixture_dir "$SCRATCH"
   if ((BUILD_RC == 124 || BUILD_RC == 137)); then
-    printf 'INCONCLUSIVE: %s arm timed out after %s; AC12 decides\n' "$1" "$BUILD_TIMEOUT"
+    printf 'VERDICT: INCONCLUSIVE: the %s arm timed out after %s; next: re-run; if it persists, keep the current pin and investigate the build\n' \
+      "$1" "$BUILD_TIMEOUT"
     exit 2
   fi
   if ((BUILD_RC != 0)); then
@@ -392,7 +387,7 @@ check_arm() { # <arm>: timeout -> 2, build error / broken cache import -> 3
   esac
   cached_set "$SCRATCH/$1.log" >"$SCRATCH/$1.cached"
   oci_layers "$SCRATCH/$1" >"$SCRATCH/$1.layers" || die "cannot read the $1 arm's OCI layout"
-  [[ -s "$SCRATCH/$1.layers" ]] || die "the $1 arm's image has no layers"
+  [[ -s "$SCRATCH/$1.layers" ]] || die "the $1 arm's image has no layers: the A/B would measure nothing"
 }
 
 new_builder control "$BK_CONTROL"
@@ -422,9 +417,9 @@ print_list() { # <title> <file>
   cat "$2"
 }
 printf '```text\n'
-printf 'buildkit-cache-ab: %s A/B, cache-from %s\n' "$MODE" "$CACHE_REF"
-printf 'control:   %s (%s) buildkit %s\n' "$CONTROL_COMMIT" "$CONTROL_LABEL" "$BK_CONTROL"
-printf 'treatment: %s (HEAD) buildkit %s\n' "$TREAT_COMMIT" "$BK_TREATMENT"
+printf 'buildkit-cache-ab: BuildKit A/B of HEAD %s, cache-from %s\n' "$HEAD_COMMIT" "$CACHE_REF"
+printf 'control:   buildkit %s\n' "$BK_CONTROL"
+printf 'treatment: buildkit %s\n' "$BK_TREATMENT"
 printf 'buildx: %s\n' "$BX_VERSION"
 print_list "control CACHED" "$SCRATCH/control.cached"
 print_list "treatment CACHED" "$SCRATCH/treatment.cached"
@@ -436,5 +431,6 @@ if ((${#reasons[@]} == 0)); then
 fi
 printf 'VERDICT: FAIL: %s\n' "${reasons[0]}"
 for r in "${reasons[@]:1}"; do printf '  also: %s\n' "$r"; done
+printf 'next: keep the current BuildKit pin; do not rotate to the treatment image until the lists above match\n'
 printf '```\n'
 exit 1

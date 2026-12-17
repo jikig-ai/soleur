@@ -1,24 +1,26 @@
 #!/usr/bin/env bash
-# Tests for buildkit-cache-ab.sh — the pre-merge BuildKit cache A/B (#14288, plan Phase 4b).
+# Tests for buildkit-cache-ab.sh — the BuildKit-rotation cache A/B (#14288, plan Phase 4b).
 #
 # Run via:  bash apps/web-platform/scripts/buildkit-cache-ab.test.sh
 # Runs in the CI `test-scripts` shard via the apps/web-platform/scripts/*.test.sh glob in
 # scripts/test-all.sh. It NEVER reaches a real docker or gh: both are strict-argv stubs on PATH.
 # Any argv a stub does not model exits 64 and lands in a refusal log the suite asserts empty, so
-# an unexpected call (a `docker login`, a `--push`, a dropped selector) turns the suite RED.
+# an unexpected call (a `docker login`, a `--push`, a dropped selector) turns the suite RED. A
+# `tar` stub passes through to the real tar except in the tar_fail scenario.
 #
-# The script under test is COPIED into a synthesized git fixture (cq-test-fixtures-synthesized-only):
-# it locates the repository from its own path, and the fixture carries a two-commit
-# apps/web-platform tree (control = refs/remotes/origin/main, treatment = HEAD) plus the one
-# workflow line the script reads its BuildKit pin from. The token the gh stub hands out is the
-# sentinel below; the suite asserts it never appears in stdout, stderr, an arm log or the scratch
-# dir (the docker stub scans the scratch dir before every `buildx rm`, i.e. before deletion).
+# The script under test is COPIED into synthesized git fixtures (cq-test-fixtures-synthesized-only):
+# it locates the repository from its own path, and each fixture carries one apps/web-platform
+# commit (HEAD). The token the gh stub hands out is the sentinel below; the suite asserts it never
+# appears in stdout, stderr, an arm log or the scratch dir (the docker stub scans the scratch dir
+# before every `buildx rm`, i.e. before deletion).
 #
-# Cases (plan minimum set): 1 PASS (dockerfile and buildkit axes) · 2 FAIL x2 · 3 INCONCLUSIVE
-# (control miss, stub rc 124) · 4 exit 3 (no read:packages, low disk, buildx version failing or
-# drifting, CI / GITHUB_ACTIONS, cache-import 401 in preflight and in the build log, no import line)
-# · 5 isolation (after every case) · 6 INT and TERM on a FIFO-synchronised long build · 7 argument
-# validation · 8 selector mutants refused by the stubs.
+# Cases: 0 instrument self-test (ADR-193) · 1 PASS (incl. a digest / byte count holding "401")
+# · 2 FAIL x2 · 3 INCONCLUSIVE (control miss, stub rc 124) · 4 exit 3 (no read:packages, low
+# disk, buildx version failing or drifting, CI / GITHUB_ACTIONS, cache-import 401 in preflight and
+# 401 / 403 in the build log, no import line, an unexpected tar failure, no npm -g step, no
+# layers, xtrace) · 5 isolation (after every case) · 6 INT and TERM on a FIFO-synchronised long
+# build · 7 argument validation and --help · 8 selector mutants refused by the stubs. The suite
+# ends with an exact assertion-count floor.
 
 set -uo pipefail
 
@@ -59,6 +61,18 @@ check() { # <description> <command...>
   if "$@"; then pass "$d"; else fail "$d"; fi
 }
 
+# --- 0. Instrument self-test (ADR-193): drive pass and fail once each through check() and refuse
+# to continue unless both counters moved, so a neutered pass/fail/check cannot summarize green.
+_p=$PASS _f=$FAIL
+check "self-test: a true command records a pass" true >/dev/null
+check "self-test: a false command records a fail" false >/dev/null
+if ((PASS != _p + 1 || FAIL != _f + 1)); then
+  printf 'INSTRUMENT SELF-TEST FAILED: pass/fail/check did not move the counters (PASS %s->%s, FAIL %s->%s)\n' \
+    "$_p" "$PASS" "$_f" "$FAIL"
+  exit 1
+fi
+PASS=$_p FAIL=$_f
+
 SENTINEL="ghs_SENTINEL_ab_14288"
 hex() { printf '%064x' "$1"; }
 LATEST="sha256:$(hex 4096)"
@@ -67,34 +81,30 @@ BK_PIN="mirror.gcr.io/moby/buildkit:v0.0.0-fixture@sha256:$(hex 77)"
 BK_ALT="mirror.gcr.io/moby/buildkit:v0.0.1-fixture@sha256:$(hex 78)"
 FIXTURE_HOST="unix:///fixture/docker.sock"
 
-# --- Fixture repository ------------------------------------------------------------------------
-FIX="$T/repo"
-mkdir -p "$FIX/apps/web-platform/scripts" "$FIX/.github/workflows"
-assert_fixture_dir "$FIX"
-write_dockerfile() { # <base image prefix>
-  cat >"$FIX/apps/web-platform/Dockerfile" <<DOCKERFILE
-# synthesized fixture
-FROM ${1}fixture/base:1@sha256:$(hex 1) AS deps
-RUN npm ci
-FROM ${1}fixture/base:1@sha256:$(hex 1) AS cli-tools
-RUN npm install -g fixture-cli-a@1.0.0
-RUN npm install -g fixture-cli-b@2.0.0 --ignore-scripts
-RUN npm install -g fixture-cli-c@3.0.0 --ignore-scripts
-RUN apt-get update
-FROM cli-tools AS runner
-RUN npm install -g not-in-cli-tools@9.9.9
-DOCKERFILE
+# --- Fixture repositories ----------------------------------------------------------------------
+make_fixture() { # <dir> <npm-g line for cli-tools, or empty for none>
+  local fix="$1"
+  assert_fixture_dir "$fix"
+  mkdir -p "$fix/apps/web-platform/scripts"
+  {
+    printf '# synthesized fixture\n'
+    printf 'FROM mirror.gcr.io/fixture/base:1@sha256:%s AS deps\nRUN npm ci\n' "$(hex 1)"
+    printf 'FROM mirror.gcr.io/fixture/base:1@sha256:%s AS cli-tools\n' "$(hex 1)"
+    [[ -z "$2" ]] || printf '%s\n' "$2"
+    printf 'RUN apt-get update\nFROM cli-tools AS runner\nRUN npm install -g not-in-cli-tools@9.9.9\n'
+  } >"$fix/apps/web-platform/Dockerfile"
+  cp "$SUT_SRC" "$fix/apps/web-platform/scripts/buildkit-cache-ab.sh"
+  git -C "$fix" init -q -b main || { echo "harness: git init failed" >&2; exit 2; }
+  if ! { git -C "$fix" add -A && git -C "$fix" commit -q -m fixture; }; then echo "harness: commit failed" >&2; exit 2; fi
 }
-write_dockerfile ""
-printf 'jobs:\n  b:\n    steps:\n      - with:\n          driver-opts: image=%s\n' "$BK_PIN" \
-  >"$FIX/.github/workflows/reusable-release.yml"
-cp "$SUT_SRC" "$FIX/apps/web-platform/scripts/buildkit-cache-ab.sh"
-git -C "$FIX" init -q -b main || { echo "harness: git init failed" >&2; exit 2; }
-if ! { git -C "$FIX" add -A && git -C "$FIX" commit -q -m control; }; then echo "harness: control commit failed" >&2; exit 2; fi
-git -C "$FIX" update-ref refs/remotes/origin/main HEAD || { echo "harness: update-ref failed" >&2; exit 2; }
-write_dockerfile "mirror.gcr.io/"
-if ! { git -C "$FIX" add -A && git -C "$FIX" commit -q -m treatment; }; then echo "harness: treatment commit failed" >&2; exit 2; fi
+make_fixture "$T/repo" "RUN npm install -g fixture-cli-a@1.0.0
+RUN npm install -g fixture-cli-b@2.0.0 --ignore-scripts
+RUN npm install -g fixture-cli-c@3.0.0 --ignore-scripts"
+FIX="$T/repo"
 SUT="$FIX/apps/web-platform/scripts/buildkit-cache-ab.sh"
+# npm install -g only OUTSIDE cli-tools: the A/B would measure nothing.
+make_fixture "$T/repo-nonpm" ""
+SUT_NONPM="$T/repo-nonpm/apps/web-platform/scripts/buildkit-cache-ab.sh"
 
 # --- Stubs -------------------------------------------------------------------------------------
 mkdir -p "$T/bin"
@@ -156,13 +166,14 @@ cred_check() { # exercise the helper the way docker does; never record the secre
 }
 line() { printf '#%s %s\n' "$1" "$2"; }
 emit_log() { # <arm> <builder>; scenario-shaped plain progress
-  local arm="$1" o=0 base="docker.io/library/fixture/base:1" miss="" import=1 err401=""
+  local arm="$1" o=0 base="docker.io/library/fixture/base:1" miss="" import=1 errst=""
   if [[ "$arm" == treatment ]]; then o=20; base="mirror.gcr.io/fixture/base:1"; fi
   case "$AB_SCENARIO/$arm" in
     control_miss/control) miss=all ;;
     fail_npm/treatment) miss=b ;;
     no_import/control) import=0; miss=all ;;
-    import_401/control) err401=1; miss=all ;;
+    import_401/control) errst="401 Unauthorized"; miss=all ;;
+    import_403/control) errst="403 Forbidden"; miss=all ;;
   esac
   printf '#0 building with "%s" instance using docker-container driver\n' "$2"
   line $((o + 1)) "[internal] load build definition from Dockerfile"
@@ -174,9 +185,14 @@ emit_log() { # <arm> <builder>; scenario-shaped plain progress
   if [[ "$arm" == treatment ]]; then line $((o + 4)) "[internal] load build context"; line $((o + 4)) "CACHED"; fi
   if ((import)); then
     line $((o + 5)) "importing cache manifest from $REPO@$AB_LATEST"
-    if [[ -n "$err401" ]]; then
-      line $((o + 5)) "ERROR: failed to authorize: failed to fetch oauth token: unexpected status: 401 Unauthorized"
+    if [[ -n "$errst" ]]; then
+      line $((o + 5)) "ERROR: failed to authorize: failed to fetch oauth token: unexpected status: $errst"
     else
+      # digits 401 / 403 inside a digest and a byte count: NOT an HTTP status
+      if [[ "$AB_SCENARIO" == digest_401 ]]; then
+        line $((o + 5)) "sha256:$(hex 1025) 1401kB / 1403kB 0.2s done"
+        obs "digest_401 line emitted for $arm"
+      fi
       line $((o + 5)) "inferred cache manifest type: application/vnd.docker.distribution.manifest.v2+json done"
       line $((o + 5)) "DONE 0.3s"
     fi
@@ -198,6 +214,12 @@ emit_oci() { # <dest> <arm>: index.json -> image index -> {image manifest, attes
   local dest="$1" l3=3 att=900
   [[ "$AB_SCENARIO" == fail_layer && "$2" == treatment ]] && l3=999
   [[ "$2" == treatment ]] && att=901
+  if [[ "$AB_SCENARIO" == no_layers ]]; then
+    mkdir -p "$dest/blobs/sha256"
+    printf '{"manifests":[{"digest":"sha256:%s"}]}\n' "$(hex 501)" >"$dest/index.json"
+    printf '{"layers":[]}\n' >"$dest/blobs/sha256/$(hex 501)"
+    return 0
+  fi
   mkdir -p "$dest/blobs/sha256"
   printf '{"schemaVersion":2,"manifests":[{"mediaType":"application/vnd.oci.image.index.v1+json","digest":"sha256:%s"}]}\n' \
     "$(hex 500)" >"$dest/index.json"
@@ -268,7 +290,7 @@ if [[ $# -eq 13 && "$1 $2 $3" == "buildx build --builder" \
     *) arm=treatment ;;
   esac
   [[ "${12}" == "type=oci,dest=$scratch/$arm,tar=false" ]] || { REASON="output"; refuse "$@"; }
-  [[ "${13}" == "$scratch/$arm-ctx/apps/web-platform" && -f "${13}/Dockerfile" ]] || { REASON="context"; refuse "$@"; }
+  [[ "${13}" == "$scratch/ctx/apps/web-platform" && -f "${13}/Dockerfile" ]] || { REASON="context"; refuse "$@"; }
   cred_check
   obs "build $arm"
   if [[ "$AB_SCENARIO" == long && "$arm" == control ]]; then
@@ -283,7 +305,16 @@ if [[ $# -eq 13 && "$1 $2 $3" == "buildx build --builder" \
 fi
 refuse "$@"
 DOCKERSTUB
-chmod +x "$T/bin/docker" "$T/bin/gh"
+REAL_TAR="$(command -v tar)" || { echo "harness: no tar" >&2; exit 2; }
+{
+  printf '#!/usr/bin/env bash\nREAL_TAR=%q\n' "$REAL_TAR"
+  cat <<'TARSTUB'
+# tar_fail: an UNGUARDED command fails with rc 2 (the INCONCLUSIVE code); the script must exit 3.
+if [[ "${AB_SCENARIO:-}" == tar_fail ]]; then echo "tar: This does not look like a tar archive" >&2; exit 2; fi
+exec "$REAL_TAR" "$@"
+TARSTUB
+} >"$T/bin/tar"
+chmod +x "$T/bin/docker" "$T/bin/gh" "$T/bin/tar"
 
 BASE_PATH="$PATH"
 STUB_PATH="$T/bin:$BASE_PATH"
@@ -300,8 +331,9 @@ new_case() { # <title>
   : >"$C/obs.log"; : >"$C/refusals.log"; : >"$C/state"
   echo "case $N: $1"
   # The stubs, not a real binary, must answer every call this case makes.
-  [[ "$(PATH="$STUB_PATH" command -v docker)" == "$T/bin/docker" && "$(PATH="$STUB_PATH" command -v gh)" == "$T/bin/gh" ]] \
-    || { echo "harness: docker/gh do not resolve to the stubs" >&2; exit 2; }
+  [[ "$(PATH="$STUB_PATH" command -v docker)" == "$T/bin/docker" && "$(PATH="$STUB_PATH" command -v gh)" == "$T/bin/gh" \
+     && "$(PATH="$STUB_PATH" command -v tar)" == "$T/bin/tar" ]] \
+    || { echo "harness: docker/gh/tar do not resolve to the stubs" >&2; exit 2; }
 }
 case_env() { # sets CASE_ENV: the `env` argv for this case (a function is never backgrounded:
   # `fn &` forks a subshell, so $! would be the subshell and a signal would miss the script)
@@ -310,14 +342,16 @@ case_env() { # sets CASE_ENV: the `env` argv for this case (a function is never 
     AB_OBS="$C/obs.log" AB_REFUSALS="$C/refusals.log" AB_STATE="$C/state"
     AB_SCENARIO="${SCEN:-pass}" AB_SCOPES="${SCOPES:-gist, read:org, read:packages, repo}"
     AB_LATEST="$LATEST" AB_PLAT="$PLAT" AB_DOCKER_HOST="$FIXTURE_HOST" AB_DOCKER_ROOT="$C/dockerroot"
-    AB_SCRATCH_PARENT="$C/scratchp" AB_BK_CONTROL="${BKC:-$BK_PIN}" AB_BK_TREATMENT="${BKT:-$BK_PIN}"
-    AB_FIFO="$C/started" AB_BLOCK="$C/block" "${EXTRA_ENV[@]}")
+    AB_SCRATCH_PARENT="$C/scratchp" AB_BK_CONTROL="${BKC:-$BK_PIN}" AB_BK_TREATMENT="${BKT:-$BK_ALT}"
+    AB_FIFO="$C/started" AB_BLOCK="$C/block" ${EXTRA_ENV[@]+"${EXTRA_ENV[@]}"})
 }
 EXTRA_ENV=()
+BASH_OPTS=()
 run_sut() { # <sut args...>; sets RC
   RC=0
   case_env
-  env "${CASE_ENV[@]}" timeout -k 5 60 bash "${SUT_OVERRIDE:-$SUT}" "$@" >"$C/out" 2>"$C/err" || RC=$?
+  env "${CASE_ENV[@]}" timeout -k 5 60 bash ${BASH_OPTS[@]+"${BASH_OPTS[@]}"} "${SUT_OVERRIDE:-$SUT}" "$@" \
+    >"$C/out" 2>"$C/err" || RC=$?
 }
 obs_count() { local n; n="$(grep -c -- "$1" "$C/obs.log")" || true; printf '%s' "${n:-0}"; }
 
@@ -340,12 +374,12 @@ assert_no_create() {
   check "zero buildx create calls" test "$(obs_count '^docker buildx create')" -eq 0
 }
 
-DF_ARGS=(--dockerfile-control origin/main --scratch "PLACEHOLDER")
-df_args() { DF_ARGS=(--dockerfile-control origin/main --scratch "$C/scratchp"); }
+BK_ARGS=()
+bk_args() { BK_ARGS=(--buildkit-control "$BK_PIN" --buildkit-treatment "$BK_ALT" --scratch "$C/scratchp"); }
 
 # --- 1. PASS -----------------------------------------------------------------------------------
-new_case "PASS (dockerfile axis): differing step ids, FROM and [internal] lines"
-SCEN=pass; df_args; run_sut "${DF_ARGS[@]}"
+new_case "PASS: differing step ids, FROM and [internal] lines"
+SCEN=pass; bk_args; run_sut "${BK_ARGS[@]}"
 check "exit 0 (got $RC)" test "$RC" -eq 0
 check "VERDICT: PASS printed inside a fenced block" \
   bash -c 'grep -qx "VERDICT: PASS" "$1" && grep -qx "\`\`\`text" "$1"' _ "$C/out"
@@ -357,8 +391,9 @@ check "layer lists printed (3 layers each, attestation skipped)" \
   bash -c 'grep -qx -- "-- control layers (3) --" "$1" && grep -qx -- "-- treatment layers (3) --" "$1"' _ "$C/out"
 check "scratch path printed at start" grep -q "^scratch: $C/scratchp/buildkit-cache-ab\." "$C/out"
 check "cache-from is the digest :latest resolved to" grep -qF "cache-from: ghcr.io/jikig-ai/soleur-web-platform@$LATEST" "$C/out"
-check "two builders, each on the HEAD workflow's BuildKit pin" \
-  test "$(grep -cE "^  > create buildkit-cache-ab-(control|treatment)-[0-9]+-[0-9]+ ${BK_PIN//./\\.}$" "$C/obs.log")" -eq 2
+check "control builder on the control image" grep -qE "^  > create buildkit-cache-ab-control-[0-9]+-[0-9]+ ${BK_PIN//./\\.}$" "$C/obs.log"
+check "treatment builder on the treatment image" grep -qE "^  > create buildkit-cache-ab-treatment-[0-9]+-[0-9]+ ${BK_ALT//./\\.}$" "$C/obs.log"
+check "exactly two builders created" test "$(obs_count '^docker buildx create')" -eq 2
 check "control builder removed before the treatment builder is created" \
   bash -c 'grep -E "^  > (create|rm) " "$1" | sed -E "s/ (buildkit-cache-ab-[a-z]+)-.*/ \1/" | tr "\n" " " | grep -qx "  > create buildkit-cache-ab-control   > rm buildkit-cache-ab-control   > create buildkit-cache-ab-treatment   > rm buildkit-cache-ab-treatment "' _ "$C/obs.log"
 check "every buildx rm ran while the scratch dir (DOCKER_CONFIG) still existed" \
@@ -371,49 +406,60 @@ check "gh scopes printed, token never" grep -q "^gh token scopes: gist, read:org
 check "cleanup ran exactly once" test "$(grep -c '^buildkit-cache-ab: cleanup$' "$C/err")" -eq 1
 assert_isolation
 
-new_case "PASS (buildkit axis): each arm on its own BuildKit image, HEAD context"
-SCEN=pass BKC="$BK_PIN" BKT="$BK_ALT"
-run_sut --buildkit-control "$BK_PIN" --buildkit-treatment "$BK_ALT" --scratch "$C/scratchp"
+new_case "PASS: registry-less and docker.io/ moby/buildkit images are accepted"
+BKC="moby/buildkit@sha256:$(hex 79)" BKT="docker.io/moby/buildkit:v0.0.2@sha256:$(hex 80)"
+SCEN=pass; run_sut --buildkit-control "$BKC" --buildkit-treatment "$BKT" --scratch "$C/scratchp"
 check "exit 0 (got $RC)" test "$RC" -eq 0
-check "control builder on the control image" grep -qE "^  > create buildkit-cache-ab-control-[0-9]+-[0-9]+ ${BK_PIN//./\\.}$" "$C/obs.log"
-check "treatment builder on the treatment image" grep -qE "^  > create buildkit-cache-ab-treatment-[0-9]+-[0-9]+ ${BK_ALT//./\\.}$" "$C/obs.log"
+check "VERDICT: PASS" grep -qx "VERDICT: PASS" "$C/out"
 assert_isolation
 unset BKC BKT
 
+new_case "PASS: a digest and byte counts holding 401 / 403 on the import vertex are not auth errors"
+SCEN=digest_401; bk_args; run_sut "${BK_ARGS[@]}"
+check "both arm logs carried the 401/403 digits (instrument)" test "$(obs_count '^  > digest_401 line emitted for ')" -eq 2
+check "exit 0 (got $RC)" test "$RC" -eq 0
+check "VERDICT: PASS" grep -qx "VERDICT: PASS" "$C/out"
+assert_isolation
+
 # --- 2. FAIL -----------------------------------------------------------------------------------
 new_case "FAIL: an npm install -g step not CACHED in the treatment"
-SCEN=fail_npm; df_args; run_sut "${DF_ARGS[@]}"
+SCEN=fail_npm; bk_args; run_sut "${BK_ARGS[@]}"
 check "exit 1 (got $RC)" test "$RC" -eq 1
 check "verdict names the CACHED difference" grep -q "^VERDICT: FAIL: CACHED sets differ" "$C/out"
 check "the npm -g reason is listed" grep -qF "treatment did not take every cli-tools 'RUN npm install -g' step (3) from cache" "$C/out"
 assert_isolation
 
 new_case "FAIL: equal CACHED sets, one layer digest differs"
-SCEN=fail_layer; df_args; run_sut "${DF_ARGS[@]}"
+SCEN=fail_layer; bk_args; run_sut "${BK_ARGS[@]}"
 check "exit 1 (got $RC)" test "$RC" -eq 1
 check "verdict is the layer difference only" \
   bash -c 'grep -qx "VERDICT: FAIL: layer digests differ" "$1" && ! grep -q "^  also:" "$1"' _ "$C/out"
+check "a one-line next step follows the FAIL verdict" \
+  grep -qx "next: keep the current BuildKit pin; do not rotate to the treatment image until the lists above match" "$C/out"
 assert_isolation
 
 # --- 3. INCONCLUSIVE ---------------------------------------------------------------------------
 new_case "INCONCLUSIVE: the control arm imported the cache and still missed it"
-SCEN=control_miss; df_args; run_sut "${DF_ARGS[@]}"
+SCEN=control_miss; bk_args; run_sut "${BK_ARGS[@]}"
 check "exit 2 (got $RC)" test "$RC" -eq 2
-check "exact INCONCLUSIVE message is the last stdout line" \
-  bash -c '[[ "$(tail -n 1 "$1")" == "INCONCLUSIVE: control arm missed ghcr :latest; the next release is cold regardless of this change; AC12 decides" ]]' _ "$C/out"
-check "no verdict block, no seeded-registry fallback" bash -c '! grep -qE "VERDICT|seed" "$1"' _ "$C/out"
+check "exact INCONCLUSIVE verdict, with its next step, is the last stdout line" \
+  bash -c '[[ "$(tail -n 1 "$1")" == "VERDICT: INCONCLUSIVE: the control arm imported ghcr :latest and still missed it; next: re-run; if it persists, keep the current pin and investigate the cache import" ]]' _ "$C/out"
+check "no PASS/FAIL verdict, no verdict block, no seeded-registry fallback" \
+  bash -c '! grep -qE "^VERDICT: (PASS|FAIL)|^\`\`\`text|seed" "$1"' _ "$C/out"
 check "the treatment arm never ran" test "$(obs_count '^docker buildx create')" -eq 1
 assert_isolation
 
 new_case "INCONCLUSIVE: the control build timed out (stub rc 124)"
-SCEN="timeout"; df_args; run_sut "${DF_ARGS[@]}"
+SCEN="timeout"; bk_args; run_sut "${BK_ARGS[@]}"
 check "exit 2 (got $RC)" test "$RC" -eq 2
-check "timeout named" grep -q "^INCONCLUSIVE: control arm timed out after 45m; AC12 decides$" "$C/out"
+check "timeout named, as a VERDICT line with a next step" \
+  grep -qx "VERDICT: INCONCLUSIVE: the control arm timed out after 45m; next: re-run; if it persists, keep the current pin and investigate the build" "$C/out"
+check "no plan-only AC reference in any output" bash -c '! grep -q "AC12" "$1" "$2"' _ "$C/out" "$C/err"
 assert_isolation
 
 # --- 4. exit 3 ---------------------------------------------------------------------------------
 new_case "exit 3: the gh token lacks read:packages"
-SCEN=pass SCOPES="gist, read:org, repo"; df_args; run_sut "${DF_ARGS[@]}"
+SCEN=pass SCOPES="gist, read:org, repo"; bk_args; run_sut "${BK_ARGS[@]}"
 check "exit 3 (got $RC)" test "$RC" -eq 3
 check "scopes printed with the refresh hint" \
   bash -c 'grep -q "^gh token scopes: gist, read:org, repo$" "$1" && grep -q "gh auth refresh -h github.com -s read:packages" "$2"' _ "$C/out" "$C/err"
@@ -421,25 +467,25 @@ assert_no_create; assert_isolation
 unset SCOPES
 
 new_case "exit 3: not enough free disk for 3x the :latest layers"
-SCEN=low_disk; df_args; run_sut "${DF_ARGS[@]}"
+SCEN=low_disk; bk_args; run_sut "${BK_ARGS[@]}"
 check "exit 3 (got $RC)" test "$RC" -eq 3
 check "both free-space numbers printed" grep -qE "^free space: scratch=[0-9]+ KiB, docker root=[0-9]+ KiB, needed=[0-9]+ KiB" "$C/out"
 assert_no_create; assert_isolation
 
 new_case "exit 3: docker buildx version fails"
-SCEN=bx_fail; df_args; run_sut "${DF_ARGS[@]}"
+SCEN=bx_fail; bk_args; run_sut "${BK_ARGS[@]}"
 check "exit 3 (got $RC)" test "$RC" -eq 3
 assert_no_create; assert_isolation
 
 new_case "exit 3: docker buildx version changes under the isolated DOCKER_CONFIG"
-SCEN=bx_drift; df_args; run_sut "${DF_ARGS[@]}"
+SCEN=bx_drift; bk_args; run_sut "${BK_ARGS[@]}"
 check "exit 3 (got $RC)" test "$RC" -eq 3
 check "drift named" grep -q "buildx version changed under the isolated DOCKER_CONFIG" "$C/err"
 assert_no_create; assert_isolation
 
 for ci_var in CI GITHUB_ACTIONS; do
   new_case "exit 3: $ci_var=true refuses before touching docker, gh or the disk"
-  SCEN=pass; EXTRA_ENV=("$ci_var=true"); df_args; run_sut "${DF_ARGS[@]}"
+  SCEN=pass; EXTRA_ENV=("$ci_var=true"); bk_args; run_sut "${BK_ARGS[@]}"
   EXTRA_ENV=()
   check "exit 3 (got $RC)" test "$RC" -eq 3
   check "zero docker/gh calls" test ! -s "$C/obs.log"
@@ -448,24 +494,61 @@ for ci_var in CI GITHUB_ACTIONS; do
 done
 
 new_case "exit 3: cache-import 401 when resolving :latest (preflight)"
-SCEN=preflight_401; df_args; run_sut "${DF_ARGS[@]}"
+SCEN=preflight_401; bk_args; run_sut "${BK_ARGS[@]}"
 check "exit 3 (got $RC)" test "$RC" -eq 3
 check "401 surfaced" grep -q "401 Unauthorized" "$C/err"
 assert_no_create; assert_isolation
 
 new_case "exit 3: cache-import 401 in the control build log (not INCONCLUSIVE)"
-SCEN=import_401; df_args; run_sut "${DF_ARGS[@]}"
+SCEN=import_401; bk_args; run_sut "${BK_ARGS[@]}"
 check "exit 3 (got $RC)" test "$RC" -eq 3
 check "import failure named" grep -q "cache import from ghcr.io/jikig-ai/soleur-web-platform failed" "$C/err"
 check "no INCONCLUSIVE line" bash -c '! grep -q INCONCLUSIVE "$1"' _ "$C/out"
 check "the treatment arm never ran" test "$(obs_count '^docker buildx create')" -eq 1
 assert_isolation
 
+new_case "exit 3: cache-import 403 Forbidden in the control build log"
+SCEN=import_403; bk_args; run_sut "${BK_ARGS[@]}"
+check "exit 3 (got $RC)" test "$RC" -eq 3
+check "import failure named" grep -q "cache import from ghcr.io/jikig-ai/soleur-web-platform failed" "$C/err"
+assert_isolation
+
 new_case "exit 3: the control log has no 'importing cache manifest from' line"
-SCEN=no_import; df_args; run_sut "${DF_ARGS[@]}"
+SCEN=no_import; bk_args; run_sut "${BK_ARGS[@]}"
 check "exit 3 (got $RC)" test "$RC" -eq 3
 check "missing import named" grep -q "has no 'importing cache manifest from" "$C/err"
 check "no INCONCLUSIVE line" bash -c '! grep -q INCONCLUSIVE "$1"' _ "$C/out"
+assert_isolation
+
+new_case "exit 3: an UNGUARDED command fails with rc 2 (tar), never INCONCLUSIVE"
+SCEN=tar_fail; bk_args; run_sut "${BK_ARGS[@]}"
+check "the tar stub really failed (instrument)" grep -q "tar: This does not look like a tar archive" "$C/err"
+check "exit 3, not tar's own 2 (got $RC)" test "$RC" -eq 3
+check "the ERR trap named the unexpected failure" grep -q "^buildkit-cache-ab: ERROR: unexpected failure (rc 2) at line [0-9]*: tar -x" "$C/err"
+check "cleanup ran exactly once" test "$(grep -c '^buildkit-cache-ab: cleanup$' "$C/err")" -eq 1
+check "no verdict line" bash -c '! grep -q "^VERDICT" "$1"' _ "$C/out"
+assert_no_create; assert_isolation
+
+new_case "exit 3: HEAD's cli-tools stage has no 'RUN npm install -g' step (measured nothing)"
+SCEN=pass; bk_args; SUT_OVERRIDE="$SUT_NONPM" run_sut "${BK_ARGS[@]}"
+check "exit 3 (got $RC)" test "$RC" -eq 3
+check "refusal named" grep -qF "has no 'RUN npm install -g' step in stage cli-tools: the A/B would measure nothing" "$C/err"
+assert_no_create; assert_isolation
+
+new_case "exit 3: the control arm's image has no layers (measured nothing)"
+SCEN=no_layers; bk_args; run_sut "${BK_ARGS[@]}"
+check "exit 3 (got $RC)" test "$RC" -eq 3
+check "refusal named" grep -qF "the control arm's image has no layers: the A/B would measure nothing" "$C/err"
+check "the treatment arm never ran" test "$(obs_count '^docker buildx create')" -eq 1
+check "no verdict line" bash -c '! grep -q "^VERDICT" "$1"' _ "$C/out"
+assert_isolation
+
+new_case "exit 3: refuses to run under xtrace (bash -x)"
+SCEN=pass; bk_args; BASH_OPTS=(-x); run_sut "${BK_ARGS[@]}"
+BASH_OPTS=()
+check "exit 3, inside the documented codes (got $RC)" test "$RC" -eq 3
+check "xtrace refusal named" grep -q "refusing to run under xtrace" "$C/err"
+check "zero docker/gh calls" test ! -s "$C/obs.log"
 assert_isolation
 
 # --- 6. INT and TERM on a long build, synchronised on a FIFO ----------------------------------
@@ -474,9 +557,9 @@ for sig in INT TERM; do
   want_rc=130; [[ "$sig" == TERM ]] && want_rc=143
   mkfifo "$C/started" "$C/block"
   exec 7<>"$C/started"          # read-write open never blocks; the stub's write lands here
-  SCEN=long; df_args; case_env
+  SCEN=long; bk_args; case_env
   set -m                        # own process group, SIGINT not ignored in the background job
-  env "${CASE_ENV[@]}" bash "$SUT" "${DF_ARGS[@]}" >"$C/out" 2>"$C/err" &
+  env "${CASE_ENV[@]}" bash "$SUT" "${BK_ARGS[@]}" >"$C/out" 2>"$C/err" &
   spid=$!
   set +m
   started=""
@@ -517,15 +600,24 @@ arg_case() { # <title> <args...>: exit 3, zero docker/gh calls
   check "usage printed" grep -q "^usage: buildkit-cache-ab.sh" "$C/err"
   assert_isolation
 }
-arg_case "both axes" --dockerfile-control origin/main --buildkit-control "$BK_PIN" --buildkit-treatment "$BK_ALT"
-arg_case "neither axis"
+arg_case "no images"
 arg_case "a BuildKit control without a treatment" --buildkit-control "$BK_PIN"
 arg_case "a BuildKit treatment without a control" --buildkit-treatment "$BK_ALT"
-arg_case "an unknown flag" --dockerfile-control origin/main --push
-arg_case "a flag without its value" --dockerfile-control
-arg_case "a relative --scratch parent" --dockerfile-control origin/main --scratch relative/dir
-arg_case "a RAM / synthetic-fs --scratch parent" --dockerfile-control origin/main --scratch /dev/shm
-arg_case "a --scratch parent with .." --dockerfile-control origin/main --scratch /var/../tmp
+arg_case "an unknown flag" --buildkit-control "$BK_PIN" --buildkit-treatment "$BK_ALT" --push
+arg_case "the removed Dockerfile axis" --buildkit-control "$BK_PIN" --buildkit-treatment "$BK_ALT" --dockerfile-control HEAD~1
+arg_case "a flag without its value" --buildkit-control
+arg_case "a relative --scratch parent" --buildkit-control "$BK_PIN" --buildkit-treatment "$BK_ALT" --scratch relative/dir
+arg_case "a RAM / synthetic-fs --scratch parent" --buildkit-control "$BK_PIN" --buildkit-treatment "$BK_ALT" --scratch /dev/shm
+arg_case "a --scratch parent with .." --buildkit-control "$BK_PIN" --buildkit-treatment "$BK_ALT" --scratch /var/../tmp
+
+new_case "--help documents the exit codes"
+SCEN=pass; run_sut --help
+check "exit 0 (got $RC)" test "$RC" -eq 0
+check "usage on stdout" grep -q "^usage: buildkit-cache-ab.sh --buildkit-control" "$C/out"
+check "exit codes 0/1/2/3 listed" \
+  grep -qx "exit codes: 0 PASS · 1 FAIL · 2 INCONCLUSIVE (re-run) · 3 preflight / environment / unexpected error" "$C/out"
+check "zero docker/gh calls" test ! -s "$C/obs.log"
+assert_isolation
 
 ref_case() { # <title> <expected stderr fragment> <args...>: exit 3, zero docker/gh calls
   local title="$1" frag="$2"; shift 2
@@ -536,10 +628,16 @@ ref_case() { # <title> <expected stderr fragment> <args...>: exit 3, zero docker
   check "reason named" grep -qF -- "$frag" "$C/err"
   assert_isolation
 }
-ref_case "a ref that names no commit" "does not resolve to a commit" --dockerfile-control no-such-ref
-ref_case "a control equal to HEAD" "is HEAD itself" --dockerfile-control HEAD
-ref_case "a BuildKit image without a digest" "must be digest-pinned" \
+ref_case "a BuildKit image without a digest" "digest-pinned" \
   --buildkit-control "moby/buildkit:v0.35.2" --buildkit-treatment "$BK_ALT"
+# The arm's buildkitd can ask the ghcr credential helper for the operator's token: only
+# moby/buildkit on docker.io / mirror.gcr.io / registry-less is accepted.
+ref_case "a BuildKit image on another registry (token exposure)" "must be moby/buildkit" \
+  --buildkit-control "$BK_PIN" --buildkit-treatment "ghcr.io/evil/buildkit:v0.35.2@sha256:$(hex 81)"
+ref_case "a non-moby image on an accepted registry" "must be moby/buildkit" \
+  --buildkit-control "mirror.gcr.io/evil/buildkit@sha256:$(hex 82)" --buildkit-treatment "$BK_ALT"
+ref_case "a look-alike registry host" "must be moby/buildkit" \
+  --buildkit-control "$BK_PIN" --buildkit-treatment "mirror.gcr.io.evil.example/moby/buildkit@sha256:$(hex 83)"
 ref_case "identical BuildKit images" "are the same image" --buildkit-control "$BK_PIN" --buildkit-treatment "$BK_PIN"
 
 # --- 8. Selector mutants: the stubs refuse them and the suite goes RED --------------------------
@@ -549,7 +647,7 @@ mutant_case() { # <title> <sed expression>
   new_case "mutant: $title"
   sed -E "$expr" "$SUT" >"$mut"
   check "mutant differs from the script (mutation applied)" bash -c '! cmp -s "$1" "$2"' _ "$SUT" "$mut"
-  SCEN=pass; df_args; SUT_OVERRIDE="$mut" run_sut "${DF_ARGS[@]}"
+  SCEN=pass; bk_args; SUT_OVERRIDE="$mut" run_sut "${BK_ARGS[@]}"
   check "mutant does not PASS (got $RC)" test "$RC" -ne 0
   check "the stub refused the mutant's argv" test -s "$C/refusals.log"
   assert_isolation allow-refusals
@@ -561,4 +659,11 @@ mutant_case "drop --cache-from" 's/ --cache-from "type=registry,ref=\$CACHE_REF"
 
 echo ""
 echo "=== Results: $PASS/$((PASS + FAIL)) passed, $FAIL failed ==="
+# Exact anti-vacuity floor (reported via printf, never via fail()): a skipped case, an early
+# return in a helper or a neutered check() changes the count and turns the suite RED.
+EXPECTED_ASSERTS=382
+if ((PASS + FAIL != EXPECTED_ASSERTS)); then
+  printf 'ANTI-VACUITY FLOOR TRIPPED: %d assertions ran, expected exactly %d\n' "$((PASS + FAIL))" "$EXPECTED_ASSERTS"
+  exit 1
+fi
 [[ "$FAIL" -eq 0 ]]
