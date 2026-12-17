@@ -1,6 +1,6 @@
 "use client";
 
-import { QUIET_WINDOW_CODE } from "@/lib/repo-connect-codes";
+import { GITHUB_IDENTITY_REQUIRED_CODE, QUIET_WINDOW_CODE } from "@/lib/repo-connect-codes";
 import { useState, useEffect, useRef, useCallback } from "react";
 import { useSearchParams } from "next/navigation";
 
@@ -175,7 +175,24 @@ export default function ConnectRepoPage() {
           body: JSON.stringify({ installationId: Number(installationId) }),
         });
         if (!installRes.ok) {
-          setState("interrupted");
+          // A caller with no verified GitHub identity must sign in with GitHub
+          // first; the install is refused until then (fail closed server-side).
+          const refusal: { code?: unknown } | null = await installRes
+            .json()
+            .catch(() => null);
+          if (refusal?.code === GITHUB_IDENTITY_REQUIRED_CODE) {
+            // The OAuth round trip returns to a bare /connect-repo, where the
+            // auto-detect effect re-finds the install. Drop a pending "Start
+            // Fresh" create so it neither blocks auto-detect nor fires later
+            // on an unrelated install callback.
+            try {
+              sessionStorage.removeItem("soleur_create_project");
+              sessionStorage.removeItem("soleur_create_flow");
+            } catch { /* sessionStorage unavailable */ }
+            setState("github_resolve");
+          } else {
+            setState("interrupted");
+          }
           return;
         }
 

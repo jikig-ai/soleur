@@ -716,6 +716,14 @@ Plan: `knowledge-base/project/plans/archive/20261210-221015-2026-12-07-feat-bast
 R1-R14, Ruled by CTO agent, 2026-12-07; F15 re-ruled 2026-12-09; the #13894 review's rulings A-H and R10, Ruled by CTO
 agent, 2026-12-10). Acts are in `bastion-host.md`, "The tunnel connector".
 
+**C-b flip note (2026-12-16, #12867):** C-b flips `var.tunnel_connector_holders` to `["web-2", "bastion"]`, updates
+`tunnel-connector-holders.lock` to `2`, adds `shutdown_before_deletion = true` on `hcloud_server.bastion` (#13894 CTO
+ruling G), and sets `Environment=TUNNEL_POST_QUANTUM=true` on `soleur-cloudflared.service` (binding CTO ruling
+2026-12-16, matching `web-2` #13770 so `connector_census` keeps `pqc_verdict=pq_strict` with `pq_connectors=2`). Status
+remains **adopting** until C-b's activation replace passes its after-read (census `ok 2` + `pq_strict`, `bastion-identity`
+`connector_id`, heartbeat `up`, and 10x sequential dials each of `ssh.`, `registry.`, and `deploy.`), when a follow-up
+docs PR flips this addendum to live/accepted.
+
 This addendum amends five things in the text above:
 
 - **Identity, not origin address.** The 2026-12-07 amendment's "Connector PR" bullet (in the 2026-12-01 addendum)
