@@ -2071,6 +2071,17 @@
 "id": "1mdu5fywiy7vj",
 "title": "Auth and data. Includes the member egress-audit read path (#9545 PR2, ADR-288 amendment 2026-10-26): the server-rendered Scope Grants audit page calls the get_egress_audit_window_summary RPC and the card hint calls the get_egress_audit_summary RPC, through the signed-in member's cookie client over workspace_egress_audit_rollup. Authenticated workspace members only (membership and jti-denylist checks in the function body); no member SELECT policy, no table grant, no HTTP route; best-effort minimum counts over a 24-hour, 7-day or 30-day window (default 30 days)"
 },
+"1mg8k50sc6cmo": {
+"technology": "HTTPS (REST + GraphQL)",
+"source": {
+"model": "platform.webapp.api"
+},
+"target": {
+"model": "github"
+},
+"id": "1mg8k50sc6cmo",
+"title": "Workstream tab: reads connected-repo issues (REST) + Project v2 board Status (GraphQL); AND writes issues — create / title / label-driven status / close-reopen — via the audited GitHub App-token client (ADR-109). The board is the canonical Status store (ADR-097); a status write is a label mutation that the board-status-sync workflow (github-internal) mirrors. owner/repo/installation resolve from the active workspace (ADR-044), never request input. ALSO Pages cert admin: the cron-gh-pages-cert-reissue routine (served by this container, event-triggered) does PUT /pages cname-toggle to re-order a bad_authz TLS cert via a least-privilege App token holding BOTH administration:write AND pages:write — PUT /pages requires both, proven empirically (pages-only 403, admin-only 403, both 204); GitHub's REST docs do not state it (ADR-125, #6698). AND the diagram-editor re-render: commits the .c4 source and the rendered model.likec4.json (Contents API) and fetches ONLY the regular-file LikeC4 source blobs of that commit's diagrams folder (Contents listing + Trees/Blobs API) to render in a private staging dir — the repo's likec4 config, symlinks and submodules are refused, never loaded, and the render does not read the workspace clone (ADR-050 amendment 2026-09-24). Dual-App separation (ADR-350, adopting): internal ops crons stay on soleur-ai (GITHUB_APP_*) while customer repository operations move to a separate least-privilege Customer GitHub App (CUSTOMER_GITHUB_APP_*, webhook /api/webhooks/github-customer; PEM isolated in soleur-github-app/prd; both audited by cron-github-app-drift-guard.ts)."
+},
 "1mm6t1krgeqjk": {
 "technology": "ACME",
 "source": {
@@ -2168,6 +2179,17 @@
 },
 "id": "1s27bdz1x9muo",
 "title": "cron-keyward-deploy-watch (ADR-341 Guard 2): hourly read-only fetch, on the committed dedicated account id, of the keyward script's modules, bindings, workers.dev state (on, previews off), custom domains (must be none) and the account workers.dev subdomain with KEYWARD_WATCH_CF_TOKEN; compared with main, drift or a blind read pages Sentry"
+},
+"1s9yigulqg8f6": {
+"technology": "curl -> Better Stack Logs (HTTPS)",
+"source": {
+"model": "platform.infra.bastion"
+},
+"target": {
+"model": "betterstack"
+},
+"id": "1s9yigulqg8f6",
+"title": "kernel marker: SOLEUR_HOST_KERNEL every 6 h, and (#12867 J-log) the jump login log: every soleur-jump login, failed login and new jump connection as SOLEUR_BASTION_JUMP within about a minute, to the bastion-only Logs source soleur-bastion-logs-prd (HTTPS POST, token baked 0600). source minted 2026-12-03 (2868384); TARGET state until the next owner-gated replace (#13157). Delivered 2026-12-04 (bastion-host-replace run 47296484060 at 85af3093c6, server 178955730, READY 09:19:54 UTC; 09:25 UTC delivery read returned fresh, kernel_state=observed, age_hours=0, uptime_s=76; #13554, #12867)"
 },
 "1sqwkvp8bvaqw": {
 "technology": "HTTPS/SSH",
@@ -2342,17 +2364,6 @@
 },
 "id": "1ylo1xvrn98z9",
 "title": "PHASE-1 FALLBACK since keyward slice B-2 (#13890, ADR-341 amendment 2026-12-14, B11): a reopen asks keyward first (gitDataStore -> cloudflare) and opens with the Doppler passphrase only when keyward exits non-zero, is killed, is absent or mismatches its pin, or the host is unenrolled (exit 19); slice C removes this path. Doppler is still a precondition of every reopen, not only its fallback: the unit runs the script under doppler run, so a Doppler outage at reboot fails the reopen even when keyward is healthy (slice C restructures this). The read itself is unchanged: GIT_DATA_LUKS_KEY on every boot (git-data-luks-reopen.service runs under doppler run, #8210) as well as at birth (where the enroll also pipes it once into keyward-host) and at the weekly gc, under the baked read-only prd_git_data service token, always with --only-secrets and --no-fallback (the fallback cache would write the passphrase to the root disk — ADR-198 amendment). This makes a Doppler read a STORE-AVAILABILITY dependency of every boot: the mapper is opened once per instance by cloud-init runcmd, so without this unit a reboot left /mnt without its backing device, silently (ADR-115's first normative blocker, cleared 2026-09-18). A failure at any phase is reported once, off-host, at level:fatal on stage luks_reopen. Since #9438 (ADR-283) the host also reads GIT_DATA_HOST_HEARTBEAT_URL from the same config at runtime, for its liveness feeder: cached on tmpfs after the first successful read, retried every tick while the secret is absent, and re-read after a rejected ping (never baked into user_data)"
-},
-"1znxrryemygiq": {
-"technology": "curl -> Better Stack Logs (HTTPS)",
-"source": {
-"model": "platform.infra.bastion"
-},
-"target": {
-"model": "betterstack"
-},
-"id": "1znxrryemygiq",
-"title": "kernel marker: SOLEUR_HOST_KERNEL every 6 h, and (#12867 J-log) the jump login log: every soleur-jump login, failed login and new jump connection as SOLEUR_BASTION_JUMP within about a minute, to the bastion-only Logs source soleur-bastion-logs-prd (HTTPS POST, token baked 0600). source minted 2026-12-03 (2868384); TARGET state until the next owner-gated replace (#13157)"
 },
 "20mxc9i97mhst": {
 "technology": "File I/O",
@@ -3549,17 +3560,6 @@
 "id": "3ppguetoti2i",
 "title": "Once the token exists (#12196), reads the one check-endpoint token (LEGAL_ACCEPTANCE_VERIFY_TOKEN, soleur/prd) per evaluation; the value never reaches argv or output"
 },
-"3q20kgm5yx0v": {
-"technology": "HTTPS (REST + GraphQL)",
-"source": {
-"model": "platform.webapp.api"
-},
-"target": {
-"model": "github"
-},
-"id": "3q20kgm5yx0v",
-"title": "Workstream tab: reads connected-repo issues (REST) + Project v2 board Status (GraphQL); AND writes issues — create / title / label-driven status / close-reopen — via the audited GitHub App-token client (ADR-109). The board is the canonical Status store (ADR-097); a status write is a label mutation that the board-status-sync workflow (github-internal) mirrors. owner/repo/installation resolve from the active workspace (ADR-044), never request input. ALSO Pages cert admin: the cron-gh-pages-cert-reissue routine (served by this container, event-triggered) does PUT /pages cname-toggle to re-order a bad_authz TLS cert via a least-privilege App token holding BOTH administration:write AND pages:write — PUT /pages requires both, proven empirically (pages-only 403, admin-only 403, both 204); GitHub's REST docs do not state it (ADR-125, #6698). AND the diagram-editor re-render: commits the .c4 source and the rendered model.likec4.json (Contents API) and fetches ONLY the regular-file LikeC4 source blobs of that commit's diagrams folder (Contents listing + Trees/Blobs API) to render in a private staging dir — the repo's likec4 config, symlinks and submodules are refused, never loaded, and the render does not read the workspace clone (ADR-050 amendment 2026-09-24)."
-},
 "3q854svtnsms8": {
 "technology": "HTTPS (GitHub release assets, classical TLS; integrity from the committed sha256)",
 "source": {
@@ -3916,17 +3916,6 @@
 "id": "giowg6p8w1jd",
 "title": "Reads worktree lease"
 },
-"gxkkp0qf6t0l": {
-"technology": "CLI (doppler run / scoped read-only service tokens: prd_workspaces_luks, prd_workspaces_luks_web, soleur-github-app)",
-"source": {
-"model": "doppler"
-},
-"target": {
-"model": "platform.infra.hetzner"
-},
-"id": "gxkkp0qf6t0l",
-"title": "Injects the web-host boot credential. The LUKS-at-rest passphrase (WORKSPACES_LUKS_KEY, ADR-119) is deliberately scoped to a DEDICATED prd_workspaces_luks config read by a read-only host token — NOT the shared soleur/prd config. Rationale is host-vs-CONTAINER, not host-vs-host (web-1 already carries full-prd, so there is no host blast radius left to buy): cloud-init runs `doppler secrets download --config prd` into the TMPENV that feeds `docker run --env-file`, so a key in shared prd would be readable via /proc/self/environ by the very agent code whose data it encrypts (CWE-522). The #6649 header-escrow R2 S3 creds (WORKSPACES_HEADER_R2_ACCESS_KEY_ID/_SECRET_ACCESS_KEY) + bucket name + endpoint are delivered via the SAME prd_workspaces_luks scoped read for web-1; never on the cutover's sudo argv. Web-class hosts born after #9397 read the separate prd_workspaces_luks_web config instead, so their token does not read web-1's escrow pair (the pre-split token still exists and still reads it until it is retired). Since #9123 the scoped read also runs on EVERY BOOT (workspaces-luks-reopen.service fetches WORKSPACES_LUKS_KEY via `doppler secrets get --plain --config prd_workspaces_luks` and pipes it to `cryptsetup luksOpen --key-file -`), which makes this Doppler read a STORE-AVAILABILITY dependency of every web-1 boot (and, once a fresh host has been converted to the guest-side LUKS path of ADR-263, of every boot of that host too) — the same trade #8210 accepted for git-data: a Doppler outage at boot leaves the mapper closed, the nofail boot proceeds degraded with docker held by RequiresMountsFor (site down, data-safe), and an exhausted restart ladder reports once, off-host, at level:fatal via op=workspaces-luks-drift (success is journald-only — an emit on the healthy path would page on every boot). SINCE #8609 (ADR-241 D10) the web host also reads a SECOND, ISOLATED project: the soleur-ai runtime App key (GITHUB_APP_PRIVATE_KEY) lives in the Doppler project soleur-github-app (config prd), NOT in soleur/prd, read by a DEDICATED read-only service token (web-host-github-app-read) that rides one conditional line (GITHUB_APP_DOPPLER_TOKEN) of the existing /etc/default/soleur-doppler-token render. ci-deploy.sh and the boot path download prd as before, then overlay exactly that one name from the isolated project, and only for a cosign-verified @sha256 image; the canary proves GitHub accepts the key (GET /app, slug soleur-ai) before promotion. A project, not a prd_* branch config, so no prd/prd_* reader can see the key; until the runbook's R6 evicts it, prd still holds the old key as the fallback. Sequence: infra-credential-tiers-8209.md, section Runtime App key (#8609). A FRESH web host (web-2) gets its own scoped read-only token for the separate prd_workspaces_luks_web config (doppler_service_token.workspaces_luks_fresh_boot_web, ADR-263 D4 as amended by D7; the superseded workspaces_luks_fresh_boot token, scoped to prd_workspaces_luks, is unreferenced and awaiting an acknowledged destroy) delivered in user_data and written to /etc/default/luks-monitor, never co-rotated with web-1's token (its rotation IS a host replacement). Like every prd_* branch-config token it resolves about 116 prd secrets, so the passphrase is isolated from the container env file but not from a holder of this token, and it cannot be revoked after first boot because the reopen unit reads it on every boot; containers are default-drop firewalled from the metadata endpoint, host-side docker-group users are root-equivalent. Since PR #9448 (Ref #9377, merged 2026-10-04) the key exists: a manual dispatch of apply-web-platform-infra.yml (now disabled_manually) created it and the escrow bucket at 14:35 UTC on 2026-10-04. The single-use escrow-create workflow that once planned against them is retired, so a create of the web-class passphrase (random_password.workspaces_luks_web) is refused by the apply HALT with no replacement route (#9372); the push-apply can still create the Doppler key copy, the config, the bucket and the name secrets, and a create there is not halted. The web-2 volume rebirth (#9372) was a dispatch-only, single-use workflow (web2-luks-rebirth.yml, run on 2026-10-06 and deleted 2026-10-12): it deleted web-2's plaintext volume (judged empty on a size bound) through the Hetzner API and replaced the host so the provisioner formats a raw volume LUKS at first boot. The two R2 credential names (the operator mint) were still absent that day, and the readiness preflight refuses a birth until they exist. A web-class host born after that reads its OWN WORKSPACES_LUKS_KEY from prd_workspaces_luks_web, defined independent of web-1's, so its token will no longer read web-1's passphrase; this is narrowed, not proven isolated (one Doppler project, one Terraform state, one provider token), and the pre-split token still reads web-1's passphrase until it is retired (ADR-263 addendum 2026-10-03)"
-},
 "husfmxpditxz": {
 "technology": "HTTPS + CF Access + HMAC-SHA256",
 "source": {
@@ -4077,6 +4066,17 @@
 },
 "id": "olj1xtpe9msz",
 "title": "Ships journald + host_metrics via Vector (arch derived from var.inngest_server_type: cpx22, amd64, by default; cax* is arm64) to Logs source 2457081 (the journald includes, on a host created from an image cut after PR #10975, the TLS terminator unit soleur-inngest-tls.service through the fail-open drop-list filter inngest_terminator_filter, which omits only three healthy-request line shapes). SECOND DELIVERY CHANNEL on this edge (the curl-direct phone-home): while Vector is down, inngest-boot-phone-home.sh POSTs an envelope {message, marker, stage, detail, host, dt (self-attested), shipper=cloud-init-phone-home} to the SAME source 2457081 independent of Vector — e.g. the probe's stage=inngest-server-probe-vector-down row, which carries the identical field row in `detail`; since #11526 the wrong-volume alert's predicate reads BOTH channels (journald leg OR shipper+stage envelope leg) -- SINCE #8054 the inngest-cutover-flip heartbeat on this edge (one JSON STRING per 30 s FSM tick via logger -t, on EVERY flag including terminal ones, carrying the journald _BOOT_ID envelope; Vector ships the message as a STRING and it is Better Stack's ingest-side parse that yields the .message.{flag,reason,guard,exit_code,start_ts} object the consumer selects on) is a SAFETY-CRITICAL INPUT to cutover-inngest.yml op=execute step 2.0 (E13 of inngest_execute_registry_gate: the newest same-boot heartbeat within 15 min is the freshness bridge that lets a <=90-min-old dark probe row authorize the pre-flight). A producer-side change to the FSM's emit shape (the flag key, pinned by inngest-cutover-flip.test.sh), the timer cadence, or the vector.toml allowlist for that tag is a change to the cutover's own gate, and a warehouse-side change to the ingest parse surfaces there as fsm_unreadable — read the github -> betterstack edge for the consumer. Also on this edge once delivered (#9927 item 2, ADR-282 addendum 2026-10-26; merged but inert on the host until the owner delivers the signed bundle that carries it, #11266): the plain-text (never JSON) marker SOLEUR_INNGEST_LUKS_KEY_PROBE verdict=<ok|fail_passphrase|fail_header|fail_key_absent|indeterminate> rc=<n> at=<step>, emitted (daily while healthy, hourly while not ok) by a bounded function inside inngest-cutover-flip.sh under the same tag plus a curl-direct phone-home copy; since #11527 the key-probe paging alert's predicate reads BOTH emitters (journald tag inngest-cutover-flip OR shipper=cloud-init-phone-home + stage=luks-key-probe envelope leg, fail-loud detail='' arm) per the ADR-218 dual-channel convention; verdict=fail_ pages and indeterminate never pages on its own (a dead-man absence alert is a planned follow-up, not shipped with this change). It asserts only that the key the host holds opens a keyslot of the header at probe time. Separately, this edge does NOT carry the user-serving application container's pino stream, which reaches the same source over the `hetzner -> betterstack` Vector edge instead; the two multiplex into one source and are distinguished only by host_name, so do not read this edge as accounting for the source's user-data-bearing content; token in soleur-inngest/prd (ADR-100 Phase-1 caveat resolved, #6197). Source 2457081 is NOT isolated to this node — the web hosts ship to the SAME source (see the hetzner edge), and the two are told apart only by the per-host host_name discriminator, which web-1 POISONED until 2026-09-19: web-1 wore this node's host_name=soleur-inngest-prd until its recreate cleared the stale label (#6616), and no longer does. The dedicated node's telemetry host (auto OS hostname) is soleur-inngest, which equals its hcloud_server.inngest name (inngest-host.tf) — NOT soleur-inngest-server-prd, which is a Better Stack heartbeat monitor name (inngest.tf), never a telemetry value. host_metrics rows on this edge are the bare Vector metric and carry the host in tags.host, not host_name (#9372: confirmed 2026-10-06 for the web hosts; this node runs the same vector.toml). ALSO on this edge once delivered (#12007, ADR-322 addendum 2026-11-08; the dedicated node receives the emitter only through the digest-pinned bootstrap OCI image, so the pin bump is the delivery event, held in #12386; the carrier per host class is the delivery matrix in the host-kernel section of runbooks/workspaces-luks-cutover-6604.md): the plain-text marker `SOLEUR_HOST_KERNEL v=1` (kernel, uptime, reboot-required and security-update fields), printed every 6 hours and once per boot by host-kernel-marker.sh under the fixed SyslogIdentifier host-kernel-marker through this same Vector path; identity is the Vector-stamped host_name plus the exact SYSLOG_IDENTIFIER plus _SYSTEMD_UNIT host-kernel-marker.service (a local process can forge the identifier, not the unit), never a self-declared host= (a journald-path row whose message contains host= is rejected), and the vector.toml allowlist must carry the tag or the row never ships. Until a first row lands this host is `unknown` in the cve-exposure skill, which is the honest rollout state"
+},
+"p7pp0wffu42k": {
+"technology": "CLI (doppler run / scoped read-only service tokens: prd_workspaces_luks, prd_workspaces_luks_web, soleur-github-app)",
+"source": {
+"model": "doppler"
+},
+"target": {
+"model": "platform.infra.hetzner"
+},
+"id": "p7pp0wffu42k",
+"title": "Injects the web-host boot credential. The LUKS-at-rest passphrase (WORKSPACES_LUKS_KEY, ADR-119) is deliberately scoped to a DEDICATED prd_workspaces_luks config read by a read-only host token — NOT the shared soleur/prd config. Rationale is host-vs-CONTAINER, not host-vs-host (web-1 already carries full-prd, so there is no host blast radius left to buy): cloud-init runs `doppler secrets download --config prd` into the TMPENV that feeds `docker run --env-file`, so a key in shared prd would be readable via /proc/self/environ by the very agent code whose data it encrypts (CWE-522). The #6649 header-escrow R2 S3 creds (WORKSPACES_HEADER_R2_ACCESS_KEY_ID/_SECRET_ACCESS_KEY) + bucket name + endpoint are delivered via the SAME prd_workspaces_luks scoped read for web-1; never on the cutover's sudo argv. Web-class hosts born after #9397 read the separate prd_workspaces_luks_web config instead, so their token does not read web-1's escrow pair (the pre-split token still exists and still reads it until it is retired). Since #9123 the scoped read also runs on EVERY BOOT (workspaces-luks-reopen.service fetches WORKSPACES_LUKS_KEY via `doppler secrets get --plain --config prd_workspaces_luks` and pipes it to `cryptsetup luksOpen --key-file -`), which makes this Doppler read a STORE-AVAILABILITY dependency of every web-1 boot (and, once a fresh host has been converted to the guest-side LUKS path of ADR-263, of every boot of that host too) — the same trade #8210 accepted for git-data: a Doppler outage at boot leaves the mapper closed, the nofail boot proceeds degraded with docker held by RequiresMountsFor (site down, data-safe), and an exhausted restart ladder reports once, off-host, at level:fatal via op=workspaces-luks-drift (success is journald-only — an emit on the healthy path would page on every boot). SINCE #8609 (ADR-241 D10) the web host also reads a SECOND, ISOLATED project: the soleur-ai runtime App key (GITHUB_APP_PRIVATE_KEY) lives in the Doppler project soleur-github-app (config prd), NOT in soleur/prd, read by a DEDICATED read-only service token (web-host-github-app-read) that rides one conditional line (GITHUB_APP_DOPPLER_TOKEN) of the existing /etc/default/soleur-doppler-token render. ci-deploy.sh and the boot path download prd as before, then overlay GITHUB_APP_PRIVATE_KEY (and, when provisioned under ADR-350, optional CUSTOMER_GITHUB_APP_PRIVATE_KEY for the dedicated least-privilege customer GitHub App) from the isolated project, and only for a cosign-verified @sha256 image; the canary proves GitHub accepts the key (GET /app, slug soleur-ai) before promotion. A project, not a prd_* branch config, so no prd/prd_* reader can see the key; until the runbook's R6 evicts it, prd still holds the old key as the fallback. Sequence: infra-credential-tiers-8209.md, section Runtime App key (#8609). A FRESH web host (web-2) gets its own scoped read-only token for the separate prd_workspaces_luks_web config (doppler_service_token.workspaces_luks_fresh_boot_web, ADR-263 D4 as amended by D7; the superseded workspaces_luks_fresh_boot token, scoped to prd_workspaces_luks, is unreferenced and awaiting an acknowledged destroy) delivered in user_data and written to /etc/default/luks-monitor, never co-rotated with web-1's token (its rotation IS a host replacement). Like every prd_* branch-config token it resolves about 116 prd secrets, so the passphrase is isolated from the container env file but not from a holder of this token, and it cannot be revoked after first boot because the reopen unit reads it on every boot; containers are default-drop firewalled from the metadata endpoint, host-side docker-group users are root-equivalent. Since PR #9448 (Ref #9377, merged 2026-10-04) the key exists: a manual dispatch of apply-web-platform-infra.yml (now disabled_manually) created it and the escrow bucket at 14:35 UTC on 2026-10-04. The single-use escrow-create workflow that once planned against them is retired, so a create of the web-class passphrase (random_password.workspaces_luks_web) is refused by the apply HALT with no replacement route (#9372); the push-apply can still create the Doppler key copy, the config, the bucket and the name secrets, and a create there is not halted. The web-2 volume rebirth (#9372) was a dispatch-only, single-use workflow (web2-luks-rebirth.yml, run on 2026-10-06 and deleted 2026-10-12): it deleted web-2's plaintext volume (judged empty on a size bound) through the Hetzner API and replaced the host so the provisioner formats a raw volume LUKS at first boot. The two R2 credential names (the operator mint) were still absent that day, and the readiness preflight refuses a birth until they exist. A web-class host born after that reads its OWN WORKSPACES_LUKS_KEY from prd_workspaces_luks_web, defined independent of web-1's, so its token will no longer read web-1's passphrase; this is narrowed, not proven isolated (one Doppler project, one Terraform state, one provider token), and the pre-split token still reads web-1's passphrase until it is retired (ADR-263 addendum 2026-10-03)"
 },
 "qa6sjef5jz50": {
 "source": {
@@ -8018,12 +8018,12 @@
 "relations": [
 "12uwtp6e65sao",
 "15jcg8gdjqck",
+"1mg8k50sc6cmo",
 "1sqwkvp8bvaqw",
 "21oqpwt1wvybl",
 "33oelk4lvl3u7",
 "38xgeqr75f8v9",
 "3mxkvx15xswfp",
-"3q20kgm5yx0v",
 "3q854svtnsms8",
 "mej2q3j6su6b"
 ],
@@ -8855,7 +8855,7 @@
 "parent": null,
 "relations": [
 "1eiqdhwmybug3",
-"1znxrryemygiq",
+"1s9yigulqg8f6",
 "21me4id9zxkr",
 "297phgcjd6fne",
 "2prv3rd7qvp6e",
@@ -9393,8 +9393,8 @@
 "relations": [
 "1x9puneosvswd",
 "1xrpzrr8q19ef",
-"gxkkp0qf6t0l",
-"oax1cqgrzstl"
+"oax1cqgrzstl",
+"p7pp0wffu42k"
 ],
 "color": "gray",
 "line": "dashed",
@@ -14680,8 +14680,8 @@
 "parent": null,
 "relations": [
 "12uwtp6e65sao",
+"1mg8k50sc6cmo",
 "21oqpwt1wvybl",
-"3q20kgm5yx0v",
 "mej2q3j6su6b"
 ],
 "color": "gray",
@@ -25012,8 +25012,8 @@
 "parent": null,
 "relations": [
 "12uwtp6e65sao",
-"21oqpwt1wvybl",
-"3q20kgm5yx0v"
+"1mg8k50sc6cmo",
+"21oqpwt1wvybl"
 ],
 "color": "gray",
 "line": "dashed",
@@ -26704,7 +26704,7 @@
 },
 "parent": null,
 "relations": [
-"gxkkp0qf6t0l"
+"p7pp0wffu42k"
 ],
 "color": "gray",
 "line": "dashed",
@@ -28439,7 +28439,7 @@
 },
 "parent": null,
 "relations": [
-"1znxrryemygiq",
+"1s9yigulqg8f6",
 "21me4id9zxkr"
 ],
 "color": "gray",
