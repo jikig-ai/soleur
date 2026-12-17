@@ -638,19 +638,19 @@ async function spawnRealChain(index, infra) {
   } catch (err) {
     try {
       hook?.stdio?.[3]?.destroy();
-    } catch {}
+    } catch { /* best-effort teardown */ }
     try {
       if (hook?.pid && hook.pid > 0) process.kill(-hook.pid, "SIGKILL");
-    } catch {}
+    } catch { /* best-effort teardown */ }
     try {
       hook?.kill("SIGKILL");
-    } catch {}
+    } catch { /* best-effort teardown */ }
     try {
       fwd?.kill("SIGKILL");
-    } catch {}
+    } catch { /* best-effort teardown */ }
     try {
       if (chainDir) rmSync(chainDir, { recursive: true, force: true });
-    } catch {}
+    } catch { /* best-effort teardown */ }
     throw err;
   }
 }
@@ -659,19 +659,19 @@ function disposeRealChain(handle) {
   activeChains.delete(handle.conversationId);
   try {
     handle.hook.stdio[3]?.destroy();
-  } catch {}
+  } catch { /* best-effort teardown */ }
   try {
     if (handle.hookPid > 0) process.kill(-handle.hookPid, "SIGKILL");
-  } catch {}
+  } catch { /* best-effort teardown */ }
   try {
     handle.hook.kill("SIGKILL");
-  } catch {}
+  } catch { /* best-effort teardown */ }
   try {
     handle.fwd.kill("SIGKILL");
-  } catch {}
+  } catch { /* best-effort teardown */ }
   try {
     rmSync(handle.chainDir, { recursive: true, force: true });
-  } catch {}
+  } catch { /* best-effort teardown */ }
 }
 
 function readMemoryPeakBytesFailClosed() {
@@ -800,7 +800,7 @@ async function main() {
     for (const c of [...activeChains.values()]) disposeRealChain(c);
     try {
       rmSync(EGRESS_CHAIN_ROOT, { recursive: true, force: true });
-    } catch {}
+    } catch { /* best-effort teardown */ }
     infra.gateway.close();
     infra.upstream.close();
   }
