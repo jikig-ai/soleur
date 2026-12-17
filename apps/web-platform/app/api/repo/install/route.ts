@@ -7,6 +7,11 @@ import { resolveActiveWorkspace } from "@/server/workspace-resolver";
 import { writeRepoColsToWorkspace } from "@/server/workspace-repo-mirror";
 import { verifiedUserId } from "@/server/request-auth";
 import { GITHUB_IDENTITY_REQUIRED_CODE } from "@/lib/repo-connect-codes";
+import {
+  decideInstallationWriteForWorkspace,
+  logRepoConnectRefusal,
+  repoAccessCheckUnavailable,
+} from "@/server/repo-connect-responses";
 import logger from "@/server/logger";
 
 /**
@@ -89,7 +94,7 @@ export async function POST(request: Request) {
     );
     return NextResponse.json(
       { error: verification.error },
-      { status: verification.status ?? 403 },
+      { status: verification.status },
     );
   }
 
@@ -131,15 +136,48 @@ export async function POST(request: Request) {
     );
   }
 
-  // Fail-closed: a silently-failed credential write (db error OR 0-row no-op) would
-  // leave the workspaces-only credential read (resolve_workspace_installation_id)
-  // unable to see the install — surface a 500 so the (idempotent) install retries.
+  // G1: on a workspace that already has a repository, writing the installation
+  // id completes a binding, so it passes the same binding authority as the
+  // setup route — `owned` with this very id, written only while repo_url is
+  // unchanged. Any other answer writes nothing: the connect page then goes to
+  // setup, which binds or explains the refusal. An inconclusive answer is a
+  // retryable 503. A workspace with no repository keeps today's write.
+  const decision = await decideInstallationWriteForWorkspace({
+    service: serviceClient,
+    workspaceId: activeWorkspaceId,
+    userId,
+    candidateInstallationId: body.installationId,
+    feature: "repo-install",
+    identity: resolution,
+  });
+  let match: { repo_url: string } | undefined;
+  switch (decision.kind) {
+    case "no-repo":
+      break;
+    case "write":
+      match = { repo_url: decision.repoUrl };
+      break;
+    case "refuse":
+      logRepoConnectRefusal({ route: "install", outcome: decision.outcome, userId });
+      return NextResponse.json({ ok: true });
+    case "indeterminate":
+      return repoAccessCheckUnavailable("install", decision.stage);
+    default: {
+      const unreachable: never = decision;
+      return unreachable;
+    }
+  }
+
+  // Fail-closed: a silently-failed credential write (db error OR 0-row no-op —
+  // including a repo_url changed since the check) would leave the
+  // workspaces-only credential read (resolve_workspace_installation_id) unable
+  // to see the install — surface a 500 so the (idempotent) install retries.
   try {
     await writeRepoColsToWorkspace(
       serviceClient,
       activeWorkspaceId,
       { github_installation_id: body.installationId },
-      { throwOnError: true },
+      match ? { throwOnError: true, match } : { throwOnError: true },
     );
   } catch (writeErr) {
     logger.error(

@@ -111,31 +111,19 @@ vi.mock("@/lib/supabase/server", () => ({
         return { insert: mockSupabaseInsert };
       }
       if (table === "workspaces") {
-        // ADR-044 PR-2: the degraded install fallback reads
-        // workspaces.select(github_installation_id).eq(id).maybeSingle(); the
-        // cloning-flip lock is .update().eq().neq().select().maybeSingle().
+        // The cloning-flip lock is .update().eq().neq().select().maybeSingle().
         return {
-          select: vi.fn().mockReturnValue({
-            eq: vi.fn().mockReturnValue({
-              maybeSingle: vi
-                .fn()
-                .mockResolvedValue({
-                  data: { github_installation_id: 42 },
-                  error: null,
-                }),
-            }),
-          }),
           update: mockSupabaseUpdate,
         };
       }
-      // "users" table — ADR-044 PR-2 reads only email + github_username; the
+      // "users" table — the route reads only email; the
       // solo readiness write (.update({workspace_status, health_snapshot}))
       // still targets users.
       return {
         select: vi.fn().mockReturnValue({
           eq: vi.fn().mockReturnValue({
             single: vi.fn().mockResolvedValue({
-              data: { email: "test@example.com", github_username: "tester" },
+              data: { email: "test@example.com" },
               error: null,
             }),
           }),
@@ -144,6 +132,24 @@ vi.mock("@/lib/supabase/server", () => ({
       };
     }),
   }),
+}));
+
+// The binding authority and the login read are covered by their own suites;
+// here the caller owns the repository so the health-scanner path is reached.
+vi.mock("@/server/github-login", () => ({
+  resolveGithubLoginForUser: vi.fn(async () => ({ ok: true, login: "synthetic-caller" })),
+}));
+vi.mock("@/server/reachable-installations", () => ({
+  resolveReachableInstallationIdsDetailed: vi.fn(async () => ({
+    ids: [42],
+    membershipIds: [],
+    membershipDegraded: false,
+    loginLookupDegraded: false,
+  })),
+  resolveOwningInstallationForRepoDetailed: vi.fn(async () => ({
+    outcome: "owned",
+    installId: 42,
+  })),
 }));
 
 vi.mock("@/lib/auth/validate-origin", () => ({
