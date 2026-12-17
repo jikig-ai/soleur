@@ -289,12 +289,12 @@ The classifier change and its unit tests land together. No later ADR slice.
 
 ## Acceptance Criteria
 
-- [ ] The replay helper accepts `() => Promise<void>`. Production passes `() => scenario(fn)`. Synthetic tests sit outside `describe.skipIf(!ENABLED)`, throw plain `{ code }` objects, and do not open the shared dev database. A 40P01 then success passes and logs `legal-acceptance scenario replay` and `40P01` once. Three 40P01 failures fail after three calls and two replay logs. A missing code, SQLSTATE 23505, and SQLSTATE 55P03 fail on that attempt with no replay.
-- [ ] The helper does not import `withTransientRetry` and it does not take the inner transaction handle.
-- [ ] F2 teardown timing is unchanged. `apps/web-platform/test/helpers/netns-egress-harness.mts` is not edited. An empty F2 gateway list fails the runtime test as `f2-gateway-never-delivered` and does not pass.
-- [ ] `sandbox-network-cache-verdict.ts` checks `f2-gateway-never-delivered` before teardown, only for arm F2, and only when that arm's gateway list is empty. A present line list that is not the single teardown CONNECT line stays `candidate:teardown`. Neither result exits 0.
-- [ ] The natural repair of treating an empty F2 list as `candidate:teardown` and exiting 0 does not pass. A unit fixture with F2 gateway `[]` is non-zero and names `f2-gateway-never-delivered`.
-- [ ] Frontmatter `closes` lists 13831 and 12978 only. Issue 12914 stays open. Pull request 14351 stays a draft. This plan does not edit ADR-278 or `apps/web-platform/server/sandbox-network-access.ts`.
+- [x] The replay helper accepts `() => Promise<void>`. Production passes `() => scenario(fn)`. Synthetic tests sit outside `describe.skipIf(!ENABLED)`, throw plain `{ code }` objects, and do not open the shared dev database. A 40P01 then success passes and logs `legal-acceptance scenario replay` and `40P01` once. Three 40P01 failures fail after three calls and two replay logs. A missing code, SQLSTATE 23505, and SQLSTATE 55P03 fail on that attempt with no replay.
+- [x] The helper does not import `withTransientRetry` and it does not take the inner transaction handle.
+- [x] F2 teardown timing is unchanged. `apps/web-platform/test/helpers/netns-egress-harness.mts` is not edited. An empty F2 gateway list fails the runtime test as `f2-gateway-never-delivered` and does not pass.
+- [x] `sandbox-network-cache-verdict.ts` checks `f2-gateway-never-delivered` before teardown, only for arm F2, and only when that arm's gateway list is empty. A present line list that is not the single teardown CONNECT line stays `candidate:teardown`. Neither result exits 0.
+- [x] The natural repair of treating an empty F2 list as `candidate:teardown` and exiting 0 does not pass. A unit fixture with F2 gateway `[]` is non-zero and names `f2-gateway-never-delivered`.
+- [x] Frontmatter `closes` lists 13831 and 12978 only. Issue 12914 stays open. Pull request 14351 stays a draft. This plan does not edit ADR-278 or `apps/web-platform/server/sandbox-network-access.ts`.
 
 ## Test Scenarios
 

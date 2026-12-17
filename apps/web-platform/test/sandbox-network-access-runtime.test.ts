@@ -251,6 +251,7 @@ describe.skipIf(!UNSHARE_OK)("MEASUREMENT: the SDK's routing after an allow (all
     expect(a).toMatchObject({ fStep1: true, fTornDown: true, fPortClosed: true });
     expect(MEASURED_BASELINE.reading, READING_MSG).toBe("CACHES");
     expect(hosts(a)).toEqual([...CACHES_MODEL.f2Hosts]);
+    expect(a.gateway, "f2-gateway-never-delivered").not.toEqual([]);
     expect(a.gateway.map((g) => g.line)).toEqual([...TEARDOWN_GATEWAY]); // only the pre-teardown one
     expect(net(a).length).toBe(2);
     expect(result(a, "f2-2")).toMatch(DEAD_FORWARDER);
