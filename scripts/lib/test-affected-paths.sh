@@ -749,6 +749,16 @@ AFFECTED_PLUGINS_SOLEUR_TEST_GIT_DATA_ROOT_KEY_STATE_ACCOUNT_TEST_SH_PATHS=(
   "plugins/soleur/test/git-data-root-key-state-account.test.sh"
   "scripts/lib/test-affected-paths.sh"  # THIS FILE
 )
+AFFECTED_PLUGINS_SOLEUR_TEST_R2_CLA_EVIDENCE_MOVE_TEST_SH_PATHS=(
+  "plugins/soleur/test/r2-cla-evidence-move.test.sh"
+  "scripts/r2-cla-evidence-move.sh"  # SUT: the #13199 P6 soleur-cla-evidence R2 move & provenance wrapper
+  "knowledge-base/engineering/operations/runbooks/r2-soleur-account-move-13199.md"  # real read: CE37 runbook parity
+  "apps/cla-evidence/freetsa/cacert.pem"  # real read: offline openssl ts -verify CA
+  "apps/cla-evidence/freetsa/tsa.crt"  # real read: offline openssl ts -verify TSA
+  "apps/cla-evidence/scripts/fixtures/manifest.jsonl"  # real read: CE18/CE19 committed FreeTSA fixture
+  "apps/cla-evidence/scripts/fixtures/response.tsr"  # real read: CE18/CE19 committed FreeTSA fixture
+  "scripts/lib/test-affected-paths.sh"  # THIS FILE
+)
 AFFECTED_PLUGINS_SOLEUR_TEST_R2_LUKS_HEADER_MOVE_TEST_SH_PATHS=(
   "plugins/soleur/test/r2-luks-header-move.test.sh"
   "scripts/r2-luks-header-move.sh"  # SUT: the #13199 P5 LUKS header move & restore-proof wrapper
@@ -908,6 +918,15 @@ AFFECTED_APPS_CLA_EVIDENCE_SCRIPTS__R2_SIGV4_CURL_TEST_SH_PATHS=(
 
 # apps/cla-evidence/scripts/bootstrap-r2-probe.test.sh (#9756) — executes the real infra/bootstrap.sh (named only
 # through a script-dir-relative cd, which no derivation channel reaches) with the helper and the two scripts it sources.
+AFFECTED_APPS_CLA_EVIDENCE_SCRIPTS_TIMESTAMP_TEST_SH_PATHS=(
+  "apps/cla-evidence/scripts/timestamp.test.sh"
+  ".github/workflows/cla-evidence-timestamp.yml"  # SUT: Guard 4 Build manifest regression tests
+  "apps/cla-evidence/freetsa/cacert.pem"  # real read: offline openssl ts -verify CA
+  "apps/cla-evidence/freetsa/tsa.crt"  # real read: offline openssl ts -verify TSA
+  "apps/cla-evidence/scripts/fixtures/manifest.jsonl"  # real read: TS17 committed FreeTSA fixture
+  "apps/cla-evidence/scripts/fixtures/response.tsr"  # real read: TS17 committed FreeTSA fixture
+  "scripts/lib/test-affected-paths.sh"  # THIS FILE
+)
 AFFECTED_APPS_CLA_EVIDENCE_SCRIPTS_BOOTSTRAP_R2_PROBE_TEST_SH_PATHS=(
   "apps/cla-evidence/infra/bootstrap.sh"
   "apps/cla-evidence/scripts/_r2-sigv4-curl.sh"
