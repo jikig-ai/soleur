@@ -1514,11 +1514,14 @@ if `main` changes `apps/cla-evidence` between Step 0 and H1, re-run the Rebase r
 
 5. File the dated, CLO-gated **T+30 legacy `soleur-cla-evidence` deletion issue** carrying the
    `<receipt: post-cutover date + 30 days>` placeholder, separate typed go `O-2`, fresh Soleur manifest proof,
-   zero active/threatened IP/DMCA/Art. 17 dispute or litigation hold (`L6-6`), direct CF REST Lock Rule
+   zero active/threatened IP/DMCA/Art. 17 dispute or litigation hold (`L6-6`), the SEC-1 reverse completeness
+   check (every legacy object present on Soleur under the 10-year Lock Rule, SHA-256 identical, before any
+   override; any miss keeps the legacy copy), direct CF REST Lock Rule
    `enabled=false` (never `gdpr-override.sh`), `KeyCount=0` verify, P7 cleanup of `scripts/r2-cla-evidence-move.sh`,
    `plugins/soleur/test/r2-cla-evidence-move.test.sh`, `apps/cla-evidence/infra/removed-legacy-tokens.tf`, and
    test-registry files (`scripts/lib/test-affected-paths.sh`, `scripts/suite-durations.tsv`,
-   `scripts/suite-shard-legs.tsv`), plus CLO L5 register closure.
+   `scripts/suite-shard-legs.tsv`), plus CLO L5 register closure. Filed as `#14317` (SEC-1 gate (e) added 2026-12-17); if it is
+   open, do not file another.
 
 #### Step 1: pre-copy legacy final timestamp and freeze monthly cron (`Operator-authorizes:` H1)
 

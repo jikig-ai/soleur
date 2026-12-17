@@ -62,3 +62,9 @@ Internal v1 counsel-review attestation under the ship Phase 5.5 gate (`brand_sur
 Any of the five triggers in `re_evaluation_triggers` above re-opens this review; any active/threatened dispute before T+30 (`L6-6`), any `L6b` public-access or integrity failure, or the next external French-counsel review bundle (`#7668` / Paid Customer #2 / first arms-length commercial account onboarding) escalates to external French legal counsel.
 
 *Recorded 2026-12-17 by `soleur:legal:clo` as the internal v1 counsel-review attestation for PR `#14284` (conditioned on merge; v1 internal attestation authority; not external legal counsel; operator retains an optional veto). Draft material for counsel review, not legal advice.*
+
+## Addendum — 2026-12-17 (#13199 P6, post-#14337 merge)
+
+CLO re-confirms (2026-12-17) that, after commit `00cb2cfca0` (on top of merge commit `54dd61367e`) brought in legal PR #14337 (`83cf0aa0c8`), the PR's remaining legal delta is only the GDPR §6 Cloudflare R2 DPA date (2026-03-19 → 2026-12-13), its own new `Last Updated` entry, the matching mirror, and the re-pinned `gdpr-policy` SHA. The PP §5.11, DPD §2.3(n) and GDPR §3.4 exception text and #14337's `Last Updated` entries are byte-identical to main, and `check-tc-document-sha.sh` exits 0.
+
+If PR #14284 merges on a day other than December 17, 2026, runbook Step 9 requires re-dating only this PR's own first GDPR `Last Updated` entry (and the mirror's header and first entry) to the merge day, re-pinning `gdpr-policy` and re-running `check-tc-document-sha.sh` before the PR is marked ready, with #14337's December 17 entry kept exactly as merged.
