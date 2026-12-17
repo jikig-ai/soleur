@@ -41,8 +41,10 @@
 #
 # Cloudflare's iam/permission_groups listing and member policies carry role-style
 # names ("Load Balancer", "Administrator Read Only"), so every roles name is also
-# classified in permission_groups with the same class (a CI check holds the two
-# in step), and a roles name is never reported stale there.
+# classified in permission_groups with the same class (ns_agree_check, a CI check
+# in the test, requires each roles name in permission_groups in its own class).
+# The listings carry only some of those copies, so a roles name is never
+# reported stale in permission_groups.
 #
 # Env: CF_AUDIT_TOKEN (needs Account API Tokens:Read, Account Settings:Read and
 #      read access to account members and user groups; keyward-admin passes the
@@ -58,6 +60,13 @@
 #       name included (never read as 0); 78 refused: shell tracing was on with
 #       CF_AUDIT_TOKEN set (#7797).
 set -euo pipefail
+# Exit 1 means "flagged holders" and only the flag verdict may give it: flagged is set right
+# before that exit, and any other status 1 (a shell-level abort such as an unbound variable,
+# or errexit on a failed command) leaves as 2, could not measure.
+flagged=""
+# shellcheck disable=SC2329  # invoked by the EXIT trap
+on_exit() { local s=$?; if [[ "$s" -eq 1 && -z "$flagged" ]]; then exit 2; fi; }
+trap on_exit EXIT
 case "$-" in
   *x*)
     if [ -n "${CF_AUDIT_TOKEN:+x}" ]; then
@@ -69,8 +78,8 @@ esac
 
 # Every failure exits 2, never 1: keyward-admin reads 1 as "flagged holders". errexit
 # is off inside $(...) and on the left of ||, so every step there ends in || die or
-# an explicit return.
-die() { printf 'custody-audit: %s\n' "$*" >&2; exit 2; }
+# an explicit return; the EXIT trap above maps any 1 that is not the flag verdict to 2.
+die() { printf 'custody-audit: %s\n' "$*" >&2 || :; exit 2; }
 
 # Fixture mode is decided once: the same flag selects the fixture listings and names.json.
 FIXTURE="${KEYWARD_AUDIT_FIXTURE_DIR:-}"
@@ -298,8 +307,8 @@ report="$(printf '%s\n%s\n%s\n%s\n%s\n%s\n' "$tokens" "$members" "$groups" "$tpg
       | ($tl + $ml + $gl) as $lines
       | ([$lines[] | select(startswith("FLAG "))] | length) as $flags
       # Stale: classified permission-group names that no listing and no holder carries. A roles
-      # name is classified in permission_groups too, for role-style policy names, and is not
-      # expected in a listing: it is never stale there.
+      # name is classified in permission_groups too, for role-style policy names; the listings
+      # carry only some of those copies, so a roles name is never stale there.
       | (([$pgC, $pgS | keys[]] | unique) - ([$seen[] | select(.ns == "permission_groups") | .name] | unique)
           - ([$rlC, $rlS | keys[]] | unique)) as $stale
       | {verdict: (if $flags > 0 then "flag" else "clean" end), lines: $lines, flags: $flags, stale: $stale,
@@ -318,9 +327,9 @@ case "$v" in
     ;;
   *)
     msg="$(jq -er '(.failed[] | "custody-audit: partial report (listing \(.) unreadable: see the custody-audit line above)"),
-      (if (.failed | length) > 0 then "custody-audit: a refusal there (error 9109, or HTTP 403) means the audit token lacks a read scope: tokens/permission_groups needs Account API Tokens Read and iam/permission_groups needs Account Settings Read. The deploy token minted from the keyward-mint.js SHAPES deploy shape carries both: re-mint it from there (README, Deploy token lifecycle). Any other failure: re-run the audit" else empty end),
+      (if (.failed | length) > 0 then "custody-audit: a refusal there (error 9109, or HTTP 403) means the deploy token lacks the read group that listing needs (Account API Tokens Read for tokens/permission_groups, Account Settings Read for iam/permission_groups); re-minting the same shape gives the same refusal: the fix is a keyward-mint.js deploy-group change in its own PR (README, Custody names, Recovery cycle). A response-shape failure (result_info or a page count) is a code fix in bin/keyward-custody-audit.sh, not a classification PR; any other failure: re-run the audit once" else empty end),
       .unknown[],
-      (if (.unknown | length) > 0 then "custody-audit: add each name to custody (no research needed), or to safe only with a cited Cloudflare source (ADR-341 amendment 2026-12-17). A name held by a source not marked (allowed) will flag that holder once classified custody (exit 1): narrow it or name the member in custodians first (README, Custody)" else empty end),
+      (if (.unknown | length) > 0 then "custody-audit: add each name to custody (no research needed), or to safe only with a cited Cloudflare source (ADR-341 amendment 2026-12-17). A name held by a source not marked (allowed) will flag that holder once classified custody (exit 1): narrow or remove that holder first; name a member in custodians only if they are a real KEK custodian (README, Custody)" else empty end),
       "custody-audit: no holder verdict rendered"' <<<"$report")" \
       || die "could not render the unclassified-name report"
     printf '%s\n' "$msg" >&2 || die "could not write the report"
@@ -328,6 +337,6 @@ case "$v" in
 esac
 case "$v" in
   clean) exit 0 ;;
-  flag) exit 1 ;;
+  flag) flagged=1; exit 1 ;;
   *) exit 2 ;;
 esac

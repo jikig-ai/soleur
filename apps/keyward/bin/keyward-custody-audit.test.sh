@@ -92,13 +92,17 @@ READER="$(mem m-ro ro@example.test 'Analytics')"
 DEPLOY="$(tok deploy1 active 'Workers Scripts Write' 'Workers Routes Write')"
 WATCH="$(tok watch1 active 'Workers Scripts Read')"
 
-# Instrument: case_ itself decides. One row that must pass (every check branch armed) and two
-# that must fail (a wrong want-rc; a forbidden substring present) move the counters by 1 and 2.
+# Instrument: case_ itself decides. One row that must pass (every check branch armed) and five
+# that must fail, one per branch (a wrong want-rc; a missing substring; a missing ALSO line; a
+# forbidden substring present; a GLOB that does not match), move the counters by 1 and 5.
 p0=$pass f0=$fail
 ALSO="scanned " NOT="FLAG " GLOB='*flags=0*' case_ selftest-case-pass 0 "flags=0" "[$DEPLOY,$WATCH]" "[$OWNER,$READER]" "m-owner"
 case_ selftest-case-fail-rc 1 "flags=0" "[$DEPLOY,$WATCH]" "[$OWNER,$READER]" "m-owner" >/dev/null
+case_ selftest-case-fail-sub 0 "Zz absent substring" "[$DEPLOY,$WATCH]" "[$OWNER,$READER]" "m-owner" >/dev/null
+ALSO=$'scanned \nZz absent line' case_ selftest-case-fail-also 0 "flags=0" "[$DEPLOY,$WATCH]" "[$OWNER,$READER]" "m-owner" >/dev/null
 NOT="flags=0" case_ selftest-case-fail-not 0 "scanned " "[$DEPLOY,$WATCH]" "[$OWNER,$READER]" "m-owner" >/dev/null
-if [[ $((pass - p0)) -ne 1 || $((fail - f0)) -ne 2 ]]; then printf 'instrument broken: case_ moved pass by %s, fail by %s\n' "$((pass - p0))" "$((fail - f0))"; exit 1; fi
+GLOB='*flags=0*Zz absent*' case_ selftest-case-fail-glob 0 "flags=0" "[$DEPLOY,$WATCH]" "[$OWNER,$READER]" "m-owner" >/dev/null
+if [[ $((pass - p0)) -ne 1 || $((fail - f0)) -ne 5 ]]; then printf 'instrument broken: case_ moved pass by %s, fail by %s\n' "$((pass - p0))" "$((fail - f0))"; exit 1; fi
 pass=$p0
 fail=$f0
 
@@ -173,6 +177,12 @@ case_ deny-effect-token-not-flagged 0 "flags=0" "[$DEPLOY,$DENY_TOK]" "[$OWNER]"
 # A policy is deny only when every field present says deny: effect allow beside access deny is allow.
 MIXED_TOK="$(jq -nc '{id:"ci15", name:"mixed", status:"active", policies:[{effect:"allow", access:"deny", permission_groups:[{id:"g", name:"Workers Scripts Write"}]}]}')"
 case_ effect-allow-access-deny-token-flagged 1 'FLAG token "ci15" ("mixed"): Workers Scripts Write' "[$DEPLOY,$MIXED_TOK]" "[$OWNER]" "m-owner"
+# A policy with neither effect nor access is allow, never deny (all() over no field is true).
+NOEFF_TOK="$(jq -nc '{id:"ci16", name:"noeffect", status:"active", policies:[{permission_groups:[{id:"g", name:"Workers Scripts Write"}]}]}')"
+case_ no-effect-no-access-token-flagged 1 'FLAG token "ci16" ("noeffect"): Workers Scripts Write' "[$DEPLOY,$NOEFF_TOK]" "[$OWNER]" "m-owner"
+# The deny word is read case-insensitively: an upper-case DENY is deny.
+UDENY_TOK="$(jq -nc '{id:"ci17", name:"udeny", status:"active", policies:[{effect:"DENY", permission_groups:[{id:"g", name:"Workers Scripts Write"}]}]}')"
+NOT='FLAG token "ci17"' case_ upper-case-deny-token-not-flagged 0 "flags=0" "[$DEPLOY,$UDENY_TOK]" "[$OWNER]" "m-owner"
 # Ids and emails are rendered with tojson: a newline in an email cannot forge a summary line.
 # The escaped form (a literal backslash-n) is present only when the email is rendered with tojson.
 ALSO='FLAG member "m-nl" ("x@y\nscanned tokens=9"): Administrator' \
@@ -256,6 +266,7 @@ TPG='[{"id":"a1","name":"Workers Scripts Write"},{"id":"a2","name":"Workers Scri
   case_ one-name-listed-twice-under-two-ids 0 "flags=0" "[$DEPLOY]" "[$OWNER]" "m-owner"
 case_ non-ascii-unknown-marked 2 '(non-ASCII)' "[$DEPLOY,$(tok na1 active $'Workers Scripts Write\xe2\x80\x8b')]" "[$OWNER]" "m-owner"
 case_ control-char-unknown-marked 2 'unclassified permission_groups name "Zz Ctl\u0001Write" (seen in: token:"na2") (non-ASCII)' "[$DEPLOY,$(tok na2 active $'Zz Ctl\x01Write')]" "[$OWNER]" "m-owner"
+case_ del-char-unknown-marked 2 '(seen in: token:"na3") (non-ASCII)' "[$DEPLOY,$(tok na3 active $'Zz Del\x7fWrite')]" "[$OWNER]" "m-owner"
 
 # --- the two name listings must be readable: else a partial report and exit 2 --------
 PARTIAL_T="custody-audit: partial report (listing tokens/permission_groups unreadable"
@@ -287,6 +298,9 @@ NAMES_JSON="$SMALL" NOT=$'stale\nscanned ' \
 # A roles name copied into permission_groups (RV2) is in no listing by design: never stale.
 NAMES_JSON="$(jq -c '.permission_groups.custody -= ["Zz Stale Write"] | .permission_groups.custody += ["Super Administrator - All Privileges"]' <<<"$SMALL")" \
   NOT="stale permission_groups:" case_ role-copy-in-permission-groups-not-stale 0 "flags=0 stale=0" "[$DEPLOY,$WATCH]" "[$OWNER,$READER]" "m-owner"
+# The same for a safe role: Analytics copied into permission_groups.safe, in no listing, is not stale.
+NAMES_JSON="$(jq -c '.permission_groups.custody -= ["Zz Stale Write"] | .permission_groups.safe = (.permission_groups.safe + ["Analytics"] | sort)' <<<"$SMALL")" \
+  NOT="stale permission_groups:" case_ safe-role-copy-in-permission-groups-not-stale 0 "flags=0 stale=0" "[$DEPLOY,$WATCH]" "[$OWNER,$READER]" "m-owner"
 
 # --- a fixture run never holds a live credential --------------------------------------
 rc=0; out="$(CF_AUDIT_TOKEN=tok-secret CF_ACCOUNT_ID=$ACCT KEYWARD_ALLOW_TOKEN_IDS=deploy1 KEYWARD_CUSTODIANS_FILE="$T/clean/custodians" \
@@ -326,59 +340,421 @@ canon_check() {
   jq -e 'all((.permission_groups, .roles)[][]; test("^[ -~]+$") and (test("^ | $") | not))' "$f" >/dev/null 2>&1 \
     || { echo "a name holds a character outside printable ASCII, or a leading or trailing space"; return 1; }
 }
-# The custody floor (Guard 3). Adding a floor name edits this array and FLOOR_COUNT (and EXPECTED
-# if a row is added). A rename of a floor group adds the new name to custody in the file and
-# swaps it in here in the same PR; a floor name is never pruned for being stale. The ADR-341
-# amendment 2026-12-17 records that Cloudflare publishes no Durable Object storage group.
+# The custody floor (Guard 3): every custody name in both namespaces, one "<namespace>|<name>" pair
+# per line, sorted (LC_ALL=C), a snapshot of the committed file. Any custody-to-safe move or custody
+# removal fails CI unless this array (and FLOOR_COUNT) changes in the same PR. A new custody name
+# needs no edit here (the floor is a subset check); add it in the same PR to keep it pinned. A
+# rename of a floor group adds the new name to custody in the file and swaps it in here; a floor
+# name is never pruned for being stale. The ADR-341 amendment 2026-12-17 records that Cloudflare
+# publishes no Durable Object storage group.
 FLOOR=(
-  "permission_groups|Workers Scripts Write" "permission_groups|Workers Editor" "permission_groups|Workers Admin"
-  "permission_groups|Account API Tokens Write" "permission_groups|Account Settings Write" "permission_groups|Pages Write"
-  "permission_groups|Workers Tail Read" "permission_groups|Workers Observability Write" "permission_groups|Observability Write"
-  "permission_groups|Logs Write" "permission_groups|Zone Write" "permission_groups|DNS Write"
-  "permission_groups|Workers Routes Write" "permission_groups|Snippets Write" "permission_groups|Administrator"
-  "permission_groups|Super Administrator - All Privileges" "permission_groups|Domain Administrator"
-  "roles|Super Administrator - All Privileges" "roles|Administrator" "roles|Workers Editor"
-  "permission_groups|Logs Read" "permission_groups|Workers Observability Read" "permission_groups|Zone Observability Read"
-  "permission_groups|API Tokens Write" "permission_groups|User API Tokens Write" "permission_groups|Memberships Write"
-  "permission_groups|Workers KV Storage Write" "permission_groups|Workers R2 Storage Write" "permission_groups|D1 Write"
-  "roles|Cloudflare Workers Admin" "roles|Developer Platform Admin" "roles|Developer Platform Editor"
+  "permission_groups|AI Gateway Edit"
+  "permission_groups|AI Gateway Read"
+  "permission_groups|AI Gateway Run"
+  "permission_groups|API Gateway"
+  "permission_groups|API Token Provisioning"
+  "permission_groups|API Tokens Write"
+  "permission_groups|Access: Apps Revoke"
+  "permission_groups|Access: Apps Write"
+  "permission_groups|Access: Apps and Policies Revoke"
+  "permission_groups|Access: Apps and Policies Write"
+  "permission_groups|Access: Audit Logs Read"
+  "permission_groups|Access: Custom Pages Write"
+  "permission_groups|Access: Device Posture Write"
+  "permission_groups|Access: Groups Write"
+  "permission_groups|Access: Identity Providers Write"
+  "permission_groups|Access: Keys Write"
+  "permission_groups|Access: Mutual TLS Certificates Write"
+  "permission_groups|Access: Organizations Revoke"
+  "permission_groups|Access: Organizations Write"
+  "permission_groups|Access: Organizations, Identity Providers, and Groups Revoke"
+  "permission_groups|Access: Organizations, Identity Providers, and Groups Write"
+  "permission_groups|Access: Policies Write"
+  "permission_groups|Access: Policy Test Write"
+  "permission_groups|Access: Population Write"
+  "permission_groups|Access: SCIM Logs Read"
+  "permission_groups|Access: SSH Auditing Write"
+  "permission_groups|Access: Service Tokens Write"
+  "permission_groups|Access: Tags Write"
+  "permission_groups|Access: Users Read"
+  "permission_groups|Access: Users Write"
+  "permission_groups|Account API Gateway Write"
+  "permission_groups|Account API Tokens Write"
+  "permission_groups|Account Custom Pages Write"
+  "permission_groups|Account Firewall Access Rules Write"
+  "permission_groups|Account Rule Lists Write"
+  "permission_groups|Account Rulesets Write"
+  "permission_groups|Account Security Center Insights Write"
+  "permission_groups|Account Settings Write"
+  "permission_groups|Account WAF Write"
+  "permission_groups|Account: SSL and Certificates Write"
+  "permission_groups|Address Maps Write"
+  "permission_groups|Administrator"
+  "permission_groups|Administrator Read Only"
+  "permission_groups|Apps Write"
+  "permission_groups|Audit Logs Viewer"
+  "permission_groups|Billing Write"
+  "permission_groups|Bot Management (Account-Wide)"
+  "permission_groups|Bot Management Feedback Write"
+  "permission_groups|Bot Management Write"
+  "permission_groups|Brand Protection"
+  "permission_groups|Cache Purge"
+  "permission_groups|Cache Settings Write"
+  "permission_groups|China Network Steering Write"
+  "permission_groups|Cloud Connector Write"
+  "permission_groups|Cloud Email Security: Read"
+  "permission_groups|Cloud Email Security: Write"
+  "permission_groups|Cloudchamber Admin"
+  "permission_groups|Cloudchamber Admin Read Only"
+  "permission_groups|Cloudchamber Read"
+  "permission_groups|Cloudchamber Write"
+  "permission_groups|Cloudflare Access"
+  "permission_groups|Cloudflare CASB"
+  "permission_groups|Cloudflare CASB Write"
+  "permission_groups|Cloudflare DEX"
+  "permission_groups|Cloudflare DEX Write"
+  "permission_groups|Cloudflare Gateway"
+  "permission_groups|Cloudflare Images"
+  "permission_groups|Cloudflare One Connector: WARP Read"
+  "permission_groups|Cloudflare One Connector: WARP Write"
+  "permission_groups|Cloudflare One Connector: cloudflared Read"
+  "permission_groups|Cloudflare One Connector: cloudflared Write"
+  "permission_groups|Cloudflare One Connectors Read"
+  "permission_groups|Cloudflare One Connectors Write"
+  "permission_groups|Cloudflare One Networks Write"
+  "permission_groups|Cloudflare Pages"
+  "permission_groups|Cloudflare R2 Admin"
+  "permission_groups|Cloudflare R2 Read"
+  "permission_groups|Cloudflare Stream"
+  "permission_groups|Cloudflare Tunnel Read"
+  "permission_groups|Cloudflare Tunnel Write"
+  "permission_groups|Cloudflare Workers Admin"
+  "permission_groups|Cloudflare Zero Trust"
+  "permission_groups|Cloudflare Zero Trust PII"
+  "permission_groups|Cloudflare Zero Trust Read Only"
+  "permission_groups|Cloudflare Zero Trust Reporting"
+  "permission_groups|Cloudflare Zero Trust Secure DNS Locations Write"
+  "permission_groups|Cloudforce One Admin"
+  "permission_groups|Cloudforce One Write"
+  "permission_groups|Config Settings Write"
+  "permission_groups|Connectivity Directory Admin"
+  "permission_groups|Connectivity Directory Bind"
+  "permission_groups|Connectivity Directory Read"
+  "permission_groups|Constellation Write"
+  "permission_groups|Containers Read"
+  "permission_groups|Containers Write"
+  "permission_groups|Custom Errors Write"
+  "permission_groups|Custom Pages Write"
+  "permission_groups|D1 Read"
+  "permission_groups|D1 Write"
+  "permission_groups|DDoS Botnet Feed Write"
+  "permission_groups|DDoS Protection Write"
+  "permission_groups|DNS"
+  "permission_groups|DNS Firewall Write"
+  "permission_groups|DNS Write"
+  "permission_groups|Developer Platform Admin"
+  "permission_groups|Developer Platform Editor"
+  "permission_groups|Domain API Gateway Write"
+  "permission_groups|Domain Administrator"
+  "permission_groups|Domain Administrator Read Only"
+  "permission_groups|Domain DNS"
+  "permission_groups|Domain Page Shield Write"
+  "permission_groups|Dynamic URL Redirects Write"
+  "permission_groups|Email Configuration Admin"
+  "permission_groups|Email Integration Admin"
+  "permission_groups|Email Routing Addresses Write"
+  "permission_groups|Email Routing Rules Write"
+  "permission_groups|Email Security Analyst"
+  "permission_groups|Email Security DMARC Reports Write"
+  "permission_groups|Email Security Policy Admin"
+  "permission_groups|Email Security Read only"
+  "permission_groups|Email Security Reporting"
+  "permission_groups|Firewall"
+  "permission_groups|Firewall Services Write"
+  "permission_groups|HTTP Applications"
+  "permission_groups|HTTP DDoS Managed Ruleset Write"
+  "permission_groups|Health Checks Write"
+  "permission_groups|Hyperdrive Admin"
+  "permission_groups|Hyperdrive Read"
+  "permission_groups|Hyperdrive Read only"
+  "permission_groups|Hyperdrive Write"
+  "permission_groups|IOT Write"
+  "permission_groups|IP Prefixes: BGP On Demand Write"
+  "permission_groups|IP Prefixes: Write"
+  "permission_groups|Images Read"
+  "permission_groups|Images Write"
+  "permission_groups|Individual Workers Admin"
+  "permission_groups|Individual Workers Editor"
+  "permission_groups|Integration Write"
+  "permission_groups|Intel Write"
+  "permission_groups|L4 DDoS Managed Ruleset Write"
+  "permission_groups|Load Balancer"
+  "permission_groups|Load Balancers Write"
+  "permission_groups|Load Balancing: Monitors and Pools Write"
+  "permission_groups|Log Share"
+  "permission_groups|Log Share Reader"
+  "permission_groups|Logs Read"
+  "permission_groups|Logs Write"
+  "permission_groups|Magic Firewall Packet Captures - Read PCAPs API"
+  "permission_groups|Magic Firewall Packet Captures - Write PCAPs API"
+  "permission_groups|Magic Firewall Write"
+  "permission_groups|Magic Network Monitoring"
+  "permission_groups|Magic Network Monitoring Admin"
+  "permission_groups|Magic Network Monitoring Write"
+  "permission_groups|Magic Transit Write"
+  "permission_groups|Managed headers Write"
+  "permission_groups|Mass URL Redirects Write"
+  "permission_groups|Memberships Write"
+  "permission_groups|MoQ Write"
+  "permission_groups|Network Services Write (Magic)"
+  "permission_groups|Notifications Write"
+  "permission_groups|Observability Read"
+  "permission_groups|Observability Write"
+  "permission_groups|Origin Write"
+  "permission_groups|Page Rules Write"
+  "permission_groups|Page Shield"
+  "permission_groups|Page Shield Write"
+  "permission_groups|Pages Admin"
+  "permission_groups|Pages Write"
+  "permission_groups|Pipelines Read"
+  "permission_groups|Pipelines Write"
+  "permission_groups|Queues Read"
+  "permission_groups|Queues Write"
+  "permission_groups|Realtime"
+  "permission_groups|Realtime Admin"
+  "permission_groups|Realtime Write"
+  "permission_groups|Response Compression Write"
+  "permission_groups|Rule Policies Write"
+  "permission_groups|SSL and Certificates Write"
+  "permission_groups|SSL/TLS, Caching, Performance, Page Rules, and Customization"
+  "permission_groups|Sanitize Write"
+  "permission_groups|Secrets Store Admin"
+  "permission_groups|Secrets Store Deployer"
+  "permission_groups|Security Center Admin"
+  "permission_groups|Snippets Write"
+  "permission_groups|Stream Read"
+  "permission_groups|Stream Write"
+  "permission_groups|Super Administrator"
+  "permission_groups|Super Administrator - All Privileges"
+  "permission_groups|Transform Rules Write"
+  "permission_groups|Trust and Safety"
+  "permission_groups|Turnstile"
+  "permission_groups|Turnstile Read"
+  "permission_groups|Turnstile Write"
+  "permission_groups|URL Scanner Write"
+  "permission_groups|User API Tokens Write"
+  "permission_groups|User Details Write"
+  "permission_groups|Vectorize Admin"
+  "permission_groups|Vectorize Read"
+  "permission_groups|Vectorize Read only"
+  "permission_groups|Vectorize Write"
+  "permission_groups|Waiting Room Admin"
+  "permission_groups|Waiting Rooms Write"
+  "permission_groups|Web3 Hostnames Write"
+  "permission_groups|Workers AI Write"
+  "permission_groups|Workers Admin"
+  "permission_groups|Workers Builds Configuration Write"
+  "permission_groups|Workers CI Read"
+  "permission_groups|Workers CI Write"
+  "permission_groups|Workers Custom Domains Write"
+  "permission_groups|Workers Editor"
+  "permission_groups|Workers KV Storage Read"
+  "permission_groups|Workers KV Storage Write"
+  "permission_groups|Workers Metadata Read-Only"
+  "permission_groups|Workers Namespace Admin"
+  "permission_groups|Workers Namespace Editor"
+  "permission_groups|Workers Observability Read"
+  "permission_groups|Workers Observability Write"
+  "permission_groups|Workers Platform (Read-only)"
+  "permission_groups|Workers Platform Admin"
+  "permission_groups|Workers R2 Storage Read"
+  "permission_groups|Workers R2 Storage Write"
+  "permission_groups|Workers Routes Write"
+  "permission_groups|Workers Scripts Write"
+  "permission_groups|Workers Tail Read"
+  "permission_groups|Zaraz Admin"
+  "permission_groups|Zaraz Edit"
+  "permission_groups|Zaraz Write"
+  "permission_groups|Zero Trust Account Lists Admin"
+  "permission_groups|Zero Trust DNS Location Admin"
+  "permission_groups|Zero Trust DNS Policies Admin"
+  "permission_groups|Zero Trust Egress Policies Admin"
+  "permission_groups|Zero Trust Gateway Firewall Policies Admin"
+  "permission_groups|Zero Trust Gateway Policies Admin"
+  "permission_groups|Zero Trust Gateway Read Only"
+  "permission_groups|Zero Trust HTTP Policies Admin"
+  "permission_groups|Zero Trust Network Policies Admin"
+  "permission_groups|Zero Trust Proxy Endpoints Admin"
+  "permission_groups|Zero Trust Read"
+  "permission_groups|Zero Trust Report"
+  "permission_groups|Zero Trust Resolver Policies Admin"
+  "permission_groups|Zero Trust Write"
+  "permission_groups|Zero Trust: PII Read"
+  "permission_groups|Zero Trust: Seats Write"
+  "permission_groups|Zone Admin"
+  "permission_groups|Zone Observability Read"
+  "permission_groups|Zone Observability Write"
+  "permission_groups|Zone Security Center Insights Write"
+  "permission_groups|Zone Settings Write"
+  "permission_groups|Zone Transform Rules Write"
+  "permission_groups|Zone Versioning (Account-Wide)"
+  "permission_groups|Zone Versioning Write"
+  "permission_groups|Zone WAF Write"
+  "permission_groups|Zone Write"
+  "roles|API Gateway"
+  "roles|API Token Provisioning"
+  "roles|Administrator"
+  "roles|Administrator Read Only"
+  "roles|Audit Logs Viewer"
+  "roles|Bot Management (Account-Wide)"
+  "roles|Brand Protection"
+  "roles|Cache Purge"
+  "roles|Cloudchamber Admin"
+  "roles|Cloudchamber Admin Read Only"
+  "roles|Cloudflare Access"
+  "roles|Cloudflare CASB"
+  "roles|Cloudflare DEX"
+  "roles|Cloudflare Gateway"
+  "roles|Cloudflare Images"
+  "roles|Cloudflare Pages"
+  "roles|Cloudflare R2 Admin"
+  "roles|Cloudflare R2 Read"
+  "roles|Cloudflare Stream"
+  "roles|Cloudflare Workers Admin"
+  "roles|Cloudflare Zero Trust"
+  "roles|Cloudflare Zero Trust PII"
+  "roles|Cloudflare Zero Trust Read Only"
+  "roles|Cloudflare Zero Trust Reporting"
+  "roles|Cloudflare Zero Trust Secure DNS Locations Write"
+  "roles|Cloudforce One Admin"
+  "roles|Connectivity Directory Admin"
+  "roles|Connectivity Directory Bind"
+  "roles|Connectivity Directory Read"
+  "roles|DNS"
+  "roles|Developer Platform Admin"
+  "roles|Developer Platform Editor"
+  "roles|Domain Administrator"
+  "roles|Domain Administrator Read Only"
+  "roles|Domain DNS"
+  "roles|Email Configuration Admin"
+  "roles|Email Integration Admin"
+  "roles|Email Security Analyst"
+  "roles|Email Security Policy Admin"
+  "roles|Email Security Read only"
+  "roles|Email Security Reporting"
+  "roles|Firewall"
+  "roles|HTTP Applications"
+  "roles|Hyperdrive Admin"
+  "roles|Hyperdrive Read only"
+  "roles|Individual Workers Admin"
+  "roles|Individual Workers Editor"
+  "roles|Load Balancer"
+  "roles|Log Share"
+  "roles|Log Share Reader"
+  "roles|Magic Network Monitoring"
+  "roles|Magic Network Monitoring Admin"
+  "roles|Network Services Write (Magic)"
+  "roles|Page Shield"
+  "roles|Pages Admin"
+  "roles|Realtime"
+  "roles|Realtime Admin"
+  "roles|SSL/TLS, Caching, Performance, Page Rules, and Customization"
+  "roles|Secrets Store Admin"
+  "roles|Secrets Store Deployer"
+  "roles|Security Center Admin"
+  "roles|Super Administrator"
+  "roles|Super Administrator - All Privileges"
+  "roles|Trust and Safety"
+  "roles|Turnstile"
+  "roles|Turnstile Read"
+  "roles|Vectorize Admin"
+  "roles|Vectorize Read only"
+  "roles|Waiting Room Admin"
+  "roles|Workers Admin"
+  "roles|Workers Editor"
+  "roles|Workers Namespace Admin"
+  "roles|Workers Namespace Editor"
+  "roles|Workers Platform (Read-only)"
+  "roles|Workers Platform Admin"
+  "roles|Zaraz Admin"
+  "roles|Zaraz Edit"
+  "roles|Zero Trust Account Lists Admin"
+  "roles|Zero Trust DNS Location Admin"
+  "roles|Zero Trust DNS Policies Admin"
+  "roles|Zero Trust Egress Policies Admin"
+  "roles|Zero Trust Gateway Firewall Policies Admin"
+  "roles|Zero Trust Gateway Policies Admin"
+  "roles|Zero Trust Gateway Read Only"
+  "roles|Zero Trust HTTP Policies Admin"
+  "roles|Zero Trust Network Policies Admin"
+  "roles|Zero Trust Proxy Endpoints Admin"
+  "roles|Zero Trust Resolver Policies Admin"
+  "roles|Zone Admin"
+  "roles|Zone Versioning (Account-Wide)"
 )
-FLOOR_COUNT=32
+FLOOR_COUNT=343
+# Anti-vacuity for the floor itself, outside the helper it backstops: a truncated, reordered or
+# duplicated array stops the suite.
+if [[ "${#FLOOR[@]}" -ne "$FLOOR_COUNT" ]] || ! printf '%s\n' "${FLOOR[@]}" | LC_ALL=C sort -cu 2>/dev/null; then
+  printf 'instrument broken: the floor holds %s pairs (want %s), or is not sorted and unique\n' "${#FLOOR[@]}" "$FLOOR_COUNT"
+  exit 1
+fi
+# floor_check <file>: every floor pair is in its namespace's custody, in one jq call that prints
+# every missing pair.
 floor_check() {
-  local f="$1" p miss=""
-  [[ "${#FLOOR[@]}" -eq "$FLOOR_COUNT" ]] || { echo "the floor holds ${#FLOOR[@]} pairs, not $FLOOR_COUNT"; return 1; }
-  for p in "${FLOOR[@]}"; do
-    jq -e --arg ns "${p%%|*}" --arg n "${p#*|}" 'any(.[$ns].custody[]; . == $n)' "$f" >/dev/null 2>&1 || miss+=" [${p%%|*}: ${p#*|}]"
-  done
-  [[ -z "$miss" ]] || { echo "floor pairs not in custody:$miss"; return 1; }
+  local f="$1" miss
+  # shellcheck disable=SC2016  # jq program, not shell expansions
+  miss="$(jq -r '. as $d | $ARGS.positional[] | index("|") as $i | .[:$i] as $ns | .[$i + 1:] as $n
+    | select(($d[$ns].custody // []) | index([$n]) | not) | "[\($ns): \($n)]"' "$f" --args "${FLOOR[@]}")" \
+    || { echo "could not read the file"; return 1; }
+  [[ -z "$miss" ]] || { echo "floor pairs not in custody: ${miss//$'\n'/ }"; return 1; }
+}
+# The pre-#13783 deny patterns, frozen verbatim (the audit matched them case-insensitively). Every
+# name in either namespace of the file that one of them matches must be custody in that namespace:
+# a classification PR can never undo what the regex audit flagged.
+OLD_DANGER='^(Workers Scripts|Account API Tokens|API Tokens|User API Tokens|Pages|Workers Routes|DNS|Zone|Workers Custom Domains|Account Settings|Workers Builds Configuration|Workers Tail|Workers CI) (Write|Edit)$'
+OLD_DANGER_ROLE='^(Super Administrator - All Privileges|Administrator|Workers Admin|Workers Editor|Individual Workers Admin|Individual Workers Editor|Workers Namespace Admin|Workers Namespace Editor|Workers Platform Admin|Cloudflare Workers Admin|Developer Platform Admin|Developer Platform Editor|Cloudflare Pages|Pages Admin|DNS|Zone Admin|Domain Administrator|Domain DNS)$'
+old_danger_check() {
+  local f="$1" out
+  # shellcheck disable=SC2016  # jq program, not shell expansions
+  out="$(jq -c --arg d "$OLD_DANGER" --arg r "$OLD_DANGER_ROLE" '. as $f
+    | [ ("permission_groups", "roles") as $ns | ($f[$ns].custody + $f[$ns].safe)[]
+        | select(test($d; "i") or test($r; "i")) | {ns: $ns, name: .} ] as $m
+    | {n: ($m | length), bad: [ $m[] | select(.name as $n | $f[.ns].custody | index([$n]) | not) | "\(.ns): \(.name)" ]}' "$f")" \
+    || { echo "could not read the file"; return 1; }
+  # Anti-vacuity: the old patterns match 12 permission groups and 18 roles (copied into both namespaces).
+  [[ "$(jq -r '.n' <<<"$out")" -ge 48 ]] || { echo "the old deny patterns match only $(jq -r '.n' <<<"$out") names (want >= 48)"; return 1; }
+  [[ "$(jq -c '.bad' <<<"$out")" == "[]" ]] || { echo "names the pre-#13783 deny patterns flagged are not custody: $(jq -c '.bad' <<<"$out")"; return 1; }
 }
 # Names the tests use and the committed file must not carry (R11), and no account id. Analytics
 # is a real role, so RV2 classifies it in permission_groups too: it is no longer test-only.
+# Developer Platform Content Read-Only stays banned: it is not in Cloudflare's published roles list
+# the file was captured from, so it is a fixture name.
 placeholder_check() {
-  local f="$1" rc=0
+  local f="$1"
+  # Read first, so a jq error below can only be a finding, never an unreadable file.
+  jq -e 'type == "object"' "$f" >/dev/null 2>&1 || { echo "could not read the file as a JSON object"; return 1; }
   jq -e '[.permission_groups[][], .roles[][]] | all(. != "Developer Platform Content Read-Only" and (startswith("Zz ") | not) and (startswith("Brand New ") | not))' "$f" >/dev/null 2>&1 \
     || { echo "a test-only name is in the file"; return 1; }
   jq -e '.source | test("developers\\.cloudflare\\.com")' "$f" >/dev/null 2>&1 || { echo "source names no developers.cloudflare.com page"; return 1; }
-  # grep: 0 a match, 1 none, 2 an error (never read as "none").
-  grep -Eq '[0-9a-f]{32}' "$f" || rc=$?
-  case "$rc" in
-    0) echo "the file holds a 32-hex string (an account id?)"; return 1 ;;
-    1) ;;
-    *) echo "could not read the file for the 32-hex scan (grep rc=$rc)"; return 1 ;;
-  esac
+  # Every key and string value, as the canonical JSON text: no 32-hex run (an account id).
+  jq -e 'tojson | test("[0-9a-f]{32}") | not' "$f" >/dev/null 2>&1 || { echo "the file holds a 32-hex string (an account id?)"; return 1; }
 }
-# ns_agree_check <file>: a name in both namespaces has the same class in both (RV2: every roles
-# name is copied into permission_groups, for the role-style names policies carry).
+# ns_agree_check <file>: RV2 copies every roles name into permission_groups, for the role-style
+# names policies carry. A name in both namespaces has the same class in both, and every roles
+# name is in permission_groups in its own class.
 ns_agree_check() {
-  local f="$1" bad
+  local f="$1" bad miss
   bad="$(jq -c '. as $f | [($f.roles.custody[] | select(. as $n | $f.permission_groups.safe | index([$n]))),
     ($f.roles.safe[] | select(. as $n | $f.permission_groups.custody | index([$n])))]' "$f")" || { echo "could not read the file"; return 1; }
   [[ "$bad" == "[]" ]] || { echo "names classed differently in roles and permission_groups: $bad"; return 1; }
+  miss="$(jq -c '(.roles.custody - .permission_groups.custody) + (.roles.safe - .permission_groups.safe)' "$f")" || { echo "could not read the file"; return 1; }
+  [[ "$miss" == "[]" ]] || { echo "roles names not in permission_groups with the same class: $miss"; return 1; }
 }
 # token_groups_check <keyward-mint.js> <tokens.tf> <file>: every group keyward-mint.js mints
 # (SHAPES) and the watch token's groups (the permission_groups_list data blocks in tokens.tf)
-# are classified. A group without "Read" in its name must be custody; a Read group may be either
-# class (many Read groups are custody), so it need only be classified.
+# are classified. A group whose name does not end in " Read" must be custody; a " Read" group may
+# be either class (many Read groups are custody), so it need only be classified.
 token_groups_check() {
   local mint="$1" tf="$2" f="$3" g cls miss="" groups tfg ng nt
   groups="$(sed -n '/const SHAPES = {/,/};/p' "$mint" | grep -o "'[^']*'" | tr -d "'")"
@@ -415,7 +791,7 @@ real_file_run() {
 # real_file_checks <file> <label>: every check the committed file must pass.
 real_file_checks() {
   local f="$1" label="$2" c why
-  for c in canon_check floor_check placeholder_check ns_agree_check; do
+  for c in canon_check floor_check old_danger_check placeholder_check ns_agree_check; do
     if why="$("$c" "$f")"; then ok "$label: $c"; else bad "$label: $c: $why"; fi
   done
   if why="$(token_groups_check "$MINT" "$TOKENS_TF" "$f")"; then ok "$label: token_groups_check"; else bad "$label: token_groups_check: $why"; fi
@@ -462,6 +838,11 @@ jq --indent 2 '.roles.safe |= (. + ["Developer Platform Content Read-Only"] | so
 check_bad placeholder_check "a test-only role name" "$T/p1.json" "test-only name"
 jq --indent 2 '.permission_groups.custody |= (. + ["Zz Anything Write"] | sort)' "$NAMES" >"$T/p2.json"
 check_bad placeholder_check "a Zz test name" "$T/p2.json" "test-only name"
+jq --indent 2 '.permission_groups.custody |= (. + ["Brand New Anything Write"] | sort)' "$NAMES" >"$T/p6.json"
+check_bad placeholder_check "a Brand New test name" "$T/p6.json" "test-only name"
+jq --indent 2 '.source = "https://dash.cloudflare.com/profile/api-tokens"' "$NAMES" >"$T/p7.json"
+check_bad placeholder_check "a cloudflare.com source that is not developers.cloudflare.com" "$T/p7.json" "developers.cloudflare.com"
+check_bad placeholder_check "a missing file" "$T/p-missing.json" "could not read the file"
 jq --indent 2 '.source = "Cloudflare documentation, no link"' "$NAMES" >"$T/p3.json"
 check_bad placeholder_check "a source without developers.cloudflare.com" "$T/p3.json" "developers.cloudflare.com"
 jq --indent 2 'del(.source)' "$NAMES" >"$T/p4.json"
@@ -469,10 +850,27 @@ check_bad placeholder_check "a missing source" "$T/p4.json" "developers.cloudfla
 jq --indent 2 --arg a "$ACCT" '.source += " account \($a)"' "$NAMES" >"$T/p5.json"
 check_bad placeholder_check "a 32-hex account id" "$T/p5.json" "32-hex"
 jq --indent 2 '.permission_groups.custody -= ["Load Balancer"] | .permission_groups.safe = (.permission_groups.safe + ["Load Balancer"] | sort)' "$NAMES" >"$T/n1.json"
-check_bad ns_agree_check "a role classed differently in permission_groups" "$T/n1.json" '["Load Balancer"]'
+check_bad ns_agree_check "a role classed differently in permission_groups" "$T/n1.json" 'classed differently in roles and permission_groups: ["Load Balancer"]'
+# Each clause on its own: a custody role also in pg.safe; a safe role also in pg.custody; a role in neither class.
+jq --indent 2 '.permission_groups.safe = (.permission_groups.safe + ["Load Balancer"] | sort)' "$NAMES" >"$T/n2.json"
+check_bad ns_agree_check "a custody role copied into permission_groups.safe too" "$T/n2.json" 'classed differently in roles and permission_groups: ["Load Balancer"]'
+jq --indent 2 '.permission_groups.custody = (.permission_groups.custody + ["Analytics"] | sort)' "$NAMES" >"$T/n3.json"
+check_bad ns_agree_check "a safe role copied into permission_groups.custody too" "$T/n3.json" 'classed differently in roles and permission_groups: ["Analytics"]'
+jq --indent 2 '.permission_groups.custody -= ["Load Balancer"]' "$NAMES" >"$T/n4.json"
+check_bad ns_agree_check "a custody role missing from permission_groups" "$T/n4.json" 'roles names not in permission_groups with the same class: ["Load Balancer"]'
+jq --indent 2 '.permission_groups.safe -= ["Analytics"]' "$NAMES" >"$T/n5.json"
+check_bad ns_agree_check "a safe role missing from permission_groups" "$T/n5.json" 'roles names not in permission_groups with the same class: ["Analytics"]'
 # Controls: the floor and token-group checks redden on a bad copy, naming the pair.
 jq --indent 2 '.permission_groups.custody -= ["Workers Tail Read"] | .permission_groups.safe = (.permission_groups.safe + ["Workers Tail Read"] | sort)' "$NAMES" >"$T/f1.json"
 if why="$(floor_check "$T/f1.json")"; then bad "floor_check accepted Workers Tail Read in safe"; elif [[ "$why" == *"[permission_groups: Workers Tail Read]"* ]]; then ok "floor_check rejects Workers Tail Read moved to safe"; else bad "floor_check: $why"; fi
+# Every missing pair is named, a removal included: one RV3 read moved, one role and one group removed.
+jq --indent 2 '.permission_groups.custody -= ["Observability Read", "Zero Trust Read"] | .permission_groups.safe = (.permission_groups.safe + ["Observability Read"] | sort) | .roles.custody -= ["Domain DNS"]' "$NAMES" >"$T/f2.json"
+if why="$(floor_check "$T/f2.json")"; then bad "floor_check accepted three floor pairs gone"
+elif [[ "$why" == "floor pairs not in custody: [permission_groups: Observability Read] [permission_groups: Zero Trust Read] [roles: Domain DNS]" ]]; then ok "floor_check names every missing pair"; else bad "floor_check f2: $why"; fi
+jq --indent 2 '.permission_groups.custody -= ["Workers Custom Domains Write"] | .permission_groups.safe = (.permission_groups.safe + ["Workers Custom Domains Write"] | sort)' "$NAMES" >"$T/d1.json"
+check_bad old_danger_check "a name the old DANGER pattern flagged, moved to safe" "$T/d1.json" '["permission_groups: Workers Custom Domains Write"]'
+jq --indent 2 '.roles.custody -= ["Zone Admin"] | .roles.safe = (.roles.safe + ["Zone Admin"] | sort)' "$NAMES" >"$T/d2.json"
+check_bad old_danger_check "a role the old DANGER_ROLE pattern flagged, moved to safe" "$T/d2.json" '["roles: Zone Admin"]'
 sed "s/'Account API Tokens Write'/'Account API Tokens Writer'/" "$MINT" >"$T/mint-renamed.js"
 if why="$(token_groups_check "$T/mint-renamed.js" "$TOKENS_TF" "$NAMES")"; then bad "token_groups_check accepted a renamed mint group"; elif [[ "$why" == *"[Account API Tokens Writer: unclassified]"* ]]; then ok "token_groups_check rejects a renamed mint group"; else bad "token_groups_check: $why"; fi
 sed "s/'Account Settings Read'/'Account Settingz Read'/" "$MINT" >"$T/mint-renamed-read.js"
@@ -598,7 +996,7 @@ live_names
 # A refused name listing (the deploy token without the read group): a partial report that still
 # names the other listing's unknowns, the endpoint, 9109 and the read-scope remedy; with every
 # other name classified it still exits 2. The token never reaches the output.
-REMEDY="tokens/permission_groups needs Account API Tokens Read and iam/permission_groups needs Account Settings Read. The deploy token minted from the keyward-mint.js SHAPES deploy shape"
+REMEDY="means the deploy token lacks the read group that listing needs (Account API Tokens Read for tokens/permission_groups, Account Settings Read for iam/permission_groups); re-minting the same shape gives the same refusal: the fix is a keyward-mint.js deploy-group change in its own PR (README, Custody names, Recovery cycle)."
 refused() {  # refused <refused-stem> <partial-line> <other-stem-fixture> <other-body> <name>
   live_names
   touch "$FX/$1.refuse"
@@ -762,10 +1160,21 @@ rc=0; env -u CF_AUDIT_TOKEN CF_ACCOUNT_ID=$ACCT KEYWARD_ALLOW_TOKEN_IDS=deploy1 
   KEYWARD_AUDIT_FIXTURE_DIR="$T/clean" bash "$AUDIT" >&- 2>"$T/closed.err" || rc=$?
 if [[ "$rc" -eq 2 && "$(cat "$T/closed.err")" == *"could not write the report"* ]]; then ok "a failed write of the report exits 2"; else bad "closed stdout: rc=$rc err=$(cat "$T/closed.err")"; fi
 
+# A failed write of the unclassified report (stderr full) is 2 as well: die's own write may fail too.
+rc=0; env -u CF_AUDIT_TOKEN CF_ACCOUNT_ID=$ACCT KEYWARD_ALLOW_TOKEN_IDS=deploy1 KEYWARD_CUSTODIANS_FILE="$T/unknown-held-token/custodians" \
+  KEYWARD_AUDIT_FIXTURE_DIR="$T/unknown-held-token" bash "$AUDIT" >/dev/null 2>/dev/full || rc=$?
+if [[ "$rc" -eq 2 ]]; then ok "an unknown name with stderr full exits 2"; else bad "stderr full beside an unknown: rc=$rc"; fi
+# A shell-level abort (here a readonly variable planted through BASH_ENV; an unbound variable
+# aborts the same way) exits 2 through the EXIT trap, never 1 ("flagged").
+printf 'readonly failed=planted\n' >"$T/abort.env"
+rc=0; out="$(env -u CF_AUDIT_TOKEN BASH_ENV="$T/abort.env" CF_ACCOUNT_ID=$ACCT KEYWARD_ALLOW_TOKEN_IDS=deploy1 KEYWARD_CUSTODIANS_FILE="$T/clean/custodians" \
+  KEYWARD_AUDIT_FIXTURE_DIR="$T/clean" bash "$AUDIT" 2>&1)" || rc=$?
+if [[ "$rc" -eq 2 && "$out" == *"failed: readonly variable"* && "$out" != *"scanned "* ]]; then ok "a shell-level abort exits 2, not 1"; else bad "shell-level abort: rc=$rc out=$out"; fi
+
 if [[ "$fail" -ne 0 ]]; then printf '%s passed, %s failed\n' "$pass" "$fail"; exit 1; fi
 # The bound sits directly above a multi-line `if`: scripts/guard-vacuity-floor.test.sh slices back
 # through adjacent assignments only and forward to a `fi` on its own line.
-EXPECTED=215
+EXPECTED=233
 if [[ "$pass" -lt "$EXPECTED" ]]; then
   printf 'anti-vacuity: %s < %s\n' "$pass" "$EXPECTED" >&2
   exit 1

@@ -12,7 +12,7 @@ Rulings: `decision-challenges.md` in this directory (T, R, V rows). Out of scope
 - [x] 1.2 Real-file row generates listings from `permission_groups.*` and one member per `roles.*` name (custody names as custodians) at test time, exit 0 `flags=0`; stale variant drops one name and asserts `stale=1` (V20)
 - [x] 1.2a `real_file_checks <path>` run on the committed file and on a copy edited with the README's canonical jq command
 - [x] 1.2b Token-groups row reads `SHAPES` from `keyward-mint.js` and the watch groups from `apps/keyward/infra/tokens.tf`; control copy with a renamed group fails
-- [x] 1.3 Fixture-only `names.json` for placeholder names (`Analytics` as a permission group, `Workers Routes Read`, `Workers CI Read`, `Developer Platform Content Read-Only`, `Domain DNS`) (R11)
+- [x] 1.3 Fixture-only `names.json` for placeholder names (`Analytics` as a permission group, `Workers Routes Read`, `Workers CI Read`, `Developer Platform Content Read-Only`, `Domain DNS`) (R11). Amended at review (PAT-1, PAT-7): `Workers Routes Read`, `Workers CI Read`, `Domain DNS` and the `Analytics` role are real names and now sit in the production file.
 - [x] 1.4 Update `$T/broken`, `$T/nogroups` and `$FX` to write the two listing fixtures and assert messages
 - [x] 1.5 Extend the fake `curl`: `tokens/permission_groups` with no query string (own filename rule), `iam/permission_groups?per_page=50&page=N`, the 12-argument shape kept; exact-URL log count row and a direct instrument row for the query-string refusal (V14d); refusal mode (exit 22, error 9109)
 - [x] 1.6 Flip `case-variant-role-flagged` and `case-variant-group-flagged` to exit 2 `unclassified` and rename the `# --- case-insensitive names ---` header (V1)

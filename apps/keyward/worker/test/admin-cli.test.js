@@ -3340,7 +3340,7 @@ describe("keyward-admin deployCore wiring (Guards 1, 4, 6)", () => {
   // "do not " in front of an instruction reds.
   test.each([
     [1, /^custody audit exit 1: it flagged holders/],
-    [78, /^custody audit exit 78: it refused to run with shell tracing on/],
+    [78, /^custody audit exit 78: it refused to run with shell tracing on while holding the token; run it without -x or SHELLOPTS=xtrace$/],
     [2, /^custody audit exit 2: it could not measure custody/],
     [3, /^custody audit exit 3: it could not measure custody/],
     [127, /^custody audit exit 127: it could not measure custody/],
@@ -3356,14 +3356,21 @@ describe("keyward-admin deployCore wiring (Guards 1, 4, 6)", () => {
     'If "custody-audit: unclassified" lines are above, paste them into a session that prepares the classification PR for apps/keyward/bin/keyward-custody-names.json: ' +
     "add each unclassified name to custody (no research needed), or to safe only with a cited Cloudflare source; " +
     "a renamed group the deploy or watch token needs keeps the class of the name it replaces (a custody group stays custody). " +
-    "Merge it, then update this checkout to origin/main. Otherwise fix the API, token scope or listing it names. " +
+    "Merge it, then update this checkout to origin/main. " +
+    "If a name listing was refused (error 9109), the deploy token lacks the read group that listing needs (Account API Tokens Read for tokens/permission_groups, Account Settings Read for iam/permission_groups); " +
+    "re-minting the same shape gives the same refusal: the fix is a keyward-mint.js deploy-group change in its own PR (README, Custody names, Recovery cycle). " +
+    "A response-shape failure (a member without roles, an incomplete result_info or page count) is a code fix in keyward-custody-audit.sh, not a classification PR. " +
     "Then revoke this attempt's tokens with keyward-revoke.js, mint a new deploy token and re-run (README, Custody; Deploy token lifecycle)";
   const unmeasuredHead = (how) => `custody audit ${how}: it could not measure custody, so nothing was checked. `;
 
   test.each([
     [2, ""],
     [3, ""],
-    [127, "Exit 127 usually means the audit script or a tool it calls (bash, jq, curl) is missing: install it. "],
+    [
+      127,
+      "Exit 127 most likely means bin/keyward-custody-audit.sh is missing from this checkout: update it to origin/main (README, Deploy token lifecycle); " +
+        "otherwise install the command bash names above. ",
+    ],
   ])("a custody audit exiting %d names the classification file, the recovery cycle and the revoke step (full message)", async (code, cause) => {
     const w = deployWorld({ run: { bash: () => ({ status: code, stdout: "" }) } });
     const err = await deployCore({}, w.d).then(() => null, (e) => e);

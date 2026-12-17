@@ -630,7 +630,12 @@ The ADR amendment lands in this PR and describes the shipped state.
   fix extends any git-data unlock outage for every user by the time one classification PR takes to
   merge (availability). The fast-unblock rule (R3) keeps that to one JSON-only PR, which can ride in
   the fix PR itself (V15). Residual: that unblock needs GitHub to be able to merge, because deploy
-  requires HEAD to equal `origin/main`.
+  requires HEAD to equal `origin/main`. (Amended at review, UI-2: an unknown name costs one JSON-only
+  PR, but a response-shape failure costs a reviewed code PR to `keyward-custody-audit.sh`. Those are a
+  member without a `roles` array (RV1), a `result_info` that does not cover the listing, or a missing
+  page count. If Cloudflare drops the deprecated `roles` field from member objects, every deploy
+  stops until that code PR merges, and after slice C that extends any git-data unlock outage for the
+  time a reviewed code PR takes.)
 - **If this leaks, the user's data is exposed via:** a deploy of altered Worker code that reads every
   label's KEK, which derives the LUKS passphrase of the git-data store (users' private repositories),
   a telemetry destination that exports the Worker's logs and traces, or a Durable Object storage
