@@ -251,7 +251,7 @@ describe("Guard 1 wiring: runFactoryWorkflowEntrypoint credential selection", ()
     expect(res.status).toBe("succeeded");
     expect(captured.map((c) => c.path)).toEqual(["/v1/dispatch", "/v1/reconcile"]);
     for (const req of captured) {
-      expect(req.url.startsWith("https://factory-runner-staging.soleur.ai/")).toBe(true);
+      expect(new URL(req.url).origin).toBe("https://factory-runner-staging.soleur.ai");
       expect(req.headers["cf-access-client-id"]).toBe(RUNNER_ID);
       expect(req.headers["cf-access-client-secret"]).toBe(RUNNER_ACCESS_SECRET);
       expect(await verifyCaptured(req, RUNNER_HMAC)).toEqual({ ok: true });
