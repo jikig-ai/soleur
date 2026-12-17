@@ -360,6 +360,7 @@ plugins/soleur/test/roadmap-reconcile.test.sh	6846	measured
 plugins/soleur/test/rtk-grammar-parity.test.sh	70	measured
 plugins/soleur/test/schedule-skill-once.test.sh	85	measured
 plugins/soleur/test/schedule-task-design.test.sh	96	measured
+plugins/soleur/test/scheduled-egress-injector-watch.test.sh	1740	floor
 plugins/soleur/test/scheduled-keyward-host-watch.test.sh	1746	floor
 plugins/soleur/test/scheduled-realtime-probe-guard.test.sh	424	measured
 plugins/soleur/test/scripts-shard-manifest.test.sh	739	measured

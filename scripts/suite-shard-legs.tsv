@@ -362,6 +362,7 @@ plugins/soleur/test/roadmap-reconcile.test.sh	3
 plugins/soleur/test/rtk-grammar-parity.test.sh	6
 plugins/soleur/test/schedule-skill-once.test.sh	5
 plugins/soleur/test/schedule-task-design.test.sh	1
+plugins/soleur/test/scheduled-egress-injector-watch.test.sh	6
 plugins/soleur/test/scheduled-keyward-host-watch.test.sh	6
 plugins/soleur/test/scheduled-realtime-probe-guard.test.sh	6
 plugins/soleur/test/scripts-shard-manifest.test.sh	11
