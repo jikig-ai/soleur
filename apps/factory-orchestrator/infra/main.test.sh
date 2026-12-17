@@ -279,6 +279,8 @@ SINK_SCRIPT_ATTRS = {
     "bindings",
     "observability",
 }
+ORCH_SCRIPT_ATTRS = SINK_SCRIPT_ATTRS | {"compatibility_flags", "migrations"}
+ORCH_COMPAT_FLAGS_PINNED = ["fetch_redirect_error"]
 SINK_SUBDOMAIN_ATTRS = {"account_id", "script_name", "enabled", "previews_enabled"}
 CUSTOM_DOMAIN_ATTRS = {
     "account_id",
@@ -429,6 +431,7 @@ def lex(t):
 
 def parse_body(toks, pos, top):
     items = []
+    seen_attrs = set()
     while True:
         while pos < len(toks) and toks[pos][0] == "NL":
             pos += 1
@@ -446,6 +449,9 @@ def parse_body(toks, pos, top):
         pos += 1
         if pos < len(toks) and toks[pos][:2] == ("P", "="):
             pos += 1
+            if val in seen_attrs:
+                raise Bad(f"duplicate attribute {val}")
+            seen_attrs.add(val)
             expr, depth = [], 0
             while pos < len(toks):
                 k = toks[pos]
@@ -540,6 +546,8 @@ def blocks(body, name=None):
 def has_prevent_destroy(body):
     lcs = blocks(body, "lifecycle")
     if len(lcs) != 1:
+        return False
+    if lcs[0]["labels"] or blocks(lcs[0]["body"]):
         return False
     la = attrs(lcs[0]["body"])
     if set(la.keys()) != {"prevent_destroy"}:
@@ -993,6 +1001,15 @@ def scan_files(tf_map, extra_filenames=()):
                 out.append(f"{where}: observability.logs.invocation_logs must be false")
 
             if name == "factory_orchestrator":
+                extra_attrs = sorted(set(at.keys()) - ORCH_SCRIPT_ATTRS)
+                if extra_attrs:
+                    out.append(f"{where}: disallowed attribute(s) {extra_attrs}")
+                try:
+                    cflags = literal(at.get("compatibility_flags", []))
+                except NonLiteral:
+                    cflags = None
+                if cflags != ORCH_COMPAT_FLAGS_PINNED:
+                    out.append(f"{where}: compatibility_flags must be literal {ORCH_COMPAT_FLAGS_PINNED!r}")
                 if not pinned(at.get("script_name", []), "local.script_name"):
                     out.append(f"{where}: script_name must be local.script_name")
                 if not pinned(at.get("main_module", []), '"index.js"'):
@@ -1683,6 +1700,46 @@ MUTATIONS = [
      'output "account_id" {\n  description',
      'output "account_id" {\n  precondition {\n    condition     = true\n    error_message = "leak"\n  }\n  description',
      'output "account_id": nested block precondition disallowed'),
+    ("M77_worker_compat_flags_missing", "worker.tf",
+     '  compatibility_flags = ["fetch_redirect_error"]\n',
+     '',
+     "compatibility_flags must be literal ['fetch_redirect_error']"),
+    ("M78_worker_compat_flags_empty", "worker.tf",
+     '  compatibility_flags = ["fetch_redirect_error"]',
+     '  compatibility_flags = []',
+     "compatibility_flags must be literal ['fetch_redirect_error']"),
+    ("M79_worker_compat_flags_extra_nodejs_compat", "worker.tf",
+     '  compatibility_flags = ["fetch_redirect_error"]',
+     '  compatibility_flags = ["fetch_redirect_error", "nodejs_compat"]',
+     "compatibility_flags must be literal ['fetch_redirect_error']"),
+    ("M80_worker_compat_flags_negated", "worker.tf",
+     '  compatibility_flags = ["fetch_redirect_error"]',
+     '  compatibility_flags = ["no_fetch_redirect_error"]',
+     "compatibility_flags must be literal ['fetch_redirect_error']"),
+    ("M81_worker_compat_flags_duplicate", "worker.tf",
+     '  compatibility_flags = ["fetch_redirect_error"]',
+     '  compatibility_flags = ["fetch_redirect_error", "fetch_redirect_error"]',
+     "compatibility_flags must be literal ['fetch_redirect_error']"),
+    ("M82_worker_compat_flags_non_literal", "worker.tf",
+     '  compatibility_flags = ["fetch_redirect_error"]',
+     '  compatibility_flags = toset(["fetch_redirect_error"])',
+     "compatibility_flags must be literal ['fetch_redirect_error']"),
+    ("M83_sink_compat_flags_disallowed", "dispatch-sink.tf",
+     '  compatibility_date = "2026-11-01"',
+     '  compatibility_date  = "2026-11-01"\n  compatibility_flags = ["fetch_redirect_error"]',
+     "disallowed attribute(s) ['compatibility_flags']"),
+    ("M84_worker_unauthorized_attr", "worker.tf",
+     '  compatibility_flags = ["fetch_redirect_error"]',
+     '  compatibility_flags = ["fetch_redirect_error"]\n  dispatch_namespace  = "rogue"',
+     "disallowed attribute(s) ['dispatch_namespace']"),
+    ("M85_worker_duplicate_compat_flags_attr", "worker.tf",
+     '  compatibility_flags = ["fetch_redirect_error"]',
+     '  compatibility_flags = ["nodejs_compat"]\n  compatibility_flags = ["fetch_redirect_error"]',
+     "parse error (duplicate attribute compatibility_flags)"),
+    ("M86_worker_lifecycle_precondition_disallowed", "worker.tf",
+     '  lifecycle {\n    prevent_destroy = true\n  }',
+     '  lifecycle {\n    prevent_destroy = true\n    precondition {\n      condition     = true\n      error_message = "leak"\n    }\n  }',
+     "lifecycle { prevent_destroy = true } is required"),
 ]
 
 for label, fname, old, new, expect in MUTATIONS:

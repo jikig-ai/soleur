@@ -15,7 +15,12 @@ resource "cloudflare_workers_script" "factory_orchestrator" {
   content_sha256 = filesha256(local.worker_dist_file)
   content_type   = "application/javascript+module"
 
-  compatibility_date = "2026-11-01"
+  # Keep compatibility_date pinned to 2026-11-01 while explicitly opting into
+  # WHATWG fetch({ redirect: "error" }) (default only at >= 2026-12-22 in workerd),
+  # preserving SSRF/credential-forwarding protection across Supabase PostgREST,
+  # tunnel dispatch, and GitHub App calls (ADR-344 Gate 3 DR-5/DR-7).
+  compatibility_date  = "2026-11-01"
+  compatibility_flags = ["fetch_redirect_error"]
 
   bindings = [
     {
