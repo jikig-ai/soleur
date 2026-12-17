@@ -814,11 +814,12 @@ describe("S2: runner credential and URL chokepoint source scan", () => {
   });
 
   test("no non-bridge module names a runner binding outside the CfRuntimeEnv field declarations", () => {
-    // Catches every spelling the property-access scan above cannot: destructuring
+    // Catches the literal spellings the property-access scan above cannot: destructuring
     // (`const { FACTORY_RUNNER_X: v } = env`), `Reflect.get(env, "FACTORY_RUNNER_X")`, a const
-    // key, or a `startsWith("FACTORY_RUNNER_")` prefix scan. The only sanctioned occurrences are
-    // the optional field declarations on CfRuntimeEnv in cf-runtime.ts.
-    const BARE_TOKEN_RE = /\bFACTORY_RUNNER_[A-Z0-9_]*/g;
+    // key, or a `startsWith("FACTORY_RUNNER")` prefix scan. A name assembled at runtime from
+    // fragments (`"FACTORY_" + "RUNNER_X"`) is out of reach of any source scan. The only
+    // sanctioned occurrences are the optional field declarations on CfRuntimeEnv in cf-runtime.ts.
+    const BARE_TOKEN_RE = /\bFACTORY_RUNNER/g;
     const DECLARATION_RE = /^\s*readonly (FACTORY_RUNNER_[A-Z0-9_]+)\?: string;$/;
     const files = srcFiles().filter((f) => f.rel !== BRIDGE_FILE);
     const tokens: string[] = [];

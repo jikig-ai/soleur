@@ -1550,6 +1550,15 @@ describe("Guard 3: runner dispatch 410 classification", () => {
     expect(telemetry.events.filter((e) => e.event === "dispatch_runner_erased_unconfirmed").length).toBe(0);
   });
 
+  test("CTO F2 + DI NEW-1: run row missing, tombstone not erased at the step read but erased at the commit re-check -> cancelled", async () => {
+    const { result, telemetry, tenantChecks } = await runG3([res410(ERASED_BODY)], "flips", { rowMissing: true });
+    expect(result.status).toBe("cancelled");
+    expect(tenantChecks()).toBe(3);
+    expect(telemetry.events.filter((e) => e.event === "workflow_tenant_erased_cancelled").length).toBe(1);
+    expect(telemetry.events.filter((e) => e.event === "run_state_missing").length).toBe(0);
+    expect(telemetry.events.filter((e) => e.event === "dispatch_runner_erased_unconfirmed").length).toBe(0);
+  });
+
   test("DI NEW-1: runner erasure claim with the run row missing and tombstone clear -> throws run_state_missing, never cancelled or unconfirmed", async () => {
     const telemetry = new InMemoryTelemetrySink();
     await expect(runG3([res410(ERASED_BODY)], "clear", { rowMissing: true, telemetry })).rejects.toThrow(
@@ -1601,7 +1610,7 @@ describe("Guard 3: runner dispatch 410 classification", () => {
     expect(telemetry.events).toEqual([]);
   });
 
-  test("PERF-2: readBoundedResponseText stops an endless stream within cap/chunk + 1 reads", async () => {
+  test("PERF-2: readBoundedResponseText stops an endless stream within cap/chunk + 2 reads", async () => {
     const CHUNK = 16 * 1024;
     let pulls = 0;
     const endless = new ReadableStream<Uint8Array>({

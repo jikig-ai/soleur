@@ -803,9 +803,10 @@ export class FactoryRunWorkflow {
           tombstone = "error";
         }
       }
-      // Events are emitted only after the commit returns (CTO ruling F1): a step attempt
-      // retries only when it throws, and a throwing attempt emits nothing, so one commit
-      // yields one event that matches what was committed.
+      // This helper emits its own events only after the commit returns (CTO ruling F1), so a
+      // step attempt that throws emits none of them. `commitTerminalOutcome` still emits its
+      // own `workflow_tenant_erased_cancelled` before `transitionRun` on the F2 re-check path,
+      // so an OCC-conflict retry there can repeat that one event.
       if (tombstone === "erased") {
         const status = await this.commitTerminalOutcome(params, "cancelled", "tenant_erased");
         if (status === "cancelled") {

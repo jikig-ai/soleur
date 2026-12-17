@@ -538,7 +538,7 @@ leave a public route to the hostname without its Access application.
    credential inventory in the same step, through IaC where #14326 manages them.
 
    ```bash
-   factory_tf plan -var runner_stage=host -var factory_dispatch_mode="$TEARDOWN_MODE" -out=td2.tfplan
+   factory_tf plan -var runner_stage=host -var factory_dispatch_mode="${TEARDOWN_MODE:?set in step 1}" -out=td2.tfplan
    plan_changes td2.tfplan; plan_deletes td2.tfplan; plan_creates td2.tfplan
    factory_tf apply td2.tfplan
    ```
@@ -549,7 +549,7 @@ leave a public route to the hostname without its Access application.
    nothing):
 
    ```bash
-   factory_tf plan -var runner_stage=access -var factory_dispatch_mode="$TEARDOWN_MODE" -out=td3.tfplan
+   factory_tf plan -var runner_stage=access -var factory_dispatch_mode="${TEARDOWN_MODE:?set in step 1}" -out=td3.tfplan
    plan_changes td3.tfplan; plan_deletes td3.tfplan; plan_creates td3.tfplan
    factory_tf apply td3.tfplan
    ```
@@ -565,7 +565,7 @@ leave a public route to the hostname without its Access application.
    runner HMAC secret; `plan_creates` prints nothing). This step runs only after step 3's resolution check passes.
 
    ```bash
-   factory_tf plan -var runner_stage=none -var factory_dispatch_mode="$TEARDOWN_MODE" -out=td4.tfplan
+   factory_tf plan -var runner_stage=none -var factory_dispatch_mode="${TEARDOWN_MODE:?set in step 1}" -out=td4.tfplan
    plan_changes td4.tfplan; plan_deletes td4.tfplan; plan_creates td4.tfplan
    factory_tf apply td4.tfplan
    ```
