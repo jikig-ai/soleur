@@ -919,6 +919,21 @@ ac3 = []
 # LOADER_REL) alongside workflow jobs; inspect full `doppler ... secrets get <args>` command spans
 # (handling flags before secrets/name, quoted names/configs, variadic multi-secret args, and
 # earlier-line `DOPPLER_CONFIG=prd_terraform` assignments in the same step body).
+# with_ci() / ci_key(): the case-insensitive `with:` / `inputs:` key reader (#12158 review SE-1). Defined here, before
+# G1j, its first caller; the full contract sits at the OPT-IN WALKER below.
+# THE FOLD IS .upper() (SEC-9): the runner's OrdinalIgnoreCase compares upper-case mappings, so `ı` (U+0131) and
+# `ſ` (U+017F) match `I` and `S` there. `.lower()` and `.casefold()` both leave them unmatched, so a key spelled
+# `ınngeſt-flip-read-token` would opt in at run time and pass every row. `.upper()` over-matches a few expanding
+# letters (`ß` -> `SS`) that the runner keeps distinct: that reds, never passes.
+def ci_key(k):
+    return k.upper()
+
+def with_ci(w, key):
+    """Every value whose key upper-case-folds to `key`'s, in document order ([] when `w` is not a mapping)."""
+    if not isinstance(w, dict):
+        return []
+    return [w[k] for k in w if isinstance(k, str) and ci_key(k) == ci_key(key)]
+
 TIER_B_NAME_SET = set(TIER_B_NAMES)
 def _cfg_env_is_prd_terraform(j, st):
     for env in (st.get("env"), j.body.get("env"), (docs[j.rel][0].get("env") if isinstance(docs[j.rel][0], dict) else None)):
@@ -994,8 +1009,9 @@ for j in jobs:
         # closed — unless a `doppler-token-legacy` is passed, in which case the legacy arm
         # supplies credentials UNGATED on that dispatch.
         # Input names are case-insensitive at the runner (#12158 review SE-1): `Doppler-Token-Legacy:` counts too.
-        elif "" in j.arms and any(isinstance(k, str) and k.lower() == "doppler-token-legacy" and str(v or "") != ""
-                                  for st in lsteps for k, v in (st.get("with") or {}).items()):
+        # It reads through with_ci() (TD-F4), so the one fold reaches this row too.
+        elif "" in j.arms and any(str(v or "") != ""
+                                  for st in lsteps for v in with_ci(st.get("with"), "doppler-token-legacy")):
             g1j_bad.append("%s -> empty `||` arm while a doppler-token-legacy fallback is passed" % j.id)
     # (#9755 review, fix round 2) The sibling `''`-arm clause, for EVERY `''`-armed job (loader
     # or not — the exposure is the unbound dispatch, not the loader call): an UNCONDITIONAL
@@ -2911,15 +2927,11 @@ def raw_steps(j):
 # INPUT NAMES ARE CASE-INSENSITIVE (#12158 review SE-1): the Actions runner builds step inputs in an
 # OrdinalIgnoreCase dictionary and `${{ inputs.X }}` resolves case-insensitively, so `Inngest-Flip-Read-Token: true`
 # opts a job in exactly as `inngest-flip-read-token: true` does. with_ci() is the ONE case-folded `with:`/`inputs:`
-# key reader for every loader-input row (G1j legacy fallback, G6q, G8a, G8c, G8k via loader_optins, G8b); G8b also
-# refuses any spelling of an opt-in key that is not byte-equal to the declared input name. Two case variants on one
-# step (`x: false` + `X: true`) collapse to their joined values, which is never a mapped value, so they red.
-def with_ci(w, key):
-    """Every value whose key case-folds to `key`, in document order ([] when `w` is not a mapping)."""
-    if not isinstance(w, dict):
-        return []
-    return [w[k] for k in w if isinstance(k, str) and k.lower() == key.lower()]
-
+# key VALUE reader for every loader-input row (G1j legacy fallback, G6q, G8a, G8c, G8k via loader_optins, and G8b's
+# opt-in-to-a-non-loader check). ci_key() and with_ci() are defined above G1j, which runs first, with the SEC-9
+# note on why the fold is .upper(). G8b's separate spelling check refuses any spelling of an opt-in key that is
+# not byte-equal to the declared input name, and folds with the same ci_key(). Two case variants on one step
+# (`x: false` + `X: true`) collapse to their joined values, which is never a mapped value, so they red.
 def loader_optins(key):
     got = {}
     for j in jobs:
@@ -4089,8 +4101,8 @@ for j in jobs:
         # SE-1: the runner folds input-name case, so a non-canonical spelling is the same opt-in in a form every
         # byte-equal grep (runbook, review, the loader's own tests) misses. Only the declared spelling is admitted.
         if is_loader(u) and isinstance(w, dict):
-            g8b_bad.extend("%s spells the loader input %r, not %s" % (j.id, k, k.lower()) for k in w
-                           if isinstance(k, str) and k.lower() in G8_OPTIN_KEYS and k not in G8_OPTIN_KEYS)
+            g8b_bad.extend("%s spells the loader input %r, not %s" % (j.id, k, c) for k in w if isinstance(k, str)
+                           for c in G8_OPTIN_KEYS if ci_key(k) == ci_key(c) and k != c)
     if j.id in g8b_pop:
         k = sum(1 for st in raw_steps(j) if is_loader(st.get("uses")))
         if k != 1:
@@ -8120,17 +8132,29 @@ if mutate g8b-ifr-input-to-non-loader "$MUTDIR/tree/.github/workflows/marketplac
   fixcensus "$MUTDIR" "$T/mut/g8b-ifr-input.tsv" ""
   mutant_red g8b-ifr-input-to-non-loader wf_row "$T/mut/g8b-ifr-input.tsv" "G8b:"
 fi
-# SE-1 (#12158 review): the runner folds input-name case, so a case-variant key IS the opt-in. Every row below stayed
-# GREEN under the old case-sensitive `key not in w` walker (proved on a copy with with_ci() reverted to exact match):
-# G8k on `Inngest-Flip-Read-Token: true` (and G8b on that non-canonical spelling), G8k on a `false` + upper-case `true`
-# collision on one step, G8b on a case-variant opt-in passed to a non-loader, and the pre-existing siblings of the same
-# class: G6q, G8a and G8c on a case-variant opt-in in a job none of their maps name, and G1j on a case-variant
-# doppler-token-legacy fallback under an empty `||` arm.
+# SE-1 (#12158 review): the runner folds input-name case, so a case-variant key IS the opt-in. MEASURED (TD-F4, fix
+# round 2, on a copy under /var/tmp with with_ci() reverted to exact match): exactly 8 RED verdicts below turn GREEN --
+# G8k on `Inngest-Flip-Read-Token: true`, G8k on the U+0131/U+017F spelling (SEC-9), G8k on a `false` + upper-case
+# `true` collision on one step, G8b on a case-variant opt-in passed to a non-loader, and the pre-existing siblings of
+# the same class: G6q, G8a and G8c on a case-variant opt-in in a job none of their maps name, and G1j on a
+# case-variant doppler-token-legacy fallback under an empty `||` arm (G1j now reads through with_ci()). The two G8b
+# SPELLING verdicts (`Inngest-Flip-Read-Token`, `ınngeſt-flip-read-token`) stay RED under that revert by design: the
+# byte-equality spelling check folds with ci_key() directly, not through with_ci().
 MUTDIR="$(fixcopy g8k-case)"; assert_fixture_dir "$MUTDIR"
 if mutate g8k-opt-in-mixed-case-key "$MUTDIR/tree/.github/workflows/tierb-apply.yml" 1 '/^          doppler-token-tf: true$/a\          Inngest-Flip-Read-Token: true'; then
   fixcensus "$MUTDIR" "$T/mut/g8k-case.tsv" ""
   mutant_red g8k-opt-in-mixed-case-key wf_row "$T/mut/g8k-case.tsv" "G8k:"
   mutant_red g8b-loader-input-non-canonical-spelling wf_row "$T/mut/g8k-case.tsv" "G8b:"
+fi
+# SEC-9: a key spelled with U+0131 (dotless i) and U+017F (long s). The runner's OrdinalIgnoreCase upper-cases them to
+# `I` and `S`, so this IS the opt-in at run time; `.lower()` / `.casefold()` leave them unmatched, so both rows stay
+# GREEN with ci_key() set back to `.lower()` (measured on a /var/tmp copy). ci_key() is `.upper()`, so G8k (via with_ci)
+# and G8b (its spelling check) red.
+MUTDIR="$(fixcopy g8k-dotless)"; assert_fixture_dir "$MUTDIR"
+if mutate g8k-opt-in-dotless-long-s-key "$MUTDIR/tree/.github/workflows/tierb-apply.yml" 1 '/^          doppler-token-tf: true$/a\          ınngeſt-flip-read-token: true'; then
+  fixcensus "$MUTDIR" "$T/mut/g8k-dotless.tsv" ""
+  mutant_red g8k-opt-in-dotless-long-s-key wf_row "$T/mut/g8k-dotless.tsv" "G8k:"
+  mutant_red g8b-loader-input-dotless-long-s-spelling wf_row "$T/mut/g8k-dotless.tsv" "G8b:"
 fi
 MUTDIR="$(fixcopy g8k-collide)"; assert_fixture_dir "$MUTDIR"
 if mutate g8k-case-variant-collision "$MUTDIR/tree/.github/workflows/tierb-apply.yml" 2 '/^          doppler-token-tf: true$/a\          inngest-flip-read-token: false\n          INNGEST-FLIP-READ-TOKEN: true'; then
@@ -9360,9 +9384,13 @@ fi
 #   g6c-ifp-other-project-must-pass (8). Measured: 368 ran.
 # 368 -> 375 (2026-12-17, #12158 review fix round, SE-1): +7 case-folded-input landings: g8k-opt-in-mixed-case-key,
 #   g8k-case-variant-collision, g8b-mixed-case-input-to-non-loader, g6q/g8a/g8c-mixed-case-opt-in and
-#   g1-2b-mixed-case-legacy-fallback. All 8 RED verdicts stayed GREEN with with_ci() reverted to exact match
-#   (copy under /var/tmp). Measured: 375 ran.
-MUTANT_FLOOR=375
+#   g1-2b-mixed-case-legacy-fallback. Measured: 375 ran. (The earlier claim "all 8 RED verdicts stayed GREEN with
+#   with_ci() reverted" held for 6 (TD-F4): G1j had its own inline fold and G8b's spelling check never used with_ci().)
+# 375 -> 376 (2026-12-17, #12158 review fix round 2, SEC-9): +1 landing, g8k-opt-in-dotless-long-s-key (a U+0131/U+017F
+#   spelling of inngest-flip-read-token). G1j now reads through with_ci(). Measured on a /var/tmp copy with with_ci()
+#   reverted to exact match: 8 RED verdicts turn GREEN (G8k x3, G8b non-loader, G6q, G8a, G8c, G1j); the two G8b
+#   spelling verdicts stay RED by design. Measured: 376 ran.
+MUTANT_FLOOR=376
 if [ "$MUTANTS_RUN" -lt "$MUTANT_FLOOR" ]; then
   printf 'FAIL MUTANT FLOOR: only %s mutants executed, floor is %s — a matrix row did not land or was deleted.\n' "$MUTANTS_RUN" "$MUTANT_FLOOR" >&2
   exit 1
@@ -9482,7 +9510,9 @@ _ran=$((passes + fails))
 #   G6c-ifp x7) and 3 must-PASS verdicts (G8k false, G8k PR 2 shape, G6c-ifp other project). Measured: 938 ran.
 # 938 -> 953 (2026-12-17, #12158 review fix round, SE-1): 7 landings + 8 RED verdicts (G8k x2, G8b x2, G6q, G8a,
 #   G8c, G1j) for the case-insensitive loader-input walker. Measured: 953 ran.
-FLOOR=953
+# 953 -> 956 (2026-12-17, #12158 review fix round 2, SEC-9): 1 landing + 2 RED verdicts (G8k, G8b) for the
+#   U+0131/U+017F opt-in spelling that `.lower()` missed and the `.upper()` ci_key() catches. Measured: 956 ran.
+FLOOR=956
 if [ "$_ran" -lt "$FLOOR" ]; then
   printf 'FAIL ANTI-VACUITY: only %s assertions ran, floor is %s — cases were deleted or the suite exited early.\n' "$_ran" "$FLOOR" >&2
   exit 1

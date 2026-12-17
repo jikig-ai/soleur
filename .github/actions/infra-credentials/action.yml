@@ -1071,8 +1071,9 @@ runs:
         # Read by the LITERAL name only (D9: delivery is exact-name; a _NEXT copy is never delivered).
         ifr_val="$(printf '%s' "$payload" | jq -r --arg k "$IFR_NAME" '.[$k] // ""')"
         # (OBS-3) How many keys whose upper-cased name contains the stem hold a non-empty value: every one
-        # is withheld by the skip lines, so the notice says `withheld` (not `absent`) when the literal name
-        # is missing but a _NEXT, lower-case or other stem-named copy is present. `ascii_upcase` is the
+        # is withheld by the skip lines, so the notice says `withheld_copy` (not `absent`, and not `withheld`,
+        # which means the literal name is held) when the literal name is missing but a _NEXT, lower-case or
+        # other stem-named copy is present. `ascii_upcase` is the
         # same fold as the skip lines' `${k^^}` under the step's `LC_ALL=C` (SEC-2, row ifr.11).
         ifr_stem_held="$(printf '%s' "$payload" | jq -r --arg stem "$IFR_STEM" '[to_entries[] | select((.key | ascii_upcase | contains($stem)) and .value != "")] | length')"
         # (#12158, D5) An opted-in job whose broad project lacks the key is refused HERE, before the generic export.
@@ -1197,11 +1198,20 @@ runs:
         # reads it, F2). Every check (alias, absent, shape, delimiter) ran before the generic export, and
         # the value, one _bearer_ok line, is masked by the per-line ::add-mask:: loop above, before this
         # write (row ifr.4 pins the order). The random delimiter keeps the value from opening a second line.
-        # `absent` only when NO stem-named key holds a value (OBS-3): a withheld _NEXT or lower-case copy
-        # alone reads `withheld`. An opted-in run with an empty literal name was refused above.
+        # Four states, each naming WHERE the value is (OBS-5 / DI-7 / SEC-8), so `withheld` alone proves the
+        # literal name is held in the config this loader read:
+        #   delivered      opted in and the literal $IFR_NAME holds a value (written below)
+        #   withheld       not opted in and the literal $IFR_NAME holds a value
+        #   withheld_copy  the literal $IFR_NAME is empty or missing, but another stem-named key (a _NEXT,
+        #                  _OLD or lower-case copy) holds a value; it is withheld too (OBS-3), and the name a
+        #                  consumer reads is NOT here
+        #   absent         no stem-named key holds a value
+        # An opted-in run with an empty literal name was refused above, so it reaches none of these.
         if [[ -z "$ifr_val" && "$ifr_stem_held" == 0 ]]; then
           ifr_state="absent"
-        elif [[ "$ifr_opted" == true && -n "$ifr_val" ]]; then
+        elif [[ -z "$ifr_val" ]]; then
+          ifr_state="withheld_copy"
+        elif [[ "$ifr_opted" == true ]]; then
           printf '%s<<%s\n%s\n%s\n' "$IFR_NAME" "$ifr_delim" "$ifr_val" "$ifr_delim" >> "$GITHUB_ENV"
           ifr_state="delivered"
         else

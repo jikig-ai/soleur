@@ -4930,6 +4930,13 @@ ifr_no_stem_keys() {
   [[ -z "$k" ]] || { R2_WHY="stem-named key(s) written to \$GITHUB_ENV: $k"; return 1; }
 }
 ifr_exported() { grep -m1 '^::notice title=infra-privileged::source=tier_b ' "$LOADER_DIR/stdout" | sed -n 's/.* exported=\([0-9]*\) .*/\1/p'; }
+# (OBS-5 / DI-7 / SEC-8) The EXACT inngest_flip_read_token state on the tier_b notice. A substring `said`
+# cannot tell `withheld` from `withheld_copy`, so every state assertion reads the whole token here.
+ifr_state() { grep -m1 '^::notice title=infra-privileged::source=tier_b ' "$LOADER_DIR/stdout" | sed -n 's/.* inngest_flip_read_token=\([^ ]*\)\( .*\)\{0,1\}$/\1/p'; }
+ifr_state_is() { # <want>
+  local got; got="$(ifr_state)"
+  [[ "$got" == "$1" ]] || { R2_WHY="the tier_b notice says inngest_flip_read_token=[$got], want exactly $1"; return 1; }
+}
 # The payload keys whose value did NOT reach $GITHUB_ENV as the LAST value of their own name (sorted).
 ifr_withheld_set() { # <payload>
   local k v
@@ -4960,7 +4967,7 @@ p_ifr_1() { # Tier B, not opted in: no stem line, no twin, count and notice excl
     || { R2_WHY="withholding the flip-read token withheld the unrelated keys too (or \$GITHUB_ENV is not the loader's)"; return 1; }
   [[ "$(env_last "$IFR_CONTROL_KEY")" == "$IFR_CONTROL_FIX" ]] || { R2_WHY="the control key's value was not exported"; return 1; }
   [[ "$(an5_list)" == "$IFR_CONTROL_KEY" ]] || { R2_WHY="the exporting-keys notice lists [$(an5_list)], want exactly $IFR_CONTROL_KEY"; return 1; }
-  said "inngest_flip_read_token=withheld" || { R2_WHY="no inngest_flip_read_token=withheld on the tier_b notice"; return 1; }
+  ifr_state_is withheld || return 1
   local with without; with="$(ifr_exported)"
   ifr_run false "$(ifr_payload 'del(.DOPPLER_TOKEN_INNGEST_FLIP_READ)')"
   without="$(ifr_exported)"
@@ -5026,7 +5033,7 @@ p_ifr_4() { # opted in, Tier B, key present: exactly one plain line, no TF_VAR_ 
   [[ -z "$(env_keys | grep -i '^TF_VAR_.*inngest_flip_read' || true)" ]] || { R2_WHY="a TF_VAR_ twin was written: $(env_keys | grep -i '^TF_VAR_.*inngest_flip_read' | paste -sd, -)"; return 1; }
   [[ "$(env_keys | grep -ci 'inngest_flip_read' || true)" == 1 ]] || { R2_WHY="stem names written: $(env_keys | grep -i 'inngest_flip_read' | paste -sd, -)"; return 1; }
   r2i_only_in_mask "$IFR_FIX" || return 1
-  said "inngest_flip_read_token=delivered" || { R2_WHY="no inngest_flip_read_token=delivered"; return 1; }
+  ifr_state_is delivered || return 1
   env_has HCLOUD_TOKEN || { R2_WHY="the opted-in run lost the generic export"; return 1; }
   # The order, in one append-only file (run_loader's note): the exact mask line precedes the write.
   local m w
@@ -5114,7 +5121,7 @@ IFR_ENV_NAMES=("DOPPLER""_TOKEN_INNGEST_FLIP_READ" "doppler""_token_inngest_flip
 p_ifr_9() { # Must-PASS: only unrelated keys, not opted in -> rc 0, state absent, no stem line.
   ifr_run false "$(ifr_payload 'del(.DOPPLER_TOKEN_INNGEST_FLIP_READ)')"
   [[ "$LOADER_RC" -eq 0 ]] || { R2_WHY="rc=$LOADER_RC"; return 1; }
-  said "inngest_flip_read_token=absent" || { R2_WHY="no inngest_flip_read_token=absent on the tier_b notice"; return 1; }
+  ifr_state_is absent || return 1
   ifr_no_stem_keys || return 1
   env_has HCLOUD_TOKEN || { R2_WHY="the generic export did not run"; return 1; }
 }
@@ -5192,20 +5199,52 @@ p_ifr_12() {
   ifr_near_exported narrow || return 1
   ifr_no_stem_keys || { R2_WHY="[narrow] $R2_WHY"; return 1; }
 }
-# ifr.13 (OBS-3): the Tier-B state is `absent` only when NO stem-named key holds a value. A _NEXT or
-# lower-case copy alone (the literal name missing) is withheld, and says so; an empty literal name alone is absent.
+# ifr.13 (OBS-3, split by OBS-5 / DI-7 / SEC-8): the Tier-B state is `absent` only when NO stem-named key
+# holds a value. A _NEXT or lower-case copy alone (the literal name missing OR empty) is withheld, and says
+# `withheld_copy` -- never `withheld`, which a consumer-side check reads as "the literal name is held here".
+# An empty literal name alone is absent.
 p_ifr_13() {
   local f
   for f in 'del(.DOPPLER_TOKEN_INNGEST_FLIP_READ) | . + {DOPPLER_TOKEN_INNGEST_FLIP_READ_NEXT: "ifr-next-fixture"}' \
-           'del(.DOPPLER_TOKEN_INNGEST_FLIP_READ) | . + {doppler_token_inngest_flip_read: "ifr-lower-fixture"}'; do
+           'del(.DOPPLER_TOKEN_INNGEST_FLIP_READ) | . + {doppler_token_inngest_flip_read: "ifr-lower-fixture"}' \
+           '.DOPPLER_TOKEN_INNGEST_FLIP_READ = "" | . + {DOPPLER_TOKEN_INNGEST_FLIP_READ_NEXT: "ifr-next-fixture"}'; do
     ifr_run false "$(ifr_payload "$f")"
     [[ "$LOADER_RC" -eq 0 ]] || { R2_WHY="[$f] rc=$LOADER_RC"; return 1; }
-    said "inngest_flip_read_token=withheld" || { R2_WHY="[$f] a withheld stem-named copy did not read inngest_flip_read_token=withheld"; return 1; }
+    ifr_state_is withheld_copy || { R2_WHY="[$f] $R2_WHY"; return 1; }
     ifr_no_stem_keys || { R2_WHY="[$f] $R2_WHY"; return 1; }
   done
   ifr_run false "$(ifr_payload '.DOPPLER_TOKEN_INNGEST_FLIP_READ = ""')"
   [[ "$LOADER_RC" -eq 0 ]] || { R2_WHY="[empty] rc=$LOADER_RC"; return 1; }
-  said "inngest_flip_read_token=absent" || { R2_WHY="[empty] an empty literal name alone did not read inngest_flip_read_token=absent"; return 1; }
+  ifr_state_is absent || { R2_WHY="[empty] $R2_WHY"; return 1; }
+}
+# ifr.14a-d (OBS-5 / DI-7 / SEC-8): one row per state, each read as the WHOLE token from the tier_b notice.
+# 14a withheld: not opted in, the literal name holds a value -- even beside a _NEXT copy (literal wins).
+p_ifr_14a() {
+  ifr_run false "$(ifr_payload '. + {DOPPLER_TOKEN_INNGEST_FLIP_READ_NEXT: "ifr-next-fixture"}')"
+  [[ "$LOADER_RC" -eq 0 ]] || { R2_WHY="rc=$LOADER_RC"; return 1; }
+  ifr_state_is withheld || return 1
+  ifr_no_stem_keys || return 1
+}
+# 14b withheld_copy: not opted in, the literal name missing, only a _NEXT copy holds a value.
+p_ifr_14b() {
+  ifr_run false "$(ifr_payload 'del(.DOPPLER_TOKEN_INNGEST_FLIP_READ) | . + {DOPPLER_TOKEN_INNGEST_FLIP_READ_NEXT: "ifr-next-fixture"}')"
+  [[ "$LOADER_RC" -eq 0 ]] || { R2_WHY="rc=$LOADER_RC"; return 1; }
+  ifr_state_is withheld_copy || return 1
+  ifr_no_stem_keys || return 1
+}
+# 14c absent: no stem-named key holds a value (a stem-named key with an EMPTY value does not count).
+p_ifr_14c() {
+  ifr_run false "$(ifr_payload 'del(.DOPPLER_TOKEN_INNGEST_FLIP_READ) | . + {DOPPLER_TOKEN_INNGEST_FLIP_READ_NEXT: ""}')"
+  [[ "$LOADER_RC" -eq 0 ]] || { R2_WHY="rc=$LOADER_RC"; return 1; }
+  ifr_state_is absent || return 1
+}
+# 14d delivered: opted in, the literal name holds a value, a _NEXT copy beside it is not delivered.
+p_ifr_14d() {
+  ifr_run true "$(ifr_payload '. + {DOPPLER_TOKEN_INNGEST_FLIP_READ_NEXT: "ifr-next-fixture"}')"
+  [[ "$LOADER_RC" -eq 0 ]] || { R2_WHY="rc=$LOADER_RC"; return 1; }
+  ifr_state_is delivered || return 1
+  [[ "$(env_keys | grep -ci 'inngest_flip_read' || true)" == 1 && "$(env_last "$IFR_KEY")" == "$IFR_FIX" ]] \
+    || { R2_WHY="want exactly the canonical name delivered; got [$(env_keys | grep -i 'inngest_flip_read' | paste -sd, -)]"; return 1; }
 }
 
 r2_row p_ifr_0  "ifr.0: inngest-flip-read-token True/TRUE/1/yes/' true'/'true '/'' -> inngest_flip_read_token_input_invalid before any Doppler call or env write; default is the string false"
@@ -5228,7 +5267,11 @@ r2_row p_ifr_9  "ifr.9: Must-PASS: only unrelated keys, not opted in -> rc 0, no
 r2_row p_ifr_10 "ifr.10: opted in, openssl FAILS on the flip-read delimiter draw -> inngest_flip_read_token_malformed cause=delimiter, nothing exported (not a bare set -e exit)"
 r2_row p_ifr_11 "ifr.11: under an inherited UTF-8 locale, a U+017F / U+0131 stem look-alike is folded ASCII-only by the skip AND jq: exported and listed with a distinct value, refused as an alias with the token's value"
 r2_row p_ifr_12 "ifr.12: near-stem keys (INNGEST_FLIP_REA, INNGEST_READ_FLIP, DOPPLER_TOKEN_INNGEST_EVENT, FLIP_READ_NEAR) are still exported by the broad and narrow loops"
-r2_row p_ifr_13 "ifr.13: a _NEXT or lower-case stem copy alone reads inngest_flip_read_token=withheld, an empty literal name alone reads absent"
+r2_row p_ifr_13 "ifr.13: a _NEXT or lower-case stem copy alone (literal missing or empty) reads exactly inngest_flip_read_token=withheld_copy, an empty literal name alone reads absent"
+r2_row p_ifr_14a "ifr.14a: not opted in, literal name held (a _NEXT copy beside it) -> exactly inngest_flip_read_token=withheld"
+r2_row p_ifr_14b "ifr.14b: not opted in, literal name missing, only a _NEXT copy holds a value -> exactly inngest_flip_read_token=withheld_copy"
+r2_row p_ifr_14c "ifr.14c: no stem-named key holds a value (an empty _NEXT) -> exactly inngest_flip_read_token=absent"
+r2_row p_ifr_14d "ifr.14d: opted in, literal name held (a _NEXT copy beside it) -> exactly inngest_flip_read_token=delivered, only the canonical name written"
 
 # HX.ifr-envfile (Guard 1 row 8): ifr.1 asserting against a fresh EMPTY file instead of the loader's
 # $GITHUB_ENV must not pass -- its unrelated-keys clause is what makes "no stem line" non-vacuous.
@@ -5271,6 +5314,9 @@ ifr_mutant "(i8b) broad IFR skip widened to FLIP_READ"  tierb  's/"\$\{k\^\^\}" 
 ifr_mutant "(i8an) narrow IFR skip widened to INNGEST"  narrow 's/"\$\{k\^\^\}" == \*"\$IFR_STEM"\*/"\${k^^}" == *"INNGEST"*/' p_ifr_12
 ifr_mutant "(i8bn) narrow IFR skip widened to FLIP_READ" narrow 's/"\$\{k\^\^\}" == \*"\$IFR_STEM"\*/"\${k^^}" == *"FLIP_READ"*/' p_ifr_12
 ifr_mutant "(i11) state keyed on the literal name only" tierb 's/^(\s*)if \[\[ -z "\$ifr_val" && "\$ifr_stem_held" == 0 \]\]; then$/$1if [[ -z "\$ifr_val" ]]; then/' p_ifr_13
+# OBS-5 / DI-7 / SEC-8: the copy-only state folded back into `withheld` (renamed, or its branch disarmed).
+ifr_mutant "(i12) copy-only state renamed withheld"  tierb    's/^(\s*)ifr_state="withheld_copy"$/$1ifr_state="withheld"/' p_ifr_14b
+ifr_mutant "(i12b) copy-only branch disarmed"         tierb    's/^(\s*)elif \[\[ -z "\$ifr_val" \]\]; then$/$1elif false; then/' p_ifr_13
 # ifr.8's mutant: the exact-case allow-list widened to the flip-read name -> the environ refusal no longer fires.
 body_mutant G2.2e.ifr-allow 'DOPPLER_TOKEN_TF_OPT_IN|DOPPLER_TOKEN_TF)' 'DOPPLER_TOKEN_TF_OPT_IN|DOPPLER_TOKEN_TF|DOPPLER_TOKEN_INNGEST_FLIP_READ)' p_h2b "DOPPLER""_TOKEN_INNGEST_FLIP_READ"
 
@@ -5412,8 +5458,12 @@ fi
 # ifr.10 (CQ-4), ifr.11 (SEC-2), ifr.12 (TD-5), ifr.13 (OBS-3) (4); mutants i9, IFR.lc-all, i8a, i8b, i8an,
 # i8bn, i11 (7) = +11. Measured: 604 passed - 1 selftest = 603 real (592 real before this round), rows 8.8
 # and 9 skipped. Adding or removing an assertion moves this number in the same edit.
+# 603 -> 609 (2026-12-17, #12158 review fix round 2, OBS-5 / DI-7 / SEC-8: the copy-only state split out as
+# `withheld_copy`): ifr.14a-d, one row per state (4); mutants i12, i12b (2) = +6. ifr.1/4/9/13 now read the exact
+# state token (in place, net 0). Counted: the IFR section ran 6 more [ok] lines than before on an isolated copy
+# (/var/tmp/fix-loader-census, every IFR row and mutant green); the full suite did not finish inside 300 s here.
 SELFTEST_PASSES=1
-MIN_ASSERTIONS=603
+MIN_ASSERTIONS=609
 REAL=$((PASSES - SELFTEST_PASSES))
 if [[ "$REAL" -lt "$MIN_ASSERTIONS" ]]; then
   printf 'ANTI-VACUITY FLOOR: only %s real assertions ran, floor is %s — rows were skipped, truncated, or the assertion machinery was neutered.\n' "$REAL" "$MIN_ASSERTIONS" >&2
