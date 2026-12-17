@@ -10,10 +10,12 @@
 # Do not add assertions here. The checker, the rows and the G4 change-detector pin are single-sourced
 # in luks-monitor-install.test.sh; this file only selects the half.
 set -uo pipefail
-# execfail: a failed exec returns here instead of killing the shell, so the failure is NAMED (the
-# runner's marker ERE anchors on the FAIL line below) rather than a blind tail.
+# Both failure paths are NAMED with a FAIL line the runner's marker ERE anchors on, never a blind
+# tail: a missing or unreadable main file is refused before the exec (the child bash would otherwise
+# exit 127 with no marker), and execfail returns a failed exec of bash itself here.
 shopt -s execfail
 main="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/luks-monitor-install.test.sh"
+[[ -r "$main" ]] || { printf 'FAIL - %s is missing or unreadable; the G3+G4 rows did not run\n' "$main"; exit 2; }
 exec bash "$main" --rows=g34
 printf 'FAIL - could not exec %s --rows=g34 (rc %s)\n' "$main" "$?"
 exit 2

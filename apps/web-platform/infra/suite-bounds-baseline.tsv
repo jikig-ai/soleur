@@ -1,7 +1,9 @@
 # suite-bounds-baseline.tsv — the per-suite bounds in run-registered-suites.sh, frozen.
 # shrink-only — operator policy P1 (2026-12-17): a slow suite is made faster or split, never given a
-# larger bound. suite-bounds-ratchet.test.sh reds when the runner adds an entry or raises a value or
-# the default above this file, and when the runner is TIGHTER than this file (tighten it in that PR).
+# larger bound. suite-bounds-ratchet.test.sh compares effective bounds (no entry = the default) and
+# reds when any suite's bound or the default rises above this file, and when the runner is TIGHTER
+# than this file (tighten it in that PR). Raising a row here to match a raised runner defeats it:
+# never do that.
 # default=360
 apps/web-platform/infra/betterstack-alert-structure.test.sh	720
 apps/web-platform/infra/cf-access-deploy-token-rotate.test.sh	600

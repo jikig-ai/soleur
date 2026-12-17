@@ -1395,16 +1395,39 @@ X
   else
     no "partition: EXPECT_FAIL keys in no half:$bad_keys"
   fi
+  # The G3+G4 half exists only because the sibling wrapper runs it. Discovery is `find *.test.sh` and a
+  # stale shard row degrades rather than fails, so a deleted, renamed or re-pointed wrapper would drop
+  # 44 rows from CI while both counts above stay green (CTO review ruling 2026-12-17, #13796). Both
+  # halves assert the wrapper: it exists, carries exactly one uncommented exec line naming this file's
+  # half argument, and holds a shard-leg row distinct from this file's (P2: the halves run in parallel).
+  _lmi_wrap="$DIR/luks-monitor-install-g34.test.sh"
+  _lmi_exec_n=0
+  if [[ -r "$_lmi_wrap" ]]; then
+    _lmi_exec_n="$(grep -cxF 'exec bash "$main" --rows=g34' "$_lmi_wrap")"
+  fi
+  if [[ "$_lmi_exec_n" -eq 1 ]] && grep -qxF 'main="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/luks-monitor-install.test.sh"' "$_lmi_wrap"; then
+    ok "split: the g34 wrapper exists and execs this file with --rows=g34 exactly once"
+  else
+    no "split: luks-monitor-install-g34.test.sh is missing or no longer execs this file with --rows=g34 (exec lines: $_lmi_exec_n) — the G3+G4 rows would not run in CI"
+  fi
+  _lmi_legs="$DIR/suite-shard-legs.tsv"
+  _lmi_leg_main="$(awk -F'\t' '$1=="apps/web-platform/infra/luks-monitor-install.test.sh"{print $2}' "$_lmi_legs" 2>/dev/null)"
+  _lmi_leg_g34="$(awk -F'\t' '$1=="apps/web-platform/infra/luks-monitor-install-g34.test.sh"{print $2}' "$_lmi_legs" 2>/dev/null)"
+  if [[ "$_lmi_leg_main" =~ ^[0-9]+$ && "$_lmi_leg_g34" =~ ^[0-9]+$ && "$_lmi_leg_main" != "$_lmi_leg_g34" ]]; then
+    ok "split: the halves are pinned to different shard legs ($_lmi_leg_main, $_lmi_leg_g34)"
+  else
+    no "split: suite-shard-legs.tsv must pin both halves to different legs (main='$_lmi_leg_main' g34='$_lmi_leg_g34')"
+  fi
 fi
 
 printf '\n%s passed, %s failed\n' "$pass" "$fail"
 
 # Anti-vacuity floor. The threshold sits on the line directly above its `if`. It is EXACT: 111 is the
 # measured inner-run (LMI_MUTANT=1) assertion count, and the outer run adds its half's mutation rows
-# (32, or 44 under --rows=g34) plus the 3 partition verdicts, so deleting any one check, not only a
+# (32, or 44 under --rows=g34) plus the 3 partition and 2 split verdicts, so deleting any one check, not only a
 # whole block, trips it. Adding a check means raising 111 here.
 _lmi_mut_floor="${LMI_MUTANT:+0}"
-_lmi_outer_floor=$((${_lmi_sel_rows:-32} + 3))
+_lmi_outer_floor=$((${_lmi_sel_rows:-32} + 5))
 MIN_ASSERTIONS=$((111 + ${_lmi_mut_floor:-$_lmi_outer_floor}))
 if [[ "$pass" -lt "$MIN_ASSERTIONS" ]]; then
   printf 'FAIL - only %s assertions passed (floor %s) — a block stopped running\n' "$pass" "$MIN_ASSERTIONS"

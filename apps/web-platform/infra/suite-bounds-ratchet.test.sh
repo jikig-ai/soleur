@@ -11,12 +11,17 @@
 # run-registered-suites.sh: the one `_SUITE_BOUNDS=(` array literal, its one export
 # `SOLEUR_SUITE_TIMEOUTS="${_SUITE_BOUNDS[*]}"`, and the one `SOLEUR_SUITE_TIMEOUT_DEFAULT=`
 # assignment. The runner is parsed statically (never sourced) and compared, as a whole set, with
-# suite-bounds-baseline.tsv:
-#   - an added entry, a raised value or a raised default      -> FAIL naming policy P1;
-#   - a removed entry, a lowered value or a lowered default   -> FAIL "tighten the baseline in this PR";
+# suite-bounds-baseline.tsv. It compares EFFECTIVE bounds: a suite with no entry runs under the default.
+#   - a raised value, a raised default, an added entry at or above the default, or a removed entry
+#     that sat below the default (its suite moves UP to the default)   -> FAIL naming policy P1;
+#   - a lowered value, a lowered default, an added entry below the default, or a removed entry at or
+#     above the default                                                -> FAIL "tighten the baseline in this PR";
 #   - a side door (`_SUITE_BOUNDS+=`, `_SUITE_BOUNDS[k]=`, a second literal, a line in the block the
 #     parser cannot read, or a .github/ file setting either variable) -> FAIL, closed.
 # The verdict therefore never rests on how many entries exist today.
+# Limit: the baseline is in-tree, so a PR that raises the same value in BOTH files passes. The ratchet
+# stops an accidental raise; a deliberate co-edit is a visible change to a file whose header says
+# shrink-only, and review owns it.
 set -uo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -111,16 +116,27 @@ ratchet() {
   if grep -qvE '^[^[:space:]]+	[0-9]+$' <<< "$brows"; then
     printf 'CLOSED: a baseline row is not `<path><TAB><int>`\n'
   fi
-  # Compare, both directions, as one set.
-  awk -F '\t' '
+  # Compare EFFECTIVE bounds, both directions, as one set. A suite with no entry runs under the
+  # default, so an entry the runner gains or loses moves that suite between its own value and the
+  # default: deleting a 60 s entry is a raise to 360 s, and adding a 30 s one is a tightening.
+  awk -F '\t' -v rdef="${def:-$bdef}" -v bdef="$bdef" '
     NR == FNR { base[$1] = $2; next }
     {
       seen[$1] = 1
-      if (!($1 in base)) { printf "P1: added bound %s=%s (no baseline row)\n", $1, $2; next }
+      if (!($1 in base)) {
+        if ($2 + 0 < bdef + 0) printf "TIGHTEN: %s=%s is a new entry below the default %s (add its baseline row)\n", $1, $2, bdef
+        else printf "P1: added bound %s=%s (no baseline row; the default is %s)\n", $1, $2, bdef
+        next
+      }
       if ($2 + 0 > base[$1] + 0) { printf "P1: raised bound %s %s -> %s\n", $1, base[$1], $2; next }
       if ($2 + 0 < base[$1] + 0) { printf "TIGHTEN: %s is %s in the runner but %s in the baseline\n", $1, $2, base[$1] }
     }
-    END { for (k in base) if (!(k in seen)) printf "TIGHTEN: %s is in the baseline but no longer in the runner\n", k }
+    END {
+      for (k in base) if (!(k in seen)) {
+        if (rdef + 0 > base[k] + 0) printf "P1: removed entry %s raises it from %s to the default %s\n", k, base[k], rdef
+        else printf "TIGHTEN: %s is in the baseline but no longer in the runner\n", k
+      }
+    }
   ' <(printf '%s\n' "$brows") <(printf '%s\n' "$entries") | LC_ALL=C sort
   if [[ -n "$def" && -n "$bdef" ]]; then
     if (( def > bdef )); then printf 'P1: raised default %s -> %s\n' "$bdef" "$def"
@@ -218,13 +234,16 @@ case_run "6b unreadable line in the block" CLOSED 's.replace("  \"apps/web-platf
 case_run "7 shrink one value, baseline untouched" TIGHTEN 's.replace("cloud-init-plugin-seed.test.sh=60\"", "cloud-init-plugin-seed.test.sh=59\"", 1)'
 case_run "7b shrink with the baseline tightened too" CLEAN 's.replace("cloud-init-plugin-seed.test.sh=60\"", "cloud-init-plugin-seed.test.sh=59\"", 1)' 'b.replace("cloud-init-plugin-seed.test.sh\t60\n", "cloud-init-plugin-seed.test.sh\t59\n", 1)'
 case_run "8 lower the default" TIGHTEN 's.replace("TIMEOUT_DEFAULT:-360}", "TIMEOUT_DEFAULT:-300}", 1)'
+case_run "9 remove an entry below the default" P1 's.replace("  \"apps/web-platform/infra/cloud-init-plugin-seed.test.sh=60\"\n", "", 1)'
+case_run "9b remove an entry above the default" TIGHTEN 's.replace("  \"apps/web-platform/infra/ci-deploy.test.sh=900\"\n", "", 1)'
+case_run "9c add an entry below the default" TIGHTEN 's.replace("\n)\nexport SOLEUR_SUITE_TIMEOUTS", "\n  \"apps/web-platform/infra/luks-monitor-install.test.sh=30\"\n)\nexport SOLEUR_SUITE_TIMEOUTS", 1)'
 
 printf '%s passed, %s failed\n' "$pass" "$fail"
 # Anti-vacuity floor over every verdict reached (pass + fail), so a P1 red is not misreported as a
-# truncated run: at least 1 real-tree verdict + 13 self-tests. The threshold sits on the line directly
+# truncated run: at least 1 real-tree verdict + 16 self-tests. The threshold sits on the line directly
 # above its `if`.
 total=$((pass + fail))
-MIN_ASSERTIONS=14
+MIN_ASSERTIONS=17
 if [[ "$total" -lt "$MIN_ASSERTIONS" ]]; then
   printf 'FAIL - only %s verdicts were reached (floor %s) — a block stopped running\n' "$total" "$MIN_ASSERTIONS"
   exit 1
