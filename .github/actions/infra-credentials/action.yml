@@ -1036,9 +1036,9 @@ runs:
         # payload.)
         alias_names() { # <payload> <exact name> <stem, or "" for the exact name alone>
           printf '%s' "$1" | jq -r --arg k "$2" --arg stem "$3" '
-            def ref: . == $k or ($stem != "" and (ascii_upcase | contains($stem)));
-            [to_entries[] | select(.key | ref) | .value | sub("\n+$"; "") | select(. != "")] as $refs
-            | to_entries[] | select((.key | ref | not) and ((.value | sub("\n+$"; "")) as $c | any($refs[]; . == $c)))
+            def in_ref_set: . == $k or ($stem != "" and (ascii_upcase | contains($stem)));
+            [to_entries[] | select(.key | in_ref_set) | .value | sub("\n+$"; "") | select(. != "")] as $refs
+            | to_entries[] | select((.key | in_ref_set | not) and ((.value | sub("\n+$"; "")) as $c | any($refs[]; . == $c)))
             | .key' | tr -c 'A-Za-z0-9_\n' '?' | paste -sd, -
         }
         # (#13626) The same alias rule for DOPPLER_TOKEN_TF, whatever the opt-in: any other key
