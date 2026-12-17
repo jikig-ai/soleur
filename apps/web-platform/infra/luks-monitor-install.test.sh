@@ -1391,12 +1391,15 @@ X
   # deleted row. Every row reaches mutate() or extra() and is either run or skipped, so run + skipped
   # is always all 76.
   MUT_ROWS_TOTAL=76
-  if [[ "$_lmi_argv" == --rows=g34 ]]; then _lmi_want="G1=0 G2=0 G3=14 G4=30"; else _lmi_want="G1=15 G2=17 G3=0 G4=0"; fi
+  # The expectation reads the script's own "$1", not the variable the selection reads, and the file may
+  # not reassign its arguments at top level, so one edit cannot move both sides of this comparison.
+  if [[ "${1:-}" == --rows=g34 ]]; then _lmi_want="G1=0 G2=0 G3=14 G4=30"; else _lmi_want="G1=15 G2=17 G3=0 G4=0"; fi
   _lmi_got="G1=${ran_g[G1]:-0} G2=${ran_g[G2]:-0} G3=${ran_g[G3]:-0} G4=${ran_g[G4]:-0}"
-  if [[ "$_lmi_got" == "$_lmi_want" ]]; then
-    ok "partition: the rows that ran are exactly the '${_lmi_argv:-<no argument>}' half ($_lmi_got)"
+  _lmi_reargs="$(grep -cE '^(set --|shift)([[:space:]]|$)' "$SELF")"
+  if [[ "$_lmi_got" == "$_lmi_want" && "$_lmi_reargs" -eq 0 ]]; then
+    ok "partition: the rows that ran are exactly the '${1:-<no argument>}' half ($_lmi_got)"
   else
-    no "partition: the '${_lmi_argv:-<no argument>}' half ran $_lmi_got, want $_lmi_want"
+    no "partition: the '${1:-<no argument>}' half ran $_lmi_got, want $_lmi_want (top-level set --/shift lines: $_lmi_reargs)"
   fi
   if [[ $((mut_rows + mut_skipped)) -eq "$MUT_ROWS_TOTAL" ]]; then
     ok "partition: run + skipped rows = $MUT_ROWS_TOTAL"
@@ -1424,12 +1427,13 @@ X
 set -uo pipefail
 main="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/luks-monitor-install.test.sh"
 [[ -r "$main" ]] || { printf 'FAIL - %s is missing or unreadable; the G3+G4 rows did not run\n' "$main"; exit 2; }
-out="$(bash "$main" --rows=g34 2>&1)"
-rc=$?
-printf '%s\n' "$out"
+out="$(mktemp "${TMPDIR:-/tmp}/lmi-g34.XXXXXX")" || { printf 'FAIL - mktemp failed; the G3+G4 rows did not run\n'; exit 2; }
+trap 'rm -f "$out"' EXIT
+bash "$main" --rows=g34 2>&1 | tee "$out"
+rc="${PIPESTATUS[0]}"
 [[ "$rc" -eq 0 ]] || { printf 'FAIL - %s --rows=g34 exited %s\n' "$main" "$rc"; exit "$rc"; }
 want="[ok] partition: the rows that ran are exactly the '--rows=g34' half (G1=0 G2=0 G3=14 G4=30)"
-grep -qxF -- "$want" <<< "$out" || { printf 'FAIL - %s passed without running the G3+G4 rows (no line: %s)\n' "$main" "$want"; exit 1; }
+grep -qxF -- "$want" "$out" || { printf 'FAIL - %s passed without running the G3+G4 rows (no line: %s)\n' "$main" "$want"; exit 1; }
 WRAP
 )"
   _lmi_wrap_got="$(grep -vE '^[[:space:]]*(#|$)' "$_lmi_wrap" 2>/dev/null)"
@@ -1458,7 +1462,7 @@ WRAP
 fi
 
 printf '\n%s passed, %s failed\n' "$pass" "$fail"
-[[ "$_lmi_argv" != --rows=g34 ]] || _lmi_half_rows=44
+[[ "${1:-}" != --rows=g34 ]] || _lmi_half_rows=44
 
 # Anti-vacuity floor. The threshold sits on the line directly above its `if`. It is EXACT: 111 is the
 # measured inner-run assertion count, and the outer run adds the mutation rows its argument asks for

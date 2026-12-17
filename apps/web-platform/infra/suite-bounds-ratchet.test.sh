@@ -8,21 +8,25 @@
 # "Slow or timing-out tests".
 #
 # What is checked: the bound each suite RUNS under, observed, not read from the source. The real
-# run-registered-suites.sh is executed the way CI executes it (CI=true, once per leg of the
-# infra-validation.yml shard matrix, JOBS and the manifest left at their defaults) with two stand-ins
-# first on PATH: a `timeout` that records its argv and runs nothing, and a `bash` that records any
-# suite started without a bounder (a `*.test.sh` argument outside `bash -c`) and runs nothing. Each stand-in exits 0, 1 or 124 per suite (a fixed
-# function of the suite path), so the runner's pass, fail and timed-out paths all run, and a retry on
-# any of them is seen. Every suite the runner's --enumerate lists must reach the bounder exactly once
-# across the legs, as exactly `timeout -k 30 <int> bash <suite>`, and its <int> must equal
-# suite-bounds-baseline.tsv (its row, or the baseline default when it has none):
+# run-registered-suites.sh is executed with CI=true, a timings path set, and JOBS and the manifest at
+# their defaults, in the two shapes CI uses: once per leg of the infra-validation.yml shard matrix, and
+# once unsharded (the main-health-monitor run). Two stand-ins sit first on PATH: a `timeout` that
+# records its argv and runs nothing, and a `bash` that records any suite started without a bounder (a
+# `*.test.sh` argument outside `bash -c`) and runs nothing. The stand-ins report each suite as passed,
+# failed (rc 1) or timed out (rc 124), a fixed function of its path shifted by one between the sharded
+# and the unsharded observation, so every suite is seen on two of the three paths and a retry shows as
+# a second dispatch. (Every suite on every path costs minutes, against policy P2; a retry written for
+# one named suite on one exit code is therefore seen only if that suite draws that code.) In each
+# observation every suite the runner's --enumerate lists must reach the bounder exactly once, as
+# exactly `timeout -k 30 <int> bash <suite>`, and its <int> must equal suite-bounds-baseline.tsv (its
+# row, or the baseline default when it has none):
 #   - a raised bound (a value, the default, an added entry, a removed below-default entry) -> P1;
 #   - a lowered bound                                       -> TIGHTEN (tighten the baseline in this PR);
 #   - a suite run unbounded, skipped, retried or run twice, run with any other argv, a stale or
 #     duplicate baseline row, or a tracked file outside the runner naming a bound variable -> CLOSED.
 # Out of scope: suites run by a dedicated or privileged workflow step, a job's `timeout-minutes` leg
-# cap, env injected outside the tree (an operator shell) or by a name built at run time, and a runner
-# written to detect the stand-ins. Limit: the baseline is in-tree, so a PR that raises the same value
+# cap, env injected outside the tree (an operator shell) or by a name built at run time, a bash run by
+# absolute path, and a runner written to detect the stand-ins. Limit: the baseline is in-tree, so a PR that raises the same value
 # in BOTH files passes; the ratchet stops an accidental raise, and a deliberate co-edit of a file
 # whose header says shrink-only is review's to catch.
 set -uo pipefail
@@ -63,17 +67,17 @@ esac
 trap 'rm -rf "$WORK"' EXIT
 newdir() { mktemp -d "$WORK/case.XXXXXX" || { printf 'FATAL: mktemp failed\n' >&2; exit 2; }; }
 
-# observe <runner> <dir> [<leg>...]: runs <runner> from the repo root with the stand-ins first on PATH,
-# once per leg (no leg: once, unsharded). Writes <dir>/enum (one suite per line, from --enumerate) and
+# observe <runner> <dir> <pass> [<leg>...]: runs <runner> from the repo root with the stand-ins first on
+# PATH, once per leg (no leg: once, unsharded); <pass> shifts which suites get rc 0, 1 and 124. Writes <dir>/enum (one suite per line, from --enumerate) and
 # appends to <dir>/rec one record per bounder or unbounded start (BOUND<TAB>suite<TAB>secs,
 # BADARGV<TAB>suite<TAB>argv, UNBOUNDED<TAB>suite<TAB>-). Prints the runner's exit code per run.
 # Inherited bound variables are removed: this measures the runner's OWN bounds.
 observe() {
-  local runner="$1" d="$2" leg rc
-  shift 2
+  local runner="$1" d="$2" pass="$3" leg rc
+  shift 3
   mkdir -p "$d/stub"
-  # The stand-ins' exit code is a fixed function of the suite path: 0, 1 or 124.
-  local pick='case $(( $(printf %s "$s" | cksum | cut -d" " -f1) % 3 )) in 0) rc=0 ;; 1) rc=1 ;; *) rc=124 ;; esac'
+  # The stand-ins' exit code is a fixed function of the suite path and the pass: 0, 1 or 124.
+  local pick="case \$(( (\$(printf %s \"\$s\" | cksum | cut -d' ' -f1) + $pass) % 3 )) in 0) rc=0 ;; 1) rc=1 ;; *) rc=124 ;; esac"
   cat > "$d/stub/timeout" <<STUB
 #!$REAL_BASH
 s="\${!#}"
@@ -99,7 +103,8 @@ STUB
   : > "$d/rec"
   local -a clean=(env -u SOLEUR_SUITE_TIMEOUT_DEFAULT -u SOLEUR_SUITE_TIMEOUTS -u SOLEUR_TIMEOUT_BIN
     -u BASH_ENV -u ENV -u SOLEUR_INFRA_SHARD -u SOLEUR_INFRA_TIMINGS -u SOLEUR_INFRA_DIR
-    -u SOLEUR_INFRA_MANIFEST -u JOBS CI=true GITHUB_ACTIONS=true RATCHET_REC="$d/rec" PATH="$d/stub:$PATH")
+    -u SOLEUR_INFRA_MANIFEST -u JOBS CI=true GITHUB_ACTIONS=true SOLEUR_INFRA_TIMINGS="$d/timings.tsv"
+    RATCHET_REC="$d/rec" PATH="$d/stub:$PATH")
   (cd "$REPO" && "${clean[@]}" "$REAL_BASH" "$runner" --enumerate 2>/dev/null) \
     | awk -F'\t' '$1 == "SUITE_REGISTRATION" { print $2 }' > "$d/enum"
   [[ $# -gt 0 ]] || set -- ""
@@ -180,18 +185,30 @@ if [[ -n "$legs_wf" && "$legs_wf " == "$legs_want" ]]; then
 else
   no "infra-validation.yml's leg matrix '$legs_wf' is not 1/N..N/N for the $n_legs legs suite-shard-legs.tsv assigns"
 fi
-d="$(newdir)"
-# shellcheck disable=SC2086 # one argument per leg
-rcs="$(observe "$RUNNER" "$d" ${legs_wf:-""})"
-out="$(compare "$d" "$BASELINE" "$REPO/.github" "$rcs")"
-n_enum=$(grep -c . "$d/enum")
-n_rec=$(grep -c . "$d/rec")
+# Two observations: the sharded legs, and the unsharded run with every suite's exit code shifted.
+out=""; totals=""; tot_ok=1
+for obs in "0 legs" "1 unsharded"; do
+  d="$(newdir)"
+  if [[ "${obs#* }" == legs ]]; then
+    # shellcheck disable=SC2086 # one argument per leg
+    rcs="$(observe "$RUNNER" "$d" "${obs%% *}" ${legs_wf:-""})"
+  else
+    rcs="$(observe "$RUNNER" "$d" "${obs%% *}")"
+  fi
+  o="$(compare "$d" "$BASELINE" "$REPO/.github" "$rcs")"
+  [[ -z "$o" ]] || out+="$o"$'\n'
+  n_enum=$(grep -c . "$d/enum")
+  n_rec=$(grep -c . "$d/rec")
+  totals+=" [$obs: $n_rec of $n_enum]"
+  [[ "$n_enum" -ge 150 && "$n_rec" -eq "$n_enum" ]] || tot_ok=0
+done
+out="$(printf '%s' "$out" | LC_ALL=C sort -u)"
 # Totality: the runner must list and dispatch a real population, not an empty one that trivially
 # matches (229 suites on 2026-12-17; the floor tolerates normal churn).
-if [[ "$n_enum" -ge 150 && "$n_rec" -eq "$n_enum" ]]; then
-  ok "across the legs the runner dispatched all $n_enum listed suites through the bounder, once each"
+if [[ "$tot_ok" -eq 1 ]]; then
+  ok "each observation dispatched every listed suite through the bounder once:$totals"
 else
-  no "the runner listed $n_enum suites and the bounder saw $n_rec dispatches across the legs (want >= 150, and equal)"
+  no "an observation did not dispatch every listed suite exactly once (want >= 150, and equal):$totals"
 fi
 if [[ -z "$out" ]]; then
   ok "every suite runs under exactly its suite-bounds-baseline.tsv bound ($(grep -vc '^#' "$BASELINE") rows + default)"
@@ -262,7 +279,7 @@ PY
     exit 2
   fi
   [[ -z "$wf" ]] || printf '%s\n' "$wf" > "$cd/.github/workflows/fixture.yml"
-  crc="$(observe "$cd/runner.sh" "$cd")"
+  crc="$(observe "$cd/runner.sh" "$cd" 0)"
   cout="$(compare "$cd" "$cd/baseline.tsv" "$cd/.github" "$crc")"
   got="$(verdict "$cout")"
   if [[ "$got" == "$want" ]] && { [[ -z "$need" ]] || grep -qF -- "$need" <<< "$cout"; }; then

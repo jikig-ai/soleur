@@ -12,13 +12,15 @@
 set -uo pipefail
 # The main file is run, not exec'd, so this separate process can confirm from the output that the
 # G3+G4 rows ran: an edit that made the main file ignore --rows=g34 would otherwise run G1+G2 here,
-# pass, and leave G3+G4 run on no leg. A missing or unreadable main file, a red main run, and a
-# green run without the G3+G4 partition line are each NAMED with a FAIL line.
+# pass, and leave G3+G4 run on no leg. Output streams through tee, so a bound-kill still leaves the
+# log. A missing or unreadable main file, a red main run, and a green run without the G3+G4
+# partition line are each NAMED with a FAIL line.
 main="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/luks-monitor-install.test.sh"
 [[ -r "$main" ]] || { printf 'FAIL - %s is missing or unreadable; the G3+G4 rows did not run\n' "$main"; exit 2; }
-out="$(bash "$main" --rows=g34 2>&1)"
-rc=$?
-printf '%s\n' "$out"
+out="$(mktemp "${TMPDIR:-/tmp}/lmi-g34.XXXXXX")" || { printf 'FAIL - mktemp failed; the G3+G4 rows did not run\n'; exit 2; }
+trap 'rm -f "$out"' EXIT
+bash "$main" --rows=g34 2>&1 | tee "$out"
+rc="${PIPESTATUS[0]}"
 [[ "$rc" -eq 0 ]] || { printf 'FAIL - %s --rows=g34 exited %s\n' "$main" "$rc"; exit "$rc"; }
 want="[ok] partition: the rows that ran are exactly the '--rows=g34' half (G1=0 G2=0 G3=14 G4=30)"
-grep -qxF -- "$want" <<< "$out" || { printf 'FAIL - %s passed without running the G3+G4 rows (no line: %s)\n' "$main" "$want"; exit 1; }
+grep -qxF -- "$want" "$out" || { printf 'FAIL - %s passed without running the G3+G4 rows (no line: %s)\n' "$main" "$want"; exit 1; }
