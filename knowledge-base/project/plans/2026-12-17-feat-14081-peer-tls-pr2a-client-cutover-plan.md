@@ -19,6 +19,32 @@ lane: cross-domain
 >
 > **PR body uses `Ref #14081`, never `Closes #14081`.** PR 2b closes the issue. Draft PR: #14349.
 
+## Enhancement Summary
+
+**Deepened on:** 2026-12-17
+**Sections enhanced:** 9. These are Research Insights (new Network-Outage Deep-Dive), Premise Validation, Scope Check (re-emitted to the 4.12 schema), Edit 2, Edit 6, Files to Edit (item 9), Guard 1, Risks and the post-merge ACs.
+**Research agents used:**
+
+- A network-outage deep-dive (4.5).
+- A verify-the-negative and post-edit self-audit pass (4.45, `standard` tier per ADR-053).
+- A Context7 query for Terraform postcondition semantics. It returned a quota error and was not retried.
+- These follow the plan-time five-seat review panel and the CTO re-rulings C1-C14.
+
+### Key Improvements
+
+1. **The slot-consumer claim is corrected.** The release step reads `.error`, `.exit_code` and `.tag`, and `scripts/key-rotate.sh` reads error slots by name. `curl_rc` is still additive because no consumer rejects an unknown member.
+2. **The T-9795 harness's `logger` was a no-op stub.** The plan now makes it capture, so the `via=https:9443` pin (Guard 1 row 9) can read a log.
+3. **The postcondition reach is corrected.** Leg 1 already targets `tls_self_signed_cert.webhook_tls`, so this PR's own apply evaluates the postcondition, and so does the untargeted post-apply drift plan. It is the first `postcondition` in the repo.
+4. **The network path is cited layer by layer** (L3 firewall, routing, TLS and application), including the `web-hosts-fanout-parity.test.sh` link from workflow literal to `var.web_hosts` to cert SAN.
+5. **The Scope Check is re-emitted to the 4.12 schema.** It has verbatim asks, the descoped token check with its CTO C1 justification, and a split assessment that records why crossing the 5-root threshold still stays one PR.
+
+### New Considerations Discovered
+
+- PR 1's live `:9443` proof ran as root. The `deploy` user's read of the CA is proven only by file modes (`0644` file, `0755` directory). A mistake there surfaces as a fail-fast `ca_missing` on the first post-merge poll, not as a silent break.
+- A signed `POST /hooks/deploy-peer` over `:9443` has never run before merge. The post-merge `via=https:9443` and web-2 `peer_sessions` reads are its first proof.
+- The pipeline-fix apply depends on the CF Tunnel SSH bridge for web-2 and for web-1's SSH-provisioner dependencies. A bridge outage fails closed and is re-dispatched (Risk 8).
+- Open question for the work phase: does Terraform evaluate a postcondition at plan time on an `ignore_changes` no-op? Edit 6 carries a scratch-repro step and a CTO-ruled `check`-block fallback.
+
 ## Overview
 
 Stage 2 of the #14081 three-PR rollout (parent plan `knowledge-base/project/plans/archive/20261217-122412-2026-12-17-feat-14081-webhook-peer-tls-plan.md`, §"Stage 2 — PR 2a"). PR 1 (#14307, merged 2026-12-17T17:38Z) put a TLS 1.3 terminator on every web host and proved the web-1 to web-2 :9443 path live. This PR delivers four asks:
@@ -57,10 +83,31 @@ Re-read at plan time (2026-12-17, `doppler run -p soleur -c prd_terraform -- bas
 - **#14307 (PR 1):** `MERGED` 2026-12-17T17:38:04Z. Its Stage-1 deliverables are on `HEAD` (`server.tf` `webhook_tls_install_web2`, `webhook_tls_verify_web2_from_web1`).
 - **Collision pre-check** (`collision-precheck.sh 14081`): exit 10 naming PR #14349 only. That is this branch's own draft PR (head `feat-one-shot-14081-peer-tls-pr2a`), not a duplicate. Foreign processes: none.
 - **Cited symbols on `HEAD`:** `ci-deploy.sh:609` `-X POST "http://${peer}:9000/hooks/deploy-peer"`; `cat-deploy-state.sh:847` `"http://${p}:9000/hooks/deploy-status"`; `web-platform-release.yml:2106` `if [ "$PEER_ERROR" = "unsigned" ]`; `betterstack-logs-alerts.tf:1631` `webhook_tls_probe_silent_sql` pinned to `toInt64(1)` and `host_name = 'soleur-web-platform'`. A repo-wide census (`git grep -n ':9000/hooks' -- apps scripts .github plugins ':!*.md'`, tests excluded) finds exactly these two live dialers.
-- **The CA is readable by the dialing user:** `/etc/soleur/webhook-tls-ca.pem` is `0644 root:root` on web-1 (`terraform_data.webhook_tls_install`, `server.tf:3608-3610`), web-2 (`webhook_tls_ca_web2` `server.tf:3664-3665`, `webhook_tls_install_web2` `:3779-3781`) and fresh hosts (`soleur-host-bootstrap.sh:1144`). `ci-deploy.sh` and the deploy-status hook run as `deploy`.
-- **The exact client command is proven live:** PR 1's Leg A ran `curl --disable --noproxy '*' --max-time 15 --tlsv1.3 --cacert /etc/soleur/webhook-tls-ca.pem ... https://10.0.1.11:9443/hooks/deploy-status` from web-1 and got `403` (unsigned), the response the signed read upgrades to 200.
+- **The CA is readable by the dialing user:** `/etc/soleur/webhook-tls-ca.pem` is `0644 root:root` on web-1 (`terraform_data.webhook_tls_install`, `server.tf:3608-3610`), web-2 (`webhook_tls_ca_web2` `server.tf:3664-3665`, `webhook_tls_install_web2` `:3779-3781`) and fresh hosts (`soleur-host-bootstrap.sh:1144`). `ci-deploy.sh` and the deploy-status hook run as `deploy` (`webhook.service` `User=deploy`; `ci-deploy-wrapper.sh` execs without switching user). The parent directory `/etc/soleur` is `0755 root:root` (`server.tf`, `soleur-host-bootstrap.sh`), and `ProtectSystem=strict` makes `/etc` read-only, not unreadable. The `deploy` user's read access therefore rests on file modes: no executed check has proved it, because PR 1's verify leg connects as root. If it is wrong, the first post-merge poll fails fast as `ca_missing` (deepen network deep-dive).
+- **The exact client command is proven live:** PR 1's Leg A ran `curl --disable --noproxy '*' --max-time 15 --tlsv1.3 --cacert /etc/soleur/webhook-tls-ca.pem ... https://10.0.1.11:9443/hooks/deploy-status` from web-1 and got `403` (unsigned), the response the signed read upgrades to 200. That leg ran as root (`terraform_data.webhook_tls_verify_web2_from_web1` connects with `user = "root"`). A signed `POST /hooks/deploy-peer` over `:9443` is first exercised after merge, by the `via=https:9443` and web-2 `peer_sessions` post-merge reads.
 - **No source-IP rule on the hooks:** `hooks.json.tmpl` has no `ip-whitelist`, so the loopback source address stunnel presents to `webhook` changes nothing.
 - **ADR corpus:** ADR-346 §"Peer Fan-out Staging (#14081 PR 1, adopting)" already records this PR's scope verbatim. ADR-218 governs the N-host scalar; its 2026-11-05 amendment proved the `greatest(roster - count(DISTINCT host), 0)` shape fires in the evaluator (the egress canary, since retired). ADR-280 governs the stdin `--config` credential channel, which this PR does not touch. No mechanism here sits in a rejected-alternatives list.
+
+### Network-Outage Deep-Dive (deepen 4.5)
+
+The fan-out crosses each layer, from L3 to L7, as follows:
+
+- **L3 firewall:** no `:9443` allow rule exists, and none is needed.
+  - `hcloud_firewall.web` (`firewall.tf`) governs the public interface only: 22 from admin IPs, 80/443 from Cloudflare, ICMP. The repo's stated premise (`cloud-init.yml`, the private-net comment) is that `10.0.1.0/24` connects freely.
+  - The web hosts carry no host INPUT/OUTPUT nftables filter. `cron-egress-nftables.sh` touches `DOCKER-USER` and its own chains only, and the fan-out curl is host traffic.
+  - `webhook.service` has no `IPAddressDeny=`.
+  - `firewall-9000-deny.test.sh` guards against `:9000`/`:9443` being opened publicly.
+  - Live proof: PR 1's `WEBHOOK_TLS_WEB1_VERIFY_WEB2_OK target=10.0.1.11:9443 legA=403`.
+- **L3 routing:** no DNS is involved. The peers are IP literals: `web-platform-release.yml` `WEB_HOST_PRIVATE_IPS` reaches the payload's `peers`, then `hooks.json.tmpl` reaches `SOLEUR_DEPLOY_PEERS`. Both hosts are on one subnet (`network.tf`). `web-hosts-fanout-parity.test.sh` keeps that literal equal to `var.web_hosts`, and Edit 6 keeps `var.web_hosts` inside the cert's IP SANs. That closes the chain from workflow literal to SAN.
+- **L7 TLS:**
+  - SANs: `webhook-tls.tf` `ip_addresses`, under `ignore_changes`; Edit 6 adds the guard.
+  - `sslVersionMin = TLSv1.3`: `webhook-tls.conf.tmpl`; live evidence `tls12_rc=1`, `legC_rc=35`.
+  - The CA is `0644`, in a `0755` directory (Premise Validation above); the read as `deploy` is static-only.
+- **L7 application:** stunnel `connect = 127.0.0.1:9000`. Both hooks are present with an `X-Signature-256` HMAC rule and no `ip-whitelist`, and they execute as `deploy`. Only an unsigned GET was proven live; the signed POST is proven post-merge.
+- **Apply-time SSH dependency:**
+  - Delivery of web-1's scripts posts to `deploy.<base>/hooks/infra-config`, which runs through the CF tunnel to web-1's own `:9443` terminator. PR 1's stunnel is therefore already on the delivery path, green in run 50116132696.
+  - The same targets also need SSH: the web-1 SSH provisioners that `deploy_pipeline_fix` depends on, and every `deploy_pipeline_fix_web2` provisioner. These ride the CF Tunnel SSH bridge and the bastion `Host jump`.
+  - A bridge outage fails the apply closed (`forward_down`). web-2 is then left on the old script, which is harmless for transport because web-2 never dials peers. The post-merge AC re-dispatches.
 
 ### Property List (Phase 0.6b)
 
@@ -117,7 +164,7 @@ Re-read at plan time (2026-12-17, `doppler run -p soleur -c prd_terraform -- bas
 | "add `ca_missing` / `tls_error` taxonomy" in both scripts | `fan_out_to_peers` writes no slot; it returns 0/1 and the caller writes one of three `*_peer_fanout_*` reasons read by 6+ consumers. | Classes go into the `FANOUT:` log line only; the slot taxonomy lives in `cat-deploy-state.sh` (CTO F1). |
 | "add IPv4 token check in `ci-deploy.sh` matching `cat-deploy-state.sh`" | The token cannot reach curl's option position. Certificate pinning stops a non-peer before the signature is sent, and `cat-deploy-state.sh` already names the token as `bad_peer`. | Not built (CTO C1 reversed F3; Cut List). `write_state` and its comment are unchanged. |
 | "widen `webhook_tls_probe_silent`" | `webhook_tls_peer_absent`'s `incident_cause` says "If webhook_tls_probe_silent fires too, the health rows are missing" — true only while probe_silent watches web-1 alone. | Reword that sentence and its comment to "web-1's health rows" (CTO F4). |
-| `g2.py` checks the scalar | It string-matches `toInt64(1)` and evaluates with a hard-coded roster of one; three `_G2M` rows edit text this PR removes. | Rewrite per CTO F5. |
+| `g2.py` checks the scalar | It string-matches `toInt64(1)` and evaluates with a hard-coded roster of one; three `_G2M` rows edit text this PR removes. | Rewrite per CTO F5 as amended by C3. |
 | The runbook, debugging doc and ADR-346 are PR 2b work (R8) | All three describe behaviour this PR changes: the single-host alert meaning, `http://<ip>:9000` reads, the slot vocabulary, and ADR-346 D5's `toInt64(1)`. | The paragraphs this PR falsifies change in 2a, and ADR-346 gets an append-only section (CTO F4, amended by C9). The ledger, the ADR status flip and C4 stay in 2b. |
 
 ## Open Code-Review Overlap
@@ -131,35 +178,44 @@ No other matches.
 
 ## Scope Check
 
-### Ask mapping
+### Ask Mapping
 
-| Ask (ARGUMENTS) | Plan items |
-|---|---|
-| 1. Switch `fan_out_to_peers` and `_peer_fetch` to `https://<peer>:9443` with TLS 1.3 + `--cacert` | Phase 2 edits 1 and 2; Guard 1 |
-| 2. Add `ca_missing` / `tls_error` classification | Phase 2 edits 1 and 2; Guard 2; debugging-doc taxonomy |
-| 3. `web-platform-release.yml` fast-fail | Phase 2 edit 3; Guard 3 |
-| 4. Widen `webhook_tls_probe_silent` to N hosts | Phase 2 edit 4; Guard 4; runbook paragraph |
+| # | User ask (verbatim) | Plan item | Status |
+|---|---------------------|-----------|--------|
+| 1 | "switch ci-deploy.sh fan\_out\_to\_peers and cat-deploy-state.sh \_peer\_fetch to https://<peer>:9443 with TLS 1.3 + --cacert" | Edits 1 and 2; Files to Edit 1, 2, 7-10; Guard 1 | mapped |
+| 2 | "add ca_missing/tls_error classification" | Edits 1 and 2; Files to Edit 1, 2, 9, 10, 15; Guard 2 | mapped |
+| 3 | "the web-platform-release.yml fast-fail" | Edit 3; Files to Edit 3, 11; Guard 3 | mapped |
+| 4 | "widen webhook_tls_probe_silent to N hosts" | Edit 4; Files to Edit 4, 12, 14; Guard 4 | mapped |
+| 5 | "per Stage 2 of knowledge-base/project/plans/archive/20261217-122412-2026-12-17-feat-14081-webhook-peer-tls-plan.md" (Stage 2 bullet 1 includes the "IPv4 token check in `ci-deploy.sh`") | — | descoped — justification: CTO C1 reversed F3. The token cannot reach curl's option position, certificate pinning stops a non-peer before the signature is sent, and `cat-deploy-state.sh` already reports the token as `bad_peer` (Cut List). |
 
-### Item provenance
+### Plan-Item Provenance
 
-| Item | Provenance |
-|---|---|
-| IPv4 token check in `fan_out_to_peers` | parent plan Stage 2 bullet 1 (explicit). **Cut** by CTO C1 after plan review. |
-| Budget-exhausted line naming web-1's `.reason`; deploy-job `::warning::` on `ok_peer_fanout_degraded` | inferred: CTO C2. Serves P3: a fan-out that never reached the peer otherwise fails 80 min later as a bare timeout. |
-| `curl_rc` slot member; 200+rc treated as `not_json` | inferred: CTO C4. Serves P3. |
-| `via=https:9443` on the FANOUT accepted line | inferred: CTO C7. The only signal that tells new from old for the 2a→2b gate. |
-| Self-only no-op before the CA check | inferred: CTO C12. Keeps the function header's promise. |
-| HTTP-code/rc split in the fan-out classifier | inferred: CTO C14. On `HEAD` the code reads `202000`. |
-| Cert SAN postcondition (`webhook-tls.tf`) | inferred: CTO C6. This PR makes the cert carry deploys, and `ignore_changes` hides a missing SAN. |
-| `FAILED:` message rewording (ci-deploy.sh, cutover-inngest.sh) | inferred: CTO C13. This PR adds the TLS/CA failure class. |
-| ADR-346 append-only section | inferred: CTO C9. The ADR's D5 and `:9000` lines become false at this merge. |
-| `BASELINE_DECLARED_PROBES` 121 -> 122 | mechanical: this plan's `credentials_required` makes the ratchet red (CTO C10). |
-| `webhook_tls_peer_absent` sentence reword | inferred: CTO F4, the widening falsifies it |
-| Runbook + `deploy-status-debugging.md` edits | inferred: CTO F4, both describe behaviour this PR changes |
+| Plan item | User words cited (verbatim quote) | Verdict |
+|-----------|-----------------------------------|---------|
+| Files to Edit 1-2 (`ci-deploy.sh`, `cat-deploy-state.sh`) URL, flags, CA precheck | asks 1-2 | asked |
+| Files to Edit 3 (`web-platform-release.yml`) terminal `ca_missing` arm | ask 3 | asked |
+| Files to Edit 4 (`betterstack-logs-alerts.tf`) N-host probe_silent SQL | ask 4 | asked |
+| Files to Edit 7-12 (test suites) | asks 1-4 | asked |
+| Budget-exhausted line naming web-1's `.reason`; deploy-job `::warning::` on `ok_peer_fanout_degraded` (Edit 3) | — | inferred — justification: CTO C2. Ask 3's fast-fail covers only terminal classes, so a fan-out that never reached the peer still fails 80 min later as a bare timeout unless the run log names the reason (property P3). |
+| `curl_rc` slot member; 200 with rc treated as `not_json` (Edit 2) | — | inferred — justification: CTO C4. Ask 2's classes are diagnosable from the run log only if the rc travels with the slot. On `HEAD` a truncated 200 yields an empty slot (P3). |
+| `via=https:9443` on the FANOUT accepted line (Edit 1) | — | inferred — justification: CTO C7. It is the only signal that distinguishes the new transport from the old one for the PR 2a→2b entry gate. |
+| Self-only no-op before the CA check (Edit 1) | — | inferred — justification: CTO C12. Ask 1's CA precheck would otherwise break the function header's documented no-op contract. |
+| HTTP-code/rc split in the fan-out classifier (Edit 1) | — | inferred — justification: CTO C14. Ask 2's classification cannot be computed on `HEAD`'s `202000`-style code. |
+| Files to Edit 5 (`webhook-tls.tf` SAN postcondition, Edit 6) | — | inferred — justification: CTO C6. Ask 1 makes the cert carry deploy traffic, and `ignore_changes = [ip_addresses]` hides a missing SAN that would turn every release into a budget-length `tls_error`. |
+| Files to Edit 1 and 6 (`FAILED:` / `::error::` message rewording) | — | inferred — justification: CTO C13. Ask 2 adds the TLS/CA failure class, and these operator messages name only "unreachable/rejected". |
+| Files to Edit 13 (`BASELINE_DECLARED_PROBES` 121 -> 122) | — | inferred — justification: CTO C10, enforcement contract. This plan's `credentials_required` makes the G1 ratchet red without it. |
+| Files to Edit 14-15 (runbook, `deploy-status-debugging.md`) | — | inferred — justification: CTO F4. Asks 2 and 4 falsify the slot vocabulary and the single-host alert meaning these docs describe. |
+| Files to Edit 16 (ADR-346 append-only section) | — | inferred — justification: CTO C9. Asks 1 and 4 make ADR-346's D5 bullet and its ":9000" consequence false at merge. |
+| `webhook_tls_peer_absent` `incident_cause` sentence reword (Edit 4) | — | inferred — justification: CTO F4. Ask 4's widening falsifies its "the health rows are missing" sentence. |
 
-### Split assessment
+### Split Assessment
 
-Already the middle slice of a ruled 3-PR split (R8). No further split: the four asks share one revert unit, and separating the alert from the client cutover would leave either a web-2 terminator nobody's alert watches while it carries deploy traffic, or an alert widened before the traffic exists.
+- Subsystems touched: 5. `apps/web-platform` (2 scripts, 2 `.tf`, 6 test files), `.github` (1 workflow), `scripts` (1 script), `plugins/soleur` (1 test, 1 doc) and `knowledge-base` (1 runbook, 1 ADR).
+- Planned files: 16. Estimated changed lines: ~690. Per file: tests ~440 (test-06 ~150, `cat-deploy-state.test.sh` ~150, `webhook-tls.test.sh` ~80, peer-gate ~40, test-01/02 ~20), scripts ~115, workflow ~30, `.tf` ~40, docs ~60, message rewordings ~8, ratchet ~8.
+- Thresholds: >= 4 subsystem roots OR > 25 planned files OR > 800 estimated lines. This plan crosses the subsystem-root threshold (5).
+- Recommendation: single PR. The split was considered and declined: this is already the middle slice of a ruled 3-PR split (R8), and its value is one zero-downtime revert unit (P5).
+  - The `scripts`, `plugins/soleur` and `knowledge-base` roots carry only text that this same diff falsifies (message rewordings, the slot vocabulary, ADR-346 D5) and one ratchet that this plan's own frontmatter turns red. Split off, they would land false or red.
+  - Separating the alert (ask 4) from the client cutover (ask 1) would leave either a web-2 terminator that no alert watches while it carries deploy traffic, or an alert widened before the traffic exists.
 
 ## Technical Approach
 
@@ -245,7 +301,7 @@ Notes for the implementer:
 
 ### Edit 2: `apps/web-platform/infra/cat-deploy-state.sh` `peers_json` / `_peer_fetch`
 
-- Once, right after the empty-`peers_csv` return and BEFORE the `hooks.json` secret read (CTO F2): `local ca_file="${SOLEUR_WEBHOOK_TLS_CA_FILE:-/etc/soleur/webhook-tls-ca.pem}" ca_ok=1; [[ -f "$ca_file" && -r "$ca_file" && ! -L "$ca_file" ]] || ca_ok=0`. Wrap the existing secret/`jq`/HMAC block in `if [[ "$ca_ok" -eq 1 ]]; then ... fi`, so a host that cannot dial never loads the key and never starts `python3`. (On `HEAD` the secret and signature are computed before the loop, so gating only the per-token chain would not honour F2. Review finding, architecture and simplicity.)
+- Once, right after the empty-`peers_csv` return and BEFORE the `hooks.json` secret read (CTO F2; C12 amends only the fan-out order): `local ca_file="${SOLEUR_WEBHOOK_TLS_CA_FILE:-/etc/soleur/webhook-tls-ca.pem}" ca_ok=1; [[ -f "$ca_file" && -r "$ca_file" && ! -L "$ca_file" ]] || ca_ok=0`. Wrap the existing secret/`jq`/HMAC block in `if [[ "$ca_ok" -eq 1 ]]; then ... fi`, so a host that cannot dial never loads the key and never starts `python3`. (On `HEAD` the secret and signature are computed before the loop, so gating only the per-token chain would not honour F2. Review finding, architecture and simplicity.)
 - Per-token precedence: `bad_peer` (unchanged), then `elif [[ "$ca_ok" -eq 0 ]]; then slot='{"error":"ca_missing"}'`, then `unsigned` (unchanged), then fetch. No curl runs for a `ca_missing` slot.
 - `_peer_fetch`:
 
@@ -285,7 +341,7 @@ Notes for the implementer:
 - `_peer_fetch` runs backgrounded inside `peers_json`, so `ca_file` must be a variable of `peers_json` visible to the nested function (bash dynamic scope) — declare it in `peers_json`, not inside `_peer_fetch`.
 - Rewrite the header comment (lines ~802-817): `https://<peer>:9443/hooks/deploy-status`, TLS 1.3 verified against the pinned CA, error vocabulary `unreachable | tls_error | ca_missing | http_<code> | not_json | unsigned | bad_peer`, and the additive `curl_rc` member on every slot a failed curl produced.
 - The rc set is R6's verbatim, and identical in both scripts (a literal-parity test row pins this). rc 56 (receive failure, also a mid-response reset) and rc 7/28/6 stay `unreachable`. rc 28 is not reclassified by connect or handshake timing: both classes are polled the same way, and `curl_rc` carries the diagnosis (CTO C4c).
-- `curl_rc` is additive (CTO C4a): the release step reads only `.error` (`PEER_ERROR`), and no other consumer parses the slot's members. A `200` with a non-zero rc (for example 63, over `--max-filesize`, or 28/56 mid-body) becomes `not_json` with `curl_rc`, which is polled. On `HEAD` it could yield an empty slot that read as `unreachable` or a missing key.
+- `curl_rc` is additive (CTO C4a). The release step reads `.error`, `.exit_code` and `.tag` from a slot (`web-platform-release.yml`, the `PEER_ERROR`/`PEER_EXIT`/`PEER_TAG` reads). `scripts/key-rotate.sh` reads `.peers[ip]` members by name and prints an error slot's `error` word. The peer suites pin `.error` and `.exit_code`. No consumer rejects an unknown member. A `200` with a non-zero rc (for example 63, over `--max-filesize`, or 28/56 mid-body) becomes `not_json` with `curl_rc`, which is polled. On `HEAD` it could yield an empty slot that read as `unreachable` or a missing key.
 
 ### Edit 3: `.github/workflows/web-platform-release.yml` "Verify peer deploy completion" (and the deploy job)
 
@@ -356,7 +412,9 @@ Add this to `tls_self_signed_cert.webhook_tls`'s existing `lifecycle` block:
 
 - Today the condition holds: PR 1's verify legs for both roster IPs were green. The plan diff for this block is therefore empty and needs no apply.
 - Amend the `ignore_changes` comment: retiring web-1 still plans cleanly, but adding web-3 is now refused at plan time until the rotation.
-- A postcondition is evaluated only when the resource is in the plan graph. A `-target` run that omits the cert skips it. Full plans (drift detection and `terraform plan` in CI) evaluate it.
+- Where it is evaluated: `apply-web-platform-infra.yml` Leg 1 already lists `-target=tls_self_signed_cert.webhook_tls`, so this PR's own Leg 1 evaluates it. A failure there would also block the three Better Stack in-place updates, which is the intended fail-closed order. The untargeted "Post-apply full-root drift plan" in `apply-deploy-pipeline-fix.yml` runs over the same root and evaluates it too.
+- Precedent (4.4): this is the first `postcondition` in the repo. Its shape follows the root's `precondition` blocks (`bastion.tf`, `zot-registry.tf`, `cloudflare-lb.tf`, `workspaces-luks.tf`): a `condition` and an `error_message`, with a comment stating why. A `precondition` cannot reference `self`, which is why this one is a postcondition.
+- **Open question for the work phase:** nobody has yet checked whether Terraform evaluates a postcondition at plan time on a no-op resource whose only differing attribute is in `ignore_changes`. Context7 was unavailable at deepen time (quota), and the hook blocked a scratch `terraform_data` repro in this planning session. Phase 3 runs the repro in a scratch directory with local state only: a `terraform_data` with `ignore_changes = [input]` and the same postcondition shape, a plan with an extra list element, then a `-target` of a sibling. If plan time does not evaluate it, replace the postcondition with a `check` block plus the static test row, and record that as a CTO-ruled fallback.
 - Add a static row to `webhook-tls.test.sh`: the cert's `lifecycle` block contains a `postcondition` whose `condition` references `var.web_hosts` and `self.ip_addresses`. Mutation: delete the postcondition, and the row goes red.
 
 ### Edit 7: `plugins/soleur/test/preflight-discoverability-test.test.ts` (CTO C10)
@@ -385,6 +443,7 @@ Add this to `tls_self_signed_cert.webhook_tls`'s existing `lifecycle` block:
 9. `apps/web-platform/infra/ci-deploy-test-06-ghcr-retirement-key-overlay.sh`:
    - Every extracted-function harness exports `SOLEUR_WEBHOOK_TLS_CA_FILE` to a fixture: T-9795 (~1916-1950), `fo99_run` (~1954-2017), `FO99_E` (~2105-2122) and T-9294 (~2132-2180).
    - The new log-line rows run in the harness's capturing-`logger` stub mode (the `fo99_run` shape), never against the real `logger`.
+   - The T-9795 harness's `logger() { :; }` stub becomes a capturing stub (append to `$d/log`, the `fo99_run` shape), so the log pins below have something to read. T-9795-1 keeps its `wc -l == 1` argv-line condition.
    - T-9795-1's argv assertion changes to `-X POST https://10.9.9.9:9443/hooks/deploy-peer` plus `--proto =https`, `--proto-redir =https`, `--tlsv1.3` and `--cacert <fixture>`. It also adds `! grep -qE -- '(^| )(-k|--insecure)( |$)'` and `! grep -qF ':9000'`, and pins `accepted deploy (HTTP 202) via=https:9443` in the captured log.
    - New rows:
      - (a) CA absent: rc 1, zero curl lines, the `webhook TLS CA unavailable` log line, and the secret was never read. Use a hooks.json path that does not exist; the function must not reach the "webhook secret unavailable" line.
@@ -576,9 +635,9 @@ The ledger row for `deploy.soleur.ai -> web-1 webhook` (`scripts/encryption-post
 | 4 | Second member: add a second, plaintext `curl ... "http://${peer}:9000/hooks/deploy-status"` after the compliant fan-out curl in `ci-deploy.sh` | RED: census row (two dial sites; a `:9000/hooks` hit) |
 | 5 | Dispatch: rename `fan_out_to_peers` so the awk extraction yields an empty `fn.sh` | RED: T-9795-1's `-s fn.sh` and one-argv-line conditions |
 | 6 | Move the CA precheck after the secret read | RED: the CA-absent row's "secret never read" condition (the absent hooks.json would log "webhook secret unavailable") |
+| 7 | In `peers_json`, move the CA check below the secret/HMAC block | RED: the CA-absent row's `python3` PATH-shim records a call |
 | 8 | Move the CA precheck above the self-filter (F2's original order) | RED: test-06 row (e), self-only list with the CA absent returns 1 |
 | 9 | Drop the `via=https:9443` suffix from the accepted line | RED: T-9795-1's captured-log pin |
-| 7 | In `peers_json`, move the CA check below the secret/HMAC block | RED: the CA-absent row's `python3` PATH-shim records a call |
 
 **Harness rows.** (a) Make `create_peer_curl_mock` ignore the URL (always answer from `10.9.9.1`'s fixtures) — the per-peer slot rows must go red, proving the mock reads the scheme and host. (b) Must-PASS: the unmodified tree, where T-9795-1 and the per-peer ok slot rows are green.
 
@@ -709,7 +768,7 @@ There is no N resolver. Terraform resolves the interpolation, and the literal as
 - [ ] **Pipeline-fix apply:** `gh run list --workflow apply-deploy-pipeline-fix.yml --commit <sha> --json databaseId,status,conclusion,updatedAt --limit 5` shows a `success` run.
   - Its "Verify deploy-script parity (web-1 status arm)" step passed. This checks web-1 only, which is the host that runs both changed client paths.
   - Its "Post-apply full-root drift plan" step evaluated the cert postcondition clean.
-  - If no successful run exists for `<sha>` (cancelled by a later push, or failed), re-dispatch with `gh workflow run apply-deploy-pipeline-fix.yml --ref main` and watch it. If a later commit already shipped a green run, use that run.
+  - If no successful run exists for `<sha>` (cancelled by a later push, or failed, including a CF Tunnel SSH bridge `forward_down`), re-dispatch with `gh workflow run apply-deploy-pipeline-fix.yml --ref main` and watch it. If a later commit already shipped a green run, use that run.
 - [ ] **Infra apply:** `gh run list --workflow apply-web-platform-infra.yml --commit <sha> --json databaseId,conclusion --limit 5` is green.
   - `gh run view <id> --log | grep -E 'will be updated in-place|Plan:' | head -20` shows exactly three in-place updates among the webhook_tls resources: the exploration's `sql_query` and two alerts' `incident_cause`. There are no creates or destroys.
   - The exploration's `sql_query` read back through the Better Stack API matches Edit 4 after whitespace normalization.
@@ -772,11 +831,12 @@ Legal (GDPR gate) did not fire: no schema, migration, auth flow, API route or re
 1. **Every mocked fan-out row breaks on the new precheck.** Mitigation: the CA fixture is exported in test-01's shared bootstrap, in each extracted-function harness, and right after `create_peer_curl_mock`. Before Phase 2, run `git grep -n 'SOLEUR_DEPLOY_PEERS=' apps/web-platform/infra/ci-deploy-test-0*.sh` and give every hit a fixture in scope. Test-02's `.reason == "ok"` row catches a fixture that is silently missing.
 2. **A `ca_missing` false positive fails every release.** The precheck tests `-f`, `-r` and `! -L` on a file that three independent paths install with mode `0644`. rc 77 (a CA that curl cannot load) is deliberately `tls_error`, not terminal (R6). A CA reinstall's unlink-then-create gap is microseconds against a 5-second poll (CTO C8); a false fail costs a re-run.
 3. **A persistent `tls_error` (for example a wrong CA after a rotation step) burns the full poll budget.** Accepted (CTO F6 and C8 dissent). Every poll line shows `slot error=tls_error` and the slot's `curl_rc`, so the run log names the cause. The Edit 6 postcondition closes the main way rc 60 would persist.
-4. **A web-3 added to `var.web_hosts` without a cert rotation.** `ignore_changes = [ip_addresses]` would hide the missing SAN, and every dial to web-3 would fail with rc 60. Mitigation: the Edit 6 postcondition refuses the plan, and the runbook names the rotation. Residual: a `-target` apply that omits the cert does not evaluate the postcondition; the post-apply full-root drift plan does.
+4. **A web-3 added to `var.web_hosts` without a cert rotation.** `ignore_changes = [ip_addresses]` would hide the missing SAN, and every dial to web-3 would fail with rc 60. Mitigation: the Edit 6 postcondition refuses the plan, and the runbook names the rotation. Leg 1 targets the cert and the post-apply drift plan is untargeted, so both evaluate the postcondition. Plan-time evaluation on an `ignore_changes` no-op is the Edit 6 open question.
 5. **The widened alert pages when a web-2 rebirth keeps the host dark for over 15 min.** `egress_gw_probe_silent` already pages in the same window, and the runbook paragraph documents it. CPO-4's pre-merge re-read stops a merge into an already-silent host.
 6. **Mixed-script window during delivery.** Harmless for transport: web-2 never dials peers, and `:9000` stays open.
 7. **The pipeline-fix apply overwrites `ci-deploy.sh` in place while a deploy runs it** (a pre-existing hazard, CTO C5). Tracked in #14352 (stage-and-rename under the deploy lock). Bound: web-1 keeps serving, and verify-peer-deploy fails closed. The post-merge AC re-dispatches the release when the apply overlapped it.
-8. **A workflow parse error in an edited step.** Phase 3 runs `actionlint` plus the peer-gate suite. Both edits stay plain bash.
+8. **The CF Tunnel SSH bridge is down during the pipeline-fix apply.** The bridge carries web-2 delivery and web-1's SSH-provisioner dependencies, so an outage fails the apply closed. web-1 may keep the old scripts, so the release dials `:9000`, which is still open. web-2 keeps the old script, which it never uses to dial. The post-merge AC re-dispatches the apply. No transport break is possible in this PR.
+9. **A workflow parse error in an edited step.** Phase 3 runs `actionlint` plus the peer-gate suite. Both edits stay plain bash.
 
 ## Sharp Edges
 

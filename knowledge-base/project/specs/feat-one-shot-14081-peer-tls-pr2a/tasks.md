@@ -10,7 +10,7 @@ status: ready-for-work
 
 # Tasks: #14081 PR 2a (Ref #14081, never Closes)
 
-Rulings in force: R5, R6 as amended by C11, R8, F1, F2 as amended by C12, F4 as amended by C9, F6 as amended by C2, and C1-C14. "Edit N" and "Guard N" refer to the plan's sections.
+Rulings in force: R5, R6 as amended by C11, R8, F1, F2 as amended by C12, F3 reversed by C1, F4 as amended by C9, F5 as amended by C3, F6 as amended by C2, and C1-C14. "Edit N" and "Guard N" refer to the plan's sections.
 
 ## Phase 1: RED first (cq-write-failing-tests-before)
 
@@ -23,7 +23,7 @@ Rulings in force: R5, R6 as amended by C11, R8, F1, F2 as amended by C12, F4 as 
 
 - [ ] 1.2.1 test-01: the curl mock's peer arm matches `https://*:9443/hooks/deploy-peer` and logs argv to `${MOCK_CURL_PEER_LOG:-/dev/null}`. Export a synthesized `SOLEUR_WEBHOOK_TLS_CA_FILE` fixture in the shared bootstrap.
 - [ ] 1.2.2 test-02: the first `assert_fanout_peers_state` row also asserts `.reason == "ok"`.
-- [ ] 1.2.3 test-06: export the fixture in the T-9795, `fo99_run`, `FO99_E` and T-9294 harnesses. Update T-9795-1's argv pins (https, `:9443`, `--proto`, `--proto-redir`, `--tlsv1.3`, `--cacert`, no `-k`, no `:9000`) and the `via=https:9443` log pin.
+- [ ] 1.2.3 test-06: export the fixture in the T-9795, `fo99_run`, `FO99_E` and T-9294 harnesses. Make T-9795's `logger() { :; }` a capturing stub. Update T-9795-1's argv pins (https, `:9443`, `--proto`, `--proto-redir`, `--tlsv1.3`, `--cacert`, no `-k`, no `:9000`) and the `via=https:9443` log pin.
 - [ ] 1.2.4 test-06 new rows: (a) CA absent, (b) CA symlink, (c) CA is a directory, (d) CA mode 000 with a root skip, (e) self-only no-op with no CA and no hooks.json, (f) the table-driven rc set, (g) 403/rc 0, 502/rc 56 and 202/rc 28, (h) the census. Use the capturing-`logger` stub mode.
 
 ### 1.3 Peer-read tests (cat-deploy-state.test.sh)
@@ -60,7 +60,7 @@ Rulings in force: R5, R6 as amended by C11, R8, F1, F2 as amended by C12, F4 as 
 
 - [ ] 3.1 Edit 3 in `web-platform-release.yml`: the `case` arm `unsigned|ca_missing)`, a `LAST_REASON` capture and its budget line, the deploy-job `::warning::` in the `0)` arm, and the vocabulary comments.
 - [ ] 3.2 Edit 4 in `betterstack-logs-alerts.tf`: the probe_silent SQL, its comments and `incident_cause`; the peer_absent `incident_cause` sentence and its comment only.
-- [ ] 3.3 Edit 6: the `postcondition` in `tls_self_signed_cert.webhook_tls`'s `lifecycle`, and the amended `ignore_changes` comment.
+- [ ] 3.3 Edit 6: the `postcondition` in `tls_self_signed_cert.webhook_tls`'s `lifecycle`, and the amended `ignore_changes` comment. First run the open-question repro in a scratch dir with local state: a `terraform_data` with `ignore_changes = [input]` and the same postcondition, planned with an extra element, then with a `-target` of a sibling. If plan time does not evaluate it, fall back to a `check` block plus the static row, and record the fallback in decision-challenges.md.
 - [ ] 3.4 Edit 7: `BASELINE_DECLARED_PROBES` 121 -> 122, with the PLACEMENT/TRUTH/NO SUBSTITUTE comment.
 - [ ] 3.5 Run `web-platform-release-peer-gate.test.sh`, `webhook-tls.test.sh` and `betterstack-alert-structure.test.sh`; `terraform -chdir=apps/web-platform/infra init -backend=false && terraform -chdir=apps/web-platform/infra validate`; `bun test plugins/soleur/test/workflow-file-size.test.ts plugins/soleur/test/preflight-discoverability-test.test.ts`; and `actionlint`.
 
