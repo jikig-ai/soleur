@@ -1,8 +1,7 @@
 import type { EngineAdapter, EngineSelection } from "./agent-engine-contract";
 import { EngineEligibilityError } from "./agent-engine-registry";
 import { reviewedEngineRegistry } from "./agent-engine-reviewed-definitions";
-import { isOpencodeCodeAdapter } from "./opencode-code-adapter";
-import { OPENCODE_ENGINE_ID } from "./opencode-route-config";
+import { isOpencodeCodeAdapter, OPENCODE_ENGINE_ID, opencodeError } from "./opencode-route-config";
 
 export type EngineAdapterFactory = () => EngineAdapter;
 export type ReviewedEngineRegistry = Pick<typeof reviewedEngineRegistry, "get"> &
@@ -15,11 +14,11 @@ export function createReviewedEngineAdapter(
   registry: ReviewedEngineRegistry = reviewedEngineRegistry,
   selection?: EngineSelection,
 ): EngineAdapter {
+  if (engineId === OPENCODE_ENGINE_ID && !selection) {
+    throw opencodeError("engine_selection_required", "opencode_adapter_selection_required");
+  }
   let definition;
   try {
-    if (engineId === OPENCODE_ENGINE_ID && !selection) {
-      throw new Error("engine_selection_required");
-    }
     if (selection) {
       if (selection.engineId !== engineId) throw new Error("engine_selection_mismatch");
       if (selection.operation !== operation) throw new Error("engine_selection_operation_mismatch");
@@ -30,7 +29,6 @@ export function createReviewedEngineAdapter(
     }
   } catch (error) {
     if (error instanceof EngineEligibilityError) throw error;
-    if (error instanceof Error && error.message === "engine_selection_required") throw error;
     if (error instanceof Error && error.message === "engine_selection_mismatch") throw error;
     if (error instanceof Error && error.message === "engine_selection_operation_mismatch") throw error;
     if (error instanceof Error && error.message === "engine_qualification_unavailable") throw error;
@@ -42,7 +40,7 @@ export function createReviewedEngineAdapter(
   if (!factory) throw new Error("adapter_unavailable");
   const adapter = factory();
   if (engineId === OPENCODE_ENGINE_ID && !isOpencodeCodeAdapter(adapter)) {
-    throw new Error("opencode_adapter_untrusted");
+    throw opencodeError("opencode_adapter_untrusted", "opencode_adapter_untrusted");
   }
   return adapter;
 }

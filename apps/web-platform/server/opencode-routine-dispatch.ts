@@ -1,11 +1,12 @@
-import type { EngineEvent, EngineInput, EngineRunContext, EngineSelection } from "./agent-engine-contract";
+import type { EngineEvent, EngineInput, EngineRunContext } from "./agent-engine-contract";
 import { dispatchRoutineEngineRun } from "./agent-engine-dispatch";
 import type { ReviewedEngineRegistry } from "./agent-engine-adapter-factory";
-import { OPENCODE_ENGINE_ID, opencodeError, type OpencodeAuthMode } from "./opencode-route-config";
+import { OPENCODE_ENGINE_ID, opencodeError } from "./opencode-route-config";
 import {
   createOpencodeWebEngineFactoriesForBindingPrepared,
 } from "./opencode-web-runtime";
 import {
+  buildOpencodeWrapperProvenance,
   prepareOpencodeRuntimeForBinding,
   readOpencodePersistedBinding,
   resolveReviewedOpencodeEgressEvidence,
@@ -43,23 +44,14 @@ export async function* dispatchOpencodeRoutineRun(
   if (!factories.opencode) {
     throw opencodeError("OpenCode adapter factory is unavailable", "opencode_adapter_unavailable");
   }
-  const dataClass = runtime.dataClass ?? "synthetic";
-  const authMode = binding.authMode as OpencodeAuthMode;
-  const selection: EngineSelection = {
-    engineId: OPENCODE_ENGINE_ID,
-    authMode,
-    operation: "existing-run",
+  const { selection, evidenceInput } = buildOpencodeWrapperProvenance({
     workflow: "routine",
-    dataClass,
-    requiredCapabilities: [],
-    now: Date.now(),
-  };
-  const evidence = resolveReviewedOpencodeEgressEvidence({
     providerId: options.runtime.providerId,
     modelId: options.runtime.modelId,
-    authMode,
-    dataClass,
+    authMode: binding.authMode,
+    dataClass: runtime.dataClass ?? "synthetic",
   });
+  const evidence = resolveReviewedOpencodeEgressEvidence(evidenceInput);
   yield* dispatchRoutineEngineRun({
     repository: options.repository,
     factories: { opencode: factories.opencode },

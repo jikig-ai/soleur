@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
+import { withProductionEnv } from "./helpers/opencode-test-env";
 import { createEngineRegistry } from "@/server/agent-engine-registry";
 import {
+  buildOpencodeWrapperProvenance,
   deriveOpencodeRequestFacts,
   dispatchOpencodeConversationRun,
   prepareOpencodeRuntimeForBinding,
@@ -236,6 +238,17 @@ describe("dispatchOpencodeConversationRun (#14188 Phase 4)", () => {
     }))).rejects.toMatchObject({ code: "opencode_binding_mismatch" });
   });
 
+  it("refuses a persisted binding with an invalid authMode typed before derivation", async () => {
+    const persisted = { id: "run-1", binding: binding({ authMode: "managed" }) };
+    await expect(drain(dispatchOpencodeConversationRun({
+      repository: repositoryFor(persisted),
+      runtime: baseRuntime(),
+      conversationId: "conv-1",
+      input: { text: "hi", attachmentIds: [] },
+      context: contextFor(),
+    }))).rejects.toMatchObject({ code: "opencode_auth_mode_invalid" });
+  });
+
   it("wrapper fails closed with opencode_egress_evidence_unavailable before dispatch when no reviewed record exists", async () => {
     const persisted = { id: "run-1", binding: binding() };
     runtimeFactoryOverride.factory = () => ({ opencode: () => ({}) as never });
@@ -327,27 +340,45 @@ describe("OpenCode reviewed egress evidence lookup (#14225 PATH-17)", () => {
     ])).toThrowError(expect.objectContaining({ code: "opencode_egress_evidence_unavailable" }));
   });
 
-  it("ForTest evidence helper refuses outside a test environment", () => {
-    const env = process.env as Record<string, string | undefined>;
-    const savedVitest = env.VITEST;
-    const savedNodeEnv = env.NODE_ENV;
-    delete env.VITEST;
-    env.NODE_ENV = "production";
-    try {
-      expect(() => resolveReviewedOpencodeEgressEvidenceForTest(productionInput, [fixtureRecord]))
-        .toThrowError(expect.objectContaining({ code: "opencode_test_seam_forbidden" }));
-    } finally {
-      if (savedVitest === undefined) delete env.VITEST; else env.VITEST = savedVitest;
-      if (savedNodeEnv === undefined) delete env.NODE_ENV; else env.NODE_ENV = savedNodeEnv;
-    }
+  it("shared provenance helper derives selection and lookup identity for both workflows", () => {
+    const conversation = buildOpencodeWrapperProvenance({
+      workflow: "conversation",
+      providerId: "openai",
+      modelId: "openai/gpt-fixture",
+      authMode: "byok",
+      dataClass: "synthetic",
+      now: 1_800_000_000_000,
+    });
+    expect(conversation.selection).toEqual({
+      engineId: "opencode",
+      authMode: "byok",
+      operation: "existing-run",
+      workflow: "conversation",
+      dataClass: "synthetic",
+      requiredCapabilities: [],
+      now: 1_800_000_000_000,
+    });
+    expect(conversation.evidenceInput).toEqual({
+      providerId: "openai",
+      modelId: "openai/gpt-fixture",
+      authMode: "byok",
+      dataClass: "synthetic",
+    });
+    const routine = buildOpencodeWrapperProvenance({
+      workflow: "routine",
+      providerId: "openai",
+      modelId: "openai/gpt-fixture",
+      authMode: "byok",
+      dataClass: "synthetic",
+    });
+    expect(routine.selection.workflow).toBe("routine");
+    expect(routine.evidenceInput).toEqual(conversation.evidenceInput);
   });
 
-  it("wrapper option types no longer accept caller selection/evidence", async () => {
-    const { readFileSync } = await import("fs");
-    const { join } = await import("path");
-    const src = readFileSync(join(__dirname, "..", "server", "opencode-conversation-dispatch.ts"), "utf8");
-    const block = src.slice(src.indexOf("export interface OpencodeConversationDispatchOptions"), src.indexOf("}", src.indexOf("export interface OpencodeConversationDispatchOptions")));
-    expect(block).not.toMatch(/\bselection\s*:/);
-    expect(block).not.toMatch(/\bevidence\s*:/);
+  it("ForTest evidence helper refuses outside a test environment", () => {
+    expect(() => withProductionEnv(() =>
+      resolveReviewedOpencodeEgressEvidenceForTest(productionInput, [fixtureRecord])))
+      .toThrowError(expect.objectContaining({ code: "opencode_test_seam_forbidden" }));
   });
+
 });

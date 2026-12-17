@@ -2,6 +2,7 @@ import { existsSync, mkdtempSync, rmSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { withProductionEnv } from "./helpers/opencode-test-env";
 import {
   createOpencodeAuthBoundary,
   createOpencodeCodeAdapter,
@@ -568,7 +569,6 @@ describe("OpenCode production transport and adapter brand (#14225)", () => {
     credentialEnvVar: "OPENAI_API_KEY", credentialShape: "proxy",
     proxyBaseUrl: "http://127.0.0.1:4010/v1", egressHosts: ["127.0.0.1"],
   };
-  const lease = { accessToken: "tok", expiresAt: Date.now() + 60_000, credentialSource: "byok" as const, providerId: "openai" };
   const verdictOf = (r: OpencodeRoute) => {
     const res = resolveOpencodeRouteForTest([r], {
       providerId: r.providerId, modelId: r.modelId, billingModel: r.billingModel,
@@ -590,37 +590,24 @@ describe("OpenCode production transport and adapter brand (#14225)", () => {
     } finally { rmSync(base, { recursive: true, force: true }); }
   });
 
-  it("production transport requires cwd and re-checks the verdict at spawn", async () => {
+  it("production transport requires cwd and enforces the branded verdict at construction", () => {
     const base = mkdtempSync(join(tmpdir(), "opencode-prod-transport-"));
     try {
       const sandboxConfig = buildOpencodeSandboxConfig(join(base, "ws"), { tenantBase: base, tenantKey: "tenant-1" });
       expect(() => createOpencodeRunTransport({
         verdict: verdictOf(route), tenantBase: () => base, tenantKey: "tenant-1",
         dataClass: "synthetic", sandboxConfig,
-      } as never)).toThrowError(expect.objectContaining({ code: "opencode_tenant_base_unconfigured" }));
-      const transport = createOpencodeRunTransport({
+      } as never)).toThrowError(expect.objectContaining({ code: "opencode_launcher_cwd_unconfigured" }));
+      expect(() => createOpencodeRunTransport({
         verdict: { ok: true, route } as never, tenantBase: () => base, tenantKey: "tenant-1",
         dataClass: "synthetic", sandboxConfig, cwd: base,
-      });
-      const gen = transport.start({ runId: "run-forged" } as never, { text: "hi", attachmentIds: [] }, lease);
-      await expect((async () => { for await (const _e of gen) { /* drain */ } })())
-        .rejects.toMatchObject({ code: "opencode_route_verdict_invalid" });
+      })).toThrowError(expect.objectContaining({ code: "opencode_route_verdict_invalid" }));
     } finally { rmSync(base, { recursive: true, force: true }); }
   });
 
   it("ForTest transport helper refuses outside a test environment", () => {
-    const env = process.env as Record<string, string | undefined>;
-    const savedVitest = env.VITEST;
-    const savedNodeEnv = env.NODE_ENV;
-    delete env.VITEST;
-    env.NODE_ENV = "production";
-    try {
-      expect(() => createOpencodeRunTransportForTest({} as never))
-        .toThrowError(expect.objectContaining({ code: "opencode_test_seam_forbidden" }));
-    } finally {
-      if (savedVitest === undefined) delete env.VITEST; else env.VITEST = savedVitest;
-      if (savedNodeEnv === undefined) delete env.NODE_ENV; else env.NODE_ENV = savedNodeEnv;
-    }
+    expect(() => withProductionEnv(() => createOpencodeRunTransportForTest({} as never)))
+      .toThrowError(expect.objectContaining({ code: "opencode_test_seam_forbidden" }));
   });
 
   it("adapter brand: minted adapters pass, plain look-alikes fail", () => {

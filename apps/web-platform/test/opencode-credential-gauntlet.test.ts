@@ -412,6 +412,11 @@ describe("Guard 1 harness row 5 — direct-adapter census (AST, #14182)", () => 
       content: "const a = createOpencodeCodeAdapter(fakeTransport, fakeAuth);",
     }];
     expect(findDirectCallSites(bypass)).toEqual(["server/some-dispatch.ts"]);
+    const appBypass = [{
+      path: "app/api/dashboard/opencode/route.ts",
+      content: "const a = createOpencodeCodeAdapter(fakeTransport, fakeAuth);",
+    }];
+    expect(findDirectCallSites(appBypass)).toEqual(["app/api/dashboard/opencode/route.ts"]);
     // Multiline call site.
     const multiline = [{
       path: "server/multiline-dispatch.ts",
@@ -509,17 +514,20 @@ describe("Guard 1 harness row 5 — direct-adapter census (AST, #14182)", () => 
     expectClean("server/destructure-no-call.ts", `${ns}const { createOpencodeCodeAdapter } = oc;`);
   });
 
-  it("real tree: recursive scan finds no direct call site outside the allowed files", () => {
-    const serverDir = join(__dirname, "..", "server");
+  it("real tree: recursive scan finds no direct call site outside the allowed files (server + app)", () => {
+    const webPlatformDir = join(__dirname, "..");
     const files: { path: string; content: string }[] = [];
     const walk = (dir: string) => {
       for (const e of readdirSync(dir, { withFileTypes: true })) {
         const p = join(dir, e.name);
         if (e.isDirectory()) walk(p);
-        else if (e.isFile() && e.name.endsWith(".ts")) files.push({ path: p, content: readFileSync(p, "utf8") });
+        else if (e.isFile() && (e.name.endsWith(".ts") || e.name.endsWith(".tsx"))) {
+          files.push({ path: p, content: readFileSync(p, "utf8") });
+        }
       }
     };
-    walk(serverDir);
+    walk(join(webPlatformDir, "server"));
+    walk(join(webPlatformDir, "app"));
     expect(files.length).toBeGreaterThan(50);
     expect(findDirectCallSites(files)).toEqual([]);
   });

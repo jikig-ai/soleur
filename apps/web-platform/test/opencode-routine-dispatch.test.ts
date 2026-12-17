@@ -4,8 +4,9 @@ import type { OpencodeDispatchRuntimeOptions } from "@/server/opencode-conversat
 
 const routineMocks = vi.hoisted(() => ({
   options: [] as unknown[],
+  evidenceInputs: [] as unknown[],
   runtimeFactory: null as null | (() => unknown),
-  evidenceOverride: null as null | (() => unknown),
+  evidenceOverride: null as null | ((input: unknown) => unknown),
 }));
 vi.mock("@/server/opencode-web-runtime", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/server/opencode-web-runtime")>();
@@ -24,9 +25,12 @@ vi.mock("@/server/opencode-conversation-dispatch", async (importOriginal) => {
     ...actual,
     resolveReviewedOpencodeEgressEvidence: (
       ...args: Parameters<typeof actual.resolveReviewedOpencodeEgressEvidence>
-    ) => routineMocks.evidenceOverride
-      ? routineMocks.evidenceOverride() as ReturnType<typeof actual.resolveReviewedOpencodeEgressEvidence>
-      : actual.resolveReviewedOpencodeEgressEvidence(...args),
+    ) => {
+      routineMocks.evidenceInputs.push(args[0]);
+      return routineMocks.evidenceOverride
+        ? routineMocks.evidenceOverride(args[0]) as ReturnType<typeof actual.resolveReviewedOpencodeEgressEvidence>
+        : actual.resolveReviewedOpencodeEgressEvidence(...args);
+    },
   };
 });
 vi.mock("@/server/agent-engine-dispatch", async (importOriginal) => {
@@ -147,21 +151,11 @@ describe("dispatchOpencodeRoutineRun (#14188 Phase 4)", () => {
 });
 
 describe("OpenCode routine wrapper provenance (#14225 PATH-17)", () => {
-  it("routine option type no longer accepts caller selection/evidence and derives workflow routine", async () => {
-    const { readFileSync } = await import("fs");
-    const { join } = await import("path");
-    const src = readFileSync(join(__dirname, "..", "server", "opencode-routine-dispatch.ts"), "utf8");
-    const start = src.indexOf("export interface OpencodeRoutineDispatchOptions");
-    const block = src.slice(start, src.indexOf("}", start));
-    expect(block).not.toMatch(/\bselection\s*:/);
-    expect(block).not.toMatch(/\bevidence\s*:/);
-    expect(src).toContain('workflow: "routine"');
-    expect(src).toContain("resolveReviewedOpencodeEgressEvidence");
-  });
 
   it("derives workflow routine selection and resolves evidence before dispatch", async () => {
     const persisted = { id: "run-1", binding: binding() };
     routineMocks.options.length = 0;
+    routineMocks.evidenceInputs.length = 0;
     routineMocks.runtimeFactory = () => ({ opencode: () => ({}) as never });
     routineMocks.evidenceOverride = () => ({
       endpoint: "https://api.openai.com/v1",
@@ -186,6 +180,12 @@ describe("OpenCode routine wrapper provenance (#14225 PATH-17)", () => {
         authMode: "byok",
         dataClass: "synthetic",
       });
+      expect(routineMocks.evidenceInputs).toEqual([{
+        providerId: "openai",
+        modelId: "openai/gpt-fixture",
+        authMode: "byok",
+        dataClass: "synthetic",
+      }]);
     } finally {
       routineMocks.runtimeFactory = null;
       routineMocks.evidenceOverride = null;

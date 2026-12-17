@@ -19,7 +19,7 @@ export function composeReviewedEngineFactories(options: {
   // smuggled `opencode` key from any internal caller refuses before spread.
   if (
     options.additionalFactories &&
-    Object.prototype.hasOwnProperty.call(options.additionalFactories, OPENCODE_ENGINE_ID)
+    Object.keys(options.additionalFactories).includes(OPENCODE_ENGINE_ID)
   ) {
     throw opencodeError(
       "Reviewed composition forbids a caller-supplied opencode factory",

@@ -1,3 +1,5 @@
+import type { EngineAdapter } from "./agent-engine-contract";
+
 /**
  * OpenCode route eligibility chokepoint (ADR-349, Guard 1). Dependency-free
  * on purpose: the launcher, adapter, gauntlet census, and reviewed-engine
@@ -256,6 +258,38 @@ export function assertOpencodeRouteVerdict(value: unknown): asserts value is Ope
   }
 }
 
+/**
+ * Adapter brand (#14225 PATH-15/16): lives beside the dependency-free
+ * route-config leaf so the shared adapter factory can check it without
+ * importing the OpenCode adapter's launcher/child_process graph. The mint
+ * call is confined by census to opencode-code-adapter.ts; only the
+ * predicate is imported by the factory.
+ */
+export type OpencodeCodeAdapter = EngineAdapter;
+const brandedOpencodeCodeAdapters = new WeakSet<object>();
+
+export function brandOpencodeCodeAdapter(adapter: OpencodeCodeAdapter): void {
+  brandedOpencodeCodeAdapters.add(adapter);
+}
+
+export function isOpencodeCodeAdapter(value: unknown): value is OpencodeCodeAdapter {
+  return typeof value === "object" && value !== null && brandedOpencodeCodeAdapters.has(value);
+}
+
+/** Shared route-identity predicate (#14225 review): resolver, transport
+ *  candidate lookup, and reviewed-evidence lookup all match the same row. */
+export function matchesOpencodeRouteIdentity(
+  route: OpencodeRoute,
+  input: { providerId: string; modelId: string; billingModel: OpencodeBillingModel },
+): boolean {
+  return (
+    normalizeOpencodeProviderId(route.providerId) === normalizeOpencodeProviderId(input.providerId) &&
+    route.modelId === input.modelId &&
+    route.billingModel === input.billingModel &&
+    route.engineId === OPENCODE_ENGINE_ID
+  );
+}
+
 export type OpencodeRouteResolution =
   | OpencodeRouteVerdict
   | { ok: false; code: "opencode_route_unavailable"; reason: OpencodeRouteDenyReason };
@@ -360,14 +394,7 @@ function matchOpencodeRoute(
   // before any register reading — no such route exists to select.
   if (isSubscriptionProvider(request.providerId)) return deny("subscription_provider");
   if (!request.modelId.trim()) return deny("fixture_model");
-  const providerId = normalizeOpencodeProviderId(request.providerId);
-  const route = routes.find(
-    (r) =>
-      normalizeOpencodeProviderId(r.providerId) === providerId &&
-      r.modelId === request.modelId &&
-      r.billingModel === request.billingModel &&
-      r.engineId === OPENCODE_ENGINE_ID,
-  );
+  const route = routes.find((r) => matchesOpencodeRouteIdentity(r, request));
   if (!route) return deny("route_missing");
   // Shared check list (#14222): primary reason is the first blocker, in
   // resolver order (shape, register, qualification, fixture, residency,

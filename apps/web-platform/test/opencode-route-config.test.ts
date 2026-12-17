@@ -1,7 +1,7 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "fs";
-import { tmpdir } from "os";
+import { readFileSync } from "fs";
 import { join } from "path";
 import { describe, expect, it } from "vitest";
+import { withProductionEnv } from "./helpers/opencode-test-env";
 import {
   OPENCODE_BINARY_VERSION,
   OPENCODE_ENGINE_ID,
@@ -107,54 +107,8 @@ describe("opencode route config — default-deny chokepoint (Guard 1)", () => {
   });
 
   it("#14225 resolveOpencodeRouteForTest refuses outside a test environment", () => {
-    const env = process.env as Record<string, string | undefined>;
-    const savedVitest = env.VITEST;
-    const savedNodeEnv = env.NODE_ENV;
-    delete env.VITEST;
-    env.NODE_ENV = "production";
-    try {
-      expect(() => resolveOpencodeRouteForTest([confirmed()], byokRequest()))
-        .toThrowError(expect.objectContaining({ code: "opencode_test_seam_forbidden" }));
-    } finally {
-      if (savedVitest === undefined) delete env.VITEST; else env.VITEST = savedVitest;
-      if (savedNodeEnv === undefined) delete env.NODE_ENV; else env.NODE_ENV = savedNodeEnv;
-    }
-  });
-
-  it("#14225 census: resolveOpencodeRouteForTest is referenced only by tests and the defining/runtime modules", async () => {
-    const { readdirSync } = await import("fs");
-    const root = join(__dirname, "..");
-    const collectHits = (dirs: readonly string[]): string[] => {
-      const hits: string[] = [];
-      const walk = (dir: string): void => {
-        for (const e of readdirSync(dir, { withFileTypes: true })) {
-          const p = join(dir, e.name);
-          if (e.isDirectory()) walk(p);
-          else if (e.isFile() && (e.name.endsWith(".ts") || e.name.endsWith(".tsx"))) {
-            if (
-              p.endsWith(join("server", "opencode-route-config.ts")) ||
-              p.endsWith(join("server", "opencode-web-runtime.ts"))
-            ) continue;
-            if (/\bresolveOpencodeRouteForTest\b/.test(readFileSync(p, "utf8"))) hits.push(p);
-          }
-        }
-      };
-      for (const dir of dirs) walk(dir);
-      return hits;
-    };
-    expect(collectHits([join(root, "server"), join(root, "app")])).toEqual([]);
-    // Own-dispatch RED control: the same walker finds a planted reference under a fixture server/ tree.
-    const fixtureRoot = mkdtempSync(join(tmpdir(), "opencode-census-"));
-    try {
-      mkdirSync(join(fixtureRoot, "server"), { recursive: true });
-      writeFileSync(
-        join(fixtureRoot, "server", "planted.ts"),
-        "import { resolveOpencodeRouteForTest } from './opencode-route-config';\n",
-      );
-      expect(collectHits([join(fixtureRoot, "server")])).toEqual([join(fixtureRoot, "server", "planted.ts")]);
-    } finally {
-      rmSync(fixtureRoot, { recursive: true, force: true });
-    }
+    expect(() => withProductionEnv(() => resolveOpencodeRouteForTest([confirmed()], byokRequest())))
+      .toThrowError(expect.objectContaining({ code: "opencode_test_seam_forbidden" }));
   });
 
   it("#14225 production route rows are deep-frozen (array, row, egressHosts)", () => {

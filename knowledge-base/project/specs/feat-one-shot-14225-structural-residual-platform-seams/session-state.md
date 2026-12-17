@@ -42,3 +42,48 @@ None. (Collision pre-check flagged PR #14310 — verified as this branch's own p
 - Affected gate: ran once, wall-clock budget expired at 2400s (`AFFECTED_GATE_BUDGET_EXPIRED`, runner_rc=124) under 2 sibling test-all runs; log showed unrelated timeout/contention failures (scratch-residue, c4, eslint, broker spike) and opencode-credential-gauntlet full-shard timeout, which passed 14/14 isolated in ~5.3s. CI's required `test` check is the full-battery authority.
 - Completion floor: `SOLEUR_FLOOR_GATE phase=work status=pass missing=`.
 - No Claude/Codex server modules edited; no enablement/flag changes; blocked gauntlet/proxy/enablement remain gated on #9773 Stage 1.
+
+## Review Dedup Ledger
+
+dedup: 55 raw -> 30 unique
+
+| raw finding | canonical defect key | reporting seat(s) | planned fix commit |
+|---|---|---|---|
+| TS-1, CQ-2, ARCH-P3-4 | authMode-cast-at-boundary | typescript-reviewer, code-quality-analyst, architecture-strategist | review fix commit: validate authMode in readOpencodePersistedBinding |
+| SE-1, ARCH-P3-1 | registry-channel-provenance | structural-enumeration, architecture-strategist | review fix commit: caller census + Guard 3/audit accuracy |
+| PR-1, TD-1, GH-14225-01, SE-3 | census-walker-vacuous | pattern-recognition-specialist, test-design-reviewer, git-history-analyzer, structural-enumeration | review fix commit: planted-tree control over shared walker |
+| SE-2 | export-list-census-gap | structural-enumeration | review fix commit: dynamic import + export-list regex |
+| SE-4, TD-3, CQ-4 | interface-optional-field-bypass | structural-enumeration, test-design-reviewer, code-quality-analyst | review fix commit: TS AST interface members |
+| SE-5 | ast-census-app-scope | structural-enumeration | review fix commit: walk app/ too |
+| CS-1, CQ-1, PR-3 | wrapper-derivation-duplication | code-simplicity-reviewer, code-quality-analyst, pattern-recognition-specialist | review fix commit: shared buildOpencodeWrapperProvenance |
+| TD-2 | wrapper-evidence-identity-untested | test-design-reviewer | review fix commit: helper tests + routine mock arg capture |
+| CS-2, PR-6, CQ-8 | runtime-mode-fork-duplication | code-simplicity-reviewer, pattern-recognition-specialist, code-quality-analyst | review fix commit: single isTest/request/transportOptions |
+| TS-2, CQ-3 | factory-error-taxonomy | typescript-reviewer, code-quality-analyst | review fix commit: coded opencodeError, check before try |
+| ARCH-P2-1 | factory-brand-layering | architecture-strategist | review fix commit: brand moved to dependency-free route-config leaf |
+| TS-4 | launcher-cwd-nonnull | typescript-reviewer | review fix commit: makeLauncher closure captures validated cwd |
+| TS-3 | node-prefix | typescript-reviewer | review fix commit: node:child_process + import type |
+| CQ-5, PR-4 | cwd-error-code | code-quality-analyst, pattern-recognition-specialist | review fix commit: opencode_launcher_cwd_unconfigured |
+| CS-8, CQ-10 | testenv-boilerplate | code-simplicity-reviewer, code-quality-analyst | review fix commit: shared test helper |
+| TD-3, CQ-9 | source-regex-brittleness | test-design-reviewer, code-quality-analyst | review fix commit: AST/structural + dynamic-import checks |
+| PR-2, CQ-6 | dispatch-refusal-duplication | pattern-recognition-specialist, code-quality-analyst | review fix commit: reuse assertReviewedChannelForOpenCode |
+| PR-4, CS-7, CQ-7 | testenv-alias | pattern-recognition-specialist, code-simplicity-reviewer, code-quality-analyst | review fix commit: remove forwarding wrapper |
+| PR-4 | fortest-options-naming | pattern-recognition-specialist | review fix commit: OpencodeRunTransportForTestOptions |
+| ARCH-P3-2, PR-3 | route-identity-duplication | architecture-strategist, pattern-recognition-specialist | review fix commit: matchesOpencodeRouteIdentity |
+| DI-1, DI-4 | lifecycle-erase-refusal | data-integrity-guardian | review fix commit: explicit enablement blocker + all lifecycle refusal tests |
+| SE-6 | transport-construction-verdict | structural-enumeration | review fix commit: assert verdict at construction |
+| SE-7 | composition-key-check | structural-enumeration | review fix commit: Object.keys own-enumerable check |
+| GH-14225-02, PR-5 | census-path-suffix-gap | git-history-analyzer, pattern-recognition-specialist | review fix commit: exact relative-path matching |
+| GH-14225-03 | runtime-launcher-unbound | git-history-analyzer | review fix commit: derive endpoint from verdict + caller census |
+| PERF-1 | census-multi-scan | performance-oracle | review fix commit: single read-cache |
+| TS-5 | test-context-as-never | typescript-reviewer | review fix commit: typed EngineRunContext fixture |
+| CQ-11 | allowed-hosts-normalization | code-quality-analyst | review fix commit: lowercase deduped hosts |
+| CS-3, CS-4, TD-4 | duplicate-census-source-tests | code-simplicity-reviewer, test-design-reviewer | review fix commit: one census/source assertion |
+| DI-2, DI-3, ARCH-P3-3, GH-14225-04 | accepted-p3-followup-notes | data-integrity-guardian, architecture-strategist, git-history-analyzer | documented as enablement residuals / helper-covered (P3 non-blocking) |
+
+## Review Findings Dispositions
+
+- P1 fixed inline: TS-1 (authMode boundary validation); SE-1 (registry-channel caller census + Guard 3 accuracy).
+- P2 fixed inline: wrapper derivation duplication, factory layering, error taxonomy, census walker control, interface optional-field AST, export-list/app-scope censuses, launcher cwd/TS hygiene, testenv helper, wrapper evidence identity tests, lifecycle erasure residual documented + all lifecycle refusal tests.
+- P3 fixed inline: runtime mode-fork dedup, route-identity reuse, dispatch refusal helper reuse, testenv alias removal, cwd error code, node: prefix, allowedHosts normalization, source-regex strengthening, perf single-scan cache, test context fixture, census path honesty.
+- P3 accepted residuals documented in plan/PR: DI-2 dataClass synthetic default (enablement blocker: persist explicit dataClass before customer routes); DI-3 eraseOpencodeTenantRoots path containment lacks caller-workspace authorization (enablement hardening); ARCH-P3-3 ForTest evidence helper not wired into wrapper runtime (tests use pure helper/routine mock); GH-14225-04 conversation wrapper runtime derivation covered by shared helper + failing-path test.
+- No findings deferred to GitHub issues: all P1/P2 fixed inline; accepted residuals recorded in plan audit/PR.

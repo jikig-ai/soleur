@@ -16,7 +16,7 @@ import {
   OPENCODE_PRODUCTION_ROUTES,
   assertOpencodeTestEnvironment,
   isOpencodeCodedError,
-  normalizeOpencodeProviderId,
+  matchesOpencodeRouteIdentity,
   opencodeError,
   type OpencodeAuthMode,
   type OpencodeRoute,
@@ -205,21 +205,20 @@ function resolveReviewedOpencodeEgressEvidenceFrom(
     "OpenCode reviewed egress evidence is unavailable",
     "opencode_egress_evidence_unavailable",
   );
-  const providerId = normalizeOpencodeProviderId(input.providerId);
-  const route = routes.find(
-    (r) =>
-      normalizeOpencodeProviderId(r.providerId) === providerId &&
-      r.modelId === input.modelId &&
-      r.billingModel === input.authMode &&
-      r.engineId === OPENCODE_ENGINE_ID,
+  const route = routes.find((r) =>
+    matchesOpencodeRouteIdentity(r, {
+      providerId: input.providerId,
+      modelId: input.modelId,
+      billingModel: input.authMode,
+    }),
   );
   if (!route) throw unavailable();
   const record = records.find((r) => r.routeId === route.routeId && r.dataClass === input.dataClass);
   if (!record) throw unavailable();
-  const allowedHosts: string[] = [...route.egressHosts];
+  const hostSet = new Set(route.egressHosts.map((host) => host.toLowerCase()));
   if (route.proxyBaseUrl) {
     try {
-      allowedHosts.push(new URL(route.proxyBaseUrl).hostname.toLowerCase());
+      hostSet.add(new URL(route.proxyBaseUrl).hostname.toLowerCase());
     } catch {
       throw unavailable();
     }
@@ -230,7 +229,8 @@ function resolveReviewedOpencodeEgressEvidenceFrom(
   } catch {
     throw unavailable();
   }
-  if (!allowedHosts.some((host) => host.toLowerCase() === endpointHost)) throw unavailable();
+  if (!hostSet.has(endpointHost)) throw unavailable();
+  const allowedHosts = [...hostSet];
   if (
     record.vendorDpaStatus !== "verified" ||
     record.transferGeography === "unknown" ||
@@ -284,16 +284,16 @@ export interface OpencodeConversationDispatchOptions {
 }
 
 /**
- * THE persisted-binding parse (#14221) — the single explained cast site
- * shared by both wrappers. Refuses typed when the persisted binding is
- * absent/malformed, is not OpenCode, lacks a workspaceId (no caller
- * substitution, ever), or its workspaceId differs from the run context's
- * binding workspaceId (check scope = action scope).
+ * THE persisted-binding parse (#14221, #14225 review) shared by both
+ * wrappers. Refuses typed when the persisted binding is absent/malformed,
+ * is not OpenCode, carries an invalid authMode, lacks a workspaceId (no
+ * caller substitution, ever), or its workspaceId differs from the run
+ * context's binding workspaceId (check scope = action scope).
  */
 export function readOpencodePersistedBinding(
   persisted: unknown,
   contextWorkspaceId: string | undefined,
-): { authMode: string; workspaceId: string } {
+): { authMode: OpencodeAuthMode; workspaceId: string } {
   const mismatch = () => opencodeError(
     "persisted run is not OpenCode-bound to this workspace",
     "opencode_binding_mismatch",
@@ -303,10 +303,50 @@ export function readOpencodePersistedBinding(
   if (!binding || typeof binding !== "object") throw mismatch();
   const record = binding as { engineId?: unknown; authMode?: unknown; workspaceId?: unknown };
   if (record.engineId !== OPENCODE_ENGINE_ID) throw mismatch();
-  if (typeof record.authMode !== "string" || !record.authMode) throw mismatch();
+  if (record.authMode !== "byok" && record.authMode !== "model1") {
+    throw opencodeError("persisted OpenCode auth mode is invalid", "opencode_auth_mode_invalid");
+  }
   if (typeof record.workspaceId !== "string" || !record.workspaceId.trim()) throw mismatch();
   if (!contextWorkspaceId || record.workspaceId !== contextWorkspaceId) throw mismatch();
   return { authMode: record.authMode, workspaceId: record.workspaceId };
+}
+
+export interface OpencodeWrapperProvenanceInput {
+  workflow: "conversation" | "routine";
+  providerId: string;
+  modelId: string;
+  authMode: OpencodeAuthMode;
+  dataClass: "synthetic" | "customer";
+  now?: number;
+}
+
+export interface OpencodeWrapperProvenance {
+  selection: EngineSelection;
+  evidenceInput: ReviewedOpencodeEgressEvidenceInput;
+}
+
+/** Shared provenance derivation (#14225 PATH-17 review): both wrappers build
+ *  the same EngineSelection/evidence-lookup shape; only workflow differs. */
+export function buildOpencodeWrapperProvenance(
+  input: OpencodeWrapperProvenanceInput,
+): OpencodeWrapperProvenance {
+  return {
+    selection: {
+      engineId: OPENCODE_ENGINE_ID,
+      authMode: input.authMode,
+      operation: "existing-run",
+      workflow: input.workflow,
+      dataClass: input.dataClass,
+      requiredCapabilities: [],
+      now: input.now ?? Date.now(),
+    },
+    evidenceInput: {
+      providerId: input.providerId,
+      modelId: input.modelId,
+      authMode: input.authMode,
+      dataClass: input.dataClass,
+    },
+  };
 }
 
 /**
@@ -328,23 +368,14 @@ export async function* dispatchOpencodeConversationRun(
   if (!factories.opencode) {
     throw opencodeError("OpenCode adapter factory is unavailable", "opencode_adapter_unavailable");
   }
-  const dataClass = runtime.dataClass ?? "synthetic";
-  const authMode = binding.authMode as OpencodeAuthMode;
-  const selection: EngineSelection = {
-    engineId: OPENCODE_ENGINE_ID,
-    authMode,
-    operation: "existing-run",
+  const { selection, evidenceInput } = buildOpencodeWrapperProvenance({
     workflow: "conversation",
-    dataClass,
-    requiredCapabilities: [],
-    now: Date.now(),
-  };
-  const evidence = resolveReviewedOpencodeEgressEvidence({
     providerId: options.runtime.providerId,
     modelId: options.runtime.modelId,
-    authMode,
-    dataClass,
+    authMode: binding.authMode,
+    dataClass: runtime.dataClass ?? "synthetic",
   });
+  const evidence = resolveReviewedOpencodeEgressEvidence(evidenceInput);
   yield* dispatchConversationEngineRun({
     repository: options.repository,
     factories: { opencode: factories.opencode },

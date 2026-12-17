@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, sym
 import { tmpdir } from "os";
 import { join } from "path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { withProductionEnv } from "./helpers/opencode-test-env";
 import {
   buildOpencodeEnvironment,
   buildOpencodeRunArgs,
@@ -308,21 +309,11 @@ describe("opencode production launcher entry (#14225 PATH-13)", () => {
   });
 
   it("ForTest launcher/binary helpers refuse outside a test environment", () => {
-    const env = process.env as Record<string, string | undefined>;
-    const savedVitest = env.VITEST;
-    const savedNodeEnv = env.NODE_ENV;
-    delete env.VITEST;
-    env.NODE_ENV = "production";
-    try {
-      expect(() => resolveOpencodeBinaryForTest({ exists: () => true }))
-        .toThrowError(expect.objectContaining({ code: "opencode_test_seam_forbidden" }));
-      expect(() => createOpencodeLauncherForTest({
-        command: OPENCODE_BINARY_PATH, spawn: () => { throw new Error("must not spawn"); },
-        cwd: "/srv/soleur", environment: () => ({}), buildArgs: () => [],
-      })).toThrowError(expect.objectContaining({ code: "opencode_test_seam_forbidden" }));
-    } finally {
-      if (savedVitest === undefined) delete env.VITEST; else env.VITEST = savedVitest;
-      if (savedNodeEnv === undefined) delete env.NODE_ENV; else env.NODE_ENV = savedNodeEnv;
-    }
+    expect(() => withProductionEnv(() => resolveOpencodeBinaryForTest({ exists: () => true })))
+      .toThrowError(expect.objectContaining({ code: "opencode_test_seam_forbidden" }));
+    expect(() => withProductionEnv(() => createOpencodeLauncherForTest({
+      command: OPENCODE_BINARY_PATH, spawn: () => { throw new Error("must not spawn"); },
+      cwd: "/srv/soleur", environment: () => ({}), buildArgs: () => [],
+    }))).toThrowError(expect.objectContaining({ code: "opencode_test_seam_forbidden" }));
   });
 });

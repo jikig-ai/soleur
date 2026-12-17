@@ -173,7 +173,10 @@ describe("reviewed engine adapter factory — OpenCode hardening (#14225)", () =
       { opencode: factory },
       "new-run",
       registry,
-    )).toThrowError("engine_selection_required");
+    )).toThrowError(expect.objectContaining({
+      message: "engine_selection_required",
+      code: "opencode_adapter_selection_required",
+    }));
     expect(getSpy).not.toHaveBeenCalled();
     expect(factory).not.toHaveBeenCalled();
   });
@@ -185,7 +188,10 @@ describe("reviewed engine adapter factory — OpenCode hardening (#14225)", () =
       "new-run",
       enabledOpencodeRegistry(),
       opencodeSelection,
-    )).toThrowError("opencode_adapter_untrusted");
+    )).toThrowError(expect.objectContaining({
+      message: "opencode_adapter_untrusted",
+      code: "opencode_adapter_untrusted",
+    }));
   });
 
   it("accepts a branded OpenCode adapter with a qualified selection and leaves Claude/Codex unchanged", () => {

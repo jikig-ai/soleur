@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { spawn as nodeSpawn } from "child_process";
+import { spawn as nodeSpawn } from "node:child_process";
 import { accessSync, chmodSync, constants, existsSync, mkdirSync, realpathSync, rmSync } from "fs";
 import { isAbsolute, join, resolve, sep } from "path";
 import {
@@ -402,17 +402,19 @@ export function createOpencodeRuntimeLauncher(options: {
   cwd: string;
   environment: () => Record<string, string>;
   buildArgs: () => readonly string[];
-  endpoint?: { url: string; allowedHosts: readonly string[] };
   onDiagnostic?: (error: unknown) => void;
 }): OpencodeLauncher {
   assertOpencodeRouteVerdict(options.verdict);
+  const route = options.verdict.route;
   return createOpencodeLauncher({
     command: resolveOpencodeBinary(),
     cwd: options.cwd,
     environment: options.environment,
     buildArgs: options.buildArgs,
     spawn: nodeSpawnFn(),
-    endpoint: options.endpoint,
+    endpoint: route.proxyBaseUrl
+      ? { url: route.proxyBaseUrl, allowedHosts: route.egressHosts }
+      : undefined,
     onDiagnostic: options.onDiagnostic,
   });
 }

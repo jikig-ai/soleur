@@ -126,7 +126,7 @@ function assertRemoteEngineEgress(engineId: string, egress: unknown): void {
 /** #14225 PATH-16: OpenCode persisted bindings execute only through the
  *  reviewed registry channel. Caller-adapter dispatch and bound lifecycle
  *  entry points pass false and refuse typed before adapter invocation. */
-function assertReviewedChannelForOpenCode(bindingEngineId: string, viaReviewedRegistry: boolean): void {
+function assertReviewedChannelForOpenCode(bindingEngineId: unknown, viaReviewedRegistry: boolean): void {
   if (bindingEngineId === OPENCODE_ENGINE_ID && !viaReviewedRegistry) {
     throw opencodeError(
       "OpenCode dispatch requires the reviewed registry channel",
@@ -475,12 +475,7 @@ export async function* dispatchNewEngineRun(options: {
   input: EngineInput;
   context: EngineRunContext;
 }): AsyncGenerator<EngineEvent> {
-  if ((options.binding as { engineId?: unknown }).engineId === OPENCODE_ENGINE_ID) {
-    throw opencodeError(
-      "OpenCode dispatch requires the reviewed registry channel",
-      "opencode_dispatch_requires_registry",
-    );
-  }
+  assertReviewedChannelForOpenCode((options.binding as { engineId?: unknown }).engineId, false);
   const created = await options.repository.bind(options.binding);
   if (!created || typeof created !== "object" || !("id" in created)) {
     throw new Error("engine run binding did not return a run id");
