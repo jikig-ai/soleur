@@ -87,6 +87,7 @@ apps/keyward/infra/main-guard3	2
 apps/web-platform/infra/inngest-luks-sole-copy	12
 apps/web-platform/scripts/anthropic-key-distinctness.test.sh	10
 apps/web-platform/scripts/assert-byok-rules-exist.test.sh	2
+apps/web-platform/scripts/buildkit-cache-ab.test.sh	6
 apps/web-platform/scripts/dev-ledger-parity.test.sh	2
 apps/web-platform/scripts/home-census-trigger.test.sh	3
 apps/web-platform/scripts/lib/in-image-copy-src.test.sh	5
@@ -218,6 +219,8 @@ plugins/soleur/test/cf-token-scope.test.sh	12
 plugins/soleur/test/changed-path-readers.test.sh	4
 plugins/soleur/test/check-deps-adapter-drift.test.sh	3
 plugins/soleur/test/check-red-on-main.test.sh	9
+plugins/soleur/test/ci-buildx-mirror-pin-live.test.sh	6
+plugins/soleur/test/ci-buildx-mirror-pin.test.sh	1
 plugins/soleur/test/ci-classify-step-exec.test.sh	9
 plugins/soleur/test/ci-concurrency-key.test.sh	11
 plugins/soleur/test/ci-e2e-skip-anchors.test.sh	2
