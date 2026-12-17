@@ -63,11 +63,24 @@ ok() { PASS=$((PASS + 1)); printf '  ok   %s\n' "$1"; }
 no() { FAIL=$((FAIL + 1)); printf '  FAIL %s\n' "$1"; if [[ -n "${D:-}" && -f "$D/out" ]]; then sed 's/^/    /' "$D/out" | tail -n 12; fi; }
 check() { if [[ "$1" -eq 0 ]]; then ok "$2"; else no "$2"; fi; }
 
-# Instrument self-test (ADR-193)
-_p=$PASS; _f=$FAIL; ok "instrument probe" >/dev/null; no "instrument probe" >/dev/null
+# Instrument self-test (ADR-193). check() decides almost every verdict below, so it is driven too:
+# rc 0 must move PASS only, rc 1 must move FAIL only. An always-pass check() stops the suite here
+# (TD-1). The refusal is printf >&2 + exit 1, never through ok()/no().
+_p=$PASS; _f=$FAIL
+ok "instrument probe" >/dev/null; no "instrument probe" >/dev/null
 if [[ "$PASS" -ne $((_p + 1)) || "$FAIL" -ne $((_f + 1)) ]]; then
-  printf '[FATAL] instrument self-test failed\n' >&2
-  exit 2
+  printf '[FATAL] instrument self-test failed: ok()/no() did not move PASS and FAIL by one each\n' >&2
+  exit 1
+fi
+check 0 "instrument probe" >/dev/null
+if [[ "$PASS" -ne $((_p + 2)) || "$FAIL" -ne $((_f + 1)) ]]; then
+  printf '[FATAL] instrument self-test failed: check 0 did not move PASS (and only PASS) by one\n' >&2
+  exit 1
+fi
+check 1 "instrument probe" >/dev/null
+if [[ "$PASS" -ne $((_p + 2)) || "$FAIL" -ne $((_f + 2)) ]]; then
+  printf '[FATAL] instrument self-test failed: check 1 did not move FAIL (and only FAIL) by one\n' >&2
+  exit 1
 fi
 PASS=$_p; FAIL=$_f
 
@@ -175,12 +188,20 @@ no() { printf 'gh-refused %s\n' "$*" >> "$D/refused.log"; exit 64; }
 printf 'gh %s\n' "$*" >> "$D/argv.log"
 if [[ $# -eq 12 && "$1 $2 $3 $4 $5 $6 $7 $9 ${10} ${11}" == "run list --repo jikig-ai/soleur --branch main --status -L 100 --json" ]]; then
   case "$8/${12}" in
-    queued/headSha,databaseId,workflowName|in_progress/headSha,databaseId,workflowName|pending/headSha,databaseId,workflowName|waiting/headSha,databaseId,workflowName|requested/headSha,databaseId,workflowName|completed/databaseId,headSha,startedAt,attempt,workflowName)
+    queued/headSha,databaseId,workflowName|in_progress/headSha,databaseId,workflowName|pending/headSha,databaseId,workflowName|waiting/headSha,databaseId,workflowName|requested/headSha,databaseId,workflowName)
       [[ ! -f "$D/gh-fail-$8" ]] || exit 1
       if [[ -f "$D/runs-$8.json" ]]; then cat "$D/runs-$8.json"; else printf '[]\n'; fi
       exit 0 ;;
   esac
   no "$@"
+fi
+# Finished runs: one list PER Tier-B workflow file, over a created-since window.
+re_wf='^[a-z0-9-]+\.yml$'; re_created='^>=[0-9]{4}-[0-9]{2}-[0-9]{2}$'
+if [[ $# -eq 16 && "$1 $2 $3 $4 $5 $7 $8 $9 ${10} ${11} ${13} ${14} ${15} ${16}" == "run list --repo jikig-ai/soleur --workflow --branch main --status completed --created -L 1000 --json databaseId,headSha,startedAt,updatedAt,attempt,workflowName" ]]; then
+  [[ "$6" =~ $re_wf && "${12}" =~ $re_created ]] || no "$@"
+  [[ ! -f "$D/gh-fail-completed" ]] || exit 1
+  if [[ -f "$D/runs-completed-$6.json" ]]; then cat "$D/runs-completed-$6.json"; else printf '[]\n'; fi
+  exit 0
 fi
 if [[ $# -eq 7 && "$1 $2 $4 $5 $6 $7" == "run view --repo jikig-ai/soleur --json jobs" && "$3" =~ ^[0-9]+$ ]]; then
   if [[ -f "$D/jobs-$3.json" ]]; then cat "$D/jobs-$3.json"; else printf '{"jobs":[]}\n'; fi
@@ -209,9 +230,11 @@ runs:
         }
         for k in $broad_keys; do
           [[ "${k^^}" == "$DTF_NAME" ]] && continue
+          printf '"'"'%s\n'"'"' "$k" >> "$GITHUB_ENV"
         done
         for k in $narrow_keys; do
           [[ "${k^^}" == "$DTF_NAME" ]] && continue
+          printf '"'"'%s\n'"'"' "$k" >> "$GITHUB_ENV"
         done
 '
 LOADER_GOOD='name: infra-credentials
@@ -232,10 +255,12 @@ runs:
           [[ "${k^^}" == "$DTF_NAME" ]] && continue
           # D9: [[ "${k^^}" == *"$IFR_STEM"* ]] && continue is the stem skip below
           [[ "${k^^}" == *"$IFR_STEM"* ]] && continue
+          printf '"'"'%s\n'"'"' "$k" >> "$GITHUB_ENV"
         done
         for k in $narrow_keys; do
           [[ "${k^^}" == "$DTF_NAME" ]] && continue
           [[ "${k^^}" == *"$IFR_STEM"* ]] && continue
+          printf '"'"'%s\n'"'"' "$k" >> "$GITHUB_ENV"
         done
 '
 SKIP_LINE='[[ "${k^^}" == *"$IFR_STEM"* ]] && continue'
@@ -276,6 +301,51 @@ jobs:
       - uses: actions/checkout@v4
       - run: bash scripts/test-all.sh
 '
+# The narrow deploy-channel arm (scheduled-inngest-health.yml's shape): it calls the loader but
+# never reads Tier B and logs `source=tier_b_deploy_channel`, so it is not Tier-B evidence.
+WF_NARROW='name: Scheduled inngest health
+on:
+  schedule:
+    - cron: "*/15 * * * *"
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Load deploy-channel credentials
+        uses: ./.github/actions/infra-credentials
+        with:
+          doppler-project: soleur-deploy-channel
+          doppler-token-deploy-channel: ${{ secrets.DOPPLER_TOKEN_DEPLOY_CHANNEL }}
+'
+
+# --- the REAL loader and mutants of a copy of it (TD-4, PAT-1/2/3, TD-2, TD-3, A3) ----------
+# D1's loader check runs against .github/actions/infra-credentials/action.yml of THIS worktree, so
+# a loader edit that breaks the relay's reading of it turns this suite red in the same PR.
+REAL_LOADER="${REPO}/.github/actions/infra-credentials/action.yml"
+[[ -r "$REAL_LOADER" ]] || { printf '[FATAL] missing %s\n' "$REAL_LOADER" >&2; exit 2; }
+RL="$SBX/real-loader"
+mkdir -p "$RL" || exit 2
+assert_fixture_dir "$RL"
+cp "$REAL_LOADER" "$RL/real.yml" || exit 2
+export RL_SKIP='[[ "${k^^}" == *"$IFR_STEM"* ]] && continue'
+export RL_SEL='select(ascii_upcase | contains(\$ifr) | not)'
+# real_mutant <name> <awk program>: a copy of the real loader through <awk program>; FATAL when
+# the edit changed nothing (a no-op mutant would turn a must-refuse row into a test of nothing).
+real_mutant() {
+  assert_fixture_dir "$RL"
+  awk "$2" "$RL/real.yml" > "$RL/$1.yml" || exit 2
+  cmp -s "$RL/real.yml" "$RL/$1.yml" && { printf '[FATAL] real-loader mutant %s changed nothing\n' "$1" >&2; exit 2; }
+  return 0
+}
+real_mutant no-narrow-skip 'index($0, ENVIRON["RL_SKIP"]) && !d { d = 1; next } { print }'
+real_mutant no-select 'index($0, ENVIRON["RL_SEL"]) { next } { print }'
+real_mutant stem-value '{ sub(/readonly IFR_STEM="INNGEST_FLIP_READ"/, "readonly IFR_STEM=\"INNGEST_FLIPREAD\"") } { print }'
+real_mutant both-in-broad 'index($0, ENVIRON["RL_SKIP"]) { n++; if (n == 1) next; print; print; next } { print }'
+real_mutant heredoc-skip 'index($0, ENVIRON["RL_SKIP"]) && !d { d = 1; match($0, /^ */); p = substr($0, 1, RLENGTH); print p "cat <<'"'"'EOF'"'"'"; print; print p "EOF"; next } { print }'
+real_mutant reformatted 'index($0, ENVIRON["RL_SKIP"]) { match($0, /^ */); printf "%s[[  \"${k^^}\"  ==  *\"${IFR_STEM}\"*  ]]   &&  continue   # D9 (reformatted)\n", substr($0, 1, RLENGTH); next } { print }'
+[[ "$(grep -c 'D9 (reformatted)$' "$RL/reformatted.yml")" -eq 2 ]] || { printf '[FATAL] the reformatted mutant did not rewrite both skips\n' >&2; exit 2; }
+[[ "$(grep -cF -- "$RL_SKIP" "$RL/both-in-broad.yml")" -eq 2 ]] || { printf '[FATAL] the both-in-broad mutant does not hold two skips\n' >&2; exit 2; }
 
 # --- the template world (built once, copied per case) ---------------------------------------
 TPL="$SBX/tpl"
@@ -290,6 +360,7 @@ TPL="$SBX/tpl"
   printf '%s' "$LOADER_OLD" > .github/actions/infra-credentials/action.yml
   printf '%s' "$WF_DRIFT" > .github/workflows/scheduled-terraform-drift.yml
   printf '%s' "$WF_CI" > .github/workflows/ci.yml
+  printf '%s' "$WF_NARROW" > .github/workflows/scheduled-inngest-health.yml
   printf 'fixture root\n' > apps/web-platform/infra/README.md
   git add -A && git commit -q -m "pre-PR1 loader"
   printf '%s' "$LOADER_GOOD" > .github/actions/infra-credentials/action.yml
@@ -312,7 +383,8 @@ new_case() {
   printf '%s' "$S_V1" > "$D/tf-output"
   # Default evidence: one finished pre-seed Tier-B run on main, on the PR 1 head, whose loader
   # logged the PR 1 state field. The echoed step source sits in the log as GitHub prints it.
-  printf '[{"databaseId":501,"headSha":"%s","startedAt":"2026-01-01T00:00:00Z","attempt":1,"workflowName":"Scheduled Terraform drift"}]\n' "$PR1_SHA" > "$D/runs-completed.json"
+  # The `gh run list --json` shape: only the requested fields, keys sorted as gh prints them.
+  printf '[{"attempt":1,"databaseId":501,"headSha":"%s","startedAt":"2026-01-01T00:00:00Z","updatedAt":"2026-01-01T00:09:00Z","workflowName":"Scheduled Terraform drift"}]\n' "$PR1_SHA" > "$D/runs-completed-scheduled-terraform-drift.yml.json"
   printf '{"jobs":[{"databaseId":9001,"steps":[{"name":"Set up job"},{"name":"Load infra credentials (tiered)"}]}]}\n' > "$D/jobs-501.json"
   write_log 9001 absent
   BIN="$SBX/bin"
@@ -520,6 +592,18 @@ run_relay --stage preflight
 r=1; refused_read preflight output_shape && ! has 'not-a-service-token-synth' && r=0
 check "$r" "pf.11 an output that is not dp.st.-shaped is refused without echoing it"
 
+new_case pf-unreadable; make_clone; assert_fixture_dir "$D"
+rm -f "$D/tf-output"
+run_relay --stage preflight
+r=1; refused_read preflight output_unreadable && has 'exited 1' && ! has 'read back empty' && r=0
+check "$r" "pf.10b (CQ-2) a failed output read is output_unreadable with its exit status, never 'not recorded' as fact"
+
+new_case pf-names-unreadable; make_clone; assert_fixture_dir "$D"
+: > "$D/nolist"
+run_relay --stage preflight
+r=1; refused_read preflight tierb_unreadable && has 'name list could not be read' && names_next && r=0
+check "$r" "pf.12 (CQ-1) an unreadable Tier-B name list at the end of preflight prints its verdict and fix (no bare why under errexit)"
+
 # =============================================================================
 printf '\n[Guard 2: the seed-order check]\n'
 new_case g2-3-broad; push_variant no-broad; make_clone; assert_fixture_dir "$D"
@@ -544,8 +628,8 @@ for st in queued in_progress pending waiting requested; do
   new_case "g2-5-$st"; make_clone; assert_fixture_dir "$D"
   printf '[{"headSha":"%s","databaseId":7001,"workflowName":"CI"}]\n' "$PRE_SHA" > "$D/runs-$st.json"
   plan_only
-  r=1; refused_write d1_pre_pr1_run && names_next && r=0
-  check "$r" "g2.5 (row 5) a ${st} run of a second workflow on a pre-PR-1 head: refused"
+  r=1; refused_write d1_pre_pr1_run && names_next && has 'run=7001 workflow="CI" head='"${PRE_SHA:0:10}" && has 'gh run cancel 7001' && r=0
+  check "$r" "g2.5 (row 5, AN-2) a ${st} run of a second workflow on a pre-PR-1 head: refused, naming run, workflow and head"
 done
 
 new_case g2-6-stale; make_clone; assert_fixture_dir "$D"
@@ -583,8 +667,8 @@ check "$r" "g2.10 origin main without PR 1: refused with 'merge it, wait for the
 new_case g2-unknown-head; make_clone; assert_fixture_dir "$D"
 printf '[{"headSha":"%s","databaseId":7002,"workflowName":"CI"}]\n' "$(printf 'f%.0s' $(seq 40))" > "$D/runs-queued.json"
 plan_only
-r=1; refused_write d1_unknown_head && r=0
-check "$r" "g2.11 a queued run on a commit the clone does not hold is INCONCLUSIVE"
+r=1; refused_write d1_unknown_head && has 'run=7002 workflow="CI" head=ffffffffff' && r=0
+check "$r" "g2.11 (AN-2) a queued run on a commit the clone does not hold is INCONCLUSIVE, naming the run"
 
 new_case g2-old-loader; make_clone; assert_fixture_dir "$D"
 write_log 9001 none
@@ -593,7 +677,7 @@ r=1; refused_write d1_old_loader && r=0
 check "$r" "g2.12 the newest finished Tier-B run logged no inngest_flip_read_token field: refused"
 
 new_case g2-no-finished; make_clone; assert_fixture_dir "$D"
-printf '[]\n' > "$D/runs-completed.json"
+printf '[]\n' > "$D/runs-completed-scheduled-terraform-drift.yml.json"
 plan_only
 r=1; refused_write d1_no_finished_run && r=0
 check "$r" "g2.13 no finished Tier-B run on main: INCONCLUSIVE"
@@ -607,6 +691,50 @@ new_case g2-unknown-excl; push_variant no-unknown-exclusion; make_clone; assert_
 plan_only
 r=1; refused_write d1_unknown_exclusion && r=0
 check "$r" "g2.15 main's loader without the unknown_doppler_keys stem exclusion: refused"
+
+# --- D1 against the REAL loader (TD-4, PAT-1) and mutants of a copy of it ----------------------
+# push_loader_file <file> <message>: commit a loader file on the seed repo and push it to origin's main.
+push_loader_file() {
+  assert_fixture_dir "$D/seed"
+  cp "$1" "$D/seed/.github/actions/infra-credentials/action.yml" || exit 2
+  git -C "$D/seed" commit -q -am "$2" && git -C "$D/seed" push -q origin main || exit 2
+}
+new_case g2-real; push_loader_file "$RL/real.yml" "the real loader"; make_clone; assert_fixture_dir "$D"
+run_relay --stage preflight
+r=1; [[ "$RC" -eq 0 ]] && has 'SOLEUR_BOOTSTRAP_STAGE_OK stage=preflight changed=0' && has 'PASS: main carries the withhold' && r=0
+check "$r" "g2.16 (positive control) the REAL .github/actions/infra-credentials/action.yml on origin main passes the D1 loader check"
+
+for mv in no-narrow-skip:d1_skip_count both-in-broad:d1_skip_count heredoc-skip:d1_skip_count no-select:d1_unknown_exclusion stem-value:d1_ifr_stem; do
+  new_case "g2-real-${mv%%:*}"; push_loader_file "$RL/${mv%%:*}.yml" "real loader mutant ${mv%%:*}"; make_clone; assert_fixture_dir "$D"
+  run_relay --stage preflight
+  r=1; refused_read preflight "${mv#*:}" && no_writes && r=0
+  check "$r" "g2.17 the REAL loader with mutant ${mv%%:*} on origin main: preflight refuses with ${mv#*:}"
+done
+
+new_case g2-real-reformatted; push_loader_file "$RL/reformatted.yml" "real loader, skips reformatted"; make_clone; assert_fixture_dir "$D"
+run_relay --stage preflight
+r=1; [[ "$RC" -eq 0 ]] && has 'SOLEUR_BOOTSTRAP_STAGE_OK stage=preflight changed=0' && r=0
+check "$r" "g2.18 (must-PASS) the REAL loader with both skips re-spaced, \${IFR_STEM} and a trailing comment still passes"
+
+new_case g2-rerun; make_clone; assert_fixture_dir "$D"
+"$REAL_JQ" -cS --arg h "$PRE_SHA" '. + [{attempt: 2, databaseId: 480, headSha: $h, startedAt: "2099-01-01T00:00:00Z", updatedAt: "2099-01-01T00:09:00Z", workflowName: "Scheduled Terraform drift"}]' "$D/runs-completed-scheduled-terraform-drift.yml.json" > "$D/runs.tmp" && mv "$D/runs.tmp" "$D/runs-completed-scheduled-terraform-drift.yml.json"
+plan_only
+r=1; refused_write d1_pre_pr1_rerun && has "run=480 workflow=scheduled-terraform-drift.yml attempt=2 head=${PRE_SHA:0:10}" && has 'gh run delete 480' && r=0
+check "$r" "g2.19 (SEC-1) a finished pre-PR-1 Tier-B run re-run after PR 1 landed: the write plan refuses naming it"
+
+new_case g2-crowded; make_clone; assert_fixture_dir "$D"
+# Main's real mix: a pre-PR-1 run that finished long before PR 1 (attempt 1), one Tier-B drift run,
+# and twenty newer narrow-arm runs whose logs carry only source=tier_b_deploy_channel.
+"$REAL_JQ" -cS --arg h "$PRE_SHA" '. + [{attempt: 1, databaseId: 470, headSha: $h, startedAt: "2025-12-01T00:00:00Z", updatedAt: "2025-12-01T00:09:00Z", workflowName: "Scheduled Terraform drift"}]' "$D/runs-completed-scheduled-terraform-drift.yml.json" > "$D/runs.tmp" && mv "$D/runs.tmp" "$D/runs-completed-scheduled-terraform-drift.yml.json"
+"$REAL_JQ" -cnS --arg h "$PR1_SHA" '[range(20) | {attempt: 1, databaseId: (600 + .), headSha: $h, startedAt: "2026-01-02T00:00:00Z", updatedAt: "2026-01-02T00:01:00Z", workflowName: "Scheduled inngest health"}]' > "$D/runs-completed-scheduled-inngest-health.yml.json"
+for i in $(seq 600 619); do
+  printf '{"jobs":[{"databaseId":%s,"steps":[{"name":"Load deploy-channel credentials"}]}]}\n' "$(( i + 9000 ))" > "$D/jobs-$i.json"
+  printf 'probe\tLoad deploy-channel credentials\t2026-01-02T00:00:05.0000000Z ##[notice]source=tier_b_deploy_channel exported=3 r2_account_tokens=withheld doppler_token_tf=withheld inngest_flip_read_token=withheld\n' > "$D/log-$(( i + 9000 )).txt"
+done
+run_relay --stage preflight
+r=1; [[ "$RC" -eq 0 ]] && grep -qF -- '--workflow scheduled-terraform-drift.yml ' "$D/argv.log" && ! grep -qF -- '--workflow scheduled-inngest-health.yml' "$D/argv.log" \
+  && ! grep -qE '^gh run view 6[01][0-9] ' "$D/argv.log" && r=0
+check "$r" "g2.20 (PERF-1) twenty newer narrow-arm runs never crowd the evidence: only Tier-B workflows are listed, and an old attempt-1 pre-PR-1 run refuses nothing"
 
 new_case g2-1-apply; make_clone; assert_fixture_dir "$D"
 plan_only
@@ -746,25 +874,28 @@ seeded_case() { # <name>: a world in which the approved apply already seeded the
   LEDGER="$D/clone/apps/web-platform/infra/scripts/bootstrap-runs.jsonl"
   BIN="$SBX/bin"; EXTRA_ENV=()
 }
-add_post_seed_run() { # <run-id> <head> <attempt> <state|none> [exporting-list]
+# add_post_seed_run <run-id> <head> <attempt> <state|none> [exporting-list] [startedAt] [updatedAt]
+add_post_seed_run() {
   assert_fixture_dir "$D"
-  "$REAL_JQ" -c --argjson id "$1" --arg h "$2" --argjson a "$3" \
-    '[{databaseId: $id, headSha: $h, startedAt: "2099-01-01T00:00:00Z", attempt: $a, workflowName: "Scheduled Terraform drift"}] + .' \
-    "$D/runs-completed.json" > "$D/runs.tmp" && mv "$D/runs.tmp" "$D/runs-completed.json"
+  "$REAL_JQ" -cS --argjson id "$1" --arg h "$2" --argjson a "$3" --arg s "${6:-2099-01-01T00:00:00Z}" --arg u "${7:-2099-01-01T00:09:00Z}" \
+    '[{attempt: $a, databaseId: $id, headSha: $h, startedAt: $s, updatedAt: $u, workflowName: "Scheduled Terraform drift"}] + .' \
+    "$D/runs-completed-scheduled-terraform-drift.yml.json" > "$D/runs.tmp" && mv "$D/runs.tmp" "$D/runs-completed-scheduled-terraform-drift.yml.json"
   printf '{"jobs":[{"databaseId":%s,"steps":[{"name":"Load infra credentials (tiered)"}]}]}\n' "$(( $1 + 9000 ))" > "$D/jobs-$1.json"
   write_log "$(( $1 + 9000 ))" "$4" "${5:-}"
 }
 
 seeded_case v-pending; assert_fixture_dir "$D"
 run_relay --stage verify
-r=1; [[ "$RC" -eq 0 ]] && has 'SOLEUR_RELAY_VERIFY tierb_copy=equal' && has 'SOLEUR_RELAY_VERIFY evidence=pending' && r=0
-check "$r" "v.1 seeded, no Tier-B run since: equal and pending"
+r=1; [[ "$RC" -eq 1 ]] && has 'SOLEUR_RELAY_VERIFY tierb_copy=equal' && has 'SOLEUR_RELAY_VERIFY evidence=pending' && verdict verify evidence_pending \
+  && has 'gh workflow run scheduled-terraform-drift.yml --repo jikig-ai/soleur --ref main' && r=0
+check "$r" "v.1 (AN-1, AN-3) seeded, no Tier-B run since: equal and pending, which exits non-zero with its own verdict and names the dispatch command"
 
 seeded_case v-confirmed; assert_fixture_dir "$D"
 add_post_seed_run 502 "$PR1_SHA" 1 withheld DOPPLER_TOKEN_SYNTH_OTHER
 run_relay --stage verify
-r=1; [[ "$RC" -eq 0 ]] && has 'SOLEUR_RELAY_VERIFY tierb_copy=equal' && has 'SOLEUR_RELAY_VERIFY evidence=confirmed' && r=0
-check "$r" "v.2 (D2) a post-seed run on a PR 1 head logged withheld and an exporting notice without the stem: confirmed"
+r=1; [[ "$RC" -eq 0 ]] && has 'SOLEUR_RELAY_VERIFY tierb_copy=equal' && has 'SOLEUR_RELAY_VERIFY evidence=confirmed' && ! has 'SOLEUR_RELAY_VERDICT' \
+  && ! grep -qF -- '--workflow scheduled-inngest-health.yml' "$D/argv.log" && r=0
+check "$r" "v.2 (D2) a post-seed run on a PR 1 head logged withheld and an exporting notice without the stem: confirmed (rc 0, no verdict line, narrow arm not listed)"
 
 seeded_case v-unequal; assert_fixture_dir "$D"
 printf '%s' "$S_OTHER" > "$D/store/DOPPLER_TOKEN_INNGEST_FLIP_READ"
@@ -775,7 +906,8 @@ check "$r" "v.3 a stale Tier-B copy reads unequal and fails"
 seeded_case v-rerun-old; assert_fixture_dir "$D"
 add_post_seed_run 503 "$PRE_SHA" 2 withheld
 run_relay --stage verify
-r=1; [[ "$RC" -eq 1 ]] && has 'SOLEUR_RELAY_VERIFY evidence=key_removal' && has 'doppler secrets delete DOPPLER_TOKEN_INNGEST_FLIP_READ' && r=0
+r=1; [[ "$RC" -eq 1 ]] && has 'SOLEUR_RELAY_VERIFY evidence=key_removal' && has 'doppler secrets delete DOPPLER_TOKEN_INNGEST_FLIP_READ' \
+  && has "SOLEUR_RELAY_VERIFY run=503 workflow=scheduled-terraform-drift.yml attempt=2 head=${PRE_SHA:0:10} head_predates_pr1=yes" && r=0
 check "$r" "v.4 (D2) a post-seed re-run (attempt 2) on a pre-PR-1 head prints the key-removal sentence"
 
 seeded_case v-exported; assert_fixture_dir "$D"
@@ -802,6 +934,50 @@ add_post_seed_run 507 "$PR1_SHA" 1 withheld
 run_relay --stage verify
 r=1; [[ "$RC" -eq 0 ]] && ! grep -qE '[0-9a-f]{12}' "$D/out" && r=0
 check "$r" "v.8 (R8) verify prints no digest at all (no 12+ hex run)"
+
+seeded_case v-loader-absent; assert_fixture_dir "$D"
+add_post_seed_run 508 "$PR1_SHA" 1 absent
+run_relay --stage verify
+r=1; [[ "$RC" -eq 1 ]] && has 'SOLEUR_RELAY_VERIFY tierb_copy=equal' && has 'SOLEUR_RELAY_VERIFY evidence=loader_absent' && verdict verify evidence_loader_absent \
+  && has "PR 2's consumer will not find it" && has 'DOPPLER_TOKEN_INFRA_PRIVILEGED reads another config' && r=0
+check "$r" "v.9 (OBS-1) a post-seed run reporting absent is loader_absent: Tier B does not hold the key where the loader reads, named with its causes"
+
+# drop_seed_record: verify from a checkout whose ledger holds no tierb_seeded line (DI-1).
+drop_seed_record() {
+  assert_fixture_dir "$D"; assert_fixture_dir "$LEDGER"
+  grep -v '"event":"tierb_seeded"' "$LEDGER" > "$D/ledger.tmp"; cp "$D/ledger.tmp" "$LEDGER"
+  grep -qF '"event":"tierb_seeded"' "$LEDGER" && { printf '[FATAL] the seed record survived\n' >&2; exit 2; }
+  return 0
+}
+seeded_case v-undated-confirmed; assert_fixture_dir "$D"; drop_seed_record
+add_post_seed_run 509 "$PR1_SHA" 1 withheld
+run_relay --stage verify
+r=1; [[ "$RC" -eq 0 ]] && has 'SOLEUR_RELAY_VERIFY evidence=confirmed' && has 'counts as post-seed' && r=0
+check "$r" "v.10 (DI-1) no seed record in this checkout: a run since PR 1 that reported withheld still confirms (never a permanent inconclusive)"
+
+seeded_case v-undated-exposure; assert_fixture_dir "$D"; drop_seed_record
+add_post_seed_run 510 "$PRE_SHA" 2 withheld
+run_relay --stage verify
+r=1; [[ "$RC" -eq 1 ]] && has 'SOLEUR_RELAY_VERIFY evidence=key_removal' && verdict verify evidence_key_removal && has 'run=510' && r=0
+check "$r" "v.11 (DI-1) no seed record: the exposure scan still runs over every run since PR 1 and names a pre-PR-1 re-run"
+
+seeded_case v-undated-absent; assert_fixture_dir "$D"; drop_seed_record
+add_post_seed_run 511 "$PR1_SHA" 1 absent
+run_relay --stage verify
+r=1; [[ "$RC" -eq 1 ]] && has 'SOLEUR_RELAY_VERIFY evidence=absent_undated' && verdict verify evidence_absent_undated && has 'gh workflow run scheduled-terraform-drift.yml' && r=0
+check "$r" "v.12 no seed record and the newest run reported absent: absent_undated, naming the fresh-run step"
+
+seeded_case v-rerun-updated; assert_fixture_dir "$D"
+add_post_seed_run 512 "$PRE_SHA" 2 withheld "" "2026-01-01T00:00:00Z" "2099-01-01T00:09:00Z"
+run_relay --stage verify
+r=1; [[ "$RC" -eq 1 ]] && has 'SOLEUR_RELAY_VERIFY evidence=key_removal' && has 'run=512' && r=0
+check "$r" "v.13 (SEC-1) a re-run whose original start predates the seed but whose attempt 2 updated after it: key_removal"
+
+seeded_case v-gh-fail; assert_fixture_dir "$D"
+: > "$D/gh-fail-completed"
+run_relay --stage verify
+r=1; refused_read verify d1_gh_failed && has 'gh auth status' && ! grep -q '^dp ' "$D/argv.log" && r=0
+check "$r" "v.14 (CQ-1) a gh failure listing the finished runs prints its verdict and fix, before any Doppler call"
 
 # =============================================================================
 printf '\n[no value or digest leaked; no unmodelled call]\n'
@@ -861,7 +1037,9 @@ r=1; [[ -z "$refused" ]] && r=0
 check "$r" "lk.3 zero unmodelled stub calls across all runs (no -json, no TF_LOG reaching terraform)${refused:+ (refused:$refused)}"
 
 printf '\nrelay-inngest-flip-read-token: %d passed, %d failed\n' "$PASS" "$FAIL"
-MIN_CASES=70
+# Measured: 91 cases (fix round of #14328 review: was 74 against a floor of 70; TD-6). Exact, no
+# slack: a vanished row reds the floor. Raise it in the same edit that adds a row.
+MIN_CASES=91
 if [[ "$((PASS + FAIL))" -lt "$MIN_CASES" ]]; then
   printf '[VACUITY] only %d cases ran, floor %d\n' "$((PASS + FAIL))" "$MIN_CASES" >&2
   exit 1

@@ -16,10 +16,17 @@
 #
 # THE SEED ORDER (CTO ruling D1). The write stage refuses unless, measured inside the write stage
 # itself (plan run AND apply run): after `git fetch origin main`, main's loader carries the stem
-# skip in BOTH export loops plus the IFR_NAME literal and the unknown_doppler_keys exclusion; no
-# queued, in-progress, pending, waiting or requested run on main (any workflow) sits on a commit
-# that predates PR 1; and the newest finished Tier-B run on main logged the PR 1 loader's state
-# field. A seed before that would hand the key to an old loader's whole-project export.
+# skip once, before the first $GITHUB_ENV write, in EVERY export loop of its `run:` bodies (at
+# least two: broad and narrow), plus `readonly IFR_STEM="INNGEST_FLIP_READ"`, the IFR_NAME literal
+# and the unknown_doppler_keys `contains($ifr)` exclusion; no queued, in-progress, pending, waiting
+# or requested run on main (any workflow) sits on a commit that predates PR 1; no finished Tier-B
+# run on a pre-PR-1 head was re-run after PR 1 landed; and the newest finished Tier-B run on main
+# logged the PR 1 loader's state field. A seed before that would hand the key to an old loader's
+# whole-project export. The loader check is structural, not a line count: whitespace, `${IFR_STEM}`
+# and a trailing comment are tolerated; a skip in a comment, a heredoc body or the wrong loop is
+# not. A deliberate loader refactor (the withheld-family fold, #14335) must update
+# d1_loader_verdict in the same PR: the relay suite runs it against the real action.yml.
+# Residual: a skip line inside a multi-line quoted string is still read as code.
 #
 # HOW THE KEY IS HANDLED. The key travels only as a function-local capture and on stdin to
 # `doppler secrets set`. It is never echoed, never on an argv, never traced (xtrace is refused
@@ -61,7 +68,7 @@ set -f
 # --- the stage table ---------------------------------------------------------
 # SOLEUR-STAGE preflight|read|Nothing changes: this checks the tools, the seed order on main, the Terraform output and the soleur-infra-privileged/prd name list.|None needed.
 # SOLEUR-STAGE relay-tierb-secret|write|Copies the inngest-ci-flip-read Doppler token key from the Terraform output inngest_flip_read_token into DOPPLER_TOKEN_INNGEST_FLIP_READ in soleur-infra-privileged/prd. The loader withholds that key from every job until PR 2 opts the host-replace job in, so no job changes now.|Delete the key with doppler secrets delete DOPPLER_TOKEN_INNGEST_FLIP_READ -p soleur-infra-privileged -c prd --yes >/dev/null and confirm it is gone with a names-only read; the consumer keeps reading the repo secret until PR 2.
-# SOLEUR-STAGE verify|read|Nothing changes: this compares SHA-256 digests in-process and prints only equal or unequal, then reads the loader log of the first Tier-B run on main after the seed.|None needed.
+# SOLEUR-STAGE verify|read|Nothing changes: this compares SHA-256 digests in-process and prints only equal or unequal, then reads the loader logs of the Tier-B runs on main since the seed. Exit 0 only with evidence=confirmed.|None needed.
 
 if [[ "${1:-}" == "--list" ]]; then
   grep -a '^# SOLEUR-STAGE ' "${BASH_SOURCE[0]}" | sed 's/^# SOLEUR-STAGE //' | awk -F'|' '{ printf "SOLEUR_BOOTSTRAP_STAGE_DECL stage=%s class=%s\n", $1, $2 }'
@@ -142,12 +149,25 @@ readonly TF_OUTPUT="inngest_flip_read_token"
 readonly INFRA_DIR="${REPO_ROOT}/apps/web-platform/infra"
 readonly LOADER_PATH=".github/actions/infra-credentials/action.yml"
 readonly LOADER_USES="uses: ./.github/actions/infra-credentials"
-# The skip line, byte-for-byte after leading/trailing whitespace is trimmed. It must appear on
-# exactly two CODE lines of main's loader: one per export loop (broad and narrow deploy-channel).
+# A loader step that reads this project runs the narrow arm: it never reads Tier B and logs
+# `source=tier_b_deploy_channel`, so its workflow is not Tier-B evidence (PERF-1).
+readonly NARROW_PROJECT="soleur-deploy-channel"
+# The skip line, compared after whitespace is collapsed, `${IFR_STEM}` is read as `$IFR_STEM` and a
+# trailing comment is dropped. d1_loader_verdict requires it once in every export loop.
 # shellcheck disable=SC2016 # a literal source line, never expanded
 readonly IFR_SKIP_LINE='[[ "${k^^}" == *"$IFR_STEM"* ]] && continue'
+# shellcheck disable=SC2016 # literal loader text, never expanded
+readonly IFR_UNKNOWN_SELECT='select(ascii_upcase | contains(\$ifr) | not)'
+# shellcheck disable=SC2016 # literal loader text, never expanded
+readonly IFR_UNKNOWN_ARG='--arg ifr "$IFR_STEM"'
 readonly RUN_LIST_LIMIT=100
-readonly EVIDENCE_RUNS=5
+# Finished runs are listed per Tier-B workflow over a window; a list at this limit is INCONCLUSIVE.
+readonly COMPLETED_LIST_LIMIT=1000
+# At most this many run logs are fetched per stage (one `gh run view --log` per loader job).
+readonly EVIDENCE_FETCH_CAP=10
+# GitHub re-runs a run for up to 30 days after it was created; 31 days of margin.
+readonly RERUN_WINDOW_SECS=2678400
+readonly DRIFT_DISPATCH="gh workflow run scheduled-terraform-drift.yml --repo jikig-ai/soleur --ref main"
 readonly TF_MIN_MAJOR=1
 readonly TF_MIN_MINOR=7
 readonly DOPPLER_API_HOST_WANT="https://api.doppler.com"
@@ -265,6 +285,10 @@ write_refusal() { say_verdict; soleur_op_precondition_failed relay-tierb-secret 
 # refuse_write <code> <text>: `why` returns 1 by design, so a bare `why` under set -e would exit
 # before the refusal is printed; this sets the verdict and refuses in one call.
 refuse_write() { why "$1" "$2" || true; write_refusal; }
+# refuse_read_with <code> <text>: the read-stage twin. A read stage body runs under errexit (the
+# dispatcher calls it bare), so `|| { why ...; refuse_read; }` would exit inside `why` and never
+# print the verdict (CQ-1). Every inline read-stage refusal goes through this.
+refuse_read_with() { why "$1" "$2" || true; refuse_read; }
 
 sanitize_name() { printf '%s' "$1" | tr -c 'A-Za-z0-9_' '?'; }
 
@@ -339,12 +363,17 @@ tf_output_value() {
 # in this function's local and is unset before it returns.
 TF_VALUE_SHA=""
 tf_value_sha() {
-  local v=""
+  local v="" rc=0
   TF_VALUE_SHA=""
-  v="$(tf_output_value)" || v=""
+  v="$(tf_output_value)" || rc=$?
+  if (( rc != 0 )); then
+    unset v
+    why output_unreadable "The Terraform output ${TF_OUTPUT} could not be read (doppler run / terraform output exited ${rc}): either the output is not recorded yet (check the latest push apply of apply-web-platform-infra.yml on main) or the state read failed (the prd_terraform backend credentials, the network or a state lock). Fix whichever it is, then run the stage again."
+    return 1
+  fi
   if [[ -z "$v" ]]; then
     unset v
-    why output_empty "The Terraform output ${TF_OUTPUT} is empty or unreadable: the merge apply has not recorded the output. Check the latest push apply of apply-web-platform-infra.yml on main, then run the stage again."
+    why output_empty "The Terraform output ${TF_OUTPUT} read back empty: the merge apply has not recorded the output. Check the latest push apply of apply-web-platform-infra.yml on main, then run the stage again."
     return 1
   fi
   if [[ ! "$v" =~ ^dp\.st\.[A-Za-z0-9._-]+$ ]]; then
@@ -352,8 +381,11 @@ tf_value_sha() {
     why output_shape "The Terraform output ${TF_OUTPUT} is not shaped like a Doppler service token (dp.st.). Check that the output still reads doppler_service_token.inngest_flip_read.key, then run the stage again."
     return 1
   fi
-  TF_VALUE_SHA="$(printf '%s' "$v" | soleur_approval_sha256)"
+  TF_VALUE_SHA="$(printf '%s' "$v" | soleur_approval_sha256)" || TF_VALUE_SHA=""
   unset v
+  [[ "$TF_VALUE_SHA" =~ ^[0-9a-f]{64}$ ]] && return 0
+  TF_VALUE_SHA=""
+  why digest_failed "The SHA-256 of the Terraform output could not be computed (no sha256sum or shasum on PATH?). Install coreutils, then run the stage again."
 }
 
 # tierb_names -> the NAME list of soleur-infra-privileged/prd; rc 1 when unreadable (INCONCLUSIVE,
@@ -419,12 +451,15 @@ tierb_state() {
 # THE SEED-ORDER CHECK (D1), measured from origin/main after a fetch, never from this worktree.
 # =============================================================================
 PR1_SHA=""
-LOADER_WF_NAMES=""
+PR1_EPOCH=""   # PR 1's committer time on main: the earliest the key can have been seeded
+PR1_AT=""      # the same, as YYYY-MM-DDTHH:MM:SSZ (the form gh prints)
+LOADER_WF_FILES=""
 LOADER_STEP_NAMES_JSON="[]"
+TIERB_RUNS=""
 
 d1_fetch_and_pr1() {
   local log
-  PR1_SHA=""
+  PR1_SHA=""; PR1_EPOCH=""; PR1_AT=""
   assert_fixture_dir "$REPO_ROOT"
   git -C "$REPO_ROOT" fetch --quiet --no-tags origin "+refs/heads/main:refs/remotes/origin/main" >/dev/null 2>&1 \
     || { why d1_fetch_failed "INCONCLUSIVE: git fetch origin main failed, so this checkout cannot see what main's loader holds. Fix the network or the origin remote, then run the stage again."; return 1; }
@@ -433,21 +468,108 @@ d1_fetch_and_pr1() {
   PR1_SHA="${log%%$'\n'*}"
   [[ "$PR1_SHA" =~ ^[0-9a-f]{40}$ ]] \
     || { why d1_no_pr1 "PR 1 is not on main yet (no commit on origin/main adds the loader's IFR_STEM withhold): merge it, wait for the next Tier-B run on main, then re-run preflight."; return 1; }
+  PR1_EPOCH="$(git -C "$REPO_ROOT" log -1 --format=%ct "$PR1_SHA" 2>/dev/null)" || PR1_EPOCH=""
+  PR1_AT="$(jq -rn --argjson t "${PR1_EPOCH:-x}" '$t | todate' 2>/dev/null)" || PR1_AT=""
+  [[ "$PR1_EPOCH" =~ ^[0-9]+$ && "$PR1_AT" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] \
+    || { why d1_loader_unreadable "INCONCLUSIVE: the commit time of PR 1 (${PR1_SHA:0:10}) on origin/main could not be read. Run git fetch origin main by hand to see the error, then run the stage again."; return 1; }
+}
+
+# d1_loader_verdict: stdin is the loader text; prints `ok` or the failing check
+# (`skip <detail>`, `ifr_name`, `ifr_stem`, `unknown_exclusion`). Structural, not a line count:
+#   - only `run:` block-scalar bodies are read; comment lines and heredoc bodies are skipped;
+#   - whitespace is collapsed, `${IFR_STEM}` reads as `$IFR_STEM`, a trailing ` # comment` is dropped;
+#   - an EXPORT LOOP is a do/done loop whose own body writes `>> "$GITHUB_ENV"`. Every export loop
+#     must be a `k` loop (`while IFS= read -r k; do` or `for k in ...; do`) carrying the skip exactly
+#     once, before its first $GITHUB_ENV write, and there must be at least two (broad and narrow);
+#   - `readonly IFR_STEM="INNGEST_FLIP_READ"` and the IFR_NAME literal are declared, no other
+#     IFR_STEM value is;
+#   - unknown_doppler_keys binds `--arg ifr "$IFR_STEM"` AND filters `select(ascii_upcase |
+#     contains(\$ifr) | not)` (the binding alone excludes nothing; TD-2).
+# Needles travel in the environment, never `awk -v` (which would rewrite the backslash in `\$ifr`).
+d1_loader_verdict() {
+  D1_SKIP="$IFR_SKIP_LINE" D1_NAME="readonly IFR_NAME=\"${TIERB_SECRET}\"" D1_STEM="readonly IFR_STEM=\"${IFR_STEM}\"" \
+  D1_SEL="$IFR_UNKNOWN_SELECT" D1_ARG="$IFR_UNKNOWN_ARG" awk '
+    function norm(s) {
+      if (match(s, / #[^"\047]*$/)) s = substr(s, 1, RSTART - 1)
+      gsub(/[ \t]+/, " ", s); sub(/^ /, "", s); sub(/ $/, "", s)
+      gsub(/\$\{IFR_STEM\}/, "$IFR_STEM", s)
+      return s
+    }
+    function close_block() { if (depth != 0) bad = "unbalanced do/done in a run: body"; depth = 0; infn = 0; hd = "" }
+    BEGIN { skip = norm(ENVIRON["D1_SKIP"]); inrun = 0; depth = 0; nexp = 0; miss = 0; foreign = 0 }
+    {
+      line = $0
+      if (inrun) {
+        match(line, /^ */); ind = RLENGTH
+        if (line !~ /^[ \t]*$/ && substr(line, ind + 1, 1) != "\t" && ind <= runind) { inrun = 0; close_block() }
+      }
+      if (!inrun) {
+        if (line ~ /^ *(- +)?run: *[|>][-+]? *$/) { match(line, /run:/); runind = RSTART - 1; inrun = 1 }
+        next
+      }
+      t = line; sub(/^[ \t]+/, "", t); sub(/[ \t]+$/, "", t)
+      if (hd != "") { if (t == hd) hd = ""; next }
+      if (t == "" || t ~ /^#/) next
+      t = norm(t)
+      if (t ~ /^done([ ;<>|&)]|$)/) {
+        if (depth == 0) { bad = "a done with no loop"; next }
+        if (wrote[depth]) {
+          if (!isk[depth]) foreign++
+          else { nexp++; if (nskip[depth] != 1 || late[depth]) miss++ }
+        }
+        depth--
+        next
+      }
+      if (t ~ /(^|; ?)do$/) {
+        depth++
+        isk[depth] = (t ~ /^while IFS= read -r k; do$/ || t ~ /^for k in .+; do$/)
+        nskip[depth] = 0; wrote[depth] = 0; late[depth] = 0
+        next
+      }
+      if (t == skip) { if (depth > 0) { nskip[depth]++; if (wrote[depth]) late[depth] = 1 } }
+      if (depth > 0 && t ~ />> ?"?\$\{?GITHUB_ENV\}?"?/) wrote[depth] = 1
+      if (t == ENVIRON["D1_NAME"]) nname++
+      if (t == ENVIRON["D1_STEM"]) nstem++
+      else if (t ~ /^readonly IFR_STEM=/) stem_other++
+      if (t ~ /^unknown_doppler_keys\(\) ?\{$/) { infn = 1; nfn++; next }
+      if (infn) {
+        if (t == "}") infn = 0
+        else {
+          if (index(t, ENVIRON["D1_ARG"])) fn_arg = 1
+          if (index(t, ENVIRON["D1_SEL"])) fn_sel = 1
+        }
+      }
+      if (match(t, /<<-? ?["\047]?[A-Za-z_][A-Za-z0-9_]*["\047]?$/) && substr(t, RSTART - 1, 1) != "<") {
+        hd = substr(t, RSTART, RLENGTH); sub(/^<<-? ?/, "", hd); gsub(/["\047]/, "", hd)
+      }
+    }
+    END {
+      if (inrun) close_block()
+      if (bad != "") { print "skip " bad; exit }
+      if (foreign > 0) { printf "skip %d export loop(s) not over k\n", foreign; exit }
+      if (miss > 0 || nexp < 2) { printf "skip %d of %d export loop(s) lack it\n", miss, nexp; exit }
+      if (nname < 1) { print "ifr_name"; exit }
+      if (nstem < 1 || stem_other > 0) { print "ifr_stem"; exit }
+      if (nfn != 1 || !fn_arg || !fn_sel) { print "unknown_exclusion"; exit }
+      print "ok"
+    }'
 }
 
 d1_loader_text() {
-  local src code n
+  local src v
+  [[ "$TIERB_SECRET" == *"$IFR_STEM"* ]] \
+    || { why d1_ifr_stem "This relay's own TIERB_SECRET does not contain its IFR_STEM, so the loader's stem skip would not cover the key it writes. Fix the relay's constants, then re-run preflight."; return 1; }
   src="$(git -C "$REPO_ROOT" show "origin/main:${LOADER_PATH}" 2>/dev/null)" \
     || { why d1_loader_unreadable "INCONCLUSIVE: ${LOADER_PATH} could not be read from origin/main. Run git fetch origin main by hand to see the error, then run the stage again."; return 1; }
-  # Code lines only: trim, then drop every comment line. A comment that quotes the skip is not a skip.
-  code="$(sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' <<<"$src" | grep -v '^#')" || code=""
-  n="$(grep -cxF -- "$IFR_SKIP_LINE" <<<"$code")" || n=0
-  [[ "$n" == "2" ]] \
-    || { why d1_skip_count "main's loader carries the INNGEST_FLIP_READ export skip on ${n} code line(s), not 2 (one per export loop), so the withhold is not whole on main. Do not seed: fix the loader on main, wait for the next Tier-B run, then re-run preflight."; return 1; }
-  grep -qxF -- "readonly IFR_NAME=\"${TIERB_SECRET}\"" <<<"$code" \
-    || { why d1_ifr_name "main's loader does not declare readonly IFR_NAME=\"${TIERB_SECRET}\". Do not seed: fix the loader on main, then re-run preflight."; return 1; }
-  awk '/^unknown_doppler_keys\(\)[[:space:]]*\{/ { f = 1; next } f && /^\}$/ { f = 0 } f && /IFR_STEM/ { hit = 1 } END { exit !hit }' <<<"$code" \
-    || { why d1_unknown_exclusion "main's loader does not exclude the INNGEST_FLIP_READ stem from unknown_doppler_keys, so its DOPPLER_-key notice would name the seeded key. Do not seed: fix the loader on main, then re-run preflight."; return 1; }
+  v="$(d1_loader_verdict <<<"$src")" || v="awk failed"
+  case "$v" in
+    ok) return 0 ;;
+    "skip "*) why d1_skip_count "main's loader does not carry the INNGEST_FLIP_READ export skip once, before the export, in every export loop (${v#skip }), so the withhold is not whole on main. Do not seed. If the loader was refactored on purpose (the withheld-family fold, #14335), update this relay's d1_loader_verdict in the same PR; otherwise fix the loader on main. Wait for the next Tier-B run, then re-run preflight." ;;
+    ifr_name) why d1_ifr_name "main's loader does not declare readonly IFR_NAME=\"${TIERB_SECRET}\". Do not seed: fix the loader on main, then re-run preflight." ;;
+    ifr_stem) why d1_ifr_stem "main's loader does not declare readonly IFR_STEM=\"${IFR_STEM}\" (or declares another value), so its skips may not cover ${TIERB_SECRET}. Do not seed: fix the loader on main (or update this relay with it), then re-run preflight." ;;
+    unknown_exclusion) why d1_unknown_exclusion "main's loader does not filter the INNGEST_FLIP_READ stem out of unknown_doppler_keys (it needs both --arg ifr \"\$IFR_STEM\" and select(ascii_upcase | contains(\\\$ifr) | not)), so its DOPPLER_-key notice would name the seeded key. Do not seed: fix the loader on main, then re-run preflight." ;;
+    *) why d1_loader_unreadable "INCONCLUSIVE: main's loader could not be checked (${v}). Run the relay suite to see why, then run the stage again." ;;
+  esac
 }
 
 # d1_head_descends <sha> -> 0 descends from PR 1, 1 predates it, 2 INCONCLUSIVE (unknown commit).
@@ -460,7 +582,7 @@ d1_head_descends() {
 }
 
 d1_in_flight() {
-  local s out n sha rc
+  local s out n sha id wf rc
   for s in "${IN_FLIGHT_STATUSES[@]}"; do
     out="$(gh run list --repo "$GH_REPO" --branch main --status "$s" -L "$RUN_LIST_LIMIT" --json headSha,databaseId,workflowName 2>/dev/null)" \
       || { why d1_gh_failed "INCONCLUSIVE: gh run list (status ${s}) failed, so the runs in flight on main are unknown. Check gh auth status, then run the stage again."; return 1; }
@@ -468,47 +590,71 @@ d1_in_flight() {
       || { why d1_gh_failed "INCONCLUSIVE: gh run list (status ${s}) returned an unexpected shape. Run it by hand to see why, then run the stage again."; return 1; }
     (( n < RUN_LIST_LIMIT )) \
       || { why d1_list_at_limit "INCONCLUSIVE: ${n} runs are ${s} on main, the list limit, so a run that predates PR 1 could be hidden. Wait for the queue to drain, then run the stage again."; return 1; }
-    while IFS= read -r sha; do
+    while IFS=$'\t' read -r sha id wf; do
       [[ -n "$sha" ]] || continue
       rc=0; d1_head_descends "$sha" || rc=$?
       case "$rc" in
         0) : ;;
-        1) why d1_pre_pr1_run "A ${s} run on main sits on a commit that predates PR 1: it would run the old loader after the seed. Wait for it to finish (or cancel it), never re-run a run that predates PR 1, then run the stage again."; return 1 ;;
-        *) why d1_unknown_head "INCONCLUSIVE: a ${s} run on main sits on a commit this checkout does not hold. Run git fetch origin, then run the stage again."; return 1 ;;
+        1) why d1_pre_pr1_run "A ${s} run on main sits on a commit that predates PR 1 (run=${id} workflow=\"${wf}\" head=${sha:0:10}): it would run the old loader after the seed. Wait for it to finish (gh run watch ${id} --repo ${GH_REPO}) or cancel it (gh run cancel ${id} --repo ${GH_REPO}); never re-run a run that predates PR 1, then run the stage again."; return 1 ;;
+        *) why d1_unknown_head "INCONCLUSIVE: a ${s} run on main sits on a commit this checkout does not hold (run=${id} workflow=\"${wf}\" head=${sha:0:10}). Run git fetch origin, then run the stage again."; return 1 ;;
       esac
-    done < <(jq -r '.[].headSha' <<<"$out" 2>/dev/null)
+    done < <(jq -r '.[] | [(.headSha // ""), (.databaseId | tostring), (.workflowName // "")] | @tsv' <<<"$out" 2>/dev/null)
   done
 }
 
-# loader_population: the workflow names and loader step names on origin/main, derived from the
-# tree (every workflow file whose text carries the loader's `uses:` line).
+# loader_population: the Tier-B loader workflows on origin/main (file names) and their loader step
+# names. A workflow counts when at least one of its loader steps does NOT set
+# `doppler-project: soleur-deploy-channel`; the narrow arm never reads Tier B and never logs the
+# tier_b notice, so its runs would only crowd the evidence (PERF-1). A loader step with no `name:`
+# carries the name GitHub gives it.
 loader_population() {
-  local files f body names="" steps=""
+  local files f body files_out="" steps="" rows
   files="$(git -C "$REPO_ROOT" grep -l -F "$LOADER_USES" origin/main -- .github/workflows 2>/dev/null)" || files=""
   [[ -n "$files" ]] || { why d1_no_loader_workflow "INCONCLUSIVE: no workflow on origin/main calls the loader. Run git fetch origin main by hand, then run the stage again."; return 1; }
   while IFS= read -r f; do
     [[ -n "$f" ]] || continue
-    body="$(git -C "$REPO_ROOT" show "$f" 2>/dev/null)" || continue
-    names+="$(awk '/^name:/ { sub(/^name:[[:space:]]*/, ""); gsub(/^["\047]|["\047][[:space:]]*$/, ""); print; exit }' <<<"$body")"$'\n'
-    steps+="$(awk -v u="$LOADER_USES" '
-      /^[[:space:]]*-[[:space:]]/ { sn = "" }
+    body="$(git -C "$REPO_ROOT" show "$f" 2>/dev/null)" \
+      || { why d1_no_loader_workflow "INCONCLUSIVE: ${f} could not be read. Run git fetch origin main by hand, then run the stage again."; return 1; }
+    rows="$(awk -v u="$LOADER_USES" -v np="$NARROW_PROJECT" '
+      function flush() { if (has) printf "%s\t%s\n", (narrow ? "N" : "B"), (sn != "" ? sn : "Run ./.github/actions/infra-credentials"); has = 0; narrow = 0; sn = "" }
+      /^[[:space:]]*-[[:space:]]/ { flush() }
       /^[[:space:]]*(-[[:space:]]+)?name:[[:space:]]*/ { s = $0; sub(/^[[:space:]]*(-[[:space:]]+)?name:[[:space:]]*/, "", s); gsub(/^["\047]|["\047][[:space:]]*$/, "", s); sn = s }
-      index($0, u) && sn != "" { print sn }' <<<"$body")"$'\n'
+      index($0, u) { has = 1 }
+      $0 ~ ("^[[:space:]]*doppler-project:[[:space:]]*[\"\047]?" np "[\"\047]?[[:space:]]*(#.*)?$") { narrow = 1 }
+      END { flush() }' <<<"$body")"
+    grep -q '^B' <<<"$rows" || continue
+    files_out+="${f##*/}"$'\n'
+    steps+="$(sed -n 's/^B\t//p' <<<"$rows")"$'\n'
   done <<<"$files"
-  LOADER_WF_NAMES="$(grep -v '^$' <<<"$names" | sort -u)" || LOADER_WF_NAMES=""
-  LOADER_STEP_NAMES_JSON="$(grep -v '^$' <<<"$steps" | sort -u | jq -R . | jq -cs .)" || LOADER_STEP_NAMES_JSON="[]"
-  [[ -n "$LOADER_WF_NAMES" && "$LOADER_STEP_NAMES_JSON" != "[]" ]] \
-    || { why d1_no_loader_workflow "INCONCLUSIVE: the loader-calling workflows on origin/main could not be named. Run git fetch origin main by hand, then run the stage again."; return 1; }
+  LOADER_WF_FILES="$(grep -v '^$' <<<"$files_out" | LC_ALL=C sort -u)" || LOADER_WF_FILES=""
+  LOADER_STEP_NAMES_JSON="$(grep -v '^$' <<<"$steps" | LC_ALL=C sort -u | jq -R . | jq -cs .)" || LOADER_STEP_NAMES_JSON="[]"
+  [[ -n "$LOADER_WF_FILES" && "$LOADER_STEP_NAMES_JSON" != "[]" ]] \
+    || { why d1_no_loader_workflow "INCONCLUSIVE: no Tier-B loader workflow on origin/main could be named. Run git fetch origin main by hand, then run the stage again."; return 1; }
 }
 
-# completed_loader_runs -> "id<TAB>headSha<TAB>startedAt<TAB>attempt" per finished run of a
-# loader-calling workflow on main, newest first; rc 1 on a gh failure.
-completed_loader_runs() {
-  local out
-  out="$(gh run list --repo "$GH_REPO" --branch main --status completed -L "$RUN_LIST_LIMIT" --json databaseId,headSha,startedAt,attempt,workflowName 2>/dev/null)" || return 1
-  jq -r --argjson names "$(jq -R . <<<"$LOADER_WF_NAMES" | jq -cs .)" \
-    'if type == "array" then .[] | select(.workflowName as $w | any($names[]; . == $w)) | [(.databaseId | tostring), .headSha, (.startedAt // ""), ((.attempt // 1) | tostring)] | @tsv else error("shape") end' \
-    <<<"$out" 2>/dev/null
+# tierb_completed_runs <bound-epoch> -> sets TIERB_RUNS to
+# "id<TAB>headSha<TAB>startedAt<TAB>attempt<TAB>updatedAt<TAB>workflow-file" per finished run of a
+# Tier-B loader workflow on main, newest start first. Listed PER WORKFLOW (a global list is
+# starved by the cron traffic on main; PERF-1) over runs created since 31 days before the later of
+# the bound and 31 days ago, the furthest back a run re-run after the bound can have been created.
+# rc 1 (WHY set) on a gh failure, an unexpected shape or a list at its limit.
+tierb_completed_runs() {
+  local since wf out n all=""
+  TIERB_RUNS=""
+  since="$(jq -rn --argjson b "${1:-x}" --argjson w "$RERUN_WINDOW_SECS" '([$b, (now - $w)] | max) - $w | strftime("%Y-%m-%d")' 2>/dev/null)" || since=""
+  [[ "$since" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] \
+    || { why d1_gh_failed "INCONCLUSIVE: the run-list window could not be computed (jq). Check jq --version, then run the stage again."; return 1; }
+  while IFS= read -r wf; do
+    [[ -n "$wf" ]] || continue
+    out="$(gh run list --repo "$GH_REPO" --workflow "$wf" --branch main --status completed --created ">=${since}" -L "$COMPLETED_LIST_LIMIT" --json databaseId,headSha,startedAt,updatedAt,attempt,workflowName 2>/dev/null)" \
+      || { why d1_gh_failed "INCONCLUSIVE: gh run list --workflow ${wf} (status completed) failed, so the finished Tier-B runs on main are unknown. Check gh auth status, then run the stage again."; return 1; }
+    n="$(jq -er 'if type == "array" then length else error("shape") end' <<<"$out" 2>/dev/null)" \
+      || { why d1_gh_failed "INCONCLUSIVE: gh run list --workflow ${wf} (status completed) returned an unexpected shape. Run it by hand to see why, then run the stage again."; return 1; }
+    (( n < COMPLETED_LIST_LIMIT )) \
+      || { why d1_list_at_limit "INCONCLUSIVE: ${wf} has ${n} finished runs on main since ${since}, the list limit, so a re-run of a run that predates PR 1 could be hidden. Report it on #12158 (the window needs paging), then run the stage again."; return 1; }
+    all+="$(jq -r --arg wf "$wf" '.[] | [(.databaseId | tostring), (.headSha // ""), (.startedAt // ""), ((.attempt // 1) | tostring), (.updatedAt // ""), $wf] | @tsv' <<<"$out" 2>/dev/null)"$'\n'
+  done <<<"$LOADER_WF_FILES"
+  TIERB_RUNS="$(grep -v '^$' <<<"$all" | LC_ALL=C sort -t "$(printf '\t')" -k3,3r)" || TIERB_RUNS=""
 }
 
 # loader_log <run-id> <file> -> appends the log of every job of the run that holds a loader step.
@@ -532,28 +678,44 @@ loader_log() {
 readonly TIERB_LINE_RE='(^|[[:space:]])##\[notice\]source=tier_b exported=[0-9]+ '
 readonly EXPORTING_LINE_RE='(^|[[:space:]])##\[notice\]exporting DOPPLER_-prefixed keys as SECRETS '
 
-d1_newest_finished() {
-  local runs id _sha _started _attempt f rc tried=0 line
-  runs="$(completed_loader_runs)" \
-    || { why d1_gh_failed "INCONCLUSIVE: gh run list (status completed) failed, so the newest Tier-B run on main is unknown. Check gh auth status, then run the stage again."; return 1; }
-  while IFS=$'\t' read -r id _sha _started _attempt; do
+# d1_reruns: a finished Tier-B run on a head that predates PR 1, re-run (attempt > 1) after PR 1
+# landed, ran the old loader after the withhold shipped: once the key is in Tier B that is an
+# exposure (SEC-1). Refuse naming it.
+d1_reruns() {
+  local id sha _started attempt _updated wf rc cand
+  # Candidates: attempt > 1, started or updated after PR 1 landed (ISO times compare as strings).
+  cand="$(awk -F'\t' -v b="$PR1_AT" '$4 > 1 && ($3 > b || $5 > b)' <<<"$TIERB_RUNS")" || cand=""
+  while IFS=$'\t' read -r id sha _started attempt _updated wf; do
     [[ -n "$id" ]] || continue
-    (( tried < EVIDENCE_RUNS )) || break
-    tried=$((tried + 1))
+    rc=0; d1_head_descends "$sha" || rc=$?
+    case "$rc" in
+      0) : ;;
+      1) why d1_pre_pr1_rerun "A finished Tier-B run on a commit that predates PR 1 was re-run after PR 1 landed (run=${id} workflow=${wf} attempt=${attempt} head=${sha:0:10}): it ran the old loader, which exports every key of ${TIERB_PROJECT}/${TIERB_CONFIG}. Never re-run a pre-PR-1 run; dispatch a fresh one instead (${DRIFT_DISPATCH}). If Tier B already holds ${TIERB_SECRET}, run verify and follow its removal order. Otherwise delete the run record so it cannot be re-run again (gh run delete ${id} --repo ${GH_REPO}), then run the stage again."; return 1 ;;
+      *) why d1_unknown_head "INCONCLUSIVE: a re-run Tier-B run on main sits on a commit this checkout does not hold (run=${id} workflow=${wf} head=${sha:0:10}). Run git fetch origin, then run the stage again."; return 1 ;;
+    esac
+  done <<<"$cand"
+}
+
+d1_newest_finished() {
+  local id sha _started _attempt _updated wf f rc fetched=0 line
+  while IFS=$'\t' read -r id sha _started _attempt _updated wf; do
+    [[ -n "$id" ]] || continue
+    (( fetched < EVIDENCE_FETCH_CAP )) || break
+    fetched=$((fetched + 1))
     f="$(new_tmp)" || { why d1_gh_failed "INCONCLUSIVE: no temp file for the run log. Free space under TMPDIR, then run the stage again."; return 1; }
     rc=0; loader_log "$id" "$f" || rc=$?
     case "$rc" in
       0) : ;;
       2) continue ;;
-      *) why d1_gh_failed "INCONCLUSIVE: a Tier-B run log on main could not be read. Check gh auth status, then run the stage again."; return 1 ;;
+      *) why d1_gh_failed "INCONCLUSIVE: the log of Tier-B run ${id} (${wf}) on main could not be read. Check gh auth status, then run the stage again."; return 1 ;;
     esac
     line="$(grep -m 1 -E -- "$TIERB_LINE_RE" "$f")" || line=""
     [[ -n "$line" ]] || continue
     if grep -qE -- ' inngest_flip_read_token=(absent|withheld|delivered)( |$)' <<<"$line"; then return 0; fi
-    why d1_old_loader "The newest finished Tier-B run on main ran a loader without the INNGEST_FLIP_READ state field (it predates PR 1). Wait for the next Tier-B run on main (the drift run runs twice daily), then re-run preflight."
+    why d1_old_loader "The newest finished Tier-B run on main (run=${id} workflow=${wf} head=${sha:0:10}) ran a loader without the INNGEST_FLIP_READ state field (it predates PR 1). Dispatch a fresh one (${DRIFT_DISPATCH}), wait for it (gh run watch <run-id> --repo ${GH_REPO}), then re-run preflight."
     return 1
-  done <<<"$runs"
-  why d1_no_finished_run "INCONCLUSIVE: none of the newest finished Tier-B runs on main logged the loader's tier_b notice. Wait for the next Tier-B run on main (the drift run runs twice daily), then re-run preflight."
+  done <<<"$TIERB_RUNS"
+  why d1_no_finished_run "INCONCLUSIVE: none of the newest finished Tier-B runs on main logged the loader's tier_b notice. Dispatch one (${DRIFT_DISPATCH}), wait for it (gh run watch <run-id> --repo ${GH_REPO}), then re-run preflight."
 }
 
 # d1_seed_order_check: the whole D1 precondition. Dominates the one Doppler write.
@@ -562,6 +724,8 @@ d1_seed_order_check() {
   d1_loader_text || return 1
   d1_in_flight || return 1
   loader_population || return 1
+  tierb_completed_runs "$PR1_EPOCH" || return 1
+  d1_reruns || return 1
   d1_newest_finished || return 1
 }
 
@@ -581,7 +745,7 @@ read_preflight() {
   TF_VALUE_SHA=""
   soleur_op_green "  PASS: the Terraform output ${TF_OUTPUT} is present and shaped like a Doppler service token"
   local names
-  names="$(tierb_names)" || { why tierb_unreadable "INCONCLUSIVE: the ${TIERB_PROJECT}/${TIERB_CONFIG} name list could not be read with this Doppler login. Run doppler login with the owner identity, then run the stage again."; refuse_read; return 1; }
+  names="$(tierb_names)" || { refuse_read_with tierb_unreadable "INCONCLUSIVE: the ${TIERB_PROJECT}/${TIERB_CONFIG} name list could not be read with this Doppler login. Run doppler login with the owner identity, then run the stage again."; return 1; }
   if grep -qxF -- "$TIERB_SECRET" <<<"$names"; then
     printf 'SOLEUR_RELAY_PREFLIGHT tierb_key=present\n'
   else
@@ -686,55 +850,85 @@ seeded_at() { # -> the newest done-marker time in the ledger, or empty
   sed -n 's/^{"ts":"\([0-9TZ:-]*\)".*/\1/p' <<<"$lines" | tail -n 1
 }
 
-# verify_evidence -> sets EVIDENCE to confirmed|pending|inconclusive|key_removal; rc 1 only when
-# gh itself failed (stop before any Doppler call).
+# verify_evidence -> sets EVIDENCE to one of
+#   confirmed       the newest post-seed run that logged the tier_b notice reported `withheld`
+#   pending         no finished Tier-B run on main since the seed (or since PR 1, undated)
+#   key_removal     a post-seed run ran a pre-PR-1 loader (a re-run, or a late start), logged the
+#                   key in the exporting notice, or logged a tier_b notice without the state field
+#   loader_absent   a post-seed run reported `absent`: the loader read no key from Tier B
+#   absent_undated  the same, with no seed record here, so that run may predate the seed
+#   inconclusive    no post-seed run logged the tier_b notice, or a run head is unknown here
+# and EVIDENCE_RUN to the deciding run's identity. The seed is dated by this checkout's ledger
+# when it holds a done-marker; otherwise every run since PR 1 landed counts as post-seed (the key
+# cannot have been seeded earlier), so the exposure scan always runs (DI-1). The loader prints
+# `withheld` only when Tier B holds the key, so a `withheld` run is itself post-seed evidence.
+# rc 1 (WHY set) only when gh or a temp file failed: stop before any Doppler call.
 EVIDENCE=""
+EVIDENCE_RUN=""
+SEED_DATED=0
 verify_evidence() {
-  local seed runs id sha _started _attempt rc f line exp_lines tried=0 post=""
-  EVIDENCE="inconclusive"
+  local seed seed_epoch bound bound_at id sha _started attempt _updated wf rc f line exp_lines fetched=0 post=""
+  EVIDENCE="inconclusive"; EVIDENCE_RUN=""; SEED_DATED=0
   seed="$(seeded_at)"
-  if [[ -z "$seed" ]]; then
-    soleur_op_yellow "  No seed record in this checkout's run ledger (seeded from another checkout?): the post-seed evidence cannot be dated."
-    return 0
+  seed_epoch=""
+  [[ -z "$seed" ]] || seed_epoch="$(jq -rn --arg s "$seed" '$s | fromdate' 2>/dev/null)" || seed_epoch=""
+  if [[ "$seed_epoch" =~ ^[0-9]+$ ]]; then
+    SEED_DATED=1; bound="$seed_epoch"; bound_at="$seed"
+  else
+    bound="$PR1_EPOCH"; bound_at="$PR1_AT"
+    soleur_op_yellow "  No seed record in this checkout's run ledger (seeded from another checkout?): every Tier-B run since PR 1 landed (${PR1_AT}) counts as post-seed."
   fi
-  runs="$(completed_loader_runs)" || return 1
-  # Post-seed loader runs, oldest first.
-  post="$(awk -F'\t' -v s="$seed" '$3 > s { a[++n] = $0 } END { for (i = n; i > 0; i--) print a[i] }' <<<"$runs")" || post=""
+  tierb_completed_runs "$bound" || return 1
+  # Post-seed: started after the bound, or re-run (attempt > 1) and updated after it. Newest first.
+  post="$(awk -F'\t' -v b="$bound_at" '$3 > b || ($4 > 1 && $5 > b)' <<<"$TIERB_RUNS")" || post=""
   if [[ -z "$post" ]]; then EVIDENCE="pending"; return 0; fi
-  # Any post-seed run on a head that predates PR 1 (a re-run of an old run, or a queued old run).
-  while IFS=$'\t' read -r id sha _started _attempt; do
+  # Exposure: EVERY post-seed run on a head that predates PR 1 ran the old loader's whole export.
+  while IFS=$'\t' read -r id sha _started attempt _updated wf; do
     [[ -n "$id" ]] || continue
     rc=0; d1_head_descends "$sha" || rc=$?
     case "$rc" in
       0) : ;;
-      1) EVIDENCE="key_removal"; return 0 ;;
-      *) EVIDENCE="inconclusive"; return 0 ;;
+      1) EVIDENCE="key_removal"; EVIDENCE_RUN="run=${id} workflow=${wf} attempt=${attempt} head=${sha:0:10} head_predates_pr1=yes"; return 0 ;;
+      *) EVIDENCE="inconclusive"; EVIDENCE_RUN="run=${id} workflow=${wf} head=${sha:0:10} head_held=no"; return 0 ;;
     esac
   done <<<"$post"
-  while IFS=$'\t' read -r id sha _started _attempt; do
+  # The newest post-seed run whose loader logged the tier_b notice decides.
+  while IFS=$'\t' read -r id sha _started attempt _updated wf; do
     [[ -n "$id" ]] || continue
-    (( tried < EVIDENCE_RUNS )) || break
-    tried=$((tried + 1))
-    f="$(new_tmp)" || return 1
+    (( fetched < EVIDENCE_FETCH_CAP )) || break
+    fetched=$((fetched + 1))
+    f="$(new_tmp)" || { why d1_gh_failed "INCONCLUSIVE: no temp file for the run log. Free space under TMPDIR, then run the stage again."; return 1; }
     rc=0; loader_log "$id" "$f" || rc=$?
-    case "$rc" in 0) : ;; 2) continue ;; *) return 1 ;; esac
+    case "$rc" in
+      0) : ;;
+      2) continue ;;
+      *) why d1_gh_failed "INCONCLUSIVE: the log of Tier-B run ${id} (${wf}) on main could not be read. Check gh auth status, then run the stage again."; return 1 ;;
+    esac
+    EVIDENCE_RUN="run=${id} workflow=${wf} attempt=${attempt} head=${sha:0:10}"
     exp_lines="$(grep -E -- "$EXPORTING_LINE_RE" "$f")" || exp_lines=""
     if grep -qi -- "$IFR_STEM" <<<"$exp_lines"; then EVIDENCE="key_removal"; return 0; fi
     line="$(grep -m 1 -E -- "$TIERB_LINE_RE" "$f")" || line=""
     [[ -n "$line" ]] || continue
     if grep -qE -- ' inngest_flip_read_token=withheld( |$)' <<<"$line"; then EVIDENCE="confirmed"; return 0; fi
-    if ! grep -qE -- ' inngest_flip_read_token=' <<<"$line"; then EVIDENCE="key_removal"; return 0; fi
+    if grep -qE -- ' inngest_flip_read_token=absent( |$)' <<<"$line"; then
+      if [[ "$SEED_DATED" -eq 1 ]]; then EVIDENCE="loader_absent"; else EVIDENCE="absent_undated"; fi
+      return 0
+    fi
+    # `delivered`: an opted-in job (PR 2's consumer) got the key; it proves nothing about the
+    # withhold on the other jobs, so an older run decides.
+    if grep -qE -- ' inngest_flip_read_token=delivered( |$)' <<<"$line"; then continue; fi
+    EVIDENCE="key_removal"; return 0
   done <<<"$post"
   EVIDENCE="inconclusive"
 }
 
 read_verify() {
-  local ok=0
+  local ok=0 run_note=""
   env_check || { refuse_read; return 1; }
   tools_check || { refuse_read; return 1; }
   d1_fetch_and_pr1 || { refuse_read; return 1; }
   loader_population || { refuse_read; return 1; }
-  verify_evidence || { why d1_gh_failed "INCONCLUSIVE: the Tier-B runs on main could not be read with gh. Check gh auth status, then run the stage again."; refuse_read; return 1; }
+  verify_evidence || { refuse_read; return 1; }
   doppler_hygiene || { refuse_read; return 1; }
   tiera_read_check || { refuse_read; return 1; }
   tf_value_sha || { refuse_read; return 1; }
@@ -746,13 +940,20 @@ read_verify() {
     *) printf 'SOLEUR_RELAY_VERIFY tierb_copy=absent\n'; soleur_op_red "  ${TIERB_SECRET} is not in ${TIERB_PROJECT}/${TIERB_CONFIG}: run the write stage first."; ok=1 ;;
   esac
   printf 'SOLEUR_RELAY_VERIFY evidence=%s\n' "$EVIDENCE"
+  [[ -z "$EVIDENCE_RUN" ]] || { printf 'SOLEUR_RELAY_VERIFY %s\n' "$EVIDENCE_RUN"; run_note=" (${EVIDENCE_RUN})"; }
+  # Only `confirmed` with `equal` exits 0. Every other evidence state prints its own verdict and
+  # exits non-zero, `pending` included (AN-1): gate on rc 0 AND `SOLEUR_RELAY_VERIFY evidence=confirmed`.
+  [[ "$EVIDENCE" == "confirmed" ]] || { WHY_CODE="evidence_${EVIDENCE}"; say_verdict; ok=1; }
   case "$EVIDENCE" in
     confirmed) : ;;
-    pending) soleur_op_yellow "  No finished Tier-B run on main since the seed yet: re-run verify after the next one (the drift run runs twice daily)." ;;
+    pending) soleur_op_yellow "  PENDING: no finished Tier-B run on main since the seed yet. Dispatch one (${DRIFT_DISPATCH}), wait for it (gh run watch <run-id> --repo ${GH_REPO}), then re-run verify." ;;
     key_removal)
-      soleur_op_red "  A Tier-B run on main after the seed ran a loader without the withhold, or ran on a commit that predates PR 1, so the key may have reached that job. Remove the key now: doppler secrets delete ${TIERB_SECRET} -p ${TIERB_PROJECT} -c ${TIERB_CONFIG} --yes >/dev/null, confirm with a names-only read, then follow the removal order in infra-credential-tiers-8209.md (Inngest flip-read token section)."
-      ok=1 ;;
-    *) soleur_op_red "  INCONCLUSIVE: the first Tier-B runs on main after the seed do not prove the withhold (a log line is missing, or a run head is unknown here). Re-run verify after the next Tier-B run."; ok=1 ;;
+      soleur_op_red "  A Tier-B run on main after the seed${run_note} ran a loader without the withhold, ran on a commit that predates PR 1 (a re-run or a late start), or named the key in its exporting notice, so the key may have reached that job. Remove the key now: doppler secrets delete ${TIERB_SECRET} -p ${TIERB_PROJECT} -c ${TIERB_CONFIG} --yes >/dev/null, confirm with a names-only read, then follow the removal order in infra-credential-tiers-8209.md (Inngest flip-read token section)." ;;
+    loader_absent)
+      soleur_op_red "  A Tier-B run on main after the seed${run_note} reported inngest_flip_read_token=absent: the loader read no ${TIERB_SECRET} from ${TIERB_PROJECT}/${TIERB_CONFIG}, so PR 2's consumer will not find it. Either the key was deleted after the seed, or DOPPLER_TOKEN_INFRA_PRIVILEGED reads another config than the one this relay wrote (tierb_copy above is read with your login). Check which config that token is scoped to, re-seed if the key is gone, then re-run verify. Do not start PR 2." ;;
+    absent_undated)
+      soleur_op_red "  The newest Tier-B run on main that logged the loader's notice${run_note} reported inngest_flip_read_token=absent, and this checkout holds no seed record, so it cannot tell whether that run predates the seed. Dispatch a fresh run (${DRIFT_DISPATCH}), wait for it (gh run watch <run-id> --repo ${GH_REPO}), then re-run verify. If that run reports absent too, Tier B does not hold the key where the loader reads it, and PR 2's consumer will not find it: check which config DOPPLER_TOKEN_INFRA_PRIVILEGED is scoped to." ;;
+    *) soleur_op_red "  INCONCLUSIVE: no Tier-B run on main after the seed logged the loader's tier_b notice, or a run head is not held here (run git fetch origin)${run_note}. Dispatch a fresh run (${DRIFT_DISPATCH}), wait for it (gh run watch <run-id> --repo ${GH_REPO}), then re-run verify." ;;
   esac
   return "$ok"
 }
