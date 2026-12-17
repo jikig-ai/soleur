@@ -1406,7 +1406,7 @@ H1 go until every check below passes. Checking does not need a go:
 
 ```bash
 gh issue view 14330 --json state --jq .state
-gh pr list --search "14330 in:body" --state merged --json number,mergedAt --jq '.[] | "\(.number) \(.mergedAt)"'
+gh pr list --search "14330 in:body" --state merged -L 100 --json number,mergedAt --jq '.[] | "\(.number) \(.mergedAt)"'
 for p in privacy-policy data-protection-disclosure gdpr-policy; do printf '%s ' "$p"; curl -fsS --max-time 20 "https://soleur.ai/legal/$p/" | grep -c -F 'aborted-migration cleanup of a duplicate bucket copy'; done
 for p in privacy-policy data-protection-disclosure gdpr-policy; do if body=$(curl -fsS --max-time 20 "https://soleur.ai/legal/$p/"); then printf '%s post-cutover=%s\n' "$p" "$(printf '%s' "$body" | grep -c -F 'Cloudflare Self-Serve Subscription Agreement (verified 2026-12-13)')"; else echo "$p post-cutover=fetch-failed"; fi; done
 ```
