@@ -474,6 +474,27 @@ function expectHex(v: unknown, flag: string, E: new (m: string) => AdminError = 
 const ackRefusedNext = (label: string) =>
   `Next, in this order: (1) re-check that the value came from the newest keyward_enroll line for ${label}: the stdout of the newest replace run for this label, never keyward_escrow, never by matching status and never an older line (a replayed older record would match an older line); if it did not, re-run ack-recovery with that line's values. (2) If it did, keyward's record may be substituted: run keyward-admin lock --lock-key, then keyward-admin status, and treat it as a security incident (README, ack-recovery refused). (3) Once the incident is understood (arm only when the cause is understood), re-enroll: keyward-admin arm first if keyward is locked (a global lock) or the label is locked, then keyward-admin window --label ${label} --expect-kek --discard-unacked-recovery (with --pin-ipv4), then a host replace, then ack-recovery with that run's keyward_enroll line`;
 
+// A custody audit killed by a signal, or exiting anything but 0, 1 or 78, measured nothing. Unknown
+// permission-group or role names (#13783) are the expected first cause; the recovery cycle is in README, Custody.
+const auditUnmeasured = (how: string, cause = "") =>
+  `custody audit ${how}: it could not measure custody, so nothing was checked. ${cause}` +
+  `If "custody-audit: unclassified" lines are above, paste them into a session that prepares the classification PR for apps/keyward/bin/keyward-custody-names.json: ` +
+  "add each unclassified name to custody (no research needed), or to safe only with a cited Cloudflare source; " +
+  "a renamed group the deploy or watch token needs keeps the class of the name it replaces (a custody group stays custody). " +
+  "Merge it, then update this checkout to origin/main. " +
+  "If a name listing was refused (error 9109), the deploy token lacks the read group that listing needs (Account API Tokens Read for tokens/permission_groups, Account Settings Read for iam/permission_groups); " +
+  "re-minting the same shape gives the same refusal: the fix is a keyward-mint.js deploy-group change in its own PR (README, Custody names, Recovery cycle). " +
+  "A response-shape failure (a member without roles, an incomplete result_info or page count) is a code fix in keyward-custody-audit.sh, not a classification PR. " +
+  "Then revoke this attempt's tokens with keyward-revoke.js, mint a new deploy token and re-run (README, Custody; Deploy token lifecycle)";
+// The custodians file is local and unreviewed: naming someone there silences the audit for them.
+const AUDIT_FLAGGED =
+  "custody audit exit 1: it flagged holders above; narrow or remove each one before deploying. " +
+  "Name a member in custodians only if they are a real KEK custodian (README, Custody)";
+// bash, jq and curl are checked (need), and gitPreflight has pinned the checkout (the audit script
+// included) to origin/main before the audit runs, so a 127 is a command the audit calls.
+const AUDIT_127_CAUSE =
+  "Exit 127 means a command the audit calls (bash names it above) is missing from PATH: install it and re-run. ";
+
 const flagStr = (f: Readonly<Record<string, string | true>>, k: string) => (typeof f[k] === "string" ? f[k] : undefined);
 
 // Read one line from the controlling terminal (stdin may carry the age
@@ -517,7 +538,8 @@ export function gitEnv(src: Record<string, string | undefined> = process.env): R
 }
 
 type RunOpts = { env?: Record<string, string>; input?: string | Uint8Array; capture?: boolean; cwd?: string };
-export type Runner = (cmd: string, args: string[], opts?: RunOpts) => { status: number; stdout: string };
+// signal: the signal that killed the command (status is then 1); absent or null when it exited.
+export type Runner = (cmd: string, args: string[], opts?: RunOpts) => { status: number; stdout: string; signal?: string | null };
 
 // The command could not be started (a missing tool, ENOENT): nothing was measured.
 export class SpawnFailed extends Unmeasured {}
@@ -532,7 +554,7 @@ export function run(cmd: string, args: string[], opts: RunOpts = {}) {
     maxBuffer: 256 * 1024 * 1024,
   });
   if (r.error) throw new SpawnFailed(`${cmd}: ${r.error.message}`);
-  return { status: r.status ?? 1, stdout: r.stdout ? r.stdout.toString() : "" };
+  return { status: r.status ?? 1, stdout: r.stdout ? r.stdout.toString() : "", signal: r.signal ?? null };
 }
 
 function need(cmd: string) {
@@ -2149,9 +2171,11 @@ export async function deployCore(f: Record<string, string | true>, d: DeployDeps
       });
       rmSync(auditHome, { recursive: true, force: true });
       auditHome = null;
-      if (audit.status === 1) throw new AdminError("custody audit exit 1: it flagged holders above; narrow them (or name the member in custodians) before deploying (README, Custody)");
+      // A signal-killed audit reports status 1 from run(): test the signal first, never read it as flagged holders.
+      if (audit.signal) throw new AdminError(auditUnmeasured(`killed by ${audit.signal}`));
+      if (audit.status === 1) throw new AdminError(AUDIT_FLAGGED);
       if (audit.status === 78) throw new AdminError("custody audit exit 78: it refused to run with shell tracing on while holding the token; run it without -x or SHELLOPTS=xtrace");
-      if (audit.status !== 0) throw new AdminError(`custody audit exit ${audit.status}: it could not measure custody (API, token scope or unparsable names), so nothing was checked; fix that first`);
+      if (audit.status !== 0) throw new AdminError(auditUnmeasured(`exit ${audit.status}`, audit.status === 127 ? AUDIT_127_CAUSE : ""));
 
       const creds = stateCreds(d.dopplerGet);
       const dopplerTokenTf = d.dopplerGet("soleur-infra-privileged", "prd", "DOPPLER_TOKEN_TF");

@@ -52,6 +52,8 @@ All new content queued since Wave 2b lifted the content pause maps to one of fou
 | Your Freelancer or Agency Just Handed Over the Codebase. Here Is What to Check First. | Practical guide | 1,500–2,000 | **P1** | Founder owns a GitHub repo they cannot read and doesn't know if they truly control their accounts. |
 | Your First Business Customer Sent a Security Questionnaire. How to Answer Honestly Without Overclaiming. | Practical guide | 1,500–2,000 | **P2** | Early customer asks about security/privacy; founder needs evidence-backed answers, not fake certifications. |
 
+Scheduled proof point for the security-questionnaire piece: the key-custody release check (brief on #13620; publish after that epic closes).
+
 ### Pillar 2: Comparing Your Engineering Options (Commercial Intent)
 
 **Audience:** Founders deciding how to staff ongoing SaaS engineering without burning runway.
