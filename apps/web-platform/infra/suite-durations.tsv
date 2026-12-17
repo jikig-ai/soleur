@@ -175,6 +175,7 @@ apps/web-platform/infra/sandbox-canary-soak.test.sh	1000	measured
 apps/web-platform/infra/scripts/g1b-ssh-trio-bootstrap.test.sh	4000	floor
 apps/web-platform/infra/scripts/gen-github-egress-cidr.test.sh	7500	measured
 apps/web-platform/infra/scripts/jump-dial-probe.test.sh	4000	floor
+apps/web-platform/infra/scripts/relay-inngest-flip-read-token.test.sh	4000	floor
 apps/web-platform/infra/scripts/sigpipe-triage-feasibility.test.sh	2500	measured
 apps/web-platform/infra/seo-redirect-monitors.test.sh	0	measured
 apps/web-platform/infra/server-tf-set-e.test.sh	0	measured
