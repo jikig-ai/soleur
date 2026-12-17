@@ -80,7 +80,7 @@ readonly PROVENANCE_TSR_KEY="timestamps/migration-13199-p6/provenance.tsr"
 readonly CLA_SIGN_PHRASE_LC="i have read the cla document and i hereby sign the cla"
 
 readonly SIG_KEY_RE='^signatures/([0-9a-f]{64})\.json$'
-readonly ALLOWLIST_KEY_RE='^allowlist/([A-Za-z0-9._-]+)/([0-9]{4}-q[1-4])\.json$'
+readonly ALLOWLIST_KEY_RE='^allowlist/([A-Za-z0-9][A-Za-z0-9._-]*)/([0-9]{4}-q[1-4])\.json$'
 readonly TOMBSTONE_KEY_RE='^tombstones/([0-9a-f]{64})\.deleted\.json$'
 readonly TS_MANIFEST_KEY_RE='^timestamps/([0-9]{4}-[0-9]{2})/manifest(-[0-9]+-[0-9]+)?\.(jsonl|tsr)$'
 readonly TS_PROVENANCE_KEY_RE='^timestamps/migration-13199-p6/provenance\.(jsonl|tsr)$'
@@ -109,7 +109,7 @@ say() {
       target=legacy-own|target=soleur-tfstate|target=soleur-tfstate-priv|target=soleur-luks-web1|target=soleur-luks-web) ;;
       activity=unchanged|tsr_verified=ok|tsr_verified=fail) ;;
       endpoint_ok=true|endpoint_ok=false|bucket_ok=true|bucket_ok=false) ;;
-      written=R2_CLA_EVIDENCE_SECRET|written=R2_CLA_EVIDENCE_SECRET,R2_CLA_EVIDENCE_ACCESS_KEY_ID) ;;
+      written=R2_CLA_EVIDENCE_SECRET|written=R2_CLA_EVIDENCE_ACCESS_KEY_ID|written=R2_CLA_EVIDENCE_SECRET,R2_CLA_EVIDENCE_ACCESS_KEY_ID) ;;
       index=*|count=*|canonical_count=*|copied_count=*|skipped_count=*|signer_count=*|non_signer_count=*|signature_count=*|allowlist_count=*|tombstone_count=*|timestamp_count=*|provenance_count=*|probe_count=*|extra_count=*|pages=*|bytes=*|code=*)
         if ! [[ "$tok" =~ ^(index|count|canonical_count|copied_count|skipped_count|signer_count|non_signer_count|signature_count|allowlist_count|tombstone_count|timestamp_count|provenance_count|probe_count|extra_count|pages|bytes)=[0-9]{1,12}$|^code=[0-9]{3}$ ]]; then
           printf 'SOLEUR_OUTPUT_REFUSED\n' >&2
@@ -218,16 +218,7 @@ T_MKDIR="/usr/bin/mkdir"
 SHM_WORK=""
 cleanup_shm() {
   if [[ -n "$SHM_WORK" && -d "$SHM_WORK" ]]; then
-    local f
-    shopt -s nullglob dotglob
-    for f in "$SHM_WORK"/*; do
-      if [[ -f "$f" && ! -L "$f" ]]; then
-        "$T_SHRED" -u "$f" 2>/dev/null || "$T_RM" -f "$f" 2>/dev/null || true
-      else
-        "$T_RM" -rf "$f" 2>/dev/null || true
-      fi
-    done
-    shopt -u nullglob dotglob
+    /usr/bin/find "$SHM_WORK" -type f ! -type l -exec "$T_SHRED" -u {} + 2>/dev/null || true
     "$T_RM" -rf "$SHM_WORK" 2>/dev/null || true
   fi
   SHM_WORK=""
@@ -543,11 +534,17 @@ s3_req() {
     [[ -n "${FAKE_FREETSA_DIR:-}" ]] && env_cmd+=("FAKE_FREETSA_DIR=${FAKE_FREETSA_DIR}")
   fi
 
+  local -a method_args
+  if [[ "$method" == "HEAD" ]]; then
+    method_args=(--head)
+  else
+    method_args=(-X "$method")
+  fi
   local -a curl_args=(
-    --disable --globoff --proto '=https' --proto-redir '=https' --noproxy '*'
+    --disable --globoff --path-as-is --proto '=https' --proto-redir '=https' --noproxy '*'
     --silent --connect-timeout 10 --max-time 120 --aws-sigv4 'aws:amz:auto:s3'
     -K /dev/fd/3
-    -X "$method"
+    "${method_args[@]}"
     -D "$hdr_out"
     -o "$body_out"
     -w '%{http_code}'
@@ -672,7 +669,7 @@ classify_key() {
     printf 'timestamp'
   elif [[ "$k" =~ $TS_PROVENANCE_KEY_RE && "$side" == "soleur" ]]; then
     printf 'provenance'
-  elif [[ "$k" =~ $PROBE_KEY_RE ]]; then
+  elif [[ "$k" =~ $PROBE_KEY_RE && "$side" == "legacy" ]]; then
     printf 'probe'
   else
     return 1
@@ -761,8 +758,11 @@ list_bucket_paginated() {
           exit
         }
         kc = ""
-        if (match(buf, /<KeyCount>[0-9]{1,6}<\/KeyCount>/)) {
+        if (match(buf, /<KeyCount>[0-9]+<\/KeyCount>/)) {
           kc = substr(buf, RSTART + 10, RLENGTH - 21)
+          if (length(kc) > 6) {
+            kc = ""
+          }
         }
         if (kc == "") {
           print "ERR\tmalformed-listing"
@@ -836,7 +836,7 @@ list_bucket_paginated() {
       return 1
     fi
 
-    if [[ -z "$p_kc" || -z "$p_cnt" || "$((10#$p_kc))" -ne "$((10#$p_cnt))" ]]; then
+    if [[ -z "$p_kc" || ! "$p_kc" =~ ^[0-9]{1,6}$ || -z "$p_cnt" || "$((10#$p_kc))" -ne "$((10#$p_cnt))" ]]; then
       LIST_PARSE_ERR="malformed-listing"
       "$T_RM" -f "$all_tsv"
       return 1
@@ -848,14 +848,15 @@ list_bucket_paginated() {
         "$T_RM" -f "$all_tsv"
         return 1
       fi
-      local unesc_tok
+      local unesc_tok tok_h
       unesc_tok="$(xml_unescape "$p_ntok")"
-      if [[ -n "${seen_tokens[$unesc_tok]:-}" ]]; then
+      tok_h="$(key_sha256 "$unesc_tok")"
+      if [[ -n "${seen_tokens[$tok_h]:-}" ]]; then
         LIST_PARSE_ERR="pagination-loop"
         "$T_RM" -f "$all_tsv"
         return 1
       fi
-      seen_tokens[$unesc_tok]=1
+      seen_tokens[$tok_h]=1
       next_tok="$unesc_tok"
     else
       break
@@ -867,9 +868,13 @@ list_bucket_paginated() {
   LC_ALL=C "$T_SORT" -t $'\t' -k1,1 "$all_tsv" > "$sorted_tsv"
   "$T_RM" -f "$all_tsv"
 
-  local k sz lm raw_et norm_et cls bad_key=0
+  local k sz lm raw_et norm_et cls bad_key=0 bad_meta=0
   while IFS=$'\t' read -r k sz lm raw_et; do
     [[ -n "$k" ]] || continue
+    if [[ "$lm" != "-" && ! "$lm" =~ $ISO_UTC_RE ]]; then
+      bad_meta=1
+      break
+    fi
     if ! cls="$(classify_key "$k" "$side")"; then
       bad_key=1
       break
@@ -891,6 +896,10 @@ list_bucket_paginated() {
     esac
   done < "$sorted_tsv"
   "$T_RM" -f "$sorted_tsv"
+  if ((bad_meta == 1)); then
+    LIST_PARSE_ERR="malformed-listing"
+    return 1
+  fi
   if ((bad_key == 1)); then
     LIST_PARSE_ERR="unknown-key"
     return 1
@@ -944,11 +953,12 @@ load_and_validate_cla_json() {
       die 1 "reason=cla-ledger-invalid"
     fi
   fi
-  # Live cla.json has signedContributors array and NO schema_version field
-  if ! "$T_JQ" -e '
-    type == "object"
-    and (.signedContributors | type == "array" and length > 0)
-    and all(.signedContributors[]; type == "object" and (.id | type == "number" and . >= 0 and floor == .))
+  # Live cla.json has signedContributors array and NO schema_version field; slurp asserts single JSON value
+  if ! "$T_JQ" -e -s '
+    length == 1
+    and (.[0] | type == "object"
+      and (.signedContributors | type == "array" and length > 0)
+      and all(.signedContributors[]; type == "object" and (.id | type == "number" and . >= 0 and floor == .)))
   ' "$out_f" >/dev/null 2>&1; then
     die 1 "reason=cla-ledger-invalid"
   fi
@@ -974,30 +984,33 @@ validate_legacy_object() {
       if [[ "$actual_sha" != "$key_sha" ]]; then
         die 1 "reason=content-sha-mismatch"
       fi
-      # Schema version & shape validation (all 4 capture_method values)
-      if ! "$T_JQ" -e '
-        type == "object"
-        and .schema_version == "1.0"
-        and (.capture_method | IN("live", "live-degraded", "backfilled", "backfilled-pre-existed"))
-        and (.comment_id | type == "number" and . >= 0 and floor == .)
-        and (.actor | type == "object"
-             and (.login | type == "string" and length > 0)
-             and (.id | type == "number" and . >= 0 and floor == .)
-             and (.type | IN("User", "Bot")))
-        and (.pr_of_record | type == "object"
-             and (.number | type == "number" and . > 0 and floor == .)
-             and (.repo | type == "string" and length > 0))
-        and (.cla_doc | type == "object"
-             and (.path | type == "string" and length > 0)
-             and (.git_sha | type == "string" and test("^[0-9a-f]{7,40}$"))
-             and (.content_sha256 | type == "string" and test("^[0-9a-f]{64}$")))
-        and (.signed_at | type == "string" and length > 0)
-        and (
-          if .comment_body == null or .comment_body_sha256 == null then
-            (.capture_method == "live-degraded" and .comment_body == null and .comment_body_sha256 == null)
-          else
-            ((.comment_body | type == "string") and (.comment_body_sha256 | type == "string" and test("^[0-9a-f]{64}$")))
-          end
+      # Schema version & shape validation (single JSON object; all 4 capture_method values)
+      if ! "$T_JQ" -e -s '
+        length == 1
+        and (.[0] |
+          type == "object"
+          and .schema_version == "1.0"
+          and (.capture_method | IN("live", "live-degraded", "backfilled", "backfilled-pre-existed"))
+          and (.comment_id | type == "number" and . >= 0 and floor == .)
+          and (.actor | type == "object"
+               and (.login | type == "string" and length > 0)
+               and (.id | type == "number" and . >= 0 and floor == .)
+               and (.type | IN("User", "Bot")))
+          and (.pr_of_record | type == "object"
+               and (.number | type == "number" and . > 0 and floor == .)
+               and (.repo | type == "string" and length > 0))
+          and (.cla_doc | type == "object"
+               and (.path | type == "string" and length > 0)
+               and (.git_sha | type == "string" and test("^[0-9a-f]{7,40}$"))
+               and (.content_sha256 | type == "string" and test("^[0-9a-f]{64}$")))
+          and (.signed_at | type == "string" and length > 0)
+          and (
+            if .comment_body == null or .comment_body_sha256 == null then
+              (.capture_method == "live-degraded" and .comment_body == null and .comment_body_sha256 == null)
+            else
+              ((.comment_body | type == "string") and (.comment_body_sha256 | type == "string" and test("^[0-9a-f]{64}$")))
+            end
+          )
         )
       ' "$obj_f" >/dev/null 2>&1; then
         die 1 "reason=schema-version-mismatch"
@@ -1013,7 +1026,7 @@ validate_legacy_object() {
           die 1 "reason=comment-sha-mismatch"
         fi
       fi
-      # L6-4c signer classification against cla.json
+      # L6-4c signer classification against cla.json (reject cross-signer comment_id regardless of body)
       if [[ -n "$cla_json_f" ]]; then
         local is_signer
         # shellcheck disable=SC2016
@@ -1023,13 +1036,20 @@ validate_legacy_object() {
           else
             .actor.id as $aid
             | .comment_id as $cid
+            | (($cla[0].signedContributors // []) | any((.comment_id != null and .comment_id != 0 and .comment_id == $cid) and .id != $aid)) as $other_owner
             | (($cla[0].signedContributors // []) | any(.id == $aid and .comment_id == $cid)) as $exact_match
             | (($cla[0].signedContributors // []) | any(.id == $aid)) as $id_enrolled
             | ((.comment_body != null) and ((.comment_body | ascii_downcase) | contains($phrase))) as $phrase_match
-            | if ($exact_match or ($id_enrolled and $phrase_match)) then "signer" else "non-signer" end
+            | if $other_owner then "non-signer"
+              elif ($exact_match or ($id_enrolled and $phrase_match)) then "signer"
+              else "non-signer" end
           end
         ' "$obj_f" 2>/dev/null || echo "non-signer")"
-        VALIDATE_SIGNER_VERDICT="$is_signer"
+        if [[ "$is_signer" == "signer" ]]; then
+          VALIDATE_SIGNER_VERDICT="signer"
+        else
+          VALIDATE_SIGNER_VERDICT="non-signer"
+        fi
       fi
       ;;
     allowlist)
@@ -1038,12 +1058,15 @@ validate_legacy_object() {
       key_psafe="${BASH_REMATCH[1]}"
       key_q="${BASH_REMATCH[2]}"
       # shellcheck disable=SC2016
-      if ! "$T_JQ" -e --arg ps "$key_psafe" --arg q "$key_q" '
-        type == "object"
-        and .schema_version == "1.0"
-        and (.principal | type == "string" and length > 0)
-        and .quarter == $q
-        and ((.principal | gsub("\\[bot\\]"; "-bot")) == $ps)
+      if ! "$T_JQ" -e -s --arg ps "$key_psafe" --arg q "$key_q" '
+        length == 1
+        and (.[0] |
+          type == "object"
+          and .schema_version == "1.0"
+          and (.principal | type == "string" and length > 0)
+          and .quarter == $q
+          and ((.principal | gsub("\\[bot\\]"; "-bot")) == $ps)
+        )
       ' "$obj_f" >/dev/null 2>&1; then
         die 1 "reason=schema-version-mismatch"
       fi
@@ -1053,12 +1076,15 @@ validate_legacy_object() {
       [[ "$k" =~ $TOMBSTONE_KEY_RE ]] || die 1 "reason=unknown-key"
       key_tsha="${BASH_REMATCH[1]}"
       # shellcheck disable=SC2016
-      if ! "$T_JQ" -e --arg sha "$key_tsha" '
-        type == "object"
-        and .schema_version == "1.0"
-        and .prior_object_sha == $sha
-        and (.deleted_at | type == "string" and length > 0)
-        and (.gdpr_request_ref | type == "string" and length > 0)
+      if ! "$T_JQ" -e -s --arg sha "$key_tsha" '
+        length == 1
+        and (.[0] |
+          type == "object"
+          and .schema_version == "1.0"
+          and .prior_object_sha == $sha
+          and (.deleted_at | type == "string" and length > 0)
+          and (.gdpr_request_ref | type == "string" and length > 0)
+        )
       ' "$obj_f" >/dev/null 2>&1; then
         die 1 "reason=schema-version-mismatch"
       fi
@@ -1087,7 +1113,7 @@ validate_legacy_object() {
           -data "$paired_f" \
           -CAfile "$FREETSA_CA_DEFAULT" \
           -untrusted "$FREETSA_TSA_DEFAULT" 2>&1)" || vrc=$?
-        if ((vrc != 0)) || ! "$T_GREP" -qF "Verification: OK" <<<"$vout"; then
+        if ((vrc != 0)) || ! "$T_GREP" -qxF "Verification: OK" <<<"$vout"; then
           die 1 "reason=tsr-verify-failed"
         fi
       fi
@@ -1185,7 +1211,7 @@ walk_and_verify_dual() {
     fi
 
     validate_legacy_object "$k" "$leg_f" "$cla_json_f" "$ts_cache"
-    if [[ "$VALIDATE_SIGNER_VERDICT" == "non-signer" ]]; then
+    if [[ "$cls" == "signature" && -n "$cla_json_f" && "$VALIDATE_SIGNER_VERDICT" != "signer" ]]; then
       die 1 "reason=non-signer-detected index=$idx"
     fi
 
@@ -1445,8 +1471,10 @@ do_copy() {
     fi
 
     # Always validate every legacy object (including L6-4c non-signer stop-gate) before ANY PUT!
+    local item_cls
+    item_cls="$(classify_key "$k" "legacy")"
     validate_legacy_object "$k" "$leg_f" "$cla_f" "$ts_cache"
-    if [[ "$VALIDATE_SIGNER_VERDICT" == "non-signer" ]]; then
+    if [[ "$item_cls" == "signature" && "$VALIDATE_SIGNER_VERDICT" != "signer" ]]; then
       nonsigner_c=$((nonsigner_c + 1))
     fi
 
@@ -1491,12 +1519,18 @@ do_copy() {
   done
   "$T_RM" -rf "$stage_dir" "$ts_cache"
 
-  # Post-copy relist verification
+  # Post-copy relist verification (exact sorted key-set equality)
   list_bucket_or_die "legacy" "legacy" "no"
   local -a post_leg=("${LIST_CANONICAL_KEYS[@]}")
   if ((${#post_leg[@]} != ${#leg_keys[@]})); then
     die 1 "reason=post-copy-listing-changed"
   fi
+  local pi
+  for ((pi = 0; pi < ${#leg_keys[@]}; pi++)); do
+    if [[ "${post_leg[$pi]}" != "${leg_keys[$pi]}" ]]; then
+      die 1 "reason=post-copy-listing-changed"
+    fi
+  done
   local mode_lbl="initial"
   ((A_DELTA == 1)) && mode_lbl="delta"
   local manifest
@@ -1618,7 +1652,7 @@ do_provenance_seal() {
       -data "$prov_jsonl" \
       -CAfile "$FREETSA_CA_SEAL" \
       -untrusted "$FREETSA_TSA_SEAL" 2>&1)" || vrc=$?
-    if ((vrc != 0)) || ! "$T_GREP" -qF "Verification: OK" <<<"$vout"; then
+    if ((vrc != 0)) || ! "$T_GREP" -qxF "Verification: OK" <<<"$vout"; then
       die 1 "reason=tsr-verify-failed"
     fi
 
@@ -1637,7 +1671,7 @@ do_provenance_seal() {
       -data "$prov_jsonl" \
       -CAfile "$FREETSA_CA_SEAL" \
       -untrusted "$FREETSA_TSA_SEAL" 2>&1)" || vrc=$?
-    if ((vrc != 0)) || ! "$T_GREP" -qF "Verification: OK" <<<"$vout"; then
+    if ((vrc != 0)) || ! "$T_GREP" -qxF "Verification: OK" <<<"$vout"; then
       die 1 "reason=tsr-verify-failed"
     fi
     sealed_count="$(/usr/bin/awk 'END { print NR }' "$prov_jsonl")"
@@ -1951,6 +1985,8 @@ do_overwrite_doppler() {
         die 2 "reason=write-endpoint-failed config=$cfg written=R2_CLA_EVIDENCE_SECRET,R2_CLA_EVIDENCE_ACCESS_KEY_ID"
       elif ((w_sec == 1)); then
         die 2 "reason=write-endpoint-failed config=$cfg written=R2_CLA_EVIDENCE_SECRET"
+      elif ((w_kid == 1)); then
+        die 2 "reason=write-endpoint-failed config=$cfg written=R2_CLA_EVIDENCE_ACCESS_KEY_ID"
       else
         die 2 "reason=write-endpoint-failed config=$cfg"
       fi
