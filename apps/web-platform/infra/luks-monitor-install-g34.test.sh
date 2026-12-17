@@ -8,14 +8,17 @@
 # This half is pinned to a different shard leg than the G1+G2 half (suite-shard-legs.tsv).
 #
 # Do not add assertions here. The checker, the rows and the G4 change-detector pin are single-sourced
-# in luks-monitor-install.test.sh; this file only selects the half.
+# in luks-monitor-install.test.sh; this file only selects the half and confirms it ran.
 set -uo pipefail
-# Both failure paths are NAMED with a FAIL line the runner's marker ERE anchors on, never a blind
-# tail: a missing or unreadable main file is refused before the exec (the child bash would otherwise
-# exit 127 with no marker), and execfail returns a failed exec of bash itself here.
-shopt -s execfail
+# The main file is run, not exec'd, so this separate process can confirm from the output that the
+# G3+G4 rows ran: an edit that made the main file ignore --rows=g34 would otherwise run G1+G2 here,
+# pass, and leave G3+G4 run on no leg. A missing or unreadable main file, a red main run, and a
+# green run without the G3+G4 partition line are each NAMED with a FAIL line.
 main="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/luks-monitor-install.test.sh"
 [[ -r "$main" ]] || { printf 'FAIL - %s is missing or unreadable; the G3+G4 rows did not run\n' "$main"; exit 2; }
-exec bash "$main" --rows=g34
-printf 'FAIL - could not exec %s --rows=g34 (rc %s)\n' "$main" "$?"
-exit 2
+out="$(bash "$main" --rows=g34 2>&1)"
+rc=$?
+printf '%s\n' "$out"
+[[ "$rc" -eq 0 ]] || { printf 'FAIL - %s --rows=g34 exited %s\n' "$main" "$rc"; exit "$rc"; }
+want="[ok] partition: the rows that ran are exactly the '--rows=g34' half (G1=0 G2=0 G3=14 G4=30)"
+grep -qxF -- "$want" <<< "$out" || { printf 'FAIL - %s passed without running the G3+G4 rows (no line: %s)\n' "$main" "$want"; exit 1; }

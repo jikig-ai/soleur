@@ -1415,26 +1415,37 @@ X
   # The G3+G4 half exists only because the sibling wrapper runs it. Discovery is `find *.test.sh` and a
   # stale shard row degrades rather than fails, so a deleted, renamed or re-pointed wrapper would drop
   # 44 rows from CI while both counts above stay green (CTO review ruling 2026-12-17, #13796). Both
-  # halves assert the wrapper: it exists, carries exactly one uncommented exec line naming this file's
+  # halves assert the wrapper: it exists, runs this file with its
   # half argument, and holds a shard-leg row distinct from this file's (P2: the halves run in parallel).
-  # The wrapper's whole code body is pinned, not two of its lines: an `exit 0` above the exec keeps
+  # The wrapper's whole code body is pinned, not two of its lines: an `exit 0` above the run keeps
   # any line-presence check green while the wrapper runs nothing and the runner grades it PASS.
   _lmi_wrap="$DIR/luks-monitor-install-g34.test.sh"
   _lmi_wrap_want="$(cat <<'WRAP'
 set -uo pipefail
-shopt -s execfail
 main="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/luks-monitor-install.test.sh"
 [[ -r "$main" ]] || { printf 'FAIL - %s is missing or unreadable; the G3+G4 rows did not run\n' "$main"; exit 2; }
-exec bash "$main" --rows=g34
-printf 'FAIL - could not exec %s --rows=g34 (rc %s)\n' "$main" "$?"
-exit 2
+out="$(bash "$main" --rows=g34 2>&1)"
+rc=$?
+printf '%s\n' "$out"
+[[ "$rc" -eq 0 ]] || { printf 'FAIL - %s --rows=g34 exited %s\n' "$main" "$rc"; exit "$rc"; }
+want="[ok] partition: the rows that ran are exactly the '--rows=g34' half (G1=0 G2=0 G3=14 G4=30)"
+grep -qxF -- "$want" <<< "$out" || { printf 'FAIL - %s passed without running the G3+G4 rows (no line: %s)\n' "$main" "$want"; exit 1; }
 WRAP
 )"
   _lmi_wrap_got="$(grep -vE '^[[:space:]]*(#|$)' "$_lmi_wrap" 2>/dev/null)"
   if [[ -n "$_lmi_wrap_got" && "$_lmi_wrap_got" == "$_lmi_wrap_want" ]]; then
-    ok "split: the g34 wrapper's code is exactly the exec of this file with --rows=g34"
+    ok "split: the g34 wrapper's code is exactly the run of this file with --rows=g34 and its G3+G4 check"
   else
-    no "split: luks-monitor-install-g34.test.sh is missing or its code changed — the G3+G4 rows may not run in CI (want only the pinned exec body)"
+    no "split: luks-monitor-install-g34.test.sh is missing or its code changed — the G3+G4 rows may not run in CI (want only the pinned body)"
+  fi
+  # The CI refusal of a stray LMI_MUTANT is all that stops a workflow-set value from turning an outer
+  # run into a row-less inner one, so it is exercised: a value naming no outer run must exit 2, named.
+  _lmi_ref_rc=0
+  _lmi_ref_out="$(CI=true LMI_MUTANT="$MUT/no-outer-run" bash "$SELF" 2>&1)" || _lmi_ref_rc=$?
+  if [[ "$_lmi_ref_rc" -eq 2 && "$_lmi_ref_out" == *"no outer run of this file spawned this one"* ]]; then
+    ok "split: under CI an LMI_MUTANT that names no outer run is refused (rc 2)"
+  else
+    no "split: under CI a stray LMI_MUTANT was not refused (rc $_lmi_ref_rc) — it would skip every mutation row"
   fi
   _lmi_legs="$DIR/suite-shard-legs.tsv"
   _lmi_leg_main="$(awk -F'\t' '$1=="apps/web-platform/infra/luks-monitor-install.test.sh"{print $2}' "$_lmi_legs" 2>/dev/null)"
@@ -1451,10 +1462,10 @@ printf '\n%s passed, %s failed\n' "$pass" "$fail"
 
 # Anti-vacuity floor. The threshold sits on the line directly above its `if`. It is EXACT: 111 is the
 # measured inner-run assertion count, and the outer run adds the mutation rows its argument asks for
-# (32, or 44 under --rows=g34) plus the 3 partition and 2 split verdicts, so deleting any one check, not
+# (32, or 44 under --rows=g34) plus the 3 partition and 3 split verdicts, so deleting any one check, not
 # only a whole block, trips it. Adding a check means raising 111 here.
 _lmi_mut_floor="${LMI_MUTANT:+0}"
-_lmi_outer_floor=$((${_lmi_half_rows:-32} + 5))
+_lmi_outer_floor=$((${_lmi_half_rows:-32} + 6))
 MIN_ASSERTIONS=$((111 + ${_lmi_mut_floor:-$_lmi_outer_floor}))
 if [[ "$pass" -lt "$MIN_ASSERTIONS" ]]; then
   printf 'FAIL - only %s assertions passed (floor %s) — a block stopped running\n' "$pass" "$MIN_ASSERTIONS"
