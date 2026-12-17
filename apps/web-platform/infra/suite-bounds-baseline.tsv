@@ -1,0 +1,25 @@
+# suite-bounds-baseline.tsv — the per-suite bounds in run-registered-suites.sh, frozen.
+# shrink-only — operator policy P1 (2026-12-17): a slow suite is made faster or split, never given a
+# larger bound. suite-bounds-ratchet.test.sh reds when the runner adds an entry or raises a value or
+# the default above this file, and when the runner is TIGHTER than this file (tighten it in that PR).
+# default=360
+apps/web-platform/infra/betterstack-alert-structure.test.sh	720
+apps/web-platform/infra/cf-access-deploy-token-rotate.test.sh	600
+apps/web-platform/infra/ci-deploy.test.sh	900
+apps/web-platform/infra/cloud-init-inngest-provision-unit.test.sh	540
+apps/web-platform/infra/cloud-init-inngest-zot-pull-mutation.test.sh	720
+apps/web-platform/infra/cloud-init-plugin-seed.test.sh	60
+apps/web-platform/infra/cloud-init-web-zot-seed.test.sh	300
+apps/web-platform/infra/cron-egress-nftables.test.sh	720
+apps/web-platform/infra/git-data-cutover-access.test.sh	600
+apps/web-platform/infra/git-data-ownership.test.sh	300
+apps/web-platform/infra/git-data-runcmd-rehearsal.test.sh	600
+apps/web-platform/infra/git-data-wipe-assert.test.sh	720
+apps/web-platform/infra/infra-config-repush-mutation.test.sh	720
+apps/web-platform/infra/inngest-redis-luks-import-rehearsal.test.sh	540
+apps/web-platform/infra/key-rotate-workflow.test.sh	840
+apps/web-platform/infra/registry-userdata-budget.test.sh	120
+apps/web-platform/infra/run-registered-suites.test.sh	540
+apps/web-platform/infra/web-host-provisioner-parity-mutation.test.sh	720
+apps/web-platform/infra/workspaces-boot-unlock.test.sh	1200
+apps/web-platform/infra/workspaces-luks-provision.test.sh	900

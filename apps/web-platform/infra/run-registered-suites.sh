@@ -104,8 +104,11 @@
 #      observed. Any future instance self-attributes: no .meta → UNACCOUNTED + xargs rc 125.
 #   H3 shared-state collision — AUDITED to a small residual set; two `mktemp -u` races
 #      namespaced this pass and pinned by the T12 sweep in run-registered-suites.test.sh.
-#   H4 CPU/disk contention → suite exceeds its bound (rc=124) — CONFIRMED class, owned
-#      by _SUITE_BOUNDS; tune per-suite at ≥1.5x worst observed.
+#   H4 CPU/disk contention → suite exceeds its bound (rc=124) — CONFIRMED class. Fix by
+#      making the suite faster or splitting it; never by adding or raising a _SUITE_BOUNDS
+#      entry or the default (operator policy P1, 2026-12-17; pinned by
+#      suite-bounds-ratchet.test.sh). The ">=1.5x worst observed" sizing in the entries
+#      below is history: it no longer licenses a new or wider entry.
 # Exit-code-first attribution for any future RED: rc=124 → H4; signal-shaped or
 # UNACCOUNTED → H2; marker FAIL → real defect or H3.
 #
@@ -710,8 +713,9 @@ export SOLEUR_TIMEOUT_BIN="$TIMEOUT_BIN"
 # (205 s, run 36037220776) — generous enough to never false-positive a healthy
 # suite, small enough to bound a hang before the leg's timeout-minutes. The
 # overrides carry forward the monolithic job's step-level `timeout-minutes`
-# verbatim (x60); add an entry when a suite lands that legitimately exceeds the
-# default. Keyed on the repo-relative suite path.
+# verbatim (x60). The map is shrink-only: a suite over the default is made
+# faster or split, never given an entry (operator policy P1, 2026-12-17;
+# suite-bounds-ratchet.test.sh). Keyed on the repo-relative suite path.
 SOLEUR_SUITE_TIMEOUT_DEFAULT="${SOLEUR_SUITE_TIMEOUT_DEFAULT:-360}"
 _SUITE_BOUNDS=(
   "apps/web-platform/infra/git-data-runcmd-rehearsal.test.sh=600"
