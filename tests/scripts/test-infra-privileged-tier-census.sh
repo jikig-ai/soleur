@@ -1564,15 +1564,29 @@ check("G4a: every `removed` block under the touched roots carries `lifecycle { d
       "a `from` address — without it `removed` is a DELETE [%d blocks over %d .tf files]"
       % (len(removed_blocks), g4_files), g4_files >= 1 and not ungrd, ungrd[:8])
 
-# which workflow applies which root, and with what -target list
+# which workflow applies which root, and with what -target list (including any sibling
+# `terraform plan ... -out=` step in the same job & working-directory whose saved plan
+# is applied by `terraform apply ... <plan>`, rather than relying on prose in the plan step).
 TARGET = re.compile(r"-target=([A-Za-z0-9_]+\.[A-Za-z0-9_]+)(?![\w.\[\"])")
+PLAN_OUT = re.compile(r"(?<![-\w])terraform\s+plan\b[^\n]*-out=")
 root_targets, root_targeted = {}, {}
 for j in jobs:
+    apply_wds = set()
     for s in apply_steps(j):
         wd = step_wd(j, s)
+        apply_wds.add(wd)
         body = CONT.sub(" ", str(s.get("run") or ""))
         root_targets.setdefault(wd, set()).update(TARGET.findall(body))
         root_targeted[wd] = root_targeted.get(wd, False) or ("-target=" in body)
+    if apply_wds:
+        for s in j.steps:
+            wd = step_wd(j, s)
+            if wd not in apply_wds:
+                continue
+            body = CONT.sub(" ", str(s.get("run") or ""))
+            if PLAN_OUT.search(body):
+                root_targets.setdefault(wd, set()).update(TARGET.findall(body))
+                root_targeted[wd] = root_targeted.get(wd, False) or ("-target=" in body)
 
 # EVERY `-target`/`-replace` operand in ANY step of ANY job (plan steps included). `root_targets` above reads only
 # `terraform apply` bodies, but the dispatch jobs name their addresses on a `terraform plan -out=` step and apply the
