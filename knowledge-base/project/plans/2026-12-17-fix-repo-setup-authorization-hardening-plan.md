@@ -1083,7 +1083,7 @@ Not triggered. The change touches no `.tf`, migration, cloud-init or compose fil
 ### Pre-merge (PR)
 
 - [ ] AC-P1 The Phase 0 shapes are committed as JSON fixtures under `test/fixtures/github/`, listed in `GithubFixtureName` with the capture comment. Every `login` matches `^synthetic-` and every id is below 10000. Phase 0 behaviour matches the design, or the CTO re-ruled and this plan was updated.
-- [ ] AC-P2 `findRepoInstallation`:
+- [x] AC-P2 `findRepoInstallation`:
   - 200 → `found`, with `suspended` and `account`.
   - 404 ×3 → `not-found` after 3 calls (backoff 1 s, then 2 s).
   - 404 then 200 → `found`.
@@ -1093,13 +1093,13 @@ Not triggered. The change touches no `.tf`, migration, cloud-init or compose fil
   - 403 → `indeterminate` with one call.
   - A body that fails to parse, or one without `account` → `indeterminate`.
   - Aborted → `indeterminate`.
-- [ ] AC-P3 `checkCallerRepoWriteAccess`:
+- [x] AC-P3 `checkCallerRepoWriteAccess`:
   - `write` only for `permission` of exactly `admin` or `write`.
   - `{permission:"read", role_name:"admin"}` → `no-write`. `{permission:"write", role_name:"read"}` → `write`. `"maintain"` and `"WRITE"` → `no-write`.
   - 404 → `no-write` with one call.
   - A login like `synthetic_user` (with `_`) is accepted and fetched. `"bad login!"` → `no-write` with zero fetches.
   - `indeterminate` for each of: `/access_tokens` failing on every retry, a 3xx, a 401, a 403, 5xx ×3, a body that fails to parse, an abort.
-- [ ] AC-P4 `checkCallerCanCreateRepoUnder`:
+- [x] AC-P4 `checkCallerCanCreateRepoUnder`:
   - An invalid login → `denied` with zero fetches.
   - Suspended → `denied`, with no `/access_tokens` URL fetched. The paired control with `suspended_at: null` does fetch `/access_tokens`.
   - Personal account: case-insensitive match → `allowed`; mismatch → `denied`.
@@ -1144,7 +1144,7 @@ Not triggered. The change touches no `.tf`, migration, cloud-init or compose fil
   - The skip arm emits through the message path with the `reason` tag and a fingerprint per reason (contract test).
   - `arm1-indeterminate` is emitted exactly once even when later steps replay.
   - A team workspace keeps `team-workspace-never-auto-detect`.
-- [ ] AC-P10 `verifyInstallationOwnership`:
+- [x] AC-P10 `verifyInstallationOwnership`:
   - The five refusal cases return deep-equal `{ verified:false, status:403, error }`.
   - The three fault cases return deep-equal 502 bodies, and each makes one `null`-first `reportSilentFallback` with `feature: github-app` and a `reason` tag.
   - One `{ verified:true }` happy path for the org arm and one for the personal arm, in the same file.

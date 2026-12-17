@@ -34,6 +34,26 @@ interface ServiceClientLike {
   };
 }
 
+/** Conditional-write filter for {@link writeRepoColsToWorkspace} (`opts.match`). */
+export interface WorkspaceRepoColsMatch {
+  repo_url?: string;
+  github_installation_id?: number | null;
+}
+interface WriteRepoColsOpts {
+  throwOnError?: boolean;
+  match?: WorkspaceRepoColsMatch;
+}
+
+// The conditional-write filter chain. The base ServiceClientLike `eq` result
+// only promises `select`; a real PostgREST builder also chains `eq` / `is`.
+interface MatchFilterLike {
+  eq: (col: string, val: string | number) => MatchFilterLike;
+  is: (col: string, val: null) => MatchFilterLike;
+  select: (
+    cols: string,
+  ) => PromiseLike<{ data: Array<{ id: string }> | null; error: unknown }>;
+}
+
 /**
  * Write the authoritative repo-connection columns to the `workspaces` row keyed
  * on the **caller-supplied resolved workspace id** (team OR solo — NOT a
@@ -62,18 +82,47 @@ interface ServiceClientLike {
  * workspaces-only read path AFTER the user "disconnected", or report a connect as
  * succeeded when it never persisted. Failing closed lets the route surface a 500
  * so the (idempotent) operation is retried.
+ *
+ * `opts.match` makes the write conditional: the UPDATE also requires each given
+ * repo column to equal its value (`null` means IS NULL). Under a match a 0-row
+ * result is an expected race (the row changed since it was read): it logs at
+ * debug, sends no Sentry event (unless `throwOnError` is set, which keeps the
+ * report-and-throw behaviour) and resolves `{ written: false }`. With a match
+ * the call always resolves `{ written }`; without one it resolves `undefined`
+ * exactly as before.
  */
 export async function writeRepoColsToWorkspace(
   service: ServiceClientLike,
   workspaceId: string,
   patch: WorkspaceRepoCols,
-  opts?: { throwOnError?: boolean },
-): Promise<void> {
-  const { data, error } = await service
-    .from("workspaces")
-    .update(patch)
-    .eq("id", workspaceId)
-    .select("id");
+  opts: WriteRepoColsOpts & { match: WorkspaceRepoColsMatch },
+): Promise<{ written: boolean }>;
+export async function writeRepoColsToWorkspace(
+  service: ServiceClientLike,
+  workspaceId: string,
+  patch: WorkspaceRepoCols,
+  opts?: WriteRepoColsOpts,
+): Promise<void>;
+export async function writeRepoColsToWorkspace(
+  service: ServiceClientLike,
+  workspaceId: string,
+  patch: WorkspaceRepoCols,
+  opts?: WriteRepoColsOpts,
+): Promise<{ written: boolean } | void> {
+  const match = opts?.match;
+  const base = service.from("workspaces").update(patch).eq("id", workspaceId);
+  let query: { select: MatchFilterLike["select"] } = base;
+  if (match) {
+    let filtered = base as unknown as MatchFilterLike;
+    for (const col of ["github_installation_id", "repo_url"] as const) {
+      if (!(col in match)) continue;
+      const val = match[col];
+      if (val === undefined) continue;
+      filtered = val === null ? filtered.is(col, null) : filtered.eq(col, val);
+    }
+    query = filtered;
+  }
+  const { data, error } = await query.select("id");
 
   if (error) {
     reportSilentFallback(error, {
@@ -85,10 +134,19 @@ export async function writeRepoColsToWorkspace(
     if (opts?.throwOnError) {
       throw error instanceof Error ? error : new Error(String(error));
     }
-    return;
+    return match ? { written: false } : undefined;
   }
 
   if (!data || data.length === 0) {
+    if (match && !opts?.throwOnError) {
+      // Conditional write lost a race (the row no longer matches): expected,
+      // not a silent failure. Debug only — no Sentry event.
+      log.debug(
+        { workspaceId, matchCols: Object.keys(match), cols: Object.keys(patch) },
+        "Conditional repo-column write matched 0 rows",
+      );
+      return { written: false };
+    }
     // 0-row no-op: the target workspace row is gone (deleted mid-flight) or the
     // id never existed. The write silently affected nothing — surface it.
     const zeroRow = new Error(
@@ -103,7 +161,9 @@ export async function writeRepoColsToWorkspace(
     if (opts?.throwOnError) {
       throw zeroRow;
     }
+    return match ? { written: false } : undefined;
   }
+  return match ? { written: true } : undefined;
 }
 
 /**

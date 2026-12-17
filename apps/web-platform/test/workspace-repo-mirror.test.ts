@@ -150,6 +150,108 @@ describe("writeRepoColsToWorkspace", () => {
   });
 });
 
+// Conditional write (G10): `opts.match` narrows the UPDATE to rows whose repo
+// columns still equal the given values (`null` means IS NULL). A 0-row result
+// under a match is an expected race: debug log, no Sentry, `{ written: false }`.
+function matchChain(result: { data?: Array<{ id: string }> | null; error?: unknown } = {}) {
+  const data = result.data === undefined ? [{ id: "ws-1" }] : result.data;
+  const calls: Array<[string, ...unknown[]]> = [];
+  type Chain = {
+    eq: (col: string, val: unknown) => Chain;
+    is: (col: string, val: null) => Chain;
+    select: (cols: string) => Promise<{ data: Array<{ id: string }> | null; error: unknown }>;
+  };
+  const builder: Chain = {
+    eq: (col, val) => (calls.push(["eq", col, val]), builder),
+    is: (col, val) => (calls.push(["is", col, val]), builder),
+    select: (cols) => (calls.push(["select", cols]), Promise.resolve({ data, error: result.error ?? null })),
+  };
+  const update = vi.fn((row: unknown) => (calls.push(["update", row]), builder));
+  const from = vi.fn((t: string) => (calls.push(["from", t]), { update }));
+  return { client: { from }, calls };
+}
+
+describe("writeRepoColsToWorkspace with opts.match", () => {
+  beforeEach(() => vi.clearAllMocks());
+
+  it("filters on the id plus each match column (null means IS NULL) and reports written:true", async () => {
+    const svc = matchChain();
+    const res = await writeRepoColsToWorkspace(
+      svc.client as never,
+      "ws-1",
+      { github_installation_id: 42 },
+      { match: { github_installation_id: null, repo_url: "https://github.com/synthetic-org/synthetic-repo" } },
+    );
+    expect(res).toEqual({ written: true });
+    expect(svc.calls).toEqual([
+      ["from", "workspaces"],
+      ["update", { github_installation_id: 42 }],
+      ["eq", "id", "ws-1"],
+      ["is", "github_installation_id", null],
+      ["eq", "repo_url", "https://github.com/synthetic-org/synthetic-repo"],
+      ["select", "id"],
+    ]);
+  });
+
+  it("a non-null installation id match is an equality filter", async () => {
+    const svc = matchChain();
+    await writeRepoColsToWorkspace(svc.client as never, "ws-1", { repo_status: "ready" }, {
+      match: { github_installation_id: 77 },
+    });
+    expect(svc.calls).toContainEqual(["eq", "github_installation_id", 77]);
+  });
+
+  it("a 0-row result under match is an expected race: no Sentry event, written:false", async () => {
+    const { reportSilentFallback } = await import("@/server/observability");
+    const svc = matchChain({ data: [] });
+    const res = await writeRepoColsToWorkspace(svc.client as never, "ws-1", { github_installation_id: 42 }, {
+      match: { repo_url: "https://github.com/synthetic-org/synthetic-repo" },
+    });
+    expect(res).toEqual({ written: false });
+    expect(reportSilentFallback).not.toHaveBeenCalled();
+  });
+
+  it("a 0-row result under match with throwOnError still reports and throws", async () => {
+    const { reportSilentFallback } = await import("@/server/observability");
+    const svc = matchChain({ data: [] });
+    await expect(
+      writeRepoColsToWorkspace(svc.client as never, "ws-1", { github_installation_id: 42 }, {
+        match: { repo_url: "https://github.com/synthetic-org/synthetic-repo" },
+        throwOnError: true,
+      }),
+    ).rejects.toThrow();
+    expect(reportSilentFallback).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ op: "write-to-workspace.zero-rows" }),
+    );
+  });
+
+  it("a db error under match is still reported, written:false", async () => {
+    const { reportSilentFallback } = await import("@/server/observability");
+    const svc = matchChain({ error: { message: "boom" } });
+    const res = await writeRepoColsToWorkspace(svc.client as never, "ws-1", { github_installation_id: 42 }, {
+      match: { github_installation_id: null },
+    });
+    expect(res).toEqual({ written: false });
+    expect(reportSilentFallback).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ op: "write-to-workspace" }),
+    );
+  });
+
+  it("without match, a 0-row result keeps today's report and resolves undefined", async () => {
+    const { reportSilentFallback } = await import("@/server/observability");
+    const svc = makeService({ data: [] });
+    await expect(
+      writeRepoColsToWorkspace(svc.client, "ws-gone", { repo_status: "ready" }),
+    ).resolves.toBeUndefined();
+    expect(reportSilentFallback).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ op: "write-to-workspace.zero-rows" }),
+    );
+  });
+});
+
 // #12714: the held columns (migration 187) have ONE write body (simplicity F7) and are never part of WorkspaceRepoCols
 // (simplicity F6), so the authoritative throwOnError repo write can never carry them.
 /** A chainable fake of `from("workspaces").update(row).eq(...).eq(...).or(...).select("id")` that records the chain. */

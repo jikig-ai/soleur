@@ -38,7 +38,7 @@ import { reportSilentFallback } from "@/server/observability";
 import { getDefaultBranchHeadCommitAt } from "@/server/github-app";
 import {
   resolveReachableInstallationIds,
-  resolveOwningInstallationForRepoDetailed,
+  resolveOwningInstallationForRepoSweepLegacy,
 } from "@/server/reachable-installations";
 import { writeRepoColsToWorkspace } from "@/server/workspace-repo-mirror";
 import { resolveInstallationIdForWorkspace } from "@/server/resolve-installation-id-for-workspace";
@@ -201,7 +201,7 @@ async function decideArm1Reconcile(
   );
   if (reachable.length === 0) return { kind: "skip", reason: "needs-reauth" };
   // 4. Which reachable install OWNS this repo (the push-webhook install).
-  const owning = await resolveOwningInstallationForRepoDetailed(
+  const owning = await resolveOwningInstallationForRepoSweepLegacy(
     reachable,
     owner,
     repo,

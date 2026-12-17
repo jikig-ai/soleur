@@ -182,7 +182,7 @@ const resolveOwningDetailedSpy = vi.fn(
 vi.mock("@/server/reachable-installations", () => ({
   resolveReachableInstallationIds: (...a: unknown[]) =>
     resolveReachableSpy(...(a as [unknown, string, string | null])),
-  resolveOwningInstallationForRepoDetailed: (...a: unknown[]) =>
+  resolveOwningInstallationForRepoSweepLegacy: (...a: unknown[]) =>
     resolveOwningDetailedSpy(...(a as [number[], string, string])),
 }));
 
