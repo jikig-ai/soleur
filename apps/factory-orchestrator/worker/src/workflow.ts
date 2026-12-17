@@ -43,6 +43,17 @@ export type HmacDirection =
   | "control-plane-to-worker";
 
 /**
+ * Exhaustive runtime list of canonical HMAC directions (`tsc` enforces one key per
+ * `HmacDirection` member); the golden-vector test asserts its fixture covers every key.
+ */
+export const HMAC_DIRECTIONS: Readonly<Record<HmacDirection, true>> = {
+  "worker-to-runner": true,
+  "runner-to-worker": true,
+  "worker-to-do": true,
+  "control-plane-to-worker": true,
+};
+
+/**
  * Bijectively encodes a dotted domain event name into Cloudflare Workflows'
  * `^[a-zA-Z0-9_][a-zA-Z0-9-_]*$` alphabet (<=100 chars) via prefix-free escaping:
  * `_` -> `__`, `-` -> `_-`, `.` -> `-`.
@@ -480,6 +491,24 @@ export async function dispatchStageOverTunnel(input: {
         return { kind: "stale_epoch_rejected", status: 409 };
       }
       return { kind: "duplicate_in_flight", status: 409 };
+    }
+    case 410: {
+      // Only a bounded JSON record whose `code` is exactly "tenant_erased" is an erasure
+      // signal; any other 410 (read failure, oversize, non-JSON, non-record) is a stray
+      // status. Body text never reaches telemetry.
+      const bodyRead = await readBoundedResponseText(res, 64 * 1024);
+      let parsed: unknown;
+      if (bodyRead.ok) {
+        try {
+          parsed = JSON.parse(bodyRead.text);
+        } catch {
+          parsed = undefined;
+        }
+      }
+      if (isRecord(parsed) && parsed["code"] === "tenant_erased") {
+        return { kind: "tenant_erased", status: 410 };
+      }
+      return { kind: "unexpected_status", status: 410 };
     }
     case 429:
       await res.body?.cancel().catch(() => undefined);
@@ -926,6 +955,9 @@ export class FactoryRunWorkflow {
               reason: `redispatch_${retryOutcome.kind}`,
               surface: "workflow",
               runId: params.runId,
+              ...(retryOutcome.kind === "unexpected_status"
+                ? { extra: { status: retryOutcome.status } }
+                : {}),
             });
             const finalStatus = await step.do(commitStepName, async () =>
               this.commitTerminalOutcome(params, "failed", `redispatch_${retryOutcome.kind}`),
@@ -982,6 +1014,9 @@ export class FactoryRunWorkflow {
           reason: dispatchOutcome.kind,
           surface: "workflow",
           runId: params.runId,
+          ...(dispatchOutcome.kind === "unexpected_status"
+            ? { extra: { status: dispatchOutcome.status } }
+            : {}),
         });
         const finalStatus = await step.do(commitStepName, async () =>
           this.commitTerminalOutcome(params, "failed", `dispatch_${dispatchOutcome.kind}`),

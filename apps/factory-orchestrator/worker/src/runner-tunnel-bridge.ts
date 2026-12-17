@@ -4,9 +4,19 @@
  * Supports two explicit dispatch modes without mutating Gate 2 `dispatch-sink.tf`
  * or `apps/web-platform/infra/tunnel.tf`:
  * - `staging_sink` (default): targets `dispatch-staging.soleur.ai` only; `reconciler`
- *   stays `undefined` so a stateless sink never synthesizes `not_found`.
- * - `hetzner_tunnel`: targets `^factory-runner(-staging)?\.soleur\.ai$` and attaches
- *   an HMAC + CF Access signed `ExternalReconcilePort` (`POST <origin>/v1/reconcile`).
+ *   stays `undefined` so a stateless sink never synthesizes `not_found`. Credentials are
+ *   the `FACTORY_STAGING_*` / `FACTORY_DISPATCH_HMAC_SECRET` values, passed through
+ *   byte-identical.
+ * - `hetzner_tunnel`: targets `factory-runner-staging.soleur.ai` ONLY and attaches an
+ *   HMAC + CF Access signed `ExternalReconcilePort` (`POST <origin>/v1/reconcile`).
+ *   Credentials are the dedicated `FACTORY_RUNNER_*` values, used verbatim and refused
+ *   (`runner_credentials_not_configured` / `runner_credentials_reused`) when missing,
+ *   padded, shorter than 32 UTF-8 bytes, or equal to any other Worker secret.
+ *
+ * `factory-runner.soleur.ai` (production runner) is refused with
+ * `production_tunnel_forbidden` in every mode via `RUNNER_PRODUCTION_HOSTS`.
+ * `resolveRunnerBridgeConfig()` is the single chokepoint choosing mode, URLs and
+ * credentials; URLs are validated before credentials are resolved.
  */
 
 import {
@@ -18,6 +28,7 @@ import {
   isRecord,
   readBoundedResponseText,
 } from "./contracts.ts";
+import type { CfRuntimeEnv } from "./cf-runtime.ts";
 import {
   createCanonicalHmacHeader,
   type ExternalReconcilePort,
@@ -28,27 +39,80 @@ import {
 export const STAGING_SINK_HOST = ALLOWED_STAGING_HOST;
 export { PRODUCTION_FORBIDDEN_HOSTS };
 
-const HETZNER_TUNNEL_HOST_RE = /^factory-runner(?:-staging)?\.soleur\.ai$/;
+/**
+ * Production runner hosts refused in every dispatch mode (Guard 2). Only the
+ * production-authorization PR (after #14326/#14327 and Gate 3 PASSED) may remove an
+ * entry from this set; no staging change may.
+ */
+export const RUNNER_PRODUCTION_HOSTS: ReadonlySet<string> = new Set(["factory-runner.soleur.ai"]);
+
+const HETZNER_TUNNEL_HOST_RE = /^factory-runner-staging\.soleur\.ai$/;
+const MIN_RUNNER_CREDENTIAL_BYTES = 32;
+
+/** The three dedicated runner credential bindings read in `hetzner_tunnel` mode. */
+const RUNNER_CREDENTIAL_BINDINGS = [
+  "FACTORY_RUNNER_ACCESS_CLIENT_ID",
+  "FACTORY_RUNNER_ACCESS_CLIENT_SECRET",
+  "FACTORY_RUNNER_DISPATCH_HMAC_SECRET",
+] as const;
+
+/**
+ * Every non-runner Worker secret a runner credential must never equal (CTO R2-2 / S1).
+ * Equals every `type = "secret_text"` binding in `apps/factory-orchestrator/infra/worker.tf`
+ * other than `FACTORY_RUNNER_*` (pinned by a drift test).
+ */
+export const RUNNER_CREDENTIAL_REUSE_BINDINGS = [
+  "FACTORY_STAGING_ACCESS_CLIENT_ID",
+  "FACTORY_STAGING_ACCESS_CLIENT_SECRET",
+  "FACTORY_DISPATCH_HMAC_SECRET",
+  "CALLBACK_HMAC_SECRET",
+  "MAIN_GUARD_INTERNAL_SECRET",
+  "REPAIR_ATTESTATION_SECRET",
+  "PRIVACY_HMAC_SECRET",
+  "FACTORY_SUPABASE_SERVICE_ROLE_KEY",
+] as const;
 const DEFAULT_RECONCILE_TIMEOUT_MS = 10_000;
 const MAX_RECONCILE_RESPONSE_BYTES = 64 * 1024;
+
+/** Credentials for every Worker -> runner request (dispatch and reconcile). */
+export interface RunnerCredentials {
+  readonly accessClientId: string;
+  readonly accessClientSecret: string;
+  readonly hmacSecret: string;
+}
 
 export type RunnerBridgeConfig =
   | {
       readonly mode: "staging_sink";
       readonly dispatchUrl: string;
+      readonly credentials: RunnerCredentials;
     }
   | {
       readonly mode: "hetzner_tunnel";
       readonly dispatchUrl: string;
       readonly reconcileUrl: string;
+      readonly credentials: RunnerCredentials;
     };
 
-export interface RunnerBridgeEnvLike {
-  readonly FACTORY_DISPATCH_MODE?: string;
-  readonly FACTORY_STAGING_DISPATCH_URL?: string;
-  readonly FACTORY_RUNNER_TUNNEL_URL?: string;
-  readonly FACTORY_RUNNER_RECONCILE_URL?: string;
-}
+/** The bridge never takes the whole `CfRuntimeEnv`: only these bindings. */
+export type RunnerBridgeEnvLike = Pick<
+  CfRuntimeEnv,
+  | "FACTORY_DISPATCH_MODE"
+  | "FACTORY_STAGING_DISPATCH_URL"
+  | "FACTORY_RUNNER_TUNNEL_URL"
+  | "FACTORY_RUNNER_RECONCILE_URL"
+  | "FACTORY_STAGING_ACCESS_CLIENT_ID"
+  | "FACTORY_STAGING_ACCESS_CLIENT_SECRET"
+  | "FACTORY_DISPATCH_HMAC_SECRET"
+  | "FACTORY_RUNNER_ACCESS_CLIENT_ID"
+  | "FACTORY_RUNNER_ACCESS_CLIENT_SECRET"
+  | "FACTORY_RUNNER_DISPATCH_HMAC_SECRET"
+  | "CALLBACK_HMAC_SECRET"
+  | "MAIN_GUARD_INTERNAL_SECRET"
+  | "REPAIR_ATTESTATION_SECRET"
+  | "PRIVACY_HMAC_SECRET"
+  | "FACTORY_SUPABASE_SERVICE_ROLE_KEY"
+>;
 
 function assertRunnerEndpointAllowed(
   rawUrl: string | undefined,
@@ -110,6 +174,13 @@ function assertRunnerEndpointAllowed(
       "Refusing production Soleur host in runner tunnel bridge",
     );
   }
+  if (RUNNER_PRODUCTION_HOSTS.has(normalizedHost)) {
+    throw new GuardRefusalError(
+      "production_tunnel_forbidden",
+      403,
+      "Refusing production runner host; Gate 3 permits factory-runner-staging.soleur.ai only",
+    );
+  }
 
   switch (mode) {
     case "staging_sink":
@@ -126,7 +197,7 @@ function assertRunnerEndpointAllowed(
         throw new GuardRefusalError(
           "host_not_in_staging_allowlist",
           403,
-          "hetzner_tunnel mode permits factory-runner(-staging).soleur.ai only",
+          "hetzner_tunnel mode permits factory-runner-staging.soleur.ai only",
         );
       }
       break;
@@ -151,6 +222,66 @@ function assertRunnerEndpointAllowed(
   return `https://${normalizedHost}${expectedPath}`;
 }
 
+function requireRunnerCredential(
+  env: RunnerBridgeEnvLike,
+  variable: (typeof RUNNER_CREDENTIAL_BINDINGS)[number],
+): string {
+  const value: unknown = env[variable];
+  if (
+    typeof value !== "string" ||
+    value.length === 0 ||
+    value !== value.trim() ||
+    UTF8_ENCODER.encode(value).byteLength < MIN_RUNNER_CREDENTIAL_BYTES
+  ) {
+    throw new GuardRefusalError(
+      "runner_credentials_not_configured",
+      503,
+      `${variable} must be set to a dedicated value of at least ${MIN_RUNNER_CREDENTIAL_BYTES} bytes without surrounding whitespace`,
+      { variable },
+    );
+  }
+  return value;
+}
+
+/**
+ * Resolves the dedicated runner credentials (`hetzner_tunnel` only). Each value must be
+ * a non-empty string equal to its own `.trim()` and at least 32 UTF-8 bytes; then no
+ * runner value may equal any other runner value or any bound non-runner Worker secret.
+ * Refusals name variables only, never values or prefixes. No staging fallback.
+ */
+function resolveRunnerCredentials(env: RunnerBridgeEnvLike): RunnerCredentials {
+  const credentials: RunnerCredentials = {
+    accessClientId: requireRunnerCredential(env, "FACTORY_RUNNER_ACCESS_CLIENT_ID"),
+    accessClientSecret: requireRunnerCredential(env, "FACTORY_RUNNER_ACCESS_CLIENT_SECRET"),
+    hmacSecret: requireRunnerCredential(env, "FACTORY_RUNNER_DISPATCH_HMAC_SECRET"),
+  };
+  const runnerMembers: ReadonlyArray<{ readonly name: string; readonly value: string }> = [
+    { name: "FACTORY_RUNNER_ACCESS_CLIENT_ID", value: credentials.accessClientId },
+    { name: "FACTORY_RUNNER_ACCESS_CLIENT_SECRET", value: credentials.accessClientSecret },
+    { name: "FACTORY_RUNNER_DISPATCH_HMAC_SECRET", value: credentials.hmacSecret },
+  ];
+  const membershipSet: ReadonlyArray<{ readonly name: string; readonly value: unknown }> = [
+    ...runnerMembers,
+    ...RUNNER_CREDENTIAL_REUSE_BINDINGS.map((name) => ({ name, value: env[name] as unknown })),
+  ];
+  for (const runner of runnerMembers) {
+    for (const other of membershipSet) {
+      if (other.name === runner.name) continue;
+      // Unbound or empty entries are skipped, never a collision.
+      if (typeof other.value !== "string" || other.value.length === 0) continue;
+      if (other.value === runner.value) {
+        throw new GuardRefusalError(
+          "runner_credentials_reused",
+          503,
+          `${runner.name} must not reuse the value of ${other.name}`,
+          { collidingVarA: runner.name, collidingVarB: other.name },
+        );
+      }
+    }
+  }
+  return credentials;
+}
+
 export function resolveRunnerBridgeConfig(env: RunnerBridgeEnvLike): RunnerBridgeConfig {
   const rawMode = env.FACTORY_DISPATCH_MODE?.trim();
   const mode = rawMode === undefined || rawMode.length === 0 ? "staging_sink" : rawMode;
@@ -162,7 +293,17 @@ export function resolveRunnerBridgeConfig(env: RunnerBridgeEnvLike): RunnerBridg
         "staging_sink",
         "/v1/dispatch",
       );
-      return { mode: "staging_sink", dispatchUrl };
+      // Byte-identical pass-through: no trim, no presence or reuse check, and
+      // FACTORY_RUNNER_* is never read in this mode.
+      return {
+        mode: "staging_sink",
+        dispatchUrl,
+        credentials: {
+          accessClientId: env.FACTORY_STAGING_ACCESS_CLIENT_ID,
+          accessClientSecret: env.FACTORY_STAGING_ACCESS_CLIENT_SECRET,
+          hmacSecret: env.FACTORY_DISPATCH_HMAC_SECRET,
+        },
+      };
     }
     case "hetzner_tunnel": {
       const dispatchUrl = assertRunnerEndpointAllowed(
@@ -188,7 +329,9 @@ export function resolveRunnerBridgeConfig(env: RunnerBridgeEnvLike): RunnerBridg
           "Reconcile origin must match dispatch origin",
         );
       }
-      return { mode: "hetzner_tunnel", dispatchUrl, reconcileUrl };
+      // Credentials are resolved only after both URLs pass, so every URL refusal keeps its own reason.
+      const credentials = resolveRunnerCredentials(env);
+      return { mode: "hetzner_tunnel", dispatchUrl, reconcileUrl, credentials };
     }
     default:
       throw new GuardRefusalError(
@@ -207,9 +350,6 @@ export interface RunnerTunnelBridge {
 
 export function createRunnerTunnelBridge(deps: {
   readonly config: RunnerBridgeConfig;
-  readonly accessClientId: string;
-  readonly accessClientSecret: string;
-  readonly hmacSecret: string;
   readonly fetcher: TunnelFetcher;
   readonly nowMs?: () => number;
   readonly reconcileTimeoutMs?: number;
@@ -220,6 +360,7 @@ export function createRunnerTunnelBridge(deps: {
   let reconciler: ExternalReconcilePort | undefined;
   if (deps.config.mode === "hetzner_tunnel") {
     const reconcileUrl = deps.config.reconcileUrl;
+    const credentials = deps.config.credentials;
     const reconcilePath = new URL(reconcileUrl).pathname;
     reconciler = {
       async reconcileByOpKey(params): Promise<ExternalReconcileResult> {
@@ -237,7 +378,7 @@ export function createRunnerTunnelBridge(deps: {
         });
         const bodyBytes = UTF8_ENCODER.encode(bodyText);
         const signature = await createCanonicalHmacHeader({
-          secret: deps.hmacSecret,
+          secret: credentials.hmacSecret,
           direction: "worker-to-runner",
           method: "POST",
           path: reconcilePath,
@@ -256,8 +397,8 @@ export function createRunnerTunnelBridge(deps: {
             signal: AbortSignal.timeout(reconcileTimeoutMs),
             headers: {
               "content-type": "application/json",
-              "cf-access-client-id": deps.accessClientId,
-              "cf-access-client-secret": deps.accessClientSecret,
+              "cf-access-client-id": credentials.accessClientId,
+              "cf-access-client-secret": credentials.accessClientSecret,
               "soleur-op-key": params.opKey,
               "x-soleur-timestamp": timestampSec,
               "x-soleur-nonce": nonce,

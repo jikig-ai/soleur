@@ -58,6 +58,10 @@ export interface CfRuntimeEnv {
   readonly FACTORY_DISPATCH_MODE?: string;
   readonly FACTORY_RUNNER_TUNNEL_URL?: string;
   readonly FACTORY_RUNNER_RECONCILE_URL?: string;
+  /** Dedicated runner credentials, read only in `hetzner_tunnel` mode (never a staging fallback). */
+  readonly FACTORY_RUNNER_ACCESS_CLIENT_ID?: string;
+  readonly FACTORY_RUNNER_ACCESS_CLIENT_SECRET?: string;
+  readonly FACTORY_RUNNER_DISPATCH_HMAC_SECRET?: string;
   readonly MAIN_GUARD_DO: MainGuardDONamespace;
   readonly CALLBACK_INBOX_DO: CallbackInboxDONamespace;
   readonly FACTORY_WORKFLOW: WorkflowBindingPort;
@@ -205,20 +209,23 @@ export async function runFactoryWorkflowEntrypoint(
   try {
     bridgeConfig = resolveRunnerBridgeConfig(env);
   } catch (err) {
+    // `safeExtra` carries variable names only (never values or prefixes).
+    const safeExtra =
+      err instanceof GuardRefusalError && Object.keys(err.safeExtra).length > 0
+        ? { extra: err.safeExtra }
+        : {};
     telemetry.emit({
       event: "runner_bridge_config_refused",
       level: "error",
       reason: err instanceof GuardRefusalError ? err.reason : "invalid_dispatch_mode",
       surface: "workflow",
       runId: event.payload.runId,
+      ...safeExtra,
     });
     throw err;
   }
   const bridge = createRunnerTunnelBridge({
     config: bridgeConfig,
-    accessClientId: env.FACTORY_STAGING_ACCESS_CLIENT_ID,
-    accessClientSecret: env.FACTORY_STAGING_ACCESS_CLIENT_SECRET,
-    hmacSecret: env.FACTORY_DISPATCH_HMAC_SECRET,
     fetcher: tunnelFetcher,
     nowMs,
   });
@@ -230,9 +237,11 @@ export async function runFactoryWorkflowEntrypoint(
   );
   const workflow = new FactoryRunWorkflow({
     dispatchUrl: bridge.dispatchUrl,
-    accessClientId: env.FACTORY_STAGING_ACCESS_CLIENT_ID,
-    accessClientSecret: env.FACTORY_STAGING_ACCESS_CLIENT_SECRET,
-    hmacSecret: env.FACTORY_DISPATCH_HMAC_SECRET,
+    // Credentials come only from the resolver chokepoint, rebuilt from env on every run;
+    // they never enter Workflow params or a saved step result.
+    accessClientId: bridgeConfig.credentials.accessClientId,
+    accessClientSecret: bridgeConfig.credentials.accessClientSecret,
+    hmacSecret: bridgeConfig.credentials.hmacSecret,
     telemetry,
     runRepo,
     ...(bridge.reconciler !== undefined ? { reconciler: bridge.reconciler } : {}),
