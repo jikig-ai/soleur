@@ -13,6 +13,10 @@ pr: 14324
 - [ ] 0.1 Classify the one unverified prod workspace installation (CPO C2). Mint an ops JWT read-only and call `GET /app/installations/<id>`. Record `account.type` and whether it is dogfood in the PR body, without logins.
 - [ ] 0.2 Re-verify that the `soleur-customer` events equal `issues, pull_request, push, workflow_run`.
 - [ ] 0.3 Confirm that `soleur-customer` is installed on jikig-ai with `jikig-ai/soleur` selected. If it is not, F1b blocks PR-ready (AC17).
+- [ ] 0.4 Confirm the live customer App has `members: read`, saved before the install (G2a). Read the live Setup URL (G7).
+- [ ] 0.5 Service-role read of the rows on installation `122213433`: confirm the customer installation's repository selection covers every `repo_url`, and list each owner's role (G1).
+- [ ] 0.6 List the ops App installations; this is the input for the G11 allowlist.
+- [ ] 0.7 Confirm `soleur-customer[bot]` is user id 370316886 (G8).
 
 ## Phase 1: RED tests (`cq-write-failing-tests-before`)
 
@@ -27,6 +31,7 @@ pr: 14324
 - [ ] 1.9 `cc-dispatcher` refusal, session-sync typed skip (T25–T26)
 - [ ] 1.10 `release-customer-app-slug-pin.test.ts` (T27)
 - [ ] 1.11 key-rotate parity and workflow pins, bootstrap `webhook-align` cases (T28–T30)
+- [ ] 1.12 G-round cases T31–T38: rebind, schema, redirect, bot attribution, create 403, ops allowlist, dispatcher arms
 
 ## Phase 2: `appKind` runtime split (ask 1)
 
@@ -40,7 +45,12 @@ pr: 14324
 - [ ] 3.1 Create `customer-bindings.ts` and `.json` (dogfood `145963795`, empty `gate_a`).
 - [ ] 3.2 Gate the three customer-kind mints, with a debounced Sentry mirror.
 - [ ] 3.3 Install and setup routes return 403 `installation_not_bound` before the write. Connect-page refusal state per the wireframe (`secondaryCta`, a `link` action, server message in the body, apply target `https://soleur.ai/pricing/#apply`). Change the F6a literal to `"soleur-customer"`.
-- [ ] 3.4 `cc-dispatcher` refuses on `InstallationNotBoundError`.
+- [ ] 3.3a The binding check runs first in install and setup. Move the `verifyInstallationOwnership` mint inside its try (G3).
+- [ ] 3.3b `detect-installation` becomes chokepoint 4, with the stored-id fall-through. `repos` and `create` return the typed codes, including `repo_create_unavailable` (G1, G4, G9).
+- [ ] 3.3c `reconnect-notice` / `use-reconnect` rebind through re-setup (G1).
+- [ ] 3.3d Bindings schema: `account_id` required, `installation_id` optional (G6). Neutral uninstall copy.
+- [ ] 3.3e `next.config.ts` redirect (G7). Customer manifest `members: read` plus its parity pin (G2). `cla.yml` allowlist and the `lib/workstream.ts` slug set (G8).
+- [ ] 3.4 Session-start chokepoint on the stored installation id, across every clone-mounting entry and all four dispatcher arms (G5). Record the census in the PR body.
 - [ ] 3.5 `session-sync` and `cron-workspace-sync-health` treat it as a typed skip.
 - [ ] 3.6 `resolveNeedsReconnect` flips for not-bound workspaces (C1).
 
@@ -49,6 +59,7 @@ pr: 14324
 - [ ] 4.1 Extract the `github-webhook-handler.ts` factory. The existing `github-route.test.ts` must pass unmodified.
 - [ ] 4.2 Add the `/api/webhooks/github-customer` route: the binding gate after HMAC and before `createServiceClient()`, and a minimal drop log.
 - [ ] 4.3 Customer event table.
+- [ ] 4.4 Ops-route installation-id allowlist (G11), as its own commit after the verbatim refactor commit (T37).
 
 ## Phase 5: Rotation enrollment (ask 3)
 
