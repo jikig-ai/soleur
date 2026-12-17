@@ -1316,3 +1316,30 @@ Alternatives considered: a member bound derived from census cost times a measure
 heaviest rows moved to `exclude cost:` (rejected, D1: about 9 rows go, including the #13884 incident suite); a
 backfill scheduler ported from test-all (rejected, D2: every token row shares `lock:test-all`, so it would build the
 same chain); a core-derived width (rejected, R2: `--census-check` would become host-dependent).
+
+## Amendment — 2026-12-17 (#14319)
+
+On #14316 the ready lane came back UNMEASURED twice and ABORT once, because `ci-head-verdict.test.sh` (measured
+363 s) can never finish inside the flat 300 s branch-tier bound. This amendment changes how a member's bound is set
+and what the ready path does after the raised-bounds retry. The rulings (T2, T3, T4, T10, T11) and their reasons are in
+`knowledge-base/project/specs/feat-one-shot-14319-cancelled-run-concurrency-locks/decision-challenges.md`; they are
+not restated here.
+
+- **Derived member bounds.** A branch-tier member's bound is
+  `min(COND_TIMEOUT, max(B, ceil(1.5 x measured_s)))`, where `B` is the named default (300 s) and `measured_s` is the
+  member's `measured` row in `scripts/suite-durations.tsv` (ms / 1000, truncated). The lookup is the exact repo path
+  first, then the member's `run_suite` label. `estimate` and `floor` rows are not measurements and are ignored. The
+  lane prints each derived bound on its own `RATCHET_LANE bound` line; the member line is unchanged.
+- **Explicit override (T10).** An explicit `PREPUSH_LANE_MEMBER_TIMEOUT` below `B` wins verbatim, so a test can still
+  force a short bound. At or above `B` it is a floor: the derived bound can raise it, never lower it.
+- **Hint split (T3).** At default bounds the UNMEASURED hint is byte-identical to before. At non-default bounds the
+  lane names no `PREPUSH_LANE_` assignment and points at the verdict block instead. `ready-run-wait.md` step 3 is
+  the only thing that decides the lane outcome; raw `$D/out` lines are diagnostics.
+- **Ready-path retry sequence (T4, T11).** This supersedes "a second UNMEASURED leaves the PR a draft" in the
+  2026-12-11 amendment above. The sequence is now: one retry with raised bounds; then, if that run is also
+  UNMEASURED, a `READY_LANE load-wait:` wait of at most 29 polls x 60 s (1740 s) inside one Monitor until load5 is
+  below the core count; then one load-gated run; then the unchanged stop line
+  `READY_LANE retry spent: leave the PR a draft`. A non-numeric load reading keeps waiting. The load-wait Monitor sits
+  outside the 4-wait cap. Worst case for the ready path is about 5.5 h of wall clock.
+- **Unchanged.** A RED run is never retried. Ready still requires `RATCHET_LANE verdict=PASS`, and the required
+  `test` context stays the only merge gate. `COND_TIMEOUT` stays 900 s.
