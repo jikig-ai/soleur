@@ -2082,6 +2082,8 @@ AFFECTED_TESTS_SCRIPTS_BASTION_BOOT_VERIFY_PATHS=(
   "scripts/lib/bastion-boot-verify.sh"
   "scripts/lib/bearer-curl.sh"
   "scripts/lib/test-affected-paths.sh"
+  "scripts/tunnel-connector-census.sh"
+  "tests/scripts/lib/bastion-host-replace-gate.sh"
   "tests/scripts/test-bastion-boot-verify.sh"
 )
 
@@ -2128,6 +2130,8 @@ AFFECTED_TESTS_SCRIPTS_BASTION_HOST_REPLACE_WORKFLOW_PATHS=(
   "scripts/lib/bastion-boot-verify.sh"
   "scripts/lib/bearer-curl.sh"
   "scripts/lib/test-affected-paths.sh"
+  "scripts/tunnel-connector-census.sh"
+  "tests/scripts/lib/bastion-host-replace-gate.sh"
   "tests/scripts/test-bastion-host-replace-workflow.sh"
 )
 
@@ -2874,6 +2878,15 @@ AFFECTED_PLUGINS_SOLEUR_TEST_FLAG_DETACH_SHARED_TEST_SH_PATHS=(
 AFFECTED_PLUGINS_SOLEUR_TEST_FLIP_UPDATE_EXISTING_OVERRIDE_TEST_SH_PATHS=(
   "plugins/soleur/skills/flag-set-role/scripts/flip.sh"
   "plugins/soleur/test/flip-update-existing-override.test.sh"
+  "scripts/lib/test-affected-paths.sh"
+)
+
+# plugins/soleur/test/flip-credential-broker-org-mirror.test.sh — extracts ORG_MIRROR_FLAGS and the
+# Doppler mirror / read-back helpers out of flip.sh by content at run time, so no derived import edge
+# reaches its subject; declared from the script it names (#13946 D1(i), CTO-3).
+AFFECTED_PLUGINS_SOLEUR_TEST_FLIP_CREDENTIAL_BROKER_ORG_MIRROR_TEST_SH_PATHS=(
+  "plugins/soleur/skills/flag-set-role/scripts/flip.sh"
+  "plugins/soleur/test/flip-credential-broker-org-mirror.test.sh"
   "scripts/lib/test-affected-paths.sh"
 )
 

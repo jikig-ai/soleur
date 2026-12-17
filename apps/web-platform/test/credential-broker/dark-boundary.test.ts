@@ -71,6 +71,9 @@ const SANCTIONED: Record<string, string | readonly string[]> = {
   // and reattach, the landing page) read the broker flag through this one module, one import statement, no type re-export.
   // Nothing in intercept.ts's closure imports it (transport-boundary scans 2 and 4).
   "server/approval/vend-gate.ts": "@/server/credential-broker/flag",
+  // PR-3d1 (#13946, CTO Item 2 2026-12-16, CPO P6-a limb 1): boot-time mirror posture self-check at server.listen,
+  // through the B-1 seam alone (one import statement; zero direct flag/store imports).
+  "server/index.ts": "./credential-broker/b1-seam",
 };
 
 const permitted = (k: string): readonly string[] => {
@@ -223,6 +226,7 @@ describe("the scanner reds on what it must", () => {
       ["server/egress-adapters/iron-proxy-v2/route.ts", ok],
       ["server/egress-adapters/other.ts", ok],
       ["server/cc-dispatcher.ts", ok],
+      ["server/index.ts", "./credential-broker/flag"],
     ] as const) expect(unsanctioned([bad]), bad.join(" -> ")).toEqual([bad]);
   });
   it("a duplicate sanctioned import is a repeated pair (history F-H4: the subset check alone passes it)", () => {

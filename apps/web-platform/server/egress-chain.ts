@@ -115,7 +115,7 @@ export const CHAIN_REFUSED_STAGES = Object.freeze(["b1-refused", "scope-empty", 
 export type ChainRefusedStage = (typeof CHAIN_REFUSED_STAGES)[number];
 
 /** The spawn step a `spawn-failed` happened at: a closed set, logged (never in Sentry) for the Phase 10 rows. */
-type SpawnStep = "root" | "tmpfs" | "certs" | "render" | "hook" | "handshake" | "readiness" | "probe" | "arm";
+type SpawnStep = "chain-cap" | "root" | "tmpfs" | "certs" | "render" | "hook" | "handshake" | "readiness" | "probe" | "arm";
 
 /** Where chain directories live: tmpfs, so the token and keys never reach a disk (R9). */
 export const EGRESS_CHAIN_ROOT = "/dev/shm/soleur-egress-chain";
@@ -156,6 +156,8 @@ const READY_POLL_MS = 50;
 export const FIRST_PROBE_TIMEOUT_MS = 5_000;
 /** Maximum concurrent in-flight hook channel requests per chain (CTO T4, S-F4 / CLO L31(c)). */
 export const MAX_CHANNEL_IN_FLIGHT_REQUESTS = 64;
+/** Maximum concurrent active (`starting` or `live`) brokered egress chains per web-platform process (CTO R16 / CTO-1, #13946 item 8a). */
+export const MAX_CONCURRENT_EGRESS_CHAINS = 4;
 
 // ---------------------------------------------------------------------------------------------------------------------------
 // Injected I/O (CTO devex review: an injected spawn and clock; real processes run only in the measure workflow)
@@ -247,6 +249,8 @@ export interface EgressChainIo {
   /** The hook bundle's path (the constant `<cwd>/infra/egress-hook.mjs`). */
   hookPath(): string;
   nodePath(): string;
+  /** Host-wide concurrent active chain cap (`starting` | `live`), defaulting to `MAX_CONCURRENT_EGRESS_CHAINS`. */
+  maxConcurrentChains: number;
 }
 
 function hookBundlePath(): string {
@@ -303,6 +307,7 @@ const defaultIo = (): EgressChainIo => ({
   revoke: revokeInstallationToken,
   hookPath: hookBundlePath,
   nodePath: () => process.execPath,
+  maxConcurrentChains: MAX_CONCURRENT_EGRESS_CHAINS,
 });
 
 // ---------------------------------------------------------------------------------------------------------------------------
@@ -1252,6 +1257,22 @@ export async function spawnEgressChain(input: EgressChainSpawnInput, ioOverrides
   if (input.repositories.length === 0 || input.tokenRepositoryNames.length === 0) {
     refuseEgressChain(conversationId, "scope-empty");
     return { ok: false, stage: "scope-empty" };
+  }
+
+  // Host-wide concurrent active chain cap (CTO R16 / CTO-1, #13946 item 8a): count starting + live only (after
+  // same-conversation supersede so re-spawning an active conversation reuses its own slot) and refuse synchronously
+  // before registering a starting record in registry.chains, makeChainDir, or io.mint with zero new emitted field names.
+  // Non-finite overrides (NaN / Infinity) fail closed; undefined falls back to MAX_CONCURRENT_EGRESS_CHAINS.
+  const cap = io.maxConcurrentChains ?? MAX_CONCURRENT_EGRESS_CHAINS;
+  let activeCount = 0;
+  for (const r of registry.chains.values()) {
+    if (r.state === "starting" || r.state === "live") activeCount += 1;
+  }
+  if (!Number.isFinite(cap) || activeCount >= cap) {
+    const capStep: SpawnStep = "chain-cap";
+    log.warn({ feature: "egress-chain", op: "spawn-step-failed", session: conversationId, step: capStep }, "egress chain spawn failed");
+    refuseEgressChain(conversationId, "spawn-failed");
+    return { ok: false, stage: "spawn-failed" };
   }
 
   registry.generation += 1;

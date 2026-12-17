@@ -54,11 +54,15 @@ const LIFTED_REFS = [
 const SCRATCH_REFS = [
   "references/non-negotiables.md",
   "references/legal-consent.md",
+  "references/layers/crypto-pqc.md",
 ];
 
 // Soleur-authored layers (post-v2 promotion) — must carry the Soleur
 // attribution header on line 1 and a layer-shape body.
-const SOLEUR_AUTHORED_LAYERS = ["references/legal-consent.md"];
+const SOLEUR_AUTHORED_LAYERS = [
+  "references/legal-consent.md",
+  "references/layers/crypto-pqc.md",
+];
 
 const LEGACY_ARCHIVE = "references/legacy/legal-consent-v1-prose.md";
 
@@ -89,7 +93,7 @@ describe("gdpr-gate skill scaffold (AC1-AC5)", () => {
     }
   });
 
-  test("2 written-from-scratch reference files exist", () => {
+  test("all written-from-scratch reference files exist", () => {
     for (const f of SCRATCH_REFS) {
       expect(existsSync(resolve(SKILL_DIR, f))).toBe(true);
     }
@@ -618,6 +622,35 @@ describe("gdpr-gate Soleur-authored layers (AC-PROMOTE-1)", () => {
     expect(content).toMatch(/Flag when:/);
     expect(content).toMatch(/Fix pattern:/);
     expect(content).toMatch(/Regulation:/);
+  });
+
+  test("crypto-pqc.md is layer-shaped (PQC-01..PQC-03, freshness stamp, per-check template fields, strictly non-Critical)", () => {
+    const content = readFileSync(
+      resolve(SKILL_DIR, "references/layers/crypto-pqc.md"),
+      "utf8",
+    );
+    const lines = content.split("\n");
+    expect(lines[1]).toMatch(/^<!-- last-verified: \d{4}-\d{2}-\d{2} -->$/);
+    expect(content).toContain("## When This Layer Loads");
+    // Exact check severities anchored to end-of-line: PQC-01 Important, PQC-02 Suggestion, PQC-03 Important.
+    const sections = content.split(/(?=^## PQC-\d+:)/m).slice(1);
+    expect(sections.length).toBe(3);
+    const expectedIds = ["PQC-01", "PQC-02", "PQC-03"];
+    const expectedSeverities = ["Important", "Suggestion", "Important"];
+    sections.forEach((sec, idx) => {
+      expect(sec.startsWith(`## ${expectedIds[idx]}:`)).toBe(true);
+      const sevMatch = sec.match(/^\*\*Severity:\*\*\s+(\S[^\n]*)$/m);
+      expect(sevMatch?.[1]?.trim()).toBe(expectedSeverities[idx]);
+      for (const field of [
+        "What to grep:",
+        "Flag when:",
+        "Why it matters:",
+        "Fix pattern:",
+        "Regulation:",
+      ]) {
+        expect(sec).toContain(field);
+      }
+    });
   });
 });
 

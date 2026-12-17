@@ -32,8 +32,9 @@
  * exception), nothing for a fallen-back read at mirror 0 (the Flagsmith reader already warns, or no Flagsmith is configured,
  * the normal deploy without it). Tags `mirror` and `subreason`; `extra.flagsmith_configured`.
  *
- * Exports beyond those above (review fr2 AR2-1): `reportBrokerFlagUnreadable` (its one caller is `resolveBrokerPosture`; its
- * rows drive it through the posture), `readBrokerFlagForDispatch` (the dispatcher's cold-dispatch flag leg; a throw is a failed read),
+ * Exports beyond those above (review fr2 AR2-1): `reportBrokerFlagUnreadable` (called by `resolveBrokerPosture` and
+ * `verifyBrokerMirrorBootPosture`), `verifyBrokerMirrorBootPosture` (CPO P6-a / CTO-2 limb 1 boot-time mirror check),
+ * `readBrokerFlagForDispatch` (the dispatcher's cold-dispatch flag leg; a throw is a failed read),
  * `brokerSpawnInput` (the pure spawn input `startBrokerChain` passes, exported for its identity pin), `B1_REFUSAL_CONDITIONS`
  * and `PRE_SPAWN_STEPS` (closed sets), the re-exported `BROKER_LIVE_PROMPT_ADDENDUM`, and `__sessionScopeOrRefuseForTests`:
  * a test seam only; it records the scope-empty tombstone and can dispose a live chain as `superseded`; its one production
@@ -179,6 +180,28 @@ export function reportBrokerFlagUnreadable(subreason: "read-failed" | "fell-back
     else mirrorWarnWithDebounce(null, ctx, FLAG_UNREADABLE_DEBOUNCE_KEY, errorClass);
   } catch {
     // A reporter fault never changes the posture.
+  }
+}
+
+/**
+ * CPO P6-a / CTO-2 limb (1) (#13946): boot-time mirror posture self-check.
+ * Fires `reportBrokerFlagUnreadable("fell-back", true)` when the broker env mirror is on and no Flagsmith client is
+ * configured (or its check throws), so a misconfigured container pages via `egress-chain-flag-unreadable` immediately
+ * at boot without affecting `/health` or non-broker routes. Silent no-op when the mirror is off or Flagsmith is
+ * configured. Never throws.
+ */
+export function verifyBrokerMirrorBootPosture(): void {
+  try {
+    if (!credentialBrokerMirrorOn()) return;
+    let configured = false;
+    try {
+      configured = flagsmithClientConfigured();
+    } catch {
+      configured = false;
+    }
+    if (!configured) reportBrokerFlagUnreadable("fell-back", true);
+  } catch {
+    // Report-only boot check; never crashes server startup.
   }
 }
 

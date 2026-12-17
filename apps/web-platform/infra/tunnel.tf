@@ -299,10 +299,8 @@ resource "cloudflare_zero_trust_access_application" "ssh" {
   # session token is exfiltrated mid-run.
   session_duration = "15m"
 
-  # ci-ssh-key-root/access.tf holds a second policy (precedence 2) on this application, by a committed id literal that
-  # its plan compares against the live application. A replace would delete that policy with it, so this application is
-  # never destroyed by an apply (CTO V1, #13786). A zone move removes this guard and updates that literal in the same
-  # reviewed diff; M4 moves the application into that root or keeps this guard.
+  # Protect the ssh.soleur.ai Access application from accidental Terraform destroy/replace
+  # (CTO V1, #13786; retained after Track B ci-ssh-key-root decommission, 2026-12-16).
   lifecycle {
     prevent_destroy = true
   }
@@ -457,9 +455,7 @@ resource "doppler_secret" "registry_push_access_token_secret" {
 # filtering). Three tokens exist: `github-actions-deploy` (webhook),
 # `github-actions-ci-ssh` (CI runner SSH bridge, #4177), and
 # `github-actions-registry-push` (CI registry push, #6122); the alert body
-# names the specific token. From the first apply of ci-ssh-key-root (#13786)
-# a fourth, `github-actions-ci-ssh-key-root`, is covered too (comment only:
-# the description string stays, so no in-place update).
+# names the specific token.
 resource "cloudflare_notification_policy" "service_token_expiry" {
   account_id  = var.cf_account_id
   name        = "CF Access service token expiring"
