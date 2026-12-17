@@ -2236,25 +2236,31 @@ class FactoryRunWorkflow {
         }
       }
       if (tombstone === "erased") {
+        const status = await this.commitTerminalOutcome(params, "cancelled", "tenant_erased");
+        if (status === "cancelled") {
+          this.telemetry.emit({
+            event: "workflow_tenant_erased_cancelled",
+            level: "warning",
+            reason: "tenant_erased",
+            surface: "workflow",
+            runId: params.runId
+          });
+        }
+        return status;
+      }
+      const status = await this.commitTerminalOutcome(params, "failed", "dispatch_runner_erased_unconfirmed", {
+        skipTombstoneRecheck: tombstone !== "not_erased"
+      });
+      if (status === "failed") {
         this.telemetry.emit({
-          event: "workflow_tenant_erased_cancelled",
-          level: "warning",
-          reason: "tenant_erased",
+          event: "dispatch_runner_erased_unconfirmed",
+          level: "error",
+          reason: `tombstone_${tombstone}`,
           surface: "workflow",
           runId: params.runId
         });
-        return this.commitTerminalOutcome(params, "cancelled", "tenant_erased");
       }
-      this.telemetry.emit({
-        event: "dispatch_runner_erased_unconfirmed",
-        level: "error",
-        reason: `tombstone_${tombstone}`,
-        surface: "workflow",
-        runId: params.runId
-      });
-      return this.commitTerminalOutcome(params, "failed", "dispatch_runner_erased_unconfirmed", {
-        skipTombstoneRecheck: true
-      });
+      return status;
     });
   }
   async run(params, step) {
@@ -4274,7 +4280,7 @@ function resolveRunnerCredentials(env) {
         continue;
       if (typeof other.value !== "string" || other.value.length === 0)
         continue;
-      if (other.value === runner.value || other.value.trim() === runner.value.trim()) {
+      if (other.value.trim() === runner.value) {
         throw new GuardRefusalError("runner_credentials_reused", 503, `${runner.name} must not reuse the value of ${other.name}`, { collidingVarA: runner.name, collidingVarB: other.name });
       }
     }

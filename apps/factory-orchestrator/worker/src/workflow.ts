@@ -369,8 +369,10 @@ export type DispatchOutcome =
   | { readonly kind: "retryable_upstream"; readonly status: 429 | 502 | 503 }
   | { readonly kind: "reconcile_by_op_key"; readonly status: 504 | 524 | 0; readonly reason: string }
   | { readonly kind: "transport_or_redirect_error"; readonly reason: string }
-  // Worker-side tombstone confirmed the erasure before dispatch (also the replay shape of
-  // step results saved before `runner_claimed_tenant_erased` existed).
+  // Produced only by the Worker's own `isTenantErased` pre-check (dispatch and redispatch).
+  // Saved step results of this kind replay as cancelled without re-reading, because their
+  // producer had already confirmed the tombstone; before this PR no runner 410 mapped to this
+  // kind and hetzner_tunnel was never deployed (CLO ruling D3, 2026-12-17).
   | { readonly kind: "tenant_erased"; readonly status: 410 }
   // The runner's unsigned 410 body claims an erasure; the Workflow cancels only when the
   // Worker's own tombstone confirms it (DI-1), otherwise it fails as unconfirmed.
@@ -684,8 +686,8 @@ export class FactoryRunWorkflow {
     terminationReason?: string,
     options: { readonly skipTombstoneRecheck?: boolean } = {},
   ): Promise<"succeeded" | "timed_out" | "failed" | "cancelled"> {
-    // `skipTombstoneRecheck`: the caller already read the tombstone inside this same step
-    // (DI-1 unconfirmed commit), so a re-read neither repeats a failed read nor flips it.
+    // `skipTombstoneRecheck`: the caller's own tombstone read in this same step failed or had
+    // no dependency (DI-1 unconfirmed commit), so a re-read must neither repeat nor flip it.
     const tombstone = options.skipTombstoneRecheck === true ? undefined : this.isTenantErased;
     const current = await this.runRepo.getRun(params.runId);
     if (current === null) {
@@ -782,6 +784,10 @@ export class FactoryRunWorkflow {
    * read, or no tombstone dependency commits `failed` / `dispatch_runner_erased_unconfirmed`
    * (no retry, no deletion). The tombstone read happens inside the commit step, so a
    * replay reuses the saved status instead of re-reading.
+   *
+   * A thrown tombstone read commits unconfirmed without step retry by design: the outcome
+   * asserts no erasure and has no side effect, and a confirmed erasure cascades the run row;
+   * contrast the dispatch pre-check, which guards a not-yet-made dispatch (CLO ruling D1).
    */
   private async commitRunnerClaimedErasure(
     params: FactoryRunParams,
@@ -797,26 +803,38 @@ export class FactoryRunWorkflow {
           tombstone = "error";
         }
       }
+      // Events are emitted only after the commit returns (CTO ruling F1): a step attempt
+      // retries only when it throws, and a throwing attempt emits nothing, so one commit
+      // yields one event that matches what was committed.
       if (tombstone === "erased") {
+        const status = await this.commitTerminalOutcome(params, "cancelled", "tenant_erased");
+        if (status === "cancelled") {
+          this.telemetry.emit({
+            event: "workflow_tenant_erased_cancelled",
+            level: "warning",
+            reason: "tenant_erased",
+            surface: "workflow",
+            runId: params.runId,
+          });
+        }
+        return status;
+      }
+      // `not_erased` re-checks at commit (CTO ruling F2): an erasure landing between the two
+      // reads commits cancelled (and `commitTerminalOutcome` emits that event). `error` and
+      // `unavailable` skip the re-read so a second read can neither repeat nor flip them.
+      const status = await this.commitTerminalOutcome(params, "failed", "dispatch_runner_erased_unconfirmed", {
+        skipTombstoneRecheck: tombstone !== "not_erased",
+      });
+      if (status === "failed") {
         this.telemetry.emit({
-          event: "workflow_tenant_erased_cancelled",
-          level: "warning",
-          reason: "tenant_erased",
+          event: "dispatch_runner_erased_unconfirmed",
+          level: "error",
+          reason: `tombstone_${tombstone}`,
           surface: "workflow",
           runId: params.runId,
         });
-        return this.commitTerminalOutcome(params, "cancelled", "tenant_erased");
       }
-      this.telemetry.emit({
-        event: "dispatch_runner_erased_unconfirmed",
-        level: "error",
-        reason: `tombstone_${tombstone}`,
-        surface: "workflow",
-        runId: params.runId,
-      });
-      return this.commitTerminalOutcome(params, "failed", "dispatch_runner_erased_unconfirmed", {
-        skipTombstoneRecheck: true,
-      });
+      return status;
     });
   }
 

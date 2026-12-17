@@ -4,7 +4,7 @@ import { describe, expect, test } from "bun:test";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { GuardRefusalError, isRecord, type RunState } from "../src/contracts.ts";
+import { GuardRefusalError, isRecord, readBoundedResponseText, type RunState } from "../src/contracts.ts";
 import {
   CloudflareOrchestratorFactory,
   DISPATCH_ERROR_BODY_CAP_BYTES,
@@ -1138,20 +1138,33 @@ describe("Guard 3: runner dispatch 410 classification", () => {
    * - `clear`: `isTenantErased` resolves false;
    * - `erased`: `isTenantErased` resolves true (erasure landed during the dispatch);
    * - `throws`: `isTenantErased` rejects (tombstone read outage);
-   * - `absent`: no `isTenantErased` dependency is wired at all.
+   * - `absent`: no `isTenantErased` dependency is wired at all;
+   * - `flips`: the first post-response read resolves false, every later read true (erasure
+   *   lands between the commit step's read and the commit's re-check).
    */
-  type G3Tombstone = "clear" | "erased" | "throws" | "absent";
+  type G3Tombstone = "clear" | "erased" | "throws" | "absent" | "flips";
+
+  interface G3Options {
+    /** The run row reads as missing once every scripted response has been served (Art. 17 cascade). */
+    readonly rowMissing?: boolean;
+    /** Caller-held sink, so events stay observable when `run` throws. */
+    readonly telemetry?: InMemoryTelemetrySink;
+  }
 
   /**
    * Runs FactoryRunWorkflow with the tombstone stubbed per `tombstone`. `responses` are
    * served in order to every tunnel request (dispatch, reconcile, redispatch); the
    * reconciler is the real bridge.
    */
-  async function runG3(responses: ReadonlyArray<Responder>, tombstone: G3Tombstone = "clear") {
+  async function runG3(
+    responses: ReadonlyArray<Responder>,
+    tombstone: G3Tombstone = "clear",
+    options: G3Options = {},
+  ) {
     const clock = new FakeClock();
     const runtime = new FakeWorkflowRuntime(clock);
     const runRepo = new InMemoryRunStateRepository();
-    const telemetry = new InMemoryTelemetrySink();
+    const telemetry = options.telemetry ?? new InMemoryTelemetrySink();
     await runRepo.createRun(makeBaseRun(clock, { runId: G3_RUN_ID }));
     await runtime.create({ id: G3_RUN_ID, params: G3_PARAMS, jurisdiction: "eu" });
 
@@ -1177,19 +1190,25 @@ describe("Guard 3: runner dispatch 410 classification", () => {
       nowMs: () => clock.nowMs(),
     });
     let tenantChecks = 0;
+    let postResponseReads = 0;
     const isTenantErased = async (): Promise<boolean> => {
       tenantChecks += 1;
       if (paths.length < responses.length) return false;
+      postResponseReads += 1;
       if (tombstone === "throws") throw new Error("synthetic tombstone read outage");
+      if (tombstone === "flips") return postResponseReads > 1;
       return tombstone === "erased";
     };
+    const repoPort: InMemoryRunStateRepository = Object.create(runRepo);
+    repoPort.getRun = async (runId: string) =>
+      options.rowMissing === true && paths.length >= responses.length ? null : runRepo.getRun(runId);
     const wf = new FactoryRunWorkflow({
       tunnelFetcher: fetcher,
       dispatchUrl: G3_DISPATCH_URL,
       accessClientId: G3_CREDENTIALS.accessClientId,
       accessClientSecret: G3_CREDENTIALS.accessClientSecret,
       hmacSecret: G3_CREDENTIALS.hmacSecret,
-      runRepo,
+      runRepo: repoPort,
       telemetry,
       ...(bridge.reconciler !== undefined ? { reconciler: bridge.reconciler } : {}),
       ...(tombstone !== "absent" ? { isTenantErased } : {}),
@@ -1242,7 +1261,8 @@ describe("Guard 3: runner dispatch 410 classification", () => {
 
   test("Test 9: first dispatch 410 {code:tenant_erased} + Worker tombstone erased -> cancelled / tenant_erased after 1 fetch", async () => {
     const { result, persisted, telemetry, paths, tenantChecks } = await runG3([res410(ERASED_BODY)], "erased");
-    expect(tenantChecks()).toBeGreaterThanOrEqual(2);
+    // Exactly one pre-dispatch check and one commit-step read: the cancelled commit never re-reads.
+    expect(tenantChecks()).toBe(2);
     expect(result.status).toBe("cancelled");
     expect(result.dispatchOutcome).toEqual({ kind: "runner_claimed_tenant_erased", status: 410 });
     expect(persisted?.status).toBe("cancelled");
@@ -1273,6 +1293,9 @@ describe("Guard 3: runner dispatch 410 classification", () => {
       const run = await runG3([res410(ERASED_BODY)], tombstone);
       expectRunnerErasureUnconfirmed(run, reason);
       expect(run.paths).toEqual(["/v1/dispatch"]);
+      // Pre-check + commit-step read, plus the commit's re-check only for `not_erased` (CTO F2);
+      // `error` and `unavailable` never re-read.
+      expect(run.tenantChecks()).toBe(tombstone === "clear" ? 3 : tombstone === "throws" ? 2 : 0);
     });
 
     test(`DI-1: redispatch 410 {code:tenant_erased} + tombstone ${tombstone} -> failed / dispatch_runner_erased_unconfirmed, no retry`, async () => {
@@ -1479,6 +1502,117 @@ describe("Guard 3: runner dispatch 410 classification", () => {
       runId: G3_RUN_ID,
       extra: { status: 410 },
     });
+  });
+
+  // FR1-1: every redispatch failure kind ends failed with its own reason, never waits for a callback.
+  const resStatus = (status: number, body: string | null = null): Responder => () =>
+    new Response(body, { status, headers: { "content-type": "application/json" } });
+  const resThrows: Responder = () => {
+    throw new TypeError("synthetic redirect refusal");
+  };
+  for (const [label, responder, kind] of [
+    ["200", resStatus(200, "{}"), "unexpected_sync_200"],
+    ["401", resStatus(401), "auth_rejected"],
+    ["403", resStatus(403), "access_or_waf_blocked"],
+    ["409 stale_execution_epoch", resStatus(409, JSON.stringify({ code: "stale_execution_epoch" })), "stale_epoch_rejected"],
+    ["503", resStatus(503), "retryable_upstream"],
+    ["transport error", resThrows, "transport_or_redirect_error"],
+  ] as const) {
+    test(`FR1-1: redispatch ${label} -> failed / redispatch_${kind}, one dispatch_failed event without extra`, async () => {
+      const { result, persisted, telemetry, paths } = await runG3([res524, resNotFound, responder]);
+      expect(result.status).toBe("failed");
+      expect(result.dispatchOutcome?.kind).toBe(kind);
+      expect(persisted?.status).toBe("failed");
+      expect(persisted?.terminationReason).toBe(`redispatch_${kind}`);
+      expect(paths).toEqual(["/v1/dispatch", "/v1/reconcile", "/v1/dispatch"]);
+      const failed = telemetry.events.filter((e) => e.event === "dispatch_failed");
+      expect(failed).toEqual([
+        { event: "dispatch_failed", level: "error", reason: `redispatch_${kind}`, surface: "workflow", runId: G3_RUN_ID },
+      ]);
+    });
+  }
+
+  test("CTO F2: tombstone not erased at the commit-step read but erased at the commit re-check -> cancelled / tenant_erased, no unconfirmed event", async () => {
+    const { result, persisted, telemetry, tenantChecks } = await runG3([res410(ERASED_BODY)], "flips");
+    expect(result.status).toBe("cancelled");
+    expect(persisted?.status).toBe("cancelled");
+    expect(persisted?.terminationReason).toBe("tenant_erased");
+    expect(tenantChecks()).toBe(3);
+    expect(telemetry.events.filter((e) => e.event === "workflow_tenant_erased_cancelled").length).toBe(1);
+    expect(telemetry.events.filter((e) => e.event === "dispatch_runner_erased_unconfirmed").length).toBe(0);
+  });
+
+  test("DI NEW-1: runner erasure claim with the run row already deleted and tombstone erased -> cancelled, one cancelled event", async () => {
+    const { result, telemetry } = await runG3([res410(ERASED_BODY)], "erased", { rowMissing: true });
+    expect(result.status).toBe("cancelled");
+    expect(telemetry.events.filter((e) => e.event === "workflow_tenant_erased_cancelled").length).toBe(1);
+    expect(telemetry.events.filter((e) => e.event === "run_state_missing").length).toBe(0);
+    expect(telemetry.events.filter((e) => e.event === "dispatch_runner_erased_unconfirmed").length).toBe(0);
+  });
+
+  test("DI NEW-1: runner erasure claim with the run row missing and tombstone clear -> throws run_state_missing, never cancelled or unconfirmed", async () => {
+    const telemetry = new InMemoryTelemetrySink();
+    await expect(runG3([res410(ERASED_BODY)], "clear", { rowMissing: true, telemetry })).rejects.toThrow(
+      /missing run/,
+    );
+    expect(telemetry.events.filter((e) => e.event === "run_state_missing").length).toBe(1);
+    expect(telemetry.events.filter((e) => e.event === "workflow_tenant_erased_cancelled").length).toBe(0);
+    expect(telemetry.events.filter((e) => e.event === "dispatch_runner_erased_unconfirmed").length).toBe(0);
+  });
+
+  test("FR1-3 replay: saved runner_claimed_tenant_erased dispatch result and saved commit -> no tombstone read, no event", async () => {
+    const clock = new FakeClock();
+    const runRepo = new InMemoryRunStateRepository();
+    const telemetry = new InMemoryTelemetrySink();
+    await runRepo.createRun(makeBaseRun(clock, { runId: G3_RUN_ID }));
+    let tombstoneReads = 0;
+    const wf = new FactoryRunWorkflow({
+      tunnelFetcher: {
+        async fetch(): Promise<Response> {
+          throw new Error("replay must not reach the tunnel");
+        },
+      },
+      dispatchUrl: G3_DISPATCH_URL,
+      accessClientId: G3_CREDENTIALS.accessClientId,
+      accessClientSecret: G3_CREDENTIALS.accessClientSecret,
+      hmacSecret: G3_CREDENTIALS.hmacSecret,
+      runRepo,
+      telemetry,
+      isTenantErased: async () => {
+        tombstoneReads += 1;
+        throw new Error("replay must not re-read the tombstone");
+      },
+      nowMs: () => clock.nowMs(),
+    });
+    const saved = new Map<string, unknown>([
+      ["dispatch-stage", { kind: "runner_claimed_tenant_erased", status: 410 }],
+      ["commit-run-outcome", "failed"],
+    ]);
+    const result = await wf.run(G3_PARAMS, {
+      async do<T>(name: string, fn: () => Promise<T>): Promise<T> {
+        return saved.has(name) ? (structuredClone(saved.get(name)) as T) : fn();
+      },
+      async waitForEvent(): Promise<never> {
+        throw new Error("replay must not wait");
+      },
+    });
+    expect(result.status).toBe("failed");
+    expect(tombstoneReads).toBe(0);
+    expect(telemetry.events).toEqual([]);
+  });
+
+  test("PERF-2: readBoundedResponseText stops an endless stream within cap/chunk + 1 reads", async () => {
+    const CHUNK = 16 * 1024;
+    let pulls = 0;
+    const endless = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        pulls += 1;
+        controller.enqueue(new Uint8Array(CHUNK));
+      },
+    });
+    const out = await readBoundedResponseText(new Response(endless), 65_536);
+    expect(out).toEqual({ ok: false, reason: "response_too_large" });
+    expect(pulls).toBeLessThanOrEqual(65_536 / CHUNK + 2);
   });
 
   const DEEP_NESTED = `${'{"code":'.repeat(2000)}"tenant_erased"${"}".repeat(2000)}`;

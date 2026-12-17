@@ -567,7 +567,7 @@ the `#14326` runner is to test against the same fixture (PLANNED, `#14326`).
 A dispatch `410` whose bounded JSON body carries `code: "tenant_erased"` ends the run `cancelled` / `tenant_erased`
 only when the Worker's own tombstone (`isTenantErased`) confirms the erasure; when the Worker tombstone does not
 confirm, the run ends `failed` with reason `dispatch_runner_erased_unconfirmed` and emits the distinct telemetry event
-`dispatch_runner_erased_unconfirmed`. Any other `410` ends `failed`. Runner obligations owned by `#14326`: on a
+`dispatch_runner_erased_unconfirmed`. Any other `410` ends `failed`, unless the Worker's own tombstone confirms the erasure at commit, in which case `commitTerminalOutcome` commits `cancelled` / `tenant_erased`. Runner obligations owned by `#14326`: on a
 callback `410` or any rejection for a run the Worker holds terminal, abort the stage, delete the `opKey` workspace and
 never retry; write the Worker R2 tombstone before invoking the runner purge; keep a runner-side erasure source of truth;
 never accept, after a restart, a request accepted before it within the nonce window.

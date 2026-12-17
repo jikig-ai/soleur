@@ -539,6 +539,15 @@ None. Checked the 106 open `code-review` issues for `factory-orchestrator`, `ADR
 CPO sign-off obtained at plan time (conditions folded into the Acceptance Criteria).
 `soleur:engineering:review:user-impact-reviewer` runs at review time.
 
+> **Addendum — 2026-12-17 (review, CLO rulings DI-1/UI-2 and UI-1):** two failure modes added after plan time.
+> (1) **False erasure record:** an unsigned runner `410` `{code:"tenant_erased"}` could have cancelled a run as erased when
+> no erasure happened. Mitigation: the run cancels only when the Worker's own tombstone confirms; otherwise it commits
+> `failed` / `dispatch_runner_erased_unconfirmed` with an error-level event that runbook gate row (viii) routes to a
+> person. The plan text above that says a runner 410 ends `cancelled` / `tenant_erased` at warning level is superseded.
+> (2) **Customer repository on the unqualified staging runner:** a customer tenant dispatched while PA-42 is NOT LIVE.
+> Mitigation: runbook §2.3 tenant admission precondition and gate row (ix) (#14327) admit synthetic `tenant-staging-*`
+> tenants only until PA-42 is LIVE and the production-authorization PR merges.
+
 ## Observability
 
 ```yaml

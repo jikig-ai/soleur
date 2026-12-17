@@ -266,9 +266,10 @@ function resolveRunnerCredentials(env: RunnerBridgeEnvLike): RunnerCredentials {
       if (other.name === runner.name) continue;
       // Unbound or empty entries are skipped, never a collision.
       if (typeof other.value !== "string" || other.value.length === 0) continue;
-      // Exact and trimmed compares (SEC-1): a whitespace-padded copy is still reuse. The
-      // trim is compare-only; the credentials returned and sent stay verbatim.
-      if (other.value === runner.value || other.value.trim() === runner.value.trim()) {
+      // Trimmed compare (SEC-1): a whitespace-padded copy is still reuse. Runner values are
+      // already equal to their own `.trim()` (requireRunnerCredential), so trimming `other`
+      // covers the exact compare too. The trim is compare-only; nothing sent is trimmed.
+      if (other.value.trim() === runner.value) {
         throw new GuardRefusalError(
           "runner_credentials_reused",
           503,

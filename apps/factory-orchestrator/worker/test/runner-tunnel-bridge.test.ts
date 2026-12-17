@@ -577,7 +577,7 @@ describe("Guard 1: runner credential isolation in resolveRunnerBridgeConfig", ()
     });
   }
 
-  test("SEC-1: the trimmed reuse compare never trims the credentials that are sent", () => {
+  test("SEC-1: a padded non-colliding Worker secret is not reuse, and the runner credentials are returned verbatim", () => {
     const cfg = resolve(hetznerEnv({ CALLBACK_HMAC_SECRET: ` ${CALLBACK_HMAC} ` }));
     expect(cfg.credentials).toEqual(RUNNER_CREDENTIALS);
     expect(cfg.credentials.accessClientSecret).toBe(RUNNER_ACCESS_SECRET);
@@ -811,6 +811,44 @@ describe("S2: runner credential and URL chokepoint source scan", () => {
       .filter((f) => f.rel !== BRIDGE_FILE)
       .flatMap((f) => [...f.code.matchAll(RUNNER_ENV_ACCESS_RE)].map((m) => `${f.rel}: ${m[0]}`));
     expect(offenders).toEqual([]);
+  });
+
+  test("no non-bridge module names a runner binding outside the CfRuntimeEnv field declarations", () => {
+    // Catches every spelling the property-access scan above cannot: destructuring
+    // (`const { FACTORY_RUNNER_X: v } = env`), `Reflect.get(env, "FACTORY_RUNNER_X")`, a const
+    // key, or a `startsWith("FACTORY_RUNNER_")` prefix scan. The only sanctioned occurrences are
+    // the optional field declarations on CfRuntimeEnv in cf-runtime.ts.
+    const BARE_TOKEN_RE = /\bFACTORY_RUNNER_[A-Z0-9_]*/g;
+    const DECLARATION_RE = /^\s*readonly (FACTORY_RUNNER_[A-Z0-9_]+)\?: string;$/;
+    const files = srcFiles().filter((f) => f.rel !== BRIDGE_FILE);
+    const tokens: string[] = [];
+    const declarations: string[] = [];
+    for (const f of files) {
+      f.code.split("\n").forEach((line, idx) => {
+        const declared = f.rel === "cf-runtime.ts" ? DECLARATION_RE.exec(line) : null;
+        if (declared !== null) {
+          declarations.push(declared[1]!);
+          return;
+        }
+        for (const m of line.matchAll(BARE_TOKEN_RE)) tokens.push(`${f.rel}:${idx + 1}: ${m[0]}`);
+      });
+    }
+    expect(tokens).toEqual([]);
+    // Totality: the declarations are exactly the bridge's runner bindings (URLs + credentials).
+    expect(declarations.sort()).toEqual(
+      [
+        "FACTORY_RUNNER_ACCESS_CLIENT_ID",
+        "FACTORY_RUNNER_ACCESS_CLIENT_SECRET",
+        "FACTORY_RUNNER_DISPATCH_HMAC_SECRET",
+        "FACTORY_RUNNER_RECONCILE_URL",
+        "FACTORY_RUNNER_TUNNEL_URL",
+      ].sort(),
+    );
+    // An exported binding list would let another module read `env[list[i]]` with no token at all.
+    const listUsers = files.flatMap((f) =>
+      countMatches(f.code, /\bRUNNER_CREDENTIAL_(?:REUSE_)?BINDINGS\b/g) > 0 ? [f.rel] : [],
+    );
+    expect(listUsers).toEqual([]);
   });
 
   test("runner dispatch/reconcile URLs and credentials reach FactoryRunWorkflow only via resolveRunnerBridgeConfig", () => {
