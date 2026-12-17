@@ -148,7 +148,8 @@ test("scenario replay: only SQLSTATE 40P01, at most three whole calls, and no sh
  * ignores the function declaration, and treats a call as wrapped only when it is the arrow body
  * withScenarioReplay(() => scenario(, with any whitespace.
  * Residuals, deliberate spellings this scan does not judge: a call built by concatenation; a comment between
- * scenario and the parenthesis; an identifier that only ends in function or withScenarioReplay.
+ * scenario and the parenthesis; an identifier that only ends in function. A name that only ends in
+ * withScenarioReplay is still counted as the wrap.
  * TypeScript does not enforce the wrap, and this file is the artifact the scan reads.
  */
 function classifyScenarioCalls(src: string): { wrapped: number; bare: number } {
