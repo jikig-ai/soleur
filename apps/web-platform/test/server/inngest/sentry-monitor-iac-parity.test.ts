@@ -995,7 +995,8 @@ describe("scheduled-keyward-host-watch monitor (keyward B-2, #13890)", () => {
 // Credential Broker PR-3d3b Part 1 (#13946, #11637): scheduled-egress-injector-watch.yml.
 // Pins the Obligations 9 & 11 read-only watcher's Sentry cron monitor: slug,
 // exact crontab parity, measured daily lateness margin, schedule-only terminal
-// heartbeat job reading `needs.watch.result`, and the two-PR unrouted state.
+// heartbeat job reading `needs.watch.result`, and its routing into cron-monitor-failure
+// after PR 1's first apply (PR-3d remainder PR 2).
 // ---------------------------------------------------------------------------
 describe("scheduled-egress-injector-watch monitor (PR-3d3b Part 1, #13946)", () => {
   const SLUG = "scheduled-egress-injector-watch";
@@ -1049,12 +1050,20 @@ describe("scheduled-egress-injector-watch monitor (PR-3d3b Part 1, #13946)", () 
     expect(job.if).toBe("always() && github.event_name == 'schedule'");
   });
 
-  it("is unrouted until its first apply (two-PR rule): an unrouted-map entry, not a monitor_ids element", () => {
+  it("is routed after its first apply (two-PR rule, PR 2): one monitor_ids element, no unrouted-map entry", () => {
     const alerts = readFileSync(
       resolve(__dirname, "../../../infra/sentry/cron-monitor-alerts.tf"),
       "utf-8",
     );
-    expect(alerts).toMatch(new RegExp(`^\\s*${LABEL}\\s*=\\s*"route after first apply \\(#\\d+\\)"\\s*$`, "m"));
-    expect(alerts).not.toMatch(new RegExp(`sentry_cron_monitor\\.${LABEL}\\.id`));
+    const ids = alerts.match(/^\s*monitor_ids\s*=\s*\[([\s\S]*?)^\s*\]/m);
+    expect(ids, "sentry_alert.cron_monitor_failure monitor_ids block missing").not.toBeNull();
+    const idsBody = ids![1];
+    expect(idsBody).toMatch(/sentry_cron_monitor\.\w+\.id,/);
+    const routed = idsBody.split("\n").filter((l) => l.trim() === `sentry_cron_monitor.${LABEL}.id,`);
+    expect(routed).toHaveLength(1);
+    const unrouted = alerts.match(/^\s*cron_monitor_alert_unrouted\s*=\s*\{([\s\S]*?)^\s*\}/m);
+    expect(unrouted, "local.cron_monitor_alert_unrouted block missing").not.toBeNull();
+    expect(unrouted![1]).toMatch(/route after first apply/);
+    expect(unrouted![1]).not.toMatch(new RegExp(`^\\s*${LABEL}\\s*=`, "m"));
   });
 });
