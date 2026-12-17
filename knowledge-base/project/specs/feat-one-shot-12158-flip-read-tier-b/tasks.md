@@ -22,27 +22,30 @@ happens only on the owner's go.
 ## 2. Failing tests first
 
 - 2.1 Loader suite `.github/actions/infra-credentials/infra-credentials.test.sh`:
-  - 2.1.1 Rows `ifr.0`–`ifr.7`:
-    - input validation
-    - not opted in
-    - stem and case
-    - skip-set parity
-    - opted in and delivered
-    - absent
-    - legacy arm
-    - alias
-  - 2.1.2 State-field rows on all three notice lines: `absent`, `withheld`, `delivered`.
+  - 2.1.1 Rows `ifr.0`–`ifr.8` (fixture requirements per the plan's Phase 1 item 1):
+    - input validation via a new `ifr_refuse_input`
+    - not opted in (with a `DOPPLER_` control key so the notice is present)
+    - stem and case (including `_NEXT` with the canonical key absent)
+    - skip-set parity as behaviour across both arms, not a text pin
+    - opted in and delivered (mask before the write); `ifr.4b` malformed value refused
+    - absent (no fixture project key names written)
+    - legacy arm; `ifr.6b` narrow deploy-channel arm
+    - alias with the stem-wide reference set; `ifr.7b` split-stem copy
+    - `ifr.8` environ tripwire (`doppler_cli_env_refused`)
+  - 2.1.2 State-field rows: computed on the `tier_b` notice, fixed `withheld` on the deploy-channel notice and the legacy warning.
   - 2.1.3 Pin that the opt-in env var is not `DOPPLER_`-prefixed.
   - 2.1.4 Raise `MIN_ASSERTIONS` with dated provenance.
 - 2.2 Census `tests/scripts/test-infra-privileged-tier-census.sh`:
   - 2.2.1 `IFR_OPTIN_EXPECTED` (empty); add the key to `G8_OPTIN_KEYS` and the map to `g8b_want`.
-  - 2.2.2 G6c widening: an infra-privileged literal/address pair, two RED mutants and one must-PASS. Check whether `tf_root_files` covers `*.tf.json` and record the answer.
+  - 2.2.2 G6c widening: an infra-privileged literal/address pair with its own `G6c-ifp:` row prefix; Guard 4 rows 1-5 (four RED, one must-PASS). `.tf.json` is covered by the existing G6c3 sibling.
+  - 2.2.4 Census-code mutants: dropping the key from `G8_OPTIN_KEYS` or the map from `g8b_want` reddens; quoted `"true"`/`'true'` opt-ins redden.
   - 2.2.3 `CENSUS_ROWS`, `MUTANT_FLOOR` and `FLOOR` set to their exact measured values, each with provenance.
 - 2.3 Relay test `apps/web-platform/infra/scripts/relay-inngest-flip-read-token.test.sh`:
-  - D1 seed-order check (all three parts), in both preflight and the write stage
-  - preflight verdicts
-  - D11 alias refusal
-  - D12 idempotency states
+  - real-git fixture origin per row and strict G1b-shape stubs (zero unmodelled calls)
+  - D1 seed-order check (all three parts, every non-finished status, ancestry via `git merge-base`), in preflight, the plan run and the `--apply` run
+  - preflight verdicts and environment hygiene (`DOPPLER_*` refusal, api-host/verify-tls, `TF_LOG*` unset)
+  - D11 alias refusal (`--no-file` pipe, sanitized names, trailing-newline variant)
+  - D12 idempotency states and the E2 ledger `plan_value_hash` check; value-derived no-leak pin
   - D3 refusal when the set fails
   - D2 verify outcomes: `confirmed`, `pending`, key-removal sentence
   - stdin delivery with `--silent >/dev/null`
@@ -57,7 +60,7 @@ happens only on the owner's go.
   - input `inngest-flip-read-token`
   - `IFR_NAME` and `IFR_STEM`
   - stem skip in both loops and in `unknown_doppler_keys`
-  - a generalised alias block
+  - a stem-wide alias block built like `r2_aliased` (E1), sharing the jq helper
   - a single-name opt-in writer
   - refusals placed before the generic export
   - the state field

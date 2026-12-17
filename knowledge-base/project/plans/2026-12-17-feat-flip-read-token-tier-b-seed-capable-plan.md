@@ -19,6 +19,25 @@ lane: cross-domain
      ADR-241 D3 forbid Terraform-held values in the Tier-B carrier. The token stays Terraform-minted; an
      owner-gated staged relay copies it. See ## Infrastructure (IaC). -->
 
+## Enhancement Summary
+
+**Deepened on:** 2026-12-17
+**Sections enhanced:** 9 (Research Reconciliation, Phase 1, Phase 2, Phase 4 test spec, Phase 5 ADR entry, Encryption Posture, Guard Contract 1-4, Test Scenarios, Dependencies & Risks)
+**Agents used:** code-claim verifier and citation/negative verifier (general-purpose), security-sentinel, test-design-reviewer, CTO (rulings E1, E2)
+
+### Key Improvements
+1. Seed-order check (D1) now covers every non-finished run status (`pending`/`waiting`/`requested` included), across all workflows, with ancestry checked by `git merge-base --is-ancestor` from a derivable PR 1 merge commit, and a list at its `-L` limit is inconclusive.
+2. Relay secret handling is specified: `secrets download --no-file` piped into one process, sanitized names, Terraform read with `TF_LOG*`/`TF_CLI_ARGS*` unset, `DOPPLER_*` environ refusal and api-host/verify-tls check, set stderr to a 0600 temp file.
+3. D12 amended (E2): value change between plan and apply is detected by a ledger `plan_value_hash` record, because the library's plan digest never hashes a value; the test pin is value-derived.
+4. Alias refusal reference set widened to every stem-named key's value (E1), closing the homoglyph / split-stem rename gap without a loader-wide key-name refusal.
+5. Test design: real-git fixture origin per row, strict G1b-shape stubs, `ifr.3` converted from a text pin to behaviour, Guard 1/2/3/4 rows split or added so each mutation reddens exactly one named row.
+
+### New Considerations Discovered
+- `dtf_refuse_input` is DTF-specific; there is no shared validator, so the new input gets its own `ifr_refuse_input`.
+- The DTF state field is computed only on the `tier_b` notice; the deploy-channel notice and the legacy warning carry a fixed `withheld`.
+- #14248 and #14284 also edit the suite-registration files, not only the C4 files.
+- GitHub's 30-day re-run window plus the reviewer-less `infra-privileged` environment means an old Tier-B run can be re-run after the seed; recorded in ADR-241 and flagged by verify.
+
 ## Overview
 
 Spec lacks valid lane: — defaulted to cross-domain (TR2 fail-closed).
@@ -60,7 +79,7 @@ between the two merges (CTO ruling R5).
 
 | Claim (source) | Reality on `origin/main` (0f011b2b1b) | Plan response |
 |---|---|---|
-| The consumer can read the seeded key from the loader's whole-project export with no loader change (stale 2026-11-17 run, ruling N2) | PR #14045 (closing #13696, 2026-12-12) added `/proc/self/environ` refusals of any non-empty `DOPPLER_*` name in **three** actions: the loader itself (exact-case allow-list `DOPPLER_TOKEN_TF_OPT_IN`/`DOPPLER_TOKEN_TF`), `mint-infra-app-token`, and `cf-tunnel-ssh-bridge`. The broad arm generic-exports every project key except GAR, `*CF_API_TOKEN_R2*`, `DOPPLER_TOKEN_TF`. Seeding under N2 would (a) hand a LUKS-key reader to every Tier-B job and (b) turn red every job that runs a refuser after the broad loader: `apply-github-infra.yml::apply` (mint), `cutover-inngest.yml::cutover` op=backup (narrow loader), and through the bridge `apply-web-platform-infra.yml::apply` (the per-merge apply), `::vector_redeliver`, `git-data-cutover.yml::cutover`, `apply-deploy-pipeline-fix.yml::apply` | N2 reversed (CTO R1): withheld by default + opt-in, landed in PR 1 **before** the seed; the relay refuses to seed until main and every live Tier-B run carry the withhold (R4, D1) |
+| The consumer can read the seeded key from the loader's whole-project export with no loader change (stale 2026-11-17 run, ruling N2) | PR #14045 (closing #13696, merged 2026-12-13) added `/proc/self/environ` refusals of any non-empty `DOPPLER_*` name in **three** actions: the loader itself (exact-case allow-list `DOPPLER_TOKEN_TF_OPT_IN`/`DOPPLER_TOKEN_TF`), `mint-infra-app-token`, and `cf-tunnel-ssh-bridge`. The broad arm generic-exports every project key except GAR, `*CF_API_TOKEN_R2*`, `DOPPLER_TOKEN_TF`. Seeding under N2 would (a) hand a LUKS-key reader to every Tier-B job and (b) turn red every job that runs a refuser after the broad loader: `apply-github-infra.yml::apply` (mint), `cutover-inngest.yml::cutover` op=backup (narrow loader), and through the bridge `apply-web-platform-infra.yml::apply` (the per-merge apply), `::vector_redeliver`, `git-data-cutover.yml::cutover`, `apply-deploy-pipeline-fix.yml::apply` | N2 reversed (CTO R1): withheld by default + opt-in, landed in PR 1 **before** the seed; the relay refuses to seed until main and every live Tier-B run carry the withhold (R4, D1) |
 | "PR 1 = Terraform publishes/seeds + loader change in the consuming workflow" (task brief) | The consumer (`inngest_host_replace`, at the `Preflight - inherited-done check` and `Pre-destroy interlocks` steps) reads `${{ secrets.DOPPLER_TOKEN_INNGEST_FLIP_READ }}` at step level and never reads through the loader | The loader change lands in PR 1; the consuming-workflow change (opt-in, dropping the two step bindings) is PR 2 (R2, R5) |
 | "After the arm revoke the flip-read secret is the only repo-wide read path to the LUKS, TLS and signing keys" (#12158 item 2) | All five `doppler_service_token` resources on `soleur-inngest/prd` keep `.key` in `web-platform/terraform.tfstate` (bucket `soleur-terraform-state`), readable by the Tier-A pair in `prd_terraform`; `infra-validation.yml` job `plan` (pull_request, no environment) uses that pair and runs `terraform init` on the root | Premise corrected on #12158 (comment 2026-12-17) and in the ADR-241 entry; eviction tracked in #14331 (G1, G2) |
 | Post-cutover `-replace` rotation burns the previously branch-reachable value (ruling N5) | A `-replace` writes the new key into the same Tier-A-readable state (ADR-320 Consequences) | N5 revised: folded into #14331, rotate and evict together; no standalone `-replace` (G1) |
@@ -79,8 +98,11 @@ project for this token is not available. New this session: #14331 (filed 2026-12
 state path), #14335 (filed 2026-12-17, withheld-name table refactor, CTO D15), and a correction
 comment on #12158. Collision pre-check: #12158 → only this branch's draft PR #14328; #9927 → PR #9051
 (codex web lifecycle, unrelated, acknowledged); #12229, #10390 → none. In-flight PRs: #14248 touches
-`scripts/followthroughs/*` and `fresh-host-boot-trail.sh` (no overlap); #14293 and #14284 edit
-`model.c4`/`model.likec4.json` on other edges (regenerate the JSON after a rebase).
+`scripts/followthroughs/*`, `fresh-host-boot-trail.sh` and the suite-registration files
+`scripts/lib/test-affected-paths.sh`, `scripts/suite-durations.tsv`, `scripts/suite-shard-legs.tsv`
+(and `scripts/test-all.sh`); #14284 edits the same three registration files plus
+`model.c4`/`model.likec4.json`; #14293 edits `model.c4`/`model.likec4.json` on other edges. Expect
+rebase conflicts on the registration files and regenerate the C4 JSON after a rebase.
 
 **Property List (Phase 0.6b).**
 - P1. After PR 2, no repo-scoped secret delivers a credential that reads `soleur-inngest/prd`; its
@@ -145,7 +167,7 @@ verified by a separate names-only read. A PreToolUse hook blocks any Doppler set
 - `2026-12-14-composite-environ-allowlist-must-permit-prior-loader-exports.md` — the same refusal class, hit by DTF; why this plan withholds rather than allow-lists.
 - `2026-12-01-a-narrower-credential-load-inherited-a-gate-that-needed-the-broad-one.md` — a new load mode inherits every fail-closed gate on the shared loader.
 - `workflow-patterns/2026-11-07-a-cleanup-pr-owes-its-counts-to-the-merged-tree-…md`, `integration-issues/2026-09-27-a-retirement-census-by-name-missed-…md` — PR 2 keeps the `-target` leg + `INTENDED_DESTROYS` through exactly one apply (N3).
-- `workflow-patterns/2026-12-15-subprocessors-parity-guard-and-shard-registration.md`, `workflow-issues/2026-11-09-testall-run-suite-registration-window.md` — new-suite registration.
+- `workflow-patterns/2026-12-15-subprocessors-parity-guard-and-shard-registration.md`, `2026-11-09-testall-run-suite-registration-window.md` (learnings root) — new-suite registration.
 - `2026-11-06-a-green-push-run-is-not-guard-1-evidence-and-a-probe-regex-must-meet-the-real-file-shapes.md` — guard regexes must meet the real file shapes; a green run is not evidence (D2).
 - `security-issues/2026-05-25-terraform-show-json-leaks-sensitive-variables-into-fixtures.md` — never capture `terraform output`/`show -json` into fixtures; tests synthesize token-shaped values.
 
@@ -172,15 +194,19 @@ Phase 2.8 reviewed), `hr-dispatch-async-must-arm-watch` (post-merge watch), `cq-
 
 1. `.github/actions/infra-credentials/infra-credentials.test.sh` — new `ifr.*` rows mirroring `dtf.*`
    (synthesized `dp.st.`-shaped values only):
-   - `ifr.0` input validation via the shared `dtf_refuse_input` validator: anything but exactly `true`/`false` → `verdict=inngest_flip_read_token_input_invalid`, nothing read.
-   - `ifr.1` not opted, Tier-B payload holds `DOPPLER_TOKEN_INNGEST_FLIP_READ`: `$GITHUB_ENV` has **no** line for the name, **no** `TF_VAR_doppler_token_inngest_flip_read`; the generic export count excludes it; the `exporting DOPPLER_-prefixed keys` notice does not list it; unrelated keys ARE exported (non-vacuity); the state field reads `inngest_flip_read_token=withheld`.
-   - `ifr.2` stem and case: lower-case, mixed-case, `…_NEXT` and `…_OLD` spellings with **different** values, in the broad loop and in the narrow deploy-channel loop — none exported (D9).
-   - `ifr.3` skip-set parity: the broad and narrow export loops carry the identical skip set (all four withheld names), extracted from `action.yml` (D15).
-   - `ifr.4` opted in, Tier-B arm, key present: exactly one plain-name line, value masked, no `TF_VAR_` twin; state field `delivered`.
-   - `ifr.5` opted in, key absent: `verdict=inngest_flip_read_token_absent`, exit 1, and `$GITHUB_ENV` holds no project-key lines (refusal sits before the generic export).
+   - `ifr.0` input validation via the new sibling `ifr_refuse_input` (same `case` shape as `dtf_refuse_input`): anything but exactly `true`/`false` → `verdict=inngest_flip_read_token_input_invalid`, nothing read.
+   - `ifr.1` not opted, Tier-B payload holds `DOPPLER_TOKEN_INNGEST_FLIP_READ`: `$GITHUB_ENV` has **no** line for the name, **no** `TF_VAR_doppler_token_inngest_flip_read`; the generic export count excludes it; the `exporting DOPPLER_-prefixed keys` notice is **present** (the fixture carries a non-meta control key such as `DOPPLER_TOKEN_SYNTH_OTHER`, because the notice is only emitted for a non-empty list), lists the control and does not list the flip-read name; unrelated keys ARE exported (non-vacuity); the state field reads `inngest_flip_read_token=withheld`.
+   - `ifr.2` stem and case: lower-case, mixed-case, `…_NEXT` and `…_OLD` spellings with **different** values, in the broad loop and in the narrow deploy-channel loop — none exported (D9); plus a case where the canonical key is absent and only `…_NEXT` is present (the stem skip works without the canonical name).
+   - `ifr.3` skip-set parity **as behaviour**, not a text pin (D15): one payload carrying all four withheld families (GAR, the R2 stem, DTF, flip-read), each in canonical, lower-case and `_NEXT` spellings with distinct values, plus a control key, run through both the broad and the narrow arm; the set of withheld names is identical on both arms and the control is exported on both.
+   - `ifr.4` opted in, Tier-B arm, key present: exactly one plain-name line, no `TF_VAR_` twin, the `::add-mask::` line for the value appears on stdout **before** the `$GITHUB_ENV` write; state field `delivered`.
+   - `ifr.4b` opted in, value multi-line or not `_bearer_ok`-shaped → `verdict=inngest_flip_read_token_malformed`, zero lines written for the name.
+   - `ifr.5` opted in, key absent: `verdict=inngest_flip_read_token_absent`, exit 1, and `$GITHUB_ENV` holds none of the fixture's own project key names (refusal sits before the generic export; the fixture carries at least one unrelated project key, and the stand-in pairs written before the arm split are not counted).
    - `ifr.6` opted in on the legacy arm: the same not-delivered refusal (D5).
-   - `ifr.7` alias: another Tier-B key holds the same value → `verdict=inngest_flip_read_token_aliased`, opted or not, with no project-key lines written.
-   - State field present on all three notice lines (`tier_b`, `tier_b_deploy_channel`, legacy), with values `absent` (key not in payload), `withheld`, `delivered`.
+   - `ifr.6b` opted in on the narrow deploy-channel arm: the same refusal (the analogue of `dtf.6`).
+   - `ifr.7` alias: another Tier-B key holds the same value (also with a trailing newline) → `verdict=inngest_flip_read_token_aliased`, opted or not, with none of the fixture's project key names written. The reference set is the value of **every** key whose upper-cased name contains `IFR_STEM`, trailing newlines stripped and empty values dropped, built like the existing `r2_aliased` block (E1).
+   - `ifr.7b` canonical key absent, a `…_NEXT` key's value copied under a non-stem name (for example `INNGEST_FLIPREAD`) → aliased.
+   - `ifr.8` environ tripwire: `DOPPLER_TOKEN_INNGEST_FLIP_READ` (and a lower-case spelling) in the loader's own environment → `verdict=doppler_cli_env_refused`, so a later widening of the exact-case allow-list reddens.
+   - State field: computed `absent` (key not in payload) / `withheld` / `delivered` on the `tier_b` notice; the fixed `withheld` on the `tier_b_deploy_channel` notice and the legacy `::warning` line (mirrors `doppler_token_tf=`).
    - The opt-in environment variable is `INNGEST_FLIP_READ_OPT_IN` (never `DOPPLER_`-prefixed), pinned so the loader's own environ refusal cannot fire on it.
    - Raise `MIN_ASSERTIONS` by the exact count of new assertions, with a dated provenance comment (D7).
 2. `tests/scripts/test-infra-privileged-tier-census.sh`:
@@ -194,45 +220,101 @@ Phase 2.8 reviewed), `hr-dispatch-async-must-arm-watch` (post-merge watch), `cq-
 3. `apps/web-platform/infra/scripts/relay-inngest-flip-read-token.test.sh` — port of the stale run's
    pins, re-pathed, plus:
    - library resolved from the repo root (G1b shape), never spec-relative;
-   - seed-order check (D1), run in preflight and again inside the write stage: after `git fetch origin main`,
+   - **fixtures:** each case builds a real `git init --bare origin.git` plus a clone, with real `git`
+     (no stub) under `GIT_CONFIG_GLOBAL=/dev/null`; the SUT and its library are copied into the clone
+     at the same relative path (no env var redirects the repo — an operator could set it and skip the
+     check); the clone's worktree `action.yml` always carries both skips while the fixture origin's
+     `main` varies per row; run head SHAs are real commits in the fixture repo;
+   - **stubs** follow the strict G1b shape (`g1b-ssh-trio-bootstrap.test.sh` stub block): exact argv
+     per modelled call, `exit 64` plus a refusal log for anything else, and a final "zero unmodelled
+     stub calls" assertion. `gh` models `run list` (`--branch main`, one `--status` per call, `-L`,
+     `--json headSha,…`) and the per-job log read; `doppler run` checks `-p soleur -c prd_terraform`
+     then runs its `--` tail; `terraform` models only `version`, the init probe and
+     `output -no-color -raw inngest_flip_read_token` (`-json` refused); `doppler secrets set` records
+     stdin, and the synthesized value never appears in the argv log, stdout or stderr;
+   - seed-order check (D1), run in preflight, in the write stage's plan run and again in its `--apply`
+     run: after `git fetch origin main` (failure → INCONCLUSIVE → refuse),
      `git show origin/main:.github/actions/infra-credentials/action.yml` has the IFR stem skip exactly
-     twice, the `IFR_NAME` literal and the `unknown_doppler_keys` exclusion (code lines, not comments);
-     no queued or in-progress Tier-B run on `main` is on a commit lacking the PR 1 merge commit; the
-     newest finished Tier-B run on `main` logged the `inngest_flip_read_token=` state field; a fetch or
-     `gh` failure is INCONCLUSIVE → refuse;
+     twice, the `IFR_NAME` literal and the `unknown_doppler_keys` exclusion (code lines, not comments —
+     a text pin that fails safe after a refactor but proves no behaviour; the loader suite owns the
+     behaviour). The PR 1 merge commit is the first commit on `origin/main` adding the
+     `readonly IFR_STEM=` line (`git log --reverse -S 'readonly IFR_STEM=' --format=%H origin/main --
+     .github/actions/infra-credentials/action.yml`, first line); none → refuse. Then, for each status in
+     `queued`, `in_progress`, `pending`, `waiting`, `requested` (queried separately, across **all**
+     workflows, `--branch main`), every run's `headSha` must descend from that commit
+     (`git merge-base --is-ancestor`); a `headSha` the clone does not hold, a `gh` failure or a list at
+     its `-L` limit is INCONCLUSIVE → refuse. Finally the newest finished run of a loader-calling
+     workflow on `main` logged the anchored `::notice title=infra-privileged::` line carrying
+     `inngest_flip_read_token=`;
    - each refusal sentence names the next action (for example "PR 1 is not on main yet: merge it, wait
      for the next Tier-B run, then re-run preflight");
    - preflight verdicts, each with a one-line fix: terraform missing or wrong version; root not
      initialised; Doppler identity cannot read `soleur/prd_terraform`; output empty ("the merge apply has
      not recorded the output: check the latest push apply of `apply-web-platform-infra.yml`"); value
      not matching `^dp\.st\.`. `terraform output -json` is never used;
-   - write stage: an in-process hash comparison against every other value in `soleur-infra-privileged/prd`
-     refuses on a match and prints alias key names only (D11); present+equal → no-op done;
-     present+unequal → overwrite under the same digest; INCONCLUSIVE listing after the write → prints
-     the exact re-run command; output changed since the plan run → digest mismatch refusal (D12); a failed
-     set maps to a named refusal sentence (D3);
-   - verify prints only `equal`/`unequal` (never a digest) and reports from the first finished Tier-B
-     run on `main` started after the key appeared: `withheld` state and name absent from the
-     `exporting DOPPLER_-prefixed keys` notice → `confirmed`; no such run → `pending`; otherwise the
-     key-removal sentence (D2);
-   - delivery `| doppler secrets set "$TIERB_SECRET" -p "$TIERB_PROJECT" -c "$TIERB_CONFIG" --silent >/dev/null`;
+   - write stage: the alias read is `doppler secrets download --no-file --format json -p
+     soleur-infra-privileged -c prd 2>/dev/null` piped straight into one comparison process (never
+     `jq --arg` or argv with a value, never `export`, no variable outliving the pipe, `ulimit -c 0`,
+     the shape check first with jq's stderr discarded); normalised exactly as the loader's alias block
+     (`sub("\n+$";"")`), excluding only the exact target key; a match refuses and prints alias key names
+     only, sanitized through `tr -c 'A-Za-z0-9_\n' '?'` (D11). The same read prints, as a notice that
+     refuses nothing, the sanitized names failing `^[A-Za-z0-9_]+$` (input for #14335, E1).
+     present+equal → no-op done; present+unequal → overwrite; INCONCLUSIVE listing after the write →
+     prints the exact re-run command; a failed set (stderr to a mode-0600 temp file, never echoed) maps
+     to a named refusal sentence (D3);
+   - **value-change detection (D12 as amended by E2):** the plan run writes
+     `{event:"plan_value_hash", plan_digest, sha256}` to `bootstrap-runs.jsonl` through the library's
+     `soleur_approval_sha256`, reads it back and refuses to print a plan if the record is missing (the
+     library's ledger write does not fail the run); `--apply` takes the newest record for its plan digest,
+     recomputes, and refuses on a missing record or a mismatch. IMPACT / ROLLBACK stay the static
+     `# SOLEUR-STAGE` text. Test pin: with a synthesized value, stdout and stderr contain no 12-character
+     window of its sha256, sha1 or md5 nor of the value itself, and every 12+ hex run sits in one of the
+     library's `digest=`, `approval_digest=` or `--plan-digest` fields;
+   - verify prints only `equal`/`unequal` (never a digest). Evidence comes from the loader step's log
+     only (`gh run view <id> --log --job <loader-job-id>` into a mode-0600 `mktemp` file removed by the
+     trap) of the first finished run on `main` started after the key appeared (the ledger's done-marker
+     time). `confirmed` needs all four: the anchored `::notice title=infra-privileged::` line carrying
+     `inngest_flip_read_token=withheld`; the exporting-keys notice line present and lacking the stem; a
+     `headSha` descending from the PR 1 merge; a start after the done-marker. Any line missing →
+     INCONCLUSIVE, never `confirmed`; no such run → `pending`; a post-seed run with `run_attempt > 1` on a
+     pre-PR-1 head, or a confirmed-negative log → the key-removal sentence (D2). Verdicts only, never log
+     lines;
+   - environment hygiene: the relay refuses any non-empty `DOPPLER_*` variable and requires the scoped
+     `doppler configure get api-host --plain` to be `https://api.doppler.com` and `verify-tls` not false
+     (rows: `DOPPLER_API_HOST` or `DOPPLER_VERIFY_TLS` set → refused before any Doppler call); the
+     output read is `doppler run -p soleur -c prd_terraform -- env -u TF_LOG -u TF_LOG_CORE -u
+     TF_LOG_PROVIDER -u TF_LOG_PATH -u TF_CLI_ARGS -u TF_CLI_ARGS_output terraform output -no-color -raw
+     inngest_flip_read_token 2>/dev/null`, captured in a `local` and unset after hashing (whether
+     `doppler run` should also take `--no-fallback` is checked against `doppler run --help` at work time);
+   - delivery `| doppler secrets set "$TIERB_SECRET" -p "$TIERB_PROJECT" -c "$TIERB_CONFIG" --silent >/dev/null` (stderr per the D3 bullet above);
    - xtrace refusal (exit 78); `--list` static, three `SOLEUR_BOOTSTRAP_STAGE_DECL` lines in order `preflight,relay-tierb-secret,verify`.
 
 ### Phase 2 — Loader change (`.github/actions/infra-credentials/action.yml`)
 
-- New input `inngest-flip-read-token` (default `"false"`, validated by `dtf_refuse_input`), described in
-  the `doppler-token-tf` voice; bound into the load step as `INNGEST_FLIP_READ_OPT_IN`.
+- New input `inngest-flip-read-token` (default `"false"`), described in the `doppler-token-tf` voice;
+  bound into the load step as `INNGEST_FLIP_READ_OPT_IN` and validated by a new sibling refuse function
+  `ifr_refuse_input` in the same `case "${INNGEST_FLIP_READ_OPT_IN:-}" in true|false) ;; *) ifr_refuse_input ;; esac`
+  shape as `dtf_refuse_input` / `r2_refuse_input` / `gar_refuse_input` (there is no shared validator).
 - `readonly IFR_NAME="DOPPLER_TOKEN_INNGEST_FLIP_READ"` and `readonly IFR_STEM="INNGEST_FLIP_READ"`
   beside `DTF_NAME`.
 - `[[ "${k^^}" == *"$IFR_STEM"* ]] && continue` in **both** export loops (broad and narrow), and the
   same stem in the `unknown_doppler_keys` exclusion (D9).
-- Generalise the `dtf_aliased` block to a list of names (`$DTF_NAME`, `$IFR_NAME`) with a per-name
-  verdict, rather than a second copy.
-- Opt-in delivery on the Tier-B arm only, with a single-name heredoc writer (random delimiter), **not**
-  `export_pair` (which also writes a `TF_VAR_` twin) (F2). Absent → refuse; opted in on any other arm →
+- Alias refusal for the new name built like the existing `r2_aliased` block (E1): the reference set is
+  the value of every key whose upper-cased name contains `IFR_STEM` (trailing newlines stripped, empty
+  dropped), and any non-stem key holding one of them is refused with
+  `verdict=inngest_flip_read_token_aliased` and its name sanitized. `dtf_aliased` keeps its exact-name
+  reference; share the jq helper between them rather than copying it. Key-name character refusal is
+  not added to the loader (E1; deferred to #14335 with the relay's names notice as input).
+- Opt-in delivery on the Tier-B arm only, with a single-name heredoc writer, **not** `export_pair`
+  (which also writes a `TF_VAR_` twin) (F2). The writer sits after the Tier-B `::add-mask::` loop,
+  reads `.[$IFR_NAME]` by the literal name only, refuses unless `_bearer_ok` passes
+  (`verdict=inngest_flip_read_token_malformed`, nothing written), and uses a delimiter
+  `SOLEUR_EOF_$(openssl rand -hex 12)` with a length check. Absent → refuse; opted in on any other arm →
   the same not-delivered refusal (D5). Both refusals and the alias refusal sit **before** the generic
   export.
-- State field `inngest_flip_read_token=absent|withheld|delivered` on all three notice lines.
+- State field mirroring DTF: `inngest_flip_read_token=absent|withheld|delivered` (computed) on the
+  `tier_b` notice; a fixed `inngest_flip_read_token=withheld` on the `tier_b_deploy_channel` notice and
+  on the legacy-arm `::warning` line.
 - Update the PR #14045 coupling comment to name the three refusers and the choice: the name is
   deliberately **not** allow-listed; a broken withhold must turn the per-merge apply red. The mint and
   bridge actions are not edited (D8).
@@ -283,7 +365,11 @@ edges; `.claude/hooks/grep-q-pipe-guard.test.sh` per-script Doppler-set ratchet;
   - the owner-side residual: whole-config `doppler run --name-transformer tf-var` processes
     (`scripts/lib/doppler-read.sh` `tfapply`, `bootstrap-live-verify.sh`, `infra/github/README.md`
     recipes) carry a `TF_VAR_` copy that no Terraform variable consumes (D14);
-  - the state-path correction (residual R2 still covers this token; #14331) (G1); N5 revised (G1).
+  - the state-path correction (residual R2 still covers this token; #14331) (G1); N5 revised (G1);
+  - the rename residual: a privileged Doppler writer who renames the token and leaves no stem-named
+    original defeats the value-level alias check; that writer already holds every Tier-B value (E1);
+  - the re-run horizon: GitHub re-runs a run for 30 days and `infra-privileged` has no reviewers, so a
+    pre-PR-1 run must not be re-run for 30 days after the seed; verify flags one.
 - **ADR-282** addendum dated note: the LUKS-passphrase reader set grows at the seed (Tier-B holders)
   and shrinks at PR 2; the same D3-deviation sentence; the consumer and "not engaged" rows are edited
   in PR 2.
@@ -421,7 +507,7 @@ owner decisions P1 and S3). `soleur:engineering:review:user-impact-reviewer` run
 
 ```yaml
 liveness_signal:
-  what: "the loader's state field inngest_flip_read_token=absent|withheld|delivered on all three notice lines of every Tier-B job, and the relay verify verdict (equal/unequal; confirmed/pending)"
+  what: "the loader's state field inngest_flip_read_token=absent|withheld|delivered on the tier_b notice (fixed withheld on the deploy-channel notice and the legacy warning) of every Tier-B job, and the relay verify verdict (equal/unequal; confirmed/pending)"
   cadence: "per Tier-B job run, including the twice-daily scheduled-terraform-drift run; per relay run"
   alert_target: "GitHub Actions failed-run notification to the repo owner (the existing route for a red Tier-B run); relay verdict printed in the owner's session"
   configured_in: ".github/actions/infra-credentials/action.yml (load step notices); apps/web-platform/infra/scripts/relay-inngest-flip-read-token.sh (verify stage)"
@@ -469,10 +555,10 @@ at_rest:
     live_verification: "unavailable: provider-side encryption has no customer-readable probe"
 in_transit:
   - connection: "owner checkout (relay) -> api.doppler.com (terraform output read under doppler run; the Tier-B write)"
-    enforced_at: "apps/web-platform/infra/scripts/relay-inngest-flip-read-token.sh (Doppler CLI default HTTPS API host; DOPPLER_API_HOST override refused)"
+    enforced_at: "apps/web-platform/infra/scripts/relay-inngest-flip-read-token.sh (refuses any non-empty DOPPLER_* environment variable, deny-by-default like the loader; requires the scoped `doppler configure get api-host --plain` to equal https://api.doppler.com and verify-tls not false; never runs bare `doppler configure` or `--json`)"
     tls: "HTTPS, TLS 1.2+"
     cert_verification: "on"
-    does_not_defend: "a compromised owner machine or a malicious ~/.doppler config"
+    does_not_defend: "a compromised owner machine; SSL_CERT_FILE or HTTPS_PROXY pointing at an interceptor"
     disclosed_as: not-publicly-claimed
   - connection: "GitHub Actions runner (loader; the opted-in job only, after PR 2) -> api.doppler.com"
     enforced_at: ".github/actions/infra-credentials/action.yml (fresh HOME, pinned CLI, DOPPLER_* steering refused)"
@@ -553,12 +639,14 @@ D2-4 and #14331 amend them again.
 stem `INNGEST_FLIP_READ` (any case), or any `TF_VAR_` twin of one, in `$GITHUB_ENV`, whatever the
 loaded project holds.
 
-**Assembly.** Every `$GITHUB_ENV` writer in `.github/actions/infra-credentials/action.yml`. Members
-that write project keys: the broad arm's generic export loop, the narrow deploy-channel arm's export
-loop, `export_pair()` when called from those loops, and the new single-name opt-in writer.
-Non-members, each writing only fixed names that cannot carry the stem: the legacy-arm `HCLOUD_TOKEN`
-heredoc, the `AWS_*` alias block, both `TF_VAR_github_app_runtime_token_delivered` writes, and the
-stand-in pairs written before the arm split. `unknown_doppler_keys()` is a reader (row 6).
+**Assembly.** Every `$GITHUB_ENV` writer in `.github/actions/infra-credentials/action.yml` (found by
+`grep -n 'GITHUB_ENV'` over the file, not by this list). Members that write project-derived names: the
+broad arm's generic export loop (plain and `TF_VAR_` writes) and the narrow deploy-channel loop (plain
+and `TF_VAR_` writes), plus the new single-name opt-in writer. Non-members, each writing only fixed
+names that cannot carry the stem: `export_pair()` (called only with the fixed GAR / DTF stand-in
+names), both `TF_VAR_github_app_runtime_token_delivered` writes, the legacy-arm `HCLOUD_TOKEN` write and
+the `AWS_ACCESS_KEY_ID`/`AWS_SECRET_ACCESS_KEY` block. A new writer is classified before merge.
+`unknown_doppler_keys()` is a reader (row 6).
 
 **Mutation matrix:**
 
@@ -566,11 +654,14 @@ stand-in pairs written before the arm split. `unknown_doppler_keys()` is a reade
 |---|---|---|
 | 1 | Delete the IFR skip from the broad export loop | RED (ifr.1, ifr.3) |
 | 2 | Delete the skip from the narrow loop only, broad intact | RED (ifr.2, ifr.3) |
-| 3 | Make the skip exact-name or case-sensitive | RED (ifr.2) |
+| 3a | Make the skip exact-name (`== "$IFR_NAME"`) | RED (ifr.2 `_NEXT`/`_OLD` spellings) |
+| 3b | Make the skip case-sensitive (`$k` instead of `${k^^}`) | RED (ifr.2 lower-case spelling) |
 | 4 | Switch the opt-in writer to `export_pair` (adds a `TF_VAR_` twin) | RED (ifr.4) |
-| 5 | Second member: payload holds the name AND an alias key with the same value, skip intact | RED (ifr.7) |
-| 6 | Drop the stem exclusion from `unknown_doppler_keys` | RED (ifr.1 notice assertion) |
-| 7 | Move the absent refusal after the generic export | RED (ifr.5 no-project-lines assertion) |
+| 5a | Narrow the IFR alias reference set to the exact `$IFR_NAME` | RED (ifr.7b) |
+| 5b | Break the shared jq helper's DTF call (refactor regression) | RED (existing `dtf.*` alias row) |
+| 5c | Run the alias check only when opted in | RED (ifr.7 not-opted half) |
+| 6 | Drop the stem exclusion from `unknown_doppler_keys` | RED (ifr.1 notice assertion, with the control key present) |
+| 7 | Move the absent refusal after the generic export | RED (ifr.5 no-project-lines assertion over the fixture's own key names) |
 | 8 | Harness: ifr.1 asserts against a fresh empty file instead of the loader's `$GITHUB_ENV` | RED (ifr.1 also requires the unrelated keys present) |
 | 9 | Must-PASS: payload with only unrelated keys, not opted in | GREEN; state field `absent` |
 
@@ -592,14 +683,15 @@ set line, which the write stage's own check must dominate.
 
 | # | Mutation | Expected |
 |---|---|---|
-| 1 | Remove the check from the write stage (preflight keeps it) | RED |
-| 2 | The check reads the local worktree `action.yml` instead of `origin/main` | RED |
-| 3 | Fixture `main` with the broad skip deleted and the narrow skip kept | RED |
+| 1 | Remove the check from the write stage's `--apply` path (preflight and plan run keep it); fixture: plan run passes, then a commit deleting the broad skip is pushed to the fixture origin's `main`, then `--apply` with a valid digest | RED (D1 refusal sentence asserted, zero set calls) |
+| 2 | The check reads the local worktree `action.yml` instead of `origin/main` (worktree copy always has both skips) | RED |
+| 3 | Fixture origin `main` with the broad skip deleted and the narrow skip kept | RED |
 | 4 | The check matches a comment mentioning the stem instead of the skip code lines | RED |
-| 5 | Fixture run list with one queued Tier-B run on a pre-PR-1 commit | RED |
-| 6 | A fetch or `gh` failure treated as pass | RED |
-| 7 | Own dispatch: `--list` declares fewer than three stages | RED |
-| 8 | Must-PASS: fixture `main` with both skips, reordered whitespace, and only post-PR-1 runs | GREEN |
+| 5 | Run list with one pre-PR-1 run on a second workflow, in each status `queued`, `in_progress`, `pending`, `waiting`, `requested` | RED |
+| 6 | Drop `git fetch` (stale `refs/remotes/origin/main` carries the skips; the fixture remote's `main` does not) | RED |
+| 7 | A fetch failure (origin URL to a nonexistent path), a `gh` failure, or a run list at its `-L` limit treated as pass | RED |
+| 8 | Own dispatch: `--list` declares fewer than three stages | RED |
+| 9 | Must-PASS: fixture origin `main` with both skips, reordered whitespace, and only post-PR-1 runs | GREEN |
 
 ### Guard 3 — Census opt-in map for inngest-flip-read-token
 
@@ -615,9 +707,11 @@ one, and `g8b_want` includes the new map).
 | # | Mutation | Expected |
 |---|---|---|
 | 1 | Add `inngest-flip-read-token: true` to any job (expected set empty) | RED |
+| 1b | Same with the quoted spellings `"true"` and `'true'` | RED |
 | 2 | Value `${{ inputs.x }}` instead of a literal | RED |
 | 3 | Second member: two jobs opt in where the map names one (PR 2-shaped fixture) | RED |
-| 4 | Must-PASS: `inngest-flip-read-token: false` on a job | GREEN |
+| 4 | Census code: drop the key from `G8_OPTIN_KEYS`, or `IFR_OPTIN_EXPECTED` from `g8b_want` | RED |
+| 5 | Must-PASS: `inngest-flip-read-token: false` on a job | GREEN |
 
 (Own-dispatch: the existing G1j zero-loader-steps floor.)
 
@@ -626,19 +720,23 @@ one, and `g8b_want` includes the new map).
 **Property.** No Terraform resource or data block in any root targets the project
 `soleur-infra-privileged` with a `doppler_secret` or `doppler_service_token`.
 
-**Assembly.** The existing G6c population (`block_bodies(... RES_OPEN)` over every root's files, data
-blocks included); members match the new literal/address pair: `"soleur-infra-privileged"`,
-`doppler_project.infra_privileged.*`, `doppler_environment.infra_privileged_prd.*`. At work time,
-confirm whether `tf_root_files` includes `*.tf.json`; if not, record it in the row's comment rather
-than adding a scanner.
+**Assembly.** The existing G6c population (`block_bodies(t, RES_OPEN) + block_bodies(t, DATA_OPEN)`
+over every root's `.tf` files) and its `.tf.json` sibling G6c3. The existing `G6_PROJECT_LIT` /
+`G6_PROJECT_ADDR` pair matches the `soleur-github-app` project; a second pair matches
+`"soleur-infra-privileged"`, `doppler_project.infra_privileged.*`,
+`doppler_environment.infra_privileged_prd.*` (and `doppler_config.infra_privileged_*` if one exists).
+The new check emits its own row prefix (`G6c-ifp:`) so a mutant cannot be reddened by the
+github-app matcher instead.
 
 **Mutation matrix:**
 
 | # | Mutation | Expected |
 |---|---|---|
-| 1 | Add `doppler_secret` with `project = "soleur-infra-privileged"` | RED |
+| 1 | Add `doppler_secret` with `project = "soleur-infra-privileged"` | RED (`G6c-ifp:`) |
 | 2 | Same with `project = doppler_environment.infra_privileged_prd.project` | RED |
-| 3 | Must-PASS: a `doppler_secret` targeting `soleur-inngest` | GREEN |
+| 3 | Same with `project = doppler_project.infra_privileged.name` | RED |
+| 4 | A `doppler_service_token` on the Tier-B project | RED |
+| 5 | Must-PASS: a `doppler_secret` targeting `soleur-inngest` | GREEN |
 
 (Own-dispatch: the existing G6g2 zero-files row.)
 
@@ -663,7 +761,7 @@ than adding a scanner.
 | Loader withhold + opt-in input | "loader change in the consuming workflow" | asked (shaped by R1) |
 | Terraform sensitive output | "Terraform publishes/seeds the token" | asked |
 | Relay script (durable path) | "the owner seed step … name the exact command" | asked |
-| ADR-241/282/228 entries, C4 edge fix | inferred — `wg-architecture-decision-is-a-plan-deliverable` and the C4 completeness mandate | inferred |
+| ADR-241/282/228 entries, C4 edge fix | inferred — plan Phase 2.10 ADR/C4 gate (migrated rule `wg-architecture-decision-is-a-plan-deliverable`, listed in `scripts/migrated-rule-ids.txt`) and the C4 completeness mandate | inferred |
 | G6c widening (no Terraform write into Tier B) | inferred — ADR-241 D3 promises a census row that does not exist, and this plan's Cut List depends on the rule (D4) | inferred |
 | Fix the dead D2-2 relay pointer in `inngest-server.md` | inferred — CTO R9; same runbook section this plan edits | inferred |
 | operator-bootstrap SKILL.md pointer | inferred — CTO F3 | inferred |
@@ -696,7 +794,7 @@ than adding a scanner.
 - [ ] AC2 The census opt-in row passes with `IFR_OPTIN_EXPECTED` empty, and Guard 3 row 1 (a `true` opt-in added to any job) reddens it.
 - [ ] AC3 The G6c widening exists, `CENSUS_ROWS`, `MUTANT_FLOOR` and `FLOOR` equal their measured values with provenance, and `bash tests/scripts/test-infra-privileged-tier-census.sh` passes; Guard 3 rows 1-3 and Guard 4 rows 1-2 redden it.
 - [ ] AC4 `apps/web-platform/infra/inngest-flip-read-token.tf` declares `output "inngest_flip_read_token"` with `sensitive = true`; its header no longer calls the Tier-B route rejected; `terraform validate` in the root is green; `git diff --quiet origin/main...HEAD -- apps/web-platform/infra/inngest-host-replace-preflight.test.sh .github/workflows/` exits 0 and that test passes.
-- [ ] AC5 The relay exists at `apps/web-platform/infra/scripts/relay-inngest-flip-read-token.sh`, executable, header `SOLEUR-GENERATED-OPERATOR-SCRIPT v2`; `--list` prints three stage declarations in order `preflight,relay-tierb-secret,verify` without credentials; its test passes and Guard 2 rows 1-7 redden it; `scripts/lint-orphan-test-suites.sh` passes.
+- [ ] AC5 The relay exists at `apps/web-platform/infra/scripts/relay-inngest-flip-read-token.sh`, executable, header `SOLEUR-GENERATED-OPERATOR-SCRIPT v2`; `--list` prints three stage declarations in order `preflight,relay-tierb-secret,verify` without credentials; its test passes and Guard 2 rows 1-8 redden it; `scripts/lint-orphan-test-suites.sh` passes.
 - [ ] AC6 `ifr.4` asserts no `TF_VAR_` twin for the delivered name, and Guard 1 mutation 4 reddens it.
 - [ ] AC7 `git diff --quiet origin/main...HEAD -- .github/actions/mint-infra-app-token .github/actions/cf-tunnel-ssh-bridge` exits 0 (no refuser allow-list change).
 - [ ] AC8 ADR-241 has the dated D2-3 PR 1 entry with the D3 deviation, the forward-fix-only rule and key-removal command, the #13790 one-hop residual, the owner-side residual, the #14331 state-path correction and the N5 revision; ADR-282 has the dated note; ADR-228 has an `## Amendment log` with the durable-relay entry.
@@ -723,7 +821,7 @@ than adding a scanner.
 5. Alias key → `_aliased`.
 6. Relay `--list` under `env -i` → three decls; under `bash -x` → exit 78.
 7. Relay write stage with a fixture `main` lacking the broad skip, or a queued pre-PR-1 run → refuses before any Doppler call (a stub `doppler` records zero set invocations).
-8. Relay write stage with an existing Tier-B key holding the same value → alias refusal, zero sets.
+8. Relay write stage with a **differently named** Tier-B key holding the same value (or the value plus a trailing newline) → alias refusal naming that key, zero set calls, value absent from all output. (The canonical name with the same value is the D12 no-op path.)
 9. Relay with an empty Terraform-output stub → refuses with the push-apply check sentence.
 10. Census: a fixture workflow opting a job in → RED; a fixture `doppler_secret` targeting `soleur-infra-privileged` → RED.
 
@@ -762,7 +860,12 @@ at rest; the residual state path stays tracked in #14331). Advisory only; not le
 - **Pre-PR-1 run re-run after the seed.** The runbook forbids it; the relay refuses while one is queued (D1).
 - **Targeted apply and root outputs.** The D2-2 output has the same shape and its relay ran; the relay
   names the cause if the output is empty.
-- **C4 JSON conflict with #14293/#14284.** Regenerate `model.likec4.json` after a rebase.
+- **Rebase conflicts with #14248/#14284/#14293.** Registration files (`test-affected-paths.sh`,
+  `suite-durations.tsv`, `suite-shard-legs.tsv`) and the C4 files; regenerate `model.likec4.json` and
+  re-run the owning registration guards after a rebase.
+- **Re-run horizon.** GitHub allows re-running a run for 30 days and `infra-privileged` has no
+  reviewers, so the never-re-run-a-pre-PR-1-run rule holds for 30 days after the seed; verify flags a
+  post-seed `run_attempt > 1` on a pre-PR-1 head.
 - **Schedule.** 2027-01-08 is the date the notify-only arm-token probe turns loud, not a hard
   deadline. Target: PR 1 merged and seeded before the holidays; PR 2 best effort; the D2-4 revoke is
   owner-reserved and outside the agent's control. On 2027-01-08 the owner records a revisit citing
