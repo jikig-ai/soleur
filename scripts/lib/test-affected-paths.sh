@@ -749,6 +749,12 @@ AFFECTED_PLUGINS_SOLEUR_TEST_GIT_DATA_ROOT_KEY_STATE_ACCOUNT_TEST_SH_PATHS=(
   "plugins/soleur/test/git-data-root-key-state-account.test.sh"
   "scripts/lib/test-affected-paths.sh"  # THIS FILE
 )
+AFFECTED_PLUGINS_SOLEUR_TEST_R2_LUKS_HEADER_MOVE_TEST_SH_PATHS=(
+  "plugins/soleur/test/r2-luks-header-move.test.sh"
+  "scripts/r2-luks-header-move.sh"  # SUT: the #13199 P5 LUKS header move & restore-proof wrapper
+  "knowledge-base/engineering/operations/runbooks/r2-soleur-account-move-13199.md"  # real read: LH29 runbook parity
+  "scripts/lib/test-affected-paths.sh"  # THIS FILE
+)
 AFFECTED_PLUGINS_SOLEUR_TEST_R2_MINT_RECEIVE_TEST_SH_PATHS=(
   "plugins/soleur/test/r2-mint-receive.test.sh"
   "scripts/r2-mint-receive.py"  # SUT: the one-shot R2 mint receiver (#13199 P4, Guard 4); the suite's only recursive grep walks its own fixture root, never the tree
@@ -2080,6 +2086,8 @@ AFFECTED_TESTS_SCRIPTS_BASTION_BOOT_VERIFY_PATHS=(
   "scripts/lib/bastion-boot-verify.sh"
   "scripts/lib/bearer-curl.sh"
   "scripts/lib/test-affected-paths.sh"
+  "scripts/tunnel-connector-census.sh"
+  "tests/scripts/lib/bastion-host-replace-gate.sh"
   "tests/scripts/test-bastion-boot-verify.sh"
 )
 
@@ -2126,6 +2134,8 @@ AFFECTED_TESTS_SCRIPTS_BASTION_HOST_REPLACE_WORKFLOW_PATHS=(
   "scripts/lib/bastion-boot-verify.sh"
   "scripts/lib/bearer-curl.sh"
   "scripts/lib/test-affected-paths.sh"
+  "scripts/tunnel-connector-census.sh"
+  "tests/scripts/lib/bastion-host-replace-gate.sh"
   "tests/scripts/test-bastion-host-replace-workflow.sh"
 )
 
@@ -2872,6 +2882,15 @@ AFFECTED_PLUGINS_SOLEUR_TEST_FLAG_DETACH_SHARED_TEST_SH_PATHS=(
 AFFECTED_PLUGINS_SOLEUR_TEST_FLIP_UPDATE_EXISTING_OVERRIDE_TEST_SH_PATHS=(
   "plugins/soleur/skills/flag-set-role/scripts/flip.sh"
   "plugins/soleur/test/flip-update-existing-override.test.sh"
+  "scripts/lib/test-affected-paths.sh"
+)
+
+# plugins/soleur/test/flip-credential-broker-org-mirror.test.sh — extracts ORG_MIRROR_FLAGS and the
+# Doppler mirror / read-back helpers out of flip.sh by content at run time, so no derived import edge
+# reaches its subject; declared from the script it names (#13946 D1(i), CTO-3).
+AFFECTED_PLUGINS_SOLEUR_TEST_FLIP_CREDENTIAL_BROKER_ORG_MIRROR_TEST_SH_PATHS=(
+  "plugins/soleur/skills/flag-set-role/scripts/flip.sh"
+  "plugins/soleur/test/flip-credential-broker-org-mirror.test.sh"
   "scripts/lib/test-affected-paths.sh"
 )
 

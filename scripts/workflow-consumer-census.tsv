@@ -8,6 +8,7 @@ exclude	plugins/soleur/skills/agent-browser/test/playwright-mcp-redact-proxy.tes
 exclude	plugins/soleur/skills/archive-kb/test/archive-kb-partial-run.test.sh	fixture-only: workflows dir only under synthesized fixture repo $D; no live-repo run
 exclude	plugins/soleur/skills/constraint-scaffold/test/bite-proof.test.sh	fixture-only: existence check on $FX/apps/web-platform/.github/workflows of a fixture
 exclude	plugins/soleur/skills/constraint-scaffold/test/refresh-stage-a.test.sh	fixture-only: WF_DIR_REL is only joined to synthesized $BASE/$fx copies
+exclude	plugins/soleur/skills/verification-scaffold/test/generator.test.sh	fixture-only: .github/workflows/verification-gates.yml is written and read only inside synthesized $FX mkrepo fixture repos
 exclude	plugins/soleur/test/apply-delivery-gap-follower.test.sh	named-file: root + "/.github/workflows/" + f joins only the fixed pair apply-deploy-pipeline-fix.yml / apply-web-platform-infra.yml
 census	plugins/soleur/test/c4-count-parity.test.sh	live-tree: WF_DIR=$REPO_ROOT/.github/workflows, grep -r over it
 census	plugins/soleur/test/changed-path-readers.test.sh	live-tree: git -C $REPO_ROOT ls-files '.github/workflows/*.yml' fed to census_scan

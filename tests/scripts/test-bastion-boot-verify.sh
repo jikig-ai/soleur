@@ -43,6 +43,24 @@ BIN="$WORK/bin"; mkdir -p "$BIN"
 # directory: without this copy each mutant fails to load (exit 98) and every mutation row would be
 # "caught" by a library that never ran. MUT_LOADED below proves the copies load.
 cp "$ROOT/scripts/lib/bearer-curl.sh" "$WORK/bearer-curl.sh" || harness "cannot stage bearer-curl.sh beside the mutants"
+# Synthesized workspaces for #13915 connector-guard checks (so existing rows are invariant across C-b's lock flip).
+_mkws() {
+  local d="$WORK/$1" lock_line="$2"
+  mkdir -p "$d/apps/web-platform/infra" "$d/scripts" "$d/tests/scripts/lib"
+  cp "$ROOT/scripts/tunnel-connector-census.sh" "$d/scripts/tunnel-connector-census.sh" || harness "cannot stage tunnel-connector-census.sh"
+  printf '%s\n' "$lock_line" > "$d/apps/web-platform/infra/tunnel-connector-holders.lock"
+  cat > "$d/tests/scripts/lib/bastion-host-replace-gate.sh" <<'GATE'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$BBV_LOG/gate.log"
+exit "${BBV_GATE_RC:-0}"
+GATE
+  chmod +x "$d/tests/scripts/lib/bastion-host-replace-gate.sh"
+}
+WS1="$WORK/ws1"; _mkws ws1 "tunnel_connector_holders 1"
+WS2="$WORK/ws2"; _mkws ws2 "tunnel_connector_holders 2"
+WSBAD="$WORK/wsbad"; _mkws wsbad "tunnel_connector_holders bogus"
+WSNOLOCK="$WORK/wsnolock"; _mkws wsnolock "tunnel_connector_holders 1"; rm -f "$WSNOLOCK/apps/web-platform/infra/tunnel-connector-holders.lock"
+WSNOGATE="$WORK/wsnogate"; _mkws wsnogate "tunnel_connector_holders 2"; rm -f "$WSNOGATE/tests/scripts/lib/bastion-host-replace-gate.sh"
 
 # Reader stub: prints $BBV_READER_OUT and exits $BBV_READER_RC; records its env.
 cat > "$WORK/reader.sh" <<'STUB'
@@ -133,13 +151,13 @@ PRE_ARG=none   # bastion_boot_verify's 4th argument (the pre-apply id set, requi
 # SUM (step summary), logs in $WORK/<case>/
 run() {
   local name="$1" rout="$2" rrc="$3" apply="$4"; shift 4
-  local log="$WORK/$name"; rm -rf "$log"; mkdir -p "$log"; : > "$log/curl.log"; : > "$log/curl.cfg"; : > "$log/gh.log"; : > "$log/out"; : > "$log/sum"
+  local log="$WORK/$name"; rm -rf "$log"; mkdir -p "$log"; : > "$log/curl.log"; : > "$log/curl.cfg"; : > "$log/gh.log"; : > "$log/gate.log"; : > "$log/out"; : > "$log/sum"
   RC=0
-  OUT="$(env -i PATH="$BIN:/usr/bin:/bin" HOME="$WORK" TMPDIR="$TMPDIR" BBV_LOG="$log" BBV_READER_OUT="$rout" BBV_READER_RC="$rrc" \
+  OUT="$(env -i PATH="$BIN:/usr/bin:/bin" HOME="$WORK" TMPDIR="$TMPDIR" GITHUB_WORKSPACE="$WS1" BBV_LOG="$log" BBV_READER_OUT="$rout" BBV_READER_RC="$rrc" \
     BASTION_BOOT_TRAIL="$WORK/reader.sh" HCLOUD_TOKEN=hcloudtok123 GH_TOKEN=ghtok RUN_URL="https://github.com/o/r/actions/runs/1" \
     GITHUB_OUTPUT="$log/out" GITHUB_STEP_SUMMARY="$log/sum" BBV_TITLE="$TITLE" \
     "$@" bash -c 'source "$1" || exit 98; if [[ "$4" == __unset__ ]]; then bastion_boot_verify 1790000000 "$2" "${3:-bastion-host-create}"; else bastion_boot_verify 1790000000 "$2" "${3:-bastion-host-create}" "$4"; fi' _ "$LIB_UNDER_TEST" "$apply" "$LABEL_ARG" "$PRE_ARG" 2>&1)" || RC=$?
-  CURL="$(cat "$log/curl.log")"; GH="$(cat "$log/gh.log")"; CFG="$(cat "$log/curl.cfg")"; RENV="$(cat "$log/reader.env" 2>/dev/null)"
+  CURL="$(cat "$log/curl.log")"; GH="$(cat "$log/gh.log")"; GATE="$(cat "$log/gate.log")"; CFG="$(cat "$log/curl.cfg")"; RENV="$(cat "$log/reader.env" 2>/dev/null)"
   PO="$(sed -n 's/^poweroff_result=//p' "$log/out")"; SUM="$(cat "$log/sum")"; CR="$(sed -n 's/^comment_result=//p' "$log/out")"; CO="$(grep '^comment_' "$log/out")"; RUN_LIB="$LIB_UNDER_TEST"; ATEDIT="$(cat "$log/at-edit" 2>/dev/null)"
 }
 # filed: the alert issue was created (the stub accepted it, so CR=posted) with the derived title. [[ ]] operands are
@@ -425,13 +443,14 @@ create_lost_shape() { filed && [[ "$RC" -eq 1 && "$PO" == old_untouched && "$OUT
 t "create label, only a pre-apply server (lost state): stop and take it to the owner, no command printed" "$(create_lost_shape; echo $?)"
 t "create label, lost state: the issue says lost state, never 'Recovery is bastion-host-replace'" "$(body_is "bastion-host-create did not reach ready (the only soleur-bastion is the pre-apply server 4242, left untouched). Run: $RUNU. Recovery: LOST STATE, stop and take it to the owner (runbook: Lost state). Close when handled."; echo $?)"
 # The cancel path calls _bbv_poweroff directly.
-run_po() { # <case> <args...>: sources the library, calls _bbv_poweroff with the args -> RC OUT CURL POR
+run_po() { # <case> <args...>: sources the library, calls _bbv_poweroff with the args -> RC OUT CURL POR GATE
   local name="$1"; shift
-  local log="$WORK/$name"; rm -rf "$log"; mkdir -p "$log"; : > "$log/curl.log"; : > "$log/curl.cfg"; : > "$log/gh.log"
+  local log="$WORK/$name"; rm -rf "$log"; mkdir -p "$log"; : > "$log/curl.log"; : > "$log/curl.cfg"; : > "$log/gh.log"; : > "$log/gate.log"
   RC=0
-  OUT="$(env -i PATH="$BIN:/usr/bin:/bin" HOME="$WORK" TMPDIR="$TMPDIR" BBV_LOG="$log" HCLOUD_TOKEN=hcloudtok123 \
+  OUT="$(env -i PATH="$BIN:/usr/bin:/bin" HOME="$WORK" TMPDIR="$TMPDIR" GITHUB_WORKSPACE="${BBV_WS:-$WS1}" BBV_LOG="$log" HCLOUD_TOKEN=hcloudtok123 \
+    BBV_GATE_RC="${BBV_GATE_RC:-0}" \
     bash -c 'source "$1" || exit 98; shift; _bbv_poweroff "$@"; r=$?; echo "POWEROFF=${_BBV_POWEROFF}"; exit "$r"' _ "$LIB_UNDER_TEST" "$@" 2>&1)" || RC=$?
-  CURL="$(cat "$log/curl.log")"; GH=""; POR="$(sed -n 's/^POWEROFF=//p' <<<"$OUT")"
+  CURL="$(cat "$log/curl.log")"; GH=""; GATE="$(cat "$log/gate.log")"; POR="$(sed -n 's/^POWEROFF=//p' <<<"$OUT")"
 }
 run_po cancelpre 4242
 t "cancel path: _bbv_poweroff with the pre-apply id never powers it off (old_untouched)" "$([[ "$RC" -eq 0 && "$CURL" != *POST* && "$POR" == old_untouched ]]; echo $?)"
@@ -668,8 +687,35 @@ LABEL_ARG=bastion-host-replace PRE_ARG=""
 mrow "no alert when the power-off is refused" 'if [[ -n "${GH_TOKEN:-}" ]]; then' 'if [[ -n "${GH_TOKEN:-}" && "$_BBV_POWEROFF" != refused_no_preids ]]; then' refused_shape premissing 'verdict=not_ready\n' 1 success
 LABEL_ARG="" PRE_ARG=none
 
+echo "connector guard before poweroff (#13915)"
+cg_refused_shape() { filed && [[ "$RC" -eq 1 && "$PO" == refused_connector_guard && "$CURL" != *POST* && "$GATE" == "connector-guard bastion 4242" && "$SUM" == *"REFUSED by the connector guard"* && "$OUT" == *"restore web-2's connector first"*"expected_bastion_server_id=4242"* ]]; }
+run cg1 'verdict=not_ready\n' 1 success GITHUB_WORKSPACE="$WS1" BBV_GATE_RC=1
+t "lock=1: bastion cannot hold a connector, so connector-guard is skipped and host powers off" "$([[ "$RC" -eq 1 && "$PO" == powered_off && "$CURL" == *"$POWEROFF"* && -z "$GATE" ]]; echo $?)"
+run cg2pass 'verdict=not_ready\n' 1 success GITHUB_WORKSPACE="$WS2" BBV_GATE_RC=0
+t "lock=2 + guard exit 0: connector-guard runs on server 4242 and poweroff proceeds" "$([[ "$RC" -eq 1 && "$PO" == powered_off && "$CURL" == *"$POWEROFF"* && "$GATE" == "connector-guard bastion 4242" ]]; echo $?)"
+run cg2refuse 'verdict=not_ready\n' 1 success GITHUB_WORKSPACE="$WS2" BBV_GATE_RC=1
+t "lock=2 + guard exit 1: poweroff is REFUSED (no POST), host left running, alert filed" "$(cg_refused_shape; echo $?)"
+t "lock=2 + guard refusal: alert body warns not to power off until web-2 connector is live" "$(body_is "bastion-host-create did not reach ready (connector guard REFUSED power-off — server 4242 was left running to protect the sole live tunnel connector). Run: $RUNU. Do NOT power off soleur-bastion until web-2's connector is live; then replace. Close when handled."; echo $?)"
+run cgbadlock 'verdict=not_ready\n' 1 success GITHUB_WORKSPACE="$WSBAD" BBV_GATE_RC=0
+t "malformed holders lock fails closed as refused_connector_guard (no POST, alert filed)" "$(filed && [[ "$RC" -eq 1 && "$PO" == refused_connector_guard && "$CURL" != *POST* && -z "$GATE" ]]; echo $?)"
+run cgnolock 'verdict=not_ready\n' 1 success GITHUB_WORKSPACE="$WSNOLOCK" BBV_GATE_RC=0
+t "readable census with missing lock fails closed as refused_connector_guard (no POST, alert filed)" "$(filed && [[ "$RC" -eq 1 && "$PO" == refused_connector_guard && "$CURL" != *POST* && -z "$GATE" && "$OUT" == *"tunnel-connector-holders.lock"* ]]; echo $?)"
+run cgnogate 'verdict=not_ready\n' 1 success GITHUB_WORKSPACE="$WSNOGATE" BBV_GATE_RC=0
+t "lock=2 with missing gate script fails closed as refused_connector_guard (no POST, alert filed)" "$(filed && [[ "$RC" -eq 1 && "$PO" == refused_connector_guard && "$CURL" != *POST* && "$OUT" == *"bastion-host-replace-gate.sh"* ]]; echo $?)"
+run cgmissingcensus 'verdict=not_ready\n' 1 success GITHUB_WORKSPACE="$WORK/no-such-ws" BBV_GATE_RC=0
+t "missing census script fails closed as refused_connector_guard (no POST, alert filed)" "$(filed && [[ "$RC" -eq 1 && "$PO" == refused_connector_guard && "$CURL" != *POST* && "$OUT" == *"tunnel-connector-census.sh"* ]]; echo $?)"
+CG_NONNUM_RC=0
+CG_NONNUM_OUT="$(env -i PATH="$BIN:/usr/bin:/bin" HOME="$WORK" TMPDIR="$TMPDIR" GITHUB_WORKSPACE="$WS2" BBV_LOG="$WORK/cg2refuse" \
+  bash -c 'source "$1" || exit 98; _bbv_connector_guard none' _ "$LIB_UNDER_TEST" 2>&1)" || CG_NONNUM_RC=$?
+t "non-numeric server id ('none') fails closed in _bbv_connector_guard" "$([[ "$CG_NONNUM_RC" -ne 0 && "$CG_NONNUM_OUT" == *"is not numeric"* ]]; echo $?)"
+BBV_WS="$WS2" BBV_GATE_RC=1 run_po cancelcg 4343
+t "cancel path (_bbv_poweroff direct): lock=2 + guard refusal returns 1, refused_connector_guard, no POST" "$([[ "$RC" -ne 0 && "$POR" == refused_connector_guard && "$CURL" != *POST* && "$GATE" == "connector-guard bastion 4242" ]]; echo $?)"
+BBV_WS="$WS1" BBV_GATE_RC=0
+mrow "the connector guard call dropped from _bbv_poweroff" '  if ! _bbv_connector_guard "$_BBV_SERVER_ID"; then' '  if false; then' cg_refused_shape cg2refuse 'verdict=not_ready\n' 1 success GITHUB_WORKSPACE="$WS2" BBV_GATE_RC=1
+mrow "the expected >= 2 threshold raised to 3" '  if [[ "$expected" -lt 2 ]]; then' '  if [[ "$expected" -lt 3 ]]; then' cg_refused_shape cg2refuse 'verdict=not_ready\n' 1 success GITHUB_WORKSPACE="$WS2" BBV_GATE_RC=1
+
 echo
-MIN_CASES=169  # measured 2026-11-30 (#13127: 105 -> 169, the alert issue; #12879: 47 -> 88; round 3: 105, the birth label's recovery lines; review: 88 -> 98, Q-R8 no-arg refusals, Q-R10 seams, the comment-only template)
+MIN_CASES=181  # measured 2026-12-16 (#13915: 169 -> 181, +10 behavioral + 2 mutation rows for _bbv_connector_guard; earlier #13127: 105 -> 169)
 if [[ "$cases" -lt "$MIN_CASES" ]]; then printf 'test-bastion-boot-verify: FAIL (only %d assertions ran; floor %d)\n' "$cases" "$MIN_CASES" >&2; exit 1; fi
 if [[ $((passes + fails)) -ne "$cases" ]]; then printf 'test-bastion-boot-verify: FAIL (accounting: passes+fails=%d != cases=%d)\n' "$((passes + fails))" "$cases" >&2; exit 1; fi
 if [[ "$fails" -gt 0 ]]; then printf 'test-bastion-boot-verify: FAIL (%d of %d assertions failed)\n' "$fails" "$cases" >&2; exit 1; fi

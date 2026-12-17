@@ -115,7 +115,7 @@ done < <(find "$SKILL/references" -name '*.template' | sort)
 # --- 6. actionlint on the RENDERED workflow ------------------------------------------
 if command -v actionlint >/dev/null 2>&1; then
   WF="$(mktemp -d)"
-  # Render like the generator does: keep both job blocks, stamp continue-on-error.
+  # Render like the generator does: keep all job blocks, stamp continue-on-error.
   awk '{print}' "$SKILL/references/guards/verification-gates.yml.template" \
     | sed 's/@CI_CONTINUE_ON_ERROR@/true/g' > "$WF/verification-gates.yml"
   AL_ARGS=(-oneline)

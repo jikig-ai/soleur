@@ -25,11 +25,10 @@
 
 locals {
   # Path-style R2 S3 endpoint (account-root; the bucket goes in the S3 PATH, not a host
-  # suffix). Derived from var.cf_r2_account_id (R2 stays on the legacy account, ADR-329) rather than re-hardcoding the account hash — the SAME
-  # account owns the tfstate backend (main.tf's `backend "s3"` block hardcodes the hash because a
-  # backend cannot interpolate vars/locals), so deriving here avoids ADDING a second literal that
-  # could drift; the one backend literal is an unavoidable backend-config constraint, not a drift risk.
-  r2_s3_endpoint = "https://${var.cf_r2_account_id}.r2.cloudflarestorage.com"
+  # suffix). Cut over at #13199 P5 (CTO ruling P5-2) from var.cf_r2_account_id (legacy) to
+  # var.cf_account_id (Soleur account). Shared by both workspaces-luks-header.tf (web-1) and
+  # workspaces-luks-header-web.tf (web-class), its only two consumers in this root.
+  r2_s3_endpoint = "https://${var.cf_account_id}.r2.cloudflarestorage.com"
 }
 
 # The default cf_api_token is scoped "Tunnel, Access, DNS, Notifications" and lacks Workers
@@ -63,7 +62,7 @@ resource "doppler_secret" "workspaces_luks_header_bucket" {
   project    = "soleur"
   config     = "prd_workspaces_luks"
   name       = "WORKSPACES_HEADER_BUCKET"
-  value      = cloudflare_r2_bucket.workspaces_luks_header.name
+  value      = cloudflare_r2_bucket.workspaces_luks_header_soleur.name
   visibility = "masked"
 }
 

@@ -15,7 +15,7 @@ import { boundedAuthGetUser } from "@/server/request-auth";
 
 interface AcceptInvitationRow extends InviteeIdentityRow {
   inviter_user_id: string | null;
-  workspaces: Array<{ name: string }> | null;
+  workspaces: { name: string } | null;
 }
 
 export async function POST(request: Request) {
@@ -106,7 +106,7 @@ export async function POST(request: Request) {
 
   if (invRow.inviter_user_id) {
     const accepterName = user.user_metadata?.full_name ?? user.email ?? "A user";
-    const workspaceName = invRow.workspaces?.[0]?.name ?? "Workspace";
+    const workspaceName = invRow.workspaces?.name ?? "Workspace";
     sendInviteAcceptedEmail(invRow.inviter_user_id, accepterName, workspaceName).catch(() => {});
   }
 

@@ -128,3 +128,17 @@ resource "doppler_secret" "privacy_hmac_secret" {
   name    = "PRIVACY_HMAC_SECRET"
   value   = random_password.privacy_hmac_secret.result
 }
+
+resource "doppler_secret" "factory_supabase_url" {
+  project = "soleur"
+  config  = doppler_config.factory_staging.name
+  name    = "FACTORY_SUPABASE_URL"
+  value   = var.factory_supabase_url
+}
+
+resource "doppler_secret" "factory_supabase_service_role_key" {
+  project = "soleur"
+  config  = doppler_config.factory_staging.name
+  name    = "FACTORY_SUPABASE_SERVICE_ROLE_KEY"
+  value   = var.factory_supabase_service_role_key
+}

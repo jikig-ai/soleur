@@ -1,4 +1,3 @@
-.github/workflows/apply-ci-ssh-key-root.yml
 .github/workflows/apply-delivery-gap-follower.yml
 .github/workflows/apply-deploy-pipeline-fix.yml
 .github/workflows/apply-git-data-root-key.yml
