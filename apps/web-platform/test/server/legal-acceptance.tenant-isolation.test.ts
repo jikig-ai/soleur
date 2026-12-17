@@ -143,12 +143,124 @@ test("scenario replay: only SQLSTATE 40P01, at most three whole calls, and no sh
   }
 });
 
+/**
+ * Accidental-regression guard for this file. Counts scenario( call expressions outside comments and strings,
+ * ignores the function declaration, and treats a call as wrapped only when it is the arrow body
+ * withScenarioReplay(() => scenario(, with any whitespace. A call built by concatenation is outside this scan:
+ * TypeScript does not enforce the wrap, and this file is the artifact the scan reads.
+ */
+function classifyScenarioCalls(src: string): { wrapped: number; bare: number } {
+  let i = 0;
+  let tail = "";
+  let wrapped = 0;
+  let bare = 0;
+  const push = (s: string) => {
+    tail = (tail + s).slice(-200);
+  };
+  const ident = (ch: string | undefined) => ch !== undefined && /[A-Za-z0-9_$]/.test(ch);
+
+  const skipLine = () => {
+    while (i < src.length && src[i] !== "\n") i++;
+  };
+  const skipBlock = () => {
+    i += 2;
+    while (i < src.length && !(src[i] === "*" && src[i + 1] === "/")) i++;
+    i = Math.min(src.length, i + 2);
+  };
+  const skipQuoted = (q: string) => {
+    i++;
+    while (i < src.length && src[i] !== q) {
+      i += src[i] === "\\" ? 2 : 1;
+    }
+    i = Math.min(src.length, i + 1);
+    push(" ");
+  };
+
+  const scanTemplate = () => {
+    i++;
+    while (i < src.length && src[i] !== "`") {
+      if (src[i] === "\\") {
+        i += 2;
+        continue;
+      }
+      if (src[i] === "$" && src[i + 1] === "{") {
+        i += 2;
+        scanCode(true);
+        if (src[i] === "}") i++;
+        continue;
+      }
+      i++;
+    }
+    i = Math.min(src.length, i + 1);
+    push(" ");
+  };
+
+  const scanCode = (inInterp: boolean) => {
+    let depth = 0;
+    while (i < src.length) {
+      const c = src[i]!;
+      if (inInterp && c === "}" && depth === 0) return;
+      if (c === "/" && src[i + 1] === "/") {
+        skipLine();
+        push(" ");
+        continue;
+      }
+      if (c === "/" && src[i + 1] === "*") {
+        skipBlock();
+        push(" ");
+        continue;
+      }
+      if (c === "'" || c === '"') {
+        skipQuoted(c);
+        continue;
+      }
+      if (c === "`") {
+        scanTemplate();
+        continue;
+      }
+      if (c === "{") depth++;
+      if (c === "}") depth = Math.max(0, depth - 1);
+      if (src.startsWith("scenario", i) && !ident(src[i - 1]) && !ident(src[i + 8])) {
+        let j = i + "scenario".length;
+        while (j < src.length && /\s/.test(src[j]!)) j++;
+        if (src[j] === "(") {
+          if (/function\s+$/.test(tail)) {
+            push(src.slice(i, j + 1));
+          } else if (/withScenarioReplay\s*\(\s*\(\s*\)\s*=>\s*$/.test(tail)) {
+            wrapped++;
+            push(src.slice(i, j + 1));
+          } else {
+            bare++;
+            push(src.slice(i, j + 1));
+          }
+          i = j + 1;
+          continue;
+        }
+      }
+      push(c);
+      i++;
+    }
+  };
+
+  scanCode(false);
+  return { wrapped, bare };
+}
+
 test("every scenario() call is the whole call passed to the replay helper", () => {
   const src = readFileSync(fileURLToPath(import.meta.url), "utf8");
   expect(src).not.toContain("withTransient" + "Retry");
-  expect(src).not.toMatch(/await scenario\(/);
-  const wrapped = src.match(/withScenarioReplay\(\(\) => scenario\(/g) ?? [];
-  expect(wrapped.length).toBeGreaterThan(0);
+  const live = classifyScenarioCalls(src);
+  expect(live.bare).toBe(0);
+  expect(live.wrapped).toBeGreaterThan(0);
+
+  expect(classifyScenarioCalls("return scenario(")).toEqual({ wrapped: 0, bare: 1 });
+  expect(classifyScenarioCalls("await scenario (")).toEqual({ wrapped: 0, bare: 1 });
+  expect(classifyScenarioCalls("scenario(")).toEqual({ wrapped: 0, bare: 1 });
+  expect(classifyScenarioCalls("await withScenarioReplay(() =>\n scenario(")).toEqual({ wrapped: 1, bare: 0 });
+  expect(classifyScenarioCalls("await withScenarioReplay( () => scenario(")).toEqual({ wrapped: 1, bare: 0 });
+  expect(classifyScenarioCalls("// scenario(\nfunction scenario(")).toEqual({ wrapped: 0, bare: 0 });
+  expect(classifyScenarioCalls("/* scenario( */\nfunction scenario(")).toEqual({ wrapped: 0, bare: 0 });
+  expect(classifyScenarioCalls('const s = "scenario(";')).toEqual({ wrapped: 0, bare: 0 });
 });
 
 type Claims = { sub?: string; session_id?: string; ses_id?: string; aud?: string; jti?: string };
