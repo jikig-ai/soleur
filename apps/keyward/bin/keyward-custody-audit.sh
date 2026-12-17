@@ -165,6 +165,7 @@ fetch_all() {
 # One GET of a listing Cloudflare answers in a single array (tokens/permission_groups
 # holds more than 50 entries and takes no page parameters), with the same confined curl.
 #   fetch_one <api path under /accounts/{id}/> <fixture name>
+# shellcheck disable=SC2329  # invoked through read_listing's fetcher argument
 fetch_one() {
   local what="$1" fixture="$2" body="" out
   if [[ -n "$FIXTURE" ]]; then
