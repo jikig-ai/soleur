@@ -149,11 +149,16 @@ fi
 # own scratch dir, applies one edit, and grades the verdict prefix. A case that cannot apply its
 # edit is an instrument failure (rc 2), never a pass.
 
+# Each case binds and writes its own scratch dir; this trap removes any a FATAL exit left behind.
+_case_dirs=()
+trap 'rm -rf ${_case_dirs[@]+"${_case_dirs[@]}"}' EXIT
+
 # case_run <label> <want: P1|TIGHTEN|CLOSED|CLEAN> <python expr on s (runner)> [<python expr on b (baseline)>] [<workflow yml body>]
 case_run() {
   local label="$1" want="$2" rexpr="$3" bexpr="${4:-b}" wf="${5:-}" d got
   d="$(mktemp -d "${TMPDIR:-/tmp}/suite-bounds-ratchet.XXXXXX")"
   assert_fixture_dir "$d"
+  _case_dirs+=("$d")
   mkdir -p "$d/.github/workflows"
   if ! python3 - "$d/runner.sh" "$d/baseline.tsv" "$rexpr" "$bexpr" <<'PY'
 import sys

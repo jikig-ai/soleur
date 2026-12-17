@@ -184,6 +184,7 @@ apps/web-platform/infra/soleur-host-bootstrap-observability.test.sh	3
 apps/web-platform/infra/ssl-full-mitigation-mutation.test.sh	2
 apps/web-platform/infra/ssl-full-mitigation.test.sh	3
 apps/web-platform/infra/store-vs-data-mount-parity.test.sh	3
+apps/web-platform/infra/suite-bounds-ratchet.test.sh	3
 apps/web-platform/infra/supabase-advisor/scan-workflow-mutation.test.sh	4
 apps/web-platform/infra/supabase-advisor/scan-workflow.test.sh	4
 apps/web-platform/infra/templatefile-bare-dollar-guard.test.sh	3

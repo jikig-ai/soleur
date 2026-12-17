@@ -182,6 +182,7 @@ apps/web-platform/infra/soleur-host-bootstrap-observability.test.sh	1000	measure
 apps/web-platform/infra/ssl-full-mitigation-mutation.test.sh	4000	measured
 apps/web-platform/infra/ssl-full-mitigation.test.sh	0	measured
 apps/web-platform/infra/store-vs-data-mount-parity.test.sh	0	measured
+apps/web-platform/infra/suite-bounds-ratchet.test.sh	1000	estimate
 apps/web-platform/infra/supabase-advisor/scan-workflow-mutation.test.sh	13000	measured
 apps/web-platform/infra/supabase-advisor/scan-workflow.test.sh	0	measured
 apps/web-platform/infra/templatefile-bare-dollar-guard.test.sh	0	measured
