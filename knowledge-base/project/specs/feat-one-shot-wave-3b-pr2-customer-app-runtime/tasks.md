@@ -7,78 +7,80 @@ pr: 14324
 
 # Tasks: Wave 3B PR 2 — customer App runtime split
 
-## Phase 0: Preconditions (read-only)
+Rulings are in `decision-challenges.md`. Where they conflict with an earlier row, the S-rows (plan review) win.
 
-- [ ] 0.0 `git mv` the wireframe directory `knowledge-base/project/specs/feat-one-shot-wave-3b-pr2-customer-app-runtime/design/` to `knowledge-base/product/design/onboarding/connect-repo-installation-not-bound/`. Re-export the PNGs as direct children of `screenshots/` so they are committable.
-- [ ] 0.1 Classify the one unverified prod workspace installation (CPO C2). Mint an ops JWT read-only and call `GET /app/installations/<id>`. Record `account.type` and whether it is dogfood in the PR body, without logins.
-- [ ] 0.2 Re-verify that the `soleur-customer` events equal `issues, pull_request, push, workflow_run`.
-- [ ] 0.3 Confirm that `soleur-customer` is installed on jikig-ai with `jikig-ai/soleur` selected. If it is not, F1b blocks PR-ready (AC17).
-- [ ] 0.4 Confirm the live customer App has `members: read`, saved before the install (G2a). Read the live Setup URL (G7).
-- [ ] 0.5 Service-role read of the rows on installation `122213433`: confirm the customer installation's repository selection covers every `repo_url`, and list each owner's role (G1).
-- [ ] 0.6 List the ops App installations; this is the input for the G11 allowlist.
-- [ ] 0.7 Confirm `soleur-customer[bot]` is user id 370316886 (G8).
+## Phase 0: Preconditions (read-only, plus operator holds)
 
-## Phase 1: RED tests (`cq-write-failing-tests-before`)
+- [ ] 0.0 `git mv` the wireframe directory into `knowledge-base/product/design/onboarding/connect-repo-installation-not-bound/`. Re-export the PNGs. Update Frame A to the final C3b/C3d copy.
+- [ ] 0.1 Classify the unknown prod installation (C2). If it is the personal account, it gets Disconnect (S9).
+- [ ] 0.2 Re-verify the customer App events.
+- [ ] 0.3 Confirm `soleur-customer` is installed on jikig-ai (F1b; blocks PR-ready).
+- [ ] 0.4 G2a Playwright pass, before the install: set `members: read` and Setup URL `/connect-repo`, then read both back (S6).
+- [ ] 0.5 Service-role read of the rows on ops installation `122213433`: confirm repository coverage, record shared `repo_url`s, and confirm there are no held files (S3).
+- [ ] 0.6 Confirm `soleur-customer[bot]` is user id 370316886 (G8).
 
-- [ ] 1.1 `app-credentials.test.ts` (T1–T3)
-- [ ] 1.2 `github-app-kind-isolation.test.ts`: cache, slug, env-reader census, caller-kind census (T4–T6; Guard 1 rows 3–7)
-- [ ] 1.3 `customer-bindings.test.ts` (T7–T11)
-- [ ] 1.4 `customer-bindings-register-parity.test.ts` (T12–T13)
-- [ ] 1.5 `github-customer-route.test.ts` (T14–T18)
-- [ ] 1.6 install and setup route refusal tests (T20–T21)
-- [ ] 1.7 `connect-repo-not-bound-state.test.tsx` (T22–T23)
-- [ ] 1.8 `repo-status` `needsReconnect` case (T24)
-- [ ] 1.9 `cc-dispatcher` refusal, session-sync typed skip (T25–T26)
-- [ ] 1.10 `release-customer-app-slug-pin.test.ts` (T27)
-- [ ] 1.11 key-rotate parity and workflow pins, bootstrap `webhook-align` cases (T28–T30)
-- [ ] 1.12 G-round cases T31–T38: rebind, schema, redirect, bot attribution, create 403, ops allowlist, dispatcher arms
+## Phase 1: RED tests
 
-## Phase 2: `appKind` runtime split (ask 1)
+- [ ] 1.1 `app-credentials.test.ts`, including the ops-id refusal (S4)
+- [ ] 1.2 `github-app-kind-isolation.test.ts`: the merged census, `OPS_FILES` and cache partition (S5)
+- [ ] 1.3 `customer-bindings.test.ts`: the `DOGFOOD_ACCOUNT_IDS` pin and the tri-state cache (S1, S10)
+- [ ] 1.4 `github-customer-route.test.ts`: the moved pipeline plus the gate; and the rewritten `github-route.test.ts` (S2)
+- [ ] 1.5 Install, setup and detect refusal tests, binding checked first (G3, G4)
+- [ ] 1.6 Session-gate table: `agent-runner`, `cc-dispatcher` arms, `query(` census, refusal copy (G5, S3)
+- [ ] 1.7 `writeRepoColsToWorkspace` sentinel and writer census (Phase 4b item 10)
+- [ ] 1.8 `connect-repo-not-bound-state.test.tsx`: five sources; Start Fresh hidden (S8)
+- [ ] 1.9 Mock-assertion sweep over the 52 `github-app` mock suites (Phase 4b item 3)
+- [ ] 1.10 Key-rotate parity and workflow pins; bootstrap `webhook-align` and `resolve-binding` cases
 
-- [ ] 2.1 Create `server/github/app-credentials.ts`. Rewire `github-app.ts` and `app-client.ts`.
-- [ ] 2.2 Add the required leading `kind` to every exported credential reader. Take the call-site census from `cd apps/web-platform && ./node_modules/.bin/tsc --noEmit`, plus the three-pattern grep (static imports, dynamic `import()`, `vi.mock`).
-- [ ] 2.3 Partition `tokenCache` and `cachedSlug` by kind. Add the F6 slug fallbacks and the `reusable-release.yml` literal.
-- [ ] 2.4 Sweep callers to `"customer"` or `"ops"`. Accept both bot logins in workstream attribution.
+## Phase 2: `appKind` split (commit 1)
 
-## Phase 3: Gate-A binding set and chokepoints (ask 2)
+- [ ] 2.1 Add `appCredentials` and `createAppJwt(kind)` to `app-private-key.ts`. Rewire `github-app.ts` and `app-client.ts`.
+- [ ] 2.2 Add the required `kind` positional. Use `tsc` as the census, plus the three-pattern grep.
+- [ ] 2.3 Partition `tokenCache`. Make the customer slug a constant. Delete the build arg (Dockerfile, `reusable-release.yml`, `verify-required-secrets.sh`) (S4).
+- [ ] 2.4 Sweep the callers. Move bot attribution to `lib/workstream.ts` `isSoleurBotLogin(login)`.
 
-- [ ] 3.1 Create `customer-bindings.ts` and `.json` (dogfood `145963795`, empty `gate_a`).
-- [ ] 3.2 Gate the three customer-kind mints, with a debounced Sentry mirror.
-- [ ] 3.3 Install and setup routes return 403 `installation_not_bound` before the write. Connect-page refusal state per the wireframe (`secondaryCta`, a `link` action, server message in the body, apply target `https://soleur.ai/pricing/#apply`). Change the F6a literal to `"soleur-customer"`.
-- [ ] 3.3a The binding check runs first in install and setup. Move the `verifyInstallationOwnership` mint inside its try (G3).
-- [ ] 3.3b `detect-installation` becomes chokepoint 4, with the stored-id fall-through. `repos` and `create` return the typed codes, including `repo_create_unavailable` (G1, G4, G9).
-- [ ] 3.3c `reconnect-notice` / `use-reconnect` rebind through re-setup (G1).
-- [ ] 3.3d Bindings schema: `account_id` required, `installation_id` optional (G6). Neutral uninstall copy.
-- [ ] 3.3e `next.config.ts` redirect (G7). Customer manifest `members: read` plus its parity pin (G2). `cla.yml` allowlist and the `lib/workstream.ts` slug set (G8).
-- [ ] 3.4 Session-start chokepoint on the stored installation id, across every clone-mounting entry and all four dispatcher arms (G5). Record the census in the PR body.
-- [ ] 3.5 `session-sync` and `cron-workspace-sync-health` treat it as a typed skip.
-- [ ] 3.6 `resolveNeedsReconnect` flips for not-bound workspaces (C1).
+## Phase 3: Binding gate and chokepoints (commit 2)
 
-## Phase 4: Customer webhook ingress (ask 2)
+- [ ] 3.1 `installation-errors.ts`, `customer-bindings.ts`, and `getInstallation(kind, id)` (zod).
+- [ ] 3.2 Mint gate on the census mint set.
+- [ ] 3.3 Install and setup check the binding first. `VerifyResult.code`. `detect-installation` chokepoint. `repos` and `create` typed codes.
+- [ ] 3.4 Session gate at the workspace-path resolver, with the S3 message.
+- [ ] 3.5 `writeRepoColsToWorkspace` sentinel.
+- [ ] 3.6 Typed skips in `session-sync`, `cron-workspace-sync-health` and `workspace-reconcile-on-push`.
+- [ ] 3.7 Customer manifest: `members: read` and `setup_url` `/connect-repo`. `cla.yml` allowlist. Drift-probe slug assertion.
+- [ ] 3.8 Connect page: typed code checked first for all five sources; refusal state with C3b/C3d copy; Start Fresh hidden.
 
-- [ ] 4.1 Extract the `github-webhook-handler.ts` factory. The existing `github-route.test.ts` must pass unmodified.
-- [ ] 4.2 Add the `/api/webhooks/github-customer` route: the binding gate after HMAC and before `createServiceClient()`, and a minimal drop log.
-- [ ] 4.3 Customer event table.
-- [ ] 4.4 Ops-route installation-id allowlist (G11), as its own commit after the verbatim refactor commit (T37).
+## Phase 4: Webhook routes (commit 3)
 
-## Phase 5: Rotation enrollment (ask 3)
+- [ ] 4.1 Move the pipeline to `/api/webhooks/github-customer`: event filter, then gate, before the DB.
+- [ ] 4.2 Reduce the ops route to verify-and-drop.
+
+## Phase 5: Rotation enrollment (commit 4)
 
 - [ ] 5.1 Parity test: drop the exemption; change `rows.length` to 18.
-- [ ] 5.2 `key-rotate.sh` (`KR_GATE_TABLE`, `KK_*`, `KK_WEBHOOK_KEYS`, verdict text), `key-rotate.yml`, and the `key-rotate-workflow.test.sh` pins.
-- [ ] 5.3 `bootstrap-customer-github-app.sh --stage webhook-align`, plus its tests.
-- [ ] 5.4 Runbook `key-rotation.md`, and the `github-app.tf` comment.
+- [ ] 5.2 `key-rotate.sh` rows, widened case arms, `key-rotate.yml`, workflow test pins.
+- [ ] 5.3 `--stage webhook-align` and `--stage resolve-binding`.
+- [ ] 5.4 Runbook `key-rotation.md`. `github-app.tf` comment.
 
-## Phase 6: ADR, C4, runbook, legal, gates (ask 4)
+## Phase 6: ADR, C4, runbook, legal (commit 5)
 
-- [ ] 6.1 ADR-350 `status: accepted`, plus Amendment 2026-12-17.
-- [ ] 6.2 C4: update the `api -> github` clause and add the inbound `github -> api` webhook edge. Regenerate, then run the C4 suites.
-- [ ] 6.3 Runbook `segment-b-takeover-offboarding.md`: bind and unbind steps, including the Doppler map entry, the JSON record id and the negative-cache note. Run `python3 scripts/lint-infra-no-human-steps.py`.
-- [ ] 6.4 `compliance-posture.md` GitHub Inc row: widen its scope to customer-App installations (gdpr-gate Chapter V finding). Route through the CLO.
-- [ ] 6.5 Run `soleur:gdpr-gate` on the diff. Put its output in the PR body.
-- [ ] 6.6 Run `soleur:marketing:copywriter` on the refusal copy (decision row C3b).
-- [ ] 6.7 File the follow-ups, each with a milestone and `Ref #13980`: F6b, F7 dissent, and the CPO follow-ups.
+- [ ] 6.1 ADR-350 `accepted`, plus an amendment that edits the permission list.
+- [ ] 6.2 C4: update the `api -> github` clause and add the inbound customer webhook edge; run the C4 suites.
+- [ ] 6.3 Offboarding runbook: suspend the installation, then reap the clone. Note the deferred Gate-A path.
+- [ ] 6.4 Widen the scope of the `compliance-posture.md` GitHub Inc row (gdpr-gate Chapter V). Route through the CLO.
+- [ ] 6.5 Run `soleur:gdpr-gate` on the diff. Run `soleur:marketing:copywriter` on the refusal copy.
+- [ ] 6.6 File follow-ups (Ref #13980), each with a milestone:
+  - the Gate-A binding path (S1)
+  - lost ops routines (S2)
+  - the not-eligible banner (G10)
+  - a funnel event and pre-redirect eligibility (CPO-5)
+  - redelivery automation
+  - customer private-key rotation
+  - restricting `soleur-ai` direct installs
+  - ops webhook-align parity (F7)
 
 ## Phase 7: Verification
 
-- [ ] 7.1 Run the touched vitest suites, `tsc`, `key-rotate-workflow.test.sh`, `bootstrap-customer-github-app.test.sh`, `bun test plugins/soleur/test/terraform-target-parity.test.ts`, the C4 suites and the infra lint.
+- [ ] 7.1 Derive the touched suites from `git diff --name-only origin/main -- 'apps/web-platform/test/**'`. Then run `tsc`, the key-rotate and bootstrap suites, `bun test` parity, the C4 suites and the infra lint.
 - [ ] 7.2 Review must include `user-impact-reviewer`, `security-sentinel`, `observability-coverage-reviewer` and `test-design-reviewer`.
+- [ ] 7.3 After merge: the probe returns 401; zero rows remain on `122213433` after Disconnect and Connect.
