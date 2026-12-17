@@ -45,3 +45,10 @@ Round 2: suite 605/0.
 - Round 3 (6 seats, 61ec9e1..c0a0748): 0 P1/P2; P3s (Gate 0 fetch-failed, MERGED-gated branch deletes, endpoint-only keys_written) fixed in bacf70b277.
 - Round 4 (5 seats, c0a0748..bacf70b): 0 P1/P2/P3 blocking. Accepted residual P3s: stale "Expected: MERGED" prose after the gated delete blocks (fails safe: reader stops); Gate 0 `git show origin/main | grep -c` self-check prints 0 on a git error (pre-merge self-check, live curl probe is the control); die line recomputes the flag sum (pinned by mutants).
 - Suite: 639/0. Trailers: Reviewed-Coverage full 13/13 + 4 Reviewed-Fix-Round attestations.
+
+## Status (2026-12-17)
+
+status: review-complete; merge-held-at-H9
+- PR #14284 is draft, auto-merge unarmed (runbook Draft gate). Merged origin/main at 0b4b2756bb (append-only compliance-posture conflict, both entries kept).
+- Review-Evidence comment posted for 53002e0084; refresh it on the post-Gate-0 head before H9.
+- Next: runbook `## P6:` Step 0 — Gate 0 / H0: open the legal-only exception PR (#14330), merge it via soleur:ship, confirm live; then the owner schedules the cutover window (H1–H8, several Operator-reserved holds); H9 = mark ready + soleur:ship arm; H10–H11b after merge.
