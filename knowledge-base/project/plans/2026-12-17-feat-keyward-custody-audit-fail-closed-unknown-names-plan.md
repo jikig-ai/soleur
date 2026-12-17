@@ -16,6 +16,38 @@ lane: cross-domain
 
 # keyward custody audit: fail closed on unknown permission-group and role names
 
+## Enhancement Summary
+
+**Deepened on:** 2026-12-17
+**Sections enhanced:** 9 (Proposed Solution audit steps, the classification file, Docs and anchors,
+Implementation Phases Phase 1, Guard Contract, Acceptance Criteria, Test Scenarios, Dependencies &
+Risks, Sharp Edges)
+**Agents used:** a verify-the-negative and post-edit self-audit pass, security-sentinel,
+test-design-reviewer; attribution checks run inline (`gh issue/pr view`, `git merge-base
+--is-ancestor`); jq semantics measured on jq 1.8.2 (Context7 quota was exhausted).
+
+### Key Improvements
+
+1. A refused name listing now exits 2 even with zero unknown names, and dispatch reads one `verdict`
+   field with a default-2 `case`, so neither a 403 nor a jq error can reach a clean verdict.
+2. Tests stop trusting copied constants: token groups are read from `keyward-mint.js` `SHAPES` and
+   `infra/tokens.tf`, the real-file row covers the `roles` namespace and a stale variant that can
+   fail, and every exit-2 row asserts its branch's message.
+3. A `live_copy` helper makes the Guard 2 and file-absent rows real (fixture mode never calls
+   `curl`, so an empty log proved nothing there).
+4. Parse hardening: single JSON value, no optional jq operators on name paths, CI byte equality and
+   printable-ASCII names, `(non-ASCII)` marking on unknown lines.
+
+### New Considerations Discovered
+
+- `set -e` is off inside `$(...)` and `if` conditions (measured), so every check in the fetch
+  functions needs its own `|| die`.
+- `CF_ACCOUNT_ID`'s `:?` is at the top level, not in `fetch_all`; the census test flags any new
+  `$...account...`/`$...zone...` identifier.
+- jq `has` is exact (prefix and case variants are false), array `contains(["Workers"])` is true by
+  substring, `__proto__` is an ordinary key, and duplicate JSON keys keep the last value silently.
+- The test's `DEPLOY` and `WATCH` fixtures do not match the real token groups.
+
 ## Overview
 
 The keyward custody audit decides whether a Cloudflare holder can change the keyward Worker by matching
@@ -219,8 +251,10 @@ New file `apps/keyward/bin/keyward-custody-names.json` (T1):
   the first request. A failure exits 2.
 - **What CI checks in the file (V6, devex 6):** a canonical-form row in the test suite (never in the
   audit, so formatting can never block a deploy): exactly the top-level keys `source`,
-  `permission_groups`, `roles`; `source` a non-empty string; each array sorted and unique; jq's
-  2-space indentation with one name per line. The README gives the one jq command that writes the
+  `permission_groups`, `roles`; `source` a non-empty string; each array sorted and unique; byte
+  equality `cmp <(jq --indent 2 . "$f") "$f"` (which also rejects duplicate keys, since jq keeps the
+  last one silently) plus the single-value check; every name matching `^[ -~]+$` with no leading or
+  trailing space (a look-alike or invisible character cannot hide a custody name moved to safe). The README gives the one jq command that writes the
   canonical form. Every classification PR then diffs as one line per name.
 - One `permission_groups` namespace covers token policies, member policies and user-group policies;
   `roles` is separate because "Workers Editor" names both a deploy-capable permission group and a
@@ -243,6 +277,8 @@ New file `apps/keyward/bin/keyward-custody-names.json` (T1):
     flagged), `Account API Tokens Read` and `Account Settings Read` (the deploy token's read groups),
     zone read groups, billing and analytics. Reading Worker source is safe: the source is public in
     this repository and carries no secret.
+  - Durable Object *namespace* listing (metadata, which `Workers Scripts Read` returns per
+    `apps/keyward/infra/tokens.tf`) is not storage access, so the watch token stays safe.
   - **roles:** custody unless Cloudflare documents that the role grants none of the custody
     capabilities (T8). `Minimal Account Access`, Billing and Analytics roles are safe; the role
     `Workers Editor`, `Administrator Read Only` and `Developer Platform Admin/Editor` are custody.
@@ -270,11 +306,21 @@ then classification, then the name-dependent checks.
    variable names the file: `keyward-admin.ts` passes an explicit env allowlist, so a deploy reads
    only the merged file.
 2. **Exit 2 on every new failure, never 1 (V12).** Every jq, `cat` or read call on a new path ends in
-   `|| die "<path or endpoint>: ..."`. Every `: "${VAR:?...}"` (today `CF_ACCOUNT_ID` and
-   `CF_AUDIT_TOKEN` in `fetch_all`) becomes `[[ -n "${VAR:-}" ]] || die "..."`, because `:?` exits 1,
-   which `keyward-admin.ts` reports as "flagged holders". No `local v=$(...)`: declare, then assign
-   with `|| die` (`local` masks the failure to 0).
-3. **Validate the file** (V6) before any request.
+   `|| die "<path or endpoint>: ..."`, for two reasons: a bare failure exits 1 under `set -e`, which
+   `keyward-admin.ts` reports as "flagged holders"; and `set -e` is OFF inside `$(...)` and inside an
+   `if` condition (measured: `x="$(false; echo after)"` sets `x=after`, even with
+   `inherit_errexit`), so a bare check inside `fetch_one`, `fetch_all` or the partial-report capture
+   does nothing. Every `: "${VAR:?...}"` (today `CF_ACCOUNT_ID` at the top level of
+   `keyward-custody-audit.sh` and `CF_AUDIT_TOKEN` inside `fetch_all`, live mode only) becomes
+   `[[ -n "${VAR:-}" ]] || die "..."`, because `:?` exits 1. No `local v=$(...)`: declare, then
+   assign with `|| die` (`local` masks the failure to 0).
+   **Fixture mode is decided once** at the top of the script; the same flag selects the fixture
+   fetches and the `names.json` override. After the xtrace check, `KEYWARD_AUDIT_FIXTURE_DIR` and
+   `CF_AUDIT_TOKEN` both set exits 2 (a stale exported fixture variable can never print a clean
+   verdict while a live credential is loaded); `case_` runs with `env -u CF_AUDIT_TOKEN`.
+3. **Validate the file** (V6) before any request: exactly one JSON value
+   (`jq -n '[inputs] | length == 1' "$f" || die ...`, since jq accepts a stream of objects), then the
+   lookups build, then no overlap.
 4. **Read the two name listings** (T2 narrowed by V4):
    - `tokens/permission_groups` through a new `fetch_one`: one GET with the same hardened `curl`
      argv as `fetch_all` (`--disable --noproxy '*' --proto '=https' -sS --fail-with-body
@@ -287,9 +333,12 @@ then classification, then the name-dependent checks.
    - Each listing must be non-empty (R5) and every item must carry a non-empty string name (the
      `named` message reads `listing <endpoint> item <id>`).
    - **Partial report (devex 3):** a failure on either name listing (refusal, unreadable page, empty,
-     nameless item) does not stop the run at once. The run records it, classifies everything it did
-     read, prints the unknown report headed by
-     `custody-audit: partial report (listing <endpoint> unreadable: <error>)`, and exits 2. A refusal
+     nameless or non-object item) does not stop the run at once. The run records it, classifies
+     everything it did read, prints the unknown report headed by
+     `custody-audit: partial report (listing <endpoint> unreadable: see the custody-audit line above)`
+     (the header points at the `die`-style line already printed; stderr is never captured into a
+     variable or a temp file), and exits 2 **whenever the listing-failure list is non-empty, even with
+     zero unknown names**. A refusal
      also names the remedy (V17): "the deploy token lacks a read group: a keyward-mint.js deploy-group
      change with the keyward-browser.sha256 re-pin, in its own PR (README, Deploy token lifecycle)".
      Holder-listing failures (`tokens`, `members`, `iam/user_groups`) still exit 2 at once, as today.
@@ -302,20 +351,31 @@ then classification, then the name-dependent checks.
      `permission_groups`), deny policies included;
    - members: `.roles[].name` (namespace `roles`).
    `resource_groups[]` and token `resources` are never classified (resource names are user-chosen
-   labels, not permissions). Holder scope (R7): disabled and expired tokens, allowed tokens and named
+   labels, not permissions). Every name path reuses the existing strict `list()`/`named()` accessors
+   and uses no `?`, `//`, `objects`, `strings`, `values` or type-`select` on the path or its parents:
+   each silently drops a malformed item (measured: `[null] | .[] | .name?` yields `null`, rc 0). Holder scope (R7): disabled and expired tokens, allowed tokens and named
    custodians are classified; rejected and removed members stay unread, as today.
 7. **Unknown report (exit 2)** (R2 as reduced by V8, V16). When the unknown set is non-empty, print to
    stderr, then exit 2:
    - one line per (namespace, name), deduped and sorted:
      `custody-audit: unclassified <namespace> name <tojson name> (seen in: <sources>)`, sources
-     `listing:<endpoint>`, `token:<id>`, `member:<id>`, `group:<id>`, all of them, sorted, each marked
-     `(allowed)` when it is an allowed token or a named custodian;
+     `listing:<endpoint>`, `token:<id>`, `member:<id>`, `group:<id>` (ids rendered with `tojson`), all
+     of them, sorted, each marked `(allowed)` when it is an allowed token or a named custodian; the
+     line ends `(non-ASCII)` when the name holds any code point outside 32 to 126 (a bidi or
+     look-alike name cannot then pass as a known one in a paste);
    - the remedy: "add each name to `custody` (no research needed), or to `safe` only with a cited
      Cloudflare source (ADR-341 amendment 2026-12-17). A name held by an unmarked source will FLAG
      that holder once classified custody (exit 1): narrow it or name the member in custodians first";
    - `custody-audit: no holder verdict rendered`. No `FLAG`, `ok`, stale or summary line prints on
      this run.
-8. **Flag** as today, with `dangerous` replaced by `has` in the namespace's custody lookup. The
+   - **Dispatch (security review):** the classification jq pass emits one `verdict` field
+     (`unknown` \| `flag` \| `clean`); bash reads it with `v="$(jq -er '.verdict' <<<"$report")" ||
+     die ...` and dispatches with `case "$v" in clean) exit 0;; flag) exit 1;; *) exit 2;; esac`. Never
+     `if jq -e ...; then`, which reads a jq error as "false". The listing-failure list forces
+     `unknown`.
+8. **Flag** as today, with `dangerous` replaced by `has` in the namespace's custody lookup, and the
+   token and user-group names on `FLAG` lines rendered with `tojson` (today they print raw
+   user-chosen strings, so a `\r` or ANSI escape can overwrite a line; pre-existing, not fail-open). The
    "allowed token carries a custody group" proof runs after classification; its message becomes
    "carries no permission group classified custody (misclassified in keyward-custody-names.json, or
    names not parsed)".
@@ -332,7 +392,8 @@ then classification, then the name-dependent checks.
 
 Keep the exit-code-only mapping and the current exit-2 prefix `custody audit exit ${status}: it could
 not measure custody`. Move the message into a named helper beside the file's other repair helpers
-(`inFlightRepair`, `ackRefusedNext`) rather than one long template literal. Text (R9, TS review,
+(`inFlightRepair`, `ackRefusedNext`; they sit far apart, so "alongside" means the same module-level
+style, not an adjacent line) rather than one long template literal. Text (R9, TS review,
 devex 8), reusing the file's existing "update this checkout to origin/main" wording:
 
 > custody audit exit N: it could not measure custody, so nothing was checked. If
@@ -358,13 +419,17 @@ measure custody`.
   scope is ignored, so a narrowed custody grant still flags (V11); any later page-count fallback is
   scoped to name listings and needs end-of-walk evidence not derived from `total_count` (V10); the
   U1 reopen trigger (two consecutive attended deploys that each exit 2 only on names Cloudflare added
-  since the last reconciliation). Frontmatter `amended_by` gains the #13783 entry.
-- README `## Custody`: rewrite the audit bullet: three-way classification, the file, exact matching,
+  since the last reconciliation); an unpaginated `tokens/permission_groups` response truncated with no
+  `result_info` at all is undetectable (R6 checks only fields present), and held names still catch
+  what a holder carries. Frontmatter `amended_by` gains the #13783 entry.
+- README `## Custody`: replace "Names match case-insensitively." and rewrite the audit bullet:
+  three-way classification, the file, exact matching,
   exit 2 for unknown names, the one `stale` line (no action needed; pruning a non-floor stale name is
   safe because a returning name is unknown; a floor name is never pruned for being stale; a rename of
   a floor group adds the new name to custody and swaps it into the test floor array in the same PR),
   the fast-unblock rule, the recovery cycle, paste only the `custody-audit:` lines (they carry token
-  and member ids) into a session, and the canonical-form jq command. The two emergency branches
+  and member ids) into a session, the classification PR body, commit messages and `source` carry
+  names only (never the `seen in` sources), and the canonical-form jq command. The two emergency branches
   (V15): "Suspected custody compromise: `lock --lock-key`." and "Blocked keyward fix (availability):
   put the custody-only classification in the fix PR itself; never lock for this (after slice C a lock
   stops git-data unlock for every user)." The post-slice-C break-glass "fresh deploy" text notes the
@@ -388,28 +453,64 @@ measure custody`.
    (the names the `DEPLOY`, `WATCH` and `OWNER` fixtures use, plus one IAM baseline name) joined with
    the case's holder names, so R5 does not break existing exit-0 rows. **Holder-site unknown rows
    write listings that leave the unknown name out** (held but unlisted), so only the holder check
-   can catch it.
-2. **The real-file row generates its listing fixtures from `apps/keyward/bin/keyward-custody-names.json`
-   with jq at test time** (devex 1). No committed fixture copies the file and no count of its names
-   appears as a literal, so a classification PR is JSON-only. A second row copies the real file,
-   appends a made-up name to `permission_groups.custody`, and expects exit 0 with `stale=0`.
-3. Rows using names absent from the real file (`Analytics`, `Workers Routes Read`, `Workers CI Read`,
+   can catch it. `case_` gains several required substrings plus a `NOT=` list of forbidden ones, and
+   runs with `env -u CF_AUDIT_TOKEN`. Every exit-2 row asserts the message of the branch it targets,
+   not only `rc=2`: with partial reports and `|| die`, almost every failure exits 2.
+1a. **`live_copy <names-file|absent>`** (test-design review): copies `keyward-custody-audit.sh` into
+   `$T/lc.N/`, places the given file beside it as `keyward-custody-names.json` (or none), and runs it
+   in live mode with the fake `curl` on `PATH`. Every Guard 2 row, the file-absent row and the
+   unset-`CF_ACCOUNT_ID` row run through it, asserting `rc==2`, an empty `$FX/log`, and a message
+   naming the file and the defect. (In fixture mode `curl` is never called, so "empty log" there
+   proves nothing; and the production path is `$HERE`-relative, so "file absent" needs a copy.)
+   Live-mode rows read the production file, so their listing and holder names come from it via jq or
+   they run through `live_copy`.
+2. **The real-file row generates its fixtures from `apps/keyward/bin/keyward-custody-names.json`
+   with jq at test time** (devex 1): listings from `.permission_groups.custody + .permission_groups.safe`
+   only; one member per `roles.custody` name (each a named custodian) and one per `roles.safe` name
+   (not a custodian); expect exit 0 and `flags=0`. A stale variant drops one generated name from both
+   listings and asserts `stale=1` and `stale permission_groups: ["<that name>"]` (`stale=0` alone is
+   true by construction). No committed fixture copies the file and no count of its names appears as a
+   literal, so a classification PR is JSON-only.
+2a. **`real_file_checks <path>`** wraps every file check: canonical form, floor, no placeholder
+   names, token groups (2b), and the real-file audit run. It runs on the committed file and on a copy
+   with a made-up custody name inserted by the README's canonical jq command (the test reads that
+   command from the README rather than restating it); both must pass.
+2b. **Token groups read from source** (test-design review): a row extracts the `rehearsal`,
+   `deploy` and `minter` arrays from `SHAPES` in `apps/keyward/bin/keyward-mint.js` and the watch
+   token's groups from the URL-encoded `name` values of the
+   `cloudflare_account_api_token_permission_groups_list` data blocks in
+   `apps/keyward/infra/tokens.tf` (`Workers%20Scripts%20Read`, `Pages%20Read`), and asserts every
+   `* Read` name is in `permission_groups.safe` and every other name is in `custody`. A control row
+   runs the same check on a copy with one mint group renamed and must fail naming it. (The test's
+   `DEPLOY` fixture holds `Workers Scripts Write` and `Workers Routes Write`, not the real deploy
+   groups, and `WATCH` holds only `Workers Scripts Read`; they are not the source of truth.)
+3. Rows using names absent from the real file (`Analytics` as a permission group, `Workers Routes Read`, `Workers CI Read`,
    `Developer Platform Content Read-Only`, `Domain DNS`) get a fixture `names.json` (R11), never an
    entry in the production file.
 4. Update the two ad-hoc rows (`$T/broken`, `$T/nogroups`) and the live fixture set `$FX` to write
    the two listing fixtures, and assert their messages, not only `rc=2`.
-5. Extend the fake `curl` URL regex: `tokens/permission_groups` with no query string, and
-   `iam/permission_groups?per_page=50&page=N`. A query string on `tokens/permission_groups` is
-   refused with a distinctive stderr line written to `FAKE_CURL_LOG`; the row asserts that line,
-   not an exit code, because `|| die` turns any curl failure into 2 (V14d). Add a refusal mode
-   (curl exit 22, body `{"success":false,"errors":[{"code":9109}]}`) per endpoint.
-6. Flip the existing case-variant rows (around `keyward-custody-audit.test.sh` rows "matched
-   case-insensitively") from exit 1 `FLAG` to exit 2 `unclassified` (V1).
+5. Extend the fake `curl` URL regex (today `(tokens|members|iam/user_groups)\?per_page=50&page=N`
+   with fixture file `${BASH_REMATCH[1]//\//_}.${BASH_REMATCH[2]}.json`): `tokens/permission_groups`
+   with no query string gets its own filename rule (`tokens_permission_groups.json`), and
+   `iam/permission_groups?per_page=50&page=N` joins the paged rule. `fetch_one` keeps the fake's exact
+   12-argument shape, the no-query URL as argument 12. The fake logs the URL before any check, so the
+   live row asserts `grep -cxF "https://api.cloudflare.com/client/v4/accounts/$ACCT/tokens/permission_groups"
+   "$FX/log"` equals 1 (V14d: assert through the log, not an exit code). An instrument row calls the
+   fake directly with the full argv and `?per_page=50&page=1` on `tokens/permission_groups` and
+   asserts a non-zero exit with its refusal line. Add a refusal mode (curl exit 22, body
+   `{"success":false,"errors":[{"code":9109}]}`) per endpoint.
+6. Flip `case-variant-role-flagged` and `case-variant-group-flagged` (under the
+   `# --- case-insensitive names ---` header in `keyward-custody-audit.test.sh`) from exit 1 `FLAG` to
+   exit 2 `unclassified`, and rename the header (V1).
 7. Add the rows in `## Test Scenarios`, and the canonical-form row (V6).
 8. Raise `EXPECTED=60` to the new passing-row count, with the literal on the line directly above its
    `if`. Add a comment at the floor array: adding a floor name edits the array, the floor count, and
    `EXPECTED` if a row is added.
-9. Run the suite: the new rows fail against the current script.
+9. Run the suite: the new rows fail against the current script. Record each row's expected failure
+   reason; the floor, canonical-form and real-file rows fail on `main` only because the file does not
+   exist yet, and the admin-cli exit-127 row already passes (it pins the helper refactor and also
+   asserts a recovery-text fragment). The admin-cli exit-2 row asserts sentence fragments (for example
+   `check every name went to custody`), not bare tokens a negated sentence would also satisfy.
 
 ### Phase 2: The classification file
 
@@ -611,8 +712,12 @@ A failure to read a name listing also exits 2 (partial report).
 | 9 | Check only `.result[0]` of each listing | RED (known-then-unknown rows in both listings) |
 | 10 | Run the "carries custody" proof before classification | RED (renamed deploy-token group row expects `unclassified`, not `names not parsed`) |
 | 11 | Test membership with `contains`, `test` or `ascii_downcase` | RED (holder name `Workers` exits 2; case-variant row exits 2) |
+| 11b | Look up token-policy names in the `roles` namespace | RED (a name only under `roles.*`, held in a token policy, expects `unclassified permission_groups`) |
 | 12 | Walk names recursively (`.. \| .name?`) | RED (must-PASS row with an unknown resource-group name expects exit 0) |
-| 13 | Treat a refused name listing as empty and continue to a verdict | RED (refusal rows expect exit 2 and `partial report`) |
+| 13 | Treat a refused name listing as empty and continue to a verdict | RED (refusal rows with every other name classified expect exit 2, `partial report`, `no holder verdict rendered` and no `scanned` line) |
+| 14 | Dispatch with `if jq -e ...` so a report that fails to parse reads as clean | RED (row with a holder whose `permission_groups` is `null` expects exit 2) |
+| 15 | Read name paths with `?`, `objects`, `strings` or a type-`select` (malformed items dropped) | RED (listing `result: [null]`, `["Workers Scripts Write"]`, `[5]`; policy `permission_groups: [null]`) |
+| 16 | Test membership with `startswith` or `$holder \| test($classified)` | RED (holder `Workers Scripts Write (legacy)` exits 2) |
 
 **Harness rows.** The real-file row (listing fixtures generated from the committed file at test
 time, only allowed holders) must exit 0 with `stale=0`; with the wrong file every listed name is
@@ -643,6 +748,7 @@ not part of this guard.
 | 2 | Skip validation entirely (dispatch) | RED (invalid-JSON row expects exit exactly 2 and an empty fake-curl log) |
 | 3 | Validate `permission_groups` only, not `roles` | RED (overlap-in-roles row, after a compliant first namespace) |
 | 4 | Accept a non-string or empty element | RED (number row; empty-string row) |
+| 5 | Accept a stream of two JSON values | RED (two-object file row via `live_copy`) |
 
 ### Guard 3 — custody floor
 
@@ -661,6 +767,9 @@ and a member holding the role `Workers Editor`.
 | 2 | Delete `Logs Write` from the file | RED (floor check) |
 | 3 | Move the role `Workers Editor` to safe while the group stays custody | RED (floor check, second namespace; role behavioural row) |
 | 4 | Empty the floor array (dispatch) | RED (length check) |
+
+An in-suite control row runs the floor check on a copy with `Workers Tail Read` moved to `safe` and
+must fail naming the pair, so the floor check is shown to redden without a one-time mutation run.
 
 ## Scope Check
 
@@ -708,7 +817,7 @@ and a member holding the role `Workers Editor`.
 
 ## Acceptance Criteria
 
-- [ ] `git grep -n -e 'DANGER' -e 'DANGER_ROLE' -e 'case-insensitive' -- apps/keyward/bin/keyward-custody-audit.sh` prints nothing.
+- [ ] `git grep -n -e 'DANGER' -e 'DANGER_ROLE' -- apps/keyward/bin/keyward-custody-audit.sh` prints nothing, and `git grep -n -i 'case-insensitiv' -- apps/keyward/bin/keyward-custody-audit.sh apps/keyward/README.md` prints nothing.
 - [ ] A held-but-unlisted unknown name on each holder site (token policy, disabled token, expired token, allowed token, member role, member policy, custodian member's policy, user-group policy, deny policy) exits 2, and stderr names it with its namespace.
 - [ ] An unheld unknown name in each of the two name listings exits 2.
 - [ ] Two unknown names in one run are both printed; the same unknown on three holders prints one line listing all three sources, the allowed one marked `(allowed)`.
@@ -723,10 +832,13 @@ and a member holding the role `Workers Editor`.
 - [ ] Unset `CF_ACCOUNT_ID`, and unset `CF_AUDIT_TOKEN` in live mode, each exit exactly 2; a name listing body that is not JSON exits exactly 2.
 - [ ] `fetch_one` exits 2 (partial report) on `success:false`, `total_pages: 2`, `page: 2`, `total_count` unequal to its length, or `count` unequal to its length; an empty listing in either name listing exits 2.
 - [ ] A full `iam/permission_groups` page without `total_pages` exits 2 and prints the `seen:` shape.
-- [ ] A refusal (curl exit 22, error 9109) on each name listing exits 2 with `partial report`, the endpoint, `9109` and the mint-group remedy, and still prints an unknown name carried by the other listing.
+- [ ] A refusal (curl exit 22, error 9109) on each name listing exits 2 with `partial report`, the endpoint, `9109` and the mint-group remedy, and still prints an unknown name carried by the other listing; with every other name classified it still exits 2 with `no holder verdict rendered` and no `scanned` line; stderr never contains the token.
+- [ ] A non-object or null listing item, and a holder policy with `permission_groups: null` or `[null]`, each exit 2.
+- [ ] `KEYWARD_AUDIT_FIXTURE_DIR` and `CF_AUDIT_TOKEN` both set exits 2.
+- [ ] The CI canonical-form row also fails on a duplicate key, a two-value file, and a non-printable-ASCII name; an unknown name with a non-ASCII code point prints `(non-ASCII)`.
 - [ ] One exact name listed twice under two ids exits 0.
 - [ ] A stale entry prints one `stale permission_groups:` line after the `FLAG` lines and leaves the exit code unchanged (rows at exit 0 and exit 1).
-- [ ] The live path calls `tokens/permission_groups` exactly once with no query string, serves it more than 50 entries without `result_info`, and the audit does not exit 2 for it; the fake `curl`'s query-string refusal line is absent from `FAKE_CURL_LOG`.
+- [ ] The live path calls `tokens/permission_groups` exactly once with no query string (exact-URL count in the fake's log equals 1), serves it more than 50 entries without `result_info`, and the audit does not exit 2 for it.
 - [ ] The floor check finds every floor pair in `custody` of its namespace and asserts the array's fixed length.
 - [ ] The real-file row generates its listings from the committed file and exits 0 with `stale=0`; appending a made-up name to `permission_groups.custody` in a copy keeps it at exit 0, so a classification PR needs no change outside the JSON file.
 - [ ] The production file contains no placeholder name used only by tests (`Analytics` as a permission group, `Domain DNS`), and its `source` contains `developers.cloudflare.com` and no 32-hex account id.
@@ -735,7 +847,7 @@ and a member holding the role `Workers Editor`.
 - [ ] ADR-341 principle 5 contains "Unknown permission-group or role names fail closed (exit 2)."; the amendment and the `amended_by` entry exist.
 - [ ] README `## Custody` describes the three-way classification, the file, exact matching, exit 2 for unknown names, the stale line, the fast-unblock rule, and both emergency branches (`lock --lock-key` for suspected compromise; the custody-only classification in the fix PR for a blocked fix).
 - [ ] README states the enrollment and slice C precondition (a deploy's audit exits 0).
-- [ ] Any read group added to the deploy token at mint is in `permission_groups.safe` with a cited source (checked by the real-file row: the deploy fixture's groups are classified).
+- [ ] Every group in `keyward-mint.js` `SHAPES` and the watch token's groups in `apps/keyward/infra/tokens.tf`, read from those files at test time, are classified (`* Read` in `safe`, others in `custody`); the control copy with a renamed group fails.
 - [ ] `.github/CODEOWNERS` has the row for `keyward-custody-names.json`.
 - [ ] `bash plugins/soleur/test/c4-count-parity.test.sh` passes; no `.c4` file changes.
 - [ ] No deploy, mint, revoke or read of any Cloudflare account is performed by this work (O1 and O3 untouched).
@@ -808,23 +920,29 @@ All rows are `unit` layer (fixture mode or the fake `curl` on `PATH`; no network
 - Live path: `tokens/permission_groups` answering `success:false`, `total_pages: 2`, `page: 2`, `total_count` or `count` unequal to its length, or a body that is not JSON, then exit 2.
 - Live path: a full `iam/permission_groups` page without `total_pages`, then exit 2 printing `seen:`.
 - Live path: each name listing refused (curl exit 22, body with error 9109) while the other listing carries an unknown name, then exit 2, `partial report`, the endpoint, `9109`, the mint-group remedy, and the other listing's unknown name.
-- Regression: every existing row (pagination pins, empty user-group listing, nameless names, missing arrays, xtrace refusal) still passes; the case-insensitive rows now expect exit 2; the two ad-hoc rows assert their messages.
+- Live path: each name listing refused while every other name is classified, then exit 2, `partial report`, `no holder verdict rendered`, no `scanned` line, and no token in the output.
+- Given a listing `result` of `[null]`, `["Workers Scripts Write"]` or `[5]`, or a holder policy with `permission_groups: null` or `[null]`, then exit 2.
+- Given a holder `Workers Scripts Write (legacy)`, then exit 2 `unclassified`; given a name only under `roles.*` held in a token policy, then exit 2 `unclassified permission_groups`.
+- Given `KEYWARD_AUDIT_FIXTURE_DIR` and `CF_AUDIT_TOKEN` both set, then exit 2.
+- Given (via `live_copy`) a two-value names file, then exit 2 and an empty fake-curl log.
+- Controls: the same holders minus the unknown name print `FLAG`, stale and summary lines (so their absence on the exit-2 row means something); ordering is checked with the glob `*"FLAG "*"stale permission_groups:"*"scanned "*`; the floor check fails on a copy with `Workers Tail Read` in `safe`; the token-groups check fails on a copy with a renamed mint group.
+- Regression: every existing row (pagination pins, empty user-group listing, nameless names, missing arrays, xtrace refusal) still passes; `case-variant-role-flagged` and `case-variant-group-flagged` now expect exit 2 `unclassified`; the two ad-hoc rows assert their messages.
 
 ## Dependencies & Risks
 
 - **The first deploy after merge will likely exit 2** (CTO, S1). The file is built from documentation;
   the first attended deploy prints every name the keyward account lists that the docs missed. Expect
   one exit-2 cycle, two if a name listing is refused. Each cycle costs a mint and a revoke (R9)
-  because `deploy` unlinks the token files after every attempt and requires HEAD equal to
-  `origin/main`. Any queued deploy (O1, #14249) waits on the classification PR; merge order relative
+  because `deploy` unlinks every token file it has read on every exit path after the read, and
+  requires HEAD equal to `origin/main`. Any queued deploy (O1, #14249) waits on the classification PR; merge order relative
   to O1 is the operator's schedule call (S1). Phase 6 forecasts this on #14249.
 - **O5 and slice C wait for a passing audit** (R13): Phase 6 and the README carry the precondition.
 - **Deploy token scope** for both name listings is documented, not measured (R10). A refusal exits 2
   with a partial report naming the endpoint and the mint-group remedy; that change follows in its own
   PR with the `keyward-browser.sha256` re-pin.
 - **IAM listing pagination shape**: the documented `result_info` has no `total_pages`. If the live
-  shape lacks it on a full page, the audit exits 2 and prints the shape; a scoped PR follows under
-  the V10 constraint.
+  shape lacks it on a full page, the audit exits 2 and prints the shape. No fallback is planned (R14
+  cut); if one is ever added, V10 binds it.
 - **Every new Cloudflare group blocks every deploy until classified**, emergency fixes included. The
   fast-unblock rule keeps that to one JSON-only PR, which can ride in the fix PR itself (V15). The
   advisor's narrower variant is open to the operator as U1, with a recorded reopen trigger.
@@ -864,3 +982,13 @@ All rows are `unit` layer (fixture mode or the fake `curl` on `PATH`; no network
 - Holder-site unknown rows must leave the name out of every listing, or the listing check alone turns
   them red and the holder check is never tested.
 - The `discoverability_test` probe cannot run until the file exists (it is created in Phase 2).
+- `account-census.test.js` flags any `$...account...` or `$...zone...` identifier in
+  `keyward-custody-audit.sh` other than `CF_ACCOUNT_ID`, jq `--arg` names included: name new
+  variables without those words.
+- `set -e` is off inside `$(...)` and `if` conditions: every check in `fetch_one`, `fetch_all` and the
+  partial-report capture ends in `|| die` or an explicit `return 1`.
+- Never dispatch the exit code with `if jq -e ...`: read one `verdict` field with `jq -er ... || die`
+  and `case` it, defaulting to 2.
+- No `?`, `objects`, `strings`, `values` or type-`select` on a name path or its parents.
+- `fetch_one` must match the fake `curl`'s 12-argument shape exactly, or every live row fails at the
+  fake, not at the audit.
