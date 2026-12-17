@@ -206,7 +206,6 @@ LINT_ORPHAN_BATTERY_PATHS=(
   ".github/workflows/deploy-docs.yml"
   ".github/workflows/diagnose-inngest-verify.yml"
   ".github/workflows/egress-chain-measure.yml"
-  ".github/workflows/egress-injector-spike.yml"
   ".github/workflows/gdpr-gate-self-test.yml"
   ".github/workflows/git-data-cutover.yml"
   ".github/workflows/git-data-host-reboot.yml"

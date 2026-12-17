@@ -149,6 +149,7 @@ POSTURE_RC=$?
 POSTURE_OPTS=()
 POSTURE_SEEN_AA=0
 POSTURE_SEEN_SC=0
+POSTURE_SEEN_UL=0
 while IFS= read -r pline; do
   popt="${pline%% *}"
   pval=""
@@ -156,13 +157,14 @@ while IFS= read -r pline; do
   case "$popt $pval" in
     "--init ") POSTURE_OPTS+=(--init) ;;
     "--tmpfs /tmp:"*) POSTURE_OPTS+=(--tmpfs "$pval") ;;
+    "--ulimit core=0") POSTURE_OPTS+=(--ulimit "$pval"); POSTURE_SEEN_UL=$((POSTURE_SEEN_UL + 1)) ;;
     "--security-opt apparmor="*) POSTURE_OPTS+=(--security-opt "apparmor=@APPARMOR@"); POSTURE_SEEN_AA=$((POSTURE_SEEN_AA + 1)) ;;
     "--security-opt seccomp="*) POSTURE_OPTS+=(--security-opt "seccomp=@SECCOMP@"); POSTURE_SEEN_SC=$((POSTURE_SEEN_SC + 1)) ;;
     *) die "TUPLE_CHECK: the prod tuple posture carries '$pline', which this suite has no mapping for" ;;
   esac
 done <<<"$POSTURE_RAW"
-[[ "$POSTURE_SEEN_AA" -eq 1 && "$POSTURE_SEEN_SC" -eq 1 ]] \
-  || die "TUPLE_CHECK: the prod tuple posture has $POSTURE_SEEN_AA apparmor and $POSTURE_SEEN_SC seccomp entries (expected one each)"
+[[ "$POSTURE_SEEN_AA" -eq 1 && "$POSTURE_SEEN_SC" -eq 1 && "$POSTURE_SEEN_UL" -eq 1 ]] \
+  || die "TUPLE_CHECK: the prod tuple posture has $POSTURE_SEEN_AA apparmor, $POSTURE_SEEN_SC seccomp and $POSTURE_SEEN_UL ulimit entries (expected one each)"
 pass "static: the container options are derived from the prod tuple posture (${#POSTURE_OPTS[@]} tokens: $(printf '%s ' "${POSTURE_OPTS[@]}"))"
 
 # 2. Dockerfile stage graph: runner is FROM cli-tools, cli-tools is FROM the pinned image, and every direct-image

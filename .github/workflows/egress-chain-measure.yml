@@ -57,8 +57,11 @@ on:
       - "apps/web-platform/server/egress-forwarder.ts"
       - "apps/web-platform/server/egress-adapters/iron-proxy/**"
       - "apps/web-platform/server/credential-broker/**"
-      # Review B1: the session rows take the client trust/proxy env from the production builder and its session-file writer.
+      # Review B1 / PR-3d3a: the session rows take the client trust/proxy env, sandbox config, network arm, and held-line builder from production.
       - "apps/web-platform/server/agent-env.ts"
+      - "apps/web-platform/server/agent-runner-sandbox-config.ts"
+      - "apps/web-platform/server/sandbox-network-access.ts"
+      - "apps/web-platform/server/kb-sync-held-agent-line.ts"
       - "apps/web-platform/server/broker-session-files.ts"
       - "apps/web-platform/server/session-file-write.ts"
       - "apps/web-platform/server/git-auth.ts"
@@ -210,6 +213,27 @@ jobs:
           fi
           echo "EGRESS_CHAIN_MEASURE row=hook-boot rc=124 (waiting for the handshake)"
 
+      # PR-3d3a (item 8b, CTO-11): container-scoped cgroup v2 /sys/fs/cgroup/memory.peak under 4 concurrent live chains
+      # + 5th chain-cap refusal inside the production runner image (plain Node ESM, zero devDependencies).
+      - name: Measure container cgroup v2 memory.peak under 4 concurrent chains (CTO-11)
+        run: |
+          set -euo pipefail
+          out_file="$RUNNER_TEMP/memory-peak-container.out"
+          docker run --rm --memory 4096m --ulimit core=0 \
+            -v "$PWD/apps/web-platform/test/infra/egress-chain/memory-peak-container.mjs:/tmp/memory-peak-container.mjs:ro" \
+            --entrypoint node egress-chain-measure:runner /tmp/memory-peak-container.mjs | tee "$out_file"
+          summary_line="$(grep '^EGRESS_CHAIN_MEASURE row=memory-peak-container ' "$out_file" | tail -n 1 || true)"
+          if [[ -z "$summary_line" ]]; then
+            echo "::error::EGRESS_CHAIN_MEASURE_FAIL row=memory-peak-container missing structured summary line"
+            exit 1
+          fi
+          {
+            echo "### Container cgroup v2 \`memory.peak\` (4 Concurrent Chains, \`--memory 4096m\`)"
+            echo ""
+            echo "\`${summary_line}\`"
+            echo ""
+          } >> "$GITHUB_STEP_SUMMARY"
+
   release-fetch-preflight:
     if: github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-24.04
@@ -358,12 +382,12 @@ jobs:
           set -euo pipefail
           bash apps/web-platform/infra/fetch-iron-proxy-binary.sh --mode test --out "$RUNNER_TEMP/egress-injector"
 
-      # The bwrap-chain-dir row (AC-L6) runs bwrap in the SDK sandbox's argument order; as the premise-probe job.
-      - name: Install bubblewrap and allow unprivileged user namespaces (bwrap-chain-dir row)
+      # The bwrap-chain-dir row (AC-L6) and real-SDK sandbox batteries (PR-3d3a) need bubblewrap + socat + unprivileged userns.
+      - name: Install bubblewrap and socat and allow unprivileged user namespaces (bwrap + real SDK sandbox)
         timeout-minutes: 14
         run: |
           set -euo pipefail
-          bash .github/scripts/apt-install-retry.sh bubblewrap
+          bash .github/scripts/apt-install-retry.sh bubblewrap socat
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
 
       # measure.test.sh installs the binary at /app/bin/egress-injector and a throwaway stub CA into the system trust store
@@ -378,7 +402,7 @@ jobs:
           set -euo pipefail
           echo "::add-mask::${EGRESS_MEASURE_GITHUB_TOKEN}"
           rc=0
-          bash apps/web-platform/test/infra/egress-chain/measure.test.sh --suite session --binary "$RUNNER_TEMP/egress-injector/iron-proxy" --out "$RUNNER_TEMP/session-rows.json" || rc=$?
+          bash apps/web-platform/test/infra/egress-chain/measure.test.sh --suite session --binary "$RUNNER_TEMP/egress-injector/iron-proxy" --out "$RUNNER_TEMP/session-rows.json" --summary-out "$RUNNER_TEMP/session-rows-summary.md" || rc=$?
           unset EGRESS_MEASURE_GITHUB_TOKEN
           # Secret-free: every credential and stand-in is replaced by <redacted> before the file is written.
           cat "$RUNNER_TEMP/session-rows.json" || true

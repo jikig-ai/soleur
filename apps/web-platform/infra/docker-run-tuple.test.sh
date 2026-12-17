@@ -42,7 +42,7 @@ CLOUD_INIT_REL="apps/web-platform/infra/cloud-init.yml"
 # change is therefore a visible diff in a second AND third file (test/docker-run-tuple-posture.test.ts pins the same
 # literal in the required lane); the helper and the tuples can be edited in one diff, these literals are the
 # places that have to move.
-EXPECTED_POSTURE="e959fc801d99"
+EXPECTED_POSTURE="78e61dbd9b8a"
 
 PASS=0
 FAIL=0
@@ -565,6 +565,15 @@ kill_row K34n-prep-duplicate-site         'm_append "$CI_DEPLOY_REL" "docker run
 kill_row K34o-prep-bad-prefix             'm_append "$CI_DEPLOY_REL" "sudo docker run --rm --name soleur-worktrees-prep --network=none -u 0 --entrypoint /bin/sh -v \"\$WORKTREE_HOST_ROOT\":/worktrees-root -e \"WORKTREE_GEN=\$gen\" \"\$VERIFIED_REF\" -c '\''true'\''"' 'UNCLASSIFIED_DOCKER_RUN: ci-deploy.sh' 'unexpected command prefix'
 kill_row K34p-reap-dup-rm                 'm_append "$CI_DEPLOY_REL" "docker run --rm --rm --name soleur-worktrees-reap --network=none -u 0 --entrypoint /bin/sh -v \"\$WORKTREE_HOST_ROOT\":/worktrees-root -e \"REAP_MODE=\$mode\" -e \"TARGET_GEN=\$target_gen\" \"\$VERIFIED_REF\" -c '\''true'\''"' 'UNCLASSIFIED_DOCKER_RUN: ci-deploy.sh' 'carries duplicate option --rm'
 
+# --- #13946 D2 (PR-3d2): --ulimit core=0 core-dump hardening across all 3 tuples ---
+kill_row K35a-canary-no-ulimit            'm_del canary "--ulimit"'                                                 'POSTURE_DIVERGENCE' 'MISSING_DECLARED: option --ulimit missing from ci-deploy.sh canary' '!prod' '!cloud-init.yml' '#2'
+kill_row K35b-prod-no-ulimit              'm_del prod "--ulimit"'                                                   'POSTURE_DIVERGENCE' 'MISSING_DECLARED: option --ulimit missing from ci-deploy.sh prod' '!canary' '!cloud-init.yml' '#2'
+kill_row K35c-first-boot-no-ulimit        'm_del first-boot "--ulimit"'                                             'POSTURE_DIVERGENCE' 'MISSING_DECLARED: option --ulimit missing from cloud-init.yml first-boot' '!ci-deploy.sh' '#2'
+kill_row K35d-prod-ulimit-unlimited       'm_repl prod "--ulimit core=0" "--ulimit core=unlimited"'                 'POSTURE_VALUE: --ulimit core=unlimited in ci-deploy.sh prod' 'POSTURE_DIVERGENCE' '!canary' '!cloud-init.yml' '#2'
+kill_row K35e-canary-ulimit-nofile        'm_repl canary "--ulimit core=0" "--ulimit nofile=1024"'                  'POSTURE_VALUE: --ulimit nofile=1024 in ci-deploy.sh canary' 'POSTURE_DIVERGENCE' '!prod' '!cloud-init.yml' '#2'
+kill_row K35f-first-boot-ulimit-dup       'm_ins first-boot "--ulimit core=0"'                                      'DUPLICATE_OPTION: --ulimit in cloud-init.yml first-boot' 'POSTURE_DIVERGENCE' '!ci-deploy.sh' '#2'
+kill_row K35g-canary-ulimit-var           'm_repl canary "--ulimit core=0" "--ulimit \"\$ULIMIT\""'                 'UNPARSEABLE_OPTION: --ulimit $ULIMIT in ci-deploy.sh canary' 'POSTURE_DIVERGENCE' '!prod' '!cloud-init.yml' '#2'
+
 # --- must-PASS rows (non-canonical shapes of the SAME posture) ------------------------------------
 pass_row P1-reordered-equals      'm_secopts_last prod; m_repl prod "--restart unless-stopped" "--restart=unless-stopped"; m_repl prod "--log-driver journald" "--log-driver=journald"'
 pass_row P2-other-memory          'm_repl prod "--memory \"\$PROD_MEMORY_CAP\"" "--memory 3g"'
@@ -580,6 +589,7 @@ pass_row P12-token-mount-first-env-long 'm_del prod "-v /var/lib/soleur/egress-t
 pass_row P13-switch-named-in-comment 'm_append "$CI_DEPLOY_REL" "# NODE_TLS_REJECT_UNAUTHORIZED must stay unset everywhere"; m_append "$CLOUD_INIT_REL" "# NODE_TLS_REJECT_UNAUTHORIZED must stay unset"'
 pass_row P14-ci-deploy-fragment-is-test-bytes 'm_write apps/web-platform/infra/ci-deploy-test-99-synthetic.sh "docker run --name soleur-web-platform img"'
 pass_row P9-trailing-comment      'm_repl prod "; then" "; then # trailing note"'
+pass_row P15-ulimit-before-tmpfs  'm_del canary "--ulimit"; m_ins_at canary "--tmpfs" "--ulimit core=0 \\"'
 
 # ---------------------------------------------------------------------------------------
 # ROW EVALUATION
@@ -656,8 +666,8 @@ else
 fi
 
 # posture subcommand: the options the suite should start its container with, one per line.
-posture_want_prod=$'--init\n--security-opt apparmor=soleur-bwrap\n--security-opt seccomp=/etc/docker/seccomp-profiles/soleur-bwrap.json\n--tmpfs /tmp:rw,nosuid,nodev,size=256m'
-posture_want_first=$'--security-opt apparmor=soleur-bwrap\n--security-opt seccomp=/etc/docker/seccomp-profiles/soleur-bwrap.json\n--tmpfs /tmp:rw,nosuid,nodev,size=256m'
+posture_want_prod=$'--init\n--security-opt apparmor=soleur-bwrap\n--security-opt seccomp=/etc/docker/seccomp-profiles/soleur-bwrap.json\n--tmpfs /tmp:rw,nosuid,nodev,size=256m\n--ulimit core=0'
+posture_want_first=$'--security-opt apparmor=soleur-bwrap\n--security-opt seccomp=/etc/docker/seccomp-profiles/soleur-bwrap.json\n--tmpfs /tmp:rw,nosuid,nodev,size=256m\n--ulimit core=0'
 for t in prod canary first-boot; do
   real_rc=0
   real_out="$(timeout 120 python3 -I "$HELPER" posture --tuple "$t" 2>&1)" || real_rc=$?
@@ -763,7 +773,8 @@ h1_stub classify check_options '[]' \
   K32b-prod-private-ip-literal K32c-prod-private-ip-empty K32d-prod-private-ip-wrong-var K32e-canary-private-ip-set K32f-canary-private-ip-var \
   K32i-prod-exec-publish-all-interfaces K32j-prod-exec-publish-fallback-open K32k-canary-exec-publish K32l-first-boot-exec-publish \
   K32n-first-boot-private-ip-literal K32o-first-boot-private-ip-other-var \
-  K34g-prod-wrong-worktree-var K34h-first-boot-wrong-wt-path
+  K34g-prod-wrong-worktree-var K34h-first-boot-wrong-wt-path \
+  K35d-prod-ulimit-unlimited K35e-canary-ulimit-nofile K35f-first-boot-ulimit-dup K35g-canary-ulimit-var
 h1_stub declared check_declared '[]' \
   K24a-prod-no-workspaces-vol K24b-prod-no-plugin-vol K24c-prod-no-host-id-env K24d-prod-no-second-port K24e-prod-no-tls-port \
   K25a-prod-no-token-mount K25b-prod-no-reaper-env K25c-first-boot-no-token-mount \
@@ -775,11 +786,13 @@ h1_stub declared check_declared '[]' \
   K29e-prod-no-restart K29f-prod-no-log-driver K29g-prod-no-add-host \
   K31d-prod-no-relay-publish K31j-prod-no-bind-env K31k-prod-no-port-env K31o-canary-no-bind-env \
   K32a-prod-no-private-ip-env K32g-canary-no-private-ip-env K32h-prod-no-exec-publish K32m-first-boot-no-private-ip-env \
-  K34a-canary-no-worktrees-vol K34b-canary-no-claude-vol K34c-prod-no-worktrees-vol K34d-prod-no-claude-vol K34e-first-boot-no-worktrees-vol K34f-first-boot-no-claude-vol
+  K34a-canary-no-worktrees-vol K34b-canary-no-claude-vol K34c-prod-no-worktrees-vol K34d-prod-no-claude-vol K34e-first-boot-no-worktrees-vol K34f-first-boot-no-claude-vol \
+  K35a-canary-no-ulimit K35b-prod-no-ulimit K35c-first-boot-no-ulimit
 h1_stub census check_count '[]' \
   K05-prod-renamed K06-fourth-site-dup K11-heredoc-all K16-missing-cloud-init K20h-main-file-symlink
 h1_stub projection check_projection '[]' \
-  K09a-first-boot-no-apparmor K09b-prod-no-seccomp K09c-canary-no-tmpfs
+  K09a-first-boot-no-apparmor K09b-prod-no-seccomp K09c-canary-no-tmpfs \
+  K35a-canary-no-ulimit K35b-prod-no-ulimit K35c-first-boot-no-ulimit
 h1_stub unclassified check_census_extra '[]' \
   K13a-create-app-name K13c-global-option K13f-unnamed-run K13g-bash-c-string K14a-workflow-start-site \
   K20a-chained-after-exempt-create K20b-chained-after-cosign K20c-heredoc-arithmetic-shift K20d-heredoc-quoted-opener \
@@ -801,7 +814,7 @@ if [ "$((PASS + FAIL))" -ne "$ROWS" ]; then
   printf '[FATAL] accounting identity: passes(%s) + fails(%s) != rows(%s) - a verdict was discarded\n' "$PASS" "$FAIL" "$ROWS" >&2
   exit 1
 fi
-MIN_ROWS=399  # #13365 (PR-3a): +32 (16 kill rows K34a..K34p + 16 H1 stub rows)
+MIN_ROWS=417  # #13946 D2 (PR-3d2): +18 (7 kill rows K35a..K35g + 1 pass row P15 + 10 H1 stub rows)
 if [ "$ROWS" -lt "$MIN_ROWS" ]; then
   printf '[FATAL] anti-vacuity floor: only %s rows ran, floor is %s\n' "$ROWS" "$MIN_ROWS" >&2
   exit 1

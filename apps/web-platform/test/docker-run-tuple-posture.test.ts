@@ -31,7 +31,7 @@ const CLOUD_INIT = path.join(APP_ROOT, "infra", "cloud-init.yml");
 
 // The posture digest of the three real tuples. docker-run-tuple.test.sh pins the same literal: a posture change is a
 // visible edit in this file AND that one, not only in the helper that computes it (a failure here says to update both).
-const EXPECTED_POSTURE = "e959fc801d99";
+const EXPECTED_POSTURE = "78e61dbd9b8a";
 
 function runCheck(root?: string) {
   const args = ["-I", HELPER, "check", ...(root ? ["--root", root] : [])];
@@ -48,6 +48,13 @@ describe("docker run tuple posture (closed world)", () => {
       `the tuple posture digest changed: if the change is intended and security-reviewed, update BOTH EXPECTED_POSTURE literals (this file and infra/docker-run-tuple.test.sh)`,
     ).toBe(`docker-run-tuple:ok tuples=3 posture=${EXPECTED_POSTURE}`);
     expect(r.stdout).not.toMatch(/^FAIL /m);
+  });
+
+  it("emits --ulimit core=0 in posture --tuple prod output", () => {
+    const r = spawnSync("python3", ["-I", HELPER, "posture", "--tuple", "prod"], { encoding: "utf8", timeout: 60_000 });
+    expect(r.error, `python3 could not be spawned: ${String(r.error)}`).toBeUndefined();
+    expect(r.status, `docker-run-tuple.py posture failed:\n${r.stdout}${r.stderr}`).toBe(0);
+    expect(r.stdout.trim().split("\n")).toContain("--ulimit core=0");
   });
 
   it("goes red when a posture-changing option is appended to a tuple (the wrapper is not vacuous)", () => {

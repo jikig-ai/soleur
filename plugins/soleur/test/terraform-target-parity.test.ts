@@ -194,7 +194,8 @@ const REPO_ROOT = resolve(import.meta.dir, "../../..");
 // 586 -> 591 (merge of #12867 J-b2 Guard 2 from main, +5): tunnel config refClosure/tlsDependencyClosure bastion-free, tunnel write step order and ungated if:, mutations M1-M5, anti-vacuity, must-PASS control. Exact: grep -cE '^\s*test\(' = 591.
 // 591 -> 592 (merge of #10582 G1b PR-B from main, +1): apply::ssh_token_gate reads soleur-ssh-bridge/prd and retired Tier-A sync steps are absent. Exact: grep -cE '^\s*test\(' = 592.
 // 592 -> 595 (merge of keyward B-2 #13890 from main, +3): Guard 7 rows GD7-1 and GD7-2 (the git-data primary IPv4 is per-merge only) plus the release-publish pin for the two pinned-release publishers (one looped test( line, two runtime tests). Exact: grep -cE '^\s*test\(' = 595.
-const TEST_FLOOR = 595;
+// 595 -> 600 (#11637 PR-3d3b Part 1, #13946, +5): fr_s2_probe saved-plan/per-merge -target pins, per-block HCL protection pin, TR4 two-PR workflow scan, and exactly-{main} policy membership pin. Exact: grep -cE '^\s*test\(' = 600.
+const TEST_FLOOR = 600;
 const INFRA_DIR = resolve(REPO_ROOT, "apps/web-platform/infra");
 const WEB_PLATFORM_WORKFLOW = resolve(
   REPO_ROOT,
@@ -4618,6 +4619,10 @@ describe("github_repository_environment declares a non-empty reviewers.users (DP
     // empty reviewers.users would convert the sole human authorization on a
     // production credential rotate into an auto-approve.
     "key_rotate_approval",
+    // #11637 / #13946 (PR-3d3b Part 1, TR4) — FR-S2 workflow_dispatch probe gate.
+    // Reviewer-gated from birth (users = [54279]); PR 1 creates the environment
+    // before PR 2 references it so #6780 vacuous auto-create cannot occur.
+    "fr_s2_probe",
   ]);
 
   // (#8780 review) The mirror ratchet: environments that are reviewer-less BY
@@ -4704,6 +4709,9 @@ describe("github_repository_environment declares a non-empty reviewers.users (DP
     // (#11923) The rotation-approval environment must be IN the population — its
     // ratchet membership is only load-bearing if the extractor actually sees it.
     expect(names).toContain("key_rotate_approval");
+    // (#11637 / #13946) The FR-S2 probe environment must be IN the population —
+    // its ratchet membership is only load-bearing if the extractor actually sees it.
+    expect(names).toContain("fr_s2_probe");
     // And the policy extractor must have found something, or every environment would
     // trivially satisfy the branch-policy limb and the check would pass for the wrong
     // reason. A zero-match extractor is the worst outcome: it still prints a verdict.
@@ -4838,6 +4846,16 @@ describe("github_repository_environment declares a non-empty reviewers.users (DP
       `release_publish is reviewer-less — its ONLY gate is an exactly-{main} deployment-policy set ` +
         `(saw ${JSON.stringify([...(policyPatterns.get("release_publish") ?? [])])}). ` +
         `Without it a workflow_dispatch of a publish workflow runs from any ref (#8780, ADR-241 D2).`,
+    ).toBe(true);
+  });
+
+  test("fr_s2_probe is in the exactly-{main} policy set (#11637, #13946)", () => {
+    expect(
+      mainOnlyPolicyEnvs.has("fr_s2_probe"),
+      `fr_s2_probe is in REVIEWERS_RATCHET (reviewers stay) AND must carry an exactly-{main} ` +
+        `deployment-policy set across all *.tf files ` +
+        `(saw ${JSON.stringify([...(policyPatterns.get("fr_s2_probe") ?? [])])}). ` +
+        `A second wider deployment policy in any *.tf file would re-open it to non-main branches.`,
     ).toBe(true);
   });
 
@@ -5034,6 +5052,131 @@ describe("key-rotate-approval env + egress PREVIOUS secret are per-merge -target
   test("and the dispatch-stripped per-merge coverage set sees the same three", () => {
     expect(perMerge.has("github_repository_environment.infra_privileged")).toBe(true); // non-vacuity
     expect(ADDRS.filter((a) => !perMerge.has(a))).toEqual([]);
+  });
+});
+
+/**
+ * #11637 / #13946 (PR-3d3b Part 1, TR4) — the FR-S2 probe GitHub Environment
+ * and its main-only deployment policy must ride the apply job's saved-plan
+ * `-target` allow-list, enforce `custom_branch_policies = true`,
+ * `protected_branches = false`, `branch_pattern = "main"`, and
+ * `prevent_destroy = true`, while ZERO PR 1 workflows reference
+ * `environment: fr-s2-probe` (avoiding #6780 vacuous auto-create before apply).
+ */
+describe("fr-s2-probe env + main-only deployment policy are per-merge -targeted and protected (#11637, #13946)", () => {
+  const wf = readFileSync(WEB_PLATFORM_WORKFLOW, "utf8");
+  const savedPlan = commandIn(
+    stripYamlViaHclRules(extractJobBlock(wf, "apply")),
+    /^\s*terraform plan\b.*-out=tfplan/,
+  );
+  const planTargets = extractAllTargets(savedPlan);
+  const perMerge = extractAllTargets(stripDispatchJobs(wf));
+  const ADDRS = [
+    "github_repository_environment.fr_s2_probe",
+    "github_repository_environment_deployment_policy.fr_s2_probe_main",
+  ];
+
+  test("both fr_s2_probe addresses are -targeted inside the apply job's saved plan", () => {
+    expect(planTargets.has("github_repository_environment.key_rotate_approval")).toBe(true); // non-vacuity
+    expect(ADDRS.filter((a) => !planTargets.has(a))).toEqual([]);
+  });
+
+  test("and the dispatch-stripped per-merge coverage set sees both fr_s2_probe addresses", () => {
+    expect(perMerge.has("github_repository_environment.key_rotate_approval")).toBe(true); // non-vacuity
+    expect(ADDRS.filter((a) => !perMerge.has(a))).toEqual([]);
+  });
+
+  test("fr_s2_probe enforces reviewers, main-only branch policy, and prevent_destroy = true", () => {
+    const tf = stripCommentsBlankHeredoc(
+      readFileSync(resolve(INFRA_DIR, "fr-s2-probe-environment.tf"), "utf8"),
+    );
+    const extractBlock = (type: string, name: string): string => {
+      const re = new RegExp(`resource\\s+"${type}"\\s+"${name}"\\s*\\{`, "g");
+      const matches = [...tf.matchAll(re)];
+      expect(matches, `expected exactly one resource "${type}" "${name}"`).toHaveLength(1);
+      const open = (matches[0].index ?? 0) + matches[0][0].length - 1;
+      const end = hclBlockEnd(hclBlankText(tf), open);
+      expect(end, `unbalanced braces in ${type}.${name}`).toBeGreaterThan(open);
+      return tf.slice(open, end + 1);
+    };
+
+    const envBlock = extractBlock("github_repository_environment", "fr_s2_probe");
+    expect(envBlock).toMatch(/\brepository\s*=\s*"soleur"/);
+    expect(envBlock).toMatch(/\benvironment\s*=\s*"fr-s2-probe"/);
+    expect(
+      someHclBlock(envBlock, /\breviewers\s*\{/g, (_blank, open, end) =>
+        /\busers\s*=\s*\[\s*54279\s*\]/.test(envBlock.slice(open, end)),
+      ),
+      "fr_s2_probe must declare reviewers { users = [54279] }",
+    ).toBe(true);
+    expect(
+      someHclBlock(envBlock, /\bdeployment_branch_policy\s*\{/g, (_blank, open, end) => {
+        const sub = envBlock.slice(open, end);
+        return (
+          /\bprotected_branches\s*=\s*false\b/.test(sub) &&
+          /\bcustom_branch_policies\s*=\s*true\b/.test(sub)
+        );
+      }),
+      "fr_s2_probe must declare deployment_branch_policy with protected_branches = false and custom_branch_policies = true",
+    ).toBe(true);
+
+    const policyBlock = extractBlock(
+      "github_repository_environment_deployment_policy",
+      "fr_s2_probe_main",
+    );
+    expect(policyBlock).toMatch(/\brepository\s*=\s*"soleur"/);
+    expect(policyBlock).toMatch(
+      /\benvironment\s*=\s*github_repository_environment\.fr_s2_probe\.environment\b/,
+    );
+    expect(policyBlock).toMatch(/\bbranch_pattern\s*=\s*"main"/);
+    expect(
+      someHclBlock(policyBlock, /\blifecycle\s*\{/g, (_blank, open, end) =>
+        /\bprevent_destroy\s*=\s*true\b/.test(policyBlock.slice(open, end)),
+      ),
+      "fr_s2_probe_main must declare lifecycle { prevent_destroy = true }",
+    ).toBe(true);
+  });
+
+  test("no workflow in PR 1 references environment: fr-s2-probe (TR4 two-PR boundary)", () => {
+    const wfDir = resolve(REPO_ROOT, ".github/workflows");
+    const workflows = readdirSync(wfDir).filter((f) => /\.ya?ml$/.test(f));
+    expect(workflows.length).toBeGreaterThan(20); // non-vacuity
+    const offenders: string[] = [];
+    for (const f of workflows) {
+      const src = readFileSync(resolve(wfDir, f), "utf8");
+      if (/^\s*environment\s*:\s*["']?fr-s2-probe["']?\s*(?:#.*)?$/m.test(src)) {
+        offenders.push(`${f} (raw-regex)`);
+        continue;
+      }
+      let doc: unknown;
+      try {
+        doc = parseYaml(src);
+      } catch {
+        offenders.push(`${f} (yaml-parse-error)`);
+        continue;
+      }
+      const jobs =
+        doc && typeof doc === "object" && "jobs" in doc
+          ? (doc as { jobs?: Record<string, unknown> }).jobs
+          : undefined;
+      if (!jobs || typeof jobs !== "object") continue;
+      for (const [jobId, jobDef] of Object.entries(jobs)) {
+        if (!jobDef || typeof jobDef !== "object") continue;
+        const env = (jobDef as { environment?: unknown }).environment;
+        if (typeof env === "string" && env.trim() === "fr-s2-probe") {
+          offenders.push(`${f}:${jobId}`);
+        } else if (
+          env &&
+          typeof env === "object" &&
+          "name" in env &&
+          typeof (env as { name?: unknown }).name === "string" &&
+          (env as { name: string }).name.trim() === "fr-s2-probe"
+        ) {
+          offenders.push(`${f}:${jobId}`);
+        }
+      }
+    }
+    expect(offenders).toEqual([]);
   });
 });
 

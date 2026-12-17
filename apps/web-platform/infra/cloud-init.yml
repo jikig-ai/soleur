@@ -826,6 +826,7 @@ runcmd:
       --security-opt seccomp=/etc/docker/seccomp-profiles/soleur-bwrap.json \
       --security-opt apparmor=soleur-bwrap \
       --tmpfs /tmp:rw,nosuid,nodev,size=256m \
+      --ulimit core=0 \
       --env-file "$TMPENV" \
       --add-host host.docker.internal:host-gateway \
       -e INNGEST_BASE_URL=http://10.0.1.40:8288 \

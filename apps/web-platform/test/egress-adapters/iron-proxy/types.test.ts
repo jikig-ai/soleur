@@ -1,6 +1,7 @@
 // #11637 PR-3b1 (F80, F91): `types.ts` mirrors the vendored `transform.proto` by field name, with no gRPC import. The proto
 // text is parsed here (its messages are flat: no nesting, no oneof), and `types.ts` is read through the TypeScript AST, so a
 // renamed, added or dropped proto field fails this test instead of decoding to `undefined` at run time.
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import ts from "typescript";
@@ -11,8 +12,9 @@ import { parseSource } from "../../approval/source-scan";
 
 const ADAPTER_DIR = join(__dirname, "..", "..", "..", "server", "egress-adapters", "iron-proxy");
 const PROTO = readFileSync(join(ADAPTER_DIR, "transform.proto"), "utf8");
-const SPIKE_PROTO = readFileSync(join(__dirname, "..", "..", "infra", "egress-injector-spike", "transform.proto"), "utf8");
 const TYPES_SRC = readFileSync(join(ADAPTER_DIR, "types.ts"), "utf8");
+/** Inline sha256 self-integrity pin of vendored `server/egress-adapters/iron-proxy/transform.proto` (iron-proxy v0.56.0). */
+const VENDORED_TRANSFORM_PROTO_SHA256 = "8c4964b9cc01d5a7cab4b7c726feecb3427b248b3ac5fc90b57f070ebf8371e2";
 
 function stripLineComments(src: string): string {
   return src
@@ -79,14 +81,9 @@ describe("vendored transform.proto", () => {
     ]);
   });
 
-  it("matches the spike's measured proto outside comments (one vendoring of iron-proxy v0.56.0)", () => {
-    const code = (s: string) =>
-      stripLineComments(s)
-        .split("\n")
-        .map((l) => l.trimEnd())
-        .filter((l) => l !== "")
-        .join("\n");
-    expect(code(PROTO)).toBe(code(SPIKE_PROTO));
+  it("matches the inline sha256 self-integrity pin (vendored iron-proxy v0.56.0 transform.proto)", () => {
+    const actualSha256 = createHash("sha256").update(PROTO, "utf8").digest("hex");
+    expect(actualSha256).toBe(VENDORED_TRANSFORM_PROTO_SHA256);
   });
 });
 

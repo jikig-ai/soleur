@@ -1,9 +1,9 @@
 // Vendored verbatim from github.com/paradigmxyz/iron-proxy proto/transform/v1/transform.proto at v0.56.0
-// (commit 3d96ce8dd2ca093051b75ccb0c9e5e1db52d1c04), Apache-2.0, by way of the measured spike copy at
-// test/infra/egress-injector-spike/transform.proto (#11637 PR-3b1, CTO F91). Read by tests only: types.test.ts asserts the
-// field names of ./types.ts against it, and the conformance harness encodes and decodes through it. No production module
-// loads it in PR-3b1 (no gRPC package, F80). Re-vendor when the pinned image digest changes; types.test.ts holds this copy
-// equal to the spike's outside comments.
+// (commit 3d96ce8dd2ca093051b75ccb0c9e5e1db52d1c04), Apache-2.0 (originally measured in the ADR-325 spike,
+// retired in #13946; #11637 PR-3b1, CTO F91). Read by tests only: types.test.ts asserts the field names of
+// ./types.ts against it, and the conformance harness encodes and decodes through it. No production module loads
+// it in PR-3b1 (no gRPC package, F80). Re-vendor when the pinned image digest changes; types.test.ts pins this
+// file via VENDORED_TRANSFORM_PROTO_SHA256.
 syntax = "proto3";
 
 package transform.v1;
