@@ -14,6 +14,38 @@ lane: cross-domain
 
 # fix(ci): pin a 720s per-suite bound for luks-monitor-install.test.sh
 
+## Enhancement Summary
+
+**Deepened on:** 2026-12-17
+**Sections enhanced:** 7 (Research Insights / CI measurement, Research Reconciliation, Proposed Solution comment, Phase 2 checks, User-Brand Impact, Observability, Acceptance Criteria)
+**Agents used (plan + plan-review + deepen):**
+- `soleur:engineering:cto` (×2: the A-vs-B ruling, and a devex plan review)
+- `soleur:engineering:research:repo-research-analyst`
+- `soleur:engineering:research:learnings-researcher`
+- `soleur:engineering:discovery:functional-discovery`
+- `soleur:engineering:review:architecture-strategist`
+- `soleur:engineering:review:code-simplicity-reviewer`
+- a full read of the `plan-sharp-edges.md` catalogue, done by a subagent
+- one `standard`-tier verify-the-negative and attribution pass (deepen §4.45)
+
+**Proportionality note:** deepen-plan §5 asks for every review agent in parallel. This diff is one array element plus a comment in a CI runner, and the plan has already been through 8 independent seats. So the fan-out was scaled to the §4.45 realism passes plus all the mechanical gates (§4.5–§4.13). The `rails`/`typescript`/UI/security seats have no surface to review here.
+
+### Key Improvements
+
+1. **Phase 2 checks now fail when the property is false.** Check 1 is an exact-element grep that prints `0` before the edit. The draft's `--list` check passed on the unedited tree, and its `source` probe could never fail. Three redundant checks and the local suite runs were removed.
+2. **The production claim is corrected.** The merge fires `web-platform-release.yml` and `apply-web-platform-infra.yml`, so the draft's "no production path touched" was false. AC7 now discloses both on the PR body's first line. AC8 checks that the apply plans `No changes` and that the release succeeds. Deepen confirmed the image bytes are unchanged, because `.dockerignore` excludes `infra/`.
+3. **The code comment stops a repeat raise.** It ends with "If this suite is bound-killed at 720, do NOT raise it again" and points to #14339. Leg facts that will go stale (leg number, the critical-path suite) are written as dated history, and the ceiling is referenced by name.
+4. **AC5 no longer depends on other legs.** It checks only this suite's own row on its own leg (`cq-ac-must-not-depend-on-concurrent-sessions`). It also says plainly that one PASS cannot prove the fix for a flake that hit about 1 run in 10.
+
+### New Considerations Discovered
+
+- The p90 (357 s) is a censored lower bound: the 4 killed rows enter at 360 s. One "success" run (50019911044) went green only after a rerun of the failed leg, so the flake also costs reruns.
+- Nothing alerts on suite growth. The first automatic signal is a RED at 720 s, so #14339's first trigger is now that RED, and the issue records the exact re-measure commands.
+- `workspaces-boot-unlock.test.sh=1200` equals the 20-minute leg ceiling. A hang there would cancel leg 4 anonymously instead of failing that suite by name. Filed as the lead item of #14340.
+- Attribution fixed: the 20-minute raise was PR #12139, which closes issue #12091. The S4 retirement was commit `b258336eb5`, under issue #9729.
+- **Coordinator evidence (re-ruled):** on 2026-12-17, 5 attempt-1 leg 2/4 kills of this suite (PRs #14289, #14307, #14308, #14293 and one more) were hidden from the artifact sample, because `gh run download -n` returns the re-run's same-named artifact. Comparing attempt 1 with its re-run (same SHA, same co-tenants) shows the leg stretching about 1.35-1.45x on a slow runner. ci-deploy also went RED at 900 s once. The CTO's second ruling kept Option A (720), rejected the split and the rebalance with this evidence, and sent ci-deploy to #13062.
+- §4.55 (downtime) does not fire: the merge-triggered redeploy is the routine release path for an identical image, not a change this plan makes to how serving is done.
+
 ## Overview
 
 Spec lacks valid lane: — defaulted to cross-domain (TR2 fail-closed).
@@ -29,6 +61,8 @@ failed. Issues #13349 and #13796 both track this one flaky failure. This plan cl
 `"apps/web-platform/infra/luks-monitor-install.test.sh=720"`, to the `_SUITE_BOUNDS` map in
 `apps/web-platform/infra/run-registered-suites.sh`. Its comment records the CI measurement behind the
 number. The suite is not split, and its weight row is unchanged. The speed-up work moves to #14339.
+
+**Re-ruled by CTO agent, 2026-12-17 (second ruling, on the coordinator's new evidence): Option A stands.** The coordinator argued for a split plus a leg 2/4 rebalance. The new evidence shows the kills follow **slow runners**, not leg 2's composition (see Research Insights §Attempt-1 kills). A base/mutation split would move about 231 s into a sibling that hits the same 360 s coin-flip. The reason comment is rewritten around the slow-runner mechanism. ci-deploy's matching near-bound evidence goes to #13062, not into this PR.
 
 ## Research Reconciliation — Spec vs. Codebase
 
@@ -47,7 +81,7 @@ number. The suite is not split, and its weight row is unchanged. The speed-up wo
 - #13349 and #13796 are both **OPEN**, and no merged PR closes either one.
 - Collision precheck: the only open PR naming #13796 is **#14338**, which is this branch's own draft PR. The foreign processes it flagged are generic `test-all.sh` runs in unrelated worktrees (`feat-one-shot-14038-…`, `feat-14330-…`). No PR touches `luks-monitor-install.test.sh`.
 - Cited paths exist on this branch, which is cut from main `e1e717fad2`: the suite (1354 lines), `run-registered-suites.sh` (`_SUITE_BOUNDS` at `SOLEUR_SUITE_TIMEOUT_DEFAULT="${SOLEUR_SUITE_TIMEOUT_DEFAULT:-360}"`), `suite-durations.tsv` (`luks-monitor-install.test.sh	234000	measured`), and `suite-shard-legs.tsv` (leg `2`).
-- ADR corpus check for the proposed mechanism (raise the bound): ADR-133 says "Contention-slowdown stays owned by `_SUITE_BOUNDS` (rc=124 renders as a named RED)", so the mechanism is endorsed. ADR-188 rejected raising a bound for a different suite because "the leg has a 15-minute `timeout-minutes` shared across suites". That premise is out of date: #12091 raised `deploy-script-tests` to `timeout-minutes: 20` (1200 s).
+- ADR corpus check for the proposed mechanism (raise the bound): ADR-133 says "Contention-slowdown stays owned by `_SUITE_BOUNDS` (rc=124 renders as a named RED)", so the mechanism is endorsed. ADR-188 rejected raising a bound for a different suite because "the leg has a 15-minute `timeout-minutes` shared across suites". That premise is out of date: PR #12139 (closes issue #12091, merged 2026-11-05, `8bef448d69`) raised `deploy-script-tests` to `timeout-minutes: 20` (1200 s).
 
 ### Property List (Phase 0.6b)
 
@@ -64,7 +98,7 @@ number. The suite is not split, and its weight row is unchanged. The speed-up wo
 
 ### Value-Proposition Measurement (Phase 0.6c)
 
-The justification is reliability, not a saving. The failure rate is measured: **4 of 40 runs (10%)** killed, from the suite-timings artifacts using the command below.
+The justification is reliability, not a saving. The failure rate is measured, but as a **lower bound**. **4 of 40 runs (10%)** were killed according to the suite-timings artifacts, using the command below. That sample cannot see attempt-1 kills on re-run runs (see §Attempt-1 kills): on 2026-12-17 alone, 5 attempt-1 legs were killed on this suite, each costing one leg re-run.
 
 ### CI measurement — the evidence behind 720 s
 
@@ -78,11 +112,33 @@ I downloaded `suite-timings-infra-*` artifacts for the 40 most recent Infra Vali
 | p75 | 301 s |
 | p90 | 357 s |
 | worst PASS | 357 s (0.99 of the 360 s bound) |
-| killed at 360 s (verdict FAIL) | 4 of 40: runs 50099447170 (main push), 50041808254, 50019911044, 49973100820 |
+| killed at 360 s (verdict FAIL) | 4 of 40: runs 50099447170 (main push), 50041808254, 50019911044, 49973100820. 50019911044 now reads `success` because attempt 1's leg 2/4 failed on the kill and a rerun passed (`gh api …/runs/50019911044/attempts/1/jobs`). The flake therefore also costs leg reruns, which this fix removes. |
 
 The percentiles cover all 40 rows. The 4 killed rows are entered at their kill time (360 s), which is a lower bound. That makes p90 a lower bound too: it sits exactly at the censoring edge. #14339 records the exact download, grep and percentile commands, and its p90 trigger counts killed rows the same way.
 
 Run times fall into two clusters, around 225 s and around 300 s. The slow cluster depends on which neighbours share the leg and how fast the runner VM is. The 4 killed runs were stopped at the bound, so their true run times are unknown and the real worst case is at least 360 s. The rule is ≥1.5x the worst observed, so the minimum is 540 s. 720 s is 2x the censored worst and matches the existing contention pins (`cron-egress-nftables`, `git-data-wipe-assert`, `web-host-provisioner-parity-mutation`). Per learning `2026-10-18-a-bound-sized-from-one-contended-sample-was-1-12x-not-1-35x.md`, the comment must call this **a judgement over a named sample, not a measured ceiling**.
+
+### Attempt-1 kills and the slow-runner mechanism (deepen pass, coordinator evidence, 2026-12-17)
+
+**The 40-row sample above undercounts kills (survivorship bias).** When a failed leg is re-run, both attempts upload an artifact with the same name: run 50063050478 holds two `suite-timings-infra-1` artifacts, created 13:41:49Z for attempt 1 and 14:04:22Z for attempt 2 (`gh api repos/jikig-ai/soleur/actions/runs/50063050478/artifacts`). `gh run download -n suite-timings-infra-1` returned only the re-run's copy, so a re-run run contributed its *passing* row. The authoritative source is the attempt-1 job log: `gh api repos/jikig-ai/soleur/actions/runs/<id>/attempts/1/jobs`, then `gh api --allow-escape-sequences repos/jikig-ai/soleur/actions/jobs/<job-id>/logs | grep 'suite exceeded its'`.
+
+On 2026-12-17 alone, the attempt-1 `deploy-script-tests (2/4)` log reads `suite exceeded its 360s bound` / `rc=124 elapsed=360s start_offset=+0s` for this suite on runs 50063050478 (PR #14289), 50081621602 (PR #14307), 50101270541 (PR #14308), 50108381650 (PR #14293) and 50019911044. Each cost one leg re-run. Every kill was on leg 2/4, because this suite is only ever assigned there.
+
+**Leg 2/4 is not overloaded by weight.** Summing `suite-durations.tsv` weights over `suite-shard-legs.tsv`: leg 1 has n=67 suites and 1969 s; leg 2 n=48, 2227 s; leg 3 n=65, 2261 s; leg 4 n=46, 2302 s. All legs run `-P 4`. Leg 2 does carry the two heaviest suites that start at +0 s, ci-deploy (878 s weight) and this suite (234 s).
+
+**The kills follow the runner, not the leg's composition.** Attempt 1 and its re-run used the same SHA, the same manifest and the same co-tenants. Leg 2 wall time on the failed attempt-1 vs the re-run (job `completed_at - started_at`):
+
+| Run | attempt 1 leg 2 | re-run leg 2 | ci-deploy finished (attempt 1) | ci-deploy on re-run (artifact) |
+|---|---|---|---|---|
+| 50063050478 | 922 s | 718 s | +861 s | 659 s |
+| 50081621602 | 969 s | 676 s | **RED, rc=124 at its 900 s bound** | 625 s |
+| 50101270541 | 929 s | 642 s | +866 s | — |
+| 50108381650 | 913 s | (re-run in progress) | +855 s | — |
+| 50019911044 | 771 s | 558 s | +696 s | — |
+
+A slow runner stretches the whole leg about 1.35-1.45x. This suite goes over 360 s once its normal ~230 s stretches past about 1.56x. A suite made of 77 serial bash+python re-runs, which is spawn-heavy, plausibly stretches more than CPU-bound work. One passing re-run (50063050478 attempt 2) still took 336 s, 24 s under the bound. **So rebalancing does not address the cause:** it moves the suite to a different slow runner. A base/mutation split moves about 231 s, nearly all of the cost, into a sibling that faces the same 360 s coin-flip (the base part is about 3 s). 720 s is about 3x the normal run, so it absorbs a 3x runner stretch.
+
+**ci-deploy is the next coin-flip on the same slow runners**, and this PR does not fix it. Raising ci-deploy's bound toward 1000-1200 s collides with the 1200 s job ceiling: SIGKILL plus setup would run past it, which is the anonymous-cancel class of #14340. Its fix is the split already tracked in **#13062** ("ci-deploy.test.sh runs at 1.02x of its 900 s CI bound; split it"). This evidence is posted there. Until #13062 lands, leg 2 can still need an occasional re-run for ci-deploy alone. This PR removes the luks-only re-runs, which were 4 of today's 5.
 
 **Leg headroom.** Leg 2/4 wall clock in sampled runs: 615-940 s (job durations from `gh api …/actions/runs/<id>/jobs`). `deploy-script-tests` has `timeout-minutes: 20` (1200 s). A hung run of this suite gets SIGTERM at 720 s and SIGKILL by 750 s (the runner calls `timeout -k 30 "$bound"`). Leg setup takes about 60-120 s, so in the worst case the leg ends near 870-900 s, well inside 1200 s. A hang still fails by name (P2). On days when the leg's other suites finish early (leg wall as low as 615 s), a hang *can* make the leg longer, but still not past its limit. At plan time the leg also carried `ci-deploy.test.sh` (weight 878 s, bound 900), which usually sets its critical path. That is a property of the current shard assignment, so the code comment does not depend on it. P2 also assumes the suite starts early in its leg (today `start_offset=+0s`). If it started after about +420 s, a hang could reach the leg ceiling. That risk is low at a 234 s weight.
 
@@ -99,7 +155,7 @@ This is the extracted checker heredoc, which the instrument is not allowed to to
 - No test or lint parses the contents of `_SUITE_BOUNDS`. No test pins the entry count, requires a comment per entry, or checks that a key is registered. An entry needs to be a quoted `"<repo-relative path>=<integer seconds>"` element with no whitespace. A duplicate key silently takes the last value, and a key that matches no suite has no effect. **So the work phase must verify the key matches the registered label byte for byte** (Phase 2 check below).
 - `SOLEUR_SUITE_TIMEOUTS` is read only by the runner's xargs worker loop. `scripts/test-all.sh` and the main-health-monitor inherit it indirectly by calling the runner.
 - `scripts/followthroughs/jobs1-stopgap-7432.sh` mentions `_SUITE_BOUNDS` only in prose.
-- Minimal precedent: `5eee924229` (#11676, `cron-egress-nftables.test.sh=720`). That diff was the runner (+4 lines) plus an accept-file row for an audit stage that has since been retired (S4, retired by #9729). There is no accept file to edit today.
+- Minimal precedent: `5eee924229` (#11676, `cron-egress-nftables.test.sh=720`). That diff was the runner (+4 lines) plus an accept-file row for an audit stage that has since been retired (S4, retired by commit `b258336eb5` under issue #9729, which deleted `scripts/ci-pr-affected-audit.accept.tsv`). There is no accept file to edit today.
 
 ### Applicable learnings
 
@@ -123,17 +179,18 @@ One edit to `apps/web-platform/infra/run-registered-suites.sh`. Append to the `_
 
 ```bash
   # #13349 / #13796: the LUKS monitor installer guard suite re-runs itself once per mutation row (76 rows), ~77 serial
-  # inner runs. Over the 40 latest success/failure Infra Validation runs (2026-12-16..17; then on leg 2/4, artifact
-  # suite-timings-infra-1) it measured p50 231 s, p90 and worst PASS 357 s, and 4 of 40 were bound-killed at the 360 s
-  # default while every visible row was ok (rc=124; runs 50099447170, 50041808254, 50019911044, 49973100820). The kills
-  # are censored at 360, so the >=1.5x rule gives >= 540. Pin at 720 (2x the censored worst), a judgement over that sample,
-  # not a measured ceiling. A hang at 720 s still ends inside deploy-script-tests' timeout-minutes, so it is this suite's
-  # own RED. If this suite is bound-killed at 720, do NOT raise it again: split its G1+G2 / G3+G4 rows into sibling
-  # suites and make the inner run cheaper (#14339).
+  # inner runs; a normal runner takes ~230 s (p50 231 s over 40 Infra Validation runs, 2026-12-16..17, then on leg 2/4).
+  # Some hosted runners are slow: on 2026-12-17 the failed attempt of the leg ran ~1.35-1.45x longer than its re-run on
+  # the same SHA and the same co-tenants, and this suite was bound-killed at the 360 s default while green (rc=124;
+  # attempt-1 runs 50063050478, 50081621602, 50101270541, 50108381650, 50019911044; also 50099447170). It dies once a
+  # runner stretches it past ~1.56x, and those kills are censored at 360, so no ceiling was measured. Pin at 720 (~3x
+  # the normal ~230 s), a judgement over that sample, not a measured ceiling. A hang at 720 s still ends inside
+  # deploy-script-tests' timeout-minutes, so it is this suite's own RED. If this suite is bound-killed at 720,
+  # do NOT raise it again: split its G1+G2 / G3+G4 rows into sibling suites and make the inner run cheaper (#14339).
   "apps/web-platform/infra/luks-monitor-install.test.sh=720"
 ```
 
-The exact wording may be tightened at work time. It must keep: the issue refs, the dated sample (n, date range, leg and artifact as history rather than present fact), p90 / worst PASS, the kill evidence, the "judgement, not a measured ceiling" phrase, the hang-ends-inside-the-ceiling reasoning (cite `timeout-minutes` by name, not by value), and the do-not-raise-again pointer to #14339. **Do not** state the leg's critical path (ci-deploy) in the comment. It holds only while both suites share a leg, and a regen invalidates it silently (the drift class #14340 is cleaning up).
+The exact wording may be tightened at work time. It must keep: the issue refs, the dated sample (n, date range, leg as history rather than present fact), the normal ~230 s figure, the slow-runner mechanism (~1.35-1.45x leg stretch, dies past ~1.56x), the attempt-1 kill run IDs, the "judgement, not a measured ceiling" phrase, the hang-ends-inside-the-ceiling reasoning (cite `timeout-minutes` by name, not by value), and the do-not-raise-again pointer to #14339. **Do not** state the leg's critical path (ci-deploy) in the comment. It holds only while both suites share a leg, and a regen invalidates it silently (the drift class #14340 is cleaning up).
 
 ## Implementation Phases
 
@@ -175,23 +232,25 @@ One open code-review issue names `apps/web-platform/infra/run-registered-suites.
 | Option | Verdict | Why |
 |---|---|---|
 | **A. `_SUITE_BOUNDS` entry at 720 s** | **Chosen** (CTO, 2026-12-17) | This is the runner's own H4 rule ("tune per-suite at ≥1.5x worst observed"), and about 14 precedents follow it. One line. A hang still ends inside the leg's `timeout-minutes`, so it fails by name. (It *can* lengthen the leg on days when the leg's other suites finish early.) |
-| B. Move the 76 rows into `luks-monitor-install-mutation.test.sh` | Rejected | The work moves instead of shrinking. The base part takes about 3 s, so the sibling would still need the same 720 pin, as every heavy `-mutation` sibling already does. It would also add a new promoted floor in the `scripts/guard-vacuity-floor.test.sh` ledger (shrink-only, so this file and the new one would both need grounds), split the floor arithmetic, and need a new edge in `scripts/lib/test-affected-paths.sh`, new rows in both TSVs, and parity-table pin moves. |
+| B. Move the 76 rows into `luks-monitor-install-mutation.test.sh` | Rejected (re-affirmed by the CTO's second ruling, 2026-12-17) | The work moves instead of shrinking: the sibling would weigh about 231 s and face the same slow-runner coin-flip at 360 s. The base part takes about 3 s, so the sibling would still need the same 720 pin, as every heavy `-mutation` sibling already does. It would also add a new promoted floor in the `scripts/guard-vacuity-floor.test.sh` ledger (shrink-only, so this file and the new one would both need grounds), split the floor arithmetic, and need a new edge in `scripts/lib/test-affected-paths.sh`, new rows in both TSVs, and parity-table pin moves. |
 | C. Two siblings (G1+G2 = 32 rows, G3+G4 = 44 rows) | Rejected for now | This is the only option that makes each suite shorter, but it costs about twice what B costs, and today nothing needs it: ci-deploy sets the leg's critical path. It is the planned next step if a re-evaluation trigger in #14339 fires. |
 | D. Cheaper inner run (CSafeLoader, de-duplicating `strip()`) | Deferred, **#14339** | It changes the checker of a guard that passed security review (G4 sha256 change-detector pin nearby). The 20-40% gain is unmeasured. Even at that gain, p90 would be about 215-285 s against 360, which still falls short of the 1.5x rule, so A would still be needed. |
 | E. Run mutation rows in parallel inside the suite | Not pursued | On a 4-vCPU leg already running 4 suites in parallel (`-P 4`), parallelism inside the suite takes CPU from the suites beside it. Precedent: `workspaces-luks-provision.test.sh` ran 6 rows in parallel and was still bound-killed at 360. |
+| G. Rebalance leg 2/4 (coordinator proposal) | Rejected (CTO, second ruling, 2026-12-17) | Failed and passing attempts had identical leg composition, so composition is not the variable. Leg weights are already close (1969-2302 s). On another leg the suite lands on another slow runner. |
 | F. `regenerate-shard-manifest.py --group infra --runs 5 --write` | Not pursued | The median weight is already correct (about 230 s vs 234 s committed). A write moves 17 unrelated suites. |
 
-**CTO dissent (recorded):** raising the bound hides growth. Triggers to revisit, recorded in #14339: CI p90 above about 480 s (2/3 of 720), or a new guard group adding 20 or more mutation rows. Either one means C+D, not another raise.
+**CTO dissent (recorded):** raising the bound hides growth. Triggers to revisit, recorded in #14339: any rc=124 at 720, a CI p90 above about 480 s (2/3 of 720) counted from attempt-1 logs and not only from artifacts, or a new guard group adding 20 or more mutation rows. Any one of them means C+D, not another raise. Second dissent: ci-deploy goes RED on the same slow runners, so 720 cannot remove every leg-2 re-run until #13062 is split.
 
 ## Non-Goals
 
 - Any edit to `luks-monitor-install.test.sh` itself (floor, rows, checker).
-- Any change to suite-durations / suite-shard-legs rows, or a leg rebalance.
+- Any change to suite-durations / suite-shard-legs rows, or a leg rebalance (CTO second ruling: composition is not the variable).
+- Any change to `ci-deploy.test.sh` or its 900 s bound. The slow-runner evidence for it is posted on **#13062**, and its split is tracked there.
 - Fixing the stale prose in the runner header and infra-validation.yml, and the 1200 s boot-unlock bound now equal to the 20-minute leg ceiling. Tracked in **#14340**.
 
 ## User-Brand Impact
 
-- **If this lands broken, the user experiences:** nothing user-facing. The worst case is that a typo'd key makes the entry ineffective, and Infra Validation leg 2/4 keeps reddening about 1 run in 10 on this suite. That delays operator attribution on infra PRs. The runner itself runs only in CI and on operator workstations, but merging it is **not production-inert**. The diff is under `apps/web-platform/infra/`, so the merge fires two push-triggered workflows. `web-platform-release.yml` (`paths: apps/web-platform/**`; its `check_changed` pathspec `apps/web-platform/` also matches) cuts a release and redeploys the web-platform image. `apply-web-platform-infra.yml` (`paths: apps/web-platform/infra/**`) runs its push-triggered targeted apply against prd state. No `.tf` file and no runtime code changes, so the expected outcome is a redeploy with identical runtime behaviour and a Terraform plan of `No changes`. This is the same trigger path as every runner-only precedent, for example #11676. Clicking merge still authorizes both runs, so the PR body's first line says so (AC7), and the post-merge ACs verify both.
+- **If this lands broken, the user experiences:** nothing user-facing. The worst case is that a typo'd key makes the entry ineffective, and Infra Validation leg 2/4 keeps reddening about 1 run in 10 on this suite. That delays operator attribution on infra PRs. The runner itself runs only in CI and on operator workstations, but merging it is **not production-inert**. The diff is under `apps/web-platform/infra/`, so the merge fires two push-triggered workflows. `web-platform-release.yml` (`paths: apps/web-platform/**`; its `check_changed` pathspec `apps/web-platform/` also matches) cuts a release and redeploys the web-platform image. `apply-web-platform-infra.yml` (`paths: apps/web-platform/infra/**`) runs its push-triggered targeted apply against prd state. No `.tf` file and no runtime code changes, so the expected outcome is a redeploy with identical runtime behaviour and a Terraform plan of `No changes`. Deepen-pass check: `apps/web-platform/Dockerfile` does `COPY . .`, but `apps/web-platform/.dockerignore` excludes `infra/` and re-includes only named host-side files. `run-registered-suites.sh` is not among them, so the image *bytes* do not change; the release cuts a new version tag of an identical image. This is the same trigger path as every runner-only precedent, for example #11676. Clicking merge still authorizes both runs, so the PR body's first line says so (AC7), and the post-merge ACs verify both.
 - **If this leaks, the user's data / workflow / money is exposed via:** no exposure vector. The diff is a timeout integer and a comment in a test runner. No secret, credential, or host configuration changes.
 - **Brand-survival threshold:** `none`
 - **Threshold decision (challengeable):** the change only alters how long a CI test may run before being killed, so even a total failure produces a red CI check and nothing else.
@@ -240,6 +299,9 @@ discoverability_test:
 | 2 | "Then either raise its per-suite bound with a recorded reason, or split its mutation matrix (G1–G4) into a sibling `-mutation` suite" [issue #13796] | Files to Edit: `run-registered-suites.sh` `_SUITE_BOUNDS` entry (raise, CTO-ruled) | mapped |
 | 3 | "measure the suite's wall time on the CI leg and either raise its declared bound with the measurement cited, or move it to the critical-path front of its leg." [issue #13349] | Files to Edit entry (measurement cited in the comment). Critical-path front is already true (`start_offset=+0s`). | mapped |
 | 4 | "One PR closing both issues." [brief] | Frontmatter `closes: [13349, 13796]`. The PR body uses `Closes #13349` and `Closes #13796`. | mapped |
+| 5 | "Put this in the plan's evidence and hand it to the CTO ruling." [coordinator, 2026-12-17] | Research Insights §Attempt-1 kills; CTO second ruling (Overview, decision-challenges.md) | mapped |
+| 6 | "splitting G1–G4 into a sibling -mutation suite and rebalancing leg 2/4" [coordinator, 2026-12-17] | Alternatives B and G | descoped — justification: the CTO's second ruling, 2026-12-17. Failed and passing attempts had the same leg composition, so rebalancing does not change the variable (runner speed), and a base/mutation sibling keeps about 231 s at the same 360 s coin-flip. The half-split stays the escalation in #14339. |
+| 7 | "check whether leg 2/4 is overloaded in suite-shard-legs.tsv" [coordinator, 2026-12-17] | Research Insights §Attempt-1 kills (per-leg weight sums 1969/2227/2261/2302 s) | mapped |
 
 ### Plan-Item Provenance
 
@@ -248,6 +310,7 @@ discoverability_test:
 | `apps/web-platform/infra/run-registered-suites.sh` `_SUITE_BOUNDS` entry | asks 2–3 | asked |
 | Phase 2 key-is-live and duplicate-key checks | — | inferred — justification: the map has no lint, so a typo'd key has no effect without any signal (repo-research finding); without the check the fix can be a no-op that still passes CI |
 | Follow-up #14339 (perf) | — | inferred — justification: CTO ruling deferred Option D, and the plan skill's deferral-tracking check requires an issue |
+| Evidence comment on #13062 (ci-deploy near-bound on the same slow runners) | — | inferred — justification: the CTO's second ruling. The ci-deploy RED at 900 s on run 50081621602 is a pre-existing defect already tracked by #13062; adding the data there avoids a duplicate issue (`wg-when-an-audit-identifies-pre-existing`). |
 | Follow-up #14340 (stale prose) | — | inferred — justification: `wg-when-an-audit-identifies-pre-existing`; found while verifying the bound's leg-ceiling reasoning |
 
 ### Split Assessment
@@ -266,7 +329,7 @@ discoverability_test:
 - [ ] AC3: Anchor check: `for a in '#13349' '#13796' '#14339' 'not a measured ceiling' '50099447170' 'do NOT raise it again'; do grep -cF -- "$a" apps/web-platform/infra/run-registered-suites.sh; done` prints a non-zero count for every anchor. The entry's comment cites #13349 and #13796. It gives the dated n=40 sample, with its leg and artifact stated as history; p90 / worst PASS; the kill evidence; the phrase "judgement … not a measured ceiling"; and the hang-ends-inside-`timeout-minutes` reasoning. It ends with the do-not-raise-again pointer to #14339. It does **not** name the leg's critical-path suite.
 - [ ] AC4: On the committed branch, `git diff --name-only "$(git merge-base origin/main HEAD)" HEAD -- apps/` prints exactly `apps/web-platform/infra/run-registered-suites.sh` (Phase 2 check 4). The suite file and both TSVs are untouched.
 - [ ] AC5: Infra Validation on the PR head: the leg carrying this suite (2/4 at plan time, artifact `suite-timings-infra-1`) has an `apps/web-platform/infra/luks-monitor-install.test.sh<TAB><ms><TAB>PASS` row. This AC deliberately does NOT require every leg to be green. An unrelated suite's red on another leg is not a property of this diff (`cq-ac-must-not-depend-on-concurrent-sessions`); triage those reds on their own terms. A single PASS does not prove P1, because about 90% of runs passed before the fix. It shows only that the entry did not break the leg. P1's real evidence is the absence of a 360 s kill over subsequent runs, and the #14339 triggers watch for a regression.
-- [ ] AC6: The PR body contains `Closes #13349` and `Closes #13796` on their own lines (not in the title), and records the CTO ruling line.
+- [ ] AC6: The PR body contains `Closes #13349` and `Closes #13796` on their own lines (not in the title). It records both CTO ruling lines (the first ruling and the second ruling on the coordinator's slow-runner evidence), links #13062, and states that leg 2/4 can still need an occasional re-run for ci-deploy alone until #13062 is split.
 
 - [ ] AC7: The PR body's first line states that merging fires `web-platform-release.yml` (a redeploy with no runtime change) and `apply-web-platform-infra.yml` (a targeted apply, expected `No changes`).
 
@@ -274,7 +337,7 @@ discoverability_test:
 
 Both issues close on merge. There is no soak criterion, so no follow-through enrollment is needed (Phase 2.9.1).
 
-- [ ] AC8: Get the merge commit with `SHA=$(gh pr view 14338 --json mergeCommit --jq .mergeCommit.oid)`. The `apply-web-platform-infra.yml` push run for `$SHA` must conclude `success`, and its plan log must read `No changes` for the web-platform root. Find it with `gh run list -R jikig-ai/soleur --workflow apply-web-platform-infra.yml --branch main --event push -L 10 --json databaseId,headSha,conclusion`. A planned change on a runner-only diff is drift: stop and investigate, do not re-apply. The `web-platform-release.yml` push run for `$SHA` must conclude `success`, or a documented clean skip.
+- [ ] AC8: Get the merge commit with `SHA=$(gh pr view 14338 --json mergeCommit --jq .mergeCommit.oid)`. The `apply-web-platform-infra.yml` push run for `$SHA` must conclude `success`, and its plan log must read `No changes` for the web-platform root. Find it with `gh run list -R jikig-ai/soleur --workflow apply-web-platform-infra.yml --branch main --event push -L 10 --json databaseId,headSha,conclusion`. No `.tf` reads or hashes the runner (deepen-pass grep: no `run-registered` in any `*.tf` or `*.tmpl`; the only `filesha256` sites hash host scripts). So any planned change is drift unrelated to this diff, or a sibling merge's change. Stop, attribute it, and do not re-apply on this PR's behalf. The `web-platform-release.yml` push run for `$SHA` must conclude `success`, or a documented clean skip.
 - [ ] AC9: Find the Infra Validation push run for `$SHA` with `gh run list -R jikig-ai/soleur --workflow infra-validation.yml --branch main --event push -L 10 --json databaseId,headSha`. Then run `gh run view <id> -R jikig-ai/soleur --json jobs --jq '.jobs[]|select(.name|startswith("deploy-script-tests ("))|{name,conclusion}'`. If those jobs were skipped as `pr_duplicate`, AC5 is the evidence. Otherwise run `gh run download <id> -R jikig-ai/soleur -n suite-timings-infra-1 -D <tmp>`, then `grep -F 'luks-monitor-install.test.sh' <tmp>/suite-timings.tsv`. The output must show `PASS`, unless the suite has moved legs, in which case use that leg's artifact. If the suite is ever bound-killed after this change, the leg annotation must read `suite exceeded its 720s bound`, not `360s`. That annotation is the direct proof that the entry is live.
 
 ## Test Scenarios
