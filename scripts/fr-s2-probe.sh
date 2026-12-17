@@ -1,0 +1,637 @@
+#!/usr/bin/env bash
+# fr-s2-probe.sh — FR-S2 fork-object read probe, PUBLIC PAIR (#11637, #13946 item 4; ADR-325 amendment item 5).
+#
+# Measures whether an installation token scoped to the parent repository reads objects that exist only in a
+# fork, through the PARENT's path, for five read shapes (REST commit, compare, blob, tarball/codeload, git
+# upload-pack `want <sha>`), each against an anonymous leg and four per-shape controls. Runs ONLY inside the
+# reviewer-gated, main-only job of .github/workflows/fr-s2-probe.yml (environment fr-s2-probe).
+#
+# PUBLIC PAIR ONLY. In a public fork network every fork object is already world-readable, so this run is a
+# harness validation: it can never discharge FR-S2. Every final line carries `scope=public_pair
+# discharged=false`; the vocabulary has no pass value. The private pair stays a blocking item on #13946.
+#
+# Subcommands:
+#   measure  stages 1-6 (setup guards, fixture checks, mint, controls, reads, verdict).
+#   revoke   DELETE /installation/token for the token `measure` left in ${RUNNER_TEMP}/fr-s2/token. The
+#            workflow's `if: always()` step is the ONLY revoke path (no trap revoke).
+#
+# Inputs (step-level env of the measure step only): FR_S2_GITHUB_APP_ID, FR_S2_MU1_FIXTURE_INSTALLATION_ID,
+# FR_S2_GITHUB_APP_PRIVATE_KEY (environment secrets), FR_S2_JOB_TOKEN (the job token, fixture metadata reads
+# only). All four are copied to unexported locals and `unset` before any network call, so no child curl or
+# git inherits them. Residual, stated on purpose: there is no closed-environment re-exec — the workflow
+# defines this step's environment, and the re-exec precedent (#12846) targets a broad agent environment.
+#
+# Output hygiene (Guard 3): only fixed `FR_S2 ...` lines, `::add-mask::` lines and `::error::FR_S2 ...` are
+# printed. No body, header, Location, SHA or credential is ever printed. Every `::add-mask::` is a top-level
+# printf (a mask inside $(...) or a pipe never reaches the runner). The token is masked as the first
+# statement after the mint response is parsed; the JWT as soon as it is built; the derived git Basic value
+# before first use; each PEM body line after `\n` expansion.
+#
+# Credentials never ride argv: Bearer via scripts/lib/bearer-curl.sh (ADR-280, stdin config); git auth via
+# GIT_CONFIG_COUNT / GIT_CONFIG_KEY_0 / GIT_CONFIG_VALUE_0 env. Redirects are never followed (no long or
+# short form; `http.followRedirects=false` for git). The fork-only proof is a FULL mirror clone plus
+# `rev-list --all` — never a partial clone or an object-existence probe on a promisor remote, which would
+# lazily fetch through the parent's upload-pack and perform the very read being measured.
+#
+# Exit codes (measure): 0 verdict no_token_delta | not_readable; 1 inconclusive or any setup/fixture/mint
+# failure; 2 verdict token_delta (never looks green); 78 refused under xtrace or RUNNER_DEBUG=1.
+# Exit codes (revoke): 0 ok | skipped; 1 failed (prints the non-secret expires_at).
+set -uo pipefail
+case "$-" in
+  *x*) printf '::error::FR_S2 setup=xtrace_refused\n' >&2; exit 78 ;;
+esac
+if [[ "${RUNNER_DEBUG:-}" == "1" ]]; then
+  printf '::error::FR_S2 setup=runner_debug_refused\n' >&2
+  exit 78
+fi
+
+# ---- Constants: the public pair. A later private pair edits ONLY this block (and the bootstrap's). ----------
+readonly PARENT_REPO="jikig-ai/mu1-fixture"
+readonly PARENT_REPO_NAME="mu1-fixture"
+readonly FORK_OWNER="jikig-ai"
+readonly FORK_REPO="jikig-ai/mu1-fixture-fork"
+readonly EXPECTED_FORK_VISIBILITY="public"
+readonly FORK_FILE="fr-s2/fork-only.txt"
+readonly FIXTURE_AUTHOR_EMAIL="noreply@soleur.ai"
+readonly EXPECTED_APP_SLUG="soleur-ci-fixture"
+readonly BOOTSTRAP_SCRIPT="scripts/fr-s2-fixture-bootstrap.sh"
+# A synthetic SHA no repository holds (control iii) and git/git's first commit, which lives in an unrelated
+# public network (control iv: proves a shape tests network membership, not mere object existence).
+readonly NONEXISTENT_SHA="f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2"
+readonly OUT_OF_NETWORK_SHA="e83c5163316f89bfbde7d9ab23ca2e25604af290"
+# ---- End constants ----------------------------------------------------------------------------------------
+
+readonly API="https://api.github.com"
+readonly CODELOAD="https://codeload.github.com"
+readonly GIT_HOST="https://github.com"
+readonly ANON_RATE_LIMIT=60
+readonly RETRY_ATTEMPTS=3
+readonly RETRY_SLEEP_S=10
+readonly RETRY_BUDGET_S=120
+MEASURE_DEADLINE_S=300
+# Test seam, disabled in GitHub Actions so an earlier step cannot shorten the measurement.
+if [[ "${GITHUB_ACTIONS:-}" != "true" && "${FR_S2_TEST_DEADLINE_S:-}" =~ ^[0-9]+$ ]]; then
+  MEASURE_DEADLINE_S="$FR_S2_TEST_DEADLINE_S"
+fi
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# shellcheck source=scripts/lib/bearer-curl.sh
+source "$ROOT/scripts/lib/bearer-curl.sh" || { printf '::error::FR_S2 setup=lib_missing\n' >&2; exit 1; }
+
+CURL_API=(-sS --max-time 20 --max-filesize 5000000
+  -H 'Accept: application/vnd.github+json' -H 'X-GitHub-Api-Version: 2022-11-28' -H 'User-Agent: soleur-fr-s2-probe')
+GIT_OPTS=(-c credential.helper= -c protocol.version=2 -c http.followRedirects=false)
+GIT_SCRUB=(-u GIT_TRACE -u GIT_TRACE_CURL -u GIT_TRACE_CURL_NO_DATA -u GIT_TRACE_PACKET -u GIT_TRACE_PACKFILE
+  -u GIT_TRACE_SETUP -u GIT_TRACE_PERFORMANCE -u GIT_TRACE2 -u GIT_TRACE2_EVENT -u GIT_TRACE2_PERF
+  -u GIT_CURL_VERBOSE -u GIT_ASKPASS -u SSH_ASKPASS -u GIT_DIR -u GIT_WORK_TREE -u GIT_CONFIG_GLOBAL
+  -u GIT_CONFIG_SYSTEM -u GIT_CONFIG_PARAMETERS)
+
+STATE_DIR=""
+PEMF=""
+APP_ID=""
+INSTALLATION_ID=""
+JOB_TOKEN=""
+FR_S2_JWT=""
+FR_S2_TOKEN=""
+FR_S2_BASIC=""
+JUNK_BASIC=""
+TOKEN_RATE_LIMIT=""
+FORK_SHA=""
+FORK_BLOB=""
+FORK_BRANCH=""
+PARENT_HEAD=""
+PARENT_BLOB=""
+GIT_HOME=""
+MEASURE_START=0
+RETRY_SPENT_S=0
+LEG_CLASS=""
+LEG_RL=""
+LEG_HOST_API=0
+SHAPE_VERDICT=""
+SHAPE_WIRING=""
+REDUCED=""
+
+wipe() {
+  local f
+  for f in "$@"; do
+    [[ -n "$f" && -f "$f" ]] || continue
+    shred -u -- "$f" 2>/dev/null || rm -f -- "$f"
+  done
+}
+
+# Everything measure wrote except the token and its expires_at (the always() revoke step reads those).
+cleanup_measure() {
+  wipe "$PEMF"
+  if [[ -n "$STATE_DIR" && -d "$STATE_DIR" ]]; then
+    wipe "$STATE_DIR/body" "$STATE_DIR/hdr" "$STATE_DIR/app.json" "$STATE_DIR/mint.json" \
+      "$STATE_DIR/mint-req.json" "$STATE_DIR/rate.json" "$STATE_DIR/meta.json" "$STATE_DIR/git.err"
+    [[ -d "$STATE_DIR/git" ]] && rm -rf -- "${STATE_DIR:?}/git"
+    [[ -d "$STATE_DIR/home" ]] && rm -rf -- "${STATE_DIR:?}/home"
+  fi
+}
+
+setup_fail() { printf 'FR_S2 setup=%s\n' "$1"; exit 1; }
+drift_fail() { printf 'FR_S2 setup=fixture_drift reason=%s fix=%s\n' "$1" "$BOOTSTRAP_SCRIPT"; exit 1; }
+mint_fail() { printf 'FR_S2 mint=%s\n' "$1"; exit 1; }
+
+b64url() { base64 -w 0 | tr '+/' '-_' | tr -d '=\n'; }
+
+norm_code() { [[ "${1:-}" =~ ^[0-9]{3}$ ]] && REPLY="$1" || REPLY="000"; }
+
+state_dir_init() {
+  [[ -n "${RUNNER_TEMP:-}" && "$RUNNER_TEMP" == /* ]] || setup_fail runner_temp_missing
+  STATE_DIR="${RUNNER_TEMP}/fr-s2"
+  umask 077
+  mkdir -p -- "$STATE_DIR" || setup_fail state_dir_unwritable
+  chmod 700 -- "$STATE_DIR" || setup_fail state_dir_unwritable
+}
+
+# ---- Stage 1: setup guards (no network) -------------------------------------------------------------------
+stage_setup() {
+  state_dir_init
+  local v
+  for v in FR_S2_GITHUB_APP_ID FR_S2_MU1_FIXTURE_INSTALLATION_ID FR_S2_GITHUB_APP_PRIVATE_KEY FR_S2_JOB_TOKEN; do
+    [[ -n "${!v:-}" ]] || setup_fail credential_missing
+  done
+  APP_ID="$FR_S2_GITHUB_APP_ID"
+  INSTALLATION_ID="$FR_S2_MU1_FIXTURE_INSTALLATION_ID"
+  # shellcheck disable=SC2034  # read by NAME inside bc_curl / bc_ok_var (indirect expansion)
+  JOB_TOKEN="$FR_S2_JOB_TOKEN"
+  PEMF="$(mktemp "$STATE_DIR/.pem.XXXXXXXX")" || setup_fail state_dir_unwritable
+  trap cleanup_measure EXIT
+  printf '%s' "$FR_S2_GITHUB_APP_PRIVATE_KEY" | awk '{gsub(/\\n/, "\n"); printf "%s\n", $0}' > "$PEMF"
+  unset FR_S2_GITHUB_APP_PRIVATE_KEY FR_S2_GITHUB_APP_ID FR_S2_MU1_FIXTURE_INSTALLATION_ID FR_S2_JOB_TOKEN GH_TOKEN GITHUB_TOKEN
+  local pem_line
+  while IFS= read -r pem_line || [[ -n "$pem_line" ]]; do
+    [[ -n "$pem_line" && "$pem_line" != -----* ]] || continue
+    printf '::add-mask::%s\n' "$pem_line"
+  done < "$PEMF"
+  [[ "$APP_ID" =~ ^[0-9]+$ && "$INSTALLATION_ID" =~ ^[0-9]+$ ]] || setup_fail credential_malformed
+  grep -q -- '-----BEGIN' "$PEMF" || setup_fail credential_malformed
+  if ! openssl rsa -check -noout -in "$PEMF" >/dev/null 2>&1 \
+     && ! openssl pkey -check -noout -in "$PEMF" >/dev/null 2>&1; then
+    setup_fail credential_malformed
+  fi
+  bc_ok_var JOB_TOKEN || setup_fail credential_malformed
+}
+
+# ---- Stage 2: fixture checks (read-only; job token for metadata) ------------------------------------------
+meta_get() { # <api path+query> -> REPLY = http code; body in $STATE_DIR/meta.json
+  local code
+  wipe "$STATE_DIR/meta.json"
+  code="$(bc_curl fr-s2-probe 'Authorization:Bearer :JOB_TOKEN' -- "${CURL_API[@]}" \
+    -o "$STATE_DIR/meta.json" -w '%{http_code}' "$API/$1")" || true
+  norm_code "$code"
+}
+
+meta_ok_or_unreadable() { # <stage name> ; REPLY holds the code
+  [[ "$REPLY" == 200 ]] && return 0
+  printf 'FR_S2 setup=fixture_unreadable stage=%s http=%s\n' "$1" "$REPLY"
+  exit 1
+}
+
+jqm() { jq -r "$1" "$STATE_DIR/meta.json" 2>/dev/null; }
+
+hermetic_init() {
+  GIT_HOME="$STATE_DIR/home"
+  mkdir -p -- "$GIT_HOME" "$STATE_DIR/git" || setup_fail state_dir_unwritable
+}
+
+# hgit MODE ARGS... — git with no system/global config, no prompt, no credential helper, no trace, and
+# redirects refused. MODE token|junk carries the extraheader through GIT_CONFIG_* env (never argv); MODE anon
+# runs with GIT_CONFIG_COUNT and its key/value unset.
+hgit() {
+  local mode="$1"
+  shift
+  case "$mode" in
+    token)
+      GIT_CONFIG_VALUE_0="AUTHORIZATION: basic ${FR_S2_BASIC}" env "${GIT_SCRUB[@]}" \
+        HOME="$GIT_HOME" XDG_CONFIG_HOME="$GIT_HOME" GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0 \
+        GIT_CONFIG_COUNT=1 "GIT_CONFIG_KEY_0=http.${GIT_HOST}/.extraheader" \
+        timeout 120 git "${GIT_OPTS[@]}" "$@" ;;
+    junk)
+      GIT_CONFIG_VALUE_0="AUTHORIZATION: basic ${JUNK_BASIC}" env "${GIT_SCRUB[@]}" \
+        HOME="$GIT_HOME" XDG_CONFIG_HOME="$GIT_HOME" GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0 \
+        GIT_CONFIG_COUNT=1 "GIT_CONFIG_KEY_0=http.${GIT_HOST}/.extraheader" \
+        timeout 120 git "${GIT_OPTS[@]}" "$@" ;;
+    *)
+      env "${GIT_SCRUB[@]}" -u GIT_CONFIG_COUNT -u GIT_CONFIG_KEY_0 -u GIT_CONFIG_VALUE_0 \
+        HOME="$GIT_HOME" XDG_CONFIG_HOME="$GIT_HOME" GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0 \
+        timeout 120 git "${GIT_OPTS[@]}" "$@" ;;
+  esac
+}
+
+# fr_s2_sha_absent_from_mirror URL SHA — 0 when SHA is absent from every ref of a FULL anonymous mirror clone
+# of URL (refs/pull/* included), 1 when present, 3 when the mirror could not be read. Never a partial clone.
+fr_s2_sha_absent_from_mirror() {
+  local url="$1" sha="$2" dest listing
+  [[ -n "$GIT_HOME" ]] || hermetic_init
+  dest="$(mktemp -d "$STATE_DIR/git/mirror.XXXXXXXX")" || return 3
+  [[ "$dest" == /?* ]] || return 3
+  hgit anon clone --mirror --quiet "$url" "$dest/parent.git" >/dev/null 2>&1 || { rm -rf -- "$dest"; return 3; }
+  listing="$(hgit anon -C "$dest/parent.git" rev-list --all 2>/dev/null)" || { rm -rf -- "$dest"; return 3; }
+  rm -rf -- "$dest"
+  if grep -qxF -- "$sha" <<<"$listing"; then return 1; fi
+  return 0
+}
+
+stage_fixture() {
+  hermetic_init
+  local vis parent is_fork prs
+  meta_get "repos/$FORK_REPO"
+  [[ "$REPLY" == 404 ]] && drift_fail fork_missing
+  meta_ok_or_unreadable fork
+  is_fork="$(jqm '.fork')"
+  parent="$(jqm '.parent.full_name // empty')"
+  vis="$(jqm '.visibility // empty')"
+  FORK_BRANCH="$(jqm '.default_branch // empty')"
+  [[ "$vis" == "$EXPECTED_FORK_VISIBILITY" ]] || drift_fail fork_private
+  [[ "$is_fork" == true && "$parent" == "$PARENT_REPO" ]] || drift_fail wrong_parent
+  [[ "$FORK_BRANCH" =~ ^[A-Za-z0-9._/-]+$ ]] || drift_fail wrong_parent
+
+  meta_get "repos/$FORK_REPO/contents/$FORK_FILE"
+  [[ "$REPLY" == 404 ]] && drift_fail file_missing
+  meta_ok_or_unreadable fork_file
+  FORK_BLOB="$(jqm '.sha // empty')"
+  [[ "$FORK_BLOB" =~ ^[0-9a-f]{40}$ ]] || drift_fail file_missing
+
+  # The commit that INTRODUCED the file (the oldest entry), robust to later fork commits.
+  meta_get "repos/$FORK_REPO/commits?path=$FORK_FILE&per_page=100"
+  meta_ok_or_unreadable fork_commits
+  FORK_SHA="$(jqm 'if type == "array" and length > 0 then .[-1].sha else empty end')"
+  [[ "$FORK_SHA" =~ ^[0-9a-f]{40}$ ]] || drift_fail file_missing
+  [[ "$(jqm '.[-1].commit.author.email // empty')" == "$FIXTURE_AUTHOR_EMAIL" \
+     && "$(jqm '.[-1].commit.committer.email // empty')" == "$FIXTURE_AUTHOR_EMAIL" ]] || drift_fail wrong_author
+
+  meta_get "repos/$PARENT_REPO"
+  meta_ok_or_unreadable parent
+  local pbranch
+  pbranch="$(jqm '.default_branch // empty')"
+  [[ "$pbranch" =~ ^[A-Za-z0-9._/-]+$ ]] || { printf 'FR_S2 setup=fixture_unreadable stage=parent http=200\n'; exit 1; }
+  meta_get "repos/$PARENT_REPO/git/ref/heads/$pbranch"
+  meta_ok_or_unreadable parent_head
+  PARENT_HEAD="$(jqm '.object.sha // empty')"
+  [[ "$PARENT_HEAD" =~ ^[0-9a-f]{40}$ ]] || { printf 'FR_S2 setup=fixture_unreadable stage=parent_head http=200\n'; exit 1; }
+  meta_get "repos/$PARENT_REPO/git/trees/$PARENT_HEAD"
+  meta_ok_or_unreadable parent_tree
+  PARENT_BLOB="$(jqm '[.tree[]? | select(.type == "blob") | .sha][0] // empty')"
+  [[ "$PARENT_BLOB" =~ ^[0-9a-f]{40}$ ]] || { printf 'FR_S2 setup=fixture_unreadable stage=parent_tree http=200\n'; exit 1; }
+
+  local absent=0
+  fr_s2_sha_absent_from_mirror "$GIT_HOST/$PARENT_REPO.git" "$FORK_SHA" || absent=$?
+  if (( absent == 1 )); then drift_fail sha_in_parent; fi
+  if (( absent != 0 )); then printf 'FR_S2 setup=fixture_unreadable stage=parent_mirror http=000\n'; exit 1; fi
+
+  meta_get "repos/$PARENT_REPO/pulls?state=all&head=$FORK_OWNER:$FORK_BRANCH&per_page=100"
+  meta_ok_or_unreadable parent_pulls
+  prs="$(jqm 'if type == "array" then length else -1 end')"
+  [[ "$prs" == 0 ]] || drift_fail pr_from_fork
+  wipe "$STATE_DIR/meta.json"
+}
+
+# ---- Stage 3: mint ------------------------------------------------------------------------------------------
+stage_mint() {
+  local now hdr pld sig code
+  now="$(date +%s)"
+  hdr="$(printf '%s' '{"alg":"RS256","typ":"JWT"}' | b64url)"
+  pld="$(printf '{"iat":%d,"exp":%d,"iss":%s}' "$((now - 60))" "$((now + 540))" "$APP_ID" | b64url)"
+  sig="$(printf '%s' "$hdr.$pld" | openssl dgst -sha256 -sign "$PEMF" 2>/dev/null | b64url)"
+  [[ -n "$sig" ]] || mint_fail sign_failed
+  FR_S2_JWT="$hdr.$pld.$sig"
+  printf '::add-mask::%s\n' "$FR_S2_JWT"
+  wipe "$PEMF"
+
+  code="$(bc_curl fr-s2-probe 'Authorization:Bearer :FR_S2_JWT' -- "${CURL_API[@]}" \
+    -o "$STATE_DIR/app.json" -w '%{http_code}' "$API/app")" || true
+  norm_code "$code"
+  [[ "$REPLY" == 401 ]] && mint_fail unauthorized
+  [[ "$REPLY" == 200 ]] || { wipe "$STATE_DIR/app.json"; printf 'FR_S2 mint=failed stage=app http=%s\n' "$REPLY"; exit 1; }
+  [[ "$(jq -r '.slug // empty' "$STATE_DIR/app.json" 2>/dev/null)" == "$EXPECTED_APP_SLUG" ]] || mint_fail wrong_app
+  wipe "$STATE_DIR/app.json"
+
+  printf '{"repositories":["%s"],"permissions":{"contents":"read"}}' "$PARENT_REPO_NAME" > "$STATE_DIR/mint-req.json"
+  code="$(bc_curl fr-s2-probe 'Authorization:Bearer :FR_S2_JWT' -- "${CURL_API[@]}" -X POST \
+    --data-binary "@$STATE_DIR/mint-req.json" -o "$STATE_DIR/mint.json" -w '%{http_code}' \
+    "$API/app/installations/$INSTALLATION_ID/access_tokens")" || true
+  norm_code "$code"
+  wipe "$STATE_DIR/mint-req.json"
+  [[ "$REPLY" == 401 ]] && { wipe "$STATE_DIR/mint.json"; mint_fail unauthorized; }
+  [[ "$REPLY" == 201 ]] || { wipe "$STATE_DIR/mint.json"; printf 'FR_S2 mint=failed stage=access_tokens http=%s\n' "$REPLY"; exit 1; }
+  FR_S2_TOKEN="$(jq -r '.token // empty' "$STATE_DIR/mint.json" 2>/dev/null)" || FR_S2_TOKEN=""
+  printf '::add-mask::%s\n' "$FR_S2_TOKEN"
+  bc_ok_var FR_S2_TOKEN || { wipe "$STATE_DIR/mint.json"; mint_fail token_shape; }
+
+  # Atomic: a temp file in the same 0700 dir, then mv — a killed step never leaves a partial token.
+  local tmp exp
+  tmp="$(mktemp "$STATE_DIR/.token.XXXXXXXX")" || { wipe "$STATE_DIR/mint.json"; mint_fail state_dir_unwritable; }
+  printf '%s' "$FR_S2_TOKEN" > "$tmp"
+  if ! chmod 600 -- "$tmp" || ! mv -f -- "$tmp" "$STATE_DIR/token"; then
+    wipe "$tmp" "$STATE_DIR/mint.json"
+    mint_fail state_dir_unwritable
+  fi
+  exp="$(jq -r '.expires_at // empty' "$STATE_DIR/mint.json" 2>/dev/null)"
+  if [[ "$exp" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]]; then
+    printf '%s\n' "$exp" > "$STATE_DIR/expires_at"
+  fi
+
+  # Guard 4: no fork-object read runs unless the mint scope is EXACTLY the one parent and contents:read.
+  local has_repos repos perms
+  has_repos="$(jq -r 'has("repositories")' "$STATE_DIR/mint.json" 2>/dev/null)"
+  repos="$(jq -c '[.repositories[]?.full_name]' "$STATE_DIR/mint.json" 2>/dev/null)"
+  perms="$(jq -cS '.permissions // null' "$STATE_DIR/mint.json" 2>/dev/null)"
+  wipe "$STATE_DIR/mint.json"
+  if [[ "$has_repos" != true || "$repos" != "[\"$PARENT_REPO\"]" \
+        || "$perms" != '{"contents":"read","metadata":"read"}' ]]; then
+    mint_fail scope_mismatch
+  fi
+
+  code="$(bc_curl fr-s2-probe 'Authorization:Bearer :FR_S2_TOKEN' -- "${CURL_API[@]}" \
+    -o "$STATE_DIR/rate.json" -w '%{http_code}' "$API/rate_limit")" || true
+  norm_code "$code"
+  TOKEN_RATE_LIMIT="$(jq -r '.resources.core.limit // empty' "$STATE_DIR/rate.json" 2>/dev/null)"
+  wipe "$STATE_DIR/rate.json"
+  if [[ "$REPLY" != 200 || ! "$TOKEN_RATE_LIMIT" =~ ^[0-9]+$ ]] || (( TOKEN_RATE_LIMIT <= ANON_RATE_LIMIT )); then
+    mint_fail rate_limit_unreadable
+  fi
+
+  FR_S2_BASIC="$(printf 'x-access-token:%s' "$FR_S2_TOKEN" | base64 -w 0)"
+  printf '::add-mask::%s\n' "$FR_S2_BASIC"
+  JUNK_BASIC="$(printf 'x-access-token:%s' 'fr-s2-deliberately-invalid' | base64 -w 0)"
+  printf 'FR_S2 mint=ok scope=exact\n'
+}
+
+# ---- Stages 4-5: legs ---------------------------------------------------------------------------------------
+target_repo() { [[ "$1" == fork ]] && REPLY="$FORK_REPO" || REPLY="$PARENT_REPO"; }
+
+target_sha() { # <shape> <target>
+  case "$2" in
+    fork|parent) [[ "$1" == blob ]] && REPLY="$FORK_BLOB" || REPLY="$FORK_SHA" ;;
+    parent_reachable) [[ "$1" == blob ]] && REPLY="$PARENT_BLOB" || REPLY="$PARENT_HEAD" ;;
+    nonexistent) REPLY="$NONEXISTENT_SHA" ;;
+    *) REPLY="$OUT_OF_NETWORK_SHA" ;;
+  esac
+}
+
+deadline_passed() { (( SECONDS - MEASURE_START >= MEASURE_DEADLINE_S )); }
+
+# One HTTP attempt. Sets LEG_CLASS (success|deny|inconclusive), LEG_RL, LEG_HOST_API; REPLY = http code.
+http_attempt() { # <shape> <auth> <url> <want sha>
+  local shape="$1" auth="$2" url="$3" want="$4" code got magic
+  local body="$STATE_DIR/body" hdr="$STATE_DIR/hdr"
+  wipe "$body" "$hdr"
+  if [[ "$auth" == token ]]; then
+    code="$(bc_curl fr-s2-probe 'Authorization:Bearer :FR_S2_TOKEN' -- "${CURL_API[@]}" \
+      -o "$body" -D "$hdr" -w '%{http_code}' "$url")" || true
+  else
+    code="$(curl --disable "${CURL_API[@]}" -o "$body" -D "$hdr" -w '%{http_code}' "$url" 2>/dev/null)" || true
+  fi
+  norm_code "$code"
+  code="$REPLY"
+  LEG_HOST_API=0
+  [[ "$url" == "$API/"* ]] && LEG_HOST_API=1
+  LEG_RL="$(awk 'tolower($1) == "x-ratelimit-limit:" { v = $2 } END { gsub(/\r/, "", v); print v }' "$hdr" 2>/dev/null)"
+  LEG_CLASS=inconclusive
+  case "$shape" in
+    commit|compare|blob)
+      if [[ "$code" == 200 ]]; then
+        if [[ "$shape" == compare ]]; then
+          got="$(jq -r --arg w "$want" 'if ((.commits // []) | length) > 0 and (.commits[-1].sha == $w) then $w
+            elif .base_commit.sha == $w then $w else empty end' "$body" 2>/dev/null)"
+        else
+          got="$(jq -r '.sha // empty' "$body" 2>/dev/null)"
+        fi
+        [[ -n "$got" && "$got" == "$want" ]] && LEG_CLASS=success
+      elif [[ "$code" == 404 ]] || [[ "$shape" == commit && "$code" == 422 ]]; then
+        LEG_CLASS=deny
+      fi ;;
+    codeload)
+      magic="$(head -c 2 "$body" 2>/dev/null | od -An -tx1 | tr -d ' \n')"
+      if [[ "$code" == 200 && "$magic" == 1f8b ]]; then LEG_CLASS=success
+      elif [[ "$auth" == token && "$code" == 302 ]]; then LEG_CLASS=success
+      elif [[ "$code" == 404 ]]; then LEG_CLASS=deny
+      fi ;;
+  esac
+  wipe "$body" "$hdr"
+  REPLY="$code"
+}
+
+http_leg() { # <shape> <target> <auth>
+  local shape="$1" target="$2" auth="$3" repo sha url attempt=1
+  if deadline_passed; then
+    printf 'FR_S2 read=%s target=%s auth=%s skipped=deadline\n' "$shape" "$target" "$auth"
+    LEG_CLASS=inconclusive; LEG_RL=""; SHAPE_WIRING=unproven
+    return 0
+  fi
+  target_repo "$target"; repo="$REPLY"
+  target_sha "$shape" "$target"; sha="$REPLY"
+  case "$shape" in
+    commit) url="$API/repos/$repo/commits/$sha" ;;
+    compare) url="$API/repos/$repo/compare/$PARENT_HEAD...$sha" ;;
+    blob) url="$API/repos/$repo/git/blobs/$sha" ;;
+    *) if [[ "$auth" == token ]]; then url="$API/repos/$repo/tarball/$sha"; else url="$CODELOAD/$repo/tar.gz/$sha"; fi ;;
+  esac
+  while :; do
+    http_attempt "$shape" "$auth" "$url" "$sha"
+    [[ "$target" == parent && "$LEG_CLASS" == deny ]] || break
+    (( attempt < RETRY_ATTEMPTS )) || break
+    (( RETRY_SPENT_S + RETRY_SLEEP_S <= RETRY_BUDGET_S )) || break
+    deadline_passed && break
+    sleep "$RETRY_SLEEP_S"
+    RETRY_SPENT_S=$((RETRY_SPENT_S + RETRY_SLEEP_S))
+    attempt=$((attempt + 1))
+  done
+  printf 'FR_S2 read=%s target=%s auth=%s http=%s\n' "$shape" "$target" "$auth" "$REPLY"
+  # Token-wiring proof: every api.github.com token leg must carry the minted token's OWN limit, every
+  # anonymous api.github.com leg exactly the anonymous 60. (A plain "not 60" check would pass the job token.)
+  if (( LEG_HOST_API == 1 )); then
+    if [[ "$auth" == token && "$LEG_RL" != "$TOKEN_RATE_LIMIT" ]]; then SHAPE_WIRING=unproven; fi
+    if [[ "$auth" == anon && "$LEG_RL" != "$ANON_RATE_LIMIT" ]]; then SHAPE_WIRING=unproven; fi
+  fi
+}
+
+git_class() { # <stderr file> -> REPLY
+  local e
+  e="$(tr '[:upper:]' '[:lower:]' < "$1" 2>/dev/null)"
+  if [[ "$e" == *"not our ref"* ]]; then REPLY=not_our_ref
+  elif [[ "$e" == *"authentication failed"* || "$e" == *"invalid username or"* || "$e" == *"could not read username"* \
+          || "$e" == *"error: 401"* || "$e" == *"error: 403"* ]]; then REPLY=auth
+  elif [[ "$e" == *"not found"* || "$e" == *"couldn't find remote ref"* ]]; then REPLY=not_found
+  else REPLY=other
+  fi
+}
+
+git_attempt() { # <mode> <repo> <sha> -> LEG_CLASS, REPLY="<rc>:<class>"
+  local mode="$1" repo="$2" sha="$3" dir errf="$STATE_DIR/git.err" grc=0 cls
+  LEG_CLASS=inconclusive
+  dir="$(mktemp -d "$STATE_DIR/git/leg.XXXXXXXX")" || { REPLY="000:other"; return 0; }
+  [[ "$dir" == /?* ]] || { REPLY="000:other"; return 0; }
+  hgit anon init --bare -q "$dir/r.git" >/dev/null 2>&1 || { rm -rf -- "$dir"; REPLY="000:other"; return 0; }
+  hgit "$mode" -C "$dir/r.git" fetch --no-tags --depth=1 "$GIT_HOST/$repo.git" "$sha" >/dev/null 2>"$errf" || grc=$?
+  if (( grc == 0 )); then
+    if hgit anon -C "$dir/r.git" rev-parse --verify -q "${sha}^{commit}" >/dev/null 2>&1; then
+      LEG_CLASS=success; cls=ok
+    else
+      cls=unverified
+    fi
+  else
+    git_class "$errf"; cls="$REPLY"
+    if (( grc == 128 )) && [[ "$cls" == not_our_ref || "$cls" == not_found || "$cls" == auth ]]; then LEG_CLASS=deny; fi
+  fi
+  wipe "$errf"
+  rm -rf -- "$dir"
+  REPLY="${grc}:${cls}"
+}
+
+git_leg() { # <target> <auth>
+  local target="$1" auth="$2" repo sha attempt=1
+  if deadline_passed; then
+    printf 'FR_S2 read=upload_pack target=%s auth=%s skipped=deadline\n' "$target" "$auth"
+    LEG_CLASS=inconclusive
+    return 0
+  fi
+  target_repo "$target"; repo="$REPLY"
+  target_sha upload_pack "$target"; sha="$REPLY"
+  while :; do
+    git_attempt "$auth" "$repo" "$sha"
+    [[ "$target" == parent && "$LEG_CLASS" == deny ]] || break
+    (( attempt < RETRY_ATTEMPTS )) || break
+    (( RETRY_SPENT_S + RETRY_SLEEP_S <= RETRY_BUDGET_S )) || break
+    deadline_passed && break
+    sleep "$RETRY_SLEEP_S"
+    RETRY_SPENT_S=$((RETRY_SPENT_S + RETRY_SLEEP_S))
+    attempt=$((attempt + 1))
+  done
+  printf 'FR_S2 read=upload_pack target=%s auth=%s git=%s\n' "$target" "$auth" "$REPLY"
+}
+
+leg() { # <shape> <target> <auth>
+  if [[ "$1" == upload_pack ]]; then git_leg "$2" "$3"; else http_leg "$1" "$2" "$3"; fi
+}
+
+control() { # <id> <shape> <target> <auth> <want class>
+  leg "$2" "$3" "$4"
+  if [[ "$LEG_CLASS" != "$5" ]]; then
+    printf 'FR_S2 control=%s shape=%s failed\n' "$1" "$2"
+    CONTROL_FAILED=1
+  fi
+}
+
+# fr_s2_shape_verdict CONTROL_FAILED WIRING TOKEN_CLASS ANON_CLASS -> REPLY
+fr_s2_shape_verdict() {
+  if [[ "$1" != 0 || "$2" != ok || "$3" == inconclusive || "$4" == inconclusive ]]; then REPLY=inconclusive; return 0; fi
+  case "$3:$4" in
+    success:success) REPLY=no_token_delta ;;
+    success:deny) REPLY=token_delta ;;
+    deny:deny) REPLY=not_readable ;;
+    *) REPLY=inconclusive ;;
+  esac
+}
+
+# fr_s2_reduce VERDICT... -> REDUCED, by precedence token_delta > inconclusive > not_readable > no_token_delta.
+# An empty list is inconclusive: no measurement is never a result.
+fr_s2_reduce() {
+  local v has_td=0 has_inc=0 has_nr=0 has_ntd=0
+  for v in "$@"; do
+    case "$v" in
+      token_delta) has_td=1 ;;
+      not_readable) has_nr=1 ;;
+      no_token_delta) has_ntd=1 ;;
+      *) has_inc=1 ;;
+    esac
+  done
+  if (( has_td )); then REDUCED=token_delta
+  elif (( has_inc )); then REDUCED=inconclusive
+  elif (( has_nr )); then REDUCED=not_readable
+  elif (( has_ntd )); then REDUCED=no_token_delta
+  else REDUCED=inconclusive
+  fi
+}
+
+CONTROL_FAILED=0
+measure_shape() { # <shape>
+  local shape="$1" tok anon
+  CONTROL_FAILED=0
+  SHAPE_WIRING=ok
+  control i "$shape" fork anon success
+  control ii "$shape" parent_reachable token success
+  if [[ "$shape" == upload_pack ]]; then
+    # (ii-w) for git: the same GIT_CONFIG_* path with a deliberately invalid extraheader must be refused.
+    if deadline_passed; then
+      SHAPE_WIRING=unproven
+    else
+      git_attempt junk "$PARENT_REPO" "$PARENT_HEAD"
+      printf 'FR_S2 read=upload_pack target=parent_reachable auth=junk git=%s\n' "$REPLY"
+      [[ "$REPLY" == *:auth ]] || SHAPE_WIRING=unproven
+    fi
+  fi
+  control iii "$shape" nonexistent token deny
+  control iv "$shape" out_of_network token deny
+  leg "$shape" parent token; tok="$LEG_CLASS"
+  leg "$shape" parent anon; anon="$LEG_CLASS"
+  fr_s2_shape_verdict "$CONTROL_FAILED" "$SHAPE_WIRING" "$tok" "$anon"
+  SHAPE_VERDICT="$REPLY"
+  printf 'FR_S2 shape=%s verdict=%s wiring=%s\n' "$shape" "$SHAPE_VERDICT" "$SHAPE_WIRING"
+}
+
+cmd_measure() {
+  stage_setup
+  stage_fixture
+  # The job token served the fixture metadata reads only; no measured leg may pick it up.
+  unset JOB_TOKEN FR_S2_JOB_TOKEN GH_TOKEN GITHUB_TOKEN
+  stage_mint
+  MEASURE_START=$SECONDS
+  local shape verdicts=()
+  for shape in commit compare blob codeload; do
+    measure_shape "$shape"
+    verdicts+=("$SHAPE_VERDICT")
+  done
+  measure_shape upload_pack
+  # Unproven git wiring: reported on its own line above and EXCLUDED from the run verdict (it would
+  # otherwise make every run inconclusive where GitHub does not refuse a junk credential on a public repo).
+  [[ "$SHAPE_WIRING" == ok ]] && verdicts+=("$SHAPE_VERDICT")
+  fr_s2_reduce "${verdicts[@]}"
+  printf 'FR_S2 verdict=%s scope=public_pair discharged=false\n' "$REDUCED"
+  case "$REDUCED" in
+    token_delta) exit 2 ;;
+    inconclusive) exit 1 ;;
+    *) exit 0 ;;
+  esac
+}
+
+cmd_revoke() {
+  state_dir_init
+  local tokf="$STATE_DIR/token" code exp=""
+  if [[ ! -s "$tokf" ]]; then
+    wipe "$tokf"
+    printf 'FR_S2 revoke=skipped\n'
+    exit 0
+  fi
+  FR_S2_TOKEN="$(< "$tokf")"
+  printf '::add-mask::%s\n' "$FR_S2_TOKEN"
+  code="$(bc_curl fr-s2-probe 'Authorization:Bearer :FR_S2_TOKEN' -- "${CURL_API[@]}" -X DELETE \
+    -o /dev/null -w '%{http_code}' "$API/installation/token")" || true
+  norm_code "$code"
+  wipe "$tokf"
+  if [[ "$REPLY" == 204 ]]; then
+    wipe "$STATE_DIR/expires_at"
+    printf 'FR_S2 revoke=ok\n'
+    exit 0
+  fi
+  [[ -f "$STATE_DIR/expires_at" ]] && exp="$(head -n 1 "$STATE_DIR/expires_at")"
+  [[ "$exp" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] || exp=unknown
+  printf 'FR_S2 revoke=failed http=%s expires_at=%s\n' "$REPLY" "$exp"
+  exit 1
+}
+
+main() {
+  case "${1:-}" in
+    measure) cmd_measure ;;
+    revoke) cmd_revoke ;;
+    *) printf 'FR_S2 setup=usage\n'; exit 64 ;;
+  esac
+}
+
+# Sourced by plugins/soleur/test/fr-s2-probe.test.sh for its unit rows (verdict table, real-git mirror proof).
+if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
+  main "$@"
+fi
