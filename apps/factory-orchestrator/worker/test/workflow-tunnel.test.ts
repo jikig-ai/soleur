@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { GuardRefusalError, isRecord, type RunState } from "../src/contracts.ts";
 import {
   CloudflareOrchestratorFactory,
+  DISPATCH_ERROR_BODY_CAP_BYTES,
   FactoryRunWorkflow,
   createCanonicalHmacHeader,
   denormalizeWorkflowEventType,
@@ -1132,11 +1133,21 @@ describe("Guard 3: runner dispatch 410 classification", () => {
   type Responder = () => Response;
 
   /**
-   * Runs FactoryRunWorkflow with `isTenantErased` stubbed to false, so only the runner
-   * response can produce `tenant_erased`. `responses` are served in order to every
-   * tunnel request (dispatch, reconcile, redispatch); the reconciler is the real bridge.
+   * Worker tombstone state once every scripted response has been served (pre-dispatch
+   * checks always see a clear tombstone, so the runner response is always reached):
+   * - `clear`: `isTenantErased` resolves false;
+   * - `erased`: `isTenantErased` resolves true (erasure landed during the dispatch);
+   * - `throws`: `isTenantErased` rejects (tombstone read outage);
+   * - `absent`: no `isTenantErased` dependency is wired at all.
    */
-  async function runG3(responses: ReadonlyArray<Responder>) {
+  type G3Tombstone = "clear" | "erased" | "throws" | "absent";
+
+  /**
+   * Runs FactoryRunWorkflow with the tombstone stubbed per `tombstone`. `responses` are
+   * served in order to every tunnel request (dispatch, reconcile, redispatch); the
+   * reconciler is the real bridge.
+   */
+  async function runG3(responses: ReadonlyArray<Responder>, tombstone: G3Tombstone = "clear") {
     const clock = new FakeClock();
     const runtime = new FakeWorkflowRuntime(clock);
     const runRepo = new InMemoryRunStateRepository();
@@ -1166,6 +1177,12 @@ describe("Guard 3: runner dispatch 410 classification", () => {
       nowMs: () => clock.nowMs(),
     });
     let tenantChecks = 0;
+    const isTenantErased = async (): Promise<boolean> => {
+      tenantChecks += 1;
+      if (paths.length < responses.length) return false;
+      if (tombstone === "throws") throw new Error("synthetic tombstone read outage");
+      return tombstone === "erased";
+    };
     const wf = new FactoryRunWorkflow({
       tunnelFetcher: fetcher,
       dispatchUrl: G3_DISPATCH_URL,
@@ -1175,10 +1192,7 @@ describe("Guard 3: runner dispatch 410 classification", () => {
       runRepo,
       telemetry,
       ...(bridge.reconciler !== undefined ? { reconciler: bridge.reconciler } : {}),
-      isTenantErased: async () => {
-        tenantChecks += 1;
-        return false;
-      },
+      ...(tombstone !== "absent" ? { isTenantErased } : {}),
       nowMs: () => clock.nowMs(),
     });
     const result = await wf.run(G3_PARAMS, runtime.createStepForInstance(G3_RUN_ID));
@@ -1204,31 +1218,111 @@ describe("Guard 3: runner dispatch 410 classification", () => {
     }
   }
 
-  test("Test 9: first dispatch 410 {code:tenant_erased} -> cancelled / tenant_erased after 1 fetch", async () => {
-    const { result, persisted, telemetry, paths, tenantChecks } = await runG3([res410(ERASED_BODY)]);
-    expect(tenantChecks()).toBeGreaterThanOrEqual(1);
+  /** Asserts the DI-1 unconfirmed branch: failed / dispatch_runner_erased_unconfirmed, one exact event. */
+  function expectRunnerErasureUnconfirmed(
+    run: Awaited<ReturnType<typeof runG3>>,
+    expectedTombstoneReason: "tombstone_not_erased" | "tombstone_error" | "tombstone_unavailable",
+  ): void {
+    expect(run.result.status).toBe("failed");
+    expect(run.result.dispatchOutcome).toEqual({ kind: "runner_claimed_tenant_erased", status: 410 });
+    expect(run.persisted?.status).toBe("failed");
+    expect(run.persisted?.terminationReason).toBe("dispatch_runner_erased_unconfirmed");
+    const unconfirmed = run.telemetry.events.filter((e) => e.event === "dispatch_runner_erased_unconfirmed");
+    expect(unconfirmed.length).toBe(1);
+    expect(unconfirmed[0]).toEqual({
+      event: "dispatch_runner_erased_unconfirmed",
+      level: "error",
+      reason: expectedTombstoneReason,
+      surface: "workflow",
+      runId: G3_RUN_ID,
+    });
+    expect(run.telemetry.events.filter((e) => e.event === "workflow_tenant_erased_cancelled").length).toBe(0);
+    expect(run.telemetry.events.filter((e) => e.event === "dispatch_failed").length).toBe(0);
+  }
+
+  test("Test 9: first dispatch 410 {code:tenant_erased} + Worker tombstone erased -> cancelled / tenant_erased after 1 fetch", async () => {
+    const { result, persisted, telemetry, paths, tenantChecks } = await runG3([res410(ERASED_BODY)], "erased");
+    expect(tenantChecks()).toBeGreaterThanOrEqual(2);
     expect(result.status).toBe("cancelled");
-    expect(result.dispatchOutcome).toEqual({ kind: "tenant_erased", status: 410 });
+    expect(result.dispatchOutcome).toEqual({ kind: "runner_claimed_tenant_erased", status: 410 });
     expect(persisted?.status).toBe("cancelled");
     expect(persisted?.terminationReason).toBe("tenant_erased");
     expect(paths).toEqual(["/v1/dispatch"]);
     expectTenantErasedEventShape(telemetry);
+    expect(telemetry.events.filter((e) => e.event === "dispatch_runner_erased_unconfirmed").length).toBe(0);
   });
 
-  test("Test 10: dispatch 524 -> reconcile not_found -> redispatch 410 {code:tenant_erased} -> cancelled / tenant_erased after 3 fetches", async () => {
-    const { result, persisted, telemetry, paths } = await runG3([res524, resNotFound, res410(ERASED_BODY)]);
+  test("Test 10: dispatch 524 -> reconcile not_found -> redispatch 410 {code:tenant_erased} + tombstone erased -> cancelled / tenant_erased after 3 fetches", async () => {
+    const { result, persisted, telemetry, paths } = await runG3([res524, resNotFound, res410(ERASED_BODY)], "erased");
     expect(result.status).toBe("cancelled");
-    expect(result.dispatchOutcome).toEqual({ kind: "tenant_erased", status: 410 });
+    expect(result.dispatchOutcome).toEqual({ kind: "runner_claimed_tenant_erased", status: 410 });
     expect(persisted?.status).toBe("cancelled");
     expect(persisted?.terminationReason).toBe("tenant_erased");
     expect(paths).toEqual(["/v1/dispatch", "/v1/reconcile", "/v1/dispatch"]);
     expectTenantErasedEventShape(telemetry);
+    expect(telemetry.events.filter((e) => e.event === "dispatch_runner_erased_unconfirmed").length).toBe(0);
   });
 
-  for (const [label, body] of [
-    ["{}", "{}"],
-    ["non-JSON", "gone"],
-    ['{"code":"other"}', JSON.stringify({ code: "other" })],
+  // DI-1 (CLO ruling): an unsigned runner 410 body never cancels a run on its own.
+  for (const [tombstone, reason] of [
+    ["clear", "tombstone_not_erased"],
+    ["throws", "tombstone_error"],
+    ["absent", "tombstone_unavailable"],
+  ] as const) {
+    test(`DI-1: first dispatch 410 {code:tenant_erased} + tombstone ${tombstone} -> failed / dispatch_runner_erased_unconfirmed, no retry`, async () => {
+      const run = await runG3([res410(ERASED_BODY)], tombstone);
+      expectRunnerErasureUnconfirmed(run, reason);
+      expect(run.paths).toEqual(["/v1/dispatch"]);
+    });
+
+    test(`DI-1: redispatch 410 {code:tenant_erased} + tombstone ${tombstone} -> failed / dispatch_runner_erased_unconfirmed, no retry`, async () => {
+      const run = await runG3([res524, resNotFound, res410(ERASED_BODY)], tombstone);
+      expectRunnerErasureUnconfirmed(run, reason);
+      expect(run.paths).toEqual(["/v1/dispatch", "/v1/reconcile", "/v1/dispatch"]);
+    });
+  }
+
+  test("DI-1 replay: a saved pre-change dispatch step result {kind:tenant_erased,status:410} replays without throwing and commits cancelled", async () => {
+    const clock = new FakeClock();
+    const runRepo = new InMemoryRunStateRepository();
+    const telemetry = new InMemoryTelemetrySink();
+    await runRepo.createRun(makeBaseRun(clock, { runId: G3_RUN_ID }));
+    let fetches = 0;
+    const wf = new FactoryRunWorkflow({
+      tunnelFetcher: {
+        async fetch(): Promise<Response> {
+          fetches += 1;
+          throw new Error("replay must not reach the tunnel");
+        },
+      },
+      dispatchUrl: G3_DISPATCH_URL,
+      accessClientId: G3_CREDENTIALS.accessClientId,
+      accessClientSecret: G3_CREDENTIALS.accessClientSecret,
+      hmacSecret: G3_CREDENTIALS.hmacSecret,
+      runRepo,
+      telemetry,
+      isTenantErased: async () => false,
+      nowMs: () => clock.nowMs(),
+    });
+    const saved = new Map<string, unknown>([["dispatch-stage", { kind: "tenant_erased", status: 410 }]]);
+    const result = await wf.run(G3_PARAMS, {
+      async do<T>(name: string, fn: () => Promise<T>): Promise<T> {
+        return saved.has(name) ? (structuredClone(saved.get(name)) as T) : fn();
+      },
+      async waitForEvent(): Promise<never> {
+        throw new Error("replay must not wait");
+      },
+    });
+    expect(fetches).toBe(0);
+    expect(result.status).toBe("cancelled");
+    expect(result.dispatchOutcome).toEqual({ kind: "tenant_erased", status: 410 });
+    expect((await runRepo.getRun(G3_RUN_ID))?.terminationReason).toBe("tenant_erased");
+  });
+
+  for (const [label, body, expectedEvents] of [
+    ["{}", "{}", ["dispatch_failed"]],
+    ["non-JSON", "gone", ["dispatch_410_unparseable_body", "dispatch_failed"]],
+    ['{"code":"other"}', JSON.stringify({ code: "other" }), ["dispatch_failed"]],
   ] as const) {
     test(`Test 11a: stray dispatch 410 with body ${label} -> failed / dispatch_unexpected_status with extra.status = 410`, async () => {
       const { result, persisted, telemetry, paths } = await runG3([res410(body)]);
@@ -1237,12 +1331,100 @@ describe("Guard 3: runner dispatch 410 classification", () => {
       expect(persisted?.status).toBe("failed");
       expect(persisted?.terminationReason).toBe("dispatch_unexpected_status");
       expect(paths).toEqual(["/v1/dispatch"]);
+      // The exact event sequence per body: no erasure, no unconfirmed-erasure, no body text.
+      expect(telemetry.events.map((e) => e.event)).toEqual([...expectedEvents]);
       const failed = telemetry.events.filter((e) => e.event === "dispatch_failed");
       expect(failed.length).toBe(1);
-      expect(failed[0]?.reason).toBe("unexpected_status");
-      expect(failed[0]?.extra).toEqual({ status: 410 });
-      // Telemetry never carries body text.
-      expect(JSON.stringify(telemetry.events).includes("gone")).toBe(false);
+      expect(failed[0]).toEqual({
+        event: "dispatch_failed",
+        level: "error",
+        reason: "unexpected_status",
+        surface: "workflow",
+        runId: G3_RUN_ID,
+        extra: { status: 410 },
+      });
+      const unparseable = telemetry.events.filter((e) => e.event === "dispatch_410_unparseable_body");
+      for (const evt of unparseable) {
+        expect(evt).toEqual({
+          event: "dispatch_410_unparseable_body",
+          level: "warning",
+          surface: "workflow",
+          runId: G3_RUN_ID,
+        });
+      }
+    });
+  }
+
+  for (const [label, body, expectedKind, unparseableReason] of [
+    ["non-JSON", "busy", "duplicate_in_flight", "parse"],
+    [">64 KiB stale_execution_epoch", `{"pad":"${"y".repeat(64 * 1024)}","code":"stale_execution_epoch"}`, "duplicate_in_flight", "response_too_large"],
+    ["stale_execution_epoch", JSON.stringify({ code: "stale_execution_epoch" }), "stale_epoch_rejected", null],
+  ] as const) {
+    test(`shared error-body reader: 409 body ${label} -> ${expectedKind}, dispatch_409_unparseable_body only when unreadable`, async () => {
+      const telemetry = new InMemoryTelemetrySink();
+      const outcome = await dispatchStageOverTunnel({
+        fetcher: { fetch: async () => new Response(body, { status: 409 }) },
+        dispatchUrl: G3_DISPATCH_URL,
+        accessClientId: G3_CREDENTIALS.accessClientId,
+        accessClientSecret: G3_CREDENTIALS.accessClientSecret,
+        hmacSecret: G3_CREDENTIALS.hmacSecret,
+        nonce: "nonce-409-reader",
+        nowMs: new FakeClock().nowMs(),
+        payload: { runId: G3_RUN_ID, tenantId: G3_PARAMS.tenantId, projectId: G3_PARAMS.projectId, stage: "implement", stageAttempt: 1, executionEpoch: 3, opKey: G3_OP_KEY },
+        telemetry,
+      });
+      expect(outcome).toEqual({ kind: expectedKind, status: 409 });
+      const events = telemetry.events.filter((e) => e.event === "dispatch_409_unparseable_body");
+      if (unparseableReason === null) {
+        expect(telemetry.events.length).toBe(0);
+      } else {
+        expect(telemetry.events.length).toBe(1);
+        expect(events[0]).toEqual({
+          event: "dispatch_409_unparseable_body",
+          level: "warning",
+          surface: "workflow",
+          runId: G3_RUN_ID,
+          ...(unparseableReason === "parse" ? {} : { reason: unparseableReason }),
+        });
+      }
+    });
+  }
+
+  // TD-3: only a bounded JSON record whose `code` is exactly "tenant_erased" is a runner claim.
+  const CODE_AFTER_CAP_BODY = `{"pad":"${"x".repeat(DISPATCH_ERROR_BODY_CAP_BYTES)}","code":"tenant_erased"}`;
+
+  test("DISPATCH_ERROR_BODY_CAP_BYTES is 64 KiB", () => {
+    expect(DISPATCH_ERROR_BODY_CAP_BYTES).toBe(64 * 1024);
+  });
+  for (const [label, body, unparseableReason] of [
+    ['{"code":"tenant_erased "}', JSON.stringify({ code: "tenant_erased " }), null],
+    ['{"code":"TENANT_ERASED"}', JSON.stringify({ code: "TENANT_ERASED" }), null],
+    ['{"error":{"code":"tenant_erased"}}', JSON.stringify({ error: { code: "tenant_erased" } }), null],
+    ['["tenant_erased"]', JSON.stringify(["tenant_erased"]), null],
+    ["non-JSON tenant_erased", "tenant_erased", "parse"],
+    [">64 KiB with code after the cap", CODE_AFTER_CAP_BODY, "response_too_large"],
+  ] as const) {
+    test(`TD-3: dispatch 410 body ${label} -> unexpected_status 410, no tenant_erased or unconfirmed commit`, async () => {
+      const { result, persisted, telemetry, paths } = await runG3([res410(body)]);
+      expect(result.dispatchOutcome).toEqual({ kind: "unexpected_status", status: 410 });
+      expect(result.status).toBe("failed");
+      expect(persisted?.terminationReason).toBe("dispatch_unexpected_status");
+      expect(paths).toEqual(["/v1/dispatch"]);
+      expect(telemetry.events.filter((e) => e.event === "workflow_tenant_erased_cancelled").length).toBe(0);
+      expect(telemetry.events.filter((e) => e.event === "dispatch_runner_erased_unconfirmed").length).toBe(0);
+      const unparseable = telemetry.events.filter((e) => e.event === "dispatch_410_unparseable_body");
+      if (unparseableReason === null) {
+        expect(unparseable.length).toBe(0);
+      } else {
+        expect(unparseable.length).toBe(1);
+        expect(unparseable[0]).toEqual({
+          event: "dispatch_410_unparseable_body",
+          level: "warning",
+          surface: "workflow",
+          runId: G3_RUN_ID,
+          ...(unparseableReason === "parse" ? {} : { reason: unparseableReason }),
+        });
+      }
     });
   }
 
@@ -1286,6 +1468,17 @@ describe("Guard 3: runner dispatch 410 classification", () => {
     expect(persisted?.terminationReason).toBe("redispatch_unexpected_status");
     expect(paths).toEqual(["/v1/dispatch", "/v1/reconcile", "/v1/dispatch"]);
     expect(telemetry.events.some((e) => e.event === "workflow_tenant_erased_cancelled")).toBe(false);
+    expect(telemetry.events.some((e) => e.event === "dispatch_runner_erased_unconfirmed")).toBe(false);
+    const failed = telemetry.events.filter((e) => e.event === "dispatch_failed");
+    expect(failed.length).toBe(1);
+    expect(failed[0]).toEqual({
+      event: "dispatch_failed",
+      level: "error",
+      reason: "redispatch_unexpected_status",
+      surface: "workflow",
+      runId: G3_RUN_ID,
+      extra: { status: 410 },
+    });
   });
 
   const DEEP_NESTED = `${'{"code":'.repeat(2000)}"tenant_erased"${"}".repeat(2000)}`;
@@ -1310,10 +1503,11 @@ describe("Guard 3: runner dispatch 410 classification", () => {
     });
   }
 
-  test("Test 30 / Guard 3 H2-H3: 410 body with an extra field still maps to tenant_erased; the event key set is exact", async () => {
+  test("Test 30 / Guard 3 H2-H3: 410 body with an extra field still maps to a runner erasure claim; tombstone-confirmed, the event key set is exact", async () => {
     const { result, persisted, telemetry, paths } = await runG3([
       res410(JSON.stringify({ code: "tenant_erased", detail: "x" })),
-    ]);
+    ], "erased");
+    expect(result.dispatchOutcome).toEqual({ kind: "runner_claimed_tenant_erased", status: 410 });
     expect(result.status).toBe("cancelled");
     expect(persisted?.terminationReason).toBe("tenant_erased");
     expect(paths.length).toBe(1);

@@ -49,17 +49,21 @@ export const RUNNER_PRODUCTION_HOSTS: ReadonlySet<string> = new Set(["factory-ru
 const HETZNER_TUNNEL_HOST_RE = /^factory-runner-staging\.soleur\.ai$/;
 const MIN_RUNNER_CREDENTIAL_BYTES = 32;
 
-/** The three dedicated runner credential bindings read in `hetzner_tunnel` mode. */
-const RUNNER_CREDENTIAL_BINDINGS = [
+/**
+ * The three dedicated runner credential bindings read in `hetzner_tunnel` mode: the single
+ * source of truth for runner credential names (resolver, env type, and worker.tf drift test).
+ */
+export const RUNNER_CREDENTIAL_BINDINGS = [
   "FACTORY_RUNNER_ACCESS_CLIENT_ID",
   "FACTORY_RUNNER_ACCESS_CLIENT_SECRET",
   "FACTORY_RUNNER_DISPATCH_HMAC_SECRET",
 ] as const;
+type RunnerCredentialBinding = (typeof RUNNER_CREDENTIAL_BINDINGS)[number];
 
 /**
  * Every non-runner Worker secret a runner credential must never equal (CTO R2-2 / S1).
- * Equals every `type = "secret_text"` binding in `apps/factory-orchestrator/infra/worker.tf`
- * other than `FACTORY_RUNNER_*` (pinned by a drift test).
+ * With `RUNNER_CREDENTIAL_BINDINGS` it classifies every `type = "secret_text"` binding in
+ * `apps/factory-orchestrator/infra/worker.tf` (pinned by a drift test).
  */
 export const RUNNER_CREDENTIAL_REUSE_BINDINGS = [
   "FACTORY_STAGING_ACCESS_CLIENT_ID",
@@ -101,17 +105,8 @@ export type RunnerBridgeEnvLike = Pick<
   | "FACTORY_STAGING_DISPATCH_URL"
   | "FACTORY_RUNNER_TUNNEL_URL"
   | "FACTORY_RUNNER_RECONCILE_URL"
-  | "FACTORY_STAGING_ACCESS_CLIENT_ID"
-  | "FACTORY_STAGING_ACCESS_CLIENT_SECRET"
-  | "FACTORY_DISPATCH_HMAC_SECRET"
-  | "FACTORY_RUNNER_ACCESS_CLIENT_ID"
-  | "FACTORY_RUNNER_ACCESS_CLIENT_SECRET"
-  | "FACTORY_RUNNER_DISPATCH_HMAC_SECRET"
-  | "CALLBACK_HMAC_SECRET"
-  | "MAIN_GUARD_INTERNAL_SECRET"
-  | "REPAIR_ATTESTATION_SECRET"
-  | "PRIVACY_HMAC_SECRET"
-  | "FACTORY_SUPABASE_SERVICE_ROLE_KEY"
+  | RunnerCredentialBinding
+  | (typeof RUNNER_CREDENTIAL_REUSE_BINDINGS)[number]
 >;
 
 function assertRunnerEndpointAllowed(
@@ -224,7 +219,7 @@ function assertRunnerEndpointAllowed(
 
 function requireRunnerCredential(
   env: RunnerBridgeEnvLike,
-  variable: (typeof RUNNER_CREDENTIAL_BINDINGS)[number],
+  variable: RunnerCredentialBinding,
 ): string {
   const value: unknown = env[variable];
   // Messages name the variable and the cause only, never the value.
@@ -247,7 +242,8 @@ function requireRunnerCredential(
 /**
  * Resolves the dedicated runner credentials (`hetzner_tunnel` only). Each value must be
  * a non-empty string equal to its own `.trim()` and at least 32 UTF-8 bytes; then no
- * runner value may equal any other runner value or any bound non-runner Worker secret.
+ * runner value may equal (exactly or after trimming either side) any other runner value or
+ * any bound non-runner Worker secret.
  * Refusals name variables only, never values or prefixes. No staging fallback.
  */
 function resolveRunnerCredentials(env: RunnerBridgeEnvLike): RunnerCredentials {
@@ -256,21 +252,23 @@ function resolveRunnerCredentials(env: RunnerBridgeEnvLike): RunnerCredentials {
     accessClientSecret: requireRunnerCredential(env, "FACTORY_RUNNER_ACCESS_CLIENT_SECRET"),
     hmacSecret: requireRunnerCredential(env, "FACTORY_RUNNER_DISPATCH_HMAC_SECRET"),
   };
-  const runnerMembers: ReadonlyArray<{ readonly name: string; readonly value: string }> = [
+  const runnerMembers: ReadonlyArray<{ readonly name: RunnerCredentialBinding; readonly value: string }> = [
     { name: "FACTORY_RUNNER_ACCESS_CLIENT_ID", value: credentials.accessClientId },
     { name: "FACTORY_RUNNER_ACCESS_CLIENT_SECRET", value: credentials.accessClientSecret },
     { name: "FACTORY_RUNNER_DISPATCH_HMAC_SECRET", value: credentials.hmacSecret },
   ];
   const membershipSet: ReadonlyArray<{ readonly name: string; readonly value: unknown }> = [
     ...runnerMembers,
-    ...RUNNER_CREDENTIAL_REUSE_BINDINGS.map((name) => ({ name, value: env[name] as unknown })),
+    ...RUNNER_CREDENTIAL_REUSE_BINDINGS.map((name) => ({ name, value: env[name] })),
   ];
   for (const runner of runnerMembers) {
     for (const other of membershipSet) {
       if (other.name === runner.name) continue;
       // Unbound or empty entries are skipped, never a collision.
       if (typeof other.value !== "string" || other.value.length === 0) continue;
-      if (other.value === runner.value) {
+      // Exact and trimmed compares (SEC-1): a whitespace-padded copy is still reuse. The
+      // trim is compare-only; the credentials returned and sent stay verbatim.
+      if (other.value === runner.value || other.value.trim() === runner.value.trim()) {
         throw new GuardRefusalError(
           "runner_credentials_reused",
           503,

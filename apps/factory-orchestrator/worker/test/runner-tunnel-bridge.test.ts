@@ -1,6 +1,6 @@
 import "./no-network.ts";
 import { describe, expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { GuardRefusalError, UTF8_ENCODER } from "../src/contracts.ts";
 import * as bridgeModule from "../src/runner-tunnel-bridge.ts";
@@ -563,16 +563,47 @@ describe("Guard 1: runner credential isolation in resolveRunnerBridgeConfig", ()
     expect(cfg.credentials).toEqual(RUNNER_CREDENTIALS);
   });
 
-  test("worker.tf secret_text drift: every secret_text binding is named, and the non-runner set equals the reuse membership set", () => {
+  // SEC-1: a whitespace-padded copy of a runner value in another binding is still reuse.
+  for (const [name, padded] of [
+    ["CALLBACK_HMAC_SECRET", `${RUNNER_HMAC}\n`],
+    ["FACTORY_DISPATCH_HMAC_SECRET", ` ${RUNNER_HMAC}`],
+    ["FACTORY_STAGING_ACCESS_CLIENT_SECRET", `\t${RUNNER_ACCESS_SECRET} `],
+  ] as const) {
+    test(`SEC-1: ${name} = whitespace-padded runner value -> runner_credentials_reused`, () => {
+      const err = expectRefusal(() => resolve(hetznerEnv({ [name]: padded })), "runner_credentials_reused");
+      expect(err.safeExtra["collidingVarB"]).toBe(name);
+      expect(RUNNER_VARS as ReadonlyArray<unknown>).toContain(err.safeExtra["collidingVarA"]);
+      expectNoValueLeak(err);
+    });
+  }
+
+  test("SEC-1: the trimmed reuse compare never trims the credentials that are sent", () => {
+    const cfg = resolve(hetznerEnv({ CALLBACK_HMAC_SECRET: ` ${CALLBACK_HMAC} ` }));
+    expect(cfg.credentials).toEqual(RUNNER_CREDENTIALS);
+    expect(cfg.credentials.accessClientSecret).toBe(RUNNER_ACCESS_SECRET);
+  });
+
+  test("worker.tf secret_text drift: every secret_text binding is a reuse or runner binding, and every reuse binding is in worker.tf", () => {
     const tf = readFileSync(join(import.meta.dir, "..", "..", "infra", "worker.tf"), "utf8");
     const occurrences = (tf.match(/type\s*=\s*"secret_text"/g) ?? []).length;
     const names = [...tf.matchAll(/type\s*=\s*"secret_text"\s*\n\s*name\s*=\s*"([A-Za-z0-9_]+)"/g)].map((m) => m[1] ?? "");
     expect(occurrences).toBeGreaterThan(0);
     expect(names.length).toBe(occurrences);
-    const nonRunner = [...new Set(names.filter((n) => !n.startsWith("FACTORY_RUNNER_")))].sort();
-    expect(nonRunner).toEqual([...NON_RUNNER_VARS].sort());
-    const srcMembership = bridgeModule.RUNNER_CREDENTIAL_REUSE_BINDINGS ?? [];
-    expect([...srcMembership].sort()).toEqual(nonRunner);
+    expect(new Set(names).size).toBe(names.length);
+    const reuse: ReadonlyArray<string> = bridgeModule.RUNNER_CREDENTIAL_REUSE_BINDINGS ?? [];
+    const runner: ReadonlyArray<string> = bridgeModule.RUNNER_CREDENTIAL_BINDINGS ?? [];
+    expect(reuse.length).toBeGreaterThanOrEqual(NON_RUNNER_VARS.length);
+    expect(runner.length).toBe(RUNNER_VARS.length);
+    expect([...runner].sort()).toEqual([...RUNNER_VARS].sort());
+    expect([...reuse].sort()).toEqual([...NON_RUNNER_VARS].sort());
+    // The two source-of-truth lists are disjoint.
+    expect(reuse.filter((n) => runner.includes(n))).toEqual([]);
+    // tf -> source: every secret_text binding is classified by exactly one list.
+    expect(names.filter((n) => !reuse.includes(n) && !runner.includes(n))).toEqual([]);
+    // source -> tf: every reuse binding is provisioned as a secret_text binding.
+    expect(reuse.filter((n) => !names.includes(n))).toEqual([]);
+    // Runner bindings are not yet provisioned in worker.tf, so source -> tf is
+    // asserted for the reuse list only; tf -> source above already covers runner names.
   });
 });
 
@@ -703,4 +734,112 @@ describe("Guard 2: staging-only runner host", () => {
       expectRefusal(() => resolve(hetznerEnv({ FACTORY_RUNNER_TUNNEL_URL: url })), reason);
     });
   }
+});
+
+// ---------------------------------------------------------------------------
+// S2 — Runner credential and URL chokepoint (comment-stripped source scan)
+// ---------------------------------------------------------------------------
+
+/** Strips `//` and block comments while keeping string and template literal text. */
+function stripComments(src: string): string {
+  let out = "";
+  let quote: string | null = null;
+  let i = 0;
+  while (i < src.length) {
+    const c = src[i] ?? "";
+    const next = src[i + 1] ?? "";
+    if (quote !== null) {
+      out += c;
+      if (c === "\\") {
+        out += next;
+        i += 2;
+        continue;
+      }
+      if (c === quote) quote = null;
+      i += 1;
+      continue;
+    }
+    if (c === "/" && next === "/") {
+      while (i < src.length && src[i] !== "\n") i += 1;
+      continue;
+    }
+    if (c === "/" && next === "*") {
+      const end = src.indexOf("*/", i + 2);
+      i = end === -1 ? src.length : end + 2;
+      out += " ";
+      continue;
+    }
+    if (c === '"' || c === "'" || c === "`") quote = c;
+    out += c;
+    i += 1;
+  }
+  return out;
+}
+
+const SRC_DIR = join(import.meta.dir, "..", "src");
+const BRIDGE_FILE = "runner-tunnel-bridge.ts";
+
+function srcFiles(): ReadonlyArray<{ readonly rel: string; readonly code: string }> {
+  return (readdirSync(SRC_DIR, { recursive: true }) as string[])
+    .filter((rel) => rel.endsWith(".ts"))
+    .sort()
+    .map((rel) => ({ rel, code: stripComments(readFileSync(join(SRC_DIR, rel), "utf8")) }));
+}
+
+function countMatches(code: string, re: RegExp): number {
+  return [...code.matchAll(re)].length;
+}
+
+/** Property access (`.FACTORY_RUNNER_X` or `["FACTORY_RUNNER_X"]`) of a runner binding. */
+const RUNNER_ENV_ACCESS_RE = /(?:\.\s*|\[\s*["'`])FACTORY_RUNNER_[A-Z0-9_]*/g;
+
+describe("S2: runner credential and URL chokepoint source scan", () => {
+  test("stripComments drops comments and keeps string text", () => {
+    expect(stripComments('a // env.FACTORY_RUNNER_X\nb /* env.FACTORY_RUNNER_Y */ c "//kept" `/*kept*/`')).toBe(
+      'a \nb   c "//kept" `/*kept*/`',
+    );
+  });
+
+  test("FACTORY_RUNNER_* property access occurs only in runner-tunnel-bridge.ts", () => {
+    const files = srcFiles();
+    expect(files.length).toBeGreaterThanOrEqual(10);
+    const bridge = files.filter((f) => f.rel === BRIDGE_FILE);
+    expect(bridge.length).toBe(1);
+    // Positive control: the chokepoint itself does read runner bindings.
+    expect(countMatches(bridge[0]!.code, RUNNER_ENV_ACCESS_RE)).toBeGreaterThan(0);
+    const offenders = files
+      .filter((f) => f.rel !== BRIDGE_FILE)
+      .flatMap((f) => [...f.code.matchAll(RUNNER_ENV_ACCESS_RE)].map((m) => `${f.rel}: ${m[0]}`));
+    expect(offenders).toEqual([]);
+  });
+
+  test("runner dispatch/reconcile URLs and credentials reach FactoryRunWorkflow only via resolveRunnerBridgeConfig", () => {
+    const files = srcFiles();
+    const nonBridge = files.filter((f) => f.rel !== BRIDGE_FILE);
+    const callSites = (re: RegExp) =>
+      nonBridge.flatMap((f) => (countMatches(f.code, re) > 0 ? [`${f.rel}:${countMatches(f.code, re)}`] : []));
+    expect(callSites(/\bresolveRunnerBridgeConfig\(/g)).toEqual(["cf-runtime.ts:1"]);
+    expect(callSites(/\bcreateRunnerTunnelBridge\(/g)).toEqual(["cf-runtime.ts:1"]);
+    expect(callSites(/\bnew FactoryRunWorkflow\(/g)).toEqual(["cf-runtime.ts:1"]);
+    // No non-bridge module reads a runner or sink URL binding.
+    expect(
+      callSites(/\.\s*(?:FACTORY_STAGING_DISPATCH_URL|FACTORY_RUNNER_TUNNEL_URL|FACTORY_RUNNER_RECONCILE_URL)\b/g),
+    ).toEqual([]);
+
+    const cfRuntime = files.find((f) => f.rel === "cf-runtime.ts")!.code;
+    expect(countMatches(cfRuntime, /\bbridgeConfig = resolveRunnerBridgeConfig\(env\);/g)).toBe(1);
+    expect(countMatches(cfRuntime, /\bconfig: bridgeConfig,/g)).toBe(1);
+    expect(countMatches(cfRuntime, /\bdispatchUrl:/g)).toBe(1);
+    expect(countMatches(cfRuntime, /\bdispatchUrl: bridge\.dispatchUrl,/g)).toBe(1);
+    for (const field of ["accessClientId", "accessClientSecret", "hmacSecret"]) {
+      expect(countMatches(cfRuntime, new RegExp(`\\b${field}:`, "g"))).toBe(1);
+      expect(countMatches(cfRuntime, new RegExp(`\\b${field}: bridgeConfig\\.credentials\\.${field},`, "g"))).toBe(1);
+    }
+
+    const workflow = files.find((f) => f.rel === "workflow.ts")!.code;
+    expect(countMatches(workflow, /\bthis\.dispatchUrl = deps\.dispatchUrl;/g)).toBe(1);
+    expect(countMatches(workflow, /\bthis\.dispatchUrl\b/g)).toBe(3);
+    expect(countMatches(workflow, /\bdispatchUrl: this\.dispatchUrl,/g)).toBe(2);
+    expect(countMatches(workflow, /\breconcileUrl\b/g)).toBe(0);
+  });
 });

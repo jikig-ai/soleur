@@ -391,7 +391,74 @@ describe("Guard 1 wiring: runFactoryWorkflowEntrypoint credential selection", ()
       ),
     ).rejects.toMatchObject({ reason: "runner_credentials_not_configured", statusCode: 503 });
     expect(captured.length).toBe(0);
-    const evt = telemetry.events.find((e) => e.event === "runner_bridge_config_refused");
-    expect(evt?.extra).toEqual({ variable: "FACTORY_RUNNER_ACCESS_CLIENT_SECRET" });
+    const refused = telemetry.events.filter((e) => e.event === "runner_bridge_config_refused");
+    expect(refused.length).toBe(1);
+    expect(refused[0]?.reason).toBe("runner_credentials_not_configured");
+    expect(refused[0]?.extra).toEqual({ variable: "FACTORY_RUNNER_ACCESS_CLIENT_SECRET" });
+  });
+
+  test("TD-4: a refusal carrying no safeExtra (invalid_dispatch_mode) emits runner_bridge_config_refused with no extra key", async () => {
+    const telemetry = new InMemoryTelemetrySink();
+    const { captured, fetcher } = scriptedFetcher(() => new Response("{}", { status: 202 }));
+    const { step, records } = recordingStep({});
+    await expect(
+      runFactoryWorkflowEntrypoint(
+        buildEnv({ FACTORY_DISPATCH_MODE: "synthetic_unknown_mode" }),
+        { payload: PARAMS, timestamp: new Date(NOW_ISO) },
+        step,
+        { telemetry, tunnelFetcher: fetcher, runRepoOverride: await seededRepo(), nowMs: () => Date.parse(NOW_ISO) },
+      ),
+    ).rejects.toMatchObject({ reason: "invalid_dispatch_mode", statusCode: 400 });
+    expect(captured.length).toBe(0);
+    expect(records.length).toBe(0);
+    const refused = telemetry.events.filter((e) => e.event === "runner_bridge_config_refused");
+    expect(refused.length).toBe(1);
+    expect(refused[0]).toEqual({
+      event: "runner_bridge_config_refused",
+      level: "error",
+      reason: "invalid_dispatch_mode",
+      surface: "workflow",
+      runId: PARAMS.runId,
+    });
+    expect(Object.hasOwn(refused[0]!, "extra")).toBe(false);
+  });
+
+  test("P3 wiring: hetzner_tunnel dispatch 524 -> reconcile not_found -> redispatch 202 all go to the resolver-provided origin with runner credentials", async () => {
+    const telemetry = new InMemoryTelemetrySink();
+    const { captured, fetcher } = scriptedFetcher((_req, index) => {
+      if (index === 0) return new Response("edge timeout", { status: 524 });
+      if (index === 1) {
+        return new Response(JSON.stringify({ kind: "not_found", opKey: PARAMS.opKey }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      return new Response("{}", { status: 202 });
+    });
+    const { step, records } = recordingStep({ waitPayload: CALLBACK_PAYLOAD });
+    const res = await runFactoryWorkflowEntrypoint(
+      buildEnv({
+        FACTORY_DISPATCH_MODE: "hetzner_tunnel",
+        FACTORY_RUNNER_TUNNEL_URL: "https://factory-runner-staging.soleur.ai/v1/dispatch",
+      }),
+      { payload: PARAMS, timestamp: new Date(NOW_ISO) },
+      step,
+      { telemetry, tunnelFetcher: fetcher, runRepoOverride: await seededRepo(), nowMs: () => Date.parse(NOW_ISO) },
+    );
+
+    expect(res.status).toBe("succeeded");
+    expect(res.dispatchOutcome).toEqual({ kind: "accepted", status: 202 });
+    expect(captured.map((c) => c.path)).toEqual(["/v1/dispatch", "/v1/reconcile", "/v1/dispatch"]);
+    expect(records.map((r) => r.name)).toContain("redispatch-stage-after-reconcile");
+    for (const v of [RUNNER_ID, RUNNER_ACCESS_SECRET, RUNNER_HMAC]) {
+      expect(UTF8_ENCODER.encode(v).byteLength).toBeGreaterThanOrEqual(32);
+    }
+    for (const req of captured) {
+      expect(new URL(req.url).origin).toBe("https://factory-runner-staging.soleur.ai");
+      expect(req.headers["cf-access-client-id"]).toBe(RUNNER_ID);
+      expect(req.headers["cf-access-client-secret"]).toBe(RUNNER_ACCESS_SECRET);
+      expect(await verifyCaptured(req, RUNNER_HMAC)).toEqual({ ok: true });
+    }
+    expectStepResultsClean(records);
   });
 });
