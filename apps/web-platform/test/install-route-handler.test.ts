@@ -30,6 +30,10 @@ vi.mock("@/server/logger", () => ({
   default: { warn: vi.fn(), error: vi.fn(), info: vi.fn() },
 }));
 
+vi.mock("@/server/observability", () => ({
+  reportSilentFallback: vi.fn(),
+}));
+
 vi.mock("@/server/github-app", () => ({
   verifyInstallationOwnership: vi.fn(),
 }));
@@ -46,6 +50,7 @@ vi.mock("@/server/workspace-repo-mirror", () => ({
 
 import { POST } from "../app/api/repo/install/route";
 import { verifyInstallationOwnership as mockVerifyOwnership } from "../server/github-app";
+import { reportSilentFallback as mockReportSilentFallback } from "../server/observability";
 import { resolveActiveWorkspace as mockResolveActiveWorkspace } from "../server/workspace-resolver";
 import { writeRepoColsToWorkspace as mockWriteRepoColsToWorkspace } from "../server/workspace-repo-mirror";
 
@@ -254,6 +259,43 @@ describe("POST /api/repo/install — identity resolution", () => {
     expect(res.status).toBe(403);
     expect(mockVerifyOwnership).not.toHaveBeenCalled();
     expect(mockWriteRepoColsToWorkspace).not.toHaveBeenCalled();
+  });
+
+  test("users read error: 500, mirrored to Sentry, no GitHub identity prompt, no ownership call, no write", async () => {
+    mockIdentitiesQuery("user-db-down", [
+      { provider: "github", identity_data: { user_name: "carol" } },
+    ]);
+    mockServiceFrom.mockReturnValue({
+      select: () => ({
+        eq: () => ({
+          single: async () => ({ data: null, error: { code: "08006", message: "connection failure" } }),
+        }),
+      }),
+      update: mockUsersUpdate,
+    });
+
+    const res = await POST(makeRequest({ installationId: 100 }));
+    expect(res.status).toBe(500);
+    const body = await res.json();
+    expect(body.code).toBeUndefined();
+    expect(mockReportSilentFallback).toHaveBeenCalledWith(
+      expect.objectContaining({ code: "08006" }),
+      expect.objectContaining({ feature: "repo-install", op: "read-github-username" }),
+    );
+    expect(mockVerifyOwnership).not.toHaveBeenCalled();
+    expect(mockWriteRepoColsToWorkspace).not.toHaveBeenCalled();
+  });
+
+  test("provider GitHub identity takes precedence over a stored github_username", async () => {
+    mockIdentitiesQuery("user-both", [
+      { provider: "github", identity_data: { user_name: "carol" } },
+    ]);
+    mockStoredGithubUsername("bob");
+
+    const res = await POST(makeRequest({ installationId: 100 }));
+    expect(res.status).toBe(200);
+    expect(mockVerifyOwnership).toHaveBeenCalledWith(100, "carol");
+    expect(mockVerifyOwnership).not.toHaveBeenCalledWith(100, "bob");
   });
 
   // --- ADR-044 PR-2: active-workspace resolution + owner-gate + write cutover ---

@@ -392,6 +392,26 @@ describe("install route behavioral enforcement", () => {
     expect(mockFetch).toHaveBeenCalled();
     expect(mockWriteRepoColsToWorkspace).not.toHaveBeenCalled();
   });
+
+  test("positive control: same email-first caller succeeds when the installation is theirs", async () => {
+    mockEmailOnlyUser("user-123", "alice");
+    mockFetch.mockClear();
+    mockFetch.mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => ({ account: { login: "alice", id: 7, type: "User" } }),
+    });
+
+    const response = await POST(installRequest(42));
+
+    expect(response.status).toBe(200);
+    expect(mockWriteRepoColsToWorkspace).toHaveBeenCalledWith(
+      expect.anything(),
+      "user-123",
+      { github_installation_id: 42 },
+      { throwOnError: true },
+    );
+  });
 });
 
 // ---------------------------------------------------------------------------
@@ -426,11 +446,21 @@ describe("install route structural enforcement", () => {
   });
 
   test("route never accepts an installation on existence alone", () => {
-    const routeSource = readFileSync(
+    // Comment-stripped so a commented-out call cannot satisfy the pin.
+    const code = readFileSync(
       join(__dirname, "../app/api/repo/install/route.ts"),
       "utf-8",
-    );
-    expect(routeSource).not.toMatch(/getInstallationAccount/);
-    expect(routeSource).toMatch(/resolveGithubLogin\(/);
+    )
+      .replace(/\/\*[\s\S]*?\*\//g, "")
+      .replace(/^\s*\/\/.*$/gm, "");
+    expect(code).not.toMatch(/getInstallationAccount/);
+    expect(code.match(/await resolveGithubLoginForUser\(/g)).toHaveLength(1);
+    // The login gate sits before the ownership check, which sits before the write.
+    const gate = code.indexOf("if (!githubLogin)");
+    const verify = code.indexOf("await verifyInstallationOwnership(");
+    const write = code.indexOf("await writeRepoColsToWorkspace(");
+    expect(gate).toBeGreaterThan(-1);
+    expect(gate).toBeLessThan(verify);
+    expect(verify).toBeLessThan(write);
   });
 });

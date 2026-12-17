@@ -21,3 +21,8 @@ export const WORKSPACE_SWITCH_REQUIRED_CODE = "workspace_switch_required" as con
 // minutes" copy instead of the generic "Project Setup Failed" (review P2).
 export const QUIET_WINDOW_CODE = "quiet_window" as const;
 
+
+// POST /api/repo/install answers 403 with this `code` when the caller has no verified GitHub login
+// (no GitHub identity and no OAuth-resolved `users.github_username`). The connect-repo page maps it
+// to the "Continue with GitHub" (github_resolve) state; every other refusal stays "interrupted".
+export const GITHUB_IDENTITY_REQUIRED_CODE = "github_identity_required" as const;

@@ -1,4 +1,5 @@
 import logger from "@/server/logger";
+import { reportSilentFallback } from "@/server/observability";
 
 /**
  * Minimal structural type for the service client's GoTrue admin surface.
@@ -72,4 +73,62 @@ export async function resolveGithubLogin(
   }
 
   return githubLogin ?? null;
+}
+
+/** Structural type for the service client's PostgREST `users` read. */
+interface UsersReaderLike {
+  from: (table: string) => unknown;
+}
+
+type UsersRowChain = {
+  select: (cols: string) => {
+    eq: (
+      col: string,
+      val: string,
+    ) => {
+      single: () => Promise<{
+        data: { github_username?: string | null } | null;
+        error: unknown;
+      }>;
+    };
+  };
+};
+
+export type GithubLoginForUser =
+  | { ok: true; login: string | null }
+  | { ok: false };
+
+/**
+ * Read the caller's stored `users.github_username` and resolve their GitHub
+ * login via {@link resolveGithubLogin}.
+ *
+ * Unlike a bare `{ data }` read, a failed `users` read is NOT treated as "no
+ * stored login": it is mirrored to Sentry and returned as `{ ok: false }`, so
+ * the caller can fail with a 5xx instead of telling a linked user to connect
+ * GitHub again. `{ ok: true, login: null }` means no verified login exists.
+ */
+export async function resolveGithubLoginForUser(
+  service: AdminClientLike & UsersReaderLike,
+  userId: string,
+  feature: string,
+): Promise<GithubLoginForUser> {
+  const { data: userRow, error } = await (service.from("users") as UsersRowChain)
+    .select("github_username")
+    .eq("id", userId)
+    .single();
+  if (error) {
+    reportSilentFallback(error, {
+      feature,
+      op: "read-github-username",
+      extra: { userId },
+      message: "users.github_username read failed during GitHub login resolution",
+    });
+    return { ok: false };
+  }
+  const login = await resolveGithubLogin(
+    service,
+    userId,
+    userRow?.github_username,
+  );
+  return { ok: true, login };
 }

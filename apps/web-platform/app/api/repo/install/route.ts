@@ -2,10 +2,11 @@ import { NextResponse } from "next/server";
 import { createClient, createServiceClient } from "@/lib/supabase/server";
 import { validateOrigin, rejectCsrf } from "@/lib/auth/validate-origin";
 import { verifyInstallationOwnership } from "@/server/github-app";
-import { resolveGithubLogin } from "@/server/github-login";
+import { resolveGithubLoginForUser } from "@/server/github-login";
 import { resolveActiveWorkspace } from "@/server/workspace-resolver";
 import { writeRepoColsToWorkspace } from "@/server/workspace-repo-mirror";
 import { verifiedUserId } from "@/server/request-auth";
+import { GITHUB_IDENTITY_REQUIRED_CODE } from "@/lib/repo-connect-codes";
 import logger from "@/server/logger";
 
 /**
@@ -41,37 +42,26 @@ export async function POST(request: Request) {
     );
   }
 
-  // SECURITY: an installation is stored only after it is verified as owned by
-  // the caller's GitHub login. The login comes from `resolveGithubLogin`: the
-  // provider-controlled GitHub identity (GoTrue admin API), else the stored
-  // `users.github_username`, which only the server-side GitHub OAuth callback
-  // writes (RLS forbids client updates, mig 016/176). `user_metadata` is
-  // user-mutable and never trusted. A caller with no verified login is refused
-  // before any GitHub call or write: the existence of an installation proves
-  // nothing about who owns it.
+  // SECURITY: store an installation only after verifying it is owned by the
+  // caller's GitHub login (provider identity, else the OAuth-callback-written
+  // `users.github_username`; never `user_metadata`). No login -> refuse before
+  // any GitHub call or write: an installation existing proves nothing about who
+  // owns it.
   const serviceClient = createServiceClient();
-  let githubLogin: string | null;
-  try {
-    const { data: userRow } = await serviceClient
-      .from("users")
-      .select("github_username")
-      .eq("id", userId)
-      .single();
-    githubLogin = await resolveGithubLogin(
-      serviceClient,
-      userId,
-      userRow?.github_username,
-    );
-  } catch (err) {
-    logger.error(
-      { err, userId },
-      "GitHub login resolution threw — check SUPABASE_SERVICE_ROLE_KEY and server connectivity",
-    );
+  const resolution = await resolveGithubLoginForUser(
+    serviceClient,
+    userId,
+    "repo-install",
+  );
+  if (!resolution.ok) {
+    // Fail closed AND loud (mirrored to Sentry by the helper): a degraded read
+    // must not masquerade as "no GitHub identity".
     return NextResponse.json(
       { error: "Failed to resolve GitHub identity" },
       { status: 500 },
     );
   }
+  const githubLogin = resolution.login;
 
   if (!githubLogin) {
     logger.warn(
@@ -81,7 +71,7 @@ export async function POST(request: Request) {
     return NextResponse.json(
       {
         error: "Connect your GitHub account before connecting a repository.",
-        code: "github_identity_required",
+        code: GITHUB_IDENTITY_REQUIRED_CODE,
       },
       { status: 403 },
     );
