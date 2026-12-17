@@ -1050,20 +1050,135 @@ describe("scheduled-egress-injector-watch monitor (PR-3d3b Part 1, #13946)", () 
     expect(job.if).toBe("always() && github.event_name == 'schedule'");
   });
 
+  /**
+   * HCL text with `/* *\/` spans blanked (newlines kept) and `#` / `//` line comments dropped, outside
+   * double-quoted strings. An unterminated block comment swallows the rest of the file (fails closed).
+   */
+  function stripHclComments(src: string): string {
+    let out = "";
+    let i = 0;
+    let inStr = false;
+    while (i < src.length) {
+      const c = src[i];
+      if (inStr) {
+        out += c;
+        if (c === "\\" && i + 1 < src.length) {
+          out += src[i + 1];
+          i += 2;
+          continue;
+        }
+        if (c === '"') inStr = false;
+        i++;
+        continue;
+      }
+      if (c === '"') {
+        inStr = true;
+        out += c;
+        i++;
+      } else if (c === "/" && src[i + 1] === "*") {
+        const end = src.indexOf("*/", i + 2);
+        const span = end < 0 ? src.slice(i) : src.slice(i, end + 2);
+        out += span.replace(/[^\n]/g, " ");
+        i += span.length;
+      } else if (c === "#" || (c === "/" && src[i + 1] === "/")) {
+        while (i < src.length && src[i] !== "\n") i++;
+      } else {
+        out += c;
+        i++;
+      }
+    }
+    return out;
+  }
+
+  /** The text between the bracket at `open` and its balanced close (strings skipped), or null if unbalanced. */
+  function balancedBody(src: string, open: number): string | null {
+    let depth = 0;
+    let inStr = false;
+    for (let i = open; i < src.length; i++) {
+      const c = src[i];
+      if (inStr) {
+        if (c === "\\") i++;
+        else if (c === '"') inStr = false;
+        continue;
+      }
+      if (c === '"') inStr = true;
+      else if (c === "{" || c === "[") depth++;
+      else if (c === "}" || c === "]") {
+        depth--;
+        if (depth === 0) return src.slice(open + 1, i);
+      }
+    }
+    return null;
+  }
+
+  /**
+   * Routing state of `label` in cron-monitor-alerts.tf text, comments stripped first: `idsBody` is the
+   * `monitor_ids` list of `sentry_alert.cron_monitor_failure` ONLY (another alert's list does not count),
+   * `routed` counts exact `sentry_cron_monitor.<label>.id` elements in it, and `unroutedEntry` says whether
+   * `local.cron_monitor_alert_unrouted` (brace-balanced, so an empty `{}` map reads as empty) keys the label.
+   */
+  function cronFailureRouting(tf: string, label: string) {
+    const src = stripHclComments(tf);
+    const res = /^resource\s+"sentry_alert"\s+"cron_monitor_failure"\s*\{/m.exec(src);
+    const resBody = res ? balancedBody(src, res.index + res[0].length - 1) : null;
+    const ids = resBody === null ? null : /\bmonitor_ids\s*=\s*\[/.exec(resBody);
+    const idsBody = resBody === null || ids === null ? null : balancedBody(resBody, ids.index + ids[0].length - 1);
+    const um = /\bcron_monitor_alert_unrouted\s*=\s*\{/.exec(src);
+    const unroutedBody = um === null ? null : balancedBody(src, um.index + um[0].length - 1);
+    return {
+      idsBody,
+      routed:
+        idsBody === null
+          ? 0
+          : idsBody.split(/[\n,]/).filter((e) => e.trim() === `sentry_cron_monitor.${label}.id`).length,
+      unroutedBody,
+      unroutedEntry:
+        unroutedBody !== null && new RegExp(`^\\s*"?${label}"?\\s*=`, "m").test(unroutedBody),
+    };
+  }
+
+  const ALERTS_TF = resolve(__dirname, "../../../infra/sentry/cron-monitor-alerts.tf");
+  const ROUTED_LINE = `    sentry_cron_monitor.${LABEL}.id,\n`;
+
   it("is routed after its first apply (two-PR rule, PR 2): one monitor_ids element, no unrouted-map entry", () => {
-    const alerts = readFileSync(
-      resolve(__dirname, "../../../infra/sentry/cron-monitor-alerts.tf"),
-      "utf-8",
-    );
-    const ids = alerts.match(/^\s*monitor_ids\s*=\s*\[([\s\S]*?)^\s*\]/m);
-    expect(ids, "sentry_alert.cron_monitor_failure monitor_ids block missing").not.toBeNull();
-    const idsBody = ids![1];
-    expect(idsBody).toMatch(/sentry_cron_monitor\.\w+\.id,/);
-    const routed = idsBody.split("\n").filter((l) => l.trim() === `sentry_cron_monitor.${LABEL}.id,`);
-    expect(routed).toHaveLength(1);
-    const unrouted = alerts.match(/^\s*cron_monitor_alert_unrouted\s*=\s*\{([\s\S]*?)^\s*\}/m);
-    expect(unrouted, "local.cron_monitor_alert_unrouted block missing").not.toBeNull();
-    expect(unrouted![1]).toMatch(/route after first apply/);
-    expect(unrouted![1]).not.toMatch(new RegExp(`^\\s*${LABEL}\\s*=`, "m"));
+    const r = cronFailureRouting(readFileSync(ALERTS_TF, "utf-8"), LABEL);
+    expect(r.idsBody, "sentry_alert.cron_monitor_failure monitor_ids block missing").not.toBeNull();
+    // Non-null: the expect above throws first when idsBody is null.
+    expect(r.idsBody!).toMatch(/sentry_cron_monitor\.\w+\.id\s*,/); // non-vacuity: the list has elements
+    expect(r.routed).toBe(1);
+    // The map must exist (it may be empty once every monitor is routed); it must not key this label.
+    expect(r.unroutedBody, "local.cron_monitor_alert_unrouted block missing").not.toBeNull();
+    expect(r.unroutedEntry).toBe(false);
+  });
+
+  it("the routing read ignores comments, other alerts' monitor_ids and an empty unrouted map", () => {
+    const real = readFileSync(ALERTS_TF, "utf-8");
+    expect(real.includes(ROUTED_LINE), "fixture anchor: the routed line moved").toBe(true);
+    const comment = (repl: string) => real.replace(ROUTED_LINE, repl);
+    // Block comment, one line and multi-line: unrouted.
+    expect(cronFailureRouting(comment(`    /* sentry_cron_monitor.${LABEL}.id, */\n`), LABEL).routed).toBe(0);
+    expect(cronFailureRouting(comment(`    /*\n    sentry_cron_monitor.${LABEL}.id,\n    */\n`), LABEL).routed).toBe(0);
+    // `#` and `//` line comments: unrouted.
+    expect(cronFailureRouting(comment(`    # sentry_cron_monitor.${LABEL}.id,\n`), LABEL).routed).toBe(0);
+    expect(cronFailureRouting(comment(`    // sentry_cron_monitor.${LABEL}.id,\n`), LABEL).routed).toBe(0);
+    // A duplicate element counts twice.
+    expect(cronFailureRouting(comment(ROUTED_LINE + ROUTED_LINE), LABEL).routed).toBe(2);
+    // Moved into a different sentry_alert placed before cron_monitor_failure: unrouted there.
+    const decoy = `resource "sentry_alert" "decoy" {\n  monitor_ids = [\n${ROUTED_LINE}  ]\n}\n\n`;
+    const moved = comment("").replace(/^resource "sentry_alert" "cron_monitor_failure"/m, `${decoy}$&`);
+    expect(moved).toContain(decoy);
+    expect(cronFailureRouting(moved, LABEL).routed).toBe(0);
+    // The empty unrouted map (every monitor routed) reads as present and empty, not missing.
+    const emptied = real.replace(/cron_monitor_alert_unrouted\s*=\s*\{[\s\S]*?\n {2}\}\n/, "cron_monitor_alert_unrouted = {}\n");
+    expect(emptied).toContain("cron_monitor_alert_unrouted = {}\n");
+    const e = cronFailureRouting(emptied, LABEL);
+    expect(e.unroutedBody).toBe("");
+    expect(e.unroutedEntry).toBe(false);
+    expect(e.routed).toBe(1);
+    // A live unrouted entry is seen; a commented-out one (`#` or `/* */`) is not.
+    const withEntry = (line: string) => emptied.replace("cron_monitor_alert_unrouted = {}", `cron_monitor_alert_unrouted = {\n${line}\n  }`);
+    expect(cronFailureRouting(withEntry(`    ${LABEL} = "route after first apply (#1)"`), LABEL).unroutedEntry).toBe(true);
+    expect(cronFailureRouting(withEntry(`    # ${LABEL} = "route after first apply (#1)"`), LABEL).unroutedEntry).toBe(false);
+    expect(cronFailureRouting(withEntry(`    /* ${LABEL} = "x" */`), LABEL).unroutedEntry).toBe(false);
   });
 });
