@@ -385,7 +385,7 @@ assert_isolation() { # [allow-refusals]
   check "token sentinel absent from stdout and stderr" \
     bash -c '! grep -qF "$1" "$2" "$3"' _ "$SENTINEL" "$C/out" "$C/err"
   check "token sentinel absent from the scratch dir at every buildx rm" \
-    bash -c '! grep -E "^  > rm " "$1" | grep -qv "sentinel_hits=0$"' _ "$C/obs.log"
+    bash -c '! grep -E "^  > rm " "$1" | grep -cv "sentinel_hits=0$" >/dev/null' _ "$C/obs.log"
   check "no buildkit-cache-ab.* scratch dir left behind" \
     bash -c '[[ -z "$(find "$1" -mindepth 1 -maxdepth 1 -print -quit)" ]]' _ "$C/scratchp"
 }
@@ -405,7 +405,7 @@ check "VERDICT: PASS printed inside a fenced block" \
 check "control CACHED list holds the 3 npm -g steps + apt step (4 lines)" grep -qx -- "-- control CACHED (4) --" "$C/out"
 check "treatment CACHED list matches (4 lines)" grep -qx -- "-- treatment CACHED (4) --" "$C/out"
 check "FROM and [internal] steps excluded from the CACHED lists" \
-  bash -c '! sed -n "/^-- control CACHED/,/^-- control layers/p" "$1" | grep -qE "\] FROM |\[internal\]"' _ "$C/out"
+  bash -c '! sed -n "/^-- control CACHED/,/^-- control layers/p" "$1" | grep -cE "\] FROM |\[internal\]" >/dev/null' _ "$C/out"
 check "layer lists printed (3 layers each, attestation skipped)" \
   bash -c 'grep -qx -- "-- control layers (3) --" "$1" && grep -qx -- "-- treatment layers (3) --" "$1"' _ "$C/out"
 check "scratch path printed at start" grep -q "^scratch: $C/scratchp/buildkit-cache-ab\." "$C/out"
@@ -414,7 +414,7 @@ check "control builder on the control image" grep -qE "^  > create buildkit-cach
 check "treatment builder on the treatment image" grep -qE "^  > create buildkit-cache-ab-treatment-[0-9]+-[0-9]+ ${BK_ALT//./\\.}$" "$C/obs.log"
 check "exactly two builders created" test "$(obs_count '^docker buildx create')" -eq 2
 check "control builder removed before the treatment builder is created" \
-  bash -c 'grep -E "^  > (create|rm) " "$1" | sed -E "s/ (buildkit-cache-ab-[a-z]+)-.*/ \1/" | tr "\n" " " | grep -qx "  > create buildkit-cache-ab-control   > rm buildkit-cache-ab-control   > create buildkit-cache-ab-treatment   > rm buildkit-cache-ab-treatment "' _ "$C/obs.log"
+  bash -c 'grep -E "^  > (create|rm) " "$1" | sed -E "s/ (buildkit-cache-ab-[a-z]+)-.*/ \1/" | tr "\n" " " | grep -cx "  > create buildkit-cache-ab-control   > rm buildkit-cache-ab-control   > create buildkit-cache-ab-treatment   > rm buildkit-cache-ab-treatment " >/dev/null' _ "$C/obs.log"
 check "every buildx rm ran while the scratch dir (DOCKER_CONFIG) still existed" \
   bash -c '[[ "$(grep -c "^  > rm .*scratch_exists=yes" "$1")" -eq 2 ]]' _ "$C/obs.log"
 check "credential helper served ghcr.io to every registry call" \
