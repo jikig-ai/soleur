@@ -1385,7 +1385,8 @@ deploy-channel notice and the legacy-arm warning print a fixed `inngest_flip_rea
 | State | Meaning |
 |---|---|
 | `delivered` | opted in; the real value exported |
-| `withheld` | not opted in, and a key whose name contains `INNGEST_FLIP_READ` (any case, `_NEXT` copies included) holds a value in `soleur-infra-privileged/prd` |
+| `withheld` | not opted in, and the canonical key `DOPPLER_TOKEN_INNGEST_FLIP_READ` (the loader's `IFR_NAME`, exact name) holds a value in `soleur-infra-privileged/prd` |
+| `withheld_copy` | not opted in, the canonical key is empty or missing, and some other key whose name contains `INNGEST_FLIP_READ` (any case, `_NEXT` copies included) holds a value. That copy is withheld too, but PR 2's consumer will not find the canonical name |
 | `absent` | not opted in, and no key whose name contains `INNGEST_FLIP_READ` holds a value in the project (the state before the seed) |
 | (no field) | the loader step predates PR 1. After the seed, such a run must not be re-run (below) |
 
@@ -1431,18 +1432,40 @@ evidence=<state>`, read from the loader logs of the finished Tier-B runs on `mai
 It lists runs per Tier-B workflow, so the narrow deploy-channel runs, such as
 `scheduled-inngest-health.yml`, are not counted. The seed is dated by the checkout's run ledger. A
 checkout with no seed record counts every run since PR 1 landed as post-seed. The loader prints
-`withheld` only when Tier B holds the key, so a `withheld` run is itself post-seed evidence.
+`withheld` only when the canonical name `DOPPLER_TOKEN_INNGEST_FLIP_READ` holds a value where it
+reads. A stem-named copy alone prints `withheld_copy`. So a `withheld` run is itself post-seed
+evidence that the key sits where the consumer reads it. Before it reads any evidence, `verify` runs
+the same in-flight check as preflight. While a queued or running run (or re-run) on `main` sits on a
+pre-PR-1 commit, it refuses with `d1_pre_pr1_run` naming the run, never `confirmed`. Cancel that
+run, then re-run `verify`: once the run has finished, `verify` reads its log.
 **Gate on exit 0 together with `SOLEUR_RELAY_VERIFY evidence=confirmed`.** Every other state exits
 non-zero and prints `SOLEUR_RELAY_VERDICT stage=verify verdict=evidence_<state>`:
 
 - `confirmed`: the newest post-seed run that logged the loader's notice reported
   `inngest_flip_read_token=withheld`, without the name in the exporting-keys notice.
+- `copy_only`: a post-seed run reported `withheld_copy`. Tier B holds only a non-canonical copy
+  where the loader reads, so PR 2's consumer will not find `DOPPLER_TOKEN_INNGEST_FLIP_READ`.
+  Either `DOPPLER_TOKEN_INFRA_PRIVILEGED` reads a different config from the one the relay wrote, or
+  the canonical key was deleted or renamed after the seed. Re-seed the canonical name where that
+  token reads, dispatch a fresh run, then re-run `verify`. Do not start PR 2.
 - `pending`: no finished Tier-B run since the seed yet. Dispatch one with
   `gh workflow run scheduled-terraform-drift.yml --repo jikig-ai/soleur --ref main`, watch it with
   `gh run watch <run-id> --repo jikig-ai/soleur`, then re-run `verify`. Left alone, the twice-daily
   drift run supplies one within about 12 hours.
 - `key_removal`: a post-seed run ran on a pre-PR-1 commit (a re-run or a late start), named the key
-  in its exporting notice, or logged no state field. Follow the removal order below.
+  in its exporting notice, or logged no state field. Follow the removal order below. With no seed
+  record in the checkout, a run on a pre-PR-1 commit is judged by its own log, not by its commit.
+  Every loader on `main` since 2026-09-23 prints its DOPPLER_-prefixed key notice before it
+  exports, so the key's name appears there if and only if the run exported it. A run that logged
+  its tier_b notice without the name in that notice exported nothing, and is skipped.
+- `possible_exposure_undated`: no seed record in the checkout, and a run on a pre-PR-1 commit
+  finished after PR 1 landed, but its log cannot decide (no tier_b notice, no loader job this
+  checkout can name, or a loader without the notice). Decide by time. Compare the run's
+  completion (`gh run view <run-id> --repo jikig-ai/soleur --json updatedAt`) with the seed time,
+  read from the `tierb_seeded` line in the run ledger of the checkout that seeded, or from the
+  key's creation in the Doppler activity log. If the run finished before the seed, nothing was
+  exposed: run `verify` from the seeding checkout. Otherwise, or if you cannot tell, follow the
+  removal order below.
 - `loader_absent`: a post-seed run reported `absent`, so Tier B does not hold the key where the
   loader reads it, and PR 2's consumer will not find it. Either the key was deleted after the seed,
   or `DOPPLER_TOKEN_INFRA_PRIVILEGED` reads a different config from the one the relay wrote. Do not
@@ -1464,13 +1487,25 @@ re-runs a run for up to 30 days, and `infra-privileged` has no reviewers, so the
 days after the seed. Dispatch a fresh run from `main` instead (for the drift check:
 `gh workflow run scheduled-terraform-drift.yml --repo jikig-ai/soleur --ref main`).
 `apply-web-platform-infra.yml` sets `cancel-in-progress: false`, so a queued older run is not
-cancelled for you: the relay refuses to seed while one is queued. The rule is no longer guarded by
-this sentence alone. `verify` now detects a re-run, or a late start, of a pre-PR-1 run after the
-seed, and reports `key_removal` naming the run. It reads `attempt` and `updatedAt` for each Tier-B
-workflow's runs created from 31 days before the seed onward. The window goes back at most 62 days,
-so run `verify` within a month of the seed. Preflight and the write stage
-refuse with `d1_pre_pr1_rerun` while a pre-PR-1 run that was re-run after PR 1 landed is on the
-list.
+cancelled for you: the relay refuses to seed while one is queued.
+
+**The operator rule:** after the seed, never `gh run rerun` (or click "Re-run" on) a run whose head
+commit predates PR 1's merge commit. Dispatch a fresh run from `main` instead. This applies even
+when an issue or a drift report says "re-run it".
+
+Nothing prevents such a re-run. The relay only DETECTS one after it has happened. GitHub allows a
+re-run for 30 days, and this is an accepted residual (ADR-241, #13790). The detection works like
+this:
+
+- `verify` reports `key_removal` naming the run, but only if `verify` runs after the re-run has
+  finished. While the re-run is queued or running, `verify` refuses with `d1_pre_pr1_run`.
+- `verify` reads `attempt` and `updatedAt` for each Tier-B workflow's runs created from 31 days
+  before the seed onward. The window goes back at most 62 days, so run `verify` within a month of
+  the seed.
+- Preflight and the write stage refuse with `d1_pre_pr1_rerun` while a pre-PR-1 run that was
+  re-run after PR 1 landed is on that list.
+
+A re-run made after the last `verify` is not seen by anything.
 
 **Revert rule: after the seed, forward-fix only.** Before any revert of PR 1, delete the Tier-B
 key first, then confirm with a names-only read that the name is absent:
