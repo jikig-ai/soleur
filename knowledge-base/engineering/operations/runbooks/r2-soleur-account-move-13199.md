@@ -1372,7 +1372,27 @@ required check passes on the new head) and this check, then continue. No output 
 
 ### P6 steps
 
-#### Step 0: pre-flight (read-only), draft the PR and file the T+30 deletion issue
+#### Step 0: draft the PR, legal-only exception gate (H0), merge `main`, pre-flight checks and the T+30 deletion issue
+
+Step 0 is not read-only: it converts PR `#14284` to draft, may merge the legal-only PR under hold `H0`, and
+pushes a merge of `origin/main` to this PR's branch.
+
+**Draft gate (first, before Gate 0 and before any push to this PR's branch).** Convert PR `#14284` to draft
+and disarm auto-merge, so no later push (the Rebase rule below) can make it mergeable before Step 9. The
+public legal text it carries is only true after the cutover. This is a reversible PR-state change that blocks
+merging only, so it needs no hold:
+
+```bash
+gh pr ready 14284 --undo
+gh pr merge 14284 --disable-auto 2>/dev/null || true
+gh pr view 14284 --json isDraft,autoMergeRequest --jq '"draft=\(.isDraft) auto=\(.autoMergeRequest)"'
+```
+
+The first two lines may print an error when the PR is already draft or has no auto-merge armed; the third
+line is the control. Expected: exactly `draft=true auto=null`. Any other output: stop. Do not run Gate 0's
+Rebase rule, and do not push anything to this PR's branch. Re-run the third line immediately before every
+push to this PR's branch in Steps 0 to 9 (the same expected output, the same stop). Do NOT mark the PR ready
+or arm `--auto` before Step 9.
 
 **Gate 0 (CLO UIR-1, blocking, before item 1 and before H1): the legal-only exception PR is merged and live.**
 The aborted-migration Lock Rule override exception must be public before any Soleur Lock Rule can exist,
@@ -1387,13 +1407,25 @@ H1 go until every check below passes. Checking does not need a go:
 gh issue view 14330 --json state --jq .state
 gh pr list --search "14330 in:body" --state merged --json number,mergedAt --jq '.[] | "\(.number) \(.mergedAt)"'
 for p in privacy-policy data-protection-disclosure gdpr-policy; do printf '%s ' "$p"; curl -fsS --max-time 20 "https://soleur.ai/legal/$p/" | grep -c -F 'aborted-migration cleanup of a duplicate bucket copy'; done
+for p in privacy-policy data-protection-disclosure gdpr-policy; do printf '%s post-cutover=' "$p"; curl -fsS --max-time 20 "https://soleur.ai/legal/$p/" | grep -c -F 'Cloudflare Self-Serve Subscription Agreement (verified 2026-12-13)'; done
 ```
 
 Expected: `CLOSED`; at least one `<legal_pr> <mergedAt>` line (record `<legal_pr>`); then three lines, each
-`<page> <n>` with `<n>` >= 1. The marker phrase comes verbatim from the exception sentence in all three
-documents. PR `#14284` is draft, so before Step 9 only the legal-only PR can put it on soleur.ai. A `0`
-(the docs deploy has not landed, or the page lacks the sentence), a `curl` error, or no merged PR: stop and wait.
-Re-run the checks after the deploy.
+`<page> <n>` with `<n>` >= 1; then three lines, each `<page> post-cutover=0`. The marker phrase comes
+verbatim from the exception sentence in all three documents. The Draft gate made PR `#14284` draft, so before
+Step 9 only the legal-only PR can put it on soleur.ai. A `0` on the marker lines (the docs deploy has not
+landed, or the page lacks the sentence), a `curl` error, or no merged PR: stop and wait. Re-run the checks
+after the deploy.
+
+The `post-cutover=` lines are the negative check (CLO UIR-9): the legal-only PR must publish the exception
+only, never this PR's post-cutover text. The probe phrase is this PR's GDPR §6 Cloudflare R2 row, which dates
+the DPA verification for the Soleur account. It is absent from `origin/main` and from this PR's privacy policy
+and data protection disclosure, which carry no other post-cutover-only public text (their whole delta is the
+exception sentence and its `Last Updated` entry), so the probe runs on all three pages and must print `0` on
+each. Re-confirm the phrase is still absent from `main` before relying on it:
+`git show origin/main:docs/legal/gdpr-policy.md | grep -c -F 'Cloudflare Self-Serve Subscription Agreement (verified 2026-12-13)'`
+(expected `0`). Any `post-cutover=` value other than `0`: stop. The live site states post-cutover text before
+the cutover; escalate to CLO for a corrective legal-only PR before H1.
 
 **Rebase rule.** After the legal-only PR merges, merge `origin/main` into this PR's branch before item 1:
 
@@ -1403,8 +1435,9 @@ git merge origin/main
 ```
 
 On a conflict in the three canonical documents, their mirrors or `LEGAL_DOC_SHAS`, the merged legal-only text
-is authoritative. Keep it as merged and reapply only this PR's own delta on top (the post-cutover hosting
-statements and the GDPR §6 date). Never use a blanket "keep ours". Then recompute the three pins and check them:
+is authoritative. Keep it as merged and reapply only this PR's own delta on top (the GDPR §6 Cloudflare R2
+DPA date and this PR's `Last Updated` entries). Never use a blanket "keep ours". Then recompute the three pins
+and check them:
 
 ```bash
 sha256sum docs/legal/privacy-policy.md docs/legal/data-protection-disclosure.md docs/legal/gdpr-policy.md
@@ -1412,7 +1445,8 @@ bash apps/web-platform/scripts/check-tc-document-sha.sh
 ```
 
 Copy each printed hash into its `LEGAL_DOC_SHAS` entry in `apps/web-platform/lib/legal/legal-doc-shas.ts`
-before the second line. Expected: the check exits 0. Commit and push the merge. Before H1, get a one-line CLO
+before the second line. Expected: the check exits 0. Commit the merge, re-run the Draft gate's third line
+(expected `draft=true auto=null`; anything else: stop, do not push), then push. Before H1, get a one-line CLO
 re-confirmation of the merged delta, recorded as a dated addendum in
 `knowledge-base/legal/audits/2026-12-counsel-review-13199-p6.md`. The push moves the PR head, so item 4's
 required-check line must pass on the new head.
@@ -1448,18 +1482,17 @@ Expected: `{"success":true,"errors":[],"rule_count":<n>}`. Record `lock_token=so
 uses the 1-hour fallback token. A GET proves read scope only. If Step 5's Lock Rule PUT later fails with an
 auth error, switch to `lock_token=fallback` and re-run Step 5.
 
-4. Convert PR `#14284` to draft so nothing can merge it before Step 9 (the public legal text it carries is only
-   true after the cutover). This is a reversible PR-state change that blocks merging only, so it needs no hold.
-   Then confirm the state:
+4. Re-confirm that PR `#14284` is still draft with auto-merge disarmed (the Draft gate above did the
+   conversion), and that every required check passes on the current head (after any Rebase rule push):
 
 ```bash
-gh pr ready 14284 --undo
 gh pr view 14284 --json state,isDraft,autoMergeRequest --jq '"\(.state) draft=\(.isDraft) auto=\(.autoMergeRequest)"'
 gh pr checks 14284 --required
 ```
 
-Expected: `OPEN draft=true auto=null`, and every required check `pass`. The PR stays draft until Step 9. Do
-NOT mark it ready or arm `--auto` before Step 9.
+Expected: `OPEN draft=true auto=null`, and every required check `pass`. Anything other than
+`OPEN draft=true auto=null`: stop and re-run the Draft gate. The PR stays draft until Step 9. Do NOT mark it
+ready or arm `--auto` before Step 9.
 
 5. File the dated, CLO-gated **T+30 legacy `soleur-cla-evidence` deletion issue** carrying the
    `<receipt: post-cutover date + 30 days>` placeholder, separate typed go `O-2`, fresh Soleur manifest proof,
@@ -1792,9 +1825,10 @@ Expected, in order:
 
 Routing for the `overwrite-doppler` line (exit 2, on stderr):
 
-- `error reason=activity-lookup-failed config=prd_cla`: the Doppler activity read failed BEFORE any write, so
-  nothing changed. Re-run the `overwrite-doppler` line and the `date` line.
-- `error reason=activity-lookup-failed-after-write config=prd_cla keys_written=<0-3> readback=ok` (normally
+- `error reason=activity-lookup-failed config=prd_cla`: no key was written by this run. Either the Doppler
+  activity read failed before any write, or all three keys already held the staged values (a re-run) and the
+  read after the readback failed. Re-run the `overwrite-doppler` line and the `date` line.
+- `error reason=activity-lookup-failed-after-write config=prd_cla keys_written=<1-3> readback=ok` (normally
   `keys_written=3`): the keys ARE written and read back, so `prd_cla` is live on Soleur. Do NOT re-run
   `overwrite-doppler`: a re-run prints `activity=unchanged` and still no `activity_at`. Use `<overwrite_end_utc>`
   (the `date` line) as `<overwrite_activity_at>`. The writes finished before it, so it is a safe upper bound for
@@ -1819,16 +1853,17 @@ doppler run --no-fallback -p soleur-infra-privileged -c prd_r2_move_13199 --only
 ```
 
 2. Remove each deprecated `R2_CLA_EVIDENCE_ADMIN_*` key found in Step 0 (agent, H7; never touch
-   `R2_CLA_EVIDENCE_BUCKET`). Skip when `<admin_key_names>` is empty:
+   `R2_CLA_EVIDENCE_BUCKET`). When Step 0 found no such name, run only the second line (it must list none):
 
 ```bash
-( names='<admin_key_names>'; for n in $names; do [[ "$n" =~ ^R2_CLA_EVIDENCE_ADMIN_[A-Z0-9_]+$ ]] || { echo "REFUSED name=$n"; exit 2; }; done; doppler secrets delete $names -p soleur -c prd_cla --yes > /dev/null && echo admin-keys-deleted )
+( names='<admin_key_names>'; [ -n "${names//[[:space:]]/}" ] || { echo "REFUSED name=empty"; exit 2; }; for n in $names; do [[ "$n" =~ ^R2_CLA_EVIDENCE_ADMIN_[A-Z0-9_]+$ ]] || { echo "REFUSED name=$n"; exit 2; }; done; doppler secrets delete $names -p soleur -c prd_cla --yes > /dev/null && echo admin-keys-deleted )
 doppler secrets -p soleur -c prd_cla --only-names
 ```
 
 Expected: `admin-keys-deleted`, then a name list with no `R2_CLA_EVIDENCE_ADMIN_*` name. The guard checks every
 name before any delete runs: one name that does not start with `R2_CLA_EVIDENCE_ADMIN_` prints `REFUSED` and
-deletes nothing. On `REFUSED`, re-read the Step 0 list and fix `<admin_key_names>`; never widen the pattern.
+deletes nothing. An empty list prints `REFUSED name=empty` (exit 2) and never calls the delete. On any
+`REFUSED`, stop: re-read the Step 0 list and fix `<admin_key_names>`; never widen the pattern.
 
 3. Sweep the runs that failed in Window W3. First compute the two bounds (whole seconds, `Z` suffix, so they
    compare as strings with GitHub's `createdAt`):
@@ -1884,15 +1919,20 @@ git -C <out_dir>/cla-sig-wt add timestamps/migration-13199-p6/provenance.jsonl t
 git -C <out_dir>/cla-sig-wt commit -m "chore(cla-evidence): P6 migration provenance seal (#13199)"
 git -C <out_dir>/cla-sig-wt push -u origin p6-provenance-13199
 gh pr create --base cla-signatures --head p6-provenance-13199 --title "chore(cla-evidence): P6 migration provenance seal" --body "Adds timestamps/migration-13199-p6/provenance.{jsonl,tsr} (RFC 3161 provenance bridge, L6-2 Step 3). pre_migration_git_sha=<step1_git_sha>. Ref #13199."
-gh pr merge <prov_pr> --squash --delete-branch
+git worktree remove <out_dir>/cla-sig-wt
+gh pr merge <prov_pr> --squash
+gh pr view <prov_pr> --json state --jq .state
+git push origin --delete p6-provenance-13199
+git branch -D p6-provenance-13199
 git fetch --no-tags origin +refs/heads/cla-signatures:refs/remotes/origin/cla-signatures
 git show origin/cla-signatures:timestamps/migration-13199-p6/provenance.jsonl | sha256sum
 git show origin/cla-signatures:timestamps/migration-13199-p6/provenance.tsr | sha256sum
-git worktree remove <out_dir>/cla-sig-wt
 ```
 
-`<prov_pr>` is the number in the URL `gh pr create` prints. Expected: the two hashes equal
-`provenance_sha256` and `tsr_sha256` from item 1. A mismatch, or a merge that does not complete: stop, and
+`<prov_pr>` is the number in the URL `gh pr create` prints. The worktree is removed before the merge and the
+merge runs without `--delete-branch`, so gh never tries to delete a branch that is checked out in a worktree;
+the two branch deletes run after the state check. Expected: `MERGED`, then the two hashes equal
+`provenance_sha256` and `tsr_sha256` from item 1. A mismatch, or a state other than `MERGED`: stop, and
 never re-upload to R2 (the R2 copies are WORM-locked).
 
 #### Step 9: live PR `#14284` check on Soleur and merge (`Operator-authorizes:` H9)
@@ -2149,29 +2189,86 @@ Work in a separate worktree under `<out_dir>`:
 
 ```bash
 gh pr view 14284 --json state,mergeCommit --jq '"\(.state) \(.mergeCommit.oid // "none")"'
+```
+
+Expected: `MERGED <merge_sha>`. Record the second field as `<merge_sha>`. Any other state (or `none`): skip
+this block; there is nothing to revert. Only on `MERGED`, create the worktree and read the parent count:
+
+```bash
 git fetch --no-tags origin main
 git worktree add -b revert-14284-p6-rollback <out_dir>/revert-wt origin/main
 git -C <out_dir>/revert-wt rev-list --parents -n 1 <merge_sha> | awk '{print NF - 1}'
 ```
 
-`<merge_sha>` is the second field of the first line. The last line prints the parent count. On `1` (the Step 9
-squash merge), revert with `git -C <out_dir>/revert-wt revert --no-edit <merge_sha>`. On `2` (a true merge
-commit), use `git -C <out_dir>/revert-wt revert -m 1 --no-edit <merge_sha>`. On a conflict (a later PR changed the
-same files), keep the later text and drop only `#14284`'s delta. Never revert the legal-only exception from
-`#14330`: it stays published. Then re-pin and open the PR:
+On `1` (the Step 9 squash merge), revert with `git -C <out_dir>/revert-wt revert --no-edit <merge_sha>`. On `2`
+(a true merge commit), use `git -C <out_dir>/revert-wt revert -m 1 --no-edit <merge_sha>`. The revert covers
+code, Terraform, legal docs, Eleventy mirrors, `LEGAL_DOC_SHAS` pins and registers only. Never revert the
+legal-only exception from `#14330`: it stays published.
+
+On a conflict (the revert exits non-zero because a later PR changed the same files), list the conflicted paths:
+
+```bash
+git -C <out_dir>/revert-wt diff --name-only --diff-filter=U
+```
+
+In each listed file, keep the later text and drop only `#14284`'s delta. Then stage each listed path by name
+(never `-A`) and finish the revert without an editor:
+
+```bash
+git -C <out_dir>/revert-wt add <conflicted_path> [<conflicted_path> ...]
+GIT_EDITOR=true git -C <out_dir>/revert-wt revert --continue
+```
+
+If a conflict cannot be resolved that way, run `git -C <out_dir>/revert-wt revert --abort` and stop for a
+CTO + CLO ruling.
+
+The revert deletes the counsel-review audit (added by `#14284`) and strips this runbook's P6 section. Both are
+records that must survive the rollback, and the CLO addendum below goes into that audit. Restore both from the
+merge commit and fold them into the revert commit:
+
+```bash
+git -C <out_dir>/revert-wt log --oneline <merge_sha>..origin/main -- knowledge-base/legal/audits/2026-12-counsel-review-13199-p6.md knowledge-base/engineering/operations/runbooks/r2-soleur-account-move-13199.md
+git -C <out_dir>/revert-wt checkout <merge_sha> -- knowledge-base/legal/audits/2026-12-counsel-review-13199-p6.md knowledge-base/engineering/operations/runbooks/r2-soleur-account-move-13199.md
+git -C <out_dir>/revert-wt commit --amend --no-edit
+git -C <out_dir>/revert-wt diff --quiet origin/main -- knowledge-base/legal/audits/2026-12-counsel-review-13199-p6.md && echo audit-kept
+```
+
+Expected: the first line prints nothing (no later commit touched either record), then `audit-kept`. If the first
+line prints any commit, run the `checkout` line with `origin/main` in place of `<merge_sha>` (so later addenda
+are kept), then the `commit --amend` line again. Then re-pin and open the PR:
 
 ```bash
 sha256sum <out_dir>/revert-wt/docs/legal/privacy-policy.md <out_dir>/revert-wt/docs/legal/data-protection-disclosure.md <out_dir>/revert-wt/docs/legal/gdpr-policy.md
 (cd <out_dir>/revert-wt && bash apps/web-platform/scripts/check-tc-document-sha.sh)
 git -C <out_dir>/revert-wt push -u origin revert-14284-p6-rollback
-gh pr create --base main --head revert-14284-p6-rollback --title "revert: PR #14284 (P6 rollback Branch B)" --body "Reverts #14284 after P6 rollback Branch B: the CLA evidence archive is back on the legacy account, so the PP/DPD/GDPR text, Eleventy mirrors, LEGAL_DOC_SHAS and registers that describe Soleur hosting are reverted in lockstep. The #14330 override exception stays. CLO review required before merge. Ref #13199."
+gh pr create --base main --head revert-14284-p6-rollback --title "revert: PR #14284 (P6 rollback Branch B)" --body "Reverts #14284 after P6 rollback Branch B: the CLA evidence archive is back on the legacy account, so the PP/DPD/GDPR text, Eleventy mirrors, LEGAL_DOC_SHAS and registers that describe Soleur hosting are reverted in lockstep. The #14330 override exception, the P6 counsel-review audit and the P6 runbook section stay. CLO review required before merge. Ref #13199."
 ```
 
-Expected: each `LEGAL_DOC_SHAS` entry for the three documents equals its printed hash (fix the entry and amend
-the revert commit if a conflict changed a file), and the check exits 0. Route the revert PR through CLO before
-merge: a `soleur:legal:clo` review of the reverted text and registers, recorded as a dated addendum in
-`knowledge-base/legal/audits/2026-12-counsel-review-13199-p6.md`. After CLO sign-off and green checks, merge it
-with `gh pr merge <revert_pr> --squash`, then `git worktree remove <out_dir>/revert-wt`.
+Expected: each `LEGAL_DOC_SHAS` entry for the three documents equals its printed hash (on a mismatch, fix the
+entry, `git -C <out_dir>/revert-wt add apps/web-platform/lib/legal/legal-doc-shas.ts`, then
+`git -C <out_dir>/revert-wt commit --amend --no-edit`, before the push), and the check exits 0. `<revert_pr>`
+is the number in the URL `gh pr create` prints. Route the revert PR through CLO before merge: a
+`soleur:legal:clo` review of the reverted text and registers. After the review, append the dated Branch B
+addendum to the restored audit and push it on the same branch:
+
+```bash
+git -C <out_dir>/revert-wt add knowledge-base/legal/audits/2026-12-counsel-review-13199-p6.md
+git -C <out_dir>/revert-wt commit -m "docs(legal): P6 Branch B CLO addendum (#13199)"
+git -C <out_dir>/revert-wt push
+```
+
+After CLO sign-off and green checks, remove the worktree first, then merge without `--delete-branch` (gh
+cannot delete a branch that a worktree has checked out), then delete the branch:
+
+```bash
+git worktree remove <out_dir>/revert-wt
+gh pr merge <revert_pr> --squash
+gh pr view <revert_pr> --json state --jq .state
+git push origin --delete revert-14284-p6-rollback
+git branch -D revert-14284-p6-rollback
+```
+
+Expected: `MERGED`. Any other state: stop and escalate.
 
 - **Branch C (post-T0, `boundary-check --side soleur` == `after-boundary` or `unknown`):** **HALT and FIX
   FORWARD ONLY.** Never repoint `soleur/prd_cla` back to legacy and never disable Soleur's Lock Rule. Escalate
