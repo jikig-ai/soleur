@@ -1,10 +1,10 @@
 # Sentry alerting for the web-platform project.
 #
-# THE COUNT, read from this file and never restated from memory (#11637 PR-3c):
-# 68 `sentry_alert` resources here and 0 `sentry_issue_alert`
-#   grep -cE '^resource +"sentry_alert"' issue-alerts.tf        -> 68
+# THE COUNT, read from this file and never restated from memory (#11637 PR-3d1):
+# 69 `sentry_alert` resources here and 0 `sentry_issue_alert`
+#   grep -cE '^resource +"sentry_alert"' issue-alerts.tf        -> 69
 #   grep -cE '^resource +"sentry_issue_alert"' issue-alerts.tf  -> 0
-# The root holds 69 (cron-monitor-alerts.tf has one more); README.md's opening
+# The root holds 70 (cron-monitor-alerts.tf has one more); README.md's opening
 # rule-count sentence states the root count and test/sentry-git-data-pin-fault-alert-op-contract.test.ts
 # pins it. The rest of this header is the history of the "28 + 2" count it
 # used to state, kept as a dated record and superseded by the two greps above.
@@ -3872,6 +3872,41 @@ resource "sentry_alert" "egress_chain_refused" {
         { tagged_event = { key = "feature", match = "eq", value = "egress-chain" } },
         { tagged_event = { key = "op", match = "eq", value = "chain-refused" } },
         { tagged_event = { key = "stage", match = "in", value = "mint-failed,spawn-failed" } },
+      ]
+      actions = [
+        { email = { target_type = "issue_owners", fallthrough_type = "ActiveMembers" } },
+      ]
+    },
+  ]
+
+  lifecycle {
+    ignore_changes = [environment]
+  }
+}
+
+# egress-chain-flag-unreadable: `reportBrokerFlagUnreadable` (server/credential-broker/b1-seam.ts), error level, sent
+# when a cold-dispatch flag read fails or falls back while `FLAG_CREDENTIAL_BROKER=1`, or at boot via
+# `verifyBrokerMirrorBootPosture` when `FLAG_CREDENTIAL_BROKER=1` and no Flagsmith client is configured (#13946 D1,
+# CPO P6-a, CTO-4). Tag `mirror = 1` restricts paging to mirror-1 outages (mirror-0 warnings never page). Empty trigger
+# group (`trigger_conditions = []`, Guard 5 / #13559); throttled per (mirror, subreason) issue by UNUSED
+# frequency_minutes=55.
+# Contract: test/sentry-egress-chain-flag-unreadable-alert-op-contract.test.ts.
+resource "sentry_alert" "egress_chain_flag_unreadable" {
+  organization      = var.sentry_org
+  name              = "egress-chain-flag-unreadable"
+  enabled           = true
+  frequency_minutes = 55
+  monitor_ids       = [data.sentry_project_issue_stream_monitor.web_platform.id]
+
+  trigger_conditions = []
+
+  action_filters = [
+    {
+      logic_type = "all"
+      conditions = [
+        { tagged_event = { key = "feature", match = "eq", value = "egress-chain" } },
+        { tagged_event = { key = "op", match = "eq", value = "flag-unreadable" } },
+        { tagged_event = { key = "mirror", match = "eq", value = "1" } },
       ]
       actions = [
         { email = { target_type = "issue_owners", fallthrough_type = "ActiveMembers" } },
