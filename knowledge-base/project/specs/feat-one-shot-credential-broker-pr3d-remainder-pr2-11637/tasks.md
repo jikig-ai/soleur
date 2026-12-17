@@ -65,7 +65,20 @@ Ref #11637, Ref #13946 (item 4). Dark: `FLAG_CREDENTIAL_BROKER` stays 0.
   - [ ] the binder set is `["fr-s2-probe.yml:probe"]`;
   - [ ] `> 20` workflows are scanned;
   - [ ] `TEST_FLOOR` stays 600, and a `//` ledger line is added.
-- [ ] 1.3 Remove the bash TR4 block from `plugins/soleur/test/scheduled-egress-injector-watch.test.sh`. Adjust `scripts/guard-vacuity-floor.test.sh` if the watcher suite is pinned there.
+- [ ] 1.3 Remove the bash TR4 block from `plugins/soleur/test/scheduled-egress-injector-watch.test.sh`. Deepen verified that `guard-vacuity-floor.test.sh` does not pin this suite, so no floor edit is needed.
+- [ ] 1.5 Security pins (deepen) in `fr-s2-probe.test.sh`:
+  - [ ] `openssl rsa -check -noout`, with a real-`openssl` canary on a synthesized key;
+  - [ ] every `::add-mask::` comes from a top-level `printf`, never inside `$(...)` or a pipe;
+  - [ ] no `${{` inside any `run:`;
+  - [ ] the revoke step's `env:` names no `secrets.*`;
+  - [ ] no short `-L`/`-v` flags;
+  - [ ] `RUNNER_DEBUG=1` → exit 78;
+  - [ ] `FR_S2_JOB_TOKEN`, `GH_TOKEN` and `GITHUB_TOKEN` are unset before mint;
+  - [ ] the token leg's `x-ratelimit-limit` equals the minted token's `/rate_limit` value, and the anon leg's is exactly 60;
+  - [ ] the anon git leg has `GIT_CONFIG_COUNT` unset;
+  - [ ] `http.followRedirects=false`;
+  - [ ] the token file is written atomically;
+  - [ ] the measurement deadline stops new legs and reports them inconclusive.
 - [ ] 1.4 Invert `it("is unrouted until its first apply …")` in `apps/web-platform/test/server/inngest/sentry-monitor-iac-parity.test.ts` to routed:
   - [ ] extract the `monitor_ids` and unrouted-map blocks, and assert both are non-empty;
   - [ ] assert exactly one `sentry_cron_monitor.scheduled_egress_injector_watch.id,` line;
@@ -89,7 +102,8 @@ Ref #11637, Ref #13946 (item 4). Dark: `FLAG_CREDENTIAL_BROKER` stays 0.
 - [ ] 2.3 `.github/workflows/fr-s2-probe.yml` (plan A3):
   - [ ] pinned checkout with `persist-credentials: false`;
   - [ ] an always() step running `scripts/fr-s2-probe.sh revoke`;
-  - [ ] a header with the debug-rerun warning.
+  - [ ] a header with the debug-rerun warning;
+  - [ ] measure step `timeout-minutes: 7` with `FR_S2_JOB_TOKEN: ${{ github.token }}` in step `env:`; revoke step `timeout-minutes: 2`.
 - [ ] 2.4 Run `bash scripts/lint-workflows.sh`, `shellcheck` on both scripts, and `python3 scripts/lint-shell-trace-credential-refusal.py`.
 - [ ] 2.5 After 1.1.10 and 2.1 are green and committed, ask for the operator's typed go naming `scripts/fr-s2-fixture-bootstrap.sh all` (OP-GO-BOOTSTRAP).
   - [ ] With a go: run it and record the `FR_S2_BOOTSTRAP` lines in the PR body.
@@ -119,7 +133,7 @@ Ref #11637, Ref #13946 (item 4). Dark: `FLAG_CREDENTIAL_BROKER` stays 0.
 ## Phase 5 — Verification
 
 - [ ] 5.1 `bun test plugins/soleur/test/terraform-target-parity.test.ts`
-- [ ] 5.2 `bash plugins/soleur/test/scheduled-egress-injector-watch.test.sh`; `bash plugins/soleur/test/fr-s2-probe.test.sh`; `bash scripts/guard-vacuity-floor.test.sh`; the argv-bearer-sweep suite.
+- [ ] 5.2 `bash plugins/soleur/test/scheduled-egress-injector-watch.test.sh`; `bash plugins/soleur/test/fr-s2-probe.test.sh`; the argv-bearer-sweep suite (`tests/scripts/argv-bearer-sweep/`).
 - [ ] 5.3 Run vitest in `apps/web-platform` on:
   - [ ] `sentry-monitor-iac-parity.test.ts`
   - [ ] `sentry-cron-monitor-routing-parity.test.ts`

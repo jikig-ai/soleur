@@ -16,6 +16,50 @@ requires_cpo_signoff: true
 
 # Credential Broker PR-3d remainder PR 2
 
+## Enhancement Summary
+
+**Deepened on:** 2026-12-17. **Sections enhanced:** Proposed Solution (A1-A4, B, C), Implementation Phases 0/3/4/6, Guard Contract (Guards 1-2), Task Design, Acceptance Criteria, Test Scenarios, Dependencies & Risks, Sharp Edges.
+**Agents used:**
+- plan phase: repo-research-analyst, learnings-researcher, spec-flow-analyzer (×2), CTO (F1-F8, two re-rulings, devex D1-D6), CLO (Q1-Q4), the advisor consult (fable tier), code-simplicity-reviewer, architecture-strategist, typescript-reviewer;
+- deepen phase: security-sentinel, best-practices-researcher (GitHub token API docs), a verify-the-negative and attribution pass.
+
+All deepen-plan halts passed: 4.6 User-Brand Impact, 4.7 Observability (the `grep` verb is allowlisted), 4.8 no PAT shapes, 4.10 Encryption Posture, 4.11 `lint-guard-contract.py` green (5 guards), 4.12 Scope Check, 4.13 Task Design.
+
+### Key Improvements
+
+1. **Credential delivery was redesigned twice on measured evidence.** A Doppler branch config inherits its root (measured name counts), and a repo secret is readable by any workflow (CLO). Result: three `fr-s2-probe` environment secrets, relayed by the agent with validation before write. There is no Terraform credential resource and no PEM in state.
+2. **The measurement cannot read "safe" when it is actually broken.**
+   - Success is proven by content, and deny by a per-shape allowlist.
+   - The token-wiring proof requires `x-ratelimit-limit` to equal the minted token's own `/rate_limit` value, so it is immune to the job token's 1000.
+   - The fork-only proof uses a full mirror plus `rev-list`, because a partial clone would perform the measured read itself.
+   - The verdict precedence has no pass value.
+3. **Credential hygiene hardened (security review):**
+   - `openssl … -noout`, so the key is never re-encoded to stdout;
+   - masks printed at the top level, never inside a subshell;
+   - an atomic token file;
+   - step timeouts that guarantee the revoke runs;
+   - `http.followRedirects=false`;
+   - a `RUNNER_DEBUG` refusal.
+4. **CI-registry realities surfaced before code:**
+   - the TR4 raw-regex `continue` defect, fixed in both copies;
+   - the `S4_SCRIPT_MANIFEST` row;
+   - S3 left unchanged by moving the revoke into the script;
+   - the closed-set grep in `iron-proxy-image-pin.test.ts`;
+   - C4 rows C1/C7 matching plain text;
+   - `apply-web-platform-infra` also firing on this merge.
+5. **Simplified where reviewers agreed:**
+   - cut: the `nonce` input, the closed-environment re-exec, the trap revoke, the `/installation/repositories` check, both comment-only edits outside scope, the `prevent_self_review` pin, and the per-spelling secrets census;
+   - kept per CTO D5: the four controls and the retry, which the private pair reuses.
+
+### New Considerations Discovered
+
+- `jikig-ai` has `members_can_fork_private_repositories=false`. The private pair needs that setting toggled (OP-SCOPE-PRIVATE plus CLO L9b) before it can run.
+- Pre-existing: the `kb-drift.tf` comment claims its token is narrow, but the branch config it reads inherits all of prd. Filed in work Phase 0.
+- Verified at deepen time:
+  - `guard-vacuity-floor.test.sh` does not pin the watcher suite, so no floor edit is needed;
+  - the `security` label does not exist (use `type/security`);
+  - GitHub documents only the Basic `x-access-token` form for git (Bearer is undocumented), and does not document whether a junk credential is rejected on a public repo (measured in Phase 0.1).
+
 ## Overview
 
 Second half of the PR-3d remainder split for epic #11637 (Ref #13946 item 4). Everything stays dark:
@@ -167,7 +211,7 @@ fixed `FR_S2_BOOTSTRAP …` lines.
 **A2. `scripts/fr-s2-probe.sh` (runs in the gated job).** Inputs: the three `FR_S2_*` env vars from
 environment secrets. Stages (each prints only fixed vocabulary):
 
-1. **Setup guards.** The xtrace refusal (exit 78) is the FIRST executable code, before `source scripts/lib/bearer-curl.sh` (Rule A of `scripts/lint-shell-trace-credential-refusal.py`). The three secrets arrive as step-level `env:`. Once the PEM is written to its mktemp file and the ids are copied to locals, the script runs `unset FR_S2_GITHUB_APP_PRIVATE_KEY FR_S2_GITHUB_APP_ID FR_S2_MU1_FIXTURE_INSTALLATION_ID`, so no child `curl` or `git` inherits them. There is no closed-environment re-exec: the workflow defines this environment, and the precedent targets the broad agent environment. Empty/absent secret → `FR_S2 setup=credential_missing` exit 1. PEM without `-----BEGIN` or failing `openssl rsa -check` → `FR_S2 setup=credential_malformed` exit 1. Refuses under `xtrace` (exit 78).
+1. **Setup guards.** The xtrace refusal (exit 78) is the FIRST executable code, before `source scripts/lib/bearer-curl.sh` (Rule A of `scripts/lint-shell-trace-credential-refusal.py`). The three secrets arrive as step-level `env:`. Once the PEM is written to its mktemp file and the ids are copied to locals, the script runs `unset FR_S2_GITHUB_APP_PRIVATE_KEY FR_S2_GITHUB_APP_ID FR_S2_MU1_FIXTURE_INSTALLATION_ID`, so no child `curl` or `git` inherits them. There is no closed-environment re-exec: the workflow defines this environment, and the precedent targets the broad agent environment. Empty/absent secret → `FR_S2 setup=credential_missing` exit 1. PEM without `-----BEGIN`, or failing `openssl rsa -check -noout -in <file> >/dev/null 2>&1` (with the precedent's `openssl pkey -noout` fallback, copied from `scripts/probe-github-app-mint.sh`) → `FR_S2 setup=credential_malformed`, exit 1. `-noout` is load-bearing: without it OpenSSL 3 re-encodes the key to stdout as PKCS#8, and the per-line masks would not match (security review P1). The script refuses to run under `xtrace` or with `RUNNER_DEBUG=1` (exit 78 for both, adjacent to each other).
 2. **Fixture checks (read-only).**
    - The fork exists with `fork=true`, `parent.full_name=jikig-ai/mu1-fixture` and `visibility=public`.
    - The fork-only SHA and blob SHA are derived at run time from the fork's `contents/fr-s2/fork-only.txt` and `GET repos/jikig-ai/mu1-fixture-fork/commits?path=fr-s2/fork-only.txt` (the commit that introduced the file, so it is robust to later fork commits). There is no dispatch input for them, and no constant that would need a post-bootstrap commit.
@@ -176,13 +220,13 @@ environment secrets. Stages (each prints only fixed vocabulary):
      - make an anonymous FULL `git clone --mirror` of the parent, which includes `refs/pull/*`, in a temp dir, and require the SHA to be absent from `git rev-list --all`. Never use a partial (`--filter`) clone, and never `git cat-file -e`: a partial clone makes the parent a promisor remote, so `cat-file` on a missing object lazily fetches it through the parent's upload-pack. That is the very `upload_pack` read being measured, and it would abort every run as `sha_in_parent` or perform an unlogged measured read (advisor consult, reproduced on git 2.56.1);
      - require `GET repos/jikig-ai/mu1-fixture/pulls?state=all&head=jikig-ai:<fork default branch>` to be empty.
 
-   Any failure → `FR_S2 setup=fixture_drift reason=<fork_missing|fork_private|wrong_parent|file_missing|wrong_author|sha_in_parent|pr_from_fork>` naming `scripts/fr-s2-fixture-bootstrap.sh`, exit 1. Metadata reads use the job's `GITHUB_TOKEN` (`contents: read`), so the anonymous rate budget is kept for the measured legs.
-3. **Mint.** RS256 JWT (openssl, PEM in `mktemp` under `umask 077`, trap cleanup; each PEM body line is `::add-mask::`ed after `\n` expansion; the JWT is `::add-mask::`ed as soon as it is built, because for about 9 minutes it can mint unrestricted installation tokens). Before minting, `GET /app` with the JWT must return `.slug == "soleur-ci-fixture"`, else `FR_S2 mint=wrong_app` and exit 1. `FR_S2_GITHUB_APP_ID` and `FR_S2_MU1_FIXTURE_INSTALLATION_ID` must match `^[0-9]+$`, else `credential_malformed`. `POST /app/installations/<id>/access_tokens` with body `{"repositories":["mu1-fixture"],"permissions":{"contents":"read"}}`, Bearer via `bc_curl` stdin config. On 401 → `FR_S2 mint=unauthorized` (rotation drift), exit 1. Immediately `::add-mask::<token>`, then write the token to `${RUNNER_TEMP}/fr-s2/token` (dir 0700, file 0600) for the revoke step. **Scope check:** the response `repositories[].full_name` must be exactly `["jikig-ai/mu1-fixture"]` and `permissions` exactly `{"contents":"read","metadata":"read"}`, else `FR_S2 mint=scope_mismatch` and exit 1. The token file stays, so the always() step still revokes.
+   Any failure → `FR_S2 setup=fixture_drift reason=<fork_missing|fork_private|wrong_parent|file_missing|wrong_author|sha_in_parent|pr_from_fork>` naming `scripts/fr-s2-fixture-bootstrap.sh`, exit 1. Metadata reads use the job token, passed ONLY to the measure step as `FR_S2_JOB_TOKEN: ${{ github.token }}` in step `env:`, so the anonymous rate budget is kept for the measured legs. Before stage 3, the script runs `unset FR_S2_JOB_TOKEN GH_TOKEN GITHUB_TOKEN`, so no measured leg can pick up the job token by mistake. The job token's limit of 1000 would otherwise pass a naive "not 60" wiring check (security review P1).
+3. **Mint.** RS256 JWT (openssl, PEM in `mktemp` under `umask 077`, trap cleanup; each PEM body line is `::add-mask::`ed after `\n` expansion; the JWT is `::add-mask::`ed as soon as it is built, because for about 9 minutes it can mint unrestricted installation tokens). Before minting, `GET /app` with the JWT must return `.slug == "soleur-ci-fixture"`, else `FR_S2 mint=wrong_app` and exit 1. `FR_S2_GITHUB_APP_ID` and `FR_S2_MU1_FIXTURE_INSTALLATION_ID` must match `^[0-9]+$`, else `credential_malformed`. `POST /app/installations/<id>/access_tokens` with body `{"repositories":["mu1-fixture"],"permissions":{"contents":"read"}}`, Bearer via `bc_curl` stdin config. On 401 → `FR_S2 mint=unauthorized` (rotation drift), exit 1. Immediately `::add-mask::<token>`, printed by `printf` straight to the step's stdout, never inside `$(...)` or a pipe, where it would not reach the runner. The same applies to the JWT and Basic-value masks, and a static pin checks it. Then write the token to `${RUNNER_TEMP}/fr-s2/token` (dir 0700, file 0600) atomically: write a temp file in the same dir, then `mv`, so a killed step never leaves a partial token that revoke would reject. Then read `GET /rate_limit` with the minted token and record its `resources.core.limit` as the token's own limit. This value is used in the wiring proof below. curl `-D` header dumps go only to 0600 files in `${RUNNER_TEMP}/fr-s2/` and are shredded; they are never printed. **Scope check:** the response `repositories[].full_name` must be exactly `["jikig-ai/mu1-fixture"]` and `permissions` exactly `{"contents":"read","metadata":"read"}`, else `FR_S2 mint=scope_mismatch` and exit 1. The token file stays, so the always() step still revokes.
 4. **Controls, run per shape (SpecFlow P0-5).** Every shape runs four controls before its measurement:
    - (i) `target=fork`, anonymous, against the fork's own path: must succeed.
    - (ii) `target=parent_reachable`, with the token, against a SHA reachable from the parent's default branch: must succeed.
    - (ii-w) **token-wiring proof, needed because (ii) cannot fail on a public parent** (an anonymous read succeeds too, so a dropped token would pass silently and `no_token_delta` would be indistinguishable from dead wiring):
-     - REST and tarball token legs must return `x-ratelimit-limit` other than `60` (the anonymous limit). Only that numeric header value is printed, as `wiring=ok|unproven`.
+     - REST and tarball token legs must return an `x-ratelimit-limit` EQUAL to the minted token's own limit, recorded from `GET /rate_limit` at mint (5,000 minimum per GitHub's rate-limit docs). Anon REST legs must return exactly `60`. Only `wiring=ok|unproven` is printed. A plain "not 60" check is not enough, because the job token's 1000 would pass it (security review P1).
      - `upload_pack`: the same `GIT_CONFIG_*` code path with a deliberately invalid extraheader must yield the `auth` class. Whether GitHub rejects bad credentials on a public repo's smart-HTTP is UNVERIFIED and is measured in work Phase 0.1 against the real endpoint with a junk value (no secret). If GitHub does not reject them, the `upload_pack` shape is reported on its own line as `FR_S2 shape=upload_pack verdict=inconclusive wiring=unproven` and is EXCLUDED from the run-verdict reduction. Otherwise every run would exit 1 and P1 could never yield a result (simplicity review G1).
    - (iii) `target=nonexistent`, a fixed synthetic SHA: must be denied.
    - (iv) `target=out_of_network`, a fixed SHA from an unrelated public repo: must be denied. This proves the shape tests network membership, not mere existence.
@@ -195,8 +239,8 @@ environment secrets. Stages (each prints only fixed vocabulary):
    - `codeload`:
      - token leg: `GET api.github.com/repos/jikig-ai/mu1-fixture/tarball/<sha>` without redirect-follow. Record the code (302 counts as reachable). The `Location` is never printed, because for a private repo it carries `?token=`.
      - anon leg: `GET https://codeload.github.com/jikig-ai/mu1-fixture/tar.gz/<sha>` with `-o` to a temp file.
-     - `bc_curl` refuses `-L`.
-   - `upload_pack`: `git -c protocol.version=2 fetch --no-tags --depth=1 https://github.com/jikig-ai/mu1-fixture.git <sha>`. It runs in a throwaway `git init --bare` under `mktemp -d` OUTSIDE `$GITHUB_WORKSPACE`, with this environment:
+     - never pass `-L`/`--location`. `bc_curl` refuses the long `--location` and `--verbose` forms (`scripts/lib/bearer-curl.sh`); a static pin forbids the short forms in both scripts.
+   - `upload_pack`: `git -c protocol.version=2 -c http.followRedirects=false fetch --no-tags --depth=1 https://github.com/jikig-ai/mu1-fixture.git <sha>`. `followRedirects=false` means the extraheader can never follow a redirect. The anon leg runs with `GIT_CONFIG_COUNT` unset, and a test asserts this. It runs in a throwaway `git init --bare` under `mktemp -d` OUTSIDE `$GITHUB_WORKSPACE`, with this environment:
      - `HOME=<tmp>`, `GIT_CONFIG_NOSYSTEM=1`, `GIT_TERMINAL_PROMPT=0` and `-c credential.helper=`;
      - token auth only through `GIT_CONFIG_COUNT`, `GIT_CONFIG_KEY_0=http.https://github.com/.extraheader` and `GIT_CONFIG_VALUE_0`;
      - the derived Basic value (`x-access-token:<tok>` base64) is `::add-mask::`ed before use;
@@ -240,7 +284,7 @@ environment secrets. Stages (each prints only fixed vocabulary):
 
 - **Trigger:** `on: workflow_dispatch` only, with no inputs. The dispatching agent records the UTC time just before `gh workflow run`, then polls `gh run list --workflow fr-s2-probe.yml --event workflow_dispatch --json databaseId,createdAt` for the run created after it (at most 30 × 5 s). The concurrency group and the single dispatcher make this unambiguous. The nonce input was cut in plan review: it bought an input, a validator and an injection pin for a lookup that `createdAt` already gives.
 - **Permissions:** `permissions: {}` at the top level. Job `probe` gets `permissions: { contents: read }`, which `actions/checkout` and the job-token fixture metadata reads need. This is a read scope on a public repo, and it amends CTO-F6's `{}` (see `decision-challenges.md` CTO-F6 note).
-- **Job:** `concurrency: { group: fr-s2-probe, cancel-in-progress: false }`. One job `probe` on `ubuntu-24.04`, `timeout-minutes: 10`, `environment: fr-s2-probe`.
+- **Job:** `concurrency: { group: fr-s2-probe, cancel-in-progress: false }`. One job `probe` on `ubuntu-24.04`, `timeout-minutes: 10`, `environment: fr-s2-probe`. The measure step has its own `timeout-minutes: 7` and the revoke step `timeout-minutes: 2`, so the revoke always gets time inside the job budget. The script caps total retry time at 120 s, and when a cumulative 5-minute measurement deadline passes it stops starting new legs and reports the remainder `inconclusive` (security review P1).
 - **Steps:**
   1. Pinned `actions/checkout` with `persist-credentials: false`.
   2. `Run FR-S2 probe`: step-level env `FR_S2_GITHUB_APP_ID`, `FR_S2_MU1_FIXTURE_INSTALLATION_ID` and `FR_S2_GITHUB_APP_PRIVATE_KEY` from `secrets.*`. Runs `bash scripts/fr-s2-probe.sh measure`.
@@ -256,7 +300,7 @@ environment secrets. Stages (each prints only fixed vocabulary):
 **A4. Guards (tests).** The new `plugins/soleur/test/fr-s2-probe.test.sh` covers:
 
 - The probe and bootstrap with PATH-stubbed `curl`, `git`, `openssl`, `gh` and `doppler`, and synthesized fixtures only: scope-mismatch, 401 drift, empty secret, malformed PEM, fixture drift (missing fork, private fork, wrong parent, wrong author, SHA on a parent ref), anon 403 → inconclusive, token_delta, no_token_delta, revoke ok/failed/skipped, the bootstrap nonce-pattern re-run (zero mutating calls on the second run), and no token or PEM byte in stdout/stderr (a canary token value is asserted absent).
-- Structural pins on `.github/workflows/fr-s2-probe.yml`: `on` keys are exactly `{workflow_dispatch}` (PyYAML loads bare `on` as `True`); exactly one job declares `environment: fr-s2-probe`; a single grep: the three `FR_S2_*` names appear in no other file under `.github/` (CTO D3 cut the per-spelling mutation census, because GitHub only decrypts environment secrets into a job declaring the environment, and Guard 1 pins that to exactly one job); top-level `permissions` is `{}` and job `probe` `permissions` is exactly `{contents: read}`; static pins forbid `--filter` and `cat-file -e` in `scripts/fr-s2-probe.sh` and `scripts/fr-s2-fixture-bootstrap.sh`; the Guard 3 static echo/printf scan covers BOTH scripts; no `upload-artifact` or `actions/cache`; the last step has `if: always()` and runs the revoke; every `echo`/`printf` in the workflow and script starts with the fixed `FR_S2` vocabulary or `::add-mask::`.
+- Structural pins on `.github/workflows/fr-s2-probe.yml`: `on` keys are exactly `{workflow_dispatch}` (PyYAML loads bare `on` as `True`); exactly one job declares `environment: fr-s2-probe`; a single grep: the three `FR_S2_*` names appear in no other file under `.github/` (CTO D3 cut the per-spelling mutation census, because GitHub only decrypts environment secrets into a job declaring the environment, and Guard 1 pins that to exactly one job); top-level `permissions` is `{}` and job `probe` `permissions` is exactly `{contents: read}`; no `run:` block contains `${{`, so secrets and the job token arrive only through step-level `env:`; the revoke step's `env:` names no `secrets.*`; every `::add-mask::` is emitted by a top-level `printf` and never inside `$(...)` or a pipe; neither script contains short-form curl `-L`/`-v`; both scripts refuse `RUNNER_DEBUG=1`; one canary scenario runs the REAL `openssl` on a synthesized key, to prove the `-noout` check prints nothing; static pins forbid `--filter` and `cat-file -e` in `scripts/fr-s2-probe.sh` and `scripts/fr-s2-fixture-bootstrap.sh`; the Guard 3 static echo/printf scan covers BOTH scripts; no `upload-artifact` or `actions/cache`; the last step has `if: always()` and runs the revoke; every `echo`/`printf` in the workflow and script starts with the fixed `FR_S2` vocabulary or `::add-mask::`.
 
 One real-git case (CTO D4: only the absence half): it builds a local `file://` parent and fork with an unreachable commit, and asserts that the fork-only proof (full mirror plus `rev-list --all`) reports the SHA absent.
 
@@ -272,7 +316,7 @@ One real-git case (CTO D4: only the absence half): it builds a local `file://` p
   - assert the YAML binder set `toEqual(["fr-s2-probe.yml:probe"])`;
   - for that file, normalize `doc.on` from scalar, list or mapping into one trigger-name list and assert `toEqual(["workflow_dispatch"])`, failing when `on` is absent. The npm `yaml` package keeps the key as the string `"on"`, unlike PyYAML's `True`;
   - floor: `toBeGreaterThan(20)` workflows scanned.
-- **Bash copy:** MOVE it out of `scheduled-egress-injector-watch.test.sh` into `fr-s2-probe.test.sh`, with the same semantics and PyYAML's `True` key (architecture review P2-9: FR-S2 policy does not belong in the watcher's suite). Before removing the block, check `scripts/guard-vacuity-floor.test.sh` `MIN_CASES`/`PROMOTED_FILES` for the watcher suite and lower its floor only by the removed case count. Update the reason text on census line 43.
+- **Bash copy:** MOVE it out of `scheduled-egress-injector-watch.test.sh` into `fr-s2-probe.test.sh`, with the same semantics and PyYAML's `True` key (architecture review P2-9: FR-S2 policy does not belong in the watcher's suite). Verified at deepen time: `scripts/guard-vacuity-floor.test.sh` does not pin the watcher suite (no `MIN_CASES` row; `plugins/soleur/test/` is covered via `COVERED_DIRS`), so no floor edit is needed. Update the reason text on census line 43.
 
 ### Deliverable B — Sentry routing (ADR-031 two-PR rule, PR 2)
 
@@ -361,7 +405,6 @@ on the pushed head, plus `plan_pr` for Sentry green after regeneration.
 
 - `plugins/soleur/test/terraform-target-parity.test.ts`: invert the TR4 test; add a ledger comment line, count unchanged at 600.
 - `plugins/soleur/test/scheduled-egress-injector-watch.test.sh`: REMOVE the bash TR4 block (moved into `fr-s2-probe.test.sh`).
-- `scripts/guard-vacuity-floor.test.sh`: lower the watcher suite's `MIN_CASES` by the moved case count, if it is pinned there.
 - `tests/scripts/argv-bearer-sweep/05-s4-through-guard2-row12.sh`: add an `S4_SCRIPT_MANIFEST` row for `scripts/fr-s2-probe.sh`.
 - `apps/web-platform/infra/sentry/cron-monitor-alerts.tf`
 - `apps/web-platform/infra/sentry/cron-monitors.tf`: prose only.
@@ -707,7 +750,7 @@ copywriter C4 only for PR-3e).
 | `scripts/fr-s2-fixture-bootstrap.sh` | ask 2 ("one named Jikigai test repo + fork", "dedicated dev-App-only credential") | asked |
 | `plugins/soleur/test/fr-s2-probe.test.sh` | — | inferred — justification: the enforcement contract for asks 1-2 (Guards 2-4); without it the L9 rules are prose |
 | `terraform-target-parity.test.ts` TR4 rewrite + bash TR4 move out of `scheduled-egress-injector-watch.test.sh` | — | inferred — justification: both suites currently assert zero workflows reference `fr-s2-probe` and would red on ask 1 |
-| `S4_SCRIPT_MANIFEST` row, `guard-vacuity-floor` adjustment | — | inferred — justification: fail-closed registries that red CI when a `bearer-curl.sh` consumer or a moved case is unregistered |
+| `S4_SCRIPT_MANIFEST` row | — | inferred — justification: fail-closed registry that reds CI when a `bearer-curl.sh` consumer is unregistered |
 | `cron-monitor-alerts.tf`, `alert-reference.json` | asks 4-5 | asked |
 | `cron-monitors.tf` prose, `sentry-monitor-iac-parity.test.ts` inversion | — | inferred — justification: the parity test pins the unrouted state and would red on ask 4; the prose would lie |
 | `workflow-consumer-census.tsv`, `suite-durations.tsv`, `suite-shard-legs.tsv` | — | inferred — justification: fail-closed registries for any new suite reading `.github/workflows` |
