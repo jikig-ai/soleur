@@ -5135,7 +5135,7 @@ r2_row p_ifr_9  "ifr.9: Must-PASS: only unrelated keys, not opted in -> rc 0, no
 # HX.ifr-envfile (Guard 1 row 8): ifr.1 asserting against a fresh EMPTY file instead of the loader's
 # $GITHUB_ENV must not pass -- its unrelated-keys clause is what makes "no stem line" non-vacuous.
 _hx_ifr="$(eval "$(declare -f run_loader | sed '1s/^run_loader/_hx_real_run_loader/')"
-  run_loader() { _hx_real_run_loader "$@"; : > "$LOADER_DIR/github_env"; }
+  run_loader() { _hx_real_run_loader "$@"; assert_fixture_dir "$LOADER_DIR"; : > "$LOADER_DIR/github_env"; }
   R2_WHY=""; p_ifr_1 && echo GREEN; echo "$R2_WHY")"
 [[ "$_hx_ifr" != *GREEN* && "$_hx_ifr" == *"withheld the unrelated keys too"* ]] \
   && pass "HX.ifr-envfile: ifr.1 refuses to pass when it reads an empty file instead of the loader's \$GITHUB_ENV" \
@@ -5185,6 +5185,7 @@ body_mutant G2.2e.ifr-allow 'DOPPLER_TOKEN_TF_OPT_IN|DOPPLER_TOKEN_TF)' 'DOPPLER
 # all green. Printed here, by `diff`, so the declaration and the measurement cannot drift: an
 # empty RED set is the fixed state, a set equal to EXPECTED_RED_2A is the 2a state, and anything
 # else is printed as a diff. (The verdict below is unaffected: any failure still exits 1.)
+assert_fixture_dir "$WORK"
 printf '%s\n' "${RED_IDS[@]}" | sort -u | sed '/^$/d' > "$WORK/red-ids.measured"
 printf '%s\n' "${EXPECTED_RED_2A[@]}" | sort -u > "$WORK/red-ids.expected"
 if [[ ! -s "$WORK/red-ids.measured" ]]; then

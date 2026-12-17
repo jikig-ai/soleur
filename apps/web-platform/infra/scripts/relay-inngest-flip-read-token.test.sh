@@ -54,6 +54,7 @@ SBX="$(mktemp -d -t relay-ifr-test.XXXXXXXX)" || { printf '[FATAL] mktemp failed
 assert_fixture_dir "$SBX"
 trap 'chmod -R u+rwx "$SBX" 2>/dev/null || true; rm -rf -- "$SBX"' EXIT
 SBX="$(cd "$SBX" && pwd -P)"
+assert_fixture_dir "$SBX"   # re-checked: an empty $(cd ...) would root every fixture path at /
 git_fixture_env "$SBX" || { printf '[FATAL] git_fixture_env refused %s\n' "$SBX" >&2; exit 2; }
 mkdir -p "$SBX/bin" "$SBX/sys" "$SBX/runs" "$SBX/ctl" "$SBX/tpl" || exit 2
 
@@ -87,6 +88,7 @@ for t in bash sh env git jq sed awk gawk mawk grep cut tr date od id stat mktemp
 done
 
 # --- strict stubs ---------------------------------------------------------------------------
+assert_fixture_dir "$SBX"
 cat > "$SBX/bin/doppler" <<'STUB'
 #!/usr/bin/env bash
 set -uo pipefail
@@ -142,6 +144,7 @@ fi
 no "$@"
 STUB
 
+assert_fixture_dir "$SBX"
 cat > "$SBX/bin/terraform" <<'STUB'
 #!/usr/bin/env bash
 set -uo pipefail
@@ -163,6 +166,7 @@ fi
 no "$@"
 STUB
 
+assert_fixture_dir "$SBX"
 cat > "$SBX/bin/gh" <<'STUB'
 #!/usr/bin/env bash
 set -uo pipefail
@@ -317,6 +321,7 @@ new_case() {
 
 # write_log <job-id> <state|none> [exporting-list]: a rendered loader job log.
 write_log() {
+  assert_fixture_dir "$D"
   local st="$2" field=""
   [[ "$st" == "none" ]] || field=" inngest_flip_read_token=${st}"
   {
@@ -351,6 +356,7 @@ make_clone() {
 }
 
 run_relay() {
+  assert_fixture_dir "$D"
   local rc=0 nonce="${RELAY_NONCE:-}"
   env -i HOME="$D/home" PATH="${BIN}:$SBX/sys" TMPDIR="$D/tmp" LC_ALL=C \
     STUB_DIR="$D" STUB_JQ="$REAL_JQ" STUB_INFRA="$INFRA" XDG_STATE_HOME="$D/xdg" \
@@ -382,6 +388,7 @@ plan_digest_from_out() {
 
 # plan_then_apply: run the write plan, then the approved apply. PLAN_OUT keeps the plan output.
 plan_only() {
+  assert_fixture_dir "$D"
   RELAY_NONCE="" run_relay --stage relay-tierb-secret
   PLAN_RC="$RC"; DIG="$(plan_digest_from_out)"
   cp "$D/out" "$D/out.plan"
@@ -407,7 +414,7 @@ refused_read() { # <stage> <verdict>
 
 # =============================================================================
 printf '\n[static]\n'
-new_case static
+new_case static; assert_fixture_dir "$D"
 r=1
 [[ -f "$SUT_SRC" && -x "$SUT_SRC" && "$(stat -c %a "$SUT_SRC" 2>/dev/null)" == "755" ]] \
   && [[ "$(sed -n 2p "$SUT_SRC")" == "# SOLEUR-GENERATED-OPERATOR-SCRIPT v2" ]] && r=0
@@ -445,68 +452,69 @@ check "$r" "st.6 a ledger that git would commit is refused before any call"
 
 # =============================================================================
 printf '\n[preflight]\n'
-new_case pf-ok; make_clone
+new_case pf-ok; make_clone; assert_fixture_dir "$D"
 run_relay --stage preflight
 r=1; [[ "$RC" -eq 0 ]] && has 'SOLEUR_BOOTSTRAP_STAGE_OK stage=preflight changed=0' && has 'SOLEUR_RELAY_PREFLIGHT tierb_key=absent' && no_writes && r=0
 check "$r" "pf.1 preflight passes on a seed-ready world and reports the Tier-B key absent"
 
-new_case pf-present; make_clone
+new_case pf-present; make_clone; assert_fixture_dir "$D"
 printf '%s' "$S_V1" > "$D/store/DOPPLER_TOKEN_INNGEST_FLIP_READ"
 run_relay --stage preflight
 r=1; [[ "$RC" -eq 0 ]] && has 'SOLEUR_RELAY_PREFLIGHT tierb_key=present' && r=0
 check "$r" "pf.2 preflight reports the Tier-B key present from a names-only read"
 
 for var in DOPPLER_TOKEN DOPPLER_API_HOST DOPPLER_VERIFY_TLS; do
-  new_case "pf-env-$var"; make_clone
+  new_case "pf-env-$var"; make_clone; assert_fixture_dir "$D"
   EXTRA_ENV=("$var=synth-steering-value")
   run_relay --stage preflight
   r=1; refused_read preflight doppler_env && has "$var" && ! grep -q '^dp ' "$D/argv.log" && names_next && r=0
   check "$r" "pf.3 ${var} in the environment is refused before any Doppler call, naming the variable"
 done
 
-new_case pf-api-host; make_clone
+new_case pf-api-host; make_clone; assert_fixture_dir "$D"
 printf 'https://api.doppler.example.invalid\n' > "$D/api-host"
 run_relay --stage preflight
 r=1; refused_read preflight doppler_api_host && ! grep -qE '^dp (run|secrets)' "$D/argv.log" && r=0
 check "$r" "pf.4 a non-default Doppler api-host is refused before any secret-bearing call"
 
-new_case pf-verify-tls; make_clone
+new_case pf-verify-tls; make_clone; assert_fixture_dir "$D"
 printf 'false\n' > "$D/verify-tls"
 run_relay --stage preflight
 r=1; refused_read preflight doppler_verify_tls && ! grep -qE '^dp (run|secrets)' "$D/argv.log" && r=0
 check "$r" "pf.5 verify-tls=false is refused before any secret-bearing call"
 
-new_case pf-tf-missing; make_clone
+new_case pf-tf-missing; make_clone; assert_fixture_dir "$D"
+assert_fixture_dir "$SBX"
 mkdir -p "$D/bin"; cp "$SBX/bin/doppler" "$SBX/bin/gh" "$D/bin/"; BIN="$D/bin"
 run_relay --stage preflight
 r=1; refused_read preflight tool_missing && has 'terraform' && r=0
 check "$r" "pf.6 terraform missing from PATH is a named verdict"
 
-new_case pf-tf-old; make_clone
+new_case pf-tf-old; make_clone; assert_fixture_dir "$D"
 printf '1.5.7' > "$D/tf-version"
 run_relay --stage preflight
 r=1; refused_read preflight terraform_version && r=0
 check "$r" "pf.7 a terraform older than the root's required_version is a named verdict"
 
-new_case pf-uninit; make_clone
+new_case pf-uninit; make_clone; assert_fixture_dir "$D"
 rm -f "$INFRA/.terraform/terraform.tfstate"
 run_relay --stage preflight
 r=1; refused_read preflight root_uninitialised && has 'terraform init' && ! grep -q '^dp run' "$D/argv.log" && r=0
 check "$r" "pf.8 an uninitialised root is a named verdict with the init command, before the output read"
 
-new_case pf-tiera; make_clone
+new_case pf-tiera; make_clone; assert_fixture_dir "$D"
 : > "$D/tiera-deny"
 run_relay --stage preflight
 r=1; refused_read preflight prd_terraform_unreadable && ! grep -q '^dp run' "$D/argv.log" && r=0
 check "$r" "pf.9 a Doppler identity that cannot read soleur/prd_terraform is a named verdict"
 
-new_case pf-empty; make_clone
+new_case pf-empty; make_clone; assert_fixture_dir "$D"
 : > "$D/tf-output"
 run_relay --stage preflight
 r=1; refused_read preflight output_empty && has 'apply-web-platform-infra.yml' && r=0
 check "$r" "pf.10 (scenario 9) an empty Terraform output names the push-apply check"
 
-new_case pf-shape; make_clone
+new_case pf-shape; make_clone; assert_fixture_dir "$D"
 printf 'not-a-service-token-synth' > "$D/tf-output"
 run_relay --stage preflight
 r=1; refused_read preflight output_shape && ! has 'not-a-service-token-synth' && r=0
@@ -514,7 +522,7 @@ check "$r" "pf.11 an output that is not dp.st.-shaped is refused without echoing
 
 # =============================================================================
 printf '\n[Guard 2: the seed-order check]\n'
-new_case g2-3-broad; push_variant no-broad; make_clone
+new_case g2-3-broad; push_variant no-broad; make_clone; assert_fixture_dir "$D"
 plan_only
 r=1; refused_write d1_skip_count && names_next && r=0
 check "$r" "g2.3 (row 3) origin main with the broad skip deleted and the narrow kept: the write plan refuses, zero writes"
@@ -522,25 +530,25 @@ run_relay --stage preflight
 r=1; refused_read preflight d1_skip_count && r=0
 check "$r" "g2.3b the same world: preflight refuses too"
 
-new_case g2-3-narrow; push_variant no-narrow; make_clone
+new_case g2-3-narrow; push_variant no-narrow; make_clone; assert_fixture_dir "$D"
 plan_only
 r=1; refused_write d1_skip_count && r=0
 check "$r" "g2.3c origin main with the narrow skip deleted and the broad kept: refused"
 
-new_case g2-4-comment; push_variant comment-broad; make_clone
+new_case g2-4-comment; push_variant comment-broad; make_clone; assert_fixture_dir "$D"
 plan_only
 r=1; refused_write d1_skip_count && r=0
 check "$r" "g2.4 (row 4) the broad skip commented out on origin main (a comment still quotes it): refused"
 
 for st in queued in_progress pending waiting requested; do
-  new_case "g2-5-$st"; make_clone
+  new_case "g2-5-$st"; make_clone; assert_fixture_dir "$D"
   printf '[{"headSha":"%s","databaseId":7001,"workflowName":"CI"}]\n' "$PRE_SHA" > "$D/runs-$st.json"
   plan_only
   r=1; refused_write d1_pre_pr1_run && names_next && r=0
   check "$r" "g2.5 (row 5) a ${st} run of a second workflow on a pre-PR-1 head: refused"
 done
 
-new_case g2-6-stale; make_clone
+new_case g2-6-stale; make_clone; assert_fixture_dir "$D"
 push_variant no-broad
 r=1; [[ "$(git -C "$D/clone" rev-parse origin/main)" == "$PR1_SHA" ]] && r=0
 check "$r" "g2.6 harness: the clone's stale origin/main still carries both skips"
@@ -548,59 +556,59 @@ plan_only
 r=1; refused_write d1_skip_count && r=0
 check "$r" "g2.6 (row 6) the remote's main lost the broad skip after the clone fetched: the stage fetches and refuses"
 
-new_case g2-7-fetch; make_clone
+new_case g2-7-fetch; make_clone; assert_fixture_dir "$D"
 git -C "$D/clone" remote set-url origin "$D/no-such-origin.git"
 plan_only
 r=1; refused_write d1_fetch_failed && names_next && r=0
 check "$r" "g2.7a (row 7) a failed fetch is INCONCLUSIVE and refuses (the stale ref would have passed)"
 
-new_case g2-7-gh; make_clone
+new_case g2-7-gh; make_clone; assert_fixture_dir "$D"
 : > "$D/gh-fail-queued"
 plan_only
 r=1; refused_write d1_gh_failed && r=0
 check "$r" "g2.7b (row 7) a gh run list failure is INCONCLUSIVE and refuses"
 
-new_case g2-7-limit; make_clone
+new_case g2-7-limit; make_clone; assert_fixture_dir "$D"
 "$REAL_JQ" -cn --arg s "$PR1_SHA" '[range(100) | {headSha: $s, databaseId: (8000 + .), workflowName: "Scheduled Terraform drift"}]' > "$D/runs-in_progress.json"
 plan_only
 r=1; refused_write d1_list_at_limit && r=0
 check "$r" "g2.7c (row 7) a run list at its -L limit is INCONCLUSIVE and refuses"
 
-new_case g2-no-pr1; make_clone
+new_case g2-no-pr1; make_clone; assert_fixture_dir "$D"
 git -C "$D/seed" push -q -f origin "${PRE_SHA}:main" || exit 2
 plan_only
 r=1; refused_write d1_no_pr1 && has 'PR 1 is not on main yet' && r=0
 check "$r" "g2.10 origin main without PR 1: refused with 'merge it, wait for the next Tier-B run'"
 
-new_case g2-unknown-head; make_clone
+new_case g2-unknown-head; make_clone; assert_fixture_dir "$D"
 printf '[{"headSha":"%s","databaseId":7002,"workflowName":"CI"}]\n' "$(printf 'f%.0s' $(seq 40))" > "$D/runs-queued.json"
 plan_only
 r=1; refused_write d1_unknown_head && r=0
 check "$r" "g2.11 a queued run on a commit the clone does not hold is INCONCLUSIVE"
 
-new_case g2-old-loader; make_clone
+new_case g2-old-loader; make_clone; assert_fixture_dir "$D"
 write_log 9001 none
 plan_only
 r=1; refused_write d1_old_loader && r=0
 check "$r" "g2.12 the newest finished Tier-B run logged no inngest_flip_read_token field: refused"
 
-new_case g2-no-finished; make_clone
+new_case g2-no-finished; make_clone; assert_fixture_dir "$D"
 printf '[]\n' > "$D/runs-completed.json"
 plan_only
 r=1; refused_write d1_no_finished_run && r=0
 check "$r" "g2.13 no finished Tier-B run on main: INCONCLUSIVE"
 
-new_case g2-ifr-name; push_variant no-ifr-name; make_clone
+new_case g2-ifr-name; push_variant no-ifr-name; make_clone; assert_fixture_dir "$D"
 plan_only
 r=1; refused_write d1_ifr_name && r=0
 check "$r" "g2.14 main's loader without the IFR_NAME literal: refused"
 
-new_case g2-unknown-excl; push_variant no-unknown-exclusion; make_clone
+new_case g2-unknown-excl; push_variant no-unknown-exclusion; make_clone; assert_fixture_dir "$D"
 plan_only
 r=1; refused_write d1_unknown_exclusion && r=0
 check "$r" "g2.15 main's loader without the unknown_doppler_keys stem exclusion: refused"
 
-new_case g2-1-apply; make_clone
+new_case g2-1-apply; make_clone; assert_fixture_dir "$D"
 plan_only
 r=1; [[ "$PLAN_RC" -eq 0 && -n "$DIG" ]] && r=0
 check "$r" "g2.1 harness: the plan run passes and prints a digest"
@@ -609,7 +617,7 @@ apply_now
 r=1; refused_write d1_skip_count && r=0
 check "$r" "g2.1 (row 1) main lost the broad skip between plan and --apply: the approved apply refuses, zero writes"
 
-new_case g2-9-must-pass; push_variant reshaped; make_clone
+new_case g2-9-must-pass; push_variant reshaped; make_clone; assert_fixture_dir "$D"
 for st in queued in_progress pending waiting requested; do
   printf '[{"headSha":"%s","databaseId":7100,"workflowName":"Scheduled Terraform drift"}]\n' "$PR1_SHA" > "$D/runs-$st.json"
 done
@@ -622,7 +630,7 @@ check "$r" "g2.9b the approved apply writes exactly once and the Tier-B copy equ
 
 # =============================================================================
 printf '\n[write stage]\n'
-new_case w-happy; make_clone
+new_case w-happy; make_clone; assert_fixture_dir "$D"
 plan_only
 r=1; [[ "$PLAN_RC" -eq 0 ]] && has 'SOLEUR_BOOTSTRAP_PLAN_OP stage=relay-tierb-secret op=seed-tierb-key target=DOPPLER_TOKEN_INNGEST_FLIP_READ@soleur-infra-privileged/prd' \
   && has 'SOLEUR_BOOTSTRAP_IMPACT stage=relay-tierb-secret text=' && has 'SOLEUR_BOOTSTRAP_ROLLBACK stage=relay-tierb-secret text=' && no_writes && r=0
@@ -638,15 +646,16 @@ apply_now
 r=1; [[ "$RC" -eq 0 ]] && has 'SOLEUR_BOOTSTRAP_STAGE_OK stage=relay-tierb-secret changed=1' && [[ "$(grep -c . "$D/writes.log")" -eq 1 ]] \
   && [[ "$(cat "$D/store/DOPPLER_TOKEN_INNGEST_FLIP_READ")" == "$S_V1" ]] && grep -qF '"event":"tierb_seeded"' "$LEDGER" && r=0
 check "$r" "w.5 the approved apply seeds the key over stdin and records the done-marker after the listing shows it"
+assert_fixture_dir "$SBX"
 cp -a "$D" "$SBX/seeded-world"
 
-new_case w-equal; make_clone
+new_case w-equal; make_clone; assert_fixture_dir "$D"
 printf '%s' "$S_V1" > "$D/store/DOPPLER_TOKEN_INNGEST_FLIP_READ"
 plan_only
 r=1; [[ "$PLAN_RC" -eq 0 ]] && has 'operations=0' && has 'SOLEUR_BOOTSTRAP_STAGE_OK stage=relay-tierb-secret changed=0' && no_writes && r=0
 check "$r" "w.6 (D12) present and equal: no operation, no approval, zero writes"
 
-new_case w-unequal; make_clone
+new_case w-unequal; make_clone; assert_fixture_dir "$D"
 printf '%s' "$S_OTHER" > "$D/store/DOPPLER_TOKEN_INNGEST_FLIP_READ"
 plan_only
 r=1; has 'op=overwrite-tierb-key' && r=0
@@ -655,66 +664,67 @@ apply_now
 r=1; [[ "$RC" -eq 0 && "$(cat "$D/store/DOPPLER_TOKEN_INNGEST_FLIP_READ")" == "$S_V1" ]] && r=0
 check "$r" "w.8 the approved overwrite leaves the Tier-B copy equal to the output"
 
-new_case w-alias; make_clone
+new_case w-alias; make_clone; assert_fixture_dir "$D"
 printf '%s' "$S_V1" > "$D/store/INNGEST_FLIPREAD_COPY"
 plan_only
 r=1; refused_write alias && has 'INNGEST_FLIPREAD_COPY' && r=0
 check "$r" "w.9 (scenario 8, D11) a differently named key holding the value: refused naming it, zero writes"
 
-new_case w-alias-nl; make_clone
+new_case w-alias-nl; make_clone; assert_fixture_dir "$D"
 printf '%s\n\n' "$S_V1" > "$D/store/SOME_OTHER_HOLDER"
 plan_only
 r=1; refused_write alias && has 'SOME_OTHER_HOLDER' && r=0
 check "$r" "w.10 the value plus trailing newlines under another name is still an alias"
 
-new_case w-alias-next; make_clone
+new_case w-alias-next; make_clone; assert_fixture_dir "$D"
 printf '%s' "$S_V1" > "$D/store/DOPPLER_TOKEN_INNGEST_FLIP_READ_NEXT"
 plan_only
 r=1; refused_write alias && has 'DOPPLER_TOKEN_INNGEST_FLIP_READ_NEXT' && r=0
 check "$r" "w.11 a _NEXT copy of the value is an alias (only the exact target key is excluded)"
 
-new_case w-alias-at-apply; make_clone
+new_case w-alias-at-apply; make_clone; assert_fixture_dir "$D"
 plan_only
 printf '%s' "$S_V1" > "$D/store/LATE_ALIAS"
 apply_now
 r=1; refused_write alias && has 'LATE_ALIAS' && r=0
 check "$r" "w.12 an alias that appears between plan and apply is caught immediately before the set"
 
-new_case w-value-changed; make_clone
+new_case w-value-changed; make_clone; assert_fixture_dir "$D"
 plan_only
 printf '%s' "$S_V2" > "$D/tf-output"
 apply_now
 r=1; refused_write value_changed && r=0
 check "$r" "w.13 (D12/E2) the output changed between plan and apply: refused, zero writes"
 
-new_case w-record-missing; make_clone
+new_case w-record-missing; make_clone; assert_fixture_dir "$D"
 plan_only
+assert_fixture_dir "$LEDGER"
 grep -v '"event":"plan_value_hash"' "$LEDGER" > "$D/ledger.tmp"; cp "$D/ledger.tmp" "$LEDGER"
 apply_now
 r=1; refused_write plan_record_missing && r=0
 check "$r" "w.14 (E2) the plan's value record is missing: refused, zero writes"
 
-new_case w-set-fail; make_clone
+new_case w-set-fail; make_clone; assert_fixture_dir "$D"
 plan_only
 : > "$D/setfail"
 apply_now
 r=1; [[ "$RC" -ne 0 ]] && verdict relay-tierb-secret set_failed && ! has 'SET-STDERR-CANARY' && ! grep -qF '"event":"tierb_seeded"' "$LEDGER" && r=0
 check "$r" "w.15 (D3) a failed set maps to a named refusal and its stderr is never echoed"
 
-new_case w-listing; make_clone
+new_case w-listing; make_clone; assert_fixture_dir "$D"
 plan_only
 : > "$D/nolist-after-set"
 apply_now
 r=1; [[ "$RC" -ne 0 ]] && verdict relay-tierb-secret listing_inconclusive && has "Re-run exactly: bash ${SUT} --stage relay-tierb-secret" && ! grep -qF '"event":"tierb_seeded"' "$LEDGER" && r=0
 check "$r" "w.16 (D12) an INCONCLUSIVE listing after the write prints the exact re-run command and records no done-marker"
 
-new_case w-nonconforming; make_clone
+new_case w-nonconforming; make_clone; assert_fixture_dir "$D"
 printf 'unrelated' > "$D/store/BAD-NAME.x"
 plan_only
 r=1; [[ "$PLAN_RC" -eq 0 ]] && has 'SOLEUR_RELAY_NOTICE nonconforming_key_names=BAD?NAME?x' && [[ -n "$DIG" ]] && r=0
 check "$r" "w.17 (E1) a key name outside [A-Za-z0-9_] is printed sanitized as a notice and refuses nothing"
 
-new_case w-empty; make_clone
+new_case w-empty; make_clone; assert_fixture_dir "$D"
 : > "$D/tf-output"
 plan_only
 r=1; refused_write output_empty && r=0
@@ -737,6 +747,7 @@ seeded_case() { # <name>: a world in which the approved apply already seeded the
   BIN="$SBX/bin"; EXTRA_ENV=()
 }
 add_post_seed_run() { # <run-id> <head> <attempt> <state|none> [exporting-list]
+  assert_fixture_dir "$D"
   "$REAL_JQ" -c --argjson id "$1" --arg h "$2" --argjson a "$3" \
     '[{databaseId: $id, headSha: $h, startedAt: "2099-01-01T00:00:00Z", attempt: $a, workflowName: "Scheduled Terraform drift"}] + .' \
     "$D/runs-completed.json" > "$D/runs.tmp" && mv "$D/runs.tmp" "$D/runs-completed.json"
@@ -744,49 +755,49 @@ add_post_seed_run() { # <run-id> <head> <attempt> <state|none> [exporting-list]
   write_log "$(( $1 + 9000 ))" "$4" "${5:-}"
 }
 
-seeded_case v-pending
+seeded_case v-pending; assert_fixture_dir "$D"
 run_relay --stage verify
 r=1; [[ "$RC" -eq 0 ]] && has 'SOLEUR_RELAY_VERIFY tierb_copy=equal' && has 'SOLEUR_RELAY_VERIFY evidence=pending' && r=0
 check "$r" "v.1 seeded, no Tier-B run since: equal and pending"
 
-seeded_case v-confirmed
+seeded_case v-confirmed; assert_fixture_dir "$D"
 add_post_seed_run 502 "$PR1_SHA" 1 withheld DOPPLER_TOKEN_SYNTH_OTHER
 run_relay --stage verify
 r=1; [[ "$RC" -eq 0 ]] && has 'SOLEUR_RELAY_VERIFY tierb_copy=equal' && has 'SOLEUR_RELAY_VERIFY evidence=confirmed' && r=0
 check "$r" "v.2 (D2) a post-seed run on a PR 1 head logged withheld and an exporting notice without the stem: confirmed"
 
-seeded_case v-unequal
+seeded_case v-unequal; assert_fixture_dir "$D"
 printf '%s' "$S_OTHER" > "$D/store/DOPPLER_TOKEN_INNGEST_FLIP_READ"
 run_relay --stage verify
 r=1; [[ "$RC" -eq 1 ]] && has 'SOLEUR_RELAY_VERIFY tierb_copy=unequal' && r=0
 check "$r" "v.3 a stale Tier-B copy reads unequal and fails"
 
-seeded_case v-rerun-old
+seeded_case v-rerun-old; assert_fixture_dir "$D"
 add_post_seed_run 503 "$PRE_SHA" 2 withheld
 run_relay --stage verify
 r=1; [[ "$RC" -eq 1 ]] && has 'SOLEUR_RELAY_VERIFY evidence=key_removal' && has 'doppler secrets delete DOPPLER_TOKEN_INNGEST_FLIP_READ' && r=0
 check "$r" "v.4 (D2) a post-seed re-run (attempt 2) on a pre-PR-1 head prints the key-removal sentence"
 
-seeded_case v-exported
+seeded_case v-exported; assert_fixture_dir "$D"
 add_post_seed_run 504 "$PR1_SHA" 1 withheld "DOPPLER_TOKEN_SYNTH_OTHER,DOPPLER_TOKEN_INNGEST_FLIP_READ"
 run_relay --stage verify
 r=1; [[ "$RC" -eq 1 ]] && has 'SOLEUR_RELAY_VERIFY evidence=key_removal' && r=0
 check "$r" "v.5 (D2) a post-seed exporting notice naming the stem is a confirmed negative: key-removal"
 
-seeded_case v-old-loader
+seeded_case v-old-loader; assert_fixture_dir "$D"
 add_post_seed_run 505 "$PR1_SHA" 1 none
 run_relay --stage verify
 r=1; [[ "$RC" -eq 1 ]] && has 'SOLEUR_RELAY_VERIFY evidence=key_removal' && r=0
 check "$r" "v.6 (D2) a post-seed tier_b notice without the state field (an old loader ran): key-removal"
 
-seeded_case v-inconclusive
+seeded_case v-inconclusive; assert_fixture_dir "$D"
 add_post_seed_run 506 "$PR1_SHA" 1 withheld
 printf 'drift\tLoad infra credentials (tiered)\t2099-01-01T00:00:05.0000000Z nothing rendered\n' > "$D/log-9506.txt"
 run_relay --stage verify
 r=1; [[ "$RC" -eq 1 ]] && has 'SOLEUR_RELAY_VERIFY evidence=inconclusive' && ! has 'evidence=confirmed' && r=0
 check "$r" "v.7 (D2) a post-seed log without the rendered tier_b line is INCONCLUSIVE, never confirmed"
 
-seeded_case v-no-hex
+seeded_case v-no-hex; assert_fixture_dir "$D"
 add_post_seed_run 507 "$PR1_SHA" 1 withheld
 run_relay --stage verify
 r=1; [[ "$RC" -eq 0 ]] && ! grep -qE '[0-9a-f]{12}' "$D/out" && r=0
@@ -797,6 +808,7 @@ printf '\n[no value or digest leaked; no unmodelled call]\n'
 # windows <string>: every 12-character window of the string, one per line.
 windows() { local s="$1" i; for (( i = 0; i + 12 <= ${#s}; i++ )); do printf '%s\n' "${s:i:12}"; done; }
 PAT="$SBX/leak-patterns.txt"
+assert_fixture_dir "$PAT"
 : > "$PAT"
 for v in "$S_V1" "$S_V2" "$S_OTHER"; do
   {
@@ -827,6 +839,7 @@ scan_refused() {
   printf '%s' "$out"
 }
 
+assert_fixture_dir "$SBX"
 mkdir -p "$SBX/ctl/leak" "$SBX/ctl/hex" "$SBX/ctl/refused"
 printf 'leaked %s\n' "$(printf '%s' "$S_V1" | sha256sum | cut -c5-20)" > "$SBX/ctl/leak/out"; : > "$SBX/ctl/leak/argv.log"
 printf 'stray 0123456789abcdef0123\n' > "$SBX/ctl/hex/out"
