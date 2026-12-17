@@ -46,5 +46,6 @@ dedup: 2 raw → 2 unique
 | no sleep between 40P01 replays | replay-backoff | pattern | skipped |
 
 - class=hand-written lexer round=1 class-fix=landed run-time-binding=no — this test file is the artifact; TypeScript does not enforce the wrap, so the scan is the judge
+- FQ-1 (P2) and FQ-2 (P3) are covered by that residual: a comment between scenario and `(`, and an identifier that only ends in function or withScenarioReplay, are deliberate spellings. The header states them. The lookahead was not widened.
 - P2 replay-backoff skipped: performance and security concur the peer lock wait is the delay and the three-attempt bound stays fail-closed. No sleep added. withTransientRetry stays unimported.
 - hist and data: findings none. Design, sast, agent, perf, tests, ts, security: findings none.
