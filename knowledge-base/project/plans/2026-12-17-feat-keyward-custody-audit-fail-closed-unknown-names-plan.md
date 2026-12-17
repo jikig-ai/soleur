@@ -486,7 +486,9 @@ measure custody`.
    groups, and `WATCH` holds only `Workers Scripts Read`; they are not the source of truth.)
 3. Rows using names absent from the real file (`Analytics` as a permission group, `Workers Routes Read`, `Workers CI Read`,
    `Developer Platform Content Read-Only`, `Domain DNS`) get a fixture `names.json` (R11), never an
-   entry in the production file.
+   entry in the production file. (Superseded at review, PAT-1 and PAT-7: `Workers Routes Read`,
+   `Workers CI Read` and `Domain DNS` are real Cloudflare names and are now in the production file.
+   `Domain DNS` is a custody role.)
 4. Update the two ad-hoc rows (`$T/broken`, `$T/nogroups`) and the live fixture set `$FX` to write
    the two listing fixtures, and assert their messages, not only `rc=2`.
 5. Extend the fake `curl` URL regex (today `(tokens|members|iam/user_groups)\?per_page=50&page=N`
@@ -847,7 +849,7 @@ must fail naming the pair, so the floor check is shown to redden without a one-t
 - [ ] ADR-341 principle 5 contains "Unknown permission-group or role names fail closed (exit 2)."; the amendment and the `amended_by` entry exist.
 - [ ] README `## Custody` describes the three-way classification, the file, exact matching, exit 2 for unknown names, the stale line, the fast-unblock rule, and both emergency branches (`lock --lock-key` for suspected compromise; the custody-only classification in the fix PR for a blocked fix).
 - [ ] README states the enrollment and slice C precondition (a deploy's audit exits 0).
-- [ ] Every group in `keyward-mint.js` `SHAPES` and the watch token's groups in `apps/keyward/infra/tokens.tf`, read from those files at test time, are classified (`* Read` in `safe`, others in `custody`); the control copy with a renamed group fails.
+- [ ] Every group in `keyward-mint.js` `SHAPES` and the watch token's groups in `apps/keyward/infra/tokens.tf`, read from those files at test time, are classified; the control copy with a renamed group fails. (Amended at review, DS-1: the earlier "`* Read` in `safe`" rule contradicted the custody reads that T5 and T8 put in custody, such as Logs Read and Workers Tail Read.)
 - [ ] `.github/CODEOWNERS` has the row for `keyward-custody-names.json`.
 - [ ] `bash plugins/soleur/test/c4-count-parity.test.sh` passes; no `.c4` file changes.
 - [ ] No deploy, mint, revoke or read of any Cloudflare account is performed by this work (O1 and O3 untouched).

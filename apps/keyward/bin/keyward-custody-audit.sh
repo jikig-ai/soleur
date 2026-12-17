@@ -36,8 +36,13 @@
 # A permission group or role without a name means the audit cannot measure
 # (exit 2), never "nothing to classify". So does a missing list: a token or user
 # group without a `policies` array, a policy without a `permission_groups`
-# array, or a member with neither `roles` nor `policies` (either one, when
-# present, must be an array).
+# array, or a member without a `roles` array (an empty one is fine; `policies`,
+# when present, must be an array).
+#
+# Cloudflare's iam/permission_groups listing and member policies carry role-style
+# names ("Load Balancer", "Administrator Read Only"), so every roles name is also
+# classified in permission_groups with the same class (a CI check holds the two
+# in step), and a roles name is never reported stale there.
 #
 # Env: CF_AUDIT_TOKEN (needs Account API Tokens:Read, Account Settings:Read and
 #      read access to account members and user groups; keyward-admin passes the
@@ -173,19 +178,21 @@ fetch_one() {
     printf '%s\n' "$out"
     return
   fi
+  # As in fetch_all: a CA override or a key log would expose the session.
   unset CURL_CA_BUNDLE SSL_CERT_FILE SSL_CERT_DIR SSLKEYLOGFILE
   body="$(curl --disable --noproxy '*' --proto '=https' -sS --fail-with-body --max-time 30 \
     -H @<(printf 'Authorization: Bearer %s\n' "$CF_AUDIT_TOKEN") \
     "https://api.cloudflare.com/client/v4/accounts/${CF_ACCOUNT_ID}/${what}")" \
     || die "GET ${what} failed: $(printf '%s' "${body:-}" | jq -c '.errors? // .' 2>/dev/null | head -c 300)"
-  jq -e '.success == true and (.result | type == "array")' >/dev/null 2>&1 <<<"$body" || die "GET ${what}: unexpected response"
+  # jq's own error (a body that is not JSON) stays on stderr, as in fetch_all.
+  jq -e '.success == true and (.result | type == "array")' >/dev/null <<<"$body" || die "GET ${what}: unexpected response"
   # A result_info, when present, must describe this one answer as the whole listing.
   jq -e '(.result | length) as $n | (.result_info // {}) as $ri
     | ($ri | type) == "object"
       and (($ri | has("total_pages") | not) or $ri.total_pages == 1)
       and (($ri | has("page") | not) or $ri.page == 1)
       and (($ri | has("total_count") | not) or $ri.total_count == $n)
-      and (($ri | has("count") | not) or $ri.count == $n)' >/dev/null 2>&1 <<<"$body" \
+      and (($ri | has("count") | not) or $ri.count == $n)' >/dev/null <<<"$body" \
     || die "GET ${what}: result_info says this answer is not the whole listing (seen: $(jq -c '{result_info, results: (.result | length)}' <<<"$body" 2>/dev/null | head -c 300))"
   out="$(jq -ec '.result' <<<"$body")" || die "GET ${what}: could not read the result"
   printf '%s\n' "$out"
@@ -218,7 +225,8 @@ failed=()
 tpg="$(read_listing tokens/permission_groups token_permission_groups fetch_one)" || { failed+=(tokens/permission_groups); tpg='[]'; }
 ipg="$(read_listing iam/permission_groups iam_permission_groups fetch_all)" || { failed+=(iam/permission_groups); ipg='[]'; }
 # shellcheck disable=SC2016  # jq program, not shell expansions
-failed_json="$(jq -nc '$ARGS.positional' --args "${failed[@]}")" || die "could not record the listing failures"
+# The ${a[@]+...} form keeps an empty array from reading as unbound under set -u (bash < 4.4).
+failed_json="$(jq -nc '$ARGS.positional' --args ${failed[@]+"${failed[@]}"})" || die "could not record the listing failures"
 
 # Every decision is made in jq and only finished lines come out, so no field
 # (empty, or carrying a tab) can shift a column. jq errors exit 2. The pass is
@@ -235,9 +243,12 @@ report="$(printf '%s\n%s\n%s\n%s\n%s\n%s\n' "$tokens" "$members" "$groups" "$tpg
   # A list the audit reads must be there: absent or renamed is "cannot measure".
   def list($k; $where): if (.[$k] | type) == "array" then .[$k]
     else error("could not measure: \($where) has no \($k) array") end;
-  # Every permission-group name a policy list carries, deny policies included.
+  # Every permission-group name a policy list carries, deny policies included. A policy is
+  # deny only when every field present among effect and access says deny: none, or a
+  # conflicting pair, reads as allow (which can only flag more).
   def pgs($where): [ list("policies"; $where)[]
-    | (((.access // .effect // "allow") | low) == "deny") as $deny
+    | ([.effect, .access | select(. != null) | low]) as $f
+    | (($f | length) > 0 and all($f[]; . == "deny")) as $deny
     | list("permission_groups"; "a policy of \($where)")[] | {name: named($where), deny: $deny} ];
   .[0] as $tokens | .[1] as $members | .[2] as $groups | .[3] as $tpg | .[4] as $ipg | .[5] as $N
   | ($allow | split(" ") | map(select(length > 0))) as $allowed
@@ -247,11 +258,10 @@ report="$(printf '%s\n%s\n%s\n%s\n%s\n%s\n' "$tokens" "$members" "$groups" "$tpg
          allowed: ($id != "" and any($allowed[]; . == $id)), pg: pgs("token \($id)"), roles: []} ] as $T
   | [ $members[] | ((.id // "") | tostring) as $id | ((.user.email // .email // "") | tostring) as $em
       | select(((.status // "") | low) as $s | $s != "rejected" and $s != "removed")
-      | if has("roles") or has("policies") then .
-        else error("could not measure: member \($id) has neither roles nor policies") end
       | {kind: "member", id: $id, em: $em,
          allowed: (($id != "" and any($C[]; . == ($id | ascii_downcase))) or ($em != "" and any($C[]; . == ($em | ascii_downcase)))),
-         roles: [ if has("roles") then list("roles"; "member \($id)")[] | named("member \($id) role") else empty end ],
+         # A member without a roles array cannot be measured, even beside policies.
+         roles: [ list("roles"; "member \($id)")[] | named("member \($id) role") ],
          pg: (if has("policies") then pgs("member \($id)") else [] end)} ] as $M
   | [ $groups[] | ((.id // "") | tostring) as $id
       | {kind: "group", id: $id, name: ((.name // "") | tostring), allowed: false, pg: pgs("user group \($id)"), roles: []} ] as $G
@@ -276,18 +286,22 @@ report="$(printf '%s\n%s\n%s\n%s\n%s\n%s\n' "$tokens" "$members" "$groups" "$tpg
         else error("could not measure: allowed token \($a) carries no permission group classified custody (misclassified in keyward-custody-names.json, or names not parsed)") end)) as $_
       | [ $T[] | select(.st != "disabled" and .st != "expired")
           | grants as $g
-          | if .allowed then "ok   token \(.id) (\(.name | tojson)): allowed holder"
-            elif ($g | length) > 0 then "FLAG token \(.id) (\(.name | tojson)): \($g | join(", "))"
+          # Ids, emails and names are rendered with tojson: a newline in one cannot forge a line.
+          | if .allowed then "ok   token \(.id | tojson) (\(.name | tojson)): allowed holder"
+            elif ($g | length) > 0 then "FLAG token \(.id | tojson) (\(.name | tojson)): \($g | join(", "))"
             else empty end ] as $tl
       | [ $M[] | ((grants + [ .roles[] | select(. as $n | $rlC | has($n)) ]) | unique) as $why
-          | if .allowed then "ok   member \(.id): named custodian"
-            elif ($why | length) > 0 then "FLAG member \(.id) (\(.em)): \($why | join(", "))"
+          | if .allowed then "ok   member \(.id | tojson): named custodian"
+            elif ($why | length) > 0 then "FLAG member \(.id | tojson) (\(.em | tojson)): \($why | join(", "))"
             else empty end ] as $ml
-      | [ $G[] | grants as $g | select(($g | length) > 0) | "FLAG group \(.id) (\(.name | tojson)): \($g | join(", "))" ] as $gl
+      | [ $G[] | grants as $g | select(($g | length) > 0) | "FLAG group \(.id | tojson) (\(.name | tojson)): \($g | join(", "))" ] as $gl
       | ($tl + $ml + $gl) as $lines
       | ([$lines[] | select(startswith("FLAG "))] | length) as $flags
-      # Stale: classified permission-group names that no listing and no holder carries.
-      | (([$pgC, $pgS | keys[]] | unique) - ([$seen[] | select(.ns == "permission_groups") | .name] | unique)) as $stale
+      # Stale: classified permission-group names that no listing and no holder carries. A roles
+      # name is classified in permission_groups too, for role-style policy names, and is not
+      # expected in a listing: it is never stale there.
+      | (([$pgC, $pgS | keys[]] | unique) - ([$seen[] | select(.ns == "permission_groups") | .name] | unique)
+          - ([$rlC, $rlS | keys[]] | unique)) as $stale
       | {verdict: (if $flags > 0 then "flag" else "clean" end), lines: $lines, flags: $flags, stale: $stale,
          n_tokens: ($tokens | length), n_members: ($members | length), n_groups: ($groups | length)}
     end
@@ -299,16 +313,17 @@ case "$v" in
     out="$(jq -er '.lines[], (if (.stale | length) > 0 then "stale permission_groups: \(.stale | tojson)" else empty end),
       "scanned tokens=\(.n_tokens) members=\(.n_members) user_groups=\(.n_groups) flags=\(.flags) stale=\(.stale | length)"' <<<"$report")" \
       || die "could not render the report"
-    printf '%s\n' "$out"
+    # A failed write (closed or full stdout) is could-not-measure, never errexit's 1 ("flagged").
+    printf '%s\n' "$out" || die "could not write the report"
     ;;
   *)
     msg="$(jq -er '(.failed[] | "custody-audit: partial report (listing \(.) unreadable: see the custody-audit line above)"),
-      (if (.failed | length) > 0 then "custody-audit: a refusal there (error 9109, or HTTP 403) means the deploy token lacks a read group: that is a keyward-mint.js deploy-group change with the keyward-browser.sha256 re-pin, in its own PR (README, Deploy token lifecycle)" else empty end),
+      (if (.failed | length) > 0 then "custody-audit: a refusal there (error 9109, or HTTP 403) means the audit token lacks a read scope: tokens/permission_groups needs Account API Tokens Read and iam/permission_groups needs Account Settings Read. The deploy token minted from the keyward-mint.js SHAPES deploy shape carries both: re-mint it from there (README, Deploy token lifecycle). Any other failure: re-run the audit" else empty end),
       .unknown[],
       (if (.unknown | length) > 0 then "custody-audit: add each name to custody (no research needed), or to safe only with a cited Cloudflare source (ADR-341 amendment 2026-12-17). A name held by a source not marked (allowed) will flag that holder once classified custody (exit 1): narrow it or name the member in custodians first (README, Custody)" else empty end),
       "custody-audit: no holder verdict rendered"' <<<"$report")" \
       || die "could not render the unclassified-name report"
-    printf '%s\n' "$msg" >&2
+    printf '%s\n' "$msg" >&2 || die "could not write the report"
     ;;
 esac
 case "$v" in

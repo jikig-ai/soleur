@@ -80,7 +80,7 @@ apps/cla-evidence/scripts/sentinel-pr.test.sh	24	measured
 apps/cla-evidence/scripts/timestamp.test.sh	56	measured
 apps/cla-evidence/scripts/upload-bypass.test.sh	1154	measured
 apps/cla-evidence/scripts/upload-evidence.test.sh	1514	measured
-apps/keyward/bin/keyward-custody-audit.test.sh	14915	measured
+apps/keyward/bin/keyward-custody-audit.test.sh	26297	measured
 apps/keyward/infra/main-guard3	5565	measured
 apps/web-platform/infra/inngest-luks-sole-copy	24697	measured
 apps/web-platform/scripts/anthropic-key-distinctness.test.sh	449	measured

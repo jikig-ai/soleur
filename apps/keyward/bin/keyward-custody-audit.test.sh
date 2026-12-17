@@ -92,9 +92,19 @@ READER="$(mem m-ro ro@example.test 'Analytics')"
 DEPLOY="$(tok deploy1 active 'Workers Scripts Write' 'Workers Routes Write')"
 WATCH="$(tok watch1 active 'Workers Scripts Read')"
 
+# Instrument: case_ itself decides. One row that must pass (every check branch armed) and two
+# that must fail (a wrong want-rc; a forbidden substring present) move the counters by 1 and 2.
+p0=$pass f0=$fail
+ALSO="scanned " NOT="FLAG " GLOB='*flags=0*' case_ selftest-case-pass 0 "flags=0" "[$DEPLOY,$WATCH]" "[$OWNER,$READER]" "m-owner"
+case_ selftest-case-fail-rc 1 "flags=0" "[$DEPLOY,$WATCH]" "[$OWNER,$READER]" "m-owner" >/dev/null
+NOT="flags=0" case_ selftest-case-fail-not 0 "scanned " "[$DEPLOY,$WATCH]" "[$OWNER,$READER]" "m-owner" >/dev/null
+if [[ $((pass - p0)) -ne 1 || $((fail - f0)) -ne 2 ]]; then printf 'instrument broken: case_ moved pass by %s, fail by %s\n' "$((pass - p0))" "$((fail - f0))"; exit 1; fi
+pass=$p0
+fail=$f0
+
 case_ clean 0 "flags=0" "[$DEPLOY,$WATCH]" "[$OWNER,$READER]" "m-owner"
-case_ custodian-by-email 0 "named custodian" "[$DEPLOY]" "[$OWNER]" "OP@example.test"
-case_ ci-token-workers-edit 1 "FLAG token ci1" "[$DEPLOY,$(tok ci1 active 'Workers Scripts Write')]" "[$OWNER]" "m-owner"
+case_ custodian-by-email 0 'ok   member "m-owner": named custodian' "[$DEPLOY]" "[$OWNER]" "OP@example.test"
+case_ ci-token-workers-edit 1 "FLAG token \"ci1\"" "[$DEPLOY,$(tok ci1 active 'Workers Scripts Write')]" "[$OWNER]" "m-owner"
 case_ token-minter 1 "Account API Tokens Write" "[$DEPLOY,$(tok mint9 active 'Account API Tokens Write')]" "[$OWNER]" "m-owner"
 case_ pages-edit 1 "Pages Write" "[$DEPLOY,$(tok pg1 active 'Pages Write')]" "[$OWNER]" "m-owner"
 case_ dns-edit 1 "DNS Write" "[$DEPLOY,$(tok dns1 active 'DNS Write')]" "[$OWNER]" "m-owner"
@@ -103,19 +113,21 @@ case_ dns-edit 1 "DNS Write" "[$DEPLOY,$(tok dns1 active 'DNS Write')]" "[$OWNER
 # groups: each flags a non-allowed token holder (Guard 3, behavioural row).
 for g in 'Workers Editor' 'Workers Admin' 'Individual Workers Admin' 'Individual Workers Editor' \
   'Workers Namespace Admin' 'Workers Namespace Editor' 'Workers CI Write' 'Workers Tail Read' \
-  'Observability Write' 'Workers Observability Write' 'Logs Write' 'Snippets Write'; do
-  case_ "token-${g// /-}" 1 "FLAG token x1 (\"tok-x1\"): $g" "[$DEPLOY,$(tok x1 active "$g")]" "[$OWNER]" "m-owner"
+  'Observability Write' 'Workers Observability Write' 'Logs Write' 'Snippets Write' \
+  'Workers CI Read' 'AI Gateway Read' 'Observability Read' 'Workers Metadata Read-Only' 'Zero Trust: PII Read' \
+  'Cloudflare Tunnel Read' 'Load Balancer' 'Domain DNS'; do
+  case_ "token-${g// /-}" 1 "FLAG token \"x1\" (\"tok-x1\"): $g" "[$DEPLOY,$(tok x1 active "$g")]" "[$OWNER]" "m-owner"
 done
-for r in 'Developer Platform Admin' 'Developer Platform Editor' 'Workers Editor'; do
-  case_ "member-role-${r// /-}" 1 "FLAG member m-3" "[$DEPLOY]" "[$OWNER,$(mem m-3 three@example.test "$r")]" "m-owner"
+for r in 'Developer Platform Admin' 'Developer Platform Editor' 'Workers Editor' 'Domain DNS' 'Email Security Reporting' 'Turnstile Read'; do
+  case_ "member-role-${r// /-}" 1 "FLAG member \"m-3\"" "[$DEPLOY]" "[$OWNER,$(mem m-3 three@example.test "$r")]" "m-owner"
 done
 NAMES_JSON="$(names_plus roles safe 'Developer Platform Content Read-Only')" \
-  case_ workers-read-groups-not-flagged 0 "flags=0" "[$DEPLOY,$(tok r1 active 'Workers Scripts Read' 'Workers Routes Read' 'Workers CI Read')]" "[$OWNER,$(mem m-4 four@example.test 'Developer Platform Content Read-Only')]" "m-owner"
-case_ watch-token-and-minimal-member-not-flagged 0 "flags=0" "[$DEPLOY,$(tok w2 active 'Workers Scripts Read' 'Pages Read')]" "[$OWNER,$(mem m-min min@example.test 'Minimal Account Access')]" "m-owner"
+  case_ workers-read-groups-not-flagged 0 "flags=0" "[$DEPLOY,$(tok r1 active 'Workers Scripts Read' 'Workers Routes Read')]" "[$OWNER,$(mem m-4 four@example.test 'Developer Platform Content Read-Only')]" "m-owner"
+case_ watch-token-and-minimal-member-not-flagged 0 "flags=0" "[$DEPLOY,$(tok w2 active 'Workers Scripts Read' 'Pages Read' 'Account Settings Read')]" "[$OWNER,$(mem m-min min@example.test 'Minimal Account Access')]" "m-owner"
 case_ disabled-token-ignored 0 "flags=0" "[$DEPLOY,$(tok old1 disabled 'Workers Scripts Write')]" "[$OWNER]" "m-owner"
-ALLOW="deploy1 minter1" case_ allowed-minter 0 "allowed holder" "[$DEPLOY,$(tok minter1 active 'Account API Tokens Write')]" "[$OWNER]" "m-owner"
-case_ uncustodied-admin 1 "FLAG member m-owner" "[$DEPLOY]" "[$OWNER]" ""
-case_ second-admin 1 "FLAG member m-2" "[$DEPLOY]" "[$OWNER,$(mem m-2 two@example.test 'Administrator')]" "m-owner"
+ALLOW="deploy1 minter1" case_ allowed-minter 0 'ok   token "minter1" ("tok-minter1"): allowed holder' "[$DEPLOY,$(tok minter1 active 'Account API Tokens Write')]" "[$OWNER]" "m-owner"
+case_ uncustodied-admin 1 "FLAG member \"m-owner\"" "[$DEPLOY]" "[$OWNER]" ""
+case_ second-admin 1 "FLAG member \"m-2\"" "[$DEPLOY]" "[$OWNER,$(mem m-2 two@example.test 'Administrator')]" "m-owner"
 case_ empty-members-is-blind 2 "members list is empty" "[$DEPLOY]" "[]" "m-owner"
 case_ readonly-member 0 "flags=0" "[$DEPLOY]" "[$OWNER,$READER]" "m-owner"
 
@@ -124,9 +136,9 @@ NAMELESS_PG='{"id":"odd1","name":"odd","status":"active","policies":[{"effect":"
 case_ nameless-permission-group-blind 2 "without a name" "[$DEPLOY,$NAMELESS_PG,$(tok ci9 active 'Workers Scripts Write')]" "[$OWNER]" "m-owner"
 case_ nameless-role-blind 2 "without a name" "[$DEPLOY]" "[$OWNER,{\"id\":\"m-n\",\"status\":\"accepted\",\"user\":{\"email\":\"n@example.test\"},\"roles\":[{\"id\":\"r\"}]}]" "m-owner"
 NAMELESS_TOK='{"id":"ci9","status":"active","policies":[{"effect":"allow","permission_groups":[{"id":"g","name":"Workers Scripts Write"}]}]}'
-case_ nameless-token-flagged 1 "FLAG token ci9" "[$DEPLOY,$NAMELESS_TOK]" "[$OWNER]" "m-owner"
+case_ nameless-token-flagged 1 "FLAG token \"ci9\"" "[$DEPLOY,$NAMELESS_TOK]" "[$OWNER]" "m-owner"
 TAB_TOK='{"id":"ci8","name":"a\tb","status":"active","policies":[{"effect":"allow","permission_groups":[{"id":"g","name":"Workers Scripts Write"}]}]}'
-case_ tab-in-token-name-flagged 1 'FLAG token ci8 ("a\tb")' "[$DEPLOY,$TAB_TOK]" "[$OWNER]" "m-owner"
+case_ tab-in-token-name-flagged 1 'FLAG token "ci8" ("a\tb")' "[$DEPLOY,$TAB_TOK]" "[$OWNER]" "m-owner"
 case_ holder-permission-groups-null-blind 2 "has no permission_groups array" "[$DEPLOY,{\"id\":\"n1\",\"status\":\"active\",\"policies\":[{\"effect\":\"allow\",\"permission_groups\":null}]}]" "[$OWNER]" "m-owner"
 case_ holder-permission-group-null-item-blind 2 "without a name" "[$DEPLOY,{\"id\":\"n2\",\"status\":\"active\",\"policies\":[{\"effect\":\"allow\",\"permission_groups\":[null]}]}]" "[$OWNER]" "m-owner"
 
@@ -136,14 +148,14 @@ ALLOW="deploy1 watch1" ALSO="carries no permission group classified custody" \
   case_ allowed-token-without-custody-blind 2 "allowed token watch1" "[$DEPLOY,$WATCH]" "[$OWNER]" "m-owner"
 
 # --- statuses: only explicit inactive states are skipped -----------------------------
-case_ empty-status-token-flagged 1 "FLAG token ci7" "[$DEPLOY,$(tok ci7 - 'Workers Scripts Write')]" "[$OWNER]" "m-owner"
-case_ empty-status-member-flagged 1 "FLAG member m-3" "[$DEPLOY]" "[$OWNER,$(mem m-3 three@example.test 'Administrator' -)]" "m-owner"
-case_ pending-admin-flagged 1 "FLAG member m-4" "[$DEPLOY]" "[$OWNER,$(mem m-4 four@example.test 'Administrator' pending)]" "m-owner"
+case_ empty-status-token-flagged 1 "FLAG token \"ci7\"" "[$DEPLOY,$(tok ci7 - 'Workers Scripts Write')]" "[$OWNER]" "m-owner"
+case_ empty-status-member-flagged 1 "FLAG member \"m-3\"" "[$DEPLOY]" "[$OWNER,$(mem m-3 three@example.test 'Administrator' -)]" "m-owner"
+case_ pending-admin-flagged 1 "FLAG member \"m-4\"" "[$DEPLOY]" "[$OWNER,$(mem m-4 four@example.test 'Administrator' pending)]" "m-owner"
 case_ rejected-admin-skipped 0 "flags=0" "[$DEPLOY]" "[$OWNER,$(mem m-5 five@example.test 'Administrator' rejected)]" "m-owner"
 
 # --- custodian matching ---------------------------------------------------------------
-case_ empty-email-empty-custodians-flagged 1 "FLAG member m-6" "[$DEPLOY]" "[$(mem m-6 '' 'Administrator')]" $'\n   \n'
-case_ empty-email-with-custodians-flagged 1 "FLAG member m-6" "[$DEPLOY]" "[$OWNER,$(mem m-6 '' 'Administrator')]" $'m-owner\n\n'
+case_ empty-email-empty-custodians-flagged 1 "FLAG member \"m-6\"" "[$DEPLOY]" "[$(mem m-6 '' 'Administrator')]" $'\n   \n'
+case_ empty-email-with-custodians-flagged 1 "FLAG member \"m-6\"" "[$DEPLOY]" "[$OWNER,$(mem m-6 '' 'Administrator')]" $'m-owner\n\n'
 
 # --- names match exactly: a case variant is a different, unknown name (V1) ------------
 case_ case-variant-role-unclassified 2 'unclassified roles name "Super Administrator - all privileges"' "[$DEPLOY]" "[$OWNER,$(mem m-7 seven@example.test 'Super Administrator - all privileges')]" "m-owner"
@@ -152,18 +164,31 @@ case_ prefix-of-custody-name-unclassified 2 'unclassified permission_groups name
 case_ suffixed-custody-name-unclassified 2 'unclassified permission_groups name "Workers Scripts Write (legacy)"' "[$DEPLOY,$(tok p2 active 'Workers Scripts Write (legacy)')]" "[$OWNER]" "m-owner"
 
 # --- member policies (current RBAC) ----------------------------------------------------
-case_ policy-member-administrator 1 "FLAG member m-8" "[$DEPLOY]" "[$OWNER,$(pmem m-8 eight@example.test allow 'Administrator')]" "m-owner"
-case_ policy-member-domain-admin 1 "FLAG member m-9" "[$DEPLOY]" "[$OWNER,$(pmem m-9 nine@example.test allow 'Domain Administrator')]" "m-owner"
-case_ policy-member-workers-write 1 "FLAG member m-10" "[$DEPLOY]" "[$OWNER,$(pmem m-10 ten@example.test allow 'Workers Scripts Write')]" "m-owner"
+case_ policy-member-administrator 1 "FLAG member \"m-8\"" "[$DEPLOY]" "[$OWNER,$(pmem m-8 eight@example.test allow 'Administrator')]" "m-owner"
+case_ policy-member-domain-admin 1 "FLAG member \"m-9\"" "[$DEPLOY]" "[$OWNER,$(pmem m-9 nine@example.test allow 'Domain Administrator')]" "m-owner"
+case_ policy-member-workers-write 1 "FLAG member \"m-10\"" "[$DEPLOY]" "[$OWNER,$(pmem m-10 ten@example.test allow 'Workers Scripts Write')]" "m-owner"
 case_ policy-member-deny-not-flagged 0 "flags=0" "[$DEPLOY]" "[$OWNER,$(pmem m-11 eleven@example.test deny 'Administrator')]" "m-owner"
 DENY_TOK="$(jq -nc '{id:"ci5", name:"deny", status:"active", policies:[{effect:"deny", permission_groups:[{id:"g", name:"Workers Scripts Write"}]}]}')"
 case_ deny-effect-token-not-flagged 0 "flags=0" "[$DEPLOY,$DENY_TOK]" "[$OWNER]" "m-owner"
+# A policy is deny only when every field present says deny: effect allow beside access deny is allow.
+MIXED_TOK="$(jq -nc '{id:"ci15", name:"mixed", status:"active", policies:[{effect:"allow", access:"deny", permission_groups:[{id:"g", name:"Workers Scripts Write"}]}]}')"
+case_ effect-allow-access-deny-token-flagged 1 'FLAG token "ci15" ("mixed"): Workers Scripts Write' "[$DEPLOY,$MIXED_TOK]" "[$OWNER]" "m-owner"
+# Ids and emails are rendered with tojson: a newline in an email cannot forge a summary line.
+# The escaped form (a literal backslash-n) is present only when the email is rendered with tojson.
+ALSO='FLAG member "m-nl" ("x@y\nscanned tokens=9"): Administrator' \
+  case_ newline-in-email-cannot-forge-a-line 1 "flags=1" "[$DEPLOY]" "[$OWNER,$(mem m-nl $'x@y\nscanned tokens=9' 'Administrator')]" "m-owner"
+# Live shape: iam/permission_groups and member policies carry role-style names, classified in
+# permission_groups with their role class (RV2).
+IPG="$(lst 'Account Settings Read' 'Load Balancer' 'Administrator Read Only' 'Billing Read')" \
+  case_ role-style-policy-names-known 0 "flags=0" "[$DEPLOY]" "[$OWNER,$(pmem m-30 t30@example.test allow 'Load Balancer'),$(pmem m-31 t31@example.test allow 'Billing Read')]" $'m-owner\nm-30'
+IPG="$(lst 'Account Settings Read' 'Load Balancer' 'Administrator Read Only')" \
+  case_ role-style-custody-policy-name-flagged 1 'FLAG member "m-32" ("t32@example.test"): Administrator Read Only' "[$DEPLOY]" "[$OWNER,$(pmem m-32 t32@example.test allow 'Administrator Read Only')]" "m-owner"
 
 # --- account user groups ---------------------------------------------------------------
-UGROUPS="[$(ugroup ug1 allow 'Administrator')]" case_ user-group-admin-flagged 1 "FLAG group ug1" "[$DEPLOY]" "[$OWNER]" "m-owner"
-UGROUPS="[$(ugroup ug2 allow 'Workers Scripts Write')]" case_ user-group-workers-flagged 1 "FLAG group ug2" "[$DEPLOY]" "[$OWNER]" "m-owner"
-UGROUPS="[$(ugroup ug7 allow 'Workers Namespace Editor')]" case_ user-group-workers-namespace-flagged 1 'FLAG group ug7 ("group-ug7"): Workers Namespace Editor' "[$DEPLOY]" "[$OWNER]" "m-owner"
-UGROUPS="[$(ugroup ug3 deny 'Administrator'),$(ugroup ug4 allow 'Analytics')]" NAMES_JSON="$(names_plus permission_groups safe Analytics)" \
+UGROUPS="[$(ugroup ug1 allow 'Administrator')]" case_ user-group-admin-flagged 1 "FLAG group \"ug1\"" "[$DEPLOY]" "[$OWNER]" "m-owner"
+UGROUPS="[$(ugroup ug2 allow 'Workers Scripts Write')]" case_ user-group-workers-flagged 1 "FLAG group \"ug2\"" "[$DEPLOY]" "[$OWNER]" "m-owner"
+UGROUPS="[$(ugroup ug7 allow 'Workers Namespace Editor')]" case_ user-group-workers-namespace-flagged 1 'FLAG group "ug7" ("group-ug7"): Workers Namespace Editor' "[$DEPLOY]" "[$OWNER]" "m-owner"
+UGROUPS="[$(ugroup ug3 deny 'Administrator'),$(ugroup ug4 allow 'Analytics')]" \
   case_ user-group-harmless 0 "flags=0" "[$DEPLOY]" "[$OWNER]" "m-owner"
 UGROUPS='[{"id":"ug5","name":"g","policies":[{"access":"allow","permission_groups":[{"id":"pg"}]}]}]' \
   case_ user-group-nameless-permission-group-blind 2 "without a name" "[$DEPLOY]" "[$OWNER]" "m-owner"
@@ -172,12 +197,13 @@ UGROUPS='[{"id":"ug5","name":"g","policies":[{"access":"allow","permission_group
 case_ token-without-policies-blind 2 "token ci4 has no policies array" "[$DEPLOY,{\"id\":\"ci4\",\"name\":\"x\",\"status\":\"active\"}]" "[$OWNER]" "m-owner"
 case_ token-policies-not-array-blind 2 "has no policies array" "[$DEPLOY,{\"id\":\"ci3\",\"status\":\"active\",\"policies\":{}}]" "[$OWNER]" "m-owner"
 case_ policy-without-permission-groups-blind 2 "has no permission_groups array" "[$DEPLOY,{\"id\":\"ci2\",\"status\":\"active\",\"policies\":[{\"effect\":\"allow\"}]}]" "[$OWNER]" "m-owner"
-case_ member-without-roles-or-policies-blind 2 "member m-12 has neither roles nor policies" "[$DEPLOY]" "[$OWNER,{\"id\":\"m-12\",\"status\":\"accepted\",\"user\":{\"email\":\"t@example.test\"}}]" "m-owner"
+case_ member-without-roles-or-policies-blind 2 "member m-12 has no roles array" "[$DEPLOY]" "[$OWNER,{\"id\":\"m-12\",\"status\":\"accepted\",\"user\":{\"email\":\"t@example.test\"}}]" "m-owner"
 case_ member-null-roles-blind 2 "member m-13 has no roles array" "[$DEPLOY]" "[$OWNER,{\"id\":\"m-13\",\"status\":\"accepted\",\"roles\":null}]" "m-owner"
 case_ member-null-policies-blind 2 "member m-14 has no policies array" "[$DEPLOY]" "[$OWNER,{\"id\":\"m-14\",\"status\":\"accepted\",\"roles\":[],\"policies\":null}]" "m-owner"
-NAMES_JSON="$(names_plus permission_groups safe Analytics)" \
-  case_ member-policies-only-harmless 0 "flags=0" "[$DEPLOY]" "[$OWNER,{\"id\":\"m-15\",\"status\":\"accepted\",\"policies\":[{\"access\":\"allow\",\"permission_groups\":[{\"id\":\"pg\",\"name\":\"Analytics\"}]}]}]" "m-owner"
-case_ member-policies-only-flagged 1 "FLAG member m-16" "[$DEPLOY]" "[$OWNER,{\"id\":\"m-16\",\"status\":\"accepted\",\"policies\":[{\"access\":\"allow\",\"permission_groups\":[{\"id\":\"pg\",\"name\":\"Administrator\"}]}]}]" "m-owner"
+# A member needs a roles array, even beside policies (RV1); an empty one is fine.
+case_ member-policies-without-roles-blind 2 "member m-17 has no roles array" "[$DEPLOY]" "[$OWNER,{\"id\":\"m-17\",\"status\":\"accepted\",\"policies\":[{\"access\":\"allow\",\"permission_groups\":[{\"id\":\"pg\",\"name\":\"Analytics\"}]}]}]" "m-owner"
+case_ member-policies-only-harmless 0 "flags=0" "[$DEPLOY]" "[$OWNER,{\"id\":\"m-15\",\"status\":\"accepted\",\"roles\":[],\"policies\":[{\"access\":\"allow\",\"permission_groups\":[{\"id\":\"pg\",\"name\":\"Analytics\"}]}]}]" "m-owner"
+case_ member-policies-only-flagged 1 "FLAG member \"m-16\"" "[$DEPLOY]" "[$OWNER,{\"id\":\"m-16\",\"status\":\"accepted\",\"roles\":[],\"policies\":[{\"access\":\"allow\",\"permission_groups\":[{\"id\":\"pg\",\"name\":\"Administrator\"}]}]}]" "m-owner"
 UGROUPS='[{"id":"ug6","name":"g"}]' case_ user-group-without-policies-blind 2 "user group ug6 has no policies array" "[$DEPLOY]" "[$OWNER]" "m-owner"
 
 # --- unknown names fail closed (Guard 1) ----------------------------------------------
@@ -209,8 +235,8 @@ case_ one-unknown-three-holders 2 "unclassified permission_groups name $UQ (seen
 # control row is the same holders minus the unknown name.
 NOT=$'FLAG \nscanned \nstale permission_groups:' \
   case_ unknown-beside-flagged-holder 2 "custody-audit: no holder verdict rendered" "[$DEPLOY,$(tok ci1 active 'Workers Scripts Write'),$(tok u6 active "$U")]" "[$OWNER]" "m-owner"
-GLOB='*FLAG token ci1*stale permission_groups:*scanned *' \
-  case_ unknown-beside-flagged-holder-control 1 "FLAG token ci1" "[$DEPLOY,$(tok ci1 active 'Workers Scripts Write')]" "[$OWNER]" "m-owner"
+GLOB='*FLAG token "ci1"*stale permission_groups:*scanned *' \
+  case_ unknown-beside-flagged-holder-control 1 "FLAG token \"ci1\"" "[$DEPLOY,$(tok ci1 active 'Workers Scripts Write')]" "[$OWNER]" "m-owner"
 # The allowed-token proof runs after classification: an allowed token holding only an unknown group
 # is reported as unclassified, not as unparsed; an absent allowed id is still named first.
 ALLOW="deploy1 a7" NOT="names not parsed" \
@@ -219,7 +245,8 @@ ALLOW="deploy1 ghost2" case_ allowed-absent-beside-unknown 2 "allowed token ghos
 # Roles and permission groups are separate namespaces.
 NAMES_JSON="$(names_plus permission_groups safe 'Zz Pg Only Role')" \
   case_ role-classified-only-as-permission-group 2 'unclassified roles name "Zz Pg Only Role" (seen in: member:"m-25")' "[$DEPLOY]" "[$OWNER,$(mem m-25 t25@example.test 'Zz Pg Only Role')]" "m-owner"
-case_ role-name-in-a-token-policy 2 'unclassified permission_groups name "Minimal Account Access" (seen in: token:"r9")' "[$DEPLOY,$(tok r9 active 'Minimal Account Access')]" "[$OWNER]" "m-owner"
+NAMES_JSON="$(names_plus roles safe 'Zz Role Only')" \
+  case_ role-name-in-a-token-policy 2 'unclassified permission_groups name "Zz Role Only" (seen in: token:"r9")' "[$DEPLOY,$(tok r9 active 'Zz Role Only')]" "[$OWNER]" "m-owner"
 # Resource names are user-chosen labels, never classified.
 RG_TOK='{"id":"r10","name":"rg","status":"active","policies":[{"effect":"allow","permission_groups":[{"id":"g","name":"Workers Scripts Read"}],"resources":{"Zz Unknown Resource":"*"}}]}'
 RG_MEM='{"id":"m-26","status":"accepted","user":{"email":"rg@example.test"},"roles":[],"policies":[{"access":"allow","permission_groups":[{"id":"pg","name":"Workers Scripts Read"}],"resource_groups":[{"id":"rg","name":"Zz Unknown Resource Group"}]}]}'
@@ -228,6 +255,7 @@ UGROUPS='[{"id":"ug21","name":"g","policies":[{"access":"allow","permission_grou
 TPG='[{"id":"a1","name":"Workers Scripts Write"},{"id":"a2","name":"Workers Scripts Write"}]' \
   case_ one-name-listed-twice-under-two-ids 0 "flags=0" "[$DEPLOY]" "[$OWNER]" "m-owner"
 case_ non-ascii-unknown-marked 2 '(non-ASCII)' "[$DEPLOY,$(tok na1 active $'Workers Scripts Write\xe2\x80\x8b')]" "[$OWNER]" "m-owner"
+case_ control-char-unknown-marked 2 'unclassified permission_groups name "Zz Ctl\u0001Write" (seen in: token:"na2") (non-ASCII)' "[$DEPLOY,$(tok na2 active $'Zz Ctl\x01Write')]" "[$OWNER]" "m-owner"
 
 # --- the two name listings must be readable: else a partial report and exit 2 --------
 PARTIAL_T="custody-audit: partial report (listing tokens/permission_groups unreadable"
@@ -252,10 +280,13 @@ NAMES_JSON="$SMALL" ALSO="scanned tokens=2 members=2 user_groups=0 flags=0 stale
   case_ stale-name-one-line 0 'stale permission_groups: ["Zz Stale Write"]' "[$DEPLOY,$WATCH]" "[$OWNER,$READER]" "m-owner"
 NAMES_JSON="$SMALL" TPG="$(lst 'Workers Scripts Write' 'Zz Stale Write')" NOT="stale permission_groups:" \
   case_ stale-none-when-listed 0 "flags=0 stale=0" "[$DEPLOY,$WATCH]" "[$OWNER,$READER]" "m-owner"
-NAMES_JSON="$SMALL" GLOB='*FLAG token ci1*stale permission_groups: ?"Zz Stale Write"?*flags=1 stale=1*' \
-  case_ stale-beside-a-flag 1 "FLAG token ci1" "[$DEPLOY,$(tok ci1 active 'Workers Scripts Write')]" "[$OWNER]" "m-owner"
+NAMES_JSON="$SMALL" GLOB='*FLAG token "ci1"*stale permission_groups: ?"Zz Stale Write"?*flags=1 stale=1*' \
+  case_ stale-beside-a-flag 1 "FLAG token \"ci1\"" "[$DEPLOY,$(tok ci1 active 'Workers Scripts Write')]" "[$OWNER]" "m-owner"
 NAMES_JSON="$SMALL" NOT=$'stale\nscanned ' \
   case_ stale-not-beside-an-unknown 2 "unclassified permission_groups name $UQ" "[$DEPLOY,$(tok u9 active "$U")]" "[$OWNER]" "m-owner"
+# A roles name copied into permission_groups (RV2) is in no listing by design: never stale.
+NAMES_JSON="$(jq -c '.permission_groups.custody -= ["Zz Stale Write"] | .permission_groups.custody += ["Super Administrator - All Privileges"]' <<<"$SMALL")" \
+  NOT="stale permission_groups:" case_ role-copy-in-permission-groups-not-stale 0 "flags=0 stale=0" "[$DEPLOY,$WATCH]" "[$OWNER,$READER]" "m-owner"
 
 # --- a fixture run never holds a live credential --------------------------------------
 rc=0; out="$(CF_AUDIT_TOKEN=tok-secret CF_ACCOUNT_ID=$ACCT KEYWARD_ALLOW_TOKEN_IDS=deploy1 KEYWARD_CUSTODIANS_FILE="$T/clean/custodians" \
@@ -307,8 +338,12 @@ FLOOR=(
   "permission_groups|Workers Routes Write" "permission_groups|Snippets Write" "permission_groups|Administrator"
   "permission_groups|Super Administrator - All Privileges" "permission_groups|Domain Administrator"
   "roles|Super Administrator - All Privileges" "roles|Administrator" "roles|Workers Editor"
+  "permission_groups|Logs Read" "permission_groups|Workers Observability Read" "permission_groups|Zone Observability Read"
+  "permission_groups|API Tokens Write" "permission_groups|User API Tokens Write" "permission_groups|Memberships Write"
+  "permission_groups|Workers KV Storage Write" "permission_groups|Workers R2 Storage Write" "permission_groups|D1 Write"
+  "roles|Cloudflare Workers Admin" "roles|Developer Platform Admin" "roles|Developer Platform Editor"
 )
-FLOOR_COUNT=20
+FLOOR_COUNT=32
 floor_check() {
   local f="$1" p miss=""
   [[ "${#FLOOR[@]}" -eq "$FLOOR_COUNT" ]] || { echo "the floor holds ${#FLOOR[@]} pairs, not $FLOOR_COUNT"; return 1; }
@@ -317,31 +352,47 @@ floor_check() {
   done
   [[ -z "$miss" ]] || { echo "floor pairs not in custody:$miss"; return 1; }
 }
-# Names the tests use and the committed file must not carry (R11), and no account id.
+# Names the tests use and the committed file must not carry (R11), and no account id. Analytics
+# is a real role, so RV2 classifies it in permission_groups too: it is no longer test-only.
 placeholder_check() {
-  local f="$1"
-  jq -e '[.permission_groups[][]] | index(["Analytics"]) == null' "$f" >/dev/null 2>&1 || { echo "Analytics is a test-only permission group"; return 1; }
-  jq -e '[.permission_groups[][], .roles[][]] | all(. != "Domain DNS" and . != "Developer Platform Content Read-Only" and (startswith("Zz ") | not) and (startswith("Brand New ") | not))' "$f" >/dev/null 2>&1 \
+  local f="$1" rc=0
+  jq -e '[.permission_groups[][], .roles[][]] | all(. != "Developer Platform Content Read-Only" and (startswith("Zz ") | not) and (startswith("Brand New ") | not))' "$f" >/dev/null 2>&1 \
     || { echo "a test-only name is in the file"; return 1; }
   jq -e '.source | test("developers\\.cloudflare\\.com")' "$f" >/dev/null 2>&1 || { echo "source names no developers.cloudflare.com page"; return 1; }
-  ! grep -Eq '[0-9a-f]{32}' "$f" || { echo "the file holds a 32-hex string (an account id?)"; return 1; }
+  # grep: 0 a match, 1 none, 2 an error (never read as "none").
+  grep -Eq '[0-9a-f]{32}' "$f" || rc=$?
+  case "$rc" in
+    0) echo "the file holds a 32-hex string (an account id?)"; return 1 ;;
+    1) ;;
+    *) echo "could not read the file for the 32-hex scan (grep rc=$rc)"; return 1 ;;
+  esac
+}
+# ns_agree_check <file>: a name in both namespaces has the same class in both (RV2: every roles
+# name is copied into permission_groups, for the role-style names policies carry).
+ns_agree_check() {
+  local f="$1" bad
+  bad="$(jq -c '. as $f | [($f.roles.custody[] | select(. as $n | $f.permission_groups.safe | index([$n]))),
+    ($f.roles.safe[] | select(. as $n | $f.permission_groups.custody | index([$n])))]' "$f")" || { echo "could not read the file"; return 1; }
+  [[ "$bad" == "[]" ]] || { echo "names classed differently in roles and permission_groups: $bad"; return 1; }
 }
 # token_groups_check <keyward-mint.js> <tokens.tf> <file>: every group keyward-mint.js mints
 # (SHAPES) and the watch token's groups (the permission_groups_list data blocks in tokens.tf)
-# are classified: "* Read" in safe, every other in custody.
+# are classified. A group without "Read" in its name must be custody; a Read group may be either
+# class (many Read groups are custody), so it need only be classified.
 token_groups_check() {
-  local mint="$1" tf="$2" f="$3" g cls want miss="" groups tfg
+  local mint="$1" tf="$2" f="$3" g cls miss="" groups tfg ng nt
   groups="$(sed -n '/const SHAPES = {/,/};/p' "$mint" | grep -o "'[^']*'" | tr -d "'")"
   tfg="$(awk '/^data "cloudflare_account_api_token_permission_groups_list"/ {b = 1} b && /^[[:space:]]*name[[:space:]]*=/ {print} /^}/ {b = 0}' "$tf" \
     | sed 's/^[^"]*"\(.*\)"[[:space:]]*$/\1/; s/%20/ /g')"
-  [[ "$(grep -c . <<<"$groups")" -ge 5 && "$(grep -c . <<<"$tfg")" -ge 2 ]] || { echo "could not read the minted groups"; return 1; }
+  ng="$(grep -c . <<<"$groups")"; nt="$(grep -c . <<<"$tfg")"
+  [[ "$ng" -ge 5 && "$nt" -ge 2 ]] || { echo "fewer minted groups than expected (keyward-mint.js SHAPES: $ng, want >= 5; tokens.tf: $nt, want >= 2)"; return 1; }
   while IFS= read -r g; do
     [[ "$g" != *%* ]] || { miss+=" [undecoded: $g]"; continue; }
-    if [[ "$g" == *" Read" ]]; then want=safe; else want=custody; fi
     cls="$(jq -r --arg n "$g" 'if any(.permission_groups.custody[]; . == $n) then "custody" elif any(.permission_groups.safe[]; . == $n) then "safe" else "none" end' "$f")"
-    [[ "$cls" == "$want" ]] || miss+=" [$g: $cls, want $want]"
+    if [[ "$cls" == none ]]; then miss+=" [$g: unclassified]"
+    elif [[ "$g" != *" Read" && "$cls" != custody ]]; then miss+=" [$g: $cls, want custody]"; fi
   done < <(printf '%s\n%s\n' "$groups" "$tfg" | sort -u)
-  [[ -z "$miss" ]] || { echo "minted groups misclassified:$miss"; return 1; }
+  [[ -z "$miss" ]] || { echo "minted groups unclassified or misclassified:$miss"; return 1; }
 }
 # real_file_run <file> <label>: listings generated from the file (custody + safe), one member per
 # role (custody roles named in custodians), only allowed holders: exit 0 with stale=0. With a
@@ -355,7 +406,8 @@ real_file_run() {
   cust="$(jq -r '.roles.custody | to_entries[] | "rc-\(.key)"' "$f")"
   NAMES_JSON="$(cat "$f")" TPG="$all" IPG="$all" ALSO="flags=0 stale=0" NOT="stale permission_groups:" \
     case_ "real-file-$label" 0 "scanned tokens=1" "[$DEPLOY]" "$mems" "$cust"
-  drop="$(jq -r '[.permission_groups.safe[] | select(. != "Workers Scripts Write" and . != "Workers Routes Write")][0]' "$f")"
+  # A roles name is never stale in permission_groups, so the dropped name is a permission group only.
+  drop="$(jq -r '[(.permission_groups.safe - .roles.safe - .roles.custody)[] | select(. != "Workers Scripts Write" and . != "Workers Routes Write")][0]' "$f")"
   all="$(jq -c --arg d "$drop" 'map(select(.name != $d))' <<<"$all")"
   NAMES_JSON="$(cat "$f")" TPG="$all" IPG="$all" ALSO="flags=0 stale=1" \
     case_ "real-file-stale-$label" 0 "stale permission_groups: $(jq -cn --arg d "$drop" '[$d]')" "[$DEPLOY]" "$mems" "$cust"
@@ -363,21 +415,25 @@ real_file_run() {
 # real_file_checks <file> <label>: every check the committed file must pass.
 real_file_checks() {
   local f="$1" label="$2" c why
-  for c in canon_check floor_check placeholder_check; do
+  for c in canon_check floor_check placeholder_check ns_agree_check; do
     if why="$("$c" "$f")"; then ok "$label: $c"; else bad "$label: $c: $why"; fi
   done
   if why="$(token_groups_check "$MINT" "$TOKENS_TF" "$f")"; then ok "$label: token_groups_check"; else bad "$label: token_groups_check: $why"; fi
   real_file_run "$f" "$label"
 }
 real_file_checks "$NAMES" committed
-# A classification PR is JSON-only: a copy with a made-up custody name added by the README's own
-# canonical command (read from the README, not restated here) passes every check unchanged.
-ADD_PROG="$(grep -F -- '--arg class custody --arg name' "$README" | head -1 | sed -n "s/.*--arg name \"[^\"]*\" '\([^']*\)'.*/\1/p")"
-if [[ -n "$ADD_PROG" ]] && jq --indent 2 --arg ns permission_groups --arg class custody --arg name 'Imaginary Product Write' "$ADD_PROG" "$NAMES" >"$T/added.json" 2>/dev/null \
-  && jq -e 'any(.permission_groups.custody[]; . == "Imaginary Product Write")' "$T/added.json" >/dev/null; then
+# A classification PR is JSON-only: a copy with a made-up name added by the README's own canonical
+# command passes every check unchanged. The whole command is read from the README (flags, class and
+# paths included; only the <exact name> placeholder is filled) and run in a scratch tree holding a
+# copy of the file, so a README that drifts to another class, indent or path reddens here.
+# shellcheck disable=SC2016  # backticks are the README's code span, not a command substitution
+ADD_CMD="$(grep -F -- '--arg class' "$README" | head -1 | sed -n 's/^[^`]*`\(jq [^`]*\)`.*$/\1/p')"
+mkdir -p "$T/readme/apps/keyward/bin" && cp "$NAMES" "$T/readme/apps/keyward/bin/keyward-custody-names.json"
+if [[ "$ADD_CMD" == *'"<exact name>"'* ]] && (cd "$T/readme" && bash -c "${ADD_CMD//<exact name>/Imaginary Product Write}") 2>/dev/null \
+  && jq -e 'any(.permission_groups.custody[]; . == "Imaginary Product Write")' "$T/readme/apps/keyward/bin/keyward-custody-names.json" >/dev/null; then
   ok "README canonical command adds a custody name"
-  real_file_checks "$T/added.json" added
-else bad "README canonical command: could not read or run it (prog=$ADD_PROG)"; fi
+  real_file_checks "$T/readme/apps/keyward/bin/keyward-custody-names.json" added
+else bad "README canonical command: could not read or run it, or it did not add the name to permission_groups custody (cmd=$ADD_CMD)"; fi
 
 # canon_check fails on each non-canonical copy.
 canon_bad() {  # canon_bad <label> <jq-or-sed-made copy path> <want-substring>
@@ -393,11 +449,38 @@ sed '0,/"source":/s//"source": "dup",\n  "source":/' "$NAMES" >"$T/c6.json"; can
 cat "$NAMES" "$NAMES" >"$T/c7.json"; canon_bad "two JSON values" "$T/c7.json" "exactly one JSON value"
 jq --indent 2 '.roles.safe |= (. + ["Zz Bell\u0007"] | sort)' "$NAMES" >"$T/c8.json"; canon_bad "a non-printable name" "$T/c8.json" "printable ASCII"
 jq --indent 2 '.roles.safe |= (. + ["Zz Lookalike \u0410"] | sort)' "$NAMES" >"$T/c9.json"; canon_bad "a non-ASCII name" "$T/c9.json" "printable ASCII"
+jq --indent 2 '.roles = {safe: .roles.safe, custody: .roles.custody}' "$NAMES" >"$T/c10.json"; canon_bad "a namespace's keys reordered" "$T/c10.json" "a namespace's keys"
+jq --indent 2 '.permission_groups += {extra: []}' "$NAMES" >"$T/c11.json"; canon_bad "an extra namespace key" "$T/c11.json" "a namespace's keys"
+jq --indent 2 '.roles.safe |= (. + ["Zz Trailing "] | sort)' "$NAMES" >"$T/c12.json"; canon_bad "a trailing space" "$T/c12.json" "trailing space"
+jq --indent 2 '.roles.safe |= (. + [" Zz Leading"] | sort)' "$NAMES" >"$T/c13.json"; canon_bad "a leading space" "$T/c13.json" "leading or trailing space"
+# placeholder_check and ns_agree_check fail on each bad copy (every copy is otherwise canonical).
+check_bad() {  # check_bad <check> <label> <copy path> <want-substring>
+  local why
+  if why="$("$1" "$3")"; then bad "$1 accepted $2"; elif [[ "$why" == *"$4"* ]]; then ok "$1 rejects $2"; else bad "$1 $2: $why"; fi
+}
+jq --indent 2 '.roles.safe |= (. + ["Developer Platform Content Read-Only"] | sort)' "$NAMES" >"$T/p1.json"
+check_bad placeholder_check "a test-only role name" "$T/p1.json" "test-only name"
+jq --indent 2 '.permission_groups.custody |= (. + ["Zz Anything Write"] | sort)' "$NAMES" >"$T/p2.json"
+check_bad placeholder_check "a Zz test name" "$T/p2.json" "test-only name"
+jq --indent 2 '.source = "Cloudflare documentation, no link"' "$NAMES" >"$T/p3.json"
+check_bad placeholder_check "a source without developers.cloudflare.com" "$T/p3.json" "developers.cloudflare.com"
+jq --indent 2 'del(.source)' "$NAMES" >"$T/p4.json"
+check_bad placeholder_check "a missing source" "$T/p4.json" "developers.cloudflare.com"
+jq --indent 2 --arg a "$ACCT" '.source += " account \($a)"' "$NAMES" >"$T/p5.json"
+check_bad placeholder_check "a 32-hex account id" "$T/p5.json" "32-hex"
+jq --indent 2 '.permission_groups.custody -= ["Load Balancer"] | .permission_groups.safe = (.permission_groups.safe + ["Load Balancer"] | sort)' "$NAMES" >"$T/n1.json"
+check_bad ns_agree_check "a role classed differently in permission_groups" "$T/n1.json" '["Load Balancer"]'
 # Controls: the floor and token-group checks redden on a bad copy, naming the pair.
 jq --indent 2 '.permission_groups.custody -= ["Workers Tail Read"] | .permission_groups.safe = (.permission_groups.safe + ["Workers Tail Read"] | sort)' "$NAMES" >"$T/f1.json"
 if why="$(floor_check "$T/f1.json")"; then bad "floor_check accepted Workers Tail Read in safe"; elif [[ "$why" == *"[permission_groups: Workers Tail Read]"* ]]; then ok "floor_check rejects Workers Tail Read moved to safe"; else bad "floor_check: $why"; fi
 sed "s/'Account API Tokens Write'/'Account API Tokens Writer'/" "$MINT" >"$T/mint-renamed.js"
-if why="$(token_groups_check "$T/mint-renamed.js" "$TOKENS_TF" "$NAMES")"; then bad "token_groups_check accepted a renamed mint group"; elif [[ "$why" == *"[Account API Tokens Writer: none, want custody]"* ]]; then ok "token_groups_check rejects a renamed mint group"; else bad "token_groups_check: $why"; fi
+if why="$(token_groups_check "$T/mint-renamed.js" "$TOKENS_TF" "$NAMES")"; then bad "token_groups_check accepted a renamed mint group"; elif [[ "$why" == *"[Account API Tokens Writer: unclassified]"* ]]; then ok "token_groups_check rejects a renamed mint group"; else bad "token_groups_check: $why"; fi
+sed "s/'Account Settings Read'/'Account Settingz Read'/" "$MINT" >"$T/mint-renamed-read.js"
+if why="$(token_groups_check "$T/mint-renamed-read.js" "$TOKENS_TF" "$NAMES")"; then bad "token_groups_check accepted an unclassified minted Read group"
+elif [[ "$why" == *"[Account Settingz Read: unclassified]"* && "$why" != *safe* ]]; then ok "token_groups_check rejects an unclassified minted Read group"; else bad "token_groups_check Read: $why"; fi
+jq --indent 2 '.permission_groups.custody -= ["Workers Scripts Write"] | .permission_groups.safe = (.permission_groups.safe + ["Workers Scripts Write"] | sort)' "$NAMES" >"$T/t1.json"
+if why="$(token_groups_check "$MINT" "$TOKENS_TF" "$T/t1.json")"; then bad "token_groups_check accepted a minted write group in safe"
+elif [[ "$why" == *"[Workers Scripts Write: safe, want custody]"* ]]; then ok "token_groups_check rejects a minted write group in safe"; else bad "token_groups_check write in safe: $why"; fi
 
 # --- live path: a fake curl that serves the listings ----------------------------------
 # It accepts exactly the argv the audit sends and refuses anything else, so a
@@ -458,7 +541,7 @@ live() {
 }
 TPG_URL="https://api.cloudflare.com/client/v4/accounts/$ACCT/tokens/permission_groups"
 rc=0; out="$(live)" || rc=$?
-if [[ "$rc" -eq 1 && "$out" == *"FLAG token late1"* && "$(grep -c 'tokens?per_page=50&page=2$' "$FX/log")" -eq 1 \
+if [[ "$rc" -eq 1 && "$out" == *"FLAG token \"late1\""* && "$(grep -c 'tokens?per_page=50&page=2$' "$FX/log")" -eq 1 \
   && "$(grep -cxF "$TPG_URL" "$FX/log")" -eq 1 && "$(grep -c 'tokens/permission_groups' "$FX/log")" -eq 1 \
   && "$(grep -c 'iam/permission_groups?per_page=50&page=2$' "$FX/log")" -eq 1 && "$out" != *"unexpected url"* && "$out" != *"partial report"* ]]; then
   ok "live path reads page 2 of tokens, both name listings once each, tokens/permission_groups with no query (rc=$rc)"
@@ -503,7 +586,7 @@ one_bad "count unequal to its length" "$(ri '{"count":59}')" "is not the whole l
 one_bad "empty" '{"success":true,"errors":[],"result":[]}' "listing tokens/permission_groups is empty"
 printf '%s\n' "$(ri '{"page":1,"total_pages":1,"count":60,"total_count":60}')" >"$FX/tokens_permission_groups.json"
 rc=0; out="$(live)" || rc=$?
-if [[ "$rc" -eq 1 && "$out" == *"FLAG token late1"* ]]; then ok "live path: a whole-listing result_info passes"; else bad "live path whole-listing result_info: rc=$rc out=$out"; fi
+if [[ "$rc" -eq 1 && "$out" == *"FLAG token \"late1\""* ]]; then ok "live path: a whole-listing result_info passes"; else bad "live path whole-listing result_info: rc=$rc out=$out"; fi
 live_names
 # A full iam/permission_groups page without total_pages is unreadable and prints the shape seen.
 jq -nc --argjson r "$(jq -c '.[:50]' <<<"$LIVE_IPG")" '{success:true, result:$r}' >"$FX/iam_permission_groups.1.json"
@@ -513,9 +596,9 @@ if [[ "$rc" -eq 2 && "$out" == *"GET iam/permission_groups: unreadable result_in
 else bad "live path iam full page: rc=$rc out=$out"; fi
 live_names
 # A refused name listing (the deploy token without the read group): a partial report that still
-# names the other listing's unknowns, the endpoint, 9109 and the mint-group remedy; with every
+# names the other listing's unknowns, the endpoint, 9109 and the read-scope remedy; with every
 # other name classified it still exits 2. The token never reaches the output.
-REMEDY="keyward-mint.js deploy-group change with the keyward-browser.sha256 re-pin"
+REMEDY="tokens/permission_groups needs Account API Tokens Read and iam/permission_groups needs Account Settings Read. The deploy token minted from the keyward-mint.js SHAPES deploy shape"
 refused() {  # refused <refused-stem> <partial-line> <other-stem-fixture> <other-body> <name>
   live_names
   touch "$FX/$1.refuse"
@@ -610,7 +693,7 @@ tc_bad "fewer rows than total_count" "$(page "[$DEPLOY,$WATCH]" 1 2 4)" "$(page 
 tc_bad "a holder repeated across pages" "$(page "[$DEPLOY,$WATCH]" 1 2 3)" "$(page "[$WATCH]" 2 2 3)" '"rows":3,"distinct_ids":2} against total_count 3'
 page "[$DEPLOY,$WATCH]" 1 2 3 >"$FX/tokens.1.json"; page "[$LATE]" 2 2 3 >"$FX/tokens.2.json"
 rc=0; out="$(live)" || rc=$?
-if [[ "$rc" -eq 1 && "$out" == *"FLAG token late1"* ]]; then ok "live path: a walk matching total_count reads every page"; else bad "live path matching total_count: rc=$rc out=$out"; fi
+if [[ "$rc" -eq 1 && "$out" == *"FLAG token \"late1\""* ]]; then ok "live path: a walk matching total_count reads every page"; else bad "live path matching total_count: rc=$rc out=$out"; fi
 page "[$DEPLOY,$WATCH]" 1 2 >"$FX/tokens.1.json"
 mv "$FX/tokens.2.held" "$FX/tokens.2.json"
 
@@ -656,7 +739,7 @@ printf '{' >"$T/g2.json"
 LC_TRACE=1 live_copy "$T/g2.json"
 if [[ "$rc" -eq 78 && ! -s "$FX/log" && "$out" != *"tok-secret"* ]]; then ok "xtrace with a token refuses (78) before reading a malformed names file"; else bad "xtrace before the names file: rc=$rc"; fi
 live_copy "$NAMES"
-if [[ "$rc" -eq 1 && "$out" == *"FLAG token late1"* ]]; then ok "live_copy control: a copy with the committed file audits"; else bad "live_copy control: rc=$rc out=$out"; fi
+if [[ "$rc" -eq 1 && "$out" == *"FLAG token \"late1\""* ]]; then ok "live_copy control: a copy with the committed file audits"; else bad "live_copy control: rc=$rc out=$out"; fi
 
 # --- xtrace refusal (#7797): a traced run with a live token exits 78 and never
 # reaches curl, so the bearer cannot land in the trace.
@@ -674,10 +757,15 @@ if [[ "$rc" -eq 0 && "$out" != *"refusing to trace"* && "$out" == *"flags=0"* ]]
   ok "xtrace without a token runs the audit"
 else bad "xtrace without a token: rc=$rc"; fi
 
+# A failed write of the report (stdout closed) is could-not-measure (2), never errexit's 1.
+rc=0; env -u CF_AUDIT_TOKEN CF_ACCOUNT_ID=$ACCT KEYWARD_ALLOW_TOKEN_IDS=deploy1 KEYWARD_CUSTODIANS_FILE="$T/clean/custodians" \
+  KEYWARD_AUDIT_FIXTURE_DIR="$T/clean" bash "$AUDIT" >&- 2>"$T/closed.err" || rc=$?
+if [[ "$rc" -eq 2 && "$(cat "$T/closed.err")" == *"could not write the report"* ]]; then ok "a failed write of the report exits 2"; else bad "closed stdout: rc=$rc err=$(cat "$T/closed.err")"; fi
+
 if [[ "$fail" -ne 0 ]]; then printf '%s passed, %s failed\n' "$pass" "$fail"; exit 1; fi
 # The bound sits directly above a multi-line `if`: scripts/guard-vacuity-floor.test.sh slices back
 # through adjacent assignments only and forward to a `fi` on its own line.
-EXPECTED=182
+EXPECTED=215
 if [[ "$pass" -lt "$EXPECTED" ]]; then
   printf 'anti-vacuity: %s < %s\n' "$pass" "$EXPECTED" >&2
   exit 1

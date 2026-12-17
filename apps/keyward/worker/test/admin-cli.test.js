@@ -3336,11 +3336,14 @@ describe("keyward-admin deployCore wiring (Guards 1, 4, 6)", () => {
     expect(w.events).not.toContain("run:terraform apply");
   });
 
+  // Every refusal is anchored at the start of the message (^ or full-string), so a prefix such as
+  // "do not " in front of an instruction reds.
   test.each([
-    [1, /custody audit exit 1: it flagged holders/],
-    [78, /custody audit exit 78: it refused to run with shell tracing on/],
-    [2, /custody audit exit 2: it could not measure custody/],
-    [127, /custody audit exit 127: it could not measure custody/],
+    [1, /^custody audit exit 1: it flagged holders/],
+    [78, /^custody audit exit 78: it refused to run with shell tracing on/],
+    [2, /^custody audit exit 2: it could not measure custody/],
+    [3, /^custody audit exit 3: it could not measure custody/],
+    [127, /^custody audit exit 127: it could not measure custody/],
   ])("a custody audit exiting %d refuses before the PQ check and any terraform argv", async (code, re) => {
     const w = deployWorld({ run: { bash: () => ({ status: code, stdout: "" }) } });
     await expect(deployCore({}, w.d)).rejects.toThrow(re);
@@ -3349,14 +3352,54 @@ describe("keyward-admin deployCore wiring (Guards 1, 4, 6)", () => {
     expect(anyTerraform(w.events)).toBe(false);
   });
 
-  test.each([2, 127])("a custody audit exiting %d names the classification file, the recovery cycle and the revoke step", async (code) => {
+  const unmeasuredTail =
+    'If "custody-audit: unclassified" lines are above, paste them into a session that prepares the classification PR for apps/keyward/bin/keyward-custody-names.json: ' +
+    "add each unclassified name to custody (no research needed), or to safe only with a cited Cloudflare source; " +
+    "a renamed group the deploy or watch token needs keeps the class of the name it replaces (a custody group stays custody). " +
+    "Merge it, then update this checkout to origin/main. Otherwise fix the API, token scope or listing it names. " +
+    "Then revoke this attempt's tokens with keyward-revoke.js, mint a new deploy token and re-run (README, Custody; Deploy token lifecycle)";
+  const unmeasuredHead = (how) => `custody audit ${how}: it could not measure custody, so nothing was checked. `;
+
+  test.each([
+    [2, ""],
+    [3, ""],
+    [127, "Exit 127 usually means the audit script or a tool it calls (bash, jq, curl) is missing: install it. "],
+  ])("a custody audit exiting %d names the classification file, the recovery cycle and the revoke step (full message)", async (code, cause) => {
     const w = deployWorld({ run: { bash: () => ({ status: code, stdout: "" }) } });
     const err = await deployCore({}, w.d).then(() => null, (e) => e);
     expect(err).toBeInstanceOf(AdminError);
-    expect(err.message.startsWith(`custody audit exit ${code}: it could not measure custody, so nothing was checked.`)).toBe(true);
-    expect(err.message).toContain("the classification PR for apps/keyward/bin/keyward-custody-names.json");
-    expect(err.message).toContain("check every name went to custody, merge, then update this checkout to origin/main");
-    expect(err.message).toContain("revoke this attempt's tokens with keyward-revoke.js");
+    expect(err.message).toBe(unmeasuredHead(`exit ${code}`) + cause + unmeasuredTail);
+  });
+
+  test.each([
+    [null, "SIGKILL"],
+    [1, "SIGKILL"],
+    [1, "SIGTERM"],
+  ])("a custody audit killed by a signal (status %p, %s) is could-not-measure, never flagged holders", async (status, signal) => {
+    const w = deployWorld({ run: { bash: () => ({ status, signal, stdout: "" }) } });
+    const err = await deployCore({}, w.d).then(() => null, (e) => e);
+    expect(err).toBeInstanceOf(AdminError);
+    expect(err.message).toBe(unmeasuredHead(`killed by ${signal}`) + unmeasuredTail);
+    expect(err.message).not.toContain("flagged holders");
+    expect(keyEvents(w.events).at(-1)).toBe("run:bash");
+    expect(anyTerraform(w.events)).toBe(false);
+  });
+
+  test("a custody audit exiting 1 says only a real KEK custodian belongs in custodians (full message)", async () => {
+    const w = deployWorld({ run: { bash: () => ({ status: 1, stdout: "" }) } });
+    const err = await deployCore({}, w.d).then(() => null, (e) => e);
+    expect(err).toBeInstanceOf(AdminError);
+    expect(err.message).toBe(
+      "custody audit exit 1: it flagged holders above; narrow or remove each one before deploying. " +
+        "Name a member in custodians only if they are a real KEK custodian (README, Custody)",
+    );
+  });
+
+  test("run() reports the killing signal, and null when the command exited", () => {
+    const killed = runCommand("sh", ["-c", "kill -KILL $$"], { capture: true });
+    expect(killed.signal).toBe("SIGKILL");
+    expect(killed.status).toBe(1);
+    expect(runCommand("sh", ["-c", "exit 3"], { capture: true })).toEqual({ status: 3, stdout: "", signal: null });
   });
 
   test("the custody audit runs with a fresh, empty 0700 HOME (no ~/.jq), removed afterwards", async () => {
