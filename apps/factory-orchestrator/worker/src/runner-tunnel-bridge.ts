@@ -227,18 +227,19 @@ function requireRunnerCredential(
   variable: (typeof RUNNER_CREDENTIAL_BINDINGS)[number],
 ): string {
   const value: unknown = env[variable];
-  if (
-    typeof value !== "string" ||
-    value.length === 0 ||
-    value !== value.trim() ||
-    UTF8_ENCODER.encode(value).byteLength < MIN_RUNNER_CREDENTIAL_BYTES
-  ) {
-    throw new GuardRefusalError(
-      "runner_credentials_not_configured",
-      503,
-      `${variable} must be set to a dedicated value of at least ${MIN_RUNNER_CREDENTIAL_BYTES} bytes without surrounding whitespace`,
-      { variable },
-    );
+  // Messages name the variable and the cause only, never the value.
+  const refuse = (cause: string): GuardRefusalError =>
+    new GuardRefusalError("runner_credentials_not_configured", 503, `${variable} ${cause}`, {
+      variable,
+    });
+  if (typeof value !== "string" || value.length === 0) {
+    throw refuse("is not set");
+  }
+  if (value !== value.trim()) {
+    throw refuse("has leading or trailing whitespace");
+  }
+  if (UTF8_ENCODER.encode(value).byteLength < MIN_RUNNER_CREDENTIAL_BYTES) {
+    throw refuse(`is shorter than ${MIN_RUNNER_CREDENTIAL_BYTES} bytes`);
   }
   return value;
 }
