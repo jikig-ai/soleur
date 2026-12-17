@@ -38,3 +38,10 @@ Fix round 1: suite 447/0; 7 mutation probes red.
 | P3 not taken: FR1-SIM-A (kept with comment), FR1-SIM-B, FR1-SIM-C, FR1-PR2, ANR-FR1-3, GH-FR1-P3-01 | P3 | various | accepted residual |
 
 Round 2: suite 605/0.
+
+## Escalated rounds 2–4
+
+- Round 2 (8 seats, 30526ec..61ec9e1): 2 P2 (draft gate ordering; Branch B revert restore) fixed in c0a074851c.
+- Round 3 (6 seats, 61ec9e1..c0a0748): 0 P1/P2; P3s (Gate 0 fetch-failed, MERGED-gated branch deletes, endpoint-only keys_written) fixed in bacf70b277.
+- Round 4 (5 seats, c0a0748..bacf70b): 0 P1/P2/P3 blocking. Accepted residual P3s: stale "Expected: MERGED" prose after the gated delete blocks (fails safe: reader stops); Gate 0 `git show origin/main | grep -c` self-check prints 0 on a git error (pre-merge self-check, live curl probe is the control); die line recomputes the flag sum (pinned by mutants).
+- Suite: 639/0. Trailers: Reviewed-Coverage full 13/13 + 4 Reviewed-Fix-Round attestations.
