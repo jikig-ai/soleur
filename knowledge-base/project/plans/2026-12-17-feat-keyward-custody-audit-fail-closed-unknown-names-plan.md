@@ -280,7 +280,7 @@ New file `apps/keyward/bin/keyward-custody-names.json` (T1):
   - Durable Object *namespace* listing (metadata, which `Workers Scripts Read` returns per
     `apps/keyward/infra/tokens.tf`) is not storage access, so the watch token stays safe.
   - **roles:** custody unless Cloudflare documents that the role grants none of the custody
-    capabilities (T8). `Minimal Account Access`, Billing and Analytics roles are safe; the role
+    capabilities (T8). `Minimal Account Access` and Billing roles are safe, and Analytics is custody (RV5, amended at review); the role
     `Workers Editor`, `Administrator Read Only` and `Developer Platform Admin/Editor` are custody.
 - **Fast-unblock rule (R3, V13):** any unknown name may be added to `custody` with no research,
   because that can only narrow access. A move to `safe` needs T8's documentation standard and a cited
