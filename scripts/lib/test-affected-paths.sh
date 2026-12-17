@@ -2061,6 +2061,8 @@ AFFECTED_TESTS_SCRIPTS_BASTION_BOOT_VERIFY_PATHS=(
   "scripts/lib/bastion-boot-verify.sh"
   "scripts/lib/bearer-curl.sh"
   "scripts/lib/test-affected-paths.sh"
+  "scripts/tunnel-connector-census.sh"
+  "tests/scripts/lib/bastion-host-replace-gate.sh"
   "tests/scripts/test-bastion-boot-verify.sh"
 )
 
@@ -2107,6 +2109,8 @@ AFFECTED_TESTS_SCRIPTS_BASTION_HOST_REPLACE_WORKFLOW_PATHS=(
   "scripts/lib/bastion-boot-verify.sh"
   "scripts/lib/bearer-curl.sh"
   "scripts/lib/test-affected-paths.sh"
+  "scripts/tunnel-connector-census.sh"
+  "tests/scripts/lib/bastion-host-replace-gate.sh"
   "tests/scripts/test-bastion-host-replace-workflow.sh"
 )
 
