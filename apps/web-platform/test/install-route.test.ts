@@ -311,32 +311,17 @@ describe("install route behavioral enforcement", () => {
     vi.mocked(mockWriteRepoColsToWorkspace).mockResolvedValue(undefined as never);
   });
 
-  test("email-only user: succeeds when installation exists (existence-verified)", async () => {
-    const userId = "user-123";
-
-    // Mock createClient — returns a Supabase client whose auth.getUser()
-    // yields a user with user_metadata.user_name but NO GitHub identity
+  function mockEmailOnlyUser(userId: string, storedGithubUsername: string | null) {
     vi.mocked(mockCreateClient).mockResolvedValue({
       auth: {
         getUser: vi.fn().mockResolvedValue({
-          data: {
-            user: {
-              id: userId,
-              user_metadata: { user_name: "alice" },
-            },
-          },
+          data: { user: { id: userId, user_metadata: { user_name: "alice" } } },
         }),
       },
-      // Owner-gate rpc("is_workspace_owner") passes for the solo owner.
       rpc: vi.fn().mockResolvedValue({ data: true, error: null }),
     } as never);
-
-    // Mock createServiceClient — returns a service client whose
-    // auth.admin.getUserById returns a user with an email identity only
-    // (no github provider in the identities array)
-    const mockUpdate = vi.fn().mockReturnValue({
-      eq: vi.fn().mockResolvedValue({ error: null }),
-    });
+    const mockUpdate = vi.fn();
+    const userRow = { data: { github_username: storedGithubUsername }, error: null };
     vi.mocked(mockCreateServiceClient).mockReturnValue({
       auth: {
         admin: {
@@ -345,11 +330,9 @@ describe("install route behavioral enforcement", () => {
               user: {
                 id: userId,
                 identities: [
-                  {
-                    provider: "email",
-                    identity_data: { email: "alice@example.com" },
-                  },
+                  { provider: "email", identity_data: { email: "alice@example.com" } },
                 ],
+                // user_metadata is user-mutable and must never be trusted.
                 user_metadata: { user_name: "alice" },
               },
             },
@@ -357,36 +340,57 @@ describe("install route behavioral enforcement", () => {
           }),
         },
       },
-      from: vi.fn().mockReturnValue({ update: mockUpdate }),
+      from: vi.fn().mockReturnValue({
+        select: vi.fn().mockReturnValue({
+          eq: vi.fn().mockReturnValue({
+            single: vi.fn().mockResolvedValue(userRow),
+            maybeSingle: vi.fn().mockResolvedValue(userRow),
+          }),
+        }),
+        update: mockUpdate,
+      }),
     } as never);
+    return { mockUpdate };
+  }
 
-    // Mock getInstallationAccount (called via global fetch for email-only users)
-    mockFetch.mockResolvedValueOnce({
-      ok: true,
-      json: async () => ({ account: { login: "someuser", id: 1, type: "User" } }),
-    });
-
-    const request = new Request("https://app.soleur.ai/api/repo/install", {
+  function installRequest(installationId: number) {
+    return new Request("https://app.soleur.ai/api/repo/install", {
       method: "POST",
-      headers: {
-        "content-type": "application/json",
-        origin: "https://app.soleur.ai",
-      },
-      body: JSON.stringify({ installationId: 42 }),
+      headers: { "content-type": "application/json", origin: "https://app.soleur.ai" },
+      body: JSON.stringify({ installationId }),
+    });
+  }
+
+  test("caller with no verified GitHub identity: 403 github_identity_required, no network call, no write", async () => {
+    const { mockUpdate } = mockEmailOnlyUser("user-123", null);
+    mockFetch.mockClear();
+
+    const response = await POST(installRequest(42));
+
+    expect(response.status).toBe(403);
+    const body = await response.json();
+    expect(body.code).toBe("github_identity_required");
+    // Fail closed before any GitHub API call (existence alone is not ownership).
+    expect(mockFetch).not.toHaveBeenCalled();
+    expect(mockWriteRepoColsToWorkspace).not.toHaveBeenCalled();
+    expect(mockUpdate).not.toHaveBeenCalled();
+  });
+
+  test("email-first caller with a server-verified github_username: ownership check runs against that login", async () => {
+    mockEmailOnlyUser("user-123", "alice");
+    mockFetch.mockClear();
+    // The installation belongs to someone else: ownership must refuse.
+    mockFetch.mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => ({ account: { login: "mallory", id: 7, type: "User" } }),
     });
 
-    const response = await POST(request);
-    expect(response.status).toBe(200);
+    const response = await POST(installRequest(42));
 
-    // ADR-044 PR-2: the installation lands on the active workspaces row (keyed
-    // on the resolved solo id === user.id), NOT via a users.update.
-    expect(mockWriteRepoColsToWorkspace).toHaveBeenCalledWith(
-      expect.anything(),
-      userId,
-      { github_installation_id: 42 },
-      { throwOnError: true },
-    );
-    expect(mockUpdate).not.toHaveBeenCalled();
+    expect(response.status).toBe(403);
+    expect(mockFetch).toHaveBeenCalled();
+    expect(mockWriteRepoColsToWorkspace).not.toHaveBeenCalled();
   });
 });
 
@@ -419,5 +423,14 @@ describe("install route structural enforcement", () => {
     // The route must not use user_metadata?.user_name anywhere — it's user-mutable
     // and must never be trusted for security decisions (GitHub identity extraction).
     expect(routeSource).not.toMatch(/user_metadata\?\.user_name/);
+  });
+
+  test("route never accepts an installation on existence alone", () => {
+    const routeSource = readFileSync(
+      join(__dirname, "../app/api/repo/install/route.ts"),
+      "utf-8",
+    );
+    expect(routeSource).not.toMatch(/getInstallationAccount/);
+    expect(routeSource).toMatch(/resolveGithubLogin\(/);
   });
 });

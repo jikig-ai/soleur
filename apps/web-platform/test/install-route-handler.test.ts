@@ -8,6 +8,7 @@ const mockGetUser = vi.fn();
 const mockServiceFrom = vi.fn();
 const mockAdminGetUserById = vi.fn();
 const mockRpc = vi.fn();
+const mockUsersUpdate = vi.fn();
 
 vi.mock("@/lib/supabase/server", () => ({
   createClient: async () => ({
@@ -31,7 +32,6 @@ vi.mock("@/server/logger", () => ({
 
 vi.mock("@/server/github-app", () => ({
   verifyInstallationOwnership: vi.fn(),
-  getInstallationAccount: vi.fn(),
 }));
 
 // ADR-044 PR-2: the install write lands on the active `workspaces` row via the
@@ -45,7 +45,7 @@ vi.mock("@/server/workspace-repo-mirror", () => ({
 }));
 
 import { POST } from "../app/api/repo/install/route";
-import { verifyInstallationOwnership as mockVerifyOwnership, getInstallationAccount as mockGetInstallationAccount } from "../server/github-app";
+import { verifyInstallationOwnership as mockVerifyOwnership } from "../server/github-app";
 import { resolveActiveWorkspace as mockResolveActiveWorkspace } from "../server/workspace-resolver";
 import { writeRepoColsToWorkspace as mockWriteRepoColsToWorkspace } from "../server/workspace-repo-mirror";
 
@@ -61,6 +61,18 @@ function makeRequest(body: Record<string, unknown>) {
       Origin: "https://app.soleur.ai",
     },
     body: JSON.stringify(body),
+  });
+}
+
+/** Mock the stored users.github_username (written only by the GitHub OAuth callback). */
+function mockStoredGithubUsername(login: string | null) {
+  mockServiceFrom.mockReturnValue({
+    select: () => ({
+      eq: () => ({
+        single: async () => ({ data: { github_username: login }, error: null }),
+      }),
+    }),
+    update: mockUsersUpdate,
   });
 }
 
@@ -94,6 +106,8 @@ describe("POST /api/repo/install — identity resolution", () => {
     mockRpc.mockResolvedValue({ data: true, error: null });
     // Authoritative workspaces write succeeds by default.
     vi.mocked(mockWriteRepoColsToWorkspace).mockResolvedValue(undefined as never);
+    // No stored github_username by default.
+    mockStoredGithubUsername(null);
   });
 
   test("succeeds when user.identities is null but admin API has GitHub record", async () => {
@@ -127,7 +141,7 @@ describe("POST /api/repo/install — identity resolution", () => {
     );
   });
 
-  test("email-only user via admin API: succeeds when installation exists", async () => {
+  test("email-only user with no verified GitHub login: 403 github_identity_required, no ownership call, no write", async () => {
     mockGetUser.mockResolvedValue({
       data: {
         user: {
@@ -141,21 +155,12 @@ describe("POST /api/repo/install — identity resolution", () => {
     mockIdentitiesQuery("user-xyz", [
       { provider: "email", identity_data: {} },
     ]);
-    // Installation exists
-    vi.mocked(mockGetInstallationAccount).mockResolvedValue({
-      login: "someuser",
-      id: 1,
-      type: "User",
-    });
 
     const res = await POST(makeRequest({ installationId: 100 }));
-    expect(res.status).toBe(200);
-    expect(mockWriteRepoColsToWorkspace).toHaveBeenCalledWith(
-      expect.anything(),
-      "user-xyz",
-      { github_installation_id: 100 },
-      { throwOnError: true },
-    );
+    expect(res.status).toBe(403);
+    expect((await res.json()).code).toBe("github_identity_required");
+    expect(mockVerifyOwnership).not.toHaveBeenCalled();
+    expect(mockWriteRepoColsToWorkspace).not.toHaveBeenCalled();
   });
 
   test("succeeds when admin API returns GitHub identity (standard flow)", async () => {
@@ -181,7 +186,7 @@ describe("POST /api/repo/install — identity resolution", () => {
     expect(body.ok).toBe(true);
   });
 
-  test("email-only user: stores installation when it exists", async () => {
+  test("email-first user with a stored github_username: ownership verified against that login", async () => {
     mockGetUser.mockResolvedValue({
       data: {
         user: {
@@ -193,15 +198,11 @@ describe("POST /api/repo/install — identity resolution", () => {
     });
 
     mockIdentitiesQuery("user-email-only", null);
-    // getInstallationAccount succeeds — installation exists
-    vi.mocked(mockGetInstallationAccount).mockResolvedValue({
-      login: "someuser",
-      id: 1,
-      type: "User",
-    });
+    mockStoredGithubUsername("bob");
 
     const res = await POST(makeRequest({ installationId: 100 }));
     expect(res.status).toBe(200);
+    expect(mockVerifyOwnership).toHaveBeenCalledWith(100, "bob");
     expect(mockWriteRepoColsToWorkspace).toHaveBeenCalledWith(
       expect.anything(),
       "user-email-only",
@@ -210,7 +211,7 @@ describe("POST /api/repo/install — identity resolution", () => {
     );
   });
 
-  test("email-only user: returns 404 when installation does not exist", async () => {
+  test("email-first user whose stored login does not own the installation: refused, no write", async () => {
     mockGetUser.mockResolvedValue({
       data: {
         user: {
@@ -222,14 +223,19 @@ describe("POST /api/repo/install — identity resolution", () => {
     });
 
     mockIdentitiesQuery("user-email-only-2", null);
-    // getInstallationAccount throws — installation not found
-    vi.mocked(mockGetInstallationAccount).mockRejectedValue(new Error("Installation not found"));
+    mockStoredGithubUsername("bob");
+    (mockVerifyOwnership as ReturnType<typeof vi.fn>).mockResolvedValue({
+      verified: false,
+      error: "Installation does not belong to your GitHub account",
+      status: 403,
+    });
 
     const res = await POST(makeRequest({ installationId: 999 }));
-    expect(res.status).toBe(404);
+    expect(res.status).toBe(403);
+    expect(mockWriteRepoColsToWorkspace).not.toHaveBeenCalled();
   });
 
-  test("returns 500 with descriptive error when getUserById throws", async () => {
+  test("fails closed with no write when getUserById throws and no login is stored", async () => {
     mockGetUser.mockResolvedValue({
       data: {
         user: {
@@ -245,9 +251,9 @@ describe("POST /api/repo/install — identity resolution", () => {
     );
 
     const res = await POST(makeRequest({ installationId: 100 }));
-    expect(res.status).toBe(500);
-    const body = await res.json();
-    expect(body.error).toMatch(/failed to resolve/i);
+    expect(res.status).toBe(403);
+    expect(mockVerifyOwnership).not.toHaveBeenCalled();
+    expect(mockWriteRepoColsToWorkspace).not.toHaveBeenCalled();
   });
 
   // --- ADR-044 PR-2: active-workspace resolution + owner-gate + write cutover ---
@@ -309,8 +315,8 @@ describe("POST /api/repo/install — identity resolution", () => {
     const res = await POST(makeRequest({ installationId: 100 }));
     expect(res.status).toBe(200);
     // The legacy users-row write must be gone — the only write goes through the
-    // workspaces mirror. serviceClient.from() must never be invoked for "users".
-    expect(mockServiceFrom).not.toHaveBeenCalledWith("users");
+    // workspaces mirror. The users row is only READ (github_username), never updated.
+    expect(mockUsersUpdate).not.toHaveBeenCalled();
     expect(mockWriteRepoColsToWorkspace).toHaveBeenCalledTimes(1);
   });
 

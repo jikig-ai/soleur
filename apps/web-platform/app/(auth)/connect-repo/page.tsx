@@ -175,7 +175,14 @@ export default function ConnectRepoPage() {
           body: JSON.stringify({ installationId: Number(installationId) }),
         });
         if (!installRes.ok) {
-          setState("interrupted");
+          // A caller with no verified GitHub identity must sign in with GitHub
+          // first; the install is refused until then (fail closed server-side).
+          const refusal = await installRes.json().catch(() => null);
+          setState(
+            refusal?.code === "github_identity_required"
+              ? "github_resolve"
+              : "interrupted",
+          );
           return;
         }
 

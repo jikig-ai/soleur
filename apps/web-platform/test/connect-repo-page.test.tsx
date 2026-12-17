@@ -144,6 +144,21 @@ describe("Phase 1: Callback handler", () => {
     expect(installBody.installationId).toBe(123);
   });
 
+  test("install refused with github_identity_required routes to the GitHub sign-in step", async () => {
+    setupFetchMock({
+      "/api/repo/install": () =>
+        Promise.resolve(
+          new Response(
+            JSON.stringify({ error: "Connect your GitHub account first.", code: "github_identity_required" }),
+            { status: 403 },
+          ),
+        ),
+    });
+    setCallbackParams("?installation_id=456&setup_action=install");
+    render(<ConnectRepoPage />);
+    expect(await screen.findByRole("button", { name: "Continue with GitHub" })).toBeInTheDocument();
+  });
+
   test("processes setup_action=install callback (regression)", async () => {
     setCallbackParams("?installation_id=456&setup_action=install");
 
