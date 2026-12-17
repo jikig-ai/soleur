@@ -131,20 +131,20 @@ fi
 # Paginate (Link-header cursor, max 5 pages): at */30 the 3d window holds
 # ~144 check-ins — more than one page — and a `missed` in the truncated tail
 # must not be invisible to the assertion.
-URL="https://${API_HOST}/api/0/organizations/${ORG}/monitors/scheduled-actions-queue-health/checkins/?per_page=100"
+CHECKINS_URL="https://${API_HOST}/api/0/organizations/${ORG}/monitors/scheduled-actions-queue-health/checkins/?per_page=100"
 BODY="[]"
 for page in 1 2 3 4 5; do
   HDR=$(mktemp)
   _TMPFILES+=("$HDR")
-  # Re-checked every page: $URL is replaced below by a Link-header value taken from the response,
+  # Re-checked every page: $CHECKINS_URL is replaced below by a Link-header value taken from the response,
   # and the bearer must never follow a pagination link off the pinned org.
-  case "$URL" in
+  case "$CHECKINS_URL" in
     "https://de.sentry.io/api/0/organizations/jikigai-eu/"*) ;;
     *) rm -f "$HDR"; echo "TRANSIENT: refusing a credentialed call to an unpinned URL (page $page)" >&2; exit 2 ;;
   esac
   RESP=$(_sentry_get -D "$HDR" -w '\nHTTP_STATUS:%{http_code}' \
     -H "Accept: application/json" \
-    "$URL")
+    "$CHECKINS_URL")
   HTTP_STATUS=$(printf '%s' "$RESP" | sed -n 's/^HTTP_STATUS://p' | tr -d '[:space:]')
   PAGE=$(printf '%s' "$RESP" | sed '$d')
   if [[ "$HTTP_STATUS" != "200" ]]; then
@@ -164,7 +164,7 @@ for page in 1 2 3 4 5; do
   NEXT=$(grep -i '^link:' "$HDR" | grep -oE '<[^>]+>; rel="next"; results="true"' | sed -E 's/^<([^>]+)>.*/\1/')
   rm -f "$HDR"
   [[ "$NEXT" == "" || "$OLDEST_IN_PAGE" -lt "$CUTOFF" ]] && break
-  URL="$NEXT"
+  CHECKINS_URL="$NEXT"
 done
 if ! printf '%s' "$BODY" | jq -e 'type == "array"' >/dev/null 2>&1; then
   echo "TRANSIENT: could not accumulate checkins pages" >&2

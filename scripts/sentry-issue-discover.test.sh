@@ -201,7 +201,7 @@ if ! argv_contract_ok; then
 else
   fail "the curl argv oracle rejects a second non-events request URL"
 fi
-printf '%s\n' --disable -G -m 20 -g --data-urlencode dataset=errors --config - 'https://example.invalid/api/0/organizations/example/events/' > "${ARGV}.lines"
+printf '%s\n' --disable --noproxy '*' -G -m 20 -g --data-urlencode dataset=errors --config - 'https://example.invalid/api/0/organizations/example/events/' > "${ARGV}.lines"
 if argv_contract_ok; then
   pass "the curl argv oracle accepts the modelled short timeout and globoff flags"
 else

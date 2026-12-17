@@ -5,9 +5,11 @@ Input is a curl spy capture: NUL-separated argv when available, otherwise one ar
 line. This is a runtime-artifact oracle for the fixed test corpus, not a general curl parser:
 unrecognized options fail closed rather than being treated as value-taking: boolean spellings
 and operation separators such as --next must not desynchronize the positional-URL count.
-Explicit method overrides,
-raw body/write channels, and opaque plus/bare/@file data operand forms are outside the fixed
-contract even when curl -G would otherwise move them into the query.
+Explicit method overrides, raw body/write channels, proxy/resolution/trust-override,
+redirect-following, credential-channel, and verbose spellings, and opaque plus/bare/@file
+data operand forms are outside the fixed contract even when curl -G would otherwise move
+them into the query. The confined invocation must also carry exactly one first-option
+--disable and exactly one --noproxy '*' operand.
 """
 
 import re
@@ -19,18 +21,36 @@ VALUE_OPTIONS = {
     "--config", "-K", "-H", "--header", "-w", "--write-out", "--data", "-d",
     "--data-binary", "--data-raw", "--data-ascii", "--data-urlencode", "--url-query",
     "--form", "-F", "--request", "-X", "--user-agent", "-A", "--referer", "-e",
-    "--user", "-u", "--proxy", "-x", "--resolve", "--cookie", "-b", "--cert",
-    "--key", "--cacert", "--upload-file", "-T", "--retry-max-time", "--dump-header",
+    "--upload-file", "-T", "--retry-max-time", "--dump-header",
     "-D", "--proto", "--url", "-m",
 }
 FLAG_OPTIONS = {
     "--disable", "--fail", "-s", "-S", "-sS", "--silent", "--show-error",
-    "--include", "-i", "--verbose", "-v", "--location", "-L", "--insecure", "-k",
+    "--include", "-i",
     "--compressed", "--http1.1", "--http2", "--http3", "--ipv4", "-4", "--ipv6", "-6",
     "-g", "--globoff",
 }
-SHORT_ATTACHED_RE = re.compile(r"^-[oHwAeuxbTdFDXK].+")
+SHORT_ATTACHED_RE = re.compile(r"^-[oHwAeTdFDXK].+")
 EVENTS_URL_RE = re.compile(r"/organizations/[^/]+/events/(?:[?#]|$)")
+
+
+def fixed_writeout_format(value):
+    """The fixed corpus uses curl write-out only to recover the HTTP status."""
+    saw_status = False
+    i = 0
+    while i < len(value):
+        if value[i] != "%":
+            i += 1
+            continue
+        if value.startswith("%%", i):
+            i += 2
+            continue
+        if value.startswith("%{http_code}", i):
+            saw_status = True
+            i += len("%{http_code}")
+            continue
+        return False
+    return saw_status
 
 
 def read_words(path):
@@ -51,6 +71,9 @@ def parse_argv(words):
         "body_write_count": 0,
         "unknown_options": [],
         "config_values": [],
+        "writeout_values": [],
+        "noproxy_values": [],
+        "disable_count": 0,
         "errors": [],
     }
     end_options = False
@@ -81,6 +104,10 @@ def parse_argv(words):
             value = words[i + 1]
             if token in ("--config", "-K"):
                 state["config_values"].append(value)
+            if token in ("-w", "--write-out"):
+                state["writeout_values"].append(value)
+            if token == "--noproxy":
+                state["noproxy_values"].append(value)
             if token == "--data-urlencode":
                 state["data_values"].append(value)
             elif token == "--url-query":
@@ -97,6 +124,10 @@ def parse_argv(words):
             option, value = token.split("=", 1)
             if option == "--config":
                 state["config_values"].append(value)
+            if option == "--write-out":
+                state["writeout_values"].append(value)
+            if option == "--noproxy":
+                state["noproxy_values"].append(value)
             if option == "--data-urlencode":
                 state["data_values"].append(value)
             elif option == "--url-query":
@@ -112,6 +143,8 @@ def parse_argv(words):
         if SHORT_ATTACHED_RE.match(token):
             if token.startswith("-K"):
                 state["config_values"].append(token[2:])
+            if token.startswith("-w"):
+                state["writeout_values"].append(token[2:])
             if token.startswith("-X"):
                 state["explicit_method_count"] += 1
             elif token.startswith(("-d", "-F", "-T")):
@@ -119,6 +152,8 @@ def parse_argv(words):
             i += 1
             continue
         if token in FLAG_OPTIONS:
+            if token == "--disable":
+                state["disable_count"] += 1
             i += 1
             continue
         if token.startswith("-"):
@@ -185,6 +220,10 @@ def contract_errors(words):
         if literal_operand_key_value(operand) is None
     )
 
+    if state["disable_count"] != 1 or not words or words[0] != "--disable":
+        errors.append("curl does not carry exactly one --disable as the first argv option, outside the fixed config-disable contract")
+    if state["noproxy_values"] != ["*"]:
+        errors.append("curl does not carry exactly one --noproxy '*' operand, outside the fixed proxy-disable contract")
     if state["unknown_options"]:
         errors.append(
             "curl carries unrecognized option(s) %s outside the fixed argv contract"
@@ -194,6 +233,8 @@ def contract_errors(words):
         errors.append("curl carries %d config operands, wanted at most one stdin config" % len(state["config_values"]))
     if any(value != "-" for value in state["config_values"]):
         errors.append("curl carries a config operand outside the fixed stdin '-' contract")
+    if any(not fixed_writeout_format(value) for value in state["writeout_values"]):
+        errors.append("curl carries a write-out format outside the fixed HTTP-status-only contract")
     if state["explicit_method_count"]:
         errors.append("curl carries %d explicit method override(s), outside the fixed GET contract" % state["explicit_method_count"])
     if state["body_write_count"]:
