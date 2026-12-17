@@ -150,7 +150,9 @@ the child, so it is deliberately NOT listed (CTO G1). `INNGEST_REDIS_LUKS_KEY` i
   DopplerHQ/cli `pkg/cmd/secrets.go`, read 2026-12-18). One executable `secrets download` sits in the
   inngest template (the `inngest-redact.sh` redactor), so it is fixed here and the guard covers
   `secrets download` as well as `run`. Two more sit on the web host (`ci-deploy.sh`,
-  `soleur-doppler-fetch.sh`) and are acked under #7775.
+  `soleur-doppler-fetch.sh`) and are acked under #7775. Both use `--format docker`, which writes no
+  fallback at 3.75.3 (`pkg/cmd/secrets.go:540-542`); their ack reason says so and the flag is added
+  only for uniformity (Ruled by CTO agent, 2026-12-18).
   <!-- verified: 2026-12-18 source: github.com/DopplerHQ/cli pkg/cmd/secrets.go downloadSecrets -->
 - No live behaviour probe (control arm writes `fallback/*`, treatment arm writes nothing) is run at
   plan or work time: the brief forbids running doppler against real configs. The flag semantics rest on
@@ -376,7 +378,7 @@ Every way a Doppler secret copy can reach a host root disk via the CLI:
 | `doppler run` in `file()`-bound payloads rendered into git-data user_data | already compliant; guard pins them |
 | `doppler run` in image-staged inngest files | acked → inngest follow-up |
 | `doppler run` in web-host units (SSH-provisioned / baked by `soleur-host-bootstrap.sh`) | acked → #7775 scope note |
-| `doppler secrets download` (writes the fallback unless `--no-fallback`; `--no-file` does not stop it) | inngest redactor fixed; web-host `ci-deploy.sh` and `soleur-doppler-fetch.sh` acked → #7775; covered by the guard |
+| `doppler secrets download` (writes the fallback unless `--no-fallback`; `--no-file` does not stop it) | inngest redactor fixed; web-host `ci-deploy.sh` and `soleur-doppler-fetch.sh` (`--format docker`, no fallback written at 3.75.3) acked → #7775 for uniformity; covered by the guard |
 | Plaintext `INNGEST_REDIS_LUKS_KEY` in `/etc/default/inngest-luks` (0600, staged by the `<<'LUKSEOF'` heredoc for the boot-reopen unit) | **not covered**: a root-disk image still yields the key in plaintext after the replace; this PR removes only the encrypted fallback copy. Tracked by #8620 (plaintext root disks) |
 | `doppler secrets get` / `secrets --only-names` | write no fallback file |
 | Fallback files already on running hosts | removed only by each host's replace (O5; inngest replace; registry follow-up merge). Key rotation is the owner-accepted residual (#8620) |
@@ -701,7 +703,8 @@ the `doppler_secret` names Terraform assigns to the git-data config (`git-data*.
    rehearsal workflow (no user_data bytes). Milestoned; lands before O3 or after O5, never between
    (CPO condition 5 ordering kept). The git-data margin after this PR is ≈36 B.
 4. **#7775 body checklist item** (not a new issue): the web-host units and web probe units it tracks,
-   plus `ci-deploy.sh` and `soleur-doppler-fetch.sh` (`secrets download`), lack `--no-fallback`; its
+   plus `ci-deploy.sh` and `soleur-doppler-fetch.sh` (`secrets download --format docker`, which writes no
+   fallback at 3.75.3; the flag is for uniformity only), lack `--no-fallback`; its
    fix removes those 12 ack keys from `doppler-no-fallback.test.sh` and lowers the cardinality in the
    same PR.
 5. **Comment on #14171** (not a new issue): merge-before-O3 sequencing; O3 must boot this exact render
@@ -831,6 +834,7 @@ fallback-absent probe, is milestoned and lands before O3 or after O5, never betw
 - [ ] Affected suites green locally: `git-data-luks.test.sh`, `git-data-store-device-census.test.sh`, `git-data-runcmd-rehearsal.test.sh`, `git-data-template-strip.test.sh`, `git-data-render-strip-parity.test.sh`, `git-data-emit.test.sh`, `inngest-redis-luks.test.sh`, `inngest-redis-luks-loopback.test.sh`, `cloud-init-inngest-provision-unit.test.sh`, `inngest-config-refresh.test.sh`, `cloud-init-inngest-bootstrap.test.sh`, `inngest-replace-preflight.test.sh`, `inngest.test.sh`, `doppler-injection-bound.test.sh` (last measured 26 s recorded / 71 s under load), `scripts/guard-vacuity-floor.test.sh`; `bash scripts/lint-orphan-test-suites.sh` passes with the new suite tracked; then CI's required `test` check on the pushed head.
 - [ ] Ledger: the four rows' `does_not_defend` / `evidence` / `reevaluate_when` text updated, merge-conditioned, stating exposure ends at each host's replace (inngest: replace AND follow-up 2); `live_verification` values unchanged (`git diff` shows no change to that key); `git_data.baked_credentials_on_host` records that its "#13634 merges" clause fired; registry row names follow-up 1; inngest row discloses the plaintext `/etc/default/inngest-luks` copy (#8620); `python3 scripts/lint-encryption-posture.py` and `bash apps/web-platform/infra/web-hosts-generic.test.sh` (or its current path) green.
 - [ ] `grep -cF 'fires on the merge of PR #' knowledge-base/legal/article-30-register.md` prints `1` and the marker's PR number is this PR's.
+- [ ] Fake-API probe of the sha256-verified Doppler 3.75.3 binary (Ruled by CTO agent, 2026-12-18): a local HTTPS stub serving `/v3/configs/config/secrets/download`, `--api-host https://127.0.0.1:<port> --no-verify-tls`, a dummy token, a scratch `--config-dir`, version check off; arms: `run` with and without `--no-fallback`, `secrets download --format json` with and without `--no-fallback` (fallback file present only without the flag), and `--only-secrets` with one listed name missing, with and without `--no-exit-on-missing-only-secrets` (exit code recorded). Results recorded in the PR body. If the stub cannot be made to work with bounded effort, record `unverified - other: <reason>` and rely on the 3.75.3 source plus O3. Never contacts Doppler.
 - [ ] At merge time #14171's O3 checkbox is still unchecked (`gh issue view 14171 --json body`). If it is checked, file a "second git-data-host-replace" issue and change the Art. 30 marker and ledger text to name it instead of O5 before merging.
 - [ ] Follow-up issues 1-3 filed (1 carries `Operator-authorizes:`, the skip label and the hold-in-plan instruction; 3 milestoned); the #7775 checklist item and the #14171 comment posted. PR body's first lines state what each merge-triggered workflow does (Research Insights table), then `Closes #13634` and the three follow-ups.
 

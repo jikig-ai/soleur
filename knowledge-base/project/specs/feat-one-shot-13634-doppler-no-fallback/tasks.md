@@ -33,6 +33,7 @@ Never edit `cloud-init-registry.yml` or any path in `registry-host-replace-dispa
 - [ ] 4.1 `bash apps/web-platform/infra/doppler-no-fallback.test.sh` green; `--census` prints `findings=0` in < 15 s; ack total pinned to the measured value (≈36 expected; investigate a large deviation).
 - [ ] 4.2 Budgets: git-data `--min-headroom 512` (≈548 B expected), inngest >= 384 B.
 - [ ] 4.3 Affected suites (plan AC list), incl. `doppler-injection-bound.test.sh` (26 s recorded / 71 s under load), `scripts/guard-vacuity-floor.test.sh`, `bash scripts/lint-orphan-test-suites.sh`, `python3 scripts/lint-encryption-posture.py`, `web-hosts-generic.test.sh`.
+- [ ] 4.3b Fake-API probe of the sha256-verified Doppler 3.75.3 binary (CTO 2026-12-18; plan AC): local HTTPS stub, dummy token, scratch config dir; arms run/secrets-download with and without `--no-fallback`, and `--only-secrets` missing-name exit codes with and without `--no-exit-on-missing-only-secrets`. Never contacts Doppler; record results in the PR body or `unverified - other: <reason>`.
 - [ ] 4.4 Dispatcher-path intersection with the diff is empty; CI's required `test` check on the pushed head.
 
 ## Phase 5 — Issues (no production effect)
