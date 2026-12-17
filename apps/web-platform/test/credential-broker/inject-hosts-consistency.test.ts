@@ -1,32 +1,22 @@
-// #11637 (B-10 precursor): every list that names the GitHub inject hosts equals GITHUB_INJECT_HOSTS, exactly. The spike
-// files are read, never edited, and production code never imports them.
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
+// #11637 / CTO-12: pins GITHUB_INJECT_HOSTS immutability, exact 4-host positional tuple order
+// (load-bearing for destructuring in egress-policy.ts and vend-agent-text.ts), exact case-sensitive
+// membership (`isGithubInjectHost`), `normalizeHost`, and production consumer agreement
+// (`BROKER_LIVE_PROMPT_ADDENDUM`, `buildAgentSandboxConfig`, `renderInjectorConfig`).
 import { describe, expect, it } from "vitest";
 import { parse as parseYaml } from "yaml";
 
+import { buildAgentSandboxConfig } from "@/server/agent-runner-sandbox-config";
+import { normalizeHost } from "@/server/credential-broker/egress-policy";
 import { GITHUB_INJECT_HOSTS, isGithubInjectHost } from "@/server/credential-broker/inject-hosts";
-import { INJECT_HOSTS } from "../infra/egress-injector-spike/connect-router.mjs";
+import { BROKER_LIVE_PROMPT_ADDENDUM, vendAgentText } from "@/server/credential-broker/vend-agent-text";
+import { renderInjectorConfig } from "@/server/egress-chain";
 
-const SPIKE = join(__dirname, "..", "infra", "egress-injector-spike");
-const read = (f: string) => readFileSync(join(SPIKE, f), "utf8");
-
-type Transform = { name: string; config: { domains?: string[]; secrets?: { rules: { host: string }[] }[] } };
-
-/** The template has `@@NAME@@` placeholders (an unquoted one is not YAML), replaced before the parse. */
-const transforms = (text: string): Transform[] =>
-  (parseYaml(text.replace(/@@[A-Z_]+@@/g, "x")) as { transforms: Transform[] }).transforms;
-
-const extract = {
-  router: () => [...(INJECT_HOSTS as readonly string[])],
-  policy: (t = read("policy.yaml")) => (parseYaml(t) as { inject_hosts: string[] }).inject_hosts ?? [],
-  allowlist: (t = read("iron-proxy.config.tmpl.yaml")) => transforms(t).find((x) => x.name === "allowlist")?.config.domains ?? [],
-  secrets: (t = read("iron-proxy.config.tmpl.yaml")) =>
-    (transforms(t).find((x) => x.name === "secrets")?.config.secrets ?? []).flatMap((s) => s.rules.map((r) => r.host)),
-  sessionCa: (t = read("lib/harness.sh")) =>
-    // Code only: a commented-out constraint is not one.
-    // Every `permitted;` constraint, whatever its form: a wildcard, a variable or another name type is an entry too.
-    [...t.replace(/^\s*#.*$/gm, "").matchAll(/permitted;([^,"'\s]*)/g)].map((m) => m[1].replace(/^DNS:/, "")),
+type RenderedTransform = {
+  name: string;
+  config: {
+    domains?: string[];
+    secrets?: { rules: { host: string }[] }[];
+  };
 };
 
 /** Exact set equality with the source, four entries, no duplicate. */
@@ -35,36 +25,9 @@ function agrees(list: readonly string[], source: readonly string[] = GITHUB_INJE
 }
 
 describe("GITHUB_INJECT_HOSTS", () => {
-  it("is exactly the four hosts, frozen", () => {
+  it("is exactly the four hosts in positional tuple order, frozen", () => {
     expect([...GITHUB_INJECT_HOSTS]).toEqual(["github.com", "api.github.com", "uploads.github.com", "codeload.github.com"]);
     expect(Object.isFrozen(GITHUB_INJECT_HOSTS)).toBe(true);
-  });
-
-  it.each(Object.entries(extract))("%s names exactly the same hosts", (_n, fn) => {
-    const list = fn();
-    expect(list).toHaveLength(4);
-    expect(agrees(list)).toBe(true);
-  });
-
-  it("order does not matter; a missing, extra, duplicate or differing host does", () => {
-    expect(agrees([...GITHUB_INJECT_HOSTS].reverse())).toBe(true);
-    expect(agrees([])).toBe(false);
-    expect(agrees(GITHUB_INJECT_HOSTS.slice(1))).toBe(false);
-    expect(agrees([...GITHUB_INJECT_HOSTS, "gist.github.com"])).toBe(false);
-    expect(agrees(["github.com", "github.com", "api.github.com", "uploads.github.com"])).toBe(false);
-    expect(agrees([...GITHUB_INJECT_HOSTS], [...GITHUB_INJECT_HOSTS, "gist.github.com"])).toBe(false);
-  });
-
-  it("each extractor sees a host the real file does not have", () => {
-    expect(agrees(extract.policy(read("policy.yaml").replace("  - codeload.github.com\n", "  - gist.github.com\n")))).toBe(false);
-    const tmpl = read("iron-proxy.config.tmpl.yaml");
-    expect(agrees(extract.secrets(tmpl.replace('- host: "codeload.github.com"', '- host: "gist.github.com"')))).toBe(false);
-    expect(agrees(extract.allowlist(tmpl.replace('- "codeload.github.com"', '- "gist.github.com"')))).toBe(false);
-    const ca = read("lib/harness.sh");
-    for (const other of ["DNS:gist.github.com", "DNS:*.githubusercontent.com", "DNS:${EXTRA_HOST}", "IP:10.0.0.0/255.0.0.0"]) {
-      expect(agrees(extract.sessionCa(ca.replace("permitted;DNS:codeload.github.com", `permitted;${other}`)))).toBe(false);
-      expect(agrees(extract.sessionCa(ca.replace("permitted;DNS:codeload.github.com", `permitted;DNS:codeload.github.com,permitted;${other}`)))).toBe(false);
-    }
   });
 
   it("membership is exact and case-sensitive", () => {
@@ -72,5 +35,60 @@ describe("GITHUB_INJECT_HOSTS", () => {
     for (const h of ["GitHub.com", "github.com.", "www.github.com", "gist.github.com", "", "github.com:443", "__proto__"]) {
       expect(isGithubInjectHost(h)).toBe(false);
     }
+  });
+
+  it("normalizeHost classifies canonical inject hosts, host-spelling variants, and other hosts", () => {
+    for (const h of GITHUB_INJECT_HOSTS) {
+      expect(normalizeHost(h)).toEqual({ kind: "inject", host: h });
+    }
+    expect(normalizeHost("GitHub.com")).toEqual({ kind: "inject", host: "github.com" });
+    expect(normalizeHost("api.github.com.")).toEqual({ kind: "inject", host: "api.github.com" });
+    expect(normalizeHost("github.com:443")).toEqual({ kind: "inject", host: "github.com" });
+    expect(normalizeHost("github.com..")).toEqual({ kind: "host-spelling" });
+    expect(normalizeHost("github.com:8443")).toEqual({ kind: "host-spelling" });
+    expect(normalizeHost("user@github.com")).toEqual({ kind: "host-spelling" });
+    expect(normalizeHost("gist.github.com")).toEqual({ kind: "other" });
+  });
+
+  it("agrees with production consumers (buildAgentSandboxConfig, vendAgentText, renderInjectorConfig)", () => {
+    const sandbox = buildAgentSandboxConfig("/tmp/soleur-inject-hosts-test-ws", {
+      allowWebEgress: true,
+      brokerLiveHosts: GITHUB_INJECT_HOSTS,
+    });
+    expect(sandbox.network?.allowedDomains).toEqual([...GITHUB_INJECT_HOSTS]);
+    expect(agrees(sandbox.network?.allowedDomains ?? [])).toBe(true);
+
+    const hostSpellingText = vendAgentText("not-allowlisted", { subreason: "host-spelling" });
+    for (const h of GITHUB_INJECT_HOSTS) {
+      expect(hostSpellingText).toContain(`\`${h}\``);
+    }
+    expect(BROKER_LIVE_PROMPT_ADDENDUM).toContain("## GitHub access in this session");
+
+    const rendered = parseYaml(
+      renderInjectorConfig({
+        dir: "/dev/shm/soleur-egress-chain/test",
+        tunnelPort: 40001,
+        httpPort: 40002,
+        httpsPort: 40003,
+        metricsPort: 40004,
+        forwarderPort: 40005,
+        upstreamCredential: "testupstreamcredential123456",
+      }),
+    ) as { transforms: RenderedTransform[] };
+    const allowlistDomains = rendered.transforms.find((t) => t.name === "allowlist")?.config.domains ?? [];
+    const secretHosts = (rendered.transforms.find((t) => t.name === "secrets")?.config.secrets ?? []).flatMap((s) =>
+      s.rules.map((r) => r.host),
+    );
+    expect(agrees(allowlistDomains)).toBe(true);
+    expect(agrees(secretHosts)).toBe(true);
+  });
+
+  it("order does not matter for set equality; a missing, extra, duplicate or differing host fails", () => {
+    expect(agrees([...GITHUB_INJECT_HOSTS].reverse())).toBe(true);
+    expect(agrees([])).toBe(false);
+    expect(agrees(GITHUB_INJECT_HOSTS.slice(1))).toBe(false);
+    expect(agrees([...GITHUB_INJECT_HOSTS, "gist.github.com"])).toBe(false);
+    expect(agrees(["github.com", "github.com", "api.github.com", "uploads.github.com"])).toBe(false);
+    expect(agrees([...GITHUB_INJECT_HOSTS], [...GITHUB_INJECT_HOSTS, "gist.github.com"])).toBe(false);
   });
 });

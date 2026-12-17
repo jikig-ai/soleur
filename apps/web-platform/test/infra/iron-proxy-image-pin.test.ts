@@ -26,10 +26,6 @@ import { parse as parseYaml } from "yaml";
 const reEscape = (v: string): string => v.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 const REPO_ROOT = path.resolve(__dirname, "..", "..", "..", "..");
 const SIDECAR = path.join(REPO_ROOT, "apps/web-platform/infra/iron-proxy-image.provenance.md");
-const SPIKE_SIDECAR = path.join(
-  REPO_ROOT,
-  "apps/web-platform/test/infra/egress-injector-spike/iron-proxy-image.provenance.md",
-);
 const ENGINE = path.join(REPO_ROOT, "scripts/iron-proxy-image-mirror.sh");
 const WORKFLOW = path.join(REPO_ROOT, ".github/workflows/iron-proxy-image-mirror.yml");
 const ZOT_CLOUD_INIT = path.join(REPO_ROOT, "apps/web-platform/infra/cloud-init-registry.yml");
@@ -1922,7 +1918,6 @@ describe("Guard 3 — A-5 scope: only reviewed files name the image or its diges
   ];
   const ALLOWED_PREFIXES = [
     "knowledge-base/",
-    "apps/web-platform/test/infra/egress-injector-spike/",
     // the adapter's unit tests (PR-3b1); a test directory, not shipped to any host
     "apps/web-platform/test/egress-adapters/iron-proxy/",
   ];
@@ -1949,10 +1944,12 @@ describe("Guard 3 — A-5 scope: only reviewed files name the image or its diges
     "apps/web-platform/infra/registry-zot-inventory-workflow-guard.test.sh",
     // a certificate-path denylist regex (`iron-?proxy`); names no image
     "apps/web-platform/test/credential-broker/a1-env-parity.test.ts",
-    "apps/web-platform/test/credential-broker/inject-hosts-consistency.test.ts",
-    "apps/web-platform/test/egress-injector-policy.test.ts",
-    "apps/web-platform/test/egress-injector-router.test.ts",
     "apps/web-platform/test/infra/iron-proxy-image-pin.test.ts",
+    // PR-3d3b Part 1 (#13946 Obligations 9 & 11, CTO-10): read-only scheduled watcher polling upstream releases/GHSAs,
+    // scanning pinned GHCR image CVEs (counts-only), and verifying private GHCR visibility on both packages
+    ".github/workflows/scheduled-egress-injector-watch.yml",
+    "scripts/egress-injector-watch.sh",
+    "plugins/soleur/test/scheduled-egress-injector-watch.test.sh",
     // PR-3b2 of #11637 (plan Phase 1.5, CTO F6/R4/G11): the premise probe runs the pinned injector binary against stubs and
     // names it only through the fetch script's file name and the probe's prose; a test directory, not shipped to any host
     "apps/web-platform/test/infra/egress-chain/measure.test.sh",
@@ -1979,9 +1976,14 @@ describe("Guard 3 — A-5 scope: only reviewed files name the image or its diges
   ];
   const PRODUCTION = /^apps\/web-platform\/(server|lib|supabase|app|infra)\/|^apps\/web-platform\/Dockerfile|^\.github\/(workflows|actions)\//;
 
-  it("no allowlisted path is production configuration, except the pin file, this workflow, tests and the reviewed PR-3b2 references", () => {
+  it("no allowlisted path is production configuration, except the pin file, mirror/watcher workflows, tests and the reviewed PR-3b2 references", () => {
     for (const f of [...ALLOWED_FILES, ...ALLOWED_PREFIXES]) {
-      if (f === "apps/web-platform/infra/iron-proxy-image.provenance.md" || f === ".github/workflows/iron-proxy-image-mirror.yml") continue;
+      if (
+        f === "apps/web-platform/infra/iron-proxy-image.provenance.md" ||
+        f === ".github/workflows/iron-proxy-image-mirror.yml" ||
+        f === ".github/workflows/scheduled-egress-injector-watch.yml"
+      )
+        continue;
       if ((PRODUCTION_REFERENCES as readonly string[]).includes(f)) continue;
       if (/\.test\.(sh|ts)$/.test(f)) continue;
       expect(PRODUCTION.test(f), f).toBe(false);
@@ -2071,19 +2073,16 @@ describe("Guard 3 — A-5 scope: only reviewed files name the image or its diges
   }, 60_000);
 });
 
+// Historical spike measurement pin (retired in PR-3d3a, #11637 / #13946; archived results:
+// knowledge-base/project/specs/archive/20261110-211546-feat-agent-runtime-sandbox-eval/injector-spike-results.md).
+const HISTORICAL_SPIKE_UPSTREAM_REPO = "docker.io/ironsh/iron-proxy";
+const HISTORICAL_SPIKE_DIGEST = "sha256:727da0cc35a6d73ed2913a38d56c4b9b4476c075149492e4fbf75552e83361ff";
+
 describe("Guard 4 — spike-measured digest equals the production pin", () => {
-  it("the spike sidecar holds exactly one image ref, in its Image row, equal to the pin", () => {
-    const text = read(SPIKE_SIDECAR);
-    const refs = [...text.matchAll(/`docker\.io\/ironsh\/iron-proxy@(sha256:[0-9a-f]{64})`/g)];
-    expect(refs.length).toBe(1);
-    const rows = text.split("\n").filter((l) => /^\|\s*Image\s*\|/.test(l));
-    expect(rows.length, "spike Image rows").toBe(1);
-    const row = rows[0];
-    const m = /`(docker\.io\/[^@`]+)@(sha256:[0-9a-f]{64})`/.exec(row!);
-    expect(m, "image ref in the Image row").not.toBeNull();
+  it("the production pin matches the retired spike's measured upstream_repo and digest literal", () => {
     const pin = parsePin(read(SIDECAR));
-    expect(m![1]).toBe(pin.upstream_repo);
-    expect(m![2]).toBe(pin.digest);
+    expect(pin.upstream_repo).toBe(HISTORICAL_SPIKE_UPSTREAM_REPO);
+    expect(pin.digest).toBe(HISTORICAL_SPIKE_DIGEST);
   });
 });
 

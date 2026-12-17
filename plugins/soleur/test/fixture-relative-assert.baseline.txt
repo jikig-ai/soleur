@@ -320,10 +320,6 @@
 17	apps/web-platform/test/approval-guard1-mutation.test.sh
 3	apps/web-platform/test/ci/service-role-allowlist-gate.test.sh
 13	apps/web-platform/test/home-census-mutations.test.sh
-89	apps/web-platform/test/infra/egress-injector-spike/lib/arms.sh
-13	apps/web-platform/test/infra/egress-injector-spike/lib/bringup.sh
-16	apps/web-platform/test/infra/egress-injector-spike/lib/harness.sh
-11	apps/web-platform/test/infra/egress-injector-spike/probes/session-up.sh
 146	apps/web-platform/test/remeasure-sdk-sandbox-network-cache.test.sh
 1	.claude/hooks/agent-token-tee.sh
 21	.claude/hooks/agent-token-tee.test.sh

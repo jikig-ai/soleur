@@ -1005,3 +1005,31 @@ resource "sentry_cron_monitor" "scheduled_keyward_host_watch" {
   recovery_threshold      = 1
   timezone                = "UTC"
 }
+
+# 2026-12-17 (#13946, #11637 PR-3d3b Part 1): `schedule:`-fired GitHub workflow
+# `.github/workflows/scheduled-egress-injector-watch.yml` (Obligations 9 & 11 read-only
+# upstream release/GHSA poll, pinned GHCR image CVE counts-only scan, and dual-package
+# GHCR private-visibility verification). Its `heartbeat` job checks in `ok` only when
+# `watch` succeeded on `github.event_name == 'schedule'`, so a failed check, tool error,
+# or unfinished run pages as `error` and a missed run pages as missed.
+#
+# crontab equals the workflow cron string exactly (#8450 parity guard plus the PR-3d3b block
+# in sentry-monitor-iac-parity.test.ts). checkin_margin_minutes = 1320 uses the same
+# measured daily GHA schedule-delivery lateness ceiling documented on
+# scheduled_keyward_host_watch above (1109-min max + 15-min job ceiling + ~3 h headroom,
+# kept under the 1440-min daily interval). max_runtime_minutes tracks the 15-min job ceiling.
+#
+# ROUTING: listed in local.cron_monitor_alert_unrouted (cron-monitor-alerts.tf) under the
+# two-PR rule (#8630); PR 2 moves it into cron_monitor_failure and regenerates
+# alert-reference.json after first apply.
+resource "sentry_cron_monitor" "scheduled_egress_injector_watch" {
+  organization            = var.sentry_org
+  project                 = data.sentry_project.web_platform.slug
+  name                    = "scheduled-egress-injector-watch"
+  schedule                = { crontab = "17 6 * * *" }
+  checkin_margin_minutes  = 1320
+  max_runtime_minutes     = 15
+  failure_issue_threshold = 1
+  recovery_threshold      = 1
+  timezone                = "UTC"
+}

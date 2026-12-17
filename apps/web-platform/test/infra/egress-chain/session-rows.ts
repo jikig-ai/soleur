@@ -49,6 +49,7 @@ import {
   EGRESS_INJECTOR_PATH,
   egressChainStatus,
   INJECTOR_FILES,
+  MAX_CONCURRENT_EGRESS_CHAINS,
   spawnEgressChain,
   type EgressChainArm,
   type EgressChainChannelDeps,
@@ -59,6 +60,13 @@ import { BROKER_LIVE_TRUST_ENV, buildAgentEnv } from "@/server/agent-env";
 import { BROKER_ASKPASS_NAME, brokerCaBundle, prepareBrokerSessionFiles, releaseBrokerSessionCa } from "@/server/broker-session-files";
 import { brokerSessionNoProxy } from "@/server/credential-broker/b1-seam";
 import { writeAskpassScriptTo } from "@/server/git-auth";
+import {
+  formatSessionSummaryMarkdown,
+  runDTrustBattery,
+  runPromptAddendumMatrixBattery,
+  runRedirectAndNpmBattery,
+  type SandboxChainHandle,
+} from "./sdk-sandbox-driver.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const CLIENTS = join(HERE, "clients.sh");
@@ -386,6 +394,8 @@ interface Chain {
   dir: string;
   /** The production CA bundle (`prepareBrokerSessionFiles`: system roots + the session CA), the session's trust file. */
   caBundle: string;
+  /** The session MITM CA PEM minted by spawnEgressChain (for real-SDK sandbox batteries). */
+  caCertPem: string;
   askpassPath: string;
   requesterUserId: string;
   hookPid: number;
@@ -493,7 +503,7 @@ async function startChain(label: string, o: { repositories: string[]; tokenRepos
   const injectorPid = dir ? (pidsWhere((a) => a[0] === EGRESS_INJECTOR_PATH && a.some((x) => x.startsWith(dir)))[0] ?? 0) : 0;
   return {
     conversationId, workspaceId, standIn, decoy, forwarder: { port: forwarder.port, token: forwarder.token, pid: forwarder.pid }, arm,
-    ok: outcome.ok, stage: outcome.ok ? null : outcome.stage, spawnMs, dir, caBundle, askpassPath, requesterUserId, hookPid, injectorPid, store, home,
+    ok: outcome.ok, stage: outcome.ok ? null : outcome.stage, spawnMs, dir, caBundle, caCertPem: outcome.ok ? outcome.caCertPem : "", askpassPath, requesterUserId, hookPid, injectorPid, store, home,
   };
 }
 
@@ -1148,14 +1158,188 @@ ROWS["pc-release-download"] = async () => {
   }
 };
 
+/** PR-3d3a Battery 4 (host side, #13946 item 8b): 4 concurrent live chains + 5th refused at chain-cap + VmHWM sum. */
+ROWS["concurrent-4-chains-cap"] = async () => {
+  const chains: Chain[] = [];
+  const capSteps: string[] = [];
+  const prevLevel = logger.level;
+  const stream = (logger as unknown as Record<symbol, { write?: (chunk: string) => unknown }>)[pino.symbols.streamSym];
+  const origWrite = stream?.write?.bind(stream);
+  if (stream && origWrite) {
+    logger.level = "debug";
+    stream.write = (chunk: string) => {
+      for (const line of String(chunk).split("\n")) {
+        if (!line.trim()) continue;
+        try {
+          const obj = JSON.parse(line) as { op?: unknown; step?: unknown };
+          if (obj.op === "spawn-step-failed" && typeof obj.step === "string") capSteps.push(obj.step);
+        } catch {
+          // Ignore non-JSON lines.
+        }
+      }
+      return origWrite(chunk);
+    };
+  }
+  let fifth: Chain | null = null;
+  try {
+    const started = await Promise.all(
+      [0, 1, 2, 3].map((i) => startChain(`cap-${i}`, { repositories: ["o/r"], tokenRepositoryNames: ["r"] })),
+    );
+    chains.push(...started);
+    const liveChains = chains.filter((c) => c.ok && egressChainStatus(c.conversationId)?.state === "live");
+    fifth = await startChain("cap-fifth", { repositories: ["o/r"], tokenRepositoryNames: ["r"] });
+    resetRecords();
+    const responses = await Promise.all(
+      liveChains.map((c) => curl(c, "https://api.github.com/repos/o/r", ["-H", `Authorization: token ${c.standIn}`])),
+    );
+    const perChain = liveChains.map((c, idx) => {
+      const hookVmHwmKb = procStatusKb(c.hookPid, "VmHWM");
+      const injectorVmHwmKb = procStatusKb(c.injectorPid, "VmHWM");
+      const forwarderVmHwmKb = procStatusKb(c.forwarder.pid, "VmHWM");
+      return {
+        index: idx,
+        status: responses[idx]?.status ?? 0,
+        hookVmHwmKb,
+        injectorVmHwmKb,
+        forwarderVmHwmKb,
+      };
+    });
+    const hookPlusInjectorVmHwmKb = perChain.reduce((acc, p) => acc + p.hookVmHwmKb + p.injectorVmHwmKb, 0);
+    const totalVmHwmKb = perChain.reduce((acc, p) => acc + p.hookVmHwmKb + p.injectorVmHwmKb + p.forwarderVmHwmKb, 0);
+    const totalVmHwmMiB = Number((totalVmHwmKb / 1024).toFixed(2));
+    const observed = {
+      maxConcurrentChains: MAX_CONCURRENT_EGRESS_CHAINS,
+      liveChains: liveChains.length,
+      fifthOk: fifth.ok,
+      fifthStage: fifth.stage,
+      capStepLogged: capSteps.includes("chain-cap"),
+      allTraffic200: responses.length === MAX_CONCURRENT_EGRESS_CHAINS && responses.every((r) => r.status === 200),
+      hookPlusInjectorVmHwmKb,
+      totalVmHwmKb,
+      totalVmHwmMiB,
+      perChain,
+    };
+    const ok =
+      liveChains.length === MAX_CONCURRENT_EGRESS_CHAINS &&
+      !fifth.ok &&
+      fifth.stage === "spawn-failed" &&
+      observed.capStepLogged &&
+      observed.allTraffic200 &&
+      hookPlusInjectorVmHwmKb > 0;
+    return {
+      verdict: verdict(ok),
+      expected: { liveChains: MAX_CONCURRENT_EGRESS_CHAINS, fifthOk: false, fifthStage: "spawn-failed", capStepLogged: true, allTraffic200: true },
+      observed,
+    };
+  } finally {
+    if (stream && origWrite) {
+      stream.write = origWrite;
+      logger.level = prevLevel;
+    }
+    if (fifth) endChain(fifth);
+    for (const c of chains) endChain(c);
+  }
+};
+
+function toSandboxChainHandle(c: Chain): SandboxChainHandle {
+  return {
+    conversationId: c.conversationId,
+    workspaceId: c.workspaceId,
+    requesterUserId: c.requesterUserId,
+    standIn: c.standIn,
+    decoy: c.decoy,
+    caCertPem: c.caCertPem,
+    forwarder: c.forwarder,
+    getFlagReads: () => c.store.flagReads,
+    getUpstreamCount: () => S.upstream.length,
+    getGatewayTargets: () => S.gw.map((g) => g.target),
+    getPendingApprovalIds: () => [...c.store.rows.values()].filter((r) => r.approval.status === "pending").map((r) => r.approval.id),
+    getConsumedCount: () => c.store.consumed.length,
+    approveAllPending: () => {
+      let n = 0;
+      for (const row of c.store.rows.values()) {
+        if (row.approval.status === "pending") {
+          row.approval.status = "approved";
+          n += 1;
+        }
+      }
+      return n;
+    },
+    hasCredentialedReceivePack: () =>
+      S.upstream.some((r) => r.url.endsWith("/git-receive-pack") && credentialed(c, r)),
+    resetCounters: () => {
+      resetRecords();
+      resetStore(c);
+    },
+  };
+}
+
+/** PR-3d3a Battery 1 (D-trust, #13946 / ADR-325): CLI model TLS call under brokerLive env + mid-session CA bundle truncation. */
+ROWS["sdk-d-trust"] = async () => {
+  const c = await startChain("sdk-d-trust", { repositories: ["o/r"], tokenRepositoryNames: ["r"] });
+  try {
+    if (!c.ok) return { verdict: "error", error: `chain did not start: ${c.stage}` };
+    const r = await runDTrustBattery(S.work, toSandboxChainHandle(c));
+    return {
+      verdict: r.verdict,
+      expected: { turn1ModelCallReached: true, caBundleBytesAfter: 0, preTruncationGitRc: 0, postTruncationChildFailsClosed: true },
+      observed: r as unknown as Json,
+    };
+  } finally {
+    endChain(c);
+  }
+};
+
+/** PR-3d3a Battery 2 (CPO P6 + P2): BROKER_LIVE_PROMPT_ADDENDUM bullet matrix + kb-sync held line inside real SDK bwrap sandbox. */
+ROWS["sdk-prompt-addendum-matrix"] = async () => {
+  const c = await startChain("sdk-matrix", { repositories: ["o/r"], tokenRepositoryNames: ["r"] });
+  try {
+    if (!c.ok) return { verdict: "error", error: `chain did not start: ${c.stage}` };
+    const r = await runPromptAddendumMatrixBattery(S.work, toSandboxChainHandle(c));
+    return {
+      verdict: r.verdict,
+      expected: {
+        promptOrderingOnWire: "heldLine < BROKER_LIVE_PROMPT_ADDENDUM",
+        readsWorkWithoutApproval: true,
+        pushHeldThenApproved: true,
+        graphqlRefused403: true,
+        offAllowlistAndOtherHostRefused: true,
+        certErrorFailsClosed: true,
+      },
+      observed: r as unknown as Json,
+    };
+  } finally {
+    endChain(c);
+  }
+};
+
+/** PR-3d3a Battery 3 (CPO P1 / Phase 6 fork 3): redirect hosts & npm registry reachability inside real brokerLive sandbox. */
+ROWS["sdk-redirect-and-npm"] = async () => {
+  const c = await startChain("sdk-redir-npm", { repositories: ["o/r"], tokenRepositoryNames: ["r"] });
+  try {
+    if (!c.ok) return { verdict: "error", error: `chain did not start: ${c.stage}` };
+    const r = await runRedirectAndNpmBattery(S.work, toSandboxChainHandle(c));
+    return {
+      verdict: r.verdict,
+      expected: { allFourHostsDeniedUnderPrePr3eFourHostBrokerLive: true },
+      observed: r as unknown as Json,
+    };
+  } finally {
+    endChain(c);
+  }
+};
+
 const MAIN_ROWS = ["chain-live", "core-dump-limits", "b3-real-output-scrub", "process-env-argv", "read-vends-c15", "f95-stand-in-position", "off-allowlist-refused", "g8-host-mismatch", "empty-header-map", "type-file-reread",
   "push-approval", "push-over-cap", "tunnel-listen-l20", "bwrap-chain-dir", "rss-budget"];
 const ORDER = [...MAIN_ROWS, "revocation-flag-off", "revocation-web-off", "channel-timeout", "hook-killed-latch", "hook-hung-watchdog", "dispose-web-off",
+  "concurrent-4-chains-cap", "sdk-d-trust", "sdk-prompt-addendum-matrix", "sdk-redirect-and-npm",
   "pc-tarball-redirect", "pc-release-download"];
 
 // ── main ────────────────────────────────────────────────────────────────────────────────────────────────────
-function parseArgs(argv: string[]): { work: string; stubCa: string; rows: string[] | null; out: string | null } | null {
-  const a: { work: string; stubCa: string; rows: string[] | null; out: string | null } = { work: "", stubCa: "", rows: null, out: null };
+function parseArgs(argv: string[]): { work: string; stubCa: string; rows: string[] | null; out: string | null; summaryOut: string | null } | null {
+  const a: { work: string; stubCa: string; rows: string[] | null; out: string | null; summaryOut: string | null } = {
+    work: "", stubCa: "", rows: null, out: null, summaryOut: null,
+  };
   for (let i = 0; i < argv.length; i += 2) {
     const v = argv[i + 1];
     if (v === undefined) return null;
@@ -1163,6 +1347,7 @@ function parseArgs(argv: string[]): { work: string; stubCa: string; rows: string
     else if (argv[i] === "--stub-ca") a.stubCa = v;
     else if (argv[i] === "--rows") a.rows = v.split(",").filter(Boolean);
     else if (argv[i] === "--out") a.out = v;
+    else if (argv[i] === "--summary-out") a.summaryOut = v;
     else return null;
   }
   return a.work && a.stubCa ? a : null;
@@ -1210,9 +1395,15 @@ async function main(): Promise<number> {
     harness: "egress-chain session rows (PR-3b2 #11637, Phase 10)", node: process.version, startedAt: new Date().toISOString(), rows: {},
   };
   const needsMain = rows.some((r) => MAIN_ROWS.includes(r));
-  const main = needsMain ? await startChain("main", { repositories: ["o/r"], tokenRepositoryNames: ["r"] }) : null;
+  let main: Chain | null = needsMain ? await startChain("main", { repositories: ["o/r"], tokenRepositoryNames: ["r"] }) : null;
   let worst = 0;
-  for (const id of rows) {
+  for (let idx = 0; idx < rows.length; idx++) {
+    const id = rows[idx];
+    // Release the shared `main` chain as soon as no remaining row needs it, so `concurrent-4-chains-cap` starts with 0 active chains.
+    if (main && !rows.slice(idx).some((r) => MAIN_ROWS.includes(r))) {
+      endChain(main);
+      main = null;
+    }
     let r: RowResult;
     try {
       if (MAIN_ROWS.includes(id) && (!main || !main.ok)) throw new Error(`the main chain did not start: ${main?.stage ?? "none"}`);
@@ -1232,6 +1423,11 @@ async function main(): Promise<number> {
   for (const s of S.secrets) if (s) json = json.split(s).join("<redacted>");
   if (args.out) writeFileSync(args.out, json);
   else console.log(json);
+  if (args.summaryOut) {
+    let md = formatSessionSummaryMarkdown(results.rows);
+    for (const s of S.secrets) if (s) md = md.split(s).join("<redacted>");
+    writeFileSync(args.summaryOut, md);
+  }
   upstream.close();
   gw.close();
   return worst;

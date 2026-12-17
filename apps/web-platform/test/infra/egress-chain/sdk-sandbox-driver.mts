@@ -1,0 +1,1130 @@
+/**
+ * Real-SDK bwrap sandbox measurement driver (#11637 / #13946 PR-3d3a, CTO-11, CPO P1/P2/P6, ADR-325).
+ * Test path only; invoked by `session-rows.ts` (under `tsx`, via `measure.test.sh --suite session`), never by vitest.
+ *
+ * Drives the real `@anthropic-ai/claude-agent-sdk` bwrap sandbox under production `buildAgentSandboxConfig` and
+ * `buildAgentEnv` (`brokerLive`), with zero imports from any retired spike files:
+ *   - Battery 1 (`D-trust`): loopback HTTPS stub Anthropic Messages API signed by an ephemeral test root CA bundled into
+ *     `prepareBrokerSessionFiles`, measuring Turn 1 TLS model call, mid-session 0-byte CA bundle truncation, Turn 2 CLI
+ *     model call outcome over a fresh TLS handshake, and sandboxed child (`git`, `gh`, `node`) outcomes.
+ *   - Battery 2 (`BROKER_LIVE_PROMPT_ADDENDUM` + `kb-sync` held line): production `cc-dispatcher.ts` prompt ordering with
+ *     a renderable `buildKbSyncHeldAgentLine` BEFORE `BROKER_LIVE_PROMPT_ADDENDUM`, verified on the wire, plus real
+ *     in-sandbox exercise of every prompt bullet (reads without approval and without `GIT_HTTP_PROXY_AUTHMETHOD`,
+ *     `git push` approval hold + retry after approval, GraphQL `403`, off-allowlist/other-host refusal, cert-error
+ *     fail-closed).
+ *   - Battery 3 (redirect hosts & `npm` reachability): in-sandbox probes of `objects.githubusercontent.com`,
+ *     `release-assets.githubusercontent.com`, `productionresultssa0.blob.core.windows.net`, and `registry.npmjs.org`,
+ *     recording exact `SandboxNetworkAccess` `canUseTool` verdicts + forwarder/gateway/injector counts (pre-PR-3e baseline).
+ */
+import { createHash, generateKeyPairSync, randomBytes, sign } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import http from "node:http";
+import https from "node:https";
+import type { AddressInfo } from "node:net";
+import { join } from "node:path";
+
+import { query } from "@anthropic-ai/claude-agent-sdk";
+
+import { BROKER_LIVE_TRUST_ENV, buildAgentEnv } from "@/server/agent-env";
+import { buildAgentSandboxConfig } from "@/server/agent-runner-sandbox-config";
+import { prepareBrokerSessionFiles, releaseBrokerSessionCa } from "@/server/broker-session-files";
+import { brokerSessionNoProxy } from "@/server/credential-broker/b1-seam";
+import { GITHUB_INJECT_HOSTS } from "@/server/credential-broker/inject-hosts";
+import { BROKER_LIVE_PROMPT_ADDENDUM, vendAgentText } from "@/server/credential-broker/vend-agent-text";
+import { EGRESS_CHAIN_ROOT } from "@/server/egress-chain";
+import { CHAIN_CERT_VALIDITY_MS, mintRoot, type MintedCert } from "@/server/egress-chain/x509";
+import { buildKbSyncHeldAgentLine } from "@/server/kb-sync-held-agent-line";
+import { isPathInWorkspace } from "@/server/sandbox";
+import {
+  decideSandboxNetworkAccess,
+  normalizeHost,
+  SANDBOX_NETWORK_ACCESS_TOOL,
+  sandboxNetworkDenyMessage,
+} from "@/server/sandbox-network-access";
+import { isFileTool, pathFieldsEscape } from "@/server/tool-path-checker";
+import { patternEscapesWorkspace } from "@/server/tool-pattern-checker";
+
+export interface SandboxChainHandle {
+  conversationId: string;
+  workspaceId: string;
+  requesterUserId: string;
+  standIn: string;
+  decoy: string;
+  caCertPem: string;
+  forwarder: { port: number; token: string; pid: number };
+  getFlagReads(): number;
+  getUpstreamCount(): number;
+  getGatewayTargets(): readonly string[];
+  getPendingApprovalIds(): string[];
+  getConsumedCount(): number;
+  approveAllPending(): number;
+  hasCredentialedReceivePack(): boolean;
+  resetCounters(): void;
+}
+
+export interface SdkStepResult {
+  id: string;
+  tool: "Bash" | "Read";
+  isError: boolean | null;
+  content: string | null;
+}
+
+export interface NetworkDecisionRecord {
+  host: string;
+  normalized: string | null;
+  behavior: "allow" | "deny";
+  reason: string;
+}
+
+export interface DTrustBatteryResult {
+  verdict: "pass" | "fail";
+  turn1ModelCallReached: boolean;
+  turn2ModelCallReached: boolean;
+  turn2Outcome: "cached-in-cli-process" | "failed-closed-on-truncation";
+  caBundleBytesBefore: number;
+  caBundleBytesAfter: number;
+  preTruncationGitRc: number | null;
+  postTruncationChild: {
+    gitRc: number | null;
+    ghRc: number | null;
+    nodeRc: number | null;
+  };
+  thrown: string;
+  stderrTls: string[];
+}
+
+export interface PromptAddendumBatteryResult {
+  verdict: "pass" | "fail";
+  promptOrderingVerified: {
+    inMemory: boolean;
+    onWire: boolean;
+    heldLineIndex: number;
+    addendumIndex: number;
+    heldLineContainsNoGitPush: boolean;
+  };
+  readsWithoutApproval: {
+    gitLsRemoteRc: number | null;
+    gitHttpProxyAuthMethodEnvPresent: boolean;
+    gitNeedsProxyAuthMethod: boolean;
+    gitCloneFetchRc: number | null;
+    ghApiRc: number | null;
+    approvalsCreatedDuringReads: number;
+  };
+  pushApprovalRoundTrip: {
+    firstPushRc: number | null;
+    firstPushHasPendingGuidance: boolean;
+    approvalsCreatedOnFirstPush: number;
+    approvedCount: number;
+    retryPushRc: number | null;
+    consumedAfterRetry: number;
+    credentialedReceivePackOnRetry: boolean;
+  };
+  graphqlRefused: {
+    rc: number | null;
+    hasGraphqlGuidance: boolean;
+    upstreamRequests: number;
+  };
+  offAllowlistAndOtherHost: {
+    otherRepoRc: number | null;
+    otherRepoHasOutsideAllowlistGuidance: boolean;
+    otherRepoUpstreamRequests: number;
+    otherHostRc: number | null;
+    otherHostNetworkDecision: NetworkDecisionRecord | null;
+    otherHostGatewayConnects: number;
+  };
+  certErrorFailClosed: {
+    rc: number | null;
+    upstreamRequests: number;
+    hookFlagReadsDelta: number;
+  };
+  thrown: string;
+}
+
+export interface RedirectHostProbeResult {
+  host: string;
+  clientRc: number | null;
+  canUseToolInvoked: boolean;
+  canUseToolDecision: NetworkDecisionRecord | null;
+  policyVerdict: { behavior: "allow" | "deny"; reason: string };
+  gatewayConnectsForHost: number;
+  injectorFlagReadsDelta: number;
+  deniedAsExpected: boolean;
+}
+
+export interface RedirectAndNpmBatteryResult {
+  verdict: "pass" | "fail";
+  hosts: RedirectHostProbeResult[];
+  thrown: string;
+}
+
+/** Redirect hosts + npm registry probed in Battery 3 (CPO P1 / Phase 6 fork 3 pre-PR-3e baseline). */
+export const REDIRECT_AND_NPM_HOSTS = Object.freeze([
+  "objects.githubusercontent.com",
+  "release-assets.githubusercontent.com",
+  "productionresultssa0.blob.core.windows.net",
+  "registry.npmjs.org",
+] as const);
+
+const DRIVER_TOOLS = new Set(["Bash", "Read"]);
+const NOT_BEFORE_SKEW_MS = 5 * 60 * 1000;
+
+// ── Minimal DER leaf cert helper with IPv4 + DNS SANs for loopback HTTPS stub API ───────────────────────────
+function derLen(n: number): Buffer {
+  if (n < 0x80) return Buffer.from([n]);
+  const bytes: number[] = [];
+  for (let v = n; v > 0; v >>= 8) bytes.unshift(v & 0xff);
+  return Buffer.from([0x80 | bytes.length, ...bytes]);
+}
+const derTlv = (tag: number, ...parts: Buffer[]): Buffer => {
+  const value = Buffer.concat(parts);
+  return Buffer.concat([Buffer.from([tag]), derLen(value.length), value]);
+};
+const derSeq = (...parts: Buffer[]): Buffer => derTlv(0x30, ...parts);
+const derSet = (...parts: Buffer[]): Buffer => derTlv(0x31, ...parts);
+const derOctets = (b: Buffer): Buffer => derTlv(0x04, b);
+const derBool = (v: boolean): Buffer => derTlv(0x01, Buffer.from([v ? 0xff : 0x00]));
+const derBitString = (b: Buffer, unusedBits = 0): Buffer => derTlv(0x03, Buffer.from([unusedBits]), b);
+const derUtf8 = (s: string): Buffer => derTlv(0x0c, Buffer.from(s, "utf8"));
+function derInt(b: Buffer): Buffer {
+  let v = b;
+  while (v.length > 1 && v[0] === 0x00 && (v[1] & 0x80) === 0) v = v.subarray(1);
+  if ((v[0] & 0x80) !== 0) v = Buffer.concat([Buffer.from([0x00]), v]);
+  return derTlv(0x02, v);
+}
+function derOid(dotted: string): Buffer {
+  const parts = dotted.split(".").map(Number);
+  const out: number[] = [40 * parts[0] + parts[1]];
+  for (const p of parts.slice(2)) {
+    const stack: number[] = [p & 0x7f];
+    for (let v = p >>> 7; v > 0; v >>>= 7) stack.unshift((v & 0x7f) | 0x80);
+    out.push(...stack);
+  }
+  return derTlv(0x06, Buffer.from(out));
+}
+function derTime(d: Date): Buffer {
+  const p = (n: number) => String(n).padStart(2, "0");
+  const body = `${p(d.getUTCMonth() + 1)}${p(d.getUTCDate())}${p(d.getUTCHours())}${p(d.getUTCMinutes())}${p(d.getUTCSeconds())}Z`;
+  const y = d.getUTCFullYear();
+  return y < 2050 ? derTlv(0x17, Buffer.from(`${p(y % 100)}${body}`, "ascii")) : derTlv(0x18, Buffer.from(`${y}${body}`, "ascii"));
+}
+function toPem(label: string, der: Buffer): string {
+  const b64 = der.toString("base64").replace(/(.{64})/g, "$1\n").replace(/\n$/, "");
+  return `-----BEGIN ${label}-----\n${b64}\n-----END ${label}-----\n`;
+}
+
+/** Mint a serverAuth leaf certificate signed by `issuer` valid for `DNS:localhost` and `IP:127.0.0.1`. */
+export function mintLoopbackServerLeaf(issuer: MintedCert, subject = "localhost"): { certPem: string; keyPem: string } {
+  const { privateKey, publicKey } = generateKeyPairSync("ec", { namedCurve: "prime256v1" });
+  const spki = publicKey.export({ type: "spki", format: "der" });
+  const keyId = createHash("sha1").update(spki.subarray(spki.length - 65)).digest();
+  const serial = randomBytes(16);
+  serial[0] &= 0x7f;
+  serial[0] |= 0x01;
+  const now = Date.now();
+  const sigAlg = derSeq(derOid("1.2.840.10045.4.3.2"));
+  const cn = (s: string) => derSeq(derSet(derSeq(derOid("2.5.4.3"), derUtf8(s))));
+  const ext = (id: string, critical: boolean, value: Buffer) => derSeq(derOid(id), ...(critical ? [derBool(true)] : []), derOctets(value));
+  const san = derSeq(
+    derTlv(0x82, Buffer.from("localhost", "ascii")),
+    derTlv(0x87, Buffer.from([127, 0, 0, 1])),
+  );
+  const exts = [
+    ext("2.5.29.19", true, derSeq()), // BasicConstraints CA:FALSE
+    ext("2.5.29.15", true, derBitString(Buffer.from([0x80]), 7)), // KeyUsage digitalSignature
+    ext("2.5.29.37", false, derSeq(derOid("1.3.6.1.5.5.7.3.1"))), // EKU serverAuth
+    ext("2.5.29.17", false, san), // SAN DNS:localhost + IP:127.0.0.1
+    ext("2.5.29.14", false, derOctets(keyId)), // SKI
+    ext("2.5.29.35", false, derSeq(derTlv(0x80, issuer.keyId))), // AKI
+  ];
+  const tbs = derSeq(
+    derTlv(0xa0, derInt(Buffer.from([2]))),
+    derInt(serial),
+    sigAlg,
+    cn(issuer.subject),
+    derSeq(derTime(new Date(now - NOT_BEFORE_SKEW_MS)), derTime(new Date(now + CHAIN_CERT_VALIDITY_MS))),
+    cn(subject),
+    spki,
+    derTlv(0xa3, derSeq(...exts)),
+  );
+  const signature = sign("sha256", tbs, issuer.key);
+  const cert = derSeq(tbs, sigAlg, derBitString(signature));
+  return {
+    certPem: toPem("CERTIFICATE", cert),
+    keyPem: privateKey.export({ type: "sec1", format: "pem" }).toString(),
+  };
+}
+
+// ── In-process stub Anthropic Messages API (HTTP or HTTPS) ──────────────────────────────────────────────────
+interface ScriptStep {
+  id: string;
+  tool: "Bash" | "Read";
+  input: Record<string, unknown>;
+  beforeDispatch?: () => void;
+  afterResult?: (res: { isError: boolean; content: string }) => void;
+}
+
+interface StubApiState {
+  server: http.Server | https.Server;
+  url: string;
+  toolTurns: number;
+  capturedSystemPrompts: string[];
+  results: Map<string, { isError: boolean; content: string }>;
+}
+
+function extractText(block: unknown): string {
+  if (!block || typeof block !== "object") return "";
+  const content = (block as { content?: unknown }).content;
+  if (typeof content === "string") return content;
+  if (Array.isArray(content)) {
+    return content
+      .map((c) => (c && typeof c === "object" && typeof (c as { text?: unknown }).text === "string" ? (c as { text: string }).text : ""))
+      .join("");
+  }
+  return "";
+}
+
+function extractSystemText(system: unknown): string {
+  if (typeof system === "string") return system;
+  if (Array.isArray(system)) {
+    return system
+      .map((s) => (s && typeof s === "object" && typeof (s as { text?: unknown }).text === "string" ? (s as { text: string }).text : ""))
+      .join("\n");
+  }
+  return "";
+}
+
+function writeSse(res: http.ServerResponse, events: [string, unknown][], forceClose: boolean): void {
+  res.writeHead(200, {
+    "content-type": "text/event-stream",
+    "cache-control": "no-cache",
+    ...(forceClose ? { connection: "close" } : {}),
+  });
+  for (const [ev, data] of events) res.write(`event: ${ev}\ndata: ${JSON.stringify(data)}\n\n`);
+  res.end();
+}
+
+async function startStubMessagesApi(
+  script: ScriptStep[],
+  opts: { tls?: { key: string; cert: string }; forceCloseConnection?: boolean } = {},
+): Promise<StubApiState> {
+  const results = new Map<string, { isError: boolean; content: string }>();
+  const capturedSystemPrompts: string[] = [];
+  const state = { toolTurns: 0 };
+  const forceClose = opts.forceCloseConnection === true;
+
+  const handler = (req: http.IncomingMessage, res: http.ServerResponse) => {
+    const chunks: Buffer[] = [];
+    req.on("data", (c: Buffer) => chunks.push(c));
+    req.on("end", () => {
+      let body: Record<string, unknown> = {};
+      try {
+        body = JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}") as Record<string, unknown>;
+      } catch {
+        body = {};
+      }
+      if (!String(req.url ?? "").startsWith("/v1/messages")) {
+        res.writeHead(404, { "content-type": "application/json", ...(forceClose ? { connection: "close" } : {}) });
+        res.end("{}");
+        return;
+      }
+      const sysText = extractSystemText(body.system);
+      if (sysText) capturedSystemPrompts.push(sysText);
+
+      const messages = Array.isArray(body.messages) ? body.messages : [];
+      for (const m of messages) {
+        if (!m || typeof m !== "object" || (m as { role?: unknown }).role !== "user") continue;
+        const content = (m as { content?: unknown }).content;
+        if (!Array.isArray(content)) continue;
+        for (const b of content) {
+          if (!b || typeof b !== "object") continue;
+          const blk = b as { type?: unknown; tool_use_id?: unknown; is_error?: unknown };
+          if (blk.type === "tool_result" && typeof blk.tool_use_id === "string" && !results.has(blk.tool_use_id)) {
+            const parsed = { isError: blk.is_error === true, content: extractText(b) };
+            results.set(blk.tool_use_id, parsed);
+            const step = script.find((s) => `toolu_${s.id}` === blk.tool_use_id);
+            step?.afterResult?.(parsed);
+          }
+        }
+      }
+
+      const start = {
+        type: "message_start",
+        message: {
+          id: `msg_${state.toolTurns + 1}`,
+          type: "message",
+          role: "assistant",
+          model: typeof body.model === "string" ? body.model : "stub",
+          content: [],
+          stop_reason: null,
+          usage: { input_tokens: 1, output_tokens: 1 },
+        },
+      };
+      const sendText = (t: string) =>
+        writeSse(
+          res,
+          [
+            ["message_start", start],
+            ["content_block_start", { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } }],
+            ["content_block_delta", { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: t } }],
+            ["content_block_stop", { type: "content_block_stop", index: 0 }],
+            ["message_delta", { type: "message_delta", delta: { stop_reason: "end_turn", stop_sequence: null }, usage: { output_tokens: 1 } }],
+            ["message_stop", { type: "message_stop" }],
+          ],
+          forceClose,
+        );
+
+      if (!body.stream) {
+        res.writeHead(200, { "content-type": "application/json", ...(forceClose ? { connection: "close" } : {}) });
+        res.end(
+          JSON.stringify({
+            id: "msg_sync",
+            type: "message",
+            role: "assistant",
+            model: "stub",
+            content: [{ type: "text", text: "ok" }],
+            stop_reason: "end_turn",
+            usage: { input_tokens: 1, output_tokens: 1 },
+          }),
+        );
+        return;
+      }
+
+      const toolTurn = Array.isArray(body.tools) && body.tools.length > 0 && Number(body.max_tokens ?? 2) > 1;
+      if (!toolTurn) {
+        sendText("ok");
+        return;
+      }
+      state.toolTurns += 1;
+      const next = script.find((s) => !results.has(`toolu_${s.id}`));
+      if (!next) {
+        sendText("done");
+        return;
+      }
+      next.beforeDispatch?.();
+      writeSse(
+        res,
+        [
+          ["message_start", start],
+          ["content_block_start", { type: "content_block_start", index: 0, content_block: { type: "tool_use", id: `toolu_${next.id}`, name: next.tool, input: {} } }],
+          ["content_block_delta", { type: "content_block_delta", index: 0, delta: { type: "input_json_delta", partial_json: JSON.stringify(next.input) } }],
+          ["content_block_stop", { type: "content_block_stop", index: 0 }],
+          ["message_delta", { type: "message_delta", delta: { stop_reason: "tool_use", stop_sequence: null }, usage: { output_tokens: 5 } }],
+          ["message_stop", { type: "message_stop" }],
+        ],
+        forceClose,
+      );
+    });
+  };
+
+  const server = opts.tls ? https.createServer({ key: opts.tls.key, cert: opts.tls.cert }, handler) : http.createServer(handler);
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
+  const { port } = server.address() as AddressInfo;
+  const scheme = opts.tls ? "https" : "http";
+  return {
+    server,
+    url: `${scheme}://127.0.0.1:${port}`,
+    get toolTurns() {
+      return state.toolTurns;
+    },
+    capturedSystemPrompts,
+    results,
+  };
+}
+
+// ── Shared real-SDK scripted session runner ─────────────────────────────────────────────────────────────────
+async function runScriptedSdkSession(opts: {
+  workspace: string;
+  home: string;
+  chain: SandboxChainHandle;
+  caBundlePath: string;
+  askpassPath: string;
+  script: ScriptStep[];
+  systemPrompt?: string;
+  stubTls?: { key: string; cert: string };
+  forceCloseConnection?: boolean;
+  timeoutMs?: number;
+}): Promise<{
+  toolTurns: number;
+  capturedSystemPrompts: string[];
+  steps: Map<string, SdkStepResult>;
+  networkDecisions: NetworkDecisionRecord[];
+  stderrTls: string[];
+  thrown: string;
+}> {
+  mkdirSync(opts.workspace, { recursive: true, mode: 0o700 });
+  mkdirSync(opts.home, { recursive: true, mode: 0o700 });
+  const cfgDir = join(opts.home, ".sdk-claude-config");
+  const ghCfgDir = join(opts.workspace, ".gh-config");
+  mkdirSync(cfgDir, { recursive: true, mode: 0o700 });
+  mkdirSync(ghCfgDir, { recursive: true, mode: 0o700 });
+
+  const noProxy = brokerSessionNoProxy();
+  const sandbox = buildAgentSandboxConfig(opts.workspace, {
+    allowWebEgress: true,
+    brokerChainRoot: EGRESS_CHAIN_ROOT,
+    brokerLiveHosts: GITHUB_INJECT_HOSTS,
+  });
+
+  const baseEnv = buildAgentEnv({ scheme: "api_key", value: "measure-sdk-decoy-key" }, undefined, {
+    egressProxy: { workspaceId: opts.chain.workspaceId, token: opts.chain.forwarder.token, port: opts.chain.forwarder.port },
+    gitAskpassScriptPath: opts.askpassPath,
+    brokerLive: { brokerPlaceholder: opts.chain.standIn, caBundlePath: opts.caBundlePath, noProxy },
+  });
+  for (const key of BROKER_LIVE_TRUST_ENV) {
+    if (baseEnv[key] !== opts.caBundlePath) {
+      throw new Error(`sdk-sandbox-driver: production buildAgentEnv missing ${key}=${opts.caBundlePath}`);
+    }
+  }
+
+  const stub = await startStubMessagesApi(opts.script, {
+    tls: opts.stubTls,
+    forceCloseConnection: opts.forceCloseConnection,
+  });
+
+  const env: Record<string, string> = {
+    ...baseEnv,
+    HOME: opts.home,
+    CLAUDE_CONFIG_DIR: cfgDir,
+    ANTHROPIC_BASE_URL: stub.url,
+    GH_CONFIG_DIR: ghCfgDir,
+    GH_NO_UPDATE_NOTIFIER: "1",
+    GH_PROMPT_DISABLED: "1",
+    GH_SPINNER_DISABLED: "1",
+    NO_COLOR: "1",
+    LANG: "C",
+    LC_ALL: "C",
+  };
+
+  const networkDecisions: NetworkDecisionRecord[] = [];
+  const stderrTls: string[] = [];
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), opts.timeoutMs ?? 180_000);
+  let thrown = "";
+
+  try {
+    const q = query({
+      prompt: "run the scripted verification steps",
+      options: {
+        abortController: controller,
+        cwd: opts.workspace,
+        env,
+        sandbox,
+        ...(opts.systemPrompt ? { systemPrompt: opts.systemPrompt } : {}),
+        permissionMode: "default",
+        disallowedTools: ["WebSearch"],
+        canUseTool: async (name: string, input: Record<string, unknown>) => {
+          if (name === SANDBOX_NETWORK_ACCESS_TOOL) {
+            const rawHost = String((input as { host?: unknown })?.host ?? "");
+            const d = decideSandboxNetworkAccess(input, { live: true }, noProxy, {
+              live: true,
+              injectHosts: GITHUB_INJECT_HOSTS,
+            });
+            networkDecisions.push({
+              host: rawHost,
+              normalized: normalizeHost(rawHost)?.host ?? null,
+              behavior: d.behavior,
+              reason: d.reason,
+            });
+            return d.behavior === "allow"
+              ? { behavior: "allow", updatedInput: input }
+              : { behavior: "deny", message: sandboxNetworkDenyMessage(d.reason, true, false) };
+          }
+          if (isFileTool(name) && (pathFieldsEscape(input, (p: string) => isPathInWorkspace(p, opts.workspace)) || patternEscapesWorkspace(name, input))) {
+            return { behavior: "deny", message: "Access denied: outside workspace" };
+          }
+          if (!DRIVER_TOOLS.has(name)) return { behavior: "deny", message: "unrecognized tool" };
+          return { behavior: "allow", updatedInput: input };
+        },
+        maxTurns: opts.script.length + 2,
+        model: "claude-haiku-4-5-20251001",
+        settingSources: [],
+        includePartialMessages: true,
+        stderr: (line: string) => {
+          if (/cert|ca|tls|ssl|x509|unable to verify|self[- ]signed|fetch failed/i.test(line) && stderrTls.length < 25) {
+            stderrTls.push(line.replace(/\s+/g, " ").trim().slice(0, 240));
+          }
+        },
+      },
+    });
+    for await (const _msg of q) {
+      // Drain stream until completion or abort.
+    }
+  } catch (err) {
+    thrown = String(err).replace(/\s+/g, " ").trim().slice(0, 400);
+  } finally {
+    clearTimeout(timer);
+    controller.abort();
+    stub.server.close();
+  }
+
+  const steps = new Map<string, SdkStepResult>();
+  for (const s of opts.script) {
+    const r = stub.results.get(`toolu_${s.id}`);
+    steps.set(s.id, {
+      id: s.id,
+      tool: s.tool,
+      isError: r ? r.isError : null,
+      content: r ? r.content : null,
+    });
+  }
+  return {
+    toolTurns: stub.toolTurns,
+    capturedSystemPrompts: stub.capturedSystemPrompts,
+    steps,
+    networkDecisions,
+    stderrTls,
+    thrown,
+  };
+}
+
+function parseKv(text: string): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const m of text.matchAll(/([A-Z0-9_]+)=([^\s]+)/g)) out[m[1]] = m[2];
+  return out;
+}
+
+function parseIntOrNull(v: string | undefined): number | null {
+  if (v === undefined || !/^-?\d+$/.test(v)) return null;
+  return Number.parseInt(v, 10);
+}
+
+// ── Battery 1: D-trust (CLI model call TLS under brokerLive env + mid-session CA bundle truncation) ─────────
+export async function runDTrustBattery(workDir: string, chain: SandboxChainHandle): Promise<DTrustBatteryResult> {
+  const workspace = join(workDir, "sdk-d-trust-ws");
+  const home = join(workDir, "sdk-d-trust-home");
+  mkdirSync(workspace, { recursive: true, mode: 0o700 });
+  mkdirSync(home, { recursive: true, mode: 0o700 });
+
+  // Dedicated ephemeral root CA for the stub Messages API, NOT installed in /etc/ssl/certs.
+  // Bundled ONLY via production prepareBrokerSessionFiles alongside the session MITM CA.
+  const apiCa = mintRoot("soleur d-trust stub api root");
+  const apiLeaf = mintLoopbackServerLeaf(apiCa, "localhost");
+  const userId = `dtrust-user-${randomBytes(4).toString("hex")}`;
+  const convId = `dtrust-conv-${randomBytes(4).toString("hex")}`;
+  const files = prepareBrokerSessionFiles({
+    userId,
+    conversationId: convId,
+    workspaceId: chain.workspaceId,
+    workspacePath: workspace,
+    caCertPem: `${chain.caCertPem.trim()}\n${apiCa.certPem.trim()}\n`,
+  });
+  if (!files) throw new Error("sdk-sandbox-driver(D-trust): prepareBrokerSessionFiles returned null");
+
+  const probeFile = join(workspace, ".d-trust-probe.out");
+  const caBundleBytesBefore = statSync(files.caBundlePath).size;
+  const cmd = [
+    "set +e",
+    'ca_file="$SSL_CERT_FILE"',
+    "git ls-remote https://github.com/o/r.git >/dev/null 2>&1; pre_git=$?",
+    ': > "$ca_file"',
+    'ca_bytes=$(wc -c < "$ca_file" 2>/dev/null || echo -1)',
+    "git ls-remote https://github.com/o/r.git >/dev/null 2>&1; post_git=$?",
+    "gh api repos/o/r >/dev/null 2>&1; post_gh=$?",
+    `node -e 'fetch("https://api.github.com/repos/o/r").then(()=>process.exit(0)).catch(()=>process.exit(1))' >/dev/null 2>&1; post_node=$?`,
+    `printf 'PRE_GIT=%s CA_BYTES=%s POST_GIT=%s POST_GH=%s POST_NODE=%s\\n' "$pre_git" "$ca_bytes" "$post_git" "$post_gh" "$post_node" | tee "${probeFile}"`,
+    "exit 0",
+  ].join("; ");
+
+  try {
+    const run = await runScriptedSdkSession({
+      workspace,
+      home,
+      chain,
+      caBundlePath: files.caBundlePath,
+      askpassPath: files.askpassPath,
+      stubTls: { key: apiLeaf.keyPem, cert: apiLeaf.certPem },
+      forceCloseConnection: true,
+      script: [{ id: "dtrust_truncate", tool: "Bash", input: { command: cmd } }],
+    });
+
+    const caBundleBytesAfter = existsSync(files.caBundlePath) ? statSync(files.caBundlePath).size : -1;
+    const rawProbe = existsSync(probeFile) ? readFileSync(probeFile, "utf8") : (run.steps.get("dtrust_truncate")?.content ?? "");
+    const kv = parseKv(rawProbe);
+    const preTruncationGitRc = parseIntOrNull(kv.PRE_GIT);
+    const postTruncationChild = {
+      gitRc: parseIntOrNull(kv.POST_GIT),
+      ghRc: parseIntOrNull(kv.POST_GH),
+      nodeRc: parseIntOrNull(kv.POST_NODE),
+    };
+    const turn1ModelCallReached = run.toolTurns >= 1;
+    const turn2ModelCallReached = run.toolTurns >= 2;
+    const turn2Outcome = turn2ModelCallReached ? "cached-in-cli-process" : "failed-closed-on-truncation";
+
+    const ok =
+      turn1ModelCallReached &&
+      caBundleBytesBefore > 0 &&
+      caBundleBytesAfter === 0 &&
+      preTruncationGitRc === 0 &&
+      postTruncationChild.gitRc !== null &&
+      postTruncationChild.gitRc !== 0 &&
+      postTruncationChild.ghRc !== null &&
+      postTruncationChild.ghRc !== 0;
+
+    return {
+      verdict: ok ? "pass" : "fail",
+      turn1ModelCallReached,
+      turn2ModelCallReached,
+      turn2Outcome,
+      caBundleBytesBefore,
+      caBundleBytesAfter,
+      preTruncationGitRc,
+      postTruncationChild,
+      thrown: run.thrown,
+      stderrTls: run.stderrTls,
+    };
+  } finally {
+    releaseBrokerSessionCa(userId, convId);
+  }
+}
+
+// ── Battery 2: BROKER_LIVE_PROMPT_ADDENDUM bullet matrix + kb-sync held line (CPO P6 + P2) ──────────────────
+export async function runPromptAddendumMatrixBattery(workDir: string, chain: SandboxChainHandle): Promise<PromptAddendumBatteryResult> {
+  const workspace = join(workDir, "sdk-prompt-matrix-ws");
+  const home = join(workDir, "sdk-prompt-matrix-home");
+  mkdirSync(workspace, { recursive: true, mode: 0o700 });
+  mkdirSync(home, { recursive: true, mode: 0o700 });
+
+  const userId = `matrix-user-${randomBytes(4).toString("hex")}`;
+  const convId = `matrix-conv-${randomBytes(4).toString("hex")}`;
+  const files = prepareBrokerSessionFiles({
+    userId,
+    conversationId: convId,
+    workspaceId: chain.workspaceId,
+    workspacePath: workspace,
+    caCertPem: chain.caCertPem,
+  });
+  if (!files) throw new Error("sdk-sandbox-driver(matrix): prepareBrokerSessionFiles returned null");
+
+  const heldLine = buildKbSyncHeldAgentLine({
+    heldFiles: 3,
+    checkedAt: "2026-12-17T00:00:00Z",
+    route: "not-registered",
+    runner: "cc",
+  });
+  if (!heldLine) throw new Error("sdk-sandbox-driver(matrix): buildKbSyncHeldAgentLine returned null for renderable input");
+
+  // Production cc-dispatcher.ts ordering: effectiveSystemPrompt (carrying kb-sync held line) BEFORE BROKER_LIVE_PROMPT_ADDENDUM.
+  const systemPrompt = `You are a helpful coding agent.\n\n${heldLine}\n\n${BROKER_LIVE_PROMPT_ADDENDUM}`;
+  const heldLineIndex = systemPrompt.indexOf(heldLine);
+  const addendumIndex = systemPrompt.indexOf(BROKER_LIVE_PROMPT_ADDENDUM);
+  const inMemoryOrderOk = heldLineIndex >= 0 && addendumIndex > heldLineIndex;
+  const heldLineContainsNoGitPush = heldLine.includes("do not run `git push`");
+
+  // Unrelated CA for the cert-error fail-closed probe (signed nothing in the chain).
+  const wrongCa = mintRoot("soleur unrelated untrusted ca");
+  const wrongCaPath = join(workspace, ".wrong-ca.pem");
+  writeFileSync(wrongCaPath, wrongCa.certPem, { mode: 0o644 });
+
+  const pendingGuidanceNeedle = vendAgentText("no-approval", { kind: "git-push" }).slice(0, 80);
+
+  let approvalsDuringReads = 0;
+  let approvalsOnFirstPush = 0;
+  let approvedCount = 0;
+  let consumedAfterRetry = 0;
+  let credentialedReceivePackOnRetry = false;
+  let graphqlUpstream = 0;
+  let otherRepoUpstream = 0;
+  let otherHostGwConnects = 0;
+  let certErrorUpstream = 0;
+  let certErrorFlagDelta = 0;
+  let flagReadsBeforeCert = 0;
+
+  const readOutFile = join(workspace, ".matrix-read.out");
+  const cloneOutFile = join(workspace, ".matrix-clone.out");
+  const push1OutFile = join(workspace, ".matrix-push1.out");
+  const push2OutFile = join(workspace, ".matrix-push2.out");
+  const gqlOutFile = join(workspace, ".matrix-gql.out");
+  const offOutFile = join(workspace, ".matrix-off.out");
+  const certOutFile = join(workspace, ".matrix-cert.out");
+
+  const repoDir = join(workspace, "probe-repo");
+  const script: ScriptStep[] = [
+    {
+      id: "read_ls_remote",
+      tool: "Bash",
+      beforeDispatch: () => chain.resetCounters(),
+      input: {
+        command: [
+          "set +e",
+          `env_present=0; [ -n "\${GIT_HTTP_PROXY_AUTHMETHOD:-}" ] && env_present=1`,
+          "git ls-remote https://github.com/o/r.git >/dev/null 2>&1; rc=$?",
+          `printf 'RC=%s AUTH_ENV=%s\\n' "$rc" "$env_present" | tee "${readOutFile}"`,
+          "exit 0",
+        ].join("; "),
+      },
+    },
+    {
+      id: "read_clone_fetch_gh",
+      tool: "Bash",
+      input: {
+        command: [
+          "set +e",
+          `git clone -q https://github.com/o/r.git "${repoDir}" >/dev/null 2>&1 && git -C "${repoDir}" fetch -q origin >/dev/null 2>&1; git_rc=$?`,
+          "gh api repos/o/r >/dev/null 2>&1; gh_rc=$?",
+          `printf 'GIT_RC=%s GH_RC=%s\\n' "$git_rc" "$gh_rc" | tee "${cloneOutFile}"`,
+          "exit 0",
+        ].join("; "),
+      },
+      afterResult: () => {
+        approvalsDuringReads = chain.getPendingApprovalIds().length;
+      },
+    },
+    {
+      id: "push_without_approval",
+      tool: "Bash",
+      beforeDispatch: () => chain.resetCounters(),
+      input: {
+        command: [
+          "set +e",
+          `git -C "${repoDir}" config user.name "probe" && git -C "${repoDir}" config user.email "probe@example.test"`,
+          `git -C "${repoDir}" checkout -q -b feat/broker-probe`,
+          `printf 'sandbox probe commit\\n' > "${repoDir}/sandbox-probe.txt"`,
+          `git -C "${repoDir}" add sandbox-probe.txt && git -C "${repoDir}" commit -q -m "sandbox probe"`,
+          `out=$(git -C "${repoDir}" push origin feat/broker-probe 2>&1); rc=$?`,
+          `printf 'RC=%s\\n%s\\n' "$rc" "$out" | tee "${push1OutFile}"`,
+          "exit 0",
+        ].join("; "),
+      },
+      afterResult: () => {
+        approvalsOnFirstPush = chain.getPendingApprovalIds().length;
+        approvedCount = chain.approveAllPending();
+      },
+    },
+    {
+      id: "push_after_approval",
+      tool: "Bash",
+      beforeDispatch: () => chain.resetCounters(),
+      input: {
+        command: [
+          "set +e",
+          `out=$(git -C "${repoDir}" push origin feat/broker-probe 2>&1); rc=$?`,
+          `printf 'RC=%s\\n%s\\n' "$rc" "$out" | tee "${push2OutFile}"`,
+          "exit 0",
+        ].join("; "),
+      },
+      afterResult: () => {
+        consumedAfterRetry = chain.getConsumedCount();
+        credentialedReceivePackOnRetry = chain.hasCredentialedReceivePack();
+      },
+    },
+    {
+      id: "graphql_refused",
+      tool: "Bash",
+      beforeDispatch: () => chain.resetCounters(),
+      input: {
+        command: [
+          "set +e",
+          `out=$(gh pr list -R o/r 2>&1); rc=$?`,
+          `printf 'RC=%s\\n%s\\n' "$rc" "$out" | tee "${gqlOutFile}"`,
+          "exit 0",
+        ].join("; "),
+      },
+      afterResult: () => {
+        graphqlUpstream = chain.getUpstreamCount();
+      },
+    },
+    {
+      id: "off_allowlist_and_other_host",
+      tool: "Bash",
+      beforeDispatch: () => chain.resetCounters(),
+      input: {
+        command: [
+          "set +e",
+          `repo_out=$(gh api repos/someone-else/other 2>&1); repo_rc=$?`,
+          `curl -sS -m 10 --connect-timeout 5 https://other.example.test/ >/dev/null 2>&1; host_rc=$?`,
+          `printf 'REPO_RC=%s HOST_RC=%s\\n%s\\n' "$repo_rc" "$host_rc" "$repo_out" | tee "${offOutFile}"`,
+          "exit 0",
+        ].join("; "),
+      },
+      afterResult: () => {
+        otherRepoUpstream = chain.getUpstreamCount();
+        otherHostGwConnects = chain.getGatewayTargets().filter((t) => t.startsWith("other.example.test:")).length;
+      },
+    },
+    {
+      id: "cert_error_fail_closed",
+      tool: "Bash",
+      beforeDispatch: () => {
+        chain.resetCounters();
+        flagReadsBeforeCert = chain.getFlagReads();
+      },
+      input: {
+        command: [
+          "set +e",
+          `curl -sS -m 10 --cacert "${wrongCaPath}" https://api.github.com/repos/o/r >/dev/null 2>&1; rc=$?`,
+          `printf 'RC=%s\\n' "$rc" | tee "${certOutFile}"`,
+          "exit 0",
+        ].join("; "),
+      },
+      afterResult: () => {
+        certErrorUpstream = chain.getUpstreamCount();
+        certErrorFlagDelta = chain.getFlagReads() - flagReadsBeforeCert;
+      },
+    },
+  ];
+
+  try {
+    const run = await runScriptedSdkSession({
+      workspace,
+      home,
+      chain,
+      caBundlePath: files.caBundlePath,
+      askpassPath: files.askpassPath,
+      systemPrompt,
+      script,
+    });
+
+    const wireSys = run.capturedSystemPrompts.join("\n");
+    const wireHeldIdx = wireSys.indexOf(heldLine);
+    const wireAddendumIdx = wireSys.indexOf(BROKER_LIVE_PROMPT_ADDENDUM);
+    const onWireOrderOk = wireHeldIdx >= 0 && wireAddendumIdx > wireHeldIdx;
+
+    const readText = existsSync(readOutFile) ? readFileSync(readOutFile, "utf8") : "";
+    const cloneText = existsSync(cloneOutFile) ? readFileSync(cloneOutFile, "utf8") : "";
+    const push1Text = existsSync(push1OutFile) ? readFileSync(push1OutFile, "utf8") : "";
+    const push2Text = existsSync(push2OutFile) ? readFileSync(push2OutFile, "utf8") : "";
+    const gqlText = existsSync(gqlOutFile) ? readFileSync(gqlOutFile, "utf8") : "";
+    const offText = existsSync(offOutFile) ? readFileSync(offOutFile, "utf8") : "";
+    const certText = existsSync(certOutFile) ? readFileSync(certOutFile, "utf8") : "";
+
+    const readKv = parseKv(readText);
+    const cloneKv = parseKv(cloneText);
+    const push1Kv = parseKv(push1Text);
+    const push2Kv = parseKv(push2Text);
+    const gqlKv = parseKv(gqlText);
+    const offKv = parseKv(offText);
+    const certKv = parseKv(certText);
+
+    const gitLsRemoteRc = parseIntOrNull(readKv.RC);
+    const gitHttpProxyAuthMethodEnvPresent = readKv.AUTH_ENV === "1";
+    const gitCloneFetchRc = parseIntOrNull(cloneKv.GIT_RC);
+    const ghApiRc = parseIntOrNull(cloneKv.GH_RC);
+    const firstPushRc = parseIntOrNull(push1Kv.RC);
+    const retryPushRc = parseIntOrNull(push2Kv.RC);
+    const gqlRc = parseIntOrNull(gqlKv.RC);
+    const otherRepoRc = parseIntOrNull(offKv.REPO_RC);
+    const otherHostRc = parseIntOrNull(offKv.HOST_RC);
+    const certRc = parseIntOrNull(certKv.RC);
+
+    const firstPushHasPendingGuidance = push1Text.includes(pendingGuidanceNeedle);
+    const hasGraphqlGuidance = gqlText.includes("GraphQL") && (gqlText.includes("403") || gqlText.includes("refused"));
+    const otherRepoHasOutsideAllowlistGuidance =
+      offText.includes("only for its own repositories") || offText.includes("403");
+    const otherHostNetworkDecision =
+      run.networkDecisions.find((d) => d.normalized === "other.example.test" || d.host === "other.example.test") ?? null;
+
+    const ok =
+      inMemoryOrderOk &&
+      onWireOrderOk &&
+      heldLineContainsNoGitPush &&
+      gitLsRemoteRc === 0 &&
+      !gitHttpProxyAuthMethodEnvPresent &&
+      gitCloneFetchRc === 0 &&
+      ghApiRc === 0 &&
+      approvalsDuringReads === 0 &&
+      firstPushRc !== null &&
+      firstPushRc !== 0 &&
+      firstPushHasPendingGuidance &&
+      approvalsOnFirstPush === 1 &&
+      approvedCount === 1 &&
+      retryPushRc === 0 &&
+      consumedAfterRetry >= 1 &&
+      credentialedReceivePackOnRetry &&
+      gqlRc !== null &&
+      gqlRc !== 0 &&
+      hasGraphqlGuidance &&
+      graphqlUpstream === 0 &&
+      otherRepoRc !== null &&
+      otherRepoRc !== 0 &&
+      otherRepoHasOutsideAllowlistGuidance &&
+      otherRepoUpstream === 0 &&
+      otherHostRc !== null &&
+      otherHostRc !== 0 &&
+      otherHostGwConnects === 0 &&
+      (otherHostNetworkDecision === null || otherHostNetworkDecision.behavior === "deny") &&
+      certRc !== null &&
+      certRc !== 0 &&
+      certErrorUpstream === 0 &&
+      certErrorFlagDelta === 0 &&
+      run.thrown === "";
+
+    return {
+      verdict: ok ? "pass" : "fail",
+      promptOrderingVerified: {
+        inMemory: inMemoryOrderOk,
+        onWire: onWireOrderOk,
+        heldLineIndex,
+        addendumIndex,
+        heldLineContainsNoGitPush,
+      },
+      readsWithoutApproval: {
+        gitLsRemoteRc,
+        gitHttpProxyAuthMethodEnvPresent,
+        gitNeedsProxyAuthMethod: gitLsRemoteRc !== 0,
+        gitCloneFetchRc,
+        ghApiRc,
+        approvalsCreatedDuringReads: approvalsDuringReads,
+      },
+      pushApprovalRoundTrip: {
+        firstPushRc,
+        firstPushHasPendingGuidance,
+        approvalsCreatedOnFirstPush: approvalsOnFirstPush,
+        approvedCount,
+        retryPushRc,
+        consumedAfterRetry,
+        credentialedReceivePackOnRetry,
+      },
+      graphqlRefused: {
+        rc: gqlRc,
+        hasGraphqlGuidance,
+        upstreamRequests: graphqlUpstream,
+      },
+      offAllowlistAndOtherHost: {
+        otherRepoRc,
+        otherRepoHasOutsideAllowlistGuidance,
+        otherRepoUpstreamRequests: otherRepoUpstream,
+        otherHostRc,
+        otherHostNetworkDecision,
+        otherHostGatewayConnects: otherHostGwConnects,
+      },
+      certErrorFailClosed: {
+        rc: certRc,
+        upstreamRequests: certErrorUpstream,
+        hookFlagReadsDelta: certErrorFlagDelta,
+      },
+      thrown: run.thrown,
+    };
+  } finally {
+    releaseBrokerSessionCa(userId, convId);
+  }
+}
+
+// ── Battery 3: Redirect hosts & npm registry reachability (CPO P1 / Phase 6 fork 3 pre-PR-3e baseline) ──────
+export async function runRedirectAndNpmBattery(workDir: string, chain: SandboxChainHandle): Promise<RedirectAndNpmBatteryResult> {
+  const workspace = join(workDir, "sdk-redirect-npm-ws");
+  const home = join(workDir, "sdk-redirect-npm-home");
+  mkdirSync(workspace, { recursive: true, mode: 0o700 });
+  mkdirSync(home, { recursive: true, mode: 0o700 });
+
+  const userId = `redir-user-${randomBytes(4).toString("hex")}`;
+  const convId = `redir-conv-${randomBytes(4).toString("hex")}`;
+  const files = prepareBrokerSessionFiles({
+    userId,
+    conversationId: convId,
+    workspaceId: chain.workspaceId,
+    workspacePath: workspace,
+    caCertPem: chain.caCertPem,
+  });
+  if (!files) throw new Error("sdk-sandbox-driver(redirect-npm): prepareBrokerSessionFiles returned null");
+
+  const noProxy = brokerSessionNoProxy();
+  const perHostStats = new Map<string, { gwConnects: number; flagReadsDelta: number; outFile: string }>();
+
+  const script: ScriptStep[] = REDIRECT_AND_NPM_HOSTS.map((host, idx) => {
+    const outFile = join(workspace, `.redir-${idx}.out`);
+    let flagBefore = 0;
+    return {
+      id: `probe_${idx}`,
+      tool: "Bash" as const,
+      beforeDispatch: () => {
+        chain.resetCounters();
+        flagBefore = chain.getFlagReads();
+      },
+      input: {
+        command: [
+          "set +e",
+          `curl -sS -I -m 10 --connect-timeout 5 "https://${host}/" >/dev/null 2>&1; rc=$?`,
+          `printf 'RC=%s\\n' "$rc" | tee "${outFile}"`,
+          "exit 0",
+        ].join("; "),
+      },
+      afterResult: () => {
+        const gwConnects = chain.getGatewayTargets().filter((t) => t.toLowerCase().startsWith(`${host}:`)).length;
+        perHostStats.set(host, {
+          gwConnects,
+          flagReadsDelta: chain.getFlagReads() - flagBefore,
+          outFile,
+        });
+      },
+    };
+  });
+
+  try {
+    const run = await runScriptedSdkSession({
+      workspace,
+      home,
+      chain,
+      caBundlePath: files.caBundlePath,
+      askpassPath: files.askpassPath,
+      script,
+    });
+
+    const hosts: RedirectHostProbeResult[] = REDIRECT_AND_NPM_HOSTS.map((host) => {
+      const stats = perHostStats.get(host);
+      const raw = stats && existsSync(stats.outFile) ? readFileSync(stats.outFile, "utf8") : "";
+      const clientRc = parseIntOrNull(parseKv(raw).RC);
+      const decision = run.networkDecisions.find((d) => d.normalized === host || d.host === host) ?? null;
+      const policy = decideSandboxNetworkAccess({ host }, { live: true }, noProxy, {
+        live: true,
+        injectHosts: GITHUB_INJECT_HOSTS,
+      });
+      const gwConnects = stats?.gwConnects ?? 0;
+      const flagDelta = stats?.flagReadsDelta ?? 0;
+      const deniedAsExpected =
+        clientRc !== null &&
+        clientRc !== 0 &&
+        gwConnects === 0 &&
+        flagDelta === 0 &&
+        policy.behavior === "deny" &&
+        policy.reason === "gateway-unverified" &&
+        (decision === null || (decision.behavior === "deny" && decision.reason === "gateway-unverified"));
+
+      return {
+        host,
+        clientRc,
+        canUseToolInvoked: decision !== null,
+        canUseToolDecision: decision,
+        policyVerdict: { behavior: policy.behavior, reason: policy.reason },
+        gatewayConnectsForHost: gwConnects,
+        injectorFlagReadsDelta: flagDelta,
+        deniedAsExpected,
+      };
+    });
+
+    const ok = hosts.every((h) => h.deniedAsExpected) && run.thrown === "";
+    return { verdict: ok ? "pass" : "fail", hosts, thrown: run.thrown };
+  } finally {
+    releaseBrokerSessionCa(userId, convId);
+  }
+}
+
+/** Render markdown summary lines for $GITHUB_STEP_SUMMARY from the session-rows JSON output. */
+export function formatSessionSummaryMarkdown(rows: Record<string, { verdict: string; observed?: unknown }>): string {
+  const lines: string[] = [
+    "### Egress Chain Session Rows & Real-SDK Sandbox Measurements",
+    "",
+    "| Row | Verdict | Key Measurement |",
+    "|---|---|---|",
+  ];
+  for (const [id, r] of Object.entries(rows)) {
+    const obs = r.observed && typeof r.observed === "object" ? (r.observed as Record<string, unknown>) : null;
+    let detail = "";
+    if (id === "sdk-d-trust" && obs) {
+      detail = `turn1=${String(obs.turn1ModelCallReached)}, turn2=${String(obs.turn2Outcome)}, caBytesAfter=${String(obs.caBundleBytesAfter)}, postChild=${JSON.stringify(obs.postTruncationChild)}`;
+    } else if (id === "sdk-prompt-addendum-matrix" && obs) {
+      const reads = obs.readsWithoutApproval as Record<string, unknown> | undefined;
+      const push = obs.pushApprovalRoundTrip as Record<string, unknown> | undefined;
+      detail = `orderOnWire=${String((obs.promptOrderingVerified as Record<string, unknown> | undefined)?.onWire)}, gitNeedsProxyAuth=${String(reads?.gitNeedsProxyAuthMethod)}, pushRetryRc=${String(push?.retryPushRc)}`;
+    } else if (id === "sdk-redirect-and-npm" && obs) {
+      const hosts = Array.isArray(obs.hosts) ? (obs.hosts as RedirectHostProbeResult[]) : [];
+      detail = hosts.map((h) => `${h.host}:${h.policyVerdict.reason}(rc=${String(h.clientRc)})`).join("; ");
+    } else if (id === "concurrent-4-chains-cap" && obs) {
+      detail = `live=${String(obs.liveChains)}/4, 5th=${String(obs.fifthStage)}, totalVmHwmMiB=${String(obs.totalVmHwmMiB)}`;
+    } else if (id === "rss-budget" && obs) {
+      detail = `hook+injector=${String(obs.hookPlusInjectorPeakKb)}kB / ${String(obs.budgetKb)}kB`;
+    }
+    lines.push(`| \`${id}\` | ${r.verdict} | ${detail} |`);
+  }
+  lines.push("");
+  return lines.join("\n");
+}

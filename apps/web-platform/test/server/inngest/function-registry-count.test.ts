@@ -123,6 +123,10 @@ const NON_INNGEST_MONITORS = new Set([
   // needs the Go toolchain and keyward-host's own TLS stack (govulncheck per arch, the D2 live chain probe), so it
   // has no Inngest cron function and no SENTRY_MONITOR_SLUG; its `heartbeat` job posts the terminal check-in.
   "scheduled-keyward-host-watch",
+  // #13946 (#11637 PR-3d3b Part 1): GHA-fired on its own daily `schedule:` (scheduled-egress-injector-watch.yml).
+  // It needs a SHA256-pinned Grype binary and GHCR `packages: read` (unavailable in the Inngest runtime), so it has
+  // no Inngest cron function and no SENTRY_MONITOR_SLUG; its `heartbeat` job posts the terminal check-in.
+  "scheduled-egress-injector-watch",
   // W3 (epic #9601, #9826): GHA-fired on its own daily `schedule:` (image-cve-scan.yml), advisory, with
   // no Inngest cron function and therefore no SENTRY_MONITOR_SLUG. The monitor covers both a missed run
   // and an unmeasured scan (exit 3 posts `error`).
