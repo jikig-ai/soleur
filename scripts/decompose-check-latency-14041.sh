@@ -152,6 +152,11 @@ if [[ -z "$FIXTURE_DIR" && "${GITHUB_ACTIONS:-}" == "true" ]]; then
   exit 2
 fi
 
+if [[ -n "$FIXTURE_DIR" && -n "$SAVE_FETCH_DIR" ]]; then
+  printf '::error::--save-fetch cannot be combined with --fixture\n' >&2
+  exit 2
+fi
+
 if [[ -n "$FIXTURE_DIR" ]]; then
   if [[ ! -d "$FIXTURE_DIR" || ! -r "$FIXTURE_DIR" ]]; then
     printf '::error::--fixture directory missing or unreadable\n' >&2
@@ -160,6 +165,9 @@ if [[ -n "$FIXTURE_DIR" ]]; then
 fi
 
 if [[ -n "$SAVE_FETCH_DIR" ]]; then
+  while [[ "$SAVE_FETCH_DIR" == */ && "$SAVE_FETCH_DIR" != "/" ]]; do
+    SAVE_FETCH_DIR="${SAVE_FETCH_DIR%/}"
+  done
   assert_fixture_dir "$SAVE_FETCH_DIR"
   if [[ -L "$SAVE_FETCH_DIR" ]]; then
     printf '::error::--save-fetch must not be a symlink\n' >&2
@@ -649,6 +657,7 @@ def cmd_plan_jobs(data_dir: str, sample: int, req_file: str, repo: str):
     for own_rid in iter_matched_own_runs(data_dir, runs_by_ev, req_names, url_re):
         if own_rid in seen:
             continue
+        seen.add(own_rid)
         if own_rid in ci_runs_map:
             own_obj = ci_runs_map[own_rid]
         else:
@@ -659,7 +668,6 @@ def cmd_plan_jobs(data_dir: str, sample: int, req_file: str, repo: str):
         own_att = own_obj.get("run_attempt")
         if isinstance(own_att, int) and not isinstance(own_att, bool) and own_att > 1:
             continue
-        seen.add(own_rid)
         ordered.append(str(own_rid))
     if ordered:
         sys.stdout.write("\n".join(ordered) + "\n")
@@ -1170,6 +1178,9 @@ PY
 }
 
 save_fetch_snapshot() {
+  while [[ "$SAVE_FETCH_DIR" == */ && "$SAVE_FETCH_DIR" != "/" ]]; do
+    SAVE_FETCH_DIR="${SAVE_FETCH_DIR%/}"
+  done
   assert_fixture_dir "$SAVE_FETCH_DIR"
   assert_fixture_dir "$DATA_DIR"
   if [[ -L "$SAVE_FETCH_DIR" ]]; then
@@ -1214,7 +1225,7 @@ if [[ -z "$FIXTURE_DIR" ]]; then
 
   assert_fixture_dir "$WORK"
   python3 "$WORK/engine.py" plan-shas "$DATA_DIR" "$SAMPLE" "$REQ_FILE" "$BOUNDS_FILE" >"$WORK/plan_shas.txt" || exit 3
-  mapfile -t SHAS <"$WORK/plan_shas.txt"
+  mapfile -t SHAS <"$WORK/plan_shas.txt" || exit 3
   total_shas="${#SHAS[@]}"
   idx=0
   for sha in "${SHAS[@]}"; do
@@ -1230,7 +1241,7 @@ if [[ -z "$FIXTURE_DIR" ]]; then
 
   assert_fixture_dir "$WORK"
   python3 "$WORK/engine.py" plan-runs "$DATA_DIR" "$SAMPLE" "$REQ_FILE" "$REPO" >"$WORK/plan_runs.txt" || exit 3
-  mapfile -t SIBLING_RUNS <"$WORK/plan_runs.txt"
+  mapfile -t SIBLING_RUNS <"$WORK/plan_runs.txt" || exit 3
   total_runs="${#SIBLING_RUNS[@]}"
   idx=0
   for rid in "${SIBLING_RUNS[@]}"; do
@@ -1246,7 +1257,7 @@ if [[ -z "$FIXTURE_DIR" ]]; then
 
   assert_fixture_dir "$WORK"
   python3 "$WORK/engine.py" plan-jobs "$DATA_DIR" "$SAMPLE" "$REQ_FILE" "$REPO" >"$WORK/plan_jobs.txt" || exit 3
-  mapfile -t JOB_RUNS <"$WORK/plan_jobs.txt"
+  mapfile -t JOB_RUNS <"$WORK/plan_jobs.txt" || exit 3
   total_jobs="${#JOB_RUNS[@]}"
   idx=0
   for rid in "${JOB_RUNS[@]}"; do

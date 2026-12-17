@@ -186,24 +186,23 @@ assert_eq "2" "$(cat "$d_t10/gha_live.rc")" "T10d: GITHUB_ACTIONS=true live exit
 assert_contains "$(cat "$d_t10/gha_live.err")" "GITHUB_ACTIONS" "T10d: stderr names GITHUB_ACTIONS"
 assert_eq "0" "$(wc -l <"$d_t10/gh-gha.log" | tr -d ' ')" "T10d: GITHUB_ACTIONS=true live makes 0 gh calls"
 
-# T10e: Guard 1 strict structural assembly check (bash + embedded Python)
+# T10e: Guard 1 strict structural assembly check (bash + embedded Python).
+# Threat model: accidental regression on this repo-owned script (not deliberate obfuscation);
+# paired with run-time Guard 1 tests (T10b/T10c/T10d/T10f) that assert 0 gh calls on a logging PATH stub.
 assembly_check="$(python3 - "$SUT" <<'PY'
 import re, sys
 text = open(sys.argv[1], encoding="utf-8").read()
 bash_lines = []
-py_lines = []
+heredoc_lines = []
 in_heredoc = False
 delim = None
-is_py = False
 for ln in text.splitlines():
     if in_heredoc:
         if ln.strip() == delim:
             in_heredoc = False
             delim = None
-            is_py = False
             continue
-        if is_py:
-            py_lines.append(ln)
+        heredoc_lines.append(ln)
         continue
     stripped = ln.lstrip()
     if stripped.startswith("#"):
@@ -214,43 +213,45 @@ for ln in text.splitlines():
     if m:
         in_heredoc = True
         delim = m.group(1)
-        is_py = (delim == "PY")
 
 # 1. Zero source / dot anywhere in command position
-sources = [l for l in bash_lines if re.search(r"(^|[;&|(]\s*|then\s+|do\s+)(source|\.)\s+\S", l)]
+sources = [l for l in bash_lines if re.search(r"(^|[;&|({!]\s*|\b(?:if|then|elif|else|do)\s+)(source|\.)\s+\S", l)]
 # 2. Exactly one gh_api_get definition (either form)
 gh_fn_defs = [l for l in bash_lines if re.match(r"^\s*(function\s+)?gh_api_get(\s*\(\))?\s*\{", l)]
-# 3. Zero set -x / set -o xtrace re-enablers
-xtrace_on = [l for l in bash_lines if re.search(r"(^|[;&|(]\s*)set\s+([^;&|]*\s)?(-[a-zA-Z]*x|-o\s+xtrace)\b", l)]
-# 4. Scan bash lines outside gh_api_get for ANY command-position gh invocation (any subcommand, any wrapper/prefix)
+# 3. Zero set -x / set -o xtrace / set -oxtrace / shopt -o -s xtrace re-enablers
+xtrace_on = [
+    l for l in bash_lines
+    if re.search(r"(^|[;&|({!]\s*|\b(?:if|then|elif|else|do)\s+)(?:set\s+([^;&|]*\s)?(-[a-zA-Z]*x|-o\s*xtrace)|shopt\s+[^;&|]*-o[^;&|]*xtrace)\b", l)
+]
+# 4. Scan bash lines outside gh_api_get for ANY command-position gh invocation (counted per match)
 in_gh_fn = False
 inside_gh_calls = 0
 outside_gh_calls = []
+gh_cmd_re = re.compile(
+    r"(^|[;&|(`{!]\s*|\b(?:if|then|elif|else|do|exec|command|env|timeout|gtimeout)\s+(?:[^;&|]*\s+)?|\"?\$TIMEOUT_BIN\"?\s+(?:[^;&|]*\s+)?)(?:--?\s+)?(?:\\|['\"]?(?:/[^\s'\"]*/)*)?gh['\"]?(?:\s|$|[;&|)])"
+)
 for l in bash_lines:
     st = l.strip()
     if re.match(r"^(function\s+)?gh_api_get(\s*\(\))?\s*\{", st):
         in_gh_fn = True
         continue
-    if in_gh_fn and st == "}":
+    if in_gh_fn and l.startswith("}"):
         in_gh_fn = False
         continue
     # Strip string-only diagnostic printf and command -v gh presence check
     cleaned = re.sub(r"command\s+-v\s+gh\b", "", st)
     cleaned = re.sub(r"printf\s+'[^']*'", "", cleaned)
-    # Match any command-position gh token (bare, path-prefixed, escaped, quoted, wrapped by env/command/timeout/$TIMEOUT_BIN/exec/if)
-    has_gh_cmd = bool(re.search(
-        r"(^|[;&|(`]\s*|\b(?:if|then|elif|do|exec|command|env|timeout|gtimeout)\s+(?:[^;&|]*\s+)?|\"?\$TIMEOUT_BIN\"?\s+(?:[^;&|]*\s+)?)(?:--?\s+)?(?:\\|['\"]?(?:/[^\s'\"]*/)*)?gh['\"]?(?:\s|$|[;&|)])",
-        cleaned,
-    ))
+    hits = gh_cmd_re.findall(cleaned)
     if in_gh_fn:
-        if has_gh_cmd:
-            inside_gh_calls += 1
-    else:
-        if has_gh_cmd:
-            outside_gh_calls.append(st)
+        inside_gh_calls += len(hits)
+    elif hits:
+        outside_gh_calls.append(st)
 
-# 5. Embedded Python has zero subprocess/network imports or exec calls
-py_net = [l for l in py_lines if re.search(r"\b(subprocess|urllib|http\.client|socket|os\.system|os\.popen)\b", l)]
+# 5. All heredoc bodies (embedded Python) have zero subprocess/exec/network/dynamic-import calls
+py_net = [
+    l for l in heredoc_lines
+    if re.search(r"\b(subprocess|urllib|http\.client|socket|asyncio|requests|httpx|aiohttp|importlib|__import__|os\.system|os\.popen|os\.exec\w*|os\.spawn\w*|os\.posix_spawn\w*|pty\.spawn)\b", l)
+]
 print(f"sources={len(sources)} defs={len(gh_fn_defs)} xtrace_on={len(xtrace_on)} inside={inside_gh_calls} outside={len(outside_gh_calls)} py_net={len(py_net)}")
 PY
 )"
@@ -774,12 +775,13 @@ sha_mg = "e" * 40
 json.dump({"workflow_runs": [{"id": 5001, "check_suite_id": 9101, "head_sha": sha_pr, "created_at": iso(0), "run_started_at": iso(2), "run_attempt": 1}]}, open(os.path.join(fx, "runs_pull_request.json"), "w"))
 json.dump({"workflow_runs": [{"id": 5002, "check_suite_id": 9102, "head_sha": sha_mg, "created_at": iso(0), "run_started_at": iso(2), "run_attempt": 1}]}, open(os.path.join(fx, "runs_merge_group.json"), "w"))
 
-# Raw concatenated 2-page JSON stream with duplicate id=1 (distinct timestamps so dedup winner is observable!)
+# Raw concatenated 2-page JSON stream with duplicate id=1: p2 carries a later completed_at (60s)
+# and details_url=None so removing first-seen .id dedup causes select_check_run to pick p2 and fail p90_lat_s=40.
 p1 = {"check_runs": [
     {"id": 1, "name": "oracle-review-required", "conclusion": "success", "started_at": iso(20), "completed_at": iso(40), "check_suite": {"id": 9101}, "details_url": "https://github.com/jikig-ai/soleur/actions/runs/5001/job/51001"},
 ]}
 p2 = {"check_runs": [
-    {"id": 1, "name": "oracle-review-required", "conclusion": "success", "started_at": iso(20), "completed_at": iso(40), "check_suite": {"id": 9101}, "details_url": "https://github.com/jikig-ai/soleur/actions/runs/5001/job/51001"},
+    {"id": 1, "name": "oracle-review-required", "conclusion": "success", "started_at": iso(40), "completed_at": iso(60), "check_suite": {"id": 9101}, "details_url": None},
     {"id": 2, "name": "sentry-destroy-required", "conclusion": "success", "started_at": iso(80), "completed_at": iso(100), "check_suite": {"id": 9103}, "details_url": "https://github.com/jikig-ai/soleur/actions/runs/5003/job/53001"},
 ]}
 open(os.path.join(fx, f"checks_{sha_pr}.json"), "w").write(json.dumps(p1) + "\n" + json.dumps(p2) + "\n")
@@ -900,11 +902,7 @@ run_sut "$d_t11/retry" env -u GITHUB_ACTIONS STUB_MODE=transient GH_CNT_FILE="$d
   bash "$SUT" --sample 5 --format tsv
 assert_eq "0" "$(cat "$d_t11/retry.rc")" "T11c: transient HTTP 500 succeeds on retry"
 assert_not_contains "$(cat "$d_t11/gh_500.log")" "STUB-MISS" "T11c: zero STUB-MISS during retry"
-if [[ "$(cat "$d_t11/transient.cnt" 2>/dev/null || echo 0)" -ge 2 ]]; then
-  pass "T11c: transient retry actually executed >= 2 calls"
-else
-  fail "T11c: transient retry counter < 2"
-fi
+assert_eq "2" "$(grep -cxF "api repos/jikig-ai/soleur/actions/workflows/ci.yml/runs?event=pull_request&status=success&per_page=100" "$d_t11/gh_500.log" || true)" "T11c: failed PR runs endpoint retried exactly twice"
 
 # T11d / Guard 2 M2: 1-healthy/1-dead surface exits 3 with anchored stderr in BOTH live and --fixture modes
 : >"$d_t11/gh_dead.log"
@@ -955,6 +953,8 @@ run_sut "$d_t11/planfail" env -u GITHUB_ACTIONS GH_LOG="$d_t11/gh_planfail.log" 
   DECOMP_RETRY_SLEEP=0 PATH="$d_t11/bin:$PATH" \
   bash "$SUT" --sample 5 --save-fetch "$d_t11/should_not_exist" --format tsv
 assert_eq "3" "$(cat "$d_t11/planfail.rc")" "T11f: plan-shas failure exits 3 immediately"
+assert_contains "$(cat "$d_t11/planfail.err")" "::error::malformed bounds row" "T11f: plan-shas failure names malformed bounds row"
+assert_not_contains "$(cat "$d_t11/gh_planfail.log")" "STUB-MISS" "T11f: zero STUB-MISS before plan-shas failure"
 assert_eq "0" "$(grep -c -F "check-runs" "$d_t11/gh_planfail.log" || true)" "T11f: plan-shas failure issues 0 check-runs calls"
 if [[ ! -e "$d_t11/should_not_exist" ]]; then
   pass "T11f: plan-shas failure writes no --save-fetch dir"
@@ -962,7 +962,7 @@ else
   fail "T11f: --save-fetch dir was unexpectedly created after plan-shas failure"
 fi
 
-# T11g: failing --save-fetch (symlink & read-only dir) exits 3 and leaks ZERO SHAs/IDs on stderr
+# T11g: failing --save-fetch (bare & trailing-slash symlink, read-only dir) exits 3 and leaks ZERO SHAs/IDs on stderr
 ln -s "$d_t11/saved" "$d_t11/saved_symlink"
 : >"$d_t11/gh_symlink.log"
 run_sut "$d_t11/save_sym" env -u GITHUB_ACTIONS GH_LOG="$d_t11/gh_symlink.log" GH_FX="$d_t11/fx" \
@@ -971,6 +971,14 @@ run_sut "$d_t11/save_sym" env -u GITHUB_ACTIONS GH_LOG="$d_t11/gh_symlink.log" G
   bash "$SUT" --sample 5 --save-fetch "$d_t11/saved_symlink" --format tsv
 assert_eq "3" "$(cat "$d_t11/save_sym.rc")" "T11g: symlink --save-fetch exits 3"
 assert_eq "0" "$(wc -l <"$d_t11/gh_symlink.log" | tr -d ' ')" "T11g: symlink --save-fetch aborts before any gh call"
+
+: >"$d_t11/gh_symlink_slash.log"
+run_sut "$d_t11/save_sym_slash" env -u GITHUB_ACTIONS GH_LOG="$d_t11/gh_symlink_slash.log" GH_FX="$d_t11/fx" \
+  DECOMP_REQUIRED="$d_t11/fx/required.txt" DECOMP_BOUNDS="$d_t11/fx/bounds.tsv" \
+  DECOMP_RETRY_SLEEP=0 PATH="$d_t11/bin:$PATH" \
+  bash "$SUT" --sample 5 --save-fetch "$d_t11/saved_symlink/" --format tsv
+assert_eq "3" "$(cat "$d_t11/save_sym_slash.rc")" "T11g: trailing-slash symlink --save-fetch/ exits 3"
+assert_eq "0" "$(wc -l <"$d_t11/gh_symlink_slash.log" | tr -d ' ')" "T11g: trailing-slash symlink --save-fetch/ aborts before any gh call"
 
 mkdir -p "$d_t11/ro_dir"
 chmod 0555 "$d_t11/ro_dir"
@@ -981,6 +989,8 @@ run_sut "$d_t11/save_ro" env -u GITHUB_ACTIONS GH_LOG="$d_t11/gh_ro.log" GH_FX="
   bash "$SUT" --sample 5 --save-fetch "$d_t11/ro_dir" --format tsv
 chmod 0755 "$d_t11/ro_dir"
 assert_eq "3" "$(cat "$d_t11/save_ro.rc")" "T11g: unwritable --save-fetch exits 3"
+assert_contains "$(cat "$d_t11/save_ro.err")" "::error::failed to copy fetched snapshot payload" "T11g: unwritable --save-fetch names copy failure"
+assert_not_contains "$(cat "$d_t11/gh_ro.log")" "STUB-MISS" "T11g: zero STUB-MISS before unwritable --save-fetch"
 assert_not_contains "$(cat "$d_t11/save_ro.err")" "dddddddd" "T11g: unwritable --save-fetch leaks zero head_sha on stderr"
 assert_not_contains "$(cat "$d_t11/save_ro.err")" "5003" "T11g: unwritable --save-fetch leaks zero run_id on stderr"
 
@@ -1115,13 +1125,16 @@ assert_eq "0" "$(wc -l <"$d_t14/gh_empty_fx.log" | tr -d ' ')" "T14: --fixture '
 run_sut "$d_t14/empty_sf" env -u GITHUB_ACTIONS GH_LOG="$d_t14/gh_empty_fx.log" PATH="$d_t10/bin:$PATH" bash "$SUT" --save-fetch ""
 assert_eq "2" "$(cat "$d_t14/empty_sf.rc")" "T14: --save-fetch '' exits 2"
 
+run_sut "$d_t14/both_fx_sf" bash "$SUT" --fixture "$d_t14" --save-fetch "$d_t14/out_dir"
+assert_eq "2" "$(cat "$d_t14/both_fx_sf.rc")" "T14: --fixture + --save-fetch together exits 2"
+
 run_sut "$d_t14/octal" env DECOMP_REQUIRED="$d_t14/req.txt" DECOMP_BOUNDS="$d_t14/bounds.tsv" DECOMP_RETRY_SLEEP=08 \
   bash "$SUT" --fixture "$d_t14" --sample 08 --format tsv
 assert_eq "0" "$(cat "$d_t14/octal.rc")" "T14: --sample 08 and DECOMP_RETRY_SLEEP=08 normalize cleanly without octal error"
 assert_contains "$(cat "$d_t14/octal.out")" "# SAMPLE_REQUESTED=8" "T14: --sample 08 prints SAMPLE_REQUESTED=8"
 
-if [[ "$((PASS + FAIL))" -lt 197 ]]; then
-  printf '[FATAL] anti-vacuity assertion floor tripped: ran=%d < floor=197\n' "$((PASS + FAIL))" >&2
+if [[ "$((PASS + FAIL))" -lt 204 ]]; then
+  printf '[FATAL] anti-vacuity assertion floor tripped: ran=%d < floor=204\n' "$((PASS + FAIL))" >&2
   exit 2
 fi
 finish || exit 1
