@@ -1,7 +1,10 @@
-import { spawn } from "child_process";
+import type { spawn as nodeSpawn } from "node:child_process";
 import { composeReviewedEngineFactories } from "./agent-engine-adapter-composition";
 import {
+  createOpencodeAuthBoundary,
+  createOpencodeCodeAdapter,
   createOpencodeRunTransport,
+  createOpencodeRunTransportForTest,
   type OpencodeAuthBoundary,
   type OpencodeAuthProvider,
   type OpencodeCodeAdapterTransport,
@@ -12,15 +15,18 @@ import type { OpencodeRoute, OpencodeRouteDecisionEvent, OpencodeRouteDenyReason
 import {
   OPENCODE_ENGINE_ID,
   OPENCODE_PRODUCTION_ROUTES,
+  assertOpencodeAuthMode,
+  assertOpencodeTestEnvironment,
   buildOpencodeRouteDecisionEvent,
-  normalizeOpencodeProviderId,
+  matchesOpencodeRouteIdentity,
   opencodeError,
+  opencodeProxyEndpoint,
   resolveOpencodeRoute,
+  resolveOpencodeRouteForTest,
 } from "./opencode-route-config";
 import {
-  createOpencodeLauncher,
-  resolveOpencodeBinary,
-  type OpencodeSpawnFn,
+  createOpencodeLauncherForTest,
+  resolveOpencodeBinaryForTest,
 } from "./opencode-launcher";
 import { isBrandedOpencodeSandboxConfig } from "./opencode-sandbox";
 import {
@@ -80,7 +86,7 @@ export interface OpencodeWebRuntimeInternalOptions extends OpencodeWebRuntimeOpt
   model1Provider?: OpencodeAuthProvider;
   createOpencode?: (transport: OpencodeCodeAdapterTransport, auth: OpencodeAuthBoundary) => EngineAdapter;
   /** Test seam: replace the node spawn used by the default launcher. */
-  spawnImpl?: typeof spawn;
+  spawnImpl?: typeof nodeSpawn;
   // SEC-F1 (#14228): NO tenantRoots/rootsFor field here — roots derive
   // inside the transport from (tenantBase, tenantKey); smuggled keys are
   // runtime-rejected on every mode by assertNoProductionTestSeams.
@@ -171,15 +177,6 @@ function assertNoSmuggledOpencodeFactory(options: OpencodeWebRuntimeInternalOpti
   }
 }
 
-/** ForTest gate (#14219): fixture construction refuses outside tests. */
-function assertTestEnvironment(): void {
-  if (process.env.VITEST || process.env.NODE_ENV === "test") return;
-  throw opencodeError(
-    "OpenCode ForTest factories are test-only",
-    "opencode_test_seam_forbidden",
-  );
-}
-
 /**
  * Factory wiring (codex-web-runtime mirror). Fail-closed at construction
  * through the ONE resolver (#14176): residency, founder cap, billing,
@@ -194,14 +191,15 @@ function createOpencodeWebEngineFactoriesInternal(
   mode: "production" | "prepared" | "test",
 ): Partial<Record<string, EngineAdapterFactory>> {
   assertNoProductionTestSeams(options, mode);
+  const isTest = mode === "test";
   const dataClass = options.dataClass ?? "synthetic";
-  const routeTable = options.routeTable ?? OPENCODE_PRODUCTION_ROUTES;
-  const candidate = routeTable.find(
-    (r) =>
-      normalizeOpencodeProviderId(r.providerId) === normalizeOpencodeProviderId(options.providerId) &&
-      r.modelId === options.modelId &&
-      r.billingModel === options.authMode,
-  );
+  const routeTable = isTest ? (options.routeTable ?? OPENCODE_PRODUCTION_ROUTES) : OPENCODE_PRODUCTION_ROUTES;
+  const routeIdentity = {
+    providerId: options.providerId,
+    modelId: options.modelId,
+    billingModel: options.authMode,
+  };
+  const candidate = routeTable.find((r) => matchesOpencodeRouteIdentity(r, routeIdentity));
   const decision = (enabled: boolean, reason?: OpencodeRouteDenyReason) => {
     if (!options.onRouteDecision) return;
     if (candidate) {
@@ -228,14 +226,15 @@ function createOpencodeWebEngineFactoriesInternal(
       additionalFactories: options.additionalFactories,
     });
   }
-  const resolution = resolveOpencodeRoute(routeTable, {
-    providerId: options.providerId,
-    modelId: options.modelId,
-    billingModel: options.authMode,
+  const request = {
+    ...routeIdentity,
     euTenant: options.euTenant,
     capWithinLimit: options.capWithinLimit,
     dataClass,
-  });
+  };
+  const resolution = isTest
+    ? resolveOpencodeRouteForTest(routeTable, request)
+    : resolveOpencodeRoute(request);
   if (!resolution.ok) {
     decision(false, resolution.reason);
     const error = routeUnavailable(resolution.reason);
@@ -266,52 +265,39 @@ function createOpencodeWebEngineFactoriesInternal(
     decision(false, "route_missing");
     throw opencodeError("OpenCode tenant base and cwd must be configured", "opencode_tenant_base_unconfigured");
   }
-  const spawnFn: OpencodeSpawnFn = (command, args, opts) => {
-    const impl = options.spawnImpl ?? spawn;
-    const child = impl(command, [...args], {
-      cwd: opts.cwd,
-      // Node's ProcessEnv typing requires NODE_ENV; the launcher's minimal
-      // env deliberately omits it — cast once at this boundary only.
-      env: opts.env as unknown as NodeJS.ProcessEnv,
-      stdio: ["pipe", "pipe", "pipe"],
-    });
-    // Structural adaptation at the node boundary (no wholesale cast): the
-    // real child's streams satisfy ChildProcessLike; only kill's signal
-    // typing needs narrowing to NodeJS.Signals.
-    return {
-      stdin: child.stdin,
-      stdout: child.stdout,
-      stderr: child.stderr,
-      kill: (signal) => child.kill(signal as NodeJS.Signals | undefined),
-      once: child.once.bind(child),
-      on: child.on.bind(child),
-    };
-  };
-  const transport = options.transport ?? createOpencodeRunTransport({
+  const transportOptions = {
     verdict: resolution,
     tenantBase: options.tenantBase!,
     tenantKey: options.tenantKey ?? options.userId,
     dataClass,
     sandboxConfig: options.sandboxConfig!,
     onRouteDecision: options.onRouteDecision,
-    launcherFor: (args, env) => createOpencodeLauncher({
-      command: resolveOpencodeBinary({ binaryPath: options.binaryPath }),
-      cwd: options.cwd!,
-      environment: () => env,
-      buildArgs: () => args,
-      spawn: spawnFn,
-      endpoint: route.proxyBaseUrl
-        ? { url: route.proxyBaseUrl, allowedHosts: route.egressHosts }
-        : undefined,
-    }),
-  });
-  return composeReviewedEngineFactories({
+    cwd: options.cwd!,
+  };
+  const transport = options.transport ?? (isTest
+    ? createOpencodeRunTransportForTest({
+        ...transportOptions,
+        launcherFor: (args, env) => createOpencodeLauncherForTest({
+          command: resolveOpencodeBinaryForTest({ binaryPath: options.binaryPath }),
+          cwd: transportOptions.cwd,
+          environment: () => env,
+          buildArgs: () => args,
+          spawnImpl: options.spawnImpl,
+          endpoint: opencodeProxyEndpoint(route),
+        }),
+      })
+    : createOpencodeRunTransport(transportOptions));
+  // Runtime-owned OpenCode registration (#14225 PATH-12): shared composition
+  // refuses an opencode key; only this module attaches `factories.opencode`
+  // after the resolver/verdict gates succeeded.
+  const factories = composeReviewedEngineFactories({
     additionalFactories: options.additionalFactories,
-    opencodeTransport: transport,
-    opencodeAuth: auth,
-    opencodeVerdict: resolution,
-    createOpencode: options.createOpencode,
   });
+  const create = isTest
+    ? (options.createOpencode ?? createOpencodeCodeAdapter)
+    : createOpencodeCodeAdapter;
+  factories.opencode = () => create(transport, createOpencodeAuthBoundary(auth));
+  return factories;
 }
 
 /** Production factory (#14188): production route table + pin-only binary only. */
@@ -330,7 +316,7 @@ export function createOpencodeWebEngineFactories(
 export function createOpencodeWebEngineFactoriesForTest(
   options: OpencodeWebRuntimeInternalOptions,
 ): Partial<Record<string, EngineAdapterFactory>> {
-  assertTestEnvironment();
+  assertOpencodeTestEnvironment();
   return createOpencodeWebEngineFactoriesInternal(options, "test");
 }
 
@@ -338,9 +324,7 @@ function resolveBindingAuthMode(binding: OpencodeWebBinding): OpencodeAuthMode {
   if (binding.engineId !== OPENCODE_ENGINE_ID) {
     throw opencodeError("persisted binding is not OpenCode", "opencode_binding_mismatch");
   }
-  if (binding.authMode !== "byok" && binding.authMode !== "model1") {
-    throw opencodeError("persisted OpenCode auth mode is invalid", "opencode_auth_mode_invalid");
-  }
+  assertOpencodeAuthMode(binding.authMode);
   return binding.authMode;
 }
 
@@ -374,7 +358,7 @@ export function createOpencodeWebEngineFactoriesForBindingPrepared(
 export function createOpencodeWebEngineFactoriesForBindingForTest(
   options: Omit<OpencodeWebRuntimeInternalOptions, "authMode"> & { binding: OpencodeWebBinding },
 ): Partial<Record<string, EngineAdapterFactory>> {
-  assertTestEnvironment();
+  assertOpencodeTestEnvironment();
   const authMode = resolveBindingAuthMode(options.binding);
   const { binding: _binding, ...runtime } = options;
   return createOpencodeWebEngineFactoriesInternal({ ...runtime, authMode }, "test");
