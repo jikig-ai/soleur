@@ -72,6 +72,36 @@ describe("Guard 4: canonical HMAC golden vectors (Test 13)", () => {
     expect(String(fixture._provenance["expectedHexGenerator"])).toContain("openssl dgst -sha256 -hmac");
     expect(fixture.vectors.length).toBeGreaterThanOrEqual(4);
     for (const v of fixture.vectors) {
+      expect(v.domain).toBe(DOCUMENTED_DEFAULT_DOMAIN);
+      expect(v.timestampSec).toMatch(/^\d{9,12}$/);
+      expect(v.expectedHex).toMatch(/^[0-9a-f]{64}$/);
+      // Low-entropy synthesized material, below the 32-byte runner credential minimum.
+      expect(UTF8_ENCODER.encode(v.hmacMaterial).byteLength).toBeLessThan(32);
+      const fields = canonicalFields(v);
+      expect(fields.length).toBe(9);
+      expect(new Set(fields).size).toBe(9);
+    }
+    expect(fixture.vectors.some((v) => v.method !== v.method.toUpperCase())).toBe(true);
+    expect(fixture.vectors.some((v) => v.body === "")).toBe(true);
+  });
+
+  test("(d)/H1 direction coverage equals exported HMAC_DIRECTIONS, and each direction has an omit-domain vector", () => {
+    const fixtureDirections = new Set(fixture.vectors.map((v) => v.direction));
+    // Namespace read so a missing export fails this assertion, not module linking.
+    const exported = new Set(Object.keys(workflowModule.HMAC_DIRECTIONS ?? {}));
+    expect(exported.size).toBe(4);
+    expect([...fixtureDirections].sort()).toEqual([...exported].sort());
+    for (const direction of exported) {
+      expect(
+        fixture.vectors.some((v) => v.direction === direction && v.omitDomainInCall),
+      ).toBe(true);
+      expect(
+        fixture.vectors.some((v) => v.direction === direction && !v.omitDomainInCall),
+      ).toBe(true);
+    }
+  });
+
+  for (const v of fixture.vectors) {
     const tags = `${v.direction}${v.omitDomainInCall ? ", default domain" : ""}${v.body === "" ? ", empty body" : ""}${v.method !== v.method.toUpperCase() ? ", lowercase method" : ""}`;
     const callFields = () => ({
       ...(v.omitDomainInCall ? {} : { domain: v.domain }),
