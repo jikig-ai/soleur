@@ -2285,10 +2285,10 @@ its two health units, its service unit), a `token_sha256` rotation, a `ca_sha256
 
 Since `#14081` PR 1 (`ADR-346` "Peer Fan-out Staging"), `web-2` also runs `soleur-webhook-tls.service` (`10.0.1.11:9443 -> 127.0.0.1:9000`) and `soleur-webhook-tls-health.timer`, with its own no-SSH `reinstall_generation` lever in `terraform_data.webhook_tls_install_web2.triggers_replace` (`apps/web-platform/infra/server.tf`).
 
-- **Confirming PR 1 Leg 2 apply markers (runtime-anchored so workflow-echo lines do not match; no `-m1`, captures both OK and failure markers):**
+- **Confirming PR 1 Leg 2 apply markers (runtime-anchored on `bind=`/`target=`/`rs_rc=`/`rc=` so workflow-echo lines do not match; no `-m1`, captures all OK and failure markers):**
 
   ```bash
-  gh run view <apply-id> --log | grep -E 'WEBHOOK_TLS_(INSTALL_OK|INSTALL_NOT_READY|INSTALL_WEB2_OK|INSTALL_WEB2_NOT_READY|WEB1_VERIFY_WEB2_OK|WEB1_VERIFY_WEB2_(LEGA|LEGB|LEGC)_FAIL|WEB1_VERIFY_WEB2_TLS12_OPEN)'
+  gh run view <apply-id> --log | grep -E 'WEBHOOK_TLS_(INSTALL_OK|INSTALL_NOT_READY|INSTALL_WEB2_OK|INSTALL_WEB2_NOT_READY|WEB1_VERIFY_WEB2_OK|WEB1_VERIFY_WEB2_(LEGA|LEGB|LEGC)_FAIL|WEB1_VERIFY_WEB2_TLS12_OPEN) (bind|target|rs_rc|rc)=[0-9]+'
   ```
 
   Expect `WEBHOOK_TLS_INSTALL_OK bind=<web-1>:9443`, `WEBHOOK_TLS_INSTALL_WEB2_OK bind=<web-2>:9443`, and `WEBHOOK_TLS_WEB1_VERIFY_WEB2_OK target=<web-2>:9443 legA=403 legB_rc=60`, with zero `NOT_READY`/`FAIL`/`TLS12_OPEN` lines.

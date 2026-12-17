@@ -1198,17 +1198,6 @@ describe("#8609 GITHUB_APP_DOPPLER_TOKEN line (soleur-doppler-token.tmpl)", () =
     expect(serverTf).toMatch(/^\s*SOLEUR_DOPPLER_TOKEN_B64\s*=\s*base64encode\(local\.webhook_doppler_token_env\)\s*$/m);
   });
 
-  test("#14081 PR 1: webhook_tls_token model pins high-entropy 60-char fixture and fails closed on expression drift", () => {
-    expect(WEBHOOK_TLS_TOKEN_FIXTURE.length).toBe(60);
-    expect(WEBHOOK_TLS_TOKEN_FIXTURE).not.toBe(GITHUB_APP_TOKEN_FIXTURE);
-    const map = parseVarMap(extractTemplatefileMap(serverTf, "cloud-init.yml"));
-    expect(map.webhook_tls_token).toBe("doppler_service_token.webhook_tls_web.key");
-    expect(webhookTlsTokenModel("webhook_tls_token", map.webhook_tls_token)).toBe(WEBHOOK_TLS_TOKEN_FIXTURE);
-    expect(modeledValue("webhook_tls_token", map.webhook_tls_token, serverTf)).toBe(WEBHOOK_TLS_TOKEN_FIXTURE);
-    expect(() => webhookTlsTokenModel("webhook_tls_token", "var.drifted_token")).toThrow(/unmodeled webhook_tls_token/);
-    expect(() => webhookTlsTokenModel("other_key", "doppler_service_token.webhook_tls_web.key")).toThrow(/unmodeled webhook_tls_token/);
-  });
-
   test("F6: the KEYLESS render passes \"\" and is otherwise the delivered render, key for key", () => {
     const delivered = localTmplMap("webhook_doppler_token_env");
     const keyless = localTmplMap("webhook_doppler_token_env_keyless");
@@ -1221,6 +1210,16 @@ describe("#8609 GITHUB_APP_DOPPLER_TOKEN line (soleur-doppler-token.tmpl)", () =
 });
 
 describe("rendered user_data size (Hetzner 32,768 B cap)", () => {
+  test("#14081 PR 1: webhook_tls_token model pins high-entropy 60-char fixture and fails closed on expression drift", () => {
+    expect(WEBHOOK_TLS_TOKEN_FIXTURE.length).toBe(60);
+    expect(WEBHOOK_TLS_TOKEN_FIXTURE).not.toBe(GITHUB_APP_TOKEN_FIXTURE);
+    const map = parseVarMap(extractTemplatefileMap(serverTf, "cloud-init.yml"));
+    expect(map.webhook_tls_token).toBe("doppler_service_token.webhook_tls_web.key");
+    expect(webhookTlsTokenModel("webhook_tls_token", map.webhook_tls_token)).toBe(WEBHOOK_TLS_TOKEN_FIXTURE);
+    expect(modeledValue("webhook_tls_token", map.webhook_tls_token, serverTf)).toBe(WEBHOOK_TLS_TOKEN_FIXTURE);
+    expect(() => webhookTlsTokenModel("webhook_tls_token", "var.drifted_token")).toThrow(/unmodeled webhook_tls_token/);
+    expect(() => webhookTlsTokenModel("other_key", "doppler_service_token.webhook_tls_web.key")).toThrow(/unmodeled webhook_tls_token/);
+  });
   test("web host base64gzip'd user_data is under the sub-cap budget (#6090)", () => {
     // server.tf wraps the web render in base64gzip() (#6090, git-data #5927 precedent). Model the
     // base64gzip OUTPUT (the string Hetzner stores against the cap) with REAL keep-inline content.

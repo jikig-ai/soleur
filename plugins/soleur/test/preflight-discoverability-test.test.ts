@@ -3275,7 +3275,16 @@ describe("#7393 G — credentials_required corpus baseline", () => {
   // from Doppler soleur/prd_terraform); the credential-free grep proves only the emission
   // site exists. NO SUBSTITUTE: no unauthenticated live signal proves per-run routing
   // fired. Genuine.
-  const BASELINE_DECLARED_PROBES = 120;
+  // 120 -> 121 on 2026-12-17 (#14081 PR 1, PR #14307): the new entry is
+  // `2026-12-17-feat-14081-webhook-peer-tls-plan.md`. PLACEMENT: a correctly-indented child of its
+  // `discoverability_test:` sub-block, value on one line. TRUTH: the probe queries the Better Stack
+  // ClickHouse warehouse (`BETTERSTACK_QUERY_{HOST,USERNAME,PASSWORD}` from Doppler
+  // soleur/prd_terraform) for `SOLEUR_WEBHOOK_TLS_HEALTH` emitted on private-network web-1 and
+  // web-2 (`soleur-web-platform`, `soleur-web-2`) via journald -> Vector -> Better Stack Logs
+  // source 2457081. NO SUBSTITUTE: Better Stack Logs exposes no unauthenticated read surface, and
+  // no public endpoint exposes host-local TLS terminator liveness on private-network web-2 without
+  // SSH. Genuine.
+  const BASELINE_DECLARED_PROBES = 121;
 
   test("G1 the number of plans declaring credentials_required equals the baseline", () => {
     const plansDir = join(import.meta.dir, "..", "..", "..", "knowledge-base", "project", "plans");
