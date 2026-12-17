@@ -60,13 +60,6 @@
 #       name included (never read as 0); 78 refused: shell tracing was on with
 #       CF_AUDIT_TOKEN set (#7797).
 set -euo pipefail
-# Exit 1 means "flagged holders" and only the flag verdict may give it: flagged is set right
-# before that exit, and any other status 1 (a shell-level abort such as an unbound variable,
-# or errexit on a failed command) leaves as 2, could not measure.
-flagged=""
-# shellcheck disable=SC2329  # invoked by the EXIT trap
-on_exit() { local s=$?; if [[ "$s" -eq 1 && -z "$flagged" ]]; then exit 2; fi; }
-trap on_exit EXIT
 case "$-" in
   *x*)
     if [ -n "${CF_AUDIT_TOKEN:+x}" ]; then
@@ -75,6 +68,13 @@ case "$-" in
     fi
     ;;
 esac
+# Exit 1 means "flagged holders" and only the flag verdict may give it: flagged is set right
+# before that exit, and any other status 1 (a shell-level abort such as an unbound variable,
+# or errexit on a failed command) leaves as 2, could not measure.
+flagged=""
+# shellcheck disable=SC2329  # invoked by the EXIT trap
+on_exit() { local s=$?; if [[ "$s" -eq 1 && -z "$flagged" ]]; then exit 2; fi; }
+trap on_exit EXIT
 
 # Every failure exits 2, never 1: keyward-admin reads 1 as "flagged holders". errexit
 # is off inside $(...) and on the left of ||, so every step there ends in || die or
