@@ -275,9 +275,10 @@ if [[ -z "${CHANGED//[[:space:]]/}" ]] && ! git merge-base --is-ancestor HEAD re
 fi
 # INFRA_RE is deliberately NARROWER than infra-validation.yml's trigger set (#12332): it tracks what the LOCAL infra shard
 # can test (apps/web-platform/infra/run-registered-suites.sh globs only apps/web-platform/infra/) plus the apply workflow
-# and the refusals both its apply steps source (#13826; an infra suite reads that script);
+# and the refusals both its apply steps source (#13826; an infra suite reads that script), and the infra-credentials
+# loader (#12158; the flip-read relay suite under apps/web-platform/infra/scripts/ checks the REAL action.yml);
 # widening it would demand a local battery that cannot exercise the added paths. The wider trigger set is #6480's concern.
-INFRA_RE='^(apps/web-platform/infra/|\.github/workflows/apply-web-platform-infra\.yml$|tests/scripts/lib/apply-refusals\.sh$)'
+INFRA_RE='^(apps/web-platform/infra/|\.github/workflows/apply-web-platform-infra\.yml$|tests/scripts/lib/apply-refusals\.sh$|\.github/actions/infra-credentials/action\.yml$)'
 
 # The operator-token arm. Condition 1 no longer guarantees a clean tree, so it builds its OWN path list from four
 # NUL-delimited, rename-free sources: the committed diff, tracked working-tree changes, staged changes (a path staged then
