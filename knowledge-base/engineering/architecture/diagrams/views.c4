@@ -86,7 +86,7 @@ views {
       platform.infra.inngest, platform.infra.inngestPostgres, platform.infra.inngestRedis,
       platform.infra.coordinator, platform.infra.scheduler,
       platform.infra.gitDataStore, platform.infra.bastion, platform.infra.sessionStore, platform.infra.workspacesVolume,
-      platform.infra.factoryOrchestrator, platform.infra.factoryArtifactStore, platform.infra.factoryStateStore,
+      platform.infra.factoryOrchestrator, platform.infra.factoryArtifactStore, platform.infra.factoryStateStore, platform.infra.factoryRunner,
       anthropic, github, cloudflare, doppler, stripe, plausible, buttondown, resend, pushService, ghcr, projectZot, dockerHub, inngestReleases, anchoreGrype, zotRegistry, betterstack, sentry, systemdUser,
       // #9168/ADR-260: slack renders the betterstack -> slack -> founder wake path
       // here too — both endpoints are already included (#7332).

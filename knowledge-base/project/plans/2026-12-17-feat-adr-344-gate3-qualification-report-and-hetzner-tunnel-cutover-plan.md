@@ -410,6 +410,7 @@ commands and CI's required `test` check on the pushed head.
 | `apps/factory-orchestrator/worker/test/cf-runtime-runner-credentials.test.ts` | Wiring tests: rows 12, 27, 28, 31 |
 | `apps/factory-orchestrator/worker/test/canonical-hmac-golden.test.ts` | Golden-vector test with independent `node:crypto` reference |
 | `apps/factory-orchestrator/worker/test/fixtures/canonical-hmac-golden-vectors.json` | Synthesized vectors per the fixture rules |
+| `knowledge-base/project/specs/feat-one-shot-14038-gate3-qual-hetzner-tunnel/ac9-mutation-table.md` | AC9 record: per Guard row, the mutation, failing test and message |
 | `knowledge-base/project/specs/feat-one-shot-14038-gate3-qual-hetzner-tunnel/decision-challenges.md` | Rulings table (written at plan time) |
 | `knowledge-base/project/specs/feat-one-shot-14038-gate3-qual-hetzner-tunnel/tasks.md` | Task breakdown |
 
@@ -736,7 +737,7 @@ is `staging_sink`-only by design; it is outside the assembly.
 
 Harness rows: (H1) static table-shape assertions: the missing-member table has length 6 and its member names equal the
 three binding names; the generated collision table (3 runner members x 8 other entries, plus the 3 pairs within the
-runner members, 3 x 9 + 3) has exactly 30 rows; (H2) must-PASS non-canonical input: distinct runner values containing interior spaces and non-ASCII printable
+runner members: each of the 3 runner members against the 2 other runner members and the 8 non-runner entries, 3 x 10) has exactly 30 rows; (H2) must-PASS non-canonical input: distinct runner values containing interior spaces and non-ASCII printable
 characters, with staging values present — resolves, and the captured dispatch carries them verbatim; (H3) must-PASS: `staging_sink` with
 `FACTORY_RUNNER_*` set still uses the staging values and its dispatch HMAC verifies with `FACTORY_DISPATCH_HMAC_SECRET`;
 (H4) the recorded step-result list contains `dispatch-stage` and `commit-run-outcome`, its serialization contains the

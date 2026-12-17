@@ -529,6 +529,10 @@ model {
         technology "Cloudflare Workers + Workflows (EU) + SQLite Durable Objects + Queues (EU)"
         description "ADR-344 Gate 3 runtime prep (Ref #14038, Ref #14053): durable multi-day Factory execution orchestrator with EU-pinned MainGuardDO, 64-way sharded CallbackInboxDO, and EC-4 Art. 17/15 privacy endpoints (PRIVACY_HMAC_SECRET). PA-42 remains NOT LIVE for customer personal data pending external counsel EC-1..EC-5 sign-off and Gate 3 cutover; the ~74 legacy internal Inngest crons remain untouched (ADR-344 §2.4)."
       }
+      factoryRunner = container "Factory Runner (PLANNED - not built, Gate 3 target)" {
+        technology "Dedicated Hetzner host (EU: hel1/fsn1/nbg1) + its own Cloudflare Tunnel + Access app (PLANNED, #14326)"
+        description "PLANNED - not built. ADR-344 §2.3.1 stage runner reached only through its own tunnel and Access app at factory-runner-staging.soleur.ai in FACTORY_DISPATCH_MODE=hetzner_tunnel with dedicated FACTORY_RUNNER_* credentials. Not routed through the production soleur-web-platform tunnel. Cutover and sink retirement: #14327. The Gate 3 qualification report records Gate 3 as NOT PASSED (PARTIAL)."
+      }
       factoryArtifactStore = database "Factory Artifact Store (R2 EU)" {
         technology "Cloudflare R2 (EU — soleur-factory-artifacts-staging-eu)"
         description "EU-pinned R2 bucket storing pre-redacted Factory evidence with 30d/90d lifecycle rules and 30d SHA-256 erased-tenant tombstones (erased-tenants-30d). Synthetic staging data only while PA-42 remains NOT LIVE."
@@ -555,7 +559,9 @@ model {
   platform.webapp.api -> platform.infra.factoryOrchestrator "Art. 17 solo-workspace erasure & active-run cancel via 9-field PRIVACY_HMAC_SECRET (disabled no-op while PA-42 NOT LIVE; Art. 15 manifest client staged in factory-orchestrator-privacy.ts)" { technology "HTTPS + HMAC-SHA256" }
   platform.infra.factoryOrchestrator -> platform.infra.factoryArtifactStore "Writes pre-redacted evidence & 30d SHA-256 erased-tenant tombstones" { technology "Cloudflare R2 EU binding" }
   platform.infra.factoryOrchestrator -> platform.infra.factoryStateStore "Persists RunState OCC and ADR-309 approvals/action intents via service_role-only SECURITY DEFINER RPCs (fail-closed 503 when unbound)" { technology "HTTPS PostgREST" }
-  platform.infra.factoryOrchestrator -> cloudflare "Gate 2/3 staging dispatch targets disposable Cloudflare-fronted dispatch-staging.soleur.ai; runner-tunnel-bridge.ts /v1/reconcile seam is prepared offline and isolated from production tunnel.tf until Gate 3 cutover" { technology "HTTPS + CF Access + HMAC-SHA256" }
+  platform.infra.factoryOrchestrator -> cloudflare "Current dispatch target (FACTORY_DISPATCH_MODE unbound = staging_sink): the disposable Cloudflare-fronted staging dispatch sink at dispatch-staging.soleur.ai, until the #14327 cutover" { technology "HTTPS + CF Access + HMAC-SHA256" }
+  platform.infra.factoryOrchestrator -> platform.infra.factoryRunner "PLANNED: stage dispatch (POST /v1/dispatch) and reconcile (POST /v1/reconcile) in hetzner_tunnel mode, staging runner host only" { technology "HTTPS + dedicated CF Tunnel + CF Access service token + HMAC-SHA256 (PLANNED)" }
+  platform.infra.factoryRunner -> platform.infra.factoryOrchestrator "PLANNED: stage-completion callbacks (POST /v1/callbacks/stage)" { technology "HTTPS to WORKER_ORIGIN + HMAC-SHA256 runner-to-worker (PLANNED)" }
   platform.infra.factoryOrchestrator -> sentry "Emits allowlisted structured telemetry (zero secrets, hashed tenant IDs)" { technology "HTTPS" }
 
   // ---- External systems (third-party, outside the platform boundary) ------
