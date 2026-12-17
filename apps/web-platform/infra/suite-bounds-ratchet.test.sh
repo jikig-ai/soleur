@@ -7,10 +7,15 @@
 # owner: plugins/soleur/skills/test-fix-loop/references/determinism-checklist.md, section
 # "Slow or timing-out tests".
 #
-# What is checked: the bound each suite RUNS under, observed, not read from the source. The real
-# run-registered-suites.sh is executed with CI=true, a timings path set, and JOBS and the manifest at
-# their defaults, in the two shapes CI uses: once per leg of the infra-validation.yml shard matrix, and
-# once unsharded (the main-health-monitor run). Two stand-ins sit first on PATH: a `timeout` that
+# Two layers. (1) The runner checks every bound itself, at its one dispatch site, on every real run:
+# a bound above suite-bounds-baseline.tsv, a missing bounder under CI or a second dispatch of a suite
+# is refused there and renders RED, so a raise keyed on anything in that run's environment (a re-run
+# attempt, the event, the branch, the shard, a nested run) fails on the run where it takes effect.
+# This suite drives that check once through the SOLEUR_SUITE_TIMEOUT_DEFAULT seam (361) and requires
+# the refusal for every suite on the default bound. (2) The bound each suite RUNS under, observed, not
+# read from the source. The real run-registered-suites.sh is executed with CI=true, a timings path set,
+# and JOBS and the manifest at their defaults: once per leg of the infra-validation.yml shard matrix,
+# and once unsharded. Two stand-ins sit first on PATH: a `timeout` that
 # records its argv and runs nothing, and a `bash` that records any suite started without a bounder (a
 # `*.test.sh` argument outside `bash -c`) and runs nothing. The stand-ins report each suite as passed,
 # failed (rc 1) or timed out (rc 124), a fixed function of its path shifted by one between the sharded
@@ -25,8 +30,8 @@
 #   - a suite run unbounded, skipped, retried or run twice, run with any other argv, a stale or
 #     duplicate baseline row, or a tracked file outside the runner naming a bound variable -> CLOSED.
 # Out of scope: suites run by a dedicated or privileged workflow step, a job's `timeout-minutes` leg
-# cap, env injected outside the tree (an operator shell) or by a name built at run time, a bash run by
-# absolute path, and a runner written to detect the stand-ins. Limit: the baseline is in-tree, so a PR that raises the same value
+# cap, an edit inside the runner's dispatch shim between its bound check and its call site (a retry
+# loop there, a bound changed after the check), and a runner written to detect the stand-ins. Limit: the baseline is in-tree, so a PR that raises the same value
 # in BOTH files passes; the ratchet stops an accidental raise, and a deliberate co-edit of a file
 # whose header says shrink-only is review's to catch.
 set -uo pipefail
@@ -104,7 +109,7 @@ STUB
   local -a clean=(env -u SOLEUR_SUITE_TIMEOUT_DEFAULT -u SOLEUR_SUITE_TIMEOUTS -u SOLEUR_TIMEOUT_BIN
     -u BASH_ENV -u ENV -u SOLEUR_INFRA_SHARD -u SOLEUR_INFRA_TIMINGS -u SOLEUR_INFRA_DIR
     -u SOLEUR_INFRA_MANIFEST -u JOBS CI=true GITHUB_ACTIONS=true SOLEUR_INFRA_TIMINGS="$d/timings.tsv"
-    RATCHET_REC="$d/rec" PATH="$d/stub:$PATH")
+    RATCHET_REC="$d/rec" PATH="$d/stub:$PATH" ${OBS_SEAM:+SOLEUR_SUITE_TIMEOUT_DEFAULT="$OBS_SEAM"})
   (cd "$REPO" && "${clean[@]}" "$REAL_BASH" "$runner" --enumerate 2>/dev/null) \
     | awk -F'\t' '$1 == "SUITE_REGISTRATION" { print $2 }' > "$d/enum"
   [[ $# -gt 0 ]] || set -- ""
@@ -188,7 +193,7 @@ fi
 # Two observations: the sharded legs, and the unsharded run with every suite's exit code shifted.
 out=""; totals=""; tot_ok=1
 for obs in "0 legs" "1 unsharded"; do
-  d="$(newdir)"
+  d="$(newdir)" || exit 2
   if [[ "${obs#* }" == legs ]]; then
     # shellcheck disable=SC2086 # one argument per leg
     rcs="$(observe "$RUNNER" "$d" "${obs%% *}" ${legs_wf:-""})"
@@ -220,9 +225,23 @@ else
     *) no "the bounds could not be verified as the baseline's — fail closed (first lines above)" ;;
   esac
 fi
+# Layer 1: the runner's own dispatch-site check. Raise the default through the seam to 361; every suite
+# with no baseline row must be refused before it runs (RED, named), and none may reach the bounder at 361.
+d="$(newdir)" || exit 2
+rrc="$(OBS_SEAM=361 observe "$RUNNER" "$d" 0)"
+n_def=$(awk -F'\t' 'NR == FNR { if ($0 !~ /^#/) row[$1] = 1; next } !($1 in row)' "$BASELINE" "$d/enum" | grep -c .)
+n_ref=$(grep -cE '^::error file=[^:]+::suite refused before it ran: its bound 361s is above the 360s in suite-bounds-baseline\.tsv' "$d/run.log")
+n_361=$(awk -F'\t' '$1 == "BOUND" && $3 == 361' "$d/rec" | grep -c .)
+if [[ "${rrc% }" == 1 && "$n_def" -ge 100 && "$n_ref" -eq "$n_def" && "$n_361" -eq 0 ]]; then
+  ok "the runner refuses a raised default at dispatch: $n_ref of $n_def default-bound suites refused, none run at 361 s"
+else
+  no "the runner did not refuse a raised default at dispatch (rc '${rrc% }', want 1; refused $n_ref of $n_def default-bound suites; $n_361 ran at 361 s)"
+fi
 # A bound variable set anywhere else in the tree (a caller exporting it, a workflow) changes the bound
 # the runner reads. Only these tracked files may name one: the runner, its own suite (fixtures), this
 # file, and two that only mention it.
+git -C "$REPO" ls-files --error-unmatch "${RUNNER#"$REPO"/}" >/dev/null 2>&1 \
+  || no "git cannot list the tracked files here, so the scan below would read nothing"
 mentions="$(git -C "$REPO" grep -lE 'SOLEUR_SUITE_TIMEOUT|SOLEUR_TIMEOUT_BIN' -- ':!*.md' ':!knowledge-base' 2>/dev/null \
   | grep -vxE 'apps/web-platform/infra/(run-registered-suites\.sh|run-registered-suites\.test\.sh|suite-bounds-ratchet\.test\.sh|cloud-init-inngest-bootstrap\.test\.sh)|plugins/soleur/test/fixtures/ancestor-signal/parent-derived\.txt' \
   | tr '\n' ' ')"
@@ -336,10 +355,10 @@ fi
 
 printf '%s passed, %s failed\n' "$pass" "$fail"
 # Anti-vacuity floor over every verdict reached (pass + fail), so a P1 red is not misreported as a
-# truncated run: 4 real-tree verdicts + 30 self-tests + the grader check. The threshold sits on the
+# truncated run: 5 real-tree verdicts + 30 self-tests + the grader check. The threshold sits on the
 # line directly above its `if`.
 total=$((pass + fail))
-MIN_ASSERTIONS=35
+MIN_ASSERTIONS=36
 if [[ "$total" -lt "$MIN_ASSERTIONS" ]]; then
   printf 'FAIL - only %s verdicts were reached (floor %s) — a block stopped running\n' "$total" "$MIN_ASSERTIONS"
   exit 1

@@ -1055,11 +1055,38 @@ printf '%s\n' "${SUITES[@]}" \
         # `*`/`?`/`[` and bind the wrong bound. `${kv%%=*}` is the key half.
         [[ "${kv%%=*}" == "$s" ]] && bound="${kv##*=}"
       done
+      # RUN-TIME BOUND CHECK (operator policy P1; CTO ruling 2026-12-18, PR #14338). Checked HERE, at
+      # the one dispatch site, against the committed baseline read by a fixed path, so a raise made
+      # anywhere above this line (a value, the default, a branch keyed on CI, the shard, a re-run
+      # attempt, the event) is refused on the run where it would take effect, in that run s own
+      # environment. A refused suite does not run: it renders RED naming the reason.
+      # suite-bounds-ratchet.test.sh observes this refusal through the SOLEUR_SUITE_TIMEOUT_DEFAULT seam.
+      cap=""; def=""; refuse=""
+      if [[ -r apps/web-platform/infra/suite-bounds-baseline.tsv ]]; then
+        while read -r k v; do
+          [[ "$k" == "#" && "$v" == default=* ]] && def="${v#default=}"
+          [[ "$k" == "$s" ]] && cap="$v"
+        done < apps/web-platform/infra/suite-bounds-baseline.tsv
+      fi
+      cap="${cap:-$def}"
+      [[ "$cap" =~ ^[1-9][0-9]{0,4}$ ]] || refuse="suite-bounds-baseline.tsv is missing or gives no bound for it"
+      [[ -n "$refuse" || "$bound" =~ ^[1-9][0-9]{0,4}$ ]] || refuse="its bound [$bound] is not a whole number of seconds"
+      [[ -n "$refuse" ]] || (( bound <= cap )) \
+        || refuse="its bound ${bound}s is above the ${cap}s in suite-bounds-baseline.tsv (operator policy P1: make it faster or split it)"
+      if [[ -z "$refuse" && -z "$SOLEUR_TIMEOUT_BIN" && ( "${CI:-}" == true || "${GITHUB_ACTIONS:-}" == true ) ]]; then
+        refuse="no bounder under CI"
+      fi
+      # Dispatch once: the claim is taken atomically (noclobber) before the run, so a second dispatch of
+      # the same suite in one run (a retry, which runs it past its bound) is refused instead of run.
+      [[ -n "$refuse" ]] || ( set -C; : > "$logdir/$key.claim" ) 2>/dev/null \
+        || refuse="it was already dispatched in this run (a retry runs it past its bound)"
       st="$EPOCHSECONDS"
       # ONE call site for the suite itself — the bounder is a prefix, never a
       # second copy of the invocation (a mutated runner keeps the capture
       # discipline pinned on this exact line).
-      if [[ -n "$SOLEUR_TIMEOUT_BIN" ]]; then
+      if [[ -n "$refuse" ]]; then
+        set -- sh -c "printf \"REFUSED before it ran: %s\\n\" \"\$0\" >&2; exit 2" "$refuse"
+      elif [[ -n "$SOLEUR_TIMEOUT_BIN" ]]; then
         set -- "$SOLEUR_TIMEOUT_BIN" -k 30 "$bound"
       else
         set --
@@ -1081,7 +1108,9 @@ printf '%s\n' "${SUITES[@]}" \
         # injection) AND `:`,`,`,`%` (property/percent-escape injection) — a
         # committed filename is attacker-controlled in a fork PR.
         clean="$(printf %s "$s" | tr -d "\r\n:,%")"
-        if (( rc == 124 )); then
+        if [[ -n "$refuse" ]]; then
+          echo "::error file=$clean::suite refused before it ran: $refuse"
+        elif (( rc == 124 )); then
           echo "::error file=$clean::suite exceeded its ${bound}s bound — see $key.log in the leg artifact"
         else
           echo "::error file=$clean::suite failed (rc=$rc) — see $key.log in the leg artifact"

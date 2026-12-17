@@ -36,7 +36,8 @@
 #
 # The 76 rows are split across two registered suites so neither outgrows the runner's per-suite
 # bound (#13349, #13796, #14339). This file runs the G1+G2 rows (32); luks-monitor-install-g34.test.sh
-# execs it with --rows=g34 for the G3+G4 rows (44), on another shard leg. The checker stays in this
+# runs it with --rows=g34 for the G3+G4 rows (44), on another shard leg, and confirms from its output
+# that the G3+G4 half ran. The checker stays in this
 # one file. A slow suite is made faster or split, never given a larger bound (operator policy P1,
 # 2026-12-17; plugins/soleur/skills/test-fix-loop/references/determinism-checklist.md).
 set -uo pipefail
@@ -50,10 +51,33 @@ case "$_lmi_argv" in
   --rows=g34) _lmi_rows=g34 ;;
   *) printf '[FATAL] unknown argument %s (want none, or --rows=g34)\n' "$1" >&2; exit 2 ;;
 esac
+# The argument this process was STARTED with, read from the kernel's copy of its argv. No line of this
+# file can rewrite that copy: `set --`, `set -u --`, `set -`, `eval set --` and `shift`, indented or not,
+# move "$1" only. The partition verdict and the floor compare against it, so an edit that moves the
+# selection cannot move the expectation with it. Prints the argument after the script path, or nothing.
+# Without /proc (not Linux) it falls back to the argument as given, and CI, which always has /proc,
+# refuses that fallback.
+_lmi_started_with() {
+  local -a av=()
+  local a i
+  if [[ ! -r "/proc/$$/cmdline" ]]; then
+    [[ "${CI:-}" != true && "${GITHUB_ACTIONS:-}" != true ]] || return 1
+    printf '%s' "$_lmi_argv"
+    return 0
+  fi
+  while IFS= read -r -d '' a; do av+=("$a"); done <"/proc/$$/cmdline"
+  for ((i = 0; i < ${#av[@]}; i++)); do
+    if [[ "${av[i]}" == "$0" ]]; then
+      printf '%s' "${av[i + 1]:-}"
+      return 0
+    fi
+  done
+  return 1
+}
 # An inner run is one this file spawned: LMI_MUTANT then names the outer run's scratch dir, which holds
 # a .outer marker. Any other LMI_MUTANT under CI (a workflow env, $GITHUB_ENV, BASH_ENV, a sourced
 # file) would turn the outer run into an inner one that runs no mutation rows and still passes its
-# floor, so it is refused wherever it came from. Locally, LMI_MUTANT=1 still runs the checks alone.
+# floor, so it is refused here, at start-up (a value assigned later in this file is not checked). Locally, LMI_MUTANT=1 still runs the checks alone.
 if [[ -n "${LMI_MUTANT:-}" && ! -f "${LMI_MUTANT}/.outer" && ( "${CI:-}" == true || "${GITHUB_ACTIONS:-}" == true ) ]]; then
   printf '[FATAL] LMI_MUTANT=%s is set under CI, but no outer run of this file spawned this one; it would skip every mutation row\n' "$LMI_MUTANT" >&2
   exit 2
@@ -1391,15 +1415,20 @@ X
   # deleted row. Every row reaches mutate() or extra() and is either run or skipped, so run + skipped
   # is always all 76.
   MUT_ROWS_TOTAL=76
-  # The expectation reads the script's own "$1", not the variable the selection reads, and the file may
-  # not reassign its arguments at top level, so one edit cannot move both sides of this comparison.
-  if [[ "${1:-}" == --rows=g34 ]]; then _lmi_want="G1=0 G2=0 G3=14 G4=30"; else _lmi_want="G1=15 G2=17 G3=0 G4=0"; fi
-  _lmi_got="G1=${ran_g[G1]:-0} G2=${ran_g[G2]:-0} G3=${ran_g[G3]:-0} G4=${ran_g[G4]:-0}"
-  _lmi_reargs="$(grep -cE '^(set --|shift)([[:space:]]|$)' "$SELF")"
-  if [[ "$_lmi_got" == "$_lmi_want" && "$_lmi_reargs" -eq 0 ]]; then
-    ok "partition: the rows that ran are exactly the '${1:-<no argument>}' half ($_lmi_got)"
+  # The expectation reads the argument the process was started with (_lmi_started_with, from the
+  # kernel's argv), never "$1" or the variable the selection reads, so one edit cannot move both sides.
+  if ! _lmi_start="$(_lmi_started_with)"; then
+    _lmi_want="(argv unreadable)"
+  elif [[ "$_lmi_start" == --rows=g34 ]]; then
+    _lmi_want="G1=0 G2=0 G3=14 G4=30"
   else
-    no "partition: the '${1:-<no argument>}' half ran $_lmi_got, want $_lmi_want (top-level set --/shift lines: $_lmi_reargs)"
+    _lmi_want="G1=15 G2=17 G3=0 G4=0"
+  fi
+  _lmi_got="G1=${ran_g[G1]:-0} G2=${ran_g[G2]:-0} G3=${ran_g[G3]:-0} G4=${ran_g[G4]:-0}"
+  if [[ "$_lmi_got" == "$_lmi_want" ]]; then
+    ok "partition: the rows that ran are exactly the '${_lmi_start:-<no argument>}' half ($_lmi_got)"
+  else
+    no "partition: the '${_lmi_start:-<no argument>}' half ran $_lmi_got, want $_lmi_want"
   fi
   if [[ $((mut_rows + mut_skipped)) -eq "$MUT_ROWS_TOTAL" ]]; then
     ok "partition: run + skipped rows = $MUT_ROWS_TOTAL"
@@ -1462,7 +1491,7 @@ WRAP
 fi
 
 printf '\n%s passed, %s failed\n' "$pass" "$fail"
-[[ "${1:-}" != --rows=g34 ]] || _lmi_half_rows=44
+[[ "$(_lmi_started_with)" != --rows=g34 ]] || _lmi_half_rows=44
 
 # Anti-vacuity floor. The threshold sits on the line directly above its `if`. It is EXACT: 111 is the
 # measured inner-run assertion count, and the outer run adds the mutation rows its argument asks for
