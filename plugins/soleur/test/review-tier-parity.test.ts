@@ -426,25 +426,69 @@ describe("CI-red reduced round parity (D5)", () => {
 });
 
 describe("constraint-first remediation contract", () => {
+  const strip = (t: string) => t.replace(/<!--[\s\S]*?-->/g, "");
+  const count = (hay: string, needle: string) => hay.split(needle).length - 1;
+  const expectPinnedOnce = (hay: string, needle: string, label: string) => {
+    expect(count(strip(hay), needle), label).toBe(1);
+  };
+
   test("plan requires the structural-constraint fork before scanner hardening", () => {
-    expect(PLAN_SKILL).toContain("Constraint-first remediation fork");
-    expect(PLAN_SKILL).toContain("shared runtime constructor/validator");
-    expect(PLAN_SKILL).toContain("residual grammar/channels");
-    expect(PLAN_SKILL).toContain("Lexically scanning an ever-larger subset");
+    expectPinnedOnce(
+      PLAN_SKILL,
+      "Before widening a lexical scanner/denylist, compare incremental scanner hardening with a structural constraint rewrite.",
+      "plan pins the mandatory structural comparison sentence",
+    );
+    expectPinnedOnce(
+      PLAN_SKILL,
+      "Lexically scanning an ever-larger subset of shell, SQL, curl, or another general grammar is the exception, not the default.",
+      "plan pins the lexical-scanner exception polarity",
+    );
+    expectPinnedOnce(
+      PLAN_SKILL,
+      "It does not authorize later instance hardening; the review-time stop rule governs remediation.",
+      "plan pins the boundary between design-time comparison and review-time stop rule",
+    );
   });
 
   test("fix rounds require a class ledger before the first fix", () => {
-    expect(REF).toContain("### Constraint-first fix fork (before the first fix)");
-    expect(REF).toContain("at least one structural constraint rewrite");
-    expect(REF).toContain("Prefer the structural rewrite when it is feasible");
-    expect(REF).toContain("After a second sibling escape in the same family");
-    expect(REF).toContain("an explicit operator/CTO ruling accepting the residual");
+    expectPinnedOnce(
+      REF,
+      "When a finding bypasses a guard, scanner, denylist, or security control and plausibly has sibling arms, the lead MUST write a small class ledger before dispatching the fix.",
+      "fix-round reference pins the before-first-fix class ledger obligation",
+    );
+    expectPinnedOnce(
+      REF,
+      "After a second sibling escape in the same family, stop adding one-pattern-at-a-time scanner rules: the next fix is the structural rewrite or an explicit operator/CTO ruling accepting the residual.",
+      "fix-round reference pins the repeated-sibling stop rule",
+    );
+    expectPinnedOnce(
+      REF,
+      "An operator/CTO ruling resolves the finding only when the contract or test header is narrowed so the accepted residual is outside the property claimed for this PR and a tracking issue is linked; otherwise a residual that bypasses the property this PR adds remains blocking.",
+      "fix-round reference pins the operator-ruling contract-narrowing requirement",
+    );
   });
 
   test("review and orchestration surfaces point at the same fork", () => {
-    expect(SECURITY_SENTINEL).toContain("Guard/scanner bypasses are reported as a family");
-    expect(SECURITY_SENTINEL).toContain("structural chokepoint");
-    expect(ONE_SHOT).toContain("apply the constraint-first fix fork");
-    expect(ONE_SHOT).toContain("stop one-pattern-at-a-time scanner hardening");
+    expectPinnedOnce(
+      ONE_SHOT,
+      "compare the structural constraint rewrite with incremental hardening before the first fix, and stop one-pattern-at-a-time scanner hardening after repeated sibling escapes.",
+      "one-shot pins the pre-resolver structural comparison and stop rule",
+    );
+    expectPinnedOnce(
+      ONE_SHOT,
+      "If the fork selects a structural rewrite or an operator/CTO residual ruling, implement that class path instead of dispatching spelling-only resolvers.",
+      "one-shot pins the class-path resolver routing",
+    );
+
+    const sentinelBullet =
+      "- [ ] **Guard/scanner bypasses are reported as a family, not only as the first repro.** For each bypass of a guard, scanner, denylist, or credential/egress control, name the sibling arms you checked, the structural chokepoint that would enforce the property once (runtime constructor/validator, credential-owning wrapper, typed/pinned artifact, or narrowed accepted grammar), and whether the proposed remediation is class closure or instance hardening. " +
+      "Verify the remediation ledger carries the `class=<rule> round=<n> class-fix=<landed|not> run-time-binding=<yes|no — evidence|n/a>` line, the family plus round count, the chosen path, and the residual boundary required by `risk-tier-and-fix-rounds.md`. " +
+      "After repeated sibling escapes in the same family, continued spelling-only scanner hardening without a structural rewrite or an explicit operator/CTO ruling plus a narrowed contract is a P1 finding. " +
+      "Instance hardening without that structural comparison is incomplete review evidence.";
+    expectPinnedOnce(
+      SECURITY_SENTINEL,
+      sentinelBullet,
+      "security-sentinel pins the whole guard/scanner family checklist bullet",
+    );
   });
 });

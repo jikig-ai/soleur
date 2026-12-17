@@ -12,6 +12,8 @@ Headless plan-review output (2026-12-16). Mechanical findings were applied to th
 
 ## PC1-R1 constraint-first ledger
 
+> Superseded in part by the PC1-R2 operator residual ruling below. This table preserves the round-1 decision history; it is not the current scanner contract.
+
 | Field | Decision |
 |-------|----------|
 | Property | A credentialed fixed-corpus Sentry organization-events request must not carry the bearer to a rewritten host, and a compliant exact producer must not witness a sibling rewritten request. |
@@ -20,3 +22,18 @@ Headless plan-review output (2026-12-16). Mechanical findings were applied to th
 | Chosen path | Keep the scanner as a deliberately constrained fixed-corpus prefilter, not a security boundary; seal constructor host inputs and recognize only the measured runtime destination-pin shapes already present in env-overridable callers. |
 | Residual channels | Eval, aliases, indirect expansion, generated printf keys, runtime-computed control flow, external sourced-file behavior, and deliberate generated concealment remain outside the claimed subset and are now named in the scanner contract. |
 | Stop rule | If the verification round finds another sibling ordinary-shell escape in this family, do not continue one-pattern-at-a-time scanner hardening; escalate to the shared runtime constructor/validator rewrite or obtain an explicit operator/CTO ruling accepting the residual. |
+
+## PC1-R2 operator residual ruling (2026-12-17)
+
+`class=hand-written lexer round=2 class-fix=not run-time-binding=yes — runtime enforcement is feasible through a credential-owning Sentry constructor/validator, but the heterogeneous fixed-corpus migration is deferred by explicit operator ruling to #14301`
+
+| Field | Ruling |
+|-------|--------|
+| Trigger | The escalated PC1-R1 review found additional ordinary-shell siblings after the round-1 scanner hardening. The stop rule in the round-1 ledger therefore fired; no further one-pattern scanner hardening is authorized in this PR. |
+| Deduped scanner/security family | ARCH-P1-01/SE-R17 (`scan_sentry` host sealing), ARCH-P1-02 (bearer config-channel concatenation), CQA-1/BLD-1 (post-guard helper/nameref host retargeting), ROT-1 (rotate for-list rewritten probe arrays), SE-R16 (guard-body refusal shadowing/subshelling), PC1-R2 (opaque `QARGS` expansion and `printf` lookup), and TD-22 (independent credentialed sibling curl) are one credential-host confinement family, not independent spelling fixes. |
+| Operator ruling | The operator selected **scope back and ship** on 2026-12-17: keep the dataset migration, explicitly narrow the scanner to a fixed-corpus migration regression prefilter, do not claim credential-host confinement, and defer the shared runtime constructor/validator to #14301. |
+| Property now owned by this PR | Each finite manifest row keeps the intended organization-events constructor shape and dataset cardinality in the compliant source. The scanner's host, dataflow, and curl rejection rows are best-effort regression coverage only; they do not prove credential-host confinement. |
+| Accepted residual | Credential/host confinement is outside the owned property. Independent credentialed sibling commands, mutation of opaque accepted argv array elements, runtime command/function/builtin lookup, runtime guard behavior, unmodeled curl configuration semantics, and unmodeled host/dataflow rewrites may evade the scanner even when the migration dataset pin stays correct. Deliberate concealment is also outside the migration prefilter: eval, aliases, indirect expansion, generated printf keys, generated or runtime-computed control flow used for concealment, behavior hidden inside external sourced files, and deliberately generated opaque text. Ordinary shell/curl forms the lexer does not explicitly model are outside the accepted subset rather than silently claimed as covered. |
+| Structural follow-up | #14301 (`security: move Sentry credentialed events callers behind a shared runtime constructor`) is the owner-override tracking issue. Closing it requires runtime enforcement in the process that holds the credential, or an explicit CTO-approved equivalent; more lexical regexes are not closure. |
+| Workflow contract resolution | AN-1/AN-2/TS-1 were fixed inline because they were defects in this PR's new constraint-first guidance and its pins: the plan-time design fork, pre-resolver one-shot routing, review-time class ledger, sentinel checklist, and whole-sentence tests were made consistent. |
+| Deferred non-blocking test findings | SH-2F29-1 is deduplicated into #14298 with a comment; SH-2F29-2 is deduplicated into #14300 with a comment. They remain deferred under the post-cap rule and are not fixed in this PR. |

@@ -145,7 +145,7 @@ Perform one synchronized migration after rebasing the branch onto current `origi
 4. Register both new suites explicitly in `scripts/test-all.sh` using its closed single-line `run_suite "<label>" bash <path>` shape; neither `scripts/*.test.sh` nor `scripts/followthroughs/*.test.sh` is auto-discovered by `SUITE_GLOBS`.
 5. Verify with the focused suites, the affected-test gate, and a source census proving every migrated file carries a supported explicit dataset.
 
-No shared client abstraction, workflow change, Terraform change, production mutation, credential rotation, or Sentry configuration write is introduced.
+No shared client abstraction, Terraform change, production mutation, credential rotation, or Sentry configuration write is introduced. A narrow workflow-guidance amendment was added during review so future guard/scanner bypass remediation compares structural constraint rewrites before incremental hardening; it does not change runtime architecture.
 
 ## Technical Considerations
 

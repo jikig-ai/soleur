@@ -1,47 +1,30 @@
 #!/usr/bin/env python3
-"""Constructor-bound scanner for the fixed Sentry organization-events dataset corpus (#14247).
+"""Fixed-corpus migration regression scanner for Sentry organization-events datasets (#14247).
 
-This is not a general shell parser and not a future-caller lint. It is a deliberately small
-lexical scanner for the finite manifest in scripts/sentry-events-dataset-pins.test.sh:
-full-line and shell-style inline comments do not count as constructors, here-doc bodies do
-not count as executable lines, only a backslash immediately before newline or a shell
-list/pipeline operator at end-of-line is folded, and a URL assignment must be referenced by
-a known curl/helper consumer before it counts.
+Owned property: each row in the finite manifest in scripts/sentry-events-dataset-pins.test.sh
+keeps the intended organization-events constructor shape and dataset cardinality in the
+compliant source. This is a deliberately constrained lexical prefilter for accidental
+migration regressions. It is not a general shell parser, future-caller lint, runtime
+validator, or credential-host security boundary.
 
-Threat model: accidental regressions and ordinary, non-generated shell/curl edits in this
-fixed corpus. The scanner deliberately confines the accepted subset: helper positional
-parameters cannot be rewritten with `set`/`shift` or braced substitutions, `read_sentry` must
-forward its exact positional URL to the fixed `fetch` call, query operands must expose
-literal `key=` names, a credentialed producer must be exactly one unconditional positional
-request URL (never a sibling or `--url` operand), function-body references count only for
-declared-local producers, direct and intermediate producer dataflow rewrites are rejected
-(including `printf -v`, `read`, `mapfile`, `readarray`, array-element, export-to-child
-environment, and nameref write channels), arbitrary executable or shell-function handoff is
-outside the tracked subset, producer-line and same-logical-line assignments are ordered
-before their consumers, command substitution operands are scanned through shell parenthesis flattening,
-concatenated or backtick substitutions that hide a credentialed command are opaque rather
-than exact evidence, and a pipeline inside a substitution can rewrite an exact input before
-the shell substitutes the output. Multiline shell quotes are folded before tokenization,
-expanding heredoc bodies are untracked byte input rather than invisible text, shell command
-lookup cannot be mutated through PATH/loader/trust/proxy assignments or hash/enable,
-direct curl must carry first-option --disable and --noproxy '*', coproc byte
-channels are outside the corpus, and the shell-managed `$_` and `BASH_REMATCH` copies are
-tracked or refused. A producer variable is sealed by its constructor: a later ordinary assignment, conditional or not, is a rewrite rather than a fresh generation. Loop
-bodies use a conservative fixed point because a later assignment executes before an earlier
-consumer on the next iteration, and for/select loop variables remain lexical copies after
-the loop. Non-exact producer expansions such as parameter-editing or subscript substitutions cannot feed a sibling credentialed request while an exact expansion
-witnesses only the first one, statically dead control branches and unconditional
-`return`/`exit` paths cannot manufacture a witness, constructor input variables are resolved through the fixed literal-assignment
-subset to a pinned Sentry host unless the measured runtime destination guard is intact,
-selector keys are compared after the
-fixed ANSI-C/percent decoding curl and Sentry apply, unrecognized curl options fail closed
-rather than consuming the next word as a phantom operand, proxy/resolution/trust-override,
-redirect-following, credential-channel, and verbose spellings are outside the fixed curl
-subset, and curl config is limited to at most one exact stdin `-` operand backed by exactly
-one process-substitution redirection. It is not a security boundary against deliberate
-concealment through eval, aliases, indirect expansion, generated printf keys,
-runtime-computed control flow, or behavior hidden inside external sourced files; those
-forms are residual rather than silently claimed as covered.
+The lexical model is intentionally small: full-line and shell-style inline comments do not
+count as constructors, here-doc bodies do not count as executable lines, only the fixed
+continuation forms are folded, and a URL assignment must be referenced by a known curl/helper
+consumer before it counts. The scanner also carries best-effort host, dataflow, and curl
+rejection rows. Those rows are regression coverage only; they do not prove that every
+credentialed request remains on a pinned host.
+
+Credential/host confinement is explicitly outside the owned property. Independent credentialed
+sibling commands, mutation of opaque accepted argv array elements, runtime command/function/
+builtin lookup, runtime guard behavior, unmodeled curl configuration semantics, and unmodeled
+host/dataflow rewrites may evade the scanner even when the migration dataset pin stays correct.
+Issue #14301 tracks the shared runtime constructor/validator needed for that security property.
+
+Deliberate concealment is also outside the migration prefilter: eval, aliases, indirect
+expansion, generated printf keys, generated or runtime-computed control flow used for
+concealment, behavior hidden inside external sourced files, and deliberately generated opaque
+text. Ordinary shell/curl forms the lexer does not explicitly model are outside the accepted
+subset rather than silently claimed as covered.
 """
 
 import re
