@@ -23,8 +23,8 @@ text from the plan's fenced blocks and from `clo-ruling.md`.
 
 ## 3. C4
 
-- [ ] 3.1 Four `model.c4` strings (C).
-- [ ] 3.2 `bash scripts/regenerate-c4-model.sh`; commit `model.likec4.json` with `model.c4` (AC5-AC7).
+- [x] 3.1 Four `model.c4` strings (C).
+- [x] 3.2 `bash scripts/regenerate-c4-model.sh`; commit `model.likec4.json` with `model.c4` (AC5-AC7).
 
 ## 4. Ledger
 
