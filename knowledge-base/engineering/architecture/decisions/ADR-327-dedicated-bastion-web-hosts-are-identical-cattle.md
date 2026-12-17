@@ -428,7 +428,7 @@ workflow or Terraform changes here. The query, the per-red table and the method 
 
 ## Addendum — 2026-12-02 (#13157, the kernel marker)
 
-**Status: adopting until the post-merge replace.** The repository carries the target state from template PR A's merge; the
+**Status: live (delivered 2026-12-04; see the Delivery update of 2026-12-16 below; was: adopting until the post-merge replace).** The repository carries the target state from template PR A's merge; the
 marker is live only once the owner-approved bastion replace boots from this template and the source is minted and connected.
 
 - **Its own emitter, held to the shared collector.** The bastion ships no Vector and no Docker, so it cannot run the shared
@@ -472,7 +472,7 @@ marker is live only once the owner-approved bastion replace boots from this temp
 
 ## Addendum — 2026-12-05 (#12867 PR B, sshd behind the closed ruleset and the host-key proof)
 
-**Status: adopting until the post-merge replace.** The repository carries the target state from B's merge; the bastion
+**Status: live (2026-12-07, #12867 comment 7486110320; see the Activation record below; was: adopting until the post-merge replace).** The repository carries the target state from B's merge; the bastion
 listens only once the owner-approved replace boots from this template and boot-verify reads `fresh_boot_ready` with the
 `ssh_hostkey` and `ssh_listen` breadcrumbs before it. Plan:
 `knowledge-base/project/plans/archive/20261206-103103-2026-12-02-feat-bastion-host-edit-pr-b-hostkey-proof-plan.md` (rulings on #12880,
@@ -537,10 +537,11 @@ comments 7338248949, 7360545736 and 7360579857; F1-F4 in its decision-challenges
 - **The stored budget.** Measured with B and its review round (terraform 1.17.2, fixture inputs, 2026-12-06):
   `bastion.test.sh` BUDGET printed raw 61,245 B, stored 26,132 B against the 32,768 B cap (the PR body's
   "user_data headroom" section); that row and the plan-time precondition hold the cap.
+- **Activation record (2026-12-07, #12867 comment 7486110320):** replace run `47843776211` at `6998012311` replaced server `178955730` with `179411088` (private IP 10.0.1.70 and host key kept); runbook steps 4 (kernel marker) and 5 (sshd delivery trail and monitor) passed.
 
 ## Addendum — 2026-12-07 (#12867 J-log, the jump login log)
 
-**Status: adopting until the replace that boots it.** Plan:
+**Status: live (booted 2026-12-08, #12867 comment 7528591360; tail proven 2026-12-17; see the Activation record below; was: adopting until the replace that boots it).** Plan:
 `knowledge-base/project/plans/archive/20261208-083217-2026-12-07-feat-bastion-jump-holder-dialer-pr-plan.md` (J-log); measured shapes in
 `knowledge-base/project/specs/archive/20261208-083217-feat-feat-12867-jump-pr/jlog-evidence.md`.
 
@@ -582,6 +583,7 @@ comments 7338248949, 7360545736 and 7360579857; F1-F4 in its decision-challenges
   1,500 B of headroom; after the second review round (sshd by `_EXE`, SIGPIPE restored, the kernel-missed notice),
   stored 31,412 B, 1,356 B of headroom. The emitter ships without comments to fit; its
   contract lives in `bastion-jump-log.test.sh`'s header. The next bastion script must find bytes first.
+- **Activation record (2026-12-17, #12867):** first booted by replace run `48140425384` (server `179612616`); that read, minutes after boot, was `not-flowing reason=tail-unproven rows=1`, as expected (comment 7528591360). Tail proof on the current host `181384015`, read by the CTO agent at 2026-12-17T23:01Z (ruling D2, recorded with PR #14359): `scripts/bastion-jump-log-read.sh --since '2026-12-17 20:00:00'` printed `SOLEUR_JUMP_LOG_VERDICT outcome=no-jump-use reason=none events=0 holes=0 gaps=0 refused=0 rows=6` (`no-jump-use`: the jump holder is web-1).
 
 ## Addendum — 2026-12-07 (#12867 jump PR, J-a)
 
@@ -708,7 +710,7 @@ This amends the fix-round-2 entries "C2's scope" and "The sweep's contract" abov
 
 ## Addendum — 2026-12-07 (#12867 connector PR)
 
-**Status: adopting until C-b's activation replace passes its after-read.** The connector PR is two PRs. C-a adds
+**Status: live (2026-12-17, #12867 comment 7821190344; see the Activation record below; was: adopting until C-b's activation replace passes its after-read).** The connector PR is two PRs. C-a adds
 `var.tunnel_connector_holders` (default `["web-2"]`), the census model, the replace guard and the bastion's connector
 code, rendered off: the bastion's off render is byte-identical, so C-a needs no replace and takes the "No re-read"
 clause. C-b flips the holders to `["web-2", "bastion"]`; nothing changes live until the bastion replace that follows it.
@@ -723,6 +725,8 @@ ruling G), and sets `Environment=TUNNEL_POST_QUANTUM=true` on `soleur-cloudflare
 remains **adopting** until C-b's activation replace passes its after-read (census `ok 2` + `pq_strict`, `bastion-identity`
 `connector_id`, heartbeat `up`, and 10x sequential dials each of `ssh.`, `registry.`, and `deploy.`), when a follow-up
 docs PR flips this addendum to live/accepted.
+
+**Activation record (2026-12-17, #12867 comment 7821190344):** the after-read passed. Replace run `50142777254` at `17e35e35a1` replaced server `181097155` with `181384015` (10.0.1.70, host key unchanged); the identity project holds `connector_id=a9366575-0891-4b21-9270-7b3601c914ac` for that server. Census run `50144948389`: `verdict=ok count=2 version_verdict=versions_ok below_floor_conns=0 unreadable_conns=0 pqc_verdict=pq_strict pq_connectors=2 non_pq_connectors=0 unreadable_pq_connectors=0`, live client ids `a9366575…` (the bastion's) and `d2f0c18b…` (web-2's). Heartbeat `soleur-bastion-prd` `paused=false status=up`. Dials on `main`, ten sequential runs each, all `success`: `ssh.` by `jump-dial-probe.yml` (`50146293811` to `50148104582`), `registry.` by `registry-zot-inventory.yml` (`50148272455` to `50156515877`), `deploy.` by `canary-status.yml` (`50157546363` to `50159161857`). The jump holder is `web-1` (`local.jump_holder` in `tunnel.tf`, returned by the J-c standby drain #14272 for this replace, DR-1) until J-d's R10 re-flip to `"bastion"`.
 
 This addendum amends five things in the text above:
 
@@ -810,7 +814,7 @@ J-c stays minimal (R3).
   10.0.1.11` is **not set now**; setting it is a `user_data` edit and requires a bastion replace when the base image
   moves to OpenSSH ≥ 9.8.
 
-J-c (#12867, #14049) returned the jump to web-1 for the G1b (#10582) CI SSH key rotation and bastion rebake (`179612616 -> 181097155`, run `49772673436`); after `jump-dial-probe` (`arm=via-web-2`, run `49775339362`) passed on the rebaked bastion with the rotated key, this flip returns `local.jump_holder` to `"bastion"`.
+J-c (#12867, #14049) returned the jump to web-1 for the G1b (#10582) CI SSH key rotation and bastion rebake (`179612616 -> 181097155`, run `49772673436`); after `jump-dial-probe` (`arm=via-web-2`, run `49775339362`) passed on the rebaked bastion with the rotated key, this flip returns `local.jump_holder` to `"bastion"`. (Superseded 2026-12-17: the J-c standby drain #14272 returned the holder to `web-1` for C-b's activation replace, DR-1; it stays `web-1` until J-d's R10 re-flip. See the connector addendum's Activation record.)
 
 ### Addendum: 2026-12-13, CI key custody move (#12867 step 3, #13786)
 
@@ -827,7 +831,7 @@ no-ops, and it runs the rotation gate (`ci_key_rotation_gate`) before the apply.
   - M2 accepts the new public key on web-1 and web-2 and mints the narrow project's read token.
   - M3 cuts every caller over to the narrow project.
   - M4 rebuilds the bastion with only the new key, deletes the three old keys from `prd_terraform`, and destroys the old `ci_ssh` Access token and its precedence-1 policy. Until then the main root's ssh. application carries `prevent_destroy` (a replace would delete the new root's policy with it), and the new root's plan compares its committed application id with the live application (CTO V1, 2026-12-13); M4 moves the application into the new root or keeps that guard.
-  - The J-d plan is gated on M4 (CTO E5).
+  - The J-d plan is gated on M4 (CTO E5). (Superseded 2026-12-17: M4 belonged to the Track B custody suite that the 2026-12-15 addendum below retires, and its job, rebuilding the bastion with only the new key, was discharged by Track A G1b (#14232, rebake run `49772673436`). J-d is the R10 re-flip of `local.jump_holder` to `"bastion"`; from J-d on, the R11 birth-input freeze in `bastion.test.sh` (active while `jump_holder == "bastion"`) guards the birth inputs. Ruled by CTO agent, 2026-12-17.)
 - **Endpoint.** The root's backend names the Soleur account's R2 host: the same host, privileged bucket and
   `GIT_DATA_ROOT_STATE_AWS_*` pair as `git-data-root-key` after #13199 P3 (#14068, runbook step 11). CTO ruling
   2026-12-14, superseding the 2026-12-13 ruling that made the root a member of `r2-legacy-endpoint-shrink.test.ts`:

@@ -12,14 +12,14 @@ text from the plan's fenced blocks and from `clo-ruling.md`.
 
 ## 1. Tracking issue and anchors
 
-- [ ] 1.1 File the CLO tracking issue (plan Phase 1.1; text from `clo-ruling.md` §L2(b)); record `<ISSUE>` (AC13).
-- [ ] 1.2 `git fetch origin main && git diff HEAD origin/main --stat -- <the eleven Files to Edit>`; rebase first if any moved.
+- [x] 1.1 File the CLO tracking issue (plan Phase 1.1; text from `clo-ruling.md` §L2(b)); record `<ISSUE>` (AC13).
+- [x] 1.2 `git fetch origin main && git diff HEAD origin/main --stat -- <the eleven Files to Edit>`; rebase first if any moved.
 
 ## 2. ADRs
 
-- [ ] 2.1 ADR-327 A.1-A.4: four Status headers flipped, three Activation records added (AC1, AC2).
-- [ ] 2.2 ADR-327 A.5 M4 marker and A.6 J-b2 marker (AC3).
-- [ ] 2.3 ADR-114 B: three identical markers (AC4).
+- [x] 2.1 ADR-327 A.1-A.4: four Status headers flipped, three Activation records added (AC1, AC2).
+- [x] 2.2 ADR-327 A.5 M4 marker and A.6 J-b2 marker (AC3).
+- [x] 2.3 ADR-114 B: three identical markers (AC4).
 
 ## 3. C4
 
