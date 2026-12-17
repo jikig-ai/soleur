@@ -658,9 +658,9 @@ Cited above as "Diagnosis (no SSH)" with a step number. Run in this order. Every
   (`#### 2.3.1 Gate 3 runner topology and runner wire contract`)
 - ADR-331: `knowledge-base/engineering/architecture/decisions/ADR-331-tunnel-and-access-gate-live-in-the-zone-owning-account.md`
 - Gate 3 report: `knowledge-base/engineering/audits/2026-12-17-adr-344-gate3-qualification-report.md`
-- Plan: `knowledge-base/project/plans/2026-12-17-feat-adr-344-gate3-qualification-report-and-hetzner-tunnel-cutover-plan.md`
+- Plan: `knowledge-base/project/plans/archive/20261217-184107-2026-12-17-feat-adr-344-gate3-qualification-report-and-hetzner-tunnel-cutover-plan.md`
   ("Runbook structure", "Infrastructure (IaC)")
-- Rulings: `knowledge-base/project/specs/feat-one-shot-14038-gate3-qual-hetzner-tunnel/decision-challenges.md`
+- Rulings: `knowledge-base/project/specs/archive/20261217-184107-feat-one-shot-14038-gate3-qual-hetzner-tunnel/decision-challenges.md`
   (CTO T2, T3, T4, R1, R2-2, T6, F4a-2, F4b, F5-2, F10b-2, S2, S4, S5, S7)
 - Live Gate 3 receipt: <https://github.com/jikig-ai/soleur/issues/14038#issuecomment-7807595409>
 - Issues: #14038 (parent), #14326 (runner build), #14327 (cutover execution and sink retirement)
