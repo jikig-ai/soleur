@@ -115,6 +115,9 @@ readonly NONFIX_KID="a1b2c3d4e5f61111aaaaaaaaaaaaaaaa"
 readonly NONFIX_SEC="a1b2c3d4e5f61111bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 readonly BAD_ADMIN_KID="bb4a334aaaaaaaaaaaaaaaaaaaaaaaaa"
 readonly BAD_ADMIN_SEC="bb4a334abbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+# FR1-PR1: every fixture credential value the suite ever hands the SUT; no run may echo any of them
+readonly -a CANARY_CREDS=("$KID_SOL" "$SEC_SOL" "$KID_LEG_RO" "$SEC_LEG_RO" "$KID_LEG_OLD" "$SEC_LEG_OLD"
+  "$KID_LEG_RESTORE" "$SEC_LEG_RESTORE" "$NONFIX_KID" "$NONFIX_SEC" "$BAD_ADMIN_KID" "$BAD_ADMIN_SEC")
 
 readonly LEGACY_ENDPOINT="https://4d5ba6f096b2686fbdd404167dd4e125.r2.cloudflarestorage.com"
 readonly SOLEUR_ENDPOINT="https://66d4f93f7397f196544e9fe84c3557c2.r2.cloudflarestorage.com"
@@ -816,6 +819,14 @@ run_sut() {
     >"$out_f" 2>"$err_f" || RRC=$?
   OUT="$(cat "$out_f")"
   ERR="$(cat "$err_f")"
+  # FR1-PR1: single choke point, so every credentialed run is leak-checked by construction
+  local leaks
+  leaks="$(canary_leaks_in "$OUT$ERR")"
+  if [[ -n "$leaks" ]]; then
+    fail "run_sut(${SUT_ARGS[0]:-none}): canary leak:${leaks}"
+  else
+    pass
+  fi
 }
 
 count_s3_puts() {
@@ -881,6 +892,21 @@ print("ok n>0" if n > 0 and not bad else f"bad n={n} {sorted(bad)}")
 ' "$R2_STORE/requests.jsonl"
 }
 
+# Prints one label per leaked canary (never the value itself); empty output means clean. Pure bash, no forks.
+canary_leaks_in() {
+  local blob="$1" cred
+  [[ "$blob" == *"$CANARY_LOGIN"* ]] && printf ' login'
+  [[ "$blob" == *"$CANARY_ID"* ]] && printf ' actor.id'
+  [[ "$blob" == *"$CANARY_PR"* ]] && printf ' pr'
+  [[ "$blob" == *CANARY_COMMENT_BODY_XYZ* ]] && printf ' comment_body'
+  [[ -n "$SIG1_KEY" && "$blob" == *"$SIG1_KEY"* ]] && printf ' signature-key'
+  for cred in "${CANARY_CREDS[@]}"; do
+    [[ "$blob" == *"$cred"* ]] && printf ' cred(prefix=%s,len=%s)' "${cred:0:8}" "${#cred}"
+  done
+  [[ "$blob" =~ [0-9a-f]{8}(b{20,}|a{12,}f170) ]] && printf ' credential-shaped-fragment'
+  return 0
+}
+
 assert_zero_canary_leaks() {
   local blob="$1" label="$2"
   assert_lack "$blob" "$CANARY_LOGIN" "$label: zero canary login leak"
@@ -892,8 +918,7 @@ assert_zero_canary_leaks() {
   fi
   # PR1: every fixture credential family (Soleur, legacy-read, legacy-old/live, legacy-restore)
   local cred
-  for cred in "$KID_SOL" "$SEC_SOL" "$KID_LEG_RO" "$SEC_LEG_RO" "$KID_LEG_OLD" "$SEC_LEG_OLD" \
-    "$KID_LEG_RESTORE" "$SEC_LEG_RESTORE"; do
+  for cred in "${CANARY_CREDS[@]}"; do
     assert_lack "$blob" "$cred" "$label: zero full credential leak (prefix ${cred:0:8}, len ${#cred})"
   done
   # Shape canary: every fixture secret/key id body is 8-hex then a b/a run; no fragment may surface
@@ -1364,7 +1389,8 @@ assert_has "$OUT" "signer_check=skipped" "CE19c: verified line reports signer_ch
 assert_lack "$OUT" "signer_check=on" "CE19c: never claims signer_check=on without a ledger"
 
 # CE20: 1-byte tamper on Soleur fails verify
-cp "$R2_STORE/soleur/soleur-cla-evidence/allowlist/dependabot-bot/2026-q4.json" "$SUITE_ROOT/bak_allowlist.json"
+cp "$R2_STORE/soleur/soleur-cla-evidence/allowlist/dependabot-bot/2026-q4.json" "$SUITE_ROOT/bak_allowlist.json" 2>/dev/null ||
+  fail "CE20: setup - Soleur allowlist object missing before the row (upstream copy failed)"
 printf ' ' >> "$R2_STORE/soleur/soleur-cla-evidence/allowlist/dependabot-bot/2026-q4.json"
 SUT_ARGS=(verify --cla-json "$CLA_DIR/cla.json")
 run_sut \
@@ -1372,7 +1398,7 @@ run_sut \
   P6_CLA_LEGACY_READ_ACCESS_KEY_ID="$KID_LEG_RO" P6_CLA_LEGACY_READ_SECRET_ACCESS_KEY="$SEC_LEG_RO"
 assert_eq 1 "$RRC" "CE20: 1-byte tamper on Soleur fails verify"
 assert_has "$ERR" "reason=differ" "CE20: reports reason=differ"
-cp "$SUITE_ROOT/bak_allowlist.json" "$R2_STORE/soleur/soleur-cla-evidence/allowlist/dependabot-bot/2026-q4.json"
+cp "$SUITE_ROOT/bak_allowlist.json" "$R2_STORE/soleur/soleur-cla-evidence/allowlist/dependabot-bot/2026-q4.json" 2>/dev/null || fail "CE20: teardown - could not restore the Soleur allowlist object"
 
 # CE20b (TD-2): legacy object carries a MULTIPART ETag, so the md5-vs-ETag check cannot fire; a same-size
 # 1-byte flip on Soleur must still be caught by the SHA-256 compare alone.
@@ -1426,15 +1452,51 @@ assert_lack "$OUT" "verified" "CE20c: never prints verified with an extra Soleur
 rm -f "$R2_STORE/soleur/soleur-cla-evidence/allowlist/extra-bot/2026-q4.json"
 
 # CE20d (TD-1): strict-equal verify refuses when a Soleur object is MISSING
-cp "$R2_STORE/soleur/soleur-cla-evidence/allowlist/dependabot-bot/2026-q4.json" "$SUITE_ROOT/bak_allowlist.json"
-rm -f "$R2_STORE/soleur/soleur-cla-evidence/allowlist/dependabot-bot/2026-q4.json"
+# TDF-3: a failed setup copy fails this row instead of aborting the suite under set -e
+if cp "$R2_STORE/soleur/soleur-cla-evidence/allowlist/dependabot-bot/2026-q4.json" "$SUITE_ROOT/bak_allowlist.json" 2>/dev/null; then
+  rm -f "$R2_STORE/soleur/soleur-cla-evidence/allowlist/dependabot-bot/2026-q4.json"
+  SUT_ARGS=(verify --cla-json "$CLA_DIR/cla.json")
+  run_sut \
+    P6_CLA_SOLEUR_ACCESS_KEY_ID="$KID_SOL" P6_CLA_SOLEUR_SECRET_ACCESS_KEY="$SEC_SOL" \
+    P6_CLA_LEGACY_READ_ACCESS_KEY_ID="$KID_LEG_RO" P6_CLA_LEGACY_READ_SECRET_ACCESS_KEY="$SEC_LEG_RO"
+  assert_eq 1 "$RRC" "CE20d: strict-equal verify fails when a Soleur object is missing"
+  assert_has "$ERR" "reason=key-set-differ" "CE20d: missing Soleur object reports reason=key-set-differ"
+  cp "$SUITE_ROOT/bak_allowlist.json" "$R2_STORE/soleur/soleur-cla-evidence/allowlist/dependabot-bot/2026-q4.json" 2>/dev/null || fail "CE20d: teardown - could not restore the Soleur allowlist object"
+else
+  fail "CE20d: setup - Soleur allowlist object missing before the row (upstream copy failed)"
+fi
+
+# CE20e (TDF-1): a Soleur-only EXTRA key that sorts AFTER every legacy key. Every legacy index still
+# matches, so only the count check can catch it (CE20c's extra key is mid-list and trips both checks).
+seed_obj soleur "tombstones/ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff.deleted.json" \
+  '{"schema_version":"1.0","deleted_at":"2026-12-16T01:00:00Z","admin_actor":"ops@soleur.ai","gdpr_request_ref":"DSAR-2026-999","prior_object_sha":"ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff","override_reason":"synthetic last-sorting extra"}'
 SUT_ARGS=(verify --cla-json "$CLA_DIR/cla.json")
 run_sut \
   P6_CLA_SOLEUR_ACCESS_KEY_ID="$KID_SOL" P6_CLA_SOLEUR_SECRET_ACCESS_KEY="$SEC_SOL" \
   P6_CLA_LEGACY_READ_ACCESS_KEY_ID="$KID_LEG_RO" P6_CLA_LEGACY_READ_SECRET_ACCESS_KEY="$SEC_LEG_RO"
-assert_eq 1 "$RRC" "CE20d: strict-equal verify fails when a Soleur object is missing"
-assert_has "$ERR" "reason=key-set-differ" "CE20d: missing Soleur object reports reason=key-set-differ"
-cp "$SUITE_ROOT/bak_allowlist.json" "$R2_STORE/soleur/soleur-cla-evidence/allowlist/dependabot-bot/2026-q4.json"
+assert_eq 1 "$RRC" "CE20e: strict-equal verify fails on a Soleur-only extra key that sorts last"
+assert_has "$ERR" "reason=key-set-differ" "CE20e: last-sorting extra key reports reason=key-set-differ"
+assert_lack "$OUT" "verified" "CE20e: never prints verified (extra_count=0) with a last-sorting extra key"
+rm -f "$R2_STORE/soleur/soleur-cla-evidence/tombstones/ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff.deleted.json"
+
+# CE20f (TDF-1): same-count SWAP (Soleur misses one legacy key and holds a different extra one). The counts
+# match, so only the per-index check refuses with rc=1; without it the per-key GET dies rc=2 instead.
+if cp "$R2_STORE/soleur/soleur-cla-evidence/allowlist/dependabot-bot/2026-q4.json" "$SUITE_ROOT/bak_allowlist.json" 2>/dev/null; then
+  rm -f "$R2_STORE/soleur/soleur-cla-evidence/allowlist/dependabot-bot/2026-q4.json"
+  seed_obj soleur "allowlist/extra-bot/2026-q4.json" \
+    '{"schema_version":"1.0","principal":"extra[bot]","principal_safe":"extra-bot","db_id":4242,"quarter":"2026-q4","first_seen_at":"2026-12-16T01:00:00Z","first_pr":4242,"allowlist_source":"cla.yml#with.allowlist"}'
+  SUT_ARGS=(verify --cla-json "$CLA_DIR/cla.json")
+  run_sut \
+    P6_CLA_SOLEUR_ACCESS_KEY_ID="$KID_SOL" P6_CLA_SOLEUR_SECRET_ACCESS_KEY="$SEC_SOL" \
+    P6_CLA_LEGACY_READ_ACCESS_KEY_ID="$KID_LEG_RO" P6_CLA_LEGACY_READ_SECRET_ACCESS_KEY="$SEC_LEG_RO"
+  assert_eq 1 "$RRC" "CE20f: strict-equal verify fails on a same-count key swap"
+  assert_has "$ERR" "reason=key-set-differ" "CE20f: same-count swap reports reason=key-set-differ"
+  assert_lack "$OUT" "verified" "CE20f: never prints verified on a same-count key swap"
+  rm -f "$R2_STORE/soleur/soleur-cla-evidence/allowlist/extra-bot/2026-q4.json"
+  cp "$SUITE_ROOT/bak_allowlist.json" "$R2_STORE/soleur/soleur-cla-evidence/allowlist/dependabot-bot/2026-q4.json" 2>/dev/null || fail "CE20f: teardown - could not restore the Soleur allowlist object"
+else
+  fail "CE20f: setup - Soleur allowlist object missing before the row (upstream copy failed)"
+fi
 
 # CE21: copy --delta with active WORM lock on Soleur (skips existing identical keys; enforces L6-4c on new delta key!)
 python3 -c '
@@ -1818,6 +1880,7 @@ for af_mode in exit garbage; do
   assert_has "$ERR" "reason=activity-lookup-failed config=prd_cla" "CE33c: reports activity-lookup-failed ($af_mode)"
   assert_eq "0" "$(count_doppler_sets)" "CE33c: zero Doppler writes when the pre-write lookup fails ($af_mode)"
   assert_lack "$OUT" "overwritten" "CE33c: never prints overwritten ($af_mode)"
+  assert_lack "$ERR" "keys_written=" "CE33c: pre-write failure never claims keys were written ($af_mode)"
   assert_zero_canary_leaks "$OUT$ERR" "CE33c-$af_mode"
 done
 
@@ -1827,8 +1890,11 @@ set_activity_fail exit 1
 SUT_ARGS=(overwrite-doppler)
 run_sut P6_CLA_SOLEUR_ACCESS_KEY_ID="$KID_SOL" P6_CLA_SOLEUR_SECRET_ACCESS_KEY="$SEC_SOL"
 assert_eq 2 "$RRC" "CE33d: post-write activity lookup failure aborts"
-assert_has "$ERR" "reason=activity-lookup-failed" "CE33d: reports activity-lookup-failed"
+assert_has "$ERR" "error reason=activity-lookup-failed-after-write config=prd_cla keys_written=3 readback=ok" \
+  "CE33d: post-write lookup failure says all three keys WERE written and read back"
+assert_eq "3" "$(count_doppler_sets)" "CE33d: the three Doppler writes did happen before the lookup failed"
 assert_lack "$OUT" "activity_at=" "CE33d: no activity_at certified when the post lookup fails"
+assert_lack "$ERR" "SOLEUR_OUTPUT_REFUSED" "CE33d: after-write tokens pass the closed-grammar allowlist"
 
 # CE34: Partial write sentinels (after SECRET, and after SECRET+ACCESS_KEY_ID)
 reset_doppler
@@ -1925,6 +1991,19 @@ for cmd in key-prefixes inventory classify-signers copy verify provenance-seal b
   fi
 done
 
+# TDF-2 positive control: drive ONE refused argv into the fake in an isolated store and prove refuse()
+# exits 64 AND writes curl-refused.log, so the empty-log assertion below is not vacuous.
+REFUSE_CTL="$SUITE_ROOT/refuse-control"
+assert_fixture_dir "$REFUSE_CTL"
+mkdir -p "$REFUSE_CTL"
+cp "$R2_STORE/policy.json" "$REFUSE_CTL/policy.json"
+ctl_rc=0
+/usr/bin/env -i PATH="/usr/bin:/bin" FAKE_R2_STORE="$REFUSE_CTL" "$TOOLDIR/curl" --disable --noproxy localhost \
+  >/dev/null 2>&1 || ctl_rc=$?
+assert_eq 64 "$ctl_rc" "TDF-2: fake curl exits 64 on an unmodeled --noproxy value"
+ctl_log="$(cat "$REFUSE_CTL/curl-refused.log" 2>/dev/null || true)"
+assert_eq "--noproxy value 'localhost' != '*'" "$ctl_log" "TDF-2: fake curl refuse() writes the exact refusal line to curl-refused.log"
+
 # TD-3: the fake curl refuses (exit 64 + log) any argv it does not model; no run may have tripped it
 if [[ -s "$R2_STORE/curl-refused.log" ]]; then
   fail "TD-3: fake curl refused unmodeled argv: $(head -n 5 "$R2_STORE/curl-refused.log")"
@@ -1935,7 +2014,7 @@ fi
 # --- Anti-vacuity floor (AP-023: column-0 if, printf >&2, exit 1) --------------------------------
 # shellcheck disable=SC2031
 cla_ran=$((PASS + FAIL))
-CLA_FLOOR=447
+CLA_FLOOR=605
 if ((cla_ran < CLA_FLOOR)); then
   printf 'FLOOR TRIPPED: only %s assertions ran, expected at least %s; this is NOT a pass\n' "$cla_ran" "$CLA_FLOOR" >&2
   exit 1

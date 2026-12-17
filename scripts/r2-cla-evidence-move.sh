@@ -108,6 +108,7 @@ say() {
       key_class=signature|key_class=allowlist|key_class=tombstone|key_class=timestamp|key_class=provenance|key_class=probe) ;;
       target=legacy-own|target=soleur-tfstate|target=soleur-tfstate-priv|target=soleur-luks-web1|target=soleur-luks-web) ;;
       activity=unchanged|tsr_verified=ok|tsr_verified=fail) ;;
+      keys_written=0|keys_written=1|keys_written=2|keys_written=3|readback=ok) ;;
       signer_check=on|signer_check=skipped) ;;
       endpoint_ok=true|endpoint_ok=false|bucket_ok=true|bucket_ok=false) ;;
       written=R2_CLA_EVIDENCE_SECRET|written=R2_CLA_EVIDENCE_ACCESS_KEY_ID|written=R2_CLA_EVIDENCE_SECRET,R2_CLA_EVIDENCE_ACCESS_KEY_ID) ;;
@@ -960,6 +961,7 @@ list_bucket_or_die() {
 load_and_validate_cla_json() {
   local out_f="$SHM_WORK/cla_ledger.json"
   if [[ -n "$A_CLA_JSON" ]]; then
+    # Deliberately unreachable today (every caller runs resolve_tools first); backstop for a future caller that does not.
     if ((FIXTURE_SEAM_ACTIVE != 1)); then
       printf 'error reason=cla-json-seam-refused\n' >&2
       exit 78
@@ -1980,7 +1982,7 @@ do_overwrite_doppler() {
 
   local cfg="prd_cla"
   local cur_sec cur_kid cur_ep pre_line pre_id post_line post_id post_ts
-  local w_sec=0 w_kid=0 changed=0
+  local w_sec=0 w_kid=0 w_ep=0 changed=0
   cur_sec="$("$T_DOPPLER" secrets get R2_CLA_EVIDENCE_SECRET -p soleur -c "$cfg" --plain 2>/dev/null || true)"
   cur_kid="$("$T_DOPPLER" secrets get R2_CLA_EVIDENCE_ACCESS_KEY_ID -p soleur -c "$cfg" --plain 2>/dev/null || true)"
   cur_ep="$("$T_DOPPLER" secrets get R2_CLA_EVIDENCE_ENDPOINT -p soleur -c "$cfg" --plain 2>/dev/null || true)"
@@ -2021,7 +2023,7 @@ do_overwrite_doppler() {
         die 2 "reason=write-endpoint-failed config=$cfg"
       fi
     fi
-    changed=1
+    w_ep=1; changed=1
   fi
 
   # 3-key readback verification
@@ -2033,7 +2035,9 @@ do_overwrite_doppler() {
     die 2 "reason=readback-mismatch config=$cfg"
   fi
 
-  post_line="$(newest_activity_id_and_ts "$cfg")" || die 2 "reason=activity-lookup-failed config=$cfg"
+  # The writes and the 3-key readback have already succeeded here: say so, so the operator knows the keys are live.
+  post_line="$(newest_activity_id_and_ts "$cfg")" ||
+    die 2 "reason=activity-lookup-failed-after-write config=$cfg keys_written=$((w_sec + w_kid + w_ep)) readback=ok"
   post_id="${post_line%%$'\t'*}"
   post_ts="${post_line#*$'\t'}"
   [[ "$post_line" == *$'\t'* ]] || post_ts=""

@@ -1314,12 +1314,13 @@ Cloudflare account (`4d5ba6f096b2686fbdd404167dd4e125`) to the Soleur Cloudflare
 
 ### P6 holds, actors and where to run
 
-The labels below are the plan's `## Operator Holds` labels, unchanged. `Operator-authorizes:` means the agent
-runs the act after a typed go that names the hold. `Operator-reserved:` means the owner does it with their own
-hands. Read-only checks need no go.
+The labels below are the plan's `## Operator Holds` labels, unchanged, plus `H0`, which the CLO UIR-1 ruling
+added (Step 0 **Gate 0**). `Operator-authorizes:` means the agent runs the act after a typed go that names the
+hold. `Operator-reserved:` means the owner does it with their own hands. Read-only checks need no go.
 
 | Hold | Label | Who acts | Doppler writes inside the hold |
 |---|---|---|---|
+| H0 | `Operator-authorizes:` | agent opens and merges the legal-only exception PR (`#14330`) after CLO sign-off | none |
 | H1 | `Operator-authorizes:` | agent | none |
 | H2 | `Operator-authorizes:` | agent | `doppler configs create` of `prd_r2_move_13199` (agent) |
 | H3 | `Operator-reserved:` | owner | both pair mints through `scripts/r2-mint-receive.py` (owner) |
@@ -1353,11 +1354,68 @@ git rev-parse HEAD
 gh pr view 14284 --json headRefOid --jq .headRefOid
 ```
 
-Expected: the two SHAs are equal. Run Steps 10 and 11 from an up-to-date `main` after the merge.
+Expected: the two SHAs are equal. Record the SHA printed before Step 2 as `<step2_head>`. Run Steps 10 and 11
+from an up-to-date `main` after the merge.
+
+If the SHAs differ, or the head printed before Step 5 is not `<step2_head>`, the PR head moved between Step 2
+and Step 5. Do not run any Terraform command. Abort the step and re-plan: first check whether the move
+touched this root (`<new_head>` is the `headRefOid` just printed):
+
+```bash
+git fetch --no-tags origin
+git diff --quiet <step2_head> <new_head> -- apps/cla-evidence/infra && echo infra-unchanged
+```
+
+On `infra-unchanged`, fast-forward the checkout (`git merge --ff-only <new_head>`), re-run Step 0 item 4 (every
+required check passes on the new head) and this check, then continue. No output (a diff under
+`apps/cla-evidence/infra`): stop for a CTO ruling before any Terraform command.
 
 ### P6 steps
 
 #### Step 0: pre-flight (read-only), draft the PR and file the T+30 deletion issue
+
+**Gate 0 (CLO UIR-1, blocking, before item 1 and before H1): the legal-only exception PR is merged and live.**
+The aborted-migration Lock Rule override exception must be public before any Soleur Lock Rule can exist,
+because rollback Branches A2/B toggle that rule. A separate legal-only PR publishes only that exception in
+PP §5.11, DPD §2.3(n) and GDPR §3.4 (canonical, Eleventy mirror and `LEGAL_DOC_SHAS`; GDPR §6 excluded),
+reusing this PR's exception sentence verbatim. It is tracked in issue `#14330`, and its body carries
+`Closes #14330`. Hold `H0`
+(`Operator-authorizes:`): the agent opens and merges it on its own go, after CLO sign-off. Do not ask for the
+H1 go until every check below passes. Checking does not need a go:
+
+```bash
+gh issue view 14330 --json state --jq .state
+gh pr list --search "14330 in:body" --state merged --json number,mergedAt --jq '.[] | "\(.number) \(.mergedAt)"'
+for p in privacy-policy data-protection-disclosure gdpr-policy; do printf '%s ' "$p"; curl -fsS --max-time 20 "https://soleur.ai/legal/$p/" | grep -c -F 'aborted-migration cleanup of a duplicate bucket copy'; done
+```
+
+Expected: `CLOSED`; at least one `<legal_pr> <mergedAt>` line (record `<legal_pr>`); then three lines, each
+`<page> <n>` with `<n>` >= 1. The marker phrase comes verbatim from the exception sentence in all three
+documents. PR `#14284` is draft, so before Step 9 only the legal-only PR can put it on soleur.ai. A `0`
+(the docs deploy has not landed, or the page lacks the sentence), a `curl` error, or no merged PR: stop and wait.
+Re-run the checks after the deploy.
+
+**Rebase rule.** After the legal-only PR merges, merge `origin/main` into this PR's branch before item 1:
+
+```bash
+git fetch --no-tags origin main
+git merge origin/main
+```
+
+On a conflict in the three canonical documents, their mirrors or `LEGAL_DOC_SHAS`, the merged legal-only text
+is authoritative. Keep it as merged and reapply only this PR's own delta on top (the post-cutover hosting
+statements and the GDPR §6 date). Never use a blanket "keep ours". Then recompute the three pins and check them:
+
+```bash
+sha256sum docs/legal/privacy-policy.md docs/legal/data-protection-disclosure.md docs/legal/gdpr-policy.md
+bash apps/web-platform/scripts/check-tc-document-sha.sh
+```
+
+Copy each printed hash into its `LEGAL_DOC_SHAS` entry in `apps/web-platform/lib/legal/legal-doc-shas.ts`
+before the second line. Expected: the check exits 0. Commit and push the merge. Before H1, get a one-line CLO
+re-confirmation of the merged delta, recorded as a dated addendum in
+`knowledge-base/legal/audits/2026-12-counsel-review-13199-p6.md`. The push moves the PR head, so item 4's
+required-check line must pass on the new head.
 
 1. Confirm zero in-flight runs of `cla-evidence-timestamp.yml`, fetch a fresh `origin/cla-signatures`, and list
    the secret names in `soleur/prd_cla` to capture any deprecated `R2_CLA_EVIDENCE_ADMIN_*` key names:
@@ -1467,19 +1525,25 @@ export AWS_ACCESS_KEY_ID="$TF_STATE_AWS_ACCESS_KEY_ID" AWS_SECRET_ACCESS_KEY="$T
 export TF_VAR_cf_api_token="$CF_API_TOKEN_R2_SOLEUR" TF_VAR_cf_account_id=66d4f93f7397f196544e9fe84c3557c2
 unset TF_STATE_AWS_ACCESS_KEY_ID TF_STATE_AWS_SECRET_ACCESS_KEY CF_API_TOKEN_R2_SOLEUR
 D=apps/cla-evidence/infra
-trap "rm -f $D/p6-step2.tfplan" EXIT
+P=$(mktemp -p /dev/shm p6-step2.XXXXXXXX)
+trap "shred -u $P 2> /dev/null; rm -f $P" EXIT
 terraform -chdir=$D init -input=false -reconfigure -no-color > /dev/null
-s=$(terraform -chdir=$D state show -no-color cloudflare_r2_bucket.cla_evidence 2> /dev/null || true)
+st=$(terraform -chdir=$D state list) || { echo state-read-failed; exit 2; }
+s=""
+if printf "%s\n" "$st" | grep -Fxq cloudflare_r2_bucket.cla_evidence; then
+  s=$(terraform -chdir=$D state show -no-color cloudflare_r2_bucket.cla_evidence) || { echo state-read-failed; exit 2; }
+fi
 case "$s" in
   *4d5ba6f096b2686fbdd404167dd4e125*) echo state-owner=legacy && terraform -chdir=$D state rm cloudflare_r2_bucket.cla_evidence ;;
   *66d4f93f7397f196544e9fe84c3557c2*) echo state-owner=soleur; exit 0 ;;
   "") echo state-owner=absent ;;
   *) echo state-owner=unknown; exit 2 ;;
 esac
-p=$(terraform -chdir=$D plan -input=false -no-color -target=cloudflare_r2_bucket.cla_evidence -out=p6-step2.tfplan | grep -E "^Plan:")
+out=$(terraform -chdir=$D plan -input=false -no-color -target=cloudflare_r2_bucket.cla_evidence -out="$P") || { echo plan-failed; exit 2; }
+p=$(printf "%s\n" "$out" | sed -n "/^Plan:/p")
 echo "$p"
 [ "$p" = "Plan: 1 to add, 0 to change, 0 to destroy." ] || { echo plan-unexpected; exit 2; }
-terraform -chdir=$D apply -input=false -no-color p6-step2.tfplan | tail -n 3
+terraform -chdir=$D apply -input=false -no-color "$P" | tail -n 3
 '
 ```
 
@@ -1488,9 +1552,11 @@ Expected on the first run: `state-owner=legacy`, the `Removed 1 resource instanc
 The `state rm` runs only when `state show` names the legacy account, so a retry can never forget the Soleur
 bucket. On a retry, `state-owner=soleur` means the bucket is already created and tracked: go to item 2.
 `state-owner=absent` means an earlier attempt forgot the legacy instance but did not finish the create: the
-launch goes on to plan and apply. `state-owner=unknown`, `plan-unexpected`, or an apply `409` (the bucket
-exists but state lost it): stop for a CTO ruling before any other Terraform command. The plan file holds
-variable values, so the `trap` deletes it.
+launch goes on to plan and apply. `absent` is printed only when `state list` succeeded and does not hold the
+address; a failed state read prints `state-read-failed` instead. `state-read-failed`, `state-owner=unknown`,
+`plan-failed`, `plan-unexpected`, or an apply `409` (the bucket exists but state lost it): stop for a CTO ruling
+before any other Terraform command. The plan file holds variable values, including the token, so it is
+written to a `mktemp` file on tmpfs (`/dev/shm`), never inside the checkout, and the `trap` shreds it on exit.
 
 2. Run the read-only posture GETs on Soleur `soleur-cla-evidence` (`L6b`, `L6c`) and the Lock endpoint:
 
@@ -1566,13 +1632,17 @@ doppler run --no-fallback -p soleur-infra-privileged -c prd_r2_move_13199 --only
 doppler run --no-fallback -p soleur-infra-privileged -c prd_r2_move_13199 --only-secrets P6_CLA_SOLEUR_ACCESS_KEY_ID,P6_CLA_SOLEUR_SECRET_ACCESS_KEY -- /usr/bin/env -u BASH_ENV -u ENV -u SHELLOPTS -u BASHOPTS -u BASH_XTRACEFD -u PS4 /usr/bin/bash --noprofile --norc -p scripts/r2-cla-evidence-move.sh probe-scope --staged
 ```
 
-Expected: `verified mode=strict-equal`, `scope-ok` (HTTP `200` own Soleur bucket; `401`/`403` on all 5 negative targets). Post
-a redacted progress comment on `#13199`.
+Expected: `verified mode=strict-equal count=<n> extra_count=0 probe_count=<n> manifest=<manifest_sha256> signer_check=skipped`,
+`scope-ok` (HTTP `200` own Soleur bucket; `401`/`403` on all 5 negative targets). In production `verify` always
+prints `signer_check=skipped`: the `L6-4c` signer gate runs in `classify-signers` (item 1) and `copy`, which
+read the ledger from `origin/cla-signatures`, not in `verify`. Post a redacted progress comment on `#13199`.
 
 #### Step 5: forget dead legacy tokens, activate 10-year Lock Rule and live-verify WORM (`Operator-authorizes:` H5)
 
-**Blocking precondition (CLO UIR-1):** do not start this step until the legal-only override-exception PR
-(see `### P6 rollback` precondition) has merged and is live at soleur.ai/legal/.
+**Blocking precondition (CLO UIR-1):** Step 0 **Gate 0** already passed before H1. Before item 1, re-run its
+three live `curl` lines (the `for p in ...` line). Each page must still print `<n>` >= 1. On a `0` or a `curl`
+error (the exception was reverted, or a docs deploy rolled back), stop. Do not activate the Lock Rule until
+Gate 0 passes again.
 
 1. **Fallback only (`lock_token=fallback` from Step 0.3), `Operator-reserved:` H5, owner.** Mint a 1-hour
    Soleur-account admin token (Account → Cloudflare R2 → Edit, User → API Tokens → Edit) and stage it with the
@@ -1593,19 +1663,23 @@ export TF_VAR_cf_api_token="$CF_API_TOKEN_R2_SOLEUR" TF_VAR_cf_account_id=66d4f9
 export TF_VAR_cf_admin_token="${CF_ADMIN_TOKEN_BOOTSTRAP:-$CF_API_TOKEN_R2_SOLEUR}"
 unset TF_STATE_AWS_ACCESS_KEY_ID TF_STATE_AWS_SECRET_ACCESS_KEY CF_API_TOKEN_R2_SOLEUR CF_ADMIN_TOKEN_BOOTSTRAP
 D=apps/cla-evidence/infra
-trap "rm -f $D/p6-step5a.tfplan $D/p6-step5b.tfplan" EXIT
+PA=$(mktemp -p /dev/shm p6-step5a.XXXXXXXX)
+PB=$(mktemp -p /dev/shm p6-step5b.XXXXXXXX)
+trap "shred -u $PA $PB 2> /dev/null; rm -f $PA $PB" EXIT
 terraform -chdir=$D init -input=false -reconfigure -no-color > /dev/null
-s=$(terraform -chdir=$D state show -no-color cloudflare_r2_bucket.cla_evidence 2> /dev/null || true)
+s=$(terraform -chdir=$D state show -no-color cloudflare_r2_bucket.cla_evidence) || { echo state-read-failed; exit 2; }
 case "$s" in *66d4f93f7397f196544e9fe84c3557c2*) echo state-owner=soleur ;; *) echo state-owner=not-soleur; exit 2 ;; esac
-terraform -chdir=$D plan -input=false -no-color -refresh=false -target=cloudflare_api_token.cla_evidence_object_write -target=cloudflare_api_token.cla_evidence_state_write -out=p6-step5a.tfplan > /dev/null
-d=$(terraform -chdir=$D show -no-color p6-step5a.tfplan | grep -cE "will be (created|destroyed)|must be replaced" || true)
+terraform -chdir=$D plan -input=false -no-color -refresh=false -target=cloudflare_api_token.cla_evidence_object_write -target=cloudflare_api_token.cla_evidence_state_write -out="$PA" > /dev/null || { echo plan-failed; exit 2; }
+sa=$(terraform -chdir=$D show -no-color "$PA") || { echo show-failed; exit 2; }
+d=$(printf "%s\n" "$sa" | awk "/will be (created|destroyed)|must be replaced/ {n++} END {print n+0}")
 [ "$d" = 0 ] || { echo forget-plan-unexpected; exit 2; }
-terraform -chdir=$D apply -input=false -no-color p6-step5a.tfplan | tail -n 3
-terraform -chdir=$D plan -input=false -no-color -out=p6-step5b.tfplan > /dev/null
-terraform -chdir=$D show -no-color p6-step5b.tfplan | grep -E "^  # |^Plan:" || true
-c=$(terraform -chdir=$D show -no-color p6-step5b.tfplan | grep -cE "^  # cloudflare_r2_bucket\.cla_evidence " || true)
+terraform -chdir=$D apply -input=false -no-color "$PA" | tail -n 3
+terraform -chdir=$D plan -input=false -no-color -out="$PB" > /dev/null || { echo plan-failed; exit 2; }
+sb=$(terraform -chdir=$D show -no-color "$PB") || { echo show-failed; exit 2; }
+printf "%s\n" "$sb" | awk "/^  # |^Plan:/"
+c=$(printf "%s\n" "$sb" | awk "/^  # cloudflare_r2_bucket\.cla_evidence / {n++} END {print n+0}")
 [ "$c" = 0 ] || { echo plan-touches-bucket; exit 2; }
-terraform -chdir=$D apply -input=false -no-color p6-step5b.tfplan | tail -n 3
+terraform -chdir=$D apply -input=false -no-color "$PB" | tail -n 3
 terraform -chdir=$D state list
 '
 ```
@@ -1617,8 +1691,11 @@ to `TF_VAR_cf_admin_token`. Expected: `state-owner=soleur`; the forget plan crea
 nothing (it only forgets the two token addresses, or is empty on a retry); the full plan prints only
 `# null_resource.cla_evidence_object_lock must be replaced` (its account trigger changed; on a retry after
 success it is empty) and never touches the bucket; then `state list` prints exactly
-`cloudflare_r2_bucket.cla_evidence` and `null_resource.cla_evidence_object_lock`. `state-owner=not-soleur`,
-`forget-plan-unexpected` or `plan-touches-bucket`: stop for a CTO ruling. If Terraform refuses `-target` on the
+`cloudflare_r2_bucket.cla_evidence` and `null_resource.cla_evidence_object_lock`. `state-read-failed`,
+`state-owner=not-soleur`, `plan-failed`, `show-failed`, `forget-plan-unexpected` or `plan-touches-bucket`:
+stop for a CTO ruling. Every Terraform read is captured and checked before it is counted, so a failed `show`
+or `plan` stops the launch instead of counting as zero matches. Both plan files go to `mktemp` files on
+`/dev/shm` and the `trap` shreds them on exit (they hold the token values). If Terraform refuses `-target` on the
 two addresses that now live only in `removed` blocks, stop: the fallback is
 `terraform -chdir=apps/cla-evidence/infra state rm cloudflare_api_token.cla_evidence_object_write cloudflare_api_token.cla_evidence_state_write`
 in the same launch (equally state-only), on its own go. A Lock Rule PUT auth failure with `lock_token=soleur`: do item 1,
@@ -1641,9 +1718,15 @@ Expected: `OK: apps/cla-evidence/infra static + live checks passed.` and `worm=o
    branch config (never self-revoke `CF_API_TOKEN_R2_SOLEUR`):
 
 ```bash
-doppler run --no-fallback -p soleur-infra-privileged -c prd_r2_move_13199 --only-secrets CF_ADMIN_TOKEN_BOOTSTRAP -- /usr/bin/env -u BASH_ENV -u ENV -u SHELLOPTS -u BASHOPTS -u BASH_XTRACEFD -u PS4 /usr/bin/bash --noprofile --norc -p -c 'red() { printf "%s\n" "$*" >&2; }; green() { printf "%s\n" "$*"; }; yellow() { printf "%s\n" "$*" >&2; }; source apps/cla-evidence/scripts/_cf-admin-token.sh && id=$(cf_token_verify "$CF_ADMIN_TOKEN_BOOTSTRAP") && cf_token_self_revoke "$CF_ADMIN_TOKEN_BOOTSTRAP" "$id"'
-doppler secrets delete CF_ADMIN_TOKEN_BOOTSTRAP -p soleur-infra-privileged -c prd_r2_move_13199 --yes > /dev/null
+r=$(doppler run --no-fallback -p soleur-infra-privileged -c prd_r2_move_13199 --only-secrets CF_ADMIN_TOKEN_BOOTSTRAP -- /usr/bin/env -u BASH_ENV -u ENV -u SHELLOPTS -u BASHOPTS -u BASH_XTRACEFD -u PS4 /usr/bin/bash --noprofile --norc -p -c 'red() { printf "%s\n" "$*" >&2; }; green() { printf "%s\n" "$*"; }; yellow() { printf "%s\n" "$*" >&2; }; source apps/cla-evidence/scripts/_cf-admin-token.sh && id=$(cf_token_verify "$CF_ADMIN_TOKEN_BOOTSTRAP") && cf_token_self_revoke "$CF_ADMIN_TOKEN_BOOTSTRAP" "$id"'); printf '%s\n' "$r"
+case "$r" in *"admin token self-revoked"*) doppler secrets delete CF_ADMIN_TOKEN_BOOTSTRAP -p soleur-infra-privileged -c prd_r2_move_13199 --yes > /dev/null && echo bootstrap-deleted ;; *) echo self-revoke-unconfirmed ;; esac
 ```
+
+Expected: the line `admin token self-revoked` (indented by two spaces), then `bootstrap-deleted`. The helper returns 0 even when the revoke
+fails, so the Doppler delete is chained on that stdout line, not on the exit code. On `self-revoke-unconfirmed`
+(a `WARN:` line on stderr): the owner revokes the token on the Soleur dashboard, posts the `R revoke` paste
+line with `fallback_admin_revoked=yes`, then deletes the Doppler key with the `doppler secrets delete ...` part
+of the second line by itself. Never delete the key while the token may still be live.
 
 #### Step 6: T0 — pre-revoke drain check, revoke legacy tokens (`Operator-reserved:` H6) and frozen re-verify
 
@@ -1681,7 +1764,8 @@ doppler run --no-fallback -p soleur-infra-privileged -c prd_r2_move_13199 --only
 ```
 
 Expected: `refused key_prefix=<old_cla_prefix> code=<401|403>`, the `inventory side=legacy count=...` summary,
-`copied mode=… manifest=<receipt_manifest_sha256>`, and `verified mode=strict-equal ... manifest=<receipt_manifest_sha256>`.
+`copied mode=… manifest=<receipt_manifest_sha256>`, and
+`verified mode=strict-equal count=<n> extra_count=0 probe_count=<n> manifest=<receipt_manifest_sha256> signer_check=skipped`.
 Record `<receipt_manifest_sha256>` and `frozen_3prefix_count` = `signature_count + allowlist_count + tombstone_count`
 from the `inventory side=legacy` summary line (the three prefixes the monthly manifest lists).
 
@@ -1693,6 +1777,7 @@ from the `inventory side=legacy` summary line (the three prefixes the monthly ma
 
 ```bash
 doppler run --no-fallback -p soleur-infra-privileged -c prd_r2_move_13199 --only-secrets P6_CLA_SOLEUR_ACCESS_KEY_ID,P6_CLA_SOLEUR_SECRET_ACCESS_KEY -- /usr/bin/env -u BASH_ENV -u ENV -u SHELLOPTS -u BASHOPTS -u BASH_XTRACEFD -u PS4 /usr/bin/bash --noprofile --norc -p scripts/r2-cla-evidence-move.sh overwrite-doppler
+date -u +%Y-%m-%dT%H:%M:%SZ
 doppler run --no-fallback -p soleur -c prd_cla --only-secrets R2_CLA_EVIDENCE_ACCESS_KEY_ID,R2_CLA_EVIDENCE_SECRET,R2_CLA_EVIDENCE_ENDPOINT,R2_CLA_EVIDENCE_BUCKET -- /usr/bin/env -u BASH_ENV -u ENV -u SHELLOPTS -u BASHOPTS -u BASH_XTRACEFD -u PS4 /usr/bin/bash --noprofile --norc -p scripts/r2-cla-evidence-move.sh boundary-check --side soleur --live --receipt-manifest <receipt_manifest_sha256>
 doppler run --no-fallback -p soleur -c prd_cla --only-secrets R2_CLA_EVIDENCE_ACCESS_KEY_ID,R2_CLA_EVIDENCE_SECRET -- /usr/bin/env -u BASH_ENV -u ENV -u SHELLOPTS -u BASHOPTS -u BASH_XTRACEFD -u PS4 /usr/bin/bash --noprofile --norc -p scripts/r2-cla-evidence-move.sh probe-scope
 ```
@@ -1701,8 +1786,22 @@ Expected, in order:
 
 - `overwritten config=prd_cla source=soleur key_prefix=<soleur_prefix> activity_at=<overwrite_activity_at>`.
   Record `<overwrite_activity_at>`.
+- The `date` line: the wall-clock end of the overwrite, recorded as `<overwrite_end_utc>`.
 - `before-boundary side=soleur endpoint_ok=true bucket_ok=true count=<n> manifest=<receipt_manifest_sha256>`.
 - `scope-ok key_prefix=<soleur_prefix>`.
+
+Routing for the `overwrite-doppler` line (exit 2, on stderr):
+
+- `error reason=activity-lookup-failed config=prd_cla`: the Doppler activity read failed BEFORE any write, so
+  nothing changed. Re-run the `overwrite-doppler` line and the `date` line.
+- `error reason=activity-lookup-failed-after-write config=prd_cla keys_written=<0-3> readback=ok` (normally
+  `keys_written=3`): the keys ARE written and read back, so `prd_cla` is live on Soleur. Do NOT re-run
+  `overwrite-doppler`: a re-run prints `activity=unchanged` and still no `activity_at`. Use `<overwrite_end_utc>`
+  (the `date` line) as `<overwrite_activity_at>`. The writes finished before it, so it is a safe upper bound for
+  the item 3 sweep cutoff. Record `activity_source=write-time-bound` in the progress comment, then go on to the
+  `boundary-check` line.
+- `error reason=readback-mismatch ...` or `error reason=activity-missing ...`: stop (Branch C rules: never
+  repoint back) and escalate.
 
 Routing for the `boundary-check` line:
 
@@ -1711,7 +1810,8 @@ Routing for the `boundary-check` line:
   If it repeats, stop (Branch C rules: never repoint back).
 - `after-boundary side=soleur endpoint_ok=true bucket_ok=true ...`: a legitimate live CI write landed between
   the flip and the check. Run `verify --frozen-subset` (below) to confirm every frozen legacy key is still
-  byte-identical on Soleur. Expected: `verified mode=frozen-subset ...`.
+  byte-identical on Soleur. Expected:
+  `verified mode=frozen-subset count=<n> extra_count=<n> probe_count=<n> manifest=<hex> signer_check=skipped`.
 - `unknown side=soleur ...`: Branch C (halt, fix forward).
 
 ```bash
@@ -1722,17 +1822,42 @@ doppler run --no-fallback -p soleur-infra-privileged -c prd_r2_move_13199 --only
    `R2_CLA_EVIDENCE_BUCKET`). Skip when `<admin_key_names>` is empty:
 
 ```bash
-doppler secrets delete <admin_key_names> -p soleur -c prd_cla --yes > /dev/null
+( names='<admin_key_names>'; for n in $names; do [[ "$n" =~ ^R2_CLA_EVIDENCE_ADMIN_[A-Z0-9_]+$ ]] || { echo "REFUSED name=$n"; exit 2; }; done; doppler secrets delete $names -p soleur -c prd_cla --yes > /dev/null && echo admin-keys-deleted )
 doppler secrets -p soleur -c prd_cla --only-names
 ```
 
-Expected: no `R2_CLA_EVIDENCE_ADMIN_*` name in the list.
+Expected: `admin-keys-deleted`, then a name list with no `R2_CLA_EVIDENCE_ADMIN_*` name. The guard checks every
+name before any delete runs: one name that does not start with `R2_CLA_EVIDENCE_ADMIN_` prints `REFUSED` and
+deletes nothing. On `REFUSED`, re-read the Step 0 list and fix `<admin_key_names>`; never widen the pattern.
 
-3. Wait until every `cla-evidence.yml` run with `createdAt <= <overwrite_activity_at + 60s>` reaches
-   `status == "completed"` (`gh run list --workflow cla-evidence.yml --created ">=<T0_UTC - 15m>" --json databaseId,status,conclusion,event,createdAt,updatedAt`),
-   then for every failed or cancelled run with `updatedAt >= T0_UTC`, inspect its PR base ref via
-   `gh api repos/jikig-ai/soleur/actions/runs/<id> --jq '.pull_requests[0].base.ref // "main"'`
-   (excluding only runs targeting `cla-signatures`) and rerun via `gh run rerun <id>` (without `--failed`).
+3. Sweep the runs that failed in Window W3. First compute the two bounds (whole seconds, `Z` suffix, so they
+   compare as strings with GitHub's `createdAt`):
+
+```bash
+date -u -d "@$(( $(date -u -d '<T0_UTC>' +%s) - 900 ))" +%Y-%m-%dT%H:%M:%SZ
+date -u -d "@$(( $(date -u -d '<overwrite_activity_at>' +%s) + 60 ))" +%Y-%m-%dT%H:%M:%SZ
+```
+
+Record them as `<sweep_from>` and `<drain_cutoff>`. Then wait for the drain: re-run this line every 30 s until
+it prints `0` (stop and escalate after 20 minutes):
+
+```bash
+gh run list --workflow cla-evidence.yml --created ">=<sweep_from>" --limit 200 --json databaseId,status,createdAt --jq '[.[] | select(.createdAt <= "<drain_cutoff>" and .status != "completed")] | length'
+```
+
+List the failed, cancelled and timed-out runs that ended after T0, then rerun each one whose PR does not
+target `cla-signatures`:
+
+```bash
+gh run list --workflow cla-evidence.yml --created ">=<sweep_from>" --limit 200 --json databaseId,conclusion,updatedAt --jq '.[] | select((.conclusion == "failure" or .conclusion == "cancelled" or .conclusion == "timed_out") and .updatedAt >= "<T0_UTC>") | .databaseId'
+for id in <run_ids>; do b=$(gh api "repos/jikig-ai/soleur/actions/runs/$id" --jq '.pull_requests[0].base.ref // "main"') || { echo "base-ref-read-failed id=$id"; continue; }; if [ "$b" = cla-signatures ]; then echo "skip id=$id base=$b"; else gh run rerun "$id" > /dev/null && echo "rerun id=$id base=$b"; fi; done
+```
+
+`<run_ids>` is the id list the first line printed (skip the loop when it is empty). Expected: one
+`rerun id=<id> base=<ref>` or `skip id=<id> base=cla-signatures` line per id. Rerun the whole run, without
+`--failed` (plan ruling: a `cancelled` run needs a full rerun). Never filter on `headBranch`. A
+`base-ref-read-failed` line, or a `gh run rerun` error: re-run the loop for that id alone. If it repeats, stop
+and escalate. Never skip a run whose base is unknown.
 
 #### Step 8: Step 3 provenance seal and `origin/cla-signatures` PR (`Operator-authorizes:` H8)
 
@@ -1747,8 +1872,28 @@ doppler run --no-fallback -p soleur-infra-privileged -c prd_r2_move_13199 --only
 
 Expected: `provenance-sealed count=<n> provenance_sha256=<hex> tsr_sha256=<hex> tsr_verified=ok`.
 
-2. Open a PR against `origin/cla-signatures` adding `timestamps/migration-13199-p6/provenance.{jsonl,tsr}`
-   (noting `<step1_git_sha>` in the PR body) and merge directly via `gh pr merge <pr> --squash --delete-branch`.
+2. Open a PR against `cla-signatures` adding the two files from `<out_dir>`, merge it, and check the merged
+   bytes. Work in a separate worktree under `<out_dir>`, so this checkout stays on the PR head:
+
+```bash
+git fetch --no-tags origin +refs/heads/cla-signatures:refs/remotes/origin/cla-signatures
+git worktree add -b p6-provenance-13199 <out_dir>/cla-sig-wt origin/cla-signatures
+mkdir -p <out_dir>/cla-sig-wt/timestamps/migration-13199-p6
+cp <out_dir>/provenance.jsonl <out_dir>/provenance.tsr <out_dir>/cla-sig-wt/timestamps/migration-13199-p6/
+git -C <out_dir>/cla-sig-wt add timestamps/migration-13199-p6/provenance.jsonl timestamps/migration-13199-p6/provenance.tsr
+git -C <out_dir>/cla-sig-wt commit -m "chore(cla-evidence): P6 migration provenance seal (#13199)"
+git -C <out_dir>/cla-sig-wt push -u origin p6-provenance-13199
+gh pr create --base cla-signatures --head p6-provenance-13199 --title "chore(cla-evidence): P6 migration provenance seal" --body "Adds timestamps/migration-13199-p6/provenance.{jsonl,tsr} (RFC 3161 provenance bridge, L6-2 Step 3). pre_migration_git_sha=<step1_git_sha>. Ref #13199."
+gh pr merge <prov_pr> --squash --delete-branch
+git fetch --no-tags origin +refs/heads/cla-signatures:refs/remotes/origin/cla-signatures
+git show origin/cla-signatures:timestamps/migration-13199-p6/provenance.jsonl | sha256sum
+git show origin/cla-signatures:timestamps/migration-13199-p6/provenance.tsr | sha256sum
+git worktree remove <out_dir>/cla-sig-wt
+```
+
+`<prov_pr>` is the number in the URL `gh pr create` prints. Expected: the two hashes equal
+`provenance_sha256` and `tsr_sha256` from item 1. A mismatch, or a merge that does not complete: stop, and
+never re-upload to R2 (the R2 copies are WORM-locked).
 
 #### Step 9: live PR `#14284` check on Soleur and merge (`Operator-authorizes:` H9)
 
@@ -1837,7 +1982,10 @@ bounded fields may appear in `#13199` comments:
 | `bytes` | integer byte length |
 | `etag` / `legacy_etag` / `soleur_etag` | 32 lowercase hex chars (optional `-N` multipart suffix on `legacy_etag`) |
 | `key_prefix` / `account_prefix` | 8 lowercase hex chars |
-| `count` / `probe_count` / `non_signer_count` / `rule_count` | non-negative integer |
+| `count` / `extra_count` / `probe_count` / `non_signer_count` / `rule_count` | non-negative integer |
+| `mode` | `strict-equal` or `frozen-subset` |
+| `signer_check` | `on` or `skipped` (production `verify` always prints `skipped`; the signer gate is `classify-signers` and `copy`) |
+| `activity_source` | `write-time-bound` (Step 7 `activity-lookup-failed-after-write` route only) |
 | `step1_sha256` / `provenance_sha256` / `step4_sha256` | 64 lowercase hex chars |
 | `boundary` / `worm` / `scope` | `before-boundary\|after-boundary\|unknown` / `ok` / `scope-ok` |
 
@@ -1870,11 +2018,11 @@ IFS= read -rsp 'CF_ADMIN_TOKEN_BOOTSTRAP: ' v; echo; if [[ "$v" =~ ^[A-Za-z0-9._
 
 ### P6 rollback (`P6-8`, CTO `P4-28`)
 
-**Precondition (CLO UIR-1):** Step 5 (H5) Lock Rule activation MUST NOT run until a legal-only PR has merged and
-is live at soleur.ai/legal/. That PR publishes only the aborted-migration override exception in PP §5.11,
-DPD §2.3(n) and GDPR §3.4 (canonical + mirror + `LEGAL_DOC_SHAS`; GDPR §6 excluded). Until then, Branches A2/B
-MUST NOT toggle the Soleur Lock Rule: leave the locked duplicate in place, finish the rest of the branch, and
-defer cleanup until publication.
+**Precondition (CLO UIR-1):** Step 0 **Gate 0** (legal-only exception PR, `#14330`, merged and live before H1)
+and its Step 5 re-check mean the Soleur Lock Rule only ever exists while the aborted-migration override
+exception is published. Before any Branch A2/B Lock Rule toggle, re-run Gate 0's three live `curl` lines. If
+any page prints `0` or `curl` fails (the exception was reverted, or a docs deploy rolled back), do NOT toggle:
+leave the locked duplicate in place, finish the rest of the branch, and defer cleanup until Gate 0 passes again.
 
 Never invoke `apps/cla-evidence/scripts/gdpr-override.sh` for rollback, never erase Soleur credentials before
 `delete-destination` completes, and never repoint back to legacy if `boundary-check` reports `after-boundary`
@@ -1920,8 +2068,10 @@ bucket or the forgotten tokens.
   empty Soleur bucket stays (`prevent_destroy`), and the retry reuses it.
 - How the root is planned afterwards: only from a PR `#14284` head checkout (or its successor branch) with the
   Step 2 / Step 5 launch. Never from `main` and never through `bootstrap.sh` until a retry merges: `main`'s
-  config still has `iam.tf` and the legacy account, so its plan would try to create two tokens and stop on
-  `prevent_destroy` for the bucket. No scheduled job plans this root (`scheduled-terraform-drift.yml` does not
+  config still has `iam.tf` and the legacy account, so its plan stops on `prevent_destroy` for the bucket.
+  Only after A2 or B (Step 5 forgot the token resources) would that plan also try to create the two `iam.tf`
+  tokens; after A they are still in state. A Branch B revert of PR `#14284` (below) puts `main` back on that
+  config: the same rule applies. No scheduled job plans this root (`scheduled-terraform-drift.yml` does not
   cover it).
 - The dead `iam.tf` tokens: after A or A2 they are still live on the legacy dashboard (H6 never ran). The owner
   may revoke them in the rollback dashboard session (zero consumers), otherwise the retry's Step 6.2 does.
@@ -1988,10 +2138,40 @@ Soleur -> enter Branch C.
 **Branch B finish.** ONLY if Soleur is still `before-boundary`: Lock Rule toggle disable -> run the Branch A
 `delete-destination` command (it needs the READ pair, see the precondition) -> Lock Rule toggle restore and
 verify -> open an append-only superseding PR removing Step 8's provenance files from
-`origin/cla-signatures` if already merged -> sweep failed `cla-evidence.yml` runs (Step 7 item 3, from
+`origin/cla-signatures` if already merged -> if PR `#14284` already merged, revert it (below) so the published
+legal text and registers no longer say the archive is on Soleur -> sweep failed `cla-evidence.yml` runs (Step 7 item 3, from
 `<T0_UTC>`) -> the owner revokes the `P6_CLA_SOLEUR_*` and `P6_CLA_LEGACY_READ_*` tokens
 (`Operator-reserved:`; the RESTORE pair is now the live legacy runtime pair and stays) -> delete
 `prd_r2_move_13199` and `doppler run clean --all` -> `gh workflow enable cla-evidence-timestamp.yml`.
+
+**Branch B revert of PR `#14284`** (`Operator-authorizes:`, its own go; only if the first line prints `MERGED`).
+Work in a separate worktree under `<out_dir>`:
+
+```bash
+gh pr view 14284 --json state,mergeCommit --jq '"\(.state) \(.mergeCommit.oid // "none")"'
+git fetch --no-tags origin main
+git worktree add -b revert-14284-p6-rollback <out_dir>/revert-wt origin/main
+git -C <out_dir>/revert-wt rev-list --parents -n 1 <merge_sha> | awk '{print NF - 1}'
+```
+
+`<merge_sha>` is the second field of the first line. The last line prints the parent count. On `1` (the Step 9
+squash merge), revert with `git -C <out_dir>/revert-wt revert --no-edit <merge_sha>`. On `2` (a true merge
+commit), use `git -C <out_dir>/revert-wt revert -m 1 --no-edit <merge_sha>`. On a conflict (a later PR changed the
+same files), keep the later text and drop only `#14284`'s delta. Never revert the legal-only exception from
+`#14330`: it stays published. Then re-pin and open the PR:
+
+```bash
+sha256sum <out_dir>/revert-wt/docs/legal/privacy-policy.md <out_dir>/revert-wt/docs/legal/data-protection-disclosure.md <out_dir>/revert-wt/docs/legal/gdpr-policy.md
+(cd <out_dir>/revert-wt && bash apps/web-platform/scripts/check-tc-document-sha.sh)
+git -C <out_dir>/revert-wt push -u origin revert-14284-p6-rollback
+gh pr create --base main --head revert-14284-p6-rollback --title "revert: PR #14284 (P6 rollback Branch B)" --body "Reverts #14284 after P6 rollback Branch B: the CLA evidence archive is back on the legacy account, so the PP/DPD/GDPR text, Eleventy mirrors, LEGAL_DOC_SHAS and registers that describe Soleur hosting are reverted in lockstep. The #14330 override exception stays. CLO review required before merge. Ref #13199."
+```
+
+Expected: each `LEGAL_DOC_SHAS` entry for the three documents equals its printed hash (fix the entry and amend
+the revert commit if a conflict changed a file), and the check exits 0. Route the revert PR through CLO before
+merge: a `soleur:legal:clo` review of the reverted text and registers, recorded as a dated addendum in
+`knowledge-base/legal/audits/2026-12-counsel-review-13199-p6.md`. After CLO sign-off and green checks, merge it
+with `gh pr merge <revert_pr> --squash`, then `git worktree remove <out_dir>/revert-wt`.
 
 - **Branch C (post-T0, `boundary-check --side soleur` == `after-boundary` or `unknown`):** **HALT and FIX
   FORWARD ONLY.** Never repoint `soleur/prd_cla` back to legacy and never disable Soleur's Lock Rule. Escalate
