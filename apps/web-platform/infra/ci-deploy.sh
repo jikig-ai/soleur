@@ -556,8 +556,18 @@ resolve_publish_ip() {
 # container to BOTH hosts. DORMANT at the single-host state: SOLEUR_DEPLOY_PEERS is
 # unset (the /hooks/deploy payload omits it until the release workflow renders the
 # peer list) or lists only this host → no-op → the deploy path is byte-identical to
-# pre-#5274. Loop-prevention: peers receive on /hooks/deploy-peer, which does NOT
+# pre-#5274. The non-self peer set is computed FIRST, so a self-only or blank list
+# returns 0 before the CA check or any secret read (#14081 PR 2a, CTO C12).
+# Loop-prevention: peers receive on /hooks/deploy-peer, which does NOT
 # pass SOLEUR_DEPLOY_PEERS, so a peer never re-fans (A→B never triggers B→A).
+# Transport (#14081 PR 2a, ADR-346): each peer is dialed at https://<peer>:9443 (the
+# peer's stunnel terminator) with --proto/--proto-redir =https, --tlsv1.3 and
+# --cacert <pinned webhook CA>, never http:// or :9000. The CA file
+# (SOLEUR_WEBHOOK_TLS_CA_FILE, default /etc/soleur/webhook-tls-ca.pem) must be a
+# readable regular file, not a symlink; it is checked once, BEFORE the secret is
+# read, so a run that cannot send never loads the HMAC key (returns 1 and logs
+# "webhook TLS CA unavailable"). A peer that is not accepted logs its HTTP code,
+# curl_rc and class=http|tls_error|unreachable.
 # Re-signs with the SHARED webhook_deploy_secret read from hooks.json (root:deploy
 # 0640; ci-deploy runs as the deploy user) — no new secret. Fire-and-forget like
 # /hooks/deploy: a 202 means the peer ACCEPTED the trigger; per-host deploy SUCCESS
@@ -568,8 +578,25 @@ fan_out_to_peers() {
   local peers_csv="${SOLEUR_DEPLOY_PEERS:-}"
   [[ -n "$peers_csv" ]] || return 0
 
-  local self_ips
+  local self_ips peer _peer_arr
+  local -a _targets=()
   self_ips=" $(ip -4 -o addr show 2>/dev/null | awk '{print $4}' | cut -d/ -f1 | tr '\n' ' ') "
+  IFS=',' read -ra _peer_arr <<< "$peers_csv"
+  for peer in "${_peer_arr[@]}"; do
+    peer="${peer//[[:space:]]/}"
+    [[ -n "$peer" ]] || continue
+    [[ "$self_ips" == *" $peer "* ]] && continue # never forward to self
+    _targets+=("$peer")
+  done
+  [[ "${#_targets[@]}" -gt 0 ]] || return 0 # self-only / blank list: no-op, as the header promises
+
+  # #14081 PR 2a: peers are dialed over TLS 1.3 against the pinned webhook CA. Checked once, before the
+  # secret is read, so a run that cannot send never loads the HMAC key.
+  local ca_file="${SOLEUR_WEBHOOK_TLS_CA_FILE:-/etc/soleur/webhook-tls-ca.pem}"
+  if [[ ! -f "$ca_file" || ! -r "$ca_file" || -L "$ca_file" ]]; then
+    logger -t "$LOG_TAG" "FANOUT: webhook TLS CA unavailable ($ca_file) — cannot forward to peers"
+    return 1
+  fi
 
   local hooks_file="${SOLEUR_HOOKS_JSON:-/etc/webhook/hooks.json}"
   local secret
@@ -596,27 +623,36 @@ fan_out_to_peers() {
     return 1
   fi
 
-  local rc=0 peer code _peer_arr
-  IFS=',' read -ra _peer_arr <<< "$peers_csv"
-  for peer in "${_peer_arr[@]}"; do
-    peer="${peer//[[:space:]]/}"
-    [[ -n "$peer" ]] || continue
-    [[ "$self_ips" == *" $peer "* ]] && continue # never forward to self
+  local rc=0 code crc cls
+  for peer in "${_targets[@]}"; do
     # The HMAC SIGNATURE header goes in on curl's stdin config channel, never its argv
     # (/proc/<pid>/cmdline and `ps` are readable by every local user; lint Rule E, #9597).
-    # The shared secret is likewise environment-only (see the signer above).
+    # The shared secret is likewise environment-only (see the signer above). The HTTP code and
+    # curl's rc are captured apart (CTO C14): a status line is the peer's verdict even if curl then failed.
+    crc=0
     code=$(curl --disable --noproxy '*' -s -o /dev/null -w '%{http_code}' --max-time 30 \
-      -X POST "http://${peer}:9000/hooks/deploy-peer" \
+      --proto '=https' --proto-redir '=https' --tlsv1.3 --cacert "$ca_file" \
+      -X POST "https://${peer}:9443/hooks/deploy-peer" \
       -H "Content-Type: application/json" \
       --config - \
       --data-binary "$payload" \
-      < <(printf 'header = "X-Signature-256: sha256=%s"\n' "$sig") 2>/dev/null || echo "000")
+      < <(printf 'header = "X-Signature-256: sha256=%s"\n' "$sig") 2>/dev/null) || crc=$?
+    [[ "$code" =~ ^[0-9]{3}$ ]] || code="000"
     if [[ "$code" == "202" ]]; then
-      logger -t "$LOG_TAG" "FANOUT: peer $peer accepted deploy (HTTP $code)"
-    else
-      logger -t "$LOG_TAG" "FANOUT: peer $peer NOT accepted (HTTP $code) — deploy-status will surface per-host state"
-      rc=1
+      # The status line is the peer's verdict: a 202 is accepted even if curl then failed (rc 28/56).
+      logger -t "$LOG_TAG" "FANOUT: peer $peer accepted deploy (HTTP $code) via=https:9443"
+      continue
     fi
+    if [[ "$code" != "000" ]]; then
+      cls=http
+    else
+      case "$crc" in
+        35|51|58|59|60|66|77|83|90|91) cls=tls_error ;;
+        *) cls=unreachable ;;
+      esac
+    fi
+    logger -t "$LOG_TAG" "FANOUT: peer $peer NOT accepted (HTTP $code curl_rc=$crc class=$cls) — deploy-status will surface per-host state"
+    rc=1
   done
   return "$rc"
 }
@@ -5773,7 +5809,7 @@ if [[ "$ACTION" == "restart" ]]; then
       # MEASURED-BY: fan_out_to_peers' non-zero return on the line above (same contract
       # as the quiesce/enable arms: spawn-acceptance is measured here, the peer's own
       # verdict is not).
-      logger -t "$LOG_TAG" "FAILED: restart vector — a peer fan-out was NOT accepted (unreachable/rejected)"
+      logger -t "$LOG_TAG" "FAILED: restart vector — a peer fan-out was NOT accepted (unreachable, TLS/CA or HMAC-rejected — see FANOUT: peer lines for class=)"
       final_write_state 1 "vector_peer_fanout_unaccepted"
       exit 1
     fi
@@ -5960,7 +5996,7 @@ if [[ "$ACTION" == "quiesce" ]]; then
     # MEASURED-BY: fan_out_to_peers' non-zero return on the line above. Per DI-C3 the peer's
     # own verdict is unreadable here, so the appendix states the disjunction the return code
     # actually supports rather than picking one of its two arms.
-    logger -t "$LOG_TAG" "FAILED: quiesce — a peer fan-out was NOT accepted (unreachable/rejected)"
+    logger -t "$LOG_TAG" "FAILED: quiesce — a peer fan-out was NOT accepted (unreachable, TLS/CA or HMAC-rejected — see FANOUT: peer lines for class=)"
     final_write_state 1 "quiesced_peer_fanout_unaccepted"
     exit 1
   fi
@@ -6031,7 +6067,7 @@ if [[ "$ACTION" == "enable" ]]; then
   if ! fan_out_to_peers; then
     # MEASURED-BY: fan_out_to_peers' non-zero return on the line above (same contract as the
     # quiesce arm: spawn-acceptance is measured here, the peer's own verdict is not).
-    logger -t "$LOG_TAG" "FAILED: enable — a peer fan-out was NOT accepted (unreachable/rejected)"
+    logger -t "$LOG_TAG" "FAILED: enable — a peer fan-out was NOT accepted (unreachable, TLS/CA or HMAC-rejected — see FANOUT: peer lines for class=)"
     final_write_state 1 "enabled_peer_fanout_unaccepted"
     exit 1
   fi

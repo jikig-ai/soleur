@@ -1349,10 +1349,14 @@ for _m in "${_WCAM[@]}"; do
   else fail "T3n-B mutation $_mn ($_md) did not land, broke the good row, or left the expiring-leaf row green"; fi
 done
 
-# Guard 2 (#13782 PR 2 D5): webhook_tls_probe_silent, the ADR-218 inverted missing-host scalar over web-1's anchored
-# SOLEUR_WEBHOOK_TLS_HEALTH rows. g2.py parses betterstack-logs-alerts.tf comment-stripped, quantifies EVERY logtail
-# block whose name starts with webhook_tls_probe_silent, resolves the SQL through its local, evaluates its WHERE conjuncts
-# on synthesized rows (a refusal-only window, a web-2-only window, a dark window), and checks the Leg-1 -target lines.
+# Guard 2 (#13782 PR 2 D5; N-host since #14081 PR 2a, CTO F5 as amended by C3): webhook_tls_probe_silent, the ADR-218
+# inverted missing-host scalar over EVERY roster web host's anchored SOLEUR_WEBHOOK_TLS_HEALTH rows. g2.py parses
+# betterstack-logs-alerts.tf comment-stripped, quantifies EVERY logtail block whose name starts with
+# webhook_tls_probe_silent and resolves the SQL through its local. Per block it asserts the roster literal
+# toInt64(${length(var.web_hosts)}) in the scalar (no N resolver: Terraform resolves the interpolation, the literal pins
+# that it is used), refuses any host_name equality conjunct, evaluates the WHERE conjuncts on synthesized rows at N=2
+# ({web-1, web-2} 0, {web-1} 1, {web-2} 1, {} 2, refusal-only 2, a doppler row quoting the marker does not count), and
+# checks the Leg-1 -target lines.
 # The SYSLOG_IDENTIFIER and the health-line marker are READ from soleur-webhook-tls.sh (its LOG_TAG assignment and the one
 # priority-less `logger -t "$LOG_TAG"` line), never copied from the query, so a renamed tag or marker reds here.
 ALERTS="$DIR/betterstack-logs-alerts.tf"
@@ -1400,10 +1404,17 @@ ex = blocks('logtail_exploration'); al = blocks('logtail_exploration_alert')
 assert 'webhook_tls_probe_silent' in ex and 'webhook_tls_probe_silent' in al, f"floor: expected the exploration and the alert named webhook_tls_probe_silent (found {sorted(ex)} / {sorted(al)})"
 def attr(body, k):
     m = re.search(r'^\s*%s\s*=\s*(.+?)\s*$' % k, body, re.M); return m.group(1) if m else None
-rows_health = [{'SYSLOG_IDENTIFIER': TAG, 'host_name': 'soleur-web-platform', 'message': H + 'unit=active tls13_ok=1'}]
-rows_refused = [{'SYSLOG_IDENTIFIER': TAG, 'host_name': 'soleur-web-platform', 'message': 'SOLEUR_WEBHOOK_TLS_REFUSED reason=tls13_fail'}]
-rows_web2 = [{'SYSLOG_IDENTIFIER': TAG, 'host_name': 'soleur-web-2', 'message': H + 'unit=active'}]
-rows_doppler = [{'SYSLOG_IDENTIFIER': 'doppler', 'host_name': 'soleur-web-platform', 'message': 'quoting ' + H}]
+# The roster literal, kept out of f-strings ({...} there is a Python expression).
+NLIT = 'toInt64(${length(var.web_hosts)})'
+SCALAR = "greatest(" + NLIT + "-toInt64(count(DISTINCTJSONExtractString(raw,'host_name'))),0)ASvalue"
+N = 2  # the model roster: web-1 and web-2
+W1, W2 = 'soleur-web-platform', 'soleur-web-2'
+h1 = {'SYSLOG_IDENTIFIER': TAG, 'host_name': W1, 'message': H + 'unit=active tls13_ok=1'}
+h2 = {'SYSLOG_IDENTIFIER': TAG, 'host_name': W2, 'message': H + 'unit=active tls13_ok=1'}
+ref1 = {'SYSLOG_IDENTIFIER': TAG, 'host_name': W1, 'message': 'SOLEUR_WEBHOOK_TLS_REFUSED reason=tls13_fail'}
+ref2 = {'SYSLOG_IDENTIFIER': TAG, 'host_name': W2, 'message': 'SOLEUR_WEBHOOK_TLS_REFUSED reason=tls13_fail'}
+# A doppler line on web-2 whose message starts with the marker: only the SYSLOG_IDENTIFIER conjunct keeps it out.
+dop2 = {'SYSLOG_IDENTIFIER': 'doppler', 'host_name': W2, 'message': H + 'quoted by doppler'}
 for name, body in ex.items():
     q = attr(body, 'sql_query') or ''
     lm = re.search(r'local\.([a-z0-9_]+)', q)
@@ -1412,9 +1423,11 @@ for name, body in ex.items():
     assert sql.strip(), f"{name}: SQL non-empty (extractor precondition)"
     flat = re.sub(r'\s+', ' ', sql)
     nows = re.sub(r'\s+', '', sql)
-    assert "greatest(toInt64(1)-toInt64(count(DISTINCTJSONExtractString(raw,'host_name'))),0)ASvalue" in nows, f"{name}: scalar must be greatest(toInt64(1) - toInt64(count(DISTINCT host_name)), 0) AS value"
+    assert NLIT in flat.split('FROM', 1)[0], name + ": the scalar must subtract from the roster literal " + NLIT + " (a pinned constant such as toInt64(1) or toInt64(2) is refused)"
+    assert SCALAR in nows, name + ": scalar must be greatest(" + NLIT + " - toInt64(count(DISTINCT host_name)), 0) AS value"
     assert 'FROM {{source}}' in flat and 'dt BETWEEN {{start_time}} AND {{end_time}}' in flat, f"{name}: source/window clause"
     where = flat.split('WHERE', 1)[1]
+    assert not re.search(r"JSONExtractString\(\s*raw\s*,\s*'host_name'\s*\)\s*=\s*'", where), f"{name}: no host_name equality conjunct: the roster is every web host, not web-1"
     conj = [c.strip() for c in re.split(r'\bAND\b', where.replace('BETWEEN {{start_time}} AND {{end_time}}', 'BETWEEN_WINDOW'))]
     preds = []; lits = set()
     for c in conj:
@@ -1429,13 +1442,15 @@ for name, body in ex.items():
     assert ('startsWith', 'message', H) in lits, f"{name}: the message anchor must be soleur-webhook-tls.sh's health marker {H!r}"
     def value(rows):
         hosts = {r['host_name'] for r in rows if all(p(r) for p in preds)}
-        return max(1 - len(hosts), 0)
-    assert value(rows_health) == 0, f"{name}: a healthy window must read 0"
-    assert value(rows_refused) == 1, f"{name}: a refusal-only window must read 1 (the startsWith anchor)"
-    assert value(rows_web2) == 1, f"{name}: a web-2-only window must read 1 (the host_name pin)"
-    assert value(rows_doppler + rows_refused) == 1, f"{name}: doppler rows quoting the marker must not count (SYSLOG_IDENTIFIER field-isolated)"
-    assert value([]) == 1, f"{name}: a dark window must read 1"
-    assert value(rows_health + rows_health) == 0, f"{name}: repeated rows from one host stay 0 (no unsigned wrap)"
+        return max(N - len(hosts), 0)
+    assert value([h1, h2]) == 0, f"{name}: a healthy two-host window must read 0"
+    assert value([h1]) == 1, f"{name}: a web-1-only window must read 1"
+    assert value([h2]) == 1, f"{name}: a web-2-only window must read 1"
+    assert value([]) == 2, f"{name}: a dark window must read 2 (the whole roster)"
+    assert value([ref1, ref2]) == 2, f"{name}: a refusal-only window must read 2 (the startsWith anchor)"
+    assert value([h1, dop2]) == 1, f"{name}: a doppler row quoting the marker must not count for web-2 (SYSLOG_IDENTIFIER field-isolated)"
+    assert value([h1, h1]) == 1, f"{name}: repeated rows from one host count once (count DISTINCT host_name)"
+    assert value([h1, h1, h2, h2]) == 0, f"{name}: repeated rows from both hosts stay 0"
 for name, body in al.items():
     want = {'operator': '"higher_than"', 'value': '0', 'query_period': '900', 'check_period': '300', 'on_missing_data': '"treat_as_zero"', 'alert_type': '"threshold"', 'paused': 'false'}
     for k, v in want.items():
@@ -1462,13 +1477,19 @@ cases=$((cases + 1))
 if _g2 "$ALERTS"; then pass
 else fail "T4a (Guard 2): webhook_tls_probe_silent shape check failed: $(python3 "$TMP/g2.py" "$ALERTS" "$APPLYWF" "$SCRIPT" 2>&1 | tail -1)"; fi
 _ALB='resource "logtail_exploration_alert" "webhook_tls_probe_silent" {'
+# The probe_silent SQL rows edit only text after the local's own definition, so egress_gw_probe_silent_sql (which
+# carries the same scalar) is never the one mutated. \x27 is a single quote inside the Python edit.
 declare -a _G2M=(
   'm1a|tf|operator lower_than|i = s.index('"'$_ALB'"'); s = s[:i] + s[i:].replace("operator            = \"higher_than\"", "operator            = \"lower_than\"", 1)'
   'm1b|tf|on_missing_data trigger|i = s.index('"'$_ALB'"'); s = s[:i] + s[i:].replace("on_missing_data     = \"treat_as_zero\"", "on_missing_data     = \"trigger\"", 1)'
-  'm2a|tf|host_name conjunct dropped|s = s.replace("      AND JSONExtractString(raw, '"'"'host_name'"'"') = '"'"'soleur-web-platform'"'"'\n      AND startsWith(JSONExtractString(raw, '"'"'message'"'"'), '"'"'SOLEUR_WEBHOOK_TLS_HEALTH '"'"')", "      AND startsWith(JSONExtractString(raw, '"'"'message'"'"'), '"'"'SOLEUR_WEBHOOK_TLS_HEALTH '"'"')", 1)'
-  'm2b|tf|startsWith anchor dropped|s = s.replace("\n      AND startsWith(JSONExtractString(raw, '"'"'message'"'"'), '"'"'SOLEUR_WEBHOOK_TLS_HEALTH '"'"')", "", 1)'
-  'm3a|tf|greatest(..., 0) floor removed|s = s.replace("greatest(toInt64(1) - toInt64(count(DISTINCT JSONExtractString(raw, '"'"'host_name'"'"'))), 0) AS value\n    FROM {{source}}\n    WHERE dt BETWEEN {{start_time}} AND {{end_time}}\n      AND JSONExtractString(raw, '"'"'SYSLOG_IDENTIFIER'"'"') = '"'"'webhook-tls-health'"'"'", "1 - count(DISTINCT JSONExtractString(raw, '"'"'host_name'"'"')) AS value\n    FROM {{source}}\n    WHERE dt BETWEEN {{start_time}} AND {{end_time}}\n      AND JSONExtractString(raw, '"'"'SYSLOG_IDENTIFIER'"'"') = '"'"'webhook-tls-health'"'"'", 1)'
-  'm3b|tf|toInt64 casts removed|s = s.replace("greatest(toInt64(1) - toInt64(count(DISTINCT JSONExtractString(raw, '"'"'host_name'"'"'))), 0) AS value\n    FROM {{source}}\n    WHERE dt BETWEEN {{start_time}} AND {{end_time}}\n      AND JSONExtractString(raw, '"'"'SYSLOG_IDENTIFIER'"'"') = '"'"'webhook-tls-health'"'"'", "greatest(1 - count(DISTINCT JSONExtractString(raw, '"'"'host_name'"'"')), 0) AS value\n    FROM {{source}}\n    WHERE dt BETWEEN {{start_time}} AND {{end_time}}\n      AND JSONExtractString(raw, '"'"'SYSLOG_IDENTIFIER'"'"') = '"'"'webhook-tls-health'"'"'", 1)'
+  'm1c|tf|the roster literal re-pinned to toInt64(1)|i = s.index("webhook_tls_probe_silent_sql = "); s = s[:i] + s[i:].replace("toInt64(${length(var.web_hosts)})", "toInt64(1)", 1)'
+  'm1d|tf|the roster literal hard-coded to toInt64(2)|i = s.index("webhook_tls_probe_silent_sql = "); s = s[:i] + s[i:].replace("toInt64(${length(var.web_hosts)})", "toInt64(2)", 1)'
+  'm2a|tf|the web-1 host_name conjunct re-added|i = s.index("webhook_tls_probe_silent_sql = "); s = s[:i] + s[i:].replace("\n      AND startsWith(JSONExtractString(raw, \x27message\x27)", "\n      AND JSONExtractString(raw, \x27host_name\x27) = \x27soleur-web-platform\x27\n      AND startsWith(JSONExtractString(raw, \x27message\x27)", 1)'
+  'm2b|tf|startsWith anchor dropped|i = s.index("webhook_tls_probe_silent_sql = "); s = s[:i] + s[i:].replace("\n      AND startsWith(JSONExtractString(raw, \x27message\x27), \x27SOLEUR_WEBHOOK_TLS_HEALTH \x27)", "", 1)'
+  'm2c|tf|the SYSLOG_IDENTIFIER conjunct dropped|i = s.index("webhook_tls_probe_silent_sql = "); s = s[:i] + s[i:].replace("\n      AND JSONExtractString(raw, \x27SYSLOG_IDENTIFIER\x27) = \x27webhook-tls-health\x27", "", 1)'
+  'm3a|tf|greatest(..., 0) floor removed|i = s.index("webhook_tls_probe_silent_sql = "); s = s[:i] + s[i:].replace("greatest(toInt64(${length(var.web_hosts)}) - toInt64(count(DISTINCT JSONExtractString(raw, \x27host_name\x27))), 0) AS value", "toInt64(${length(var.web_hosts)}) - toInt64(count(DISTINCT JSONExtractString(raw, \x27host_name\x27))) AS value", 1)'
+  'm3b|tf|toInt64 casts removed|i = s.index("webhook_tls_probe_silent_sql = "); s = s[:i] + s[i:].replace("greatest(toInt64(${length(var.web_hosts)}) - toInt64(count(DISTINCT JSONExtractString(raw, \x27host_name\x27))), 0) AS value", "greatest(${length(var.web_hosts)} - count(DISTINCT JSONExtractString(raw, \x27host_name\x27)), 0) AS value", 1)'
+  'ha|tf|harness (a): the roster literal kept, count(DISTINCT dropped|i = s.index("webhook_tls_probe_silent_sql = "); s = s[:i] + s[i:].replace("greatest(toInt64(${length(var.web_hosts)}) - toInt64(count(DISTINCT JSONExtractString(raw, \x27host_name\x27))), 0) AS value", "greatest(toInt64(${length(var.web_hosts)}) - toInt64(count(JSONExtractString(raw, \x27host_name\x27))), 0) AS value", 1)'
   'm4|wf|the alert -target line deleted|import re; s = re.sub(r"\n[ \t]*-target=logtail_exploration_alert\.webhook_tls_probe_silent[^\n]*", "", s, count=1)'
   'm5|tf|zero blocks (both renamed)|s = s.replace("\"logtail_exploration\" \"webhook_tls_probe_silent\"", "\"logtail_exploration\" \"webhook_tls_probe_quiet\"", 1).replace("\"logtail_exploration_alert\" \"webhook_tls_probe_silent\"", "\"logtail_exploration_alert\" \"webhook_tls_probe_quiet\"", 1)'
   'mh2|tf|the SQL local emptied (suite precondition)|import re; s = re.sub(r"(webhook_tls_probe_silent_sql = <{2}-SQL\n).*?(\n\s*SQL\n)", r"\1\2", s, count=1, flags=re.S)'
@@ -1538,6 +1559,57 @@ assert len(ent) == 1, f"T3e's logger log must hold exactly one -t <tag> SOLEUR_W
 assert ent[0][0] == TAG and ent[0][1] + ' ' == H, f"emitted tag/marker {ent[0]!r} != markers() {(TAG, H)!r}"
 PY
 else fail "T4 Guard 2 run-time binding: T3e's emitted -t tag and health marker must equal markers() (log: $(head -c 300 "$TMP/t3e-logger.log" 2>/dev/null))"; fi
+
+# T4c (#14081 PR 2a Edit 6, CTO C6): tls_self_signed_cert.webhook_tls's lifecycle carries a postcondition whose
+# condition reads var.web_hosts and contains(self.ip_addresses, ...), next to ignore_changes = [ip_addresses]. The
+# ignore_changes hides SAN drift; the postcondition refuses, at plan time, a roster private_ip missing from the stored
+# cert (a scratch terraform_data and tls_self_signed_cert repro measured it evaluated on a no-op plan, with self = the
+# prior state; see mutation-evidence-ws-d.md). Comment-stripped, so a commented-out postcondition reds.
+cat >"$TMP/g2p.py" <<'PY'
+import re, sys
+tf = open(sys.argv[1]).read()
+src = '\n'.join(re.sub(r'^\s*#.*$', '', l) for l in tf.split('\n'))
+def body(text, start):
+    i = text.index('{', start) + 1; j = i; d = 1
+    while d and j < len(text):
+        d += {'{': 1, '}': -1}.get(text[j], 0); j += 1
+    return text[i:j - 1]
+m = re.search(r'^resource "tls_self_signed_cert" "webhook_tls" \{', src, re.M)
+assert m, "tls_self_signed_cert.webhook_tls not found"
+lms = list(re.finditer(r'^\s*lifecycle\s*\{', body(src, m.start()), re.M))
+assert len(lms) == 1, f"expected one lifecycle block in the cert, got {len(lms)}"
+lc = body(body(src, m.start()), lms[0].start())
+assert re.search(r'^\s*ignore_changes\s*=\s*\[\s*ip_addresses\s*\]', lc, re.M), "the cert lifecycle must keep ignore_changes = [ip_addresses]"
+pcs = [body(lc, p.start()) for p in re.finditer(r'^\s*postcondition\s*\{', lc, re.M)]
+assert pcs, "the cert lifecycle must carry a postcondition (ignore_changes = [ip_addresses] hides SAN drift)"
+def ok(p):
+    c = re.search(r'^\s*condition\s*=\s*(.+)$', p, re.M)
+    return bool(c) and 'var.web_hosts' in c.group(1) and re.search(r'contains\(\s*self\.ip_addresses\s*,', c.group(1)) and re.search(r'^\s*error_message\s*=\s*"', p, re.M)
+assert any(ok(p) for p in pcs), "a postcondition condition must read var.web_hosts and contains(self.ip_addresses, ...), with an error_message"
+PY
+_g2p() { python3 "$TMP/g2p.py" "$1" >/dev/null 2>&1; }
+cases=$((cases + 1))
+if _g2p "$TF"; then pass
+else fail "T4c (Edit 6): the webhook_tls cert SAN postcondition check failed: $(python3 "$TMP/g2p.py" "$TF" 2>&1 | tail -1)"; fi
+_pcmut() { # <name> <python edit of s> -> $TMP/pc-<name>.tf; the mutant must differ from webhook-tls.tf
+  python3 - "$TF" "$TMP/pc-$1.tf" "$2" <<'PY'
+import re, sys
+s = open(sys.argv[1]).read(); old = s
+exec(sys.argv[3])
+assert s != old, "mutation did not land"
+open(sys.argv[2], "w").write(s)
+PY
+}
+declare -a _PCM=(
+  'pcd|the postcondition deleted|s = re.sub(r"\n    postcondition \{\n.*?\n    \}\n", "\n", s, count=1, flags=re.S)'
+  'pcc|the postcondition commented out|m = re.search(r"\n    postcondition \{\n.*?\n    \}\n", s, re.S); s = s[:m.start()] + "\n" + "\n".join("    # " + l.strip() for l in m.group(0).strip("\n").split("\n")) + "\n" + s[m.end():]'
+)
+for _m in "${_PCM[@]}"; do
+  IFS='|' read -r _mn _md _me <<<"$_m"
+  cases=$((cases + 1))
+  if _pcmut "$_mn" "$_me" 2>/dev/null && ! _g2p "$TMP/pc-$_mn.tf"; then pass
+  else fail "T4c mutation $_mn ($_md) did not land or was not caught"; fi
+done
 
 # Guard 2b (#14073 review round Q1, CTO ruling R3): webhook_tls_peer_absent, the standing check that pages when NO tunnel
 # connector holder other than the terminator host reaches the :9443 terminator (value toInt64((t1 + ... + tN) = N)).
@@ -2548,8 +2620,11 @@ else fail "T3o: shim refusals recorded: $(cat "$SBX/shim-refusals.log")"; fi
 # #14081 PR 1: +36 (176): +6 structural mutations (M3d, M3e, M4g..M4j), +5 fetch/notBefore rows (T3a2, T3c2, T3d2..T3d4),
 # +4 GATES `|| true` rows (or7..or10), +3 T3n-B future.pem + sibling mutants (nbif, nbmv), +15 activator sandbox rows
 # (T3p0..T3p11 incl. T3p3b/T3p3c/T3p4b), +1 SOLEUR_PRIVATE_IP guard row (T3q), +2 Leg-2 -target rows (T3r + mutation).
+# #14081 PR 2a: +7 (183): Guard 2 N-host rewrite +4 _G2M rows (m1c roster literal re-pinned to toInt64(1), m1d
+# hard-coded toInt64(2), m2c SYSLOG_IDENTIFIER conjunct dropped, ha count(DISTINCT dropped with the literal kept, 180),
+# then T4c, the cert SAN postcondition row (181), and its 2 mutants (pcd deleted, pcc commented out, 183).
 # Keep the FLOOR line free of a semicolon (guard-vacuity-floor).
-FLOOR=176
+FLOOR=183
 if [[ "$cases" -lt "$FLOOR" ]]; then
   printf '[FATAL] webhook-tls.test.sh anti-vacuity floor: only %d cases ran (floor %d)\n' "$cases" "$FLOOR" >&2
   exit 1

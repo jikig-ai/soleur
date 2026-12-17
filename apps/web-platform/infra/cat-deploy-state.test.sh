@@ -61,10 +61,15 @@ MOCK
 }
 
 # --- curl mock factory for the #8743 peers_json coverage ---------------------
-# peers_json GETs http://<peer>:9000/hooks/deploy-status HMAC-signed over the
-# empty GET body, the signature riding curl's stdin `--config` channel. This
-# mock answers per-peer fixtures: MOCK_PEER_DIR/<ip>.status is the HTTP code
-# (`000` models a connect failure — curl exits non-zero), <ip>.body the body.
+# peers_json GETs https://<peer>:9443/hooks/deploy-status (#14081 PR 2a: TLS 1.3
+# verified against the pinned CA) HMAC-signed over the empty GET body, the
+# signature riding curl's stdin `--config` channel. This mock answers per-peer
+# fixtures: MOCK_PEER_DIR/<ip>.status is the HTTP code (`000` models a failed
+# connect or handshake — curl exits non-zero), <ip>.body the body, and <ip>.rc
+# the curl exit code for BOTH paths (default 7 on `000`, 0 otherwise), so a
+# tls_error rc and a 200-with-rc-63 transfer are modelled. The peer is keyed off
+# the https:// URL only (scheme stripped, then everything from the first `:`):
+# a plaintext http:// dial finds no fixture and answers the default 200 `{}`.
 # Emulates `-w '\n%{http_code}'` by printing body, newline, code. Records argv
 # and the stdin config block to MOCK_PEER_CURL_LOG so the signature channel and
 # the --max-time bound are observable. Drains stdin ONLY when `--config -` is in
@@ -74,11 +79,11 @@ create_peer_curl_mock() {
 #!/usr/bin/env bash
 url=""; drain=0; prev=""
 for a in "$@"; do
-  case "$a" in http://*) url="$a" ;; esac
+  case "$a" in https://*) url="$a" ;; esac
   [[ "$prev" == "--config" && "$a" == "-" ]] && drain=1
   prev="$a"
 done
-ip="${url#http://}"; ip="${ip%%:*}"
+ip="${url#https://}"; ip="${ip%%:*}"
 if [[ "$drain" == "1" ]]; then
   cfg="$(cat 2>/dev/null || true)"
   [[ -n "${MOCK_PEER_CURL_LOG:-}" ]] && printf 'CFG %s\n' "$cfg" >> "$MOCK_PEER_CURL_LOG"
@@ -87,9 +92,11 @@ fi
 code="200"; body='{}'
 if [[ -n "${MOCK_PEER_DIR:-}" && -f "${MOCK_PEER_DIR}/${ip}.status" ]]; then code="$(cat "${MOCK_PEER_DIR}/${ip}.status")"; fi
 if [[ -n "${MOCK_PEER_DIR:-}" && -f "${MOCK_PEER_DIR}/${ip}.body" ]]; then body="$(cat "${MOCK_PEER_DIR}/${ip}.body")"; fi
-if [[ "$code" == "000" ]]; then printf '\n000'; exit 7; fi
+rc=""
+if [[ -n "${MOCK_PEER_DIR:-}" && -f "${MOCK_PEER_DIR}/${ip}.rc" ]]; then rc="$(cat "${MOCK_PEER_DIR}/${ip}.rc")"; fi
+if [[ "$code" == "000" ]]; then printf '\n000'; exit "${rc:-7}"; fi
 printf '%s\n%s' "$body" "$code"
-exit 0
+exit "${rc:-0}"
 MOCK
   chmod +x "$1/curl"
 }
@@ -932,10 +939,18 @@ rm -rf "$ISV_DIR"
 # peer's /hooks/deploy-status over the private net, HMAC-signed over the empty
 # GET body with the shared webhook_deploy_secret read from hooks.json. The slot
 # embeds the peer's WHOLE status JSON; errors are discriminating
-# (unreachable | http_<code> | not_json | unsigned) and NEVER fail the hook —
-# the release workflow's `Verify peer deploy completion` owns the verdict.
+# (unreachable | tls_error | ca_missing | http_<code> | not_json | unsigned |
+# bad_peer, plus `curl_rc` on every slot a failed curl produced) and NEVER fail
+# the hook — the release workflow's `Verify peer deploy completion` owns the verdict.
 PEER_MOCK=$(mktemp -d)
 create_peer_curl_mock "$PEER_MOCK"
+# #14081 PR 2a: the pinned-CA seam. Exported HERE so every peers run below passes
+# the CA precheck (including the decoy-secret row). The CA-absent and symlink
+# rows point it at a bad path instead of unsetting it: unset falls back to the
+# real /etc/soleur/ path, which a developer machine may or may not have.
+CA_FIXTURE="$TMP/webhook-tls-ca.pem"
+printf '%s\n' '-----BEGIN CERTIFICATE-----' 'U1lOVEhFU0laRUQtVEVTVC1GSVhUVVJFLU5PVC1BLVJFQUwtQ0E=' '-----END CERTIFICATE-----' > "$CA_FIXTURE"
+export SOLEUR_WEBHOOK_TLS_CA_FILE="$CA_FIXTURE"
 PEER_DIR=$(mktemp -d)
 jq -n '[{id:"deploy-status","trigger-rule":{match:{type:"payload-hmac-sha256",secret:"fixture-peer-secret",parameter:{source:"header",name:"X-Signature-256"}}}}]' \
   > "$PEER_DIR/hooks.json"
@@ -970,8 +985,8 @@ assert "peers: peer-ok slot carries ci_deploy_sha256 (parity read)" \
   "[[ \$(printf '%s' '$PEERS_OUT' | jq -r '.peers[\"10.9.9.1\"].ci_deploy_sha256') == 'deadbeef01' ]]"
 assert "peers: a FAILING peer's verdict lands verbatim (plugin_seed_copy_failed)" \
   "[[ \$(printf '%s' '$PEERS_OUT' | jq -r '.peers[\"10.9.9.2\"].exit_code') == '1' && \$(printf '%s' '$PEERS_OUT' | jq -r '.peers[\"10.9.9.2\"].reason') == 'plugin_seed_copy_failed' ]]"
-assert "peers: connect failure → error=unreachable" \
-  "[[ \$(printf '%s' '$PEERS_OUT' | jq -r '.peers[\"10.9.9.3\"].error') == 'unreachable' ]]"
+assert "peers: connect failure (000, rc 7) → error=unreachable with curl_rc 7" \
+  "[[ \$(printf '%s' '$PEERS_OUT' | jq -c '.peers[\"10.9.9.3\"]') == '{\"error\":\"unreachable\",\"curl_rc\":7}' ]]"
 assert "peers: non-200 HTTP → error=http_<code>" \
   "[[ \$(printf '%s' '$PEERS_OUT' | jq -r '.peers[\"10.9.9.4\"].error') == 'http_403' ]]"
 assert "peers: 200 with a non-JSON body → error=not_json" \
@@ -991,6 +1006,28 @@ assert "peers: every peer fetch is bounded (--max-time 3) and stdin-config signe
    && [[ \$(grep -c 'X-Signature-256: sha256=$WANT_SIG' '$PEER_DIR/curl.log') == '5' ]]"
 assert "peers: the HMAC signature never rides curl's argv" \
   "! grep -c 'sha256=$WANT_SIG' <(grep '^ARGV ' '$PEER_DIR/curl.log') >/dev/null"
+
+# #14081 PR 2a Guard 1: every peer dial is verified TLS 1.3 on :9443. Asserted on
+# the EXECUTED argv the mock recorded (one https://<ip>:9443 URL per fan-out
+# peer), not on source text. Non-anchored greps for the same -w wrap reason.
+assert "peers: every ARGV record dials https://<ip>:9443/hooks/deploy-status (one per peer)" \
+  "( for _ip in 10.9.9.1 10.9.9.2 10.9.9.3 10.9.9.4 10.9.9.5; do \
+     [[ \$(grep -cF \"https://\$_ip:9443/hooks/deploy-status\" '$PEER_DIR/curl.log') == '1' ]] || exit 1; \
+   done )"
+assert "peers: every ARGV record carries --proto =https --proto-redir =https --tlsv1.3 --cacert <fixture>" \
+  "[[ \$(grep -c -- '--proto =https ' '$PEER_DIR/curl.log') == '5' ]] \
+   && [[ \$(grep -c -- '--proto-redir =https ' '$PEER_DIR/curl.log') == '5' ]] \
+   && [[ \$(grep -c -- '--tlsv1.3 ' '$PEER_DIR/curl.log') == '5' ]] \
+   && [[ \$(grep -cF -- '--cacert $CA_FIXTURE ' '$PEER_DIR/curl.log') == '5' ]]"
+assert "peers: no ARGV record carries http://, :9000, -k or --insecure" \
+  "! grep -qF 'http://' '$PEER_DIR/curl.log' && ! grep -qF ':9000' '$PEER_DIR/curl.log' \
+   && ! grep -qE -- '(^| )(-k|--insecure)( |\$)' '$PEER_DIR/curl.log'"
+# Census (as ci-deploy test-06 (h)): exactly one peer-status dial site on
+# non-comment lines, and no plaintext :9000 hook URL anywhere outside a comment —
+# a second dial site added beside the _peer_fetch chokepoint goes red here.
+assert "peers: census — exactly one https://\${p}:9443 deploy-status dial site, no :9000/hooks on non-comment lines" \
+  "[[ \$(grep -cE '^[^#]*\"https://\\\$\\{p\\}:9443/hooks/deploy-status\"' '$TARGET') == '1' ]] \
+   && ! grep -nE '^[^#]*:9000/hooks' '$TARGET' >/dev/null"
 
 # Decoy-secret scoping: the secret must come from the deploy-status hook's own
 # trigger-rule — a reader scoped to deploy-peer (fan_out_to_peers' id) would
@@ -1028,6 +1065,115 @@ assert "peers: an unreadable hooks.json fills every slot with a discriminating e
   "[[ \$(printf '%s' '$PEERS_NOSEC' | jq -r '.peers[\"10.9.9.1\"].error') != '' && \$(printf '%s' '$PEERS_NOSEC' | jq -r '.peers[\"10.9.9.1\"].error') != 'null' ]] \
    && [[ \$(printf '%s' '$PEERS_NOSEC' | jq -r '.exit_code') == '0' ]]"
 
+# --- #14081 PR 2a Guard 2: the rc-first slot taxonomy ---------------------------
+# Table-driven over the same ten tls_error rcs and four unreachable controls as
+# ci-deploy test-06 (f). Every peer is a distinct fan-out token and TEN carry a
+# tls_error rc, so an arm that matches only the first member goes red on the
+# second. The mock prints `000` and exits with the rc; each slot also carries
+# "curl_rc":<rc>. Two code+rc combinations ride the same run: a 200 status line
+# with rc 63 (over --max-filesize; the body of a failed transfer is never
+# trusted, even a well-formed object) is not_json, and a 502 with rc 56 is
+# http_502 — the class is http whenever a status line arrived.
+TLS_RCS=(35 51 58 59 60 66 77 83 90 91)
+UNR_RCS=(56 28 7 6)
+declare -A RC_IP=() RC_WANT=()
+_n=6
+for _rc in "${TLS_RCS[@]}" "${UNR_RCS[@]}"; do
+  RC_IP[$_rc]="10.9.9.$_n"
+  printf '000' > "$PEER_DIR/10.9.9.$_n.status"
+  printf '%s' "$_rc" > "$PEER_DIR/10.9.9.$_n.rc"
+  _n=$((_n + 1))
+done
+for _rc in "${TLS_RCS[@]}"; do RC_WANT[$_rc]="tls_error"; done
+for _rc in "${UNR_RCS[@]}"; do RC_WANT[$_rc]="unreachable"; done
+printf '200' > "$PEER_DIR/10.9.9.20.status"
+printf '%s' '{"exit_code":0,"reason":"ok","tag":"v1.0.0"}' > "$PEER_DIR/10.9.9.20.body"
+printf '63' > "$PEER_DIR/10.9.9.20.rc"
+printf '502' > "$PEER_DIR/10.9.9.21.status"
+printf 'Bad Gateway' > "$PEER_DIR/10.9.9.21.body"
+printf '56' > "$PEER_DIR/10.9.9.21.rc"
+_rc_peers="$(printf '10.9.9.%s,' $(seq 6 21))"
+printf '{"exit_code":0,"reason":"ok","tag":"v1.0.0","fanout_peers":"%s"}\n' "${_rc_peers%,}" > "$TMP/peers-rc.state"
+rm -f "$PEER_DIR/curl.log"
+PEERS_RC_RC=0
+PEERS_RC_OUT=$(PATH="$PEER_MOCK:$PATH" MOCK_PEER_DIR="$PEER_DIR" \
+  MOCK_PEER_CURL_LOG="$PEER_DIR/curl.log" \
+  SOLEUR_HOOKS_JSON="$PEER_DIR/hooks.json" \
+  CI_DEPLOY_STATE="$TMP/peers-rc.state" bash "$TARGET") || PEERS_RC_RC=$?
+for _rc in "${TLS_RCS[@]}" "${UNR_RCS[@]}"; do
+  assert "peers: 000 with curl rc $_rc (${RC_IP[$_rc]}) → {\"error\":\"${RC_WANT[$_rc]}\",\"curl_rc\":$_rc}" \
+    "[[ '$PEERS_RC_RC' == '0' ]] && [[ \$(printf '%s' '$PEERS_RC_OUT' | jq -c '.peers[\"${RC_IP[$_rc]}\"]') == '{\"error\":\"${RC_WANT[$_rc]}\",\"curl_rc\":$_rc}' ]]"
+done
+assert "peers: 200 with curl rc 63 → {\"error\":\"not_json\",\"curl_rc\":63} (rc first; a failed transfer's body is never trusted)" \
+  "[[ \$(printf '%s' '$PEERS_RC_OUT' | jq -c '.peers[\"10.9.9.20\"]') == '{\"error\":\"not_json\",\"curl_rc\":63}' ]]"
+assert "peers: 502 with curl rc 56 → {\"error\":\"http_502\",\"curl_rc\":56} (a status line arrived)" \
+  "[[ \$(printf '%s' '$PEERS_RC_OUT' | jq -c '.peers[\"10.9.9.21\"]') == '{\"error\":\"http_502\",\"curl_rc\":56}' ]]"
+
+# Literal parity (R6): the tls_error rc set is ONE list in two scripts. Extract
+# the numeric case pattern that opens with the set's first member (`35|`) from
+# the NON-comment lines of both (ci-deploy.sh carries an unrelated
+# `124|125|...` timeout-rc pattern, hence the anchor), and require exactly one
+# per script and byte-identical text, so dropping an rc from one script's list
+# alone goes red here (and dropping 35 empties that script's extraction).
+_tls_rc_pattern() {
+  grep -vE '^[[:space:]]*#' "$1" | grep -oE '(^|[^0-9|])35(\|[0-9]+)+\)' | sed -E 's/^[^0-9]*//; s/\)$//' || true
+}
+CDS_RC_PAT="$(_tls_rc_pattern "$TARGET")"
+CID_RC_PAT="$(_tls_rc_pattern "$SCRIPT_DIR/ci-deploy.sh")"
+assert "peers: tls_error rc set is literally identical in cat-deploy-state.sh and ci-deploy.sh (cds='$CDS_RC_PAT' ci='$CID_RC_PAT')" \
+  "[[ -n '$CDS_RC_PAT' && '$CDS_RC_PAT' != *\$'\\n'* && '$CDS_RC_PAT' == '$CID_RC_PAT' ]]"
+
+# --- #14081 PR 2a: the CA precheck (ca_missing) --------------------------------
+# A PATH-shim python3 records any call: with the CA unusable, peers_json must
+# return before the hooks.json secret read and the HMAC child (CTO F2), so the
+# shim log stays empty. Positive control first: with the CA present the same
+# shim DOES record the HMAC call (the shim is on the path the SUT resolves).
+PY_SHIM="$TMP/py-shim"
+mkdir -p "$PY_SHIM"
+cat > "$PY_SHIM/python3" << 'MOCK'
+#!/usr/bin/env bash
+printf 'CALL %s\n' "$*" >> "${MOCK_PY_LOG:?}"
+exit 1
+MOCK
+chmod +x "$PY_SHIM/python3"
+_ca_run() {  # _ca_run <ca-path> <hooks.json> <state>: prints the hook's JSON; logs to $PEER_DIR/{curl,py}.log
+  rm -f "$PEER_DIR/curl.log" "$PEER_DIR/py.log"
+  PATH="$PY_SHIM:$PEER_MOCK:$PATH" MOCK_PEER_DIR="$PEER_DIR" MOCK_PY_LOG="$PEER_DIR/py.log" \
+    MOCK_PEER_CURL_LOG="$PEER_DIR/curl.log" \
+    SOLEUR_WEBHOOK_TLS_CA_FILE="$1" SOLEUR_HOOKS_JSON="$2" \
+    CI_DEPLOY_STATE="$3" bash "$TARGET"
+}
+_ca_run "$CA_FIXTURE" "$PEER_DIR/hooks.json" "$TMP/peers.state" > /dev/null || true
+assert "peers: positive control — the python3 shim records the HMAC call when the CA is present" \
+  "[[ -s '$PEER_DIR/py.log' ]]"
+
+CA_ABSENT_RC=0
+CA_ABSENT_OUT=$(_ca_run "$TMP/no-such-webhook-tls-ca.pem" "$PEER_DIR/hooks.json" "$TMP/peers.state") || CA_ABSENT_RC=$?
+assert "peers: CA path absent → hook exits 0 and every slot is exactly {\"error\":\"ca_missing\"}" \
+  "[[ '$CA_ABSENT_RC' == '0' ]] && [[ \$(printf '%s' '$CA_ABSENT_OUT' | jq -c '[.peers | to_entries[] | .value] | unique') == '[{\"error\":\"ca_missing\"}]' ]] \
+   && [[ \$(printf '%s' '$CA_ABSENT_OUT' | jq -r '.peers | length') == '5' ]]"
+assert "peers: CA path absent → no peer curl and no python3 (secret/HMAC never computed)" \
+  "[[ ! -s '$PEER_DIR/curl.log' && ! -s '$PEER_DIR/py.log' ]]"
+
+ln -s "$CA_FIXTURE" "$TMP/webhook-tls-ca-link.pem"
+CA_LINK_RC=0
+CA_LINK_OUT=$(_ca_run "$TMP/webhook-tls-ca-link.pem" "$PEER_DIR/hooks.json" "$TMP/peers.state") || CA_LINK_RC=$?
+assert "peers: CA path is a symlink → hook exits 0 and every slot is exactly {\"error\":\"ca_missing\"}" \
+  "[[ '$CA_LINK_RC' == '0' ]] && [[ \$(printf '%s' '$CA_LINK_OUT' | jq -c '[.peers | to_entries[] | .value] | unique') == '[{\"error\":\"ca_missing\"}]' ]] \
+   && [[ \$(printf '%s' '$CA_LINK_OUT' | jq -r '.peers | length') == '5' ]]"
+assert "peers: CA path is a symlink → no peer curl and no python3" \
+  "[[ ! -s '$PEER_DIR/curl.log' && ! -s '$PEER_DIR/py.log' ]]"
+
+# Precedence: bad_peer, then ca_missing, then unsigned. A non-peer token keeps
+# bad_peer with the CA absent; with the CA AND hooks.json both absent the
+# signable token reads ca_missing, not unsigned.
+printf '%s\n' '{"exit_code":0,"reason":"ok","tag":"v1.0.0","fanout_peers":"10.9.9.1,not-a-peer"}' > "$TMP/peers-prec.state"
+CA_PREC_OUT=$(_ca_run "$TMP/no-such-webhook-tls-ca.pem" "$PEER_DIR/no-such-hooks.json" "$TMP/peers-prec.state") || true
+assert "peers: precedence — a bad_peer token with the CA absent stays bad_peer" \
+  "[[ \$(printf '%s' '$CA_PREC_OUT' | jq -c '.peers[\"not-a-peer\"]') == '{\"error\":\"bad_peer\"}' ]]"
+assert "peers: precedence — CA absent AND hooks.json absent → ca_missing, not unsigned (and no curl)" \
+  "[[ \$(printf '%s' '$CA_PREC_OUT' | jq -c '.peers[\"10.9.9.1\"]') == '{\"error\":\"ca_missing\"}' && ! -s '$PEER_DIR/curl.log' ]]"
+
 rm -rf "$PEER_MOCK" "$PEER_DIR"
 
 echo ""
@@ -1035,7 +1181,10 @@ echo "=== Results: $PASS/$TOTAL passed, $FAIL failed ==="
 # Assertion floor (literal, read straight off the counter, derived from a green run): a suite that silently stops reaching its
 # assertions (an early return, a swallowed extraction failure, an emptied loop) must not pass on the strength of the few that ran.
 # #10934 review round 2: 151 -> 167, the measured total of the green run (165 before this round, +2 rows: inngest_link_selfgate_phase passes through / is absent).
-MIN_ASSERTIONS=167
+# #14081 PR 2a: 167 -> 195, the measured total of the green run (+28 rows): 3 ARGV pins (https://<ip>:9443 per peer; --proto/--proto-redir/--tlsv1.3/--cacert; no http:// / :9000 / -k) + 1 census
+# + 14 rc-table slots (10 tls_error + 4 unreachable) + 1 200/rc-63 not_json + 1 502/rc-56 http_502 + 1 rc-set literal parity + 1 python3-shim positive control
+# + 2 CA-absent (slots+rc 0; no curl/no python3) + 2 CA-symlink (same) + 2 precedence (bad_peer kept; ca_missing over unsigned). The rc-7 unreachable row was tightened in place (+0).
+MIN_ASSERTIONS=195
 if (( TOTAL < MIN_ASSERTIONS )); then
   printf 'FAIL: only %d assertions ran (floor %d)\n' "$TOTAL" "$MIN_ASSERTIONS"
   exit 1

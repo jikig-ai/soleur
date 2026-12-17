@@ -966,7 +966,9 @@ echo "=== Results: $PASS/$TOTAL passed, $FAIL failed ==="
 # KB-1, KB-2 x3 (rc=1 failjson, rc=2, rc=1 empty), KB-3 x2 (probe_absent pre_rc 1/124), KB-4 x6 (#4941 exit codes
 # 124/125/126/127/137/143), KB-5 (runtime order), KB-6 (upstream short-circuit), KB-7 (Node 22 ExperimentalWarning tolerance),
 # KB-8 (static source & isolation pins), KB-9 (anchored mutation self-checks).
-CI_DEPLOY_ASSERT_FLOOR=853
+# #14081 PR 2a (peer fan-out TLS cutover): 859 (measured on main) -> 869 (+10), T-14081-a..h in test-06 (CA absent, symlink,
+# directory, mode 000, self-only no-op, rc table, 403/502+rc56/202+rc28, dial-site census), measured 869 total.
+CI_DEPLOY_ASSERT_FLOOR=869
 if [[ "$TOTAL" -lt "$CI_DEPLOY_ASSERT_FLOOR" || $((PASS + FAIL)) -ne "$TOTAL" ]]; then
   printf 'FAIL: assertion-count floor: TOTAL=%s (PASS+FAIL=%s), expected TOTAL >= %s and PASS+FAIL == TOTAL — the suite narrowed or a row miscounted.\n' \
     "$TOTAL" "$((PASS + FAIL))" "$CI_DEPLOY_ASSERT_FLOOR"

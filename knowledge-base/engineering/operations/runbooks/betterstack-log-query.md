@@ -51,23 +51,30 @@ Live standing alarms over this source:
   [`monitor-send-failed-alert.md`](./monitor-send-failed-alert.md). Readback (never
   `--grep PRIORITY=2`): the runbook's step-1 SQL with `JSONExtractString(raw,'PRIORITY') = '2'`.
 - **`logtail_exploration_alert.webhook_tls_probe_silent`** (#13782 / ADR-346 / ADR-218, evaluated every 300 s over a
-  900 s window) — `soleur-webhook-tls-probe-silent-prd`. **What it means:** `web-1` (`host_name=soleur-web-platform`)
+  900 s window) — `soleur-webhook-tls-probe-silent-prd`. **What it means:** one or more web hosts in `var.web_hosts`
   shipped no `SOLEUR_WEBHOOK_TLS_HEALTH` row in 15 minutes. The value is ADR-218's inverted missing-host scalar over a
-  roster of one (`0` healthy, `1` silent), so a fully dark window still reads `1`. While it fires, the `deploy.` TLS
-  terminator (`stunnel4` `<web-1 private_ip>:9443`) is unobserved, and `monitor_send_failed` cannot page its refusals
-  either. The alert does not say `deploy.` is down. **First read:** the latest health row, with the pinned raw SQL in
-  §"Querying `SOLEUR_WEBHOOK_TLS_HEALTH`" (never a bare `--grep`). To split by host, run the same query with only the
-  `host_name` condition dropped, keeping the `SYSLOG_IDENTIFIER` and `startsWith` conditions, and add `host_name` to the
-  selected columns. Rows from `web-1` in
-  the window mean the evaluator is wrong, not the host. No rows from any host mean Vector or the source is wrong. Rows
-  only from another host mean `web-1`'s timer or journal is wrong. Then read the newest `SOLEUR_WEBHOOK_TLS_REFUSED` row
-  and a `deploy-status` 200 through `deploy.`. **Remediation, no SSH:** bump `reinstall_generation` on
-  `terraform_data.webhook_tls_install` (`server.tf`) in a PR. Its Leg 2 apply reinstalls the terminator and the
-  health timer from the repo. The bump restarts `stunnel4` and its merge starts a release, so follow §"No-SSH reinstall" (its post-cutover procedure). If `web-1` itself
+  roster of `length(var.web_hosts)` (the same distinct-count residual as `egress_gw_probe_silent`): `0` healthy, `1` one
+  host silent, `length(var.web_hosts)` all silent, so a fully dark window still reads the roster size. The alert has no
+  `host_name` pin. While it fires, the silent host's `:9443` terminator is unobserved, and `monitor_send_failed` cannot
+  page its refusals either. On `web-1` that is the `deploy.` terminator (`stunnel4` `<web-1 private_ip>:9443`); on any
+  other web host it is the peer fan-out terminator that `fan_out_to_peers` dials. The alert does not say a terminator is
+  down. **First read:** the pinned raw SQL in §"Querying `SOLEUR_WEBHOOK_TLS_HEALTH`" (never a bare `--grep`) with its
+  `host_name` condition dropped and `host_name` added to the selected columns, keeping the `SYSLOG_IDENTIFIER` and
+  `startsWith` conditions. The alert no longer filters on `host_name`, so this read names the silent host directly: the
+  roster host with no rows in the window is the silent one. Rows from every roster host in the window mean the evaluator
+  is wrong, not a host. No rows from any host mean Vector or the source is wrong. Then read the newest
+  `SOLEUR_WEBHOOK_TLS_REFUSED` row and, for a silent `web-1`, a `deploy-status` 200 through `deploy.`. **Remediation, no
+  SSH:** for a silent `web-1`, bump `reinstall_generation` on `terraform_data.webhook_tls_install` (`server.tf`) in a PR.
+  Its Leg 2 apply reinstalls the terminator and the health timer from the repo. The bump restarts `stunnel4` and its merge
+  starts a release, so follow §"No-SSH reinstall" (its post-cutover procedure). A silent `web-2` has its own lever: bump
+  `reinstall_generation` on `terraform_data.webhook_tls_install_web2` (`server.tf`) in a PR; its Leg 2 apply reinstalls
+  web-2's terminator and health timer. If `web-1` itself
   is unhealthy, the web-host replace path does not help: it refuses web-1 (#6964). Recovering web-1 is outside this
   runbook (its tracker is #6964), and the partial revert does not restore `deploy.` either: it routes to `web-1:9000`
   on the same host. A silent emitter does not justify reverting the #13782 cutover; only a
-  missing connector IP in `peer_sessions` does (ADR-346 "PR 2 Cutover"). The `:9000` peer fan-out residual is #14081.
+  missing connector IP in `peer_sessions` does (ADR-346 "PR 2 Cutover"). Peer fan-out uses `:9443` since #14081 PR 2a;
+  the `0.0.0.0:9000` listener residual closes in PR 2b. Adding a web host to `var.web_hosts` first needs the ADR-346
+  "Trust-anchor rotation" (a new IP SAN), and the plan-time cert SAN guard refuses the plan otherwise.
 - **`logtail_exploration_alert.webhook_tls_peer_absent`** (#13782 / ADR-346, evaluated every 300 s over a 900 s window,
   1800 s confirmation) — `soleur-webhook-tls-peer-absent-prd`. **What it means:** no watched connector holder (the holders
   in `var.tunnel_connector_holders`, the terminator host excluded) had a `peer_sessions` token with n>=1 in `web-1`'s

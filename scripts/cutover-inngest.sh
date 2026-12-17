@@ -2354,7 +2354,7 @@ case "$OP" in
         inngest_still_serving|inngest_still_enabled)
           echo "::error::2.2 quiesce FAILED (reason=$REASON): a persistent still-serving/still-enabled means the unit is being RESURRECTED — pull reason= from /hooks/deploy-status + Better Stack (logger -t ci-deploy) and investigate what restarts/re-enables it (e.g. a stray deploy re-enabling the unit). Do NOT SSH the host."; echo "$BODY" | jq .; exit 1 ;;
         quiesced_peer_fanout_unaccepted)
-          echo "::error::2.2 quiesce: a PEER fan-out was NOT accepted (unreachable/HMAC-rejected — this is NON-ACCEPTANCE, NOT peer-not-quiesced; the peer's own verdict lands on the peer's deploy-status slot, DI-C3). Check the peer host's reachability + the run log, then re-dispatch. Do NOT SSH the host."; echo "$BODY" | jq .; exit 1 ;;
+          echo "::error::2.2 quiesce: a PEER fan-out was NOT accepted (unreachable, TLS/CA or HMAC-rejected — see FANOUT: peer lines for class=; this is NON-ACCEPTANCE, NOT peer-not-quiesced; the peer's own verdict lands on the peer's deploy-status slot, DI-C3). Check the peer host's reachability + the run log, then re-dispatch. Do NOT SSH the host."; echo "$BODY" | jq .; exit 1 ;;
         *)
           if [ "$EXIT_CODE" == "-1" ]; then
             echo "Attempt $i/$QMAX_POLLS: quiesce still running (reason=$REASON)"
@@ -2873,7 +2873,7 @@ case "$OP" in
         inngest_enable_failed|inngest_start_failed|inngest_reenable_unverified)
           echo "::error::rollback re-enable FAILED (reason=$REASON): pull reason= from /hooks/deploy-status + Better Stack (logger -t ci-deploy) and investigate. Do NOT SSH the host."; echo "$BODY" | jq .; exit 1 ;;
         enabled_peer_fanout_unaccepted)
-          echo "::error::rollback: a PEER enable fan-out was NOT accepted (unreachable/HMAC-rejected — NON-ACCEPTANCE, not peer-not-enabled; DI-C3). Check the peer host + re-dispatch. Do NOT SSH the host."; echo "$BODY" | jq .; exit 1 ;;
+          echo "::error::rollback: a PEER enable fan-out was NOT accepted (unreachable, TLS/CA or HMAC-rejected — see FANOUT: peer lines for class=; NON-ACCEPTANCE, not peer-not-enabled; DI-C3). Check the peer host + re-dispatch. Do NOT SSH the host."; echo "$BODY" | jq .; exit 1 ;;
         *)
           if [ "$EXIT_CODE" == "-1" ]; then
             echo "Attempt $i/$RMAX_POLLS: enable still running (reason=$REASON)"

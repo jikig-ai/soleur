@@ -23,6 +23,14 @@
 #   * the FAIL-CLOSED arms (::error::peer … + exit 1, and the budget-exhausted
 #     "did not report completion" red) — a warn-only arm reproduces the exact
 #     silent-failure class this gate exists to kill (CTO ruling 2026-10-19).
+#   * the terminal slot-error arm (#14081 PR 2a, Guard 3): the single
+#     `case "$PEER_ERROR" in` block's exit-1 arm patterns, awk-extracted from
+#     non-comment lines, are exactly {unsigned, ca_missing} — `tls_error` and
+#     every other transport class keep polling;
+#   * the budget-exhausted arm names web-1's last deploy reason
+#     (`web-1 deploy reason at budget`) BEFORE the per-peer lines;
+#   * the deploy job warns `::warning::peer fan-out degraded on web-1` when
+#     web-1 reports ok_peer_fanout_degraded (deploy-job block pin).
 #
 # Scope boundary: the VALUE of WEB_HOST_PRIVATE_IPS is bound to var.web_hosts
 # by web-hosts-fanout-parity.test.sh — this suite does not re-assert that.
@@ -73,6 +81,20 @@ JOB="$(awk '
 assert_job() { # assert_job <name> <fixed string that must appear in the job block>
   checks=$((checks + 1))
   if grep -qF -- "$2" <<<"$JOB"; then pass; else fail "$1 (missing from the verify-peer-deploy job: $2)"; fi
+}
+
+# --- The DEPLOY job block: from `  deploy:` through the next job key. The
+# fan-out-degraded warning lives in its status poll (#14081 PR 2a, CTO C2c) —
+# assert_job above reads only the verify-peer-deploy job, so this sibling binds
+# the deploy job by the same job-key extraction. ---
+DEPLOY_JOB="$(awk '
+  /^  deploy:$/ {in_job=1; next}
+  in_job && /^  [a-z]/ {in_job=0}
+  in_job {print}
+' "$WORKFLOW")"
+assert_deploy_job() { # assert_deploy_job <name> <fixed string that must appear in the deploy job block>
+  checks=$((checks + 1))
+  if grep -qF -- "$2" <<<"$DEPLOY_JOB"; then pass; else fail "$1 (missing from the deploy job: $2)"; fi
 }
 
 assert_step() { # assert_step <name> <fixed string that must appear in the step block>
@@ -174,6 +196,47 @@ assert_step "budget-exhaustion annotation" 'did not report completion for v$VERS
 assert_step "terminal exit" 'exit 1'
 assert_step "vacuous-green single-host arm" 'no expected peers'
 
+# --- Guard 3 (#14081 PR 2a): the terminal slot-error arm. Awk-extract, from
+# NON-COMMENT step lines, the arm patterns of the `case "$PEER_ERROR" in` block
+# whose body reaches `exit 1`, split on `|`, and require the set to be exactly
+# {ca_missing, unsigned}. `unsigned` and `ca_missing` cannot heal inside the
+# poll budget (credential / pinned-CA defects); `tls_error` and the other
+# transport classes must keep polling (CTO C8) — so a pattern added to, or
+# dropped from, the terminal arm is red here. Not an awk line range: the block
+# is walked as a state machine so a comment cannot open or close it. ---
+checks=$((checks + 1))
+peer_error_cases="$(grep -vE '^[[:space:]]*#' <<<"$STEP" | grep -cF 'case "$PEER_ERROR" in' || true)"
+if [ "$peer_error_cases" -eq 1 ]; then pass
+else fail "expected exactly one non-comment 'case \"\$PEER_ERROR\" in' block in the step, found $peer_error_cases"; fi
+
+checks=$((checks + 1))
+terminal_arms="$(awk '
+  /^[[:space:]]*#/ {next}
+  index($0, "case \"$PEER_ERROR\" in") {in_case=1; arm=""; next}
+  !in_case {next}
+  /^[[:space:]]*esac([[:space:]]|;|$)/ {in_case=0; arm=""; next}
+  match($0, /^[[:space:]]*[A-Za-z0-9_*|"\047.-]+\)/) {
+    arm=substr($0, RSTART, RLENGTH - 1); sub(/^[[:space:]]*/, "", arm)
+  }
+  arm != "" && /(^|[[:space:];])exit 1([[:space:];]|$)/ {print arm}
+' <<<"$STEP" | tr '|' '\n' | tr -d "\"'" | grep . | sort -u | paste -sd, - || true)"
+if [ "$terminal_arms" = "ca_missing,unsigned" ]; then pass
+else fail "terminal arm set [$terminal_arms] — expected exactly [ca_missing,unsigned] in the case \"\$PEER_ERROR\" exit-1 arm (unsigned and ca_missing are terminal; tls_error and every transport class keep polling)"; fi
+
+# The budget-exhausted arm names web-1's last deploy reason, BEFORE the per-peer
+# "did not report completion" lines (which budget-arm-neutered pins unchanged).
+assert_step "budget arm names web-1's last deploy reason" '::error::web-1 deploy reason at budget: ${LAST_REASON:-none}'
+assert_step "LAST_REASON stripped to the token alphabet" 'LAST_REASON="${LAST_REASON//[^A-Za-z0-9._ -]/}"'
+checks=$((checks + 1))
+reason_ln="$(grep -nF 'web-1 deploy reason at budget' <<<"$STEP" | head -1 | cut -d: -f1)"
+perpeer_ln="$(grep -nF 'did not report completion for v$VERSION' <<<"$STEP" | tail -1 | cut -d: -f1)"
+if [ -n "$reason_ln" ] && [ -n "$perpeer_ln" ] && [ "$reason_ln" -lt "$perpeer_ln" ]; then pass
+else fail "budget arm order: 'web-1 deploy reason at budget' (line ${reason_ln:-absent}) must precede the per-peer 'did not report completion' line (line ${perpeer_ln:-absent})"; fi
+
+# The deploy job warns as soon as web-1 reports ok_peer_fanout_degraded.
+assert_deploy_job "deploy job warns on a degraded fan-out" '::warning::peer fan-out degraded on web-1 (reason=ok_peer_fanout_degraded)'
+assert_deploy_job "degraded warning keyed on REASON" '[ "$REASON" = "ok_peer_fanout_degraded" ]'
+
 # Vacuity floor: deleting rows must not read as a pass. Direct printf + exit 1,
 # NEVER through fail() (ADR-193): a floor enforced through the machinery it
 # detects cannot witness that machinery neutered — this is the shape
@@ -233,8 +296,18 @@ if [ -z "${PRG_SELFTEST:-}" ]; then
   prg_row "sentinels-narrowed" red 's/-1\|-2\|-3\|-99\)/-1|-99)/' '-1|-2|-3|-99)'
   # M7: an unpinned log string may change freely — GREEN control.
   prg_row "unpinned-text" green 's/endpoint not ready/endpoint warming/'
+  # M8-M11 (#14081 PR 2a, Guard 3). prg_row runs `sed -E`, so a literal `|` or
+  # `)` in the PATTERN is escaped; the replacement side takes them bare.
+  # M8: ca_missing dropped from the terminal arm — a pinned-CA defect would poll the whole budget.
+  prg_row "ca_missing-dropped" red 's/unsigned\|ca_missing\)/unsigned)/' 'terminal arm set [unsigned]'
+  # M9: tls_error made terminal — a transient handshake failure would burn a good release.
+  prg_row "tls_error-made-terminal" red 's/unsigned\|ca_missing\)/unsigned|ca_missing|tls_error)/' 'terminal arm set [ca_missing,tls_error,unsigned]'
+  # M10: the budget arm stops naming web-1's last deploy reason.
+  prg_row "budget-reason-dropped" red 's/web-1 deploy reason at budget/web-1 reason/' 'web-1 deploy reason at budget'
+  # M11: the deploy-job degraded-fan-out warning demoted to a notice.
+  prg_row "degraded-warning-dropped" red 's/::warning::peer fan-out degraded/::notice::peer fan-out degraded/' '::warning::peer fan-out degraded on web-1'
   # The self-test's own floor: deleting rows must not read as a pass.
-  [ "$rows_run" -eq 7 ] || fail "self-test: $rows_run rows ran, expected exactly 7 — a row was deleted or added without restating the floor"
+  [ "$rows_run" -eq 11 ] || fail "self-test: $rows_run rows ran, expected exactly 11 — a row was deleted or added without restating the floor"
 fi
 
 total=$((passes + fails))
