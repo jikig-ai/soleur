@@ -26,15 +26,17 @@ vi.mock("@/lib/auth/validate-origin", () => ({
   rejectCsrf: vi.fn(),
 }));
 
-vi.mock("@/server/logger", () => ({
-  default: { warn: vi.fn(), error: vi.fn(), info: vi.fn() },
-}));
+vi.mock("@/server/logger", () => {
+  const log = { warn: vi.fn(), error: vi.fn(), info: vi.fn(), debug: vi.fn() };
+  return { default: log, createChildLogger: () => log };
+});
 
 vi.mock("@/server/observability", () => ({
   reportSilentFallback: vi.fn(),
 }));
 
-vi.mock("@/server/github-app", () => ({
+vi.mock("@/server/github-app", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/server/github-app")>()),
   verifyInstallationOwnership: vi.fn(),
 }));
 
@@ -59,7 +61,11 @@ vi.mock("@/server/reachable-installations", () => ({
 }));
 
 import { POST } from "../app/api/repo/install/route";
-import { verifyInstallationOwnership as mockVerifyOwnership } from "../server/github-app";
+import {
+  INSTALLATION_FAULT_ERROR,
+  INSTALLATION_REFUSAL_ERROR,
+  verifyInstallationOwnership as mockVerifyOwnership,
+} from "../server/github-app";
 import { reportSilentFallback as mockReportSilentFallback } from "../server/observability";
 import { resolveActiveWorkspace as mockResolveActiveWorkspace } from "../server/workspace-resolver";
 import { writeRepoColsToWorkspace as mockWriteRepoColsToWorkspace } from "../server/workspace-repo-mirror";
@@ -269,12 +275,30 @@ describe("POST /api/repo/install — identity resolution", () => {
     mockStoredGithubUsername("bob");
     (mockVerifyOwnership as ReturnType<typeof vi.fn>).mockResolvedValue({
       verified: false,
-      error: "Installation does not belong to your GitHub account",
+      error: INSTALLATION_REFUSAL_ERROR,
       status: 403,
     });
 
     const res = await POST(makeRequest({ installationId: 999 }));
     expect(res.status).toBe(403);
+    // The one shared refusal body, whatever the reason.
+    expect(await res.json()).toEqual({ error: INSTALLATION_REFUSAL_ERROR });
+    expect(mockWriteRepoColsToWorkspace).not.toHaveBeenCalled();
+  });
+
+  test("an upstream fault while verifying the installation: the shared 502 body, no write", async () => {
+    mockIdentitiesQuery("user-fault", [
+      { provider: "github", identity_data: { user_name: "synthetic-caller" } },
+    ]);
+    (mockVerifyOwnership as ReturnType<typeof vi.fn>).mockResolvedValue({
+      verified: false,
+      error: INSTALLATION_FAULT_ERROR,
+      status: 502,
+    });
+
+    const res = await POST(makeRequest({ installationId: 100 }));
+    expect(res.status).toBe(502);
+    expect(await res.json()).toEqual({ error: INSTALLATION_FAULT_ERROR });
     expect(mockWriteRepoColsToWorkspace).not.toHaveBeenCalled();
   });
 
@@ -298,7 +322,7 @@ describe("POST /api/repo/install — identity resolution", () => {
     expect(res.status).toBe(500);
     expect((await res.json()).code).toBeUndefined();
     expect(mockReportSilentFallback).toHaveBeenCalledWith(
-      expect.anything(),
+      null,
       expect.objectContaining({ feature: "repo-install", op: "read-github-identity" }),
     );
     expect(mockVerifyOwnership).not.toHaveBeenCalled();
@@ -311,9 +335,15 @@ describe("POST /api/repo/install — identity resolution", () => {
     const res = await POST(makeRequest({ installationId: 100 }));
     expect(res.status).toBe(500);
     expect((await res.json()).code).toBeUndefined();
+    // Message path (null first argument) so the feature/op tags survive on
+    // the Sentry event.
     expect(mockReportSilentFallback).toHaveBeenCalledWith(
-      expect.objectContaining({ message: "GitHub identity lookup failed" }),
-      expect.objectContaining({ feature: "repo-install", op: "read-github-identity" }),
+      null,
+      expect.objectContaining({
+        feature: "repo-install",
+        op: "read-github-identity",
+        message: expect.stringContaining("auth.admin.getUserById failed"),
+      }),
     );
     expect(mockVerifyOwnership).not.toHaveBeenCalled();
     expect(mockWriteRepoColsToWorkspace).not.toHaveBeenCalled();

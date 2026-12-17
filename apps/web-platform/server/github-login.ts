@@ -140,7 +140,9 @@ export async function resolveGithubLoginForUser(
   const provider = await readProviderGithubLogin(service, userId);
   const login = provider.login || userRow?.github_username || null;
   if (!login && provider.failed) {
-    reportSilentFallback(new Error("GitHub identity lookup failed"), {
+    // Message path (null first argument): the feature/op tags survive on the
+    // Sentry event, which is how a degraded identity read is found per route.
+    reportSilentFallback(null, {
       feature,
       op: "read-github-identity",
       extra: { userId },

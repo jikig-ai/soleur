@@ -285,6 +285,33 @@ describe("POST /api/repo/detect-installation — github_username fallback", () =
   });
 });
 
+describe("POST /api/repo/detect-installation — installation verification refusals", () => {
+  beforeEach(() => {
+    vi.resetAllMocks();
+    soloRepoUrl = null;
+    mockGetUser.mockResolvedValue({ data: { user: { id: "user-123" } } });
+    mockResolveInstallationIdForWorkspace.mockResolvedValue(null);
+    setupTableRoutes({ users: { select: { github_username: "synthetic-caller" } } });
+    mockAdminGetUserById.mockResolvedValue({
+      data: { user: { id: "user-123", identities: [] } },
+      error: null,
+    });
+    mockFindInstallationForLogin.mockResolvedValue(1234);
+  });
+
+  test.each([
+    ["a refusal", 403, "This GitHub installation can't be connected to your account."],
+    ["an upstream fault", 502, "Couldn't verify the GitHub installation right now. Please retry."],
+  ])("%s answers not-installed without echoing the verification body, and writes nothing", async (_label, status, error) => {
+    mockVerifyInstallationOwnership.mockResolvedValue({ verified: false, status, error });
+
+    const data = await (await POST(makeRequest())).json();
+    expect(data).toEqual({ installed: false, reason: "ownership_verification_failed" });
+    expect(JSON.stringify(data)).not.toContain(error);
+    expect(mockWriteRepoColsToWorkspace).not.toHaveBeenCalled();
+  });
+});
+
 describe("POST /api/repo/detect-installation — solo workspace that already has a repository (G1)", () => {
   const REPO_URL = "https://github.com/synthetic-caller/my-repo";
 
