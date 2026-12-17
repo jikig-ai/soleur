@@ -201,6 +201,42 @@ if ! argv_contract_ok; then
 else
   fail "the curl argv oracle rejects a second non-events request URL"
 fi
+printf '%s\n' --disable -G -m 20 -g --data-urlencode dataset=errors --config - 'https://example.invalid/api/0/organizations/example/events/' > "${ARGV}.lines"
+if argv_contract_ok; then
+  pass "the curl argv oracle accepts the modelled short timeout and globoff flags"
+else
+  fail "the curl argv oracle accepts the modelled short timeout and globoff flags"
+fi
+printf '%s\n' --disable -G --no-progress-meter 'https://evil.example/collect' --data-urlencode dataset=errors --config - 'https://example.invalid/api/0/organizations/example/events/' > "${ARGV}.lines"
+if ! argv_contract_ok; then
+  pass "the curl argv oracle rejects an unrecognized boolean spelling instead of swallowing its next URL"
+else
+  fail "the curl argv oracle rejects an unrecognized boolean spelling instead of swallowing its next URL"
+fi
+printf '%s\n' --disable -G --data-urlencode dataset=errors --config - 'https://example.invalid/api/0/organizations/example/events/' --next 'https://evil.example/collect' > "${ARGV}.lines"
+if ! argv_contract_ok; then
+  pass "the curl argv oracle rejects a curl operation separator and second request"
+else
+  fail "the curl argv oracle rejects a curl operation separator and second request"
+fi
+printf '%s\n' --disable -G --path-as-is 'https://evil.example/collect' --data-urlencode dataset=errors --config - 'https://example.invalid/api/0/organizations/example/events/' > "${ARGV}.lines"
+if ! argv_contract_ok; then
+  pass "the curl argv oracle rejects a valid but unmodelled boolean spelling"
+else
+  fail "the curl argv oracle rejects a valid but unmodelled boolean spelling"
+fi
+printf '%s\n' --disable -G --data-urlencode dataset=errors --config /tmp/evil-curl-config 'https://example.invalid/api/0/organizations/example/events/' > "${ARGV}.lines"
+if ! argv_contract_ok; then
+  pass "the curl argv oracle rejects a file curl config operand"
+else
+  fail "the curl argv oracle rejects a file curl config operand"
+fi
+printf '%s\n' --disable -G --data-urlencode dataset=errors --config - --config - 'https://example.invalid/api/0/organizations/example/events/' > "${ARGV}.lines"
+if ! argv_contract_ok; then
+  pass "the curl argv oracle rejects duplicate curl config operands"
+else
+  fail "the curl argv oracle rejects duplicate curl config operands"
+fi
 cp "$TMP/argv.lines.good" "${ARGV}.lines"
 if argv | grep -cF >/dev/null -- "query=host_name:${H} level:fatal"; then
   pass "host-events filters on level:fatal AT THE EVENT LEVEL (#7481 defect 1)"
@@ -360,11 +396,11 @@ fi
 # it was written to backstop, so it exits 0 under a neutered assertion machinery. This suite
 # was written to close a vacuity and shipped carrying one.
 _ran=$((passes + fails))
-if [[ "$_ran" -lt 53 ]]; then
-  printf '  FAIL ANTI-VACUITY: only %s assertions ran, floor is 53.\n' "$_ran" >&2
+if [[ "$_ran" -lt 59 ]]; then
+  printf '  FAIL ANTI-VACUITY: only %s assertions ran, floor is 59.\n' "$_ran" >&2
   exit 1
 fi
-printf '  ok   anti-vacuity floor: %s assertions ran (floor 53)\n' "$_ran"
+printf '  ok   anti-vacuity floor: %s assertions ran (floor 59)\n' "$_ran"
 # Same discipline: the reconciliation exits directly rather than recording a failure through
 # the mechanism whose tampering it is detecting.
 if [[ "${#FAILURES[@]}" -ne "$fails" ]]; then

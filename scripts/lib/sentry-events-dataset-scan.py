@@ -14,11 +14,16 @@ parameters cannot be rewritten with `set`/`shift` or braced substitutions, `read
 forward its exact positional URL to the fixed `fetch` call, query operands must expose
 literal `key=` names, a credentialed producer must be exactly one unconditional positional
 request URL (never a sibling or `--url` operand), function-body references count only for
-declared-local producers, direct and intermediate producer dataflow rewrites are rejected,
+declared-local producers, direct and intermediate producer dataflow rewrites are rejected
+(including `printf -v`, `read`, `mapfile`, and `readarray` write channels), statically dead
+control branches and unconditional `return`/`exit` paths cannot manufacture a witness,
 selector keys are compared after the fixed ANSI-C/percent decoding curl and Sentry apply,
-and curl stdin config is limited to the fixed bearer-header process substitution. It is not a security boundary against deliberate concealment through eval,
-aliases, indirect expansion, generated printf keys, or runtime-computed control flow; those
-forms are residual rather than silently claimed as covered.
+unrecognized curl options fail closed rather than consuming the next word as a phantom
+operand, and curl config is limited to at most one exact stdin `-` operand backed by exactly
+one process-substitution redirection. It is not a security boundary against deliberate
+concealment through eval, aliases, indirect expansion, generated printf keys, or
+runtime-computed control flow; those forms are residual rather than silently claimed as
+covered.
 """
 
 import re
@@ -49,7 +54,7 @@ DATASET_VALUE_RE = re.compile(r"dataset=([^\s&;`]+)")
 COMMAND_NAMES = ("curl", "bc_curl", "_sentry_get", "read_sentry")
 CURL_LIKE_NAMES = ("curl", "bc_curl")
 SHELL_BOUNDARY_TOKENS = {
-    ";", "&&", "||", "|", "(", ")", "<", ">", "<<", ">>", "<(", ">(",
+    ";", ";;", ";;&", ";&", "&&", "||", "|", "(", ")", "<", ">", "<<", ">>", "<(", ">(",
     "if", "then", "else", "elif", "fi", "while", "until", "do", "done", "!", "time",
 }
 CURL_VALUE_OPTIONS = {
@@ -59,7 +64,7 @@ CURL_VALUE_OPTIONS = {
     "--form", "-F", "--request", "-X", "--user-agent", "-A", "--referer", "-e",
     "--user", "-u", "--proxy", "-x", "--resolve", "--cookie", "-b", "--cert",
     "--key", "--cacert", "--upload-file", "-T", "--retry-max-time",
-    "--dump-header", "-D", "--proto", "--url",
+    "--dump-header", "-D", "--proto", "--url", "-m",
 }
 CURL_BODY_OPTIONS = {
     "--data", "-d", "--data-binary", "--data-raw", "--data-ascii", "--form", "-F", "--upload-file", "-T",
@@ -68,6 +73,7 @@ CURL_FLAG_OPTIONS = {
     "--disable", "--fail", "-s", "-S", "-sS", "--silent", "--show-error",
     "--include", "-i", "--verbose", "-v", "--location", "-L", "--insecure", "-k",
     "--compressed", "--http1.1", "--http2", "--http3", "--ipv4", "-4", "--ipv6", "-6",
+    "-g", "--globoff",
 }
 
 
@@ -424,10 +430,17 @@ def _assignment_token(token):
     return _assignment_token_parts(token) is not None
 
 
+def _shell_boundaryish_token(token):
+    # shlex punctuation_chars groups the closing parentheses of arithmetic commands and
+    # array literals with a following semicolon (`));`, `);`). Those exact punctuation-only
+    # words are shell command boundaries even though they are not in the one-operator table.
+    return token in SHELL_BOUNDARY_TOKENS or re.fullmatch(r"\)+;", token) is not None
+
+
 def _command_start_index(tokens, index):
     start = 0
     for k in range(index):
-        if tokens[k] in SHELL_BOUNDARY_TOKENS:
+        if _shell_boundaryish_token(tokens[k]):
             start = k + 1
     prefix = list(tokens[start:index])
     j = 0
@@ -520,6 +533,30 @@ def _command_args(tokens, command_index):
     return args
 
 
+def _stdin_redirect_shape(tokens, command_index):
+    """Count shell stdin redirections attached to one fixed-corpus command.
+
+    Redirection words are deliberately absent from _command_args so they cannot hide curl
+    operands. For --config -, however, the redirection itself is the credential channel:
+    exactly one `< <(printf ...)` is the accepted shape. A later `< file` replaces that
+    stdin even though the earlier bearer process substitution is still present as text.
+    Parentheses are not terminators here because process substitution is flattened into the
+    same token stream; list operators still terminate the command.
+    """
+    count = 0
+    process_count = 0
+    boundaries = {";", "&&", "||", "|"}
+    for index in range(command_index + 1, len(tokens)):
+        token = tokens[index]
+        if token in boundaries:
+            break
+        if token == "<":
+            count += 1
+            if index + 1 < len(tokens) and tokens[index + 1] == "<(":
+                process_count += 1
+    return {"stdin_redirect_count": count, "stdin_process_redirect_count": process_count}
+
+
 def _curl_shape(tokens, command_index):
     args = _command_args(tokens, command_index)
     if tokens[command_index] == "bc_curl" and "--" in args:
@@ -529,6 +566,8 @@ def _curl_shape(tokens, command_index):
     body_write = False
     url_option_count = 0
     positional = []
+    unknown_options = []
+    config_values = []
     i = 0
     long_value_prefixes = tuple(opt + "=" for opt in CURL_VALUE_OPTIONS if opt.startswith("--"))
     while i < len(args):
@@ -538,6 +577,8 @@ def _curl_shape(tokens, command_index):
             break
         if token in CURL_VALUE_OPTIONS:
             value = args[i + 1] if i + 1 < len(args) else ""
+            if token in ("--config", "-K"):
+                config_values.append(value)
             if token in CURL_BODY_OPTIONS:
                 body_write = True
             if token == "--url":
@@ -548,6 +589,8 @@ def _curl_shape(tokens, command_index):
             continue
         if token.startswith(long_value_prefixes):
             option, value = token.split("=", 1)
+            if option == "--config":
+                config_values.append(value)
             if option in CURL_BODY_OPTIONS:
                 body_write = True
             if option == "--url":
@@ -573,20 +616,24 @@ def _curl_shape(tokens, command_index):
             i += 1
             continue
         if re.match(r"^-[oHwAeuxbTDK].+", token):
+            if token.startswith("-K"):
+                config_values.append(token[2:])
             i += 1
             continue
         if token in CURL_FLAG_OPTIONS:
             i += 1
             continue
         if token.startswith("-"):
-            # Curl has many value-taking options. Treat an unrecognized option as
-            # value-taking rather than letting it hide `-G` as its operand; a boolean
-            # outside the finite allowlist fails closed by desynchronizing this parse.
-            i += 2
+            # The fixed corpus uses a finite curl subset. An unrecognized spelling is not
+            # optimistically value-taking: valid boolean flags and operation separators such
+            # as --next would otherwise swallow the following URL as a phantom operand and
+            # hide a second request from the positional-URL count.
+            unknown_options.append(token)
+            i += 1
             continue
         positional.append(token)
         i += 1
-    return {
+    shape = {
         "get_count": get_count,
         "explicit_method": explicit_method,
         "body_write": body_write,
@@ -594,8 +641,44 @@ def _curl_shape(tokens, command_index):
         "args": args,
         "positional": positional,
         "command_index": command_index,
+        "unknown_options": unknown_options,
+        "config_values": config_values,
     }
+    shape.update(_stdin_redirect_shape(tokens, command_index))
+    return shape
 
+
+def _curl_shape_escape_errors(shape, label):
+    """Reject curl operation/config channels outside the fixed positional-URL subset."""
+    errors = []
+    unknown = shape.get("unknown_options", [])
+    if unknown:
+        errors.append(
+            "%s carries unrecognized curl option(s) %s outside the fixed curl subset"
+            % (label, ", ".join(sorted(set(unknown))))
+        )
+    config_values = shape.get("config_values", [])
+    if config_values:
+        if len(config_values) != 1:
+            errors.append(
+                "%s carries %d curl config operands; at most one stdin config is in the fixed curl subset"
+                % (label, len(config_values))
+            )
+        file_values = [value for value in config_values if value != "-"]
+        if file_values:
+            errors.append(
+                "%s carries curl config operand(s) outside the fixed stdin '-' subset"
+                % label
+            )
+        elif (
+            shape.get("stdin_redirect_count") != 1
+            or shape.get("stdin_process_redirect_count") != 1
+        ):
+            errors.append(
+                "%s uses --config - without exactly one stdin process-substitution redirection"
+                % label
+            )
+    return errors
 
 def _curl_shapes_on_line(line):
     out = []
@@ -680,6 +763,19 @@ def _helper_positional_errors(lines, name, operand, missing_message, allowed_bra
             "%s helper carries a conditional curl outside the fixed simple shape at logical line(s) %s"
             % (name, ", ".join(str(i + 1) for i in sorted(set(conditional_curl_lines))))
         )
+    terminal_lines = []
+    if curl_lines:
+        first_curl = min(curl_lines)
+        for i in body:
+            if i >= first_curl:
+                break
+            if _line_invocations(lines[i], ("return", "exit")):
+                terminal_lines.append(i)
+    if terminal_lines:
+        errors.append(
+            "%s helper carries return/exit before its sole curl outside the fixed simple shape at logical line(s) %s"
+            % (name, ", ".join(str(i + 1) for i in sorted(set(terminal_lines))))
+        )
     if len(shapes) != 1:
         errors.append(
             "%s helper carries %d unconditional curl shapes instead of exactly one at logical line(s) %s"
@@ -687,6 +783,7 @@ def _helper_positional_errors(lines, name, operand, missing_message, allowed_bra
         )
     else:
         shape = shapes[0]
+        errors.extend(_curl_shape_escape_errors(shape, "%s helper" % name))
         positional = shape.get("positional", [])
         if shape.get("url_option_count"):
             errors.append("%s helper carries --url; the fixed corpus uses exactly one positional URL operand" % name)
@@ -732,6 +829,19 @@ def _read_sentry_positional_errors(lines):
         errors.append(
             "read_sentry helper carries an unsupported braced positional rewrite at logical line(s) %s"
             % ", ".join(str(i + 1) for i in sorted(set(rewrite_lines)))
+        )
+    terminal_lines = []
+    if fetch_refs:
+        first_fetch = min(i for i, _args, _conditional in fetch_refs)
+        for i in body:
+            if i >= first_fetch:
+                break
+            if _line_invocations(lines[i], ("return", "exit")):
+                terminal_lines.append(i)
+    if terminal_lines:
+        errors.append(
+            "read_sentry helper carries return/exit before its sole fetch outside the fixed simple shape at logical line(s) %s"
+            % ", ".join(str(i + 1) for i in sorted(set(terminal_lines)))
         )
     if len(fetch_refs) != 1:
         errors.append("read_sentry helper carries %d fetch invocations instead of exactly one" % len(fetch_refs))
@@ -904,11 +1014,20 @@ def _control_conditional_map(lines):
         invocation_indexes = {
             invocation["index"] for _tokens, invocation in _line_invocations(line)
         }
+        invocation_indexes.update(
+            token_index
+            for token_index in range(len(tokens))
+            if _command_start_index(tokens, token_index) == token_index
+        )
         line_map = {}
         for token_index, token in enumerate(tokens):
-            if token in openers:
+            # Control keywords count only in command position. A plain word such as `fi`
+            # inside printf arguments is text; treating it as a closer empties the stack
+            # and makes a dead witness look unconditional.
+            keyword_command = _command_start_index(tokens, token_index) == token_index
+            if keyword_command and token in openers:
                 stack.append(openers[token])
-            elif token in closers:
+            elif keyword_command and token in closers:
                 wanted = closers[token]
                 for depth in range(len(stack) - 1, -1, -1):
                     if stack[depth] == wanted:
@@ -916,6 +1035,68 @@ def _control_conditional_map(lines):
                         break
             if token_index in invocation_indexes:
                 line_map[token_index] = bool(stack)
+        out.append(line_map)
+    return out
+
+
+def _statically_dead_control_opener(tokens, opener_index):
+    """Whether one if/while/until opener has a constant never-entering condition.
+
+    This intentionally recognizes only the exact fixed idioms `false`, `! true` (never enter
+    if/while bodies) and `true`, `! false` (never enter until bodies). It is not a shell
+    evaluator; ordinary runtime conditions remain executable evidence in this corpus because
+    several fixed probes intentionally run their credentialed read inside a guarded branch.
+    """
+    opener = tokens[opener_index]
+    condition = []
+    for index in range(opener_index + 1, len(tokens)):
+        token = tokens[index]
+        if token in ("then", "do", ";"):
+            break
+        if token in ("&&", "||"):
+            # A short-circuit operator makes the value of the whole condition depend on the
+            # right-hand command (`false || true` enters; `false && true` does not). The
+            # accepted proof is only the simple one-command condition, not list algebra.
+            return False
+        condition.append(token)
+    if opener in ("if", "while"):
+        return condition in (["false"], ["!", "true"])
+    if opener == "until":
+        return condition in (["true"], ["!", "false"])
+    return False
+
+
+def _dead_control_conditional_map(lines):
+    """Return command positions enclosed in a statically dead control body."""
+    openers = {"if": "if", "while": "loop", "until": "loop", "for": "loop", "case": "case"}
+    closers = {"fi": "if", "done": "loop", "esac": "case"}
+    out = []
+    stack = []
+    for line_index, line in enumerate(lines):
+        tokens = _shell_tokens(line)
+        if tokens is None:
+            out.append({})
+            continue
+        command_indexes = {
+            token_index
+            for token_index in range(len(tokens))
+            if _command_start_index(tokens, token_index) == token_index
+        }
+        line_map = {}
+        for token_index, token in enumerate(tokens):
+            keyword_command = token_index in command_indexes
+            inherited_dead = any(entry["dead"] for entry in stack)
+            if keyword_command and token in openers:
+                dead = inherited_dead or _statically_dead_control_opener(tokens, token_index)
+                stack.append({"kind": openers[token], "dead": dead})
+            elif keyword_command and token in closers:
+                wanted = closers[token]
+                for depth in range(len(stack) - 1, -1, -1):
+                    if stack[depth]["kind"] == wanted:
+                        del stack[depth]
+                        break
+            if token_index in command_indexes:
+                line_map[token_index] = any(entry["dead"] for entry in stack)
         out.append(line_map)
     return out
 
@@ -938,11 +1119,20 @@ def _nested_control_conditional_map(lines, start, end, names=COMMAND_NAMES):
         invocation_indexes = {
             invocation["index"] for _tokens, invocation in _line_invocations(lines[line_index], names)
         }
+        invocation_indexes.update(
+            token_index
+            for token_index in range(len(tokens))
+            if _command_start_index(tokens, token_index) == token_index
+        )
         line_map = {}
         for token_index, token in enumerate(tokens):
-            if token in openers:
+            # Control keywords count only in command position. A plain word such as `fi`
+            # inside printf arguments is text; treating it as a closer empties the stack
+            # and makes a dead witness look unconditional.
+            keyword_command = _command_start_index(tokens, token_index) == token_index
+            if keyword_command and token in openers:
                 stack.append(openers[token])
-            elif token in closers:
+            elif keyword_command and token in closers:
                 wanted = closers[token]
                 for depth in range(len(stack) - 1, -1, -1):
                     if stack[depth] == wanted:
@@ -1055,6 +1245,7 @@ def _producer_consumer_references(lines, var, own_index):
                     "conditional": invocation["conditional"] or control_map[i].get(invocation["index"], False),
                     "positional": shape["positional"],
                     "url_option_count": shape["url_option_count"],
+                    "shape": shape,
                 }
             )
         if _is_variable_mutation(line, var):
@@ -1080,6 +1271,12 @@ def _producer_reference_errors(lines, var, assignment_index):
             "producer variable %s is consumed only conditionally at logical line %d; the exact producer must be the sole unconditional fetched URL"
             % (var, ref["line"] + 1)
         )
+    errors.extend(
+        _curl_shape_escape_errors(
+            ref["shape"],
+            "producer variable %s consumer at logical line %d" % (var, ref["line"] + 1),
+        )
+    )
     if ref["ref_count"] != 1 or ref["exact_count"] != 1:
         errors.append(
             "producer variable %s is referenced through a rewritten or repeated shell expansion at logical line %d"
@@ -1105,17 +1302,61 @@ def _producer_reference_errors(lines, var, assignment_index):
     return errors
 
 
+def _inside_conditional_brace_group(tokens, index):
+    """Whether token index is inside a `{ ...; }` group guarded by `||`.
+
+    The fixed corpus uses that shape for error guards (`test || { ...; return 2; }`). Such a
+    return is not unconditional evidence that the following constructor is dead. An
+    unconditional group, or one guarded by `&&`, is not given that benefit: both are outside
+    the simple reachability subset this scanner accepts.
+    """
+    active = []
+    for token_index in range(index):
+        token = tokens[token_index]
+        if token == "{":
+            active.append(token_index > 0 and tokens[token_index - 1] == "||")
+        elif token == "}" and active:
+            active.pop()
+    return any(active)
+
+
+def _unconditional_terminal_before(lines, index, control_map):
+    """Whether an unconditional return/exit precedes this constructor in its scope."""
+    ranges = _function_ranges(lines)
+    function_range = _containing_function(ranges, index)
+    start = function_range[1] + 1 if function_range else 0
+    for line_index in range(start, index):
+        if function_range is None and any(start_line <= line_index <= end_line for _name, start_line, end_line in ranges):
+            continue
+        for tokens, invocation in _line_invocations(lines[line_index], ("return", "exit")):
+            if invocation["conditional"] or control_map[line_index].get(invocation["index"], False):
+                continue
+            if _inside_conditional_brace_group(tokens, invocation["index"]):
+                continue
+            return True
+    return False
+
+
 def _executable_constructor(lines, index):
     line = lines[index]
     if not line.strip() or line.lstrip().startswith("#"):
         return False
+    control_map = _control_conditional_map(lines)
+    dead_map = _dead_control_conditional_map(lines)
+    if _unconditional_terminal_before(lines, index, control_map):
+        return False
     if INVOCATION_COMMAND_RE.search(line):
         invocations = _line_invocations(line)
         if invocations:
-            return any(not invocation["conditional"] for _tokens, invocation in invocations)
+            return any(
+                not invocation["conditional"] and not dead_map[index].get(invocation["index"], False)
+                for _tokens, invocation in invocations
+            )
         return False
     match = ASSIGN_RE.match(line)
     if match:
+        if dead_map[index].get(0, False):
+            return False
         return _consumer_reference_index(lines, match.group(1), index) is not None
     return False
 
@@ -1162,6 +1403,53 @@ def _read_assigns_variable(line, var):
     return False
 
 
+def _mapfile_assigns_variable(line, var):
+    for command in ("mapfile", "readarray"):
+        for args in _command_args_for(line, command):
+            if var in args:
+                return True
+    return False
+
+
+SHELL_NAME_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+
+
+def _shell_write_assignment_events(line):
+    """Approximate writes performed by shell input/output builtins.
+
+    Ordinary assignments are parsed by _simple_assignment_events. printf -v, read, mapfile
+    and readarray write variables without an `=` token, so they need a separate fixed-corpus
+    dataflow projection. The parser is intentionally conservative: variable-shaped operands
+    are treated as targets even when an obscure option would make one a value instead.
+    """
+    events = []
+    refs = set(_var_refs_in_text(line))
+    for args in _command_args_for(line, "printf"):
+        if len(args) > 1 and args[0] == "-v" and SHELL_NAME_RE.fullmatch(args[1]):
+            events.append((args[1], False, refs))
+        elif args and args[0].startswith("-v") and SHELL_NAME_RE.fullmatch(args[0][2:]):
+            events.append((args[0][2:], False, refs))
+    for args in _command_args_for(line, "read"):
+        targets = [token for token in args if SHELL_NAME_RE.fullmatch(token)]
+        for target in targets:
+            events.append((target, False, refs))
+    for command in ("mapfile", "readarray"):
+        for args in _command_args_for(line, command):
+            targets = [token for token in args if SHELL_NAME_RE.fullmatch(token)]
+            if targets:
+                events.append((targets[-1], False, refs))
+    return events
+
+
+def _producer_invocation_var_refs(line):
+    refs = set()
+    for tokens, invocation in _line_invocations(line):
+        args = _command_args(tokens, invocation["index"])
+        for token in args:
+            refs.update(_var_refs_in_text(token))
+    return refs
+
+
 def _builtin_assignment_mutates(line, var, allow_append=False):
     for command in ("export", "readonly", "declare", "local", "typeset"):
         for args in _command_args_for(line, command):
@@ -1201,6 +1489,7 @@ def _post_assignment_mutates(line, var, allow_append=False):
         or _printf_assigns_variable(line, var)
         or _unset_assigns_variable(line, var)
         or _read_assigns_variable(line, var)
+        or _mapfile_assigns_variable(line, var)
         or _builtin_assignment_mutates(line, var, allow_append=allow_append)
     )
 
@@ -1215,6 +1504,7 @@ def _is_variable_mutation(line, var, allow_append=False):
         or _printf_assigns_variable(line, var)
         or _unset_assigns_variable(line, var)
         or _read_assigns_variable(line, var)
+        or _mapfile_assigns_variable(line, var)
         or _builtin_assignment_mutates(line, var, allow_append=allow_append)
     )
 
@@ -1284,23 +1574,35 @@ def _producer_dataflow_rewrite_errors(lines, var, assignment_index):
 
     Independent reuse of a short shell variable is legitimate in this corpus. The first
     assignment that derives from the producer (including through an intermediate variable),
-    appends to it, or writes it through printf/read/unset is therefore outside the accepted
-    subset. An independent overwrite ends the producer variable's own pinned generation, but
-    intermediates derived before that overwrite remain tainted if they are reintroduced.
+    appends to it, or writes it through printf/read/mapfile/unset is therefore outside the
+    accepted subset. An independent overwrite ends the producer variable's own pinned
+    generation, but intermediates derived before that overwrite remain tainted if they are
+    reintroduced. A tainted intermediate may not be consumed by curl or one of the curl
+    facades at all: the dataset-only probe is a rewrite to spans, but the same primitive can
+    rewrite the host and carry the pinned bearer credential off-domain.
     """
     tainted = {var}
     for i in range(assignment_index + 1, len(lines)):
         line = lines[i]
+        invocation_refs = _producer_invocation_var_refs(line)
+        tainted_consumed = sorted((invocation_refs & tainted) - {var})
+        if tainted_consumed:
+            return [
+                "producer-derived intermediate variable(s) %s from %s are consumed by a fixed-corpus request at logical line %d"
+                % (", ".join(tainted_consumed), var, i + 1)
+            ]
         if (
             _printf_assigns_variable(line, var)
             or _unset_assigns_variable(line, var)
             or _read_assigns_variable(line, var)
+            or _mapfile_assigns_variable(line, var)
         ):
             return [
                 "producer variable %s is rewritten through its own expansion or fixed-corpus dataflow at logical line %d"
                 % (var, i + 1)
             ]
-        for name, append, refs in _simple_assignment_events(line):
+        events = _simple_assignment_events(line) + _shell_write_assignment_events(line)
+        for name, append, refs in events:
             derives = bool(refs & tainted)
             if name == var:
                 if append or derives:
@@ -1317,7 +1619,6 @@ def _producer_dataflow_rewrite_errors(lines, var, assignment_index):
             elif name in tainted and not append:
                 tainted.remove(name)
     return []
-
 
 def _producer_binding_errors(lines, constructor_index):
     errors = []
@@ -1410,6 +1711,7 @@ def _inline_constructor_shape_errors(lines, constructor_index, label, needle):
     shape = shapes[0]
     if shape["conditional"]:
         errors.append("%s: inline constructor curl invocation is conditional" % label)
+    errors.extend(_curl_shape_escape_errors(shape, "%s: inline constructor" % label))
     if shape["explicit_method"] or shape["body_write"]:
         errors.append("%s: inline constructor carries an explicit method/body-write mode" % label)
     if shape["url_option_count"]:
@@ -1691,6 +1993,7 @@ def scan_builder(path, dataset):
     if len(shapes) != 1:
         errors.append("%s: organization /events/ constructor does not have exactly one executable curl/helper invocation (found %s)" % (path, len(shapes)))
     else:
+        errors.extend(_curl_shape_escape_errors(shapes[0], "%s: organization /events/ constructor" % path))
         g_count = shapes[0]["get_count"]
         if g_count != 1:
             errors.append("%s: organization /events/ --data-urlencode constructor carries curl -G/--get %s time(s), wanted exactly one" % (path, g_count))
@@ -1784,14 +2087,16 @@ def scan_sentry(path):
         shapes = [shape for shape in _curl_shapes_on_line(curl_indexed[0][1]) if not shape["conditional"]]
         if len(shapes) != 1:
             errors.append("sentry-issue organization-events curl invocation shape is not exactly one executable curl command")
-        elif shapes[0]["get_count"] != 1:
-            errors.append("sentry-issue organization-events curl invocation does not carry exactly one curl -G/--get option")
-        elif shapes[0]["explicit_method"] or shapes[0]["body_write"]:
-            errors.append("sentry-issue organization-events curl invocation carries an explicit method/body-write mode")
-        elif shapes[0]["url_option_count"]:
-            errors.append("sentry-issue organization-events curl invocation carries --url outside the fixed positional-URL subset")
-        elif shapes[0]["positional"] != ["${QARGS[@]}", "$URL"]:
-            errors.append("sentry-issue organization-events curl invocation does not carry exactly the QARGS expansion and sole positional $URL")
+        else:
+            errors.extend(_curl_shape_escape_errors(shapes[0], "sentry-issue organization-events curl invocation"))
+            if shapes[0]["get_count"] != 1:
+                errors.append("sentry-issue organization-events curl invocation does not carry exactly one curl -G/--get option")
+            elif shapes[0]["explicit_method"] or shapes[0]["body_write"]:
+                errors.append("sentry-issue organization-events curl invocation carries an explicit method/body-write mode")
+            elif shapes[0]["url_option_count"]:
+                errors.append("sentry-issue organization-events curl invocation carries --url outside the fixed positional-URL subset")
+            elif shapes[0]["positional"] != ["${QARGS[@]}", "$URL"]:
+                errors.append("sentry-issue organization-events curl invocation does not carry exactly the QARGS expansion and sole positional $URL")
 
     qargs_entries = _assignment_entries(lines, "QARGS")
     nonappend_qargs = []
