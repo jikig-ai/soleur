@@ -47,6 +47,7 @@ cleanup() {
   trap '' INT TERM HUP
   if [[ -n "${SANDBOX:-}" ]]; then
     assert_fixture_dir "$SANDBOX"
+    chmod -R u+rwx "$SANDBOX" 2>/dev/null || true
     rm -rf "$SANDBOX"
   fi
 }
@@ -93,7 +94,6 @@ finish() {
   return 0
 }
 
-# Helper: build fixtures cleanly in Python under $SANDBOX/<name>.
 make_case_dir() {
   local d="$SANDBOX/$1"
   assert_fixture_dir "$d"
@@ -103,7 +103,6 @@ make_case_dir() {
 }
 
 run_sut() {
-  # Usage: run_sut <out_prefix> <cmd...>
   local prefix="$1"; shift
   assert_fixture_dir "${prefix%/*}"
   local rc=0
@@ -112,7 +111,6 @@ run_sut() {
 }
 
 tsv_field() {
-  # Extract column (1-based) from TSV output for (check, surface).
   python3 - "$1" "$2" "$3" "$4" <<'PY'
 import sys
 path, check, surface, col_name = sys.argv[1:5]
@@ -140,7 +138,6 @@ if [[ ! -f "$SUT" ]]; then
 fi
 pass "SUT exists at scripts/decompose-check-latency-14041.sh"
 
-# T10a: --help exits 0 and prints --fixture
 d_t10="$(make_case_dir t10)"
 assert_fixture_dir "$d_t10"
 run_sut "$d_t10/help" bash "$SUT" --help
@@ -148,7 +145,6 @@ assert_eq "0" "$(cat "$d_t10/help.rc")" "T10a: --help exits 0"
 assert_contains "$(cat "$d_t10/help.out")" "--fixture" "T10a: --help prints --fixture"
 assert_contains "$(cat "$d_t10/help.out")" "--save-fetch" "T10a: --help prints --save-fetch"
 
-# Create a logging gh stub that fails loud if ever called in refused modes
 mkdir -p "$d_t10/bin"
 cat >"$d_t10/bin/gh" <<'STUB'
 #!/usr/bin/env bash
@@ -157,22 +153,20 @@ exit 99
 STUB
 chmod +x "$d_t10/bin/gh"
 
-# T10b: bash -x --help exits 78 with zero traced commands before [FATAL]
 : >"$d_t10/gh-xtrace.log"
 run_sut "$d_t10/xtrace_help" env GH_LOG="$d_t10/gh-xtrace.log" PATH="$d_t10/bin:$PATH" bash -x "$SUT" --help
 assert_eq "78" "$(cat "$d_t10/xtrace_help.rc")" "T10b: bash -x --help exits 78"
 assert_contains "$(cat "$d_t10/xtrace_help.err")" "[FATAL]" "T10b: bash -x prints [FATAL]"
 assert_eq "0" "$(wc -l <"$d_t10/gh-xtrace.log" | tr -d ' ')" "T10b: bash -x --help makes 0 gh calls"
-# Check zero non-set/case traced commands before [FATAL]
 xtrace_pre_fatal="$(python3 - "$d_t10/xtrace_help.err" <<'PY'
 import sys
 lines = open(sys.argv[1], encoding="utf-8", errors="replace").read().splitlines()
 bad = []
 for ln in lines:
-    if "[FATAL]" in ln:
+    if "[FATAL]" in ln and not ln.lstrip("+ ").startswith("printf "):
         break
     s = ln.lstrip("+ ")
-    if s.startswith("set ") or s.startswith("case ") or s.startswith("printf "):
+    if s.startswith("set ") or s.startswith("case ") or (s.startswith("printf ") and "[FATAL]" in s):
         continue
     if s:
         bad.append(ln)
@@ -181,66 +175,89 @@ PY
 )"
 assert_eq "0" "$xtrace_pre_fatal" "T10b: zero traced commands before [FATAL] under bash -x"
 
-# T10c: bash -x live mode exits 78 with 0 gh calls
 : >"$d_t10/gh-xtrace-live.log"
 run_sut "$d_t10/xtrace_live" env GH_LOG="$d_t10/gh-xtrace-live.log" PATH="$d_t10/bin:$PATH" bash -x "$SUT"
 assert_eq "78" "$(cat "$d_t10/xtrace_live.rc")" "T10c: bash -x live mode exits 78"
 assert_eq "0" "$(wc -l <"$d_t10/gh-xtrace-live.log" | tr -d ' ')" "T10c: bash -x live makes 0 gh calls"
 
-# T10d: GITHUB_ACTIONS=true live mode exits 2 with 0 gh calls
 : >"$d_t10/gh-gha.log"
 run_sut "$d_t10/gha_live" env GITHUB_ACTIONS=true GH_LOG="$d_t10/gh-gha.log" PATH="$d_t10/bin:$PATH" bash "$SUT"
 assert_eq "2" "$(cat "$d_t10/gha_live.rc")" "T10d: GITHUB_ACTIONS=true live exits 2"
 assert_contains "$(cat "$d_t10/gha_live.err")" "GITHUB_ACTIONS" "T10d: stderr names GITHUB_ACTIONS"
 assert_eq "0" "$(wc -l <"$d_t10/gh-gha.log" | tr -d ' ')" "T10d: GITHUB_ACTIONS=true live makes 0 gh calls"
 
-# T10e: Guard 1 assembly — zero sourced files, single gh_api_get(), single gh invocation chokepoint
+# T10e: Guard 1 strict structural assembly check (bash + embedded Python)
 assembly_check="$(python3 - "$SUT" <<'PY'
 import re, sys
 text = open(sys.argv[1], encoding="utf-8").read()
-# Split off embedded python heredoc so we inspect bash wrapper lines only
 bash_lines = []
+py_lines = []
 in_heredoc = False
 delim = None
+is_py = False
 for ln in text.splitlines():
     if in_heredoc:
         if ln.strip() == delim:
             in_heredoc = False
             delim = None
+            is_py = False
+            continue
+        if is_py:
+            py_lines.append(ln)
         continue
-    m = re.search(r"<<-?\s*'?([A-Za-z0-9_]+)'?", ln)
+    stripped = ln.lstrip()
+    if stripped.startswith("#"):
+        continue
     bash_lines.append(ln)
+    # Match real heredoc opener (never <<< here-string)
+    m = re.search(r"(?<!<)<<-?\s*['\"]?([A-Za-z0-9_]+)['\"]?", ln)
     if m:
         in_heredoc = True
         delim = m.group(1)
+        is_py = (delim == "PY")
 
-sources = [l for l in bash_lines if re.match(r"^\s*(source|\.)\s+", l)]
-gh_fn_defs = [l for l in bash_lines if re.match(r"^\s*gh_api_get\s*\(\)", l)]
-# Find gh_api_get body range
+# 1. Zero source / dot anywhere in command position
+sources = [l for l in bash_lines if re.search(r"(^|[;&|(]\s*|then\s+|do\s+)(source|\.)\s+\S", l)]
+# 2. Exactly one gh_api_get definition (either form)
+gh_fn_defs = [l for l in bash_lines if re.match(r"^\s*(function\s+)?gh_api_get(\s*\(\))?\s*\{", l)]
+# 3. Zero set -x / set -o xtrace re-enablers
+xtrace_on = [l for l in bash_lines if re.search(r"(^|[;&|(]\s*)set\s+([^;&|]*\s)?(-[a-zA-Z]*x|-o\s+xtrace)\b", l)]
+# 4. Scan bash lines outside gh_api_get for ANY command-position gh invocation (any subcommand, any wrapper/prefix)
 in_gh_fn = False
+inside_gh_calls = 0
 outside_gh_calls = []
 for l in bash_lines:
-    stripped = l.strip()
-    if stripped.startswith("#"):
-        continue
-    if re.match(r"^gh_api_get\s*\(\)", stripped):
+    st = l.strip()
+    if re.match(r"^(function\s+)?gh_api_get(\s*\(\))?\s*\{", st):
         in_gh_fn = True
         continue
-    if in_gh_fn and stripped == "}":
+    if in_gh_fn and st == "}":
         in_gh_fn = False
         continue
-    if not in_gh_fn:
-        # Ignore command -v gh tool checks
-        cleaned = re.sub(r"command\s+-v\s+gh\b", "", stripped)
-        if re.search(r"(^|[;&|(]\s*)(command\s+|env\s+[^;&|]*\s+)?['\"]?gh['\"]?\s+api\b", cleaned):
-            outside_gh_calls.append(stripped)
-print(f"sources={len(sources)} defs={len(gh_fn_defs)} outside={len(outside_gh_calls)}")
+    # Strip string-only diagnostic printf and command -v gh presence check
+    cleaned = re.sub(r"command\s+-v\s+gh\b", "", st)
+    cleaned = re.sub(r"printf\s+'[^']*'", "", cleaned)
+    # Match any command-position gh token (bare, path-prefixed, escaped, quoted, wrapped by env/command/timeout/$TIMEOUT_BIN/exec/if)
+    has_gh_cmd = bool(re.search(
+        r"(^|[;&|(`]\s*|\b(?:if|then|elif|do|exec|command|env|timeout|gtimeout)\s+(?:[^;&|]*\s+)?|\"?\$TIMEOUT_BIN\"?\s+(?:[^;&|]*\s+)?)(?:--?\s+)?(?:\\|['\"]?(?:/[^\s'\"]*/)*)?gh['\"]?(?:\s|$|[;&|)])",
+        cleaned,
+    ))
+    if in_gh_fn:
+        if has_gh_cmd:
+            inside_gh_calls += 1
+    else:
+        if has_gh_cmd:
+            outside_gh_calls.append(st)
+
+# 5. Embedded Python has zero subprocess/network imports or exec calls
+py_net = [l for l in py_lines if re.search(r"\b(subprocess|urllib|http\.client|socket|os\.system|os\.popen)\b", l)]
+print(f"sources={len(sources)} defs={len(gh_fn_defs)} xtrace_on={len(xtrace_on)} inside={inside_gh_calls} outside={len(outside_gh_calls)} py_net={len(py_net)}")
 PY
 )"
-assert_eq "sources=0 defs=1 outside=0" "$assembly_check" "T10e / Guard 1: zero sources, single gh_api_get(), zero outside gh api calls"
+assert_eq "sources=0 defs=1 xtrace_on=0 inside=1 outside=0 py_net=0" "$assembly_check" "T10e / Guard 1: zero sources, single gh_api_get(), zero xtrace-on, 1 inside / 0 outside gh calls, 0 py network"
 
-# ── T1 + T2 + T3: Telescoping, fractional ISO-8601, sweep-line union, upstream sub-tags ──
-echo "=== T1 / T2 / T3: Telescoping, sweep-line parallel shards, upstream sub-tags ==="
+# ── T1 + T2 + T3: Telescoping, fractional ISO-8601, sweep-line union, upstream sub-tags, MG rows ──
+echo "=== T1 / T2 / T3: Telescoping, sweep-line parallel shards, upstream sub-tags, merge_group ==="
 
 d_t1="$(make_case_dir t1)"
 assert_fixture_dir "$d_t1"
@@ -273,7 +290,6 @@ with open(os.path.join(base, "bounds.tsv"), "w", encoding="utf-8", newline="\n")
 sha_pr = "a" * 40
 sha_mg = "b" * 40
 
-# PR ci.yml run (id=1001, created at t0+0.456Z)
 runs_pr = {"workflow_runs": [{
     "id": 1001, "check_suite_id": 5001, "head_sha": sha_pr,
     "created_at": iso(0, ".456"), "run_started_at": iso(5, ".123"), "run_attempt": 1
@@ -285,22 +301,6 @@ runs_mg = {"workflow_runs": [{
 json.dump(runs_pr, open(os.path.join(base, "runs_pull_request.json"), "w"))
 json.dump(runs_mg, open(os.path.join(base, "runs_merge_group.json"), "w"))
 
-# PR checks:
-# 1) oracle-review-required in ci.yml (1001): root job (t_first_job = t0+10, jc=t0+10, js=t0+70, je=t0+90)
-#    anchor_skew=0, conc=10, dag=0, queue=60, exec=20, lat=90 -> runner-queue (66.7%)
-# 2) test in ci.yml (1001): preceded by 4 parallel upstream shards ALL executing [t0+60, t0+360] (300s)
-#    plus staggered overlap job A exec [t0+70, t0+110] and job B queue [t0+80, t0+100] (completely inside E)
-#    and job C queue [t0+10, t0+60] (50s queue before E) -> total dag=350s: exec=300, queue=50, gap=0
-#    test job itself: jc=t0+360, js=t0+370, je=t0+380 -> conc=10, dag=350, queue=10, exec=10, lat=380
-# 3) sentry-destroy-required in sibling run 1002:
-#    own_run created at t0-40 (negative anchor_skew = -40!), first_job (detect-changes) created at t0+60 (conc=100)
-#    detect-changes: jc=t0+60, js=t0+460 (400s queue), je=t0+480 (20s exec); plan_pr skipped
-#    sentry-destroy-required: jc=t0+480 (dag=420: up_q=400, up_exec=20, gap=0 -> upstream-queue), js=t0+490 (q=10), je=t0+510 (exec=20)
-#    lat = 510 - 0 = 510; raw sum = -40 + 100 + 420 + 10 + 20 = 510!
-# 4) tenant-integration-required in sibling run 1003:
-#    own_run created at t0+0, first_job (tenant-integration) jc=t0+5 (conc=5), js=t0+25 (20s q), je=t0+625 (600s exec)
-#    tenant-integration-required: jc=t0+625 (dag=620: up_exec=600, up_q=20 -> upstream-exec), js=t0+635 (q=10), je=t0+655 (exec=20)
-#    lat = 655
 checks_pr = {"check_runs": [
     {"id": 11, "name": "oracle-review-required", "conclusion": "success",
      "started_at": iso(70, ".789"), "completed_at": iso(90, ".999"),
@@ -321,11 +321,10 @@ checks_pr = {"check_runs": [
 ]}
 json.dump(checks_pr, open(os.path.join(base, f"checks_{sha_pr}.json"), "w"))
 
-# jobs for ci run 1001
+# jobs for ci run 1001: 4 parallel shards [60,360] + overlapping job + decoys (skipped / runner_id=None / ue > t_jc+5)
 jobs_1001 = {"jobs": [
     {"id": 11001, "name": "oracle-review-required", "conclusion": "success", "runner_id": 10, "run_attempt": 1,
      "created_at": iso(10, ".111"), "started_at": iso(70, ".789"), "completed_at": iso(90, ".999")},
-    # 4 parallel shards ALL executing [60, 360] with queue [10, 60]
     {"id": 11011, "name": "test-scripts (1/4)", "conclusion": "success", "runner_id": 11, "run_attempt": 1,
      "created_at": iso(10), "started_at": iso(60), "completed_at": iso(360)},
     {"id": 11012, "name": "test-scripts (2/4)", "conclusion": "success", "runner_id": 12, "run_attempt": 1,
@@ -334,15 +333,22 @@ jobs_1001 = {"jobs": [
      "created_at": iso(10), "started_at": iso(60), "completed_at": iso(360)},
     {"id": 11014, "name": "test-scripts (4/4)", "conclusion": "success", "runner_id": 14, "run_attempt": 1,
      "created_at": iso(10), "started_at": iso(60), "completed_at": iso(360)},
-    # Overlapping job whose queue [80, 100] sits completely inside shards' exec [60, 360]
     {"id": 11015, "name": "overlap-shard", "conclusion": "success", "runner_id": 15, "run_attempt": 1,
      "created_at": iso(80), "started_at": iso(100), "completed_at": iso(120)},
+    # Decoy 1: skipped job with non-zero span [10, 60] (must be excluded from E)
+    {"id": 11016, "name": "skipped-decoy", "conclusion": "skipped", "runner_id": 17, "run_attempt": 1,
+     "created_at": iso(10), "started_at": iso(10), "completed_at": iso(60)},
+    # Decoy 2: runnerless job with non-zero span [10, 60] (must be excluded from E)
+    {"id": 11017, "name": "runnerless-decoy", "conclusion": "success", "runner_id": None, "run_attempt": 1,
+     "created_at": iso(10), "started_at": iso(10), "completed_at": iso(60)},
+    # Decoy 3: unrelated parallel job finishing after t_jc+5 (ue=500 > 365, must be excluded from E)
+    {"id": 11018, "name": "late-parallel-decoy", "conclusion": "success", "runner_id": 18, "run_attempt": 1,
+     "created_at": iso(10), "started_at": iso(10), "completed_at": iso(500)},
     {"id": 11002, "name": "test", "conclusion": "success", "runner_id": 16, "run_attempt": 1,
      "created_at": iso(360), "started_at": iso(370), "completed_at": iso(380)},
 ]}
 json.dump(jobs_1001, open(os.path.join(base, "jobs_1001.json"), "w"))
 
-# run 1002 + jobs 1002
 json.dump({"id": 1002, "created_at": iso(-40), "run_started_at": iso(60), "run_attempt": 1},
           open(os.path.join(base, "run_1002.json"), "w"))
 jobs_1002 = {"jobs": [
@@ -355,7 +361,6 @@ jobs_1002 = {"jobs": [
 ]}
 json.dump(jobs_1002, open(os.path.join(base, "jobs_1002.json"), "w"))
 
-# run 1003 + jobs 1003
 json.dump({"id": 1003, "created_at": iso(0), "run_started_at": iso(5), "run_attempt": 1},
           open(os.path.join(base, "run_1003.json"), "w"))
 jobs_1003 = {"jobs": [
@@ -366,27 +371,29 @@ jobs_1003 = {"jobs": [
 ]}
 json.dump(jobs_1003, open(os.path.join(base, "jobs_1003.json"), "w"))
 
-# MG run 2001 (minimal valid surface so dead-surface check does not trip)
+# MG run 2001: oracle-review-required at lat=950 (> 900s MG goal -> OVER_GOAL, and > 120*1.3=156 -> BREACH!)
 checks_mg = {"check_runs": [
     {"id": 21, "name": "oracle-review-required", "conclusion": "success",
-     "started_at": iso(10), "completed_at": iso(30),
+     "started_at": iso(920), "completed_at": iso(950),
      "check_suite": {"id": 6001},
      "details_url": "https://github.com/jikig-ai/soleur/actions/runs/2001/job/21001"},
 ]}
 json.dump(checks_mg, open(os.path.join(base, f"checks_{sha_mg}.json"), "w"))
 jobs_2001 = {"jobs": [
     {"id": 21001, "name": "oracle-review-required", "conclusion": "success", "runner_id": 41, "run_attempt": 1,
-     "created_at": iso(5), "started_at": iso(10), "completed_at": iso(30)},
+     "created_at": iso(10), "started_at": iso(920), "completed_at": iso(950)},
 ]}
 json.dump(jobs_2001, open(os.path.join(base, "jobs_2001.json"), "w"))
 PY
 
-# Run under GITHUB_ACTIONS=true to ALSO verify --fixture works in CI (T10f)
-run_sut "$d_t1/tsv" env GITHUB_ACTIONS=true DECOMP_REQUIRED="$d_t1/required.txt" DECOMP_BOUNDS="$d_t1/bounds.tsv" \
+# T10f: --fixture under GITHUB_ACTIONS=true WITH logging gh stub on PATH (proves 0 gh calls!)
+: >"$d_t10/gh-fixture-ci.log"
+run_sut "$d_t1/tsv" env GITHUB_ACTIONS=true GH_LOG="$d_t10/gh-fixture-ci.log" PATH="$d_t10/bin:$PATH" \
+  DECOMP_REQUIRED="$d_t1/required.txt" DECOMP_BOUNDS="$d_t1/bounds.tsv" \
   bash "$SUT" --fixture "$d_t1" --sample 5 --format tsv
 assert_eq "0" "$(cat "$d_t1/tsv.rc")" "T1/T10f: --fixture --format tsv exits 0 under GITHUB_ACTIONS=true"
+assert_eq "0" "$(wc -l <"$d_t10/gh-fixture-ci.log" | tr -d ' ')" "T10f: --fixture under GITHUB_ACTIONS=true makes 0 gh calls"
 
-# Verify 29 columns in TSV header
 col_count="$(python3 - "$d_t1/tsv.out" <<'PY'
 import sys
 for ln in open(sys.argv[1], encoding="utf-8"):
@@ -397,36 +404,44 @@ PY
 )"
 assert_eq "29" "$col_count" "T1: canonical TSV emits exactly 29 columns"
 
-# T1: oracle-review-required PR golden values
+assert_eq "1" "$(tsv_field "$d_t1/tsv.out" oracle-review-required pull_request n)" "T1: oracle n=1"
 assert_eq "90" "$(tsv_field "$d_t1/tsv.out" oracle-review-required pull_request p90_lat_s)" "T1: oracle p90_lat_s=90"
 assert_eq "0" "$(tsv_field "$d_t1/tsv.out" oracle-review-required pull_request p90_anchor_s)" "T1: oracle p90_anchor_s=0"
 assert_eq "10" "$(tsv_field "$d_t1/tsv.out" oracle-review-required pull_request p90_conc_s)" "T1: oracle p90_conc_s=10"
 assert_eq "0" "$(tsv_field "$d_t1/tsv.out" oracle-review-required pull_request p90_dag_s)" "T1: oracle p90_dag_s=0"
 assert_eq "60" "$(tsv_field "$d_t1/tsv.out" oracle-review-required pull_request p90_queue_s)" "T1: oracle p90_queue_s=60"
 assert_eq "20" "$(tsv_field "$d_t1/tsv.out" oracle-review-required pull_request p90_exec_s)" "T1: oracle p90_exec_s=20"
+assert_eq "90" "$(tsv_field "$d_t1/tsv.out" oracle-review-required pull_request tail_mean_lat_s)" "T1: oracle tail_mean_lat_s=90"
+assert_eq "10" "$(tsv_field "$d_t1/tsv.out" oracle-review-required pull_request tail_mean_conc_s)" "T1: oracle tail_mean_conc_s=10"
+assert_eq "0" "$(tsv_field "$d_t1/tsv.out" oracle-review-required pull_request tail_mean_dag_s)" "T1: oracle tail_mean_dag_s=0"
+assert_eq "60" "$(tsv_field "$d_t1/tsv.out" oracle-review-required pull_request tail_mean_queue_s)" "T1: oracle tail_mean_queue_s=60"
+assert_eq "20" "$(tsv_field "$d_t1/tsv.out" oracle-review-required pull_request tail_mean_exec_s)" "T1: oracle tail_mean_exec_s=20"
 assert_eq "runner-queue" "$(tsv_field "$d_t1/tsv.out" oracle-review-required pull_request attribution)" "T1: oracle attribution=runner-queue"
-assert_eq "OK" "$(tsv_field "$d_t1/tsv.out" oracle-review-required pull_request goal_status)" "T1: oracle goal_status=OK"
+assert_eq "OK" "$(tsv_field "$d_t1/tsv.out" oracle-review-required pull_request goal_status)" "T1: oracle PR goal_status=OK"
 
-# T2 / Guard 2 M3: test PR parallel 4-shard union (exec=300/350=85.7%, queue=50/350=14.3%, never double-counted)
+# T1 merge_group assertions (distinct bound=120 and OVER_GOAL on 950 > 900s MG goal)
+assert_eq "120" "$(tsv_field "$d_t1/tsv.out" oracle-review-required merge_group bound_s)" "T1: oracle merge_group bound_s=120"
+assert_eq "BREACH" "$(tsv_field "$d_t1/tsv.out" oracle-review-required merge_group status)" "T1: oracle merge_group status=BREACH"
+assert_eq "OVER_GOAL" "$(tsv_field "$d_t1/tsv.out" oracle-review-required merge_group goal_status)" "T1: oracle merge_group goal_status=OVER_GOAL (950 > 900)"
+assert_eq "910" "$(tsv_field "$d_t1/tsv.out" oracle-review-required merge_group tail_mean_queue_s)" "T1: oracle merge_group tail_mean_queue_s=910"
+
+# T2 / Guard 2 M3: decoys excluded, 4 parallel shards union=300s (never 1200s)
 assert_eq "350" "$(tsv_field "$d_t1/tsv.out" test pull_request p90_dag_s)" "T2/M3: test p90_dag_s=350"
-assert_eq "14.3%" "$(tsv_field "$d_t1/tsv.out" test pull_request dag_up_q_pct)" "T2/M3: test dag_up_q_pct=14.3% (50/350)"
+assert_eq "14.3%" "$(tsv_field "$d_t1/tsv.out" test pull_request dag_up_q_pct)" "T2/M3: test dag_up_q_pct=14.3% (skipped/runnerless/late decoys excluded)"
 assert_eq "85.7%" "$(tsv_field "$d_t1/tsv.out" test pull_request dag_up_exec_pct)" "T2/M3: test dag_up_exec_pct=85.7% (300/350, not 1200)"
 assert_eq "DAG-position (upstream-exec)" "$(tsv_field "$d_t1/tsv.out" test pull_request attribution)" "T2/M3: test attribution=DAG-position (upstream-exec)"
 
-# T3a: sentry-destroy-required negative anchor_skew=-40 + upstream-queue (400/420=95.2%)
+# T3a & T3b
 assert_eq "510" "$(tsv_field "$d_t1/tsv.out" sentry-destroy-required pull_request p90_lat_s)" "T3a: sentry p90_lat_s=510"
 assert_eq "-40" "$(tsv_field "$d_t1/tsv.out" sentry-destroy-required pull_request p90_anchor_s)" "T3a: sentry signed p90_anchor_s=-40"
 assert_eq "-40" "$(tsv_field "$d_t1/tsv.out" sentry-destroy-required pull_request tail_mean_anchor_s)" "T3a: sentry tail_mean_anchor_s=-40"
 assert_eq "0.0%" "$(tsv_field "$d_t1/tsv.out" sentry-destroy-required pull_request tail_anchor_pct)" "T3a: negative anchor_skew contributes 0.0% positive share"
 assert_eq "95.2%" "$(tsv_field "$d_t1/tsv.out" sentry-destroy-required pull_request dag_up_q_pct)" "T3a: sentry dag_up_q_pct=95.2%"
 assert_eq "DAG-position (upstream-queue)" "$(tsv_field "$d_t1/tsv.out" sentry-destroy-required pull_request attribution)" "T3a: sentry attribution=DAG-position (upstream-queue)"
-assert_eq "BREACH" "$(tsv_field "$d_t1/tsv.out" sentry-destroy-required pull_request status)" "T3a: sentry status=BREACH (510 > 180*1.3=234)"
-
-# T3b: tenant-integration-required upstream-exec (600/620=96.8%)
+assert_eq "BREACH" "$(tsv_field "$d_t1/tsv.out" sentry-destroy-required pull_request status)" "T3a: sentry status=BREACH"
 assert_eq "96.8%" "$(tsv_field "$d_t1/tsv.out" tenant-integration-required pull_request dag_up_exec_pct)" "T3b: tenant dag_up_exec_pct=96.8%"
 assert_eq "DAG-position (upstream-exec)" "$(tsv_field "$d_t1/tsv.out" tenant-integration-required pull_request attribution)" "T3b: tenant attribution=DAG-position (upstream-exec)"
 
-# T1 share sum invariant across all measured rows
 share_ok="$(python3 - "$d_t1/tsv.out" <<'PY'
 import sys
 headers = None
@@ -460,8 +475,6 @@ open(os.path.join(base, "bounds.tsv"), "w").write("chk-a\t300\t300\t0.30\nchk-b\
 sha = "c" * 40
 json.dump({"workflow_runs": [{"id": 3001, "check_suite_id": 7001, "head_sha": sha, "created_at": iso(0), "run_started_at": iso(2), "run_attempt": 1}]}, open(os.path.join(base, "runs_pull_request.json"), "w"))
 json.dump({"workflow_runs": []}, open(os.path.join(base, "runs_merge_group.json"), "w"))
-# chk-a: completed_at = started_at - 3s (clamped to 0, clamp_delta_s=3, CLOCK_SKEW_CLAMPED=1)
-# chk-b: started_at = created_at - 30s (< -5 -> excluded, EXCLUDED_UNTIMED=1)
 json.dump({"check_runs": [
     {"id": 1, "name": "chk-a", "conclusion": "success", "started_at": iso(50), "completed_at": iso(47), "check_suite": {"id": 7001}, "details_url": "https://github.com/jikig-ai/soleur/actions/runs/3001/job/31001"},
     {"id": 2, "name": "chk-b", "conclusion": "success", "started_at": iso(30), "completed_at": iso(80), "check_suite": {"id": 7001}, "details_url": "https://github.com/jikig-ai/soleur/actions/runs/3001/job/31002"},
@@ -493,7 +506,6 @@ iso = lambda s: (t0 + timedelta(seconds=s)).strftime("%Y-%m-%dT%H:%M:%SZ")
 open(os.path.join(base, "required.txt"), "w").write("good-chk\nsib-rerun\ncarried-chk\n")
 open(os.path.join(base, "bounds.tsv"), "w").write("good-chk\t300\t300\t0.30\nsib-rerun\t300\t300\t0.30\ncarried-chk\t300\t300\t0.30\n")
 sha1 = "1" * 40; sha2 = "2" * 40
-# Run 4001: attempt 1 (valid); Run 4002: attempt 2 (EXCLUDED_RERUN_RUNS=1)
 json.dump({"workflow_runs": [
     {"id": 4001, "check_suite_id": 8001, "head_sha": sha1, "created_at": iso(0), "run_started_at": iso(5), "run_attempt": 1},
     {"id": 4002, "check_suite_id": 8002, "head_sha": sha2, "created_at": iso(0), "run_started_at": iso(500), "run_attempt": 2},
@@ -501,9 +513,7 @@ json.dump({"workflow_runs": [
 json.dump({"workflow_runs": []}, open(os.path.join(base, "runs_merge_group.json"), "w"))
 json.dump({"check_runs": [
     {"id": 1, "name": "good-chk", "conclusion": "success", "started_at": iso(20), "completed_at": iso(40), "check_suite": {"id": 8001}, "details_url": "https://github.com/jikig-ai/soleur/actions/runs/4001/job/41001"},
-    # sib-rerun points to run 4003 whose run_attempt=2 (NO jobs_4003.json created -> proves /jobs is never opened!)
     {"id": 2, "name": "sib-rerun", "conclusion": "success", "started_at": iso(20), "completed_at": iso(40), "check_suite": {"id": 8003}, "details_url": "https://github.com/jikig-ai/soleur/actions/runs/4003/job/43001"},
-    # carried-chk in run 4004 where job.started_at (t0+10) < own_run.run_started_at (t0+100) - 5
     {"id": 3, "name": "carried-chk", "conclusion": "success", "started_at": iso(10), "completed_at": iso(40), "check_suite": {"id": 8004}, "details_url": "https://github.com/jikig-ai/soleur/actions/runs/4004/job/44001"},
 ]}, open(os.path.join(base, f"checks_{sha1}.json"), "w"))
 json.dump({"jobs": [{"id": 41001, "name": "good-chk", "conclusion": "success", "runner_id": 1, "run_attempt": 1, "created_at": iso(10), "started_at": iso(20), "completed_at": iso(40)}]}, open(os.path.join(base, "jobs_4001.json"), "w"))
@@ -511,7 +521,6 @@ json.dump({"id": 4003, "created_at": iso(0), "run_started_at": iso(100), "run_at
 json.dump({"id": 4004, "created_at": iso(0), "run_started_at": iso(100), "run_attempt": 1}, open(os.path.join(base, "run_4004.json"), "w"))
 json.dump({"jobs": [{"id": 44001, "name": "carried-chk", "conclusion": "success", "runner_id": 2, "run_attempt": 1, "created_at": iso(5), "started_at": iso(10), "completed_at": iso(40)}]}, open(os.path.join(base, "jobs_4004.json"), "w"))
 
-# Sub-case 5d: 100% rerun ci_runs -> exit 3
 d5d = os.path.join(base, "all_rerun")
 os.makedirs(d5d, exist_ok=True)
 json.dump({"workflow_runs": [{"id": 4002, "check_suite_id": 8002, "head_sha": sha2, "created_at": iso(0), "run_started_at": iso(500), "run_attempt": 2}]}, open(os.path.join(d5d, "runs_pull_request.json"), "w"))
@@ -521,17 +530,17 @@ run_sut "$d_t5/out" env DECOMP_REQUIRED="$d_t5/required.txt" DECOMP_BOUNDS="$d_t
   bash "$SUT" --fixture "$d_t5" --format tsv
 assert_eq "0" "$(cat "$d_t5/out.rc")" "T5a-c: rerun & carried-over exclusions exit 0"
 assert_contains "$(cat "$d_t5/out.out")" "# EXCLUDED_RERUN_RUNS=1" "T5a: EXCLUDED_RERUN_RUNS=1"
-assert_contains "$(cat "$d_t5/out.out")" "# EXCLUDED_RERUN=2" "T5b-c: EXCLUDED_RERUN=2 (own_run attempt>1 + carried-over)"
+assert_contains "$(cat "$d_t5/out.out")" "# EXCLUDED_RERUN=2" "T5b-c: EXCLUDED_RERUN=2"
 assert_eq "1" "$(tsv_field "$d_t5/out.out" sib-rerun pull_request excl_n)" "T5b: sib-rerun excl_n=1 without /jobs"
 assert_eq "1" "$(tsv_field "$d_t5/out.out" carried-chk pull_request excl_n)" "T5c: carried-chk excl_n=1"
 
 run_sut "$d_t5/all_rerun_out" env DECOMP_REQUIRED="$d_t5/required.txt" DECOMP_BOUNDS="$d_t5/bounds.tsv" \
   bash "$SUT" --fixture "$d_t5/all_rerun" --format tsv
 assert_eq "3" "$(cat "$d_t5/all_rerun_out.rc")" "T5d: 100%-rerun surface exits 3 fail-closed"
-assert_contains "$(cat "$d_t5/all_rerun_out.err")" "pull_request" "T5d: error names dead surface pull_request"
+assert_contains "$(cat "$d_t5/all_rerun_out.err")" "::error::dead surface pull_request" "T5d: anchored dead surface pull_request error"
 
-# ── T6 + T7 + T8 + T12: Synthetic, nearest-rank p90 (n=12 bimodal), attribution rules, boundary cases ──
-echo "=== T6 / T7 / T8 / T12: Synthetic, n=12 bimodal p90, attribution & edge cases ==="
+# ── T6 + T7 + T8 + T12: Synthetic, n=12 bimodal p75-filtered tail, attribution rules, edge cases ──
+echo "=== T6 / T7 / T8 / T12: Synthetic, n=12 bimodal p75 filter, attribution & edge cases ==="
 d_t6="$(make_case_dir t6)"
 assert_fixture_dir "$d_t6"
 python3 - "$d_t6" <<'PY'
@@ -541,9 +550,9 @@ base = sys.argv[1]
 t0 = datetime(2026, 12, 17, 11, 0, 0, tzinfo=timezone.utc)
 iso = lambda s: (t0 + timedelta(seconds=s)).strftime("%Y-%m-%dT%H:%M:%SZ")
 checks = [
-    "cla-check", "cla-evidence", "tenant-bimodal", "mixed-chk", "tie-chk",
-    "unmeasured-chk", "zero-comp", "mixed-syn-50", "mixed-syn-25",
-    "up-mixed", "missing-job", "spoof-url", "selector-chk", "unbound-chk"
+    "cla-check", "cla-evidence", "tenant-bimodal", "exact50-chk", "mixed-chk", "tie-chk",
+    "tie-nonalpha", "unmeasured-chk", "zero-comp", "neg-anchor-12b", "mixed-syn-50", "mixed-syn-25",
+    "up-mixed", "missing-job", "spoof-url", "selector-chk", "stale-only-chk", "unbound-chk"
 ]
 open(os.path.join(base, "required.txt"), "w").write("\n".join(checks) + "\n")
 with open(os.path.join(base, "bounds.tsv"), "w") as f:
@@ -551,7 +560,11 @@ with open(os.path.join(base, "bounds.tsv"), "w") as f:
         if c != "unbound-chk":
             f.write(f"{c}\t500\t500\t0.30\n")
 
-# Create 12 PR runs (for n=12 nearest-rank p90 -> index 10 = 11th sorted value)
+# 12 PR runs: tenant-bimodal has 8 fast (lat=400: q=395, exec=5) + 4 slow (900, 900, 920, 950: dag=850..900, q=20, exec=30)
+# Sorted: [400]*8 + [900, 900, 920, 950] -> p50=400, p75=v[8]=900 (strictly excludes all 8 fast runs!),
+# p90=v[10]=920 (!= max 950), tail_mean_lat_s=round((900+900+920+950)/4)=918, tail_mean_dag_s=868!
+# If tail=reals (mutant!), tail_mean_lat_s drops to 572 and runner-queue inflates to ~46%!
+slow_lats = {8: 900, 9: 900, 10: 920, 11: 950}
 pr_runs = []
 for i in range(12):
     rid = 6000 + i
@@ -559,66 +572,73 @@ for i in range(12):
     pr_runs.append({"id": rid, "check_suite_id": 9000 + i, "head_sha": sha, "created_at": iso(0), "run_started_at": iso(1), "run_attempt": 1})
     crs = []
     jobs = []
-    # tenant-bimodal: 10 fast (lat=30: q=25, exec=5), 2 slow (lat=900: dag=850 up_exec=830 up_q=20, q=20, exec=30; last one 950)
-    if i < 10:
-        lat = 30
-        crs.append({"id": 100+i, "name": "tenant-bimodal", "conclusion": "success", "started_at": iso(25), "completed_at": iso(30), "check_suite": {"id": 9000+i}, "details_url": f"https://github.com/jikig-ai/soleur/actions/runs/{rid}/job/{rid*10+1}"})
-        jobs.append({"id": rid*10+1, "name": "tenant-bimodal", "conclusion": "success", "runner_id": 1, "run_attempt": 1, "created_at": iso(0), "started_at": iso(25), "completed_at": iso(30)})
+    if i < 8:
+        crs.append({"id": 100+i, "name": "tenant-bimodal", "conclusion": "success", "started_at": iso(395), "completed_at": iso(400), "check_suite": {"id": 9000+i}, "details_url": f"https://github.com/jikig-ai/soleur/actions/runs/{rid}/job/{rid*10+1}"})
+        jobs.append({"id": rid*10+1, "name": "tenant-bimodal", "conclusion": "success", "runner_id": 1, "run_attempt": 1, "created_at": iso(0), "started_at": iso(395), "completed_at": iso(400)})
     else:
-        lat = 900 if i == 10 else 950
+        lat = slow_lats[i]
         up_end = lat - 50
         crs.append({"id": 100+i, "name": "tenant-bimodal", "conclusion": "success", "started_at": iso(lat-30), "completed_at": iso(lat), "check_suite": {"id": 9000+i}, "details_url": f"https://github.com/jikig-ai/soleur/actions/runs/{rid}/job/{rid*10+1}"})
         jobs.append({"id": rid*10+9, "name": "up", "conclusion": "success", "runner_id": 2, "run_attempt": 1, "created_at": iso(0), "started_at": iso(20), "completed_at": iso(up_end)})
         jobs.append({"id": rid*10+1, "name": "tenant-bimodal", "conclusion": "success", "runner_id": 3, "run_attempt": 1, "created_at": iso(up_end), "started_at": iso(lat-30), "completed_at": iso(lat)})
 
     if i == 0:
-        # cla-check: details_url null -> synthetic
         crs.append({"id": 201, "name": "cla-check", "conclusion": "success", "started_at": iso(5), "completed_at": iso(15), "check_suite": {"id": 9000}, "details_url": None})
-        # cla-evidence: non-job details_url -> synthetic
         crs.append({"id": 202, "name": "cla-evidence", "conclusion": "success", "started_at": iso(5), "completed_at": iso(25), "check_suite": {"id": 9000}, "details_url": "https://github.com/jikig-ai/soleur/runs/154207196622"})
-        # mixed-chk: 40% runner-queue (40s) + 35% concurrency (35s) + 25% exec (25s) in sibling run 6901
+        # T8a: exact 50.0% non-tied single-cause (runner-queue=50s, conc=30s, exec=20s)
+        crs.append({"id": 213, "name": "exact50-chk", "conclusion": "success", "started_at": iso(80), "completed_at": iso(100), "check_suite": {"id": 9905}, "details_url": "https://github.com/jikig-ai/soleur/actions/runs/6905/job/69051"})
+        json.dump({"id": 6905, "created_at": iso(0), "run_started_at": iso(30), "run_attempt": 1}, open(os.path.join(base, "run_6905.json"), "w"))
+        json.dump({"jobs": [{"id": 69051, "name": "exact50-chk", "conclusion": "success", "runner_id": 4, "run_attempt": 1, "created_at": iso(30), "started_at": iso(80), "completed_at": iso(100)}]}, open(os.path.join(base, "jobs_6905.json"), "w"))
+        # T8b: mixed (40% runner-queue + 35% conc + 25% exec)
         crs.append({"id": 203, "name": "mixed-chk", "conclusion": "success", "started_at": iso(75), "completed_at": iso(100), "check_suite": {"id": 9901}, "details_url": "https://github.com/jikig-ai/soleur/actions/runs/6901/job/69011"})
         json.dump({"id": 6901, "created_at": iso(0), "run_started_at": iso(35), "run_attempt": 1}, open(os.path.join(base, "run_6901.json"), "w"))
         json.dump({"jobs": [{"id": 69011, "name": "mixed-chk", "conclusion": "success", "runner_id": 4, "run_attempt": 1, "created_at": iso(35), "started_at": iso(75), "completed_at": iso(100)}]}, open(os.path.join(base, "jobs_6901.json"), "w"))
-        # tie-chk: exact 50/50 tie between DAG-position (50s) and runner-queue (50s) in run 6902
+        # T8c: exact 50/50 tie DAG-position vs runner-queue
         crs.append({"id": 204, "name": "tie-chk", "conclusion": "success", "started_at": iso(100), "completed_at": iso(100), "check_suite": {"id": 9902}, "details_url": "https://github.com/jikig-ai/soleur/actions/runs/6902/job/69022"})
         json.dump({"id": 6902, "created_at": iso(0), "run_started_at": iso(0), "run_attempt": 1}, open(os.path.join(base, "run_6902.json"), "w"))
         json.dump({"jobs": [
             {"id": 69021, "name": "up", "conclusion": "success", "runner_id": 5, "run_attempt": 1, "created_at": iso(0), "started_at": iso(0), "completed_at": iso(50)},
             {"id": 69022, "name": "tie-chk", "conclusion": "success", "runner_id": 6, "run_attempt": 1, "created_at": iso(50), "started_at": iso(100), "completed_at": iso(100)},
         ]}, open(os.path.join(base, "jobs_6902.json"), "w"))
-        # zero-comp (T12a): all components 0 (D==0) in run 6903 (note completed_at > t0 needed for selector, so t_own = t0+1, t_first=t0+1, jc=js=je=t0+1 -> anchor_skew=1 -> wait make t_own=t0-1? No, use anchor_skew=0 and completed_at=t0+0? Wait: selector requires completed_at > t_ci, so to make D==0 with completed_at > t_ci, set t_own = t0+1? No, set anchor_skew = -1 (Wait: if t_own = t0+1 then anchor_skew = +1 > 0). Actually if t_ci = 0, t_je = 1, raw sum must equal 1, so D=0 happens when latency_s=1 and anchor_skew=-... no! If latency_s = 1 and anchor_skew = 1? No, max(0, anchor_skew) = 1. When can D==0? Only when t_je - t_ci == 0? No, selector has completed_at > t_ci; unless fractional seconds! t_ci = 0.000Z, t_je = 0.900Z -> completed_at > t_ci in ISO, truncated int(t_je) - int(t_ci) == 0! Awesome!)
+        # T8c-nonalpha: exact 50/50 tie concurrency-serialization (50s) vs anchor-skew (+50s) -> COMP_ORDER picks concurrency-serialization ('c' > 'a')
+        crs.append({"id": 214, "name": "tie-nonalpha", "conclusion": "success", "started_at": iso(100), "completed_at": iso(100), "check_suite": {"id": 9906}, "details_url": "https://github.com/jikig-ai/soleur/actions/runs/6906/job/69061"})
+        json.dump({"id": 6906, "created_at": iso(50), "run_started_at": iso(100), "run_attempt": 1}, open(os.path.join(base, "run_6906.json"), "w"))
+        json.dump({"jobs": [{"id": 69061, "name": "tie-nonalpha", "conclusion": "success", "runner_id": 6, "run_attempt": 1, "created_at": iso(100), "started_at": iso(100), "completed_at": iso(100)}]}, open(os.path.join(base, "jobs_6906.json"), "w"))
+        # T12a: D==0 via sub-second fractional timestamps
         crs.append({"id": 205, "name": "zero-comp", "conclusion": "success", "started_at": "2026-12-17T11:00:00.500Z", "completed_at": "2026-12-17T11:00:00.900Z", "check_suite": {"id": 9903}, "details_url": "https://github.com/jikig-ai/soleur/actions/runs/6903/job/69031"})
         json.dump({"id": 6903, "created_at": "2026-12-17T11:00:00.100Z", "run_started_at": "2026-12-17T11:00:00.200Z", "run_attempt": 1}, open(os.path.join(base, "run_6903.json"), "w"))
         json.dump({"jobs": [{"id": 69031, "name": "zero-comp", "conclusion": "success", "runner_id": 7, "run_attempt": 1, "created_at": "2026-12-17T11:00:00.200Z", "started_at": "2026-12-17T11:00:00.500Z", "completed_at": "2026-12-17T11:00:00.900Z"}]}, open(os.path.join(base, "jobs_6903.json"), "w"))
-        # up-mixed (T12d): dag=100, up_q=30, up_exec=30, gap=40 -> upstream-mixed
+        # T12b: anchor_skew=-40, conc=20, exec=30 -> latency=10, D=50, conc=40.0%, exec=60.0%, attribution=execution
+        crs.append({"id": 215, "name": "neg-anchor-12b", "conclusion": "success", "started_at": iso(-20), "completed_at": iso(10), "check_suite": {"id": 9907}, "details_url": "https://github.com/jikig-ai/soleur/actions/runs/6907/job/69071"})
+        json.dump({"id": 6907, "created_at": iso(-40), "run_started_at": iso(-20), "run_attempt": 1}, open(os.path.join(base, "run_6907.json"), "w"))
+        json.dump({"jobs": [{"id": 69071, "name": "neg-anchor-12b", "conclusion": "success", "runner_id": 7, "run_attempt": 1, "created_at": iso(-20), "started_at": iso(-20), "completed_at": iso(10)}]}, open(os.path.join(base, "jobs_6907.json"), "w"))
+        # T12d: upstream-mixed + run_started_at=null
         crs.append({"id": 206, "name": "up-mixed", "conclusion": "success", "started_at": iso(105), "completed_at": iso(110), "check_suite": {"id": 9904}, "details_url": "https://github.com/jikig-ai/soleur/actions/runs/6904/job/69042"})
         json.dump({"id": 6904, "created_at": iso(0), "run_started_at": None, "run_attempt": 1}, open(os.path.join(base, "run_6904.json"), "w"))
         json.dump({"jobs": [
             {"id": 69041, "name": "up", "conclusion": "success", "runner_id": 8, "run_attempt": 1, "created_at": iso(0), "started_at": iso(30), "completed_at": iso(60)},
             {"id": 69042, "name": "up-mixed", "conclusion": "success", "runner_id": 9, "run_attempt": 1, "created_at": iso(100), "started_at": iso(105), "completed_at": iso(110)},
         ]}, open(os.path.join(base, "jobs_6904.json"), "w"))
-        # missing-job (T12e): job_id not in jobs_6904.json -> excl_n=1, no traceback
+        # T12e: missing job_id -> excl_n=1
         crs.append({"id": 207, "name": "missing-job", "conclusion": "success", "started_at": iso(10), "completed_at": iso(20), "check_suite": {"id": 9904}, "details_url": "https://github.com/jikig-ai/soleur/actions/runs/6904/job/999999"})
-        # spoof-url (T12f): third-party host -> classified synthetic (never looks up run_1.json!)
+        # T12f: spoofed third-party host -> synthetic (run_1.json does not exist!)
         crs.append({"id": 208, "name": "spoof-url", "conclusion": "success", "started_at": iso(10), "completed_at": iso(20), "check_suite": {"id": 9000}, "details_url": "https://evil.example/a/b/actions/runs/1/job/2"})
-        # selector-chk (T12f): stale completed_at<=t0 dropped; foreign suite closer to t0 beaten by own check_suite
-        crs.append({"id": 209, "name": "selector-chk", "conclusion": "success", "started_at": iso(-20), "completed_at": iso(0), "check_suite": {"id": 9000}, "details_url": f"https://github.com/jikig-ai/soleur/actions/runs/{rid}/job/{rid*10+1}"})
+        # T12f: own check_suite beats nearer foreign suite
         crs.append({"id": 210, "name": "selector-chk", "conclusion": "success", "started_at": iso(1), "completed_at": iso(50), "check_suite": {"id": 7777}, "details_url": "https://github.com/jikig-ai/soleur/actions/runs/6901/job/69011"})
         crs.append({"id": 211, "name": "selector-chk", "conclusion": "success", "started_at": iso(40), "completed_at": iso(80), "check_suite": {"id": 9000}, "details_url": f"https://github.com/jikig-ai/soleur/actions/runs/{rid}/job/{rid*10+3}"})
         jobs.append({"id": rid*10+3, "name": "selector-chk", "conclusion": "success", "runner_id": 10, "run_attempt": 1, "created_at": iso(10), "started_at": iso(40), "completed_at": iso(80)})
-        # unbound-chk (T13): missing from bounds.tsv -> bound=—, status=UNBOUND
+        # T12f standalone stale-only check (ONLY candidate has completed_at == t_ci -> must be dropped -> unmeasured!)
+        crs.append({"id": 216, "name": "stale-only-chk", "conclusion": "success", "started_at": iso(-20), "completed_at": iso(0), "check_suite": {"id": 9000}, "details_url": f"https://github.com/jikig-ai/soleur/actions/runs/{rid}/job/{rid*10+3}"})
+        # T13 unbound check
         crs.append({"id": 212, "name": "unbound-chk", "conclusion": "success", "started_at": iso(10), "completed_at": iso(20), "check_suite": {"id": 9000}, "details_url": f"https://github.com/jikig-ai/soleur/actions/runs/{rid}/job/{rid*10+4}"})
         jobs.append({"id": rid*10+4, "name": "unbound-chk", "conclusion": "success", "runner_id": 11, "run_attempt": 1, "created_at": iso(5), "started_at": iso(10), "completed_at": iso(20)})
 
-    # mixed-syn-50 (T12c): 2 syn + 2 real across runs 0..3 -> synthetic
     if i in (0, 1):
         crs.append({"id": 300+i, "name": "mixed-syn-50", "conclusion": "success", "started_at": iso(5), "completed_at": iso(15), "check_suite": {"id": 9000+i}, "details_url": None})
     elif i in (2, 3):
         crs.append({"id": 300+i, "name": "mixed-syn-50", "conclusion": "success", "started_at": iso(5), "completed_at": iso(25), "check_suite": {"id": 9000+i}, "details_url": f"https://github.com/jikig-ai/soleur/actions/runs/{rid}/job/{rid*10+5}"})
         jobs.append({"id": rid*10+5, "name": "mixed-syn-50", "conclusion": "success", "runner_id": 12, "run_attempt": 1, "created_at": iso(0), "started_at": iso(5), "completed_at": iso(25)})
 
-    # mixed-syn-25 (T12c): 1 syn + 3 real across runs 0..3 -> real attribution (execution)
     if i == 0:
         crs.append({"id": 400+i, "name": "mixed-syn-25", "conclusion": "success", "started_at": iso(5), "completed_at": iso(15), "check_suite": {"id": 9000+i}, "details_url": None})
     elif i in (1, 2, 3):
@@ -636,37 +656,48 @@ run_sut "$d_t6/out" env DECOMP_REQUIRED="$d_t6/required.txt" DECOMP_BOUNDS="$d_t
   bash "$SUT" --fixture "$d_t6" --sample 30 --format tsv
 assert_eq "0" "$(cat "$d_t6/out.rc")" "T6/T7/T8/T12: fixture run exits 0"
 
-# T6 synthetic checks
 assert_eq "synthetic" "$(tsv_field "$d_t6/out.out" cla-check pull_request attribution)" "T6: cla-check (details_url=null) -> synthetic"
 assert_eq "1" "$(tsv_field "$d_t6/out.out" cla-check pull_request syn_n)" "T6: cla-check syn_n=1"
 assert_eq "15" "$(tsv_field "$d_t6/out.out" cla-check pull_request p90_lat_s)" "T6: cla-check p90_lat_s=15"
 assert_eq "NA" "$(tsv_field "$d_t6/out.out" cla-check pull_request p90_dag_s)" "T6: cla-check p90_dag_s=NA"
 assert_eq "synthetic" "$(tsv_field "$d_t6/out.out" cla-evidence pull_request attribution)" "T6: cla-evidence non-job details_url -> synthetic"
 
-# T7 nearest-rank p90 on n=12 bimodal (sorted: 10x30, 900, 950 -> index 10 = 900, distinct from max 950!)
-assert_eq "900" "$(tsv_field "$d_t6/out.out" tenant-bimodal pull_request p90_lat_s)" "T7: nearest-rank p90 selects 11th value (900, not max 950)"
-assert_eq "30" "$(tsv_field "$d_t6/out.out" tenant-bimodal pull_request p50_lat_s)" "T7: p50_lat_s=30"
+# T7: p75 strictly excludes all 8 fast runs (tail=4 slow runs -> tail_mean_lat_s=918, tail_mean_dag_s=868, p90=920 != max 950)
+assert_eq "12" "$(tsv_field "$d_t6/out.out" tenant-bimodal pull_request n)" "T7: tenant-bimodal n=12"
+assert_eq "400" "$(tsv_field "$d_t6/out.out" tenant-bimodal pull_request p50_lat_s)" "T7: p50_lat_s=400"
+assert_eq "920" "$(tsv_field "$d_t6/out.out" tenant-bimodal pull_request p90_lat_s)" "T7: nearest-rank p90 selects 11th value (920, distinct from max 950)"
+assert_eq "918" "$(tsv_field "$d_t6/out.out" tenant-bimodal pull_request tail_mean_lat_s)" "T7: >=p75 tail filter excludes all 8 fast runs (tail_mean_lat_s=918, not 572)"
+assert_eq "868" "$(tsv_field "$d_t6/out.out" tenant-bimodal pull_request tail_mean_dag_s)" "T7: tail_mean_dag_s=868"
+assert_eq "20" "$(tsv_field "$d_t6/out.out" tenant-bimodal pull_request tail_mean_queue_s)" "T7: tail_mean_queue_s=20 (excludes fast-path queue)"
 assert_eq "DAG-position (upstream-exec)" "$(tsv_field "$d_t6/out.out" tenant-bimodal pull_request attribution)" "T7: bimodal >=p75 tail attributes DAG-position (upstream-exec)"
 
-# T8 attribution rules
+# T8a/b/c/d
+assert_eq "runner-queue" "$(tsv_field "$d_t6/out.out" exact50-chk pull_request attribution)" "T8a: exact 50.0% non-tied single-cause -> runner-queue"
 assert_eq "mixed (runner-queue+concurrency-serialization)" "$(tsv_field "$d_t6/out.out" mixed-chk pull_request attribution)" "T8b: mixed (runner-queue+concurrency-serialization)"
 assert_eq "DAG-position (upstream-exec)" "$(tsv_field "$d_t6/out.out" tie-chk pull_request attribution)" "T8c: 50/50 tie breaks to DAG-position"
+assert_eq "concurrency-serialization" "$(tsv_field "$d_t6/out.out" tie-nonalpha pull_request attribution)" "T8c: non-alphabetical 50/50 tie breaks by COMP_ORDER to concurrency-serialization"
 assert_eq "unmeasured" "$(tsv_field "$d_t6/out.out" unmeasured-chk pull_request attribution)" "T8d: 0 samples -> unmeasured"
 
-# T12 boundary cases
+# T12a/b/c/d/e/f
 assert_eq "100.0%" "$(tsv_field "$d_t6/out.out" zero-comp pull_request tail_exec_pct)" "T12a: D==0 yields tail_exec_pct=100.0%"
 assert_eq "execution" "$(tsv_field "$d_t6/out.out" zero-comp pull_request attribution)" "T12a: D==0 attributes execution"
+assert_eq "-40" "$(tsv_field "$d_t6/out.out" neg-anchor-12b pull_request p90_anchor_s)" "T12b: signed p90_anchor_s=-40"
+assert_eq "0.0%" "$(tsv_field "$d_t6/out.out" neg-anchor-12b pull_request tail_anchor_pct)" "T12b: tail_anchor_pct=0.0%"
+assert_eq "40.0%" "$(tsv_field "$d_t6/out.out" neg-anchor-12b pull_request tail_conc_pct)" "T12b: tail_conc_pct=40.0% (20/50)"
+assert_eq "60.0%" "$(tsv_field "$d_t6/out.out" neg-anchor-12b pull_request tail_exec_pct)" "T12b: tail_exec_pct=60.0% (30/50)"
+assert_eq "execution" "$(tsv_field "$d_t6/out.out" neg-anchor-12b pull_request attribution)" "T12b: neg-anchor attribution=execution"
 assert_eq "synthetic" "$(tsv_field "$d_t6/out.out" mixed-syn-50 pull_request attribution)" "T12c: 2/4 synthetic -> synthetic"
 assert_eq "execution" "$(tsv_field "$d_t6/out.out" mixed-syn-25 pull_request attribution)" "T12c: 1/4 synthetic -> real-sample attribution"
 assert_eq "1" "$(tsv_field "$d_t6/out.out" mixed-syn-25 pull_request syn_n)" "T12c: mixed-syn-25 records syn_n=1"
-assert_eq "DAG-position (upstream-mixed)" "$(tsv_field "$d_t6/out.out" up-mixed pull_request attribution)" "T12d: upstream-mixed when both <50% + run_started_at=null ok"
+assert_eq "DAG-position (upstream-mixed)" "$(tsv_field "$d_t6/out.out" up-mixed pull_request attribution)" "T12d: upstream-mixed + run_started_at=null ok"
 assert_eq "1" "$(tsv_field "$d_t6/out.out" missing-job pull_request excl_n)" "T12e: missing job_id -> excl_n=1, no traceback"
 assert_eq "synthetic" "$(tsv_field "$d_t6/out.out" spoof-url pull_request attribution)" "T12f: spoofed third-party details_url classified synthetic"
-assert_eq "80" "$(tsv_field "$d_t6/out.out" selector-chk pull_request p90_lat_s)" "T12f: own check_suite beats nearer foreign suite, stale dropped"
+assert_eq "80" "$(tsv_field "$d_t6/out.out" selector-chk pull_request p90_lat_s)" "T12f: own check_suite beats nearer foreign suite"
+assert_eq "unmeasured" "$(tsv_field "$d_t6/out.out" stale-only-chk pull_request attribution)" "T12f: standalone completed_at<=t_ci dropped -> unmeasured"
 assert_eq "—" "$(tsv_field "$d_t6/out.out" unbound-chk pull_request bound_s)" "T13: unbound check emits bound_s=—"
 assert_eq "UNBOUND" "$(tsv_field "$d_t6/out.out" unbound-chk pull_request status)" "T13: unbound check emits status=UNBOUND"
 
-# ── T9 / Guard 2 M1: ADR-057 zero canary IDs/SHAs/PRs/runners/actors + hostile name sanitization ──
+# ── T9 / Guard 2 M1: ADR-057 aggregate-only & hostile name sanitization (positive + negative) ──
 echo "=== T9 / Guard 2 M1: ADR-057 aggregate-only & hostile name sanitization ==="
 d_t9="$(make_case_dir t9)"
 assert_fixture_dir "$d_t9"
@@ -719,9 +750,13 @@ PY
 )"
   assert_eq "0" "$has_ctrl" "T9 ($fmt): C0 bell byte neutralized"
 done
+# Positive assertions proving row rendered AND md-inline escaped pipe + backtick
+assert_contains "$(cat "$d_t9/markdown.out")" '\|pipeˋtick bell`' "T9 (markdown): positive escaped md-inline cell rendered"
+assert_contains "$(cat "$d_t9/markdown.out")" "| 1 (0/0) |" "T9 (markdown): positive n=1 row rendered"
+assert_contains "$(cat "$d_t9/tsv.out")" "pull_request	1	0	0" "T9 (tsv): positive n=1 row rendered"
 
-# ── T11 / Guard 2 M2: Mock-gh live round-trip, --save-fetch, multi-page, STUB-MISS, 403 abort, retry, dead-surface, SIGPIPE ──
-echo "=== T11 / Guard 2 M2: Mock-gh live round-trip, --save-fetch, rate-limit, dead-surface, SIGPIPE ==="
+# ── T11 / Guard 2 M2: Mock-gh live round-trip, --save-fetch, 403/429, planner-fail, dead-surface, SIGPIPE ──
+echo "=== T11 / Guard 2 M2: Mock-gh live round-trip, --save-fetch, 403/429, planner-fail, dead-surface, SIGPIPE ==="
 d_t11="$(make_case_dir t11)"
 assert_fixture_dir "$d_t11"
 mkdir -p "$d_t11/bin" "$d_t11/fx" "$d_t11/saved"
@@ -739,7 +774,7 @@ sha_mg = "e" * 40
 json.dump({"workflow_runs": [{"id": 5001, "check_suite_id": 9101, "head_sha": sha_pr, "created_at": iso(0), "run_started_at": iso(2), "run_attempt": 1}]}, open(os.path.join(fx, "runs_pull_request.json"), "w"))
 json.dump({"workflow_runs": [{"id": 5002, "check_suite_id": 9102, "head_sha": sha_mg, "created_at": iso(0), "run_started_at": iso(2), "run_attempt": 1}]}, open(os.path.join(fx, "runs_merge_group.json"), "w"))
 
-# Raw concatenated 2-page JSON stream for checks_{sha_pr} (testing raw_decode + .id dedup!)
+# Raw concatenated 2-page JSON stream with duplicate id=1 (distinct timestamps so dedup winner is observable!)
 p1 = {"check_runs": [
     {"id": 1, "name": "oracle-review-required", "conclusion": "success", "started_at": iso(20), "completed_at": iso(40), "check_suite": {"id": 9101}, "details_url": "https://github.com/jikig-ai/soleur/actions/runs/5001/job/51001"},
 ]}
@@ -751,11 +786,9 @@ open(os.path.join(fx, f"checks_{sha_pr}.json"), "w").write(json.dumps(p1) + "\n"
 open(os.path.join(fx, f"checks_{sha_mg}.json"), "w").write(json.dumps({"check_runs": [
     {"id": 3, "name": "oracle-review-required", "conclusion": "success", "started_at": iso(10), "completed_at": iso(20), "check_suite": {"id": 9102}, "details_url": "https://github.com/jikig-ai/soleur/actions/runs/5002/job/52001"},
 ]}))
-# Jobs for 5001, 5002, 5003 + run 5003 (note: run 5001/5002 must NEVER be fetched via actions/runs/{id}!)
 json.dump({"jobs": [{"id": 51001, "name": "oracle-review-required", "conclusion": "success", "runner_id": 1, "run_attempt": 1, "created_at": iso(5), "started_at": iso(20), "completed_at": iso(40)}]}, open(os.path.join(fx, "jobs_5001.json"), "w"))
 json.dump({"jobs": [{"id": 52001, "name": "oracle-review-required", "conclusion": "success", "runner_id": 2, "run_attempt": 1, "created_at": iso(5), "started_at": iso(10), "completed_at": iso(20)}]}, open(os.path.join(fx, "jobs_5002.json"), "w"))
 json.dump({"id": 5003, "created_at": iso(0), "run_started_at": iso(5), "run_attempt": 1}, open(os.path.join(fx, "run_5003.json"), "w"))
-# Multi-page raw concatenated jobs stream for 5003
 jp1 = {"jobs": [{"id": 53000, "name": "detect-changes", "conclusion": "success", "runner_id": 3, "run_attempt": 1, "created_at": iso(5), "started_at": iso(60), "completed_at": iso(75)}]}
 jp2 = {"jobs": [{"id": 53001, "name": "sentry-destroy-required", "conclusion": "success", "runner_id": 4, "run_attempt": 1, "created_at": iso(75), "started_at": iso(80), "completed_at": iso(100)}]}
 open(os.path.join(fx, "jobs_5003.json"), "w").write(json.dumps(jp1) + "\n" + json.dumps(jp2) + "\n")
@@ -764,11 +797,9 @@ PY
 cat >"$d_t11/bin/gh" <<'STUB'
 #!/usr/bin/env bash
 set -uo pipefail
-# Drain stdin if any (learning 2026-12-01 SIGPIPE-safe stub)
 if [[ ! -t 0 ]]; then cat >/dev/null 2>&1 || true; fi
 args="$*"
 printf '%s\n' "$args" >> "$GH_LOG"
-# Refuse any mutating flag (-f/-F/-X)
 for a in "$@"; do
   case "$a" in
     -f|-F|-X|--field|--raw-field|--method)
@@ -778,31 +809,29 @@ for a in "$@"; do
   esac
 done
 
-if [[ "${STUB_MODE:-ok}" == "ratelimit" ]]; then
-  printf 'gh: API rate limit exceeded (HTTP 403)\n' >&2
-  exit 1
-fi
-
-if [[ "${STUB_MODE:-ok}" == "transient" ]]; then
-  cnt_file="$GH_FX/.transient_cnt"
-  cnt="$(cat "$cnt_file" 2>/dev/null || echo 0)"
-  cnt=$((cnt + 1))
-  printf '%s' "$cnt" > "$cnt_file"
-  if [[ "$cnt" -eq 1 ]]; then
-    printf 'gh: Internal Server Error (HTTP 500)\n' >&2
-    exit 1
-  fi
-fi
+case "${STUB_MODE:-ok}" in
+  http403)
+    printf 'gh: Forbidden (HTTP 403)\n' >&2
+    exit 1 ;;
+  http429)
+    printf 'gh: Too Many Requests (HTTP 429)\n' >&2
+    exit 1 ;;
+  transient)
+    cnt_file="$GH_CNT_FILE"
+    cnt="$(cat "$cnt_file" 2>/dev/null || echo 0)"
+    cnt=$((cnt + 1))
+    printf '%s' "$cnt" > "$cnt_file"
+    if [[ "$cnt" -eq 1 ]]; then
+      printf 'gh: Internal Server Error (HTTP 500)\n' >&2
+      exit 1
+    fi ;;
+esac
 
 case "$args" in
   "api repos/jikig-ai/soleur/actions/workflows/ci.yml/runs?event=pull_request&status=success&per_page=100")
     cat "$GH_FX/runs_pull_request.json" ;;
   "api repos/jikig-ai/soleur/actions/workflows/ci.yml/runs?event=merge_group&status=success&per_page=100")
-    if [[ "${STUB_MODE:-ok}" == "dead_mg" ]]; then
-      cat "$GH_FX/runs_merge_group.json"
-    else
-      cat "$GH_FX/runs_merge_group.json"
-    fi ;;
+    cat "$GH_FX/runs_merge_group.json" ;;
   "api --paginate repos/jikig-ai/soleur/commits/"*"/check-runs?per_page=100")
     sha="${args#*commits/}"; sha="${sha%%/check-runs*}"
     if [[ "${STUB_MODE:-ok}" == "dead_mg" && "$sha" == "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee" ]]; then
@@ -823,7 +852,7 @@ esac
 STUB
 chmod +x "$d_t11/bin/gh"
 
-# T11a: live round-trip + --save-fetch + --fixture byte-identical output + zero STUB-MISS + skips actions/runs/5001
+# T11a: live round-trip + --save-fetch + --fixture byte-identical output + TSV cell assertions
 : >"$d_t11/gh_ok.log"
 run_sut "$d_t11/live_tsv" env -u GITHUB_ACTIONS GH_LOG="$d_t11/gh_ok.log" GH_FX="$d_t11/fx" \
   DECOMP_REQUIRED="$d_t11/fx/required.txt" DECOMP_BOUNDS="$d_t11/fx/bounds.tsv" \
@@ -833,6 +862,13 @@ assert_eq "0" "$(cat "$d_t11/live_tsv.rc")" "T11a: mock-gh live run exits 0"
 assert_not_contains "$(cat "$d_t11/gh_ok.log")" "STUB-MISS" "T11a: zero STUB-MISS in gh stub log"
 assert_eq "0" "$(grep -cxF "api repos/jikig-ai/soleur/actions/runs/5001" "$d_t11/gh_ok.log" || true)" "T11a: skips actions/runs/5001 (reuses ci_run)"
 assert_eq "1" "$(grep -c -F "api repos/jikig-ai/soleur/actions/runs/5003" "$d_t11/gh_ok.log")" "T11a: fetches sibling run 5003 exactly once"
+assert_eq "40" "$(tsv_field "$d_t11/live_tsv.out" oracle-review-required pull_request p90_lat_s)" "T11a: oracle PR p90_lat_s=40"
+assert_eq "100" "$(tsv_field "$d_t11/live_tsv.out" sentry-destroy-required pull_request p90_lat_s)" "T11a: multi-page sentry PR p90_lat_s=100"
+assert_eq "70" "$(tsv_field "$d_t11/live_tsv.out" sentry-destroy-required pull_request p90_dag_s)" "T11a: multi-page jobs_5003 p90_dag_s=70"
+assert_eq "20" "$(tsv_field "$d_t11/live_tsv.out" oracle-review-required merge_group p90_lat_s)" "T11a: oracle MG p90_lat_s=20"
+# Zero canary SHAs/IDs on live stderr
+assert_not_contains "$(cat "$d_t11/live_tsv.err")" "dddddddd" "T11a: live stderr leaks zero head_sha"
+assert_not_contains "$(cat "$d_t11/live_tsv.err")" "5003" "T11a: live stderr leaks zero run_id"
 
 run_sut "$d_t11/replayed_tsv" env DECOMP_REQUIRED="$d_t11/fx/required.txt" DECOMP_BOUNDS="$d_t11/fx/bounds.tsv" \
   bash "$SUT" --fixture "$d_t11/saved" --sample 5 --format tsv
@@ -843,32 +879,42 @@ else
   fail "T11a: --save-fetch + --fixture TSV diverged"
 fi
 
-# T11b: HTTP 403 rate-limit aborts on attempt 1 (1 call, not 3)
-: >"$d_t11/gh_403.log"
-run_sut "$d_t11/rl" env -u GITHUB_ACTIONS STUB_MODE=ratelimit GH_LOG="$d_t11/gh_403.log" GH_FX="$d_t11/fx" \
-  DECOMP_REQUIRED="$d_t11/fx/required.txt" DECOMP_BOUNDS="$d_t11/fx/bounds.tsv" \
-  DECOMP_RETRY_SLEEP=0 PATH="$d_t11/bin:$PATH" \
-  bash "$SUT" --sample 5 --format tsv
-assert_eq "3" "$(cat "$d_t11/rl.rc")" "T11b: HTTP 403 rate-limit exits 3"
-assert_eq "1" "$(wc -l <"$d_t11/gh_403.log" | tr -d ' ')" "T11b: HTTP 403 aborts on attempt 1 (1 call, not 3)"
+# T11b: bare HTTP 403 AND bare HTTP 429 (neither containing "rate limit") both abort on attempt 1
+for code_mode in http403 http429; do
+  : >"$d_t11/gh_${code_mode}.log"
+  run_sut "$d_t11/rl_${code_mode}" env -u GITHUB_ACTIONS STUB_MODE="$code_mode" GH_LOG="$d_t11/gh_${code_mode}.log" GH_FX="$d_t11/fx" \
+    DECOMP_REQUIRED="$d_t11/fx/required.txt" DECOMP_BOUNDS="$d_t11/fx/bounds.tsv" \
+    DECOMP_RETRY_SLEEP=0 PATH="$d_t11/bin:$PATH" \
+    bash "$SUT" --sample 5 --format tsv
+  assert_eq "3" "$(cat "$d_t11/rl_${code_mode}.rc")" "T11b: bare $code_mode exits 3"
+  assert_eq "1" "$(wc -l <"$d_t11/gh_${code_mode}.log" | tr -d ' ')" "T11b: bare $code_mode aborts on attempt 1 (1 call, not 3)"
+done
 
-# T11c: transient HTTP 500 succeeds on retry
+# T11c: transient HTTP 500 succeeds on retry (assert retry count >= 2 and 0 STUB-MISS)
 : >"$d_t11/gh_500.log"
-rm -f "$d_t11/fx/.transient_cnt"
-run_sut "$d_t11/retry" env -u GITHUB_ACTIONS STUB_MODE=transient GH_LOG="$d_t11/gh_500.log" GH_FX="$d_t11/fx" \
+rm -f "$d_t11/transient.cnt"
+run_sut "$d_t11/retry" env -u GITHUB_ACTIONS STUB_MODE=transient GH_CNT_FILE="$d_t11/transient.cnt" \
+  GH_LOG="$d_t11/gh_500.log" GH_FX="$d_t11/fx" \
   DECOMP_REQUIRED="$d_t11/fx/required.txt" DECOMP_BOUNDS="$d_t11/fx/bounds.tsv" \
   DECOMP_RETRY_SLEEP=0 PATH="$d_t11/bin:$PATH" \
   bash "$SUT" --sample 5 --format tsv
 assert_eq "0" "$(cat "$d_t11/retry.rc")" "T11c: transient HTTP 500 succeeds on retry"
+assert_not_contains "$(cat "$d_t11/gh_500.log")" "STUB-MISS" "T11c: zero STUB-MISS during retry"
+if [[ "$(cat "$d_t11/transient.cnt" 2>/dev/null || echo 0)" -ge 2 ]]; then
+  pass "T11c: transient retry actually executed >= 2 calls"
+else
+  fail "T11c: transient retry counter < 2"
+fi
 
-# T11d / Guard 2 M2: 1-healthy/1-dead surface exits 3 in BOTH live and --fixture modes
+# T11d / Guard 2 M2: 1-healthy/1-dead surface exits 3 with anchored stderr in BOTH live and --fixture modes
 : >"$d_t11/gh_dead.log"
 run_sut "$d_t11/dead_live" env -u GITHUB_ACTIONS STUB_MODE=dead_mg GH_LOG="$d_t11/gh_dead.log" GH_FX="$d_t11/fx" \
   DECOMP_REQUIRED="$d_t11/fx/required.txt" DECOMP_BOUNDS="$d_t11/fx/bounds.tsv" \
   DECOMP_RETRY_SLEEP=0 PATH="$d_t11/bin:$PATH" \
   bash "$SUT" --sample 5 --format tsv
 assert_eq "3" "$(cat "$d_t11/dead_live.rc")" "T11d/M2: dead merge_group surface exits 3 (live)"
-assert_contains "$(cat "$d_t11/dead_live.err")" "merge_group" "T11d/M2: dead surface error names merge_group"
+assert_contains "$(cat "$d_t11/dead_live.err")" "::error::dead surface merge_group" "T11d/M2: anchored dead surface merge_group error (live)"
+assert_not_contains "$(cat "$d_t11/gh_dead.log")" "STUB-MISS" "T11d: zero STUB-MISS on dead_mg live run"
 
 d_t11_deadfx="$(make_case_dir t11_deadfx)"
 assert_fixture_dir "$d_t11_deadfx"
@@ -877,19 +923,69 @@ printf '{"check_runs":[]}\n' >"$d_t11_deadfx/checks_eeeeeeeeeeeeeeeeeeeeeeeeeeee
 run_sut "$d_t11/dead_fx" env DECOMP_REQUIRED="$d_t11/fx/required.txt" DECOMP_BOUNDS="$d_t11/fx/bounds.tsv" \
   bash "$SUT" --fixture "$d_t11_deadfx" --sample 5 --format tsv
 assert_eq "3" "$(cat "$d_t11/dead_fx.rc")" "T11d/M2: dead merge_group surface exits 3 (--fixture)"
+assert_contains "$(cat "$d_t11/dead_fx.err")" "::error::dead surface merge_group" "T11d/M2: anchored dead surface merge_group error (--fixture)"
 
-# T11e: SIGPIPE=SIG_IGN produces zero Broken pipe errors
-sigpipe_rc=0
+# T11e: SIGPIPE=SIG_IGN produces zero Broken pipe errors in BOTH --fixture AND mock-gh live modes
+sigpipe_fx_rc=0
 (
   trap '' PIPE
   DECOMP_REQUIRED="$d_t11/fx/required.txt" DECOMP_BOUNDS="$d_t11/fx/bounds.tsv" \
-    bash "$SUT" --fixture "$d_t11/saved" --sample 5 --format markdown >"$d_t11/sigpipe.out" 2>"$d_t11/sigpipe.err"
-) || sigpipe_rc=$?
-assert_eq "0" "$sigpipe_rc" "T11e: runs cleanly under trap '' PIPE"
-assert_not_contains "$(cat "$d_t11/sigpipe.err")" "Broken pipe" "T11e: zero Broken pipe under trap '' PIPE"
+    bash "$SUT" --fixture "$d_t11/saved" --sample 5 --format markdown >"$d_t11/sigpipe_fx.out" 2>"$d_t11/sigpipe_fx.err"
+) || sigpipe_fx_rc=$?
+assert_eq "0" "$sigpipe_fx_rc" "T11e: --fixture runs cleanly under trap '' PIPE"
+assert_not_contains "$(cat "$d_t11/sigpipe_fx.err")" "Broken pipe" "T11e: --fixture zero Broken pipe"
 
-# ── T13: Input/bounds validation & no-data report ──
-echo "=== T13: Input/bounds validation & zero-runs no-data report ==="
+: >"$d_t11/gh_sigpipe.log"
+sigpipe_live_rc=0
+(
+  trap '' PIPE
+  env -u GITHUB_ACTIONS GH_LOG="$d_t11/gh_sigpipe.log" GH_FX="$d_t11/fx" \
+    DECOMP_REQUIRED="$d_t11/fx/required.txt" DECOMP_BOUNDS="$d_t11/fx/bounds.tsv" \
+    DECOMP_RETRY_SLEEP=0 PATH="$d_t11/bin:$PATH" \
+    bash "$SUT" --sample 5 --format markdown >"$d_t11/sigpipe_live.out" 2>"$d_t11/sigpipe_live.err"
+) || sigpipe_live_rc=$?
+assert_eq "0" "$sigpipe_live_rc" "T11e: mock-gh live mode runs cleanly under trap '' PIPE"
+assert_not_contains "$(cat "$d_t11/sigpipe_live.err")" "Broken pipe" "T11e: live mode zero Broken pipe"
+
+# T11f: planner exit 3 (bad DECOMP_BOUNDS) aborts BEFORE check-runs fetch and writes NO --save-fetch snapshot
+: >"$d_t11/gh_planfail.log"
+printf 'oracle-review-required\t0\t120\t0.30\n' >"$d_t11/bad_bounds.tsv"
+run_sut "$d_t11/planfail" env -u GITHUB_ACTIONS GH_LOG="$d_t11/gh_planfail.log" GH_FX="$d_t11/fx" \
+  DECOMP_REQUIRED="$d_t11/fx/required.txt" DECOMP_BOUNDS="$d_t11/bad_bounds.tsv" \
+  DECOMP_RETRY_SLEEP=0 PATH="$d_t11/bin:$PATH" \
+  bash "$SUT" --sample 5 --save-fetch "$d_t11/should_not_exist" --format tsv
+assert_eq "3" "$(cat "$d_t11/planfail.rc")" "T11f: plan-shas failure exits 3 immediately"
+assert_eq "0" "$(grep -c -F "check-runs" "$d_t11/gh_planfail.log" || true)" "T11f: plan-shas failure issues 0 check-runs calls"
+if [[ ! -e "$d_t11/should_not_exist" ]]; then
+  pass "T11f: plan-shas failure writes no --save-fetch dir"
+else
+  fail "T11f: --save-fetch dir was unexpectedly created after plan-shas failure"
+fi
+
+# T11g: failing --save-fetch (symlink & read-only dir) exits 3 and leaks ZERO SHAs/IDs on stderr
+ln -s "$d_t11/saved" "$d_t11/saved_symlink"
+: >"$d_t11/gh_symlink.log"
+run_sut "$d_t11/save_sym" env -u GITHUB_ACTIONS GH_LOG="$d_t11/gh_symlink.log" GH_FX="$d_t11/fx" \
+  DECOMP_REQUIRED="$d_t11/fx/required.txt" DECOMP_BOUNDS="$d_t11/fx/bounds.tsv" \
+  DECOMP_RETRY_SLEEP=0 PATH="$d_t11/bin:$PATH" \
+  bash "$SUT" --sample 5 --save-fetch "$d_t11/saved_symlink" --format tsv
+assert_eq "3" "$(cat "$d_t11/save_sym.rc")" "T11g: symlink --save-fetch exits 3"
+assert_eq "0" "$(wc -l <"$d_t11/gh_symlink.log" | tr -d ' ')" "T11g: symlink --save-fetch aborts before any gh call"
+
+mkdir -p "$d_t11/ro_dir"
+chmod 0555 "$d_t11/ro_dir"
+: >"$d_t11/gh_ro.log"
+run_sut "$d_t11/save_ro" env -u GITHUB_ACTIONS GH_LOG="$d_t11/gh_ro.log" GH_FX="$d_t11/fx" \
+  DECOMP_REQUIRED="$d_t11/fx/required.txt" DECOMP_BOUNDS="$d_t11/fx/bounds.tsv" \
+  DECOMP_RETRY_SLEEP=0 PATH="$d_t11/bin:$PATH" \
+  bash "$SUT" --sample 5 --save-fetch "$d_t11/ro_dir" --format tsv
+chmod 0755 "$d_t11/ro_dir"
+assert_eq "3" "$(cat "$d_t11/save_ro.rc")" "T11g: unwritable --save-fetch exits 3"
+assert_not_contains "$(cat "$d_t11/save_ro.err")" "dddddddd" "T11g: unwritable --save-fetch leaks zero head_sha on stderr"
+assert_not_contains "$(cat "$d_t11/save_ro.err")" "5003" "T11g: unwritable --save-fetch leaks zero run_id on stderr"
+
+# ── T13: Input/bounds/JSON validation, parser parity, exact high-precision margin, no-data report ──
+echo "=== T13: Input/bounds/JSON validation, required-checks parity, high-precision margin ==="
 d_t13="$(make_case_dir t13)"
 assert_fixture_dir "$d_t13"
 printf '{"workflow_runs":[]}\n' >"$d_t13/runs_pull_request.json"
@@ -897,13 +993,12 @@ printf '{"workflow_runs":[]}\n' >"$d_t13/runs_merge_group.json"
 printf 'chk-1\n' >"$d_t13/req_ok.txt"
 printf 'chk-1\t100\t100\t0.30\n' >"$d_t13/bounds_ok.tsv"
 
-# Zero runs on both surfaces -> exit 0 explicit no-data report
 run_sut "$d_t13/nodata" env DECOMP_REQUIRED="$d_t13/req_ok.txt" DECOMP_BOUNDS="$d_t13/bounds_ok.tsv" \
   bash "$SUT" --fixture "$d_t13" --format markdown
 assert_eq "0" "$(cat "$d_t13/nodata.rc")" "T13: zero listed runs on both surfaces exits 0"
 assert_contains "$(cat "$d_t13/nodata.out")" "RUNS_SAMPLED_PR=0" "T13: no-data report prints RUNS_SAMPLED_PR=0"
 
-# Malformed bounds cases -> exit 3
+# Malformed bounds cases -> exit 3 with diagnostic stderr
 printf 'chk-1\t100\t100\t0.30\textra\n' >"$d_t13/b_5col.tsv"
 printf 'chk-1\t100\t100\t0.30\nchk-1\t200\t200\t0.30\n' >"$d_t13/b_dup.tsv"
 printf 'chk-1\t0\t100\t0.30\n' >"$d_t13/b_zero.tsv"
@@ -915,33 +1010,118 @@ d = sys.argv[1]
 open(os.path.join(d, "b_nul.tsv"), "wb").write(b"chk-1\x00\t100\t100\t0.30\n")
 open(os.path.join(d, "b_badutf8.tsv"), "wb").write(b"chk-\xff\t100\t100\t0.30\n")
 open(os.path.join(d, "req_empty.txt"), "w").write("# only comments\n\n")
+open(os.path.join(d, "req_dup.txt"), "w").write('"foo"\nfoo\n')
+open(os.path.join(d, "req_tab.txt"), "w").write("foo\tbar\n")
+open(os.path.join(d, "req_noeof.txt"), "w").write("chk-1")
+open(os.path.join(d, "req_nul.txt"), "wb").write(b"chk-1\x00\n")
+open(os.path.join(d, "req_badutf8.txt"), "wb").write(b"chk-\xff\n")
+open(os.path.join(d, "req_inline_hash.txt"), "w").write('"waiver (issue:#123)"\n')
 PY
 for bcase in b_5col b_dup b_zero b_margin b_noeof b_nul b_badutf8; do
   run_sut "$d_t13/$bcase" env DECOMP_REQUIRED="$d_t13/req_ok.txt" DECOMP_BOUNDS="$d_t13/${bcase}.tsv" \
     bash "$SUT" --fixture "$d_t13" --format tsv
   assert_eq "3" "$(cat "$d_t13/$bcase.rc")" "T13: malformed bounds ($bcase) exits 3"
+  assert_contains "$(cat "$d_t13/$bcase.err")" "::error::" "T13: malformed bounds ($bcase) prints ::error::"
 done
-run_sut "$d_t13/req_empty" env DECOMP_REQUIRED="$d_t13/req_empty.txt" DECOMP_BOUNDS="$d_t13/bounds_ok.tsv" \
+for rcase in req_empty req_dup req_tab req_noeof req_nul req_badutf8; do
+  run_sut "$d_t13/$rcase" env DECOMP_REQUIRED="$d_t13/${rcase}.txt" DECOMP_BOUNDS="$d_t13/bounds_ok.tsv" \
+    bash "$SUT" --fixture "$d_t13" --format tsv
+  assert_eq "3" "$(cat "$d_t13/$rcase.rc")" "T13: malformed required-checks ($rcase) exits 3"
+done
+# Valid quoted name with inline '#' parses cleanly
+run_sut "$d_t13/req_hash_ok" env DECOMP_REQUIRED="$d_t13/req_inline_hash.txt" DECOMP_BOUNDS="$d_t13/bounds_ok.tsv" \
   bash "$SUT" --fixture "$d_t13" --format tsv
-assert_eq "3" "$(cat "$d_t13/req_empty.rc")" "T13: empty required-checks exits 3"
+assert_eq "0" "$(cat "$d_t13/req_hash_ok.rc")" "T13: quoted required check with inline '#' parses cleanly"
+assert_contains "$(cat "$d_t13/req_hash_ok.out")" "waiver (issue:#123)" "T13: quoted inline '#' name preserved"
 
-# ── T14: CLI validation & octal normalization ──
-echo "=== T14: CLI validation & octal normalization ==="
+# Missing fixture dir, missing run_<rid>.json, missing jobs_<rid>.json, malformed/bad-UTF8/unhashable-id JSON -> exit 3
+run_sut "$d_t13/missing_dir" bash "$SUT" --fixture "$d_t13/no_such_dir" --format tsv
+assert_eq "3" "$(cat "$d_t13/missing_dir.rc")" "T13: missing --fixture dir exits 3"
+
+d_t13_badjson="$(make_case_dir t13_badjson)"
+assert_fixture_dir "$d_t13_badjson"
+python3 - "$d_t13_badjson" <<'PY'
+import os, sys
+d = sys.argv[1]
+open(os.path.join(d, "runs_pull_request.json"), "wb").write(b"\xff\xfeinvalid")
+open(os.path.join(d, "runs_merge_group.json"), "w").write('{"workflow_runs":[]}\n')
+PY
+run_sut "$d_t13/badutf8_json" env DECOMP_REQUIRED="$d_t13/req_ok.txt" DECOMP_BOUNDS="$d_t13/bounds_ok.tsv" \
+  bash "$SUT" --fixture "$d_t13_badjson" --format tsv
+assert_eq "3" "$(cat "$d_t13/badutf8_json.rc")" "T13: invalid UTF-8 JSON payload fails closed exit 3 (no traceback)"
+
+printf '{"workflow_runs":[{"id":[],"head_sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","created_at":"2026-12-17T08:00:00Z"}]}\n' >"$d_t13_badjson/runs_pull_request.json"
+run_sut "$d_t13/unhash_id" env DECOMP_REQUIRED="$d_t13/req_ok.txt" DECOMP_BOUNDS="$d_t13/bounds_ok.tsv" \
+  bash "$SUT" --fixture "$d_t13_badjson" --format tsv
+assert_eq "3" "$(cat "$d_t13/unhash_id.rc")" "T13: unhashable non-scalar JSON id fails closed exit 3"
+
+# Missing sibling run_<rid>.json and missing jobs_<rid>.json
+d_t13_missrun="$(make_case_dir t13_missrun)"
+assert_fixture_dir "$d_t13_missrun"
+cp "$d_t11/fx/"*.json "$d_t13_missrun/"
+rm -f "$d_t13_missrun/run_5003.json"
+run_sut "$d_t13/miss_run" env DECOMP_REQUIRED="$d_t11/fx/required.txt" DECOMP_BOUNDS="$d_t11/fx/bounds.tsv" \
+  bash "$SUT" --fixture "$d_t13_missrun" --format tsv
+assert_eq "3" "$(cat "$d_t13/miss_run.rc")" "T13: missing run_<rid>.json fails closed exit 3"
+
+cp "$d_t11/fx/run_5003.json" "$d_t13_missrun/"
+rm -f "$d_t13_missrun/jobs_5003.json"
+run_sut "$d_t13/miss_jobs" env DECOMP_REQUIRED="$d_t11/fx/required.txt" DECOMP_BOUNDS="$d_t11/fx/bounds.tsv" \
+  bash "$SUT" --fixture "$d_t13_missrun" --format tsv
+assert_eq "3" "$(cat "$d_t13/miss_jobs.rc")" "T13: missing jobs_<rid>.json fails closed exit 3"
+
+# Exact arbitrary-precision integer margin parity with watch-wallclock-p90-11774.sh (bound=200, p90=300, margin=0.49999999999999999999999999999 -> BREACH)
+d_t13_hp="$(make_case_dir t13_hp)"
+assert_fixture_dir "$d_t13_hp"
+python3 - "$d_t13_hp" <<'PY'
+import json, os, sys
+from datetime import datetime, timezone, timedelta
+d = sys.argv[1]
+t0 = datetime(2026, 12, 17, 8, 0, 0, tzinfo=timezone.utc)
+iso = lambda s: (t0 + timedelta(seconds=s)).strftime("%Y-%m-%dT%H:%M:%SZ")
+sha = "f" * 40
+open(os.path.join(d, "req.txt"), "w").write("hp-chk\n")
+open(os.path.join(d, "bounds.tsv"), "w").write("hp-chk\t200\t200\t0.4" + ("9" * 28) + "\n")
+json.dump({"workflow_runs": [{"id": 7001, "check_suite_id": 7001, "head_sha": sha, "created_at": iso(0), "run_started_at": iso(1), "run_attempt": 1}]}, open(os.path.join(d, "runs_pull_request.json"), "w"))
+json.dump({"workflow_runs": []}, open(os.path.join(d, "runs_merge_group.json"), "w"))
+json.dump({"check_runs": [{"id": 1, "name": "hp-chk", "conclusion": "success", "started_at": iso(10), "completed_at": iso(300), "check_suite": {"id": 7001}, "details_url": "https://github.com/jikig-ai/soleur/actions/runs/7001/job/71001"}]}, open(os.path.join(d, f"checks_{sha}.json"), "w"))
+json.dump({"jobs": [{"id": 71001, "name": "hp-chk", "conclusion": "success", "runner_id": 1, "run_attempt": 1, "created_at": iso(5), "started_at": iso(10), "completed_at": iso(300)}]}, open(os.path.join(d, "jobs_7001.json"), "w"))
+PY
+run_sut "$d_t13/hp" env DECOMP_REQUIRED="$d_t13_hp/req.txt" DECOMP_BOUNDS="$d_t13_hp/bounds.tsv" \
+  bash "$SUT" --fixture "$d_t13_hp" --format tsv
+assert_eq "0" "$(cat "$d_t13/hp.rc")" "T13: 29-digit margin runs cleanly"
+assert_eq "BREACH" "$(tsv_field "$d_t13/hp.out" hp-chk pull_request status)" "T13: arbitrary-precision integer margin matches watch-wallclock-p90-11774.sh (BREACH)"
+
+# ── T14: CLI validation, empty --fixture/--save-fetch refusal, 64-bit wraparound & octal normalization ──
+echo "=== T14: CLI validation, empty-arg refusal, wraparound & octal normalization ==="
 d_t14="$(make_case_dir t14)"
 assert_fixture_dir "$d_t14"
-for bad_args in "--sample 2bad" "--sample 0" "--sample 101" "--repo ../evil" "--format bogus" "--unknown-flag"; do
+printf '{"workflow_runs":[]}\n' >"$d_t14/runs_pull_request.json"
+printf '{"workflow_runs":[]}\n' >"$d_t14/runs_merge_group.json"
+printf 'chk-1\n' >"$d_t14/req.txt"
+printf 'chk-1\t100\t100\t0.30\n' >"$d_t14/bounds.tsv"
+
+for bad_args in "--sample 2bad" "--sample 0" "--sample 101" "--sample 18446744073709551621" "--repo ../evil" "--format bogus" "--unknown-flag"; do
   # shellcheck disable=SC2086
-  run_sut "$d_t14/cli" bash "$SUT" --fixture "$d_t13" $bad_args
+  run_sut "$d_t14/cli" env -u GITHUB_ACTIONS GH_LOG="$d_t10/gh-xtrace.log" PATH="$d_t10/bin:$PATH" bash "$SUT" $bad_args
   assert_eq "2" "$(cat "$d_t14/cli.rc")" "T14: invalid CLI ($bad_args) exits 2"
 done
-# Leading zero --sample 08 normalizes to 8 without bash octal error
-run_sut "$d_t14/octal" env DECOMP_REQUIRED="$d_t13/req_ok.txt" DECOMP_BOUNDS="$d_t13/bounds_ok.tsv" \
-  bash "$SUT" --fixture "$d_t13" --sample 08 --format tsv
-assert_eq "0" "$(cat "$d_t14/octal.rc")" "T14: --sample 08 normalizes cleanly without octal error"
+# Empty --fixture "" and --save-fetch "" refuse exit 2 with 0 gh calls (never fall back to live mode)
+: >"$d_t14/gh_empty_fx.log"
+run_sut "$d_t14/empty_fx" env -u GITHUB_ACTIONS GH_LOG="$d_t14/gh_empty_fx.log" PATH="$d_t10/bin:$PATH" bash "$SUT" --fixture ""
+assert_eq "2" "$(cat "$d_t14/empty_fx.rc")" "T14: --fixture '' exits 2 (no live fallback)"
+assert_eq "0" "$(wc -l <"$d_t14/gh_empty_fx.log" | tr -d ' ')" "T14: --fixture '' makes 0 gh calls"
+
+run_sut "$d_t14/empty_sf" env -u GITHUB_ACTIONS GH_LOG="$d_t14/gh_empty_fx.log" PATH="$d_t10/bin:$PATH" bash "$SUT" --save-fetch ""
+assert_eq "2" "$(cat "$d_t14/empty_sf.rc")" "T14: --save-fetch '' exits 2"
+
+run_sut "$d_t14/octal" env DECOMP_REQUIRED="$d_t14/req.txt" DECOMP_BOUNDS="$d_t14/bounds.tsv" DECOMP_RETRY_SLEEP=08 \
+  bash "$SUT" --fixture "$d_t14" --sample 08 --format tsv
+assert_eq "0" "$(cat "$d_t14/octal.rc")" "T14: --sample 08 and DECOMP_RETRY_SLEEP=08 normalize cleanly without octal error"
 assert_contains "$(cat "$d_t14/octal.out")" "# SAMPLE_REQUESTED=8" "T14: --sample 08 prints SAMPLE_REQUESTED=8"
 
-if [[ "$((PASS + FAIL))" -lt 124 ]]; then
-  printf '[FATAL] anti-vacuity assertion floor tripped: ran=%d < floor=124\n' "$((PASS + FAIL))" >&2
+if [[ "$((PASS + FAIL))" -lt 197 ]]; then
+  printf '[FATAL] anti-vacuity assertion floor tripped: ran=%d < floor=197\n' "$((PASS + FAIL))" >&2
   exit 2
 fi
 finish || exit 1

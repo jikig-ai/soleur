@@ -97,20 +97,20 @@ while [[ $# -gt 0 ]]; do
       [[ $# -ge 2 ]] || { printf '::error::--repo requires a value\n' >&2; exit 2; }
       REPO="$2"; shift 2 ;;
     --fixture)
-      [[ $# -ge 2 ]] || { printf '::error::--fixture requires a value\n' >&2; exit 2; }
+      [[ $# -ge 2 && -n "$2" ]] || { printf '::error::--fixture requires a non-empty value\n' >&2; exit 2; }
       FIXTURE_DIR="$2"; shift 2 ;;
     --save-fetch)
-      [[ $# -ge 2 ]] || { printf '::error::--save-fetch requires a value\n' >&2; exit 2; }
+      [[ $# -ge 2 && -n "$2" ]] || { printf '::error::--save-fetch requires a non-empty value\n' >&2; exit 2; }
       SAVE_FETCH_DIR="$2"; shift 2 ;;
     *)
-      printf '::error::unknown argument: %s\n' "$1" >&2
+      printf '::error::unknown argument (see --help)\n' >&2
       usage >&2
       exit 2 ;;
   esac
 done
 
-# Validate CLI & env parameters
-if [[ ! "$SAMPLE_RAW" =~ ^[0-9]+$ ]]; then
+# Validate CLI & env parameters (bound digit length before arithmetic to prevent 64-bit wraparound)
+if [[ ! "$SAMPLE_RAW" =~ ^0*[1-9][0-9]{0,2}$ ]]; then
   printf '::error::invalid --sample value (integer 1..100 required)\n' >&2
   exit 2
 fi
@@ -144,6 +144,7 @@ if [[ ! "$RETRY_SLEEP" =~ ^[0-9]{1,3}$ ]]; then
   printf '::error::invalid DECOMP_RETRY_SLEEP\n' >&2
   exit 2
 fi
+RETRY_SLEEP=$((10#$RETRY_SLEEP))
 
 # Live-mode CI refusal BEFORE any gh/PATH check (Guard 1)
 if [[ -z "$FIXTURE_DIR" && "${GITHUB_ACTIONS:-}" == "true" ]]; then
@@ -160,6 +161,10 @@ fi
 
 if [[ -n "$SAVE_FETCH_DIR" ]]; then
   assert_fixture_dir "$SAVE_FETCH_DIR"
+  if [[ -L "$SAVE_FETCH_DIR" ]]; then
+    printf '::error::--save-fetch must not be a symlink\n' >&2
+    exit 3
+  fi
 fi
 
 # Tool checks
@@ -197,7 +202,7 @@ cleanup() {
   trap '' INT TERM HUP
   if [[ -n "${WORK:-}" ]]; then
     assert_fixture_dir "$WORK"
-    rm -rf "$WORK"
+    rm -rf "$WORK" 2>/dev/null || true
   fi
 }
 trap cleanup EXIT
@@ -206,12 +211,16 @@ trap 'exit 143' TERM
 trap 'exit 129' HUP
 
 # Single gh API chokepoint (Guard 1): GET-only, atomic tmp+mv, consumer-free raw file spool,
-# attempt-1 HTTP 403/429 rate-limit abort, portable --foreground timeout.
+# attempt-1 HTTP 403/429 rate-limit abort, portable --foreground timeout, ADR-057-safe stderr.
 gh_api_get() {
   local paginate="$1"
   local endpoint="$2"
   local out_file="$3"
   local out_dir="${out_file%/*}"
+  if [[ -n "$FIXTURE_DIR" || "${GITHUB_ACTIONS:-}" == "true" ]]; then
+    printf '::error::refusing gh API call in offline or GITHUB_ACTIONS=true mode\n' >&2
+    return 2
+  fi
   assert_fixture_dir "$WORK"
   assert_fixture_dir "$out_dir"
   assert_fixture_dir "$out_file"
@@ -225,13 +234,21 @@ gh_api_get() {
 
   while [[ "$attempt" -le 3 ]]; do
     rc=0
-    "$TIMEOUT_BIN" --foreground "$GH_TIMEOUT" gh "${api_args[@]}" >"${out_file}.tmp" 2>"$WORK/gh.err" || rc=$?
-    if [[ "$rc" -eq 0 ]]; then
-      mv "${out_file}.tmp" "$out_file"
-      return 0
+    if { "$TIMEOUT_BIN" --foreground "$GH_TIMEOUT" gh "${api_args[@]}" >"${out_file}.tmp" 2>"$WORK/gh.err"; } 2>/dev/null; then
+      rc=0
+    else
+      rc=$?
     fi
-    rm -f "${out_file}.tmp"
-    if grep -qiE 'HTTP 403|HTTP 429|rate limit' "$WORK/gh.err"; then
+    if [[ "$rc" -eq 0 ]]; then
+      if mv "${out_file}.tmp" "$out_file" 2>/dev/null; then
+        return 0
+      fi
+      rm -f "${out_file}.tmp" 2>/dev/null || true
+      printf '::error::failed to finalize spooled GitHub API response\n' >&2
+      return 3
+    fi
+    rm -f "${out_file}.tmp" 2>/dev/null || true
+    if [[ -r "$WORK/gh.err" ]] && grep -qiE 'HTTP 403|HTTP 429|rate limit' "$WORK/gh.err"; then
       printf '::error::GitHub API rate limit or 403/429 error on attempt %d — aborting fail-closed\n' "$attempt" >&2
       return 3
     fi
@@ -247,8 +264,7 @@ gh_api_get() {
 # Write the single embedded Python 3 engine into $WORK/engine.py
 write_engine() {
   assert_fixture_dir "$WORK"
-  cat >"$WORK/engine.py" <<'PY'
-import decimal
+  cat >"$WORK/engine.py" <<'PY' || { printf '::error::failed to write internal engine\n' >&2; exit 3; }
 import json
 import math
 import os
@@ -256,13 +272,12 @@ import re
 import sys
 import unicodedata
 from datetime import datetime, timezone
-from decimal import Decimal
 
 if hasattr(sys, "set_int_max_str_digits"):
     sys.set_int_max_str_digits(0)
 
 ASCII_WS = " \t\r\n\v\f"
-SHA_RE = re.compile(r"^[0-9a-f]{40}$", re.ASCII)
+SHA_RE = re.compile(r"\A[0-9a-f]{40}\Z", re.ASCII)
 GOAL_PR_S = 1200
 GOAL_MQ_S = 900
 COMP_ORDER = [
@@ -320,6 +335,15 @@ def die3(msg: str) -> None:
     sys.exit(3)
 
 
+def exact_bound_exceeded(p90_s: int, bound_s: int, margin_str: str) -> bool:
+    """Arbitrary-precision integer-scaled comparison matching watch-wallclock-p90-11774.sh."""
+    whole, _dot, frac = margin_str.partition(".")
+    scale = 10 ** len(frac)
+    margin_units = int(whole or "0") * scale + (int(frac) if frac else 0)
+    factor_units = scale + margin_units
+    return p90_s * scale > bound_s * factor_units
+
+
 def read_strict_utf8_lines(path: str, label: str):
     try:
         with open(path, "rb") as f:
@@ -367,8 +391,8 @@ def load_required_checks(path: str):
 def load_bounds(path: str):
     lines = read_strict_utf8_lines(path, "bounds TSV")
     bounds = {}
-    int_re = re.compile(r"^[0-9]+$", re.ASCII)
-    dec_re = re.compile(r"^[0-9]+(?:\.[0-9]+)?$", re.ASCII)
+    int_re = re.compile(r"\A[0-9]+\Z", re.ASCII)
+    dec_re = re.compile(r"\A[0-9]+(?:\.[0-9]+)?\Z", re.ASCII)
     for raw in lines:
         cols = raw.split("\t")
         bn = cols[0].strip(ASCII_WS)
@@ -380,19 +404,16 @@ def load_bounds(path: str):
             die3("malformed bounds row: requires exactly 4 non-empty tab columns")
         if bn in bounds:
             die3("duplicate bounds row")
-        if not int_re.match(cols[1]) or not int_re.match(cols[2]) or not dec_re.match(cols[3]):
+        if not int_re.fullmatch(cols[1]) or not int_re.fullmatch(cols[2]) or not dec_re.fullmatch(cols[3]):
             die3("malformed bounds row: unparsable numeric field")
         bpr = int(cols[1])
         bmq = int(cols[2])
         if bpr <= 0 or bmq <= 0:
             die3("malformed bounds row: bound must be > 0")
-        try:
-            margin = Decimal(cols[3])
-        except decimal.InvalidOperation:
-            die3("malformed bounds row: invalid decimal margin")
-        if margin >= Decimal("2"):
+        whole = cols[3].partition(".")[0].lstrip("0") or "0"
+        if whole not in ("0", "1"):
             die3("malformed bounds row: margin >= 2 is vacuous")
-        bounds[bn] = (bpr, bmq, margin)
+        bounds[bn] = (bpr, bmq, cols[3])
     return bounds
 
 
@@ -400,8 +421,8 @@ def decode_json_stream(path: str, label: str):
     try:
         with open(path, "r", encoding="utf-8") as f:
             text = f.read()
-    except OSError:
-        die3(f"missing or unreadable JSON payload ({label})")
+    except (OSError, UnicodeDecodeError):
+        die3(f"missing, unreadable, or invalid-UTF-8 JSON payload ({label})")
     decoder = json.JSONDecoder()
     idx = 0
     n = len(text)
@@ -432,6 +453,8 @@ def load_list_payload(path: str, key: str, label: str):
         for it in doc[key]:
             if isinstance(it, dict) and "id" in it and it["id"] is not None:
                 iid = it["id"]
+                if not isinstance(iid, (int, str)) or isinstance(iid, bool):
+                    die3(f"malformed non-scalar id in JSON payload ({label})")
                 if iid in seen_ids:
                     continue
                 seen_ids.add(iid)
@@ -441,7 +464,7 @@ def load_list_payload(path: str, key: str, label: str):
 
 def load_single_obj(path: str, label: str):
     docs = decode_json_stream(path, label)
-    if not isinstance(docs[0], dict):
+    if len(docs) != 1 or not isinstance(docs[0], dict):
         die3(f"unexpected non-object JSON payload ({label})")
     return docs[0]
 
@@ -467,9 +490,15 @@ def parse_ts(s):
 
 def details_url_regex(repo: str):
     return re.compile(
-        r"^https://github\.com/" + re.escape(repo) + r"/actions/runs/([0-9]{1,15})/job/([0-9]{1,15})(?:[?#].*)?$",
+        r"\Ahttps://github\.com/" + re.escape(repo) + r"/actions/runs/([0-9]{1,15})/job/([0-9]{1,15})(?:[?#].*)?\Z",
         re.ASCII,
     )
+
+
+def match_details_url(url_re, raw_url):
+    if not isinstance(raw_url, str) or not raw_url:
+        return None
+    return url_re.fullmatch(raw_url)
 
 
 def select_check_run(all_crs, name: str, csid, t_ci_exact: float):
@@ -529,7 +558,7 @@ def load_surface_runs(data_dir: str, ev: str, sample: int):
         if not isinstance(r, dict):
             die3(f"malformed workflow run object in runs_{ev}")
         sha = r.get("head_sha")
-        if not isinstance(sha, str) or not SHA_RE.match(sha):
+        if not isinstance(sha, str) or not SHA_RE.fullmatch(sha):
             die3(f"invalid head_sha in runs_{ev}")
         if not is_pos_int(r.get("id")):
             die3(f"invalid run id in runs_{ev}")
@@ -539,19 +568,48 @@ def load_surface_runs(data_dir: str, ev: str, sample: int):
     return out
 
 
+def iter_matched_own_runs(data_dir: str, runs_by_ev: dict, req_names: list, url_re):
+    """Shared cached iterator yielding matched own_run_ids across both surfaces."""
+    checks_cache = {}
+    for ev in ("pull_request", "merge_group"):
+        for r in runs_by_ev[ev]:
+            att = r.get("run_attempt")
+            if isinstance(att, int) and not isinstance(att, bool) and att > 1:
+                continue
+            sha = r["head_sha"]
+            if sha not in checks_cache:
+                p = os.path.join(data_dir, f"checks_{sha}.json")
+                checks_cache[sha] = load_list_payload(p, "check_runs", "checks") if os.path.exists(p) else None
+            all_crs = checks_cache[sha]
+            if all_crs is None:
+                continue
+            t_ci_exact = parse_ts_exact(r["created_at"])
+            csid = r.get("check_suite_id") or 0
+            for name in req_names:
+                cr = select_check_run(all_crs, name, csid, t_ci_exact)
+                if cr is None:
+                    continue
+                m = match_details_url(url_re, cr.get("details_url"))
+                if m:
+                    yield int(m.group(1))
+
+
 def cmd_plan_shas(data_dir: str, sample: int, req_file: str, bounds_file: str):
     load_required_checks(req_file)
     load_bounds(bounds_file)
+    ordered = []
     seen = set()
     for ev in ("pull_request", "merge_group"):
         for r in load_surface_runs(data_dir, ev, sample):
             att = r.get("run_attempt")
-            if isinstance(att, int) and att > 1:
+            if isinstance(att, int) and not isinstance(att, bool) and att > 1:
                 continue
             sha = r["head_sha"]
             if sha not in seen:
                 seen.add(sha)
-                print(sha)
+                ordered.append(sha)
+    if ordered:
+        sys.stdout.write("\n".join(ordered) + "\n")
 
 
 def cmd_plan_runs(data_dir: str, sample: int, req_file: str, repo: str):
@@ -565,29 +623,14 @@ def cmd_plan_runs(data_dir: str, sample: int, req_file: str, repo: str):
         for r in rs:
             known_ci_runs.add(int(r["id"]))
 
-    need_runs = set()
-    for ev in ("pull_request", "merge_group"):
-        for r in runs_by_ev[ev]:
-            att = r.get("run_attempt")
-            if isinstance(att, int) and att > 1:
-                continue
-            sha = r["head_sha"]
-            checks_path = os.path.join(data_dir, f"checks_{sha}.json")
-            if not os.path.exists(checks_path):
-                continue
-            all_crs = load_list_payload(checks_path, "check_runs", "checks")
-            t_ci_exact = parse_ts_exact(r["created_at"])
-            csid = r.get("check_suite_id") or 0
-            for name in req_names:
-                cr = select_check_run(all_crs, name, csid, t_ci_exact)
-                if cr is None:
-                    continue
-                m = url_re.match(cr.get("details_url") or "")
-                if m:
-                    own_rid = int(m.group(1))
-                    if own_rid not in known_ci_runs and own_rid not in need_runs:
-                        need_runs.add(own_rid)
-                        print(own_rid)
+    ordered = []
+    seen = set()
+    for own_rid in iter_matched_own_runs(data_dir, runs_by_ev, req_names, url_re):
+        if own_rid not in known_ci_runs and own_rid not in seen:
+            seen.add(own_rid)
+            ordered.append(str(own_rid))
+    if ordered:
+        sys.stdout.write("\n".join(ordered) + "\n")
 
 
 def cmd_plan_jobs(data_dir: str, sample: int, req_file: str, repo: str):
@@ -601,41 +644,25 @@ def cmd_plan_jobs(data_dir: str, sample: int, req_file: str, repo: str):
         for r in rs:
             ci_runs_map[int(r["id"])] = r
 
-    need_jobs = set()
-    for ev in ("pull_request", "merge_group"):
-        for r in runs_by_ev[ev]:
-            att = r.get("run_attempt")
-            if isinstance(att, int) and att > 1:
+    ordered = []
+    seen = set()
+    for own_rid in iter_matched_own_runs(data_dir, runs_by_ev, req_names, url_re):
+        if own_rid in seen:
+            continue
+        if own_rid in ci_runs_map:
+            own_obj = ci_runs_map[own_rid]
+        else:
+            rpath = os.path.join(data_dir, f"run_{own_rid}.json")
+            if not os.path.exists(rpath):
                 continue
-            sha = r["head_sha"]
-            checks_path = os.path.join(data_dir, f"checks_{sha}.json")
-            if not os.path.exists(checks_path):
-                continue
-            all_crs = load_list_payload(checks_path, "check_runs", "checks")
-            t_ci_exact = parse_ts_exact(r["created_at"])
-            csid = r.get("check_suite_id") or 0
-            for name in req_names:
-                cr = select_check_run(all_crs, name, csid, t_ci_exact)
-                if cr is None:
-                    continue
-                m = url_re.match(cr.get("details_url") or "")
-                if not m:
-                    continue
-                own_rid = int(m.group(1))
-                if own_rid in need_jobs:
-                    continue
-                if own_rid in ci_runs_map:
-                    own_obj = ci_runs_map[own_rid]
-                else:
-                    rpath = os.path.join(data_dir, f"run_{own_rid}.json")
-                    if not os.path.exists(rpath):
-                        continue
-                    own_obj = load_single_obj(rpath, "sibling run")
-                own_att = own_obj.get("run_attempt")
-                if isinstance(own_att, int) and own_att > 1:
-                    continue
-                need_jobs.add(own_rid)
-                print(own_rid)
+            own_obj = load_single_obj(rpath, "sibling run")
+        own_att = own_obj.get("run_attempt")
+        if isinstance(own_att, int) and not isinstance(own_att, bool) and own_att > 1:
+            continue
+        seen.add(own_rid)
+        ordered.append(str(own_rid))
+    if ordered:
+        sys.stdout.write("\n".join(ordered) + "\n")
 
 
 def compute_sample_components(t_ci: int, own_run: dict, jobs_list: list, job_id: int):
@@ -661,7 +688,7 @@ def compute_sample_components(t_ci: int, own_run: dict, jobs_list: list, job_id:
         return ("untimed", None, 0)
 
     j_att = target.get("run_attempt")
-    if isinstance(j_att, int) and j_att > 1:
+    if isinstance(j_att, int) and not isinstance(j_att, bool) and j_att > 1:
         return ("rerun", None, 0)
 
     t_jc = parse_ts(target.get("created_at"))
@@ -682,8 +709,9 @@ def compute_sample_components(t_ci: int, own_run: dict, jobs_list: list, job_id:
     raw_queue = t_js - t_jc
     raw_exec = t_je - t_js
 
-    # Pre-clamp exact telescoping identity
-    assert anchor_skew_s + raw_conc + raw_dag + raw_queue + raw_exec == latency_s
+    # Pre-clamp exact telescoping identity (immune to PYTHONOPTIMIZE)
+    if anchor_skew_s + raw_conc + raw_dag + raw_queue + raw_exec != latency_s:
+        die3("internal telescoping pre-clamp accounting invariant failed")
 
     if raw_conc < -5 or raw_dag < -5 or raw_queue < -5 or raw_exec < -5:
         return ("untimed", None, 0)
@@ -700,8 +728,10 @@ def compute_sample_components(t_ci: int, own_run: dict, jobs_list: list, job_id:
             vals.append(v)
     conc_s, dag_s, queue_s, exec_s = vals
 
-    assert 0 <= clamp_delta <= 20
-    assert anchor_skew_s + conc_s + dag_s + queue_s + exec_s - clamp_delta == latency_s
+    if not (0 <= clamp_delta <= 20):
+        die3("internal clamp_delta accounting bound failed")
+    if anchor_skew_s + conc_s + dag_s + queue_s + exec_s - clamp_delta != latency_s:
+        die3("internal telescoping post-clamp accounting invariant failed")
 
     dag_up_exec = 0
     dag_up_queue = 0
@@ -742,8 +772,8 @@ def compute_sample_components(t_ci: int, own_run: dict, jobs_list: list, job_id:
         dag_up_exec = union_len(E)
         dag_up_queue = union_len(Q + E) - dag_up_exec
         dag_up_gap = dag_s - dag_up_exec - dag_up_queue
-        assert dag_up_exec >= 0 and dag_up_queue >= 0 and dag_up_gap >= 0
-        assert dag_up_exec + dag_up_queue + dag_up_gap == dag_s
+        if dag_up_exec < 0 or dag_up_queue < 0 or dag_up_gap < 0 or (dag_up_exec + dag_up_queue + dag_up_gap != dag_s):
+            die3("internal sweep-line accounting invariant failed")
 
     return ("ok", {
         "latency_s": latency_s,
@@ -762,8 +792,11 @@ def compute_sample_components(t_ci: int, own_run: dict, jobs_list: list, job_id:
 def format_utc_span(ts_list):
     if not ts_list:
         return "none"
-    lo = datetime.fromtimestamp(min(ts_list), tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-    hi = datetime.fromtimestamp(max(ts_list), tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    try:
+        lo = datetime.fromtimestamp(min(ts_list), tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        hi = datetime.fromtimestamp(max(ts_list), tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    except (OverflowError, OSError, ValueError):
+        die3("out-of-range timestamp in UTC span")
     return f"{lo}..{hi}"
 
 
@@ -784,7 +817,6 @@ def cmd_aggregate(data_dir: str, sample: int, req_file: str, bounds_file: str, r
         for r in rs:
             ci_runs_map[int(r["id"])] = r
 
-    # Cache loaded JSON files
     checks_cache = {}
     run_cache = {}
     jobs_cache = {}
@@ -812,7 +844,6 @@ def cmd_aggregate(data_dir: str, sample: int, req_file: str, bounds_file: str, r
             jobs_cache[rid] = load_list_payload(p, "jobs", "jobs")
         return jobs_cache[rid]
 
-    # Per-(check, surface) buckets
     real_samples = {(c, ev): [] for c in req_names for ev in ("pull_request", "merge_group")}
     syn_samples = {(c, ev): [] for c in req_names for ev in ("pull_request", "merge_group")}
     excl_counts = {(c, ev): 0 for c in req_names for ev in ("pull_request", "merge_group")}
@@ -834,7 +865,7 @@ def cmd_aggregate(data_dir: str, sample: int, req_file: str, bounds_file: str, r
             t_ci_exact = parse_ts_exact(r["created_at"])
             surf_ts[ev].append(t_ci)
             att = r.get("run_attempt")
-            if isinstance(att, int) and att > 1:
+            if isinstance(att, int) and not isinstance(att, bool) and att > 1:
                 excluded_rerun_runs += 1
                 continue
             sha = r["head_sha"]
@@ -850,7 +881,7 @@ def cmd_aggregate(data_dir: str, sample: int, req_file: str, bounds_file: str, r
                     continue
                 matched_in_run += 1
                 key = (name, ev)
-                m = url_re.match(cr.get("details_url") or "")
+                m = match_details_url(url_re, cr.get("details_url"))
                 if not m:
                     t_js = parse_ts(cr.get("started_at"))
                     t_je = parse_ts(cr.get("completed_at"))
@@ -874,7 +905,7 @@ def cmd_aggregate(data_dir: str, sample: int, req_file: str, bounds_file: str, r
                 job_id = int(m.group(2))
                 own_run = get_own_run(own_rid)
                 own_att = own_run.get("run_attempt")
-                if isinstance(own_att, int) and own_att > 1:
+                if isinstance(own_att, int) and not isinstance(own_att, bool) and own_att > 1:
                     excluded_rerun += 1
                     excl_counts[key] += 1
                     continue
@@ -926,11 +957,11 @@ def cmd_aggregate(data_dir: str, sample: int, req_file: str, bounds_file: str, r
             bound_entry = bounds.get(name)
             if bound_entry is not None:
                 b_val = bound_entry[0] if ev == "pull_request" else bound_entry[1]
-                b_margin = bound_entry[2]
+                b_margin_str = bound_entry[2]
                 bound_str = str(b_val)
             else:
                 b_val = None
-                b_margin = None
+                b_margin_str = None
                 bound_str = "—"
 
             goal_s = GOAL_PR_S if ev == "pull_request" else GOAL_MQ_S
@@ -963,8 +994,7 @@ def cmd_aggregate(data_dir: str, sample: int, req_file: str, bounds_file: str, r
             if b_val is None:
                 status = "UNBOUND"
             else:
-                breached = Decimal(p90_lat) > Decimal(b_val) * (Decimal("1") + b_margin)
-                status = "BREACH" if breached else "OK"
+                status = "BREACH" if exact_bound_exceeded(p90_lat, b_val, b_margin_str) else "OK"
 
             goal_status = "OVER_GOAL" if p90_lat > goal_s else "OK"
 
@@ -1139,19 +1169,52 @@ if __name__ == "__main__":
 PY
 }
 
+save_fetch_snapshot() {
+  assert_fixture_dir "$SAVE_FETCH_DIR"
+  assert_fixture_dir "$DATA_DIR"
+  if [[ -L "$SAVE_FETCH_DIR" ]]; then
+    printf '::error::--save-fetch destination must not be a symlink\n' >&2
+    return 3
+  fi
+  if ! ( umask 077 && mkdir -p -- "$SAVE_FETCH_DIR" ) 2>/dev/null; then
+    printf '::error::failed to create --save-fetch directory\n' >&2
+    return 3
+  fi
+  local -a json_files=()
+  local f dst
+  shopt -s nullglob
+  json_files=("$DATA_DIR/"*.json)
+  shopt -u nullglob
+  for f in "${json_files[@]}"; do
+    dst="${SAVE_FETCH_DIR%/}/${f##*/}"
+    assert_fixture_dir "$dst"
+    if [[ -L "$dst" ]]; then
+      printf '::error::refusing to overwrite symlink inside --save-fetch directory\n' >&2
+      return 3
+    fi
+    if ! ( umask 077 && cp -P -- "$f" "$dst" ) 2>/dev/null; then
+      printf '::error::failed to copy fetched snapshot payload\n' >&2
+      return 3
+    fi
+  done
+  return 0
+}
+
 write_engine
 
 DATA_DIR="$FIXTURE_DIR"
 if [[ -z "$FIXTURE_DIR" ]]; then
   DATA_DIR="$WORK/fetch"
   assert_fixture_dir "$DATA_DIR"
-  mkdir -p "$DATA_DIR"
+  mkdir -p "$DATA_DIR" || { printf '::error::failed to create scratch fetch dir\n' >&2; exit 3; }
 
   for ev in pull_request merge_group; do
     gh_api_get 0 "repos/$REPO/actions/workflows/ci.yml/runs?event=$ev&status=success&per_page=100" "$DATA_DIR/runs_${ev}.json" || exit 3
   done
 
-  mapfile -t SHAS < <(python3 "$WORK/engine.py" plan-shas "$DATA_DIR" "$SAMPLE" "$REQ_FILE" "$BOUNDS_FILE") || exit 3
+  assert_fixture_dir "$WORK"
+  python3 "$WORK/engine.py" plan-shas "$DATA_DIR" "$SAMPLE" "$REQ_FILE" "$BOUNDS_FILE" >"$WORK/plan_shas.txt" || exit 3
+  mapfile -t SHAS <"$WORK/plan_shas.txt"
   total_shas="${#SHAS[@]}"
   idx=0
   for sha in "${SHAS[@]}"; do
@@ -1165,7 +1228,9 @@ if [[ -z "$FIXTURE_DIR" ]]; then
     fi
   done
 
-  mapfile -t SIBLING_RUNS < <(python3 "$WORK/engine.py" plan-runs "$DATA_DIR" "$SAMPLE" "$REQ_FILE" "$REPO") || exit 3
+  assert_fixture_dir "$WORK"
+  python3 "$WORK/engine.py" plan-runs "$DATA_DIR" "$SAMPLE" "$REQ_FILE" "$REPO" >"$WORK/plan_runs.txt" || exit 3
+  mapfile -t SIBLING_RUNS <"$WORK/plan_runs.txt"
   total_runs="${#SIBLING_RUNS[@]}"
   idx=0
   for rid in "${SIBLING_RUNS[@]}"; do
@@ -1179,7 +1244,9 @@ if [[ -z "$FIXTURE_DIR" ]]; then
     fi
   done
 
-  mapfile -t JOB_RUNS < <(python3 "$WORK/engine.py" plan-jobs "$DATA_DIR" "$SAMPLE" "$REQ_FILE" "$REPO") || exit 3
+  assert_fixture_dir "$WORK"
+  python3 "$WORK/engine.py" plan-jobs "$DATA_DIR" "$SAMPLE" "$REQ_FILE" "$REPO" >"$WORK/plan_jobs.txt" || exit 3
+  mapfile -t JOB_RUNS <"$WORK/plan_jobs.txt"
   total_jobs="${#JOB_RUNS[@]}"
   idx=0
   for rid in "${JOB_RUNS[@]}"; do
@@ -1194,13 +1261,7 @@ if [[ -z "$FIXTURE_DIR" ]]; then
   done
 
   if [[ -n "$SAVE_FETCH_DIR" ]]; then
-    save_fetch_snapshot() {
-      assert_fixture_dir "$SAVE_FETCH_DIR"
-      assert_fixture_dir "$DATA_DIR"
-      mkdir -p "$SAVE_FETCH_DIR"
-      cp "$DATA_DIR/"*.json "$SAVE_FETCH_DIR/"
-    }
-    save_fetch_snapshot
+    save_fetch_snapshot || exit 3
   fi
 fi
 
