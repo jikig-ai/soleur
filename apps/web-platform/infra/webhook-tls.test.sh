@@ -1059,9 +1059,9 @@ GATES = [
     '[ "$(grep -c \'BEGIN CERTIFICATE\' "$WTLS_CA_TMP")" -eq 1 ]',
     '[ "$(grep -c \'END CERTIFICATE\' "$WTLS_CA_TMP")" -eq 1 ]',
     'openssl x509 -in "$WTLS_CA_TMP" -noout -checkend 86400 >/dev/null',
-    'printf \'%s\\n\' "$WTLS_CA_NB" | grep -q \'[A-Za-z0-9]\'',
+    'printf \'%s\\n\' "$WTLS_CA_NB" | grep \'[A-Za-z0-9]\' >/dev/null',
     '[ "$WTLS_CA_NB" != "$WTLS_CA_NB_RAW" ]',
-    'printf \'%s\\n\' "$WTLS_CA_NB_EPOCH" | grep -qxE \'[0-9]+\'',
+    'printf \'%s\\n\' "$WTLS_CA_NB_EPOCH" | grep -xE \'[0-9]+\' >/dev/null',
     '[ "$WTLS_CA_NB_EPOCH" -le $((WTLS_NOW_EPOCH + 300)) ]',
 ]
 PKEY = 'if grep -q \'PRIVATE KEY\' "$WTLS_CA_TMP"; then'
@@ -2490,7 +2490,7 @@ cases=$((cases + 1))
 if python3 - "$BOOT" "$TMP/privip-guard.sh" <<'PYPIP'
 import re, sys
 s = open(sys.argv[1]).read()
-m = re.search(r'(case "\$\{SOLEUR_PRIVATE_IP:-\}" in\n.*?grep -qxE \'\[0-9\]\{1,3\}\(\\\.\[0-9\]\{1,3\}\)\{3\}\'\n)', s, re.S)
+m = re.search(r'(case "\$\{SOLEUR_PRIVATE_IP:-\}" in\n.*?grep -xE \'\[0-9\]\{1,3\}\(\\\.\[0-9\]\{1,3\}\)\{3\}\' >/dev/null\n)', s, re.S)
 if not m:
     sys.exit(2)
 open(sys.argv[2], "w").write("set -eu\n" + m.group(1))

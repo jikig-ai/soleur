@@ -146,7 +146,7 @@ install -d -o root -g root -m 0755 /etc/soleur
 case "${SOLEUR_PRIVATE_IP:-}" in
   ""|127.*|0.0.0.0|*[!0-9.]*) exit 1 ;;
 esac
-printf '%s\n' "${SOLEUR_PRIVATE_IP}" | grep -qxE '[0-9]{1,3}(\.[0-9]{1,3}){3}'
+printf '%s\n' "${SOLEUR_PRIVATE_IP}" | grep -xE '[0-9]{1,3}(\.[0-9]{1,3}){3}' >/dev/null
 [ ! -L /etc/soleur/webhook-tls.conf ]
 sed "s|\${bind_ip}|${SOLEUR_PRIVATE_IP}|g" "$SEED/webhook-tls.conf.tmpl" > /etc/soleur/webhook-tls.conf
 chown root:root /etc/soleur/webhook-tls.conf
@@ -881,7 +881,7 @@ BIND_IP=$(sed -n 's/^[[:space:]]*accept[[:space:]]*=[[:space:]]*\([^:[:space:]]*
 case "$BIND_IP" in
   ""|127.*|0.0.0.0|*[!0-9.]*) _fail "bind_ip_invalid" ;;
 esac
-if ! printf '%s\n' "$BIND_IP" | grep -qxE '[0-9]{1,3}(\.[0-9]{1,3}){3}'; then
+if ! printf '%s\n' "$BIND_IP" | grep -xE '[0-9]{1,3}(\.[0-9]{1,3}){3}' >/dev/null; then
   _fail "bind_ip_invalid"
 fi
 
@@ -926,7 +926,7 @@ if [ -z "$IP_BIN" ]; then
 fi
 IP_RC=0
 IP_OUT=$("$IP_BIN" -4 -o addr show 2>/dev/null) || IP_RC=$?
-if [ "$IP_RC" -eq 0 ] && [ -n "$IP_OUT" ] && ! printf '%s\n' "$IP_OUT" | grep -qF "inet ${BIND_IP}/"; then
+if [ "$IP_RC" -eq 0 ] && [ -n "$IP_OUT" ] && ! printf '%s\n' "$IP_OUT" | grep -F "inet ${BIND_IP}/" >/dev/null; then
   soleur-boot-emit webhook_tls_nic_deferred warning
 else
   if ! timeout -k 3 10 openssl s_client -connect "${BIND_IP}:9443" -tls1_3 \
@@ -1047,11 +1047,11 @@ if [ -n "$WTLS_B64" ]; then
   openssl x509 -in "$WTLS_CA_TMP" -noout -checkend 86400 >/dev/null
   WTLS_CA_NB_RAW=$(openssl x509 -in "$WTLS_CA_TMP" -noout -startdate)
   WTLS_CA_NB=${WTLS_CA_NB_RAW#notBefore=}
-  printf '%s\n' "$WTLS_CA_NB" | grep -q '[A-Za-z0-9]'
+  printf '%s\n' "$WTLS_CA_NB" | grep '[A-Za-z0-9]' >/dev/null
   [ "$WTLS_CA_NB" != "$WTLS_CA_NB_RAW" ]
   WTLS_CA_NB_EPOCH=$(LC_ALL=C date -u -d "$WTLS_CA_NB" +%s)
   WTLS_NOW_EPOCH=$(date -u +%s)
-  printf '%s\n' "$WTLS_CA_NB_EPOCH" | grep -qxE '[0-9]+'
+  printf '%s\n' "$WTLS_CA_NB_EPOCH" | grep -xE '[0-9]+' >/dev/null
   [ "$WTLS_CA_NB_EPOCH" -le $((WTLS_NOW_EPOCH + 300)) ]
   WTLS_CA_TEXT=$(openssl x509 -in "$WTLS_CA_TMP" -noout -text)
   case "$WTLS_CA_TEXT" in
