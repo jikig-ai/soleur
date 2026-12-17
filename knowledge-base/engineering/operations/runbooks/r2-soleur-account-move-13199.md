@@ -1297,6 +1297,289 @@ doppler run --no-fallback -p soleur-infra-privileged -c prd_r2_move_13199 --only
 
 - **Branch C (after Step 6 PR #14210 merge):** Run live `scripts/r2-luks-header-move.sh boundary-check --bucket-class <web1|web> --side soleur --receipt-manifest <hex>` on both buckets first (using live Soleur pairs). If both `before-boundary`: recreate `prd_r2_move_13199` and mint 2 fresh legacy R&W pairs into `prd_r2_move_13199` as `P5_WEB1_LEGACY_READ_*` and `P5_WEB_LEGACY_READ_*` (keeping live Soleur pairs intact) -> **revert PR #14210 FIRST** and wait for `MERGED` + `apply-web-platform-infra.yml::apply` restoring `WORKSPACES_HEADER_R2_ENDPOINT` to legacy (asserting `conclusion=success`, `resource_deletes=0`, `luks_passphrase_rotations=0`, CTO `P4-22`) -> re-run live `boundary-check --side soleur` AND staged `boundary-check --side legacy --staged` (both must print `before-boundary`) -> run the exact Branch B2 nested `delete-destination --live-soleur` commands (`listing-empty side=soleur`) -> run `overwrite-doppler --source legacy` -> prove live `probe-legacy --expect open` + live `boundary-check --side legacy` -> revoke Soleur tokens -> delete `prd_r2_move_13199` + `doppler run clean --all`.
 
+## P6: the CLA evidence archive bucket
+
+Moves the off-site CLA signature evidence archive bucket (`soleur-cla-evidence`, PA-7) from the legacy
+Cloudflare account (`4d5ba6f096b2686fbdd404167dd4e125`) to the Soleur Cloudflare account
+(`66d4f93f7397f196544e9fe84c3557c2`) under Strategy F1 and CLO Model B, and retires both dead legacy
+`apps/cla-evidence/infra/iam.tf` tokens (`#14141`, PR `#14284`).
+
+- **Never run `apps/cla-evidence/infra/bootstrap.sh` during cutover.**
+- **Never revoke `bb4a334a` (`CF_API_TOKEN_R2`) or self-revoke `CF_API_TOKEN_R2_SOLEUR`.**
+- **Never invoke `apps/cla-evidence/scripts/gdpr-override.sh` for migration or rollback** (it writes an
+  Article 17 erasure tombstone; Model B infrastructure-migration Lock Rule overrides use direct Cloudflare
+  REST PUTs without an Article 17 tombstone because no record is erased).
+- **Never disable required check `.github/workflows/cla-evidence.yml`** (`P6-6`); disable ONLY
+  `.github/workflows/cla-evidence-timestamp.yml` during cutover.
+
+### P6 steps
+
+#### Step 0: pre-flight (read-only) and T+30 deletion issue
+
+1. Confirm zero in-flight runs of `cla-evidence-timestamp.yml` (`gh run list --workflow cla-evidence-timestamp.yml --limit 5`),
+   fetch fresh `origin/cla-signatures` (`git fetch --no-tags origin +refs/heads/cla-signatures:refs/remotes/origin/cla-signatures`),
+   and list secret names in `soleur/prd_cla` (`doppler secrets -p soleur -c prd_cla --only-names`) to capture
+   any deprecated `R2_CLA_EVIDENCE_ADMIN_*` key names present.
+2. Read the live legacy S3 key prefix (never `bb4a334a` / `CF_API_TOKEN_R2`):
+
+```bash
+doppler run --no-fallback -p soleur -c prd_cla --only-secrets R2_CLA_EVIDENCE_ACCESS_KEY_ID,R2_CLA_EVIDENCE_SECRET -- /usr/bin/env -u BASH_ENV -u ENV -u SHELLOPTS -u BASHOPTS -u BASH_XTRACEFD -u PS4 /usr/bin/bash --noprofile --norc -p scripts/r2-cla-evidence-move.sh key-prefixes
+```
+
+Expected: one 8-hex prefix `<old_cla_prefix>`, not `bb4a334a`.
+3. Probe read-only whether existing `CF_API_TOKEN_R2_SOLEUR` (`soleur-r2-account-tokens/prd`) can call
+   Cloudflare's R2 Lock Rule endpoint (`GET /accounts/66d4f93f7397f196544e9fe84c3557c2/r2/buckets/<existing-soleur-bucket>/lock`)
+   via `curl --disable --noproxy '*' -K /dev/fd/3` to determine whether Step 5 reuses `CF_API_TOKEN_R2_SOLEUR`
+   or needs the conditional 1-hour fallback token.
+4. Confirm PR `#14284` is `OPEN`, `isDraft=false`, `mergeStateStatus=CLEAN`, `autoMergeRequest=null`, and
+   required checks green (do NOT arm `--auto` until Step 9).
+5. File the dated, CLO-gated **T+30 legacy `soleur-cla-evidence` deletion issue** carrying the
+   `<receipt: post-cutover date + 30 days>` placeholder, separate typed go `O-2`, fresh Soleur manifest proof,
+   zero active/threatened IP/DMCA/Art. 17 dispute or litigation hold (`L6-6`), direct CF REST Lock Rule
+   `enabled=false` (never `gdpr-override.sh`), `KeyCount=0` verify, P7 cleanup of `scripts/r2-cla-evidence-move.sh`,
+   `plugins/soleur/test/r2-cla-evidence-move.test.sh`, `apps/cla-evidence/infra/removed-legacy-tokens.tf`, and
+   test-registry files (`scripts/lib/test-affected-paths.sh`, `scripts/suite-durations.tsv`,
+   `scripts/suite-shard-legs.tsv`), plus CLO L5 register closure.
+
+#### Step 1: pre-copy legacy final timestamp and freeze monthly cron (hold H1)
+
+1. Dispatch `gh workflow run cla-evidence-timestamp.yml --ref main`, wait for green completion, and record
+   `step1_lines`, `step1_sha256`, the versioned R2 key `timestamps/<YYYY-MM>/manifest-<RUN_ID>-<RUN_ATTEMPT>.{jsonl,tsr}`,
+   and the `origin/cla-signatures` commit SHA (`pre_migration_git_sha`).
+2. Disable ONLY `cla-evidence-timestamp.yml` (`gh workflow disable cla-evidence-timestamp.yml`; keep required
+   check `cla-evidence.yml` enabled).
+
+#### Step 2: provision unlocked Soleur bucket, verify posture and create staging config (hold H2)
+
+1. Initialize `apps/cla-evidence/infra` against the Soleur Terraform state backend and run the targeted bucket
+   apply (`-target=cloudflare_r2_bucket.cla_evidence`) using `CF_API_TOKEN_R2_SOLEUR` from
+   `soleur-r2-account-tokens/prd` so the unlocked Soleur `soleur-cla-evidence` bucket exists before minting a
+   bucket-scoped token (`location = "WEUR"`, `prevent_destroy = true`):
+
+```bash
+terraform -chdir=apps/cla-evidence/infra init
+terraform -chdir=apps/cla-evidence/infra apply -target=cloudflare_r2_bucket.cla_evidence
+```
+
+2. Run read-only Cloudflare REST posture GETs (`curl --disable --noproxy '*' -K /dev/fd/3`) on Soleur
+   `soleur-cla-evidence`: assert `r2.dev=off`, `custom_domains=0` (`L6b`), zero deleting lifecycle rules
+   (`L6c`), `jurisdiction=default`, `location=WEUR`, and check `GET /r2/buckets/soleur-cla-evidence/lock` with
+   `CF_API_TOKEN_R2_SOLEUR`.
+3. Create `soleur-infra-privileged/prd_r2_move_13199` (`doppler configs create --environment prd --name prd_r2_move_13199 -p soleur-infra-privileged`)
+   and confirm `0` service tokens on the branch config.
+
+#### Step 3: bucket-scoped S3 token mints and legacy admin-token audit (reserved hold H3)
+
+1. Mint 2 single-bucket R2 S3 API tokens into `soleur-infra-privileged/prd_r2_move_13199` via
+   `python3 -I scripts/r2-mint-receive.py` (record mint UTC; abort at +20h TTL or +4h cutover window) and quote
+   each token row (name, permission, single bucket, TTL):
+   - `P6_CLA_SOLEUR_ACCESS_KEY_ID` / `P6_CLA_SOLEUR_SECRET_ACCESS_KEY` (Soleur `66d4f93f...`, Object Read & Write, `soleur-cla-evidence` only);
+   - `P6_CLA_LEGACY_READ_ACCESS_KEY_ID` / `P6_CLA_LEGACY_READ_SECRET_ACCESS_KEY` (Legacy `4d5ba6f0...`, Object Read only, `soleur-cla-evidence` only, TTL 1 day).
+2. Inspect the legacy Cloudflare R2 token list to confirm whether any live legacy token corresponds to
+   deprecated `R2_CLA_EVIDENCE_ADMIN_*`.
+3. Verify staged prefixes are distinct and differ from `<old_cla_prefix>`:
+
+```bash
+doppler run --no-fallback -p soleur-infra-privileged -c prd_r2_move_13199 --only-secrets P6_CLA_SOLEUR_ACCESS_KEY_ID,P6_CLA_SOLEUR_SECRET_ACCESS_KEY,P6_CLA_LEGACY_READ_ACCESS_KEY_ID,P6_CLA_LEGACY_READ_SECRET_ACCESS_KEY -- /usr/bin/env -u BASH_ENV -u ENV -u SHELLOPTS -u BASHOPTS -u BASH_XTRACEFD -u PS4 /usr/bin/bash --noprofile --norc -p scripts/r2-cla-evidence-move.sh key-prefixes --staged --reject-key-prefix <old_cla_prefix>
+```
+
+#### Step 4: positive controls, signer stop-gate, copy, dual-side verify and scope probe (hold H4)
+
+1. Run positive control (`probe-legacy --expect open`), `inventory` (legacy non-empty, Soleur empty, zero
+   unknown keys, `probe_count` noted), and `L6-4c` `classify-signers` (MUST emit `non_signer_count=0`; any
+   `non_signer_count > 0` hard-aborts and escalates to CLO):
+
+```bash
+doppler run --no-fallback -p soleur -c prd_cla --only-secrets R2_CLA_EVIDENCE_ACCESS_KEY_ID,R2_CLA_EVIDENCE_SECRET -- /usr/bin/env -u BASH_ENV -u ENV -u SHELLOPTS -u BASHOPTS -u BASH_XTRACEFD -u PS4 /usr/bin/bash --noprofile --norc -p scripts/r2-cla-evidence-move.sh probe-legacy --expect open --expect-key-prefix <old_cla_prefix>
+doppler run --no-fallback -p soleur-infra-privileged -c prd_r2_move_13199 --only-secrets P6_CLA_LEGACY_READ_ACCESS_KEY_ID,P6_CLA_LEGACY_READ_SECRET_ACCESS_KEY -- /usr/bin/env -u BASH_ENV -u ENV -u SHELLOPTS -u BASHOPTS -u BASH_XTRACEFD -u PS4 /usr/bin/bash --noprofile --norc -p scripts/r2-cla-evidence-move.sh inventory --side legacy --staged
+doppler run --no-fallback -p soleur-infra-privileged -c prd_r2_move_13199 --only-secrets P6_CLA_SOLEUR_ACCESS_KEY_ID,P6_CLA_SOLEUR_SECRET_ACCESS_KEY -- /usr/bin/env -u BASH_ENV -u ENV -u SHELLOPTS -u BASHOPTS -u BASH_XTRACEFD -u PS4 /usr/bin/bash --noprofile --norc -p scripts/r2-cla-evidence-move.sh inventory --side soleur --staged
+doppler run --no-fallback -p soleur-infra-privileged -c prd_r2_move_13199 --only-secrets P6_CLA_LEGACY_READ_ACCESS_KEY_ID,P6_CLA_LEGACY_READ_SECRET_ACCESS_KEY -- /usr/bin/env -u BASH_ENV -u ENV -u SHELLOPTS -u BASHOPTS -u BASH_XTRACEFD -u PS4 /usr/bin/bash --noprofile --norc -p scripts/r2-cla-evidence-move.sh classify-signers --staged --cla-json <cla_json_path>
+```
+
+2. Run `copy` (excludes `bootstrap-probe/*`), dual-side `verify`, and 5-target negative `probe-scope`:
+
+```bash
+doppler run --no-fallback -p soleur-infra-privileged -c prd_r2_move_13199 --only-secrets P6_CLA_SOLEUR_ACCESS_KEY_ID,P6_CLA_SOLEUR_SECRET_ACCESS_KEY,P6_CLA_LEGACY_READ_ACCESS_KEY_ID,P6_CLA_LEGACY_READ_SECRET_ACCESS_KEY -- /usr/bin/env -u BASH_ENV -u ENV -u SHELLOPTS -u BASHOPTS -u BASH_XTRACEFD -u PS4 /usr/bin/bash --noprofile --norc -p scripts/r2-cla-evidence-move.sh copy --cla-json <cla_json_path>
+doppler run --no-fallback -p soleur-infra-privileged -c prd_r2_move_13199 --only-secrets P6_CLA_SOLEUR_ACCESS_KEY_ID,P6_CLA_SOLEUR_SECRET_ACCESS_KEY,P6_CLA_LEGACY_READ_ACCESS_KEY_ID,P6_CLA_LEGACY_READ_SECRET_ACCESS_KEY -- /usr/bin/env -u BASH_ENV -u ENV -u SHELLOPTS -u BASHOPTS -u BASH_XTRACEFD -u PS4 /usr/bin/bash --noprofile --norc -p scripts/r2-cla-evidence-move.sh verify --receipt-manifest <manifest_sha256>
+doppler run --no-fallback -p soleur-infra-privileged -c prd_r2_move_13199 --only-secrets P6_CLA_SOLEUR_ACCESS_KEY_ID,P6_CLA_SOLEUR_SECRET_ACCESS_KEY -- /usr/bin/env -u BASH_ENV -u ENV -u SHELLOPTS -u BASHOPTS -u BASH_XTRACEFD -u PS4 /usr/bin/bash --noprofile --norc -p scripts/r2-cla-evidence-move.sh probe-scope --staged
+```
+
+Expected: `verify=ok`, `scope-ok` (HTTP `200` own Soleur bucket; `401`/`403` on all 5 negative targets). Post
+a redacted progress comment on `#13199`.
+
+#### Step 5: forget dead legacy tokens, activate 10-year Lock Rule and live-verify WORM (hold H5)
+
+1. Execute the state-only forget apply for both dead legacy `iam.tf` tokens (`-refresh=false`, zero
+   `/user/tokens/{id}` API calls), followed by the full root apply activating the bucket-wide 10-year R2 Lock
+   Rule (`null_resource.cla_evidence_object_lock`, `prefix: ""`, `enabled: true`, `maxAgeSeconds = 315360000`)
+   using `CF_API_TOKEN_R2_SOLEUR` (or the conditional 1-hour fallback `CF_ADMIN_TOKEN_BOOTSTRAP` staged via
+   non-echoing stdin into `prd_r2_move_13199` if Step 0/2 showed `CF_API_TOKEN_R2_SOLEUR` lacks Lock Rule PUT):
+
+```bash
+terraform -chdir=apps/cla-evidence/infra apply -refresh=false -target=cloudflare_api_token.cla_evidence_object_write -target=cloudflare_api_token.cla_evidence_state_write
+terraform -chdir=apps/cla-evidence/infra apply
+terraform -chdir=apps/cla-evidence/infra state list
+```
+
+Expected `state list`: exactly `cloudflare_r2_bucket.cla_evidence` and `null_resource.cla_evidence_object_lock`.
+2. Verify the live 10-year Lock Rule (`main.test.sh --live --strict-rule-count`) and run `probe-worm`
+   (auto-selecting the first canonical key internally and asserting `409`/`403 ObjectLockedByBucketPolicy`):
+
+```bash
+doppler run --no-fallback -p soleur-infra-privileged -c prd_r2_move_13199 --only-secrets P6_CLA_SOLEUR_ACCESS_KEY_ID,P6_CLA_SOLEUR_SECRET_ACCESS_KEY -- /usr/bin/env -u BASH_ENV -u ENV -u SHELLOPTS -u BASHOPTS -u BASH_XTRACEFD -u PS4 /usr/bin/bash --noprofile --norc -p scripts/r2-cla-evidence-move.sh probe-worm --staged
+```
+
+Expected: `worm=ok`. Only if the fallback 1-hour `CF_ADMIN_TOKEN_BOOTSTRAP` was minted, immediately self-revoke
+it via `cf_token_self_revoke` and delete it from `prd_r2_move_13199` (never self-revoke `CF_API_TOKEN_R2_SOLEUR`).
+
+#### Step 6: T0 — pre-revoke drain check, revoke legacy tokens (reserved hold H6) and frozen re-verify
+
+1. Confirm zero in-flight `cla-evidence.yml` runs (`gh run list --workflow cla-evidence.yml --limit 10 --json databaseId,status`),
+   then record `T0_UTC`.
+2. Revoke on the legacy Cloudflare dashboard ONLY: (a) the legacy `soleur-cla-evidence` S3 token matching
+   `<old_cla_prefix>`, (b) both dead legacy `iam.tf` tokens (`cla_evidence_object_write`,
+   `cla_evidence_state_write`, `#14141`), and (c) any live legacy token backing `R2_CLA_EVIDENCE_ADMIN_*`.
+   **NEVER revoke `bb4a334a` (`CF_API_TOKEN_R2`).** Quote the updated legacy token list confirming zero write
+   tokens remain on `soleur-terraform-state` beyond `CF_API_TOKEN_R2` and account-admin tokens (`#14141`).
+3. Confirm legacy revocation (`--poll 300`), re-run `inventory` + `verify` against the now-frozen legacy bucket,
+   and if any key arrived between Step 4 and T0 run `copy --delta` + `verify` until 100% equal:
+
+```bash
+doppler run --no-fallback -p soleur -c prd_cla --only-secrets R2_CLA_EVIDENCE_ACCESS_KEY_ID,R2_CLA_EVIDENCE_SECRET -- /usr/bin/env -u BASH_ENV -u ENV -u SHELLOPTS -u BASHOPTS -u BASH_XTRACEFD -u PS4 /usr/bin/bash --noprofile --norc -p scripts/r2-cla-evidence-move.sh probe-legacy --expect refused --expect-key-prefix <old_cla_prefix> --poll 300
+doppler run --no-fallback -p soleur-infra-privileged -c prd_r2_move_13199 --only-secrets P6_CLA_SOLEUR_ACCESS_KEY_ID,P6_CLA_SOLEUR_SECRET_ACCESS_KEY,P6_CLA_LEGACY_READ_ACCESS_KEY_ID,P6_CLA_LEGACY_READ_SECRET_ACCESS_KEY -- /usr/bin/env -u BASH_ENV -u ENV -u SHELLOPTS -u BASHOPTS -u BASH_XTRACEFD -u PS4 /usr/bin/bash --noprofile --norc -p scripts/r2-cla-evidence-move.sh copy --delta --cla-json <cla_json_path>
+doppler run --no-fallback -p soleur-infra-privileged -c prd_r2_move_13199 --only-secrets P6_CLA_SOLEUR_ACCESS_KEY_ID,P6_CLA_SOLEUR_SECRET_ACCESS_KEY,P6_CLA_LEGACY_READ_ACCESS_KEY_ID,P6_CLA_LEGACY_READ_SECRET_ACCESS_KEY -- /usr/bin/env -u BASH_ENV -u ENV -u SHELLOPTS -u BASHOPTS -u BASH_XTRACEFD -u PS4 /usr/bin/bash --noprofile --norc -p scripts/r2-cla-evidence-move.sh verify --receipt-manifest <receipt_manifest_sha256>
+```
+
+Record the final `frozen_3prefix_count` and `<receipt_manifest_sha256>`.
+
+#### Step 7: close Window W3 — flip live Doppler `soleur/prd_cla`, live-verify and sweep runs (hold H7)
+
+1. Immediately overwrite `soleur/prd_cla` (`R2_CLA_EVIDENCE_SECRET` -> `R2_CLA_EVIDENCE_ACCESS_KEY_ID` ->
+   `R2_CLA_EVIDENCE_ENDPOINT`, stdin-only), remove any deprecated `R2_CLA_EVIDENCE_ADMIN_*` keys found in Step 0
+   (never touching `R2_CLA_EVIDENCE_BUCKET`), and run live `boundary-check --side soleur --live` + live 5-target
+   `probe-scope`:
+
+```bash
+doppler run --no-fallback -p soleur-infra-privileged -c prd_r2_move_13199 --only-secrets P6_CLA_SOLEUR_ACCESS_KEY_ID,P6_CLA_SOLEUR_SECRET_ACCESS_KEY -- /usr/bin/env -u BASH_ENV -u ENV -u SHELLOPTS -u BASHOPTS -u BASH_XTRACEFD -u PS4 /usr/bin/bash --noprofile --norc -p scripts/r2-cla-evidence-move.sh overwrite-doppler
+doppler run --no-fallback -p soleur -c prd_cla --only-secrets R2_CLA_EVIDENCE_ACCESS_KEY_ID,R2_CLA_EVIDENCE_SECRET,R2_CLA_EVIDENCE_ENDPOINT,R2_CLA_EVIDENCE_BUCKET -- /usr/bin/env -u BASH_ENV -u ENV -u SHELLOPTS -u BASHOPTS -u BASH_XTRACEFD -u PS4 /usr/bin/bash --noprofile --norc -p scripts/r2-cla-evidence-move.sh boundary-check --side soleur --live --receipt-manifest <receipt_manifest_sha256>
+doppler run --no-fallback -p soleur -c prd_cla --only-secrets R2_CLA_EVIDENCE_ACCESS_KEY_ID,R2_CLA_EVIDENCE_SECRET -- /usr/bin/env -u BASH_ENV -u ENV -u SHELLOPTS -u BASHOPTS -u BASH_XTRACEFD -u PS4 /usr/bin/bash --noprofile --norc -p scripts/r2-cla-evidence-move.sh probe-scope
+```
+
+If a legitimate live CI write landed in the seconds between `overwrite-doppler` and `boundary-check --live`
+(returning `after-boundary` with `endpoint_ok=true bucket_ok=true`), run `verify --frozen-subset` to confirm
+all frozen legacy keys remain byte-identical on Soleur:
+
+```bash
+doppler run --no-fallback -p soleur-infra-privileged -c prd_r2_move_13199 --only-secrets P6_CLA_SOLEUR_ACCESS_KEY_ID,P6_CLA_SOLEUR_SECRET_ACCESS_KEY,P6_CLA_LEGACY_READ_ACCESS_KEY_ID,P6_CLA_LEGACY_READ_SECRET_ACCESS_KEY -- /usr/bin/env -u BASH_ENV -u ENV -u SHELLOPTS -u BASHOPTS -u BASH_XTRACEFD -u PS4 /usr/bin/bash --noprofile --norc -p scripts/r2-cla-evidence-move.sh verify --frozen-subset --receipt-manifest <receipt_manifest_sha256>
+```
+
+2. Sweep `gh run list --workflow cla-evidence.yml --created ">=<T0_UTC - 15m>" --json databaseId,conclusion,event,updatedAt`:
+   for every failed or cancelled run with `updatedAt >= T0_UTC`, inspect `.pull_requests[0].base.ref // "main"`
+   (excluding runs targeting `cla-signatures`) and rerun via `gh run rerun <id>` (without `--failed`).
+
+#### Step 8: Step 3 provenance seal and `origin/cla-signatures` PR (hold H8)
+
+1. Generate the PII-minimized provenance JSONL over the frozen legacy copy set, obtain and verify the FreeTSA
+   `.tsr` (`openssl ts -verify` -> `Verification: OK`), persist both files to `--out-dir` before PUTting, and
+   upload `timestamps/migration-13199-p6/provenance.{jsonl,tsr}` to Soleur R2 (if a transient 5xx aborts
+   mid-upload, resume with `--resume-from <out_dir>`):
+
+```bash
+doppler run --no-fallback -p soleur-infra-privileged -c prd_r2_move_13199 --only-secrets P6_CLA_SOLEUR_ACCESS_KEY_ID,P6_CLA_SOLEUR_SECRET_ACCESS_KEY,P6_CLA_LEGACY_READ_ACCESS_KEY_ID,P6_CLA_LEGACY_READ_SECRET_ACCESS_KEY -- /usr/bin/env -u BASH_ENV -u ENV -u SHELLOPTS -u BASHOPTS -u BASH_XTRACEFD -u PS4 /usr/bin/bash --noprofile --norc -p scripts/r2-cla-evidence-move.sh provenance-seal --pre-migration-manifest <step1_sha256> --pre-migration-r2-key <step1_r2_key> --pre-migration-git-sha <step1_git_sha> --out-dir <out_dir>
+```
+
+2. Open a PR against `origin/cla-signatures` adding `timestamps/migration-13199-p6/provenance.{jsonl,tsr}`
+   (noting `<step1_git_sha>` in the PR body) and merge directly via `gh pr merge <pr> --squash --delete-branch`.
+
+#### Step 9: live PR `#14284` check on Soleur and merge (hold H9)
+
+1. Rerun PR `#14284`'s `cla-evidence` workflow check (`gh run rerun <run_id>` without `--failed`) and verify
+   green completion against Soleur (`worm-duplicate-quarter` or HTTP `200` on a quarter boundary).
+2. Arm merge via `soleur:ship` (`gh pr merge 14284 --squash --auto --match-head-commit <sha>`) through the
+   normal merge queue and monitor via `plugins/soleur/scripts/monitor-pr-checks.sh` until `MERGED`
+   (automatically closing `#14141`).
+
+#### Step 10: post-merge Soleur timestamp seal (hold H10)
+
+1. Re-enable and dispatch `cla-evidence-timestamp.yml` on post-merge `main`:
+   `gh workflow enable cla-evidence-timestamp.yml && gh workflow run cla-evidence-timestamp.yml --ref main`.
+2. Verify `step4_lines == frozen_3prefix_count + 1 + audited_post_cutover_3prefix_count` and assert Step 1's
+   `jq -s '.[1:] | map(del(.last_modified)) | sort_by(.key)'` rows are a strict subset of Step 4's.
+
+#### Step 11: teardown temp creds, archive audit logs, post receipt and populate T+30 date (holds H11a, H11b)
+
+1. In one final Cloudflare dashboard session (reserved hold H11a), delete the temporary 1-day legacy Object
+   Read token (`P6_CLA_LEGACY_READ_*`) and export/archive Cloudflare Account Audit Logs (legacy + Soleur)
+   off-repo (`L6-2` Step 4; never commit raw audit logs to the public repository).
+2. Delete `soleur-infra-privileged/prd_r2_move_13199` (`doppler configs delete prd_r2_move_13199 -p soleur-infra-privileged --yes`)
+   and run `doppler run clean --all` (hold H11b).
+3. Post the redacted P6 receipt on `#13199` (strictly adhering to the allowlist table below) and populate the
+   concrete earliest T+30 date (`cutover_date + 30d`) in the T+30 deletion issue.
+
+### P6 receipt allowlist (public repo `#13199`, CLO `L6-5b` redaction rules)
+
+Never post contributor GitHub logins, numeric account IDs, comment bodies, PR numbers, full R2 object keys
+(especially `allowlist/<principal>/<quarter>.json`), full R2 key IDs, or raw Cloudflare Audit Logs. Only these
+bounded fields may appear in `#13199` comments:
+
+| Field | Allowed shape |
+|---|---|
+| `index` | `1..N` (opaque lexicographic ordinal) |
+| `key_class` | `signatures`, `allowlist`, `tombstones`, `timestamps`, or `probe` |
+| `key_sha256` / `sha256` / `manifest` | 64 lowercase hex chars |
+| `bytes` | integer byte length |
+| `etag` / `legacy_etag` / `soleur_etag` | 32 lowercase hex chars (optional `-N` multipart suffix on `legacy_etag`) |
+| `key_prefix` / `account_prefix` | 8 lowercase hex chars |
+| `count` / `probe_count` / `non_signer_count` / `rule_count` | non-negative integer |
+| `step1_sha256` / `provenance_sha256` / `step4_sha256` | 64 lowercase hex chars |
+| `boundary` / `worm` / `scope` | `before-boundary\|after-boundary\|unknown` / `ok` / `scope-ok` |
+
+### P6 rollback (`P6-8`, CTO `P4-28`)
+
+Never invoke `apps/cla-evidence/scripts/gdpr-override.sh` for rollback, never erase Soleur credentials before
+`delete-destination` completes, and never repoint back to legacy if `boundary-check` reports `after-boundary`
+or `unknown` (halt and fix forward). Any pre-merge Soleur Lock Rule `enabled=false` toggle invoked in Branch A2
+or B must be recorded in the CLO audit trail (`knowledge-base/legal/audits/2026-12-counsel-review-13199-p6.md`
+or addendum).
+
+- **Branch A (before Step 5 Lock Rule activation — Soleur unlocked, legacy S3 pair still live):** Disarm PR
+  `#14284` -> run `delete-destination` on unlocked Soleur under `prd_r2_move_13199` (`listing-empty side=soleur`)
+  -> revoke `P6_CLA_SOLEUR_*`, `P6_CLA_LEGACY_READ_*`, and any fallback `CF_ADMIN_TOKEN_BOOTSTRAP` -> delete
+  `prd_r2_move_13199` + `doppler run clean --all` -> re-enable `cla-evidence-timestamp.yml`:
+
+```bash
+doppler run --no-fallback -p soleur-infra-privileged -c prd_r2_move_13199 --only-secrets P6_CLA_SOLEUR_ACCESS_KEY_ID,P6_CLA_SOLEUR_SECRET_ACCESS_KEY,P6_CLA_LEGACY_READ_ACCESS_KEY_ID,P6_CLA_LEGACY_READ_SECRET_ACCESS_KEY -- /usr/bin/env -u BASH_ENV -u ENV -u SHELLOPTS -u BASHOPTS -u BASH_XTRACEFD -u PS4 /usr/bin/bash --noprofile --norc -p scripts/r2-cla-evidence-move.sh delete-destination
+```
+
+- **Branch A2 (pre-T0, after Step 5 Lock Rule activation — Soleur WORM-locked, legacy S3 pair still live):**
+  Disarm PR `#14284` -> authorize temporary Soleur Lock Rule `enabled=false` via direct CF REST PUT (never
+  `gdpr-override.sh`, recorded in CLO audit trail) -> run the Branch A `delete-destination` command
+  (`listing-empty side=soleur`) -> immediately restore Soleur's canonical 10-year Lock Rule + verify via
+  `main.test.sh --live --strict-rule-count` + self-revoke any fallback `CF_ADMIN_TOKEN_BOOTSTRAP` -> revoke
+  `P6_CLA_SOLEUR_*` + `P6_CLA_LEGACY_READ_*` -> delete `prd_r2_move_13199` + `doppler run clean --all` ->
+  re-enable `cla-evidence-timestamp.yml`.
+- **Branch B (post-T0, `boundary-check --side soleur` == `before-boundary`):** Disarm PR `#14284` -> mint one
+  fresh legacy `soleur-cla-evidence` Object R&W pair into `prd_r2_move_13199` as
+  `P6_CLA_LEGACY_RESTORE_ACCESS_KEY_ID` / `P6_CLA_LEGACY_RESTORE_SECRET_ACCESS_KEY` -> prove legacy
+  `boundary-check --side legacy --staged` == `before-boundary` -> flip `soleur/prd_cla` back to legacy FIRST
+  while Soleur's 10-year Lock Rule is still active -> wait for the mandatory in-flight `cla-evidence.yml` drain
+  barrier (`activity_at + 60s`) -> re-run `boundary-check --side soleur` (if `after-boundary`, re-flip to
+  Soleur and enter Branch C) -> ONLY if still `before-boundary`, temporarily set Soleur Lock Rule
+  `enabled=false` via direct CF REST PUT, run two-pass `delete-destination`, restore Soleur's 10-year Lock
+  Rule + `main.test.sh --live --strict-rule-count`, open an append-only superseding PR removing Step 8's
+  provenance files from `origin/cla-signatures` if already merged, sweep failed `cla-evidence.yml` runs, revoke
+  Soleur + temporary read tokens, delete `prd_r2_move_13199`, and re-enable `cla-evidence-timestamp.yml`:
+
+```bash
+doppler run --no-fallback -p soleur-infra-privileged -c prd_r2_move_13199 --only-secrets P6_CLA_LEGACY_RESTORE_ACCESS_KEY_ID,P6_CLA_LEGACY_RESTORE_SECRET_ACCESS_KEY -- /usr/bin/env -u BASH_ENV -u ENV -u SHELLOPTS -u BASHOPTS -u BASH_XTRACEFD -u PS4 /usr/bin/bash --noprofile --norc -p scripts/r2-cla-evidence-move.sh overwrite-doppler --source legacy
+doppler run --no-fallback -p soleur -c prd_cla --only-secrets R2_CLA_EVIDENCE_ACCESS_KEY_ID,R2_CLA_EVIDENCE_SECRET,R2_CLA_EVIDENCE_ENDPOINT,R2_CLA_EVIDENCE_BUCKET -- /usr/bin/env -u BASH_ENV -u ENV -u SHELLOPTS -u BASHOPTS -u BASH_XTRACEFD -u PS4 /usr/bin/bash --noprofile --norc -p scripts/r2-cla-evidence-move.sh boundary-check --side legacy --live --receipt-manifest <receipt_manifest_sha256>
+doppler run --no-fallback -p soleur-infra-privileged -c prd_r2_move_13199 --only-secrets P6_CLA_SOLEUR_ACCESS_KEY_ID,P6_CLA_SOLEUR_SECRET_ACCESS_KEY -- /usr/bin/env -u BASH_ENV -u ENV -u SHELLOPTS -u BASHOPTS -u BASH_XTRACEFD -u PS4 /usr/bin/bash --noprofile --norc -p scripts/r2-cla-evidence-move.sh boundary-check --side soleur --staged --receipt-manifest <receipt_manifest_sha256>
+```
+
+- **Branch C (post-T0, `boundary-check --side soleur` == `after-boundary` or `unknown`):** **HALT and FIX
+  FORWARD ONLY.** Never repoint `soleur/prd_cla` back to legacy and never disable Soleur's Lock Rule. Escalate
+  to CTO + CLO if integrity or WORM posture is impaired (`L6-6`).
+
 ## Related
 
 - [infra-credential-tiers-8209.md](infra-credential-tiers-8209.md): the tiers, the O8/O12 history, and
