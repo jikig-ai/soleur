@@ -70,6 +70,10 @@ soleur-authored:
   - path: references/legacy/legal-consent-v1-prose.md
     local-blob-sha: 239bc26f02098f2bb59eb1e961f92ef128094c7b
     status: soleur-authored-archived
+  - path: references/layers/crypto-pqc.md
+    local-blob-sha: 5b37d7579f6912eb398b7cac5f13d84d0b459722
+    status: soleur-authored
+    last-verified: 2026-12-16
 ---
 
 # NOTICE
@@ -78,7 +82,7 @@ The frontmatter above is the canonical machine-readable form; the table below is
 
 `gdpr-gate` lifts eight reference files from [gosprinto/compliance-skills](https://github.com/goSprinto/compliance-skills) under the MIT license. The lifted files carry a per-file attribution header and are listed below with upstream blob SHAs pinned at commit `7b58d68461cb1fc033a063e34cc9de63d0b4144b` (verified 2026-05-10 for v1; re-verified 2026-05-10 for v2 — upstream `main` SHA unchanged since v1 lift).
 
-The Soleur prose, GDPR-first framing, EU extensions (Art. 9 fields, Chapter V cross-border check, Art. 20 portability rewrite of DL-04, Art. 32(1)(b) confidentiality footer on auth-sessions, ePrivacy/TTDSG strict-opt-in footer on frontend, Art. 32 pseudonymization footer on testing-seeding), and the `non-negotiables.md` + `legal-consent.md` reference files are written from scratch for this plugin.
+The Soleur prose, GDPR-first framing, EU extensions (Art. 9 fields, Chapter V cross-border check, Art. 20 portability rewrite of DL-04, Art. 32(1)(b) confidentiality footer on auth-sessions, ePrivacy/TTDSG strict-opt-in footer on frontend, Art. 32 pseudonymization footer on testing-seeding), and the `non-negotiables.md`, `legal-consent.md`, and `layers/crypto-pqc.md` reference files are written from scratch for this plugin.
 
 ## gosprinto/compliance-skills (MIT)
 
@@ -99,13 +103,14 @@ Upstream: <https://github.com/goSprinto/compliance-skills>
 
 ## Soleur-authored layers
 
-The following reference files are written from scratch for this plugin and carry no upstream attribution header. `legal-consent.md` carries an explicit `<!-- Soleur-authored — see NOTICE -->` marker on line 1 and the archived v1 prose carries its own provenance note; `non-negotiables.md` opens directly on its title. Their integrity is pinned by the `soleur-authored` frontmatter block above rather than by the header line.
+The following reference files are written from scratch for this plugin and carry no upstream attribution header. `legal-consent.md` and `layers/crypto-pqc.md` carry an explicit `<!-- Soleur-authored — see NOTICE -->` marker on line 1 (with `layers/crypto-pqc.md` tracking its own per-item `last-verified` freshness stamp independently of the top-level upstream `last-verified`) and the archived v1 prose carries its own provenance note; `non-negotiables.md` opens directly on its title. Their integrity is pinned by the `soleur-authored` frontmatter block above rather than by the header line.
 
 | File | Purpose |
 |---|---|
 | `references/non-negotiables.md` | GDPR-first regulatory framing for the plugin's scope. |
 | `references/legal-consent.md` | Layer-shaped (LC-01..LC-05) ePrivacy + GDPR Art. 7 / 13 / 14 / 35 checks. **v2 promotion:** v1 prose-shaped version is preserved at `references/legacy/legal-consent-v1-prose.md` for one release cycle and removed at v3. |
 | `references/legacy/legal-consent-v1-prose.md` | Archived v1 prose-shape of the above, retained for regulatory-citation provenance until v3. |
+| `references/layers/crypto-pqc.md` | Layer-shaped (PQC-01..PQC-03, non-Critical) GDPR Art. 32 / Art. 25 PQC & claim-hygiene checks (`last-verified: 2026-12-16`, independent of upstream `last-verified`). |
 
 ## License
 
