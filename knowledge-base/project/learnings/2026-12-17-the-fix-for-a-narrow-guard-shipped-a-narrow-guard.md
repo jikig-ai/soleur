@@ -38,7 +38,10 @@ class that commit set out to close:
   states the residual honestly: a name assembled at runtime from fragments is out of reach of any
   source scan.
 - CTO ruling F1: emit only **after** the commit returns, conditioned on the returned status, so an
-  attempt that throws emits nothing. CTO ruling F2: `skipTombstoneRecheck: tombstone !== "not_erased"`,
+  attempt that throws emits none of the runner-erasure events the branch itself emits. Residual:
+  `commitTerminalOutcome` still emits its own `workflow_tenant_erased_cancelled` before
+  `transitionRun` on the F2 re-check path, so an OCC-conflict retry there can repeat that one event
+  (stated in the comment above `if (tombstone === "erased")` in `workflow.ts`). CTO ruling F2: `skipTombstoneRecheck: tombstone !== "not_erased"`,
   so an erasure landing between the step read and the commit cancels instead of failing.
 - Re-measured the suite at the final head (317 pass) and wrote that number last.
 - Every new test was proven non-vacuous by a mutation that turned it red (5 mutations, all caught).

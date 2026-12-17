@@ -1,7 +1,7 @@
 # AC9 mutation table: Guard 1-4 offline Worker hardening
 
 Each mutation was applied to the working tree, the named test file was run with `bun test`, and the file was restored
-with `git checkout HEAD -- <file>` (`git status --short` clean after every row). All 31 runs went RED. Final sweep run
+with `git checkout HEAD -- <file>` (`git status --short` clean after every row). All 30 rows went RED in the final sweep. Final sweep run
 on the head that contains `fix(factory-orchestrator): name the cause of a runner_credentials_not_configured refusal`.
 
 Test files: `B` = `apps/factory-orchestrator/worker/test/runner-tunnel-bridge.test.ts`,

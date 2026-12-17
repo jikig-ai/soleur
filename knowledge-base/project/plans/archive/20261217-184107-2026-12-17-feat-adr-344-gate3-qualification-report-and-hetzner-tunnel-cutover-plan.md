@@ -99,7 +99,7 @@ scope.
   offline only, or is still open, and cites the evidence for each live claim.
 - **P2.** A cutover plan exists that a future PR can execute without re-deriving the design: runner contract, topology,
   credentials, tunnel/Access IaC, sequencing, verification probes, rollback and sink retirement.
-- **P3.** Every remaining ADR-344 Gate 3 closeout prerequisite (the conditions the ADR status paragraph names; this PR does not gate that change) is listed with a
+- **P3.** Every remaining ADR-344 Gate 3 closeout prerequisite (the conditions the ADR status paragraph names for the production cutover and for the ADR's own status promotion; this PR records them and changes neither) is listed with a
   tracking issue, so none depends on memory.
 - **P4.** Nothing in this change touches the L1a legal surfaces, and no statement in it implies PA-42 is live.
 - **P5.** The Worker side of the cutover fails closed on the misconfigurations the cutover would otherwise expose

@@ -104,7 +104,7 @@ Files: `B` = `apps/factory-orchestrator/worker/test/runner-tunnel-bridge.test.ts
   - [x] 3.5.1 Confirm `--check` passes.
   - [x] 3.5.2 Confirm `dist/dispatch-sink.js` is unchanged.
   - [x] 3.5.3 Commit `dist/index.js` alone.
-- [x] 3.6 Apply each Guard 1-4 mutation row, observe it fail, then revert. Record the mutation, test name and assertion message for the PR body (AC9). Table: `ac9-mutation-table.md` (31 runs, all RED; G1-10 and G4-4 needed test strengthening, recorded there).
+- [x] 3.6 Apply each Guard 1-4 mutation row, observe it fail, then revert. Record the mutation, test name and assertion message for the PR body (AC9). Table: `ac9-mutation-table.md` (30 rows, all RED in the final sweep; G1-10 and G4-4 needed test strengthening, recorded there).
 
 ## Phase 4: Documents
 
