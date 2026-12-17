@@ -54,7 +54,7 @@ expect_reject() {
 }
 
 # ── Canonical (accept) ──────────────────────────────────────────────────────
-expect_ok   "TS6 prod endpoint shape"        "https://4d5ba6f096b2686fbdd404167dd4e125.r2.cloudflarestorage.com"
+expect_ok   "TS6 prod endpoint shape"        "https://66d4f93f7397f196544e9fe84c3557c2.r2.cloudflarestorage.com"
 expect_ok   "TS6 trailing slash allowed"     "https://0123456789abcdef0123456789abcdef.r2.cloudflarestorage.com/"
 expect_ok   "TS6 synthetic 32-hex"           "https://0123456789abcdef0123456789abcdef.r2.cloudflarestorage.com"
 
