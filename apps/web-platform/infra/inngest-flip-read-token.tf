@@ -15,7 +15,9 @@
 # repo-level secret, so it resolves in any workflow on any pushed branch with no reviewer gate. That is the
 # repo-wide SECRET-delivery path. It is not the only branch-reachable path: this resource's `.key` (and four
 # sibling tokens on the same config) also sits in web-platform/terraform.tfstate, which the Tier-A state
-# credentials in soleur/prd_terraform can read from a pull-request job (ADR-320; eviction tracked in #14331).
+# credentials in soleur/prd_terraform can read from a pull-request job (ADR-241: Tier A is branch-reachable,
+# and its residual R2 records that this state is Tier-A readable; ADR-320 is the rule that stops new
+# Terraform-minted secrets landing there; eviction tracked in #14331).
 #
 # Tier-B delivery (#12158, #9927 step D2-3; ADR-241 D2 accepted 2026-12-17). The token moves to a Tier-B
 # key of the same name, DOPPLER_TOKEN_INNGEST_FLIP_READ in soleur-infra-privileged/prd, read only by

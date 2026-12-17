@@ -491,7 +491,16 @@ None — 106 open `code-review` issues checked against every path above; no body
   rest; the signing key lets a holder forge Inngest calls into functions that act on users'
   workspaces; the event key lets a holder inject events. Leak vectors this change adds or guards: the
   relay echoing or tracing the key; a `TF_VAR_` twin or generic export handing it to every Tier-B job;
-  the seed landing before the withhold reaches every running job; a revert of PR 1 after the seed.
+  the seed landing before the withhold reaches every running job; a revert of PR 1 after the seed; a
+  re-run, after the seed, of a Tier-B run whose head predates PR 1 (GitHub allows re-runs for 30 days and
+  `infra-privileged` has no reviewers, and the re-run uses its own commit's loader, which exports the key
+  generically to every later step of the job).
+- **Re-run vector mitigations:** the relay's verify stage detects such a re-run of a pre-PR-1 run; the
+  runbook rule "Never re-run a pre-PR-1 Tier-B run after the seed" (`infra-credential-tiers-8209.md`)
+  forbids it; and the job the re-run lands in already receives `DOPPLER_TOKEN_INFRA_PRIVILEGED` as its
+  loader input, which reads the key in one hop (the accepted residual, #13790). The re-run is not
+  refused in code. What it adds beyond that residual is reach for the job's later steps, third-party
+  actions included, which do not hold the Tier-B token themselves.
 - **Partial reduction:** until #14331 lands, the Tier-A-readable state path still reaches this token
   and four siblings (three write-capable) from any pushed branch, so D2-3's brand-risk reduction is
   partial. Its priority and date are an owner decision (P1).
@@ -513,20 +522,24 @@ liveness_signal:
   configured_in: ".github/actions/infra-credentials/action.yml (load step notices); apps/web-platform/infra/scripts/relay-inngest-flip-read-token.sh (verify stage)"
 error_reporting:
   destination: "GitHub Actions job log + ::error annotation with a named verdict; no Sentry route (the loader is CI-only, the existing posture for every loader verdict)"
-  fail_loud: "::error title=infra-privileged::verdict=inngest_flip_read_token_absent | _aliased | _input_invalid, or verdict=doppler_cli_env_refused naming the key in a later refuser"
+  fail_loud: "::error title=infra-privileged::verdict=inngest_flip_read_token_absent | _aliased | _input_invalid | _malformed (including cause=delimiter), or verdict=doppler_cli_env_refused naming the key in a later refuser"
 failure_modes:
+  # Layer citations (hr-observability-layer-citation). The loader is CI-only: layer 6, the workflow run log
+  # plus its ::error:: annotation. The relay is an owner-run local script: no server-side layer (1-6) applies
+  # and layer 7 (customer CLI) does not either, so its signal is the synchronous stdout marker family in the
+  # owner's session (SOLEUR_RELAY_VERDICT / SOLEUR_RELAY_VERIFY) plus the gitignored hash-only ledger.
   - mode: "seed attempted before the withhold is on main or in every queued/running Tier-B run"
-    detection: "relay preflight and write stage both refuse on the D1 check"
-    alert_route: "relay exits non-zero with a refusal sentence naming the next action"
+    detection: "relay preflight and write stage both refuse on the D1 check (owner-run, local: stdout marker SOLEUR_RELAY_VERDICT stage=<s> verdict=<code>; no server-side layer applies)"
+    alert_route: "relay exits non-zero with a refusal sentence naming the next action, in the owner's session"
   - mode: "withhold broken after the seed (generic export resumes, e.g. a revert)"
-    detection: "relay verify sees a post-seed run without the withheld state; any refuser reddens its job naming the key"
-    alert_route: "failed-run notification; runbook key-removal order"
+    detection: "layer 6 workflow run log + ::error:: annotation (verdict=doppler_cli_env_refused naming the key at the next refuser); relay verify (stdout marker SOLEUR_RELAY_VERIFY, owner-run, local) sees a post-seed run without the withheld state"
+    alert_route: "layer 6: GitHub Actions failed-run notification; runbook key-removal order"
   - mode: "an alias key in Tier B holds the token value"
-    detection: "relay write stage refuses before the set; loader verdict inngest_flip_read_token_aliased on every Tier-B job if one appears later"
-    alert_route: "relay session output; failed-run notification"
+    detection: "relay write stage refuses before the set (stdout marker SOLEUR_RELAY_VERDICT, owner-run, local); if one appears later, layer 6 workflow run log + ::error:: annotation verdict=inngest_flip_read_token_aliased on every Tier-B job"
+    alert_route: "relay session output; layer 6: GitHub Actions failed-run notification"
   - mode: "Tier-B copy stale after a key change"
-    detection: "relay verify prints unequal; PR 2 entry gate; after PR 2 the consumer's check_names fails closed"
-    alert_route: "relay session output; host-replace job ::error"
+    detection: "relay verify prints SOLEUR_RELAY_VERIFY tierb_copy=unequal (owner-run, local; no server-side layer applies); PR 2 entry gate; after PR 2, layer 6 workflow run log ::error:: from the consumer's check_names, which fails closed"
+    alert_route: "relay session output; layer 6: host-replace job ::error:: annotation and failed-run notification"
 logs:
   where: "GitHub Actions run logs (loader notices and verdicts); relay ledger bootstrap-runs.jsonl beside the script (gitignored, hashes only)"
   retention: "GitHub Actions log retention (90 days); the ledger stays on the owner's checkout"
