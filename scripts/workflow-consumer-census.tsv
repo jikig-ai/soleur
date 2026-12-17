@@ -12,7 +12,7 @@ exclude	plugins/soleur/skills/verification-scaffold/test/generator.test.sh	fixtu
 exclude	plugins/soleur/test/apply-delivery-gap-follower.test.sh	named-file: root + "/.github/workflows/" + f joins only the fixed pair apply-deploy-pipeline-fix.yml / apply-web-platform-infra.yml
 census	plugins/soleur/test/c4-count-parity.test.sh	live-tree: WF_DIR=$REPO_ROOT/.github/workflows, grep -r over it
 census	plugins/soleur/test/changed-path-readers.test.sh	live-tree: git -C $REPO_ROOT ls-files '.github/workflows/*.yml' fed to census_scan
-exclude	plugins/soleur/test/ci-buildx-mirror-pin-live.test.sh	cost: 60000 ms, CI runs it (always-on; reads the live tree: git ls-files over .github/ runs the pin checker on every tracked setup-buildx step)
+exclude	plugins/soleur/test/ci-buildx-mirror-pin-live.test.sh	cost: 60000 ms, CI runs it (unmeasured default weight, 14425 ms locally; always-on; reads the live tree: git ls-files over .github/ runs the pin checker on every tracked setup-buildx step)
 exclude	plugins/soleur/test/ci-buildx-mirror-pin.test.sh	named-file: row 23 copies only ci.yml, reusable-release.yml, build-inngest-config-bundle.yml and egress-chain-measure.yml into a synthetic tree; every other row is a synthesized fixture
 exclude	plugins/soleur/test/ci-path-gating.test.sh	named-file: DEP=pr-quality-guards.yml is the only workflow read; the .github/workflows/ match is the A5 fail message
 census	plugins/soleur/test/ci-shard-totality-skip.test.sh	live-tree: grep -rnE over "$REPO_ROOT/.github/workflows"

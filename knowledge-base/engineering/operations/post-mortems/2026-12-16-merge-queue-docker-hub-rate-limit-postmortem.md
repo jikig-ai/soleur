@@ -18,14 +18,15 @@ art_33_deadline: "n/a — no personal data involved"
 - `agent` — Claude Code did this autonomously (no operator ack required).
 - `agent-with-ack` — Claude Code did this AFTER operator confirmed via menu option per `hr-menu-option-ack-not-prod-write-auth`.
 - `human` — Operator did this directly.
+- `system` — GitHub (merge queue or Actions) did this; no person or agent acted.
 
 # Incident Overview
 
-A `merge_group` CI run failed `web-platform-build` because the runner's anonymous pull of `moby/buildkit:buildx-stable-1` from `registry-1.docker.io` was refused with `toomanyrequests`. The failure ejected PR #14273 from the merge queue. No user-facing service was affected. The merge pipeline was delayed until the PR was re-queued and merged.
+A `merge_group` CI run failed `web-platform-build` because the runner's anonymous pull of `moby/buildkit:buildx-stable-1` from `registry-1.docker.io` was refused with `toomanyrequests` (the message names Docker Hub's failed-login throttle; the runner sent no credential). The failure ejected PR #14273 from the merge queue. No user-facing service was affected. The merge pipeline was delayed until the PR was re-queued and merged.
 
 ## Status
 
-resolved — one of `resolved` / `unresolved but ended` / `ongoing`. Mirrors the `status:` frontmatter above; do not introduce a second source of truth.
+resolved (mirrors the `status:` frontmatter).
 
 ## Symptom
 
@@ -43,10 +44,10 @@ Order of events (load-bearing: the redaction sentinel scans this table; the Acto
 
 | Actor | Time (UTC) | Action |
 |---|---|---|
-| agent | 2026-12-16T21:10:09Z | `merge_group` run 49905621011 starts for PR #14273. |
+| system | 2026-12-16T21:10:09Z | `merge_group` run 49905621011 starts for PR #14273. |
 | agent | 2026-12-16T21:36:00Z | The Buildx bootstrap failure is detected and issue #14288 is filed. |
 | agent | 2026-12-16T21:42:57Z | `soleur:one-shot` starts the secret-free fix (PR #14289). |
-| agent | 2026-12-17T00:29:23Z | PR #14273 merges on a later queue attempt; the transient failure is over. |
+| system | 2026-12-17T00:29:23Z | PR #14273 merges on a later queue attempt (its `web-platform-build` passed there); the transient failure is over. |
 
 ## Participants and Systems Involved
 
@@ -55,11 +56,11 @@ Operator (single founder); Claude Code agents. Systems: GitHub merge queue, GitH
 ## Detection (+ MTTD)
 
 - **How detected:** monitoring — the required `test` aggregator reported `web-platform-build` failed on the `merge_group` run.
-- **MTTD (mean time to detect):** Unknown (external/manual report)
+- **MTTD (mean time to detect):** at most 26m — the failing run started 21:10:09Z and the failure was recorded at 21:36:00Z; the exact failure time of the step was not captured.
 
 ## Triggered by
 
-provider — one of user / system / market movement / provider.
+provider (Docker Hub).
 
 ## Root-cause hypothesis (triage)
 
@@ -67,7 +68,7 @@ Triage-time competing hypotheses; the post-resolution final root cause lives in 
 
 | Hypothesis | Supporting evidence | Disconfirming evidence | Status |
 |---|---|---|---|
-| Docker Hub's per-IP anonymous pull limit, hit through shared runner egress IPs | The error text is Docker Hub's `toomanyrequests`; the same job passed on other runs | None | confirmed |
+| A Docker Hub per-IP throttle on anonymous requests, hit through shared runner egress IPs | The error is Docker Hub's `toomanyrequests`; the workflow sends no Docker Hub credential; the same job passed when #14273 merged on a later queue attempt | The message text names failed login attempts, not the documented anonymous pull quota, so which Docker Hub throttle fired is unconfirmed | confirmed (per-IP, anonymous); throttle type unconfirmed |
 
 ## Resolution
 
@@ -84,15 +85,15 @@ PR #14289's `web-platform-build` (run 49925345844, job 153878567505) succeeded. 
 ## Root Cause(s) — 5-Whys
 
 1. Why did `web-platform-build` fail? The Buildx bootstrap could not pull `moby/buildkit:buildx-stable-1`.
-2. Why could it not pull? Docker Hub refused the anonymous request with `toomanyrequests`.
-3. Why was the request refused? GitHub-hosted runners share egress IPs, so the per-IP anonymous limit is shared with other tenants.
+2. Why could it not pull? Docker Hub refused the anonymous request with `toomanyrequests` ("too many failed login attempts for username or IP address"). The runner sent no credential, so the throttle keyed on the IP.
+3. Why was the request refused? GitHub-hosted runners share egress IPs, so a per-IP Docker Hub throttle counts other tenants' traffic too. Whether it was the anonymous pull quota or the failed-login throttle, both are per-IP and outside our control.
 4. Why was the pull anonymous and on Docker Hub? `docker/setup-buildx-action` defaults to the Docker Hub BuildKit image, and the Dockerfile's `FROM node:` lines resolved to Docker Hub. No secret-free mirror was configured.
-5. Why was none configured? The repository had no guard against anonymous `docker.io` pulls on the build path. Guard 1 and Guard 2 in PR #14289 now enforce the mirror form.
+5. Why was none configured? The repository had no guard against anonymous `docker.io` pulls on the build path. PR #14289 adds two guards: Guard 1 (`plugins/soleur/test/ci-buildx-mirror-pin*.test.sh`) fails any setup-buildx step that does not pin the mirror BuildKit image, and Guard 2 (the #14288 matrix in `apps/web-platform/test/dockerfile-pqc-runtime-floor.test.ts`) fails any external `FROM` in the web-platform Dockerfile that is not a digest-pinned `mirror.gcr.io` reference.
 
 ## Versions of Components
 
 - **Version(s) that triggered the outage:** `jikig-ai/soleur` main before PR #14289 (BuildKit floating on `buildx-stable-1` from Docker Hub)
-- **Version(s) that restored the service:** PR #14289
+- **Version(s) that restored the service:** none needed: the failure was transient and PR #14273 merged on a later queue attempt. PR #14289 removes the cause.
 
 ## Impact details
 

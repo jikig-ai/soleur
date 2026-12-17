@@ -2131,8 +2131,10 @@ we_spawn() { # <writer> <script|-> <gate|-> [NAME=value env...]: a background wr
   local tag="$1" script="$2" gate="$3"; shift 3
   we_w_cfg "$tag"; [[ "$script" != - ]] && WE_S="$script"
   ( if [[ "$gate" != - ]]; then while [[ ! -e "$gate" ]]; do :; done; fi
-    # --default-signal=HUP,INT,TERM: a suite started under nohup or with `&` inherits HUP/INT ignored, and bash
-    # cannot trap a signal that was ignored on entry, so the (v) TERM/HUP rows would read a dead trap.
+    # --default-signal=HUP,INT,TERM: a suite started under nohup inherits HUP ignored (and one started with `&`,
+    # INT), and bash cannot trap a signal ignored on entry, so the (v) HUP rows would see it ignored (TERM is
+    # reset too, defensively). The rows prove the signal is not ignored and cleanup runs; on bash 5.3 the EXIT
+    # trap also runs on an untrapped fatal signal, so they do not pin each writer's own HUP trap line.
     cd "$GITWORK" && exec env --default-signal=HUP,INT,TERM -i PATH="$WED/shim:$MOCK:$SYS_PATH" HOME="$SANDBOX/home" MOCK_DIR="$MOCK" WE_TAG="$tag" WE_LOG="$WED/iv.log" \
       "${WE_E[@]}" "$@" bash "$WE_S" write-env "${WE_A[@]}" ) > "$WED/out.$tag" 2> "$WED/err.$tag" &
   WE_PID=$!

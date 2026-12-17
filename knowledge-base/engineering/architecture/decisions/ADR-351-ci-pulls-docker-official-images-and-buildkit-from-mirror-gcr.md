@@ -12,7 +12,8 @@ related: [ADR-299, ADR-325, ADR-096]
 ## Context
 
 A merge-queue run of the required `web-platform-build` leg failed when the shared GitHub-hosted runner's
-egress IP hit Docker Hub's anonymous rate limit while `docker/setup-buildx-action` pulled
+egress IP hit a Docker Hub per-IP throttle (`toomanyrequests`; the message names failed login attempts,
+though the runner sent no credential) while `docker/setup-buildx-action` pulled
 `moby/buildkit:buildx-stable-1` (#14288). The same anonymous pulls sat in every setup-buildx step and in the
 three `FROM node:24-trixie-slim@sha256:…` lines of `apps/web-platform/Dockerfile`. `web-platform-build` must
 stay secret-free for fork PRs, so a Docker Hub credential is not an option.

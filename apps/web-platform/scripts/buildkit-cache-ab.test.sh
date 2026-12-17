@@ -599,9 +599,11 @@ for sig in INT TERM; do
   mkfifo "$C/started" "$C/block"
   exec 7<>"$C/started"          # read-write open never blocks; the stub's write lands here
   SCEN=long; bk_args; case_env
-  set -m                        # own process group, SIGINT not ignored in the background job
+  set -m                        # own process group (kill -- -$spid)
   # --default-signal=INT,TERM: a suite started with `&` or under nohup inherits SIGINT ignored, and bash
-  # cannot trap a signal that was ignored on entry (set -m alone does not reset it).
+  # cannot trap a signal that was ignored on entry (set -m alone does not reset it). This row proves the
+  # signal is not ignored and cleanup runs once; on bash 5.3 the EXIT trap also runs on an untrapped fatal
+  # signal with rc 128+n, so it does not pin the SUT's own `trap 'exit 130' INT` line.
   env --default-signal=INT,TERM "${CASE_ENV[@]}" bash "$SUT" "${BK_ARGS[@]}" >"$C/out" 2>"$C/err" &
   spid=$!
   set +m
