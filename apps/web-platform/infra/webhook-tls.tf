@@ -21,8 +21,8 @@
 #   2. NO early_renewal_hours on tls_self_signed_cert.webhook_tls. Inside that window Terraform
 #      plans a replace, prevent_destroy blocks it, and per-merge applies fail. Expiry is watched
 #      by soleur-webhook-tls-health.timer (< 90 days -> SOLEUR_WEBHOOK_TLS_REFUSED).
-#   3. prevent_destroy = true on key AND cert: regenerating either changes the pinned CA on web-2
-#      and the served cert on web-1 at once, which must be a coordinated rotation.
+#   3. prevent_destroy = true on key AND cert: regenerating either changes the pinned CA on
+#      connectors and the served cert on web hosts at once, which must be a coordinated rotation.
 #   4. NOTHING IN hcloud_server.web user_data MAY REFERENCE tls_*.webhook_tls OR
 #      doppler_secret.webhook_tls_* directly: fresh web hosts fetch WEBHOOK_TLS_CA from Doppler
 #      soleur/prd at boot (soleur-host-bootstrap.sh) and receive ONLY the revocable read token
@@ -110,7 +110,7 @@ resource "doppler_secret" "webhook_tls_key" {
   visibility = "masked"
 }
 
-# Leaf certificate -> isolated Doppler project (served by stunnel4 on web-1:9443).
+# Leaf certificate -> isolated Doppler project (served by stunnel4 on web hosts :9443).
 resource "doppler_secret" "webhook_tls_cert" {
   project    = doppler_project.webhook_tls.name
   config     = doppler_environment.webhook_tls_prd.slug

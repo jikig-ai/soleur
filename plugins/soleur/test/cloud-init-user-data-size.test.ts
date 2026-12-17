@@ -208,11 +208,13 @@ const HETZNER_CAP = 32_768;
 // comments) must live inline in cloud-init write_files so sshd boots hardened before any post-Docker step.
 // Measured 25,468 B local; CI ~= local + 32 -> ~25,500; 25,700 leaves ~200 B of headroom (matching the
 // #12008/#12167 margin) and stays ~7.0 KB below HETZNER_CAP so a ~1.5 KB re-inlining still trips it.
-// #14081 PR 1 (Epic #13780, ADR-346): +300 B modest re-baseline (25,700 -> 26,000). Adds the irreducibly-inline
+// #14081 PR 1 (Epic #13780, ADR-346): +200 B modest re-baseline (25,700 -> 25,900). Adds the irreducibly-inline
 // 0600 /etc/default/webhook-tls-doppler write (modeled with real-entropy 60-char WEBHOOK_TLS_TOKEN_FIXTURE) +
 // `/usr/local/bin/soleur-webhook-tls-activate || exit 1` call-site (activator body baked in soleur-host-bootstrap.sh,
-// 0 user_data bytes; zero inline comments). Stays >6.7 KB below HETZNER_CAP so a ~1.5 KB re-inlining still trips it.
-const WEB_GZIP_BUDGET = 26_000;
+// 0 user_data bytes; zero inline comments). Measured 25,628 B local (+132 B vs 25,496 B on origin/main);
+// CI ~= local + 32 -> ~25,660 B; 25,900 leaves ~240 B of CI headroom and stays >6.8 KB below HETZNER_CAP so a
+// ~1.5 KB re-inlining still trips it.
+const WEB_GZIP_BUDGET = 25_900;
 const WEB_GZIP_FLOOR = 10_000;
 // git-data base64gzip'd budget (#5927). Measured base64gzip output ~21,929 B; the 28,000 B
 // budget leaves ~6 KB headroom over that — loose enough for Go(terraform)-vs-node(zlib) header/
@@ -468,22 +470,26 @@ function parseVarMap(mapBody: string): Record<string, string> {
 // so the value is 50 base62 characters derived from sha512 — deterministic across runs, random-
 // shaped to gzip. Split across concatenation so no contiguous token-shaped literal sits in source.
 // Phase 0.1 measurement (#8609 plan): see the web budget arm below for the recorded numbers.
-const GITHUB_APP_TOKEN_FIXTURE: string = (() => {
+function makeDopplerTokenFixture(seed: string): string {
   const b62 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
-  const bytes = createHash("sha512").update("soleur-8609-budget-fixture").digest();
+  const bytes = createHash("sha512").update(seed).digest();
   let s = "";
   for (let i = 0; i < 50; i++) s += b62[bytes[i] % 62];
   return "dp." + "st." + "prd." + s;
-})();
+}
+
+const GITHUB_APP_TOKEN_FIXTURE: string = makeDopplerTokenFixture("soleur-8609-budget-fixture");
 
 // Deterministic high-entropy 60-char Doppler service token model for webhook_tls_token (#14081 PR 1, CTO R3).
-const WEBHOOK_TLS_TOKEN_FIXTURE: string = (() => {
-  const b62 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
-  const bytes = createHash("sha512").update("soleur-14081-webhook-tls-budget-fixture").digest();
-  let s = "";
-  for (let i = 0; i < 50; i++) s += b62[bytes[i] % 62];
-  return "dp." + "st." + "prd." + s;
-})();
+const WEBHOOK_TLS_TOKEN_FIXTURE: string = makeDopplerTokenFixture("soleur-14081-webhook-tls-budget-fixture");
+const WEBHOOK_TLS_TOKEN_EXPR = /^doppler_service_token\.webhook_tls_web\.key$/;
+function webhookTlsTokenModel(name: string, expr: string): string | null {
+  if (name !== "webhook_tls_token" && !expr.includes("doppler_service_token.webhook_tls_web")) return null;
+  if (name !== "webhook_tls_token" || !WEBHOOK_TLS_TOKEN_EXPR.test(expr)) {
+    throw new Error(`unmodeled webhook_tls_token expression for ${name}: ${expr}`);
+  }
+  return WEBHOOK_TLS_TOKEN_FIXTURE;
+}
 
 // (#13782 D4) The bastion connector's webhook TLS trust anchor, base64encode(tls_self_signed_cert.webhook_tls.cert_pem):
 // public, but high-entropy (a DER certificate base64'd twice), so an x-run would gzip ~1000:1 and read as headroom.
@@ -588,9 +594,8 @@ function modeledLen(
   }
   const caModel = webhookTlsCaModel(name, expr);
   if (caModel !== null) return caModel.length;
-  if (name === "webhook_tls_token" && expr === "doppler_service_token.webhook_tls_web.key") {
-    return WEBHOOK_TLS_TOKEN_FIXTURE.length;
-  }
+  const tokModel = webhookTlsTokenModel(name, expr);
+  if (tokModel !== null) return tokModel.length;
   // #7095 — CLASS guard, not just an instance. The base64encode(file(...)) shape above has had a
   // fail-loud arm since #5927; base64encode(local....) did not, so a new local fell through to
   // DEFAULT_REF_LEN and was scored at 80 bytes regardless of its real size. Any local-backed
@@ -721,9 +726,8 @@ function modeledValue(
   }
   const caModel = webhookTlsCaModel(name, expr);
   if (caModel !== null) return caModel;
-  if (name === "webhook_tls_token" && expr === "doppler_service_token.webhook_tls_web.key") {
-    return WEBHOOK_TLS_TOKEN_FIXTURE;
-  }
+  const tokModel = webhookTlsTokenModel(name, expr);
+  if (tokModel !== null) return tokModel;
   return "x".repeat(modeledLen(name, expr, tfSrc, lengths));
 }
 
@@ -1192,6 +1196,17 @@ describe("#8609 GITHUB_APP_DOPPLER_TOKEN line (soleur-doppler-token.tmpl)", () =
     expect(directive?.[1]).toBe("github_app_doppler_token");
     expect(localTmplMap("webhook_doppler_token_env")[directive![1]]).toBe("var.github_app_runtime_doppler_token");
     expect(serverTf).toMatch(/^\s*SOLEUR_DOPPLER_TOKEN_B64\s*=\s*base64encode\(local\.webhook_doppler_token_env\)\s*$/m);
+  });
+
+  test("#14081 PR 1: webhook_tls_token model pins high-entropy 60-char fixture and fails closed on expression drift", () => {
+    expect(WEBHOOK_TLS_TOKEN_FIXTURE.length).toBe(60);
+    expect(WEBHOOK_TLS_TOKEN_FIXTURE).not.toBe(GITHUB_APP_TOKEN_FIXTURE);
+    const map = parseVarMap(extractTemplatefileMap(serverTf, "cloud-init.yml"));
+    expect(map.webhook_tls_token).toBe("doppler_service_token.webhook_tls_web.key");
+    expect(webhookTlsTokenModel("webhook_tls_token", map.webhook_tls_token)).toBe(WEBHOOK_TLS_TOKEN_FIXTURE);
+    expect(modeledValue("webhook_tls_token", map.webhook_tls_token, serverTf)).toBe(WEBHOOK_TLS_TOKEN_FIXTURE);
+    expect(() => webhookTlsTokenModel("webhook_tls_token", "var.drifted_token")).toThrow(/unmodeled webhook_tls_token/);
+    expect(() => webhookTlsTokenModel("other_key", "doppler_service_token.webhook_tls_web.key")).toThrow(/unmodeled webhook_tls_token/);
   });
 
   test("F6: the KEYLESS render passes \"\" and is otherwise the delivered render, key for key", () => {

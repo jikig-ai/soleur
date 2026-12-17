@@ -357,10 +357,11 @@ locals {
     "luks-monitor.sh",
     "luks-monitor.service",
     "luks-monitor.timer",
-    # (#13782, ADR-346) Fresh-boot parity for deploy.soleur.ai private-network webhook TLS 1.3
+    # (#13782, #14081, ADR-346) Fresh-boot parity for deploy.soleur.ai private-network webhook TLS 1.3
     # terminator (stunnel4 :9443 -> 127.0.0.1:9000) and its 5-minute health timer. Baked here,
-    # installed by soleur-host-bootstrap.sh (units left disabled on fresh hosts; web-1 activates
-    # via Leg 2 SSH terraform_data.webhook_tls_install). Three-way lockstep with Dockerfile + .dockerignore.
+    # installed by soleur-host-bootstrap.sh, and activated fail-closed on fresh web hosts via
+    # /usr/local/bin/soleur-webhook-tls-activate (running web-1/web-2 receive hot delivery via Leg 2
+    # webhook_tls_install / webhook_tls_install_web2). Three-way lockstep with Dockerfile + .dockerignore.
     "webhook-tls.conf.tmpl",
     "soleur-webhook-tls.sh",
     "soleur-webhook-tls.service",
@@ -3427,6 +3428,8 @@ resource "terraform_data" "egress_gateway" {
 #     credential-free script update preserving existing /etc/default/disk-monitor)
 #   terraform_data.webhook_tls_ca_web2 — /etc/soleur/webhook-tls-ca.pem + live 3-leg
 #     TLS 1.3 probe against web-1:9443 (#13782; public CA only, zero credential material)
+#   terraform_data.webhook_tls_install_web2 — stunnel4 :9443 terminator + health timer
+#     + WEBHOOK_TLS_TOKEN= env file for isolated soleur-webhook-tls/prd (#14081 PR 1)
 #   terraform_data.root_authorized_keys_web2 — managed `# BEGIN/END SOLEUR-CI-SSH-KEYS`
 #     block in /root/.ssh/authorized_keys on web-2 (#10582 G1b PR-C; public keys only)
 # Everything else reaches a running web-2 only via -replace (birth set) or
@@ -3781,7 +3784,7 @@ resource "terraform_data" "webhook_tls_install_web2" {
       "RS_RC=0; systemctl restart soleur-webhook-tls.service || RS_RC=$?",
       "WEB2_IP=\"$(sed -n 's/^[[:space:]]*accept[[:space:]]*=[[:space:]]*\\([^:[:space:]]*\\):9443.*/\\1/p' /etc/soleur/webhook-tls.conf | head -n 1)\"",
       "test -n \"$${WEB2_IP}\"",
-      "READY=0; if [ \"$${RS_RC}\" -eq 0 ]; then for _i in $(seq 1 20); do if systemctl is-active --quiet soleur-webhook-tls.service && ss -ltnH 'sport = :9443' | awk -v want=\"$${WEB2_IP}:9443\" '$4 == want {found=1} END {exit !found}'; then READY=1; break; fi; sleep 0.5; done; fi; FETCH_RC=\"$(cat /run/soleur-webhook-tls/fetch.rc 2>/dev/null || echo missing)\"; if [ \"$${READY}\" -ne 1 ] || [ \"$${FETCH_RC}\" != \"0\" ]; then echo \"WEBHOOK_TLS_INSTALL_NOT_READY rs_rc=$${RS_RC} unit=$(systemctl is-active soleur-webhook-tls.service 2>/dev/null || true) fetch_rc=$${FETCH_RC} bind=$(ss -ltnH 'sport = :9443' 2>/dev/null | awk '{print $4}' | head -n 1)\" >&2; exit 1; fi",
+      "READY=0; if [ \"$${RS_RC}\" -eq 0 ]; then for _i in $(seq 1 20); do if systemctl is-active --quiet soleur-webhook-tls.service && ss -ltnH 'sport = :9443' | awk -v want=\"$${WEB2_IP}:9443\" '$4 == want {found=1} END {exit !found}'; then READY=1; break; fi; sleep 0.5; done; fi; FETCH_RC=\"$(cat /run/soleur-webhook-tls/fetch.rc 2>/dev/null || echo missing)\"; if [ \"$${READY}\" -ne 1 ] || [ \"$${FETCH_RC}\" != \"0\" ]; then echo \"WEBHOOK_TLS_INSTALL_WEB2_NOT_READY rs_rc=$${RS_RC} unit=$(systemctl is-active soleur-webhook-tls.service 2>/dev/null || true) fetch_rc=$${FETCH_RC} bind=$(ss -ltnH 'sport = :9443' 2>/dev/null | awk '{print $4}' | head -n 1)\" >&2; exit 1; fi",
       "systemctl restart soleur-webhook-tls-health.timer",
       "timeout -k 3 15 openssl s_client -connect \"$${WEB2_IP}:9443\" -tls1_3 -CAfile /etc/soleur/webhook-tls-ca.pem -verify_return_error -verify_ip \"$${WEB2_IP}\" </dev/null >/dev/null",
       "soleur-webhook-tls",

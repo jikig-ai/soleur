@@ -141,11 +141,13 @@ install -D -m 0644 -o root -g root "$SEED/cosign-trusted-root.json" /etc/soleur/
 # the host's validated non-loopback private IP; activated fail-closed in cloud-init.yml after
 # webhook_bound and 99-soleur-nonlocal-bind.conf via /usr/local/bin/soleur-webhook-tls-activate.
 FAILED_FILE=webhook-tls.conf
+[ ! -L /etc/soleur ]
 install -d -o root -g root -m 0755 /etc/soleur
 case "${SOLEUR_PRIVATE_IP:-}" in
   ""|127.*|0.0.0.0|*[!0-9.]*) exit 1 ;;
 esac
 printf '%s\n' "${SOLEUR_PRIVATE_IP}" | grep -qxE '[0-9]{1,3}(\.[0-9]{1,3}){3}'
+[ ! -L /etc/soleur/webhook-tls.conf ]
 sed "s|\${bind_ip}|${SOLEUR_PRIVATE_IP}|g" "$SEED/webhook-tls.conf.tmpl" > /etc/soleur/webhook-tls.conf
 chown root:root /etc/soleur/webhook-tls.conf
 chmod 0644 /etc/soleur/webhook-tls.conf
@@ -828,6 +830,7 @@ chmod 0755 /usr/local/bin/soleur-github-app-key-check
 # (#14081, ADR-346) Fresh-host fail-closed terminator activator (0 user_data bytes; authored
 # before STAGE=cloudflared_pq to stay outside PQ-2's awk slice). Uses `set -u` ONLY so
 # webhook-tls.test.sh wca_stage.py / mbse stay invariant on top-level `set -e`.
+STAGE=webhook_tls_activate_helper; FAILED_FILE=soleur-webhook-tls-activate
 cat > /usr/local/bin/soleur-webhook-tls-activate <<'WTLSACTEOF'
 #!/bin/sh
 # usage: soleur-webhook-tls-activate (invoked from cloud-init.yml after webhook_bound + nonlocal-bind)
@@ -840,16 +843,22 @@ RUN_DIR="${SOLEUR_WTLS_RUN_DIR:-/run/soleur-webhook-tls}"
 DDIR="${SOLEUR_STAGE_DETAIL_DIR:-/run/soleur-stage-detail.d}"
 BIND_IP=""
 
+_read_fetch_rc() {
+  if [ -f "$RUN_DIR/fetch.rc" ] && [ ! -L "$RUN_DIR/fetch.rc" ]; then
+    cat "$RUN_DIR/fetch.rc" 2>/dev/null
+  fi
+}
+
 _fail() {
   _reason="$1"
   _unit=$(systemctl is-active soleur-webhook-tls.service 2>/dev/null)
   [ -n "$_unit" ] || _unit="unknown"
-  _frc=$(cat "$RUN_DIR/fetch.rc" 2>/dev/null)
+  _frc=$(_read_fetch_rc)
   [ -n "$_frc" ] || _frc="missing"
   _bind=$(ss -ltnH 'sport = :9443' 2>/dev/null | awk '{print $4}' | head -n 1)
   [ -n "$_bind" ] || _bind="none"
   _summary=$(printf 'reason=%s unit=%s fetch_rc=%s bind=%s' "$_reason" "$_unit" "$_frc" "$_bind" \
-    | sed -E 's/dp\.(st|pt|sa|ct|scim|audit)\.[A-Za-z0-9._-]{10,}/[REDACTED]/g; s/PRIVATE KEY/[REDACTED]/g')
+    | LC_ALL=C sed -E 's/dp\.(st|pt|sa|ct|scim|audit)\.[A-Za-z0-9._-]{10,}/[REDACTED]/g; s/PRIVATE KEY/[REDACTED]/g')
   if [ ! -L "$DDIR" ]; then
     [ -d "$DDIR" ] || mkdir -m 700 "$DDIR" 2>/dev/null || true
     if [ -d "$DDIR" ] && [ ! -L "$DDIR/webhook_tls_ready" ]; then
@@ -865,7 +874,7 @@ if [ ! -x "$STUNNEL_BIN" ]; then
 fi
 for _req in "$ENV_FILE" "$CONF_FILE" "$CA_FILE"; do
   if [ ! -f "$_req" ] || [ ! -r "$_req" ] || [ -L "$_req" ]; then
-    _fail "prereq_file_invalid"
+    _fail "prereq_file_invalid:$(basename "$_req")"
   fi
 done
 BIND_IP=$(sed -n 's/^[[:space:]]*accept[[:space:]]*=[[:space:]]*\([^:[:space:]]*\):9443.*/\1/p' "$CONF_FILE" 2>/dev/null | head -n 1)
@@ -885,18 +894,19 @@ _try=0
 while [ "$_try" -lt 3 ]; do
   _try=$((_try + 1))
   if systemctl restart soleur-webhook-tls.service >/dev/null 2>&1; then
-    _p=0
-    while [ "$_p" -lt 20 ]; do
-      _p=$((_p + 1))
-      _frc=$(cat "$RUN_DIR/fetch.rc" 2>/dev/null)
-      if [ "$_frc" = "0" ] \
-         && systemctl is-active --quiet soleur-webhook-tls.service 2>/dev/null \
-         && ss -ltnH 'sport = :9443' 2>/dev/null | awk -v want="${BIND_IP}:9443" '$4 == want {found=1} END {exit !found}'; then
-        READY=1
-        break
-      fi
-      sleep 0.5
-    done
+    _frc=$(_read_fetch_rc)
+    if [ "$_frc" = "0" ]; then
+      _p=0
+      while [ "$_p" -lt 20 ]; do
+        _p=$((_p + 1))
+        if systemctl is-active --quiet soleur-webhook-tls.service 2>/dev/null \
+           && ss -ltnH 'sport = :9443' 2>/dev/null | awk -v want="${BIND_IP}:9443" '$4 == want {found=1} END {exit !found}'; then
+          READY=1
+          break
+        fi
+        sleep 0.5
+      done
+    fi
   fi
   if [ "$READY" -eq 1 ]; then
     break
@@ -916,17 +926,20 @@ if [ -z "$IP_BIN" ]; then
 fi
 IP_RC=0
 IP_OUT=$("$IP_BIN" -4 -o addr show 2>/dev/null) || IP_RC=$?
-if [ "$IP_RC" -eq 0 ] && ! printf '%s\n' "$IP_OUT" | grep -qF "inet ${BIND_IP}/"; then
+if [ "$IP_RC" -eq 0 ] && [ -n "$IP_OUT" ] && ! printf '%s\n' "$IP_OUT" | grep -qF "inet ${BIND_IP}/"; then
   soleur-boot-emit webhook_tls_nic_deferred warning
 else
   if ! timeout -k 3 10 openssl s_client -connect "${BIND_IP}:9443" -tls1_3 \
        -CAfile "$CA_FILE" -verify_return_error -verify_ip "$BIND_IP" </dev/null >/dev/null 2>&1; then
     _fail "tls13_handshake_failed"
   fi
+  if timeout -k 3 10 openssl s_client -connect "${BIND_IP}:9443" -tls1_2 </dev/null >/dev/null 2>&1; then
+    _fail "tls12_accepted"
+  fi
+  soleur-webhook-tls >/dev/null 2>&1 || true
 fi
 
 systemctl restart soleur-webhook-tls-health.timer >/dev/null 2>&1 || true
-soleur-webhook-tls >/dev/null 2>&1 || true
 soleur-boot-emit webhook_tls_ready info
 exit 0
 WTLSACTEOF
