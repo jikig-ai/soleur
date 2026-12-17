@@ -1046,6 +1046,8 @@ After the marker, control returns to one-shot step 5 / work Phase 4 in the SAME 
      --agents-missing <comma-separated names, omit if none>
    ```
 
+   `--summary` becomes a commit message: on a public repo never name a private advisory or an unfixed defect there ([learning](../../../../knowledge-base/project/learnings/2026-12-17-a-degraded-identity-read-must-not-read-as-no-identity.md)).
+
    **A non-zero exit means the review is NOT attested** — including `No such file or directory` on an unresolved
    plugin root. Report that the trailer was not emitted; never report success (ADR-179 A18).
 

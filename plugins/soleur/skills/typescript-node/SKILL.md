@@ -326,7 +326,8 @@ items. They also work as a self-check before commit.
 
 1. No new `any`, unexplained `as`/`!`, `@ts-ignore`, or unscoped lint suppression.
 2. Every promise is awaited, returned or handled; no `async` callback where `void` is expected.
-3. External input is parsed at the boundary; `catch` values are narrowed before use.
+3. External input is parsed at the boundary; `catch` values are narrowed before use. A refactor of
+   `if (!x) x = y` to `x ?? y` keeps `""`/`0` and drops the fallback: keep `||` or parse first.
 4. Discriminated unions end in an exhaustive `never` check; no new `enum`/`namespace` in code Node
    runs directly.
 5. Named exports, `import type` for types, `node:` built-ins, extensions on relative imports under
