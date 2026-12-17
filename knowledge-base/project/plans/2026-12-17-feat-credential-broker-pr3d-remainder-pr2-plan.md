@@ -183,7 +183,7 @@ GitHub issue (task 0.3). It is not fixed here.
 `FORK_NAME=mu1-fixture-fork`, `FORK_FILE=fr-s2/fork-only.txt`, `FIXTURE_AUTHOR_NAME="Jikigai FR-S2 fixture"`,
 `FIXTURE_AUTHOR_EMAIL=noreply@soleur.ai`, the synthetic file body (fixed text, no personal data), env name
 `fr-s2-probe`, secret names `FR_S2_GITHUB_APP_ID`, `FR_S2_MU1_FIXTURE_INSTALLATION_ID`, `FR_S2_GITHUB_APP_PRIVATE_KEY`.
-All public-pair specifics (parent, fork name, expected visibility, file path) live in ONE constants block at the top, mirrored by the probe's constants block, so a later private pair edits only those blocks (CTO review D2). There is no private mode now.
+All public-pair specifics (parent, fork name, expected visibility, file path) live in ONE constants block at the top, mirrored by the probe's constants block, so a later private pair starts from those blocks (CTO review D2). There is no private mode now. Amended by CTO 2026-12-18 (review ARCH-1): the constants blocks are not the whole reuse edit. Four mechanisms are bound to the public pair's visibility and the private-pair PR parameterises them: `meta_get` reads the fork with the job token, the parent mirror clone is anonymous, `control i` expects anonymous fork reads to succeed, and the final line prints the literal `scope=public_pair discharged=false`. The private-read credential for those reads is an open question for that PR (ADR-325 note).
 
 Subcommands:
 
@@ -269,7 +269,7 @@ environment secrets. Stages (each prints only fixed vocabulary):
    | deny | deny | `not_readable` |
    | any inconclusive leg or control | | `inconclusive` |
 
-   Each shape prints `FR_S2 shape=<shape> verdict=<…> wiring=<ok|unproven>`. A REST or tarball shape whose token leg reports `wiring=unproven` is `inconclusive`. The run verdict reduces the shape verdicts by precedence `token_delta` > `inconclusive` > `not_readable` > `no_token_delta`.
+   Each shape prints `FR_S2 shape=<shape> verdict=<…> wiring=<ok|unproven>`. A REST or tarball shape whose token leg reports `wiring=unproven` is `inconclusive`. The run verdict reduces the shape verdicts by precedence `token_delta` > `inconclusive` > `no_token_delta` > `not_readable` (CTO 2026-12-18, review UI-3: `no_token_delta` means a fork-only object was served through the parent, so a mixed run must not report the least-exposure word).
 
    Final line: `FR_S2 verdict=<no_token_delta|token_delta|not_readable|inconclusive> scope=public_pair discharged=false`. The vocabulary has no pass or safe value.
 
@@ -804,7 +804,7 @@ copywriter C4 only for PR-3e).
   Non-success outcomes follow the Phase 6 branches. After the operator's environment approval and run completion, it posts ONE #13946 comment containing only the `FR_S2 …` outcome lines, the run id, the date and the sentence "public pair: harness validation; FR-S2 not discharged; private pair outstanding".
 - [ ] **AC-15 Revoke observed.** The run log shows `FR_S2 revoke=ok`. A `revoke=failed` run still gets its measurement posted with the non-secret `expires_at` (at most 1 h), and an issue is filed for the revoke failure.
 - [ ] **AC-16 Live routing.** The live `cron-monitor-failure` alert binds the egress-injector watch detector (Sentry API read or `scripts/sentry-alert-live-fidelity.sh`).
-- [ ] **AC-17 #13946 checklist.** #13946 carries the blocking "FR-S2 private pair (needs CLO L9b, OP-SCOPE-PRIVATE)" line. That line names the reuse edits: the constants blocks in both scripts, `visibility=private`, and re-pinning Guard 1's binder. It also carries the end-of-life line: "when item 4 closes (both pairs): `scripts/fr-s2-fixture-bootstrap.sh retire`, then one PR deleting `fr-s2-probe.yml`, both scripts and `fr-s2-probe.test.sh`, restoring TR4 to zero binders and dropping their census and shard rows; keep the fork". The Encryption Posture `expires_on: 2027-03-17` is a dated #13946 checklist line too.
+- [ ] **AC-17 #13946 checklist.** #13946 carries the blocking "FR-S2 private pair (needs CLO L9b, OP-SCOPE-PRIVATE)" line. That line names the reuse edits: the constants blocks in both scripts, `visibility=private`, re-pinning Guard 1's binder, the four visibility-bound mechanisms (review ARCH-1), and a private-read credential (ADR-325 note). It also carries the end-of-life line: "when item 4 closes (both pairs): `scripts/fr-s2-fixture-bootstrap.sh retire`, then one PR deleting `fr-s2-probe.yml`, both scripts and `fr-s2-probe.test.sh`, restoring TR4 to zero binders and dropping their census and shard rows; keep the fork". The Encryption Posture `expires_on: 2027-03-17` is a dated #13946 checklist line too.
 - [ ] **AC-18 Alert content (CLO-Q4.12).** The routing change adds no custom message, tag or field to `sentry_alert.cron_monitor_failure`. Its email carries only Sentry's monitor name and status, and goes to the existing operator-only `issue_owners -> ActiveMembers` target. The diff of `cron-monitor-alerts.tf` is exactly the moved label, the removed unrouted entry and its comment.
 
 ## Test Scenarios
@@ -818,7 +818,7 @@ copywriter C4 only for PR-3e).
 - Given token and anon both return 200 on all shapes, then `verdict=no_token_delta scope=public_pair discharged=false`, exit 0 (unit).
 - Given control (ii) `parent_reachable` with the token fails (token not wired), then that shape is `inconclusive`, never `not_readable` (unit).
 - Given the token leg returns `x-ratelimit-limit: 60` (token silently dropped) while every read succeeds, then that shape is `wiring=unproven` → `inconclusive`, never `no_token_delta` (unit).
-- Given shape verdicts {no_token_delta, not_readable, token_delta, inconclusive}, then the run verdict follows the precedence `token_delta` > `inconclusive` > `not_readable` > `no_token_delta` (unit, table-driven).
+- Given shape verdicts {no_token_delta, not_readable, token_delta, inconclusive}, then the run verdict follows the precedence `token_delta` > `inconclusive` > `no_token_delta` > `not_readable` (unit, table-driven).
 - Given a real local `file://` parent with `uploadpack.allowAnySHA1InWant` and an unreachable commit, the fork-only proof (full mirror + `rev-list --all`) reports it absent. This is a real-git test, not a stub (integration, local). Its promisor-fetch half was cut by CTO D4 and replaced by static pins against `--filter` and `cat-file -e`.
 - Given a REST 200 whose body `.sha` differs from the requested SHA, then the read is not counted as success (unit).
 - Given a parent deny on the first try and success on the second, then the recorded result is success (retry), and the scenario log shows at most 3 attempts (unit).
