@@ -2,14 +2,16 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, sym
 import { tmpdir } from "os";
 import { join } from "path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { withProductionEnv } from "./helpers/opencode-test-env";
 import {
   buildOpencodeEnvironment,
   buildOpencodeRunArgs,
-  createOpencodeLauncher,
+  createOpencodeLauncherForTest,
+  createOpencodeRuntimeLauncher,
   createOpencodeTenantRoots,
   eraseOpencodeTenantRoots,
   opencodeTenantSegment,
-  resolveOpencodeBinary,
+  resolveOpencodeBinaryForTest,
 } from "@/server/opencode-launcher";
 import { OPENCODE_BINARY_PATH, type OpencodeRoute } from "@/server/opencode-route-config";
 
@@ -147,20 +149,20 @@ describe("opencode launcher environment minimality", () => {
 describe("opencode binary resolution", () => {
   it("#14182 pin-only: ONLY the Dockerfile-pinned path (or an explicit injected test path) resolves; typed failure otherwise", () => {
     const exists = (p: string) => p === OPENCODE_BINARY_PATH;
-    expect(resolveOpencodeBinary({ exists })).toBe(OPENCODE_BINARY_PATH);
+    expect(resolveOpencodeBinaryForTest({ exists })).toBe(OPENCODE_BINARY_PATH);
     // The old fallbacks are gone: /usr/bin/opencode and env overrides never resolve.
-    expect(() => resolveOpencodeBinary({ exists: (p) => p === "/usr/bin/opencode" })).toThrowError(
+    expect(() => resolveOpencodeBinaryForTest({ exists: (p) => p === "/usr/bin/opencode" })).toThrowError(
       expect.objectContaining({ code: "opencode_binary_unavailable" }),
     );
-    expect(() => resolveOpencodeBinary({ exists: () => false })).toThrowError(
+    expect(() => resolveOpencodeBinaryForTest({ exists: () => false })).toThrowError(
       expect.objectContaining({ code: "opencode_binary_unavailable" }),
     );
-    const err = (() => { try { resolveOpencodeBinary({ exists: () => false }); } catch (e) { return e as Error & { resolvedCandidates?: string[] }; } })();
+    const err = (() => { try { resolveOpencodeBinaryForTest({ exists: () => false }); } catch (e) { return e as Error & { resolvedCandidates?: string[] }; } })();
     expect(err?.resolvedCandidates).toEqual([OPENCODE_BINARY_PATH]);
     // Explicit injected path (tests) is the only override seam.
-    expect(resolveOpencodeBinary({ binaryPath: "/fake/bin/opencode", exists: (p) => p === "/fake/bin/opencode" }))
+    expect(resolveOpencodeBinaryForTest({ binaryPath: "/fake/bin/opencode", exists: (p) => p === "/fake/bin/opencode" }))
       .toBe("/fake/bin/opencode");
-    expect(() => resolveOpencodeBinary({ binaryPath: "/fake/bin/opencode", exists: () => false })).toThrowError(
+    expect(() => resolveOpencodeBinaryForTest({ binaryPath: "/fake/bin/opencode", exists: () => false })).toThrowError(
       expect.objectContaining({ code: "opencode_binary_unavailable" }),
     );
   });
@@ -179,7 +181,7 @@ describe("opencode launcher spawn contract (codex launcher mirror)", () => {
       once: vi.fn(), on: vi.fn(),
     };
     const spawn = vi.fn((_command: string, _args: readonly string[], _opts: unknown) => child);
-    const launcher = createOpencodeLauncher({
+    const launcher = createOpencodeLauncherForTest({
       command: OPENCODE_BINARY_PATH, spawn,
       cwd: "/srv/soleur",
       environment: () => ({ OPENAI_API_KEY: "decoy-synthetic-key" }),
@@ -207,7 +209,7 @@ describe("opencode launcher spawn contract (codex launcher mirror)", () => {
       kill: vi.fn(() => true),
       once: vi.fn(), on: vi.fn(),
     };
-    const launcher = createOpencodeLauncher({
+    const launcher = createOpencodeLauncherForTest({
       command: OPENCODE_BINARY_PATH, spawn: () => child,
       cwd: "/srv/soleur", environment: () => ({}), buildArgs: () => [],
     });
@@ -221,7 +223,7 @@ describe("opencode launcher spawn contract (codex launcher mirror)", () => {
 
   it("spawn failures surface as a typed discriminated result — never an Error cast to a code (#14179)", async () => {
     const boom = new Error("ENOENT pinned binary");
-    const launcher = createOpencodeLauncher({
+    const launcher = createOpencodeLauncherForTest({
       command: OPENCODE_BINARY_PATH,
       spawn: () => { throw boom; },
       cwd: "/srv/soleur",
@@ -247,7 +249,7 @@ describe("opencode launcher spawn contract (codex launcher mirror)", () => {
       kill: vi.fn(() => true),
       once: vi.fn(), on: vi.fn(),
     };
-    const launcher = createOpencodeLauncher({
+    const launcher = createOpencodeLauncherForTest({
       command: OPENCODE_BINARY_PATH, spawn: () => child,
       cwd: "/srv/soleur", environment: () => ({}), buildArgs: () => [],
     });
@@ -270,7 +272,7 @@ describe("opencode launcher spawn contract (codex launcher mirror)", () => {
       kill: vi.fn(() => true),
       once: vi.fn(), on: vi.fn(),
     };
-    const launcher = createOpencodeLauncher({
+    const launcher = createOpencodeLauncherForTest({
       command: OPENCODE_BINARY_PATH, spawn: () => child,
       cwd: "/srv/soleur", environment: () => ({}), buildArgs: () => [],
     });
@@ -284,7 +286,7 @@ describe("opencode launcher spawn contract (codex launcher mirror)", () => {
 
   it("endpoint assertion runs before spawn when supplied (#14177)", async () => {
     const spawn = vi.fn(() => { throw new Error("must not spawn"); });
-    const launcher = createOpencodeLauncher({
+    const launcher = createOpencodeLauncherForTest({
       command: OPENCODE_BINARY_PATH, spawn,
       cwd: "/srv/soleur", environment: () => ({}), buildArgs: () => [],
       endpoint: { url: "http://127.0.0.1:4010/v1", allowedHosts: ["api.openai.com"] },
@@ -293,5 +295,25 @@ describe("opencode launcher spawn contract (codex launcher mirror)", () => {
     expect(spawn).not.toHaveBeenCalled();
     const outcome = await proc.whenExit();
     expect(outcome.kind).toBe("spawn_error");
+  });
+});
+
+describe("opencode production launcher entry (#14225 PATH-13)", () => {
+  it("refuses a forged/unbranded verdict typed before any binary resolution or spawn", () => {
+    expect(() => createOpencodeRuntimeLauncher({
+      verdict: { ok: true, route: route() } as never,
+      cwd: "/srv/soleur",
+      environment: () => ({}),
+      buildArgs: () => [],
+    })).toThrowError(expect.objectContaining({ code: "opencode_route_verdict_invalid" }));
+  });
+
+  it("ForTest launcher/binary helpers refuse outside a test environment", () => {
+    expect(() => withProductionEnv(() => resolveOpencodeBinaryForTest({ exists: () => true })))
+      .toThrowError(expect.objectContaining({ code: "opencode_test_seam_forbidden" }));
+    expect(() => withProductionEnv(() => createOpencodeLauncherForTest({
+      command: OPENCODE_BINARY_PATH, spawn: () => { throw new Error("must not spawn"); },
+      cwd: "/srv/soleur", environment: () => ({}), buildArgs: () => [],
+    }))).toThrowError(expect.objectContaining({ code: "opencode_test_seam_forbidden" }));
   });
 });

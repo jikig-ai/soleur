@@ -234,7 +234,8 @@ function splitStages(dockerfile: string): Stage[] {
   return stages;
 }
 
-const NODE_DIGEST_FROM = /^node:[^@\s]+@sha256:[0-9a-f]{64}$/;
+// The node base comes from mirror.gcr.io, never bare Docker Hub (#14288). Rotation: knowledge-base/engineering/operations/runbooks/build-image-pin-rotation.md
+const NODE_DIGEST_FROM = /^mirror\.gcr\.io\/library\/node:[^@\s]+@sha256:[0-9a-f]{64}$/;
 // Each `cli-tools` line must be EXACTLY one of these: an extra package, `|| true`, an `ENV NPM_CONFIG_*`,
 // a `COPY` or a backslash continuation would resolve (or change resolution) in a stage the PR-time
 // build runs but nothing else inspects. claude-code keeps lifecycle scripts (its postinstall places the
@@ -309,7 +310,9 @@ function checkImageStructure(dockerfile: string, ci: string): string[] {
   // `cli-tools` is built from the pinned base image, NOT from `builder`: the builder declares the
   // SENTRY_AUTH_TOKEN build ARGs, which a stage inheriting from it would carry.
   if (!NODE_DIGEST_FROM.test(cliTools.from)) {
-    violations.push(`Dockerfile: \`cli-tools\` must be FROM the pinned node base digest (never builder), found FROM ${cliTools.from}`);
+    violations.push(
+      `Dockerfile: \`cli-tools\` must be FROM the pinned node base digest (never builder), found FROM ${cliTools.from}. Expected: mirror.gcr.io/library/node:<tag>@sha256:<64hex>. Fix: make it a FROM of the mirror-pinned node base (the mirror.gcr.io/library/ prefix, a tag, and an @sha256 digest), the same reference as \`deps\`; do not loosen this test. Rotation: knowledge-base/engineering/operations/runbooks/build-image-pin-rotation.md`,
+    );
   } else if (cliTools.from !== stages[0].from) {
     // runner inherits its node runtime from cli-tools, so a base bumped only in `deps` would ship unnoticed.
     violations.push(`Dockerfile: \`cli-tools\` must use the same pinned base as \`deps\`, found FROM ${cliTools.from} versus ${stages[0].from}`);
@@ -632,7 +635,8 @@ describe("release image structure: the cli-tools stage stands in for the runner'
   });
 });
 
-const DIGEST = `node:22-slim@sha256:${"a".repeat(64)}`;
+const DIGEST = `mirror.gcr.io/library/node:22-slim@sha256:${"a".repeat(64)}`;
+const BARE = `node:22-slim@sha256:${"a".repeat(64)}`;
 
 describe("checkLikec4Pins self-test (string-fed mutations)", () => {
   const NOW = new Date("2026-10-05T00:00:00Z");
@@ -961,6 +965,12 @@ describe("checkImageStructure self-test (string-fed mutations)", () => {
     expect(run(dockerfile({ tail: `FROM ${DIGEST} AS extra` }))).toMatch(/expected stages/);
   });
 
+  it("image row 3b: every stage on the bare Docker Hub node base is refused (#14288)", () => {
+    const bare = dockerfile().split(DIGEST).join(BARE);
+    expect(bare).not.toBe(dockerfile());
+    expect(run(bare)).toMatch(/`cli-tools` must be FROM the pinned node base digest/);
+  });
+
   it("image row 3: cli-tools FROM builder (inheriting its build ARGs) is refused", () => {
     expect(run(dockerfile({ cliFrom: "builder" }))).toMatch(/`cli-tools` must be FROM the pinned node base digest/);
   });
@@ -1020,7 +1030,7 @@ describe("checkImageStructure self-test (string-fed mutations)", () => {
 
   it("image row 7: COPY --from anything but the builder stage, a different base digest, and a parser directive are refused", () => {
     expect(run(dockerfile({ runnerBody: "COPY --from=ghcr.io/x/tools:latest /usr/local/lib/node_modules /n" }))).toMatch(/COPY --from only the builder stage/);
-    expect(run(dockerfile({ cliFrom: `node:22-slim@sha256:${"b".repeat(64)}` }))).toMatch(/same pinned base as `deps`/);
+    expect(run(dockerfile({ cliFrom: `mirror.gcr.io/library/node:22-slim@sha256:${"b".repeat(64)}` }))).toMatch(/same pinned base as `deps`/);
     expect(run(`# syntax=docker/dockerfile:1\n${dockerfile()}`)).toMatch(/parser directive/);
   });
 

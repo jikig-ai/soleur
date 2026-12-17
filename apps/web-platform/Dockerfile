@@ -1,6 +1,8 @@
 # Stage 1: Install all dependencies (cached when package files unchanged)
-# node:24-trixie-slim @ Node 24.23.0 LTS (OpenSSL 3.5.9, Debian 13 Trixie OpenSSH_10.0p2, #13769); digest rotation tracked in #7288
-FROM node:24-trixie-slim@sha256:83079001d4ca6bf276035aa1c7b819b9542fc87a858a4fdc52ccc014bbf92143 AS deps
+# node:24-trixie-slim @ Node 24.23.0 LTS (OpenSSL 3.5.9, Debian 13 Trixie OpenSSH_10.0p2, #13769). Pulled from mirror.gcr.io,
+# never bare Docker Hub; the digest decides the image, the tag is informational. To rotate (6 follower sites, all test-checked):
+# knowledge-base/engineering/operations/runbooks/build-image-pin-rotation.md
+FROM mirror.gcr.io/library/node:24-trixie-slim@sha256:83079001d4ca6bf276035aa1c7b819b9542fc87a858a4fdc52ccc014bbf92143 AS deps
 WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci
@@ -65,7 +67,7 @@ RUN node scripts/build-egress-bundles.mjs
 # Alpine userland (CLO L2). Image structure: test/c4-likec4-version-pin.test.ts.
 FROM scratch AS egress-injector
 
-FROM node:24-trixie-slim@sha256:83079001d4ca6bf276035aa1c7b819b9542fc87a858a4fdc52ccc014bbf92143 AS egress-injector-verified
+FROM mirror.gcr.io/library/node:24-trixie-slim@sha256:83079001d4ca6bf276035aa1c7b819b9542fc87a858a4fdc52ccc014bbf92143 AS egress-injector-verified
 COPY --from=egress-injector /iron-proxy /out/egress-injector
 RUN echo "ffc438b55c104b896a918dca74fb8b016d0b5e84bf12349586d50e07ea5c9b1f  /out/egress-injector" | sha256sum -c - && chmod 0755 /out/egress-injector
 
@@ -76,7 +78,7 @@ RUN echo "ffc438b55c104b896a918dca74fb8b016d0b5e84bf12349586d50e07ea5c9b1f  /out
 # that also needs apt, the rolling cli.github.com repo and the Playwright CDN. `runner` is
 # FROM this stage, so the move alone changes no layer; editing an install line re-keys that layer and
 # everything after it once. Tested for structure in test/c4-likec4-version-pin.test.ts.
-FROM node:24-trixie-slim@sha256:83079001d4ca6bf276035aa1c7b819b9542fc87a858a4fdc52ccc014bbf92143 AS cli-tools
+FROM mirror.gcr.io/library/node:24-trixie-slim@sha256:83079001d4ca6bf276035aa1c7b819b9542fc87a858a4fdc52ccc014bbf92143 AS cli-tools
 
 # Install Claude Code CLI (needed by Agent SDK)
 # KEEP IN SYNC with the `@anthropic-ai/claude-code` pin in package.json: the

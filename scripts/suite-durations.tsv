@@ -85,6 +85,7 @@ apps/keyward/infra/main-guard3	5565	measured
 apps/web-platform/infra/inngest-luks-sole-copy	24697	measured
 apps/web-platform/scripts/anthropic-key-distinctness.test.sh	449	measured
 apps/web-platform/scripts/assert-byok-rules-exist.test.sh	278	measured
+apps/web-platform/scripts/buildkit-cache-ab.test.sh	1740	floor
 apps/web-platform/scripts/dev-ledger-parity.test.sh	41830	measured
 apps/web-platform/scripts/home-census-trigger.test.sh	12879	measured
 apps/web-platform/scripts/lib/in-image-copy-src.test.sh	198	measured
@@ -216,6 +217,8 @@ plugins/soleur/test/cf-token-scope.test.sh	38160	measured
 plugins/soleur/test/changed-path-readers.test.sh	20478	measured
 plugins/soleur/test/check-deps-adapter-drift.test.sh	25812	measured
 plugins/soleur/test/check-red-on-main.test.sh	1464	measured
+plugins/soleur/test/ci-buildx-mirror-pin-live.test.sh	1740	floor
+plugins/soleur/test/ci-buildx-mirror-pin.test.sh	1740	floor
 plugins/soleur/test/ci-classify-step-exec.test.sh	11180	measured
 plugins/soleur/test/ci-concurrency-key.test.sh	1620	measured
 plugins/soleur/test/ci-e2e-skip-anchors.test.sh	330	measured
@@ -360,6 +363,7 @@ plugins/soleur/test/roadmap-reconcile.test.sh	6846	measured
 plugins/soleur/test/rtk-grammar-parity.test.sh	70	measured
 plugins/soleur/test/schedule-skill-once.test.sh	85	measured
 plugins/soleur/test/schedule-task-design.test.sh	96	measured
+plugins/soleur/test/scheduled-egress-injector-watch.test.sh	1740	floor
 plugins/soleur/test/scheduled-keyward-host-watch.test.sh	1746	floor
 plugins/soleur/test/scheduled-realtime-probe-guard.test.sh	424	measured
 plugins/soleur/test/scripts-shard-manifest.test.sh	739	measured

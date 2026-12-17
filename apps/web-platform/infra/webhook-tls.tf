@@ -3,14 +3,16 @@
 # The Cloudflare Tunnel connector (web-2, 10.0.1.11; and optional bastion, 10.0.1.70) proxies
 # deploy.soleur.ai to web-1's stunnel :9443, which proxies to webhook on loopback :9000 (ADR-346).
 #
-# Per CTO Rulings T1-T3 (2026-12-12) and ADR-346 (accepted):
+# Per CTO Rulings T1-T3 (2026-12-12), R1-R9 (2026-12-17), and ADR-346 (accepted):
 #   - A dedicated stunnel4 TLS 1.3 terminator (soleur-webhook-tls.service) listens on
-#     <web-1 private_ip>:9443 and forwards to 127.0.0.1:9000 (webhook.service stays untouched).
-#   - This file owns the ECDSA P-256 leaf-as-trust-anchor keypair and its isolated Doppler project
-#     (soleur-webhook-tls/prd) so the Next.js container (soleur/prd, UID 1001) and web-2 never
-#     receive WEBHOOK_TLS_KEY.
-#   - PR 1 staged these resources and proved web-2 -> web-1:9443 live; PR 2 moved tunnel.tf's
-#     deploy. route to https://<web-1 private_ip>:9443 + ca_pool (ADR-346 "PR 2 Cutover").
+#     <private_ip>:9443 on every web host (web-1, web-2, and fresh cattle web hosts) and
+#     forwards to 127.0.0.1:9000.
+#   - This file owns the shared multi-IP-SAN ECDSA P-256 leaf-as-trust-anchor keypair and its
+#     isolated Doppler project (soleur-webhook-tls/prd). Superseded 2026-12-17 (#14081 PR 1):
+#     all web hosts share terminator key custody via revocable read-only doppler_service_token.webhook_tls_web,
+#     while the Next.js container (soleur/prd, UID 1001) and bastion never receive WEBHOOK_TLS_KEY.
+#   - #13782 PR 1/PR 2 cut tunnel.tf's deploy. route over to https://<web-1 private_ip>:9443 + ca_pool;
+#     #14081 PR 1 stages web-2:9443, cross-host verification, and fresh-host activation ahead of PR 2a/2b.
 #
 # FOUR INVARIANTS (mirroring inngest-tls.tf / ADR-294):
 #   1. Isolated doppler_project.webhook_tls + doppler_environment.webhook_tls_prd both carry
@@ -19,11 +21,13 @@
 #   2. NO early_renewal_hours on tls_self_signed_cert.webhook_tls. Inside that window Terraform
 #      plans a replace, prevent_destroy blocks it, and per-merge applies fail. Expiry is watched
 #      by soleur-webhook-tls-health.timer (< 90 days -> SOLEUR_WEBHOOK_TLS_REFUSED).
-#   3. prevent_destroy = true on key AND cert: regenerating either changes the pinned CA on web-2
-#      and the served cert on web-1 at once, which must be a coordinated rotation.
+#   3. prevent_destroy = true on key AND cert: regenerating either changes the pinned CA on
+#      connectors and the served cert on web hosts at once, which must be a coordinated rotation.
 #   4. NOTHING IN hcloud_server.web user_data MAY REFERENCE tls_*.webhook_tls OR
 #      doppler_secret.webhook_tls_* directly: fresh web hosts fetch WEBHOOK_TLS_CA from Doppler
-#      soleur/prd at boot (soleur-host-bootstrap.sh).
+#      soleur/prd at boot (soleur-host-bootstrap.sh) and receive ONLY the revocable read token
+#      doppler_service_token.webhook_tls_web.key (#14081 CTO R3) so soleur-webhook-tls-activate
+#      fetches key/cert into tmpfs at boot without ever putting key material into user_data.
 
 resource "doppler_project" "webhook_tls" {
   name        = "soleur-webhook-tls"
@@ -97,7 +101,7 @@ resource "tls_self_signed_cert" "webhook_tls" {
   }
 }
 
-# Private key -> isolated Doppler project (read only by soleur-webhook-tls.service ExecStartPre on web-1).
+# Private key -> isolated Doppler project (read only by soleur-webhook-tls.service ExecStartPre on web hosts).
 resource "doppler_secret" "webhook_tls_key" {
   project    = doppler_project.webhook_tls.name
   config     = doppler_environment.webhook_tls_prd.slug
@@ -106,7 +110,7 @@ resource "doppler_secret" "webhook_tls_key" {
   visibility = "masked"
 }
 
-# Leaf certificate -> isolated Doppler project (served by stunnel4 on web-1:9443).
+# Leaf certificate -> isolated Doppler project (served by stunnel4 on web hosts :9443).
 resource "doppler_secret" "webhook_tls_cert" {
   project    = doppler_project.webhook_tls.name
   config     = doppler_environment.webhook_tls_prd.slug
