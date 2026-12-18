@@ -225,7 +225,8 @@ async function attemptResetup(
         return true;
       }
       // An answered refusal for this account and repository: expected, not an
-      // incident, and reconnecting will not change it. Do not report it.
+      // incident. It is uniform, so a transient GitHub fault looks the same and a
+      // later reconnect can succeed. Do not report it.
       if (refusal?.code === REPO_ACCESS_DENIED_CODE) {
         handlers.onResetupError("access_denied");
         return true;

@@ -408,7 +408,7 @@ describe("POST /api/repo/setup — install resolution", () => {
     expect([...a.headers.entries()]).toEqual([...b.headers.entries()]);
     expect(JSON.parse(textA)).toEqual({
       error:
-        "Soleur can't connect this repository with your GitHub account. Check that the Soleur GitHub App has access to it and that your account has GitHub's Write role or higher on it.",
+        "Soleur can't connect this repository with your GitHub account. Check that the Soleur GitHub App has access to it and that your account has GitHub's Write role or higher on it. If both are already true, GitHub may have been briefly unavailable: try again in a moment.",
       code: "repo_access_denied",
     });
   });
@@ -423,6 +423,15 @@ describe("POST /api/repo/setup — install resolution", () => {
     expect(faulted.status).toBe(uncovered.status);
     expect([...faulted.headers.entries()]).toEqual([...uncovered.headers.entries()]);
     expect(await faulted.text()).toBe(await uncovered.text());
+  });
+
+  test("a covered-probe refusal is still reported to Sentry with its stage", async () => {
+    mockResolveOwningDetailed.mockResolvedValueOnce({ outcome: "indeterminate", stage: "covered-probe" });
+    await POST(makeRequest({ repoUrl: REPO_URL }));
+    const tagged = vi
+      .mocked(reportSilentFallback)
+      .mock.calls.filter((c) => (c[1] as { tags?: { stage?: string } })?.tags?.stage === "covered-probe");
+    expect(tagged).toHaveLength(1);
   });
 
   test("any other indeterminate stage still answers 503", async () => {

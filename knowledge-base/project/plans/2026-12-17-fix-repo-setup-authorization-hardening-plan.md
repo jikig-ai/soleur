@@ -464,7 +464,7 @@ Authentication, the quiet window, workspace resolution and the owner gate are un
    - otherwise → today's 400 "GitHub App not installed. Please install the app first."
 4. Resolver with `signal: deadline`, then `switch`:
    - `owned` → `const installationId = owned.installId`, then `evaluateRepoConnect`, the reap guard and the cloning flip.
-   - `no-write` | `not-visible` → `repoAccessDenied()`: 403 `{ error: "Soleur can't connect this repository with your GitHub account. Check that the Soleur GitHub App has access to it and that your account has GitHub's Write role or higher on it.", code: REPO_ACCESS_DENIED_CODE }`.
+   - `no-write` | `not-visible` → `repoAccessDenied()`: 403 `{ error: "Soleur can't connect this repository with your GitHub account. Check that the Soleur GitHub App has access to it and that your account has GitHub's Write role or higher on it. If both are already true, GitHub may have been briefly unavailable: try again in a moment.", code: REPO_ACCESS_DENIED_CODE }`. (review amendment: the retry sentence and the kept Reconnect cover a transient GitHub fault, which gets the same uniform refusal).
    - `indeterminate` → `repoAccessCheckUnavailable("connect", stage)`: 503 `{ error: "We couldn't check your access to this repository with GitHub just now. Nothing was changed. Try again in a minute." }` with `Retry-After: 30`. It also calls `reportSilentFallback(null, { feature: "repo-setup", op: "caller-write-indeterminate", tags: { stage } })`.
 5. Remove the fallback block. The `users` read keeps only `email`.
 6. Each refusal emits one `logger.warn({ outcome, userIdHash })`. No login, URL or installation id goes into it.
@@ -538,11 +538,12 @@ await step.run("report-arm1-indeterminate", () => {
 **`components/connect-repo/failed-state.tsx`** adds one `ERROR_COPY[REPO_ACCESS_DENIED_CODE]` entry:
 
 - headline: "Soleur can't set up this project"
-- body: "Soleur only connects or creates a repository where your GitHub account can make changes and the Soleur GitHub App has access. Nothing was created or changed."
+- body: "Soleur only connects or creates a repository where your GitHub account can make changes and the Soleur GitHub App has access. Nothing was connected."
 - steps:
   - "Choose an existing repository your GitHub account can make changes to."
   - "Or ask the repository's owner to give your GitHub account the Write role on it, then choose it again."
   - "If the Soleur GitHub App should have access, update its repository access on GitHub, then try again."
+  - "If your account already has that access, GitHub may have been briefly unavailable: wait a moment, then try again."
 - `primaryCta: { label: "Choose a different repository", action: "choose" }`
 
 **`app/(auth)/connect-repo/page.tsx`:**
@@ -562,8 +563,8 @@ await step.run("report-arm1-indeterminate", () => {
 
 **`components/settings/project-setup-card.tsx`** (`RepoErrorRecovery`) on `"access_denied"`:
 
-- shows "Your GitHub account can't make changes to this repository, so Soleur can't reconnect it. Choose a different repository, or ask the repository's owner to give your GitHub account the Write role.";
-- hides Reconnect;
+- shows "Soleur couldn't confirm that your GitHub account can make changes to this repository. Choose a different repository, or ask the repository's owner to give your GitHub account the Write role. If your account already has that access, GitHub may have been briefly unavailable: try Reconnect again in a moment.";
+- keeps Reconnect (review amendment: the retry sentence and the kept Reconnect cover a transient GitHub fault, which gets the same uniform refusal);
 - relabels the re-select link "Choose a different repository".
 
 Producers and consumers import the code constant.
@@ -948,6 +949,9 @@ failure_modes:
   - mode: "setup: lookup, reachability, membership read or write check inconclusive, or the 20 s deadline"
     detection: "layer 2 tagged captureMessage feature=repo-setup op=caller-write-indeterminate tag stage=membership-degraded|lookup|reachability|write-check|deadline; layer 3 pino error line to Better Stack; layer 6 503 body"
     alert_route: "Sentry issue stream feature=repo-setup"
+  - mode: "covered-probe: a fault or deadline abort while probing a covering installation, answered to the caller as the uniform 403 (setup, install, detect)"
+    detection: "layer 2 tagged captureMessage tag stage=covered-probe: feature=repo-setup op=caller-write-indeterminate (setup); feature=repo-install|repo-detect op=caller-write-indeterminate (install, detect); the cron and the re-check script report it as transient/INDETERMINATE"
+    alert_route: "Sentry issue stream, filter tag stage=covered-probe; counted with the other refusals 24 h after deploy"
   - mode: "create: caller-create check inconclusive"
     detection: "layer 2 tagged captureMessage feature=repo-create op=caller-create-indeterminate tag stage; layer 6 503 body"
     alert_route: "Sentry issue stream feature=repo-create"
@@ -1169,7 +1173,7 @@ Not triggered. The change touches no `.tf`, migration, cloud-init or compose fil
     - a 403 `repo_access_denied` → `"access_denied"`, with no report;
     - an identity code → no report, plus a redirect;
     - on the no-options path, detect `bound:false` → `redirectToConnectRepo()`.
-  - `ProjectSetupCard` on `"access_denied"` shows the refusal, hides Reconnect, and shows "Choose a different repository".
+  - `ProjectSetupCard` on `"access_denied"` shows the refusal, keeps Reconnect, and shows "Choose a different repository".
 - [ ] AC-P13 Wording: `git diff origin/main...HEAD -U0 -- . | grep -E '^\+' | grep -v NEUTRAL-WORDING-PATTERN | grep -ciE 'GHSA-|security advisory|exploit|attacker|vulnerab|bypass|breach|privilege escalation|CVE-|no oracle|renamed or reused'` → `0`. The same pattern over `git log origin/main..HEAD --format=%B` and over the PR body → `0`. The PR body uses the Overview summary. <!-- NEUTRAL-WORDING-PATTERN -->
 - [x] AC-P14 The ADR-044 amendment is present with every part listed in the ADR section. The `model.c4` edge is added. The C4 tests are green.
 - [ ] AC-P15 `NODE_OPTIONS=--max-old-space-size=8192 npx tsc --noEmit` is clean, including the `@ts-expect-error` row. `vitest related` and the pin suites are green. CI `test` is green on the pushed head.
@@ -1227,7 +1231,7 @@ Refusals are uniform. Start Fresh is gated by ownership and a pre-check. The #14
 **Tier:** advisory. The mechanical UI-surface override matched `failed-state.tsx`, `page.tsx` and `project-setup-card.tsx`, but the change is limited to copy and to routing between existing states:
 
 - copy inside the existing FailedState and RepoErrorRecovery components (`connect-repo.pen` has a frame for neither, and the FailedState layout predates it);
-- one conditional that hides Reconnect;
+- one conditional that relabels the escape hatch (Reconnect stays);
 - routing to the existing `github_resolve` state and to `/connect-repo`, both drawn in `connect-repo.pen`.
 
 So `wg-ui-feature-requires-pen-wireframe` does not apply.

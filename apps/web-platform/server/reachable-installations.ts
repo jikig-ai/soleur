@@ -141,7 +141,7 @@ export type IndeterminateStage =
   | "membership-degraded"
   | "lookup"
   | "reachability"
-  | "covered-probe"
+  | typeof COVERED_PROBE_STAGE
   | "write-check"
   | "deadline";
 

@@ -1,3 +1,5 @@
+import type { OwningInstallationOutcome } from "@/server/reachable-installations";
+
 /**
  * The reachability probe of a covering installation the caller is not known to
  * reach faulted or ran out of time. Only a repository some installation covers
@@ -10,6 +12,8 @@
  */
 export const COVERED_PROBE_STAGE = "covered-probe" as const;
 
-export function isCoveredProbeFault(outcome: { outcome: string; stage?: string }): boolean {
+export function isCoveredProbeFault(
+  outcome: OwningInstallationOutcome,
+): outcome is { outcome: "indeterminate"; stage: typeof COVERED_PROBE_STAGE } {
   return outcome.outcome === "indeterminate" && outcome.stage === COVERED_PROBE_STAGE;
 }

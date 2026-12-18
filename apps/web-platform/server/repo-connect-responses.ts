@@ -37,7 +37,7 @@ export const REPO_ACCESS_CHECK_DEADLINE_MS = 20_000;
 export const REPO_ACCESS_RETRY_AFTER_SECONDS = "30";
 
 export const REPO_ACCESS_DENIED_ERROR =
-  "Soleur can't connect this repository with your GitHub account. Check that the Soleur GitHub App has access to it and that your account has GitHub's Write role or higher on it.";
+  "Soleur can't connect this repository with your GitHub account. Check that the Soleur GitHub App has access to it and that your account has GitHub's Write role or higher on it. If both are already true, GitHub may have been briefly unavailable: try again in a moment.";
 export const REPO_CREATE_DENIED_ERROR =
   "Your GitHub account can't create a repository where the Soleur GitHub App is installed. Nothing was created. Connect an existing repository you can make changes to instead.";
 export const REPO_ACCESS_UNAVAILABLE_ERROR =

@@ -215,7 +215,8 @@ export function ProjectSetupCard({
  * actionable terminal state with a `/connect-repo` escape hatch, so the user is
  * never stuck on a spinner-forever (only the connect-repo page polls otherwise).
  * A `repo_access_denied` refusal (`resetupError === "access_denied"`) shows the
- * refusal, hides Reconnect and relabels the escape hatch.
+ * refusal, keeps Reconnect (the refusal may be a transient GitHub fault) and
+ * relabels the escape hatch.
  */
 function RepoErrorRecovery({ repoUrl }: { repoUrl: string | null }) {
   const router = useRouter();

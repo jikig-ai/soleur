@@ -1392,9 +1392,10 @@ id from the reachable set.
 
 An inconclusive answer, a DB-degraded membership read, or the shared 20-second deadline across a request's GitHub
 checks means no binding: setup and create answer 503 with `Retry-After: 30`, install answers 503, and the backfill
-treats the finding as transient. One exception: a fault or deadline abort while probing the org membership of a
-covering installation the caller is not known to reach (`indeterminate/covered-probe`) is answered by setup,
-install and detect exactly like `not-visible`, because only a covered repository reaches that probe; the fault
+treats the finding as transient. One exception: a fault or deadline abort while checking a covering installation
+the caller is not known to reach (its token mint or its org-membership probe; `indeterminate/covered-probe`) is
+answered by every route that answers a caller (setup, install, detect; via `isCoveredProbeFault`) exactly like
+`not-visible`, because only a covered repository reaches that probe; the fault
 goes to Sentry, and the refusal copy tells a caller who has access to try again. The backfill and the re-check
 script still treat it as transient. The setup route's stored-install fallback is removed. Start Fresh (the create
 route) runs the workspace-owner gate and then checks, before it creates anything, that the caller will be able to

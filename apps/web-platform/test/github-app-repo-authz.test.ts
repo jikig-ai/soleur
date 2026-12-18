@@ -679,6 +679,24 @@ describe("caller deadline on installation token mints", () => {
     expect(calls(`/app/installations/${id}/access_tokens`)).toBe(1);
   });
 
+  test("an org mint stuck in the 401 backoff stops at the caller deadline", async () => {
+    const only = uid();
+    const ctl = new AbortController();
+    route("personal", (u) => u.includes("/users/") && u.endsWith("/installation"), bare(404));
+    route(
+      "list",
+      (u) => u.includes("/app/installations?per_page=100"),
+      json(200, [{ id: only, account: { login: "synthetic-org-c", type: "Organization" } }]),
+    );
+    route("mint-only", isMint(only), bare(401));
+    const p = findInstallationForLoginDetailed("synthetic-user", ctl.signal);
+    await vi.advanceTimersByTimeAsync(0);
+    ctl.abort();
+    const r = await settle(p);
+    expect(r.installationId).toBeNull();
+    expect(calls(`/app/installations/${only}/access_tokens`)).toBe(1);
+  });
+
   test("the org scan stops minting once the caller deadline has passed", async () => {
     const first = uid();
     const second = uid();
