@@ -14,39 +14,53 @@ pr: 14328
 
 PR #14328 (#12158 D2-3, PR 1) made the inngest flip-read Doppler token seedable into
 `soleur-infra-privileged/prd` (Tier B). The loader must keep the token out of every job that has not
-opted in, while it is still being seeded. The first version withheld the exact key name. Fifteen P2 findings across a
-12-seat panel and two fix rounds came down to one thing: what counts as "the token" is wider than one
-name.
+opted in, while it is still being seeded. The spelling problem was settled before any code: plan
+v1 (`23089fbe7d`) and loader v1 (`471386c9e5`) already withheld every key that contains the stem
+`INNGEST_FLIP_READ`, with an ASCII case fold under `LC_ALL=C` and a refusal
+(`inngest_flip_read_token_aliased`) when another key holds the same value (plan-phase CTO rulings
+D9 and E1). The review panel (13 seats; see Session Error 10) and its two fix rounds then found
+fifteen P2 findings. Each was a carrier or surface the stem rule did not reach on its own:
 
-- **Spelling.** Case variants (`inngest_flip_read`), suffixes (`…_NEXT`), and aliases all carry the
-  same value under a different name. The fix was to withhold every key that contains the stem
-  `INNGEST_FLIP_READ`, with an ASCII case fold under `LC_ALL=C`, plus an `_aliased` verdict when
-  another key holds the same value.
 - **State.** "withheld" alone could not tell apart *the canonical key held a value* and *only a copy
-  held one*. The new `withheld_copy` state lets an operator see which.
-- **Carrier.** The census matched `with:` keys case-sensitively, so `Inngest-Flip-Read-Token: true`
-  bypassed it. The fix was `with_ci()` plus `ci_key.upper()`.
-- **Consumer.** `battery-owed.sh` INFRA_RE did not list the loader path, so a loader-only diff
-  would not owe the full battery (ARCH-F1).
-- **Relay.** The `verify` stage ignored in-flight runs. It now fails closed.
+  held one*. The Tier-B arm's notice now has a `withheld_copy` state that lets an operator see
+  which (OBS-3, OBS-5). The deploy-channel and legacy-arm notices still print a fixed `withheld`.
+- **Carrier.** The census read the `inngest-flip-read-token` input key case-sensitively, so
+  `Inngest-Flip-Read-Token: true` bypassed it (SE-1/SEC-9). The fix was `with_ci()`, which matches
+  keys through `ci_key()` (`k.upper()`). That is a full Unicode fold, deliberately wider than the
+  loader's ASCII fold, because the census must catch every key the YAML parser could accept.
+- **Consumer.** The `INFRA_RE` list in `battery-owed.sh` did not include the loader path, so a
+  loader-only diff would not owe the full battery (ARCH-F1).
+- **Relay.** The `verify` stage ignored in-flight runs. It now refuses while any queued or running
+  run on main sits on a commit that predates PR 1, or on a commit it cannot judge (SEC-7).
 
 ## Solution
 
-- Withhold by the stem, under the case fold, in both loader loops. Report a four-value state:
-  `delivered`, `withheld`, `withheld_copy`, `absent`.
-- Delivery is opt-in only (`inngest-flip-read-token: true`, Tier-B arm). The census pins
-  `IFR_OPTIN_EXPECTED` as empty until PR 2.
-- The relay script is a durable v2 operator script beside the root, not in the spec dir. D2-2's relay
+- Withhold by the stem, under the case fold, in both loader loops. On the Tier-B arm, report a
+  four-value state: `delivered`, `withheld`, `withheld_copy`, `absent`.
+- Delivery is opt-in only (`inngest-flip-read-token: true`, Tier-B arm). The census
+  (`tests/scripts/test-infra-privileged-tier-census.sh`) pins `IFR_OPTIN_EXPECTED` as empty until PR 2.
+- The relay script is a durable v2 operator script at
+  `apps/web-platform/infra/scripts/relay-inngest-flip-read-token.sh`, not in the spec dir. D2-2's relay
   had been broken by the ship-time KB archive move. The owner seed is the stage chain
   `preflight → relay-tierb-secret (plan) → --apply --plan-digest → verify`.
 
 ## Key Insight
 
-When a guard withholds a secret *by name*, the property is "no carrier of this value reaches an
-un-opted job". A name is one carrier among several. List the carriers before you write the
-withhold: spellings, case, aliases holding the same value, a key that matches only case-insensitively,
-and every consumer path list that must name the new file. Each review seat found one carrier. The
-complete map would have been one structural-enumeration pass.
+When a guard withholds a secret *by name*, the property it can enforce is "no carrier of this value
+that the loader writes to `$GITHUB_ENV` reaches an un-opted job". A name is one carrier among
+several. List the carriers before you write the withhold: spellings, case, aliases holding the same
+value, an input key that matches only case-insensitively, the operator-facing state the notice
+reports, and every consumer path list that must name the new file. The stem rule covered the first
+three at plan time; the review found the rest one seat at a time, even though a
+structural-enumeration seat ran in that panel (Session Error 10). Brief that seat with the carrier
+list above, so it maps carriers rather than one surface.
+
+The loader does not make the token unreachable. Three residuals stay open by decision (ADR-241,
+2026-12-17 entry): a holder of the privileged Tier-B token reaches `soleur-inngest/prd` in one hop
+(R9); owner-side `tf-var` runs carry a `TF_VAR_doppler_token_inngest_flip_read` copy (D14); and a
+renamed copy with no stem defeats the name match (E1). Separately, re-running a Tier-B run that
+predates PR 1 after the seed runs the old loader, which exports every key; the runbook
+(`infra-credential-tiers-8209.md`) forbids it and the relay's `verify` stage checks for it.
 
 ## Session Errors
 
@@ -54,8 +68,9 @@ complete map would have been one structural-enumeration pass.
    command, the shape of a technical-ruling gate, a guard-contract row floor, an encryption-posture
    lint invocation). Recovery: each was fixed in-session. **Prevention:** none needed. The hooks
    did their job.
-2. **Rebase conflicts with main.** Recovery: resolved as unions of both sides. **Prevention:** run
-   `git merge-tree` before the panel (already a review step).
+2. **The branch fell behind main.** Recovery: one `origin/main` merge (`8835932f17`), which needed
+   no conflict resolution. **Prevention:** run `git merge-tree` before the panel (already a review
+   step).
 3. **ARCH-F1, the loader was missing from `battery-owed.sh` INFRA_RE.** Recovery: added
    (b00f64e9a8). **Prevention:** when a PR adds a file under `.github/actions/`, grep every path-list
    consumer (`battery-owed.sh`, `test-affected-paths.sh`) for its sibling directory.
