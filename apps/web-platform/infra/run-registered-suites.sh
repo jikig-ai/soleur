@@ -104,8 +104,11 @@
 #      observed. Any future instance self-attributes: no .meta → UNACCOUNTED + xargs rc 125.
 #   H3 shared-state collision — AUDITED to a small residual set; two `mktemp -u` races
 #      namespaced this pass and pinned by the T12 sweep in run-registered-suites.test.sh.
-#   H4 CPU/disk contention → suite exceeds its bound (rc=124) — CONFIRMED class, owned
-#      by _SUITE_BOUNDS; tune per-suite at ≥1.5x worst observed.
+#   H4 CPU/disk contention → suite exceeds its bound (rc=124) — CONFIRMED class. Fix by
+#      making the suite faster or splitting it; never by adding or raising a _SUITE_BOUNDS
+#      entry or the default (operator policy P1, 2026-12-17; pinned by
+#      suite-bounds-ratchet.test.sh). The ">=1.5x worst observed" sizing in the entries
+#      below is history: it no longer licenses a new or wider entry.
 # Exit-code-first attribution for any future RED: rc=124 → H4; signal-shaped or
 # UNACCOUNTED → H2; marker FAIL → real defect or H3.
 #
@@ -254,8 +257,9 @@
 #   3. No reproducible rc exists for this shape anyway — which suites reach UNACCOUNTED varies
 #      run to run, so the determinism rule above cannot be honoured here.
 #
-# If a future change gives the parent a per-suite record written BEFORE the suite runs (a
-# dispatch marker, not a post-hoc `.meta`), this becomes decidable and should be revisited.
+# If the parent reads a per-suite record written BEFORE the suite runs (a dispatch marker, not a
+# post-hoc `.meta`), this becomes decidable and should be revisited. The shim now writes one, the
+# `.claim` taken before each dispatch (PR #14338); the parent does not read it yet.
 
 set -uo pipefail
 
@@ -710,8 +714,9 @@ export SOLEUR_TIMEOUT_BIN="$TIMEOUT_BIN"
 # (205 s, run 36037220776) — generous enough to never false-positive a healthy
 # suite, small enough to bound a hang before the leg's timeout-minutes. The
 # overrides carry forward the monolithic job's step-level `timeout-minutes`
-# verbatim (x60); add an entry when a suite lands that legitimately exceeds the
-# default. Keyed on the repo-relative suite path.
+# verbatim (x60). The map is shrink-only: a suite over the default is made
+# faster or split, never given an entry (operator policy P1, 2026-12-17;
+# suite-bounds-ratchet.test.sh). Keyed on the repo-relative suite path.
 SOLEUR_SUITE_TIMEOUT_DEFAULT="${SOLEUR_SUITE_TIMEOUT_DEFAULT:-360}"
 _SUITE_BOUNDS=(
   "apps/web-platform/infra/git-data-runcmd-rehearsal.test.sh=600"
@@ -1035,9 +1040,27 @@ fi
   echo "       Dispatching would fabricate a phantom suite; refusing." >&2
   exit 2
 }
+# The per-suite shim below checks its counting dir with this, exported for that pipeline only.
+# shellcheck disable=SC2329  # called inside the exported bash -c shim, which shellcheck cannot see
+assert_fixture_dir() {
+  case "${1-}" in
+    "") printf 'FATAL: fixture dir is EMPTY; git -C "" would operate on %s\n' "$PWD" >&2; exit 2 ;;
+    */../*|*/..) printf 'FATAL: fixture dir %s contains ..; refusing\n' "$1" >&2; exit 2 ;;
+    /proc/*|/sys/*|/dev/*) printf 'FATAL: fixture dir %s is a synthetic-fs path; refusing\n' "$1" >&2; exit 2 ;;
+    /|//|/.) printf 'FATAL: fixture dir resolves to the filesystem root; refusing\n' >&2; exit 2 ;;
+    /*) : ;;
+    *)  printf 'FATAL: fixture dir %s is RELATIVE; refusing\n' "$1" >&2; exit 2 ;;
+  esac
+}
+export -f assert_fixture_dir
 printf '%s\n' "${SUITES[@]}" \
   | xargs -P "$JOBS" -I{} bash -c '
       s="$1"; key="${s//\//_}"; logdir="$2"
+      # The counting dir is mktemp-made and absolute; refuse anything else before the first write
+      # (a relative one would land the claim, log and meta files in the suite cwd). The check is
+      # exported for this pipeline only and un-exported here, so no suite inherits it.
+      assert_fixture_dir "$logdir" || exit 2
+      export -fn assert_fixture_dir
       # logdir arrives as argv, not env: a suite must not see the counting dir
       # in its environment (a forgeable .meta/.trow write is a signal-shaped
       # lie). NOTE: no apostrophes inside this whole -c string — one truncates
@@ -1051,11 +1074,59 @@ printf '%s\n' "${SUITES[@]}" \
         # `*`/`?`/`[` and bind the wrong bound. `${kv%%=*}` is the key half.
         [[ "${kv%%=*}" == "$s" ]] && bound="${kv##*=}"
       done
+      # RUN-TIME BOUND CHECK (operator policy P1; CTO ruling 2026-12-18, PR #14338). Checked HERE, at
+      # this dispatch site, against suite-bounds-baseline.tsv in the checkout (read by the path below;
+      # the runner cd-ed to the repo root), so a raise of the bound made anywhere above this line (a
+      # value, the default, a branch keyed on CI, the shard, a re-run attempt, the event) is refused on
+      # the run where it would take effect, in the environment of that run. A refused suite does not
+      # run: it renders RED naming the reason. The baseline is read with the grammar
+      # suite-bounds-ratchet.test.sh validates (one "# default=N" line, "<path><TAB>N" rows), and that
+      # suite drives this refusal through the SOLEUR_SUITE_TIMEOUT_DEFAULT seam; run-registered-suites.test.sh
+      # (T11m) drives each refusal below. Not covered here: a suite run by a second dispatch site
+      # outside this shim (stated in suite-bounds-ratchet.test.sh).
+      cap=""; def=""; ndef=0; refuse=""; tab="$(printf "\t")"
+      if [[ -r apps/web-platform/infra/suite-bounds-baseline.tsv ]]; then
+        while IFS= read -r line || [[ -n "$line" ]]; do
+          if [[ "$line" =~ ^#\ default=([1-9][0-9]{0,4})$ ]]; then
+            def="${BASH_REMATCH[1]}"; ndef=$(( ndef + 1 ))
+          elif [[ "$line" == "$s$tab"* ]]; then
+            cap="${line#"$s$tab"}"
+          fi
+        done < apps/web-platform/infra/suite-bounds-baseline.tsv
+      fi
+      (( ndef == 1 )) || def=""
+      cap="${cap:-$def}"
+      [[ "$cap" =~ ^[1-9][0-9]{0,4}$ ]] \
+        || refuse="suite-bounds-baseline.tsv is missing, malformed, or gives no bound for it"
+      [[ -n "$refuse" || "$bound" =~ ^[1-9][0-9]{0,4}$ ]] \
+        || refuse="its bound [${bound//[^0-9A-Za-z_.+-]/?}] is not a whole number of seconds from 1"
+      [[ -n "$refuse" ]] || (( bound <= cap )) \
+        || refuse="its bound ${bound}s is above the ${cap}s in suite-bounds-baseline.tsv (operator policy P1: make it faster or split it)"
+      if [[ -z "$refuse" && -z "$SOLEUR_TIMEOUT_BIN" && ( "${CI:-}" == true || "${GITHUB_ACTIONS:-}" == true ) ]]; then
+        refuse="no bounder under CI"
+      fi
+      if [[ -z "$refuse" && -n "$SOLEUR_TIMEOUT_BIN" ]]; then
+        case "${SOLEUR_TIMEOUT_BIN##*/}" in
+          timeout|gtimeout) ;;
+          *) refuse="its bounder [${SOLEUR_TIMEOUT_BIN//[^0-9A-Za-z_.\/+-]/?}] is not timeout or gtimeout" ;;
+        esac
+      fi
+      # Dispatch once through this shim: the claim is taken atomically (noclobber) before the run, so a
+      # second dispatch of the same suite here in one run is refused instead of run past its bound.
+      if [[ -z "$refuse" ]] && ! ( set -C; : > "$logdir/$key.claim" ) 2>/dev/null; then
+        if [[ -e "$logdir/$key.claim" ]]; then
+          refuse="it was already dispatched in this run, or another suite shares its log key"
+        else
+          refuse="its dispatch claim could not be written in the log dir"
+        fi
+      fi
       st="$EPOCHSECONDS"
       # ONE call site for the suite itself — the bounder is a prefix, never a
       # second copy of the invocation (a mutated runner keeps the capture
       # discipline pinned on this exact line).
-      if [[ -n "$SOLEUR_TIMEOUT_BIN" ]]; then
+      if [[ -n "$refuse" ]]; then
+        set -- sh -c "printf \"REFUSED before it ran: %s\\n\" \"\$0\" >&2; exit 2" "$refuse"
+      elif [[ -n "$SOLEUR_TIMEOUT_BIN" ]]; then
         set -- "$SOLEUR_TIMEOUT_BIN" -k 30 "$bound"
       else
         set --
@@ -1077,7 +1148,9 @@ printf '%s\n' "${SUITES[@]}" \
         # injection) AND `:`,`,`,`%` (property/percent-escape injection) — a
         # committed filename is attacker-controlled in a fork PR.
         clean="$(printf %s "$s" | tr -d "\r\n:,%")"
-        if (( rc == 124 )); then
+        if [[ -n "$refuse" ]]; then
+          echo "::error file=$clean::suite refused before it ran: $refuse"
+        elif (( rc == 124 )); then
           echo "::error file=$clean::suite exceeded its ${bound}s bound — see $key.log in the leg artifact"
         else
           echo "::error file=$clean::suite failed (rc=$rc) — see $key.log in the leg artifact"
@@ -1090,8 +1163,10 @@ printf '%s\n' "${SUITES[@]}" \
 # which is why the xargs rc was previously lost. Index 1 is xargs (0=printf, 1=xargs, 2=tee).
 # The only value with a defined meaning for this runner is 125: "a child was killed by a
 # signal" — the shim-kill shape D3 in the header is about. 123 means a child exited non-zero,
-# which the shim never does (its last command is an `echo`), so 123 here would itself be news.
+# which the shim does only when assert_fixture_dir refuses its counting dir (exit 2, before any
+# write: that suite then reads UNACCOUNTED); otherwise its last command is an `echo`.
 XARGS_RC=${PIPESTATUS[1]}
+export -fn assert_fixture_dir
 
 # `^RED ` / `^PASS ` WITH the trailing space, matching every downstream consumer. Nothing else
 # reaches $LOG — it is fed only by the child summary lines above — but the two anchors used to

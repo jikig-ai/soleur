@@ -1,0 +1,29 @@
+# suite-bounds-baseline.tsv — the per-suite bounds in run-registered-suites.sh, frozen.
+# run-registered-suites.sh reads this file at its dispatch site on every run and refuses a suite whose
+# bound is above its row (or the default); keep the grammar: one "# default=N" line, "<path><TAB>N" rows.
+# shrink-only — operator policy P1 (2026-12-17): a slow suite is made faster or split, never given a
+# larger bound. suite-bounds-ratchet.test.sh compares effective bounds (no entry = the default) and
+# reds when any suite's bound or the default rises above this file, and when the runner is TIGHTER
+# than this file (tighten it in that PR). Raising a row here to match a raised runner defeats it:
+# never do that.
+# default=360
+apps/web-platform/infra/betterstack-alert-structure.test.sh	720
+apps/web-platform/infra/cf-access-deploy-token-rotate.test.sh	600
+apps/web-platform/infra/ci-deploy.test.sh	900
+apps/web-platform/infra/cloud-init-inngest-provision-unit.test.sh	540
+apps/web-platform/infra/cloud-init-inngest-zot-pull-mutation.test.sh	720
+apps/web-platform/infra/cloud-init-plugin-seed.test.sh	60
+apps/web-platform/infra/cloud-init-web-zot-seed.test.sh	300
+apps/web-platform/infra/cron-egress-nftables.test.sh	720
+apps/web-platform/infra/git-data-cutover-access.test.sh	600
+apps/web-platform/infra/git-data-ownership.test.sh	300
+apps/web-platform/infra/git-data-runcmd-rehearsal.test.sh	600
+apps/web-platform/infra/git-data-wipe-assert.test.sh	720
+apps/web-platform/infra/infra-config-repush-mutation.test.sh	720
+apps/web-platform/infra/inngest-redis-luks-import-rehearsal.test.sh	540
+apps/web-platform/infra/key-rotate-workflow.test.sh	840
+apps/web-platform/infra/registry-userdata-budget.test.sh	120
+apps/web-platform/infra/run-registered-suites.test.sh	540
+apps/web-platform/infra/web-host-provisioner-parity-mutation.test.sh	720
+apps/web-platform/infra/workspaces-boot-unlock.test.sh	1200
+apps/web-platform/infra/workspaces-luks-provision.test.sh	900

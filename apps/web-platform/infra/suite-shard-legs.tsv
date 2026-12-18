@@ -148,6 +148,7 @@ apps/web-platform/infra/lb-weight-gate.test.sh	4
 apps/web-platform/infra/lib/mutation-scorer-consumers.test.sh	1
 apps/web-platform/infra/lib/mutation-scorer.test.sh	1
 apps/web-platform/infra/live-verify.tf.test.sh	3
+apps/web-platform/infra/luks-monitor-install-g34.test.sh	3
 apps/web-platform/infra/luks-monitor-install.test.sh	2
 apps/web-platform/infra/luks-monitor.test.sh	3
 apps/web-platform/infra/mu1-runbook-cleanup.test.sh	2
@@ -186,6 +187,7 @@ apps/web-platform/infra/soleur-host-bootstrap-observability.test.sh	3
 apps/web-platform/infra/ssl-full-mitigation-mutation.test.sh	2
 apps/web-platform/infra/ssl-full-mitigation.test.sh	3
 apps/web-platform/infra/store-vs-data-mount-parity.test.sh	3
+apps/web-platform/infra/suite-bounds-ratchet.test.sh	3
 apps/web-platform/infra/supabase-advisor/scan-workflow-mutation.test.sh	4
 apps/web-platform/infra/supabase-advisor/scan-workflow.test.sh	4
 apps/web-platform/infra/templatefile-bare-dollar-guard.test.sh	3
