@@ -48,3 +48,5 @@ run_health_dir: .soleur/runs/feat-one-shot-13634-doppler-no-fallback-20261217T22
 - Fake-API probe (3.75.3, sha256 OK, local HTTPS stub only): run / secrets download json control arms write `cfg/fallback/.secrets-<hash>.json`; `--no-fallback` arms and `--format docker` write none. Limit: `--only-secrets` filters server-side, so the stub cannot test the bound. Evidence: `fallback-probe/`.
 - Plan AC `grep -cF 'fires on the merge of PR #'` = 33 (earlier amendments use the same phrase); the specific `fires on the merge of PR #14358` count is 1.
 - inngest-redis-luks-loopback needs root (LOOPBACK_UNAVAILABLE locally); its awk re-anchor verified by extraction (310 lines). CI runs it.
+- Post-rebase budgets (2026-12-18, main unchanged): git-data stored=32248 B headroom 520 B (raw 166056 B identical to the 528 B reading; stored size varies by ~8 B between runs), inngest 464 B. Both pass.
+- guard-vacuity-floor: new suite PROMOTED as a FILE (ledger stays 47); 32/32.
