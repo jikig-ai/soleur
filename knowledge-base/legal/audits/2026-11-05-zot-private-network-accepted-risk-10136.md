@@ -3,7 +3,7 @@ title: "Zot private-network accepted-risk record (#10136)"
 status: record
 date: 2026-11-05
 related: [10136, 10538, 10479, 8624, 6897, 13688, 10205, 12867, 14368]
-addenda: ["2026-12-09 owner confirmation in the A7 form (#13688; #10136 comment 7544706876; CLO agent ruling 2026-12-09): see 'Owner confirmation' and the marker under 'What this does not do'", "2026-12-18 void-trigger addendum (#12867, #14368; CLO agent ruling 2026-12-18): the 'server beyond the five' void fired on 2026-11-28 (soleur-bastion, 10.0.1.70); from 2026-12-17 the bastion is an origin connector on link (2): see 'Addendum — 2026-12-18' and the markers under 'The record' and 'Owner confirmation'"]
+addenda: ["2026-12-09 owner confirmation in the A7 form (#13688; #10136 comment 7544706876; CLO agent ruling 2026-12-09): see 'Owner confirmation' and the marker under 'What this does not do'", "2026-12-18 void-trigger addendum (#12867, #14368; CLO agent rulings 2026-12-17 (L1, L2) and 2026-12-18 (S-1)): the 'server beyond the five' void fired on 2026-11-28 (soleur-bastion, 10.0.1.70); from 2026-12-17 the bastion is an origin connector on link (2): see 'Addendum — 2026-12-18' and the markers under 'The record' and 'Owner confirmation'"]
 ---
 
 # Zot private-network accepted-risk record (#10136)
@@ -58,6 +58,8 @@ and is not claimed.
   confidentiality) comes from the @sha256 digest pin on every pull plus the cosign signature check on
   the deploy path; a fresh web boot sends only @sha256-pinned refs.
 
+  > **Superseded 2026-12-18 (#12867), as to "a read-only pull credential" and "a read-only credential":** link (2) is the live registry-push path. It carries the write-scoped push credential (read/create/update) and the pull credential. Link (1) carries the pull credential only. This was not before the 2026-11-05 CTO ruling or the owner.
+
 ## Owner confirmation
 
 Pending — the ci-hygiene-batch PR's single named operator step. Per the A7 mechanism (CLO ruling
@@ -95,7 +97,7 @@ the A7 bar is met.
   From 2026-12-09 the record stands confirmed in the owner's own words. For 2026-11-06 it rests on comment
   6680118696 together with the owner's adoption of the sentence above.
 
-  > **Superseded 2026-12-18 (#12867), as to "The acceptance did not lapse" and "From 2026-12-09 the record stands confirmed":** the acceptance did not lapse for want of evidence, but it was void by its own terms from 2026-11-28, eleven days before this confirmation. That fact was not before the owner or the CLO agent. The confirmation evidences the 2026-11-06 acceptance; it does not accept the six-server state.
+  > **Superseded 2026-12-18 (#12867), as to "accepted until 2027-01-31", "The acceptance did not lapse" and "From 2026-12-09 the record stands confirmed":** the acceptance did not lapse for want of evidence, but it was void by its own terms from 2026-11-28, eleven days before this confirmation. That fact was not before the owner or the CLO agent. The confirmation evidences the 2026-11-06 acceptance; it does not accept the six-server state.
 
 ## What this does not do
 
@@ -109,7 +111,7 @@ the A7 bar is met.
 
 ## Addendum — 2026-12-18 (sixth server; bastion as link-2 connector, #12867)
 
-Filed on 2026-12-18 by a Claude Code agent, on the CLO agent's ruling of 2026-12-18 (agent ruling, not counsel
+Filed on 2026-12-18 by a Claude Code agent, on the CLO agent's rulings of 2026-12-17 (L1, L2) and 2026-12-18 (S-1) (agent rulings, not counsel
 advice). It is not a signature. The record above stays as filed.
 
 **(a) The void fired on 2026-11-28.** soleur-bastion, a controller-owned server defined in Terraform
@@ -124,8 +126,8 @@ connector of the Cloudflare tunnel (`var.tunnel_connector_holders = ["web-2", "b
 7821190344; connector census run 50144948389, count=2). Its connector serves registry., so the final leg of link (2),
 origin connector to 10.0.1.30:5000 over plain HTTP on the private network, now also runs from a host outside the
 five this record names. No further trigger fires: the registry is not exposed publicly or across networks, and the
-tunnel path was already in scope. The bastion now carries the link's image bytes and the read-only pull credential
-in cleartext, not only sits on the network.
+tunnel path was already in scope. The bastion now carries the link's image bytes and, in HTTP Basic, the zot push credential (read/create/update) and,
+for read-only callers, the pull credential, in cleartext, not only sits on the network.
 
 **(c) What stands.** From 2026-11-28 neither zot link is covered by this record, and the 2026-12-09 confirmation did
 not extend it to the six-server state. As defined in Terraform, every server attached to 10.0.1.0/24 is the
