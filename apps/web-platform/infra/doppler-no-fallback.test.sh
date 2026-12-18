@@ -49,6 +49,13 @@
 #                         still acked (or to a synthetic file) in the same commit.
 #   New acks are for DEFERRED calls with a tracking issue, reviewed like any guard change.
 #
+# WHAT IT DOES NOT SEE (accepted at the #13634 review; reviewer-owned, no live instance in the tree
+# on 2026-12-18): a call reached only through indirection a line scanner cannot resolve (an alias,
+# a wrapper function, an array `"${CMD[@]}"`, a variable named without DOPPLER, set in another file
+# and called without --project/--config), and an argv split across lines (a multi-line YAML or .py
+# list, a folded YAML scalar with the binary and the verb on different lines). Within ONE logical
+# line, every shape that names the binary is parsed or reds (call_shapes(), call by call).
+#
 # THE ANCHOR, STATED. ACK_REASONS and its cardinality live in the same file, so one diff can widen
 # both: the guard proves consistency, review is the outside anchor (same stance as
 # doppler-injection-bound.test.sh). A merge-base comparison was considered and rejected (#13634 plan).
@@ -193,19 +200,19 @@ COMMENT_RE = re.compile(r'^[ \t]*#')
 def logical_lines(text, ext):
     """Comment lines go FIRST: in shell a comment ending in a backslash does not continue."""
     kept = [(i, l) for i, l in enumerate(text.split('\n'), 1) if not COMMENT_RE.match(l)]
-    out, buf, start = [], None, None
+    out, parts, start = [], None, None
     for i, line in kept:
-        if buf is None:
-            buf, start = line, i
+        if parts is None:
+            parts, start = [line], i
         else:
-            buf = buf + ' ' + line.lstrip()
-        if buf.endswith('\\'):
-            buf = buf[:-1]
+            parts.append(line.lstrip())
+        if parts[-1].endswith('\\'):
+            parts[-1] = parts[-1][:-1]
             continue
-        out.append((start, buf))
-        buf = None
-    if buf is not None:
-        out.append((start, buf))
+        out.append((start, ' '.join(parts)))
+        parts = None
+    if parts is not None:
+        out.append((start, ' '.join(parts)))
     if ext in TEMPLATEFILE_EXT:
         out = [(n, l.replace('$$', '$')) for n, l in out]
     return out
@@ -223,22 +230,126 @@ INVOKE_RE = re.compile(
     r'|@@\w*DOPPLER\w*@@'
     r'|"?\$\((?:command[ \t]+-v|which)[ \t]+doppler\)"?'
     r'|"\$\{?(?P<v1>\w+)\}?"|"?\$\{(?:(?:var|local)\.)?(?P<v2>\w+)(?::?[-=+?][^}]*)?\}"?|\$(?P<v3>\w+))'
-    r'(?:[ \t]+-{1,2}(?!-)[\w-]+(?:=\S+)?(?:[ \t]+(?!run\b|secrets\b|-)[^\s;|&]+)?)*?'
+    r'(?:[ \t]+-{1,2}(?!-)[\w-]+(?:=\S+)?(?:[ \t]+(?!run\b|secrets\b|-)'
+    r'(?:"[^"\n]*"|\'[^\'\n]*\'|\$\([^)\n]*\)|[^\s;|&]+))?)*?'
     r'[ \t]+(?P<verb>run|secrets[ \t]+download)\b')
-# The INDEPENDENT enumerator (totality, not a second spelling list): a line whose word right
-# before `run` / `secrets download` names Doppler (the lowercase CLI name anywhere in the word, or
-# DOPPLER inside a $VAR, ${...} or @@SENTINEL@@) is a call shape, in ANY tracked file, excluded
-# extensions included. Each such line must yield a parsed invocation in an admitted file; one that
-# does not is an UNPARSED finding, so a spelling INVOKE_RE does not know reds instead of passing.
-CANDIDATE_RE = re.compile(
-    r'(?:^|[\s\[(,=])["\']?[^\s\[(,"\']*(?:doppler|[$@{][^\s]*DOPPLER)[^\s,\]]*'
-    r'[\s,\'"\]]+(?:run|secrets[\s,\'"]+download)\b')
+# The INDEPENDENT enumerator (totality, not a second spelling list): call_shapes() walks the
+# line's shell words (a quote- and $( )-aware tokenizer, linear, no regex backtracking) and reports
+# every word that names Doppler (the lowercase CLI name, or DOPPLER inside a $VAR, ${...} or
+# @@SENTINEL@@) and is followed, past flags and their values, by `run` or `secrets download`. It is
+# applied to every tracked file, excluded extensions included (only DOC_EXT is skipped), and each
+# shape must coincide with a parsed INVOKE_RE call on the same line, CALL BY CALL: a compliant call
+# on a line cannot hide an unparsed one beside it.
+SPLIT = set(' \t,[]();|&')
+
+
+def shell_words(line):
+    """(offset, word) pairs, split on whitespace, commas, brackets and ; | & outside quotes and
+    outside $( ... ). Linear in the line; an unbalanced quote just runs to the end."""
+    out, start, q, depth, i, n = [], None, None, 0, 0, len(line)
+    while i < n:
+        c = line[i]
+        if q:
+            if c == '\\' and q == '"':
+                i += 2
+                continue
+            if c == q:
+                q = None
+        elif c in '\'"':
+            q = c
+            if start is None:
+                start = i
+        elif c == '$' and i + 1 < n and line[i + 1] == '(':
+            depth += 1
+            if start is None:
+                start = i
+            i += 2
+            continue
+        elif c == ')' and depth:
+            depth -= 1
+        elif depth == 0 and c in SPLIT:
+            if start is not None:
+                out.append((start, line[start:i]))
+                start = None
+            if c in ';|&':
+                out.append((i, c))
+            i += 1
+            continue
+        elif start is None:
+            start = i
+        i += 1
+    if start is not None:
+        out.append((start, line[start:]))
+    return out
+
+
+def names_doppler(w):
+    """The word IS the binary: `doppler`, a path or assignment ending in it, or an expansion /
+    @@SENTINEL@@ naming it. Prose such as `doppler:` or `soleur-doppler-fetch.sh` is not."""
+    b = w.strip('\'"').lstrip('-')
+    if '$' in b or '@@' in b:
+        return 'DOPPLER' in b or 'doppler' in b
+    return b == 'doppler' or b.endswith(('/doppler', '=doppler', '=-doppler'))
+
+
+QUOTED_RE = re.compile(r'"([^"\n]*)"|\'([^\'\n]*)\'')
+
+
+def call_shapes(line, depth=0):
+    """Offsets of words that name Doppler and are followed, past Doppler-style flags and their
+    values, by `run` or `secrets download`. A quoted word is searched once more inside (a
+    `bash -c '...'` body, a JSON command string)."""
+    if 'oppler' not in line and 'OPPLER' not in line:
+        return []
+    ws = shell_words(line)
+    out = []
+    for k, (off, w) in enumerate(ws):
+        if depth == 0 and ('"' in w or "'" in w):
+            for qm in QUOTED_RE.finditer(w):
+                inner = qm.group(1) if qm.group(1) is not None else qm.group(2)
+                out += [(off + qm.start() + 1 + o, ln) for o, ln in call_shapes(inner, 1)]
+        if not names_doppler(w):
+            continue
+        j = k + 1
+        while j < len(ws):
+            t = ws[j][1].strip('\'"')
+            if t.startswith('-') and t != '--':
+                j += 1
+                if '=' not in t and j < len(ws):
+                    nt = ws[j][1].strip('\'"')
+                    if not nt.startswith('-') and nt not in ('run', 'secrets') and ws[j][1] not in (';', '|', '&'):
+                        j += 1
+                continue
+            break
+        if j < len(ws):
+            t = ws[j][1].strip('\'"')
+            if t == 'run' or (t == 'secrets' and j + 1 < len(ws) and ws[j + 1][1].strip('\'"') == 'download'):
+                out.append((off, len(w)))
+    return out
+
+
+def strip_comment(line):
+    """The line up to an unquoted `#` that starts a word (a trailing shell comment)."""
+    q = None
+    for i, c in enumerate(line):
+        if q:
+            if c == q:
+                q = None
+        elif c in '\'"':
+            q = c
+        elif c == '#' and (i == 0 or line[i - 1] in ' \t'):
+            return line[:i]
+    return line
+
+
 VALUE_FLAGS = {
     '--project', '-p', '--config', '-c', '--only-secrets', '--config-dir', '--token', '-t',
     '--fallback', '--mount', '--mount-format', '--mount-template', '--mount-max-reads',
     '--name-transformer', '--format', '--fallback-passphrase', '--api-host', '--dashboard-host',
     '--scope', '--configuration', '--passphrase', '--dynamic-ttl', '--attempts', '--timeout',
     '--watch-timeout', '--forward-signals', '--no-exit-on-missing-only-secrets-value',
+    '--dns-resolver-address', '--dns-resolver-proto', '--dns-resolver-timeout',
+    '--dns-resolver-concurrency',
 }
 SEP_RE = re.compile(r'(?<=\s)--(?=\s)|(?<![-\w])--command(?=[= ])')
 
@@ -415,7 +526,11 @@ def scan(root):
         for n, line in logical_lines(text, e):
             if e in DOC_EXT:
                 break
-            if CANDIDATE_RE.search(line) and (cls == 'excluded' or not doppler_invocations(line, text)):
+            shapes = call_shapes(line)
+            invs = doppler_invocations(line, text) if shapes and cls != 'excluded' else []
+            unparsed = [o for o, ln in shapes if cls == 'excluded'
+                        or not any(o - 1 <= iv['start'] < o + ln for iv in invs)]  # -1: INVOKE_RE may start on a quote
+            if unparsed:
                 findings.append('FINDING site=%s line=%d reason=UNPARSED doppler call shape (%s) — write '
                                 'it as a shell call the scanner parses (`doppler run --no-fallback ... --`), '
                                 'or teach INVOKE_RE the spelling with a mutation row'
@@ -576,7 +691,7 @@ def main(root):
         elif s['inv']['flagged']:
             problems.append('STALE-ACK site=%s reason=now compliant — delete the ack and lower '
                             'ACK_CARDINALITY' % k)
-        elif anchor not in s['text']:
+        elif anchor not in strip_comment(s['text']):
             problems.append('ACK-ANCHOR site=%s reason=anchor %r is not on the site line — re-anchor it'
                             % (k, anchor))
     if len(ACK_REASONS) != ACK_CARDINALITY:
@@ -797,6 +912,18 @@ m28() { ln -s cloud-init-inngest.yml "$1/r28.yml"; }
 run_row "28 a tracked-tree symlink" red 'FINDING site=r28.yml reason=a tracked symlink' m28
 m29() { pyedit "$SCN" "    r'|@@\\\\w*DOPPLER\\\\w*@@'\n" "    r''\n"; }
 run_row "29 the sentinel arm deleted from INVOKE_RE (the totality check still reds)" red 'reason=UNPARSED doppler call shape (unknown spelling)' m29
+m30() { pyedit "$SCN" "(?P<verb>run|secrets[ \\\\t]+download)" "(?P<verb>run)"; }
+run_row "30 the secrets-download verb arm deleted from INVOKE_RE (the totality check reds the redactor)" red 'FINDING site=cloud-init-inngest.yml line=640 reason=UNPARSED' m30
+m31() { addfile "$1/r31.sh" '#!/bin/sh\ndoppler run --no-fallback -- /bin/ok || "$(type -P doppler)" run -- /bin/r31\n'; }
+run_row "31 a compliant call cannot hide an unparsed one on the same line" red 'FINDING site=r31.sh line=2 reason=UNPARSED' m31
+m32() { addfile "$1/r32.sh" '#!/bin/sh\ndoppler --token "$(cat /run/tok)" run --project p -- /bin/r32-target\n'; }
+run_row "32 a global flag with a quoted \$( ) value before the verb" red 'FINDING site=r32.sh::r32-target ' m32
+m33() {
+  pyedit "$SCN" 'ACK_REASONS = {\n' 'ACK_REASONS = {\n    \x27r33.sh::r33-target\x27: (\x27R33ANCHOR\x27, \x27mention\x27),\n'
+  pyedit "$SCN" 'ACK_CARDINALITY = 41' 'ACK_CARDINALITY = 42'
+  addfile "$1/r33.sh" '#!/bin/sh\ndoppler run --project p -- /bin/r33-target # R33ANCHOR\n'
+}
+run_row "33 an ack anchor carried only by a trailing comment does not ack" red "ACK-ANCHOR site=r33.sh::r33-target" m33
 
 # Harness rows
 h2() { addfile "$1/h2.sh" '#!/bin/sh\ndoppler run --no-fallback --only-secrets X --project p --config c -- /bin/h2\n'; }
@@ -815,6 +942,8 @@ h8() { addfile "$1/h8.sh" '#!/bin/sh
 echo "FATAL: Doppler secrets download failed; doppler read FAILED, run aborted"
 '; }
 run_row "H8 log text naming Doppler near the verbs" green - h8
+h10() { addfile "$1/h10.sh" '#!/bin/sh\necho "doppler: run aborted; the soleur-doppler-fetch.sh run failed" >&2\n'; }
+run_row "H10 lowercase log text inside one quoted word" green - h10
 h6() {
   m20 "$1"
   pyedit "$SCN" "('--project soleur --config prd -- /bin/bash -p /usr/local/bin/web-bash-synthetic.sh', 'web')" \
@@ -837,6 +966,19 @@ else
   fi
 fi
 
+# H9: the red-baseline early exit must stay an exit 1 (an `exit 0` there would pass a red tree).
+H9_ROOT="$TMPROOT/h9root"
+rm -rf "$H9_ROOT"; mkdir -p "$H9_ROOT"; cp -lR "$FROZEN_ROOT"/. "$H9_ROOT"/
+pyedit "$H9_ROOT/cloud-init-git-data.yml" '--only-secrets GIT_DATA_LUKS_KEY --no-fallback -- bash -s' '--only-secrets GIT_DATA_LUKS_KEY -- bash -s'
+h9_rc=0
+h9_out="$(DOPPLER_NO_FALLBACK_INFRA_ROOT="$H9_ROOT" bash "${BASH_SOURCE[0]}" 2>&1)" || h9_rc=$?
+if [[ "$h9_rc" -eq 1 ]] && grep -qF 'FAIL: baseline: the real tree is RED' <<<"$h9_out" \
+   && grep -qF 'FINDING site=cloud-init-git-data.yml::LUKSEOF ' <<<"$h9_out" && grep -qF 'remedy:' <<<"$h9_out"; then
+  pass "H9 a red real tree exits 1 early, naming the finding and its remedy"
+else
+  fail "H9 a red real tree did NOT exit 1 with the finding and remedy (rc=$h9_rc)" "$(head -3 <<<"$h9_out")"
+fi
+
 # Guard 2 rows
 g1() { pyedit "$1/cloud-init-git-data.yml" '--only-secrets GIT_DATA_LUKS_KEY --no-fallback -- /usr/bin/env' '--only-secrets GIT_DATA_LUKS_KEY,BETTERSTACK_LOGS_TOKEN --no-fallback -- /usr/bin/env'; }
 run_row "G2-1 BETTERSTACK_LOGS_TOKEN added to the bootstrap call's bound" red 'G2_FAIL call=git-data-bootstrap.sh reason=bound is' g1
@@ -851,7 +993,7 @@ run_row "G2-4 the bound split into repeated --only-secrets flags, same set" gree
 # The merge gate reads FAIL alone, so deleting rows would report FAIL=0 and exit 0. Set to the
 # measured green count; bump it deliberately when adding rows, never lower it to make a run pass.
 TOTAL=$((PASS + FAIL))
-MIN_ASSERTIONS=53
+MIN_ASSERTIONS=59
 if [[ "$PASS" -lt "$MIN_ASSERTIONS" ]]; then
   # printf + exit, NOT fail() (ADR-193).
   printf 'FAIL: assertion count %s < floor %s — the battery silently stopped running. An assertion was deleted or an early return skipped a block; this is not a count to lower.\n' \

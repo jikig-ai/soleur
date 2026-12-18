@@ -1266,7 +1266,7 @@ DEFERRED_DIRS='^(apps/web-platform/infra/|apps/web-platform/scripts/|apps/web-pl
 # --no-fallback; the git-data bound). Born floor-bearing in a deferred directory, it grew the ledger 47 -> 48;
 # PROMOTED as a FILE, not by raising shrink-only MAX_DEFERRED. It qualifies: `-lt "$MIN_ASSERTIONS"` over `$PASS`
 # via `printf >&2` + `exit 1` (ADR-193), an instrument self-test driving pass()/fail() once each that exits 1
-# unless both counters moved, and the literal `MIN_ASSERTIONS=53` on the line directly above the `if`.
+# unless both counters moved, and the literal `MIN_ASSERTIONS=59` on the line directly above the `if`.
 # count pin below reds ANY second assignment-shaped site: an indented `  PROMOTED_FILES=…`,
 # a double-quoted `PROMOTED_FILES="…"`, or a `PROMOTED_FILES+=` append all count, so a
 # drift site cannot be smuggled past the anchor by shape. (#11899 deleted the three stale
