@@ -597,6 +597,7 @@
 1	scripts/plugin-delivery-canary.test.sh
 1	scripts/probe-github-app-mint.sh
 30	scripts/prod-version-drift-check.test.sh
+4	scripts/r2-cla-evidence-move.sh
 5	scripts/raise-tmp-tmpfs-ceiling.sh
 1	scripts/raise-tmp-tmpfs-ceiling.test.sh
 1	scripts/registry-pull-path-health.sh
