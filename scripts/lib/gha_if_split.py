@@ -109,7 +109,8 @@ def _excludes_pr(conjunct):
     if _NOT_PR_RE.fullmatch(c):
         return True
     m = _EQ_EVENT_RE.fullmatch(c)
-    return bool(m) and m.group(1) not in _PR_EVENTS
+    # GitHub compares strings case-insensitively: `== 'Pull_Request'` is true on a PR run.
+    return bool(m) and m.group(1).lower() not in _PR_EVENTS
 
 
 def classify(if_str):
@@ -125,11 +126,19 @@ def classify(if_str):
       complies  the expression has no top-level `||` and one top-level `&&` conjunct,
                 whitespace-removed and lower-cased, equals `!cancelled()`. An unbalanced
                 expression never complies.
-    A missing or non-string `if:` (None, the YAML booleans) is not a member.
+    A missing or non-string `if:` (None, the YAML booleans) is not a member. A value that
+    holds `${{` but is not exactly one wrapper around the whole expression is a string to
+    GitHub (always true, so the job runs after a cancel): in scope, never compliant.
     """
     if not isinstance(if_str, str):
         return (False, False, False)
-    s = _WRAPPER_RE.sub("", if_str).strip()
+    raw = if_str.strip()
+    if "${{" in raw:
+        m = re.fullmatch(r"\$\{\{(.*)\}\}", raw, re.S)
+        if m is None or "${{" in m.group(1) or "}}" in m.group(1):
+            return (bool(_ALWAYS_RE.search(_WRAPPER_RE.sub("", raw))), True, False)
+        raw = m.group(1)
+    s = raw.strip()
     member = bool(_ALWAYS_RE.search(s))
     if not _balanced(s):
         return (member, True, False)

@@ -89,11 +89,11 @@ GHA_LIB_DIR="$SCRIPT_DIR/../../../scripts/lib"
 # reads this line. A key that is not an in-scope, non-compliant A8 record, for ANY reason
 # (absent, renamed, compliant, dropped always(), moved out of scope), FAILs as stale.
 declare -A EXEMPT=(
-  ["ci.yml:test"]="required context (ADR-032, ADR-276 Decision 4): a skipped required check can pass fail-open"
+  ["ci.yml:test"]="required context (ADR-032): a skipped required check can pass fail-open"
   ["apply-sentry-infra.yml:sentry-destroy-required"]="required aggregator the reaper can cancel (ADR-032); #14320 owns any change"
   ["apply-rundevoo-infra.yml:rundevoo-destroy-required"]="required aggregator the reaper can cancel (ADR-032); #14320 owns any change"
-  ["infra-validation.yml:infra-validate-required"]="aggregator: seconds-long, holds only its own workflow's group"
-  ["infra-validation.yml:deploy-script-tests-done"]="designed SUPERSEDED-CLASS cancellation classifier"
+  ["infra-validation.yml:infra-validate-required"]="advisory aggregator (not a required context): seconds-long, holds only its own workflow's group"
+  ["infra-validation.yml:deploy-script-tests-done"]="advisory aggregator (not a required context): classifies a cancelled run on purpose, seconds-long"
 )
 # The compliant in-scope records A8 must contain AT LEAST (a superset check: a future
 # compliant job never reddens it; a fixed job that silently left scope does).
@@ -960,6 +960,8 @@ PY
   a8_unit "B-A8-H7 top-level || stays in scope" "1 1 0" "always() || github.event_name == 'push'"
   a8_unit "B-A8-H9 a quoted ')' cannot hide the top-level ||" "1 1 0" "always() && github.event_name != 'pull_request' && contains(github.head_ref, ')') || github.event_name == 'pull_request'"
   a8_unit "B-A8-H10 !cancelled() beside a top-level || does not comply" "1 1 0" "always() && !cancelled() || github.event_name == 'pull_request'"
+  a8_unit "B-A8-H11 a mixed \${{ }} value is a string to GitHub: in scope, never compliant" "1 1 0" "always() && \${{ !cancelled() }}"
+  a8_unit "B-A8-H12 a case-variant == 'Pull_Request' stays in scope" "1 1 0" "always() && github.event_name == 'Pull_Request'"
 
   # B9 — must PASS: a closed-only workflow with no row (mirrors
   # cleanup-unmerged-bot-branches.yml); the A1 summary is unchanged.
@@ -1015,20 +1017,20 @@ echo "=== pr-fanout-ledger.test.sh ==="
 # precondition + 1 anti-vacuity + 3 fixed-job records + 2 named scope lines)
 # -> 134 for Part A, and to Part B 11 child-run RED rows (B-A8-1..5, 7, 8, 10,
 # 12-14) x 2 = 22, the B-A8-2 exact-five count and the B-A8-5 shape check = 2,
-# and 9 classify() unit rows x 1 (B-A8-6, 11, H2, H3, H5, H6, H7, H9, H10) = 9
-# -> 78; 134 + 78 = 212 for a full run. These are lower bounds, never the
+# and 11 classify() unit rows x 1 (B-A8-6, 11, H2, H3, H5, H6, H7, H9-H12) = 11
+# -> 80; 134 + 80 = 214 for a full run. These are lower bounds, never the
 # measured count (a legitimately deleted workflow must not redden A7).
 # Measured on the 2026-09-14 tree (22 firing): 178 Part A + 45 Part B = 223 (the
 # figure is read from the run, never hand-summed). A Part-A-only run
 # (PR_FANOUT_PARTS=A) gets the Part A floor; children pass 0.
 if [[ -z "${PR_FANOUT_MIN_CASES:-}" ]]; then
-  if [[ "$PARTS" == *B* ]]; then PR_FANOUT_MIN_CASES=212; else PR_FANOUT_MIN_CASES=134; fi
+  if [[ "$PARTS" == *B* ]]; then PR_FANOUT_MIN_CASES=214; else PR_FANOUT_MIN_CASES=134; fi
 fi
-# The `:-212` default duplicates the full-run literal above on purpose: the
+# The `:-214` default duplicates the full-run literal above on purpose: the
 # meta-guard constructs its mutant from a LITERAL bound adjacent to the `if`
 # below, and an env-only bound is unconstructible (measured: it dropped this
 # suite into the uncovered set).
-MIN_CASES="${PR_FANOUT_MIN_CASES:-212}"
+MIN_CASES="${PR_FANOUT_MIN_CASES:-214}"
 if [[ "$CASES" -lt "$MIN_CASES" ]]; then
   echo "FAIL: only $CASES assertions ran (floor $MIN_CASES)" >&2
   exit 1

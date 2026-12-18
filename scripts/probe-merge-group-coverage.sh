@@ -66,10 +66,15 @@ except ImportError:
 
 # The quote-aware depth-0 splitter is shared with the A8 cancellation census
 # (plugins/soleur/test/pr-fanout-ledger.test.sh, #14319); one copy, in scripts/lib/gha_if_split.py.
-sys.path.insert(0, os.path.join(sys.argv[2], "lib"))
+# Fail closed unless THIS tree's module is the one imported: `python3 -` keeps CWD (and
+# PYTHONPATH) on sys.path, so a missing file must not fall through to a same-named shadow.
+_lib = os.path.join(sys.argv[2], "lib")
+sys.path.insert(0, _lib)
 try:
+    if not os.path.isfile(os.path.join(_lib, "gha_if_split.py")):
+        raise ImportError("not found under %s" % _lib)
     from gha_if_split import _split_top, _wrapped_in_parens
-except ImportError as exc:
+except Exception as exc:
     print("::error::merge-group-coverage: cannot import scripts/lib/gha_if_split.py (%s)" % exc)
     sys.exit(2)
 

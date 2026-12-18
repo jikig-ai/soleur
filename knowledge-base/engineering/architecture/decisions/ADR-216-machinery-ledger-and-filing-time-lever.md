@@ -550,8 +550,8 @@ its guarded steps anyway.
   top-level OR operator and has one top-level `&&` conjunct that excludes pull-request events. Anything the rule
   cannot prove out of scope stays in scope.
 - **Compliance.** An in-scope `always()` job complies when `!cancelled()` is a top-level conjunct of its `if:`.
-- **Exemptions.** Required branch-protection aggregators must not take `!cancelled()` (ADR-032, ADR-276 Decision 4: a
-  skipped required check passes fail-open). The `EXEMPT` literal in `pr-fanout-ledger.test.sh` is the single source
+- **Exemptions.** Required branch-protection contexts must not take `!cancelled()` (ADR-032: a skipped required check
+  passes fail-open); a few advisory aggregators are exempt for their own stated reasons. The `EXEMPT` literal in `pr-fanout-ledger.test.sh` is the single source
   of truth for the exemption list; it is not copied here. A stale exemption, for any reason, fails the census.
 - **Shared splitter.** The census and `scripts/probe-merge-group-coverage.sh` parse `if:` expressions through one
   module, `scripts/lib/gha_if_split.py`.
