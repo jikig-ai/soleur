@@ -38,3 +38,13 @@ soleur:plan, soleur:plan-review, soleur:deepen-plan, soleur:engineering:cto, sol
 - constraint: Operator acts O1 (14249) and O3 (14171) are operator-attended only: do not run them.
 
 run_health_dir: .soleur/runs/feat-one-shot-13634-doppler-no-fallback-20261217T223234Z
+
+## Work Phase (2026-12-18)
+
+- Commit 513405aba9: templates, test pins (inngest-redis-luks T1.16m/T1.16m2/G4.b arm, loopback + provision-unit anchors), `doppler-no-fallback.test.sh` (40/40, 14 s; census 52 invocations, 15 flagged, 37 acked, findings=0, 1 s). RED on the pre-fix tree: exactly the 6 fixed sites + both git-data G2 bounds.
+- Ack categories: registry 10 (8 calls + 2 echo texts) -> #14369; inngest image 6 -> #14370; web 12 -> #7775 (checklist item added); mention 9 -> #13634. `cloud-init-inngest-doppler-checks.py` excluded by PATH (test helper), pinned by STALE-EXCLUSION.
+- Follow-ups filed: #14369 (registry, action-required, Operator-authorizes line), #14370 (inngest image + one replace), #14371 (git-data on-host probe). #14171 comment 7825471024 posted (O3 still unchecked at 2026-12-18).
+- Budgets measured: git-data headroom 528 B (plan's ~548 is stale; floor 512), inngest 464 B (floor 384). Size test 102/102, no rebaseline.
+- Fake-API probe (3.75.3, sha256 OK, local HTTPS stub only): run / secrets download json control arms write `cfg/fallback/.secrets-<hash>.json`; `--no-fallback` arms and `--format docker` write none. Limit: `--only-secrets` filters server-side, so the stub cannot test the bound. Evidence: `fallback-probe/`.
+- Plan AC `grep -cF 'fires on the merge of PR #'` = 33 (earlier amendments use the same phrase); the specific `fires on the merge of PR #14358` count is 1.
+- inngest-redis-luks-loopback needs root (LOOPBACK_UNAVAILABLE locally); its awk re-anchor verified by extraction (310 lines). CI runs it.
