@@ -25,8 +25,9 @@
 #
 # Prints only fixed `FR_S2_BOOTSTRAP ...` lines. A `rerun="bash scripts/fr-s2-fixture-bootstrap.sh <subcommand>"`
 # hint is a command to run verbatim from the repo root; it names a subcommand of the usage list below, and only
-# where re-running it repairs the cause. Exit 0 done; 1 refused or failed (named); 64 usage; 78 refused under
-# xtrace or RUNNER_DEBUG=1.
+# where re-running it repairs the cause. The hint is the line's last field; run the text INSIDE the quotes (pasting
+# the whole `rerun=...` field is a shell assignment that runs nothing). Exit 0 done; 1 refused or failed (named);
+# 64 usage; 78 refused under xtrace or RUNNER_DEBUG=1.
 set -uo pipefail
 case "$-" in
   *x*) printf '::error::FR_S2_BOOTSTRAP setup=xtrace_refused\n' >&2; exit 78 ;;
@@ -99,13 +100,27 @@ gh_get() {
 
 jqg() { jq -r "$1" "$SCRATCH/get.json" 2>/dev/null; }
 
-# Hermetic anonymous git for the parent mirror (no user config, no prompt, no helper, no redirects).
+# The probe's git contract, copied member for member (fr-s2-probe.test.sh pins the parity): its GIT_OPTS, and
+# CHILD_SCRUB with bc_curl's set expanded in place.
+GIT_OPTS=(-c credential.helper= -c protocol.version=2 -c http.followRedirects=false -c http.proxy= -c http.sslVerify=true
+  -c "http.${GIT_HOST}/.proxy=" -c "http.${GIT_HOST}/.sslVerify=true")
+CHILD_SCRUB=(-u GIT_TRACE -u GIT_TRACE_CURL -u GIT_TRACE_CURL_NO_DATA -u GIT_TRACE_PACKET -u GIT_TRACE_PACKFILE
+  -u GIT_TRACE_SETUP -u GIT_TRACE_PERFORMANCE -u GIT_TRACE2 -u GIT_TRACE2_EVENT -u GIT_TRACE2_PERF
+  -u GIT_CURL_VERBOSE -u GIT_ASKPASS -u SSH_ASKPASS -u GIT_DIR -u GIT_WORK_TREE -u GIT_CONFIG_GLOBAL
+  -u GIT_CONFIG_SYSTEM -u GIT_CONFIG_PARAMETERS -u GIT_EXEC_PATH -u GIT_TEMPLATE_DIR -u GIT_OBJECT_DIRECTORY
+  -u GIT_ALTERNATE_OBJECT_DIRECTORIES -u GIT_INDEX_FILE -u GIT_COMMON_DIR -u GIT_NAMESPACE
+  -u SSLKEYLOGFILE -u CURL_CA_BUNDLE -u SSL_CERT_FILE -u SSL_CERT_DIR -u CURL_HOME
+  -u OPENSSL_CONF -u OPENSSL_MODULES -u LD_PRELOAD -u LD_AUDIT -u LD_LIBRARY_PATH -u HOSTALIASES -u LOCALDOMAIN -u RES_OPTIONS
+  -u http_proxy -u HTTP_PROXY -u https_proxy -u HTTPS_PROXY -u ALL_PROXY -u all_proxy -u NO_PROXY -u no_proxy
+  -u GIT_SSL_NO_VERIFY -u GIT_SSL_CAINFO -u GIT_SSL_CAPATH -u GIT_SSL_CERT -u GIT_SSL_KEY -u GIT_SSL_VERSION
+  -u GIT_SSL_CIPHER_LIST -u GIT_HTTP_PROXY_AUTHMETHOD -u GIT_PROXY_COMMAND)
+
+# Hermetic anonymous git for the parent mirror (no user config, no prompt, no helper, no redirects, no proxy,
+# TLS verification on; the clone takes an empty template).
 hgit() {
-  env -u GIT_CONFIG_COUNT -u GIT_CONFIG_KEY_0 -u GIT_CONFIG_VALUE_0 -u GIT_TRACE -u GIT_TRACE_CURL \
-    -u GIT_TRACE_PACKET -u GIT_TRACE2 -u GIT_CURL_VERBOSE -u GIT_ASKPASS -u GIT_DIR -u GIT_WORK_TREE \
-    -u GIT_CONFIG_GLOBAL -u GIT_CONFIG_SYSTEM -u GIT_CONFIG_PARAMETERS \
+  env "${CHILD_SCRUB[@]}" -u GIT_CONFIG_COUNT -u GIT_CONFIG_KEY_0 -u GIT_CONFIG_VALUE_0 \
     HOME="$SCRATCH/home" XDG_CONFIG_HOME="$SCRATCH/home" GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0 \
-    timeout 180 git -c credential.helper= -c protocol.version=2 -c http.followRedirects=false "$@"
+    timeout 180 git "${GIT_OPTS[@]}" "$@"
 }
 
 file_matches_fixture() { # <decoded file> -> 0 when it is the fixed prefix plus exactly one nonce line
@@ -199,7 +214,7 @@ cmd_fork() {
      && "$(jqg '.[-1].commit.committer.email // empty')" == "$FIXTURE_AUTHOR_EMAIL" ]] || die "fork=wrong_author"
 
   mkdir -p -- "$SCRATCH/home" || die "setup=scratch_unwritable"
-  hgit clone --mirror --quiet "$GIT_HOST/$PARENT_REPO.git" "$SCRATCH/parent.git" >/dev/null 2>&1 || die "fork=parent_mirror_failed"
+  hgit clone --mirror --quiet --template= "$GIT_HOST/$PARENT_REPO.git" "$SCRATCH/parent.git" >/dev/null 2>&1 || die "fork=parent_mirror_failed"
   hgit -C "$SCRATCH/parent.git" rev-list --all > "$SCRATCH/parent.revs" 2>/dev/null || die "fork=parent_mirror_failed"
   if grep -qxF -- "$sha" "$SCRATCH/parent.revs"; then die "fork=sha_in_parent"; fi
 

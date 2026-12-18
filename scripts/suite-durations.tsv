@@ -263,7 +263,7 @@ plugins/soleur/test/flagsmith-stdin-config.test.sh	159	measured
 plugins/soleur/test/flip-credential-broker-org-mirror.test.sh	1740	floor
 plugins/soleur/test/flip-flag-map-parity.test.sh	13	measured
 plugins/soleur/test/flip-update-existing-override.test.sh	602	measured
-plugins/soleur/test/fr-s2-probe.test.sh	305000	estimate
+plugins/soleur/test/fr-s2-probe.test.sh	280000	estimate
 plugins/soleur/test/gdpr-gate-glob-liveness.test.sh	7	measured
 plugins/soleur/test/gdpr-gate-self-test.test.sh	317	measured
 plugins/soleur/test/generate-kb-index.test.sh	601	measured

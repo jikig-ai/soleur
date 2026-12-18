@@ -13,10 +13,13 @@
 # Subcommands:
 #   measure  stages 1-6 (setup guards, fixture checks, mint, controls, reads, verdict).
 #   revoke   DELETE /installation/token for the token `measure` left in ${RUNNER_TEMP}/fr-s2/token (else the
-#            mint.json response, else a lone .token.*), retried on 000/5xx/429 and a rate-limited 403, then wipes
+#            mint.json response, else a lone .token.*), retried on 000/5xx/429 and a rate-limited 403 (waiting
+#            Retry-After or x-ratelimit-reset within REVOKE_SLEEP_BUDGET_S, else failing at once), then wipes
 #            every credential file. A 401 for a complete token means it is already invalid (revoke=ok). Mint
-#            evidence with no readable token is revoke=failed reason=token_unreadable; `skipped` means no token was
-#            ever minted. The workflow's `if: always()` step is the ONLY revoke path (no trap revoke).
+#            evidence with no readable token is revoke=failed reason=token_unreadable. `revoke=skipped
+#            reason=no_token_received` means no token reached disk: a mint POST that timed out or got a 5xx may
+#            still have minted one server-side, which no step can revoke (it expires). The workflow's
+#            `if: always()` step is the ONLY revoke path (no trap revoke).
 #
 # Inputs (step-level env of the measure step only): FR_S2_GITHUB_APP_ID, FR_S2_MU1_FIXTURE_INSTALLATION_ID,
 # FR_S2_GITHUB_APP_PRIVATE_KEY (environment secrets), FR_S2_JOB_TOKEN (the job token, fixture metadata reads
@@ -37,8 +40,8 @@
 # Output hygiene (Guard 3): only fixed `FR_S2 ...` lines, `::add-mask::` lines and `::error::FR_S2 ...` are
 # printed. No body, header, Location, SHA or credential is ever printed. Every `::add-mask::` is a top-level
 # printf (a mask inside $(...) or a pipe never reaches the runner). The token is masked as the first
-# statement after it is read back from the token file (persisted straight from the mint response); the JWT as soon as it is built; the derived git Basic value
-# before first use; each PEM body line after `\n` expansion.
+# statement after it is read back from its temp file (written straight from the mint response); the JWT as soon
+# as it is built; the derived git Basic value before first use; each PEM body line after `\n` expansion.
 #
 # Credentials never ride argv: Bearer via scripts/lib/bearer-curl.sh (ADR-280, stdin config); git auth via
 # GIT_CONFIG_COUNT / GIT_CONFIG_KEY_0 / GIT_CONFIG_VALUE_0 env. Redirects are never followed (no long or
@@ -48,11 +51,14 @@
 #
 # Repair hints: a fixture drift that `fr-s2-fixture-bootstrap.sh` repairs prints
 # `fix="bash scripts/fr-s2-fixture-bootstrap.sh <subcommand>"`, a command to run verbatim from the repo root in
-# the operator's own gh/doppler session. Every other drift reason prints no command.
+# the operator's own gh/doppler session. Every other drift reason prints no command. The hint is the line's last
+# field; run the text INSIDE the quotes (pasting the whole `fix=...` field is a shell assignment that runs nothing).
 #
 # Exit codes (measure): 0 verdict no_token_delta | not_readable; 1 inconclusive or any setup/fixture/mint
 # failure; 2 verdict token_delta (never looks green); 78 refused under xtrace or RUNNER_DEBUG=1.
 # Exit codes (revoke): 0 ok | skipped; 1 failed (prints the non-secret expires_at).
+# Child environment: every child that handles key or token material outside bc_curl (git, openssl) runs under
+# CHILD_SCRUB; scripts/fr-s2-fixture-bootstrap.sh carries a member-for-member copy (parity row in the suite).
 set -uo pipefail
 case "$-" in
   *x*) printf '::error::FR_S2 setup=xtrace_refused\n' >&2; exit 78 ;;
@@ -87,6 +93,8 @@ readonly RETRY_SLEEP_S=10
 readonly RETRY_BUDGET_S=120
 readonly REVOKE_ATTEMPTS=3
 readonly REVOKE_SLEEP_S=5
+# Total revoke backoff (fixed sleeps and honoured Retry-After): 3 x 20 s attempts + 55 s = 115 s < the 2 min step.
+readonly REVOKE_SLEEP_BUDGET_S=55
 MEASURE_DEADLINE_S=300
 # Test seam, disabled in GitHub Actions so an earlier step cannot shorten the measurement.
 if [[ "${GITHUB_ACTIONS:-}" != "true" && "${FR_S2_TEST_DEADLINE_S:-}" =~ ^[0-9]+$ ]]; then
@@ -106,14 +114,20 @@ CURL_API=(-sS --proto '=https' --max-time 20 --max-filesize 5000000
 # runs under it too, so both compared legs take one network path.
 CURL_ENV_SCRUB=(-u SSLKEYLOGFILE -u CURL_CA_BUNDLE -u SSL_CERT_FILE -u SSL_CERT_DIR -u CURL_HOME
   -u OPENSSL_CONF -u OPENSSL_MODULES -u LD_PRELOAD -u LD_AUDIT -u LD_LIBRARY_PATH -u HOSTALIASES -u LOCALDOMAIN -u RES_OPTIONS)
-# git carries the token in a header: no proxy, no weakened TLS trust, whatever the step inherits.
-GIT_OPTS=(-c credential.helper= -c protocol.version=2 -c http.followRedirects=false -c http.proxy= -c http.sslVerify=true)
-GIT_SCRUB=(-u GIT_TRACE -u GIT_TRACE_CURL -u GIT_TRACE_CURL_NO_DATA -u GIT_TRACE_PACKET -u GIT_TRACE_PACKFILE
+# git carries the token in a header: no proxy and TLS verification on, as generic AND github.com-scoped keys (a
+# URL-scoped key outranks a generic one whatever its source). Every repo is created with an empty template, so no
+# template config is copied in. PATH stays inherited (the header's no-re-exec residual).
+GIT_OPTS=(-c credential.helper= -c protocol.version=2 -c http.followRedirects=false -c http.proxy= -c http.sslVerify=true
+  -c "http.${GIT_HOST}/.proxy=" -c "http.${GIT_HOST}/.sslVerify=true")
+# Trace, prompt, repository-location, object-store, exec-path, template, TLS and proxy variables, plus bc_curl's set.
+CHILD_SCRUB=(-u GIT_TRACE -u GIT_TRACE_CURL -u GIT_TRACE_CURL_NO_DATA -u GIT_TRACE_PACKET -u GIT_TRACE_PACKFILE
   -u GIT_TRACE_SETUP -u GIT_TRACE_PERFORMANCE -u GIT_TRACE2 -u GIT_TRACE2_EVENT -u GIT_TRACE2_PERF
   -u GIT_CURL_VERBOSE -u GIT_ASKPASS -u SSH_ASKPASS -u GIT_DIR -u GIT_WORK_TREE -u GIT_CONFIG_GLOBAL
-  -u GIT_CONFIG_SYSTEM -u GIT_CONFIG_PARAMETERS "${CURL_ENV_SCRUB[@]}"
+  -u GIT_CONFIG_SYSTEM -u GIT_CONFIG_PARAMETERS -u GIT_EXEC_PATH -u GIT_TEMPLATE_DIR -u GIT_OBJECT_DIRECTORY
+  -u GIT_ALTERNATE_OBJECT_DIRECTORIES -u GIT_INDEX_FILE -u GIT_COMMON_DIR -u GIT_NAMESPACE "${CURL_ENV_SCRUB[@]}"
   -u http_proxy -u HTTP_PROXY -u https_proxy -u HTTPS_PROXY -u ALL_PROXY -u all_proxy -u NO_PROXY -u no_proxy
-  -u GIT_SSL_NO_VERIFY -u GIT_SSL_CAINFO -u GIT_SSL_CAPATH -u GIT_PROXY_COMMAND)
+  -u GIT_SSL_NO_VERIFY -u GIT_SSL_CAINFO -u GIT_SSL_CAPATH -u GIT_SSL_CERT -u GIT_SSL_KEY -u GIT_SSL_VERSION
+  -u GIT_SSL_CIPHER_LIST -u GIT_HTTP_PROXY_AUTHMETHOD -u GIT_PROXY_COMMAND)
 
 STATE_DIR=""
 PEMF=""
@@ -160,7 +174,7 @@ wipe() {
 # response is wiped only when the revoke step will read the token from the token file.
 token_file_ready() { [[ -s "$STATE_DIR/token" ]]; }
 
-# Mint evidence: a file stage_mint writes the token into exists, even empty. Without it no token was minted.
+# Mint evidence: a file stage_mint writes the token into exists, even empty. Without it no token reached disk.
 mint_evidence() {
   local f
   for f in "$STATE_DIR/token" "$STATE_DIR/mint.json" "$STATE_DIR"/.token.*; do
@@ -231,8 +245,8 @@ stage_setup() {
   done < "$PEMF"
   [[ "$APP_ID" =~ ^[0-9]+$ && "$INSTALLATION_ID" =~ ^[0-9]+$ ]] || setup_fail credential_malformed
   grep -q -- '-----BEGIN' "$PEMF" || setup_fail credential_malformed
-  if ! openssl rsa -check -noout -in "$PEMF" >/dev/null 2>&1 \
-     && ! openssl pkey -check -noout -in "$PEMF" >/dev/null 2>&1; then
+  if ! env "${CHILD_SCRUB[@]}" openssl rsa -check -noout -in "$PEMF" >/dev/null 2>&1 \
+     && ! env "${CHILD_SCRUB[@]}" openssl pkey -check -noout -in "$PEMF" >/dev/null 2>&1; then
     setup_fail credential_malformed
   fi
   bc_ok_var JOB_TOKEN || setup_fail credential_malformed
@@ -268,17 +282,17 @@ hgit() {
   shift
   case "$mode" in
     token)
-      GIT_CONFIG_VALUE_0="AUTHORIZATION: basic ${FR_S2_BASIC}" env "${GIT_SCRUB[@]}" \
+      GIT_CONFIG_VALUE_0="AUTHORIZATION: basic ${FR_S2_BASIC}" env "${CHILD_SCRUB[@]}" \
         HOME="$GIT_HOME" XDG_CONFIG_HOME="$GIT_HOME" GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0 \
         GIT_CONFIG_COUNT=1 "GIT_CONFIG_KEY_0=http.${GIT_HOST}/.extraheader" \
         timeout 120 git "${GIT_OPTS[@]}" "$@" ;;
     junk)
-      GIT_CONFIG_VALUE_0="AUTHORIZATION: basic ${JUNK_BASIC}" env "${GIT_SCRUB[@]}" \
+      GIT_CONFIG_VALUE_0="AUTHORIZATION: basic ${JUNK_BASIC}" env "${CHILD_SCRUB[@]}" \
         HOME="$GIT_HOME" XDG_CONFIG_HOME="$GIT_HOME" GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0 \
         GIT_CONFIG_COUNT=1 "GIT_CONFIG_KEY_0=http.${GIT_HOST}/.extraheader" \
         timeout 120 git "${GIT_OPTS[@]}" "$@" ;;
     *)
-      env "${GIT_SCRUB[@]}" -u GIT_CONFIG_COUNT -u GIT_CONFIG_KEY_0 -u GIT_CONFIG_VALUE_0 \
+      env "${CHILD_SCRUB[@]}" -u GIT_CONFIG_COUNT -u GIT_CONFIG_KEY_0 -u GIT_CONFIG_VALUE_0 \
         HOME="$GIT_HOME" XDG_CONFIG_HOME="$GIT_HOME" GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0 \
         timeout 120 git "${GIT_OPTS[@]}" "$@" ;;
   esac
@@ -291,7 +305,7 @@ fr_s2_sha_absent_from_mirror() {
   [[ -n "$GIT_HOME" ]] || hermetic_init
   dest="$(mktemp -d "$STATE_DIR/git/mirror.XXXXXXXX")" || return 3
   [[ "$dest" == /?* ]] || return 3
-  hgit anon clone --mirror --quiet "$url" "$dest/parent.git" >/dev/null 2>&1 || { rm -rf -- "$dest"; return 3; }
+  hgit anon clone --mirror --quiet --template= "$url" "$dest/parent.git" >/dev/null 2>&1 || { rm -rf -- "$dest"; return 3; }
   listing="$(hgit anon -C "$dest/parent.git" rev-list --all 2>/dev/null)" || { rm -rf -- "$dest"; return 3; }
   rm -rf -- "$dest"
   if grep -qxF -- "$sha" <<<"$listing"; then return 1; fi
@@ -359,7 +373,7 @@ stage_mint() {
   now="$(date +%s)"
   hdr="$(printf '%s' '{"alg":"RS256","typ":"JWT"}' | b64url)"
   pld="$(printf '{"iat":%d,"exp":%d,"iss":%s}' "$((now - 60))" "$((now + 540))" "$APP_ID" | b64url)"
-  sig="$(printf '%s' "$hdr.$pld" | openssl dgst -sha256 -sign "$PEMF" 2>/dev/null | b64url)"
+  sig="$(printf '%s' "$hdr.$pld" | env "${CHILD_SCRUB[@]}" openssl dgst -sha256 -sign "$PEMF" 2>/dev/null | b64url)"
   [[ -n "$sig" ]] || mint_fail sign_failed
   FR_S2_JWT="$hdr.$pld.$sig"
   printf '::add-mask::%s\n' "$FR_S2_JWT"
@@ -381,22 +395,23 @@ stage_mint() {
   wipe "$STATE_DIR/mint-req.json"
   [[ "$REPLY" == 401 ]] && { wipe "$STATE_DIR/mint.json"; mint_fail unauthorized; }
   [[ "$REPLY" == 201 ]] || { wipe "$STATE_DIR/mint.json"; printf 'FR_S2 mint=failed stage=access_tokens http=%s\n' "$REPLY"; exit 1; }
-  # Persist the token BEFORE any check of it: the always() revoke can revoke only what is on disk. Atomic: a
-  # temp file in the same 0700 dir, then mv — a killed step never leaves a partial token. Until the mv lands,
-  # the revoke step falls back to a lone .token.* and then to mint.json (cleanup_measure leaves it for that).
+  # The token file is COMPLETE by construction: it is written to a temp file in the same 0700 dir and renamed
+  # only when jq succeeded and the content has the token shape. Otherwise the temp file stays a partial .token.*
+  # and mint.json stays too (cleanup_measure keeps it while no token file exists); cmd_revoke states the order.
   local tmp exp
-  tmp="$(mktemp "$STATE_DIR/.token.XXXXXXXX")" || mint_fail state_dir_unwritable
-  jq -j '.token // empty' "$STATE_DIR/mint.json" > "$tmp" 2>/dev/null || true
-  if ! chmod 600 -- "$tmp" || ! mv -f -- "$tmp" "$STATE_DIR/token"; then
-    mint_fail state_dir_unwritable
-  fi
-  FR_S2_TOKEN="$(< "$STATE_DIR/token")"
-  printf '::add-mask::%s\n' "$FR_S2_TOKEN"
-  bc_ok_var FR_S2_TOKEN || mint_fail token_shape
+  local +x jrc=0
+  # expires_at first, so a failed revoke of a token cut short below still names its expiry.
   exp="$(jq -r '.expires_at // empty' "$STATE_DIR/mint.json" 2>/dev/null)"
   if [[ "$exp" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]]; then
     printf '%s\n' "$exp" > "$STATE_DIR/expires_at"
   fi
+  tmp="$(mktemp "$STATE_DIR/.token.XXXXXXXX")" || mint_fail state_dir_unwritable
+  jq -j '.token // empty' "$STATE_DIR/mint.json" > "$tmp" 2>/dev/null || jrc=$?
+  chmod 600 -- "$tmp" || mint_fail state_dir_unwritable
+  FR_S2_TOKEN="$(< "$tmp")"
+  printf '::add-mask::%s\n' "$FR_S2_TOKEN"
+  { (( jrc == 0 )) && bc_ok_var FR_S2_TOKEN; } || mint_fail token_shape
+  mv -f -- "$tmp" "$STATE_DIR/token" || mint_fail state_dir_unwritable
 
   # Guard 4: no fork-object read runs unless the mint scope is EXACTLY the one parent and contents:read.
   local has_repos repos perms
@@ -531,7 +546,7 @@ git_attempt() { # <mode> <repo> <sha> -> LEG_CLASS, REPLY="<rc>:<class>"
   LEG_CLASS=inconclusive
   dir="$(mktemp -d "$STATE_DIR/git/leg.XXXXXXXX")" || { REPLY="000:other"; return 0; }
   [[ "$dir" == /?* ]] || { REPLY="000:other"; return 0; }
-  hgit anon init --bare -q "$dir/r.git" >/dev/null 2>&1 || { rm -rf -- "$dir"; REPLY="000:other"; return 0; }
+  hgit anon init --bare -q --template= "$dir/r.git" >/dev/null 2>&1 || { rm -rf -- "$dir"; REPLY="000:other"; return 0; }
   hgit "$mode" -C "$dir/r.git" fetch --no-tags --depth=1 "$GIT_HOST/$repo.git" "$sha" >/dev/null 2>"$errf" || grc=$?
   if (( grc == 0 )); then
     if hgit anon -C "$dir/r.git" rev-parse --verify -q "${sha}^{commit}" >/dev/null 2>&1; then
@@ -711,6 +726,23 @@ revoke_retryable() {
   esac
 }
 
+# revoke_wait CODE HDR_FILE -> REPLY = seconds before the next attempt: Retry-After (delta seconds); else, for a
+# 403/429, the x-ratelimit-reset epoch minus now; else the fixed REVOKE_SLEEP_S.
+revoke_wait() {
+  local ra reset now
+  ra="$(awk 'tolower($1) == "retry-after:" { v = $2 } END { gsub(/\r/, "", v); print v }' "$2" 2>/dev/null)"
+  if [[ "$ra" =~ ^[0-9]{1,6}$ ]]; then REPLY=$((10#$ra)); return 0; fi
+  if [[ "$1" == 403 || "$1" == 429 ]]; then
+    reset="$(awk 'tolower($1) == "x-ratelimit-reset:" { v = $2 } END { gsub(/\r/, "", v); print v }' "$2" 2>/dev/null)"
+    if [[ "$reset" =~ ^[0-9]{1,12}$ ]]; then
+      now="$(date +%s)"
+      REPLY=$(( 10#$reset > now ? 10#$reset - now : 0 ))
+      return 0
+    fi
+  fi
+  REPLY="$REVOKE_SLEEP_S"
+}
+
 revoke_expires() {
   local e=""
   [[ -f "$STATE_DIR/expires_at" ]] && e="$(head -n 1 "$STATE_DIR/expires_at")"
@@ -720,10 +752,10 @@ revoke_expires() {
 
 cmd_revoke() {
   state_dir_init
-  local f code attempt=1 src=""
+  local f code attempt=1 src="" slept=0
   local +x cand=""
-  # Source order: the token file (written by mv, so complete); then mint.json (complete whenever a .token.* can
-  # exist: stage_mint wipes it only after the mv); then a lone .token.*, which a kill may have cut short.
+  # Source order: the token file (renamed only once its content validated, so complete); then mint.json (parsed
+  # JSON, and kept by stage_mint until the token file exists); then a lone .token.*, which may be cut short.
   if token_file_ready; then
     cand="$(< "$STATE_DIR/token")"; src=complete
   fi
@@ -746,21 +778,25 @@ cmd_revoke() {
       exit 1
     fi
     revoke_wipe_all
-    printf 'FR_S2 revoke=skipped\n'
+    printf 'FR_S2 revoke=skipped reason=no_token_received\n'
     exit 0
   fi
-  # Bounded retry on a transient outcome only (revoke_retryable). Worst case 3 x 20 s + 2 x 5 s = 70 s, inside the
-  # step's 2 min.
+  # Bounded retry on a transient outcome only (revoke_retryable). The waits (revoke_wait) share one budget, so the
+  # worst case is 3 x 20 s + REVOKE_SLEEP_BUDGET_S, inside the step's 2 min. A wait longer than the budget left
+  # cannot clear inside this step: the revoke fails at once, loudly, and never overruns.
   while :; do
     code="$(bc_curl fr-s2-probe 'Authorization:Bearer :FR_S2_TOKEN' -- "${CURL_API[@]}" -X DELETE \
       -o /dev/null -D "$STATE_DIR/hdr" -w '%{http_code}' "$API/installation/token")" || true
     norm_code "$code"
-    revoke_retryable "$REPLY" "$STATE_DIR/hdr" || break
+    code="$REPLY"
+    revoke_retryable "$code" "$STATE_DIR/hdr" || break
     (( attempt < REVOKE_ATTEMPTS )) || break
-    sleep "$REVOKE_SLEEP_S"
+    revoke_wait "$code" "$STATE_DIR/hdr"
+    (( slept + REPLY <= REVOKE_SLEEP_BUDGET_S )) || break
+    sleep "$REPLY"
+    slept=$((slept + REPLY))
     attempt=$((attempt + 1))
   done
-  code="$REPLY"
   # Wiped only now, once the outcome is known: no later step can revoke it, and the runner is discarded.
   revoke_wipe_all
   # A 401 for a complete token: GitHub no longer accepts it, so there is nothing left to revoke. A 401 for a
