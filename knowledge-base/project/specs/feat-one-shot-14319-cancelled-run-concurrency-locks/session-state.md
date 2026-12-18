@@ -32,3 +32,4 @@
 - constraint: Fold all five pending-operator retrospective proposals into this PR, operator decision 2026-12-17.
 cto_spawns=2
 - supersession probe attempt 2 2026-12-18T00:39:11Z
+- supersession probe run B 2026-12-18T00:39:59Z; run A 50194304664 cancelled with detect queued
