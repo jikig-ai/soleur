@@ -1,8 +1,17 @@
 ---
 title: "Sentry dataset migration: prefer a structural constraint decision over incremental scanner hardening"
-date: 2026-12-18
+date: "2026-12-18"
 category: engineering
 module: scripts/lib/sentry-events-dataset-scan.py
+problem_type: security_issue
+component: tooling
+symptoms:
+  - "Static review accepted compliant-looking pinned requests while adjacent shell could rewrite the URL or host"
+  - "Repeated sibling bypasses expanded scanner hardening beyond the dataset migration's owned property"
+  - "Recovery found early-archived plan/spec artifacts and invalid final-head verification receipts"
+root_cause: scope_issue
+resolution_type: workflow_improvement
+severity: medium
 tags:
   - sentry
   - shell
@@ -10,8 +19,10 @@ tags:
   - scanner
   - review-fix-rounds
   - workflow
+  - recovery
 issue: 14247
 pr: 14248
+synced_to: ["soleur:compound-capture", "soleur:one-shot"]
 ---
 
 # Learning: Sentry dataset migration — constraint-first scanner scope
@@ -39,6 +50,43 @@ The stop rule eventually fired. The operator ruled on 2026-12-17 to scope back a
 6. **Even new workflow rules need adversarial closure checks.** The capped verifier found that the one-shot resolver paragraph still read as an unconditional spawn after the class-path fork. Because this was a post-cap P2, it was filed as #14400 rather than fixed in this PR.
    - **Prevention:** pins for routing rules must test the downstream action's exclusion condition as a whole sentence, not only count the upstream decision paragraph.
 
+## Recovery Capture (OpenCode, 2026-12-18)
+
+Reviewed-Coverage: sequential-fallback
+
+### Problem and investigation
+
+The Devin parallel session died after the implementation and review commits had been pushed. Recovery began with a timestamped run name rather than a branch name, an early-archived plan/spec, stale seat metadata, and inherited verification receipts of mixed validity. Branch/PR/plan identity probes established that the real branch was `feat-one-shot-14247-sentry-dataset-errors`, its clean head and remote were both `c4d2779d2e212cb11a19017888a422e8a426eaf0`, and PR #14248 was the open self-artifact. Detailed receipts live in this branch's `session-state.md` **Recovery Phase** rather than being duplicated here.
+
+The inherited evidence could not simply be trusted: the final-ratchet log was a script-path failure, the default TypeScript run had OOM'd, and current Infra Validation had a suite timeout. Each was re-measured or classified against the current head. The timeout matched pre-existing #14278 and the post-SIGTERM cleanup shape matched #13055; neither was relabeled as a Sentry migration regression.
+
+### Solution
+
+Restore the active artifacts without changing their scope, then re-run the gates that consume them:
+
+```bash
+git mv knowledge-base/project/plans/archive/20261218-160411-2026-12-15-fix-sentry-events-dataset-plan.md \
+  knowledge-base/project/plans/2026-12-15-fix-sentry-events-dataset-plan.md
+git mv knowledge-base/project/specs/archive/20261218-160411-feat-one-shot-14247-sentry-dataset-errors \
+  knowledge-base/project/specs/feat-one-shot-14247-sentry-dataset-errors
+bash plugins/soleur/scripts/completion-floor.sh --phase qa
+```
+
+The first QA floor read failed with `missing=test-scenarios-or-marker`; after restoration, its single retry passed. QA re-read the active plan and confirmed that its scenarios are prose only, so no dev server was started. Ten stale seats were swept to `status=crash` without a blind respawn. The technical-ruling and review floors passed, and the branch tally remained below its agent-round gate with the escalation cap unchanged.
+
+The inherited TypeScript crash has a measured workaround, not an unverified success claim:
+
+```bash
+NODE_OPTIONS=--max-old-space-size=4096 bunx tsc --noEmit
+# recovery receipt: rc=0, empty stdout/stderr
+```
+
+The repository already owns the canonical prevention in `lefthook.yml` **web-platform-typecheck**: it pins `node_modules/.bin/tsc` and sets `--max-old-space-size=6144` (#9384). The 4 GB run is supplementary recovery evidence, not a replacement for that hook or a new workflow proposal.
+
+### Key insight and prevention
+
+Recovery is a new measurement of the current tree, not a continuation of an old green claim. Verify branch/PR/plan identity before touching a worktree; keep plan/spec artifacts active until the last live ship read; sweep stale seats before recovery; and accept only receipts whose command, path, head and rc actually ran. Repository-owned scripts resolve from the worktree, while loader-owned scripts resolve from the verified installed plugin root. The canonical ratchet runner is `scripts/pre-push-ratchet-lane.sh`; a nonexistent `scripts/prepush-ratchet-lane.sh` receipt is not evidence.
+
 ## Session Errors
 
 1. **Treating the initial dataset fix as only a small caller migration underestimated the review surface.**
@@ -65,6 +113,57 @@ The stop rule eventually fired. The operator ruled on 2026-12-17 to scope back a
     - **Prevention:** use `pgrep -a <name>` or argv-slot-anchored `awk` probes for one-off process inspection.
 12. **The GitHub REST job-log endpoint hit a user rate limit while investigating the draft aggregator.**
     - **Prevention:** use already available workflow source and `gh pr checks` output first; reserve REST log fetches for failures whose classification is still uncertain.
+13. **The recovery request's timestamped worktree name did not match a branch.**
+    - **Recovery:** compared both names against GitHub and matched the plan/spec to open issue #14247 and open PR #14248 before reusing anything.
+    - **Prevention:** verify branch, PR and plan identity before resetting or reusing a recovered worktree; treat a timestamp as a possible run ID, not proof of a second branch.
+14. **The first capacity probe used a plugin-relative path for repository-owned `scripts/test-all.sh`.**
+    - **Recovery:** located the actual worktree script and reran the capacity probe from it.
+    - **Prevention:** resolve repository-owned scripts from the worktree and loader-owned scripts from the verified installed plugin root.
+15. **One GitHub job-log download failed with `zip: not a valid zip file`.**
+    - **Recovery:** retried the same `gh run view --job … --log` download successfully and used only the complete retry.
+    - **Prevention:** retry a corrupt log-cache download once and never treat a missing log as evidence about the job.
+16. **Four diagnostic operations mistyped `jikig-ai` as `jikog-ai` (a log tail, a tally increment, a seat-file read and a run-health prompt path).**
+    - **Recovery:** corrected every operand, discarded output from failed invocations, verified the existing compound snapshot by `cmp`, and switched file tools to worktree-relative paths.
+    - **Prevention:** use worktree-relative paths for repository files and one carefully verified literal root for loader scripts; never retype a long root for each operand.
+17. **Early archival removed the active plan/spec and caused `SOLEUR_FLOOR_GATE phase=qa status=fail missing=test-scenarios-or-marker`.**
+    - **Recovery:** restored the same artifacts to their active paths and passed the single allowed floor retry.
+    - **Prevention:** keep plan/spec artifacts active until ship's last live read; on recovery, restore them before rerunning artifact-dependent floors. **Null-guardrail finding:** `completion-floor.sh` exists and one-shot invokes it, but no `.github/` or `.claude/hooks/` reference was found; this is **unwired outside the skill**. Do not auto-wire CI in this PR—record the finding for a dedicated reviewed change.
+18. **The inherited final-ratchet receipt used nonexistent `scripts/prepush-ratchet-lane.sh`.**
+    - **Recovery:** excluded the receipt from evidence and identified canonical `scripts/pre-push-ratchet-lane.sh` for the ship run.
+    - **Prevention:** accept only a receipt whose command path, head, rc and verdict all ran; a path failure is not a test result.
+19. **Ten seats from the dead Devin session remained falsely active in run metadata.**
+    - **Recovery:** swept all ten to `status=crash` and did not respawn over the clean diff.
+    - **Prevention:** sweep and decide stale seats before any recovery spawn, and inspect the diff first.
+20. **Current Infra Validation timed out in `web-host-provisioner-parity-mutation.test.sh`, followed by the known post-SIGTERM cleanup abort.**
+    - **Recovery:** pulled the job and per-suite logs, confirmed 68 other leg suites passed and many mutation controls had succeeded, and matched the existing #14278/#13055 classes.
+    - **Prevention:** classify timeout and assertion evidence per suite under load; use the existing trackers and exact-head CI rather than guessing a product regression.
+21. **The inherited default TypeScript run crashed with `JavaScript heap out of memory`.**
+    - **Recovery:** ran `NODE_OPTIONS=--max-old-space-size=4096 bunx tsc --noEmit` and recorded rc 0 with empty stdout/stderr.
+    - **Prevention:** use the existing `lefthook.yml` **web-platform-typecheck** guard with its pinned binary and 6144 MB heap (#9384); keep any supplementary retry on an explicit rc receipt and investigate only if the canonical guarded path also crashes.
+22. **Session-start maintenance printed a dirty-root pull warning and a temp-quarantine notice.**
+    - **Recovery:** preserved the operator's dirty root files and continued in the clean feature worktree without resetting or stashing anything.
+    - **Prevention:** read maintenance markers and protect unrelated operator state instead of forcing a pull or cleanup.
+23. **Overlap preflight and capacity probes reported shared files and sibling runs.**
+    - **Recovery:** recorded advisory overlap exit 13 and deferred heavy local gates rather than competing with sibling suites.
+    - **Prevention:** use the existing overlap and capacity gates; shared filenames and contention are not permission to run a duplicate full gate.
+24. **The first faceted learning search truncated its input with `SIGPIPE`.**
+    - **Recovery:** reran with a bounded reader that consumed the full match stream, then narrowed by facet and keyword.
+    - **Prevention:** bound output with a reader that drains the producer instead of an early-exit `head` pipeline whose status can be misread.
+25. **The existing learning initially lacked the capture schema's required enum fields.**
+    - **Recovery:** added valid `problem_type`, `component`, `symptoms`, `root_cause`, `resolution_type` and `severity` metadata before documentation editing.
+    - **Prevention:** validate every required capture-schema field before creating or updating a learning.
+26. **YAML validation parsed the unquoted ISO date as `datetime.date` instead of the schema-required string.**
+    - **Recovery:** quoted `date: "2026-12-18"` and reran validation to `YAML_VALIDATION=PASS`.
+    - **Prevention:** quote ISO dates in capture frontmatter and validate the parsed YAML type, not only the text shape.
+27. **Some loader-owned reads used the main-checkout plugin root after the session moved into a linked worktree, conflicting with the corpus's bare-root read rule.**
+    - **Recovery:** kept repository-owned artifact reads and edits on worktree-absolute paths, retained only the verified installed root that OpenCode's adapter names for loader-owned scripts, and spawned no subagent over the ambiguous boundary.
+    - **Prevention:** pass worktree-absolute paths plus HEAD for repository content and subagents, keep the loader root distinct, and resolve any adapter/corpus conflict in a dedicated reviewed clarification rather than silently widening either rule.
+28. **`run-health-emit.sh` exited 0 when its `--prompt-file` operand did not exist.**
+    - **Recovery:** proved the already-recorded `phase_prompts/6.md` was byte-identical to the intended brief with `cmp`, then re-emitted with a worktree-relative operand and verified `phase_prompts/6.attempt-2.md` in the ledger.
+    - **Prevention:** after every prompt-bearing emit, assert that `prompt_snapshot` names a regular non-empty file under `phase_prompts`; exit 0 alone does not prove a snapshot was written. Route this caller-side check to one-shot's run-health guidance.
+29. **Seat sweep classified ten seats as crashed but left their status `running`, so the run-health summary still reported ten active.**
+    - **Recovery:** verified artifacts and decided nine seats as `recovered`; left the original semgrep seat `running` with `classification=crash` because its own artifact is absent, yielding an honest `active=1, recovered=9` ledger without a fabricated respawn.
+    - **Prevention:** follow sweep with an artifact-backed `decide` for every seat and disclose any unresolved seat instead of treating classification alone as terminal bookkeeping.
 
 ## Recurring-vs-One-Off Triage
 
@@ -80,9 +179,28 @@ The stop rule eventually fired. The operator ruled on 2026-12-17 to scope back a
 | Draft-light expected red misread | recurring | documented here; CI workflow already carries the explicit line |
 | Process probe self-match hook rejection | one-off | use the hook's suggested process inspection form |
 | GitHub REST rate limit | one-off | no workflow change; use local workflow source first |
+| Recovery 13 — worktree/run identity confusion | one-off | resolved with branch, PR and plan identity probes |
+| Recovery 14 — repository/plugin path confusion | recurring | already covered by absolute-path rules; captured here without a new issue |
+| Recovery 15 — corrupt GitHub log cache | one-off | identical retry succeeded; incomplete download excluded |
+| Recovery 16 — repeated absolute-path typos | recurring | already covered by absolute-path rules; corrected outputs discarded |
+| Recovery 17 — early artifact archival | recurring | fixed inline by restoration; null-guardrail finding **unwired outside one-shot** deferred for dedicated review |
+| Recovery 18 — invalid ratchet receipt | recurring | failed receipt excluded; canonical exact-head runner remains owed to ship |
+| Recovery 19 — stale crash seats | recurring | existing seat-liveness sweep used; no blind respawn |
+| Recovery 20 — infra timeout and cleanup abort | recurring | already file-tracked in #14278 and #13055 |
+| Recovery 21 — inherited TypeScript OOM | one-off | supplementary 4 GB retry passed; canonical 6144 MB lefthook guard already covers prevention |
+| Recovery 22 — session-start host warnings | one-off | unrelated operator state preserved; clean feature worktree used |
+| Recovery 23 — overlap and capacity friction | recurring | existing advisory and load gates used; no duplicate full gate |
+| Recovery 24 — facet search SIGPIPE | one-off | rerun with a full-stream bounded reader |
+| Recovery 25 — missing capture-schema fields | one-off | required metadata added and validated before editing |
+| Recovery 26 — YAML date type mismatch | recurring | quote ISO dates; route the prevention to `compound-capture` |
+| Recovery 27 — loader/worktree root boundary conflict | recurring | worktree-absolute repository reads restored; adapter/corpus clarification deferred for dedicated review |
+| Recovery 28 — prompt emit fail-open | recurring | snapshot verified by `cmp` and re-emitted; caller-side snapshot assertion routed to one-shot |
+| Recovery 29 — sweep did not finalize seat status | recurring | nine artifact-backed decisions recovered; one artifact-less semgrep seat disclosed unresolved |
 
 ## Verification Notes
 
 The final capped verification seat on merge head `255301df87ea4568fbb85f9587014a52e20bde94` reported `0/1/0`. It verified that the scope-back diff narrowed the contract consistently, the fixed manifest still passed `303` pins, the scope-back scanner executable behavior was unchanged apart from contract text, the merge-aware scan receipts were byte-equivalent and non-zero-finding, and the workflow contract mostly agreed. Its single P2 was the one-shot resolver spawn-loop hole filed as #14400.
 
 The exact-head Infra Validation run for `255301df87ea4568fbb85f9587014a52e20bde94` completed green, including validate, fixed deploy-script tests, all four deploy-script shards, bastion boot rehearsal, and the aggregate. Draft CI's `test` red remained the intentional draft-light `full battery owed at ready` state, not a Sentry assertion failure.
+
+Recovery verification on `c4d2779d2e212cb11a19017888a422e8a426eaf0` recorded a passing review floor, a passing QA floor after artifact restoration, `YAML_VALIDATION=PASS`, and the explicit 4 GB TypeScript rc 0 receipt. The current draft `test` red was read as draft-light only after its log printed `draft: full battery owed at ready`; the separate infra timeout remains tracked by #14278. Final exact-head ratchet, ready-state full CI, merge, release and postmerge are not claimed by this learning.
