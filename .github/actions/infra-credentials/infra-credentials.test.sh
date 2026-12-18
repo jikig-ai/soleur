@@ -5041,8 +5041,9 @@ p_ifr_4() { # opted in, Tier B, key present: exactly one plain line, no TF_VAR_ 
   ifr_run true "$(ifr_payload)"
   EXTRA_ENV=()
   [[ "$LOADER_RC" -eq 0 ]] || { R2_WHY="[order] rc=$LOADER_RC"; return 1; }
-  m="$(grep -nxF -- "::add-mask::$IFR_FIX" "$LOADER_DIR/stdout" | head -1 | cut -d: -f1)"
-  w="$(grep -n "^${IFR_KEY}<<" "$LOADER_DIR/stdout" | head -1 | cut -d: -f1)"
+  # No match is an answer here (the check below reports it), so the capture absorbs grep's exit 1.
+  m="$(grep -nxF -- "::add-mask::$IFR_FIX" "$LOADER_DIR/stdout" | head -1 | cut -d: -f1)" || m=""
+  w="$(grep -n "^${IFR_KEY}<<" "$LOADER_DIR/stdout" | head -1 | cut -d: -f1)" || w=""
   [[ -n "$m" && -n "$w" && "$m" -lt "$w" ]] || { R2_WHY="[order] mask line ${m:-none}, write line ${w:-none}: the mask must come first"; return 1; }
 }
 p_ifr_4b() { # opted in, the value is not one _bearer_ok line -> malformed, zero lines for the name, nothing exported.
