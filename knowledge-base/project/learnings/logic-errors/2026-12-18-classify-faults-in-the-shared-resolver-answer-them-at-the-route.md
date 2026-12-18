@@ -22,7 +22,7 @@ Context: authorization hardening on the repo-setup path (PR #14353).
 
 A review finding asked that a fault on one internal check be answered exactly like an ordinary refusal at the
 API, so that the answer's status cannot carry information. The first fix did that inside the shared resolver: a
-fault became the refusal outcome. That resolver has four consumers, though. Three of them (setup, install,
+fault became the refusal outcome. That resolver has five consumers, though. Three of them (setup, install,
 detect) answer a caller. The other two (the nightly backfill and the post-deploy re-check script) do not, and
 they must keep treating a fault as transient: one retries next run, the other reports INDETERMINATE rather than
 FAIL. Collapsing in the resolver silently converted their transients into terminal answers. The second review
