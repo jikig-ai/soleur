@@ -1063,7 +1063,7 @@ ledger_git() {
   fi
   local scratch_home="${SHM_WORK:-/nonexistent}"
   "$T_ENV" "${unset_args[@]}" GIT_TERMINAL_PROMPT=0 \
-    GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_NO_REPLACE_OBJECTS=1 \
+    GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_NO_REPLACE_OBJECTS=1 GIT_GRAFT_FILE=/dev/null \
     HOME="$scratch_home" XDG_CONFIG_HOME="$scratch_home" \
     "$T_GIT" --no-replace-objects -C "$REPO_ROOT" \
     -c core.hooksPath=/dev/null -c core.fsmonitor=false -c credential.helper= \
@@ -1086,8 +1086,34 @@ ledger_git_config_check() {
   risky="$({ ledger_git config --show-scope --get-regexp '^http\.' 2>/dev/null || true; } \
     | "$T_GREP" -vE '^command[[:space:]]' || true)"
   [[ -z "$risky" ]] || die 2 "reason=ledger-git-config-unsafe"
+  # SV-1: `git fetch <url>` also reads a [remote "<url>"] section, whose proxy overrides -c http.proxy=. Refuse any
+  # repo-scope key of a remote named as a ledger source, and any remote's proxy or vcs key.
+  local remotes rsrc
+  remotes="$({ ledger_git config --show-scope --get-regexp '^remote\.' 2>/dev/null || true; } \
+    | "$T_GREP" -vE '^command[[:space:]]' || true)"
+  if [[ -n "$remotes" ]]; then
+    if "$T_GREP" -qiE '^[a-z]+[[:space:]]+remote\..*\.(proxy|proxyauthmethod|vcs)([[:space:]]|$)' <<<"$remotes"; then
+      die 2 "reason=ledger-git-config-unsafe"
+    fi
+    for rsrc in "$LEDGER_SRC_JIKIG_AI" "$LEDGER_SRC_SOLEUR_AI"; do
+      if "$T_GREP" -qF $'\t'"remote.${rsrc}." <<<"$remotes"; then
+        die 2 "reason=ledger-git-config-unsafe"
+      fi
+    done
+  fi
   replaced="$(ledger_git for-each-ref --format='%(refname)' refs/replace 2>/dev/null)" || die 2 "reason=ledger-git-config-unsafe"
   [[ -z "$replaced" ]] || die 2 "reason=ledger-git-config-unsafe"
+  # SV-2: a legacy grafts file rewrites parents (an off-branch pin could pass --is-ancestor). GIT_GRAFT_FILE is pinned
+  # to /dev/null on every ledger call, and a grafts file in the worktree or common git dir is refused outright.
+  local gdirs gd
+  gdirs="$(ledger_git rev-parse --path-format=absolute --git-dir --git-common-dir 2>/dev/null)" || die 2 "reason=ledger-git-config-unsafe"
+  [[ -n "$gdirs" ]] || die 2 "reason=ledger-git-config-unsafe"
+  while IFS= read -r gd; do
+    [[ -n "$gd" ]] || continue
+    if [[ -e "${gd}/info/grafts" ]]; then
+      die 2 "reason=ledger-git-config-unsafe"
+    fi
+  done <<<"$gdirs"
 }
 
 # PERF-3: the ledger branches share no history with this checkout, so skip have-negotiation entirely.
@@ -1974,7 +2000,7 @@ do_verify() {
 build_provenance_jsonl() {
   local out_f="$1" mat="$2" pman="$3" pr2k="$4" pgsha="$5"
   # R8 (CLO): the pin is sealed once, as the FIRST line, outside the copied-set indexing and the record counts.
-  [[ "$LEDGER_PIN" =~ $LEDGER_PIN_RE ]] || die 2 "reason=ledger-fetch-failed"
+  [[ "$LEDGER_PIN" =~ $LEDGER_PIN_RE ]] || die 1 "reason=ledger-pin-malformed"
   # shellcheck disable=SC2016
   "$T_JQ" -nc --arg lp "$LEDGER_PIN" '{disposition:"ledger_pin",ledger_pin:$lp}' > "$out_f"
   local r_idx r_cls r_ksha r_sha r_sz r_let r_set r_llm r_slm
@@ -2071,6 +2097,12 @@ do_provenance_seal() {
       [[ "${cv[$i]}" == "-" ]] && cv[i]=""
     done
     [[ -z "${cv[0]}" || "${cv[0]}" =~ $ISO_UTC_RE ]] || die 1 "reason=resume-files-invalid"
+    # SV-3: the pointers read back from the file get the same shape checks a fresh seal applies to its flags.
+    if [[ -n "${cv[0]}" ]]; then
+      [[ "${cv[1]}" =~ $SHA256_RE ]] || die 1 "reason=resume-files-invalid"
+      [[ "${cv[2]}" =~ $TS_MANIFEST_KEY_RE && "${cv[2]}" == *.jsonl ]] || die 1 "reason=resume-files-invalid"
+      [[ "${cv[3]}" =~ $GIT_SHA_RE ]] || die 1 "reason=resume-files-invalid"
+    fi
     [[ -n "$A_PRE_MANIFEST" ]] && cv[1]="$A_PRE_MANIFEST"
     [[ -n "$A_PRE_R2_KEY" ]] && cv[2]="$A_PRE_R2_KEY"
     [[ -n "$A_PRE_GIT_SHA" ]] && cv[3]="$A_PRE_GIT_SHA"

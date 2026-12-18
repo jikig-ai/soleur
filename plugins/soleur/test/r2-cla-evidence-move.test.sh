@@ -2002,6 +2002,13 @@ cp "$PROV_OUT/provenance.jsonl" "$TAMPER_DIR/provenance.jsonl"
 tamper_case "pre-migration git sha that differs from the sealed rows" resume-provenance-differ --pre-migration-git-sha "cafebabe1234567"
 /usr/bin/jq -c 'if .index == 1 then .migrated_at_utc = "2026-01-01T00:00:00Z" else . end' "$PROV_OUT/provenance.jsonl" > "$TAMPER_DIR/provenance.jsonl"
 tamper_case "JSONL whose copied rows disagree on migrated_at_utc" resume-files-invalid
+# SV-3: the pointers read back from the file get the fresh seal's shape checks
+/usr/bin/jq -c 'if .disposition == "copied" then .pre_migration_git_sha = "not a git sha" else . end' "$PROV_OUT/provenance.jsonl" > "$TAMPER_DIR/provenance.jsonl"
+tamper_case "JSONL whose pre_migration_git_sha is not a git sha" resume-files-invalid
+/usr/bin/jq -c 'if .disposition == "copied" then .pre_migration_r2_key = "signatures/elsewhere.json" else . end' "$PROV_OUT/provenance.jsonl" > "$TAMPER_DIR/provenance.jsonl"
+tamper_case "JSONL whose pre_migration_r2_key is not a manifest key" resume-files-invalid
+/usr/bin/jq -c 'if .disposition == "copied" then .pre_migration_manifest_sha256 = "abc" else . end' "$PROV_OUT/provenance.jsonl" > "$TAMPER_DIR/provenance.jsonl"
+tamper_case "JSONL whose pre_migration_manifest_sha256 is not a sha256" resume-files-invalid
 # R8: the sealed pin row must name exactly the --ledger-pin given
 tail -n +2 "$PROV_OUT/provenance.jsonl" > "$TAMPER_DIR/provenance.jsonl"
 tamper_case "JSONL with no ledger_pin row" ledger-pin-mismatch
@@ -2721,6 +2728,23 @@ herm_git config --unset http.sslCAInfo || fail "CE45: teardown - http key"
 herm_git update-ref "refs/replace/$(ledger_tip "$LEDGER_J")" "$(ledger_tip "$LEDGER_S")" || fail "CE45: setup - replace ref"
 ss1_unsafe "a refs/replace ref"
 herm_git update-ref -d "refs/replace/$(ledger_tip "$LEDGER_J")" || fail "CE45: teardown - replace ref"
+# SV-1: a remote's proxy (any remote) and any key of a remote named as a ledger source; http.<url>.* keys
+herm_git config remote.origin.proxy "http://127.0.0.1:9" || fail "CE45: setup - remote proxy"
+ss1_unsafe "a remote.<name>.proxy key"
+herm_git config --remove-section remote.origin || fail "CE45: teardown - remote proxy"
+herm_git config "remote.${LEDGER_J}.fetch" "+refs/heads/*:refs/remotes/x/*" || fail "CE45: setup - ledger-named remote"
+ss1_unsafe "a remote section named as a ledger source"
+herm_git config --remove-section "remote.${LEDGER_J}" || fail "CE45: teardown - ledger-named remote"
+herm_git config "http.https://github.com/.sslVerify" false || fail "CE45: setup - http.<url> key"
+ss1_unsafe "an http.<url>.* key"
+herm_git config --remove-section "http.https://github.com/" || fail "CE45: teardown - http.<url> key"
+# SV-2: a legacy grafts file in the checkout's git dir
+HERM_GRAFTS="$HERM_REPO/.git/info/grafts"
+assert_fixture_dir "$HERM_REPO/.git"
+mkdir -p "$HERM_REPO/.git/info"
+printf '%s %s\n' "$(ledger_tip "$LEDGER_J")" "$(ledger_tip "$LEDGER_S")" > "$HERM_GRAFTS"
+ss1_unsafe "an info/grafts file"
+rm -f "$HERM_GRAFTS"
 # A global (HOME) config redirect is not read at all
 assert_fixture_dir "$SUITE_ROOT"
 if [[ -e "$SUITE_ROOT/.gitconfig" ]]; then
@@ -2866,6 +2890,20 @@ assert_eq 2 "$RRC" "CE48c: a 412 on the first attempt still dies"
 assert_has "$ERR" "code=412 reason=put-soleur-failed" "CE48c: reports put-soleur-failed code=412"
 reset_r2
 
+# CE49 (SV-4): every reason added by the #14284 review rounds is emitted by the script and routed by name in the
+# runbook; the pin-shape refusal has its own reason, not the transport reason ledger-fetch-failed
+for rr in ledger-git-config-unsafe hash-invalid ledger-pin-malformed ledger-pin-mismatch put-retry-precondition-mismatch \
+  resume-provenance-differ resume-files-invalid phrase-unknown; do
+  if grep -qE "reason=(\\\$\\{2:-)?${rr}|hard-abort:${rr}" "$SUT"; then
+    pass
+  else
+    fail "CE49: the script does not emit reason ${rr}"
+  fi
+  assert_has "$(cat "$RUNBOOK")" "\`${rr}\`" "CE49: the runbook routes ${rr} by name"
+done
+# shellcheck disable=SC2016
+assert_has "$(cat "$SUT")" '[[ "$LEDGER_PIN" =~ $LEDGER_PIN_RE ]] || die 1 "reason=ledger-pin-malformed"' "CE49: the provenance pin-shape refusal has its own reason"
+
 # ==================================================================================================
 echo "--- CE37: Runbook ## P6: subcommand parity (scoped to # --- Dispatch case block) ---"
 # ==================================================================================================
@@ -2927,10 +2965,10 @@ else
 fi
 
 # --- Anti-vacuity floor (AP-023: column-0 if, printf >&2, exit 1) --------------------------------
-# CLA_FLOOR is the measured count, raised in the same edit that added CE40e, CE48 and the R8 ledger_pin rows.
+# CLA_FLOOR is the measured count, raised in the same edit that added the SV-1..SV-3 rows and CE49.
 # shellcheck disable=SC2031
 cla_ran=$((PASS + FAIL))
-CLA_FLOOR=1097
+CLA_FLOOR=1142
 if ((cla_ran < CLA_FLOOR)); then
   printf 'FLOOR TRIPPED: only %s assertions ran, expected at least %s; this is NOT a pass\n' "$cla_ran" "$CLA_FLOOR" >&2
   exit 1
