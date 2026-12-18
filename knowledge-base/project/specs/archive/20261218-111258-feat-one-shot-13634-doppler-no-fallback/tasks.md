@@ -40,4 +40,4 @@ Never edit `cloud-init-registry.yml` or any path in `registry-host-replace-dispa
 
 - [x] 5.1 File follow-up 1 (registry; `Operator-authorizes:`, skip label, hold-in-plan instruction, per-site table, names-only check), follow-up 2 (inngest image-staged + one replace), follow-up 3 (git-data fallback-absent probe, milestoned).
 - [x] 5.2 Add the #7775 body checklist item (12 ack keys); post the #14171 sequencing comment.
-- [ ] 5.3 PR body: merge-triggered workflow table first, `Closes #13634`, follow-ups; re-measure git-data budget on the enqueued head.
+- [x] 5.3 PR body: merge-triggered workflow table first, `Closes #13634`, follow-ups; re-measure git-data budget on the enqueued head. Measured 2026-12-18 on 505cd4c5aa: stored 32240 B, headroom 528 B (floor 512).
