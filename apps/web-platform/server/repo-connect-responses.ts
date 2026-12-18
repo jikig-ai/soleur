@@ -24,6 +24,7 @@ import {
   resolveGithubLoginForUser,
   type GithubLoginForUserResult,
 } from "@/server/github-login";
+import { isCoveredProbeFault } from "@/server/covered-probe";
 import {
   resolveOwningInstallationForRepoDetailed,
   resolveReachableInstallationIdsDetailed,
@@ -202,9 +203,11 @@ export type InstallationWriteStage = IndeterminateStage | "workspace-read" | "id
  *   - `write`: the workspace's repository is `owned` by the candidate id for
  *     this caller; write conditionally on `repoUrl` being unchanged.
  *   - `refuse`: do not write (the binding authority did not answer `owned`
- *     with the candidate id, the repository URL does not parse strictly, or
- *     the caller's login is missing or could not be read).
- *   - `indeterminate`: do not write; the answer was inconclusive.
+ *     with the candidate id, the repository URL does not parse strictly, the
+ *     caller verifiably has no GitHub login, or the probe of a covering
+ *     installation faulted — answered like not-visible, reported to Sentry).
+ *   - `indeterminate`: do not write; the answer was inconclusive (including a
+ *     failed read of the caller's login).
  */
 export type InstallationWriteDecision =
   | { kind: "no-repo" }
@@ -311,6 +314,17 @@ export async function decideInstallationWriteForWorkspace(args: {
     case "not-visible":
       return { kind: "refuse", outcome: owning.outcome };
     case "indeterminate":
+      // Refused like not-visible so the route's answer cannot show the
+      // repo is covered; the fault itself stays visible in Sentry.
+      if (isCoveredProbeFault(owning)) {
+        reportSilentFallback(null, {
+          feature,
+          op: "caller-write-indeterminate",
+          tags: { stage: owning.stage },
+          message: "Could not determine the caller's access to the repository",
+        });
+        return { kind: "refuse", outcome: "not-visible" };
+      }
       return { kind: "indeterminate", stage: owning.stage };
     default: {
       const unreachable: never = owning;

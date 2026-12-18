@@ -224,21 +224,22 @@ function RepoErrorRecovery({ repoUrl }: { repoUrl: string | null }) {
     { repoUrl, repoStatus: "error" },
   );
 
-  // Setup refused this account on this repository: Reconnect would be refused
-  // again, so it is hidden and the forward path is choosing another repository.
+  // Setup refused this account on this repository. The refusal is uniform, so
+  // it may be a transient GitHub fault: Reconnect stays, next to choosing
+  // another repository.
   const accessDenied = resetupError === "access_denied";
 
   return (
     <div>
       <p className="mb-4 text-sm text-red-400">
         {accessDenied
-          ? "Your GitHub account can't make changes to this repository, so Soleur can't reconnect it. Choose a different repository, or ask the repository's owner to give your GitHub account the Write role."
+          ? "Soleur couldn't confirm that your GitHub account can make changes to this repository. Choose a different repository, or ask the repository's owner to give your GitHub account the Write role. If your account already has that access, GitHub may have been briefly unavailable: try Reconnect again in a moment."
           : resetupError
             ? "We couldn't finish setting up your project. Try reconnecting, or re-select the repository."
             : "Something went wrong during project setup."}
       </p>
       <div className="flex flex-wrap items-center gap-3">
-        {repoUrl && !accessDenied ? (
+        {repoUrl ? (
           <Button
             variant="danger"
             type="button"

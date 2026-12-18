@@ -6,6 +6,7 @@ import {
   probeOrgMembership,
 } from "@/server/github-app";
 import { reportSilentFallback } from "@/server/observability";
+import { COVERED_PROBE_STAGE } from "@/server/covered-probe";
 
 interface ServiceClientLike {
   from: (table: string) => unknown; // PostgREST chain
@@ -140,8 +141,10 @@ export type IndeterminateStage =
   | "membership-degraded"
   | "lookup"
   | "reachability"
+  | "covered-probe"
   | "write-check"
   | "deadline";
+
 
 export type OwningInstallationOutcome =
   | { outcome: "owned"; installId: number }
@@ -210,10 +213,12 @@ async function checkFoundInstallationReachable(
  *   2. findRepoInstallation: not-found or suspended → not-visible;
  *      indeterminate → indeterminate/lookup.
  *   3. reachability of the FOUND installation: not reachable → not-visible;
- *      a probe or mint fault → indeterminate/reachability.
+ *      a probe or mint fault, or a deadline abort during the probe →
+ *      indeterminate/covered-probe (refused like not-visible by the routes,
+ *      transient for the cron and the re-check script).
  *   4. checkCallerRepoWriteAccess with the found id: write → owned;
  *      no-write → no-write; indeterminate → indeterminate/write-check.
- *   5. an aborted `signal` at any step → indeterminate/deadline.
+ *   5. an aborted `signal` at any other step → indeterminate/deadline.
  *
  * The id returned in `owned` is the found installation's id — the id that was
  * authorized — never another id from the reachable set.
@@ -250,22 +255,16 @@ export async function resolveOwningInstallationForRepoDetailed(args: {
   if (lookup.suspended) return { outcome: "not-visible" };
 
   const reach = await checkFoundInstallationReachable(reachable, lookup, callerLogin, signal);
-  if (signal?.aborted) return deadline;
   switch (reach) {
     case "reachable":
+      if (signal?.aborted) return deadline;
       break;
     case "not-reachable":
       return { outcome: "not-visible" };
     case "fault":
-      // Only a repo some installation covers reaches this probe, so a distinct
-      // status here would tell a caller that the repo exists. Refuse with the
-      // same answer as not-reachable and keep the fault visible in Sentry.
-      reportSilentFallback(null, {
-        feature: "reachable-installations",
-        op: "found-installation-reachability",
-        message: "reachability probe faulted; refused as not-visible",
-      });
-      return { outcome: "not-visible" };
+      // A fault or a deadline abort inside the probe. Never `deadline`: that
+      // would answer a covered repo differently from an uncovered one.
+      return { outcome: "indeterminate", stage: COVERED_PROBE_STAGE };
     default: {
       const unreachable: never = reach;
       return unreachable;

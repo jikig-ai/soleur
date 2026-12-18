@@ -37,7 +37,7 @@ describe("<FailedState> repository access refusal", () => {
     ).toBeInTheDocument();
     expect(
       screen.getByText(
-        "Soleur only connects or creates a repository where your GitHub account can make changes and the Soleur GitHub App has access. Nothing was created or changed.",
+        "Soleur only connects or creates a repository where your GitHub account can make changes and the Soleur GitHub App has access. Nothing was connected.",
       ),
     ).toBeInTheDocument();
     expect(
@@ -53,6 +53,7 @@ describe("<FailedState> repository access refusal", () => {
         "If the Soleur GitHub App should have access, update its repository access on GitHub, then try again.",
       ),
     ).toBeInTheDocument();
+    expect(screen.getByText("If your account already has that access, GitHub may have been briefly unavailable: wait a moment, then try again.")).toBeInTheDocument();
     expect(screen.queryByText(/project setup failed/i)).toBeNull();
   });
 

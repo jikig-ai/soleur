@@ -133,7 +133,7 @@ describe("ProjectSetupCard", () => {
     expect(screen.getByRole("link", { name: /retry setup/i })).toBeInTheDocument();
   });
 
-  it("error state after an access refusal shows the refusal, hides Reconnect and offers a different repository", async () => {
+  it("error state after an access refusal shows the refusal, keeps Reconnect for a transient fault and offers a different repository", async () => {
     reconnectState.resetupError = "access_denied";
     const { ProjectSetupCard } = await import(
       "@/components/settings/project-setup-card"
@@ -147,10 +147,10 @@ describe("ProjectSetupCard", () => {
     );
     expect(
       screen.getByText(
-        "Your GitHub account can't make changes to this repository, so Soleur can't reconnect it. Choose a different repository, or ask the repository's owner to give your GitHub account the Write role.",
+        "Soleur couldn't confirm that your GitHub account can make changes to this repository. Choose a different repository, or ask the repository's owner to give your GitHub account the Write role. If your account already has that access, GitHub may have been briefly unavailable: try Reconnect again in a moment.",
       ),
     ).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: /reconnect/i })).toBeNull();
+    expect(screen.getByRole("button", { name: /reconnect/i })).toBeInTheDocument();
     expect(screen.queryByRole("link", { name: /retry setup/i })).toBeNull();
     expect(
       screen.getByRole("link", { name: "Choose a different repository" }),

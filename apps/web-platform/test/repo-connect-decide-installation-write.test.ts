@@ -57,4 +57,30 @@ describe("decideInstallationWriteForWorkspace — identity read", () => {
     });
     expect(decision).toEqual({ kind: "refuse", outcome: "identity-required" });
   });
+
+  test("a covered-probe fault is refused like not-visible and reported to Sentry", async () => {
+    mockResolveReachable.mockResolvedValue({ ids: [1], membershipIds: [1], membershipDegraded: false });
+    mockResolveOwning.mockResolvedValue({ outcome: "indeterminate", stage: "covered-probe" });
+    const decision = await decideInstallationWriteForWorkspace({
+      ...base,
+      service: serviceWithRepoUrl("https://github.com/synthetic-owner/synthetic-repo"),
+      identity: { ok: true, login: "synthetic-user" },
+    });
+    expect(decision).toEqual({ kind: "refuse", outcome: "not-visible" });
+    expect(mockReportSilentFallback).toHaveBeenCalledWith(
+      null,
+      expect.objectContaining({ tags: { stage: "covered-probe" } }),
+    );
+  });
+
+  test("another indeterminate stage stays indeterminate", async () => {
+    mockResolveReachable.mockResolvedValue({ ids: [1], membershipIds: [1], membershipDegraded: false });
+    mockResolveOwning.mockResolvedValue({ outcome: "indeterminate", stage: "lookup" });
+    const decision = await decideInstallationWriteForWorkspace({
+      ...base,
+      service: serviceWithRepoUrl("https://github.com/synthetic-owner/synthetic-repo"),
+      identity: { ok: true, login: "synthetic-user" },
+    });
+    expect(decision).toEqual({ kind: "indeterminate", stage: "lookup" });
+  });
 });

@@ -985,7 +985,8 @@ export async function generateInstallationToken(
     );
     await response.text().catch(() => {});
     await abortableDelay(INSTALL_TOKEN_BASE_DELAY_MS * 2 ** attempt, signal);
-    if (signal?.aborted) break;
+    // The caller's deadline, not a mint failure: no log, no Sentry event.
+    if (signal?.aborted) throw new Error("installation token mint aborted by caller deadline");
     response = await mintAndExchange();
   }
 

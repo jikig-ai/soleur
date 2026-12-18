@@ -405,11 +405,30 @@ describe("POST /api/repo/setup — install resolution", () => {
     const textA = await a.text();
     const textB = await b.text();
     expect(textA).toBe(textB);
+    expect([...a.headers.entries()]).toEqual([...b.headers.entries()]);
     expect(JSON.parse(textA)).toEqual({
       error:
         "Soleur can't connect this repository with your GitHub account. Check that the Soleur GitHub App has access to it and that your account has GitHub's Write role or higher on it.",
       code: "repo_access_denied",
     });
+  });
+
+  test("a covered repo whose probe faulted answers exactly like not-visible (status, body, headers)", async () => {
+    mockResolveOwningDetailed.mockResolvedValueOnce({ outcome: "indeterminate", stage: "covered-probe" });
+    const faulted = await POST(makeRequest({ repoUrl: REPO_URL }));
+    mockResolveOwningDetailed.mockResolvedValueOnce({ outcome: "not-visible" });
+    const uncovered = await POST(makeRequest({ repoUrl: REPO_URL }));
+
+    expect(faulted.status).toBe(403);
+    expect(faulted.status).toBe(uncovered.status);
+    expect([...faulted.headers.entries()]).toEqual([...uncovered.headers.entries()]);
+    expect(await faulted.text()).toBe(await uncovered.text());
+  });
+
+  test("any other indeterminate stage still answers 503", async () => {
+    mockResolveOwningDetailed.mockResolvedValueOnce({ outcome: "indeterminate", stage: "lookup" });
+    const res = await POST(makeRequest({ repoUrl: REPO_URL }));
+    expect(res.status).toBe(503);
   });
 
   test.each(["no-write", "not-visible"] as const)(

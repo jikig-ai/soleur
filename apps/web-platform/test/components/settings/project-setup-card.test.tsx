@@ -196,7 +196,7 @@ describe("ProjectSetupCard — error-branch re-setup recovery (FIX 1b)", () => {
     expect(mockRefresh).not.toHaveBeenCalled();
   });
 
-  test("setup refused with the repository access code → refusal copy, no Reconnect, link to choose a different repository", async () => {
+  test("setup refused with the repository access code → refusal copy, Reconnect kept for a transient fault, link to choose a different repository", async () => {
     const fetchMock = routerFetch({
       setupStatus: 403,
       setupBody: { error: "refused", code: "repo_access_denied" },
@@ -219,11 +219,11 @@ describe("ProjectSetupCard — error-branch re-setup recovery (FIX 1b)", () => {
     await waitFor(() =>
       expect(
         screen.getByText(
-          "Your GitHub account can't make changes to this repository, so Soleur can't reconnect it. Choose a different repository, or ask the repository's owner to give your GitHub account the Write role.",
+          "Soleur couldn't confirm that your GitHub account can make changes to this repository. Choose a different repository, or ask the repository's owner to give your GitHub account the Write role. If your account already has that access, GitHub may have been briefly unavailable: try Reconnect again in a moment.",
         ),
       ).toBeInTheDocument(),
     );
-    expect(screen.queryByRole("button", { name: /reconnect/i })).toBeNull();
+    expect(screen.getByRole("button", { name: /reconnect/i })).toBeInTheDocument();
     const link = screen.getByRole("link", { name: "Choose a different repository" });
     expect(link).toHaveAttribute("href", "/connect-repo?return_to=/dashboard/settings");
     expect(mockReport).not.toHaveBeenCalled();

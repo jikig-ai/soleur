@@ -421,7 +421,7 @@ export async function resolveOwningInstallationForRepoDetailed(args: {
    - `account.type === "User"` and `account.login` equals `callerLogin` (case-insensitive);
    - `account.type === "Organization"` and `probeOrgMembership(account.login, callerLogin, token)` is `member`.
 
-   `not-member`, or any other account type, → `not-visible`. A probe or mint fault → `indeterminate/reachability`.
+   `not-member`, or any other account type, → `not-visible`. A probe or mint fault, or a deadline abort during the probe → `indeterminate/covered-probe` (review amendment: refused like `not-visible` by setup, install and detect; transient for the cron and the re-check script).
 4. `checkCallerRepoWriteAccess`:
    - `write` → `owned { installId }`.
    - `no-write` → `no-write`.
@@ -898,7 +898,7 @@ Validate with `apps/web-platform/test/c4-code-syntax.test.ts`, `apps/web-platfor
   - Start Fresh creating a repository and then refusing it.
 
   These guards cover those failures:
-  - G3: direct reachability, so a GitHub fault never reads as a refusal (amended at review: a fault while probing a covering installation the caller is not a member of refuses with the same 403, so the status cannot show the repository exists; the fault still goes to Sentry);
+  - G3: direct reachability, so a GitHub fault never reads as a refusal (amended at review: a fault or deadline abort while probing a covering installation the caller is not known to reach refuses with the same 403, so the status cannot show the repository exists; the fault goes to Sentry with `stage: covered-probe`, and the refusal copy plus the kept Reconnect button tell a caller who has access to try again);
   - R2: a DB fault returns 503;
   - R3 and G10: the deadline;
   - R4: the 404 retry;
@@ -1114,7 +1114,7 @@ Not triggered. The change touches no `.tf`, migration, cloud-init or compose fil
   - `membershipDegraded` → `indeterminate/membership-degraded`, with zero GitHub fetches.
   - A found installation in `membershipIds`, with write → `owned`.
   - A personal account whose login matches (case-insensitive) → reachable. The mint URL uses the found id.
-  - Org: `member` → reachable; `not-member` → `not-visible`; probe fault → `indeterminate/reachability`.
+  - Org: `member` → reachable; `not-member` → `not-visible`; probe fault → `indeterminate/covered-probe`.
   - `findInstallationForLoginDetailed` swallowing a personal 5xx never produces `not-visible` for a repository whose found installation is reachable directly.
   - Reachable `[42, 77]` with the lookup returning 77 → mint `/app/installations/77/access_tokens` (never 42) and `{ outcome:"owned", installId:77 }`.
   - Zero permission calls on not-reachable, 404 or suspended.

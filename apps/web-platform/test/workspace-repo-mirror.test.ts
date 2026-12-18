@@ -174,6 +174,27 @@ function matchChain(result: { data?: Array<{ id: string }> | null; error?: unkno
 describe("writeRepoColsToWorkspace with opts.match", () => {
   beforeEach(() => vi.clearAllMocks());
 
+  it("a null repo_url match filters on repo_url IS NULL", async () => {
+    const svc = matchChain();
+    await writeRepoColsToWorkspace(
+      svc.client as never,
+      "ws-1",
+      { github_installation_id: 7 },
+      { match: { repo_url: null } },
+    );
+    expect(svc.calls).toContainEqual(["is", "repo_url", null]);
+  });
+
+  it("refuses a match that names no column instead of writing unconditionally", async () => {
+    const svc = matchChain();
+    await expect(
+      writeRepoColsToWorkspace(svc.client as never, "ws-1", { github_installation_id: 7 }, {
+        match: { repo_url: undefined },
+      }),
+    ).rejects.toThrow(/names no column/);
+    expect(svc.calls.find((c) => c[0] === "update")).toBeUndefined();
+  });
+
   it("filters on the id plus each match column (null means IS NULL) and reports written:true", async () => {
     const svc = matchChain();
     const res = await writeRepoColsToWorkspace(

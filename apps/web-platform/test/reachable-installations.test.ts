@@ -39,6 +39,7 @@ import {
   resolveOwningInstallationForRepoDetailed,
   type ReachableSet,
 } from "@/server/reachable-installations";
+import { isCoveredProbeFault } from "@/server/covered-probe";
 
 type MembershipRow = {
   workspaces:
@@ -273,32 +274,52 @@ describe("resolveOwningInstallationForRepoDetailed", () => {
     expect(mockCheckCallerRepoWriteAccess).not.toHaveBeenCalled();
   });
 
-  test("org: a probe fault refuses as not-visible and reports to Sentry", async () => {
+  test("org: a probe fault is indeterminate/covered-probe, never deadline", async () => {
     mockFindRepoInstallation.mockResolvedValue(found(917, { login: "synthetic-org", type: "Organization" }));
     mockProbeOrgMembership.mockResolvedValue("indeterminate");
     const r = await resolveOwningInstallationForRepoDetailed({ ...base, reachable: reachable({ ids: [1] }) });
-    expect(r).toEqual({ outcome: "not-visible" });
+    expect(r).toEqual({ outcome: "indeterminate", stage: "covered-probe" });
+    expect(isCoveredProbeFault(r)).toBe(true);
     expect(mockCheckCallerRepoWriteAccess).not.toHaveBeenCalled();
-    expect(mockReportSilentFallback).toHaveBeenCalledWith(
-      null,
-      expect.objectContaining({ op: "found-installation-reachability" }),
-    );
   });
 
-  test("org: a mint fault refuses as not-visible", async () => {
+  test("org: a mint fault is indeterminate/covered-probe", async () => {
     mockFindRepoInstallation.mockResolvedValue(found(918, { login: "synthetic-org", type: "Organization" }));
     mockGenerateInstallationToken.mockRejectedValue(new Error("mint failed"));
     const r = await resolveOwningInstallationForRepoDetailed({ ...base, reachable: reachable({ ids: [1] }) });
-    expect(r).toEqual({ outcome: "not-visible" });
+    expect(r).toEqual({ outcome: "indeterminate", stage: "covered-probe" });
   });
 
-  test("a covered repo whose reachability probe faults answers exactly like an uncovered repo", async () => {
-    mockFindRepoInstallation.mockResolvedValue(found(920, { login: "synthetic-org", type: "Organization" }));
-    mockProbeOrgMembership.mockResolvedValue("indeterminate");
-    const covered = await resolveOwningInstallationForRepoDetailed({ ...base, reachable: reachable({ ids: [1] }) });
-    mockFindRepoInstallation.mockResolvedValue({ status: "not-found" });
-    const uncovered = await resolveOwningInstallationForRepoDetailed({ ...base, reachable: reachable({ ids: [1] }) });
-    expect(covered).toEqual(uncovered);
+  test("org: a deadline abort during the probe is covered-probe, not deadline", async () => {
+    const ctl = new AbortController();
+    mockFindRepoInstallation.mockResolvedValue(found(921, { login: "synthetic-org", type: "Organization" }));
+    mockProbeOrgMembership.mockImplementation(async () => {
+      ctl.abort();
+      return "indeterminate";
+    });
+    const r = await resolveOwningInstallationForRepoDetailed({
+      ...base,
+      reachable: reachable({ ids: [1] }),
+      signal: ctl.signal,
+    });
+    expect(r).toEqual({ outcome: "indeterminate", stage: "covered-probe" });
+  });
+
+  test("org: the probe's mint carries the caller deadline", async () => {
+    const ctl = new AbortController();
+    mockFindRepoInstallation.mockResolvedValue(found(922, { login: "synthetic-org", type: "Organization" }));
+    mockProbeOrgMembership.mockResolvedValue("not-member");
+    await resolveOwningInstallationForRepoDetailed({
+      ...base,
+      reachable: reachable({ ids: [1] }),
+      signal: ctl.signal,
+    });
+    expect(mockGenerateInstallationToken).toHaveBeenCalledWith(922, { signal: ctl.signal });
+  });
+
+  test("other indeterminate stages are not covered-probe", () => {
+    expect(isCoveredProbeFault({ outcome: "indeterminate", stage: "lookup" })).toBe(false);
+    expect(isCoveredProbeFault({ outcome: "not-visible" })).toBe(false);
   });
 
   test("another account type is not-visible", async () => {

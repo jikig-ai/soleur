@@ -1392,7 +1392,11 @@ id from the reachable set.
 
 An inconclusive answer, a DB-degraded membership read, or the shared 20-second deadline across a request's GitHub
 checks means no binding: setup and create answer 503 with `Retry-After: 30`, install answers 503, and the backfill
-treats the finding as transient. The setup route's stored-install fallback is removed. Start Fresh (the create
+treats the finding as transient. One exception: a fault or deadline abort while probing the org membership of a
+covering installation the caller is not known to reach (`indeterminate/covered-probe`) is answered by setup,
+install and detect exactly like `not-visible`, because only a covered repository reaches that probe; the fault
+goes to Sentry, and the refusal copy tells a caller who has access to try again. The backfill and the re-check
+script still treat it as transient. The setup route's stored-install fallback is removed. Start Fresh (the create
 route) runs the workspace-owner gate and then checks, before it creates anything, that the caller will be able to
 connect what it creates: on a personal installation the caller must be the account, and on an organization
 installation an active org admin. A suspended installation is denied before any token mint.
@@ -1416,11 +1420,13 @@ body for every upstream fault; the reason goes only to the server log.
 
 The 2026-06-29 *"Existence-oracle residual (accepted, v1)"* section above is updated for these paths:
 
-- Every refusal (not covered, not reachable, suspended, no write) gets one 403 body and status.
+- Every refusal (not covered, not reachable, suspended, no write, a faulted probe of a covering installation) gets
+  one 403 body, status and header set. The cost is that an org member hit by a transient GitHub fault on that probe
+  sees a refusal, with no `Retry-After`; the copy covers it.
 - The 400 remains only for an empty, non-degraded reachable set.
 - Two residuals are accepted: response latency differs between "not covered" and "covered, no write permission"
   (the reachable repository names are already listed to the caller), and the exact-match `repo_url` comparisons
-  are case-sensitive.
+  are case-sensitive. A per-user refusal rate limit is tracked in #14373.
 
 ### 2026-06-29 periodic-backstop amendment: updated
 

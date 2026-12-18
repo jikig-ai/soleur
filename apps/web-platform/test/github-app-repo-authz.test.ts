@@ -51,6 +51,7 @@ import {
   findInstallationForLoginDetailed,
   findInstallationForLogin,
   checkAppAuth,
+  generateInstallationToken,
 } from "../server/github-app";
 import { loadGithubFixture, type GithubFixtureName } from "./fixtures/github/load";
 
@@ -641,5 +642,64 @@ describe("checkAppAuth", () => {
   test("a network failure is false", async () => {
     route("app", (u) => u === "https://api.github.com/app", networkError());
     expect(await settle(checkAppAuth())).toBe(false);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// caller deadline on installation token mints (PERF-1)
+// ---------------------------------------------------------------------------
+
+describe("caller deadline on installation token mints", () => {
+  test("an aborted caller signal reaches the token exchange", async () => {
+    const id = uid();
+    route("mint", isMint(id), tokenOk());
+    const ctl = new AbortController();
+    ctl.abort();
+    const outcome = generateInstallationToken(id, { signal: ctl.signal }).then(
+      () => "minted",
+      () => "rejected",
+    );
+    await vi.runAllTimersAsync();
+    expect(await outcome).toBe("rejected");
+  });
+
+  test("a deadline during the 401 backoff stops the mint without another exchange", async () => {
+    const id = uid();
+    route("mint", isMint(id), bare(401));
+    const ctl = new AbortController();
+    const p = generateInstallationToken(id, { signal: ctl.signal });
+    const settled = p.then(
+      () => "resolved",
+      (e: Error) => e.message,
+    );
+    await vi.advanceTimersByTimeAsync(0);
+    ctl.abort();
+    await vi.runAllTimersAsync();
+    expect(await settled).toMatch(/caller deadline/);
+    expect(calls(`/app/installations/${id}/access_tokens`)).toBe(1);
+  });
+
+  test("the org scan stops minting once the caller deadline has passed", async () => {
+    const first = uid();
+    const second = uid();
+    const ctl = new AbortController();
+    route("personal", (u) => u.includes("/users/") && u.endsWith("/installation"), bare(404));
+    route(
+      "list",
+      (u) => u.includes("/app/installations?per_page=100"),
+      json(200, [
+        { id: first, account: { login: "synthetic-org-a", type: "Organization" } },
+        { id: second, account: { login: "synthetic-org-b", type: "Organization" } },
+      ]),
+    );
+    route("mint-first", isMint(first), () => {
+      ctl.abort();
+      return tokenOk()();
+    });
+    route("mint-second", isMint(second), tokenOk());
+    route("members", (u) => u.includes("/members/"), bare(204));
+    const r = await settle(findInstallationForLoginDetailed("synthetic-user", ctl.signal));
+    expect(r).toEqual({ installationId: null, degraded: true });
+    expect(calls(`/app/installations/${second}/access_tokens`)).toBe(0);
   });
 });

@@ -64,11 +64,12 @@ const ERROR_COPY: Record<string, ErrorCopy> = {
   // user can change without saying which condition failed. Choosing again is the forward path, not retry.
   [REPO_ACCESS_DENIED_CODE]: {
     headline: "Soleur can't set up this project",
-    body: "Soleur only connects or creates a repository where your GitHub account can make changes and the Soleur GitHub App has access. Nothing was created or changed.",
+    body: "Soleur only connects or creates a repository where your GitHub account can make changes and the Soleur GitHub App has access. Nothing was connected.",
     steps: [
       "Choose an existing repository your GitHub account can make changes to.",
       "Or ask the repository's owner to give your GitHub account the Write role on it, then choose it again.",
       "If the Soleur GitHub App should have access, update its repository access on GitHub, then try again.",
+      "If your account already has that access, GitHub may have been briefly unavailable: wait a moment, then try again.",
     ],
     primaryCta: { label: "Choose a different repository", action: "choose" },
   },

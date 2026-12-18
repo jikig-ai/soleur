@@ -110,13 +110,13 @@ export async function writeRepoColsToWorkspace(
   opts?: WriteRepoColsOpts,
 ): Promise<{ written: boolean } | void> {
   const match = opts?.match;
+  // An empty filter would make the "conditional" write unconditional.
+  if (match && !Object.values(match).some((v) => v !== undefined)) {
+    throw new Error("writeRepoColsToWorkspace: opts.match names no column");
+  }
   const base = service.from("workspaces").update(patch).eq("id", workspaceId);
   let query: { select: MatchFilterLike["select"] } = base;
   if (match) {
-    // An empty filter would make the "conditional" write unconditional.
-    if (!Object.values(match).some((v) => v !== undefined)) {
-      throw new Error("writeRepoColsToWorkspace: opts.match names no column");
-    }
     let filtered = base as unknown as MatchFilterLike;
     for (const col of ["github_installation_id", "repo_url"] as const) {
       if (!(col in match)) continue;

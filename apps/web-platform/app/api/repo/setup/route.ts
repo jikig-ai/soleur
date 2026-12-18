@@ -9,6 +9,7 @@ import { scanProjectHealth } from "@/server/project-scanner";
 import { normalizeRepoUrl } from "@/lib/repo-url";
 import { clearKbSyncHeldCols, writeRepoColsToWorkspace } from "@/server/workspace-repo-mirror";
 import { resolveActiveWorkspace } from "@/server/workspace-resolver";
+import { isCoveredProbeFault } from "@/server/covered-probe";
 import {
   resolveReachableInstallationIdsDetailed,
   resolveOwningInstallationForRepoDetailed,
@@ -21,6 +22,7 @@ import {
   githubIdentityUnavailable,
   repoAccessCheckUnavailable,
   repoAccessDenied,
+  reportRepoAccessIndeterminate,
 } from "@/server/repo-connect-responses";
 import { GitOperationError, sanitizeGitStderr } from "@/server/git-auth";
 import logger from "@/server/logger";
@@ -193,6 +195,12 @@ export async function POST(request: Request) {
         userId: user.id,
       });
     case "indeterminate":
+      // A covered repo whose probe faulted is answered exactly like an
+      // uncovered one, so the status cannot show the repo exists.
+      if (isCoveredProbeFault(owning)) {
+        reportRepoAccessIndeterminate("connect", owning.stage);
+        return repoAccessDenied({ route: "connect", outcome: "not-visible", userId: user.id });
+      }
       return repoAccessCheckUnavailable("connect", owning.stage);
     default: {
       const unreachable: never = owning;
