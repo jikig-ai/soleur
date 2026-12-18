@@ -239,12 +239,12 @@ fi
 # overstated version is what gets a condition deleted by the next person to check
 # it, and the narrower claim is still enough to justify refusing here.
 #
-# TWO PREFIXES, because test-all.sh matches two (scripts/test-all.sh, the
-# `_infra_in_diff` block). The second is not decoration: apex-single-node-replace
+# ONE PREFIX PER test-all.sh TRIGGER (scripts/test-all.sh, the `_infra_in_diff`
+# block; four since #12158). The workflow entry is not decoration: apex-single-node-replace
 # reads apply-web-platform-infra.yml's `-target=` allow-list, so a diff dropping
 # an entry from that workflow ALONE is an infra regression. An earlier revision
 # re-derived the predicate with one prefix and drifted on its first write; the
-# parity row in the suite now fails if test-all.sh grows a third.
+# parity row in the suite now fails if test-all.sh grows another.
 #
 # SELF-RETIRING: evaluated only while `infra-validate-required` is absent from
 # the LIVE required set. When #6480 lands and that context becomes required,
