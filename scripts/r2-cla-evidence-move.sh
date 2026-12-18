@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # scripts/r2-cla-evidence-move.sh — Dedicated P6 (#13199) soleur-cla-evidence R2 move,
-# paginated ListObjectsV2, L6-4c non-signer stop-gate, L6-2 Step 3 FreeTSA provenance sealing,
+# paginated ListObjectsV2, L6-4c signer stop-gate over the per-organisation ledgers (#14361),
+# L6-2 Step 3 FreeTSA provenance sealing,
 # 5-target scope probe, WORM probe, live boundary-check, 3-key secret-first Doppler overwrite,
 # and two-pass delete-destination wrapper.
 #
@@ -78,6 +79,13 @@ readonly MAX_PAGES=100
 readonly PROVENANCE_JSONL_KEY="timestamps/migration-13199-p6/provenance.jsonl"
 readonly PROVENANCE_TSR_KEY="timestamps/migration-13199-p6/provenance.tsr"
 readonly CLA_SIGN_PHRASE_LC="i have read the cla document and i hereby sign the cla"
+# #14361: each record is classified against the ledger of its pr_of_record.repo owner. Both ledgers are fetched
+# from these fixed URLs (never origin) into this checkout's per-worktree refs, and pinned by commit SHA.
+readonly LEDGER_URL_JIKIG_AI="https://github.com/jikig-ai/soleur"
+readonly LEDGER_URL_SOLEUR_AI="https://github.com/soleur-ai/.github"
+readonly LEDGER_REF_PREFIX="refs/worktree/soleur-ledger"
+readonly LEDGER_PIN_RE='^jikig-ai@([0-9a-f]{40}),soleur-ai@([0-9a-f]{40})$'
+readonly EXCLUSION_MANIFEST_HEADER="soleur-cla-exclusion-manifest v1"
 
 readonly SIG_KEY_RE='^signatures/([0-9a-f]{64})\.json$'
 readonly ALLOWLIST_KEY_RE='^allowlist/([A-Za-z0-9][A-Za-z0-9._-]*)/([0-9]{4}-q[1-4])\.json$'
@@ -100,9 +108,10 @@ say() {
   local line="$*" tok
   for tok in $line; do
     case "$tok" in
-      key-prefixes|inventory|classified|copied|verified|provenance-sealed|before-boundary|after-boundary|unknown|open|refused|STILL-OPEN|UNEXPECTED-REFUSED|UNEXPECTED-OPEN|scope-ok|worm=ok|overwritten|deleted|listing-empty|error) ;;
+      key-prefixes|inventory|classified|hard-abort|copied|verified|provenance-sealed|before-boundary|after-boundary|unknown|open|refused|STILL-OPEN|UNEXPECTED-REFUSED|UNEXPECTED-OPEN|scope-ok|worm=ok|overwritten|deleted|listing-empty|error) ;;
       side=legacy|side=soleur) ;;
-      config=prd_cla) ;;
+      config=prd_cla|config=soleur-cla-evidence-prd) ;;
+      live_config=soleur-cla-evidence-prd|live_config=soleur-cla-evidence-prd,prd_cla) ;;
       source=soleur|source=legacy) ;;
       mode=strict-equal|mode=frozen-subset|mode=delta|mode=initial|mode=live|mode=staged|mode=resume) ;;
       key_class=signature|key_class=allowlist|key_class=tombstone|key_class=timestamp|key_class=provenance|key_class=probe) ;;
@@ -112,8 +121,8 @@ say() {
       signer_check=on|signer_check=skipped) ;;
       endpoint_ok=true|endpoint_ok=false|bucket_ok=true|bucket_ok=false) ;;
       written=R2_CLA_EVIDENCE_SECRET|written=R2_CLA_EVIDENCE_ACCESS_KEY_ID|written=R2_CLA_EVIDENCE_SECRET,R2_CLA_EVIDENCE_ACCESS_KEY_ID) ;;
-      index=*|count=*|canonical_count=*|copied_count=*|skipped_count=*|signer_count=*|non_signer_count=*|signature_count=*|allowlist_count=*|tombstone_count=*|timestamp_count=*|provenance_count=*|probe_count=*|extra_count=*|pages=*|bytes=*|code=*)
-        if ! [[ "$tok" =~ ^(index|count|canonical_count|copied_count|skipped_count|signer_count|non_signer_count|signature_count|allowlist_count|tombstone_count|timestamp_count|provenance_count|probe_count|extra_count|pages|bytes)=[0-9]{1,12}$|^code=[0-9]{3}$ ]]; then
+      index=*|count=*|canonical_count=*|copied_count=*|skipped_count=*|signer_count=*|excluded_count=*|hard_abort_count=*|signature_count=*|allowlist_count=*|tombstone_count=*|timestamp_count=*|provenance_count=*|probe_count=*|extra_count=*|pages=*|bytes=*|code=*)
+        if ! [[ "$tok" =~ ^(index|count|canonical_count|copied_count|skipped_count|signer_count|excluded_count|hard_abort_count|signature_count|allowlist_count|tombstone_count|timestamp_count|provenance_count|probe_count|extra_count|pages|bytes)=[0-9]{1,12}$|^code=[0-9]{3}$ ]]; then
           printf 'SOLEUR_OUTPUT_REFUSED\n' >&2
           exit 78
           # shellcheck disable=SC2317
@@ -126,8 +135,15 @@ say() {
           # shellcheck disable=SC2317
           : "${!:?refusal bypassed}"
         fi ;;
-      sha256=*|manifest=*|provenance_sha256=*|tsr_sha256=*)
-        if ! [[ "$tok" =~ ^(sha256|manifest|provenance_sha256|tsr_sha256)=[0-9a-f]{64}$ ]]; then
+      sha256=*|manifest=*|exclusion_manifest=*|provenance_sha256=*|tsr_sha256=*)
+        if ! [[ "$tok" =~ ^(sha256|manifest|exclusion_manifest|provenance_sha256|tsr_sha256)=[0-9a-f]{64}$ ]]; then
+          printf 'SOLEUR_OUTPUT_REFUSED\n' >&2
+          exit 78
+          # shellcheck disable=SC2317
+          : "${!:?refusal bypassed}"
+        fi ;;
+      ledger_pin=*)
+        if ! [[ "${tok#ledger_pin=}" =~ $LEDGER_PIN_RE ]]; then
           printf 'SOLEUR_OUTPUT_REFUSED\n' >&2
           exit 78
           # shellcheck disable=SC2317
@@ -185,6 +201,15 @@ usage_error() {
 # --- Global redirect-env guard BEFORE any subcommand runs -----------------------------------------
 check_redirect_env
 
+# The two ledger URL overrides are test-only (#14361): refused before argument parsing and any credential load
+# unless the fixture seam is requested; resolve_tools then proves every loaded credential is a fixture.
+if [[ -n "${R2_CLA_MOVE_LEDGER_JIKIG_AI:-}${R2_CLA_MOVE_LEDGER_SOLEUR_AI:-}" && -z "${R2_CLA_MOVE_TOOLDIR:-}" ]]; then
+  printf 'error reason=ledger-seam-refused\n' >&2
+  exit 78
+  # shellcheck disable=SC2317
+  : "${!:?refusal bypassed}"
+fi
+
 # --- Resolve repo root & pinned absolute tool paths -----------------------------------------------
 SCRIPT_DIR="$(cd "$(/usr/bin/dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
@@ -231,6 +256,8 @@ trap 'cleanup_shm; trap - TERM; kill -TERM $$' TERM
 
 SHM_BASE="/dev/shm"
 FIXTURE_SEAM_ACTIVE=0
+LEDGER_SRC_JIKIG_AI="$LEDGER_URL_JIKIG_AI"
+LEDGER_SRC_SOLEUR_AI="$LEDGER_URL_SOLEUR_AI"
 
 init_shm_dir() {
   local base="$SHM_BASE" fstype
@@ -267,7 +294,9 @@ A_EXPECT_PREFIX=""
 A_REJECT_PREFIX=""
 A_MANIFEST=""
 A_SOURCE="soleur"
-A_CLA_JSON=""
+A_LEDGER_PIN=""
+A_PRIOR_LEDGER_PIN=""
+A_EXCLUSION_MANIFEST=""
 A_PRE_MANIFEST=""
 A_PRE_R2_KEY=""
 A_PRE_GIT_SHA=""
@@ -294,7 +323,7 @@ while (($# > 0)); do
     --frozen-subset)
       [[ -z "${GIVEN[$flag]:-}" ]] || usage_error
       GIVEN[$flag]=1; A_FROZEN_SUBSET=1; shift ;;
-    --side|--expect|--poll|--expect-key-prefix|--reject-key-prefix|--receipt-manifest|--source|--cla-json|--pre-migration-manifest|--pre-migration-r2-key|--pre-migration-git-sha|--out-dir|--resume-from)
+    --side|--expect|--poll|--expect-key-prefix|--reject-key-prefix|--receipt-manifest|--source|--ledger-pin|--prior-ledger-pin|--exclusion-manifest|--pre-migration-manifest|--pre-migration-r2-key|--pre-migration-git-sha|--out-dir|--resume-from)
       (($# >= 2)) || usage_error
       [[ -z "${GIVEN[$flag]:-}" ]] || usage_error
       GIVEN[$flag]=1
@@ -312,17 +341,9 @@ while (($# > 0)); do
         --reject-key-prefix) [[ "$val" =~ $PREFIX_RE ]] || usage_error; A_REJECT_PREFIX="$val" ;;
         --receipt-manifest) [[ "$val" =~ $SHA256_RE ]] || usage_error; A_MANIFEST="$val" ;;
         --source) [[ "$val" == soleur || "$val" == legacy ]] || usage_error; A_SOURCE="$val" ;;
-        --cla-json)
-          [[ -n "$val" ]] || usage_error
-          # Test-only ledger override: production reads origin/cla-signatures (L6-4c). Refused before
-          # any credential load unless the fixture seam is requested; resolve_tools then proves it.
-          if [[ -z "${R2_CLA_MOVE_TOOLDIR:-}" ]]; then
-            printf 'error reason=cla-json-seam-refused\n' >&2
-            exit 78
-            # shellcheck disable=SC2317
-            : "${!:?refusal bypassed}"
-          fi
-          A_CLA_JSON="$val" ;;
+        --ledger-pin) [[ "$val" =~ $LEDGER_PIN_RE ]] || usage_error; A_LEDGER_PIN="$val" ;;
+        --prior-ledger-pin) [[ "$val" =~ $LEDGER_PIN_RE ]] || usage_error; A_PRIOR_LEDGER_PIN="$val" ;;
+        --exclusion-manifest) [[ "$val" =~ $SHA256_RE ]] || usage_error; A_EXCLUSION_MANIFEST="$val" ;;
         --pre-migration-manifest) [[ "$val" =~ $SHA256_RE ]] || usage_error; A_PRE_MANIFEST="$val" ;;
         --pre-migration-r2-key) [[ "$val" =~ $TS_MANIFEST_KEY_RE && "$val" == *.jsonl ]] || usage_error; A_PRE_R2_KEY="$val" ;;
         --pre-migration-git-sha) [[ "$val" =~ $GIT_SHA_RE ]] || usage_error; A_PRE_GIT_SHA="$val" ;;
@@ -352,7 +373,7 @@ resolve_tools() {
     fi
   done
 
-  if [[ -n "${R2_CLA_MOVE_TOOLDIR:-}" || -n "${R2_CLA_MOVE_SHM_DIR:-}" || -n "${R2_CLA_MOVE_FREETSA_CA:-}" || -n "${R2_CLA_MOVE_FREETSA_TSA:-}" ]]; then
+  if [[ -n "${R2_CLA_MOVE_TOOLDIR:-}" || -n "${R2_CLA_MOVE_SHM_DIR:-}" || -n "${R2_CLA_MOVE_FREETSA_CA:-}" || -n "${R2_CLA_MOVE_FREETSA_TSA:-}" || -n "${R2_CLA_MOVE_LEDGER_JIKIG_AI:-}" || -n "${R2_CLA_MOVE_LEDGER_SOLEUR_AI:-}" ]]; then
     if ((all_fixture != 1)); then
       printf 'error reason=test-seam-refused\n' >&2
       exit 78
@@ -396,6 +417,19 @@ resolve_tools() {
       fi
       FREETSA_TSA_SEAL="${R2_CLA_MOVE_FREETSA_TSA}"
     fi
+    local lvar
+    for lvar in R2_CLA_MOVE_LEDGER_JIKIG_AI R2_CLA_MOVE_LEDGER_SOLEUR_AI; do
+      if [[ -n "${!lvar:-}" ]]; then
+        if [[ "${!lvar}" != /* || ! -d "${!lvar}" ]]; then
+          printf 'error reason=test-seam-refused\n' >&2
+          exit 78
+          # shellcheck disable=SC2317
+          : "${!:?refusal bypassed}"
+        fi
+      fi
+    done
+    [[ -n "${R2_CLA_MOVE_LEDGER_JIKIG_AI:-}" ]] && LEDGER_SRC_JIKIG_AI="${R2_CLA_MOVE_LEDGER_JIKIG_AI}"
+    [[ -n "${R2_CLA_MOVE_LEDGER_SOLEUR_AI:-}" ]] && LEDGER_SRC_SOLEUR_AI="${R2_CLA_MOVE_LEDGER_SOLEUR_AI}"
     FIXTURE_SEAM_ACTIVE=1
   fi
 
@@ -415,6 +449,17 @@ resolve_tools() {
 # --- Credential loading, validation, and environment scrubbing ------------------------------------
 LIVE_ENDPOINT_ENV="${R2_CLA_EVIDENCE_ENDPOINT:-}"
 LIVE_BUCKET_ENV="${R2_CLA_EVIDENCE_BUCKET:-}"
+# #14361 R4: the live config is identified by what `doppler run` injects, never by a typed label
+LIVE_DOPPLER_PROJECT="${DOPPLER_PROJECT:-}"
+LIVE_DOPPLER_CONFIG="${DOPPLER_CONFIG:-}"
+
+live_config_label() {
+  case "${LIVE_DOPPLER_PROJECT}/${LIVE_DOPPLER_CONFIG}" in
+    soleur/prd_cla) printf 'prd_cla' ;;
+    soleur-cla-evidence/prd) printf 'soleur-cla-evidence-prd' ;;
+    *) return 1 ;;
+  esac
+}
 
 scrub_cred_env() {
   local v
@@ -965,26 +1010,51 @@ list_bucket_or_die() {
 }
 
 # --- CLA ledger loader & validator (L6-4c) --------------------------------------------------------
-load_and_validate_cla_json() {
-  local out_f="$SHM_WORK/cla_ledger.json"
-  if [[ -n "$A_CLA_JSON" ]]; then
-    # Deliberately unreachable today (every caller runs resolve_tools first); backstop for a future caller that does not.
-    if ((FIXTURE_SEAM_ACTIVE != 1)); then
-      printf 'error reason=cla-json-seam-refused\n' >&2
-      exit 78
-      # shellcheck disable=SC2317
-      : "${!:?refusal bypassed}"
+# --- #14361 R1/R2: per-organisation CLA ledgers, fetched from fixed URLs and pinned by commit SHA -------
+# Each ledger is fetched (full history) into this checkout's refs/worktree/soleur-ledger/<owner>; a failed fetch
+# dies instead of falling back to whatever ref is already there. A given --ledger-pin is re-proved to be on the
+# fetched branch, and the ledger is read at the pin with `git cat-file`, never from a working tree.
+LEDGER_PIN=""
+LEDGER_J_F=""
+LEDGER_S_F=""
+PRIOR_LEDGER_J_F=""
+PRIOR_LEDGER_S_F=""
+
+# Every ledger git call strips GIT_* by PREFIX: a hook-exported GIT_DIR/GIT_INDEX_FILE beats -C.
+ledger_git() {
+  local -a unset_args=()
+  local v
+  for v in $(compgen -e); do
+    if [[ "$v" == GIT_* ]]; then
+      unset_args+=(-u "$v")
     fi
-    if [[ ! -r "$A_CLA_JSON" ]]; then
-      die 1 "reason=cla-ledger-invalid"
-    fi
-    "$T_CP" "$A_CLA_JSON" "$out_f"
-  else
-    if ! "$T_GIT" -C "$REPO_ROOT" show "origin/cla-signatures:signatures/cla.json" > "$out_f" 2>/dev/null; then
-      die 1 "reason=cla-ledger-invalid"
-    fi
+  done
+  "$T_ENV" "${unset_args[@]}" GIT_TERMINAL_PROMPT=0 "$T_GIT" -C "$REPO_ROOT" "$@"
+}
+
+ledger_fetch_one() {
+  local owner="$1" src="$2"
+  if ! ledger_git fetch --quiet --no-tags --no-write-fetch-head "$src" \
+    "+refs/heads/cla-signatures:${LEDGER_REF_PREFIX}/${owner}" >/dev/null 2>&1; then
+    die 2 "reason=ledger-fetch-failed"
   fi
-  # Live cla.json has signedContributors array and NO schema_version field; slurp asserts single JSON value
+}
+
+ledger_pin_on_branch() {
+  local pin="$1" owner="$2"
+  if ! ledger_git merge-base --is-ancestor "$pin" "${LEDGER_REF_PREFIX}/${owner}" >/dev/null 2>&1; then
+    die 1 "reason=ledger-pin-not-on-branch"
+  fi
+}
+
+# Live cla.json has a signedContributors array and NO schema_version field; slurp asserts a single JSON value.
+# Writes "$SHM_WORK/<name>.json" (the path is built here so it is provably under the tmpfs scratch root).
+ledger_blob_at() {
+  local pin="$1" name="$2"
+  local out_f="$SHM_WORK/${name}.json"
+  if ! ledger_git cat-file blob "${pin}:signatures/cla.json" > "$out_f" 2>/dev/null; then
+    die 1 "reason=cla-ledger-invalid"
+  fi
   if ! "$T_JQ" -e -s '
     length == 1
     and (.[0] | type == "object"
@@ -993,16 +1063,189 @@ load_and_validate_cla_json() {
   ' "$out_f" >/dev/null 2>&1; then
     die 1 "reason=cla-ledger-invalid"
   fi
-  printf '%s' "$out_f"
 }
 
-# --- Shared Helper 1: validate_legacy_object() (per-prefix schema/SHA/L6-4c/FreeTSA verify) -------
-# Sets VALIDATE_SIGNER_VERDICT to "signer" | "non-signer" | "n/a"
-VALIDATE_SIGNER_VERDICT="n/a"
+# Fetches both ledgers, resolves the pin (--ledger-pin, else both tips) into LEDGER_PIN and loads the two ledger
+# files. With --prior-ledger-pin (copy --delta only) also proves prior <= pin per ledger and loads the prior files.
+load_ledgers() {
+  ledger_fetch_one jikig-ai "$LEDGER_SRC_JIKIG_AI"
+  ledger_fetch_one soleur-ai "$LEDGER_SRC_SOLEUR_AI"
+  local pin_j pin_s
+  if [[ -n "$A_LEDGER_PIN" ]]; then
+    [[ "$A_LEDGER_PIN" =~ $LEDGER_PIN_RE ]] || usage_error
+    pin_j="${BASH_REMATCH[1]}"
+    pin_s="${BASH_REMATCH[2]}"
+    ledger_pin_on_branch "$pin_j" jikig-ai
+    ledger_pin_on_branch "$pin_s" soleur-ai
+  else
+    pin_j="$(ledger_git rev-parse --verify -q "${LEDGER_REF_PREFIX}/jikig-ai^{commit}" 2>/dev/null)" || die 2 "reason=ledger-fetch-failed"
+    pin_s="$(ledger_git rev-parse --verify -q "${LEDGER_REF_PREFIX}/soleur-ai^{commit}" 2>/dev/null)" || die 2 "reason=ledger-fetch-failed"
+  fi
+  LEDGER_PIN="jikig-ai@${pin_j},soleur-ai@${pin_s}"
+  [[ "$LEDGER_PIN" =~ $LEDGER_PIN_RE ]] || die 2 "reason=ledger-fetch-failed"
+  ledger_blob_at "$pin_j" ledger_jikig-ai
+  ledger_blob_at "$pin_s" ledger_soleur-ai
+  LEDGER_J_F="$SHM_WORK/ledger_jikig-ai.json"
+  LEDGER_S_F="$SHM_WORK/ledger_soleur-ai.json"
 
+  if [[ -n "$A_PRIOR_LEDGER_PIN" ]]; then
+    [[ "$A_PRIOR_LEDGER_PIN" =~ $LEDGER_PIN_RE ]] || usage_error
+    local prior_j="${BASH_REMATCH[1]}" prior_s="${BASH_REMATCH[2]}"
+    ledger_pin_on_branch "$prior_j" jikig-ai
+    ledger_pin_on_branch "$prior_s" soleur-ai
+    if ! ledger_git merge-base --is-ancestor "$prior_j" "$pin_j" >/dev/null 2>&1 \
+      || ! ledger_git merge-base --is-ancestor "$prior_s" "$pin_s" >/dev/null 2>&1; then
+      die 1 "reason=ledger-pin-regressed"
+    fi
+    ledger_blob_at "$prior_j" prior_ledger_jikig-ai
+    ledger_blob_at "$prior_s" prior_ledger_soleur-ai
+    PRIOR_LEDGER_J_F="$SHM_WORK/prior_ledger_jikig-ai.json"
+    PRIOR_LEDGER_S_F="$SHM_WORK/prior_ledger_soleur-ai.json"
+  fi
+}
+
+# --- #14361 R5/R6: the signer classifier (CLO table C1-C4), closed verdict set, fails closed ---------------
+# The ledger is the one belonging to the owner of pr_of_record.repo (case-insensitive owner/name). Verdicts:
+#   signer | excluded (C4) | c2 (exact match, body lacks the phrase: resolved after the walk) | hard-abort:<reason>
+CLASS_VERDICT=""
+CLASS_PAIR=""
+CLASS_PHRASE=""
+
+classify_signature() {
+  local obj_f="$1" lj_f="$2" ls_f="$3" out rc=0
+  # shellcheck disable=SC2016
+  out="$("$T_JQ" -r --slurpfile lj "$lj_f" --slurpfile ls "$ls_f" --arg phrase "$CLA_SIGN_PHRASE_LC" '
+    .actor.id as $aid
+    | .comment_id as $cid
+    | ((.comment_body != null) and ((.comment_body | ascii_downcase) | contains($phrase))) as $ph
+    | (.pr_of_record.repo | ascii_downcase) as $repo
+    | (if ($repo | test("^[^/\\s]+/[^/\\s]+$")) then ($repo | split("/") | .[0]) else null end) as $owner
+    | (if $owner == "jikig-ai" then $lj[0] elif $owner == "soleur-ai" then $ls[0] else null end) as $ledger
+    | (if .actor.type == "Bot" then "hard-abort:bot-actor"
+       elif $ledger == null then "hard-abort:unknown-ledger-owner"
+       else
+         $ledger.signedContributors as $sc
+         | if ($sc | any((.comment_id != null and .comment_id != 0 and .comment_id == $cid) and .id != $aid)) then "hard-abort:comment-id-other-owner"
+           elif ($sc | any(.id == $aid and .comment_id == $cid)) then (if (.comment_body == null or $ph) then "signer" else "c2" end)
+           elif ($sc | any(.id == $aid)) then (if $ph then "signer" else "excluded" end)
+           else "hard-abort:actor-not-enrolled" end
+       end) as $verdict
+    | "\($verdict)\t\($aid):\($cid)\t\(if $ph then "yes" else "no" end)"
+  ' "$obj_f" 2>/dev/null)" || rc=$?
+  ((rc == 0)) || die 1 "reason=classifier-error"
+  local v="" pair="" ph=""
+  IFS=$'\t' read -r v pair ph <<<"$out" || die 1 "reason=classifier-error"
+  [[ "$pair" =~ ^[0-9]+:[0-9]+$ ]] || die 1 "reason=classifier-error"
+  case "$ph" in
+    yes|no) ;;
+    *) die 1 "reason=classifier-error" ;;
+  esac
+  case "$v" in
+    signer|excluded|c2|hard-abort:bot-actor|hard-abort:unknown-ledger-owner|hard-abort:comment-id-other-owner|hard-abort:actor-not-enrolled) ;;
+    *) die 1 "reason=classifier-error" ;;
+  esac
+  CLASS_VERDICT="$v"
+  CLASS_PAIR="$pair"
+  CLASS_PHRASE="$ph"
+}
+
+# Accumulates one inventory walk's signature verdicts (at the pin, and at the prior pin on copy --delta).
+declare -A CLS_VERDICT=() CLS_PRIOR=() CLS_PAIR=() CLS_INDEX=() CLS_OBJSHA=() CLS_PHRASE_PAIRS=() CLS_EXCLUDED=()
+CLS_ORDER=()
+CLS_SIGNER_C=0
+CLS_EXCLUDED_C=0
+CLS_HARD_C=0
+CLS_EXCLUSION_MANIFEST=""
+
+classify_record() {
+  local k="$1" obj_f="$2" idx="$3" osha="$4"
+  classify_signature "$obj_f" "$LEDGER_J_F" "$LEDGER_S_F"
+  CLS_VERDICT[$k]="$CLASS_VERDICT"
+  CLS_PAIR[$k]="$CLASS_PAIR"
+  CLS_INDEX[$k]="$idx"
+  CLS_OBJSHA[$k]="$osha"
+  CLS_ORDER+=("$k")
+  if [[ "$CLASS_PHRASE" == yes ]]; then
+    CLS_PHRASE_PAIRS[$CLASS_PAIR]=1
+  fi
+  if [[ -n "$PRIOR_LEDGER_J_F" ]]; then
+    classify_signature "$obj_f" "$PRIOR_LEDGER_J_F" "$PRIOR_LEDGER_S_F"
+    CLS_PRIOR[$k]="$CLASS_VERDICT"
+  fi
+}
+
+# C2: an exact match whose body lacks the phrase is a signer only if another record of the inventory with the same
+# actor.id:comment_id carries it. Then counts, the excluded set, and the v1 exclusion manifest.
+classify_resolve() {
+  local k lines=""
+  for k in "${CLS_ORDER[@]}"; do
+    if [[ "${CLS_VERDICT[$k]}" == c2 ]]; then
+      if [[ -n "${CLS_PHRASE_PAIRS[${CLS_PAIR[$k]}]:-}" ]]; then
+        CLS_VERDICT[$k]="signer"
+      else
+        CLS_VERDICT[$k]="hard-abort:signer-hard-abort"
+      fi
+    fi
+    if [[ "${CLS_PRIOR[$k]:-}" == c2 ]]; then
+      if [[ -n "${CLS_PHRASE_PAIRS[${CLS_PAIR[$k]}]:-}" ]]; then
+        CLS_PRIOR[$k]="signer"
+      else
+        CLS_PRIOR[$k]="hard-abort:signer-hard-abort"
+      fi
+    fi
+    case "${CLS_VERDICT[$k]}" in
+      signer) CLS_SIGNER_C=$((CLS_SIGNER_C + 1)) ;;
+      excluded)
+        CLS_EXCLUDED_C=$((CLS_EXCLUDED_C + 1))
+        CLS_EXCLUDED[$k]=1
+        lines+="$(key_sha256 "$k") ${CLS_OBJSHA[$k]}"$'\n' ;;
+      hard-abort:*) CLS_HARD_C=$((CLS_HARD_C + 1)) ;;
+      *) die 1 "reason=classifier-error" ;;
+    esac
+  done
+  CLS_EXCLUSION_MANIFEST="$({
+    printf '%s\n' "$EXCLUSION_MANIFEST_HEADER"
+    printf '%s' "$lines" | LC_ALL=C "$T_SORT"
+  } | "$T_SHA256SUM" | /usr/bin/awk '{print $1}')"
+  [[ "$CLS_EXCLUSION_MANIFEST" =~ $SHA256_RE ]] || die 1 "reason=classifier-error"
+}
+
+cls_die_first_hard_abort() {
+  local k
+  for k in "${CLS_ORDER[@]}"; do
+    if [[ "${CLS_VERDICT[$k]}" == hard-abort:* ]]; then
+      die 1 "reason=${CLS_VERDICT[$k]#hard-abort:} index=${CLS_INDEX[$k]}"
+    fi
+  done
+}
+
+cls_check_exclusion_manifest() {
+  if [[ "$CLS_EXCLUSION_MANIFEST" != "$A_EXCLUSION_MANIFEST" ]]; then
+    die 1 "reason=exclusion-manifest-differ"
+  fi
+}
+
+# copy --delta (CTO R2): a record already on Soleur must still be a signer at the new pin, and a record excluded
+# at the prior pin must not have become a signer (its exclusion was acknowledged, so it would now be lost).
+cls_check_delta() {
+  local -n _on_soleur="$1"
+  local k
+  for k in "${CLS_ORDER[@]}"; do
+    if [[ -n "${_on_soleur[$k]:-}" && "${CLS_VERDICT[$k]}" != signer ]]; then
+      die 1 "reason=classification-regressed index=${CLS_INDEX[$k]}"
+    fi
+  done
+  for k in "${CLS_ORDER[@]}"; do
+    if [[ "${CLS_PRIOR[$k]:-}" == excluded && "${CLS_VERDICT[$k]}" == signer ]]; then
+      die 1 "reason=exclusion-flipped index=${CLS_INDEX[$k]}"
+    fi
+  done
+}
+
+# --- Shared Helper 1: validate_legacy_object() (per-prefix schema/SHA/FreeTSA verify) --------------
+# Shape only: signer classification is classify_record()'s, over the whole inventory (#14361 C2 needs siblings).
 validate_legacy_object() {
-  local k="$1" obj_f="$2" cla_json_f="$3" ts_cache_dir="$4"
-  VALIDATE_SIGNER_VERDICT="n/a"
+  local k="$1" obj_f="$2" ts_cache_dir="$3"
   local cls
   cls="$(classify_key "$k" "legacy")" || die 1 "reason=unknown-key"
 
@@ -1055,31 +1298,6 @@ validate_legacy_object() {
         got_csha="$("$T_JQ" -j '.comment_body' "$obj_f" | "$T_SHA256SUM" | /usr/bin/awk '{print $1}')"
         if [[ "$got_csha" != "$want_csha" ]]; then
           die 1 "reason=comment-sha-mismatch"
-        fi
-      fi
-      # L6-4c signer classification against cla.json (reject cross-signer comment_id regardless of body)
-      if [[ -n "$cla_json_f" ]]; then
-        local is_signer
-        # shellcheck disable=SC2016
-        is_signer="$("$T_JQ" -r --slurpfile cla "$cla_json_f" --arg phrase "$CLA_SIGN_PHRASE_LC" '
-          if .actor.type == "Bot" then
-            "non-signer"
-          else
-            .actor.id as $aid
-            | .comment_id as $cid
-            | (($cla[0].signedContributors // []) | any((.comment_id != null and .comment_id != 0 and .comment_id == $cid) and .id != $aid)) as $other_owner
-            | (($cla[0].signedContributors // []) | any(.id == $aid and .comment_id == $cid)) as $exact_match
-            | (($cla[0].signedContributors // []) | any(.id == $aid)) as $id_enrolled
-            | ((.comment_body != null) and ((.comment_body | ascii_downcase) | contains($phrase))) as $phrase_match
-            | if $other_owner then "non-signer"
-              elif ($exact_match or ($id_enrolled and $phrase_match)) then "signer"
-              else "non-signer" end
-          end
-        ' "$obj_f" 2>/dev/null || echo "non-signer")"
-        if [[ "$is_signer" == "signer" ]]; then
-          VALIDATE_SIGNER_VERDICT="signer"
-        else
-          VALIDATE_SIGNER_VERDICT="non-signer"
         fi
       fi
       ;;
@@ -1155,14 +1373,18 @@ validate_legacy_object() {
 }
 
 # --- Shared Helper 2: walk_and_verify_dual() (strict-equal | frozen-subset) -----------------------
+# Pass 1 GETs, validates and classifies every legacy object (kept in shm); the excluded set (#14361 R3) is then
+# subtracted from the expected key set. Pass 2 GETs Soleur only for the expected keys. An excluded key on Soleur
+# is refused in both modes. DUAL_COUNT and the manifest cover the expected (copied) set only.
 DUAL_MANIFEST=""
 DUAL_COUNT=0
 DUAL_EXTRA_COUNT=0
 DUAL_PROBE_COUNT=0
 DUAL_RECORDS_TSV=""
+DUAL_EXCLUDED_TSV=""
 
 walk_and_verify_dual() {
-  local mode="$1" cla_json_f="$2"
+  local mode="$1"
   list_bucket_or_die "legacy" "legacy" "no"
   local -a leg_keys=("${LIST_CANONICAL_KEYS[@]}")
   DUAL_PROBE_COUNT="${#LIST_PROBE_KEYS[@]}"
@@ -1180,45 +1402,79 @@ walk_and_verify_dual() {
     sol_lm[$k]="${LIST_META_LM[$k]:--}"
   done
 
+  local ts_cache="$SHM_WORK/ts_dual_cache"
+  "$T_MKDIR" -p "$ts_cache"
+  local -A leg_file=() leg_hdr_of=()
+  local idx=0 sig_idx=0 leg_hdr leg_f leg_sz code cls
+  for k in "${leg_keys[@]}"; do
+    idx=$((idx + 1))
+    cls="$(classify_key "$k" "legacy")"
+    leg_hdr="$SHM_WORK/vleg_${idx}.hdr"; leg_f="$SHM_WORK/vleg_${idx}.bin"
+    code="$(s3_req "legacy" "legacy" "own" GET "/${k}" "$leg_hdr" "$leg_f")"
+    [[ "$code" == "200" ]] || die 2 "code=$code reason=get-legacy-failed index=$idx"
+    leg_sz="$("$T_STAT" -c '%s' "$leg_f")"
+    ((leg_sz > 0)) || die 1 "reason=empty-object index=$idx"
+    validate_legacy_object "$k" "$leg_f" "$ts_cache"
+    if [[ "$cls" == "signature" ]]; then
+      sig_idx=$((sig_idx + 1))
+      classify_record "$k" "$leg_f" "$sig_idx" "$("$T_SHA256SUM" "$leg_f" | /usr/bin/awk '{print $1}')"
+    fi
+    leg_file[$k]="$leg_f"
+    leg_hdr_of[$k]="$leg_hdr"
+  done
+  "$T_RM" -rf "$ts_cache"
+  classify_resolve
+  cls_die_first_hard_abort
+  cls_check_exclusion_manifest
+
+  local -a exp_keys=()
+  DUAL_EXCLUDED_TSV="$SHM_WORK/dual_excluded.tsv"
+  : > "$DUAL_EXCLUDED_TSV"
+  for k in "${leg_keys[@]}"; do
+    if [[ -n "${CLS_EXCLUDED[$k]:-}" ]]; then
+      if [[ -n "${sol_set[$k]:-}" ]]; then
+        die 1 "reason=excluded-key-present"
+      fi
+      printf '%s\t%s\n' "$(key_sha256 "$k")" "${CLS_OBJSHA[$k]}" >> "$DUAL_EXCLUDED_TSV"
+      "$T_SHRED" -u "${leg_file[$k]}" 2>/dev/null || "$T_RM" -f "${leg_file[$k]}"
+      "$T_RM" -f "${leg_hdr_of[$k]}"
+    else
+      exp_keys+=("$k")
+    fi
+  done
+
   if [[ "$mode" == "strict-equal" ]]; then
-    if ((${#leg_keys[@]} != ${#sol_keys[@]})); then
+    if ((${#exp_keys[@]} != ${#sol_keys[@]})); then
       die 1 "reason=key-set-differ"
     fi
     local i
-    for ((i = 0; i < ${#leg_keys[@]}; i++)); do
-      if [[ "${leg_keys[$i]}" != "${sol_keys[$i]}" ]]; then
+    for ((i = 0; i < ${#exp_keys[@]}; i++)); do
+      if [[ "${exp_keys[$i]}" != "${sol_keys[$i]}" ]]; then
         die 1 "reason=key-set-differ"
       fi
     done
     DUAL_EXTRA_COUNT=0
   else
-    # frozen-subset: every legacy canonical key MUST exist on Soleur; extra Soleur keys counted
-    for k in "${leg_keys[@]}"; do
+    # frozen-subset: every expected legacy key MUST exist on Soleur; extra Soleur keys counted
+    for k in "${exp_keys[@]}"; do
       if [[ -z "${sol_set[$k]:-}" ]]; then
         die 1 "reason=key-set-differ"
       fi
     done
-    DUAL_EXTRA_COUNT=$((${#sol_keys[@]} - ${#leg_keys[@]}))
+    DUAL_EXTRA_COUNT=$((${#sol_keys[@]} - ${#exp_keys[@]}))
   fi
 
-  local ts_cache="$SHM_WORK/ts_dual_cache"
-  "$T_MKDIR" -p "$ts_cache"
   DUAL_RECORDS_TSV="$SHM_WORK/dual_records.tsv"
   : > "$DUAL_RECORDS_TSV"
-
-  local idx=0 manifest_lines=""
-  local leg_hdr leg_f sol_hdr sol_f code leg_sz sol_sz leg_sha sol_sha sol_md5 leg_etag sol_etag cls ksha
-  for k in "${leg_keys[@]}"; do
+  local manifest_lines="" sol_hdr sol_f sol_sz leg_sha sol_sha sol_md5 leg_etag sol_etag ksha
+  idx=0
+  for k in "${exp_keys[@]}"; do
     idx=$((idx + 1))
     cls="$(classify_key "$k" "legacy")"
     ksha="$(key_sha256 "$k")"
-    leg_hdr="$SHM_WORK/vleg_${idx}.hdr"; leg_f="$SHM_WORK/vleg_${idx}.bin"
+    leg_f="${leg_file[$k]}"; leg_hdr="${leg_hdr_of[$k]}"
     sol_hdr="$SHM_WORK/vsol_${idx}.hdr"; sol_f="$SHM_WORK/vsol_${idx}.bin"
-
-    code="$(s3_req "legacy" "legacy" "own" GET "/${k}" "$leg_hdr" "$leg_f")"
-    [[ "$code" == "200" ]] || die 2 "code=$code reason=get-legacy-failed index=$idx"
     leg_sz="$("$T_STAT" -c '%s' "$leg_f")"
-    ((leg_sz > 0)) || die 1 "reason=empty-object index=$idx"
 
     code="$(s3_req "soleur" "soleur" "own" GET "/${k}" "$sol_hdr" "$sol_f")"
     [[ "$code" == "200" ]] || die 2 "code=$code reason=get-soleur-failed index=$idx"
@@ -1241,11 +1497,6 @@ walk_and_verify_dual() {
       die 1 "reason=differ index=$idx"
     fi
 
-    validate_legacy_object "$k" "$leg_f" "$cla_json_f" "$ts_cache"
-    if [[ "$cls" == "signature" && -n "$cla_json_f" && "$VALIDATE_SIGNER_VERDICT" != "signer" ]]; then
-      die 1 "reason=non-signer-detected index=$idx"
-    fi
-
     "$T_SHRED" -u "$leg_f" "$sol_f" 2>/dev/null || "$T_RM" -f "$leg_f" "$sol_f"
     "$T_RM" -f "$leg_hdr" "$sol_hdr"
     manifest_lines+="${k} ${sol_sz} ${sol_sha}"$'\n'
@@ -1254,8 +1505,7 @@ walk_and_verify_dual() {
       >> "$DUAL_RECORDS_TSV"
   done
 
-  "$T_RM" -rf "$ts_cache"
-  DUAL_COUNT="${#leg_keys[@]}"
+  DUAL_COUNT="${#exp_keys[@]}"
   DUAL_MANIFEST="$(compute_manifest "$manifest_lines")"
 }
 
@@ -1392,7 +1642,7 @@ do_inventory() {
 
 # --- Mode 3: classify-signers (L6-4c stop-gate) ---------------------------------------------------
 do_classify_signers() {
-  only_flags --staged --cla-json --expect-key-prefix --reject-key-prefix
+  only_flags --staged --ledger-pin --expect-key-prefix --reject-key-prefix
   local role
   if ((A_STAGED == 1)); then
     load_staged_legacy_read; scrub_cred_env; role="legacy"
@@ -1404,12 +1654,11 @@ do_classify_signers() {
     check_prefix_constraints "$LIVE_KID"
   fi
   init_shm_dir
-  # Validate cla.json BEFORE counting signatures (even 0 signatures requires valid cla.json!)
-  local cla_f
-  cla_f="$(load_and_validate_cla_json)"
+  # Both ledgers are fetched and shape-checked BEFORE counting signatures (even 0 signatures needs valid ledgers)
+  load_ledgers
 
   list_bucket_or_die "legacy" "$role" "no"
-  local signer_c=0 nonsigner_c=0 al_c=0 tomb_c=0 ts_c=0 idx=0 k cls hdr_f obj_f code
+  local al_c=0 tomb_c=0 ts_c=0 idx=0 k cls hdr_f obj_f code
   for k in "${LIST_CANONICAL_KEYS[@]}"; do
     cls="${LIST_META_CLASS[$k]}"
     case "$cls" in
@@ -1418,29 +1667,37 @@ do_classify_signers() {
         hdr_f="$SHM_WORK/cs_${idx}.hdr"; obj_f="$SHM_WORK/cs_${idx}.json"
         code="$(s3_req "legacy" "$role" "own" GET "/${k}" "$hdr_f" "$obj_f")"
         [[ "$code" == "200" ]] || die 2 "code=$code reason=get-legacy-failed index=$idx"
-        validate_legacy_object "$k" "$obj_f" "$cla_f" ""
+        validate_legacy_object "$k" "$obj_f" ""
+        classify_record "$k" "$obj_f" "$idx" "$("$T_SHA256SUM" "$obj_f" | /usr/bin/awk '{print $1}')"
         "$T_SHRED" -u "$obj_f" 2>/dev/null || "$T_RM" -f "$obj_f"
-        "$T_RM" -f "$hdr_f"
-        if [[ "$VALIDATE_SIGNER_VERDICT" == "signer" ]]; then
-          signer_c=$((signer_c + 1))
-        else
-          nonsigner_c=$((nonsigner_c + 1))
-        fi ;;
+        "$T_RM" -f "$hdr_f" ;;
       allowlist) al_c=$((al_c + 1)) ;;
       tombstone) tomb_c=$((tomb_c + 1)) ;;
       timestamp) ts_c=$((ts_c + 1)) ;;
     esac
   done
+  classify_resolve
 
-  say "classified signer_count=$signer_c non_signer_count=$nonsigner_c allowlist_count=$al_c tombstone_count=$tomb_c timestamp_count=$ts_c probe_count=${#LIST_PROBE_KEYS[@]}"
-  if ((nonsigner_c > 0)); then
+  for k in "${CLS_ORDER[@]}"; do
+    if [[ "${CLS_VERDICT[$k]}" == hard-abort:* ]]; then
+      say "hard-abort reason=${CLS_VERDICT[$k]#hard-abort:} index=${CLS_INDEX[$k]}"
+    fi
+  done
+  say "classified signer_count=$CLS_SIGNER_C excluded_count=$CLS_EXCLUDED_C hard_abort_count=$CLS_HARD_C allowlist_count=$al_c tombstone_count=$tomb_c timestamp_count=$ts_c probe_count=${#LIST_PROBE_KEYS[@]} exclusion_manifest=$CLS_EXCLUSION_MANIFEST ledger_pin=$LEDGER_PIN"
+  if ((CLS_HARD_C > 0)); then
     exit 1
   fi
 }
 
 # --- Mode 4: copy (initial & --delta) -------------------------------------------------------------
 do_copy() {
-  only_flags --delta --cla-json --expect-key-prefix --reject-key-prefix
+  only_flags --delta --ledger-pin --prior-ledger-pin --exclusion-manifest --expect-key-prefix --reject-key-prefix
+  [[ -n "$A_LEDGER_PIN" && -n "$A_EXCLUSION_MANIFEST" ]] || usage_error
+  if ((A_DELTA == 1)); then
+    [[ -n "$A_PRIOR_LEDGER_PIN" ]] || usage_error
+  else
+    [[ -z "$A_PRIOR_LEDGER_PIN" ]] || usage_error
+  fi
   load_staged_soleur
   load_staged_legacy_read
   scrub_cred_env
@@ -1448,9 +1705,7 @@ do_copy() {
   assert_distinct_pair_prefixes "$SOLEUR_KID" "$LEGACY_KID"
   check_prefix_constraints "$SOLEUR_KID"
   init_shm_dir
-
-  local cla_f
-  cla_f="$(load_and_validate_cla_json)"
+  load_ledgers
 
   list_bucket_or_die "soleur" "soleur" "yes"
   local -a sol_existing=("${LIST_CANONICAL_KEYS[@]}")
@@ -1475,7 +1730,9 @@ do_copy() {
   "$T_MKDIR" -p "$stage_dir" "$ts_cache"
   local -a to_put_keys=()
   local -A stage_ct=() stage_sz=() stage_sha=() stage_leg_etag=()
-  local idx=0 nonsigner_c=0 skipped_c=0 manifest_lines=""
+  local idx=0 sig_idx=0 skipped_c=0 manifest_lines=""
+  local -a staged_order=()
+  local -A stage_present=()
   local leg_hdr leg_f code sz sha md5_hex leg_etag ct ksha
 
   for k in "${leg_keys[@]}"; do
@@ -1501,15 +1758,47 @@ do_copy() {
       die 1 "reason=legacy-etag-mismatch index=$idx"
     fi
 
-    # Always validate every legacy object (including L6-4c non-signer stop-gate) before ANY PUT!
+    # Always validate and classify every legacy object (L6-4c signer stop-gate, #14361 classes) before ANY PUT!
     local item_cls
     item_cls="$(classify_key "$k" "legacy")"
-    validate_legacy_object "$k" "$leg_f" "$cla_f" "$ts_cache"
-    if [[ "$item_cls" == "signature" && "$VALIDATE_SIGNER_VERDICT" != "signer" ]]; then
-      nonsigner_c=$((nonsigner_c + 1))
+    validate_legacy_object "$k" "$leg_f" "$ts_cache"
+    if [[ "$item_cls" == "signature" ]]; then
+      sig_idx=$((sig_idx + 1))
+      classify_record "$k" "$leg_f" "$sig_idx" "$sha"
     fi
+    staged_order+=("$k")
+    stage_ct[$k]="$ct"
+    stage_sz[$k]="$sz"
+    stage_sha[$k]="$sha"
+    stage_leg_etag[$k]="$leg_etag"
+    stage_present[$k]="${sol_has[$k]:-}"
+  done
 
-    if ((A_DELTA == 1)) && [[ -n "${sol_has[$k]:-}" ]]; then
+  classify_resolve
+  if ((A_DELTA == 1)); then
+    cls_check_delta sol_has
+  fi
+  cls_die_first_hard_abort
+  cls_check_exclusion_manifest
+
+  # Excluded records are never PUT and never enter the manifest; their bytes are shredded here.
+  local excluded_c=0
+  idx=0
+  for k in "${staged_order[@]}"; do
+    idx=$((idx + 1))
+    ksha="$(key_sha256 "$k")"
+    leg_f="${stage_dir}/${ksha}.bin"
+    sz="${stage_sz[$k]}"
+    sha="${stage_sha[$k]}"
+    if [[ -n "${CLS_EXCLUDED[$k]:-}" ]]; then
+      if [[ -n "${stage_present[$k]}" ]]; then
+        die 1 "reason=excluded-key-present"
+      fi
+      "$T_SHRED" -u "$leg_f" 2>/dev/null || "$T_RM" -f "$leg_f"
+      excluded_c=$((excluded_c + 1))
+      continue
+    fi
+    if ((A_DELTA == 1)) && [[ -n "${stage_present[$k]}" ]]; then
       # Verify already-present Soleur object is byte-identical; skip PUT (WORM-safe)
       local s_h="$SHM_WORK/dchk_${idx}.hdr" s_f="$SHM_WORK/dchk_${idx}.bin" s_code s_sha s_sz
       s_code="$(s3_req "soleur" "soleur" "own" GET "/${k}" "$s_h" "$s_f")"
@@ -1525,17 +1814,9 @@ do_copy() {
       skipped_c=$((skipped_c + 1))
     else
       to_put_keys+=("$k")
-      stage_ct[$k]="$ct"
-      stage_sz[$k]="$sz"
-      stage_sha[$k]="$sha"
-      stage_leg_etag[$k]="$leg_etag"
     fi
     manifest_lines+="${k} ${sz} ${sha}"$'\n'
   done
-
-  if ((nonsigner_c > 0)); then
-    die 1 "reason=non-signer-detected non_signer_count=$nonsigner_c"
-  fi
 
   # Pass 2: PUT validated objects to Soleur
   local copied_c=0 cls
@@ -1566,12 +1847,14 @@ do_copy() {
   ((A_DELTA == 1)) && mode_lbl="delta"
   local manifest
   manifest="$(compute_manifest "$manifest_lines")"
-  say "copied mode=$mode_lbl count=${#leg_keys[@]} copied_count=$copied_c skipped_count=$skipped_c probe_count=$probe_cnt manifest=$manifest"
+  say "copied mode=$mode_lbl count=$((${#leg_keys[@]} - excluded_c)) excluded_count=$excluded_c copied_count=$copied_c skipped_count=$skipped_c probe_count=$probe_cnt manifest=$manifest exclusion_manifest=$CLS_EXCLUSION_MANIFEST ledger_pin=$LEDGER_PIN"
 }
 
 # --- Mode 5: verify (strict-equal | --frozen-subset) ----------------------------------------------
 do_verify() {
-  only_flags --frozen-subset --receipt-manifest --cla-json --expect-key-prefix --reject-key-prefix
+  only_flags --frozen-subset --receipt-manifest --ledger-pin --exclusion-manifest --expect-key-prefix --reject-key-prefix
+  # Verify always classifies (#14361 R3): the pin and the acknowledged exclusion set are required inputs.
+  [[ -n "$A_LEDGER_PIN" && -n "$A_EXCLUSION_MANIFEST" ]] || usage_error
   load_staged_soleur
   load_staged_legacy_read
   scrub_cred_env
@@ -1580,34 +1863,30 @@ do_verify() {
   check_prefix_constraints "$SOLEUR_KID"
   init_shm_dir
 
-  local cla_f=""
-  if [[ -n "$A_CLA_JSON" ]]; then
-    cla_f="$(load_and_validate_cla_json)"
-  fi
+  load_ledgers
   local vmode="strict-equal"
   ((A_FROZEN_SUBSET == 1)) && vmode="frozen-subset"
-  walk_and_verify_dual "$vmode" "$cla_f"
+  walk_and_verify_dual "$vmode"
 
   if [[ -n "$A_MANIFEST" && "$DUAL_MANIFEST" != "$A_MANIFEST" ]]; then
     die 1 "reason=manifest-differ"
   fi
-  local signer_check="skipped"
-  [[ -n "$cla_f" ]] && signer_check="on"
-  say "verified mode=$vmode count=$DUAL_COUNT extra_count=$DUAL_EXTRA_COUNT probe_count=$DUAL_PROBE_COUNT manifest=$DUAL_MANIFEST signer_check=$signer_check"
+  say "verified mode=$vmode count=$DUAL_COUNT excluded_count=$CLS_EXCLUDED_C extra_count=$DUAL_EXTRA_COUNT probe_count=$DUAL_PROBE_COUNT manifest=$DUAL_MANIFEST exclusion_manifest=$CLS_EXCLUSION_MANIFEST signer_check=on"
 }
 
 # --- Mode 6: provenance-seal (L6-2 Step 3, pre-PUT out-dir, retry, --resume-from) -----------------
 do_provenance_seal() {
-  only_flags --pre-migration-manifest --pre-migration-r2-key --pre-migration-git-sha --out-dir --resume-from --cla-json --expect-key-prefix --reject-key-prefix
+  only_flags --pre-migration-manifest --pre-migration-r2-key --pre-migration-git-sha --out-dir --resume-from --ledger-pin --exclusion-manifest --expect-key-prefix --reject-key-prefix
   load_staged_soleur
   if [[ -z "$A_RESUME_FROM" ]]; then
     [[ -n "$A_PRE_MANIFEST" && -n "$A_PRE_R2_KEY" && -n "$A_PRE_GIT_SHA" && -n "$A_OUT_DIR" ]] || usage_error
+    [[ -n "$A_LEDGER_PIN" && -n "$A_EXCLUSION_MANIFEST" ]] || usage_error
     load_staged_legacy_read
     scrub_cred_env
     resolve_tools "$SOLEUR_KID" "$SOLEUR_SEC" "$LEGACY_KID" "$LEGACY_SEC"
     assert_distinct_pair_prefixes "$SOLEUR_KID" "$LEGACY_KID"
   else
-    [[ -z "$A_OUT_DIR" ]] || usage_error
+    [[ -z "$A_OUT_DIR" && -z "$A_LEDGER_PIN" && -z "$A_EXCLUSION_MANIFEST" ]] || usage_error
     scrub_cred_env
     resolve_tools "$SOLEUR_KID" "$SOLEUR_SEC"
   fi
@@ -1616,16 +1895,14 @@ do_provenance_seal() {
 
   local prov_jsonl="$SHM_WORK/provenance.jsonl"
   local prov_tsr="$SHM_WORK/provenance.tsr"
-  local sealed_count=0
+  local sealed_count=0 excluded_count=0
 
   if [[ -z "$A_RESUME_FROM" ]]; then
     [[ -d "$A_OUT_DIR" ]] || "$T_MKDIR" -p "$A_OUT_DIR" || die 2 "reason=out-dir-unwritable"
-    local cla_f=""
-    if [[ -n "$A_CLA_JSON" ]]; then
-      cla_f="$(load_and_validate_cla_json)"
-    fi
-    walk_and_verify_dual "frozen-subset" "$cla_f"
+    load_ledgers
+    walk_and_verify_dual "frozen-subset"
     sealed_count="$DUAL_COUNT"
+    excluded_count="$CLS_EXCLUDED_C"
     local now_utc
     now_utc="$("$T_DATE" -u +%Y-%m-%dT%H:%M:%SZ)"
     : > "$prov_jsonl"
@@ -1649,9 +1926,17 @@ do_provenance_seal() {
         --arg pman "$A_PRE_MANIFEST" \
         --arg pr2k "$A_PRE_R2_KEY" \
         --arg pgsha "$A_PRE_GIT_SHA" \
-        '{index:$idx,key_class:$cls,key_sha256:$ksha,sha256:$sha,bytes:$bytes,legacy_etag:$letag,soleur_etag:$setag,legacy_last_modified:$llm,soleur_last_modified:$slm,legacy_account_prefix:$lap,soleur_account_prefix:$sap,migrated_at_utc:$mat,pre_migration_manifest_sha256:$pman,pre_migration_r2_key:$pr2k,pre_migration_git_sha:$pgsha}' \
+        '{disposition:"copied",index:$idx,key_class:$cls,key_sha256:$ksha,sha256:$sha,bytes:$bytes,legacy_etag:$letag,soleur_etag:$setag,legacy_last_modified:$llm,soleur_last_modified:$slm,legacy_account_prefix:$lap,soleur_account_prefix:$sap,migrated_at_utc:$mat,pre_migration_manifest_sha256:$pman,pre_migration_r2_key:$pr2k,pre_migration_git_sha:$pgsha}' \
         >> "$prov_jsonl"
     done < "$DUAL_RECORDS_TSV"
+    # #14361 R7: one hash-only row per excluded record, sorted by key_sha256, after the copied rows
+    local x_ksha x_sha x_sorted="$SHM_WORK/dual_excluded.sorted"
+    LC_ALL=C "$T_SORT" "$DUAL_EXCLUDED_TSV" > "$x_sorted"
+    while IFS=$'\t' read -r x_ksha x_sha; do
+      [[ -n "$x_ksha" ]] || continue
+      # shellcheck disable=SC2016
+      "$T_JQ" -nc --arg ksha "$x_ksha" --arg sha "$x_sha" '{disposition:"excluded",key_sha256:$ksha,sha256:$sha}' >> "$prov_jsonl"
+    done < "$x_sorted"
 
     # Generate TSQ and POST to FreeTSA with 3x retry on 5xx/429
     local prov_tsq="$SHM_WORK/provenance.tsq"
@@ -1707,7 +1992,8 @@ do_provenance_seal() {
     if ((vrc != 0)) || ! "$T_GREP" -qxF "Verification: OK" <<<"$vout"; then
       die 1 "reason=tsr-verify-failed"
     fi
-    sealed_count="$(/usr/bin/awk 'END { print NR }' "$prov_jsonl")"
+    sealed_count="$("$T_JQ" -s '[.[] | select(.disposition == "copied")] | length' "$prov_jsonl" 2>/dev/null)" || die 1 "reason=resume-files-invalid"
+    excluded_count="$("$T_JQ" -s '[.[] | select(.disposition == "excluded")] | length' "$prov_jsonl" 2>/dev/null)" || die 1 "reason=resume-files-invalid"
   fi
 
   # Upload both to Soleur R2 (accepting 409/403 WORM iff remote SHA == local SHA)
@@ -1717,7 +2003,7 @@ do_provenance_seal() {
   local psha tsha
   psha="$("$T_SHA256SUM" "$prov_jsonl" | /usr/bin/awk '{print $1}')"
   tsha="$("$T_SHA256SUM" "$prov_tsr" | /usr/bin/awk '{print $1}')"
-  say "provenance-sealed count=$sealed_count provenance_sha256=$psha tsr_sha256=$tsha tsr_verified=ok"
+  say "provenance-sealed count=$sealed_count excluded_count=$excluded_count provenance_sha256=$psha tsr_sha256=$tsha tsr_verified=ok"
 }
 
 # --- Mode 7: boundary-check (staged & --live) -----------------------------------------------------
@@ -1743,6 +2029,9 @@ do_boundary_check() {
     resolve_tools "$LIVE_KID" "$LIVE_SEC"
     check_prefix_constraints "$LIVE_KID"
     if ((A_LIVE == 1)); then
+      # #14361 R4: name the Doppler config this ran under (two configs now carry the CLA pair)
+      local cfg_lbl
+      cfg_lbl="$(live_config_label)" || die 2 "reason=config-unidentified"
       local want_ep="$SOLEUR_HOST"
       [[ "$A_SIDE" == legacy ]] && want_ep="$LEGACY_HOST"
       if [[ "$LIVE_ENDPOINT_ENV" != "$want_ep" ]]; then
@@ -1751,7 +2040,7 @@ do_boundary_check() {
       if [[ "$LIVE_BUCKET_ENV" != "$CLA_BUCKET" ]]; then
         die 2 "reason=bucket-mismatch side=$A_SIDE bucket_ok=false"
       fi
-      extra_toks=" endpoint_ok=true bucket_ok=true"
+      extra_toks=" config=${cfg_lbl} endpoint_ok=true bucket_ok=true"
     fi
   fi
   init_shm_dir
@@ -1859,7 +2148,7 @@ do_probe_legacy() {
 # --- Mode 9: probe-scope (5-target negative isolation + own-bucket 200 control) -------------------
 do_probe_scope() {
   only_flags --staged --expect-key-prefix --reject-key-prefix
-  local role pref
+  local role pref cfg_tok=""
   if ((A_STAGED == 1)); then
     load_staged_soleur; scrub_cred_env; role="soleur"; pref="${SOLEUR_KID:0:8}"
     resolve_tools "$SOLEUR_KID" "$SOLEUR_SEC"
@@ -1868,6 +2157,10 @@ do_probe_scope() {
     load_live_pair; scrub_cred_env; role="live"; pref="${LIVE_KID:0:8}"
     resolve_tools "$LIVE_KID" "$LIVE_SEC"
     check_prefix_constraints "$LIVE_KID"
+    # #14361 R4: a live probe names the Doppler config it ran under
+    local cfg_lbl
+    cfg_lbl="$(live_config_label)" || die 2 "reason=config-unidentified"
+    cfg_tok=" config=${cfg_lbl}"
   fi
   init_shm_dir
 
@@ -1901,7 +2194,7 @@ do_probe_scope() {
   _neg_one "soleur-luks-web1"    "soleur" "luks-web1"
   _neg_one "soleur-luks-web"     "soleur" "luks-web"
 
-  say "scope-ok key_prefix=$pref"
+  say "scope-ok key_prefix=${pref}${cfg_tok}"
 }
 
 # --- Mode 10: probe-worm (auto-selects first canonical key internally, NO --key flag) -------------
@@ -1955,22 +2248,114 @@ do_probe_worm() {
 # Returns non-zero when the lookup itself fails (CLI error, empty or unparseable JSON, unexpected
 # shape): a failed lookup must never read as "no prior event". Empty id only for a parsed log with no match.
 newest_activity_id_and_ts() {
-  local cfg="$1" act_json
+  local proj="$1" cfg="$2" act_json
   act_json="$("$T_DOPPLER" activity --json 2>/dev/null)" || return 1
   [[ -n "$act_json" ]] || return 1
   # shellcheck disable=SC2016
-  printf '%s' "$act_json" | "$T_JQ" -s -r --arg cfg "$cfg" '
+  printf '%s' "$act_json" | "$T_JQ" -s -r --arg proj "$proj" --arg cfg "$cfg" '
     if length != 1 then error("activity-stream") else .[0] end
     | if type == "array" then .
       elif type == "object" and ((.logs | type) == "array") then .logs
       else error("activity-shape") end
-    | [.[] | select(((.project // .enclave_project // "") == "soleur")
-        and ((.text // "") | test("secrets in " + $cfg + " of soleur project ")))]
+    | [.[] | select(((.project // .enclave_project // "") == $proj)
+        and ((.text // "") | test("secrets in " + $cfg + " of " + $proj + " project ")))]
     | .[0] // {}
     | [(.id // ""), (.created_at // "")] | @tsv
   ' 2>/dev/null || return 1
 }
 
+# Writes one allowlisted config 3-key secret-first, reads it back, and proves a new activity event for it.
+# $live_before: the live_config= suffix that is true before this config's first write (empty for the first config);
+# $live_after: the suffix that is true once this config's readback has succeeded.
+overwrite_one_config() {
+  local proj="$1" cfg="$2" lbl="$3" pre_id="$4" kid="$5" sec="$6" ep="$7" live_before="$8" live_after="$9"
+  local cur_sec cur_kid cur_ep post_line post_id post_ts
+  local w_sec=0 w_kid=0 w_ep=0 changed=0
+  cur_sec="$("$T_DOPPLER" secrets get R2_CLA_EVIDENCE_SECRET -p "$proj" -c "$cfg" --plain 2>/dev/null || true)"
+  cur_kid="$("$T_DOPPLER" secrets get R2_CLA_EVIDENCE_ACCESS_KEY_ID -p "$proj" -c "$cfg" --plain 2>/dev/null || true)"
+  cur_ep="$("$T_DOPPLER" secrets get R2_CLA_EVIDENCE_ENDPOINT -p "$proj" -c "$cfg" --plain 2>/dev/null || true)"
+
+  # 1. R2_CLA_EVIDENCE_SECRET FIRST
+  if [[ "$cur_sec" != "$sec" ]]; then
+    if ! printf '%s' "$sec" | "$T_DOPPLER" secrets set R2_CLA_EVIDENCE_SECRET -p "$proj" -c "$cfg" --silent >/dev/null 2>&1; then
+      die 2 "reason=write-secret-failed config=${lbl}${live_before}"
+    fi
+    w_sec=1
+  fi
+
+  # 2. R2_CLA_EVIDENCE_ACCESS_KEY_ID SECOND
+  if [[ "$cur_kid" != "$kid" ]]; then
+    if ! printf '%s' "$kid" | "$T_DOPPLER" secrets set R2_CLA_EVIDENCE_ACCESS_KEY_ID -p "$proj" -c "$cfg" --silent >/dev/null 2>&1; then
+      if ((w_sec == 1)); then
+        die 2 "reason=write-key-id-failed config=$lbl written=R2_CLA_EVIDENCE_SECRET${live_before}"
+      else
+        die 2 "reason=write-key-id-failed config=${lbl}${live_before}"
+      fi
+    fi
+    w_kid=1
+  fi
+
+  # 3. R2_CLA_EVIDENCE_ENDPOINT THIRD
+  if [[ "$cur_ep" != "$ep" ]]; then
+    if ! printf '%s' "$ep" | "$T_DOPPLER" secrets set R2_CLA_EVIDENCE_ENDPOINT -p "$proj" -c "$cfg" --silent >/dev/null 2>&1; then
+      if ((w_sec == 1 && w_kid == 1)); then
+        die 2 "reason=write-endpoint-failed config=$lbl written=R2_CLA_EVIDENCE_SECRET,R2_CLA_EVIDENCE_ACCESS_KEY_ID${live_before}"
+      elif ((w_sec == 1)); then
+        die 2 "reason=write-endpoint-failed config=$lbl written=R2_CLA_EVIDENCE_SECRET${live_before}"
+      elif ((w_kid == 1)); then
+        die 2 "reason=write-endpoint-failed config=$lbl written=R2_CLA_EVIDENCE_ACCESS_KEY_ID${live_before}"
+      else
+        die 2 "reason=write-endpoint-failed config=${lbl}${live_before}"
+      fi
+    fi
+    w_ep=1
+  fi
+
+  # 3-key readback verification
+  local rb_sec rb_kid rb_ep
+  rb_sec="$("$T_DOPPLER" secrets get R2_CLA_EVIDENCE_SECRET -p "$proj" -c "$cfg" --plain 2>/dev/null || true)"
+  rb_kid="$("$T_DOPPLER" secrets get R2_CLA_EVIDENCE_ACCESS_KEY_ID -p "$proj" -c "$cfg" --plain 2>/dev/null || true)"
+  rb_ep="$("$T_DOPPLER" secrets get R2_CLA_EVIDENCE_ENDPOINT -p "$proj" -c "$cfg" --plain 2>/dev/null || true)"
+  if [[ "$rb_sec" != "$sec" || "$rb_kid" != "$kid" || "$rb_ep" != "$ep" ]]; then
+    die 2 "reason=readback-mismatch config=${lbl}${live_before}"
+  fi
+
+  # Single source for "was anything written" (TDF5-1): derived from the per-key flags, never a separate latch.
+  changed=$((w_sec + w_kid + w_ep))
+
+  # The 3-key readback has already succeeded here. When a key was written, say so, so the operator knows the
+  # keys are live and must not re-run. When nothing changed, no write happened: report the pre-write reason
+  # (a re-run is harmless), never "after-write keys_written=0".
+  if ! post_line="$(newest_activity_id_and_ts "$proj" "$cfg")"; then
+    if ((changed == 0)); then
+      die 2 "reason=activity-lookup-failed config=${lbl}${live_before}"
+    fi
+    die 2 "reason=activity-lookup-failed-after-write config=$lbl keys_written=$changed readback=ok${live_after}"
+  fi
+  post_id="${post_line%%$'\t'*}"
+  post_ts="${post_line#*$'\t'}"
+  [[ "$post_line" == *$'\t'* ]] || post_ts=""
+
+  if ((changed == 0)); then
+    if [[ "$post_id" == "$pre_id" ]]; then
+      say "overwritten config=$lbl source=$A_SOURCE key_prefix=${kid:0:8} activity=unchanged"
+    elif [[ -n "$post_ts" && "$post_ts" =~ $ISO_UTC_RE ]]; then
+      say "overwritten config=$lbl source=$A_SOURCE key_prefix=${kid:0:8} activity_at=$post_ts"
+    else
+      say "overwritten config=$lbl source=$A_SOURCE key_prefix=${kid:0:8} activity=unchanged"
+    fi
+  else
+    if [[ -n "$post_id" && "$post_id" != "$pre_id" && -n "$post_ts" && "$post_ts" =~ $ISO_UTC_RE ]]; then
+      say "overwritten config=$lbl source=$A_SOURCE key_prefix=${kid:0:8} activity_at=$post_ts"
+    else
+      die 2 "reason=activity-missing config=${lbl}${live_after}"
+    fi
+  fi
+}
+
+# #14361 R4: the CLA pair lives in TWO Doppler configs: soleur/prd_cla (jikig-ai/soleur's workflows) and
+# soleur-cla-evidence/prd (the soleur-ai reusable workflow). One run writes both, the second writer's config first,
+# after a preflight that reads the activity baseline of both, so a failure names which config is already live.
 do_overwrite_doppler() {
   only_flags --source --expect-key-prefix --reject-key-prefix
   local kid sec ep
@@ -1987,92 +2372,14 @@ do_overwrite_doppler() {
   resolve_tools "$kid" "$sec"
   [[ -n "$T_DOPPLER" && -x "$T_DOPPLER" ]] || die 2 "reason=doppler-missing"
 
-  local cfg="prd_cla"
-  local cur_sec cur_kid cur_ep pre_line pre_id post_line post_id post_ts
-  local w_sec=0 w_kid=0 w_ep=0 changed=0
-  cur_sec="$("$T_DOPPLER" secrets get R2_CLA_EVIDENCE_SECRET -p soleur -c "$cfg" --plain 2>/dev/null || true)"
-  cur_kid="$("$T_DOPPLER" secrets get R2_CLA_EVIDENCE_ACCESS_KEY_ID -p soleur -c "$cfg" --plain 2>/dev/null || true)"
-  cur_ep="$("$T_DOPPLER" secrets get R2_CLA_EVIDENCE_ENDPOINT -p soleur -c "$cfg" --plain 2>/dev/null || true)"
+  local pre_a pre_b
+  pre_a="$(newest_activity_id_and_ts soleur-cla-evidence prd)" || die 2 "reason=activity-lookup-failed config=soleur-cla-evidence-prd"
+  pre_b="$(newest_activity_id_and_ts soleur prd_cla)" || die 2 "reason=activity-lookup-failed config=prd_cla"
 
-  pre_line="$(newest_activity_id_and_ts "$cfg")" || die 2 "reason=activity-lookup-failed config=$cfg"
-  pre_id="${pre_line%%$'\t'*}"
-
-  # 1. R2_CLA_EVIDENCE_SECRET FIRST
-  if [[ "$cur_sec" != "$sec" ]]; then
-    if ! printf '%s' "$sec" | "$T_DOPPLER" secrets set R2_CLA_EVIDENCE_SECRET -p soleur -c "$cfg" --silent >/dev/null 2>&1; then
-      die 2 "reason=write-secret-failed config=$cfg"
-    fi
-    w_sec=1
-  fi
-
-  # 2. R2_CLA_EVIDENCE_ACCESS_KEY_ID SECOND
-  if [[ "$cur_kid" != "$kid" ]]; then
-    if ! printf '%s' "$kid" | "$T_DOPPLER" secrets set R2_CLA_EVIDENCE_ACCESS_KEY_ID -p soleur -c "$cfg" --silent >/dev/null 2>&1; then
-      if ((w_sec == 1)); then
-        die 2 "reason=write-key-id-failed config=$cfg written=R2_CLA_EVIDENCE_SECRET"
-      else
-        die 2 "reason=write-key-id-failed config=$cfg"
-      fi
-    fi
-    w_kid=1
-  fi
-
-  # 3. R2_CLA_EVIDENCE_ENDPOINT THIRD
-  if [[ "$cur_ep" != "$ep" ]]; then
-    if ! printf '%s' "$ep" | "$T_DOPPLER" secrets set R2_CLA_EVIDENCE_ENDPOINT -p soleur -c "$cfg" --silent >/dev/null 2>&1; then
-      if ((w_sec == 1 && w_kid == 1)); then
-        die 2 "reason=write-endpoint-failed config=$cfg written=R2_CLA_EVIDENCE_SECRET,R2_CLA_EVIDENCE_ACCESS_KEY_ID"
-      elif ((w_sec == 1)); then
-        die 2 "reason=write-endpoint-failed config=$cfg written=R2_CLA_EVIDENCE_SECRET"
-      elif ((w_kid == 1)); then
-        die 2 "reason=write-endpoint-failed config=$cfg written=R2_CLA_EVIDENCE_ACCESS_KEY_ID"
-      else
-        die 2 "reason=write-endpoint-failed config=$cfg"
-      fi
-    fi
-    w_ep=1
-  fi
-
-  # 3-key readback verification
-  local rb_sec rb_kid rb_ep
-  rb_sec="$("$T_DOPPLER" secrets get R2_CLA_EVIDENCE_SECRET -p soleur -c "$cfg" --plain 2>/dev/null || true)"
-  rb_kid="$("$T_DOPPLER" secrets get R2_CLA_EVIDENCE_ACCESS_KEY_ID -p soleur -c "$cfg" --plain 2>/dev/null || true)"
-  rb_ep="$("$T_DOPPLER" secrets get R2_CLA_EVIDENCE_ENDPOINT -p soleur -c "$cfg" --plain 2>/dev/null || true)"
-  if [[ "$rb_sec" != "$sec" || "$rb_kid" != "$kid" || "$rb_ep" != "$ep" ]]; then
-    die 2 "reason=readback-mismatch config=$cfg"
-  fi
-
-  # Single source for "was anything written" (TDF5-1): derived from the per-key flags, never a separate latch.
-  changed=$((w_sec + w_kid + w_ep))
-
-  # The 3-key readback has already succeeded here. When a key was written, say so, so the operator knows the
-  # keys are live and must not re-run. When nothing changed, no write happened: report the pre-write reason
-  # (a re-run is harmless), never "after-write keys_written=0".
-  if ! post_line="$(newest_activity_id_and_ts "$cfg")"; then
-    if ((changed == 0)); then
-      die 2 "reason=activity-lookup-failed config=$cfg"
-    fi
-    die 2 "reason=activity-lookup-failed-after-write config=$cfg keys_written=$((w_sec + w_kid + w_ep)) readback=ok"
-  fi
-  post_id="${post_line%%$'\t'*}"
-  post_ts="${post_line#*$'\t'}"
-  [[ "$post_line" == *$'\t'* ]] || post_ts=""
-
-  if ((changed == 0)); then
-    if [[ "$post_id" == "$pre_id" ]]; then
-      say "overwritten config=$cfg source=$A_SOURCE key_prefix=${kid:0:8} activity=unchanged"
-    elif [[ -n "$post_ts" && "$post_ts" =~ $ISO_UTC_RE ]]; then
-      say "overwritten config=$cfg source=$A_SOURCE key_prefix=${kid:0:8} activity_at=$post_ts"
-    else
-      say "overwritten config=$cfg source=$A_SOURCE key_prefix=${kid:0:8} activity=unchanged"
-    fi
-  else
-    if [[ -n "$post_id" && "$post_id" != "$pre_id" && -n "$post_ts" && "$post_ts" =~ $ISO_UTC_RE ]]; then
-      say "overwritten config=$cfg source=$A_SOURCE key_prefix=${kid:0:8} activity_at=$post_ts"
-    else
-      die 2 "reason=activity-missing config=$cfg"
-    fi
-  fi
+  overwrite_one_config soleur-cla-evidence prd soleur-cla-evidence-prd "${pre_a%%$'\t'*}" "$kid" "$sec" "$ep" \
+    "" " live_config=soleur-cla-evidence-prd"
+  overwrite_one_config soleur prd_cla prd_cla "${pre_b%%$'\t'*}" "$kid" "$sec" "$ep" \
+    " live_config=soleur-cla-evidence-prd" " live_config=soleur-cla-evidence-prd,prd_cla"
 }
 
 # --- Mode 12: delete-destination (two-pass + HEAD ETag TOCTOU on all keys, WORM refusal) ----------

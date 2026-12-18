@@ -1327,7 +1327,7 @@ hold. `Operator-reserved:` means the owner does it with their own hands. Read-on
 | H4 | `Operator-authorizes:` | agent | none |
 | H5 | `Operator-authorizes:` | agent; owner for the fallback token only | fallback `CF_ADMIN_TOKEN_BOOTSTRAP` stage and delete (owner, reserved) |
 | H6 | `Operator-reserved:` | owner | none (dashboard revokes) |
-| H7 | `Operator-authorizes:` | agent | `overwrite-doppler` into `soleur/prd_cla`, delete of deprecated `R2_CLA_EVIDENCE_ADMIN_*` keys (agent) |
+| H7 | `Operator-authorizes:` | agent | `overwrite-doppler` into both `soleur-cla-evidence/prd` (the soleur-ai second writer, `#14361`) and `soleur/prd_cla`, delete of deprecated `R2_CLA_EVIDENCE_ADMIN_*` keys (agent) |
 | H8 | `Operator-authorizes:` | agent | none |
 | H9 | `Operator-authorizes:` | agent | none |
 | H10 | `Operator-authorizes:` | agent | none |
@@ -1336,7 +1336,8 @@ hold. `Operator-reserved:` means the owner does it with their own hands. Read-on
 
 **P6 exception to "Who does what".** The shared rule gives Doppler secret writes to the owner. P6 follows
 the plan's H7 ruling instead: `overwrite-doppler` is `Operator-authorizes:` and the agent runs it after the
-go. The wrapper moves the already-staged pair from `prd_r2_move_13199` into `prd_cla` on stdin, so no secret
+go. The wrapper moves the already-staged pair from `prd_r2_move_13199` into `soleur-cla-evidence/prd` and then
+`soleur/prd_cla` on stdin, so no secret
 value passes through a person or the session. Every act that brings a new secret value into Doppler stays
 `Operator-reserved:` (owner): the H3 mints, the H5 fallback admin token, and the rollback RESTORE mint.
 
@@ -1452,16 +1453,32 @@ re-confirmation of the merged delta, recorded as a dated addendum in
 `knowledge-base/legal/audits/2026-12-counsel-review-13199-p6.md`. The push moves the PR head, so item 4's
 required-check line must pass on the new head.
 
-1. Confirm zero in-flight runs of `cla-evidence-timestamp.yml`, fetch a fresh `origin/cla-signatures`, and list
-   the secret names in `soleur/prd_cla` to capture any deprecated `R2_CLA_EVIDENCE_ADMIN_*` key names:
+1. Confirm zero in-flight runs of `cla-evidence-timestamp.yml`, list the secret names in both configs that hold
+   the CLA pair (capture any deprecated `R2_CLA_EVIDENCE_ADMIN_*` key names), re-check that the soleur-ai reusable
+   workflow still has exactly the known callers, and read the second writer's config metadata (`#14361`):
 
 ```bash
 gh run list --workflow cla-evidence-timestamp.yml --limit 5 --json databaseId,status --jq '[.[] | select(.status != "completed")] | length'
-git fetch --no-tags origin +refs/heads/cla-signatures:refs/remotes/origin/cla-signatures
 doppler secrets -p soleur -c prd_cla --only-names
+doppler secrets -p soleur-cla-evidence -c prd --only-names
+gh search code cla-evidence-reusable.yml --owner soleur-ai --json repository,path --jq '.[] | "\(.repository.nameWithOwner) \(.path)"'
+doppler configs get prd -p soleur-cla-evidence --json --jq '"locked=\(.locked)"'
 ```
 
-Expected: `0`, then the name list. Record every `R2_CLA_EVIDENCE_ADMIN_*` name as `<admin_key_names>`.
+Expected: `0`; the `prd_cla` name list (record every `R2_CLA_EVIDENCE_ADMIN_*` name as `<admin_key_names>`); the
+`soleur-cla-evidence/prd` name list holding `R2_CLA_EVIDENCE_ACCESS_KEY_ID`, `R2_CLA_EVIDENCE_SECRET`,
+`R2_CLA_EVIDENCE_ENDPOINT` and `R2_CLA_EVIDENCE_BUCKET`; exactly three callers (`soleur-ai/.github README.md`,
+`soleur-ai/.github templates/cla-evidence.yml`, `soleur-ai/soleur-benchmark .github/workflows/cla-evidence.yml`,
+measured 2026-12-18); and `locked=true`. A Doppler config lock blocks only rename and delete, not secret writes,
+so `locked=true` does not stop the Step 7 write. Any other caller list: stop, and add that repository to the Step 7
+item 3 sweep before H4. This item is the dry run for the second writer: the agent's Doppler identity reads the
+config metadata here, and `overwrite-doppler` writes `soleur-cla-evidence/prd` FIRST, so a missing write right
+fails there before `soleur/prd_cla` is touched (`error reason=write-secret-failed config=soleur-cla-evidence-prd`,
+no `live_config=`).
+
+The wrapper fetches both CLA ledgers itself (`jikig-ai/soleur` and `soleur-ai/.github`, branch `cla-signatures`,
+fixed `https` URLs) into this checkout's `refs/worktree/soleur-ledger/<owner>`, so no `git fetch` is needed for
+the signer gate. Each record is classified against the ledger of the owner of its `pr_of_record.repo`.
 
 2. Read the live legacy S3 key prefix (never `bb4a334a` / `CF_API_TOKEN_R2`):
 
@@ -1671,9 +1688,9 @@ owner's matching `H3 token-row` line.
 #### Step 4: positive controls, signer stop-gate, copy, dual-side verify and scope probe (`Operator-authorizes:` H4)
 
 1. Run the positive control (`probe-legacy --expect open`), `inventory` (legacy non-empty, Soleur empty, zero
-   unknown keys, `probe_count` noted), and `L6-4c` `classify-signers` (MUST emit `non_signer_count=0`; any
-   `non_signer_count > 0` hard-aborts and escalates to CLO). `classify-signers` reads the ledger from the
-   `origin/cla-signatures` ref fetched in Step 0, in this same checkout:
+   unknown keys, `probe_count` noted), and `L6-4c` `classify-signers` (MUST emit `hard_abort_count=0`; any
+   `hard_abort_count > 0` exits 1 and escalates to CLO with its `hard-abort reason=<class> index=<i>` lines).
+   `classify-signers` fetches both ledgers and prints the pin it classified at:
 
 ```bash
 doppler run --no-fallback -p soleur -c prd_cla --only-secrets R2_CLA_EVIDENCE_ACCESS_KEY_ID,R2_CLA_EVIDENCE_SECRET -- /usr/bin/env -u BASH_ENV -u ENV -u SHELLOPTS -u BASHOPTS -u BASH_XTRACEFD -u PS4 /usr/bin/bash --noprofile --norc -p scripts/r2-cla-evidence-move.sh probe-legacy --expect open --expect-key-prefix <old_cla_prefix>
@@ -1683,21 +1700,28 @@ doppler run --no-fallback -p soleur-infra-privileged -c prd_r2_move_13199 --only
 ```
 
 Expected: `open key_prefix=<old_cla_prefix>`, `inventory side=legacy count=<n> ...` with `<n>` > 0,
-`inventory side=soleur count=0 ...`, and `classified ... non_signer_count=0 ...`.
+`inventory side=soleur count=0 ...`, and
+`classified signer_count=<s> excluded_count=<x> hard_abort_count=0 ... exclusion_manifest=<exclusion_manifest> ledger_pin=<ledger_pin>`.
+Record `<ledger_pin>` and `<exclusion_manifest>`. `excluded_count` counts CLO class C4 records (an enrolled actor's
+comment that is not in the ledger and does not carry the sign phrase): they are not copied, and provenance
+carries one hash-only row for each (CLO ruling, `2026-12-counsel-review-13199-p6.md` addendum 2026-12-18).
+Passing `<exclusion_manifest>` to `copy` and `verify` is the acknowledgement of that exact set; any other set is
+refused (`reason=exclusion-manifest-differ`) before any PUT.
 
 2. Run `copy` (excludes `bootstrap-probe/*`), dual-side `verify`, and the 5-target negative `probe-scope`.
    `<manifest_sha256>` is the `manifest=` field of `copy`'s final `copied mode=… manifest=<hex>` line:
 
 ```bash
-doppler run --no-fallback -p soleur-infra-privileged -c prd_r2_move_13199 --only-secrets P6_CLA_SOLEUR_ACCESS_KEY_ID,P6_CLA_SOLEUR_SECRET_ACCESS_KEY,P6_CLA_LEGACY_READ_ACCESS_KEY_ID,P6_CLA_LEGACY_READ_SECRET_ACCESS_KEY -- /usr/bin/env -u BASH_ENV -u ENV -u SHELLOPTS -u BASHOPTS -u BASH_XTRACEFD -u PS4 /usr/bin/bash --noprofile --norc -p scripts/r2-cla-evidence-move.sh copy
-doppler run --no-fallback -p soleur-infra-privileged -c prd_r2_move_13199 --only-secrets P6_CLA_SOLEUR_ACCESS_KEY_ID,P6_CLA_SOLEUR_SECRET_ACCESS_KEY,P6_CLA_LEGACY_READ_ACCESS_KEY_ID,P6_CLA_LEGACY_READ_SECRET_ACCESS_KEY -- /usr/bin/env -u BASH_ENV -u ENV -u SHELLOPTS -u BASHOPTS -u BASH_XTRACEFD -u PS4 /usr/bin/bash --noprofile --norc -p scripts/r2-cla-evidence-move.sh verify --receipt-manifest <manifest_sha256>
+doppler run --no-fallback -p soleur-infra-privileged -c prd_r2_move_13199 --only-secrets P6_CLA_SOLEUR_ACCESS_KEY_ID,P6_CLA_SOLEUR_SECRET_ACCESS_KEY,P6_CLA_LEGACY_READ_ACCESS_KEY_ID,P6_CLA_LEGACY_READ_SECRET_ACCESS_KEY -- /usr/bin/env -u BASH_ENV -u ENV -u SHELLOPTS -u BASHOPTS -u BASH_XTRACEFD -u PS4 /usr/bin/bash --noprofile --norc -p scripts/r2-cla-evidence-move.sh copy --ledger-pin <ledger_pin> --exclusion-manifest <exclusion_manifest>
+doppler run --no-fallback -p soleur-infra-privileged -c prd_r2_move_13199 --only-secrets P6_CLA_SOLEUR_ACCESS_KEY_ID,P6_CLA_SOLEUR_SECRET_ACCESS_KEY,P6_CLA_LEGACY_READ_ACCESS_KEY_ID,P6_CLA_LEGACY_READ_SECRET_ACCESS_KEY -- /usr/bin/env -u BASH_ENV -u ENV -u SHELLOPTS -u BASHOPTS -u BASH_XTRACEFD -u PS4 /usr/bin/bash --noprofile --norc -p scripts/r2-cla-evidence-move.sh verify --receipt-manifest <manifest_sha256> --ledger-pin <ledger_pin> --exclusion-manifest <exclusion_manifest>
 doppler run --no-fallback -p soleur-infra-privileged -c prd_r2_move_13199 --only-secrets P6_CLA_SOLEUR_ACCESS_KEY_ID,P6_CLA_SOLEUR_SECRET_ACCESS_KEY -- /usr/bin/env -u BASH_ENV -u ENV -u SHELLOPTS -u BASHOPTS -u BASH_XTRACEFD -u PS4 /usr/bin/bash --noprofile --norc -p scripts/r2-cla-evidence-move.sh probe-scope --staged
 ```
 
-Expected: `verified mode=strict-equal count=<n> extra_count=0 probe_count=<n> manifest=<manifest_sha256> signer_check=skipped`,
-`scope-ok` (HTTP `200` own Soleur bucket; `401`/`403` on all 5 negative targets). In production `verify` always
-prints `signer_check=skipped`: the `L6-4c` signer gate runs in `classify-signers` (item 1) and `copy`, which
-read the ledger from `origin/cla-signatures`, not in `verify`. Post a redacted progress comment on `#13199`.
+Expected: `copied mode=initial count=<n> excluded_count=<x> copied_count=<n> ... manifest=<manifest_sha256> ...`,
+`verified mode=strict-equal count=<n> excluded_count=<x> extra_count=0 probe_count=<n> manifest=<manifest_sha256> exclusion_manifest=<exclusion_manifest> signer_check=on`,
+`scope-ok key_prefix=<soleur_prefix>` (HTTP `200` own Soleur bucket; `401`/`403` on all 5 negative targets).
+`verify` re-classifies at the pin and checks Soleur against the legacy inventory minus the exclusion set; an
+excluded key found on Soleur is refused (`reason=excluded-key-present`). Post a redacted progress comment on `#13199`.
 
 #### Step 5: forget dead legacy tokens, activate 10-year Lock Rule and live-verify WORM (`Operator-authorizes:` H5)
 
@@ -1794,8 +1818,11 @@ of the second line by itself. Never delete the key while the token may still be 
 
 **Window W3.** The required check `cla-evidence.yml` fails on every run from the item 2 revoke until the
 Step 7 `overwrite-doppler` flip. The window lasts minutes, not seconds: it holds `probe-legacy --poll 300`
-(up to 5 minutes), a fetch, `inventory`, `copy --delta` and a full `verify`, run back to back with no pause.
-Each failed run, including CLA signing comments, is rerun by the Step 7 item 3 sweep, so no check is lost.
+(up to 5 minutes), `inventory`, `classify-signers`, `copy --delta` and a full `verify`, run back to back with no
+pause. Each failed run, including CLA signing comments, is rerun by the Step 7 item 3 sweep, so no check is lost.
+**The same revoke cuts off the soleur-ai second writer (`#14361`):** `soleur-cla-evidence/prd` holds the same legacy
+pair (`<old_cla_prefix>`), so `soleur-ai/soleur-benchmark`'s `cla-evidence.yml` also fails until Step 7 rewrites
+that config; the Step 7 item 3 sweep reruns those runs too.
 
 1. Confirm zero in-flight `cla-evidence.yml` runs, then record `T0_UTC`:
 
@@ -1812,53 +1839,76 @@ Expected: `0`, then the UTC time to record as `<T0_UTC>`.
    `R2_CLA_EVIDENCE_ADMIN_*`. **NEVER revoke `bb4a334a` (`CF_API_TOKEN_R2`).** Post the `H6 revoke` paste line
    confirming zero write tokens remain on `soleur-terraform-state` beyond `CF_API_TOKEN_R2` and account-admin
    tokens (`#14141`).
-3. Confirm legacy revocation (`--poll 300`), fetch a fresh `origin/cla-signatures` (so any contributor who
-   signed between Step 0 and T0 is present in `cla.json`), take the frozen legacy inventory, then run
-   `copy --delta` (a no-op when nothing arrived after Step 4) and `verify`. `<receipt_manifest_sha256>` is the
-   `manifest=` field of `copy --delta`'s final `copied mode=… manifest=<hex>` line:
+3. Confirm legacy revocation (`--poll 300`), take the frozen legacy inventory, re-classify at the current ledger
+   tips (so any contributor who signed between Step 4 and T0 is enrolled), then run `copy --delta` (a no-op when
+   nothing arrived after Step 4) and `verify`. `<ledger_pin_t0>` and `<exclusion_manifest_t0>` are the
+   `ledger_pin=` and `exclusion_manifest=` fields of this `classify-signers` line. `copy --delta` refuses a pin
+   older than Step 4's (`ledger-pin-regressed`), a record already on Soleur that is no longer a signer
+   (`classification-regressed`) and a Step 4 exclusion that became a signer (`exclusion-flipped`), all before any
+   PUT. `<receipt_manifest_sha256>` is the `manifest=` field of `copy --delta`'s final `copied mode=… manifest=<hex>` line:
 
 ```bash
 doppler run --no-fallback -p soleur -c prd_cla --only-secrets R2_CLA_EVIDENCE_ACCESS_KEY_ID,R2_CLA_EVIDENCE_SECRET -- /usr/bin/env -u BASH_ENV -u ENV -u SHELLOPTS -u BASHOPTS -u BASH_XTRACEFD -u PS4 /usr/bin/bash --noprofile --norc -p scripts/r2-cla-evidence-move.sh probe-legacy --expect refused --expect-key-prefix <old_cla_prefix> --poll 300
-git fetch --no-tags origin +refs/heads/cla-signatures:refs/remotes/origin/cla-signatures
 doppler run --no-fallback -p soleur-infra-privileged -c prd_r2_move_13199 --only-secrets P6_CLA_LEGACY_READ_ACCESS_KEY_ID,P6_CLA_LEGACY_READ_SECRET_ACCESS_KEY -- /usr/bin/env -u BASH_ENV -u ENV -u SHELLOPTS -u BASHOPTS -u BASH_XTRACEFD -u PS4 /usr/bin/bash --noprofile --norc -p scripts/r2-cla-evidence-move.sh inventory --side legacy --staged
-doppler run --no-fallback -p soleur-infra-privileged -c prd_r2_move_13199 --only-secrets P6_CLA_SOLEUR_ACCESS_KEY_ID,P6_CLA_SOLEUR_SECRET_ACCESS_KEY,P6_CLA_LEGACY_READ_ACCESS_KEY_ID,P6_CLA_LEGACY_READ_SECRET_ACCESS_KEY -- /usr/bin/env -u BASH_ENV -u ENV -u SHELLOPTS -u BASHOPTS -u BASH_XTRACEFD -u PS4 /usr/bin/bash --noprofile --norc -p scripts/r2-cla-evidence-move.sh copy --delta
-doppler run --no-fallback -p soleur-infra-privileged -c prd_r2_move_13199 --only-secrets P6_CLA_SOLEUR_ACCESS_KEY_ID,P6_CLA_SOLEUR_SECRET_ACCESS_KEY,P6_CLA_LEGACY_READ_ACCESS_KEY_ID,P6_CLA_LEGACY_READ_SECRET_ACCESS_KEY -- /usr/bin/env -u BASH_ENV -u ENV -u SHELLOPTS -u BASHOPTS -u BASH_XTRACEFD -u PS4 /usr/bin/bash --noprofile --norc -p scripts/r2-cla-evidence-move.sh verify --receipt-manifest <receipt_manifest_sha256>
+doppler run --no-fallback -p soleur-infra-privileged -c prd_r2_move_13199 --only-secrets P6_CLA_LEGACY_READ_ACCESS_KEY_ID,P6_CLA_LEGACY_READ_SECRET_ACCESS_KEY -- /usr/bin/env -u BASH_ENV -u ENV -u SHELLOPTS -u BASHOPTS -u BASH_XTRACEFD -u PS4 /usr/bin/bash --noprofile --norc -p scripts/r2-cla-evidence-move.sh classify-signers --staged
+doppler run --no-fallback -p soleur-infra-privileged -c prd_r2_move_13199 --only-secrets P6_CLA_SOLEUR_ACCESS_KEY_ID,P6_CLA_SOLEUR_SECRET_ACCESS_KEY,P6_CLA_LEGACY_READ_ACCESS_KEY_ID,P6_CLA_LEGACY_READ_SECRET_ACCESS_KEY -- /usr/bin/env -u BASH_ENV -u ENV -u SHELLOPTS -u BASHOPTS -u BASH_XTRACEFD -u PS4 /usr/bin/bash --noprofile --norc -p scripts/r2-cla-evidence-move.sh copy --delta --ledger-pin <ledger_pin_t0> --prior-ledger-pin <ledger_pin> --exclusion-manifest <exclusion_manifest_t0>
+doppler run --no-fallback -p soleur-infra-privileged -c prd_r2_move_13199 --only-secrets P6_CLA_SOLEUR_ACCESS_KEY_ID,P6_CLA_SOLEUR_SECRET_ACCESS_KEY,P6_CLA_LEGACY_READ_ACCESS_KEY_ID,P6_CLA_LEGACY_READ_SECRET_ACCESS_KEY -- /usr/bin/env -u BASH_ENV -u ENV -u SHELLOPTS -u BASHOPTS -u BASH_XTRACEFD -u PS4 /usr/bin/bash --noprofile --norc -p scripts/r2-cla-evidence-move.sh verify --receipt-manifest <receipt_manifest_sha256> --ledger-pin <ledger_pin_t0> --exclusion-manifest <exclusion_manifest_t0>
 ```
 
 Expected: `refused key_prefix=<old_cla_prefix> code=<401|403>`, the `inventory side=legacy count=...` summary,
-`copied mode=… manifest=<receipt_manifest_sha256>`, and
-`verified mode=strict-equal count=<n> extra_count=0 probe_count=<n> manifest=<receipt_manifest_sha256> signer_check=skipped`.
+`classified ... hard_abort_count=0 ... exclusion_manifest=<exclusion_manifest_t0> ledger_pin=<ledger_pin_t0>`,
+`copied mode=delta … manifest=<receipt_manifest_sha256> …`, and
+`verified mode=strict-equal count=<n> excluded_count=<x> extra_count=0 probe_count=<n> manifest=<receipt_manifest_sha256> exclusion_manifest=<exclusion_manifest_t0> signer_check=on`.
 Record `<receipt_manifest_sha256>` and `frozen_3prefix_count` = `signature_count + allowlist_count + tombstone_count`
 from the `inventory side=legacy` summary line (the three prefixes the monthly manifest lists).
 
-#### Step 7: close Window W3 — flip live Doppler `soleur/prd_cla`, live-verify and sweep runs (`Operator-authorizes:` H7)
+#### Step 7: close Window W3 — flip live Doppler `soleur-cla-evidence/prd` and `soleur/prd_cla`, live-verify and sweep runs (`Operator-authorizes:` H7)
 
-1. Immediately overwrite `soleur/prd_cla` (`R2_CLA_EVIDENCE_SECRET` -> `R2_CLA_EVIDENCE_ACCESS_KEY_ID` ->
-   `R2_CLA_EVIDENCE_ENDPOINT`, stdin-only, run by the agent under H7), then run live
-   `boundary-check --side soleur --live` and the live 5-target `probe-scope`:
+1. Immediately overwrite both configs that hold the CLA pair, `soleur-cla-evidence/prd` (the soleur-ai reusable
+   workflow) first and then `soleur/prd_cla`, each `R2_CLA_EVIDENCE_SECRET` -> `R2_CLA_EVIDENCE_ACCESS_KEY_ID` ->
+   `R2_CLA_EVIDENCE_ENDPOINT`, stdin-only, in one run by the agent under H7. Then run live
+   `boundary-check --side soleur --live` and the live 5-target `probe-scope` under EACH config. The wrapper names
+   the config from the `DOPPLER_PROJECT`/`DOPPLER_CONFIG` that `doppler run` injects, so those two names are in
+   every `--only-secrets` list below:
 
 ```bash
 doppler run --no-fallback -p soleur-infra-privileged -c prd_r2_move_13199 --only-secrets P6_CLA_SOLEUR_ACCESS_KEY_ID,P6_CLA_SOLEUR_SECRET_ACCESS_KEY -- /usr/bin/env -u BASH_ENV -u ENV -u SHELLOPTS -u BASHOPTS -u BASH_XTRACEFD -u PS4 /usr/bin/bash --noprofile --norc -p scripts/r2-cla-evidence-move.sh overwrite-doppler
 date -u +%Y-%m-%dT%H:%M:%SZ
-doppler run --no-fallback -p soleur -c prd_cla --only-secrets R2_CLA_EVIDENCE_ACCESS_KEY_ID,R2_CLA_EVIDENCE_SECRET,R2_CLA_EVIDENCE_ENDPOINT,R2_CLA_EVIDENCE_BUCKET -- /usr/bin/env -u BASH_ENV -u ENV -u SHELLOPTS -u BASHOPTS -u BASH_XTRACEFD -u PS4 /usr/bin/bash --noprofile --norc -p scripts/r2-cla-evidence-move.sh boundary-check --side soleur --live --receipt-manifest <receipt_manifest_sha256>
-doppler run --no-fallback -p soleur -c prd_cla --only-secrets R2_CLA_EVIDENCE_ACCESS_KEY_ID,R2_CLA_EVIDENCE_SECRET -- /usr/bin/env -u BASH_ENV -u ENV -u SHELLOPTS -u BASHOPTS -u BASH_XTRACEFD -u PS4 /usr/bin/bash --noprofile --norc -p scripts/r2-cla-evidence-move.sh probe-scope
+doppler run --no-fallback -p soleur-cla-evidence -c prd --only-secrets R2_CLA_EVIDENCE_ACCESS_KEY_ID,R2_CLA_EVIDENCE_SECRET,R2_CLA_EVIDENCE_ENDPOINT,R2_CLA_EVIDENCE_BUCKET,DOPPLER_PROJECT,DOPPLER_CONFIG -- /usr/bin/env -u BASH_ENV -u ENV -u SHELLOPTS -u BASHOPTS -u BASH_XTRACEFD -u PS4 /usr/bin/bash --noprofile --norc -p scripts/r2-cla-evidence-move.sh boundary-check --side soleur --live --receipt-manifest <receipt_manifest_sha256>
+doppler run --no-fallback -p soleur -c prd_cla --only-secrets R2_CLA_EVIDENCE_ACCESS_KEY_ID,R2_CLA_EVIDENCE_SECRET,R2_CLA_EVIDENCE_ENDPOINT,R2_CLA_EVIDENCE_BUCKET,DOPPLER_PROJECT,DOPPLER_CONFIG -- /usr/bin/env -u BASH_ENV -u ENV -u SHELLOPTS -u BASHOPTS -u BASH_XTRACEFD -u PS4 /usr/bin/bash --noprofile --norc -p scripts/r2-cla-evidence-move.sh boundary-check --side soleur --live --receipt-manifest <receipt_manifest_sha256>
+doppler run --no-fallback -p soleur-cla-evidence -c prd --only-secrets R2_CLA_EVIDENCE_ACCESS_KEY_ID,R2_CLA_EVIDENCE_SECRET,DOPPLER_PROJECT,DOPPLER_CONFIG -- /usr/bin/env -u BASH_ENV -u ENV -u SHELLOPTS -u BASHOPTS -u BASH_XTRACEFD -u PS4 /usr/bin/bash --noprofile --norc -p scripts/r2-cla-evidence-move.sh probe-scope
+doppler run --no-fallback -p soleur -c prd_cla --only-secrets R2_CLA_EVIDENCE_ACCESS_KEY_ID,R2_CLA_EVIDENCE_SECRET,DOPPLER_PROJECT,DOPPLER_CONFIG -- /usr/bin/env -u BASH_ENV -u ENV -u SHELLOPTS -u BASHOPTS -u BASH_XTRACEFD -u PS4 /usr/bin/bash --noprofile --norc -p scripts/r2-cla-evidence-move.sh probe-scope
 ```
 
 Expected, in order:
 
-- `overwritten config=prd_cla source=soleur key_prefix=<soleur_prefix> activity_at=<overwrite_activity_at>`.
-  Record `<overwrite_activity_at>`.
+- `overwritten config=soleur-cla-evidence-prd source=soleur key_prefix=<soleur_prefix> activity_at=<UTC>`,
+  then `overwritten config=prd_cla source=soleur key_prefix=<soleur_prefix> activity_at=<overwrite_activity_at>`.
+  Record the second one's `<overwrite_activity_at>` (the later of the two writes).
 - The `date` line: the wall-clock end of the overwrite, recorded as `<overwrite_end_utc>`.
-- `before-boundary side=soleur endpoint_ok=true bucket_ok=true count=<n> manifest=<receipt_manifest_sha256>`.
-- `scope-ok key_prefix=<soleur_prefix>`.
+- `before-boundary side=soleur config=soleur-cla-evidence-prd endpoint_ok=true bucket_ok=true count=<n> manifest=<receipt_manifest_sha256>`,
+  then the same with `config=prd_cla`.
+- `scope-ok key_prefix=<soleur_prefix> config=soleur-cla-evidence-prd`, then `scope-ok key_prefix=<soleur_prefix> config=prd_cla`.
+- An `error reason=config-unidentified` (exit 2) means the line ran without `DOPPLER_PROJECT`/`DOPPLER_CONFIG`
+  in `--only-secrets`, or under another config: fix the line and re-run it; nothing was read.
 
-Routing for the `overwrite-doppler` line (exit 2, on stderr):
+Routing for the `overwrite-doppler` line (exit 2, on stderr). `config=` names the config the error is about;
+`live_config=` lists the configs already written AND read back on Soleur by this run (absent: none is):
 
-- `error reason=activity-lookup-failed config=prd_cla`: no key was written by this run. Either the Doppler
-  activity read failed before any write, or all three keys already held the staged values (a re-run) and the
-  read after the readback failed. Re-run the `overwrite-doppler` line and the `date` line.
-- `error reason=activity-lookup-failed-after-write config=prd_cla keys_written=<1-3> readback=ok` (normally
-  `keys_written=3`): the keys ARE written and read back, so `prd_cla` is live on Soleur. Do NOT re-run
+- `error reason=activity-lookup-failed config=<cfg>` with no `live_config=`: no key was written by this run.
+  Either a Doppler activity read failed before any write, or all three keys already held the staged values (a
+  re-run) and the read after the readback failed. Re-run the `overwrite-doppler` line and the `date` line.
+- Any `error reason=write-*-failed ...` or `readback-mismatch ...` with `live_config=soleur-cla-evidence-prd`: the
+  second writer is live on Soleur and `prd_cla` is not (`written=` names its keys already written). Re-run the
+  `overwrite-doppler` line (idempotent: it skips keys already holding the staged value); if it repeats, stop and
+  escalate (Branch C rules: never repoint back).
+- `error reason=write-secret-failed config=soleur-cla-evidence-prd` with no `live_config=` (the Step 0 item 1
+  dry run case): nothing was written to either config. Stop and escalate; the agent's Doppler identity cannot
+  write the second writer's config.
+- `error reason=activity-lookup-failed-after-write config=<cfg> keys_written=<1-3> readback=ok live_config=<cfgs>`
+  (normally `keys_written=3`): the configs in `live_config=` ARE written and read back. If `prd_cla` is not in
+  `live_config=`, re-run the `overwrite-doppler` line once to finish it (the first config reports
+  `activity=unchanged`). Otherwise do NOT re-run
   `overwrite-doppler`: a re-run prints `activity=unchanged` and still no `activity_at`. Use `<overwrite_end_utc>`
   (the `date` line) as `<overwrite_activity_at>`. The writes finished before it, so it is a safe upper bound for
   the item 3 sweep cutoff. Record `activity_source=write-time-bound` in the progress comment, then go on to the
@@ -1868,17 +1918,17 @@ Routing for the `overwrite-doppler` line (exit 2, on stderr):
 
 Routing for the `boundary-check` line:
 
-- `error reason=endpoint-mismatch ...` or `error reason=bucket-mismatch ...` (exit 2): `prd_cla` does not
+- `error reason=endpoint-mismatch ...` or `error reason=bucket-mismatch ...` (exit 2): that config does not
   hold the Soleur endpoint or the canonical bucket. Re-run `overwrite-doppler` (idempotent) and re-check.
   If it repeats, stop (Branch C rules: never repoint back).
-- `after-boundary side=soleur endpoint_ok=true bucket_ok=true ...`: a legitimate live CI write landed between
+- `after-boundary side=soleur config=<cfg> endpoint_ok=true bucket_ok=true ...`: a legitimate live CI write landed between
   the flip and the check. Run `verify --frozen-subset` (below) to confirm every frozen legacy key is still
   byte-identical on Soleur. Expected:
-  `verified mode=frozen-subset count=<n> extra_count=<n> probe_count=<n> manifest=<hex> signer_check=skipped`.
+  `verified mode=frozen-subset count=<n> excluded_count=<x> extra_count=<n> probe_count=<n> manifest=<hex> exclusion_manifest=<exclusion_manifest_t0> signer_check=on`.
 - `unknown side=soleur ...`: Branch C (halt, fix forward).
 
 ```bash
-doppler run --no-fallback -p soleur-infra-privileged -c prd_r2_move_13199 --only-secrets P6_CLA_SOLEUR_ACCESS_KEY_ID,P6_CLA_SOLEUR_SECRET_ACCESS_KEY,P6_CLA_LEGACY_READ_ACCESS_KEY_ID,P6_CLA_LEGACY_READ_SECRET_ACCESS_KEY -- /usr/bin/env -u BASH_ENV -u ENV -u SHELLOPTS -u BASHOPTS -u BASH_XTRACEFD -u PS4 /usr/bin/bash --noprofile --norc -p scripts/r2-cla-evidence-move.sh verify --frozen-subset --receipt-manifest <receipt_manifest_sha256>
+doppler run --no-fallback -p soleur-infra-privileged -c prd_r2_move_13199 --only-secrets P6_CLA_SOLEUR_ACCESS_KEY_ID,P6_CLA_SOLEUR_SECRET_ACCESS_KEY,P6_CLA_LEGACY_READ_ACCESS_KEY_ID,P6_CLA_LEGACY_READ_SECRET_ACCESS_KEY -- /usr/bin/env -u BASH_ENV -u ENV -u SHELLOPTS -u BASHOPTS -u BASH_XTRACEFD -u PS4 /usr/bin/bash --noprofile --norc -p scripts/r2-cla-evidence-move.sh verify --frozen-subset --receipt-manifest <receipt_manifest_sha256> --ledger-pin <ledger_pin_t0> --exclusion-manifest <exclusion_manifest_t0>
 ```
 
 2. Remove each deprecated `R2_CLA_EVIDENCE_ADMIN_*` key found in Step 0 (agent, H7; never touch
@@ -1917,7 +1967,19 @@ gh run list --workflow cla-evidence.yml --created ">=<sweep_from>" --limit 200 -
 for id in <run_ids>; do b=$(gh api "repos/jikig-ai/soleur/actions/runs/$id" --jq '.pull_requests[0].base.ref // "main"') || { echo "base-ref-read-failed id=$id"; continue; }; if [ "$b" = cla-signatures ]; then echo "skip id=$id base=$b"; else gh run rerun "$id" > /dev/null && echo "rerun id=$id base=$b"; fi; done
 ```
 
-`<run_ids>` is the id list the first line printed (skip the loop when it is empty). Expected: one
+Then the soleur-ai second writer's caller (`#14361`; add any other caller Step 0 item 1 found). Its runs are
+not filtered by base ref: `soleur-ai/soleur-benchmark` has no `cla-signatures` branch:
+
+```bash
+gh run list -R soleur-ai/soleur-benchmark --workflow cla-evidence.yml --created ">=<sweep_from>" --limit 200 --json databaseId,status,createdAt --jq '[.[] | select(.createdAt <= "<drain_cutoff>" and .status != "completed")] | length'
+gh run list -R soleur-ai/soleur-benchmark --workflow cla-evidence.yml --created ">=<sweep_from>" --limit 200 --json databaseId,conclusion,updatedAt --jq '.[] | select((.conclusion == "failure" or .conclusion == "cancelled" or .conclusion == "timed_out") and .updatedAt >= "<T0_UTC>") | .databaseId'
+for id in <benchmark_run_ids>; do gh run rerun -R soleur-ai/soleur-benchmark "$id" > /dev/null && echo "rerun repo=soleur-benchmark id=$id"; done
+```
+
+Expected: `0` (re-run the first line every 30 s, as above), then the id list, then one `rerun repo=soleur-benchmark id=<id>`
+line per id.
+
+`<run_ids>` is the id list the first jikig-ai/soleur listing printed (skip the loop when it is empty). Expected: one
 `rerun id=<id> base=<ref>` or `skip id=<id> base=cla-signatures` line per id. Rerun the whole run, without
 `--failed` (plan ruling: a `cancelled` run needs a full rerun). Never filter on `headBranch`. A
 `base-ref-read-failed` line, or a `gh run rerun` error: re-run the loop for that id alone. If it repeats, stop
@@ -1931,10 +1993,14 @@ and escalate. Never skip a run whose base is unknown.
    mid-upload, resume with `--resume-from <out_dir>`):
 
 ```bash
-doppler run --no-fallback -p soleur-infra-privileged -c prd_r2_move_13199 --only-secrets P6_CLA_SOLEUR_ACCESS_KEY_ID,P6_CLA_SOLEUR_SECRET_ACCESS_KEY,P6_CLA_LEGACY_READ_ACCESS_KEY_ID,P6_CLA_LEGACY_READ_SECRET_ACCESS_KEY -- /usr/bin/env -u BASH_ENV -u ENV -u SHELLOPTS -u BASHOPTS -u BASH_XTRACEFD -u PS4 /usr/bin/bash --noprofile --norc -p scripts/r2-cla-evidence-move.sh provenance-seal --pre-migration-manifest <step1_sha256> --pre-migration-r2-key <step1_r2_key> --pre-migration-git-sha <step1_git_sha> --out-dir <out_dir>
+doppler run --no-fallback -p soleur-infra-privileged -c prd_r2_move_13199 --only-secrets P6_CLA_SOLEUR_ACCESS_KEY_ID,P6_CLA_SOLEUR_SECRET_ACCESS_KEY,P6_CLA_LEGACY_READ_ACCESS_KEY_ID,P6_CLA_LEGACY_READ_SECRET_ACCESS_KEY -- /usr/bin/env -u BASH_ENV -u ENV -u SHELLOPTS -u BASHOPTS -u BASH_XTRACEFD -u PS4 /usr/bin/bash --noprofile --norc -p scripts/r2-cla-evidence-move.sh provenance-seal --pre-migration-manifest <step1_sha256> --pre-migration-r2-key <step1_r2_key> --pre-migration-git-sha <step1_git_sha> --out-dir <out_dir> --ledger-pin <ledger_pin_t0> --exclusion-manifest <exclusion_manifest_t0>
 ```
 
-Expected: `provenance-sealed count=<n> provenance_sha256=<hex> tsr_sha256=<hex> tsr_verified=ok`.
+Expected: `provenance-sealed count=<n> excluded_count=<x> provenance_sha256=<hex> tsr_sha256=<hex> tsr_verified=ok`.
+Each copied record is a `disposition:"copied"` row; each excluded record is one `disposition:"excluded"` row
+holding only `key_sha256` and `sha256`, after the copied rows. `--resume-from` takes neither ledger flag: it
+re-uploads the sealed files as they are. Record `<ledger_pin_t0>` in the receipt and the PR body (whether it also
+goes into the provenance JSONL is open with the CLO: decision-challenges R8).
 
 2. Open a PR against `cla-signatures` adding the two files from `<out_dir>`, merge it, and check the merged
    bytes. Work in a separate worktree under `<out_dir>`, so this checkout stays on the PR head:
@@ -2063,13 +2129,17 @@ bounded fields may appear in `#13199` comments:
 |---|---|
 | `index` | `1..N` (opaque lexicographic ordinal) |
 | `key_class` | `signature`, `allowlist`, `tombstone`, `timestamp`, `provenance`, or `probe` |
-| `key_sha256` / `sha256` / `manifest` | 64 lowercase hex chars |
+| `key_sha256` / `sha256` / `manifest` / `exclusion_manifest` | 64 lowercase hex chars |
+| `ledger_pin` | `jikig-ai@<40 hex>,soleur-ai@<40 hex>` (public ledger commit SHAs) |
+| `config` / `live_config` | `prd_cla`, `soleur-cla-evidence-prd`, or `soleur-cla-evidence-prd,prd_cla` |
+| `disposition` | `copied` or `excluded` |
 | `bytes` | integer byte length |
 | `etag` / `legacy_etag` / `soleur_etag` | 32 lowercase hex chars (optional `-N` multipart suffix on `legacy_etag`) |
 | `key_prefix` / `account_prefix` | 8 lowercase hex chars |
-| `count` / `extra_count` / `probe_count` / `non_signer_count` / `rule_count` | non-negative integer |
+| `count` / `extra_count` / `probe_count` / `signer_count` / `excluded_count` / `hard_abort_count` / `rule_count` | non-negative integer |
+| `hard-abort reason=` | `bot-actor`, `unknown-ledger-owner`, `comment-id-other-owner`, `actor-not-enrolled`, `signer-hard-abort` (with `index`) |
 | `mode` | `strict-equal` or `frozen-subset` |
-| `signer_check` | `on` or `skipped` (production `verify` always prints `skipped`; the signer gate is `classify-signers` and `copy`) |
+| `signer_check` | `on` (`verify` always classifies since `#14361`) |
 | `activity_source` | `write-time-bound` (Step 7 `activity-lookup-failed-after-write` route only) |
 | `step1_sha256` / `provenance_sha256` / `step4_sha256` | 64 lowercase hex chars |
 | `boundary` / `worm` / `scope` | `before-boundary\|after-boundary\|unknown` / `ok` / `scope-ok` |
@@ -2197,7 +2267,8 @@ python3 -I scripts/r2-mint-receive.py P6_CLA_LEGACY_READ_ACCESS_KEY_ID P6_CLA_LE
 Sequence: Disarm the PR -> the owner mints one fresh legacy `soleur-cla-evidence` Object R&W pair into
 `prd_r2_move_13199` (`Operator-reserved:`, `RB restore-mint` paste line) -> check the three staged prefixes
 -> prove legacy is still at the receipt with the READ pair (`before-boundary side=legacy ...`) -> flip
-`soleur/prd_cla` back to legacy FIRST, while Soleur's 10-year Lock Rule is still active (expected
+`soleur-cla-evidence/prd` and `soleur/prd_cla` back to legacy FIRST, while Soleur's 10-year Lock Rule is still
+active (expected `overwritten config=soleur-cla-evidence-prd source=legacy ...`, then
 `overwritten config=prd_cla source=legacy key_prefix=<restore_prefix> activity_at=<restore_activity_at>`) ->
 live-check legacy (`before-boundary side=legacy endpoint_ok=true bucket_ok=true ...`) -> wait for the
 in-flight `cla-evidence.yml` drain barrier (every run with `createdAt <= <restore_activity_at + 60s>`
@@ -2208,16 +2279,18 @@ python3 -I scripts/r2-mint-receive.py P6_CLA_LEGACY_RESTORE_ACCESS_KEY_ID P6_CLA
 doppler run --no-fallback -p soleur-infra-privileged -c prd_r2_move_13199 --only-secrets P6_CLA_SOLEUR_ACCESS_KEY_ID,P6_CLA_SOLEUR_SECRET_ACCESS_KEY,P6_CLA_LEGACY_READ_ACCESS_KEY_ID,P6_CLA_LEGACY_READ_SECRET_ACCESS_KEY,P6_CLA_LEGACY_RESTORE_ACCESS_KEY_ID,P6_CLA_LEGACY_RESTORE_SECRET_ACCESS_KEY -- /usr/bin/env -u BASH_ENV -u ENV -u SHELLOPTS -u BASHOPTS -u BASH_XTRACEFD -u PS4 /usr/bin/bash --noprofile --norc -p scripts/r2-cla-evidence-move.sh key-prefixes --staged --reject-key-prefix <old_cla_prefix>
 doppler run --no-fallback -p soleur-infra-privileged -c prd_r2_move_13199 --only-secrets P6_CLA_LEGACY_READ_ACCESS_KEY_ID,P6_CLA_LEGACY_READ_SECRET_ACCESS_KEY -- /usr/bin/env -u BASH_ENV -u ENV -u SHELLOPTS -u BASHOPTS -u BASH_XTRACEFD -u PS4 /usr/bin/bash --noprofile --norc -p scripts/r2-cla-evidence-move.sh boundary-check --side legacy --staged --receipt-manifest <receipt_manifest_sha256>
 doppler run --no-fallback -p soleur-infra-privileged -c prd_r2_move_13199 --only-secrets P6_CLA_LEGACY_RESTORE_ACCESS_KEY_ID,P6_CLA_LEGACY_RESTORE_SECRET_ACCESS_KEY -- /usr/bin/env -u BASH_ENV -u ENV -u SHELLOPTS -u BASHOPTS -u BASH_XTRACEFD -u PS4 /usr/bin/bash --noprofile --norc -p scripts/r2-cla-evidence-move.sh overwrite-doppler --source legacy
-doppler run --no-fallback -p soleur -c prd_cla --only-secrets R2_CLA_EVIDENCE_ACCESS_KEY_ID,R2_CLA_EVIDENCE_SECRET,R2_CLA_EVIDENCE_ENDPOINT,R2_CLA_EVIDENCE_BUCKET -- /usr/bin/env -u BASH_ENV -u ENV -u SHELLOPTS -u BASHOPTS -u BASH_XTRACEFD -u PS4 /usr/bin/bash --noprofile --norc -p scripts/r2-cla-evidence-move.sh boundary-check --side legacy --live --receipt-manifest <receipt_manifest_sha256>
+doppler run --no-fallback -p soleur-cla-evidence -c prd --only-secrets R2_CLA_EVIDENCE_ACCESS_KEY_ID,R2_CLA_EVIDENCE_SECRET,R2_CLA_EVIDENCE_ENDPOINT,R2_CLA_EVIDENCE_BUCKET,DOPPLER_PROJECT,DOPPLER_CONFIG -- /usr/bin/env -u BASH_ENV -u ENV -u SHELLOPTS -u BASHOPTS -u BASH_XTRACEFD -u PS4 /usr/bin/bash --noprofile --norc -p scripts/r2-cla-evidence-move.sh boundary-check --side legacy --live --receipt-manifest <receipt_manifest_sha256>
+doppler run --no-fallback -p soleur -c prd_cla --only-secrets R2_CLA_EVIDENCE_ACCESS_KEY_ID,R2_CLA_EVIDENCE_SECRET,R2_CLA_EVIDENCE_ENDPOINT,R2_CLA_EVIDENCE_BUCKET,DOPPLER_PROJECT,DOPPLER_CONFIG -- /usr/bin/env -u BASH_ENV -u ENV -u SHELLOPTS -u BASHOPTS -u BASH_XTRACEFD -u PS4 /usr/bin/bash --noprofile --norc -p scripts/r2-cla-evidence-move.sh boundary-check --side legacy --live --receipt-manifest <receipt_manifest_sha256>
 doppler run --no-fallback -p soleur-infra-privileged -c prd_r2_move_13199 --only-secrets P6_CLA_SOLEUR_ACCESS_KEY_ID,P6_CLA_SOLEUR_SECRET_ACCESS_KEY -- /usr/bin/env -u BASH_ENV -u ENV -u SHELLOPTS -u BASHOPTS -u BASH_XTRACEFD -u PS4 /usr/bin/bash --noprofile --norc -p scripts/r2-cla-evidence-move.sh boundary-check --side soleur --staged --receipt-manifest <receipt_manifest_sha256>
 ```
 
 **Branch B abort.** If the Soleur re-check prints `after-boundary` (a CI write reached Soleur before the flip back drained),
-abort the rollback cleanly without split-brain loss: immediately re-flip `soleur/prd_cla` to Soleur with the
+abort the rollback cleanly without split-brain loss: immediately re-flip both configs to Soleur with the
 Step 7 `overwrite-doppler` line -> the owner revokes the `P6_CLA_LEGACY_RESTORE_*` token on legacy
 (`Operator-reserved:`) -> wait `<activity_at + 60s>` for in-flight runs to drain -> run the legacy staged
-check above -> if legacy prints `after-boundary`, fetch `origin/cla-signatures` and run the Step 6
-`copy --delta` line and the Step 7 `verify --frozen-subset` line to reconcile any split-brain write onto
+check above -> if legacy prints `after-boundary`, run the Step 6 `classify-signers` line, then the Step 6
+`copy --delta` line (with that run's pin and exclusion manifest, and `--prior-ledger-pin <ledger_pin_t0>`) and the
+Step 7 `verify --frozen-subset` line to reconcile any split-brain write onto
 Soleur -> enter Branch C.
 
 **Branch B finish.** ONLY if Soleur is still `before-boundary`: Lock Rule toggle disable -> run the Branch A

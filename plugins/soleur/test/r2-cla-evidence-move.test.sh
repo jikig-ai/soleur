@@ -588,10 +588,11 @@ if len(args) >= 2 and args[0] == "secrets" and args[1] == "set":
         seq = st.get("act_seq", 10) + 1
         st["act_seq"] = seq
         act_cfg = st.get("emit_activity_config", cfg)
+        act_proj = st.get("emit_activity_project", proj)
         st.setdefault("activity", []).insert(0, {
             "id": f"act_{seq}",
-            "project": proj,
-            "text": f"Modified secrets in {act_cfg} of {proj} project with 1 updated",
+            "project": act_proj,
+            "text": f"Modified secrets in {act_cfg} of {act_proj} project with 1 updated",
             "created_at": "2026-12-16T15:00:00Z",
         })
     st_path.write_text(json.dumps(st))
@@ -666,6 +667,10 @@ write_cla_json() {
   ]
 }
 JSON
+  # Every write re-publishes the jikig-ai fixture ledger once it exists (an unchanged tree keeps the tip)
+  if [[ -n "${LEDGER_J:-}" && -d "$LEDGER_J" ]]; then
+    publish_ledger "$LEDGER_J" "$CLA_DIR/cla.json" >/dev/null || fail "write_cla_json: could not publish the jikig-ai ledger"
+  fi
 }
 
 reset_r2() {
@@ -786,7 +791,11 @@ reset_doppler() {
     "soleur/prd_cla/R2_CLA_EVIDENCE_ACCESS_KEY_ID": "${KID_LEG_OLD}",
     "soleur/prd_cla/R2_CLA_EVIDENCE_SECRET": "${SEC_LEG_OLD}",
     "soleur/prd_cla/R2_CLA_EVIDENCE_ENDPOINT": "${LEGACY_ENDPOINT}",
-    "soleur/prd_cla/R2_CLA_EVIDENCE_BUCKET": "soleur-cla-evidence"
+    "soleur/prd_cla/R2_CLA_EVIDENCE_BUCKET": "soleur-cla-evidence",
+    "soleur-cla-evidence/prd/R2_CLA_EVIDENCE_ACCESS_KEY_ID": "${KID_LEG_OLD}",
+    "soleur-cla-evidence/prd/R2_CLA_EVIDENCE_SECRET": "${SEC_LEG_OLD}",
+    "soleur-cla-evidence/prd/R2_CLA_EVIDENCE_ENDPOINT": "${LEGACY_ENDPOINT}",
+    "soleur-cla-evidence/prd/R2_CLA_EVIDENCE_BUCKET": "soleur-cla-evidence"
   },
   "activity": [
     {
@@ -794,12 +803,141 @@ reset_doppler() {
       "project": "soleur",
       "text": "Modified secrets in prd_cla of soleur project with 1 updated",
       "created_at": "2026-05-18T12:00:00Z"
+    },
+    {
+      "id": "act_0",
+      "project": "soleur-cla-evidence",
+      "text": "Modified secrets in prd of soleur-cla-evidence project with 1 updated",
+      "created_at": "2026-05-18T11:00:00Z"
     }
   ],
   "act_seq": 10,
   "calls": []
 }
 JSON
+}
+
+# --- Fixture ledgers (#14361) ----------------------------------------------------------------------
+# The wrapper fetches each organisation's ledger from a fixed HTTPS URL into its own checkout's
+# refs/worktree/soleur-ledger/<owner>. Under the fixture seam the two URLs are overridden with local bare
+# repos, and the SUT runs from a hermetic copy (HERM_REPO) so no run writes refs into this checkout.
+HERM_REPO="$SUITE_ROOT/herm-repo"
+LEDGER_J="$SUITE_ROOT/ledger-jikig-ai.git"
+LEDGER_S="$SUITE_ROOT/ledger-soleur-ai.git"
+assert_fixture_dir "$HERM_REPO"
+assert_fixture_dir "$LEDGER_J"
+assert_fixture_dir "$LEDGER_S"
+mkdir -p "$HERM_REPO/scripts" "$HERM_REPO/apps/cla-evidence/freetsa"
+cp "$SUT" "$HERM_REPO/scripts/r2-cla-evidence-move.sh"
+cp "$REPO_ROOT/apps/cla-evidence/freetsa/cacert.pem" "$HERM_REPO/apps/cla-evidence/freetsa/cacert.pem"
+cp "$REPO_ROOT/apps/cla-evidence/freetsa/tsa.crt" "$HERM_REPO/apps/cla-evidence/freetsa/tsa.crt"
+HERM_SUT="$HERM_REPO/scripts/r2-cla-evidence-move.sh"
+if ! (
+  # shellcheck source=lib/git-fixture-env.sh
+  source "$SCRIPT_DIR/lib/git-fixture-env.sh"
+  git_fixture_env "$SUITE_ROOT" || exit 2
+  git -C "$HERM_REPO" init -q || exit 2
+  git init -q --bare "$LEDGER_J" || exit 2
+  git init -q --bare "$LEDGER_S" || exit 2
+); then
+  printf 'FATAL: could not build the fixture ledger repos\n' >&2
+  exit 2
+fi
+
+# Commits <ledger file> as signatures/cla.json on the bare repo's cla-signatures branch (a child of the
+# current tip, so history stays linear) and prints the tip. An unchanged tree keeps the current tip.
+publish_ledger() {
+  local bare="$1" ledger_f="$2"
+  assert_fixture_dir "$bare"
+  (
+    # shellcheck source=lib/git-fixture-env.sh
+    source "$SCRIPT_DIR/lib/git-fixture-env.sh"
+    git_fixture_env "$bare" || exit 2
+    blob="$(git -C "$bare" hash-object -w "$ledger_f")" || exit 2
+    sub="$(printf '100644 blob %s\tcla.json\n' "$blob" | git -C "$bare" mktree)" || exit 2
+    root="$(printf '040000 tree %s\tsignatures\n' "$sub" | git -C "$bare" mktree)" || exit 2
+    parent="$(git -C "$bare" rev-parse -q --verify refs/heads/cla-signatures || true)"
+    if [[ -n "$parent" ]]; then
+      if [[ "$(git -C "$bare" rev-parse "${parent}^{tree}")" == "$root" ]]; then
+        printf '%s' "$parent"
+        exit 0
+      fi
+      commit="$(git -C "$bare" commit-tree "$root" -p "$parent" -m "fixture ledger")" || exit 2
+    else
+      commit="$(git -C "$bare" commit-tree "$root" -m "fixture ledger")" || exit 2
+    fi
+    git -C "$bare" update-ref refs/heads/cla-signatures "$commit" || exit 2
+    printf '%s' "$commit"
+  )
+}
+
+ledger_tip() {
+  local bare="$1"
+  assert_fixture_dir "$bare"
+  (
+    # shellcheck source=lib/git-fixture-env.sh
+    source "$SCRIPT_DIR/lib/git-fixture-env.sh"
+    git_fixture_env "$bare" || exit 2
+    git -C "$bare" rev-parse refs/heads/cla-signatures
+  )
+}
+
+cur_pin() {
+  printf 'jikig-ai@%s,soleur-ai@%s' "$(ledger_tip "$LEDGER_J")" "$(ledger_tip "$LEDGER_S")"
+}
+
+# Independent oracle for the v1 exclusion manifest: header line, then LC_ALL=C-sorted
+# "<sha256(key)> <object sha256>" lines (a signature key's object sha256 is its own filename).
+excl_manifest() {
+  local k ksha osha lines=""
+  for k in "$@"; do
+    ksha="$(printf '%s' "$k" | /usr/bin/sha256sum | /usr/bin/awk '{print $1}')"
+    osha="${k#signatures/}"
+    osha="${osha%.json}"
+    lines+="${ksha} ${osha}"$'\n'
+  done
+  { printf 'soleur-cla-exclusion-manifest v1\n'; printf '%s' "$lines" | LC_ALL=C sort; } \
+    | /usr/bin/sha256sum | /usr/bin/awk '{print $1}'
+}
+EXCL_EMPTY="$(printf 'soleur-cla-exclusion-manifest v1\n' | /usr/bin/sha256sum | /usr/bin/awk '{print $1}')"
+
+# soleur-ai/.github ledger: one signer (6660001, sign comment 6650001), disjoint from the jikig-ai ledger
+write_sa_cla_json() {
+  cat > "$CLA_DIR/sa-cla.json" <<'JSON'
+{
+  "signedContributors": [
+    {
+      "name": "sa-signer",
+      "id": 6660001,
+      "comment_id": 6650001,
+      "created_at": "2026-12-01T10:00:00Z",
+      "repoId": 1199900001,
+      "pullRequestNo": 11
+    }
+  ]
+}
+JSON
+}
+write_sa_cla_json
+SA_TIP0="$(publish_ledger "$LEDGER_S" "$CLA_DIR/sa-cla.json")"
+write_cla_json
+J_TIP0="$(publish_ledger "$LEDGER_J" "$CLA_DIR/cla.json")"
+if [[ ! "$SA_TIP0" =~ ^[0-9a-f]{40}$ || ! "$J_TIP0" =~ ^[0-9a-f]{40}$ ]]; then
+  printf 'FATAL: fixture ledgers did not publish\n' >&2
+  exit 2
+fi
+
+# A synthesized signature record. body "__null__" makes a live-degraded record (null body and sha).
+mk_sig() {
+  local cid="$1" body="$2" login="$3" aid="$4" repo="$5" atype="${6:-User}" csha
+  if [[ "$body" == "__null__" ]]; then
+    /usr/bin/jq -nc --argjson cid "$cid" --arg login "$login" --argjson aid "$aid" --arg repo "$repo" --arg at "$atype" \
+      '{schema_version:"1.0",comment_id:$cid,comment_body:null,comment_body_sha256:null,actor:{login:$login,id:$aid,type:$at},pr_of_record:{number:4242,repo:$repo},cla_doc:{path:"docs/legal/individual-cla.md",git_sha:"abcdef1234567",content_sha256:"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},signed_at:"2026-12-10T00:00:00Z",capture_method:"live-degraded",workflow_run_id:4242,comment_body_fetch_failed:true}'
+  else
+    csha="$(printf '%s' "$body" | /usr/bin/sha256sum | /usr/bin/awk '{print $1}')"
+    /usr/bin/jq -nc --argjson cid "$cid" --arg cb "$body" --arg csha "$csha" --arg login "$login" --argjson aid "$aid" --arg repo "$repo" --arg at "$atype" \
+      '{schema_version:"1.0",comment_id:$cid,comment_body:$cb,comment_body_sha256:$csha,actor:{login:$login,id:$aid,type:$at},pr_of_record:{number:4242,repo:$repo},cla_doc:{path:"docs/legal/individual-cla.md",git_sha:"abcdef1234567",content_sha256:"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},signed_at:"2026-12-10T00:00:00Z",capture_method:"live",workflow_run_id:4242}'
+  fi
 }
 
 OUT="" ERR="" RRC=0
@@ -814,11 +952,13 @@ run_sut() {
     HOME="$SUITE_ROOT" \
     R2_CLA_MOVE_TOOLDIR="$TOOLDIR" \
     R2_CLA_MOVE_SHM_DIR="$SHM_TEST" \
+    R2_CLA_MOVE_LEDGER_JIKIG_AI="$LEDGER_J" \
+    R2_CLA_MOVE_LEDGER_SOLEUR_AI="$LEDGER_S" \
     FAKE_R2_STORE="$R2_STORE" \
     FAKE_DOPPLER_STATE="$DOP_STORE/state.json" \
     FAKE_FREETSA_DIR="$TSA_DIR" \
     "$@" \
-    /usr/bin/bash --noprofile --norc -p "${RUN_SUT_BIN:-$SUT}" "${SUT_ARGS[@]}" \
+    /usr/bin/bash --noprofile --norc -p "${RUN_SUT_BIN:-$HERM_SUT}" "${SUT_ARGS[@]}" \
     >"$out_f" 2>"$err_f" || RRC=$?
   OUT="$(cat "$out_f")"
   ERR="$(cat "$err_f")"
@@ -1087,7 +1227,7 @@ assert_has "$ERR" "reason=unknown-key" "CE10b: emits reason=unknown-key"
 # CE11: Empty legacy or non-empty Soleur initial copy fails closed
 reset_r2
 write_cla_json
-SUT_ARGS=(copy --cla-json "$CLA_DIR/cla.json")
+SUT_ARGS=(copy --ledger-pin "$(cur_pin)" --exclusion-manifest "$EXCL_EMPTY")
 run_sut \
   P6_CLA_SOLEUR_ACCESS_KEY_ID="$KID_SOL" P6_CLA_SOLEUR_SECRET_ACCESS_KEY="$SEC_SOL" \
   P6_CLA_LEGACY_READ_ACCESS_KEY_ID="$KID_LEG_RO" P6_CLA_LEGACY_READ_SECRET_ACCESS_KEY="$SEC_LEG_RO"
@@ -1096,7 +1236,7 @@ assert_eq "0" "$(count_s3_puts)" "CE11a: 0 PUTs on empty legacy"
 
 seed_canonical_legacy
 seed_obj soleur "allowlist/dependabot-bot/2026-q4.json" '{"schema_version":"1.0","principal":"dependabot[bot]","principal_safe":"dependabot-bot","db_id":49699333,"quarter":"2026-q4","first_seen_at":"2026-10-01T00:00:00Z","first_pr":1010,"allowlist_source":"cla.yml#with.allowlist"}'
-SUT_ARGS=(copy --cla-json "$CLA_DIR/cla.json")
+SUT_ARGS=(copy --ledger-pin "$(cur_pin)" --exclusion-manifest "$EXCL_EMPTY")
 run_sut \
   P6_CLA_SOLEUR_ACCESS_KEY_ID="$KID_SOL" P6_CLA_SOLEUR_SECRET_ACCESS_KEY="$SEC_SOL" \
   P6_CLA_LEGACY_READ_ACCESS_KEY_ID="$KID_LEG_RO" P6_CLA_LEGACY_READ_SECRET_ACCESS_KEY="$SEC_LEG_RO"
@@ -1110,120 +1250,146 @@ echo "--- CE12-CE18: L6-4c non-signer stop-gate & per-object validation ---"
 
 # CE12: Valid 4 capture_methods (incl. live-degraded + trailing newline comment_body) pass classify-signers
 seed_canonical_legacy
-SUT_ARGS=(classify-signers --staged --cla-json "$CLA_DIR/cla.json")
+SUT_ARGS=(classify-signers --staged)
 run_sut P6_CLA_LEGACY_READ_ACCESS_KEY_ID="$KID_LEG_RO" P6_CLA_LEGACY_READ_SECRET_ACCESS_KEY="$SEC_LEG_RO"
 assert_eq 0 "$RRC" "CE12a: classify-signers passes all 4 capture_method values"
 assert_has "$OUT" "signer_count=4" "CE12a: signer_count=4"
-assert_has "$OUT" "non_signer_count=0" "CE12a: non_signer_count=0"
+assert_has "$OUT" "excluded_count=0 hard_abort_count=0" "CE12a: zero exclusions and hard-aborts (C1 degraded, C3 re-sign and exact matches are signers)"
 assert_has "$OUT" "probe_count=1" "CE12a: probe_count=1"
 assert_zero_canary_leaks "$OUT$ERR" "CE12a"
 
-# CE12b: 0 signatures/ passes cleanly AFTER validating cla.json
+# CE12b: 0 signatures/ passes cleanly AFTER validating both ledgers
 reset_r2
 write_cla_json
 seed_obj legacy "allowlist/dependabot-bot/2026-q4.json" \
   '{"schema_version":"1.0","principal":"dependabot[bot]","principal_safe":"dependabot-bot","db_id":49699333,"quarter":"2026-q4","first_seen_at":"2026-10-01T00:00:00Z","first_pr":1010,"allowlist_source":"cla.yml#with.allowlist"}'
-SUT_ARGS=(classify-signers --staged --cla-json "$CLA_DIR/cla.json")
+SUT_ARGS=(classify-signers --staged)
 run_sut P6_CLA_LEGACY_READ_ACCESS_KEY_ID="$KID_LEG_RO" P6_CLA_LEGACY_READ_SECRET_ACCESS_KEY="$SEC_LEG_RO"
-assert_eq 0 "$RRC" "CE12b: 0 signatures passes cleanly when cla.json is valid"
-assert_has "$OUT" "signer_count=0 non_signer_count=0" "CE12b: reports signer_count=0 non_signer_count=0"
+assert_eq 0 "$RRC" "CE12b: 0 signatures passes cleanly when both ledgers are valid"
+assert_has "$OUT" "signer_count=0 excluded_count=0 hard_abort_count=0" "CE12b: reports zero signers, exclusions and hard-aborts"
+assert_has "$OUT" "exclusion_manifest=$EXCL_EMPTY" "CE12b: the empty exclusion set has the defined v1 value"
 
-# CE13: Guard 1 mutation 2 — empty signedContributors / invalid cla.json fails closed even with 0 signatures
+# CE13: Guard 1 mutation 2 — empty signedContributors on either ledger fails closed even with 0 signatures
 printf '{"signedContributors":[]}\n' > "$CLA_DIR/empty-cla.json"
-SUT_ARGS=(classify-signers --staged --cla-json "$CLA_DIR/empty-cla.json")
+publish_ledger "$LEDGER_J" "$CLA_DIR/empty-cla.json" >/dev/null || fail "CE13a: setup - could not publish the empty ledger"
+SUT_ARGS=(classify-signers --staged)
 run_sut P6_CLA_LEGACY_READ_ACCESS_KEY_ID="$KID_LEG_RO" P6_CLA_LEGACY_READ_SECRET_ACCESS_KEY="$SEC_LEG_RO"
-assert_ne 0 "$RRC" "CE13a: empty signedContributors fails closed"
+assert_ne 0 "$RRC" "CE13a: empty jikig-ai signedContributors fails closed"
 assert_has "$ERR" "reason=cla-ledger-invalid" "CE13a: reports reason=cla-ledger-invalid"
-
-SUT_ARGS=(classify-signers --staged --cla-json "$CLA_DIR/does-not-exist.json")
+write_cla_json
+publish_ledger "$LEDGER_S" "$CLA_DIR/empty-cla.json" >/dev/null || fail "CE13a: setup - could not publish the empty soleur-ai ledger"
+SUT_ARGS=(classify-signers --staged)
 run_sut P6_CLA_LEGACY_READ_ACCESS_KEY_ID="$KID_LEG_RO" P6_CLA_LEGACY_READ_SECRET_ACCESS_KEY="$SEC_LEG_RO"
-assert_ne 0 "$RRC" "CE13b: unreadable cla.json fails closed"
-assert_has "$ERR" "reason=cla-ledger-invalid" "CE13b: reports reason=cla-ledger-invalid"
+assert_ne 0 "$RRC" "CE13a: empty soleur-ai signedContributors fails closed"
+assert_has "$ERR" "reason=cla-ledger-invalid" "CE13a: soleur-ai empty ledger reports reason=cla-ledger-invalid"
+publish_ledger "$LEDGER_S" "$CLA_DIR/sa-cla.json" >/dev/null || fail "CE13a: teardown - could not restore the soleur-ai ledger"
 
-# CE13c (SIM-1): --cla-json is a test-only ledger override; with no fixture seam it is refused at argument
-# parse, before any credential load (no creds are supplied, so a regression fails closed on missing-creds).
+# CE13b: a fetch that fails is ledger-fetch-failed (rc 2), never a cached ref or an empty ledger
+NOT_A_REPO="$SUITE_ROOT/not-a-repo"
+assert_fixture_dir "$NOT_A_REPO"
+mkdir -p "$NOT_A_REPO"
+SUT_ARGS=(classify-signers --staged)
+run_sut P6_CLA_LEGACY_READ_ACCESS_KEY_ID="$KID_LEG_RO" P6_CLA_LEGACY_READ_SECRET_ACCESS_KEY="$SEC_LEG_RO" \
+  R2_CLA_MOVE_LEDGER_SOLEUR_AI="$NOT_A_REPO"
+assert_eq 2 "$RRC" "CE13b: an unreachable ledger fails closed with rc 2"
+assert_has "$ERR" "reason=ledger-fetch-failed" "CE13b: reports reason=ledger-fetch-failed"
+assert_lack "$OUT" "classified" "CE13b: never classifies against a cached ledger"
+
+# CE13c (SIM-1): the ledger URL overrides are test-only; without the fixture seam they are refused before any
+# credential load, and the removed --cla-json flag is a usage error.
 for ns_sub in classify-signers verify copy; do
   ns_rc=0
   ns_extra=()
   [[ "$ns_sub" == classify-signers ]] && ns_extra=(--staged)
+  /usr/bin/env -i PATH="/usr/bin:/bin" HOME="$SUITE_ROOT" R2_CLA_MOVE_LEDGER_JIKIG_AI="$LEDGER_J" \
+    /usr/bin/bash --noprofile --norc -p "$SUT" "$ns_sub" "${ns_extra[@]}" \
+    >"$SUITE_ROOT/noseam.out" 2>"$SUITE_ROOT/noseam.err" || ns_rc=$?
+  assert_eq 78 "$ns_rc" "CE13c: $ns_sub ledger URL override refused without the fixture seam"
+  assert_has "$(cat "$SUITE_ROOT/noseam.err")" "reason=ledger-seam-refused" "CE13c: $ns_sub reports ledger-seam-refused"
+  ns_rc=0
   /usr/bin/env -i PATH="/usr/bin:/bin" HOME="$SUITE_ROOT" \
     /usr/bin/bash --noprofile --norc -p "$SUT" "$ns_sub" "${ns_extra[@]}" --cla-json "$CLA_DIR/cla.json" \
     >"$SUITE_ROOT/noseam.out" 2>"$SUITE_ROOT/noseam.err" || ns_rc=$?
-  assert_eq 78 "$ns_rc" "CE13c: $ns_sub --cla-json refused without the fixture seam"
-  assert_has "$(cat "$SUITE_ROOT/noseam.err")" "reason=cla-json-seam-refused" "CE13c: $ns_sub reports cla-json-seam-refused"
+  assert_eq 2 "$ns_rc" "CE13c: $ns_sub --cla-json is no longer a flag"
 done
 
-# CE13d (SIM-1): production L6-4c ledger path (no --cla-json) reads origin/cla-signatures:signatures/cla.json
-# from the wrapper's REPO_ROOT. Exercised against a hermetic fixture repo holding a synthesized ledger ref.
-PROD_REPO="$SUITE_ROOT/prod-repo"
-assert_fixture_dir "$PROD_REPO"
-mkdir -p "$PROD_REPO/scripts" "$PROD_REPO/apps/cla-evidence/freetsa"
-cp "$SUT" "$PROD_REPO/scripts/r2-cla-evidence-move.sh"
-cp "$REPO_ROOT/apps/cla-evidence/freetsa/cacert.pem" "$PROD_REPO/apps/cla-evidence/freetsa/cacert.pem"
-cp "$REPO_ROOT/apps/cla-evidence/freetsa/tsa.crt" "$PROD_REPO/apps/cla-evidence/freetsa/tsa.crt"
-set_prod_ledger_ref() {
-  local ledger_f="$1"
-  assert_fixture_dir "$PROD_REPO"
-  (
-    # shellcheck source=lib/git-fixture-env.sh
-    source "$SCRIPT_DIR/lib/git-fixture-env.sh"
-    git_fixture_env "$PROD_REPO" || exit 2
-    [[ -d "$PROD_REPO/.git" ]] || git -C "$PROD_REPO" init -q || exit 2
-    blob="$(git -C "$PROD_REPO" hash-object -w "$ledger_f")" || exit 2
-    sub="$(printf '100644 blob %s\tcla.json\n' "$blob" | git -C "$PROD_REPO" mktree)" || exit 2
-    root="$(printf '040000 tree %s\tsignatures\n' "$sub" | git -C "$PROD_REPO" mktree)" || exit 2
-    commit="$(git -C "$PROD_REPO" commit-tree "$root" -m "fixture cla-signatures ledger")" || exit 2
-    git -C "$PROD_REPO" update-ref refs/remotes/origin/cla-signatures "$commit" || exit 2
-  )
-}
+# CE13d: production ledger path. The wrapper fetches each ledger into its own checkout's
+# refs/worktree/soleur-ledger/<owner>, prints the pin it classified at, and re-proves a given pin is on the branch.
 seed_canonical_legacy
-prod_rc=0
-set_prod_ledger_ref "$CLA_DIR/cla.json" || prod_rc=$?
-assert_eq 0 "$prod_rc" "CE13d: built fixture repo with origin/cla-signatures ledger ref"
-RUN_SUT_BIN="$PROD_REPO/scripts/r2-cla-evidence-move.sh"
 SUT_ARGS=(classify-signers --staged)
 run_sut P6_CLA_LEGACY_READ_ACCESS_KEY_ID="$KID_LEG_RO" P6_CLA_LEGACY_READ_SECRET_ACCESS_KEY="$SEC_LEG_RO"
-assert_eq 0 "$RRC" "CE13d: production ledger path (git show origin/cla-signatures) classifies all signers"
-assert_has "$OUT" "signer_count=4 non_signer_count=0" "CE13d: production ledger yields signer_count=4"
+assert_eq 0 "$RRC" "CE13d: fetched ledgers classify all signers"
+assert_has "$OUT" "signer_count=4 excluded_count=0 hard_abort_count=0" "CE13d: fetched ledgers yield signer_count=4"
+assert_has "$OUT" "ledger_pin=$(cur_pin)" "CE13d: prints the fetched tips as ledger_pin"
 assert_zero_canary_leaks "$OUT$ERR" "CE13d"
-
-# Ledger CONTENT on the ref is what gates: drop the canary signer from the ref -> non-signer abort
-/usr/bin/jq 'del(.signedContributors[0])' "$CLA_DIR/cla.json" > "$CLA_DIR/cla-minus-one.json"
-prod_rc=0
-set_prod_ledger_ref "$CLA_DIR/cla-minus-one.json" || prod_rc=$?
-assert_eq 0 "$prod_rc" "CE13d: moved origin/cla-signatures to a ledger missing one signer"
-SUT_ARGS=(classify-signers --staged)
-run_sut P6_CLA_LEGACY_READ_ACCESS_KEY_ID="$KID_LEG_RO" P6_CLA_LEGACY_READ_SECRET_ACCESS_KEY="$SEC_LEG_RO"
-assert_eq 1 "$RRC" "CE13d: production ledger missing a signer aborts classify-signers"
-assert_has "$OUT" "non_signer_count=1" "CE13d: production ledger reports non_signer_count=1"
-
-# Missing ref fails closed
-(
+herm_refs="$(
   # shellcheck source=lib/git-fixture-env.sh
   source "$SCRIPT_DIR/lib/git-fixture-env.sh"
-  git_fixture_env "$PROD_REPO" || exit 2
-  git -C "$PROD_REPO" update-ref -d refs/remotes/origin/cla-signatures
-) || fail "CE13d: could not delete fixture ledger ref"
+  git_fixture_env "$HERM_REPO" || exit 2
+  git -C "$HERM_REPO" for-each-ref --format='%(refname) %(objectname)' refs/worktree/soleur-ledger/
+)"
+assert_has "$herm_refs" "refs/worktree/soleur-ledger/jikig-ai $(ledger_tip "$LEDGER_J")" "CE13d: jikig-ai ledger fetched into the wrapper-owned per-worktree ref"
+assert_has "$herm_refs" "refs/worktree/soleur-ledger/soleur-ai $(ledger_tip "$LEDGER_S")" "CE13d: soleur-ai ledger fetched into the wrapper-owned per-worktree ref"
+
+# Ledger CONTENT at the pin is what gates: drop the canary signer -> hard-abort, counted, rc 1
+CE13D_PIN0="$(cur_pin)"
+/usr/bin/jq 'del(.signedContributors[0])' "$CLA_DIR/cla.json" > "$CLA_DIR/cla-minus-one.json"
+publish_ledger "$LEDGER_J" "$CLA_DIR/cla-minus-one.json" >/dev/null || fail "CE13d: setup - could not publish the reduced ledger"
 SUT_ARGS=(classify-signers --staged)
 run_sut P6_CLA_LEGACY_READ_ACCESS_KEY_ID="$KID_LEG_RO" P6_CLA_LEGACY_READ_SECRET_ACCESS_KEY="$SEC_LEG_RO"
-assert_eq 1 "$RRC" "CE13d: missing origin/cla-signatures ref fails closed"
-assert_has "$ERR" "reason=cla-ledger-invalid" "CE13d: missing ref reports cla-ledger-invalid"
-RUN_SUT_BIN=""
+assert_eq 1 "$RRC" "CE13d: a ledger missing a signer aborts classify-signers"
+assert_has "$OUT" "hard_abort_count=1" "CE13d: reports hard_abort_count=1"
+assert_has "$OUT" "hard-abort reason=actor-not-enrolled index=" "CE13d: names the class and index only"
+assert_zero_canary_leaks "$OUT$ERR" "CE13d-hard-abort"
+
+# An older pin that is still on the branch classifies at that pin
+SUT_ARGS=(classify-signers --staged --ledger-pin "$CE13D_PIN0")
+run_sut P6_CLA_LEGACY_READ_ACCESS_KEY_ID="$KID_LEG_RO" P6_CLA_LEGACY_READ_SECRET_ACCESS_KEY="$SEC_LEG_RO"
+assert_eq 0 "$RRC" "CE13d: --ledger-pin classifies at the given pin, not the tip"
+assert_has "$OUT" "ledger_pin=$CE13D_PIN0" "CE13d: echoes the given pin"
+
+# A pin that is not on the branch is refused
+off_pin="jikig-ai@0123456789abcdef0123456789abcdef01234567,soleur-ai@$(ledger_tip "$LEDGER_S")"
+SUT_ARGS=(classify-signers --staged --ledger-pin "$off_pin")
+run_sut P6_CLA_LEGACY_READ_ACCESS_KEY_ID="$KID_LEG_RO" P6_CLA_LEGACY_READ_SECRET_ACCESS_KEY="$SEC_LEG_RO"
+assert_eq 1 "$RRC" "CE13d: a pin that is not on the fetched branch is refused"
+assert_has "$ERR" "reason=ledger-pin-not-on-branch" "CE13d: reports ledger-pin-not-on-branch"
+write_cla_json
+
+# Malformed and wrongly-ordered pins are usage errors
+for bad_pin in "jikig-ai@abc,soleur-ai@abc" "soleur-ai@$(ledger_tip "$LEDGER_S"),jikig-ai@$(ledger_tip "$LEDGER_J")" "Jikig-ai@$(ledger_tip "$LEDGER_J"),soleur-ai@$(ledger_tip "$LEDGER_S")"; do
+  SUT_ARGS=(classify-signers --staged --ledger-pin "$bad_pin")
+  run_sut P6_CLA_LEGACY_READ_ACCESS_KEY_ID="$KID_LEG_RO" P6_CLA_LEGACY_READ_SECRET_ACCESS_KEY="$SEC_LEG_RO"
+  assert_eq 2 "$RRC" "CE13d: malformed --ledger-pin is a usage error ($bad_pin)"
+done
+
+# The production ledger URLs are fixed literals, never origin
+if grep -qF 'readonly LEDGER_URL_JIKIG_AI="https://github.com/jikig-ai/soleur"' "$SUT" \
+   && grep -qF 'readonly LEDGER_URL_SOLEUR_AI="https://github.com/soleur-ai/.github"' "$SUT"; then
+  pass
+else
+  fail "CE13d: production ledger URLs must be fixed https literals"
+fi
+if grep -qE 'origin/cla-signatures' "$SUT"; then
+  fail "CE13d: the wrapper must not read the ledger from origin/cla-signatures"
+else
+  pass
+fi
 
 # CE14: Guard 1 mutation 1 — unsigned actor.id, Bot actor, cross-signer comment_id, and discussion comment (#7813)
-# 14a: unsigned actor.id (after valid signers) -> copy aborts with non_signer_count=1 and 0 PUTs
+# 14a: unsigned actor.id (after valid signers) -> copy hard-aborts (actor-not-enrolled) with 0 PUTs
 seed_canonical_legacy
 bad_cbody="I have read the CLA Document and I hereby sign the CLA"
 bad_csha="$(printf '%s' "$bad_cbody" | /usr/bin/sha256sum | /usr/bin/awk '{print $1}')"
 bad_sig="$(/usr/bin/jq -nc --arg cb "$bad_cbody" --arg csha "$bad_csha" \
   '{schema_version:"1.0",comment_id:7770001,comment_body:$cb,comment_body_sha256:$csha,actor:{login:"unsigned-person",id:7779999,type:"User"},pr_of_record:{number:2001,repo:"jikig-ai/soleur"},cla_doc:{path:"docs/legal/individual-cla.md",git_sha:"abcdef1234567",content_sha256:"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},signed_at:"2026-12-05T00:00:00Z",capture_method:"live",workflow_run_id:2001}')"
 seed_sig_json legacy "$bad_sig" >/dev/null
-SUT_ARGS=(copy --cla-json "$CLA_DIR/cla.json")
+SUT_ARGS=(copy --ledger-pin "$(cur_pin)" --exclusion-manifest "$EXCL_EMPTY")
 run_sut \
   P6_CLA_SOLEUR_ACCESS_KEY_ID="$KID_SOL" P6_CLA_SOLEUR_SECRET_ACCESS_KEY="$SEC_SOL" \
   P6_CLA_LEGACY_READ_ACCESS_KEY_ID="$KID_LEG_RO" P6_CLA_LEGACY_READ_SECRET_ACCESS_KEY="$SEC_LEG_RO"
 assert_eq 1 "$RRC" "CE14a: unsigned actor.id aborts copy"
-assert_has "$OUT$ERR" "non_signer_count=1" "CE14a: reports non_signer_count=1"
+assert_has "$ERR" "reason=actor-not-enrolled" "CE14a: reports reason=actor-not-enrolled"
 assert_eq "0" "$(count_s3_puts)" "CE14a: 0 PUTs issued when non-signer found"
 assert_lack "$OUT$ERR" "unsigned-person" "CE14a: zero non-signer login leak"
 
@@ -1232,10 +1398,11 @@ seed_canonical_legacy
 bot_sig="$(/usr/bin/jq -nc --arg cb "$bad_cbody" --arg csha "$bad_csha" --argjson aid "$CANARY_ID" \
   '{schema_version:"1.0",comment_id:5550001,comment_body:$cb,comment_body_sha256:$csha,actor:{login:"some-bot[bot]",id:$aid,type:"Bot"},pr_of_record:{number:2002,repo:"jikig-ai/soleur"},cla_doc:{path:"docs/legal/individual-cla.md",git_sha:"abcdef1234567",content_sha256:"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},signed_at:"2026-12-05T00:00:00Z",capture_method:"live",workflow_run_id:2002}')"
 seed_sig_json legacy "$bot_sig" >/dev/null
-SUT_ARGS=(classify-signers --staged --cla-json "$CLA_DIR/cla.json")
+SUT_ARGS=(classify-signers --staged)
 run_sut P6_CLA_LEGACY_READ_ACCESS_KEY_ID="$KID_LEG_RO" P6_CLA_LEGACY_READ_SECRET_ACCESS_KEY="$SEC_LEG_RO"
 assert_eq 1 "$RRC" "CE14b: Bot actor rejected as non-signer"
-assert_has "$OUT" "non_signer_count=1" "CE14b: Bot reports non_signer_count=1"
+assert_has "$OUT" "hard_abort_count=1" "CE14b: Bot reports hard_abort_count=1"
+assert_has "$OUT" "hard-abort reason=bot-actor index=" "CE14b: Bot is the bot-actor class"
 
 # 14c: Cross-signer (actor.id of signer A, comment_id of signer B, non-phrase comment)
 seed_canonical_legacy
@@ -1244,10 +1411,11 @@ disc_sha="$(printf '%s' "$disc_body" | /usr/bin/sha256sum | /usr/bin/awk '{print
 x_sig="$(/usr/bin/jq -nc --arg cb "$disc_body" --arg csha "$disc_sha" --argjson aid "$CANARY_ID" \
   '{schema_version:"1.0",comment_id:5550002,comment_body:$cb,comment_body_sha256:$csha,actor:{login:"x-signer",id:$aid,type:"User"},pr_of_record:{number:2003,repo:"jikig-ai/soleur"},cla_doc:{path:"docs/legal/individual-cla.md",git_sha:"abcdef1234567",content_sha256:"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},signed_at:"2026-12-05T00:00:00Z",capture_method:"live",workflow_run_id:2003}')"
 seed_sig_json legacy "$x_sig" >/dev/null
-SUT_ARGS=(classify-signers --staged --cla-json "$CLA_DIR/cla.json")
+SUT_ARGS=(classify-signers --staged)
 run_sut P6_CLA_LEGACY_READ_ACCESS_KEY_ID="$KID_LEG_RO" P6_CLA_LEGACY_READ_SECRET_ACCESS_KEY="$SEC_LEG_RO"
 assert_eq 1 "$RRC" "CE14c: cross-signer comment_id + non-phrase rejected (#7813)"
-assert_has "$OUT" "non_signer_count=1" "CE14c: reports non_signer_count=1"
+assert_has "$OUT" "hard_abort_count=1" "CE14c: reports hard_abort_count=1"
+assert_has "$OUT" "hard-abort reason=comment-id-other-owner index=" "CE14c: names comment-id-other-owner"
 
 # 14d: Cross-signer (actor.id of signer A, comment_id of signer B, WITH CLA sign phrase!)
 seed_canonical_legacy
@@ -1256,10 +1424,11 @@ xp_sha="$(printf '%s' "$xp_body" | /usr/bin/sha256sum | /usr/bin/awk '{print $1}
 xp_sig="$(/usr/bin/jq -nc --arg cb "$xp_body" --arg csha "$xp_sha" --argjson aid "$CANARY_ID" \
   '{schema_version:"1.0",comment_id:5550002,comment_body:$cb,comment_body_sha256:$csha,actor:{login:"x-signer-phrase",id:$aid,type:"User"},pr_of_record:{number:2004,repo:"jikig-ai/soleur"},cla_doc:{path:"docs/legal/individual-cla.md",git_sha:"abcdef1234567",content_sha256:"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},signed_at:"2026-12-05T00:00:00Z",capture_method:"live",workflow_run_id:2004}')"
 seed_sig_json legacy "$xp_sig" >/dev/null
-SUT_ARGS=(classify-signers --staged --cla-json "$CLA_DIR/cla.json")
+SUT_ARGS=(classify-signers --staged)
 run_sut P6_CLA_LEGACY_READ_ACCESS_KEY_ID="$KID_LEG_RO" P6_CLA_LEGACY_READ_SECRET_ACCESS_KEY="$SEC_LEG_RO"
 assert_eq 1 "$RRC" "CE14d: cross-signer comment_id WITH sign phrase still rejected"
-assert_has "$OUT" "non_signer_count=1" "CE14d: reports non_signer_count=1"
+assert_has "$OUT" "hard_abort_count=1" "CE14d: reports hard_abort_count=1"
+assert_has "$OUT" "hard-abort reason=comment-id-other-owner index=" "CE14d: names comment-id-other-owner"
 
 # 14e: Concatenated multi-JSON object stream (first non-signer, second valid signer) fails closed
 seed_canonical_legacy
@@ -1269,7 +1438,7 @@ ok_sig="$(/usr/bin/jq -nc --arg cb "$ok_body" --arg csha "$ok_sha" --argjson aid
   '{schema_version:"1.0",comment_id:5550001,comment_body:$cb,comment_body_sha256:$csha,actor:{login:"ok-signer",id:$aid,type:"User"},pr_of_record:{number:2005,repo:"jikig-ai/soleur"},cla_doc:{path:"docs/legal/individual-cla.md",git_sha:"abcdef1234567",content_sha256:"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},signed_at:"2026-12-05T00:00:00Z",capture_method:"live",workflow_run_id:2005}')"
 multi_json="${x_sig}"$'\n'"${ok_sig}"
 seed_sig_json legacy "$multi_json" >/dev/null
-SUT_ARGS=(copy --cla-json "$CLA_DIR/cla.json")
+SUT_ARGS=(copy --ledger-pin "$(cur_pin)" --exclusion-manifest "$EXCL_EMPTY")
 run_sut \
   P6_CLA_SOLEUR_ACCESS_KEY_ID="$KID_SOL" P6_CLA_SOLEUR_SECRET_ACCESS_KEY="$SEC_SOL" \
   P6_CLA_LEGACY_READ_ACCESS_KEY_ID="$KID_LEG_RO" P6_CLA_LEGACY_READ_SECRET_ACCESS_KEY="$SEC_LEG_RO"
@@ -1288,7 +1457,7 @@ assert_has "$ERR" "reason=unknown-key" "CE14f: reports reason=unknown-key"
 seed_canonical_legacy
 seed_obj legacy "signatures/0000000000000000000000000000000000000000000000000000000000000000.json" \
   '{"schema_version":"1.0","comment_id":5550001,"comment_body":null,"comment_body_sha256":null,"actor":{"login":"a","id":99188277,"type":"User"},"pr_of_record":{"number":1,"repo":"jikig-ai/soleur"},"cla_doc":{"path":"x","git_sha":"abcdef1","content_sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},"signed_at":"2026-12-04T00:00:00Z","capture_method":"live-degraded","workflow_run_id":1}'
-SUT_ARGS=(classify-signers --staged --cla-json "$CLA_DIR/cla.json")
+SUT_ARGS=(classify-signers --staged)
 run_sut P6_CLA_LEGACY_READ_ACCESS_KEY_ID="$KID_LEG_RO" P6_CLA_LEGACY_READ_SECRET_ACCESS_KEY="$SEC_LEG_RO"
 assert_ne 0 "$RRC" "CE15a: content-addressed SHA mismatch fails closed"
 assert_has "$ERR" "reason=content-sha-mismatch" "CE15a: reports content-sha-mismatch"
@@ -1296,7 +1465,7 @@ assert_has "$ERR" "reason=content-sha-mismatch" "CE15a: reports content-sha-mism
 seed_canonical_legacy
 seed_obj legacy "allowlist/dependabot-bot/2026-q4.json" \
   '{"schema_version":"2.0","principal":"dependabot[bot]","principal_safe":"dependabot-bot","db_id":49699333,"quarter":"2026-q4","first_seen_at":"2026-10-01T00:00:00Z","first_pr":1010,"allowlist_source":"cla.yml#with.allowlist"}'
-SUT_ARGS=(copy --cla-json "$CLA_DIR/cla.json")
+SUT_ARGS=(copy --ledger-pin "$(cur_pin)" --exclusion-manifest "$EXCL_EMPTY")
 run_sut \
   P6_CLA_SOLEUR_ACCESS_KEY_ID="$KID_SOL" P6_CLA_SOLEUR_SECRET_ACCESS_KEY="$SEC_SOL" \
   P6_CLA_LEGACY_READ_ACCESS_KEY_ID="$KID_LEG_RO" P6_CLA_LEGACY_READ_SECRET_ACCESS_KEY="$SEC_LEG_RO"
@@ -1306,7 +1475,7 @@ assert_eq "0" "$(count_s3_puts)" "CE15b: 0 PUTs on allowlist schema mismatch"
 seed_canonical_legacy
 seed_obj legacy "tombstones/1111111111111111111111111111111111111111111111111111111111111111.deleted.json" \
   '{"schema_version":"2.0","deleted_at":"2026-06-01T00:00:00Z","admin_actor":"ops","gdpr_request_ref":"DSAR-1","prior_object_sha":"1111111111111111111111111111111111111111111111111111111111111111","override_reason":"x"}'
-SUT_ARGS=(copy --cla-json "$CLA_DIR/cla.json")
+SUT_ARGS=(copy --ledger-pin "$(cur_pin)" --exclusion-manifest "$EXCL_EMPTY")
 run_sut \
   P6_CLA_SOLEUR_ACCESS_KEY_ID="$KID_SOL" P6_CLA_SOLEUR_SECRET_ACCESS_KEY="$SEC_SOL" \
   P6_CLA_LEGACY_READ_ACCESS_KEY_ID="$KID_LEG_RO" P6_CLA_LEGACY_READ_SECRET_ACCESS_KEY="$SEC_LEG_RO"
@@ -1318,7 +1487,7 @@ seed_canonical_legacy
 bad_csha_sig="$(/usr/bin/jq -nc \
   '{schema_version:"1.0",comment_id:5550001,comment_body:"I have read the CLA Document and I hereby sign the CLA",comment_body_sha256:"0000000000000000000000000000000000000000000000000000000000000000",actor:{login:"a",id:99188277,type:"User"},pr_of_record:{number:1,repo:"jikig-ai/soleur"},cla_doc:{path:"x",git_sha:"abcdef1",content_sha256:"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},signed_at:"2026-12-04T00:00:00Z",capture_method:"live",workflow_run_id:1}')"
 seed_sig_json legacy "$bad_csha_sig" >/dev/null
-SUT_ARGS=(classify-signers --staged --cla-json "$CLA_DIR/cla.json")
+SUT_ARGS=(classify-signers --staged)
 run_sut P6_CLA_LEGACY_READ_ACCESS_KEY_ID="$KID_LEG_RO" P6_CLA_LEGACY_READ_SECRET_ACCESS_KEY="$SEC_LEG_RO"
 assert_ne 0 "$RRC" "CE16: comment_body_sha256 mismatch fails closed"
 assert_has "$ERR" "reason=comment-sha-mismatch" "CE16: reports comment-sha-mismatch"
@@ -1341,7 +1510,7 @@ for i in range(len(b) - 16, len(b) - 8):
     b[i] ^= 0xFF
 p.write_bytes(bytes(b))
 ' "$R2_STORE/legacy/soleur-cla-evidence/timestamps/2026-05/manifest.tsr"
-SUT_ARGS=(copy --cla-json "$CLA_DIR/cla.json")
+SUT_ARGS=(copy --ledger-pin "$(cur_pin)" --exclusion-manifest "$EXCL_EMPTY")
 run_sut \
   P6_CLA_SOLEUR_ACCESS_KEY_ID="$KID_SOL" P6_CLA_SOLEUR_SECRET_ACCESS_KEY="$SEC_SOL" \
   P6_CLA_LEGACY_READ_ACCESS_KEY_ID="$KID_LEG_RO" P6_CLA_LEGACY_READ_SECRET_ACCESS_KEY="$SEC_LEG_RO"
@@ -1355,15 +1524,16 @@ echo "--- CE19-CE25: Copy, --delta, dual-side verify, boundary-check (+ --live),
 
 # CE19: Initial copy succeeds (excluding bootstrap-probe), dual-side verify --strict-equal passes
 seed_canonical_legacy
-SUT_ARGS=(copy --cla-json "$CLA_DIR/cla.json")
+SUT_ARGS=(copy --ledger-pin "$(cur_pin)" --exclusion-manifest "$EXCL_EMPTY")
 run_sut \
   P6_CLA_SOLEUR_ACCESS_KEY_ID="$KID_SOL" P6_CLA_SOLEUR_SECRET_ACCESS_KEY="$SEC_SOL" \
   P6_CLA_LEGACY_READ_ACCESS_KEY_ID="$KID_LEG_RO" P6_CLA_LEGACY_READ_SECRET_ACCESS_KEY="$SEC_LEG_RO"
 assert_eq 0 "$RRC" "CE19a: initial copy exits 0"
-assert_has "$OUT" "copied mode=initial count=8 copied_count=8 skipped_count=0 probe_count=1" "CE19a: copied 8 canonical keys, excluded 1 probe"
+assert_has "$OUT" "copied mode=initial count=8 excluded_count=0 copied_count=8 skipped_count=0 probe_count=1" "CE19a: copied 8 canonical keys, excluded 1 probe"
+assert_has "$OUT" "exclusion_manifest=$EXCL_EMPTY" "CE19a: echoes the empty exclusion manifest"
 assert_zero_canary_leaks "$OUT$ERR" "CE19a"
 assert_eq "ok n>0" "$(argv_contract)" "CE19a: curl argv contract (list/GET/PUT)"
-RECEIPT_MANIFEST="$(grep -oE 'manifest=[0-9a-f]{64}' <<<"$OUT" | tail -n 1 | cut -d= -f2 || true)"
+RECEIPT_MANIFEST="$(grep -oE ' manifest=[0-9a-f]{64}' <<<"$OUT" | tail -n 1 | cut -d= -f2 || true)"
 assert_ne "" "$RECEIPT_MANIFEST" "CE19a: captured 64-hex receipt manifest"
 if [[ ! -f "$R2_STORE/soleur/soleur-cla-evidence/bootstrap-probe/20260518T120000Z.json" ]]; then
   pass
@@ -1372,30 +1542,31 @@ else
 fi
 
 # Verify --strict-equal
-SUT_ARGS=(verify --receipt-manifest "$RECEIPT_MANIFEST" --cla-json "$CLA_DIR/cla.json")
+SUT_ARGS=(verify --receipt-manifest "$RECEIPT_MANIFEST" --ledger-pin "$(cur_pin)" --exclusion-manifest "$EXCL_EMPTY")
 run_sut \
   P6_CLA_SOLEUR_ACCESS_KEY_ID="$KID_SOL" P6_CLA_SOLEUR_SECRET_ACCESS_KEY="$SEC_SOL" \
   P6_CLA_LEGACY_READ_ACCESS_KEY_ID="$KID_LEG_RO" P6_CLA_LEGACY_READ_SECRET_ACCESS_KEY="$SEC_LEG_RO"
 assert_eq 0 "$RRC" "CE19b: verify --strict-equal exits 0"
-assert_has "$OUT" "verified mode=strict-equal count=8 extra_count=0 probe_count=1 manifest=$RECEIPT_MANIFEST" "CE19b: manifest matches"
+assert_has "$OUT" "verified mode=strict-equal count=8 excluded_count=0 extra_count=0 probe_count=1 manifest=$RECEIPT_MANIFEST" "CE19b: manifest matches"
 assert_zero_canary_leaks "$OUT$ERR" "CE19b"
 assert_has "$OUT" "signer_check=on" "CE19b: verified line reports signer_check=on when the ledger was checked"
 
-# CE19c (DIG-3): verify without a ledger says so instead of looking identical to a signer-checked verify
-SUT_ARGS=(verify --receipt-manifest "$RECEIPT_MANIFEST")
-run_sut \
-  P6_CLA_SOLEUR_ACCESS_KEY_ID="$KID_SOL" P6_CLA_SOLEUR_SECRET_ACCESS_KEY="$SEC_SOL" \
-  P6_CLA_LEGACY_READ_ACCESS_KEY_ID="$KID_LEG_RO" P6_CLA_LEGACY_READ_SECRET_ACCESS_KEY="$SEC_LEG_RO"
-assert_eq 0 "$RRC" "CE19c: verify without ledger exits 0"
-assert_has "$OUT" "verified mode=strict-equal count=8" "CE19c: emits verified line"
-assert_has "$OUT" "signer_check=skipped" "CE19c: verified line reports signer_check=skipped"
-assert_lack "$OUT" "signer_check=on" "CE19c: never claims signer_check=on without a ledger"
+# CE19c (DIG-3, #14361 R3): verify always classifies, so a verify with no pin or no exclusion manifest is a usage error
+for v_args in "--receipt-manifest $RECEIPT_MANIFEST" "--ledger-pin $(cur_pin)" "--exclusion-manifest $EXCL_EMPTY" "--frozen-subset --ledger-pin $(cur_pin)"; do
+  # shellcheck disable=SC2206
+  SUT_ARGS=(verify $v_args)
+  run_sut \
+    P6_CLA_SOLEUR_ACCESS_KEY_ID="$KID_SOL" P6_CLA_SOLEUR_SECRET_ACCESS_KEY="$SEC_SOL" \
+    P6_CLA_LEGACY_READ_ACCESS_KEY_ID="$KID_LEG_RO" P6_CLA_LEGACY_READ_SECRET_ACCESS_KEY="$SEC_LEG_RO"
+  assert_eq 2 "$RRC" "CE19c: verify without both --ledger-pin and --exclusion-manifest is a usage error ($v_args)"
+  assert_lack "$OUT" "verified" "CE19c: never prints verified without the ledger inputs ($v_args)"
+done
 
 # CE20: 1-byte tamper on Soleur fails verify
 # TDF4-2: same if/else setup guard as CE20d/CE20f, so a failed setup copy never fabricates a 1-byte object
 if cp "$R2_STORE/soleur/soleur-cla-evidence/allowlist/dependabot-bot/2026-q4.json" "$SUITE_ROOT/bak_allowlist.json" 2>/dev/null; then
   printf ' ' >> "$R2_STORE/soleur/soleur-cla-evidence/allowlist/dependabot-bot/2026-q4.json"
-  SUT_ARGS=(verify --cla-json "$CLA_DIR/cla.json")
+  SUT_ARGS=(verify --ledger-pin "$(cur_pin)" --exclusion-manifest "$EXCL_EMPTY")
   run_sut \
     P6_CLA_SOLEUR_ACCESS_KEY_ID="$KID_SOL" P6_CLA_SOLEUR_SECRET_ACCESS_KEY="$SEC_SOL" \
     P6_CLA_LEGACY_READ_ACCESS_KEY_ID="$KID_LEG_RO" P6_CLA_LEGACY_READ_SECRET_ACCESS_KEY="$SEC_LEG_RO"
@@ -1415,7 +1586,7 @@ d = json.loads(p.read_text())
 d["legacy_multipart_etags"] = {"allowlist/dependabot-bot/2026-q4.json": "0123456789abcdef0123456789abcdef-2"}
 p.write_text(json.dumps(d))
 ' "$R2_STORE/policy.json"
-SUT_ARGS=(verify --cla-json "$CLA_DIR/cla.json")
+SUT_ARGS=(verify --ledger-pin "$(cur_pin)" --exclusion-manifest "$EXCL_EMPTY")
 run_sut \
   P6_CLA_SOLEUR_ACCESS_KEY_ID="$KID_SOL" P6_CLA_SOLEUR_SECRET_ACCESS_KEY="$SEC_SOL" \
   P6_CLA_LEGACY_READ_ACCESS_KEY_ID="$KID_LEG_RO" P6_CLA_LEGACY_READ_SECRET_ACCESS_KEY="$SEC_LEG_RO"
@@ -1430,7 +1601,7 @@ p.write_bytes(b[:i] + b"2026-q5" + b[i + 7:])
 tamper_sz="$(stat -c '%s' "$R2_STORE/soleur/soleur-cla-evidence/allowlist/dependabot-bot/2026-q4.json")"
 orig_sz="$(stat -c '%s' "$SUITE_ROOT/bak_allowlist.json")"
 assert_eq "$orig_sz" "$tamper_sz" "CE20b: tamper is same-size (size compare cannot catch it)"
-SUT_ARGS=(verify --cla-json "$CLA_DIR/cla.json")
+SUT_ARGS=(verify --ledger-pin "$(cur_pin)" --exclusion-manifest "$EXCL_EMPTY")
 run_sut \
   P6_CLA_SOLEUR_ACCESS_KEY_ID="$KID_SOL" P6_CLA_SOLEUR_SECRET_ACCESS_KEY="$SEC_SOL" \
   P6_CLA_LEGACY_READ_ACCESS_KEY_ID="$KID_LEG_RO" P6_CLA_LEGACY_READ_SECRET_ACCESS_KEY="$SEC_LEG_RO"
@@ -1448,7 +1619,7 @@ p.write_text(json.dumps(d))
 # CE20c (TD-1): strict-equal verify refuses a Soleur-only EXTRA canonical key
 seed_obj soleur "allowlist/extra-bot/2026-q4.json" \
   '{"schema_version":"1.0","principal":"extra[bot]","principal_safe":"extra-bot","db_id":4242,"quarter":"2026-q4","first_seen_at":"2026-12-16T01:00:00Z","first_pr":4242,"allowlist_source":"cla.yml#with.allowlist"}'
-SUT_ARGS=(verify --cla-json "$CLA_DIR/cla.json")
+SUT_ARGS=(verify --ledger-pin "$(cur_pin)" --exclusion-manifest "$EXCL_EMPTY")
 run_sut \
   P6_CLA_SOLEUR_ACCESS_KEY_ID="$KID_SOL" P6_CLA_SOLEUR_SECRET_ACCESS_KEY="$SEC_SOL" \
   P6_CLA_LEGACY_READ_ACCESS_KEY_ID="$KID_LEG_RO" P6_CLA_LEGACY_READ_SECRET_ACCESS_KEY="$SEC_LEG_RO"
@@ -1461,7 +1632,7 @@ rm -f "$R2_STORE/soleur/soleur-cla-evidence/allowlist/extra-bot/2026-q4.json"
 # TDF-3: a failed setup copy fails this row instead of aborting the suite under set -e
 if cp "$R2_STORE/soleur/soleur-cla-evidence/allowlist/dependabot-bot/2026-q4.json" "$SUITE_ROOT/bak_allowlist.json" 2>/dev/null; then
   rm -f "$R2_STORE/soleur/soleur-cla-evidence/allowlist/dependabot-bot/2026-q4.json"
-  SUT_ARGS=(verify --cla-json "$CLA_DIR/cla.json")
+  SUT_ARGS=(verify --ledger-pin "$(cur_pin)" --exclusion-manifest "$EXCL_EMPTY")
   run_sut \
     P6_CLA_SOLEUR_ACCESS_KEY_ID="$KID_SOL" P6_CLA_SOLEUR_SECRET_ACCESS_KEY="$SEC_SOL" \
     P6_CLA_LEGACY_READ_ACCESS_KEY_ID="$KID_LEG_RO" P6_CLA_LEGACY_READ_SECRET_ACCESS_KEY="$SEC_LEG_RO"
@@ -1476,7 +1647,7 @@ fi
 # matches, so only the count check can catch it (CE20c's extra key is mid-list and trips both checks).
 seed_obj soleur "tombstones/ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff.deleted.json" \
   '{"schema_version":"1.0","deleted_at":"2026-12-16T01:00:00Z","admin_actor":"ops@soleur.ai","gdpr_request_ref":"DSAR-2026-999","prior_object_sha":"ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff","override_reason":"synthetic last-sorting extra"}'
-SUT_ARGS=(verify --cla-json "$CLA_DIR/cla.json")
+SUT_ARGS=(verify --ledger-pin "$(cur_pin)" --exclusion-manifest "$EXCL_EMPTY")
 run_sut \
   P6_CLA_SOLEUR_ACCESS_KEY_ID="$KID_SOL" P6_CLA_SOLEUR_SECRET_ACCESS_KEY="$SEC_SOL" \
   P6_CLA_LEGACY_READ_ACCESS_KEY_ID="$KID_LEG_RO" P6_CLA_LEGACY_READ_SECRET_ACCESS_KEY="$SEC_LEG_RO"
@@ -1491,7 +1662,7 @@ if cp "$R2_STORE/soleur/soleur-cla-evidence/allowlist/dependabot-bot/2026-q4.jso
   rm -f "$R2_STORE/soleur/soleur-cla-evidence/allowlist/dependabot-bot/2026-q4.json"
   seed_obj soleur "allowlist/extra-bot/2026-q4.json" \
     '{"schema_version":"1.0","principal":"extra[bot]","principal_safe":"extra-bot","db_id":4242,"quarter":"2026-q4","first_seen_at":"2026-12-16T01:00:00Z","first_pr":4242,"allowlist_source":"cla.yml#with.allowlist"}'
-  SUT_ARGS=(verify --cla-json "$CLA_DIR/cla.json")
+  SUT_ARGS=(verify --ledger-pin "$(cur_pin)" --exclusion-manifest "$EXCL_EMPTY")
   run_sut \
     P6_CLA_SOLEUR_ACCESS_KEY_ID="$KID_SOL" P6_CLA_SOLEUR_SECRET_ACCESS_KEY="$SEC_SOL" \
     P6_CLA_LEGACY_READ_ACCESS_KEY_ID="$KID_LEG_RO" P6_CLA_LEGACY_READ_SECRET_ACCESS_KEY="$SEC_LEG_RO"
@@ -1518,7 +1689,7 @@ rm -f "$R2_STORE/requests.jsonl"
 ns_delta="$(/usr/bin/jq -nc \
   '{schema_version:"1.0",comment_id:888999,comment_body:"just commenting",comment_body_sha256:"'"$(printf '%s' 'just commenting' | /usr/bin/sha256sum | /usr/bin/awk '{print $1}')"'",actor:{login:"stranger",id:777888,type:"User"},pr_of_record:{number:2099,repo:"jikig-ai/soleur"},cla_doc:{path:"docs/legal/individual-cla.md",git_sha:"abcdef1234567",content_sha256:"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},signed_at:"2026-12-16T01:00:00Z",capture_method:"live",workflow_run_id:2099}')"
 ns_delta_key="$(seed_sig_json legacy "$ns_delta")"
-SUT_ARGS=(copy --delta --cla-json "$CLA_DIR/cla.json")
+SUT_ARGS=(copy --delta --ledger-pin "$(cur_pin)" --prior-ledger-pin "$(cur_pin)" --exclusion-manifest "$EXCL_EMPTY")
 run_sut \
   P6_CLA_SOLEUR_ACCESS_KEY_ID="$KID_SOL" P6_CLA_SOLEUR_SECRET_ACCESS_KEY="$SEC_SOL" \
   P6_CLA_LEGACY_READ_ACCESS_KEY_ID="$KID_LEG_RO" P6_CLA_LEGACY_READ_SECRET_ACCESS_KEY="$SEC_LEG_RO"
@@ -1530,14 +1701,14 @@ rm -f "$R2_STORE/legacy/soleur-cla-evidence/$ns_delta_key"
 rm -f "$R2_STORE/requests.jsonl"
 seed_obj legacy "allowlist/renovate-bot/2026-q4.json" \
   '{"schema_version":"1.0","principal":"renovate[bot]","principal_safe":"renovate-bot","db_id":29139614,"quarter":"2026-q4","first_seen_at":"2026-12-16T01:00:00Z","first_pr":14200,"allowlist_source":"cla.yml#with.allowlist"}'
-SUT_ARGS=(copy --delta --cla-json "$CLA_DIR/cla.json")
+SUT_ARGS=(copy --delta --ledger-pin "$(cur_pin)" --prior-ledger-pin "$(cur_pin)" --exclusion-manifest "$EXCL_EMPTY")
 run_sut \
   P6_CLA_SOLEUR_ACCESS_KEY_ID="$KID_SOL" P6_CLA_SOLEUR_SECRET_ACCESS_KEY="$SEC_SOL" \
   P6_CLA_LEGACY_READ_ACCESS_KEY_ID="$KID_LEG_RO" P6_CLA_LEGACY_READ_SECRET_ACCESS_KEY="$SEC_LEG_RO"
 assert_eq 0 "$RRC" "CE21b: copy --delta succeeds under active WORM lock"
-assert_has "$OUT" "copied mode=delta count=9 copied_count=1 skipped_count=8" "CE21b: skips 8 locked keys and copies 1 delta key"
+assert_has "$OUT" "copied mode=delta count=9 excluded_count=0 copied_count=1 skipped_count=8" "CE21b: skips 8 locked keys and copies 1 delta key"
 assert_eq "1" "$(count_s3_puts)" "CE21b: issued exactly 1 PUT"
-DELTA_MANIFEST="$(grep -oE 'manifest=[0-9a-f]{64}' <<<"$OUT" | tail -n 1 | cut -d= -f2 || true)"
+DELTA_MANIFEST="$(grep -oE ' manifest=[0-9a-f]{64}' <<<"$OUT" | tail -n 1 | cut -d= -f2 || true)"
 
 # CE22: boundary-check (staged + --live) ignoring provenance.{jsonl,tsr} on soleur, detecting extra post-cutover key
 # First seed provenance files on Soleur — boundary-check must STILL report before-boundary!
@@ -1553,15 +1724,32 @@ assert_has "$OUT" "before-boundary side=soleur" "CE22a: reports before-boundary"
 SUT_ARGS=(boundary-check --side soleur --live --receipt-manifest "$DELTA_MANIFEST")
 run_sut \
   R2_CLA_EVIDENCE_ACCESS_KEY_ID="$KID_SOL" R2_CLA_EVIDENCE_SECRET="$SEC_SOL" \
-  R2_CLA_EVIDENCE_ENDPOINT="$SOLEUR_ENDPOINT" R2_CLA_EVIDENCE_BUCKET="soleur-cla-evidence"
+  R2_CLA_EVIDENCE_ENDPOINT="$SOLEUR_ENDPOINT" R2_CLA_EVIDENCE_BUCKET="soleur-cla-evidence" DOPPLER_PROJECT=soleur DOPPLER_CONFIG=prd_cla
 assert_eq 0 "$RRC" "CE22b: boundary-check --live exits 0 on Soleur"
-assert_has "$OUT" "before-boundary side=soleur endpoint_ok=true bucket_ok=true" "CE22b: emits endpoint_ok=true bucket_ok=true"
+assert_has "$OUT" "before-boundary side=soleur config=prd_cla endpoint_ok=true bucket_ok=true" "CE22b: emits the config label, endpoint_ok=true bucket_ok=true"
+
+# CE22b2 (#14361 R4): the second writer's config is labelled from the injected DOPPLER_PROJECT/DOPPLER_CONFIG
+SUT_ARGS=(boundary-check --side soleur --live --receipt-manifest "$DELTA_MANIFEST")
+run_sut \
+  R2_CLA_EVIDENCE_ACCESS_KEY_ID="$KID_SOL" R2_CLA_EVIDENCE_SECRET="$SEC_SOL" \
+  R2_CLA_EVIDENCE_ENDPOINT="$SOLEUR_ENDPOINT" R2_CLA_EVIDENCE_BUCKET="soleur-cla-evidence" DOPPLER_PROJECT=soleur-cla-evidence DOPPLER_CONFIG=prd
+assert_eq 0 "$RRC" "CE22b2: boundary-check --live passes under soleur-cla-evidence/prd"
+assert_has "$OUT" "before-boundary side=soleur config=soleur-cla-evidence-prd endpoint_ok=true bucket_ok=true" "CE22b2: labels soleur-cla-evidence-prd"
+for bad_label in "DOPPLER_PROJECT=soleur DOPPLER_CONFIG=prd" "DOPPLER_PROJECT=soleur-cla-evidence DOPPLER_CONFIG=prd_cla" "DOPPLER_PROJECT=soleur" "DOPPLER_CONFIG=prd_cla" "DOPPLER_PROJECT=soleur DOPPLER_CONFIG=prd_cla_staging"; do
+  # shellcheck disable=SC2086
+  run_sut \
+    R2_CLA_EVIDENCE_ACCESS_KEY_ID="$KID_SOL" R2_CLA_EVIDENCE_SECRET="$SEC_SOL" \
+    R2_CLA_EVIDENCE_ENDPOINT="$SOLEUR_ENDPOINT" R2_CLA_EVIDENCE_BUCKET="soleur-cla-evidence" $bad_label
+  assert_eq 2 "$RRC" "CE22b2: an unidentified config is refused ($bad_label)"
+  assert_has "$ERR" "reason=config-unidentified" "CE22b2: reports config-unidentified ($bad_label)"
+  assert_lack "$OUT" "boundary" "CE22b2: never reports a boundary for an unidentified config ($bad_label)"
+done
 
 # Live mode: wrong endpoint -> hard fail rc=2
 SUT_ARGS=(boundary-check --side soleur --live --receipt-manifest "$DELTA_MANIFEST")
 run_sut \
   R2_CLA_EVIDENCE_ACCESS_KEY_ID="$KID_SOL" R2_CLA_EVIDENCE_SECRET="$SEC_SOL" \
-  R2_CLA_EVIDENCE_ENDPOINT="$LEGACY_ENDPOINT" R2_CLA_EVIDENCE_BUCKET="soleur-cla-evidence"
+  R2_CLA_EVIDENCE_ENDPOINT="$LEGACY_ENDPOINT" R2_CLA_EVIDENCE_BUCKET="soleur-cla-evidence" DOPPLER_PROJECT=soleur DOPPLER_CONFIG=prd_cla
 assert_eq 2 "$RRC" "CE22c: boundary-check --live hard-fails on wrong endpoint"
 assert_has "$ERR" "reason=endpoint-mismatch" "CE22c: reports endpoint-mismatch"
 
@@ -1569,7 +1757,7 @@ assert_has "$ERR" "reason=endpoint-mismatch" "CE22c: reports endpoint-mismatch"
 SUT_ARGS=(boundary-check --side soleur --live --receipt-manifest "$DELTA_MANIFEST")
 run_sut \
   R2_CLA_EVIDENCE_ACCESS_KEY_ID="$KID_SOL" R2_CLA_EVIDENCE_SECRET="$SEC_SOL" \
-  R2_CLA_EVIDENCE_ENDPOINT="$SOLEUR_ENDPOINT" R2_CLA_EVIDENCE_BUCKET="wrong-bucket"
+  R2_CLA_EVIDENCE_ENDPOINT="$SOLEUR_ENDPOINT" R2_CLA_EVIDENCE_BUCKET="wrong-bucket" DOPPLER_PROJECT=soleur DOPPLER_CONFIG=prd_cla
 assert_eq 2 "$RRC" "CE22d: boundary-check --live hard-fails on wrong bucket"
 assert_has "$ERR" "reason=bucket-mismatch" "CE22d: reports bucket-mismatch"
 
@@ -1579,16 +1767,16 @@ seed_obj soleur "allowlist/postcutover-bot/2026-q4.json" \
 SUT_ARGS=(boundary-check --side soleur --live --receipt-manifest "$DELTA_MANIFEST")
 run_sut \
   R2_CLA_EVIDENCE_ACCESS_KEY_ID="$KID_SOL" R2_CLA_EVIDENCE_SECRET="$SEC_SOL" \
-  R2_CLA_EVIDENCE_ENDPOINT="$SOLEUR_ENDPOINT" R2_CLA_EVIDENCE_BUCKET="soleur-cla-evidence"
+  R2_CLA_EVIDENCE_ENDPOINT="$SOLEUR_ENDPOINT" R2_CLA_EVIDENCE_BUCKET="soleur-cla-evidence" DOPPLER_PROJECT=soleur DOPPLER_CONFIG=prd_cla
 assert_eq 1 "$RRC" "CE23a: boundary-check --live detects post-cutover key as after-boundary"
-assert_has "$OUT" "after-boundary side=soleur endpoint_ok=true bucket_ok=true" "CE23a: emits after-boundary with endpoint_ok=true"
+assert_has "$OUT" "after-boundary side=soleur config=prd_cla endpoint_ok=true bucket_ok=true" "CE23a: emits after-boundary with endpoint_ok=true"
 
-SUT_ARGS=(verify --frozen-subset --receipt-manifest "$DELTA_MANIFEST" --cla-json "$CLA_DIR/cla.json")
+SUT_ARGS=(verify --frozen-subset --receipt-manifest "$DELTA_MANIFEST" --ledger-pin "$(cur_pin)" --exclusion-manifest "$EXCL_EMPTY")
 run_sut \
   P6_CLA_SOLEUR_ACCESS_KEY_ID="$KID_SOL" P6_CLA_SOLEUR_SECRET_ACCESS_KEY="$SEC_SOL" \
   P6_CLA_LEGACY_READ_ACCESS_KEY_ID="$KID_LEG_RO" P6_CLA_LEGACY_READ_SECRET_ACCESS_KEY="$SEC_LEG_RO"
 assert_eq 0 "$RRC" "CE23b: verify --frozen-subset passes when Soleur has post-cutover keys"
-assert_has "$OUT" "verified mode=frozen-subset count=9 extra_count=1" "CE23b: reports extra_count=1"
+assert_has "$OUT" "verified mode=frozen-subset count=9 excluded_count=0 extra_count=1" "CE23b: reports extra_count=1"
 
 # CE24: delete-destination refuses unexpected Soleur-only key with 0 DELETEs, and refuses WORM-locked deletes (EC3)
 rm -f "$R2_STORE/requests.jsonl"
@@ -1633,7 +1821,7 @@ echo "--- CE26-CE28: L6-2 Step 3 provenance-seal (real openssl ts, pre-PUT out-d
 # ==================================================================================================
 
 seed_canonical_legacy
-SUT_ARGS=(copy --cla-json "$CLA_DIR/cla.json")
+SUT_ARGS=(copy --ledger-pin "$(cur_pin)" --exclusion-manifest "$EXCL_EMPTY")
 run_sut \
   P6_CLA_SOLEUR_ACCESS_KEY_ID="$KID_SOL" P6_CLA_SOLEUR_SECRET_ACCESS_KEY="$SEC_SOL" \
   P6_CLA_LEGACY_READ_ACCESS_KEY_ID="$KID_LEG_RO" P6_CLA_LEGACY_READ_SECRET_ACCESS_KEY="$SEC_LEG_RO"
@@ -1658,7 +1846,7 @@ SUT_ARGS=(provenance-seal
   --pre-migration-r2-key "timestamps/2026-12/manifest-12345-1.jsonl"
   --pre-migration-git-sha "deadbeef1234567"
   --out-dir "$PROV_OUT_BAD"
-  --cla-json "$CLA_DIR/cla.json")
+  --ledger-pin "$(cur_pin)" --exclusion-manifest "$EXCL_EMPTY")
 run_sut \
   P6_CLA_SOLEUR_ACCESS_KEY_ID="$KID_SOL" P6_CLA_SOLEUR_SECRET_ACCESS_KEY="$SEC_SOL" \
   P6_CLA_LEGACY_READ_ACCESS_KEY_ID="$KID_LEG_RO" P6_CLA_LEGACY_READ_SECRET_ACCESS_KEY="$SEC_LEG_RO" \
@@ -1684,13 +1872,13 @@ SUT_ARGS=(provenance-seal
   --pre-migration-r2-key "timestamps/2026-12/manifest-12345-1.jsonl"
   --pre-migration-git-sha "deadbeef1234567"
   --out-dir "$PROV_OUT"
-  --cla-json "$CLA_DIR/cla.json")
+  --ledger-pin "$(cur_pin)" --exclusion-manifest "$EXCL_EMPTY")
 run_sut \
   P6_CLA_SOLEUR_ACCESS_KEY_ID="$KID_SOL" P6_CLA_SOLEUR_SECRET_ACCESS_KEY="$SEC_SOL" \
   P6_CLA_LEGACY_READ_ACCESS_KEY_ID="$KID_LEG_RO" P6_CLA_LEGACY_READ_SECRET_ACCESS_KEY="$SEC_LEG_RO" \
   R2_CLA_MOVE_FREETSA_CA="$TSA_DIR/cacert.pem" R2_CLA_MOVE_FREETSA_TSA="$TSA_DIR/tsa.crt"
 assert_eq 0 "$RRC" "CE27a: provenance-seal succeeds with 503 retry and real openssl ts"
-assert_has "$OUT" "provenance-sealed count=8" "CE27a: sealed exact 8 frozen legacy objects (ignored post-cutover Soleur key)"
+assert_has "$OUT" "provenance-sealed count=8 excluded_count=0" "CE27a: sealed exact 8 frozen legacy objects (ignored post-cutover Soleur key)"
 assert_has "$OUT" "tsr_verified=ok" "CE27a: tsr_verified=ok"
 assert_zero_canary_leaks "$OUT$ERR" "CE27a-stdio"
 assert_eq "ok n>0" "$(argv_contract)" "CE27a: curl argv contract (S3 + FreeTSA POST)"
@@ -1753,7 +1941,7 @@ assert_has "$OUT" "UNEXPECTED-OPEN target=soleur-luks-web code=200" "CE30: names
 
 # CE31: probe-worm auto-selects first canonical key internally (rejects --key flag), passes on 409/403 ObjectLockedByBucketPolicy, fails on 412/200
 seed_canonical_legacy
-SUT_ARGS=(copy --cla-json "$CLA_DIR/cla.json")
+SUT_ARGS=(copy --ledger-pin "$(cur_pin)" --exclusion-manifest "$EXCL_EMPTY")
 run_sut \
   P6_CLA_SOLEUR_ACCESS_KEY_ID="$KID_SOL" P6_CLA_SOLEUR_SECRET_ACCESS_KEY="$SEC_SOL" \
   P6_CLA_LEGACY_READ_ACCESS_KEY_ID="$KID_LEG_RO" P6_CLA_LEGACY_READ_SECRET_ACCESS_KEY="$SEC_LEG_RO"
@@ -1840,23 +2028,28 @@ reset_doppler
 SUT_ARGS=(overwrite-doppler)
 run_sut P6_CLA_SOLEUR_ACCESS_KEY_ID="$KID_SOL" P6_CLA_SOLEUR_SECRET_ACCESS_KEY="$SEC_SOL"
 assert_eq 0 "$RRC" "CE33a: overwrite-doppler exits 0"
-assert_has "$OUT" "overwritten config=prd_cla source=soleur key_prefix=${KID_SOL:0:8} activity_at=" "CE33a: emits overwritten with activity_at"
+assert_has "$OUT" "overwritten config=soleur-cla-evidence-prd source=soleur key_prefix=${KID_SOL:0:8} activity_at=" "CE33a: emits overwritten for soleur-cla-evidence/prd with activity_at"
+assert_has "$OUT" "overwritten config=prd_cla source=soleur key_prefix=${KID_SOL:0:8} activity_at=" "CE33a: emits overwritten for soleur/prd_cla with activity_at"
 order_ok="$(python3 -c '
 import json, pathlib, sys
 st = json.loads(pathlib.Path(sys.argv[1]).read_text())
-sets = [c[2] for c in st["calls"] if len(c) >= 3 and c[0] == "secrets" and c[1] == "set"]
-want = ["R2_CLA_EVIDENCE_SECRET", "R2_CLA_EVIDENCE_ACCESS_KEY_ID", "R2_CLA_EVIDENCE_ENDPOINT"]
-ep = st["secrets"]["soleur/prd_cla/R2_CLA_EVIDENCE_ENDPOINT"]
-print("yes" if (sets == want and ep == sys.argv[2]) else f"no:{sets}:{ep}")
+def flag(c, f):
+    return c[c.index(f) + 1] if f in c and c.index(f) + 1 < len(c) else None
+sets = [(flag(c, "-p"), flag(c, "-c"), c[2]) for c in st["calls"] if len(c) >= 3 and c[0] == "secrets" and c[1] == "set"]
+keys = ["R2_CLA_EVIDENCE_SECRET", "R2_CLA_EVIDENCE_ACCESS_KEY_ID", "R2_CLA_EVIDENCE_ENDPOINT"]
+want = [("soleur-cla-evidence", "prd", k) for k in keys] + [("soleur", "prd_cla", k) for k in keys]
+eps = [st["secrets"][f"{pc}/R2_CLA_EVIDENCE_ENDPOINT"] for pc in ("soleur/prd_cla", "soleur-cla-evidence/prd")]
+print("yes" if (sets == want and eps == [sys.argv[2]] * 2) else f"no:{sets}:{eps}")
 ' "$DOP_STORE/state.json" "$SOLEUR_ENDPOINT")"
-assert_eq "yes" "$order_ok" "CE33a: 3-key secret-first order and Soleur endpoint verified"
+assert_eq "yes" "$order_ok" "CE33a: soleur-cla-evidence/prd first, then soleur/prd_cla, each 3-key secret-first, both on the Soleur endpoint"
 assert_zero_canary_leaks "$OUT$ERR" "CE33a"
 
 # CE33b: Idempotent retry -> activity=unchanged
 SUT_ARGS=(overwrite-doppler)
 run_sut P6_CLA_SOLEUR_ACCESS_KEY_ID="$KID_SOL" P6_CLA_SOLEUR_SECRET_ACCESS_KEY="$SEC_SOL"
 assert_eq 0 "$RRC" "CE33b: idempotent overwrite-doppler exits 0"
-assert_has "$OUT" "activity=unchanged" "CE33b: emits activity=unchanged"
+assert_has "$OUT" "overwritten config=soleur-cla-evidence-prd source=soleur key_prefix=${KID_SOL:0:8} activity=unchanged" "CE33b: soleur-cla-evidence/prd unchanged"
+assert_has "$OUT" "overwritten config=prd_cla source=soleur key_prefix=${KID_SOL:0:8} activity=unchanged" "CE33b: soleur/prd_cla unchanged"
 
 # CE33c-e (CQA-1): a FAILED activity lookup is never read as "no prior event"
 count_doppler_sets() {
@@ -1877,51 +2070,54 @@ d["activity_fail_remaining"] = 1
 p.write_text(json.dumps(d))
 ' "$DOP_STORE/state.json" "$1" "$2"
 }
-for af_mode in exit garbage; do
+for af_case in "exit 0 soleur-cla-evidence-prd" "garbage 0 soleur-cla-evidence-prd" "exit 1 prd_cla" "garbage 1 prd_cla"; do
+  read -r af_mode af_skip af_label <<<"$af_case"
   reset_doppler
-  set_activity_fail "$af_mode" 0
+  set_activity_fail "$af_mode" "$af_skip"
   SUT_ARGS=(overwrite-doppler)
   run_sut P6_CLA_SOLEUR_ACCESS_KEY_ID="$KID_SOL" P6_CLA_SOLEUR_SECRET_ACCESS_KEY="$SEC_SOL"
-  assert_eq 2 "$RRC" "CE33c: pre-write activity lookup failure ($af_mode) aborts"
-  assert_has "$ERR" "reason=activity-lookup-failed config=prd_cla" "CE33c: reports activity-lookup-failed ($af_mode)"
-  assert_eq "0" "$(count_doppler_sets)" "CE33c: zero Doppler writes when the pre-write lookup fails ($af_mode)"
-  assert_lack "$OUT" "overwritten" "CE33c: never prints overwritten ($af_mode)"
-  assert_lack "$ERR" "keys_written=" "CE33c: pre-write failure never claims keys were written ($af_mode)"
-  assert_zero_canary_leaks "$OUT$ERR" "CE33c-$af_mode"
+  assert_eq 2 "$RRC" "CE33c: pre-write activity lookup failure ($af_mode, $af_label) aborts"
+  assert_has "$ERR" "reason=activity-lookup-failed config=$af_label" "CE33c: reports activity-lookup-failed for the config whose preflight failed ($af_mode, $af_label)"
+  assert_eq "0" "$(count_doppler_sets)" "CE33c: zero Doppler writes to EITHER config when a preflight lookup fails ($af_mode, $af_label)"
+  assert_lack "$OUT" "overwritten" "CE33c: never prints overwritten ($af_mode, $af_label)"
+  assert_lack "$ERR" "keys_written=" "CE33c: pre-write failure never claims keys were written ($af_mode, $af_label)"
+  assert_zero_canary_leaks "$OUT$ERR" "CE33c-$af_mode-$af_label"
 done
 
 # Post-write lookup failure (pre-write succeeds) also fails closed instead of certifying a stale activity_at
+# Lookup order: preflight soleur-cla-evidence/prd, preflight soleur/prd_cla, then each config's post-write lookup.
 reset_doppler
-set_activity_fail exit 1
+set_activity_fail exit 2
 SUT_ARGS=(overwrite-doppler)
 run_sut P6_CLA_SOLEUR_ACCESS_KEY_ID="$KID_SOL" P6_CLA_SOLEUR_SECRET_ACCESS_KEY="$SEC_SOL"
 assert_eq 2 "$RRC" "CE33d: post-write activity lookup failure aborts"
-assert_has "$ERR" "error reason=activity-lookup-failed-after-write config=prd_cla keys_written=3 readback=ok" \
-  "CE33d: post-write lookup failure says all three keys WERE written and read back"
-assert_eq "3" "$(count_doppler_sets)" "CE33d: the three Doppler writes did happen before the lookup failed"
+assert_has "$ERR" "error reason=activity-lookup-failed-after-write config=soleur-cla-evidence-prd keys_written=3 readback=ok live_config=soleur-cla-evidence-prd" \
+  "CE33d: post-write lookup failure says all three keys WERE written, read back, and which config is live"
+assert_eq "3" "$(count_doppler_sets)" "CE33d: the three Doppler writes did happen before the lookup failed, and prd_cla was not touched"
 assert_lack "$OUT" "activity_at=" "CE33d: no activity_at certified when the post lookup fails"
 assert_lack "$ERR" "SOLEUR_OUTPUT_REFUSED" "CE33d: after-write tokens pass the closed-grammar allowlist"
 
-seed_prd_cla() {
+# Seeds the three keys of one allowlisted config: seed_cfg <project/config> <key-id> <secret> <endpoint>
+seed_cfg() {
   python3 -c '
 import json, pathlib, sys
 p = pathlib.Path(sys.argv[1])
 d = json.loads(p.read_text())
-for k, v in zip(["R2_CLA_EVIDENCE_ACCESS_KEY_ID", "R2_CLA_EVIDENCE_SECRET", "R2_CLA_EVIDENCE_ENDPOINT"], sys.argv[2:5]):
-    d["secrets"]["soleur/prd_cla/" + k] = v
+for k, v in zip(["R2_CLA_EVIDENCE_ACCESS_KEY_ID", "R2_CLA_EVIDENCE_SECRET", "R2_CLA_EVIDENCE_ENDPOINT"], sys.argv[3:6]):
+    d["secrets"][sys.argv[2] + "/" + k] = v
 p.write_text(json.dumps(d))
-' "$DOP_STORE/state.json" "$1" "$2" "$3"
+' "$DOP_STORE/state.json" "$1" "$2" "$3" "$4"
 }
 
 # CE33d-ep (TDF4-3): endpoint already on Soleur, so only 2 keys are written. Pins the keys_written arithmetic
 # (a constant 3, or a dropped w_ep accumulator, reds this row; CE33d alone only sees the all-changed point).
 reset_doppler
-seed_prd_cla "$KID_LEG_OLD" "$SEC_LEG_OLD" "$SOLEUR_ENDPOINT"
-set_activity_fail exit 1
+seed_cfg soleur-cla-evidence/prd "$KID_LEG_OLD" "$SEC_LEG_OLD" "$SOLEUR_ENDPOINT"
+set_activity_fail exit 2
 SUT_ARGS=(overwrite-doppler)
 run_sut P6_CLA_SOLEUR_ACCESS_KEY_ID="$KID_SOL" P6_CLA_SOLEUR_SECRET_ACCESS_KEY="$SEC_SOL"
 assert_eq 2 "$RRC" "CE33d-ep: post-write activity lookup failure aborts (endpoint unchanged)"
-assert_has "$ERR" "error reason=activity-lookup-failed-after-write config=prd_cla keys_written=2 readback=ok" \
+assert_has "$ERR" "error reason=activity-lookup-failed-after-write config=soleur-cla-evidence-prd keys_written=2 readback=ok live_config=soleur-cla-evidence-prd" \
   "CE33d-ep: reports keys_written=2 when the endpoint was already on Soleur"
 assert_eq "2" "$(count_doppler_sets)" "CE33d-ep: exactly the two changed keys were written"
 assert_lack "$ERR" "SOLEUR_OUTPUT_REFUSED" "CE33d-ep: keys_written=2 passes the closed-grammar allowlist"
@@ -1929,24 +2125,24 @@ assert_lack "$ERR" "SOLEUR_OUTPUT_REFUSED" "CE33d-ep: keys_written=2 passes the 
 # CE33d-only-ep (TDF5-1): keys already Soleur, only the endpoint is stale (the resume path after a partial
 # write). Exactly one key is written, so the post-write failure must report keys_written=1, not the pre-write reason.
 reset_doppler
-seed_prd_cla "$KID_SOL" "$SEC_SOL" "$LEGACY_ENDPOINT"
-set_activity_fail exit 1
+seed_cfg soleur-cla-evidence/prd "$KID_SOL" "$SEC_SOL" "$LEGACY_ENDPOINT"
+set_activity_fail exit 2
 SUT_ARGS=(overwrite-doppler)
 run_sut P6_CLA_SOLEUR_ACCESS_KEY_ID="$KID_SOL" P6_CLA_SOLEUR_SECRET_ACCESS_KEY="$SEC_SOL"
 assert_eq 2 "$RRC" "CE33d-only-ep: post-write activity lookup failure aborts (endpoint-only write)"
-assert_has "$ERR" "error reason=activity-lookup-failed-after-write config=prd_cla keys_written=1 readback=ok" \
+assert_has "$ERR" "error reason=activity-lookup-failed-after-write config=soleur-cla-evidence-prd keys_written=1 readback=ok live_config=soleur-cla-evidence-prd" \
   "CE33d-only-ep: reports keys_written=1 after an endpoint-only write"
 assert_eq "1" "$(count_doppler_sets)" "CE33d-only-ep: exactly the endpoint key was written"
 
 # CE33d-none (FR2-CQA-4 / FR2-PR2): all three keys already hold the staged values, so nothing is written. A
 # failed lookup after the readback must report the pre-write reason, never "after-write keys_written=0".
 reset_doppler
-seed_prd_cla "$KID_SOL" "$SEC_SOL" "$SOLEUR_ENDPOINT"
-set_activity_fail exit 1
+seed_cfg soleur-cla-evidence/prd "$KID_SOL" "$SEC_SOL" "$SOLEUR_ENDPOINT"
+set_activity_fail exit 2
 SUT_ARGS=(overwrite-doppler)
 run_sut P6_CLA_SOLEUR_ACCESS_KEY_ID="$KID_SOL" P6_CLA_SOLEUR_SECRET_ACCESS_KEY="$SEC_SOL"
 assert_eq 2 "$RRC" "CE33d-none: no-change post lookup failure aborts"
-assert_has "$ERR" "error reason=activity-lookup-failed config=prd_cla" "CE33d-none: reports the pre-write reason"
+assert_has "$ERR" "error reason=activity-lookup-failed config=soleur-cla-evidence-prd" "CE33d-none: reports the pre-write reason"
 assert_lack "$ERR" "after-write" "CE33d-none: never claims an after-write failure when nothing was written"
 assert_lack "$ERR" "keys_written=" "CE33d-none: never prints keys_written when nothing was written"
 assert_eq "0" "$(count_doppler_sets)" "CE33d-none: zero Doppler writes on the no-change path"
@@ -1965,8 +2161,27 @@ p.write_text(json.dumps(d))
 SUT_ARGS=(overwrite-doppler)
 run_sut P6_CLA_SOLEUR_ACCESS_KEY_ID="$KID_SOL" P6_CLA_SOLEUR_SECRET_ACCESS_KEY="$SEC_SOL"
 assert_eq 2 "$RRC" "CE34a: partial fail on ACCESS_KEY_ID exits 2"
-assert_has "$ERR" "written=R2_CLA_EVIDENCE_SECRET" "CE34a: emits written=R2_CLA_EVIDENCE_SECRET"
+assert_has "$ERR" "config=prd_cla written=R2_CLA_EVIDENCE_SECRET live_config=soleur-cla-evidence-prd" "CE34a: names the partial config, its written key, and the config already live"
+assert_has "$OUT" "overwritten config=soleur-cla-evidence-prd" "CE34a: the first config finished before the second failed"
 assert_zero_canary_leaks "$OUT$ERR" "CE34a"
+
+# CE34c: a failure inside the FIRST config leaves soleur/prd_cla untouched and claims no live config
+reset_doppler
+python3 -c '
+import json, pathlib, sys
+p = pathlib.Path(sys.argv[1])
+d = json.loads(p.read_text())
+d["fail_on"] = "prd:R2_CLA_EVIDENCE_ACCESS_KEY_ID"
+p.write_text(json.dumps(d))
+' "$DOP_STORE/state.json"
+SUT_ARGS=(overwrite-doppler)
+run_sut P6_CLA_SOLEUR_ACCESS_KEY_ID="$KID_SOL" P6_CLA_SOLEUR_SECRET_ACCESS_KEY="$SEC_SOL"
+assert_eq 2 "$RRC" "CE34c: partial fail inside soleur-cla-evidence/prd exits 2"
+assert_has "$ERR" "reason=write-key-id-failed config=soleur-cla-evidence-prd written=R2_CLA_EVIDENCE_SECRET" "CE34c: names the first config"
+assert_lack "$ERR" "live_config=" "CE34c: no config is claimed live"
+assert_lack "$OUT" "overwritten" "CE34c: never prints overwritten"
+prd_cla_kid="$(python3 -c 'import json, pathlib, sys; print(json.loads(pathlib.Path(sys.argv[1]).read_text())["secrets"]["soleur/prd_cla/R2_CLA_EVIDENCE_ACCESS_KEY_ID"])' "$DOP_STORE/state.json")"
+assert_eq "$KID_LEG_OLD" "$prd_cla_kid" "CE34c: soleur/prd_cla still holds the legacy pair"
 
 reset_doppler
 python3 -c '
@@ -1979,7 +2194,7 @@ p.write_text(json.dumps(d))
 SUT_ARGS=(overwrite-doppler)
 run_sut P6_CLA_SOLEUR_ACCESS_KEY_ID="$KID_SOL" P6_CLA_SOLEUR_SECRET_ACCESS_KEY="$SEC_SOL"
 assert_eq 2 "$RRC" "CE34b: partial fail on ENDPOINT exits 2"
-assert_has "$ERR" "written=R2_CLA_EVIDENCE_SECRET,R2_CLA_EVIDENCE_ACCESS_KEY_ID" "CE34b: emits 2-key written= sentinel"
+assert_has "$ERR" "written=R2_CLA_EVIDENCE_SECRET,R2_CLA_EVIDENCE_ACCESS_KEY_ID live_config=soleur-cla-evidence-prd" "CE34b: emits 2-key written= sentinel and the live config"
 
 # CE35: Cross-config prefix collision (prd_cla_staging must NOT satisfy prd_cla activity check!)
 reset_doppler
@@ -1995,6 +2210,20 @@ run_sut P6_CLA_SOLEUR_ACCESS_KEY_ID="$KID_SOL" P6_CLA_SOLEUR_SECRET_ACCESS_KEY="
 assert_eq 2 "$RRC" "CE35: rejects cross-config prefix collision (prd_cla_staging)"
 assert_has "$ERR" "reason=activity-missing" "CE35: reports reason=activity-missing"
 assert_zero_canary_leaks "$OUT$ERR" "CE35"
+
+# CE35b: cross-PROJECT collision: a soleur-project event must not satisfy the soleur-cla-evidence/prd check
+reset_doppler
+python3 -c '
+import json, pathlib, sys
+p = pathlib.Path(sys.argv[1])
+d = json.loads(p.read_text())
+d["emit_activity_project"] = "soleur"
+p.write_text(json.dumps(d))
+' "$DOP_STORE/state.json"
+SUT_ARGS=(overwrite-doppler)
+run_sut P6_CLA_SOLEUR_ACCESS_KEY_ID="$KID_SOL" P6_CLA_SOLEUR_SECRET_ACCESS_KEY="$SEC_SOL"
+assert_eq 2 "$RRC" "CE35b: rejects an event logged under another project"
+assert_has "$ERR" "reason=activity-missing config=soleur-cla-evidence-prd" "CE35b: reports activity-missing for soleur-cla-evidence/prd"
 
 # CE36: overwrite-doppler --source legacy reads ONLY P6_CLA_LEGACY_RESTORE_* (refuses P6_CLA_LEGACY_READ_*)
 reset_doppler
@@ -2017,9 +2246,254 @@ run_sut \
   P6_CLA_LEGACY_RESTORE_SECRET_ACCESS_KEY="$SEC_LEG_RESTORE"
 assert_eq 0 "$RRC" "CE36b: --source legacy succeeds with P6_CLA_LEGACY_RESTORE_*"
 assert_has "$OUT" "overwritten config=prd_cla source=legacy key_prefix=${KID_LEG_RESTORE:0:8}" "CE36b: writes restore prefix"
+assert_has "$OUT" "overwritten config=soleur-cla-evidence-prd source=legacy key_prefix=${KID_LEG_RESTORE:0:8}" "CE36b: restores the second writer's config too"
 assert_zero_canary_leaks "$OUT$ERR" "CE36b"
 restored_ep="$(python3 -c 'import json, pathlib, sys; print(json.loads(pathlib.Path(sys.argv[1]).read_text())["secrets"]["soleur/prd_cla/R2_CLA_EVIDENCE_ENDPOINT"])' "$DOP_STORE/state.json")"
 assert_eq "$LEGACY_ENDPOINT" "$restored_ep" "CE36b: restored R2_CLA_EVIDENCE_ENDPOINT to legacy host"
+
+# ==================================================================================================
+echo "--- CE38-CE44: #14361 per-organisation ledger, excluded class, pins, second-writer labels ---"
+# ==================================================================================================
+
+SA_PHRASE="I have read the CLA Document and I hereby sign the CLA"
+creds_ro=(P6_CLA_LEGACY_READ_ACCESS_KEY_ID="$KID_LEG_RO" P6_CLA_LEGACY_READ_SECRET_ACCESS_KEY="$SEC_LEG_RO")
+creds_rw=(P6_CLA_SOLEUR_ACCESS_KEY_ID="$KID_SOL" P6_CLA_SOLEUR_SECRET_ACCESS_KEY="$SEC_SOL"
+  P6_CLA_LEGACY_READ_ACCESS_KEY_ID="$KID_LEG_RO" P6_CLA_LEGACY_READ_SECRET_ACCESS_KEY="$SEC_LEG_RO")
+
+# CE38: each record's ledger is chosen by the owner of pr_of_record.repo, case-insensitively
+seed_canonical_legacy
+seed_sig_json legacy "$(mk_sig 6650001 "$SA_PHRASE" sa-signer 6660001 "Soleur-ai/soleur-benchmark")" >/dev/null
+SUT_ARGS=(classify-signers --staged)
+run_sut "${creds_ro[@]}"
+assert_eq 0 "$RRC" "CE38a: a Soleur-ai record (mixed case) classifies against the soleur-ai ledger"
+assert_has "$OUT" "signer_count=5 excluded_count=0 hard_abort_count=0" "CE38a: 4 jikig-ai signers plus 1 soleur-ai signer"
+assert_lack "$OUT$ERR" "6660001" "CE38a: zero soleur-ai actor id leak"
+
+# 38b: an actor enrolled only in the OTHER organisation's ledger hard-aborts
+seed_canonical_legacy
+seed_sig_json legacy "$(mk_sig 5550001 "$SA_PHRASE" "$CANARY_LOGIN" "$CANARY_ID" "soleur-ai/soleur-benchmark")" >/dev/null
+SUT_ARGS=(classify-signers --staged)
+run_sut "${creds_ro[@]}"
+assert_eq 1 "$RRC" "CE38b: an actor enrolled only in the jikig-ai ledger hard-aborts on a soleur-ai record"
+assert_has "$OUT" "hard_abort_count=1" "CE38b: hard_abort_count=1"
+assert_has "$OUT" "hard-abort reason=actor-not-enrolled index=" "CE38b: names actor-not-enrolled"
+assert_zero_canary_leaks "$OUT$ERR" "CE38b"
+
+# 38c/d: an owner outside the two organisations, or a repo string that is not owner/name, hard-aborts
+for bad_repo in "evil-org/soleur" "soleur-ai" "soleur-ai/" "/soleur" "soleur-ai/a/b" "jikig-ai evil/x"; do
+  seed_canonical_legacy
+  seed_sig_json legacy "$(mk_sig 6650001 "$SA_PHRASE" sa-signer 6660001 "$bad_repo")" >/dev/null
+  SUT_ARGS=(classify-signers --staged)
+  run_sut "${creds_ro[@]}"
+  assert_eq 1 "$RRC" "CE38c: pr_of_record.repo '$bad_repo' hard-aborts"
+  assert_has "$OUT" "hard-abort reason=unknown-ledger-owner index=" "CE38c: '$bad_repo' is unknown-ledger-owner"
+done
+
+# 38e: copy hard-aborts on the first hard-abort record, before any PUT
+seed_canonical_legacy
+seed_sig_json legacy "$(mk_sig 6650001 "$SA_PHRASE" sa-signer 6660001 "evil-org/soleur")" >/dev/null
+SUT_ARGS=(copy --ledger-pin "$(cur_pin)" --exclusion-manifest "$EXCL_EMPTY")
+run_sut "${creds_rw[@]}"
+assert_eq 1 "$RRC" "CE38e: copy hard-aborts on an unknown ledger owner"
+assert_has "$ERR" "reason=unknown-ledger-owner" "CE38e: copy names unknown-ledger-owner"
+assert_eq "0" "$(count_s3_puts)" "CE38e: 0 PUTs on a hard-abort"
+
+# CE39: the excluded class (CLO C4): enrolled actor, comment not in the ledger, no sign phrase
+seed_canonical_legacy
+EX_KEY="$(seed_sig_json legacy "$(mk_sig 6659999 "Thanks, LGTM" sa-signer 6660001 "Soleur-ai/soleur-benchmark")")"
+EX_MANIFEST="$(excl_manifest "$EX_KEY")"
+assert_ne "$EXCL_EMPTY" "$EX_MANIFEST" "CE39: setup - the one-record exclusion manifest differs from the empty one"
+SUT_ARGS=(classify-signers --staged)
+run_sut "${creds_ro[@]}"
+assert_eq 0 "$RRC" "CE39a: an excluded record alone does not fail classify-signers"
+assert_has "$OUT" "signer_count=4 excluded_count=1 hard_abort_count=0" "CE39a: counts the record as excluded"
+assert_has "$OUT" "exclusion_manifest=$EX_MANIFEST" "CE39a: prints the v1 exclusion manifest of the excluded set"
+assert_lack "$OUT$ERR" "${EX_KEY#signatures/}" "CE39a: the excluded record's key is never printed"
+
+# 39b: copy refuses a stale acknowledgement before any PUT
+SUT_ARGS=(copy --ledger-pin "$(cur_pin)" --exclusion-manifest "$EXCL_EMPTY")
+run_sut "${creds_rw[@]}"
+assert_eq 1 "$RRC" "CE39b: copy refuses an exclusion manifest that does not match"
+assert_has "$ERR" "reason=exclusion-manifest-differ" "CE39b: reports exclusion-manifest-differ"
+assert_eq "0" "$(count_s3_puts)" "CE39b: 0 PUTs on a manifest mismatch"
+
+# 39c: copy with the matching acknowledgement copies every other key and never the excluded one
+SUT_ARGS=(copy --ledger-pin "$(cur_pin)" --exclusion-manifest "$EX_MANIFEST")
+run_sut "${creds_rw[@]}"
+assert_eq 0 "$RRC" "CE39c: copy succeeds with the matching exclusion manifest"
+assert_has "$OUT" "copied mode=initial count=8 excluded_count=1 copied_count=8 skipped_count=0 probe_count=1" "CE39c: 8 copied, 1 excluded"
+assert_eq "8" "$(count_s3_puts)" "CE39c: exactly 8 PUTs"
+if [[ -e "$R2_STORE/soleur/soleur-cla-evidence/$EX_KEY" ]]; then
+  fail "CE39c: the excluded record must never reach the Soleur bucket"
+else
+  pass
+fi
+EX_RECEIPT="$(grep -oE ' manifest=[0-9a-f]{64}' <<<"$OUT" | tail -n 1 | cut -d= -f2 || true)"
+assert_ne "" "$EX_RECEIPT" "CE39c: captured the copied-set manifest"
+
+# 39d: strict-equal verify accepts legacy minus the exclusion set, and checks the manifest
+SUT_ARGS=(verify --receipt-manifest "$EX_RECEIPT" --ledger-pin "$(cur_pin)" --exclusion-manifest "$EX_MANIFEST")
+run_sut "${creds_rw[@]}"
+assert_eq 0 "$RRC" "CE39d: verify --strict-equal passes on legacy minus the exclusion set"
+assert_has "$OUT" "verified mode=strict-equal count=8 excluded_count=1 extra_count=0 probe_count=1 manifest=$EX_RECEIPT exclusion_manifest=$EX_MANIFEST signer_check=on" "CE39d: copy's manifest= equals verify's"
+SUT_ARGS=(verify --ledger-pin "$(cur_pin)" --exclusion-manifest "$EXCL_EMPTY")
+run_sut "${creds_rw[@]}"
+assert_eq 1 "$RRC" "CE39d: verify refuses a mismatched exclusion manifest"
+assert_has "$ERR" "reason=exclusion-manifest-differ" "CE39d: reports exclusion-manifest-differ"
+for v_mode in "" "--frozen-subset"; do
+  # 39e: an excluded key found on Soleur is refused in both modes
+  cp "$R2_STORE/legacy/soleur-cla-evidence/$EX_KEY" "$R2_STORE/soleur/soleur-cla-evidence/$EX_KEY"
+  # shellcheck disable=SC2206
+  SUT_ARGS=(verify $v_mode --ledger-pin "$(cur_pin)" --exclusion-manifest "$EX_MANIFEST")
+  run_sut "${creds_rw[@]}"
+  assert_eq 1 "$RRC" "CE39e: verify ${v_mode:-strict-equal} refuses an excluded key on Soleur"
+  assert_has "$ERR" "reason=excluded-key-present" "CE39e: ${v_mode:-strict-equal} reports excluded-key-present"
+  rm -f "$R2_STORE/soleur/soleur-cla-evidence/$EX_KEY"
+done
+
+# 39f: provenance carries a hash-only row for the excluded record (CLO R7)
+PROV_EX="$OUT_DIR/excluded"
+mkdir -p "$PROV_EX"
+SUT_ARGS=(provenance-seal
+  --pre-migration-manifest "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  --pre-migration-r2-key "timestamps/2026-12/manifest-12345-1.jsonl"
+  --pre-migration-git-sha "deadbeef1234567"
+  --out-dir "$PROV_EX"
+  --ledger-pin "$(cur_pin)" --exclusion-manifest "$EX_MANIFEST")
+run_sut "${creds_rw[@]}" R2_CLA_MOVE_FREETSA_CA="$TSA_DIR/cacert.pem" R2_CLA_MOVE_FREETSA_TSA="$TSA_DIR/tsa.crt"
+assert_eq 0 "$RRC" "CE39f: provenance-seal succeeds with an exclusion"
+assert_has "$OUT" "provenance-sealed count=8 excluded_count=1" "CE39f: seals 8 copied and 1 excluded"
+prov_shape="$(python3 -c '
+import json, pathlib, sys
+rows = [json.loads(l) for l in pathlib.Path(sys.argv[1]).read_text().splitlines()]
+cop = [r for r in rows if r.get("disposition") == "copied"]
+exc = [r for r in rows if r.get("disposition") == "excluded"]
+ok = (len(rows) == 9 and len(cop) == 8 and len(exc) == 1
+      and all(sorted(r) == ["disposition", "key_sha256", "sha256"] for r in exc)
+      and exc[0]["key_sha256"] == sys.argv[2] and exc[0]["sha256"] == sys.argv[3]
+      and [r["index"] for r in cop] == list(range(1, 9))
+      and rows[-1]["disposition"] == "excluded")
+print("ok" if ok else "bad:" + json.dumps(exc))
+' "$PROV_EX/provenance.jsonl" "$(printf '%s' "$EX_KEY" | /usr/bin/sha256sum | /usr/bin/awk '{print $1}')" "$(basename "$EX_KEY" .json)")"
+assert_eq "ok" "$prov_shape" "CE39f: excluded row is disposition+key_sha256+sha256 only, after 8 indexed copied rows"
+assert_zero_canary_leaks "$(cat "$PROV_EX/provenance.jsonl")" "CE39f-provenance"
+
+# CE40: CLO C2: an exact ledger match whose body lacks the phrase is a signer only with a phrase-bearing sibling
+seed_canonical_legacy
+seed_sig_json legacy "$(mk_sig 5550004 "edited: see above" preexisted-signer 8880004 "jikig-ai/soleur")" >/dev/null
+SUT_ARGS=(classify-signers --staged)
+run_sut "${creds_ro[@]}"
+assert_eq 0 "$RRC" "CE40a: exact match without the phrase but with a phrase-bearing sibling is a signer"
+assert_has "$OUT" "signer_count=5 excluded_count=0 hard_abort_count=0" "CE40a: counted as a signer"
+seed_canonical_legacy
+seed_sig_json legacy "$(mk_sig 5550002 "edited: see above" degraded-signer 8880002 "jikig-ai/soleur")" >/dev/null
+SUT_ARGS=(classify-signers --staged)
+run_sut "${creds_ro[@]}"
+assert_eq 1 "$RRC" "CE40b: exact match without the phrase and no phrase-bearing sibling hard-aborts"
+assert_has "$OUT" "hard-abort reason=signer-hard-abort index=" "CE40b: names signer-hard-abort"
+# 40c: C3, an enrolled actor's re-sign comment (not in the ledger, phrase present) is a signer
+seed_canonical_legacy
+seed_sig_json legacy "$(mk_sig 6651234 "$SA_PHRASE" sa-signer 6660001 "soleur-ai/soleur-benchmark")" >/dev/null
+SUT_ARGS=(classify-signers --staged)
+run_sut "${creds_ro[@]}"
+assert_eq 0 "$RRC" "CE40c: a re-sign comment of an enrolled actor is a signer"
+assert_has "$OUT" "signer_count=5 excluded_count=0 hard_abort_count=0" "CE40c: counted as a signer"
+# 40d: C1, an exact match with a null body (live-degraded) on the soleur-ai ledger is a signer
+seed_canonical_legacy
+seed_sig_json legacy "$(mk_sig 6650001 __null__ sa-signer 6660001 "soleur-ai/soleur-benchmark")" >/dev/null
+SUT_ARGS=(classify-signers --staged)
+run_sut "${creds_ro[@]}"
+assert_eq 0 "$RRC" "CE40d: an exact soleur-ai match with a null body is a signer"
+assert_has "$OUT" "signer_count=5 excluded_count=0 hard_abort_count=0" "CE40d: counted as a signer"
+
+# CE41: the classifier fails closed. No data path can make the validated jq fail, so the fallback that turned a
+# jq error into a verdict is pinned absent and the closed verdict mapping is pinned present.
+if grep -qE 'echo "non-signer"|non-signer' "$SUT"; then
+  fail "CE41: the non-signer fallback verdict must be gone"
+else
+  pass
+fi
+assert_has "$(cat "$SUT")" "reason=classifier-error" "CE41: classifier errors die with reason=classifier-error"
+
+# CE42: copy requires both acknowledgements, and refuses a pin that is off the branch before any PUT
+seed_canonical_legacy
+for c_args in "--exclusion-manifest $EXCL_EMPTY" "--ledger-pin $(cur_pin)" "--ledger-pin $(cur_pin) --exclusion-manifest $EXCL_EMPTY --prior-ledger-pin $(cur_pin)" "--ledger-pin $(cur_pin) --exclusion-manifest nothex"; do
+  # shellcheck disable=SC2206
+  SUT_ARGS=(copy $c_args)
+  run_sut "${creds_rw[@]}"
+  assert_eq 2 "$RRC" "CE42a: copy usage error ($c_args)"
+  assert_eq "0" "$(count_s3_puts)" "CE42a: 0 PUTs on a usage error ($c_args)"
+done
+SUT_ARGS=(copy --ledger-pin "jikig-ai@0123456789abcdef0123456789abcdef01234567,soleur-ai@$(ledger_tip "$LEDGER_S")" --exclusion-manifest "$EXCL_EMPTY")
+run_sut "${creds_rw[@]}"
+assert_eq 1 "$RRC" "CE42b: copy refuses a pin that is not on the branch"
+assert_has "$ERR" "reason=ledger-pin-not-on-branch" "CE42b: reports ledger-pin-not-on-branch"
+assert_eq "0" "$(count_s3_puts)" "CE42b: 0 PUTs on an off-branch pin"
+
+# CE43: copy --delta pin monotonicity, classification regression and exclusion flips (CTO R2)
+seed_canonical_legacy
+EXD_KEY="$(seed_sig_json legacy "$(mk_sig 6659999 __null__ sa-signer 6660001 "Soleur-ai/soleur-benchmark")")"
+EXD_MANIFEST="$(excl_manifest "$EXD_KEY")"
+P1="$(cur_pin)"
+SUT_ARGS=(copy --ledger-pin "$P1" --exclusion-manifest "$EXD_MANIFEST")
+run_sut "${creds_rw[@]}"
+assert_eq 0 "$RRC" "CE43-setup: initial copy at P1 with one excluded (null-body) record"
+assert_has "$OUT" "ledger_pin=$P1" "CE43-setup: copy echoes the pin it classified at"
+
+# 43a: the jikig-ai ledger drops a signer whose record is already on Soleur -> classification-regressed
+/usr/bin/jq 'del(.signedContributors[1])' "$CLA_DIR/cla.json" > "$CLA_DIR/cla-minus-degraded.json"
+publish_ledger "$LEDGER_J" "$CLA_DIR/cla-minus-degraded.json" >/dev/null || fail "CE43a: setup - could not publish the reduced ledger"
+rm -f "$R2_STORE/requests.jsonl"
+SUT_ARGS=(copy --delta --ledger-pin "$(cur_pin)" --prior-ledger-pin "$P1" --exclusion-manifest "$EXD_MANIFEST")
+run_sut "${creds_rw[@]}"
+assert_eq 1 "$RRC" "CE43a: delta refuses a record on Soleur that is no longer a signer"
+assert_has "$ERR" "reason=classification-regressed" "CE43a: reports classification-regressed"
+assert_eq "0" "$(count_s3_puts)" "CE43a: 0 PUTs on a classification regression"
+write_cla_json
+
+# 43b: a newer pin with the same content is a no-op delta
+rm -f "$R2_STORE/requests.jsonl"
+SUT_ARGS=(copy --delta --ledger-pin "$(cur_pin)" --prior-ledger-pin "$P1" --exclusion-manifest "$EXD_MANIFEST")
+run_sut "${creds_rw[@]}"
+assert_eq 0 "$RRC" "CE43b: delta at a newer, content-equal pin succeeds"
+assert_has "$OUT" "copied mode=delta count=8 excluded_count=1 copied_count=0 skipped_count=8" "CE43b: skips all 8, copies nothing"
+assert_eq "0" "$(count_s3_puts)" "CE43b: 0 PUTs"
+
+# 43c: the soleur-ai ledger enrols the excluded comment -> excluded at P1, signer now -> exclusion-flipped
+/usr/bin/jq '.signedContributors += [{"name":"sa-signer","id":6660001,"comment_id":6659999,"created_at":"2026-12-12T00:00:00Z","repoId":1199900001,"pullRequestNo":12}]' \
+  "$CLA_DIR/sa-cla.json" > "$CLA_DIR/sa-cla-plus.json"
+publish_ledger "$LEDGER_S" "$CLA_DIR/sa-cla-plus.json" >/dev/null || fail "CE43c: setup - could not publish the extended soleur-ai ledger"
+P2="$(cur_pin)"
+rm -f "$R2_STORE/requests.jsonl"
+SUT_ARGS=(copy --delta --ledger-pin "$P2" --prior-ledger-pin "$P1" --exclusion-manifest "$EXCL_EMPTY")
+run_sut "${creds_rw[@]}"
+assert_eq 1 "$RRC" "CE43c: delta refuses an excluded record that became a signer"
+assert_has "$ERR" "reason=exclusion-flipped" "CE43c: reports exclusion-flipped"
+assert_eq "0" "$(count_s3_puts)" "CE43c: 0 PUTs on an exclusion flip"
+
+# 43d: a prior pin that is not an ancestor of the new pin -> ledger-pin-regressed
+SUT_ARGS=(copy --delta --ledger-pin "$P1" --prior-ledger-pin "$P2" --exclusion-manifest "$EXD_MANIFEST")
+run_sut "${creds_rw[@]}"
+assert_eq 1 "$RRC" "CE43d: delta refuses a new pin older than the prior pin"
+assert_has "$ERR" "reason=ledger-pin-regressed" "CE43d: reports ledger-pin-regressed"
+assert_eq "0" "$(count_s3_puts)" "CE43d: 0 PUTs on a regressed pin"
+SUT_ARGS=(copy --delta --ledger-pin "$P1" --exclusion-manifest "$EXD_MANIFEST")
+run_sut "${creds_rw[@]}"
+assert_eq 2 "$RRC" "CE43d: --delta without --prior-ledger-pin is a usage error"
+publish_ledger "$LEDGER_S" "$CLA_DIR/sa-cla.json" >/dev/null || fail "CE43: teardown - could not restore the soleur-ai ledger"
+
+# CE44: live probe-scope names the config it ran under, and refuses an unidentified one
+reset_r2
+SUT_ARGS=(probe-scope)
+run_sut R2_CLA_EVIDENCE_ACCESS_KEY_ID="$KID_SOL" R2_CLA_EVIDENCE_SECRET="$SEC_SOL" DOPPLER_PROJECT=soleur-cla-evidence DOPPLER_CONFIG=prd
+assert_eq 0 "$RRC" "CE44a: live probe-scope passes under soleur-cla-evidence/prd"
+assert_has "$OUT" "scope-ok key_prefix=${KID_SOL:0:8} config=soleur-cla-evidence-prd" "CE44a: labels soleur-cla-evidence-prd"
+run_sut R2_CLA_EVIDENCE_ACCESS_KEY_ID="$KID_SOL" R2_CLA_EVIDENCE_SECRET="$SEC_SOL" DOPPLER_PROJECT=soleur DOPPLER_CONFIG=prd_cla
+assert_eq 0 "$RRC" "CE44b: live probe-scope passes under soleur/prd_cla"
+assert_has "$OUT" "scope-ok key_prefix=${KID_SOL:0:8} config=prd_cla" "CE44b: labels prd_cla"
+run_sut R2_CLA_EVIDENCE_ACCESS_KEY_ID="$KID_SOL" R2_CLA_EVIDENCE_SECRET="$SEC_SOL"
+assert_eq 2 "$RRC" "CE44c: live probe-scope with no injected config is refused"
+assert_has "$ERR" "reason=config-unidentified" "CE44c: reports config-unidentified"
 
 # ==================================================================================================
 echo "--- CE37: Runbook ## P6: subcommand parity (scoped to # --- Dispatch case block) ---"
@@ -2082,9 +2556,10 @@ else
 fi
 
 # --- Anti-vacuity floor (AP-023: column-0 if, printf >&2, exit 1) --------------------------------
+# CLA_FLOOR is the measured count, raised in the same edit that added CE38-CE44 (#14361).
 # shellcheck disable=SC2031
 cla_ran=$((PASS + FAIL))
-CLA_FLOOR=641
+CLA_FLOOR=933
 if ((cla_ran < CLA_FLOOR)); then
   printf 'FLOOR TRIPPED: only %s assertions ran, expected at least %s; this is NOT a pass\n' "$cla_ran" "$CLA_FLOOR" >&2
   exit 1
