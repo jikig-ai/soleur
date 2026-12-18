@@ -30,7 +30,7 @@ requires_cpo_signoff: true
 ### Key Improvements
 
 1. **Binding completed outside the resolver (G1).** The detect and install routes could fill in `github_installation_id` on a workspace that already had a `repo_url`, and that completed a binding with no write check. Both routes now write only when the resolver returns `owned` for the same id. P1 is widened to "every write that leaves both columns non-null".
-2. **Installation reachability decided by direct check (G3).** The resolver now checks whether the installation it found is reachable on its own terms: workspace membership, a personal account, or org membership. It no longer relies on a set that the login lookup builds while silently dropping GitHub faults. That removes false refusals during GitHub faults and the response difference that depended on which repository was asked about.
+2. **Installation reachability decided by direct check (G3).** The resolver now checks whether the installation it found is reachable on its own terms: workspace membership, a personal account, or org membership. It no longer relies on a set that the login lookup builds while silently dropping GitHub faults. That removes most false refusals during GitHub faults (a fault in the org-membership probe is still refused; see Reachable set and resolver, Resolver steps (G3), step 3) and the response difference that depended on which repository was asked about.
 3. **Fail-closed paths now hold end to end:**
    - `githubFetch` honours a caller signal, so the 20-second deadline actually applies.
    - `writeRepoColsToWorkspace` takes a match condition, so the conditional writes can be expressed.
@@ -916,7 +916,7 @@ Validate with `apps/web-platform/test/c4-code-syntax.test.ts`, `apps/web-platfor
   - **After a reload,** the settings card shows the generic error again until the next Reconnect reproduces the refusal (G2b).
   - **A user who renamed their GitHub login** after their last sign-in can be refused falsely until they sign in again. #14333 tracks the fix (F13, G9).
   - **An org member choosing from the repository list** cannot see which repositories they can write to (F9).
-  - **Identity is the GitHub login, not the numeric account id.** If a login freed by a rename is later claimed by another account, a check could run against that account. Exploiting it needs someone else to take the old name. #14333 tracks numeric-id binding.
+  - **Identity is the GitHub login, not the numeric account id.** If a login freed by a rename is later claimed by another account, a check could run against that account. Reaching it needs someone else to take the old name. #14333 tracks numeric-id binding.
   - **Start Fresh is stricter (U1):** the pre-create check refuses some callers the earlier flow let through. The operator accepted this; see Risks.
   - **Response timing** still differs between refusal paths. #14373 tracks this (G8).
 

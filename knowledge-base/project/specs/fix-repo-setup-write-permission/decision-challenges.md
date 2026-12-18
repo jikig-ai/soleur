@@ -1,7 +1,7 @@
 # Decision challenges: fix-repo-setup-write-permission
 
 Authorization hardening on the repo-setup path. D1-D3 were ruled by the CTO agent before planning and are
-implemented as given. F1-F14 are the design forks planning surfaced; the CTO agent ruled them during planning (F10-F14 after the CPO, CLO and advisor reviews). R1-R16 are the forks plan review surfaced, ruled by the CTO agent after the eight-reviewer panel. G1-G10 are the forks deepen-plan surfaced (security, user-impact, observability, test-design and verification passes).
+implemented as given. F1-F14 are the design forks planning surfaced; the CTO agent ruled them during planning (F10-F14 after the CPO, CLO and advisor reviews). R1-R16 are the forks plan review surfaced, ruled by the CTO agent after the eight-reviewer panel. G1-G10 are the forks deepen-plan surfaced (security, user-impact, observability, test-design and verification passes). S1 was ruled by the CTO agent at ship.
 
 ## Decision Classes
 
@@ -69,6 +69,6 @@ implemented as given. F1-F14 are the design forks planning surfaced; the CTO age
 | G8 response timing | technical | Ruled by CTO agent, 2026-12-17: P3 covers body and status; the latency difference is an accepted residual recorded in ADR-044; the 404 retry uses the existing 1 s then 2 s backoff - the reachable repository names are already listed to the caller |
 | G9 renamed login on the personal create check | technical | Ruled by CTO agent, 2026-12-17: stays with #14333 - consistent with F13; a partial fix would not close the limitation |
 | G10 runtime and plumbing | technical | Ruled by CTO agent, 2026-12-17: the re-check runs on bun (existing script precedent); githubFetch accepts a caller signal combined with its timeout; writeRepoColsToWorkspace accepts a match condition with a quiet 0-row result - required for the deadline and the conditional writes to exist |
-| S1 ship incident-report gate signal on this PR | technical | Ruled by CTO agent, 2026-12-18: no post-incident report is owed; reword the one plan sentence that described upstream GitHub faults as outages - the change is pre-emptive hardening with no detected event, and the only outage-vocabulary match described an upstream fault the change handles. If the post-deploy re-check finds an existing binding was misused, the incident determination and any report follow the private advisory route in the post-deploy review issue. |
+| S1 ship incident-report gate signal on this PR | technical | Ruled by CTO agent, 2026-12-18: no post-incident report is owed; reword the one plan sentence that described upstream GitHub faults as outages - the change is pre-emptive hardening with no detected event, and the only outage-vocabulary match described upstream GitHub faults, not a Soleur event |
 | T6 identity-required reconnect lands on repository selection first | taste | Not applied: a resolve=github query parameter on the redirect would land the user on the GitHub sign-in state directly |
 | T7 repository list marks repositories without write access | taste | Not applied: user-impact review suggested a follow-up to mark them in the selection list |
