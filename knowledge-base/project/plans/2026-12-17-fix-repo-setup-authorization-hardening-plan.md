@@ -30,7 +30,7 @@ requires_cpo_signoff: true
 ### Key Improvements
 
 1. **Binding completed outside the resolver (G1).** The detect and install routes could fill in `github_installation_id` on a workspace that already had a `repo_url`, and that completed a binding with no write check. Both routes now write only when the resolver returns `owned` for the same id. P1 is widened to "every write that leaves both columns non-null".
-2. **Installation reachability decided by direct check (G3).** The resolver now checks whether the installation it found is reachable on its own terms: workspace membership, a personal account, or org membership. It no longer relies on a set that the login lookup builds while silently dropping GitHub faults. That removes false refusals during GitHub outages and the response difference that depended on which repository was asked about.
+2. **Installation reachability decided by direct check (G3).** The resolver now checks whether the installation it found is reachable on its own terms: workspace membership, a personal account, or org membership. It no longer relies on a set that the login lookup builds while silently dropping GitHub faults. That removes false refusals during GitHub faults and the response difference that depended on which repository was asked about.
 3. **Fail-closed paths now hold end to end:**
    - `githubFetch` honours a caller signal, so the 20-second deadline actually applies.
    - `writeRepoColsToWorkspace` takes a match condition, so the conditional writes can be expressed.
