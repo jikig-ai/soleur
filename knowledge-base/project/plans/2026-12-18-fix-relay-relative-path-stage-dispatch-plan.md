@@ -330,23 +330,23 @@ The probe counts `3` (class, impact, rollback reads), while AC1 counts `"$SCRIPT
 
 ## Acceptance Criteria
 
-- [ ] AC1: Inside `dispatch_stage()`, `"${BASH_SOURCE[0]}"` appears zero times:
+- [x] AC1: Inside `dispatch_stage()`, `"${BASH_SOURCE[0]}"` appears zero times:
   `awk '/^dispatch_stage\(\) \{/,/^}/' apps/web-platform/infra/scripts/relay-inngest-flip-read-token.sh | grep -c BASH_SOURCE`
   prints `0`; the same range contains `"$SCRIPT_PATH"` exactly 4 times.
-- [ ] AC2: `grep -c BASH_SOURCE apps/web-platform/infra/scripts/relay-inngest-flip-read-token.sh`
+- [x] AC2: `grep -c BASH_SOURCE apps/web-platform/infra/scripts/relay-inngest-flip-read-token.sh`
   prints `6` (exactly the six pre-`cd` sites in the census table; was `10`), and the merge-base diff
   `git diff origin/main...HEAD -- apps/web-platform/infra/scripts/relay-inngest-flip-read-token.sh`
   shows exactly four changed lines, all inside `dispatch_stage()`, with no hunk in `tierb_state()`.
   (Merge-base, not the moving tip: sibling PR #14358 edits this file and may merge first.)
-- [ ] AC3: Against the UNFIXED script, the new suite reports `FAIL w.19` (RED observed and noted in
+- [x] AC3: Against the UNFIXED script, the new suite reports `FAIL w.19` (RED observed and noted in
   the PR body before the fix commit).
-- [ ] AC4: With the fix, `bash apps/web-platform/infra/scripts/relay-inngest-flip-read-token.test.sh`
+- [x] AC4: With the fix, `bash apps/web-platform/infra/scripts/relay-inngest-flip-read-token.test.sh`
   ends with `relay-inngest-flip-read-token: 105 passed, 0 failed` and exit 0.
-- [ ] AC5: `MIN_CASES=105` sits directly above the vacuity `if` as today (only the numbers changed);
+- [x] AC5: `MIN_CASES=105` sits directly above the vacuity `if` as today (only the numbers changed);
   `bash scripts/guard-vacuity-floor.test.sh` passes.
-- [ ] AC6: No step in this PR invokes the relay outside the fixture suite (no live Doppler, gh, or
+- [x] AC6: No step in this PR invokes the relay outside the fixture suite (no live Doppler, gh, or
   Terraform call; no `--apply` anywhere but existing stubbed rows).
-- [ ] AC7: `shellcheck` on both edited files reports no finding that is absent from the same run on
+- [x] AC7: `shellcheck` on both edited files reports no finding that is absent from the same run on
   the merge-base copies.
 - [ ] AC8: The PR's changed-file set is the two edited files plus this feature's pipeline artifacts
   (this plan, `knowledge-base/project/specs/feat-one-shot-14383-relay-relative-stage/{tasks.md,decision-challenges.md,session-state.md}`,
