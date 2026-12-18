@@ -728,43 +728,47 @@ There is no N resolver. Terraform resolves the interpolation, and the literal as
 
 - [x] On non-comment lines, `git grep -nE '^[^#]*:9000/hooks' -- apps/web-platform/infra/ci-deploy.sh apps/web-platform/infra/cat-deploy-state.sh` prints nothing.
 - [x] `fan_out_to_peers` and `_peer_fetch` each carry `--proto '=https' --proto-redir '=https' --tlsv1.3 --cacert "$ca_file"` and `https://${...}:9443/hooks/deploy-{peer,status}`. Guard 1 rows are green in test-06 and `cat-deploy-state.test.sh`.
-- [ ] CA precheck behaves as specified:
+- [x] CA precheck behaves as specified:
   - An absent, symlinked, directory or mode-000 CA makes fan-out return 1 before the secret read and log `FANOUT: webhook TLS CA unavailable`.
   - A self-only list returns 0 before any check (C12).
   - With the CA absent, every peer slot is `ca_missing`, there are zero curl calls, and `python3` is never invoked.
-- [ ] `tls_error` for rc 35/51/58/59/60/66/77/83/90/91 with code 000, and `unreachable` for other 000s. Both scripts' rc lists are literally identical (parity row). Error slots carry `curl_rc`, and 200 with rc 63 gives `not_json` (Guard 2).
-- [ ] Fan-out classifier: 202 with rc 28 counts as accepted, 502 with rc 56 gives `class=http`, and the accepted line ends `via=https:9443` (C14, C7).
+- [x] `tls_error` for rc 35/51/58/59/60/66/77/83/90/91 with code 000, and `unreachable` for other 000s. Both scripts' rc lists are literally identical (parity row). Error slots carry `curl_rc`, and 200 with rc 63 gives `not_json` (Guard 2).
+- [x] Fan-out classifier: 202 with rc 28 counts as accepted, 502 with rc 56 gives `class=http`, and the accepted line ends `via=https:9443` (C14, C7).
 - [x] `write_state` and its comment are unchanged (`git diff origin/main...HEAD -- apps/web-platform/infra/ci-deploy.sh` touches no line inside `write_state`), and test-02's `assert_self_filter_parity` plus the new `.reason == "ok"` row are green.
-- [ ] `web-platform-release.yml` behaves as specified:
+- [x] `web-platform-release.yml` behaves as specified:
   - The terminal arm patterns are exactly `{unsigned, ca_missing}`.
   - The budget arm prints `web-1 deploy reason at budget`.
   - The deploy job carries `::warning::peer fan-out degraded on web-1`.
   - `web-platform-release-peer-gate.test.sh` is green with `rows_run -eq 11`.
   - `actionlint` is clean.
-- [ ] The `webhook_tls_probe_silent_sql` heredoc body equals Edit 4's block after whitespace normalization. Compare `awk '/webhook_tls_probe_silent_sql = <<-SQL/{f=1;next} f&&/^ *SQL$/{exit} f' apps/web-platform/infra/betterstack-logs-alerts.tf | tr -s '[:space:]' ' '` with the plan block passed through the same `tr`.
-- [ ] Alert-suite gates are green:
+  - **Amended 2026-12-18 (ship advisor):** the self-test now pins `rows_run -eq 23` (rows added in review fix round 1), and `actionlint` reports no finding beyond the four `SC2034 SIG appears unused` warnings `origin/main` already has. Verified by CI `deploy-script-tests` (1/4..4/4, which glob every `apps/web-platform/infra/*.test.sh`) green on 52e73d74dc.
+- [x] The `webhook_tls_probe_silent_sql` heredoc body equals Edit 4's block after whitespace normalization. Compare `awk '/webhook_tls_probe_silent_sql = <<-SQL/{f=1;next} f&&/^ *SQL$/{exit} f' apps/web-platform/infra/betterstack-logs-alerts.tf | tr -s '[:space:]' ' '` with the plan block passed through the same `tr`.
+  - **Amended 2026-12-18 (CTO D5):** the live block adds `AND JSONExtractString(raw, 'host_name') IN (${local.webhook_tls_roster_in})` to Edit 4's text (roster scope, which also excludes empty names); the rest matches Edit 4 after whitespace normalization.
+- [x] Alert-suite gates are green:
   - `webhook-tls.test.sh` is green at the new measured `FLOOR` (>= 176), including the postcondition row.
   - `betterstack-alert-structure.test.sh` is green.
   - The alert count is unchanged.
-- [ ] `webhook_tls_peer_absent`'s SQL is unchanged: the diff of its block shows only the `incident_cause` sentence and one comment line.
+- [x] `webhook_tls_peer_absent`'s SQL is unchanged: the diff of its block shows only the `incident_cause` sentence and one comment line.
 - [ ] `tls_self_signed_cert.webhook_tls` carries the Edit 6 postcondition. `terraform validate` is clean, and the PR's CI plan evaluates the postcondition clean with no resource change for the cert.
-- [ ] `BASELINE_DECLARED_PROBES` is 122, and `bun test plugins/soleur/test/preflight-discoverability-test.test.ts plugins/soleur/test/workflow-file-size.test.ts` is green.
-- [ ] Every suite is green locally, and CI's required checks are green on the pushed head:
+- [x] `BASELINE_DECLARED_PROBES` is 122, and `bun test plugins/soleur/test/preflight-discoverability-test.test.ts plugins/soleur/test/workflow-file-size.test.ts` is green.
+- [x] Every suite is green locally, and CI's required checks are green on the pushed head:
   - `cat-deploy-state.test.sh` (`MIN_ASSERTIONS` >= 167);
   - `ci-deploy.test.sh`, all `ci-deploy-test-0*` parts;
   - `web-platform-release-peer-gate.test.sh`;
   - `webhook-tls.test.sh`;
   - `betterstack-alert-structure.test.sh`;
   - `web-hosts-generic.test.sh` (`IP_CEIL` and `KEY_CEIL` unchanged).
-- [ ] Lint and gate checks are clean:
+  - Verified by CI `deploy-script-tests` (1/4..4/4, which glob every `apps/web-platform/infra/*.test.sh`) green on 52e73d74dc; `FLOOR=193`, `MIN_ASSERTIONS=207`. The local affected battery is the blocking infra gate (#6480) and is recorded in the PR Test plan.
+- [x] Lint and gate checks are clean:
   - `shellcheck` on `ci-deploy.sh`, `cat-deploy-state.sh` and `scripts/cutover-inngest.sh`;
   - `python3 scripts/lint-shell-trace-credential-refusal.py --changed --base origin/main`;
   - `python3 scripts/lint-encryption-posture.py --repo-sweep` (PASS);
   - `bash plugins/soleur/test/c4-count-parity.test.sh`.
-- [ ] The three `ci-deploy.sh` `FAILED:` fan-out messages and the two `cutover-inngest.sh` `::error::` messages name TLS/CA and point at `FANOUT: peer` lines. Each `cutover-inngest.sh` message keeps "Do NOT SSH the host."
+  - **Amended 2026-12-18:** `shellcheck` on the three scripts reports exactly the findings it reports on their `origin/main` copies (no new finding); the other three are clean.
+- [x] The three `ci-deploy.sh` `FAILED:` fan-out messages and the two `cutover-inngest.sh` `::error::` messages name TLS/CA and point at `FANOUT: peer` lines. Each `cutover-inngest.sh` message keeps "Do NOT SSH the host."
 - [x] ADR-346 has the appended `## Peer Fan-out Client Cutover (#14081 PR 2a)` section. Every hit of `grep -nE 'toInt64\(1\)|remains on .:9000' knowledge-base/engineering/architecture/decisions/ADR-346-*.md` carries the superseded suffix, and the ADR status is unchanged.
 - [x] Files that stay PR 2b's are untouched: `git diff --quiet origin/main...HEAD -- scripts/encryption-posture-ledger.json knowledge-base/engineering/architecture/diagrams/ apps/web-platform/infra/cloud-init.yml apps/web-platform/infra/infra-config-install.sh apps/web-platform/infra/firewall-9000-deny.test.sh` exits 0.
-- [ ] Every Guard 1 and Guard 2 mutation row is recorded red, from scratch copies, in `knowledge-base/project/specs/feat-one-shot-14081-peer-tls-pr2a/mutation-evidence.md`. The rollback dry run is recorded there too (whole-branch `git apply -R` on a scratch branch, all suites green).
+- [x] Every Guard 1 and Guard 2 mutation row is recorded red, from scratch copies, in `knowledge-base/project/specs/feat-one-shot-14081-peer-tls-pr2a/mutation-evidence.md`. The rollback dry run is recorded there too (whole-branch `git apply -R` on a scratch branch, all suites green). **Amended 2026-12-18 (ship advisor):** the evidence is split across `mutation-evidence-ws-a.md`, `-ws-b.md` and `-ws-d.md`; the rollback dry run (`mutation-evidence-ws-a.md`, "Rollback dry run") shows the reverted tree is byte-identical to the merge base, which CI measured green, in place of a separate all-suites run.
 - [x] `soleur:engineering:review:user-impact-reviewer` ran in review (CPO-6), and each of its findings is fixed or answered in the PR.
 - [ ] Within 60 minutes before merge (CPO-4), `doppler run -p soleur -c prd_terraform -- bash scripts/betterstack-query.sh --since 20m --grep 'SOLEUR_WEBHOOK_TLS_HEALTH ' --limit 20` shows rows from both `soleur-web-platform` and `soleur-web-2`. Otherwise the widened alert would page on merge.
 - [ ] `gh pr view 14349 --json closingIssuesReferences` is `[]`, and the PR body says `Ref #14081`.

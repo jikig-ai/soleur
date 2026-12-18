@@ -62,14 +62,14 @@ Rulings in force: R5, R6 as amended by C11, R8, F1, F2 as amended by C12, F3 rev
 - [x] 3.2 Edit 4 in `betterstack-logs-alerts.tf`: the probe_silent SQL, its comments and `incident_cause`; the peer_absent `incident_cause` sentence and its comment only.
 - [x] 3.3 Edit 6: the `postcondition` in `tls_self_signed_cert.webhook_tls`'s `lifecycle`, and the amended `ignore_changes` comment. First run the open-question repro in a scratch dir with local state: a `terraform_data` with `ignore_changes = [input]` and the same postcondition, planned with an extra element, then with a `-target` of a sibling. If plan time does not evaluate it, fall back to a `check` block plus the static row, and record the fallback in decision-challenges.md.
 - [x] 3.4 Edit 7: `BASELINE_DECLARED_PROBES` 121 -> 122, with the PLACEMENT/TRUTH/NO SUBSTITUTE comment.
-- [ ] 3.5 Run `web-platform-release-peer-gate.test.sh`, `webhook-tls.test.sh` and `betterstack-alert-structure.test.sh`; `terraform -chdir=apps/web-platform/infra init -backend=false && terraform -chdir=apps/web-platform/infra validate`; `bun test plugins/soleur/test/workflow-file-size.test.ts plugins/soleur/test/preflight-discoverability-test.test.ts`; and `actionlint`.
+- [x] 3.5 Run `web-platform-release-peer-gate.test.sh`, `webhook-tls.test.sh` and `betterstack-alert-structure.test.sh`; `terraform -chdir=apps/web-platform/infra init -backend=false && terraform -chdir=apps/web-platform/infra validate`; `bun test plugins/soleur/test/workflow-file-size.test.ts plugins/soleur/test/preflight-discoverability-test.test.ts`; and `actionlint`.
 
 ## Phase 4: Docs, mutation proof, rollback dry run
 
 - [x] 4.1 Edit 5, runbook: the probe_silent paragraph, the web-2 remediation lever, the `:9443` sentence and the rotation-before-web-3 line.
 - [x] 4.2 Edit 5, `deploy-status-debugging.md`: the `.peers` URL, `ca_missing`, `tls_error`, `curl_rc`, and all four fan-out reason rows.
 - [x] 4.3 Edit 5, ADR-346: append `## Peer Fan-out Client Cutover (#14081 PR 2a)` and add the superseded suffixes. The `grep -nE 'toInt64\(1\)|remains on .:9000'` sweep must be clean. The status is unchanged.
-- [x] 4.4 Run each Guard 1 and Guard 2 mutation row on a scratch copy, and record the red output in `knowledge-base/project/specs/feat-one-shot-14081-peer-tls-pr2a/mutation-evidence.md`.
+- [x] 4.4 Run each Guard 1 and Guard 2 mutation row on a scratch copy, and record the red output in `knowledge-base/project/specs/feat-one-shot-14081-peer-tls-pr2a/mutation-evidence-ws-{a,b,d}.md`.
 - [x] 4.5 Rollback dry run on a scratch branch: `git diff origin/main...HEAD | git apply -R`, every suite green, record, discard.
 - [x] 4.6 `python3 scripts/lint-encryption-posture.py --repo-sweep`, `bash plugins/soleur/test/c4-count-parity.test.sh`, and the three-dot `git diff --quiet origin/main...HEAD -- <PR 2b files>`.
 - [x] 4.7 Review: `soleur:engineering:review:user-impact-reviewer` runs (CPO-6), and every finding is resolved.
