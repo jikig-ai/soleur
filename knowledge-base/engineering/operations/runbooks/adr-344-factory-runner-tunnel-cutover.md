@@ -623,7 +623,9 @@ leave a public route to the hostname without its Access application.
 
    Expected: `DOPPLER_*` names plus the host-lifetime names #14326 records (ADR-352 D14), nothing else. Step 2 rotated
    the Better Stack and GHCR tokens at their sources, so the stored copies are dead; the LUKS key stays while the
-   unstaged volume does. Removing the volume, the key and the project is the separate decommission step #14326 writes.
+   unstaged volume does. Removing the volume, the key and the project is the separate decommission step #14326 writes; it is due
+   within 30 days of step 3's host removal, because the sweeper cannot age out `ops` rows on a detached volume
+   (ADR-352 D11). Record the due date on the teardown issue.
 
 Authorization hold for §7.3: each apply above deletes runner resources. The agent runs each only after the owner names
 that exact command in the session.

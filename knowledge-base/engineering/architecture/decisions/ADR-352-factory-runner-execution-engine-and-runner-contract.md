@@ -286,6 +286,9 @@ will still get a `200` and a row.
 - A sweeper will run at startup and every 15 minutes. It will delete workspaces past the bound, `ops` rows 30 days
   after completion whether or not a purge was acknowledged, nonce rows older than 600 s (D6) and `erased_tenants`
   rows past `expires_at`. Those are the retention bounds for rows on the LUKS volume.
+- The sweeper runs only on a live host. When a teardown or rollback leaves the volume with no host, the D14
+  decommission step (or a host that runs the sweeper again) must follow within 30 days of the host's removal, so no
+  `ops` row outlives its 30-day bound on a detached volume.
 
 ### D12 — Logs
 
@@ -318,7 +321,8 @@ terminal failure reason. The Worker-side refusal of non-synthetic tenants in `he
 - Unstaged: the LUKS volume (Volume lifecycle), the runner Doppler project and its `stg` config (D2), and the
   host-lifetime secrets in that config (the LUKS key, the Better Stack source token and the GHCR pull token,
   Credential inventory rows 5 to 7). The first apply creates them, and no stage change plans their deletion, since
-  they are `prevent_destroy`. Their removal is a separate attended decommission step the build PR writes.
+  they are `prevent_destroy`. Their removal is a separate attended decommission step the build PR writes, due within 30 days of the
+  host's removal when no host replaces it (D11).
 - One `hcloud_server` of the smallest shared-vCPU x86 type in a dedicated Hetzner project, EU location pinned to
   `hel1`, `fsn1` or `nbg1` (default `hel1`, no fallback), an `hcloud_firewall` with zero inbound rules, cloud-init
   only, one host.
