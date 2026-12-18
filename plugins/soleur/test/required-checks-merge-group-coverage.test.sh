@@ -78,6 +78,7 @@ build_pristine() {
   mkdir -p "$PRISTINE/infra/github" || exit 2
   cp "$REPO_ROOT/infra/github/ruleset-ci-required.tf" "$PRISTINE/infra/github/" || exit 2
   cp "$ENGINE" "$PRISTINE/$ENGINE_REL" || exit 2
+  mkdir -p "$PRISTINE/scripts/lib" && cp "$REPO_ROOT/scripts/lib/gha_if_split.py" "$PRISTINE/scripts/lib/" || exit 2
 }
 
 reset_sbx() {
