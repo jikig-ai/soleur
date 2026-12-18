@@ -33,6 +33,8 @@ Errors 1–18 from brainstorm/compound are preserved with recovery and preventio
 
 20. **Additional no-op `true` commands were emitted while waiting for plan research.** Recovery: stopped the no-op calls and switched to meaningful checkpoint reads and research-note updates. Prevention: use background completion notifications or useful work only; never issue no-op shell commands while waiting. Triage: recurring wait-discipline misstep, covered by the same completion rule as error 14.
 
+21. **Refreshed collision precheck found three foreign `test-all.sh` processes in `feat-one-shot-14247-sentry-dataset-errors` (PIDs 4084210, 4084212, 4104984).** Recovery: reported the sibling work rather than killing or modifying it; no duplicate OpenRouter PR exists. Prevention: re-run collision checks before heavy verification and use affected suites plus CI’s required `test` check instead of a competing full battery. Triage: one-off concurrent-host condition.
+
 ## Open Questions
 
 - Does pinned OpenCode v2.5.1 resolve the approved `mistralai/mistral-5-flash` candidate after refresh or explicit configuration, or is a binary bump and requalification required? The candidate is absent from the bundled snapshot and its dated slug returned 404.
