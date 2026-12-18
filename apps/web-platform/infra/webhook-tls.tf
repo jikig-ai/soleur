@@ -95,9 +95,21 @@ resource "tls_self_signed_cert" "webhook_tls" {
   lifecycle {
     # Never re-issue in place: rotate through ADR-346 "Trust-anchor rotation" (three PRs, a separate _next pair).
     prevent_destroy = true
-    # (#6964 / #13782) Prevent ForceNew plan failures when var.web_hosts evolves (web-1 retirement
-    # or web-3 addition); re-issuing SANs is a deliberate coordinated rotation, never an apply error.
+    # (#6964 / #13782) Prevent ForceNew plan failures when var.web_hosts evolves; re-issuing SANs is a
+    # deliberate coordinated rotation, never an apply error. Since #14081 PR 2a (CTO C6) the postcondition
+    # below makes the two directions differ: retiring web-1 still plans cleanly (the stored SANs stay a
+    # superset of the roster), but adding web-3 is refused at plan time until the ADR-346 rotation.
     ignore_changes = [ip_addresses]
+    # (#14081 PR 2a, CTO C6) ignore_changes hides SAN drift, so a roster host missing from the stored cert would
+    # only surface as every peer dial to it failing verification. self is the planned value, which under
+    # ignore_changes is the prior state's ip_addresses: measured with a scratch terraform_data and
+    # tls_self_signed_cert repro (Terraform 1.10.5 as in CI and 1.17.3, tls 4.4.2), it is evaluated on a no-op plan and
+    # refuses an added host, passes a retired one, and is skipped only when a -target excludes this resource.
+    # A precondition cannot reference self, hence a postcondition.
+    postcondition {
+      condition     = alltrue([for h in values(var.web_hosts) : contains(self.ip_addresses, h.private_ip)])
+      error_message = "A var.web_hosts private_ip is missing from the webhook TLS cert's IP SANs (ignore_changes = [ip_addresses] hides the drift). Every peer dial to that host would fail verification (curl rc 60, tls_error). Add a host per ADR-346 \"Trust-anchor rotation\" > \"Adding a web host\": mint _next with the roster IPs plus the new host's IP supplied explicitly, complete the swap and retire the old cert, and only then add the host to var.web_hosts."
+    }
   }
 }
 

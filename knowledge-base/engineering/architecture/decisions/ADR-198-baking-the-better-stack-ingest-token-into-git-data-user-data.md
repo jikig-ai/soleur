@@ -617,3 +617,15 @@ Ruled by CTO agent, 2026-12-02 (#8124).
 **Added 2026-12-02 (#13157):** `soleur-bastion-logs-prd` is the second mint-and-copy source (after git-data's 2734275):
 minted by the #13157 spec directory's `bootstrap.sh`, its token held in the sensitive variable
 `bastion_betterstack_logs_token`.
+
+## Addendum — 2026-12-18 (#13634): "the fix was applied to the class" was true of the units, not of first boot
+
+The 2026-09-18 addendum (#8210) says the reopen unit pair and both gc units carry `--no-fallback`
+and that "the fix was applied to the class". That held for the systemd units. It did not hold for
+the two first-boot `runcmd` `doppler run` calls in `cloud-init-git-data.yml` (the LUKS heredoc and
+the bootstrap call), which ran without `--no-fallback` from 2026-07-30 (be7b5a5ee2). PR #14358
+adds the flag to both, bounds them to `--only-secrets GIT_DATA_LUKS_KEY`, and adds
+`apps/web-platform/infra/doppler-no-fallback.test.sh`, which reds on any host `doppler run` or
+`secrets download` in the infra tree that lacks the flag and is not acked with a tracking issue.
+The render reaches a host only at operator act O5 on #14171. Whether the running host holds a
+fallback file is not measured (#14371).
