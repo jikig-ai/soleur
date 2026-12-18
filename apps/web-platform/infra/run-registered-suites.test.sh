@@ -834,7 +834,7 @@ PY2
   else no "T11m-f: the edit did not land"; fi
   # T11m-g: the counting-dir check is exported for the pipeline only; no suite may inherit it.
   FIXL="$TMP/leakfix"; mkdir -p "$FIXL"
-  printf '#!/usr/bin/env bash\nif env | grep -q "^BASH_FUNC_assert_fixture_dir" || declare -F assert_fixture_dir >/dev/null; then echo LEAKED > "%s/leak"; else echo clean > "%s/leak"; fi\nexit 0\n' "$TMP" "$TMP" > "$FIXL/leak.test.sh"
+  printf '#!/usr/bin/env bash\nif grep -q "^BASH_FUNC_assert_fixture_dir" < <(env) || declare -F assert_fixture_dir >/dev/null; then echo LEAKED > "%s/leak"; else echo clean > "%s/leak"; fi\nexit 0\n' "$TMP" "$TMP" > "$FIXL/leak.test.sh"
   rm -f "$TMP/leak"
   out=$(env CI=true SOLEUR_INFRA_DIR="$FIXL" SOLEUR_INFRA_MANIFEST=off timeout 60 bash "$SUT" 2>&1 || true)
   if grep -q 'PASS .*leak\.test\.sh' <<<"$out" && [[ "$(cat "$TMP/leak" 2>/dev/null)" == clean ]]; then
