@@ -1059,7 +1059,7 @@ printf '%s\n' "${SUITES[@]}" \
       # The counting dir is mktemp-made and absolute; refuse anything else before the first write
       # (a relative one would land the claim, log and meta files in the suite cwd). The check is
       # exported for this pipeline only and un-exported here, so no suite inherits it.
-      assert_fixture_dir "$logdir"
+      assert_fixture_dir "$logdir" || exit 2
       export -fn assert_fixture_dir
       # logdir arrives as argv, not env: a suite must not see the counting dir
       # in its environment (a forgeable .meta/.trow write is a signal-shaped
@@ -1163,7 +1163,8 @@ printf '%s\n' "${SUITES[@]}" \
 # which is why the xargs rc was previously lost. Index 1 is xargs (0=printf, 1=xargs, 2=tee).
 # The only value with a defined meaning for this runner is 125: "a child was killed by a
 # signal" — the shim-kill shape D3 in the header is about. 123 means a child exited non-zero,
-# which the shim never does (its last command is an `echo`), so 123 here would itself be news.
+# which the shim does only when assert_fixture_dir refuses its counting dir (exit 2, before any
+# write: that suite then reads UNACCOUNTED); otherwise its last command is an `echo`.
 XARGS_RC=${PIPESTATUS[1]}
 export -fn assert_fixture_dir
 

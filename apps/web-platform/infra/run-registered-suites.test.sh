@@ -832,6 +832,31 @@ PY2
   if c=$(t11m_copy f "printf '%s\n' \"\${SUITES[@]}\" \\" "printf '%s\n' \"\${SUITES[@]}\" \"\${SUITES[@]}\" \\"); then
     out=$(t11m_run "$c"); t11m_check f "it was already dispatched in this run, or another suite shares its log key" 1 "$out"
   else no "T11m-f: the edit did not land"; fi
+  # T11m-g: the counting-dir check is exported for the pipeline only; no suite may inherit it.
+  FIXL="$TMP/leakfix"; mkdir -p "$FIXL"
+  printf '#!/usr/bin/env bash\nif env | grep -q "^BASH_FUNC_assert_fixture_dir" || declare -F assert_fixture_dir >/dev/null; then echo LEAKED > "%s/leak"; else echo clean > "%s/leak"; fi\nexit 0\n' "$TMP" "$TMP" > "$FIXL/leak.test.sh"
+  rm -f "$TMP/leak"
+  out=$(env CI=true SOLEUR_INFRA_DIR="$FIXL" SOLEUR_INFRA_MANIFEST=off timeout 60 bash "$SUT" 2>&1 || true)
+  if grep -q 'PASS .*leak\.test\.sh' <<<"$out" && [[ "$(cat "$TMP/leak" 2>/dev/null)" == clean ]]; then
+    ok "T11m-g: a suite does not inherit the shim's exported assert_fixture_dir"
+  else
+    no "T11m-g: suite saw the export or did not run: leak=[$(cat "$TMP/leak" 2>/dev/null)] $(grep -E '^(RED|PASS)' <<<"$out" | head -2 | tr '\n' ' ')"
+  fi
+  # T11m-h: a counting dir that is not absolute is refused before any write, and the suite reads
+  # UNACCOUNTED with a non-zero runner exit (never a silent pass).
+  if c=$(t11m_copy h 'logdir="$2"' 'logdir="relcount.d"'); then
+    rm -f "$TMP/ran"
+    # From the repo root like every T11m row (the runner needs a checkout); a guard that failed to
+    # refuse would leave relcount.d there, which the row reports.
+    out=$(env CI=true SOLEUR_INFRA_DIR="$FIXM" SOLEUR_INFRA_MANIFEST=off timeout 60 bash "$c" 2>&1); rch=$?
+    n=$(grep -c . "$TMP/ran" 2>/dev/null || true); n="${n:-0}"
+    if [[ $rch -ne 0 && "$n" -eq 0 && ! -e relcount.d ]] && grep -q 'fixture dir relcount.d is RELATIVE' <<<"$out" \
+       && grep -qE '0 passed, 0 failed, 1 unaccounted' <<<"$out"; then
+      ok "T11m-h: a relative counting dir is refused before the suite starts and reads unaccounted (rc $rch)"
+    else
+      no "T11m-h: rc=$rch starts=$n: $(grep -E 'RELATIVE|unaccounted|^(RED|PASS)' <<<"$out" | head -3 | tr '\n' ' ')"
+    fi
+  else no "T11m-h: the edit did not land"; fi
 fi
 
 # T11h: --enumerate emits SUITE_REGISTRATION rows for the EXECUTE set only
@@ -1814,7 +1839,7 @@ fi
 # T2f (the exact dedicated set) and the dedicated-timings-dropped matrix scoring line in the parent
 # only; measured on the green run (parent 126, child 80).
 # 133/80 after PR #14338 added the seven parent-only T11m rows (control, a-f).
-if [[ -n "${SOLEUR_MUTATION_CHILD:-}" ]]; then MIN_ASSERTIONS=80; else MIN_ASSERTIONS=133; fi
+if [[ -n "${SOLEUR_MUTATION_CHILD:-}" ]]; then MIN_ASSERTIONS=80; else MIN_ASSERTIONS=135; fi
 TOTAL=$(( pass + fail ))
 if (( TOTAL < MIN_ASSERTIONS )); then
   echo "[FAIL] anti-vacuity: only ${TOTAL} assertion(s) ran, expected >= ${MIN_ASSERTIONS}" >&2
