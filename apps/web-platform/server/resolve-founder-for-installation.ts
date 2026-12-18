@@ -50,8 +50,8 @@ import { reportSilentFallback } from "@/server/observability";
 // `workspace_members!inner` embed. TWO callers, both server-derived: (1) the
 // non-push webhook route, where the install id comes from the signature-verified
 // webhook body; (2) repo/setup/route.ts via repo-connect-guard.ts, where the
-// install id is resolved from the caller's own reachable set
-// (`resolveOwningInstallationForRepo`) — still never request-supplied, so the
+// install id is the one the binding authority answered `owned` for
+// (`resolveOwningInstallationForRepoDetailed`) — still never request-supplied, so the
 // "server-derived, never request-supplied" security invariant holds for both.
 
 interface ServiceClient {

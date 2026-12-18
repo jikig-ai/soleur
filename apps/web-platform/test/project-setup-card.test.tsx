@@ -13,8 +13,16 @@ vi.mock("next/navigation", () => ({
 // The needs-reconnect variant renders <ReconnectNotice>, which uses the
 // reconnect hook. Stub it so no real fetch fires (the hook is covered by
 // use-reconnect.test.tsx).
+const { reconnectState } = vi.hoisted(() => ({
+  reconnectState: { resetupError: false as false | "retryable" | "access_denied" },
+}));
+
 vi.mock("@/components/repo/use-reconnect", () => ({
-  useReconnect: () => ({ reconnect: vi.fn(), isPending: false }),
+  useReconnect: () => ({
+    reconnect: vi.fn(),
+    isPending: false,
+    resetupError: reconnectState.resetupError,
+  }),
 }));
 
 // ---------------------------------------------------------------------------
@@ -24,6 +32,7 @@ vi.mock("@/components/repo/use-reconnect", () => ({
 describe("ProjectSetupCard", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    reconnectState.resetupError = false;
   });
 
   it("renders 'Set Up Project' button when not connected", async () => {
@@ -105,6 +114,47 @@ describe("ProjectSetupCard", () => {
     expect(
       screen.getByRole("link", { name: /retry setup/i }),
     ).toBeInTheDocument();
+  });
+
+  it("error state after a retryable reconnect failure keeps Reconnect and the Retry Setup link", async () => {
+    reconnectState.resetupError = "retryable";
+    const { ProjectSetupCard } = await import(
+      "@/components/settings/project-setup-card"
+    );
+    render(
+      <ProjectSetupCard
+        repoUrl="https://github.com/owner/my-repo"
+        repoStatus="error"
+        repoLastSyncedAt={null}
+      />,
+    );
+    expect(screen.getByText(/couldn't finish setting up/i)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /^reconnect$/i })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: /retry setup/i })).toBeInTheDocument();
+  });
+
+  it("error state after an access refusal shows the refusal, keeps Reconnect for a transient fault and offers a different repository", async () => {
+    reconnectState.resetupError = "access_denied";
+    const { ProjectSetupCard } = await import(
+      "@/components/settings/project-setup-card"
+    );
+    render(
+      <ProjectSetupCard
+        repoUrl="https://github.com/owner/my-repo"
+        repoStatus="error"
+        repoLastSyncedAt={null}
+      />,
+    );
+    expect(
+      screen.getByText(
+        "Soleur couldn't confirm that your GitHub account can make changes to this repository. Choose a different repository, or ask the repository's owner to give your GitHub account the Write role. If your account already has that access, GitHub may have been briefly unavailable: try Reconnect again in a moment.",
+      ),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /reconnect/i })).toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: /retry setup/i })).toBeNull();
+    expect(
+      screen.getByRole("link", { name: "Choose a different repository" }),
+    ).toHaveAttribute("href", "/connect-repo?return_to=/dashboard/settings");
   });
 
   it("shows setting up message when cloning", async () => {

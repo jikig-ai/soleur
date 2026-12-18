@@ -1,6 +1,10 @@
 "use client";
 
-import { QUIET_WINDOW_CODE } from "@/lib/repo-connect-codes";
+import {
+  GITHUB_IDENTITY_REQUIRED_CODE,
+  QUIET_WINDOW_CODE,
+  REPO_ACCESS_DENIED_CODE,
+} from "@/lib/repo-connect-codes";
 import { useCallback, useState } from "react";
 import {
   reportSilentFallback,
@@ -14,7 +18,9 @@ import {
  *
  * On `reconnect()`:
  *  - POST `/api/repo/detect-installation`.
- *  - `{ installed: true }`  → call `onReconnected()` (surface-specific refresh).
+ *  - `{ installed: true }`  → call `onReconnected()` (surface-specific refresh),
+ *    unless detect answered `bound: false` (installation found but not bound to
+ *    this repository) → redirect to `/connect-repo`, where setup decides.
  *  - `{ installed: false }` / non-200 / thrown → fall LOUD to both the user
  *    (redirect to `/connect-repo`) AND ops (client-observability → Sentry)
  *    before redirecting; persist `soleur_return_to` so the post-OAuth
@@ -54,15 +60,27 @@ export interface UseReconnectOptions {
   maxPollAttempts?: number;
 }
 
+/**
+ * Terminal re-setup outcome:
+ *  - `false` — none (initial, or reset on the next `reconnect()`).
+ *  - `"retryable"` — the setup POST failed or the background clone reached a
+ *    terminal `error`; reconnecting again may succeed.
+ *  - `"access_denied"` — setup refused with `repo_access_denied`; reconnecting
+ *    the same repository is usually refused again, so the surface also offers
+ *    a different repository (the refusal is uniform, so a transient GitHub
+ *    fault answers the same way and a later Reconnect can succeed). Client-only: a reload shows the plain error
+ *    state and the next Reconnect reproduces this one.
+ */
+export type ResetupError = false | "retryable" | "access_denied";
+
 interface UseReconnectResult {
   reconnect: () => Promise<void>;
   isPending: boolean;
   /**
-   * True once a re-setup poll reached a terminal `error` (the background clone
-   * failed). The surface renders an actionable terminal state instead of a
-   * spinner-forever. Reset to false on the next `reconnect()`.
+   * Set once a re-setup reached a terminal failure, so the surface renders an
+   * actionable terminal state instead of a spinner-forever.
    */
-  resetupError: boolean;
+  resetupError: ResetupError;
 }
 
 const DEFAULT_POLL_INTERVAL_MS = 2000;
@@ -73,7 +91,7 @@ export function useReconnect(
   options?: UseReconnectOptions,
 ): UseReconnectResult {
   const [isPending, setIsPending] = useState(false);
-  const [resetupError, setResetupError] = useState(false);
+  const [resetupError, setResetupError] = useState<ResetupError>(false);
 
   const reconnect = useCallback(async () => {
     setIsPending(true);
@@ -87,6 +105,7 @@ export function useReconnect(
         const data = (await res.json()) as {
           installed?: boolean;
           repos?: Array<{ fullName: string }>;
+          bound?: boolean;
         };
         if (data.installed === true) {
           // FIX 1b — re-setup path. Only when the surface supplied a connected
@@ -105,13 +124,20 @@ export function useReconnect(
                 maxPollAttempts:
                   options.maxPollAttempts ?? DEFAULT_MAX_POLL_ATTEMPTS,
                 onReady: onReconnected,
-                onResetupError: () => setResetupError(true),
+                onResetupError: (kind) => setResetupError(kind),
               },
             );
             // `handled === false` → reachability guard failed (repo not in the
             // installation's reachable set); fall through to the connect-repo
             // redirect so the user can re-select the repo.
             if (handled) return;
+            redirectToConnectRepo();
+            return;
+          }
+          // Detect found and verified the installation but did not bind it to
+          // this workspace's repository (`bound:false`). Refreshing in place
+          // would show the same notice again; /connect-repo lets setup decide.
+          if (data.bound === false) {
             redirectToConnectRepo();
             return;
           }
@@ -159,7 +185,7 @@ interface ResetupHandlers {
   pollIntervalMs: number;
   maxPollAttempts: number;
   onReady: () => void;
-  onResetupError: () => void;
+  onResetupError: (kind: Exclude<ResetupError, false>) => void;
 }
 
 /**
@@ -167,7 +193,8 @@ interface ResetupHandlers {
  *  - `true`  — handled (setup issued + poll ran, OR a setup failure was
  *    reported loud and surfaced; the button is done, no connect-repo redirect).
  *  - `false` — the reachability guard rejected (connected repo not in the
- *    installation's reachable list); the caller redirects to `/connect-repo`.
+ *    installation's reachable list), or setup answered that the caller has no
+ *    verified GitHub identity; the caller redirects to `/connect-repo`.
  *
  * Never throws — a setup-POST failure is reported via the client Sentry SDK and
  * surfaced as a terminal `resetupError` so the button is never dead (#4712).
@@ -195,8 +222,20 @@ async function attemptResetup(
       // #8211: a planned quiet-window refusal is expected, not an incident; do not report it.
       const refusal = await res.clone().json().catch(() => null);
       if (refusal?.code === QUIET_WINDOW_CODE) {
-        handlers.onResetupError();
+        handlers.onResetupError("retryable");
         return true;
+      }
+      // An answered refusal for this account and repository: expected, not an
+      // incident. The refusal is uniform: a transient GitHub fault answers the
+      // same way, so a later reconnect can succeed. Do not report it.
+      if (refusal?.code === REPO_ACCESS_DENIED_CODE) {
+        handlers.onResetupError("access_denied");
+        return true;
+      }
+      // No verified GitHub identity: /connect-repo owns the GitHub sign-in
+      // step. Expected, not reported. Returning false makes the caller redirect.
+      if (refusal?.code === GITHUB_IDENTITY_REQUIRED_CODE) {
+        return false;
       }
       // Fall LOUD via the browser Sentry SDK (server reportSilentFallback is
       // server-only). Still resolve — no dead button (#4712).
@@ -204,7 +243,7 @@ async function attemptResetup(
         new Error(`/api/repo/setup returned HTTP ${res.status}`),
         { feature: "kb-reconnect", op: "reconnect-resetup" },
       );
-      handlers.onResetupError();
+      handlers.onResetupError("retryable");
       return true;
     }
   } catch (err) {
@@ -212,7 +251,7 @@ async function attemptResetup(
       feature: "kb-reconnect",
       op: "reconnect-resetup",
     });
-    handlers.onResetupError();
+    handlers.onResetupError("retryable");
     return true;
   }
 
@@ -248,14 +287,14 @@ async function pollStatusToTerminal(handlers: ResetupHandlers): Promise<void> {
       return;
     }
     if (status === "error") {
-      onResetupError();
+      onResetupError("retryable");
       return;
     }
     // `cloning` / transient — keep polling.
   }
   // Exhausted attempts without a terminal state — surface an actionable state
   // rather than leaving the spinner forever.
-  onResetupError();
+  onResetupError("retryable");
 }
 
 function redirectToConnectRepo(): void {

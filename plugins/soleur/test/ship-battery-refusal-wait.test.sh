@@ -607,7 +607,7 @@ recipe_scn false 1;                         assert_eq "BATTERY DONE, aff=1 afffu
 
 # --- F. parity + wiring ----------------------------------------------------------------------
 assert_eq "1" "$(grep -cF 'sibling full-gate run(s) already in flight' "$LIVE_RUNNER" | awk '{print ($1>=1)}')" "F1 the live runner carries the sibling-refusal clause"
-for lit in 'apps/web-platform/infra/' '.github/workflows/apply-web-platform-infra.yml' 'tests/scripts/lib/apply-refusals.sh'; do
+for lit in 'apps/web-platform/infra/' '.github/workflows/apply-web-platform-infra.yml' 'tests/scripts/lib/apply-refusals.sh' '.github/actions/infra-credentials/action.yml'; do
   assert_eq "1" "$(grep -cF -- "'$lit'" "$LIVE_RUNNER" | awk '{print ($1>=1)}')" "F infra literal in the live runner: $lit"
   assert_eq "1" "$(grep -cF -- "'$lit'" "$REAL_SCRIPT" | awk '{print ($1>=1)}')" "F infra literal in the script's CODE (quoted, not the header prose): $lit"
 done
@@ -622,10 +622,20 @@ assert_eq "0" "$(grep -ciE 'passed|verified' <<<"$PR_LINE")" "F9 the PR Test pla
 assert_eq "1" "$(grep -c 'wait_rc' "$REF_MD" 2>/dev/null | awk '{print ($1>=1)}')" "F10 the recipe names the script status wait_rc, not rc"
 POINTER="$(grep -F 'Under contention, launch first' "$SKILL_MD" | head -1)"
 assert_eq "1" "$([[ "$POINTER" == *'12 (queue inside the lock) or 11 (stop)'* && "$POINTER" == *'only 42 continues'* && "$POINTER" == *'42 (CI is the gate'* && "$POINTER" == *'10 (capacity idle: relaunch)'* && "$POINTER" == *'persistent: true'* ]] && echo 1 || echo 0)" "F11 the SKILL.md pointer states every exit's action, that only 42 continues, and the Monitor mode"
-# The infra trigger SET of the live runner equals the script's (a third runner trigger would otherwise go unnoticed).
+# The infra trigger SET of the live runner equals the script's (a trigger added to only one side would otherwise go unnoticed).
 RUNNER_LITS="$(awk '/^_infra_in_diff=0/{f=1} f{print} f&&/^fi$/{exit}' "$LIVE_RUNNER" | grep -oE "grep -qF '[^']+'" | sed "s/grep -qF //" | sort | tr '\n' ' ')"
 SCRIPT_LITS="$(grep -E "for lit in " "$REAL_SCRIPT" | grep -oE "'[^']+'" | sort | tr '\n' ' ')"
 assert_eq "1" "$([[ -n "$RUNNER_LITS" && "$RUNNER_LITS" == "$SCRIPT_LITS" ]] && echo 1 || echo 0)" "F13 the live runner's infra trigger set equals the script's (runner: $RUNNER_LITS)"
+# F13 reads only the `grep -qF '<lit>'` form inside the block, so it is a real check only while that is the ONLY form a
+# trigger can take. F13b: every non-comment line in the block that reads `_diff_names` is exactly that form (a `grep -qE`,
+# a `grep -qF -- 'x'` or a `[[ ... ]]` test there would be a trigger F13 cannot see). F13c: test-all sets
+# `_infra_in_diff` in exactly three places (the `=0` init, the block's `=1`, the unreadable-diff fail-safe), counting any
+# `=`/`+=` spelling on a non-comment line, so a trigger assigned after the block's `fi` reds here too (#12158 review
+# TD1, V1). Not covered: a block condition reading another variable, or `(( _infra_in_diff++ ))`; see #14381.
+RUNNER_BAD="$(awk '/^_infra_in_diff=0/{f=1} f{print} f&&/^fi$/{exit}' "$LIVE_RUNNER" | grep -v '^[[:space:]]*#' | grep -F '_diff_names' \
+  | grep -vcE "^(if |[[:space:]]+\|\| )grep -qF '[^']+' <<<\"\\\$_diff_names\"( \\\\|; then)$")" || true  # grep -c exits 1 on a zero count, which is the passing answer here
+assert_eq "0" "$RUNNER_BAD" "F13b every _diff_names read in the runner's infra block is a plain grep -qF '<lit>' (the only form F13 extracts)"
+assert_eq "3" "$(grep -v '^[[:space:]]*#' "$LIVE_RUNNER" | grep -cE '_infra_in_diff[[:space:]]*\+?=[^=]')" "F13c the runner assigns _infra_in_diff only at the block's init and its two =1 sites (the block and the unreadable-diff fail-safe), in any spelling"
 assert_eq "1" "$([[ -n "$RECIPE" && "$RECIPE" == *'affected-tests.sh'* && "$RECIPE" != *'test-all.sh'* ]] && echo 1 || echo 0)" "F12 the recipe launches the pinned dispatch (affected-tests.sh), never a bare test-all.sh"
 
 # --- G. mutation battery (mutants of a COPY; the real script is never touched) -----------------
@@ -863,4 +873,4 @@ assert_eq "$(( PASS + FAIL + 1 ))" "$H1_FLOOR" "H1b the numeric PASS floor equal
 
 # The floor counts the instrument self-test's two rows plus every row above. Set EQUAL to the
 # current count, not below it: slack is budget for a silently deleted row.
-print_results 228
+print_results 232

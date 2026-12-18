@@ -370,10 +370,13 @@ jobs:
   # needs-skip propagation exactly as the folded jobs' `if:`s did. The
   # `opt_out` step ids were renamed per member (id uniqueness within a job).
   # An all-skipped member is a designed no-op (detect found nothing in scope),
-  # never a failure — scope `-` below.
+  # never a failure — scope `-` below. The job-level `!cancelled()` keeps a
+  # superseded run from re-spawning this job after the cancel and holding the
+  # workflow's concurrency group for its whole runtime (#14319); a step-level
+  # `!cancelled()` does not do this.
   quality-advisory:
     needs: detect
-    if: always() && github.event_name == 'pull_request'  # advisory PR-only umbrella; not run on merge_group (#5780)
+    if: always() && !cancelled() && github.event_name == 'pull_request'  # advisory PR-only umbrella; not run on merge_group (#5780)
     permissions:
       contents: read
       pull-requests: write  # auto-close-scan member posts/edits its sticky comment

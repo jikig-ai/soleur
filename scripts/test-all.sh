@@ -4282,15 +4282,18 @@ _affected_declined=0
 _relevance_declined=0
 
 _infra_in_diff=0
-# Three paths, not one. The infra guards assert against
+# Four paths, not one. The infra guards assert against
 # `.github/workflows/apply-web-platform-infra.yml` as well as against the `.tf`
 # files -- `apex-single-node-replace.test.sh` reads its `-target=` allow-list --
 # so a PR editing ONLY that workflow could drop an allow-list entry while this
 # runner declined the whole infra suite as not-in-diff (#7640). The third is the
 # refusal script both apply steps source, which pr-plan-inert-tfvars.test.sh reads (#13826).
+# The fourth is the infra-credentials loader: the flip-read relay suite runs its seed-order
+# check against the REAL action.yml (#12158), so a loader-only edit must select this runner.
 if grep -qF 'apps/web-platform/infra/' <<<"$_diff_names" \
   || grep -qF '.github/workflows/apply-web-platform-infra.yml' <<<"$_diff_names" \
-  || grep -qF 'tests/scripts/lib/apply-refusals.sh' <<<"$_diff_names"; then
+  || grep -qF 'tests/scripts/lib/apply-refusals.sh' <<<"$_diff_names" \
+  || grep -qF '.github/actions/infra-credentials/action.yml' <<<"$_diff_names"; then
   _infra_in_diff=1
 fi
 
@@ -6658,6 +6661,8 @@ if want_scripts; then
   # qualifies ONLY when all six jobs (4 legs + fixed + done) are present, green, and
   # measured — a skipped leg is unmeasurable and fail-closed, never a green leg.
   run_suite "scripts/deploy-script-tests-legs-8736" bash scripts/followthroughs/deploy-script-tests-legs-8736.test.sh
+  # #13796: post-merge AC11 soak probe for the luks-monitor-install split (p90 < 180 s per half, no kill).
+  run_suite "scripts/luks-monitor-split-soak-13796" bash scripts/followthroughs/luks-monitor-split-soak-13796.test.sh
   # #9232: exit-code harness for the test-scripts leg-balance soak probe (the
   # "every leg ~within 2x of the mean suite-time total" AC). Registered explicitly
   # (orphan-suite class above). Its exit code is the closure of #9232 (0 closes;
