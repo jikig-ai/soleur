@@ -36,7 +36,17 @@
 #   STALE-ACK:            the acked site was fixed or removed — delete its ACK_REASONS entry and
 #                         lower ACK_CARDINALITY in the same commit.
 #   ACK-ANCHOR:           the acked site's line changed — re-anchor the entry on its new text.
+#   UNPARSED:             a line names Doppler right before `run`/`secrets download` but the
+#                         scanner could not parse it as a call (a list-form argv, an unknown
+#                         spelling, or a call in an excluded extension). Rewrite it as a shell call,
+#                         or teach INVOKE_RE the spelling AND add a mutation row for it.
 #   G2_FAIL:              the git-data bound changed, or a bounded child now reads an unlisted name.
+#   An ack, concretely:   '<site key from --census>': ('<substring of the flagged line>',
+#                         '<category>') in ACK_REASONS (the category carries the issue number),
+#                         and ACK_CARDINALITY + 1.
+#   Fixing an ACKED site: rows 17-20, H6 and some identity pins name acked sites and the pinned
+#                         count; when a follow-up fixes those sites, move each row to a site that is
+#                         still acked (or to a synthetic file) in the same commit.
 #   New acks are for DEFERRED calls with a tracking issue, reviewed like any guard change.
 #
 # THE ANCHOR, STATED. ACK_REASONS and its cardinality live in the same file, so one diff can widen
@@ -120,6 +130,10 @@ EXCLUDED_PATHS = {
         'test helper driven by cloud-init-inngest-bootstrap.test.sh; it quotes CLI install lines as data',
 }
 TEMPLATEFILE_EXT = ('.yml', '.yaml', '.tf', '.tmpl')
+# The one excluded extension the UNPARSED check also skips: documentation is never delivered to a
+# host and quotes operator command lines by design. Every other excluded extension is still read
+# for call shapes (a .mjs copied into an image, a .json hook carrying a command).
+DOC_EXT = ('.md',)
 
 
 def ext_of(name):
@@ -153,9 +167,12 @@ def enumerate_files(root):
         if rel.endswith('.test.sh') or rel in EXCLUDED_PATHS:
             continue
         path = os.path.join(root, rel)
-        if not os.path.isfile(path) or os.path.islink(path):
-            continue
         e = ext_of(rel)
+        if os.path.islink(path):
+            out.append((rel, e, 'symlink'))
+            continue
+        if not os.path.isfile(path):
+            continue
         if e in ADMITTED:
             cls = 'admitted'
         elif e in EXCLUDED:
@@ -195,18 +212,33 @@ def logical_lines(text, ext):
 
 
 # ── stage 3: doppler_invocations() ───────────────────────────────────────────────────────────
-# The binary: the literal (bare or by path) or a variable holding it, optionally followed by
-# Doppler GLOBAL flags, then the verb. Every match on the line is reported, not the first.
+# The binary: the literal (bare, quoted, by path, or as `ExecStart=-doppler`), a @@SENTINEL@@ a
+# unit template substitutes later, `$(command -v doppler)`, or a variable holding it (`$V`, `"$V"`,
+# `${V}`, `${V:-doppler}`, `${var.v}`), optionally followed by Doppler GLOBAL flags, then the verb.
+# Every match on the line is reported, not the first. `(?!-)` after the dashes keeps the flag group
+# linear: without it `-{1,2}[\w-]+` can split `--x` two ways and backtracks exponentially on a line
+# with many flags and no verb.
 INVOKE_RE = re.compile(
-    r'(?:(?<![\w.-])(?:/usr/(?:local/)?bin/)?doppler'
-    r'|"\$\{?(?P<v1>\w+)\}?"|\$\{(?P<v2>\w+)\}|\$(?P<v3>\w+))'
-    r'(?:[ \t]+-{1,2}[\w-]+(?:=\S+)?(?:[ \t]+(?!run\b|secrets\b|-)[^\s;|&]+)?)*?'
+    r'(?:(?:(?<![\w.-])|(?<==-))["\']?(?:/usr/(?:local/)?bin/)?doppler["\']?(?![\w-])'
+    r'|@@\w*DOPPLER\w*@@'
+    r'|"?\$\((?:command[ \t]+-v|which)[ \t]+doppler\)"?'
+    r'|"\$\{?(?P<v1>\w+)\}?"|"?\$\{(?:(?:var|local)\.)?(?P<v2>\w+)(?::?[-=+?][^}]*)?\}"?|\$(?P<v3>\w+))'
+    r'(?:[ \t]+-{1,2}(?!-)[\w-]+(?:=\S+)?(?:[ \t]+(?!run\b|secrets\b|-)[^\s;|&]+)?)*?'
     r'[ \t]+(?P<verb>run|secrets[ \t]+download)\b')
+# The INDEPENDENT enumerator (totality, not a second spelling list): a line whose word right
+# before `run` / `secrets download` names Doppler (the lowercase CLI name anywhere in the word, or
+# DOPPLER inside a $VAR, ${...} or @@SENTINEL@@) is a call shape, in ANY tracked file, excluded
+# extensions included. Each such line must yield a parsed invocation in an admitted file; one that
+# does not is an UNPARSED finding, so a spelling INVOKE_RE does not know reds instead of passing.
+CANDIDATE_RE = re.compile(
+    r'(?:^|[\s\[(,=])["\']?[^\s\[(,"\']*(?:doppler|[$@{][^\s]*DOPPLER)[^\s,\]]*'
+    r'[\s,\'"\]]+(?:run|secrets[\s,\'"]+download)\b')
 VALUE_FLAGS = {
     '--project', '-p', '--config', '-c', '--only-secrets', '--config-dir', '--token', '-t',
     '--fallback', '--mount', '--mount-format', '--mount-template', '--mount-max-reads',
     '--name-transformer', '--format', '--fallback-passphrase', '--api-host', '--dashboard-host',
-    '--scope', '--configuration', '--passphrase', '--dynamic-ttl',
+    '--scope', '--configuration', '--passphrase', '--dynamic-ttl', '--attempts', '--timeout',
+    '--watch-timeout', '--forward-signals', '--no-exit-on-missing-only-secrets-value',
 }
 SEP_RE = re.compile(r'(?<=\s)--(?=\s)|(?<![-\w])--command(?=[= ])')
 
@@ -227,14 +259,18 @@ def flag_prefix(rest):
     return prefix
 
 
+BOOL_TRUE = ('1', 't', 'T', 'TRUE', 'true', 'True')
+
+
 def no_fallback_state(prefix):
-    """Last word wins, as in the CLI's flag parser: True only if the final setting is true."""
+    """Last word wins, as in the CLI's flag parser (Go strconv.ParseBool spellings). True only if
+    the final setting is true; a value ParseBool would not read as true fails closed."""
     state = False
     for t in prefix:
-        if t in ('--no-fallback', '--no-fallback=true'):
+        if t == '--no-fallback':
             state = True
-        elif t == '--no-fallback=false':
-            state = False
+        elif t.startswith('--no-fallback='):
+            state = t.split('=', 1)[1] in BOOL_TRUE
     return state
 
 
@@ -314,7 +350,9 @@ ACK_REASONS = {
     'cloud-init-registry.yml::mention#2': ('SOLEUR_PRIVATE_NIC not shipped', 'registry-text'),
     'inngest-bootstrap.sh::inngest-server-launch.sh': ('-- /usr/local/bin/inngest-server-launch.sh', 'inngest-image'),
     'inngest-bootstrap.sh::inngest-server-flip-guard.sh': ('-- /usr/local/bin/inngest-server-flip-guard.sh', 'inngest-image'),
-    'inngest-bootstrap.sh::inngest-trace-retention.sh': ('"$DOPPLER_BIN" run --config "$DOPPLER_CONFIG" --', 'inngest-image'),
+    'inngest-bootstrap.sh::inngest-trace-retention.sh': ('inngest-trace-retention.lock @@DOPPLER_BIN@@ run --config', 'inngest-image'),
+    'inngest-bootstrap.sh::@@HEARTBEAT_SCRIPT@@': ('ExecStart=@@DOPPLER_BIN@@ run --config @@DOPPLER_CONFIG@@ --', 'inngest-image'),
+    'inngest-bootstrap.sh::inngest-trace-retention.sh#2': ('"$DOPPLER_BIN" run --config "$DOPPLER_CONFIG" --', 'inngest-image'),
     'inngest-bootstrap.sh::vector': ('-- /usr/local/bin/vector --config /etc/vector/vector.toml', 'inngest-image'),
     'inngest-cutover-flip.service::inngest-cutover-flip.sh': ('--only-secrets INNGEST_CUTOVER_FLIP', 'inngest-image'),
     'inngest-redis.service::inngest-redis-acl.sh': ('--only-secrets INNGEST_REDIS_PASSWORD -- /usr/local/bin/inngest-redis-acl.sh', 'inngest-image'),
@@ -336,30 +374,38 @@ ACK_REASONS = {
     'infra-config-gate.sh::betterstack-query.sh': ('-c prd_terraform -- scripts/betterstack-query.sh', 'mention'),
     'modules/git-data-userdata/variables.tf::mention': ('exits 1 before the LUKS heredoc', 'mention'),
     'modules/git-data-userdata/variables.tf::mention#2': ('invocations name', 'mention'),
+    'scripts/relay-inngest-flip-read-token.sh::terraform': ('Fix: cd apps/web-platform/infra && doppler run -p soleur -c prd_terraform', 'mention'),
+    'scripts/relay-inngest-flip-read-token.sh::mention': ('(doppler run / terraform output exited', 'mention'),
     'resend-inbound-bootstrap.sh::bash': ('-- bash $0" >&2', 'mention'),
     'web-private-nic-guard.sh::mention': ('SOLEUR_PRIVATE_NIC', 'mention'),
     'web-zot-consumer-probe.sh::mention': ('an anonymous probe gets 401', 'mention'),
 }
 # Pinned: adding an ack without raising this is a CARDINALITY red, and so is fixing a site without
 # removing its ack (STALE-ACK). Lower it in the same commit that removes acks.
-ACK_CARDINALITY = 37
+ACK_CARDINALITY = 41
 
 # ── floors (real-tree scan; a sandbox is a copy of the real tree) ────────────────────────────
-# About half the measured values (2026-12-18: 286 admitted files, 52 invocations). Lower a floor
-# only if you removed call sites; it exists to catch an enumeration that scans nothing.
-MIN_FILES = 140
-MIN_INVOCATIONS = 26
+# About 90% of the measured values (2026-12-18, after the #13634 review: 292 admitted files, 58
+# invocations), so a partial collapse of the walk or the matcher reds, not only a total one. Lower a
+# floor only if you removed files or call sites.
+MIN_FILES = 260
+MIN_INVOCATIONS = 52
 
 REMEDY = ('        remedy: real call -> add --no-fallback before the child command; text that merely '
           'mentions the command -> reword it (e.g. "the Doppler CLI run step"); new acks are for '
-          'deferred calls with a tracking issue, reviewed like any guard change')
+          'deferred calls with a tracking issue, reviewed like any guard change: add '
+          "'<site key>': ('<substring of the flagged line>', '<category>') to ACK_REASONS (the category "
+          'carries the issue number) and raise ACK_CARDINALITY by 1. `bash doppler-no-fallback.test.sh '
+          '--census` lists every site.')
 
 
 def scan(root):
     files = enumerate_files(root)
     sites, findings, nadmitted = [], [], 0
     for rel, e, cls in files:
-        if cls == 'excluded':
+        if cls == 'symlink':
+            findings.append('FINDING site=%s reason=a tracked symlink is not scanned — commit the file '
+                            'itself, or exclude it by path with a reason' % rel)
             continue
         if cls == 'admitted':
             nadmitted += 1
@@ -367,6 +413,15 @@ def scan(root):
             text = fh.read()
         seen = {}
         for n, line in logical_lines(text, e):
+            if e in DOC_EXT:
+                break
+            if CANDIDATE_RE.search(line) and (cls == 'excluded' or not doppler_invocations(line, text)):
+                findings.append('FINDING site=%s line=%d reason=UNPARSED doppler call shape (%s) — write '
+                                'it as a shell call the scanner parses (`doppler run --no-fallback ... --`), '
+                                'or teach INVOKE_RE the spelling with a mutation row'
+                                % (rel, n, 'excluded extension %r' % e if cls == 'excluded' else 'unknown spelling'))
+            if cls == 'excluded':
+                continue
             # Every INVOKE_RE match ends in the verb `run` or `download`; a line holding neither
             # cannot match, so skipping it changes no verdict, only the time.
             if 'run' not in line and 'download' not in line:
@@ -389,7 +444,6 @@ G2_BOUND = {'GIT_DATA_LUKS_KEY'}
 G2_CONFIG = 'prd_git_data'
 # name -> the fallback the child uses when the name is absent from its environment
 OPTIONAL_NAMES = {'BETTERSTACK_LOGS_TOKEN': 'the baked /etc/default/git-data-betterstack copy'}
-ONLY_SECRETS_RE = re.compile(r'(?<![-\w])--only-secrets(?:=|$)')
 NAME_RE = re.compile(r'\$\{?!?([A-Z][A-Z0-9_]{2,})')
 
 
@@ -585,8 +639,12 @@ CONTROL_OUT="$TMPROOT/control.txt"
 if python3 "$SCANNER" "$FROZEN_ROOT" >"$CONTROL_OUT" 2>&1; then
   pass "baseline: the real tree is GREEN (a red baseline would void every mutation row)"
 else
-  fail "baseline: the real tree is RED — every mutation row below is unattributable" \
-    "$(grep -E '^(FINDING|STALE|ACK|G2_FAIL|FLOOR)' "$CONTROL_OUT" | head -8)"
+  # A red baseline voids every row below, and running them only buries the real finding under
+  # cascading row failures and a floor message. Print the findings WITH their remedy lines and stop.
+  printf 'FAIL: baseline: the real tree is RED. The findings, with their remedies (full list: bash %s --census; how to fix: the HOW TO FIX A RED block at the top of this file):\n' \
+    "${BASH_SOURCE[0]##*/}" >&2
+  grep -vE '^(SITE|CENSUS|G2):' "$CONTROL_OUT" | head -40 >&2
+  exit 1
 fi
 grep -E '^(CENSUS|G2):' "$CONTROL_OUT" | sed 's/^/  /'
 
@@ -617,7 +675,9 @@ _pin_site "the git-data bootstrap call" 'cloud-init-git-data\.yml::env' True
 _pin_site "the inngest redactor's secrets download" 'cloud-init-inngest\.yml::secrets-download' True
 _pin_site "the inngest refresh unit (write_files unit text)" 'cloud-init-inngest\.yml::inngest-config-refresh\.sh' True
 _pin_site "a \"\$D\" run unit (resolved-binary spelling)" 'container-restart-monitor\.service::container-restart-monitor\.sh' False
-_pin_site "a \${DOPPLER_BIN} spelling (\"\$DOPPLER_BIN\" run)" 'inngest-bootstrap\.sh::inngest-trace-retention\.sh' False
+_pin_site "a \${DOPPLER_BIN} spelling (\"\$DOPPLER_BIN\" run)" 'inngest-bootstrap\.sh::inngest-trace-retention\.sh#2' False
+_pin_site "a unit-template @@DOPPLER_BIN@@ sentinel" 'inngest-bootstrap\.sh::@@HEARTBEAT_SCRIPT@@' False
+_pin_site "the inngest boot isolation check (CHKEOF heredoc)" 'cloud-init-inngest\.yml::CHKEOF' True
 _pin_site "a \"\$DOPPLER\" spelling that is compliant" 'keyward-enroll\.sh::sh' True
 _pin_site "a .tf / module description mention" 'modules/git-data-userdata/variables\.tf::mention' False
 
@@ -712,13 +772,31 @@ run_row "15 the admitted-extension tuple emptied" red 'FLOOR_FAIL files_scanned=
 m16() { pyedit "$SCN" '    kept = [(i, l) for i, l in' '    return []\n    kept = [(i, l) for i, l in'; }
 run_row "16 logical_lines() drops every line" red 'FLOOR_FAIL invocations=' m16
 m17() { pyedit "$SCN" 'ACK_REASONS = {\n' 'ACK_REASONS = {\n    \x27r17.sh::x\x27: (\x27x\x27, \x27mention\x27),\n'; }
-run_row "17 one ACK_REASONS entry added" red 'ACK_CARDINALITY mismatch: 38 entries, pinned 37' m17
+run_row "17 one ACK_REASONS entry added" red 'ACK_CARDINALITY mismatch: 42 entries, pinned 41' m17
 m18() { pyedit "$1/cloud-init-registry.yml" 'prd -- bash -s <<\x27ZOTEOF\x27' 'prd --no-fallback -- bash -s <<\x27ZOTEOF\x27'; }
 run_row "18 an acked registry call fixed without removing its ack" red 'STALE-ACK site=cloud-init-registry.yml::ZOTEOF reason=now compliant' m18
 m19() { rm "$1/web-bash-synthetic.service"; }
 run_row "19 an acked site deleted" red 'STALE-ACK site=web-bash-synthetic.service::web-bash-synthetic.sh reason=site not found' m19
 m20() { pyedit "$1/web-bash-synthetic.service" 'doppler run --project soleur --config prd --' 'doppler run --config prd --project soleur --'; }
 run_row "20 an acked line edited without re-anchoring its ack" red 'ACK-ANCHOR site=web-bash-synthetic.service::web-bash-synthetic.sh' m20
+m21() { addfile "$1/r21.service" '[Service]\nExecStart=@@DOPPLER_BIN@@ run --config @@DOPPLER_CONFIG@@ -- /bin/r21-target\n'; }
+run_row "21 a @@DOPPLER_BIN@@ unit-template sentinel without the flag" red 'FINDING site=r21.service::r21-target ' m21
+m22() { addfile "$1/r22.sh" '#!/bin/sh\n"/usr/bin/doppler" run --project p -- /bin/r22-target\n'; }
+run_row "22 a quoted absolute path without the flag" red 'FINDING site=r22.sh::r22-target ' m22
+m23() { addfile "$1/r23.sh" '#!/bin/sh\n"${CLI:-doppler}" run --project p -- /bin/r23-target\n'; }
+run_row "23 \${CLI:-doppler} with a default, without the flag" red 'FINDING site=r23.sh::r23-target ' m23
+m24() { addfile "$1/r24.sh" '#!/bin/sh\n"$(command -v doppler)" run -- /bin/r24-target\n'; }
+run_row "24 \"\$(command -v doppler)\" run without the flag" red 'FINDING site=r24.sh::r24-target ' m24
+m25() { addfile "$1/r25.sh" '#!/bin/sh\ndoppler run --no-fallback=0 --project p -- /bin/r25-target\n'; }
+run_row "25 --no-fallback=0 (ParseBool false)" red 'FINDING site=r25.sh::r25-target ' m25
+m26() { addfile "$1/r26.yml" 'runcmd:\n  - [ doppler, run, --project, p, --, /bin/r26-target ]\n'; }
+run_row "26 a YAML list-form argv (no parser for it)" red 'FINDING site=r26.yml line=2 reason=UNPARSED' m26
+m27() { addfile "$1/r27.json" '{"execute-command": "doppler run --project p -- /bin/r27-target"}\n'; }
+run_row "27 a call shape inside an excluded extension (.json)" red "FINDING site=r27.json line=1 reason=UNPARSED doppler call shape (excluded extension '.json')" m27
+m28() { ln -s cloud-init-inngest.yml "$1/r28.yml"; }
+run_row "28 a tracked-tree symlink" red 'FINDING site=r28.yml reason=a tracked symlink' m28
+m29() { pyedit "$SCN" "    r'|@@\\\\w*DOPPLER\\\\w*@@'\n" "    r''\n"; }
+run_row "29 the sentinel arm deleted from INVOKE_RE (the totality check still reds)" red 'reason=UNPARSED doppler call shape (unknown spelling)' m29
 
 # Harness rows
 h2() { addfile "$1/h2.sh" '#!/bin/sh\ndoppler run --no-fallback --only-secrets X --project p --config c -- /bin/h2\n'; }
@@ -729,6 +807,14 @@ h4() { addfile "$1/h4.sh" '#!/bin/sh\ndoppler run --project p \\\n  --no-fallbac
 run_row "H4 the flag on a continuation line" green - h4
 h5() { addfile "$1/h5.sh" '#!/bin/sh\ndoppler run --no-fallback=true --project p -- /bin/h5\n'; }
 run_row "H5 --no-fallback=true" green - h5
+h7() { addfile "$1/h7.sh" '#!/bin/sh
+doppler run --attempts 3 --no-fallback=1 --project p -- /bin/h7
+'; }
+run_row "H7 a value flag before --no-fallback=1" green - h7
+h8() { addfile "$1/h8.sh" '#!/bin/sh
+echo "FATAL: Doppler secrets download failed; doppler read FAILED, run aborted"
+'; }
+run_row "H8 log text naming Doppler near the verbs" green - h8
 h6() {
   m20 "$1"
   pyedit "$SCN" "('--project soleur --config prd -- /bin/bash -p /usr/local/bin/web-bash-synthetic.sh', 'web')" \
@@ -765,7 +851,7 @@ run_row "G2-4 the bound split into repeated --only-secrets flags, same set" gree
 # The merge gate reads FAIL alone, so deleting rows would report FAIL=0 and exit 0. Set to the
 # measured green count; bump it deliberately when adding rows, never lower it to make a run pass.
 TOTAL=$((PASS + FAIL))
-MIN_ASSERTIONS=40
+MIN_ASSERTIONS=53
 if [[ "$PASS" -lt "$MIN_ASSERTIONS" ]]; then
   # printf + exit, NOT fail() (ADR-193).
   printf 'FAIL: assertion count %s < floor %s — the battery silently stopped running. An assertion was deleted or an early return skipped a block; this is not a count to lower.\n' \

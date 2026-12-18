@@ -394,6 +394,13 @@ Every way a Doppler secret copy can reach a host root disk via the CLI:
   host yields `GIT_DATA_LUKS_KEY` offline from the Doppler fallback file, which with a volume image
   opens every user's stored source code. This PR removes that vector for hosts born from the new
   render; the running host keeps it until O5.
+- **Availability trade (review 2026-12-18):** `--no-fallback` removes Doppler's cached copy, so a
+  Doppler API outage now fails the calls that used to fall back. First boot is unchanged (no cache
+  exists yet); the git-data reopen already ran with the flag; the inngest reopen reads a disk file.
+  The new hard-fails are on inngest only: the provision isolation check (loud, retried) and the
+  config-refresh unit (silent; an alert is a #14370 item). During an outage the inngest log
+  redactor masks no Doppler secret by value, only its file-sourced values and regex backstops; a
+  degraded marker for that case is a #14370 item, shipped with the same inngest replace.
 - **Brand-survival threshold:** `single-user incident`
 - **Threshold decision (challengeable):** the store is every user's source code and the failure mode
   is a total git-data outage at the replace, so one incident is brand-level; matches the LUKS sibling
@@ -640,8 +647,9 @@ already pinned byte for byte by `inngest-redis-luks.test.sh` T1.16m, and the fat
 gets a presence assertion there (Proposed Solution 2), so Guard 2 does not duplicate either.
 
 **Assembly.** The same stage-2 logical lines, selected by content anchor (the `LUKSEOF` heredoc in
-`cloud-init-git-data.yml` and the `git-data-bootstrap.sh` target), parsed with the copied anchored
-`ONLY_SECRETS_RE` (comma and repeated-flag forms both read). The read set is the `$NAME` / `${NAME…}`
+`cloud-init-git-data.yml` and the `git-data-bootstrap.sh` target), parsed by `bound_of()` over the
+call's flag prefix (comma and repeated-flag forms both read; review 2026-12-18 removed an unused
+`ONLY_SECRETS_RE`). The read set is the `$NAME` / `${NAME…}`
 references in the heredoc body, `git-data-bootstrap.sh` and the `git-data-emit` script, intersected with
 the `doppler_secret` names Terraform assigns to the git-data config (`git-data*.tf`).
 
