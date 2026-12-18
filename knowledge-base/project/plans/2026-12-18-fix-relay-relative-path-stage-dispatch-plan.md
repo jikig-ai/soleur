@@ -11,6 +11,33 @@ lane: cross-domain
 
 # fix: relay-inngest-flip-read-token.sh --stage by a relative path
 
+## Enhancement Summary
+
+**Deepened on:** 2026-12-18
+**Sections enhanced:** Research Insights (empirical verification), Guard Contract (measured mutation
+outcomes), Acceptance Criteria (AC3/AC4 pre-measured).
+**Agents used:** plan-review panel (architecture-strategist, code-simplicity-reviewer, CTO devex),
+CTO technical ruling, learnings-researcher. Deepen fan-out was kept minimal per the MINIMAL sizing;
+the value here came from running the change, not from more agents.
+
+### Key Improvements
+
+1. The planned row and fix were prototyped in scratch copies of the suite (`git archive` of the
+   script, its suite, the operator library, the fixture helpers and the loader; stubs only, no live
+   CLI) and run end to end: RED, GREEN and two mutants all behave as the plan predicts (table in
+   Research Insights).
+2. Plan-review folded in: the absolute-path baseline run was dropped (the printed digest is built
+   from the absolute `$SCRIPT_REAL` either way), the unfixed exit code corrected (2, not 64), the
+   RED-then-bump order made explicit, and a post-merge #12158 comment added because the fix voids any
+   plan digest printed before merge.
+
+### New Considerations Discovered
+
+- `soleur_op_plan_digest` hashes the script's own content, so merging this fix invalidates the digest
+  in the latest #12158 seed comment (fail-safe refusal, but confusing): covered by the Post-merge step.
+- M4 (a non-failing wrong-field read) reds 19 rows including w.3, so the ledger-keyed assertion in
+  w.19 is belt-and-braces with the existing suite, not the only line of defence.
+
 ## Overview
 
 `apps/web-platform/infra/scripts/relay-inngest-flip-read-token.sh` changes directory into the
@@ -83,6 +110,18 @@ needed. This matches the issue's own claim.
   `MIN_CASES=<n>` directly above the `if`; the shape is unchanged by a bump.
 - Baseline measured 2026-12-18 in this worktree: `bash apps/web-platform/infra/scripts/relay-inngest-flip-read-token.test.sh`
   -> `104 passed, 0 failed`, 63 s wall.
+
+**Empirical verification (deepen-plan, 2026-12-18).** Scratch copies under the session scratchpad,
+built from `git archive HEAD` of `apps/web-platform/infra/scripts`, `plugins/soleur/scripts/lib`,
+`plugins/soleur/test/lib` and `.github/actions/infra-credentials` (the only repo paths the suite
+reads), with the exact w.19 text from Step 1. No live CLI was reachable (the suite's own stub PATH).
+
+| Copy | Script state | `MIN_CASES` | Result |
+|---|---|---|---|
+| red | unfixed | 104 | `104 passed, 1 failed` - only `FAIL w.19`, output `SOLEUR_BOOTSTRAP_UNKNOWN_STAGE stage=relay-tierb-secret` then an empty stage list |
+| green | fixed (4 swaps) | 105 | `105 passed, 0 failed`, rc 0; AC1 range count `0`, AC2 count `6`, probe count `3` |
+| m2 | fixed, impact read reverted to `BASH_SOURCE` | 105 | `104 passed, 1 failed` - only `FAIL w.19` (M2 confirmed) |
+| m4 | fixed, impact read on field 4 | 105 | `86 passed, 19 failed` - w.19 plus w.3, w.4, w.5, g2.9b, v.* (M4 confirmed; the apply/verify rows red because the ledger key no longer matches) |
 
 **Institutional learnings.**
 - `knowledge-base/project/learnings/test-failures/2026-10-11-a-pin-that-reports-through-the-gate-it-pins-is-silenced-by-disarming-the-gate.md`
@@ -194,9 +233,9 @@ and rollback reads; the unknown-stage `soleur_op_list` read is covered by the AC
 | # | Mutation (applied to the fixed script) | Expected |
 |---|---|---|
 | M1 | Revert the class lookup to `"${BASH_SOURCE[0]}"` | w.19 RED (`UNKNOWN_STAGE`, `PLAN_RC` 64 - the list read is fixed, so it reaches `exit 64`) |
-| M2 | Revert only the impact read to `"${BASH_SOURCE[0]}"` (class lookup fixed) | w.19 RED (`set -e` aborts, `STAGE_FAILED`, `PLAN_RC` != 0) |
+| M2 | Revert only the impact read to `"${BASH_SOURCE[0]}"` (class lookup fixed) | w.19 RED (`set -e` aborts, `STAGE_FAILED`, `PLAN_RC` != 0) - measured: only w.19 fails |
 | M3 | Revert only the rollback read (second member after a compliant first) | w.19 RED (same as M2) |
-| M4 | Make the impact read succeed on the wrong field (`"$SCRIPT_PATH" "$stage" 4`): a non-failing wrong read, so `set -e` does not fire | w.19 RED (ledger lines are keyed by a digest that is not the printed `DIG`, so the count is 0, not 1); w.3 reds too |
+| M4 | Make the impact read succeed on the wrong field (`"$SCRIPT_PATH" "$stage" 4`): a non-failing wrong read, so `set -e` does not fire | w.19 RED (ledger lines are keyed by a digest that is not the printed `DIG`, so the count is 0, not 1); w.3 reds too - measured: 19 rows fail |
 | M5 | Revert the unknown-stage `soleur_op_list` read | AC1 static check prints `1`, not `0` (no row covers it, by design) |
 
 **Harness rows.**
