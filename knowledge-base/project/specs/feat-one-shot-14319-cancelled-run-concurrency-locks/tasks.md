@@ -57,7 +57,7 @@ Rulings: `decision-challenges.md` (T1-T14). Issue #14319, epic #11556, draft PR 
 
 ## Phase 6: Measurement and ship evidence
 
-- [ ] 6.1 Binding supersession probe (CTO T13): push the fixed head normally, `gh run cancel` run A while `detect` is queued or in progress, push a trivial successor (run B), read both runs' jobs. Pass: A's `detect` cancelled and `quality-advisory` with 0 steps. Record B's lag. Do not edit the PR body during the probe.
+- [x] 6.1 Binding supersession probe (CTO T13): push the fixed head normally, `gh run cancel` run A while `detect` is queued or in progress, push a trivial successor (run B), read both runs' jobs. Pass: A's `detect` cancelled and `quality-advisory` with 0 steps. Record B's lag. Do not edit the PR body during the probe.
 - [ ] 6.2 PR body: before rows, 585 s / 618 s baselines, the 5-of-5 negative control, probe run IDs and result, the RED census excerpt, `Closes #14319`, `Ref #11556`.
 - [ ] 6.3 Ship ready path: launch the lane only once load5 < nproc; act only on step 3's `READY_LANE` line.
 - [ ] 6.4 CI's required `test` is green on the head's `ready_for_review` run.
