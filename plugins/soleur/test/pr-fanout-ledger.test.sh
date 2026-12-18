@@ -78,6 +78,26 @@ LEDGER="${PR_FANOUT_LEDGER:-$REPO_ROOT/scripts/pr-fanout-ledger.txt}"
 PARTS="${PR_FANOUT_PARTS:-AB}"
 SELF="$SCRIPT_DIR/$(basename "${BASH_SOURCE[0]}")"
 A0_FLOOR=15
+# The shared quote-aware `if:` splitter (scripts/lib/gha_if_split.py, also imported by
+# scripts/probe-merge-group-coverage.sh). Derived from THIS script's directory and passed
+# into the stdin heredocs, which have no __file__; never from the repo root.
+GHA_LIB_DIR="$SCRIPT_DIR/../../../scripts/lib"
+
+# A8 exemptions (#14319, CTO T12): jobs whose job-level `if:` carries always() without a
+# top-level !cancelled() on purpose. Keyed <file>:<job-id>; the value is the reason. This
+# literal is the source of truth the ADR-216 addendum names; a sixth key needs a review that
+# reads this line. A key that is not an in-scope, non-compliant A8 record, for ANY reason
+# (absent, renamed, compliant, dropped always(), moved out of scope), FAILs as stale.
+declare -A EXEMPT=(
+  ["ci.yml:test"]="required context (ADR-032, ADR-276 Decision 4): a skipped required check can pass fail-open"
+  ["apply-sentry-infra.yml:sentry-destroy-required"]="required aggregator the reaper can cancel (ADR-032); #14320 owns any change"
+  ["apply-rundevoo-infra.yml:rundevoo-destroy-required"]="required aggregator the reaper can cancel (ADR-032); #14320 owns any change"
+  ["infra-validation.yml:infra-validate-required"]="aggregator: seconds-long, holds only its own workflow's group"
+  ["infra-validation.yml:deploy-script-tests-done"]="designed SUPERSEDED-CLASS cancellation classifier"
+)
+# The compliant in-scope records A8 must contain AT LEAST (a superset check: a future
+# compliant job never reddens it; a fixed job that silently left scope does).
+A8_COMPLIANT_MIN="ci.yml:oracle-index-check pr-quality-guards.yml:quality-advisory skill-security-scan-corpus.yml:calibration validate-vector-config.yml:validate-vector-config"
 
 # CASES is incremented at every CALL SITE, never inside pass()/fail(), so the A7
 # floor moves independently of the verdict machinery it backstops (ADR-193).
@@ -112,14 +132,22 @@ GROUP_SHAPES=""
 #   FIRE <file> <jobs> <paths> <cancel> <bad-forms> <tgroup>  a firing workflow
 #   SYM  <file>                                           a symlink (rejected via lstat)
 #   ERR  <file> <message>                                 unparseable / not a mapping
+#   CWF  <file> <wfconc yes|no> <prt yes|no> <members>    A8: one per firing workflow
+#   CANC <file> <job> <in|out> <complies yes|no>          A8: one per always() job of a
+#                                                         firing workflow with a
+#                                                         workflow-level concurrency: key
 # <bad-forms> is `-` or a `|`-joined list of `<scope>=<expr>` for every
 # cancel-in-progress value that is none of the accepted spellings. <tgroup> is
 # `-` or the US(0x1f)-joined group expressions of every block using the ternary
 # form (A6 compares them to ci.yml's; `|` cannot be the joiner, the idiom
-# itself contains `||`).
+# itself contains `||`). A8 decisions are made HERE, by classify() in
+# scripts/lib/gha_if_split.py, and only the verdict is emitted: a block-scalar
+# `if:` holds newlines and would break this line-based TSV.
 enumerate() { # <dir> -> TSV on stdout
-  PR_FANOUT_ENUM_DIR="$1" python3 - <<'PY'
+  PR_FANOUT_ENUM_DIR="$1" PR_FANOUT_GHA_LIB="$GHA_LIB_DIR" python3 - <<'PY'
 import os, re, sys, yaml
+sys.path.insert(0, os.environ["PR_FANOUT_GHA_LIB"])
+from gha_if_split import classify
 d = os.environ["PR_FANOUT_ENUM_DIR"]
 TERNARY = "${{ github.event_name == 'pull_request' }}"
 SPELLINGS = "true | false | " + TERNARY
@@ -273,6 +301,30 @@ for f in sorted(firing):
     out.append("FIRE\t%s\t%d\t%s\t%s\t%s\t%s" % (
         f, job_count(doc), paths, cancel,
         "|".join(bad) if bad else "-", "\x1f".join(tgroups) if tgroups else "-"))
+
+# A8 — the cancellation census (#14319). Scope: the firing set above, narrowed to
+# workflows with a WORKFLOW-level concurrency: key whatever cancel-in-progress says (the
+# repo-wide reaper cancels superseded PR runs of any of them, ADR-216). A member is a job
+# whose job-level if: contains always(); classify() decides scope and compliance.
+for f in sorted(firing):
+    doc = docs[f]
+    jobs = doc.get("jobs") or {}
+    if not isinstance(jobs, dict):
+        jobs = {}
+    wfconc = doc.get("concurrency") is not None
+    prt = "pull_request_target" in norm_on(doc.get("on", doc.get(True)))
+    members = []
+    for jn, j in jobs.items():
+        if not isinstance(j, dict):
+            continue
+        member, in_scope, complies = classify(j.get("if"))
+        if member:
+            members.append((str(jn), in_scope, complies))
+    out.append("CWF\t%s\t%s\t%s\t%d" % (f, "yes" if wfconc else "no", "yes" if prt else "no", len(members)))
+    if not wfconc:
+        continue
+    for jn, in_scope, complies in members:
+        out.append("CANC\t%s\t%s\t%s\t%s" % (f, jn, "in" if in_scope else "out", "yes" if complies else "no"))
 sys.stdout.write("\n".join(out) + "\n")
 PY
 }
@@ -449,6 +501,90 @@ run_part_a() {
       fi
     fi
   done < "$lrows"
+
+  run_a8 "$enum"
+}
+
+# A8 — cancellation census (#14319; plan Guard 1). In every PR-firing workflow with a
+# workflow-level concurrency: key, every job that can run on a pull_request run and whose
+# job-level if: contains always() carries !cancelled() as a top-level && conjunct, unless it
+# is one of the EXEMPT keys. Without it a superseded run re-spawns the job after the cancel
+# and holds the workflow's concurrency group for the job's whole runtime (585 s / 618 s
+# measured), freezing the new head's required contexts. Fixed minimum per run: 5 exemption
+# checks + 1 precondition + 1 anti-vacuity + >= 3 fixed-job records + 2 named scope lines.
+run_a8() { # <enum-file>
+  local enum="$1" f job scope ok key conc prt n
+  local -A rec=() compliant=()
+
+  while IFS=$'\t' read -r f job scope ok; do
+    key="$f:$job"
+    rec["$key"]="$scope/$ok"
+    if [[ "$scope" == "out" ]]; then
+      CASES=$((CASES + 1))
+      pass "A8 scope: $key out (a top-level conjunct keeps it off pull_request runs)"
+    elif [[ "$ok" == "yes" ]]; then
+      compliant["$key"]=1
+      CASES=$((CASES + 1))
+      pass "A8 $key: !cancelled() is a top-level && conjunct"
+    elif [[ -z "${EXEMPT[$key]+x}" ]]; then
+      CASES=$((CASES + 1))
+      fail "A8 $key: add !cancelled() as a top-level && conjunct (advisory jobs are not exempted)"
+    fi
+  done < <(awk -F'\t' '$1=="CANC"{print $2"\t"$3"\t"$4"\t"$5}' "$enum")
+
+  # Precondition (fail-closed): the scope rule's `!= 'pull_request'` form is not sound for a
+  # workflow that also triggers on pull_request_target, so no in-scope workflow with that
+  # trigger may carry an always() job until a scope rule for it exists.
+  local pre_bad=0
+  while IFS=$'\t' read -r f conc prt n; do
+    if [[ "$conc" == "yes" && "$prt" == "yes" && "$n" -gt 0 ]]; then
+      pre_bad=$((pre_bad + 1))
+      CASES=$((CASES + 1))
+      fail "A8: $f is in scope and triggers on pull_request_target; add a scope rule for that trigger"
+    fi
+  done < <(awk -F'\t' '$1=="CWF"{print $2"\t"$3"\t"$4"\t"$5}' "$enum")
+  if [[ "$pre_bad" -eq 0 ]]; then
+    CASES=$((CASES + 1))
+    pass "A8 precondition: no in-scope pull_request_target workflow has an always() job"
+  fi
+
+  # Named scope lines: the two shapes the scope rule turns on, read from the tree.
+  CASES=$((CASES + 1))
+  if awk -F'\t' '$1=="CWF" && $2=="vendor-pin-verify.yml" && $3=="no"{found=1} END{exit !found}' "$enum"; then
+    pass "A8 scope: vendor-pin-verify.yml out (no workflow-level concurrency)"
+  else
+    fail "A8 scope: vendor-pin-verify.yml is not a firing workflow without workflow-level concurrency" \
+      "CWF vendor-pin-verify.yml wfconc=no" "$(awk -F'\t' '$1=="CWF" && $2=="vendor-pin-verify.yml"' "$enum")"
+  fi
+  CASES=$((CASES + 1))
+  if awk -F'\t' '$1=="CWF" && $2=="cla-evidence.yml" && $3=="yes" && $4=="yes" && $5==0{found=1} END{exit !found}' "$enum"; then
+    pass "A8 precondition: cla-evidence.yml has no always() job"
+  else
+    fail "A8 precondition: cla-evidence.yml is not an in-scope pull_request_target workflow with zero always() jobs" \
+      "CWF cla-evidence.yml wfconc=yes prt=yes members=0" "$(awk -F'\t' '$1=="CWF" && $2=="cla-evidence.yml"' "$enum")"
+  fi
+
+  # Stale exemptions: each key must still be an in-scope, non-compliant record.
+  for key in $(printf '%s\n' "${!EXEMPT[@]}" | sort); do
+    CASES=$((CASES + 1))
+    if [[ "${rec[$key]-}" == "in/no" ]]; then
+      pass "A8 exempt $key: ${EXEMPT[$key]}"
+    else
+      fail "A8 stale exemption $key: delete the row in EXEMPT (pr-fanout-ledger.test.sh)"
+    fi
+  done
+
+  # Anti-vacuity: the compliant in-scope records contain AT LEAST the pinned four.
+  local missing=""
+  for key in $A8_COMPLIANT_MIN; do
+    [[ -n "${compliant[$key]+x}" ]] || missing+=" $key"
+  done
+  CASES=$((CASES + 1))
+  if [[ -z "$missing" ]]; then
+    pass "A8 anti-vacuity: the compliant in-scope records contain all of: $A8_COMPLIANT_MIN"
+  else
+    fail "A8 anti-vacuity: the compliant in-scope records lack:$missing — each must be an in-scope always() job with a top-level !cancelled() conjunct"
+  fi
 }
 
 # ── Part B — mutation battery ────────────────────────────────────────────────
@@ -547,6 +683,41 @@ PY
 
 ledger_row() { # <copy> <workflow> -> the row line
   awk -F'\t' -v w="$2" '!/^#/ && $1==w' "$1/ledger.txt"
+}
+
+# classify_triple <if-string> -> "member in_scope complies" as 0/1, from the SAME
+# classify() the enumerator calls (scripts/lib/gha_if_split.py).
+classify_triple() {
+  A8_IF="$1" PR_FANOUT_GHA_LIB="$GHA_LIB_DIR" python3 - <<'PY'
+import os, sys
+sys.path.insert(0, os.environ["PR_FANOUT_GHA_LIB"])
+from gha_if_split import classify
+print(" ".join("1" if x else "0" for x in classify(os.environ["A8_IF"])))
+PY
+}
+
+# a8_unit <row> <want-triple> <if-string> — a classify() unit row (Part B only, 1 case).
+a8_unit() {
+  local row="$1" want="$2" got
+  CASES=$((CASES + 1))
+  got="$(classify_triple "$3")"
+  if [[ "$got" == "$want" ]]; then
+    pass "$row classify -> member in_scope complies = $got"
+  else
+    fail "$row classify($3)" "$want" "$got"
+  fi
+}
+
+# job_if <copy> <file> <job> -> the parsed job-level if: on one line (repr), or empty.
+job_if() {
+  MUT_FILE="$1/workflows/$2" MUT_JOB="$3" python3 - <<'PY'
+import os, yaml
+with open(os.environ["MUT_FILE"]) as fh:
+    doc = yaml.safe_load(fh)
+j = (doc.get("jobs") or {}).get(os.environ["MUT_JOB"]) or {}
+v = j.get("if")
+print(repr(v) if isinstance(v, str) else "")
+PY
 }
 
 run_part_b() {
@@ -674,6 +845,122 @@ run_part_b() {
   mutate_yaml "$m" ci.yml "k = sorted(doc['jobs'])[0]; doc['jobs'][k] = {'uses': './.github/workflows/zz-reusable.yml'}"
   red_mutant B12 "$m" "^  FAIL: A3 ci\.yml: $((ci_declared + 3)) declared, row allows $ci_allowed"
 
+  # ── A8 cancellation census mutants (#14319; plan Guard 1 matrix) ──────────
+  local a8_add='!cancelled[(][)] as a top-level && conjunct'
+  local a8_job="{'runs-on': 'ubuntu-latest', 'if': 'always()', 'steps': [{'run': 'true'}]}"
+  local a8_stale=' delete the row in EXEMPT [(]pr-fanout-ledger[.]test[.]sh[)]$'
+
+  # B-A8-1 — the guard removed from quality-advisory.
+  m="$(make_copy)"; assert_fixture_dir "$m"
+  mutate_yaml "$m" pr-quality-guards.yml "j = doc['jobs']['quality-advisory']; j['if'] = j['if'].replace('!cancelled() && ', '')"
+  red_mutant B-A8-1 "$m" "^  FAIL: A8 pr-quality-guards[.]yml:quality-advisory: add $a8_add"
+
+  # B-A8-2 — own dispatch: always() -> true in every job-level if: of the in-scope files.
+  # Every member drops out, so anti-vacuity reds AND all five exemptions go stale
+  # (the "dropped always()" case), exactly five times.
+  m="$(make_copy)"; assert_fixture_dir "$m"
+  for f in ci.yml pr-quality-guards.yml skill-security-scan-corpus.yml validate-vector-config.yml \
+           apply-sentry-infra.yml apply-rundevoo-infra.yml infra-validation.yml scheduled-real-sdk-ask-probe.yml; do
+    mutate_yaml "$m" "$f" "[j.__setitem__('if', __import__('re').sub(r'(?i)always\\s*\\(\\s*\\)', 'true', j['if'])) for j in (doc.get('jobs') or {}).values() if isinstance(j, dict) and isinstance(j.get('if'), str)]"
+  done
+  red_mutant B-A8-2 "$m" '^  FAIL: A8 anti-vacuity: the compliant in-scope records lack: ci[.]yml:oracle-index-check' "^  FAIL: A8 stale exemption ci[.]yml:test:$a8_stale"
+  CASES=$((CASES + 1))
+  local nstale
+  nstale="$(grep -cE '^  FAIL: A8 stale exemption ' "$m/child.out" 2>/dev/null)"
+  if [[ "$nstale" == "5" ]]; then
+    pass "B-A8-2 exactly 5 stale-exemption lines"
+  else
+    fail "B-A8-2 stale-exemption line count" "5" "'$nstale'"
+  fi
+
+  # B-A8-3 — a second member named `test` in validate-vector-config.yml: also catches an
+  # exemption lookup keyed on the job id alone (ci.yml:test is exempt).
+  m="$(make_copy)"; assert_fixture_dir "$m"
+  mutate_yaml "$m" validate-vector-config.yml "doc['jobs']['test'] = $a8_job"
+  red_mutant B-A8-3 "$m" "^  FAIL: A8 validate-vector-config[.]yml:test: add $a8_add"
+
+  # B-A8-4 — the guard moved into a disjunct. The one CHILD row that proves the enumerator
+  # calls the shared classify(): a naive substring check survives every other child row.
+  m="$(make_copy)"; assert_fixture_dir "$m"
+  mutate_yaml "$m" pr-quality-guards.yml "doc['jobs']['quality-advisory']['if'] = \"always() && (github.event_name == 'x' || !cancelled())\""
+  red_mutant B-A8-4 "$m" "^  FAIL: A8 pr-quality-guards[.]yml:quality-advisory: add $a8_add"
+
+  # B-A8-5 — the guard only in a YAML comment, by raw sed on the quality-advisory if: line
+  # (PyYAML would drop the comment on a round-trip). First prove the row cannot degrade into
+  # B-A8-1: the parsed if: has no !cancelled() AND the raw line still carries it after `#`.
+  m="$(make_copy)"; assert_fixture_dir "$m"
+  sed -i "s/^    if: always() && !cancelled() && github\\.event_name == 'pull_request'  # /    if: always() \\&\\& github.event_name == 'pull_request'  # !cancelled() /" "$m/workflows/pr-quality-guards.yml"
+  CASES=$((CASES + 1))
+  local qa_if
+  qa_if="$(job_if "$m" pr-quality-guards.yml quality-advisory)"
+  if [[ -n "$qa_if" && "$qa_if" != *'!cancelled()'* ]] \
+     && grep -Eq "^    if: always\\(\\) && github[.]event_name == 'pull_request'  #.*!cancelled\\(\\)" "$m/workflows/pr-quality-guards.yml"; then
+    pass "B-A8-5 shape: parsed if: has no !cancelled(), the raw line carries it in a comment"
+  else
+    fail "B-A8-5 shape: the comment-only mutation did not produce the intended shape" "parsed if without !cancelled() + raw '#.*!cancelled()'" "$qa_if"
+  fi
+  red_mutant B-A8-5 "$m" "^  FAIL: A8 pr-quality-guards[.]yml:quality-advisory: add $a8_add"
+
+  # B-A8-7 — !cancelled() added to required ci.yml test: stale (pins the ADR-032 prohibition).
+  m="$(make_copy)"; assert_fixture_dir "$m"
+  mutate_yaml "$m" ci.yml "j = doc['jobs']['test']; j['if'] = j['if'].replace('always() &&', 'always() && !cancelled() &&', 1)"
+  red_mutant B-A8-7 "$m" "^  FAIL: A8 stale exemption ci[.]yml:test:$a8_stale"
+
+  # B-A8-8 — the exempt job renamed: stale (absent job).
+  m="$(make_copy)"; assert_fixture_dir "$m"
+  mutate_yaml "$m" infra-validation.yml "doc['jobs']['deploy-script-tests-done-renamed'] = doc['jobs'].pop('deploy-script-tests-done')"
+  red_mutant B-A8-8 "$m" "^  FAIL: A8 stale exemption infra-validation[.]yml:deploy-script-tests-done:$a8_stale"
+
+  # B-A8-10 — an advisory always() job in a cancel-in-progress: false workflow: the scope
+  # keys on the workflow-level concurrency: block, never on cancel.
+  m="$(make_copy)"; assert_fixture_dir "$m"
+  mutate_yaml "$m" apply-sentry-infra.yml "doc['jobs']['zz-advisory'] = $a8_job"
+  red_mutant B-A8-10 "$m" "^  FAIL: A8 apply-sentry-infra[.]yml:zz-advisory: add $a8_add"
+
+  # B-A8-12 — the PR-excluding conjunct removed from the BLOCK-SCALAR if: of
+  # notify-main-failure, by raw sed so the `if: |` survives: proves a multi-line if:
+  # reaches the TSV verdict intact.
+  m="$(make_copy)"; assert_fixture_dir "$m"
+  sed -i "s/^      always() && github\\.event_name == 'push' &&\$/      always() \\&\\&/" "$m/workflows/infra-validation.yml"
+  red_mutant B-A8-12 "$m" "^  FAIL: A8 infra-validation[.]yml:notify-main-failure: add $a8_add"
+
+  # B-A8-13 — an always() job in the in-scope pull_request_target workflow: the precondition.
+  m="$(make_copy)"; assert_fixture_dir "$m"
+  mutate_yaml "$m" cla-evidence.yml "doc['jobs']['zz-always'] = $a8_job"
+  red_mutant B-A8-13 "$m" '^  FAIL: A8: cla-evidence[.]yml is in scope and triggers on pull_request_target; add a scope rule for that trigger$'
+
+  # B-A8-14 — an exempt job moved out of scope by a top-level PR-excluding conjunct:
+  # stale (the case #14320 will likely hit on the *-required jobs).
+  m="$(make_copy)"; assert_fixture_dir "$m"
+  mutate_yaml "$m" infra-validation.yml "j = doc['jobs']['infra-validate-required']; j['if'] = \"github.event_name == 'push' && \" + j['if']"
+  red_mutant B-A8-14 "$m" "^  FAIL: A8 stale exemption infra-validation[.]yml:infra-validate-required:$a8_stale"
+
+  # classify() unit rows (Part B only; the enumerator calls the same function).
+  a8_unit "B-A8-6 wrapper + case spelling" "1 1 0" "\${{ Always() && github.event_name == 'pull_request' }}"
+  local fi_moved
+  fi_moved="$(MUT_FILE="$PRISTINE/workflows/scheduled-real-sdk-ask-probe.yml" python3 - <<'PY'
+import os, yaml
+with open(os.environ["MUT_FILE"]) as fh:
+    v = ((yaml.safe_load(fh).get("jobs") or {}).get("file-issue") or {}).get("if")
+c = "github.event_name != 'pull_request' && "
+# Empty when the real if: no longer carries the conjunct: the row then FAILs, never passes.
+print(v.replace(c, "", 1) + " || github.event_name != 'pull_request'" if isinstance(v, str) and c in v else "")
+PY
+)"
+  if [[ -n "$fi_moved" ]]; then
+    a8_unit "B-A8-11 file-issue's real if: with != 'pull_request' moved into a || disjunct" "1 1 0" "$fi_moved"
+  else
+    CASES=$((CASES + 1))
+    fail "B-A8-11 could not read file-issue's if: with a top-level != 'pull_request' conjunct" "a parsed if:" "(none)"
+  fi
+  a8_unit "B-A8-H2 swapped + wrapped conjuncts comply" "1 1 1" "\${{ !cancelled() && always() }}"
+  a8_unit "B-A8-H3 !cancelled() without always() is no member" "0 1 1" "\${{ !cancelled() }}"
+  a8_unit "B-A8-H5 !cancelled() on the second line complies" "1 1 1" $'always() &&\n  !cancelled() && github.event_name == \'pull_request\'\n'
+  a8_unit "B-A8-H6 parenthesised PR-excluding predicate stays in scope" "1 1 0" "always() && (github.event_name == 'push' || x)"
+  a8_unit "B-A8-H7 top-level || stays in scope" "1 1 0" "always() || github.event_name == 'push'"
+  a8_unit "B-A8-H9 a quoted ')' cannot hide the top-level ||" "1 1 0" "always() && github.event_name != 'pull_request' && contains(github.head_ref, ')') || github.event_name == 'pull_request'"
+  a8_unit "B-A8-H10 !cancelled() beside a top-level || does not comply" "1 1 0" "always() && !cancelled() || github.event_name == 'pull_request'"
+
   # B9 — must PASS: a closed-only workflow with no row (mirrors
   # cleanup-unmerged-bot-branches.yml); the A1 summary is unchanged.
   m="$(make_copy)"; assert_fixture_dir "$m"; out="$m/child.out"; rc=0
@@ -724,17 +1011,24 @@ echo "=== pr-fanout-ledger.test.sh ==="
 # RED mutants (B1-B8, B6b, B6c, B6d, B6e, B6f, B7b, B-sym, B11, B12) x (landed +
 # verdict) = 34, 3 must-PASS rows (B9, B9b, B10) x 2 = 6, plus B0, the B8
 # direct-exit check and B-A7 x 3 = 5 -> 45; 122 + 45 = 167 for a full run.
+# A8 (#14319) adds a fixed Part A minimum of 12 (5 exemption checks + 1
+# precondition + 1 anti-vacuity + 3 fixed-job records + 2 named scope lines)
+# -> 134 for Part A, and to Part B 11 child-run RED rows (B-A8-1..5, 7, 8, 10,
+# 12-14) x 2 = 22, the B-A8-2 exact-five count and the B-A8-5 shape check = 2,
+# and 9 classify() unit rows x 1 (B-A8-6, 11, H2, H3, H5, H6, H7, H9, H10) = 9
+# -> 78; 134 + 78 = 212 for a full run. These are lower bounds, never the
+# measured count (a legitimately deleted workflow must not redden A7).
 # Measured on the 2026-09-14 tree (22 firing): 178 Part A + 45 Part B = 223 (the
 # figure is read from the run, never hand-summed). A Part-A-only run
 # (PR_FANOUT_PARTS=A) gets the Part A floor; children pass 0.
 if [[ -z "${PR_FANOUT_MIN_CASES:-}" ]]; then
-  if [[ "$PARTS" == *B* ]]; then PR_FANOUT_MIN_CASES=167; else PR_FANOUT_MIN_CASES=122; fi
+  if [[ "$PARTS" == *B* ]]; then PR_FANOUT_MIN_CASES=212; else PR_FANOUT_MIN_CASES=134; fi
 fi
-# The `:-167` default duplicates the full-run literal above on purpose: the
+# The `:-212` default duplicates the full-run literal above on purpose: the
 # meta-guard constructs its mutant from a LITERAL bound adjacent to the `if`
 # below, and an env-only bound is unconstructible (measured: it dropped this
 # suite into the uncovered set).
-MIN_CASES="${PR_FANOUT_MIN_CASES:-167}"
+MIN_CASES="${PR_FANOUT_MIN_CASES:-212}"
 if [[ "$CASES" -lt "$MIN_CASES" ]]; then
   echo "FAIL: only $CASES assertions ran (floor $MIN_CASES)" >&2
   exit 1

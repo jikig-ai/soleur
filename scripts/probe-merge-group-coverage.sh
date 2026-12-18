@@ -49,7 +49,9 @@ ROOT="${1:-$(cd "$SCRIPT_DIR/.." && pwd)}"
 
 command -v python3 >/dev/null 2>&1 || { echo "::error::merge-group-coverage: python3 not found" >&2; exit 2; }
 
-exec python3 - "$ROOT" <<'PY'
+# SCRIPT_DIR goes in as argv[2]: the heredoc has no __file__, and the shared splitter lives in
+# "$SCRIPT_DIR/lib" (never resolved from ROOT: the coverage suite runs this under env -i from a sandbox).
+exec python3 - "$ROOT" "$SCRIPT_DIR" <<'PY'
 import glob
 import json
 import os
@@ -60,6 +62,15 @@ try:
     import yaml
 except ImportError:
     print("::error::merge-group-coverage: python3 has no PyYAML module")
+    sys.exit(2)
+
+# The quote-aware depth-0 splitter is shared with the A8 cancellation census
+# (plugins/soleur/test/pr-fanout-ledger.test.sh, #14319); one copy, in scripts/lib/gha_if_split.py.
+sys.path.insert(0, os.path.join(sys.argv[2], "lib"))
+try:
+    from gha_if_split import _split_top, _wrapped_in_parens
+except ImportError as exc:
+    print("::error::merge-group-coverage: cannot import scripts/lib/gha_if_split.py (%s)" % exc)
     sys.exit(2)
 
 # The synthetic workflow; the contexts it (and only it) covers on merge_group are the CLA
@@ -167,62 +178,6 @@ def _strip_negations(s):
         out.append(c)
         i += 1
     return "".join(out)
-
-
-def _split_top(s, op):
-    """Split s on the two-character operator `op` ('&&' or '||') at parenthesis depth 0 and
-    outside single/double-quoted strings."""
-    parts = []
-    depth = 0
-    quote = None
-    cur = []
-    i = 0
-    n = len(s)
-    while i < n:
-        c = s[i]
-        if quote:
-            cur.append(c)
-            if c == quote:
-                quote = None
-            i += 1
-            continue
-        if c in "'\"":
-            quote = c
-        elif c == "(":
-            depth += 1
-        elif c == ")":
-            depth -= 1
-        if depth == 0 and s.startswith(op, i):
-            parts.append("".join(cur))
-            cur = []
-            i += 2
-            continue
-        cur.append(c)
-        i += 1
-    parts.append("".join(cur))
-    return parts
-
-
-def _wrapped_in_parens(t):
-    """True when the whole of t is one parenthesised group `( ... )`."""
-    if not (t.startswith("(") and t.endswith(")")):
-        return False
-    depth = 0
-    quote = None
-    for i, c in enumerate(t):
-        if quote:
-            if c == quote:
-                quote = None
-            continue
-        if c in "'\"":
-            quote = c
-        elif c == "(":
-            depth += 1
-        elif c == ")":
-            depth -= 1
-            if depth == 0 and i != len(t) - 1:
-                return False
-    return depth == 0
 
 
 # Terms that do not depend on the event: they run on a merge_group exactly as on any other event.

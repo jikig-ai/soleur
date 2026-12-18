@@ -58,7 +58,7 @@ jobs:
     # always() is load-bearing: on non-push events detect-duplicate is
     # skipped, and a plain needs-graph would skip this job too — the explicit
     # always() + `!= 'true'` reads the skip as "" and runs (#8919).
-    if: always() && needs.detect-duplicate.outputs.duplicate != 'true'
+    if: always() && !cancelled() && needs.detect-duplicate.outputs.duplicate != 'true'
     runs-on: ubuntu-latest
     # Bounded so a hung step fails loudly instead of parking a required check for the
     # 360-minute GitHub default. #7623 removed the apt-get that actually hung on
