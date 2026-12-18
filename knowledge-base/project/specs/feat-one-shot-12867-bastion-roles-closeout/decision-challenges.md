@@ -36,3 +36,18 @@ Panel: soleur:engineering:review:architecture-strategist + soleur:engineering:re
 - Applied: J-b2 "this flip returns `local.jump_holder` to `"bastion"`" gets a superseded marker (A.6); M4 marker reworded (R11 freeze is inert while web-1 holds the jump; M4's job was done by Track A G1b #14232); zot rows' `pqc_evidence` gets a void marker; `zot-registry-revert.md` clause rewritten in place; ACs made absolute post-conditions (anchored counts, append-only diff check naming the one-line frontmatter lists, markdown-lint with explicit paths, learnings/ allowed in the diff); no-human-steps lint and the ruling gate added as gates; line-number citations replaced by content anchors.
 - Simplified: Phase 1.2 (new #12867 comment) and Phase 1.3 (ledger dry run) cut; C4 and ADR-114 strings point at the ADR-327 Activation record instead of repeating run IDs; activation records trimmed; mocked-model vitest rows dropped from Test Scenarios; the PR body links this file instead of copying it.
 - Declined: extending the C4 `bastion` description's egress list (architecture P3-7): minimal C4 churn while four draft PRs edit `model.c4`; the runbook carries the egress facts. Adding a `sentry-issue.sh` note to the runbook (P3-12a): #14248 fixes #14247 in parallel and the brief forbids touching it.
+
+## Review rulings (2026-12-18, PR #14359 review at 74a921b)
+
+| Item | Class | Ruling |
+|---|---|---|
+| Q7 step-3 premises "while nothing dials the bastion" | technical | Ruled by CTO agent, 2026-12-18: all three discharged by the 2026-12-01 #12867 addendum (drain-then-replace, 30 min bound; rate of record 5/174) and #13540 (grace 480 s); mark each "Discharged"; J-d's plan reads the re-read (a J-d plan criterion, not an epic-close gate). |
+| PAT-1 workflow step summary "no role until step 3" | technical | Ruled by CTO agent, 2026-12-18: fix in PR 1 (workflow, not .tf): "The bastion's live roles are listed in bastion-host.md (#12867)." |
+| PAT-2 bastion.tf L7 "nothing dials it" | technical | Ruled by CTO agent, 2026-12-18: leave in PR 1 (D12); rewrite in J-d's .tf diff. |
+| GH-1 kernel-marker "source minted and connected" | technical | Ruled by CTO agent, 2026-12-18: append one Source sentence citing the bootstrap probe row and the 2026-12-04 09:25 fresh row. |
+| PAT-3 M4 bullet unmarked | technical | Ruled by CTO agent, 2026-12-18: append a Superseded marker (G1b #14232, teardown run 49782295370 deleted=8 remaining=0). |
+| GH-3 ADR-114 inline parentheticals | technical | Ruled by CTO agent, 2026-12-18: keep; original words are preserved. |
+| S-1 link (2) carries the push credential | legal | Ruled by CLO agent, 2026-12-18: correct addendum (b); marker under "Data on the link"; link-2 ledger does_not_defend + justification note; #14368 must name the push credential. |
+| S-4 ADR-331 / ADR-343 #10136 twins | legal | Ruled by CLO agent, 2026-12-18: append Superseded markers in PR 1. |
+| S3 ruling dates | legal | Ruled by CLO agent, 2026-12-18: cite rulings of 2026-12-17 (L1, L2) and 2026-12-18 (S-1). |
+| Q8 "accepted until 2027-01-31" | legal | Ruled by CLO agent, 2026-12-18: add it to this PR's Effect marker "as to" list. |
