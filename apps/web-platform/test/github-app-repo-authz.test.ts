@@ -679,6 +679,22 @@ describe("caller deadline on installation token mints", () => {
     expect(calls(`/app/installations/${id}/access_tokens`)).toBe(1);
   });
 
+  test("an abort cuts the 401 backoff short instead of waiting it out", async () => {
+    const id = uid();
+    route("mint", isMint(id), bare(401));
+    const ctl = new AbortController();
+    let outcome: string | null = null;
+    const done = generateInstallationToken(id, { signal: ctl.signal }).then(
+      () => (outcome = "resolved"),
+      (e: Error) => (outcome = e.message),
+    );
+    await vi.advanceTimersByTimeAsync(0);
+    ctl.abort();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(outcome).toMatch(/caller deadline/);
+    await done;
+  });
+
   test("an org mint stuck in the 401 backoff stops at the caller deadline", async () => {
     const only = uid();
     const ctl = new AbortController();

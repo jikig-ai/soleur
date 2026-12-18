@@ -895,11 +895,11 @@ Validate with `apps/web-platform/test/c4-code-syntax.test.ts`, `apps/web-platfor
 
   The failure takes one of three shapes:
   - a 403 or 503 for a user who does have write access, such as a founder who cannot connect their own repository;
-  - a refusal that reads as "try again", or a reconnect that silently loops;
+  - a refusal that reads as "try again", or a reconnect that silently loops (amended at review: the uniform refusal carries one fixed retry sentence for the masked transient fault; it never loops silently);
   - Start Fresh creating a repository and then refusing it.
 
   These guards cover those failures:
-  - G3: direct reachability, so a GitHub fault never reads as a refusal (amended at review: a fault or deadline abort while probing a covering installation the caller is not known to reach refuses with the same 403, so the status cannot show the repository exists; the fault goes to Sentry with `stage: covered-probe`, and the refusal copy plus the kept Reconnect button tell a caller who has access to try again);
+  - G3: direct reachability, so a GitHub fault is not read as a missing permission (amended at review: a fault or deadline abort while probing a covering installation the caller is not known to reach refuses with the same 403, so the status cannot show the repository exists; the fault goes to Sentry with `stage: covered-probe`, and the refusal copy plus the kept Reconnect button tell a caller who has access to try again);
   - R2: a DB fault returns 503;
   - R3 and G10: the deadline;
   - R4: the 404 retry;

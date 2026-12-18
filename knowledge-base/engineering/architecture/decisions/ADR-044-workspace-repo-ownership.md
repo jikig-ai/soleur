@@ -1415,7 +1415,7 @@ body for every upstream fault; the reason goes only to the server log.
   predicate returns `owned` with the same id, conditional on `repo_url` being unchanged. Otherwise nothing is
   written: detect answers `bound: false`, install answers 200 without a write, or 503 when inconclusive.
 - The connect-repo page shows one refusal copy entry for connect and create; the settings reconnect card shows the
-  refusal and hides Reconnect; an identity-required answer routes to the existing GitHub sign-in step.
+  refusal and keeps Reconnect (amended at review: the refusal can be a transient GitHub fault); an identity-required answer routes to the existing GitHub sign-in step.
 
 ### Existence-oracle residual: updated
 

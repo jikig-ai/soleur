@@ -432,6 +432,7 @@ describe("POST /api/repo/setup — install resolution", () => {
       .mocked(reportSilentFallback)
       .mock.calls.filter((c) => (c[1] as { tags?: { stage?: string } })?.tags?.stage === "covered-probe");
     expect(tagged).toHaveLength(1);
+    expect(tagged[0][1]).toMatchObject({ feature: "repo-setup", op: "caller-write-indeterminate" });
   });
 
   test("any other indeterminate stage still answers 503", async () => {

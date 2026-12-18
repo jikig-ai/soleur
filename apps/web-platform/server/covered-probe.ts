@@ -7,7 +7,7 @@ import type { OwningInstallationOutcome } from "@/server/reachable-installations
  * `not-visible`; the cron and the re-check script treat it as transient like
  * any other indeterminate stage.
  *
- * Dependency-free on purpose: route tests mock `reachable-installations`, and
+ * No runtime imports on purpose (the type import is erased): route tests mock `reachable-installations`, and
  * this predicate must stay the real one there.
  */
 export const COVERED_PROBE_STAGE = "covered-probe" as const;

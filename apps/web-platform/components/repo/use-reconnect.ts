@@ -66,8 +66,9 @@ export interface UseReconnectOptions {
  *  - `"retryable"` — the setup POST failed or the background clone reached a
  *    terminal `error`; reconnecting again may succeed.
  *  - `"access_denied"` — setup refused with `repo_access_denied`; reconnecting
- *    the same repository will be refused again, so the surface offers a
- *    different repository instead. Client-only: a reload shows the plain error
+ *    the same repository is usually refused again, so the surface also offers
+ *    a different repository (the refusal is uniform, so a transient GitHub
+ *    fault answers the same way and a later Reconnect can succeed). Client-only: a reload shows the plain error
  *    state and the next Reconnect reproduces this one.
  */
 export type ResetupError = false | "retryable" | "access_denied";
@@ -225,8 +226,8 @@ async function attemptResetup(
         return true;
       }
       // An answered refusal for this account and repository: expected, not an
-      // incident. It is uniform, so a transient GitHub fault looks the same and a
-      // later reconnect can succeed. Do not report it.
+      // incident. The refusal is uniform: a transient GitHub fault answers the
+      // same way, so a later reconnect can succeed. Do not report it.
       if (refusal?.code === REPO_ACCESS_DENIED_CODE) {
         handlers.onResetupError("access_denied");
         return true;
