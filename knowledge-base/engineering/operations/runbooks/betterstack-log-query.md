@@ -2323,3 +2323,32 @@ Since `#14081` PR 1 (`ADR-346` "Peer Fan-out Staging"), `web-2` also runs `soleu
 
   Require at least 2 consecutive healthy rows from `soleur-web-2` (`tls13_ok=1`, `tls12_refused=1`, `fetch_rc=0`, `self_sessions>=1`) alongside healthy `soleur-web-platform` rows before cutting over `ci-deploy.sh` / `cat-deploy-state.sh` in PR 2a.
 - **No-SSH reinstall on `web-2`:** Increment `reinstall_generation` (`"1"` -> `"2"`) on `terraform_data.webhook_tls_install_web2` in `apps/web-platform/infra/server.tf` (same zero-in-flight constraint as above once PR 2a moves peer fan-out onto `:9443`). Confirm both `WEBHOOK_TLS_INSTALL_WEB2_OK` and `WEBHOOK_TLS_WEB1_VERIFY_WEB2_OK` (and zero `WEBHOOK_TLS_INSTALL_WEB2_NOT_READY`) with the marker grep above.
+
+### Peer fan-out lines (`FANOUT: peer ...`, `#14081` PR 2a)
+
+`fan_out_to_peers` in `ci-deploy.sh` runs on the dialing host (web-1) and logs under `SYSLOG_IDENTIFIER=ci-deploy`, shipped through Vector to this source. These lines are **not** in the GitHub run log: a release annotation that says "see FANOUT: lines" means this source. One line per peer per fan-out (a deploy, `quiesce` / `enable`, or `restart vector`):
+
+```text
+FANOUT: peer <ip> accepted deploy (HTTP 202) via=https:9443
+FANOUT: peer <ip> NOT accepted (HTTP <code> curl_rc=<rc> class=<class>) — deploy-status will surface per-host state
+```
+
+`<code>` is the 3-digit status, or `000` when no status line arrived. `<rc>` is curl's exit code. A `202` is accepted even when curl then failed. `<class>` is one of:
+
+- `http`: the peer answered with a status other than 202. `HTTP 403` means the peer's `hooks.json` refused the HMAC signature (adnanh webhook's trigger-rule mismatch code): the shared `webhook_deploy_secret` has drifted between web-1 and the peer.
+- `tls_error`: no status line and curl rc in `35 51 58 59 60 66 77 83 90 91` (the TLS handshake or certificate verification failed). Either the peer's terminator or certificate is wrong, or web-1's CA file `/etc/soleur/webhook-tls-ca.pem` is stale; read both hosts' `SOLEUR_WEBHOOK_TLS_HEALTH` rows above.
+- `unreachable`: no status line and any other curl rc (rc 7 connection refused, rc 28 timeout). rc 7 most often means the peer's stunnel is not listening: its health row reads `listener=0`.
+
+Three early-return arms write no `FANOUT: peer` line and no `class=`, and dial no peer: `FANOUT: webhook TLS CA unavailable (<path>) — cannot forward to peers` (web-1's CA file is missing, unreadable or a symlink; the deploy-status slot reads `ca_missing`), `FANOUT: webhook secret unavailable (<hooks file>) — cannot forward to peers`, and `FANOUT: could not compute the request signature ...`.
+
+```bash
+doppler run -p soleur -c prd_terraform -- scripts/betterstack-query.sh \
+  "SELECT dt, JSONExtractString(raw,'host_name') AS host_name, JSONExtractString(raw,'message') AS message
+   FROM (SELECT dt, raw FROM remote(\$BS_TABLE)
+         UNION ALL SELECT dt, raw FROM s3Cluster(primary, \$BS_TABLE_S3) WHERE _row_type = 1)
+   WHERE dt > now() - INTERVAL 2 HOUR
+     AND JSONExtractString(raw,'SYSLOG_IDENTIFIER') = 'ci-deploy'
+     AND startsWith(JSONExtractString(raw,'message'), 'FANOUT: ')
+   ORDER BY dt DESC LIMIT 50
+   FORMAT JSONEachRow"
+```

@@ -154,7 +154,7 @@ resource "logtail_exploration_alert" "monitor_send_failed" {
   # a repo path is not actionable for a non-technical reader. A count alert's email carries no
   # row text; the runbook's step 1 is the readback SQL that names the marker. Host-neutral on purpose
   # (#10136): since the Inngest host's TLS check opted in, a page can come from that host and not web-1.
-  incident_cause = "SOLEUR_*_SEND_FAILED / _REFUSED row from a host monitor unit — either a web-1 monitor's own Resend/Sentry send failed, the Inngest host's TLS check logged SOLEUR_INNGEST_TLS_REFUSED, or web-1's deploy webhook TLS check logged SOLEUR_WEBHOOK_TLS_REFUSED (listener down, TLS 1.3 fail, TLS 1.2 accepted, cert mismatch, or certificate near expiry). The runbook's readback names the marker and the host. Runbook: ${local.monitor_send_failed_runbook_url}"
+  incident_cause = "SOLEUR_*_SEND_FAILED / _REFUSED row from a host monitor unit — either a web-1 monitor's own Resend/Sentry send failed, the Inngest host's TLS check logged SOLEUR_INNGEST_TLS_REFUSED, or a web host's deploy webhook TLS check (any roster host, web-2 included, since peer deploys dial every host's :9443; read host_name) logged SOLEUR_WEBHOOK_TLS_REFUSED (listener down, TLS 1.3 fail, TLS 1.2 accepted, cert mismatch, or certificate near expiry). The runbook's readback names the marker and the host. Runbook: ${local.monitor_send_failed_runbook_url}"
   metadata = {
     runbook = local.monitor_send_failed_runbook_url
   }
@@ -1453,7 +1453,9 @@ locals {
   # `host_name` is Vector's injected per-host field (`soleur-web-platform` /
   # `soleur-web-2`). Accepted residual: this compares a distinct-host COUNT to
   # the roster size, not set identity, so an extra or renamed emitter could mask
-  # a dead host.
+  # a dead host. webhook_tls_probe_silent_sql closes the same gap with a
+  # host_name IN (values(local.web_host_name)) conjunct (#14081 PR 2a, CTO D5);
+  # this query has the gap still, tracked separately (#14366).
   egress_gw_probe_silent_sql = <<-SQL
     SELECT toDateTime({{end_time}}) AS time, greatest(toInt64(${length(var.web_hosts)}) - toInt64(count(DISTINCT JSONExtractString(raw, 'host_name'))), 0) AS value
     FROM {{source}}
@@ -1621,7 +1623,10 @@ resource "logtail_exploration_alert" "egress_gw_probe_silent" {
 # deploys dial every peer's :9443, so a silent host is no longer only web-1.
 # Value = length(var.web_hosts) - distinct hosts emitting an anchored SOLEUR_WEBHOOK_TLS_HEALTH row in the window:
 # 0 healthy, 1 one silent host, length(var.web_hosts) all silent. An aggregate without GROUP BY always returns one row,
-# so a fully dark window yields the roster size, not "no data". No host_name conjunct: every roster host counts.
+# so a fully dark window yields the roster size, not "no data". No host_name EQUALITY conjunct: every roster host counts.
+# (#14081 PR 2a, CTO D5) The host_name IN (...) conjunct restricts the distinct-host count to the roster names, built
+# from values(local.web_host_name) in server.tf (the same map that names each hcloud_server.web), so a row from an
+# extra, renamed or empty host_name can no longer count as a host and mask a dead one.
 # The filters: the SYSLOG_IDENTIFIER predicate selects rows tagged as the timer's, so a doppler line quoting the
 # marker does not count. The tag is caller-set: ANY local user on a web host (not only code running as deploy) can
 # forge a SOLEUR_WEBHOOK_TLS_HEALTH row with logger, and any holder of the shared Better Stack ingest token can post
@@ -1630,8 +1635,8 @@ resource "logtail_exploration_alert" "egress_gw_probe_silent" {
 # is Vector's injected per-host field ('soleur-web-platform' for web-1, read live 2026-12-13, Phase 0.2 readback;
 # 'soleur-web-2' for web-2). startsWith anchors the 5-minute health row, so SOLEUR_WEBHOOK_TLS_REFUSED rows
 # (monitor_send_failed's) never satisfy it. toInt64 on both operands and greatest(..., 0) for the same unsigned-wrap
-# reason as egress_gw. Accepted residual, as egress_gw's: this compares a distinct-host COUNT to the roster size, not
-# set identity, so an extra or renamed emitter could mask a dead host.
+# reason as egress_gw. egress_gw_probe_silent_sql still compares an unrestricted distinct-host count to the roster
+# size and so keeps that gap; it is tracked separately (#14366).
 locals {
   webhook_tls_probe_silent_sql = <<-SQL
     SELECT toDateTime({{end_time}}) AS time, greatest(toInt64(${length(var.web_hosts)}) - toInt64(count(DISTINCT JSONExtractString(raw, 'host_name'))), 0) AS value
@@ -1639,6 +1644,7 @@ locals {
     WHERE dt BETWEEN {{start_time}} AND {{end_time}}
       AND JSONExtractString(raw, 'SYSLOG_IDENTIFIER') = 'webhook-tls-health'
       AND startsWith(JSONExtractString(raw, 'message'), 'SOLEUR_WEBHOOK_TLS_HEALTH ')
+      AND JSONExtractString(raw, 'host_name') IN (${join(", ", [for n in values(local.web_host_name) : "'${n}'"])})
   SQL
 
   webhook_tls_runbook_url = "https://github.com/jikig-ai/soleur/blob/main/knowledge-base/engineering/operations/runbooks/betterstack-log-query.md#standing-alarms-over-this-source-log-content-recurrence-alarms"
@@ -1674,7 +1680,8 @@ resource "logtail_exploration_alert" "webhook_tls_probe_silent" {
   # higher_than 0 on the missing-host value, never lower_than on an emitting count: the inverted shape is what
   # egress_gw_probe_silent learned (#12180). Residual, as there: an evaluator error or timeout reads 0 under
   # treat_as_zero and is quiet; a fully dark window still reads the roster size because the aggregate returns one row.
-  # The distinct-count residual is egress_gw's too: an extra or renamed emitter could mask a dead host.
+  # (#14081 PR 2a, CTO D5) The distinct-count residual egress_gw keeps (an extra or renamed emitter could mask a dead
+  # host) is closed here by the host_name IN (roster names) conjunct; egress_gw's copy is a follow-up issue.
   alert_type          = "threshold"
   operator            = "higher_than"
   value               = 0

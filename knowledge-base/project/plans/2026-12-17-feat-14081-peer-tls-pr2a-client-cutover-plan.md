@@ -523,6 +523,8 @@ None.
   - It restores `http://<peer>:9000` in both scripts (the listener is still `0.0.0.0:9000`), the `unsigned`-only terminal arm, the one-host SQL, the old messages and docs, and removes the postcondition and the ADR section.
   - The revert's own push runs the same two applies plus a release. That release may race the pipeline-fix apply exactly as the merge did. Once `apply-deploy-pipeline-fix.yml` for the revert SHA is green with parity, re-dispatch `web-platform-release.yml` if the revert's release started before it.
   - Zero destroys.
+  - **If `git revert` conflicts (review UIR-4)**, for example because later commits touched the 7,000-line `ci-deploy.sh`: revert by file list instead. Restore only the client transport from the pre-merge commit: the `_peer_fetch` / `peers_json` hunks of `apps/web-platform/infra/cat-deploy-state.sh` and the `fan_out_to_peers` hunk of `apps/web-platform/infra/ci-deploy.sh` (`git checkout <squash-sha>^ -- <file>` for a file no later commit touched, hand-applied otherwise). Leave the postcondition, the alert SQL, the release workflow and the docs in place: the old scripts never write `ca_missing` or `tls_error`, so the new terminal arm stays inert. `:9000` is still bound, so the old transport works as soon as `apply-deploy-pipeline-fix.yml` delivers the scripts.
+  - Estimated time to restore (not measured), either path: about 30 to 60 min, made of the revert PR's CI, the merge's `apply-deploy-pipeline-fix.yml` run with parity, and one re-dispatched release. Until the apply is green, the revert's own release can still dial `:9443` and fail.
   - PR 2b must not merge until PR 2a has been live through at least one green release (entry gate below), so a revert of 2a never strands a narrowed listener.
 
 ## Architecture Decision (ADR/C4)
@@ -538,6 +540,9 @@ No C4 change in this PR. Checked against `model.c4`, `views.c4` and `spec.c4` fo
 ## User-Brand Impact
 
 - **If this lands broken, the user experiences:** a release of `app.soleur.ai` reaches web-1 but leaves web-2 on the previous build, and the release run goes red at "Verify peer deploy completion". A hotfix then reaches some of the user's requests and not others, and is reported as failed. Worse, a `ca_missing` false positive would fail every release on the first poll. No end-user or workspace data travels these hooks: they carry deploy triggers and deploy-status bodies only.
+- **Split-version window (review UIR-1, CTO D3, 2026-12-18):** a degraded fan-out (web-1 deployed, web-2 never accepted the trigger) now fails the release run about 30 s after web-1 reports `ok_peer_fanout_degraded` (6 consecutive parseable polls at 5 s with no peer at `exit_code=-1`), not after the full 80-minute poll budget. web-2 keeps serving the previous build until the cause is fixed and the release is re-dispatched.
+- **True-positive `ca_missing` recovery (review UIR-2):** every release fails on its first poll until web-1's CA file is back, and there is no `:9000` fallback by design. Recovery is agent-runnable and needs no SSH: bump `reinstall_generation` on `terraform_data.webhook_tls_install` in `apps/web-platform/infra/server.tf` in a one-line PR. The merge's Leg 2 apply reinstalls the CA; then re-dispatch `web-platform-release.yml` (recipe: `plugins/soleur/skills/postmerge/references/deploy-status-debugging.md`, the `ca_missing` remedy). Estimated time to restore (not measured): about 30 to 60 min, made of the PR's CI, the merge's apply and one release.
+- **Inngest verbs share the transport (review UIR-5, scope-out):** `scripts/cutover-inngest.sh`'s `op=quiesce-web` / `op=rollback` (via the `quiesce` / `enable` arms of `ci-deploy.sh`) ride the same `fan_out_to_peers` `:9443` path, so a `ca_missing` or `tls_error` on web-1 makes them exit 1 (`quiesced_peer_fanout_unaccepted`, `enabled_peer_fanout_unaccepted`) even when the local step succeeded. This is out of scope for user impact: web-2 runs no `inngest-server`, so no scheduled user work can be double-fired or missed. The operator reruns the op after the same CA or terminator fix.
 - **If this leaks, the user's deploy workflow is exposed via:** a peer client that silently accepted an unverified certificate (`-k`, a dropped `--cacert`, or a `--proto` gap allowing `http://`) would let any `10.0.1.0/24` sibling impersonate a web host and receive HMAC-signed deploy triggers and deploy-status bodies (which carry host state and the deployed tag).
 - **Brand-survival threshold:** `single-user incident`
 - **Threshold decision (challengeable):** carried from the parent plan and ADR-346 (`brand_survival_threshold: single-user incident`): `deploy.` and the peer fan-out are the sole release path for every Segment B design partner, so one broken cutover blocks urgent fixes for all of them. CPO sign-off for the whole 3-PR rollout was given at plan time on 2026-12-17 (`APPROVED WITH CONDITIONS`, CPO-1 to CPO-6, parent plan §"Domain Review"); this plan meets CPO-3 (scope), CPO-5 (rollback recipe above) and CPO-6 (`soleur:engineering:review:user-impact-reviewer` at review time). CPO-1 (ledger honesty) binds PR 2b's ledger edit. CPO-2 (no public claim until the listener narrows) is a standing invariant across all three PRs. This PR makes no public claim, edits no ledger, and its ADR-346 section states that `:9000` stays open.
@@ -562,9 +567,12 @@ failure_modes:
   - mode: "web-2 terminator presents a certificate the pinned CA does not verify, or refuses TLS 1.3 (curl rc 35/60/...)"
     detection: "peer slot {\"error\":\"tls_error\"}; FANOUT line class=tls_error curl_rc=<rc>; web-2's own SOLEUR_WEBHOOK_TLS_REFUSED row if its terminator self-check fails"
     alert_route: "verify-peer-deploy polls (each poll line shows slot error=tls_error) and fails at budget; Better Stack monitor_send_failed for a terminator refusal"
-  - mode: "web-2 terminator down or unreachable (connection refused or timeout)"
-    detection: "peer slot {\"error\":\"unreachable\"}; FANOUT class=unreachable; web-2's health rows stop"
-    alert_route: "verify-peer-deploy fails at budget; webhook_tls_probe_silent pages (value 1) once web-2 is silent 15+ min"
+  - mode: "web-2 terminator down or unreachable while the host is up (connection refused or timeout)"
+    detection: "peer slot {\"error\":\"unreachable\"}; FANOUT class=unreachable (curl rc 7 or 28); web-2's health rows keep coming every 5 min with listener=0 tls13_ok=0, plus a user.crit SOLEUR_WEBHOOK_TLS_REFUSED row (review O-1, 2026-12-18: the earlier 'health rows stop' was wrong for this case)"
+    alert_route: "verify-peer-deploy fails (about 30 s after web-1 reports ok_peer_fanout_degraded, see the last entry); Better Stack monitor_send_failed pages on the REFUSED row. webhook_tls_probe_silent stays at 0 here, because the health rows keep arriving"
+  - mode: "web-2 host or its health timer dark (no rows at all)"
+    detection: "web-2's SOLEUR_WEBHOOK_TLS_HEALTH rows stop; peer slot unreachable if a release runs"
+    alert_route: "webhook_tls_probe_silent pages (value 1) once web-2 is silent 15+ min"
   - mode: "any web host's health timer, Vector Source 4 or journal stops shipping rows"
     detection: "webhook_tls_probe_silent value = number of silent roster hosts (> 0)"
     alert_route: "Better Stack email soleur-webhook-tls-probe-silent-prd"
@@ -576,7 +584,7 @@ failure_modes:
     alert_route: "the apply-web-platform-infra.yml / drift-detection plan run fails red before any host change"
   - mode: "web-1's fan-out was not accepted while its own deploy succeeded (ok_peer_fanout_degraded)"
     detection: "FANOUT: peer <ip> NOT accepted ... class=<c>; deploy-status reason ok_peer_fanout_degraded"
-    alert_route: "deploy job ::warning:: immediately; verify-peer-deploy fails at budget with '::error::web-1 deploy reason at budget: ok_peer_fanout_degraded — fan-out was not accepted; no retry occurs this run'"
+    alert_route: "deploy job ::warning:: immediately; verify-peer-deploy fails with '::error::web-1 deploy reason at budget: ok_peer_fanout_degraded — fan-out was not accepted; no retry occurs this run'. Since review D3 (2026-12-18) it no longer waits out the 4800 s (80 min) budget: when web-1 reports ok_peer_fanout_degraded and no unresolved peer is at exit_code=-1 for 6 consecutive parseable polls (6 x 5 s, about 30 s), it breaks to the budget arm and exits 1"
 
 logs:
   where: "Better Stack Logs source 2457081 via Vector (SYSLOG_IDENTIFIER ci-deploy for FANOUT lines, webhook-tls-health for health rows); GitHub Actions run logs for web-platform-release.yml"

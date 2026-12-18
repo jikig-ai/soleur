@@ -84,11 +84,18 @@ for a in "$@"; do
   prev="$a"
 done
 ip="${url#https://}"; ip="${ip%%:*}"
+# Exact records beside the line log (#14081 PR 2a, TD-1): <log>.d/<ip>.argv holds every argv token NUL-terminated
+# (appended, so a second call to one peer shows as extra tokens) and <log>.d/<ip>.cfg the stdin config byte-for-byte.
+argd=""
+if [[ -n "${MOCK_PEER_CURL_LOG:-}" ]]; then argd="${MOCK_PEER_CURL_LOG}.d"; mkdir -p "$argd"; fi
 if [[ "$drain" == "1" ]]; then
-  cfg="$(cat 2>/dev/null || true)"
+  cfg_raw="$(cat 2>/dev/null; printf x)"; cfg_raw="${cfg_raw%x}"
+  cfg="${cfg_raw%$'\n'}"
   [[ -n "${MOCK_PEER_CURL_LOG:-}" ]] && printf 'CFG %s\n' "$cfg" >> "$MOCK_PEER_CURL_LOG"
+  [[ -n "$argd" ]] && printf '%s' "$cfg_raw" >> "$argd/$ip.cfg"
 fi
 [[ -n "${MOCK_PEER_CURL_LOG:-}" ]] && printf 'ARGV %s\n' "$*" >> "$MOCK_PEER_CURL_LOG"
+[[ -n "$argd" ]] && printf '%s\0' "$@" >> "$argd/$ip.argv"
 code="200"; body='{}'
 if [[ -n "${MOCK_PEER_DIR:-}" && -f "${MOCK_PEER_DIR}/${ip}.status" ]]; then code="$(cat "${MOCK_PEER_DIR}/${ip}.status")"; fi
 if [[ -n "${MOCK_PEER_DIR:-}" && -f "${MOCK_PEER_DIR}/${ip}.body" ]]; then body="$(cat "${MOCK_PEER_DIR}/${ip}.body")"; fi
@@ -1015,13 +1022,74 @@ assert "peers: every ARGV record dials https://<ip>:9443/hooks/deploy-status (on
      [[ \$(grep -cF \"https://\$_ip:9443/hooks/deploy-status\" '$PEER_DIR/curl.log') == '1' ]] || exit 1; \
    done )"
 assert "peers: every ARGV record carries --proto =https --proto-redir =https --tlsv1.3 --cacert <fixture>" \
-  "[[ \$(grep -c -- '--proto =https ' '$PEER_DIR/curl.log') == '5' ]] \
-   && [[ \$(grep -c -- '--proto-redir =https ' '$PEER_DIR/curl.log') == '5' ]] \
-   && [[ \$(grep -c -- '--tlsv1.3 ' '$PEER_DIR/curl.log') == '5' ]] \
+  "[[ \$(grep -cF -- '--proto =https ' '$PEER_DIR/curl.log') == '5' ]] \
+   && [[ \$(grep -cF -- '--proto-redir =https ' '$PEER_DIR/curl.log') == '5' ]] \
+   && [[ \$(grep -cF -- '--tlsv1.3 ' '$PEER_DIR/curl.log') == '5' ]] \
    && [[ \$(grep -cF -- '--cacert $CA_FIXTURE ' '$PEER_DIR/curl.log') == '5' ]]"
 assert "peers: no ARGV record carries http://, :9000, -k or --insecure" \
   "! grep -qF 'http://' '$PEER_DIR/curl.log' && ! grep -qF ':9000' '$PEER_DIR/curl.log' \
    && ! grep -qE -- '(^| )(-k|--insecure)( |\$)' '$PEER_DIR/curl.log'"
+
+# #14081 PR 2a TD-1/SS-3: the WHOLE argv, token by token. The mock wrote each peer's argv NUL-separated to
+# curl.log.d/<ip>.argv; it must EQUAL the expected list (only the URL's IP varies, per peer). An added flag anywhere
+# (`-s` -> `-sk`, a trailing `--tlsv1.2 --proto =all`) breaks equality, and the forbidden-token scan names it.
+_pf_want_argv() {  # _pf_want_argv <ip>: the expected _peer_fetch argv, NUL-terminated
+  printf '%s\0' --disable --noproxy '*' -s -w $'\n%{http_code}' --max-time 3 --max-filesize 1048576 \
+    --proto '=https' --proto-redir '=https' --tlsv1.3 --cacert "$CA_FIXTURE" --config - "https://$1:9443/hooks/deploy-status"
+}
+# _argv_forbidden <argv0-file>: prints each forbidden token (empty = clean). -k/--insecure and any short-flag bundle
+# carrying k, x or L (-sk, -kL, -x), --proxy/--location/--capath in any spelling, a TLS floor below 1.3, and a
+# --proto/--proto-redir whose value is not exactly =https.
+_argv_forbidden() {
+  local -a t=(); local i
+  mapfile -d '' -t t < "$1"
+  for i in "${!t[@]}"; do
+    case "${t[$i]}" in
+      --insecure|--proxy|--proxy=*|--proxy-*|--location|--location-trusted|--capath|--capath=*|--tlsv1|--tlsv1.0|--tlsv1.1|--tlsv1.2|--sslv2|--sslv3|--proto=*|--proto-redir=*|--proto-default*)
+        printf '%s ' "${t[$i]}" ;;
+      --proto|--proto-redir)
+        [[ "${t[$((i + 1))]-}" == "=https" ]] || printf '%s ' "${t[$i]} ${t[$((i + 1))]-}" ;;
+    esac
+    [[ "${t[$i]}" =~ ^-[A-Za-z]*[kxL][A-Za-z]*$ ]] && printf '%s ' "${t[$i]}"
+  done
+  return 0
+}
+_argv_count() {  # _argv_count <argv0-file> <token>: exact-token occurrences
+  local -a t=(); local n=0 x
+  mapfile -d '' -t t < "$1"
+  for x in "${t[@]}"; do [[ "$x" == "$2" ]] && n=$((n + 1)); done
+  printf '%s' "$n"
+}
+PF_EXACT_BAD=""; PF_FORBID=""; PF_ONCE_BAD=""; PF_CFG_BAD=""
+for _ip in 10.9.9.1 10.9.9.2 10.9.9.3 10.9.9.4 10.9.9.5; do
+  _af="$PEER_DIR/curl.log.d/$_ip.argv"
+  if [[ ! -f "$_af" ]] || ! cmp -s "$_af" <(_pf_want_argv "$_ip"); then
+    PF_EXACT_BAD+=" $_ip:[$( [[ -f "$_af" ]] && tr '\0\n' ' ~' < "$_af" | cut -c1-240)]"
+  fi
+  [[ -f "$_af" ]] && _fb="$(_argv_forbidden "$_af")" && [[ -n "$_fb" ]] && PF_FORBID+=" $_ip:[$_fb]"
+  for _tok in --proto --proto-redir --tlsv1.3 --cacert; do
+    _n="$( [[ -f "$_af" ]] && _argv_count "$_af" "$_tok" || printf 0)"
+    [[ "$_n" == 1 ]] || PF_ONCE_BAD+=" $_ip:$_tok=$_n"
+  done
+  # The stdin --config channel byte-for-byte: ONE header line and nothing else (no `insecure`, no proxy, no cacert).
+  _cf="$PEER_DIR/curl.log.d/$_ip.cfg"
+  if [[ ! -f "$_cf" ]] || ! cmp -s "$_cf" <(printf 'header = "X-Signature-256: sha256=%s"\n' "$WANT_SIG") \
+     || grep -qiE '(^|[[:space:]-])(insecure|proxy|capath|cacert|location)' "$_cf"; then
+    PF_CFG_BAD+=" $_ip:[$( [[ -f "$_cf" ]] && tr '\n' '~' < "$_cf" | cut -c1-160)]"
+  fi
+done
+assert "peers: every peer's argv EQUALS the pinned list (--disable --noproxy * -s -w ... --max-time 3 --max-filesize 1048576 --proto =https --proto-redir =https --tlsv1.3 --cacert <fixture> --config - <url>)${PF_EXACT_BAD:+ — got$PF_EXACT_BAD}" \
+  "[[ -z \"\$PF_EXACT_BAD\" ]]"
+assert "peers: no argv token is -k/--insecure, a k/x/L short-flag bundle, --proxy/-x, -L/--location, --capath, a sub-1.3 TLS flag or a non-=https --proto${PF_FORBID:+ — got$PF_FORBID}" \
+  "[[ -z \"\$PF_FORBID\" ]]"
+assert "peers: --proto, --proto-redir, --tlsv1.3 and --cacert each occur EXACTLY once per argv${PF_ONCE_BAD:+ — got$PF_ONCE_BAD}" \
+  "[[ -z \"\$PF_ONCE_BAD\" ]]"
+assert "peers: the stdin --config is exactly one X-Signature-256 header line (no insecure/proxy/capath/cacert/location line)${PF_CFG_BAD:+ — got$PF_CFG_BAD}" \
+  "[[ -z \"\$PF_CFG_BAD\" ]]"
+# Self-check of the scanner: a known-bad argv must be flagged, or a scanner that matches nothing would pass vacuously.
+printf '%s\0' --disable -sk --proto =all --tlsv1.2 -x http://p:1 -L --capath /x --proxy http://p > "$PEER_DIR/bad.argv0"
+assert "peers: the forbidden-token scanner flags a planted bad argv (-sk, --proto =all, --tlsv1.2, -x, -L, --capath, --proxy)" \
+  "[[ \"\$(_argv_forbidden '$PEER_DIR/bad.argv0')\" == '-sk --proto =all --tlsv1.2 -x -L --capath --proxy ' ]]"
 # Census (as ci-deploy test-06 (h)): exactly one peer-status dial site on
 # non-comment lines, and no plaintext :9000 hook URL anywhere outside a comment —
 # a second dial site added beside the _peer_fetch chokepoint goes red here.
@@ -1032,7 +1100,7 @@ assert "peers: census — exactly one https://\${p}:9443 deploy-status dial site
 # Decoy-secret scoping: the secret must come from the deploy-status hook's own
 # trigger-rule — a reader scoped to deploy-peer (fan_out_to_peers' id) would
 # sign with the WRONG key here because this fixture only carries deploy-status.
-rm -f "$PEER_DIR/curl.log"
+rm -rf "$PEER_DIR/curl.log" "$PEER_DIR/curl.log.d"
 PEERS_DECOY=$(PATH="$PEER_MOCK:$PATH" MOCK_PEER_DIR="$PEER_DIR" \
   MOCK_PEER_CURL_LOG="$PEER_DIR/curl.log" \
   SOLEUR_HOOKS_JSON="$PEER_DIR/hooks-decoy.json" \
@@ -1048,7 +1116,7 @@ assert "peers: absent fanout_peers emits NO peers key (merge inert)" \
   "printf '%s' '$NOPEERS_OUT' | jq -e 'has(\"peers\") | not' >/dev/null"
 
 # ...and no peers key means no peer curl fires at all.
-rm -f "$PEER_DIR/curl.log"
+rm -rf "$PEER_DIR/curl.log" "$PEER_DIR/curl.log.d"
 NOPEERS_MOCKED=$(PATH="$PEER_MOCK:$PATH" MOCK_PEER_DIR="$PEER_DIR" \
   MOCK_PEER_CURL_LOG="$PEER_DIR/curl.log" \
   SOLEUR_HOOKS_JSON="$PEER_DIR/hooks.json" \
@@ -1094,7 +1162,7 @@ printf 'Bad Gateway' > "$PEER_DIR/10.9.9.21.body"
 printf '56' > "$PEER_DIR/10.9.9.21.rc"
 _rc_peers="$(printf '10.9.9.%s,' $(seq 6 21))"
 printf '{"exit_code":0,"reason":"ok","tag":"v1.0.0","fanout_peers":"%s"}\n' "${_rc_peers%,}" > "$TMP/peers-rc.state"
-rm -f "$PEER_DIR/curl.log"
+rm -rf "$PEER_DIR/curl.log" "$PEER_DIR/curl.log.d"
 PEERS_RC_RC=0
 PEERS_RC_OUT=$(PATH="$PEER_MOCK:$PATH" MOCK_PEER_DIR="$PEER_DIR" \
   MOCK_PEER_CURL_LOG="$PEER_DIR/curl.log" \
@@ -1136,24 +1204,40 @@ printf 'CALL %s\n' "$*" >> "${MOCK_PY_LOG:?}"
 exit 1
 MOCK
 chmod +x "$PY_SHIM/python3"
-_ca_run() {  # _ca_run <ca-path> <hooks.json> <state>: prints the hook's JSON; logs to $PEER_DIR/{curl,py}.log
-  rm -f "$PEER_DIR/curl.log" "$PEER_DIR/py.log"
-  PATH="$PY_SHIM:$PEER_MOCK:$PATH" MOCK_PEER_DIR="$PEER_DIR" MOCK_PY_LOG="$PEER_DIR/py.log" \
-    MOCK_PEER_CURL_LOG="$PEER_DIR/curl.log" \
-    SOLEUR_WEBHOOK_TLS_CA_FILE="$1" SOLEUR_HOOKS_JSON="$2" \
-    CI_DEPLOY_STATE="$3" bash "$TARGET"
+# The secret read is a jq call naming hooks.json: a PATH-shim jq (delegating to the real one) logs every call whose
+# argv carries the watched hooks.json path, so "the secret was never read" is a measured zero, not an inference.
+REAL_JQ="$(command -v jq)"
+cat > "$PY_SHIM/jq" << MOCK
+#!/usr/bin/env bash
+for _a in "\$@"; do
+  if [[ -n "\${MOCK_HOOKS_WATCH:-}" && "\$_a" == "\$MOCK_HOOKS_WATCH" ]]; then printf 'READ\n' >> "\${MOCK_JQ_LOG:?}"; fi
+done
+exec "$REAL_JQ" "\$@"
+MOCK
+chmod +x "$PY_SHIM/jq"
+# _ca_run <ca-path|<unset>> <hooks.json> <state>: prints the hook's JSON; logs to $PEER_DIR/{curl,py,jq}.log.
+# `<unset>` removes SOLEUR_WEBHOOK_TLS_CA_FILE from the environment, so the script's own default path applies.
+_ca_run() {
+  rm -rf "$PEER_DIR/curl.log" "$PEER_DIR/curl.log.d" "$PEER_DIR/py.log" "$PEER_DIR/jq.log"
+  local -a _ca_env=("SOLEUR_WEBHOOK_TLS_CA_FILE=$1")
+  [[ "$1" != "<unset>" ]] || _ca_env=(-u SOLEUR_WEBHOOK_TLS_CA_FILE)
+  env "${_ca_env[@]}" PATH="$PY_SHIM:$PEER_MOCK:$PATH" MOCK_PEER_DIR="$PEER_DIR" MOCK_PY_LOG="$PEER_DIR/py.log" \
+    MOCK_PEER_CURL_LOG="$PEER_DIR/curl.log" MOCK_HOOKS_WATCH="$2" MOCK_JQ_LOG="$PEER_DIR/jq.log" \
+    SOLEUR_HOOKS_JSON="$2" CI_DEPLOY_STATE="$3" bash "$TARGET"
 }
 _ca_run "$CA_FIXTURE" "$PEER_DIR/hooks.json" "$TMP/peers.state" > /dev/null || true
 assert "peers: positive control — the python3 shim records the HMAC call when the CA is present" \
   "[[ -s '$PEER_DIR/py.log' ]]"
+assert "peers: positive control — the jq shim records the hooks.json secret read when the CA is present" \
+  "[[ -s '$PEER_DIR/jq.log' ]]"
 
 CA_ABSENT_RC=0
 CA_ABSENT_OUT=$(_ca_run "$TMP/no-such-webhook-tls-ca.pem" "$PEER_DIR/hooks.json" "$TMP/peers.state") || CA_ABSENT_RC=$?
 assert "peers: CA path absent → hook exits 0 and every slot is exactly {\"error\":\"ca_missing\"}" \
   "[[ '$CA_ABSENT_RC' == '0' ]] && [[ \$(printf '%s' '$CA_ABSENT_OUT' | jq -c '[.peers | to_entries[] | .value] | unique') == '[{\"error\":\"ca_missing\"}]' ]] \
    && [[ \$(printf '%s' '$CA_ABSENT_OUT' | jq -r '.peers | length') == '5' ]]"
-assert "peers: CA path absent → no peer curl and no python3 (secret/HMAC never computed)" \
-  "[[ ! -s '$PEER_DIR/curl.log' && ! -s '$PEER_DIR/py.log' ]]"
+assert "peers: CA path absent → no peer curl, no hooks.json secret read and no python3 (secret/HMAC never computed)" \
+  "[[ ! -s '$PEER_DIR/curl.log' && ! -s '$PEER_DIR/jq.log' && ! -s '$PEER_DIR/py.log' ]]"
 
 ln -s "$CA_FIXTURE" "$TMP/webhook-tls-ca-link.pem"
 CA_LINK_RC=0
@@ -1161,8 +1245,86 @@ CA_LINK_OUT=$(_ca_run "$TMP/webhook-tls-ca-link.pem" "$PEER_DIR/hooks.json" "$TM
 assert "peers: CA path is a symlink → hook exits 0 and every slot is exactly {\"error\":\"ca_missing\"}" \
   "[[ '$CA_LINK_RC' == '0' ]] && [[ \$(printf '%s' '$CA_LINK_OUT' | jq -c '[.peers | to_entries[] | .value] | unique') == '[{\"error\":\"ca_missing\"}]' ]] \
    && [[ \$(printf '%s' '$CA_LINK_OUT' | jq -r '.peers | length') == '5' ]]"
-assert "peers: CA path is a symlink → no peer curl and no python3" \
-  "[[ ! -s '$PEER_DIR/curl.log' && ! -s '$PEER_DIR/py.log' ]]"
+assert "peers: CA path is a symlink → no peer curl, no hooks.json secret read and no python3" \
+  "[[ ! -s '$PEER_DIR/curl.log' && ! -s '$PEER_DIR/jq.log' && ! -s '$PEER_DIR/py.log' ]]"
+
+# TD-4: a DIRECTORY at the CA path and a mode-000 CA file are ca_missing too (the -f and -r arms). Root reads any
+# mode, so the mode-000 row is skipped (and says so) when running as uid 0.
+ROOT_SKIPS=0
+mkdir -p "$TMP/webhook-tls-ca-dir.pem"
+cp "$CA_FIXTURE" "$TMP/webhook-tls-ca-000.pem"; chmod 000 "$TMP/webhook-tls-ca-000.pem"
+for _case in "directory|$TMP/webhook-tls-ca-dir.pem" "mode-000|$TMP/webhook-tls-ca-000.pem"; do
+  IFS='|' read -r _label _ca <<< "$_case"
+  if [[ "$_label" == mode-000 && "$(id -u)" -eq 0 ]]; then
+    echo "  SKIP: peers: CA path $_label (running as root, which reads any mode)"
+    ROOT_SKIPS=$((ROOT_SKIPS + 1))
+    continue
+  fi
+  _cr_rc=0
+  _cr_out=$(_ca_run "$_ca" "$PEER_DIR/hooks.json" "$TMP/peers.state") || _cr_rc=$?
+  assert "peers: CA path is $_label → hook exits 0, all 5 slots exactly {\"error\":\"ca_missing\"}, no peer curl, no secret read, no python3" \
+    "[[ '$_cr_rc' == '0' ]] && [[ \$(printf '%s' '$_cr_out' | jq -c '[.peers | to_entries[] | .value] | unique') == '[{\"error\":\"ca_missing\"}]' ]] \
+     && [[ \$(printf '%s' '$_cr_out' | jq -r '.peers | length') == '5' ]] \
+     && [[ ! -s '$PEER_DIR/curl.log' && ! -s '$PEER_DIR/jq.log' && ! -s '$PEER_DIR/py.log' ]]"
+done
+chmod 600 "$TMP/webhook-tls-ca-000.pem"
+
+# TD-2: the DEFAULT CA path. Every row above exports SOLEUR_WEBHOOK_TLS_CA_FILE, so a typo in either script's
+# `${SOLEUR_WEBHOOK_TLS_CA_FILE:-<default>}` would pass them all. Read the default off the NON-comment lines of both
+# dialers and the path the installer writes off the installer source (soleur-host-bootstrap.sh's `install ...
+# "$WTLS_CA_NORM" <path>` and its activate helper's SOLEUR_WTLS_CA_FILE default; soleur-webhook-tls.sh's
+# WEBHOOK_TLS_CA_FILE default): all five must be one absolute path.
+_ca_default() {  # _ca_default <file> <var>: every distinct ${<var>:-<default>} default on non-comment lines
+  grep -vE '^[[:space:]]*#' "$1" | grep -oE "[$][{]$2:-[^}]+[}]" | sed -E "s/^[$][{]$2:-//; s/[}]\$//" | sort -u || true
+}
+CA_DEF_CDS="$(_ca_default "$TARGET" SOLEUR_WEBHOOK_TLS_CA_FILE)"
+CA_DEF_CID="$(_ca_default "$SCRIPT_DIR/ci-deploy.sh" SOLEUR_WEBHOOK_TLS_CA_FILE)"
+CA_DEF_WTLS="$(_ca_default "$SCRIPT_DIR/soleur-webhook-tls.sh" WEBHOOK_TLS_CA_FILE)"
+CA_DEF_ACT="$(_ca_default "$SCRIPT_DIR/soleur-host-bootstrap.sh" SOLEUR_WTLS_CA_FILE)"
+CA_DEF_INST="$(grep -vE '^[[:space:]]*#' "$SCRIPT_DIR/soleur-host-bootstrap.sh" | grep -oE 'install -D [^;|&]*"[$]WTLS_CA_NORM" [^[:space:];]+' | awk '{print $NF}' | sort -u || true)"
+assert "peers: the default CA path is ONE absolute path in cat-deploy-state.sh, ci-deploy.sh and the installer (cds='$CA_DEF_CDS' ci='$CA_DEF_CID' install='$CA_DEF_INST' activate='$CA_DEF_ACT' health='$CA_DEF_WTLS')" \
+  "[[ '$CA_DEF_INST' == /* && '$CA_DEF_INST' != *\$'\\n'* && '$CA_DEF_CDS' == '$CA_DEF_INST' && '$CA_DEF_CID' == '$CA_DEF_INST' \
+     && '$CA_DEF_ACT' == '$CA_DEF_INST' && '$CA_DEF_WTLS' == '$CA_DEF_INST' ]]"
+
+# ...and the default is what an UNSET variable reaches: the installer path does not exist on a test host, so every
+# slot is ca_missing with no curl, no secret read and no python3 (a host that has the file is not a test host).
+CA_UNSET_RC=0
+CA_UNSET_OUT=$(_ca_run "<unset>" "$PEER_DIR/hooks.json" "$TMP/peers.state") || CA_UNSET_RC=$?
+assert "peers: SOLEUR_WEBHOOK_TLS_CA_FILE unset → the default path ('$CA_DEF_CDS', absent here) is used: all 5 slots ca_missing, no curl, no secret read, no python3" \
+  "[[ -n '$CA_DEF_CDS' && ! -e '$CA_DEF_CDS' && '$CA_UNSET_RC' == '0' ]] \
+   && [[ \$(printf '%s' '$CA_UNSET_OUT' | jq -c '[.peers | to_entries[] | .value] | unique') == '[{\"error\":\"ca_missing\"}]' ]] \
+   && [[ \$(printf '%s' '$CA_UNSET_OUT' | jq -r '.peers | length') == '5' ]] \
+   && [[ ! -s '$PEER_DIR/curl.log' && ! -s '$PEER_DIR/jq.log' && ! -s '$PEER_DIR/py.log' ]]"
+
+# CQA-4: the CA precheck PREDICATE is the same in both dialers (regular file, readable, not a symlink). ci-deploy.sh
+# writes the refusal form (`! -f || ! -r || -L`), cat-deploy-state.sh the acceptance form (`-f && -r && ! -L`), so
+# the row extracts each `[[ ... -L "$ca_file" ]]` test from the non-comment lines, requires -f, -r and -L once each,
+# and EVALUATES both over the same fixtures: refusal must be the exact negation of acceptance on every one.
+_ca_pred() {
+  grep -vE '^[[:space:]]*#' "$1" | grep -oE '\[\[ [^]]*-L "[$]ca_file" \]\]' || true
+}
+CA_PRED_CID="$(_ca_pred "$SCRIPT_DIR/ci-deploy.sh")"
+CA_PRED_CDS="$(_ca_pred "$TARGET")"
+_ca_pred_ops() { local o n; for o in -f -r -L; do n="$(grep -oE -- "(^| )$o \"[$]ca_file\"" <<< "$1" | wc -l)"; [[ "$n" == 1 ]] || return 1; done; }
+CA_PRED_BAD=""
+if [[ -z "$CA_PRED_CID" || -z "$CA_PRED_CDS" || "$CA_PRED_CID" == *$'\n'* || "$CA_PRED_CDS" == *$'\n'* ]] \
+   || ! _ca_pred_ops "$CA_PRED_CID" || ! _ca_pred_ops "$CA_PRED_CDS"; then
+  CA_PRED_BAD="extraction"
+else
+  for _case in "1|$CA_FIXTURE" "0|$TMP/no-such-webhook-tls-ca.pem" "0|$TMP/webhook-tls-ca-link.pem" "0|$TMP/webhook-tls-ca-dir.pem" "0|$TMP/webhook-tls-ca-000.pem"; do
+    IFS='|' read -r _want ca_file <<< "$_case"
+    [[ "$(id -u)" -eq 0 && "$ca_file" == *-000.pem ]] && continue
+    [[ "$ca_file" != *-000.pem ]] || chmod 000 "$ca_file"
+    _refuse=0; _accept=0
+    eval "$CA_PRED_CID" && _refuse=1
+    eval "$CA_PRED_CDS" && _accept=1
+    [[ "$ca_file" != *-000.pem ]] || chmod 600 "$ca_file"
+    [[ "$_accept" == "$_want" && "$_refuse" == "$((1 - _want))" ]] || CA_PRED_BAD+=" ${ca_file##*/}:accept=$_accept,refuse=$_refuse"
+  done
+  unset ca_file
+fi
+assert "peers: the CA precheck predicate is the same in both dialers (-f, -r, not -L; ci refusal == NOT cds acceptance on regular/absent/symlink/dir/mode-000)${CA_PRED_BAD:+ — got $CA_PRED_BAD}" \
+  "[[ -z \"\$CA_PRED_BAD\" ]]"
 
 # Precedence: bad_peer, then ca_missing, then unsigned. A non-peer token keeps
 # bad_peer with the CA absent; with the CA AND hooks.json both absent the
@@ -1174,6 +1336,19 @@ assert "peers: precedence — a bad_peer token with the CA absent stays bad_peer
 assert "peers: precedence — CA absent AND hooks.json absent → ca_missing, not unsigned (and no curl)" \
   "[[ \$(printf '%s' '$CA_PREC_OUT' | jq -c '.peers[\"10.9.9.1\"]') == '{\"error\":\"ca_missing\"}' && ! -s '$PEER_DIR/curl.log' ]]"
 
+# S7: an HTTP 200 with an EMPTY body and curl rc 0 is not_json (jq prints nothing on empty input and still exits 0,
+# so without the empty-output guard the slot would be an empty string and drop out of the merge).
+printf '200' > "$PEER_DIR/10.9.9.22.status"
+: > "$PEER_DIR/10.9.9.22.body"
+printf '%s\n' '{"exit_code":0,"reason":"ok","tag":"v1.0.0","fanout_peers":"10.9.9.22"}' > "$TMP/peers-empty.state"
+PEERS_EMPTY_RC=0
+rm -rf "$PEER_DIR/curl.log" "$PEER_DIR/curl.log.d"
+PEERS_EMPTY_OUT=$(PATH="$PEER_MOCK:$PATH" MOCK_PEER_DIR="$PEER_DIR" MOCK_PEER_CURL_LOG="$PEER_DIR/curl.log" \
+  SOLEUR_HOOKS_JSON="$PEER_DIR/hooks.json" CI_DEPLOY_STATE="$TMP/peers-empty.state" bash "$TARGET") || PEERS_EMPTY_RC=$?
+assert "peers: 200 with an empty body and curl rc 0 → exactly {\"error\":\"not_json\"} (one curl ran)" \
+  "[[ '$PEERS_EMPTY_RC' == '0' ]] && [[ \$(printf '%s' '$PEERS_EMPTY_OUT' | jq -c '.peers[\"10.9.9.22\"]') == '{\"error\":\"not_json\"}' ]] \
+   && [[ \$(grep -c '^ARGV ' '$PEER_DIR/curl.log') == '1' ]]"
+
 rm -rf "$PEER_MOCK" "$PEER_DIR"
 
 echo ""
@@ -1184,7 +1359,13 @@ echo "=== Results: $PASS/$TOTAL passed, $FAIL failed ==="
 # #14081 PR 2a: 167 -> 195, the measured total of the green run (+28 rows): 3 ARGV pins (https://<ip>:9443 per peer; --proto/--proto-redir/--tlsv1.3/--cacert; no http:// / :9000 / -k) + 1 census
 # + 14 rc-table slots (10 tls_error + 4 unreachable) + 1 200/rc-63 not_json + 1 502/rc-56 http_502 + 1 rc-set literal parity + 1 python3-shim positive control
 # + 2 CA-absent (slots+rc 0; no curl/no python3) + 2 CA-symlink (same) + 2 precedence (bad_peer kept; ca_missing over unsigned). The rc-7 unreachable row was tightened in place (+0).
-MIN_ASSERTIONS=195
+# #14081 PR 2a review fix round: 195 -> 207, the measured total of the green run (+12 rows): 4 whole-argv rows (exact
+# argv equality per peer; forbidden-token scan; --proto/--proto-redir/--tlsv1.3/--cacert exactly once; exact stdin
+# config) + 1 scanner self-check + 1 jq secret-read positive control + 2 TD-4 ca_missing (directory, mode 000; the
+# mode-000 row SKIPs as root) + 1 default-CA-path parity with the installer + 1 unset-variable ca_missing + 1 CA
+# predicate parity + 1 S7 empty-body not_json. The two CA-absent/symlink "no curl" rows now also check the secret read (+0).
+# A root run skips exactly the mode-000 row (ROOT_SKIPS), so the floor drops by the rows it SKIPPED, never more.
+MIN_ASSERTIONS=$((207 - ROOT_SKIPS))
 if (( TOTAL < MIN_ASSERTIONS )); then
   printf 'FAIL: only %d assertions ran (floor %d)\n' "$TOTAL" "$MIN_ASSERTIONS"
   exit 1

@@ -35,3 +35,21 @@ On `git show HEAD:apps/web-platform/infra/ci-deploy.sh`, before Edit 1, the edit
 - **T-14081-h:** `sites=0`, and `:9000/hooks` hits line 609.
 
 The test-02 row "fanout_peers persisted for a fan-out deploy (reason ok on a 202 accept)" was red against `HEAD`'s script: `want reason='ok', got 'ok_peer_fanout_degraded'`. The test-01 mock's peer arm matches only the `https://...:9443` URL, so `HEAD`'s `http://...:9000` dial fell through to the generic 200.
+
+## Review fix round, 2026-12-18 (TD-1/SS-3, P2-1 census, TD-2)
+
+Prior measurement: `=== Results: 869/869 passed, 0 failed ===` (the full `ci-deploy.test.sh` run that set `CI_DEPLOY_ASSERT_FLOOR=869`).
+
+Receipt (2026-12-18, head `5a86aa620c` plus the uncommitted fix round): `timeout 590 bash apps/web-platform/infra/ci-deploy.test.sh` did not finish. It ran twice and timed out both times (rc 124), at load 34 and then 18-22 on 16 cores. Neither run printed a `Results:` line. Both runs reached test-02 with 0 FAIL lines before the timeout. `CI_DEPLOY_ASSERT_FLOOR` is 869 -> 870 (computed, not measured): +1 row, T-14081-i. T-9795-1 and T-14081-h changed in place.
+
+The fan-out slice of test-06 ran on its own, the same way as the Method above. It covered `# #9795 (lint Rule E` through `T-9795-2`, plus the `T-14081` block through (i), with `DEPLOY_SCRIPT` set to the tree under test. Result: `13/13 passed, 0 failed`, rc 0.
+
+Mutants ran in an allocated sandbox (`scripts/soleur-sandbox.sh new fix-scripts-tests`), against that slice. Each row edited one sandbox file and restored it from the worktree with `cp`. The worktree was never mutated.
+
+| Mutant (sandbox copy) | Result | Red rows |
+|---|---|---|
+| (a) `ci-deploy.sh`: `-s -o /dev/null` -> `-sk -o /dev/null` in `fan_out_to_peers` | RED, rc 1 | T-9795-1 (exact argv, forbidden token); T-14081-h (`curl-insecure`) |
+| (b) `ci-deploy.sh`: a trailing `--tlsv1.2 --proto '=all'` after `--data-binary` | RED, rc 1 | T-9795-1 |
+| `ci-deploy.sh`: a new line `curl -k "https://${ip}:9443/hooks/deploy-peer"` | RED, rc 1 | T-14081-h (`curl-insecure`, `peer-port`) |
+| `scripts/cutover-inngest.sh`: a new `curl -s "http://${host}:9000/hooks/deploy"` line | RED, rc 1 | T-14081-h (`http`) |
+| a new `apps/web-platform/infra/zz-new-dialer.sh` that dials `https://${x}:9443/hooks/deploy-peer` | RED, rc 1 | T-14081-h: the file joined the census on its own (files=21, `peer-port`) |

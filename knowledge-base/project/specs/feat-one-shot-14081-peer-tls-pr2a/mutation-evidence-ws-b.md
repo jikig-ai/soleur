@@ -65,3 +65,18 @@ The real tree's `ci-deploy.sh` was never touched.
 - `shellcheck -S warning` on the test file: the same 5 SC2034 warnings as HEAD. There are no new ones.
 - `web-hosts-generic.test.sh`: PASS, 87 assertions, rc 0. The IP ratchet reads 292 <= 292 and the key ratchet 437 <= 437. Neither ceiling changed.
 - `scripts/lint-shell-trace-credential-refusal.py --changed --base origin/main`: rc 0, but it scanned 0 files because the changes are uncommitted. Re-run on the two paths explicitly: rc 0, 2 files scanned.
+
+## Review fix round, 2026-12-18 (TD-1/SS-3, TD-2, TD-4, CQA-4, S7)
+
+Receipt (2026-12-18, head `5a86aa620c` plus the uncommitted fix round): `timeout 280 bash apps/web-platform/infra/cat-deploy-state.test.sh` printed `=== Results: 207/207 passed, 0 failed ===`, rc 0. `MIN_ASSERTIONS` is 195 -> 207 (+12 rows).
+
+Mutants ran in an allocated sandbox (`scripts/soleur-sandbox.sh new fix-scripts-tests`). Each row edited one sandbox file, ran the suite and restored the file from the worktree with `cp`. The worktree was never mutated.
+
+| Mutant (sandbox copy of `cat-deploy-state.sh`) | Result | First red rows |
+|---|---|---|
+| (a) `-s -w` -> `-sk -w` in `_peer_fetch` | RED, rc 1 | exact-argv equality; forbidden-token scan |
+| (b) trailing `--tlsv1.2 --proto '=all'` after the URL | RED, rc 1 | exact-argv equality; forbidden-token scan; `--proto=2` in the exactly-once row |
+| (c) an `insecure` line ahead of the header in `_peer_fetch`'s stdin config | RED, rc 1 | the exact stdin `--config` row |
+| default CA path typo (`.pem` -> `.crt`) | RED, rc 1 | default-CA-path parity with the installer |
+| CA predicate drops `! -L` | RED, rc 1 | symlink ca_missing rows; CA predicate parity |
+| the empty-body `not_json` guard removed | RED, rc 1 | S7 empty-body row; the non-JSON-body row |

@@ -802,9 +802,10 @@ SECCOMP_LIVE="$(seccomp_live_json)"
 # #8743 Phase 2 (ADR-068 constraint (c) — the recorded-but-unbuilt private-net
 # peer verification). ci-deploy.sh write_state persists `fanout_peers` (the
 # effective SOLEUR_DEPLOY_PEERS minus self); for each entry this GETs
-# https://<peer>:9443/hooks/deploy-status (#14081 PR 2a: TLS 1.3, verified
-# against the pinned CA at SOLEUR_WEBHOOK_TLS_CA_FILE, default
-# /etc/soleur/webhook-tls-ca.pem; https only, redirects included) signed with the
+# https://<peer>:9443/hooks/deploy-status (#14081 PR 2a: TLS 1.3; curl
+# verifies against the pinned CA file at SOLEUR_WEBHOOK_TLS_CA_FILE, default
+# /etc/soleur/webhook-tls-ca.pem (curl's compiled-in CA dir may also apply;
+# public CAs cannot issue RFC1918 IP SANs); https only, redirects included) signed with the
 # shared webhook_deploy_secret read from hooks.json — the SAME
 # HMAC-over-empty-body + stdin `--config` pattern fan_out_to_peers uses
 # (adnanh/webhook verifies payload-hmac-sha256 over the GET's empty body; the
@@ -913,7 +914,8 @@ peers_json() {
       # would otherwise be parsed as a curl OPTION).
       slot='{"error":"bad_peer"}'
     elif [[ "$ca_ok" -eq 0 ]]; then
-      # No pinned CA to verify the peer against: no curl runs for this slot.
+      # No usable pinned CA file for curl to verify the peer against: no curl
+      # runs for this slot.
       slot='{"error":"ca_missing"}'
     elif [[ "$can_sign" -eq 0 ]]; then
       slot='{"error":"unsigned"}'

@@ -401,6 +401,14 @@ resource "hcloud_ssh_key" "default" {
   }
 }
 
+# (#14081 PR 2a, CTO D5) Each web host's hcloud server name, which is also its Better Stack host_name (the
+# templatefile host_name below must equal it). A no-op rename of the ternary `name` used to carry inline: the same
+# string for every key. webhook_tls_probe_silent_sql reads values() of this map as its roster, so a row from an
+# extra or empty host_name cannot count as a roster host.
+locals {
+  web_host_name = { for k, _ in var.web_hosts : k => k == "web-1" ? "soleur-web-platform" : "soleur-${k}" }
+}
+
 resource "hcloud_server" "web" {
   # Multi-host web cluster (#5274 Phase 3, ADR-068). web-1 is the PRE-EXISTING
   # host; its name/server_type/location come from var.web_hosts pinned to current
@@ -413,7 +421,7 @@ resource "hcloud_server" "web" {
   # web-host-provisioner-parity.test.sh, which also pins every artifact these
   # provisioners write to a fresh-boot counterpart (bake + cloud-init).
   for_each    = var.web_hosts
-  name        = each.key == "web-1" ? "soleur-web-platform" : "soleur-${each.key}"
+  name        = local.web_host_name[each.key]
   server_type = each.value.server_type
   location    = each.value.location
   image       = "ubuntu-24.04"

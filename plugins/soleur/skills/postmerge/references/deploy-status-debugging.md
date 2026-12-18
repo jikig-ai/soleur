@@ -123,11 +123,17 @@ slot with `{"error":"unreachable"|"tls_error"|"ca_missing"|"http_<code>"|"not_js
 that a failed curl produced also carries an additive `curl_rc` member (curl's
 exit code), for example `{"error":"tls_error","curl_rc":60}`.
 
-Error-slot vocabulary: `unreachable` (connect/timeout/reset), `tls_error`
+Error-slot vocabulary: `unreachable` (connect/timeout/reset; since the `:9443`
+cutover, curl rc 7 most often means the peer's stunnel terminator is not
+listening: read that peer's `SOLEUR_WEBHOOK_TLS_HEALTH` row, where `listener=0`
+confirms it), `tls_error`
 (transport-class: the TLS handshake or certificate verification failed, for
 example curl rc 35 or 60), `ca_missing` (web-1's own CA file
 `/etc/soleur/webhook-tls-ca.pem` is missing, unreadable or a symlink, so no peer
-was dialed and no curl ran), `http_<code>` (non-200), `not_json` (200 but
+was dialed and no curl ran), `http_<code>` (non-200; `http_403` means the peer's
+`hooks.json` refused the HMAC signature, because adnanh webhook answers a
+trigger-rule mismatch with 403: the shared `webhook_deploy_secret` has drifted
+between web-1 and the peer, so redeliver the secret and the peer's `hooks.json`), `not_json` (200 but
 unparseable, or a 200 whose transfer then failed), `bad_peer` (the fanout_peers
 entry was not `^[0-9.]+$` — it never reached curl), `unsigned` (web-1 could not
 sign the read — its hooks.json deploy-status secret unreadable/uncomputable).
@@ -137,9 +143,21 @@ credential or trust-anchor defect cannot heal inside the poll budget); every
 other class, `tls_error` included, a missing slot, and a non-object `.peers` are
 polled until the budget exhausts. The `ca_missing` fix is redelivering the CA
 through `terraform_data.webhook_tls_install`'s `reinstall_generation` (bump it in
-a PR; the merge's Leg 2 apply reinstalls the CA), never SSH. A persistent
-`tls_error` means the peer's `:9443` terminator or its certificate is wrong:
-read that peer's `SOLEUR_WEBHOOK_TLS_HEALTH` rows in Better Stack. If the budget
+a PR; the merge's Leg 2 apply reinstalls the CA), never SSH. The release
+annotation for a terminal `ca_missing` reads `peer <ip> deploy failed
+(reason=ca_missing)`, but the peer is not at fault and its deploy may well have
+succeeded: the defect is the CA file on web-1, the dialing host, so the lever is
+web-1's `webhook_tls_install`, never `webhook_tls_install_web2`. A persistent
+`tls_error` means the peer's `:9443` terminator or its certificate is wrong, or
+web-1's CA file is present but stale (for example after a trust-anchor rotation
+whose web-1 apply lagged or failed, the peer's certificate no longer chains to
+it, also curl rc 60). Read that peer's `SOLEUR_WEBHOOK_TLS_HEALTH` rows in Better
+Stack (drop any `host_name` pin and match `bind=<peer ip>:9443`): an unhealthy
+peer row (`listener=0`, `tls13_ok=0`, or `served_sha256` != `cert_sha256`)
+points at the peer, so bump `webhook_tls_install_web2`'s `reinstall_generation`;
+a healthy peer row (`tls13_ok=1`, `served_sha256 == cert_sha256`) with a
+persistent `tls_error` points at web-1's stale CA, so bump
+`webhook_tls_install`'s. If the budget
 exhausts while every body still lacks a `.peers` key entirely, web-1's
 `cat-deploy-state.sh` predates the peers merge — its delivery rides
 `apply-deploy-pipeline-fix.yml` / `terraform_data.deploy_pipeline_fix_web2`,
@@ -149,9 +167,42 @@ The release workflow's `Verify peer deploy completion` step grades each expected
 peer (every `WEB_HOST_PRIVATE_IPS` member except the `deploy.` ingress host):
 `exit_code==0 && tag=="v$VERSION"` passes; `exit_code` in `-1/-2/-3` or a missing
 slot keeps polling (the peer's deploy starts when web-1's ends — async by
-design); any other `exit_code` or an `error` slot fails the run **fail-closed** —
-a peer deploy failure now reaches the run result instead of hiding behind
-web-1's `/health` (the gap that let #8743 burn 25 days).
+design); any other `exit_code` fails the run **fail-closed**. An `error` slot
+follows the vocabulary above: `unsigned` and `ca_missing` fail on first sight,
+and every other class is polled until the budget exhausts and then fails the
+run **fail-closed**. Either way a peer deploy failure now reaches the run result
+instead of hiding behind web-1's `/health` (the gap that let #8743 burn 25 days).
+
+When the budget exhausts, each unresolved peer gets one line:
+`::error::peer <ip> did not report completion for v<VERSION> within <N>s (last: <state>)`.
+`<state>` is that peer's last parsed slot:
+
+- `error=<class> curl_rc=<n>`: the last read was an error slot. `<class>` is the
+  vocabulary above and `<n>` is curl's exit code (`none` when the slot carried
+  no `curl_rc`: an `http_<code>` or `not_json` from a transfer that completed,
+  or `bad_peer`). A peer stuck on
+  `error=tls_error curl_rc=60` is a trust problem (see the `tls_error` remedy
+  above), not a slow deploy; `error=unreachable curl_rc=7` is a terminator that
+  is not listening.
+- `exit_code=<n> tag=<tag>`: the peer answered with its own state, which was
+  still running (`-1`) or carried an earlier tag. That is a slow or stuck peer
+  deploy: read the peer's own `reason`.
+- `never_read`: no parseable slot for that peer was ever seen in the window.
+
+`FANOUT:` lines (named by the release annotations) are journald lines on the
+dialing host (tag `ci-deploy`), shipped to Better Stack. They are not in the
+GitHub run log, so `grep FANOUT` over the run log finds nothing. Query them in
+Better Stack (see `betterstack-log-query.md`, the `FANOUT: peer` grammar). The
+early-return arms (`FANOUT: webhook TLS CA unavailable`, `FANOUT: webhook secret
+unavailable`, `FANOUT: could not compute the request signature`) write no
+`FANOUT: peer` line and no `class=`.
+
+Other `.peers` consumers: `scripts/key-rotate.sh` reads `.peers[<ip>]` for its
+vector leg (`kk_vector_green`, `kk_vector_settled`). It fails closed on every
+error slot, but it does NOT treat `ca_missing` (or `unsigned`) as terminal: it
+waits out the whole vector settle budget (`KK_VECTOR_S`, 600 s) before failing,
+and its `kk_vector_slot_rows` diagnostic prints the `ca_missing` word. The lever
+is the same as above (web-1's `webhook_tls_install`).
 
 Because the slot embeds the peer's own JSON, `.peers["10.0.1.11"].ci_deploy_sha256`
 also answers "is web-2's installed script current" — the parity read

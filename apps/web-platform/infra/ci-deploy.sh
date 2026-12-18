@@ -562,7 +562,9 @@ resolve_publish_ip() {
 # pass SOLEUR_DEPLOY_PEERS, so a peer never re-fans (A→B never triggers B→A).
 # Transport (#14081 PR 2a, ADR-346): each peer is dialed at https://<peer>:9443 (the
 # peer's stunnel terminator) with --proto/--proto-redir =https, --tlsv1.3 and
-# --cacert <pinned webhook CA>, never http:// or :9000. The CA file
+# --cacert <webhook CA file>, never http:// or :9000: curl verifies against the
+# pinned CA file (curl's compiled-in CA dir may also apply; public CAs cannot
+# issue RFC1918 IP SANs). The CA file
 # (SOLEUR_WEBHOOK_TLS_CA_FILE, default /etc/soleur/webhook-tls-ca.pem) must be a
 # readable regular file, not a symlink; it is checked once, BEFORE the secret is
 # read, so a run that cannot send never loads the HMAC key (returns 1 and logs
@@ -590,8 +592,9 @@ fan_out_to_peers() {
   done
   [[ "${#_targets[@]}" -gt 0 ]] || return 0 # self-only / blank list: no-op, as the header promises
 
-  # #14081 PR 2a: peers are dialed over TLS 1.3 against the pinned webhook CA. Checked once, before the
-  # secret is read, so a run that cannot send never loads the HMAC key.
+  # #14081 PR 2a: peers are dialed over TLS 1.3; curl verifies against the pinned CA file (curl's compiled-in CA dir may
+  # also apply; public CAs cannot issue RFC1918 IP SANs). Checked once, before the secret is read, so a run that cannot
+  # send never loads the HMAC key.
   local ca_file="${SOLEUR_WEBHOOK_TLS_CA_FILE:-/etc/soleur/webhook-tls-ca.pem}"
   if [[ ! -f "$ca_file" || ! -r "$ca_file" || -L "$ca_file" ]]; then
     logger -t "$LOG_TAG" "FANOUT: webhook TLS CA unavailable ($ca_file) — cannot forward to peers"
@@ -5809,7 +5812,7 @@ if [[ "$ACTION" == "restart" ]]; then
       # MEASURED-BY: fan_out_to_peers' non-zero return on the line above (same contract
       # as the quiesce/enable arms: spawn-acceptance is measured here, the peer's own
       # verdict is not).
-      logger -t "$LOG_TAG" "FAILED: restart vector — a peer fan-out was NOT accepted (unreachable, TLS/CA or HMAC-rejected — see FANOUT: peer lines for class=)"
+      logger -t "$LOG_TAG" "FAILED: restart vector — a peer fan-out was NOT accepted (unreachable, TLS/CA or HMAC-rejected — see FANOUT: lines (Better Stack, tag ci-deploy))"
       final_write_state 1 "vector_peer_fanout_unaccepted"
       exit 1
     fi
@@ -5996,7 +5999,7 @@ if [[ "$ACTION" == "quiesce" ]]; then
     # MEASURED-BY: fan_out_to_peers' non-zero return on the line above. Per DI-C3 the peer's
     # own verdict is unreadable here, so the appendix states the disjunction the return code
     # actually supports rather than picking one of its two arms.
-    logger -t "$LOG_TAG" "FAILED: quiesce — a peer fan-out was NOT accepted (unreachable, TLS/CA or HMAC-rejected — see FANOUT: peer lines for class=)"
+    logger -t "$LOG_TAG" "FAILED: quiesce — a peer fan-out was NOT accepted (unreachable, TLS/CA or HMAC-rejected — see FANOUT: lines (Better Stack, tag ci-deploy))"
     final_write_state 1 "quiesced_peer_fanout_unaccepted"
     exit 1
   fi
@@ -6067,7 +6070,7 @@ if [[ "$ACTION" == "enable" ]]; then
   if ! fan_out_to_peers; then
     # MEASURED-BY: fan_out_to_peers' non-zero return on the line above (same contract as the
     # quiesce arm: spawn-acceptance is measured here, the peer's own verdict is not).
-    logger -t "$LOG_TAG" "FAILED: enable — a peer fan-out was NOT accepted (unreachable, TLS/CA or HMAC-rejected — see FANOUT: peer lines for class=)"
+    logger -t "$LOG_TAG" "FAILED: enable — a peer fan-out was NOT accepted (unreachable, TLS/CA or HMAC-rejected — see FANOUT: lines (Better Stack, tag ci-deploy))"
     final_write_state 1 "enabled_peer_fanout_unaccepted"
     exit 1
   fi

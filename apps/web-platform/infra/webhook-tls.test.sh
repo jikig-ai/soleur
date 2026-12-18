@@ -1359,7 +1359,11 @@ done
 # checks the Leg-1 -target lines.
 # The SYSLOG_IDENTIFIER and the health-line marker are READ from soleur-webhook-tls.sh (its LOG_TAG assignment and the one
 # priority-less `logger -t "$LOG_TAG"` line), never copied from the query, so a renamed tag or marker reds here.
+# CTO D5 (#14081 PR 2a): the WHERE must also carry host_name IN (...) built from values(local.web_host_name). g2.py reads
+# that local and hcloud_server.web's `name = local.web_host_name[each.key]` from server.tf (G2_SERVER_TF), models the
+# roster as its web-1/web-2 values, and adds a non-roster and an empty host_name row (neither may count as a host).
 ALERTS="$DIR/betterstack-logs-alerts.tf"
+export G2_SERVER_TF="$DIR/server.tf"
 APPLYWF="$DIR/../../../.github/workflows/apply-web-platform-infra.yml"
 cat >"$TMP/wtls_markers.py" <<'PY'
 import re
@@ -1409,12 +1413,27 @@ NLIT = 'toInt64(${length(var.web_hosts)})'
 SCALAR = "greatest(" + NLIT + "-toInt64(count(DISTINCTJSONExtractString(raw,'host_name'))),0)ASvalue"
 N = 2  # the model roster: web-1 and web-2
 W1, W2 = 'soleur-web-platform', 'soleur-web-2'
+# CTO D5 (#14081 PR 2a): the host_name IN (...) roster conjunct is built from values(local.web_host_name) in server.tf,
+# the map hcloud_server.web takes its name from. Model that map from its source for the keys web-1 and web-2 and bind
+# it to the live host names above (read 2026-12-13 / 2026-12-17); the server.tf path comes from G2_SERVER_TF.
+srv = strip(open(os.environ['G2_SERVER_TF']).read())
+lm_ = re.findall(r'^\s*web_host_name\s*=\s*\{\s*for\s+(\w+)\s*,\s*_\s+in\s+var\.web_hosts\s*:\s*\1\s*=>\s*\1\s*==\s*"([^"]+)"\s*\?\s*"([^"$]+)"\s*:\s*"([^"$]*)\$\{\s*\1\s*\}"\s*\}\s*$', srv, re.M)
+assert len(lm_) == 1, f"server.tf: expected one local web_host_name = {{ for k, _ in var.web_hosts : k => k == \"<key>\" ? \"<name>\" : \"<prefix>${{k}}\" }}, got {lm_!r}"
+_, KEY1, NAME1, PFX = lm_[0]
+ROSTER = {k: (NAME1 if k == KEY1 else PFX + k) for k in ('web-1', 'web-2')}
+assert set(ROSTER.values()) == {W1, W2}, f"server.tf: local.web_host_name must name web-1 {W1!r} and web-2 {W2!r} (the live Better Stack host_name values), got {ROSTER!r}"
+sm = re.search(r'^resource "hcloud_server" "web" \{', srv, re.M)
+assert sm, "server.tf: resource hcloud_server.web not found"
+assert re.search(r'^  name\s*=\s*local\.web_host_name\[\s*each\.key\s*\]\s*$', srv[sm.end():sm.end() + 4000], re.M), "server.tf: hcloud_server.web must take name = local.web_host_name[each.key], so the probe_silent roster IS the server names"
 h1 = {'SYSLOG_IDENTIFIER': TAG, 'host_name': W1, 'message': H + 'unit=active tls13_ok=1'}
 h2 = {'SYSLOG_IDENTIFIER': TAG, 'host_name': W2, 'message': H + 'unit=active tls13_ok=1'}
 ref1 = {'SYSLOG_IDENTIFIER': TAG, 'host_name': W1, 'message': 'SOLEUR_WEBHOOK_TLS_REFUSED reason=tls13_fail'}
 ref2 = {'SYSLOG_IDENTIFIER': TAG, 'host_name': W2, 'message': 'SOLEUR_WEBHOOK_TLS_REFUSED reason=tls13_fail'}
 # A doppler line on web-2 whose message starts with the marker: only the SYSLOG_IDENTIFIER conjunct keeps it out.
 dop2 = {'SYSLOG_IDENTIFIER': 'doppler', 'host_name': W2, 'message': H + 'quoted by doppler'}
+# Healthy rows from outside the roster: an extra emitter and an empty host_name (CTO D5).
+xh = {'SYSLOG_IDENTIFIER': TAG, 'host_name': 'soleur-web-9', 'message': H + 'unit=active tls13_ok=1'}
+eh = {'SYSLOG_IDENTIFIER': TAG, 'host_name': '', 'message': H + 'unit=active tls13_ok=1'}
 for name, body in ex.items():
     q = attr(body, 'sql_query') or ''
     lm = re.search(r'local\.([a-z0-9_]+)', q)
@@ -1435,11 +1454,16 @@ for name, body in ex.items():
             continue
         m1 = re.fullmatch(r"JSONExtractString\(\s*raw\s*,\s*'(\w+)'\s*\)\s*=\s*'([^']*)'", c)
         m2 = re.fullmatch(r"startsWith\(\s*JSONExtractString\(\s*raw\s*,\s*'(\w+)'\s*\)\s*,\s*'([^']*)'\s*\)", c)
+        # The roster conjunct (CTO D5): host_name IN (${join(", ", [for n in values(local.web_host_name) : "'${n}'"])}).
+        # Only that source form is recognized, so a hard-coded name list or another map is an unrecognized conjunct.
+        m3 = re.fullmatch(r"""JSONExtractString\(\s*raw\s*,\s*'host_name'\s*\)\s*IN\s*\(\s*\$\{\s*join\(\s*",\s*"\s*,\s*\[\s*for\s+(\w+)\s+in\s+values\(\s*local\.web_host_name\s*\)\s*:\s*"'\$\{\s*\1\s*\}'"\s*\]\s*\)\s*\}\s*\)""", c)
         if m1: preds.append(lambda r, k=m1.group(1), v=m1.group(2): r.get(k) == v); lits.add(('=',) + m1.groups())
         elif m2: preds.append(lambda r, k=m2.group(1), v=m2.group(2): str(r.get(k, '')).startswith(v)); lits.add(('startsWith',) + m2.groups())
+        elif m3: preds.append(lambda r, ns=frozenset(ROSTER.values()): r.get('host_name') in ns); lits.add(('IN', 'host_name', 'local.web_host_name'))
         else: raise AssertionError(f"{name}: unrecognized WHERE conjunct {c!r}")
     assert ('=', 'SYSLOG_IDENTIFIER', TAG) in lits, f"{name}: SYSLOG_IDENTIFIER must equal soleur-webhook-tls.sh's LOG_TAG {TAG!r}"
     assert ('startsWith', 'message', H) in lits, f"{name}: the message anchor must be soleur-webhook-tls.sh's health marker {H!r}"
+    assert ('IN', 'host_name', 'local.web_host_name') in lits, f"{name}: host_name IN (...) must restrict the count to the roster names, built from values(local.web_host_name) (CTO D5)"
     def value(rows):
         hosts = {r['host_name'] for r in rows if all(p(r) for p in preds)}
         return max(N - len(hosts), 0)
@@ -1451,6 +1475,9 @@ for name, body in ex.items():
     assert value([h1, dop2]) == 1, f"{name}: a doppler row quoting the marker must not count for web-2 (SYSLOG_IDENTIFIER field-isolated)"
     assert value([h1, h1]) == 1, f"{name}: repeated rows from one host count once (count DISTINCT host_name)"
     assert value([h1, h1, h2, h2]) == 0, f"{name}: repeated rows from both hosts stay 0"
+    assert value([h1, xh]) == 1, f"{name}: a healthy row from a non-roster host_name must not stand in for silent web-2 (CTO D5)"
+    assert value([h2, eh]) == 1, f"{name}: a healthy row with an empty host_name must not stand in for silent web-1 (CTO D5)"
+    assert value([xh, eh]) == 2, f"{name}: non-roster and empty host_name rows alone read the whole roster"
 for name, body in al.items():
     want = {'operator': '"higher_than"', 'value': '0', 'query_period': '900', 'check_period': '300', 'on_missing_data': '"treat_as_zero"', 'alert_type': '"threshold"', 'paused': 'false'}
     for k, v in want.items():
@@ -1493,6 +1520,9 @@ declare -a _G2M=(
   'm4|wf|the alert -target line deleted|import re; s = re.sub(r"\n[ \t]*-target=logtail_exploration_alert\.webhook_tls_probe_silent[^\n]*", "", s, count=1)'
   'm5|tf|zero blocks (both renamed)|s = s.replace("\"logtail_exploration\" \"webhook_tls_probe_silent\"", "\"logtail_exploration\" \"webhook_tls_probe_quiet\"", 1).replace("\"logtail_exploration_alert\" \"webhook_tls_probe_silent\"", "\"logtail_exploration_alert\" \"webhook_tls_probe_quiet\"", 1)'
   'mh2|tf|the SQL local emptied (suite precondition)|import re; s = re.sub(r"(webhook_tls_probe_silent_sql = <{2}-SQL\n).*?(\n\s*SQL\n)", r"\1\2", s, count=1, flags=re.S)'
+  'm7a|tf|the host_name IN roster conjunct dropped (CTO D5)|import re; i = s.index("webhook_tls_probe_silent_sql = "); s = s[:i] + re.sub(r"\n[ ]*AND JSONExtractString\(raw, \x27host_name\x27\) IN \([^\n]*", "", s[i:], count=1)'
+  'm7b|tf|the IN list hard-coded to the two live names|import re; i = s.index("webhook_tls_probe_silent_sql = "); s = s[:i] + re.sub(r"(AND JSONExtractString\(raw, \x27host_name\x27\) IN \()[^\n]*", lambda m: m.group(1) + "\x27soleur-web-platform\x27, \x27soleur-web-2\x27)", s[i:], count=1)'
+  'm7c|tf|the IN list built from keys(var.web_hosts), not the server names|i = s.index("webhook_tls_probe_silent_sql = "); s = s[:i] + s[i:].replace("values(local.web_host_name)", "keys(var.web_hosts)", 1)'
 )
 for _m in "${_G2M[@]}"; do
   IFS='|' read -r _mn _mf _md _me <<<"$_m"
@@ -1500,6 +1530,24 @@ for _m in "${_G2M[@]}"; do
   if [[ "$_mf" == wf ]]; then _mok() { _g2 "$ALERTS" "$TMP/g2-$_mn.wf"; }; else _mok() { _g2 "$TMP/g2-$_mn.tf"; }; fi
   if _g2mut "$_mn" "$_mf" "$_me" 2>/dev/null && ! _mok; then pass
   else fail "T4 Guard 2 mutation $_mn ($_md) did not land or was not caught"; fi
+done
+# CTO D5 server.tf side: the roster g2.py models must be the hcloud server names. A mutated COPY of server.tf (via
+# G2_SERVER_TF) must red g2 on the real alerts file.
+declare -a _G2S=(
+  'sv1|the web-1 name in local.web_host_name changed|s = s.replace("k => k == \"web-1\" ? \"soleur-web-platform\" :", "k => k == \"web-1\" ? \"soleur-web-1\" :", 1)'
+  'sv2|hcloud_server.web name no longer read from the local|s = s.replace("  name        = local.web_host_name[each.key]\n", "  name        = \"soleur-${each.key}\"\n", 1)'
+)
+for _m in "${_G2S[@]}"; do
+  IFS='|' read -r _mn _md _me <<<"$_m"
+  cases=$((cases + 1))
+  if python3 - "$G2_SERVER_TF" "$TMP/g2s-$_mn.tf" "$_me" <<'PY' 2>/dev/null && ! G2_SERVER_TF="$TMP/g2s-$_mn.tf" _g2 "$ALERTS"; then pass
+import sys
+s = open(sys.argv[1]).read(); old = s
+exec(sys.argv[3])
+assert s != old, "mutation did not land"
+open(sys.argv[2], "w").write(s)
+PY
+  else fail "T4 Guard 2 server.tf mutation $_mn ($_md) did not land or was not caught"; fi
 done
 # Row 6, second member: a compliant duplicate alert plus its target lines, while the FIRST alert is mutated per m1a.
 cases=$((cases + 1))
@@ -1582,10 +1630,18 @@ lc = body(body(src, m.start()), lms[0].start())
 assert re.search(r'^\s*ignore_changes\s*=\s*\[\s*ip_addresses\s*\]', lc, re.M), "the cert lifecycle must keep ignore_changes = [ip_addresses]"
 pcs = [body(lc, p.start()) for p in re.finditer(r'^\s*postcondition\s*\{', lc, re.M)]
 assert pcs, "the cert lifecycle must carry a postcondition (ignore_changes = [ip_addresses] hides SAN drift)"
+# TD-3 (#14081 PR 2a review): the condition's MEANING, not only its tokens. It must be exactly
+# alltrue([for <h> in values(var.web_hosts) : contains(self.ip_addresses, <h>.private_ip)]): every roster private_ip in
+# the stored SANs. anytrue( (one host suffices) and any || (a `|| true` inside or outside the for) are refused by name.
+ALL = r'alltrue\(\s*\[\s*for\s+(\w+)\s+in\s+values\(\s*var\.web_hosts\s*\)\s*:\s*contains\(\s*self\.ip_addresses\s*,\s*\1\.private_ip\s*\)\s*\]\s*\)'
 def ok(p):
-    c = re.search(r'^\s*condition\s*=\s*(.+)$', p, re.M)
-    return bool(c) and 'var.web_hosts' in c.group(1) and re.search(r'contains\(\s*self\.ip_addresses\s*,', c.group(1)) and re.search(r'^\s*error_message\s*=\s*"', p, re.M)
-assert any(ok(p) for p in pcs), "a postcondition condition must read var.web_hosts and contains(self.ip_addresses, ...), with an error_message"
+    c = re.search(r'^\s*condition\s*=\s*(.+?)\s*$', p, re.M)
+    if not c: return False
+    cond = c.group(1)
+    assert 'anytrue(' not in cond, f"the SAN postcondition must not use anytrue( (one roster host in the SANs would pass): {cond!r}"
+    assert '||' not in cond, f"the SAN postcondition must not contain || (a `|| true` disarms it): {cond!r}"
+    return bool(re.fullmatch(ALL, cond)) and bool(re.search(r'^\s*error_message\s*=\s*"', p, re.M))
+assert any(ok(p) for p in pcs), "a postcondition condition must be alltrue([for h in values(var.web_hosts) : contains(self.ip_addresses, h.private_ip)]), with an error_message"
 PY
 _g2p() { python3 "$TMP/g2p.py" "$1" >/dev/null 2>&1; }
 cases=$((cases + 1))
@@ -1603,6 +1659,9 @@ PY
 declare -a _PCM=(
   'pcd|the postcondition deleted|s = re.sub(r"\n    postcondition \{\n.*?\n    \}\n", "\n", s, count=1, flags=re.S)'
   'pcc|the postcondition commented out|m = re.search(r"\n    postcondition \{\n.*?\n    \}\n", s, re.S); s = s[:m.start()] + "\n" + "\n".join("    # " + l.strip() for l in m.group(0).strip("\n").split("\n")) + "\n" + s[m.end():]'
+  'pca|alltrue( turned into anytrue( (TD-3)|s = s.replace("condition     = alltrue([for h in values(var.web_hosts)", "condition     = anytrue([for h in values(var.web_hosts)", 1)'
+  'pco|a \x7c\x7c true inside the for-expression (TD-3)|s = s.replace("contains(self.ip_addresses, h.private_ip)])", "contains(self.ip_addresses, h.private_ip) \x7c\x7c true])", 1)'
+  'pct|a \x7c\x7c true after the alltrue (TD-3)|s = s.replace("contains(self.ip_addresses, h.private_ip)])", "contains(self.ip_addresses, h.private_ip)]) \x7c\x7c true", 1)'
 )
 for _m in "${_PCM[@]}"; do
   IFS='|' read -r _mn _md _me <<<"$_m"
@@ -2623,8 +2682,11 @@ else fail "T3o: shim refusals recorded: $(cat "$SBX/shim-refusals.log")"; fi
 # #14081 PR 2a: +7 (183): Guard 2 N-host rewrite +4 _G2M rows (m1c roster literal re-pinned to toInt64(1), m1d
 # hard-coded toInt64(2), m2c SYSLOG_IDENTIFIER conjunct dropped, ha count(DISTINCT dropped with the literal kept, 180),
 # then T4c, the cert SAN postcondition row (181), and its 2 mutants (pcd deleted, pcc commented out, 183).
+# #14081 PR 2a review fix round: +8 (191, measured 2026-12-18): Guard 2's CTO D5 roster-conjunct mutants m7a (IN
+# dropped), m7b (hard-coded names), m7c (keys(var.web_hosts)) (186) and server.tf mutants sv1, sv2 (188), then T4c's
+# TD-3 mutants pca (anytrue), pco (`|| true` inside the for) and pct (`|| true` after it) (191).
 # Keep the FLOOR line free of a semicolon (guard-vacuity-floor).
-FLOOR=183
+FLOOR=191
 if [[ "$cases" -lt "$FLOOR" ]]; then
   printf '[FATAL] webhook-tls.test.sh anti-vacuity floor: only %d cases ran (floor %d)\n' "$cases" "$FLOOR" >&2
   exit 1

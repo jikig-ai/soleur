@@ -108,7 +108,7 @@ resource "tls_self_signed_cert" "webhook_tls" {
     # A precondition cannot reference self, hence a postcondition.
     postcondition {
       condition     = alltrue([for h in values(var.web_hosts) : contains(self.ip_addresses, h.private_ip)])
-      error_message = "A var.web_hosts private_ip is missing from the webhook TLS cert's IP SANs (ignore_changes = [ip_addresses] hides the drift). Every peer dial to that host would fail verification (curl rc 60, tls_error). Rotate the trust anchor per ADR-346 \"Trust-anchor rotation\" before adding the host."
+      error_message = "A var.web_hosts private_ip is missing from the webhook TLS cert's IP SANs (ignore_changes = [ip_addresses] hides the drift). Every peer dial to that host would fail verification (curl rc 60, tls_error). Add a host per ADR-346 \"Trust-anchor rotation\" > \"Adding a web host\": mint _next with the roster IPs plus the new host's IP supplied explicitly, complete the swap and retire the old cert, and only then add the host to var.web_hosts."
     }
   }
 }
