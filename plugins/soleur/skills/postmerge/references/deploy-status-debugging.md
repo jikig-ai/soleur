@@ -67,7 +67,7 @@ The `soleur:ship` Phase 5.5 "Deploy Pipeline Fix Drift Gate" surfaces this contr
 | `production_start_failed` | 1 | Production container didn't start post-swap | Check docker state; consider manual rollback |
 | `plugin_seed_mount_unsafe` | 1 | The plugin-mount seed REFUSED to run: `PLUGIN_MOUNT_DIR` was not non-empty/absolute/under `/mnt/data/` ending `/plugins/soleur`. The seed's container-side `find -delete` runs as root on the bind source, so a wrong-path env value would be a recursive delete on an arbitrary host path — this reason means the guard caught that, not that the copy failed. Emits the stderr/journald marker `PLUGIN_SEED_MOUNT_UNSAFE` | Check what set `PLUGIN_MOUNT_DIR` (webhook.service env, `/etc/default/webhook-deploy`, an infra-config delivery) — the deploy never attempted the seed, so nothing was deleted. The correct value is `/mnt/data/plugins/soleur` |
 | `plugin_seed_copy_failed` | 1 | The plugin-mount seed failed. Post-#8743 the seed is container-side (`docker run --rm -u 0 --entrypoint /bin/sh -v $PLUGIN_MOUNT_DIR:/plugin-mount`: clear → `cp -a` → `.seed-complete`, all inside the image), so a foreign-uid or root-seeded tree CANNOT wedge it the way the pre-#8743 deploy-uid `docker cp` did (the `fchmodat2 .claude-plugin: operation not permitted` EPERM that killed every web-2 deploy for 25 days — cloud-init's root-run seed produces a uid-1001 tree that uid-1000's client-side untar cannot chmod/delete) | Read the `PLUGIN_SEED_PROBE dst_owner=<u>:<g> marker=<u>:<g>\|absent findmnt=<src>` journald row emitted immediately before the mutation (Better Stack — ships only when the probe line reaches stderr/PRIORITY 3, the arm that admitted the fchmodat2 rows; discriminating uid/gid/mount-source probe — the facts the fchmodat2 root cause needed and could not get off-box). A post-#8743 `plugin_seed_copy_failed` with a seed that is ownership-agnostic means the mount itself is broken (read-only remount, missing dir, image missing `/opt/soleur/plugin`), not ownership — grep Better Stack for the container's stderr around the timestamp. Do NOT SSH the host. |
-| `ok_peer_fanout_degraded` | 0 | Deploy SUCCEEDED locally, but a PEER web host did not ACCEPT the fan-out (missing 202: unreachable / HMAC-rejected / secret unreadable / signature uncomputable). Non-ACCEPTANCE, NOT peer-failed — the peer's own async verdict is the `.peers["<ip>"]` slot (see below) | Deploy is live on this host; the peer is the problem. Grep Better Stack (tag `ci-deploy`) for `FANOUT: peer <ip> NOT accepted`, `FANOUT: webhook secret unavailable`, `FANOUT: could not compute the request signature`. Check the peer's webhook on the private net (`:9000` firewall is private-only). Do NOT SSH the host. |
+| `ok_peer_fanout_degraded` | 0 | Deploy SUCCEEDED locally, but a PEER web host did not ACCEPT the fan-out (missing 202: unreachable / TLS or CA failure / HMAC-rejected / secret unreadable / signature uncomputable). Non-ACCEPTANCE, NOT peer-failed — the peer's own async verdict is the `.peers["<ip>"]` slot (see below) | Deploy is live on this host; the fan-out did not land on a peer (the cause sits on the peer, or, for a missing CA, on web-1, the dialing host). The release's `Verify peer deploy completion` step fails this release: on a terminal slot error, within about 30–90 s once no accepted peer is still deploying (the early stop, see the `.peers` section below), or at its deadline. Grep Better Stack (tag `ci-deploy`) for `FANOUT: peer <ip> NOT accepted`, `FANOUT: webhook secret unavailable`, `FANOUT: could not compute the request signature`, `FANOUT: webhook TLS CA unavailable` (the dialing host's CA file `/etc/soleur/webhook-tls-ca.pem` is missing or unreadable, so no peer was dialed), and the `class=` field of `FANOUT: peer <ip> NOT accepted` (`http` = the peer answered with a non-202 status, `tls_error` = handshake or certificate failure, `unreachable` = connect, timeout or reset; `curl_rc=` carries curl's exit code). Peers are dialed at `https://<ip>:9443/hooks/deploy-peer` (TLS 1.3, pinned CA) once the merge's post-merge applies (`apply-deploy-pipeline-fix.yml`, `terraform_data.deploy_pipeline_fix_web2`) are green with script parity; until then the installed pre-merge `ci-deploy.sh` still dials `http://<ip>:9000`, and an accepted `FANOUT:` line ending `via=https:9443` proves the switch. The peer's `:9443` terminator must be up, and its health signal is that host's `SOLEUR_WEBHOOK_TLS_HEALTH` row in Better Stack (`betterstack-log-query.md` §"Querying `SOLEUR_WEBHOOK_TLS_HEALTH`"). A missing CA (`FANOUT: webhook TLS CA unavailable`) is the dialing host's file, and the dialer is always web-1 (the `deploy.` ingress host; a `deploy-peer`-received run never re-fans), so the fix is bumping `reinstall_generation` on `terraform_data.webhook_tls_install` (web-1) in a PR, never SSH. `terraform_data.webhook_tls_install_web2` is never the lever for a missing CA: it is the lever only for a peer-side `tls_error` whose `SOLEUR_WEBHOOK_TLS_HEALTH` row is unhealthy (see the `.peers` section below). Do NOT SSH the host. |
 | `inngest_restart_failed` | 1 | `systemctl restart inngest-server.service` itself exited non-zero (restart path, before any health probe) | Check Sentry + Better Stack for OOM/unit errors around the timestamp; re-dispatch `restart-inngest-server.yml` once — repeated failures mean a unit/host problem, not a transient |
 | `inngest_health_failed` | 1 | `/health` unreachable after the verify budget (`verify_inngest_health`) | **Post-#5159 the verify gates on `/health` (process liveness) only; a missing cron-plan is ADVISORY** (the cron-plan loop polls `/v1/functions` best-effort and returns success even with no cron re-armed) — so this reason now means the `inngest-server` process itself never came back healthy, NOT a de-planned registry. A standalone restart de-plans crons and CANNOT re-arm them (a loopback `PUT /api/inngest` returns `modified:false`, proven #5159), so do NOT re-dispatch `restart-inngest-server.yml` to fix missing crons. For a genuinely dead process: check Sentry + Better Stack for OOM/unit errors around the timestamp, then recover by **redeploying / restarting web-platform** (restarting the app container makes it reconnect; the inngest-server re-discovers it and re-arms crons — reconnection-driven, the SDK sets no `appVersion`. Re-run the latest **deploy-arm** `web-platform-release` run — `gh run rerun "$(gh run list --workflow=web-platform-release.yml --event workflow_run -L1 --json databaseId -q '.[0].databaseId')"`; `--event workflow_run` is required because since #5806/ADR-217 every merge also produces a push-arm run that only builds and publishes and restarts NOTHING — or `docker restart soleur-web-platform`). If the Sentry cron monitors (monitors API curl in postmerge SKILL.md) show persistent missed check-ins, that is real H9b — recover the same way (redeploy web-platform). Confirm host delivery the no-SSH way before re-dispatch (`apply-deploy-pipeline-fix.yml` run green for the merge SHA + infra-config-status per-file sha256 match, per the soleur:ship Deploy Pipeline Fix Drift Gate — NOT the SSH post-apply contract above) |
 | `quiesced` | 0 | `quiesce inngest _ _` (op=quiesce-web, #6178) succeeded — inngest is not-serving AND unit-inactive AND not-enabled on this host, and (where the unit exists) the quiesce marker `/var/lib/inngest/quiesced-by-op` attributes it, so the tri-state reads `quiesced` (#6921) | None (the no-SSH web-host scheduler quiesce for the dedicated-host cutover 2.2 gap). Re-run `op=execute`. |
@@ -77,7 +77,7 @@ The `soleur:ship` Phase 5.5 "Deploy Pipeline Fix Drift Gate" surfaces this contr
 | `quiesced_shape_unrecognized` | 1 | `quiesce inngest _ _` verified not-serving + not-enabled, but on a host that has the unit the tri-state did not read `quiesced` (marker missing, unparseable, or voided) (#6921) | The unit is stopped and disabled, so no scheduler runs, but 2.2 will not certify it and 2.1 cannot resume. Dispatch `op=rollback` (retires the capture, removes any marker, re-enables), then a fresh `op=quiesce-web`. Do NOT SSH the host. |
 | `inngest_still_serving` | 1 | quiesce ran but inngest is STILL serving `/health` OR the unit is still active (a scheduler executing queued jobs can outlive `/health`) | Persistent still-serving = the unit is being RESURRECTED. Pull `reason=` from `/hooks/deploy-status` + Better Stack (`logger -t ci-deploy`) and investigate what restarts it (e.g. a stray deploy). Do NOT SSH the host. |
 | `inngest_still_enabled` | 1 | quiesce stopped inngest but the unit is STILL `enabled` (the `disable` failed on a unit WITH an `[Install]` section) — a reboot would re-arm the old scheduler | The enabled-state assertion caught what a serving-only verify would miss. Check Better Stack for the disable failure; a persistent case means the unit is being re-enabled (stray deploy). Do NOT SSH the host. |
-| `quiesced_peer_fanout_unaccepted` | 1 | quiesce succeeded locally but a PEER web host did not ACCEPT the fan-out (missing 202: unreachable / HMAC-rejected). **NOTE: non-ACCEPTANCE, NOT peer-not-quiesced** — the peer's own quiesce verdict lands on the PEER's deploy-status slot (DI-C3, unreadable from here) | Check the peer host's reachability + the web→web:9000 firewall + the run log, then re-dispatch `op=quiesce-web`. Not always transient: the same reason is written when the originating host cannot read the `deploy-peer` secret from its own `hooks.json`, where a re-dispatch does not converge, and when the originating host cannot compute the request signature (python3 missing or the signer failing) — grep Better Stack for `FANOUT: webhook secret unavailable` and `FANOUT: could not compute the request signature` before re-dispatching. Do NOT SSH the host. |
+| `quiesced_peer_fanout_unaccepted` | 1 | quiesce succeeded locally but a PEER web host did not ACCEPT the fan-out (missing 202: unreachable / TLS or CA failure / HMAC-rejected). **NOTE: non-ACCEPTANCE, NOT peer-not-quiesced** — the peer's own quiesce verdict lands on the PEER's deploy-status slot (DI-C3, unreadable from here) | Check the peer host's reachability + its `:9443` terminator + the run log, then re-dispatch `op=quiesce-web`. Not always transient: the same reason is written when the originating host cannot read the `deploy-peer` secret from its own `hooks.json`, where a re-dispatch does not converge, and when the originating host cannot compute the request signature (python3 missing or the signer failing) — grep Better Stack for `FANOUT: webhook secret unavailable`, `FANOUT: could not compute the request signature`, `FANOUT: webhook TLS CA unavailable` (the dialing host's CA file `/etc/soleur/webhook-tls-ca.pem` is missing or unreadable, so no peer was dialed), and the `class=` field of `FANOUT: peer <ip> NOT accepted` (`http` = the peer answered with a non-202 status, `tls_error` = handshake or certificate failure, `unreachable` = connect, timeout or reset; `curl_rc=` carries curl's exit code) before re-dispatching. Peers are dialed at `https://<ip>:9443/hooks/deploy-peer` (TLS 1.3, pinned CA) once the merge's post-merge applies (`apply-deploy-pipeline-fix.yml`, `terraform_data.deploy_pipeline_fix_web2`) are green with script parity; until then the installed pre-merge `ci-deploy.sh` still dials `http://<ip>:9000`, and an accepted `FANOUT:` line ending `via=https:9443` proves the switch. The peer's `:9443` terminator must be up, and its health signal is that host's `SOLEUR_WEBHOOK_TLS_HEALTH` row in Better Stack (`betterstack-log-query.md` §"Querying `SOLEUR_WEBHOOK_TLS_HEALTH`"). A missing CA (`FANOUT: webhook TLS CA unavailable`) is the dialing host's file, and the dialer is always web-1 (the `deploy.` ingress host; a `deploy-peer`-received run never re-fans), so the fix is bumping `reinstall_generation` on `terraform_data.webhook_tls_install` (web-1) in a PR, never SSH. `terraform_data.webhook_tls_install_web2` is never the lever for a missing CA: it is the lever only for a peer-side `tls_error` whose `SOLEUR_WEBHOOK_TLS_HEALTH` row is unhealthy (see the `.peers` section below). Do NOT SSH the host. |
 | `inngest_quiesced_restart_refused` | 1 | `restart inngest` found the unit in the quiesced shape (`is-active` ∈ {`inactive`, `failed`} AND `is-enabled` = `disabled`) WITH a valid quiesce marker, and refused — a restart STARTS a disabled unit (#8077). Journald (tag `ci-deploy`) `INNGEST_RESTART_REFUSED` | Deliberate, not a fault: the web scheduler was quiesced by `op=quiesce-web` for the dedicated-host cutover. Only `op=rollback` (the `enable` verb) re-arms it; a restart never does. If the quiesce was not intended, dispatch `op=rollback`. Do NOT SSH the host. |
 | `inngest_disabled_unattributed_restart_refused` | 1 | `restart inngest` found the stopped+disabled shape with NO valid quiesce marker (absent, unparseable, or voided because the unit started after it) and refused. The refusal is on the shape alone, so a lost marker never turns into a restart (#6921/#8077) | Not a deliberate quiesce: something else disabled the unit (typically a failed `systemctl enable` in `inngest-bootstrap.sh`, or a manual disable). The watchdog also reports it as `DISABLED_UNATTRIBUTED`. Dispatch `op=rollback` to re-enable and start it. Do NOT SSH the host. |
 | `inngest_quiesced_deploy_refused` | 1 | `deploy inngest <tag>` found the quiesced shape with a valid quiesce marker and refused at the top of the arm, before the image pull and the bootstrap (which would `enable` and restart the unit) | Same as `inngest_quiesced_restart_refused`: only `op=rollback` re-arms a quiesced web scheduler. Re-run the image deploy after `op=rollback` if the scheduler is meant to serve again. Do NOT SSH the host. |
@@ -86,7 +86,8 @@ The `soleur:ship` Phase 5.5 "Deploy Pipeline Fix Drift Gate" surfaces this contr
 | `inngest_enable_failed` | 1 | `systemctl enable inngest-server.service` itself exited non-zero (enable path) | On **web-2** this is expected: web-2 has no `inngest-server.service`, and the `op=rollback` fan-out writes this reason to web-2's own slot — tolerated, nothing to do. On web-1: check Better Stack for the unit error around the timestamp; re-dispatch `op=rollback`. Do NOT SSH the host. |
 | `inngest_start_failed` | 1 | enable succeeded but `systemctl start inngest-server.service` exited non-zero | Check Better Stack + Sentry for OOM/unit errors; re-dispatch `op=rollback`. Do NOT SSH the host. |
 | `inngest_reenable_unverified` | 1 | enable+start ran but the unit is not serving `/health` OR is not `enabled` afterward | Pull `reason=` from `/hooks/deploy-status` + Better Stack and investigate; re-dispatch `op=rollback`. Do NOT SSH the host. |
-| `enabled_peer_fanout_unaccepted` | 1 | enable succeeded locally but a PEER did not ACCEPT the fan-out (non-ACCEPTANCE, NOT peer-not-enabled; DI-C3) | Check the peer host + firewall + run log, re-dispatch `op=rollback`. Do NOT SSH the host. |
+| `enabled_peer_fanout_unaccepted` | 1 | enable succeeded locally but a PEER did not ACCEPT the fan-out (missing 202: unreachable / TLS or CA failure / HMAC-rejected; non-ACCEPTANCE, NOT peer-not-enabled; DI-C3) | Check the peer host + its `:9443` terminator + run log; grep Better Stack (tag `ci-deploy`) for `FANOUT: peer <ip> NOT accepted`, `FANOUT: webhook secret unavailable`, `FANOUT: could not compute the request signature`, `FANOUT: webhook TLS CA unavailable` (the dialing host's CA file `/etc/soleur/webhook-tls-ca.pem` is missing or unreadable, so no peer was dialed), and the `class=` field of `FANOUT: peer <ip> NOT accepted` (`http` = the peer answered with a non-202 status, `tls_error` = handshake or certificate failure, `unreachable` = connect, timeout or reset; `curl_rc=` carries curl's exit code). Peers are dialed at `https://<ip>:9443/hooks/deploy-peer` (TLS 1.3, pinned CA) once the merge's post-merge applies (`apply-deploy-pipeline-fix.yml`, `terraform_data.deploy_pipeline_fix_web2`) are green with script parity; until then the installed pre-merge `ci-deploy.sh` still dials `http://<ip>:9000`, and an accepted `FANOUT:` line ending `via=https:9443` proves the switch. The peer's `:9443` terminator must be up, and its health signal is that host's `SOLEUR_WEBHOOK_TLS_HEALTH` row in Better Stack (`betterstack-log-query.md` §"Querying `SOLEUR_WEBHOOK_TLS_HEALTH`"). A missing CA (`FANOUT: webhook TLS CA unavailable`) is the dialing host's file, and the dialer is always web-1 (the `deploy.` ingress host; a `deploy-peer`-received run never re-fans), so the fix is bumping `reinstall_generation` on `terraform_data.webhook_tls_install` (web-1) in a PR, never SSH. `terraform_data.webhook_tls_install_web2` is never the lever for a missing CA: it is the lever only for a peer-side `tls_error` whose `SOLEUR_WEBHOOK_TLS_HEALTH` row is unhealthy (see the `.peers` section below). Then re-dispatch `op=rollback`. Do NOT SSH the host. |
+| `vector_peer_fanout_unaccepted` | 1 | `restart vector _ _` restarted vector locally (verified) but a PEER did not ACCEPT the fan-out (missing 202: unreachable / TLS or CA failure / HMAC-rejected; non-ACCEPTANCE, NOT peer-not-restarted; DI-C3). Dispatched by `scripts/key-rotate.sh`'s vector leg | Grep Better Stack (tag `ci-deploy`) for `FANOUT: peer <ip> NOT accepted`, `FANOUT: webhook secret unavailable`, `FANOUT: could not compute the request signature`, `FANOUT: webhook TLS CA unavailable` (the dialing host's CA file `/etc/soleur/webhook-tls-ca.pem` is missing or unreadable, so no peer was dialed), and the `class=` field of `FANOUT: peer <ip> NOT accepted` (`http` = the peer answered with a non-202 status, `tls_error` = handshake or certificate failure, `unreachable` = connect, timeout or reset; `curl_rc=` carries curl's exit code). Peers are dialed at `https://<ip>:9443/hooks/deploy-peer` (TLS 1.3, pinned CA) once the merge's post-merge applies (`apply-deploy-pipeline-fix.yml`, `terraform_data.deploy_pipeline_fix_web2`) are green with script parity; until then the installed pre-merge `ci-deploy.sh` still dials `http://<ip>:9000`, and an accepted `FANOUT:` line ending `via=https:9443` proves the switch. The peer's `:9443` terminator must be up, and its health signal is that host's `SOLEUR_WEBHOOK_TLS_HEALTH` row in Better Stack (`betterstack-log-query.md` §"Querying `SOLEUR_WEBHOOK_TLS_HEALTH`"). A missing CA (`FANOUT: webhook TLS CA unavailable`) is the dialing host's file, and the dialer is always web-1 (the `deploy.` ingress host; a `deploy-peer`-received run never re-fans), so the fix is bumping `reinstall_generation` on `terraform_data.webhook_tls_install` (web-1) in a PR, never SSH. `terraform_data.webhook_tls_install_web2` is never the lever for a missing CA: it is the lever only for a peer-side `tls_error` whose `SOLEUR_WEBHOOK_TLS_HEALTH` row is unhealthy (see the `.peers` section below). Then re-run the vector leg (its `try-restart` is idempotent). Do NOT SSH the host. |
 | `component_not_quiescible` | 1 | `quiesce` targeted a non-inngest component | Only `quiesce inngest _ _` is valid (web-platform quiesce is docker-level). Fix the CI payload. |
 | `component_not_enableable` | 1 | `enable` targeted a non-inngest component | Only `enable inngest _ _` is valid. Fix the CI payload. |
 | `no_handler` | 1 | Component has no case handler in ci-deploy.sh | Add handler (code change) |
@@ -113,19 +114,58 @@ carries `fanout_peers` — written by the deploy arm when it fanned out. A
 inert on a peer and cannot recurse.
 
 Each key is a peer private IP (`10.0.1.x`); each value is that peer's **whole**
-deploy-status JSON, fetched `GET http://<ip>:9000/hooks/deploy-status` over the
-private net with the shared `webhook_deploy_secret` HMAC (`curl --max-time 3`,
-stdin `--config` — the `fan_out_to_peers` pattern). An unreadable peer fills its
-slot with `{"error":"unreachable"|"http_<code>"|"not_json"|"unsigned"|"bad_peer"}`
-— the merge never fails the hook; the release workflow owns the verdict.
+deploy-status JSON, fetched `GET https://<ip>:9443/hooks/deploy-status` over the
+private net (TLS 1.3, `--tlsv1.3 --cacert /etc/soleur/webhook-tls-ca.pem`, the
+pinned webhook CA) with the shared `webhook_deploy_secret` HMAC (`curl --max-time 3`,
+stdin `--config` — the `fan_out_to_peers` pattern). That is true on a host once the
+merge's post-merge applies (`apply-deploy-pipeline-fix.yml`,
+`terraform_data.deploy_pipeline_fix_web2`) are green with script parity; until then
+the installed pre-merge `cat-deploy-state.sh` reads `http://<ip>:9000`, and the
+slot vocabulary below has no `tls_error` or `ca_missing`. An unreadable peer fills its
+slot with `{"error":"unreachable"|"tls_error"|"ca_missing"|"http_<code>"|"not_json"|"unsigned"|"bad_peer"}`
+— the merge never fails the hook; the release workflow owns the verdict. A slot
+that a failed curl produced also carries an additive `curl_rc` member (curl's
+exit code), for example `{"error":"tls_error","curl_rc":60}`.
 
-Error-slot vocabulary: `unreachable` (connect/timeout), `http_<code>` (non-200),
-`not_json` (200 but unparseable), `bad_peer` (the fanout_peers entry was not
-`^[0-9.]+$` — it never reached curl), `unsigned` (web-1 could not sign the read
-— its hooks.json deploy-status secret unreadable/uncomputable). The workflow
-treats **`unsigned` as TERMINAL** (exit 1 on first sight — a credential defect
-cannot heal inside the poll budget); every other class, a missing slot, and a
-non-object `.peers` are polled until the budget exhausts. If the budget
+Error-slot vocabulary: `unreachable` (connect/timeout/reset; since the `:9443`
+cutover, curl rc 7 most often means the peer's stunnel terminator is not
+listening: read that peer's `SOLEUR_WEBHOOK_TLS_HEALTH` row, where `listener=0`
+confirms it), `tls_error`
+(transport-class: the TLS handshake or certificate verification failed, for
+example curl rc 35 or 60), `ca_missing` (web-1's own CA file
+`/etc/soleur/webhook-tls-ca.pem` is missing, unreadable or a symlink, so no peer
+was dialed and no curl ran), `http_<code>` (non-200; `http_403` means the peer's
+`hooks.json` refused the HMAC signature, because adnanh webhook answers a
+trigger-rule mismatch with 403: the shared `webhook_deploy_secret` has drifted
+between web-1 and the peer, so redeliver the secret and the peer's `hooks.json`), `not_json` (200 but
+unparseable, or a 200 whose transfer then failed), `bad_peer` (the fanout_peers
+entry was not `^[0-9.]+$` — it never reached curl), `unsigned` (web-1 could not
+sign the read — its hooks.json deploy-status secret unreadable/uncomputable).
+`curl_rc` is a diagnostic member only; the workflow never reads it. The workflow
+treats **`unsigned` and `ca_missing` as TERMINAL** (exit 1 on first sight — a
+credential or trust-anchor defect cannot heal inside the poll budget); every
+other class, `tls_error` included, a missing slot, and a non-object `.peers` are
+polled until the budget exhausts, the early stop below fires, or `DEADLINE_S` (4800 s)
+passes. The `ca_missing` fix is redelivering the CA
+through `terraform_data.webhook_tls_install`'s `reinstall_generation` (bump it in
+a PR; the merge's Leg 2 apply reinstalls the CA), never SSH. The release
+annotation for a terminal `ca_missing` reads `web-1 cannot verify peer <ip>
+(reason=ca_missing) — web-1's CA file /etc/soleur/webhook-tls-ca.pem is absent or
+unreadable; the peer is not at fault. Lever: bump reinstall_generation on
+terraform_data.webhook_tls_install (web-1) in a PR` (before 2026-12-18 it read
+`peer <ip> deploy failed (reason=ca_missing)`). The peer's deploy may well have
+succeeded: the defect is the CA file on web-1, the dialing host, so the lever is
+web-1's `webhook_tls_install`, never `webhook_tls_install_web2`. A persistent
+`tls_error` means the peer's `:9443` terminator or its certificate is wrong, or
+web-1's CA file is present but stale (for example after a trust-anchor rotation
+whose web-1 apply lagged or failed, the peer's certificate no longer chains to
+it, also curl rc 60). Read that peer's `SOLEUR_WEBHOOK_TLS_HEALTH` rows in Better
+Stack (drop any `host_name` pin and match `bind=<peer ip>:9443`): an unhealthy
+peer row (`listener=0`, `tls13_ok=0`, or `served_sha256` != `cert_sha256`)
+points at the peer, so bump `webhook_tls_install_web2`'s `reinstall_generation`;
+a healthy peer row (`tls13_ok=1`, `served_sha256 == cert_sha256`) with a
+persistent `tls_error` points at web-1's stale CA, so bump
+`webhook_tls_install`'s. If the budget
 exhausts while every body still lacks a `.peers` key entirely, web-1's
 `cat-deploy-state.sh` predates the peers merge — its delivery rides
 `apply-deploy-pipeline-fix.yml` / `terraform_data.deploy_pipeline_fix_web2`,
@@ -135,9 +175,68 @@ The release workflow's `Verify peer deploy completion` step grades each expected
 peer (every `WEB_HOST_PRIVATE_IPS` member except the `deploy.` ingress host):
 `exit_code==0 && tag=="v$VERSION"` passes; `exit_code` in `-1/-2/-3` or a missing
 slot keeps polling (the peer's deploy starts when web-1's ends — async by
-design); any other `exit_code` or an `error` slot fails the run **fail-closed** —
-a peer deploy failure now reaches the run result instead of hiding behind
-web-1's `/health` (the gap that let #8743 burn 25 days).
+design); any other `exit_code` fails the run **fail-closed**. An `error` slot
+follows the vocabulary above: `unsigned` and `ca_missing` fail on first sight,
+and every other class is polled until the budget exhausts (or the early stop or
+`DEADLINE_S` ends the poll) and then fails the run **fail-closed**. Either way a peer deploy failure now reaches the run result
+instead of hiding behind web-1's `/health` (the gap that let #8743 burn 25 days).
+
+**Early stop (CTO D3).** When web-1's own `reason` is `ok_peer_fanout_degraded`
+and, for 6 consecutive parseable polls (`DEGRADED_STREAK_MAX=6`), no unresolved peer
+reports `exit_code=-1` (accepted and still deploying), the step stops polling and
+prints `::error::peer fan-out was not accepted (web-1 reason=ok_peer_fanout_degraded)
+and no accepted peer was still deploying for 6 consecutive polls — the peers cannot
+converge this run; stopped polling at <N>s`, then the budget lines below. Each poll
+is a `curl --max-time 10` read plus a 5 s sleep, so this fails the release in about
+30–90 s, not at the 80-minute `DEADLINE_S`. A `tls_error` from a wrong SAN or
+certificate usually degrades the fan-out too, so it ends here, not at the budget. In
+this case a peer's `(last: exit_code=0 tag=<earlier>)` means the fan-out never
+reached it: read the `FANOUT:` lines' `class=`, not the peer's own `reason`.
+
+The early stop can be a false red (PERF-6). A fan-out whose curl timed out after the
+POST was sent logs `class=unreachable`, yet the peer may have received it and be
+deploying. If web-1's reads of that peer's status fail in the same network episode
+(slot `error=unreachable`), no `exit_code=-1` is ever seen and the stop fires. It
+fails closed (a red release, never a bad deploy), and a re-run clears it once the
+peer's status is readable.
+
+When the budget exhausts, each unresolved peer gets one line:
+`::error::peer <ip> did not report completion for v<VERSION> within <N>s (last: <state>)`.
+`<state>` is that peer's last parsed slot:
+
+- `error=<class> curl_rc=<n>`: the last read was an error slot. `<class>` is the
+  vocabulary above and `<n>` is curl's exit code (`none` when the slot carried
+  no `curl_rc`: an `http_<code>` or `not_json` from a transfer that completed,
+  or `bad_peer`). A peer stuck on
+  `error=tls_error curl_rc=60` is a trust problem (see the `tls_error` remedy
+  above), not a slow deploy; `error=unreachable curl_rc=7` is a terminator that
+  is not listening.
+- `exit_code=<n> tag=<tag>`: the peer's slot was an object without an `error`,
+  and its `exit_code` was not yet a pass. `0` with an earlier tag means this
+  deploy has not reached the peer yet (after the early stop: the fan-out never
+  reached it). `-1` is the peer's `ci-deploy.sh` still running (`EXIT_RUNNING`); a
+  peer stuck here is a slow or stuck deploy, so read the peer's own `reason`. `-2`
+  is the peer's `cat-deploy-state.sh` sentinel `no_prior_deploy` (no state file on
+  the peer). `-3` is its `corrupt_state` sentinel (the peer's state file did not
+  parse, typically a read during `ci-deploy.sh`'s state write; retryable). `-99` is
+  not written by any host: the workflow substitutes it (`jq '.exit_code // -99'`)
+  when the slot is an object with no `exit_code`. All four keep polling.
+- `never_read`: no parseable slot for that peer was ever seen in the window.
+
+`FANOUT:` lines (named by the release annotations) are journald lines on the
+dialing host (tag `ci-deploy`), shipped to Better Stack. They are not in the
+GitHub run log, so `grep FANOUT` over the run log finds nothing. Query them in
+Better Stack (see `betterstack-log-query.md`, the `FANOUT: peer` grammar). The
+early-return arms (`FANOUT: webhook TLS CA unavailable`, `FANOUT: webhook secret
+unavailable`, `FANOUT: could not compute the request signature`) write no
+`FANOUT: peer` line and no `class=`.
+
+Other `.peers` consumers: `scripts/key-rotate.sh` reads `.peers[<ip>]` for its
+vector leg (`kk_vector_green`, `kk_vector_settled`). It fails closed on every
+error slot, but it does NOT treat `ca_missing` (or `unsigned`) as terminal: it
+waits out the whole vector settle budget (`KK_VECTOR_S`, 600 s) before failing,
+and its `kk_vector_slot_rows` diagnostic prints the `ca_missing` word. The lever
+is the same as above (web-1's `webhook_tls_install`).
 
 Because the slot embeds the peer's own JSON, `.peers["10.0.1.11"].ci_deploy_sha256`
 also answers "is web-2's installed script current" — the parity read
