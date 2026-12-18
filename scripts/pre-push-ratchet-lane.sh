@@ -83,8 +83,10 @@
 # A budget ABORT after an overloaded TIMEOUT, with no hard-RED member, carries
 # `retry=load` (that retry and UNMEASURED's are the same single retry;
 # ready-run-wait.md owns the text).
-# BRANCH-TIER BOUND (#14319). A branch-tier member with a `measured` row in the
-# MERGED tree's scripts/suite-durations.tsv runs under
+# BRANCH-TIER BOUND (#14319; deliberately no suite-durations.tsv affected edge: the
+# table is read at runtime from the merged scratch, and the suite uses fixture
+# tables). A branch-tier member with a `measured` row in the MERGED tree's
+# scripts/suite-durations.tsv runs under
 # min(COND_TIMEOUT, max(B, ceil(1.5 x measured_s))), measured_s = ms/1000
 # truncated (509421 ms -> 509 s -> 764). The row is found by exact repo path,
 # then by the member's run_suite label from the lane's own --enumerate-commands
