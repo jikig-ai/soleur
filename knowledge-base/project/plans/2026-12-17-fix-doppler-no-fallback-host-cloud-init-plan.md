@@ -30,7 +30,7 @@ plan in the same session.
 
 ### Key Improvements
 
-1. git-data bound narrowed to `GIT_DATA_LUKS_KEY` (CTO G1): removes a log-token-rename outage path and
+1. git-data bound narrowed to `GIT_DATA_LUKS_KEY` (CTO G1): removes a log-token-rename failure path and
    lifts the budget margin from 12 B to ≈36 B.
 2. Guard 1 matcher hardened against eight measured bypasses (global flags, `--command`, two calls per
    line, cross-line variables, comment-then-backslash, `=false`, unclassified file types,
@@ -139,7 +139,7 @@ the child, so it is deliberately NOT listed (CTO G1). `INNGEST_REDIS_LUKS_KEY` i
   `--only-secrets strings  only include the specified secrets`;
   `--no-exit-on-missing-only-secrets  do not exit on missing secrets via --only-secrets`.
   <!-- verified: 2026-12-17 source: doppler run --help (CLI v3.77.1) -->
-- `--no-fallback` disables READING as well as writing, so a Doppler API outage at call time fails the
+- `--no-fallback` disables READING as well as writing, so a Doppler API unavailability at call time fails the
   call instead of serving cached secrets.
 - None of the bounded children reads `DOPPLER_PROJECT`, `DOPPLER_CONFIG` or `DOPPLER_ENVIRONMENT`
   (grep of the git-data LUKS heredoc, `git-data-bootstrap.sh`, the `git-data-emit` block and the inngest
@@ -332,7 +332,7 @@ Nobody has measured whether the running hosts hold such a file.
 | Match `doppler run` only at command position (after `ExecStart=`, `exec`, `;`, `&&`, `$(`, …) so text lines need no ack | Rejected: real calls sit behind wrappers (`timeout 240`, `flock -n <lock>`, `nohup sh -c '…; exec`, `if d=$(…`) — a command-position grammar is a wrapper allow-list, the fail-OPEN class the sibling suite's `_CMD_PREFIX` history records. A loose matcher plus explicit text acks fails closed (CTO F2). |
 | Preflight in the replace workflows asserting the listed names exist in prd before destroy | Rejected for this PR: the only fail-closed names are `GIT_DATA_LUKS_KEY` and `INNGEST_REDIS_LUKS_KEY`, both Terraform `doppler_secret` resources the LUKS volumes already depend on (the optional inngest name is covered by `--no-exit-on-missing-only-secrets`), and editing production replace workflows widens scope. O3 exercises the git-data render on a real boot. The registry follow-up, whose lists include non-Terraform-critical names, carries a names-only existence check instead. |
 | Merge-base ack anchor (ACK-BASE: fail on any ack key absent at `git merge-base`) | Rejected (CTO G2): suites run as copied single files (ADR-177), so merge-base is unreliable in CI, and a key-set comparison traps re-keying an edited acked line. Sibling-style in-file cardinality + identity pins plus review are the anchor. |
-| `--only-secrets GIT_DATA_LUKS_KEY,BETTERSTACK_LOGS_TOKEN` (fail-closed, earlier F4) | Rejected (CTO G1): the log token is optional to the child; listing it turns a log-token rename into a git-data outage. |
+| `--only-secrets GIT_DATA_LUKS_KEY,BETTERSTACK_LOGS_TOKEN` (fail-closed, earlier F4) | Rejected (CTO G1): the log token is optional to the child; listing it turns a log-token rename into a failed git-data unlock. |
 | Per-template invocation floors, an inngest exact-bound pin and a Doppler version-floor pin in the new suite | Cut at plan review (simplicity): a dropped template trips the global floor and STALE-ACK; `inngest-redis-luks.test.sh` T1.16m already pins the inngest line byte for byte; `inngest-cutover-flip.test.sh` already pins the 3.75.3 floor. |
 | Extend `doppler-injection-bound.test.sh` with a new stage | Rejected (CTO F3): its population excludes runcmd by design. |
 | `--fallback-readonly` on cron/refresh calls | Rejected (CTO F6): still reads a whole-config copy from the root disk. |
@@ -343,7 +343,7 @@ Nobody has measured whether the running hosts hold such a file.
   apply's closure never reaches `hcloud_server.git_data` / `.inngest`; mint is inert; the registry
   dispatcher does not wake). No `ignore_changes` is added or removed. See `## Infrastructure (IaC)`.
 - **Availability trade (CTO F6, accepted).** `--no-fallback` disables reading the cache too, so a
-  Doppler API outage at call time fails the call. First-boot calls on a fresh disk have no cache to
+  Doppler API unavailability at call time fails the call. First-boot calls on a fresh disk have no cache to
   lose. The inngest config-refresh unit (every 60 s) is the exception: with `--no-fallback` a Doppler
   API blip fails the unit before its script runs, so the script's `logger` lines never fire and the
   unit has no `OnFailure=`; that is recorded as a known silent mode on follow-up 2 (its
@@ -395,15 +395,15 @@ Every way a Doppler secret copy can reach a host root disk via the CLI:
   opens every user's stored source code. This PR removes that vector for hosts born from the new
   render; the running host keeps it until O5.
 - **Availability trade (review 2026-12-18):** `--no-fallback` removes Doppler's cached copy, so a
-  Doppler API outage now fails the calls that used to fall back. First boot is unchanged (no cache
+  Doppler API unavailability now fails the calls that used to fall back. First boot is unchanged (no cache
   exists yet); the git-data reopen already ran with the flag; the inngest reopen reads a disk file.
   The new hard-fails are on inngest only: the provision isolation check (loud, retried) and the
-  config-refresh unit (silent; an alert is a #14370 item). During an outage the inngest log
+  config-refresh unit (silent; an alert is a #14370 item). While Doppler is unreachable the inngest log
   redactor masks no Doppler secret by value, only its file-sourced values and regex backstops; a
   degraded marker for that case is a #14370 item, shipped with the same inngest replace.
 - **Brand-survival threshold:** `single-user incident`
 - **Threshold decision (challengeable):** the store is every user's source code and the failure mode
-  is a total git-data outage at the replace, so one incident is brand-level; matches the LUKS sibling
+  is a total loss of git-data access at the replace, so one incident is brand-level; matches the LUKS sibling
   plans (e.g. `2026-07-17-fix-6588-luks-encrypt-workspaces-volume-plan.md`).
 
 CPO sign-off obtained at plan time (approved-with-conditions, 2026-12-17; conditions folded into
@@ -872,7 +872,7 @@ forbids the agent from dispatching them).
 - **Fail-closed bound at O5:** only `GIT_DATA_LUKS_KEY` is listed, the Terraform-managed name the LUKS volume already depends on; O3 exercises the same render first.
 - **Better Stack token rotation after a git-data birth:** the emitter keeps the baked copy until the next replace (CTO G1 known cost).
 - **O3 ordering:** if O3 runs before merge, O3/O4 redo is required (gate binds the render hash); if O5 also ran, a second replace is needed (AC).
-- **Doppler outage at first boot:** the call fails instead of using a cache — no cache exists on a fresh disk, so no regression. The inngest config-refresh unit loses its fallback read (follow-up 2).
+- **Doppler unreachable at first boot:** the call fails instead of using a cache — no cache exists on a fresh disk, so no regression. The inngest config-refresh unit loses its fallback read (follow-up 2).
 - **Ack table abuse:** consistency-only anchor plus review (see Guard 1 Anchor), same as the sibling.
 
 ## Sharp Edges
