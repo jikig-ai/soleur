@@ -12,9 +12,11 @@
 #
 # Subcommands:
 #   measure  stages 1-6 (setup guards, fixture checks, mint, controls, reads, verdict).
-#   revoke   DELETE /installation/token for the token `measure` left in ${RUNNER_TEMP}/fr-s2/token (else a
-#            lone .token.* or mint.json), retried on 000/5xx, then wipes every credential file. The workflow's
-#            `if: always()` step is the ONLY revoke path (no trap revoke).
+#   revoke   DELETE /installation/token for the token `measure` left in ${RUNNER_TEMP}/fr-s2/token (else the
+#            mint.json response, else a lone .token.*), retried on 000/5xx/429 and a rate-limited 403, then wipes
+#            every credential file. A 401 for a complete token means it is already invalid (revoke=ok). Mint
+#            evidence with no readable token is revoke=failed reason=token_unreadable; `skipped` means no token was
+#            ever minted. The workflow's `if: always()` step is the ONLY revoke path (no trap revoke).
 #
 # Inputs (step-level env of the measure step only): FR_S2_GITHUB_APP_ID, FR_S2_MU1_FIXTURE_INSTALLATION_ID,
 # FR_S2_GITHUB_APP_PRIVATE_KEY (environment secrets), FR_S2_JOB_TOKEN (the job token, fixture metadata reads
@@ -24,11 +26,13 @@
 # same reason. Residual, stated on purpose: there is no closed-environment re-exec — the workflow defines this
 # step's environment, and the re-exec precedent (#12846) targets a broad agent environment.
 #
-# Private pair (#13946): NOT a constants-only edit. Besides the constants block, the private-pair PR must
-# parameterise four visibility-bound mechanisms: (1) meta_get reads the fork with JOB_TOKEN, which cannot see a
-# private fork in another network; (2) the anonymous parent mirror clone (fr_s2_sha_absent_from_mirror); (3)
-# `control i`, which expects an ANONYMOUS fork read to succeed; (4) the `scope=public_pair discharged=false`
-# literal on every final line. The private-read credential for (1)-(3) is TBD (ADR-325 note).
+# Private pair (#13946): NOT a constants-only edit. Visibility-bound mechanisms (the private-pair PR
+# parameterises all five): (1) `meta_get` reads the fork with the job token, which cannot see a private fork in
+# another network; (2) the anonymous parent mirror clones, `fr_s2_sha_absent_from_mirror` in the probe and
+# `cmd_fork`'s own mirror in the bootstrap; (3) `control i`, which expects an anonymous fork read to succeed; (4)
+# the `scope=public_pair discharged=false` literal on every final line; (5) the visibility drift labels
+# `fork_private` (probe) and `fork=not_public` (bootstrap), which name the public expectation. The private-read
+# credential for (1)-(3) is TBD (ADR-325 note).
 #
 # Output hygiene (Guard 3): only fixed `FR_S2 ...` lines, `::add-mask::` lines and `::error::FR_S2 ...` are
 # printed. No body, header, Location, SHA or credential is ever printed. Every `::add-mask::` is a top-level
@@ -42,6 +46,10 @@
 # `rev-list --all` — never a partial clone or an object-existence probe on a promisor remote, which would
 # lazily fetch through the parent's upload-pack and perform the very read being measured.
 #
+# Repair hints: a fixture drift that `fr-s2-fixture-bootstrap.sh` repairs prints
+# `fix="bash scripts/fr-s2-fixture-bootstrap.sh <subcommand>"`, a command to run verbatim from the repo root in
+# the operator's own gh/doppler session. Every other drift reason prints no command.
+#
 # Exit codes (measure): 0 verdict no_token_delta | not_readable; 1 inconclusive or any setup/fixture/mint
 # failure; 2 verdict token_delta (never looks green); 78 refused under xtrace or RUNNER_DEBUG=1.
 # Exit codes (revoke): 0 ok | skipped; 1 failed (prints the non-secret expires_at).
@@ -54,7 +62,7 @@ if [[ "${RUNNER_DEBUG:-}" == "1" ]]; then
   exit 78
 fi
 
-# ---- Constants: the public pair (a private pair also needs the four mechanisms in the header). -------------
+# ---- Constants: the public pair (a private pair also needs the five mechanisms in the header). -------------
 readonly PARENT_REPO="jikig-ai/mu1-fixture"
 readonly PARENT_REPO_NAME="mu1-fixture"
 readonly FORK_OWNER="jikig-ai"
@@ -94,11 +102,18 @@ source "$ROOT/scripts/lib/bearer-curl.sh" || { printf '::error::FR_S2 setup=lib_
 
 CURL_API=(-sS --proto '=https' --max-time 20 --max-filesize 5000000
   -H 'Accept: application/vnd.github+json' -H 'X-GitHub-Api-Version: 2022-11-28' -H 'User-Agent: soleur-fr-s2-probe')
-GIT_OPTS=(-c credential.helper= -c protocol.version=2 -c http.followRedirects=false)
+# bc_curl's exact `env -u` set (TLS trust, key logging, name resolution, library loading): the anonymous curl leg
+# runs under it too, so both compared legs take one network path.
+CURL_ENV_SCRUB=(-u SSLKEYLOGFILE -u CURL_CA_BUNDLE -u SSL_CERT_FILE -u SSL_CERT_DIR -u CURL_HOME
+  -u OPENSSL_CONF -u OPENSSL_MODULES -u LD_PRELOAD -u LD_AUDIT -u LD_LIBRARY_PATH -u HOSTALIASES -u LOCALDOMAIN -u RES_OPTIONS)
+# git carries the token in a header: no proxy, no weakened TLS trust, whatever the step inherits.
+GIT_OPTS=(-c credential.helper= -c protocol.version=2 -c http.followRedirects=false -c http.proxy= -c http.sslVerify=true)
 GIT_SCRUB=(-u GIT_TRACE -u GIT_TRACE_CURL -u GIT_TRACE_CURL_NO_DATA -u GIT_TRACE_PACKET -u GIT_TRACE_PACKFILE
   -u GIT_TRACE_SETUP -u GIT_TRACE_PERFORMANCE -u GIT_TRACE2 -u GIT_TRACE2_EVENT -u GIT_TRACE2_PERF
   -u GIT_CURL_VERBOSE -u GIT_ASKPASS -u SSH_ASKPASS -u GIT_DIR -u GIT_WORK_TREE -u GIT_CONFIG_GLOBAL
-  -u GIT_CONFIG_SYSTEM -u GIT_CONFIG_PARAMETERS)
+  -u GIT_CONFIG_SYSTEM -u GIT_CONFIG_PARAMETERS "${CURL_ENV_SCRUB[@]}"
+  -u http_proxy -u HTTP_PROXY -u https_proxy -u HTTPS_PROXY -u ALL_PROXY -u all_proxy -u NO_PROXY -u no_proxy
+  -u GIT_SSL_NO_VERIFY -u GIT_SSL_CAINFO -u GIT_SSL_CAPATH -u GIT_PROXY_COMMAND)
 
 STATE_DIR=""
 PEMF=""
@@ -128,6 +143,8 @@ LEG_HOST_API=0
 SHAPE_VERDICT=""
 SHAPE_WIRING=""
 SHAPE_SKIPPED=0
+SHAPE_TOK=""
+SHAPE_ANON=""
 JUNK_ACCEPTED=0
 REDUCED=""
 
@@ -139,12 +156,25 @@ wipe() {
   done
 }
 
+# The token file is usable iff it is non-empty. cleanup_measure and cmd_revoke share this one test, so the mint
+# response is wiped only when the revoke step will read the token from the token file.
+token_file_ready() { [[ -s "$STATE_DIR/token" ]]; }
+
+# Mint evidence: a file stage_mint writes the token into exists, even empty. Without it no token was minted.
+mint_evidence() {
+  local f
+  for f in "$STATE_DIR/token" "$STATE_DIR/mint.json" "$STATE_DIR"/.token.*; do
+    [[ -e "$f" ]] && return 0
+  done
+  return 1
+}
+
 # Everything measure wrote except the token and its expires_at (the always() revoke step reads those). A mint
-# response whose token never reached the token file is LEFT for the revoke step, which revokes and wipes it.
+# response whose token never reached a usable token file is LEFT for the revoke step, which revokes and wipes it.
 cleanup_measure() {
   wipe "$PEMF"
   if [[ -n "$STATE_DIR" && -d "$STATE_DIR" ]]; then
-    [[ -f "$STATE_DIR/token" ]] && wipe "$STATE_DIR/mint.json"
+    token_file_ready && wipe "$STATE_DIR/mint.json"
     wipe "$STATE_DIR/body" "$STATE_DIR/hdr" "$STATE_DIR/app.json" \
       "$STATE_DIR/mint-req.json" "$STATE_DIR/rate.json" "$STATE_DIR/meta.json" "$STATE_DIR/git.err"
     [[ -d "$STATE_DIR/git" ]] && rm -rf -- "${STATE_DIR:?}/git"
@@ -153,12 +183,12 @@ cleanup_measure() {
 }
 
 setup_fail() { printf 'FR_S2 setup=%s\n' "$1"; exit 1; }
-# drift_fail REASON [SUBCOMMAND] — `fix=<script>:<subcommand>` is printed ONLY for a cause that subcommand
+# drift_fail REASON [SUBCOMMAND] — `fix="bash <script> <subcommand>"` is printed ONLY for a cause that subcommand
 # repairs (fork_missing, a 404 file_missing). Every other reason names the measured cause and no command:
 # `fr-s2-fixture-bootstrap.sh fork` refuses those (not_public, name_taken, wrong_author, sha_in_parent, ...).
 drift_fail() {
   if [[ -n "${2:-}" ]]; then
-    printf 'FR_S2 setup=fixture_drift reason=%s fix=%s:%s\n' "$1" "$BOOTSTRAP_SCRIPT" "$2"
+    printf 'FR_S2 setup=fixture_drift reason=%s fix="bash %s %s"\n' "$1" "$BOOTSTRAP_SCRIPT" "$2"
   else
     printf 'FR_S2 setup=fixture_drift reason=%s\n' "$1"
   fi
@@ -194,7 +224,7 @@ stage_setup() {
   # The key reaches awk on stdin, never through its environment or argv.
   printf '%s' "$PEM_RAW" | awk '{gsub(/\\n/, "\n"); printf "%s\n", $0}' > "$PEMF"
   PEM_RAW=""
-  local pem_line
+  local +x pem_line
   while IFS= read -r pem_line || [[ -n "$pem_line" ]]; do
     [[ -n "$pem_line" && "$pem_line" != -----* ]] || continue
     printf '::add-mask::%s\n' "$pem_line"
@@ -324,7 +354,8 @@ stage_fixture() {
 
 # ---- Stage 3: mint ------------------------------------------------------------------------------------------
 stage_mint() {
-  local now hdr pld sig code
+  # +x: a same-named inherited export would otherwise carry the JWT signature into every child.
+  local +x now hdr pld sig code
   now="$(date +%s)"
   hdr="$(printf '%s' '{"alg":"RS256","typ":"JWT"}' | b64url)"
   pld="$(printf '{"iat":%d,"exp":%d,"iss":%s}' "$((now - 60))" "$((now + 540))" "$APP_ID" | b64url)"
@@ -416,8 +447,8 @@ http_attempt() { # <shape> <auth> <url> <want sha>
     code="$(bc_curl fr-s2-probe 'Authorization:Bearer :FR_S2_TOKEN' -- "${CURL_API[@]}" \
       -o "$body" -D "$hdr" -w '%{http_code}' "$url")" || true
   else
-    # The same confinement bc_curl puts first on every token leg, so both compared legs take one network path.
-    code="$(curl --disable --noproxy '*' "${CURL_API[@]}" -o "$body" -D "$hdr" -w '%{http_code}' "$url" 2>/dev/null)" || true
+    # bc_curl's confinement (its env -u set, then --disable --noproxy '*'), so both compared legs take one path.
+    code="$(env "${CURL_ENV_SCRUB[@]}" curl --disable --noproxy '*' "${CURL_API[@]}" -o "$body" -D "$hdr" -w '%{http_code}' "$url" 2>/dev/null)" || true
   fi
   norm_code "$code"
   code="$REPLY"
@@ -453,7 +484,8 @@ http_leg() { # <shape> <target> <auth>
   local shape="$1" target="$2" auth="$3" repo sha url attempt=1
   if deadline_passed; then
     printf 'FR_S2 read=%s target=%s auth=%s skipped=deadline\n' "$shape" "$target" "$auth"
-    LEG_CLASS=inconclusive; LEG_RL=""; SHAPE_WIRING=skipped; SHAPE_SKIPPED=1
+    LEG_CLASS=inconclusive; LEG_RL=""; SHAPE_SKIPPED=1
+    [[ "$SHAPE_WIRING" == unproven ]] || SHAPE_WIRING=skipped
     return 0
   fi
   target_repo "$target"; repo="$REPLY"
@@ -520,7 +552,8 @@ git_leg() { # <target> <auth>
   local target="$1" auth="$2" repo sha attempt=1
   if deadline_passed; then
     printf 'FR_S2 read=upload_pack target=%s auth=%s skipped=deadline\n' "$target" "$auth"
-    LEG_CLASS=inconclusive; SHAPE_WIRING=skipped; SHAPE_SKIPPED=1
+    LEG_CLASS=inconclusive; SHAPE_SKIPPED=1
+    [[ "$SHAPE_WIRING" == unproven ]] || SHAPE_WIRING=skipped
     return 0
   fi
   target_repo "$target"; repo="$REPLY"
@@ -585,6 +618,16 @@ fr_s2_reduce() {
   fi
 }
 
+# fr_s2_exclude_upload_pack JUNK_ACCEPTED CONTROL_FAILED SHAPE_SKIPPED TOKEN_CLASS ANON_CLASS -> 0 = exclude
+# The accepted junk credential must be the SOLE reason the shape is inconclusive: every control passed, no leg
+# was deadline-skipped, and the two parent-path legs alone (wiring taken as ok) read no_token_delta or
+# not_readable. A failed control, a skipped or inconclusive leg, or the success:deny signature keeps it in.
+fr_s2_exclude_upload_pack() {
+  [[ "$1" == 1 && "$2" == 0 && "$3" == 0 ]] || return 1
+  fr_s2_shape_verdict 0 ok "$4" "$5"
+  [[ "$REPLY" == no_token_delta || "$REPLY" == not_readable ]]
+}
+
 CONTROL_FAILED=0
 measure_shape() { # <shape>
   local shape="$1" tok anon
@@ -600,7 +643,8 @@ measure_shape() { # <shape>
     # skip, is an unproven measurement that stays in the run verdict.
     if deadline_passed; then
       printf 'FR_S2 read=upload_pack target=parent_reachable auth=junk skipped=deadline\n'
-      SHAPE_WIRING=skipped; SHAPE_SKIPPED=1
+      SHAPE_SKIPPED=1
+      [[ "$SHAPE_WIRING" == unproven ]] || SHAPE_WIRING=skipped
     else
       git_attempt junk "$PARENT_REPO" "$PARENT_HEAD"
       printf 'FR_S2 read=upload_pack target=parent_reachable auth=junk git=%s\n' "$REPLY"
@@ -612,6 +656,7 @@ measure_shape() { # <shape>
   control iv "$shape" out_of_network token deny
   leg "$shape" parent token; tok="$LEG_CLASS"
   leg "$shape" parent anon; anon="$LEG_CLASS"
+  SHAPE_TOK="$tok"; SHAPE_ANON="$anon"
   fr_s2_shape_verdict "$CONTROL_FAILED" "$SHAPE_WIRING" "$tok" "$anon"
   SHAPE_VERDICT="$REPLY"
   printf 'FR_S2 shape=%s verdict=%s wiring=%s\n' "$shape" "$SHAPE_VERDICT" "$SHAPE_WIRING"
@@ -630,11 +675,10 @@ cmd_measure() {
     verdicts+=("$SHAPE_VERDICT")
   done
   measure_shape upload_pack
-  # upload_pack is EXCLUDED from the run verdict on exactly one cause: GitHub accepted the junk credential
-  # (the measured shape cannot prove the token was carried on a public repo), every leg ran (no deadline skip),
-  # and the shape is not token_delta. Anything else — a deadline skip, a junk refusal of another class — is
-  # included, so an unmeasured git path makes the run inconclusive, never green.
-  if [[ "$JUNK_ACCEPTED" == 1 && "$SHAPE_SKIPPED" == 0 && "$SHAPE_VERDICT" != token_delta ]]; then
+  # upload_pack is EXCLUDED from the run verdict on exactly one cause: GitHub accepted the junk credential (the
+  # shape cannot prove the token was carried on a public repo) and nothing else made it inconclusive (see
+  # fr_s2_exclude_upload_pack). Any other cause is included, so an unmeasured git path is inconclusive, never green.
+  if fr_s2_exclude_upload_pack "$JUNK_ACCEPTED" "$CONTROL_FAILED" "$SHAPE_SKIPPED" "$SHAPE_TOK" "$SHAPE_ANON"; then
     printf 'FR_S2 shape=upload_pack excluded=junk_credential_accepted\n'
   else
     verdicts+=("$SHAPE_VERDICT")
@@ -648,53 +692,86 @@ cmd_measure() {
   esac
 }
 
-# Every credential-bearing file measure can leave behind, including after a SIGKILL mid-write.
+# Every credential-bearing file measure can leave behind, including after a SIGKILL mid-write: the token copies,
+# the PEM, and the leg scratch (a codeload 302 Location in hdr, a body, git stderr and the git dirs).
 revoke_wipe_all() {
-  wipe "$STATE_DIR/token" "$STATE_DIR/mint.json" "$STATE_DIR"/.token.* "$STATE_DIR"/.pem.*
+  wipe "$STATE_DIR/token" "$STATE_DIR/mint.json" "$STATE_DIR"/.token.* "$STATE_DIR"/.pem.* \
+    "$STATE_DIR/hdr" "$STATE_DIR/body" "$STATE_DIR/git.err"
+  [[ -d "$STATE_DIR/git" ]] && rm -rf -- "${STATE_DIR:?}/git"
+  [[ -d "$STATE_DIR/home" ]] && rm -rf -- "${STATE_DIR:?}/home"
+  return 0
+}
+
+# revoke_retryable CODE HDR_FILE — a transport failure, a 5xx, a 429, or a 403 carrying a rate-limit signal.
+revoke_retryable() {
+  case "$1" in
+    000|5??|429) return 0 ;;
+    403) grep -qiE '^(retry-after:|x-ratelimit-remaining:[[:space:]]*0[[:space:]]*$)' "$2" 2>/dev/null ;;
+    *) return 1 ;;
+  esac
+}
+
+revoke_expires() {
+  local e=""
+  [[ -f "$STATE_DIR/expires_at" ]] && e="$(head -n 1 "$STATE_DIR/expires_at")"
+  [[ "$e" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] || e=unknown
+  REPLY="$e"
 }
 
 cmd_revoke() {
   state_dir_init
-  local tokf="$STATE_DIR/token" src="" f code exp="" attempt=1
-  # The token file; else a lone .token.* (a kill between write and mv); else the mint response itself.
-  if [[ -s "$tokf" ]]; then
-    src="$tokf"
-  else
-    for f in "$STATE_DIR"/.token.*; do [[ -s "$f" ]] && src="$f"; done
+  local f code attempt=1 src=""
+  local +x cand=""
+  # Source order: the token file (written by mv, so complete); then mint.json (complete whenever a .token.* can
+  # exist: stage_mint wipes it only after the mv); then a lone .token.*, which a kill may have cut short.
+  if token_file_ready; then
+    cand="$(< "$STATE_DIR/token")"; src=complete
   fi
-  if [[ -n "$src" ]]; then
-    FR_S2_TOKEN="$(< "$src")"
-    printf '::add-mask::%s\n' "$FR_S2_TOKEN"
-  elif [[ -s "$STATE_DIR/mint.json" ]]; then
-    FR_S2_TOKEN="$(jq -j '.token // empty' "$STATE_DIR/mint.json" 2>/dev/null)"
+  if [[ -z "$cand" && -s "$STATE_DIR/mint.json" ]]; then
+    cand="$(jq -j '.token // empty' "$STATE_DIR/mint.json" 2>/dev/null)"; src=complete
+  fi
+  if [[ -z "$cand" ]]; then
+    for f in "$STATE_DIR"/.token.*; do [[ -s "$f" ]] && { cand="$(< "$f")"; src=partial; }; done
+  fi
+  if [[ -n "$cand" ]]; then
+    FR_S2_TOKEN="$cand"
     printf '::add-mask::%s\n' "$FR_S2_TOKEN"
   fi
+  cand=""
   if [[ -z "$FR_S2_TOKEN" ]]; then
+    if mint_evidence; then
+      revoke_expires
+      revoke_wipe_all
+      printf 'FR_S2 revoke=failed reason=token_unreadable expires_at=%s\n' "$REPLY"
+      exit 1
+    fi
     revoke_wipe_all
     printf 'FR_S2 revoke=skipped\n'
     exit 0
   fi
-  # Bounded retry on a transport failure (000) or a 5xx only; 401/404 mean the token is already dead or
-  # unknown, and a retry cannot change them. Worst case 3 x 20 s + 2 x 5 s = 70 s, inside the step's 2 min.
+  # Bounded retry on a transient outcome only (revoke_retryable). Worst case 3 x 20 s + 2 x 5 s = 70 s, inside the
+  # step's 2 min.
   while :; do
     code="$(bc_curl fr-s2-probe 'Authorization:Bearer :FR_S2_TOKEN' -- "${CURL_API[@]}" -X DELETE \
-      -o /dev/null -w '%{http_code}' "$API/installation/token")" || true
+      -o /dev/null -D "$STATE_DIR/hdr" -w '%{http_code}' "$API/installation/token")" || true
     norm_code "$code"
-    [[ "$REPLY" == 000 || "$REPLY" == 5?? ]] || break
+    revoke_retryable "$REPLY" "$STATE_DIR/hdr" || break
     (( attempt < REVOKE_ATTEMPTS )) || break
     sleep "$REVOKE_SLEEP_S"
     attempt=$((attempt + 1))
   done
+  code="$REPLY"
   # Wiped only now, once the outcome is known: no later step can revoke it, and the runner is discarded.
   revoke_wipe_all
-  if [[ "$REPLY" == 204 ]]; then
+  # A 401 for a complete token: GitHub no longer accepts it, so there is nothing left to revoke. A 401 for a
+  # possibly truncated .token.* proves nothing about the minted token.
+  if [[ "$code" == 204 || ( "$code" == 401 && "$src" == complete ) ]]; then
     wipe "$STATE_DIR/expires_at"
-    printf 'FR_S2 revoke=ok\n'
+    if [[ "$code" == 204 ]]; then printf 'FR_S2 revoke=ok\n'; else printf 'FR_S2 revoke=ok reason=already_invalid\n'; fi
     exit 0
   fi
-  [[ -f "$STATE_DIR/expires_at" ]] && exp="$(head -n 1 "$STATE_DIR/expires_at")"
-  [[ "$exp" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] || exp=unknown
-  printf 'FR_S2 revoke=failed http=%s expires_at=%s\n' "$REPLY" "$exp"
+  revoke_expires
+  printf 'FR_S2 revoke=failed http=%s expires_at=%s\n' "$code" "$REPLY"
   exit 1
 }
 

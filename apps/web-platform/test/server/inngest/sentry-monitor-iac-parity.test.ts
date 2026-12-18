@@ -1052,7 +1052,9 @@ describe("scheduled-egress-injector-watch monitor (PR-3d3b Part 1, #13946)", () 
 
   /**
    * HCL text with `/* *\/` spans blanked (newlines kept) and `#` / `//` line comments dropped, outside
-   * double-quoted strings. An unterminated block comment swallows the rest of the file (fails closed).
+   * double-quoted strings. A quoted string never spans a newline, so a stray `"` in heredoc text ends at
+   * its line. An unterminated block comment swallows the rest of the file (fails closed). The exported
+   * terraform-hcl-blocks stripHclComments keeps string state across newlines, so it is not reused here.
    */
   function stripHclComments(src: string): string {
     let out = "";
@@ -1062,12 +1064,12 @@ describe("scheduled-egress-injector-watch monitor (PR-3d3b Part 1, #13946)", () 
       const c = src[i];
       if (inStr) {
         out += c;
-        if (c === "\\" && i + 1 < src.length) {
+        if (c === "\\" && i + 1 < src.length && src[i + 1] !== "\n") {
           out += src[i + 1];
           i += 2;
           continue;
         }
-        if (c === '"') inStr = false;
+        if (c === '"' || c === "\n") inStr = false;
         i++;
         continue;
       }
@@ -1090,15 +1092,15 @@ describe("scheduled-egress-injector-watch monitor (PR-3d3b Part 1, #13946)", () 
     return out;
   }
 
-  /** The text between the bracket at `open` and its balanced close (strings skipped), or null if unbalanced. */
+  /** The text between the bracket at `open` and its balanced close (single-line strings skipped), or null if unbalanced. */
   function balancedBody(src: string, open: number): string | null {
     let depth = 0;
     let inStr = false;
     for (let i = open; i < src.length; i++) {
       const c = src[i];
       if (inStr) {
-        if (c === "\\") i++;
-        else if (c === '"') inStr = false;
+        if (c === "\\" && src[i + 1] !== "\n") i++;
+        else if (c === '"' || c === "\n") inStr = false;
         continue;
       }
       if (c === '"') inStr = true;
@@ -1133,7 +1135,7 @@ describe("scheduled-egress-injector-watch monitor (PR-3d3b Part 1, #13946)", () 
           : idsBody.split(/[\n,]/).filter((e) => e.trim() === `sentry_cron_monitor.${label}.id`).length,
       unroutedBody,
       unroutedEntry:
-        unroutedBody !== null && new RegExp(`^\\s*"?${label}"?\\s*=`, "m").test(unroutedBody),
+        unroutedBody !== null && new RegExp(`(?:^|[{,])\\s*"?${label}"?\\s*=`, "m").test(unroutedBody),
     };
   }
 
@@ -1180,5 +1182,20 @@ describe("scheduled-egress-injector-watch monitor (PR-3d3b Part 1, #13946)", () 
     expect(cronFailureRouting(withEntry(`    ${LABEL} = "route after first apply (#1)"`), LABEL).unroutedEntry).toBe(true);
     expect(cronFailureRouting(withEntry(`    # ${LABEL} = "route after first apply (#1)"`), LABEL).unroutedEntry).toBe(false);
     expect(cronFailureRouting(withEntry(`    /* ${LABEL} = "x" */`), LABEL).unroutedEntry).toBe(false);
+    // A second key on one line is an entry.
+    expect(cronFailureRouting(withEntry(`    foo = "x", ${LABEL} = "y (#1)"`), LABEL).unroutedEntry).toBe(true);
+    // A heredoc line with an odd count of `"`, just before the resource, does not carry string state into a
+    // block comment inside it; the same heredoc before the live routed line still reads routed.
+    const withHeredoc = (tf: string) =>
+      tf.replace(/^resource "sentry_alert" "cron_monitor_failure"/m, `locals {\n  note = <<-EOT\n    a 5" screen\n  EOT\n}\n\n$&`);
+    const hidden = withHeredoc(comment(`    /*\n    sentry_cron_monitor.${LABEL}.id,\n    */\n`));
+    expect(hidden).toContain('a 5" screen');
+    expect(cronFailureRouting(hidden, LABEL).idsBody).not.toBeNull();
+    expect(cronFailureRouting(hidden, LABEL).routed).toBe(0);
+    expect(cronFailureRouting(withHeredoc(real), LABEL).routed).toBe(1);
+    // Inside the resource body too: the bracket match does not stay in string state past the heredoc line.
+    const inBody = real.replace(/^resource "sentry_alert" "cron_monitor_failure" \{\n/m, `$&  note = <<-EOT\n    a 5" screen\n  EOT\n`);
+    expect(inBody).toContain('a 5" screen');
+    expect(cronFailureRouting(inBody, LABEL).routed).toBe(1);
   });
 });

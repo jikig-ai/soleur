@@ -49,7 +49,7 @@ All deepen-plan halts passed: 4.6 User-Brand Impact, 4.7 Observability (the `gre
    - `apply-web-platform-infra` also firing on this merge.
 5. **Simplified where reviewers agreed:**
    - cut: the `nonce` input, the closed-environment re-exec, the trap revoke, the `/installation/repositories` check, both comment-only edits outside scope, the `prevent_self_review` pin, and the per-spelling secrets census;
-   - kept per CTO D5: the four controls and the retry, which the private pair reuses.
+   - kept per CTO D5: the four controls and the retry, which the private pair reuses, except that `control i` changes for the private pair (it expects an anonymous fork read to succeed; review ARCH-1).
 
 ### New Considerations Discovered
 
@@ -183,7 +183,7 @@ GitHub issue (task 0.3). It is not fixed here.
 `FORK_NAME=mu1-fixture-fork`, `FORK_FILE=fr-s2/fork-only.txt`, `FIXTURE_AUTHOR_NAME="Jikigai FR-S2 fixture"`,
 `FIXTURE_AUTHOR_EMAIL=noreply@soleur.ai`, the synthetic file body (fixed text, no personal data), env name
 `fr-s2-probe`, secret names `FR_S2_GITHUB_APP_ID`, `FR_S2_MU1_FIXTURE_INSTALLATION_ID`, `FR_S2_GITHUB_APP_PRIVATE_KEY`.
-All public-pair specifics (parent, fork name, expected visibility, file path) live in ONE constants block at the top, mirrored by the probe's constants block, so a later private pair starts from those blocks (CTO review D2). There is no private mode now. Amended by CTO 2026-12-18 (review ARCH-1): the constants blocks are not the whole reuse edit. Four mechanisms are bound to the public pair's visibility and the private-pair PR parameterises them: `meta_get` reads the fork with the job token, the parent mirror clone is anonymous, `control i` expects anonymous fork reads to succeed, and the final line prints the literal `scope=public_pair discharged=false`. The private-read credential for those reads is an open question for that PR (ADR-325 note).
+All public-pair specifics (parent, fork name, expected visibility, file path) live in ONE constants block at the top, mirrored by the probe's constants block, so a later private pair starts from those blocks (CTO review D2). There is no private mode now. Amended by CTO 2026-12-18 (review ARCH-1): the constants blocks are not the whole reuse edit. Visibility-bound mechanisms (the private-pair PR parameterises all five): (1) `meta_get` reads the fork with the job token, which cannot see a private fork in another network; (2) the anonymous parent mirror clones, `fr_s2_sha_absent_from_mirror` in the probe and `cmd_fork`'s own mirror in the bootstrap; (3) `control i`, which expects an anonymous fork read to succeed; (4) the `scope=public_pair discharged=false` literal on every final line; (5) the visibility drift labels `fork_private` (probe) and `fork=not_public` (bootstrap), which name the public expectation. The private-read credential for (1)-(3) is an open question for that PR (ADR-325 note).
 
 Subcommands:
 
@@ -391,7 +391,7 @@ on the pushed head, plus `plan_pr` for Sentry green after regeneration.
   - `setup=fixture_drift`: re-run `scripts/fr-s2-fixture-bootstrap.sh fork`, which the original go covers because it is idempotent and writes the same synthetic fixture. Then re-dispatch once.
   - `mint=unauthorized` (a rotated key): a fresh `relay` writes a NEW secret value, so it needs a fresh typed go. Hold and re-ask.
   - `revoke=failed`: still post the measurement, adding the non-secret `expires_at` (at most 1 h), and file an issue.
-- **Record.** ONE #13946 comment per completed measurement: the `FR_S2 …` outcome lines, run id, date, and verbatim "public pair: harness validation; FR-S2 not discharged; private pair outstanding". Nothing else.
+- **Record.** ONE #13946 comment per completed measurement: the `FR_S2 …` outcome lines (the per-shape lines, the final verdict line, and the `FR_S2 shape=upload_pack excluded=…` line quoted verbatim whenever the run printed one, so a `no_token_delta` over an unmeasured git fetch is visible), run id, date, and verbatim "public pair: harness validation; FR-S2 not discharged; private pair outstanding". Nothing else.
 
 ## Files to Create
 
@@ -804,7 +804,7 @@ copywriter C4 only for PR-3e).
   Non-success outcomes follow the Phase 6 branches. After the operator's environment approval and run completion, it posts ONE #13946 comment containing only the `FR_S2 …` outcome lines, the run id, the date and the sentence "public pair: harness validation; FR-S2 not discharged; private pair outstanding".
 - [ ] **AC-15 Revoke observed.** The run log shows `FR_S2 revoke=ok`. A `revoke=failed` run still gets its measurement posted with the non-secret `expires_at` (at most 1 h), and an issue is filed for the revoke failure.
 - [ ] **AC-16 Live routing.** The live `cron-monitor-failure` alert binds the egress-injector watch detector (Sentry API read or `scripts/sentry-alert-live-fidelity.sh`).
-- [ ] **AC-17 #13946 checklist.** #13946 carries the blocking "FR-S2 private pair (needs CLO L9b, OP-SCOPE-PRIVATE)" line. That line names the reuse edits: the constants blocks in both scripts, `visibility=private`, re-pinning Guard 1's binder, the four visibility-bound mechanisms (review ARCH-1), and a private-read credential (ADR-325 note). It also carries the end-of-life line: "when item 4 closes (both pairs): `scripts/fr-s2-fixture-bootstrap.sh retire`, then one PR deleting `fr-s2-probe.yml`, both scripts and `fr-s2-probe.test.sh`, restoring TR4 to zero binders and dropping their census and shard rows; keep the fork". The Encryption Posture `expires_on: 2027-03-17` is a dated #13946 checklist line too.
+- [ ] **AC-17 #13946 checklist.** #13946 carries the blocking "FR-S2 private pair (needs CLO L9b, OP-SCOPE-PRIVATE)" line. That line names the reuse edits: the constants blocks in both scripts, `visibility=private`, re-pinning Guard 1's binder, the five visibility-bound mechanisms (review ARCH-1), and a private-read credential (ADR-325 note). It also carries the end-of-life line: "when item 4 closes (both pairs): `scripts/fr-s2-fixture-bootstrap.sh retire`, then one PR deleting `fr-s2-probe.yml`, both scripts and `fr-s2-probe.test.sh`, restoring TR4 to zero binders and dropping their census and shard rows; keep the fork". The Encryption Posture `expires_on: 2027-03-17` is a dated #13946 checklist line too.
 - [ ] **AC-18 Alert content (CLO-Q4.12).** The routing change adds no custom message, tag or field to `sentry_alert.cron_monitor_failure`. Its email carries only Sentry's monitor name and status, and goes to the existing operator-only `issue_owners -> ActiveMembers` target. The diff of `cron-monitor-alerts.tf` is exactly the moved label, the removed unrouted entry and its comment.
 
 ## Test Scenarios

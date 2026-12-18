@@ -23,9 +23,10 @@
 #   retire  delete the three environment secrets (idempotent; authority-reducing). Never touches the fork.
 #   all     fork, then relay.
 #
-# Prints only fixed `FR_S2_BOOTSTRAP ...` lines; a `rerun=<script>:<subcommand>` hint names a subcommand of the
-# usage list below, and only where re-running it repairs the cause. Exit 0 done; 1 refused or failed (named); 64 usage;
-# 78 refused under xtrace or RUNNER_DEBUG=1.
+# Prints only fixed `FR_S2_BOOTSTRAP ...` lines. A `rerun="bash scripts/fr-s2-fixture-bootstrap.sh <subcommand>"`
+# hint is a command to run verbatim from the repo root; it names a subcommand of the usage list below, and only
+# where re-running it repairs the cause. Exit 0 done; 1 refused or failed (named); 64 usage; 78 refused under
+# xtrace or RUNNER_DEBUG=1.
 set -uo pipefail
 case "$-" in
   *x*) printf '::error::FR_S2_BOOTSTRAP setup=xtrace_refused\n' >&2; exit 78 ;;
@@ -35,10 +36,13 @@ if [[ "${RUNNER_DEBUG:-}" == "1" ]]; then
   exit 78
 fi
 
-# Private pair (#13946): NOT a constants-only edit. The private-pair PR must also parameterise the four
-# visibility-bound mechanisms of scripts/fr-s2-probe.sh: meta_get on JOB_TOKEN, the anonymous parent mirror clone
-# (fr_s2_sha_absent_from_mirror; this script's own anonymous mirror too), `control i` (anonymous fork read must
-# succeed), and the `scope=public_pair discharged=false` literal. The private-read credential is TBD (ADR-325 note).
+# Private pair (#13946): NOT a constants-only edit. Visibility-bound mechanisms (the private-pair PR
+# parameterises all five): (1) `meta_get` reads the fork with the job token, which cannot see a private fork in
+# another network; (2) the anonymous parent mirror clones, `fr_s2_sha_absent_from_mirror` in the probe and
+# `cmd_fork`'s own mirror in the bootstrap; (3) `control i`, which expects an anonymous fork read to succeed; (4)
+# the `scope=public_pair discharged=false` literal on every final line; (5) the visibility drift labels
+# `fork_private` (probe) and `fork=not_public` (bootstrap), which name the public expectation. The private-read
+# credential for (1)-(3) is TBD (ADR-325 note).
 # ---- Constants: the public pair. ---------------------------------------------------------------------------
 readonly PARENT_REPO="jikig-ai/mu1-fixture"
 readonly FORK_OWNER="jikig-ai"
@@ -152,8 +156,8 @@ cmd_fork() {
     branch=""
     sleep "$POLL_SLEEP_S"
   done
-  [[ -n "$branch" ]] || die "fork=not_ready rerun=scripts/fr-s2-fixture-bootstrap.sh:fork"
-  [[ "$(jqg '.object.sha // empty')" =~ ^[0-9a-f]{40}$ ]] || die "fork=not_ready rerun=scripts/fr-s2-fixture-bootstrap.sh:fork"
+  [[ -n "$branch" ]] || die 'fork=not_ready rerun="bash scripts/fr-s2-fixture-bootstrap.sh fork"'
+  [[ "$(jqg '.object.sha // empty')" =~ ^[0-9a-f]{40}$ ]] || die 'fork=not_ready rerun="bash scripts/fr-s2-fixture-bootstrap.sh fork"'
 
   # The synthetic fork-only commit: skipped when present and well-formed, never overwritten otherwise.
   gh_get "repos/$FORK_REPO/contents/$FORK_FILE"
@@ -207,8 +211,9 @@ cmd_fork() {
 }
 
 cmd_relay() {
-  local i val names want
-  local -a vals=()
+  # +x: a same-named inherited export would otherwise hand a Doppler value to gh, jq and doppler.
+  local +x i val names want
+  local +x -a vals=()
   # Read and validate ALL three before ANY write: a direct doppler|gh pipe would write an empty or
   # malformed value before a check could run.
   for i in 0 1 2; do
