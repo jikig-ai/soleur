@@ -880,9 +880,11 @@ r=1; refused_write output_empty && r=0
 check "$r" "w.18 (scenario 9) the write plan refuses an empty output"
 
 # #14383: a relative invocation from the repo root. main() cd's into the infra root before
-# dispatch_stage, so every stage-table read there must use the absolute $SCRIPT_PATH. The write-stage
-# plan (no --apply, stubs only) reaches the class lookup and the impact/rollback reads whose digest
-# the ledger records. Only the SUT path is relative: $D/out, $LEDGER and $INFRA are absolute.
+# dispatch_stage, so every stage-table read there must use the absolute $SCRIPT_REAL. The write-stage
+# plan (no --apply, stubs only) reaches the class lookup and the impact/rollback reads. The ledger
+# line is the check that pins those two reads: the IMPACT/ROLLBACK lines are re-read by the library
+# from the absolute path, so only the recorded digest matching the printed one proves them. Only
+# the SUT path is relative: $D/out, $LEDGER and $INFRA are absolute.
 new_case w-relative; make_clone; assert_fixture_dir "$D"
 _cwd="$PWD"
 cd "$D/clone" || exit 2
@@ -897,6 +899,19 @@ r=1
   && [[ "$(grep -cF "\"event\":\"plan_value_hash\",\"plan_digest\":\"${DIG}\"," "$LEDGER")" -eq 1 ]] \
   && no_writes && r=0
 check "$r" "w.19 (#14383) the write plan run by a relative path from the repo root dispatches, records the digest it prints, and writes nothing"
+
+# #14383 (review TD-1): the unknown-stage branch's list read, by a relative path. st.5 runs by the
+# absolute $SUT, where a BASH_SOURCE read still resolves after the cd, so only this row pins it.
+new_case st-relative-unknown; make_clone; assert_fixture_dir "$D"
+_cwd="$PWD"
+cd "$D/clone" || exit 2
+SUT="$SUT_REL" run_relay --stage all
+cd "$_cwd" || exit 2
+r=1
+[[ "$RC" -eq 64 ]] && has 'SOLEUR_BOOTSTRAP_UNKNOWN_STAGE stage=all' \
+  && [[ "$(sed -n 's/^SOLEUR_BOOTSTRAP_STAGE_DECL stage=\([^ ]*\) class=\([^ ]*\)$/\1:\2/p' "$D/out" | paste -sd, -)" == "preflight:read,relay-tierb-secret:write,verify:read" ]] \
+  && [[ ! -s "$D/argv.log" ]] && r=0
+check "$r" "st.5r (#14383) an undeclared stage run by a relative path exits 64 and lists all three stages"
 
 # awk_failing_on <needle>: this case's PATH puts an awk first that drains its stdin and exits 2 when
 # its program holds <needle>, and execs the real awk otherwise (a parser failure at one named call
@@ -1182,10 +1197,9 @@ r=1; [[ -z "$refused" ]] && r=0
 check "$r" "lk.3 zero unmodelled stub calls across all runs (no -json, no TF_LOG reaching terraform)${refused:+ (refused:$refused)}"
 
 printf '\nrelay-inngest-flip-read-token: %d passed, %d failed\n' "$PASS" "$FAIL"
-# Measured: 105 cases (#14383 added w.19; fix round 2 of #14328 review: was 91; +13 rows v.15-v.19,
-# g2.21-g2.23, c.1-c.5; round 1 was 74 against a floor of 70; TD-6). Exact, no slack: a vanished row
-# reds the floor. Raise it in the same edit that adds a row.
-MIN_CASES=105
+# Measured: 106 cases (#14383 added w.19 and st.5r to the 104 of #14328). Exact, no slack: a
+# vanished row reds the floor. Raise it in the same edit that adds a row.
+MIN_CASES=106
 if [[ "$((PASS + FAIL))" -lt "$MIN_CASES" ]]; then
   printf '[VACUITY] only %d cases ran, floor %d\n' "$((PASS + FAIL))" "$MIN_CASES" >&2
   exit 1

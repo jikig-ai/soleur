@@ -352,6 +352,23 @@ The probe counts `3` (class, impact, rollback reads), while AC1 counts `"$SCRIPT
   (this plan, `knowledge-base/project/specs/feat-one-shot-14383-relay-relative-stage/{tasks.md,decision-challenges.md,session-state.md}`,
   and any generated `knowledge-base/INDEX.md` refresh) - nothing else.
 
+### Addendum - 2026-12-18 (review of PR #14396)
+
+The review panel amended AC1, AC2, AC4 and AC5 as written above; the boxes stay ticked against
+these amended forms:
+
+- The four `dispatch_stage()` reads use `"$SCRIPT_REAL"`, not `"$SCRIPT_PATH"`
+  (architecture-strategist A1 and security-sentinel SP-1). `$SCRIPT_PATH` resolves its directory
+  by text, so `<symlinked-dir>/../<script>` names a different file than the one running; the
+  apply fails closed with a digest mismatch, but the stage table then comes from a different
+  file than the one the digest hashes. `$SCRIPT_REAL` (`readlink -f`) is that file, and it
+  ignores CDPATH (SP-2). AC1 now reads: 0 `BASH_SOURCE` and 4 `"$SCRIPT_REAL"` reads in the
+  range. AC2: still 6 `BASH_SOURCE`; the diff adds a 2-line comment above `dispatch_stage()`.
+- Row st.5r pins the unknown-stage list read by a relative path (test-design-reviewer TD-1: with
+  that one site reverted, the suite stayed 105/0). AC4 and AC5 are now 106 and `MIN_CASES=106`.
+  Measured: each of the 4 sites reverted alone reds exactly one row (w.19 for class, impact and
+  rollback; st.5r for the list). The unmutated suite passes 106/0.
+
 ## Post-merge (agent-run)
 
 - Comment on #12158 (`gh issue comment 12158`): the relative-path workaround is no longer needed; the

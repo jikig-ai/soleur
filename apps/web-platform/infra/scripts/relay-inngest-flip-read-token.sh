@@ -1057,12 +1057,14 @@ read_verify() {
 }
 
 # --- the dispatcher: one stage per invocation --------------------------------
+# Stage-table reads use $SCRIPT_REAL, never the path the script was invoked by: main() cd's first,
+# so a relative one stops resolving here (#14383), and $SCRIPT_REAL is the file the digest hashes.
 dispatch_stage() {
   local stage="$1" class fn impact rollback flags="" n digest
-  if ! class="$(soleur_op_stage_field "$SCRIPT_PATH" "$stage" 2)"; then
+  if ! class="$(soleur_op_stage_field "$SCRIPT_REAL" "$stage" 2)"; then
     printf 'SOLEUR_BOOTSTRAP_UNKNOWN_STAGE stage=%s\n' "$stage"
     printf 'That stage is not declared by this script. The stages are:\n'
-    soleur_op_list "$SCRIPT_PATH"
+    soleur_op_list "$SCRIPT_REAL"
     exit 64
   fi
   fn="${stage//-/_}"
@@ -1074,8 +1076,8 @@ dispatch_stage() {
       soleur_op_stage_ok "$stage" 0
       ;;
     write)
-      impact="$(soleur_op_stage_field "$SCRIPT_PATH" "$stage" 3)"
-      rollback="$(soleur_op_stage_field "$SCRIPT_PATH" "$stage" 4)"
+      impact="$(soleur_op_stage_field "$SCRIPT_REAL" "$stage" 3)"
+      rollback="$(soleur_op_stage_field "$SCRIPT_REAL" "$stage" 4)"
       soleur_op_plan_begin
       "plan_${fn}"
       n="$(soleur_op_plan_count)"

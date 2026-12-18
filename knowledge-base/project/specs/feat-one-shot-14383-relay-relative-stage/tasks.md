@@ -15,6 +15,7 @@ Never run the relay script outside its fixture suite (no live Doppler, gh or Ter
 - [x] 2.2 Run the suite against the unfixed script; confirm `FAIL w.19` and `SOLEUR_BOOTSTRAP_UNKNOWN_STAGE stage=relay-tierb-secret` in its output (AC3). Record it for the PR body.
 - [x] 2.3 Bump `MIN_CASES=104` to `MIN_CASES=105` and update only the numbers in its `# Measured:` comment.
 - [x] 2.4 GREEN: in `dispatch_stage()` of `relay-inngest-flip-read-token.sh`, replace `"${BASH_SOURCE[0]}"` with `"$SCRIPT_PATH"` at all four sites (class lookup, unknown-stage `soleur_op_list`, impact read, rollback read). Touch nothing else.
+- [x] 2.5 Review fix (PR #14396): the four reads use `"$SCRIPT_REAL"` (the file the digest hashes), and row st.5r pins the unknown-stage list read by a relative path; `MIN_CASES=106`. See the plan's review addendum.
 
 ## Phase 3 - Testing
 
