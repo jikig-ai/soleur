@@ -16,3 +16,6 @@
 
 ### Components Invoked
 - soleur:plan, soleur:plan-review, soleur:deepen-plan; CTO x4, CPO x2, CLO, CMO, review seats (see plan).
+
+### Work Phase verification notes
+- Phase 7 dev re-check (2026-12-18, `soleur/dev`, read-only, `--limit 5`, detail file under the OS temp directory, deleted after the run): exit code 3; stdout `TOTAL=5 PASS=0 FAIL=5 INDETERMINATE=0 LIMIT=5`; stderr empty; detail file mode 0600. All five non-passing dev bindings were the `no-login` class (owners with no resolvable GitHub login on dev). Verification note only, not an acceptance criterion.

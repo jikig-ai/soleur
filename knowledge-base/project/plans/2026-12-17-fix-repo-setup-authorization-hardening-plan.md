@@ -1170,7 +1170,7 @@ Not triggered. The change touches no `.tf`, migration, cloud-init or compose fil
 - [ ] AC-P13 Wording: `git diff origin/main...HEAD -U0 -- . | grep -E '^\+' | grep -v NEUTRAL-WORDING-PATTERN | grep -ciE 'GHSA-|security advisory|exploit|attacker|vulnerab|bypass|breach|privilege escalation|CVE-|no oracle|renamed or reused'` → `0`. The same pattern over `git log origin/main..HEAD --format=%B` and over the PR body → `0`. The PR body uses the Overview summary. <!-- NEUTRAL-WORDING-PATTERN -->
 - [ ] AC-P14 The ADR-044 amendment is present with every part listed in the ADR section. The `model.c4` edge is added. The C4 tests are green.
 - [ ] AC-P15 `NODE_OPTIONS=--max-old-space-size=8192 npx tsc --noEmit` is clean, including the `@ts-expect-error` row. `vitest related` and the pin suites are green. CI `test` is green on the pushed head.
-- [ ] AC-P16 Re-check script, run in-process through `main()`:
+- [x] AC-P16 Re-check script, run in-process through `main()`:
   - Guard 1 is green, with every mutation and harness row exercised.
   - PASS when any owner yields `owned` with an equal id. With two owners where only the second passes → PASS.
   - Each FAIL class is covered, including `no-owner`, `malformed-repo-url`, and `installation-mismatch` (stored 42, owned 77).
