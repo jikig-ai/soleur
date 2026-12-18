@@ -10,7 +10,7 @@ phase: plan premise validation and research
 
 ## Current Checkpoint
 
-Plan skeleton written at `knowledge-base/project/plans/2026-12-18-feat-openrouter-onboarding-for-hosted-opencode-plan.md`. Premise validation, Property List, Cut List, and value-measurement note are in `.soleur/research-insights.md`. Research fan-out has not started.
+Plan skeleton written and committed at `knowledge-base/project/plans/2026-12-18-feat-openrouter-onboarding-for-hosted-opencode-plan.md`. Premise validation, Property List, Cut List, stack/C4/NFR checks, and community results are in `.soleur/research-insights.md`. Repo, learnings, framework-docs, and best-practices research are in progress; consolidation has not started.
 
 ## Components Invoked
 
@@ -29,6 +29,8 @@ Plan skeleton written at `knowledge-base/project/plans/2026-12-18-feat-openroute
 Errors 1–18 from brainstorm/compound are preserved with recovery and prevention in `knowledge-base/project/learnings/workflow-issues/2026-12-18-estimate-scope-double-count-hosted-opencode.md`.
 
 19. **Collision precheck exited 10 for #14404, #13980, and #9773.** Recovery: read every hit; all were the current PR #14403 with `foreign=none`, so this is an expected self-link rather than a duplicate. Prevention: report collision hits explicitly and distinguish the current PR from foreign changes before continuing. Triage: one-off expected self-collision signal.
+
+20. **Additional no-op `true` commands were emitted while waiting for plan research.** Recovery: stopped the no-op calls and switched to meaningful checkpoint reads and research-note updates. Prevention: use background completion notifications or useful work only; never issue no-op shell commands while waiting. Triage: recurring wait-discipline misstep, covered by the same completion rule as error 14.
 
 ## Open Questions
 
