@@ -30,4 +30,4 @@
 - constraint: After RATCHET_READY settles, always run the verdict block in ready-run-wait.md step 3, never act on raw D out lines.
 - constraint: ci-head-verdict.test.sh, 363 s, exceeds the lane 300 s default member bound, so this PR needs the documented retry bounds.
 - constraint: Fold all five pending-operator retrospective proposals into this PR, operator decision 2026-12-17.
-cto_spawns=1
+cto_spawns=2
