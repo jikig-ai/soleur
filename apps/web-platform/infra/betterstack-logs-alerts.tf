@@ -1637,14 +1637,17 @@ resource "logtail_exploration_alert" "egress_gw_probe_silent" {
 # (monitor_send_failed's) never satisfy it. toInt64 on both operands and greatest(..., 0) for the same unsigned-wrap
 # reason as egress_gw. egress_gw_probe_silent_sql still compares an unrestricted distinct-host count to the roster
 # size and so keeps that gap; it is tracked separately (#14366).
+# The quoted IN list is its own local: the HCL lexer subset the alert drift guards parse (#12917) has no ${ } depth
+# tracking, so an interpolation inside the heredoc must not carry quotes or braces in its body.
 locals {
+  webhook_tls_roster_in        = join(", ", [for n in values(local.web_host_name) : "'${n}'"])
   webhook_tls_probe_silent_sql = <<-SQL
     SELECT toDateTime({{end_time}}) AS time, greatest(toInt64(${length(var.web_hosts)}) - toInt64(count(DISTINCT JSONExtractString(raw, 'host_name'))), 0) AS value
     FROM {{source}}
     WHERE dt BETWEEN {{start_time}} AND {{end_time}}
       AND JSONExtractString(raw, 'SYSLOG_IDENTIFIER') = 'webhook-tls-health'
       AND startsWith(JSONExtractString(raw, 'message'), 'SOLEUR_WEBHOOK_TLS_HEALTH ')
-      AND JSONExtractString(raw, 'host_name') IN (${join(", ", [for n in values(local.web_host_name) : "'${n}'"])})
+      AND JSONExtractString(raw, 'host_name') IN (${local.webhook_tls_roster_in})
   SQL
 
   webhook_tls_runbook_url = "https://github.com/jikig-ai/soleur/blob/main/knowledge-base/engineering/operations/runbooks/betterstack-log-query.md#standing-alarms-over-this-source-log-content-recurrence-alarms"

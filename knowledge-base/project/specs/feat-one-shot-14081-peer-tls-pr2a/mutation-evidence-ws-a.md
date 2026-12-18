@@ -74,3 +74,17 @@ CI census C8 (web-hosts-generic) now follows `name = local.web_host_name[each.ke
 - A mismatched loop variable fails the shape check.
 
 The ci-deploy.sh floor stays a computed 870: `timeout 1500` hit rc 124 with 0 FAIL lines under host load. The CI `deploy-script-tests` shards are the measurement.
+
+## Rollback dry run (task 4.5, 2026-12-18, head 62a365404b)
+
+Done in a scratch index (`GIT_INDEX_FILE`), so neither the branch nor the worktree changed: `git read-tree HEAD`, then `git diff --binary origin/main...HEAD | git apply -R --cached`, then `git write-tree`.
+
+The resulting tree is `7fb74d869a`. That is byte-identical to the tree of the merge base, 17e35e35a1 (#14293). On that commit, `infra-validation.yml` and `Apply web-platform infra` both concluded success.
+
+So a revert of this PR is clean and restores a tree whose suites CI already measured green. A revert applied on a later main inherits main's own state.
+
+## CI measurement (2026-12-18, head 62a365404b)
+
+Run 50248163950: the `deploy-script-tests` shards 1/4 through 4/4 report `PASS apps/web-platform/infra/ci-deploy.test.sh`, along with `cat-deploy-state.test.sh` and `web-hosts-generic.test.sh`.
+
+The suite enforces `CI_DEPLOY_ASSERT_FLOOR=870` with no root skips on CI. So the full assembled ci-deploy suite ran at least 870 assertions with 0 failures there. That replaces the computed-only note above.

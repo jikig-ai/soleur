@@ -726,15 +726,15 @@ There is no N resolver. Terraform resolves the interpolation, and the literal as
 
 ### Pre-merge
 
-- [ ] On non-comment lines, `git grep -nE '^[^#]*:9000/hooks' -- apps/web-platform/infra/ci-deploy.sh apps/web-platform/infra/cat-deploy-state.sh` prints nothing.
-- [ ] `fan_out_to_peers` and `_peer_fetch` each carry `--proto '=https' --proto-redir '=https' --tlsv1.3 --cacert "$ca_file"` and `https://${...}:9443/hooks/deploy-{peer,status}`. Guard 1 rows are green in test-06 and `cat-deploy-state.test.sh`.
+- [x] On non-comment lines, `git grep -nE '^[^#]*:9000/hooks' -- apps/web-platform/infra/ci-deploy.sh apps/web-platform/infra/cat-deploy-state.sh` prints nothing.
+- [x] `fan_out_to_peers` and `_peer_fetch` each carry `--proto '=https' --proto-redir '=https' --tlsv1.3 --cacert "$ca_file"` and `https://${...}:9443/hooks/deploy-{peer,status}`. Guard 1 rows are green in test-06 and `cat-deploy-state.test.sh`.
 - [ ] CA precheck behaves as specified:
   - An absent, symlinked, directory or mode-000 CA makes fan-out return 1 before the secret read and log `FANOUT: webhook TLS CA unavailable`.
   - A self-only list returns 0 before any check (C12).
   - With the CA absent, every peer slot is `ca_missing`, there are zero curl calls, and `python3` is never invoked.
 - [ ] `tls_error` for rc 35/51/58/59/60/66/77/83/90/91 with code 000, and `unreachable` for other 000s. Both scripts' rc lists are literally identical (parity row). Error slots carry `curl_rc`, and 200 with rc 63 gives `not_json` (Guard 2).
 - [ ] Fan-out classifier: 202 with rc 28 counts as accepted, 502 with rc 56 gives `class=http`, and the accepted line ends `via=https:9443` (C14, C7).
-- [ ] `write_state` and its comment are unchanged (`git diff origin/main...HEAD -- apps/web-platform/infra/ci-deploy.sh` touches no line inside `write_state`), and test-02's `assert_self_filter_parity` plus the new `.reason == "ok"` row are green.
+- [x] `write_state` and its comment are unchanged (`git diff origin/main...HEAD -- apps/web-platform/infra/ci-deploy.sh` touches no line inside `write_state`), and test-02's `assert_self_filter_parity` plus the new `.reason == "ok"` row are green.
 - [ ] `web-platform-release.yml` behaves as specified:
   - The terminal arm patterns are exactly `{unsigned, ca_missing}`.
   - The budget arm prints `web-1 deploy reason at budget`.
@@ -762,10 +762,10 @@ There is no N resolver. Terraform resolves the interpolation, and the literal as
   - `python3 scripts/lint-encryption-posture.py --repo-sweep` (PASS);
   - `bash plugins/soleur/test/c4-count-parity.test.sh`.
 - [ ] The three `ci-deploy.sh` `FAILED:` fan-out messages and the two `cutover-inngest.sh` `::error::` messages name TLS/CA and point at `FANOUT: peer` lines. Each `cutover-inngest.sh` message keeps "Do NOT SSH the host."
-- [ ] ADR-346 has the appended `## Peer Fan-out Client Cutover (#14081 PR 2a)` section. Every hit of `grep -nE 'toInt64\(1\)|remains on .:9000' knowledge-base/engineering/architecture/decisions/ADR-346-*.md` carries the superseded suffix, and the ADR status is unchanged.
-- [ ] Files that stay PR 2b's are untouched: `git diff --quiet origin/main...HEAD -- scripts/encryption-posture-ledger.json knowledge-base/engineering/architecture/diagrams/ apps/web-platform/infra/cloud-init.yml apps/web-platform/infra/infra-config-install.sh apps/web-platform/infra/firewall-9000-deny.test.sh` exits 0.
+- [x] ADR-346 has the appended `## Peer Fan-out Client Cutover (#14081 PR 2a)` section. Every hit of `grep -nE 'toInt64\(1\)|remains on .:9000' knowledge-base/engineering/architecture/decisions/ADR-346-*.md` carries the superseded suffix, and the ADR status is unchanged.
+- [x] Files that stay PR 2b's are untouched: `git diff --quiet origin/main...HEAD -- scripts/encryption-posture-ledger.json knowledge-base/engineering/architecture/diagrams/ apps/web-platform/infra/cloud-init.yml apps/web-platform/infra/infra-config-install.sh apps/web-platform/infra/firewall-9000-deny.test.sh` exits 0.
 - [ ] Every Guard 1 and Guard 2 mutation row is recorded red, from scratch copies, in `knowledge-base/project/specs/feat-one-shot-14081-peer-tls-pr2a/mutation-evidence.md`. The rollback dry run is recorded there too (whole-branch `git apply -R` on a scratch branch, all suites green).
-- [ ] `soleur:engineering:review:user-impact-reviewer` ran in review (CPO-6), and each of its findings is fixed or answered in the PR.
+- [x] `soleur:engineering:review:user-impact-reviewer` ran in review (CPO-6), and each of its findings is fixed or answered in the PR.
 - [ ] Within 60 minutes before merge (CPO-4), `doppler run -p soleur -c prd_terraform -- bash scripts/betterstack-query.sh --since 20m --grep 'SOLEUR_WEBHOOK_TLS_HEALTH ' --limit 20` shows rows from both `soleur-web-platform` and `soleur-web-2`. Otherwise the widened alert would page on merge.
 - [ ] `gh pr view 14349 --json closingIssuesReferences` is `[]`, and the PR body says `Ref #14081`.
 

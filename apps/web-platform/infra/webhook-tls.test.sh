@@ -1453,6 +1453,9 @@ assert set(ROSTER.values()) == {W1, W2}, f"server.tf: local.web_host_name must n
 sm = re.search(r'^resource "hcloud_server" "web" \{', srv, re.M)
 assert sm, "server.tf: resource hcloud_server.web not found"
 assert re.search(r'^  name\s*=\s*local\.web_host_name\[\s*each\.key\s*\]\s*$', srv[sm.end():sm.end() + 4000], re.M), "server.tf: hcloud_server.web must take name = local.web_host_name[each.key], so the probe_silent roster IS the server names"
+rin_ = re.findall(r"""^\s*webhook_tls_roster_in\s*=\s*(.+?)\s*$""", src, re.M)
+ROSTER_IN_OK = len(rin_) == 1 and re.fullmatch(r"""join\(\s*",\s*"\s*,\s*\[\s*for\s+(\w+)\s+in\s+values\(\s*local\.web_host_name\s*\)\s*:\s*"'\$\{\s*\1\s*\}'"\s*\]\s*\)""", rin_[0]) is not None
+assert ROSTER_IN_OK, f"alerts.tf: expected exactly one local webhook_tls_roster_in = join(\", \", [for n in values(local.web_host_name) : \"'${{n}}'\"]), got {rin_!r}"
 h1 = {'SYSLOG_IDENTIFIER': TAG, 'host_name': W1, 'message': H + 'unit=active tls13_ok=1'}
 h2 = {'SYSLOG_IDENTIFIER': TAG, 'host_name': W2, 'message': H + 'unit=active tls13_ok=1'}
 ref1 = {'SYSLOG_IDENTIFIER': TAG, 'host_name': W1, 'message': 'SOLEUR_WEBHOOK_TLS_REFUSED reason=tls13_fail'}
@@ -1482,9 +1485,11 @@ for name, body in ex.items():
             continue
         m1 = re.fullmatch(r"JSONExtractString\(\s*raw\s*,\s*'(\w+)'\s*\)\s*=\s*'([^']*)'", c)
         m2 = re.fullmatch(r"startsWith\(\s*JSONExtractString\(\s*raw\s*,\s*'(\w+)'\s*\)\s*,\s*'([^']*)'\s*\)", c)
-        # The roster conjunct (CTO D5): host_name IN (${join(", ", [for n in values(local.web_host_name) : "'${n}'"])}).
-        # Only that source form is recognized, so a hard-coded name list or another map is an unrecognized conjunct.
-        m3 = re.fullmatch(r"""JSONExtractString\(\s*raw\s*,\s*'host_name'\s*\)\s*IN\s*\(\s*\$\{\s*join\(\s*",\s*"\s*,\s*\[\s*for\s+(\w+)\s+in\s+values\(\s*local\.web_host_name\s*\)\s*:\s*"'\$\{\s*\1\s*\}'"\s*\]\s*\)\s*\}\s*\)""", c)
+        # The roster conjunct (CTO D5): host_name IN (${local.webhook_tls_roster_in}), where that local (one definition,
+        # comment-stripped) is join(", ", [for n in values(local.web_host_name) : "'${n}'"]). It is hoisted out of the
+        # heredoc because the #12917 lexer subset refuses a quoted ${ } body. Only that source form is recognized, so a
+        # hard-coded name list or another map is an unrecognized conjunct.
+        m3 = re.fullmatch(r"""JSONExtractString\(\s*raw\s*,\s*'host_name'\s*\)\s*IN\s*\(\s*\$\{\s*local\.webhook_tls_roster_in\s*\}\s*\)""", c) and ROSTER_IN_OK
         if m1: preds.append(lambda r, k=m1.group(1), v=m1.group(2): r.get(k) == v); lits.add(('=',) + m1.groups())
         elif m2: preds.append(lambda r, k=m2.group(1), v=m2.group(2): str(r.get(k, '')).startswith(v)); lits.add(('startsWith',) + m2.groups())
         elif m3: preds.append(lambda r, ns=frozenset(ROSTER.values()): r.get('host_name') in ns); lits.add(('IN', 'host_name', 'local.web_host_name'))
@@ -1550,7 +1555,7 @@ declare -a _G2M=(
   'mh2|tf|the SQL local emptied (suite precondition)|import re; s = re.sub(r"(webhook_tls_probe_silent_sql = <{2}-SQL\n).*?(\n\s*SQL\n)", r"\1\2", s, count=1, flags=re.S)'
   'm7a|tf|the host_name IN roster conjunct dropped (CTO D5)|import re; i = s.index("webhook_tls_probe_silent_sql = "); s = s[:i] + re.sub(r"\n[ ]*AND JSONExtractString\(raw, \x27host_name\x27\) IN \([^\n]*", "", s[i:], count=1)'
   'm7b|tf|the IN list hard-coded to the two live names|import re; i = s.index("webhook_tls_probe_silent_sql = "); s = s[:i] + re.sub(r"(AND JSONExtractString\(raw, \x27host_name\x27\) IN \()[^\n]*", lambda m: m.group(1) + "\x27soleur-web-platform\x27, \x27soleur-web-2\x27)", s[i:], count=1)'
-  'm7c|tf|the IN list built from keys(var.web_hosts), not the server names|i = s.index("webhook_tls_probe_silent_sql = "); s = s[:i] + s[i:].replace("values(local.web_host_name)", "keys(var.web_hosts)", 1)'
+  'm7c|tf|the IN list built from keys(var.web_hosts), not the server names|i = s.index("webhook_tls_roster_in "); s = s[:i] + s[i:].replace("values(local.web_host_name)", "keys(var.web_hosts)", 1)'
 )
 for _m in "${_G2M[@]}"; do
   IFS='|' read -r _mn _mf _md _me <<<"$_m"
