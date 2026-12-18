@@ -50,7 +50,7 @@ Finish the shared OpenCode production path and learn from one fixed-model custom
 
 1. **Phase both:** Phase 1 is shared enablement + customer BYOK; Phase 2 is Soleur-paid Model 1. Rationale: operator-selected scope on 2026-12-18.
 2. **Reuse before building:** use the existing `api_keys` custody and lease path, one Connected Services write path, the OpenCode launcher, route resolver, egress controls, and audit events. No new custody, network-control, or observability platform.
-3. **One fixed model, no marketplace:** implementation starts only after the operator selects the model. `mistralai/mistral-5-flash` is a candidate researched during brainstorming, not a selected production model. No silent model substitution.
+3. **One fixed model, no marketplace:** the operator approved `mistralai/mistral-5-flash` as the Phase 1 candidate on 2026-12-18, subject to compatibility, legal, and cost verification. It is absent from OpenCode v2.5.1’s bundled snapshot, so refresh or explicit configuration and actual inference must pass, or a binary bump and requalification are required. No silent model substitution.
 4. **No real keys or customer data during qualification:** synthetic/decoy evidence only until every applicable register, credential, sandbox, residency, cap, and legal gate passes.
 5. **Credential shape is evidence-led:** env-shape delivery is used only if the OpenRouter gauntlet passes and the provider enters the approved set. A required proxy or OpenCode binary bump triggers re-estimation and requalification.
 6. **Legal runs in parallel but remains a hard gate:** BYOK must preserve the customer-direct relationship and obtain custody permission. Model 1 requires separate reseller/terms, DPA, subprocessor, upstream-provider, residency, and cap review.
@@ -110,14 +110,13 @@ Provider onboarding is small when the shared environment is ready: provider conf
 
 ### Operator decisions
 
-- Which single fixed model is approved for Phase 1? Is `mistralai/mistral-5-flash` the intended candidate?
 - Is customer BYOK approved as a time-boxed design-partner exception while Model 1 remains the default commercial direction?
 - What external-counsel budget is approved, and are custom OpenRouter terms required or is written standard confirmation sufficient?
 - When should Phase 2 start relative to Phase 1 evidence and design-partner Gate A?
 
 ### Technical decisions for planning / CTO
 
-- Does the pinned OpenCode v2.5.1 binary support the selected model and its tool/reasoning behavior, or is a binary bump and requalification required?
+- Does pinned OpenCode v2.5.1 resolve `mistralai/mistral-5-flash` after refresh or explicit configuration, including tool/reasoning behavior and actual response `model`, or is a binary bump and requalification required? The candidate is absent from the bundled snapshot and its dated slug returned 404.
 - Does env-shape delivery pass the OpenRouter real-sandbox gauntlet, or is a proxy required?
 - Is full #9773 required, or can a CTO-recorded measured equivalent satisfy the boundary?
 - What is the correct BYOK cap policy while the current all-model production cap loader returns `false`?

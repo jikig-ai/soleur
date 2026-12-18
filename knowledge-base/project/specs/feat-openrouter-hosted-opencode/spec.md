@@ -54,7 +54,7 @@ See brainstorm: `knowledge-base/project/brainstorms/2026-12-18-openrouter-hosted
 
 ### FR1: Fixed-model selection
 
-Record one operator-approved OpenRouter model before implementation. Verify that the pinned OpenCode binary supports that model’s ID, tool calling, reasoning behavior, and cost/usage fields. `mistralai/mistral-5-flash` is a researched candidate only, not an approved selection.
+Operator approved `mistralai/mistral-5-flash` as the Phase 1 candidate on 2026-12-18, subject to compatibility, tool/reasoning, legal, and cost verification. Current OpenRouter catalogs list the model, but it is absent from OpenCode v2.5.1’s bundled models.dev snapshot. Prove catalog refresh or explicit model configuration, actual inference and response `model`, tool calling, structured outputs, reasoning, streaming, and usage/cost fields before selection is final. The dated canonical slug returned 404 during research; do not assume it is routable. If refresh or explicit configuration cannot provide deterministic day-one behavior, budget a binary bump and full requalification.
 
 ### FR2: One provider write path
 
@@ -163,7 +163,7 @@ Operator approved the 11-screen Solar Forge / dark-gold cost-time-risk-card dire
 
 ## Open Questions
 
-- Which fixed model is approved, and does pinned OpenCode v2.5.1 support it without a binary bump?
+- Does pinned OpenCode v2.5.1 resolve `mistralai/mistral-5-flash` after refresh or explicit configuration, or is a binary bump and requalification required? The candidate is absent from the bundled snapshot and its dated slug returned 404.
 - Is customer BYOK approved as a time-boxed design-partner exception, and when does Phase 2 start?
 - Does env-shape delivery pass, or is a proxy required?
 - Is full #9773 required or is a CTO-recorded measured equivalent sufficient?

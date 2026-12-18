@@ -19,6 +19,7 @@ Plan skeleton written and committed at `knowledge-base/project/plans/2026-12-18-
 ## Decisions
 
 - Operator selected phased scope: shared OpenCode production enablement + customer BYOK first, then Soleur-paid Model 1.
+- Operator approved `mistralai/mistral-5-flash` as the Phase 1 candidate, subject to compatibility, legal, and cost verification. Current catalog presence does not prove v2.5.1 support because the model is absent from its bundled snapshot.
 - Operator approved the 11 Solar Forge / dark-gold cost-time-risk-card wireframes.
 - Operator skipped definition edits, constitution promotion, and both deviation proposals.
 - Consolidation proposals for `components/web-platform.md` and project `README.md` were accepted.
@@ -34,7 +35,7 @@ Errors 1–18 from brainstorm/compound are preserved with recovery and preventio
 
 ## Open Questions
 
-- Fixed model and pinned-binary compatibility.
+- Does pinned OpenCode v2.5.1 resolve the approved `mistralai/mistral-5-flash` candidate after refresh or explicit configuration, or is a binary bump and requalification required? The candidate is absent from the bundled snapshot and its dated slug returned 404.
 - Env-shape delivery versus proxy.
 - Full #9773 versus CTO-recorded measured equivalent.
 - BYOK cap policy and production dispatch/observability wiring.
