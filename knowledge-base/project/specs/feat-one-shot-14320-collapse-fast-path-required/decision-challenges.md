@@ -1,0 +1,30 @@
+# Decision Challenges — feat-one-shot-14320-collapse-fast-path-required
+
+The headless plan for #14320 found nine technical forks. Each one went to
+`soleur:engineering:cto` (no operator question). The rulings below are verbatim
+summaries. `soleur:ship` renders this table into the PR body.
+
+## Decision Classes
+
+| Item | Class | Ruling |
+|------|-------|--------|
+| F1: verdict mechanism inside the collapsed single job (keep the unit-tested verdict scripts fed by step outcomes vs rely on native job conclusion) | technical | Ruled by CTO agent, 2026-12-18: keep the verdict scripts, called from a final `if: always()` step on STEP outcomes; all three take (detect, heavy, changed-flag) and pass only (success,success,true) and (success,skipped,false); sentry/rundevoo scripts gain the flag binding, tests first - a native job conclusion cannot catch "nothing failed, nothing ran" (a wrong guard or detect output that skips the heavy steps and ends green), the ADR-032 skipped-is-not-approved case |
+| F2: vendor-pin push-arm `main-push-duplicate-skip.sh` after `verify-upstream-blobs` stops existing as a job | technical | Ruled by CTO agent, 2026-12-18: remove the duplicate-skip call; push/dispatch always verify - the last 15 push runs show `verify-upstream-blobs` success on 15/15, so the proof never fires today; a step-level proof would add fail-open surface to a helper shared by five workflows for no measured gain; keying on `vendor-pin-required` would treat a fast-path green as coverage (fail-open) |
+| F3: `verify-upstream-blobs` job-level concurrency group | technical | Ruled by CTO agent, 2026-12-18: drop it - the verification is read-only and idempotent and the reaper cancels superseded runs; moving the group onto the required job would bring pending-eviction `cancelled` back onto the required context (#7055/#7986/#8048) |
+| F4: event coverage of the collapsed jobs | technical | Ruled by CTO agent, 2026-12-18: sentry and rundevoo collapsed jobs run on `pull_request` and `merge_group` only (sentry's push arm today is an empty pass with no consumer); vendor-pin keeps all events because its push arm does real verification - the event `if:` is always true on PR/MG, so the required job is never skipped there (ADR-276 Decision 4 holds) |
+| F5: concurrent PR `terraform plan` once concurrency moves to `apply` | technical | Ruled by CTO agent, 2026-12-18: accept, no guard - both roots use `use_lockfile = false`, plans write only a local `-out=tfplan` with read scopes, PR-vs-main concurrency already exists today, and the reaper cancels superseded runs; add a retry rather than a mutex if a provider rate limit ever fails a plan |
+| F6: sentry `if: failure()` sweep/upload steps inside the combined job | technical | Ruled by CTO agent, 2026-12-18: guard the sweep with `failure() && steps.detect.outputs.sentry == 'true'`; the upload is already covered by `steps.sweep.outcome == 'success'`; audit every heavy step carrying `always()`/`failure()` for the same leak |
+| F7: job-level permissions/timeouts of collapsed jobs | technical | Ruled by CTO agent, 2026-12-18: restate every scope (a job block replaces the workflow default). Sentry: contents/actions/pull-requests read, timeout 15. Rundevoo: contents/pull-requests read, timeout 15. vendor-pin: contents read, timeout 10 |
+| F8: ADR impact | technical | Ruled by CTO agent, 2026-12-18: amend ADR-032 with a dated amendment (the single-job, step-gated required check is the preferred shape for a path-gated required check whose heavy work needs no job-level concurrency or mutex; detect->heavy->aggregator stays for cases that do, such as tenant-integration) plus one ADR-216 addendum line retiring the two A8 exemptions; no new ADR |
+| F9: tenant-integration.yml (same 3-job shape) | technical | Ruled by CTO agent, 2026-12-18: out of scope, no edit, no follow-up issue - its heavy job holds the dev-Supabase mutex (collapsing would put that mutex on the required context), and the audit shows it inside its bound (PR p90 839s, MG 172s, upstream-exec dominated) |
+| R1: sentry collapsed-job timeout 15 vs 20 (architecture-strategist suggested 20) | technical | Ruled by CTO agent, 2026-12-18: keep timeout-minutes 15 - the 3 most recent non-skipped plan_pr runs took 47-63s; checkout+detect+verdict add seconds; a larger value only delays a final red; raise only if a measured slow-path run exceeds 10 min |
+| R2: trim the structural suite test-single-job-required-gates-14320.sh to (d)/(h)/apply-concurrency (code-simplicity) vs keep (a)-(h)+(c') | technical | Ruled by CTO agent, 2026-12-18: keep the full suite - (c)/(c') guard secret exposure on a job holding prd credentials, (f) is what makes the F1 nothing-ran defence fire, (b) blocks write-scope widening, the no-needs half of (a) is pinned by nothing else; one offline PyYAML file, no CI time. Dissent: the absent-top-level-concurrency half of (g) duplicates pr-fanout-ledger A8 and may be dropped as taste |
+
+## Plan-review taste / user-challenge items (headless, 2026-12-18)
+
+The plan keeps the default shown and records the dissent so `ship` can surface it.
+
+| # | Challenge | Class | Plan default | Dissent (source) |
+|---|-----------|-------|--------------|------------------|
+| 1 | Cut the follow-through probe (`scripts/followthroughs/required-check-single-hop-14320.sh` + test + CODEOWNERS + test-all row, about 150 LOC). Deliver the AFTER half only through the tracker item that carries the exact `decompose-check-latency-14041.sh --sample 30` command | user-challenge (changes how the operator-requested "before/after ... record both" is delivered) | keep a lightened probe (5-run floor, `earliest=<merge>+1d`, asserts P1 only, prints no non-comparable percentiles) plus the tracker item for the comparable decompose numbers | code-simplicity (cut; also calls the single-hop assertion near-circular) vs CTO devex (keep, lighten: it is the lasting regression watch) |
+| 2 | Add a 4-line orientation comment at the head of each collapsed job | taste | add it (Phase 1.5) | CTO devex (add) |
