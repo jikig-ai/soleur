@@ -737,7 +737,7 @@ copywriter C4 only for PR-3e).
 | 5 | "regenerate alert-reference.json" [brief] | Deliverable B, artifact regeneration | mapped |
 | 6 | "keep five-ledger + C4 count parity" [brief] | Phase 5 gates; AC-9 | mapped |
 | 7 | "confirm the monitor exists in Sentry before routing it" [brief] | Research Reconciliation row 6 (Sentry API read); AC-8 Class R | mapped |
-| 8 | "dark, FLAG_CREDENTIAL_BROKER stays 0, zero legal/DPIA triggers, zero policy widening — PR-3e stays separate" [brief] | AC-11 trigger-path diff check; Non-goals | mapped |
+| 8 | "dark, FLAG_CREDENTIAL_BROKER remains 0, zero legal/DPIA triggers, zero policy widening — PR-3e stays separate" [brief] | AC-11 trigger-path diff check; Non-goals | mapped |
 | 9 | "If any read succeeds, fix it before the flag goes on." [issue #13946 item 4] | A2 verdict semantics; #13946 blocking private-pair line; OP-SCOPE-PRIVATE | mapped |
 | 10 | "Record only the outcomes, the run id and the date." [issue #13946 item 4] | Phase 6 #13946 comment; AC-14 | mapped |
 
