@@ -57,7 +57,8 @@
 #
 # INFRA. The apps/web-platform/infra tree has no required CI check (#6480), so CI is NOT its
 # gate and a deferral there would delete the only blocking one. The predicate follows
-# scripts/test-all.sh (the `_diff_names` assembly and `_infra_in_diff`): the same three triggers (#13826 added the refusals both apply steps source),
+# scripts/test-all.sh (the `_diff_names` assembly and `_infra_in_diff`): the same four triggers (#13826 added the refusals both apply steps source; #12158 the
+# infra-credentials loader, whose real action.yml the flip-read relay suite reads),
 # rename SOURCES included (`--name-status -M`), untracked files included, unanchored substring
 # match. Each `git diff` read ends in --ignore-submodules=none (a gitlink hidden by config or a
 # committed ignore=all is still listed; #12332). The NUL-delimited form (-z --no-renames) is
@@ -291,7 +292,7 @@ ${out}"
 ${out}"
   # A branch with nothing to test is not "clean": an empty change set means a read went wrong.
   [[ -n "${names//[[:space:]]/}" ]] || { echo unresolved; return 0; }
-  for lit in 'apps/web-platform/infra/' '.github/workflows/apply-web-platform-infra.yml' 'tests/scripts/lib/apply-refusals.sh'; do
+  for lit in 'apps/web-platform/infra/' '.github/workflows/apply-web-platform-infra.yml' 'tests/scripts/lib/apply-refusals.sh' '.github/actions/infra-credentials/action.yml'; do
     grep -qF -- "$lit" <<<"$names"; rc=$?
     case "$rc" in
       0) hit=1 ;;
