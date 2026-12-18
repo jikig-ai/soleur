@@ -1751,6 +1751,13 @@ carries one hash-only row for each (CLO ruling, `2026-12-counsel-review-13199-p6
 Passing `<exclusion_manifest>` to `copy` and `verify` is the acknowledgement of that exact set; any other set is
 refused (`reason=exclusion-manifest-differ`) before any PUT.
 
+A `hard-abort reason=phrase-unknown index=<i>` line (decision-challenges R13, counsel addendum C5) is an enrolled
+actor's comment that is not in the ledger and whose body was never captured (`live-degraded`, null body), so it
+can be placed in neither C3 nor C4 from the record. Halt: run nothing further in this step (`copy`, `verify` and
+`provenance-seal` all die on it before any PUT). The operator fetches the live comment by the record's
+`comment_id`; the CLO places the record in C3 (signer) or C4 (excluded) by a dated ruling; the rerun cites that
+ruling in its `p6_step=4` progress comment.
+
 2. Run `copy` (excludes `bootstrap-probe/*`), dual-side `verify`, and the 5-target negative `probe-scope`.
    `<manifest_sha256>` is the `manifest=` field of `copy`'s final `copied mode=… manifest=<hex>` line:
 
@@ -1931,12 +1938,14 @@ any `index=` in the progress comment on every route:
   rewritten), `ledger-pin-regressed`, `cla-ledger-invalid`, `classifier-error`, a `classified ... hard_abort_count=`
   greater than `0` (with its `hard-abort reason=<class> index=<i>` lines), `classification-regressed`,
   `exclusion-flipped` or `exclusion-manifest-differ`: halt with W3 open (`copy --delta` checks all of these before its first PUT).
-  Escalate to the CLO for `hard-abort`, `classification-regressed` and `exclusion-flipped` (decision-challenges R2)
+  Escalate to the CLO for `hard-abort` (including `phrase-unknown`, routed as in Step 4 item 1), `classification-regressed`
+  and `exclusion-flipped` (decision-challenges R2)
   and to the CTO for the rest, and to the CTO in every case for how W3 closes. Branch B is not entered on the
   agent's own call here: its legacy check takes `<receipt_manifest_sha256>`, which this step did not produce, so
   the CTO names the manifest it uses (or rules a fix forward). A retry after the ruling re-enters at Step 2.
 - Integrity refusals (exit 1): `copy --delta`'s `reason=delta-existing-differ` (an object already on Soleur
-  differs from the frozen legacy one), and `verify`'s `key-set-differ`, `differ`, `manifest-differ`,
+  differs from the frozen legacy one), `copy`'s `put-retry-precondition-mismatch` (a PUT retried after a 5xx met
+  an object that already exists with different bytes; decision-challenges R18), and `verify`'s `key-set-differ`, `differ`, `manifest-differ`,
   `excluded-key-present`, `empty-object`, `content-sha-mismatch` or any other integrity reason: Soleur's
   content is in doubt. Halt with W3 open and escalate to the CTO, who rules Branch B or a fix forward. Never re-run `copy --delta` to repair it.
 - Any other `error reason=`: the P6-wide default (top of **P6 steps**), halting with W3 open.
@@ -2087,10 +2096,23 @@ doppler run --no-fallback -p soleur-infra-privileged -c prd_r2_move_13199 --only
 ```
 
 Expected: `provenance-sealed count=<n> excluded_count=<x> provenance_sha256=<hex> tsr_sha256=<hex> tsr_verified=ok`.
-Each copied record is a `disposition:"copied"` row; each excluded record is one `disposition:"excluded"` row
-holding only `key_sha256` and `sha256`, after the copied rows. `--resume-from` takes neither ledger flag: it
-re-uploads the sealed files as they are. Record `<ledger_pin_t0>` in the receipt and the PR body (whether it also
-goes into the provenance JSONL is open with the CLO: decision-challenges R8).
+The first line of the JSONL is one `{"disposition":"ledger_pin","ledger_pin":"<ledger_pin_t0>"}` row (decision-challenges
+R8): it is not indexed and not counted in `count=`. Each copied record is then a `disposition:"copied"` row; each
+excluded record is one `disposition:"excluded"` row holding only `key_sha256` and `sha256`, after the copied rows.
+Record `<ledger_pin_t0>` in the receipt and the PR body too: all three must name the same pin.
+
+To resume after a transient failure mid-upload, pass the same `--ledger-pin` and `--exclusion-manifest` and the
+legacy read credentials (decision-challenges R16). The resume re-fetches and re-proves the pin, re-walks and
+re-classifies both buckets, and refuses before any PUT unless the sealed `ledger_pin` row equals `--ledger-pin`
+(`reason=ledger-pin-mismatch`) and the resumed JSONL is byte-identical to the one the walk rebuilds
+(`reason=resume-provenance-differ`). `--out-dir` is refused on resume:
+
+```bash
+doppler run --no-fallback -p soleur-infra-privileged -c prd_r2_move_13199 --only-secrets P6_CLA_SOLEUR_ACCESS_KEY_ID,P6_CLA_SOLEUR_SECRET_ACCESS_KEY,P6_CLA_LEGACY_READ_ACCESS_KEY_ID,P6_CLA_LEGACY_READ_SECRET_ACCESS_KEY -- /usr/bin/env -u BASH_ENV -u ENV -u SHELLOPTS -u BASHOPTS -u BASH_XTRACEFD -u PS4 /usr/bin/bash --noprofile --norc -p scripts/r2-cla-evidence-move.sh provenance-seal --resume-from <out_dir> --ledger-pin <ledger_pin_t0> --exclusion-manifest <exclusion_manifest_t0>
+```
+
+Expected: the same `provenance-sealed ...` line. `ledger-pin-mismatch`, `resume-provenance-differ` or
+`resume-files-invalid`: stop; the out-dir is not the seal of this pin and copy set. Never edit it to pass.
 
 2. Open a PR against `cla-signatures` adding the two files from `<out_dir>`, merge it, and check the merged
    bytes. Work in a separate worktree under `<out_dir>`, so this checkout stays on the PR head:
@@ -2117,8 +2139,9 @@ git show origin/cla-signatures:timestamps/migration-13199-p6/provenance.tsr | sh
 ```
 
 `<prov_pr>` is the number in the URL `gh pr create` prints. Its body carries `ledger_pin=` and
-`exclusion_manifest=` (the `p6_step=6` comment's values): until the CLO rules decision-challenges R8, this PR body
-and the receipt are the pin's only durable home next to the sealed provenance. The worktree is removed before
+`exclusion_manifest=` (the `p6_step=6` comment's values). The sealed JSONL's first line carries the same pin
+(decision-challenges R8); the PR body, the receipt and that row must all name the same value, and a mismatch is a
+hard stop. The worktree is removed before
 the merge and the merge runs without `--delete-branch`, so gh never tries to delete a branch that is checked out in a worktree;
 the two branch deletes run after the state check. Expected: `MERGED`, then the two hashes equal
 `provenance_sha256` and `tsr_sha256` from item 1. A mismatch, or a state other than `MERGED`: stop, and
@@ -2224,12 +2247,12 @@ bounded fields may appear in `#13199` comments:
 | `key_sha256` / `sha256` / `manifest` / `exclusion_manifest` | 64 lowercase hex chars |
 | `ledger_pin` | `jikig-ai@<40 hex>,soleur-ai@<40 hex>` (public ledger commit SHAs) |
 | `config` / `live_config` | `prd_cla`, `soleur-cla-evidence-prd`, or `soleur-cla-evidence-prd,prd_cla` |
-| `disposition` | `copied` or `excluded` |
+| `disposition` | `ledger_pin` (one row, first line of the provenance JSONL), `copied` or `excluded` |
 | `bytes` | integer byte length |
 | `etag` / `legacy_etag` / `soleur_etag` | 32 lowercase hex chars (optional `-N` multipart suffix on `legacy_etag`) |
 | `key_prefix` / `account_prefix` | 8 lowercase hex chars |
 | `count` / `extra_count` / `probe_count` / `signer_count` / `excluded_count` / `hard_abort_count` / `rule_count` | non-negative integer |
-| `hard-abort reason=` | `bot-actor`, `unknown-ledger-owner`, `comment-id-other-owner`, `actor-not-enrolled`, `signer-hard-abort` (with `index`) |
+| `hard-abort reason=` | `bot-actor`, `unknown-ledger-owner`, `comment-id-other-owner`, `actor-not-enrolled`, `signer-hard-abort`, `phrase-unknown` (with `index`) |
 | `mode` | `strict-equal` or `frozen-subset` |
 | `signer_check` | `on` (`verify` always classifies since `#14361`) |
 | `activity_source` | `write-time-bound` (Step 7 `activity-lookup-failed-after-write` route only) |
