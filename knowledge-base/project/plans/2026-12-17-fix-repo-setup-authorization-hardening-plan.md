@@ -898,7 +898,7 @@ Validate with `apps/web-platform/test/c4-code-syntax.test.ts`, `apps/web-platfor
   - Start Fresh creating a repository and then refusing it.
 
   These guards cover those failures:
-  - G3: direct reachability, so a GitHub fault never reads as a refusal;
+  - G3: direct reachability, so a GitHub fault never reads as a refusal (amended at review: a fault while probing a covering installation the caller is not a member of refuses with the same 403, so the status cannot show the repository exists; the fault still goes to Sentry);
   - R2: a DB fault returns 503;
   - R3 and G10: the deadline;
   - R4: the 404 retry;
@@ -915,6 +915,9 @@ Validate with `apps/web-platform/test/c4-code-syntax.test.ts`, `apps/web-platfor
   - **After a reload,** the settings card shows the generic error again until the next Reconnect reproduces the refusal (G2b).
   - **A user who renamed their GitHub login** after their last sign-in can be refused falsely until they sign in again. #14333 tracks the fix (F13, G9).
   - **An org member choosing from the repository list** cannot see which repositories they can write to (F9).
+  - **Identity is the GitHub login, not the numeric account id.** If a login freed by a rename is later claimed by another account, a check could run against that account. Exploiting it needs someone else to take the old name. #14333 tracks numeric-id binding.
+  - **Start Fresh is stricter (U1):** the pre-create check refuses some callers the earlier flow let through. The operator accepted this; see Risks.
+  - **Response timing** still differs between refusal paths. #14373 tracks this (G8).
 
 CPO sign-off: **yes-with-conditions** (2026-12-17). The conditions map to the plan as follows:
 

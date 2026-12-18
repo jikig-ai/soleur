@@ -36,7 +36,7 @@ interface ServiceClientLike {
 
 /** Conditional-write filter for {@link writeRepoColsToWorkspace} (`opts.match`). */
 export interface WorkspaceRepoColsMatch {
-  repo_url?: string;
+  repo_url?: string | null;
   github_installation_id?: number | null;
 }
 interface WriteRepoColsOpts {
@@ -113,6 +113,10 @@ export async function writeRepoColsToWorkspace(
   const base = service.from("workspaces").update(patch).eq("id", workspaceId);
   let query: { select: MatchFilterLike["select"] } = base;
   if (match) {
+    // An empty filter would make the "conditional" write unconditional.
+    if (!Object.values(match).some((v) => v !== undefined)) {
+      throw new Error("writeRepoColsToWorkspace: opts.match names no column");
+    }
     let filtered = base as unknown as MatchFilterLike;
     for (const col of ["github_installation_id", "repo_url"] as const) {
       if (!(col in match)) continue;

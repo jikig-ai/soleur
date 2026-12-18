@@ -1435,8 +1435,9 @@ findings are transient and folded into one `arm1-indeterminate` signal per run.
 
 The earlier "No C4 impact" notes of this ADR are superseded for the repo-connect paths. `model.c4` gains one
 `api -> github` edge, separate from the Workstream edge: covering-installation lookup, installation details, the
-connecting user's repository permission and org membership, via the repository-connect GitHub App (App JWT plus
-installation token; ADR-350). Actors, containers and ownership are unchanged.
+connecting user's repository permission and org membership, via the soleur-ai GitHub App (`GITHUB_APP_*`, App JWT
+plus installation token). ADR-350 (adopting) is expected to move these customer-repository calls to the separate
+customer App; that move is not part of this amendment. Actors, containers and ownership are unchanged.
 
 ### Accepted limitation
 

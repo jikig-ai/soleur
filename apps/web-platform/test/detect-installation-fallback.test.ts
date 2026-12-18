@@ -143,7 +143,7 @@ describe("POST /api/repo/detect-installation — github_username fallback", () =
     vi.resetAllMocks();
     soloRepoUrl = null;
     mockGetUser.mockResolvedValue({ data: { user: { id: "user-123" } } });
-    mockWriteRepoColsToWorkspace.mockResolvedValue(undefined);
+    mockWriteRepoColsToWorkspace.mockResolvedValue({ written: true });
     // Default: no stored install on the solo workspace (drives the find-personal
     // path most tests exercise). T-cases set this explicitly when needed.
     mockResolveInstallationIdForWorkspace.mockResolvedValue(null);
@@ -188,6 +188,7 @@ describe("POST /api/repo/detect-installation — github_username fallback", () =
       expect.objectContaining({ from: mockServiceFrom }),
       "user-123",
       { github_installation_id: 1234 },
+      { match: { repo_url: null } },
     );
   });
 
@@ -246,6 +247,7 @@ describe("POST /api/repo/detect-installation — github_username fallback", () =
       expect.objectContaining({ from: mockServiceFrom }),
       "user-123",
       { github_installation_id: 9999 },
+      { match: { repo_url: null } },
     );
   });
 
@@ -455,7 +457,16 @@ describe("POST /api/repo/detect-installation — solo workspace that already has
     expect(data.bound).toBe(false);
   });
 
-  test("a null repo_url keeps today's unconditional write and no bound field", async () => {
+  test("a null repo_url that a concurrent setup fills is not written over: bound false", async () => {
+    soloRepoUrl = null;
+    mockWriteRepoColsToWorkspace.mockResolvedValue({ written: false });
+
+    const data = await (await POST(makeRequest())).json();
+    expect(data.bound).toBe(false);
+    expect(mockResolveOwningDetailed).not.toHaveBeenCalled();
+  });
+
+  test("a null repo_url writes only while repo_url is still NULL, with no bound field", async () => {
     soloRepoUrl = null;
 
     const data = await (await POST(makeRequest())).json();
@@ -465,6 +476,7 @@ describe("POST /api/repo/detect-installation — solo workspace that already has
       expect.objectContaining({ from: mockServiceFrom }),
       "user-123",
       { github_installation_id: 1234 },
+      { match: { repo_url: null } },
     );
   });
 });

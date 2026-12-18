@@ -186,7 +186,7 @@ describe("POST /api/repo/install — identity resolution", () => {
       expect.anything(),
       "user-abc",
       { github_installation_id: 100 },
-      { throwOnError: true },
+      { throwOnError: true, match: { repo_url: null } },
     );
   });
 
@@ -256,7 +256,7 @@ describe("POST /api/repo/install — identity resolution", () => {
       expect.anything(),
       "user-email-only",
       { github_installation_id: 100 },
-      { throwOnError: true },
+      { throwOnError: true, match: { repo_url: null } },
     );
   });
 
@@ -600,7 +600,7 @@ describe("POST /api/repo/install — workspace that already has a repository (G1
     expect(mockWriteRepoColsToWorkspace).not.toHaveBeenCalled();
   });
 
-  test("a null repo_url keeps today's unconditional write", async () => {
+  test("a null repo_url writes only while repo_url is still NULL", async () => {
     workspaceRepoUrl = null;
 
     const res = await POST(makeRequest({ installationId: 100 }));
@@ -610,7 +610,7 @@ describe("POST /api/repo/install — workspace that already has a repository (G1
       expect.anything(),
       "user-g1",
       { github_installation_id: 100 },
-      { throwOnError: true },
+      { throwOnError: true, match: { repo_url: null } },
     );
   });
 });

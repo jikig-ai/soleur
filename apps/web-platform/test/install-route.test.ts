@@ -199,7 +199,7 @@ describe("install route behavioral enforcement", () => {
       expect.anything(),
       "user-123",
       { github_installation_id: 42 },
-      { throwOnError: true },
+      { throwOnError: true, match: { repo_url: null } },
     );
   });
 });

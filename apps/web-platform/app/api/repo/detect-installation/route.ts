@@ -187,15 +187,25 @@ export async function POST(request: Request) {
       feature: "repo-detect",
     });
     switch (decision.kind) {
-      case "no-repo":
-        await writeRepoColsToWorkspace(serviceClient, userId, {
-          github_installation_id: personalInstallationId,
-        });
+      case "no-repo": {
+        // Conditional on repo_url still being NULL: a setup that binds a repo
+        // between the read and this write must not be completed unchecked.
+        const { written } = await writeRepoColsToWorkspace(
+          serviceClient,
+          userId,
+          { github_installation_id: personalInstallationId },
+          { match: { repo_url: null } },
+        );
+        if (!written) {
+          bound = false;
+          break;
+        }
         logger.info(
           { userId, installationId: personalInstallationId, githubLogin },
           "Auto-detected and registered GitHub App installation",
         );
         break;
+      }
       case "write": {
         const { written } = await writeRepoColsToWorkspace(
           serviceClient,

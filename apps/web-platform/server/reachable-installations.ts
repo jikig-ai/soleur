@@ -172,7 +172,7 @@ async function checkFoundInstallationReachable(
   if (account.type !== "Organization") return "not-reachable";
   let token: string;
   try {
-    token = await generateInstallationToken(found.installationId);
+    token = await generateInstallationToken(found.installationId, { signal });
   } catch {
     return "fault";
   }
@@ -257,7 +257,15 @@ export async function resolveOwningInstallationForRepoDetailed(args: {
     case "not-reachable":
       return { outcome: "not-visible" };
     case "fault":
-      return { outcome: "indeterminate", stage: "reachability" };
+      // Only a repo some installation covers reaches this probe, so a distinct
+      // status here would tell a caller that the repo exists. Refuse with the
+      // same answer as not-reachable and keep the fault visible in Sentry.
+      reportSilentFallback(null, {
+        feature: "reachable-installations",
+        op: "found-installation-reachability",
+        message: "reachability probe faulted; refused as not-visible",
+      });
+      return { outcome: "not-visible" };
     default: {
       const unreachable: never = reach;
       return unreachable;

@@ -150,9 +150,13 @@ export async function POST(request: Request) {
     feature: "repo-install",
     identity: resolution,
   });
-  let match: { repo_url: string } | undefined;
+  // Every write is conditional on the repo_url the decision was made against:
+  // `null` for no-repo, so a setup that binds a repo in between is not
+  // completed with an installation the authority never checked.
+  let match: { repo_url: string | null };
   switch (decision.kind) {
     case "no-repo":
+      match = { repo_url: null };
       break;
     case "write":
       match = { repo_url: decision.repoUrl };
@@ -177,7 +181,7 @@ export async function POST(request: Request) {
       serviceClient,
       activeWorkspaceId,
       { github_installation_id: body.installationId },
-      match ? { throwOnError: true, match } : { throwOnError: true },
+      { throwOnError: true, match },
     );
   } catch (writeErr) {
     logger.error(

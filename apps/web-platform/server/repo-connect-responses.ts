@@ -68,7 +68,6 @@ export type RepoConnectRefusalOutcome =
   | "not-visible"
   | "identity-required"
   | "unparseable-repo-url"
-  | "identity-unavailable"
   | "other-installation";
 
 /** One warn line per refusal: outcome and hashed user id only. */
@@ -194,7 +193,7 @@ export function githubIdentityUnavailable(): NextResponse {
 // ---------------------------------------------------------------------------
 
 /** Stage of an inconclusive installation-write decision. */
-export type InstallationWriteStage = IndeterminateStage | "workspace-read";
+export type InstallationWriteStage = IndeterminateStage | "workspace-read" | "identity";
 
 /**
  * What the detect and install routes may do with a candidate installation id
@@ -283,7 +282,8 @@ export async function decideInstallationWriteForWorkspace(args: {
 
   const identity =
     args.identity ?? (await resolveGithubLoginForUser(service, userId, feature));
-  if (!identity.ok) return { kind: "refuse", outcome: "identity-unavailable" };
+  // A failed identity read is inconclusive, not a refusal: it must stay visible.
+  if (!identity.ok) return { kind: "indeterminate", stage: "identity" };
   if (!identity.login) return { kind: "refuse", outcome: "identity-required" };
 
   const deadline = AbortSignal.timeout(REPO_ACCESS_CHECK_DEADLINE_MS);

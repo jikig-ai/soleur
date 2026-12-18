@@ -669,11 +669,16 @@ async function findOrgInstallationForUser(
 
   let degraded = false;
   for (const inst of orgInstallations) {
+    // Past the caller's deadline the remaining orgs are unchecked, not absent.
+    if (signal?.aborted) {
+      degraded = true;
+      break;
+    }
     // Use installation token (not App JWT) for org membership check —
     // GET /orgs/{org}/members/{user} requires members:read permission
     let installationToken: string;
     try {
-      installationToken = await generateInstallationToken(inst.id);
+      installationToken = await generateInstallationToken(inst.id, { signal });
     } catch (err) {
       log.warn(
         { err, installationId: inst.id },
@@ -912,10 +917,12 @@ export async function generateInstallationToken(
     minRemainingMs?: number;
     permissions?: Record<string, string>;
     repositories?: string[];
+    /** Caller deadline: aborts the exchange and its 401 backoff. */
+    signal?: AbortSignal;
   } = {},
 ): Promise<string> {
   const minRemainingMs = opts.minRemainingMs ?? TOKEN_SAFETY_MARGIN_MS;
-  const { permissions, repositories } = opts;
+  const { permissions, repositories, signal } = opts;
   const cacheKey = installationTokenCacheKey(
     installationId,
     permissions,
@@ -953,6 +960,7 @@ export async function generateInstallationToken(
           ...(hasScope ? { "Content-Type": "application/json" } : {}),
         },
         ...(hasScope ? { body: JSON.stringify(scopeBody) } : {}),
+        ...(signal ? { signal } : {}),
       },
     );
   }
@@ -976,9 +984,8 @@ export async function generateInstallationToken(
       "401 on installation token — retrying with backoff",
     );
     await response.text().catch(() => {});
-    await new Promise((r) =>
-      setTimeout(r, INSTALL_TOKEN_BASE_DELAY_MS * 2 ** attempt),
-    );
+    await abortableDelay(INSTALL_TOKEN_BASE_DELAY_MS * 2 ** attempt, signal);
+    if (signal?.aborted) break;
     response = await mintAndExchange();
   }
 
@@ -1223,7 +1230,7 @@ export async function checkCallerRepoWriteAccess(args: {
   try {
     let token: string;
     try {
-      token = await generateInstallationToken(installationId);
+      token = await generateInstallationToken(installationId, { signal });
     } catch {
       return "indeterminate";
     }
@@ -1328,7 +1335,7 @@ export async function checkCallerCanCreateRepoUnder(args: {
 
     let token: string;
     try {
-      token = await generateInstallationToken(installationId);
+      token = await generateInstallationToken(installationId, { signal });
     } catch {
       return result("indeterminate", "token-mint-failed");
     }
