@@ -1323,7 +1323,7 @@ same chain); a core-derived width (rejected, R2: `--census-check` would become h
 On #14316 the ready lane came back UNMEASURED twice and ABORT once, because `ci-head-verdict.test.sh` (measured
 362.9 s) can never finish inside the flat 300 s branch-tier bound. This amendment changes how a member's bound is set
 and what the ready path does after the raised-bounds retry. The rulings (T2, T3, T4, T10, T11) and their reasons are in
-`knowledge-base/project/specs/feat-one-shot-14319-cancelled-run-concurrency-locks/decision-challenges.md`; they are
+`knowledge-base/project/specs/archive/20261218-035029-feat-one-shot-14319-cancelled-run-concurrency-locks/decision-challenges.md`; they are
 not restated here.
 
 - **Derived member bounds.** A branch-tier member's bound is

@@ -580,40 +580,40 @@ None. This PR adds no scheduled, event-driven or sweeper-run task. The post-merg
 
 **Workflow fix**
 
-- [ ] The parsed `jobs.quality-advisory.if` in `pr-quality-guards.yml` has `!cancelled()` as a top-level `&&` conjunct and still contains `always()`. Same for `skill-security-scan-corpus.yml` `calibration` and `validate-vector-config.yml` `validate-vector-config`.
-- [ ] `ci.yml` `jobs.test.if` is byte-identical to `origin/main` (`git diff origin/main -- .github/workflows/ci.yml` is empty).
-- [ ] `infra-validation.yml` is untouched.
-- [ ] `actionlint` is clean on the three edited workflows.
+- [x] The parsed `jobs.quality-advisory.if` in `pr-quality-guards.yml` has `!cancelled()` as a top-level `&&` conjunct and still contains `always()`. Same for `skill-security-scan-corpus.yml` `calibration` and `validate-vector-config.yml` `validate-vector-config`.
+- [x] `ci.yml` `jobs.test.if` is byte-identical to `origin/main` (`git diff origin/main -- .github/workflows/ci.yml` is empty).
+- [x] `infra-validation.yml` is untouched.
+- [x] `actionlint` is clean on the three edited workflows. (structural lint clean with `-shellcheck=`; the 8 embedded shellcheck notes in `pr-quality-guards.yml` are byte-identical on `origin/main`, pre-existing)
 
 **Guards (written RED before their fixes)**
 
-- [ ] `bash plugins/soleur/test/pr-fanout-ledger.test.sh` is GREEN on the tree. Every Guard 1 matrix row and harness row is RED or PASS as specified. Its A7 line reports the new floor.
-- [ ] Before the workflow edits, the same suite was RED, naming exactly the three non-exempt jobs. The PR body quotes the RED excerpt.
-- [ ] `bash plugins/soleur/test/ci-path-gating.test.sh`, `bash scripts/ci-parked-hold.test.sh` and `bash scripts/lint-umbrella-aggregate.sh` are GREEN.
-- [ ] `bash scripts/pre-push-ratchet-lane.test.sh` is GREEN, including every Guard 2 row and Guard 3 rows 5-6.
-- [ ] `bash plugins/soleur/test/ready-ratchet-lane-fence.test.sh` is GREEN, including R35 and Guard 3 rows 1-4, 7 and 8.
-- [ ] `scripts/lint-orphan-test-suites.sh` is GREEN after the `test-affected-paths.sh` edit.
-- [ ] `plugins/soleur/test/c4-count-parity.test.sh` is GREEN.
-- [ ] `probe-merge-group-coverage`'s existing test passes unchanged after the splitter lift.
+- [x] `bash plugins/soleur/test/pr-fanout-ledger.test.sh` is GREEN on the tree. Every Guard 1 matrix row and harness row is RED or PASS as specified. Its A7 line reports the new floor. (313 passed, 0 failed)
+- [x] Before the workflow edits, the same suite was RED, naming exactly the three non-exempt jobs. The PR body quotes the RED excerpt.
+- [x] `bash plugins/soleur/test/ci-path-gating.test.sh`, `bash scripts/ci-parked-hold.test.sh` and `bash scripts/lint-umbrella-aggregate.sh` are GREEN. (47 passed; parked-hold selftest ok; umbrella-aggregate OK)
+- [x] `bash scripts/pre-push-ratchet-lane.test.sh` is GREEN, including every Guard 2 row and Guard 3 rows 5-6. (326 passed, 0 failed)
+- [x] `bash plugins/soleur/test/ready-ratchet-lane-fence.test.sh` is GREEN, including R35 and Guard 3 rows 1-4, 7 and 8. (194 passed, 0 failed)
+- [x] `scripts/lint-orphan-test-suites.sh` is GREEN after the `test-affected-paths.sh` edit. (orphan test suites: none; the index edit itself moved to #14372 per the CTO ruling)
+- [x] `plugins/soleur/test/c4-count-parity.test.sh` is GREEN. (13 passed)
+- [x] `probe-merge-group-coverage`'s existing test passes unchanged after the splitter lift. (73 passed; one added copy line in `build_pristine()` per the deepen-plan CTO ruling)
 - [ ] CI's required `test` check is green on the head's `ready_for_review` run. A draft's `test` is red by design (ADR-276 Option R), so the draft runs do not count. That run is the full-battery gate; no bare local full-battery invocation is required.
 
 **Ready-path docs**
 
-- [ ] `ready-run-wait.md` step 2 states that the wait fence runs exactly as written, with nothing appended, and that only step 3's `READY_LANE` line decides.
-- [ ] The verdict fence prints the three RETRY states as specified.
-- [ ] The load-wait fence exists between `<!-- ready-ratchet-lane-loadwait:start -->` and `:end` markers.
-- [ ] `rely-on-ci-reply.md` item 5 matches the new sequence.
-- [ ] `grep -c 'do not retry again in this session' plugins/soleur/skills/ship/references/ready-run-wait.md` prints `0`.
+- [x] `ready-run-wait.md` step 2 states that the wait fence runs exactly as written, with nothing appended, and that only step 3's `READY_LANE` line decides.
+- [x] The verdict fence prints the three RETRY states as specified.
+- [x] The load-wait fence exists between `<!-- ready-ratchet-lane-loadwait:start -->` and `:end` markers.
+- [x] `rely-on-ci-reply.md` item 5 matches the new sequence.
+- [x] `grep -c 'do not retry again in this session' plugins/soleur/skills/ship/references/ready-run-wait.md` prints `0`.
 
 **Learning**
 
-- [ ] `knowledge-base/project/learnings/workflow-issues/2026-12-17-a-ratchet-lane-member-bounded-below-its-measured-runtime-is-never-measured.md` exists with the proposal's frontmatter keys (`title`, `module`, `date`, `problem_type`, `component`, `root_cause`, `resolution_type`).
+- [x] `knowledge-base/project/learnings/workflow-issues/2026-12-17-a-ratchet-lane-member-bounded-below-its-measured-runtime-is-never-measured.md` exists with the proposal's frontmatter keys (`title`, `module`, `date`, `problem_type`, `component`, `root_cause`, `resolution_type`).
 
 **Measurement**
 
-- [ ] The PR body carries the before-decomposition rows for the three contexts, the two baseline pairs, and the probe result.
-- [ ] The binding probe (CTO T13) passes: run A, cancelled by `gh run cancel` while `detect` was queued or in progress, shows `detect` concluded `cancelled` and `quality-advisory` cancelled, skipped or absent with 0 steps. The PR body records B's lag with its 10-min-window note.
-- [ ] The PR body says `Closes #14319` and `Ref #11556`.
+- [x] The PR body carries the before-decomposition rows for the three contexts, the two baseline pairs, and the probe result.
+- [x] The binding probe (CTO T13) passes: run A, cancelled by `gh run cancel` while `detect` was queued or in progress, shows `detect` concluded `cancelled` and `quality-advisory` cancelled, skipped or absent with 0 steps. The PR body records B's lag with its 10-min-window note.
+- [x] The PR body says `Closes #14319` and `Ref #11556`.
 
 **Ship-time procedure for this PR (not acceptance criteria)**
 

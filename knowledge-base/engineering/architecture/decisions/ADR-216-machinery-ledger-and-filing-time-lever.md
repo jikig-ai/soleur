@@ -556,4 +556,4 @@ its guarded steps anyway.
 - **Shared splitter.** The census and `scripts/probe-merge-group-coverage.sh` parse `if:` expressions through one
   module, `scripts/lib/gha_if_split.py`.
 
-Rulings: `knowledge-base/project/specs/feat-one-shot-14319-cancelled-run-concurrency-locks/decision-challenges.md`.
+Rulings: `knowledge-base/project/specs/archive/20261218-035029-feat-one-shot-14319-cancelled-run-concurrency-locks/decision-challenges.md`.
