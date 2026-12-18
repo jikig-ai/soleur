@@ -403,6 +403,14 @@ web→web:9000 firewall source-restricts to peer hosts (already proven live by t
 architecture. No C4 impact (the `deploy-webhook → ci-deploy → inngest-server` control edge already
 exists; `quiesce`/`enable` are additional verbs on the SAME edge, not a new relationship).
 
+> **Superseded 2026-12-18 (#14081 PR 2a):** the peer fan-out transport above is no longer
+> `http://<ip>:9000/hooks/deploy-peer`. `fan_out_to_peers` (`ci-deploy.sh`), which carries
+> `quiesce`/`enable` too, now POSTs to `https://<ip>:9443/hooks/deploy-peer` over TLS 1.3 to each
+> peer's stunnel terminator, verifying against the pinned CA file `/etc/soleur/webhook-tls-ca.pem`,
+> with the same HMAC. See ADR-346 §Peer Fan-out Client Cutover. So `quiesce`/`enable` now also depend
+> on each peer's terminator and on web-1's CA file. `webhook.service` stays bound to `0.0.0.0:9000`
+> until #14081 PR 2b narrows it to `127.0.0.1`.
+
 ### Amendment (2026-07-12, Ref #6369) — Decision 6b: no-SSH `op=arm` arm-flip + reverse write
 
 The Phase-2 cutover's **arm-flip** (the three writes to `soleur-inngest/prd`:

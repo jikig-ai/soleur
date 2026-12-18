@@ -51,23 +51,32 @@ Live standing alarms over this source:
   [`monitor-send-failed-alert.md`](./monitor-send-failed-alert.md). Readback (never
   `--grep PRIORITY=2`): the runbook's step-1 SQL with `JSONExtractString(raw,'PRIORITY') = '2'`.
 - **`logtail_exploration_alert.webhook_tls_probe_silent`** (#13782 / ADR-346 / ADR-218, evaluated every 300 s over a
-  900 s window) — `soleur-webhook-tls-probe-silent-prd`. **What it means:** `web-1` (`host_name=soleur-web-platform`)
+  900 s window) — `soleur-webhook-tls-probe-silent-prd`. **What it means:** one or more web hosts in `var.web_hosts`
   shipped no `SOLEUR_WEBHOOK_TLS_HEALTH` row in 15 minutes. The value is ADR-218's inverted missing-host scalar over a
-  roster of one (`0` healthy, `1` silent), so a fully dark window still reads `1`. While it fires, the `deploy.` TLS
-  terminator (`stunnel4` `<web-1 private_ip>:9443`) is unobserved, and `monitor_send_failed` cannot page its refusals
-  either. The alert does not say `deploy.` is down. **First read:** the latest health row, with the pinned raw SQL in
-  §"Querying `SOLEUR_WEBHOOK_TLS_HEALTH`" (never a bare `--grep`). To split by host, run the same query with only the
-  `host_name` condition dropped, keeping the `SYSLOG_IDENTIFIER` and `startsWith` conditions, and add `host_name` to the
-  selected columns. Rows from `web-1` in
-  the window mean the evaluator is wrong, not the host. No rows from any host mean Vector or the source is wrong. Rows
-  only from another host mean `web-1`'s timer or journal is wrong. Then read the newest `SOLEUR_WEBHOOK_TLS_REFUSED` row
-  and a `deploy-status` 200 through `deploy.`. **Remediation, no SSH:** bump `reinstall_generation` on
-  `terraform_data.webhook_tls_install` (`server.tf`) in a PR. Its Leg 2 apply reinstalls the terminator and the
-  health timer from the repo. The bump restarts `stunnel4` and its merge starts a release, so follow §"No-SSH reinstall" (its post-cutover procedure). If `web-1` itself
+  roster of `length(var.web_hosts)` (the same distinct-count residual as `egress_gw_probe_silent`): `0` healthy, `1` one
+  host silent, `length(var.web_hosts)` all silent, so a fully dark window still reads the roster size. The alert has no
+  `host_name` pin. While it fires, the silent host's `:9443` terminator is unobserved, and `monitor_send_failed` cannot
+  page its refusals either. On `web-1` that is the `deploy.` terminator (`stunnel4` `<web-1 private_ip>:9443`); on any
+  other web host it is the peer fan-out terminator that `fan_out_to_peers` dials. The alert does not say a terminator is
+  down. **First read:** the pinned raw SQL in §"Querying `SOLEUR_WEBHOOK_TLS_HEALTH`" (never a bare `--grep`) with its
+  `host_name` condition dropped and `host_name` added to the selected columns, keeping the `SYSLOG_IDENTIFIER` and
+  `startsWith` conditions. The alert no longer filters on `host_name`, so this read names the silent host directly: the
+  roster host with no rows in the window is the silent one. Rows from every roster host in the window mean the evaluator
+  is wrong, not a host. No rows from any host mean Vector or the source is wrong. Then read the newest
+  `SOLEUR_WEBHOOK_TLS_REFUSED` row and, for a silent `web-1`, a `deploy-status` 200 through `deploy.`. **Remediation, no
+  SSH:** for a silent `web-1`, bump `reinstall_generation` on `terraform_data.webhook_tls_install` (`server.tf`) in a PR.
+  Its Leg 2 apply reinstalls the terminator and the health timer from the repo. The bump restarts `stunnel4` and its merge
+  starts a release, so follow §"No-SSH reinstall" (its post-cutover procedure). A silent `web-2` has its own lever: bump
+  `reinstall_generation` on `terraform_data.webhook_tls_install_web2` (`server.tf`) in a PR; its Leg 2 apply reinstalls
+  web-2's terminator and health timer. If `web-1` itself
   is unhealthy, the web-host replace path does not help: it refuses web-1 (#6964). Recovering web-1 is outside this
   runbook (its tracker is #6964), and the partial revert does not restore `deploy.` either: it routes to `web-1:9000`
   on the same host. A silent emitter does not justify reverting the #13782 cutover; only a
-  missing connector IP in `peer_sessions` does (ADR-346 "PR 2 Cutover"). The `:9000` peer fan-out residual is #14081.
+  missing connector IP in `peer_sessions` does (ADR-346 "PR 2 Cutover"). Peer fan-out uses `:9443` since #14081 PR 2a,
+  once that merge's post-merge applies (`apply-deploy-pipeline-fix.yml`, `terraform_data.deploy_pipeline_fix_web2`) are
+  green with script parity; until then the installed pre-merge `ci-deploy.sh` still dials `http://<peer>:9000`, and an
+  accepted `FANOUT:` line ending `via=https:9443` proves the switch. The `0.0.0.0:9000` listener residual closes in PR 2b. Adding a web host to `var.web_hosts` first needs the ADR-346
+  "Trust-anchor rotation" (a new IP SAN), and the plan-time cert SAN guard refuses the plan otherwise.
 - **`logtail_exploration_alert.webhook_tls_peer_absent`** (#13782 / ADR-346, evaluated every 300 s over a 900 s window,
   1800 s confirmation) — `soleur-webhook-tls-peer-absent-prd`. **What it means:** no watched connector holder (the holders
   in `var.tunnel_connector_holders`, the terminator host excluded) had a `peer_sessions` token with n>=1 in `web-1`'s
@@ -2316,3 +2325,34 @@ Since `#14081` PR 1 (`ADR-346` "Peer Fan-out Staging"), `web-2` also runs `soleu
 
   Require at least 2 consecutive healthy rows from `soleur-web-2` (`tls13_ok=1`, `tls12_refused=1`, `fetch_rc=0`, `self_sessions>=1`) alongside healthy `soleur-web-platform` rows before cutting over `ci-deploy.sh` / `cat-deploy-state.sh` in PR 2a.
 - **No-SSH reinstall on `web-2`:** Increment `reinstall_generation` (`"1"` -> `"2"`) on `terraform_data.webhook_tls_install_web2` in `apps/web-platform/infra/server.tf` (same zero-in-flight constraint as above once PR 2a moves peer fan-out onto `:9443`). Confirm both `WEBHOOK_TLS_INSTALL_WEB2_OK` and `WEBHOOK_TLS_WEB1_VERIFY_WEB2_OK` (and zero `WEBHOOK_TLS_INSTALL_WEB2_NOT_READY`) with the marker grep above.
+
+### Peer fan-out lines (`FANOUT: peer ...`, `#14081` PR 2a)
+
+`fan_out_to_peers` in `ci-deploy.sh` runs on the dialing host (web-1) and logs under `SYSLOG_IDENTIFIER=ci-deploy`, shipped through Vector to this source. These lines are **not** in the GitHub run log: a release annotation that says "see FANOUT: lines" means this source. One line per peer per fan-out (a deploy, `quiesce` / `enable`, or `restart vector`):
+
+```text
+FANOUT: peer <ip> accepted deploy (HTTP 202) via=https:9443
+FANOUT: peer <ip> NOT accepted (HTTP <code> curl_rc=<rc> class=<class>) — deploy-status will surface per-host state
+```
+
+These two shapes hold once the #14081 PR 2a merge's post-merge applies are green with script parity. Until then the installed pre-merge `ci-deploy.sh` dials `http://<peer>:9000` and logs `FANOUT: peer <ip> accepted deploy (HTTP <code>)` or `FANOUT: peer <ip> NOT accepted (HTTP <code>) — deploy-status will surface per-host state`, with no `via=`, `curl_rc=` or `class=`.
+
+`<code>` is the 3-digit status, or `000` when no status line arrived. `<rc>` is curl's exit code. A `202` is accepted even when curl then failed. `<class>` is one of:
+
+- `http`: the peer answered with a status other than 202. `HTTP 403` means the peer's `hooks.json` refused the HMAC signature (adnanh webhook's trigger-rule mismatch code): the shared `webhook_deploy_secret` has drifted between web-1 and the peer.
+- `tls_error`: no status line and curl rc in `35 51 58 59 60 66 77 83 90 91` (the TLS handshake or certificate verification failed). Either the peer's terminator or certificate is wrong, or web-1's CA file `/etc/soleur/webhook-tls-ca.pem` is stale; read both hosts' `SOLEUR_WEBHOOK_TLS_HEALTH` rows above.
+- `unreachable`: no status line and any other curl rc (rc 7 connection refused, rc 28 timeout). rc 7 most often means the peer's stunnel is not listening: its health row reads `listener=0`.
+
+Three early-return arms write no `FANOUT: peer` line and no `class=`, and dial no peer: `FANOUT: webhook TLS CA unavailable (<path>) — cannot forward to peers` (web-1's CA file is missing, unreadable or a symlink; the deploy-status slot reads `ca_missing`), `FANOUT: webhook secret unavailable (<hooks file>) — cannot forward to peers`, and `FANOUT: could not compute the request signature ...`.
+
+```bash
+doppler run -p soleur -c prd_terraform -- scripts/betterstack-query.sh \
+  "SELECT dt, JSONExtractString(raw,'host_name') AS host_name, JSONExtractString(raw,'message') AS message
+   FROM (SELECT dt, raw FROM remote(\$BS_TABLE)
+         UNION ALL SELECT dt, raw FROM s3Cluster(primary, \$BS_TABLE_S3) WHERE _row_type = 1)
+   WHERE dt > now() - INTERVAL 2 HOUR
+     AND JSONExtractString(raw,'SYSLOG_IDENTIFIER') = 'ci-deploy'
+     AND startsWith(JSONExtractString(raw,'message'), 'FANOUT: ')
+   ORDER BY dt DESC LIMIT 50
+   FORMAT JSONEachRow"
+```

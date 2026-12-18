@@ -372,6 +372,17 @@ eq "census C7: one committed SSH host-key pin per var.web_hosts key ($N_KEYS key
 # safe only because the two never run at once). ──
 SRV_WEB="$(block "$SRV" 'resource "hcloud_server" "web" {')"
 NAME_EXPR="$(grep -E '^  name[[:space:]]+= ' <<<"$SRV_WEB" | head -1 | sed -E 's/^  name[[:space:]]+= //')"
+# #14081 PR 2a (CTO D5): the name may read local.web_host_name, the one map the probe_silent roster also reads.
+# Follow that indirection to the local's ternary (exactly one definition) and judge it in each.key form.
+if [[ "$NAME_EXPR" == 'local.web_host_name[each.key]' ]]; then
+  _c8_loc="$(grep -E '^  web_host_name[[:space:]]+= \{ for ([a-z]+), _ in var\.web_hosts : \1 => ' "$SRV")"
+  if [[ "$(grep -c . <<<"$_c8_loc")" == 1 && "$_c8_loc" =~ ^\ \ web_host_name[[:space:]]+=\ \{\ for\ ([a-z]+),\ _\ in\ var\.web_hosts\ :\ ([a-z]+)\ =\>\ (.*)\ \}$ && "${BASH_REMATCH[1]}" == "${BASH_REMATCH[2]}" ]]; then
+    _c8_v="${BASH_REMATCH[1]}"; NAME_EXPR="${BASH_REMATCH[3]}"
+    NAME_EXPR="${NAME_EXPR//"$_c8_v == "/each.key == }"; NAME_EXPR="${NAME_EXPR//"\${$_c8_v}"/\${each.key\}}"
+  else
+    NAME_EXPR="unresolved local.web_host_name"
+  fi
+fi
 NAME_RE='^each\.key == "([a-z0-9-]+)" \? "([a-z0-9-]+)" : "([a-z0-9-]*)\$\{each\.key\}([a-z0-9-]*)"$'
 C8_SPECIAL="" C8_SPECIAL_NAME="" C8_PRE="" C8_SUF=""
 if [[ "$NAME_EXPR" =~ $NAME_RE ]]; then

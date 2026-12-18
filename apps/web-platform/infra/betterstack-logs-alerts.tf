@@ -154,7 +154,7 @@ resource "logtail_exploration_alert" "monitor_send_failed" {
   # a repo path is not actionable for a non-technical reader. A count alert's email carries no
   # row text; the runbook's step 1 is the readback SQL that names the marker. Host-neutral on purpose
   # (#10136): since the Inngest host's TLS check opted in, a page can come from that host and not web-1.
-  incident_cause = "SOLEUR_*_SEND_FAILED / _REFUSED row from a host monitor unit — either a web-1 monitor's own Resend/Sentry send failed, the Inngest host's TLS check logged SOLEUR_INNGEST_TLS_REFUSED, or web-1's deploy webhook TLS check logged SOLEUR_WEBHOOK_TLS_REFUSED (listener down, TLS 1.3 fail, TLS 1.2 accepted, cert mismatch, or certificate near expiry). The runbook's readback names the marker and the host. Runbook: ${local.monitor_send_failed_runbook_url}"
+  incident_cause = "SOLEUR_*_SEND_FAILED / _REFUSED row from a host monitor unit — either a web-1 monitor's own Resend/Sentry send failed, the Inngest host's TLS check logged SOLEUR_INNGEST_TLS_REFUSED, or a web host's deploy webhook TLS check (any roster host, web-2 included, since peer deploys dial every host's :9443; read host_name) logged SOLEUR_WEBHOOK_TLS_REFUSED (listener down, TLS 1.3 fail, TLS 1.2 accepted, cert mismatch, or certificate near expiry). The runbook's readback names the marker and the host. Runbook: ${local.monitor_send_failed_runbook_url}"
   metadata = {
     runbook = local.monitor_send_failed_runbook_url
   }
@@ -1453,7 +1453,9 @@ locals {
   # `host_name` is Vector's injected per-host field (`soleur-web-platform` /
   # `soleur-web-2`). Accepted residual: this compares a distinct-host COUNT to
   # the roster size, not set identity, so an extra or renamed emitter could mask
-  # a dead host.
+  # a dead host. webhook_tls_probe_silent_sql closes the same gap with a
+  # host_name IN (values(local.web_host_name)) conjunct (#14081 PR 2a, CTO D5);
+  # this query has the gap still, tracked separately (#14366).
   egress_gw_probe_silent_sql = <<-SQL
     SELECT toDateTime({{end_time}}) AS time, greatest(toInt64(${length(var.web_hosts)}) - toInt64(count(DISTINCT JSONExtractString(raw, 'host_name'))), 0) AS value
     FROM {{source}}
@@ -1615,26 +1617,37 @@ resource "logtail_exploration_alert" "egress_gw_probe_silent" {
   }
 }
 
-# (#13782 PR 2, D5) web-1's webhook TLS terminator health emitter gone silent. ADR-218's inverted missing-host scalar
-# (egress_gw_probe_silent's shape) over a roster of ONE: web-1, the only host serving deploy. through stunnel4 :9443.
-# Value = 1 - distinct hosts emitting an anchored SOLEUR_WEBHOOK_TLS_HEALTH row in the window: 0 healthy, 1 silent.
-# An aggregate without GROUP BY always returns one row, so a dark window yields 1, not "no data". The filters:
-# the SYSLOG_IDENTIFIER predicate selects rows tagged as the timer's, so a doppler line quoting the marker does not
-# count. The tag is caller-set: ANY local user on web-1 (not only code running as deploy) can forge a
-# SOLEUR_WEBHOOK_TLS_HEALTH row with logger, and any holder of the shared Better Stack ingest token can post one
-# directly with any host_name and SYSLOG_IDENTIFIER; a forged row keeps this alert and webhook_tls_peer_absent quiet.
-# Accepted, and recorded in the deploy.soleur.ai ledger row's does_not_defend. On Vector-shipped rows host_name is
-# Vector's injected per-host field, read live 2026-12-13 as 'soleur-web-platform' for web-1 (Phase 0.2 readback);
-# startsWith anchors the 5-minute health row, so SOLEUR_WEBHOOK_TLS_REFUSED rows (monitor_send_failed's) never
-# satisfy it. toInt64 on both operands and greatest(..., 0) for the same unsigned-wrap reason as egress_gw.
+# (#13782 PR 2, D5; N-host since #14081 PR 2a, CTO R5) a web host's webhook TLS terminator health emitter gone
+# silent. ADR-218's inverted missing-host scalar (egress_gw_probe_silent's shape) over a roster of
+# length(var.web_hosts): every web host runs the :9443 terminator and its health timer, and since #14081 PR 2a peer
+# deploys dial every peer's :9443, so a silent host is no longer only web-1.
+# Value = length(var.web_hosts) - distinct hosts emitting an anchored SOLEUR_WEBHOOK_TLS_HEALTH row in the window:
+# 0 healthy, 1 one silent host, length(var.web_hosts) all silent. An aggregate without GROUP BY always returns one row,
+# so a fully dark window yields the roster size, not "no data". No host_name EQUALITY conjunct: every roster host counts.
+# (#14081 PR 2a, CTO D5) The host_name IN (...) conjunct restricts the distinct-host count to the roster names, built
+# from values(local.web_host_name) in server.tf (the same map that names each hcloud_server.web), so a row from an
+# extra, renamed or empty host_name can no longer count as a host and mask a dead one.
+# The filters: the SYSLOG_IDENTIFIER predicate selects rows tagged as the timer's, so a doppler line quoting the
+# marker does not count. The tag is caller-set: ANY local user on a web host (not only code running as deploy) can
+# forge a SOLEUR_WEBHOOK_TLS_HEALTH row with logger, and any holder of the shared Better Stack ingest token can post
+# one directly with any host_name and SYSLOG_IDENTIFIER; a forged row keeps this alert and webhook_tls_peer_absent
+# quiet. Accepted, and recorded in the deploy.soleur.ai ledger row's does_not_defend. On Vector-shipped rows host_name
+# is Vector's injected per-host field ('soleur-web-platform' for web-1, read live 2026-12-13, Phase 0.2 readback;
+# 'soleur-web-2' for web-2). startsWith anchors the 5-minute health row, so SOLEUR_WEBHOOK_TLS_REFUSED rows
+# (monitor_send_failed's) never satisfy it. toInt64 on both operands and greatest(..., 0) for the same unsigned-wrap
+# reason as egress_gw. egress_gw_probe_silent_sql still compares an unrestricted distinct-host count to the roster
+# size and so keeps that gap; it is tracked separately (#14366).
+# The quoted IN list is its own local: the HCL lexer subset the alert drift guards parse (#12917) has no ${ } depth
+# tracking, so an interpolation inside the heredoc must not carry quotes or braces in its body.
 locals {
+  webhook_tls_roster_in        = join(", ", [for n in values(local.web_host_name) : "'${n}'"])
   webhook_tls_probe_silent_sql = <<-SQL
-    SELECT toDateTime({{end_time}}) AS time, greatest(toInt64(1) - toInt64(count(DISTINCT JSONExtractString(raw, 'host_name'))), 0) AS value
+    SELECT toDateTime({{end_time}}) AS time, greatest(toInt64(${length(var.web_hosts)}) - toInt64(count(DISTINCT JSONExtractString(raw, 'host_name'))), 0) AS value
     FROM {{source}}
     WHERE dt BETWEEN {{start_time}} AND {{end_time}}
       AND JSONExtractString(raw, 'SYSLOG_IDENTIFIER') = 'webhook-tls-health'
-      AND JSONExtractString(raw, 'host_name') = 'soleur-web-platform'
       AND startsWith(JSONExtractString(raw, 'message'), 'SOLEUR_WEBHOOK_TLS_HEALTH ')
+      AND JSONExtractString(raw, 'host_name') IN (${local.webhook_tls_roster_in})
   SQL
 
   webhook_tls_runbook_url = "https://github.com/jikig-ai/soleur/blob/main/knowledge-base/engineering/operations/runbooks/betterstack-log-query.md#standing-alarms-over-this-source-log-content-recurrence-alarms"
@@ -1665,10 +1678,13 @@ resource "logtail_exploration_alert" "webhook_tls_probe_silent" {
   exploration_id = logtail_exploration.webhook_tls_probe_silent.id
   name           = "soleur-webhook-tls-probe-silent-prd"
 
-  # web-1 shipped no SOLEUR_WEBHOOK_TLS_HEALTH row in 15 min (the timer emits every 5 min, so three are expected).
+  # At least one roster web host shipped no SOLEUR_WEBHOOK_TLS_HEALTH row in 15 min (each host's timer emits every
+  # 5 min, so three per host are expected).
   # higher_than 0 on the missing-host value, never lower_than on an emitting count: the inverted shape is what
   # egress_gw_probe_silent learned (#12180). Residual, as there: an evaluator error or timeout reads 0 under
-  # treat_as_zero and is quiet; a fully dark window still reads 1 because the aggregate returns one row.
+  # treat_as_zero and is quiet; a fully dark window still reads the roster size because the aggregate returns one row.
+  # (#14081 PR 2a, CTO D5) The distinct-count residual egress_gw keeps (an extra or renamed emitter could mask a dead
+  # host) is closed here by the host_name IN (roster names) conjunct; egress_gw's copy is a follow-up issue.
   alert_type          = "threshold"
   operator            = "higher_than"
   value               = 0
@@ -1686,7 +1702,7 @@ resource "logtail_exploration_alert" "webhook_tls_probe_silent" {
   sms            = false
   critical_alert = false
 
-  incident_cause = "Value 1 = web-1 (soleur-web-platform) shipped no SOLEUR_WEBHOOK_TLS_HEALTH row in 15+ min. The deploy. TLS terminator's health is unobserved: refusal pages (monitor_send_failed) cannot fire either. Cause: soleur-webhook-tls-health.timer, Vector Source 4, or the host journal. First read: the latest SOLEUR_WEBHOOK_TLS_HEALTH row. Runbook: ${local.webhook_tls_runbook_url}"
+  incident_cause = "Value = roster web hosts that shipped no SOLEUR_WEBHOOK_TLS_HEALTH row in 15+ min (1 = one silent, ${length(var.web_hosts)} = all silent). The silent host's :9443 TLS terminator health is unobserved: its refusal pages (monitor_send_failed) cannot fire either. Cause: soleur-webhook-tls-health.timer, Vector Source 4, or the host journal on the silent host(s). First read: the latest SOLEUR_WEBHOOK_TLS_HEALTH row per host_name. Runbook: ${local.webhook_tls_runbook_url}"
   metadata = {
     runbook = local.webhook_tls_runbook_url
   }
@@ -1700,7 +1716,7 @@ resource "logtail_exploration_alert" "webhook_tls_probe_silent" {
 # (#13782 review round Q1, CTO ruling R3) The standing check that the deploy. TLS path is live, beyond the one
 # post-merge peer_sessions readback (AC10): it pages when no process on any watched holder's IP completed a TLS
 # session with data to web-1:9443 (normally that holder's connector). Same rows as webhook_tls_probe_silent (same
-# source, SYSLOG_IDENTIFIER, host_name and startsWith anchor).
+# source, SYSLOG_IDENTIFIER and startsWith anchor); peer_absent alone pins web-1's host_name (#14081 PR 2a).
 # Per holder IP, a term reads 1 when NO health row in the window carries an exact <ip>:<n> token (n >= 1) in
 # peer_sessions (soleur-webhook-tls.sh logs peer_sessions=<ip>:<n>[,<ip>:<n>...]|none|err, sorted, comma-joined). The
 # token must follow "peer_sessions=" or a comma and end at a comma, a space or the end of the line, with every dot
@@ -1724,7 +1740,7 @@ resource "logtail_exploration_alert" "webhook_tls_probe_silent" {
 # its own connector (if it ever held one) would dial from that private IP, the same source as the health timer's
 # self-probe, and the timer counts that address as self_sessions, never as a peer, so the two cannot be told apart.
 # An aggregate without GROUP BY always returns one row, so a dark window reads every holder absent and the value 1
-# (webhook_tls_probe_silent fires alongside it then).
+# (webhook_tls_probe_silent fires alongside it then, with web-1 (soleur-web-platform) among the silent hosts).
 # A session only exists when deploy. carries a request. The routine source is the in-app watchdog dispatch clock
 # (apps/web-platform/server/watchdog-dispatch-clock.ts), which dispatches scheduled-inngest-health.yml every 15-min
 # slot from both web hosts; GitHub's own schedule: cron is only a fallback, delivered every 2-7 h (that workflow's
@@ -1808,7 +1824,7 @@ resource "logtail_exploration_alert" "webhook_tls_peer_absent" {
   sms            = false
   critical_alert = false
 
-  incident_cause = "Value 1 = NONE of the watched tunnel connector holders (the terminator host excluded) has an <ip>:<n> token in web-1's SOLEUR_WEBHOOK_TLS_HEALTH peer_sessions for 15+ min: no process on any watched holder's IP completed a TLS session with data to web-1:9443 (normally its connector). First check that scheduled-inngest-health ran in the last hour AND its log shows a request reached a connector: its watchdog dispatch clock is the routine deploy. traffic, and with no traffic every holder reads absent. peer_sessions=err also reads as every holder absent: re-read later, never revert on err. A holder swap can page until the new holder's connector serves (the alert follows var.tunnel_connector_holders at merge, a connector moves only when its host is reborn): finish the replace, never revert. Then the causes: a connector that rejected the config push (it keeps the old :9000 rule; a missing trust anchor is this case), or a holder whose trust anchor does not verify web-1's certificate (wrong or stale CA). With two holders this pages only when every holder is absent: per-holder proof stays with the AC10 readback, a per-holder page needs per-holder test traffic or a new ruling, and one connector still serving :9000 does not page. Pages about 55-70 min after the last session (56-66 min derived, plus ingest lag; about 26-36 min if Better Stack does not honour confirmation_period). If webhook_tls_probe_silent fires too, the health rows are missing, not the peers. First read: peer_sessions in the latest health rows. Runbook: ${local.webhook_tls_peer_runbook_url}"
+  incident_cause = "Value 1 = NONE of the watched tunnel connector holders (the terminator host excluded) has an <ip>:<n> token in web-1's SOLEUR_WEBHOOK_TLS_HEALTH peer_sessions for 15+ min: no process on any watched holder's IP completed a TLS session with data to web-1:9443 (normally its connector). First check that scheduled-inngest-health ran in the last hour AND its log shows a request reached a connector: its watchdog dispatch clock is the routine deploy. traffic, and with no traffic every holder reads absent. peer_sessions=err also reads as every holder absent: re-read later, never revert on err. A holder swap can page until the new holder's connector serves (the alert follows var.tunnel_connector_holders at merge, a connector moves only when its host is reborn): finish the replace, never revert. Then the causes: a connector that rejected the config push (it keeps the old :9000 rule; a missing trust anchor is this case), or a holder whose trust anchor does not verify web-1's certificate (wrong or stale CA). With two holders this pages only when every holder is absent: per-holder proof stays with the AC10 readback, a per-holder page needs per-holder test traffic or a new ruling, and one connector still serving :9000 does not page. Pages about 55-70 min after the last session (56-66 min derived, plus ingest lag; about 26-36 min if Better Stack does not honour confirmation_period). If webhook_tls_probe_silent fires too and web-1 (soleur-web-platform) is among the silent hosts, web-1's health rows are missing, not the peers. First read: peer_sessions in the latest health rows. Runbook: ${local.webhook_tls_peer_runbook_url}"
   metadata = {
     runbook = local.webhook_tls_peer_runbook_url
   }
