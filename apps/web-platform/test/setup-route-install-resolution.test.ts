@@ -1,4 +1,10 @@
-import { describe, test, expect, vi, beforeEach } from "vitest";
+import { describe, test, expect, vi, beforeEach, afterEach } from "vitest";
+
+// POST /api/repo/setup — which installation a repository is bound with, and
+// who may bind it (authorization hardening on the repo-setup path). The
+// binding authority (resolveOwningInstallationForRepoDetailed) and the login
+// read (resolveGithubLoginForUser) are mocked here; their own suites cover
+// their logic. This suite pins the route's mapping of every outcome.
 
 // ---------------------------------------------------------------------------
 // Mocks (declared before the route import)
@@ -6,13 +12,14 @@ import { describe, test, expect, vi, beforeEach } from "vitest";
 const mockGetUser = vi.fn();
 const mockRpc = vi.fn();
 const mockServiceFrom = vi.fn();
-const mockAdminGetUserById = vi.fn();
 const mockValidateOrigin = vi.fn();
 const mockProvisionWorkspaceWithRepo = vi.fn();
 const mockWriteRepoColsToWorkspace = vi.fn();
-const mockResolveReachable = vi.fn();
-const mockResolveOwning = vi.fn();
+const mockResolveReachableDetailed = vi.fn();
+const mockResolveOwningDetailed = vi.fn();
+const mockResolveGithubLoginForUser = vi.fn();
 const mockResolveActiveWorkspace = vi.fn();
+const { mockLoggerWarn } = vi.hoisted(() => ({ mockLoggerWarn: vi.fn() }));
 
 vi.mock("@/lib/supabase/server", () => ({
   // ADR-044 owner-gate: default to owner (solo users always own
@@ -21,10 +28,7 @@ vi.mock("@/lib/supabase/server", () => ({
     auth: { getUser: mockGetUser },
     rpc: mockRpc,
   }),
-  createServiceClient: () => ({
-    from: mockServiceFrom,
-    auth: { admin: { getUserById: mockAdminGetUserById } },
-  }),
+  createServiceClient: () => ({ from: mockServiceFrom }),
 }));
 
 vi.mock("@/lib/auth/validate-origin", () => ({
@@ -65,8 +69,7 @@ vi.mock("@/server/workspace-repo-mirror", async (importOriginal) => ({
 
 // ADR-044 PR-2: the active workspace id is resolved server-side via the
 // membership-verified resolver. Default to SOLO (== user.id) in beforeEach; the
-// team / db-error tests override. `resolveCurrentWorkspaceId` is re-exported so
-// any sibling import resolves under the mock too.
+// team / db-error tests override.
 vi.mock("@/server/workspace-resolver", () => ({
   resolveActiveWorkspace: (...a: unknown[]) => mockResolveActiveWorkspace(...a),
   resolveCurrentWorkspaceId: vi.fn(async (userId: string) => userId),
@@ -78,7 +81,7 @@ vi.mock("@/server/git-auth", () => ({
 }));
 
 vi.mock("@/server/logger", () => ({
-  default: { warn: vi.fn(), error: vi.fn(), info: vi.fn() },
+  default: { warn: mockLoggerWarn, error: vi.fn(), info: vi.fn(), debug: vi.fn() },
 }));
 
 vi.mock("@/server/observability", () => ({
@@ -87,7 +90,7 @@ vi.mock("@/server/observability", () => ({
 }));
 
 vi.mock("@/server/userid-pseudonymize", () => ({
-  hashUserIdValue: (id: string) => id,
+  hashUserIdValue: (id: string) => `hash:${id}`,
 }));
 
 vi.mock("@sentry/nextjs", () => ({
@@ -101,9 +104,15 @@ vi.mock("@/server/byok-resolver", () => ({
 }));
 
 vi.mock("@/server/reachable-installations", () => ({
-  resolveReachableInstallationIds: (...a: unknown[]) =>
-    mockResolveReachable(...a),
-  resolveOwningInstallationForRepo: (...a: unknown[]) => mockResolveOwning(...a),
+  resolveReachableInstallationIdsDetailed: (...a: unknown[]) =>
+    mockResolveReachableDetailed(...a),
+  resolveOwningInstallationForRepoDetailed: (...a: unknown[]) =>
+    mockResolveOwningDetailed(...a),
+}));
+
+vi.mock("@/server/github-login", () => ({
+  resolveGithubLoginForUser: (...a: unknown[]) =>
+    mockResolveGithubLoginForUser(...a),
 }));
 
 // The connect-time block guard is exercised by its own unit suite
@@ -116,47 +125,38 @@ vi.mock("@/server/repo-connect-guard", () => ({
 }));
 
 import { POST } from "../app/api/repo/setup/route";
+import { reportSilentFallback } from "@/server/observability";
 
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
-// Stored install id read from the active `workspaces` row in the degraded
-// fallback (ADR-044 PR-2 — it moved off `users.github_installation_id`).
+const CALLER_LOGIN = "synthetic-caller";
+const REPO_URL = "https://github.com/synthetic-org/synthetic-repo";
+
+// The installation id stored on the active workspace. The route must never
+// read it: the binding authority alone decides which id is written.
 let storedInstallationId: number | null = null;
-// Captures every `workspaces.update(patch)` patch + the id it was `.eq("id", ·)`
-// scoped to, so tests can assert the AUTHORITATIVE install write lands on the
-// workspaces row (was a users.update of github_installation_id pre-PR-2).
+let workspacesSelectCalled = false;
 let heldUpdateError: { message: string; code?: string } | null = null;
 let workspacesUpdateCalls: Array<{
   patch: Record<string, unknown>;
   id: string;
 }> = [];
-// Records whether the `users` table was ever `.update()`d (the install path must
-// never write the install id to users).
-let usersUpdateCalled = false;
 
 function setupServiceClient() {
   mockServiceFrom.mockImplementation((table: string) => {
     if (table === "users") {
-      // ADR-044 PR-2: the user read selects ONLY email + github_username (the
-      // install id no longer lives here). The solo readiness write
-      // (.update({workspace_status, health_snapshot}).eq("id", user.id)) still
-      // targets users — but NEVER github_installation_id.
       return {
         select: () => ({
           eq: () => ({
             single: async () => ({
-              data: {
-                email: "user@example.com",
-                github_username: "deruelle",
-              },
+              data: { email: "user@example.com" },
               error: null,
             }),
           }),
         }),
         update: (patch: Record<string, unknown>) => {
-          usersUpdateCalled = true;
-          // The route asserts: a users write must NEVER carry the install id.
+          // A users write must NEVER carry the installation id.
           expect(patch).not.toHaveProperty("github_installation_id");
           return { eq: async () => ({ error: null }) };
         },
@@ -164,18 +164,20 @@ function setupServiceClient() {
     }
     if (table === "workspaces") {
       return {
-        // Degraded install fallback: .select(github_installation_id).eq(id).maybeSingle()
-        select: () => ({
-          eq: () => ({
-            maybeSingle: async () => ({
-              data:
-                storedInstallationId == null
-                  ? null
-                  : { github_installation_id: storedInstallationId },
-              error: null,
+        select: () => {
+          workspacesSelectCalled = true;
+          return {
+            eq: () => ({
+              maybeSingle: async () => ({
+                data:
+                  storedInstallationId == null
+                    ? null
+                    : { github_installation_id: storedInstallationId },
+                error: null,
+              }),
             }),
-          }),
-        }),
+          };
+        },
         // Optimistic cloning-flip lock:
         // .update(patch).eq("id", activeId).neq("repo_status","cloning").select("id").maybeSingle()
         update: (patch: Record<string, unknown>) => {
@@ -208,13 +210,32 @@ function makeRequest(body: unknown) {
   });
 }
 
+function reachableSet(overrides: Partial<{
+  ids: number[];
+  membershipIds: number[];
+  membershipDegraded: boolean;
+  loginLookupDegraded: boolean;
+}> = {}) {
+  return {
+    ids: [42],
+    membershipIds: [],
+    membershipDegraded: false,
+    loginLookupDegraded: false,
+    ...overrides,
+  };
+}
+
+function cloningFlips() {
+  return workspacesUpdateCalls.filter((c) => c.patch.repo_status === "cloning");
+}
+
 describe("POST /api/repo/setup — install resolution", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     storedInstallationId = null;
+    workspacesSelectCalled = false;
     workspacesUpdateCalls = [];
     heldUpdateError = null;
-    usersUpdateCalled = false;
     mockValidateOrigin.mockReturnValue({
       valid: true,
       origin: "https://app.soleur.ai",
@@ -222,161 +243,324 @@ describe("POST /api/repo/setup — install resolution", () => {
     mockGetUser.mockResolvedValue({
       data: { user: { id: "user-1", email: "user@example.com" } },
     });
-    mockAdminGetUserById.mockResolvedValue({
-      data: { user: { identities: [] } },
-      error: null,
-    });
     mockProvisionWorkspaceWithRepo.mockResolvedValue("/workspaces/user-1");
     mockWriteRepoColsToWorkspace.mockResolvedValue(undefined);
-    // ADR-044 owner-gate: default owner; non-owner test overrides.
     mockRpc.mockResolvedValue({ data: true, error: null });
-    // ADR-044 PR-2: default the active-workspace resolver to SOLO (== user.id),
-    // so the team-provisioning / db-error branches are no-ops for the install
-    // tests below.
     mockResolveActiveWorkspace.mockResolvedValue({
       ok: true,
       workspaceId: "user-1",
     });
+    mockResolveGithubLoginForUser.mockResolvedValue({ ok: true, login: CALLER_LOGIN });
+    mockResolveReachableDetailed.mockResolvedValue(reachableSet());
+    mockResolveOwningDetailed.mockResolvedValue({ outcome: "owned", installId: 42 });
     mockEvaluateRepoConnect.mockResolvedValue({ outcome: "ok" });
     setupServiceClient();
   });
 
-  test("ADR-044 PR-2: TEAM workspace active + owner → PROVISIONS the team workspace (200, no 422)", async () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  test("team workspace active and caller is its owner: provisions the team workspace", async () => {
     const TEAM_WORKSPACE_ID = "11111111-2222-3333-4444-555555555555";
-    // PR-2 team write-cutover (#5462): an owner connecting a repo while a TEAM
-    // workspace is active now provisions THAT workspace on disk (was a PR-2a 422
-    // refusal). The owner-gate runs against the resolved team id and passes.
     mockResolveActiveWorkspace.mockResolvedValue({
       ok: true,
       workspaceId: TEAM_WORKSPACE_ID,
     });
-    mockResolveReachable.mockResolvedValue([122213433]);
-    mockResolveOwning.mockResolvedValue(122213433);
 
-    const res = await POST(
-      makeRequest({ repoUrl: "https://github.com/jikig-ai/soleur" }),
-    );
+    const res = await POST(makeRequest({ repoUrl: REPO_URL }));
     expect(res.status).toBe(200);
-    const body = await res.json();
-    expect(body.status).toBe("cloning");
-
-    // Owner-gate ran against the RESOLVED TEAM id (load-bearing for teams).
+    expect(await res.json()).toEqual({ status: "cloning" });
     expect(mockRpc).toHaveBeenCalledWith("is_workspace_owner", {
       p_workspace_id: TEAM_WORKSPACE_ID,
       p_user_id: "user-1",
     });
-    // Provisioning targets the RESOLVED TEAM id, not the caller's solo id.
-    expect(mockProvisionWorkspaceWithRepo.mock.calls[0][0]).toBe(
-      TEAM_WORKSPACE_ID,
-    );
+    expect(mockProvisionWorkspaceWithRepo.mock.calls[0][0]).toBe(TEAM_WORKSPACE_ID);
   });
 
-  test("ADR-044 PR-2: TEAM workspace active + NON-owner → 403, no clone", async () => {
+  test("team workspace active and caller is not its owner: 403, no clone", async () => {
     const TEAM_WORKSPACE_ID = "11111111-2222-3333-4444-555555555555";
     mockResolveActiveWorkspace.mockResolvedValue({
       ok: true,
       workspaceId: TEAM_WORKSPACE_ID,
     });
-    // is_workspace_owner returns false for a non-owner member.
     mockRpc.mockResolvedValueOnce({ data: false, error: null });
 
-    const res = await POST(
-      makeRequest({ repoUrl: "https://github.com/jikig-ai/soleur" }),
-    );
+    const res = await POST(makeRequest({ repoUrl: REPO_URL }));
     expect(res.status).toBe(403);
     expect(mockProvisionWorkspaceWithRepo).not.toHaveBeenCalled();
-    // The owner-gate ran against the RESOLVED TEAM id.
-    expect(mockRpc).toHaveBeenCalledWith("is_workspace_owner", {
-      p_workspace_id: TEAM_WORKSPACE_ID,
-      p_user_id: "user-1",
-    });
+    expect(mockResolveGithubLoginForUser).not.toHaveBeenCalled();
   });
 
-  test("ADR-044 PR-2: resolver db-error → 503 (fail-closed at the write boundary), no clone", async () => {
-    mockResolveActiveWorkspace.mockResolvedValue({
-      ok: false,
-      reason: "db-error",
-    });
+  test("active-workspace read fails: 503 before the owner gate, no clone", async () => {
+    mockResolveActiveWorkspace.mockResolvedValue({ ok: false, reason: "db-error" });
 
-    const res = await POST(
-      makeRequest({ repoUrl: "https://github.com/jikig-ai/soleur" }),
-    );
+    const res = await POST(makeRequest({ repoUrl: REPO_URL }));
     expect(res.status).toBe(503);
-    // Fail-closed BEFORE the owner-gate and the clone (never silently provision
-    // into the caller's solo workspace under a team claim).
     expect(mockRpc).not.toHaveBeenCalled();
     expect(mockProvisionWorkspaceWithRepo).not.toHaveBeenCalled();
   });
 
-  test("ADR-044 owner-gate: non-owner (solo) → 403, no clone", async () => {
-    mockRpc.mockResolvedValueOnce({ data: false, error: null });
+  test.each([
+    ["another host", "https://gitlab.com/synthetic-org/synthetic-repo"],
+    ["three path segments", "https://github.com/synthetic-org/synthetic-repo/extra"],
+    ["a dot-dot segment", "https://github.com/synthetic-org/.."],
+    ["a single-dot segment", "https://github.com/./synthetic-repo"],
+  ])("a repository URL with %s is refused with 400 before any identity or GitHub call", async (_label, url) => {
+    const res = await POST(makeRequest({ repoUrl: url }));
+    expect(res.status).toBe(400);
+    expect(await res.json()).toEqual({ error: "Invalid GitHub repository URL" });
+    expect(mockResolveGithubLoginForUser).not.toHaveBeenCalled();
+    expect(mockResolveReachableDetailed).not.toHaveBeenCalled();
+    expect(mockResolveOwningDetailed).not.toHaveBeenCalled();
+  });
 
-    const res = await POST(
-      makeRequest({ repoUrl: "https://github.com/jikig-ai/soleur" }),
+  test("the caller's login is read through the shared login resolver", async () => {
+    await POST(makeRequest({ repoUrl: REPO_URL }));
+    expect(mockResolveGithubLoginForUser).toHaveBeenCalledWith(
+      expect.anything(),
+      "user-1",
+      "repo-setup",
     );
-    expect(res.status).toBe(403);
+  });
+
+  test("a degraded identity read answers 500 and makes no GitHub call", async () => {
+    mockResolveGithubLoginForUser.mockResolvedValue({ ok: false });
+
+    const res = await POST(makeRequest({ repoUrl: REPO_URL }));
+    expect(res.status).toBe(500);
+    expect(await res.json()).toEqual({ error: "Failed to resolve GitHub identity" });
+    expect(mockResolveReachableDetailed).not.toHaveBeenCalled();
+    expect(mockResolveOwningDetailed).not.toHaveBeenCalled();
     expect(mockProvisionWorkspaceWithRepo).not.toHaveBeenCalled();
-    expect(mockRpc).toHaveBeenCalledWith("is_workspace_owner", {
-      p_workspace_id: "user-1",
-      p_user_id: "user-1",
+  });
+
+  test("a caller with no GitHub login gets 403 github_identity_required and no GitHub call", async () => {
+    mockResolveGithubLoginForUser.mockResolvedValue({ ok: true, login: null });
+
+    const res = await POST(makeRequest({ repoUrl: REPO_URL }));
+    expect(res.status).toBe(403);
+    expect(await res.json()).toEqual({
+      error: "Connect your GitHub account before connecting a repository.",
+      code: "github_identity_required",
+    });
+    expect(mockResolveReachableDetailed).not.toHaveBeenCalled();
+    expect(mockResolveOwningDetailed).not.toHaveBeenCalled();
+    expect(workspacesUpdateCalls).toEqual([]);
+  });
+
+  test("no reachable installation and nothing degraded keeps the 400 not-installed answer", async () => {
+    mockResolveReachableDetailed.mockResolvedValue(reachableSet({ ids: [] }));
+
+    const res = await POST(makeRequest({ repoUrl: REPO_URL }));
+    expect(res.status).toBe(400);
+    expect(await res.json()).toEqual({
+      error: "GitHub App not installed. Please install the app first.",
+    });
+    expect(mockResolveOwningDetailed).not.toHaveBeenCalled();
+    expect(mockProvisionWorkspaceWithRepo).not.toHaveBeenCalled();
+  });
+
+  test.each([
+    ["the membership read", { membershipDegraded: true }],
+    ["the login lookup", { loginLookupDegraded: true }],
+  ])("no reachable installation while %s is degraded answers 503 with Retry-After", async (_label, flags) => {
+    mockResolveReachableDetailed.mockResolvedValue(reachableSet({ ids: [], ...flags }));
+
+    const res = await POST(makeRequest({ repoUrl: REPO_URL }));
+    expect(res.status).toBe(503);
+    expect(res.headers.get("Retry-After")).toBe("30");
+    expect(mockProvisionWorkspaceWithRepo).not.toHaveBeenCalled();
+    expect(workspacesUpdateCalls).toEqual([]);
+  });
+
+  test("owned: the resolver receives the parsed repository and the caller's login, and the flip writes the owned id", async () => {
+    const res = await POST(makeRequest({ repoUrl: REPO_URL }));
+    expect(res.status).toBe(200);
+    expect(mockResolveOwningDetailed).toHaveBeenCalledTimes(1);
+    const args = mockResolveOwningDetailed.mock.calls[0][0];
+    expect(args).toMatchObject({
+      reachable: reachableSet(),
+      owner: "synthetic-org",
+      repo: "synthetic-repo",
+      callerLogin: CALLER_LOGIN,
+    });
+    expect(cloningFlips()).toHaveLength(1);
+    expect(cloningFlips()[0].patch).toMatchObject({
+      repo_url: REPO_URL,
+      github_installation_id: 42,
+    });
+    expect(mockProvisionWorkspaceWithRepo.mock.calls[0][2]).toBe(42);
+  });
+
+  test("no-write and not-visible answer byte-identical 403 repo_access_denied bodies", async () => {
+    mockResolveOwningDetailed.mockResolvedValueOnce({ outcome: "no-write" });
+    const a = await POST(makeRequest({ repoUrl: REPO_URL }));
+    mockResolveOwningDetailed.mockResolvedValueOnce({ outcome: "not-visible" });
+    const b = await POST(makeRequest({ repoUrl: REPO_URL }));
+
+    expect(a.status).toBe(403);
+    expect(b.status).toBe(403);
+    const textA = await a.text();
+    const textB = await b.text();
+    expect(textA).toBe(textB);
+    expect([...a.headers.entries()]).toEqual([...b.headers.entries()]);
+    expect(JSON.parse(textA)).toEqual({
+      error:
+        "Soleur can't connect this repository with your GitHub account. Check that the Soleur GitHub App has access to it and that your account has GitHub's Write role or higher on it. If both are already true, GitHub may have been briefly unavailable: try again in a moment.",
+      code: "repo_access_denied",
     });
   });
 
-  test("T9: org member, NULL stored id, owning install resolved → clones via membership install", async () => {
-    storedInstallationId = null;
-    mockResolveReachable.mockResolvedValue([122213433]);
-    mockResolveOwning.mockResolvedValue(122213433);
+  test("a covered repo whose probe faulted answers exactly like not-visible (status, body, headers)", async () => {
+    mockResolveOwningDetailed.mockResolvedValueOnce({ outcome: "indeterminate", stage: "covered-probe" });
+    const faulted = await POST(makeRequest({ repoUrl: REPO_URL }));
+    mockResolveOwningDetailed.mockResolvedValueOnce({ outcome: "not-visible" });
+    const uncovered = await POST(makeRequest({ repoUrl: REPO_URL }));
 
-    const res = await POST(
-      makeRequest({ repoUrl: "https://github.com/jikig-ai/soleur" }),
-    );
-    expect(res.status).toBe(200);
-    const body = await res.json();
-    expect(body.status).toBe("cloning");
-    expect(mockResolveOwning).toHaveBeenCalledWith(
-      [122213433],
-      "jikig-ai",
-      "soleur",
-    );
-    // provisionWorkspaceWithRepo(workspaceId, repoUrl, installationId, ...)
-    expect(mockProvisionWorkspaceWithRepo.mock.calls[0][2]).toBe(122213433);
+    expect(faulted.status).toBe(403);
+    expect(faulted.status).toBe(uncovered.status);
+    expect([...faulted.headers.entries()]).toEqual([...uncovered.headers.entries()]);
+    expect(await faulted.text()).toBe(await uncovered.text());
   });
 
-  test("T10: membership-fallback path writes the RESOLVED install to the WORKSPACES cloning-flip lock (never a users.update of github_installation_id)", async () => {
-    storedInstallationId = null;
-    mockResolveReachable.mockResolvedValue([122213433]);
-    mockResolveOwning.mockResolvedValue(122213433);
+  test("a covered-probe refusal is still reported to Sentry with its stage", async () => {
+    mockResolveOwningDetailed.mockResolvedValueOnce({ outcome: "indeterminate", stage: "covered-probe" });
+    await POST(makeRequest({ repoUrl: REPO_URL }));
+    const tagged = vi
+      .mocked(reportSilentFallback)
+      .mock.calls.filter((c) => (c[1] as { tags?: { stage?: string } })?.tags?.stage === "covered-probe");
+    expect(tagged).toHaveLength(1);
+    expect(tagged[0][1]).toMatchObject({ feature: "repo-setup", op: "caller-write-indeterminate" });
+  });
 
-    await POST(makeRequest({ repoUrl: "https://github.com/jikig-ai/soleur" }));
+  test("any other indeterminate stage still answers 503", async () => {
+    mockResolveOwningDetailed.mockResolvedValueOnce({ outcome: "indeterminate", stage: "lookup" });
+    const res = await POST(makeRequest({ repoUrl: REPO_URL }));
+    expect(res.status).toBe(503);
+  });
 
-    // ADR-044 PR-2: the install grant is persisted on the cloning-flip lock to
-    // WORKSPACES (service-role update), keyed on the resolved active id — NOT a
-    // `users.update` of github_installation_id. The patch carries the RESOLVED
-    // id, never any other value.
-    const installWrites = workspacesUpdateCalls.filter(
-      (c) => c.patch.github_installation_id != null,
+  test.each(["no-write", "not-visible"] as const)(
+    "a %s refusal writes nothing, provisions nothing and logs one warn line without login, URL or installation id",
+    async (outcome) => {
+      mockResolveOwningDetailed.mockResolvedValue({ outcome });
+
+      await POST(makeRequest({ repoUrl: REPO_URL }));
+      expect(workspacesUpdateCalls).toEqual([]);
+      expect(mockWriteRepoColsToWorkspace).not.toHaveBeenCalled();
+      expect(mockProvisionWorkspaceWithRepo).not.toHaveBeenCalled();
+      expect(mockEvaluateRepoConnect).not.toHaveBeenCalled();
+      expect(mockLoggerWarn).toHaveBeenCalledTimes(1);
+      const [fields] = mockLoggerWarn.mock.calls[0];
+      expect(fields).toMatchObject({ outcome, userIdHash: "hash:user-1" });
+      const serialized = JSON.stringify(mockLoggerWarn.mock.calls[0]);
+      expect(serialized).not.toContain(CALLER_LOGIN);
+      expect(serialized).not.toContain("synthetic-org");
+      expect(serialized).not.toContain("synthetic-repo");
+      expect(serialized).not.toContain("42");
+    },
+  );
+
+  test("an inconclusive answer is 503 with Retry-After 30 and one tagged message-path report", async () => {
+    mockResolveOwningDetailed.mockResolvedValue({ outcome: "indeterminate", stage: "write-check" });
+
+    const res = await POST(makeRequest({ repoUrl: REPO_URL }));
+    expect(res.status).toBe(503);
+    expect(res.headers.get("Retry-After")).toBe("30");
+    expect(await res.json()).toEqual({
+      error:
+        "We couldn't check your access to this repository with GitHub just now. Nothing was changed. Try again in a minute.",
+    });
+    const reports = vi.mocked(reportSilentFallback).mock.calls;
+    expect(reports).toHaveLength(1);
+    expect(reports[0][0]).toBeNull();
+    expect(reports[0][1]).toMatchObject({
+      feature: "repo-setup",
+      op: "caller-write-indeterminate",
+      tags: { stage: "write-check" },
+    });
+    expect(workspacesUpdateCalls).toEqual([]);
+    expect(mockProvisionWorkspaceWithRepo).not.toHaveBeenCalled();
+  });
+
+  test("the stored installation is never a fallback: stored 42, owned 77 writes 77", async () => {
+    storedInstallationId = 42;
+    mockResolveReachableDetailed.mockResolvedValue(reachableSet({ ids: [42, 77] }));
+    mockResolveOwningDetailed.mockResolvedValue({ outcome: "owned", installId: 77 });
+
+    const res = await POST(makeRequest({ repoUrl: REPO_URL }));
+    expect(res.status).toBe(200);
+    expect(cloningFlips()[0].patch.github_installation_id).toBe(77);
+    expect(mockProvisionWorkspaceWithRepo.mock.calls[0][2]).toBe(77);
+    expect(workspacesSelectCalled).toBe(false);
+  });
+
+  test("the stored installation is never a fallback: stored id and an inconclusive answer is 503 with no write", async () => {
+    storedInstallationId = 42;
+    mockResolveOwningDetailed.mockResolvedValue({ outcome: "indeterminate", stage: "lookup" });
+
+    const res = await POST(makeRequest({ repoUrl: REPO_URL }));
+    expect(res.status).toBe(503);
+    expect(workspacesUpdateCalls).toEqual([]);
+    expect(mockProvisionWorkspaceWithRepo).not.toHaveBeenCalled();
+  });
+
+  test("Owner/Repo and owner/repo produce identical resolver calls and outcomes", async () => {
+    const upper = await POST(makeRequest({ repoUrl: "https://github.com/Synthetic-Org/Synthetic-Repo" }));
+    const lower = await POST(makeRequest({ repoUrl: "https://github.com/synthetic-org/synthetic-repo" }));
+    expect(upper.status).toBe(lower.status);
+    expect(mockResolveOwningDetailed).toHaveBeenCalledTimes(2);
+    const [first, second] = mockResolveOwningDetailed.mock.calls.map((c) => {
+      const { signal: _signal, ...rest } = c[0] as Record<string, unknown>;
+      return rest;
+    });
+    expect(first).toEqual(second);
+  });
+
+  test("the reachable-set read and the resolver share one 20 s deadline signal", async () => {
+    const timeoutSpy = vi.spyOn(AbortSignal, "timeout");
+
+    await POST(makeRequest({ repoUrl: REPO_URL }));
+    expect(timeoutSpy).toHaveBeenCalledTimes(1);
+    expect(timeoutSpy).toHaveBeenCalledWith(20_000);
+    const reachableSignal = mockResolveReachableDetailed.mock.calls[0][3];
+    const resolverSignal = mockResolveOwningDetailed.mock.calls[0][0].signal;
+    expect(reachableSignal).toBeInstanceOf(AbortSignal);
+    expect(resolverSignal).toBe(reachableSignal);
+    expect(resolverSignal).toBe(timeoutSpy.mock.results[0].value);
+  });
+
+  test("when the shared deadline expires the request answers 503 with the deadline stage", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    vi.spyOn(AbortSignal, "timeout").mockImplementation((ms: number) => {
+      const controller = new AbortController();
+      setTimeout(() => controller.abort(), ms);
+      return controller.signal;
+    });
+    mockResolveOwningDetailed.mockImplementation(
+      ({ signal }: { signal: AbortSignal }) =>
+        new Promise((resolve) => {
+          signal.addEventListener("abort", () =>
+            resolve({ outcome: "indeterminate", stage: "deadline" }),
+          );
+        }),
     );
-    expect(installWrites.length).toBeGreaterThan(0);
-    for (const c of installWrites) {
-      expect(c.patch.github_installation_id).toBe(122213433);
-      // Scoped to the resolved active id (solo == user-1 here).
-      expect(c.id).toBe("user-1");
-    }
 
-    // The install id is NEVER written to `users`: the setupServiceClient `users`
-    // mock (line ~147) hard-asserts `expect(patch).not.toHaveProperty(
-    // "github_installation_id")` on EVERY users.update, so any stray install
-    // write throws and fails this test. No separate assertion needed here
-    // (`usersUpdateCalled` is set by the async readiness callback, which this
-    // synchronous `await POST` does not await — asserting its value would race).
+    const pending = POST(makeRequest({ repoUrl: REPO_URL }));
+    await vi.advanceTimersByTimeAsync(20_000);
+    const res = await pending;
+    expect(res.status).toBe(503);
+    expect(res.headers.get("Retry-After")).toBe("30");
+    const report = vi.mocked(reportSilentFallback).mock.calls.find(
+      (c) => (c[1] as { op?: string }).op === "caller-write-indeterminate",
+    );
+    expect(report?.[1]).toMatchObject({ tags: { stage: "deadline" } });
+    expect(workspacesUpdateCalls).toEqual([]);
   });
 
   test("#12714 (D29(1), D33(2), D42): after the cloning flip, a SEPARATE update clears the held columns; the flip payload is unchanged", async () => {
-    storedInstallationId = 999;
-    mockResolveReachable.mockResolvedValue([999]);
-    mockResolveOwning.mockResolvedValue(999);
-
-    const res = await POST(makeRequest({ repoUrl: "https://github.com/jikig-ai/soleur" }));
+    const res = await POST(makeRequest({ repoUrl: REPO_URL }));
     expect(res.status).toBe(200);
 
     const flipIdx = workspacesUpdateCalls.findIndex((c) => c.patch.repo_status === "cloning");
@@ -397,12 +581,9 @@ describe("POST /api/repo/setup — install resolution", () => {
   });
 
   test("#12714 (D33(2)): a failing held update (column missing) leaves the route's status and body unchanged, and mirrors once", async () => {
-    storedInstallationId = 999;
-    mockResolveReachable.mockResolvedValue([999]);
-    mockResolveOwning.mockResolvedValue(999);
     heldUpdateError = { message: "column workspaces.kb_sync_held_files does not exist", code: "42703" };
 
-    const res = await POST(makeRequest({ repoUrl: "https://github.com/jikig-ai/soleur" }));
+    const res = await POST(makeRequest({ repoUrl: REPO_URL }));
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({ status: "cloning" });
     const { mirrorWithDebounce } = await import("@/server/observability");
@@ -412,59 +593,15 @@ describe("POST /api/repo/setup — install resolution", () => {
     expect(held).toHaveLength(1);
   });
 
-  test("T11: personal happy path — stored id present, owning probe 'ok' → clones with stored id", async () => {
-    storedInstallationId = 999;
-    mockResolveReachable.mockResolvedValue([999]);
-    mockResolveOwning.mockResolvedValue(999);
-
-    const res = await POST(
-      makeRequest({ repoUrl: "https://github.com/deruelle/my-repo" }),
-    );
-    expect(res.status).toBe(200);
-    expect(mockProvisionWorkspaceWithRepo.mock.calls[0][2]).toBe(999);
-  });
-
-  test("T12: NULL stored id, empty reachable set, owning null → 400", async () => {
-    storedInstallationId = null;
-    mockResolveReachable.mockResolvedValue([]);
-    mockResolveOwning.mockResolvedValue(null);
-
-    const res = await POST(
-      makeRequest({ repoUrl: "https://github.com/jikig-ai/soleur" }),
-    );
-    expect(res.status).toBe(400);
-    const body = await res.json();
-    expect(body.error).toBe(
-      "GitHub App not installed. Please install the app first.",
-    );
-    expect(mockProvisionWorkspaceWithRepo).not.toHaveBeenCalled();
-  });
-
-  test("T13: degraded probe (owning null) but stored id present on the active workspace → falls back to stored id", async () => {
-    storedInstallationId = 999;
-    mockResolveReachable.mockResolvedValue([999]);
-    mockResolveOwning.mockResolvedValue(null); // degraded — inconclusive
-
-    const res = await POST(
-      makeRequest({ repoUrl: "https://github.com/deruelle/my-repo" }),
-    );
-    expect(res.status).toBe(200);
-    expect(mockProvisionWorkspaceWithRepo.mock.calls[0][2]).toBe(999);
-  });
-
   test("invalid origin → 403 (CSRF gate preserved)", async () => {
     mockValidateOrigin.mockReturnValue({ valid: false, origin: null });
-    const res = await POST(
-      makeRequest({ repoUrl: "https://github.com/jikig-ai/soleur" }),
-    );
+    const res = await POST(makeRequest({ repoUrl: REPO_URL }));
     expect(res.status).toBe(403);
   });
 
   test("unauthenticated → 401 (auth gate preserved)", async () => {
     mockGetUser.mockResolvedValue({ data: { user: null } });
-    const res = await POST(
-      makeRequest({ repoUrl: "https://github.com/jikig-ai/soleur" }),
-    );
+    const res = await POST(makeRequest({ repoUrl: REPO_URL }));
     expect(res.status).toBe(401);
   });
 });

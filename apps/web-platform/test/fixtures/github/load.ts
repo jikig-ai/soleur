@@ -37,7 +37,21 @@ export type GithubFixtureName =
   | "error-403"
   | "error-404"
   | "error-422-duplicate"
-  | "error-422-not-template";
+  | "error-422-not-template"
+  // shape captured 2026-12-17 (REST reference schema), GET /repos/{owner}/{repo}/installation, 200; values synthetic
+  | "repo-installation-200"
+  // shape captured 2026-12-17 (REST reference schema), GET /repos/{owner}/{repo}/installation, 200 (suspended); values synthetic
+  | "repo-installation-200-suspended"
+  // shape captured 2026-12-17 (REST reference schema), GET /repos/{owner}/{repo}/collaborators/{username}/permission, 200; values synthetic
+  | "collaborator-permission-200-write"
+  // shape captured 2026-12-17 (REST reference schema), GET /repos/{owner}/{repo}/collaborators/{username}/permission, 200; values synthetic
+  | "collaborator-permission-200-read"
+  // shape captured 2026-12-17 (REST reference schema), GET /orgs/{org}/memberships/{username}, 200; values synthetic
+  | "org-membership-200-admin-active"
+  // shape captured 2026-12-17 (REST reference schema), GET /orgs/{org}/memberships/{username}, 200; values synthetic
+  | "org-membership-200-member-active"
+  // shape captured 2026-12-17 (REST reference schema), GET /orgs/{org}/memberships/{username}, 200; values synthetic
+  | "org-membership-200-admin-pending";
 
 /**
  * Read + parse a synthesized GitHub API fixture by name. Returns a fresh

@@ -2,8 +2,22 @@ import { quietWindowRefusal } from "@/server/quiet-window-http";
 import { NextResponse } from "next/server";
 import * as Sentry from "@sentry/nextjs";
 import { validateOrigin, rejectCsrf } from "@/lib/auth/validate-origin";
-import { createRepo, GitHubApiError } from "@/server/github-app";
-import { resolveInstallationId } from "@/server/resolve-installation-id";
+import { createClient, createServiceClient } from "@/lib/supabase/server";
+import {
+  checkCallerCanCreateRepoUnder,
+  createRepo,
+  GitHubApiError,
+} from "@/server/github-app";
+import { resolveGithubLoginForUser } from "@/server/github-login";
+import { resolveInstallationIdForWorkspace } from "@/server/resolve-installation-id-for-workspace";
+import { resolveActiveWorkspace } from "@/server/workspace-resolver";
+import {
+  REPO_ACCESS_CHECK_DEADLINE_MS,
+  githubIdentityRequired,
+  githubIdentityUnavailable,
+  repoAccessCheckUnavailable,
+  repoCreateDenied,
+} from "@/server/repo-connect-responses";
 import { reportSilentFallback } from "@/server/observability";
 import { verifiedUserId } from "@/server/request-auth";
 import logger from "@/server/logger";
@@ -11,7 +25,11 @@ import logger from "@/server/logger";
 /**
  * POST /api/repo/create
  *
- * Creates a new GitHub repository using the user's GitHub App installation.
+ * Creates a new GitHub repository using the GitHub App installation of the
+ * caller's active workspace (Start Fresh). Checks run in order: quiet window,
+ * workspace-owner gate, installation (400 when none), the caller's GitHub
+ * login, then whether the caller can connect what is created — the setup that
+ * follows must not refuse it (authorization hardening on the repo-setup path).
  *
  * Body: { name: string, private: boolean }
  */
@@ -19,6 +37,7 @@ export async function POST(request: Request) {
   const { valid, origin } = validateOrigin(request);
   if (!valid) return rejectCsrf("api/repo/create", origin);
 
+  const supabase = await createClient();
   const userId = await verifiedUserId(request);
 
   if (!userId) {
@@ -50,18 +69,82 @@ export async function POST(request: Request) {
 
   const isPrivate = body.private !== false; // Default to private
 
-  // ADR-044 PR-2: resolve the install for the caller's ACTIVE workspace via the
-  // membership-checked RPC (was a direct `users.github_installation_id` read,
-  // which goes NULL for a newly-connected user once the write relocated to
-  // `workspaces`). Returns null for "no install" OR a transient read error
-  // (Sentry-mirrored inside the resolver) — both map to the existing 400.
-  const installationId = await resolveInstallationId(userId);
+  // Workspace-owner gate (G4), the same RPC and body as the setup route: only
+  // the owner of the active workspace may start a repository that setup then
+  // connects to it. The active id is membership-verified and server-derived;
+  // a db-error fails closed (503).
+  const activeResolution = await resolveActiveWorkspace(userId, supabase);
+  if (!activeResolution.ok) {
+    return NextResponse.json(
+      { error: "Could not resolve your active workspace. Please retry." },
+      { status: 503 },
+    );
+  }
+  const activeWorkspaceId = activeResolution.workspaceId;
+  const ownerRes = await supabase.rpc("is_workspace_owner", {
+    p_workspace_id: activeWorkspaceId,
+    p_user_id: userId,
+  });
+  if (ownerRes.error) {
+    logger.error(
+      { err: ownerRes.error, userId },
+      "is_workspace_owner check failed during repo create",
+    );
+    return NextResponse.json(
+      { error: "Failed to create repository" },
+      { status: 500 },
+    );
+  }
+  if (ownerRes.data !== true) {
+    return NextResponse.json(
+      { error: "Only the workspace owner can connect a repository." },
+      { status: 403 },
+    );
+  }
+
+  // The installation of the SAME workspace the gate checked. Returns null for
+  // "no install" or a read error (Sentry-mirrored inside the resolver) — both
+  // keep the existing 400, so an email-only user without an installation keeps
+  // the install recovery path.
+  const service = createServiceClient();
+  const installationId = await resolveInstallationIdForWorkspace(
+    activeWorkspaceId,
+    service,
+  );
 
   if (!installationId) {
     return NextResponse.json(
       { error: "GitHub App not installed. Please install the app first." },
       { status: 400 },
     );
+  }
+
+  // The caller's GitHub login (D3). A degraded read fails closed and loud.
+  const identity = await resolveGithubLoginForUser(service, userId, "repo-create");
+  if (!identity.ok) return githubIdentityUnavailable();
+  if (!identity.login) {
+    return githubIdentityRequired({ route: "create", userId });
+  }
+
+  // Can the caller connect what is created (F12)? Personal installation: the
+  // caller is the account; organization installation: the caller is an active
+  // org admin. Suspended or any other account type is denied.
+  const createCheck = await checkCallerCanCreateRepoUnder({
+    installationId,
+    callerLogin: identity.login,
+    signal: AbortSignal.timeout(REPO_ACCESS_CHECK_DEADLINE_MS),
+  });
+  switch (createCheck.status) {
+    case "allowed":
+      break;
+    case "denied":
+      return repoCreateDenied({ reasonClass: createCheck.reasonClass, userId });
+    case "indeterminate":
+      return repoAccessCheckUnavailable("create", createCheck.reasonClass);
+    default: {
+      const unreachable: never = createCheck.status;
+      return unreachable;
+    }
   }
 
   try {

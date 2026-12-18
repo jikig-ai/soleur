@@ -2066,6 +2066,17 @@
 "id": "1jfrvosmjjtgy",
 "title": "Reads context_queries artifacts (skill-scoped injection)"
 },
+"1kn92nzlhfuo7": {
+"technology": "HTTPS/REST",
+"source": {
+"model": "platform.webapp.api"
+},
+"target": {
+"model": "github"
+},
+"id": "1kn92nzlhfuo7",
+"title": "Repo connect (setup, create, install and detect routes; workspace-sync-health backfill): covering-installation lookup, installation details, the connecting user's repository permission and org membership, via the soleur-ai GitHub App (GITHUB_APP_*; App JWT + installation token). ADR-350 (adopting) moves these customer-repository calls to the separate Customer GitHub App once adopted"
+},
 "1l1gtz1pvduj9": {
 "technology": "HTTPS",
 "source": {
@@ -8065,6 +8076,7 @@
 "129i5j4a5w2zc",
 "12uwtp6e65sao",
 "15jcg8gdjqck",
+"1kn92nzlhfuo7",
 "1mg8k50sc6cmo",
 "1sqwkvp8bvaqw",
 "21oqpwt1wvybl",
@@ -14576,6 +14588,7 @@
 "parent": null,
 "relations": [
 "12uwtp6e65sao",
+"1kn92nzlhfuo7",
 "1mg8k50sc6cmo",
 "21oqpwt1wvybl",
 "mej2q3j6su6b"
@@ -25376,6 +25389,7 @@
 "parent": null,
 "relations": [
 "12uwtp6e65sao",
+"1kn92nzlhfuo7",
 "1mg8k50sc6cmo",
 "21oqpwt1wvybl"
 ],
