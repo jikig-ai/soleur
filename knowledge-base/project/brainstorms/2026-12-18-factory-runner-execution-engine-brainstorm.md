@@ -44,6 +44,11 @@ This PR is **design only**: ADR plus spec. The build is a later PR under #14326.
 | D15 | Sequencing: ADR and spec now; build later. Renew the sink PQC exception once before 2027-03-06, with tracking moved to #14327. #14326 drops to p3. Set a renew-or-retire reminder for about 2027-02-20. | Operator, 2026-12-18 (on CPO advice) |
 | D16 | In the ADR, everything the build delivers is marked PLANNED: the golden-vector pass, the Better Stack test marker, cloudflared origin-side Access JWT validation (option name to be checked against provider docs), HMAC extraction, response signing and reply binding. ADR-344 §2.3.1 stays "v0 (proposed)" until the build merges. | CTO agent, 2026-12-18 |
 
+> **Superseded 2026-12-18 (#14326, plan-time measurement), as to two rows above, kept verbatim:** D2's
+> `dev_factory_runner` would be a branch of `soleur/dev` and would inherit 62 web-platform secret names, so ADR-352 D2
+> gives the runner the root config of its own Doppler project instead. D11's "the Worker clamps" is not how the Worker
+> bounds a stage: it refuses above `MAX_STAGE_TIMEOUT_MS`, and ADR-352 D11 keeps a refusal at 23 h (PLANNED).
+
 Visual design: not applicable. There is no UI surface.
 
 ## Non-Goals
