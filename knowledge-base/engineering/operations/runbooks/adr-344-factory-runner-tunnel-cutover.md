@@ -82,7 +82,7 @@ Factory Orchestrator Worker
   `runner_credentials_not_configured` (503), and a value equal to any other runner member, a staging credential or a
   Worker-internal secret refuses `runner_credentials_reused` (503). `/v1/reconcile` shares the dispatch credentials;
   the callback keeps `CALLBACK_HMAC_SECRET`.
-- **Wire contract.** Worker-side contract v0 (proposed), to be ratified by the #14326 runner ADR; the authoritative text is
+- **Wire contract.** Worker-side contract v0 (proposed), to be ratified by the #14326 runner ADR (ADR-352, proposed); the authoritative text is
   ADR-344 `#### 2.3.1 Gate 3 runner topology and runner wire contract`. Runner responses are unsigned in v0 (CTO S4).
 
 ## 2. Preconditions
@@ -107,8 +107,8 @@ doppler secrets get HCLOUD_TOKEN_FACTORY -p soleur-infra-privileged -c prd --pla
 
 ### 2.2 Build, location, zone and token preconditions
 
-1. **#14326 merged**, with its runner ADR (execution engine, response signing per CTO S4, restart replay property per
-   CTO S7) accepted. `Gate:` `gh issue view 14326 --json state --jq .state` prints `CLOSED` and the closing PR is merged.
+1. **#14326 build PR merged**, with ADR-352 moved from `proposed` to accepted (execution engine, response signing per CTO S4, restart replay property per
+   CTO S7). `Gate:` `gh issue view 14326 --json state --jq .state` prints `CLOSED` and the closing PR is merged.
 2. **EU location pin (GDPR Chapter V).** `hcloud_server.location` comes from `var.runner_location`, validated to
    `contains(["hel1","fsn1","nbg1"], var.runner_location)`, default `hel1` (Article 30 PA-42 names `hel1`). On the apply
    day the agent re-probes capacity inside that set only, reading `server_types.available` (never `.supported`). If no
@@ -146,9 +146,10 @@ doppler secrets get HCLOUD_TOKEN_FACTORY -p soleur-infra-privileged -c prd --pla
    ```
 
    The rotation procedure is `knowledge-base/engineering/operations/runbooks/cloudflare-service-token-rotation.md`.
-6. **Doppler config is never `prd`.** The runner's own Doppler config written by Terraform is a dev-rooted staging
-   config; production runner credentials are decided only in the production-authorization PR. Branch configs inherit
-   their parent's secrets, so isolation never relies on branch scoping. `Gate:` `doppler_config` resources in the plan
+6. **Doppler config is never `prd`.** The runner's own Doppler config written by Terraform is the root staging config
+   of the runner's own Doppler project, not a branch of `soleur/dev` (ADR-352 D2); production runner credentials are
+   decided only in the production-authorization PR. Branch configs inherit their parent's secrets, so isolation never
+   relies on branch scoping. `Gate:` `doppler_config` resources in the plan
    JSON have no `name` equal to `prd`.
 7. **Hardened Worker bundle (Apply B precondition).** The bundle built from the apply checkout matches the committed
    one, and the planned `content_sha256` of `cloudflare_workers_script.factory_orchestrator` equals the local
@@ -178,7 +179,7 @@ evidence for the runner. Each item below is false as of 2026-12-17; the runbook 
 | (iv) | `hetzner_tunnel` variants of `live-staging-smoke.ts` and `live-staging-dr-drill.ts` | Both variants exist and refuse to run against `dispatch-staging.soleur.ai` | #14326 |
 | (v) | Closed `source` enum on `workflow_tenant_erased_cancelled`: `worker_precheck`, `runner_dispatch_410`, `runner_reconcile_410`, `commit_tombstone` (CTO F5-2) | The enum is in `telemetry.ts` with a test; without it a `workflow_tenant_erased_cancelled` event cannot be attributed to the runner | #14327 |
 | (vi) | Reconcile-410 `tenant_erased` mapping in the Worker, and the runner's tombstone-before-purge obligation (CTO F5-2) | A reconcile 410 with `code: "tenant_erased"` commits `cancelled` / `tenant_erased` in tests only when the Worker's own tombstone (`isTenantErased`) confirms, and `failed` otherwise (the dispatch rule in ADR-344 §2.3.1) | #14326 |
-| (vii) | Runner-host cloudflared and runner-service journald ship to Better Stack, each `SyslogIdentifier` in the Vector allowlist with its drift fixture, credential-shape scrubbed | A test marker emitted on the runner host is returned by `scripts/betterstack-query.sh` | #14326 |
+| (vii) | Runner-host cloudflared and runner-service journald ship to Better Stack, each `SyslogIdentifier` in the Vector allowlist with its drift fixture, credential-shape scrubbed (design: ADR-352 D12 Logs) | A test marker emitted on the runner host is returned by `scripts/betterstack-query.sh` | #14326 |
 | (viii) | `runner_bridge_config_refused`, `dispatch_failed` (reason `unexpected_status` or `redispatch_unexpected_status`), `dispatch_runner_erased_unconfirmed` and `workflow_tenant_erased_cancelled` reach an alert routed to a person (a Worker `tail_consumer` -> Sentry, or a Workers Observability alert); the read token used in [Diagnosis (no SSH)](#diagnosis-no-ssh) has Workers Observability read scope | A synthetic refusal produces a delivered alert | #14327 |
 | (ix) | In `hetzner_tunnel` mode the Worker refuses dispatch for any tenantId outside `tenant-staging-*` with a named reason that alerts | A non-synthetic tenantId is refused | #14327 |
 
