@@ -47,7 +47,7 @@ Panel: soleur:engineering:review:architecture-strategist + soleur:engineering:re
 | GH-1 kernel-marker "source minted and connected" | technical | Ruled by CTO agent, 2026-12-18: append one Source sentence citing the bootstrap probe row and the 2026-12-04 09:25 fresh row. |
 | PAT-3 M4 bullet unmarked | technical | Ruled by CTO agent, 2026-12-18: append a Superseded marker (G1b #14232, teardown run 49782295370 deleted=8 remaining=0). |
 | GH-3 ADR-114 inline parentheticals | technical | Ruled by CTO agent, 2026-12-18: keep; original words are preserved. |
-| S-1 link (2) carries the push credential | legal | Ruled by CLO agent, 2026-12-18: correct addendum (b); marker under "Data on the link"; link-2 ledger does_not_defend + justification note; #14368 must name the push credential. |
-| S-4 ADR-331 / ADR-343 #10136 twins | legal | Ruled by CLO agent, 2026-12-18: append Superseded markers in PR 1. |
-| S3 ruling dates | legal | Ruled by CLO agent, 2026-12-18: cite rulings of 2026-12-17 (L1, L2) and 2026-12-18 (S-1). |
-| Q8 "accepted until 2027-01-31" | legal | Ruled by CLO agent, 2026-12-18: add it to this PR's Effect marker "as to" list. |
+| S-1 link (2) carries the push credential | technical | Ruled by CLO agent, 2026-12-18: correct addendum (b); marker under "Data on the link"; link-2 ledger does_not_defend + justification note; #14368 must name the push credential. |
+| S-4 ADR-331 / ADR-343 #10136 twins | technical | Ruled by CLO agent, 2026-12-18: append Superseded markers in PR 1. |
+| S3 ruling dates | technical | Ruled by CLO agent, 2026-12-18: cite rulings of 2026-12-17 (L1, L2) and 2026-12-18 (S-1). |
+| Q8 "accepted until 2027-01-31" | technical | Ruled by CLO agent, 2026-12-18: add it to this PR's Effect marker "as to" list. |
