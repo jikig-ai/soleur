@@ -1548,6 +1548,14 @@ if [[ -z "${SOLEUR_MUTATION_CHILD:-}" ]]; then
   MATRIX_RAN=0
   PRISTINE="$MUTDIR/pristine.sh"; cp "$SUT" "$PRISTINE"
 
+  # Children run CONCURRENTLY (#13796): each child re-runs this whole file, ~10 s apiece, and 36 of
+  # them in series put the suite past the ratchet lane's 300 s member bound. Every child has its own
+  # mktemp dir and the runner takes no lock, so the only change is scheduling: run_mutant builds the
+  # mutant and launches its child, and score_mutants grades every child, in call order, after all
+  # have exited. The cap keeps a small CI runner from being swamped.
+  MUT_JOBS=$(nproc 2>/dev/null || echo 2); (( MUT_JOBS > 6 )) && MUT_JOBS=6; (( MUT_JOBS < 1 )) && MUT_JOBS=1
+  MUT_IDS=(); MUT_EXPECT=(); MUT_ALSO=()
+
   # mutate <id> <expected-failing-assertion> <python-mutator> [<second expected-failing assertion>]
   #
   # Each mutant must (a) LAND — verified by diffing against the pristine copy, because a
@@ -1573,8 +1581,24 @@ open(p,'w').write(s)
     fi
     chmod +x "$m"
 
-    local out
-    out="$(SOLEUR_MUTATION_CHILD=1 SUT="$m" timeout 180 bash "${BASH_SOURCE[0]}" 2>&1)" || true
+    while (( $(jobs -rp | wc -l) >= MUT_JOBS )); do wait -n; done
+    ( SOLEUR_MUTATION_CHILD=1 SUT="$m" timeout 180 bash "${BASH_SOURCE[0]}" > "$MUTDIR/$id.out" 2>&1 ) &
+    MUT_IDS+=("$id"); MUT_EXPECT+=("$expect"); MUT_ALSO+=("$also")
+  }
+
+  score_mutants() {
+    wait
+    local i id expect also out
+    MUT_SCORED=0
+    for i in "${!MUT_IDS[@]}"; do
+      id="${MUT_IDS[$i]}"; expect="${MUT_EXPECT[$i]}"; also="${MUT_ALSO[$i]}"
+      MUT_SCORED=$(( MUT_SCORED + 1 ))
+      out="$(cat "$MUTDIR/$id.out" 2>/dev/null)"
+      score_one
+    done
+  }
+
+  score_one() {
     # Anchor on the `no()` prefix, not the bare id. `ok()` emits "[ok] <id>: …", so
     # `grep -qF "T6k:"` matched the PASSING line — two rows scored "killed" against a runner
     # that was never mutated (proven with the noop-control row below).
@@ -1796,14 +1820,17 @@ open(p,'w').write(s)
   # Earlier: 7 -> 19 with the Guard 2 rows (#7429). It must rise WITH the row count, not
   # merely stay satisfied by it: a floor of 7 against 19 rows is 12 rows of slack a deletion
   # could spend silently.
+  score_mutants
   MATRIX_CALLS=$(grep -c '^  run_mutant ' "${BASH_SOURCE[0]}" || true)
   # Floor raised 32 -> 36 for the four T11k-surface rows (#12941), then 36 -> 35 when CTO Q25 removed
   # the monitor marker and its dedicated-marker-ignored row; then 35 -> 36 for the #12941 review's
   # dedicated-timings-dropped row (T11k-h). Measured: 36 call sites.
-  if (( MATRIX_RAN >= 36 && MATRIX_RAN == MATRIX_CALLS )); then
-    ok "T9: mutation matrix dispatched ${MATRIX_RAN} rows (all ${MATRIX_CALLS} call sites ran)"
+  # Every landed mutant is scored exactly once: a launched child that is never graded is a row
+  # that proves nothing, and with concurrent children that is a scheduling bug, not a test result.
+  if (( MATRIX_RAN >= 36 && MATRIX_RAN == MATRIX_CALLS && MUT_SCORED == ${#MUT_IDS[@]} && MUT_SCORED > 0 )); then
+    ok "T9: mutation matrix dispatched ${MATRIX_RAN} rows (all ${MATRIX_CALLS} call sites ran, ${MUT_SCORED} children scored)"
   else
-    no "T9: matrix dispatched ${MATRIX_RAN} of ${MATRIX_CALLS} call sites (expected >= 36, all run)"
+    no "T9: matrix dispatched ${MATRIX_RAN} of ${MATRIX_CALLS} call sites (expected >= 36, all run); scored ${MUT_SCORED} of ${#MUT_IDS[@]} launched"
   fi
 fi
 
