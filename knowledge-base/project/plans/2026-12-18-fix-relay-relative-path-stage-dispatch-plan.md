@@ -326,12 +326,12 @@ logs:
   where: the run ledger apps/web-platform/infra/scripts/bootstrap-runs.jsonl (git-ignored) and the operator's terminal
   retention: ledger persists on the operator's checkout until deleted; CI logs per GitHub Actions retention
 discoverability_test:
-  command: grep -c 'soleur_op_stage_field "$SCRIPT_REAL" "$stage"' apps/web-platform/infra/scripts/relay-inngest-flip-read-token.sh
+  command: grep -c 'soleur_op_stage_field "[$]SCRIPT_REAL" "[$]stage"' apps/web-platform/infra/scripts/relay-inngest-flip-read-token.sh
   expected_output: "3"
 ```
 
 The probe counts `3` (class, impact, rollback reads); the fourth site, `soleur_op_list "$SCRIPT_REAL"`,
-takes no `"$stage"` argument. (`"$SCRIPT_REAL" "$stage"` alone also matches the digest and gate calls.)
+takes no `"$stage"` argument. (`"$SCRIPT_REAL" "$stage"` alone also matches the digest and gate calls.) The `[$]` bracket keeps a literal `$` out of the command, because preflight Check 10 refuses any `$` followed by a letter as parameter expansion.
 
 ## Acceptance Criteria
 
