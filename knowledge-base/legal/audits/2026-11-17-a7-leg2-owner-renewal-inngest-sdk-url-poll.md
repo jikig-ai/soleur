@@ -5,7 +5,7 @@ date: 2026-11-17
 related: [10136, 10538, 12742, 12887, 10479, 10205]
 renews: "2026-11-13-a7-leg2-owner-extension-inngest-sdk-url-poll.md"
 outer_limit: 2026-12-10
-addenda: ["2026-12-03 closure addendum (the acceptance ends on the merge of PR #13479, which converts the ledger row 'dedicated inngest host -> web-platform app sdk_url poll' to verified TLS): see 'Addendum — 2026-12-03 (closure on conversion, PR #13479)'"]
+addenda: ["2026-12-03 closure addendum (the acceptance ends on the merge of PR #13479, which converts the ledger row 'dedicated inngest host -> web-platform app sdk_url poll' to verified TLS): see 'Addendum — 2026-12-03 (closure on conversion, PR #13479)'", "2026-12-18 void marker (#12867): the 'server beyond the five' void fired on 2026-11-28; see the marker under 'Addendum — 2026-12-03' (a)"]
 ---
 
 # A7 ledger: owner renewal before expiry, leg-2 Inngest `sdk_url` poll
@@ -172,6 +172,8 @@ advice). It is not a signature. The record above stays as filed.
 row 'dedicated inngest host -> web-platform app sdk_url poll' (leg 2; row 6 at that merge) to `cert_verification: on` and removes its exception block. It ends by cure, because
 the poll no longer travels as plain HTTP, and not by lapse on 2026-12-10. Until that merge, the acceptance above
 stands on its own terms.
+
+> **Superseded 2026-12-18 (#12867), as to "Until that merge, the acceptance above stands on its own terms":** by those terms it did not stand from 2026-11-28. The void "A server beyond the five attached to 10.0.1.0/24" fired that day, when soleur-bastion (10.0.1.70) joined the network. From then until the merge of PR #13479 (2026-12-04T05:51:57Z) the leg-2 poll ran as plain HTTP with no acceptance covering it. The gap is recorded here, not cured: no acceptance can be given now for an interval that has ended. The added peer was the controller's own Terraform-defined host; no personal-data breach is indicated (CLO agent ruling 2026-12-18), and no breach-register row follows.
 
 **(b) Evidence, with dates and scope** (all on #12742):
 

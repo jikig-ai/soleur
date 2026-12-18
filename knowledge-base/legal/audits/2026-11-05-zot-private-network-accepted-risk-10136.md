@@ -2,8 +2,8 @@
 title: "Zot private-network accepted-risk record (#10136)"
 status: record
 date: 2026-11-05
-related: [10136, 10538, 10479, 8624, 6897, 13688, 10205]
-addenda: ["2026-12-09 owner confirmation in the A7 form (#13688; #10136 comment 7544706876; CLO agent ruling 2026-12-09): see 'Owner confirmation' and the marker under 'What this does not do'"]
+related: [10136, 10538, 10479, 8624, 6897, 13688, 10205, 12867, 14368]
+addenda: ["2026-12-09 owner confirmation in the A7 form (#13688; #10136 comment 7544706876; CLO agent ruling 2026-12-09): see 'Owner confirmation' and the marker under 'What this does not do'", "2026-12-18 void-trigger addendum (#12867, #14368; CLO agent ruling 2026-12-18): the 'server beyond the five' void fired on 2026-11-28 (soleur-bastion, 10.0.1.70); from 2026-12-17 the bastion is an origin connector on link (2): see 'Addendum — 2026-12-18' and the markers under 'The record' and 'Owner confirmation'"]
 ---
 
 # Zot private-network accepted-risk record (#10136)
@@ -27,6 +27,9 @@ and is not claimed.
   record set. Voids on a server beyond the five attached to 10.0.1.0/24, a new tenant joining
   10.0.1.0/24, or any public or cross-network exposure of the registry (the issue's own re-evaluation
   triggers).
+
+  > **Superseded 2026-12-18 (#12867), as to "Accepted until 2027-01-31" and "the five attached to 10.0.1.0/24":** the first void trigger fired on 2026-11-28, when a sixth server, soleur-bastion (10.0.1.70), joined 10.0.1.0/24. The acceptance is void from that date. See "Addendum — 2026-12-18" below.
+
 - Prior record: <https://github.com/jikig-ai/soleur/issues/10136#issuecomment-6251081172>
   (agent-posted 2026-10-18T14:28:29Z at the owner's in-session instruction "sign the accepted-risk";
   the rulings it rests on are at comment 6244056425). It was conditional on three compensating-control
@@ -92,6 +95,8 @@ the A7 bar is met.
   From 2026-12-09 the record stands confirmed in the owner's own words. For 2026-11-06 it rests on comment
   6680118696 together with the owner's adoption of the sentence above.
 
+  > **Superseded 2026-12-18 (#12867), as to "The acceptance did not lapse" and "From 2026-12-09 the record stands confirmed":** the acceptance did not lapse for want of evidence, but it was void by its own terms from 2026-11-28, eleven days before this confirmation. That fact was not before the owner or the CLO agent. The confirmation evidences the 2026-11-06 acceptance; it does not accept the six-server state.
+
 ## What this does not do
 
 - It does not cover leg 2 of the Inngest channel (the A7 record covers it, until 2026-11-12 and
@@ -101,3 +106,29 @@ the A7 bar is met.
   merges.
 
   > **Superseded 2026-12-09 (#13688), as to "the issue closes when the owner confirmation lands":** #10136 was closed on 2026-11-06 at 07:58:06Z with comment 6680118696, before the confirmation was evidenced in the A7 form. That evidence is #10136 comment 7544706876 (2026-12-09). The issue stays closed.
+
+## Addendum — 2026-12-18 (sixth server; bastion as link-2 connector, #12867)
+
+Filed on 2026-12-18 by a Claude Code agent, on the CLO agent's ruling of 2026-12-18 (agent ruling, not counsel
+advice). It is not a signature. The record above stays as filed.
+
+**(a) The void fired on 2026-11-28.** soleur-bastion, a controller-owned server defined in Terraform
+(`hcloud_server.bastion` and `hcloud_server_network.bastion` in `apps/web-platform/infra/bastion.tf`), was born on
+2026-11-28 (run 46196464336) and attached to 10.0.1.0/24 at 10.0.1.70, a sixth server on the network. The trigger
+"a server beyond the five attached to 10.0.1.0/24" counts servers; ownership is the separate "new tenant" trigger,
+which has not fired. By its own terms the acceptance is void from 2026-11-28. This was not recorded at the time and
+was not before the owner or the CLO agent at the 2026-12-09 confirmation.
+
+**(b) From 2026-12-17 the bastion is a party to link (2).** On 2026-12-17 the bastion became the second live
+connector of the Cloudflare tunnel (`var.tunnel_connector_holders = ["web-2", "bastion"]`; #12867 comment
+7821190344; connector census run 50144948389, count=2). Its connector serves registry., so the final leg of link (2),
+origin connector to 10.0.1.30:5000 over plain HTTP on the private network, now also runs from a host outside the
+five this record names. No further trigger fires: the registry is not exposed publicly or across networks, and the
+tunnel path was already in scope. The bastion now carries the link's image bytes and the read-only pull credential
+in cleartext, not only sits on the network.
+
+**(c) What stands.** From 2026-11-28 neither zot link is covered by this record, and the 2026-12-09 confirmation did
+not extend it to the six-server state. As defined in Terraform, every server attached to 10.0.1.0/24 is the
+controller's own, and integrity still rests on the @sha256 digest pin and the cosign check. Those facts can support
+a new acceptance; they are not one. No read-only Hetzner enumeration was made for this addendum. A new acceptance
+in the A7 form naming six servers and the bastion as a link-2 connector, or a cure by TLS, is tracked in #14368.
