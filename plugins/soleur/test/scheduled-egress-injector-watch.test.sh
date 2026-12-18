@@ -7,7 +7,7 @@
 #      closed-set (contents: read, packages: read; zero id-token, zero issues: write),
 #      exact Grype version + SHA256 pin parity with image-cve-scan.yml, zero artifact
 #      upload, schedule-only Sentry heartbeat, and zero pin digest / binary-sha256 literals.
-#   2. TR4 two-PR boundary: zero workflow files in PR 1 reference `environment: fr-s2-probe`.
+#   2. (TR4 moved out in PR-3d remainder PR 2: the FR-S2 binder policy now lives in fr-s2-probe.test.sh.)
 #   3. Instrument self-tests: mutating permissions (issues: write / id-token: write) or
 #      Grype SHA256 trips the YAML checker RED.
 #   4. Execution fixtures for scripts/egress-injector-watch.sh via real scripts/lib/bearer-curl.sh
@@ -313,49 +313,6 @@ PY
   assert_contains "$g5_out" "GUARD5_OK" "Guard 5: zero digest or binary-sha256 literals in watcher files"
 else
   assert_eq "GUARD5_OK" "$g5_out" "Guard 5: zero digest or binary-sha256 literals in watcher files"
-fi
-
-# TR4 check: zero workflows reference environment: fr-s2-probe in PR 1 (scalar or mapping form).
-if tr4_out="$(python3 -I - "$REPO_ROOT/.github/workflows" <<'PY'
-import os, re, sys, yaml
-wf_dir = sys.argv[1]
-hits = []
-scanned = 0
-for name in sorted(os.listdir(wf_dir)):
-    if not name.endswith((".yml", ".yaml")):
-        continue
-    scanned += 1
-    path = os.path.join(wf_dir, name)
-    text = open(path, "r", encoding="utf-8").read()
-    if re.search(r"^\s*environment\s*:\s*[\"']?fr-s2-probe[\"']?\s*(?:#.*)?$", text, re.M):
-        hits.append(f"{name}(raw)")
-        continue
-    doc = yaml.safe_load(text)
-    if not isinstance(doc, dict):
-        continue
-    jobs = doc.get("jobs") or {}
-    if not isinstance(jobs, dict):
-        continue
-    for jname, jdef in jobs.items():
-        if not isinstance(jdef, dict):
-            continue
-        env = jdef.get("environment")
-        if isinstance(env, str) and env.strip() == "fr-s2-probe":
-            hits.append(f"{name}:{jname}")
-        elif isinstance(env, dict) and str(env.get("name", "")).strip() == "fr-s2-probe":
-            hits.append(f"{name}:{jname}")
-if scanned < 20:
-    print(f"TR4_TOO_FEW:{scanned}")
-    sys.exit(1)
-if hits:
-    print("FR_S2_LEAK:" + ",".join(hits))
-    sys.exit(1)
-print("TR4_OK")
-PY
-)"; then
-  assert_contains "$tr4_out" "TR4_OK" "TR4: zero workflow files reference environment: fr-s2-probe"
-else
-  assert_eq "TR4_OK" "$tr4_out" "TR4: zero workflow files reference environment: fr-s2-probe"
 fi
 
 # ---------------------------------------------------------------------------
@@ -682,5 +639,6 @@ else
   assert_eq "no-token" "no-token" "case (h) xtrace refusal does not leak token"
 fi
 
-MIN_TESTS=65
+# 65 -> 64: the one TR4 assertion moved to fr-s2-probe.test.sh (PR-3d remainder PR 2, #13946).
+MIN_TESTS=64
 print_results "$MIN_TESTS"
