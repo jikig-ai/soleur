@@ -41,4 +41,4 @@ module: plugins/soleur/scripts/affected-tests.sh, scripts/test-all.sh, scripts/c
 
 ## Related Learnings
 
-- [OpenRouter estimate scope double-counted shared work](workflow-issues/estimate-scope-double-count-HostedOpenCode-20261218.md) — separates provider increments, shared enablement, internal compliance, and external waiting before estimating reuse.
+- [OpenRouter estimate scope double-counted shared work](workflow-issues/2026-12-18-estimate-scope-double-count-hosted-opencode.md) — separates provider increments, shared enablement, internal compliance, and external waiting before estimating reuse.

@@ -1,5 +1,7 @@
 ---
 module: Development Workflow
+title: OpenRouter estimate scope double-counted shared work
+category: workflow-issues
 date: 2026-12-18
 problem_type: workflow_issue
 component: development_workflow
@@ -137,6 +139,16 @@ The first OpenRouter effort estimates treated shared hosted-OpenCode capabilitie
 
 - **Recovery:** reran validation with `yaml.BaseLoader`, which preserves scalars as strings, and obtained `YAML validation: PASS`.
 - **Prevention:** normalize date values to strings or use `BaseLoader` before applying string regex checks to YAML scalars.
+
+**[17] Plan context loading found that the learning lacked constitution-required `title`/`category` frontmatter and a date-prefixed filename.**
+
+- **Recovery:** added `title` and `category`, renamed the file to `2026-12-18-estimate-scope-double-count-hosted-opencode.md` with `git mv`, and updated its cross-references.
+- **Prevention:** validate learning frontmatter and filename against both compound-capture’s schema and the project constitution before committing; this was fixed inline because it touches only this PR’s documentation.
+
+**[18] The post-rename staging command included the old path and failed with a pathspec error.**
+
+- **Recovery:** kept the rename already staged by `git mv` and staged only the new learning path and the cross-reference file.
+- **Prevention:** after `git mv`, stage the destination path only; do not include the vanished source in a subsequent `git add` pathspec.
 
 ## Solution
 
