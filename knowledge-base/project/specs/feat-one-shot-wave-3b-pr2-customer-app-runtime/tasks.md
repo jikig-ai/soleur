@@ -24,9 +24,9 @@ Design artifact: `knowledge-base/product/design/onboarding/connect-repo-installa
 
 ## Phase 1: RED tests
 
-- [ ] 1.1 `app-credentials.test.ts`, including the ops-id refusal (S4)
+- [x] 1.1 `app-credentials.test.ts`, including the ops-id refusal (S4)
 - [ ] 1.2 `github-app-kind-isolation.test.ts`: the merged census, `OPS_FILES` and cache partition (S5)
-- [ ] 1.3 `customer-bindings.test.ts`: the `DOGFOOD_ACCOUNT_IDS` pin and module source scan, the tri-state cache, the customer-JWT `iss` (T9), and 403 → `unknown` (S1, S10, D4-vii)
+- [x] 1.3 `customer-bindings.test.ts`: the `DOGFOOD_ACCOUNT_IDS` pin and module source scan, the tri-state cache, the customer-JWT `iss` (T9), and 403 → `unknown` (S1, S10, D4-vii)
 - [ ] 1.4 `github-customer-route.test.ts`: the moved pipeline plus the gate; and the rewritten `github-route.test.ts` (S2)
 - [ ] 1.5 Install, setup and detect refusal tests: identity, then binding, then ownership; identical 403 bodies; rate limit (G3, G4, D1, D4-i, D4-ii; T40, T41, T46, T47)
 - [ ] 1.6 Session-gate table: `agent-runner` entry, `cc-dispatcher` warm and cold arms, `agent-on-spawn-requested`, null installation id, support persona; widened LLM-egress census; refusal copy (G5, S3, D2; T25, T38, T45)

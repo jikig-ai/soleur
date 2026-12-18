@@ -1,0 +1,127 @@
+import { z } from "zod/v4";
+
+import { githubEgressUrl } from "../github-url";
+import { reportSilentFallback } from "../observability";
+import { createAppJwt } from "./app-private-key";
+import { InstallationNotBoundError } from "./installation-errors";
+
+/** The complete committed binding set. Additions require a reviewed PR. */
+export const DOGFOOD_ACCOUNT_IDS = [145963795] as const;
+
+export type CustomerBindingState = "bound" | "unbound" | "unknown";
+
+type CacheableBindingState = Exclude<CustomerBindingState, "unknown">;
+
+const BOUND_TTL_MS = 10 * 60 * 1000;
+const UNBOUND_TTL_MS = 60 * 1000;
+const LOOKUP_TIMEOUT_MS = 5_000;
+const cache = new Map<
+  number,
+  { state: CacheableBindingState; expiresAt: number }
+>();
+const refusedInstallations = new Set<number>();
+
+const installationSchema = z.object({
+  account: z
+    .object({
+      id: z.number(),
+      login: z.string(),
+      type: z.string(),
+    })
+    .nullable(),
+  suspended_at: z.string().nullable().optional(),
+});
+
+function remember(
+  installationId: number,
+  state: CacheableBindingState,
+): CustomerBindingState {
+  cache.set(installationId, {
+    state,
+    expiresAt:
+      Date.now() + (state === "bound" ? BOUND_TTL_MS : UNBOUND_TTL_MS),
+  });
+  return state;
+}
+
+/**
+ * Classify an installation through its own customer-JWT lookup.
+ * Unknown transport and upstream states are returned but never cached.
+ */
+export async function isCustomerInstallationBound(
+  installationId: number,
+): Promise<CustomerBindingState> {
+  if (!Number.isSafeInteger(installationId) || installationId <= 0) {
+    return "unknown";
+  }
+  const cached = cache.get(installationId);
+  if (cached && cached.expiresAt > Date.now()) return cached.state;
+  if (cached) cache.delete(installationId);
+
+  let response: Response;
+  try {
+    response = await fetch(
+      githubEgressUrl(
+        `https://api.github.com/app/installations/${installationId}`,
+        "github-app",
+      ),
+      {
+        headers: {
+          Authorization: `Bearer ${createAppJwt("customer")}`,
+          Accept: "application/vnd.github+json",
+          "X-GitHub-Api-Version": "2022-11-28",
+        },
+        signal: AbortSignal.timeout(LOOKUP_TIMEOUT_MS),
+      },
+    );
+  } catch {
+    return "unknown";
+  }
+
+  if (response.status === 404) return remember(installationId, "unbound");
+  if (response.status !== 200) return "unknown";
+
+  const parsed = installationSchema.safeParse(await response.json().catch(() => null));
+  if (!parsed.success) {
+    reportSilentFallback(null, {
+      feature: "github-app",
+      op: "installation-parse",
+      extra: { installationId },
+      message: "Customer installation lookup returned an invalid shape",
+    });
+    return remember(installationId, "unbound");
+  }
+
+  const { account, suspended_at: suspendedAt } = parsed.data;
+  if (
+    suspendedAt != null ||
+    account === null ||
+    !DOGFOOD_ACCOUNT_IDS.some((id) => id === account.id)
+  ) {
+    return remember(installationId, "unbound");
+  }
+  return remember(installationId, "bound");
+}
+
+/** Refuse every state other than bound, mirroring the refusal once per process. */
+export async function assertCustomerInstallationBound(
+  installationId: number,
+): Promise<void> {
+  const state = await isCustomerInstallationBound(installationId);
+  if (state === "bound") return;
+
+  const error = new InstallationNotBoundError(installationId);
+  if (!refusedInstallations.has(installationId)) {
+    refusedInstallations.add(installationId);
+    reportSilentFallback(
+      { name: error.name, message: error.message },
+      {
+        feature: "github-app",
+        op: "customer-installation-not-bound",
+        extra: { installationId, state },
+        message: "Customer installation binding refused",
+      },
+    );
+  }
+  throw error;
+}

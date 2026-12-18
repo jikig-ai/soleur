@@ -1,4 +1,4 @@
-import { createPrivateKey } from "crypto";
+import { createPrivateKey, createSign } from "crypto";
 
 // Canonicalize the GitHub App private key to a clean LF-only PKCS#8 PEM BEFORE
 // handing it to @octokit/app. Shared by every `new App({ privateKey })` site
@@ -61,4 +61,77 @@ export function readAppId(raw: string): string {
     );
   }
   return id;
+}
+
+/** The two GitHub Apps whose credentials must never be substituted. */
+export type AppKind = "ops" | "customer";
+
+/** Static App slugs used where a network lookup would weaken fail-closed behavior. */
+export const APP_SLUG_LITERAL: Record<AppKind, string> = {
+  ops: "soleur-ai",
+  customer: "soleur-customer",
+};
+
+/** Credentials for exactly one App kind. */
+export interface AppCredentials {
+  appId: string;
+  privateKey: string;
+}
+
+const APP_ENV: Record<AppKind, { id: string; privateKey: string }> = {
+  ops: { id: "GITHUB_APP_ID", privateKey: "GITHUB_APP_PRIVATE_KEY" },
+  customer: {
+    id: "CUSTOMER_GITHUB_APP_ID",
+    privateKey: "CUSTOMER_GITHUB_APP_PRIVATE_KEY",
+  },
+};
+
+function readRequiredEnv(name: string): string {
+  const value = process.env[name];
+  if (!value) throw new Error(`${name} is not set`);
+  return value;
+}
+
+/**
+ * Read and normalize only the requested App kind's credentials.
+ * @throws when either credential is absent, or customer and ops ids are equal.
+ */
+export function appCredentials(kind: AppKind): AppCredentials {
+  const names = APP_ENV[kind];
+  const appId = readAppId(readRequiredEnv(names.id));
+  const opsId = process.env.GITHUB_APP_ID;
+  if (kind === "customer" && opsId && appId === readAppId(opsId)) {
+    throw new Error("CUSTOMER_GITHUB_APP_ID must differ from GITHUB_APP_ID");
+  }
+  return {
+    appId,
+    privateKey: normalizeAppPrivateKey(readRequiredEnv(names.privateKey)),
+  };
+}
+
+function base64url(input: Buffer): string {
+  return input
+    .toString("base64")
+    .replace(/=/g, "")
+    .replace(/\+/g, "-")
+    .replace(/\//g, "_");
+}
+
+/** Mint an RS256 App JWT using only the requested kind's credentials. */
+export function createAppJwt(kind: AppKind): string {
+  const { appId, privateKey } = appCredentials(kind);
+  const now = Math.floor(Date.now() / 1000);
+  const header = base64url(
+    Buffer.from(JSON.stringify({ alg: "RS256", typ: "JWT" })),
+  );
+  const payload = base64url(
+    Buffer.from(
+      JSON.stringify({ iss: appId, iat: now - 60, exp: now + 9 * 60 }),
+    ),
+  );
+  const signingInput = `${header}.${payload}`;
+  const signer = createSign("RSA-SHA256");
+  signer.update(signingInput);
+  signer.end();
+  return `${signingInput}.${base64url(signer.sign(privateKey))}`;
 }

@@ -19,7 +19,7 @@ Render one copy-only variant of the existing failed state for `installation_not_
 - Primary action: "Apply as a Beta Tester", linking to [the application section](https://soleur.ai/pricing/#apply).
 - Steps, in order:
   1. "Apply as a Beta Tester."
-  2. "Already accepted: keep the app installed, and reply to your onboarding email or write to hello@soleur.ai."
+  2. "Already accepted: keep the app installed, and reply to your onboarding email or write to `hello@soleur.ai`."
   3. "Not applying: remove the app.", with "remove the app" as an inline link to [GitHub installations](https://github.com/settings/installations).
 - Secondary text action: "Continue to dashboard", calling the existing skip handler.
 - Do not render "Resume on GitHub" or "Try Again" in this variant.
