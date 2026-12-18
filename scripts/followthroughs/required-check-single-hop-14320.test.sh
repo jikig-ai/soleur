@@ -182,6 +182,49 @@ else
   pass "P6: the oldest of 8 runs was not sampled"
 fi
 
+# ── W1 (Ruled by CTO agent, 2026-12-18): a FULL runs page is the normal state days after merge ───────────────
+# full_cell <workflow> <event> <violator index> <newest|oldest> <violator shape>: 100 post-floor runs, ten minutes
+# apart, every run compliant except index <violator index>; served newest first or oldest first.
+full_cell() {
+  local wf="$1" ev="$2" bad="$3" order="$4" shape="$5" i id ts
+  local rows=()
+  for ((i = 100; i >= 1; i--)); do
+    id="$(run_id "$wf" "$ev" "$i")"
+    ts="$(date -u -d "@$((FLOOR_EPOCH + i * 600))" +%Y-%m-%dT%H:%M:%SZ)"
+    rows+=("$(jq -cn --argjson id "$id" --arg ts "$ts" --arg ev "$ev" '{id: $id, event: $ev, status: "completed", created_at: $ts}')")
+    if [[ "$i" == "$bad" ]]; then jobs "$id" "$wf" "$shape"; else jobs "$id" "$wf" compliant; fi
+  done
+  if [[ "$order" == oldest ]]; then
+    printf '%s\n' "${rows[@]}" | jq -s '{total_count: 2500, workflow_runs: reverse}' >"$FX/runs-$wf-$ev.json"
+  else
+    printf '%s\n' "${rows[@]}" | jq -s '{total_count: 2500, workflow_runs: .}' >"$FX/runs-$wf-$ev.json"
+  fi
+}
+sampled_ids() { # the run ids of one cell whose jobs were read, sorted
+  grep -oE "actions/runs/${WFI[$1]}${EVI[$2]}[0-9]+/jobs" "$FX/requests.log" | grep -oE '[0-9]+' | sort -n | tr '\n' ' '
+}
+NEWEST5="$(for i in 96 97 98 99 100; do run_id vendor-pin-verify.yml pull_request "$i"; printf ' '; done)"
+
+row "W1a a full runs page whose older row violates -> 0, the older run is never read"
+new_case w1a; all_cells 5; full_cell vendor-pin-verify.yml pull_request 50 newest detect; run_probe
+want_rc 0 W1a; want_line W1a "cell vendor-pin-verify.yml pull_request sampled=5"
+if grep -q "actions/runs/$(run_id vendor-pin-verify.yml pull_request 50)/jobs" "$FX/requests.log"; then
+  fail "W1a: the jobs of the older violating run were read"
+else
+  pass "W1a: the older violating run below the newest 5 was not read"
+fi
+
+row "W1b a full runs page with the violator among the newest 5 -> 1"
+new_case w1b; all_cells 5; full_cell vendor-pin-verify.yml pull_request 98 newest detect; run_probe
+want_rc 1 W1b
+want_line W1b "vendor-pin-verify.yml pull_request run=$(run_id vendor-pin-verify.yml pull_request 98) retired-job"
+
+row "W1c the same full page served oldest first samples the same newest 5 run ids"
+new_case w1c; all_cells 5; full_cell vendor-pin-verify.yml pull_request 50 oldest detect; run_probe
+want_rc 0 W1c
+got="$(sampled_ids vendor-pin-verify.yml pull_request)"
+if [[ "$got" == "$NEWEST5" ]]; then pass "W1c: sampled [$got]"; else fail "W1c: sampled [$got], want [$NEWEST5]"; fi
+
 # ── Guard 2 matrix rows ──────────────────────────────────────────────────────────────────────────────────────
 row "1 one sampled run carries a detect-changes job -> 1"
 new_case r1; all_cells 5; cell apply-sentry-infra.yml pull_request 5 detect; run_probe
@@ -427,8 +470,8 @@ if [[ "$h1" != 1 && "$h2" != 2 && "$h3" != 3 ]]; then pass "H: the always-PASS p
 printf '\n=== Results: %s passed, %s failed (%s assertions, %s rows) ===\n' "$PASS" "$FAIL" "$((PASS + FAIL))" "$ROWS"
 # The floor literals sit directly above the floor (scripts/guard-vacuity-floor.test.sh slices this block into a neutered
 # mutant and needs the bindings in the slice): raise them in the same commit as a new row.
-ROW_FLOOR=31
-ASSERT_FLOOR=92
+ROW_FLOOR=34
+ASSERT_FLOOR=99
 if (( ROWS < ROW_FLOOR )); then
   printf 'FATAL: only %s rows dispatched; floor %s\n' "$ROWS" "$ROW_FLOOR" >&2
   exit 1

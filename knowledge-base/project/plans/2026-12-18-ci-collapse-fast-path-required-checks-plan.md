@@ -837,7 +837,9 @@ after the merge. At the audit's observed rate (30 PR runs in about 21h) that is 
        with `GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null`, refusing a shallow or non-repo
        checkout. No lag: a workflow edit takes effect at merge.
      - reads with `status=completed`, `created=%3E<floor>`, `per_page=100`, and jobs with
-       `filter=latest`, failing with exit 3 on a full page rather than accepting a partial listing
+       `filter=latest`, failing with exit 3 on an incomplete jobs page (`total_count` above the jobs listed);
+       a full runs page is expected, not a failure, because the newest-5 post-floor sample is the evidence
+       bar (W1, Ruled by CTO agent, 2026-12-18)
      - output limited to counts, workflow filenames, run ids and a closed vocabulary (it lands in a
        public comment)
      - a RETIREMENT header block that lists every registration site
