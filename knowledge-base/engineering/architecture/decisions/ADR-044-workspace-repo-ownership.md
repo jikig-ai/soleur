@@ -1369,9 +1369,10 @@ Decision 1 above names migration 031 as the SQL half of the `normalizeRepoUrl` p
 
 ## Amendment — 2026-12-18 — connect-path entitlement requires the binding user's repository write permission
 
-Authorization hardening on the repo-setup path (Ref #13980). Plan:
-`knowledge-base/project/plans/2026-12-17-fix-repo-setup-authorization-hardening-plan.md`; rulings D1-D3, F1-F14,
-R1-R16 and G1-G10 in `knowledge-base/project/specs/fix-repo-setup-write-permission/decision-challenges.md`.
+Authorization hardening on the repo-setup path (Ref #13980). Plan (archived
+at ship): `knowledge-base/project/plans/archive/*-2026-12-17-fix-repo-setup-authorization-hardening-plan.md`; rulings
+D1-D3, F1-F14, R1-R16 and G1-G10 in
+`knowledge-base/project/specs/archive/*-fix-repo-setup-write-permission/decision-challenges.md`.
 
 ### Decision
 
