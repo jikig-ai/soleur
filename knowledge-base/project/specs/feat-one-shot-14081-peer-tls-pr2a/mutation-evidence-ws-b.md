@@ -15,6 +15,8 @@ Each mutation was applied to the real file in the worktree. A pristine `cp` back
 
 The single real-tree failure is the literal-parity row. It reads `ci=''` because the `ci-deploy.sh` `fan_out_to_peers` edit, owned by another workstream, has not landed yet. Every mutation below is judged by the rows it turns red *beyond* that baseline failure.
 
+> **Superseded 2026-12-18 (fix round 2, H-2):** the `194/195, 1 failed` real-tree row and the note that the `ci-deploy.sh` `fan_out_to_peers` edit "has not landed yet" are no longer true. That edit has landed, so the rc-set literal-parity row is green on the real tree. See the receipt under "Review fix round, 2026-12-18" below: `timeout 280 bash apps/web-platform/infra/cat-deploy-state.test.sh` printed `=== Results: 207/207 passed, 0 failed ===`, rc 0, with `MIN_ASSERTIONS` at 207. The rows above are kept as the dated record of the RED/GREEN sequence.
+
 The RED run against the unmodified script failed for these reasons:
 - The per-peer slot rows and the decoy row: the mock keys fixtures off `https://` only, so the HEAD `http://` dial finds none.
 - The ARGV and census rows: there was no `https://…:9443` URL, and no `--proto`, `--tlsv1.3` or `--cacert` flag.

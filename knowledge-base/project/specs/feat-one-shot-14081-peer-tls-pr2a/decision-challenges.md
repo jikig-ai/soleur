@@ -64,3 +64,4 @@ Each of these is mechanical, a fact correction, or a CPO condition. None changes
 | Structural-enumeration P1-1..P1-4 (pre-existing) | technical | Ruled by CTO agent, 2026-12-18: file each as its own issue, none fixed in 2a. P1-1 (release gate `start_ts` freshness) changes the pass criteria and needs its own tests; it is the first item after 2a. P1-2 and P1-4 cross-link #14352. |
 
 Filed 2026-12-18 from the review rulings: #14362 (P1-1 release-gate freshness), #14363 (P1-2 track.sh), #14364 (P1-3 key-rotate absent slot), #14365 (P1-4 cutover-inngest 202), #14366 (D5 egress probe_silent twin), #14367 (D7 uniform `--capath`).
+Fix-round 1 (2026-12-18): #14386 filed (PERF-5, deploy-job health poll attempt cap, pre-existing); SS-2 (C1 premise depends on #14367) recorded as a comment on #14367.

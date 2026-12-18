@@ -72,8 +72,10 @@ Live standing alarms over this source:
   is unhealthy, the web-host replace path does not help: it refuses web-1 (#6964). Recovering web-1 is outside this
   runbook (its tracker is #6964), and the partial revert does not restore `deploy.` either: it routes to `web-1:9000`
   on the same host. A silent emitter does not justify reverting the #13782 cutover; only a
-  missing connector IP in `peer_sessions` does (ADR-346 "PR 2 Cutover"). Peer fan-out uses `:9443` since #14081 PR 2a;
-  the `0.0.0.0:9000` listener residual closes in PR 2b. Adding a web host to `var.web_hosts` first needs the ADR-346
+  missing connector IP in `peer_sessions` does (ADR-346 "PR 2 Cutover"). Peer fan-out uses `:9443` since #14081 PR 2a,
+  once that merge's post-merge applies (`apply-deploy-pipeline-fix.yml`, `terraform_data.deploy_pipeline_fix_web2`) are
+  green with script parity; until then the installed pre-merge `ci-deploy.sh` still dials `http://<peer>:9000`, and an
+  accepted `FANOUT:` line ending `via=https:9443` proves the switch. The `0.0.0.0:9000` listener residual closes in PR 2b. Adding a web host to `var.web_hosts` first needs the ADR-346
   "Trust-anchor rotation" (a new IP SAN), and the plan-time cert SAN guard refuses the plan otherwise.
 - **`logtail_exploration_alert.webhook_tls_peer_absent`** (#13782 / ADR-346, evaluated every 300 s over a 900 s window,
   1800 s confirmation) — `soleur-webhook-tls-peer-absent-prd`. **What it means:** no watched connector holder (the holders
@@ -2332,6 +2334,8 @@ Since `#14081` PR 1 (`ADR-346` "Peer Fan-out Staging"), `web-2` also runs `soleu
 FANOUT: peer <ip> accepted deploy (HTTP 202) via=https:9443
 FANOUT: peer <ip> NOT accepted (HTTP <code> curl_rc=<rc> class=<class>) — deploy-status will surface per-host state
 ```
+
+These two shapes hold once the #14081 PR 2a merge's post-merge applies are green with script parity. Until then the installed pre-merge `ci-deploy.sh` dials `http://<peer>:9000` and logs `FANOUT: peer <ip> accepted deploy (HTTP <code>)` or `FANOUT: peer <ip> NOT accepted (HTTP <code>) — deploy-status will surface per-host state`, with no `via=`, `curl_rc=` or `class=`.
 
 `<code>` is the 3-digit status, or `000` when no status line arrived. `<rc>` is curl's exit code. A `202` is accepted even when curl then failed. `<class>` is one of:
 

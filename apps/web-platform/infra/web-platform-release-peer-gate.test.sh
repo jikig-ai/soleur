@@ -288,7 +288,7 @@ if [ -n "$SCRIPT_STEP" ]; then pass
 else fail "step 'Verify deploy script completion' not found in the deploy job (empty extraction)"; fi
 assert_deploy_job "deploy job warns on a degraded fan-out" '::warning::peer fan-out degraded on web-1 (reason=ok_peer_fanout_degraded)'
 assert_deploy_job "degraded warning keyed on REASON" '[ "$REASON" = "ok_peer_fanout_degraded" ]'
-assert_deploy_job "degraded warning names the fail-closed outcome (D4)" '— verify-peer-deploy will fail this release: at the first terminal peer error (ca_missing, unsigned, failed deploy), within ~30s once no accepted peer is still deploying, or at its deadline; see FANOUT: lines"'
+assert_deploy_job "degraded warning names the fail-closed outcome (D4)" '— verify-peer-deploy will fail this release: at the first terminal peer error (ca_missing, unsigned, failed deploy), within ~30–90 s once no accepted peer is still deploying, or at its deadline; see FANOUT: lines (Better Stack, tag ci-deploy)"'
 
 # --- D2 (#14081 PR 2a): a wall-clock DEADLINE_S on BOTH status polls. Bound at
 # job-env indentation in the deploy and verify-peer-deploy jobs, read as the
@@ -366,6 +366,10 @@ STUB
     else fail "behaviour: could not extract a runnable $_s step body (empty, carries a \${{ }} expression, or no status-body path)"; fi
   done
 
+  # The ingress host's IP comes from the step's own exclusion literal, not a new web-1 literal (web-hosts-generic ratchet).
+  W1_IP="$(sed -n "s/.*grep -vxF '\([0-9.]*\)'.*/\1/p" "$BEH/peer.sh" | head -n 1)"
+  checks=$((checks + 1))
+  if [[ "$W1_IP" =~ ^[0-9]+[.][0-9]+[.][0-9]+[.][0-9]+$ ]]; then pass; else fail "behaviour: could not read the ingress exclusion IP from the peer step (got [$W1_IP])"; fi
   STUCK='{"exit_code":0,"tag":"v1.2.3","reason":"ok_peer_fanout_degraded","peers":{"10.0.1.11":{"exit_code":0,"tag":"v1.2.2"}}}'
   RUNNING='{"exit_code":0,"tag":"v1.2.3","reason":"ok_peer_fanout_degraded","peers":{"10.0.1.11":{"exit_code":-1,"tag":"v1.2.3"}}}'
   PEER_OK='{"exit_code":0,"tag":"v1.2.3","reason":"ok","peers":{"10.0.1.11":{"exit_code":0,"tag":"v1.2.3"}}}'
@@ -377,7 +381,7 @@ STUB
     if [ -n "$last" ]; then printf '%s\n' "$last" > "$BEH/fx/$row/body.last"; fi
     env -i PATH="$BEH/bin:$PATH" HOME="$BEH" PRG_FX="$BEH/fx/$row" PRG_STATUS_BODY="$BEH/fx/$row/status-body" \
       VERSION=1.2.3 WEBHOOK_DEPLOY_SECRET=synthetic-key CF_ACCESS_CLIENT_ID=synthetic-id CF_ACCESS_CLIENT_SECRET=synthetic-secret \
-      WEB_HOST_PRIVATE_IPS=10.0.1.10,10.0.1.11 STATUS_POLL_MAX_ATTEMPTS=8 STATUS_POLL_INTERVAL_S=0 DEADLINE_S=4800 "$@" \
+      WEB_HOST_PRIVATE_IPS="$W1_IP",10.0.1.11 STATUS_POLL_MAX_ATTEMPTS=8 STATUS_POLL_INTERVAL_S=0 DEADLINE_S=4800 "$@" \
       bash --noprofile --norc -eo pipefail "$BEH/$which.sh" > "$BEH/$row.out" 2>&1
     BEH_RC=$?
   }
@@ -418,7 +422,7 @@ STUB
   # tls_error carries its curl_rc; an injected curl_rc is stripped (no forged
   # annotation line); a peer whose status was never read says never_read.
   beh_run tls-stuck peer '{"exit_code":0,"tag":"v1.2.3","reason":"ok","peers":{"10.0.1.11":{"error":"tls_error","curl_rc":35},"10.0.1.12":{"error":"tls_error","curl_rc":"7\n::error::forged"}}}' \
-    WEB_HOST_PRIVATE_IPS=10.0.1.10,10.0.1.11,10.0.1.12 STATUS_POLL_MAX_ATTEMPTS=3
+    WEB_HOST_PRIVATE_IPS="$W1_IP",10.0.1.11,10.0.1.12 STATUS_POLL_MAX_ATTEMPTS=3
   beh_rc tls-stuck 1
   beh_has tls-stuck '::error::peer 10.0.1.11 did not report completion for v1.2.3 within '
   beh_has tls-stuck '(last: error=tls_error curl_rc=35)'
@@ -448,7 +452,7 @@ STUB
   beh_has degraded-reset 'Attempt 11/11: peer 10.0.1.11 last deploy was for v1.2.2'
   beh_lacks degraded-reset 'cannot converge'
 
-  TOTAL_FLOOR=83
+  TOTAL_FLOOR=84
   if [[ "$checks" -lt "$TOTAL_FLOOR" ]]; then
     printf 'FAIL: vacuity floor: only %s assertions ran with behaviour rows (expected >= %s) — a behaviour row was lost\n' "$checks" "$TOTAL_FLOOR" >&2
     exit 1

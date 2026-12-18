@@ -53,3 +53,24 @@ Mutants ran in an allocated sandbox (`scripts/soleur-sandbox.sh new fix-scripts-
 | `ci-deploy.sh`: a new line `curl -k "https://${ip}:9443/hooks/deploy-peer"` | RED, rc 1 | T-14081-h (`curl-insecure`, `peer-port`) |
 | `scripts/cutover-inngest.sh`: a new `curl -s "http://${host}:9000/hooks/deploy"` line | RED, rc 1 | T-14081-h (`http`) |
 | a new `apps/web-platform/infra/zz-new-dialer.sh` that dials `https://${x}:9443/hooks/deploy-peer` | RED, rc 1 | T-14081-h: the file joined the census on its own (files=21, `peer-port`) |
+
+## Fix round 1, structural P2-1 / NEW-1 (2026-12-18)
+
+T-14081-h census, rewritten:
+- The hook ids now come from `hooks.json.tmpl`.
+- The scan covers any depth under `infra/` and `scripts/`, over logical lines with backslash continuations joined.
+- Three allowlisted dials, each counted exactly once.
+- A must-fire control row runs before the real tree is judged.
+
+Measured on the live tree: PASS over 11 files. All three sandbox mutants turn it red:
+1. A new `https://…:9443/hooks/deploy-peer` dialer in `infra/scripts/`: rc 1.
+2. The `-k` predicate disabled: rc 1, because the control row no longer fires.
+3. A new hook id with an `http://` dialer under `scripts/sub/`: rc 1.
+
+The control run is rc 0. Residuals not seen by the census are listed in the row's header.
+
+CI census C8 (web-hosts-generic) now follows `name = local.web_host_name[each.key]` to the local's ternary. Measured: 87/87 on the tree. Extraction probe on mutated `server.tf` copies:
+- A prefix change carries through to the resolve_host_key round-trip.
+- A mismatched loop variable fails the shape check.
+
+The ci-deploy.sh floor stays a computed 870: `timeout 1500` hit rc 124 with 0 FAIL lines under host load. The CI `deploy-script-tests` shards are the measurement.

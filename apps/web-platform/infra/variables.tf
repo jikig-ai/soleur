@@ -231,6 +231,13 @@ variable "web_hosts" {
     condition     = !contains(keys(var.web_hosts), "bastion")
     error_message = "web_hosts may not hold a key named bastion: local.jump_holder reserves that name for the dedicated bastion (#12867 J-a)."
   }
+  # (#14081 PR 2a, SS-5) Keys reach SQL unescaped: server.tf local.web_host_name renders each key into a Better Stack
+  # host_name that betterstack-logs-alerts.tf quotes into the webhook_tls_probe_silent `host_name IN ('...')` list, so
+  # a key is held to the web-N shape (no quote can reach the literal). Every key today (web-1, web-2) matches.
+  validation {
+    condition     = alltrue([for k in keys(var.web_hosts) : can(regex("^web-[0-9]+$", k))])
+    error_message = "web_hosts keys must match ^web-[0-9]+$ (e.g. web-3): each key is rendered unescaped into the webhook_tls_probe_silent host_name IN list (betterstack-logs-alerts.tf)."
+  }
 }
 
 # (#12867 C-a/C-b, F11) The hosts that run a tunnel connector: exactly one var.web_hosts key, plus "bastion" when the

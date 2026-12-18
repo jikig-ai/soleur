@@ -1380,19 +1380,47 @@ def markers(path):
     marks = re.findall(r'^logger -t "\$LOG_TAG" "([A-Z][A-Z0-9_]+) ', sh, re.M)
     assert len(marks) == 1, f"soleur-webhook-tls.sh: expected exactly one health line (logger -t $LOG_TAG <MARKER> ...), got {marks!r}"
     return tags[0], marks[0] + ' ', sh
+# TD-8 (#14081 PR 2a): HCL has three comment forms, `#`, `//` and `/* ... */`. A `#`-only stripper read a
+# `/* */`-wrapped block as live. Blank every comment, keeping newlines (line anchors and offsets still hold).
+# Quoted strings (with `${...}` interpolations, which may nest quotes) and heredocs are copied verbatim, so a
+# `https://` URL or a `/*` inside SQL is never read as a comment.
+def hcl_strip(t):
+    out = []; i = 0; n = len(t); stack = []  # stack entries: 's' = in a quoted string, int = interpolation brace depth
+    blank = lambda a, b: out.append(''.join('\n' if ch == '\n' else ' ' for ch in t[a:b]))
+    while i < n:
+        c = t[i]
+        if stack and stack[-1] == 's':
+            if c == '\\' and i + 1 < n: out.append(t[i:i + 2]); i += 2; continue
+            if t.startswith('$${', i): out.append('$${'); i += 3; continue
+            if t.startswith('${', i): out.append('${'); stack.append(1); i += 2; continue
+            if c == '"' or c == '\n': stack.pop()
+            out.append(c); i += 1; continue
+        if c == '"': stack.append('s'); out.append(c); i += 1; continue
+        if stack and c == '{': stack[-1] += 1
+        if stack and c == '}':
+            stack[-1] -= 1
+            if stack[-1] == 0: stack.pop()
+        if t.startswith('/*', i):
+            j = t.find('*/', i + 2); j = n if j < 0 else j + 2; blank(i, j); i = j; continue
+        if c == '#' or t.startswith('//', i):
+            j = t.find('\n', i); j = n if j < 0 else j; blank(i, j); i = j; continue
+        hd = re.match(r'<<-?([A-Za-z_][A-Za-z0-9_]*)\n', t[i:])
+        if hd:
+            e = re.compile(r'^[ \t]*%s[ \t]*$' % re.escape(hd.group(1)), re.M).search(t, i + hd.end())
+            j = n if not e else e.end(); out.append(t[i:j]); i = j; continue
+        out.append(c); i += 1
+    return ''.join(out)
 PY
 cat >"$TMP/g2.py" <<'PY'
 import os, re, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(sys.argv[0])))
-from wtls_markers import markers
+from wtls_markers import markers, hcl_strip
 tf = open(sys.argv[1]).read(); wf = open(sys.argv[2]).read()
 TAG, H, _ = markers(sys.argv[3])
 heredocs = {}
 def strip(src):
-    out = []
-    for l in src.split('\n'):
-        out.append(re.sub(r'^\s*#.*$', '', l))
-    return '\n'.join(out)
+    # TD-8: every HCL comment form (`#`, `//`, `/* */`), not only full-line `#`.
+    return hcl_strip(src)
 for m in re.finditer(r'^\s*([a-z0-9_]+)\s*=\s*<<-?SQL\n(.*?)\n\s*SQL\s*$', tf, re.S | re.M):
     heredocs[m.group(1)] = m.group(2)
 src = strip(tf)
@@ -1612,11 +1640,14 @@ else fail "T4 Guard 2 run-time binding: T3e's emitted -t tag and health marker m
 # condition reads var.web_hosts and contains(self.ip_addresses, ...), next to ignore_changes = [ip_addresses]. The
 # ignore_changes hides SAN drift; the postcondition refuses, at plan time, a roster private_ip missing from the stored
 # cert (a scratch terraform_data and tls_self_signed_cert repro measured it evaluated on a no-op plan, with self = the
-# prior state; see mutation-evidence-ws-d.md). Comment-stripped, so a commented-out postcondition reds.
+# prior state; see mutation-evidence-ws-d.md). Comment-stripped by hcl_strip (`#`, `//` and `/* */`, TD-8), so a
+# commented-out postcondition reds in every HCL comment form (mutants pcc, pcs, pcb).
 cat >"$TMP/g2p.py" <<'PY'
-import re, sys
+import os, re, sys
+sys.path.insert(0, os.path.dirname(os.path.abspath(sys.argv[0])))
+from wtls_markers import hcl_strip
 tf = open(sys.argv[1]).read()
-src = '\n'.join(re.sub(r'^\s*#.*$', '', l) for l in tf.split('\n'))
+src = hcl_strip(tf)  # TD-8: `#`, `//` and `/* */` comments, so a block-commented postcondition reds
 def body(text, start):
     i = text.index('{', start) + 1; j = i; d = 1
     while d and j < len(text):
@@ -1662,6 +1693,8 @@ declare -a _PCM=(
   'pca|alltrue( turned into anytrue( (TD-3)|s = s.replace("condition     = alltrue([for h in values(var.web_hosts)", "condition     = anytrue([for h in values(var.web_hosts)", 1)'
   'pco|a \x7c\x7c true inside the for-expression (TD-3)|s = s.replace("contains(self.ip_addresses, h.private_ip)])", "contains(self.ip_addresses, h.private_ip) \x7c\x7c true])", 1)'
   'pct|a \x7c\x7c true after the alltrue (TD-3)|s = s.replace("contains(self.ip_addresses, h.private_ip)])", "contains(self.ip_addresses, h.private_ip)]) \x7c\x7c true", 1)'
+  'pcb|the postcondition wrapped in a /* */ block comment (TD-8)|m = re.search(r"\n    postcondition \{\n.*?\n    \}\n", s, re.S); s = s[:m.start()] + "\n    /*" + m.group(0) + "    */\n" + s[m.end():]'
+  'pcs|the postcondition commented out with // (TD-8)|m = re.search(r"\n    postcondition \{\n.*?\n    \}\n", s, re.S); s = s[:m.start()] + "\n" + "\n".join("    // " + l.strip() for l in m.group(0).strip("\n").split("\n")) + "\n" + s[m.end():]'
 )
 for _m in "${_PCM[@]}"; do
   IFS='|' read -r _mn _md _me <<<"$_m"
@@ -2685,8 +2718,11 @@ else fail "T3o: shim refusals recorded: $(cat "$SBX/shim-refusals.log")"; fi
 # #14081 PR 2a review fix round: +8 (191, measured 2026-12-18): Guard 2's CTO D5 roster-conjunct mutants m7a (IN
 # dropped), m7b (hard-coded names), m7c (keys(var.web_hosts)) (186) and server.tf mutants sv1, sv2 (188), then T4c's
 # TD-3 mutants pca (anytrue), pco (`|| true` inside the for) and pct (`|| true` after it) (191).
+# #14081 PR 2a fix round 2: +2 (193, measured 2026-12-18 in a sandbox): T4c's TD-8 mutants pcb (the postcondition
+# wrapped in a block comment) and pcs (the postcondition commented out with //), red now that hcl_strip blanks every
+# HCL comment form.
 # Keep the FLOOR line free of a semicolon (guard-vacuity-floor).
-FLOOR=191
+FLOOR=193
 if [[ "$cases" -lt "$FLOOR" ]]; then
   printf '[FATAL] webhook-tls.test.sh anti-vacuity floor: only %d cases ran (floor %d)\n' "$cases" "$FLOOR" >&2
   exit 1

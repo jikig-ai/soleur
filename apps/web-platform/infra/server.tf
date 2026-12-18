@@ -402,9 +402,11 @@ resource "hcloud_ssh_key" "default" {
 }
 
 # (#14081 PR 2a, CTO D5) Each web host's hcloud server name, which is also its Better Stack host_name (the
-# templatefile host_name below must equal it). A no-op rename of the ternary `name` used to carry inline: the same
-# string for every key. webhook_tls_probe_silent_sql reads values() of this map as its roster, so a row from an
-# extra or empty host_name cannot count as a roster host.
+# templatefile host_name below must equal it). hcloud_server.web's `name` reads it, and web-hosts-generic.test.sh
+# census C8 follows that indirection to the ternary resolve_host_key inverts. It is a local, not
+# [for s in hcloud_server.web : s.name], so a -target=logtail_* apply never pulls the servers into its graph.
+# webhook_tls_probe_silent_sql reads values() of this map as its roster, so a row from an extra or empty host_name
+# cannot count as a roster host.
 locals {
   web_host_name = { for k, _ in var.web_hosts : k => k == "web-1" ? "soleur-web-platform" : "soleur-${k}" }
 }

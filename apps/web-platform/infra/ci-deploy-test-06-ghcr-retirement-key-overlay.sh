@@ -2284,11 +2284,12 @@ fot_state() { printf 'rc=%s curl_calls=%s jq_calls=%s log=%s' "$(cat "$FOT/run/r
 ln -s "$FOT/ca.pem" "$FOT/ca-link.pem"
 mkdir "$FOT/ca-dir"
 cp "$FOT/ca.pem" "$FOT/ca-000.pem"; chmod 000 "$FOT/ca-000.pem"
+CI_DEPLOY_ROOT_SKIPS=0  # set here, never inherited: an exported value could otherwise lower the test-07 floor (TD-9)
 for _case in "a|absent|$FOT/no-such-ca.pem" "b|symlink|$FOT/ca-link.pem" "c|directory|$FOT/ca-dir" "d|mode-000|$FOT/ca-000.pem"; do
   IFS='|' read -r _row _label _ca <<< "$_case"
   if [[ "$_row" == d && "$(id -u)" -eq 0 ]]; then
     echo "  SKIP: T-14081-$_row fan-out CA $_label (running as root, which reads any mode)"
-    CI_DEPLOY_ROOT_SKIPS=$(( ${CI_DEPLOY_ROOT_SKIPS:-0} + 1 ))
+    CI_DEPLOY_ROOT_SKIPS=$((CI_DEPLOY_ROOT_SKIPS + 1))
     continue
   fi
   fot_run "$_ca" "$FOT/no-such-hooks.json" "10.9.9.9" - 202 0
@@ -2349,63 +2350,83 @@ for _case in "g1|403|0|1|FANOUT: peer 10.9.9.9 NOT accepted (HTTP 403 curl_rc=0 
   fi
 done
 
-# (h) Census (P2-1, structural Guard 1) over the LOGICAL non-comment lines (backslash continuations joined) of every
-# non-test *.sh under apps/web-platform/infra/ and scripts/ whose non-comment lines name a /hooks/ path, plus the three
-# named dialers (ci-deploy.sh, cat-deploy-state.sh, scripts/cutover-inngest.sh), so a new file joins automatically.
-# Red on: an http:// dial to /hooks or :9000/:9443 (any host, any variable); a curl carrying -k/--insecure or any short
-# bundle with k (-sk); and any :9000/hooks, :9443/hooks or $var:9000/$var:9443 dial outside the explicit allowlist below
-# (each approved literal exactly once on its line, nothing else on :9000/:9443 there), with the approved count pinned.
+# (h) Census (P2-1, structural Guard 1). CONTRACT: every client dial of a webhook HOOK (any id the webhook itself
+# serves, read from hooks.json.tmpl, so a new hook joins by existing) from repo shell code is https with a verified
+# CA. Population: every non-test *.sh at ANY depth under apps/web-platform/infra/ and scripts/ whose non-comment
+# lines name /hooks/<served id>, plus the three named dialers. Over the LOGICAL non-comment lines (backslash
+# continuations joined; a prose placeholder host such as <web-1> is not dialable and is skipped) it is red on: an http:// URL reaching /hooks or :9000/:9443; a curl carrying -k/--insecure or
+# any short bundle with k (-sk); and any <scheme>://…:9000|9443 or :9000|9443/hooks dial outside the explicit
+# allowlist (each approved literal exactly once in its file, nothing else on :9000/:9443 on its line). The three
+# predicates are proven to FIRE on a synthetic dialer before the real tree is judged (must-fire control).
+# RESIDUALS (not seen by a static census; each needs a runtime check, not another pattern): a URL assembled across
+# variables or quotes so neither the scheme nor the port sits next to the host; TLS weakened outside the curl line
+# (a curlrc, CURL_* env, `insecure` in a --config file other than the pinned stdin, which T-9795 pins by exact
+# argv/stdin equality instead); dial sites in non-shell files (workflow YAML, cloud-init/terraform templates); and
+# non-curl clients (wget, openssl s_client to a peer). Self-probes of the local listener (openssl s_client to
+# ${BIND_IP}:9443 in soleur-webhook-tls.sh / soleur-host-bootstrap.sh) name no hook and are out of scope by contract.
 FOT_H_REPO="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 _fot_h_logical() {  # <file>: "<start-line>:<logical line>" for every non-comment logical line
   awk '{ if (buf == "" && $0 ~ /^[[:space:]]*#/) next; if (buf == "") start = NR; line = $0
          if (line ~ /\\$/) { buf = buf substr(line, 1, length(line) - 1) " "; next }
          print start ":" buf line; buf = "" } END { if (buf != "") print start ":" buf }' "$1"
 }
+FOT_H_IDS="$(/usr/bin/grep -oE '"id"[[:space:]]*:[[:space:]]*"[a-z][a-z0-9-]*"' "$SCRIPT_DIR/hooks.json.tmpl" \
+  | sed -E 's/.*"([a-z][a-z0-9-]*)"$/\1/' | paste -sd'|' -)"
 FOT_H_FILES=()
 while IFS= read -r _f; do FOT_H_FILES+=("$_f"); done < <(
   { printf '%s\n' "$DEPLOY_SCRIPT" "$SCRIPT_DIR/cat-deploy-state.sh" "$FOT_H_REPO/scripts/cutover-inngest.sh"
-    for _f in "$SCRIPT_DIR"/*.sh "$FOT_H_REPO"/scripts/*.sh; do
-      case "$_f" in *.test.sh | */ci-deploy-test-*.sh) continue ;; esac
-      if /usr/bin/grep -qE '^[^#]*/hooks/' "$_f"; then printf '%s\n' "$_f"; fi
-    done; } | awk '!seen[$0]++')
-FOT_H_ALLOW=('ci-deploy.sh|"https://${peer}:9443/hooks/deploy-peer"' 'cat-deploy-state.sh|"https://${p}:9443/hooks/deploy-status"')
+    find "$SCRIPT_DIR" "$FOT_H_REPO/scripts" -type f -name '*.sh' ! -name '*.test.sh' ! -name 'ci-deploy-test-*.sh' \
+      -exec /usr/bin/grep -lE "^[^#]*/hooks/($FOT_H_IDS)([^a-z0-9-]|\$)" {} + | sort; } | awk '!seen[$0]++')
+# Approved dials: the two peer clients, and the cloudflared ingress ORIGIN pin (https, verified by the connector).
+FOT_H_ALLOW=('ci-deploy.sh|"https://${peer}:9443/hooks/deploy-peer"'
+             'cat-deploy-state.sh|"https://${p}:9443/hooks/deploy-status"'
+             'verify-tunnel-ingress-origin.sh|"deploy|https://${WEB1_IP}:9443"')
 _fot_h_re_http='http://[^[:space:]"'"'"']*(/hooks|:9000|:9443)'
 _fot_h_re_curl='(^|[^[:alnum:]_])curl([[:space:]]|$)'
 _fot_h_re_k='(^|[[:space:]])(--insecure|-[A-Za-z]*k[A-Za-z]*)([[:space:]=]|$)'
-_fot_h_re_port=':(9000|9443)/hooks|[$][{]?[A-Za-z_][A-Za-z0-9_]*[}]?:(9000|9443)([^0-9]|$)'
+_fot_h_re_port=':(9000|9443)/hooks|[a-z][a-z0-9+.-]*://[^[:space:]"'"'"'<>]*:(9000|9443)([^0-9]|$)'
 _fot_h_re_anyport=':(9000|9443)'
-FOT_H_BAD=""; FOT_H_OK=0; FOT_H_MISSING=""
-declare -A FOT_H_SEEN=()
-for _f in "$DEPLOY_SCRIPT" "$SCRIPT_DIR/cat-deploy-state.sh" "$FOT_H_REPO/scripts/cutover-inngest.sh"; do
-  [[ -r "$_f" ]] || FOT_H_MISSING+=" $_f"
-done
-for _f in "${FOT_H_FILES[@]}"; do
-  _b="${_f##*/}"
+_fot_h_scan() {  # <file> <basename used for the allowlist>: appends to FOT_H_BAD, counts FOT_H_SEEN[<allow index>]
+  local _f="$1" _b="$2" _l _ln _t _ok _i _a _lit _rest
   while IFS= read -r _l; do
     _ln="${_l%%:*}"; _t="${_l#*:}"
     if [[ "$_t" =~ $_fot_h_re_http ]]; then FOT_H_BAD+=" $_b:$_ln:http"; fi
     if [[ "$_t" =~ $_fot_h_re_curl && "$_t" =~ $_fot_h_re_k ]]; then FOT_H_BAD+=" $_b:$_ln:curl-insecure"; fi
     if [[ "$_t" =~ $_fot_h_re_port ]]; then
-      _ok=0
-      for _a in "${FOT_H_ALLOW[@]}"; do
-        [[ "$_b" == "${_a%%|*}" ]] || continue
+      _ok=""
+      for _i in "${!FOT_H_ALLOW[@]}"; do
+        _a="${FOT_H_ALLOW[$_i]}"; [[ "$_b" == "${_a%%|*}" ]] || continue
         _lit="${_a#*|}"; _rest="${_t/"$_lit"/}"
-        if [[ "$_rest" != "$_t" && "$_rest" != *"$_lit"* && ! "$_rest" =~ $_fot_h_re_anyport ]]; then _ok=1; fi
+        if [[ "$_rest" != "$_t" && "$_rest" != *"$_lit"* && ! "$_rest" =~ $_fot_h_re_anyport ]]; then _ok="$_i"; fi
       done
-      if [[ "$_ok" == 1 ]]; then
-        FOT_H_OK=$((FOT_H_OK + 1)); FOT_H_SEEN[$_b]=$((${FOT_H_SEEN[$_b]:-0} + 1))
-      else
-        FOT_H_BAD+=" $_b:$_ln:peer-port"
-      fi
+      if [[ -n "$_ok" ]]; then FOT_H_SEEN[$_ok]=$((${FOT_H_SEEN[$_ok]:-0} + 1)); else FOT_H_BAD+=" $_b:$_ln:peer-port"; fi
     fi
   done < <(_fot_h_logical "$_f")
+}
+# Must-fire control: each predicate fires on a synthetic dialer, and a benign mention fires nothing.
+FOT_H_BAD=""; declare -A FOT_H_SEEN=()
+printf '%s\n' 'curl -sk "https://${x}:9443/hooks/deploy-peer"' 'curl -s "http://${x}:9000/hooks/deploy"' \
+  'curl --cacert "$c" "https://${y}:9443/hooks/deploy-status"' 'echo "web-1:9443 is the terminator"' > "$FOT/census-probe.sh"
+_fot_h_scan "$FOT/census-probe.sh" census-probe.sh
+FOT_H_CTL="$FOT_H_BAD"
+FOT_H_CTL_WANT=" census-probe.sh:1:curl-insecure census-probe.sh:1:peer-port census-probe.sh:2:http census-probe.sh:2:peer-port census-probe.sh:3:peer-port"
+# The real tree.
+FOT_H_BAD=""; FOT_H_MISSING=""; FOT_H_SUBDIR=0; declare -A FOT_H_SEEN=()
+for _f in "$DEPLOY_SCRIPT" "$SCRIPT_DIR/cat-deploy-state.sh" "$FOT_H_REPO/scripts/cutover-inngest.sh"; do
+  [[ -r "$_f" ]] || FOT_H_MISSING+=" $_f"
 done
+for _f in "${FOT_H_FILES[@]}"; do
+  case "$_f" in "$SCRIPT_DIR"/*/*) FOT_H_SUBDIR=1 ;; esac
+  _fot_h_scan "$_f" "${_f##*/}"
+done
+FOT_H_OK=1
+for _i in "${!FOT_H_ALLOW[@]}"; do [[ "${FOT_H_SEEN[$_i]:-0}" -eq 1 ]] || FOT_H_OK=0; done
 TOTAL=$((TOTAL + 1))
-if [[ -z "$FOT_H_MISSING" && -z "$FOT_H_BAD" && "${#FOT_H_FILES[@]}" -ge 3 && "$FOT_H_OK" -eq "${#FOT_H_ALLOW[@]}" \
-      && "${FOT_H_SEEN[ci-deploy.sh]:-0}" -eq 1 && "${FOT_H_SEEN[cat-deploy-state.sh]:-0}" -eq 1 ]]; then
-  PASS=$((PASS + 1)); echo "  PASS: T-14081-h dial-site census over ${#FOT_H_FILES[@]} files: exactly the ${#FOT_H_ALLOW[@]} allowlisted https :9443 peer dials, no http:// peer dial, no curl -k/--insecure, no other :9000/:9443 hook dial on any non-comment line"
+if [[ "$FOT_H_CTL" == "$FOT_H_CTL_WANT" && -n "$FOT_H_IDS" && "$FOT_H_IDS" == *deploy-peer* && "$FOT_H_SUBDIR" == 1 \
+      && -z "$FOT_H_MISSING" && -z "$FOT_H_BAD" && "${#FOT_H_FILES[@]}" -ge 4 && "$FOT_H_OK" == 1 ]]; then
+  PASS=$((PASS + 1)); echo "  PASS: T-14081-h dial-site census over ${#FOT_H_FILES[@]} files (hook ids from hooks.json.tmpl, any depth): each of the ${#FOT_H_ALLOW[@]} allowlisted https dials exactly once, no http:// hook dial, no curl -k/--insecure, no other :9000/:9443 dial; must-fire control fired"
 else
-  FAIL=$((FAIL + 1)); echo "  FAIL: T-14081-h dial-site census: approved=$FOT_H_OK (want ${#FOT_H_ALLOW[@]}; ci-deploy=${FOT_H_SEEN[ci-deploy.sh]:-0} cat-deploy-state=${FOT_H_SEEN[cat-deploy-state.sh]:-0}) files=${#FOT_H_FILES[@]} missing=[$FOT_H_MISSING] violations=[$(printf '%s' "$FOT_H_BAD" | cut -c1-300)]"
+  FAIL=$((FAIL + 1)); echo "  FAIL: T-14081-h dial-site census: control=[$FOT_H_CTL] (want [$FOT_H_CTL_WANT]) ids=[${FOT_H_IDS:0:80}] subdir=$FOT_H_SUBDIR allow-seen=[$(for _i in "${!FOT_H_ALLOW[@]}"; do printf '%s=%s ' "$_i" "${FOT_H_SEEN[$_i]:-0}"; done)] files=${#FOT_H_FILES[@]} missing=[$FOT_H_MISSING] violations=[$(printf '%s' "$FOT_H_BAD" | cut -c1-300)]"
 fi
 
 # (i) TD-2: with SOLEUR_WEBHOOK_TLS_CA_FILE UNSET the script's own default applies, and it must be the path the installer

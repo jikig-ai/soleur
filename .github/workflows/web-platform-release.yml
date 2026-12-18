@@ -1754,7 +1754,7 @@ jobs:
                   # #14081 PR 2a (CTO C2c): web-1 promoted but a peer did not accept the
                   # fan-out. Warning only (no step outcome changes); REASON is compared, never echoed.
                   if [ "$REASON" = "ok_peer_fanout_degraded" ]; then
-                    echo "::warning::peer fan-out degraded on web-1 (reason=ok_peer_fanout_degraded) — verify-peer-deploy will fail this release: at the first terminal peer error (ca_missing, unsigned, failed deploy), within ~30s once no accepted peer is still deploying, or at its deadline; see FANOUT: lines"
+                    echo "::warning::peer fan-out degraded on web-1 (reason=ok_peer_fanout_degraded) — verify-peer-deploy will fail this release: at the first terminal peer error (ca_missing, unsigned, failed deploy), within ~30–90 s once no accepted peer is still deploying, or at its deadline; see FANOUT: lines (Better Stack, tag ci-deploy)"
                   fi
                   exit 0
                 fi
@@ -2140,8 +2140,12 @@ jobs:
               if [ -n "$PEER_ERROR" ]; then
                 # Terminal on first sight: `unsigned` (web-1 could not sign the
                 # peer read — a credential/hooks.json defect) and `ca_missing`
-                # (web-1 has no pinned webhook CA to verify the peer's :9443 TLS
-                # against — #14081 PR 2a, CTO F6). Neither can heal inside this
+                # (web-1's pinned webhook CA file, /etc/soleur/webhook-tls-ca.pem,
+                # is absent or unreadable when it reads the peer over :9443 —
+                # #14081 PR 2a, CTO F6. main's terraform_data.webhook_tls_install
+                # installs that CA on web-1, so this is an install gap or race,
+                # not the steady state, and never the peer's fault; the lever
+                # is a reinstall_generation bump on webhook_tls_install). Neither can heal inside this
                 # poll budget. Transport classes (unreachable, tls_error,
                 # http_<code>, not_json, bad_peer) are web-1's observation of the
                 # channel, not the peer's verdict — a slow-but-healthy peer
@@ -2153,7 +2157,11 @@ jobs:
                 # is only named on the budget line (CTO D1).
                 case "$PEER_ERROR" in
                   unsigned|ca_missing)
-                    echo "::error::peer $PEER_IP deploy failed (reason=$PEER_ERROR)"
+                    if [ "$PEER_ERROR" = "ca_missing" ]; then
+                      echo "::error::web-1 cannot verify peer $PEER_IP (reason=ca_missing) — web-1's CA file /etc/soleur/webhook-tls-ca.pem is absent or unreadable; the peer is not at fault. Lever: bump reinstall_generation on terraform_data.webhook_tls_install (web-1) in a PR"
+                    else
+                      echo "::error::peer $PEER_IP deploy failed (reason=$PEER_ERROR)"
+                    fi
                     echo "$PEER_JSON" | jq .
                     exit 1
                     ;;
@@ -2229,7 +2237,7 @@ jobs:
           else
             BUDGET_NOTE=""
             if [ "$LAST_REASON" = "ok_peer_fanout_degraded" ]; then
-              BUDGET_NOTE=" — fan-out was not accepted; no retry occurs this run; see FANOUT: lines"
+              BUDGET_NOTE=" — fan-out was not accepted; no retry occurs this run; see FANOUT: lines (Better Stack, tag ci-deploy)"
             fi
             echo "::error::web-1 deploy reason at budget: ${LAST_REASON:-none}${BUDGET_NOTE}"
             for PEER_IP in $UNRESOLVED; do
