@@ -819,7 +819,7 @@ J-c stays minimal (R3).
   10.0.1.11` is **not set now**; setting it is a `user_data` edit and requires a bastion replace when the base image
   moves to OpenSSH ≥ 9.8.
 
-J-c (#12867, #14049) returned the jump to web-1 for the G1b (#10582) CI SSH key rotation and bastion rebake (`179612616 -> 181097155`, run `49772673436`); after `jump-dial-probe` (`arm=via-web-2`, run `49775339362`) passed on the rebaked bastion with the rotated key, this flip returns `local.jump_holder` to `"bastion"`. (Superseded 2026-12-17: the J-c standby drain #14272 returned the holder to `web-1` for C-b's activation replace, DR-1; it stays `web-1` until J-d's R10 re-flip. See the connector addendum's Activation record.)
+J-c (#12867, #14049) returned the jump to web-1 for the G1b (#10582) CI SSH key rotation and bastion rebake (`179612616 -> 181097155`, run `49772673436`); after `jump-dial-probe` (`arm=via-web-2`, run `49775339362`) passed on the rebaked bastion with the rotated key, this flip returns `local.jump_holder` to `"bastion"`. (Superseded 2026-12-17: the J-c standby drain #14272 returned the holder to `web-1` for C-b's activation replace, DR-1; it stays `web-1` until J-d's R10 re-flip. See the connector addendum's Activation record.) J-d (#12867) is that re-flip: after `jump-dial-probe` (`arm=via-web-2`, run `50300875269`) passed `verdict=PASS hops=3 targets=3 ok=3` on bastion `181384015` (the C-b activation replace), it returns `local.jump_holder` to `"bastion"`; the J-e standby drain PR returns it to `web-1` if R13 calls for it.
 
 ### Addendum: 2026-12-13, CI key custody move (#12867 step 3, #13786)
 
