@@ -1,6 +1,6 @@
 ---
 component: web-platform
-updated: 2026-11-02
+updated: 2026-12-18
 primary_location: apps/web-platform/
 dependencies: [skills, agents, knowledge-base]
 ---
@@ -27,6 +27,12 @@ Give founders a browser-based surface for the same Company-as-a-Service workflow
 - `components/` — React UI, including the Button primitive family (`components/ui/README.md`)
 - `lib/` — shared client/server helpers (feature flags, Inngest, auth, C4 embed)
 - `supabase/` — migrations and RLS policies
+
+### Hosted OpenCode
+
+- `server/opencode-route-config.ts` is the default-deny provider/model/billing eligibility chokepoint; a route row or flag flip alone does not authorize customer production use.
+- `server/opencode-credential-provider.ts`, the OpenCode launcher, derived sandbox deny census, exact-host egress evidence, settings eligibility enumeration, and route-decision events are the shared provider-onboarding interfaces.
+- The engine is flag-off and synthetic-only. Provider additions reuse these interfaces and the generic Connected Services `PROVIDER_CONFIG` write path rather than parallel custody, network-control, or observability subsystems. See [ADR-349](../../engineering/architecture/decisions/ADR-349-opencode-vendor-neutral-sandbox-engine.md).
 
 ## Dependencies
 
