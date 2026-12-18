@@ -144,7 +144,7 @@ from ADR-344 §2.3.1). Every runner error body will be `{"code":"<reason>"}`: th
 | Status | Body `code` | Runner meaning | Signed |
 |---|---|---|---|
 | `202` | none | the `ops` row and the request nonce committed in one transaction; stage started | yes |
-| `409` | `stale_execution_epoch` | a row for this `opKey` carries a higher `executionEpoch`, or the same `executionEpoch` and a higher `stageAttempt` | yes |
+| `409` | `stale_execution_epoch` | a row for this `opKey` carries a higher `executionEpoch`, or the same `executionEpoch` and a higher `stageAttempt` (the code keeps its ADR-344 name for both cases) | yes |
 | `409` | `duplicate_in_flight` | a row for this `(opKey, executionEpoch, stageAttempt)` is running or completed; for a completed row the stored terminal callback is re-sent | yes |
 | `409` | `attempt_in_flight` | an earlier attempt of this `opKey` is still running; no row is written for this one | yes |
 | `410` | `tenant_erased` | an `erased_tenants` row exists for the hash of the envelope's `tenantId` | yes |
@@ -187,6 +187,9 @@ Purge will be exempt from `nonce_store_fresh`, because replaying a purge is harm
 
 `POST /v1/callbacks/stage`, runner to Worker, 9-field HMAC direction `runner-to-worker` with `CALLBACK_HMAC_SECRET`
 (unchanged from ADR-344 §2.3.1). The runner will track `ops.callback_state` as `pending`, `delivered` or `abandoned`.
+Every callback will carry `stageAttempt`. In `hetzner_tunnel` mode the Worker will refuse, with 409, a callback that
+lacks it or whose `(executionEpoch, stageAttempt)` is below the run's current one, and will not apply it (the existing
+stale-attempt refusal in `apps/factory-orchestrator/worker/src/index.ts` runs only when the field is present).
 
 | Worker answer | Runner action |
 |---|---|
@@ -220,10 +223,13 @@ One SQLite file will hold three tables: `ops` (keyed by `(opKey, executionEpoch,
 - One `opKey` never has two running stages. A dispatch for an `opKey` whose earlier attempt is still `running` will
   get 409 `attempt_in_flight` and write no row; the runner never aborts a running stage for a newer attempt. The
   Worker retries that dispatch with backoff until the earlier attempt ends (its terminal callback, or the D11 kill),
-  bounded by the newer attempt's own deadline. Reconcile reads the
-  row with the highest `(executionEpoch, stageAttempt)` for the `opKey`.
-- Every refusal (400, 409, 410, 422, 429, 503) will be decided before anything is written, and the `202` path writes
-  the nonce and the new row in one transaction.
+  bounded by the newer attempt's own deadline; each retry is a new request with a fresh nonce and timestamp, and on
+  exhaustion the Worker records terminal `failed` with reason `attempt_in_flight`. Reconcile reads the row with the
+  highest `(executionEpoch, stageAttempt)` for the `opKey`, so in this window it returns the earlier attempt's row; a
+  `stageAttempt` that does not match the newer attempt means "not yet admitted, keep retrying the dispatch".
+- Every refusal (400, 409, 410, 422, 429, 503) will be decided before any row or nonce is written, and the `202` path
+  writes the nonce and the new row in one transaction. The one write a refusal makes is the `duplicate_in_flight`
+  re-send, which may set the completed row's `callback_state` back to `pending`.
 - At startup, every row still `running` will become completed with reason `runner_restart_aborted`, its workspace
   will be deleted, and the runner will send a signed failure callback for it. Reconcile will then answer
   `found_completed`.
@@ -304,11 +310,15 @@ terminal failure reason. The Worker-side refusal of non-synthetic tenants in `he
 ### D14 — Infra shape for the build PR
 
 - Extend `apps/factory-orchestrator/infra/` with three apply stages gated by `var.runner_stage`, never `-target`:
-  A1 (`access`: Access app, policy, service token), A2 (`host`: server, firewall, volume, tunnel and its config,
-  DNS) and A3 (`tunnel_up`: the secrets in the runner's Doppler config, meaning the tunnel token and the runner-side
-  HMAC secret copies; the config's read token is not a Terraform resource, D2). The runner Doppler project and its
-  `stg` config sit outside the stages: they are `prevent_destroy` (D2), always present, and no stage change plans
-  their deletion, as the cutover runbook names them.
+  A1 (`access`: Access app, policy, service token, and the dispatch HMAC `random_password` with its Worker-side
+  copy), A2 (`host`: server, firewall, volume attachment, tunnel and its config, DNS) and A3 (`tunnel_up`: the
+  per-connection secrets in the runner's Doppler config, meaning the tunnel token and the runner-side HMAC secret
+  copies; the config's read token is not a Terraform resource, D2). The cutover runbook names each stage's expected
+  set.
+- Unstaged: the LUKS volume (Volume lifecycle), the runner Doppler project and its `stg` config (D2), and the
+  host-lifetime secrets in that config (the LUKS key, the Better Stack source token and the GHCR pull token,
+  Credential inventory rows 5 to 7). The first apply creates them, and no stage change plans their deletion, since
+  they are `prevent_destroy`. Their removal is a separate attended decommission step the build PR writes.
 - One `hcloud_server` of the smallest shared-vCPU x86 type in a dedicated Hetzner project, EU location pinned to
   `hel1`, `fsn1` or `nbg1` (default `hel1`, no fallback), an `hcloud_firewall` with zero inbound rules, cloud-init
   only, one host.
@@ -373,16 +383,16 @@ The single owner of the build items. Every row is PLANNED for the #14326 build P
 | D6 Nonces | runner | PLANNED | replay across restarts | durable nonces in the `ops` transaction; 503 `nonce_store_fresh` for a store younger than 300 s |
 | D6 Nonces | Worker | PLANNED | replay across restarts | replace the terminal `retryable_upstream` handling of 503 with bounded retry plus backoff covering the 300 s window (the 503 mapping itself already exists) |
 | D7 State | runner | PLANNED | dispatch dedupe by `opKey` | rows keyed by `(opKey, executionEpoch, stageAttempt)`; refusals decided before any write; insert before 202; 409 `duplicate_in_flight` with terminal-callback re-send; 409 `attempt_in_flight` while an earlier attempt runs; reconcile reads the highest attempt; restart abort with `runner_restart_aborted` callbacks; resume `pending` callbacks; log `callback_abandoned` |
-| D7 State | Worker | PLANNED | reconcile reply binding | bind reconcile replies on `runId`, `executionEpoch`, `stageAttempt` and `opKey`; add `stageAttempt` to the callback dedup key (`runId:opKey:executionEpoch:stageAttempt`); accept the `runner_restart_aborted` failure reason |
+| D7 State | Worker | PLANNED | reconcile reply binding | bind reconcile replies on `runId`, `executionEpoch`, `stageAttempt` and `opKey`; add `stageAttempt` to the callback dedup key (`runId:opKey:executionEpoch:stageAttempt`); require `stageAttempt` on callbacks and refuse stale-attempt callbacks (D5 callbacks); retry and record `attempt_in_flight` per D7; accept the `runner_restart_aborted` failure reason |
 | D8 Storage | runner | PLANNED | — | tmpfs workspace root; SQLite only on the LUKS mapper path; 503 `state_store_unavailable` |
 | D10 Purge | runner | PLANNED | runner-side erasure source of truth | idempotent signed purge on `/v1/purge` (hash only); `erased_tenants`; reconcile checks `erased_tenants` first and answers 410 only with a row; purge golden vector |
 | D10 Purge | Worker | PLANNED | reconcile `410` mapping (table row) | map reconcile 410 `tenant_erased` to cancel only when `isTenantErased` confirms, else `probe_error`; tombstone check on every dispatch attempt; call purge after the R2 tombstone with durable retry for 23 h 30 min; add the tenant to the reconcile request if absent; record `runner-acknowledged` or `runner-unacknowledged` |
 | D11 Lifetime | runner | PLANNED | — | 400 above 23 h; kill at `timeoutMs − 60 s`; 23 h 30 min workspace bound; 15-minute sweeper deleting workspaces, `ops` rows at 30 days, nonces at 600 s and `erased_tenants` at `expires_at` |
 | D11 Lifetime | Worker | PLANNED | — | lower the accepted `timeoutMs` bound to 23 h in `hetzner_tunnel` mode, as a refusal, in or before the enabling PR |
-| Dispatch mapping | Worker | PLANNED | — | retry 429 honouring `Retry-After`; 400 `stage_timeout_exceeds_runner_cap` and 422 `tenant_not_admitted` are terminal `failed`, the code recorded as the reason; 409 `duplicate_in_flight` waits for the callback; 409 `attempt_in_flight` retries the dispatch with backoff within the attempt's deadline |
+| Dispatch mapping | Worker | PLANNED | — | retry 429 honouring `Retry-After`; 400 `stage_timeout_exceeds_runner_cap` and 422 `tenant_not_admitted` (D13) are terminal `failed`, the code recorded as the reason; 409 `duplicate_in_flight` waits for the callback; 409 `attempt_in_flight` per D7 |
 | `dispatchMode` on `/health` | Worker | PLANNED (#14327, CTO F4b, or the #14326 build PR if it lands first) | — | observable dispatch mode |
 | D12 Logs | infra | PLANNED | log shipping (runbook precondition vii) | journald settings, Vector allowlist rows and drift fixture, Better Stack test marker |
-| D14 Infra | infra | PLANNED | topology | Terraform stages A1/A2/A3, firewall, volume, tunnel, Access app and service token, `random_password`, runner Doppler project |
+| D14 Infra | infra | PLANNED | topology | Terraform stages A1/A2/A3 and the unstaged resources (D14), firewall, volume, tunnel, Access app and service token, `random_password`, runner Doppler project, decommission step |
 | D14 Access | infra | PLANNED | — | per-ingress `origin_request.access`, with the service-token JWT probe (a) |
 | D2 Worker Doppler wording | infra | PLANNED | — | `apps/factory-orchestrator/infra/access.tf`, `apps/factory-orchestrator/infra/variables.tf` and `apps/factory-orchestrator/infra/outputs.tf` call `soleur/dev_factory_staging` "isolated", but it is a branch of `soleur/dev` sharing 62 inherited secret names (measured 2026-12-18, names only); correct the wording and decide whether that config should stop inheriting from `soleur/dev` |
 | Posture | infra | PLANNED | — | encryption-posture ledger rows for the new connections and volume; Access service-token expiry notification coverage |
@@ -409,8 +419,8 @@ In first-revoke order for the compromise runbook. Every credential is PLANNED.
 
 | # | Credential | Held by | Read by | Rotation and revoke path |
 |---|---|---|---|---|
-| 1 | cloudflared tunnel token | runner Doppler project | runner host cloudflared | rotate the tunnel token in Terraform and replace the host; revoking it disconnects the origin first, so a stolen connector cannot impersonate the runner |
-| 2 | config-scoped Doppler read token | runner host | runner service at boot | revoke the token in Doppler, then re-issue through the build PR's minting path; it unlocks every secret below, which is why it is second |
+| 1 | cloudflared tunnel token | runner Doppler project | runner host cloudflared | rotate the tunnel secret through the Cloudflare API (`PATCH` on the tunnel, cutover runbook §7.2 step 1), then replace the host; revoking it disconnects the origin first, so a stolen connector cannot impersonate the runner |
+| 2 | config-scoped Doppler read token | runner host | runner service at boot | revoke every service token on the runner config in Doppler, then re-issue through the build PR's minting path; it unlocks every secret below, which is why it is second |
 | 3 | dispatch HMAC secret (`FACTORY_RUNNER_DISPATCH_HMAC_SECRET`) | one `random_password`, copied to the Worker and the runner | Worker (sign requests, verify responses), runner (verify requests, sign responses) | one Terraform apply regenerates both copies |
 | 4 | callback HMAC secret (`CALLBACK_HMAC_SECRET`) | one `random_password`, copied to the Worker and the runner | runner (sign callbacks), Worker (verify) | one Terraform apply regenerates both copies |
 | 5 | LUKS volume key | runner Doppler project | cloud-init at unlock | add a new keyslot, re-key, remove the old slot; keyward release is a production gate |
