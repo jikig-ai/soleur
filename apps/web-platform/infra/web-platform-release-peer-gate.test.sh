@@ -335,7 +335,7 @@ fi
 # Runs in the top-level suite and in self-test rows that ask for it
 # (PRG_BEHAVIOUR=1); the static-only rows skip it to bound the self-test cost.
 if [ -z "${PRG_SELFTEST:-}" ] || [ "${PRG_BEHAVIOUR:-}" = 1 ]; then
-  BEH="$(mktemp -d "${TMPDIR:-/var/tmp}/prg-beh.XXXXXXXX")" || { echo "FAIL: mktemp for the behaviour rows" >&2; exit 2; }
+  BEH="$(mktemp -d -t prg-beh.XXXXXXXX)" || { echo "FAIL: mktemp for the behaviour rows" >&2; exit 2; }
   trap '[ -n "${BEH:-}" ] && rm -rf "$BEH"; [ -n "${MUT:-}" ] && rm -rf "$MUT"' EXIT
   mkdir -p "$BEH/bin" "$BEH/fx"
   cat > "$BEH/bin/curl" <<'STUB'
@@ -476,7 +476,7 @@ assert_fixture_dir() {
   esac
 }
 if [ -z "${PRG_SELFTEST:-}" ]; then
-  MUT="$(mktemp -d "${TMPDIR:-/var/tmp}/prg-mut.XXXXXXXX")" || { echo "FAIL: mktemp for the self-test" >&2; exit 2; }
+  MUT="$(mktemp -d -t prg-mut.XXXXXXXX)" || { echo "FAIL: mktemp for the self-test" >&2; exit 2; }
   assert_fixture_dir "$MUT"
   trap '[ -n "${BEH:-}" ] && rm -rf "$BEH"; [ -n "${MUT:-}" ] && rm -rf "$MUT"' EXIT
   # prg_row <name> <expect red|green> <sed-script> [<message the RED run must print>] [beh]
