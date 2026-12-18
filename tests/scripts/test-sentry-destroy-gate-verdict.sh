@@ -180,8 +180,8 @@ t_fail_message_names_flag
 # passed through `env -i` as "" when the runner did not set it, so both unset
 # and empty must still exit 0 with the notice and no write error.
 t_skip_arm_notice() {
-  local sf out rc
-  sf=$(mktemp)
+  local out rc
+  sf=$(mktemp); trap 'rm -f "$sf"' EXIT
   rc=0; out=$(env -u GITHUB_STEP_SUMMARY bash "$VERDICT" success skipped false 2>&1) || rc=$?
   if [[ "$rc" -eq 0 && "$out" == *"::notice::"* && "$out" != *"No such file"* ]]; then
     _report "T14 skipped arm: exit 0 + ::notice:: with GITHUB_STEP_SUMMARY unset" ok
