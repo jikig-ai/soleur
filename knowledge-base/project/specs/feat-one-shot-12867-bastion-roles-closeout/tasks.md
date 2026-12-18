@@ -28,14 +28,14 @@ text from the plan's fenced blocks and from `clo-ruling.md`.
 
 ## 4. Ledger
 
-- [x] 4.1 D.1 bastion connector `pqc_evidence`; D.2 its `does_not_defend` (AC8).
-- [x] 4.2 D.3 both zot rows: justification, reevaluate_when, pqc_evidence marker; `expires_on` untouched (AC10).
+- [ ] 4.1 D.1 bastion connector `pqc_evidence`; D.2 its `does_not_defend` (AC8). Edits done. AC8's literal `jq '.. | objects | select(.connection? | startswith(...))'` errors (`startswith() requires string inputs` on objects without `.connection`); the `## Observability` discoverability probe and the null-safe `(.connection? // "")` form print `Verified live post-replace on 2026-12-17:`; `grep -c '\[prod-unmeasured\]'` prints 2.
+- [ ] 4.2 D.3 both zot rows: justification, reevaluate_when, pqc_evidence marker; `expires_on` untouched (AC10). Edits done. AC10's literal `git diff origin/main...HEAD -- <ledger> | grep -c expires_on` prints 2: both hits are unchanged context lines next to `reevaluate_when`; `git diff -U0` prints 0. The other AC10 checks pass.
 - [x] 4.3 `jq empty` + `python3 scripts/lint-encryption-posture.py` (AC9).
 
 ## 5. Runbooks
 
-- [ ] 5.1 E.1 `bastion-host.md` "Once born" bullet; E.2 connector-section notes (AC12).
-- [ ] 5.2 E.3 `zot-registry-revert.md` in-place rewrite (AC12).
+- [x] 5.1 E.1 `bastion-host.md` "Once born" bullet; E.2 connector-section notes (AC12).
+- [x] 5.2 E.3 `zot-registry-revert.md` in-place rewrite (AC12).
 
 ## 6. Legal records
 
