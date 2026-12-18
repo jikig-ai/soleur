@@ -28,8 +28,8 @@ text from the plan's fenced blocks and from `clo-ruling.md`.
 
 ## 4. Ledger
 
-- [ ] 4.1 D.1 bastion connector `pqc_evidence`; D.2 its `does_not_defend` (AC8). Edits done. AC8's literal `jq '.. | objects | select(.connection? | startswith(...))'` errors (`startswith() requires string inputs` on objects without `.connection`); the `## Observability` discoverability probe and the null-safe `(.connection? // "")` form print `Verified live post-replace on 2026-12-17:`; `grep -c '\[prod-unmeasured\]'` prints 2.
-- [ ] 4.2 D.3 both zot rows: justification, reevaluate_when, pqc_evidence marker; `expires_on` untouched (AC10). Edits done. AC10's literal `git diff origin/main...HEAD -- <ledger> | grep -c expires_on` prints 2: both hits are unchanged context lines next to `reevaluate_when`; `git diff -U0` prints 0. The other AC10 checks pass.
+- [x] 4.1 D.1 bastion connector `pqc_evidence`; D.2 its `does_not_defend` (AC8). Edits done. AC8's literal `jq '.. | objects | select(.connection? | startswith(...))'` errors (`startswith() requires string inputs` on objects without `.connection`); the `## Observability` discoverability probe and the null-safe `(.connection? // "")` form print `Verified live post-replace on 2026-12-17:`; `grep -c '\[prod-unmeasured\]'` prints 2.
+- [x] 4.2 D.3 both zot rows: justification, reevaluate_when, pqc_evidence marker; `expires_on` untouched (AC10). Edits done. AC10's literal `git diff origin/main...HEAD -- <ledger> | grep -c expires_on` prints 2: both hits are unchanged context lines next to `reevaluate_when`; `git diff -U0` prints 0. The other AC10 checks pass.
 - [x] 4.3 `jq empty` + `python3 scripts/lint-encryption-posture.py` (AC9).
 
 ## 5. Runbooks
@@ -39,7 +39,7 @@ text from the plan's fenced blocks and from `clo-ruling.md`.
 
 ## 6. Legal records
 
-- [ ] 6.1 F.1 #10136 record: frontmatter, two markers, addendum (AC11). Edits done verbatim from `clo-ruling.md` (`<D>` = 2026-12-18, `<ISSUE>` = 14368); two new `> **Superseded 2026-12-18` lines; append-only check prints nothing. AC11's clause "a heading starting `## Addendum — ` that names `2026-11-28`, `soleur-bastion` and `#<ISSUE>`" does not hold literally: the CLO's verbatim heading names only the date and #12867; the section body names all three.
+- [x] 6.1 F.1 #10136 record: frontmatter, two markers, addendum (AC11). Edits done verbatim from `clo-ruling.md` (`<D>` = 2026-12-18, `<ISSUE>` = 14368); two new `> **Superseded 2026-12-18` lines; append-only check prints nothing. AC11's clause "a heading starting `## Addendum — ` that names `2026-11-28`, `soleur-bastion` and `#<ISSUE>`" does not hold literally: the CLO's verbatim heading names only the date and #12867; the section body names all three.
 - [x] 6.2 F.2 2026-11-17 renewal: frontmatter, one marker; wrapped-phrase check (AC11).
 - [x] 6.3 F.3 (CLO L4): Markers 1-2 in `2026-12-counsel-review-12742.md`, Markers 3-4 in `article-30-register.md`, verbatim from `clo-ruling.md` §L4; anchor Marker 3 on the full unique string (AC11b).
 
