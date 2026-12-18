@@ -145,7 +145,8 @@ from ADR-344 §2.3.1). Every runner error body will be `{"code":"<reason>"}`: th
 |---|---|---|---|
 | `202` | none | the `ops` row and the request nonce committed in one transaction; stage started | yes |
 | `409` | `stale_execution_epoch` | a row for this `opKey` carries a higher `executionEpoch`, or the same `executionEpoch` and a higher `stageAttempt` | yes |
-| `409` | `duplicate_in_flight` | any row for this `opKey` is running, or a row for this `(opKey, executionEpoch, stageAttempt)` is completed; for a completed row the stored terminal callback is re-sent | yes |
+| `409` | `duplicate_in_flight` | a row for this `(opKey, executionEpoch, stageAttempt)` is running or completed; for a completed row the stored terminal callback is re-sent | yes |
+| `409` | `attempt_in_flight` | an earlier attempt of this `opKey` is still running; no row is written for this one | yes |
 | `410` | `tenant_erased` | an `erased_tenants` row exists for the hash of the envelope's `tenantId` | yes |
 | `422` | `tenant_not_admitted` | the envelope's `tenantId` is not a synthetic `tenant-staging-*` tenant (D13) | yes |
 | `429` | `runner_busy` | admission is full; a `Retry-After` header gives the wait | no |
@@ -216,9 +217,10 @@ One SQLite file will hold three tables: `ops` (keyed by `(opKey, executionEpoch,
 - A dispatch matching a completed `(opKey, executionEpoch, stageAttempt)` row will get 409 `duplicate_in_flight`, and
   the runner will re-send the stored terminal callback. A new attempt must carry a higher `stageAttempt` or
   `executionEpoch`.
-- One `opKey` never has two running stages. A dispatch for an `opKey` that already has a `running` row, whatever that
-  row's attempt, will get 409 `duplicate_in_flight`; the runner never aborts a running stage for a newer attempt. The
-  newer attempt starts only once the running one ends (its terminal callback, or the D11 kill). Reconcile reads the
+- One `opKey` never has two running stages. A dispatch for an `opKey` whose earlier attempt is still `running` will
+  get 409 `attempt_in_flight` and write no row; the runner never aborts a running stage for a newer attempt. The
+  Worker retries that dispatch with backoff until the earlier attempt ends (its terminal callback, or the D11 kill),
+  bounded by the newer attempt's own deadline. Reconcile reads the
   row with the highest `(executionEpoch, stageAttempt)` for the `opKey`.
 - Every refusal (400, 409, 410, 422, 429, 503) will be decided before anything is written, and the `202` path writes
   the nonce and the new row in one transaction.
@@ -303,8 +305,10 @@ terminal failure reason. The Worker-side refusal of non-synthetic tenants in `he
 
 - Extend `apps/factory-orchestrator/infra/` with three apply stages gated by `var.runner_stage`, never `-target`:
   A1 (`access`: Access app, policy, service token), A2 (`host`: server, firewall, volume, tunnel and its config,
-  DNS, the runner Doppler project and its `stg` config) and A3 (`tunnel_up`: the secrets in that config, meaning the
-  tunnel token and the runner-side HMAC secret copies; the config's read token is not a Terraform resource, D2), as the cutover runbook names them.
+  DNS) and A3 (`tunnel_up`: the secrets in the runner's Doppler config, meaning the tunnel token and the runner-side
+  HMAC secret copies; the config's read token is not a Terraform resource, D2). The runner Doppler project and its
+  `stg` config sit outside the stages: they are `prevent_destroy` (D2), always present, and no stage change plans
+  their deletion, as the cutover runbook names them.
 - One `hcloud_server` of the smallest shared-vCPU x86 type in a dedicated Hetzner project, EU location pinned to
   `hel1`, `fsn1` or `nbg1` (default `hel1`, no fallback), an `hcloud_firewall` with zero inbound rules, cloud-init
   only, one host.
@@ -368,14 +372,14 @@ The single owner of the build items. Every row is PLANNED for the #14326 build P
 | D5 Response signing | Worker | PLANNED | reconcile response signing | verify signatures on every signed response; missing or invalid maps to `probe_error` (reconcile) or `failed` (dispatch) |
 | D6 Nonces | runner | PLANNED | replay across restarts | durable nonces in the `ops` transaction; 503 `nonce_store_fresh` for a store younger than 300 s |
 | D6 Nonces | Worker | PLANNED | replay across restarts | replace the terminal `retryable_upstream` handling of 503 with bounded retry plus backoff covering the 300 s window (the 503 mapping itself already exists) |
-| D7 State | runner | PLANNED | dispatch dedupe by `opKey` | rows keyed by `(opKey, executionEpoch, stageAttempt)`; refusals decided before any write; insert before 202; 409 `duplicate_in_flight` while any attempt of the `opKey` runs, with terminal-callback re-send for a completed one; reconcile reads the highest attempt; restart abort with `runner_restart_aborted` callbacks; resume `pending` callbacks; log `callback_abandoned` |
-| D7 State | Worker | PLANNED | reconcile reply binding | bind reconcile replies on `runId`, `executionEpoch`, `stageAttempt` and `opKey`; accept the `runner_restart_aborted` failure reason |
+| D7 State | runner | PLANNED | dispatch dedupe by `opKey` | rows keyed by `(opKey, executionEpoch, stageAttempt)`; refusals decided before any write; insert before 202; 409 `duplicate_in_flight` with terminal-callback re-send; 409 `attempt_in_flight` while an earlier attempt runs; reconcile reads the highest attempt; restart abort with `runner_restart_aborted` callbacks; resume `pending` callbacks; log `callback_abandoned` |
+| D7 State | Worker | PLANNED | reconcile reply binding | bind reconcile replies on `runId`, `executionEpoch`, `stageAttempt` and `opKey`; add `stageAttempt` to the callback dedup key (`runId:opKey:executionEpoch:stageAttempt`); accept the `runner_restart_aborted` failure reason |
 | D8 Storage | runner | PLANNED | — | tmpfs workspace root; SQLite only on the LUKS mapper path; 503 `state_store_unavailable` |
 | D10 Purge | runner | PLANNED | runner-side erasure source of truth | idempotent signed purge on `/v1/purge` (hash only); `erased_tenants`; reconcile checks `erased_tenants` first and answers 410 only with a row; purge golden vector |
 | D10 Purge | Worker | PLANNED | reconcile `410` mapping (table row) | map reconcile 410 `tenant_erased` to cancel only when `isTenantErased` confirms, else `probe_error`; tombstone check on every dispatch attempt; call purge after the R2 tombstone with durable retry for 23 h 30 min; add the tenant to the reconcile request if absent; record `runner-acknowledged` or `runner-unacknowledged` |
 | D11 Lifetime | runner | PLANNED | — | 400 above 23 h; kill at `timeoutMs − 60 s`; 23 h 30 min workspace bound; 15-minute sweeper deleting workspaces, `ops` rows at 30 days, nonces at 600 s and `erased_tenants` at `expires_at` |
 | D11 Lifetime | Worker | PLANNED | — | lower the accepted `timeoutMs` bound to 23 h in `hetzner_tunnel` mode, as a refusal, in or before the enabling PR |
-| Dispatch mapping | Worker | PLANNED | — | retry 429 honouring `Retry-After`; 400 `stage_timeout_exceeds_runner_cap` and 422 `tenant_not_admitted` are terminal `failed`, the code recorded as the reason; 409 `duplicate_in_flight` waits for the callback |
+| Dispatch mapping | Worker | PLANNED | — | retry 429 honouring `Retry-After`; 400 `stage_timeout_exceeds_runner_cap` and 422 `tenant_not_admitted` are terminal `failed`, the code recorded as the reason; 409 `duplicate_in_flight` waits for the callback; 409 `attempt_in_flight` retries the dispatch with backoff within the attempt's deadline |
 | `dispatchMode` on `/health` | Worker | PLANNED (#14327, CTO F4b, or the #14326 build PR if it lands first) | — | observable dispatch mode |
 | D12 Logs | infra | PLANNED | log shipping (runbook precondition vii) | journald settings, Vector allowlist rows and drift fixture, Better Stack test marker |
 | D14 Infra | infra | PLANNED | topology | Terraform stages A1/A2/A3, firewall, volume, tunnel, Access app and service token, `random_password`, runner Doppler project |

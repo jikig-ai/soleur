@@ -268,7 +268,8 @@ attachment, the runner `cloudflare_zero_trust_tunnel_cloudflared` and its tunnel
 `factory-runner-staging.soleur.ai` to the localhost runner service, catch-all `http_status:404`), and the proxied CNAME.
 No `hcloud_network` membership. `user_data` installs a pinned, hash-checked `cloudflared` and never carries the tunnel
 token; the token reaches the host in A3 through the runner's Doppler config, read with its config-scoped read token,
-which is not a Terraform resource (ADR-352 D2). A2 also creates the runner Doppler project and its `stg` config.
+which is not a Terraform resource (ADR-352 D2). The runner Doppler project and its `stg` config are created outside the stages and are never deleted by a stage
+change (ADR-352 D2 and D14, `prevent_destroy`).
 
 ```bash
 factory_tf apply a2.tfplan
@@ -470,7 +471,9 @@ the owner names that exact command in the session.
 1. **Revoke every credential the runner host holds,** in the first-revoke order of ADR-352 § Credential inventory
    and first-revoke order: the cloudflared tunnel token first (rotate the tunnel secret through the Cloudflare API
    `PATCH /accounts/{account_id}/cfd_tunnel/{tunnel_id}`, which invalidates the old token and drops the connector),
-   then its Doppler read token (Doppler API token revoke on the runner config), then the rest of that inventory. The
+   then its Doppler read token (revoke every service token on the runner config:
+   `doppler run -p soleur-infra-privileged -c prd -- bash -c 'export DOPPLER_TOKEN="$DOPPLER_TOKEN_TF"; for s in $(doppler configs tokens -p soleur-factory-runner -c stg --json | jq -r ".[].slug"); do doppler configs tokens revoke "$s" -p soleur-factory-runner -c stg >/dev/null; done'`),
+   then the rest of that inventory. The
    v1 synthetic engine holds no repository credential.
 2. **Rotate `CALLBACK_HMAC_SECRET`** through a Worker binding apply, because `/v1/callbacks/stage` is on the public Worker
    origin. `random_password.callback_hmac_secret` (in `variables.tf`) feeds both the Worker binding and
@@ -558,10 +561,8 @@ leave a public route to the hostname without its Access application.
    ```
 
 2. **Revoke runner-held credentials** by lowering to `runner_stage=host`, which deletes the A3 resources (the runner
-   config's secrets). Its read token is not a Terraform resource (ADR-352 D2): first revoke it with
-   `doppler configs tokens revoke <slug> -p soleur-factory-runner -c stg`, the slug #14326's minting path records,
-   run under the same `doppler run ... DOPPLER_TOKEN="$DOPPLER_TOKEN_TF"` wrapper as §7.2 step 2, whose zero-token
-   check gates this step too. Revoke the other runner-held credentials in
+   config's secrets). Its read token is not a Terraform resource (ADR-352 D2): first revoke every service token on the runner config with the
+   §7.2 step 1 command, then run §7.2 step 2's zero-token check, which gates this step too. Revoke the other runner-held credentials in
    ADR-352's credential inventory in the same step, through IaC where #14326 manages them.
 
    ```bash
