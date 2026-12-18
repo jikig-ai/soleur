@@ -1057,7 +1057,7 @@ read_verify() {
 }
 
 # --- the dispatcher: one stage per invocation --------------------------------
-# Stage-table reads use $SCRIPT_REAL, never the path the script was invoked by: main() cd's first,
+# This function's stage-table reads use $SCRIPT_REAL, never the invoked path: main() cd's first,
 # so a relative one stops resolving here (#14383), and $SCRIPT_REAL is the file the digest hashes.
 dispatch_stage() {
   local stage="$1" class fn impact rollback flags="" n digest

@@ -881,10 +881,10 @@ check "$r" "w.18 (scenario 9) the write plan refuses an empty output"
 
 # #14383: a relative invocation from the repo root. main() cd's into the infra root before
 # dispatch_stage, so every stage-table read there must use the absolute $SCRIPT_REAL. The write-stage
-# plan (no --apply, stubs only) reaches the class lookup and the impact/rollback reads. The ledger
-# line is the check that pins those two reads: the IMPACT/ROLLBACK lines are re-read by the library
-# from the absolute path, so only the recorded digest matching the printed one proves them. Only
-# the SUT path is relative: $D/out, $LEDGER and $INFRA are absolute.
+# plan (no --apply, stubs only) reaches the class lookup and the impact/rollback reads. A read that
+# fails aborts the plan (PLAN_RC, STAGE_FAILED); a read that returns other text is caught only by
+# the ledger line, because the library re-reads the IMPACT/ROLLBACK lines it prints from the
+# absolute path. Only the SUT path is relative: $D/out, $LEDGER and $INFRA are absolute.
 new_case w-relative; make_clone; assert_fixture_dir "$D"
 _cwd="$PWD"
 cd "$D/clone" || exit 2
@@ -900,8 +900,9 @@ r=1
   && no_writes && r=0
 check "$r" "w.19 (#14383) the write plan run by a relative path from the repo root dispatches, records the digest it prints, and writes nothing"
 
-# #14383 (review TD-1): the unknown-stage branch's list read, by a relative path. st.5 runs by the
-# absolute $SUT, where a BASH_SOURCE read still resolves after the cd, so only this row pins it.
+# #14383 (review TD-1): the unknown-stage branch's list read, by a relative path. st.5 never checks
+# the list and runs by the absolute $SUT (where a BASH_SOURCE read still resolves after the cd), so
+# only this row pins it.
 new_case st-relative-unknown; make_clone; assert_fixture_dir "$D"
 _cwd="$PWD"
 cd "$D/clone" || exit 2

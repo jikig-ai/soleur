@@ -49,9 +49,11 @@ file, and every stage reports `SOLEUR_BOOTSTRAP_UNKNOWN_STAGE stage=<name>`; the
 read of the same missing file then trips `set -e`, so the run exits 2 with an empty stage list. The failure
 is fail-closed (nothing changes), but it blocks the #12158 owner seed run as documented.
 
-The fix points every post-`cd` stage-table read in `dispatch_stage` at `"$SCRIPT_PATH"`, which the
-script already computes as an absolute path (`SCRIPT_PATH="${SCRIPT_DIR}/$(basename "${BASH_SOURCE[0]}")"`,
-in the `# --- terminal outcome` block) before the `cd`. One regression row is added to the suite.
+The fix points every post-`cd` stage-table read in `dispatch_stage` at `"$SCRIPT_REAL"`, which the
+script already computes as an absolute path (`SCRIPT_REAL="$(soleur_approval_realpath "${BASH_SOURCE[0]}")"`,
+in the `# --- terminal outcome` block) before the `cd`, and which the plan digest already hashes.
+Two regression rows are added to the suite (w.19, and st.5r from review). This plan first named
+`$SCRIPT_PATH`; review of PR #14396 amended it (see the review addendum under Acceptance Criteria).
 
 **Detail level:** MINIMAL (one source file, four token swaps; one test row plus its floor bump).
 
@@ -142,10 +144,11 @@ reads), with the exact w.19 text from Step 1. No live CLI was reachable (the sui
    printed) as by an absolute path, so the approval gate an owner runs later is unchanged.
 3. P3: a regression that reintroduces a post-`cd` relative self-read reddens the suite.
 
-**Cut List.** None. The issue names exactly one mechanism (read from `$SCRIPT_PATH`), and it is the
-existing absolute path the script already computes; no new mechanism is introduced. A
+**Cut List.** None. The issue names one mechanism (read from `$SCRIPT_PATH`); review amended it to
+the sibling absolute path `$SCRIPT_REAL` the script already computes (the file the digest hashes;
+see the review addendum). No new mechanism is introduced. A
 `cd -`/`pushd` restructure of `main()` and a `realpath`-at-top rewrite were not proposed and buy
-nothing `$SCRIPT_PATH` does not.
+nothing `$SCRIPT_REAL` does not.
 
 **CLAUDE.md / AGENTS.md conventions applied.** `cq-write-failing-tests-before` (the row is run RED
 against the unfixed script first); `cq-test-fixtures-synthesized-only` (the row reuses the suite's
@@ -154,12 +157,12 @@ synthesized values); `cq-cite-content-anchor-not-line-number` (this plan cites c
 ## Files to Edit
 
 - `apps/web-platform/infra/scripts/relay-inngest-flip-read-token.sh` - inside `dispatch_stage()`
-  only, replace `"${BASH_SOURCE[0]}"` with `"$SCRIPT_PATH"` at all four sites (class lookup,
+  only, replace `"${BASH_SOURCE[0]}"` with `"$SCRIPT_REAL"` at all four sites (class lookup,
   unknown-stage `soleur_op_list`, impact read, rollback read). Touch nothing else (keeps clear of
   PR #14358's `tierb_state()` hunk).
 - `apps/web-platform/infra/scripts/relay-inngest-flip-read-token.test.sh` - add row `w.19` at the
   end of the `[write stage]` section (after w.18, before the `awk_failing_on` helper); bump
-  `MIN_CASES=104` -> `MIN_CASES=105` and update the counts in the `# Measured:` comment above it
+  `MIN_CASES=104` -> `MIN_CASES=106` (w.19 plus review row st.5r) and update the counts in the `# Measured:` comment above it
   (edit the numbers only; keep the comment's shape so `scripts/guard-vacuity-floor.test.sh` still finds
   the assignment).
 
@@ -175,7 +178,7 @@ Insert after w.18:
 
 ```bash
 # #14383: a relative invocation from the repo root. main() cd's into the infra root before
-# dispatch_stage, so every stage-table read there must use the absolute $SCRIPT_PATH. The write-stage
+# dispatch_stage, so every stage-table read there must use the absolute $SCRIPT_REAL. The write-stage
 # plan (no --apply, stubs only) reaches all four reads: the class lookup and the impact/rollback reads
 # whose digest the ledger records. Only the SUT path is relative: $D/out, $LEDGER and $INFRA are absolute.
 new_case w-relative; make_clone; assert_fixture_dir "$D"
@@ -210,8 +213,8 @@ Notes for the implementer:
 
 ### Step 2 - the fix (GREEN)
 
-In `dispatch_stage()`, four replacements of `"${BASH_SOURCE[0]}"` with `"$SCRIPT_PATH"`. Then re-run
-the suite (`105 passed, 0 failed`) and the static checks in AC1/AC2.
+In `dispatch_stage()`, four replacements of `"${BASH_SOURCE[0]}"` with `"$SCRIPT_REAL"`. Then re-run
+the suite (`106 passed, 0 failed` once st.5r is in) and the static checks in AC1/AC2.
 
 ## Guard Contract
 
@@ -235,8 +238,8 @@ and rollback reads; the unknown-stage `soleur_op_list` read is covered by the AC
 | M1 | Revert the class lookup to `"${BASH_SOURCE[0]}"` | w.19 RED (`UNKNOWN_STAGE`, `PLAN_RC` 64 - the list read is fixed, so it reaches `exit 64`) |
 | M2 | Revert only the impact read to `"${BASH_SOURCE[0]}"` (class lookup fixed) | w.19 RED (`set -e` aborts, `STAGE_FAILED`, `PLAN_RC` != 0) - measured: only w.19 fails |
 | M3 | Revert only the rollback read (second member after a compliant first) | w.19 RED (same as M2) |
-| M4 | Make the impact read succeed on the wrong field (`"$SCRIPT_PATH" "$stage" 4`): a non-failing wrong read, so `set -e` does not fire | w.19 RED (ledger lines are keyed by a digest that is not the printed `DIG`, so the count is 0, not 1); w.3 reds too - measured: 19 rows fail |
-| M5 | Revert the unknown-stage `soleur_op_list` read | AC1 static check prints `1`, not `0` (no row covers it, by design) |
+| M4 | Make the impact read succeed on the wrong field (`"$SCRIPT_REAL" "$stage" 4`): a non-failing wrong read, so `set -e` does not fire | w.19 RED (ledger lines are keyed by a digest that is not the printed `DIG`, so the count is 0, not 1); w.3 reds too - measured: 19 rows fail |
+| M5 | Revert the unknown-stage `soleur_op_list` read | st.5r RED (exit 2, not 64, and an empty list) - measured: only st.5r fails; AC1 static check prints `1` |
 
 **Harness rows.**
 - H1 (suite edit): change w.19's `cd "$D/clone"` to `cd "$D"` -> the relative path names no file
@@ -249,7 +252,8 @@ and rollback reads; the unknown-stage `soleur_op_list` read is covered by the AC
   required step, not optional.
 - Must-PASS non-canonical input: the existing absolute-path rows w.1-w.18 must stay green
   unchanged (the fix must not alter the absolute path's behaviour or digest).
-- The floor `MIN_CASES=105` reds the suite if w.19 vanishes.
+- Row st.5r (from review TD-1) runs `--stage all` by the relative path and pins the unknown-stage list read.
+- The floor `MIN_CASES=106` reds the suite if w.19 or st.5r vanishes.
 
 **Anchor.** Not a stored-value guard; nothing to anchor.
 
@@ -259,8 +263,8 @@ and rollback reads; the unknown-stage `soleur_op_list` read is covered by the AC
 
 | # | User ask (verbatim) | Plan item | Status |
 |---|---------------------|-----------|--------|
-| 1 | "dispatch_stage must read the stage table from \"$SCRIPT_PATH\" (already absolute) instead of \"${BASH_SOURCE[0]}\"" [brief + issue #14383] | Files to Edit: relay script, Step 2 | mapped |
-| 2 | "Add one row to relay-inngest-flip-read-token.test.sh that runs a stage by a relative path from the repo root." [brief + issue] | Files to Edit: test file, Step 1 (w.19) | mapped |
+| 1 | "dispatch_stage must read the stage table from \"$SCRIPT_PATH\" (already absolute) instead of \"${BASH_SOURCE[0]}\"" [brief + issue #14383] | Files to Edit: relay script, Step 2 | mapped (amended in review to `$SCRIPT_REAL`; see addendum) |
+| 2 | "Add one row to relay-inngest-flip-read-token.test.sh that runs a stage by a relative path from the repo root." [brief + issue] | Files to Edit: test file, Step 1 (w.19) | mapped (review TD-1 added a second row, st.5r; see addendum) |
 | 3 | "Do NOT run any stage that writes to production (no apply/seed into soleur-infra-privileged/prd); test rows only." [brief] | w.19 runs the plan without `--apply` against strict stubs; no live invocation anywhere in the plan | mapped |
 | 4 | "Note in the plan whether any OTHER BASH_SOURCE[0] reads after the `cd \"$INFRA_DIR\"` exist in the script (grep them) and whether they need the same fix." [brief] | Research Insights census table | mapped |
 | 5 | "do not touch that area" (PR #14358's `tierb_state` doppler call) [brief] | Files to Edit restricts the source edit to `dispatch_stage()` | mapped |
@@ -271,8 +275,8 @@ and rollback reads; the unknown-stage `soleur_op_list` read is covered by the AC
 |-----------|-----------------------------------|---------|
 | Relay script edit (four sites) | asks 1, 4 | asked |
 | Test row w.19 | ask 2 | asked |
-| `MIN_CASES` 104 -> 105 | - | inferred - justification: the suite's exact floor ("Raise it in the same edit that adds a row") fails the suite otherwise; enforcement contract of `scripts/guard-vacuity-floor.test.sh` |
-| AC1 static check | - | inferred - justification: covers the unknown-stage `soleur_op_list` read that the single row cannot reach (ask 2 limits the suite to one row) |
+| `MIN_CASES` 104 -> 106 | - | inferred - justification: the suite's exact floor ("Raise it in the same edit that adds a row") fails the suite otherwise; enforcement contract of `scripts/guard-vacuity-floor.test.sh` |
+| AC1 static check | - | inferred - justification: covers the unknown-stage `soleur_op_list` read that w.19 cannot reach; review TD-1 then added st.5r to pin it by test |
 
 ### Split Assessment
 
@@ -321,18 +325,19 @@ logs:
   where: the run ledger apps/web-platform/infra/scripts/bootstrap-runs.jsonl (git-ignored) and the operator's terminal
   retention: ledger persists on the operator's checkout until deleted; CI logs per GitHub Actions retention
 discoverability_test:
-  command: grep -c '"$SCRIPT_PATH" "$stage"' apps/web-platform/infra/scripts/relay-inngest-flip-read-token.sh
+  command: grep -c 'soleur_op_stage_field "$SCRIPT_REAL" "$stage"' apps/web-platform/infra/scripts/relay-inngest-flip-read-token.sh
   expected_output: "3"
 ```
 
-The probe counts `3` (class, impact, rollback reads), while AC1 counts `"$SCRIPT_PATH"` 4 times in
-`dispatch_stage`: the fourth site, `soleur_op_list "$SCRIPT_PATH"`, takes no `"$stage"` argument.
+The probe counts `3` (class, impact, rollback reads); the fourth site, `soleur_op_list "$SCRIPT_REAL"`,
+takes no `"$stage"` argument. (`"$SCRIPT_REAL" "$stage"` alone also matches the digest and gate calls.)
 
 ## Acceptance Criteria
 
 - [x] AC1: Inside `dispatch_stage()`, `"${BASH_SOURCE[0]}"` appears zero times:
   `awk '/^dispatch_stage\(\) \{/,/^}/' apps/web-platform/infra/scripts/relay-inngest-flip-read-token.sh | grep -c BASH_SOURCE`
-  prints `0`; the same range contains `"$SCRIPT_PATH"` exactly 4 times.
+  prints `0`; the same range contains the 4 reads `soleur_op_stage_field "$SCRIPT_REAL" "$stage" {2,3,4}` and
+  `soleur_op_list "$SCRIPT_REAL"` (amended in review; the range holds other `$SCRIPT_REAL` uses too).
 - [x] AC2: `grep -c BASH_SOURCE apps/web-platform/infra/scripts/relay-inngest-flip-read-token.sh`
   prints `6` (exactly the six pre-`cd` sites in the census table; was `10`), and the merge-base diff
   `git diff origin/main...HEAD -- apps/web-platform/infra/scripts/relay-inngest-flip-read-token.sh`
@@ -341,8 +346,8 @@ The probe counts `3` (class, impact, rollback reads), while AC1 counts `"$SCRIPT
 - [x] AC3: Against the UNFIXED script, the new suite reports `FAIL w.19` (RED observed and noted in
   the PR body before the fix commit).
 - [x] AC4: With the fix, `bash apps/web-platform/infra/scripts/relay-inngest-flip-read-token.test.sh`
-  ends with `relay-inngest-flip-read-token: 105 passed, 0 failed` and exit 0.
-- [x] AC5: `MIN_CASES=105` sits directly above the vacuity `if` as today (only the numbers changed);
+  ends with `relay-inngest-flip-read-token: 106 passed, 0 failed` and exit 0 (amended in review).
+- [x] AC5: `MIN_CASES=106` (amended in review) sits directly above the vacuity `if` as today (only the numbers changed);
   `bash scripts/guard-vacuity-floor.test.sh` passes.
 - [x] AC6: No step in this PR invokes the relay outside the fixture suite (no live Doppler, gh, or
   Terraform call; no `--apply` anywhere but existing stubbed rows).
@@ -362,8 +367,10 @@ these amended forms:
   by text, so `<symlinked-dir>/../<script>` names a different file than the one running; the
   apply fails closed with a digest mismatch, but the stage table then comes from a different
   file than the one the digest hashes. `$SCRIPT_REAL` (`readlink -f`) is that file, and it
-  ignores CDPATH (SP-2). AC1 now reads: 0 `BASH_SOURCE` and 4 `"$SCRIPT_REAL"` reads in the
-  range. AC2: still 6 `BASH_SOURCE`; the diff adds a 2-line comment above `dispatch_stage()`.
+  ignores CDPATH on its `readlink -f` branch (SP-2; the helper's no-readlink fallback and
+  `SCRIPT_DIR` stay CDPATH-sensitive, tracked separately). AC1 now reads: 0 `BASH_SOURCE` and
+  the 4 named `"$SCRIPT_REAL"` reads in the range. AC2: still 6 `BASH_SOURCE`; the diff adds a
+  2-line comment above `dispatch_stage()`.
 - Row st.5r pins the unknown-stage list read by a relative path (test-design-reviewer TD-1: with
   that one site reverted, the suite stayed 105/0). AC4 and AC5 are now 106 and `MIN_CASES=106`.
   Measured: each of the 4 sites reverted alone reds exactly one row (w.19 for class, impact and
