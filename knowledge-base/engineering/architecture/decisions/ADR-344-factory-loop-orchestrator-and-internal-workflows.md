@@ -553,7 +553,7 @@ staging runner host and refuses `factory-runner.soleur.ai` in every mode until a
 
 | Surface | Direction | Path | Auth | Success | Failure statuses |
 |---|---|---|---|---|---|
-| Dispatch | Worker -> runner | `POST /v1/dispatch` | Access service token + 9-field canonical HMAC, direction `worker-to-runner` | `202` | `409` (`stale_execution_epoch` or duplicate in flight), `410` `{"code":"tenant_erased"}`, `429`, `502`, `503`; `504`/`524`/timeout -> reconcile by `opKey` |
+| Dispatch | Worker -> runner | `POST /v1/dispatch` | Access service token + 9-field canonical HMAC, direction `worker-to-runner` | `202` | `409` (`stale_execution_epoch` or duplicate in flight), `410` `{"code":"tenant_erased"}`, `429`, `502`, `503`, and the runner-side `400` and `422` of ADR-352 D5 (that table is authoritative); `504`/`524`/timeout -> reconcile by `opKey` |
 | Reconcile | Worker -> runner | `POST /v1/reconcile` | same as dispatch | `200` `{kind: found_running \| not_found \| found_completed, opKey, outcome?, headSha?}` | any non-200 -> `probe_error` (a `410` mapping lands with `#14326`; runner side and PLANNED Worker mapping in ADR-352 D10) |
 | Response authenticity | runner -> Worker | dispatch `410` body; reconcile `200` body | unsigned in v0; trust root is the runner tunnel plus the Access service token (CTO S4) | n/a | the `#14326` runner ADR (ADR-352) decides response signing before production authorization; ADR-352 D5 signs these responses (PLANNED) |
 | Callback | runner -> Worker | `POST /v1/callbacks/stage` | 9-field canonical HMAC, direction `runner-to-worker`, `CALLBACK_HMAC_SECRET` | `202` / `200` deduplicated | `401`, `400`, `404`, `409`, `410`, `413`, `503` |

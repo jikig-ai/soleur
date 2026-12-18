@@ -268,7 +268,7 @@ attachment, the runner `cloudflare_zero_trust_tunnel_cloudflared` and its tunnel
 `factory-runner-staging.soleur.ai` to the localhost runner service, catch-all `http_status:404`), and the proxied CNAME.
 No `hcloud_network` membership. `user_data` installs a pinned, hash-checked `cloudflared` and never carries the tunnel
 token; the token reaches the host in A3 through the runner's Doppler config, read with its config-scoped read token,
-which is not a Terraform resource (ADR-352 D2).
+which is not a Terraform resource (ADR-352 D2). A2 also creates the runner Doppler project and its `stg` config.
 
 ```bash
 factory_tf apply a2.tfplan
@@ -314,8 +314,19 @@ plan_changes a3.tfplan; plan_deletes a3.tfplan
 factory_tf apply a3.tfplan
 ```
 
-Expected set (chosen by #14326): the runner's Doppler config secret carrying the tunnel token. The read token the host
-reads it with is minted outside Terraform with no hand-mint step (ADR-352 D2), so it is not in this plan. The host starts `cloudflared` once the token is readable.
+Expected set (chosen by #14326): the secrets in the runner's Doppler config, meaning the tunnel token and the
+runner-side HMAC secret copies. The read token the host uses is not in this plan (ADR-352 D2).
+
+Blocking step before the host can start `cloudflared`: mint the config's read token and deliver it to the host,
+by the path #14326 records (ADR-352 D2 leaves that choice to the build PR; no hand-mint step). `Gate:` exactly one
+service token exists on the runner config (project name as ADR-352 D2 fixes it, provisionally
+`soleur-factory-runner`):
+
+```bash
+doppler run -p soleur-infra-privileged -c prd -- bash -c 'DOPPLER_TOKEN="$DOPPLER_TOKEN_TF" doppler configs tokens -p soleur-factory-runner -c stg --json' | jq 'length'
+```
+
+Expected output: `1`. The host starts `cloudflared` once the token is readable.
 
 Authorization hold: the A3 apply above makes the runner reachable through the tunnel. The agent runs it only after the
 owner names this exact command in the session.
@@ -463,9 +474,16 @@ the owner names that exact command in the session.
    v1 synthetic engine holds no repository credential.
 2. **Rotate `CALLBACK_HMAC_SECRET`** through a Worker binding apply, because `/v1/callbacks/stage` is on the public Worker
    origin. `random_password.callback_hmac_secret` (in `variables.tf`) feeds both the Worker binding and
-   `doppler_secret.callback_hmac_secret`. The plan runs at `runner_stage=host`, never `tunnel_up`: a full plan at
-   `tunnel_up` would keep the runner config secret the host reads, and with it the rotated secret, until step 5
-   destroys it. At `host` the A3 resources are planned for
+   `doppler_secret.callback_hmac_secret`. The plan runs at `runner_stage=host`, never `tunnel_up`: at
+   `tunnel_up` the runner-side copy of the rotated secret would be written into the runner config, while at `host`
+   that copy is deleted with the other A3 secrets. Step 1's revocation is what keeps the host from reading anything in
+   the meantime, so this step is gated on it: before the plan, the runner config must list zero service tokens:
+
+   ```bash
+   doppler run -p soleur-infra-privileged -c prd -- bash -c 'DOPPLER_TOKEN="$DOPPLER_TOKEN_TF" doppler configs tokens -p soleur-factory-runner -c stg --json' | jq 'length'
+   ```
+
+   Expected output: `0`. Any other value stops the step. At `host` the A3 resources are planned for
    deletion instead, and the Worker refuses every dispatch with `runner_credentials_not_configured` from this apply on:
 
    ```bash
@@ -476,7 +494,7 @@ the owner names that exact command in the session.
 
    Expected set: replace of `random_password.callback_hmac_secret`; in-place update of
    `cloudflare_workers_script.factory_orchestrator` and `doppler_secret.callback_hmac_secret`; delete of the A3
-   resources (the runner Doppler config secret carrying the tunnel token, names chosen by #14326). `plan_creates` must print exactly `random_password.callback_hmac_secret`: any create of a runner
+   resources (the runner config's secrets: the tunnel token and the runner-side HMAC copies, names chosen by #14326). `plan_creates` must print exactly `random_password.callback_hmac_secret`: any create of a runner
    config secret stops the step. `plan_deletes` must print 1 plus the A3 resource count
    #14326 records. No update on the runner `cloudflare_zero_trust_tunnel_cloudflared` may appear (it would restore the
    pre-rotation tunnel secret). #14326 must let this apply succeed when step 1 already revoked the read token out of band
@@ -540,8 +558,10 @@ leave a public route to the hostname without its Access application.
    ```
 
 2. **Revoke runner-held credentials** by lowering to `runner_stage=host`, which deletes the A3 resources (the runner
-   Doppler config secret carrying the tunnel token; its read token is not a Terraform resource (ADR-352 D2), so revoke it
-   through the Doppler API as rollback step 1 does). Revoke the other runner-held credentials in
+   config's secrets). Its read token is not a Terraform resource (ADR-352 D2): first revoke it with
+   `doppler configs tokens revoke <slug> -p soleur-factory-runner -c stg`, the slug #14326's minting path records,
+   run under the same `doppler run ... DOPPLER_TOKEN="$DOPPLER_TOKEN_TF"` wrapper as §7.2 step 2, whose zero-token
+   check gates this step too. Revoke the other runner-held credentials in
    ADR-352's credential inventory in the same step, through IaC where #14326 manages them.
 
    ```bash
