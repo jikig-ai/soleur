@@ -574,14 +574,14 @@ never accept, after a restart, a request accepted before it within the nonce win
 
 PLANNED Worker-side changes are owned by ADR-352 § Obligation matrix (rows with side `Worker`).
 
-Open contract items for the `#14326` runner ADR (ADR-352) (none is built yet; each must close before production authorization):
+Open contract items for the `#14326` runner ADR (ADR-352). ADR-352 settles each design below; each stays open until the build PR merges, and must close before production authorization:
 
 - **Reconcile response signing.** Runner -> Worker reconcile `200` responses are unsigned in v0, and a
   `found_completed` body can mark a run finished. The `#14326` runner ADR (ADR-352) will make reconcile response signing a
-  contract item. Settled by ADR-352 D5 (PLANNED; open until the build PR merges).
+  contract item. Design: ADR-352 D5 (PLANNED).
 - **Reconcile reply binding.** The Worker binds a reconcile reply only on `opKey` in v0, not on `runId`,
   `executionEpoch` or `stageAttempt`. The `#14326` runner will echo and bind all four, and the Worker check will widen
-  to match in the same change. Settled by ADR-352 D7 (PLANNED; open until the build PR merges).
+  to match in the same change. Design: ADR-352 D7 (PLANNED).
 - **Dispatch dedupe by `opKey`.** The `#14326` runner will dedupe dispatch by `opKey`, so that a step retry, or a
   reconcile that returns `not_found` before the runner has recorded the dispatch, cannot run a stage twice. Settled by
   ADR-352 D7 (PLANNED; open until the build PR merges).

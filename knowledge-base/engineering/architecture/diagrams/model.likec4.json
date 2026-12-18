@@ -1774,17 +1774,6 @@
 "id": "15chxlqosi117",
 "title": "Hold evaluator (web-acceptance gate) asks the legal-acceptance check endpoint whether the founder decided a given text hash: GET /api/internal/legal-acceptance/[key]?hash= over HTTPS with a bearer token, no redirects. Read-only; the answer is status, text_hash, decided_at and row_ok, never the note. Dark (503) until the token and founder id are configured (#12196)"
 },
-"15ig76r6ed9bn": {
-"technology": "HTTPS + dedicated CF Tunnel + CF Access service token + HMAC-SHA256 (PLANNED)",
-"source": {
-"model": "platform.infra.factoryOrchestrator"
-},
-"target": {
-"model": "platform.infra.factoryRunner"
-},
-"id": "15ig76r6ed9bn",
-"title": "PLANNED: stage dispatch (POST /v1/dispatch) and reconcile (POST /v1/reconcile) in hetzner_tunnel mode, staging runner host only"
-},
 "15jcg8gdjqck": {
 "technology": "HTTPS (GitHub REST API via gh)",
 "source": {
@@ -2469,6 +2458,17 @@
 },
 "id": "21w03j9y18e2l",
 "title": "Session/replay state"
+},
+"2213ifgt9wlhj": {
+"technology": "HTTPS + dedicated CF Tunnel + CF Access service token + HMAC-SHA256 (PLANNED)",
+"source": {
+"model": "platform.infra.factoryOrchestrator"
+},
+"target": {
+"model": "platform.infra.factoryRunner"
+},
+"id": "2213ifgt9wlhj",
+"title": "PLANNED: stage dispatch (POST /v1/dispatch), reconcile (POST /v1/reconcile) and tenant purge (POST /v1/purge) in hetzner_tunnel mode, staging runner host only"
 },
 "22dka4oq4x7nx": {
 "technology": "HTTPS (CF API v4 dns_records PATCH)",
@@ -3838,6 +3838,17 @@
 "id": "75gt0qtt240x",
 "title": "Web Push delivery (VAPID) for statutory deadline reminders; transport-accepted, not receipt (ADR-136)"
 },
+"79vu269juwa4": {
+"technology": "HTTPS + scoped Doppler service token (PLANNED)",
+"source": {
+"model": "platform.infra.factoryRunner"
+},
+"target": {
+"model": "doppler"
+},
+"id": "79vu269juwa4",
+"title": "PLANNED (#14326, ADR-352 D2): reads the runner secrets (tunnel token, HMAC secrets, LUKS key, Better Stack source token) from the root config of its own Doppler project (no soleur/dev inheritance) through a scoped Doppler service token (never prd)"
+},
 "7lwv9h6xngcj": {
 "technology": "HTTPS GET /health",
 "source": {
@@ -4279,17 +4290,6 @@
 },
 "id": "sbmmme41eylm",
 "title": "Reads active non-archive Markdown (ADR-174/300 + INDEX.md exclusions)"
-},
-"sq49rzp99us4": {
-"technology": "HTTPS + scoped Doppler service token (PLANNED)",
-"source": {
-"model": "platform.infra.factoryRunner"
-},
-"target": {
-"model": "doppler"
-},
-"id": "sq49rzp99us4",
-"title": "PLANNED (#14326, ADR-352 D2): reads the runner tunnel token from the root config of its own Doppler project (no soleur/dev inheritance) through a scoped Doppler service token (never prd)"
 },
 "sy070a0xzkr6": {
 "technology": "HTTPS (cosign)",
@@ -8212,7 +8212,7 @@
 "relations": [
 "1ylo1xvrn98z9",
 "3ppguetoti2i",
-"sq49rzp99us4"
+"79vu269juwa4"
 ],
 "color": "gray",
 "line": "dashed",
@@ -22495,19 +22495,19 @@
 1078
 ],
 [
-14589,
-1178
+14590,
+1177
 ],
 [
-13987,
+13988,
 1131
 ],
 [
-13755,
+13756,
 1153
 ],
 [
-13414,
+13415,
 1186
 ],
 [
@@ -22580,7 +22580,7 @@
 ]
 ],
 "labelBBox": {
-"x": 13756,
+"x": 13757,
 "y": 1196,
 "width": 25,
 "height": 18
@@ -22806,15 +22806,15 @@
 1148
 ],
 [
-12223,
-1434
+12224,
+1433
 ],
 [
-11117,
+11118,
 1264
 ],
 [
-10947,
+10948,
 1238
 ],
 [
@@ -22851,7 +22851,7 @@
 ]
 ],
 "labelBBox": {
-"x": 11118,
+"x": 11119,
 "y": 1154,
 "width": 262,
 "height": 106
@@ -22888,7 +22888,7 @@
 1339
 ],
 [
-15536,
+15537,
 1228
 ],
 [
@@ -22896,11 +22896,11 @@
 1291
 ],
 [
-13328,
+13329,
 1264
 ],
 [
-13162,
+13163,
 1256
 ],
 [
@@ -22925,7 +22925,7 @@
 ]
 ],
 "labelBBox": {
-"x": 13329,
+"x": 13330,
 "y": 1154,
 "width": 255,
 "height": 106
@@ -23029,27 +23029,27 @@
 ],
 [
 13495,
-1365
+1364
 ],
 [
-13804,
+13805,
 1264
 ],
 [
-13884,
+13886,
 1237
 ],
 [
-13878,
+13880,
 1179
 ],
 [
-13958,
+13961,
 1153
 ],
 [
-14314,
-1036
+14317,
+1037
 ],
 [
 20342,
@@ -23073,7 +23073,7 @@
 ]
 ],
 "labelBBox": {
-"x": 13959,
+"x": 13962,
 "y": 1188,
 "width": 55,
 "height": 39
@@ -23172,44 +23172,44 @@
 1078
 ],
 [
-15250,
-1157
+15251,
+1156
 ],
 [
-14467,
+14469,
 1045
 ],
 [
-14185,
+14188,
 1153
 ],
 [
-14112,
+14115,
 1181
 ],
 [
-14114,
+14117,
 1222
 ],
 [
-14048,
+14051,
 1264
 ],
 [
-13982,
+13984,
 1305
 ],
 [
-13958,
-1302
+13959,
+1301
 ],
 [
 13889,
 1339
 ],
 [
-13716,
-1432
+13715,
+1431
 ],
 [
 13699,
@@ -23269,7 +23269,7 @@
 ]
 ],
 "labelBBox": {
-"x": 14186,
+"x": 14189,
 "y": 1196,
 "width": 25,
 "height": 18
@@ -23373,7 +23373,7 @@
 1763
 ],
 [
-14245,
+14244,
 1679
 ],
 [
@@ -23385,15 +23385,15 @@
 1441
 ],
 [
-14258,
+14261,
 1282
 ],
 [
-14392,
+14395,
 1153
 ],
 [
-14515,
+14518,
 1034
 ],
 [
@@ -23430,7 +23430,7 @@
 ]
 ],
 "labelBBox": {
-"x": 14393,
+"x": 14396,
 "y": 1154,
 "width": 265,
 "height": 106
@@ -23595,15 +23595,15 @@
 1167
 ],
 [
-9389,
-1037
+9390,
+1036
 ],
 [
-9803,
+9804,
 1153
 ],
 [
-9877,
+9878,
 1174
 ],
 [
@@ -23907,11 +23907,11 @@
 2161
 ],
 [
-14079,
+14080,
 2186
 ],
 [
-14007,
+14008,
 2198
 ],
 [
@@ -24138,30 +24138,30 @@
 ],
 [
 7843,
-1071
+1072
 ],
 [
 7868,
 1078
 ],
 [
-8076,
+8077,
 1135
 ],
 [
-8175,
-1023
+8178,
+1021
 ],
 [
-8347,
+8350,
 1153
 ],
 [
-8419,
+8421,
 1208
 ],
 [
-8410,
+8411,
 1251
 ],
 [
@@ -24169,7 +24169,7 @@
 1339
 ],
 [
-8473,
+8472,
 1506
 ],
 [
@@ -24775,20 +24775,20 @@
 1078
 ],
 [
-8520,
+8522,
 1117
 ],
 [
-8556,
-1110
+8558,
+1109
 ],
 [
-8676,
+8679,
 1153
 ],
 [
-8829,
-1209
+8831,
+1208
 ],
 [
 8997,
@@ -24796,11 +24796,11 @@
 ],
 [
 9119,
-1347
+1346
 ]
 ],
 "labelBBox": {
-"x": 8937,
+"x": 8939,
 "y": 1179,
 "width": 227,
 "height": 56
@@ -24837,23 +24837,23 @@
 1078
 ],
 [
-8749,
+8750,
 1158
 ],
 [
-8857,
-1058
+8858,
+1057
 ],
 [
-9203,
+9205,
 1153
 ],
 [
-9356,
+9357,
 1195
 ],
 [
-9517,
+9518,
 1275
 ],
 [
@@ -24862,7 +24862,7 @@
 ]
 ],
 "labelBBox": {
-"x": 9475,
+"x": 9476,
 "y": 1163,
 "width": 290,
 "height": 89
@@ -24880,7 +24880,7 @@
 "id": "144o0ac",
 "source": "platform.infra.factoryOrchestrator",
 "target": "platform.infra.factoryRunner",
-"label": "PLANNED: stage dispatch (POST \n/v1/dispatch) and reconcile (POST \n/v1/reconcile) in hetzner_tunnel mode, \nstaging runner host only",
+"label": "PLANNED: stage dispatch (POST \n/v1/dispatch), reconcile (POST \n/v1/reconcile) and tenant purge (POST \n/v1/purge) in hetzner_tunnel mode, \nstaging runner host only",
 "points": [
 [
 8108,
@@ -24925,13 +24925,13 @@
 ],
 "labelBBox": {
 "x": 8068,
-"y": 1163,
-"width": 241,
-"height": 89
+"y": 1154,
+"width": 244,
+"height": 106
 },
 "parent": "platform.infra",
 "relations": [
-"15ig76r6ed9bn"
+"2213ifgt9wlhj"
 ],
 "color": "gray",
 "line": "dashed",
@@ -24965,28 +24965,28 @@
 1316
 ],
 [
-8276,
+8279,
 1340
 ],
 [
-8347,
+8350,
 1264
 ],
 [
-8402,
+8405,
 1204
 ],
 [
-8345,
+8348,
 1132
 ],
 [
-8276,
-1074
+8278,
+1075
 ]
 ],
 "labelBBox": {
-"x": 8370,
+"x": 8373,
 "y": 1179,
 "width": 268,
 "height": 56
@@ -25414,31 +25414,31 @@
 2179
 ],
 [
-14655,
+14658,
 1279
 ],
 [
-14660,
+14663,
 1264
 ],
 [
-14676,
+14679,
 1217
 ],
 [
-14693,
+14696,
 1190
 ],
 [
-14660,
+14663,
 1153
 ],
 [
-14563,
-1045
+14566,
+1044
 ],
 [
-14146,
+14147,
 1132
 ],
 [
@@ -25495,7 +25495,7 @@
 ]
 ],
 "labelBBox": {
-"x": 14603,
+"x": 14606,
 "y": 1385,
 "width": 261,
 "height": 106
@@ -25642,23 +25642,23 @@
 1078
 ],
 [
-14680,
-1165
+14681,
+1166
 ],
 [
-15202,
-1104
+15205,
+1103
 ],
 [
-15396,
+15399,
 1153
 ],
 [
-15514,
+15516,
 1183
 ],
 [
-15530,
+15531,
 1230
 ],
 [
@@ -26933,15 +26933,15 @@
 1177
 ],
 [
-15074,
-993
+15076,
+992
 ],
 [
-15239,
+15242,
 1153
 ],
 [
-15570,
+15573,
 1475
 ],
 [
@@ -26990,7 +26990,7 @@
 ]
 ],
 "labelBBox": {
-"x": 15325,
+"x": 15327,
 "y": 1658,
 "width": 25,
 "height": 18
@@ -27144,7 +27144,7 @@
 "id": "xhgfar",
 "source": "platform.infra.factoryRunner",
 "target": "doppler",
-"label": "PLANNED (#14326, ADR-352 D2): reads the \nrunner tunnel token from the root config \nof its own Doppler project (no \nsoleur/dev inheritance) through a scoped \nDoppler service token (never prd)",
+"label": "PLANNED (#14326, ADR-352 D2): reads the \nrunner secrets (tunnel token, HMAC \nsecrets, LUKS key, Better Stack source \ntoken) from the root config of its own \nDoppler project (no soleur/dev ",
 "points": [
 [
 6948,
@@ -27195,7 +27195,7 @@
 },
 "parent": null,
 "relations": [
-"sq49rzp99us4"
+"79vu269juwa4"
 ],
 "color": "gray",
 "line": "dashed",
@@ -29877,11 +29877,11 @@
 1158
 ],
 [
-9188,
-1456
+9189,
+1457
 ],
 [
-10148,
+10149,
 1264
 ],
 [
@@ -29889,7 +29889,7 @@
 1236
 ],
 [
-10304,
+10305,
 1183
 ],
 [
@@ -30309,32 +30309,32 @@
 998
 ],
 [
-14072,
+14074,
 1039
 ],
 [
-14696,
+14699,
 1153
 ],
 [
-14878,
+14881,
 1186
 ],
 [
-14914,
+14917,
 1232
 ],
 [
-15096,
+15099,
 1264
 ],
 [
-15561,
+15563,
 1343
 ],
 [
-15693,
-1245
+15694,
+1246
 ],
 [
 16155,
@@ -30354,7 +30354,7 @@
 ]
 ],
 "labelBBox": {
-"x": 15097,
+"x": 15100,
 "y": 1154,
 "width": 265,
 "height": 106
@@ -31868,30 +31868,30 @@
 ],
 [
 19646,
-1224
+1225
 ],
 [
-16345,
+16347,
 1323
 ],
 [
-15870,
+15873,
 1264
 ],
 [
-15657,
+15660,
 1237
 ],
 [
-15613,
+15616,
 1179
 ],
 [
-15400,
+15403,
 1153
 ],
 [
-14681,
+14684,
 1066
 ],
 [
@@ -31995,27 +31995,27 @@
 1232
 ],
 [
-16466,
-1405
+16469,
+1404
 ],
 [
-16027,
+16030,
 1264
 ],
 [
-15945,
+15948,
 1237
 ],
 [
-15949,
+15952,
 1179
 ],
 [
-15867,
+15870,
 1153
 ],
 [
-15549,
+15552,
 1052
 ],
 [
@@ -32213,32 +32213,32 @@
 1331
 ],
 [
-19680,
+19681,
 1236
 ],
 [
-16606,
+16609,
 1399
 ],
 [
-16184,
+16187,
 1264
 ],
 [
-16102,
+16105,
 1237
 ],
 [
-16106,
+16109,
 1179
 ],
 [
-16024,
+16027,
 1153
 ],
 [
-15474,
-978
+15477,
+977
 ],
 [
 11394,
@@ -32262,7 +32262,7 @@
 ]
 ],
 "labelBBox": {
-"x": 15243,
+"x": 15242,
 "y": 1019,
 "width": 256,
 "height": 73

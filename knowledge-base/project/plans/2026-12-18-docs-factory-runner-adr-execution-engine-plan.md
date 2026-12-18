@@ -16,6 +16,11 @@ lane: cross-domain
 
 # docs: factory runner ADR — execution engine and runner wire contract
 
+> **Amended at review, 2026-12-18 (PR #14360).** ADR-352 is authoritative wherever this plan differs. Review changed:
+> purge is `POST /v1/purge`, carrying only `tenantIdHash` (no raw ID in a URL); nonce rows are pruned at 600 s, not
+> kept 30 days; `runner-unacknowledged` means workspaces gone within 23 h 30 min and `ops` rows within 30 days; the
+> `400` cap refusal is signed. The phase text below is kept as planned.
+
 ## Overview
 
 This PR is design only. It writes **ADR-352** (provisional number, status `proposed`) for the dedicated Hetzner factory runner. That is the service the ADR-344 Factory Orchestrator Worker sends agent stages to in `hetzner_tunnel` mode. The ADR records the brainstorm decisions D1-D16, their rejected alternatives, the runner side of the wire contract, the credential inventory, and a "PLANNED, not built" list. Alongside it, the PR:
@@ -541,7 +546,7 @@ Set once for every check below: `F=knowledge-base/engineering/architecture/decis
 
 - [x] AC1. `$F` has frontmatter `status: proposed` and these exact headings. Check: `for h in 'Context' 'Decision' 'Obligation matrix' 'PLANNED, not built' 'Credential inventory and first-revoke order' 'Legal posture' 'Alternatives Considered' 'Consequences' 'References'; do grep -qxF "## $h" "$F" || echo "missing ## $h"; done` prints nothing, and `grep -qxF '### Volume lifecycle' "$F"` succeeds.
 - [x] AC2. Each of D1-D16 has its own `###` or `####` heading naming it. Check: `for i in $(seq 1 16); do grep -qE "^### D$i( |$)" "$F" || echo "missing heading D$i"; done` prints nothing.
-- [x] AC3. These tokens appear inside the `/v1/dispatch` outcome table (rows under the `/v1/dispatch` heading, extracted with `awk`, then `grep -cF` ≥ 1 each): `` `202` ``, `` `429` ``, `stale_execution_epoch`, `duplicate_in_flight`, `tenant_erased`, `nonce_store_fresh`, `stage_timeout_exceeds_runner_cap`, `state_store_unavailable`. These appear anywhere in `$F` (`grep -cF` ≥ 1 each): `found_running`, `not_found`, `found_completed`, `/v1/tenants/<id>/purge`, `runner-to-worker-response`, `runner_restart_aborted`, `{"code":`, `isTenantErased`.
+- [x] AC3. These tokens appear inside the `/v1/dispatch` outcome table (rows under the `/v1/dispatch` heading, extracted with `awk`, then `grep -cF` ≥ 1 each): `` `202` ``, `` `429` ``, `stale_execution_epoch`, `duplicate_in_flight`, `tenant_erased`, `nonce_store_fresh`, `stage_timeout_exceeds_runner_cap`, `state_store_unavailable`. These appear anywhere in `$F` (`grep -cF` ≥ 1 each): `found_running`, `not_found`, `found_completed`, `/v1/purge`, `runner-to-worker-response`, `runner_restart_aborted`, `{"code":`, `isTenantErased`.
 - [x] AC4. `$F` names `origin_request.access` with `required`, `team_name` and `aud_tag`, cites `https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/configure-tunnels/origin-parameters/`, and lists the service-token JWT probe as a build-PR verification item.
 - [x] AC5. Two checks.
   - Every backticked repository path in `$F` that starts `apps/`, `knowledge-base/`, `scripts/` or `plugins/` exists on `origin/main` (`git cat-file -e origin/main:<path>`), except the planned paths (`apps/factory-runner/`, `apps/factory-orchestrator/contract/canonical-hmac.ts`). Those appear only in sentences that contain "PLANNED".

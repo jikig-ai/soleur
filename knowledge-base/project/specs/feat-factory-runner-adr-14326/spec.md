@@ -31,9 +31,9 @@ ADR-344 Gate 3 is NOT PASSED (PARTIAL) because the dedicated Hetzner factory run
 
 - FR1. The ADR states the execution engine (thin `apps/factory-runner/` service, `StageEngine` interface, v1 `synthetic` engine only), the rejected options with file evidence, and the extraction path for the later real engine.
 - FR2. The ADR states the full runner wire contract:
-  - `/v1/dispatch`: 202, 409 `stale_execution_epoch` or `duplicate_in_flight`, 410 `tenant_erased`, 429, 503 `nonce_store_fresh`, 400 `stage_timeout_exceeds_runner_cap`.
-  - `/v1/reconcile`: `found_running`, `not_found` or `found_completed`, echoing `opKey`, `runId`, `executionEpoch` and `stageAttempt`, plus `workspace: present|absent`. 410 `tenant_erased` only after the Worker tombstone exists.
-  - The signed `POST /v1/tenants/<id>/purge`.
+  - `/v1/dispatch`: 202, 409 `stale_execution_epoch` or `duplicate_in_flight`, 410 `tenant_erased`, 429 `runner_busy`, 503 `nonce_store_fresh` or `state_store_unavailable`, 400 `stage_timeout_exceeds_runner_cap`.
+  - `/v1/reconcile`: `found_running`, `not_found` or `found_completed`, echoing `opKey`, `runId`, `executionEpoch` and `stageAttempt`, plus `workspace: present|absent`. 410 `tenant_erased` only when an `erased_tenants` row exists, mapped to cancel by the Worker only when its own tombstone confirms.
+  - The signed `POST /v1/purge`, carrying only `tenantIdHash`.
   - Signed `runner-to-worker` callbacks.
   - Signed `runner-to-worker-response` bodies.
 - FR3. The ADR states the runner's duties on callback 409, 404 and 410: abort the stage, delete that `opKey`'s workspace, and never retry.

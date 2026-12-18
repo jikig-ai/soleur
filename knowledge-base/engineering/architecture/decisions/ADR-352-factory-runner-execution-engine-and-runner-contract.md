@@ -45,8 +45,8 @@ On `main` today:
 - The Worker's Art. 17 tombstone is `installTenantTombstone` in
   `apps/factory-orchestrator/worker/src/compounding-pipeline.ts`, read through the `isTenantErased` binding in
   `apps/factory-orchestrator/worker/src/cf-runtime.ts`.
-- `dispatchStageOverTunnel` in `apps/factory-orchestrator/worker/src/workflow.ts` reads runner error bodies with
-  `readDispatchErrorCode` (key `code`) and maps `case 503` (and 429, 502) to `retryable_upstream`, which the
+- `dispatchStageOverTunnel` in `apps/factory-orchestrator/worker/src/workflow.ts` reads the `409` and `410` error
+  bodies with `readDispatchErrorCode` (key `code`) and maps `case 503` (and 429, 502) to `retryable_upstream`, which the
   workflow then treats as terminal `dispatch_failed`.
 - `apps/web-platform/server/agent-runner.ts` imports `createServiceClient`, `./byok`, `./ws-handler` and
   `@sentry/nextjs`. `apps/web-platform/infra/cloud-init-git-data.yml` carries the guest-side LUKS pattern
@@ -88,7 +88,9 @@ Doppler: the runner will read the **root** config `stg` of its **own Doppler pro
 2026-12-18 by secret names only: the existing branch config `soleur/dev_factory_staging` (77 names) shares 62
 non-`DOPPLER_*` names with its root `soleur/dev` (65 names), because a branch config inherits its root's secrets. A
 runner config branched from `soleur/dev` would therefore hand the runner's token web-platform secrets, which breaks
-"no credential shared with web hosts". The brainstorm's `dev_factory_runner` wording is superseded by this paragraph.
+"no credential shared with web hosts". This paragraph supersedes the brainstorm's `dev_factory_runner` wording and CTO
+ruling T3 of #14323, which placed the runner's staging config in `soleur/dev_factory_staging`; the never-`prd`
+invariant of that ruling stands.
 
 - The Doppler project will be shaped like `apps/web-platform/infra/infra-app-project.tf` (`doppler_project` plus
   `doppler_environment`, both `prevent_destroy`).
@@ -96,9 +98,11 @@ runner config branched from `soleur/dev` would therefore hand the runner's token
   Terraform reads and for which no machine token is minted. The Worker-side and runner-side copies of each secret will
   read one shared `random_password`, so a rotation is one apply.
 - The runner root's Terraform will hold no `doppler_service_token` and no `data "doppler_secret"` or
-  `data "doppler_secrets"` read, so no Doppler token or secret value sits in Terraform state. The build PR will
-  decide how the read token is minted under that constraint with no hand-mint step, and will check that its
-  Terraform Doppler token can create a project before the first apply.
+  `data "doppler_secrets"` read, so the runner's Doppler read token never sits in Terraform state. Other secret
+  values will: the `random_password` HMAC secrets and their `doppler_secret` copies, the tunnel token and the Access
+  service token's secret, as the Worker-side secrets in `apps/factory-orchestrator/infra/` already do; the state
+  backend's access control is what protects them. The build PR will decide how the read token is minted with no
+  hand-mint step, and will check that its Terraform Doppler token can create a project before the first apply.
 - The runner's outbound fetch agent will set `minVersion: "TLSv1.3"` (Node's default floor is TLS 1.2).
 
 ### D3 — Runtime
@@ -123,9 +127,11 @@ responses with `FACTORY_RUNNER_DISPATCH_HMAC_SECRET`.
 - The canonical input will reuse the 9-field layout with the **request's** method and path, the **request's** nonce
   echoed back, and a fresh `timestampSec`. The HTTP status and the `opKey` (for purge, the `tenantIdHash`) will be
   bound inside the signed body, so a signed body cannot be replayed under another status or another op.
-- Signed responses: dispatch `202`, `409` and `410`; reconcile `200` and `410`; purge `200`.
-- The Worker will require a valid signature on each of those. A missing or invalid signature on reconcile maps to
-  `probe_error`; on dispatch it maps to `failed`. An unsigned purge `200` will be recorded as `runner-unacknowledged`.
+- Which responses are signed is the `Signed` column of each wire table below. Every response that moves a run to a
+  terminal state is signed; the unsigned ones only cause a retry.
+- The Worker will require a valid signature on each signed response. A missing or invalid signature on reconcile will
+  map to `probe_error`; on dispatch it will map to `failed`. An unsigned purge `200` will be recorded as
+  `runner-unacknowledged`.
 - Two new golden vectors will pin the direction.
 
 #### Wire contract: `/v1/dispatch`
@@ -139,11 +145,11 @@ from ADR-344 §2.3.1). Every runner error body will be `{"code":"<reason>"}`: th
 | `202` | none | the `ops` row and the request nonce committed in one transaction; stage started | yes |
 | `409` | `stale_execution_epoch` | a row for this `opKey` carries a higher `executionEpoch` | yes |
 | `409` | `duplicate_in_flight` | a row for this `(opKey, executionEpoch, stageAttempt)` is running or completed; for a completed row the stored terminal callback is re-sent | yes |
-| `410` | `tenant_erased` | an `erased_tenants` row exists for the envelope's `tenantIdHash` | yes |
+| `410` | `tenant_erased` | an `erased_tenants` row exists for the hash of the envelope's `tenantId` | yes |
 | `429` | `runner_busy` | admission is full; a `Retry-After` header gives the wait | no |
 | `503` | `nonce_store_fresh` | the state store is younger than 300 s (D6) | no |
 | `503` | `state_store_unavailable` | the LUKS volume is not mounted or SQLite cannot open (D8) | no |
-| `400` | `stage_timeout_exceeds_runner_cap` | `timeoutMs` is above 23 h (D11) | no |
+| `400` | `stage_timeout_exceeds_runner_cap` | `timeoutMs` is above 23 h (D11) | yes |
 
 #### Wire contract: `/v1/reconcile`
 
@@ -156,11 +162,16 @@ from ADR-344 §2.3.1). Every runner error body will be `{"code":"<reason>"}`: th
 | `503` | `{"code":"state_store_unavailable"}` or `{"code":"nonce_store_fresh"}` | no |
 
 The `workspace` field will serve runbook tooling precondition (iii) (runner workspace status) without a new endpoint.
+Reconcile will check `erased_tenants` before `ops`, keyed on the tenant hash of the request (a PLANNED Worker change
+adds the tenant to the reconcile request if it is absent). An `erased_tenants` row therefore wins: reconcile answers
+`410` for every `opKey` of an erased tenant, including after purge has deleted the tenant's `ops` rows.
 
-#### Wire contract: `/v1/tenants/<id>/purge`
+#### Wire contract: `/v1/purge`
 
-`POST /v1/tenants/<id>/purge`, same authentication, direction `worker-to-runner`. The raw tenant ID will exist only
-in the request path and in process memory; the runner will hash it on receipt and log only the route template.
+`POST /v1/purge`, same authentication, direction `worker-to-runner`, body `{"tenantIdHash":"<hex>"}`. The Worker
+sends only the hash, so no raw tenant ID crosses the tunnel or reaches any log on the purge path. In the 9-field
+canonical input the `opKey` field will be `purge:<tenantIdHash>` and `executionEpoch` will be `0`; one new golden
+vector will pin that request shape.
 
 | Status | Body | Signed |
 |---|---|---|
@@ -206,6 +217,10 @@ One SQLite file will hold three tables: `ops` (keyed by `opKey`, with `runId`, `
 - At startup, every row still `running` will become completed with reason `runner_restart_aborted`, its workspace
   will be deleted, and the runner will send a signed failure callback for it. Reconcile will then answer
   `found_completed`.
+- At startup, every row with `callback_state = pending` will resume delivery under the callback retry rules.
+- Every move to `abandoned` will log `callback_abandoned` with `opKey` and `reason`. The stored outcome stays readable
+  through reconcile (`found_completed` with `outcome` and `headSha`), so an abandoned callback delays a stage result
+  rather than dropping it.
 - Every reconcile reply will echo `opKey`, `runId`, `executionEpoch` and `stageAttempt`, so the Worker can bind on all
   four (ADR-344's "reconcile reply binding" item).
 
@@ -223,11 +238,11 @@ One SQLite file will hold three tables: `ops` (keyed by `opKey`, with `runId`, `
 
 `ops` and `erased_tenants` will store only the unsalted SHA-256 `tenantIdHash`, the same derivation the Worker uses.
 That hash is pseudonymous personal data under Art. 4(5), not anonymous data. The raw tenant ID will exist only in
-process memory during a stage or a purge call.
+process memory during a stage; purge carries only the hash.
 
 ### D10 — Purge
 
-`POST /v1/tenants/<id>/purge` will be idempotent. In one transaction it will insert or refresh the `erased_tenants`
+`POST /v1/purge` will be idempotent. In one transaction it will insert or refresh the `erased_tenants`
 row (`expires_at = max(existing, now + 30 d)`, so a retry refreshes it without resetting it), abort the tenant's
 running stages, delete their workspaces and delete the tenant's `ops` rows, then sign the `200`. A tenant with no ops
 will still get a `200` and a row.
@@ -235,10 +250,12 @@ will still get a `200` and a row.
 - Order: the erase cascade will write the Worker's R2 tombstone first, then call purge. The Worker tombstone
   (`isTenantErased`) is the authority: the Worker will refuse dispatch for an erased tenant before the runner is
   reached, on every dispatch attempt including step retries.
-- The cascade will retry purge for up to 23 h 30 min and record either `runner-acknowledged` or
-  `runner-unacknowledged (bounded by 23 h 30 min)`. It will never record "verified": a signed `200` is the runner's
+- The cascade will retry purge for up to 23 h 30 min, durably across Worker restarts, and record either
+  `runner-acknowledged` or `runner-unacknowledged`. It will never record "verified": a signed `200` is the runner's
   acknowledgement, not an independent check.
-- If purge is never acknowledged, D11's workspace bound and sweeper end retention anyway.
+- If purge is never acknowledged, D11 still ends retention: the tenant's workspaces within 23 h 30 min of their
+  creation, its `ops` rows 30 days after completion. Those two bounds, not 23 h 30 min alone, are what
+  `runner-unacknowledged` means.
 - Reconcile `410` will be answered only when an `erased_tenants` row exists, and the Worker will map it to the cancel
   path only when its own tombstone confirms the erasure, otherwise `probe_error`.
 
@@ -250,16 +267,18 @@ will still get a `200` and a row.
   against the runner. A silent clamp would change a stage's requested budget without telling the caller.
 - The runner will kill a stage at `timeoutMs − 60 s`, send a `timeout` failure callback and delete the workspace.
 - A workspace will live at most 23 h 30 min.
-- A sweeper will run at startup and every 15 minutes. It will delete workspaces past the bound, and will delete
-  `ops` and nonce rows 30 days after completion whether or not a purge was acknowledged. That is the retention bound
-  for rows on the LUKS volume.
+- A sweeper will run at startup and every 15 minutes. It will delete workspaces past the bound, `ops` rows 30 days
+  after completion whether or not a purge was acknowledged, nonce rows older than 600 s (D6) and `erased_tenants`
+  rows past `expires_at`. Those are the retention bounds for rows on the LUKS volume.
 
 ### D12 — Logs
 
 - Fields will be limited to `event`, `reason`, `opKey`, `runId`, `tenantIdHash` and the route template.
 - Logs will never carry request bodies, headers, IP addresses, raw tenant IDs, URL paths, repository or author data,
   prompts, model output, child-process output or credentials.
-- journald will run with `Storage=volatile`, `RuntimeMaxUse=64M`, `MaxRetentionSec=7day`.
+- journald will run with `Storage=volatile`, `RuntimeMaxUse=64M`, `MaxRetentionSec=7day`. Purge does not reach
+  journald or Better Stack: log lines carrying `tenantIdHash` age out on their own retention (7 days on the host, the
+  Better Stack source's retention off it).
 - Better Stack will be the durable copy, shipped by Vector through a `SyslogIdentifier` allowlist with its drift
   fixture, following the `[sources.host_scripts_journald]` pattern in `apps/web-platform/infra/vector.toml`, at a log
   level the shipper keeps. Runner-host cloudflared will ship the same way. This closes runbook tooling precondition
@@ -273,7 +292,9 @@ merges (prior CLO ruling, #14323). The Worker-side refusal of non-synthetic tena
 
 ### D14 — Infra shape for the build PR
 
-- Extend `apps/factory-orchestrator/infra/` with stages A1, A2 and A3 gated by `var.runner_stage`, never `-target`.
+- Extend `apps/factory-orchestrator/infra/` with three apply stages gated by `var.runner_stage`, never `-target`:
+  A1 (`access`: Access app, policy, service token), A2 (`host`: server, firewall, volume) and A3 (`tunnel_up`: tunnel,
+  runner Doppler config and its read token), as the cutover runbook names them.
 - One `hcloud_server` of the smallest shared-vCPU x86 type in a dedicated Hetzner project, EU location pinned to
   `hel1`, `fsn1` or `nbg1` (default `hel1`, no fallback), an `hcloud_firewall` with zero inbound rules, cloud-init
   only, one host.
@@ -308,14 +329,12 @@ Either way, the 9-field HMAC will stay the authenticator the runner trusts; the 
 
 ADR and spec now, build later. The staging dispatch sink's PQC exception (`expires_on` 2027-03-06 in
 `scripts/encryption-posture-ledger.json`, sink zone still allows TLS 1.2, zero customer data) will be renewed once
-before 2027-03-06 with tracking moved to #14327, and a renew-or-retire reminder will be set on #14327 for about
-2027-02-20. #14326 drops to p3.
+before 2027-03-06, tracked on #14327.
 
 ### D16 — PLANNED marking
 
-Every item the build delivers is marked PLANNED in this ADR, in the sentence that states it: the golden-vector pass,
-the Better Stack test marker, origin-side Access JWT validation, the HMAC extraction, response signing and reply
-binding. ADR-344 §2.3.1 stays "Worker-side contract v0 (proposed)" until the build PR merges.
+Everything in this ADR outside the "On `main` today:" list is PLANNED (status banner); the Obligation matrix is the
+build list. ADR-344 §2.3.1 stays "Worker-side contract v0 (proposed)" until the build PR merges.
 
 ### Volume lifecycle
 
@@ -335,16 +354,16 @@ The single owner of the build items. Every row is PLANNED for the #14326 build P
 | D3 Runtime | runner | PLANNED | — | Node 24, `node:sqlite`, `bun test`, digest-pinned image |
 | D4 HMAC module | Worker | PLANNED | — | extract the builder and verifier out of `apps/factory-orchestrator/worker/src/workflow.ts` into the shared module; add `credentialGrade` vectors |
 | D4 HMAC module | runner | PLANNED | golden-vector conformance (runbook precondition 3) | import the shared module and pass every golden vector in CI |
-| D5 Response signing | runner | PLANNED | reconcile response signing; response authenticity row | sign dispatch 202/409/410, reconcile 200/410, purge 200 |
+| D5 Response signing | runner | PLANNED | reconcile response signing; response authenticity row | sign every response the wire tables mark signed |
 | D5 Response signing | Worker | PLANNED | reconcile response signing | verify signatures on every signed response; missing or invalid maps to `probe_error` (reconcile) or `failed` (dispatch) |
 | D6 Nonces | runner | PLANNED | replay across restarts | durable nonces in the `ops` transaction; 503 `nonce_store_fresh` for a store younger than 300 s |
 | D6 Nonces | Worker | PLANNED | replay across restarts | replace the terminal `retryable_upstream` handling of 503 with bounded retry plus backoff covering the 300 s window (the 503 mapping itself already exists) |
-| D7 State | runner | PLANNED | dispatch dedupe by `opKey` | insert before 202; 409 `duplicate_in_flight` with terminal-callback re-send; restart abort with `runner_restart_aborted` callbacks |
+| D7 State | runner | PLANNED | dispatch dedupe by `opKey` | insert before 202; 409 `duplicate_in_flight` with terminal-callback re-send; restart abort with `runner_restart_aborted` callbacks; resume `pending` callbacks; log `callback_abandoned` |
 | D7 State | Worker | PLANNED | reconcile reply binding | bind reconcile replies on `runId`, `executionEpoch`, `stageAttempt` and `opKey`; accept the `runner_restart_aborted` failure reason |
 | D8 Storage | runner | PLANNED | — | tmpfs workspace root; SQLite only on the LUKS mapper path; 503 `state_store_unavailable` |
-| D10 Purge | runner | PLANNED | runner-side erasure source of truth | idempotent signed purge; `erased_tenants`; reconcile 410 only with a row |
-| D10 Purge | Worker | PLANNED | reconcile `410` mapping (table row) | map reconcile 410 `tenant_erased` to cancel only when `isTenantErased` confirms, else `probe_error`; tombstone check on every dispatch attempt; record `runner-acknowledged` or `runner-unacknowledged` |
-| D11 Lifetime | runner | PLANNED | — | 400 above 23 h; kill at `timeoutMs − 60 s`; 23 h 30 min workspace bound; 15-minute sweeper; 30-day row retention |
+| D10 Purge | runner | PLANNED | runner-side erasure source of truth | idempotent signed purge on `/v1/purge` (hash only); `erased_tenants`; reconcile checks `erased_tenants` first and answers 410 only with a row; purge golden vector |
+| D10 Purge | Worker | PLANNED | reconcile `410` mapping (table row) | map reconcile 410 `tenant_erased` to cancel only when `isTenantErased` confirms, else `probe_error`; tombstone check on every dispatch attempt; call purge after the R2 tombstone with durable retry for 23 h 30 min; add the tenant to the reconcile request if absent; record `runner-acknowledged` or `runner-unacknowledged` |
+| D11 Lifetime | runner | PLANNED | — | 400 above 23 h; kill at `timeoutMs − 60 s`; 23 h 30 min workspace bound; 15-minute sweeper deleting workspaces, `ops` rows at 30 days, nonces at 600 s and `erased_tenants` at `expires_at` |
 | D11 Lifetime | Worker | PLANNED | — | lower the accepted `timeoutMs` bound to 23 h in `hetzner_tunnel` mode, as a refusal, in or before the enabling PR |
 | Dispatch mapping | Worker | PLANNED | — | retry 429 honouring `Retry-After`; 400 `stage_timeout_exceeds_runner_cap` is terminal `failed`; 409 `duplicate_in_flight` waits for the callback |
 | `dispatchMode` on `/health` | Worker | PLANNED (#14327, CTO F4b, or the #14326 build PR if it lands first) | — | observable dispatch mode |
@@ -353,7 +372,7 @@ The single owner of the build items. Every row is PLANNED for the #14326 build P
 | D14 Access | infra | PLANNED | — | per-ingress `origin_request.access`, with the service-token JWT probe (a) |
 | D2 Worker Doppler wording | infra | PLANNED | — | `apps/factory-orchestrator/infra/access.tf`, `apps/factory-orchestrator/infra/variables.tf` and `apps/factory-orchestrator/infra/outputs.tf` call `soleur/dev_factory_staging` "isolated", but it is a branch of `soleur/dev` sharing 62 inherited secret names (measured 2026-12-18, names only); correct the wording and decide whether that config should stop inheriting from `soleur/dev` |
 | Posture | infra | PLANNED | — | encryption-posture ledger rows for the new connections and volume; Access service-token expiry notification coverage |
-| Legal | infra | PLANNED | — | Hetzner posture row and Article 30 PA-42 recipient entry, worded "on the merge of PR #N" |
+| Legal | infra | PLANNED | — | Hetzner posture row and Article 30 PA-42 recipient entry, worded "on the merge of PR #N"; Privacy Policy §5.14 disclosure of the runner as a further Better Stack log emitter (`tenantIdHash`, Better Stack retention) |
 
 ## PLANNED, not built
 
@@ -362,6 +381,8 @@ Build items: see Obligation matrix.
 Production-authorization gates, none of which the #14326 build PR clears:
 
 - the real (non-synthetic) engine (D1), including model and repository credentials;
+- tenant-to-tenant isolation on the runner host (per-stage sandboxing of workspaces on the shared tmpfs and process),
+  which v1 does not need because the synthetic engine runs no tenant code;
 - response-signing enforcement in production;
 - keyward key release in place of Doppler-delivered keys (D8);
 - L1a EC-1..EC-5 (#14053) extended to the runner;
@@ -394,7 +415,11 @@ not runner-held; it rotates per `knowledge-base/engineering/operations/runbooks/
   under its existing DPA. Runner logs will carry `tenantIdHash`, which is pseudonymous personal data covered by that
   existing transfer basis.
 - The runner will state, in this ADR and in the build: workspace lifetime at most 23 h 30 min on tmpfs; state on an
-  encrypted volume; the hashed erased-tenant record kept 30 days for the refusal purpose; the log exclusions in D12.
+  encrypted volume with `ops` rows kept 30 days after completion; the hashed erased-tenant record kept 30 days for the
+  refusal purpose; the log exclusions in D12; and log lines carrying `tenantIdHash` kept 7 days in journald and for
+  the Better Stack retention, out of purge's reach.
+- The runner will be a further Better Stack log emitter; the build PR adds it to Privacy Policy §5.14 (Obligation
+  matrix, Legal row).
 - The Hetzner posture row and the Article 30 PA-42 recipient entry will be edited by the build PR, worded "on the
   merge of PR #N". This PR edits no `docs/legal/*` file.
 - The EC-4 runner limb is added to the unsent L1a counsel brief
@@ -419,12 +444,10 @@ not runner-held; it rotates per `knowledge-base/engineering/operations/runbooks/
 
 - D8's 2 GiB tmpfs and D14's single small host are sized for the synthetic engine. They will be re-decided at the
   real-engine production gate.
-- D2 isolation, the wire contract, replay handling and erasure handling do not depend on the engine, so the real
-  engine will not reopen them.
+- Host isolation from web-platform (D2), the wire contract, replay handling and erasure handling do not depend on
+  the engine, so the real engine will not reopen them. Tenant-to-tenant isolation on the runner does depend on it and
+  is a production-authorization gate.
 - The Worker takes on the PLANNED rows in the Obligation matrix; ADR-344 §2.3.1 points here instead of copying them.
-- Recovery after volume loss will cost about 300 s of expected 503 `nonce_store_fresh`.
-- Erasure on the runner is acknowledged, never verified; the Worker tombstone and the lifetime bounds carry the
-  guarantee when acknowledgement fails.
 
 ## References
 

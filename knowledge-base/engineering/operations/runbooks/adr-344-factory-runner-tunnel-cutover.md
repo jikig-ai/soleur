@@ -149,8 +149,10 @@ doppler secrets get HCLOUD_TOKEN_FACTORY -p soleur-infra-privileged -c prd --pla
 6. **Doppler config is never `prd`.** The runner's own Doppler config written by Terraform is the root staging config
    of the runner's own Doppler project, not a branch of `soleur/dev` (ADR-352 D2); production runner credentials are
    decided only in the production-authorization PR. Branch configs inherit their parent's secrets, so isolation never
-   relies on branch scoping. `Gate:` `doppler_config` resources in the plan
-   JSON have no `name` equal to `prd`.
+   relies on branch scoping. `Gate:` no `doppler_environment` resource in the plan JSON has `slug` equal to `prd`, no
+   `doppler_config` resource has `name` equal to `prd`, and the runner's Doppler project declares exactly one
+   environment, `stg` (a root config comes from a `doppler_environment`, so a `doppler_config` check alone passes a
+   `prd` root).
 7. **Hardened Worker bundle (Apply B precondition).** The bundle built from the apply checkout matches the committed
    one, and the planned `content_sha256` of `cloudflare_workers_script.factory_orchestrator` equals the local
    `sha256sum` of `apps/factory-orchestrator/worker/dist/index.js` (the check is in [§5](#5-apply-b-flip-the-worker-to-hetzner_tunnel)).
@@ -178,7 +180,7 @@ evidence for the runner. Each item below is false as of 2026-12-17; the runbook 
 | (iii) | Runner workspace status, served as a `/v1/reconcile` result or as a contract row added to ADR-344 §2.3.1 | A signed status read reports present / absent for a synthetic `opKey` | #14326 |
 | (iv) | `hetzner_tunnel` variants of `live-staging-smoke.ts` and `live-staging-dr-drill.ts` | Both variants exist and refuse to run against `dispatch-staging.soleur.ai` | #14326 |
 | (v) | Closed `source` enum on `workflow_tenant_erased_cancelled`: `worker_precheck`, `runner_dispatch_410`, `runner_reconcile_410`, `commit_tombstone` (CTO F5-2) | The enum is in `telemetry.ts` with a test; without it a `workflow_tenant_erased_cancelled` event cannot be attributed to the runner | #14327 |
-| (vi) | Reconcile-410 `tenant_erased` mapping in the Worker, and the runner's tombstone-before-purge obligation (CTO F5-2) | A reconcile 410 with `code: "tenant_erased"` commits `cancelled` / `tenant_erased` in tests only when the Worker's own tombstone (`isTenantErased`) confirms, and `failed` otherwise (the dispatch rule in ADR-344 §2.3.1) | #14326 |
+| (vi) | Reconcile-410 `tenant_erased` mapping in the Worker, and the runner's tombstone-before-purge obligation (CTO F5-2) | A reconcile 410 with `code: "tenant_erased"` commits `cancelled` / `tenant_erased` in tests only when the Worker's own tombstone (`isTenantErased`) confirms, and `probe_error` otherwise (ADR-352 D10); a dispatch `410` the tombstone does not confirm commits `failed` (the dispatch rule in ADR-344 §2.3.1) | #14326 |
 | (vii) | Runner-host cloudflared and runner-service journald ship to Better Stack, each `SyslogIdentifier` in the Vector allowlist with its drift fixture, credential-shape scrubbed (design: ADR-352 D12 Logs) | A test marker emitted on the runner host is returned by `scripts/betterstack-query.sh` | #14326 |
 | (viii) | `runner_bridge_config_refused`, `dispatch_failed` (reason `unexpected_status` or `redispatch_unexpected_status`), `dispatch_runner_erased_unconfirmed` and `workflow_tenant_erased_cancelled` reach an alert routed to a person (a Worker `tail_consumer` -> Sentry, or a Workers Observability alert); the read token used in [Diagnosis (no SSH)](#diagnosis-no-ssh) has Workers Observability read scope | A synthetic refusal produces a delivered alert | #14327 |
 | (ix) | In `hetzner_tunnel` mode the Worker refuses dispatch for any tenantId outside `tenant-staging-*` with a named reason that alerts | A non-synthetic tenantId is refused | #14327 |
@@ -408,8 +410,9 @@ query in [Diagnosis (no SSH)](#diagnosis-no-ssh) step 2 and asserts on the retur
    means the platform lost the step result, not a defect). That outcome still proves the runner
    answered: only a runner `410` with `code: "tenant_erased"` produces it. A `cancelled` / `tenant_erased` commit here
    fails the check, because the Worker must never cancel on the runner's word alone.
-6. **Synthetic mid-stage erasure.** Erase a synthetic tenant while its stage runs; the runner's signed status read
-   (tooling (iii)) then reports the workspace for that `opKey` absent.
+6. **Synthetic mid-stage erasure.** Erase a synthetic tenant while its stage runs; the runner's signed purge `200`
+   reports `workspacesDeleted` of at least 1, and a reconcile for that `opKey` then answers signed `410`
+   `tenant_erased` (ADR-352 D10: the `erased_tenants` row wins over the deleted `ops` row).
 7. **PQC probe** on the runner hostname:
 
    ```bash
@@ -452,10 +455,11 @@ No drain. Run in this order (CTO S2: revoke what the runner holds before rotatin
 reads the rotated values). Each mutating step carries its own authorization hold, and the agent runs each only after
 the owner names that exact command in the session.
 
-1. **Revoke every credential the runner host holds:** its Doppler service tokens (Doppler API token revoke on the
-   runner config), the cloudflared tunnel token (rotate the tunnel secret through the Cloudflare API
-   `PATCH /accounts/{account_id}/cfd_tunnel/{tunnel_id}`, which invalidates the old token and drops the connector), and
-   the repository credentials listed in #14326's credential inventory.
+1. **Revoke every credential the runner host holds,** in the first-revoke order of ADR-352 § Credential inventory
+   and first-revoke order: the cloudflared tunnel token first (rotate the tunnel secret through the Cloudflare API
+   `PATCH /accounts/{account_id}/cfd_tunnel/{tunnel_id}`, which invalidates the old token and drops the connector),
+   then its Doppler read token (Doppler API token revoke on the runner config), then the rest of that inventory. The
+   v1 synthetic engine holds no repository credential.
 2. **Rotate `CALLBACK_HMAC_SECRET`** through a Worker binding apply, because `/v1/callbacks/stage` is on the public Worker
    origin. `random_password.callback_hmac_secret` (in `variables.tf`) feeds both the Worker binding and
    `doppler_secret.callback_hmac_secret`. The plan runs at `runner_stage=host`, never `tunnel_up`: a full plan at
@@ -536,8 +540,8 @@ leave a public route to the hostname without its Access application.
    ```
 
 2. **Revoke runner-held credentials** by lowering to `runner_stage=host`, which deletes the A3 resources (the runner
-   Doppler config secret and its scoped Doppler service token). Revoke the repository credentials in #14326's
-   credential inventory in the same step, through IaC where #14326 manages them.
+   Doppler config secret and its scoped Doppler service token). Revoke the other runner-held credentials in
+   ADR-352's credential inventory in the same step, through IaC where #14326 manages them.
 
    ```bash
    factory_tf plan -var runner_stage=host -var factory_dispatch_mode="${TEARDOWN_MODE:?set in step 1}" -out=td2.tfplan
