@@ -1,0 +1,29 @@
+{
+  "id": 4201,
+  "client_id": "Iv1.synthetic0001",
+  "account": {
+    "login": "synthetic-org",
+    "id": 1101,
+    "node_id": "SYNTHETIC_NODE_1101",
+    "type": "Organization",
+    "site_admin": false
+  },
+  "repository_selection": "selected",
+  "app_id": 1201,
+  "app_slug": "synthetic-app",
+  "target_id": 1101,
+  "target_type": "Organization",
+  "permissions": {
+    "contents": "write",
+    "metadata": "read",
+    "members": "read"
+  },
+  "events": ["push"],
+  "created_at": "2026-01-01T00:00:00Z",
+  "updated_at": "2026-01-01T00:00:00Z",
+  "single_file_name": null,
+  "has_multiple_single_files": false,
+  "single_file_paths": [],
+  "suspended_by": null,
+  "suspended_at": null
+}

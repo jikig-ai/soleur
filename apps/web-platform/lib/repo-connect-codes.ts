@@ -25,3 +25,11 @@ export const QUIET_WINDOW_CODE = "quiet_window" as const;
 // (no GitHub identity and no OAuth-resolved `users.github_username`). The connect-repo page maps it
 // to the "Continue with GitHub" (github_resolve) state; every other refusal stays "interrupted".
 export const GITHUB_IDENTITY_REQUIRED_CODE = "github_identity_required" as const;
+
+// POST /api/repo/setup and /api/repo/create answer 403 with this `code` when the caller's GitHub account
+// cannot connect (or create) the repository: no write permission on it, the Soleur GitHub App does not
+// cover it, (create) the caller cannot administer the account the App is installed on, or (setup) a
+// transient GitHub fault while checking a covering installation. One code for
+// every such refusal, so the response never says which condition failed. The connect-repo page maps it
+// to the "choose a different repository" copy; the reconnect card shows its access-denied state.
+export const REPO_ACCESS_DENIED_CODE = "repo_access_denied" as const;

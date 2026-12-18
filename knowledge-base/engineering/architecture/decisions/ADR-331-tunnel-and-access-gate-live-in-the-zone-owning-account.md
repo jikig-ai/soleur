@@ -127,6 +127,8 @@ No NFR changes tier.
 - **NFR-026 Encryption In-Transit:** unchanged. Only the account that terminates the first two TLS legs
   changes. The private-network leg keeps its accepted exception (#10136).
 
+  > **Superseded 2026-12-18 (#12867), as to "keeps its accepted exception (#10136)":** void from 2026-11-28; see #14368.
+
 ## Principle Alignment
 
 - AP-001 (Terraform-only): Aligned. Every recreated resource is Terraform-managed. The deploy token is

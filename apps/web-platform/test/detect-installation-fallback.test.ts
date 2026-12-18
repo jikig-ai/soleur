@@ -15,6 +15,11 @@ const mockWriteRepoColsToWorkspace = vi.fn();
 // ADR-044 Amendment 2026-06-17b: the stored-install short-circuit now reads
 // the solo workspace via this resolver (was `users.github_installation_id`).
 const mockResolveInstallationIdForWorkspace = vi.fn();
+// The binding authority, used when the solo workspace already has a
+// repository (G1). Its logic is covered in test/reachable-installations.test.ts.
+const mockResolveReachableDetailed = vi.fn();
+const mockResolveOwningDetailed = vi.fn();
+const mockReportSilentFallback = vi.fn();
 
 vi.mock("@/lib/supabase/server", () => ({
   createClient: async () => ({
@@ -51,6 +56,18 @@ vi.mock("@/server/github-app", () => ({
 vi.mock("@/server/reachable-installations", () => ({
   resolveReachableInstallationIds: (...args: unknown[]) =>
     mockResolveReachable(...args),
+  resolveReachableInstallationIdsDetailed: (...args: unknown[]) =>
+    mockResolveReachableDetailed(...args),
+  resolveOwningInstallationForRepoDetailed: (...args: unknown[]) =>
+    mockResolveOwningDetailed(...args),
+}));
+
+vi.mock("@/server/observability", () => ({
+  reportSilentFallback: (...args: unknown[]) => mockReportSilentFallback(...args),
+}));
+
+vi.mock("@/server/userid-pseudonymize", () => ({
+  hashUserIdValue: (id: string) => `hash:${id}`,
 }));
 
 // writeRepoColsToWorkspace is dynamically imported by the route to persist the
@@ -85,8 +102,20 @@ function makeRequest() {
 // would throw `mock.update is not a function`, failing the test structurally.
 type TableMockConfig = Record<string, { select?: unknown }>;
 
+// The solo workspace's repo_url, read before the installation write (G1).
+let soloRepoUrl: string | null = null;
+
 function setupTableRoutes(config: TableMockConfig) {
   mockServiceFrom.mockImplementation((table: string) => {
+    if (table === "workspaces") {
+      return {
+        select: () => ({
+          eq: () => ({
+            maybeSingle: async () => ({ data: { repo_url: soloRepoUrl }, error: null }),
+          }),
+        }),
+      };
+    }
     const tableConfig = config[table];
     if (!tableConfig) {
       throw new Error(
@@ -112,22 +141,23 @@ function setupTableRoutes(config: TableMockConfig) {
 describe("POST /api/repo/detect-installation — github_username fallback", () => {
   beforeEach(() => {
     vi.resetAllMocks();
+    soloRepoUrl = null;
     mockGetUser.mockResolvedValue({ data: { user: { id: "user-123" } } });
-    mockWriteRepoColsToWorkspace.mockResolvedValue(undefined);
+    mockWriteRepoColsToWorkspace.mockResolvedValue({ written: true });
     // Default: no stored install on the solo workspace (drives the find-personal
     // path most tests exercise). T-cases set this explicitly when needed.
     mockResolveInstallationIdForWorkspace.mockResolvedValue(null);
     // Default: reachable set is the single login-matched install (legacy shape).
     mockResolveReachable.mockImplementation(
       async (_svc: unknown, _uid: string, login: string | null) =>
-        login ? [12345] : [],
+        login ? [1234] : [],
     );
   });
 
   test("T15: uses stored github_username when no Supabase GitHub identity exists", async () => {
     setupTableRoutes({
       users: {
-        select: { github_installation_id: null, github_username: "deruelle" },
+        select: { github_installation_id: null, github_username: "synthetic-caller" },
       },
     });
     mockAdminGetUserById.mockResolvedValue({
@@ -138,11 +168,11 @@ describe("POST /api/repo/detect-installation — github_username fallback", () =
         },
       },
     });
-    mockFindInstallationForLogin.mockResolvedValue(12345);
+    mockFindInstallationForLogin.mockResolvedValue(1234);
     mockVerifyInstallationOwnership.mockResolvedValue({ verified: true });
-    mockResolveReachable.mockResolvedValue([12345]);
+    mockResolveReachable.mockResolvedValue([1234]);
     mockListInstallationRepos.mockResolvedValue([
-      { name: "my-repo", fullName: "deruelle/my-repo" },
+      { name: "my-repo", fullName: "synthetic-caller/my-repo" },
     ]);
 
     const response = await POST(makeRequest());
@@ -150,14 +180,15 @@ describe("POST /api/repo/detect-installation — github_username fallback", () =
 
     expect(data.installed).toBe(true);
     expect(data.repos).toHaveLength(1);
-    expect(mockFindInstallationForLogin).toHaveBeenCalledWith("deruelle");
+    expect(mockFindInstallationForLogin).toHaveBeenCalledWith("synthetic-caller");
     // ADR-044 PR-2: the login-matched install is persisted to the caller's SOLO
     // workspace via writeRepoColsToWorkspace (svc client, uid, install cols) —
     // NOT users.update.
     expect(mockWriteRepoColsToWorkspace).toHaveBeenCalledWith(
       expect.objectContaining({ from: mockServiceFrom }),
       "user-123",
-      { github_installation_id: 12345 },
+      { github_installation_id: 1234 },
+      { match: { repo_url: null } },
     );
   });
 
@@ -199,9 +230,9 @@ describe("POST /api/repo/detect-installation — github_username fallback", () =
         },
       },
     });
-    mockFindInstallationForLogin.mockResolvedValue(99999);
+    mockFindInstallationForLogin.mockResolvedValue(9999);
     mockVerifyInstallationOwnership.mockResolvedValue({ verified: true });
-    mockResolveReachable.mockResolvedValue([99999]);
+    mockResolveReachable.mockResolvedValue([9999]);
     mockListInstallationRepos.mockResolvedValue([
       { name: "repo", fullName: "supabase-user/repo" },
     ]);
@@ -215,7 +246,8 @@ describe("POST /api/repo/detect-installation — github_username fallback", () =
     expect(mockWriteRepoColsToWorkspace).toHaveBeenCalledWith(
       expect.objectContaining({ from: mockServiceFrom }),
       "user-123",
-      { github_installation_id: 99999 },
+      { github_installation_id: 9999 },
+      { match: { repo_url: null } },
     );
   });
 
@@ -223,7 +255,7 @@ describe("POST /api/repo/detect-installation — github_username fallback", () =
     // No personal install matches the login...
     setupTableRoutes({
       users: {
-        select: { github_installation_id: null, github_username: "deruelle" },
+        select: { github_installation_id: null, github_username: "synthetic-caller" },
       },
     });
     mockAdminGetUserById.mockResolvedValue({
@@ -236,9 +268,9 @@ describe("POST /api/repo/detect-installation — github_username fallback", () =
     });
     mockFindInstallationForLogin.mockResolvedValue(null);
     // ...but a workspace-membership install owns the org repo.
-    mockResolveReachable.mockResolvedValue([122213433]);
+    mockResolveReachable.mockResolvedValue([4242]);
     mockListInstallationRepos.mockResolvedValue([
-      { name: "soleur", fullName: "jikig-ai/soleur" },
+      { name: "synthetic-repo", fullName: "synthetic-org/synthetic-repo" },
     ]);
 
     const response = await POST(makeRequest());
@@ -246,11 +278,205 @@ describe("POST /api/repo/detect-installation — github_username fallback", () =
 
     expect(data.installed).toBe(true);
     expect(data.repos.map((r: { fullName: string }) => r.fullName)).toEqual([
-      "jikig-ai/soleur",
+      "synthetic-org/synthetic-repo",
     ]);
     // The membership-only install is NOT persisted to any workspace — no
     // personal install matched the login, so the write path never runs.
-    expect(mockFindInstallationForLogin).toHaveBeenCalledWith("deruelle");
+    expect(mockFindInstallationForLogin).toHaveBeenCalledWith("synthetic-caller");
     expect(mockWriteRepoColsToWorkspace).not.toHaveBeenCalled();
+  });
+});
+
+describe("POST /api/repo/detect-installation — installation verification refusals", () => {
+  beforeEach(() => {
+    vi.resetAllMocks();
+    soloRepoUrl = null;
+    mockGetUser.mockResolvedValue({ data: { user: { id: "user-123" } } });
+    mockResolveInstallationIdForWorkspace.mockResolvedValue(null);
+    setupTableRoutes({ users: { select: { github_username: "synthetic-caller" } } });
+    mockAdminGetUserById.mockResolvedValue({
+      data: { user: { id: "user-123", identities: [] } },
+      error: null,
+    });
+    mockFindInstallationForLogin.mockResolvedValue(1234);
+  });
+
+  test.each([
+    ["a refusal", 403, "This GitHub installation can't be connected to your account."],
+    ["an upstream fault", 502, "Couldn't verify the GitHub installation right now. Please retry."],
+  ])("%s answers not-installed without echoing the verification body, and writes nothing", async (_label, status, error) => {
+    mockVerifyInstallationOwnership.mockResolvedValue({ verified: false, status, error });
+
+    const data = await (await POST(makeRequest())).json();
+    expect(data).toEqual({ installed: false, reason: "ownership_verification_failed" });
+    expect(JSON.stringify(data)).not.toContain(error);
+    expect(mockWriteRepoColsToWorkspace).not.toHaveBeenCalled();
+  });
+});
+
+describe("POST /api/repo/detect-installation — solo workspace that already has a repository (G1)", () => {
+  const REPO_URL = "https://github.com/synthetic-caller/my-repo";
+
+  beforeEach(() => {
+    vi.resetAllMocks();
+    soloRepoUrl = REPO_URL;
+    mockGetUser.mockResolvedValue({ data: { user: { id: "user-123" } } });
+    mockResolveInstallationIdForWorkspace.mockResolvedValue(null);
+    setupTableRoutes({ users: { select: { github_username: "synthetic-caller" } } });
+    mockAdminGetUserById.mockResolvedValue({
+      data: { user: { id: "user-123", identities: [] } },
+      error: null,
+    });
+    mockFindInstallationForLogin.mockResolvedValue(1234);
+    mockVerifyInstallationOwnership.mockResolvedValue({ verified: true });
+    mockResolveReachable.mockResolvedValue([1234]);
+    mockListInstallationRepos.mockResolvedValue([
+      { name: "my-repo", fullName: "synthetic-caller/my-repo" },
+    ]);
+    mockResolveReachableDetailed.mockResolvedValue({
+      ids: [1234],
+      membershipIds: [],
+      membershipDegraded: false,
+      loginLookupDegraded: false,
+    });
+    mockResolveOwningDetailed.mockResolvedValue({ outcome: "owned", installId: 1234 });
+    mockWriteRepoColsToWorkspace.mockResolvedValue({ written: true });
+  });
+
+  test("owned with the same installation id: a conditional write keyed on the unchanged repo_url", async () => {
+    const response = await POST(makeRequest());
+    const data = await response.json();
+
+    expect(data).toEqual({
+      installed: true,
+      repos: [{ name: "my-repo", fullName: "synthetic-caller/my-repo" }],
+    });
+    expect(mockWriteRepoColsToWorkspace).toHaveBeenCalledWith(
+      expect.objectContaining({ from: mockServiceFrom }),
+      "user-123",
+      { github_installation_id: 1234 },
+      { match: { repo_url: REPO_URL } },
+    );
+    expect(mockResolveOwningDetailed.mock.calls[0][0]).toMatchObject({
+      owner: "synthetic-caller",
+      repo: "my-repo",
+      callerLogin: "synthetic-caller",
+    });
+  });
+
+  test.each([
+    ["no-write", { outcome: "no-write" }],
+    ["not-visible", { outcome: "not-visible" }],
+    ["owned by another installation", { outcome: "owned", installId: 77 }],
+    ["inconclusive", { outcome: "indeterminate", stage: "write-check" }],
+  ] as const)("%s: no write; installed:true, the repos and bound:false", async (_label, result) => {
+    mockResolveOwningDetailed.mockResolvedValue(result);
+
+    const response = await POST(makeRequest());
+    const data = await response.json();
+
+    expect(data).toEqual({
+      installed: true,
+      repos: [{ name: "my-repo", fullName: "synthetic-caller/my-repo" }],
+      bound: false,
+    });
+    expect(mockWriteRepoColsToWorkspace).not.toHaveBeenCalled();
+  });
+
+  test("inconclusive: one tagged message-path report under repo-detect", async () => {
+    mockResolveOwningDetailed.mockResolvedValue({ outcome: "indeterminate", stage: "lookup" });
+
+    await POST(makeRequest());
+    expect(mockReportSilentFallback).toHaveBeenCalledWith(
+      null,
+      expect.objectContaining({
+        feature: "repo-detect",
+        op: "caller-write-indeterminate",
+        tags: { stage: "lookup" },
+      }),
+    );
+  });
+
+  test("a repo_url that does not parse strictly: no binding check, no write, bound:false", async () => {
+    soloRepoUrl = "https://example.com/synthetic-caller/my-repo";
+
+    const data = await (await POST(makeRequest())).json();
+    expect(data.bound).toBe(false);
+    expect(mockResolveOwningDetailed).not.toHaveBeenCalled();
+    expect(mockWriteRepoColsToWorkspace).not.toHaveBeenCalled();
+  });
+
+  test("a degraded identity read: no write, bound:false", async () => {
+    setupTableRoutes({ users: { select: null } });
+    mockServiceFrom.mockImplementation((table: string) =>
+      table === "workspaces"
+        ? {
+            select: () => ({
+              eq: () => ({
+                maybeSingle: async () => ({ data: { repo_url: soloRepoUrl }, error: null }),
+              }),
+            }),
+          }
+        : {
+            select: () => ({
+              eq: () => ({
+                single: async () => ({
+                  data: { github_username: "synthetic-caller" },
+                  error: null,
+                }),
+              }),
+            }),
+          },
+    );
+    // The login read for the binding check fails (users read error).
+    let usersReads = 0;
+    const base = mockServiceFrom.getMockImplementation()!;
+    mockServiceFrom.mockImplementation((table: string) => {
+      if (table !== "users") return base(table);
+      usersReads += 1;
+      if (usersReads === 1) return base(table);
+      return {
+        select: () => ({
+          eq: () => ({
+            single: async () => ({ data: null, error: { message: "synthetic read failure" } }),
+          }),
+        }),
+      };
+    });
+
+    const data = await (await POST(makeRequest())).json();
+    expect(data.bound).toBe(false);
+    expect(mockResolveOwningDetailed).not.toHaveBeenCalled();
+    expect(mockWriteRepoColsToWorkspace).not.toHaveBeenCalled();
+  });
+
+  test("the conditional write losing a race (repo_url changed): bound:false", async () => {
+    mockWriteRepoColsToWorkspace.mockResolvedValue({ written: false });
+
+    const data = await (await POST(makeRequest())).json();
+    expect(data.bound).toBe(false);
+  });
+
+  test("a null repo_url that a concurrent setup fills is not written over: bound false", async () => {
+    soloRepoUrl = null;
+    mockWriteRepoColsToWorkspace.mockResolvedValue({ written: false });
+
+    const data = await (await POST(makeRequest())).json();
+    expect(data.bound).toBe(false);
+    expect(mockResolveOwningDetailed).not.toHaveBeenCalled();
+  });
+
+  test("a null repo_url writes only while repo_url is still NULL, with no bound field", async () => {
+    soloRepoUrl = null;
+
+    const data = await (await POST(makeRequest())).json();
+    expect(data).not.toHaveProperty("bound");
+    expect(mockResolveOwningDetailed).not.toHaveBeenCalled();
+    expect(mockWriteRepoColsToWorkspace).toHaveBeenCalledWith(
+      expect.objectContaining({ from: mockServiceFrom }),
+      "user-123",
+      { github_installation_id: 1234 },
+      { match: { repo_url: null } },
+    );
   });
 });

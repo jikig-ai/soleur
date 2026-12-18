@@ -27,6 +27,9 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 SUT="$SCRIPT_DIR/pre-push-ratchet-lane.sh"
+# Bound isolation: run_lane passes `env "$@"`, so the caller's environment reaches the SUT. A shell holding the ready
+# path's retry exports would turn every default-bounds row into a false RED (or a false GREEN); start from none.
+unset PREPUSH_LANE_MEMBER_TIMEOUT PREPUSH_LANE_CONDITIONAL_TIMEOUT PREPUSH_LANE_BUDGET
 
 PASS=0; FAIL=0; ASSERTED=0
 TESTROOT="$(mktemp -d "${TMPDIR:-/tmp}/prepush-lane-suite.XXXXXXXX")" || exit 2
@@ -3731,6 +3734,202 @@ if has 'member=probe-stop' && has '(stopped itself: its enumerate probe hit the 
 else fail "arm 29 P2: rc=$LANE_RC; out: $(tail -8 "$LANE_OUT")"; fi
 ASSERTED=$((ASSERTED + 1))
 
+# --- Arm 30: a branch-tier member's bound is derived from its measured duration (Guard 2, #14319) -------
+# A branch member with a `measured` row in the MERGED tree's scripts/suite-durations.tsv runs under
+# min(COND_TIMEOUT, max(B, ceil(1.5 x measured_s))), measured_s = ms/1000 truncated; B is MEMBER_TIMEOUT, or an explicit
+# PREPUSH_LANE_MEMBER_TIMEOUT at or above the default (an explicit value below it runs verbatim). The row is found by
+# exact repo path, then by the member's run_suite label. The timeout shim appends its whole argv ($*, the arm-15b form)
+# and scores a `*-to.sh` argv as rc 124 after running it (the arm-27 form). Every bound assertion reads the ONE shim
+# line ending `-- <member path>`: run_bounded "$MEMBER_TIMEOUT" also wraps `worktree add` and the enumerate probes log
+# 90, so an unscoped "logs N" check would pass or fail on the wrong call.
+printf '== arm 30: derived branch-tier member bound\n'
+a30_fixture() {  # <name> -> F, FD, the logging timeout shim in $FD/bin, LOADF and TO_LOG
+  new_fixture "$1"
+  assert_fixture_dir "$FD"
+  mkdir -p "$FD/bin" "$F/scripts"
+  cat > "$FD/bin/timeout" <<'SHIM'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$PREPUSH_TEST_TIMEOUT_LOG"
+if [[ "${1:-}" == "-k" ]]; then shift 2; fi
+shift
+case " $* " in
+  *-to.sh*) "$@"; exit 124 ;;
+esac
+exec "$@"
+SHIM
+  chmod +x "$FD/bin/timeout"
+  LOADF="$FD/load"; TO_LOG="$FD/timeout.argv"
+  assert_fixture_dir "$LOADF"
+  assert_fixture_dir "$TO_LOG"
+  stub "$FD/pass.sh" 'exit 0'
+  write_members "$FD/members.txt" <<EOF
+ok|fast|bash $FD/pass.sh
+EOF
+}
+a30_suite() {  # <repo path> ... — a passing branch-tier suite file per path, staged
+  local p
+  for p in "$@"; do
+    assert_fixture_dir "$F/$p"
+    printf '#!/usr/bin/env bash\nexit 0\n' > "$F/$p"
+    g "$F" add -- "$p"
+  done
+}
+a30_table() {  # <rows: key<TAB>ms<TAB>kind per line> — writes $F/scripts/suite-durations.tsv with a comment header
+  assert_fixture_dir "$F/scripts/suite-durations.tsv"
+  { printf '# suite-durations.tsv — fixture\n# group=light\n'; printf '%b' "$1"; } > "$F/scripts/suite-durations.tsv"
+}
+a30_run() {  # <load1> [ENV=val ...]
+  local l="$1"; shift
+  printf '%s 1.00 1.00 1/1 1\n' "$l" > "$LOADF"
+  : > "$TO_LOG"
+  run_lane "$F" "$FD/members.txt" PATH="$FD/bin:$PATH" PREPUSH_LANE_LOADAVG_FILE="$LOADF" PREPUSH_LANE_CORES=16 \
+    PREPUSH_TEST_TIMEOUT_LOG="$TO_LOG" "$@"
+}
+a30_bound() {  # <member repo path> -> the bound the shim saw for that member's one dispatch, else `lines=<n>`
+  awk -v m=" -- $1" '
+    length($0) > length(m) && substr($0, length($0) - length(m) + 1) == m { n++; b = ($1 == "-k") ? $3 : $1 }
+    END { if (n == 1) print b; else print "lines=" n + 0 }' "$TO_LOG"
+}
+a30_check() {  # <label> <member repo path> <expected bound>
+  local got; got="$(a30_bound "$2")"
+  if [[ "$got" == "$3" ]]; then pass "arm 30 $1: $2 ran under bound $3"
+  else fail "arm 30 $1: $2 ran under [$got], expected $3; shim log: $(grep -F -- " -- $2" "$TO_LOG" | head -3)"; fi
+  ASSERTED=$((ASSERTED + 1))
+}
+
+# One shared fixture, default bounds, load pinned 32.00/16 (only the *-to.sh member is killed; the rest PASS). The
+# member with no row sorts first, so a helper that caches its first result gives every later member 300 (row 3).
+# The stub test-all.sh makes MEMBERSHIP_OK=1 and names a run_suite label per member; only the label rows of
+# a4-label and a5-both carry durations.
+a30_fixture a30s
+a30_suite scripts/a0-norow.test.sh scripts/a1-row.test.sh scripts/a2-ceil.test.sh scripts/a3-floor.test.sh \
+  scripts/a4-label.test.sh scripts/a5-both.test.sh scripts/a6-round.test.sh scripts/test-a7-hot-to.sh
+cat > "$F/scripts/test-all.sh" <<'STUB'
+#!/usr/bin/env bash
+[[ "${1:-}" == --enumerate-commands ]] || exit 4
+if [[ "${2:-}" == scripts ]]; then
+  for _p in a0-norow a1-row a2-ceil a3-floor a4-label a5-both a6-round; do
+    printf 'SUITE_COMMAND\tscripts/%s\tbash\tscripts/%s.test.sh\n' "$_p" "$_p"
+  done
+  printf 'SUITE_COMMAND\tscripts/a7-hot\tbash\tscripts/test-a7-hot-to.sh\n'
+fi
+exit 0
+STUB
+a30_table 'scripts/a1-row.test.sh\t363000\tmeasured\nscripts/a2-ceil.test.sh\t900000\tmeasured\nscripts/a3-floor.test.sh\t600000\tfloor\nscripts/a4-label\t400000\tmeasured\nscripts/a5-both\t600000\tmeasured\nscripts/a5-both.test.sh\t363000\tmeasured\nscripts/a6-round.test.sh\t363400\tmeasured\nscripts/test-a7-hot-to.sh\t363000\tmeasured\n'
+g "$F" add scripts/test-all.sh scripts/suite-durations.tsv
+g "$F" commit -qm a30-shared
+a30_run 32.00
+# H1: a shim that is not on PATH logs nothing, and every bound row below would read `lines=0` for a reason unrelated
+# to the bound; name that cause on its own row.
+if [[ -s "$TO_LOG" ]]; then pass "arm 30 H1: the timeout shim ran and logged its argv"
+else fail "arm 30 H1: the shim log is missing or empty (shim not on PATH?); out: $(tail -6 "$LANE_OUT")"; fi
+ASSERTED=$((ASSERTED + 1))
+a30_check "row 3 (no row, sorts first)" scripts/a0-norow.test.sh 300
+a30_check "row 1 (363000 ms measured)" scripts/a1-row.test.sh 545
+a30_check "row 4 (ceiling: 900000 ms)" scripts/a2-ceil.test.sh 900
+a30_check "row 5 (a floor row is not a measurement)" scripts/a3-floor.test.sh 300
+a30_check "row 6 (run_suite label key)" scripts/a4-label.test.sh 600
+a30_check "row 11 (path row wins over label row)" scripts/a5-both.test.sh 545
+a30_check "row 13 (ms truncated to s)" scripts/a6-round.test.sh 545
+# Rows 1 and 13: the separate bound line, exact, once per derived member; none for a member left at MEMBER_TIMEOUT.
+if grep -qFx 'RATCHET_LANE bound member=a1-row.test measured_s=363 bound_s=545' "$LANE_OUT" \
+   && grep -qFx 'RATCHET_LANE bound member=a6-round.test measured_s=363 bound_s=545' "$LANE_OUT" \
+   && grep -qFx 'RATCHET_LANE bound member=a2-ceil.test measured_s=900 bound_s=900' "$LANE_OUT" \
+   && [[ "$(grep -c '^RATCHET_LANE bound ' "$LANE_OUT")" == 6 ]] \
+   && ! grep -qE '^RATCHET_LANE bound member=(a0-norow|a3-floor)\.test ' "$LANE_OUT"; then
+  pass "arm 30 rows 1/13: one 'RATCHET_LANE bound member=<m> measured_s=<s> bound_s=<b>' line per derived member, none at the flat bound"
+else
+  fail "arm 30 bound lines: $(grep '^RATCHET_LANE bound' "$LANE_OUT" | head -8)"
+fi
+ASSERTED=$((ASSERTED + 1))
+# Row 8: the bound is not a member_line field (the ready verdict awk reads $4 and $NF), and tally_member gets it.
+if [[ $LANE_RC -eq 3 ]] \
+   && grep -qE '^RATCHET_LANE member=test-a7-hot-to tier=branch verdict=TIMEOUT seconds=[0-9]+ load=32\.00/16 overloaded=yes$' "$LANE_OUT" \
+   && grep -qF '    (killed at its 545s timeout; its output is not a verdict — log retained)' "$LANE_OUT"; then
+  pass "arm 30 row 8: a killed derived-bound member keeps the 7-field member line and is 'killed at its 545s timeout'"
+else
+  fail "arm 30 row 8: rc=$LANE_RC; $(grep -E 'test-a7-hot-to|killed at' "$LANE_OUT" | head -4)"
+fi
+ASSERTED=$((ASSERTED + 1))
+# Guard 3 row 6 (lane side): at default bounds the UNMEASURED hint is the existing text, byte for byte, and the source
+# carries exactly one line matching the ready fence's R35 grep.
+if grep -qE "^RATCHET_LANE verdict=UNMEASURED .* hint='host overloaded at the timeout: re-launch once with PREPUSH_LANE_MEMBER_TIMEOUT=600 PREPUSH_LANE_CONDITIONAL_TIMEOUT=1800 PREPUSH_LANE_BUDGET=3600'\$" "$LANE_OUT" \
+   && [[ "$(grep -cE '^[[:space:]]*verdict_out "UNMEASURED .*host overloaded at the timeout' "$SUT")" == 1 ]]; then
+  pass "arm 30 G3 row 6: the default-bounds UNMEASURED hint is byte-identical and is the only R35-matching source line"
+else
+  fail "arm 30 G3 row 6: $(grep '^RATCHET_LANE verdict=' "$LANE_OUT")"
+fi
+ASSERTED=$((ASSERTED + 1))
+
+# Row 2: the table is read from the merged scratch, never the operator's tree. Main gains a 363000 ms row after the
+# branch forked; the working tree holds an UNTRACKED table saying 900000 ms. `worktree add HEAD` does not carry
+# untracked files, so only a $SCRATCH lookup gives 545 (a repo-root lookup gives the 900 ceiling).
+a30_fixture a30m
+g "$F" checkout -q main
+assert_fixture_dir "$F/scripts"
+mkdir -p "$F/scripts"
+a30_table 'scripts/b-row.test.sh\t363000\tmeasured\n'
+g "$F" add scripts/suite-durations.tsv
+g "$F" commit -qm main-table
+g "$F" push -q origin main
+g "$F" checkout -q feat-x
+mkdir -p "$F/scripts"
+a30_suite scripts/b-row.test.sh
+g "$F" commit -qm b-row
+a30_table 'scripts/b-row.test.sh\t900000\tmeasured\n'
+a30_run 1.00
+a30_check "row 2 (merged-tree table, not the untracked working copy)" scripts/b-row.test.sh 545
+
+# No table in the merged tree: the flat bound, and no bound line.
+a30_fixture a30n
+a30_suite scripts/n-row.test.sh
+g "$F" commit -qm n-row
+a30_run 1.00
+a30_check "no table" scripts/n-row.test.sh 300
+if ! grep -q '^RATCHET_LANE bound ' "$LANE_OUT"; then pass "arm 30 no table: no bound line"
+else fail "arm 30 no table printed: $(grep '^RATCHET_LANE bound' "$LANE_OUT")"; fi
+ASSERTED=$((ASSERTED + 1))
+
+# Rows 7, 9, 10, 12: the explicit PREPUSH_LANE_MEMBER_TIMEOUT rule, one lane run per value.
+a30_fixture a30e
+a30_suite scripts/e-row.test.sh scripts/e-509.test.sh
+a30_table 'scripts/e-row.test.sh\t363000\tmeasured\nscripts/e-509.test.sh\t509000\tmeasured\n'
+g "$F" add scripts/suite-durations.tsv
+g "$F" commit -qm e-rows
+a30_run 1.00 PREPUSH_LANE_MEMBER_TIMEOUT=2
+a30_check "row 7 (explicit 2 is verbatim)" scripts/e-row.test.sh 2
+if ! grep -q '^RATCHET_LANE bound ' "$LANE_OUT"; then pass "arm 30 row 7: an explicit bound below the default prints no bound line"
+else fail "arm 30 row 7 printed: $(grep '^RATCHET_LANE bound' "$LANE_OUT")"; fi
+ASSERTED=$((ASSERTED + 1))
+a30_run 1.00 PREPUSH_LANE_MEMBER_TIMEOUT=600
+a30_check "row 9 (explicit 600 is a floor: 509000 ms gives 764)" scripts/e-509.test.sh 764
+a30_check "row 9 (explicit 600 floor above a 545 derivation)" scripts/e-row.test.sh 600
+a30_run 1.00 PREPUSH_LANE_MEMBER_TIMEOUT=
+a30_check "row 10 (an exported empty value is not explicit)" scripts/e-row.test.sh 545
+a30_run 1.00 PREPUSH_LANE_MEMBER_TIMEOUT=300
+a30_check "row 12 (explicit 300 equals the default: a floor)" scripts/e-row.test.sh 545
+
+# --- Arm 31: no lane-side relaunch hint once the bounds are non-default (Guard 3 row 5, #14319) ----------------
+# The ready path owns the one retry. A lane run with ANY of the three bounds raised must not name a PREPUSH_LANE_
+# assignment in its UNMEASURED hint; one export per run, so an "all defaults" test that reads only MEMBER_TIMEOUT fails.
+printf '== arm 31: non-default bounds -> no relaunch hint\n'
+for _ex in PREPUSH_LANE_MEMBER_TIMEOUT=600 PREPUSH_LANE_CONDITIONAL_TIMEOUT=1800 PREPUSH_LANE_BUDGET=3600; do
+  a27_fixture "a31-${_ex%%=*}"
+  stub "$FD/hot-to.sh" 'exit 0'
+  write_members "$FD/members.txt" <<EOF
+hot|fast|bash $FD/hot-to.sh
+EOF
+  a27_run 32.00 16 "$_ex"
+  V31="$(grep '^RATCHET_LANE verdict=' "$LANE_OUT" | tail -n 1)" || true
+  if [[ $LANE_RC -eq 3 && "$V31" == "RATCHET_LANE verdict=UNMEASURED "*" hint='bounds already non-default: no lane-side retry; the READY_LANE verdict block decides'" \
+        && "$V31" != *PREPUSH_LANE_* ]]; then
+    pass "arm 31 ($_ex): UNMEASURED at raised bounds points at the READY_LANE verdict block and names no PREPUSH_LANE_ assignment"
+  else
+    fail "arm 31 ($_ex): rc=$LANE_RC; verdict: $V31"
+  fi
+  ASSERTED=$((ASSERTED + 1))
+done
+
 printf '\n=== Results: %s passed, %s failed ===\n' "$PASS" "$FAIL"
 
 # ANTI-VACUITY FLOOR — raise in lockstep when adding assertions. The floor
@@ -3748,9 +3947,11 @@ printf '\n=== Results: %s passed, %s failed ===\n' "$PASS" "$FAIL"
 # the a13n loops over 3 + 7 shapes and the a13o loops over 3 + 6 triggers) + 17 (#14096 fix round: the a13p
 # loops over 2 + 12 shapes, pushscalar in a13o, and qfirst + dashblk in a13n) + 9 (#14096 escalated round:
 # a13q, 1 SKIP row + a loop over 8 held shapes) + 9 (#14096 escalated round 2: qfirst leaves a13n (-1); a13p
-# loops over 1 + 10 shapes (-3); a13q 1 + 9 (+1); a13r 1 + 11 (+12)). Recount when a row, loop or
+# loops over 1 + 10 shapes (-3); a13q 1 + 9 (+1); a13r 1 + 11 (+12)) + 20 (#14319 Arm 30, Guard 2: H1, the 7 shared-
+# fixture bound checks, the bound-line row, row 8, Guard 3 row 6, row 2, the 2 no-table rows, rows 7 x2, 9 x2, 10, 12)
+# + 3 (#14319 Arm 31, Guard 3 row 5: the 3-export loop). Recount when a row, loop or
 # the shipped member count changes.
-MIN_ASSERTED=304
+MIN_ASSERTED=327
 if (( ASSERTED < MIN_ASSERTED )); then
   printf 'FAIL: only %s assertions ran (expected >= %s) — a suite that measured less certifies less\n' \
     "$ASSERTED" "$MIN_ASSERTED" >&2
