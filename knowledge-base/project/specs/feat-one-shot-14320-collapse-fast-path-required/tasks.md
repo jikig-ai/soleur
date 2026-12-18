@@ -106,22 +106,22 @@ Every technical fork is already ruled (`decision-challenges.md`: F1-F9, R1, R2, 
 
 ## Phase 4 — Ledgers, comments, ADRs
 
-- [ ] 4.1 `scripts/pr-fanout-ledger.txt`: job counts 3/3/1; rewrite the text and keep the
+- [x] 4.1 `scripts/pr-fanout-ledger.txt`: job counts 3/3/1; rewrite the text and keep the
   `no cancel:` clause (A5).
-- [ ] 4.2 `plugins/soleur/test/pr-fanout-ledger.test.sh`:
+- [x] 4.2 `plugins/soleur/test/pr-fanout-ledger.test.sh`:
   - delete the two `EXEMPT` keys
   - re-derive the B-A8-2 count by running the suite
   - retarget the B-A8-10 mutant to an in-scope workflow
   - update the full literal census in plan Per-workflow edits: the sixth key; `5 exemption checks`;
     `all five` / `exactly five times`; `exactly 5 stale-exemption lines` and its `"5"`; the
     `exact-five count`; the `214`/`134` MIN_CASES defaults
-- [ ] 4.3 Comment and text sweep:
+- [x] 4.3 Comment and text sweep:
   - `scheduled-sentry-alert-drift.yml`: the header comment and both printfs
   - the `scripts/sentry-alert-live-fidelity.sh` header
   - the `cancel-superseded-pr-runs.yml` header
 
   Do NOT edit anything under `apps/web-platform/**`.
-- [ ] 4.4 Run `soleur:architecture`:
+- [x] 4.4 Run `soleur:architecture`:
   - append the ADR-032 amendment (2026-12-18, #14320). It covers:
     - the `== 'true'` polarity inversion, correcting the stale #8450 sentence
     - the event-literal job `if:`
@@ -132,14 +132,14 @@ Every technical fork is already ruled (`decision-challenges.md`: F1-F9, R1, R2, 
 
 ## Phase 5 — Follow-through probe
 
-- [ ] 5.1 Create `scripts/followthroughs/required-check-single-hop-14320.sh`:
+- [x] 5.1 Create `scripts/followthroughs/required-check-single-hop-14320.sh`:
   - floor from the committer time of the commit that added it (refuse shallow and non-repo
     checkouts)
   - 5 runs per (workflow, event) cell
   - asserts P1 only
   - exit codes 0/1/2/3/78 with `DEADLINE_DAYS=14` (D6)
   - follows the `ci-push-dedupe-soak-9512.sh` template
-- [ ] 5.2 Create `scripts/followthroughs/required-check-single-hop-14320.test.sh`:
+- [x] 5.2 Create `scripts/followthroughs/required-check-single-hop-14320.test.sh`:
   - fake `gh` on PATH, an injected clock and floor
   - fixture rows for Guard 2 rows 1-5 and 2b-2e
   - an `env -i` run row
@@ -149,8 +149,8 @@ Every technical fork is already ruled (`decision-challenges.md`: F1-F9, R1, R2, 
 
 ## Phase 6 — Verification (run each affected gate, not the whole runner)
 
-- [ ] 6.1 `bash scripts/probe-merge-group-coverage.sh` prints `merge-group-coverage=OK`.
-- [ ] 6.2 Run:
+- [x] 6.1 `bash scripts/probe-merge-group-coverage.sh` prints `merge-group-coverage=OK`.
+- [x] 6.2 Run:
   - `bash plugins/soleur/test/required-checks-merge-group-coverage.test.sh`
   - `required-checks-canonical-parity.test.sh`
   - `pr-fanout-ledger.test.sh`
@@ -174,9 +174,9 @@ Every technical fork is already ruled (`decision-challenges.md`: F1-F9, R1, R2, 
   - the three verdict suites
   - `test-single-job-required-gates.sh`
   - the follow-through `.test.sh`
-- [ ] 6.4 `python3 scripts/lint-workflow-local-action-checkout.py` and
+- [x] 6.4 `python3 scripts/lint-workflow-local-action-checkout.py` and
   `python3 scripts/lint-workflow-step-env-refs.py`.
-- [ ] 6.5 The residual-job grep (Phase 5 of the plan) returns nothing. AC10: the ruleset, required
+- [x] 6.5 The residual-job grep (Phase 5 of the plan) returns nothing. AC10: the ruleset, required
   checks, canonical JSON and bounds TSV are not in the diff.
 - [ ] 6.6 CI's required `test` check on the pushed head. Record the local runtimes of the two new
   suites in the PR body (AC17).
