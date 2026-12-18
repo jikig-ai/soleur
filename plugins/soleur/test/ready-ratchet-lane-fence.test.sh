@@ -223,7 +223,7 @@ if (( EXTRACT_OK )); then
     run_block wait "$REPO" "$BIN" 2; WAIT_RC=$RC; run_block verdict; VERDICT="$OUT"; run_block launch; L2="$OUT"
     [[ "$P12" =~ ^[0-9]+$ ]] && kill -9 -- -"$P12" 2>/dev/null
     [[ "$k" == 0 && "$(cat "$STATE_DIR/pg" 2>/dev/null)" == pg=1 && "$WAIT_RC" == 124 && "$(calls)" == 1 ]] \
-      && grep -qx "READY_LANE refuse: lane still running pid=$P12" <<<"$VERDICT" && grep -qx "RATCHET_READY state=refused:lane-running pid=$P12" <<<"$L2"
+      && grep -qxE "READY_LANE refuse: lane still running pid=$P12 waited=[0-9]+s cap=3600s: wait with step 2's Monitor, then run step 3" <<<"$VERDICT" && grep -qx "RATCHET_READY state=refused:lane-running pid=$P12" <<<"$L2"
     row "R12b the lane killed its wrapper and runs on (setsid: liveness is the process group) -> the wait keeps waiting, the verdict says still running, a second launch refuses" $?; fi
   if want R13; then mk_row r13; assert_fixture_dir "$STATE_DIR"
     # (a) The launcher clears an earlier run's files: a stale rc 0 + PASS must not answer for this run.
@@ -276,7 +276,7 @@ if (( EXTRACT_OK )); then
     echo "$LIVE" > "$STATE_DIR/pid"; echo "launched head=$HEADSHA" > "$STATE_DIR/state"
     run_block launch; LAUNCH_OUT="$OUT"; run_block verdict; VERDICT="$OUT"; kill "$LIVE" 2>/dev/null; wait "$LIVE" 2>/dev/null
     grep -qx "RATCHET_READY state=refused:lane-running pid=$LIVE" <<<"$LAUNCH_OUT" && [[ ! -s "$R/calls" ]] \
-      && grep -qx "READY_LANE refuse: lane still running pid=$LIVE" <<<"$VERDICT" && ! ok_line \
+      && grep -qx "READY_LANE refuse: lane still running pid=$LIVE waited=unknown cap=3600s: leave the PR a draft" <<<"$VERDICT" && ! ok_line \
       && [[ "$(cat "$STATE_DIR/state")" == "launched head=$HEADSHA" ]]
     row "R22 a live prior lane pid -> the launcher refuses lane-running, starts nothing, keeps the running run's state" $?; fi
   if want R23; then mk_row r23; mkdir -p "$STATE_DIR"; spawn_dead
@@ -287,7 +287,7 @@ if (( EXTRACT_OK )); then
   if want R24; then mk_row r24; mkdir -p "$STATE_DIR"; spawn_live
     echo "$LIVE" > "$STATE_DIR/pid"; echo "launched head=$HEADSHA" > "$STATE_DIR/state"
     run_block wait "$REPO" "$BIN" 2; WAIT_RC=$RC; run_block verdict; VERDICT="$OUT"; kill "$LIVE" 2>/dev/null; wait "$LIVE" 2>/dev/null
-    [[ "$WAIT_RC" == 124 ]] && grep -qx "READY_LANE refuse: lane still running pid=$LIVE" <<<"$VERDICT"
+    [[ "$WAIT_RC" == 124 ]] && grep -qx "READY_LANE refuse: lane still running pid=$LIVE waited=unknown cap=3600s: leave the PR a draft" <<<"$VERDICT"
     row "R24 lane pid alive with no rc file -> the wait keeps waiting, verdict refuses 'lane still running'" $?; fi
   if want R25; then mk_row r25
     sed 's/^PR="4242";/PR="12; x";/' "$BLK/launch.sh" > "$BLK/launch-bad.sh"
@@ -491,6 +491,47 @@ if (( EXTRACT_OK )); then
   if want L5; then lw l5 '1.00 2.00 1.00' x
     [[ "$RC" == 0 && "$OUT" == 'RATCHET_READY load-timeout load5=2.00 cores=x' && "$SLEEPS" == 29 && "$SLEEPS_ALL" == 29 ]]
     row "L5 a non-numeric core count keeps waiting, never load-ok -> load-timeout after 29 calls" $?; fi
+  # PAT-1 (review #14357): the production defaults of the load-wait seams are pinned on the extracted block's first
+  # line, since every L row overrides both; the line is matched whole and must occur once.
+  if want L6; then mk_row l6
+    [[ "$(grep -cxF 'F="${PREPUSH_LANE_LOADAVG_FILE:-/proc/loadavg}"; C="${PREPUSH_LANE_CORES:-$(getconf _NPROCESSORS_ONLN 2>/dev/null || nproc 2>/dev/null)}"; n=0; V=load-timeout' "$BLK/loadwait.sh")" == 1 ]]
+    rc=$?; OUT="$(head -n 1 "$BLK/loadwait.sh")"; row "L6 the load-wait block reads /proc/loadavg and getconf/nproc cores by default (the seams' unset values)" $rc; fi
+  # AN-2 (review #14357): the ladder is kept per head. A load-wait timeout records load-timeout:<budget> in bounds; a
+  # launch on a head whose bounds carry a mode refuses ladder-spent and keeps the earlier run's files.
+  if want L7; then lw l7 '1.00 32.00 1.00' 16; LW_OUT="$OUT"; [[ ! -e "$STATE_DIR/bounds" ]]; NB=$?; mkdir -p "$STATE_DIR"
+    echo 3600 > "$STATE_DIR/bounds"; RLF_LOADAVG="$R/loadavg" RLF_CORES=16 RLF_SLEEP_LOG="$R/sleeps" run_block loadwait "$REPO" "$BIN" 60
+    T1="$(cat "$STATE_DIR/bounds")"; echo 3600 > "$STATE_DIR/bounds"; printf '1.00 2.00 1.00\n' > "$R/loadavg"
+    RLF_LOADAVG="$R/loadavg" RLF_CORES=16 RLF_SLEEP_LOG="$R/sleeps" run_block loadwait "$REPO" "$BIN" 60
+    [[ "$NB" == 0 && "$LW_OUT" == 'RATCHET_READY load-timeout load5=32.00 cores=16' && "$T1" == load-timeout:3600 && "$(cat "$STATE_DIR/bounds")" == 3600 \
+      && "$OUT" == 'RATCHET_READY load-ok load5=2.00 cores=16' ]]
+    row "L7 a load-wait timeout records load-timeout:<budget> in bounds; load-ok leaves bounds alone; no bounds file, nothing written" $?; fi
+  if want LS1; then mk_row ls1; mkdir -p "$STATE_DIR"
+    echo "launched head=$HEADSHA" > "$STATE_DIR/state"; echo load-timeout:3600 > "$STATE_DIR/bounds"; echo 3 > "$STATE_DIR/rc"
+    echo 'RATCHET_LANE verdict=UNMEASURED members=1 timeout=1 seconds=1 merge=ok' > "$STATE_DIR/out"
+    run_block launch; LAUNCH_OUT="$OUT"; run_block verdict; VERDICT="$OUT"
+    [[ "$LAUNCH_OUT" == 'RATCHET_READY state=refused:ladder-spent' && ! -s "$R/calls" && "$(cat "$STATE_DIR/bounds")" == load-timeout:3600 ]] \
+      && [[ -s "$STATE_DIR/out" ]] && grep -qx 'READY_LANE retry spent: leave the PR a draft' <<<"$VERDICT" && ! ok_line
+    row "LS1 a launch on a head whose bounds carry a mode (load-timeout:3600) refuses ladder-spent, launches nothing, keeps the files; step 3 says retry spent" $?; fi
+  if want LS2; then mk_row ls2; mkdir -p "$STATE_DIR"
+    echo "launched head=0000000000000000000000000000000000000000" > "$STATE_DIR/state"; echo load-gated:3600 > "$STATE_DIR/bounds"
+    lane_says 'RATCHET_LANE verdict=PASS members=1 red=0 seconds=1 merge=ok' 0; full
+    [[ "$(calls)" == 1 && "$(cat "$STATE_DIR/bounds")" == default ]] && ok_line
+    row "LS2 a spent ladder on another head does not refuse: a new head starts a new ladder" $?; fi
+  # AN-1 (review #14357): the wait cap is read from the launch time the launcher records, never counted in conversation.
+  if want W1; then mk_row w1; mkdir -p "$STATE_DIR"; spawn_live
+    echo "$LIVE" > "$STATE_DIR/pid"; echo "launched head=$HEADSHA" > "$STATE_DIR/state"; echo 3600 > "$STATE_DIR/bounds"
+    echo $(( $(date +%s) - 7300 )) > "$STATE_DIR/at"
+    run_block verdict; VERDICT="$OUT"; kill "$LIVE" 2>/dev/null; wait "$LIVE" 2>/dev/null
+    grep -qxE "READY_LANE refuse: lane still running pid=$LIVE waited=73[0-9][0-9]s cap=7200s: leave the PR a draft" <<<"$VERDICT" && ! ok_line
+    row "W1 a raised-bounds run started 7300 s ago and still running -> cap 7200 s spent, leave the PR a draft" $?; fi
+  if want W2; then mk_row w2; lane_says 'RATCHET_LANE verdict=PASS members=1 red=0 seconds=1 merge=ok' 0; LANE_DELAY=30
+    RLF_BUDGET=3600 run_block launch; LAUNCH_OUT="$OUT"; LANE_DELAY=""
+    "$REAL_TIMEOUT" 10 bash -c 'until [ -s "$1/pid" ] && kill -0 "$(cat "$1/pid")" 2>/dev/null; do sleep 0.1; done' _ "$STATE_DIR"; k=$?
+    P2="$(cat "$STATE_DIR/pid" 2>/dev/null)"; RLF_BUDGET=3600 run_block verdict; VERDICT="$OUT"
+    [[ "$P2" =~ ^[0-9]+$ ]] && { kill -9 -- -"$P2" 2>/dev/null || kill -9 "$P2" 2>/dev/null; }
+    [[ "$k" == 0 && "$(cat "$STATE_DIR/at" 2>/dev/null)" =~ ^[0-9]+$ ]] \
+      && grep -qxE "READY_LANE refuse: lane still running pid=$P2 waited=[0-9]+s cap=7200s: wait with step 2's Monitor, then run step 3" <<<"$VERDICT"
+    row "W2 the launcher records the start in at; a running raised-bounds run under its cap -> wait again (cap 7200 s)" $?; fi
   # SEC-2: the overloaded-TIMEOUT lookup reads only the lane's own member lines, never an indented tail of a member log.
   if want R34; then mk_row r34
     lane_says $'RATCHET_LANE member=broken tier=fast verdict=RED seconds=2\n    RATCHET_LANE member=broken tier=fast verdict=TIMEOUT seconds=300 load=32.00/16 overloaded=yes\nRATCHET_LANE verdict=RED members=1 red=1 seconds=2 merge=ok' 1
@@ -835,15 +876,20 @@ PY
   gmrow GU21 doc L2 red "H2: the load-wait fence never stops early (always waits out the cap)" 'then V=load-ok; break; fi' 'then :; fi'
   gmrow GU22 doc L4 red "H3: a non-numeric load5 is compared (it sorts below the cores as a string)" '[[ $l =~ ^[0-9]+([.][0-9]+)?$ ]] && ' ''
   gmrow GU23 doc L5 red "H3: a non-numeric core count is compared" '[[ $C =~ ^[0-9]+$ ]] && ' ''
+  gmrow GU24 doc L6 red "PAT-1: the load-wait default load source is mistyped" 'PREPUSH_LANE_LOADAVG_FILE:-/proc/loadavg}' 'PREPUSH_LANE_LOADAVG_FILE:-/proc/loadav}'
+  gmrow GU25 doc L7 red "AN-2: the load-wait block stops recording load-timeout" 'then echo "load-timeout:$B" > "$D/bounds"; fi' 'then :; fi'
+  gmrow GU26 doc LS1 red "AN-2: the launcher drops the ladder-spent refusal" 'in *:*) true ;;' 'in *::never::*) true ;;'
+  gmrow GU27 doc W2 red "AN-1: the launcher stops recording the start time" 'date +%s > "$D/at"; ' ''
+  gmrow GU28 doc W1 red "AN-1: the raised cap reads as the first-run cap" 'C=7200; case' 'C=3600; case'
 fi
 
 # Anti-vacuity floor, reported without the helpers it backstops. SELFTEST_PASSES is the instrument self-test's pass.
-# 7 extraction rows (+ loadwait) + 77 behaviour rows (42 R incl. R26-R41, L1-L5, G1, G5, G7, T1-T17, G-A1, G-W1, G-P1,
-# G-P2, G-B1..B6) + 93 mutation rows (55 G4-*, 15 Guard 1 GM*/GP*, 23 Guard 3 GU*) = 177. A mutant run (RLF_ONLY)
+# 7 extraction rows (+ loadwait) + 83 behaviour rows (42 R incl. R26-R41, L1-L7, LS1, LS2, W1, W2, G1, G5, G7, T1-T17,
+# G-A1, G-W1, G-P1, G-P2, G-B1..B6) + 98 mutation rows (55 G4-*, 15 Guard 1 GM*/GP*, 28 Guard 3 GU*) = 188. A mutant run (RLF_ONLY)
 # executes one row and ends here by design: mutation rows score on the named [FAIL] label, never on this exit code.
 SELFTEST_PASSES=1
 TOTAL=$((PASSES + FAILS - SELFTEST_PASSES))
-FLOOR=177
+FLOOR=188
 if (( TOTAL < FLOOR )); then
   printf '[FATAL] only %d assertions ran (floor %d) — the suite is not exercising what it claims\n' "$TOTAL" "$FLOOR"
   exit 1
