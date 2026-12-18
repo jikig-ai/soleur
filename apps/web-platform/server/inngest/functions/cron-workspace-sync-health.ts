@@ -217,12 +217,13 @@ async function decideArm1Reconcile(
   // 4. The binding authority (GitHub path segments are case-insensitive).
   const deadline = AbortSignal.timeout(ARM1_CHECK_DEADLINE_MS);
   const reachable = await resolveReachableInstallationIdsDetailed(
+    "customer",
     service,
     finding.workspaceId,
     identity.login,
     deadline,
   );
-  const owning = await resolveOwningInstallationForRepoDetailed({
+  const owning = await resolveOwningInstallationForRepoDetailed("customer", {
     reachable,
     owner: parsed.owner.toLowerCase(),
     repo: parsed.repo.toLowerCase(),
@@ -686,6 +687,7 @@ export async function cronWorkspaceSyncHealthHandler({
         let headCommitAt: number | null;
         try {
           headCommitAt = await getDefaultBranchHeadCommitAt(
+            "customer",
             install,
             owner,
             repo,

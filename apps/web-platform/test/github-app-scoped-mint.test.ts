@@ -87,8 +87,8 @@ function good(over: Record<string, unknown> = {}) {
   };
 }
 
-const mint = (id = uniqueId(), over: Partial<Parameters<typeof mintScopedInstallationToken>[1]> = {}) =>
-  mintScopedInstallationToken(id, { repositories: NAMES, allowlist: ALLOW, permissions: PERMS, ...over });
+const mint = (id = uniqueId(), over: Partial<Parameters<typeof mintScopedInstallationToken>[2]> = {}) =>
+  mintScopedInstallationToken("ops", id, { repositories: NAMES, allowlist: ALLOW, permissions: PERMS, ...over });
 
 /** Calls to `fetch` whose method is not DELETE (the mint POSTs). */
 const mintCalls = () => mockFetch.mock.calls.filter(([, init]) => (init as RequestInit | undefined)?.method !== "DELETE");
@@ -269,7 +269,7 @@ describe("mintScopedInstallationToken: no unscoped fallback, no cache (Guard 13 
     mockFetch.mockResolvedValueOnce(
       reply({ token: "ghs_broadCachedToken", expires_at: new Date(Date.now() + 3_600_000).toISOString() }),
     );
-    expect(await generateInstallationToken(id)).toBe("ghs_broadCachedToken");
+    expect(await generateInstallationToken("ops", id)).toBe("ghs_broadCachedToken");
     mockFetch.mockResolvedValueOnce(reply(good()));
     mockFetch.mockResolvedValueOnce(reply(good()));
     expect((await mint(id)).token).toBe(TOKEN);
@@ -284,7 +284,7 @@ describe("mintScopedInstallationToken: no unscoped fallback, no cache (Guard 13 
     mockFetch.mockResolvedValueOnce(
       reply({ token: "ghs_freshScoped", expires_at: new Date(Date.now() + 3_600_000).toISOString() }),
     );
-    const t = await generateInstallationToken(id, { permissions: { ...PERMS }, repositories: [...NAMES] });
+    const t = await generateInstallationToken("ops", id, { permissions: { ...PERMS }, repositories: [...NAMES] });
     expect(t).toBe("ghs_freshScoped");
     expect(mintCalls()).toHaveLength(2);
   });

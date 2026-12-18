@@ -203,7 +203,7 @@ export async function oneshotGdprGate50dEvalHandler({
         "GET /repos/{owner}/{repo}/installation",
         { owner: REPO_OWNER, repo: REPO_NAME },
       );
-      return generateInstallationToken(installation.id, {
+      return generateInstallationToken("ops", installation.id, {
         minRemainingMs: TOKEN_MIN_LIFETIME_MS,
       });
     },

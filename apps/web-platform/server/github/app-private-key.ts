@@ -1,4 +1,8 @@
 import { createPrivateKey, createSign } from "crypto";
+import { createChildLogger } from "../logger";
+
+const log = createChildLogger("github-app-credentials");
+let pemShapeWarned = false;
 
 // Canonicalize the GitHub App private key to a clean LF-only PKCS#8 PEM BEFORE
 // handing it to @octokit/app. Shared by every `new App({ privateKey })` site
@@ -103,9 +107,18 @@ export function appCredentials(kind: AppKind): AppCredentials {
   if (kind === "customer" && opsId && appId === readAppId(opsId)) {
     throw new Error("CUSTOMER_GITHUB_APP_ID must differ from GITHUB_APP_ID");
   }
+  const rawPrivateKey = readRequiredEnv(names.privateKey);
+  const pem = rawPrivateKey.replace(/\\n/g, "\n");
+  if (!pemShapeWarned && !/^-----BEGIN (RSA )?PRIVATE KEY-----/.test(pem)) {
+    pemShapeWarned = true;
+    log.warn(
+      { rawLength: pem.length, hasBeginMarker: pem.includes("-----BEGIN") },
+      "PEM does not start with expected header — key may be corrupted",
+    );
+  }
   return {
     appId,
-    privateKey: normalizeAppPrivateKey(readRequiredEnv(names.privateKey)),
+    privateKey: normalizeAppPrivateKey(rawPrivateKey),
   };
 }
 

@@ -19,6 +19,8 @@ const { privateKey } = generateKeyPairSync("rsa", {
 // Set env BEFORE any imports that read them at load time
 process.env.GITHUB_APP_ID = "12345";
 process.env.GITHUB_APP_PRIVATE_KEY = privateKey;
+process.env.CUSTOMER_GITHUB_APP_ID = "12346";
+process.env.CUSTOMER_GITHUB_APP_PRIVATE_KEY = privateKey;
 
 import { describe, test, expect, vi, beforeEach, afterAll } from "vitest";
 

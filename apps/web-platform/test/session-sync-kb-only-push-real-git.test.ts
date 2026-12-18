@@ -1049,7 +1049,7 @@ describe("protected default branch: side commit on soleur/kb-sync (real git, rea
       expect(heldWarn("side_pending")).toEqual([]);
       // D17: one PR re-check (state=all) finds the open PR on the side tip, so nothing is created
       expect(H.listPullRequestsForHead).toHaveBeenCalledTimes(1);
-      expect(H.listPullRequestsForHead.mock.calls[0]).toEqual([1, "acme", "widget", "soleur/kb-sync", "main"]);
+      expect(H.listPullRequestsForHead.mock.calls[0]).toEqual(["customer", 1, "acme", "widget", "soleur/kb-sync", "main"]);
       expect(H.findOpenPullRequest).not.toHaveBeenCalled();
       expect(H.createPullRequest).not.toHaveBeenCalled();
       expect(H.warnSilentFallback).not.toHaveBeenCalled();

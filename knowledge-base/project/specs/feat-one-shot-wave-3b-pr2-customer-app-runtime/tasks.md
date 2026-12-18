@@ -25,7 +25,7 @@ Design artifact: `knowledge-base/product/design/onboarding/connect-repo-installa
 ## Phase 1: RED tests
 
 - [x] 1.1 `app-credentials.test.ts`, including the ops-id refusal (S4)
-- [ ] 1.2 `github-app-kind-isolation.test.ts`: the merged census, `OPS_FILES` and cache partition (S5)
+- [x] 1.2 `github-app-kind-isolation.test.ts`: the merged census, `OPS_FILES` and cache partition (S5)
 - [x] 1.3 `customer-bindings.test.ts`: the `DOGFOOD_ACCOUNT_IDS` pin and module source scan, the tri-state cache, the customer-JWT `iss` (T9), and 403 → `unknown` (S1, S10, D4-vii)
 - [ ] 1.4 `github-customer-route.test.ts`: the moved pipeline plus the gate; and the rewritten `github-route.test.ts` (S2)
 - [ ] 1.5 Install, setup and detect refusal tests: identity, then binding, then ownership; identical 403 bodies; rate limit (G3, G4, D1, D4-i, D4-ii; T40, T41, T46, T47)
@@ -33,15 +33,15 @@ Design artifact: `knowledge-base/product/design/onboarding/connect-repo-installa
 - [ ] 1.7 `writeRepoColsToWorkspace` sentinel (non-null only) and writer census including `disconnect` (Phase 4b item 10)
 - [ ] 1.7a `verify-signature.test.ts`: byte cap, `Content-Length`, equal-secrets refusal (T48); T43 middleware reachability; T44 cache-order; T49 Inngest consumer skips; T39 slug grep; T42 `OPS_FILES`/`CUSTOMER_FILES`
 - [ ] 1.8 `connect-repo-not-bound-state.test.tsx`: five sources; Start Fresh hidden (S8)
-- [ ] 1.9 Mock-assertion sweep over the 52 `github-app` mock suites (Phase 4b item 3)
+- [x] 1.9 Mock-assertion sweep over the 53 `github-app` mock suites (Phase 4b item 3)
 - [ ] 1.10 Key-rotate parity and workflow pins; bootstrap `webhook-align` and `resolve-binding` cases
 
 ## Phase 2: `appKind` split (commit 1)
 
-- [ ] 2.1 Add `appCredentials` and `createAppJwt(kind)` to `app-private-key.ts`. Rewire `github-app.ts` and `app-client.ts`.
-- [ ] 2.2 Add the required `kind` positional. Use `tsc` as the census, plus the three-pattern grep.
-- [ ] 2.3 Partition `tokenCache`. Make the customer slug a constant. Delete the build arg (Dockerfile, `reusable-release.yml`, `verify-required-secrets.sh`) (S4).
-- [ ] 2.4 Sweep the callers. Move bot attribution to `lib/workstream.ts` `isSoleurBotLogin(login)`.
+- [x] 2.1 Add `appCredentials` and `createAppJwt(kind)` to `app-private-key.ts`. Rewire `github-app.ts` and `app-client.ts`.
+- [x] 2.2 Add the required `kind` positional. Use `tsc` as the census, plus the three-pattern grep.
+- [x] 2.3 Partition `tokenCache`. Make the customer slug a constant. Delete the build arg (Dockerfile, `reusable-release.yml`, `verify-required-secrets.sh`) (S4).
+- [x] 2.4 Sweep the callers. Move bot attribution to `lib/workstream.ts` `isSoleurBotLogin(login)`.
 
 ## Phase 3: Binding gate and chokepoints (commit 2)
 

@@ -65,7 +65,7 @@ export async function resolveEffectiveInstallationId(args: {
 
   let effectiveInstallationId = installationId;
   try {
-    const storedAccount = await getInstallationAccount(installationId);
+    const storedAccount = await getInstallationAccount("customer", installationId);
     const alreadyCorrect =
       storedAccount.login.toLowerCase() === connectedOwner.toLowerCase();
     // `alreadyCorrect` is a no-op (stored install already owns the repo), NOT a
@@ -77,6 +77,7 @@ export async function resolveEffectiveInstallationId(args: {
         // Only derive the user's login from a personal (User) install.
         const { installationId: ownerInstall, outcome } =
           await findRepoOwnerInstallationForUser(
+            "customer",
             connectedOwner,
             storedAccount.login,
           );

@@ -36,3 +36,10 @@ cto_spawns=1
 - Customer App event set and bot id match the plan. Live installation and settings preconditions remain open; F1b and G2a are unchanged.
 - Dogfood read found no held files or shared-repository conflict. Customer repository coverage remains unconfirmed because the installation precondition is open.
 - Design subtask hit the session model-usage limit after writing the `.pen`; its valid edits were retained, checked inline, and the PNG exports and implementation brief were completed inline.
+
+## Work Phase 2 — appKind split, 2026-12-19
+
+- Required `kind` is threaded through the shared credential readers and callers; token cache and slug cache are partitioned, and the slug build arg is removed.
+- TypeScript and both lint projects pass. All 53 GitHub App mock suites pass (1,674 tests), including the derived ops/customer source censuses.
+- The first affected-gate attempt expired at its wall-clock budget and explicitly produced no evidence. Failed suites were re-run in isolation; terminated suites were re-run separately. The focused G1-HD12 mutation row passes all 494 checks after its anchor was updated for the new kind argument.
+- One `git-auth` fixture failure is confirmed pre-existing: `/tmp/x` is a regular file predating this session, and both that test and `host-git.ts` are byte-identical to `origin/main`. It is not counted as a regression from this diff.

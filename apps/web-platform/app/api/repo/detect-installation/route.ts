@@ -31,7 +31,7 @@ async function aggregateReposForInstalls(
   const repos: Repo[] = [];
   for (const id of installationIds) {
     try {
-      const installRepos = await listInstallationRepos(id);
+      const installRepos = await listInstallationRepos("customer", id);
       for (const r of installRepos) {
         if (!seen.has(r.fullName)) {
           seen.add(r.fullName);
@@ -110,7 +110,7 @@ export async function POST(request: Request) {
     // A stored personal install does not preclude a separate workspace org
     // install — aggregate repos across the full reachable set so org-owned
     // repos appear here too.
-    const reachable = await resolveReachableInstallationIds(
+    const reachable = await resolveReachableInstallationIds("customer",
       serviceClient,
       userId,
       githubLogin,
@@ -129,7 +129,7 @@ export async function POST(request: Request) {
   // Check for a login-matched PERSONAL install (own account or GitHub-reported
   // org member). This is the only install we persist on `users` (the unique
   // constraint forbids storing a membership-only install — ADR-044).
-  const personalInstallationId = await findInstallationForLogin(githubLogin);
+  const personalInstallationId = await findInstallationForLogin("customer", githubLogin);
 
   // `false` when the found installation was NOT written because the solo
   // workspace already has a repository it was not authorized for (G1).
@@ -138,6 +138,7 @@ export async function POST(request: Request) {
   if (personalInstallationId) {
     // Verify ownership before storing.
     const verification = await verifyInstallationOwnership(
+      "customer",
       personalInstallationId,
       githubLogin,
     );
@@ -234,7 +235,7 @@ export async function POST(request: Request) {
   // Aggregate repos across the full reachable set (personal + org-membership
   // installs), so an org-owned repo (org login != user login) appears on the
   // first call — no double-connect.
-  const reachable = await resolveReachableInstallationIds(
+  const reachable = await resolveReachableInstallationIds("customer",
     serviceClient,
     userId,
     githubLogin,

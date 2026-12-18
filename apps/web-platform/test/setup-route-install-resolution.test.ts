@@ -379,7 +379,7 @@ describe("POST /api/repo/setup — install resolution", () => {
     const res = await POST(makeRequest({ repoUrl: REPO_URL }));
     expect(res.status).toBe(200);
     expect(mockResolveOwningDetailed).toHaveBeenCalledTimes(1);
-    const args = mockResolveOwningDetailed.mock.calls[0][0];
+    const args = mockResolveOwningDetailed.mock.calls[0][1];
     expect(args).toMatchObject({
       reachable: reachableSet(),
       owner: "synthetic-org",
@@ -512,7 +512,7 @@ describe("POST /api/repo/setup — install resolution", () => {
     expect(upper.status).toBe(lower.status);
     expect(mockResolveOwningDetailed).toHaveBeenCalledTimes(2);
     const [first, second] = mockResolveOwningDetailed.mock.calls.map((c) => {
-      const { signal: _signal, ...rest } = c[0] as Record<string, unknown>;
+      const { signal: _signal, ...rest } = c[1] as Record<string, unknown>;
       return rest;
     });
     expect(first).toEqual(second);
@@ -524,8 +524,8 @@ describe("POST /api/repo/setup — install resolution", () => {
     await POST(makeRequest({ repoUrl: REPO_URL }));
     expect(timeoutSpy).toHaveBeenCalledTimes(1);
     expect(timeoutSpy).toHaveBeenCalledWith(20_000);
-    const reachableSignal = mockResolveReachableDetailed.mock.calls[0][3];
-    const resolverSignal = mockResolveOwningDetailed.mock.calls[0][0].signal;
+    const reachableSignal = mockResolveReachableDetailed.mock.calls[0][4];
+    const resolverSignal = mockResolveOwningDetailed.mock.calls[0][1].signal;
     expect(reachableSignal).toBeInstanceOf(AbortSignal);
     expect(resolverSignal).toBe(reachableSignal);
     expect(resolverSignal).toBe(timeoutSpy.mock.results[0].value);
@@ -539,7 +539,7 @@ describe("POST /api/repo/setup — install resolution", () => {
       return controller.signal;
     });
     mockResolveOwningDetailed.mockImplementation(
-      ({ signal }: { signal: AbortSignal }) =>
+      (_kind: string, { signal }: { signal: AbortSignal }) =>
         new Promise((resolve) => {
           signal.addEventListener("abort", () =>
             resolve({ outcome: "indeterminate", stage: "deadline" }),

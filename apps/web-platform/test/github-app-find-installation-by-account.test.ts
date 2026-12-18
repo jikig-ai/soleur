@@ -68,13 +68,13 @@ describe("findInstallationByAccountLogin", () => {
 
   test(`returns the org install (${ORG.id}) for the repo owner '${ORG.account.login}'`, async () => {
     mockInstallationsList();
-    const result = await findInstallationByAccountLogin(ORG.account.login);
+    const result = await findInstallationByAccountLogin("ops", ORG.account.login);
     expect(result).toBe(ORG.id);
   });
 
   test("matches account login case-insensitively", async () => {
     mockInstallationsList();
-    const result = await findInstallationByAccountLogin(
+    const result = await findInstallationByAccountLogin("ops",
       ORG.account.login.toUpperCase(),
     );
     expect(result).toBe(ORG.id);
@@ -82,13 +82,13 @@ describe("findInstallationByAccountLogin", () => {
 
   test("returns the personal install when the owner is the personal account", async () => {
     mockInstallationsList();
-    const result = await findInstallationByAccountLogin(PERSONAL.account.login);
+    const result = await findInstallationByAccountLogin("ops", PERSONAL.account.login);
     expect(result).toBe(PERSONAL.id);
   });
 
   test("returns null when no installation account matches the owner", async () => {
     mockInstallationsList();
-    const result = await findInstallationByAccountLogin("someone-else");
+    const result = await findInstallationByAccountLogin("ops", "someone-else");
     expect(result).toBeNull();
   });
 
@@ -98,7 +98,7 @@ describe("findInstallationByAccountLogin", () => {
       status: 401,
       text: async () => JSON.stringify({ message: "Bad credentials" }),
     });
-    const result = await findInstallationByAccountLogin(ORG.account.login);
+    const result = await findInstallationByAccountLogin("ops", ORG.account.login);
     expect(result).toBeNull();
   });
 });

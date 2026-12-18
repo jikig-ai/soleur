@@ -3253,7 +3253,7 @@ export const realSdkQueryFactory: QueryFactory = async (
     let ghToken: string | undefined;
     if (effectiveInstallationId !== null && mode.sandboxWrite !== "none" && brokerPosture.kind === "off") {
       try {
-        ghToken = await generateInstallationToken(effectiveInstallationId, {
+        ghToken = await generateInstallationToken("customer", effectiveInstallationId, {
           minRemainingMs: GH_TOKEN_MIN_LIFETIME_MS,
         });
       } catch (err) {

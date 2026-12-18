@@ -7643,7 +7643,8 @@ describe("#8754 PR-B standing tail converges on the per-merge saved plan", () =>
     const vars = tf("variables.tf");
     const req = requiredList(sh);
     expect(req, "REQUIRED must parse (non-vacuity)").toContain("NEXT_PUBLIC_APP_URL");
-    expect(req.length).toBeGreaterThanOrEqual(8);
+    // Seven after NEXT_PUBLIC_GITHUB_APP_SLUG left the build; additions remain allowed.
+    expect(req.length).toBeGreaterThanOrEqual(7);
     expect(defaultsTrue(vars), "the flag default must parse as true today (non-vacuity of the iff)").toBe(true);
     expect(req).toContain("PROXY_HELLO_HMAC_KEY");
     expect(flagCoupled(sh, vars)).toBe(true);

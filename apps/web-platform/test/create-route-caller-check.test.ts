@@ -173,13 +173,13 @@ describe("POST /api/repo/create — caller check", () => {
     const timeoutSpy = vi.spyOn(AbortSignal, "timeout");
     const res = await POST(makeRequest());
     expect(res.status).toBe(200);
-    expect(mockCheckCallerCanCreateRepoUnder).toHaveBeenCalledWith({
+    expect(mockCheckCallerCanCreateRepoUnder).toHaveBeenCalledWith("customer", {
       installationId: 42,
       callerLogin: CALLER_LOGIN,
       signal: expect.any(AbortSignal),
     });
     expect(timeoutSpy).toHaveBeenCalledWith(20_000);
-    expect(mockCreateRepo).toHaveBeenCalledWith(42, "synthetic-repo", true);
+    expect(mockCreateRepo).toHaveBeenCalledWith("customer", 42, "synthetic-repo", true);
     timeoutSpy.mockRestore();
   });
 

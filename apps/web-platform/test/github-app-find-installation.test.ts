@@ -45,7 +45,7 @@ describe("findInstallationForLogin", () => {
       }),
     });
 
-    const result = await findInstallationForLogin("testuser");
+    const result = await findInstallationForLogin("ops", "testuser");
 
     expect(result).toBe(42);
     expect(mockFetch).toHaveBeenCalledOnce();
@@ -63,7 +63,7 @@ describe("findInstallationForLogin", () => {
       json: async () => ([]),
     });
 
-    const result = await findInstallationForLogin("noinstall-user");
+    const result = await findInstallationForLogin("ops", "noinstall-user");
 
     expect(result).toBeNull();
   });
@@ -73,7 +73,7 @@ describe("findInstallationForLogin", () => {
     // Org fallback: list fails too
     mockFetch.mockResolvedValueOnce({ ok: false, status: 500 });
 
-    const result = await findInstallationForLogin("error-user");
+    const result = await findInstallationForLogin("ops", "error-user");
 
     expect(result).toBeNull();
   });
@@ -89,7 +89,7 @@ describe("findInstallationForLogin", () => {
       json: async () => ([]),
     });
 
-    const result = await findInstallationForLogin("testuser");
+    const result = await findInstallationForLogin("ops", "testuser");
 
     expect(result).toBeNull();
   });
@@ -117,7 +117,7 @@ describe("findInstallationForLogin", () => {
     // Membership check: 204 = is a member
     mockFetch.mockResolvedValueOnce({ status: 204 });
 
-    const result = await findInstallationForLogin("orgmember");
+    const result = await findInstallationForLogin("ops", "orgmember");
 
     expect(result).toBe(99);
     expect(mockFetch.mock.calls[3][0]).toContain("/orgs/my-org/members/orgmember");
@@ -134,7 +134,7 @@ describe("findInstallationForLogin", () => {
       ]),
     });
 
-    const result = await findInstallationForLogin("testuser");
+    const result = await findInstallationForLogin("ops", "testuser");
 
     expect(result).toBeNull();
     // Only 2 calls: personal check + list installations (no membership checks)
@@ -148,7 +148,7 @@ describe("findInstallationForLogin", () => {
       json: async () => ([]),
     });
 
-    await findInstallationForLogin("user with spaces");
+    await findInstallationForLogin("ops", "user with spaces");
 
     expect(mockFetch.mock.calls[0][0]).toContain(
       "/users/user%20with%20spaces/installation",

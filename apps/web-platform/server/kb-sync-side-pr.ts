@@ -27,16 +27,16 @@ function kbSyncPrBody(defaultBranch: string): string {
 /** Find or create the never-auto-merged PR `soleur/kb-sync` -> `D` in the user's own repo. */
 export async function ensureKbSyncPr(installationId: number, owner: string, repo: string, D: string): Promise<string> {
   const { createPullRequest, findOpenPullRequest } = await import("./github-app");
-  const existing = await findOpenPullRequest(installationId, owner, repo, KB_SYNC_SIDE_BRANCH, D);
+  const existing = await findOpenPullRequest("customer", installationId, owner, repo, KB_SYNC_SIDE_BRANCH, D);
   if (existing) return existing.htmlUrl;
-  const pr = await createPullRequest(installationId, owner, repo, KB_SYNC_SIDE_BRANCH, D, KB_SYNC_PR_TITLE, kbSyncPrBody(D));
+  const pr = await createPullRequest("customer", installationId, owner, repo, KB_SYNC_SIDE_BRANCH, D, KB_SYNC_PR_TITLE, kbSyncPrBody(D));
   return pr.htmlUrl;
 }
 
 /** Create the PR (no lookup): the caller has just read that none exists on `P`. Throws on failure. */
 export async function createKbSyncPr(installationId: number, owner: string, repo: string, D: string): Promise<void> {
   const { createPullRequest } = await import("./github-app");
-  await createPullRequest(installationId, owner, repo, KB_SYNC_SIDE_BRANCH, D, KB_SYNC_PR_TITLE, kbSyncPrBody(D));
+  await createPullRequest("customer", installationId, owner, repo, KB_SYNC_SIDE_BRANCH, D, KB_SYNC_PR_TITLE, kbSyncPrBody(D));
 }
 
 /**
@@ -53,7 +53,7 @@ export async function readSidePrState(installationId: number, owner: string, rep
   const { listPullRequestsForHead } = await import("./github-app");
   let prs: Awaited<ReturnType<typeof listPullRequestsForHead>>;
   try {
-    prs = await listPullRequestsForHead(installationId, owner, repo, KB_SYNC_SIDE_BRANCH, D);
+    prs = await listPullRequestsForHead("customer", installationId, owner, repo, KB_SYNC_SIDE_BRANCH, D);
   } catch {
     return "unknown";
   }

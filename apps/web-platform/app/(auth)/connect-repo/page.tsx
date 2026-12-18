@@ -44,7 +44,7 @@ type State =
 // ---------------------------------------------------------------------------
 // Constants
 // ---------------------------------------------------------------------------
-const DEFAULT_GITHUB_APP_SLUG = process.env.NEXT_PUBLIC_GITHUB_APP_SLUG ?? "soleur-ai";
+const DEFAULT_GITHUB_APP_SLUG = "soleur-customer";
 
 // Create-route codes that keep their own FailedState copy. Every other create
 // failure shows the create-flow escape hatch (CREATE_FAILED_ERROR_CODE).

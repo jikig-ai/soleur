@@ -180,7 +180,7 @@ describe("POST /api/repo/detect-installation — github_username fallback", () =
 
     expect(data.installed).toBe(true);
     expect(data.repos).toHaveLength(1);
-    expect(mockFindInstallationForLogin).toHaveBeenCalledWith("synthetic-caller");
+    expect(mockFindInstallationForLogin).toHaveBeenCalledWith("customer", "synthetic-caller");
     // ADR-044 PR-2: the login-matched install is persisted to the caller's SOLO
     // workspace via writeRepoColsToWorkspace (svc client, uid, install cols) —
     // NOT users.update.
@@ -241,7 +241,7 @@ describe("POST /api/repo/detect-installation — github_username fallback", () =
     const data = await response.json();
 
     expect(data.installed).toBe(true);
-    expect(mockFindInstallationForLogin).toHaveBeenCalledWith("supabase-user");
+    expect(mockFindInstallationForLogin).toHaveBeenCalledWith("customer", "supabase-user");
     // The verified install is persisted to the SOLO workspace, not users.
     expect(mockWriteRepoColsToWorkspace).toHaveBeenCalledWith(
       expect.objectContaining({ from: mockServiceFrom }),
@@ -282,7 +282,7 @@ describe("POST /api/repo/detect-installation — github_username fallback", () =
     ]);
     // The membership-only install is NOT persisted to any workspace — no
     // personal install matched the login, so the write path never runs.
-    expect(mockFindInstallationForLogin).toHaveBeenCalledWith("synthetic-caller");
+    expect(mockFindInstallationForLogin).toHaveBeenCalledWith("customer", "synthetic-caller");
     expect(mockWriteRepoColsToWorkspace).not.toHaveBeenCalled();
   });
 });
@@ -357,7 +357,7 @@ describe("POST /api/repo/detect-installation — solo workspace that already has
       { github_installation_id: 1234 },
       { match: { repo_url: REPO_URL } },
     );
-    expect(mockResolveOwningDetailed.mock.calls[0][0]).toMatchObject({
+    expect(mockResolveOwningDetailed.mock.calls[0][1]).toMatchObject({
       owner: "synthetic-caller",
       repo: "my-repo",
       callerLogin: "synthetic-caller",

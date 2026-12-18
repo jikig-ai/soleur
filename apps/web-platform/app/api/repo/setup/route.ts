@@ -151,6 +151,7 @@ export async function POST(request: Request) {
   // (R3); its expiry is inconclusive (503), never a refusal.
   const deadline = AbortSignal.timeout(REPO_ACCESS_CHECK_DEADLINE_MS);
   const reachable = await resolveReachableInstallationIdsDetailed(
+    "customer",
     serviceClient,
     user.id,
     callerLogin,
@@ -175,7 +176,7 @@ export async function POST(request: Request) {
   // installation stored on the workspace (F3). GitHub path segments are
   // case-insensitive, so the checks run on the lowercased owner/repo; the
   // stored `repo_url` keeps the form the user chose.
-  const owning = await resolveOwningInstallationForRepoDetailed({
+  const owning = await resolveOwningInstallationForRepoDetailed("customer", {
     reachable,
     owner: parsedRepo.owner.toLowerCase(),
     repo: parsedRepo.repo.toLowerCase(),

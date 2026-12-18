@@ -291,6 +291,7 @@ export async function decideInstallationWriteForWorkspace(args: {
 
   const deadline = AbortSignal.timeout(REPO_ACCESS_CHECK_DEADLINE_MS);
   const reachable = await resolveReachableInstallationIdsDetailed(
+    "customer",
     service,
     userId,
     identity.login,
@@ -298,7 +299,7 @@ export async function decideInstallationWriteForWorkspace(args: {
   );
   // GitHub path segments are case-insensitive: check the lowercased form, as
   // the setup route does.
-  const owning = await resolveOwningInstallationForRepoDetailed({
+  const owning = await resolveOwningInstallationForRepoDetailed("customer", {
     reachable,
     owner: parsed.owner.toLowerCase(),
     repo: parsed.repo.toLowerCase(),

@@ -1243,7 +1243,7 @@ describe("agent-on-spawn-requested — Anthropic leader loop (PR-B)", () => {
       step: makeStep(),
       logger,
     });
-    expect(createGitHubAppClientSpy).toHaveBeenCalledWith(99, "founder-123");
+    expect(createGitHubAppClientSpy).toHaveBeenCalledWith("customer", 99, "founder-123");
   });
 
   it("PR-A I1 inherited: founder whose solo workspace has no install deadletters with github_installation_unauthorized", async () => {

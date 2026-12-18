@@ -630,7 +630,7 @@ describe("cron-workspace-sync-health — went-quiet (item 3, #4717)", () => {
     const handler = await importHandler();
     await handler({ step: makeStep(), logger });
 
-    expect(getDefaultBranchHeadCommitAtSpy).toHaveBeenCalledWith(123, "acme", "widget");
+    expect(getDefaultBranchHeadCommitAtSpy).toHaveBeenCalledWith("customer", 123, "acme", "widget");
     expect(reportSilentFallbackSpy).toHaveBeenCalledTimes(1);
     expect(reportSilentFallbackSpy).toHaveBeenCalledWith(
       expect.anything(),
@@ -813,7 +813,7 @@ describe("cron-workspace-sync-health — went-quiet (item 3, #4717)", () => {
     await handler({ step: makeStep(), logger });
 
     // Probe runs with the WORKSPACE-resolved install (555), not the NULL users col.
-    expect(getDefaultBranchHeadCommitAtSpy).toHaveBeenCalledWith(555, "acme", "widget");
+    expect(getDefaultBranchHeadCommitAtSpy).toHaveBeenCalledWith("customer", 555, "acme", "widget");
     expect(reportSilentFallbackSpy).toHaveBeenCalledWith(
       expect.anything(),
       expect.objectContaining({
@@ -908,12 +908,14 @@ describe("cron-workspace-sync-health — arm-1 reconcile (#5675)", () => {
       "workspace-sync-health",
     );
     expect(resolveReachableSpy).toHaveBeenCalledWith(
+      "customer",
       expect.anything(),
       "solo-1",
       "synthetic-owner",
       expect.any(AbortSignal),
     );
     expect(resolveOwningDetailedSpy).toHaveBeenCalledWith(
+      "customer",
       expect.objectContaining({
         reachable: OWNED_REACHABLE,
         owner: "synthetic-owner",

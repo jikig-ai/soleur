@@ -129,7 +129,7 @@ export async function POST(request: Request) {
   // Can the caller connect what is created (F12)? Personal installation: the
   // caller is the account; organization installation: the caller is an active
   // org admin. Suspended or any other account type is denied.
-  const createCheck = await checkCallerCanCreateRepoUnder({
+  const createCheck = await checkCallerCanCreateRepoUnder("customer", {
     installationId,
     callerLogin: identity.login,
     signal: AbortSignal.timeout(REPO_ACCESS_CHECK_DEADLINE_MS),
@@ -149,6 +149,7 @@ export async function POST(request: Request) {
 
   try {
     const result = await createRepo(
+      "customer",
       installationId,
       name,
       isPrivate,

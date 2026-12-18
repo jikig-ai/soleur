@@ -93,7 +93,7 @@ export interface RecheckDeps {
 
 export const defaultDeps: RecheckDeps = {
   createServiceClient,
-  checkAppAuth,
+  checkAppAuth: () => checkAppAuth("ops"),
   resolveGithubLoginForUser,
   resolveReachableInstallationIdsDetailed,
   resolveOwningInstallationForRepoDetailed,
@@ -228,12 +228,13 @@ async function checkOwner(
   if (!identity.login) return { kind: "fail", cls: "no-login" };
   const deadline = AbortSignal.timeout(CHECK_DEADLINE_MS);
   const reachable = await deps.resolveReachableInstallationIdsDetailed(
+    "ops",
     service,
     ownerId,
     identity.login,
     deadline,
   );
-  const owning = await deps.resolveOwningInstallationForRepoDetailed({
+  const owning = await deps.resolveOwningInstallationForRepoDetailed("ops", {
     reachable,
     owner,
     repo,

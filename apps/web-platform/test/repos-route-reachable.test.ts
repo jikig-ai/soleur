@@ -70,7 +70,7 @@ describe("GET /api/repo/repos — reachable installs", () => {
 
   test("T7: two reachable installs → repos aggregated + deduped by fullName", async () => {
     mockResolveReachable.mockResolvedValue([111, 122213433]);
-    mockListInstallationRepos.mockImplementation(async (id: number) =>
+    mockListInstallationRepos.mockImplementation(async (_kind: string, id: number) =>
       id === 111
         ? [makeRepo("deruelle/a"), makeRepo("org/shared")]
         : [makeRepo("org/shared"), makeRepo("jikig-ai/soleur")],

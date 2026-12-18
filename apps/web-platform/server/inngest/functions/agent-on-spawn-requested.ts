@@ -1001,7 +1001,7 @@ async function executeTool(
   tu: ToolUseBlock,
   actionClass: LeaderActionClass,
 ): Promise<ToolExecResult> {
-  const octokit = await createGitHubAppClient(installationId, founderId);
+  const octokit = await createGitHubAppClient("customer", installationId, founderId);
   const input = tu.input;
   try {
     switch (tu.name) {

@@ -251,7 +251,7 @@ describe("POST /api/repo/install — identity resolution", () => {
 
     const res = await POST(makeRequest({ installationId: 100 }));
     expect(res.status).toBe(200);
-    expect(mockVerifyOwnership).toHaveBeenCalledWith(100, "bob");
+    expect(mockVerifyOwnership).toHaveBeenCalledWith("customer", 100, "bob");
     expect(mockWriteRepoColsToWorkspace).toHaveBeenCalledWith(
       expect.anything(),
       "user-email-only",
@@ -355,7 +355,7 @@ describe("POST /api/repo/install — identity resolution", () => {
 
     const res = await POST(makeRequest({ installationId: 100 }));
     expect(res.status).toBe(200);
-    expect(mockVerifyOwnership).toHaveBeenCalledWith(100, "bob");
+    expect(mockVerifyOwnership).toHaveBeenCalledWith("customer", 100, "bob");
   });
 
   test("getUserById fails but a stored github_username exists: verified against the stored login", async () => {
@@ -364,7 +364,7 @@ describe("POST /api/repo/install — identity resolution", () => {
 
     const res = await POST(makeRequest({ installationId: 100 }));
     expect(res.status).toBe(200);
-    expect(mockVerifyOwnership).toHaveBeenCalledWith(100, "bob");
+    expect(mockVerifyOwnership).toHaveBeenCalledWith("customer", 100, "bob");
     expect(mockReportSilentFallback).not.toHaveBeenCalled();
   });
 
@@ -430,8 +430,8 @@ describe("POST /api/repo/install — identity resolution", () => {
 
     const res = await POST(makeRequest({ installationId: 100 }));
     expect(res.status).toBe(200);
-    expect(mockVerifyOwnership).toHaveBeenCalledWith(100, "carol");
-    expect(mockVerifyOwnership).not.toHaveBeenCalledWith(100, "bob");
+    expect(mockVerifyOwnership).toHaveBeenCalledWith("customer", 100, "carol");
+    expect(mockVerifyOwnership).not.toHaveBeenCalledWith("customer", 100, "bob");
   });
 
   // --- ADR-044 PR-2: active-workspace resolution + owner-gate + write cutover ---
@@ -546,7 +546,7 @@ describe("POST /api/repo/install — workspace that already has a repository (G1
       { github_installation_id: 100 },
       { throwOnError: true, match: { repo_url: REPO_URL } },
     );
-    expect(vi.mocked(mockResolveOwning).mock.calls[0][0]).toMatchObject({
+    expect(vi.mocked(mockResolveOwning).mock.calls[0][1]).toMatchObject({
       owner: "synthetic-org",
       repo: "synthetic-repo",
       callerLogin: "synthetic-caller",

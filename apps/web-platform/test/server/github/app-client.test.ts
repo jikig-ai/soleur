@@ -80,9 +80,9 @@ describe("createGitHubAppClient (PR-H Phase 3 + PR-H+1 audit hook)", () => {
 
   it("creates a fresh App per call (AC14: no module-scope state)", async () => {
     const mod = await import("@/server/github/app-client");
-    await mod.createGitHubAppClient(42, SYNTHETIC_FOUNDER_ID);
-    await mod.createGitHubAppClient(43, SYNTHETIC_FOUNDER_ID);
-    await mod.createGitHubAppClient(44, SYNTHETIC_FOUNDER_ID);
+    await mod.createGitHubAppClient("ops", 42, SYNTHETIC_FOUNDER_ID);
+    await mod.createGitHubAppClient("ops", 43, SYNTHETIC_FOUNDER_ID);
+    await mod.createGitHubAppClient("ops", 44, SYNTHETIC_FOUNDER_ID);
 
     expect(AppCtor).toHaveBeenCalledTimes(3);
   });
@@ -94,9 +94,9 @@ describe("createGitHubAppClient (PR-H Phase 3 + PR-H+1 audit hook)", () => {
     // before new App(), so a non-numeric placeholder ("first"/"second") would
     // throw before the constructor is reached.
     process.env.GITHUB_APP_ID = "1001";
-    await mod.createGitHubAppClient(1, SYNTHETIC_FOUNDER_ID);
+    await mod.createGitHubAppClient("ops", 1, SYNTHETIC_FOUNDER_ID);
     process.env.GITHUB_APP_ID = "2002";
-    await mod.createGitHubAppClient(1, SYNTHETIC_FOUNDER_ID);
+    await mod.createGitHubAppClient("ops", 1, SYNTHETIC_FOUNDER_ID);
 
     expect(AppCtor.mock.calls[0][0]).toMatchObject({ appId: "1001" });
     expect(AppCtor.mock.calls[1][0]).toMatchObject({ appId: "2002" });
@@ -104,7 +104,7 @@ describe("createGitHubAppClient (PR-H Phase 3 + PR-H+1 audit hook)", () => {
 
   it("passes the installationId through to getInstallationOctokit", async () => {
     const mod = await import("@/server/github/app-client");
-    await mod.createGitHubAppClient(987654, SYNTHETIC_FOUNDER_ID);
+    await mod.createGitHubAppClient("ops", 987654, SYNTHETIC_FOUNDER_ID);
     expect(getInstallationOctokit).toHaveBeenCalledWith(987654);
   });
 
@@ -112,21 +112,21 @@ describe("createGitHubAppClient (PR-H Phase 3 + PR-H+1 audit hook)", () => {
     const mod = await import("@/server/github/app-client");
     delete process.env.GITHUB_APP_ID;
     await expect(
-      mod.createGitHubAppClient(1, SYNTHETIC_FOUNDER_ID),
-    ).rejects.toThrow(/GITHUB_APP_ID is unset/);
+      mod.createGitHubAppClient("ops", 1, SYNTHETIC_FOUNDER_ID),
+    ).rejects.toThrow(/GITHUB_APP_ID is not set/);
   });
 
   it("throws when GITHUB_APP_PRIVATE_KEY is missing (fail-closed on env drift)", async () => {
     const mod = await import("@/server/github/app-client");
     delete process.env.GITHUB_APP_PRIVATE_KEY;
     await expect(
-      mod.createGitHubAppClient(1, SYNTHETIC_FOUNDER_ID),
-    ).rejects.toThrow(/GITHUB_APP_PRIVATE_KEY is unset/);
+      mod.createGitHubAppClient("ops", 1, SYNTHETIC_FOUNDER_ID),
+    ).rejects.toThrow(/GITHUB_APP_PRIVATE_KEY is not set/);
   });
 
   it("attaches an octokit.hook.after('request', ...) handler that records the audit row", async () => {
     const mod = await import("@/server/github/app-client");
-    await mod.createGitHubAppClient(42, SYNTHETIC_FOUNDER_ID);
+    await mod.createGitHubAppClient("ops", 42, SYNTHETIC_FOUNDER_ID);
 
     expect(hookAfter).toHaveBeenCalledTimes(1);
     expect(hookAfter.mock.calls[0][0]).toBe("request");
@@ -152,7 +152,7 @@ describe("createGitHubAppClient (PR-H Phase 3 + PR-H+1 audit hook)", () => {
 
   it("attaches an octokit.hook.error('request', ...) handler that records the audit row AND re-throws", async () => {
     const mod = await import("@/server/github/app-client");
-    await mod.createGitHubAppClient(42, SYNTHETIC_FOUNDER_ID);
+    await mod.createGitHubAppClient("ops", 42, SYNTHETIC_FOUNDER_ID);
 
     expect(hookError).toHaveBeenCalledTimes(1);
     const handler = hookError.mock.calls[0][1] as (
@@ -180,7 +180,7 @@ describe("createGitHubAppClient (PR-H Phase 3 + PR-H+1 audit hook)", () => {
 
   it("records responseStatus=null on the error hook when the failure carries no HTTP status (network reset / DNS / abort)", async () => {
     const mod = await import("@/server/github/app-client");
-    await mod.createGitHubAppClient(42, SYNTHETIC_FOUNDER_ID);
+    await mod.createGitHubAppClient("ops", 42, SYNTHETIC_FOUNDER_ID);
 
     const handler = hookError.mock.calls[0][1] as (
       error: unknown,
@@ -205,7 +205,7 @@ describe("createGitHubAppClient (PR-H Phase 3 + PR-H+1 audit hook)", () => {
 
   it("clamps out-of-range HTTP statuses to null (defense-in-depth on response_status CHECK constraint)", async () => {
     const mod = await import("@/server/github/app-client");
-    await mod.createGitHubAppClient(42, SYNTHETIC_FOUNDER_ID);
+    await mod.createGitHubAppClient("ops", 42, SYNTHETIC_FOUNDER_ID);
 
     const handler = hookError.mock.calls[0][1] as (
       error: unknown,
@@ -229,7 +229,7 @@ describe("createGitHubAppClient (PR-H Phase 3 + PR-H+1 audit hook)", () => {
 
   it("records app-level endpoints with repoFullName=null", async () => {
     const mod = await import("@/server/github/app-client");
-    await mod.createGitHubAppClient(42, SYNTHETIC_FOUNDER_ID);
+    await mod.createGitHubAppClient("ops", 42, SYNTHETIC_FOUNDER_ID);
 
     const handler = hookAfter.mock.calls[0][1] as (
       response: { status: number },
@@ -252,8 +252,8 @@ describe("createGitHubAppClient (PR-H Phase 3 + PR-H+1 audit hook)", () => {
     const FOUNDER_A = "00000000-0000-4000-8000-00000000000a";
     const FOUNDER_B = "00000000-0000-4000-8000-00000000000b";
     const mod = await import("@/server/github/app-client");
-    await mod.createGitHubAppClient(42, FOUNDER_A);
-    await mod.createGitHubAppClient(42, FOUNDER_B);
+    await mod.createGitHubAppClient("ops", 42, FOUNDER_A);
+    await mod.createGitHubAppClient("ops", 42, FOUNDER_B);
 
     expect(hookAfter).toHaveBeenCalledTimes(2);
     const handlerA = hookAfter.mock.calls[0][1] as (

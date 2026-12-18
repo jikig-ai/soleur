@@ -83,6 +83,7 @@ export async function POST(request: Request) {
   }
 
   const verification = await verifyInstallationOwnership(
+    "customer",
     body.installationId,
     githubLogin,
   );

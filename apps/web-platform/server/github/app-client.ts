@@ -35,20 +35,7 @@ import {
   extractEndpoint,
   extractRepoFullName,
 } from "./audit-writer";
-import { normalizeAppPrivateKey, readAppId } from "./app-private-key";
-
-const APP_ID_ENV = "GITHUB_APP_ID";
-const PRIVATE_KEY_ENV = "GITHUB_APP_PRIVATE_KEY";
-
-function readEnv(name: string): string {
-  const v = process.env[name];
-  if (!v || v.length === 0) {
-    throw new Error(
-      `${name} is unset — GitHub App secrets must be present in Doppler 'prd' (PR-H Phase 2 IaC).`,
-    );
-  }
-  return v;
-}
+import { appCredentials, type AppKind } from "./app-private-key";
 
 /**
  * Returns an Octokit client scoped to a single GitHub App installation
@@ -78,12 +65,14 @@ function readEnv(name: string): string {
  *                          source. Audit rows attribute here.
  */
 export async function createGitHubAppClient(
+  kind: AppKind,
   installationId: number,
   founderId: string,
 ) {
+  const credentials = appCredentials(kind);
   const app = new App({
-    appId: readAppId(readEnv(APP_ID_ENV)),
-    privateKey: normalizeAppPrivateKey(readEnv(PRIVATE_KEY_ENV)),
+    appId: credentials.appId,
+    privateKey: credentials.privateKey,
   });
   const octokit = await app.getInstallationOctokit(installationId);
 

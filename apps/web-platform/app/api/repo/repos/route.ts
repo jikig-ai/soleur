@@ -36,6 +36,7 @@ export async function GET(request: Request) {
   );
 
   const reachable = await resolveReachableInstallationIds(
+    "customer",
     serviceClient,
     userId,
     githubLogin,
@@ -54,7 +55,7 @@ export async function GET(request: Request) {
   const repos: Repo[] = [];
   for (const installationId of reachable) {
     try {
-      const installRepos = await listInstallationRepos(installationId);
+      const installRepos = await listInstallationRepos("customer", installationId);
       for (const r of installRepos) {
         if (!seen.has(r.fullName)) {
           seen.add(r.fullName);

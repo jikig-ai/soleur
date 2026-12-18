@@ -172,6 +172,7 @@ export async function POST(
   }
 
   const octokit = (await createGitHubAppClient(
+    "customer",
     installationId,
     userId,
   )) as OctokitLike;
