@@ -629,12 +629,13 @@ assert_eq "1" "$([[ -n "$RUNNER_LITS" && "$RUNNER_LITS" == "$SCRIPT_LITS" ]] && 
 # F13 reads only the `grep -qF '<lit>'` form inside the block, so it is a real check only while that is the ONLY form a
 # trigger can take. F13b: every non-comment line in the block that reads `_diff_names` is exactly that form (a `grep -qE`,
 # a `grep -qF -- 'x'` or a `[[ ... ]]` test there would be a trigger F13 cannot see). F13c: test-all sets
-# `_infra_in_diff=1` in exactly two places, the block and the unreadable-diff fail-safe, so a trigger written after the
-# block's `fi` reds here too (#12158 review TD1).
+# `_infra_in_diff` in exactly three places (the `=0` init, the block's `=1`, the unreadable-diff fail-safe), counting any
+# `=`/`+=` spelling on a non-comment line, so a trigger assigned after the block's `fi` reds here too (#12158 review
+# TD1, V1). Not covered: a block condition reading another variable, or `(( _infra_in_diff++ ))`; see #14381.
 RUNNER_BAD="$(awk '/^_infra_in_diff=0/{f=1} f{print} f&&/^fi$/{exit}' "$LIVE_RUNNER" | grep -v '^[[:space:]]*#' | grep -F '_diff_names' \
   | grep -vcE "^(if |[[:space:]]+\|\| )grep -qF '[^']+' <<<\"\\\$_diff_names\"( \\\\|; then)$")" || true  # grep -c exits 1 on a zero count, which is the passing answer here
 assert_eq "0" "$RUNNER_BAD" "F13b every _diff_names read in the runner's infra block is a plain grep -qF '<lit>' (the only form F13 extracts)"
-assert_eq "2" "$(grep -v '^[[:space:]]*#' "$LIVE_RUNNER" | grep -oE '(^|[^[:alnum:]_])_infra_in_diff=1([^0-9]|$)' | wc -l | tr -d ' ')" "F13c the runner sets _infra_in_diff=1 only in the block and the unreadable-diff fail-safe"
+assert_eq "3" "$(grep -v '^[[:space:]]*#' "$LIVE_RUNNER" | grep -cE '_infra_in_diff[[:space:]]*\+?=[^=]')" "F13c the runner assigns _infra_in_diff only at the block's init and its two =1 sites (the block and the unreadable-diff fail-safe), in any spelling"
 assert_eq "1" "$([[ -n "$RECIPE" && "$RECIPE" == *'affected-tests.sh'* && "$RECIPE" != *'test-all.sh'* ]] && echo 1 || echo 0)" "F12 the recipe launches the pinned dispatch (affected-tests.sh), never a bare test-all.sh"
 
 # --- G. mutation battery (mutants of a COPY; the real script is never touched) -----------------
