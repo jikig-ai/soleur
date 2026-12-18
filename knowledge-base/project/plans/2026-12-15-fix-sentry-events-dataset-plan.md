@@ -289,7 +289,7 @@ logs:
   retention: "GitHub Actions log retention (90 days); follow-through evidence persists in issue comments"
 
 discoverability_test:
-  command: "git grep -h -o 'dataset=[a-z]*' -- scripts/followthroughs/kb-semantic-oom-soak-13311.sh | sort -u"
+  command: "git grep -h -o 'dataset=[a-z]*' -- scripts/followthroughs/kb-semantic-oom-soak-13311.sh"
   expected_output: "dataset=errors"
 ```
 

@@ -164,6 +164,18 @@ Recovery is a new measurement of the current tree, not a continuation of an old 
 29. **Seat sweep classified ten seats as crashed but left their status `running`, so the run-health summary still reported ten active.**
     - **Recovery:** verified artifacts and decided nine seats as `recovered`; left the original semgrep seat `running` with `classification=crash` because its own artifact is absent, yielding an honest `active=1, recovered=9` ledger without a fabricated respawn.
     - **Prevention:** follow sweep with an artifact-backed `decide` for every seat and disclose any unresolved seat instead of treating classification alone as terminal bookkeeping.
+30. **A preflight SSOT probe typed the Doppler alternative as `.+ /doppler` with an extra space instead of the canonical `.+/doppler`.**
+    - **Recovery:** re-read the literal directly from preflight Check 10 Step 10.1 and confirmed the same sole match, `apps/web-platform/infra/scripts/fresh-host-boot-trail.sh`.
+    - **Prevention:** copy SSOT literals instead of retyping them and compare them byte-for-byte before using a probe verdict.
+31. **The first vendor-keyword scan printed the downstream `sed` status rather than grep's status, which could make an empty result look successful.**
+    - **Recovery:** reran grep directly to a file and captured `VENDOR_GREP_RC=1` (no matches).
+    - **Prevention:** capture the producing command's rc before any filter and never report a pipeline's last-command status as the producer's verdict.
+32. **Two heavyweight main-side comparison suites were launched close enough to contend with each other.**
+    - **Recovery:** identified the actual processes by `/proc/<pid>/cwd` and process group, terminated only the later `ci-deploy` group (rc 143), and marked that A/B result invalid; the Zot comparison was left running, and `ci-deploy` later passed sequentially on the merged head.
+    - **Prevention:** run heavyweight A/B suites one at a time and resolve each process's own cwd/process group before signalling anything.
+33. **The inherited `preflight-result.md` recorded Check 10 as PASS for a command containing `| sort -u`, but the canonical shell-active reject fails that command.**
+    - **Recovery:** confirmed the verb gate passes while the shell-active reject fails, removed only the pipe from the plan command, and verified that it prints exactly `dataset=errors` and passes the same reject; the sandboxed re-run remains pending.
+    - **Prevention:** re-run inherited verification claims against the current tree and the actual sandbox instead of trusting an old PASS receipt.
 
 ## Recurring-vs-One-Off Triage
 
@@ -196,6 +208,10 @@ Recovery is a new measurement of the current tree, not a continuation of an old 
 | Recovery 27 — loader/worktree root boundary conflict | recurring | worktree-absolute repository reads restored; adapter/corpus clarification deferred for dedicated review |
 | Recovery 28 — prompt emit fail-open | recurring | snapshot verified by `cmp` and re-emitted; caller-side snapshot assertion routed to one-shot |
 | Recovery 29 — sweep did not finalize seat status | recurring | nine artifact-backed decisions recovered; one artifact-less semgrep seat disclosed unresolved |
+| Recovery 30 — SSOT regex transcription | one-off | canonical literal re-read from preflight; match unchanged |
+| Recovery 31 — pipeline status misattribution | recurring | producer rc captured directly; no-match result confirmed |
+| Recovery 32 — concurrent A/B contention | one-off | invalid run discarded; sequential merged-head rerun passed |
+| Recovery 33 — inherited preflight false PASS | recurring | minimal no-pipe plan correction applied; sandboxed re-run owed |
 
 ## Verification Notes
 
@@ -204,3 +220,5 @@ The final capped verification seat on merge head `255301df87ea4568fbb85f9587014a
 The exact-head Infra Validation run for `255301df87ea4568fbb85f9587014a52e20bde94` completed green, including validate, fixed deploy-script tests, all four deploy-script shards, bastion boot rehearsal, and the aggregate. Draft CI's `test` red remained the intentional draft-light `full battery owed at ready` state, not a Sentry assertion failure.
 
 Recovery verification on `c4d2779d2e212cb11a19017888a422e8a426eaf0` recorded a passing review floor, a passing QA floor after artifact restoration, `YAML_VALIDATION=PASS`, and the explicit 4 GB TypeScript rc 0 receipt. The current draft `test` red was read as draft-light only after its log printed `draft: full battery owed at ready`; the separate infra timeout remains tracked by #14278. Final exact-head ratchet, ready-state full CI, merge, release and postmerge are not claimed by this learning.
+
+Recovery follow-up on merged head `4cf7ec30baff505acc6ef1c14d9abf7787edd220`: the Check 10 command was corrected to remove only the shell-active pipe, and CMO issue #14410 now tracks a draft technical write-up for 2–5 days after merge and exact-head verification. Infra classification finished with `inngest-host` confirmed pre-existing in #13687, while `ci-deploy` and the Zot mutation suite each passed isolated reruns on the merged head (rc 0). The general-subagent advisor still withholds an unqualified completeness claim until current-head AC10 and the deterministic ready gates finish; no final validation is claimed here.
