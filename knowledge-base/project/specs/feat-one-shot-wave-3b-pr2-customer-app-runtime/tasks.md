@@ -11,14 +11,16 @@ Rulings are in `decision-challenges.md`. Where they conflict with an earlier row
 
 ## Phase 0: Preconditions (read-only, plus operator holds)
 
-- [ ] 0.-1 Confirm the D1 identity hotfix PR (separate, off `main`, tracked in a private security advisory) is merged; rebase this branch onto it (AC18i). Do not describe the finding in this PR, its commits or any public issue.
-- [ ] 0.0 `git mv` the wireframe directory into `knowledge-base/product/design/onboarding/connect-repo-installation-not-bound/`. Re-export the PNGs. Update Frame A to the final C3b/C3d copy.
-- [ ] 0.1 Classify the unknown prod installation (C2). If it is the personal account, it gets Disconnect (S9).
-- [ ] 0.2 Re-verify the customer App events.
+- [x] 0.-1 Confirm the D1 identity hotfix PR (separate, off `main`, tracked in a private security advisory) is merged; rebase this branch onto it (AC18i). Do not describe the finding in this PR, its commits or any public issue.
+- [x] 0.0 `git mv` the wireframe directory into `knowledge-base/product/design/onboarding/connect-repo-installation-not-bound/`. Re-export the PNGs. Update Frame A to the final C3b/C3d copy.
+- [x] 0.1 Classify the unknown prod installation (C2). If it is the personal account, it gets Disconnect (S9).
+- [x] 0.2 Re-verify the customer App events.
 - [ ] 0.3 Confirm `soleur-customer` is installed on jikig-ai (F1b; blocks PR-ready).
 - [ ] 0.4 G2a Playwright pass, before the install: set `members: read` and Setup URL `/connect-repo`, then read both back (S6).
 - [ ] 0.5 Service-role read of the rows on ops installation `122213433`: confirm repository coverage, record shared `repo_url`s, and confirm there are no held files (S3).
-- [ ] 0.6 Confirm `soleur-customer[bot]` is user id 370316886 (G8).
+- [x] 0.6 Confirm `soleur-customer[bot]` is user id 370316886 (G8).
+
+Design artifact: `knowledge-base/product/design/onboarding/connect-repo-installation-not-bound/`, including `implementation-brief.md`.
 
 ## Phase 1: RED tests
 

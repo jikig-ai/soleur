@@ -6,7 +6,7 @@
       "id": "L2ApD",
       "x": 0,
       "y": 0,
-      "name": "A - Refusal: installation not enabled (new copy)",
+      "name": "A - Refusal: installation not bound (final copy)",
       "clip": true,
       "width": 1440,
       "height": 960,
@@ -63,7 +63,7 @@
                   "fill": "$text-primary",
                   "textGrowth": "fixed-width",
                   "width": "fill_container",
-                  "content": "Repo connection isn’t available for your account yet",
+                  "content": "Repo connection isn't available for your account yet",
                   "lineHeight": 1.15,
                   "textAlign": "center",
                   "fontFamily": "Inter",
@@ -73,11 +73,11 @@
                 {
                   "type": "text",
                   "id": "lnFmO",
-                  "name": "Body (server-provided message)",
+                  "name": "Body (shared client copy)",
                   "fill": "$text-secondary",
                   "textGrowth": "fixed-width",
                   "width": "fill_container",
-                  "content": "Repository connection is currently limited to Soleur design partners. Nothing was connected to your Soleur workspace.",
+                  "content": "Repository connection is currently limited to Soleur Beta Testers. Nothing was connected to your Soleur workspace.",
                   "lineHeight": 1.5,
                   "textAlign": "center",
                   "fontFamily": "Inter",
@@ -155,7 +155,7 @@
                           "fill": "$text-secondary",
                           "textGrowth": "fixed-width",
                           "width": "fill_container",
-                          "content": "The Soleur Customer GitHub App is still installed on your GitHub account. To remove it, go to GitHub Settings > Applications > Installed GitHub Apps > Soleur Customer > Uninstall.",
+                          "content": "Apply as a Beta Tester.",
                           "lineHeight": 1.5,
                           "fontFamily": "Inter",
                           "fontSize": 14,
@@ -201,7 +201,7 @@
                           "fill": "$text-secondary",
                           "textGrowth": "fixed-width",
                           "width": "fill_container",
-                          "content": "Want to connect a repository? Apply to become a Soleur design partner.",
+                          "content": "Already accepted: keep the app installed, and reply to your onboarding email or write to hello@soleur.ai.",
                           "lineHeight": 1.5,
                           "fontFamily": "Inter",
                           "fontSize": 14,
@@ -241,17 +241,47 @@
                           ]
                         },
                         {
-                          "type": "text",
-                          "id": "LmmOg",
-                          "name": "Step Text",
-                          "fill": "$text-secondary",
-                          "textGrowth": "fixed-width",
+                          "type": "frame",
+                          "id": "nBc2p",
+                          "name": "Step Text (inline GitHub installations link)",
                           "width": "fill_container",
-                          "content": "Already a design partner? Email hello@soleur.ai so we can check your account.",
-                          "lineHeight": 1.5,
-                          "fontFamily": "Inter",
-                          "fontSize": 14,
-                          "fontWeight": "normal"
+                          "gap": 4,
+                          "alignItems": "center",
+                          "children": [
+                            {
+                              "type": "text",
+                              "id": "SWlrd",
+                              "name": "Step 3 Lead",
+                              "fill": "$text-secondary",
+                              "content": "Not applying:",
+                              "lineHeight": 1.5,
+                              "fontFamily": "Inter",
+                              "fontSize": 14,
+                              "fontWeight": "normal"
+                            },
+                            {
+                              "type": "text",
+                              "id": "tfarq",
+                              "name": "Remove App Inline Link",
+                              "fill": "$text-primary",
+                              "content": "remove the app",
+                              "lineHeight": 1.5,
+                              "fontFamily": "Inter",
+                              "fontSize": 14,
+                              "fontWeight": "normal"
+                            },
+                            {
+                              "type": "text",
+                              "id": "fTbTF",
+                              "name": "Step 3 Period",
+                              "fill": "$text-secondary",
+                              "content": ".",
+                              "lineHeight": 1.5,
+                              "fontFamily": "Inter",
+                              "fontSize": 14,
+                              "fontWeight": "normal"
+                            }
+                          ]
                         }
                       ]
                     }
@@ -304,7 +334,7 @@
                       "id": "HX7r7",
                       "name": "Primary Button (gold) Label",
                       "fill": "#0A0A0A",
-                      "content": "Apply to be a design partner",
+                      "content": "Apply as a Beta Tester",
                       "fontFamily": "Inter",
                       "fontSize": 14,
                       "fontWeight": "500"
@@ -312,32 +342,14 @@
                   ]
                 },
                 {
-                  "type": "frame",
-                  "id": "sLOkw",
-                  "name": "Secondary Button (outlined)",
-                  "height": 40,
-                  "fill": "$bg",
-                  "cornerRadius": 8,
-                  "stroke": "$border",
-                  "strokeWidth": 1,
-                  "padding": [
-                    0,
-                    16
-                  ],
-                  "justifyContent": "center",
-                  "alignItems": "center",
-                  "children": [
-                    {
-                      "type": "text",
-                      "id": "GBMFw",
-                      "name": "Secondary Button (outlined) Label",
-                      "fill": "$text-primary",
-                      "content": "Remove app on GitHub",
-                      "fontFamily": "Inter",
-                      "fontSize": 14,
-                      "fontWeight": "500"
-                    }
-                  ]
+                  "type": "text",
+                  "id": "t8hMLa",
+                  "name": "Continue to Dashboard Text Link",
+                  "fill": "$text-secondary",
+                  "content": "Continue to dashboard",
+                  "fontFamily": "Inter",
+                  "fontSize": 14,
+                  "fontWeight": "500"
                 }
               ]
             }
@@ -350,9 +362,9 @@
       "id": "R9QnR",
       "x": 0,
       "y": -56,
-      "name": "A - Refusal: installation not enabled (new copy) Caption",
+      "name": "A - Refusal: installation not bound (final copy) Caption",
       "fill": "#888888",
-      "content": "A. NEW: refusal state (installation not enabled for Soleur) - FailedState copy variant",
+      "content": "A. NEW: refusal state (installation_not_bound) - FailedState copy variant",
       "fontFamily": "Inter",
       "fontSize": 20,
       "fontWeight": "600"
@@ -598,5 +610,6 @@
       "type": "color",
       "value": "#6A6A6A"
     }
-  }
+  },
+  "fileToken": "2b725df2-d3cd-47d4-ac36-71153464be81"
 }

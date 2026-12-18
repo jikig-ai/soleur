@@ -28,3 +28,11 @@ cto_spawns=1
 - constraint: Keep public text neutral; historical binding counts and identifiers stay private.
 - constraint: Do not widen DOGFOOD_ACCOUNT_IDS.
 - constraint: Operator holds F1b and G2a block PR-ready.
+
+## Work Phase 0 — resumed 2026-12-18
+
+- Rebased onto current `origin/main`; both required hotfix commits are ancestors of HEAD (AC18i precondition).
+- Historical installation classification: `account.type = User`, non-dogfood. Disposition is Disconnect per S9; `DOGFOOD_ACCOUNT_IDS` was not widened.
+- Customer App event set and bot id match the plan. Live installation and settings preconditions remain open; F1b and G2a are unchanged.
+- Dogfood read found no held files or shared-repository conflict. Customer repository coverage remains unconfirmed because the installation precondition is open.
+- Design subtask hit the session model-usage limit after writing the `.pen`; its valid edits were retained, checked inline, and the PNG exports and implementation brief were completed inline.

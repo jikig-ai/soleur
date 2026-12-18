@@ -249,7 +249,7 @@ The plan-review S-rulings (S1, S2, S4, S7) removed these from the original list:
   - Hide Start Fresh in `page.tsx` and `components/connect-repo/choose-state.tsx` (S8). The customer App lacks `administration: write`, so creating a repo always fails.
 - `apps/web-platform/components/connect-repo/failed-state.tsx` (or a sibling `not-bound-state.tsx` if `failed-state.tsx` cannot take the variant without structural change): a copy-only refusal variant per the wireframe. It says repo connection is currently limited to Soleur design partners, that the Soleur Customer App was installed on the user's GitHub account and how to remove it (link to `https://github.com/settings/installations`), and links to `https://soleur.ai/pricing/#apply`. The uninstall step is neutral per G6. There is no "Resume on GitHub".
 - `apps/web-platform/components/connect-repo/types.ts`: the new state value, if one is added.
-- Wireframe: produced at plan time at `knowledge-base/project/specs/feat-one-shot-wave-3b-pr2-customer-app-runtime/design/connect-repo-installation-not-bound.pen`. The orchestrator limited this planning phase to the specs directory. The work phase's first task is `git mv` into `knowledge-base/product/design/onboarding/`, including its screenshots.
+- Wireframe: produced at plan time under the specs directory because the orchestrator limited planning writes there. Work Phase 0 moved it to `knowledge-base/product/design/onboarding/connect-repo-installation-not-bound/connect-repo-installation-not-bound.pen`, including its screenshots and implementation brief.
 - Tests: `apps/web-platform/test/connect-repo-not-bound-state.test.tsx`. A 403 `installation_not_bound` renders the refusal copy and has no "Resume on GitHub". Other non-ok statuses still render the interrupted state.
 
 **ADR / runbook / C4 (brief item 4):**
@@ -273,7 +273,7 @@ The plan-review S-rulings (S1, S2, S4, S7) removed these from the original list:
 
 ### Phase 0: Preconditions (read-only, before any code)
 
-0. Move the plan-time wireframe into the design tree: `git mv knowledge-base/project/specs/feat-one-shot-wave-3b-pr2-customer-app-runtime/design/ knowledge-base/product/design/onboarding/connect-repo-installation-not-bound/` (the `.pen` and its screenshots). Then reference its new path in `tasks.md`. The planning phase was limited to the specs directory.
+0. Move the plan-time wireframe into the design tree (completed 2026-12-18): `knowledge-base/product/design/onboarding/connect-repo-installation-not-bound/` now holds the `.pen`, its screenshots, and `implementation-brief.md`. `tasks.md` references the new path.
 1. Classify the one prod workspace on an unverified installation (CPO C2 / decision row F1a). Mint an **ops** App JWT locally from Doppler (`doppler run -p soleur-github-app -c prd`), read-only. Call `GET /app/installations/<id>`. Record only `account.type` and whether `account.id == 145963795` in the PR body. Do not paste logins into the public PR. If the owner is not jikig-ai and not the operator, the F1a row escalates to the operator: notify the owner, or accept the loss of access, before merge.
 2. Re-verify that the live `soleur-customer` App's events still equal `issues, pull_request, push, workflow_run` (`gh api apps/soleur-customer --jq .events`), so the customer event table (F4) matches.
 3. Confirm that `soleur-customer` is installed on jikig-ai with selected repositories including `jikig-ai/soleur` (`gh api --paginate orgs/jikig-ai/installations --jq '.installations[] | select(.app_slug=="soleur-customer") | .repository_selection'`). If it is not installed, the F1b operator item stays open and blocks PR-ready.
@@ -827,7 +827,7 @@ CPO follow-ups, to be filed in work Phase 6:
 
 #### Wireframe
 
-Headless pipeline arm: no review pause. Wireframes are ready for async review at `knowledge-base/project/specs/feat-one-shot-wave-3b-pr2-customer-app-runtime/design/`. Work Phase 0 step 0 moves them to `knowledge-base/product/design/onboarding/connect-repo-installation-not-bound/`. The PNG exports are gitignored at the specs path, so they become committable only after that move.
+Headless pipeline arm: no review pause. Wireframes are ready for async review at `knowledge-base/product/design/onboarding/connect-repo-installation-not-bound/`. Work Phase 0 moved them there and regenerated the PNG exports.
 
 Two frames:
 
