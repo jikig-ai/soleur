@@ -846,17 +846,29 @@ PY2
   # UNACCOUNTED with a non-zero runner exit (never a silent pass).
   if c=$(t11m_copy h 'logdir="$2"' 'logdir="relcount.d"'); then
     rm -f "$TMP/ran"
-    # From the repo root like every T11m row (the runner needs a checkout); a guard that failed to
-    # refuse would leave relcount.d there, which the row reports.
+    # From the repo root like every T11m row (the runner needs a checkout). A guard that stopped
+    # refusing, or ran after a write, would surface a relcount.d/ path in an error line.
     out=$(env CI=true SOLEUR_INFRA_DIR="$FIXM" SOLEUR_INFRA_MANIFEST=off timeout 60 bash "$c" 2>&1); rch=$?
     n=$(grep -c . "$TMP/ran" 2>/dev/null || true); n="${n:-0}"
-    if [[ $rch -ne 0 && "$n" -eq 0 && ! -e relcount.d ]] && grep -q 'fixture dir relcount.d is RELATIVE' <<<"$out" \
+    if [[ $rch -ne 0 && "$n" -eq 0 ]] && grep -q 'fixture dir relcount.d is RELATIVE' <<<"$out" \
+       && ! grep -q 'relcount\.d/' <<<"$out" \
        && grep -qE '0 passed, 0 failed, 1 unaccounted' <<<"$out"; then
       ok "T11m-h: a relative counting dir is refused before the suite starts and reads unaccounted (rc $rch)"
     else
       no "T11m-h: rc=$rch starts=$n: $(grep -E 'RELATIVE|unaccounted|^(RED|PASS)' <<<"$out" | head -3 | tr '\n' ' ')"
     fi
   else no "T11m-h: the edit did not land"; fi
+  # T11m-i: a worker that never received the check fails closed (`|| exit 2`), never runs the suite.
+  if c=$(t11m_copy i 'export -f assert_fixture_dir' ':'); then
+    rm -f "$TMP/ran"
+    out=$(env CI=true SOLEUR_INFRA_DIR="$FIXM" SOLEUR_INFRA_MANIFEST=off timeout 60 bash "$c" 2>&1); rci=$?
+    n=$(grep -c . "$TMP/ran" 2>/dev/null || true); n="${n:-0}"
+    if [[ $rci -ne 0 && "$n" -eq 0 ]] && grep -qE '0 passed, 0 failed, 1 unaccounted' <<<"$out"; then
+      ok "T11m-i: a worker without the exported check refuses to run the suite (rc $rci)"
+    else
+      no "T11m-i: rc=$rci starts=$n: $(grep -E 'unaccounted|^(RED|PASS)' <<<"$out" | head -3 | tr '\n' ' ')"
+    fi
+  else no "T11m-i: the edit did not land"; fi
 fi
 
 # T11h: --enumerate emits SUITE_REGISTRATION rows for the EXECUTE set only
@@ -1839,7 +1851,10 @@ fi
 # T2f (the exact dedicated set) and the dedicated-timings-dropped matrix scoring line in the parent
 # only; measured on the green run (parent 126, child 80).
 # 133/80 after PR #14338 added the seven parent-only T11m rows (control, a-f).
-if [[ -n "${SOLEUR_MUTATION_CHILD:-}" ]]; then MIN_ASSERTIONS=80; else MIN_ASSERTIONS=135; fi
+# 136/80 after the same PR's counting-dir guard rows, parent only: T11m-g (no suite inherits the
+# exported check), T11m-h (a relative counting dir is refused) and T11m-i (a worker without it
+# fails closed).
+if [[ -n "${SOLEUR_MUTATION_CHILD:-}" ]]; then MIN_ASSERTIONS=80; else MIN_ASSERTIONS=136; fi
 TOTAL=$(( pass + fail ))
 if (( TOTAL < MIN_ASSERTIONS )); then
   echo "[FAIL] anti-vacuity: only ${TOTAL} assertion(s) ran, expected >= ${MIN_ASSERTIONS}" >&2
