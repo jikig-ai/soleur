@@ -7,7 +7,7 @@ Never run the relay script outside its fixture suite (no live Doppler, gh or Ter
 ## Phase 1 - Setup
 
 - [x] 1.1 Confirm the baseline: `bash apps/web-platform/infra/scripts/relay-inngest-flip-read-token.test.sh` ends `104 passed, 0 failed` (measured 63 s on 2026-12-18).
-- [ ] 1.2 If PR #14358 has merged, rebase first (it edits the doppler stub's `secrets download` argv in the same test file).
+- [x] 1.2 (#14358 still OPEN at ship, 2026-12-18: no rebase needed.) If PR #14358 has merged, rebase first (it edits the doppler stub's `secrets download` argv in the same test file).
 
 ## Phase 2 - Core Implementation
 
@@ -27,5 +27,5 @@ Never run the relay script outside its fixture suite (no live Doppler, gh or Ter
 
 ## Phase 4 - Ship follow-through
 
-- [ ] 4.1 File the tracking issue for the operator-bootstrap template hardening (plan Non-Goals) and link it in the PR body.
+- [x] 4.1 (Filed #14402.) File the tracking issue for the operator-bootstrap template hardening (plan Non-Goals) and link it in the PR body.
 - [ ] 4.2 Post-merge: comment on #12158 that the relative-path workaround is no longer needed and the earlier plan digest is void; re-run the plan line for a fresh digest. Comment only, no stage run.

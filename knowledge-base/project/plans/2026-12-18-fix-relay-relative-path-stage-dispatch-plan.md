@@ -242,6 +242,7 @@ and rollback reads; the unknown-stage `soleur_op_list` read is covered by the AC
 | M5 | Revert the unknown-stage `soleur_op_list` read | st.5r RED (exit 2, not 64, and an empty list) - measured: only st.5r fails; AC1 static check prints `1` |
 
 **Harness rows.**
+
 - H1 (suite edit): change w.19's `cd "$D/clone"` to `cd "$D"` -> the relative path names no file
   from there, `bash` exits 127, `PLAN_RC` != 0 -> w.19 RED. Proves the row really runs the relative
   path rather than passing vacuously. (Do NOT use "drop the `cd`" as the mutation: the suite is
@@ -353,7 +354,7 @@ takes no `"$stage"` argument. (`"$SCRIPT_REAL" "$stage"` alone also matches the 
   Terraform call; no `--apply` anywhere but existing stubbed rows).
 - [x] AC7: `shellcheck` on both edited files reports no finding that is absent from the same run on
   the merge-base copies.
-- [ ] AC8: The PR's changed-file set is the two edited files plus this feature's pipeline artifacts
+- [x] AC8 (measured at ship: the two edited files, this plan, the three spec files, plus compound's learning and its one routed `plan-sharp-edges.md` bullet): The PR's changed-file set is the two edited files plus this feature's pipeline artifacts
   (this plan, `knowledge-base/project/specs/feat-one-shot-14383-relay-relative-stage/{tasks.md,decision-challenges.md,session-state.md}`,
   and any generated `knowledge-base/INDEX.md` refresh) - nothing else.
 
