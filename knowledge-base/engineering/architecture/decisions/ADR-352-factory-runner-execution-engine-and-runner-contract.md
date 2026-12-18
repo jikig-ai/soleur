@@ -99,8 +99,8 @@ invariant of that ruling stands.
   read one shared `random_password`, so a rotation is one apply.
 - The runner root's Terraform will hold no `doppler_service_token` and no `data "doppler_secret"` or
   `data "doppler_secrets"` read, so the runner's Doppler read token never sits in Terraform state. Other secret
-  values will: the `random_password` HMAC secrets and their `doppler_secret` copies, the tunnel token and the Access
-  service token's secret, as the Worker-side secrets in `apps/factory-orchestrator/infra/` already do; the state
+  values will: the `random_password` HMAC secrets and their `doppler_secret` copies, the tunnel token, the Access
+  service token's secret and the LUKS key if Terraform generates it (D8), as the Worker-side secrets in `apps/factory-orchestrator/infra/` already do; the state
   backend's access control is what protects them. The build PR will decide how the read token is minted with no
   hand-mint step, and will check that its Terraform Doppler token can create a project before the first apply.
 - The runner's outbound fetch agent will set `minVersion: "TLSv1.3"` (Node's default floor is TLS 1.2).
@@ -143,9 +143,10 @@ from ADR-344 §2.3.1). Every runner error body will be `{"code":"<reason>"}`: th
 | Status | Body `code` | Runner meaning | Signed |
 |---|---|---|---|
 | `202` | none | the `ops` row and the request nonce committed in one transaction; stage started | yes |
-| `409` | `stale_execution_epoch` | a row for this `opKey` carries a higher `executionEpoch` | yes |
+| `409` | `stale_execution_epoch` | a row for this `opKey` carries a higher `executionEpoch`, or the same `executionEpoch` and a higher `stageAttempt` | yes |
 | `409` | `duplicate_in_flight` | a row for this `(opKey, executionEpoch, stageAttempt)` is running or completed; for a completed row the stored terminal callback is re-sent | yes |
 | `410` | `tenant_erased` | an `erased_tenants` row exists for the hash of the envelope's `tenantId` | yes |
+| `422` | `tenant_not_admitted` | the envelope's `tenantId` is not a synthetic `tenant-staging-*` tenant (D13) | yes |
 | `429` | `runner_busy` | admission is full; a `Retry-After` header gives the wait | no |
 | `503` | `nonce_store_fresh` | the state store is younger than 300 s (D6) | no |
 | `503` | `state_store_unavailable` | the LUKS volume is not mounted or SQLite cannot open (D8) | no |
@@ -205,7 +206,7 @@ expected recovery, not an incident, and the Worker change in the Obligation matr
 
 ### D7 — State and restart
 
-One SQLite file will hold three tables: `ops` (keyed by `opKey`, with `runId`, `executionEpoch`, `stageAttempt`,
+One SQLite file will hold three tables: `ops` (keyed by `(opKey, executionEpoch, stageAttempt)`, with `runId`, `executionEpoch`, `stageAttempt`,
 `tenantIdHash`, state, outcome, `headSha`, stored terminal callback and `callback_state`), `nonces` and
 `erased_tenants`.
 
@@ -214,6 +215,10 @@ One SQLite file will hold three tables: `ops` (keyed by `opKey`, with `runId`, `
 - A dispatch matching a completed `(opKey, executionEpoch, stageAttempt)` row will get 409 `duplicate_in_flight`, and
   the runner will re-send the stored terminal callback. A new attempt must carry a higher `stageAttempt` or
   `executionEpoch`.
+- A dispatch with a higher `executionEpoch`, or the same epoch and a higher `stageAttempt`, than a `running` row
+  for the same `opKey` will first abort that row (reason `superseded`, workspace deleted, signed failure callback),
+  then start the new attempt, so one `opKey` never has two running stages. Reconcile reads the row with the highest
+  `(executionEpoch, stageAttempt)` for the `opKey`.
 - At startup, every row still `running` will become completed with reason `runner_restart_aborted`, its workspace
   will be deleted, and the runner will send a signed failure callback for it. Reconcile will then answer
   `found_completed`.
@@ -287,14 +292,15 @@ will still get a `200` and a row.
 ### D13 — Admission
 
 The runner will admit only synthetic `tenant-staging-*` tenants until PA-42 is LIVE and a production-authorization PR
-merges (prior CLO ruling, #14323). The Worker-side refusal of non-synthetic tenants in `hetzner_tunnel` mode is
+merges (prior CLO ruling, #14323). Any other tenant gets a signed 422 `tenant_not_admitted` on dispatch. The Worker-side refusal of non-synthetic tenants in `hetzner_tunnel` mode is
 #14327's runbook precondition (ix).
 
 ### D14 — Infra shape for the build PR
 
 - Extend `apps/factory-orchestrator/infra/` with three apply stages gated by `var.runner_stage`, never `-target`:
   A1 (`access`: Access app, policy, service token), A2 (`host`: server, firewall, volume) and A3 (`tunnel_up`: tunnel,
-  runner Doppler config and its read token), as the cutover runbook names them.
+  runner Doppler config and the secret carrying the tunnel token; the config's read token is not a Terraform
+  resource, D2), as the cutover runbook names them.
 - One `hcloud_server` of the smallest shared-vCPU x86 type in a dedicated Hetzner project, EU location pinned to
   `hel1`, `fsn1` or `nbg1` (default `hel1`, no fallback), an `hcloud_firewall` with zero inbound rules, cloud-init
   only, one host.
@@ -365,7 +371,7 @@ The single owner of the build items. Every row is PLANNED for the #14326 build P
 | D10 Purge | Worker | PLANNED | reconcile `410` mapping (table row) | map reconcile 410 `tenant_erased` to cancel only when `isTenantErased` confirms, else `probe_error`; tombstone check on every dispatch attempt; call purge after the R2 tombstone with durable retry for 23 h 30 min; add the tenant to the reconcile request if absent; record `runner-acknowledged` or `runner-unacknowledged` |
 | D11 Lifetime | runner | PLANNED | — | 400 above 23 h; kill at `timeoutMs − 60 s`; 23 h 30 min workspace bound; 15-minute sweeper deleting workspaces, `ops` rows at 30 days, nonces at 600 s and `erased_tenants` at `expires_at` |
 | D11 Lifetime | Worker | PLANNED | — | lower the accepted `timeoutMs` bound to 23 h in `hetzner_tunnel` mode, as a refusal, in or before the enabling PR |
-| Dispatch mapping | Worker | PLANNED | — | retry 429 honouring `Retry-After`; 400 `stage_timeout_exceeds_runner_cap` is terminal `failed`; 409 `duplicate_in_flight` waits for the callback |
+| Dispatch mapping | Worker | PLANNED | — | retry 429 honouring `Retry-After`; 400 `stage_timeout_exceeds_runner_cap` and 422 `tenant_not_admitted` are terminal `failed`; 409 `duplicate_in_flight` waits for the callback |
 | `dispatchMode` on `/health` | Worker | PLANNED (#14327, CTO F4b, or the #14326 build PR if it lands first) | — | observable dispatch mode |
 | D12 Logs | infra | PLANNED | log shipping (runbook precondition vii) | journald settings, Vector allowlist rows and drift fixture, Better Stack test marker |
 | D14 Infra | infra | PLANNED | topology | Terraform stages A1/A2/A3, firewall, volume, tunnel, Access app and service token, `random_password`, runner Doppler project |
