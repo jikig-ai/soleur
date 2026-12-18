@@ -196,6 +196,16 @@ export const PRECONDITIONS: Precondition[] = [
     },
   },
   {
+    // An empty F2 list means f2-1 never delivered a complete line. It is not the teardown mismatch, which is a
+    // present line list that is not the single CONNECT. Arm F is not this check.
+    name: "f2-gateway-never-delivered",
+    check: ({ run }) => {
+      const a = run.arms.get("F2");
+      if (!a || !Array.isArray(a.gateway)) return false;
+      return a.gateway.length > 0;
+    },
+  },
+  {
     // No authOk clause here: leakIn runs first over the same F/F2 gateway lines and returns LEAK for any line without
     // the credential, so such a clause could never decide a verdict.
     name: "teardown",
