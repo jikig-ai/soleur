@@ -2042,6 +2042,17 @@
 "id": "1jfrvosmjjtgy",
 "title": "Reads context_queries artifacts (skill-scoped injection)"
 },
+"1kn92nzlhfuo7": {
+"technology": "HTTPS/REST",
+"source": {
+"model": "platform.webapp.api"
+},
+"target": {
+"model": "github"
+},
+"id": "1kn92nzlhfuo7",
+"title": "Repo connect (setup, create, install and detect routes; workspace-sync-health backfill): covering-installation lookup, installation details, the connecting user's repository permission and org membership, via the soleur-ai GitHub App (GITHUB_APP_*; App JWT + installation token). ADR-350 (adopting) moves these customer-repository calls to the separate Customer GitHub App once adopted"
+},
 "1l1gtz1pvduj9": {
 "technology": "HTTPS",
 "source": {
@@ -2899,17 +2910,6 @@
 },
 "id": "2pdvbpkpcib7q",
 "title": "Reaps the agent session by stopping its scope, via BindsTo= on the terminal's own scope — a UNIT dependency, because adoption moves the process out of the terminal's cgroup so co-membership can no longer do it (ADR-161)"
-},
-"2phmqs2zy3zqo": {
-"technology": "HTTPS/REST",
-"source": {
-"model": "platform.webapp.api"
-},
-"target": {
-"model": "github"
-},
-"id": "2phmqs2zy3zqo",
-"title": "Repo connect (setup, create, install and detect routes; workspace-sync-health backfill): covering-installation lookup, installation details, the connecting user's repository permission and org membership, via the repository-connect GitHub App (App JWT + installation token; ADR-350)"
 },
 "2prv3rd7qvp6e": {
 "technology": "Vector → Better Stack Logs (HTTPS)",
@@ -8007,10 +8007,10 @@
 "relations": [
 "12uwtp6e65sao",
 "15jcg8gdjqck",
+"1kn92nzlhfuo7",
 "1mg8k50sc6cmo",
 "1sqwkvp8bvaqw",
 "21oqpwt1wvybl",
-"2phmqs2zy3zqo",
 "33oelk4lvl3u7",
 "38xgeqr75f8v9",
 "3mxkvx15xswfp",
@@ -14517,9 +14517,9 @@
 "parent": null,
 "relations": [
 "12uwtp6e65sao",
+"1kn92nzlhfuo7",
 "1mg8k50sc6cmo",
 "21oqpwt1wvybl",
-"2phmqs2zy3zqo",
 "mej2q3j6su6b"
 ],
 "color": "gray",
@@ -25229,9 +25229,9 @@
 "parent": null,
 "relations": [
 "12uwtp6e65sao",
+"1kn92nzlhfuo7",
 "1mg8k50sc6cmo",
-"21oqpwt1wvybl",
-"2phmqs2zy3zqo"
+"21oqpwt1wvybl"
 ],
 "color": "gray",
 "line": "dashed",
