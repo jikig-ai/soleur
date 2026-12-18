@@ -6661,6 +6661,8 @@ if want_scripts; then
   # qualifies ONLY when all six jobs (4 legs + fixed + done) are present, green, and
   # measured — a skipped leg is unmeasurable and fail-closed, never a green leg.
   run_suite "scripts/deploy-script-tests-legs-8736" bash scripts/followthroughs/deploy-script-tests-legs-8736.test.sh
+  # #13796: post-merge AC11 soak probe for the luks-monitor-install split (p90 < 180 s per half, no kill).
+  run_suite "scripts/luks-monitor-split-soak-13796" bash scripts/followthroughs/luks-monitor-split-soak-13796.test.sh
   # #9232: exit-code harness for the test-scripts leg-balance soak probe (the
   # "every leg ~within 2x of the mean suite-time total" AC). Registered explicitly
   # (orphan-suite class above). Its exit code is the closure of #9232 (0 closes;

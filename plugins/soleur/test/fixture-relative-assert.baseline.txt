@@ -277,7 +277,7 @@
 4	apps/web-platform/infra/resend-inbound-bootstrap.test.sh
 1	apps/web-platform/infra/resource-monitor.sh
 12	apps/web-platform/infra/resource-monitor.test.sh
-5	apps/web-platform/infra/run-registered-suites.sh
+2	apps/web-platform/infra/run-registered-suites.sh
 1	apps/web-platform/infra/run-registered-suites.test.sh
 2	apps/web-platform/infra/scripts/gen-github-egress-cidr.sh
 2	apps/web-platform/infra/scripts/jump-dial-probe.sh
