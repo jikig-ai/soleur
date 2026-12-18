@@ -426,10 +426,9 @@ describe("CI-red reduced round parity (D5)", () => {
 });
 
 describe("constraint-first remediation contract", () => {
-  const strip = (t: string) => t.replace(/<!--[\s\S]*?-->/g, "");
   const count = (hay: string, needle: string) => hay.split(needle).length - 1;
   const expectPinnedOnce = (hay: string, needle: string, label: string) => {
-    expect(count(strip(hay), needle), label).toBe(1);
+    expect(count(hay, needle), label).toBe(1);
   };
 
   test("plan requires the structural-constraint fork before scanner hardening", () => {
