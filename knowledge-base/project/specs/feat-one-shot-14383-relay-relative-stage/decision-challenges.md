@@ -1,0 +1,11 @@
+# Decision challenges: feat-one-shot-14383-relay-relative-stage
+
+## Decision Classes
+
+| Item | Class | Ruling |
+|---|---|---|
+| Which stage the single relative-path test row runs: preflight (read, reaches only the class lookup) vs the relay-tierb-secret plan without --apply (reaches the class lookup and the impact/rollback reads) vs both | technical | Ruled by CTO agent, 2026-12-18: run the relay-tierb-secret plan only (no --apply) by a relative path from the clone root, in one check, and assert the plan digest equals an absolute-path plan's digest in the same clone - a preflight-only row stays green on a partial fix that patches line 1062 but leaves the impact/rollback reads on BASH_SOURCE; a stubbed plan-only run writes nothing, so the no-production-write constraint holds. |
+| Run the row in the main shell (save and restore cwd) or a subshell | technical | Ruled by CTO agent, 2026-12-18: main shell, save `_cwd="$PWD"`, cd into the clone, restore before `check` - a subshell loses the RC/PLAN_RC/DIG globals that run_relay and plan_only set. |
+| Fix all four post-cd BASH_SOURCE reads in dispatch_stage (1062, 1065, 1077, 1078), not only the one the issue names | technical | Ruled by CTO agent, 2026-12-18 (same ruling): yes - the issue's "read the stage table from $SCRIPT_PATH" covers every stage-table read in dispatch_stage; 1077/1078 fail the same way for the write stage. |
+| w.19 absolute-path baseline run and digest-equality assertion (from the CTO ruling above) | technical | Refined at plan-review 2026-12-18 (code-simplicity + architecture-strategist, both firing on the same scope - prefer delete): drop the absolute baseline; assert exactly one ledger `plan_value_hash` line keyed by the printed digest. The printed digest is built from the absolute `$SCRIPT_REAL` either way, so the equality was guaranteed; the ledger assertion still reds the impact/rollback mutations (M2-M4), which is the CTO ruling's purpose. Also dissolves the unscanned-absolute-output leak finding. |
+| Generator template `operator-bootstrap/template.sh` hardening against a future `cd` before dispatch | technical | Ruled by CTO agent (devex review), 2026-12-18: flag only, out of scope; file a tracking issue before merge. |
