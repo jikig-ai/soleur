@@ -31,7 +31,7 @@ Nothing ships besides `knowledge-base/` text and the regenerated C4 JSON: no run
 
 | Spec / brainstorm claim | Reality (verified 2026-12-18) | Plan response |
 |---|---|---|
-| D2: runner reads "a Doppler config `dev_factory_runner` … with a config-scoped token", "no credential shared with web hosts" | **Measured 2026-12-18 (secret names only, `doppler secrets --only-names --json`):** the existing branch config `soleur/dev_factory_staging` (77 names) shares **62 non-`DOPPLER_*` names** with the web-platform root `soleur/dev` (65 names), among them `BUTTONDOWN_API_KEY` and `BYOK_DELEGATIONS_ALLOWLIST_ORG_IDS`. Branch configs inherit their root's secrets. A `dev_factory_runner` branch of `soleur/dev` would therefore hand the runner's config-scoped token web-platform secrets, which breaks D2. | ADR-352 D2 is corrected: the runner reads a **root** config in its **own Doppler project** (provisionally `soleur-factory-runner`, one environment `stg`). No inheritance from `soleur/dev`. The Worker-side copies of the dispatch and callback secrets stay in `dev_factory_staging`, which only Terraform reads and for which no machine token is minted. Ruling basis: D2's own property ("no credential shared with web hosts") plus the measurement above. The CTO seat confirms at plan review. Separately, `apps/factory-orchestrator/infra/access.tf` calls `dev_factory_staging` an "isolated Doppler config" while it inherits 62 dev names. That is a pre-existing wording defect in another subsystem: file an issue, do not fix it here. |
+| D2: runner reads "a Doppler config `dev_factory_runner` … with a config-scoped token", "no credential shared with web hosts" | **Measured 2026-12-18 (secret names only, `doppler secrets --only-names --json`):** the existing branch config `soleur/dev_factory_staging` (77 names) shares **62 non-`DOPPLER_*` names** with the web-platform root `soleur/dev` (65 names), among them `BUTTONDOWN_API_KEY` and `BYOK_DELEGATIONS_ALLOWLIST_ORG_IDS`. Branch configs inherit their root's secrets. A `dev_factory_runner` branch of `soleur/dev` would therefore hand the runner's config-scoped token web-platform secrets, which breaks D2. | ADR-352 D2 is corrected: the runner reads a **root** config in its **own Doppler project** (provisionally `soleur-factory-runner`, one environment `stg`). No inheritance from `soleur/dev`. The Worker-side copies of the dispatch and callback secrets stay in `dev_factory_staging`, which only Terraform reads and for which no machine token is minted. Ruling basis: D2's own property ("no credential shared with web hosts") plus the measurement above. Confirmed by the CTO plan-review seat (2026-12-18), with the shape of `apps/web-platform/infra/infra-app-project.tf` and one shared `random_password` per secret. Separately, `apps/factory-orchestrator/infra/{access,outputs,variables}.tf` call `dev_factory_staging` "isolated" while it inherits 62 dev names. That is a pre-existing wording defect in another subsystem: file an issue (Phase 5), do not fix it here. |
 | D11: "the Worker clamps to the same [23 h] in `hetzner_tunnel` mode" | The Worker has no clamp and no 23 h constant. `MAX_STAGE_TIMEOUT_MS = 86_400_000` ("(24h)") in `apps/factory-orchestrator/worker/src/contracts.ts` is enforced by **refusal**: `GuardRefusalError("invalid_envelope_value", 400, "timeoutMs out of bounds")` in `assertMinimalOrchestratorPayload` (`apps/factory-orchestrator/worker/src/contracts.ts`), and again in the workflow `run()` bound check (`apps/factory-orchestrator/worker/src/workflow.ts`) before `step.waitForEvent`. | The ADR states the runner refuses `timeoutMs` above 23 h (400 `stage_timeout_exceeds_runner_cap`). It also lists as **PLANNED** a Worker change that lowers the accepted bound to 23 h in `hetzner_tunnel` mode, keeping the existing refusal semantics rather than clamping. Ruling basis: an existing refusal path is already there, and a silent clamp would change the stage's requested budget without telling the caller. |
 | TR4: "register it in the ADR index" | No ADR index is committed. `knowledge-base/INDEX.md` is a gitignored cache built by `scripts/generate-kb-index.sh` (ADR-235). `scripts/check-adr-ordinals.sh` states "ADR INDEX.md does NOT exist". | The file itself is the registration. Cross-references go into ADR-344's `related_adrs` frontmatter, §2.3.1, §2.4 and the runbook. TR4 wording in spec.md is corrected in this PR. |
 | D4: the runner "runs the shared golden vectors" | 8 vectors cover all 4 `HMAC_DIRECTIONS`. Every `hmacMaterial` is 20 ASCII bytes, while `runner-tunnel-bridge.ts` enforces a 32-byte minimum on runner credentials. The HMAC primitive itself has no length check. | The ADR keeps D4 as written: the existing vectors test the primitive, and new synthesized `credentialGrade: true` vectors (≥32 B) test credential paths. It says plainly that the existing material is not credential-grade. |
@@ -118,136 +118,154 @@ Nothing ships besides `knowledge-base/` text and the regenerated C4 JSON: no run
 
 Create `knowledge-base/engineering/architecture/decisions/ADR-352-factory-runner-execution-engine-and-runner-contract.md`.
 
-- Frontmatter: `title`, `status: proposed`, `date: 2026-12-18`, `plan` (this file), `spec`, `brainstorm`, `issue: 14326`, `related: [ADR-344, ADR-349, ADR-331, ADR-235]`. Verify each related ADR's number and subject before citing it.
-- Sections and content, mapped to the spec:
-  1. **Context.**
-     - Gate 3 is NOT PASSED (PARTIAL). PA-42 is NOT LIVE.
-     - §2.3.1 holds Worker-side contract v0 (proposed).
-     - The dispatch envelope carries IDs only (`MinimalOrchestratorEnvelope`, `ALLOWED_ENVELOPE_KEYS` in `worker/src/contracts.ts`).
-     - The cutover is #14327.
-  2. **Decision**, in subsections:
-     - **Engine** (D1, FR1). Thin `apps/factory-runner/` service behind a `StageEngine` interface. The v1 engine is `synthetic` only. Rejected alternatives, each with file evidence (`agent-runner.ts` imports; `opencode-launcher.ts` dependencies; the host-coupled bwrap/seccomp/AppArmor setup). The extraction path to the real engine is a production-authorization gate.
-     - **Isolation and runtime** (D2, D3).
-     - **Wire contract** (FR2, FR3). One table per endpoint with status codes and reason strings:
-       - `/v1/dispatch`: 202 / 409 `stale_execution_epoch` or `duplicate_in_flight` / 410 `tenant_erased` / 429 / 503 `nonce_store_fresh` / 400 `stage_timeout_exceeds_runner_cap`.
-       - `/v1/reconcile`: replies with the four-key echo and `workspace: present|absent`. 410 only after the Worker tombstone exists.
-       - `POST /v1/tenants/<id>/purge`: signed.
-       - Callbacks: direction `runner-to-worker`. On callback 409, 404 or 410 the runner aborts, deletes the workspace, and never retries.
-       - Response bodies: direction `runner-to-worker-response`, echoing the request nonce.
-     - **HMAC module and response signing** (D4, D5). Shared `apps/factory-orchestrator/contract/canonical-hmac.ts` (PLANNED). A new fifth direction joins the four in `HMAC_DIRECTIONS`. Vector caveat: the existing material is 20 bytes; `credentialGrade` vectors must be ≥32 B.
-     - **Replay and state** (D6, D7, FR4).
-     - **Storage, tenant identifiers, purge and lifetime** (D8-D11, FR5). Includes the Worker 24 h → 23 h refusal change as PLANNED, per the reconciliation table. Per the GDPR-gate finding, also states:
-       - the sweeper and the 23 h 30 min bound are the erasure backstop when purge is never acknowledged;
-       - the cascade records `runner-acknowledged` or `runner-unacknowledged (bounded by 23 h 30 min)`;
-       - the Worker tombstone refuses dispatch for an erased tenant before the runner is reached;
-       - `tenantIdHash` is pseudonymous personal data (Art. 4(5)), kept 30 days for the refusal purpose.
-     - **Logs** (D12, FR6). Field allowlist and exclusions, journald settings, the Vector allowlist plus its drift fixture.
-     - **Admission** (D13).
-     - **Infra shape for the build PR** (D14). Origin Access enforcement is via `origin_request.access { required = true, team_name, aud_tag }`, per TR1, with caveats (a)-(c).
-  3. **Credential inventory and first-revoke order** (FR7). The heading is exactly `## Credential inventory and first-revoke order`. Seven credentials in the spec's order, each with holder, reader, and rotation and revoke path.
-  4. **Legal posture** (FR9). Same Hetzner account; a dedicated project owned by the signing account; EU-only `hel1`/`fsn1`/`nbg1`; no foreign project members; no new sub-processor. Doc edits land with the build PR, worded "on the merge of PR #N".
-  5. **Sequencing** (D15, G3). Design now, build later. The sink PQC exception is renewed once before 2027-03-06, with a renew-or-retire reminder around 2027-02-20, tracked on #14327.
-  6. **Obligation matrix** (advisor consult). One table with the columns decision | side (`runner`, `Worker`, `infra`) | status (`PLANNED` everywhere; `exists on main` only for code that does, with its content anchor) | the §2.3.1 item it closes or adds. Worker rows at minimum:
-     - D4: HMAC module extraction out of `worker/src/workflow.ts`.
-     - D5: verify response signatures on reconcile 200 and dispatch 410.
-     - D6: map `503 nonce_store_fresh` to a retryable outcome.
-     - D10: tombstone before purge, and record `runner-acknowledged` or `runner-unacknowledged`.
-     - D11: lower the accepted `timeoutMs` bound to 23 h in `hetzner_tunnel` mode.
-     - Issue scope: `dispatchMode` on `/health`.
+- Frontmatter: `title`, `status: proposed`, `date: 2026-12-18`, `plan` (this file), `spec`, `brainstorm`, `issue: 14326`, `related: [ADR-344, ADR-349, ADR-331, ADR-235]`. Before citing each related ADR, verify its number and subject.
+- `##` headings in this exact order (AC1): `Context`, `Decision`, `Obligation matrix`, `PLANNED, not built`, `Credential inventory and first-revoke order`, `Legal posture`, `Alternatives Considered`, `Consequences`, `References`. Under `## Decision`, each of D1-D16 gets its own `### D<n> — <name>` heading (AC2), plus one `### Volume lifecycle`.
 
-     This matrix is the single owner of the contract split. ADR-344 §2.3.1 mirrors each Worker row as a PLANNED line.
-  7. **Implemented today vs PLANNED.** ADR-352 has one short "Exists on main today" subsection listing only what is on `main`, with content anchors (the Worker-side contract, the golden-vector fixture, the bridge and its 32-byte credential minimum, the 24 h refusal, the R2 tombstone writer `installTenantTombstone`). Everything else sits under the PLANNED section and the matrix.
-  8. **Real-engine requirements (non-normative)** (advisor consult). Egress, model and repository credentials, sandbox (bwrap/seccomp/AppArmor or its successor), workspace size, and concurrency. Each of D1, D2, D8 and D14 is tagged either `holds for the real engine` or `v1-synthetic only — revisit when the real-engine production gate opens`. In particular:
-     - the 2 GiB tmpfs and the single small host are v1-synthetic only;
-     - the isolation in D2, the wire contract, and replay and erasure handling hold for the real engine.
-  9. **Volume lifecycle** (advisor consult). The LUKS `hcloud_volume` is a separate resource that survives a host replace, including the D3 image-change replace: it is detached and re-attached, never recreated by an image change. Nonces, `opKey` dedupe and `erased_tenants` therefore persist across replaces. If the volume itself is lost or recreated, the D6 fresh-database refusal covers replay. The Worker's R2 tombstone stays the authority for refusing an erased tenant, so a lost runner record cannot re-admit one. This ruling derives from D6 and D8 and is flagged for the CTO seat at plan review.
-  10. **PLANNED, not built** (D16, FR8). Every build item, as a checklist:
-     - the runner service;
-     - HMAC extraction and golden-vector pass;
-     - response signing and reply binding;
-     - the Worker 23 h bound;
-     - Terraform A1/A2/A3;
-     - Better Stack test marker and Vector allowlist rows;
-     - origin Access validation, with its service-token probe;
-     - `dispatchMode` on `/health`;
-     - encryption-posture ledger rows;
-     - Hetzner posture and Article 30 PA-42 edits.
+1. **`## Context`**
+   - Gate 3 is NOT PASSED (PARTIAL), and PA-42 is NOT LIVE.
+   - §2.3.1 holds the Worker-side contract v0 (proposed).
+   - The cutover is #14327.
+   - An **"On `main` today:"** bullet list names only what exists, each with a content anchor. This list is the only place present tense describes the system (AC6b):
+     - the Worker-side contract;
+     - `MinimalOrchestratorEnvelope` and `ALLOWED_ENVELOPE_KEYS` in `apps/factory-orchestrator/worker/src/contracts.ts`;
+     - the golden-vector fixture;
+     - `reconcileByOpKey` and the 32-byte credential minimum in `apps/factory-orchestrator/worker/src/runner-tunnel-bridge.ts`;
+     - the 24 h refusal (`MAX_STAGE_TIMEOUT_MS`);
+     - `installTenantTombstone`;
+     - the `isTenantErased` binding in `apps/factory-orchestrator/worker/src/cf-runtime.ts`;
+     - `readDispatchErrorCode` and the `case 503` → `retryable_upstream` mapping in `dispatchStageOverTunnel`.
+2. **`## Decision`**, with one `###` per decision:
+   - **D1 Engine** (FR1). A thin `apps/factory-runner/` service behind a `StageEngine` interface. The v1 engine is `synthetic` only. Each rejected alternative is listed with file evidence. Extracting the real engine is a production-authorization gate.
+   - **D2 Isolation.** Cite the Doppler measurement from the reconciliation table.
+     - The runner gets its own Doppler **project** `soleur-factory-runner` with root config `stg`, shaped like `apps/web-platform/infra/infra-app-project.tf` (`doppler_project` + `doppler_environment`, `prevent_destroy`).
+     - The Worker-side copies (`dev_factory_staging`) and the runner-side copies of the dispatch and callback secrets read one `random_password`, so a rotation is one apply.
+     - The runner root's Terraform holds no `doppler_service_token` and no `data "doppler_secret(s)"`. The build PR decides how the read token is minted so that it never sits in Terraform state, with no hand-mint step. It also checks that its Terraform Doppler token can create a project before apply.
+     - The runner fetch agent sets `minVersion: "TLSv1.3"` (PLANNED).
+   - **D3 Runtime.**
+   - **D4 HMAC module.** A shared `apps/factory-orchestrator/contract/canonical-hmac.ts` (PLANNED). The existing vector material is 20 bytes; `credentialGrade` vectors must be ≥32 B.
+   - **D5 Response signing.** Direction `runner-to-worker-response`, signed with `FACTORY_RUNNER_DISPATCH_HMAC_SECRET`. The canonical input uses the request's method and path and echoes the request nonce. The HTTP status and `opKey` (for purge, the tenant hash) are bound in the signed body.
+     - Signed responses: dispatch 202, 409 and 410; reconcile 200 and 410; purge 200.
+     - An unsigned purge 200 is recorded as `runner-unacknowledged`.
+   - **D6 Nonces.**
+     - Recovery after volume loss is expected to answer `503 nonce_store_fresh` for 300 s, and ADR-352 names this as expected, not an incident.
+     - Purge is exempt from `nonce_store_fresh`, because replaying it is harmless.
+   - **D7 State and restart.**
+     - At startup the runner sends a signed failure callback with reason `runner_restart_aborted` for each op it aborted.
+     - A dispatch matching a completed `(opKey, executionEpoch, stageAttempt)` row is answered 409 `duplicate_in_flight`, and the runner re-sends the stored terminal callback. A new attempt must carry a higher `stageAttempt` or `executionEpoch`.
+   - **D8 Storage.**
+     - SQLite opens only on the mounted LUKS mapper path, and the mount is checked before the runner listens.
+     - If mount or unlock fails, every endpoint answers 503 `state_store_unavailable` and `/health` fails. The runner never creates a database on the root filesystem.
+   - **D9 Tenant identifiers.** `tenantIdHash` is pseudonymous personal data (Art. 4(5)).
+   - **D10 Purge.** Idempotent. In one transaction it inserts `erased_tenants` (`expires_at = max(existing, now + 30 d)`), aborts the tenant's stages, deletes its workspaces and its `ops` rows, then signs the 200. A tenant with no ops still gets a 200 and a row.
+     - The cascade retries for 23 h 30 min and records `runner-acknowledged` or `runner-unacknowledged (bounded by 23 h 30 min)`.
+     - The Worker tombstone (`isTenantErased`) is the authority and refuses dispatch before the runner is reached.
+     - Reconcile 410 is answered only when an `erased_tenants` row exists.
+   - **D11 Lifetime.**
+     - The runner refuses a `timeoutMs` over 23 h (400) and kills a stage at `timeoutMs − 60 s`, sending a `timeout` failure callback and deleting the workspace.
+     - The sweeper runs at startup and every 15 min. It also deletes `ops` and nonce rows 30 days after completion, whether or not a purge was acknowledged. That is the retention bound for the LUKS-volume rows.
+     - The Worker's 23 h bound lands in or before the PR that enables `hetzner_tunnel` against the runner.
+   - **D12 Logs** (FR6): field allowlist and exclusions, journald, and the Vector allowlist with its drift fixture.
+   - **D13 Admission.**
+   - **D14 Infra shape for the build PR**: `origin_request.access { required = true, team_name, aud_tag }` per TR1, with caveats (a)-(c).
+   - **D15 Sequencing** (G3): renew the sink PQC exception once before 2027-03-06; reminder around 2027-02-20 on #14327.
+   - **D16 PLANNED marking.**
+   - **Wire contract** (FR2, FR3), inside D5-D7: one table per endpoint.
+     - `/v1/dispatch`: 202 / 409 `stale_execution_epoch` or `duplicate_in_flight` / 410 `tenant_erased` / 429 with `Retry-After` / 503 `nonce_store_fresh` or `state_store_unavailable` / 400 `stage_timeout_exceeds_runner_cap`.
+     - Runner error bodies are `{"code":"<reason>"}`. The key is `code`, which `readDispatchErrorCode` reads, not `reason`.
+     - `/v1/reconcile`: the four-key echo plus `workspace: present|absent`.
+     - Callbacks: direction `runner-to-worker`.
+       - On 409, 404 or 410: abort, delete the workspace, no retry.
+       - On 400 or 413: abort, no retry, log `callback_rejected`.
+       - On 401, 503 or a transport error: retry with a fresh nonce and jittered backoff, bounded by the stage deadline plus 15 min.
+       - `ops.callback_state` is `pending`, `delivered` or `abandoned`.
+   - **`### Volume lifecycle`.**
+     - The LUKS `hcloud_volume` is a separate resource with `delete_protection = true` and `prevent_destroy`. It survives every host replace, including the D3 image-change replace, by detach and re-attach.
+     - cloud-init guards `luksFormat` with `isLuks`. An unlock failure fails closed and alerts; it never reformats.
+     - If the volume is lost, the D6 fresh-store refusal covers replay, and the Worker tombstone covers erasure.
+3. **`## Obligation matrix`.** One table: decision | side (`runner`, `Worker`, `infra`) | status (`PLANNED`) | the §2.3.1 item it closes. It is the single owner of the build items. `## PLANNED, not built` points here and lists only the production gates. Worker rows:
+   - D4: extract the HMAC module out of `apps/factory-orchestrator/worker/src/workflow.ts`.
+   - D5: verify response signatures on every signed response.
+   - D6: replace the terminal `retryable_upstream` handling of 503 with bounded retry plus backoff that covers the 300 s fresh-store window. The 503 status mapping already exists on `main`.
+   - D7: bind reconcile replies on `runId`, `executionEpoch`, `stageAttempt` and `opKey`. Accept the `runner_restart_aborted` failure callback reason.
+   - D10:
+     - map reconcile 410 `tenant_erased` to the cancel path only if `isTenantErased` confirms it, otherwise `probe_error`;
+     - check the tombstone on every dispatch attempt, including step retries;
+     - record `runner-acknowledged` or `runner-unacknowledged`.
+   - D11: lower the accepted `timeoutMs` bound to 23 h in `hetzner_tunnel` mode, landing in or before the enabling PR.
+   - Dispatch mapping:
+     - 429 with `Retry-After` is retried;
+     - 400 `stage_timeout_exceeds_runner_cap` is terminal `failed`;
+     - 409 `duplicate_in_flight` waits for the callback.
+   - `dispatchMode` on `/health`, owned by #14327, or by the #14326 build PR if that lands first.
 
-     Production gates: real engine, response-signing enforcement in production, keyward key release, and L1a EC-1..EC-5 extended to the runner.
-  11. **Alternatives Considered** (G1). A table of each rejected option with its reason: repackage `agent-runner.ts`; a standalone bwrap re-implementation; opencode-launcher as a library today; unsigned responses; in-memory nonces; workspace on a persistent volume; raw tenant IDs; a 25 h cap; build now instead of renewing the sink exception.
-  12. **Consequences**, and **References** (the brainstorm, spec, Gate 3 report, runbook, TR1 URLs).
-- Citation style: cite **content anchors** (symbol names, quoted phrases), not bare line numbers (`cq-cite-content-anchor-not-line-number`). Cite every repository file by its **full repo-relative path** (e.g. `apps/factory-orchestrator/worker/src/contracts.ts`), never by basename.
-- D2 text uses the corrected Doppler design from the reconciliation table: the runner's own Doppler project, with the inheritance measurement cited.
-- The runner→Worker TLS requirement is stated as PLANNED: the runner's fetch agent sets `minVersion: "TLSv1.3"`.
-- Wording rule: every sentence about a not-yet-built thing carries "PLANNED" or a future or conditional verb. Present tense is used only for what exists on `main`.
+   Infra rows: Terraform A1/A2/A3; Better Stack marker and Vector rows; origin Access validation with its service-token probe; encryption-posture ledger rows; Hetzner posture and Article 30 PA-42 edits.
+4. **`## PLANNED, not built`** (D16, FR8): "Build items: see Obligation matrix." Production gates: real engine, response-signing enforcement in production, keyward key release, and L1a EC-1..EC-5 extended to the runner.
+5. **`## Credential inventory and first-revoke order`** (FR7). Seven credentials in the spec's order, each with holder, reader, and rotation and revoke path.
+6. **`## Legal posture`** (FR9). Same Hetzner account; a dedicated project owned by the signing account; EU-only `hel1`/`fsn1`/`nbg1`; no foreign project members; no new sub-processor; Better Stack is an existing recipient. Doc edits land with the build PR, worded "on the merge of PR #N".
+7. **`## Alternatives Considered`** (G1). A table of rejected options, each with its reason: repackage `apps/web-platform/server/agent-runner.ts`; a standalone bwrap re-implementation; opencode-launcher as a library today; a `soleur/dev` branch config; unsigned responses; in-memory nonces; workspace on a persistent volume; raw tenant IDs; a 25 h cap; build now instead of renewing the sink exception.
+8. **`## Consequences`**:
+   - D8's 2 GiB tmpfs and D14's single small host are sized for the synthetic engine. They are re-decided at the real-engine production gate.
+   - D2 isolation, the wire contract, and replay and erasure handling do not depend on the engine.
+9. **`## References`**: the brainstorm, the spec, the Gate 3 report, the runbook, and the TR1 URLs.
+
+- Citation style:
+  - cite **content anchors**, not bare line numbers (`cq-cite-content-anchor-not-line-number`);
+  - cite every repository file by its **full repo-relative path**, never by basename.
+- Wording rule: every sentence about something not yet built carries "PLANNED" or a future or conditional verb. Present tense is used only in the Context "On `main` today:" list.
 
 ### Phase 2: ADR-344 amendment
 
-Edit `knowledge-base/engineering/architecture/decisions/ADR-344-factory-loop-orchestrator-and-internal-workflows.md`:
+Edit `knowledge-base/engineering/architecture/decisions/ADR-344-factory-loop-orchestrator-and-internal-workflows.md`. Existing Worker-side obligation text is not reworded.
 
-- Frontmatter: add `ADR-352-factory-runner-execution-engine-and-runner-contract` to `related_adrs`. ADR-344 uses full slugs there.
-- §2.3.1 status line ("Worker-side contract v0 (proposed), to be ratified by the `#14326` runner ADR"): keep "v0 (proposed)". Add "runner side designed in ADR-352 (proposed, 2026-12-18); ratified when the #14326 build PR merges."
-- §2.3.1 table rows on reconcile 410 and response signing: append the ADR-352 pointer.
-- The open-items list ("Open contract items for the `#14326` runner ADR"): annotate each of the 3 bullets with its ADR-352 subsection. Each stays open, because none is built.
-- Next to the replay-across-restart prose ("never accept, after a restart, a request accepted before it within the nonce window") and the tombstone-before-purge prose: add ADR-352 pointers.
-- Add a one-line note that log shipping (runbook precondition vii) is designed in ADR-352 Logs.
-- §2.4 reference to the runner ADR: repoint to ADR-352.
-- Add a short "PLANNED Worker-side changes (ADR-352 obligation matrix)" list to §2.3.1, one line per Worker row of the matrix, each starting `PLANNED:`.
-- Existing Worker-side obligation text is not reworded. New duties are added only as `PLANNED:` lines, so the contract is not owned in two places with two different wordings.
+- Frontmatter: add `ADR-352-factory-runner-execution-engine-and-runner-contract` to `related_adrs`.
+- On each physical line that holds "runner ADR", add `(ADR-352)` as a parenthetical. Do not change the existing words, and do not put the pointer on the next line, because AC6 greps by line.
+- §2.3.1 status line: keep "v0 (proposed)". Add "runner side designed in ADR-352 (proposed, 2026-12-18); ratified when the #14326 build PR merges."
+- §2.3.1 table rows on reconcile 410 and response signing: append an ADR-352 pointer.
+- Open-items list: annotate each of the 3 bullets with its ADR-352 subsection. All stay open.
+- At the replay-across-restart prose and the tombstone-before-purge prose, add ADR-352 pointers.
+- Add one line to §2.3.1: "PLANNED Worker-side changes are owned by ADR-352 § Obligation matrix (rows with side `Worker`)." The rows are not copied here.
+- §2.4 managed-provider row: repoint to ADR-352, using the same-line parenthetical.
 
 ### Phase 3: runbook repoint
 
 Edit `knowledge-base/engineering/operations/runbooks/adr-344-factory-runner-tunnel-cutover.md`:
 
-- Repoint "to be ratified by the #14326 runner ADR" to name ADR-352 (proposed).
-- Add an ADR-352 Logs pointer to precondition (vii).
-- Precondition 1 becomes "**#14326 build PR merged**, with ADR-352 moved from `proposed` to accepted (execution engine, response signing per CTO S4, restart replay property per CTO S7)". Keep the acceptance condition and leave the Gate line unchanged.
-- Phrase nothing as a human infrastructure step, because the lint scans runbooks.
+- Repoint "to be ratified by the #14326 runner ADR" to name ADR-352 (proposed), on the same line.
+- Add an ADR-352 D12 Logs pointer to precondition (vii).
+- Precondition 1 becomes "**#14326 build PR merged**, with ADR-352 moved from `proposed` to accepted (execution engine, response signing per CTO S4, restart replay property per CTO S7)". Leave the Gate line unchanged.
+- Phrase nothing as a human infrastructure step.
 
-The Gate 3 audit report (`knowledge-base/engineering/audits/2026-12-17-...`) is a dated point-in-time record and is **not** edited.
+The Gate 3 audit report (`knowledge-base/engineering/audits/2026-12-17-adr-344-gate3-qualification-report.md`) is a dated point-in-time record and is **not** edited.
 
 ### Phase 4: C4 correction
 
-Edit `knowledge-base/engineering/architecture/diagrams/model.c4`, the ADR-344 factory block only:
+Edit `knowledge-base/engineering/architecture/diagrams/model.c4`. Only the two edges that D1 and D2 falsify change:
 
-- `factoryRunner` description: add the engine choice (ADR-352, `synthetic` StageEngine only in v1), SQLite state on a LUKS `hcloud_volume`, and tmpfs workspaces, all marked PLANNED.
-- `factoryOrchestrator -> factoryRunner` edge: add `POST /v1/tenants/<id>/purge` and the signed responses (PLANNED, ADR-352).
-- `factoryRunner -> github` edge: correct it to say the edge exists only for the real engine, which is a production-authorization gate, and that the v1 synthetic engine makes no GitHub call.
-- `factoryRunner -> doppler` edge: replace "its dev-rooted staging Doppler config" with "the root config of its own Doppler project (no `soleur/dev` inheritance)", read through a config-scoped token, holding the tunnel token, the dispatch and callback HMAC secrets, and the staging LUKS key. All PLANNED.
-- Add the edge `factoryRunner -> ghcr` "PLANNED (ADR-352): pulls its digest-pinned image". `ghcr` is already in `view containers of platform`, so no `views.c4` change is needed.
+- `factoryRunner -> github`: the edge exists only for the real engine, which is a production-authorization gate, and the v1 synthetic engine makes no GitHub call.
+- `factoryRunner -> doppler`: replace "its dev-rooted staging Doppler config" with "the root config of its own Doppler project (no `soleur/dev` inheritance), PLANNED (ADR-352)".
+- No element, view, or new edge changes. Edges such as GHCR and purge are added by the build PR when they exist (simplicity review).
 - Run `bash scripts/regenerate-c4-model.sh` and commit `model.likec4.json`.
 
-C4 completeness (mandate):
+C4 completeness: `spec.c4` was read in full. `views.c4` `view containers of platform` already includes every element involved. There are no new human actors, external systems or data stores, because the runner's SQLite is internal to the container. `plugins/soleur/test/c4-count-parity.test.sh` stays green, since the cron, heartbeat and emitter counts are untouched.
 
-- `spec.c4` was read in full. It defines kinds and the tags `external` and `selfhosted`; there is no PLANNED tag, and none is added.
-- `views.c4` `view containers of platform` already includes `factoryRunner`, `github`, `doppler`, `betterstack`, `ghcr` and `cloudflare`.
-- `model.c4` factory block and the external systems were checked:
-  - **Human actors:** none new. The runner has no human user; the operator is an existing actor and the runner has no operator interface.
-  - **External systems:**
-    - Cloudflare (tunnel and Access) is modelled through the existing technology string and the `cloudflare` system.
-    - Hetzner is the runner's host, named in its technology string.
-    - Doppler, Better Stack and GitHub are existing edges, with text corrected.
-    - GHCR is a new PLANNED edge.
-    - Sentry gets no runner edge, because D12 ships to Better Stack only.
-  - **Data stores:** the runner's SQLite file is internal to the runner container. It is described in the container's own description, and no separate database element is added (Cut List).
-  - **Access relationships:** unchanged.
-- `plugins/soleur/test/c4-count-parity.test.sh` must stay green. It checks cron, heartbeat and emitter counts, none of which this edit touches.
+### Phase 5: counsel brief, spec, follow-up issue
 
-### Phase 5: counsel brief and spec
-
-- `knowledge-base/legal/drafts/2026-12-15-counsel-brief-14053-ec1-ec5.md`: add an EC-4 item 3 sub-point, the "runner limb". It covers:
-  - the runner workspace lifetime cap (≤23 h 30 min, tmpfs);
-  - the runner `erased_tenants` record (unsalted SHA-256 hash, 30-day expiry, refreshed on retry without reset);
-  - purge semantics ("runner-acknowledged");
+- `knowledge-base/legal/drafts/2026-12-15-counsel-brief-14053-ec1-ec5.md`: add an EC-4 item 3 "runner limb" covering:
+  - the workspace cap (≤23 h 30 min, tmpfs);
+  - `erased_tenants` (unsalted SHA-256, 30-day expiry, refreshed on retry without reset);
+  - the 30-day `ops` and nonce retention bound;
+  - purge as `runner-acknowledged`;
   - the log exclusions.
 
-  It asks counsel whether those windows are acceptable under Art. 17, and is worded conditionally ("if the runner is built per ADR-352"). The brief's `status` and the operator send-hold are unchanged.
+  It asks counsel whether those windows are acceptable under Art. 17, worded conditionally. The brief's `status` and its send hold are unchanged, and the send hold does not wait on this PR.
 - `knowledge-base/project/specs/feat-factory-runner-adr-14326/spec.md`:
-  - Change TR4's index clause to "the ADR file is the registration (no committed index, ADR-235); cross-reference from ADR-344 `related_adrs`".
-  - Change TR4's C4 clause to "C4 changes are limited to the `factoryRunner` description, the three edge descriptions D1/D2/D10 falsify, and one PLANNED `factoryRunner -> ghcr` edge; no element or view change".
-  - Add a note to FR5 that the Worker 23 h bound is a PLANNED refusal change.
-  - Add a note to FR7 that the runner's Doppler config lives in its own project.
-- File one issue for the pre-existing `access.tf` "isolated Doppler config" wording against the measured inheritance (label `deferred-scope-out`, milestone "Post-MVP / Later"), after searching for an existing one first.
+  - TR4 index clause becomes "the ADR file is the registration (no committed index, ADR-235); cross-reference from ADR-344 `related_adrs`".
+  - TR4 C4 clause becomes "C4 changes are limited to the two edge descriptions D1/D2 falsify".
+  - Add one line under FR5: "Corrections to D2, D11 and TR4: see the plan's Research Reconciliation and ADR-352."
+- After searching for an existing issue, file one issue (label `deferred-scope-out`, milestone "Post-MVP / Later") about the "isolated" Doppler wording that the measured inheritance contradicts, in:
+  - `apps/factory-orchestrator/infra/access.tf`
+  - `apps/factory-orchestrator/infra/outputs.tf`
+  - `apps/factory-orchestrator/infra/variables.tf`
 
 ### Phase 6: verification
 
@@ -280,8 +298,7 @@ None. On 2026-12-18 no open `code-review` issue body named any planned file (the
 
 ### C4 views
 
-- Container view (`view containers of platform`): three existing relationship descriptions are corrected (`factoryOrchestrator -> factoryRunner`, `factoryRunner -> github`, `factoryRunner -> doppler`).
-- One PLANNED edge is added (`factoryRunner -> ghcr`), and the `factoryRunner` description is extended.
+- Container view (`view containers of platform`): two existing relationship descriptions are corrected (`factoryRunner -> github`, `factoryRunner -> doppler`), because D1 and D2 falsify them. The GHCR and purge edges are added by the build PR when those exist (plan-review simplicity cut).
 - No element is added and no view changes.
 - The enumeration is in Phase 4.
 
@@ -302,7 +319,7 @@ None in this PR. ADR-352 D14 records the build PR's IaC shape as PLANNED:
 - `cloudflare_zero_trust_tunnel_cloudflared` plus a config with per-ingress `origin_request.access`;
 - DNS, the Access app, policy and service token;
 - `random_password` for the HMAC secrets;
-- Doppler config `dev_factory_runner`.
+- Doppler: the root config of the runner's own Doppler project (provisionally `soleur-factory-runner`, environment `stg`), read through a config-scoped token. It must not be a branch of `soleur/dev`, which would inherit 62 web-platform secret names (see the D2 reconciliation row).
 
 ### Apply path
 
@@ -383,7 +400,44 @@ None for this PR. The build holds stay on #14326: the Hetzner project and token 
 - **Brand-survival threshold:** `single-user incident`.
 - **Threshold decision (challengeable):** carried forward from the brainstorm's framing. One user's surviving data after an Art. 17 request is a brand-ending trust breach, even though only synthetic tenants are admitted today.
 
-CPO sign-off: the CPO reviewed the brainstorm as part of the triad (Domain Assessments → Product, 2026-12-18) and recommended this exact sequencing. That carries forward. `soleur:engineering:review:user-impact-reviewer` runs at review.
+CPO sign-off: approved at plan time by the `soleur:product:cpo` plan-review seat on 2026-12-18. That review checked roadmap fit, found no scope creep, and found the User-Brand Impact section concrete. Its one defect, the stale `dev_factory_runner` line in Infrastructure, is fixed. The brief's send hold (#14053 L1a) does not wait on this PR. `soleur:engineering:review:user-impact-reviewer` runs at review.
+
+## Plan Review
+
+Panel on 2026-12-18 (`detect-stack.sh`: `source=plan`, docs-only):
+- engineering seats: `soleur:engineering:review:architecture-strategist`, `soleur:engineering:review:code-simplicity-reviewer`, and `soleur:product:spec-flow-analyzer` (added because of the single-user-incident threshold);
+- named seats: `soleur:engineering:cto` (developer-experience lens) and `soleur:product:cpo`.
+
+Every finding was classified Mechanical and applied. None cut operator-requested scope, added a vendor or cost, or touched data irreversibly, so no `decision-challenges.md` row was written.
+
+- **Cuts (simplicity seat, CTO seat agreeing on the mirror):**
+  - the ADR-344 mirror list of Worker rows, replaced by one pointer to the obligation matrix;
+  - the separate "Exists on main today" and "Real-engine requirements" sections, folded into Context and Consequences;
+  - the separate PLANNED checklist, now the matrix;
+  - the ADR-344 log-shipping note;
+  - the GHCR edge, purge edge and runner description in C4;
+  - the FR5/FR7 spec notes;
+  - AC12, which is covered by the ship ordinal gate.
+- **Contract fixes (architecture seat):**
+  - runner error bodies use the `code` key;
+  - the D6 Worker row asks for retry, not just a 503 mapping;
+  - new Worker rows for reply binding and reconcile 410;
+  - signing inputs;
+  - D11 sequencing;
+  - the callback rejection policy;
+  - an explicit ADR heading order;
+  - same-line ADR-344 pointers.
+- **Flow gaps (flow-analysis seat):**
+  - a fail-closed state store (`state_store_unavailable`);
+  - a restart-abort callback, plus completed-op re-dispatch;
+  - callback retry and `callback_state`;
+  - `ops` retention, and `ops` deletion on purge;
+  - purge idempotency and ordering;
+  - the full signed-response list;
+  - deadline kill;
+  - Worker mappings for 429, 400 and 409.
+- **CTO rulings:** D2's separate Doppler project and the volume lifecycle are confirmed. Additions: a shared `random_password`, the volume conditions (`delete_protection`, `isLuks` guard, fail closed on unlock failure), the expected 300 s `nonce_store_fresh` window, no Doppler tokens in Terraform state, a check of the Terraform Doppler token's scope, and the follow-up issue widened to three files.
+- **CPO:** sign-off approved. Its stale `dev_factory_runner` line is fixed.
 
 ## Domain Review
 
@@ -483,9 +537,9 @@ No `Critical` finding. No `compliance-posture.md` write.
 
 Set once for every check below: `F=knowledge-base/engineering/architecture/decisions/ADR-352-factory-runner-execution-engine-and-runner-contract.md`, `A=knowledge-base/engineering/architecture/decisions/ADR-344-factory-loop-orchestrator-and-internal-workflows.md`, `R=knowledge-base/engineering/operations/runbooks/adr-344-factory-runner-tunnel-cutover.md`. Every check starts with `test -f "$F" || echo MISSING-FILE`, so a missing file cannot pass as "prints nothing".
 
-- [ ] AC1. `$F` has frontmatter `status: proposed` and these exact headings. Check: `for h in 'Context' 'Decision' 'Alternatives Considered' 'Consequences' 'Exists on main today' 'Obligation matrix' 'PLANNED, not built' 'Real-engine requirements (non-normative)' 'Credential inventory and first-revoke order' 'Legal posture' 'References'; do grep -qxF "## $h" "$F" || echo "missing ## $h"; done` prints nothing. The Volume lifecycle text sits under `## Decision`.
-- [ ] AC2. Each of D1-D16 has its own `###` or `####` heading naming it. Check: `for i in $(seq 1 16); do grep -qE "^#{3,4} .*\bD$i\b" "$F" || echo "missing heading D$i"; done` prints nothing.
-- [ ] AC3. These tokens appear inside the `/v1/dispatch` outcome table (rows under the `/v1/dispatch` heading, extracted with `awk`, then `grep -cF` ≥ 1 each): `` `202` ``, `` `429` ``, `stale_execution_epoch`, `duplicate_in_flight`, `tenant_erased`, `nonce_store_fresh`, `stage_timeout_exceeds_runner_cap`. These appear anywhere in `$F` (`grep -cF` ≥ 1 each): `found_running`, `not_found`, `found_completed`, `/v1/tenants/<id>/purge`, `runner-to-worker-response`.
+- [ ] AC1. `$F` has frontmatter `status: proposed` and these exact headings. Check: `for h in 'Context' 'Decision' 'Obligation matrix' 'PLANNED, not built' 'Credential inventory and first-revoke order' 'Legal posture' 'Alternatives Considered' 'Consequences' 'References'; do grep -qxF "## $h" "$F" || echo "missing ## $h"; done` prints nothing, and `grep -qxF '### Volume lifecycle' "$F"` succeeds.
+- [ ] AC2. Each of D1-D16 has its own `###` or `####` heading naming it. Check: `for i in $(seq 1 16); do grep -qE "^### D$i( |$)" "$F" || echo "missing heading D$i"; done` prints nothing.
+- [ ] AC3. These tokens appear inside the `/v1/dispatch` outcome table (rows under the `/v1/dispatch` heading, extracted with `awk`, then `grep -cF` ≥ 1 each): `` `202` ``, `` `429` ``, `stale_execution_epoch`, `duplicate_in_flight`, `tenant_erased`, `nonce_store_fresh`, `stage_timeout_exceeds_runner_cap`, `state_store_unavailable`. These appear anywhere in `$F` (`grep -cF` ≥ 1 each): `found_running`, `not_found`, `found_completed`, `/v1/tenants/<id>/purge`, `runner-to-worker-response`, `runner_restart_aborted`, `{"code":`, `isTenantErased`.
 - [ ] AC4. `$F` names `origin_request.access` with `required`, `team_name` and `aud_tag`, cites `https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/configure-tunnels/origin-parameters/`, and lists the service-token JWT probe as a build-PR verification item.
 - [ ] AC5. Two checks.
   - Every backticked repository path in `$F` that starts `apps/`, `knowledge-base/`, `scripts/` or `plugins/` exists on `origin/main` (`git cat-file -e origin/main:<path>`), except the planned paths (`apps/factory-runner/`, `apps/factory-orchestrator/contract/canonical-hmac.ts`). Those appear only in sentences that contain "PLANNED".
@@ -494,14 +548,14 @@ Set once for every check below: `F=knowledge-base/engineering/architecture/decis
   - `grep -c 'Worker-side contract v0 (proposed)' "$A"` ≥ 1.
   - `related_adrs` contains `ADR-352-factory-runner-execution-engine-and-runner-contract`.
   - `grep -F 'runner ADR' "$A" | grep -vc 'ADR-352'` → 0, which also covers the §2.4 managed-provider row.
-  - `awk '/^#### 2\.3\.1 /{f=1;next} /^#### 2\.4 /{f=0} f' "$A" | grep -c 'ADR-352'` ≥ 9 (status line, 2 table rows, 3 open items, replay, tombstone, log shipping).
-  - Parity: every `Worker` row of ADR-352's obligation matrix has a matching `PLANNED:` line in §2.3.1. Check by a one-to-one read, recorded in the PR body as a table of matrix row vs §2.3.1 line; a count would not show which row is missing.
-- [ ] AC6b. Every anchor in ADR-352's "Exists on main today" section resolves with `git grep -n '<anchor>' origin/main -- <path>`, at least one hit each. At review, the architecture seat and `soleur:engineering:review:user-impact-reviewer` confirm that no sentence outside that section describes the runner in the present tense as existing.
+  - `awk '/^#### 2\.3\.1 /{f=1;next} /^#### 2\.4 /{f=0} f' "$A" | grep -c 'ADR-352'` ≥ 8 (status line, 2 table rows, 3 open items, replay, tombstone), and §2.3.1 contains `ADR-352 § Obligation matrix`.
+  - ADR-352's obligation matrix has a `Worker` row for each of D4, D5, D6, D7, D10, D11 (`grep -cE '^\| D(4|5|6|7|10|11) .*\| Worker \|' "$F"` ≥ 6).
+- [ ] AC6b. Every anchor in ADR-352's Context "On `main` today:" list resolves with `git grep -n '<anchor>' origin/main -- <path>`, at least one hit each. At review, the architecture seat and `soleur:engineering:review:user-impact-reviewer` confirm that no sentence outside that list describes the runner in the present tense as existing.
 - [ ] AC7. `grep -c 'ADR-352' "$R"` ≥ 1, and `grep -F 'runner ADR' "$R" | grep -vc 'ADR-352'` → 0. Precondition 1 still requires ADR-352 to be accepted.
 - [ ] AC8. In `model.c4`:
   - the `factoryRunner -> github` edge text contains "production-authorization gate" and no longer claims v1 clones tenant repositories;
   - the `factoryRunner -> doppler` edge names the runner's own Doppler project;
-  - a `factoryRunner -> ghcr` edge exists.
+  - no other line of `model.c4` changes (`git diff origin/main -- knowledge-base/engineering/architecture/diagrams/model.c4 | grep -c '^[-+][^-+]'` ≤ 4).
 
   These pass:
   - `bash plugins/soleur/test/c4-model-freshness.test.sh` (the committed `model.likec4.json` is byte-identical to a fresh render);
@@ -516,19 +570,18 @@ Set once for every check below: `F=knowledge-base/engineering/architecture/decis
   - `bash scripts/check-adr-ordinals.sh`
   - `python3 scripts/lint-infra-no-human-steps.py --changed --base origin/main` (the CI form)
   - `bash scripts/markdown-lint.sh` on the changed `.md` files
-- [ ] AC12. Immediately before merge: `git fetch origin && for r in $(git for-each-ref --format='%(refname)' refs/remotes/origin); do git ls-tree --name-only "$r" knowledge-base/engineering/architecture/decisions/; done | grep '/ADR-352-' | sort -u` prints only this branch's ADR-352 filename. Otherwise, renumber with the `### ADR` sweep.
 
 ## Test Scenarios
 
-- `bash scripts/check-adr-ordinals.sh` passes with ADR-352 present. It only detects a same-ordinal duplicate in the working tree. Claims by other branches are AC12's job, and headings are AC1's.
+- `bash scripts/check-adr-ordinals.sh` passes with ADR-352 present. It only detects a same-ordinal duplicate in the working tree. A collision on `main` is caught by the `soleur:ship` ADR-Ordinal Collision Gate and the required `guards-ruleset` `adr-ordinals` member. Headings are AC1's job.
 - `bash plugins/soleur/test/c4-model-freshness.test.sh` passes after `scripts/regenerate-c4-model.sh`, and the regenerated JSON is committed.
-- The C4 canonical suites accept the edited relationships. The `ghcr` endpoint already exists, so the new edge resolves.
+- The C4 canonical suites accept the two edited relationship descriptions.
 - `lint-infra-no-human-steps.py --changed --base origin/main` finds no human-actor-plus-infrastructure-imperative pair.
-- A manual read of ADR-352 finds no present-tense claim about the runner outside "Exists on main today" and the Context statement that it is not built.
+- A manual read of ADR-352 finds no present-tense claim about the runner outside the Context "On `main` today:" list.
 
 ## Dependencies & Risks
 
-- **Ordinal collision:** a sibling PR could claim ADR-352 first. Mitigation: AC12 (all `origin/*` refs) and `soleur:ship`'s ordinal gate.
+- **Ordinal collision:** a sibling PR could claim ADR-352 first. Mitigation: the `soleur:ship` ADR-Ordinal Collision Gate plus the required `guards-ruleset` `adr-ordinals` member. On 2026-12-18 none of the 178 `origin/*` refs carries an ADR-352 file.
 - **Service-token JWT unknown (TR1 caveat a):** if Access service-token calls carry no `Cf-Access-Jwt-Assertion`, origin `required: true` would block the Worker. The ADR makes this a build-PR probe and names app-level validation as the fallback, so the design does not depend on the unknown.
 - **Present-tense drift:** the main review risk. `soleur:engineering:review:user-impact-reviewer` and the architecture seat check it.
 - **Out of scope, acknowledged:** `plugins/soleur/skills/architecture/references/adr-template.md` lists stale status values (`active | superseded`) and the "Considered Options" heading, while the corpus uses `proposed`/`adopting` and "Alternatives Considered". This is a different subsystem and a one-off documentation drift. It is noted here and not fixed in this PR.
