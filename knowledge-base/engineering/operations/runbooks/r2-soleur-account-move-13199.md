@@ -1374,6 +1374,28 @@ passes on that same head) and this check, then continue. No output (a diff under
 
 ### P6 steps
 
+**P6 progress comments and resume.** Each P6 progress comment on `#13199` starts with a `p6_step=<n>` line
+(`<n>` is the step number, or `RB` for a rollback comment), then one `name=value` line per field, using only the
+**P6 receipt allowlist** fields, each copied from the wrapper line that printed it. Values one step produces and a
+later step consumes live only in those comments: Step 4's comment carries `<ledger_pin>` and `<exclusion_manifest>`,
+Step 6's carries `<ledger_pin_t0>`, `<exclusion_manifest_t0>` and `<receipt_manifest_sha256>`. A new session (an
+owner hold such as H5 or H6 can end one) reads them back from the latest comment by its own login for that step,
+never from a re-run:
+
+```bash
+gh issue view 13199 --json comments | jq -r --arg me "$(gh api user --jq .login)" --arg s 'p6_step=4' '[.comments[] | select(.author.login == $me and ((.body | split("\n") | index($s)) != null))] | last // error("no comment by this login for \($s)") | .body'
+```
+
+Use `p6_step=6` for the T0 values. An error (no such comment) means stop: the value cannot be rebuilt.
+
+**Unlisted wrapper errors (P6-wide default).** Any `error reason=<r>` (exit 1 or 2) that the step's own routing
+does not list: stop before the next command, post `p6_step=`, `reason=<r>` and any `index=` in the progress
+comment, and get a CTO ruling. An exit-2 transport error (`reason=list-failed`, `get-legacy-failed`,
+`get-soleur-failed`, `soleur-get-failed`, `put-soleur-failed`, `ledger-fetch-failed`, `probe-failed`,
+`worm-probe-failed` or `freetsa-post-failed`) may first be re-run once, the same line unchanged. Between the H6
+revoke and Step 7's `overwritten config=prd_cla` line (Window W3), "stop" means halt with W3 open (Branch C rules:
+never repoint back) and the CTO rules how it closes. A step's own routing always wins over this default.
+
 #### Step 0: draft the PR, legal-only exception gate (H0), merge `main`, pre-flight checks and the T+30 deletion issue
 
 Step 0 is not read-only: it converts PR `#14284` to draft, may merge the legal-only PR under hold `H0`, and
@@ -1470,11 +1492,32 @@ Expected: `0`; the `prd_cla` name list (record every `R2_CLA_EVIDENCE_ADMIN_*` n
 `R2_CLA_EVIDENCE_ENDPOINT` and `R2_CLA_EVIDENCE_BUCKET`; exactly three callers (`soleur-ai/.github README.md`,
 `soleur-ai/.github templates/cla-evidence.yml`, `soleur-ai/soleur-benchmark .github/workflows/cla-evidence.yml`,
 measured 2026-12-18); and `locked=true`. A Doppler config lock blocks only rename and delete, not secret writes,
-so `locked=true` does not stop the Step 7 write. Any other caller list: stop, and add that repository to the Step 7
-item 3 sweep before H4. This item is the dry run for the second writer: the agent's Doppler identity reads the
-config metadata here, and `overwrite-doppler` writes `soleur-cla-evidence/prd` FIRST, so a missing write right
-fails there before `soleur/prd_cla` is touched (`error reason=write-secret-failed config=soleur-cla-evidence-prd`,
-no `live_config=`).
+so `locked=true` does not stop the Step 7 write. Any other caller list: stop for a CTO ruling before H4 (a new
+caller may read the pair from a config `overwrite-doppler` does not write); once ruled, add that repository to the
+Step 7 item 3 sweep and continue. The reads above prove READ access only, not the write right Step 7 needs.
+
+**Second-writer write right (read-only, before H4).** Read the agent's Doppler identity and the project roles on
+`soleur-cla-evidence` (project member list, `GET /v3/projects/project/members`; members carry a `roles` array,
+each with `access_all_environments`, `environments` and `configs`: docs.doppler.com "Project permissions"). The
+token goes to `curl` on stdin, never on the command line or in output:
+
+```bash
+doppler me --json | jq -r '"type=\(.type)"'
+printf 'authorization: Bearer %s\n' "$(doppler configure get token --plain)" | curl -sS --fail -H @- 'https://api.doppler.com/v3/projects/project/members?project=soleur-cla-evidence' | jq -c '.members[] | {type, slug, roles}'
+```
+
+Expected: a `type=` that is not a service token (a service token reaches only its own config), and a member entry
+for this identity, or for a group it belongs to, holding a role that covers `prd` (`access_all_environments: true`,
+or `prd` in `environments` or `configs`) and carries the **Manage Secrets** permission
+(`enclave_project_config_secrets_write`, docs.doppler.com "Custom roles"). A role that is only View Secrets, no
+entry, or an HTTP error (the identity cannot list the members): stop before H4; the owner grants the role
+(`Operator-reserved:`, Doppler dashboard), then re-run both lines.
+
+This read is evidence, not proof. A workplace Owner or Admin reaches every project without a member entry, and a
+change-request policy on `prd` can still refuse a direct write; only a write proves the right, and a no-op write
+as a probe is a production write that ruling R12 rejected. The residual case is routed at Step 7:
+`overwrite-doppler` writes `soleur-cla-evidence/prd` FIRST, so a missing right fails there before
+`soleur/prd_cla` is touched (`error reason=write-secret-failed config=soleur-cla-evidence-prd`, no `live_config=`).
 
 The wrapper fetches both CLA ledgers itself (`jikig-ai/soleur` and `soleur-ai/.github`, branch `cla-signatures`,
 fixed `https` URLs) into this checkout's `refs/worktree/soleur-ledger/<owner>`, so no `git fetch` is needed for
@@ -1721,7 +1764,11 @@ Expected: `copied mode=initial count=<n> excluded_count=<x> copied_count=<n> ...
 `verified mode=strict-equal count=<n> excluded_count=<x> extra_count=0 probe_count=<n> manifest=<manifest_sha256> exclusion_manifest=<exclusion_manifest> signer_check=on`,
 `scope-ok key_prefix=<soleur_prefix>` (HTTP `200` own Soleur bucket; `401`/`403` on all 5 negative targets).
 `verify` re-classifies at the pin and checks Soleur against the legacy inventory minus the exclusion set; an
-excluded key found on Soleur is refused (`reason=excluded-key-present`). Post a redacted progress comment on `#13199`.
+excluded key found on Soleur is refused (`reason=excluded-key-present`). Post a redacted progress comment on `#13199`
+with `p6_step=4` and these lines, copied from the wrapper output: `ledger_pin=`, `exclusion_manifest=`,
+`excluded_count=` and `hard_abort_count=` from the `classified` line, and `manifest=` from the `copied` line. Step 6
+reads `<ledger_pin>` back from this comment (see **P6 progress comments and resume**), never from a fresh
+`classify-signers`: a newer tip passes the ancestry check and would silently move the `exclusion-flipped` baseline.
 
 #### Step 5: forget dead legacy tokens, activate 10-year Lock Rule and live-verify WORM (`Operator-authorizes:` H5)
 
@@ -1824,14 +1871,17 @@ pause. Each failed run, including CLA signing comments, is rerun by the Step 7 i
 pair (`<old_cla_prefix>`), so `soleur-ai/soleur-benchmark`'s `cla-evidence.yml` also fails until Step 7 rewrites
 that config; the Step 7 item 3 sweep reruns those runs too.
 
-1. Confirm zero in-flight `cla-evidence.yml` runs, then record `T0_UTC`:
+1. Confirm zero in-flight `cla-evidence.yml` runs in both writers' repositories (the revoke cuts off both),
+   then record `T0_UTC`:
 
 ```bash
 gh run list --workflow cla-evidence.yml --limit 10 --json databaseId,status --jq '[.[] | select(.status != "completed")] | length'
+gh run list -R soleur-ai/soleur-benchmark --workflow cla-evidence.yml --limit 10 --json databaseId,status --jq '[.[] | select(.status != "completed")] | length'
 date -u +%Y-%m-%dT%H:%M:%SZ
 ```
 
-Expected: `0`, then the UTC time to record as `<T0_UTC>`.
+Expected: `0`, `0`, then the UTC time to record as `<T0_UTC>`. Any other count: wait 30 s and re-run the two
+count lines; the owner does not revoke until both print `0`.
 
 2. **`Operator-reserved:` H6, owner.** Revoke on the legacy Cloudflare dashboard ONLY: (a) the legacy
    `soleur-cla-evidence` S3 token matching `<old_cla_prefix>`, (b) both dead legacy `iam.tf` tokens
@@ -1860,7 +1910,36 @@ Expected: `refused key_prefix=<old_cla_prefix> code=<401|403>`, the `inventory s
 `copied mode=delta … manifest=<receipt_manifest_sha256> …`, and
 `verified mode=strict-equal count=<n> excluded_count=<x> extra_count=0 probe_count=<n> manifest=<receipt_manifest_sha256> exclusion_manifest=<exclusion_manifest_t0> signer_check=on`.
 Record `<receipt_manifest_sha256>` and `frozen_3prefix_count` = `signature_count + allowlist_count + tombstone_count`
-from the `inventory side=legacy` summary line (the three prefixes the monthly manifest lists).
+from the `inventory side=legacy` summary line (the three prefixes the monthly manifest lists). Post the progress
+comment with `p6_step=6` and these lines, copied from the wrapper output: `ledger_pin=` (this is
+`<ledger_pin_t0>`), `exclusion_manifest=` (`<exclusion_manifest_t0>`), `excluded_count=` and `hard_abort_count=`
+from the `classified` line, and `manifest=` (`<receipt_manifest_sha256>`) from the `copied mode=delta` line.
+Step 7, Step 8 and the rollback read these three values back from this comment.
+
+Routing for item 3 (Window W3 is open: both writers' `cla-evidence.yml` fail until Step 7). Step 7 needs
+`<receipt_manifest_sha256>` from a passing `copy --delta` and `verify`, so no route below goes on to H7 before
+both lines pass. Never re-run with a different pin or exclusion manifest to make a refusal pass. Post `reason=` and
+any `index=` in the progress comment on every route:
+
+- `STILL-OPEN code=200` (exit 1, after `--poll 300`): the legacy pair still works, so the revoke has not taken.
+  The owner re-checks H6 (a) on the legacy dashboard, then the agent re-runs the `probe-legacy` line. Nothing
+  else in item 3 runs until it prints `refused`.
+- Exit 2 transport errors (`reason=ledger-fetch-failed`, `list-failed`, `get-legacy-failed`, `get-soleur-failed`,
+  `put-soleur-failed`, `probe-failed`): re-run from the failing line once (`copy --delta` skips keys already
+  byte-equal on Soleur). On a repeat: halt with W3 open and escalate to the CTO, who rules retry or Branch B.
+- Ledger and classification refusals (exit 1): `reason=ledger-pin-not-on-branch` (the `cla-signatures` ledger was
+  rewritten), `ledger-pin-regressed`, `cla-ledger-invalid`, `classifier-error`, a `classified ... hard_abort_count=`
+  greater than `0` (with its `hard-abort reason=<class> index=<i>` lines), `classification-regressed`,
+  `exclusion-flipped` or `exclusion-manifest-differ`: halt with W3 open (`copy --delta` checks all of these before its first PUT).
+  Escalate to the CLO for `hard-abort`, `classification-regressed` and `exclusion-flipped` (decision-challenges R2)
+  and to the CTO for the rest, and to the CTO in every case for how W3 closes. Branch B is not entered on the
+  agent's own call here: its legacy check takes `<receipt_manifest_sha256>`, which this step did not produce, so
+  the CTO names the manifest it uses (or rules a fix forward). A retry after the ruling re-enters at Step 2.
+- Integrity refusals (exit 1): `copy --delta`'s `reason=delta-existing-differ` (an object already on Soleur
+  differs from the frozen legacy one), and `verify`'s `key-set-differ`, `differ`, `manifest-differ`,
+  `excluded-key-present`, `empty-object`, `content-sha-mismatch` or any other integrity reason: Soleur's
+  content is in doubt. Halt with W3 open and escalate to the CTO, who rules Branch B or a fix forward. Never re-run `copy --delta` to repair it.
+- Any other `error reason=`: the P6-wide default (top of **P6 steps**), halting with W3 open.
 
 #### Step 7: close Window W3 — flip live Doppler `soleur-cla-evidence/prd` and `soleur/prd_cla`, live-verify and sweep runs (`Operator-authorizes:` H7)
 
@@ -1895,16 +1974,27 @@ Expected, in order:
 Routing for the `overwrite-doppler` line (exit 2, on stderr). `config=` names the config the error is about;
 `live_config=` lists the configs already written AND read back on Soleur by this run (absent: none is):
 
-- `error reason=activity-lookup-failed config=<cfg>` with no `live_config=`: no key was written by this run.
-  Either a Doppler activity read failed before any write, or all three keys already held the staged values (a
-  re-run) and the read after the readback failed. Re-run the `overwrite-doppler` line and the `date` line.
+- `error reason=activity-lookup-failed config=<cfg>` (not `-after-write`), with or without `live_config=`: this
+  run wrote no key to `<cfg>`. Either a Doppler activity read failed before any write, or all three keys of `<cfg>`
+  already held the staged values (a re-run) and the read after the readback failed; on `config=prd_cla` with
+  `live_config=soleur-cla-evidence-prd` the second case means `prd_cla` is in fact live too. Either way a re-run is
+  harmless: re-run the `overwrite-doppler` line and the `date` line.
 - Any `error reason=write-*-failed ...` or `readback-mismatch ...` with `live_config=soleur-cla-evidence-prd`: the
   second writer is live on Soleur and `prd_cla` is not (`written=` names its keys already written). Re-run the
   `overwrite-doppler` line (idempotent: it skips keys already holding the staged value); if it repeats, stop and
   escalate (Branch C rules: never repoint back).
-- `error reason=write-secret-failed config=soleur-cla-evidence-prd` with no `live_config=` (the Step 0 item 1
-  dry run case): nothing was written to either config. Stop and escalate; the agent's Doppler identity cannot
-  write the second writer's config.
+- `error reason=write-key-id-failed config=soleur-cla-evidence-prd ...` or
+  `error reason=write-endpoint-failed config=soleur-cla-evidence-prd ...` with no `live_config=` (`written=` names
+  the keys already written): the first config is half-written and `prd_cla` is untouched, so neither writer has a
+  working pair. Re-run the `overwrite-doppler` line once: it skips each key that already holds the staged value
+  and writes only the rest. If it repeats, stop and escalate (Branch C rules: never repoint back).
+- `error reason=write-secret-failed config=soleur-cla-evidence-prd` with no `live_config=`: nothing was written
+  to either config; the agent's Doppler identity most likely lacks the write right that the Step 0 item 1 role
+  read could not prove. Fallback: the owner grants a Manage Secrets role on `soleur-cla-evidence` `prd`
+  (`Operator-reserved:`, Doppler dashboard); the agent re-runs the Step 0 item 1 role read, then the unchanged
+  `overwrite-doppler` line under the same H7 go. Writing `soleur/prd_cla` alone is not a fallback: the
+  wrapper has no single-config mode and ruling R4 fixes the order. A Branch B flip back fails on the same first
+  config, so if the grant cannot be made, halt with W3 open and escalate to the CTO.
 - `error reason=activity-lookup-failed-after-write config=<cfg> keys_written=<1-3> readback=ok live_config=<cfgs>`
   (normally `keys_written=3`): the configs in `live_config=` ARE written and read back. If `prd_cla` is not in
   `live_config=`, re-run the `overwrite-doppler` line once to finish it (the first config reports
@@ -2013,7 +2103,7 @@ cp <out_dir>/provenance.jsonl <out_dir>/provenance.tsr <out_dir>/cla-sig-wt/time
 git -C <out_dir>/cla-sig-wt add timestamps/migration-13199-p6/provenance.jsonl timestamps/migration-13199-p6/provenance.tsr
 git -C <out_dir>/cla-sig-wt commit -m "chore(cla-evidence): P6 migration provenance seal (#13199)"
 git -C <out_dir>/cla-sig-wt push -u origin p6-provenance-13199
-gh pr create --base cla-signatures --head p6-provenance-13199 --title "chore(cla-evidence): P6 migration provenance seal" --body "Adds timestamps/migration-13199-p6/provenance.{jsonl,tsr} (RFC 3161 provenance bridge, L6-2 Step 3). pre_migration_git_sha=<step1_git_sha>. Ref #13199."
+gh pr create --base cla-signatures --head p6-provenance-13199 --title "chore(cla-evidence): P6 migration provenance seal" --body "Adds timestamps/migration-13199-p6/provenance.{jsonl,tsr} (RFC 3161 provenance bridge, L6-2 Step 3). pre_migration_git_sha=<step1_git_sha>. ledger_pin=<ledger_pin_t0> exclusion_manifest=<exclusion_manifest_t0>. Ref #13199."
 git worktree remove <out_dir>/cla-sig-wt
 gh pr merge <prov_pr> --squash
 if [ "$(gh pr view <prov_pr> --json state --jq .state)" = MERGED ]; then
@@ -2026,8 +2116,10 @@ git show origin/cla-signatures:timestamps/migration-13199-p6/provenance.jsonl | 
 git show origin/cla-signatures:timestamps/migration-13199-p6/provenance.tsr | sha256sum
 ```
 
-`<prov_pr>` is the number in the URL `gh pr create` prints. The worktree is removed before the merge and the
-merge runs without `--delete-branch`, so gh never tries to delete a branch that is checked out in a worktree;
+`<prov_pr>` is the number in the URL `gh pr create` prints. Its body carries `ledger_pin=` and
+`exclusion_manifest=` (the `p6_step=6` comment's values): until the CLO rules decision-challenges R8, this PR body
+and the receipt are the pin's only durable home next to the sealed provenance. The worktree is removed before
+the merge and the merge runs without `--delete-branch`, so gh never tries to delete a branch that is checked out in a worktree;
 the two branch deletes run after the state check. Expected: `MERGED`, then the two hashes equal
 `provenance_sha256` and `tsr_sha256` from item 1. A mismatch, or a state other than `MERGED`: stop, and
 never re-upload to R2 (the R2 copies are WORM-locked).
@@ -2141,6 +2233,8 @@ bounded fields may appear in `#13199` comments:
 | `mode` | `strict-equal` or `frozen-subset` |
 | `signer_check` | `on` (`verify` always classifies since `#14361`) |
 | `activity_source` | `write-time-bound` (Step 7 `activity-lookup-failed-after-write` route only) |
+| `p6_step` | `0` to `11`, or `RB` (first line of every P6 progress comment) |
+| `reason` | a wrapper `reason=` token, `[a-z0-9-]+` (a fixed name from `scripts/r2-cla-evidence-move.sh`, never free text) |
 | `step1_sha256` / `provenance_sha256` / `step4_sha256` | 64 lowercase hex chars |
 | `boundary` / `worm` / `scope` | `before-boundary\|after-boundary\|unknown` / `ok` / `scope-ok` |
 
@@ -2288,10 +2382,20 @@ doppler run --no-fallback -p soleur-infra-privileged -c prd_r2_move_13199 --only
 abort the rollback cleanly without split-brain loss: immediately re-flip both configs to Soleur with the
 Step 7 `overwrite-doppler` line -> the owner revokes the `P6_CLA_LEGACY_RESTORE_*` token on legacy
 (`Operator-reserved:`) -> wait `<activity_at + 60s>` for in-flight runs to drain -> run the legacy staged
-check above -> if legacy prints `after-boundary`, run the Step 6 `classify-signers` line, then the Step 6
-`copy --delta` line (with that run's pin and exclusion manifest, and `--prior-ledger-pin <ledger_pin_t0>`) and the
-Step 7 `verify --frozen-subset` line to reconcile any split-brain write onto
-Soleur -> enter Branch C.
+check above -> if legacy prints `after-boundary`, reconcile any split-brain write onto Soleur with three lines,
+none of which reuses a T0 value except `--prior-ledger-pin`: run the Step 6 `classify-signers` line and record its
+`ledger_pin=` and `exclusion_manifest=` as `<ledger_pin_rb>` and `<exclusion_manifest_rb>`; run the Step 6
+`copy --delta` line with
+`--ledger-pin <ledger_pin_rb> --prior-ledger-pin <ledger_pin_t0> --exclusion-manifest <exclusion_manifest_rb>`
+and record its final `copied mode=delta ... manifest=<hex>` as `<rb_manifest>`; then run the Step 7
+`verify --frozen-subset` line with
+`--receipt-manifest <rb_manifest> --ledger-pin <ledger_pin_rb> --exclusion-manifest <exclusion_manifest_rb>`
+(the T0 values no longer describe legacy, which gained records during the rollback, so they would die
+`exclusion-manifest-differ` or `manifest-differ`). Expected:
+`verified mode=frozen-subset count=<n> excluded_count=<x> extra_count=<n> probe_count=<n> manifest=<rb_manifest> exclusion_manifest=<exclusion_manifest_rb> signer_check=on`.
+`<ledger_pin_t0>` comes from the `p6_step=6` comment. Post the three values in a `p6_step=RB` comment, route a
+refusal as in the Step 6 item 3 routing (W3 is not open here; "halt" means halt in Branch C), then -> enter
+Branch C.
 
 **Branch B finish.** ONLY if Soleur is still `before-boundary`: Lock Rule toggle disable -> run the Branch A
 `delete-destination` command (it needs the READ pair, see the precondition) -> Lock Rule toggle restore and
