@@ -21,7 +21,7 @@
 # construction is asserted, not assumed. No network, no creds.
 #
 # Values are synthesized (cq-test-fixtures-synthesized-only): every timestamp,
-# title and measurement is fabricated in this file.
+# transaction name and measurement is fabricated in this file.
 
 set -uo pipefail
 
@@ -31,8 +31,21 @@ SUT="$HERE/cwv-field-rum-9178.sh"
 [[ -x "$SUT" ]] || { echo "FATAL: SUT not executable at $SUT" >&2; exit 1; }
 
 fails=0
-pass() { printf '  PASS: %s\n' "$1"; }
-fail() { printf '  FAIL: %s\n' "$1" >&2; fails=$((fails + 1)); }
+passes=0
+cases=0
+pass() { printf '  PASS: %s\n' "$1"; passes=$((passes + 1)); cases=$((cases + 1)); }
+fail() { printf '  FAIL: %s\n' "$1" >&2; fails=$((fails + 1)); cases=$((cases + 1)); }
+
+# Instrument self-test (ADR-193): drive both verdict helpers once and refuse to continue unless
+# both counters moved. The two calls are undone so they do not count as cases.
+p0=$passes; f0=$fails; c0=$cases
+pass "instrument self-test (pass)" >/dev/null
+fail "instrument self-test (fail, expected)" 2>/dev/null
+if (( passes != p0 + 1 || fails != f0 + 1 || cases != c0 + 2 )); then
+  printf 'FATAL: verdict helpers did not move their counters (passes %d->%d, fails %d->%d, cases %d->%d)\n' "$p0" "$passes" "$f0" "$fails" "$c0" "$cases" >&2
+  exit 1
+fi
+passes=$p0; fails=$f0; cases=$c0
 
 # Byte-for-byte copy of the canonical assertion in plugins/soleur/test/test-helpers.sh
 # (fixture-dir-operand-assert.test.sh drift-checks every copy). Guards the scratch root
@@ -59,7 +72,11 @@ EARLIEST="2026-09-27T18:00:00Z"   # fabricated post-deploy pin (deploy+1d shape)
 # probe requests; absent measurements serialize as missing keys -> jq reads null.
 row() { # <op> <measurements-json-fragment-or-empty>
   local m=""; [[ -n "${2:-}" ]] && m=", $2"
-  printf '{"title":"/dashboard","timestamp":"2026-09-30T09:00:00+00:00","transaction.op":"%s"%s}\n' "$1" "$m"
+  printf '{"transaction":"/dashboard","timestamp":"2026-09-30T09:00:00+00:00","transaction.op":"%s"%s}\n' "$1" "$m"
+}
+legacy_title_row() { # <op> <measurements-json-fragment-or-empty>
+  local m=""; [[ -n "${2:-}" ]] && m=", $2"
+  printf '{"transaction":"/dashboard","title":"LEGACY-TITLE","timestamp":"2026-09-30T09:00:00+00:00","transaction.op":"%s"%s}\n' "$1" "$m"
 }
 rows_doc() { # rows on stdin -> {"data":[...]}
   printf '{"data":['; paste -sd, -; printf ']}\n'
@@ -116,6 +133,11 @@ expect "vital-bearing pageload -> PASS" 0 "PASS: 1 vital-bearing"
 { row pageload; row pageload; } | rows_doc > "$WORK/f2"
 run_probe "$WORK/f2" > "$WORK/rc"
 expect "pageloads without any vital -> FAIL" 1 "FAIL: 2 /dashboard pageload"
+if grep -qF '  - pageload /dashboard @ 2026-09-30T09:00:00+00:00' "$WORK/out"; then
+  pass "FAIL detail renders the migrated transaction field beside the op"
+else
+  fail "FAIL detail renders the migrated transaction field beside the op :: $(cat "$WORK/out")"
+fi
 
 # 3 — NOT YET: zero rows at all. Absence of a sampled pageload is not evidence
 #    of a broken pipeline (0.1 sampling + a quiet day) — must never read as FAIL
@@ -149,6 +171,26 @@ expect "dark pageload + vital nav -> FAIL" 1 "FAIL: 1 /dashboard pageload"
 printf '{"data":[%s,%s]}\n' "$(row pageload)" "$(row pageload '"measurements.fcp":540')" > "$WORK/f6"
 run_probe "$WORK/f6" > "$WORK/rc"
 expect "one vital-bearing among vital-less -> PASS" 0 "PASS: 1 vital-bearing"
+
+# 6c — a retired title key beside the migrated transaction key must not win PASS rendering.
+printf '{"data":[%s]}\n' "$(legacy_title_row pageload '"measurements.fcp":540')" > "$WORK/f6c-pass"
+run_probe "$WORK/f6c-pass" > "$WORK/rc"
+expect "legacy-title vital pageload -> PASS" 0 "PASS: 1 vital-bearing"
+if grep -qF '  - pageload /dashboard @ 2026-09-30T09:00:00+00:00' "$WORK/out" && ! grep -qF 'LEGACY-TITLE' "$WORK/out"; then
+  pass "PASS detail prefers the migrated transaction over a legacy title sibling"
+else
+  fail "PASS detail prefers the migrated transaction over a legacy title sibling :: $(cat "$WORK/out")"
+fi
+
+# 6d — the same sibling key must not win FAIL rendering.
+printf '{"data":[%s]}\n' "$(legacy_title_row pageload)" > "$WORK/f6d-fail"
+run_probe "$WORK/f6d-fail" > "$WORK/rc"
+expect "legacy-title dark pageload -> FAIL" 1 "FAIL: 1 /dashboard pageload"
+if grep -qF '  - pageload /dashboard @ 2026-09-30T09:00:00+00:00' "$WORK/out" && ! grep -qF 'LEGACY-TITLE' "$WORK/out"; then
+  pass "FAIL detail prefers the migrated transaction over a legacy title sibling"
+else
+  fail "FAIL detail prefers the migrated transaction over a legacy title sibling :: $(cat "$WORK/out")"
+fi
 
 # 7 — TRANSIENT: Sentry auth failure (401) is never a verdict.
 run_probe "$WORK/f1" CURL_STUB_MODE=401 > "$WORK/rc"
@@ -205,17 +247,43 @@ fi
 #     the op scoping + measurement fields the grading depends on.
 run_probe "$WORK/f1" > "$WORK/rc"
 expect "earliest-pin window -> PASS" 0 "PASS: 1 vital-bearing"
+if grep -qF '  - pageload /dashboard @ 2026-09-30T09:00:00+00:00' "$WORK/out"; then
+  pass "PASS detail renders the migrated transaction field beside the op"
+else
+  fail "PASS detail renders the migrated transaction field beside the op :: $(cat "$WORK/out")"
+fi
 if grep -qF 'start=2026-09-27T18:00:00' "$WORK/last-argv"; then
   pass "SOLEUR_FT_EARLIEST reached the URL as start=2026-09-27T18:00:00 (post-deploy pin)"
 else
   fail "earliest pin missing from URL :: $(cat "$WORK/last-argv")"
 fi
-if grep -qF 'pageload' "$WORK/last-argv" && grep -qF 'navigation' "$WORK/last-argv" \
-   && grep -qF 'field=measurements.lcp' "$WORK/last-argv" \
-   && grep -qF 'end=' "$WORK/last-argv"; then
-  pass "query carries op scoping, vital fields and end="
+if grep -qF '/events/?dataset=spans&query=' "$WORK/last-argv"; then
+  pass "dataset=spans is the first query parameter after /events/?"
 else
-  fail "query construction drifted :: $(cat "$WORK/last-argv")"
+  fail "dataset=spans missing or not first :: $(cat "$WORK/last-argv")"
+fi
+if grep -qF 'is_transaction%3Atrue' "$WORK/last-argv" \
+   && grep -qF 'transaction%3A%2Fdashboard' "$WORK/last-argv" \
+   && grep -qF 'pageload' "$WORK/last-argv" && grep -qF 'navigation' "$WORK/last-argv"; then
+  pass "query carries transaction scope, is_transaction:true, and op scoping"
+else
+  fail "spans query construction drifted :: $(cat "$WORK/last-argv")"
+fi
+if grep -qF 'field=transaction&field=timestamp&field=transaction.op' "$WORK/last-argv" \
+   && ! grep -qF 'field=title' "$WORK/last-argv"; then
+  pass "request selects transaction rather than retired field=title"
+else
+  fail "transaction/title field migration drifted :: $(cat "$WORK/last-argv")"
+fi
+if grep -qF 'field=measurements.lcp' "$WORK/last-argv" \
+   && grep -qF 'field=measurements.fcp' "$WORK/last-argv" \
+   && grep -qF 'field=measurements.cls' "$WORK/last-argv" \
+   && grep -qF 'field=measurements.inp' "$WORK/last-argv" \
+   && grep -qF 'field=measurements.ttfb' "$WORK/last-argv" \
+   && grep -qF 'end=' "$WORK/last-argv"; then
+  pass "query carries all five vital measurement fields and end="
+else
+  fail "measurement field construction drifted :: $(cat "$WORK/last-argv")"
 fi
 
 # 14b — the bearer reaches curl on STDIN (--config -), never on argv (#7797: argv is world-readable
@@ -250,8 +318,16 @@ else
   sed 's/^/        | /' "$WORK/out" >&2
 fi
 
-if [[ "$fails" -gt 0 ]]; then
-  echo "FAILED: $fails case(s)" >&2
+# FLOORS AND CONSERVATION (ADR-193): reported with printf + exit, never through the helpers they
+# back-stop. MIN_CASES is a literal; raise it in the SAME edit that adds a row.
+MIN_CASES=34
+if (( cases < MIN_CASES )); then
+  printf 'FATAL: only %d cases ran, floor is %d (a gutted harness reports green)\n' "$cases" "$MIN_CASES" >&2
   exit 1
 fi
-echo "OK: all cwv-field-rum-9178 arms passed"
+if (( passes + fails != cases )); then
+  printf 'FATAL: conservation broken: passes=%d fails=%d cases=%d (a verdict helper was neutered)\n' "$passes" "$fails" "$cases" >&2
+  exit 1
+fi
+printf '\ncwv-field-rum-9178: %d passed, %d failed, cases=%d (floor %d)\n' "$passes" "$fails" "$cases" "$MIN_CASES"
+(( fails == 0 ))

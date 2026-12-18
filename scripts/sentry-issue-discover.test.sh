@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 #
-# Tests for scripts/sentry-issue.sh's DISCOVER modes (--host-events / --liveness), added by
-# #7481 and reviewed into existence: those ~200 lines shipped with zero behavioural coverage,
+# Tests for scripts/sentry-issue.sh's organization-events modes (--host-events / --liveness),
+# added by #7481 and reviewed into existence: those ~200 lines shipped with zero behavioural coverage,
 # and eight independent mutations of them left every other suite in the PR fully green —
 # including dropping `level:fatal` (which reopens #7481 defect 1, false-FAILing every
 # rehearsal), dropping `field=detail` (the verdict-without-a-cause incident this route exists
@@ -31,14 +31,15 @@ fail() {
   return 0
 }
 
-printf '\n=== sentry-issue discover modes ===\n\n'
+printf '\n=== sentry-issue organization-events modes ===\n\n'
 [[ -r "$SUT" ]] || { echo "SUT not readable at $SUT" >&2; exit 2; }
 
-# A curl spy: records the full argv, returns a canned discover body, exits with $SPY_HTTP.
+# A curl spy: records the full argv, returns a canned organization-events body, exits with $SPY_HTTP.
 mkdir -p "$TMP/bin"
 cat > "$TMP/bin/curl" <<'SPY'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >> "$SPY_ARGV"
+printf '%s\n' "$@" >> "${SPY_ARGV}.lines"
 # stdin carries the curl config (the bearer header); record it beside argv.
 [ -t 0 ] || cat >> "${SPY_ARGV}.stdin"
 _out=""; _prev=""
@@ -53,12 +54,18 @@ ARGV="$TMP/argv.txt"
 run() {  # $1 = SPY_HTTP, rest = SUT args
   local http="$1"; shift
   : > "$ARGV"
+  : > "${ARGV}.lines"
   PATH="$TMP/bin:$PATH" SPY_ARGV="$ARGV" SPY_HTTP="$http" \
     SENTRY_ISSUE_RO_TOKEN='ro-fake-not-a-credential' \
     bash "$SUT" "$@" 2>"$TMP/err" ; echo $? > "$TMP/rc"
 }
 rc() { cat "$TMP/rc"; }
 argv() { cat "$ARGV" 2>/dev/null; }
+argv_contract_ok() {
+  [[ -f "${ARGV}.lines" ]] || return 1
+  python3 "$ROOT/scripts/lib/sentry-curl-argv-contract.py" "${ARGV}.lines" >/dev/null 2>&1
+}
+
 
 H=soleur-git-data-rehearsal-30649892865
 
@@ -82,6 +89,155 @@ else
 
 # ── the query composition — the half no stubbed-reader test can see ────────────────
 run 200 --host-events "$H" --stats-period 30d >/dev/null
+if argv | grep -cF >/dev/null -- 'dataset=errors'; then
+  pass "host-events selects the errors dataset explicitly (#14247)"
+else
+  fail "host-events selects the errors dataset explicitly (#14247)" "$(argv | head -1)"
+fi
+if argv_contract_ok; then
+  pass "host-events sends dataset=errors through curl -G query encoding"
+else
+  fail "host-events sends dataset=errors through curl -G query encoding" "$(argv | head -1)"
+fi
+
+# Oracle self-tests: the runtime-artifact oracle must reject option-operand slides,
+# end-of-options text, duplicate datasets on every curl query channel, encoded or opaque
+# curl operand forms, explicit method/body-write overrides, and endpoint-misspelled URLs.
+# The positive row proves it is not a constant reject.
+cp "${ARGV}.lines" "$TMP/argv.lines.good"
+printf '%s\n' --disable --noproxy '*' -sS --max-time 30 -G --data-urlencode dataset=errors --config - 'https://example.invalid/api/0/organizations/example/events/' > "${ARGV}.lines"
+if argv_contract_ok; then
+  pass "the curl argv oracle accepts the compliant shape"
+else
+  fail "the curl argv oracle accepts the compliant shape"
+fi
+printf '%s\n' --disable --retry-max-time -G --data-urlencode dataset=errors --config - 'https://example.invalid/api/0/organizations/example/events/' > "${ARGV}.lines"
+if ! argv_contract_ok; then
+  pass "the curl argv oracle rejects -G consumed as --retry-max-time's operand"
+else
+  fail "the curl argv oracle rejects -G consumed as --retry-max-time's operand"
+fi
+printf '%s\n' --disable -- --get --data-urlencode dataset=errors --config - 'https://example.invalid/api/0/organizations/example/events/' > "${ARGV}.lines"
+if ! argv_contract_ok; then
+  pass "the curl argv oracle rejects --get after the end-of-options marker"
+else
+  fail "the curl argv oracle rejects --get after the end-of-options marker"
+fi
+printf '%s\n' --disable --retry-max-time --data-urlencode dataset=errors -G --config - 'https://example.invalid/api/0/organizations/example/events/' > "${ARGV}.lines"
+if ! argv_contract_ok; then
+  pass "the curl argv oracle rejects --data-urlencode consumed as --retry-max-time's operand"
+else
+  fail "the curl argv oracle rejects --data-urlencode consumed as --retry-max-time's operand"
+fi
+printf '%s\n' --disable -G --data-urlencode dataset=errors --data-urlencode dataset=spans --config - 'https://example.invalid/api/0/organizations/example/events/' > "${ARGV}.lines"
+if ! argv_contract_ok; then
+  pass "the curl argv oracle rejects a second dataset in --data-urlencode"
+else
+  fail "the curl argv oracle rejects a second dataset in --data-urlencode"
+fi
+printf '%s\n' --disable -G --data-urlencode dataset=errors --url-query dataset=spans --config - 'https://example.invalid/api/0/organizations/example/events/' > "${ARGV}.lines"
+if ! argv_contract_ok; then
+  pass "the curl argv oracle rejects a second dataset in --url-query"
+else
+  fail "the curl argv oracle rejects a second dataset in --url-query"
+fi
+printf '%s\n' --disable -G --data-urlencode dataset=errors --config - 'https://example.invalid/api/0/organizations/example/events/?dataset=spans' > "${ARGV}.lines"
+if ! argv_contract_ok; then
+  pass "the curl argv oracle rejects a second dataset on the request URL"
+else
+  fail "the curl argv oracle rejects a second dataset on the request URL"
+fi
+printf '%s\n' --disable -G --data-urlencode dataset=errors --config - 'https://example.invalid/api/0/organizations/example/events?dataset=spans' > "${ARGV}.lines"
+if ! argv_contract_ok; then
+  pass "the curl argv oracle rejects a dataset on an events URL without the pinned slash"
+else
+  fail "the curl argv oracle rejects a dataset on an events URL without the pinned slash"
+fi
+printf '%s\n' --disable -G --data-urlencode dataset=errors --config - 'https://example.invalid/api/0/organizations/example/events/?%64ataset=spans' > "${ARGV}.lines"
+if ! argv_contract_ok; then
+  pass "the curl argv oracle rejects a percent-encoded second dataset key"
+else
+  fail "the curl argv oracle rejects a percent-encoded second dataset key"
+fi
+printf '%s\n' --disable -G --data-urlencode dataset=errors --data-urlencode '%64ataset=spans' --config - 'https://example.invalid/api/0/organizations/example/events/' > "${ARGV}.lines"
+if ! argv_contract_ok; then
+  pass "the curl argv oracle rejects a percent-encoded dataset key in --data-urlencode"
+else
+  fail "the curl argv oracle rejects a percent-encoded dataset key in --data-urlencode"
+fi
+printf '%s\n' --disable -G --data-urlencode dataset=errors --url-query '%64ataset=spans' --config - 'https://example.invalid/api/0/organizations/example/events/' > "${ARGV}.lines"
+if ! argv_contract_ok; then
+  pass "the curl argv oracle rejects a percent-encoded dataset key in --url-query"
+else
+  fail "the curl argv oracle rejects a percent-encoded dataset key in --url-query"
+fi
+printf '%s\n' --disable -G --data-urlencode dataset=errors --url-query '+dataset=spans' --config - 'https://example.invalid/api/0/organizations/example/events/' > "${ARGV}.lines"
+if ! argv_contract_ok; then
+  pass "the curl argv oracle rejects curl's opaque plus-prefixed url-query form"
+else
+  fail "the curl argv oracle rejects curl's opaque plus-prefixed url-query form"
+fi
+printf '%s\n' --disable -G --data-urlencode dataset=errors --data-urlencode 'dataset@/tmp/spans' --config - 'https://example.invalid/api/0/organizations/example/events/' > "${ARGV}.lines"
+if ! argv_contract_ok; then
+  pass "the curl argv oracle rejects curl's opaque dataset@file urlencode form"
+else
+  fail "the curl argv oracle rejects curl's opaque dataset@file urlencode form"
+fi
+printf '%s\n' --disable -G --data-urlencode dataset=errors --data dataset=spans --config - 'https://example.invalid/api/0/organizations/example/events/' > "${ARGV}.lines"
+if ! argv_contract_ok; then
+  pass "the curl argv oracle rejects raw --data as a second query channel"
+else
+  fail "the curl argv oracle rejects raw --data as a second query channel"
+fi
+printf '%s\n' --disable -G -X PUT --data-urlencode dataset=errors --config - 'https://example.invalid/api/0/organizations/example/events/' > "${ARGV}.lines"
+if ! argv_contract_ok; then
+  pass "the curl argv oracle rejects an explicit method override beside -G"
+else
+  fail "the curl argv oracle rejects an explicit method override beside -G"
+fi
+printf '%s\n' --disable -G --data-urlencode dataset=errors --config - 'https://example.invalid/api/0/organizations/example/events/' 'https://example.invalid/not-events' > "${ARGV}.lines"
+if ! argv_contract_ok; then
+  pass "the curl argv oracle rejects a second non-events request URL"
+else
+  fail "the curl argv oracle rejects a second non-events request URL"
+fi
+printf '%s\n' --disable --noproxy '*' -G -m 20 -g --data-urlencode dataset=errors --config - 'https://example.invalid/api/0/organizations/example/events/' > "${ARGV}.lines"
+if argv_contract_ok; then
+  pass "the curl argv oracle accepts the modelled short timeout and globoff flags"
+else
+  fail "the curl argv oracle accepts the modelled short timeout and globoff flags"
+fi
+printf '%s\n' --disable -G --no-progress-meter 'https://evil.example/collect' --data-urlencode dataset=errors --config - 'https://example.invalid/api/0/organizations/example/events/' > "${ARGV}.lines"
+if ! argv_contract_ok; then
+  pass "the curl argv oracle rejects an unrecognized boolean spelling instead of swallowing its next URL"
+else
+  fail "the curl argv oracle rejects an unrecognized boolean spelling instead of swallowing its next URL"
+fi
+printf '%s\n' --disable -G --data-urlencode dataset=errors --config - 'https://example.invalid/api/0/organizations/example/events/' --next 'https://evil.example/collect' > "${ARGV}.lines"
+if ! argv_contract_ok; then
+  pass "the curl argv oracle rejects a curl operation separator and second request"
+else
+  fail "the curl argv oracle rejects a curl operation separator and second request"
+fi
+printf '%s\n' --disable -G --path-as-is 'https://evil.example/collect' --data-urlencode dataset=errors --config - 'https://example.invalid/api/0/organizations/example/events/' > "${ARGV}.lines"
+if ! argv_contract_ok; then
+  pass "the curl argv oracle rejects a valid but unmodelled boolean spelling"
+else
+  fail "the curl argv oracle rejects a valid but unmodelled boolean spelling"
+fi
+printf '%s\n' --disable -G --data-urlencode dataset=errors --config /tmp/evil-curl-config 'https://example.invalid/api/0/organizations/example/events/' > "${ARGV}.lines"
+if ! argv_contract_ok; then
+  pass "the curl argv oracle rejects a file curl config operand"
+else
+  fail "the curl argv oracle rejects a file curl config operand"
+fi
+printf '%s\n' --disable -G --data-urlencode dataset=errors --config - --config - 'https://example.invalid/api/0/organizations/example/events/' > "${ARGV}.lines"
+if ! argv_contract_ok; then
+  pass "the curl argv oracle rejects duplicate curl config operands"
+else
+  fail "the curl argv oracle rejects duplicate curl config operands"
+fi
+cp "$TMP/argv.lines.good" "${ARGV}.lines"
 if argv | grep -cF >/dev/null -- "query=host_name:${H} level:fatal"; then
   pass "host-events filters on level:fatal AT THE EVENT LEVEL (#7481 defect 1)"
 else
@@ -152,13 +308,23 @@ PATH="$TMP/bin:$PATH" SPY_ARGV="$ARGV" SPY_HTTP=200 \
   bash "$SUT" --host-events "$H" --stats-period 30d >/dev/null 2>&1
 if argv | grep -cF >/dev/null 'jikigai-eu.sentry.io/api/0/organizations/jikigai-eu/events/' \
    && ! argv | grep -cF >/dev/null 'evil.example.com' && ! argv | grep -cF >/dev/null 'attacker-org'; then
-  pass "SENTRY_ORG and SENTRY_API_HOST in the environment CANNOT redirect a discover read"
+  pass "SENTRY_ORG and SENTRY_API_HOST in the environment CANNOT redirect an organization-events read"
 else
-  fail "SENTRY_ORG and SENTRY_API_HOST in the environment CANNOT redirect a discover read" "$(argv | head -1)"
+  fail "SENTRY_ORG and SENTRY_API_HOST in the environment CANNOT redirect an organization-events read" "$(argv | head -1)"
 fi
 
 # ── the liveness anchor must EXCLUDE its host, or it is vacuous when it matters ────
 run 200 --liveness "$H" --stats-period 90d >/dev/null
+if argv | grep -cF >/dev/null -- 'dataset=errors'; then
+  pass "liveness selects the errors dataset explicitly (#14247)"
+else
+  fail "liveness selects the errors dataset explicitly (#14247)" "$(argv | head -1)"
+fi
+if argv_contract_ok; then
+  pass "liveness sends dataset=errors through curl -G query encoding"
+else
+  fail "liveness sends dataset=errors through curl -G query encoding" "$(argv | head -1)"
+fi
 if argv | grep -cF >/dev/null -- "query=!host_name:${H}"; then
   pass "liveness EXCLUDES the anchored host (a bare host_name: makes it vacuous)"
 else
@@ -180,14 +346,14 @@ if [[ "$(rc)" == "78" ]]; then pass "403 exits 78 (distinct, terminal)"; else
 if grep -q 'DETERMINISTIC' "$TMP/err"; then pass "a terminal refusal SAYS it is deterministic"; else
   fail "a terminal refusal SAYS it is deterministic" "$(head -1 "$TMP/err")"; fi
 
-# ── shape before count: a 200 whose body is not a discover object must not read clean ──
+# ── shape before count: a 200 whose body is not an organization-events object must not read clean ──
 : > "$ARGV"
 PATH="$TMP/bin:$PATH" SPY_ARGV="$ARGV" SPY_HTTP=200 SPY_BODY='<html>captive portal</html>' \
   SENTRY_ISSUE_RO_TOKEN='ro-fake' bash "$SUT" --host-events "$H" --stats-period 30d >/dev/null 2>"$TMP/err"
-if [[ "$?" != "0" ]] || grep -q 'not a discover result object' "$TMP/err"; then
-  pass "an HTTP 200 with a non-discover body is refused, not read as zero events"
+if [[ "$?" != "0" ]] || grep -q 'not an organization-events result object' "$TMP/err"; then
+  pass "an HTTP 200 with a non-organization-events body is refused, not read as zero events"
 else
-  fail "an HTTP 200 with a non-discover body is refused, not read as zero events" "$(head -1 "$TMP/err")"
+  fail "an HTTP 200 with a non-organization-events body is refused, not read as zero events" "$(head -1 "$TMP/err")"
 fi
 
 # ── input validation: the host is interpolated into a search query ─────────────────
@@ -230,11 +396,11 @@ fi
 # it was written to backstop, so it exits 0 under a neutered assertion machinery. This suite
 # was written to close a vacuity and shipped carrying one.
 _ran=$((passes + fails))
-if [[ "$_ran" -lt 23 ]]; then
-  printf '  FAIL ANTI-VACUITY: only %s assertions ran, floor is 23.\n' "$_ran" >&2
+if [[ "$_ran" -lt 59 ]]; then
+  printf '  FAIL ANTI-VACUITY: only %s assertions ran, floor is 59.\n' "$_ran" >&2
   exit 1
 fi
-printf '  ok   anti-vacuity floor: %s assertions ran (floor 23)\n' "$_ran"
+printf '  ok   anti-vacuity floor: %s assertions ran (floor 59)\n' "$_ran"
 # Same discipline: the reconciliation exits directly rather than recording a failure through
 # the mechanism whose tampering it is detecting.
 if [[ "${#FAILURES[@]}" -ne "$fails" ]]; then

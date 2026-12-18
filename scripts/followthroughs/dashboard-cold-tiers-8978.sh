@@ -52,9 +52,9 @@ API="https://sentry.io/api/0"
 # `GET /dashboard` document transactions slower than 15s in the rolling 24h —
 # the pre-fix signature read 23-43s; post-fix every leg is bounded ~10s, so
 # any hit is a regression signal, not noise.
-QUERY='transaction:"GET /dashboard" transaction.duration:>15000'
+QUERY='transaction:"GET /dashboard" is_transaction:true span.duration:>15000'
 QUERY_ENC=$(printf '%s' "$QUERY" | jq -sRr @uri)
-URL="${API}/organizations/${ORG}/events/?query=${QUERY_ENC}&statsPeriod=24h&per_page=10&field=title&field=timestamp&field=transaction.duration&sort=-timestamp"
+URL="${API}/organizations/${ORG}/events/?dataset=spans&query=${QUERY_ENC}&statsPeriod=24h&per_page=10&field=transaction&field=timestamp&field=span.duration&sort=-timestamp"
 
 RESP=$(curl --disable --noproxy '*' -sS -w '\nHTTP_STATUS:%{http_code}' \
   -H "Accept: application/json" \
@@ -71,7 +71,7 @@ if [[ "$HTTP_STATUS" != "200" ]]; then
   exit 2
 fi
 
-COUNT=$(printf '%s' "$BODY" | jq 'if type == "array" then length else (.data | length) end' 2>/dev/null || echo "-1")
+COUNT=$(printf '%s' "$BODY" | jq 'if type == "array" then length elif type == "object" and (.data | type) == "array" then .data | length else -1 end' 2>/dev/null || echo "-1")
 if [[ "$COUNT" == "-1" ]]; then
   echo "TRANSIENT: unparseable Sentry response" >&2
   printf '%s\n' "$BODY" | head -c 500 >&2
@@ -80,7 +80,7 @@ fi
 
 if [[ "$COUNT" -gt 0 ]]; then
   echo "FAIL: $COUNT 'GET /dashboard' transaction(s) >15s in the last 24h — the unbounded remote-stall class may have regressed (#8978)" >&2
-  printf '%s\n' "$BODY" | jq -r 'if type == "array" then . else .data end | .[] | "\(."timestamp" // "") \(."transaction.duration" // "") \(."title" // "")"' 2>/dev/null | head -10 >&2
+  printf '%s\n' "$BODY" | jq -r 'if type == "array" then . else .data end | .[] | "\(."timestamp" // "") \(."span.duration" // "") \(."transaction" // "")"' 2>/dev/null | head -10 >&2
   exit 1
 fi
 
