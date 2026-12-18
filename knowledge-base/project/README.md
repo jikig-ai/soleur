@@ -160,6 +160,10 @@ Agents are organized by domain first, then by function. Each business domain has
 
 Knowledge artifacts follow a lifecycle: **create** during brainstorm/plan, **use** during work/review, **consolidate** into project docs during compound, and **archive** to `*/archive/` directories after the feature ships. The project documentation (constitution.md, component docs, README.md) serves as the single source of truth -- individual brainstorms, plans, and specs are working documents that get archived once their insights are distilled.
 
+### Merged Is Not Production-Enabled
+
+A merged engine adapter is not a production-enabled provider. Hosted OpenCode remains flag-off and synthetic-only until route-specific qualification and shared production gates pass. Reuse its route-configuration, tenant-credential lease, sandbox/egress, settings, and route-decision audit interfaces rather than creating provider-specific custody or telemetry stacks. See [Web Platform](./components/web-platform.md) and [ADR-349](../engineering/architecture/decisions/ADR-349-opencode-vendor-neutral-sandbox-engine.md).
+
 ### Convention Over Configuration
 
 Paths follow predictable patterns:

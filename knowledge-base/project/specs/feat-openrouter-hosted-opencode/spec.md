@@ -22,6 +22,8 @@ Epic #13980’s intended Segment B commercial model is Soleur-paid managed execu
 
 See brainstorm: `knowledge-base/project/brainstorms/2026-12-18-openrouter-hosted-opencode-brainstorm.md`.
 
+**Archival deferral:** archival of this spec directory and its brainstorm is deferred until after `soleur:ship` Phase 6. Pre-plan compound and consolidation must not move these live artifacts; `plan` and subsequent phases read them at these paths.
+
 ## User-Brand Impact
 
 - **Artifact:** hosted OpenCode sandbox execution and the Connected Services / managed-onboarding surfaces in `app.soleur.ai`.
