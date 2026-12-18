@@ -42,7 +42,7 @@ lane: cross-domain
 
 - PR 1's live `:9443` proof ran as root. The `deploy` user's read of the CA is proven only by file modes (`0644` file, `0755` directory). A mistake there surfaces as a fail-fast `ca_missing` on the first post-merge poll, not as a silent break.
 - A signed `POST /hooks/deploy-peer` over `:9443` has never run before merge. The post-merge `via=https:9443` and web-2 `peer_sessions` reads are its first proof.
-- The pipeline-fix apply depends on the CF Tunnel SSH bridge for web-2 and for web-1's SSH-provisioner dependencies. A bridge outage fails closed and is re-dispatched (Risk 8).
+- The pipeline-fix apply depends on the CF Tunnel SSH bridge for web-2 and for web-1's SSH-provisioner dependencies. A bridge unavailability fails closed and is re-dispatched (Risk 8).
 - Open question for the work phase: does Terraform evaluate a postcondition at plan time on an `ignore_changes` no-op? Edit 6 carries a scratch-repro step and a CTO-ruled `check`-block fallback.
 
 ## Overview
@@ -107,7 +107,7 @@ The fan-out crosses each layer, from L3 to L7, as follows:
 - **Apply-time SSH dependency:**
   - Delivery of web-1's scripts posts to `deploy.<base>/hooks/infra-config`, which runs through the CF tunnel to web-1's own `:9443` terminator. PR 1's stunnel is therefore already on the delivery path, green in run 50116132696.
   - The same targets also need SSH: the web-1 SSH provisioners that `deploy_pipeline_fix` depends on, and every `deploy_pipeline_fix_web2` provisioner. These ride the CF Tunnel SSH bridge and the bastion `Host jump`.
-  - A bridge outage fails the apply closed (`forward_down`). web-2 is then left on the old script, which is harmless for transport because web-2 never dials peers. The post-merge AC re-dispatches.
+  - A bridge unavailability fails the apply closed (`forward_down`). web-2 is then left on the old script, which is harmless for transport because web-2 never dials peers. The post-merge AC re-dispatches.
 
 ### Property List (Phase 0.6b)
 
@@ -847,7 +847,7 @@ Legal (GDPR gate) did not fire: no schema, migration, auth flow, API route or re
 5. **The widened alert pages when a web-2 rebirth keeps the host dark for over 15 min.** `egress_gw_probe_silent` already pages in the same window, and the runbook paragraph documents it. CPO-4's pre-merge re-read stops a merge into an already-silent host.
 6. **Mixed-script window during delivery.** Harmless for transport: web-2 never dials peers, and `:9000` stays open.
 7. **The pipeline-fix apply overwrites `ci-deploy.sh` in place while a deploy runs it** (a pre-existing hazard, CTO C5). Tracked in #14352 (stage-and-rename under the deploy lock). Bound: web-1 keeps serving, and verify-peer-deploy fails closed. The post-merge AC re-dispatches the release when the apply overlapped it.
-8. **The CF Tunnel SSH bridge is down during the pipeline-fix apply.** The bridge carries web-2 delivery and web-1's SSH-provisioner dependencies, so an outage fails the apply closed. web-1 may keep the old scripts, so the release dials `:9000`, which is still open. web-2 keeps the old script, which it never uses to dial. The post-merge AC re-dispatches the apply. No transport break is possible in this PR.
+8. **The CF Tunnel SSH bridge is down during the pipeline-fix apply.** The bridge carries web-2 delivery and web-1's SSH-provisioner dependencies, so its unavailability fails the apply closed. web-1 may keep the old scripts, so the release dials `:9000`, which is still open. web-2 keeps the old script, which it never uses to dial. The post-merge AC re-dispatches the apply. No transport break is possible in this PR.
 9. **A workflow parse error in an edited step.** Phase 3 runs `actionlint` plus the peer-gate suite. Both edits stay plain bash.
 
 ## Sharp Edges
