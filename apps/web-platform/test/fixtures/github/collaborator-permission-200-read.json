@@ -1,0 +1,19 @@
+{
+  "permission": "read",
+  "role_name": "read",
+  "user": {
+    "login": "synthetic-collaborator",
+    "id": 1103,
+    "node_id": "SYNTHETIC_NODE_1103",
+    "type": "User",
+    "site_admin": false,
+    "permissions": {
+      "admin": false,
+      "maintain": false,
+      "push": false,
+      "triage": false,
+      "pull": true
+    },
+    "role_name": "read"
+  }
+}

@@ -1366,3 +1366,111 @@ changed. Consistent with this ADR's prior no-C4-impact readiness amendments.
 ## Amendment 2026-10-23 — the SQL half of the normalizeRepoUrl contract is migration 163 (#10633)
 
 Decision 1 above names migration 031 as the SQL half of the `normalizeRepoUrl` parity contract. 031 is merged and immutable and its chain lacks the TS re-trim, so the live SQL chain is now `163_renormalize_repo_url.sql` (stored-row re-normalization of `conversations.repo_url` and `workspaces.repo_url`, with a strict `verify/163` sentinel). The parity gate stays a hard merge gate; its sync-sites registry is in `apps/web-platform/test/repo-url-sql-parity.test.ts`, and a future change to the contract ships as a new migration plus verify file rather than an edit of 163.
+
+## Amendment — 2026-12-18 — connect-path entitlement requires the binding user's repository write permission
+
+Authorization hardening on the repo-setup path (Ref #13980). Plan (archived
+at ship): `knowledge-base/project/plans/archive/*-2026-12-17-fix-repo-setup-authorization-hardening-plan.md`; rulings
+D1-D3, F1-F14, R1-R16 and G1-G10 in
+`knowledge-base/project/specs/archive/*-fix-repo-setup-write-permission/decision-challenges.md`.
+
+### Decision
+
+A write that leaves `workspaces.repo_url` and `workspaces.github_installation_id` both non-null requires all of:
+
+- GitHub's covering installation of the App for the repository (one App-JWT lookup of the repository's installation);
+- that installation is not suspended;
+- that installation is reachable by the binding user on its own terms: workspace membership, the user's own
+  personal account (case-insensitive login match), or a confirmed membership of its organization;
+- the binding user's GitHub-computed permission on the repository is `admin` or `write`.
+
+This applies to every path that completes a binding: the setup route, the workspace-sync-health backfill (arm-1),
+and the detect and install routes. The single authority is `resolveOwningInstallationForRepoDetailed`
+(`server/reachable-installations.ts`), whose `callerLogin` argument is required. Logins are read through
+`resolveGithubLoginForUser`, and owner/repo through `parseGithubOwnerRepoStrict` (`server/github-repo-parse.ts`),
+lowercased before the resolver. The installation id that is bound is the one the resolver authorized, never another
+id from the reachable set.
+
+An inconclusive answer, a DB-degraded membership read, or the shared 20-second deadline across a request's GitHub
+checks means no binding: setup and create answer 503 with `Retry-After: 30`, install answers 503, and the backfill
+treats the finding as transient. One exception: a fault or deadline abort while checking a covering installation
+the caller is not known to reach (its token mint or its org-membership probe; `indeterminate/covered-probe`) is
+answered by every route that answers a caller (setup, install, detect; via `isCoveredProbeFault`) exactly like
+`not-visible`, because only a covered repository reaches that probe; the fault
+goes to Sentry, and the refusal copy tells a caller who has access to try again. The backfill and the re-check
+script still treat it as transient. The setup route's stored-install fallback is removed. Start Fresh (the create
+route) runs the workspace-owner gate and then checks, before it creates anything, that the caller will be able to
+connect what it creates: on a personal installation the caller must be the account, and on an organization
+installation an active org admin. A suspended installation is denied before any token mint.
+
+`verifyInstallationOwnership` rejects suspended installations, keeps the installation-token mint inside its error
+handling, reuses the retrying org-membership probe, and returns one shared body for every refusal and one shared
+body for every upstream fault; the reason goes only to the server log.
+
+### Behaviour changes, stated plainly
+
+- Owners whose GitHub permission on the repository is read-only are refused (403, code `repo_access_denied`).
+- Start Fresh is refused for org members who are not org admins, and for team co-owners on the founder's personal
+  installation. Connecting an existing repository they can push to stays open to both.
+- Detect and install on a workspace that already has a repository write the installation id only when the
+  predicate returns `owned` with the same id, conditional on `repo_url` being unchanged. Otherwise nothing is
+  written: detect answers `bound: false`, install answers 200 without a write, or 503 when inconclusive.
+- The connect-repo page shows one refusal copy entry for connect and create; the settings reconnect card shows the
+  refusal and keeps Reconnect (amended at review: the refusal can be a transient GitHub fault); an identity-required answer routes to the existing GitHub sign-in step.
+
+### Existence-oracle residual: updated
+
+The 2026-06-29 *"Existence-oracle residual (accepted, v1)"* section above is updated for these paths:
+
+- Every refusal (not covered, not reachable, suspended, no write, a faulted probe of a covering installation) gets
+  one 403 body, status and header set. The cost is that an org member hit by a transient GitHub fault on that probe
+  sees a refusal, with no `Retry-After`; the copy covers it.
+- The 400 remains only for an empty, non-degraded reachable set.
+- Two residuals are accepted: response latency differs between "not covered" and "covered, no write permission"
+  (the reachable repository names are already listed to the caller), and the exact-match `repo_url` comparisons
+  are case-sensitive. A per-user refusal rate limit is tracked in #14373.
+
+### 2026-06-29 periodic-backstop amendment: updated
+
+Arm-1 of `cron-workspace-sync-health.ts` now uses the same predicate as the setup route: the owner's login through
+`resolveGithubLoginForUser` (a degraded read is transient, never "no login"), owner/repo through the strict parser,
+`resolveOwningInstallationForRepoDetailed` for the decision, and a conditional write (installation id still null,
+`repo_url` unchanged; a 0-row result is quiet). New visible skip reasons: `owner-login-unresolved`,
+`owner-lacks-repo-write`, `malformed-repo-url`; `not-visible` and suspended fold into `needs-reauth`. Inconclusive
+findings are transient and folded into one `arm1-indeterminate` signal per run.
+
+### C4
+
+The earlier "No C4 impact" notes of this ADR are superseded for the repo-connect paths. `model.c4` gains one
+`api -> github` edge, separate from the Workstream edge: covering-installation lookup, installation details, the
+connecting user's repository permission and org membership, via the soleur-ai GitHub App (`GITHUB_APP_*`, App JWT
+plus installation token). ADR-350 (adopting) is expected to move these customer-repository calls to the separate
+customer App; that move is not part of this amendment. Actors, containers and ownership are unchanged.
+
+### Accepted limitation
+
+The permission check matches on the GitHub login; moving it to the stable numeric account id is tracked in #14333.
+
+### Post-deploy verification
+
+`apps/web-platform/scripts/recheck-repo-bindings.ts` is a read-only `bun` script that runs the shipped predicate
+against every existing binding and prints counts only (`TOTAL`, `PASS`, `FAIL`, `INDETERMINATE`). Per-binding
+lines (hashed workspace id, class, stage) go only to an exclusive mode-0600 file under the OS temp directory.
+`test/recheck-repo-bindings.test.ts` holds an AST guard that the script and the two server modules it reaches
+contain no write.
+
+### Alternatives Considered (amendment)
+
+- **(REJECTED) A read-probe sweep over the reachable installations.** A read probe cannot identify which
+  installation covers a repository, so it cannot tell which id to bind.
+- **(REJECTED) Set membership as the reachability test.** A precomputed set drops GitHub faults and turns an
+  outage into a refusal; the resolver checks the found installation directly instead.
+- **(REJECTED) A separate route-level check.** Every binding path must pass the check at the one place that selects
+  the installation; a second check per route would drift.
+- **(REJECTED) The user token's `permissions.push`.** Not available on every path (the backfill has no user token),
+  and it would give two sources of truth for one predicate.
+- **(REJECTED) App-granted write.** The App's own access says nothing about the binding user's permission.
+- **(REJECTED) A write check on the listing routes.** They list repositories and bind none; they move to the login
+  resolver in a follow-up.
+- **(REJECTED) Persisting a refusal in `repo_error`.** It would change columns the clone pipeline reads; the
+  settings-card refusal state is client-only and the next Reconnect reproduces it.

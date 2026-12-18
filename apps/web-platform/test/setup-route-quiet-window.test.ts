@@ -74,15 +74,16 @@ vi.mock("@sentry/nextjs", () => ({
   getCurrentScope: () => ({ setUser: vi.fn() }),
 }));
 vi.mock("@/server/reachable-installations", () => ({
-  resolveReachableInstallationIds: (...a: unknown[]) =>
+  resolveReachableInstallationIdsDetailed: (...a: unknown[]) =>
     mockResolveReachable(...a),
-  resolveOwningInstallationForRepo: (...a: unknown[]) => mockResolveOwning(...a),
+  resolveOwningInstallationForRepoDetailed: (...a: unknown[]) =>
+    mockResolveOwning(...a),
 }));
 vi.mock("@/server/auto-sync-trigger", () => ({
   triggerHeadlessSync: vi.fn(async () => {}),
 }));
 vi.mock("@/server/github-login", () => ({
-  resolveGithubLogin: vi.fn(async () => "octo"),
+  resolveGithubLoginForUser: vi.fn(async () => ({ ok: true, login: "synthetic-caller" })),
 }));
 vi.mock("@/server/repo-connect-guard", () => ({
   evaluateRepoConnect: (...a: unknown[]) => mockEvaluateRepoConnect(...a),
@@ -107,7 +108,7 @@ function setupServiceClient() {
         select: () => ({
           eq: () => ({
             single: async () => ({
-              data: { email: "u@example.com", github_username: "octo" },
+              data: { email: "u@example.com" },
               error: null,
             }),
           }),
@@ -153,8 +154,13 @@ describe("POST /api/repo/setup — quiet-window kill-switch (#8211)", () => {
     mockGetUser.mockResolvedValue({ data: { user: { id: "user-1", email: "u@example.com" } } });
     mockRpc.mockResolvedValue({ data: true, error: null });
     mockResolveActiveWorkspace.mockResolvedValue({ ok: true, workspaceId: "user-1" });
-    mockResolveReachable.mockResolvedValue([122213433]);
-    mockResolveOwning.mockResolvedValue(122213433);
+    mockResolveReachable.mockResolvedValue({
+      ids: [42],
+      membershipIds: [],
+      membershipDegraded: false,
+      loginLookupDegraded: false,
+    });
+    mockResolveOwning.mockResolvedValue({ outcome: "owned", installId: 42 });
     mockProvisionWorkspaceWithRepo.mockResolvedValue("/workspaces/user-1");
     mockWriteRepoColsToWorkspace.mockResolvedValue(undefined);
     mockEvaluateRepoConnect.mockResolvedValue({ outcome: "ok" });
@@ -165,7 +171,7 @@ describe("POST /api/repo/setup — quiet-window kill-switch (#8211)", () => {
     process.env.FLAG_NEW_SESSIONS_PAUSED = "1";
     __resetFeatureFlagsForTests();
 
-    const res = await POST(makeRequest({ repoUrl: "https://github.com/octo/repo" }));
+    const res = await POST(makeRequest({ repoUrl: "https://github.com/synthetic-org/synthetic-repo" }));
 
     expect(res.status).toBe(503);
     expect(res.headers.get("Retry-After")).toBe("300");
@@ -185,12 +191,12 @@ describe("POST /api/repo/setup — quiet-window kill-switch (#8211)", () => {
     try {
       mockGetUser.mockResolvedValue({ data: { user: { id: EXEMPT, email: "s@example.com" } } });
       mockResolveActiveWorkspace.mockResolvedValue({ ok: true, workspaceId: EXEMPT });
-      const ok = await POST(makeRequest({ repoUrl: "https://github.com/octo/repo" }));
+      const ok = await POST(makeRequest({ repoUrl: "https://github.com/synthetic-org/synthetic-repo" }));
       expect(ok.status).toBe(200);
 
       vi.clearAllMocks();
       mockGetUser.mockResolvedValue({ data: { user: { id: OTHER, email: "o@example.com" } } });
-      const refused = await POST(makeRequest({ repoUrl: "https://github.com/octo/repo" }));
+      const refused = await POST(makeRequest({ repoUrl: "https://github.com/synthetic-org/synthetic-repo" }));
       expect(refused.status).toBe(503);
       expect(mockResolveActiveWorkspace).not.toHaveBeenCalled();
     } finally {
@@ -203,13 +209,13 @@ describe("POST /api/repo/setup — quiet-window kill-switch (#8211)", () => {
     __resetFeatureFlagsForTests();
     mockGetUser.mockResolvedValue({ data: { user: null } });
 
-    const res = await POST(makeRequest({ repoUrl: "https://github.com/octo/repo" }));
+    const res = await POST(makeRequest({ repoUrl: "https://github.com/synthetic-org/synthetic-repo" }));
 
     expect(res.status).toBe(401);
   });
 
   test("flag absent -> unchanged: 200 cloning, flip reached, clone started", async () => {
-    const res = await POST(makeRequest({ repoUrl: "https://github.com/octo/repo" }));
+    const res = await POST(makeRequest({ repoUrl: "https://github.com/synthetic-org/synthetic-repo" }));
     expect(res.status).toBe(200);
     expect(cloningFlipCalled).toBe(true);
     expect(mockProvisionWorkspaceWithRepo).toHaveBeenCalledTimes(1);
@@ -218,7 +224,7 @@ describe("POST /api/repo/setup — quiet-window kill-switch (#8211)", () => {
   test("flag explicitly 0 -> sessions allowed", async () => {
     process.env.FLAG_NEW_SESSIONS_PAUSED = "0";
     __resetFeatureFlagsForTests();
-    const res = await POST(makeRequest({ repoUrl: "https://github.com/octo/repo" }));
+    const res = await POST(makeRequest({ repoUrl: "https://github.com/synthetic-org/synthetic-repo" }));
     expect(res.status).toBe(200);
   });
 
@@ -226,7 +232,7 @@ describe("POST /api/repo/setup — quiet-window kill-switch (#8211)", () => {
     let release!: () => void;
     const reaping = runExclusiveReap("user-1", () => new Promise<void>((r) => (release = r)));
 
-    const res = await POST(makeRequest({ repoUrl: "https://github.com/octo/repo" }));
+    const res = await POST(makeRequest({ repoUrl: "https://github.com/synthetic-org/synthetic-repo" }));
 
     expect(res.status).toBe(409);
     expect(res.headers.get("Retry-After")).toBe("5");
@@ -236,7 +242,7 @@ describe("POST /api/repo/setup — quiet-window kill-switch (#8211)", () => {
 
     release();
     await reaping;
-    const after = await POST(makeRequest({ repoUrl: "https://github.com/octo/repo" }));
+    const after = await POST(makeRequest({ repoUrl: "https://github.com/synthetic-org/synthetic-repo" }));
     expect(after.status).toBe(200);
     expect(mockProvisionWorkspaceWithRepo).toHaveBeenCalledTimes(1);
   });
@@ -244,7 +250,7 @@ describe("POST /api/repo/setup — quiet-window kill-switch (#8211)", () => {
   test("a reap that registers AFTER the guard check (provision refuses in the background): calm, no Sentry, no error status, the disconnect state is restored", async () => {
     mockProvisionWorkspaceWithRepo.mockRejectedValue(new WorkspaceReapInProgressError());
 
-    const res = await POST(makeRequest({ repoUrl: "https://github.com/octo/repo" }));
+    const res = await POST(makeRequest({ repoUrl: "https://github.com/synthetic-org/synthetic-repo" }));
     expect(res.status).toBe(200); // the clone started as far as the route can tell
     await new Promise((r) => setTimeout(r, 20)); // let the background .catch run
 
@@ -272,7 +278,7 @@ describe("POST /api/repo/setup — quiet-window kill-switch (#8211)", () => {
   test("any OTHER background provisioning failure is still reported and written as `error`", async () => {
     mockProvisionWorkspaceWithRepo.mockRejectedValue(new Error("clone blew up"));
 
-    await POST(makeRequest({ repoUrl: "https://github.com/octo/repo" }));
+    await POST(makeRequest({ repoUrl: "https://github.com/synthetic-org/synthetic-repo" }));
     await new Promise((r) => setTimeout(r, 20));
 
     expect(vi.mocked(reportSilentFallback)).toHaveBeenCalledTimes(1);
@@ -283,7 +289,7 @@ describe("POST /api/repo/setup — quiet-window kill-switch (#8211)", () => {
   test("a reap of ANOTHER workspace does not block this one", async () => {
     let release!: () => void;
     const reaping = runExclusiveReap("someone-else", () => new Promise<void>((r) => (release = r)));
-    const res = await POST(makeRequest({ repoUrl: "https://github.com/octo/repo" }));
+    const res = await POST(makeRequest({ repoUrl: "https://github.com/synthetic-org/synthetic-repo" }));
     expect(res.status).toBe(200);
     release();
     await reaping;

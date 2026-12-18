@@ -33,7 +33,56 @@
 # Mutation rows live at the bottom. They mutate COPIES and re-run this file against them through
 # the LMI_* overrides, so tracked files are never written. rc 1 = the mutation was caught; rc 2 = a
 # broken instrument, never counted as a catch.
+#
+# The 76 rows are split across two registered suites so neither outgrows the runner's per-suite
+# bound (#13349, #13796, #14339). This file runs the G1+G2 rows (32); luks-monitor-install-g34.test.sh
+# runs it with --rows=g34 for the G3+G4 rows (44), on another shard leg, and confirms from its output
+# that the G3+G4 half ran. The checker stays in this
+# one file. A slow suite is made faster or split, never given a larger bound (operator policy P1,
+# 2026-12-17; plugins/soleur/skills/test-fix-loop/references/determinism-checklist.md).
 set -uo pipefail
+
+# Row selection comes ONLY from the argument, never from an inherited variable, so a stray env
+# cannot silently empty a half. Inner runs take no argument and run no rows.
+[[ $# -le 1 ]] || { printf '[FATAL] at most one argument (--rows=g34)\n' >&2; exit 2; }
+_lmi_argv="${1:-}"
+case "$_lmi_argv" in
+  "") _lmi_rows=g12 ;;
+  --rows=g34) _lmi_rows=g34 ;;
+  *) printf '[FATAL] unknown argument %s (want none, or --rows=g34)\n' "$1" >&2; exit 2 ;;
+esac
+# The argument this process was STARTED with, read from the kernel's copy of its argv. `set --`,
+# `set -u --`, `set -`, `eval set --` and `shift`, indented or not, move "$1" only, not that copy. The
+# partition verdict and the floor compare against it, so an edit that moves the selection cannot move
+# the expectation with it. Not covered (deliberate edits): an `exec` of this file with new arguments,
+# which restarts it with a new argv, and a BASH_ARGV0 assignment, which changes the "$0" matched below. Prints the argument after the script path, or nothing.
+# Without /proc (not Linux) it falls back to the argument as given, and CI, which always has /proc,
+# refuses that fallback.
+_lmi_started_with() {
+  local -a av=()
+  local a i
+  if [[ ! -r "/proc/$$/cmdline" ]]; then
+    [[ "${CI:-}" != true && "${GITHUB_ACTIONS:-}" != true ]] || return 1
+    printf '%s' "$_lmi_argv"
+    return 0
+  fi
+  while IFS= read -r -d '' a; do av+=("$a"); done <"/proc/$$/cmdline"
+  for ((i = 0; i < ${#av[@]}; i++)); do
+    if [[ "${av[i]}" == "$0" ]]; then
+      printf '%s' "${av[i + 1]:-}"
+      return 0
+    fi
+  done
+  return 1
+}
+# An inner run is one this file spawned: LMI_MUTANT then names the outer run's scratch dir, which holds
+# a .outer marker. Any other LMI_MUTANT under CI (a workflow env, $GITHUB_ENV, BASH_ENV, a sourced
+# file) would turn the outer run into an inner one that runs no mutation rows and still passes its
+# floor, so it is refused here, at start-up (a value assigned later in this file is not checked). Locally, LMI_MUTANT=1 still runs the checks alone.
+if [[ -n "${LMI_MUTANT:-}" && ! -f "${LMI_MUTANT}/.outer" && ( "${CI:-}" == true || "${GITHUB_ACTIONS:-}" == true ) ]]; then
+  printf '[FATAL] LMI_MUTANT=%s is set under CI, but no outer run of this file spawned this one; it would skip every mutation row\n' "$LMI_MUTANT" >&2
+  exit 2
+fi
 export TMPDIR="${TMPDIR:-/var/tmp}"
 
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -109,6 +158,9 @@ def strip(src):
     # Remove # and // comments outside double-quoted strings, line by line.
     res = []
     for line in src.splitlines():
+        # Fast path, exact: with no "#" and no "//" the loop below keeps every character.
+        if "#" not in line and "//" not in line:
+            res.append(line); continue
         buf, q, i = [], False, 0
         while i < len(line):
             ch = line[i]
@@ -120,11 +172,16 @@ def strip(src):
         res.append("".join(buf))
     return "\n".join(res)
 
+_BRACE = re.compile(r'[{}]')
 def balanced(src, start):
     # src[start-1] is the opening "{"; return the body up to its matching "}".
-    depth, i = 1, start
-    while i < len(src) and depth:
-        depth += {"{": 1, "}": -1}.get(src[i], 0); i += 1
+    # Same depth arithmetic as a char-by-char walk, visiting only braces; unbalanced input still
+    # returns src[start:len(src) - 1].
+    depth, i = 1, len(src)
+    for m in _BRACE.finditer(src, start):
+        depth += 1 if m.group() == "{" else -1
+        if not depth:
+            i = m.end(); break
     return src[start:i - 1]
 
 def block(src, kind, name):
@@ -221,7 +278,11 @@ uptime_raw = open(E["LMI_UPTIME_TF"]).read()
 uptime = strip(uptime_raw)
 monitor = open(E["LMI_MONITOR_SH"]).read()
 cutover = open(E["LMI_CUTOVER_SH"]).read()
-wf = yaml.safe_load(open(E["LMI_WF"]))
+# CSafeLoader (libyaml) parses this 6k-line workflow ~30x faster than SafeLoader and yields an
+# equal object; a runner without libyaml falls back to SafeLoader, and the NOTE line says which ran.
+_yaml_loader = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
+print("NOTE\tyaml loader=%s" % _yaml_loader.__name__, file=sys.stderr)
+wf = yaml.load(open(E["LMI_WF"]), Loader=_yaml_loader)
 jobs = wf.get("jobs") or {}
 
 # ─────────────────────────────── Guard 1 — the liveness heartbeat ───────────────────────────────
@@ -390,6 +451,10 @@ for p in scan:
         else:
             lines = open(p, errors="replace").read().splitlines()
     except OSError:
+        continue
+    # Exact skip: START, DEP and BUS all require the literal "luks-monitor" on the matched line, and
+    # dropping a comment or strip() only removes characters, so a file without it cannot match.
+    if not any("luks-monitor" in l for l in lines):
         continue
     for n, line in enumerate(lines, 1):
         # Only FULL-line comments are dropped: a `#` later on a line (a quoted "#x", a URL) must not
@@ -1054,9 +1119,19 @@ if [[ -z "${LMI_MUTANT:-}" ]]; then
   MUT="$SCRATCH/mut"
   mkdir -p "$MUT"
   assert_fixture_dir "$MUT"
+  : > "$MUT/.outer"
+  # sel_ok <label>: is this row in the selected half? Keyed on the label's G<n>- prefix only.
+  sel_ok() {
+    case "${1%%-*}:$_lmi_rows" in
+      G1:g12|G2:g12|G3:g34|G4:g34) return 0 ;;
+      G1:*|G2:*|G3:*|G4:*) return 1 ;;
+      *) no "partition: row '$1' has no G1-G4 prefix, so neither half would run it"; return 1 ;;
+    esac
+  }
   # mutate <label> <want-rc> <env-var> <source> <python replace expr on s>
   mutate() {
     local label="$1" want="$2" var="$3" src="$4" expr="$5" copy got
+    if ! sel_ok "$label"; then mut_skipped=$((mut_skipped + 1)); return 0; fi
     copy="$MUT/$(basename "$src").$RANDOM$RANDOM"
     if ! MUT_SRC="$src" MUT_DST="$copy" MUT_EXPR="$expr" python3 - <<'PY'
 import os, sys
@@ -1070,7 +1145,7 @@ PY
       no "mutation $label: could not be applied (instrument)"; return
     fi
     got=0
-    env "$var=$copy" LMI_MUTANT=1 bash "$SELF" >"$copy.log" 2>&1 || got=$?
+    env "$var=$copy" LMI_MUTANT="$MUT" bash "$SELF" >"$copy.log" 2>&1 || got=$?
     grade "$label" "$want" "$got" "$copy.log"
   }
   # A caught mutation is rc 1 AND the named check's own [FAIL] line; rc alone would credit any
@@ -1079,6 +1154,7 @@ PY
     local label="$1" want="$2" got="$3" log="$4" key exp
     key="${label%% *}"; exp="${EXPECT_FAIL[$key]:-}"
     mut_rows=$((mut_rows + 1))
+    ran_g[${label%%-*}]=$(( ${ran_g[${label%%-*}]:-0} + 1 ))
     if [[ "$got" != "$want" ]]; then
       no "mutation $label: want rc $want, got $got (log $(tail -3 "$log" | tr '\n' ' '))"; return
     fi
@@ -1097,10 +1173,11 @@ PY
   # extra-file rows: <label> <want> <env-var> <content>
   extra() {
     local label="$1" want="$2" var="$3" content="$4" f got
+    if ! sel_ok "$label"; then mut_skipped=$((mut_skipped + 1)); return 0; fi
     f="$MUT/extra.$RANDOM$RANDOM${5:-.yml}"
     printf '%s\n' "$content" > "$f"
     got=0
-    env "$var=$f" LMI_MUTANT=1 bash "$SELF" >"$f.log" 2>&1 || got=$?
+    env "$var=$f" LMI_MUTANT="$MUT" bash "$SELF" >"$f.log" 2>&1 || got=$?
     grade "$label" "$want" "$got" "$f.log"
   }
   declare -A EXPECT_FAIL=(
@@ -1138,7 +1215,8 @@ PY
   )
   # Rows whose named check must be the ONLY failure: the edit is invisible to every other row.
   declare -A EXPECT_ONLY=([G4-H1]=1 [G4-26]=1 [G4-27]=1)
-  mut_rows=0
+  mut_rows=0; mut_skipped=0
+  declare -A ran_g=()
   A="$LMI_ALERTS_TF"; T="$LMI_LUKS_TF"; W="$LMI_WF"; U="$LMI_UPTIME_TF"
   ARM_LINE="systemctl enable --now luks-monitor.timer"
   SHOW_LINE="systemctl show -p LoadState,UnitFileState,ActiveState,NextElapseUSecRealtime,LastTriggerUSec luks-monitor.timer --no-pager || true"
@@ -1331,22 +1409,98 @@ X
   mutate "G4-27 apt-config proxy key appended (no deny row sees it; only the pin)" 1 LMI_LUKS_TF "$T" "s.replace('apt-config shell AR Unattended-Upgrade::Automatic-Reboot 2>', 'apt-config shell AR Unattended-Upgrade::Automatic-Reboot P Acquire::http::Proxy 2>', 1)"
   mutate "G4-P1 the dead-man unit renamed in workspaces-cutover.sh only" 1 LMI_CUTOVER_SH "$LMI_CUTOVER_SH" "re.sub(r'--unit=workspaces-luks-deadman\\b', '--unit=workspaces-luks-deadman-v2', s, 1)"
   mutate "G4-P2 the state print names another dead-man service" 1 LMI_LUKS_TF "$T" "s.replace('workspaces-luks-deadman.timer workspaces-luks-deadman.service --no-pager', 'workspaces-luks-deadman.timer workspaces-luks-deadman-old.service --no-pager', 1)"
-  # A deleted row must not pass silently: 15 Guard 1 + 17 Guard 2 + 14 Guard 3 + 30 Guard 4 rows.
-  MUT_ROWS_EXPECTED=76
-  if [[ "$mut_rows" -ne "$MUT_ROWS_EXPECTED" ]]; then
-    printf 'FAIL - %s mutation rows ran, expected %s\n' "$mut_rows" "$MUT_ROWS_EXPECTED"
-    exit 1
+  # Exact partition (three verdicts). A deleted row must not pass silently: 15 Guard 1 + 17 Guard 2
+  # rows run here, 14 Guard 3 + 30 Guard 4 rows run under --rows=g34. The first verdict counts the rows
+  # that actually RAN, per guard, against the half the ARGUMENT asked for, so an edit to the selection
+  # (a case arm, a reassignment after it, sel_ok) that runs the wrong rows reds here, not only a
+  # deleted row. Every row reaches mutate() or extra() and is either run or skipped, so run + skipped
+  # is always all 76.
+  MUT_ROWS_TOTAL=76
+  # The expectation reads the argument the process was started with (_lmi_started_with, from the
+  # kernel's argv), never "$1" or the variable the selection reads, so one edit cannot move both sides.
+  if ! _lmi_start="$(_lmi_started_with)"; then
+    _lmi_want="(argv unreadable)"
+  elif [[ "$_lmi_start" == --rows=g34 ]]; then
+    _lmi_want="G1=0 G2=0 G3=14 G4=30"
+  else
+    _lmi_want="G1=15 G2=17 G3=0 G4=0"
+  fi
+  _lmi_got="G1=${ran_g[G1]:-0} G2=${ran_g[G2]:-0} G3=${ran_g[G3]:-0} G4=${ran_g[G4]:-0}"
+  if [[ "$_lmi_got" == "$_lmi_want" ]]; then
+    ok "partition: the rows that ran are exactly the '${_lmi_start:-<no argument>}' half ($_lmi_got)"
+  else
+    no "partition: the '${_lmi_start:-<no argument>}' half ran $_lmi_got, want $_lmi_want"
+  fi
+  if [[ $((mut_rows + mut_skipped)) -eq "$MUT_ROWS_TOTAL" ]]; then
+    ok "partition: run + skipped rows = $MUT_ROWS_TOTAL"
+  else
+    no "partition: run $mut_rows + skipped $mut_skipped rows != $MUT_ROWS_TOTAL"
+  fi
+  bad_keys=""
+  for k in "${!EXPECT_FAIL[@]}"; do
+    case "${k%%-*}" in G1|G2|G3|G4) ;; *) bad_keys+=" $k" ;; esac
+  done
+  if [[ -z "$bad_keys" ]]; then
+    ok "partition: every EXPECT_FAIL key belongs to exactly one half (G1/G2 or G3/G4)"
+  else
+    no "partition: EXPECT_FAIL keys in no half:$bad_keys"
+  fi
+  # The G3+G4 half exists only because the sibling wrapper runs it. Discovery is `find *.test.sh` and a
+  # stale shard row degrades rather than fails, so a deleted, renamed or re-pointed wrapper would drop
+  # 44 rows from CI while both counts above stay green (CTO review ruling 2026-12-17, #13796). Both
+  # halves assert the wrapper: it exists, runs this file with its
+  # half argument, and holds a shard-leg row distinct from this file's (P2: the halves run in parallel).
+  # The wrapper's whole code body is pinned, not two of its lines: an `exit 0` above the run keeps
+  # any line-presence check green while the wrapper runs nothing and the runner grades it PASS.
+  _lmi_wrap="$DIR/luks-monitor-install-g34.test.sh"
+  _lmi_wrap_want="$(cat <<'WRAP'
+set -uo pipefail
+main="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/luks-monitor-install.test.sh"
+[[ -r "$main" ]] || { printf 'FAIL - %s is missing or unreadable; the G3+G4 rows did not run\n' "$main"; exit 2; }
+out="$(mktemp "${TMPDIR:-/tmp}/lmi-g34.XXXXXX")" || { printf 'FAIL - mktemp failed; the G3+G4 rows did not run\n'; exit 2; }
+trap 'rm -f "$out"' EXIT
+bash "$main" --rows=g34 2>&1 | tee "$out"
+rc="${PIPESTATUS[0]}"
+[[ "$rc" -eq 0 ]] || { printf 'FAIL - %s --rows=g34 exited %s\n' "$main" "$rc"; exit "$rc"; }
+want="[ok] partition: the rows that ran are exactly the '--rows=g34' half (G1=0 G2=0 G3=14 G4=30)"
+grep -qxF -- "$want" "$out" || { printf 'FAIL - %s passed without running the G3+G4 rows (no line: %s)\n' "$main" "$want"; exit 1; }
+WRAP
+)"
+  _lmi_wrap_got="$(grep -vE '^[[:space:]]*(#|$)' "$_lmi_wrap" 2>/dev/null)"
+  if [[ -n "$_lmi_wrap_got" && "$_lmi_wrap_got" == "$_lmi_wrap_want" ]]; then
+    ok "split: the g34 wrapper's code is exactly the run of this file with --rows=g34 and its G3+G4 check"
+  else
+    no "split: luks-monitor-install-g34.test.sh is missing or its code changed — the G3+G4 rows may not run in CI (want only the pinned body)"
+  fi
+  # The CI refusal of a stray LMI_MUTANT is all that stops a workflow-set value from turning an outer
+  # run into a row-less inner one, so it is exercised: a value naming no outer run must exit 2, named.
+  _lmi_ref_rc=0
+  _lmi_ref_out="$(CI=true LMI_MUTANT="$MUT/no-outer-run" bash "$SELF" 2>&1)" || _lmi_ref_rc=$?
+  if [[ "$_lmi_ref_rc" -eq 2 && "$_lmi_ref_out" == *"no outer run of this file spawned this one"* ]]; then
+    ok "split: under CI an LMI_MUTANT that names no outer run is refused (rc 2)"
+  else
+    no "split: under CI a stray LMI_MUTANT was not refused (rc $_lmi_ref_rc) — it would skip every mutation row"
+  fi
+  _lmi_legs="$DIR/suite-shard-legs.tsv"
+  _lmi_leg_main="$(awk -F'\t' '$1=="apps/web-platform/infra/luks-monitor-install.test.sh"{print $2}' "$_lmi_legs" 2>/dev/null)"
+  _lmi_leg_g34="$(awk -F'\t' '$1=="apps/web-platform/infra/luks-monitor-install-g34.test.sh"{print $2}' "$_lmi_legs" 2>/dev/null)"
+  if [[ "$_lmi_leg_main" =~ ^[0-9]+$ && "$_lmi_leg_g34" =~ ^[0-9]+$ && "$_lmi_leg_main" != "$_lmi_leg_g34" ]]; then
+    ok "split: the halves are pinned to different shard legs ($_lmi_leg_main, $_lmi_leg_g34)"
+  else
+    no "split: suite-shard-legs.tsv must pin both halves to different legs (main='$_lmi_leg_main' g34='$_lmi_leg_g34')"
   fi
 fi
 
 printf '\n%s passed, %s failed\n' "$pass" "$fail"
+[[ "$(_lmi_started_with)" != --rows=g34 ]] || _lmi_half_rows=44
 
 # Anti-vacuity floor. The threshold sits on the line directly above its `if`. It is EXACT: 111 is the
-# measured inner-run (LMI_MUTANT=1) assertion count, and the outer run adds the 76 mutation rows
-# (MUT_ROWS_EXPECTED), so deleting any one check, not only a whole block, trips it. Adding a check
-# means raising 111 here.
+# measured inner-run assertion count, and the outer run adds the mutation rows its argument asks for
+# (32, or 44 under --rows=g34) plus the 3 partition and 3 split verdicts, so deleting any one check, not
+# only a whole block, trips it. Adding a check means raising 111 here.
 _lmi_mut_floor="${LMI_MUTANT:+0}"
-MIN_ASSERTIONS=$((111 + ${_lmi_mut_floor:-76}))
+_lmi_outer_floor=$((${_lmi_half_rows:-32} + 6))
+MIN_ASSERTIONS=$((111 + ${_lmi_mut_floor:-$_lmi_outer_floor}))
 if [[ "$pass" -lt "$MIN_ASSERTIONS" ]]; then
   printf 'FAIL - only %s assertions passed (floor %s) — a block stopped running\n' "$pass" "$MIN_ASSERTIONS"
   exit 1

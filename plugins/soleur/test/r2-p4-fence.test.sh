@@ -1244,6 +1244,7 @@ CZ_CLASSES=(
   '.github/workflows/infra-validation.yml|excluded|plan is pull_request-only, Tier-A read'
   '.github/workflows/scheduled-zot-restart-loop.yml|excluded|no terraform command, text only'
   '.github/actions/infra-credentials/action.yml|excluded|an output description names init; runs no terraform'
+  'apps/web-platform/infra/scripts/relay-inngest-flip-read-token.sh|excluded|names init only in its root_uninitialised remedy text; runs terraform version and output, never init (#12158)'
   'apps/keyward/bin/keyward-admin.ts|attended|Operator-reserved hold'
   'apps/cla-evidence/infra/bootstrap.sh|attended|Operator-reserved hold'
   'apps/web-platform/scripts/bootstrap-live-verify.sh|attended|Operator-reserved hold'

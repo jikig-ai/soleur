@@ -919,6 +919,21 @@ ac3 = []
 # LOADER_REL) alongside workflow jobs; inspect full `doppler ... secrets get <args>` command spans
 # (handling flags before secrets/name, quoted names/configs, variadic multi-secret args, and
 # earlier-line `DOPPLER_CONFIG=prd_terraform` assignments in the same step body).
+# with_ci() / ci_key(): the case-insensitive `with:` / `inputs:` key reader (#12158 review SE-1). Defined here, before
+# G1j, its first caller; the full contract sits at the OPT-IN WALKER below.
+# THE FOLD IS .upper() (SEC-9): the runner's OrdinalIgnoreCase compares upper-case mappings, so `ı` (U+0131) and
+# `ſ` (U+017F) match `I` and `S` there. `.lower()` and `.casefold()` both leave them unmatched, so a key spelled
+# `ınngeſt-flip-read-token` would opt in at run time and pass every row. `.upper()` over-matches a few expanding
+# letters (`ß` -> `SS`) that the runner keeps distinct: that reds, never passes.
+def ci_key(k):
+    return k.upper()
+
+def with_ci(w, key):
+    """Every value whose key upper-case-folds to `key`'s, in document order ([] when `w` is not a mapping)."""
+    if not isinstance(w, dict):
+        return []
+    return [w[k] for k in w if isinstance(k, str) and ci_key(k) == ci_key(key)]
+
 TIER_B_NAME_SET = set(TIER_B_NAMES)
 def _cfg_env_is_prd_terraform(j, st):
     for env in (st.get("env"), j.body.get("env"), (docs[j.rel][0].get("env") if isinstance(docs[j.rel][0], dict) else None)):
@@ -993,8 +1008,10 @@ for j in jobs:
         # fallback: on an unbound dispatch the Tier-B input resolves empty and the loader fails
         # closed — unless a `doppler-token-legacy` is passed, in which case the legacy arm
         # supplies credentials UNGATED on that dispatch.
-        elif "" in j.arms and any(str((st.get("with") or {}).get("doppler-token-legacy") or "") != ""
-                                  for st in lsteps):
+        # Input names are case-insensitive at the runner (#12158 review SE-1): `Doppler-Token-Legacy:` counts too.
+        # It reads through with_ci() (TD-F4), so the one fold reaches this row too.
+        elif "" in j.arms and any(str(v or "") != ""
+                                  for st in lsteps for v in with_ci(st.get("with"), "doppler-token-legacy")):
             g1j_bad.append("%s -> empty `||` arm while a doppler-token-legacy fallback is passed" % j.id)
     # (#9755 review, fix round 2) The sibling `''`-arm clause, for EVERY `''`-armed job (loader
     # or not — the exposure is the unbound dispatch, not the loader call): an UNCONDITIONAL
@@ -2201,6 +2218,49 @@ check("G6c: no root declares a doppler_secret / doppler_service_token / data dop
 check("G6c2: no terraform_data stores the token -- no `input` naming it and no `triggers_replace` "
       "naming it outside sha256(...)", not g6_bad_c2, g6_bad_c2[:5])
 
+# G6c-ifp (#12158, ADR-241 D3, plan Guard 4) -- no Terraform write into the Tier-B carrier. The project
+# soleur-infra-privileged is filled by the operator (or a relay) so its values never touch state; a stateful
+# doppler_* resource or data block on it in ANY root would put a Tier-B value (or a reader of all of them) into
+# Tier-A-readable state. Same population and type set as G6c (block_bodies over every root's .tf, comment-stripped),
+# a second literal/address pair, and its own row prefix, so the github-app matcher cannot be what reds a mutant.
+# The `.tf.json` twin: tf_files never reads one, so any .tf.json naming a stateful doppler_* type AND the project
+# (by literal or address) reds. Kept although the repo has no .tf.json today (review CS-2): Terraform loads
+# .tf.json and tf_files does not, so dropping this loop would make the first one invisible to every limb above;
+# G6c3 and G7c2 scan .tf.json the same way. Likewise the doppler_config.infra_privileged_* address alternation
+# names no live block: it is the next resource a root would declare on the carrier. The declared limb pins the
+# address pair to the live declarations: a renamed doppler_project/doppler_environment would leave the address
+# matcher stale while it read green.
+G6_IFP_LIT = re.compile(r'"soleur-infra-privileged"')
+G6_IFP_ADDR = re.compile(r"\bdoppler_(?:project\.infra_privileged|environment\.infra_privileged_prd|config\.infra_privileged_[A-Za-z0-9_]+)\b")
+G6_STATEFUL_TEXT = re.compile(r'"%s"' % G6_STATEFUL.pattern[1:-1])
+g6_ifp_bad, g6_ifp_decl = [], set()
+for rel, t in g6_tf:
+    for m, b in block_bodies(t, RES_OPEN) + block_bodies(t, DATA_OPEN):
+        typ, nm = m.group(1), m.group(2)
+        kind = "data" if m.group(0).startswith("data") else "resource"
+        if kind == "resource" and typ == "doppler_project" and nm == "infra_privileged" \
+                and re.search(r'^\s*name\s*=\s*"soleur-infra-privileged"\s*$', b, re.M):
+            g6_ifp_decl.add("doppler_project.infra_privileged")
+        if kind == "resource" and typ == "doppler_environment" and nm == "infra_privileged_prd" \
+                and re.search(r"^\s*project\s*=\s*doppler_project\.infra_privileged\.name\s*$", b, re.M):
+            g6_ifp_decl.add("doppler_environment.infra_privileged_prd")
+        if G6_STATEFUL.match(typ) and (G6_IFP_LIT.search(b) or G6_IFP_ADDR.search(b)):
+            g6_ifp_bad.append("%s %s %s.%s on soleur-infra-privileged" % (rel, kind, typ, nm))
+for r in sorted(tf_root_files):
+    for f in sorted(os.listdir(os.path.join(REPO, r))):
+        if not f.endswith(".tf.json"):
+            continue
+        body = open(os.path.join(REPO, r, f), encoding="utf-8", errors="replace").read()
+        if G6_STATEFUL_TEXT.search(body) and (G6_IFP_LIT.search(body) or G6_IFP_ADDR.search(body)):
+            g6_ifp_bad.append("%s/%s (.tf.json) names a stateful doppler_* type and soleur-infra-privileged" % (r, f))
+G6_IFP_DECL_WANT = {"doppler_project.infra_privileged", "doppler_environment.infra_privileged_prd"}
+check("G6c-ifp: no root declares a doppler_secret / doppler_service_token / data doppler_secret(s) (or a sync, "
+      "webhook, member or integration) on the Tier-B carrier soleur-infra-privileged, by literal or by its "
+      "project/environment/config address, in .tf or .tf.json (ADR-241 D3) [%d .tf files, declared=%s]"
+      % (len(g6_tf), sorted(g6_ifp_decl)),
+      len(g6_tf) >= 1 and g6_ifp_decl == G6_IFP_DECL_WANT and not g6_ifp_bad,
+      "tf=%d missing-declarations=%s bad=%s" % (len(g6_tf), sorted(G6_IFP_DECL_WANT - g6_ifp_decl), g6_ifp_bad[:5]))
+
 # G6c3 (ADR-350) -- customer GitHub App signing key and App ID never enter Terraform state.
 # Scans comment-scrubbed *.tf (catching inline comments, locals, for_each, github_actions_secret,
 # output, terraform_data, doppler_*) AND *.tf.json across all Terraform roots.
@@ -2848,7 +2908,8 @@ G6_OPTIN_EXPECTED = ({"workflows/apply-deploy-pipeline-fix.yml::apply",
 # owner/repo/.github/...@ref pin (g7f_target normalises all three). G8b then requires the one
 # canonical spelling, so a variant is counted here AND refused there.
 G8_LOADER_TARGET, G8_LOADER_CANON = "actions/infra-credentials", "./.github/actions/infra-credentials"
-G8_OPTIN_KEYS = ("r2-account-tokens", "github-app-runtime-token", "doppler-token-tf", "doppler-token-r2-account-tokens")
+G8_OPTIN_KEYS = ("r2-account-tokens", "github-app-runtime-token", "doppler-token-tf", "doppler-token-r2-account-tokens",
+                 "inngest-flip-read-token")
 def is_loader(uses):
     return g7f_target(uses) == G8_LOADER_TARGET
 
@@ -2863,18 +2924,24 @@ def raw_steps(j):
 # literal-`true`-only count is blind to an `${{ ... }}` expression that evaluates to "true" at run
 # time. Values are compared by EXACT string (no strip, no bool coercion) against an expected
 # (job -> value) map, so an expression where `true` belongs, a `yes`, or a `' true'` reds as well.
+# INPUT NAMES ARE CASE-INSENSITIVE (#12158 review SE-1): the Actions runner builds step inputs in an
+# OrdinalIgnoreCase dictionary and `${{ inputs.X }}` resolves case-insensitively, so `Inngest-Flip-Read-Token: true`
+# opts a job in exactly as `inngest-flip-read-token: true` does. with_ci() is the ONE case-folded `with:`/`inputs:`
+# key VALUE reader for every loader-input row (G1j legacy fallback, G6q, G8a, G8c, G8k via loader_optins, and G8b's
+# opt-in-to-a-non-loader check). ci_key() and with_ci() are defined above G1j, which runs first, with the SEC-9
+# note on why the fold is .upper(). G8b's separate spelling check refuses any spelling of an opt-in key that is
+# not byte-equal to the declared input name, and folds with the same ci_key(). Two case variants on one step
+# (`x: false` + `X: true`) collapse to their joined values, which is never a mapped value, so they red.
 def loader_optins(key):
     got = {}
     for j in jobs:
         for st in raw_steps(j):
             if not is_loader(st.get("uses")):
                 continue
-            w = st.get("with")
-            if not isinstance(w, dict) or key not in w:
+            vals = ["" if x is None else str(x) for x in with_ci(st.get("with"), key)]
+            if not vals or all(v == "false" for v in vals):
                 continue
-            v = "" if w[key] is None else str(w[key])
-            if v != "false":
-                got[j.id] = v
+            got[j.id] = vals[0] if len(vals) == 1 else "|".join(vals)
     return got
 
 def optin_diff(got, want):
@@ -3182,6 +3249,8 @@ def is_broad_loader(st):
     if not is_loader(st.get("uses")):
         return False
     w = st.get("with")
+    # Exact-case on purpose (#12158 review SE-1): a case-variant `Doppler-Project:` is read as broad, which only
+    # WIDENS the G8d population. Folding it here would move a step out of the check, so this reader stays exact.
     return not (isinstance(w, dict) and str(w.get("doppler-project", "")) == "soleur-deploy-channel")
 
 dtf_pop = [j for j in jobs if any(is_broad_loader(st) for st in raw_steps(j))]
@@ -3281,6 +3350,26 @@ check("G8d: the doppler-token-tf opt-ins equal the needs set derived from the tr
       "script), with no unclassified job [%d broad loader jobs, %d roots, %d derived needs]"
       % (len(dtf_pop), len(dtf_roots), len(dtf_derived)),
       not g8d_bad, " ".join(g8d_bad))
+
+# G8k (#12158, plan Guard 3) -- the EXACT inngest-flip-read-token map. The loader WITHHOLDS every key whose name
+# carries the stem INNGEST_FLIP_READ and delivers DOPPLER_TOKEN_INNGEST_FLIP_READ (a reader of every
+# soleur-inngest/prd key: the Redis LUKS passphrase, the TLS key, the Inngest signing and event keys) only to a
+# job that opts in. Same walker as G6q/G8a/G8c (loader_optins: present and anything but the literal `false`
+# counts, compared by exact string under the bool-free _G8StrLoader, so `true`, "true" and 'true' are all the
+# string true), and the same reviewed-map shape as G8c. EMPTY in PR 1 on the live tree and the fixture: no job
+# opts in until PR 2 opts inngest_host_replace in, which adds that one job here AND the `with:` line on its loader
+# step, in the same PR (runbook infra-credential-tiers-8209.md). Values must be the literal true: an
+# `${{ ... }}` expression (or yes/1) reds, here and in the map itself. One literal for the live tree and the fixture
+# (no `if CHECK_GIT` split, review CS-2/PAT-4): both are empty in PR 1. PR 2 introduces the CHECK_GIT split (as
+# DTF_OPTIN_EXPECTED has) only if its live job and the fixture's job differ.
+IFR_OPTIN_EXPECTED = {}
+ifr_optin = loader_optins("inngest-flip-read-token")
+g8k_bad = ["map value %s=%r is not the literal true" % (k, v) for k, v in sorted(IFR_OPTIN_EXPECTED.items()) if v != "true"]
+g8k_bad += ["opt-in value %s=%r is not the literal true" % (k, v) for k, v in sorted(ifr_optin.items()) if v != "true"]
+check("G8k: exactly the jobs in IFR_OPTIN_EXPECTED (none in PR 1, #12158) opt in to inngest-flip-read-token, each "
+      "with the literal value true [%d opted in, %d expected]" % (len(ifr_optin), len(IFR_OPTIN_EXPECTED)),
+      ifr_optin == IFR_OPTIN_EXPECTED and not g8k_bad,
+      "%s %s" % (optin_diff(ifr_optin, IFR_OPTIN_EXPECTED), g8k_bad[:5]))
 
 # G8e (#13623-B) -- exactly the three R2 jobs name the R2 read token, and only as the value of the loader
 # step's `doppler-token-r2-account-tokens` input; the drift job's value is exactly its web-leg expression (an
@@ -3987,19 +4076,19 @@ check("G8j: every CI Doppler CLI tar extraction runs `unset TAR_OPTIONS` immedia
       g8j_sites >= TAR_SITES_FLOOR and not g8j_bad,
       g8j_bad[:6])
 
-# G8b (#13199 P3, R6/S5; #13626) -- every job that opts into r2-account-tokens, github-app-runtime-token or
-# doppler-token-tf has EXACTLY ONE loader step: every loader run writes the stand-ins (R2, App token, and the
-# DOPPLER_TOKEN_TF stand-in) before its split, so a later loader step overwrites the delivered value. The
-# opt-in inputs it guards include the R2 read token's doppler-token-r2-account-tokens. The population is the
-# union of the three opt-in maps, asserted equal to the expected
+# G8b (#13199 P3, R6/S5; #13626; #12158) -- every job that opts into r2-account-tokens, github-app-runtime-token,
+# doppler-token-tf or inngest-flip-read-token has EXACTLY ONE loader step: every loader run writes the stand-ins
+# (R2, App token, and the DOPPLER_TOKEN_TF stand-in) before its split, so a later loader step overwrites the
+# delivered value. The opt-in inputs it guards include the R2 read token's doppler-token-r2-account-tokens. The
+# population is the union of the four opt-in maps (G8k's inngest-flip-read-token map, #12158, included), asserted equal to the expected
 # union, asserted EQUAL to the expected union as a set (not a count). Further clauses, each closing a
 # way around the job walk: (ii) every loader step anywhere is spelled exactly G8_LOADER_CANON (a
 # remote pin or a `..` path would run a different loader than the one this suite tests); (iii) no
 # step passes an opt-in input to anything but the loader (a renamed copy); (iv) no composite action
 # at ANY depth under actions/, other than the loader, uses the loader or carries its R2 names, read
 # from parsed YAML. Reusable (workflow_call) workflows are walked as jobs already and are not banned.
-g8b_pop = set(r2_optin) | set(g6_optin) | set(dtf_optin)
-g8b_want = set(R2_OPTIN_EXPECTED) | set(G6_OPTIN_EXPECTED) | set(DTF_OPTIN_EXPECTED)
+g8b_pop = set(r2_optin) | set(g6_optin) | set(dtf_optin) | set(ifr_optin)
+g8b_want = set(R2_OPTIN_EXPECTED) | set(G6_OPTIN_EXPECTED) | set(DTF_OPTIN_EXPECTED) | set(IFR_OPTIN_EXPECTED)
 g8b_bad = []
 for j in jobs:
     for st in raw_steps(j):
@@ -4007,8 +4096,13 @@ for j in jobs:
         if is_loader(u) and u != G8_LOADER_CANON:
             g8b_bad.append("%s spells the loader %r, not %s" % (j.id, u, G8_LOADER_CANON))
         w = st.get("with")
-        if not is_loader(u) and isinstance(w, dict) and any(k in w for k in G8_OPTIN_KEYS):
+        if not is_loader(u) and any(with_ci(w, k) for k in G8_OPTIN_KEYS):
             g8b_bad.append("%s passes an opt-in input to %r, not the loader" % (j.id, u))
+        # SE-1: the runner folds input-name case, so a non-canonical spelling is the same opt-in in a form every
+        # byte-equal grep (runbook, review, the loader's own tests) misses. Only the declared spelling is admitted.
+        if is_loader(u) and isinstance(w, dict):
+            g8b_bad.extend("%s spells the loader input %r, not %s" % (j.id, k, c) for k in w if isinstance(k, str)
+                           for c in G8_OPTIN_KEYS if ci_key(k) == ci_key(c) and k != c)
     if j.id in g8b_pop:
         k = sum(1 for st in raw_steps(j) if is_loader(st.get("uses")))
         if k != 1:
@@ -4021,9 +4115,10 @@ for rel, (doc, text) in sorted(docs.items()):
         if isinstance(st, dict) and is_loader(st.get("uses")):
             g8b_bad.append("composite %s uses the loader" % rel)
     ins = doc.get("inputs")
-    if (isinstance(ins, dict) and any(k in ins for k in G8_OPTIN_KEYS)) or "CF_API_TOKEN_R2" in text:
+    # with_ci() returns one entry per matching key (a bare `X:` yields [None]), so a non-empty list is "declared".
+    if any(with_ci(ins, k) for k in G8_OPTIN_KEYS) or "CF_API_TOKEN_R2" in text:
         g8b_bad.append("composite %s carries the loader's R2 opt-in or names (a copy?)" % rel)
-check("G8b: every opted-in job (r2-account-tokens, github-app-runtime-token or doppler-token-tf) has exactly one loader step, every "
+check("G8b: every opted-in job (r2-account-tokens, github-app-runtime-token, doppler-token-tf or inngest-flip-read-token) has exactly one loader step, every "
       "loader step is spelled %s, and no other action wraps or copies the loader [%d opted-in jobs, %d expected]"
       % (G8_LOADER_CANON, len(g8b_pop), len(g8b_want)),
       g8b_pop == g8b_want and not g8b_bad,
@@ -4125,7 +4220,7 @@ check("G6u: every unit or drop-in that loads /etc/default/soleur-doppler-token a
 
 print("\n".join(out))
 PY
-CENSUS_ROWS=65  # 66 -> 65 (Track B decommission PR B): -1 row (G1i-ck retired with apply-ci-ssh-key-root.yml; soleur-ci-ssh retired from G7_PROJECTS). Earlier: 65 -> 66 (merge of #10582 G1b PR-B into #13786): combines #13786 (+1 row, G1i-ck: the ci-ssh key root's extract step reads only the GIT_DATA_ROOT_STATE_* pair, no fallback; soleur-ci-ssh joins G7_PROJECTS as an owned project) and #10582 G1b PR-B (+2 rows, G1j-ssh: every cf-tunnel-ssh-bridge caller declares a literal Tier-B environment + passes doppler-token-ssh-bridge, and G8h-ssh: secrets.DOPPLER_TOKEN_SSH_BRIDGE restricted to literal-Tier-B bridge inputs, apply::ssh_token_gate, and drift-check::ssh_token_drift; G1g widened to composite actions + SSH_BRIDGE_TRIO_NAMES; G1l widened to all 6 trio names; G8j TAR_SITES_FLOOR 8 -> 13). 61 -> 63 (#13696): +2 rows, G8i (S5 3-layer pre-loader step allow-list + env steering ban across all loader jobs through broad mint) and G8j (repo-wide CI Doppler CLI tar `unset TAR_OPTIONS` guard). 60 -> 61 (#13626 review): +1 row, G8h (secrets.DOPPLER_TOKEN_INFRA_PRIVILEGED is bound only at the four shapes present today: loader input, mint broad shape, named workflow_call pass-through, presence boolean). 56 -> 60 (#13626, #13623-B): +4 rows, G8c (the exact doppler-token-tf map), G8d (the needs set derived from the tree equals it; G8f is its unseen-instance mutant, not a row), G8e (exactly the R2 jobs name the R2 read token, only as the loader input) and G8g (every token reader refuses the stand-in). 55 -> 56 (#13623-A): +1 row, G7k (every G7 project resolves a doppler_project and a doppler_environment, each with lifecycle { prevent_destroy = true }); soleur-r2-account-tokens joins G7_PROJECTS. 54 -> 55 (#13199 P3 review): no new row; the floor sat one below the 55 rows H0 measures green, and slack in a floor is attack budget. 52 -> 54 (#13199 P3): +2 rows, G8a (the exact r2-account-tokens opt-in map, values included) and G8b (one loader step per opted-in job, no composite wraps the loader); G6q now counts any value but the literal false (S2). Previously: 51 -> 52 (#9294 PR-B): +1 row, G1l (no job names the deploy-channel trio outside a literal Tier-B environment; trio names added to TIER_B_NAMES so G1g applies). Previously: 49 -> 51 (#9294 review round 1): +2 rows, G7c2 (no github_actions_* resource in a narrow-D11-project file) and G1d-bis (every covered env carries deployment_branch_policy { custom_branch_policies = true }); G7i also gained argv-totality and arm-totality clauses inside its existing row. Previously: # 48 -> 49 (#9294): +1 row, G7i (the infra-credentials loader's narrow deploy-channel arm — allow-list, empty-token refusal, no prd_terraform read). Previously: # 47 -> 48 (#10990): +1 row, G1k (AC7b limb 3 — local .sh state-writers source their ambient AWS_* pair from a Tier-B name). Previously: # 46 -> 47 (#9927 8b): +1 row, G1j (every loader job declares a Tier-B environment). Previously: # 43 -> 45 (#9879): +2 rows, G4h (no removed/moved over a sole-copy address) and G4h2 (the exact sole-copy set); main carries 43 live rows against a floor of 42 (the floor sat one below the live count), and the floor is now exactly the live count. 45 -> 46 (#9879 round 2): +1 row, G4h4 (the live removed/moved counts equal the unscrubbed count). 22 -> 23 (#9215): G1i-rk, the root-key extract-precedence row. 23 -> 34 (#8609): Guard 6, G6a..G6l.
+CENSUS_ROWS=68  # 65 -> 68 (2026-12-17, #12158 D2-3 PR 1; measured: H0 green on 68 rows): +2 rows, G8k (the exact inngest-flip-read-token opt-in map, empty in PR 1) and G6c-ifp (no stateful doppler_* resource or data block on the Tier-B carrier soleur-infra-privileged, .tf and .tf.json, ADR-241 D3), plus +1 for G6c3 (ADR-350 Wave 3B PR 1), which added a live row without raising this floor (main measured 66 rows against 65). Earlier: 66 -> 65 (Track B decommission PR B): -1 row (G1i-ck retired with apply-ci-ssh-key-root.yml; soleur-ci-ssh retired from G7_PROJECTS). Earlier: 65 -> 66 (merge of #10582 G1b PR-B into #13786): combines #13786 (+1 row, G1i-ck: the ci-ssh key root's extract step reads only the GIT_DATA_ROOT_STATE_* pair, no fallback; soleur-ci-ssh joins G7_PROJECTS as an owned project) and #10582 G1b PR-B (+2 rows, G1j-ssh: every cf-tunnel-ssh-bridge caller declares a literal Tier-B environment + passes doppler-token-ssh-bridge, and G8h-ssh: secrets.DOPPLER_TOKEN_SSH_BRIDGE restricted to literal-Tier-B bridge inputs, apply::ssh_token_gate, and drift-check::ssh_token_drift; G1g widened to composite actions + SSH_BRIDGE_TRIO_NAMES; G1l widened to all 6 trio names; G8j TAR_SITES_FLOOR 8 -> 13). 61 -> 63 (#13696): +2 rows, G8i (S5 3-layer pre-loader step allow-list + env steering ban across all loader jobs through broad mint) and G8j (repo-wide CI Doppler CLI tar `unset TAR_OPTIONS` guard). 60 -> 61 (#13626 review): +1 row, G8h (secrets.DOPPLER_TOKEN_INFRA_PRIVILEGED is bound only at the four shapes present today: loader input, mint broad shape, named workflow_call pass-through, presence boolean). 56 -> 60 (#13626, #13623-B): +4 rows, G8c (the exact doppler-token-tf map), G8d (the needs set derived from the tree equals it; G8f is its unseen-instance mutant, not a row), G8e (exactly the R2 jobs name the R2 read token, only as the loader input) and G8g (every token reader refuses the stand-in). 55 -> 56 (#13623-A): +1 row, G7k (every G7 project resolves a doppler_project and a doppler_environment, each with lifecycle { prevent_destroy = true }); soleur-r2-account-tokens joins G7_PROJECTS. 54 -> 55 (#13199 P3 review): no new row; the floor sat one below the 55 rows H0 measures green, and slack in a floor is attack budget. 52 -> 54 (#13199 P3): +2 rows, G8a (the exact r2-account-tokens opt-in map, values included) and G8b (one loader step per opted-in job, no composite wraps the loader); G6q now counts any value but the literal false (S2). Previously: 51 -> 52 (#9294 PR-B): +1 row, G1l (no job names the deploy-channel trio outside a literal Tier-B environment; trio names added to TIER_B_NAMES so G1g applies). Previously: 49 -> 51 (#9294 review round 1): +2 rows, G7c2 (no github_actions_* resource in a narrow-D11-project file) and G1d-bis (every covered env carries deployment_branch_policy { custom_branch_policies = true }); G7i also gained argv-totality and arm-totality clauses inside its existing row. Previously: # 48 -> 49 (#9294): +1 row, G7i (the infra-credentials loader's narrow deploy-channel arm — allow-list, empty-token refusal, no prd_terraform read). Previously: # 47 -> 48 (#10990): +1 row, G1k (AC7b limb 3 — local .sh state-writers source their ambient AWS_* pair from a Tier-B name). Previously: # 46 -> 47 (#9927 8b): +1 row, G1j (every loader job declares a Tier-B environment). Previously: # 43 -> 45 (#9879): +2 rows, G4h (no removed/moved over a sole-copy address) and G4h2 (the exact sole-copy set); main carries 43 live rows against a floor of 42 (the floor sat one below the live count), and the floor is now exactly the live count. 45 -> 46 (#9879 round 2): +1 row, G4h4 (the live removed/moved counts equal the unscrubbed count). 22 -> 23 (#9215): G1i-rk, the root-key extract-precedence row. 23 -> 34 (#8609): Guard 6, G6a..G6l.
 # 41 -> 42 (#9321 PR-2, 2026-10-03): G7f, the App-token composite and callers source-shape row.
 # 34 -> 38 (#8609 review): G6o (plan-context invariance), G6q (exact opt-in set), G6s (cosign
 # caller-ref pin), G6u (UnsetEnvironment sweep).
@@ -4993,6 +5088,28 @@ resource "doppler_config" "github_app_runtime_prd_retired" {
   project     = doppler_project.github_app_runtime.name
   environment = doppler_environment.github_app_runtime_prd.slug
   name        = "prd_retired"
+  lifecycle {
+    prevent_destroy = true
+  }
+}
+EOF
+
+# #12158 (G6c-ifp): the Tier-B carrier project and its prd environment, mirroring
+# apps/web-platform/infra/infra-privileged-environment.tf. G6c-ifp requires both declarations, so its address
+# matcher (doppler_project.infra_privileged / doppler_environment.infra_privileged_prd) cannot go stale on a
+# rename while it reads green.
+cat > "$FIX/tree/apps/web-platform/infra/infra-privileged-environment.tf" <<'EOF'
+resource "doppler_project" "infra_privileged" {
+  name        = "soleur-infra-privileged"
+  description = "fixture"
+  lifecycle {
+    prevent_destroy = true
+  }
+}
+resource "doppler_environment" "infra_privileged_prd" {
+  project = doppler_project.infra_privileged.name
+  slug    = "prd"
+  name    = "Production"
   lifecycle {
     prevent_destroy = true
   }
@@ -7973,6 +8090,128 @@ if mutate g8b-dtf-input-to-non-loader "$MUTDIR/tree/.github/workflows/marketplac
   fixcensus "$MUTDIR" "$T/mut/g8b-dtf-input.tsv" ""
   mutant_red g8b-dtf-input-to-non-loader wf_row "$T/mut/g8b-dtf-input.tsv" "G8b:"
 fi
+# ── G8k (#12158, plan Guard 3) -- the inngest-flip-read-token opt-in map ──────────────
+# IFR_OPTIN_EXPECTED is EMPTY in PR 1, on the live tree and the fixture alike, so any opt-in reds whatever its
+# spelling (row 1: bare true; row 1b: "true" and 'true', which YAML hands over as the same string), and an
+# expression value reds (row 2). Row 3 is PR 2-shaped: a checker copy whose fixture map names ONE job
+# (zz-ifr.yml::host_replace) while a second job opts in. Row 4 drives the census code: the input passed to a
+# non-loader step reds G8b (dropping the key from G8_OPTIN_KEYS turns that green), an IFR-only job with a second
+# loader step reds G8b (dropping the IFR map from both g8b sets turns that green), and the PR 2-shaped must-PASS
+# holds G8k AND G8b green (dropping the map from only one g8b set reds it). Row 5: `false` is not an opt-in.
+MUTDIR="$(fixcopy g8k-true)"; assert_fixture_dir "$MUTDIR"
+if mutate g8k-opt-in-true "$MUTDIR/tree/.github/workflows/tierb-apply.yml" 1 '/^          doppler-token-tf: true$/a\          inngest-flip-read-token: true'; then
+  fixcensus "$MUTDIR" "$T/mut/g8k-true.tsv" ""
+  mutant_red g8k-opt-in-true wf_row "$T/mut/g8k-true.tsv" "G8k:"
+fi
+MUTDIR="$(fixcopy g8k-dq)"; assert_fixture_dir "$MUTDIR"
+if mutate g8k-opt-in-double-quoted "$MUTDIR/tree/.github/workflows/tierb-apply.yml" 1 '/^          doppler-token-tf: true$/a\          inngest-flip-read-token: "true"'; then
+  fixcensus "$MUTDIR" "$T/mut/g8k-dq.tsv" ""
+  mutant_red g8k-opt-in-double-quoted wf_row "$T/mut/g8k-dq.tsv" "G8k:"
+fi
+MUTDIR="$(fixcopy g8k-sq)"; assert_fixture_dir "$MUTDIR"
+if mutate g8k-opt-in-single-quoted "$MUTDIR/tree/.github/workflows/tierb-apply.yml" 1 "/^          doppler-token-tf: true\$/a\\          inngest-flip-read-token: 'true'"; then
+  fixcensus "$MUTDIR" "$T/mut/g8k-sq.tsv" ""
+  mutant_red g8k-opt-in-single-quoted wf_row "$T/mut/g8k-sq.tsv" "G8k:"
+fi
+MUTDIR="$(fixcopy g8k-expr)"; assert_fixture_dir "$MUTDIR"
+if mutate g8k-expression-value "$MUTDIR/tree/.github/workflows/tierb-apply.yml" 1 '/^          doppler-token-tf: true$/a\          inngest-flip-read-token: ${{ inputs.x }}'; then
+  fixcensus "$MUTDIR" "$T/mut/g8k-expr.tsv" ""
+  mutant_red g8k-expression-value wf_row "$T/mut/g8k-expr.tsv" "G8k:"
+fi
+MUTDIR="$(fixcopy g8k-false)"; assert_fixture_dir "$MUTDIR"
+if mutate g8k-false-is-not-an-opt-in "$MUTDIR/tree/.github/workflows/tierb-apply.yml" 1 '/^          doppler-token-tf: true$/a\          inngest-flip-read-token: false'; then
+  fixcensus "$MUTDIR" "$T/mut/g8k-false.tsv" ""
+  if grep -q $'^ok\tG8k:' "$T/mut/g8k-false.tsv" && grep -q $'^ok\tG8b:' "$T/mut/g8k-false.tsv"; then
+    pass "G8k must-PASS: inngest-flip-read-token: false on a loader step stays GREEN on G8k and G8b"
+  else
+    fail "G8k must-PASS: a literal false opt-in went RED" "$(grep -E $'\tG8[kb]:' "$T/mut/g8k-false.tsv" | cut -c1-240)"
+  fi
+fi
+MUTDIR="$(fixcopy g8b-ifr-input)"; assert_fixture_dir "$MUTDIR"
+if mutate g8b-ifr-input-to-non-loader "$MUTDIR/tree/.github/workflows/marketplace-verify.yml" 1 '/^          installation-id: "166065653"$/a\          inngest-flip-read-token: true'; then
+  fixcensus "$MUTDIR" "$T/mut/g8b-ifr-input.tsv" ""
+  mutant_red g8b-ifr-input-to-non-loader wf_row "$T/mut/g8b-ifr-input.tsv" "G8b:"
+fi
+# SE-1 (#12158 review): the runner folds input-name case, so a case-variant key IS the opt-in. MEASURED (TD-F4, fix
+# round 2, on a copy under /var/tmp with with_ci() reverted to exact match): exactly 8 RED verdicts below turn GREEN --
+# G8k on `Inngest-Flip-Read-Token: true`, G8k on the U+0131/U+017F spelling (SEC-9), G8k on a `false` + upper-case
+# `true` collision on one step, G8b on a case-variant opt-in passed to a non-loader, and the pre-existing siblings of
+# the same class: G6q, G8a and G8c on a case-variant opt-in in a job none of their maps name, and G1j on a
+# case-variant doppler-token-legacy fallback under an empty `||` arm (G1j now reads through with_ci()). The two G8b
+# SPELLING verdicts (`Inngest-Flip-Read-Token`, `ınngeſt-flip-read-token`) stay RED under that revert by design: the
+# byte-equality spelling check folds with ci_key() directly, not through with_ci().
+MUTDIR="$(fixcopy g8k-case)"; assert_fixture_dir "$MUTDIR"
+if mutate g8k-opt-in-mixed-case-key "$MUTDIR/tree/.github/workflows/tierb-apply.yml" 1 '/^          doppler-token-tf: true$/a\          Inngest-Flip-Read-Token: true'; then
+  fixcensus "$MUTDIR" "$T/mut/g8k-case.tsv" ""
+  mutant_red g8k-opt-in-mixed-case-key wf_row "$T/mut/g8k-case.tsv" "G8k:"
+  mutant_red g8b-loader-input-non-canonical-spelling wf_row "$T/mut/g8k-case.tsv" "G8b:"
+fi
+# SEC-9: a key spelled with U+0131 (dotless i) and U+017F (long s). The runner's OrdinalIgnoreCase upper-cases them to
+# `I` and `S`, so this IS the opt-in at run time; `.lower()` / `.casefold()` leave them unmatched, so both rows stay
+# GREEN with ci_key() set back to `.lower()` (measured on a /var/tmp copy). ci_key() is `.upper()`, so G8k (via with_ci)
+# and G8b (its spelling check) red.
+MUTDIR="$(fixcopy g8k-dotless)"; assert_fixture_dir "$MUTDIR"
+if mutate g8k-opt-in-dotless-long-s-key "$MUTDIR/tree/.github/workflows/tierb-apply.yml" 1 '/^          doppler-token-tf: true$/a\          ınngeſt-flip-read-token: true'; then
+  fixcensus "$MUTDIR" "$T/mut/g8k-dotless.tsv" ""
+  mutant_red g8k-opt-in-dotless-long-s-key wf_row "$T/mut/g8k-dotless.tsv" "G8k:"
+  mutant_red g8b-loader-input-dotless-long-s-spelling wf_row "$T/mut/g8k-dotless.tsv" "G8b:"
+fi
+MUTDIR="$(fixcopy g8k-collide)"; assert_fixture_dir "$MUTDIR"
+if mutate g8k-case-variant-collision "$MUTDIR/tree/.github/workflows/tierb-apply.yml" 2 '/^          doppler-token-tf: true$/a\          inngest-flip-read-token: false\n          INNGEST-FLIP-READ-TOKEN: true'; then
+  fixcensus "$MUTDIR" "$T/mut/g8k-collide.tsv" ""
+  mutant_red g8k-case-variant-collision wf_row "$T/mut/g8k-collide.tsv" "G8k:"
+fi
+MUTDIR="$(fixcopy g8b-case-nl)"; assert_fixture_dir "$MUTDIR"
+if mutate g8b-mixed-case-input-to-non-loader "$MUTDIR/tree/.github/workflows/marketplace-verify.yml" 1 '/^          installation-id: "166065653"$/a\          Inngest-Flip-Read-Token: true'; then
+  fixcensus "$MUTDIR" "$T/mut/g8b-case-nl.tsv" ""
+  mutant_red g8b-mixed-case-input-to-non-loader wf_row "$T/mut/g8b-case-nl.tsv" "G8b:"
+fi
+for _ci in "g6q-mixed-case-opt-in|GitHub-App-Runtime-Token|G6q" "g8a-mixed-case-opt-in|R2-Account-Tokens|G8a" \
+           "g8c-mixed-case-opt-in|Doppler-Token-TF|G8c"; do
+  IFS='|' read -r _ci_name _ci_key _ci_row <<< "$_ci"
+  MUTDIR="$(fixcopy "$_ci_name")"; assert_fixture_dir "$MUTDIR"
+  if mutate "$_ci_name" "$MUTDIR/tree/.github/workflows/tierb-reusable-called.yml" 1 "/^          doppler-token-infra-privileged:/a\\          $_ci_key: true"; then
+    fixcensus "$MUTDIR" "$T/mut/$_ci_name.tsv" ""
+    mutant_red "$_ci_name" wf_row "$T/mut/$_ci_name.tsv" "$_ci_row:"
+  fi
+done
+MUTDIR="$(fixcopy g1-2b-case)"; assert_fixture_dir "$MUTDIR"
+if mutate g1-2b-mixed-case-legacy-fallback "$MUTDIR/tree/.github/workflows/tierb-conditional.yml" 1 '/doppler-token-infra-privileged:/a\          Doppler-Token-Legacy: ${{ secrets.DOPPLER_TOKEN }}'; then
+  fixcensus "$MUTDIR" "$T/mut/g1-2b-case.tsv" ""
+  mutant_red g1-2b-mixed-case-legacy-fallback wf_row "$T/mut/g1-2b-case.tsv" "G1j:"
+fi
+# The PR 2-shaped checker: its fixture map names exactly zz-ifr.yml::host_replace (one landing, shared by rows 3, 4b
+# and 4c). g8k_ifr_wf <dir> <extra-step-yaml> writes that job, opted in with the quoted spelling "true".
+cp "$T/ipt.py" "$T/ipt-g8k-pr2.py" || { printf 'FAIL SETUP: g8k-pr2 checker copy\n' >&2; exit 1; }
+g8k_ifr_wf() {
+  printf 'name: zz ifr\non: workflow_dispatch\njobs:\n  host_replace:\n    runs-on: ubuntu-24.04\n    environment: infra-privileged\n    steps:\n      - uses: ./.github/actions/infra-credentials\n        with:\n          doppler-token-infra-privileged: ${{ secrets.DOPPLER_TOKEN_INFRA_PRIVILEGED }}\n          inngest-flip-read-token: "true"\n%b' "$2" > "$1/tree/.github/workflows/zz-ifr.yml"
+}
+if mutate g8k-pr2-shaped-map "$T/ipt-g8k-pr2.py" 2 's/^IFR_OPTIN_EXPECTED = \{\}$/IFR_OPTIN_EXPECTED = {"workflows\/zz-ifr.yml::host_replace": "true"}/'; then
+  MUTDIR="$(fixcopy g8k-pr2-pass)"; assert_fixture_dir "$MUTDIR"
+  g8k_ifr_wf "$MUTDIR" ""
+  if fixture_written g8k-pr2-one-member-must-pass "$MUTDIR/tree/.github/workflows/zz-ifr.yml"; then
+    python3 "$T/ipt-g8k-pr2.py" "$MUTDIR/tree/.github" "$MUTDIR/tree" "" "$MUTDIR/base" > "$T/mut/g8k-pr2-pass.tsv" 2> "$T/mut/g8k-pr2-pass.tsv.err"
+    _g8k_bad="$(awk -F'\t' '$1 != "ok" { print $2 }' "$T/mut/g8k-pr2-pass.tsv")"
+    if grep -q $'^ok\tG8k:' "$T/mut/g8k-pr2-pass.tsv" && grep -q $'^ok\tG8b:' "$T/mut/g8k-pr2-pass.tsv" && [ -z "$_g8k_bad" ]; then
+      pass "G8k must-PASS (PR 2 shape): the one mapped job opted in with \"true\" is GREEN on G8k, G8b and every other row"
+    else
+      fail "G8k must-PASS (PR 2 shape): the mapped opt-in went RED" "bad=$(printf '%s' "$_g8k_bad" | tr '\n' ' ' | cut -c1-200) $(grep -E $'\tG8[kb]:' "$T/mut/g8k-pr2-pass.tsv" | cut -c1-200)"
+    fi
+  fi
+  MUTDIR="$(fixcopy g8k-second)"; assert_fixture_dir "$MUTDIR"
+  g8k_ifr_wf "$MUTDIR" ""
+  if fixture_written g8k-second-member-fixture "$MUTDIR/tree/.github/workflows/zz-ifr.yml" \
+     && mutate g8k-second-member "$MUTDIR/tree/.github/workflows/tierb-apply.yml" 1 '/^          doppler-token-tf: true$/a\          inngest-flip-read-token: true'; then
+    python3 "$T/ipt-g8k-pr2.py" "$MUTDIR/tree/.github" "$MUTDIR/tree" "" "$MUTDIR/base" > "$T/mut/g8k-second.tsv" 2> "$T/mut/g8k-second.tsv.err"
+    mutant_red g8k-second-member wf_row "$T/mut/g8k-second.tsv" "G8k:"
+  fi
+  MUTDIR="$(fixcopy g8b-ifr-second)"; assert_fixture_dir "$MUTDIR"
+  g8k_ifr_wf "$MUTDIR" '      - uses: ./.github/actions/infra-credentials\n'
+  if fixture_written g8b-ifr-only-job-second-loader-step "$MUTDIR/tree/.github/workflows/zz-ifr.yml"; then
+    python3 "$T/ipt-g8k-pr2.py" "$MUTDIR/tree/.github" "$MUTDIR/tree" "" "$MUTDIR/base" > "$T/mut/g8b-ifr-second.tsv" 2> "$T/mut/g8b-ifr-second.tsv.err"
+    mutant_red g8b-ifr-only-job-second-loader-step wf_row "$T/mut/g8b-ifr-second.tsv" "G8b:"
+  fi
+fi
 # Row s — the caller-ref pin dropped; the tag arm restored; the repository value resolved and wrong.
 MUTDIR="$(fixcopy g6s-ref)"; assert_fixture_dir "$MUTDIR"
 if mutate g6s-workflow-ref-flag-dropped "$MUTDIR/tree/apps/web-platform/infra/ci-deploy.sh" 1 '/--certificate-github-workflow-ref=/d'; then
@@ -8924,6 +9163,47 @@ if fixture_written g6c3-tfjson "$MUTDIR/tree/apps/web-platform/infra/zz-cust.tf.
   mutant_red g6c3-tfjson wf_row "$T/mut/g6c3-tfjson.tsv" "G6c3:"
 fi
 
+# ── G6c-ifp (#12158, plan Guard 4, ADR-241 D3) -- no Terraform write into the Tier-B carrier ──────────
+# Every RED row writes ONE new file naming the Tier-B project by one spelling (rows 1-4, plus the config address and
+# the .tf.json twin), and must red G6c-ifp, the row's own prefix, so the github-app matcher (G6c:) cannot be what
+# reds it. Row 5 is the must-PASS (a doppler_secret on soleur-inngest). The declared limb: renaming the fixture's
+# doppler_project.infra_privileged leaves the address matcher stale, so it reds too.
+g6c_ifp_case() { # <name> <file-basename> <content>
+  MUTDIR="$(fixcopy "$1")"; assert_fixture_dir "$MUTDIR"
+  printf '%s\n' "$3" > "$MUTDIR/tree/apps/web-platform/infra/$2"
+  if fixture_written "$1" "$MUTDIR/tree/apps/web-platform/infra/$2"; then
+    fixcensus "$MUTDIR" "$T/mut/$1.tsv" ""
+    mutant_red "$1" wf_row "$T/mut/$1.tsv" "G6c-ifp:"
+  fi
+}
+g6c_ifp_case g6c-ifp-secret-literal-project zz-ifp.tf \
+  "$(printf 'resource "doppler_secret" "zz_tierb" {\n  project = "soleur-infra-privileged"\n  config  = "prd"\n  name    = "DOPPLER_TOKEN_INNGEST_FLIP_READ"\n  value   = "x"\n}')"
+g6c_ifp_case g6c-ifp-secret-environment-address zz-ifp.tf \
+  "$(printf 'resource "doppler_secret" "zz_tierb" {\n  project = doppler_environment.infra_privileged_prd.project\n  config  = "prd"\n  name    = "DOPPLER_TOKEN_INNGEST_FLIP_READ"\n  value   = "x"\n}')"
+g6c_ifp_case g6c-ifp-secret-project-address zz-ifp.tf \
+  "$(printf 'resource "doppler_secret" "zz_tierb" {\n  project = doppler_project.infra_privileged.name\n  config  = "prd"\n  name    = "DOPPLER_TOKEN_INNGEST_FLIP_READ"\n  value   = "x"\n}')"
+g6c_ifp_case g6c-ifp-service-token-on-project zz-ifp.tf \
+  "$(printf 'resource "doppler_service_token" "zz_tierb" {\n  project = "soleur-infra-privileged"\n  config  = "prd"\n  name    = "zz-tierb-read"\n  access  = "read"\n}')"
+g6c_ifp_case g6c-ifp-secret-config-address zz-ifp.tf \
+  "$(printf 'resource "doppler_secret" "zz_tierb" {\n  project = doppler_config.infra_privileged_prd_ci.project\n  config  = doppler_config.infra_privileged_prd_ci.name\n  name    = "DOPPLER_TOKEN_INNGEST_FLIP_READ"\n  value   = "x"\n}')"
+g6c_ifp_case g6c-ifp-tfjson-secret zz-ifp.tf.json \
+  '{"resource":{"doppler_secret":{"zz_tierb":{"project":"soleur-infra-privileged","config":"prd","name":"DOPPLER_TOKEN_INNGEST_FLIP_READ","value":"x"}}}}'
+MUTDIR="$(fixcopy g6c-ifp-decl)"; assert_fixture_dir "$MUTDIR"
+if mutate g6c-ifp-project-declaration-renamed "$MUTDIR/tree/apps/web-platform/infra/infra-privileged-environment.tf" 4 's/^resource "doppler_project" "infra_privileged" \{$/resource "doppler_project" "tierb" {/; s/^  project = doppler_project\.infra_privileged\.name$/  project = doppler_project.tierb.name/'; then
+  fixcensus "$MUTDIR" "$T/mut/g6c-ifp-decl.tsv" ""
+  mutant_red g6c-ifp-project-declaration-renamed wf_row "$T/mut/g6c-ifp-decl.tsv" "G6c-ifp:"
+fi
+MUTDIR="$(fixcopy g6c-ifp-pass)"; assert_fixture_dir "$MUTDIR"
+printf 'resource "doppler_secret" "zz_inngest" {\n  project = "soleur-inngest"\n  config  = "prd"\n  name    = "ZZ_INNGEST_KEY"\n  value   = "x"\n}\n' > "$MUTDIR/tree/apps/web-platform/infra/zz-ifp.tf"
+if fixture_written g6c-ifp-other-project-must-pass "$MUTDIR/tree/apps/web-platform/infra/zz-ifp.tf"; then
+  fixcensus "$MUTDIR" "$T/mut/g6c-ifp-pass.tsv" ""
+  if grep -q $'^ok\tG6c-ifp:' "$T/mut/g6c-ifp-pass.tsv" && grep -q $'^ok\tG6c:' "$T/mut/g6c-ifp-pass.tsv"; then
+    pass "G6c-ifp must-PASS: a doppler_secret on soleur-inngest stays GREEN on G6c-ifp and G6c"
+  else
+    fail "G6c-ifp must-PASS: a doppler_secret on another project went RED" "$(grep -E $'\tG6c(-ifp)?:' "$T/mut/g6c-ifp-pass.tsv" | cut -c1-240)"
+  fi
+fi
+
 MUTDIR="$(fixcopy g4e-cust-pem)"; assert_fixture_dir "$MUTDIR"
 printf 'name: zz\non: workflow_dispatch\njobs:\n  read:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: doppler secrets get CUSTOMER_GITHUB_APP_PRIVATE_KEY --project soleur-github-app --config prd --plain\n' > "$MUTDIR/tree/.github/workflows/zz-cust-pem.yml"
 if fixture_written g4e-customer-pem "$MUTDIR/tree/.github/workflows/zz-cust-pem.yml"; then
@@ -8933,7 +9213,7 @@ fi
 
 # G6h2 — PRESENCE of every named G6 row (a count floor cannot tell a renamed or dropped row from
 # a duplicated one). Positive on the live and control TSVs, negative on a control with one removed.
-G6_ROW_IDS="G6a G6a2 G6a3 G6b G6c G6c2 G6c3 G6d G6e G6m G6n G6l G6o G6q G6s G6u"
+G6_ROW_IDS="G6a G6a2 G6a3 G6b G6c G6c2 G6c3 G6c-ifp G6d G6e G6m G6n G6l G6o G6q G6s G6u"
 g6_present() { rows_present "$1" "$G6_ROW_IDS"; }
 # The presence helpers get the same third direction as wf_row (a missing or empty TSV is UNRESOLVED, rc 2, never the
 # "a row is absent" verdict that mutant_red reads as RED); subshells roll the counters back, printf + exit on a miss.
@@ -9096,7 +9376,21 @@ fi
 # 346 -> 358 (#13786 + review rounds 1-2): +12 ci-ssh-key-root CK/G7c mutants (g1-ck1..7, g7c-owned-project-secret-outside-owner, g7c-owner-root-aliased-local-project, g7c-owner-root-secrets-sync, g7c-owner-root-subdirectory-secret, g7c-owned-project-declared-outside-owner).
 # 358 -> 346 (Track B decommission PR B): -12 ci-ssh-key-root CK/G7c mutants retired with apply-ci-ssh-key-root.yml and ci-ssh-key-root/.
 # 346 -> 349 (ADR-350 Wave 3B PR 1): +3 customer-key G6c3/G4e mutants (g6c3-tf-inline-comment, g6c3-tfjson, g4e-customer-pem).
-MUTANT_FLOOR=349
+# 349 -> 368 (2026-12-17, #12158 D2-3 PR 1): +19 landings. G8k/G8b (plan Guard 3): g8k-opt-in-true, g8k-opt-in-double-quoted,
+#   g8k-opt-in-single-quoted, g8k-expression-value, g8k-false-is-not-an-opt-in, g8b-ifr-input-to-non-loader, the PR 2-shaped
+#   checker g8k-pr2-shaped-map, g8k-pr2-one-member-must-pass, g8k-second-member-fixture + g8k-second-member,
+#   g8b-ifr-only-job-second-loader-step (11). G6c-ifp (plan Guard 4): six fixture-written cases (literal, environment
+#   address, project address, service token, config address, .tf.json), g6c-ifp-project-declaration-renamed and
+#   g6c-ifp-other-project-must-pass (8). Measured: 368 ran.
+# 368 -> 375 (2026-12-17, #12158 review fix round, SE-1): +7 case-folded-input landings: g8k-opt-in-mixed-case-key,
+#   g8k-case-variant-collision, g8b-mixed-case-input-to-non-loader, g6q/g8a/g8c-mixed-case-opt-in and
+#   g1-2b-mixed-case-legacy-fallback. Measured: 375 ran. (The earlier claim "all 8 RED verdicts stayed GREEN with
+#   with_ci() reverted" held for 6 (TD-F4): G1j had its own inline fold and G8b's spelling check never used with_ci().)
+# 375 -> 376 (2026-12-17, #12158 review fix round 2, SEC-9): +1 landing, g8k-opt-in-dotless-long-s-key (a U+0131/U+017F
+#   spelling of inngest-flip-read-token). G1j now reads through with_ci(). Measured on a /var/tmp copy with with_ci()
+#   reverted to exact match: 8 RED verdicts turn GREEN (G8k x3, G8b non-loader, G6q, G8a, G8c, G1j); the two G8b
+#   spelling verdicts stay RED by design. Measured: 376 ran.
+MUTANT_FLOOR=376
 if [ "$MUTANTS_RUN" -lt "$MUTANT_FLOOR" ]; then
   printf 'FAIL MUTANT FLOOR: only %s mutants executed, floor is %s — a matrix row did not land or was deleted.\n' "$MUTANTS_RUN" "$MUTANT_FLOOR" >&2
   exit 1
@@ -9211,7 +9505,14 @@ _ran=$((passes + fails))
 # 858 -> 893 (#10582 G1b PR-B review fix round): +10 g8_cause on existing mutants + 7 new RED mutants x 3 + 2 empty-scan verdicts + 1 must-PASS control x 2 = +35.
 # 893 -> 918 (merge of #10582 G1b PR-B into #13786): +1 live census row (G1i-ck) + 12 ci-ssh-key-root mutants x 2 (landing + verdict) = +25.
 # 918 -> 893 (Track B decommission PR B): -1 live census row (G1i-ck) - 12 ci-ssh-key-root mutants x 2 = -25.
-FLOOR=893
+# 893 -> 938 (2026-12-17, #12158 D2-3 PR 1): +7 that ADR-350 Wave 3B PR 1 added without raising this floor (live G6c3 + 3
+#   mutants x 2; main measured 900), then +38: live G8k and G6c-ifp (2), 19 landings, 14 RED verdicts (G8k x5, G8b x2,
+#   G6c-ifp x7) and 3 must-PASS verdicts (G8k false, G8k PR 2 shape, G6c-ifp other project). Measured: 938 ran.
+# 938 -> 953 (2026-12-17, #12158 review fix round, SE-1): 7 landings + 8 RED verdicts (G8k x2, G8b x2, G6q, G8a,
+#   G8c, G1j) for the case-insensitive loader-input walker. Measured: 953 ran.
+# 953 -> 956 (2026-12-17, #12158 review fix round 2, SEC-9): 1 landing + 2 RED verdicts (G8k, G8b) for the
+#   U+0131/U+017F opt-in spelling that `.lower()` missed and the `.upper()` ci_key() catches. Measured: 956 ran.
+FLOOR=956
 if [ "$_ran" -lt "$FLOOR" ]; then
   printf 'FAIL ANTI-VACUITY: only %s assertions ran, floor is %s — cases were deleted or the suite exited early.\n' "$_ran" "$FLOOR" >&2
   exit 1

@@ -161,7 +161,10 @@ export type GuardRefusalReason =
   | "run_repo_not_configured"
   | "run_repo_misconfigured"
   | "invalid_dispatch_mode"
-  | "tenant_erase_refused";
+  | "tenant_erase_refused"
+  // Excluded from ALLOWED_GUARD_REFUSAL_REASONS (main-guard-do.ts): Worker-config refusals thrown by resolveRunnerBridgeConfig, never MainGuard DO RPC replies.
+  | "runner_credentials_not_configured"
+  | "runner_credentials_reused";
 
 export interface HealthSignal {
   readonly source: "ci" | "deploy" | "service_health";

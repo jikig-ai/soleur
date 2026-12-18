@@ -1,0 +1,19 @@
+{
+  "permission": "write",
+  "role_name": "write",
+  "user": {
+    "login": "synthetic-collaborator",
+    "id": 1103,
+    "node_id": "SYNTHETIC_NODE_1103",
+    "type": "User",
+    "site_admin": false,
+    "permissions": {
+      "admin": false,
+      "maintain": false,
+      "push": true,
+      "triage": true,
+      "pull": true
+    },
+    "role_name": "write"
+  }
+}

@@ -1,54 +1,69 @@
 import {
-  findInstallationForLogin,
-  checkRepoAccess,
+  findInstallationForLoginDetailed,
+  findRepoInstallation,
+  checkCallerRepoWriteAccess,
+  generateInstallationToken,
+  probeOrgMembership,
 } from "@/server/github-app";
 import { reportSilentFallback } from "@/server/observability";
+import { COVERED_PROBE_STAGE } from "@/server/covered-probe";
 
 interface ServiceClientLike {
   from: (table: string) => unknown; // PostgREST chain
 }
 
 /**
- * Resolve the SET of GitHub App installation ids the user can legitimately
- * reach, for repo-listing/aggregation and owning-install resolution.
+ * The installation ids a user can legitimately reach, with the faults that
+ * could have made the set incomplete.
  *
- * Sources (unioned, de-duplicated):
- *   (a) Personal/login-matched install — findInstallationForLogin(githubLogin).
+ * Sources (unioned, de-duplicated into `ids`):
+ *   (a) Personal/login-matched install — findInstallationForLoginDetailed.
  *       Covers the user's own account install AND org installs where GitHub
- *       reports the user as an org member (existing behavior, kept).
- *   (b) Workspace-membership installs — every github_installation_id carried by
- *       a workspace the user is a workspace_members member of. This is the path
- *       that surfaces an ORG install when the org login != the user's login and
- *       the install lives on the user's WORKSPACE row (ADR-044).
+ *       reports the user as an org member.
+ *   (b) Workspace-membership installs (`membershipIds`) — every
+ *       github_installation_id carried by a workspace the user is a
+ *       workspace_members member of (ADR-044).
  *
- * SECURITY: the membership read is service-role (trusted server context, same
- * as the existing users read in these routes). It is scoped by an explicit
- * `.eq("user_id", userId)` filter, so it only ever returns installs for
- * workspaces THIS user belongs to — never an arbitrary install. The login
- * source is GitHub-authoritative. The union therefore contains only
- * legitimately-reachable installs.
+ * `membershipDegraded` — the workspace_members read failed (DB fault).
+ * `loginLookupDegraded` — the login lookup reported (or threw on) a GitHub
+ * fault, so an empty (a) is not a clean "no install".
  *
- * Returns a deduped number[] (may be empty -> caller surfaces "not installed").
+ * SECURITY: the membership read is service-role and scoped by an explicit
+ * `.eq("user_id", userId)` filter, so it only returns installs for workspaces
+ * THIS user belongs to. The login source is GitHub-authoritative.
  */
-export async function resolveReachableInstallationIds(
+export type ReachableSet = {
+  ids: number[];
+  membershipIds: number[];
+  membershipDegraded: boolean;
+  loginLookupDegraded: boolean;
+};
+
+export async function resolveReachableInstallationIdsDetailed(
   service: ServiceClientLike,
   userId: string,
-  githubLogin: string | null,
-): Promise<number[]> {
+  login: string | null,
+  signal?: AbortSignal,
+): Promise<ReachableSet> {
   const ids = new Set<number>();
+  const membershipIds = new Set<number>();
+  let membershipDegraded = false;
+  let loginLookupDegraded = false;
 
   // (a) login-matched install (personal account or GitHub-reported org member)
-  if (githubLogin) {
+  if (login) {
     try {
-      const loginInstall = await findInstallationForLogin(githubLogin);
-      if (loginInstall) ids.add(loginInstall);
+      const found = await findInstallationForLoginDetailed(login, signal);
+      if (found.installationId) ids.add(found.installationId);
+      if (found.degraded) loginLookupDegraded = true;
     } catch (err) {
-      reportSilentFallback(err, {
+      loginLookupDegraded = true;
+      reportSilentFallback(null, {
         feature: "reachable-installations",
         op: "login-install",
-        extra: { userId },
+        extra: { userId, errName: (err as Error)?.name },
         message:
-          "findInstallationForLogin failed during reachable-install resolution",
+          "findInstallationForLoginDetailed failed during reachable-install resolution",
       });
     }
   }
@@ -69,7 +84,8 @@ export async function resolveReachableInstallationIds(
       .select("workspaces!inner(github_installation_id)")
       .eq("user_id", userId);
     if (error) {
-      reportSilentFallback(error, {
+      membershipDegraded = true;
+      reportSilentFallback(null, {
         feature: "reachable-installations",
         op: "membership-installs",
         extra: { userId },
@@ -83,83 +99,196 @@ export async function resolveReachableInstallationIds(
         for (const w of list) {
           const id = (w as { github_installation_id: number | null })
             .github_installation_id;
-          if (typeof id === "number" && id > 0) ids.add(id);
+          if (typeof id === "number" && id > 0) membershipIds.add(id);
         }
       }
     }
   } catch (err) {
-    reportSilentFallback(err, {
+    membershipDegraded = true;
+    reportSilentFallback(null, {
       feature: "reachable-installations",
       op: "membership-installs",
-      extra: { userId },
+      extra: { userId, errName: (err as Error)?.name },
+      message: "workspace_members install enumeration threw",
     });
   }
 
-  return [...ids];
-}
-
-/**
- * Outcome of an owning-install probe sweep. `installId` is the first reachable
- * install whose `GET /repos/{owner}/{repo}` returned "ok", else null.
- *
- * `allDegraded` distinguishes the two ways `installId` can be null:
- *   - `false` — the sweep saw at least one CONCLUSIVE non-owning answer
- *     (404 not_found / 403/401 access_revoked). The owner genuinely cannot
- *     reach this repo via any reachable install → "needs re-auth".
- *   - `true`  — reachableIds was non-empty AND every probe returned "degraded"
- *     (5xx / network / token-gen). The sweep was INCONCLUSIVE (transient) →
- *     caller should no-op and retry, not surface a re-auth signal.
- * (An empty `reachableIds` returns `{ installId: null, allDegraded: false }`;
- * the caller handles "no reachable install" before probing.)
- */
-export interface OwningInstallationResult {
-  installId: number | null;
-  allDegraded: boolean;
-}
-
-/**
- * From the user's reachable install set, resolve the install that owns
- * `owner/repo`, returning the discriminated {@link OwningInstallationResult} so
- * a transient all-degraded sweep is distinguishable from a conclusive absence.
- * Probes sequentially and short-circuits on the first "ok".
- */
-export async function resolveOwningInstallationForRepoDetailed(
-  reachableIds: number[],
-  owner: string,
-  repo: string,
-): Promise<OwningInstallationResult> {
-  let sawConclusive = false;
-  for (const id of reachableIds) {
-    const status = await checkRepoAccess(id, owner, repo);
-    if (status === "ok") return { installId: id, allDegraded: false };
-    // "degraded" (5xx/network/token-gen) is inconclusive — keep probing other
-    // installs; only "ok" is an affirmative owning-install signal. A
-    // not_found / access_revoked is a conclusive "this install can't own it".
-    if (status !== "degraded") sawConclusive = true;
-  }
+  for (const id of membershipIds) ids.add(id);
   return {
-    installId: null,
-    allDegraded: reachableIds.length > 0 && !sawConclusive,
+    ids: [...ids],
+    membershipIds: [...membershipIds],
+    membershipDegraded,
+    loginLookupDegraded,
   };
 }
 
 /**
- * Back-compat thin wrapper: returns just the owning install id (or null),
- * collapsing the transient/conclusive distinction. Existing callers
- * (`repo/setup`) only need the id; the cron uses the *Detailed variant.
- * Returns null when no reachable install can see the repo — the caller then
- * surfaces "not installed" / "no access" WITHOUT falling back to an arbitrary
- * install.
+ * The reachable installation ids as a plain list, for the repo-listing routes
+ * (listing binds nothing). Faults degrade to a smaller list, as before.
+ * Returns a deduped number[] (may be empty -> caller surfaces "not installed").
  */
-export async function resolveOwningInstallationForRepo(
-  reachableIds: number[],
-  owner: string,
-  repo: string,
-): Promise<number | null> {
-  const { installId } = await resolveOwningInstallationForRepoDetailed(
-    reachableIds,
+export async function resolveReachableInstallationIds(
+  service: ServiceClientLike,
+  userId: string,
+  githubLogin: string | null,
+): Promise<number[]> {
+  return (
+    await resolveReachableInstallationIdsDetailed(service, userId, githubLogin)
+  ).ids;
+}
+
+export type IndeterminateStage =
+  | "membership-degraded"
+  | "lookup"
+  | "reachability"
+  | typeof COVERED_PROBE_STAGE
+  | "write-check"
+  | "deadline";
+
+
+export type OwningInstallationOutcome =
+  | { outcome: "owned"; installId: number }
+  | { outcome: "no-write" }
+  | { outcome: "not-visible" }
+  | { outcome: "indeterminate"; stage: IndeterminateStage };
+
+type Reachability = "reachable" | "not-reachable" | "fault";
+
+/**
+ * Is the installation GitHub named for the repository reachable by the caller
+ * on its own terms? Workspace membership, the caller's own personal account
+ * (case-insensitive login match), or a confirmed membership of its org.
+ */
+async function checkFoundInstallationReachable(
+  reachable: ReachableSet,
+  found: { installationId: number; account: { login: string; type: string } },
+  callerLogin: string,
+  signal?: AbortSignal,
+): Promise<Reachability> {
+  if (reachable.membershipIds.includes(found.installationId)) return "reachable";
+  const { account } = found;
+  if (account.type === "User") {
+    return account.login.toLowerCase() === callerLogin.toLowerCase()
+      ? "reachable"
+      : "not-reachable";
+  }
+  if (account.type !== "Organization") return "not-reachable";
+  let token: string;
+  try {
+    token = await generateInstallationToken(found.installationId, { signal });
+  } catch {
+    return "fault";
+  }
+  try {
+    const outcome = await probeOrgMembership(account.login, callerLogin, token, signal);
+    switch (outcome) {
+      case "member":
+        return "reachable";
+      case "not-member":
+        return "not-reachable";
+      case "indeterminate":
+        return "fault";
+      default: {
+        const unreachable: never = outcome;
+        return unreachable;
+      }
+    }
+  } catch {
+    return "fault";
+  }
+}
+
+/**
+ * The single authority for binding a repository to a workspace (authorization
+ * hardening on the repo-setup path). `owned` only when all hold:
+ *   - GitHub names the App installation covering `owner/repo`;
+ *   - that installation is not suspended;
+ *   - the caller can reach it (workspace membership, their personal account,
+ *     or a confirmed member of its org);
+ *   - the caller's GitHub account has `admin` or `write` on the repository.
+ *
+ * Steps, in order:
+ *   1. `membershipDegraded` → indeterminate/membership-degraded, before any
+ *      GitHub request (so the answer does not depend on which repository was asked).
+ *   2. findRepoInstallation: not-found or suspended → not-visible;
+ *      indeterminate → indeterminate/lookup.
+ *   3. reachability of the FOUND installation: not reachable → not-visible;
+ *      a probe or mint fault, or a deadline abort during the probe →
+ *      indeterminate/covered-probe (refused like not-visible by the routes,
+ *      transient for the cron and the re-check script).
+ *   4. checkCallerRepoWriteAccess with the found id: write → owned;
+ *      no-write → no-write; indeterminate → indeterminate/write-check.
+ *   5. an aborted `signal` at any other step → indeterminate/deadline.
+ *
+ * The id returned in `owned` is the found installation's id — the id that was
+ * authorized — never another id from the reachable set.
+ */
+export async function resolveOwningInstallationForRepoDetailed(args: {
+  reachable: ReachableSet;
+  owner: string;
+  repo: string;
+  callerLogin: string;
+  signal?: AbortSignal;
+}): Promise<OwningInstallationOutcome> {
+  const { reachable, owner, repo, callerLogin, signal } = args;
+  const deadline: OwningInstallationOutcome = { outcome: "indeterminate", stage: "deadline" };
+
+  if (reachable.membershipDegraded) {
+    return { outcome: "indeterminate", stage: "membership-degraded" };
+  }
+  if (signal?.aborted) return deadline;
+
+  const lookup = await findRepoInstallation({ owner, repo, signal });
+  if (signal?.aborted) return deadline;
+  switch (lookup.status) {
+    case "not-found":
+      return { outcome: "not-visible" };
+    case "indeterminate":
+      return { outcome: "indeterminate", stage: "lookup" };
+    case "found":
+      break;
+    default: {
+      const unreachable: never = lookup;
+      return unreachable;
+    }
+  }
+  if (lookup.suspended) return { outcome: "not-visible" };
+
+  const reach = await checkFoundInstallationReachable(reachable, lookup, callerLogin, signal);
+  switch (reach) {
+    case "reachable":
+      if (signal?.aborted) return deadline;
+      break;
+    case "not-reachable":
+      return { outcome: "not-visible" };
+    case "fault":
+      // A fault or a deadline abort inside the probe. Never `deadline`: that
+      // would answer a covered repo differently from an uncovered one.
+      return { outcome: "indeterminate", stage: COVERED_PROBE_STAGE };
+    default: {
+      const unreachable: never = reach;
+      return unreachable;
+    }
+  }
+
+  const write = await checkCallerRepoWriteAccess({
+    installationId: lookup.installationId,
     owner,
     repo,
-  );
-  return installId;
+    login: callerLogin,
+    signal,
+  });
+  if (signal?.aborted) return deadline;
+  switch (write) {
+    case "write":
+      return { outcome: "owned", installId: lookup.installationId };
+    case "no-write":
+      return { outcome: "no-write" };
+    case "indeterminate":
+      return { outcome: "indeterminate", stage: "write-check" };
+    default: {
+      const unreachable: never = write;
+      return unreachable;
+    }
+  }
 }

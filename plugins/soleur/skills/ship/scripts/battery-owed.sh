@@ -239,12 +239,12 @@ fi
 # overstated version is what gets a condition deleted by the next person to check
 # it, and the narrower claim is still enough to justify refusing here.
 #
-# TWO PREFIXES, because test-all.sh matches two (scripts/test-all.sh, the
-# `_infra_in_diff` block). The second is not decoration: apex-single-node-replace
+# ONE PREFIX PER test-all.sh TRIGGER (scripts/test-all.sh, the `_infra_in_diff`
+# block; four since #12158). The workflow entry is not decoration: apex-single-node-replace
 # reads apply-web-platform-infra.yml's `-target=` allow-list, so a diff dropping
 # an entry from that workflow ALONE is an infra regression. An earlier revision
 # re-derived the predicate with one prefix and drifted on its first write; the
-# parity row in the suite now fails if test-all.sh grows a third.
+# parity row in the suite now fails if test-all.sh grows another.
 #
 # SELF-RETIRING: evaluated only while `infra-validate-required` is absent from
 # the LIVE required set. When #6480 lands and that context becomes required,
@@ -275,9 +275,10 @@ if [[ -z "${CHANGED//[[:space:]]/}" ]] && ! git merge-base --is-ancestor HEAD re
 fi
 # INFRA_RE is deliberately NARROWER than infra-validation.yml's trigger set (#12332): it tracks what the LOCAL infra shard
 # can test (apps/web-platform/infra/run-registered-suites.sh globs only apps/web-platform/infra/) plus the apply workflow
-# and the refusals both its apply steps source (#13826; an infra suite reads that script);
+# and the refusals both its apply steps source (#13826; an infra suite reads that script), and the infra-credentials
+# loader (#12158; the flip-read relay suite under apps/web-platform/infra/scripts/ checks the REAL action.yml);
 # widening it would demand a local battery that cannot exercise the added paths. The wider trigger set is #6480's concern.
-INFRA_RE='^(apps/web-platform/infra/|\.github/workflows/apply-web-platform-infra\.yml$|tests/scripts/lib/apply-refusals\.sh$)'
+INFRA_RE='^(apps/web-platform/infra/|\.github/workflows/apply-web-platform-infra\.yml$|tests/scripts/lib/apply-refusals\.sh$|\.github/actions/infra-credentials/action\.yml$)'
 
 # The operator-token arm. Condition 1 no longer guarantees a clean tree, so it builds its OWN path list from four
 # NUL-delimited, rename-free sources: the committed diff, tracked working-tree changes, staged changes (a path staged then

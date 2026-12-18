@@ -11,6 +11,11 @@ import { resolveReachableInstallationIds } from "@/server/reachable-installation
 import { resolveGithubLogin } from "@/server/github-login";
 import { resolveInstallationIdForWorkspace } from "@/server/resolve-installation-id-for-workspace";
 import { verifiedUserId } from "@/server/request-auth";
+import {
+  decideInstallationWriteForWorkspace,
+  logRepoConnectRefusal,
+  reportRepoAccessIndeterminate,
+} from "@/server/repo-connect-responses";
 import logger from "@/server/logger";
 
 /**
@@ -60,6 +65,10 @@ async function aggregateReposForInstalls(
  *
  * Returns:
  * - { installed: true, repos: [...] } — installation found and registered
+ * - { installed: true, repos: [...], bound: false } — installation found, but
+ *   the caller's solo workspace already has a repository this installation
+ *   was not written for (G1); the client continues to POST /api/repo/setup,
+ *   which binds or explains the refusal
  * - { installed: false, reason: string } — no installation detected
  */
 export async function POST(request: Request) {
@@ -122,6 +131,10 @@ export async function POST(request: Request) {
   // constraint forbids storing a membership-only install — ADR-044).
   const personalInstallationId = await findInstallationForLogin(githubLogin);
 
+  // `false` when the found installation was NOT written because the solo
+  // workspace already has a repository it was not authorized for (G1).
+  let bound: false | undefined;
+
   if (personalInstallationId) {
     // Verify ownership before storing.
     const verification = await verifyInstallationOwnership(
@@ -157,17 +170,65 @@ export async function POST(request: Request) {
     // it served is now enforced by the webhook push-reconcile fan-out over
     // (installation_id, normalizeRepoUrl(repo_url)). Best-effort: a failed write is
     // Sentry-mirrored by the helper; the route still returns the repo list.
+    //
+    // G1: when the solo workspace already has a repository, writing the
+    // installation id completes a binding, so it passes the setup route's
+    // binding authority — `owned` with this very id — and is written only while
+    // repo_url is unchanged. Anything else writes nothing and answers
+    // `bound: false`.
     const { writeRepoColsToWorkspace } = await import(
       "@/server/workspace-repo-mirror"
     );
-    await writeRepoColsToWorkspace(serviceClient, userId, {
-      github_installation_id: personalInstallationId,
+    const decision = await decideInstallationWriteForWorkspace({
+      service: serviceClient,
+      workspaceId: userId,
+      userId,
+      candidateInstallationId: personalInstallationId,
+      feature: "repo-detect",
     });
-
-    logger.info(
-      { userId, installationId: personalInstallationId, githubLogin },
-      "Auto-detected and registered GitHub App installation",
-    );
+    switch (decision.kind) {
+      case "no-repo": {
+        // Conditional on repo_url still being NULL: a setup that binds a repo
+        // between the read and this write must not be completed unchecked.
+        const { written } = await writeRepoColsToWorkspace(
+          serviceClient,
+          userId,
+          { github_installation_id: personalInstallationId },
+          { match: { repo_url: null } },
+        );
+        if (!written) {
+          bound = false;
+          break;
+        }
+        logger.info(
+          { userId, installationId: personalInstallationId, githubLogin },
+          "Auto-detected and registered GitHub App installation",
+        );
+        break;
+      }
+      case "write": {
+        const { written } = await writeRepoColsToWorkspace(
+          serviceClient,
+          userId,
+          { github_installation_id: personalInstallationId },
+          { match: { repo_url: decision.repoUrl } },
+        );
+        if (!written) bound = false;
+        break;
+      }
+      case "refuse":
+        logRepoConnectRefusal({ route: "detect", outcome: decision.outcome, userId });
+        bound = false;
+        break;
+      case "indeterminate":
+        reportRepoAccessIndeterminate("detect", decision.stage);
+        bound = false;
+        break;
+      default: {
+        const unreachable: never = decision;
+        return unreachable;
+      }
+    }
   }
 
   // Aggregate repos across the full reachable set (personal + org-membership
@@ -186,5 +247,9 @@ export async function POST(request: Request) {
   }
 
   const repos = await aggregateReposForInstalls(reachable, userId);
-  return NextResponse.json({ installed: true, repos });
+  return NextResponse.json({
+    installed: true,
+    repos,
+    ...(bound === false ? { bound } : {}),
+  });
 }

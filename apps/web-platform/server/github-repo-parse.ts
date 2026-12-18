@@ -35,3 +35,33 @@ export function parseConnectedRepo(
   }
   return null;
 }
+
+// Strict github.com owner/repo shape for the repo-binding paths (setup, the
+// workspace-sync-health backfill, detect/install, the post-deploy re-check).
+// Matched on the raw string, not a URL parse, so no host, port, credential,
+// query, fragment or dot-segment normalization can change what is checked.
+const STRICT_GITHUB_REPO_URL_RE = /^https:\/\/github\.com\/([^/]+)\/([^/]+)$/;
+const STRICT_SEGMENT_RE = /^[A-Za-z0-9._-]+$/;
+
+function isStrictSegment(segment: string): boolean {
+  return STRICT_SEGMENT_RE.test(segment) && segment !== "." && segment !== "..";
+}
+
+/**
+ * Parse `https://github.com/<owner>/<repo>` (optional trailing `.git`) into
+ * `{ owner, repo }`. The host must be exactly `github.com`, the path exactly
+ * two segments, and each segment `[A-Za-z0-9._-]+` and neither `.` nor `..`.
+ * Returns `null` otherwise. {@link parseConnectedRepo} is intentionally
+ * unchanged.
+ */
+export function parseGithubOwnerRepoStrict(
+  url: string | null | undefined,
+): { owner: string; repo: string } | null {
+  if (typeof url !== "string") return null;
+  const m = STRICT_GITHUB_REPO_URL_RE.exec(url);
+  if (!m) return null;
+  const owner = m[1];
+  const repo = m[2].replace(/\.git$/, "");
+  if (!isStrictSegment(owner) || !isStrictSegment(repo)) return null;
+  return { owner, repo };
+}
