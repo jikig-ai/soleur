@@ -2409,6 +2409,19 @@ AFFECTED_TESTS_SCRIPTS_RUNDEVOO_DESTROY_GATE_VERDICT_PATHS=(
   "scripts/lib/test-affected-paths.sh"               # THIS FILE
 )
 
+# tests/scripts/single-job-required-gates — subjects are the three collapsed
+# required-check workflows and the verdict scripts its E-row executes (#14320).
+AFFECTED_TESTS_SCRIPTS_SINGLE_JOB_REQUIRED_GATES_PATHS=(
+  ".github/workflows/apply-sentry-infra.yml"
+  ".github/workflows/apply-rundevoo-infra.yml"
+  ".github/workflows/vendor-pin-verify.yml"
+  "scripts/sentry-destroy-gate-verdict.sh"
+  "scripts/rundevoo-destroy-gate-verdict.sh"
+  "scripts/vendor-pin-gate-verdict.sh"
+  "tests/scripts/test-single-job-required-gates.sh"
+  "scripts/lib/test-affected-paths.sh"               # THIS FILE
+)
+
 # tests/scripts/rundevoo-squash-ack-detect — subjects are the squash-body
 # emulator and the workflow gate that calls it.
 AFFECTED_TESTS_SCRIPTS_RUNDEVOO_SQUASH_ACK_DETECT_PATHS=(
@@ -4549,6 +4562,14 @@ AFFECTED_SCRIPTS_DEPLOY_CHANNEL_FIRST_RUN_LOG_13587_PATHS=(
   "scripts/followthroughs/deploy-channel-first-run-log-13587.test.sh"
   "scripts/lib/test-affected-paths.sh"
   "tests/scripts/trio-baseline.tsv"
+)
+
+# scripts/required-check-single-hop-14320 (#14320, Guard 2) — the probe suite drives the probe and mutated copies of it
+# through a stub gh; it reads no workflow file (the job names it checks are literals in the probe).
+AFFECTED_SCRIPTS_REQUIRED_CHECK_SINGLE_HOP_14320_PATHS=(
+  "scripts/followthroughs/required-check-single-hop-14320.sh"
+  "scripts/followthroughs/required-check-single-hop-14320.test.sh"
+  "scripts/lib/test-affected-paths.sh"
 )
 
 # scripts/live-verify-runner-pin-13706 (#13706, Guard 2) — the probe suite pins the probe's argv, its harness-step

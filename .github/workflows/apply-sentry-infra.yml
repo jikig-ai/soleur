@@ -87,15 +87,15 @@ on:
       # both run it). NOT `scripts/sentry-alert-reference-gate.sh`: the apply
       # job never invokes the gate, so a push touching only it would run a
       # prod-token plan that exercises nothing; the gate IS exercised at PR time
-      # via the detect-changes regex below.
+      # via the detect step's anchor regex below.
       - "tests/scripts/lib/sentry-alert-projection.jq"
   # PR-time destroy gate (#6589). DELIBERATELY has NO `paths:` filter, and the
   # reason is the whole point of #5585: a path-filtered workflow never reports a
   # status context for a filtered-out PR, so a REQUIRED check would sit
-  # "Expected — Waiting" forever and wedge every unrelated PR. Path detection
-  # lives in the `detect-changes` job instead; the always-run
-  # `sentry-destroy-required` aggregator therefore reports on every PR while the
-  # heavy plan still runs only on PRs that touch the Sentry surface.
+  # "Expected — Waiting" forever and wedge every unrelated PR. Path detection is
+  # the detect step of the single `sentry-destroy-required` job (#14320), which
+  # therefore reports on every PR while its plan steps still run only on PRs
+  # that touch the Sentry surface.
   #
   # `pull_request`, NEVER `pull_request_target`. The latter would run
   # `terraform plan` with the prod Sentry token against UNTRUSTED fork-authored
@@ -106,9 +106,9 @@ on:
   # Merge queue: `sentry-destroy-required` is a required context, so it must
   # report on the gh-readonly-queue/main/* temp ref or the queue stalls. The
   # heavy plan is NOT re-run here (it ran authoritatively on the PR, and
-  # secrets.* may be absent on a GITHUB_TOKEN-authored merge_group event);
-  # detect-changes emits sentry=false and the aggregator posts a PASS via the
-  # suite=skipped branch.
+  # secrets.* may be absent on a GITHUB_TOKEN-authored merge_group event); the
+  # detect step emits sentry=false and the verdict passes via the
+  # (success, skipped, false) cell of its allow-list.
   merge_group:
   workflow_dispatch:
     inputs:
@@ -116,14 +116,6 @@ on:
         description: "Why are you applying? (manual re-run only)"
         required: true
         type: string
-
-concurrency:
-  # Keyed by ref so a PR's plan cannot cancel main's apply (they shared a single
-  # global group before the PR trigger existed). cancel-in-progress stays false:
-  # a superseded run concludes `cancelled`, which fails the required gate on the
-  # head SHA until a re-run (#5585 R3).
-  group: terraform-apply-sentry-infra-${{ github.ref }}
-  cancel-in-progress: false
 
 permissions:
   contents: read
@@ -150,7 +142,10 @@ env:
   SENTRY_SECRET_SENTINEL: 'BEGIN [A-Z ]*PRIVATE KEY|ghp_|ghs_|github_pat_|sbp_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}|sk_(test|live)_[a-zA-Z0-9]{24,}|sntrys_|dp\.st\.|re_[A-Za-z0-9]{16,}'
 
 jobs:
+  # The kill-switch read feeds only `apply`, which runs only on push and
+  # dispatch, so it does not run on pull_request or merge_group (#14320).
   preflight:
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
     timeout-minutes: 1
     outputs:
@@ -185,19 +180,44 @@ jobs:
             echo "skip=false" >> "$GITHUB_OUTPUT"
           fi
 
-  # ── PR-time destroy gate (#6589) ──────────────────────────────────────────
-  # detect-changes: does this PR touch the Sentry surface? Cheap — one checkout
-  # + one git diff, NO Doppler/Sentry access. Mirrors tenant-integration.yml's
-  # detect-changes (#5585) and ci.yml's. BASE_REF exists only on pull_request.
-  detect-changes:
+  # ── PR-time destroy gate (#6589; one job since #14320) ───────────────────
+  # `sentry-destroy-required` IS the required context registered in the
+  # "CI Required" ruleset (infra/github/ruleset-ci-required.tf; ADR-032
+  # 2026-12-18 amendment). Order: checkout -> detect (`id: filter`) -> plan
+  # steps, each guarded on the flag, the last one `id: gate` -> the sweep and
+  # upload (failure-only) -> always() verdict. Every new plan step needs the
+  # exact guard below and must sit before `gate`;
+  # tests/scripts/test-single-job-required-gates.sh enforces this shape.
+  sentry-destroy-required:
+    if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    outputs:
-      sentry: ${{ steps.filter.outputs.sentry }}
+    # Headroom (#8020 convention): recent slow-path plans took 47-63s, and the
+    # plan job this replaces had 15 minutes; checkout, detect and the verdict
+    # add seconds (CTO R1). Raise it only if a measured slow-path run exceeds
+    # 10 minutes.
+    timeout-minutes: 15
+    # A job-level block replaces the workflow default, so every scope is
+    # restated (CTO F7): `actions: read` for the create gate's last-APPLIED
+    # commit lookup (scripts/sentry-last-applied-sha.sh, #8451), and
+    # `pull-requests: read` for the PR-commits read behind [ack-destroy].
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
     steps:
+      # Full history on pull_request only: the detect diff runs
+      # `git diff origin/$BASE_REF...HEAD`, and the create gate diffs from the
+      # last APPLIED commit (scripts/sentry-last-applied-sha.sh) to decide
+      # whether a planned create is explained by an added block (#8451). The
+      # string '0' is deliberate: a bare `&& 0 || 1` yields 1. persist-credentials:
+      # false — no step fetches, pushes or clones, so the token leaves .git/config.
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
         with:
-          fetch-depth: 0
+          fetch-depth: ${{ github.event_name == 'pull_request' && '0' || '1' }}
+          persist-credentials: false
+      # Detect: does this PR touch the Sentry surface? Cheap — one git diff, NO
+      # Doppler/Sentry access. Mirrors tenant-integration.yml's detect-changes
+      # (#5585) and ci.yml's. BASE_REF exists only on pull_request.
       - id: filter
         env:
           EVENT_NAME: ${{ github.event_name }}
@@ -230,25 +250,15 @@ jobs:
             printf 'sentry=false\n' >> "$GITHUB_OUTPUT"
           fi
 
-  # plan_pr: the read-only full-root plan, run BEFORE merge so a destroy is
-  # visible while the PR can still be edited. This is the job that actually
-  # removes the #6074 footgun — full-root alone would only move the red from
-  # "after merge, monitor already orphaned" to "after merge, monitor still
-  # orphaned". Heavy (Doppler + prod Sentry token), so it is gated on
-  # detect-changes and never runs on the ~95% of PRs that miss the surface.
-  plan_pr:
-    needs: detect-changes
-    if: github.event_name == 'pull_request' && needs.detect-changes.outputs.sentry == 'true'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    # Job-scoped: the create gate's window starts at the last APPLIED commit, read
-    # from this workflow's own run history (scripts/sentry-last-applied-sha.sh,
-    # #8451). A job-level block replaces the workflow default, so it is restated.
-    permissions:
-      contents: read
-      actions: read
-    steps:
+      # The read-only full-root plan, run BEFORE merge so a destroy is visible
+      # while the PR can still be edited. This is what actually removes the
+      # #6074 footgun — full-root alone would only move the red from "after
+      # merge, monitor already orphaned" to "after merge, monitor still
+      # orphaned". Heavy (Doppler + prod Sentry token), so every plan step
+      # carries the two-key guard the retired plan_pr job's `if:` had (CTO D2) and never
+      # runs on the ~95% of PRs that miss the surface.
       - name: Refuse fork PRs (named, not a confusing secret error)
+        if: github.event_name == 'pull_request' && steps.filter.outputs.sentry == 'true'
         env:
           IS_FORK: ${{ github.event.pull_request.head.repo.fork }}
         run: |
@@ -258,22 +268,18 @@ jobs:
             exit 1
           fi
 
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
-        with:
-          # Full history: the create gate diffs from the last APPLIED commit
-          # (scripts/sentry-last-applied-sha.sh) to decide whether a planned
-          # create is explained by an added block (#8451).
-          fetch-depth: 0
-
       - uses: hashicorp/setup-terraform@5e8dbf3c6d9deaf4193ca7a8fb23f2ac83bb6c85 # v4.0.0
+        if: github.event_name == 'pull_request' && steps.filter.outputs.sentry == 'true'
         with:
           terraform_version: ${{ env.TERRAFORM_VERSION }}
           terraform_wrapper: false
 
       - name: Install Doppler CLI
+        if: github.event_name == 'pull_request' && steps.filter.outputs.sentry == 'true'
         uses: DopplerHQ/cli-action@5351693ec144fc7f7a2d30025061acfc3c53c47c # v4
 
       - name: Verify required secrets present
+        if: github.event_name == 'pull_request' && steps.filter.outputs.sentry == 'true'
         env:
           SENTRY_TOKEN_CHECK: ${{ secrets.SENTRY_IAC_AUTH_TOKEN }}
           DOPPLER_TOKEN_CHECK: ${{ secrets.DOPPLER_TOKEN }}
@@ -288,6 +294,7 @@ jobs:
           fi
 
       - name: Extract backend credentials
+        if: github.event_name == 'pull_request' && steps.filter.outputs.sentry == 'true'
         env:
           DOPPLER_TOKEN: ${{ secrets.DOPPLER_TOKEN }}
           DOPPLER_PROJECT: soleur
@@ -302,10 +309,13 @@ jobs:
           printf 'AWS_SECRET_ACCESS_KEY=%s\n' "$SECRET" >> "$GITHUB_ENV"
 
       - name: Terraform init
+        if: github.event_name == 'pull_request' && steps.filter.outputs.sentry == 'true'
         working-directory: ${{ env.INFRA_DIR }}
         run: terraform init -input=false -lockfile=readonly
 
       - name: Full-root plan + destroy gate
+        id: gate
+        if: github.event_name == 'pull_request' && steps.filter.outputs.sentry == 'true'
         working-directory: ${{ env.INFRA_DIR }}
         env:
           SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_IAC_AUTH_TOKEN }}
@@ -562,7 +572,6 @@ jobs:
           _emit_set "forgets (state-only, destroys nothing)" "$forget_addresses" >&2
           echo "::error::The merge commit must contain a line [ack-destroy]. Pre-stage it now so it survives the squash: put [ack-destroy] on its own line in the BODY of a commit on this branch (not the subject line — GitHub prefixes subjects with '* ' when it composes the squash body, which breaks the line anchor). Then this check goes green and the post-merge apply is authorized to destroy the resources listed above. If you did not intend to destroy anything, restore the resource block(s) instead."
           exit 1
-
       - name: Sweep the expected reference for secret bytes, then publish it (#8050)
         id: sweep
         # `failure()`: the file exists only when the reference gate above went
@@ -579,7 +588,7 @@ jobs:
         # summary of its own). A hit deletes the file (the projection already
         # refuses any sensitive leaf; this is the belt to that brace) and the
         # upload below then finds nothing.
-        if: failure()
+        if: failure() && github.event_name == 'pull_request' && steps.filter.outputs.sentry == 'true'
         run: |
           set -uo pipefail
           f="${RUNNER_TEMP}/sentry-alert-reference.expected.json"
@@ -612,7 +621,6 @@ jobs:
               printf '\n```\n\n</details>\n'
             } >> "$GITHUB_STEP_SUMMARY"
           fi
-
       - name: Upload the expected alert-reference.json (reference gate red)
         # `failure() && steps.sweep.outcome == 'success'`: the file may leave the
         # runner only after the sweep step ran to completion (a sweep that
@@ -630,33 +638,26 @@ jobs:
           retention-days: 7
           if-no-files-found: warn
 
-  # Always-run aggregator (#6589, mirroring tenant-integration-required/#5585).
-  # THIS job — not plan_pr — is the required status check registered in the
-  # "CI Required" ruleset (infra/github/ruleset-ci-required.tf). It runs on every
-  # PR (`if: always()`) so a context is always reported, and asserts the verdict
-  # INSIDE a run: step — never via a job-level `if:`, which would report no
-  # context at all and reopen the path-filter gap the always-run shape closes.
-  # The verdict lives in a script so its branches are unit-tested
-  # (tests/scripts/test-sentry-destroy-gate-verdict.sh).
-  sentry-destroy-required:
-    needs: [detect-changes, plan_pr]
-    if: always()
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+      # Fail-closed allow-list (scripts/sentry-destroy-gate-verdict.sh,
+      # unit-tested by tests/scripts/test-sentry-destroy-gate-verdict.sh):
+      # passes only on (success, success, true) and (success, skipped, false).
+      # `env -i`: the plan steps export the R2 keys to $GITHUB_ENV, which every
+      # later step inherits; the allow-list keeps them out of this PR-checkout
+      # script (CTO D1).
       - name: Aggregate gate verdict (fail-closed)
+        if: always()
         env:
-          DETECT_RESULT: ${{ needs.detect-changes.result }}
-          PLAN_RESULT: ${{ needs.plan_pr.result }}
-        run: bash scripts/sentry-destroy-gate-verdict.sh "$DETECT_RESULT" "$PLAN_RESULT"
+          DETECT_OUTCOME: ${{ steps.filter.outcome }}
+          HEAVY_OUTCOME: ${{ steps.gate.outcome }}
+          FLAG: ${{ steps.filter.outputs.sentry }}
+        run: env -i PATH="$PATH" HOME="$HOME" GITHUB_STEP_SUMMARY="${GITHUB_STEP_SUMMARY:-}" bash scripts/sentry-destroy-gate-verdict.sh "$DETECT_OUTCOME" "$HEAVY_OUTCOME" "$FLAG"
 
   apply:
     environment: infra-privileged
     needs: preflight
     # JOB-SCOPED, deliberately. The workflow default stays read-only; only this
-    # job files an issue, and `plan_pr` runs on `pull_request` where a write
-    # scope has no business being. A job-level block REPLACES the workflow-level
+    # job files an issue, and the `sentry-destroy-required` plan steps run on
+    # `pull_request` where a write scope has no business being. A job-level block REPLACES the workflow-level
     # one, so `contents: read` is restated here for the checkout.
     #
     # `issues: write` is what makes the `if: failure()` filer below actually
@@ -680,6 +681,15 @@ jobs:
       && needs.preflight.outputs.skip != 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    # Job-level since #14320 (was workflow-level, which also held PR runs):
+    # applies stay serialized per ref. cancel-in-progress stays false: a
+    # superseded apply must not conclude `cancelled` mid-write (#5585 R3). The
+    # group literal is byte-identical to the old workflow-level one, and ADR-006
+    # names it. Never re-add a workflow-level block with this name: a
+    # workflow-level and a job-level group with the same name self-deadlock.
+    concurrency:
+      group: terraform-apply-sentry-infra-${{ github.ref }}
+      cancel-in-progress: false
     # No `environment:` reviewer gate. PR #4220 removed it: the per-apply
     # reviewer click was duplicative friction on top of the PR-merge gate
     # (CODEOWNERS review + branch protection on main), and was blocking
@@ -1431,8 +1441,9 @@ jobs:
         # and the run goes red having filed NOTHING.
         #
         # WHY THE APPLY ARM NEEDS ITS OWN ROUTE. On a PR the operator is already
-        # looking: the gate reds a check they are watching, and `plan_pr` writes
-        # its verdict where the review happens. This job runs AFTER the merge,
+        # looking: the gate reds a check they are watching, and the
+        # `sentry-destroy-required` plan steps write their verdict where the review
+        # happens. This job runs AFTER the merge,
         # on `main`, with nobody watching — and it is the arm that touches live
         # paging state. A failure here can mean a HALF-APPLIED adoption: some of
         # the 27 rules moved to their `sentry_alert` address and the rest did

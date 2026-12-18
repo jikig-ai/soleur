@@ -1,0 +1,580 @@
+#!/usr/bin/env bash
+# Structural pins for the three single-job, step-gated required checks
+# (#14320; ADR-032 `## Amendment — 2026-12-18 (#14320)`):
+#
+#   .github/workflows/apply-sentry-infra.yml    job sentry-destroy-required
+#   .github/workflows/apply-rundevoo-infra.yml  job rundevoo-destroy-required
+#   .github/workflows/vendor-pin-verify.yml     job vendor-pin-required
+#
+# Each job is: one checkout -> detect step `id: filter` -> heavy steps guarded on
+# the changed flag, the last one `id: gate` -> a final `if: always()` verdict
+# step that runs scripts/<x>-gate-verdict.sh under `env -i`. The verdict binds
+# the flag, so a guard that skips the heavy steps on a changed surface reds.
+# These pins keep that shape from eroding one edit at a time.
+#
+# Pins are EXACT EQUALITY over closed sets (CTO D8b), never substring checks:
+# a substring predicate passes `always() || <guard>`, a partly wrapped
+# `${{ x }} == 'true'`, a `|| 'false'` on the verdict flag, or an unguarded
+# step after `gate`. The loader raises on a duplicate YAML key (PyYAML
+# otherwise keeps the last value silently). An executed row (E-row) runs each
+# verdict step's real `run:` line, with a `|| true` control that proves it ran.
+# An in-suite mutation self-test proves each assertion can go red.
+#
+# Offline: PyYAML + bash only. No network, no git.
+set -uo pipefail
+
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+
+python3 -I - "$REPO_ROOT" <<'PYEOF'
+import copy, os, re, subprocess, sys, tempfile
+import yaml
+
+ROOT = sys.argv[1]
+AMEND = "[ADR-032 2026-12-18 amendment, #14320]"
+PASSES = 0
+FAILS = 0
+
+
+def report(ok, label, detail=""):
+    global PASSES, FAILS
+    if ok:
+        PASSES += 1
+        print(f"[ok] {label}")
+    else:
+        FAILS += 1
+        print(f"[FAIL] {AMEND} {label} {detail}", file=sys.stderr)
+
+
+# ── loader: a duplicate key is an error, not a silent last-wins ─────────────
+class DupKeyLoader(yaml.SafeLoader):
+    pass
+
+
+def _construct_mapping(loader, node, deep=False):
+    loader.flatten_mapping(node)
+    seen = set()
+    for key_node, _ in node.value:
+        key = loader.construct_object(key_node, deep=deep)
+        if key in seen:
+            raise yaml.constructor.ConstructorError(
+                None, None, f"duplicate key {key!r}", key_node.start_mark)
+        seen.add(key)
+    return yaml.SafeLoader.construct_mapping(loader, node, deep=deep)
+
+
+DupKeyLoader.add_constructor(
+    yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG, _construct_mapping)
+
+
+def load(text):
+    return yaml.load(text, Loader=DupKeyLoader)
+
+
+class NormError(Exception):
+    pass
+
+
+def norm_if(v):
+    """Whole-wrapper-only normalization of an `if:` value."""
+    if not isinstance(v, str):
+        raise NormError(f"if: is not a string ({v!r}); `if: true` parses to a bool")
+    m = re.fullmatch(r"\s*\$\{\{(.*)\}\}\s*", v, re.S)
+    if m:
+        v = m.group(1)
+    if "${{" in v:
+        raise NormError(f"if: {v!r} still holds a ${{{{ after whole-wrapper stripping "
+                        "(a partly wrapped expression is a truthy string that always runs)")
+    return " ".join(v.split())
+
+
+PR_MG = "github.event_name == 'pull_request' || github.event_name == 'merge_group'"
+PUSH_DISPATCH = "github.event_name == 'push' || github.event_name == 'workflow_dispatch'"
+FETCH_DEPTH = "${{ github.event_name == 'pull_request' && '0' || '1' }}"
+TRIGGERS = {"push", "pull_request", "merge_group", "workflow_dispatch"}
+SECRETISH = re.compile(r"\$\{\{[^}]*\b(secrets\b|github\.token\b)|(?i:doppler)|GITHUB_TOKEN")
+
+
+def verdict_run(script):
+    return ('env -i PATH="$PATH" HOME="$HOME" GITHUB_STEP_SUMMARY="${GITHUB_STEP_SUMMARY:-}" '
+            f'bash scripts/{script} "$DETECT_OUTCOME" "$HEAVY_OUTCOME" "$FLAG"')
+
+
+CFGS = [
+    dict(key="sentry", file="apply-sentry-infra.yml", job="sentry-destroy-required", flag="sentry",
+         script="sentry-destroy-gate-verdict.sh", job_if=PR_MG,
+         perms={"contents": "read", "actions": "read", "pull-requests": "read"},
+         guard="github.event_name == 'pull_request' && steps.filter.outputs.sentry == 'true'",
+         post_gate=["sweep", "upload", "verdict"],
+         apply_group="terraform-apply-sentry-infra-${{ github.ref }}"),
+    dict(key="rundevoo", file="apply-rundevoo-infra.yml", job="rundevoo-destroy-required", flag="rundevoo",
+         script="rundevoo-destroy-gate-verdict.sh", job_if=PR_MG,
+         perms={"contents": "read", "pull-requests": "read"},
+         guard="github.event_name == 'pull_request' && steps.filter.outputs.rundevoo == 'true'",
+         post_gate=["verdict"],
+         apply_group="terraform-apply-rundevoo-infra-${{ github.ref }}"),
+    dict(key="vendor", file="vendor-pin-verify.yml", job="vendor-pin-required", flag="vendor",
+         script="vendor-pin-gate-verdict.sh", job_if=None,
+         perms={"contents": "read"},
+         guard="steps.filter.outputs.vendor == 'true'",
+         post_gate=["verdict"],
+         apply_group=None),
+]
+SWEEP_IF = "failure() && github.event_name == 'pull_request' && steps.filter.outputs.sentry == 'true'"
+UPLOAD_IF = "failure() && steps.sweep.outcome == 'success'"
+
+
+def verdict_env(flag):
+    return {"DETECT_OUTCOME": "${{ steps.filter.outcome }}",
+            "HEAVY_OUTCOME": "${{ steps.gate.outcome }}",
+            "FLAG": "${{ steps.filter.outputs.%s }}" % flag}
+
+
+def written_outputs(run):
+    keys = set()
+    for line in (run or "").split("\n"):
+        if "GITHUB_OUTPUT" not in line:
+            continue
+        for m in re.finditer(r"""(?:printf\s+'|echo\s+")([A-Za-z_][A-Za-z0-9_]*)=""", line):
+            keys.add(m.group(1))
+    return keys
+
+
+def check(doc, c):
+    """Return a list of '(letter) message' strings; empty means the shape holds."""
+    errs = []
+
+    def e(letter, msg):
+        errs.append(f"({letter}) {c['file']}: {msg}")
+
+    def bail():
+        # An early return must not let the letters it skipped report ok.
+        have = {x[1] for x in errs}
+        for letter in "abcdefghij":
+            if letter not in have:
+                e(letter, "not evaluated (an earlier structural failure stopped the check)")
+        return errs
+
+    jobs = doc.get("jobs") or {}
+    job = jobs.get(c["job"])
+    if not isinstance(job, dict):
+        e("a", f"required job {c['job']!r} is missing")
+        return bail()
+    # (a) key == context, no name:, no needs:, event-literal if: (or none).
+    if "name" in job:
+        e("a", "the required job has a name: key (the job key IS the required context)")
+    if "needs" in job:
+        e("a", "the required job has needs: (a detector-derived skip would post green)")
+    if c["job_if"] is None:
+        if "if" in job:
+            e("a", f"vendor-pin's required job must have no if: (got {job['if']!r})")
+    else:
+        try:
+            got = norm_if(job.get("if"))
+            if got != c["job_if"]:
+                e("a", f"job if: {got!r} != {c['job_if']!r}")
+        except NormError as x:
+            e("a", f"job if: {x}")
+    # (b) exact permissions, no environment.
+    if job.get("permissions") != c["perms"]:
+        e("b", f"permissions {job.get('permissions')!r} != {c['perms']!r}")
+    if "environment" in job:
+        e("b", "the required job declares environment:")
+    if "concurrency" in job:
+        e("i", "the required job declares concurrency: (pending-run eviction would land on the required context)")
+    steps = job.get("steps") or []
+    if not isinstance(steps, list) or not steps:
+        e("c", "the required job has no steps")
+        return bail()
+    ids = [s.get("id") for s in steps]
+    if ids.count("filter") != 1:
+        e("d", f"want exactly one step id: filter, found {ids.count('filter')}")
+        return bail()
+    fi = ids.index("filter")
+    # (c) exactly one checkout before filter.
+    pre = steps[:fi]
+    if len(pre) != 1 or not str(pre[0].get("uses", "")).startswith("actions/checkout@"):
+        e("c", f"steps before filter must be exactly [checkout], got {[s.get('uses') or s.get('name') for s in pre]}")
+    else:
+        co = pre[0]
+        if "if" in co:
+            e("c", f"the checkout has an if: ({co['if']!r}); a skipped checkout leaves the gate with no tree")
+        w = co.get("with") or {}
+        if set(w) != {"fetch-depth", "persist-credentials"}:
+            e("c", f"checkout with: keys {sorted(w)} != ['fetch-depth', 'persist-credentials']")
+        if w.get("persist-credentials") is not False:
+            e("c", f"checkout persist-credentials {w.get('persist-credentials')!r} != false (CTO D3)")
+        if w.get("fetch-depth") != FETCH_DEPTH:
+            e("c", f"checkout fetch-depth {w.get('fetch-depth')!r} != {FETCH_DEPTH!r} (the string '0', not a falsy 0)")
+    # (d) detect step: no if:, exactly one output key == flag.
+    flt = steps[fi]
+    if "if" in flt:
+        e("d", f"the detect step has an if: ({flt['if']!r})")
+    outs = written_outputs(flt.get("run"))
+    if outs != {c["flag"]}:
+        e("d", f"the detect step writes outputs {sorted(outs)}; want exactly [{c['flag']!r}] (the key every guard and FLAG read)")
+    # (f) exactly one gate; closed tail after it.
+    if ids.count("gate") != 1:
+        e("f", f"want exactly one step id: gate, found {ids.count('gate')}")
+        return bail()
+    gi = ids.index("gate")
+    if gi <= fi:
+        e("f", "the gate step sits before the detect step")
+        return bail()
+    tail = steps[gi + 1:]
+    kinds = []
+    for idx, s in enumerate(tail):
+        if idx == len(tail) - 1:
+            kinds.append("verdict")
+        elif s.get("id") == "sweep":
+            kinds.append("sweep")
+        elif str(s.get("uses", "")).startswith("actions/upload-artifact@"):
+            kinds.append("upload")
+        else:
+            kinds.append(f"other:{s.get('name') or s.get('uses') or s.get('id')}")
+    if kinds != c["post_gate"]:
+        e("f", f"steps after gate are {kinds}; want exactly {c['post_gate']}")
+    # (e) every step strictly between filter and the verdict: exact guard.
+    for s in steps[fi + 1:len(steps) - 1]:
+        label = s.get("name") or s.get("uses") or s.get("id")
+        if c["key"] == "sentry" and s.get("id") == "sweep":
+            want = SWEEP_IF
+        elif c["key"] == "sentry" and str(s.get("uses", "")).startswith("actions/upload-artifact@"):
+            want = UPLOAD_IF
+        else:
+            want = c["guard"]
+        try:
+            got = norm_if(s.get("if"))
+        except NormError as x:
+            e("e", f"step {label!r}: {x}")
+            continue
+        if got != want:
+            e("e", f"step {label!r} if: {got!r} != {want!r}")
+    # (g) the verdict step.
+    v = steps[-1]
+    if set(v) != {"name", "if", "env", "run"}:
+        e("g", f"verdict step keys {sorted(v)} != ['env', 'if', 'name', 'run']")
+    try:
+        if norm_if(v.get("if")) != "always()":
+            e("g", f"verdict if: {v.get('if')!r} != 'always()'")
+    except NormError as x:
+        e("g", f"verdict if: {x}")
+    if v.get("env") != verdict_env(c["flag"]):
+        e("g", f"verdict env {v.get('env')!r} != {verdict_env(c['flag'])!r}")
+    if v.get("run") != verdict_run(c["script"]):
+        e("g", f"verdict run {v.get('run')!r} != {verdict_run(c['script'])!r}")
+    # (h) no continue-on-error, no shell on gate/verdict, no defaults, no env hooks.
+    for s in steps:
+        if "continue-on-error" in s:
+            e("h", f"step {s.get('name') or s.get('id')!r} has continue-on-error")
+    for s in (steps[gi], v):
+        if "shell" in s:
+            e("h", f"step {s.get('name') or s.get('id')!r} declares shell:")
+    if "continue-on-error" in job:
+        e("h", "the required job has continue-on-error")
+    if "defaults" in doc:
+        e("h", "workflow-level defaults:")
+    if "defaults" in job:
+        e("h", "job-level defaults:")
+    for where, env in (("workflow", doc.get("env") or {}), ("job", job.get("env") or {})):
+        for k, val in env.items():
+            if k in ("BASH_ENV", "ENV", "SHELLOPTS"):
+                e("h", f"{where}-level env sets {k}")
+            if SECRETISH.search(str(val)):
+                e("h", f"{where}-level env {k} carries a secret/token reference (it would reach checkout and detect)")
+    # (i) no top-level concurrency; apply-scoped group; gated preflight.
+    if "concurrency" in doc:
+        e("i", "workflow-level concurrency: is back (a job-level group with the same name self-deadlocks)")
+    if c["apply_group"] is not None:
+        ap = jobs.get("apply") or {}
+        want = {"group": c["apply_group"], "cancel-in-progress": False}
+        if ap.get("concurrency") != want:
+            e("i", f"jobs.apply.concurrency {ap.get('concurrency')!r} != {want!r}")
+        try:
+            if norm_if((jobs.get("preflight") or {}).get("if")) != PUSH_DISPATCH:
+                e("i", f"jobs.preflight.if != {PUSH_DISPATCH!r}")
+        except NormError as x:
+            e("i", f"jobs.preflight.if: {x}")
+    else:
+        for jn, j in jobs.items():
+            if isinstance(j, dict) and "concurrency" in j:
+                e("i", f"job {jn!r} declares concurrency: (CTO F3: no group anywhere in vendor-pin)")
+    # (j) trigger event keys (never the paths: lists).
+    on = doc.get("on", doc.get(True))
+    keys = set(on) if isinstance(on, dict) else set()
+    if keys != TRIGGERS:
+        e("j", f"trigger events {sorted(keys)} != {sorted(TRIGGERS)}")
+    return errs
+
+
+DOCS = {}
+for c in CFGS:
+    path = os.path.join(ROOT, ".github/workflows", c["file"])
+    try:
+        DOCS[c["key"]] = load(open(path).read())
+    except Exception as x:  # noqa: BLE001 — any load error is a FAIL row
+        report(False, f"{c['file']}: loads with the duplicate-key loader", str(x))
+
+# ── the pins against the real files ─────────────────────────────────────────
+for c in CFGS:
+    if c["key"] not in DOCS:
+        continue
+    errs = check(DOCS[c["key"]], c)
+    for letter in "abcdefghij":
+        mine = [x for x in errs if x.startswith(f"({letter})")]
+        report(not mine, f"{c['file']} {c['job']} ({letter})", "; ".join(mine))
+
+# ── E-row: execute the real verdict run line ────────────────────────────────
+E_CELLS = [(("success", "success", "true"), 0), (("success", "skipped", "false"), 0),
+           (("success", "skipped", "true"), 1), (("success", "skipped", ""), 1),
+           (("success", "success", "false"), 1)]
+
+
+def run_verdict(step, flag, cell, suffix=""):
+    if "shell" in step:
+        return None, "the verdict step declares shell:"
+    exprs = {"${{ steps.filter.outcome }}": cell[0], "${{ steps.gate.outcome }}": cell[1],
+             "${{ steps.filter.outputs.%s }}" % flag: cell[2]}
+    env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": os.environ.get("HOME", "/tmp")}
+    for k, val in (step.get("env") or {}).items():
+        if val not in exprs:
+            return None, f"unrecognized env expression {k}={val!r}"
+        env[k] = exprs[val]
+    # The shell Actions uses for a bare run: block.
+    p = subprocess.run(["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", step["run"] + suffix],
+                       cwd=ROOT, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    return p.returncode, ""
+
+
+for c in CFGS:
+    if c["key"] not in DOCS:
+        continue
+    steps = ((DOCS[c["key"]].get("jobs") or {}).get(c["job"]) or {}).get("steps") or []
+    if not steps or not isinstance(steps[-1].get("run"), str):
+        report(False, f"{c['file']} E-row", "no verdict run line to execute")
+        continue
+    v = steps[-1]
+    for cell, want in E_CELLS:
+        rc, why = run_verdict(v, c["flag"], cell)
+        report(rc == want, f"{c['file']} E-row {cell} -> rc {want}", f"got rc={rc} {why}")
+    rc, why = run_verdict(v, c["flag"], ("success", "skipped", "true"), " || true")
+    report(rc == 0, f"{c['file']} E-row control (H3): '|| true' flips (success,skipped,true) to 0",
+           f"got rc={rc} {why} — the E-row is not executing the real run line")
+
+# ── mutation self-test: each assertion can go red ───────────────────────────
+def steps_of(d, c):
+    return d["jobs"][c["job"]]["steps"]
+
+
+def gate_idx(d, c):
+    return [s.get("id") for s in steps_of(d, c)].index("gate")
+
+
+def guarded_heavy(d, c):
+    st = steps_of(d, c)
+    fi = [s.get("id") for s in st].index("filter")
+    return [s for s in st[fi + 1:gate_idx(d, c) + 1]]
+
+
+def m_set(path_fn, key, val):
+    def f(d, c):
+        path_fn(d, c)[key] = val
+    return f
+
+
+def m_del(path_fn, key):
+    def f(d, c):
+        path_fn(d, c).pop(key, None)
+    return f
+
+
+JOB = lambda d, c: d["jobs"][c["job"]]
+CO = lambda d, c: steps_of(d, c)[0]["with"]
+VERD = lambda d, c: steps_of(d, c)[-1]
+VENV = lambda d, c: steps_of(d, c)[-1]["env"]
+GATE = lambda d, c: steps_of(d, c)[gate_idx(d, c)]
+
+
+def m_second_heavy_unguarded(d, c):
+    hv = guarded_heavy(d, c)
+    (hv[1] if len(hv) > 1 else hv[0]).pop("if", None)
+
+
+def m_always_or(d, c):
+    GATE(d, c)["if"] = "always() || " + c["guard"]
+
+
+def m_partly_wrapped(d, c):
+    GATE(d, c)["if"] = "${{ steps.filter.outputs.%s }} == 'true'" % c["flag"]
+
+
+def m_toggle_event_conjunct(d, c):
+    # sentry/rundevoo: drop the pull_request conjunct (Guard 1 row 25);
+    # vendor-pin: add one (its guard is flag-only and verifies on push too).
+    bare = "steps.filter.outputs.%s == 'true'" % c["flag"]
+    GATE(d, c)["if"] = bare if c["guard"] != bare else "github.event_name == 'pull_request' && " + bare
+
+
+def m_guard_typo(d, c):
+    GATE(d, c)["if"] = c["guard"].replace("outputs.%s " % c["flag"], "outputs.%sy " % c["flag"])
+
+
+def m_gate_moved_earlier(d, c):
+    hv = guarded_heavy(d, c)
+    if len(hv) < 2:
+        st = steps_of(d, c)
+        st.insert(gate_idx(d, c), {"name": "earlier heavy", "if": c["guard"], "run": "true", "id": "gate"})
+        st[gate_idx(d, c) + 1].pop("id")
+        return
+    hv[-1].pop("id")
+    hv[-2]["id"] = "gate"
+
+
+def m_guarded_after_gate(d, c):
+    steps_of(d, c).insert(gate_idx(d, c) + 1, {"name": "late heavy", "if": c["guard"], "run": "true"})
+
+
+def m_unguarded_doppler_after_gate(d, c):
+    steps_of(d, c).insert(gate_idx(d, c) + 1, {"uses": "DopplerHQ/cli-action@deadbeef"})
+
+
+def m_filter_writes_changed(d, c):
+    st = steps_of(d, c)
+    f = st[[s.get("id") for s in st].index("filter")]
+    f["run"] = f["run"].replace(f"{c['flag']}=", "changed=")
+
+
+def m_wf_defaults(d, c):
+    d["defaults"] = {"run": {"shell": "true {0}"}}
+
+
+def m_wf_bash_env(d, c):
+    d.setdefault("env", {})["BASH_ENV"] = "/tmp/x"
+
+
+def m_job_env_secret(d, c):
+    JOB(d, c)["env"] = {"T": "${{ secrets.DOPPLER_TOKEN }}"}
+
+
+def m_heavy_conclusion_coe(d, c):
+    VENV(d, c)["HEAVY_OUTCOME"] = "${{ steps.gate.conclusion }}"
+    GATE(d, c)["continue-on-error"] = True
+
+
+def m_gate_coe_only(d, c):
+    GATE(d, c)["continue-on-error"] = True
+
+
+def m_top_concurrency(d, c):
+    d["concurrency"] = {"group": "x", "cancel-in-progress": False}
+
+
+def m_apply_group(d, c):
+    if c["apply_group"] is None:
+        d["jobs"]["extra"] = {"runs-on": "x", "concurrency": {"group": "g"}, "steps": []}
+    else:
+        d["jobs"]["apply"]["concurrency"]["group"] = "terraform-apply-other"
+
+
+def m_preflight_ungated(d, c):
+    if c["apply_group"] is None:
+        JOB(d, c)["concurrency"] = {"group": "g", "cancel-in-progress": False}
+    else:
+        d["jobs"]["preflight"].pop("if", None)
+
+
+def m_trigger_added(d, c):
+    d.get("on", d.get(True))["pull_request_target"] = None
+
+
+def m_job_if_pr_only(d, c):
+    JOB(d, c)["if"] = "github.event_name == 'pull_request'"
+
+
+def m_if_bool(d, c):
+    GATE(d, c)["if"] = True
+
+
+def m_perms(d, c):
+    p = JOB(d, c)["permissions"]
+    if "pull-requests" in p:
+        del p["pull-requests"]
+    else:
+        p["issues"] = "write"
+
+
+MUTATIONS = [
+    ("a", "a name: key", m_set(JOB, "name", "x")),
+    ("a", "a needs: key", m_set(JOB, "needs", ["detect"])),
+    ("a", "job if: drops merge_group (or vendor-pin gains one)", m_job_if_pr_only),
+    ("b", "permissions drop pull-requests / gain issues: write", m_perms),
+    ("b", "an environment: key", m_set(JOB, "environment", "x")),
+    ("c", "persist-credentials: true", m_set(CO, "persist-credentials", True)),
+    ("c", "the checkout gains an if:", lambda d, c: steps_of(d, c)[0].update({"if": "github.event_name == 'push'"})),
+    ("c", "fetch-depth with a falsy unquoted 0", m_set(CO, "fetch-depth", "${{ github.event_name == 'pull_request' && 0 || 1 }}")),
+    ("d", "the detect step writes changed= instead of the flag", m_filter_writes_changed),
+    ("e", "a second heavy step loses its guard", m_second_heavy_unguarded),
+    ("e", "`always() || <guard>` on the gate", m_always_or),
+    ("e", "a partly wrapped `${{ flag }} == 'true'`", m_partly_wrapped),
+    ("e", "`if: true` (a bool) on the gate", m_if_bool),
+    ("e", "the gate guard gains/drops the pull_request conjunct", m_toggle_event_conjunct),
+    ("e", "the gate guard reads a typo'd flag output (always skipped)", m_guard_typo),
+    ("f", "id: gate moved to an earlier heavy step", m_gate_moved_earlier),
+    ("f", "a guarded heavy step appended after gate", m_guarded_after_gate),
+    ("e", "an unguarded Doppler step after gate", m_unguarded_doppler_after_gate),
+    ("g", "the verdict loses if: always()", m_del(VERD, "if")),
+    ("g", "FLAG gains || 'false'", lambda d, c: VENV(d, c).update({"FLAG": "${{ steps.filter.outputs.%s || 'false' }}" % c["flag"]})),
+    ("g", "the verdict run gains || true", lambda d, c: VERD(d, c).update({"run": VERD(d, c)["run"] + " || true"})),
+    ("g", "HEAVY_OUTCOME reads .conclusion (+ continue-on-error on gate)", m_heavy_conclusion_coe),
+    ("h", "continue-on-error on gate", m_gate_coe_only),
+    ("g", "FLAG is the literal 'false'", lambda d, c: VENV(d, c).update({"FLAG": "false"})),
+    ("g", "the verdict run drops env -i", lambda d, c: VERD(d, c).update({"run": VERD(d, c)["run"].split(" ", 4)[-1]})),
+    ("h", "workflow defaults: run: shell", m_wf_defaults),
+    ("h", "workflow env BASH_ENV", m_wf_bash_env),
+    ("h", "job env carries a secret", m_job_env_secret),
+    ("h", "a shell: key on the verdict", lambda d, c: VERD(d, c).update({"shell": "bash"})),
+    ("i", "workflow-level concurrency: is back", m_top_concurrency),
+    ("i", "apply group changed (vendor-pin: a job gains a group)", m_apply_group),
+    ("i", "preflight loses its event gate (vendor-pin: required job gains a group)", m_preflight_ungated),
+    ("j", "a pull_request_target trigger is added", m_trigger_added),
+]
+for c in CFGS:
+    if c["key"] not in DOCS:
+        continue
+    base = check(DOCS[c["key"]], c)
+    for letter, what, fn in MUTATIONS:
+        d = copy.deepcopy(DOCS[c["key"]])
+        try:
+            fn(d, c)
+        except Exception as x:  # noqa: BLE001 — a mutant that cannot land is a FAIL row
+            report(False, f"mutant {c['key']} ({letter}) {what}", f"could not land: {x!r}")
+            continue
+        got = [x for x in check(d, c) if x not in base and x.startswith(f"({letter})")]
+        report(bool(got), f"mutant {c['key']} ({letter}) {what} -> red")
+
+# ── loader and normalization self-tests ─────────────────────────────────────
+try:
+    load("a: 1\na: 2\n")
+    report(False, "loader: a duplicate key raises", "it loaded silently")
+except yaml.constructor.ConstructorError:
+    report(True, "loader: a duplicate key raises")
+for bad in (True, "${{ steps.filter.outputs.sentry }} == 'true'"):
+    try:
+        norm_if(bad)
+        report(False, f"norm_if refuses {bad!r}", "it normalized")
+    except NormError:
+        report(True, f"norm_if refuses {bad!r}")
+report(norm_if("${{ always() }}") == "always()" and norm_if(" a  &&\n b ") == "a && b",
+       "norm_if strips a whole wrapper and collapses whitespace")
+
+# ── count floor: an exact literal, emitted outside report() ──────────────────
+# 3 files x 10 pins + 3 x 6 E-rows + 3 x 33 mutants + 4 self-tests = 151.
+# A literal, not derived from len(MUTATIONS): deleting a mutant must red here.
+EXPECTED = 151
+ran = PASSES + FAILS
+print(f"=== {PASSES} passed, {FAILS} failed ===")
+if ran != EXPECTED:
+    print(f"[FATAL] ran {ran} assertion(s), expected {EXPECTED} — the suite was gutted or a file failed to load",
+          file=sys.stderr)
+    sys.exit(1)
+sys.exit(1 if FAILS else 0)
+PYEOF
