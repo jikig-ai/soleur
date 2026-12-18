@@ -170,7 +170,7 @@ jobs:
 
       # The read-only full-root plan, run BEFORE merge so a destroy is visible
       # while the PR can still be edited. Every plan step carries the same
-      # two-key guard plan_pr's job `if:` had (CTO D2).
+      # two-key guard the retired plan_pr job's `if:` had (CTO D2).
       - name: Refuse fork PRs (named, not a confusing secret error)
         if: github.event_name == 'pull_request' && steps.filter.outputs.rundevoo == 'true'
         env:
