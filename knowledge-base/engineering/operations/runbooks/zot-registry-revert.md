@@ -149,8 +149,11 @@ gh run view <id> --log-failed | grep -E 'SOLEUR_(ZOT_BRIDGE|TUNNEL_VERIFY)'
 - **`SOLEUR_TUNNEL_VERIFY cause=<c> tunnel=<id> connections=<n>`.** It is printed by
   `apps/web-platform/infra/scripts/verify-tunnel-ingress-origin.sh` when its data-plane probe fails, and the step
   still exits non-zero. `cause=no-connector connections=0` means the tunnel that the CNAMEs point at has no
-  connector. That is expected between the ADR-329 `tunnel` apply and the web-2 replace; any later one means web-2's
-  connector is down: re-bake it with `apply_target=web-host-replace web_host_key=web-2 confirm=REPLACE-web-2` (ADR-304).
+  connector. That is expected between the ADR-329 `tunnel` apply and the web-2 replace; any later one means no holder's
+  connector is live (web-2's and, since #12867 C-b on 2026-12-17, the bastion's). Re-bake web-2 first, because that
+  restores ingress: `apply_target=web-host-replace web_host_key=web-2 confirm=REPLACE-web-2` (ADR-304). Then recover
+  the bastion's connector by a bastion replace ("Replacing the bastion" and "The tunnel connector" in
+  `bastion-host.md`), not in parallel.
 
 `cause=host-nxdomain` and `cause=edge-error-1000` were the 2026-11-18 shapes: the zone that answers for
 `soleur.ai` had moved account, and the tunnel hostnames had no working records in it. The detection is in
