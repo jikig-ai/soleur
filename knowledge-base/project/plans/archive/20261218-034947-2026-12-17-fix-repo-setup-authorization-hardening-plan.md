@@ -1020,7 +1020,7 @@ Not triggered. The change touches no `.tf`, migration, cloud-init or compose fil
 | 9 | Add `fetch(url, { method: m })` with `m` a variable | RED |
 | 10 | Point the guard at an empty or missing file | RED (asserts that it parses and calls `resolveOwningInstallationForRepoDetailed`) |
 | 11 | Replace `node:fs` with a bare `fs` import | RED |
-| 12 | Add `service.from("workspaces")["upd" + "ate"]({})` | RED |
+| 12 | Add `service.from("workspaces")["upd" + "ate"](../{})` | RED |
 | 13 | Add `await import("@/server/workspace-repo-mirror")` | RED |
 | 14 | Add `const { update } = q; update.call(q, {})` | RED |
 | 15 | Add `.update(` to a copy of `server/reachable-installations.ts` that is fed to the module scan | RED |
