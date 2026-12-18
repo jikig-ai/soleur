@@ -338,6 +338,32 @@ expect "a kill already read outranks a later unreadable run" 1 "run 500:"
 
 }
 CASES+=(c_killunread)
+c_legsred() {
+new_fixture legsred; add_runs 20 100; add_run 43 "2026-12-19T09:00:00Z" 1 failure push main "430|2|2026-12-19T09:00:00Z|false|360000|FAIL|45000|PASS"
+printf '{"jobs": [{"name": "deploy-script-tests (1/4)", "conclusion": "failure"}, {"name": "deploy-script-tests (2/4)", "conclusion": "cancelled"}, {"name": "deploy-script-tests (3/4)", "conclusion": "timed_out"}]}\n' > "$F/jobs-43.json"; probe
+expect "a leg that failed, was cancelled or timed out still ran: its kill is read" 1 "run 43:"
+}
+CASES+=(c_legsred)
+c_queued() {
+new_fixture queued; add_runs 20 100; add_run 44 "2026-12-19T09:00:00Z" 1 in_progress push main
+printf '{"status": "queued", "updated_at": "2026-12-19T09:00:00Z"}\n' > "$F/att-44.json"
+printf '{"jobs": [{"name": "deploy-script-tests (2/4)", "conclusion": null}]}\n' > "$F/jobs-44.json"; probe
+expect "an attempt 1 that is queued (not only in_progress) -> NOT YET" 2 "attempt 1 of run 44 is queued"
+}
+CASES+=(c_queued)
+c_killthendl() {
+new_fixture killthendl; add_runs 19 100
+add_run 700 "$(ts 50)" 1 failure push main "7000|2|$(ts 50)|false|360000|FAIL|-|-" "7001|3|$(ts 50)|false|-|-|45000|PASS"
+rm "$F/zips/7001.zip"; probe
+expect "a kill read from one feed outranks a failed download of the run's next feed" 1 "run 700:"
+}
+CASES+=(c_killthendl)
+c_laterpending() {
+new_fixture laterpending; add_runs 20 100; add_run 999 "2026-12-19T15:00:00Z" 1 in_progress push main
+printf '{"status": "in_progress", "updated_at": "2026-12-19T15:00:00Z"}\n' > "$F/att-999.json"; probe
+expect "a run still in progress after the 20-run sample does not hold the verdict" 0 "PASS"
+}
+CASES+=(c_laterpending)
 # --- which runs are in the sample ---------------------------------------------------------------
 c_duppush() {
 new_fixture duppush; add_runs 20 100; add_run 41 "2026-12-19T09:00:00Z" 1 success push main
@@ -495,7 +521,7 @@ PASS="$(cat "$ROOT"/out-c_*.txt | grep -c '^ok ')"
 FAIL="$(cat "$ROOT"/out-c_*.txt | grep -c '^FAIL ')"
 
 printf '\n%s passed, %s failed\n' "$PASS" "$FAIL"
-MIN_ASSERTIONS=49
+MIN_ASSERTIONS=53
 if [ $((PASS + FAIL)) -lt "$MIN_ASSERTIONS" ]; then
   printf 'ANTI-VACUITY: %s assertions ran, floor is %s\n' "$((PASS + FAIL))" "$MIN_ASSERTIONS"  >&2
   exit 1

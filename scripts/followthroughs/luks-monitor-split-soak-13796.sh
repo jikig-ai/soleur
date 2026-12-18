@@ -29,7 +29,9 @@
 # Every sampled run must yield exactly one row per half. A missing row (an expired feed, a leg
 # that ran and uploaded nothing) is CANNOT ESTABLISH, never a skipped sample: an unread run
 # could hold the kill. Because the sample is fixed, that verdict repeats daily until
-# `earliest=` is advanced past the run deliberately (record why on the tracker). Any row whose
+# `earliest=` is advanced past the run deliberately (record why on the tracker). The likely
+# cause is a leg that failed before its suite step (an apt, docker or checkout flake): it uploads
+# no feed, and the run's attempt-1 job steps show it. Any row whose
 # verdict is not PASS (FAIL, an assertion failure or an rc=124 kill at the bound, or
 # skip=unaccounted, a suite the runner lost) fails the soak; so does one red commit on main
 # inside the sample, by design. A non-PASS row already read wins over any later stop.
