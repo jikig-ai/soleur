@@ -267,6 +267,8 @@ C4 completeness: `spec.c4` was read in full. `views.c4` `view containers of plat
   - `apps/factory-orchestrator/infra/outputs.tf`
   - `apps/factory-orchestrator/infra/variables.tf`
 
+  > **Disposition changed at work time (2026-12-18):** the `code-simplicity-reviewer` co-sign returned DISSENT. The #14326 build PR edits `apps/factory-orchestrator/infra/` anyway, and whether `dev_factory_staging` should stop inheriting from `soleur/dev` is an isolation decision, not only wording. So no issue was filed; the finding is the "D2 Worker Doppler wording" row of ADR-352 § Obligation matrix, owned by the build PR.
+
 ### Phase 6: verification
 
 Run the acceptance-criteria commands below.
@@ -537,22 +539,22 @@ No `Critical` finding. No `compliance-posture.md` write.
 
 Set once for every check below: `F=knowledge-base/engineering/architecture/decisions/ADR-352-factory-runner-execution-engine-and-runner-contract.md`, `A=knowledge-base/engineering/architecture/decisions/ADR-344-factory-loop-orchestrator-and-internal-workflows.md`, `R=knowledge-base/engineering/operations/runbooks/adr-344-factory-runner-tunnel-cutover.md`. Every check starts with `test -f "$F" || echo MISSING-FILE`, so a missing file cannot pass as "prints nothing".
 
-- [ ] AC1. `$F` has frontmatter `status: proposed` and these exact headings. Check: `for h in 'Context' 'Decision' 'Obligation matrix' 'PLANNED, not built' 'Credential inventory and first-revoke order' 'Legal posture' 'Alternatives Considered' 'Consequences' 'References'; do grep -qxF "## $h" "$F" || echo "missing ## $h"; done` prints nothing, and `grep -qxF '### Volume lifecycle' "$F"` succeeds.
-- [ ] AC2. Each of D1-D16 has its own `###` or `####` heading naming it. Check: `for i in $(seq 1 16); do grep -qE "^### D$i( |$)" "$F" || echo "missing heading D$i"; done` prints nothing.
-- [ ] AC3. These tokens appear inside the `/v1/dispatch` outcome table (rows under the `/v1/dispatch` heading, extracted with `awk`, then `grep -cF` ≥ 1 each): `` `202` ``, `` `429` ``, `stale_execution_epoch`, `duplicate_in_flight`, `tenant_erased`, `nonce_store_fresh`, `stage_timeout_exceeds_runner_cap`, `state_store_unavailable`. These appear anywhere in `$F` (`grep -cF` ≥ 1 each): `found_running`, `not_found`, `found_completed`, `/v1/tenants/<id>/purge`, `runner-to-worker-response`, `runner_restart_aborted`, `{"code":`, `isTenantErased`.
-- [ ] AC4. `$F` names `origin_request.access` with `required`, `team_name` and `aud_tag`, cites `https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/configure-tunnels/origin-parameters/`, and lists the service-token JWT probe as a build-PR verification item.
-- [ ] AC5. Two checks.
+- [x] AC1. `$F` has frontmatter `status: proposed` and these exact headings. Check: `for h in 'Context' 'Decision' 'Obligation matrix' 'PLANNED, not built' 'Credential inventory and first-revoke order' 'Legal posture' 'Alternatives Considered' 'Consequences' 'References'; do grep -qxF "## $h" "$F" || echo "missing ## $h"; done` prints nothing, and `grep -qxF '### Volume lifecycle' "$F"` succeeds.
+- [x] AC2. Each of D1-D16 has its own `###` or `####` heading naming it. Check: `for i in $(seq 1 16); do grep -qE "^### D$i( |$)" "$F" || echo "missing heading D$i"; done` prints nothing.
+- [x] AC3. These tokens appear inside the `/v1/dispatch` outcome table (rows under the `/v1/dispatch` heading, extracted with `awk`, then `grep -cF` ≥ 1 each): `` `202` ``, `` `429` ``, `stale_execution_epoch`, `duplicate_in_flight`, `tenant_erased`, `nonce_store_fresh`, `stage_timeout_exceeds_runner_cap`, `state_store_unavailable`. These appear anywhere in `$F` (`grep -cF` ≥ 1 each): `found_running`, `not_found`, `found_completed`, `/v1/tenants/<id>/purge`, `runner-to-worker-response`, `runner_restart_aborted`, `{"code":`, `isTenantErased`.
+- [x] AC4. `$F` names `origin_request.access` with `required`, `team_name` and `aud_tag`, cites `https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/configure-tunnels/origin-parameters/`, and lists the service-token JWT probe as a build-PR verification item.
+- [x] AC5. Two checks.
   - Every backticked repository path in `$F` that starts `apps/`, `knowledge-base/`, `scripts/` or `plugins/` exists on `origin/main` (`git cat-file -e origin/main:<path>`), except the planned paths (`apps/factory-runner/`, `apps/factory-orchestrator/contract/canonical-hmac.ts`). Those appear only in sentences that contain "PLANNED".
   - No file is cited by basename: `grep -oE '`[A-Za-z0-9_./-]+\.(ts|tf|yml|toml|sh|json|md)`' "$F" | grep -vE '^`(apps|knowledge-base|scripts|plugins)/'` prints nothing.
-- [ ] AC6. ADR-344 checks.
+- [x] AC6. ADR-344 checks.
   - `grep -c 'Worker-side contract v0 (proposed)' "$A"` ≥ 1.
   - `related_adrs` contains `ADR-352-factory-runner-execution-engine-and-runner-contract`.
   - `grep -F 'runner ADR' "$A" | grep -vc 'ADR-352'` → 0, which also covers the §2.4 managed-provider row.
   - `awk '/^#### 2\.3\.1 /{f=1;next} /^#### 2\.4 /{f=0} f' "$A" | grep -c 'ADR-352'` ≥ 8 (status line, 2 table rows, 3 open items, replay, tombstone), and §2.3.1 contains `ADR-352 § Obligation matrix`.
   - ADR-352's obligation matrix has a `Worker` row for each of D4, D5, D6, D7, D10, D11 (`grep -cE '^\| D(4|5|6|7|10|11) .*\| Worker \|' "$F"` ≥ 6).
-- [ ] AC6b. Every anchor in ADR-352's Context "On `main` today:" list resolves with `git grep -n '<anchor>' origin/main -- <path>`, at least one hit each. At review, the architecture seat and `soleur:engineering:review:user-impact-reviewer` confirm that no sentence outside that list describes the runner in the present tense as existing.
-- [ ] AC7. `grep -c 'ADR-352' "$R"` ≥ 1, and `grep -F 'runner ADR' "$R" | grep -vc 'ADR-352'` → 0. Precondition 1 still requires ADR-352 to be accepted.
-- [ ] AC8. In `model.c4`:
+- [x] AC6b. Every anchor in ADR-352's Context "On `main` today:" list resolves with `git grep -n '<anchor>' origin/main -- <path>`, at least one hit each. At review, the architecture seat and `soleur:engineering:review:user-impact-reviewer` confirm that no sentence outside that list describes the runner in the present tense as existing.
+- [x] AC7. `grep -c 'ADR-352' "$R"` ≥ 1, and `grep -F 'runner ADR' "$R" | grep -vc 'ADR-352'` → 0. Precondition 1 still requires ADR-352 to be accepted.
+- [x] AC8. In `model.c4`:
   - the `factoryRunner -> github` edge text contains "production-authorization gate" and no longer claims v1 clones tenant repositories;
   - the `factoryRunner -> doppler` edge names the runner's own Doppler project;
   - no other line of `model.c4` changes (`git diff origin/main -- knowledge-base/engineering/architecture/diagrams/model.c4 | grep -c '^[-+][^-+]'` ≤ 4).
@@ -562,11 +564,11 @@ Set once for every check below: `F=knowledge-base/engineering/architecture/decis
   - `bun test plugins/soleur/test/c4-canonical.test.ts`;
   - `cd apps/web-platform && ./node_modules/.bin/vitest run test/c4-canonical-mirror.test.ts`;
   - `bash plugins/soleur/test/c4-count-parity.test.sh`.
-- [ ] AC9. The counsel brief's EC-4 section contains the runner limb (`erased_tenants`, `23 h 30 min`, `runner-acknowledged`), and its frontmatter `status:` is unchanged.
-- [ ] AC10. Two conditions on `git diff --name-only origin/main...HEAD`.
+- [x] AC9. The counsel brief's EC-4 section contains the runner limb (`erased_tenants`, `23 h 30 min`, `runner-acknowledged`), and its frontmatter `status:` is unchanged.
+- [x] AC10. Two conditions on `git diff --name-only origin/main...HEAD`.
   - It lists only `knowledge-base/**`, plus `plugins/soleur/skills/**` files whose only change is a compound-routed learning bullet. Each such file is named in the PR body.
   - It lists nothing under `apps/`, `docs/legal/`, `scripts/encryption-posture-ledger.json` or `knowledge-base/legal/article-30-register.md`.
-- [ ] AC11. These exit 0:
+- [x] AC11. These exit 0:
   - `bash scripts/check-adr-ordinals.sh`
   - `python3 scripts/lint-infra-no-human-steps.py --changed --base origin/main` (the CI form)
   - `bash scripts/markdown-lint.sh` on the changed `.md` files

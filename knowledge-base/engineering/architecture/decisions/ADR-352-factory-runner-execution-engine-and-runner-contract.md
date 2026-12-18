@@ -351,6 +351,7 @@ The single owner of the build items. Every row is PLANNED for the #14326 build P
 | D12 Logs | infra | PLANNED | log shipping (runbook precondition vii) | journald settings, Vector allowlist rows and drift fixture, Better Stack test marker |
 | D14 Infra | infra | PLANNED | topology | Terraform stages A1/A2/A3, firewall, volume, tunnel, Access app and service token, `random_password`, runner Doppler project |
 | D14 Access | infra | PLANNED | — | per-ingress `origin_request.access`, with the service-token JWT probe (a) |
+| D2 Worker Doppler wording | infra | PLANNED | — | `apps/factory-orchestrator/infra/access.tf`, `apps/factory-orchestrator/infra/variables.tf` and `apps/factory-orchestrator/infra/outputs.tf` call `soleur/dev_factory_staging` "isolated", but it is a branch of `soleur/dev` sharing 62 inherited secret names (measured 2026-12-18, names only); correct the wording and decide whether that config should stop inheriting from `soleur/dev` |
 | Posture | infra | PLANNED | — | encryption-posture ledger rows for the new connections and volume; Access service-token expiry notification coverage |
 | Legal | infra | PLANNED | — | Hetzner posture row and Article 30 PA-42 recipient entry, worded "on the merge of PR #N" |
 
