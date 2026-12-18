@@ -22,3 +22,9 @@
 - soleur:plan, soleur:deepen-plan, security-sentinel, learnings-researcher, framework-docs-researcher, soleur:engineering:cto (D1-D4)
 run_health_dir: .soleur/runs/feat-one-shot-wave-3b-pr2-customer-app-runtime-20261217T134748Z
 cto_spawns=1
+
+## Operator Constraints
+
+- constraint: Keep public text neutral; historical binding counts and identifiers stay private.
+- constraint: Do not widen DOGFOOD_ACCOUNT_IDS.
+- constraint: Operator holds F1b and G2a block PR-ready.
