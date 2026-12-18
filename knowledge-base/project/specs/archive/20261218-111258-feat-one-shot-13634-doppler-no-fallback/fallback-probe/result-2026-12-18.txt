@@ -1,0 +1,8 @@
+stub port=38811
+ARM run-control rc=0 fallback_files=1 files=[cfg/.doppler.yaml cfg/fallback/.secrets-ab321eb7453229ee47e5a7847592105759d6bda82bfdb1a0a307bf43e7f491d0.json ] out=fake-value-1 
+ARM run-no-fallback rc=0 fallback_files=0 files=[cfg/.doppler.yaml ] out=fake-value-1 
+ARM run-bounded rc=0 fallback_files=0 files=[cfg/.doppler.yaml ] out=fake-value-1 fake-value-2 
+ARM dl-json-control rc=0 fallback_files=1 files=[cfg/.doppler.yaml cfg/fallback/.secrets-ab321eb7453229ee47e5a7847592105759d6bda82bfdb1a0a307bf43e7f491d0.json ] out={"DOPPLER_CONFIG":"c","DOPPLER_ENVIRONMENT":"e","DOPPLER_PROJECT":"p","OTHER_NAM
+ARM dl-json-nofallback rc=0 fallback_files=0 files=[cfg/.doppler.yaml ] out={"DOPPLER_CONFIG":"c","DOPPLER_ENVIRONMENT":"e","DOPPLER_PROJECT":"p","OTHER_NAM
+ARM dl-docker rc=0 fallback_files=0 files=[cfg/.doppler.yaml ] out={"PROBE_KEY": "fake-value-1", "OTHER_NAME": "fake-value-2", "DOPPLER_PROJECT": "
+requests seen by the stub: 6
