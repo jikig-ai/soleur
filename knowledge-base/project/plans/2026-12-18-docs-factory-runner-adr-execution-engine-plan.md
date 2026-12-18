@@ -18,7 +18,7 @@ lane: cross-domain
 
 > **Amended at review, 2026-12-18 (PR #14360).** ADR-352 is authoritative wherever this plan differs. Review changed:
 > purge is `POST /v1/purge`, carrying only `tenantIdHash` (no raw ID in a URL); nonce rows are pruned at 600 s, not
-> kept 30 days; `runner-unacknowledged` means workspaces gone within 23 h 30 min and `ops` rows within 30 days; the
+> kept 30 days, and `erased_tenants` rows are swept at `expires_at`; `runner-unacknowledged` means workspaces gone within 23 h 30 min and `ops` rows within 30 days; the
 > `400` cap refusal is signed. The phase text below is kept as planned.
 
 ## Overview

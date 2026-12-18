@@ -125,14 +125,14 @@ Response signing will ship in v1, not later. A new HMAC direction, `runner-to-wo
 responses with `FACTORY_RUNNER_DISPATCH_HMAC_SECRET`.
 
 - The canonical input will reuse the 9-field layout with the **request's** method and path, the **request's** nonce
-  echoed back, and a fresh `timestampSec`. The HTTP status and the `opKey` (for purge, the `tenantIdHash`) will be
-  bound inside the signed body, so a signed body cannot be replayed under another status or another op.
+  echoed back, and a fresh `timestampSec`. The HTTP status and the `opKey` (for purge, `purge:<tenantIdHash>`, the same
+  value as the request's) will be bound inside the signed body, so a signed body cannot be replayed under another status or another op.
 - Which responses are signed is the `Signed` column of each wire table below. Every response that moves a run to a
   terminal state is signed; the unsigned ones only cause a retry.
 - The Worker will require a valid signature on each signed response. A missing or invalid signature on reconcile will
-  map to `probe_error`; on dispatch it will map to `failed`. An unsigned purge `200` will be recorded as
-  `runner-unacknowledged`.
-- Two new golden vectors will pin the direction.
+  map to `probe_error`; on dispatch it will map to `failed`. An unsigned purge `200` will not count as an
+  acknowledgement: the cascade keeps retrying, and records `runner-unacknowledged` only when its retry window ends.
+- New golden vectors will pin the direction, including one for a signed purge `200`.
 
 #### Wire contract: `/v1/dispatch`
 
