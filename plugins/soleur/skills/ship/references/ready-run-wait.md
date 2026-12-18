@@ -106,7 +106,7 @@ echo "RATCHET_READY state=${REFUSED:-$(cat "$D/state")}"
 ```
 <!-- ready-ratchet-lane-launch:end -->
 
-2. Wait with the Monitor tool (never a foreground Bash call, never a `run_in_background` poll), `timeout_ms: 1800000` (the Monitor's maximum). It ends when the rc file lands, when the lane's process is gone (its whole process group when `setsid` launched it, recorded as `pg=1` in `$D/pg`, so a lane whose wrapper died still counts as running), and at once on `skipped-absent` or a launcher refusal other than `lane-running` (a `lane-running` refusal keeps the running run's state, so the wait runs until that earlier lane ends). If the Monitor expires first, go to step 3: its `lane still running` line says whether to wait again or leave the PR a draft. Grok Build: run the same command as a background Shell and AwaitShell on `pattern` `RATCHET_READY settled` with the same bound; it exits by itself, and an abandoned wait is stopped by ending that Shell (it only reads files; the lane runs on).
+2. Wait with the Monitor tool (never a foreground Bash call, never a `run_in_background` poll), `timeout_ms: 1800000` (the Monitor's maximum). It ends when the rc file lands, when the lane's process is gone (its whole process group when `setsid` launched it, recorded as `pg=1` in `$D/pg`, so a lane whose wrapper died still counts as running), and at once on `skipped-absent` or a launcher refusal other than `lane-running` or `ladder-spent` (on `ladder-spent`, skip this wait and run step 3) (a `lane-running` refusal keeps the running run's state, so the wait runs until that earlier lane ends). If the Monitor expires first, go to step 3: its `lane still running` line says whether to wait again or leave the PR a draft. Grok Build: run the same command as a background Shell and AwaitShell on `pattern` `RATCHET_READY settled` with the same bound; it exits by itself, and an abandoned wait is stopped by ending that Shell (it only reads files; the lane runs on).
 
 <!-- ready-ratchet-lane-wait:start -->
 ```bash
@@ -123,11 +123,12 @@ Run the wait fence exactly as written and append nothing to it. After `RATCHET_R
 D="$(git rev-parse --absolute-git-dir)/ratchet-ready"; H="$(git rev-parse HEAD)"; S="$(cat "$D/state" 2>/dev/null)"; rm -f "$D/verdict" || exit 2
 alive() { if [ -f "$D/pg" ]; then kill -0 -- -"$1"; else kill -0 "$1"; fi 2>/dev/null; }
 lane_ok() { echo "READY_LANE ok$1"; echo "ok head=$H" > "$D/verdict"; }
+spent() { case "$(cat "$D/bounds" 2>/dev/null)" in *:*) echo "READY_LANE retry spent: leave the PR a draft" ;; esac; }
 waited() {
   A="$(cat "$D/at" 2>/dev/null)"; C=7200; case "$(cat "$D/bounds" 2>/dev/null)" in ""|default) C=3600 ;; esac
   if ! [[ $A =~ ^[0-9]+$ ]]; then echo " waited=unknown cap=${C}s: leave the PR a draft"; return; fi
   E=$(( $(date +%s) - 10#$A ))
-  if (( E >= C )); then echo " waited=${E}s cap=${C}s: leave the PR a draft"
+  if (( E < 0 || E >= C )); then echo " waited=${E}s cap=${C}s: leave the PR a draft"
   else echo " waited=${E}s cap=${C}s: wait with step 2's Monitor, then run step 3"; fi
 }
 members() {
@@ -154,20 +155,20 @@ case "$S" in
   "launched head=$H")
     if [ ! -f "$D/rc" ]; then P="$(cat "$D/pid" 2>/dev/null)"
       if [ -n "$P" ] && alive "$P"; then echo "READY_LANE refuse: lane still running pid=$P$(waited)"
-      else echo "READY_LANE refuse: no verdict line (killed or reaped)"; fi
+      else echo "READY_LANE refuse: no verdict line (killed or reaped)"; spent; fi
     else
       RC="$(cat "$D/rc")"; V="$(grep '^RATCHET_LANE verdict=' "$D/out" | tail -n 1)"; V="${V%% hint=*}"
       case "$V" in
-        "") echo "READY_LANE refuse: no verdict line (rc=$RC)" ;;
+        "") echo "READY_LANE refuse: no verdict line (rc=$RC)"; spent ;;
         "RATCHET_LANE verdict=PASS"|"RATCHET_LANE verdict=PASS "*)
-          if [ "$RC" != 0 ]; then echo "READY_LANE refuse: $V (rc=$RC)"
+          if [ "$RC" != 0 ]; then echo "READY_LANE refuse: $V (rc=$RC)"; spent
           else case "$V" in *" merge=skipped:fetch-failed"*) lane_ok " stale-base" ;; *) lane_ok ;; esac; fi ;;
         "RATCHET_LANE verdict=UNMEASURED"*) echo "READY_LANE refuse: $V"; echo "$RETRY" ;;
         "RATCHET_LANE verdict=ABORT"*) echo "READY_LANE refuse: lane ABORT reason=$(printf '%s\n' "$V" | sed -n 's/.* reason=\([^ ]*\).*/\1/p')"
-          case "$V" in *" reason=budget-exceeded retry=load"|*" reason=budget-exceeded retry=load "*) echo "$RETRY" ;; *" red="[1-9]*) members ;; esac ;;
+          case "$V" in *" reason=budget-exceeded retry=load"|*" reason=budget-exceeded retry=load "*) echo "$RETRY" ;; *" red="[1-9]*) members ;; *) spent ;; esac ;;
         "RATCHET_LANE verdict=RED"*)
           echo "READY_LANE refuse: $V"; members ;;
-        *) echo "READY_LANE refuse: $V" ;;
+        *) echo "READY_LANE refuse: $V"; spent ;;
       esac
     fi ;;
   launched*) echo "READY_LANE refuse: head moved, re-run this guard" ;;
@@ -190,8 +191,9 @@ On `READY_LANE ok stale-base` (the lane could not fetch main and checked a stale
 - `headRefOid-unreadable`: `gh` could not read the PR's head. Check `gh auth status` and the PR number, then run all the steps again.
 - `lane still running pid=<N> waited=<s>s cap=<s>s: <next step>` (verdict): do the next step the line names, and nothing kills the lane. The launcher records each run's start in `$D/at`; the cap is 3600 s for a first run and 7200 s for a raised-bounds or load-gated run (the raised budget plus the raised conditional bound plus setup: the lane checks its budget only before it starts a member), so the line, not a count you keep, says whether to wait again or leave the PR a draft (`waited=unknown`: the start was not recorded, so draft).
 - `ladder-spent` (launcher): this head already had its load-gated run, or its load wait timed out. Nothing launched and the earlier run's state stays; leave the PR a draft and report the line. A new head starts a new ladder.
-- `lane-running pid=<N>` (launcher): an earlier lane run is still alive, and nothing kills it. Wait for it with a Monitor (`timeout_ms: 1800000`) running `until ! kill -0 -- -<N> 2>/dev/null && ! kill -0 <N> 2>/dev/null; do sleep 15; done; echo "RATCHET_READY lane-gone"` (it waits while the lane's process group or its pid lives), then run step 3: the launcher's refusal keeps the running run's state, so step 3 reads that run's verdict (on `head moved`, run all the steps); Grok Build: run the same loop as a background Shell and AwaitShell on `pattern` `RATCHET_READY lane-gone` with the same bound. If that wait expires with the pid still alive, report the line and leave the PR a draft. If neither `ps -o args= -p <N>` nor, when `$D/pg` exists, `ps -o args= -p "$(pgrep -d, -g <N>)"` (the command lines of process group N's members) shows a lane run (the wrapper can die while its process group runs on), delete `$D/pid` first.
+- `lane-running pid=<N>` (launcher): an earlier lane run is still alive, and nothing kills it. Wait for it with a Monitor (`timeout_ms: 1800000`) running `until ! kill -0 -- -<N> 2>/dev/null && ! kill -0 <N> 2>/dev/null; do sleep 15; done; echo "RATCHET_READY lane-gone"` (it waits while the lane's process group or its pid lives), then run step 3: the launcher's refusal keeps the running run's state, so step 3 reads that run's verdict (on `head moved`, run all the steps); Grok Build: run the same loop as a background Shell and AwaitShell on `pattern` `RATCHET_READY lane-gone` with the same bound. If that wait expires with the pid still alive, run step 3 and follow its `waited=` line. If neither `ps -o args= -p <N>` nor, when `$D/pg` exists, `ps -o args= -p "$(pgrep -d, -g <N>)"` (the command lines of process group N's members) shows a lane run (the wrapper can die while its process group runs on), delete `$D/pid` first.
 - `lane ABORT reason=<r>` followed by `branch-red`, `red-on-main` or `unmeasured member=` lines (the lane aborted, for any reason, after a member went RED, so it adds no `retry=load`): follow the RED-with-members bullet below for those members, then act on the reason as the next bullet says; never re-run only for the budget, because the RED member stays RED.
+- `lane ABORT reason=<r>` or `no verdict line` followed by `READY_LANE retry spent`: this head's ladder is spent; leave the PR a draft and report the lines.
 - `lane ABORT reason=<r>` or `no verdict line`, except `reason=budget-exceeded` followed by a `READY_LANE retry:`, `READY_LANE load-wait:` or `READY_LANE retry spent` line (the UNMEASURED bullet owns that one) or by member lines (the bullet above): nothing re-runs on its own. Act on the reason (or the lane's output in `$D/out`), then run the steps again; you re-running the guard is the retry.
 - `RATCHET_LANE verdict=RED members=0 … dispatch=nothing-ran`: the lane measured nothing, so it cannot pass. List its members (`bash "$(git rev-parse --show-toplevel)/scripts/pre-push-ratchet-lane.sh" --print-members`); if this diff selects none, report the line and leave the PR a draft.
 - `RATCHET_LANE verdict=UNMEASURED …` (the lane exits 3), or `lane ABORT reason=budget-exceeded` followed by a `READY_LANE retry:`, `READY_LANE load-wait:` or `READY_LANE retry spent` line (the lane adds `retry=load` only when no member went hard-RED): a member was killed at its timeout while the host's load was above its core count, so it measured nothing about the branch. Re-run the launch block once with the `export …` the `READY_LANE retry:` line prints (copy it from that line; this bullet does not restate the values) at its top, in the same Bash call (the launcher's `bash` inherits them, and records the budget in `$D/bounds`), then wait and read the verdict again. While the retry runs, `lane still running` names its own next step (bullet above): never relaunch, because once the retried run ends a relaunch deletes its result and drops the raised bounds (exports do not outlive a Bash call); a relaunch while it still runs only refuses `lane-running` and keeps its state. That is one raised-bounds retry in total, whichever of the two lines asked for it. The verdict block of the retried run prints a `READY_LANE load-wait:` line in place of the retry line: run the load-wait block below, then, on `load-ok`, exactly one load-gated run with the exports that line prints (the same never-relaunch rule and wait cap). The load-gated run records its mode in `$D/bounds`, so its verdict block prints `READY_LANE retry spent: leave the PR a draft` for either verdict shape; on that line, leave the PR a draft, report the line, and never run the lane again for this head (the launcher refuses `ladder-spent` there). So: one raised-bounds retry plus at most one load-gated run, then draft; never relaunch on a raw `hint=`. This holds in every mode (interactive, headless, autonomous) and is not an operator question. Never read an unmeasured member as a branch defect, and never ready on it. An `unmeasured member=<m> load=<x>/<n>` line under a RED verdict asks for no retry: the run already has a branch-red member, so fix that first, and the unmeasured member runs again in the lane run on the fixed head.
