@@ -53,7 +53,7 @@ All new content queued since Wave 2b lifted the content pause maps to one of fou
 | Your First Business Customer Sent a Security Questionnaire. How to Answer Honestly Without Overclaiming. | Practical guide | 1,500–2,000 | **P2** | Early customer asks about security/privacy; founder needs evidence-backed answers, not fake certifications. |
 
 Scheduled proof point for the security-questionnaire piece: the key-custody release check (brief on #13620; publish after that epic closes).
-Second proof point for the same piece (PR #14358, CMO ship-gate 2026-12-18): hosts fetch only the secret they need and keep no copy of it on disk, and CI fails any secrets call without that protection. Disclosure hold: publish nothing about it until the git-data and inngest host replaces have run (#14171, #14370).
+Second proof point for the same piece (PR #14358, CMO ship-gate 2026-12-18): the Doppler calls in the git-data and inngest cloud-init files no longer leave a fallback copy of their secrets on disk, and CI fails a new secrets call under `apps/web-platform/infra/` that drops that protection unless it is explicitly listed (the registry host's calls are listed exceptions until #14369; the Doppler tokens baked onto both hosts and the inngest LUKS key file are separate, still-open exposures). Disclosure hold: publish nothing about it until the git-data and inngest host replaces have run and the registry host is fixed (#14171, #14370, #14369).
 
 ### Pillar 2: Comparing Your Engineering Options (Commercial Intent)
 
