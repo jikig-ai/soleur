@@ -502,7 +502,7 @@ and those 12 are `-target`ed by the per-PR merge apply, so main wedges.
 > **Amendment (2026-09-29, #9151 — the "one SSHable host" reading of I2 gets a second member,
 > reached THROUGH the jump holder, and the tunnel model is untouched; updated 2026-12-12, #12867 J-b2).** The origin-relative `ssh.`
 > ingress terminates on the jump holder (`local.jump_holder` in `tunnel.tf`: `web-1` `10.0.1.10`, or `bastion` `10.0.1.70`) — no new ingress rule, no new Access app, no new
-> service token *(historical note: the original 2026-09-29 wording said "no cloudflared on web-2"; that is stale — web-2 has been the live connector since ADR-304 / the eMudhra move, and the bastion joins it after C-b's activation)*. What changed is a *runner-side* forward inside
+> service token *(historical note: the original 2026-09-29 wording said "no cloudflared on web-2"; that is stale — web-2 has been the live connector since ADR-304 / the eMudhra move, and the bastion joins it after C-b's activation (joined 2026-12-17; ADR-327 connector addendum, Activation record))*. What changed is a *runner-side* forward inside
 > `apply-deploy-pipeline-fix.yml`: after the shared bridge opens its `access tcp` listener to
 > the jump holder's sshd, the workflow opens `ssh -L 127.0.0.1:2223:<web-2-private>:22` THROUGH that
 > pinned bastion session and adds a second `iptables -t nat OUTPUT` rule so Terraform's Go
@@ -566,14 +566,14 @@ item's registration-timing reasoning is unchanged.
 
 ## Amendment 2026-12-07 (#12867 connector PR)
 
-The connector set becomes `var.tunnel_connector_holders`, one web host plus, after C-b, the bastion. The rationale is in
+The connector set becomes `var.tunnel_connector_holders`, one web host plus, after C-b, the bastion (joined 2026-12-17; ADR-327 connector addendum, Activation record). The rationale is in
 ADR-327's addendum "2026-12-07 (#12867 connector PR)"; this records only what changes here.
 
 + **I1.** The connectors are the holders in `tunnel_connector_holders`, and every one reaches all three origins
   (`deploy.`, `ssh.`, `registry.`). I2 is unchanged: every host-specific rule stays origin-relative, which is what makes
   two connectors safe.
 + **The 2026-09-29 line "web-2 still runs no connector"** is stale: web-2 has been the connector since the eMudhra move,
-  and the bastion joins it after C-b's activation.
+  and the bastion joins it after C-b's activation (joined 2026-12-17; ADR-327 connector addendum, Activation record).
 + **Standing enforcement.** The census alarms whenever the live connector count leaves the committed holders count
   (`apps/web-platform/infra/tunnel-connector-holders.lock`), not whenever it leaves 1. A count below the holders is
   `under_expected` and pages, like `multi_connector` and `zero_connectors`.
