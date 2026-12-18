@@ -531,9 +531,14 @@ the owner names that exact command in the session.
 
    ```bash
    factory_tf plan -var runner_stage=none -var factory_dispatch_mode=hetzner_tunnel -out=rc5.tfplan
-   plan_changes rc5.tfplan; plan_deletes rc5.tfplan
+   plan_changes rc5.tfplan; plan_deletes rc5.tfplan; plan_creates rc5.tfplan
    factory_tf apply rc5.tfplan
    ```
+
+   Expected set: deletes of the remaining A1 and A2 resources only (the A3 resources went in step 2; the service token
+   and tunnel that steps 3 and 4 deleted through the API drop out on refresh); no unstaged resource of ADR-352 D14;
+   `plan_creates` prints nothing. Any other change stops the step. The unstaged volume is left without a host, so the
+   ADR-352 D11 30-day decommission deadline starts here; record it on the incident issue.
 
    #14326 must let `var.runner_stage` drop below `tunnel_up` while `var.factory_dispatch_mode` is still
    `hetzner_tunnel` (step 2 already relies on this at `host`). In that window the runner bindings resolve empty and the
@@ -542,17 +547,19 @@ the owner names that exact command in the session.
    parked in `waitForEvent` that resumes in this window errors before it can commit and its run row stays `running`;
    after step 7, list runs still `running` from before step 2 and add them to step 8's suspect set. The Worker has no
    stale-run sweep today, so ending those rows belongs to the #14327 marking mechanism.
-6. **Rotate `FACTORY_RUNNER_DISPATCH_HMAC_SECRET`.** If #14326 count-gates `random_password.runner_dispatch_hmac_secret`
-   on `var.runner_stage`, step 5 already destroyed it and the next stage-up mints a fresh value; confirm its state
-   address is absent with `factory_tf state list`. Otherwise replace it in a full-plan apply with
-   `-replace=random_password.runner_dispatch_hmac_secret`.
+6. **Rotate `FACTORY_RUNNER_DISPATCH_HMAC_SECRET`.** ADR-352 D14 puts `random_password.runner_dispatch_hmac_secret` in
+   A1, so step 5 already destroyed it and the next stage-up mints a fresh value; confirm its state address is absent
+   with `factory_tf state list`.
 7. **Flip the mode:**
 
    ```bash
    factory_tf plan -var runner_stage=none -var factory_dispatch_mode=staging_sink -out=rc7.tfplan
-   plan_changes rc7.tfplan
+   plan_changes rc7.tfplan; plan_deletes rc7.tfplan; plan_creates rc7.tfplan
    factory_tf apply rc7.tfplan
    ```
+
+   Expected set: an in-place update of `cloudflare_workers_script.factory_orchestrator` only; `plan_deletes` prints `0`
+   and `plan_creates` prints nothing.
 
 8. **Mark suspect runs.** List runs whose callbacks were accepted between the first compromise indicator and step 2,
    through the Diagnosis (no SSH) step 2 telemetry query on the accepted-callback event (§2.3, #14327), and mark them
@@ -605,8 +612,8 @@ leave a public route to the hostname without its Access application.
      | jq -e '(.Answer // []) | length == 0'
    ```
 
-4. **Remove the Access application last**, by lowering to `runner_stage=none` (deletes of the A1 resources and the
-   runner HMAC secret; `plan_creates` prints nothing). This step runs only after step 3's resolution check passes.
+4. **Remove the Access application last**, by lowering to `runner_stage=none` (deletes of the A1 resources, including the
+   dispatch HMAC `random_password` and its Worker-side copy; `plan_creates` prints nothing). This step runs only after step 3's resolution check passes.
 
    ```bash
    factory_tf plan -var runner_stage=none -var factory_dispatch_mode="${TEARDOWN_MODE:?set in step 1}" -out=td4.tfplan
