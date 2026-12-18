@@ -257,8 +257,9 @@
 #   3. No reproducible rc exists for this shape anyway — which suites reach UNACCOUNTED varies
 #      run to run, so the determinism rule above cannot be honoured here.
 #
-# If a future change gives the parent a per-suite record written BEFORE the suite runs (a
-# dispatch marker, not a post-hoc `.meta`), this becomes decidable and should be revisited.
+# If the parent reads a per-suite record written BEFORE the suite runs (a dispatch marker, not a
+# post-hoc `.meta`), this becomes decidable and should be revisited. The shim now writes one, the
+# `.claim` taken before each dispatch (PR #14338); the parent does not read it yet.
 
 set -uo pipefail
 
@@ -1056,30 +1057,51 @@ printf '%s\n' "${SUITES[@]}" \
         [[ "${kv%%=*}" == "$s" ]] && bound="${kv##*=}"
       done
       # RUN-TIME BOUND CHECK (operator policy P1; CTO ruling 2026-12-18, PR #14338). Checked HERE, at
-      # the one dispatch site, against the committed baseline read by a fixed path, so a raise made
-      # anywhere above this line (a value, the default, a branch keyed on CI, the shard, a re-run
-      # attempt, the event) is refused on the run where it would take effect, in that run s own
-      # environment. A refused suite does not run: it renders RED naming the reason.
-      # suite-bounds-ratchet.test.sh observes this refusal through the SOLEUR_SUITE_TIMEOUT_DEFAULT seam.
-      cap=""; def=""; refuse=""
+      # this dispatch site, against suite-bounds-baseline.tsv in the checkout (read by the path below;
+      # the runner cd-ed to the repo root), so a raise of the bound made anywhere above this line (a
+      # value, the default, a branch keyed on CI, the shard, a re-run attempt, the event) is refused on
+      # the run where it would take effect, in the environment of that run. A refused suite does not
+      # run: it renders RED naming the reason. The baseline is read with the grammar
+      # suite-bounds-ratchet.test.sh validates (one "# default=N" line, "<path><TAB>N" rows), and that
+      # suite drives this refusal through the SOLEUR_SUITE_TIMEOUT_DEFAULT seam; run-registered-suites.test.sh
+      # (T11m) drives each refusal below. Not covered here: a suite run by a second dispatch site
+      # outside this shim (stated in suite-bounds-ratchet.test.sh).
+      cap=""; def=""; ndef=0; refuse=""; tab="$(printf "\t")"
       if [[ -r apps/web-platform/infra/suite-bounds-baseline.tsv ]]; then
-        while read -r k v; do
-          [[ "$k" == "#" && "$v" == default=* ]] && def="${v#default=}"
-          [[ "$k" == "$s" ]] && cap="$v"
+        while IFS= read -r line || [[ -n "$line" ]]; do
+          if [[ "$line" =~ ^#\ default=([1-9][0-9]{0,4})$ ]]; then
+            def="${BASH_REMATCH[1]}"; ndef=$(( ndef + 1 ))
+          elif [[ "$line" == "$s$tab"* ]]; then
+            cap="${line#"$s$tab"}"
+          fi
         done < apps/web-platform/infra/suite-bounds-baseline.tsv
       fi
+      (( ndef == 1 )) || def=""
       cap="${cap:-$def}"
-      [[ "$cap" =~ ^[1-9][0-9]{0,4}$ ]] || refuse="suite-bounds-baseline.tsv is missing or gives no bound for it"
-      [[ -n "$refuse" || "$bound" =~ ^[1-9][0-9]{0,4}$ ]] || refuse="its bound [$bound] is not a whole number of seconds"
+      [[ "$cap" =~ ^[1-9][0-9]{0,4}$ ]] \
+        || refuse="suite-bounds-baseline.tsv is missing, malformed, or gives no bound for it"
+      [[ -n "$refuse" || "$bound" =~ ^[1-9][0-9]{0,4}$ ]] \
+        || refuse="its bound [${bound//[^0-9A-Za-z_.+-]/?}] is not a whole number of seconds from 1"
       [[ -n "$refuse" ]] || (( bound <= cap )) \
         || refuse="its bound ${bound}s is above the ${cap}s in suite-bounds-baseline.tsv (operator policy P1: make it faster or split it)"
       if [[ -z "$refuse" && -z "$SOLEUR_TIMEOUT_BIN" && ( "${CI:-}" == true || "${GITHUB_ACTIONS:-}" == true ) ]]; then
         refuse="no bounder under CI"
       fi
-      # Dispatch once: the claim is taken atomically (noclobber) before the run, so a second dispatch of
-      # the same suite in one run (a retry, which runs it past its bound) is refused instead of run.
-      [[ -n "$refuse" ]] || ( set -C; : > "$logdir/$key.claim" ) 2>/dev/null \
-        || refuse="it was already dispatched in this run (a retry runs it past its bound)"
+      if [[ -z "$refuse" && -n "$SOLEUR_TIMEOUT_BIN" ]]; then
+        case "${SOLEUR_TIMEOUT_BIN##*/}" in
+          timeout|gtimeout) ;;
+          *) refuse="its bounder [${SOLEUR_TIMEOUT_BIN//[^0-9A-Za-z_.\/+-]/?}] is not timeout or gtimeout" ;;
+        esac
+      fi
+      # Dispatch once through this shim: the claim is taken atomically (noclobber) before the run, so a
+      # second dispatch of the same suite here in one run is refused instead of run past its bound.
+      if [[ -z "$refuse" ]] && ! ( set -C; : > "$logdir/$key.claim" ) 2>/dev/null; then
+        if [[ -e "$logdir/$key.claim" ]]; then
+          refuse="it was already dispatched in this run, or another suite shares its log key"
+        else
+          refuse="its dispatch claim could not be written in the log dir"
+        fi
+      fi
       st="$EPOCHSECONDS"
       # ONE call site for the suite itself — the bounder is a prefix, never a
       # second copy of the invocation (a mutated runner keeps the capture

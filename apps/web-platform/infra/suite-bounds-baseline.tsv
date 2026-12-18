@@ -1,4 +1,6 @@
 # suite-bounds-baseline.tsv — the per-suite bounds in run-registered-suites.sh, frozen.
+# run-registered-suites.sh reads this file at its dispatch site on every run and refuses a suite whose
+# bound is above its row (or the default); keep the grammar: one "# default=N" line, "<path><TAB>N" rows.
 # shrink-only — operator policy P1 (2026-12-17): a slow suite is made faster or split, never given a
 # larger bound. suite-bounds-ratchet.test.sh compares effective bounds (no entry = the default) and
 # reds when any suite's bound or the default rises above this file, and when the runner is TIGHTER

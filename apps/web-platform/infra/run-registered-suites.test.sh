@@ -775,6 +775,65 @@ else
   no "T11g: timings feed missing/malformed: $(cat "$TMP/timings.tsv" 2>/dev/null | head -4)"
 fi
 
+# T11m: the dispatch-site bound check (PR #14338; operator policy P1). Each refusal is driven once and
+# must leave the suite unstarted, RED and named with its ::error reason. Rows c-f run a copy of the
+# runner with one exact edit (asserted to land), from the repo root, so the real baseline is read.
+# Parent run only: the T9 mutation children re-run this file 36 times and none of them targets T11m.
+if [[ -z "${SOLEUR_MUTATION_CHILD:-}" ]]; then
+  FIXM="$TMP/boundfix"; mkdir -p "$FIXM"
+  printf '#!/usr/bin/env bash\necho RAN >> "%s/ran"\nexit 0\n' "$TMP" > "$FIXM/guarded.test.sh"
+  BDEF=$(sed -n 's/^# default=\([1-9][0-9]*\)$/\1/p' apps/web-platform/infra/suite-bounds-baseline.tsv)
+  t11m_run() {  # t11m_run <runner> [VAR=value ...]: prints the run's output; $TMP/ran counts starts
+    local r="$1"; shift
+    rm -f "$TMP/ran"
+    env "$@" CI=true SOLEUR_INFRA_DIR="$FIXM" SOLEUR_INFRA_MANIFEST=off timeout 60 bash "$r" 2>&1 || true
+  }
+  t11m_copy() {  # t11m_copy <id> <old> <new>: path of a runner copy with every <old> replaced
+    local c="$TMP/t11m-$1.sh"
+    python3 - "$SUT" "$c" "$2" "$3" <<'PY2' || return 1
+import sys
+src, dst, old, new = sys.argv[1:5]
+s = open(src).read()
+if old not in s:
+    sys.exit("the edit did not land")
+open(dst, "w").write(s.replace(old, new))
+PY2
+    printf '%s' "$c"
+  }
+  t11m_check() {  # t11m_check <id> <reason text> <starts wanted> <output>
+    local id="$1" want="$2" starts="$3" out="$4" n
+    n=$(grep -c . "$TMP/ran" 2>/dev/null || true); n="${n:-0}"
+    if [[ "$n" -eq "$starts" ]] && grep -q 'RED  .*guarded\.test\.sh' <<<"$out" \
+       && grep -qF "::suite refused before it ran: $want" <<<"$out"; then
+      ok "T11m-$id: refused before it ran ($want)"
+    else
+      no "T11m-$id: want refusal '$want' and $starts start(s); got $n: $(grep -E '^(RED|PASS)|refused' <<<"$out" | head -3 | tr '\n' ' ')"
+    fi
+  }
+  out=$(t11m_run "$SUT")
+  if grep -q 'PASS .*guarded\.test\.sh' <<<"$out" && [[ "$(grep -c . "$TMP/ran" 2>/dev/null)" == 1 ]]; then
+    ok "T11m-control: the fixture suite runs and passes under CI with the real baseline"
+  else
+    no "T11m-control: the fixture suite did not run once and pass: $(grep -E '^(RED|PASS)|refused' <<<"$out" | head -3 | tr '\n' ' ')"
+  fi
+  out=$(t11m_run "$SUT" SOLEUR_SUITE_TIMEOUT_DEFAULT=0)
+  t11m_check a "its bound [0] is not a whole number of seconds from 1" 0 "$out"
+  out=$(t11m_run "$SUT" SOLEUR_SUITE_TIMEOUT_DEFAULT=$(( BDEF + 1 )))
+  t11m_check b "its bound $(( BDEF + 1 ))s is above the ${BDEF}s in suite-bounds-baseline.tsv" 0 "$out"
+  if c=$(t11m_copy c 'apps/web-platform/infra/suite-bounds-baseline.tsv' 'apps/web-platform/infra/no-such-baseline.tsv'); then
+    out=$(t11m_run "$c"); t11m_check c "suite-bounds-baseline.tsv is missing, malformed, or gives no bound for it" 0 "$out"
+  else no "T11m-c: the edit did not land"; fi
+  if c=$(t11m_copy d 'export SOLEUR_TIMEOUT_BIN="$TIMEOUT_BIN"' 'export SOLEUR_TIMEOUT_BIN=""'); then
+    out=$(t11m_run "$c"); t11m_check d "no bounder under CI" 0 "$out"
+  else no "T11m-d: the edit did not land"; fi
+  if c=$(t11m_copy e 'export SOLEUR_TIMEOUT_BIN="$TIMEOUT_BIN"' 'export SOLEUR_TIMEOUT_BIN="$(command -v env)"'); then
+    out=$(t11m_run "$c"); t11m_check e "its bounder [$(command -v env)] is not timeout or gtimeout" 0 "$out"
+  else no "T11m-e: the edit did not land"; fi
+  if c=$(t11m_copy f "printf '%s\n' \"\${SUITES[@]}\" \\" "printf '%s\n' \"\${SUITES[@]}\" \"\${SUITES[@]}\" \\"); then
+    out=$(t11m_run "$c"); t11m_check f "it was already dispatched in this run, or another suite shares its log key" 1 "$out"
+  else no "T11m-f: the edit did not land"; fi
+fi
+
 # T11h: --enumerate emits SUITE_REGISTRATION rows for the EXECUTE set only
 # (privileged excluded — they are never timed, so the manifest lint would red
 # on a row no leg can produce).
@@ -1754,7 +1813,8 @@ fi
 # 126/80 after the #12941 review rows, ITEMISED: T11k-h (the skip=dedicated timings row) in both;
 # T2f (the exact dedicated set) and the dedicated-timings-dropped matrix scoring line in the parent
 # only; measured on the green run (parent 126, child 80).
-if [[ -n "${SOLEUR_MUTATION_CHILD:-}" ]]; then MIN_ASSERTIONS=80; else MIN_ASSERTIONS=126; fi
+# 133/80 after PR #14338 added the seven parent-only T11m rows (control, a-f).
+if [[ -n "${SOLEUR_MUTATION_CHILD:-}" ]]; then MIN_ASSERTIONS=80; else MIN_ASSERTIONS=133; fi
 TOTAL=$(( pass + fail ))
 if (( TOTAL < MIN_ASSERTIONS )); then
   echo "[FAIL] anti-vacuity: only ${TOTAL} assertion(s) ran, expected >= ${MIN_ASSERTIONS}" >&2

@@ -18,8 +18,8 @@
 # and once unsharded. Two stand-ins sit first on PATH: a `timeout` that
 # records its argv and runs nothing, and a `bash` that records any suite started without a bounder (a
 # `*.test.sh` argument outside `bash -c`) and runs nothing. The stand-ins report each suite as passed,
-# failed (rc 1) or timed out (rc 124), a fixed function of its path shifted by one between the sharded
-# and the unsharded observation, so every suite is seen on two of the three paths and a retry shows as
+# failed (rc 1), timed out (rc 124) or killed (rc 137), a fixed function of its path shifted by one between the sharded
+# and the unsharded observation, so every suite is seen on two of the four paths and a retry shows as
 # a second dispatch. (Every suite on every path costs minutes, against policy P2; a retry written for
 # one named suite on one exit code is therefore seen only if that suite draws that code.) In each
 # observation every suite the runner's --enumerate lists must reach the bounder exactly once, as
@@ -29,9 +29,13 @@
 #   - a lowered bound                                       -> TIGHTEN (tighten the baseline in this PR);
 #   - a suite run unbounded, skipped, retried or run twice, run with any other argv, a stale or
 #     duplicate baseline row, or a tracked file outside the runner naming a bound variable -> CLOSED.
-# Out of scope: suites run by a dedicated or privileged workflow step, a job's `timeout-minutes` leg
-# cap, an edit inside the runner's dispatch shim between its bound check and its call site (a retry
-# loop there, a bound changed after the check), and a runner written to detect the stand-ins. Limit: the baseline is in-tree, so a PR that raises the same value
+# Out of scope (stated residuals; CTO rulings 2026-12-18): suites run by a dedicated or privileged
+# workflow step; a job's `timeout-minutes` leg cap; an edit inside the runner's dispatch shim between
+# its bound check and its call site (a retry loop there, a bound changed after the check); (r1) a NEW
+# dispatch site outside the shim keyed on an environment value the observation does not set (a re-run
+# attempt, the event, the ref) or on one named suite and one exit code; (r2) a caller running the
+# runner twice (a step re-run; infra-validation.yml must invoke it exactly once, checked below);
+# (r3) a bash run by absolute path at a new call site; and a runner written to detect the stand-ins. Limit: the baseline is in-tree, so a PR that raises the same value
 # in BOTH files passes; the ratchet stops an accidental raise, and a deliberate co-edit of a file
 # whose header says shrink-only is review's to catch.
 set -uo pipefail
@@ -48,6 +52,9 @@ if [[ -z "$REAL_TIMEOUT" ]]; then
   exit 2
 fi
 
+# Set here, never passed on: the observed runs get an allowlisted environment, and the stand-ins
+# record this variable's value in them, so any leak of the parent environment shows.
+export RATCHET_LEAK_SENTINEL=leaked
 pass=0
 fail=0
 ok() { pass=$((pass + 1)); printf '[ok] %s\n' "$1"; }
@@ -81,8 +88,9 @@ observe() {
   local runner="$1" d="$2" pass="$3" leg rc
   shift 3
   mkdir -p "$d/stub"
-  # The stand-ins' exit code is a fixed function of the suite path and the pass: 0, 1 or 124.
-  local pick="case \$(( (\$(printf %s \"\$s\" | cksum | cut -d' ' -f1) + $pass) % 3 )) in 0) rc=0 ;; 1) rc=1 ;; *) rc=124 ;; esac"
+  # The stand-ins' exit code is a fixed function of the suite path and the pass: 0, 1, 124 or 137 (the
+  # -k 30 kill). Each call also appends "<rc><TAB><leak sentinel>" to $RATCHET_REC.rc.
+  local pick="case \$(( (\$(printf %s \"\$s\" | cksum | cut -d' ' -f1) + $pass) % 4 )) in 0) rc=0 ;; 1) rc=1 ;; 2) rc=124 ;; *) rc=137 ;; esac; printf '%s\\t%s\\n' \"\$rc\" \"\${RATCHET_LEAK_SENTINEL:-unset}\" >> \"\$RATCHET_REC.rc\""
   cat > "$d/stub/timeout" <<STUB
 #!$REAL_BASH
 s="\${!#}"
@@ -105,11 +113,13 @@ done
 exec $REAL_BASH "\$@"
 STUB
   chmod +x "$d/stub/timeout" "$d/stub/bash"
-  : > "$d/rec"
-  local -a clean=(env -u SOLEUR_SUITE_TIMEOUT_DEFAULT -u SOLEUR_SUITE_TIMEOUTS -u SOLEUR_TIMEOUT_BIN
-    -u BASH_ENV -u ENV -u SOLEUR_INFRA_SHARD -u SOLEUR_INFRA_TIMINGS -u SOLEUR_INFRA_DIR
-    -u SOLEUR_INFRA_MANIFEST -u JOBS CI=true GITHUB_ACTIONS=true SOLEUR_INFRA_TIMINGS="$d/timings.tsv"
-    RATCHET_REC="$d/rec" PATH="$d/stub:$PATH" ${OBS_SEAM:+SOLEUR_SUITE_TIMEOUT_DEFAULT="$OBS_SEAM"})
+  : > "$d/rec"; : > "$d/rec.rc"
+  # An ALLOWLISTED environment, not the inherited one minus a list: CI runs the runner as a top-level
+  # step, while this suite runs nested inside a CI leg of that same runner (SOLEUR_RUN_T0,
+  # SOLEUR_SCRATCH_BASE and anything else it exports would otherwise reach the observed run).
+  local -a clean=(env -i PATH="$d/stub:$PATH" HOME="${HOME:-/nonexistent}" TMPDIR="${TMPDIR:-/tmp}"
+    LANG="${LANG:-C}" CI=true GITHUB_ACTIONS=true SOLEUR_INFRA_TIMINGS="$d/timings.tsv"
+    RATCHET_REC="$d/rec" ${OBS_SEAM:+SOLEUR_SUITE_TIMEOUT_DEFAULT="$OBS_SEAM"})
   (cd "$REPO" && "${clean[@]}" "$REAL_BASH" "$runner" --enumerate 2>/dev/null) \
     | awk -F'\t' '$1 == "SUITE_REGISTRATION" { print $2 }' > "$d/enum"
   [[ $# -gt 0 ]] || set -- ""
@@ -191,7 +201,7 @@ else
   no "infra-validation.yml's leg matrix '$legs_wf' is not 1/N..N/N for the $n_legs legs suite-shard-legs.tsv assigns"
 fi
 # Two observations: the sharded legs, and the unsharded run with every suite's exit code shifted.
-out=""; totals=""; tot_ok=1
+out=""; totals=""; tot_ok=1; cov_ok=""
 for obs in "0 legs" "1 unsharded"; do
   d="$(newdir)" || exit 2
   if [[ "${obs#* }" == legs ]]; then
@@ -202,6 +212,9 @@ for obs in "0 legs" "1 unsharded"; do
   fi
   o="$(compare "$d" "$BASELINE" "$REPO/.github" "$rcs")"
   [[ -z "$o" ]] || out+="$o"$'\n'
+  codes="$(cut -f1 "$d/rec.rc" | LC_ALL=C sort -un | tr '\n' ' ')"
+  [[ "$codes" == "0 1 124 137 " ]] || cov_ok+=" [$obs: stand-in codes drawn '$codes']"
+  ! grep -qvx unset < <(cut -f2 "$d/rec.rc") || cov_ok+=" [$obs: the parent environment leaked into the observed run]"
   n_enum=$(grep -c . "$d/enum")
   n_rec=$(grep -c . "$d/rec")
   totals+=" [$obs: $n_rec of $n_enum]"
@@ -210,6 +223,11 @@ done
 out="$(printf '%s' "$out" | LC_ALL=C sort -u)"
 # Totality: the runner must list and dispatch a real population, not an empty one that trivially
 # matches (229 suites on 2026-12-17; the floor tolerates normal churn).
+if [[ -z "$cov_ok" ]]; then
+  ok "each observation drew every stand-in code (0 1 124 137) and saw none of the parent environment"
+else
+  no "an observation is not the shape it claims:$cov_ok"
+fi
 if [[ "$tot_ok" -eq 1 ]]; then
   ok "each observation dispatched every listed suite through the bounder once:$totals"
 else
@@ -225,17 +243,26 @@ else
     *) no "the bounds could not be verified as the baseline's — fail closed (first lines above)" ;;
   esac
 fi
-# Layer 1: the runner's own dispatch-site check. Raise the default through the seam to 361; every suite
-# with no baseline row must be refused before it runs (RED, named), and none may reach the bounder at 361.
+# Layer 1: the runner's own dispatch-site check. Raise the default through the seam to one above the
+# baseline's; every suite with no baseline row must be refused before it runs (RED, named) and reach
+# no stand-in at all.
+bdef1=$(( $(sed -n 's/^# default=\([1-9][0-9]\{0,4\}\)$/\1/p' "$BASELINE" | head -n 1) + 1 ))
 d="$(newdir)" || exit 2
-rrc="$(OBS_SEAM=361 observe "$RUNNER" "$d" 0)"
+rrc="$(OBS_SEAM="$bdef1" observe "$RUNNER" "$d" 0)"
 n_def=$(awk -F'\t' 'NR == FNR { if ($0 !~ /^#/) row[$1] = 1; next } !($1 in row)' "$BASELINE" "$d/enum" | grep -c .)
-n_ref=$(grep -cE '^::error file=[^:]+::suite refused before it ran: its bound 361s is above the 360s in suite-bounds-baseline\.tsv' "$d/run.log")
-n_361=$(awk -F'\t' '$1 == "BOUND" && $3 == 361' "$d/rec" | grep -c .)
-if [[ "${rrc% }" == 1 && "$n_def" -ge 100 && "$n_ref" -eq "$n_def" && "$n_361" -eq 0 ]]; then
-  ok "the runner refuses a raised default at dispatch: $n_ref of $n_def default-bound suites refused, none run at 361 s"
+n_ref=$(grep -cE "^::error file=[^:]+::suite refused before it ran: its bound ${bdef1}s is above the $(( bdef1 - 1 ))s in suite-bounds-baseline\\.tsv" "$d/run.log")
+n_ran=$(awk -F'\t' 'NR == FNR { if ($0 !~ /^#/) row[$1] = 1; next } !($2 in row)' "$BASELINE" "$d/rec" | grep -c .)
+if [[ "${rrc% }" == 1 && "$n_def" -ge 100 && "$n_ref" -eq "$n_def" && "$n_ran" -eq 0 ]]; then
+  ok "the runner refuses a raised default at dispatch: $n_ref of $n_def default-bound suites refused, none started"
 else
-  no "the runner did not refuse a raised default at dispatch (rc '${rrc% }', want 1; refused $n_ref of $n_def default-bound suites; $n_361 ran at 361 s)"
+  no "the runner did not refuse a raised default ($bdef1 s) at dispatch (rc '${rrc% }', want 1; refused $n_ref of $n_def default-bound suites; $n_ran started)"
+fi
+# r2: the leg step must invoke the runner exactly once (a second invocation in the step re-runs every suite).
+n_inv=$(grep -cE '^[[:space:]]*run:.*apps/web-platform/infra/run-registered-suites\.sh' "$WORKFLOW")
+if [[ "$n_inv" -eq 1 ]]; then
+  ok "infra-validation.yml invokes the runner exactly once"
+else
+  no "infra-validation.yml has $n_inv run: lines invoking run-registered-suites.sh, want exactly 1 (a second one re-runs every suite past its bound)"
 fi
 # A bound variable set anywhere else in the tree (a caller exporting it, a workflow) changes the bound
 # the runner reads. Only these tracked files may name one: the runner, its own suite (fixtures), this
@@ -254,7 +281,7 @@ fi
 # ─────────────── self-tests over a synthesized runner ───────────────
 # Each case writes a SYNTHESIZED three-suite runner and baseline (nothing read from the live tree, so a
 # red on the live tree cannot also break these), applies one edit, observes it through the same
-# stand-ins (a/one exits 1, a/two 124, a/three 0) and grades the verdict AND the finding it names. A
+# stand-ins (a/one exits 137, a/two 124, a/three 1) and grades the verdict AND the finding it names. A
 # case whose edit does not land is an instrument failure (rc 2).
 
 # case_run <label> <want: CLEAN|P1|TIGHTEN|CLOSED[:<text the finding must contain>]> <python expr on s (runner)> [<python expr on b (baseline)>] [<workflow yml body>]
@@ -334,7 +361,8 @@ case_run "18b an octal-looking baseline default" CLOSED:'no `# default=<int>`' '
 case_run "19 a workflow env override" CLOSED:'names a suite-bound variable' 's' 'b' $'jobs:\n  t:\n    env:\n      "SOLEUR_SUITE_TIMEOUT_DEFAULT": 720'
 case_run "19b a suite the runner does not list" CLOSED:'a/extra.test.sh reached the bounder but --enumerate does not list it' 's.replace("for s in \"${SUITES[@]}\"; do\n  bound", "for s in \"${SUITES[@]}\" a/extra.test.sh; do\n  bound", 1)'
 case_run "19c a retry on a timed-out suite" CLOSED:'a/two.test.sh was dispatched 2 times' "s.replace('$RUN', '$RUN  [[ \$rc -eq 124 ]] && \"\$TB\" -k 30 3600 bash \"\$s\"\n', 1)"
-case_run "19d a failed suite re-run without a bounder" CLOSED:'a/one.test.sh was dispatched 2 times' "s.replace('$RUN', '$RUN  [[ \$rc -eq 1 ]] && bash \"\$s\"\n', 1)"
+case_run "19d a failed suite re-run without a bounder" CLOSED:'a/three.test.sh was dispatched 2 times' "s.replace('$RUN', '$RUN  [[ \$rc -eq 1 ]] && bash \"\$s\"\n', 1)"
+case_run "19e a killed suite re-run at a larger bound" CLOSED:'a/one.test.sh was dispatched 2 times' "s.replace('$RUN', '$RUN  [[ \$rc -gt 128 ]] && \"\$TB\" -k 30 720 bash \"\$s\"\n', 1)"
 case_run "19e an unbounded start behind a bash flag" CLOSED:'a/one.test.sh ran with no bounder' 's.replace("\"$@\" bash \"$s\"", "if [[ $s == a/one.test.sh ]]; then bash -x \"$s\"; else \"$@\" bash \"$s\"; fi", 1)'
 case_run "20 shrink one value, baseline untouched" TIGHTEN:'a/two.test.sh runs under 59 s' 's.replace("two.test.sh=60", "two.test.sh=59", 1)'
 case_run "21 shrink with the baseline tightened too" CLEAN 's.replace("two.test.sh=60", "two.test.sh=59", 1)' 'b.replace("two.test.sh\t60", "two.test.sh\t59", 1)'
@@ -355,10 +383,10 @@ fi
 
 printf '%s passed, %s failed\n' "$pass" "$fail"
 # Anti-vacuity floor over every verdict reached (pass + fail), so a P1 red is not misreported as a
-# truncated run: 5 real-tree verdicts + 30 self-tests + the grader check. The threshold sits on the
+# truncated run: 7 real-tree verdicts + 31 self-tests + the grader check. The threshold sits on the
 # line directly above its `if`.
 total=$((pass + fail))
-MIN_ASSERTIONS=36
+MIN_ASSERTIONS=39
 if [[ "$total" -lt "$MIN_ASSERTIONS" ]]; then
   printf 'FAIL - only %s verdicts were reached (floor %s) — a block stopped running\n' "$total" "$MIN_ASSERTIONS"
   exit 1

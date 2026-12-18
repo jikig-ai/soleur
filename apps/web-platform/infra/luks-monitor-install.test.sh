@@ -51,10 +51,11 @@ case "$_lmi_argv" in
   --rows=g34) _lmi_rows=g34 ;;
   *) printf '[FATAL] unknown argument %s (want none, or --rows=g34)\n' "$1" >&2; exit 2 ;;
 esac
-# The argument this process was STARTED with, read from the kernel's copy of its argv. No line of this
-# file can rewrite that copy: `set --`, `set -u --`, `set -`, `eval set --` and `shift`, indented or not,
-# move "$1" only. The partition verdict and the floor compare against it, so an edit that moves the
-# selection cannot move the expectation with it. Prints the argument after the script path, or nothing.
+# The argument this process was STARTED with, read from the kernel's copy of its argv. `set --`,
+# `set -u --`, `set -`, `eval set --` and `shift`, indented or not, move "$1" only, not that copy. The
+# partition verdict and the floor compare against it, so an edit that moves the selection cannot move
+# the expectation with it. Not covered (deliberate edits): an `exec` of this file with new arguments,
+# which restarts it with a new argv, and a BASH_ARGV0 assignment, which changes the "$0" matched below. Prints the argument after the script path, or nothing.
 # Without /proc (not Linux) it falls back to the argument as given, and CI, which always has /proc,
 # refuses that fallback.
 _lmi_started_with() {
