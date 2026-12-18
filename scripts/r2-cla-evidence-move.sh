@@ -187,9 +187,18 @@ say() {
   printf '%s\n' "$line"
 }
 
+# GHA-1: a die inside $(...) (e.g. s3_req's dot-segment refusal) would end only that subshell, and a caller whose
+# errexit is suppressed would carry on with an empty value. So a subshell die records its rc and signals the main
+# shell, whose USR1 trap (on_subshell_die) exits with that rc: the run stops whatever the caller's context.
 die() {
   local rc="$1"; shift
   say "error $*" >&2
+  if [[ "$BASHPID" != "$$" ]]; then
+    if [[ -n "${SHM_WORK:-}" && -d "$SHM_WORK" ]]; then
+      printf '%s' "$rc" > "$SHM_WORK/subshell-die.rc" 2>/dev/null || true
+    fi
+    kill -USR1 "$$" 2>/dev/null || true
+  fi
   exit "$rc"
 }
 
@@ -251,6 +260,17 @@ cleanup_shm() {
   SHM_WORK=""
 }
 trap cleanup_shm EXIT
+on_subshell_die() {
+  local rc=2 got=""
+  if [[ -n "$SHM_WORK" && -f "$SHM_WORK/subshell-die.rc" ]]; then
+    got="$(< "$SHM_WORK/subshell-die.rc")"
+  fi
+  [[ "$got" =~ ^[0-9]{1,3}$ ]] && ((got > 0)) && rc="$got"
+  cleanup_shm
+  trap - EXIT
+  exit "$rc"
+}
+trap on_subshell_die USR1
 trap 'cleanup_shm; trap - INT; kill -INT $$' INT
 trap 'cleanup_shm; trap - TERM; kill -TERM $$' TERM
 
@@ -543,6 +563,12 @@ md5_b64_from_hex() {
 
 key_sha256() {
   printf '%s' "$1" | "$T_SHA256SUM" | /usr/bin/awk '{print $1}'
+}
+
+# CQA-3/PRS-2: a hash is assigned first (so set -e sees its substitution fail) and shape-checked here before it
+# enters a manifest or a provenance row; a failed hash never travels on as an empty field.
+need_sha256() {
+  [[ "$1" =~ $SHA256_RE ]] || die 1 "reason=${2:-hash-invalid}"
 }
 
 compute_manifest() {
@@ -1020,7 +1046,9 @@ LEDGER_S_F=""
 PRIOR_LEDGER_J_F=""
 PRIOR_LEDGER_S_F=""
 
-# Every ledger git call strips GIT_* by PREFIX: a hook-exported GIT_DIR/GIT_INDEX_FILE beats -C.
+# Every ledger git call strips GIT_* by PREFIX: a hook-exported GIT_DIR/GIT_INDEX_FILE beats -C. Global and system
+# config are then switched off, replace refs are ignored, hooks are disabled, TLS verify is forced, any config proxy
+# is cleared and only https may be fetched (plus file, for the fixture seam's local bare repos only).
 ledger_git() {
   local -a unset_args=()
   local v
@@ -1029,12 +1057,43 @@ ledger_git() {
       unset_args+=(-u "$v")
     fi
   done
-  "$T_ENV" "${unset_args[@]}" GIT_TERMINAL_PROMPT=0 "$T_GIT" -C "$REPO_ROOT" "$@"
+  local -a proto_args=(-c protocol.allow=never -c protocol.https.allow=always)
+  if ((FIXTURE_SEAM_ACTIVE == 1)); then
+    proto_args+=(-c protocol.file.allow=always)
+  fi
+  local scratch_home="${SHM_WORK:-/nonexistent}"
+  "$T_ENV" "${unset_args[@]}" GIT_TERMINAL_PROMPT=0 \
+    GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_NO_REPLACE_OBJECTS=1 \
+    HOME="$scratch_home" XDG_CONFIG_HOME="$scratch_home" \
+    "$T_GIT" --no-replace-objects -C "$REPO_ROOT" \
+    -c core.hooksPath=/dev/null -c core.fsmonitor=false -c credential.helper= \
+    -c http.sslVerify=true -c http.proxy= "${proto_args[@]}" "$@"
 }
 
+# SS-1: the repo-local config is still read (it cannot be switched off), so refuse one that could redirect the
+# ledger: an insteadOf/pushInsteadOf that rewrites either ledger source, any http.* key (CA, proxy, headers), or
+# any refs/replace ref (merge-base and cat-file would otherwise answer for a substituted commit).
+ledger_git_config_check() {
+  local src expanded
+  for src in "$LEDGER_SRC_JIKIG_AI" "$LEDGER_SRC_SOLEUR_AI"; do
+    expanded="$(ledger_git ls-remote --get-url "$src" 2>/dev/null)" || die 2 "reason=ledger-git-config-unsafe"
+    [[ "$expanded" == "$src" ]] || die 2 "reason=ledger-git-config-unsafe"
+  done
+  local risky replaced
+  # --show-scope so ledger_git's own `-c http.*` overrides (scope "command") are not mistaken for repo config.
+  # A url rewrite that touches neither ledger source (e.g. git@github.com: -> https://github.com/) is harmless and
+  # was cleared above; every repo-scope http.* key (CA, proxy, extra headers) is refused outright.
+  risky="$({ ledger_git config --show-scope --get-regexp '^http\.' 2>/dev/null || true; } \
+    | "$T_GREP" -vE '^command[[:space:]]' || true)"
+  [[ -z "$risky" ]] || die 2 "reason=ledger-git-config-unsafe"
+  replaced="$(ledger_git for-each-ref --format='%(refname)' refs/replace 2>/dev/null)" || die 2 "reason=ledger-git-config-unsafe"
+  [[ -z "$replaced" ]] || die 2 "reason=ledger-git-config-unsafe"
+}
+
+# PERF-3: the ledger branches share no history with this checkout, so skip have-negotiation entirely.
 ledger_fetch_one() {
   local owner="$1" src="$2"
-  if ! ledger_git fetch --quiet --no-tags --no-write-fetch-head "$src" \
+  if ! ledger_git -c fetch.negotiationAlgorithm=noop fetch --quiet --no-tags --no-write-fetch-head "$src" \
     "+refs/heads/cla-signatures:${LEDGER_REF_PREFIX}/${owner}" >/dev/null 2>&1; then
     die 2 "reason=ledger-fetch-failed"
   fi
@@ -1059,7 +1118,8 @@ ledger_blob_at() {
     length == 1
     and (.[0] | type == "object"
       and (.signedContributors | type == "array" and length > 0)
-      and all(.signedContributors[]; type == "object" and (.id | type == "number" and . >= 0 and floor == .)))
+      and all(.signedContributors[]; type == "object" and (.id | type == "number" and . >= 0 and floor == .)
+        and (.comment_id == null or (.comment_id | type == "number" and . >= 0 and floor == .))))
   ' "$out_f" >/dev/null 2>&1; then
     die 1 "reason=cla-ledger-invalid"
   fi
@@ -1068,6 +1128,7 @@ ledger_blob_at() {
 # Fetches both ledgers, resolves the pin (--ledger-pin, else both tips) into LEDGER_PIN and loads the two ledger
 # files. With --prior-ledger-pin (copy --delta only) also proves prior <= pin per ledger and loads the prior files.
 load_ledgers() {
+  ledger_git_config_check
   ledger_fetch_one jikig-ai "$LEDGER_SRC_JIKIG_AI"
   ledger_fetch_one soleur-ai "$LEDGER_SRC_SOLEUR_AI"
   local pin_j pin_s
@@ -1159,6 +1220,7 @@ CLS_EXCLUSION_MANIFEST=""
 
 classify_record() {
   local k="$1" obj_f="$2" idx="$3" osha="$4"
+  need_sha256 "$osha" classifier-error
   classify_signature "$obj_f" "$LEDGER_J_F" "$LEDGER_S_F"
   CLS_VERDICT[$k]="$CLASS_VERDICT"
   CLS_PAIR[$k]="$CLASS_PAIR"
@@ -1177,7 +1239,7 @@ classify_record() {
 # C2: an exact match whose body lacks the phrase is a signer only if another record of the inventory with the same
 # actor.id:comment_id carries it. Then counts, the excluded set, and the v1 exclusion manifest.
 classify_resolve() {
-  local k lines=""
+  local k ksha lines=""
   for k in "${CLS_ORDER[@]}"; do
     if [[ "${CLS_VERDICT[$k]}" == c2 ]]; then
       if [[ -n "${CLS_PHRASE_PAIRS[${CLS_PAIR[$k]}]:-}" ]]; then
@@ -1198,7 +1260,10 @@ classify_resolve() {
       excluded)
         CLS_EXCLUDED_C=$((CLS_EXCLUDED_C + 1))
         CLS_EXCLUDED[$k]=1
-        lines+="$(key_sha256 "$k") ${CLS_OBJSHA[$k]}"$'\n' ;;
+        ksha="$(key_sha256 "$k")"
+        need_sha256 "$ksha" classifier-error
+        need_sha256 "${CLS_OBJSHA[$k]}" classifier-error
+        lines+="${ksha} ${CLS_OBJSHA[$k]}"$'\n' ;;
       hard-abort:*) CLS_HARD_C=$((CLS_HARD_C + 1)) ;;
       *) die 1 "reason=classifier-error" ;;
     esac
@@ -1226,7 +1291,8 @@ cls_check_exclusion_manifest() {
 }
 
 # copy --delta (CTO R2): a record already on Soleur must still be a signer at the new pin, and a record excluded
-# at the prior pin must not have become a signer (its exclusion was acknowledged, so it would now be lost).
+# at the prior pin must not have become a signer: the acknowledged (and possibly sealed) exclusion set must not
+# change between pins without a fresh classify-signers and CLO review. (Such a record would be copied, not lost.)
 cls_check_delta() {
   local -n _on_soleur="$1"
   local k
@@ -1405,7 +1471,7 @@ walk_and_verify_dual() {
   local ts_cache="$SHM_WORK/ts_dual_cache"
   "$T_MKDIR" -p "$ts_cache"
   local -A leg_file=() leg_hdr_of=()
-  local idx=0 sig_idx=0 leg_hdr leg_f leg_sz code cls
+  local idx=0 sig_idx=0 leg_hdr leg_f leg_sz code cls leg_osha x_ksha
   for k in "${leg_keys[@]}"; do
     idx=$((idx + 1))
     cls="$(classify_key "$k" "legacy")"
@@ -1417,7 +1483,8 @@ walk_and_verify_dual() {
     validate_legacy_object "$k" "$leg_f" "$ts_cache"
     if [[ "$cls" == "signature" ]]; then
       sig_idx=$((sig_idx + 1))
-      classify_record "$k" "$leg_f" "$sig_idx" "$("$T_SHA256SUM" "$leg_f" | /usr/bin/awk '{print $1}')"
+      leg_osha="$("$T_SHA256SUM" "$leg_f" | /usr/bin/awk '{print $1}')"
+      classify_record "$k" "$leg_f" "$sig_idx" "$leg_osha"
     fi
     leg_file[$k]="$leg_f"
     leg_hdr_of[$k]="$leg_hdr"
@@ -1435,7 +1502,10 @@ walk_and_verify_dual() {
       if [[ -n "${sol_set[$k]:-}" ]]; then
         die 1 "reason=excluded-key-present"
       fi
-      printf '%s\t%s\n' "$(key_sha256 "$k")" "${CLS_OBJSHA[$k]}" >> "$DUAL_EXCLUDED_TSV"
+      x_ksha="$(key_sha256 "$k")"
+      need_sha256 "$x_ksha"
+      need_sha256 "${CLS_OBJSHA[$k]}"
+      printf '%s\t%s\n' "$x_ksha" "${CLS_OBJSHA[$k]}" >> "$DUAL_EXCLUDED_TSV"
       "$T_SHRED" -u "${leg_file[$k]}" 2>/dev/null || "$T_RM" -f "${leg_file[$k]}"
       "$T_RM" -f "${leg_hdr_of[$k]}"
     else
@@ -1484,6 +1554,9 @@ walk_and_verify_dual() {
     leg_sha="$("$T_SHA256SUM" "$leg_f" | /usr/bin/awk '{print $1}')"
     sol_sha="$("$T_SHA256SUM" "$sol_f" | /usr/bin/awk '{print $1}')"
     sol_md5="$("$T_MD5SUM" "$sol_f" | /usr/bin/awk '{print $1}')"
+    need_sha256 "$ksha"
+    need_sha256 "$leg_sha"
+    need_sha256 "$sol_sha"
     leg_etag="$(parse_etag "$leg_hdr")"
     sol_etag="$(parse_etag "$sol_hdr")"
 
@@ -1658,7 +1731,7 @@ do_classify_signers() {
   load_ledgers
 
   list_bucket_or_die "legacy" "$role" "no"
-  local al_c=0 tomb_c=0 ts_c=0 idx=0 k cls hdr_f obj_f code
+  local al_c=0 tomb_c=0 ts_c=0 idx=0 k cls hdr_f obj_f code osha
   for k in "${LIST_CANONICAL_KEYS[@]}"; do
     cls="${LIST_META_CLASS[$k]}"
     case "$cls" in
@@ -1668,7 +1741,8 @@ do_classify_signers() {
         code="$(s3_req "legacy" "$role" "own" GET "/${k}" "$hdr_f" "$obj_f")"
         [[ "$code" == "200" ]] || die 2 "code=$code reason=get-legacy-failed index=$idx"
         validate_legacy_object "$k" "$obj_f" ""
-        classify_record "$k" "$obj_f" "$idx" "$("$T_SHA256SUM" "$obj_f" | /usr/bin/awk '{print $1}')"
+        osha="$("$T_SHA256SUM" "$obj_f" | /usr/bin/awk '{print $1}')"
+        classify_record "$k" "$obj_f" "$idx" "$osha"
         "$T_SHRED" -u "$obj_f" 2>/dev/null || "$T_RM" -f "$obj_f"
         "$T_RM" -f "$hdr_f" ;;
       allowlist) al_c=$((al_c + 1)) ;;
@@ -1745,6 +1819,8 @@ do_copy() {
     sz="$("$T_STAT" -c '%s' "$leg_f")"
     ((sz > 0)) || die 1 "reason=empty-object index=$idx"
     sha="$("$T_SHA256SUM" "$leg_f" | /usr/bin/awk '{print $1}')"
+    need_sha256 "$ksha"
+    need_sha256 "$sha"
     md5_hex="$("$T_MD5SUM" "$leg_f" | /usr/bin/awk '{print $1}')"
     leg_etag="$(parse_etag "$leg_hdr")"
     ct="$(parse_content_type "$leg_hdr")"
@@ -1790,10 +1866,10 @@ do_copy() {
     leg_f="${stage_dir}/${ksha}.bin"
     sz="${stage_sz[$k]}"
     sha="${stage_sha[$k]}"
+    # An excluded key already on Soleur cannot reach here (SS-3/CQA-2): initial mode died destination-not-empty,
+    # and in delta mode cls_check_delta died classification-regressed (excluded != signer) before any PUT.
+    # verify (walk_and_verify_dual) keeps the reason=excluded-key-present check, where it is reachable.
     if [[ -n "${CLS_EXCLUDED[$k]:-}" ]]; then
-      if [[ -n "${stage_present[$k]}" ]]; then
-        die 1 "reason=excluded-key-present"
-      fi
       "$T_SHRED" -u "$leg_f" 2>/dev/null || "$T_RM" -f "$leg_f"
       excluded_c=$((excluded_c + 1))
       continue
@@ -1875,21 +1951,66 @@ do_verify() {
 }
 
 # --- Mode 6: provenance-seal (L6-2 Step 3, pre-PUT out-dir, retry, --resume-from) -----------------
+# Builds provenance.jsonl from the dual walk's TSVs. The first seal and the resume check share it, so a resumed file
+# is byte-compared against exactly what a fresh seal would write from the same walk and the same row constants.
+build_provenance_jsonl() {
+  local out_f="$1" mat="$2" pman="$3" pr2k="$4" pgsha="$5"
+  : > "$out_f"
+  local r_idx r_cls r_ksha r_sha r_sz r_let r_set r_llm r_slm
+  while IFS=$'\t' read -r r_idx r_cls r_ksha r_sha r_sz r_let r_set r_llm r_slm; do
+    [[ -n "$r_idx" ]] || continue
+    need_sha256 "$r_ksha"
+    need_sha256 "$r_sha"
+    # shellcheck disable=SC2016
+    "$T_JQ" -nc \
+      --argjson idx "$r_idx" \
+      --arg cls "$r_cls" \
+      --arg ksha "$r_ksha" \
+      --arg sha "$r_sha" \
+      --argjson bytes "$r_sz" \
+      --arg letag "$r_let" \
+      --arg setag "$r_set" \
+      --arg llm "$r_llm" \
+      --arg slm "$r_slm" \
+      --arg lap "$LEGACY_ACCOUNT_PREFIX" \
+      --arg sap "$SOLEUR_ACCOUNT_PREFIX" \
+      --arg mat "$mat" \
+      --arg pman "$pman" \
+      --arg pr2k "$pr2k" \
+      --arg pgsha "$pgsha" \
+      '{disposition:"copied",index:$idx,key_class:$cls,key_sha256:$ksha,sha256:$sha,bytes:$bytes,legacy_etag:$letag,soleur_etag:$setag,legacy_last_modified:$llm,soleur_last_modified:$slm,legacy_account_prefix:$lap,soleur_account_prefix:$sap,migrated_at_utc:$mat,pre_migration_manifest_sha256:$pman,pre_migration_r2_key:$pr2k,pre_migration_git_sha:$pgsha}' \
+      >> "$out_f"
+  done < "$DUAL_RECORDS_TSV"
+  # #14361 R7: one hash-only row per excluded record, sorted by key_sha256, after the copied rows
+  local x_ksha x_sha x_sorted="$SHM_WORK/dual_excluded.sorted"
+  LC_ALL=C "$T_SORT" "$DUAL_EXCLUDED_TSV" > "$x_sorted"
+  while IFS=$'\t' read -r x_ksha x_sha; do
+    [[ -n "$x_ksha" ]] || continue
+    need_sha256 "$x_ksha"
+    need_sha256 "$x_sha"
+    # shellcheck disable=SC2016
+    "$T_JQ" -nc --arg ksha "$x_ksha" --arg sha "$x_sha" '{disposition:"excluded",key_sha256:$ksha,sha256:$sha}' >> "$out_f"
+  done < "$x_sorted"
+}
+
+# SE-1: --resume-from runs the same gates as a first seal (pin re-proved on the fetched branches, full dual walk,
+# classification, first hard-abort, exclusion manifest), then rebuilds the JSONL from that walk and requires it to
+# be byte-identical to the resumed file before either PUT. The row constants a fresh run takes from its clock and
+# its flags (migrated_at_utc, pre_migration_*) are read back from the resumed file's copied rows (one value each),
+# unless the pre-migration flags are given again, in which case the flags are used.
 do_provenance_seal() {
   only_flags --pre-migration-manifest --pre-migration-r2-key --pre-migration-git-sha --out-dir --resume-from --ledger-pin --exclusion-manifest --expect-key-prefix --reject-key-prefix
-  load_staged_soleur
+  [[ -n "$A_LEDGER_PIN" && -n "$A_EXCLUSION_MANIFEST" ]] || usage_error
   if [[ -z "$A_RESUME_FROM" ]]; then
     [[ -n "$A_PRE_MANIFEST" && -n "$A_PRE_R2_KEY" && -n "$A_PRE_GIT_SHA" && -n "$A_OUT_DIR" ]] || usage_error
-    [[ -n "$A_LEDGER_PIN" && -n "$A_EXCLUSION_MANIFEST" ]] || usage_error
-    load_staged_legacy_read
-    scrub_cred_env
-    resolve_tools "$SOLEUR_KID" "$SOLEUR_SEC" "$LEGACY_KID" "$LEGACY_SEC"
-    assert_distinct_pair_prefixes "$SOLEUR_KID" "$LEGACY_KID"
   else
-    [[ -z "$A_OUT_DIR" && -z "$A_LEDGER_PIN" && -z "$A_EXCLUSION_MANIFEST" ]] || usage_error
-    scrub_cred_env
-    resolve_tools "$SOLEUR_KID" "$SOLEUR_SEC"
+    [[ -z "$A_OUT_DIR" ]] || usage_error
   fi
+  load_staged_soleur
+  load_staged_legacy_read
+  scrub_cred_env
+  resolve_tools "$SOLEUR_KID" "$SOLEUR_SEC" "$LEGACY_KID" "$LEGACY_SEC"
+  assert_distinct_pair_prefixes "$SOLEUR_KID" "$LEGACY_KID"
   check_prefix_constraints "$SOLEUR_KID"
   init_shm_dir
 
@@ -1897,7 +2018,54 @@ do_provenance_seal() {
   local prov_tsr="$SHM_WORK/provenance.tsr"
   local sealed_count=0 excluded_count=0
 
-  if [[ -z "$A_RESUME_FROM" ]]; then
+  if [[ -n "$A_RESUME_FROM" ]]; then
+    local src_j="${A_RESUME_FROM}/provenance.jsonl"
+    local src_t="${A_RESUME_FROM}/provenance.tsr"
+    [[ -s "$src_j" && -s "$src_t" ]] || die 2 "reason=resume-files-missing"
+    "$T_CP" "$src_j" "$prov_jsonl"
+    "$T_CP" "$src_t" "$prov_tsr"
+    local rvout rvrc=0
+    rvout="$("$T_OPENSSL" ts -verify \
+      -in "$prov_tsr" \
+      -data "$prov_jsonl" \
+      -CAfile "$FREETSA_CA_SEAL" \
+      -untrusted "$FREETSA_TSA_SEAL" 2>&1)" || rvrc=$?
+    if ((rvrc != 0)) || ! "$T_GREP" -qxF "Verification: OK" <<<"$rvout"; then
+      die 1 "reason=tsr-verify-failed"
+    fi
+    # One line per constant ("-" when the file has no copied row); more than one distinct value is invalid.
+    local consts
+    # shellcheck disable=SC2016
+    consts="$("$T_JQ" -rs '
+      [.[] | select(type == "object" and .disposition == "copied")]
+      | [(map(.migrated_at_utc) | unique), (map(.pre_migration_manifest_sha256) | unique),
+         (map(.pre_migration_r2_key) | unique), (map(.pre_migration_git_sha) | unique)]
+      | .[] | if length == 0 then "-" elif length == 1 and (.[0] | type == "string") then .[0] else error("multi") end
+    ' "$prov_jsonl" 2>/dev/null)" || die 1 "reason=resume-files-invalid"
+    local -a cv=()
+    mapfile -t cv <<<"$consts"
+    ((${#cv[@]} == 4)) || die 1 "reason=resume-files-invalid"
+    local i
+    for ((i = 0; i < 4; i++)); do
+      [[ "${cv[$i]}" == "-" ]] && cv[i]=""
+    done
+    [[ -z "${cv[0]}" || "${cv[0]}" =~ $ISO_UTC_RE ]] || die 1 "reason=resume-files-invalid"
+    [[ -n "$A_PRE_MANIFEST" ]] && cv[1]="$A_PRE_MANIFEST"
+    [[ -n "$A_PRE_R2_KEY" ]] && cv[2]="$A_PRE_R2_KEY"
+    [[ -n "$A_PRE_GIT_SHA" ]] && cv[3]="$A_PRE_GIT_SHA"
+
+    load_ledgers
+    walk_and_verify_dual "frozen-subset"
+    local rebuilt="$SHM_WORK/provenance.rebuilt.jsonl" want_sha got_sha
+    build_provenance_jsonl "$rebuilt" "${cv[0]}" "${cv[1]}" "${cv[2]}" "${cv[3]}"
+    want_sha="$("$T_SHA256SUM" "$rebuilt" | /usr/bin/awk '{print $1}')"
+    got_sha="$("$T_SHA256SUM" "$prov_jsonl" | /usr/bin/awk '{print $1}')"
+    need_sha256 "$want_sha"
+    need_sha256 "$got_sha"
+    [[ "$want_sha" == "$got_sha" ]] || die 1 "reason=resume-provenance-differ"
+    sealed_count="$DUAL_COUNT"
+    excluded_count="$CLS_EXCLUDED_C"
+  else
     [[ -d "$A_OUT_DIR" ]] || "$T_MKDIR" -p "$A_OUT_DIR" || die 2 "reason=out-dir-unwritable"
     load_ledgers
     walk_and_verify_dual "frozen-subset"
@@ -1905,38 +2073,7 @@ do_provenance_seal() {
     excluded_count="$CLS_EXCLUDED_C"
     local now_utc
     now_utc="$("$T_DATE" -u +%Y-%m-%dT%H:%M:%SZ)"
-    : > "$prov_jsonl"
-    local r_idx r_cls r_ksha r_sha r_sz r_let r_set r_llm r_slm
-    while IFS=$'\t' read -r r_idx r_cls r_ksha r_sha r_sz r_let r_set r_llm r_slm; do
-      [[ -n "$r_idx" ]] || continue
-      # shellcheck disable=SC2016
-      "$T_JQ" -nc \
-        --argjson idx "$r_idx" \
-        --arg cls "$r_cls" \
-        --arg ksha "$r_ksha" \
-        --arg sha "$r_sha" \
-        --argjson bytes "$r_sz" \
-        --arg letag "$r_let" \
-        --arg setag "$r_set" \
-        --arg llm "$r_llm" \
-        --arg slm "$r_slm" \
-        --arg lap "$LEGACY_ACCOUNT_PREFIX" \
-        --arg sap "$SOLEUR_ACCOUNT_PREFIX" \
-        --arg mat "$now_utc" \
-        --arg pman "$A_PRE_MANIFEST" \
-        --arg pr2k "$A_PRE_R2_KEY" \
-        --arg pgsha "$A_PRE_GIT_SHA" \
-        '{disposition:"copied",index:$idx,key_class:$cls,key_sha256:$ksha,sha256:$sha,bytes:$bytes,legacy_etag:$letag,soleur_etag:$setag,legacy_last_modified:$llm,soleur_last_modified:$slm,legacy_account_prefix:$lap,soleur_account_prefix:$sap,migrated_at_utc:$mat,pre_migration_manifest_sha256:$pman,pre_migration_r2_key:$pr2k,pre_migration_git_sha:$pgsha}' \
-        >> "$prov_jsonl"
-    done < "$DUAL_RECORDS_TSV"
-    # #14361 R7: one hash-only row per excluded record, sorted by key_sha256, after the copied rows
-    local x_ksha x_sha x_sorted="$SHM_WORK/dual_excluded.sorted"
-    LC_ALL=C "$T_SORT" "$DUAL_EXCLUDED_TSV" > "$x_sorted"
-    while IFS=$'\t' read -r x_ksha x_sha; do
-      [[ -n "$x_ksha" ]] || continue
-      # shellcheck disable=SC2016
-      "$T_JQ" -nc --arg ksha "$x_ksha" --arg sha "$x_sha" '{disposition:"excluded",key_sha256:$ksha,sha256:$sha}' >> "$prov_jsonl"
-    done < "$x_sorted"
+    build_provenance_jsonl "$prov_jsonl" "$now_utc" "$A_PRE_MANIFEST" "$A_PRE_R2_KEY" "$A_PRE_GIT_SHA"
 
     # Generate TSQ and POST to FreeTSA with 3x retry on 5xx/429
     local prov_tsq="$SHM_WORK/provenance.tsq"
@@ -1977,23 +2114,6 @@ do_provenance_seal() {
     # Write BOTH provenance files to --out-dir BEFORE any R2 PUT (prevents mid-upload WORM bricking!)
     "$T_CP" "$prov_jsonl" "${A_OUT_DIR}/provenance.jsonl"
     "$T_CP" "$prov_tsr" "${A_OUT_DIR}/provenance.tsr"
-  else
-    local src_j="${A_RESUME_FROM}/provenance.jsonl"
-    local src_t="${A_RESUME_FROM}/provenance.tsr"
-    [[ -s "$src_j" && -s "$src_t" ]] || die 2 "reason=resume-files-missing"
-    "$T_CP" "$src_j" "$prov_jsonl"
-    "$T_CP" "$src_t" "$prov_tsr"
-    local vout vrc=0
-    vout="$("$T_OPENSSL" ts -verify \
-      -in "$prov_tsr" \
-      -data "$prov_jsonl" \
-      -CAfile "$FREETSA_CA_SEAL" \
-      -untrusted "$FREETSA_TSA_SEAL" 2>&1)" || vrc=$?
-    if ((vrc != 0)) || ! "$T_GREP" -qxF "Verification: OK" <<<"$vout"; then
-      die 1 "reason=tsr-verify-failed"
-    fi
-    sealed_count="$("$T_JQ" -s '[.[] | select(.disposition == "copied")] | length' "$prov_jsonl" 2>/dev/null)" || die 1 "reason=resume-files-invalid"
-    excluded_count="$("$T_JQ" -s '[.[] | select(.disposition == "excluded")] | length' "$prov_jsonl" 2>/dev/null)" || die 1 "reason=resume-files-invalid"
   fi
 
   # Upload both to Soleur R2 (accepting 409/403 WORM iff remote SHA == local SHA)

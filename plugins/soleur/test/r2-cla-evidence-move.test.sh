@@ -901,6 +901,24 @@ excl_manifest() {
 }
 EXCL_EMPTY="$(printf 'soleur-cla-exclusion-manifest v1\n' | /usr/bin/sha256sum | /usr/bin/awk '{print $1}')"
 
+# git in the hermetic SUT checkout (SS-1 rows plant config and replace refs there, then remove them)
+herm_git() {
+  (
+    # shellcheck source=lib/git-fixture-env.sh
+    source "$SCRIPT_DIR/lib/git-fixture-env.sh"
+    git_fixture_env "$HERM_REPO" || exit 2
+    git -C "$HERM_REPO" "$@"
+  )
+}
+
+# A fresh, valid test-TSA reply over <data file> (so a tampered provenance.jsonl still passes ts -verify)
+tsa_stamp() {
+  local data_f="$1" out_tsr="$2" q
+  q="$SUITE_ROOT/stamp.tsq"
+  /usr/bin/openssl ts -query -data "$data_f" -sha256 -cert -no_nonce -out "$q" >/dev/null 2>&1 || return 1
+  (cd "$TSA_DIR" && /usr/bin/openssl ts -reply -queryfile "$q" -out "$out_tsr" -config "$TSA_DIR/openssl.cnf" >/dev/null 2>&1)
+}
+
 # soleur-ai/.github ledger: one signer (6660001, sign comment 6650001), disjoint from the jikig-ai ledger
 write_sa_cla_json() {
   cat > "$CLA_DIR/sa-cla.json" <<'JSON'
@@ -1354,6 +1372,16 @@ SUT_ARGS=(classify-signers --staged --ledger-pin "$off_pin")
 run_sut P6_CLA_LEGACY_READ_ACCESS_KEY_ID="$KID_LEG_RO" P6_CLA_LEGACY_READ_SECRET_ACCESS_KEY="$SEC_LEG_RO"
 assert_eq 1 "$RRC" "CE13d: a pin that is not on the fetched branch is refused"
 assert_has "$ERR" "reason=ledger-pin-not-on-branch" "CE13d: reports ledger-pin-not-on-branch"
+# TD-2: a REAL commit that is in the fetched object DB but not on that owner's branch (the other organisation's
+# ledger tip, since both are fetched into one object DB), on each owner side. Kills an exists-check standing in
+# for --is-ancestor, and a dropped soleur-ai half of the pin check.
+for xo_pin in "jikig-ai@$(ledger_tip "$LEDGER_S"),soleur-ai@$(ledger_tip "$LEDGER_S")" \
+  "jikig-ai@$(ledger_tip "$LEDGER_J"),soleur-ai@$(ledger_tip "$LEDGER_J")"; do
+  SUT_ARGS=(classify-signers --staged --ledger-pin "$xo_pin")
+  run_sut P6_CLA_LEGACY_READ_ACCESS_KEY_ID="$KID_LEG_RO" P6_CLA_LEGACY_READ_SECRET_ACCESS_KEY="$SEC_LEG_RO"
+  assert_eq 1 "$RRC" "CE13d-TD2: a cross-owner ledger commit as pin is refused (${xo_pin:0:20})"
+  assert_has "$ERR" "reason=ledger-pin-not-on-branch" "CE13d-TD2: reports ledger-pin-not-on-branch (${xo_pin:0:20})"
+done
 write_cla_json
 
 # Malformed and wrongly-ordered pins are usage errors
@@ -1891,20 +1919,109 @@ vout="$(/usr/bin/openssl ts -verify -in "$PROV_OUT/provenance.tsr" -data "$PROV_
   -CAfile "$TSA_DIR/cacert.pem" -untrusted "$TSA_DIR/tsa.crt" 2>&1 || true)"
 assert_has "$vout" "Verification: OK" "CE27a: out-dir provenance.{jsonl,tsr} passes openssl ts -verify"
 
-# CE28: --resume-from against WORM-locked already-uploaded pair succeeds on SHA equality, fails on mismatch
-SUT_ARGS=(provenance-seal --resume-from "$PROV_OUT")
-run_sut \
-  P6_CLA_SOLEUR_ACCESS_KEY_ID="$KID_SOL" P6_CLA_SOLEUR_SECRET_ACCESS_KEY="$SEC_SOL" \
-  R2_CLA_MOVE_FREETSA_CA="$TSA_DIR/cacert.pem" R2_CLA_MOVE_FREETSA_TSA="$TSA_DIR/tsa.crt"
+# CE28: --resume-from against WORM-locked already-uploaded pair succeeds on SHA equality, fails on mismatch.
+# SE-1: a resume runs the first seal's gates (pin, dual walk, hard-abort, exclusion manifest) and byte-compares
+# the resumed JSONL with the one that walk rebuilds, all before either PUT.
+tsa_env=(R2_CLA_MOVE_FREETSA_CA="$TSA_DIR/cacert.pem" R2_CLA_MOVE_FREETSA_TSA="$TSA_DIR/tsa.crt")
+creds_seal=(P6_CLA_SOLEUR_ACCESS_KEY_ID="$KID_SOL" P6_CLA_SOLEUR_SECRET_ACCESS_KEY="$SEC_SOL"
+  P6_CLA_LEGACY_READ_ACCESS_KEY_ID="$KID_LEG_RO" P6_CLA_LEGACY_READ_SECRET_ACCESS_KEY="$SEC_LEG_RO")
+SUT_ARGS=(provenance-seal --resume-from "$PROV_OUT" --ledger-pin "$(cur_pin)" --exclusion-manifest "$EXCL_EMPTY")
+run_sut "${creds_seal[@]}" "${tsa_env[@]}"
 assert_eq 0 "$RRC" "CE28a: --resume-from accepts WORM 409 when remote SHA equals local out-dir"
-assert_has "$OUT" "provenance-sealed" "CE28a: emits provenance-sealed"
+assert_has "$OUT" "provenance-sealed count=8 excluded_count=0" "CE28a: emits provenance-sealed with the walk's counts"
+
+# 28c: resume needs both acknowledgements and refuses --out-dir (usage, 0 PUTs)
+for r_args in "--ledger-pin $(cur_pin)" "--exclusion-manifest $EXCL_EMPTY" "--ledger-pin $(cur_pin) --exclusion-manifest $EXCL_EMPTY --out-dir $OUT_DIR/x"; do
+  rm -f "$R2_STORE/requests.jsonl"
+  # shellcheck disable=SC2206
+  SUT_ARGS=(provenance-seal --resume-from "$PROV_OUT" $r_args)
+  run_sut "${creds_seal[@]}" "${tsa_env[@]}"
+  assert_eq 2 "$RRC" "CE28c: resume usage error ($r_args)"
+  assert_eq "0" "$(count_s3_puts)" "CE28c: 0 PUTs on a resume usage error ($r_args)"
+done
+
+# 28d: resume with an exclusion manifest the walk does not reproduce
+rm -f "$R2_STORE/requests.jsonl"
+SUT_ARGS=(provenance-seal --resume-from "$PROV_OUT" --ledger-pin "$(cur_pin)" --exclusion-manifest "$(excl_manifest "$SIG1_KEY")")
+run_sut "${creds_seal[@]}" "${tsa_env[@]}"
+assert_eq 1 "$RRC" "CE28d: resume refuses an exclusion manifest the walk does not reproduce"
+assert_has "$ERR" "reason=exclusion-manifest-differ" "CE28d: reports exclusion-manifest-differ"
+assert_eq "0" "$(count_s3_puts)" "CE28d: 0 PUTs"
+
+# 28e: resume with a pin off the branch (a real commit: the other organisation's tip), each owner side
+for xo_pin in "jikig-ai@$(ledger_tip "$LEDGER_S"),soleur-ai@$(ledger_tip "$LEDGER_S")" \
+  "jikig-ai@$(ledger_tip "$LEDGER_J"),soleur-ai@$(ledger_tip "$LEDGER_J")"; do
+  rm -f "$R2_STORE/requests.jsonl"
+  SUT_ARGS=(provenance-seal --resume-from "$PROV_OUT" --ledger-pin "$xo_pin" --exclusion-manifest "$EXCL_EMPTY")
+  run_sut "${creds_seal[@]}" "${tsa_env[@]}"
+  assert_eq 1 "$RRC" "CE28e: resume refuses an off-branch pin (${xo_pin:0:20})"
+  assert_has "$ERR" "reason=ledger-pin-not-on-branch" "CE28e: reports ledger-pin-not-on-branch (${xo_pin:0:20})"
+  assert_eq "0" "$(count_s3_puts)" "CE28e: 0 PUTs (${xo_pin:0:20})"
+done
+
+# 28f: a resumed JSONL that differs from the rebuilt one, re-timestamped so ts -verify passes -> 0 PUTs
+TAMPER_DIR="$OUT_DIR/tamper"
+assert_fixture_dir "$TAMPER_DIR"
+mkdir -p "$TAMPER_DIR"
+tamper_case() {
+  local label="$1" want_reason="$2"
+  if ! tsa_stamp "$TAMPER_DIR/provenance.jsonl" "$TAMPER_DIR/provenance.tsr"; then
+    fail "CE28f: setup - could not stamp the tampered JSONL ($label)"
+    return 0
+  fi
+  rm -f "$R2_STORE/requests.jsonl"
+  SUT_ARGS=(provenance-seal --resume-from "$TAMPER_DIR" --ledger-pin "$(cur_pin)" --exclusion-manifest "$EXCL_EMPTY" "${@:3}")
+  run_sut "${creds_seal[@]}" "${tsa_env[@]}"
+  assert_eq 1 "$RRC" "CE28f: resume refuses a $label"
+  assert_has "$ERR" "reason=$want_reason" "CE28f: reports $want_reason ($label)"
+  assert_eq "0" "$(count_s3_puts)" "CE28f: 0 PUTs ($label)"
+}
+head -n 7 "$PROV_OUT/provenance.jsonl" > "$TAMPER_DIR/provenance.jsonl"
+tamper_case "JSONL missing a copied row" resume-provenance-differ
+{ cat "$PROV_OUT/provenance.jsonl"; printf '{"disposition":"excluded","key_sha256":"%s","sha256":"%s"}\n' "$(printf 'x%.0s' {1..64} | tr x a)" "$(printf 'x%.0s' {1..64} | tr x b)"; } > "$TAMPER_DIR/provenance.jsonl"
+tamper_case "JSONL with a fabricated excluded row" resume-provenance-differ
+cp "$PROV_OUT/provenance.jsonl" "$TAMPER_DIR/provenance.jsonl"
+tamper_case "pre-migration git sha that differs from the sealed rows" resume-provenance-differ --pre-migration-git-sha "cafebabe1234567"
+/usr/bin/jq -c 'if .index == 1 then .migrated_at_utc = "2026-01-01T00:00:00Z" else . end' "$PROV_OUT/provenance.jsonl" > "$TAMPER_DIR/provenance.jsonl"
+tamper_case "JSONL whose copied rows disagree on migrated_at_utc" resume-files-invalid
+
+# 28g (TD-1): a ledger that drops a copied signer -> resume and a fresh seal both die on the first hard-abort
+publish_ledger "$LEDGER_J" "$CLA_DIR/cla-minus-one.json" >/dev/null || fail "CE28g: setup - could not publish the reduced ledger"
+rm -f "$R2_STORE/requests.jsonl"
+SUT_ARGS=(provenance-seal --resume-from "$PROV_OUT" --ledger-pin "$(cur_pin)" --exclusion-manifest "$EXCL_EMPTY")
+run_sut "${creds_seal[@]}" "${tsa_env[@]}"
+assert_eq 1 "$RRC" "CE28g: resume dies on a hard-abort at the new pin"
+assert_has "$ERR" "reason=actor-not-enrolled index=" "CE28g: resume reports actor-not-enrolled"
+assert_lack "$OUT" "provenance-sealed" "CE28g: resume prints no provenance-sealed line"
+assert_eq "0" "$(count_s3_puts)" "CE28g: resume 0 PUTs on a hard-abort"
+PROV_OUT_HA="$OUT_DIR/hard-abort"
+mkdir -p "$PROV_OUT_HA"
+SUT_ARGS=(provenance-seal
+  --pre-migration-manifest "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  --pre-migration-r2-key "timestamps/2026-12/manifest-12345-1.jsonl"
+  --pre-migration-git-sha "deadbeef1234567"
+  --out-dir "$PROV_OUT_HA"
+  --ledger-pin "$(cur_pin)" --exclusion-manifest "$EXCL_EMPTY")
+run_sut "${creds_seal[@]}" "${tsa_env[@]}"
+assert_eq 1 "$RRC" "CE28g: a fresh seal dies on a hard-abort at the new pin"
+assert_has "$ERR" "reason=actor-not-enrolled index=" "CE28g: fresh seal reports actor-not-enrolled"
+assert_lack "$OUT" "provenance-sealed" "CE28g: fresh seal prints no provenance-sealed line"
+assert_eq "0" "$(count_s3_puts)" "CE28g: fresh seal 0 PUTs on a hard-abort"
+for v_args in "" "--frozen-subset"; do
+  # shellcheck disable=SC2206
+  SUT_ARGS=(verify $v_args --ledger-pin "$(cur_pin)" --exclusion-manifest "$EXCL_EMPTY")
+  run_sut "${creds_seal[@]}"
+  assert_eq 1 "$RRC" "CE28g: verify ${v_args:-strict} dies on a hard-abort"
+  assert_has "$ERR" "reason=actor-not-enrolled index=" "CE28g: verify ${v_args:-strict} reports actor-not-enrolled"
+  assert_lack "$OUT" "verified" "CE28g: verify ${v_args:-strict} prints no verified line"
+done
+write_cla_json
+publish_ledger "$LEDGER_J" "$CLA_DIR/cla.json" >/dev/null || fail "CE28g: teardown - could not restore the ledger"
 
 # Corrupt remote provenance.jsonl while WORM=409 -> --resume-from MUST fail closed!
 printf '{"corrupted":true}\n' > "$R2_STORE/soleur/soleur-cla-evidence/timestamps/migration-13199-p6/provenance.jsonl"
-SUT_ARGS=(provenance-seal --resume-from "$PROV_OUT")
-run_sut \
-  P6_CLA_SOLEUR_ACCESS_KEY_ID="$KID_SOL" P6_CLA_SOLEUR_SECRET_ACCESS_KEY="$SEC_SOL" \
-  R2_CLA_MOVE_FREETSA_CA="$TSA_DIR/cacert.pem" R2_CLA_MOVE_FREETSA_TSA="$TSA_DIR/tsa.crt"
+SUT_ARGS=(provenance-seal --resume-from "$PROV_OUT" --ledger-pin "$(cur_pin)" --exclusion-manifest "$EXCL_EMPTY")
+run_sut "${creds_seal[@]}" "${tsa_env[@]}"
 assert_eq 1 "$RRC" "CE28b: --resume-from fails closed when WORM-locked remote SHA differs"
 assert_has "$ERR" "reason=provenance-worm-mismatch" "CE28b: reports provenance-worm-mismatch"
 
@@ -2429,6 +2546,26 @@ run_sut "${creds_rw[@]}"
 assert_eq 1 "$RRC" "CE42b: copy refuses a pin that is not on the branch"
 assert_has "$ERR" "reason=ledger-pin-not-on-branch" "CE42b: reports ledger-pin-not-on-branch"
 assert_eq "0" "$(count_s3_puts)" "CE42b: 0 PUTs on an off-branch pin"
+# TD-2: real off-branch commits (the other organisation's ledger tip), each owner side, on copy, verify and a
+# fresh provenance-seal
+mkdir -p "$OUT_DIR/xo-seal"
+for xo_pin in "jikig-ai@$(ledger_tip "$LEDGER_S"),soleur-ai@$(ledger_tip "$LEDGER_S")" \
+  "jikig-ai@$(ledger_tip "$LEDGER_J"),soleur-ai@$(ledger_tip "$LEDGER_J")"; do
+  for xo_mode in copy verify seal; do
+    case "$xo_mode" in
+      copy) SUT_ARGS=(copy --ledger-pin "$xo_pin" --exclusion-manifest "$EXCL_EMPTY") ;;
+      verify) SUT_ARGS=(verify --frozen-subset --ledger-pin "$xo_pin" --exclusion-manifest "$EXCL_EMPTY") ;;
+      seal) SUT_ARGS=(provenance-seal --pre-migration-manifest "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        --pre-migration-r2-key "timestamps/2026-12/manifest-12345-1.jsonl" --pre-migration-git-sha "deadbeef1234567"
+        --out-dir "$OUT_DIR/xo-seal" --ledger-pin "$xo_pin" --exclusion-manifest "$EXCL_EMPTY") ;;
+    esac
+    rm -f "$R2_STORE/requests.jsonl"
+    run_sut "${creds_rw[@]}" R2_CLA_MOVE_FREETSA_CA="$TSA_DIR/cacert.pem" R2_CLA_MOVE_FREETSA_TSA="$TSA_DIR/tsa.crt"
+    assert_eq 1 "$RRC" "CE42b-TD2: $xo_mode refuses a cross-owner pin (${xo_pin:0:20})"
+    assert_has "$ERR" "reason=ledger-pin-not-on-branch" "CE42b-TD2: $xo_mode reports ledger-pin-not-on-branch (${xo_pin:0:20})"
+    assert_eq "0" "$(count_s3_puts)" "CE42b-TD2: $xo_mode 0 PUTs (${xo_pin:0:20})"
+  done
+done
 
 # CE43: copy --delta pin monotonicity, classification regression and exclusion flips (CTO R2)
 seed_canonical_legacy
@@ -2496,6 +2633,158 @@ assert_eq 2 "$RRC" "CE44c: live probe-scope with no injected config is refused"
 assert_has "$ERR" "reason=config-unidentified" "CE44c: reports config-unidentified"
 
 # ==================================================================================================
+echo "--- CE45-CE47: ledger git hardening (SS-1), subshell die (GHA-1/2), PUT call-site sentinel (SE-3) ---"
+# ==================================================================================================
+
+# CE45 (SS-1): ledger git calls read no global/system config, honour no replace ref, and refuse a repo-local
+# config that could redirect the ledger. A rewrite that touches neither ledger source (this repo's own
+# git@github.com: -> https://github.com/) is not a redirect and passes.
+seed_canonical_legacy
+publish_ledger "$LEDGER_J" "$CLA_DIR/cla.json" >/dev/null || fail "CE45: setup - could not publish the ledger"
+ss1_run() {
+  SUT_ARGS=(classify-signers --staged)
+  run_sut "${creds_ro[@]}"
+}
+ss1_unsafe() {
+  local label="$1"
+  ss1_run
+  assert_eq 2 "$RRC" "CE45: refuses $label"
+  assert_has "$ERR" "reason=ledger-git-config-unsafe" "CE45: reports ledger-git-config-unsafe ($label)"
+  assert_lack "$OUT" "classified" "CE45: classifies nothing ($label)"
+}
+# (first, so both ledger tips are in the hermetic object DB for the replace-ref row below)
+herm_git config url.https://github.com/.insteadOf git@github.com: || fail "CE45: setup - benign insteadOf"
+ss1_run
+assert_eq 0 "$RRC" "CE45: a rewrite that touches neither ledger source is not refused"
+assert_has "$OUT" "signer_count=4 excluded_count=0 hard_abort_count=0" "CE45: and classifies normally"
+herm_git config --remove-section url.https://github.com/ || fail "CE45: teardown - benign insteadOf"
+herm_git config "url.${LEDGER_S}.insteadOf" "$LEDGER_J" || fail "CE45: setup - insteadOf"
+ss1_unsafe "an insteadOf that rewrites the jikig-ai ledger source"
+herm_git config --unset-all "url.${LEDGER_S}.insteadOf" || fail "CE45: teardown - insteadOf"
+herm_git config "url.${LEDGER_J}.pushInsteadOf" "$LEDGER_S" || fail "CE45: setup - pushInsteadOf"
+herm_git config "url.${LEDGER_J}.insteadOf" "$LEDGER_S" || fail "CE45: setup - insteadOf soleur-ai"
+ss1_unsafe "an insteadOf that rewrites the soleur-ai ledger source"
+herm_git config --remove-section "url.${LEDGER_J}" || fail "CE45: teardown - url section"
+herm_git config http.sslCAInfo "$SUITE_ROOT/no-such-ca.pem" || fail "CE45: setup - http key"
+ss1_unsafe "a repo-local http.* key"
+herm_git config --unset http.sslCAInfo || fail "CE45: teardown - http key"
+herm_git update-ref "refs/replace/$(ledger_tip "$LEDGER_J")" "$(ledger_tip "$LEDGER_S")" || fail "CE45: setup - replace ref"
+ss1_unsafe "a refs/replace ref"
+herm_git update-ref -d "refs/replace/$(ledger_tip "$LEDGER_J")" || fail "CE45: teardown - replace ref"
+# A global (HOME) config redirect is not read at all
+assert_fixture_dir "$SUITE_ROOT"
+if [[ -e "$SUITE_ROOT/.gitconfig" ]]; then
+  fail "CE45: setup - $SUITE_ROOT/.gitconfig already exists"
+else
+  printf '[url "%s"]\n\tinsteadOf = %s\n' "$LEDGER_S" "$LEDGER_J" > "$SUITE_ROOT/.gitconfig"
+  ss1_run
+  assert_eq 0 "$RRC" "CE45: a HOME .gitconfig redirect is not read by the ledger fetch"
+  assert_has "$OUT" "signer_count=4 excluded_count=0 hard_abort_count=0" "CE45: classifies against the real ledger"
+  rm -f "$SUITE_ROOT/.gitconfig"
+fi
+herm_has_replace="$(herm_git for-each-ref refs/replace)"
+assert_eq "" "$herm_has_replace" "CE45: teardown left no replace ref"
+
+# CE45-DIG2: a ledger entry whose comment_id is not a non-negative integer is an invalid ledger (it would
+# otherwise never exact-match and silently demote a C1 signer to excluded)
+/usr/bin/jq '.signedContributors[1].comment_id |= tostring' "$CLA_DIR/cla.json" > "$CLA_DIR/cla-strcid.json"
+publish_ledger "$LEDGER_J" "$CLA_DIR/cla-strcid.json" >/dev/null || fail "CE45-DIG2: setup - could not publish"
+ss1_run
+assert_eq 1 "$RRC" "CE45-DIG2: a string comment_id in the ledger is refused"
+assert_has "$ERR" "reason=cla-ledger-invalid" "CE45-DIG2: reports cla-ledger-invalid"
+publish_ledger "$LEDGER_J" "$CLA_DIR/cla.json" >/dev/null || fail "CE45-DIG2: teardown - could not restore"
+
+# CE46 (GHA-1/2): s3_req's dot-segment refusal stops the RUN, even from a caller whose errexit is suppressed,
+# and no request is sent. A probe copy of the SUT calls s3_req inside `if` and reports if the parent went on.
+DOTSEG_SUT="$HERM_REPO/scripts/r2-dotseg-probe.sh"
+# shellcheck disable=SC2016
+python3 -c '
+import pathlib, sys
+src = pathlib.Path(sys.argv[1]).read_text()
+anchor = "# --- Dispatch ---"
+assert src.count(anchor) == 1
+probe = """if [[ "$MODE" == dotseg-probe ]]; then
+  init_shm_dir
+  SOLEUR_KID="k"; SOLEUR_SEC="s"
+  if dotseg_code="$(s3_req "soleur" "soleur" "own" GET "${DOTSEG_PATH}" "$SHM_WORK/d.hdr" "$SHM_WORK/d.out")"; then :; fi
+  printf "parent-continued code=%s\\n" "${dotseg_code:-empty}"
+  exit 0
+fi
+"""
+pathlib.Path(sys.argv[2]).write_text(src.replace(anchor, probe + anchor))
+' "$HERM_SUT" "$DOTSEG_SUT" || fail "CE46: setup - could not build the probe copy"
+for dpath in "/signatures/../x.json" "/signatures/./x.json" "/a/.."; do
+  rm -f "$R2_STORE/requests.jsonl"
+  RUN_SUT_BIN="$DOTSEG_SUT"
+  SUT_ARGS=(dotseg-probe)
+  run_sut DOTSEG_PATH="$dpath"
+  RUN_SUT_BIN=""
+  assert_eq 2 "$RRC" "CE46: dot-segment path stops the run ($dpath)"
+  assert_has "$ERR" "reason=dot-segment-path" "CE46: reports dot-segment-path ($dpath)"
+  assert_lack "$OUT" "parent-continued" "CE46: the parent does not carry on ($dpath)"
+  if [[ -s "$R2_STORE/requests.jsonl" ]]; then
+    fail "CE46: a request was sent for a dot-segment path ($dpath)"
+  else
+    pass
+  fi
+done
+rm -f "$DOTSEG_SUT"
+
+# CE47 (SE-3): every Soleur PUT call site sits in an allowlisted function, by function scope (comments stripped).
+# put_soleur_with_retry may be called only from do_copy and do_provenance_seal; a literal-PUT s3_req only from
+# put_soleur_with_retry and do_probe_worm; and every s3_req call names its method as a literal.
+put_site_violations() {
+  python3 - "$1" <<'PYS'
+import re, sys
+allow_helper = {"do_copy", "do_provenance_seal"}
+allow_put = {"put_soleur_with_retry", "do_probe_worm"}
+fn = None
+viol, n_helper, n_put = [], 0, 0
+for no, line in enumerate(open(sys.argv[1], encoding="utf-8"), 1):
+    if line.lstrip().startswith("#"):
+        continue
+    m = re.match(r"^([A-Za-z_][A-Za-z0-9_]*)\(\)\s*\{", line)
+    if m:
+        fn = m.group(1)
+        continue
+    if line.startswith("}"):
+        fn = None
+        continue
+    code = line.split(" # ", 1)[0]
+    if re.search(r"(^|[^A-Za-z0-9_])put_soleur_with_retry([^A-Za-z0-9_(]|$)", code):
+        n_helper += 1
+        if fn not in allow_helper:
+            viol.append(f"put_soleur_with_retry@{fn}:{no}")
+    for sm in re.finditer(r"(^|[^A-Za-z0-9_])s3_req\s+(.*)", code):
+        toks = re.findall(r'"[^"]*"|\S+', sm.group(2))
+        meth = toks[3].strip('"') if len(toks) >= 4 else ""
+        if meth not in ("GET", "HEAD", "DELETE", "PUT"):
+            viol.append(f"s3_req-nonliteral-method@{fn}:{no}")
+        elif meth == "PUT":
+            n_put += 1
+            if fn not in allow_put:
+                viol.append(f"s3_req-PUT@{fn}:{no}")
+print(f"helper_calls={n_helper} put_sites={n_put}")
+for v in viol:
+    print(v)
+PYS
+}
+ps_out="$(put_site_violations "$SUT")"
+assert_eq "helper_calls=3 put_sites=2" "$ps_out" "CE47: PUT call sites all allowlisted (3 helper calls, 2 PUT sites)"
+# Anti-vacuity: an unlisted call site, a PUT outside the helper and a variable method must each red
+PS_MUT="$SUITE_ROOT/put-sites-mutant.sh"
+assert_fixture_dir "$SUITE_ROOT"
+{ cat "$SUT"; printf 'rogue_writer() {\n  put_soleur_with_retry "k" "f" "application/json" "no"\n}\n'; } > "$PS_MUT"
+assert_has "$(put_site_violations "$PS_MUT")" "put_soleur_with_retry@rogue_writer:" "CE47: a new unlisted helper call site reds"
+# shellcheck disable=SC2016
+{ cat "$SUT"; printf 'walk_and_verify_dual_extra() {\n  code="$(s3_req "soleur" "soleur" "own" PUT "/x" "h" "o")"\n}\n'; } > "$PS_MUT"
+assert_has "$(put_site_violations "$PS_MUT")" "s3_req-PUT@walk_and_verify_dual_extra:" "CE47: a new unlisted PUT site reds"
+# shellcheck disable=SC2016
+{ cat "$SUT"; printf 'sneaky() {\n  code="$(s3_req "soleur" "soleur" "own" "$m" "/x" "h" "o")"\n}\n'; } > "$PS_MUT"
+assert_has "$(put_site_violations "$PS_MUT")" "s3_req-nonliteral-method@sneaky:" "CE47: a variable method reds"
+rm -f "$PS_MUT"
+
+# ==================================================================================================
 echo "--- CE37: Runbook ## P6: subcommand parity (scoped to # --- Dispatch case block) ---"
 # ==================================================================================================
 
@@ -2556,10 +2845,10 @@ else
 fi
 
 # --- Anti-vacuity floor (AP-023: column-0 if, printf >&2, exit 1) --------------------------------
-# CLA_FLOOR is the measured count, raised in the same edit that added CE38-CE44 (#14361).
+# CLA_FLOOR is the measured count, raised in the same edit that added CE45-CE47 and the CE28 resume gates (#14284 panel).
 # shellcheck disable=SC2031
 cla_ran=$((PASS + FAIL))
-CLA_FLOOR=933
+CLA_FLOOR=1063
 if ((cla_ran < CLA_FLOOR)); then
   printf 'FLOOR TRIPPED: only %s assertions ran, expected at least %s; this is NOT a pass\n' "$cla_ran" "$CLA_FLOOR" >&2
   exit 1
