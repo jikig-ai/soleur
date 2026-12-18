@@ -13,11 +13,11 @@ Every technical fork is already ruled (`decision-challenges.md`: F1-F9, R1, R2, 
 ## Phase 0 — Baseline (done at plan time)
 
 - [x] 0.1 BEFORE measurement saved to `latency-before.md`, `--sample 30`, exit 0.
-- [ ] 0.2 Confirm the plan's six target rows match `latency-before.md`.
+- [x] 0.2 Confirm the plan's six target rows match `latency-before.md`.
 
 ## Phase 1 — Tests first (RED)
 
-- [ ] 1.1 Add the flag-binding cells (two PASS cells; FAIL for `(success,skipped,true)`,
+- [x] 1.1 Add the flag-binding cells (two PASS cells; FAIL for `(success,skipped,true)`,
   `(success,success,false)`, an empty flag, a missing 3rd arg, `(success,cancelled,true)` and
   `(failure,skipped,false)`) to:
   - `tests/scripts/test-sentry-destroy-gate-verdict.sh`
@@ -57,18 +57,18 @@ Every technical fork is already ruled (`decision-challenges.md`: F1-F9, R1, R2, 
   Register it with a `run_suite` line, `suite-shard-legs.tsv` and `suite-durations.tsv` rows
   (`regenerate-shard-manifest.py --incremental --write`), and an `AFFECTED_*_PATHS` array in
   `scripts/lib/test-affected-paths.sh`.
-- [ ] 1.4 Transient check (not committed): snapshot the ordered `run:`/`env:` of the `plan_pr` and
+- [x] 1.4 Transient check (not committed): snapshot the ordered `run:`/`env:` of the `plan_pr` and
   `verify-upstream-blobs` steps from `git show "$(git merge-base origin/main HEAD)":<file>`, for
   comparison after Phase 3.
 
 ## Phase 2 — Verdict scripts (GREEN for 1.1)
 
-- [ ] 2.1 `scripts/sentry-destroy-gate-verdict.sh` and `scripts/rundevoo-destroy-gate-verdict.sh`:
+- [x] 2.1 `scripts/sentry-destroy-gate-verdict.sh` and `scripts/rundevoo-destroy-gate-verdict.sh`:
   3-arg allow-list, with messages that name `detect`, `plan` and `flag`. Add the skip-arm `::notice::`
   plus a step-summary line, skipped when `GITHUB_STEP_SUMMARY` is unset or empty (D7).
-- [ ] 2.2 `scripts/vendor-pin-gate-verdict.sh`: bind the flag on the success arm. Rewrite the
+- [x] 2.2 `scripts/vendor-pin-gate-verdict.sh`: bind the flag on the success arm. Rewrite the
   eviction diagnostic and the #8919 `skipped_msg` clause.
-- [ ] 2.3 Re-run the three verdict suites (GREEN).
+- [x] 2.3 Re-run the three verdict suites (GREEN).
 
 ## Phase 3 — Workflows
 
