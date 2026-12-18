@@ -2,9 +2,9 @@
 title: "ADR-352 — Factory runner: execution engine and runner-side wire contract (Gate 3 runner design)"
 status: proposed
 date: 2026-12-18
-plan: knowledge-base/project/plans/2026-12-18-docs-factory-runner-adr-execution-engine-plan.md
-spec: knowledge-base/project/specs/feat-factory-runner-adr-14326/spec.md
-brainstorm: knowledge-base/project/brainstorms/2026-12-18-factory-runner-execution-engine-brainstorm.md
+plan: knowledge-base/project/plans/archive/20261218-160504-2026-12-18-docs-factory-runner-adr-execution-engine-plan.md
+spec: knowledge-base/project/specs/archive/20261218-160504-feat-factory-runner-adr-14326/spec.md
+brainstorm: knowledge-base/project/brainstorms/archive/20261218-160504-2026-12-18-factory-runner-execution-engine-brainstorm.md
 issue: 14326
 related: [ADR-344, ADR-349, ADR-331, ADR-235]
 ---
@@ -451,9 +451,9 @@ not runner-held; it rotates per `knowledge-base/engineering/operations/runbooks/
 
 ## References
 
-- Brainstorm: knowledge-base/project/brainstorms/2026-12-18-factory-runner-execution-engine-brainstorm.md
-- Spec: knowledge-base/project/specs/feat-factory-runner-adr-14326/spec.md
-- Plan: knowledge-base/project/plans/2026-12-18-docs-factory-runner-adr-execution-engine-plan.md
+- Brainstorm: knowledge-base/project/brainstorms/archive/20261218-160504-2026-12-18-factory-runner-execution-engine-brainstorm.md
+- Spec: knowledge-base/project/specs/archive/20261218-160504-feat-factory-runner-adr-14326/spec.md
+- Plan: knowledge-base/project/plans/archive/20261218-160504-2026-12-18-docs-factory-runner-adr-execution-engine-plan.md
 - Gate 3 report: `knowledge-base/engineering/audits/2026-12-17-adr-344-gate3-qualification-report.md`
 - Cutover runbook: `knowledge-base/engineering/operations/runbooks/adr-344-factory-runner-tunnel-cutover.md`
 - ADR-344 §2.3.1 and §2.4; ADR-349 (opencode engine); ADR-331 (tunnel and Access placement); ADR-235 (no committed
