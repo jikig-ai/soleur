@@ -195,8 +195,7 @@ const REPO_ROOT = resolve(import.meta.dir, "../../..");
 // 591 -> 592 (merge of #10582 G1b PR-B from main, +1): apply::ssh_token_gate reads soleur-ssh-bridge/prd and retired Tier-A sync steps are absent. Exact: grep -cE '^\s*test\(' = 592.
 // 592 -> 595 (merge of keyward B-2 #13890 from main, +3): Guard 7 rows GD7-1 and GD7-2 (the git-data primary IPv4 is per-merge only) plus the release-publish pin for the two pinned-release publishers (one looped test( line, two runtime tests). Exact: grep -cE '^\s*test\(' = 595.
 // 595 -> 600 (#11637 PR-3d3b Part 1, #13946, +5): fr_s2_probe saved-plan/per-merge -target pins, per-block HCL protection pin, TR4 two-PR workflow scan, and exactly-{main} policy membership pin. Exact: grep -cE '^\s*test\(' = 600.
-// 600 -> 600 (#11637 PR-3d remainder PR 2, #13946 item 4, +0): TR4 rewritten IN PLACE under the same single test( to "exactly one dispatch-only workflow binds environment: fr-s2-probe" (always-YAML, raw hits subset of YAML hits, case-insensitive, templated-environment offender, normalized on-trigger list). Exact: grep -cE '^\s*test\(' = 600.
-// 600 -> 600 (PR #14350 review F5, +0): TR4's tail-anchored templated-environment shape test replaced IN PLACE by the exact (file, expression) TR4_TEMPLATED_ENV_ALLOWLIST plus in-test synthetic negatives and a stale-entry check. Exact: grep -cE '^\s*test\(' = 600.
+// 600 -> 600 (#11637 PR-3d remainder PR 2, #13946 item 4, +0): TR4 rewritten in place (one dispatch-only binder, exact templated allowlist). Exact: grep -cE '^\s*test\(' = 600.
 const TEST_FLOOR = 600;
 const INFRA_DIR = resolve(REPO_ROOT, "apps/web-platform/infra");
 const WEB_PLATFORM_WORKFLOW = resolve(
@@ -5057,18 +5056,14 @@ describe("key-rotate-approval env + egress PREVIOUS secret are per-merge -target
   });
 });
 
-/**
- * TR4's templated-environment exemptions (PR #14350 review F5, CTO ruling S6): an EXACT closed set of
- * (workflow file, full trimmed job-level `environment:` expression). Any other templated value is an offender,
- * whatever its shape. ONE literal, one entry per line, double-quoted: fr-s2-probe.test.sh (TR4) extracts this set
- * from disk and compares it with its Python copy, so keep the format greppable and the two copies identical.
- */
+/** TR4 exact (file, trimmed environment expression) exemptions (#14350 F5, ruling S6). Keep one entry per line:
+ * fr-s2-probe.test.sh reads this literal and compares it with its Python copy. */
 const TR4_TEMPLATED_ENV_ALLOWLIST: ReadonlyArray<{ readonly file: string; readonly expression: string }> = [
   { file: ".github/workflows/cutover-inngest.yml", expression: "${{ (inputs.op == 'rollback' || inputs.op == 'resume' || inputs.op == 'backup' || inputs.op == 'archive-stale-apps') && 'inngest-cutover' || 'deploy-channel' }}" },
   { file: ".github/workflows/mint-origin-ca-cert.yml", expression: "${{ needs.guard.outputs.mode == 'apply' && 'web-platform-infra-apply' || 'infra-privileged' }}" },
 ];
 
-/** True only for an exact (file, trimmed expression) pair in TR4_TEMPLATED_ENV_ALLOWLIST. `file` is repo-relative. */
+/** Exact (repo-relative file, trimmed expression) membership. */
 function tr4TemplatedEnvExempt(file: string, expression: string): boolean {
   const expr = expression.trim();
   return TR4_TEMPLATED_ENV_ALLOWLIST.some((e) => e.file === file && e.expression === expr);
@@ -5157,30 +5152,25 @@ describe("fr-s2-probe env + main-only deployment policy are per-merge -targeted 
   });
 
   test("exactly one dispatch-only workflow binds environment: fr-s2-probe (TR4, PR 2)", () => {
-    // PR-3d remainder PR 2 (#13946 item 4) inverts PR 1's "zero binders": exactly fr-s2-probe.yml job `probe`,
-    // dispatch-only. The YAML pass ALWAYS runs (a raw-regex hit no longer short-circuits it), the raw regex is
-    // case-insensitive and only collects file names (raw hits must be a subset of YAML hits), names compare
-    // trimmed and lowercased, and a templated environment is an offender unless its (file, full trimmed
-    // expression) pair is in TR4_TEMPLATED_ENV_ALLOWLIST (review F5: a shape test let a prefix, a leading
-    // operand or a concatenation evaluate to fr-s2-probe). Bash twin: fr-s2-probe.test.sh (TR4).
-    // Synthetic cases first: the shapes a tail-anchored regex exempted are offenders; the allowlist is exact.
+    // Exactly fr-s2-probe.yml:probe, dispatch-only. YAML pass always runs; raw hits must be a subset of YAML
+    // hits; a templated environment is an offender unless allowlisted exactly. Bash twin: fr-s2-probe.test.sh.
     const cutover = TR4_TEMPLATED_ENV_ALLOWLIST[0];
     const mint = TR4_TEMPLATED_ENV_ALLOWLIST[1];
     expect(TR4_TEMPLATED_ENV_ALLOWLIST).toHaveLength(2);
     expect(tr4TemplatedEnvExempt(cutover.file, cutover.expression)).toBe(true);
     expect(tr4TemplatedEnvExempt(mint.file, `  ${mint.expression}  `)).toBe(true); // trimmed compare
     for (const bad of [
-      "fr-s2-${{ inputs.go && 'probe' || 'dev' }}", // prefix form
-      "${{ 'fr-s2-probe' || inputs.x && 'a' || 'b' }}", // leading-operand form
-      "${{ inputs.env_name || inputs.x && 'a' || 'b' }}", // caller-chosen leading operand
-      "${{ inputs.prefix }}${{ inputs.x && 'a' || 'b' }}", // concatenation form
-      `${mint.expression}-fr-s2-probe`, // allowlisted expression plus a suffix
-      `fr-s2-probe${cutover.expression}`, // allowlisted expression behind a prefix
+      "fr-s2-${{ inputs.go && 'probe' || 'dev' }}",
+      "${{ 'fr-s2-probe' || inputs.x && 'a' || 'b' }}",
+      "${{ inputs.env_name || inputs.x && 'a' || 'b' }}",
+      "${{ inputs.prefix }}${{ inputs.x && 'a' || 'b' }}",
+      `${mint.expression}-fr-s2-probe`,
+      `fr-s2-probe${cutover.expression}`,
     ]) {
       expect(tr4TemplatedEnvExempt(cutover.file, bad), bad).toBe(false);
       expect(tr4TemplatedEnvExempt(mint.file, bad), bad).toBe(false);
     }
-    // An allowlisted expression in any other file is not exempt (the pair, not the expression, is the key).
+    // The (file, expression) pair is the key.
     expect(tr4TemplatedEnvExempt(".github/workflows/fr-s2-probe.yml", mint.expression)).toBe(false);
     expect(tr4TemplatedEnvExempt(mint.file, cutover.expression)).toBe(false);
     const wfDir = resolve(REPO_ROOT, ".github/workflows");
@@ -5232,14 +5222,13 @@ describe("fr-s2-probe env + main-only deployment policy are per-merge -targeted 
     }
     for (const f of rawHits) if (!yamlHits.has(f)) offenders.push(`${f} (raw-only)`);
     expect(offenders).toEqual([]);
-    // Every allowlist entry still matches a live workflow: a stale entry is a silent widening, not a no-op.
+    // No stale entries.
     expect([...exemptSeen].sort()).toEqual(
       TR4_TEMPLATED_ENV_ALLOWLIST.map((e) => e.file.replace(".github/workflows/", "")).sort(),
     );
     expect(binders).toEqual(["fr-s2-probe.yml:probe"]);
     const probeDoc: unknown = docs.get("fr-s2-probe.yml");
-    // The npm `yaml` package keeps the key as the string "on" (PyYAML loads it as True). Narrow before `in`:
-    // a scalar or null document fails here with this message instead of a TypeError (review TS-2).
+    // npm `yaml` keeps the key "on"; narrow before `in` so a scalar document fails with this message.
     expect(
       probeDoc !== null && typeof probeDoc === "object" && "on" in probeDoc,
       "fr-s2-probe.yml must declare on:",
