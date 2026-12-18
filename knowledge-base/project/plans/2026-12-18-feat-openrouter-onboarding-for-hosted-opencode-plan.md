@@ -4,7 +4,13 @@ date: 2026-12-18
 slug: feat-openrouter-hosted-opencode
 branch: feat-openrouter-hosted-opencode
 issue: 14404
+closes: 14404
+type: feat
+brand_survival_threshold: single-user incident
+requires_cpo_signoff: true
 ---
+
+# OpenRouter onboarding for hosted OpenCode
 
 ## Overview
 
@@ -224,3 +230,553 @@ From PR #14310 and its session state; these are not completed by the hardening m
 - Functional-discovery 1–3: answered — Community Discovery Results; no installs and reference-only patterns recorded.
 - Agent-finder 1–3: answered — Stack Skills and Community Discovery Results; zero installs for the unrelated Go gap.
 - Orchestrator stack/C4 checks 1–4: answered — Stack Skills and C4 and NFR Assessment.
+
+## Problem Statement
+
+OpenCode natively supports OpenRouter, and the hosted adapter was designed to be provider-neutral. The hosted Soleur implementation nevertheless has no OpenRouter provider write path, production route, register cell, or qualification evidence. The merged OpenCode framework is also flag-off and synthetic-only, so provider onboarding requires both a small provider-specific increment and completion of shared customer-production prerequisites.
+
+Epic #13980’s intended Segment B commercial model is Soleur-paid managed execution, with customer BYOK as an exception. The operator selected a phased scope on 2026-12-18: shared OpenCode production enablement and customer BYOK first, then Soleur-paid Model 1. `mistralai/mistral-5-flash` is the approved Phase 1 candidate, subject to compatibility, legal, and cost verification; it is absent from OpenCode v2.5.1’s bundled model snapshot.
+
+## Proposed Solution
+
+Use four independently shippable work packages:
+
+1. **Synthetic OpenRouter increment:** register the provider through one existing write path, add a flag-off route shape and synthetic fixtures, and prove the reuse boundary without real credentials or customer data.
+2. **Shared OpenCode production enablement:** complete the second-order sandbox boundary or CTO-recorded equivalent, real cap/residency loaders and policy, live conversation/routine dispatch, production observability and usage/cost persistence, settings/UI projections, and every accepted residual.
+3. **OpenRouter production delta:** add provider-specific real-sandbox credential and exact-host evidence, confirm the register cell and real model route, satisfy customer-direct custody/legal requirements, and run a reversible canary only after every independent gate passes.
+4. **Soleur-paid Model 1:** select and estimate a separate per-tenant managed-key/workspace, cap, credential-delivery, onboarding, and legal architecture before any implementation.
+
+The implementation reuses encrypted `api_keys` custody, tenant-scoped leases, the OpenCode launcher, derived deny census, exact-host egress evidence, settings enumeration, and route-decision events. It does not create parallel custody, network-control, gauntlet, or telemetry subsystems.
+
+## Technical Approach
+
+### Architecture
+
+- **Eligibility:** `opencode-route-config.ts` remains the single default-deny chokepoint. Route identity includes provider, exact model, and billing mode; a route row or flag flip alone never authorizes customer production use.
+- **Credential custody:** existing `api_keys` encryption/RLS and `createOpencodeByokProviderForUser(userId, providerId)` remain authoritative. Model 1 requires a separate real per-tenant key loader and must not fall back to a shared Soleur key.
+- **Delivery:** env shape is used only after provider-specific real-sandbox evidence passes and the provider enters the approved set. Proxy shape requires a real credential-injecting proxy and tenant-config writer; setting `proxyBaseUrl` alone is not implementation.
+- **Sandbox/egress:** derived census membership is not enforcement. Prove the actual second-order process boundary and effective host/binary/credential egress census, including validation, fallback, upstream providers, and telemetry.
+- **Dispatch/observability:** live conversation and routine callers, new-run binding, continue/cancel/erase, adapter-version stickiness, production route-decision sink, and usage/cost persistence are shared prerequisites. Route allowed pre-spawn is not proof of run success.
+- **Cap semantics:** the UX and backend say “stop new requests,” not “maximum final spend.” Atomic estimated-cost reservation, in-flight exposure, reconciliation, and audited cap increases are required.
+- **UI:** implement the approved flag-off/connect/rotate/error/remove/managed-onboarding/spend-cap screens without a provider marketplace or silent model substitution. Any changed claim receives delta review.
+
+### Implementation Phases
+
+#### Phase 0 — Planning and architecture alignment (current PR #14403)
+
+**Status:** complete.
+
+- Captured the phased brainstorm, spec, research insights, estimate-correction learning, consolidated project docs, and 11 approved wireframes with verification notes.
+- Validated issue/PR states, current code and ADRs, the Property List and Cut List, stack skills, C4 models, NFRs, community overlap, and official vendor documentation.
+- Merged refreshed `origin/main` `1921819ef80589a824c93931f58918fe2ce57fbf` as `efa5f9b24b`; C4 count-parity baseline passed 13/13.
+
+**Success criteria:** operator scope and candidate are explicit, research coverage is complete, live artifacts remain at stable paths, and no real credential or customer data is used.
+
+#### Phase 1 — Flag-off synthetic OpenRouter increment (PR B)
+
+**Estimated effort:** 2–3 engineering days.
+
+1. Add `openrouter` to the provider union/config/validator and migration 207, using only the generic Connected Services `/api/services` path. Keep `/api/keys` unchanged.
+2. Add a synthetic OpenRouter route shape with the candidate model, `OPENROUTER_API_KEY`, billing `byok`, exact synthetic egress hosts, and an UNVERIFIED register cell. Keep the engine flag and customer-data denial unchanged.
+3. Decide and test whether legacy OpenRouter service-token injection is intended or excluded; update provider/service/DB/firewall counts and every derived census, argv, prompt, and settings expectation.
+4. Add synthetic route, lease, launcher, adapter, runtime, settings, egress, observability, and cross-consumer fixtures. Record synthetic qualification only; do not enter the env-shape approved set or write customer reviewed evidence.
+5. Update ADR/C4 sources and regenerate `model.likec4.json`; run affected suites and C4 parity checks.
+
+**Success criteria:** affected synthetic suites and C4 checks pass; count transitions are exact; default-deny posture is unchanged; no real key, customer data, or production enablement occurs.
+
+#### Phase 2 — Shared OpenCode production enablement (PR C)
+
+**Estimated effort:** 5–10 engineering days, owned independently of OpenRouter. Full #9773 instead of a measured equivalent is weeks-scale and outside this range.
+
+1. Implement and prove the real second-order sandbox boundary or obtain a CTO-recorded measured equivalent. Run the real-sandbox gauntlet rather than relying on derived census membership.
+2. Implement real EU/residency and cap loaders and decide the BYOK cap policy. Persist an explicit customer data class instead of the synthetic default.
+3. Wire live conversation and routine dispatch, new-run binding, continue/cancel/erase, registry workflow/data-class qualification, and persisted adapter-version stickiness.
+4. Wire the production route-decision sink and alert recipient, usage/cost persistence, and an OpenCode WS/event mapper with reported-versus-unavailable cost handling and per-tenant attribution.
+5. Project real eligibility/context into settings and Connected Services, including flag-off, connect, rotation, failure, removal, and managed-onboarding states.
+6. Close every accepted residual: lifecycle cancellation/erasure, explicit data class, tenant-root erase authorization, production ForTest wiring, root-level config census envelope, symmetric routine evidence, and frozen `OpencodeRouteVerdict.route`.
+7. Update ADR/NFR/C4 artifacts and run the affected production-seam, dispatch, registry, observability, settings, UI, and C4 suites.
+
+**Success criteria:** every shared gate is independently proven with synthetic data before any provider-specific production enablement. No real credential or customer data is used.
+
+#### Phase 3 — OpenRouter production delta (PR D)
+
+**Estimated effort:** 3–5 engineering days after Phase 2, plus external legal/vendor waiting tracked separately.
+
+1. Run OpenRouter-specific real-sandbox credential and exact-host qualification. Enter the env-shape approved set and write reviewed egress records only after the evidence passes.
+2. Confirm the OpenRouter register cell and real fixed-model route; freeze `OpencodeRouteVerdict.route` and prove mutation fails. Complete customer-data qualification and real cap/residency facts.
+3. Satisfy customer-direct BYOK custody permission and explicit customer authorization. Verify upstream routing/fallback, retention/ZDR/deletion/incident handling, and residency evidence; keep EU eligibility conservative until the complete data map is accepted.
+4. Run a reversible production-like canary with known-good rollback and known-bad alert injection. Complete UI delta review, browser QA, Core Web Vitals observability, and post-deploy verification before expanding enablement.
+
+**Success criteria:** every independent gate passes before real credentials or customer data. Rollback and alert paths are proven, and no unapproved model, provider, endpoint, or credential fallback occurs.
+
+#### Phase 4 — Soleur-paid Model 1 (PR E)
+
+**Estimated effort:** fresh architecture and estimate required before implementation; do not reuse the BYOK increment as a Model 1 estimate.
+
+1. Select the per-tenant attribution and credential-delivery architecture: OpenRouter workspaces versus Connect/customer organizations, key/workspace store, independent revocation/rotation, and proxy/broker shape. Resolve reseller/commercial terms and current DPA before selection.
+2. Implement the selected per-tenant Soleur-owned key/workspace store and rotation/revocation path, monthly cap/usage ledger, and real Model-1 loaders only after architecture approval.
+3. Implement managed onboarding, monthly budget/estimate/written-extension backend and UI, in-flight exposure disclosure, and usage attribution.
+4. Complete Model 1 reseller/terms, current DPA, subprocessor, upstream-provider, residency, cap-overage, Gate A, privacy/mirror, finance, and pricing reviews.
+
+**Success criteria:** a separately reviewed architecture and estimate exist before code, and no managed customer processing occurs until every Model 1 legal and technical gate passes.
+
+### Effort and Schedule Reconciliation
+
+- Phase 1 synthetic prototype: **2–3 engineering days**.
+- Phase 2 shared production residuals: **5–10 engineering days**.
+- Phase 3 OpenRouter production delta: **3–5 engineering days** after Phase 2.
+- **Unique-package total for Phases 1–3: 10–18 engineering days.** The earlier 8–15-day all-in figure is retained only as a historical hypothesis; the unique WBS makes the synthetic package explicit and counts shared regression work once. The 1–3-day best case is a nested subset, not an additional increment.
+- BYOK internal legal/compliance: **3–6 person-days** plus review. Model 1 internal legal/compliance: **6–12 person-days** plus specialist review. External legal/vendor waiting is elapsed time, not engineering effort, and is not summed into person-hours.
+- A binary bump adds **1–3 days** and invalidates affected qualification. Phase 4 Model 1 engineering requires a fresh estimate after architecture selection.
+
+## Alternative Approaches Considered
+
+| Approach | Pros | Cons | Decision |
+|---|---|---|---|
+| Customer BYOK only | Smallest provider increment and useful qualification evidence | BYOK is an exception, not Segment B’s managed default; does not satisfy managed onboarding | Rejected as the complete scope; retained as Phase 1–3 |
+| Soleur-paid Model 1 only | Matches the current commercial model and managed onboarding | Largest shared engineering/legal scope: per-tenant keys, caps, proxy, reseller/DPA/subprocessor/residency review | Rejected as the first increment; retained as Phase 4 |
+| **Phase both (chosen)** | Reuses the framework, produces early synthetic evidence, preserves the managed-product direction, and parallelizes external review | Requires disciplined separation of shared residuals from provider increments and a fresh Phase 4 estimate | **Selected by the operator on 2026-12-18** |
+| Install a community OpenRouter/package runtime | Could supply reference examples | No trusted drop-in hosted onboarding artifact; introduces parallel runtime/custody/telemetry and conflicting fallback/custody patterns | Rejected; use reference patterns only, no installs |
+| Binary bump first | Might add the candidate to the bundled catalog | Invalidates pin/qualification evidence and existing-run compatibility; candidate may work through refresh/explicit config | Conditional only after compatibility evidence fails; requalify and re-estimate |
+| New custody/egress/observability subsystems | Would isolate provider-specific logic | Duplicates existing encrypted custody, route resolver, deny census, egress evidence, settings, and audit interfaces | Rejected by the Mechanism Minimality Gate |
+
+## Files to Edit
+
+Paths repeated across phases are different work packages, not duplicate effort. Conditional paths are called out explicitly and are not baseline scope.
+
+### Phase 1 — Synthetic increment
+
+- `apps/web-platform/lib/types.ts`
+- `apps/web-platform/server/providers.ts`
+- `apps/web-platform/server/token-validators.ts`
+- `apps/web-platform/server/opencode-route-config.ts`
+- `apps/web-platform/server/opencode-egress-evidence.ts` — synthetic record shape only
+- `apps/web-platform/server/agent-engine-reviewed-definitions.ts` — synthetic qualification only
+- `apps/web-platform/infra/cron-egress-allowlist.txt`
+- `apps/web-platform/infra/cron-egress-firewall.test.sh`
+- `apps/web-platform/components/settings/connected-services-content.tsx` — flag-off gating only
+- `apps/web-platform/app/(dashboard)/dashboard/settings/services/page.tsx` — only if server-side gating requires it
+- `apps/web-platform/test/providers.test.ts`
+- `apps/web-platform/test/token-validators.test.ts`
+- `apps/web-platform/test/opencode-route-config.test.ts`
+- `apps/web-platform/test/opencode-credential-provider.test.ts`
+- `apps/web-platform/test/opencode-credential-gauntlet.test.ts` — synthetic arm only
+- `apps/web-platform/test/opencode-launcher.test.ts`
+- `apps/web-platform/test/opencode-code-adapter.test.ts`
+- `apps/web-platform/test/opencode-web-runtime.test.ts`
+- `apps/web-platform/test/server/settings-agent-engine-route.test.ts`
+- `apps/web-platform/test/server/settings-agent-engine-opencode-eligibility.test.ts`
+- `apps/web-platform/test/components/settings/connected-services-content.test.tsx`
+- `apps/web-platform/test/agent-sandbox-credential-deny.test.ts`
+- `apps/web-platform/test/agent-runner-query-options.test.ts`
+- `apps/web-platform/test/agent-runner-tools.test.ts`
+- `apps/web-platform/test/sandbox-credential-deny-argv.test.ts`
+- `apps/web-platform/test/web-egress.test.ts`
+- `apps/web-platform/test/agent-env.test.ts`
+- `apps/web-platform/test/agent-runner-byok-migration.test.ts`
+- `apps/web-platform/test/opencode-binary-pin.test.ts` — only if a bump is required
+- `knowledge-base/project/specs/archive/20261214-182458-feat-cloud-harness-sandbox-eligibility/vendor-confirmations/register.md`
+- `knowledge-base/project/specs/archive/20261214-182458-feat-cloud-harness-sandbox-eligibility/exploration/routes-v0.md`
+- `knowledge-base/project/specs/archive/20261214-182458-feat-cloud-harness-sandbox-eligibility/exploration/opencode-adapter-design.md`
+- `knowledge-base/project/specs/archive/20261214-182458-feat-cloud-harness-sandbox-eligibility/spec.md`
+- `knowledge-base/engineering/architecture/decisions/ADR-349-opencode-vendor-neutral-sandbox-engine.md`
+- `knowledge-base/engineering/architecture/decisions/ADR-272-agent-credential-isolation-via-sandbox-credentials-deny.md`
+- `knowledge-base/engineering/architecture/diagrams/model.c4`
+- `knowledge-base/engineering/architecture/diagrams/views.c4`
+- `knowledge-base/engineering/architecture/diagrams/c4-model.md`
+- `knowledge-base/project/components/web-platform.md`
+- `knowledge-base/project/README.md`
+
+### Phase 2 — Shared production enablement
+
+- `apps/web-platform/server/opencode-launcher.ts`
+- `apps/web-platform/server/opencode-code-adapter.ts`
+- `apps/web-platform/server/opencode-conversation-dispatch.ts`
+- `apps/web-platform/server/opencode-routine-dispatch.ts`
+- `apps/web-platform/server/opencode-egress-evidence.ts`
+- `apps/web-platform/server/agent-engine-reviewed-definitions.ts`
+- `apps/web-platform/server/agent-engine-registry.ts`
+- `apps/web-platform/server/agent-engine-adapter-factory.ts`
+- `apps/web-platform/server/agent-engine-dispatch.ts`
+- `apps/web-platform/server/agent-engine-route-guard.ts`
+- `apps/web-platform/server/ws-handler.ts`
+- `apps/web-platform/server/routines/run-routine.ts`
+- `apps/web-platform/server/auto-sync-trigger.ts` — only if the entry-point census requires it
+- `apps/web-platform/server/support-conversation.ts` — only if the entry-point census requires it
+- `apps/web-platform/app/api/dashboard/settings/agent-engine/route.ts`
+- `apps/web-platform/components/settings/agent-engine-settings.tsx`
+- `apps/web-platform/components/settings/connected-services-content.tsx`
+- `apps/web-platform/server/agent-engine-observability.ts`
+- `apps/web-platform/server/agent-engine-persistence.ts`
+- `apps/web-platform/server/cost-writer.ts`
+- `apps/web-platform/server/agent-runner.ts` — only if legacy injection is excluded
+- `apps/web-platform/server/agent-env.ts` — only if legacy injection is excluded
+- `apps/web-platform/server/userid-pseudonymize.ts` — only if required by the selected sink
+- `apps/web-platform/infra/vector.toml` — only if required by the selected sink
+- `apps/web-platform/lib/feature-flags/server.ts` — only if a convenience wrapper is reintroduced
+- `apps/web-platform/test/opencode-production-seams.test.ts`
+- `apps/web-platform/test/opencode-conversation-dispatch.test.ts`
+- `apps/web-platform/test/opencode-routine-dispatch.test.ts`
+- `apps/web-platform/test/agent-engine-registry.test.ts`
+- `apps/web-platform/test/agent-engine-adapter-factory.test.ts`
+- `apps/web-platform/test/agent-engine-dispatch.test.ts`
+- `apps/web-platform/test/opencode-web-runtime.test.ts`
+- `apps/web-platform/test/opencode-code-adapter.test.ts`
+- `apps/web-platform/test/opencode-credential-gauntlet.test.ts` — real-sandbox arm
+- `apps/web-platform/test/server/settings-agent-engine-route.test.ts`
+- `apps/web-platform/test/server/settings-agent-engine-opencode-eligibility.test.ts`
+- `apps/web-platform/test/agent-engine-settings.test.tsx`
+- `apps/web-platform/test/components/settings/connected-services-content.test.tsx`
+- `apps/web-platform/test/agent-engine-observability.test.ts`
+- `apps/web-platform/test/server/cost-writer.test.ts`
+- `apps/web-platform/test/server/cost-writer-unpriced.test.ts`
+- `knowledge-base/engineering/architecture/decisions/ADR-349-opencode-vendor-neutral-sandbox-engine.md`
+- `knowledge-base/engineering/architecture/decisions/ADR-272-agent-credential-isolation-via-sandbox-credentials-deny.md`
+- `knowledge-base/engineering/architecture/decisions/ADR-029-rename-at-boundary-userid-pseudonymisation.md` — conditional on sink identifiers
+- `knowledge-base/engineering/architecture/diagrams/model.c4`
+- `knowledge-base/engineering/architecture/diagrams/views.c4`
+- `knowledge-base/engineering/architecture/nfr-register.md`
+- `knowledge-base/project/specs/feat-openrouter-hosted-opencode/spec.md`
+- `knowledge-base/project/specs/feat-openrouter-hosted-opencode/session-state.md`
+
+### Phase 3 — OpenRouter production delta
+
+- `apps/web-platform/server/opencode-route-config.ts` — confirmed cell/route and frozen verdict
+- `apps/web-platform/server/opencode-egress-evidence.ts` — customer reviewed record
+- `apps/web-platform/server/agent-engine-reviewed-definitions.ts` — customer qualifications and rollout
+- `apps/web-platform/server/opencode-conversation-dispatch.ts` — real customer facts
+- `apps/web-platform/app/api/dashboard/settings/agent-engine/route.ts` — explicit customer data class
+- `apps/web-platform/components/settings/agent-engine-settings.tsx`
+- `apps/web-platform/components/settings/connected-services-content.tsx`
+- `apps/web-platform/infra/cron-egress-allowlist.txt` — if not completed in Phase 1
+- `apps/web-platform/test/opencode-route-config.test.ts`
+- `apps/web-platform/test/opencode-credential-gauntlet.test.ts` — provider real-sandbox evidence
+- `apps/web-platform/test/opencode-conversation-dispatch.test.ts`
+- `apps/web-platform/test/opencode-routine-dispatch.test.ts`
+- `apps/web-platform/test/agent-engine-registry.test.ts`
+- `apps/web-platform/test/agent-engine-dispatch.test.ts`
+- `apps/web-platform/test/server/settings-agent-engine-route.test.ts`
+- `apps/web-platform/test/server/settings-agent-engine-opencode-eligibility.test.ts`
+- `apps/web-platform/test/agent-engine-settings.test.tsx`
+- `apps/web-platform/test/components/settings/connected-services-content.test.tsx`
+- `apps/web-platform/test/agent-engine-observability.test.ts`
+- `knowledge-base/project/specs/archive/20261214-182458-feat-cloud-harness-sandbox-eligibility/vendor-confirmations/register.md`
+- `knowledge-base/legal/compliance-posture.md`
+- `knowledge-base/legal/article-30-register.md`
+- `knowledge-base/legal/article-30-2-register.md` — if the processing activity changes
+- `knowledge-base/legal/customer-dpa-register.md`
+- `knowledge-base/legal/tenant-dpa-register.md` — if tenant-specific instruments are used
+- `knowledge-base/legal/data-processing-agreement-template.md`
+- `knowledge-base/legal/segment-b-design-partner-agreement-draft.md` — Model 1 / Gate A only
+- `docs/legal/sub-processors.md`
+- `docs/legal/privacy-policy.md`
+- `docs/legal/data-protection-disclosure.md`
+- `docs/legal/gdpr-policy.md`
+- `docs/legal/terms-and-conditions.md`
+- `docs/legal/acceptable-use-policy.md`
+- `plugins/soleur/docs/pages/legal/sub-processors.md`
+- `plugins/soleur/docs/pages/legal/privacy-policy.md`
+- `plugins/soleur/docs/pages/legal/data-protection-disclosure.md`
+- `plugins/soleur/docs/pages/legal/gdpr-policy.md`
+- `plugins/soleur/docs/pages/legal/terms-and-conditions.md`
+- `plugins/soleur/docs/pages/legal/acceptable-use-policy.md`
+- `knowledge-base/finance/cost-model.md`
+- `knowledge-base/product/pricing-strategy.md`
+- `knowledge-base/engineering/architecture/decisions/ADR-349-opencode-vendor-neutral-sandbox-engine.md`
+- `knowledge-base/engineering/architecture/decisions/ADR-272-agent-credential-isolation-via-sandbox-credentials-deny.md`
+- `knowledge-base/engineering/architecture/decisions/ADR-029-rename-at-boundary-userid-pseudonymisation.md` — conditional on sink identifiers
+- `knowledge-base/engineering/architecture/diagrams/model.c4`
+- `knowledge-base/engineering/architecture/diagrams/views.c4`
+- `knowledge-base/project/specs/feat-openrouter-hosted-opencode/spec.md`
+- `knowledge-base/project/specs/feat-openrouter-hosted-opencode/session-state.md`
+
+### Phase 4 — Soleur-paid Model 1 (conditional on architecture selection)
+
+- `apps/web-platform/server/opencode-credential-provider.ts` — connect the selected real per-tenant key loader
+- `apps/web-platform/server/opencode-conversation-dispatch.ts` — Model-1 key/monthly-cap/residency loaders
+- `apps/web-platform/server/agent-engine-reviewed-definitions.ts` — Model-1/customer qualifications
+- `apps/web-platform/server/agent-engine-registry.ts`, `agent-engine-adapter-factory.ts`, and `agent-engine-dispatch.ts` — only if the selected architecture changes them
+- `apps/web-platform/components/settings/agent-engine-settings.tsx`
+- `apps/web-platform/components/settings/connected-services-content.tsx`
+- `apps/web-platform/test/opencode-credential-provider.test.ts`
+- `apps/web-platform/test/opencode-conversation-dispatch.test.ts`
+- `apps/web-platform/test/agent-engine-registry.test.ts`
+- `apps/web-platform/test/agent-engine-dispatch.test.ts`
+- `apps/web-platform/test/agent-engine-settings.test.tsx`
+- `apps/web-platform/test/components/settings/connected-services-content.test.tsx`
+- `knowledge-base/engineering/architecture/decisions/ADR-030-multi-tenant-deploy-substrate.md`
+- `knowledge-base/engineering/architecture/decisions/ADR-041-byok-cap-enforcement-model.md`
+- `knowledge-base/engineering/architecture/decisions/ADR-272-agent-credential-isolation-via-sandbox-credentials-deny.md`
+- `knowledge-base/engineering/architecture/decisions/ADR-278-opt-in-open-web-egress-via-dedicated-connect-gateway.md` — conditional on proxy/gateway
+- `knowledge-base/engineering/architecture/decisions/ADR-349-opencode-vendor-neutral-sandbox-engine.md`
+- `knowledge-base/engineering/architecture/diagrams/model.c4`
+- `knowledge-base/engineering/architecture/diagrams/views.c4`
+- `knowledge-base/engineering/architecture/nfr-register.md`
+- `knowledge-base/legal/data-processing-agreement-template.md`
+- `knowledge-base/legal/segment-b-design-partner-agreement-draft.md`
+- `knowledge-base/legal/compliance-posture.md`
+- `knowledge-base/legal/article-30-register.md`
+- `knowledge-base/legal/article-30-2-register.md`
+- `knowledge-base/legal/customer-dpa-register.md`
+- `knowledge-base/legal/tenant-dpa-register.md`
+- `docs/legal/sub-processors.md`
+- `docs/legal/privacy-policy.md`
+- `docs/legal/data-protection-disclosure.md`
+- `docs/legal/gdpr-policy.md`
+- `docs/legal/terms-and-conditions.md`
+- `docs/legal/acceptable-use-policy.md`
+- `plugins/soleur/docs/pages/legal/sub-processors.md`
+- `plugins/soleur/docs/pages/legal/privacy-policy.md`
+- `plugins/soleur/docs/pages/legal/data-protection-disclosure.md`
+- `plugins/soleur/docs/pages/legal/gdpr-policy.md`
+- `plugins/soleur/docs/pages/legal/terms-and-conditions.md`
+- `plugins/soleur/docs/pages/legal/acceptable-use-policy.md`
+- `knowledge-base/finance/cost-model.md`
+- `knowledge-base/product/pricing-strategy.md`
+- `knowledge-base/operations/expenses.md`
+- `knowledge-base/project/specs/feat-openrouter-hosted-opencode/spec.md`
+- `knowledge-base/project/specs/feat-openrouter-hosted-opencode/session-state.md`
+
+## Files to Create
+
+### Phase 1 — Synthetic increment
+
+- `apps/web-platform/supabase/migrations/207_openrouter_api_key_provider.sql`
+- `apps/web-platform/supabase/migrations/207_openrouter_api_key_provider.down.sql`
+- `apps/web-platform/supabase/verify/207_openrouter_api_key_provider.sql`
+- `apps/web-platform/test/supabase-migrations/207-openrouter-api-key-provider.test.ts`
+- `apps/web-platform/test/api-services-openrouter.test.ts`
+- `knowledge-base/project/specs/archive/20261214-182458-feat-cloud-harness-sandbox-eligibility/vendor-confirmations/letters/openrouter.md`
+- `knowledge-base/project/specs/feat-openrouter-hosted-opencode/decision-challenges.md`
+- `knowledge-base/engineering/architecture/diagrams/model.likec4.json` — generated, never hand-edited
+
+### Phase 2 — Shared production enablement
+
+- `apps/web-platform/server/opencode-ws-events.ts`
+- `apps/web-platform/test/opencode-real-sandbox-gauntlet.test.ts` — real arm and evidence, distinct from synthetic fixtures
+- `knowledge-base/engineering/architecture/diagrams/model.likec4.json` — regenerated after model/view edits
+
+**Conditional creates, only after the relevant architecture is selected:**
+
+- Real credential-proxy implementation and tenant-config writer if proxy shape is selected.
+- Production route-decision sink/op-contract tests and real-sandbox evidence artifacts.
+
+### Phase 3 — OpenRouter production delta
+
+- `knowledge-base/project/specs/archive/20261214-182458-feat-cloud-harness-sandbox-eligibility/vendor-confirmations/responses/openrouter.md` — only when genuine written response evidence exists; never fabricate it
+- `knowledge-base/legal/data-processing-agreements/openrouter.md` — Model 1 vendor onboarding only; BYOK uses the customer-direct disclosure path instead
+- Post-deploy verification evidence under `knowledge-base/project/specs/feat-openrouter-hosted-opencode/`
+
+### Phase 4 — Soleur-paid Model 1 (conditional on architecture selection)
+
+- Per-tenant Soleur-owned OpenRouter key/workspace store and rotation/revocation implementation, paths determined by the selected architecture.
+- Monthly cap/usage ledger migration, down migration, verify sentinel, and tests, paths determined by the selected ledger design.
+- Managed-key broker/proxy and independent per-tenant revocation/rotation path, if required by the selected credential-delivery shape.
+- Monthly budget/estimate/written-extension backend and UI support files.
+- `knowledge-base/project/specs/feat-openrouter-hosted-opencode/model1-architecture.md` — separate Phase 2 architecture and fresh estimate required by FR8.
+
+## Open Code-Review Overlap
+
+Checked 115 unique planned paths against open `code-review` issue bodies using `gh issue list --json` followed by standalone `jq --arg`. Five matches require explicit dispositions; none is folded into this plan.
+
+- `apps/web-platform/lib/types.ts` and `apps/web-platform/server/agent-runner.ts` — **#3242, tool_use raw name field:** **Acknowledge.** The raw-name versus agent-only-channel decision is a contested wire-schema/security design requiring its own threat-model review and dedicated PR. This plan does not alter `tool_use` schemas or emitters.
+- `apps/web-platform/server/token-validators.ts` — **#9188, LinkedIn openid-only userinfo probe:** **Acknowledge.** OpenRouter validation will use its own provider-specific endpoint and failure semantics, not LinkedIn’s userinfo retry or organizationalEntityAcls accept arm. The LinkedIn per-app decision remains open and unrelated.
+- `apps/web-platform/test/agent-runner-tools.test.ts` — **#3454, expose pdf_metadata as an MCP tool:** **Acknowledge.** Test edits here are limited to OpenRouter census coverage; no PDF metadata tool, schema, sandbox-hook, or directive change is included.
+- `apps/web-platform/server/ws-handler.ts` — **#3374, emit slot_reclaimed WS frame:** **Acknowledge.** OpenCode lifecycle work uses existing engine events and does not add a new WS frame or client schema. The separate wedge-state observability design remains open.
+- `apps/web-platform/server/ws-handler.ts` — **#2191, clearSessionTimers/jitter/consecutive-failure close:** **Acknowledge.** This plan does not change subscription refresh timers, jitter, or failure-close semantics. Any intersecting teardown edit must preserve those behaviors and keep the refactor in its own PR.
+
+## User-Brand Impact
+
+- **If this lands broken, the user experiences:** their hosted OpenCode session fails closed with `ROUTE_UNAVAILABLE`, silently runs a different model or provider than the route promised, shows a connected credential while dependent runs are paused, or incurs a quality/cost surprise on work they trusted Soleur to run.
+- **If this leaks, the user's [data / workflow / money] is exposed via:** a tenant OpenRouter key reaching OpenCode’s Bash tools, `/proc`, tenant-readable files, argv, logs, transcripts, or session database and being exfiltrated by prompt-injected code; EU tenant code reaching a residency-ineligible provider or upstream endpoint; or spend exceeding the founder’s cap because in-flight requests completed after the cap was reached.
+- **Brand-survival threshold:** `single-user incident`.
+- **Threshold decision (challengeable):** a credential leak, residency violation, unapproved model/provider substitution, or cap breach harms one founder completely; an `aggregate pattern` threshold would understate that concentrated blast radius.
+- **Sign-off:** CPO sign-off is required at plan time before `soleur:work` begins. The brainstorm CPO assessment is carried forward, and the Product/UX gate must confirm it for this plan. `soleur:engineering:review:user-impact-reviewer` will be invoked at review time.
+
+## Scope Check
+
+### Ask Mapping
+
+| # | User ask (verbatim) | Plan item | Status |
+|---|---|---|---|
+| 1 | "Plan phased OpenRouter onboarding for the hosted OpenCode sandbox." | Phases 0–4 / all work packages | mapped |
+| 2 | "Phase 1 finishes shared OpenCode production enablement and adds one fixed-model customer-BYOK route." | Phases 2–3 / shared enablement and BYOK delta | mapped |
+| 3 | "Phase 2 adds Soleur-paid Model 1 managed execution with per-tenant keys, founder caps, and the required legal/vendor onboarding." | Phase 4 / Model 1 architecture and implementation | mapped |
+| 4 | "One fixed OpenRouter model is explicitly selected; no provider marketplace or silent model substitution is introduced." | FR1 and no-fallback qualification | mapped |
+| 5 | "Phase 1 reuses the existing encrypted key custody, tenant lease, credential deny census, egress resolver, and route-decision audit framework." | FR2–FR5 and Repo Research Map | mapped |
+| 6 | "Synthetic prototype and provider-specific qualification evidence are recorded without real customer keys or data." | Phases 1–3 / synthetic and real-sandbox evidence | mapped |
+| 7 | "Customer-direct BYOK custody permission, customer authorization, routing/fallback, retention, and residency evidence are resolved before real keys." | FR6 and Phase 3 legal/vendor track | mapped |
+| 8 | "Shared OpenCode production prerequisites and the production observability/dispatch path are completed before customer enablement." | Phase 2 / shared production residuals | mapped |
+| 9 | "Phase 2 has a fresh engineering estimate and approved architecture for per-tenant Soleur-owned keys, founder caps, and credential delivery." | Phase 4 / model1-architecture.md | mapped |
+| 10 | "Model 1 reseller/terms, current DPA, subprocessor, upstream-provider, residency, cap, and Gate A requirements are resolved before managed customer processing." | Phase 4 legal/vendor track | mapped |
+| 11 | "I meant the engineering/integration work" | Effort and Schedule Reconciliation | mapped |
+| 12 | "Isn't the scope of BYOK already done for Claude Code, Codex and OpenCode already? why do we need additional work on secure key custody, credential-delivery testing, egress controls, legal/register review, observability," | Repo Research Map and Cut List | mapped |
+| 13 | "Phase both" | Implementation Phases and PR boundaries | mapped |
+| 14 | "Mistral 5 Flash (Recommended)" | FR1 candidate model and compatibility gate | mapped |
+| 15 | "Approve and continue (Recommended)" | FR9 and Visual Design | mapped |
+| 16 | "New doc + cross-reference (Recommended)" | Phase 0 learning and cross-references | mapped |
+| 17 | "Continue to plan (Recommended)" | Current plan and Research Insights | mapped |
+| 18 | "Skip definition edits" | Phase 0 routing outcome | mapped |
+| 19 | "No, continue (Recommended)" | Phase 0 constitution outcome | mapped |
+| 20 | "Skip both (Recommended)" | Phase 0 deviation outcome | mapped |
+| 21 | "Proceed (Recommended)" | Phase 0 consolidation | mapped |
+| 22 | "Accept (Recommended)" | Consolidated component and README updates | mapped |
+
+### Plan-Item Provenance
+
+| Plan item | User words cited (verbatim quote) | Verdict |
+|---|---|---|
+| `apps/web-platform/lib/types.ts` | asks 1–2, 4–6, 8, 11–12, 14 | asked |
+| `apps/web-platform/server/providers.ts` | asks 1–2, 4–6, 8, 11–12, 14 | asked |
+| `apps/web-platform/server/token-validators.ts` | asks 1–2, 4–6, 8, 11–12, 14 | asked |
+| `apps/web-platform/server/opencode-route-config.ts` | asks 1–2, 4–6, 8, 11–12, 14 | asked |
+| `apps/web-platform/server/opencode-egress-evidence.ts` | asks 1–2, 4–6, 8, 11–12, 14 | asked |
+| `apps/web-platform/server/agent-engine-reviewed-definitions.ts` | asks 1–2, 4–6, 8, 11–12, 14 | asked |
+| `apps/web-platform/infra/cron-egress-allowlist.txt` | asks 1–2, 4–6, 8, 11–12, 14 | asked |
+| `apps/web-platform/infra/cron-egress-firewall.test.sh` | asks 1–2, 4–6, 8, 11–12, 14 | asked |
+| `apps/web-platform/components/settings/connected-services-content.tsx` | asks 4–6, 15 | asked |
+| `apps/web-platform/app/(dashboard)/dashboard/settings/services/page.tsx` | asks 4–6, 15 | asked |
+| `apps/web-platform/test/providers.test.ts` | asks 5–6, 8, 11–12 | asked |
+| `apps/web-platform/test/token-validators.test.ts` | asks 5–6, 8, 11–12 | asked |
+| `apps/web-platform/test/opencode-route-config.test.ts` | asks 5–6, 8, 11–12 | asked |
+| `apps/web-platform/test/opencode-credential-provider.test.ts` | asks 5–6, 8, 11–12 | asked |
+| `apps/web-platform/test/opencode-credential-gauntlet.test.ts` | asks 5–6, 8, 11–12 | asked |
+| `apps/web-platform/test/opencode-launcher.test.ts` | asks 5–6, 8, 11–12 | asked |
+| `apps/web-platform/test/opencode-code-adapter.test.ts` | asks 5–6, 8, 11–12 | asked |
+| `apps/web-platform/test/opencode-web-runtime.test.ts` | asks 5–6, 8, 11–12 | asked |
+| `apps/web-platform/test/server/settings-agent-engine-route.test.ts` | asks 5–6, 8, 11–12 | asked |
+| `apps/web-platform/test/server/settings-agent-engine-opencode-eligibility.test.ts` | asks 5–6, 8, 11–12 | asked |
+| `apps/web-platform/test/components/settings/connected-services-content.test.tsx` | asks 4–6, 15 | asked |
+| `apps/web-platform/test/agent-sandbox-credential-deny.test.ts` | asks 5–6, 8, 11–12 | asked |
+| `apps/web-platform/test/agent-runner-query-options.test.ts` | asks 5–6, 8, 11–12 | asked |
+| `apps/web-platform/test/agent-runner-tools.test.ts` | asks 5–6, 8, 11–12 | asked |
+| `apps/web-platform/test/sandbox-credential-deny-argv.test.ts` | asks 5–6, 8, 11–12 | asked |
+| `apps/web-platform/test/web-egress.test.ts` | asks 5–6, 8, 11–12 | asked |
+| `apps/web-platform/test/agent-env.test.ts` | asks 5–6, 8, 11–12 | asked |
+| `apps/web-platform/test/agent-runner-byok-migration.test.ts` | asks 5–6, 8, 11–12 | asked |
+| `apps/web-platform/test/opencode-binary-pin.test.ts` | asks 5–6, 8, 11–12 | asked |
+| `knowledge-base/project/specs/archive/20261214-182458-feat-cloud-harness-sandbox-eligibility/vendor-confirmations/register.md` | asks 1–2, 11–13, 16–17 | asked |
+| `knowledge-base/project/specs/archive/20261214-182458-feat-cloud-harness-sandbox-eligibility/exploration/routes-v0.md` | asks 1–2, 11–13, 16–17 | asked |
+| `knowledge-base/project/specs/archive/20261214-182458-feat-cloud-harness-sandbox-eligibility/exploration/opencode-adapter-design.md` | asks 1–2, 11–13, 16–17 | asked |
+| `knowledge-base/project/specs/archive/20261214-182458-feat-cloud-harness-sandbox-eligibility/spec.md` | asks 1–2, 11–13, 16–17 | asked |
+| `knowledge-base/engineering/architecture/decisions/ADR-349-opencode-vendor-neutral-sandbox-engine.md` | asks 1–2, 6, 8 | asked |
+| `knowledge-base/engineering/architecture/decisions/ADR-272-agent-credential-isolation-via-sandbox-credentials-deny.md` | asks 1–2, 6, 8 | asked |
+| `knowledge-base/engineering/architecture/diagrams/model.c4` | asks 1–2, 6, 8 | asked |
+| `knowledge-base/engineering/architecture/diagrams/views.c4` | asks 1–2, 6, 8 | asked |
+| `knowledge-base/engineering/architecture/diagrams/c4-model.md` | asks 1–2, 6, 8 | asked |
+| `knowledge-base/project/components/web-platform.md` | ask 22 | asked |
+| `knowledge-base/project/README.md` | ask 22 | asked |
+| `apps/web-platform/server/opencode-launcher.ts` | asks 1–2, 4–6, 8, 11–12, 14 | asked |
+| `apps/web-platform/server/opencode-code-adapter.ts` | asks 1–2, 4–6, 8, 11–12, 14 | asked |
+| `apps/web-platform/server/opencode-conversation-dispatch.ts` | asks 1–2, 4–6, 8, 11–12, 14 | asked |
+| `apps/web-platform/server/opencode-routine-dispatch.ts` | asks 1–2, 4–6, 8, 11–12, 14 | asked |
+| `apps/web-platform/server/agent-engine-registry.ts` | asks 1–2, 4–6, 8, 11–12, 14 | asked |
+| `apps/web-platform/server/agent-engine-adapter-factory.ts` | asks 1–2, 4–6, 8, 11–12, 14 | asked |
+| `apps/web-platform/server/agent-engine-dispatch.ts` | asks 1–2, 4–6, 8, 11–12, 14 | asked |
+| `apps/web-platform/server/agent-engine-route-guard.ts` | asks 1–2, 4–6, 8, 11–12, 14 | asked |
+| `apps/web-platform/server/ws-handler.ts` | asks 1–2, 4–6, 8, 11–12, 14 | asked |
+| `apps/web-platform/server/routines/run-routine.ts` | asks 1–2, 4–6, 8, 11–12, 14 | asked |
+| `apps/web-platform/server/auto-sync-trigger.ts` | asks 1–2, 4–6, 8, 11–12, 14 | asked |
+| `apps/web-platform/server/support-conversation.ts` | asks 1–2, 4–6, 8, 11–12, 14 | asked |
+| `apps/web-platform/app/api/dashboard/settings/agent-engine/route.ts` | asks 4–6, 15 | asked |
+| `apps/web-platform/components/settings/agent-engine-settings.tsx` | asks 4–6, 15 | asked |
+| `apps/web-platform/server/agent-engine-observability.ts` | asks 1–2, 4–6, 8, 11–12, 14 | asked |
+| `apps/web-platform/server/agent-engine-persistence.ts` | asks 1–2, 4–6, 8, 11–12, 14 | asked |
+| `apps/web-platform/server/cost-writer.ts` | asks 1–2, 4–6, 8, 11–12, 14 | asked |
+| `apps/web-platform/server/agent-runner.ts` | asks 1–2, 4–6, 8, 11–12, 14 | asked |
+| `apps/web-platform/server/agent-env.ts` | asks 1–2, 4–6, 8, 11–12, 14 | asked |
+| `apps/web-platform/server/userid-pseudonymize.ts` | asks 1–2, 4–6, 8, 11–12, 14 | asked |
+| `apps/web-platform/infra/vector.toml` | asks 1–2, 4–6, 8, 11–12, 14 | asked |
+| `apps/web-platform/lib/feature-flags/server.ts` | asks 1–2, 4–6, 8, 11–12, 14 | asked |
+| `apps/web-platform/test/opencode-production-seams.test.ts` | asks 5–6, 8, 11–12 | asked |
+| `apps/web-platform/test/opencode-conversation-dispatch.test.ts` | asks 5–6, 8, 11–12 | asked |
+| `apps/web-platform/test/opencode-routine-dispatch.test.ts` | asks 5–6, 8, 11–12 | asked |
+| `apps/web-platform/test/agent-engine-registry.test.ts` | asks 5–6, 8, 11–12 | asked |
+| `apps/web-platform/test/agent-engine-adapter-factory.test.ts` | asks 5–6, 8, 11–12 | asked |
+| `apps/web-platform/test/agent-engine-dispatch.test.ts` | asks 5–6, 8, 11–12 | asked |
+| `apps/web-platform/test/agent-engine-settings.test.tsx` | asks 5–6, 8, 11–12 | asked |
+| `apps/web-platform/test/agent-engine-observability.test.ts` | asks 5–6, 8, 11–12 | asked |
+| `apps/web-platform/test/server/cost-writer.test.ts` | asks 5–6, 8, 11–12 | asked |
+| `apps/web-platform/test/server/cost-writer-unpriced.test.ts` | asks 5–6, 8, 11–12 | asked |
+| `knowledge-base/engineering/architecture/decisions/ADR-029-rename-at-boundary-userid-pseudonymisation.md` | asks 1–2, 6, 8 | asked |
+| `knowledge-base/engineering/architecture/nfr-register.md` | asks 1–2, 6, 8 | inferred — justification: generated C4/NFR maintenance is required by the architecture gate for the new external link |
+| `knowledge-base/project/specs/feat-openrouter-hosted-opencode/spec.md` | asks 1–2, 11–13, 16–17 | asked |
+| `knowledge-base/project/specs/feat-openrouter-hosted-opencode/session-state.md` | asks 1–2, 11–13, 16–17 | asked |
+| `knowledge-base/legal/compliance-posture.md` | asks 7, 10 | asked |
+| `knowledge-base/legal/article-30-register.md` | asks 7, 10 | asked |
+| `knowledge-base/legal/article-30-2-register.md` | asks 7, 10 | asked |
+| `knowledge-base/legal/customer-dpa-register.md` | asks 7, 10 | asked |
+| `knowledge-base/legal/tenant-dpa-register.md` | asks 7, 10 | asked |
+| `knowledge-base/legal/data-processing-agreement-template.md` | asks 7, 10 | asked |
+| `knowledge-base/legal/segment-b-design-partner-agreement-draft.md` | asks 3, 9–10 | asked |
+| `docs/legal/sub-processors.md` | asks 7, 10 | asked |
+| `docs/legal/privacy-policy.md` | asks 7, 10 | asked |
+| `docs/legal/data-protection-disclosure.md` | asks 7, 10 | asked |
+| `docs/legal/gdpr-policy.md` | asks 7, 10 | asked |
+| `docs/legal/terms-and-conditions.md` | asks 7, 10 | asked |
+| `docs/legal/acceptable-use-policy.md` | asks 7, 10 | asked |
+| `plugins/soleur/docs/pages/legal/sub-processors.md` | asks 7, 10 | asked |
+| `plugins/soleur/docs/pages/legal/privacy-policy.md` | asks 7, 10 | asked |
+| `plugins/soleur/docs/pages/legal/data-protection-disclosure.md` | asks 7, 10 | asked |
+| `plugins/soleur/docs/pages/legal/gdpr-policy.md` | asks 7, 10 | asked |
+| `plugins/soleur/docs/pages/legal/terms-and-conditions.md` | asks 7, 10 | asked |
+| `plugins/soleur/docs/pages/legal/acceptable-use-policy.md` | asks 7, 10 | asked |
+| `knowledge-base/finance/cost-model.md` | asks 3, 9–11 | asked |
+| `knowledge-base/product/pricing-strategy.md` | asks 3, 9–11 | asked |
+| `apps/web-platform/server/opencode-credential-provider.ts` | asks 1–2, 4–6, 8, 11–12, 14 | asked |
+| `knowledge-base/engineering/architecture/decisions/ADR-030-multi-tenant-deploy-substrate.md` | asks 3, 9–10 | asked |
+| `knowledge-base/engineering/architecture/decisions/ADR-041-byok-cap-enforcement-model.md` | asks 3, 9–10 | asked |
+| `knowledge-base/engineering/architecture/decisions/ADR-278-opt-in-open-web-egress-via-dedicated-connect-gateway.md` | asks 3, 9–10 | asked |
+| `knowledge-base/operations/expenses.md` | asks 3, 9–10 | asked |
+| `apps/web-platform/supabase/migrations/207_openrouter_api_key_provider.sql` | asks 1–2, 4–6, 8, 11–12, 14 | asked |
+| `apps/web-platform/supabase/migrations/207_openrouter_api_key_provider.down.sql` | asks 1–2, 4–6, 8, 11–12, 14 | asked |
+| `apps/web-platform/supabase/verify/207_openrouter_api_key_provider.sql` | asks 1–2, 4–6, 8, 11–12, 14 | asked |
+| `apps/web-platform/test/supabase-migrations/207-openrouter-api-key-provider.test.ts` | asks 5–6, 8, 11–12 | asked |
+| `apps/web-platform/test/api-services-openrouter.test.ts` | asks 5–6, 8, 11–12 | asked |
+| `knowledge-base/project/specs/archive/20261214-182458-feat-cloud-harness-sandbox-eligibility/vendor-confirmations/letters/openrouter.md` | asks 1–2, 11–13, 16–17 | asked |
+| `knowledge-base/project/specs/feat-openrouter-hosted-opencode/decision-challenges.md` | asks 11–12, 17 | inferred — justification: technical-ruling recording contract requires the challenges artifact |
+| `knowledge-base/engineering/architecture/diagrams/model.likec4.json` | asks 1–2, 6, 8 | inferred — justification: generated C4/NFR maintenance is required by the architecture gate for the new external link |
+| `apps/web-platform/server/opencode-ws-events.ts` | asks 1–2, 4–6, 8, 11–12, 14 | asked |
+| `apps/web-platform/test/opencode-real-sandbox-gauntlet.test.ts` | asks 2–3, 6–10 | inferred — justification: conditional architecture or safety gate required by ADR-349/ADR-030 and the accepted residuals; not baseline scope |
+| `knowledge-base/project/specs/archive/20261214-182458-feat-cloud-harness-sandbox-eligibility/vendor-confirmations/responses/openrouter.md` | asks 2–3, 6–10 | inferred — justification: conditional architecture or safety gate required by ADR-349/ADR-030 and the accepted residuals; not baseline scope |
+| `knowledge-base/legal/data-processing-agreements/openrouter.md` | asks 3, 9–10 | asked |
+| `knowledge-base/project/specs/feat-openrouter-hosted-opencode/model1-architecture.md` | asks 3, 9–10 | asked |
+
+### Split Assessment
+
+- Subsystems touched: 4 — apps/web-platform, docs, knowledge-base, plugins/soleur
+- Planned files: 115 | Estimated changed lines: ~3,500 (rough per-file estimate across all phases)
+- Thresholds: >= 4 subsystem roots OR > 25 planned files OR > 800 estimated lines
+- Recommendation: split — PR B synthetic increment, PR C shared production enablement, PR D OpenRouter production delta, PR E separately estimated Model 1. Current PR #14403 remains planning artifacts only.
+
+## Acceptance Criteria
+
+### Functional Requirements
+
+- [ ] Fixed model and binary compatibility are recorded, including actual response `model`, upstream endpoint, tool/reasoning/streaming behavior, and usage/cost fields.
+- [ ] One provider write path and the OpenRouter route/register/egress records are implemented and tested; no second write path or provider marketplace is introduced.
+- [ ] Synthetic prototype evidence is committed without real keys or customer data, and default-deny posture is unchanged.
+- [ ] Shared OpenCode production prerequisites and live conversation/routine dispatch and observability wiring are complete.
+- [ ] Provider-specific real-sandbox credential and egress evidence passes before real credentials or entry into the approved set.
+- [ ] BYOK written custody permission, customer authorization, upstream routing/fallback, retention, deletion, and residency requirements are satisfied.
+- [ ] Phase 2 has a separately estimated managed-key/cap/proxy architecture and all Model 1 legal gates are resolved before managed processing.
+- [x] Required `.pen` wireframes and screenshots are committed.
+- [ ] Affected test and observability evidence is committed, including production sink and in-surface root-cause discrimination.
+- [ ] Every accepted residual has an owner and closure evidence: lifecycle cancellation/erasure, explicit data class, tenant-root erase authorization, production ForTest wiring, root-config census envelope, symmetric routine evidence, and frozen verdict route.
+- [ ] The legacy OpenRouter injection decision is documented and all derived provider/service/DB/firewall/census counts and tests pass.
+- [ ] ADR, C4, NFR, legal, finance, and pricing artifacts are updated in lockstep and C4 parity checks are green.
+
+### Non-Functional Requirements
+
+- [ ] Performance: record selected-model latency and streaming baselines and agree any regression budget with CTO before enablement; no unmeasured performance claim is made.
+- [ ] Security: prove two-tenant isolation, exact-host egress, fail-closed behavior on missing/stale evidence, and absence of credentials from Bash/tools, `/proc`, tenant files, argv, logs, transcripts, and crash artifacts.
+- [ ] Accessibility: changed UI meets WCAG 2.2 AA for labels, keyboard operation, visible focus, confirmation dialogs, errors, and reduced motion.
+- [ ] NFR register assessment is completed for every affected container/link and every evidence gap has an owner and verification task.
+
+### Quality Gates
+
+- [ ] Affected suites and CI’s required `test` check pass on the pushed head; no competing full battery is run alongside the sibling worktree processes.
+- [ ] Documentation links and every prescribed CLI invocation are verified against local help or official sources before user-facing publication.
+- [ ] Required CPO and CLO sign-offs and review-time `soleur:engineering:review:user-impact-reviewer` evaluation are complete.
+- [ ] Rollback, known-good canary, and known-bad alert injection are proven before enablement expands.
+- [ ] Actual effort is measured against the unique WBS and all corrected figures are swept through plan, spec, tasks, session state, issue, and PR text.
