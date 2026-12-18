@@ -2379,7 +2379,7 @@ _fot_h_logical() {  # <file>: "<start-line>:<logical line>" for every non-commen
          print start ":" buf line; buf = "" } END { if (buf != "") print start ":" buf }' "$1"
 }
 FOT_H_IDS="$(/usr/bin/grep -oE '"id"[[:space:]]*:[[:space:]]*"[a-z][a-z0-9-]*"' "$SCRIPT_DIR/hooks.json.tmpl" \
-  | sed -E 's/.*"([a-z][a-z0-9-]*)"$/\1/' | paste -sd'|' -)"
+  | sed -E 's/.*"([a-z][a-z0-9-]*)"$/\1/' | paste -sd'|' -)" || true  # empty ids fail the T-14081-h assertion below
 FOT_H_FILES=()
 while IFS= read -r _f; do FOT_H_FILES+=("$_f"); done < <(
   { printf '%s\n' "$DEPLOY_SCRIPT" "$SCRIPT_DIR/cat-deploy-state.sh" "$FOT_H_REPO/scripts/cutover-inngest.sh"
