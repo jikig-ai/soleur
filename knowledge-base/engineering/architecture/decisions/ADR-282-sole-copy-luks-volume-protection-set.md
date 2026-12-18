@@ -694,3 +694,11 @@ Appended; nothing above is edited. The probe's `readonly VOLUME_ID_PIN=` literal
 ## Addendum - 2026-11-11 (#12616, the section-5c read-back's form)
 
 Appended; nothing above is edited. The 2026-10-15 addendum cites its real-API read-back by location (runbook section 5c, step 3). From #12616 that location holds a different command text: the token still reaches curl on a stdin config, and its curl invocation now starts `curl --disable --noproxy "*"` and carries `--max-time 30`, the runbook-6604 form. The 2026-10-15 `protected` result was measured on the earlier text. The new text has been run only against stub tools with a synthetic token (recorded in PR #12645), never against the Hetzner API; the next `soleur:postmerge` Phase 5.7 run exercises it.
+
+## Addendum - 2026-12-17 (#12158, #9927 step D2-3 PR 1, the flip-read token becomes seed-capable in Tier B)
+
+Appended; nothing above is edited and the status stays `accepted`. The reasoning lives in the ADR-241 amendment-log entry of the same date; this note records only what it changes for the LUKS passphrase `INNGEST_REDIS_LUKS_KEY`.
+
+- **The reader set grows at the seed and shrinks at PR 2.** `doppler_service_token.inngest_flip_read` reads the whole `soleur-inngest/prd` config, the passphrase included (addendum of 2026-11-05). Once the owner seeds its copy into `soleur-infra-privileged/prd`, every holder of `DOPPLER_TOKEN_INFRA_PRIVILEGED` can also read the passphrase, at the Doppler level, in one hop. The repo secret stays live alongside it. PR 2 deletes the repo secret, `github_actions_secret.doppler_token_inngest_flip_read`, which removes the any-branch delivery route. In CI, the loader withholds the copy from every job that does not opt in, and no job opts in until PR 2.
+- **D3 deviation, accepted until #14331 closes.** From the seed onward, the 2026-11-05 bullet "D3 is scoped to that project and is not engaged" no longer holds for this token. Its copy is then a member of the privileged project, while its twin stays in Tier-A-readable web-platform state.
+- **Not changed here.** The token is still Terraform-minted, and its rotation is folded into #14331. The 2026-11-05 ledger's consumer row and its D3 "not engaged" bullet get their dated markers in PR 2, at the cutover.

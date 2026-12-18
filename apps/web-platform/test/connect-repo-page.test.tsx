@@ -144,6 +144,67 @@ describe("Phase 1: Callback handler", () => {
     expect(installBody.installationId).toBe(123);
   });
 
+  test("install refused with github_identity_required routes to the GitHub sign-in step", async () => {
+    setupFetchMock({
+      "/api/repo/install": () =>
+        Promise.resolve(
+          new Response(
+            JSON.stringify({ error: "Connect your GitHub account first.", code: "github_identity_required" }),
+            { status: 403 },
+          ),
+        ),
+    });
+    setCallbackParams("?installation_id=456&setup_action=install");
+    render(<ConnectRepoPage />);
+    expect(await screen.findByRole("button", { name: "Continue with GitHub" })).toBeInTheDocument();
+  });
+
+  test("identity refusal drops a pending Start Fresh create so it cannot fire on a later install", async () => {
+    sessionStorage.setItem("soleur_create_flow", "true");
+    sessionStorage.setItem("soleur_create_project", JSON.stringify({ name: "stale", isPrivate: true }));
+    setupFetchMock({
+      "/api/repo/install": () =>
+        Promise.resolve(
+          new Response(JSON.stringify({ error: "x", code: "github_identity_required" }), { status: 403 }),
+        ),
+    });
+    setCallbackParams("?installation_id=456&setup_action=install");
+    render(<ConnectRepoPage />);
+    await screen.findByRole("button", { name: "Continue with GitHub" });
+    expect(sessionStorage.getItem("soleur_create_project")).toBeNull();
+    expect(sessionStorage.getItem("soleur_create_flow")).toBeNull();
+    expect(mockFetch.mock.calls.some((c) => c[0] === "/api/repo/create")).toBe(false);
+  });
+
+  test.each([
+    ["ownership 403 without a code", 403, JSON.stringify({ error: "Installation does not belong to your GitHub account" })],
+    ["server error", 500, JSON.stringify({ error: "Failed to resolve GitHub identity" })],
+    ["non-JSON body", 502, "<html>bad gateway</html>"],
+  ])("install refused with %s shows the interrupted screen, not the GitHub sign-in step", async (_label, status, body) => {
+    setupFetchMock({
+      "/api/repo/install": () => Promise.resolve(new Response(body, { status })),
+    });
+    setCallbackParams("?installation_id=456&setup_action=install");
+    render(<ConnectRepoPage />);
+    expect(await screen.findByRole("button", { name: "Resume on GitHub" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Continue with GitHub" })).toBeNull();
+  });
+
+  test("a non-identity install refusal also drops a pending Start Fresh create", async () => {
+    sessionStorage.setItem("soleur_create_flow", "true");
+    sessionStorage.setItem("soleur_create_project", JSON.stringify({ name: "stale", isPrivate: true }));
+    setupFetchMock({
+      "/api/repo/install": () =>
+        Promise.resolve(new Response(JSON.stringify({ error: "Failed to resolve GitHub identity" }), { status: 500 })),
+    });
+    setCallbackParams("?installation_id=456&setup_action=install");
+    render(<ConnectRepoPage />);
+    await screen.findByRole("button", { name: "Resume on GitHub" });
+    expect(sessionStorage.getItem("soleur_create_project")).toBeNull();
+    expect(sessionStorage.getItem("soleur_create_flow")).toBeNull();
+    expect(mockFetch.mock.calls.some((c) => c[0] === "/api/repo/create")).toBe(false);
+  });
+
   test("processes setup_action=install callback (regression)", async () => {
     setCallbackParams("?installation_id=456&setup_action=install");
 
@@ -759,5 +820,203 @@ describe("Phase 5: Email-only users", () => {
 
     // Reset search params for other tests
     mockSearchParams.current = new URLSearchParams();
+  });
+});
+
+// ===========================================================================
+// Repository access refusal and GitHub identity routing
+// ===========================================================================
+
+const ACCESS_DENIED_HEADLINE = "Soleur can't set up this project";
+
+function jsonResponse(body: unknown, status: number) {
+  return Promise.resolve(new Response(JSON.stringify(body), { status }));
+}
+
+async function submitCreate(name = "my-project") {
+  const createBtn = await screen.findByText("Create Project");
+  await userEvent.click(createBtn);
+  const nameInput = await screen.findByLabelText("Project Name");
+  await userEvent.type(nameInput, name);
+  await userEvent.click(screen.getByRole("button", { name: /Create Project/i }));
+}
+
+function notInstalledOnMount() {
+  return () => jsonResponse({ installed: false, reason: "not_installed" }, 200);
+}
+
+describe("Repository access refusal and GitHub identity routing", () => {
+  beforeEach(() => {
+    // window.location.search outlives a test; start each one without callback params.
+    setCallbackParams("");
+  });
+
+  test("a connect refused with the access code shows the refusal copy", async () => {
+    setupFetchMock({
+      "/api/repo/setup": () =>
+        jsonResponse({ error: "refused", code: "repo_access_denied" }, 403),
+    });
+    setCallbackParams("?installation_id=456&setup_action=install");
+    render(<ConnectRepoPage />);
+    await screen.findByText("Select a Project");
+    await userEvent.click(screen.getByText("test-repo"));
+    await userEvent.click(screen.getByRole("button", { name: "Connect This Repository" }));
+    expect(await screen.findByRole("heading", { name: ACCESS_DENIED_HEADLINE })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Choose a different repository" })).toBeInTheDocument();
+  });
+
+  test("a connect refused with the identity code routes to the GitHub sign-in step and drops create intent", async () => {
+    sessionStorage.setItem("soleur_create_flow", "true");
+    // An empty stored create is present but not acted on by the install callback.
+    sessionStorage.setItem("soleur_create_project", "");
+    setupFetchMock({
+      "/api/repo/setup": () =>
+        jsonResponse({ error: "x", code: "github_identity_required" }, 403),
+    });
+    setCallbackParams("?installation_id=456&setup_action=update");
+    render(<ConnectRepoPage />);
+    await screen.findByText("Select a Project");
+    await userEvent.click(screen.getByText("test-repo"));
+    await userEvent.click(screen.getByRole("button", { name: "Connect This Repository" }));
+    expect(await screen.findByRole("button", { name: "Continue with GitHub" })).toBeInTheDocument();
+    expect(sessionStorage.getItem("soleur_create_project")).toBeNull();
+    expect(sessionStorage.getItem("soleur_create_flow")).toBeNull();
+  });
+
+  test("a create refused with the access code shows the refusal copy, not the create-failed copy", async () => {
+    setupFetchMock({
+      "/api/repo/detect-installation": notInstalledOnMount(),
+      "/api/repo/create": () =>
+        jsonResponse({ error: "refused", code: "repo_access_denied" }, 403),
+    });
+    render(<ConnectRepoPage />);
+    await submitCreate();
+    expect(await screen.findByRole("heading", { name: ACCESS_DENIED_HEADLINE })).toBeInTheDocument();
+    expect(screen.queryByText("Couldn't create your project")).toBeNull();
+  });
+
+  test("a create refused with the identity code routes to the GitHub sign-in step and drops create intent", async () => {
+    setupFetchMock({
+      "/api/repo/detect-installation": notInstalledOnMount(),
+      "/api/repo/create": () =>
+        jsonResponse({ error: "x", code: "github_identity_required" }, 403),
+    });
+    render(<ConnectRepoPage />);
+    await submitCreate();
+    expect(await screen.findByRole("button", { name: "Continue with GitHub" })).toBeInTheDocument();
+    expect(sessionStorage.getItem("soleur_create_flow")).toBeNull();
+    expect(sessionStorage.getItem("soleur_create_project")).toBeNull();
+  });
+
+  test("a retried create refused with the access code shows the refusal, never the GitHub install redirect", async () => {
+    let createCount = 0;
+    let detectCount = 0;
+    setupFetchMock({
+      "/api/repo/create": () => {
+        createCount++;
+        return createCount === 1
+          ? jsonResponse({ error: "GitHub App not installed" }, 400)
+          : jsonResponse({ error: "refused", code: "repo_access_denied" }, 403);
+      },
+      "/api/repo/detect-installation": () => {
+        detectCount++;
+        return detectCount === 1
+          ? jsonResponse({ installed: false, reason: "not_installed" }, 200)
+          : jsonResponse({ installed: true, repos: [] }, 200);
+      },
+    });
+    render(<ConnectRepoPage />);
+    await submitCreate();
+    expect(await screen.findByRole("heading", { name: ACCESS_DENIED_HEADLINE })).toBeInTheDocument();
+    expect(createCount).toBe(2);
+    expect(screen.queryByText("Connecting to GitHub")).toBeNull();
+    expect(hrefSetter).not.toHaveBeenCalled();
+  });
+
+  test("a retried create that fails without a code shows the create-failed copy, never the GitHub install redirect", async () => {
+    let createCount = 0;
+    let detectCount = 0;
+    setupFetchMock({
+      "/api/repo/create": () => {
+        createCount++;
+        return createCount === 1
+          ? jsonResponse({ error: "GitHub App not installed" }, 400)
+          : jsonResponse({ error: "Failed to create repository" }, 500);
+      },
+      "/api/repo/detect-installation": () => {
+        detectCount++;
+        return detectCount === 1
+          ? jsonResponse({ installed: false, reason: "not_installed" }, 200)
+          : jsonResponse({ installed: true, repos: [] }, 200);
+      },
+    });
+    render(<ConnectRepoPage />);
+    await submitCreate();
+    expect(await screen.findByText("Couldn't create your project")).toBeInTheDocument();
+    expect(screen.queryByText("Connecting to GitHub")).toBeNull();
+  });
+
+  test("a retried create refused with the identity code routes to the GitHub sign-in step", async () => {
+    let createCount = 0;
+    let detectCount = 0;
+    setupFetchMock({
+      "/api/repo/create": () => {
+        createCount++;
+        return createCount === 1
+          ? jsonResponse({ error: "GitHub App not installed" }, 400)
+          : jsonResponse({ error: "x", code: "github_identity_required" }, 403);
+      },
+      "/api/repo/detect-installation": () => {
+        detectCount++;
+        return detectCount === 1
+          ? jsonResponse({ installed: false, reason: "not_installed" }, 200)
+          : jsonResponse({ installed: true, repos: [] }, 200);
+      },
+    });
+    render(<ConnectRepoPage />);
+    await submitCreate();
+    expect(await screen.findByRole("button", { name: "Continue with GitHub" })).toBeInTheDocument();
+    expect(sessionStorage.getItem("soleur_create_flow")).toBeNull();
+  });
+
+  test("a pending create after the install callback keeps the access code", async () => {
+    sessionStorage.setItem("soleur_create_project", JSON.stringify({ name: "fresh", isPrivate: true }));
+    setupFetchMock({
+      "/api/repo/create": () =>
+        jsonResponse({ error: "refused", code: "repo_access_denied" }, 403),
+    });
+    setCallbackParams("?installation_id=456&setup_action=install");
+    render(<ConnectRepoPage />);
+    expect(await screen.findByRole("heading", { name: ACCESS_DENIED_HEADLINE })).toBeInTheDocument();
+  });
+
+  test("a pending create after the install callback refused with the identity code routes to GitHub sign-in", async () => {
+    sessionStorage.setItem("soleur_create_flow", "true");
+    sessionStorage.setItem("soleur_create_project", JSON.stringify({ name: "fresh", isPrivate: true }));
+    setupFetchMock({
+      "/api/repo/create": () =>
+        jsonResponse({ error: "x", code: "github_identity_required" }, 403),
+    });
+    setCallbackParams("?installation_id=456&setup_action=install");
+    render(<ConnectRepoPage />);
+    expect(await screen.findByRole("button", { name: "Continue with GitHub" })).toBeInTheDocument();
+    expect(sessionStorage.getItem("soleur_create_flow")).toBeNull();
+    expect(sessionStorage.getItem("soleur_create_project")).toBeNull();
+  });
+
+  test("choosing a different repository after a refusal clears the create flow and returns to the choice", async () => {
+    setupFetchMock({
+      "/api/repo/detect-installation": notInstalledOnMount(),
+      "/api/repo/create": () =>
+        jsonResponse({ error: "refused", code: "repo_access_denied" }, 403),
+    });
+    render(<ConnectRepoPage />);
+    await submitCreate();
+    expect(sessionStorage.getItem("soleur_create_flow")).toBe("true");
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Choose a different repository" }),
+    );
+    expect(await screen.findByText("Create Project")).toBeInTheDocument();
+    expect(sessionStorage.getItem("soleur_create_flow")).toBeNull();
   });
 });

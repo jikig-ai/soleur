@@ -8,7 +8,10 @@ const {
   mockGetUser,
   mockResolveInstallationId,
   mockCreateRepo,
+  mockCheckCallerCanCreateRepoUnder,
   mockCaptureException,
+  mockServiceFrom,
+  mockAdminGetUserById,
   GitHubApiError,
 } = vi.hoisted(() => {
   class GitHubApiError extends Error {
@@ -24,7 +27,10 @@ const {
     mockGetUser: vi.fn(),
     mockResolveInstallationId: vi.fn(),
     mockCreateRepo: vi.fn(),
+    mockCheckCallerCanCreateRepoUnder: vi.fn(),
     mockCaptureException: vi.fn(),
+    mockServiceFrom: vi.fn(),
+    mockAdminGetUserById: vi.fn(),
     GitHubApiError,
   };
 });
@@ -36,15 +42,25 @@ const {
 vi.mock("@/lib/supabase/server", () => ({
   createClient: async () => ({
     auth: { getUser: mockGetUser },
+    // Workspace-owner gate: the caller owns the active workspace.
+    rpc: async () => ({ data: true, error: null }),
+  }),
+  // The REAL resolveGithubLoginForUser runs against this service mock.
+  createServiceClient: () => ({
+    from: mockServiceFrom,
+    auth: { admin: { getUserById: mockAdminGetUserById } },
   }),
 }));
 
-// ADR-044 PR-2: the install is resolved via the membership-checked resolver
-// (was a direct users.github_installation_id select). The error-handling tests
-// need a valid numeric id so the handler reaches createRepo; the "not installed"
-// case (null) short-circuits to 400 before createRepo.
-vi.mock("@/server/resolve-installation-id", () => ({
-  resolveInstallationId: mockResolveInstallationId,
+vi.mock("@/server/workspace-resolver", () => ({
+  resolveActiveWorkspace: async (userId: string) => ({ ok: true, workspaceId: userId }),
+}));
+
+// The install of the active workspace. The error-handling tests need a valid
+// numeric id so the handler reaches createRepo; the "not installed" case
+// (null) short-circuits to 400 before createRepo.
+vi.mock("@/server/resolve-installation-id-for-workspace", () => ({
+  resolveInstallationIdForWorkspace: mockResolveInstallationId,
 }));
 
 vi.mock("@/lib/auth/validate-origin", () => ({
@@ -58,6 +74,7 @@ vi.mock("@/server/logger", () => ({
 
 vi.mock("@/server/github-app", () => ({
   createRepo: mockCreateRepo,
+  checkCallerCanCreateRepoUnder: mockCheckCallerCanCreateRepoUnder,
   GitHubApiError,
 }));
 
@@ -100,6 +117,36 @@ describe("POST /api/repo/create — error handling", () => {
     // Resolver returns a valid install so the error-handling tests reach
     // createRepo (the "not installed" → 400 case is covered elsewhere).
     mockResolveInstallationId.mockResolvedValue(999);
+
+    // The caller has a stored GitHub login and may create under the install.
+    mockServiceFrom.mockReturnValue({
+      select: () => ({
+        eq: () => ({
+          single: async () => ({ data: { github_username: "synthetic-caller" }, error: null }),
+        }),
+      }),
+    });
+    mockAdminGetUserById.mockResolvedValue({ data: { user: { identities: [] } }, error: null });
+    mockCheckCallerCanCreateRepoUnder.mockResolvedValue({
+      status: "allowed",
+      reasonClass: "personal-owner",
+    });
+  });
+
+  test("a users read returning { data: null, error } answers 500 and creates nothing", async () => {
+    mockServiceFrom.mockReturnValue({
+      select: () => ({
+        eq: () => ({
+          single: async () => ({ data: null, error: { message: "synthetic read failure" } }),
+        }),
+      }),
+    });
+
+    const res = await POST(makeRequest({ name: "my-repo", private: true }));
+    expect(res.status).toBe(500);
+    expect(await res.json()).toEqual({ error: "Failed to resolve GitHub identity" });
+    expect(mockCheckCallerCanCreateRepoUnder).not.toHaveBeenCalled();
+    expect(mockCreateRepo).not.toHaveBeenCalled();
   });
 
   test("returns 409 with specific message for GitHub 422 (duplicate name)", async () => {
@@ -132,7 +179,7 @@ describe("POST /api/repo/create — error handling", () => {
   });
 
   test("user installation: returns 500 and calls Sentry when template generate returns 404 (template missing)", async () => {
-    // User installation flow routes to /repos/jikig-ai/kb-template/generate.
+    // User installation flow routes to the template repository's /generate endpoint.
     // 404 from /generate means the template repo is missing or private —
     // operator-side issue, not user-correctable. Route handler maps to
     // HTTP 500 with Sentry capture so ops triages.

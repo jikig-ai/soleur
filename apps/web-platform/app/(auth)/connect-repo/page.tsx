@@ -1,6 +1,10 @@
 "use client";
 
-import { QUIET_WINDOW_CODE } from "@/lib/repo-connect-codes";
+import {
+  GITHUB_IDENTITY_REQUIRED_CODE,
+  QUIET_WINDOW_CODE,
+  REPO_ACCESS_DENIED_CODE,
+} from "@/lib/repo-connect-codes";
 import { useState, useEffect, useRef, useCallback } from "react";
 import { useSearchParams } from "next/navigation";
 
@@ -41,6 +45,27 @@ type State =
 // Constants
 // ---------------------------------------------------------------------------
 const DEFAULT_GITHUB_APP_SLUG = process.env.NEXT_PUBLIC_GITHUB_APP_SLUG ?? "soleur-ai";
+
+// Create-route codes that keep their own FailedState copy. Every other create
+// failure shows the create-flow escape hatch (CREATE_FAILED_ERROR_CODE).
+const CREATE_PASS_THROUGH_CODES: ReadonlySet<string> = new Set([
+  QUIET_WINDOW_CODE,
+  REPO_ACCESS_DENIED_CODE,
+]);
+
+function passThroughCreateCode(code: unknown): string {
+  return typeof code === "string" && CREATE_PASS_THROUGH_CODES.has(code)
+    ? code
+    : CREATE_FAILED_ERROR_CODE;
+}
+
+/** Drop a stored "Start Fresh" intent so it can neither block auto-detect nor fire on a later install callback. */
+function clearCreateIntent(): void {
+  try {
+    sessionStorage.removeItem("soleur_create_project");
+    sessionStorage.removeItem("soleur_create_flow");
+  } catch { /* sessionStorage unavailable */ }
+}
 
 const SETUP_STEPS_TEMPLATE: SetupStep[] = [
   { label: "Cloning repository", status: "pending" },
@@ -175,7 +200,22 @@ export default function ConnectRepoPage() {
           body: JSON.stringify({ installationId: Number(installationId) }),
         });
         if (!installRes.ok) {
-          setState("interrupted");
+          // Every failed install callback drops a pending "Start Fresh" create,
+          // so it neither blocks auto-detect nor fires later on an unrelated
+          // install callback.
+          clearCreateIntent();
+          // A caller with no verified GitHub identity must sign in with GitHub
+          // first; the install is refused until then (fail closed server-side).
+          // The OAuth round trip returns to a bare /connect-repo, where the
+          // auto-detect effect re-finds the install.
+          const refusal: { code?: unknown } | null = await installRes
+            .json()
+            .catch(() => null);
+          if (refusal?.code === GITHUB_IDENTITY_REQUIRED_CODE) {
+            setState("github_resolve");
+          } else {
+            setState("interrupted");
+          }
           return;
         }
 
@@ -203,8 +243,13 @@ export default function ConnectRepoPage() {
           });
           if (!createRes.ok) {
             const data = await createRes.json().catch(() => null);
+            if (data?.code === GITHUB_IDENTITY_REQUIRED_CODE) {
+              clearCreateIntent();
+              setState("github_resolve");
+              return;
+            }
             setSetupError(data?.error ?? "Failed to create repository");
-            setSetupErrorCode(data?.code === QUIET_WINDOW_CODE ? QUIET_WINDOW_CODE : CREATE_FAILED_ERROR_CODE);
+            setSetupErrorCode(passThroughCreateCode(data?.code));
             setState("failed");
             return;
           }
@@ -350,6 +395,12 @@ export default function ConnectRepoPage() {
         if (!res.ok) {
           if (stepTimerRef.current) clearInterval(stepTimerRef.current);
           const data = await res.json().catch(() => null);
+          // No verified GitHub identity: the existing GitHub sign-in step.
+          if (data?.code === GITHUB_IDENTITY_REQUIRED_CODE) {
+            clearCreateIntent();
+            setState("github_resolve");
+            return;
+          }
           setSetupError(data?.error ?? "Failed to start project setup");
           // Connect-time block (409): `code` selects the switch/decline copy in
           // FailedState; `existingWorkspaceId` (switch only) drives its CTA.
@@ -517,6 +568,11 @@ export default function ConnectRepoPage() {
         return;
       }
       const errorData = await createRes.json().catch(() => null);
+      if (errorData?.code === GITHUB_IDENTITY_REQUIRED_CODE) {
+        clearCreateIntent();
+        setState("github_resolve");
+        return;
+      }
       // 400 with "not installed" → try auto-detection before GitHub redirect
       if (createRes.status === 400) {
         const detectRes = await fetch("/api/repo/detect-installation", {
@@ -536,6 +592,18 @@ export default function ConnectRepoPage() {
               startSetup(data.repoUrl, data.fullName, "start_fresh");
               return;
             }
+            // The installation exists, so a failed retry is an answer, never a
+            // reason to send the user through the GitHub install again.
+            const retryData = await retryRes.json().catch(() => null);
+            if (retryData?.code === GITHUB_IDENTITY_REQUIRED_CODE) {
+              clearCreateIntent();
+              setState("github_resolve");
+              return;
+            }
+            setSetupError(retryData?.error ?? "Failed to create repository");
+            setSetupErrorCode(passThroughCreateCode(retryData?.code));
+            setState("failed");
+            return;
           }
           // Email-only user: resolve GitHub identity via OAuth first
           if (detectData.reason === "no_github_identity") {
@@ -549,7 +617,7 @@ export default function ConnectRepoPage() {
       }
       // Other errors → show failed state with the create-flow escape hatch
       setSetupError(errorData?.error ?? "Failed to create repository");
-      setSetupErrorCode(errorData?.code === QUIET_WINDOW_CODE ? QUIET_WINDOW_CODE : CREATE_FAILED_ERROR_CODE);
+      setSetupErrorCode(passThroughCreateCode(errorData?.code));
       setState("failed");
       return;
     } catch {
@@ -605,6 +673,11 @@ export default function ConnectRepoPage() {
   }
 
   function handleRetry() {
+    // Back to the choice screen: a finished or refused create flow must not
+    // keep suppressing auto-detect.
+    try {
+      sessionStorage.removeItem("soleur_create_flow");
+    } catch { /* sessionStorage unavailable */ }
     setSetupError(null);
     setSetupErrorCode(null);
     setExistingWorkspaceId(null);

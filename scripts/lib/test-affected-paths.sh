@@ -500,6 +500,12 @@ AFFECTED_INFRA_RUNNER_PATHS=(
   ".github/workflows/apply-web-platform-infra.yml"
   ".github/workflows/workspaces-luks-recut.yml"
   "tests/scripts/lib/apply-refusals.sh"   # pr-plan-inert-tfvars.test.sh reads it (#13826)
+  # relay-inngest-flip-read-token.test.sh runs the relay's D1 loader check against this file (its
+  # positive control and real-loader mutants, #12158 review A1/TD-4); the relay suite is registered
+  # only through this runner, so a loader-only diff must select it. CI already selects it
+  # (infra-validation.yml's pull_request paths list this file). test-all.sh's `_infra_in_diff`
+  # predicate must list it too, or the runner declines as not_in_diff locally.
+  ".github/actions/infra-credentials/action.yml"
   "scripts/lib/test-affected-paths.sh"   # THIS FILE — see the self-inclusion note above
 )
 # The web-platform [repo-wide+component] bundle's edges. The first NINE entries are
@@ -6176,5 +6182,15 @@ AFFECTED_SCRIPTS_BOOTSTRAP_CUSTOMER_GITHUB_APP_PATHS=(
   "scripts/bootstrap-customer-github-app.sh"
   "scripts/bootstrap-customer-github-app.test.sh"
   "apps/web-platform/infra/github-app-customer-manifest.json"
+  "scripts/lib/test-affected-paths.sh"
+)
+
+# scripts/decompose-check-latency-14041 (#14041, epic #11556): re-run when its script,
+# test suite, or the required-checks / wallclock-bounds SSOT tables change.
+AFFECTED_SCRIPTS_DECOMPOSE_CHECK_LATENCY_14041_PATHS=(
+  "scripts/decompose-check-latency-14041.sh"
+  "scripts/decompose-check-latency-14041.test.sh"
+  "scripts/required-checks.txt"
+  "scripts/required-check-wallclock-bounds.tsv"
   "scripts/lib/test-affected-paths.sh"
 )
