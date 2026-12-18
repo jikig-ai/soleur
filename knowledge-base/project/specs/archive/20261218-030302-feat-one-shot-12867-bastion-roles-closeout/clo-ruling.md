@@ -96,6 +96,10 @@ in the A7 form naming six servers and the bastion as a link-2 connector, or a cu
 
 Run the ledger lint and its tests after these edits (they may check the exception block).
 
+## S-1 (2026-12-18, review): link (2) carries the push credential
+
+Ruled by CLO agent, 2026-12-18. Supersedes the drafted addendum (b) wording above ("the read-only pull credential"): link (2) is the live registry-push path, so the bastion carries the zot push credential (read/create/update) and, for read-only callers, the pull credential. Correct addendum (b), add a Superseded marker under "Data on the link", update the link-2 ledger `does_not_defend` and justification note, and require #14368 to name the push credential.
+
 ## L2(b): the tracking issue (non-blocking for PR 1)
 
 - Title: `legal(#10136): zot private-network acceptance void since 2026-11-28 (sixth server, soleur-bastion) — re-accept on six-server scope with bastion as link-2 connector, or cure by TLS, before 2027-01-31`

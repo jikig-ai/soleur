@@ -11,7 +11,7 @@ issues: ["#12867", "#14359", "#10136", "#14368"]
 
 ## Problem
 
-PR #14359 changed four ADR-327 addenda from "adopting" to "live" after the bastion became the second tunnel connector (C-b, 2026-12-17). It also recorded that the #10136 zot accepted risk is void, because it counted five servers and the bastion is a sixth. Review found 26 findings. None was in the flips themselves. All were in sentences the flips had made false or that the new text copied without checking:
+PR #14359 changed four ADR-327 addenda from "adopting" to "live" after the bastion became the second tunnel connector (C-b, 2026-12-17). It also recorded that the #10136 zot accepted risk is void, because it counted five servers and the bastion is a sixth. Review found 26 findings. None was in the flips themselves. Most were in sentences the flips had made false or that the new text copied without checking:
 
 - The new #10136 addendum said the bastion now carries "the read-only pull credential". It copied that wording from the 2026-11-05 record. But link (2) is the live registry-**push** path (`tunnel.tf` "LIVE registry-push path"; the bridge runs `docker login` with `ZOT_PUSH_*`). So the write-scoped push credential crosses the cleartext leg (security S-1).
 - Several places still assumed the old state: ADR-331, ADR-343, two workflow step summaries ("no role until step 3"), the M4 bullet, and three ADR-327 premises ("acceptable while nothing dials the bastion"). None was marked, because the sweep followed the files the plan named, not the claim.

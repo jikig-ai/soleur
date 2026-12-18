@@ -173,7 +173,7 @@ row 'dedicated inngest host -> web-platform app sdk_url poll' (leg 2; row 6 at t
 the poll no longer travels as plain HTTP, and not by lapse on 2026-12-10. Until that merge, the acceptance above
 stands on its own terms.
 
-> **Superseded 2026-12-18 (#12867), as to "Until that merge, the acceptance above stands on its own terms":** by those terms it did not stand from 2026-11-28. The void "A server beyond the five attached to 10.0.1.0/24" fired that day, when soleur-bastion (10.0.1.70) joined the network. From then until the merge of PR #13479 (2026-12-04T05:51:57Z) the leg-2 poll ran as plain HTTP with no acceptance covering it. The gap is recorded here, not cured: no acceptance can be given now for an interval that has ended. The added peer was the controller's own Terraform-defined host; no personal-data breach is indicated (CLO agent ruling 2026-12-18), and no breach-register row follows.
+> **Superseded 2026-12-18 (#12867), as to "Until that merge, the acceptance above stands on its own terms":** by those terms it did not stand from 2026-11-28. The void "A server beyond the five attached to 10.0.1.0/24" fired that day, when soleur-bastion (10.0.1.70) joined the network. From then until the merge of PR #13479 (2026-12-04T05:51:57Z) the leg-2 poll ran as plain HTTP with no acceptance covering it. The gap is recorded here, not cured: no acceptance can be given now for an interval that has ended. The added peer was the controller's own Terraform-defined host; no personal-data breach is indicated (CLO agent ruling 2026-12-17), and no breach-register row follows.
 
 **(b) Evidence, with dates and scope** (all on #12742):
 

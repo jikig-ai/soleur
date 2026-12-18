@@ -54,6 +54,9 @@ and is not claimed.
   `knowledge-base/project/specs/feat-one-shot-10390-ci-hygiene-batch/decision-challenges.md`; dissent
   there is moderate (the zot pull credential stays readable by a future on-net peer), bounded by the
   void triggers above.
+
+  > **Superseded 2026-12-18 (#12867), as to "a read-only credential":** see the marker under "Data on the link" below; link (2) also carries the write-scoped push credential.
+
 - Data on the link: image bytes + a read-only pull credential; no user content. Integrity (not
   confidentiality) comes from the @sha256 digest pin on every pull plus the cosign signature check on
   the deploy path; a fresh web boot sends only @sha256-pinned refs.
@@ -127,7 +130,7 @@ connector of the Cloudflare tunnel (`var.tunnel_connector_holders = ["web-2", "b
 origin connector to 10.0.1.30:5000 over plain HTTP on the private network, now also runs from a host outside the
 five this record names. No further trigger fires: the registry is not exposed publicly or across networks, and the
 tunnel path was already in scope. The bastion now carries the link's image bytes and, in HTTP Basic, the zot push credential (read/create/update) and,
-for read-only callers, the pull credential, in cleartext, not only sits on the network.
+for read-only callers such as `registry-zot-inventory.yml`, the pull credential, in cleartext, not only sits on the network.
 
 **(c) What stands.** From 2026-11-28 neither zot link is covered by this record, and the 2026-12-09 confirmation did
 not extend it to the six-server state. As defined in Terraform, every server attached to 10.0.1.0/24 is the

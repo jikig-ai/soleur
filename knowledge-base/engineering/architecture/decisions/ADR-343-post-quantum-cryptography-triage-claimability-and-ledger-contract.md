@@ -57,7 +57,7 @@ Layer A maintains strict polarity on `connections[].in_transit.pqc_exception`:
 - **`vendor-blocked` connections** (third-party SaaS endpoints and Terraform Go `crypto/ssh` outside Soleur's deployment control) are **forbidden** from carrying a `pqc_exception` block so unfixable vendor timelines never trigger chronic rubber-stamp 90-day merge freezes. They require non-empty `pqc_evidence` (`>= 8` chars) and are governed by `providers[]` `retrieved_on` freshness (180-day FAIL, 14-day advance warning) plus Wave 1's weekly live probe ratchet (`#13768`).
 - **`n/a-plaintext-exception` connections** (including closed accepted-risk record `#10136` expiring `2027-01-31` for zot private-net hops and open `#13782` for `deploy.soleur.ai -> web-1 webhook (:9000)`) are strictly paired bidirectionally with `cert_verification == "off"` and carry ADR-140 `exception` (never `pqc_exception`).
 
-  > **Superseded 2026-12-18 (#12867), as to "expiring 2027-01-31":** #10136 is void from 2026-11-28; see #14368.
+  > **Superseded 2026-12-18 (#12867), as to "expiring `2027-01-31`":** #10136 is void from 2026-11-28; see #14368.
 
 ### 4. Soleur-Internal vs. Portable User-Repo Plugin Boundary
 

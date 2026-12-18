@@ -236,7 +236,7 @@ armed on 2026-12-02 (runbook D4, after the D3 replace run 46976006201 put a cpx1
 - **Step 3 starts from a live monitor, not from this merge.** #12867 must require the status read to say `paused=false
   status=up` (D4) and `arming_pending` gone from the manifest (D5).
 - **Step 3 must revisit `grace`.** 21 minutes is acceptable only while nothing dials the bastion (480 s from
-  #13540, about 9 minutes; see the 2026-12-01 "Grace" bullet). (Discharged: #13540 moved grace to 480 s, live in
+  #13540, about 9 minutes; see the 2026-12-01 "Grace" bullet). (Discharged 2026-12-05: #13540 moved grace to 480 s, live in
   uptime-alerts.tf.)
 
 ## Addendum — 2026-11-30 (#12942, the dispatch tie)
@@ -546,7 +546,7 @@ comments 7338248949, 7360545736 and 7360579857; F1-F4 in its decision-challenges
 
 ## Addendum — 2026-12-07 (#12867 J-log, the jump login log)
 
-**Status: live (booted 2026-12-08, #12867 comment 7528591360; tail proven 2026-12-17; see the Activation record below; was: adopting until the replace that boots it).** Plan:
+**Status: live (booted 2026-12-08, #12867 comment 7528591360; tail proven 2026-12-17 and re-read 2026-12-18, #12867 comment 7826482317; see the Activation record below; was: adopting until the replace that boots it).** Plan:
 `knowledge-base/project/plans/archive/20261208-083217-2026-12-07-feat-bastion-jump-holder-dialer-pr-plan.md` (J-log); measured shapes in
 `knowledge-base/project/specs/archive/20261208-083217-feat-feat-12867-jump-pr/jlog-evidence.md`.
 
@@ -836,7 +836,7 @@ no-ops, and it runs the rotation gate (`ci_key_rotation_gate`) before the apply.
   - M2 accepts the new public key on web-1 and web-2 and mints the narrow project's read token.
   - M3 cuts every caller over to the narrow project.
   - M4 rebuilds the bastion with only the new key, deletes the three old keys from `prd_terraform`, and destroys the old `ci_ssh` Access token and its precedence-1 policy. Until then the main root's ssh. application carries `prevent_destroy` (a replace would delete the new root's policy with it), and the new root's plan compares its committed application id with the live application (CTO V1, 2026-12-13); M4 moves the application into the new root or keeps that guard. (Superseded 2026-12-17: the 2026-12-15 addendum below retires M4 with Track B; Track A G1b (#14232, run 49772673436) rebuilt the bastion with only the new key, Track B teardown run 49782295370 read deleted=8 remaining=0, and prevent_destroy stays on the ssh. application in tunnel.tf.)
-  - The J-d plan is gated on M4 (CTO E5). (Superseded 2026-12-17: M4 belonged to the Track B custody suite that the 2026-12-15 addendum below retires, and its job, rebuilding the bastion with only the new key, was discharged by Track A G1b (#14232, rebake run `49772673436`). J-d is the R10 re-flip of `local.jump_holder` to `"bastion"`; from J-d on, the R11 birth-input freeze in `bastion.test.sh` (active while `jump_holder == "bastion"`) guards the birth inputs. Ruled by CTO agent, 2026-12-17.)
+  - The J-d plan is gated on M4 (CTO E5). (Superseded 2026-12-18: M4 belonged to the Track B custody suite that the 2026-12-15 addendum below retires, and its job, rebuilding the bastion with only the new key, was discharged by Track A G1b (#14232, rebake run `49772673436`). J-d is the R10 re-flip of `local.jump_holder` to `"bastion"`; from J-d on, the R11 birth-input freeze in `bastion.test.sh` (active while `jump_holder == "bastion"`) guards the birth inputs. Ruled by CTO agent, 2026-12-17.)
 - **Endpoint.** The root's backend names the Soleur account's R2 host: the same host, privileged bucket and
   `GIT_DATA_ROOT_STATE_AWS_*` pair as `git-data-root-key` after #13199 P3 (#14068, runbook step 11). CTO ruling
   2026-12-14, superseding the 2026-12-13 ruling that made the root a member of `r2-legacy-endpoint-shrink.test.ts`:
