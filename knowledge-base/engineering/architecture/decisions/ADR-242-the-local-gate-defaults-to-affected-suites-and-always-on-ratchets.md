@@ -1331,7 +1331,7 @@ not restated here.
   first, then the member's `run_suite` label. `estimate` and `floor` rows are not measurements and are ignored. The
   lane prints each derived bound on its own `RATCHET_LANE bound` line; the member line is unchanged.
 - **Explicit override (T10).** An explicit `PREPUSH_LANE_MEMBER_TIMEOUT` below `B` wins verbatim, so a test can still
-  force a short bound. At or above `B` it is a floor: the derived bound can raise it, never lower it.
+  force a short bound. At or above `B` it is a floor the derived bound can raise; the `COND_TIMEOUT` ceiling still caps a member that has a measured row, so an explicit value above 900 s applies in full only to members without one.
 - **Hint split (T3).** At default bounds the UNMEASURED hint is byte-identical to before. At non-default bounds the
   lane names no `PREPUSH_LANE_` assignment and points at the verdict block instead. `ready-run-wait.md` step 3 is
   the only thing that decides the lane outcome; raw `$D/out` lines are diagnostics.

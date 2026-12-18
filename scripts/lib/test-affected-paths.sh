@@ -1219,6 +1219,7 @@ AFFECTED_SCRIPTS_WORKFLOW_CONSUMER_SUITES_PATHS=(
 # arm reads CI's run: lines as a registration source. Self-inclusion per the
 # file-header rule.
 AFFECTED_SCRIPTS_PRE_PUSH_RATCHET_LANE_PATHS=(
+  # No scripts/suite-durations.tsv edge (#14319): the lane reads it at runtime from the merged scratch; this suite reads fixture tables only.
   "scripts/pre-push-ratchet-lane.sh"
   "scripts/pre-push-ratchet-lane.test.sh"
   "scripts/lib/scratch-root.sh"
@@ -5191,6 +5192,7 @@ AFFECTED_PLUGINS_SOLEUR_TEST_PR_FANOUT_LEDGER_TEST_SH_PATHS=(
   "${_CLOSURE_LEAF_SCRATCH_ROOT[@]}"
   "scripts/lib/test-affected-paths.sh"               # THIS FILE
   "scripts/pr-fanout-ledger.txt"  # plugins/soleur/test/pr-fanout-ledger.test.sh:6
+  "scripts/lib/gha_if_split.py"  # plugins/soleur/test/pr-fanout-ledger.test.sh:150 (python import)
 )
 AFFECTED_PLUGINS_SOLEUR_TEST_RALPH_LOOP_TEST_SH_PATHS=(
   "${_CLOSURE_LEAF_SCRATCH_ROOT[@]}"
@@ -5380,6 +5382,7 @@ AFFECTED_PLUGINS_SOLEUR_TEST_LINT_SQUASH_CI_DIRECTIVES_TEST_SH_PATHS=(
   "scripts/lint-bot-synthetic-statuses.sh"
 )
 AFFECTED_PLUGINS_SOLEUR_TEST_REQUIRED_CHECKS_MERGE_GROUP_COVERAGE_TEST_SH_PATHS=(
+  "scripts/lib/gha_if_split.py"  # plugins/soleur/test/required-checks-merge-group-coverage.test.sh:81
   "glob:tests/scripts/*test-audit-ruleset-bypass*.sh"  # real read; exact-file spelling would reveal 24 accept rows
   "scripts/ci-required-ruleset-canonical-required-status-checks.json"  # plugins/soleur/test/required-checks-merge-group-coverage.test.sh:76
   "scripts/ci-cla-required-ruleset-canonical-required-status-checks.json"  # plugins/soleur/test/required-checks-merge-group-coverage.test.sh:77

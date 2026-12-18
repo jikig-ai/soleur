@@ -76,11 +76,24 @@
 # count reads `unknown` and is not overloaded. Its log is retained, never tailed
 # (a killed run's output is not a verdict). When every non-PASS member is an
 # overloaded TIMEOUT the lane ends `verdict=UNMEASURED` (exit 3, still not a
-# PASS): the host, not the branch, decided it; its hint names the one retry
-# with raised bounds. Any RED member, or a TIMEOUT at load <= cores, ends RED.
+# PASS): the host, not the branch, decided it; at default bounds its hint names
+# the one retry with raised bounds, and with any bound raised it names no
+# PREPUSH_LANE_ assignment (the READY_LANE verdict block in ready-run-wait.md
+# decides). Any RED member, or a TIMEOUT at load <= cores, ends RED.
 # A budget ABORT after an overloaded TIMEOUT, with no hard-RED member, carries
 # `retry=load` (that retry and UNMEASURED's are the same single retry;
 # ready-run-wait.md owns the text).
+# BRANCH-TIER BOUND (#14319). A branch-tier member with a `measured` row in the
+# MERGED tree's scripts/suite-durations.tsv runs under
+# min(COND_TIMEOUT, max(B, ceil(1.5 x measured_s))), measured_s = ms/1000
+# truncated (509421 ms -> 509 s -> 764). The row is found by exact repo path,
+# then by the member's run_suite label from the lane's own --enumerate-commands
+# probe (a degraded probe drops only the label key); path wins; `floor` and
+# `estimate` rows are ignored; no row or no table leaves MEMBER_TIMEOUT. When the bound differs
+# from MEMBER_TIMEOUT the lane prints its own
+# `RATCHET_LANE bound member=<name> measured_s=<n> bound_s=<b>` line before the
+# member runs; member_line never gains a field (the ready verdict block reads
+# its $4 and $NF). Fast and conditional members and LANE_BUDGET are unchanged.
 #
 # `--print-members` prints the member table and exits BEFORE any fetch, worktree
 # or suite runs — safe for preflight probes.
@@ -93,7 +106,11 @@
 #   PREPUSH_LANE_WORKTREE_DIR  — pin the scratch worktree path (a pre-existing
 #                                non-empty dir exercises the add-failure arm)
 #   PREPUSH_LANE_MEMBER_TIMEOUT / PREPUSH_LANE_FETCH_TIMEOUT /
-#   PREPUSH_LANE_CONDITIONAL_TIMEOUT / PREPUSH_LANE_BUDGET — bound overrides
+#   PREPUSH_LANE_CONDITIONAL_TIMEOUT / PREPUSH_LANE_BUDGET — bound overrides.
+#                                An explicit (non-empty) MEMBER_TIMEOUT below
+#                                the default 300 runs every branch member
+#                                verbatim; at or above it, it is the floor B
+#                                of the derived branch-tier bound above.
 #   PREPUSH_LANE_LOADAVG_FILE  — the load source read at a TIMEOUT (default
 #                                /proc/loadavg; first field = load1)
 #   PREPUSH_LANE_CORES         — the core count compared against it (default
@@ -133,15 +150,21 @@ for _v in ${!CI@} ${!GITHUB_@} ${!LEFTHOOK@} ${!GIT_TRACE@} GIT_CURL_VERBOSE; do
 done
 unset _v
 
-MEMBER_TIMEOUT="${PREPUSH_LANE_MEMBER_TIMEOUT:-300}"
+# Explicitness is read before the default assigns: an exported EMPTY value is not explicit (it falls to the default,
+# as `:-` does). branch_bound reads both.
+MEMBER_TIMEOUT_DEFAULT=300
+MEMBER_TIMEOUT_EXPLICIT="${PREPUSH_LANE_MEMBER_TIMEOUT:+1}"
+MEMBER_TIMEOUT="${PREPUSH_LANE_MEMBER_TIMEOUT:-$MEMBER_TIMEOUT_DEFAULT}"
 FETCH_TIMEOUT="${PREPUSH_LANE_FETCH_TIMEOUT:-90}"
-COND_TIMEOUT="${PREPUSH_LANE_CONDITIONAL_TIMEOUT:-900}"
+COND_TIMEOUT_DEFAULT=900
+COND_TIMEOUT="${PREPUSH_LANE_CONDITIONAL_TIMEOUT:-$COND_TIMEOUT_DEFAULT}"
 BRANCH_TIER_CAP=12
 # Whole-lane bound: per-member caps still permit a pathological tail (every
 # member timing out serially). Past this, dispatch stops and the lane ABORTs —
 # a lane that could not evaluate cannot certify (same fail-closed shape as
 # exit 2 elsewhere in this file).
-LANE_BUDGET="${PREPUSH_LANE_BUDGET:-1800}"
+LANE_BUDGET_DEFAULT=1800
+LANE_BUDGET="${PREPUSH_LANE_BUDGET:-$LANE_BUDGET_DEFAULT}"
 
 # --- Member table ---------------------------------------------------------------
 # Rows: name|tier|argv. tier ∈ fast|conditional. __BASE__ expands to the
@@ -968,6 +991,9 @@ done
 # allowlist — an ambient TEST_GROUP would override the positional group arg in
 # test-all.sh and silently enumerate the wrong group.
 declare -A NONSCRIPTS_FILES=() SCRIPTS_FILES=() ROWS_SPLIT_FILES=()
+# SUITE_LABEL[<suite path>] = the run_suite label of the first SUITE_COMMAND record naming it: the key
+# scripts/suite-durations.tsv uses for most suites (branch_bound's second lookup key).
+declare -A SUITE_LABEL=()
 MEMBERSHIP_OK=1
 RUNALL_REGISTERED=0
 if [[ -f "$SCRATCH/scripts/test-all.sh" ]]; then
@@ -989,6 +1015,7 @@ if [[ -f "$SCRATCH/scripts/test-all.sh" ]]; then
       [[ "$_eline" == "SUITE_COMMAND"$'\t'* ]] || continue
       _erest="${_eline#SUITE_COMMAND$'\t'}"
       [[ "$_erest" == *$'\t'* ]] || continue
+      _elabel="${_erest%%$'\t'*}"
       _eargv="${_erest#*$'\t'}"
       _is_rows_split=0
       if [[ "$_grp" == "scripts" ]]; then
@@ -999,6 +1026,7 @@ if [[ -f "$SCRATCH/scripts/test-all.sh" ]]; then
         case "$tok" in
           .github/scripts/test/run-all.sh) RUNALL_REGISTERED=1 ;;
           */*.test.sh|*/test_*.sh|*/test-*.sh)
+            [[ -n "${SUITE_LABEL[$tok]+x}" ]] || SUITE_LABEL["$tok"]="$_elabel"
             case "$_grp" in
               scripts)
                 if (( _is_rows_split == 1 )); then
@@ -1209,6 +1237,34 @@ ci_step_workflow() {
   esac
 }
 
+# branch_bound <repo-path> — sets BB_BOUND (the member's timeout) and BB_MEASURED (its measured seconds, empty when
+# no row was used). Not a capture subshell: the caller reads both globals. A branch member with a `measured` row in
+# the MERGED tree's scripts/suite-durations.tsv ($SCRATCH, never the operator's tree) runs under
+# min(COND_TIMEOUT, max(B, ceil(1.5 x measured_s))), measured_s = the row's ms / 1000, truncated. B is MEMBER_TIMEOUT
+# (the default, or an explicit PREPUSH_LANE_MEMBER_TIMEOUT at or above it, which is then a floor). An explicit value
+# below the default runs verbatim (the suite's seams). The row is looked up by exact repo path, then by the member's
+# run_suite label (SUITE_LABEL, only while the membership probe is whole); path wins. A missing or unreadable table,
+# no matching row, or a non-numeric bound gives the flat MEMBER_TIMEOUT (today's behaviour).
+branch_bound() {
+  local _bf="$1" _tbl="$SCRATCH/scripts/suite-durations.tsv" _lbl="" _ms="" _b
+  BB_BOUND="$MEMBER_TIMEOUT"; BB_MEASURED=""
+  [[ "$MEMBER_TIMEOUT" =~ ^[0-9]{1,9}$ && "$COND_TIMEOUT" =~ ^[0-9]{1,9}$ ]] || return 0
+  if [[ "$MEMBER_TIMEOUT_EXPLICIT" == 1 ]] && (( 10#$MEMBER_TIMEOUT < MEMBER_TIMEOUT_DEFAULT )); then return 0; fi
+  [[ -f "$_tbl" && -r "$_tbl" ]] || return 0
+  [[ "$MEMBERSHIP_OK" == 1 ]] && _lbl="${SUITE_LABEL[$_bf]:-}"
+  _ms="$(LC_ALL=C awk -F'\t' -v p="$_bf" -v l="$_lbl" '
+    $3 != "measured" || $2 !~ /^[0-9]+$/ { next }
+    $1 == p { print $2; hit = 1; exit }
+    l != "" && $1 == l && lv == "" { lv = $2 }
+    END { if (!hit && lv != "") print lv }' "$_tbl" 2>/dev/null)" || _ms=""
+  [[ "$_ms" =~ ^[0-9]{1,12}$ ]] || return 0
+  BB_MEASURED=$(( 10#$_ms / 1000 ))
+  _b=$(( (BB_MEASURED * 3 + 1) / 2 ))
+  (( _b > 10#$MEMBER_TIMEOUT )) || _b=$(( 10#$MEMBER_TIMEOUT ))
+  (( _b < 10#$COND_TIMEOUT )) || _b=$(( 10#$COND_TIMEOUT ))
+  BB_BOUND="$_b"
+}
+
 _br_count=0
 # A sourced fragment of a split suite (#13099) is an edit of its driver: the loop reads the driver, once.
 while IFS= read -r bf; do
@@ -1274,9 +1330,12 @@ while IFS= read -r bf; do
   _br_count=$((_br_count + 1))
   mlog="$PARENT/member-branch-${bslug}.log"
   assert_fixture_dir "$mlog"
+  # Its own line, never a member_line field: the ready verdict block's awk reads member_line's $4 and $NF.
+  branch_bound "$bf"
+  [[ "$BB_BOUND" == "$MEMBER_TIMEOUT" ]] || say "bound member=$(san "$bname") measured_s=$BB_MEASURED bound_s=$BB_BOUND"
   mrc=0
   _s="$(date +%s)"
-  ( cd "$SCRATCH" && run_bounded "$MEMBER_TIMEOUT" "${LANE_ENV[@]}" bash -- "$bf" ) \
+  ( cd "$SCRATCH" && run_bounded "$BB_BOUND" "${LANE_ENV[@]}" bash -- "$bf" ) \
     >"$mlog" 2>&1 || mrc=$?
   _e="$(date +%s)"
   case "$mrc" in
@@ -1287,7 +1346,7 @@ while IFS= read -r bf; do
   _extra=""
   if [[ "$mv" == TIMEOUT ]]; then timeout_load; _extra="$TL_FIELD"; fi
   member_line "$bname" "branch" "$mv" "$((_e - _s))" "$_extra"
-  tally_member "$bname" "$mlog" "$mv" "$MEMBER_TIMEOUT"
+  tally_member "$bname" "$mlog" "$mv" "$BB_BOUND"
 done < <(sed 's#^tests/scripts/argv-bearer-sweep/.*\.sh$#tests/scripts/test-argv-bearer-sweep.sh#' "$BRANCH_ALL" | awk '!seen[$0]++')
 # __DISPATCH_BLOCK_END__
 
@@ -1306,7 +1365,14 @@ if (( members_run == 0 )); then
   exit 1
 fi
 if (( members_red > 0 && members_hard_red == 0 )); then
-  verdict_out "UNMEASURED members=$members_run timeout=$members_timeout_over seconds=$(( $(date +%s) - T0 )) merge=$MERGE_STATE hint='host overloaded at the timeout: re-launch once with PREPUSH_LANE_MEMBER_TIMEOUT=600 PREPUSH_LANE_CONDITIONAL_TIMEOUT=1800 PREPUSH_LANE_BUDGET=3600'"
+  # The relaunch hint is for a default-bounds run only (its text is byte-pinned by the ready fence's R35). With any
+  # bound raised, the one retry is already spent or owned by the ready path: name no PREPUSH_LANE_ assignment.
+  if [[ "$MEMBER_TIMEOUT" == "$MEMBER_TIMEOUT_DEFAULT" && "$COND_TIMEOUT" == "$COND_TIMEOUT_DEFAULT" \
+        && "$LANE_BUDGET" == "$LANE_BUDGET_DEFAULT" ]]; then
+    verdict_out "UNMEASURED members=$members_run timeout=$members_timeout_over seconds=$(( $(date +%s) - T0 )) merge=$MERGE_STATE hint='host overloaded at the timeout: re-launch once with PREPUSH_LANE_MEMBER_TIMEOUT=600 PREPUSH_LANE_CONDITIONAL_TIMEOUT=1800 PREPUSH_LANE_BUDGET=3600'"
+  else
+    verdict_out "UNMEASURED members=$members_run timeout=$members_timeout_over seconds=$(( $(date +%s) - T0 )) merge=$MERGE_STATE hint='bounds already non-default: no lane-side retry; the READY_LANE verdict block decides'"
+  fi
   exit 3
 fi
 if (( members_red > 0 )); then
