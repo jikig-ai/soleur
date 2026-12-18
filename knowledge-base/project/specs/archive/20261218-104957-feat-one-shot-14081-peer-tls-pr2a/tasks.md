@@ -73,7 +73,7 @@ Rulings in force: R5, R6 as amended by C11, R8, F1, F2 as amended by C12, F3 rev
 - [x] 4.5 Rollback dry run on a scratch branch: `git diff origin/main...HEAD | git apply -R`, every suite green, record, discard.
 - [x] 4.6 `python3 scripts/lint-encryption-posture.py --repo-sweep`, `bash plugins/soleur/test/c4-count-parity.test.sh`, and the three-dot `git diff --quiet origin/main...HEAD -- <PR 2b files>`.
 - [x] 4.7 Review: `soleur:engineering:review:user-impact-reviewer` runs (CPO-6), and every finding is resolved.
-- [ ] 4.8 Within 60 min before merge, the Better Stack health re-read shows both hosts (CPO-4). `gh pr view 14349 --json closingIssuesReferences` is `[]`, and the body says `Ref #14081`.
+- [x] 4.8 Within 60 min before merge, the Better Stack health re-read shows both hosts (CPO-4). `gh pr view 14349 --json closingIssuesReferences` is `[]`, and the body says `Ref #14081`.
 
 ## Phase 5: Post-merge (automated reads, no SSH)
 
