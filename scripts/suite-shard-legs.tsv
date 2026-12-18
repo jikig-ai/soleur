@@ -660,6 +660,7 @@ scripts/lint-workflow-run-body-syntax	7
 scripts/lint-workflow-step-env-refs	7
 scripts/lint-workflow-step-env-refs-live	6
 scripts/live-verify-runner-pin-13706	2
+scripts/luks-monitor-split-soak-13796	7
 scripts/machinery-drain-actor-gate-13122	9
 scripts/marketplace-drift-check	12
 scripts/marketplace-manifest-validate	6

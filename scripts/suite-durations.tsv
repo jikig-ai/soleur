@@ -658,6 +658,7 @@ scripts/lint-workflow-run-body-syntax	3041	measured
 scripts/lint-workflow-step-env-refs	2671	measured
 scripts/lint-workflow-step-env-refs-live	1530	measured
 scripts/live-verify-runner-pin-13706	1612	measured
+scripts/luks-monitor-split-soak-13796	1740	floor
 scripts/machinery-drain-actor-gate-13122	2776	measured
 scripts/marketplace-drift-check	1309	measured
 scripts/marketplace-manifest-validate	654	measured
