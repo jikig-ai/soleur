@@ -154,7 +154,7 @@ render_stage() {
   assert_fixture_dir "$out"
   # NOTE: no heredoc opener in the needle — a literal one here opens a span in guard-vacuity-floor's
   # heredoc-blanker and hides this suite's own tail floor (it did exactly that before #10228).
-  awk '/doppler run --project soleur-inngest --config \${inngest_doppler_config\} -- bash -s.*LUKSEOF./{f=1;next} /^    LUKSEOF$/{f=0} f' "$CLOUD_INIT" \
+  awk '/doppler run --project soleur-inngest --config \${inngest_doppler_config\} .*-- bash -s.*LUKSEOF./{f=1;next} /^    LUKSEOF$/{f=0} f' "$CLOUD_INIT" \
     | sed -e 's/\$\${/${/g' -e 's/%%{/%{/g' \
           -e "s|\${inngest_luks_volume_id}|${LUKS_ID}|g" \
           -e "s|\${inngest_doppler_config}|${cfg}|g" \

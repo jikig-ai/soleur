@@ -370,6 +370,7 @@
 4	knowledge-base/project/specs/archive/20261118-222343-feat-one-shot-12600-syncpush-owner-approval/probes-12600/probe9.sh
 5	knowledge-base/project/specs/archive/20261118-222343-feat-one-shot-12600-syncpush-owner-approval/probes-12718-12714/probe1.sh
 1	knowledge-base/project/specs/archive/20261203-110740-feat-one-shot-13157-bastion-kernel-marker/bootstrap.sh
+2	knowledge-base/project/specs/archive/20261218-111258-feat-one-shot-13634-doppler-no-fallback/fallback-probe/run_probe.sh
 2	plugins/soleur/hooks/lib/log-rotation.sh
 3	plugins/soleur/hooks/memory-backstop.sh
 1	plugins/soleur/hooks/operator-stage-approval.sh
