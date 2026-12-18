@@ -329,6 +329,19 @@ if [[ "$checks" -lt "$STATIC_FLOOR" ]]; then
   exit 1
 fi
 
+# A fixture dir must be absolute and real: mktemp -t keeps a RELATIVE TMPDIR
+# relative, and git -C or rm -rf on such a path would act on the cwd.
+assert_fixture_dir() {
+  case "${1-}" in
+    "") printf 'FATAL: fixture dir is EMPTY; git -C "" would operate on %s\n' "$PWD" >&2; exit 2 ;;
+    */../*|*/..) printf 'FATAL: fixture dir %s contains ..; refusing\n' "$1" >&2; exit 2 ;;
+    /proc/*|/sys/*|/dev/*) printf 'FATAL: fixture dir %s is a synthetic-fs path; refusing\n' "$1" >&2; exit 2 ;;
+    /|//|/.) printf 'FATAL: fixture dir resolves to the filesystem root; refusing\n' >&2; exit 2 ;;
+    /*) : ;;
+    *)  printf 'FATAL: fixture dir %s is RELATIVE; refusing\n' "$1" >&2; exit 2 ;;
+  esac
+}
+
 # --- Behaviour: run the two poll steps' `run: |` bodies for real, against a
 # stub curl that serves a scripted sequence of deploy-status bodies (no
 # network, no secrets — the credential values below are synthetic tokens).
@@ -336,6 +349,7 @@ fi
 # (PRG_BEHAVIOUR=1); the static-only rows skip it to bound the self-test cost.
 if [ -z "${PRG_SELFTEST:-}" ] || [ "${PRG_BEHAVIOUR:-}" = 1 ]; then
   BEH="$(mktemp -d -t prg-beh.XXXXXXXX)" || { echo "FAIL: mktemp for the behaviour rows" >&2; exit 2; }
+  assert_fixture_dir "$BEH"
   trap '[ -n "${BEH:-}" ] && rm -rf "$BEH"; [ -n "${MUT:-}" ] && rm -rf "$MUT"' EXIT
   mkdir -p "$BEH/bin" "$BEH/fx"
   cat > "$BEH/bin/curl" <<'STUB'
@@ -465,16 +479,6 @@ fi
 # --- Self-test: the pins above must go RED on the edits they exist to catch.
 # Each mutant is a COPY of the real workflow fed through the PRG_WORKFLOW seam;
 # the suite re-invokes itself with PRG_SELFTEST=1 so rows cannot recurse. ---
-assert_fixture_dir() {
-  case "${1-}" in
-    "") printf 'FATAL: fixture dir is EMPTY; git -C "" would operate on %s\n' "$PWD" >&2; exit 2 ;;
-    */../*|*/..) printf 'FATAL: fixture dir %s contains ..; refusing\n' "$1" >&2; exit 2 ;;
-    /proc/*|/sys/*|/dev/*) printf 'FATAL: fixture dir %s is a synthetic-fs path; refusing\n' "$1" >&2; exit 2 ;;
-    /|//|/.) printf 'FATAL: fixture dir resolves to the filesystem root; refusing\n' >&2; exit 2 ;;
-    /*) : ;;
-    *)  printf 'FATAL: fixture dir %s is RELATIVE; refusing\n' "$1" >&2; exit 2 ;;
-  esac
-}
 if [ -z "${PRG_SELFTEST:-}" ]; then
   MUT="$(mktemp -d -t prg-mut.XXXXXXXX)" || { echo "FAIL: mktemp for the self-test" >&2; exit 2; }
   assert_fixture_dir "$MUT"

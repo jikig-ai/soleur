@@ -13,7 +13,7 @@ issues: ["#14081", "#14349", "#14375", "#14367"]
 
 PR 2a of #14081 moved the peer fan-out to `https://<peer>:9443` and restricted `webhook_tls_probe_silent` to the roster host names. CTO ruling D5 did that by adding `local.web_host_name` to server.tf and building a `host_name IN (...)` list from it.
 
-Every suite that selects on the changed files passed. CI then went red three times, each time on a guard that **reads a whole file** rather than the changed lines:
+Every suite that selects on the changed files passed. CI then went red on four guards, each of which **reads a whole file** rather than the changed lines:
 
 1. **web-hosts-generic C8** pins `hcloud_server.web`'s `name` to the inline ternary shape that `resolve_host_key` inverts. `name = local.web_host_name[each.key]` no longer matched that shape.
 2. **The private-IP ratchet** counts `10.0.1.10` across the repo. Two new peer-gate fixture lines used it: 294 against a ceiling of 292.
@@ -34,7 +34,7 @@ My first C8 fix reverted `name` to the inline ternary. That broke two more file-
 
 When a fix moves a literal into a variable, or duplicates an expression into a second site, the guards that break are the ones that **count or match over a whole file**: ratchets, `count(old) == 1` mutation anchors, shape censuses and lexer subsets. A diff-selected local run cannot see them, because none of them references the changed lines.
 
-Before moving a shared literal, grep for every guard that reads that file (`grep -rlF '<file basename>' **/*.test.sh`) and ask of each one: does it count, anchor or shape-match this text?
+Before moving a shared literal, find every guard that reads that file (`git grep -lF '<file basename>' -- '*.sh' '*.py' '*.ts'`; a `**/*.test.sh` glob needs globstar and misses `.claude/hooks`, `*.mutation.py` and `tests/scripts/test-*.sh`) and every guard that counts the literal repo-wide (`git grep -lF '<literal>'`, which finds ratchets such as `IP_CEIL` that never name the file). Ask of each one: does it count, anchor or shape-match this text?
 
 The fix direction matters as well. Teach the guard to follow the new indirection, or scope its anchor to a region. Never revert the change the ruling asked for, because the reverted form is itself pinned by the guards that were written for it.
 
@@ -48,7 +48,7 @@ The fix direction matters as well. Teach the guard to follow the new indirection
 6. **The registered infra suites gave an invalid run under load** (28 REDs, mostly timeouts). Recovery: re-measured the real failures one at a time; the operator ruled that CI is the gate. **Prevention:** never run the full infra runner on a loaded host; use CI.
 7. **A root run skipped the mode-000 row and fell below the assertion floor.** Recovery: `ROOT_SKIPS` floor arithmetic, the counter initialised to 0 in the suite, and an upper bound of 1. **Prevention:** a row that skips when run as root must carry a counted skip in the same edit that adds it.
 8. **The structural fix-round seat aborted on the seat-guard canary.** It is a general-purpose seat with guard-scope: no, so the canary does not apply to it. Recovery: respawned it without the canary. **Prevention:** a shared fix-round brief must branch on guard-scope and never give the canary to general-purpose seats.
-9. **CI went red on four file-wide guards that the diff-selected suites never run** (C8, the private-IP ratchet, the egress anchors, the luks timeout). Recovery: the fixes above. **Prevention:** before moving or duplicating a literal, list every test that reads the changed file and classify each as count, anchor or shape (this learning's key insight).
+9. **CI went red on file-wide guards that the diff-selected suites never run** (C8, the private-IP ratchet and the egress anchors; the S2 lexer subset is error 10 and the luks bound is error 18). Recovery: the fixes above. **Prevention:** before moving or duplicating a literal, list every test that reads the changed file and classify each as count, anchor or shape (this learning's key insight).
 10. **CI went red on the S2 lexer subset** because a quoted `${…}` sat inside a heredoc. Recovery: hoisted the list into a local. **Prevention:** inside a `<<-SQL` heredoc, interpolate only a bare reference; build any quoted list in its own local.
 11. **My first C8 fix reverted the D5 `name` line,** which broke a webhook-tls pin and pushed the `"web-1"` ratchet from 437 to 438. Recovery: restored D5 and made C8 follow the local. **Prevention:** before reverting a ruled change to satisfy one guard, grep for every pin of both forms.
 12. **The census flagged operator prose as dials:** a `<web-1>` placeholder, then an `echo` message, then the body of a `cat >&2 <<EOF` heredoc. Recovery: excluded `<>` from host characters, made message lines skip the dial check, and added control rows for each exemption. **Prevention:** run a census over the real tree before writing its contract, and fixture every message form it must ignore.
