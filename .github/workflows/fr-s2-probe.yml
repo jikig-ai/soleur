@@ -28,7 +28,7 @@ permissions: {}
 jobs:
   probe:
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 25
     environment: fr-s2-probe
     permissions:
       contents: read
@@ -40,8 +40,12 @@ jobs:
         with:
           persist-credentials: false
 
+      # Worst case from scripts/fr-s2-probe.sh constants: fixture 7 reads x 20 s + mirror clone 120 s + rev-list
+      # 120 s = 380 s; mint 3 x 20 s = 60 s; legs MEASURE_DEADLINE_S 300 s + an in-flight git leg (a 10 s backoff
+      # begun before the deadline, then init + fetch + rev-parse at `timeout 120` each = 370 s) = 670 s; total
+      # 1110 s < 1200 s. Job: 25 min = checkout + 20 + revoke 2 (3 x 20 s + 2 x 5 s), far under the 60-min token.
       - name: Run FR-S2 probe
-        timeout-minutes: 7
+        timeout-minutes: 20
         env:
           FR_S2_GITHUB_APP_ID: ${{ secrets.FR_S2_GITHUB_APP_ID }}
           FR_S2_MU1_FIXTURE_INSTALLATION_ID: ${{ secrets.FR_S2_MU1_FIXTURE_INSTALLATION_ID }}

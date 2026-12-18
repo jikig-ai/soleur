@@ -12,19 +12,28 @@
 #
 # Subcommands:
 #   measure  stages 1-6 (setup guards, fixture checks, mint, controls, reads, verdict).
-#   revoke   DELETE /installation/token for the token `measure` left in ${RUNNER_TEMP}/fr-s2/token. The
-#            workflow's `if: always()` step is the ONLY revoke path (no trap revoke).
+#   revoke   DELETE /installation/token for the token `measure` left in ${RUNNER_TEMP}/fr-s2/token (else a
+#            lone .token.* or mint.json), retried on 000/5xx, then wipes every credential file. The workflow's
+#            `if: always()` step is the ONLY revoke path (no trap revoke).
 #
 # Inputs (step-level env of the measure step only): FR_S2_GITHUB_APP_ID, FR_S2_MU1_FIXTURE_INSTALLATION_ID,
 # FR_S2_GITHUB_APP_PRIVATE_KEY (environment secrets), FR_S2_JOB_TOKEN (the job token, fixture metadata reads
-# only). All four are copied to unexported locals and `unset` before any network call, so no child curl or
-# git inherits them. Residual, stated on purpose: there is no closed-environment re-exec — the workflow
-# defines this step's environment, and the re-exec precedent (#12846) targets a broad agent environment.
+# only). All four are copied to unexported globals (`declare +x`, so a same-named inherited variable loses its
+# export attribute too) and `unset` as the first statements of stage_setup, before ANY external command
+# (mkdir, mktemp, awk, openssl, curl, git), so no child process inherits them. `dirname` is not used for the
+# same reason. Residual, stated on purpose: there is no closed-environment re-exec — the workflow defines this
+# step's environment, and the re-exec precedent (#12846) targets a broad agent environment.
+#
+# Private pair (#13946): NOT a constants-only edit. Besides the constants block, the private-pair PR must
+# parameterise four visibility-bound mechanisms: (1) meta_get reads the fork with JOB_TOKEN, which cannot see a
+# private fork in another network; (2) the anonymous parent mirror clone (fr_s2_sha_absent_from_mirror); (3)
+# `control i`, which expects an ANONYMOUS fork read to succeed; (4) the `scope=public_pair discharged=false`
+# literal on every final line. The private-read credential for (1)-(3) is TBD (ADR-325 note).
 #
 # Output hygiene (Guard 3): only fixed `FR_S2 ...` lines, `::add-mask::` lines and `::error::FR_S2 ...` are
 # printed. No body, header, Location, SHA or credential is ever printed. Every `::add-mask::` is a top-level
 # printf (a mask inside $(...) or a pipe never reaches the runner). The token is masked as the first
-# statement after the mint response is parsed; the JWT as soon as it is built; the derived git Basic value
+# statement after it is read back from the token file (persisted straight from the mint response); the JWT as soon as it is built; the derived git Basic value
 # before first use; each PEM body line after `\n` expansion.
 #
 # Credentials never ride argv: Bearer via scripts/lib/bearer-curl.sh (ADR-280, stdin config); git auth via
@@ -45,7 +54,7 @@ if [[ "${RUNNER_DEBUG:-}" == "1" ]]; then
   exit 78
 fi
 
-# ---- Constants: the public pair. A later private pair edits ONLY this block (and the bootstrap's). ----------
+# ---- Constants: the public pair (a private pair also needs the four mechanisms in the header). -------------
 readonly PARENT_REPO="jikig-ai/mu1-fixture"
 readonly PARENT_REPO_NAME="mu1-fixture"
 readonly FORK_OWNER="jikig-ai"
@@ -68,17 +77,22 @@ readonly ANON_RATE_LIMIT=60
 readonly RETRY_ATTEMPTS=3
 readonly RETRY_SLEEP_S=10
 readonly RETRY_BUDGET_S=120
+readonly REVOKE_ATTEMPTS=3
+readonly REVOKE_SLEEP_S=5
 MEASURE_DEADLINE_S=300
 # Test seam, disabled in GitHub Actions so an earlier step cannot shorten the measurement.
 if [[ "${GITHUB_ACTIONS:-}" != "true" && "${FR_S2_TEST_DEADLINE_S:-}" =~ ^[0-9]+$ ]]; then
   MEASURE_DEADLINE_S="$FR_S2_TEST_DEADLINE_S"
 fi
 
-ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# Builtins only (no `dirname` child): the four inputs are still in the environment here.
+_fr_s2_src="${BASH_SOURCE[0]}"
+[[ "$_fr_s2_src" == */* ]] || _fr_s2_src="./$_fr_s2_src"
+ROOT="$(cd "${_fr_s2_src%/*}/.." && pwd)"
 # shellcheck source=scripts/lib/bearer-curl.sh
 source "$ROOT/scripts/lib/bearer-curl.sh" || { printf '::error::FR_S2 setup=lib_missing\n' >&2; exit 1; }
 
-CURL_API=(-sS --max-time 20 --max-filesize 5000000
+CURL_API=(-sS --proto '=https' --max-time 20 --max-filesize 5000000
   -H 'Accept: application/vnd.github+json' -H 'X-GitHub-Api-Version: 2022-11-28' -H 'User-Agent: soleur-fr-s2-probe')
 GIT_OPTS=(-c credential.helper= -c protocol.version=2 -c http.followRedirects=false)
 GIT_SCRUB=(-u GIT_TRACE -u GIT_TRACE_CURL -u GIT_TRACE_CURL_NO_DATA -u GIT_TRACE_PACKET -u GIT_TRACE_PACKFILE
@@ -95,6 +109,10 @@ FR_S2_JWT=""
 FR_S2_TOKEN=""
 FR_S2_BASIC=""
 JUNK_BASIC=""
+PEM_RAW=""
+# An assignment keeps an INHERITED export attribute: drop it, so a same-named variable from an earlier step's
+# $GITHUB_ENV or a job-level env never hands a credential to a child process.
+declare +x APP_ID INSTALLATION_ID JOB_TOKEN FR_S2_JWT FR_S2_TOKEN FR_S2_BASIC JUNK_BASIC PEM_RAW
 TOKEN_RATE_LIMIT=""
 FORK_SHA=""
 FORK_BLOB=""
@@ -109,6 +127,8 @@ LEG_RL=""
 LEG_HOST_API=0
 SHAPE_VERDICT=""
 SHAPE_WIRING=""
+SHAPE_SKIPPED=0
+JUNK_ACCEPTED=0
 REDUCED=""
 
 wipe() {
@@ -119,11 +139,13 @@ wipe() {
   done
 }
 
-# Everything measure wrote except the token and its expires_at (the always() revoke step reads those).
+# Everything measure wrote except the token and its expires_at (the always() revoke step reads those). A mint
+# response whose token never reached the token file is LEFT for the revoke step, which revokes and wipes it.
 cleanup_measure() {
   wipe "$PEMF"
   if [[ -n "$STATE_DIR" && -d "$STATE_DIR" ]]; then
-    wipe "$STATE_DIR/body" "$STATE_DIR/hdr" "$STATE_DIR/app.json" "$STATE_DIR/mint.json" \
+    [[ -f "$STATE_DIR/token" ]] && wipe "$STATE_DIR/mint.json"
+    wipe "$STATE_DIR/body" "$STATE_DIR/hdr" "$STATE_DIR/app.json" \
       "$STATE_DIR/mint-req.json" "$STATE_DIR/rate.json" "$STATE_DIR/meta.json" "$STATE_DIR/git.err"
     [[ -d "$STATE_DIR/git" ]] && rm -rf -- "${STATE_DIR:?}/git"
     [[ -d "$STATE_DIR/home" ]] && rm -rf -- "${STATE_DIR:?}/home"
@@ -131,7 +153,17 @@ cleanup_measure() {
 }
 
 setup_fail() { printf 'FR_S2 setup=%s\n' "$1"; exit 1; }
-drift_fail() { printf 'FR_S2 setup=fixture_drift reason=%s fix=%s\n' "$1" "$BOOTSTRAP_SCRIPT"; exit 1; }
+# drift_fail REASON [SUBCOMMAND] — `fix=<script>:<subcommand>` is printed ONLY for a cause that subcommand
+# repairs (fork_missing, a 404 file_missing). Every other reason names the measured cause and no command:
+# `fr-s2-fixture-bootstrap.sh fork` refuses those (not_public, name_taken, wrong_author, sha_in_parent, ...).
+drift_fail() {
+  if [[ -n "${2:-}" ]]; then
+    printf 'FR_S2 setup=fixture_drift reason=%s fix=%s:%s\n' "$1" "$BOOTSTRAP_SCRIPT" "$2"
+  else
+    printf 'FR_S2 setup=fixture_drift reason=%s\n' "$1"
+  fi
+  exit 1
+}
 mint_fail() { printf 'FR_S2 mint=%s\n' "$1"; exit 1; }
 
 b64url() { base64 -w 0 | tr '+/' '-_' | tr -d '=\n'; }
@@ -148,19 +180,20 @@ state_dir_init() {
 
 # ---- Stage 1: setup guards (no network) -------------------------------------------------------------------
 stage_setup() {
-  state_dir_init
-  local v
-  for v in FR_S2_GITHUB_APP_ID FR_S2_MU1_FIXTURE_INSTALLATION_ID FR_S2_GITHUB_APP_PRIVATE_KEY FR_S2_JOB_TOKEN; do
-    [[ -n "${!v:-}" ]] || setup_fail credential_missing
-  done
-  APP_ID="$FR_S2_GITHUB_APP_ID"
-  INSTALLATION_ID="$FR_S2_MU1_FIXTURE_INSTALLATION_ID"
+  # Copy and unset FIRST: everything below forks external commands (mkdir, mktemp, awk, openssl).
+  APP_ID="${FR_S2_GITHUB_APP_ID:-}"
+  INSTALLATION_ID="${FR_S2_MU1_FIXTURE_INSTALLATION_ID:-}"
   # shellcheck disable=SC2034  # read by NAME inside bc_curl / bc_ok_var (indirect expansion)
-  JOB_TOKEN="$FR_S2_JOB_TOKEN"
+  JOB_TOKEN="${FR_S2_JOB_TOKEN:-}"
+  PEM_RAW="${FR_S2_GITHUB_APP_PRIVATE_KEY:-}"
+  unset FR_S2_GITHUB_APP_PRIVATE_KEY FR_S2_GITHUB_APP_ID FR_S2_MU1_FIXTURE_INSTALLATION_ID FR_S2_JOB_TOKEN GH_TOKEN GITHUB_TOKEN
+  [[ -n "$APP_ID" && -n "$INSTALLATION_ID" && -n "$JOB_TOKEN" && -n "$PEM_RAW" ]] || setup_fail credential_missing
+  state_dir_init
   PEMF="$(mktemp "$STATE_DIR/.pem.XXXXXXXX")" || setup_fail state_dir_unwritable
   trap cleanup_measure EXIT
-  printf '%s' "$FR_S2_GITHUB_APP_PRIVATE_KEY" | awk '{gsub(/\\n/, "\n"); printf "%s\n", $0}' > "$PEMF"
-  unset FR_S2_GITHUB_APP_PRIVATE_KEY FR_S2_GITHUB_APP_ID FR_S2_MU1_FIXTURE_INSTALLATION_ID FR_S2_JOB_TOKEN GH_TOKEN GITHUB_TOKEN
+  # The key reaches awk on stdin, never through its environment or argv.
+  printf '%s' "$PEM_RAW" | awk '{gsub(/\\n/, "\n"); printf "%s\n", $0}' > "$PEMF"
+  PEM_RAW=""
   local pem_line
   while IFS= read -r pem_line || [[ -n "$pem_line" ]]; do
     [[ -n "$pem_line" && "$pem_line" != -----* ]] || continue
@@ -239,7 +272,7 @@ stage_fixture() {
   hermetic_init
   local vis parent is_fork prs
   meta_get "repos/$FORK_REPO"
-  [[ "$REPLY" == 404 ]] && drift_fail fork_missing
+  [[ "$REPLY" == 404 ]] && drift_fail fork_missing fork
   meta_ok_or_unreadable fork
   is_fork="$(jqm '.fork')"
   parent="$(jqm '.parent.full_name // empty')"
@@ -250,7 +283,7 @@ stage_fixture() {
   [[ "$FORK_BRANCH" =~ ^[A-Za-z0-9._/-]+$ ]] || drift_fail wrong_parent
 
   meta_get "repos/$FORK_REPO/contents/$FORK_FILE"
-  [[ "$REPLY" == 404 ]] && drift_fail file_missing
+  [[ "$REPLY" == 404 ]] && drift_fail file_missing fork
   meta_ok_or_unreadable fork_file
   FORK_BLOB="$(jqm '.sha // empty')"
   [[ "$FORK_BLOB" =~ ^[0-9a-f]{40}$ ]] || drift_fail file_missing
@@ -317,18 +350,18 @@ stage_mint() {
   wipe "$STATE_DIR/mint-req.json"
   [[ "$REPLY" == 401 ]] && { wipe "$STATE_DIR/mint.json"; mint_fail unauthorized; }
   [[ "$REPLY" == 201 ]] || { wipe "$STATE_DIR/mint.json"; printf 'FR_S2 mint=failed stage=access_tokens http=%s\n' "$REPLY"; exit 1; }
-  FR_S2_TOKEN="$(jq -r '.token // empty' "$STATE_DIR/mint.json" 2>/dev/null)" || FR_S2_TOKEN=""
-  printf '::add-mask::%s\n' "$FR_S2_TOKEN"
-  bc_ok_var FR_S2_TOKEN || { wipe "$STATE_DIR/mint.json"; mint_fail token_shape; }
-
-  # Atomic: a temp file in the same 0700 dir, then mv — a killed step never leaves a partial token.
+  # Persist the token BEFORE any check of it: the always() revoke can revoke only what is on disk. Atomic: a
+  # temp file in the same 0700 dir, then mv — a killed step never leaves a partial token. Until the mv lands,
+  # the revoke step falls back to a lone .token.* and then to mint.json (cleanup_measure leaves it for that).
   local tmp exp
-  tmp="$(mktemp "$STATE_DIR/.token.XXXXXXXX")" || { wipe "$STATE_DIR/mint.json"; mint_fail state_dir_unwritable; }
-  printf '%s' "$FR_S2_TOKEN" > "$tmp"
+  tmp="$(mktemp "$STATE_DIR/.token.XXXXXXXX")" || mint_fail state_dir_unwritable
+  jq -j '.token // empty' "$STATE_DIR/mint.json" > "$tmp" 2>/dev/null || true
   if ! chmod 600 -- "$tmp" || ! mv -f -- "$tmp" "$STATE_DIR/token"; then
-    wipe "$tmp" "$STATE_DIR/mint.json"
     mint_fail state_dir_unwritable
   fi
+  FR_S2_TOKEN="$(< "$STATE_DIR/token")"
+  printf '::add-mask::%s\n' "$FR_S2_TOKEN"
+  bc_ok_var FR_S2_TOKEN || mint_fail token_shape
   exp="$(jq -r '.expires_at // empty' "$STATE_DIR/mint.json" 2>/dev/null)"
   if [[ "$exp" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]]; then
     printf '%s\n' "$exp" > "$STATE_DIR/expires_at"
@@ -383,7 +416,8 @@ http_attempt() { # <shape> <auth> <url> <want sha>
     code="$(bc_curl fr-s2-probe 'Authorization:Bearer :FR_S2_TOKEN' -- "${CURL_API[@]}" \
       -o "$body" -D "$hdr" -w '%{http_code}' "$url")" || true
   else
-    code="$(curl --disable "${CURL_API[@]}" -o "$body" -D "$hdr" -w '%{http_code}' "$url" 2>/dev/null)" || true
+    # The same confinement bc_curl puts first on every token leg, so both compared legs take one network path.
+    code="$(curl --disable --noproxy '*' "${CURL_API[@]}" -o "$body" -D "$hdr" -w '%{http_code}' "$url" 2>/dev/null)" || true
   fi
   norm_code "$code"
   code="$REPLY"
@@ -419,7 +453,7 @@ http_leg() { # <shape> <target> <auth>
   local shape="$1" target="$2" auth="$3" repo sha url attempt=1
   if deadline_passed; then
     printf 'FR_S2 read=%s target=%s auth=%s skipped=deadline\n' "$shape" "$target" "$auth"
-    LEG_CLASS=inconclusive; LEG_RL=""; SHAPE_WIRING=unproven
+    LEG_CLASS=inconclusive; LEG_RL=""; SHAPE_WIRING=skipped; SHAPE_SKIPPED=1
     return 0
   fi
   target_repo "$target"; repo="$REPLY"
@@ -486,7 +520,7 @@ git_leg() { # <target> <auth>
   local target="$1" auth="$2" repo sha attempt=1
   if deadline_passed; then
     printf 'FR_S2 read=upload_pack target=%s auth=%s skipped=deadline\n' "$target" "$auth"
-    LEG_CLASS=inconclusive
+    LEG_CLASS=inconclusive; SHAPE_WIRING=skipped; SHAPE_SKIPPED=1
     return 0
   fi
   target_repo "$target"; repo="$REPLY"
@@ -517,18 +551,22 @@ control() { # <id> <shape> <target> <auth> <want class>
 }
 
 # fr_s2_shape_verdict CONTROL_FAILED WIRING TOKEN_CLASS ANON_CLASS -> REPLY
+# The unsafe direction wins: token success + anonymous deny IS the token_delta signature, and the asymmetry
+# itself shows the token was carried, so an unproven (or deadline-skipped) wiring never downgrades it. A failed
+# control still does: then the shape cannot tell a fork-object read from any read.
 fr_s2_shape_verdict() {
+  if [[ "$1" == 0 && "$3:$4" == success:deny ]]; then REPLY=token_delta; return 0; fi
   if [[ "$1" != 0 || "$2" != ok || "$3" == inconclusive || "$4" == inconclusive ]]; then REPLY=inconclusive; return 0; fi
   case "$3:$4" in
     success:success) REPLY=no_token_delta ;;
-    success:deny) REPLY=token_delta ;;
     deny:deny) REPLY=not_readable ;;
     *) REPLY=inconclusive ;;
   esac
 }
 
-# fr_s2_reduce VERDICT... -> REDUCED, by precedence token_delta > inconclusive > not_readable > no_token_delta.
-# An empty list is inconclusive: no measurement is never a result.
+# fr_s2_reduce VERDICT... -> REDUCED, by precedence token_delta > inconclusive > no_token_delta > not_readable
+# (exposure-pessimistic: a shape whose token read the fork object outranks one that read nothing, so a mixed run
+# never reports the least-exposure word). An empty list is inconclusive: no measurement is never a result.
 fr_s2_reduce() {
   local v has_td=0 has_inc=0 has_nr=0 has_ntd=0
   for v in "$@"; do
@@ -541,8 +579,8 @@ fr_s2_reduce() {
   done
   if (( has_td )); then REDUCED=token_delta
   elif (( has_inc )); then REDUCED=inconclusive
-  elif (( has_nr )); then REDUCED=not_readable
   elif (( has_ntd )); then REDUCED=no_token_delta
+  elif (( has_nr )); then REDUCED=not_readable
   else REDUCED=inconclusive
   fi
 }
@@ -552,15 +590,21 @@ measure_shape() { # <shape>
   local shape="$1" tok anon
   CONTROL_FAILED=0
   SHAPE_WIRING=ok
+  SHAPE_SKIPPED=0
+  JUNK_ACCEPTED=0
   control i "$shape" fork anon success
   control ii "$shape" parent_reachable token success
   if [[ "$shape" == upload_pack ]]; then
     # (ii-w) for git: the same GIT_CONFIG_* path with a deliberately invalid extraheader must be refused.
+    # Only GitHub ACCEPTING it (git rc 0) records JUNK_ACCEPTED; a refusal of any other class, or a deadline
+    # skip, is an unproven measurement that stays in the run verdict.
     if deadline_passed; then
-      SHAPE_WIRING=unproven
+      printf 'FR_S2 read=upload_pack target=parent_reachable auth=junk skipped=deadline\n'
+      SHAPE_WIRING=skipped; SHAPE_SKIPPED=1
     else
       git_attempt junk "$PARENT_REPO" "$PARENT_HEAD"
       printf 'FR_S2 read=upload_pack target=parent_reachable auth=junk git=%s\n' "$REPLY"
+      [[ "$REPLY" == 0:* ]] && JUNK_ACCEPTED=1
       [[ "$REPLY" == *:auth ]] || SHAPE_WIRING=unproven
     fi
   fi
@@ -586,9 +630,15 @@ cmd_measure() {
     verdicts+=("$SHAPE_VERDICT")
   done
   measure_shape upload_pack
-  # Unproven git wiring: reported on its own line above and EXCLUDED from the run verdict (it would
-  # otherwise make every run inconclusive where GitHub does not refuse a junk credential on a public repo).
-  [[ "$SHAPE_WIRING" == ok ]] && verdicts+=("$SHAPE_VERDICT")
+  # upload_pack is EXCLUDED from the run verdict on exactly one cause: GitHub accepted the junk credential
+  # (the measured shape cannot prove the token was carried on a public repo), every leg ran (no deadline skip),
+  # and the shape is not token_delta. Anything else — a deadline skip, a junk refusal of another class — is
+  # included, so an unmeasured git path makes the run inconclusive, never green.
+  if [[ "$JUNK_ACCEPTED" == 1 && "$SHAPE_SKIPPED" == 0 && "$SHAPE_VERDICT" != token_delta ]]; then
+    printf 'FR_S2 shape=upload_pack excluded=junk_credential_accepted\n'
+  else
+    verdicts+=("$SHAPE_VERDICT")
+  fi
   fr_s2_reduce "${verdicts[@]}"
   printf 'FR_S2 verdict=%s scope=public_pair discharged=false\n' "$REDUCED"
   case "$REDUCED" in
@@ -598,20 +648,45 @@ cmd_measure() {
   esac
 }
 
+# Every credential-bearing file measure can leave behind, including after a SIGKILL mid-write.
+revoke_wipe_all() {
+  wipe "$STATE_DIR/token" "$STATE_DIR/mint.json" "$STATE_DIR"/.token.* "$STATE_DIR"/.pem.*
+}
+
 cmd_revoke() {
   state_dir_init
-  local tokf="$STATE_DIR/token" code exp=""
-  if [[ ! -s "$tokf" ]]; then
-    wipe "$tokf"
+  local tokf="$STATE_DIR/token" src="" f code exp="" attempt=1
+  # The token file; else a lone .token.* (a kill between write and mv); else the mint response itself.
+  if [[ -s "$tokf" ]]; then
+    src="$tokf"
+  else
+    for f in "$STATE_DIR"/.token.*; do [[ -s "$f" ]] && src="$f"; done
+  fi
+  if [[ -n "$src" ]]; then
+    FR_S2_TOKEN="$(< "$src")"
+    printf '::add-mask::%s\n' "$FR_S2_TOKEN"
+  elif [[ -s "$STATE_DIR/mint.json" ]]; then
+    FR_S2_TOKEN="$(jq -j '.token // empty' "$STATE_DIR/mint.json" 2>/dev/null)"
+    printf '::add-mask::%s\n' "$FR_S2_TOKEN"
+  fi
+  if [[ -z "$FR_S2_TOKEN" ]]; then
+    revoke_wipe_all
     printf 'FR_S2 revoke=skipped\n'
     exit 0
   fi
-  FR_S2_TOKEN="$(< "$tokf")"
-  printf '::add-mask::%s\n' "$FR_S2_TOKEN"
-  code="$(bc_curl fr-s2-probe 'Authorization:Bearer :FR_S2_TOKEN' -- "${CURL_API[@]}" -X DELETE \
-    -o /dev/null -w '%{http_code}' "$API/installation/token")" || true
-  norm_code "$code"
-  wipe "$tokf"
+  # Bounded retry on a transport failure (000) or a 5xx only; 401/404 mean the token is already dead or
+  # unknown, and a retry cannot change them. Worst case 3 x 20 s + 2 x 5 s = 70 s, inside the step's 2 min.
+  while :; do
+    code="$(bc_curl fr-s2-probe 'Authorization:Bearer :FR_S2_TOKEN' -- "${CURL_API[@]}" -X DELETE \
+      -o /dev/null -w '%{http_code}' "$API/installation/token")" || true
+    norm_code "$code"
+    [[ "$REPLY" == 000 || "$REPLY" == 5?? ]] || break
+    (( attempt < REVOKE_ATTEMPTS )) || break
+    sleep "$REVOKE_SLEEP_S"
+    attempt=$((attempt + 1))
+  done
+  # Wiped only now, once the outcome is known: no later step can revoke it, and the runner is discarded.
+  revoke_wipe_all
   if [[ "$REPLY" == 204 ]]; then
     wipe "$STATE_DIR/expires_at"
     printf 'FR_S2 revoke=ok\n'

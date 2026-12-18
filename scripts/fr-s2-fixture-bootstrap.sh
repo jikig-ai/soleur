@@ -23,7 +23,8 @@
 #   retire  delete the three environment secrets (idempotent; authority-reducing). Never touches the fork.
 #   all     fork, then relay.
 #
-# Prints only fixed `FR_S2_BOOTSTRAP ...` lines. Exit 0 done; 1 refused or failed (named); 64 usage;
+# Prints only fixed `FR_S2_BOOTSTRAP ...` lines; a `rerun=<script>:<subcommand>` hint names a subcommand of the
+# usage list below, and only where re-running it repairs the cause. Exit 0 done; 1 refused or failed (named); 64 usage;
 # 78 refused under xtrace or RUNNER_DEBUG=1.
 set -uo pipefail
 case "$-" in
@@ -34,7 +35,11 @@ if [[ "${RUNNER_DEBUG:-}" == "1" ]]; then
   exit 78
 fi
 
-# ---- Constants: the public pair. A later private pair edits ONLY this block (and the probe's). ------------
+# Private pair (#13946): NOT a constants-only edit. The private-pair PR must also parameterise the four
+# visibility-bound mechanisms of scripts/fr-s2-probe.sh: meta_get on JOB_TOKEN, the anonymous parent mirror clone
+# (fr_s2_sha_absent_from_mirror; this script's own anonymous mirror too), `control i` (anonymous fork read must
+# succeed), and the `scope=public_pair discharged=false` literal. The private-read credential is TBD (ADR-325 note).
+# ---- Constants: the public pair. ---------------------------------------------------------------------------
 readonly PARENT_REPO="jikig-ai/mu1-fixture"
 readonly FORK_OWNER="jikig-ai"
 readonly FORK_NAME="mu1-fixture-fork"
@@ -147,8 +152,8 @@ cmd_fork() {
     branch=""
     sleep "$POLL_SLEEP_S"
   done
-  [[ -n "$branch" ]] || die "fork=not_ready rerun=scripts/fr-s2-fixture-bootstrap.sh"
-  [[ "$(jqg '.object.sha // empty')" =~ ^[0-9a-f]{40}$ ]] || die "fork=not_ready rerun=scripts/fr-s2-fixture-bootstrap.sh"
+  [[ -n "$branch" ]] || die "fork=not_ready rerun=scripts/fr-s2-fixture-bootstrap.sh:fork"
+  [[ "$(jqg '.object.sha // empty')" =~ ^[0-9a-f]{40}$ ]] || die "fork=not_ready rerun=scripts/fr-s2-fixture-bootstrap.sh:fork"
 
   # The synthetic fork-only commit: skipped when present and well-formed, never overwritten otherwise.
   gh_get "repos/$FORK_REPO/contents/$FORK_FILE"

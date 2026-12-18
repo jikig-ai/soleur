@@ -6,7 +6,8 @@
 #   1. Structural pins on .github/workflows/fr-s2-probe.yml (dispatch-only, permissions, single gated job,
 #      step env, always() revoke, no artifact/cache, no `${{` in run:, banned tokens absent).
 #   2. Guard 1 (TR4, moved here from scheduled-egress-injector-watch.test.sh): exactly one dispatch-only
-#      workflow binds environment fr-s2-probe; mutation rows 1-9 run in-process over the live tree.
+#      workflow binds environment fr-s2-probe; mutation rows 1-14 run in-process over the live tree; the
+#      exact templated-environment allowlist is compared with its TS copy in terraform-target-parity.test.ts.
 #   3. Guard 2 (thin pin, CTO D3): the three FR_S2_* secret names occur under .github/ only in job `probe`.
 #   4. Guard 3: static output-vocabulary scan over both scripts and the workflow, mask-site and mask-first
 #      order pins, and a dynamic canary property over every stub scenario with a scenario-count floor.
@@ -83,79 +84,98 @@ fi
 # ---------------------------------------------------------------------------------------------------------
 wf_out="$(python3 -I - "$WORKFLOW" <<'PY'
 import re, sys, yaml
-path = sys.argv[1]
-raw = open(path, encoding="utf-8").read()
-doc = yaml.safe_load(raw)
-errs = []
-on = doc.get("on", doc.get(True)) if isinstance(doc, dict) else None
-if not isinstance(on, dict) or sorted(on.keys()) != ["workflow_dispatch"]:
-    errs.append(f"on must be exactly workflow_dispatch: {on!r}")
-elif on.get("workflow_dispatch") not in (None, {}):
-    errs.append("workflow_dispatch must declare no inputs")
-if doc.get("permissions") != {}:
-    errs.append(f"top-level permissions must be {{}}: {doc.get('permissions')!r}")
-if doc.get("defaults") is not None or doc.get("env") is not None:
-    errs.append("no top-level defaults/env")
-jobs = doc.get("jobs") or {}
-if sorted(jobs) != ["probe"]:
-    errs.append(f"jobs must be exactly [probe]: {sorted(jobs)}")
-job = jobs.get("probe") or {}
-if job.get("permissions") != {"contents": "read"}:
-    errs.append(f"job permissions must be exactly contents:read: {job.get('permissions')!r}")
-if job.get("environment") != "fr-s2-probe":
-    errs.append(f"job environment must be fr-s2-probe: {job.get('environment')!r}")
-if job.get("timeout-minutes") != 10 or job.get("runs-on") != "ubuntu-24.04":
-    errs.append("job timeout-minutes 10 on ubuntu-24.04")
-if job.get("concurrency") != {"group": "fr-s2-probe", "cancel-in-progress": False}:
-    errs.append(f"job concurrency: {job.get('concurrency')!r}")
-if "env" in job or "if" in job or "needs" in job or "strategy" in job:
-    errs.append("job must carry no env/if/needs/strategy")
-steps = job.get("steps") or []
-if len(steps) != 3:
-    errs.append(f"exactly 3 steps, got {len(steps)}")
-else:
-    co, meas, rev = steps
-    if not re.fullmatch(r"actions/checkout@[0-9a-f]{40}", str(co.get("uses", ""))):
-        errs.append("step 1 must be a SHA-pinned actions/checkout")
-    if (co.get("with") or {}).get("persist-credentials") is not False:
-        errs.append("checkout must set persist-credentials: false")
-    if str(meas.get("run", "")).strip() != "bash scripts/fr-s2-probe.sh measure":
-        errs.append("step 2 must run scripts/fr-s2-probe.sh measure")
-    if meas.get("timeout-minutes") != 7:
-        errs.append("measure step timeout-minutes 7")
-    want_env = {
-        "FR_S2_GITHUB_APP_ID": "${{ secrets.FR_S2_GITHUB_APP_ID }}",
-        "FR_S2_MU1_FIXTURE_INSTALLATION_ID": "${{ secrets.FR_S2_MU1_FIXTURE_INSTALLATION_ID }}",
-        "FR_S2_GITHUB_APP_PRIVATE_KEY": "${{ secrets.FR_S2_GITHUB_APP_PRIVATE_KEY }}",
-        "FR_S2_JOB_TOKEN": "${{ github.token }}",
-    }
-    if meas.get("env") != want_env:
-        errs.append(f"measure step env must be exactly the three secrets plus the job token: {sorted((meas.get('env') or {}))}")
-    if str(rev.get("if", "")).strip() not in ("always()", "${{ always() }}"):
-        errs.append("last step must be if: always()")
-    if str(rev.get("run", "")).strip() != "bash scripts/fr-s2-probe.sh revoke":
-        errs.append("last step must run scripts/fr-s2-probe.sh revoke")
-    if rev.get("timeout-minutes") != 2:
-        errs.append("revoke step timeout-minutes 2")
-    if "secrets." in yaml.safe_dump(rev.get("env") or {}):
-        errs.append("revoke step env must name no secrets.*")
-for i, st in enumerate(steps):
-    uses = str(st.get("uses", ""))
-    if "upload-artifact" in uses or uses.startswith("actions/cache") or "/cache@" in uses:
-        errs.append(f"step {i + 1}: artifact/cache step")
-    if "${{" in str(st.get("run", "")):
-        errs.append(f"step {i + 1}: ${{{{ inside run:")
-    if "continue-on-error" in st:
-        errs.append(f"step {i + 1}: continue-on-error")
-text = raw.lower()
-if ".test.sh" in text:
-    errs.append("names a .test.sh")
-if re.search(r"set\s+-[a-z]*x", raw) or re.search(r"curl\s+(-[a-z]*v|--verbose)", raw):
-    errs.append("set -x / curl -v")
-print("WF_OK" if not errs else "WF_BAD:" + " | ".join(errs))
+
+def wf_errs(raw):
+    doc = yaml.safe_load(raw)
+    errs = []
+    on = doc.get("on", doc.get(True)) if isinstance(doc, dict) else None
+    if not isinstance(on, dict) or sorted(on.keys()) != ["workflow_dispatch"]:
+        errs.append(f"on must be exactly workflow_dispatch: {on!r}")
+    elif on.get("workflow_dispatch") not in (None, {}):
+        errs.append("workflow_dispatch must declare no inputs")
+    if doc.get("permissions") != {}:
+        errs.append(f"top-level permissions must be {{}}: {doc.get('permissions')!r}")
+    if doc.get("defaults") is not None or doc.get("env") is not None:
+        errs.append("no top-level defaults/env")
+    jobs = doc.get("jobs") or {}
+    if sorted(jobs) != ["probe"]:
+        errs.append(f"jobs must be exactly [probe]: {sorted(jobs)}")
+    job = jobs.get("probe") or {}
+    if job.get("permissions") != {"contents": "read"}:
+        errs.append(f"job permissions must be exactly contents:read: {job.get('permissions')!r}")
+    if job.get("environment") != "fr-s2-probe":
+        errs.append(f"job environment must be fr-s2-probe: {job.get('environment')!r}")
+    if job.get("timeout-minutes") != 25 or job.get("runs-on") != "ubuntu-24.04":
+        errs.append("job timeout-minutes 25 on ubuntu-24.04")
+    if job.get("concurrency") != {"group": "fr-s2-probe", "cancel-in-progress": False}:
+        errs.append(f"job concurrency: {job.get('concurrency')!r}")
+    if "env" in job or "if" in job or "needs" in job or "strategy" in job:
+        errs.append("job must carry no env/if/needs/strategy")
+    steps = job.get("steps") or []
+    if len(steps) != 3:
+        errs.append(f"exactly 3 steps, got {len(steps)}")
+    else:
+        co, meas, rev = steps
+        if not re.fullmatch(r"actions/checkout@[0-9a-f]{40}", str(co.get("uses", ""))):
+            errs.append("step 1 must be a SHA-pinned actions/checkout")
+        if co.get("with") != {"persist-credentials": False}:
+            errs.append("checkout with: must be exactly {persist-credentials: false}")
+        if str(meas.get("run", "")).strip() != "bash scripts/fr-s2-probe.sh measure":
+            errs.append("step 2 must run scripts/fr-s2-probe.sh measure")
+        # 20 min > the 1110 s worst case the workflow comment derives from the probe's constants (F15).
+        if meas.get("timeout-minutes") != 20:
+            errs.append("measure step timeout-minutes 20")
+        want_env = {
+            "FR_S2_GITHUB_APP_ID": "${{ secrets.FR_S2_GITHUB_APP_ID }}",
+            "FR_S2_MU1_FIXTURE_INSTALLATION_ID": "${{ secrets.FR_S2_MU1_FIXTURE_INSTALLATION_ID }}",
+            "FR_S2_GITHUB_APP_PRIVATE_KEY": "${{ secrets.FR_S2_GITHUB_APP_PRIVATE_KEY }}",
+            "FR_S2_JOB_TOKEN": "${{ github.token }}",
+        }
+        if meas.get("env") != want_env:
+            errs.append(f"measure step env must be exactly the three secrets plus the job token: {sorted((meas.get('env') or {}))}")
+        if str(rev.get("if", "")).strip() not in ("always()", "${{ always() }}"):
+            errs.append("last step must be if: always()")
+        if str(rev.get("run", "")).strip() != "bash scripts/fr-s2-probe.sh revoke":
+            errs.append("last step must run scripts/fr-s2-probe.sh revoke")
+        if rev.get("timeout-minutes") != 2:
+            errs.append("revoke step timeout-minutes 2")
+        if sorted(rev) != ["if", "name", "run", "timeout-minutes"]:
+            errs.append(f"revoke step keys must be exactly if/name/run/timeout-minutes: {sorted(rev)}")
+        if "secrets" in yaml.safe_dump(rev):
+            errs.append("revoke step must name no secrets")
+    for i, st in enumerate(steps):
+        uses = str(st.get("uses", ""))
+        if "upload-artifact" in uses or uses.startswith("actions/cache") or "/cache@" in uses:
+            errs.append(f"step {i + 1}: artifact/cache step")
+        if "${{" in str(st.get("run", "")):
+            errs.append(f"step {i + 1}: ${{{{ inside run:")
+        if "continue-on-error" in st:
+            errs.append(f"step {i + 1}: continue-on-error")
+    text = raw.lower()
+    if ".test.sh" in text:
+        errs.append("names a .test.sh")
+    if re.search(r"set\s+-[a-z]*x", raw) or re.search(r"curl\s+(-[a-z]*v|--verbose)", raw):
+        errs.append("set -x / curl -v")
+    return errs
+
+raw = open(sys.argv[1], encoding="utf-8").read()
+live = wf_errs(raw)
+print("LIVE " + ("ok" if not live else "WRONG " + " | ".join(live)))
+rev_anchor = "        run: bash scripts/fr-s2-probe.sh revoke\n"
+co_anchor = "          persist-credentials: false\n"
+assert rev_anchor in raw and co_anchor in raw, "workflow anchors missing"
+muts = {
+    "M1-revoke-env-bracket-secret": raw.replace(rev_anchor, rev_anchor.replace("run:", "env:\n          K: ${{ secrets['FR_S2_GITHUB_APP_PRIVATE_KEY'] }}\n        run:"), 1),
+    "M2-checkout-token": raw.replace(co_anchor, co_anchor + "          token: ${{ secrets.FR_S2_GITHUB_APP_PRIVATE_KEY }}\n", 1),
+    "M3-measure-timeout-7": raw.replace("        timeout-minutes: 20\n", "        timeout-minutes: 7\n", 1),
+}
+for label, mut in muts.items():
+    print(label + (" ok" if wf_errs(mut) else " WRONG (mutant stayed GREEN)"))
 PY
 )" || true
-assert_eq "WF_OK" "$wf_out" "workflow: dispatch-only, permissions {}/{contents: read}, single gated job, exact steps, always() revoke"
+for lbl in LIVE M1-revoke-env-bracket-secret M2-checkout-token M3-measure-timeout-7; do
+  assert_contains "$(grep -E "^${lbl} " <<<"$wf_out" || true)" "${lbl} ok" "workflow pin row ${lbl} (dispatch-only, exact job/steps, step timeouts, secret-free revoke and checkout)"
+done
 
 # Banned tokens (plain-text greps elsewhere count them): assembled from parts here.
 banned_out="$(python3 -I - "$WORKFLOW" "$PROBE" "$BOOTSTRAP" "$SELF" <<'PY'
@@ -173,15 +193,30 @@ PY
 assert_eq "BANNED_OK" "$banned_out" "banned tokens absent from the workflow, both scripts and this suite"
 
 # ---------------------------------------------------------------------------------------------------------
-# 2. Guard 1 — TR4: exactly one dispatch-only workflow binds environment fr-s2-probe (+ mutation rows 1-9)
+# 2. Guard 1 — TR4: exactly one dispatch-only workflow binds environment fr-s2-probe (+ mutation rows 1-14, allowlist parity)
 # ---------------------------------------------------------------------------------------------------------
 G1_PY="$TMP_ROOT/guard1.py"
 cat > "$G1_PY" <<'PY'
-import os, re, sys, yaml
+import functools, os, re, sys, yaml
 
 TARGET = "fr-s2-probe"
 RAW = re.compile(r"^\s*environment\s*:\s*[\"']?fr-s2-probe[\"']?\s*(?:#.*)?$", re.M | re.I)
-CLOSED = re.compile(r"&&\s*'([^']+)'\s*\|\|\s*'([^']+)'\s*\}\}\s*$")
+# TR4's templated-environment exemptions (PR #14350 review F5, CTO ruling S6): an EXACT closed set of
+# (workflow file, full trimmed job-level `environment:` expression). Any other `${{` value is an offender,
+# whatever its shape. ONE literal, one entry per line, double-quoted: the TR4-ALLOWLIST-PARITY row below
+# compares it with TR4_TEMPLATED_ENV_ALLOWLIST in plugins/soleur/test/terraform-target-parity.test.ts.
+TR4_TEMPLATED_ENV_ALLOWLIST = [
+    (".github/workflows/cutover-inngest.yml", "${{ (inputs.op == 'rollback' || inputs.op == 'resume' || inputs.op == 'backup' || inputs.op == 'archive-stale-apps') && 'inngest-cutover' || 'deploy-channel' }}"),
+    (".github/workflows/mint-origin-ca-cert.yml", "${{ needs.guard.outputs.mode == 'apply' && 'web-platform-infra-apply' || 'infra-privileged' }}"),
+]
+EXEMPT = frozenset(TR4_TEMPLATED_ENV_ALLOWLIST)
+Loader = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
+
+@functools.lru_cache(maxsize=None)
+def parse(text):
+    # Memoized on the text: ~125 unique files parse once; only a mutated file re-parses (PR #14350 F6).
+    # Callers never mutate the returned document.
+    return yaml.load(text, Loader=Loader)
 
 def tr4(files):
     """files: {basename: text}. Returns a list of offenders; empty means GREEN."""
@@ -195,7 +230,7 @@ def tr4(files):
         if RAW.search(text):
             raw_hits.add(name)
         try:
-            doc = yaml.safe_load(text)
+            doc = parse(text)
         except Exception:
             errs.append(f"{name}(yaml-parse-error)")
             continue
@@ -214,8 +249,7 @@ def tr4(files):
                 continue
             name_v = str(name_v)
             if "${{" in name_v:
-                m = CLOSED.search(name_v)
-                if not m or any(v.strip().lower() == TARGET for v in m.groups()):
+                if (".github/workflows/" + name, name_v.strip()) not in EXEMPT:
                     errs.append(f"{name}:{jname}(templated)")
                 continue
             if name_v.strip().lower() == TARGET:
@@ -245,8 +279,35 @@ def load(wf_dir):
     return {n: open(os.path.join(wf_dir, n), encoding="utf-8").read() for n in os.listdir(wf_dir) if n.endswith((".yml", ".yaml"))}
 
 def row(label, files, want):
-    got = "RED" if tr4(files) else "GREEN"
-    print(f"{label} {'ok' if got == want else 'WRONG'} got={got} want={want} detail={';'.join(tr4(files))[:160]}")
+    errs = tr4(files)
+    got = "RED" if errs else "GREEN"
+    print(f"{label} {'ok' if got == want else 'WRONG'} got={got} want={want} detail={';'.join(errs)[:160]}")
+
+PAIR_PY = re.compile(r'^\s*\("([^"]+)", "(.+)"\),\s*$')
+PAIR_TS = re.compile(r'^\s*\{ file: "([^"]+)", expression: "(.+)" \},\s*$')
+
+def allowlist(text, start, pair):
+    """The (file, expression) set of the ONE literal block opening at the line that starts with `start`."""
+    lines = text.splitlines()
+    heads = [i for i, l in enumerate(lines) if l.startswith(start)]
+    if len(heads) != 1:
+        return None
+    out = set()
+    for l in lines[heads[0] + 1:]:
+        if l.strip() in ("]", "];"):
+            return frozenset(out)
+        m = pair.match(l)
+        if not m:
+            return None
+        out.add(m.groups())
+    return None
+
+def parity(py_text, ts_text):
+    py = allowlist(py_text, "TR4_TEMPLATED_ENV_ALLOWLIST = [", PAIR_PY)
+    ts = allowlist(ts_text, "const TR4_TEMPLATED_ENV_ALLOWLIST", PAIR_TS)
+    if not py or not ts:
+        return f"unreadable py={py is not None} ts={ts is not None}"
+    return "" if py == ts else f"differ py-only={sorted(py - ts)} ts-only={sorted(ts - py)}"[:200]
 
 if __name__ == "__main__":
     live = load(sys.argv[1])
@@ -262,9 +323,24 @@ if __name__ == "__main__":
     m = dict(live); m["zz-second.yml"] = second.format(env="FR-S2-Probe"); row("M7-case-variant", m, "RED")
     m = dict(live); m["zz-second.yml"] = second.format(env="${{ inputs.env }}"); row("M8-templated", m, "RED")
     m = dict(live); m[PW] = m[PW].replace("on:\n  workflow_dispatch: {}\n", "", 1); row("M9-on-deleted", m, "RED")
+    # F5: the exemption is the exact (file, expression) pair, not a shape. Each of these evaluates to (or can
+    # evaluate to) fr-s2-probe while its tail is a closed `&& 'a' || 'b'`.
+    m = dict(live); m["zz-second.yml"] = second.format(env="fr-s2-${{ c && 'probe' || 'x' }}"); row("M10-templated-prefix", m, "RED")
+    m = dict(live); m["zz-second.yml"] = second.format(env="${{ vars.E || c && 'a' || 'b' }}"); row("M11-templated-leading-operand", m, "RED")
+    m = dict(live); m["zz-second.yml"] = second.format(env="${{ vars.P }}${{ c && 'a' || 'b' }}"); row("M12-templated-concatenation", m, "RED")
+    exempt_expr = TR4_TEMPLATED_ENV_ALLOWLIST[1][1]
+    m = dict(live); m["zz-second.yml"] = second.format(env=exempt_expr); row("M13-exempt-expression-other-file", m, "RED")
+    ts_text = open(sys.argv[2], encoding="utf-8").read()
+    py_text = open(__file__, encoding="utf-8").read()
+    d = parity(py_text, ts_text)
+    print(f"TR4-ALLOWLIST-PARITY {'ok pairs=' + str(len(TR4_TEMPLATED_ENV_ALLOWLIST)) if not d else 'WRONG ' + d}")
+    mut_py = py_text.replace("'web-platform-infra-apply' || 'infra-privileged'", "'web-platform-infra-apply' || 'fr-s2-probe'", 1)
+    print(f"M14-allowlist-drift {'ok detail=drift-detected' if mut_py != py_text and parity(mut_py, ts_text) else 'WRONG (drifted copy stayed GREEN)'}")
 PY
-g1_out="$(python3 -I "$G1_PY" "$REPO_ROOT/.github/workflows" 2>&1)" || true
-for lbl in LIVE M1-schedule M2-empty-dir M3-second-mapping-binder M4-zero-binders M5-parse-error-reported M6-quoted-must-pass M7-case-variant M8-templated M9-on-deleted; do
+g1_out="$(python3 -I "$G1_PY" "$REPO_ROOT/.github/workflows" "$REPO_ROOT/plugins/soleur/test/terraform-target-parity.test.ts" 2>&1)" || true
+for lbl in LIVE M1-schedule M2-empty-dir M3-second-mapping-binder M4-zero-binders M5-parse-error-reported M6-quoted-must-pass \
+    M7-case-variant M8-templated M9-on-deleted M10-templated-prefix M11-templated-leading-operand M12-templated-concatenation \
+    M13-exempt-expression-other-file TR4-ALLOWLIST-PARITY M14-allowlist-drift; do
   line="$(grep -E "^${lbl} " <<<"$g1_out" || true)"
   assert_contains "$line" "${lbl} ok " "Guard 1 (TR4) row ${lbl}"
 done
@@ -328,7 +404,7 @@ SITE = re.compile(r"(?:^|[;&|({)]|\bthen|\bdo|\belse)\s*(printf|echo)\b")
 MASK_LINE = re.compile(r"""\s*printf '::add-mask::%s\\n' "\$\{?[A-Za-z_][A-Za-z0-9_]*\}?"\s*""")
 # A vocabulary prefix does not make a line safe: an emitted (not captured, piped or file-bound)
 # printf/echo may not reference a secret-bearing variable at all, except the one mask line.
-SECRET_REF = re.compile(r"\$\{?(?:FR_S2_TOKEN|FR_S2_JWT|FR_S2_BASIC|JUNK_BASIC|JOB_TOKEN|FR_S2_JOB_TOKEN|PEM_FILE|FR_S2_GITHUB_APP_PRIVATE_KEY)\b")
+SECRET_REF = re.compile(r"\$\{?(?:FR_S2_TOKEN|FR_S2_JWT|FR_S2_BASIC|JUNK_BASIC|JOB_TOKEN|FR_S2_JOB_TOKEN|PEM_FILE|PEM_RAW|FR_S2_GITHUB_APP_PRIVATE_KEY)\b")
 
 def code_lines(text):
     for n, line in enumerate(text.splitlines(), 1):
@@ -436,6 +512,19 @@ for l in code:
         bad.append("git-trace")
     if re.search(r"openssl\s+(rsa|pkey)\b", l) and "-noout" not in l:
         bad.append("openssl-without-noout")
+    # F18 (STR-2): no write to the runner's step files or to /dev/stdout|stderr by path (Guard 3 static sees
+    # printf/echo sites only, and treats a redirect to a path as "written to a file").
+    if re.search(r"GITHUB_(ENV|OUTPUT|STEP_SUMMARY|PATH)\b|/dev/std(out|err)\b", l):
+        bad.append("runner-file-or-std-path")
+    # F18 (STR-4): the git credential rides GIT_CONFIG_VALUE_0 env only. No `extraheader=` config on argv, and
+    # `x-access-token:` only in the two Basic builders (never a credentialed URL, which a mirror clone persists).
+    if "extraheader=" in l:
+        bad.append("extraheader-on-argv")
+    if "x-access-token:" in l and not re.match(r"\s*(FR_S2_BASIC|JUNK_BASIC)=\"\$\(printf 'x-access-token:%s' ", l):
+        bad.append("x-access-token-outside-builder")
+    # F12 (STR-3): nothing may (re-)export a credential variable.
+    if re.search(r"(^|[;&|]\s*)\s*set\s+-[a-z]*a|\bexport\s+(FR_S2_|JOB_TOKEN|APP_ID|INSTALLATION_ID|PEM_RAW)|\bdeclare\s+-[a-z]*x", l):
+        bad.append("credential-export")
 # The xtrace refusal is the first executable code after `set`, and the RUNNER_DEBUG refusal sits beside it.
 if not re.search(r'\A#![^\n]*\n(?:#[^\n]*\n|\n)*set -uo pipefail\ncase "\$-" in\n  \*x\*\) [^\n]*exit 78 ;;\nesac\nif \[\[ "\$\{RUNNER_DEBUG:-\}" == "1" \]\]; then\n[^\n]*\n  exit 78\nfi\n', t):
     bad.append("refusal-not-first")
@@ -451,6 +540,26 @@ if grep -qE '^  unset FR_S2_GITHUB_APP_PRIVATE_KEY FR_S2_GITHUB_APP_ID FR_S2_MU1
 else
   assert_eq "unset" "missing" "probe: secrets unset after copy; job token unset before mint"
 fi
+# F12: in stage_setup, only builtin copies precede the unset (no external command inherits the four inputs), and
+# the globals drop an inherited export attribute.
+unset_order() { # <file> -> UNSET_FIRST | the offending line
+  python3 -I - "$1" <<'PY'
+import re, sys
+t = open(sys.argv[1], encoding="utf-8").read()
+m = re.search(r"^stage_setup\(\) \{\n(.*?)^\}", t, re.M | re.S)
+body = [l.strip() for l in (m.group(1).splitlines() if m else []) if l.strip() and not l.strip().startswith("#")]
+ok_pre = re.compile(r'(APP_ID|INSTALLATION_ID|JOB_TOKEN|PEM_RAW)="\$\{FR_S2_[A-Z0-9_]+:-\}"$')
+for l in body:
+    if l.startswith("unset FR_S2_GITHUB_APP_PRIVATE_KEY "):
+        print("UNSET_FIRST"); break
+    if not ok_pre.fullmatch(l):
+        print("BEFORE_UNSET:" + l[:60]); break
+else:
+    print("NO_UNSET")
+PY
+}
+assert_eq "UNSET_FIRST" "$(unset_order "$PROBE")" "probe: stage_setup copies the four inputs with builtins and unsets them before any command"
+assert_eq "1" "$(grep -cxF 'declare +x APP_ID INSTALLATION_ID JOB_TOKEN FR_S2_JWT FR_S2_TOKEN FR_S2_BASIC JUNK_BASIC PEM_RAW' "$PROBE" || true)" "probe: credential globals drop an inherited export attribute (declare +x)"
 if grep -qF 'tmp="$(mktemp "$STATE_DIR/.token.XXXXXXXX")"' "$PROBE" && grep -qE 'mv -f -- "[$]tmp" "[$]STATE_DIR/token"' "$PROBE"; then
   assert_eq "atomic" "atomic" "probe: token file written via same-dir temp + mv"
 else
@@ -459,7 +568,10 @@ fi
 
 # Mutation checks of the static pins themselves (each must be able to fail).
 PIN_MUT="$TMP_ROOT/pin-mut.sh"
-for mut in 'curl -sSL x' 'curl --location x' 'git clone --filter=blob:none x' 'git cat-file -e x' 'openssl rsa -check -in x'; do
+for mut in 'curl -sSL x' 'curl --location x' 'git clone --filter=blob:none x' 'git cat-file -e x' 'openssl rsa -check -in x' \
+    'printf '"'"'T=%s\n'"'"' "$FR_S2_TOKEN" >> "$GITHUB_ENV"' 'printf '"'"'%s\n'"'"' "$FR_S2_TOKEN" > /dev/stderr' \
+    'git -c "http.${GIT_HOST}/.extraheader=AUTHORIZATION: basic ${FR_S2_BASIC}" fetch x' \
+    'git clone "https://x-access-token:${FR_S2_TOKEN}@github.com/x.git"' 'export FR_S2_TOKEN' 'set -a' 'declare -x JOB_TOKEN'; do
   cp "$PROBE" "$PIN_MUT"
   printf '%s\n' "$mut" >> "$PIN_MUT"
   if [[ "$(static_pins "$PIN_MUT")" == "PINS_OK" ]]; then
@@ -470,6 +582,8 @@ for mut in 'curl -sSL x' 'curl --location x' 'git clone --filter=blob:none x' 'g
 done
 sed '0,/^case "\$-" in$/s//: early-command\ncase "$-" in/' "$PROBE" > "$PIN_MUT"
 assert_contains "$(static_pins "$PIN_MUT")" "refusal-not-first" "static pin row: a command before the xtrace refusal is caught"
+sed 's/^  state_dir_init$/  :/; s/^  APP_ID="\${FR_S2_GITHUB_APP_ID:-}"$/  state_dir_init\n&/' "$PROBE" > "$PIN_MUT"
+assert_contains "$(unset_order "$PIN_MUT")" "BEFORE_UNSET:state_dir_init" "unset-order row: an external command moved before the unset is caught"
 
 # ---------------------------------------------------------------------------------------------------------
 # 5. Stub harness (curl, git, gh, doppler, sleep) — one python implementation, synthesized data only
@@ -501,7 +615,9 @@ MINT, JOB = os.environ.get("STUB_MINT_TOKEN", ""), os.environ.get("STUB_JOB_TOKE
 def env_flags():
     sec = any(os.environ.get(k) for k in ("FR_S2_GITHUB_APP_PRIVATE_KEY", "FR_S2_GITHUB_APP_ID", "FR_S2_MU1_FIXTURE_INSTALLATION_ID"))
     job = any(os.environ.get(k) for k in ("FR_S2_JOB_TOKEN", "GH_TOKEN", "GITHUB_TOKEN"))
-    return f"secret_env={int(sec)}\tjob_env={int(job)}"
+    # F12: a credential global the probe ASSIGNS (an inherited export attribute would hand it to every child).
+    tok = any(k in os.environ for k in ("FR_S2_TOKEN", "FR_S2_BASIC", "FR_S2_JWT", "JOB_TOKEN", "PEM_RAW", "JUNK_BASIC"))
+    return f"secret_env={int(sec)}\tjob_env={int(job)}\ttok_env={int(tok)}"
 
 def log(*fields):
     if LOG:
@@ -547,17 +663,19 @@ def measured(shape, repo, sha, kind):
 
 # ------------------------------------------------------------------ curl
 def curl(args):
-    out = hdr = None; method = "GET"; url = None; cfg = False; data = None
+    out = hdr = None; method = "GET"; url = None; cfg = False; data = None; noproxy = proto = 0
     i = 0
     while i < len(args):
         a = args[i]
-        if a in ("-o", "-D", "-w", "-X", "--data-binary", "-H", "--max-time", "--max-filesize", "--noproxy", "--config"):
+        if a in ("-o", "-D", "-w", "-X", "--data-binary", "-H", "--max-time", "--max-filesize", "--noproxy", "--config", "--proto"):
             v = args[i + 1] if i + 1 < len(args) else ""
             if a == "-o": out = v
             elif a == "-D": hdr = v
             elif a == "-X": method = v
             elif a == "--data-binary": data = v
             elif a == "--config": cfg = (v == "-")
+            elif a == "--noproxy": noproxy = int(v == "*")
+            elif a == "--proto": proto = int(v == "=https")
             i += 2; continue
         if a.startswith("https://"):
             url = a
@@ -572,7 +690,7 @@ def curl(args):
     elif auth.count(".") == 2: kind = "jwt"
     else: kind = "unknown"
     u = urlparse(url or "")
-    log("curl", method, u.netloc + u.path + ("?" + u.query if u.query else ""), kind)
+    log("curl", method, u.netloc + u.path + ("?" + u.query if u.query else ""), kind, f"noproxy={noproxy}", f"proto={proto}")
     code, headers, body = route(method, u, kind, data)
     if hdr:
         with open(hdr, "w") as fh:
@@ -612,6 +730,9 @@ def route(method, u, kind, data):
     if path == "/rate_limit":
         return 200, H, {"resources": {"core": {"limit": S["rate_limit"]}}}
     if path == "/installation/token" and method == "DELETE":
+        seq = S.get("revoke_codes")
+        if seq:
+            return seq[min(bump("revoke"), len(seq)) - 1], H, b""
         return S["revoke_code"], H, b""
     if path == f"/repos/{FORK}":
         c = S["fork_meta_code"]
@@ -664,9 +785,18 @@ def git(args):
     sub, rest = (args[i], args[i + 1:]) if i < len(args) else ("", [])
     val = os.environ.get("GIT_CONFIG_VALUE_0", "")
     akind = "anon"
-    if "GIT_CONFIG_COUNT" in os.environ:
-        mm = re.match(r"AUTHORIZATION: basic (.*)", val)
-        tok = base64.b64decode(mm.group(1)).decode().split(":", 1)[1] if mm else ""
+    # F4: only the exact modeled credential env is accepted: COUNT 1, the one extraheader KEY for github.com, a
+    # `AUTHORIZATION: basic <x-access-token:...>` VALUE. Anything else (a mutated key, COUNT != 1, a stray
+    # KEY/VALUE without COUNT) is refused with rc 64 and a `git-refused` log line the suite requires to be absent.
+    cfg_env = {k: os.environ[k] for k in ("GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_0", "GIT_CONFIG_VALUE_0") if k in os.environ}
+    if cfg_env:
+        mm = re.fullmatch(r"AUTHORIZATION: basic ([A-Za-z0-9+/=]+)", val)
+        dec = base64.b64decode(mm.group(1)).decode("utf-8", "replace") if mm else ""
+        if (cfg_env.get("GIT_CONFIG_COUNT") != "1" or cfg_env.get("GIT_CONFIG_KEY_0") != "http.https://github.com/.extraheader"
+                or not dec.startswith("x-access-token:")):
+            log("git-refused", f"count={cfg_env.get('GIT_CONFIG_COUNT', '-')}", f"key={cfg_env.get('GIT_CONFIG_KEY_0', '-')}")
+            sys.stderr.write("stub: unmodeled git credential env\n"); return 64
+        tok = dec.split(":", 1)[1]
         akind = "token" if tok == MINT else "junk"
     follow = int("http.followRedirects=false" in cfgs)
     nohelper = int("credential.helper=" in cfgs)
@@ -692,6 +822,8 @@ def git(args):
         if akind == "junk":
             if S["git_junk"] == "auth":
                 sys.stderr.write("remote: Invalid username or token.\nfatal: Authentication failed for '" + url + "/'\n"); return 128
+            if S["git_junk"] == "neterr":
+                sys.stderr.write("fatal: unable to access: Could not resolve host: github.com\n"); return 128
             akind = "anon"
         res, ov = measured("upload_pack", repo, sha, akind)
         if res == "custom":
@@ -798,6 +930,10 @@ RC=0
 OUT=""
 
 # run_probe NAME SUBCMD SCENARIO_JSON [NAME=VALUE ...] — run scripts/fr-s2-probe.sh against the stubs.
+# PROBE_UNDER_TEST (default $PROBE) names the script; a non-empty PROBE_PRELUDE sources it instead and evals the
+# prelude (function wrappers only) before `main SUBCMD`, which moves the deadline deterministically.
+PROBE_UNDER_TEST=""
+PROBE_PRELUDE=""
 run_probe() {
   local name="$1" sub="$2" scen="$3"
   shift 3
@@ -812,7 +948,8 @@ run_probe() {
     STUB_MINT_TOKEN="$CANARY_TOKEN" STUB_JOB_TOKEN="$JOB_CANARY" \
     FR_S2_GITHUB_APP_ID="5""314874" FR_S2_MU1_FIXTURE_INSTALLATION_ID="1""71340294" \
     FR_S2_GITHUB_APP_PRIVATE_KEY="$PEM_ESCAPED" FR_S2_JOB_TOKEN="$JOB_CANARY" GH_TOKEN="$JOB_CANARY" \
-    "$@" bash "$PROBE" "$sub" >"$CASE/out.$sub" 2>"$CASE/err.$sub" || RC=$?
+    "$@" bash -c 'if [[ -n "$2" ]]; then source "$1" || exit 99; eval "$2"; main "$3"; else exec bash "$1" "$3"; fi' \
+    _ "${PROBE_UNDER_TEST:-$PROBE}" "$PROBE_PRELUDE" "$sub" >"$CASE/out.$sub" 2>"$CASE/err.$sub" || RC=$?
   OUT="$(cat "$CASE/out.$sub" "$CASE/err.$sub")"
   SCEN_COUNT=$((SCEN_COUNT + 1))
   cat "$CASE/out.$sub" "$CASE/err.$sub" >> "$ALL_OUT"
@@ -869,21 +1006,26 @@ for mode in xtrace debug; do
 done
 
 # ---- Stage 2: fixture drift ---------------------------------------------------------------------------------
-drift_case() { # <name> <scenario json> <reason>
+drift_case() { # <name> <scenario json> <reason> <repairing bootstrap subcommand | ->
   run_probe "drift-$1" measure "$2"
   assert_eq "1" "$RC" "fixture drift ${3} exits 1"
-  assert_contains "$OUT" "FR_S2 setup=fixture_drift reason=${3} fix=scripts/fr-s2-fixture-bootstrap.sh" "fixture drift -> reason=${3}, names the bootstrap"
+  if [[ "$4" == - ]]; then
+    assert_contains "$OUT" "FR_S2 setup=fixture_drift reason=${3}" "fixture drift -> reason=${3}"
+    assert_eq "0" "$(grep -c 'fix=' <<<"$OUT" || true)" "fixture drift ${3}: no fix= (the bootstrap refuses this cause)"
+  else
+    assert_contains "$OUT" "FR_S2 setup=fixture_drift reason=${3} fix=scripts/fr-s2-fixture-bootstrap.sh:${4}" "fixture drift -> reason=${3}, names the repairing subcommand ${4}"
+  fi
   assert_eq "0" "$(count_calls 'access_tokens')" "fixture drift ${3} -> no mint"
 }
-drift_case missing '{"fork_meta_code":404}' fork_missing
-drift_case private '{"fork_visibility":"private"}' fork_private
-drift_case parent '{"fork_parent":"someone/else"}' wrong_parent
-drift_case notfork '{"fork_is_fork":false}' wrong_parent
-drift_case file '{"fork_file_code":404}' file_missing
-drift_case author '{"author_email":"someone@example.invalid"}' wrong_author
-drift_case committer '{"committer_email":"someone@example.invalid"}' wrong_author
-drift_case insparent '{"sha_in_parent":true}' sha_in_parent
-drift_case pr '{"pulls":[{"number":1}]}' pr_from_fork
+drift_case missing '{"fork_meta_code":404}' fork_missing fork
+drift_case private '{"fork_visibility":"private"}' fork_private -
+drift_case parent '{"fork_parent":"someone/else"}' wrong_parent -
+drift_case notfork '{"fork_is_fork":false}' wrong_parent -
+drift_case file '{"fork_file_code":404}' file_missing fork
+drift_case author '{"author_email":"someone@example.invalid"}' wrong_author -
+drift_case committer '{"committer_email":"someone@example.invalid"}' wrong_author -
+drift_case insparent '{"sha_in_parent":true}' sha_in_parent -
+drift_case pr '{"pulls":[{"number":1}]}' pr_from_fork -
 run_probe drift-mirror measure '{"mirror_rc":128}'
 assert_contains "$OUT" "FR_S2 setup=fixture_unreadable stage=parent_mirror" "an unreadable parent mirror is fixture_unreadable, never a pass"
 
@@ -904,6 +1046,10 @@ assert_eq "1" "$RC" "mint=unauthorized exits 1"
 run_probe unauthorized revoke '{}'
 assert_contains "$OUT" "FR_S2 revoke=skipped" "no token file -> revoke=skipped"
 assert_eq "0" "$RC" "revoke=skipped exits 0"
+
+run_probe token-shape measure '{"mint_body":{"token":"not a bc ok token","expires_at":"2026-12-17T01:00:00Z"}}'
+assert_contains "$OUT" "FR_S2 mint=token_shape" "a minted token outside the bc_ok set -> mint=token_shape"
+assert_file_exists "$CASE/runner_temp/fr-s2/token" "F11: the token is persisted BEFORE its shape check (the always() revoke can still find it)"
 
 scope_case() { # <name> <mint_body json> <want: RED|GREEN>
   run_probe "scope-$1" measure '{"mint_body":'"$2"'}'
@@ -933,7 +1079,8 @@ assert_contains "$OUT" "FR_S2 revoke=ok" "scope_mismatch run: the always() revok
 assert_file_not_exists "$CASE/runner_temp/fr-s2/token" "revoke shreds the token file"
 
 # ---- Stages 4-6: measurement -----------------------------------------------------------------------------
-run_probe clean measure '{}'
+# Inherited, EXPORTED same-named credential globals (F12): `declare +x` must keep every child free of them.
+run_probe clean measure '{}' FR_S2_TOKEN=inherited FR_S2_BASIC=inherited FR_S2_JWT=inherited JOB_TOKEN=inherited PEM_RAW=inherited
 assert_eq "0" "$RC" "clean public pair (all reads succeed both ways) exits 0"
 assert_contains "$OUT" "FR_S2 verdict=no_token_delta scope=public_pair discharged=false" "clean -> verdict=no_token_delta, discharged=false"
 for shape in commit compare blob codeload upload_pack; do
@@ -951,6 +1098,9 @@ assert_eq "true" "$([[ -n "$mask_line" && -n "$first_read" && "$mask_line" -lt "
 basic="$(printf 'x-access-token:%s' "$CANARY_TOKEN" | base64 -w 0)"
 assert_eq "1" "$(grep -cxF "::add-mask::${basic}" "$CASE/out.measure" || true)" "derived git Basic value is masked"
 assert_eq "0" "$(calls | grep -c 'secret_env=1' || true)" "no stub call inherited an FR_S2_* secret env var"
+assert_eq "0" "$(calls | grep -c 'tok_env=1' || true)" "F12: an inherited exported FR_S2_TOKEN/FR_S2_BASIC/FR_S2_JWT/JOB_TOKEN/PEM_RAW reaches no child"
+assert_eq "0" "$(calls | grep -E '^curl' | grep -vc $'\tnoproxy=1\tproto=1\t' || true)" "F13: every curl call (anonymous legs too) carries --noproxy '*' and --proto =https"
+assert_eq "true" "$([[ "$(count_calls $'^curl\t.*\tanon\tnoproxy=1\tproto=1')" -eq 8 ]] && echo true || echo false)" "F13: the 8 anonymous api.github.com legs (2 per REST shape) were among the calls checked"
 assert_eq "0" "$(calls | grep -E $'\t(token|jwt)\t' | grep -c 'job_env=1' || true)" "no mint or measured call inherited FR_S2_JOB_TOKEN/GH_TOKEN/GITHUB_TOKEN"
 assert_eq "0" "$(calls | grep -E '^git'$'\t''fetch' | grep $'\tanon\t' | grep -c 'count_set=1' || true)" "anon git legs run with GIT_CONFIG_COUNT unset"
 assert_eq "0" "$(calls | grep -E '^git' | grep -vc 'nofollow=1' || true)" "every git call carries http.followRedirects=false"
@@ -1013,8 +1163,38 @@ assert_eq "true" "$([[ "$(calls | grep -c $'^sleep\t' || true)" -le 12 ]] && ech
 
 run_probe junk-ignored measure '{"git_junk":"ignored"}'
 assert_contains "$OUT" "FR_S2 shape=upload_pack verdict=inconclusive wiring=unproven" "junk extraheader not refused -> upload_pack reported inconclusive/unproven"
+assert_contains "$OUT" "FR_S2 shape=upload_pack excluded=junk_credential_accepted" "must-pass: GitHub ACCEPTING the junk credential is the one exclusion cause, and it is named"
 assert_contains "$OUT" "FR_S2 verdict=no_token_delta scope=public_pair discharged=false" "unproven upload_pack is EXCLUDED from the run verdict"
 assert_eq "0" "$RC" "excluded upload_pack does not force exit 1"
+
+# F1: a junk refusal of another class (a network error) is not "GitHub accepted it": the shape stays in.
+run_probe junk-neterr measure '{"git_junk":"neterr"}'
+assert_contains "$OUT" "FR_S2 read=upload_pack target=parent_reachable auth=junk git=128:other" "junk leg network error -> class other"
+assert_eq "0" "$(grep -c 'excluded=' <<<"$OUT" || true)" "F1: a junk refusal that is not an acceptance never excludes upload_pack"
+assert_contains "$OUT" "FR_S2 verdict=inconclusive scope=public_pair discharged=false" "F1: unproven (not accepted) git wiring -> run inconclusive"
+assert_eq "1" "$RC" "F1: unproven git wiring exits 1"
+
+# F1: the deadline elapses after the four HTTP shapes, before upload_pack (a wrapper moves it; no script seam).
+PROBE_PRELUDE='eval "orig_$(declare -f measure_shape)"; measure_shape() { [[ "$1" == upload_pack ]] && MEASURE_DEADLINE_S=0; orig_measure_shape "$@"; }'
+run_probe deadline-git measure '{}'
+assert_contains "$OUT" "FR_S2 shape=blob verdict=no_token_delta wiring=ok" "must-pass: the HTTP shapes before the deadline measured normally"
+assert_contains "$OUT" "FR_S2 read=upload_pack target=fork auth=anon skipped=deadline" "deadline before upload_pack -> its legs are not started"
+assert_contains "$OUT" "FR_S2 shape=upload_pack verdict=inconclusive wiring=skipped" "deadline-skipped upload_pack -> wiring=skipped, inconclusive"
+assert_contains "$OUT" "FR_S2 verdict=inconclusive scope=public_pair discharged=false" "F1: an upload_pack the deadline left unmeasured makes the run inconclusive"
+assert_eq "1" "$RC" "F1: deadline-skipped upload_pack exits 1, never 0"
+# ... and between control ii and the junk wiring proof.
+PROBE_PRELUDE='eval "orig_$(declare -f control)"; control() { orig_control "$@"; [[ "$1:$2" == ii:upload_pack ]] && MEASURE_DEADLINE_S=0; return 0; }'
+run_probe deadline-junk measure '{}'
+assert_contains "$OUT" "FR_S2 read=upload_pack target=parent_reachable auth=junk skipped=deadline" "deadline before the junk proof -> the proof is reported skipped"
+assert_contains "$OUT" "FR_S2 verdict=inconclusive scope=public_pair discharged=false" "F1: a deadline-skipped wiring proof makes the run inconclusive"
+assert_eq "1" "$RC" "F1: deadline-skipped wiring proof exits 1"
+PROBE_PRELUDE=""
+
+# F2: token success + anonymous deny on upload_pack is token_delta even when the junk credential was accepted.
+run_probe git-delta-unproven measure '{"git_junk":"ignored","override":{"upload_pack:parent:anon":{"deny":true}}}'
+assert_contains "$OUT" "FR_S2 shape=upload_pack verdict=token_delta wiring=unproven" "F2: success:deny outranks unproven wiring"
+assert_contains "$OUT" "FR_S2 verdict=token_delta scope=public_pair discharged=false" "F2: the run reports token_delta"
+assert_eq "2" "$RC" "F2: an upload_pack token delta exits 2 whatever the wiring proof said"
 
 run_probe deadline measure '{}' FR_S2_TEST_DEADLINE_S=0
 assert_contains "$OUT" "FR_S2 read=commit target=fork auth=anon skipped=deadline" "deadline passed -> legs are not started"
@@ -1029,9 +1209,57 @@ run_probe revoke-fail revoke '{}'
 assert_eq "1" "$RC" "revoke=failed exits 1"
 assert_contains "$OUT" "FR_S2 revoke=failed http=500 expires_at=2026-12-17T01:00:00Z" "revoke=failed prints the non-secret expires_at"
 assert_file_not_exists "$CASE/runner_temp/fr-s2/token" "token file shredded even when revoke fails"
+assert_eq "3" "$(count_calls $'^curl\tDELETE\tapi.github.com/installation/token\ttoken')" "F10: a 5xx revoke is retried, bounded at 3 attempts"
+assert_eq "2" "$(calls | grep -c $'^sleep\t5$' || true)" "F10: 5 s between revoke attempts"
+
+revoke_case() { # <name> <scenario json> <state-file setup: token|lone|mintjson>
+  CASE="$TMP_ROOT/probe-$1"
+  assert_fixture_dir "$CASE"
+  mkdir -p "$CASE/runner_temp/fr-s2"
+  printf '%s\n' "$2" > "$CASE/scenario.json"
+  case "$3" in
+    token) printf '%s' "$CANARY_TOKEN" > "$CASE/runner_temp/fr-s2/token" ;;
+    lone) printf '%s' "$CANARY_TOKEN" > "$CASE/runner_temp/fr-s2/.token.AbCd1234"; printf 'k\n' > "$CASE/runner_temp/fr-s2/.pem.EfGh5678" ;;
+    mintjson) printf '{"token":"%s"}' "$CANARY_TOKEN" > "$CASE/runner_temp/fr-s2/mint.json" ;;
+  esac
+  run_probe "$1" revoke '{}'
+}
+revoke_case revoke-retry-ok '{"revoke_codes":[502,204]}' token
+assert_contains "$OUT" "FR_S2 revoke=ok" "F10: a transient 502 then 204 -> revoke=ok"
+assert_eq "2" "$(count_calls $'^curl\tDELETE\tapi.github.com/installation/token\ttoken')" "F10: the retry stops at the first 204"
+revoke_case revoke-401 '{"revoke_code":401}' token
+assert_eq "1" "$(count_calls $'^curl\tDELETE\tapi.github.com/installation/token')" "F10: a 401 (token already dead) is never retried"
+assert_contains "$OUT" "FR_S2 revoke=failed http=401" "F10: a 401 is reported, not hidden"
+revoke_case revoke-lone '{}' lone
+assert_contains "$OUT" "FR_S2 revoke=ok" "F11: a lone .token.* (killed before the mv) is revoked, never skipped"
+assert_eq "0" "$(find "$CASE/runner_temp/fr-s2" -name '.token.*' -o -name '.pem.*' | wc -l | tr -d ' ')" "F11: revoke wipes leftover .token.* and .pem.* files"
+revoke_case revoke-mintjson '{}' mintjson
+assert_contains "$OUT" "FR_S2 revoke=ok" "F11: a token only in mint.json (killed before persisting) is revoked"
+assert_file_not_exists "$CASE/runner_temp/fr-s2/mint.json" "F11: revoke wipes mint.json"
 
 run_probe multiline-pem measure '{}' FR_S2_GITHUB_APP_PRIVATE_KEY="$PEM_MULTI"
 assert_eq "0" "$RC" "a multi-line (non-escaped) PEM also mints"
+
+# F4 mutation rows: a token-arm extraheader KEY or COUNT mutation would make real git run the "token" leg
+# anonymously. The stub accepts only the exact modeled env, so each mutant is refused and the run is not green.
+MUT_ROOT="$TMP_ROOT/mutroot"
+assert_fixture_dir "$MUT_ROOT"
+mkdir -p "$MUT_ROOT/scripts/lib"
+cp "$REPO_ROOT/scripts/lib/bearer-curl.sh" "$MUT_ROOT/scripts/lib/bearer-curl.sh"
+git_mut_case() { # <name> <sed program applied to the probe>
+  sed "$2" "$PROBE" > "$MUT_ROOT/scripts/fr-s2-probe.sh"
+  if cmp -s "$PROBE" "$MUT_ROOT/scripts/fr-s2-probe.sh"; then
+    assert_eq "mutated" "unchanged" "F4 mutant ${1}: the sed program applied"
+    return 0
+  fi
+  PROBE_UNDER_TEST="$MUT_ROOT/scripts/fr-s2-probe.sh"
+  run_probe "mut-$1" measure '{}'
+  PROBE_UNDER_TEST=""
+  assert_eq "true" "$([[ "$(count_calls '^git-refused')" -ge 1 ]] && echo true || echo false)" "F4 mutant ${1}: the git stub refuses the unmodeled credential env"
+  assert_eq "1" "$RC" "F4 mutant ${1}: the run is inconclusive (exit 1), never green"
+}
+git_mut_case token-key '0,/"GIT_CONFIG_KEY_0=http\.\${GIT_HOST}\/\.extraheader"/s//"GIT_CONFIG_KEY_0=http.extraheaderz"/'
+git_mut_case token-count '0,/GIT_CONFIG_COUNT=1 /s//GIT_CONFIG_COUNT=2 /'
 
 # ---- Unit rows: verdict table and precedence (the script sourced, functions only) -------------------------
 unit_out="$(env -u RUNNER_DEBUG bash -c '
@@ -1040,23 +1268,28 @@ unit_out="$(env -u RUNNER_DEBUG bash -c '
   sv() { fr_s2_shape_verdict "$@"; printf "%s\n" "$REPLY"; }
   sv 0 ok success success; sv 0 ok success deny; sv 0 ok deny success; sv 0 ok deny deny
   sv 1 ok success success; sv 0 unproven success deny; sv 0 ok inconclusive success; sv 0 ok success inconclusive
+  sv 0 skipped success deny; sv 0 unproven success success; sv 1 unproven success deny
   rd() { fr_s2_reduce "$@"; printf "%s\n" "$REDUCED"; }
   rd no_token_delta not_readable token_delta inconclusive; rd no_token_delta not_readable inconclusive
-  rd no_token_delta not_readable; rd no_token_delta no_token_delta; rd
+  rd no_token_delta not_readable; rd no_token_delta no_token_delta; rd; rd not_readable not_readable
 ' _ "$PROBE" 2>&1)" || true
 assert_eq "no_token_delta
 token_delta
 inconclusive
 not_readable
 inconclusive
-inconclusive
+token_delta
 inconclusive
 inconclusive
 token_delta
 inconclusive
-not_readable
+inconclusive
+token_delta
+inconclusive
 no_token_delta
-inconclusive" "$unit_out" "verdict table (8 rows) and run precedence token_delta > inconclusive > not_readable > no_token_delta; empty -> inconclusive"
+no_token_delta
+inconclusive
+not_readable" "$unit_out" "verdict table (11 rows: success:deny is token_delta whatever the wiring, a failed control still gates) and run precedence token_delta > inconclusive > no_token_delta > not_readable; empty -> inconclusive"
 
 # ---- Real-git fork-only proof (CTO D4: the absence half; full mirror + rev-list --all) -----------------------
 GITW="$TMP_ROOT/realgit"
@@ -1099,11 +1332,12 @@ run_boot() { # NAME SUBCMD SCENARIO_JSON
   RC=0
   env -u RUNNER_DEBUG PATH="$STUB_BIN:$PATH" TMPDIR="$CASE/tmp" STUB_SCENARIO="$CASE/scenario.json" \
     STUB_STATE="$CASE/state" STUB_LOG="$CASE/calls.log" STUB_MINT_TOKEN="$CANARY_TOKEN" \
-    bash "$BOOTSTRAP" "$2" >"$CASE/out.$2" 2>"$CASE/err.$2" || RC=$?
+    bash "${BOOT_UNDER_TEST:-$BOOTSTRAP}" "$2" >"$CASE/out.$2" 2>"$CASE/err.$2" || RC=$?
   OUT="$(cat "$CASE/out.$2" "$CASE/err.$2")"
   SCEN_COUNT=$((SCEN_COUNT + 1))
   cat "$CASE/out.$2" "$CASE/err.$2" >> "$ALL_OUT"
 }
+BOOT_UNDER_TEST=""
 MUTATING=$'^gh\t(repo\tfork|api\t-X\tPUT|secret\tset|secret\tdelete|repo\tdelete)'
 DOPPLER_VALUES='{"doppler_values":{"GITHUB_APP_ID":"'"$DOPPLER_ID_CANARY"'","MU1_FIXTURE_INSTALLATION_ID":"'"$DOPPLER_INST_CANARY"'","GITHUB_APP_PRIVATE_KEY":"'"$PEM_ESCAPED"'"}}'
 
@@ -1150,6 +1384,17 @@ assert_eq "0" "$(calls | grep -cE "$MUTATING" || true)" "non-User session makes 
 run_boot no-doppler fork '{"doppler_me_rc":1}'
 assert_contains "$OUT" "FR_S2_BOOTSTRAP setup=doppler_session_unavailable" "doppler me failing is refused"
 
+# F3: each printed remediation is executable. Take the hint from the probe's own output, run that subcommand.
+hint_sub() { sed -n 's/.* fix=scripts\/fr-s2-fixture-bootstrap\.sh:\([a-z]*\)$/\1/p' "$1" | head -1; }
+sub_missing="$(hint_sub "$TMP_ROOT/probe-drift-missing/out.measure")"
+sub_file="$(hint_sub "$TMP_ROOT/probe-drift-file/out.measure")"
+assert_eq "fork|fork" "${sub_missing}|${sub_file}" "F3: fork_missing and file_missing name the bootstrap's fork subcommand"
+run_boot hint-missing "${sub_missing:-none}" '{}'
+assert_contains "$OUT" "FR_S2_BOOTSTRAP fork=created" "F3: the fork_missing hint, executed, creates the fork"
+run_boot hint-file "${sub_file:-none}" '{"gh_fork":'"$FORK_JSON"'}'
+assert_contains "$OUT" "FR_S2_BOOTSTRAP fork=exists" "F3: the file_missing hint, executed, repairs the existing fork"
+assert_eq "1" "$(count_calls $'^gh\tapi\t-X\tPUT\trepos/jikig-ai/mu1-fixture-fork/contents/fr-s2/fork-only.txt')" "F3: ... by writing the missing file"
+
 run_boot relay relay "$DOPPLER_VALUES"
 assert_eq "0" "$RC" "relay exits 0"
 assert_contains "$OUT" "FR_S2_BOOTSTRAP relay=ok names=3" "relay ends with exactly three names"
@@ -1162,6 +1407,23 @@ done
 assert_eq "0" "$leak" "relay: no secret value appears on any gh/doppler argv"
 assert_contains "$(cat "$CASE/state/gh-secret-values")" "FR_S2_MU1_FIXTURE_INSTALLATION_ID=${DOPPLER_INST_CANARY}" "relay: the value reached gh on stdin"
 assert_contains "$(cat "$CASE/state/gh-secret-values")" "FR_S2_GITHUB_APP_PRIVATE_KEY=-----BEGIN" "relay: the PEM reached gh on stdin"
+# F14: the relayed names are exactly the secrets the workflow's measure step reads (derived from its YAML).
+WF_SECRET_NAMES="$(python3 -I - "$WORKFLOW" <<'PY'
+import sys, yaml
+steps = yaml.safe_load(open(sys.argv[1], encoding="utf-8"))["jobs"]["probe"]["steps"]
+env = steps[1].get("env") or {} if len(steps) > 1 else {}
+print(",".join(sorted(k for k in env if k != "FR_S2_JOB_TOKEN")))
+PY
+)" || WF_SECRET_NAMES=""
+set_names() { calls | awk -F'\t' '$1 == "gh" && $2 == "secret" && $3 == "set" { print $4 }' | sort | paste -sd, -; }
+assert_eq "FR_S2_GITHUB_APP_ID,FR_S2_GITHUB_APP_PRIVATE_KEY,FR_S2_MU1_FIXTURE_INSTALLATION_ID" "$WF_SECRET_NAMES" "F14: the workflow's measure step reads three FR_S2_* secrets"
+assert_eq "$WF_SECRET_NAMES" "$(set_names)" "F14: relay writes exactly the secret names the workflow reads"
+BOOT_UNDER_TEST="$TMP_ROOT/boot-mut-names.sh"
+sed 's/^readonly RELAY_TARGETS=(FR_S2_GITHUB_APP_ID /readonly RELAY_TARGETS=(FR_S2_APP_ID /' "$BOOTSTRAP" > "$BOOT_UNDER_TEST"
+run_boot relay-mut-names relay "$DOPPLER_VALUES"
+BOOT_UNDER_TEST=""
+assert_contains "$OUT" "FR_S2_BOOTSTRAP relay=ok" "F14 mutant: the bootstrap's own self-referential list check stays green"
+assert_eq "true" "$([[ -n "$(set_names)" && "$(set_names)" != "$WF_SECRET_NAMES" ]] && echo true || echo false)" "F14 mutant: a renamed relay target is caught by the workflow-derived comparison"
 run_boot relay-empty relay '{"doppler_values":{"GITHUB_APP_ID":"'"$DOPPLER_ID_CANARY"'","MU1_FIXTURE_INSTALLATION_ID":"","GITHUB_APP_PRIVATE_KEY":"'"$PEM_ESCAPED"'"}}'
 assert_contains "$OUT" "FR_S2_BOOTSTRAP relay=invalid name=FR_S2_MU1_FIXTURE_INSTALLATION_ID reason=empty" "relay: an empty value is refused"
 assert_eq "0" "$(count_calls $'^gh\tsecret\tset')" "relay validates ALL values before ANY write (zero gh secret set)"
@@ -1183,7 +1445,37 @@ assert_contains "$OUT" "FR_S2_BOOTSTRAP relay=ok names=3" "all: relay stage ran 
 # ---------------------------------------------------------------------------------------------------------
 # 8. Guard 3 dynamic — the canary token, job token and PEM never appear outside ::add-mask:: lines
 # ---------------------------------------------------------------------------------------------------------
-SCEN_FLOOR=60
+# F4 / F12: across every non-mutant scenario, no git call was refused and no child inherited a credential global.
+refused=0; tokenv=0
+for f in "$TMP_ROOT"/probe-*/calls.log "$TMP_ROOT"/boot-*/calls.log; do
+  [[ -f "$f" && "$f" != */probe-mut-* ]] || continue
+  refused=$((refused + $(grep -c '^git-refused' "$f" || true)))
+  tokenv=$((tokenv + $(grep -c 'tok_env=1' "$f" || true)))
+done
+assert_eq "0|0" "${refused}|${tokenv}" "F4/F12: no scenario's git call used an unmodeled credential env; no child inherited a credential global"
+
+# F3: every fix=/rerun= hint printed by any scenario, or written into the bootstrap, names a subcommand of the
+# bootstrap's own usage list (read from its usage line, not a literal).
+hints_bad() { # <file> <usage csv>
+  python3 -I - "$1" "$2" <<'PY'
+import re, sys
+# Comment lines document the hint format; only code and output lines carry hints.
+text = "\n".join(l for l in open(sys.argv[1], encoding="utf-8", errors="replace").read().splitlines() if not l.lstrip().startswith("#"))
+subs = set(filter(None, sys.argv[2].split(",")))
+hints = re.findall(r"\b(?:fix|rerun)=([^\s\"'\\]+)", text)
+bad = [h for h in hints if not (re.fullmatch(r"scripts/fr-s2-fixture-bootstrap\.sh:[a-z]+", h) and h.rsplit(":", 1)[1] in subs)]
+print(f"hints={len(hints)} bad={','.join(bad)}")
+PY
+}
+USAGE_SUBS="$(env -u RUNNER_DEBUG PATH="$STUB_BIN:$PATH" bash "$BOOTSTRAP" 2>/dev/null | sed -n 's/^FR_S2_BOOTSTRAP setup=usage subcommands=//p' || true)"
+assert_eq "fork,relay,retire,all" "$USAGE_SUBS" "F3: the bootstrap's usage line lists its subcommands"
+assert_eq "hints=2 bad=" "$(hints_bad "$ALL_OUT" "$USAGE_SUBS")" "F3: both printed fix= hints name an existing subcommand"
+assert_eq "hints=2 bad=" "$(hints_bad "$BOOTSTRAP" "$USAGE_SUBS")" "F3: both rerun= hints in the bootstrap name an existing subcommand"
+HINT_MUT="$TMP_ROOT/hint-mut.txt"
+printf 'FR_S2 setup=fixture_drift reason=wrong_author fix=scripts/fr-s2-fixture-bootstrap.sh\nFR_S2_BOOTSTRAP fork=not_ready rerun=scripts/fr-s2-fixture-bootstrap.sh:repair\n' > "$HINT_MUT"
+assert_eq "hints=2 bad=scripts/fr-s2-fixture-bootstrap.sh,scripts/fr-s2-fixture-bootstrap.sh:repair" "$(hints_bad "$HINT_MUT" "$USAGE_SUBS")" "F3 mutation row: a hint without a subcommand, or with an unknown one, is caught"
+
+SCEN_FLOOR=74
 assert_eq "true" "$([[ "$SCEN_COUNT" -ge "$SCEN_FLOOR" ]] && echo true || echo false)" "canary property ran over ${SCEN_COUNT} scenarios (floor ${SCEN_FLOOR})"
 unmasked="$(grep -v '^::add-mask::' "$ALL_OUT" || true)"
 leaks=""
@@ -1194,5 +1486,5 @@ assert_eq "" "$leaks" "no canary token, job token, PEM byte or Basic value in an
 bad_lines="$(grep -vE '^(FR_S2 |FR_S2_BOOTSTRAP |::add-mask::|::error::FR_S2 |::error::FR_S2_BOOTSTRAP |bc_curl: |SOLEUR_CREDENTIAL_REFUSED )' "$ALL_OUT" | grep -v '^+' | head -3 || true)"
 assert_eq "" "$bad_lines" "every output line of every scenario is fixed vocabulary"
 
-MIN_TESTS=227
+MIN_TESTS=301
 print_results "$MIN_TESTS"
