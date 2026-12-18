@@ -33,3 +33,8 @@
 cto_spawns=2
 - supersession probe attempt 2 2026-12-18T00:39:11Z
 - supersession probe run B 2026-12-18T00:39:59Z; run A 50194304664 cancelled with detect queued
+
+## Work Phase
+- Status: complete (2026-12-18)
+- Affected gate (409 of 879 suites, load5 ~31-47 on 16 cores): RC=1, `reason=failed-before-budget`. The 2400 s budget expired. The one red was `tests/scripts/scratch-residue`, whose `sh-ship-unpushed` leaf timed out (rc=124). Re-run alone it gave `OK: 232/232`, rc 0, so it was contention, not a regression. Killed or unaccounted under the budget: ci-head-verdict (495 s, SIGTERM) and 17 suites listed as unaccounted. review's lead gate re-runs the gate; CI `test` stays authoritative.
+- Supersession probe: passed. A=50194304664, B=50194419947, B's wait 1 s.
