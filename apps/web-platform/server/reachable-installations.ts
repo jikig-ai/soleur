@@ -209,7 +209,7 @@ async function checkFoundInstallationReachable(
  *
  * Steps, in order:
  *   1. `membershipDegraded` → indeterminate/membership-degraded, before any
- *      fetch (so the answer does not depend on which repository was asked).
+ *      GitHub request (so the answer does not depend on which repository was asked).
  *   2. findRepoInstallation: not-found or suspended → not-visible;
  *      indeterminate → indeterminate/lookup.
  *   3. reachability of the FOUND installation: not reachable → not-visible;
