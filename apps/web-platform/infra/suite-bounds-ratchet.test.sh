@@ -76,6 +76,19 @@ case "$WORK" in
   /tmp/?*|/var/tmp/?*|"${TMPDIR:-/nonexistent}"/?*) : ;;
   *) printf 'FATAL: scratch dir %s is not under a temp root; refusing\n' "$WORK" >&2; exit 2 ;;
 esac
+# Every fixture path below is built from $WORK or a newdir() under it. The rm -rf and the redirects
+# must never see a relative or empty one (fixture-relative-assert recognises this call only).
+assert_fixture_dir() {
+  case "${1-}" in
+    "") printf 'FATAL: fixture dir is EMPTY; git -C "" would operate on %s\n' "$PWD" >&2; exit 2 ;;
+    */../*|*/..) printf 'FATAL: fixture dir %s contains ..; refusing\n' "$1" >&2; exit 2 ;;
+    /proc/*|/sys/*|/dev/*) printf 'FATAL: fixture dir %s is a synthetic-fs path; refusing\n' "$1" >&2; exit 2 ;;
+    /|//|/.) printf 'FATAL: fixture dir resolves to the filesystem root; refusing\n' >&2; exit 2 ;;
+    /*) : ;;
+    *)  printf 'FATAL: fixture dir %s is RELATIVE; refusing\n' "$1" >&2; exit 2 ;;
+  esac
+}
+assert_fixture_dir "$WORK"
 trap 'rm -rf "$WORK"' EXIT
 newdir() { mktemp -d "$WORK/case.XXXXXX" || { printf 'FATAL: mktemp failed\n' >&2; exit 2; }; }
 
@@ -87,6 +100,7 @@ newdir() { mktemp -d "$WORK/case.XXXXXX" || { printf 'FATAL: mktemp failed\n' >&
 observe() {
   local runner="$1" d="$2" pass="$3" leg rc
   shift 3
+  assert_fixture_dir "$d"
   mkdir -p "$d/stub"
   # The stand-ins' exit code is a fixed function of the suite path and the pass: 0, 1, 124 or 137 (the
   # -k 30 kill). Each call also appends "<rc><TAB><leak sentinel>" to $RATCHET_REC.rc.
@@ -290,6 +304,7 @@ case_run() {
   need="${want#*:}"; [[ "$need" != "$want" ]] || need=""
   want="${want%%:*}"
   cd="$(newdir)"
+  assert_fixture_dir "$cd"
   mkdir -p "$cd/.github/workflows"
   if ! python3 - "$cd/runner.sh" "$cd/baseline.tsv" "$rexpr" "$bexpr" <<'PY'
 import sys

@@ -20,8 +20,10 @@ PASS=0; FAIL=0
 ROOT="$(mktemp -d)" || { printf 'mktemp failed\n'; exit 1; }
 trap 'rm -rf -- "$ROOT"' EXIT
 CUT="2026-12-18T00:00:00Z"
-MAIN="apps/web-platform/infra/luks-monitor-install.test.sh"
-G34="apps/web-platform/infra/luks-monitor-install-g34.test.sh"
+# Feed labels (data in synthetic timing rows, not suites this test runs).
+INFRA_DIR="apps/web-platform/infra"
+MAIN="$INFRA_DIR/luks-monitor-install.test.sh"
+G34="$INFRA_DIR/luks-monitor-install-g34.test.sh"
 
 new_fixture() {
   export F="$ROOT/$1"; mkdir -p "$F/bin" "$F/zips"; : > "$F/runs.jsonl"

@@ -1040,9 +1040,27 @@ fi
   echo "       Dispatching would fabricate a phantom suite; refusing." >&2
   exit 2
 }
+# The per-suite shim below checks its counting dir with this, exported for that pipeline only.
+# shellcheck disable=SC2329  # called inside the exported bash -c shim, which shellcheck cannot see
+assert_fixture_dir() {
+  case "${1-}" in
+    "") printf 'FATAL: fixture dir is EMPTY; git -C "" would operate on %s\n' "$PWD" >&2; exit 2 ;;
+    */../*|*/..) printf 'FATAL: fixture dir %s contains ..; refusing\n' "$1" >&2; exit 2 ;;
+    /proc/*|/sys/*|/dev/*) printf 'FATAL: fixture dir %s is a synthetic-fs path; refusing\n' "$1" >&2; exit 2 ;;
+    /|//|/.) printf 'FATAL: fixture dir resolves to the filesystem root; refusing\n' >&2; exit 2 ;;
+    /*) : ;;
+    *)  printf 'FATAL: fixture dir %s is RELATIVE; refusing\n' "$1" >&2; exit 2 ;;
+  esac
+}
+export -f assert_fixture_dir
 printf '%s\n' "${SUITES[@]}" \
   | xargs -P "$JOBS" -I{} bash -c '
       s="$1"; key="${s//\//_}"; logdir="$2"
+      # The counting dir is mktemp-made and absolute; refuse anything else before the first write
+      # (a relative one would land the claim, log and meta files in the suite cwd). The check is
+      # exported for this pipeline only and un-exported here, so no suite inherits it.
+      assert_fixture_dir "$logdir"
+      export -fn assert_fixture_dir
       # logdir arrives as argv, not env: a suite must not see the counting dir
       # in its environment (a forgeable .meta/.trow write is a signal-shaped
       # lie). NOTE: no apostrophes inside this whole -c string — one truncates
@@ -1147,6 +1165,7 @@ printf '%s\n' "${SUITES[@]}" \
 # signal" — the shim-kill shape D3 in the header is about. 123 means a child exited non-zero,
 # which the shim never does (its last command is an `echo`), so 123 here would itself be news.
 XARGS_RC=${PIPESTATUS[1]}
+export -fn assert_fixture_dir
 
 # `^RED ` / `^PASS ` WITH the trailing space, matching every downstream consumer. Nothing else
 # reaches $LOG — it is fed only by the child summary lines above — but the two anchors used to
