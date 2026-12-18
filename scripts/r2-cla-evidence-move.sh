@@ -1168,6 +1168,8 @@ load_ledgers() {
 # --- #14361 R5/R6: the signer classifier (CLO table C1-C4), closed verdict set, fails closed ---------------
 # The ledger is the one belonging to the owner of pr_of_record.repo (case-insensitive owner/name). Verdicts:
 #   signer | excluded (C4) | c2 (exact match, body lacks the phrase: resolved after the walk) | hard-abort:<reason>
+# R13 (CLO, C5): an enrolled actor whose comment is not in the ledger and whose body is null (live-degraded) cannot
+# be placed in C3 or C4 without reading the live comment, so it is hard-abort:phrase-unknown, not excluded.
 CLASS_VERDICT=""
 CLASS_PAIR=""
 CLASS_PHRASE=""
@@ -1188,7 +1190,7 @@ classify_signature() {
          $ledger.signedContributors as $sc
          | if ($sc | any((.comment_id != null and .comment_id != 0 and .comment_id == $cid) and .id != $aid)) then "hard-abort:comment-id-other-owner"
            elif ($sc | any(.id == $aid and .comment_id == $cid)) then (if (.comment_body == null or $ph) then "signer" else "c2" end)
-           elif ($sc | any(.id == $aid)) then (if $ph then "signer" else "excluded" end)
+           elif ($sc | any(.id == $aid)) then (if $ph then "signer" elif .comment_body == null then "hard-abort:phrase-unknown" else "excluded" end)
            else "hard-abort:actor-not-enrolled" end
        end) as $verdict
     | "\($verdict)\t\($aid):\($cid)\t\(if $ph then "yes" else "no" end)"
@@ -1202,7 +1204,7 @@ classify_signature() {
     *) die 1 "reason=classifier-error" ;;
   esac
   case "$v" in
-    signer|excluded|c2|hard-abort:bot-actor|hard-abort:unknown-ledger-owner|hard-abort:comment-id-other-owner|hard-abort:actor-not-enrolled) ;;
+    signer|excluded|c2|hard-abort:bot-actor|hard-abort:unknown-ledger-owner|hard-abort:comment-id-other-owner|hard-abort:actor-not-enrolled|hard-abort:phrase-unknown) ;;
     *) die 1 "reason=classifier-error" ;;
   esac
   CLASS_VERDICT="$v"
@@ -1622,6 +1624,22 @@ put_soleur_with_retry() {
       fi
       return 0
     fi
+    # R18: a 412 on a RETRY means an earlier attempt that answered 5xx/429 may have committed. Resolve it by a GET
+    # and SHA-256 compare: equal bytes count as written, anything else dies. A 412 on attempt 1 still dies below.
+    if [[ "$code" == "412" ]] && ((attempt > 1)); then
+      "$T_RM" -f "$put_hdr" "$put_out"
+      local r_h="$SHM_WORK/put_412.hdr" r_f="$SHM_WORK/put_412.bin" rcode rsha
+      rcode="$(s3_req "soleur" "soleur" "own" GET "/${key}" "$r_h" "$r_f")"
+      "$T_RM" -f "$r_h"
+      [[ "$rcode" == "200" ]] || die 2 "code=$rcode reason=get-soleur-failed"
+      rsha="$("$T_SHA256SUM" "$r_f" | /usr/bin/awk '{print $1}')"
+      "$T_SHRED" -u "$r_f" 2>/dev/null || "$T_RM" -f "$r_f"
+      need_sha256 "$rsha"
+      if [[ "$rsha" != "$sha" ]]; then
+        die 1 "reason=put-retry-precondition-mismatch"
+      fi
+      return 0
+    fi
     if [[ "$code" == "429" ]] || ((10#$code >= 500 && 10#$code < 600)); then
       if ((attempt < 3)); then
         local sleep_s
@@ -1955,7 +1973,10 @@ do_verify() {
 # is byte-compared against exactly what a fresh seal would write from the same walk and the same row constants.
 build_provenance_jsonl() {
   local out_f="$1" mat="$2" pman="$3" pr2k="$4" pgsha="$5"
-  : > "$out_f"
+  # R8 (CLO): the pin is sealed once, as the FIRST line, outside the copied-set indexing and the record counts.
+  [[ "$LEDGER_PIN" =~ $LEDGER_PIN_RE ]] || die 2 "reason=ledger-fetch-failed"
+  # shellcheck disable=SC2016
+  "$T_JQ" -nc --arg lp "$LEDGER_PIN" '{disposition:"ledger_pin",ledger_pin:$lp}' > "$out_f"
   local r_idx r_cls r_ksha r_sha r_sz r_let r_set r_llm r_slm
   while IFS=$'\t' read -r r_idx r_cls r_ksha r_sha r_sz r_let r_set r_llm r_slm; do
     [[ -n "$r_idx" ]] || continue
@@ -2056,6 +2077,11 @@ do_provenance_seal() {
 
     load_ledgers
     walk_and_verify_dual "frozen-subset"
+    # R8: after the gates, the first line must be the sealed pin row naming exactly the --ledger-pin given.
+    local pin_row
+    pin_row="$("$T_JQ" -r 'if .disposition == "ledger_pin" and (.ledger_pin | type == "string") then .ledger_pin else "-" end' \
+      <<<"$(/usr/bin/head -n 1 "$prov_jsonl")" 2>/dev/null)" || die 1 "reason=resume-files-invalid"
+    [[ "$pin_row" == "$A_LEDGER_PIN" ]] || die 1 "reason=ledger-pin-mismatch"
     local rebuilt="$SHM_WORK/provenance.rebuilt.jsonl" want_sha got_sha
     build_provenance_jsonl "$rebuilt" "${cv[0]}" "${cv[1]}" "${cv[2]}" "${cv[3]}"
     want_sha="$("$T_SHA256SUM" "$rebuilt" | /usr/bin/awk '{print $1}')"

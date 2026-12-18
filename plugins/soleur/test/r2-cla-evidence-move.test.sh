@@ -402,6 +402,18 @@ seq_map = policy.get("put_status_seq", {})
 if method == "PUT" and key_path in seq_map and seq_map[key_path]:
     nxt = seq_map[key_path].pop(0)
     (store / "policy.json").write_text(json.dumps(policy))
+    # "503-commit" / "503-commit-other": the write lands (the uploaded bytes, or other bytes) but the reply is a 503,
+    # so the client's retry meets If-None-Match: * on an object that now exists (R18)
+    if isinstance(nxt, str) and nxt.startswith("503-commit"):
+        cobj = bdir / key_path
+        cobj.parent.mkdir(parents=True, exist_ok=True)
+        cdata = pathlib.Path(upload_file).read_bytes()
+        if nxt == "503-commit-other":
+            cdata = cdata + b"\n"
+        cobj.write_bytes(cdata)
+        meta[key_path] = {"content_type": "application/json", "last_modified": "2026-12-16T15:00:00.000Z"}
+        meta_path.write_text(json.dumps(meta))
+        emit(503, b"<Error><Code>ServiceUnavailable</Code></Error>")
     if nxt != 200:
         emit(int(nxt), b"<Error><Code>ServiceUnavailable</Code></Error>")
 
@@ -1913,19 +1925,25 @@ assert_eq "ok n>0" "$(argv_contract)" "CE27a: curl argv contract (S3 + FreeTSA P
 prov_text="$(cat "$PROV_OUT/provenance.jsonl")"
 assert_zero_canary_leaks "$prov_text" "CE27a-provenance-jsonl"
 prov_lines="$(wc -l < "$PROV_OUT/provenance.jsonl" | tr -d ' ')"
-assert_eq "8" "$prov_lines" "CE27a: provenance.jsonl has 8 lines"
+assert_eq "9" "$prov_lines" "CE27a: provenance.jsonl has 9 lines (the ledger_pin row and 8 copied rows)"
+# R8: the pin is sealed once, as the first line, outside the indexed copied rows
+assert_eq "{\"disposition\":\"ledger_pin\",\"ledger_pin\":\"$(cur_pin)\"}" "$(head -n 1 "$PROV_OUT/provenance.jsonl")" "CE27a: line 1 is the ledger_pin row naming the receipt's pin"
+assert_eq "1" "$(grep -c '"disposition":"ledger_pin"' "$PROV_OUT/provenance.jsonl")" "CE27a: exactly one ledger_pin row"
+assert_eq "1 8" "$(/usr/bin/jq -s '[.[] | select(.disposition == "copied") | .index] | "\(min) \(length)"' -r "$PROV_OUT/provenance.jsonl")" "CE27a: copied rows are indexed 1..8, the pin row is not indexed"
 # Verify offline openssl ts -verify on the out-dir pair directly
 vout="$(/usr/bin/openssl ts -verify -in "$PROV_OUT/provenance.tsr" -data "$PROV_OUT/provenance.jsonl" \
   -CAfile "$TSA_DIR/cacert.pem" -untrusted "$TSA_DIR/tsa.crt" 2>&1 || true)"
 assert_has "$vout" "Verification: OK" "CE27a: out-dir provenance.{jsonl,tsr} passes openssl ts -verify"
 
+# The pin the CE27 seal recorded (its first JSONL row); resume rows pass it, as the runbook does.
+SEALED_PIN="$(head -n 1 "$PROV_OUT/provenance.jsonl" | /usr/bin/jq -r .ledger_pin)"
 # CE28: --resume-from against WORM-locked already-uploaded pair succeeds on SHA equality, fails on mismatch.
 # SE-1: a resume runs the first seal's gates (pin, dual walk, hard-abort, exclusion manifest) and byte-compares
 # the resumed JSONL with the one that walk rebuilds, all before either PUT.
 tsa_env=(R2_CLA_MOVE_FREETSA_CA="$TSA_DIR/cacert.pem" R2_CLA_MOVE_FREETSA_TSA="$TSA_DIR/tsa.crt")
 creds_seal=(P6_CLA_SOLEUR_ACCESS_KEY_ID="$KID_SOL" P6_CLA_SOLEUR_SECRET_ACCESS_KEY="$SEC_SOL"
   P6_CLA_LEGACY_READ_ACCESS_KEY_ID="$KID_LEG_RO" P6_CLA_LEGACY_READ_SECRET_ACCESS_KEY="$SEC_LEG_RO")
-SUT_ARGS=(provenance-seal --resume-from "$PROV_OUT" --ledger-pin "$(cur_pin)" --exclusion-manifest "$EXCL_EMPTY")
+SUT_ARGS=(provenance-seal --resume-from "$PROV_OUT" --ledger-pin "$SEALED_PIN" --exclusion-manifest "$EXCL_EMPTY")
 run_sut "${creds_seal[@]}" "${tsa_env[@]}"
 assert_eq 0 "$RRC" "CE28a: --resume-from accepts WORM 409 when remote SHA equals local out-dir"
 assert_has "$OUT" "provenance-sealed count=8 excluded_count=0" "CE28a: emits provenance-sealed with the walk's counts"
@@ -1942,7 +1960,7 @@ done
 
 # 28d: resume with an exclusion manifest the walk does not reproduce
 rm -f "$R2_STORE/requests.jsonl"
-SUT_ARGS=(provenance-seal --resume-from "$PROV_OUT" --ledger-pin "$(cur_pin)" --exclusion-manifest "$(excl_manifest "$SIG1_KEY")")
+SUT_ARGS=(provenance-seal --resume-from "$PROV_OUT" --ledger-pin "$SEALED_PIN" --exclusion-manifest "$(excl_manifest "$SIG1_KEY")")
 run_sut "${creds_seal[@]}" "${tsa_env[@]}"
 assert_eq 1 "$RRC" "CE28d: resume refuses an exclusion manifest the walk does not reproduce"
 assert_has "$ERR" "reason=exclusion-manifest-differ" "CE28d: reports exclusion-manifest-differ"
@@ -1970,13 +1988,13 @@ tamper_case() {
     return 0
   fi
   rm -f "$R2_STORE/requests.jsonl"
-  SUT_ARGS=(provenance-seal --resume-from "$TAMPER_DIR" --ledger-pin "$(cur_pin)" --exclusion-manifest "$EXCL_EMPTY" "${@:3}")
+  SUT_ARGS=(provenance-seal --resume-from "$TAMPER_DIR" --ledger-pin "$SEALED_PIN" --exclusion-manifest "$EXCL_EMPTY" "${@:3}")
   run_sut "${creds_seal[@]}" "${tsa_env[@]}"
   assert_eq 1 "$RRC" "CE28f: resume refuses a $label"
   assert_has "$ERR" "reason=$want_reason" "CE28f: reports $want_reason ($label)"
   assert_eq "0" "$(count_s3_puts)" "CE28f: 0 PUTs ($label)"
 }
-head -n 7 "$PROV_OUT/provenance.jsonl" > "$TAMPER_DIR/provenance.jsonl"
+head -n 8 "$PROV_OUT/provenance.jsonl" > "$TAMPER_DIR/provenance.jsonl"
 tamper_case "JSONL missing a copied row" resume-provenance-differ
 { cat "$PROV_OUT/provenance.jsonl"; printf '{"disposition":"excluded","key_sha256":"%s","sha256":"%s"}\n' "$(printf 'x%.0s' {1..64} | tr x a)" "$(printf 'x%.0s' {1..64} | tr x b)"; } > "$TAMPER_DIR/provenance.jsonl"
 tamper_case "JSONL with a fabricated excluded row" resume-provenance-differ
@@ -1984,6 +2002,17 @@ cp "$PROV_OUT/provenance.jsonl" "$TAMPER_DIR/provenance.jsonl"
 tamper_case "pre-migration git sha that differs from the sealed rows" resume-provenance-differ --pre-migration-git-sha "cafebabe1234567"
 /usr/bin/jq -c 'if .index == 1 then .migrated_at_utc = "2026-01-01T00:00:00Z" else . end' "$PROV_OUT/provenance.jsonl" > "$TAMPER_DIR/provenance.jsonl"
 tamper_case "JSONL whose copied rows disagree on migrated_at_utc" resume-files-invalid
+# R8: the sealed pin row must name exactly the --ledger-pin given
+tail -n +2 "$PROV_OUT/provenance.jsonl" > "$TAMPER_DIR/provenance.jsonl"
+tamper_case "JSONL with no ledger_pin row" ledger-pin-mismatch
+{ printf '{"disposition":"ledger_pin","ledger_pin":"%s"}\n' "$CE13D_PIN0"; tail -n +2 "$PROV_OUT/provenance.jsonl"; } > "$TAMPER_DIR/provenance.jsonl"
+tamper_case "ledger_pin row that names another pin" ledger-pin-mismatch
+rm -f "$R2_STORE/requests.jsonl"
+SUT_ARGS=(provenance-seal --resume-from "$PROV_OUT" --ledger-pin "$CE13D_PIN0" --exclusion-manifest "$EXCL_EMPTY")
+run_sut "${creds_seal[@]}" "${tsa_env[@]}"
+assert_eq 1 "$RRC" "CE28f: resume refuses a --ledger-pin other than the sealed one (still on the branch)"
+assert_has "$ERR" "reason=ledger-pin-mismatch" "CE28f: reports ledger-pin-mismatch for another --ledger-pin"
+assert_eq "0" "$(count_s3_puts)" "CE28f: 0 PUTs on a pin mismatch"
 
 # 28g (TD-1): a ledger that drops a copied signer -> resume and a fresh seal both die on the first hard-abort
 publish_ledger "$LEDGER_J" "$CLA_DIR/cla-minus-one.json" >/dev/null || fail "CE28g: setup - could not publish the reduced ledger"
@@ -2020,7 +2049,7 @@ publish_ledger "$LEDGER_J" "$CLA_DIR/cla.json" >/dev/null || fail "CE28g: teardo
 
 # Corrupt remote provenance.jsonl while WORM=409 -> --resume-from MUST fail closed!
 printf '{"corrupted":true}\n' > "$R2_STORE/soleur/soleur-cla-evidence/timestamps/migration-13199-p6/provenance.jsonl"
-SUT_ARGS=(provenance-seal --resume-from "$PROV_OUT" --ledger-pin "$(cur_pin)" --exclusion-manifest "$EXCL_EMPTY")
+SUT_ARGS=(provenance-seal --resume-from "$PROV_OUT" --ledger-pin "$SEALED_PIN" --exclusion-manifest "$EXCL_EMPTY")
 run_sut "${creds_seal[@]}" "${tsa_env[@]}"
 assert_eq 1 "$RRC" "CE28b: --resume-from fails closed when WORM-locked remote SHA differs"
 assert_has "$ERR" "reason=provenance-worm-mismatch" "CE28b: reports provenance-worm-mismatch"
@@ -2485,14 +2514,15 @@ import json, pathlib, sys
 rows = [json.loads(l) for l in pathlib.Path(sys.argv[1]).read_text().splitlines()]
 cop = [r for r in rows if r.get("disposition") == "copied"]
 exc = [r for r in rows if r.get("disposition") == "excluded"]
-ok = (len(rows) == 9 and len(cop) == 8 and len(exc) == 1
+ok = (len(rows) == 10 and len(cop) == 8 and len(exc) == 1
+      and rows[0] == {"disposition": "ledger_pin", "ledger_pin": sys.argv[4]}
       and all(sorted(r) == ["disposition", "key_sha256", "sha256"] for r in exc)
       and exc[0]["key_sha256"] == sys.argv[2] and exc[0]["sha256"] == sys.argv[3]
       and [r["index"] for r in cop] == list(range(1, 9))
       and rows[-1]["disposition"] == "excluded")
 print("ok" if ok else "bad:" + json.dumps(exc))
-' "$PROV_EX/provenance.jsonl" "$(printf '%s' "$EX_KEY" | /usr/bin/sha256sum | /usr/bin/awk '{print $1}')" "$(basename "$EX_KEY" .json)")"
-assert_eq "ok" "$prov_shape" "CE39f: excluded row is disposition+key_sha256+sha256 only, after 8 indexed copied rows"
+' "$PROV_EX/provenance.jsonl" "$(printf '%s' "$EX_KEY" | /usr/bin/sha256sum | /usr/bin/awk '{print $1}')" "$(basename "$EX_KEY" .json)" "$(cur_pin)")"
+assert_eq "ok" "$prov_shape" "CE39f: ledger_pin row first, excluded row is disposition+key_sha256+sha256 only, after 8 indexed copied rows"
 assert_zero_canary_leaks "$(cat "$PROV_EX/provenance.jsonl")" "CE39f-provenance"
 
 # CE40: CLO C2: an exact ledger match whose body lacks the phrase is a signer only with a phrase-bearing sibling
@@ -2522,6 +2552,22 @@ SUT_ARGS=(classify-signers --staged)
 run_sut "${creds_ro[@]}"
 assert_eq 0 "$RRC" "CE40d: an exact soleur-ai match with a null body is a signer"
 assert_has "$OUT" "signer_count=5 excluded_count=0 hard_abort_count=0" "CE40d: counted as a signer"
+
+# 40e (R13, CLO C5): an enrolled actor, comment not in the ledger, null body -> hard-abort phrase-unknown,
+# counted by classify-signers, and copy dies on it before any PUT
+seed_canonical_legacy
+seed_sig_json legacy "$(mk_sig 6651235 __null__ sa-signer 6660001 "soleur-ai/soleur-benchmark")" >/dev/null
+SUT_ARGS=(classify-signers --staged)
+run_sut "${creds_ro[@]}"
+assert_eq 1 "$RRC" "CE40e: a null body with a comment not in the ledger fails classify-signers"
+assert_has "$OUT" "signer_count=4 excluded_count=0 hard_abort_count=1" "CE40e: counted as a hard-abort, not excluded"
+assert_has "$OUT" "hard-abort reason=phrase-unknown index=" "CE40e: names phrase-unknown"
+rm -f "$R2_STORE/requests.jsonl"
+SUT_ARGS=(copy --ledger-pin "$(cur_pin)" --exclusion-manifest "$EXCL_EMPTY")
+run_sut "${creds_rw[@]}"
+assert_eq 1 "$RRC" "CE40e: copy dies on phrase-unknown"
+assert_has "$ERR" "reason=phrase-unknown index=" "CE40e: copy reports phrase-unknown"
+assert_eq "0" "$(count_s3_puts)" "CE40e: 0 PUTs on phrase-unknown"
 
 # CE41: the classifier fails closed. No data path can make the validated jq fail, so the fallback that turned a
 # jq error into a verdict is pinned absent and the closed verdict mapping is pinned present.
@@ -2569,12 +2615,16 @@ done
 
 # CE43: copy --delta pin monotonicity, classification regression and exclusion flips (CTO R2)
 seed_canonical_legacy
-EXD_KEY="$(seed_sig_json legacy "$(mk_sig 6659999 __null__ sa-signer 6660001 "Soleur-ai/soleur-benchmark")")"
+# R13: the excluded record has a body without the phrase (C4); a null body here would be phrase-unknown. Its
+# phrase-bearing sibling (same actor:comment, a C3 signer at P1) is what lets the record flip to a signer (C2)
+# once 43c enrols the comment.
+EXD_KEY="$(seed_sig_json legacy "$(mk_sig 6659999 "Thanks, LGTM" sa-signer 6660001 "Soleur-ai/soleur-benchmark")")"
+seed_sig_json legacy "$(mk_sig 6659999 "$SA_PHRASE" sa-signer 6660001 "Soleur-ai/soleur-benchmark")" >/dev/null
 EXD_MANIFEST="$(excl_manifest "$EXD_KEY")"
 P1="$(cur_pin)"
 SUT_ARGS=(copy --ledger-pin "$P1" --exclusion-manifest "$EXD_MANIFEST")
 run_sut "${creds_rw[@]}"
-assert_eq 0 "$RRC" "CE43-setup: initial copy at P1 with one excluded (null-body) record"
+assert_eq 0 "$RRC" "CE43-setup: initial copy at P1 with one excluded (C4) record"
 assert_has "$OUT" "ledger_pin=$P1" "CE43-setup: copy echoes the pin it classified at"
 
 # 43a: the jikig-ai ledger drops a signer whose record is already on Soleur -> classification-regressed
@@ -2593,7 +2643,7 @@ rm -f "$R2_STORE/requests.jsonl"
 SUT_ARGS=(copy --delta --ledger-pin "$(cur_pin)" --prior-ledger-pin "$P1" --exclusion-manifest "$EXD_MANIFEST")
 run_sut "${creds_rw[@]}"
 assert_eq 0 "$RRC" "CE43b: delta at a newer, content-equal pin succeeds"
-assert_has "$OUT" "copied mode=delta count=8 excluded_count=1 copied_count=0 skipped_count=8" "CE43b: skips all 8, copies nothing"
+assert_has "$OUT" "copied mode=delta count=9 excluded_count=1 copied_count=0 skipped_count=9" "CE43b: skips all 9, copies nothing"
 assert_eq "0" "$(count_s3_puts)" "CE43b: 0 PUTs"
 
 # 43c: the soleur-ai ledger enrols the excluded comment -> excluded at P1, signer now -> exclusion-flipped
@@ -2784,6 +2834,38 @@ assert_has "$(put_site_violations "$PS_MUT")" "s3_req-PUT@walk_and_verify_dual_e
 assert_has "$(put_site_violations "$PS_MUT")" "s3_req-nonliteral-method@sneaky:" "CE47: a variable method reds"
 rm -f "$PS_MUT"
 
+# CE48 (R18): a 412 on a RETRY (the 503 attempt did commit) is resolved by GET + SHA-256: equal bytes count as
+# written, other bytes die; a 412 on the first attempt still dies.
+set_put_seq() {
+  python3 -c '
+import json, pathlib, sys
+p = pathlib.Path(sys.argv[1])
+d = json.loads(p.read_text())
+d["put_status_seq"] = {sys.argv[2]: json.loads(sys.argv[3])}
+p.write_text(json.dumps(d))
+' "$R2_STORE/policy.json" "$1" "$2"
+}
+seed_canonical_legacy
+set_put_seq "$SIG1_KEY" '["503-commit"]'
+SUT_ARGS=(copy --ledger-pin "$(cur_pin)" --exclusion-manifest "$EXCL_EMPTY")
+run_sut "${creds_rw[@]}"
+assert_eq 0 "$RRC" "CE48a: a retry 412 over the committed equal bytes counts as written"
+assert_has "$OUT" "copied mode=initial count=8 excluded_count=0 copied_count=8" "CE48a: all 8 copied"
+assert_eq "$(cat "$R2_STORE/legacy/soleur-cla-evidence/$SIG1_KEY" | /usr/bin/sha256sum)" \
+  "$(cat "$R2_STORE/soleur/soleur-cla-evidence/$SIG1_KEY" | /usr/bin/sha256sum)" "CE48a: the Soleur object equals the legacy bytes"
+seed_canonical_legacy
+set_put_seq "$SIG1_KEY" '["503-commit-other"]'
+run_sut "${creds_rw[@]}"
+assert_eq 1 "$RRC" "CE48b: a retry 412 over different bytes dies"
+assert_has "$ERR" "reason=put-retry-precondition-mismatch" "CE48b: reports put-retry-precondition-mismatch"
+assert_lack "$OUT" "copied mode=" "CE48b: no copied receipt"
+seed_canonical_legacy
+set_put_seq "$SIG1_KEY" '[412]'
+run_sut "${creds_rw[@]}"
+assert_eq 2 "$RRC" "CE48c: a 412 on the first attempt still dies"
+assert_has "$ERR" "code=412 reason=put-soleur-failed" "CE48c: reports put-soleur-failed code=412"
+reset_r2
+
 # ==================================================================================================
 echo "--- CE37: Runbook ## P6: subcommand parity (scoped to # --- Dispatch case block) ---"
 # ==================================================================================================
@@ -2845,10 +2927,10 @@ else
 fi
 
 # --- Anti-vacuity floor (AP-023: column-0 if, printf >&2, exit 1) --------------------------------
-# CLA_FLOOR is the measured count, raised in the same edit that added CE45-CE47 and the CE28 resume gates (#14284 panel).
+# CLA_FLOOR is the measured count, raised in the same edit that added CE40e, CE48 and the R8 ledger_pin rows.
 # shellcheck disable=SC2031
 cla_ran=$((PASS + FAIL))
-CLA_FLOOR=1063
+CLA_FLOOR=1097
 if ((cla_ran < CLA_FLOOR)); then
   printf 'FLOOR TRIPPED: only %s assertions ran, expected at least %s; this is NOT a pass\n' "$cla_ran" "$CLA_FLOOR" >&2
   exit 1
