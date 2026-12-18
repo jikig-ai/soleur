@@ -6449,6 +6449,9 @@ if want_scripts; then
   # #13198: exit-code and wording harness for the legacy Cloudflare account's final-charge reminder (notify-only;
   # exits 5, 78 under xtrace, never 0 or 1). Registered explicitly (orphan-suite class above).
   run_suite "scripts/legacy-cf-final-charge-13198" bash scripts/followthroughs/legacy-cf-final-charge-13198.test.sh
+  # #14320: exit-code harness for the single-hop required-check probe (0/1/2/3, 78 under xtrace; a violation
+  # outranks a read failure; DEADLINE_DAYS=14). Registered explicitly (orphan-suite class above).
+  run_suite "scripts/required-check-single-hop-14320" bash scripts/followthroughs/required-check-single-hop-14320.test.sh
   # #13505: exit-code and wording harness for the CF_API_TOKEN_R2_SOLEUR expiry warning (notify-only; exits 5,
   # 78 under xtrace, never 0 or 1, no stderr). Registered explicitly (orphan-suite class above).
   run_suite "scripts/r2-soleur-token-expiry-13505" bash scripts/followthroughs/r2-soleur-token-expiry-13505.test.sh
