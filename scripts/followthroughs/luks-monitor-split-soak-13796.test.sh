@@ -39,11 +39,21 @@ printf '%s\n' "$url" >> "$F/calls.log"
 case "$url" in
   repos/jikig-ai/soleur/actions/workflows/infra-validation.yml/runs*)
     [ -f "$F/runs-fail" ] && { echo "HTTP 502" >&2; exit 1; }
-    jq -s '{workflow_runs: .}' "$F/runs.jsonl" ;;
+    # Honour a status filter the way the API does, so a probe that re-adds one is caught.
+    case "$url" in
+      *status=completed*) jq -s '{workflow_runs: map(select(.status == "completed"))}' "$F/runs.jsonl" ;;
+      *) jq -s '{workflow_runs: .}' "$F/runs.jsonl" ;;
+    esac ;;
+  repos/jikig-ai/soleur/actions/runs/*/attempts/1/jobs*)
+    id="${url#repos/jikig-ai/soleur/actions/runs/}"; id="${id%%/*}"
+    [ -f "$F/jobs-fail-$id" ] && { echo "HTTP 502" >&2; exit 1; }
+    if [ -f "$F/jobs-$id.json" ]; then cat "$F/jobs-$id.json"
+    else echo '{"jobs": [{"name": "deploy-script-tests-fixed", "conclusion": "success"}, {"name": "deploy-script-tests (2/4)", "conclusion": "success"}]}'; fi ;;
   repos/jikig-ai/soleur/actions/runs/*/attempts/1)
     id="${url#repos/jikig-ai/soleur/actions/runs/}"; id="${id%%/*}"
-    [ -f "$F/att-$id.json" ] || { echo "HTTP 404" >&2; exit 1; }
-    cat "$F/att-$id.json" ;;
+    [ -f "$F/att-fail-$id" ] && { echo "HTTP 404" >&2; exit 1; }
+    if [ -f "$F/att-$id.json" ]; then cat "$F/att-$id.json"
+    else echo '{"status": "completed", "updated_at": "2026-12-31T00:00:00Z"}'; fi ;;
   repos/jikig-ai/soleur/actions/runs/*/artifacts*)
     id="${url#repos/jikig-ai/soleur/actions/runs/}"; id="${id%%/*}"
     [ -f "$F/arts-$id.json" ] || { echo "HTTP 500" >&2; exit 1; }
@@ -62,17 +72,23 @@ ts() { printf '2026-12-19T%02d:%02d:00Z' $((10 + $1 / 60)) $(($1 % 60)); }
 
 # add_run <run-id> <created_at> <attempt> <conclusion> <event> <branch> <artifact-spec>...
 #   artifact-spec = aid|index|created_at|expired|main_ms|main_verdict|g34_ms|g34_verdict
-#   (an ms of "-" omits that half's row; "DUP" in main_ms writes the main row twice)
+#   (an ms of "-" omits that half's row; "DUP" in main_ms writes the main row twice, "BAD" a
+#   non-numeric ms, "BIG" a 6 MB member; an index of "logs" names the artifact
+#   infra-suite-logs-2, the log bundle a failing leg also uploads)
+#   A conclusion of "in_progress" lists the run with status in_progress.
 add_run() {
   local id="$1" created="$2" attempt="$3" concl="$4" ev="$5" br="$6"; shift 6
   jq -cn --argjson id "$id" --arg c "$created" --argjson a "$attempt" --arg k "$concl" \
     --arg e "$ev" --arg b "$br" \
-    '{id: $id, created_at: $c, run_attempt: $a, conclusion: $k, event: $e, head_branch: $b}' \
+    '{id: $id, created_at: $c, run_attempt: $a, event: $e, head_branch: $b}
+     + (if $k == "in_progress" then {status: "in_progress", conclusion: null}
+        else {status: "completed", conclusion: $k} end)' \
     >> "$F/runs.jsonl"
   local arts="[]" spec aid idx acr exp mms mv gms gv key
   for spec in "$@"; do
     IFS='|' read -r aid idx acr exp mms mv gms gv <<< "$spec"
-    arts="$(jq -c --argjson a "$aid" --arg n "suite-timings-infra-$idx" --arg c "$acr" \
+    local aname="suite-timings-infra-$idx"; [ "$idx" = "logs" ] && aname="infra-suite-logs-2"
+    arts="$(jq -c --argjson a "$aid" --arg n "$aname" --arg c "$acr" \
       --argjson x "$exp" '. + [{id: $a, name: $n, created_at: $c, expired: $x}]' <<< "$arts")"
     key="$ROOT/cache-$mms-$mv-$gms-$gv.zip"
     [ -f "$key" ] || python3 -I - "$key.$BASHPID" "$MAIN" "$mms" "$mv" "$G34" "$gms" "$gv" <<'PY'
@@ -83,6 +99,8 @@ if mms == "DUP":
     rows += [f"{m}\t60000\tPASS", f"{m}\t60000\tPASS"]
 elif mms == "BAD":
     rows += [f"{m}\t12x\tPASS"]
+elif mms == "BIG":
+    rows += ["x" * (6 * 1024 * 1024)]
 elif mms != "-":
     rows.append(f"{m}\t{mms}\t{mv}")
 if gms != "-":
@@ -111,7 +129,7 @@ add_runs() {
 probe() {
   RC=0
   OUT="$(PATH="$F/bin:$PATH" GH_TOKEN=fake SOLEUR_FT_EARLIEST="${1-$CUT}" \
-    bash "$PROBE" 2>&1)" || RC=$?
+    timeout 120 bash "$PROBE" 2>&1)" || RC=$?
 }
 
 expect() { # expect <name> <rc> <substring>
@@ -190,8 +208,8 @@ CASES+=(c_earlykill)
 # --- the sample is the FIXED earliest prefix ------------------------------------------------
 c_oldestkill() {
 new_fixture oldestkill; add_runs 20 100
-add_run 50 "2026-12-19T09:00:00Z" 1 failure push main "500|2|2026-12-19T09:00:00Z|false|360000|FAIL|45000|PASS"; probe
-expect "a kill in the earliest run (listed last) is inside the sample" 1 "run 50:"
+add_run 990 "2026-12-19T09:00:00Z" 1 failure push main "9900|2|2026-12-19T09:00:00Z|false|360000|FAIL|45000|PASS"; probe
+expect "a kill in the earliest run (listed last, highest id) is inside the sample" 1 "run 990:"
 
 }
 CASES+=(c_oldestkill)
@@ -226,8 +244,9 @@ expect "20 green pull_request runs are not 20 samples" 2 "0/20 samples"
 }
 CASES+=(c_pronly)
 c_skipped() {
-new_fixture skipped; add_runs 20 100; add_run 40 "$(ts 0)" 1 skipped push main; probe
-expect "a skipped run (no job ran) is not part of the sample" 0 "PASS"
+new_fixture skipped; add_runs 20 100; add_run 40 "2026-12-19T09:00:00Z" 1 skipped push main
+printf '{"jobs": []}\n' > "$F/jobs-40.json"; probe
+expect "a run whose attempt 1 ran no job is not part of the sample" 0 "PASS"
 
 }
 CASES+=(c_skipped)
@@ -239,14 +258,15 @@ new_fixture attempt1; add_runs 19 100
 add_run 600 "$(ts 50)" 2 success push main \
   "6005|2|2026-12-19T12:00:00Z|false|360000|FAIL|45000|PASS" \
   "6001|2|2026-12-19T12:30:00Z|false|60000|PASS|45000|PASS"
-printf '{"run_attempt": 1, "updated_at": "2026-12-19T12:00:09Z"}\n' > "$F/att-600.json"; probe
+printf '{"status": "completed", "updated_at": "2026-12-19T12:00:09Z"}\n' > "$F/att-600.json"; probe
 expect "a re-run's passing feed cannot hide the attempt-1 kill" 1 "run 600:"
 
 }
 CASES+=(c_attempt1)
 c_attfail() {
 new_fixture attfail; add_runs 19 100
-add_run 600 "$(ts 50)" 2 success push main "6001|2|$(ts 50)|false|60000|PASS|45000|PASS"; probe
+add_run 600 "$(ts 50)" 2 success push main "6001|2|$(ts 50)|false|60000|PASS|45000|PASS"
+touch "$F/att-fail-600"; probe
 expect "an unreadable attempt-1 record -> CANNOT ESTABLISH" 3 "attempt 1 of run 600 unreadable"
 
 }
@@ -261,7 +281,7 @@ expect "an expired attempt-1 feed in the sample -> CANNOT ESTABLISH, never PASS"
 CASES+=(c_expired)
 c_nofeed() {
 new_fixture nofeed; add_runs 19 100; add_run 700 "$(ts 50)" 1 failure push main; probe
-expect "a run with no timing feed -> CANNOT ESTABLISH" 3 "run 700: luks-monitor-install.test.sh has 0 rows"
+expect "a run whose leg ran but left no timing feed -> CANNOT ESTABLISH, stated as permanent" 3 "luks-monitor-install.test.sh has 0 rows in its feeds (want exactly 1); this run is inside the fixed sample"
 
 }
 CASES+=(c_nofeed)
@@ -287,6 +307,116 @@ expect "a half with two rows in one run -> CANNOT ESTABLISH" 3 "has 2 rows"
 
 }
 CASES+=(c_dup)
+# --- the sample is not fixed while an attempt 1 is still running ----------------------------
+c_pending() {
+new_fixture pending; add_runs 20 100; add_run 30 "2026-12-19T09:00:00Z" 1 in_progress push main
+printf '{"status": "in_progress", "updated_at": "2026-12-19T09:05:00Z"}\n' > "$F/att-30.json"; probe
+expect "an earliest run still on attempt 1 -> NOT YET, not a shifted sample" 2 "attempt 1 of run 30 is in_progress"
+
+}
+CASES+=(c_pending)
+# Run 31 holds an attempt-1 kill and is being re-run (status in_progress). A status filter would
+# drop it from the list and the 20 later green runs would PASS.
+c_rerunning() {
+new_fixture rerunning; add_runs 20 100
+add_run 31 "2026-12-19T09:00:00Z" 2 in_progress push main "310|2|2026-12-19T09:10:00Z|false|360000|FAIL|45000|PASS"
+printf '{"status": "completed", "updated_at": "2026-12-19T09:20:00Z"}\n' > "$F/att-31.json"; probe
+expect "a run being re-run stays in the sample; its attempt-1 kill fails the soak" 1 "run 31:"
+
+}
+CASES+=(c_rerunning)
+c_killpending() {
+new_fixture killpending; green 500 0 360000 45000 FAIL; add_run 501 "$(ts 1)" 1 in_progress push main
+printf '{"status": "in_progress", "updated_at": "%s"}\n' "$(ts 1)" > "$F/att-501.json"; probe
+expect "a kill already read outranks a later run still in progress" 1 "run 500:"
+
+}
+CASES+=(c_killpending)
+c_killunread() {
+new_fixture killunread; green 500 0 360000 45000 FAIL; add_run 501 "$(ts 1)" 1 failure push main; probe
+expect "a kill already read outranks a later unreadable run" 1 "run 500:"
+
+}
+CASES+=(c_killunread)
+# --- which runs are in the sample ---------------------------------------------------------------
+c_duppush() {
+new_fixture duppush; add_runs 20 100; add_run 41 "2026-12-19T09:00:00Z" 1 success push main
+# shellcheck disable=SC2016  # the literal ${{ }} is the unexpanded matrix name GitHub reports
+printf '{"jobs": [{"name": "deploy-script-tests (${{ matrix.leg }}/4)", "conclusion": "skipped"}, {"name": "deploy-script-tests-done", "conclusion": "success"}]}\n' > "$F/jobs-41.json"; probe
+expect "a duplicate push (deploy-script-tests skipped, no feed) is not part of the sample" 0 "PASS"
+
+}
+CASES+=(c_duppush)
+c_fixedonly() {
+new_fixture fixedonly; add_runs 20 100; add_run 42 "2026-12-19T09:00:00Z" 1 success push main
+printf '{"jobs": [{"name": "deploy-script-tests-fixed", "conclusion": "success"}]}\n' > "$F/jobs-42.json"; probe
+expect "only the matrix legs count as a deploy-script-tests leg" 0 "PASS"
+
+}
+CASES+=(c_fixedonly)
+c_jobsfail() {
+new_fixture jobsfail; add_runs 20 100; touch "$F/jobs-fail-100"; probe
+expect "an unreadable attempt-1 job list -> CANNOT ESTABLISH" 3 "attempt-1 jobs of run 100 unreadable"
+
+}
+CASES+=(c_jobsfail)
+# --- attempt-1 artifact selection ----------------------------------------------------------------
+c_lowestid() {
+new_fixture lowestid; add_runs 19 100
+add_run 610 "$(ts 50)" 1 success push main \
+  "6100|2|$(ts 50)|false|360000|FAIL|45000|PASS" "6109|2|$(ts 51)|false|60000|PASS|45000|PASS"; probe
+expect "two copies of one feed inside attempt 1's window -> the lowest id is read" 1 "run 610:"
+
+}
+CASES+=(c_lowestid)
+c_logs() {
+new_fixture logs; add_runs 19 100
+add_run 620 "$(ts 50)" 1 failure push main \
+  "6200|2|$(ts 50)|false|360000|FAIL|45000|PASS" "6201|logs|$(ts 50)|false|1|PASS|1|PASS"; probe
+expect "a failing leg's log bundle beside the feed is ignored, the kill is read" 1 "run 620:"
+
+}
+CASES+=(c_logs)
+c_atedge() {
+new_fixture atedge; add_runs 19 100
+add_run 630 "$(ts 50)" 2 success push main "6300|2|2026-12-19T12:00:09Z|false|360000|FAIL|45000|PASS"
+printf '{"status": "completed", "updated_at": "2026-12-19T12:00:09Z"}\n' > "$F/att-630.json"; probe
+expect "a feed created at the second attempt 1 ended is attempt 1's" 1 "run 630:"
+
+}
+CASES+=(c_atedge)
+c_noend() {
+new_fixture noend; add_runs 19 100
+add_run 640 "$(ts 50)" 2 success push main "6400|2|$(ts 50)|false|60000|PASS|45000|PASS"
+printf '{"status": "completed", "updated_at": null}\n' > "$F/att-640.json"; probe
+expect "an attempt 1 with no updated_at -> CANNOT ESTABLISH" 3 "no usable updated_at"
+
+}
+CASES+=(c_noend)
+c_manyfeeds() {
+new_fixture manyfeeds; add_runs 19 100
+add_run 650 "$(ts 50)" 1 success push main "6500|2|$(ts 50)|false|60000|PASS|45000|PASS" \
+  "6501|11|$(ts 50)|false|-|-|-|-" "6502|12|$(ts 50)|false|-|-|-|-" "6503|13|$(ts 50)|false|-|-|-|-" \
+  "6504|14|$(ts 50)|false|-|-|-|-" "6505|15|$(ts 50)|false|-|-|-|-" "6506|16|$(ts 50)|false|-|-|-|-" \
+  "6507|17|$(ts 50)|false|-|-|-|-" "6508|18|$(ts 50)|false|-|-|-|-"; probe
+expect "more than 8 timing feeds in one run -> CANNOT ESTABLISH" 3 "more than 8 timing feeds"
+
+}
+CASES+=(c_manyfeeds)
+c_bigzip() {
+new_fixture bigzip; add_runs 19 100
+add_run 660 "$(ts 50)" 1 success push main "6600|2|$(ts 50)|false|BIG|PASS|45000|PASS"; probe
+expect "an oversized zip member -> CANNOT ESTABLISH" 3 "not a readable timings zip"
+
+}
+CASES+=(c_bigzip)
+c_noverdict() {
+new_fixture noverdict; add_runs 19 100
+add_run 670 "$(ts 50)" 1 success push main "6700|2|$(ts 50)|false|60000||45000|PASS"; probe
+expect "a luks row with an empty verdict -> CANNOT ESTABLISH" 3 "not a readable timings zip"
+
+}
+CASES+=(c_noverdict)
 # --- transport and parse failures -------------------------------------------------------------
 c_apifail() {
 new_fixture apifail; touch "$F/runs-fail"; probe
@@ -321,7 +451,7 @@ expect "a malformed luks row -> CANNOT ESTABLISH" 3 "not a readable timings zip"
 CASES+=(c_badms)
 c_badid() {
 new_fixture badid; printf '{"id": "12x", "created_at": "%s", "run_attempt": 1, "conclusion": "success", "event": "push", "head_branch": "main"}\n' "$(ts 1)" > "$F/runs.jsonl"; probe
-expect "a non-numeric run id -> CANNOT ESTABLISH" 3 "malformed run entry"
+expect "a non-numeric run id -> CANNOT ESTABLISH" 3 "malformed run id"
 
 }
 CASES+=(c_badid)
@@ -365,7 +495,7 @@ PASS="$(cat "$ROOT"/out-c_*.txt | grep -c '^ok ')"
 FAIL="$(cat "$ROOT"/out-c_*.txt | grep -c '^FAIL ')"
 
 printf '\n%s passed, %s failed\n' "$PASS" "$FAIL"
-MIN_ASSERTIONS=35
+MIN_ASSERTIONS=49
 if [ $((PASS + FAIL)) -lt "$MIN_ASSERTIONS" ]; then
   printf 'ANTI-VACUITY: %s assertions ran, floor is %s\n' "$((PASS + FAIL))" "$MIN_ASSERTIONS"  >&2
   exit 1
