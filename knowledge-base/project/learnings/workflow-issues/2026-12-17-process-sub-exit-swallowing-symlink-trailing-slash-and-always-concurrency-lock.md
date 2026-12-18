@@ -38,6 +38,7 @@ While building the on-demand required-check latency decomposer (`scripts/decompo
 - Never feed a fail-closed planner into `mapfile < <(...)` in Bash; spool through a guarded scratch file with explicit `|| exit 3` on both the producer and `mapfile`.
 - Any shell symlink refusal (`[[ -L "$path" ]]`) must strip trailing slashes first; otherwise tab-completed directory symlinks bypass the guard deterministically.
 - In GitHub Actions workflows with `cancel-in-progress: true`, every `if: always()` job without `!cancelled()` becomes a zombie concurrency lock on superseded pushes; check whether each job is advisory (safe to add `!cancelled()`) vs a required branch-protection check (bound by `ADR-032`).
+- Step-level `!cancelled()` does not protect a job started through job-level `always()`: once the job starts after the cancel, its `if: ${{ !cancelled() }}` steps run anyway. Measured (#14319): cancelled run `50152518640` ran all 27 `quality-advisory` steps after `detect` was cancelled, freezing successor `50152575386` for 585 s; pair `50150781264` -> `50151171211` froze for 618 s. Put the guard on the job.
 
 ## Session Errors
 
