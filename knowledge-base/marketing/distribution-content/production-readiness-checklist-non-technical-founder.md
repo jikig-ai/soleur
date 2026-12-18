@@ -3,7 +3,7 @@ title: "The Non-Technical Founder's Production Readiness Checklist (Before Your 
 type: pillar
 publish_date: 2026-12-17
 channels: discord, x, bluesky, linkedin-company
-status: scheduled
+status: stale
 ---
 
 ## Discord
