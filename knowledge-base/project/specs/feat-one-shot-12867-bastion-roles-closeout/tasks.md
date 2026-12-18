@@ -28,9 +28,9 @@ text from the plan's fenced blocks and from `clo-ruling.md`.
 
 ## 4. Ledger
 
-- [ ] 4.1 D.1 bastion connector `pqc_evidence`; D.2 its `does_not_defend` (AC8).
-- [ ] 4.2 D.3 both zot rows: justification, reevaluate_when, pqc_evidence marker; `expires_on` untouched (AC10).
-- [ ] 4.3 `jq empty` + `python3 scripts/lint-encryption-posture.py` (AC9).
+- [x] 4.1 D.1 bastion connector `pqc_evidence`; D.2 its `does_not_defend` (AC8).
+- [x] 4.2 D.3 both zot rows: justification, reevaluate_when, pqc_evidence marker; `expires_on` untouched (AC10).
+- [x] 4.3 `jq empty` + `python3 scripts/lint-encryption-posture.py` (AC9).
 
 ## 5. Runbooks
 
