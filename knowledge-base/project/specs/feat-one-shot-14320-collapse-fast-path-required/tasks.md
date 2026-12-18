@@ -36,7 +36,7 @@ Every technical fork is already ruled (`decision-challenges.md`: F1-F9, R1, R2, 
 
   Relabel sentry T11. Update the 2-arg calls and the stdout literals (`plan_pr=` becomes `plan=`).
   Confirm the new cells are RED.
-- [ ] 1.2 Re-key the job names:
+- [x] 1.2 Re-key the job names:
   - `tests/scripts/test-sentry-alert-adoption-guards.sh`: `plan_pr` becomes `sentry-destroy-required`
     (both A11 tuples).
     - Re-scope A2/A8/A9/A11 to the comment-stripped `run` of the `id: gate` step, or to the guarded
@@ -46,7 +46,7 @@ Every technical fork is already ruled (`decision-challenges.md`: F1-F9, R1, R2, 
   - `tests/scripts/test-sentry-full-root-apply.sh`: T14.
   - `plugins/soleur/test/changed-path-readers.test.sh`: the job column of `STEP_MANIFEST`
     `sentry-filter` and `vendor-filter`. Add a `rundevoo-filter` row and set `STEP_FLOOR` 15→16 (D8a).
-- [ ] 1.3 Create `tests/scripts/test-single-job-required-gates.sh` (offline PyYAML). Pin by exact
+- [x] 1.3 Create `tests/scripts/test-single-job-required-gates.sh` (offline PyYAML). Pin by exact
   equality over closed sets, per plan Phase 1.3:
   - a duplicate-key SafeLoader
   - whole-wrapper-only `if:` normalization
@@ -72,7 +72,7 @@ Every technical fork is already ruled (`decision-challenges.md`: F1-F9, R1, R2, 
 
 ## Phase 3 — Workflows
 
-- [ ] 3.1 `.github/workflows/vendor-pin-verify.yml`:
+- [x] 3.1 `.github/workflows/vendor-pin-verify.yml`:
   - one job `vendor-pin-required` with no `if:`, `permissions: {contents: read}` and timeout 10
   - one checkout with **no `if:`**, `fetch-depth: ${{ github.event_name == 'pull_request' && '0' || '1' }}`
     and `persist-credentials: false`
@@ -83,7 +83,7 @@ Every technical fork is already ruled (`decision-challenges.md`: F1-F9, R1, R2, 
     `env -i PATH="$PATH" HOME="$HOME" GITHUB_STEP_SUMMARY="${GITHUB_STEP_SUMMARY:-}" bash scripts/vendor-pin-gate-verdict.sh …`
     run line
   - no `concurrency:` block anywhere, and rewrite the header comment
-- [ ] 3.2 `.github/workflows/apply-rundevoo-infra.yml`:
+- [x] 3.2 `.github/workflows/apply-rundevoo-infra.yml`:
   - the collapsed `rundevoo-destroy-required` job: `if: github.event_name == 'pull_request' ||
     github.event_name == 'merge_group'`, permissions contents/pull-requests read, timeout 15, plan step
     `id: gate`
@@ -93,15 +93,15 @@ Every technical fork is already ruled (`decision-challenges.md`: F1-F9, R1, R2, 
   - transplanted step text and indentation byte-identical; in-`run:` comments untouched (AC5)
   - `preflight`: `if:` push/dispatch
   - move `concurrency:` onto `jobs.apply`, byte-identical group
-- [ ] 3.3 `.github/workflows/apply-sentry-infra.yml`: the same as 3.2, plus permissions
+- [x] 3.3 `.github/workflows/apply-sentry-infra.yml`: the same as 3.2, plus permissions
   contents/actions/pull-requests read and timeout 15. The sweep step `if:` becomes
   `failure() && github.event_name == 'pull_request' && steps.filter.outputs.sentry == 'true'`. Audit
   every `always()`/`failure()` step. Also rewrite the push-`paths:` comment ("via the detect-changes
   regex below").
-- [ ] 3.4 Add a 4-line orientation comment at the head of each collapsed job, plus a #8020-style
+- [x] 3.4 Add a 4-line orientation comment at the head of each collapsed job, plus a #8020-style
   timeout headroom comment.
-- [ ] 3.5 Parse each file with YAML, and run `actionlint` if available.
-- [ ] 3.6 Re-run the Phase 1.2 and 1.3 suites (GREEN). Run the 1.4 transplant comparison (expect
+- [x] 3.5 Parse each file with YAML, and run `actionlint` if available.
+- [x] 3.6 Re-run the Phase 1.2 and 1.3 suites (GREEN). Run the 1.4 transplant comparison (expect
   identical, apart from the named differences).
 
 ## Phase 4 — Ledgers, comments, ADRs

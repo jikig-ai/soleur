@@ -2409,6 +2409,19 @@ AFFECTED_TESTS_SCRIPTS_RUNDEVOO_DESTROY_GATE_VERDICT_PATHS=(
   "scripts/lib/test-affected-paths.sh"               # THIS FILE
 )
 
+# tests/scripts/single-job-required-gates — subjects are the three collapsed
+# required-check workflows and the verdict scripts its E-row executes (#14320).
+AFFECTED_TESTS_SCRIPTS_SINGLE_JOB_REQUIRED_GATES_PATHS=(
+  ".github/workflows/apply-sentry-infra.yml"
+  ".github/workflows/apply-rundevoo-infra.yml"
+  ".github/workflows/vendor-pin-verify.yml"
+  "scripts/sentry-destroy-gate-verdict.sh"
+  "scripts/rundevoo-destroy-gate-verdict.sh"
+  "scripts/vendor-pin-gate-verdict.sh"
+  "tests/scripts/test-single-job-required-gates.sh"
+  "scripts/lib/test-affected-paths.sh"               # THIS FILE
+)
+
 # tests/scripts/rundevoo-squash-ack-detect — subjects are the squash-body
 # emulator and the workflow gate that calls it.
 AFFECTED_TESTS_SCRIPTS_RUNDEVOO_SQUASH_ACK_DETECT_PATHS=(

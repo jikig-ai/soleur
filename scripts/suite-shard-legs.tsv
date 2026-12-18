@@ -856,6 +856,7 @@ tests/scripts/sentry-destroy-gate-verdict	2
 tests/scripts/sentry-full-root-apply	9
 tests/scripts/sentry-monitors-audit-class-d	3
 tests/scripts/sentry-squash-ack-detect	6
+tests/scripts/single-job-required-gates	11
 tests/scripts/soleur-sandbox	11
 tests/scripts/stock-preflight-gate	6
 tests/scripts/supabase-advisor-scan	7

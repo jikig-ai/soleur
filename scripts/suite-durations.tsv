@@ -854,6 +854,7 @@ tests/scripts/sentry-destroy-gate-verdict	25	measured
 tests/scripts/sentry-full-root-apply	526	measured
 tests/scripts/sentry-monitors-audit-class-d	786	measured
 tests/scripts/sentry-squash-ack-detect	79	measured
+tests/scripts/single-job-required-gates	1740	floor
 tests/scripts/soleur-sandbox	1705	measured
 tests/scripts/stock-preflight-gate	1890	measured
 tests/scripts/supabase-advisor-scan	941	measured

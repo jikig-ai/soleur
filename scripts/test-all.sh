@@ -7335,6 +7335,10 @@ if want_scripts; then
   # out-of-band-added records; nothing under tests/scripts/ is auto-discovered).
   run_suite "tests/scripts/destroy-guard-counter-rundevoo" bash tests/scripts/test-destroy-guard-counter-rundevoo.sh
   run_suite "tests/scripts/rundevoo-destroy-gate-verdict" bash tests/scripts/test-rundevoo-destroy-gate-verdict.sh
+  # #14320 — structural pins for the three single-job, step-gated required
+  # checks (sentry/rundevoo/vendor-pin): exact guard, verdict env/run and
+  # checkout pins, an executed verdict row, and a mutation self-test. Offline.
+  run_suite "tests/scripts/single-job-required-gates" bash tests/scripts/test-single-job-required-gates.sh
   run_suite "tests/scripts/rundevoo-squash-ack-detect" bash tests/scripts/test-rundevoo-squash-ack-detect.sh
   run_suite "tests/scripts/rundevoo-dns-set-equality" bash tests/scripts/test-rundevoo-dns-set-equality.sh
   run_suite "tests/scripts/sentry-create-gate" bash tests/scripts/test-sentry-create-gate.sh
