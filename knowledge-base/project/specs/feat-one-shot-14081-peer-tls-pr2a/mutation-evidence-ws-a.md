@@ -88,3 +88,19 @@ So a revert of this PR is clean and restores a tree whose suites CI already meas
 Run 50248163950: the `deploy-script-tests` shards 1/4 through 4/4 report `PASS apps/web-platform/infra/ci-deploy.test.sh`, along with `cat-deploy-state.test.sh` and `web-hosts-generic.test.sh`.
 
 The suite enforces `CI_DEPLOY_ASSERT_FLOOR=870` with no root skips on CI. So the full assembled ci-deploy suite ran at least 870 assertions with 0 failures there. That replaces the computed-only note above.
+
+## Verifier P3s V-1 to V-3 (2026-12-18)
+
+**V-1, census.** Two arms are restored, the scheme-less `${var}:9000|9443` arm and an optional quote around `-k`. Message lines are exempt from the dial arm only:
+- an `echo`, `printf` or `logger` command line
+- the body of a `cat >&2 <<TAG` heredoc.
+
+The control rows (11 lines) pin both new arms and show that both exemptions fire nothing. Live tree: PASS over 11 files. Sandbox mutants in `cat-deploy-state.sh`, with control rc 0:
+- `U="${p}:9000"`: rc 1
+- `curl -s "-k" "$U"`: rc 1
+
+The contract sentence is narrowed to the two trees, and dialers outside them are listed as residuals.
+
+**V-2, key validation.** The rule is now `^[a-z][a-z0-9-]*$` (SQL-safe), no longer `^web-[0-9]+$`. `terraform test -filter=tests/jump-holder-role.tftest.hcl`: 11/11. With the `bastion` validation deleted in a sandbox, it goes red (1 failed), so the bastion test pins its own rule again.
+
+**V-3, ca_missing annotation.** Two `assert_step_code_once` pins plus the `prg_row` `ca_missing-lever-blames-peer`. Peer-gate: 109/109, self-test rows 23.

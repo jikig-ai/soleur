@@ -233,10 +233,12 @@ variable "web_hosts" {
   }
   # (#14081 PR 2a, SS-5) Keys reach SQL unescaped: server.tf local.web_host_name renders each key into a Better Stack
   # host_name that betterstack-logs-alerts.tf quotes into the webhook_tls_probe_silent `host_name IN ('...')` list, so
-  # a key is held to the web-N shape (no quote can reach the literal). Every key today (web-1, web-2) matches.
+  # a key is held to the lower-case name shape web-hosts-generic census C8 already reads keys with (no quote,
+  # backslash or space can reach the literal). Deliberately not ^web-N$: that would also reject "bastion" and so mask
+  # the bastion validation above in tests/jump-holder-role.tftest.hcl (expect_failures cannot name a validation block).
   validation {
-    condition     = alltrue([for k in keys(var.web_hosts) : can(regex("^web-[0-9]+$", k))])
-    error_message = "web_hosts keys must match ^web-[0-9]+$ (e.g. web-3): each key is rendered unescaped into the webhook_tls_probe_silent host_name IN list (betterstack-logs-alerts.tf)."
+    condition     = alltrue([for k in keys(var.web_hosts) : can(regex("^[a-z][a-z0-9-]*$", k))])
+    error_message = "web_hosts keys must match ^[a-z][a-z0-9-]*$ (e.g. web-3): each key is rendered unescaped into the webhook_tls_probe_silent host_name IN list (betterstack-logs-alerts.tf)."
   }
 }
 

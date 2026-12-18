@@ -2351,22 +2351,30 @@ for _case in "g1|403|0|1|FANOUT: peer 10.9.9.9 NOT accepted (HTTP 403 curl_rc=0 
 done
 
 # (h) Census (P2-1, structural Guard 1). CONTRACT: every client dial of a webhook HOOK (any id the webhook itself
-# serves, read from hooks.json.tmpl, so a new hook joins by existing) from repo shell code is https with a verified
-# CA. Population: every non-test *.sh at ANY depth under apps/web-platform/infra/ and scripts/ whose non-comment
+# serves, read from hooks.json.tmpl, so a new hook joins by existing) from shell code under apps/web-platform/infra/
+# and scripts/ is https with a verified CA. Population: every non-test *.sh at ANY depth under apps/web-platform/infra/ and scripts/ whose non-comment
 # lines name /hooks/<served id>, plus the three named dialers. Over the LOGICAL non-comment lines (backslash
-# continuations joined; a prose placeholder host such as <web-1> is not dialable and is skipped) it is red on: an http:// URL reaching /hooks or :9000/:9443; a curl carrying -k/--insecure or
-# any short bundle with k (-sk); and any <scheme>://…:9000|9443 or :9000|9443/hooks dial outside the explicit
-# allowlist (each approved literal exactly once in its file, nothing else on :9000/:9443 on its line). The three
+# continuations joined; a prose placeholder host such as <web-1> is not dialable and is skipped) it is red on: an
+# http:// URL reaching /hooks or :9000/:9443; a curl carrying -k/--insecure or any short bundle with k (-sk), quoted
+# or not; and any <scheme>://…:9000|9443, scheme-less ${var}:9000|9443, or :9000|9443/hooks dial outside the explicit
+# allowlist (each approved literal exactly once in its file, nothing else on :9000/:9443 on its line); a line whose
+# command is echo/printf/logger is a message and is exempt from the dial arm only (its http:// and -k arms still run). The three
 # predicates are proven to FIRE on a synthetic dialer before the real tree is judged (must-fire control).
 # RESIDUALS (not seen by a static census; each needs a runtime check, not another pattern): a URL assembled across
 # variables or quotes so neither the scheme nor the port sits next to the host; TLS weakened outside the curl line
 # (a curlrc, CURL_* env, `insecure` in a --config file other than the pinned stdin, which T-9795 pins by exact
-# argv/stdin equality instead); dial sites in non-shell files (workflow YAML, cloud-init/terraform templates); and
+# argv/stdin equality instead); dial sites in non-shell files (workflow YAML, cloud-init/terraform templates) or in
+# shell outside the two trees (plugins/, .github/, apps/*/scripts other than infra/); and
 # non-curl clients (wget, openssl s_client to a peer). Self-probes of the local listener (openssl s_client to
 # ${BIND_IP}:9443 in soleur-webhook-tls.sh / soleur-host-bootstrap.sh) name no hook and are out of scope by contract.
 FOT_H_REPO="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 _fot_h_logical() {  # <file>: "<start-line>:<logical line>" for every non-comment logical line
-  awk '{ if (buf == "" && $0 ~ /^[[:space:]]*#/) next; if (buf == "") start = NR; line = $0
+  # The body of a `cat >&2 <<TAG` heredoc is operator text: each of its lines is emitted as an `echo` message line, so
+  # only the dial arm skips it. Any other heredoc (a curl --config body, a script) is scanned as code.
+  awk '{ if (hd != "") { if ($0 ~ ("^[[:space:]]*" hd "[[:space:]]*$")) { hd = ""; next } print NR ":echo " $0; next }
+         if (buf == "" && $0 ~ /^[[:space:]]*#/) next; if (buf == "") start = NR; line = $0
+         if (line ~ /^[[:space:]]*cat[[:space:]].*>&2.*<<-?[[:space:]]*["\047]?[A-Za-z_]+/) {
+           t = line; sub(/.*<<-?[[:space:]]*["\047]?/, "", t); match(t, /^[A-Za-z_]+/); hd = substr(t, 1, RLENGTH) }
          if (line ~ /\\$/) { buf = buf substr(line, 1, length(line) - 1) " "; next }
          print start ":" buf line; buf = "" } END { if (buf != "") print start ":" buf }' "$1"
 }
@@ -2383,16 +2391,18 @@ FOT_H_ALLOW=('ci-deploy.sh|"https://${peer}:9443/hooks/deploy-peer"'
              'verify-tunnel-ingress-origin.sh|"deploy|https://${WEB1_IP}:9443"')
 _fot_h_re_http='http://[^[:space:]"'"'"']*(/hooks|:9000|:9443)'
 _fot_h_re_curl='(^|[^[:alnum:]_])curl([[:space:]]|$)'
-_fot_h_re_k='(^|[[:space:]])(--insecure|-[A-Za-z]*k[A-Za-z]*)([[:space:]=]|$)'
-_fot_h_re_port=':(9000|9443)/hooks|[a-z][a-z0-9+.-]*://[^[:space:]"'"'"'<>]*:(9000|9443)([^0-9]|$)'
+_fot_h_re_k='(^|[[:space:]])["'"'"']?(--insecure|-[A-Za-z]*k[A-Za-z]*)["'"'"']?([[:space:]=]|$)'
+_fot_h_re_port=':(9000|9443)/hooks|[a-z][a-z0-9+.-]*://[^[:space:]"'"'"'<>]*:(9000|9443)([^0-9]|$)|[$][{]?[A-Za-z_][A-Za-z0-9_]*[}]?:(9000|9443)([^0-9]|$)'
 _fot_h_re_anyport=':(9000|9443)'
+_fot_h_re_msg='^[[:space:]]*(echo|printf|logger)[[:space:]]'
 _fot_h_scan() {  # <file> <basename used for the allowlist>: appends to FOT_H_BAD, counts FOT_H_SEEN[<allow index>]
   local _f="$1" _b="$2" _l _ln _t _ok _i _a _lit _rest
   while IFS= read -r _l; do
     _ln="${_l%%:*}"; _t="${_l#*:}"
     if [[ "$_t" =~ $_fot_h_re_http ]]; then FOT_H_BAD+=" $_b:$_ln:http"; fi
     if [[ "$_t" =~ $_fot_h_re_curl && "$_t" =~ $_fot_h_re_k ]]; then FOT_H_BAD+=" $_b:$_ln:curl-insecure"; fi
-    if [[ "$_t" =~ $_fot_h_re_port ]]; then
+    # A message line (echo/printf/logger as the command) names a host:port for the operator; it dials nothing.
+    if [[ "$_t" =~ $_fot_h_re_port && ! "$_t" =~ $_fot_h_re_msg ]]; then
       _ok=""
       for _i in "${!FOT_H_ALLOW[@]}"; do
         _a="${FOT_H_ALLOW[$_i]}"; [[ "$_b" == "${_a%%|*}" ]] || continue
@@ -2406,10 +2416,12 @@ _fot_h_scan() {  # <file> <basename used for the allowlist>: appends to FOT_H_BA
 # Must-fire control: each predicate fires on a synthetic dialer, and a benign mention fires nothing.
 FOT_H_BAD=""; declare -A FOT_H_SEEN=()
 printf '%s\n' 'curl -sk "https://${x}:9443/hooks/deploy-peer"' 'curl -s "http://${x}:9000/hooks/deploy"' \
-  'curl --cacert "$c" "https://${y}:9443/hooks/deploy-status"' 'echo "web-1:9443 is the terminator"' > "$FOT/census-probe.sh"
+  'curl --cacert "$c" "https://${y}:9443/hooks/deploy-status"' 'echo "web-1:9443 is the terminator"' \
+  'U="${peer}:9000"' "curl -s '-k' \"https://\${z}/x\"" 'echo "::error::the origin ${W}:9443 refused"' \
+  'cat >&2 <<EOF' 'the origin ${W}:9443 refused' 'EOF' 'V="${q}:9443"' > "$FOT/census-probe.sh"
 _fot_h_scan "$FOT/census-probe.sh" census-probe.sh
 FOT_H_CTL="$FOT_H_BAD"
-FOT_H_CTL_WANT=" census-probe.sh:1:curl-insecure census-probe.sh:1:peer-port census-probe.sh:2:http census-probe.sh:2:peer-port census-probe.sh:3:peer-port"
+FOT_H_CTL_WANT=" census-probe.sh:1:curl-insecure census-probe.sh:1:peer-port census-probe.sh:2:http census-probe.sh:2:peer-port census-probe.sh:3:peer-port census-probe.sh:5:peer-port census-probe.sh:6:curl-insecure census-probe.sh:11:peer-port"
 # The real tree.
 FOT_H_BAD=""; FOT_H_MISSING=""; FOT_H_SUBDIR=0; declare -A FOT_H_SEEN=()
 for _f in "$DEPLOY_SCRIPT" "$SCRIPT_DIR/cat-deploy-state.sh" "$FOT_H_REPO/scripts/cutover-inngest.sh"; do

@@ -289,6 +289,9 @@ else fail "step 'Verify deploy script completion' not found in the deploy job (e
 assert_deploy_job "deploy job warns on a degraded fan-out" '::warning::peer fan-out degraded on web-1 (reason=ok_peer_fanout_degraded)'
 assert_deploy_job "degraded warning keyed on REASON" '[ "$REASON" = "ok_peer_fanout_degraded" ]'
 assert_deploy_job "degraded warning names the fail-closed outcome (D4)" '— verify-peer-deploy will fail this release: at the first terminal peer error (ca_missing, unsigned, failed deploy), within ~30–90 s once no accepted peer is still deploying, or at its deadline; see FANOUT: lines (Better Stack, tag ci-deploy)"'
+# V-3 (fix round 1): the terminal ca_missing annotation blames web-1's CA, not the peer, and names the one lever.
+assert_step_code_once "ca_missing annotation blames web-1's CA file (V-3)" 'web-1 cannot verify peer $PEER_IP (reason=ca_missing) — web-1'"'"'s CA file /etc/soleur/webhook-tls-ca.pem is absent or unreadable; the peer is not at fault.'
+assert_step_code_once "ca_missing annotation names the web-1 reinstall lever (V-3)" 'Lever: bump reinstall_generation on terraform_data.webhook_tls_install (web-1)'
 
 # --- D2 (#14081 PR 2a): a wall-clock DEADLINE_S on BOTH status polls. Bound at
 # job-env indentation in the deploy and verify-peer-deploy jobs, read as the
@@ -320,7 +323,7 @@ assert_step_code_once "early stop names the non-convergence (D3)" 'the peers can
 # NEVER through fail() (ADR-193): a floor enforced through the machinery it
 # detects cannot witness that machinery neutered — this is the shape
 # scripts/guard-vacuity-floor.test.sh scores FIRES.
-STATIC_FLOOR=49
+STATIC_FLOOR=51
 if [[ "$checks" -lt "$STATIC_FLOOR" ]]; then
   printf 'FAIL: vacuity floor: only %s static assertions ran (expected >= %s) — the step extraction or assertion helpers lost rows\n' "$checks" "$STATIC_FLOOR" >&2
   exit 1
@@ -452,7 +455,7 @@ STUB
   beh_has degraded-reset 'Attempt 11/11: peer 10.0.1.11 last deploy was for v1.2.2'
   beh_lacks degraded-reset 'cannot converge'
 
-  TOTAL_FLOOR=84
+  TOTAL_FLOOR=86
   if [[ "$checks" -lt "$TOTAL_FLOOR" ]]; then
     printf 'FAIL: vacuity floor: only %s assertions ran with behaviour rows (expected >= %s) — a behaviour row was lost\n' "$checks" "$TOTAL_FLOOR" >&2
     exit 1
@@ -515,6 +518,7 @@ if [ -z "${PRG_SELFTEST:-}" ]; then
   # M8-M11 (#14081 PR 2a, Guard 3). prg_row runs `sed -E`, so a literal `|` or
   # `)` in the PATTERN is escaped; the replacement side takes them bare.
   # M8: ca_missing dropped from the terminal arm — a pinned-CA defect would poll the whole budget.
+  prg_row "ca_missing-lever-blames-peer" red 's/the peer is not at fault\. Lever: bump reinstall_generation on terraform_data\.webhook_tls_install \(web-1\)/the peer is not deploying. Lever: reinstall the peer/' "ca_missing annotation blames web-1's CA file (V-3)"
   prg_row "ca_missing-dropped" red 's/unsigned\|ca_missing\)/unsigned)/' 'terminal arm set [unsigned]'
   # M9: tls_error made terminal — a transient handshake failure would burn a good release.
   prg_row "tls_error-made-terminal" red 's/unsigned\|ca_missing\)/unsigned|ca_missing|tls_error)/' 'terminal arm set [ca_missing,tls_error,unsigned]'
@@ -542,7 +546,7 @@ if [ -z "${PRG_SELFTEST:-}" ]; then
   prg_row "running-guard-dropped" red 's/if \[ "\$PEER_EXIT" = "-1" \]; then PEER_RUNNING=1; fi/:/' 'behaviour degraded-running: output matches /cannot converge/' beh
   prg_row "streak-reset-dropped" red 's/^( *)DEGRADED_STREAK=0$/\1:/' 'behaviour degraded-reset: output matches /cannot converge/' beh
   # The self-test's own floor: deleting rows must not read as a pass.
-  [ "$rows_run" -eq 22 ] || fail "self-test: $rows_run rows ran, expected exactly 22 — a row was deleted or added without restating the floor"
+  [ "$rows_run" -eq 23 ] || fail "self-test: $rows_run rows ran, expected exactly 23 — a row was deleted or added without restating the floor"
 fi
 
 total=$((passes + fails))
