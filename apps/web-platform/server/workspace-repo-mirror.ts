@@ -97,12 +97,14 @@ export async function writeRepoColsToWorkspace(
   patch: WorkspaceRepoCols,
   opts: WriteRepoColsOpts & { match: WorkspaceRepoColsMatch },
 ): Promise<{ written: boolean }>;
+// eslint-disable-next-line no-redeclare -- TypeScript overloads; the base rule does not model them
 export async function writeRepoColsToWorkspace(
   service: ServiceClientLike,
   workspaceId: string,
   patch: WorkspaceRepoCols,
   opts?: WriteRepoColsOpts,
 ): Promise<void>;
+// eslint-disable-next-line no-redeclare -- TypeScript overloads; the base rule does not model them
 export async function writeRepoColsToWorkspace(
   service: ServiceClientLike,
   workspaceId: string,
