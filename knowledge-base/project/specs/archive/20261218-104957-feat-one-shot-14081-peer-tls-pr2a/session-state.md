@@ -2,7 +2,7 @@
 
 ## Plan Phase
 
-- Plan file: knowledge-base/project/plans/2026-12-17-feat-14081-peer-tls-pr2a-client-cutover-plan.md
+- Plan file: knowledge-base/project/plans/archive/20261218-104957-2026-12-17-feat-14081-peer-tls-pr2a-client-cutover-plan.md
 - Status: complete
 - run_health_dir: .soleur/runs/feat-one-shot-14081-peer-tls-pr2a-20261217T194201Z
 

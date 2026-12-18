@@ -155,7 +155,7 @@ The fan-out crosses each layer, from L3 to L7, as follows:
 ### Related
 
 - Parent epic #13780; tunnel cutover #13782 (closed by #14073); ADR-346; ADR-218; ADR-068 (fan-out); ADR-280.
-- Prior rulings R5, R6, R8 (carried), F1-F6 (plan time) and C1-C14 (after plan review; these supersede F2, F3, F4, F5, F6 and R6 where they conflict): `knowledge-base/project/specs/feat-one-shot-14081-peer-tls-pr2a/decision-challenges.md`.
+- Prior rulings R5, R6, R8 (carried), F1-F6 (plan time) and C1-C14 (after plan review; these supersede F2, F3, F4, F5, F6 and R6 where they conflict): `knowledge-base/project/specs/archive/20261218-104957-feat-one-shot-14081-peer-tls-pr2a/decision-challenges.md`.
 
 ## Research Reconciliation — Spec vs. Codebase
 
@@ -498,7 +498,7 @@ None.
 - **Phase 1 — RED first (`cq-write-failing-tests-before`).** Land test edits 7-12 (Files to Edit) against the unmodified scripts, workflow, alert and cert. Confirm each new row is red for its named reason: an `http` URL present, no `--cacert`, no `ca_missing`/`tls_error` slot, no `curl_rc`, `202000`, no `via=`, no terminal `ca_missing` arm, no budget reason line, the `toInt64(1)` scalar, no postcondition. Row (e) of test-06 is red on `HEAD` because `HEAD` reads the secret before filtering self: a self-only list with an absent hooks.json returns 1.
 - **Phase 2 — Scripts.** Edit 1 (including the `cutover-inngest.sh` messages) and Edit 2. Run `bash -n` and `shellcheck` on both, `bash apps/web-platform/infra/cat-deploy-state.test.sh`, the affected `ci-deploy-test-0{1,4,6}*.sh` rows through the `ci-deploy.test.sh` entry point, and `python3 scripts/lint-shell-trace-credential-refusal.py --changed --base origin/main`, and `shellcheck scripts/cutover-inngest.sh`.
 - **Phase 3 — Workflow, alert, cert and probe ratchet.** Edits 3, 4, 6 and 7. Run `bash apps/web-platform/infra/web-platform-release-peer-gate.test.sh`, `bash apps/web-platform/infra/webhook-tls.test.sh`, `bash apps/web-platform/infra/betterstack-alert-structure.test.sh`, `terraform -chdir=apps/web-platform/infra validate` (init with `-backend=false`), `bun test plugins/soleur/test/workflow-file-size.test.ts plugins/soleur/test/preflight-discoverability-test.test.ts`, and `actionlint` on the workflow. Run a non-targeted `terraform plan` (through the repo's existing plan wrapper, read-only) only if credentials are already in the session; otherwise the CI plan on the PR shows the postcondition evaluating clean.
-- **Phase 4 — Docs, mutation proof, rollback dry run.** Edit 5 (runbook, debugging doc, ADR-346 section, and the superseded-suffix sweep). Apply each Guard 1 and Guard 2 mutation row below in a scratch copy and record the red output in `knowledge-base/project/specs/feat-one-shot-14081-peer-tls-pr2a/mutation-evidence.md` (Guards 3 and 4 carry theirs in-suite). Dry-run the rollback over the whole branch, not its last commit: on a scratch branch, `git diff origin/main...HEAD | git apply -R`, run every suite above, confirm green, discard. Run `python3 scripts/lint-encryption-posture.py --repo-sweep` and `bash plugins/soleur/test/c4-count-parity.test.sh`. Confirm `gh pr view 14349 --json closingIssuesReferences` is `[]`.
+- **Phase 4 — Docs, mutation proof, rollback dry run.** Edit 5 (runbook, debugging doc, ADR-346 section, and the superseded-suffix sweep). Apply each Guard 1 and Guard 2 mutation row below in a scratch copy and record the red output in `knowledge-base/project/specs/archive/20261218-104957-feat-one-shot-14081-peer-tls-pr2a/mutation-evidence.md` (Guards 3 and 4 carry theirs in-suite). Dry-run the rollback over the whole branch, not its last commit: on a scratch branch, `git diff origin/main...HEAD | git apply -R`, run every suite above, confirm green, discard. Run `python3 scripts/lint-encryption-posture.py --repo-sweep` and `bash plugins/soleur/test/c4-count-parity.test.sh`. Confirm `gh pr view 14349 --json closingIssuesReferences` is `[]`.
 
 ## Downtime & Cutover
 
@@ -768,7 +768,7 @@ There is no N resolver. Terraform resolves the interpolation, and the literal as
 - [x] The three `ci-deploy.sh` `FAILED:` fan-out messages and the two `cutover-inngest.sh` `::error::` messages name TLS/CA and point at `FANOUT: peer` lines. Each `cutover-inngest.sh` message keeps "Do NOT SSH the host."
 - [x] ADR-346 has the appended `## Peer Fan-out Client Cutover (#14081 PR 2a)` section. Every hit of `grep -nE 'toInt64\(1\)|remains on .:9000' knowledge-base/engineering/architecture/decisions/ADR-346-*.md` carries the superseded suffix, and the ADR status is unchanged.
 - [x] Files that stay PR 2b's are untouched: `git diff --quiet origin/main...HEAD -- scripts/encryption-posture-ledger.json knowledge-base/engineering/architecture/diagrams/ apps/web-platform/infra/cloud-init.yml apps/web-platform/infra/infra-config-install.sh apps/web-platform/infra/firewall-9000-deny.test.sh` exits 0.
-- [x] Every Guard 1 and Guard 2 mutation row is recorded red, from scratch copies, in `knowledge-base/project/specs/feat-one-shot-14081-peer-tls-pr2a/mutation-evidence.md`. The rollback dry run is recorded there too (whole-branch `git apply -R` on a scratch branch, all suites green). **Amended 2026-12-18 (ship advisor):** the evidence is split across `mutation-evidence-ws-a.md`, `-ws-b.md` and `-ws-d.md`; the rollback dry run (`mutation-evidence-ws-a.md`, "Rollback dry run") shows the reverted tree is byte-identical to the merge base, which CI measured green, in place of a separate all-suites run.
+- [x] Every Guard 1 and Guard 2 mutation row is recorded red, from scratch copies, in `knowledge-base/project/specs/archive/20261218-104957-feat-one-shot-14081-peer-tls-pr2a/mutation-evidence.md`. The rollback dry run is recorded there too (whole-branch `git apply -R` on a scratch branch, all suites green). **Amended 2026-12-18 (ship advisor):** the evidence is split across `mutation-evidence-ws-a.md`, `-ws-b.md` and `-ws-d.md`; the rollback dry run (`mutation-evidence-ws-a.md`, "Rollback dry run") shows the reverted tree is byte-identical to the merge base, which CI measured green, in place of a separate all-suites run.
 - [x] `soleur:engineering:review:user-impact-reviewer` ran in review (CPO-6), and each of its findings is fixed or answered in the PR.
 - [ ] Within 60 minutes before merge (CPO-4), `doppler run -p soleur -c prd_terraform -- bash scripts/betterstack-query.sh --since 20m --grep 'SOLEUR_WEBHOOK_TLS_HEALTH ' --limit 20` shows rows from both `soleur-web-platform` and `soleur-web-2`. Otherwise the widened alert would page on merge.
 - [ ] `gh pr view 14349 --json closingIssuesReferences` is `[]`, and the PR body says `Ref #14081`.
@@ -816,7 +816,7 @@ All post-merge items above are green and recorded as a comment on #14081, with r
 ### Engineering
 
 **Status:** reviewed
-**Assessment:** All rulings live in `knowledge-base/project/specs/feat-one-shot-14081-peer-tls-pr2a/decision-challenges.md`:
+**Assessment:** All rulings live in `knowledge-base/project/specs/archive/20261218-104957-feat-one-shot-14081-peer-tls-pr2a/decision-challenges.md`:
 
 - R5, R6 and R8, carried from the parent plan.
 - F1-F6, ruled at plan time on 2026-12-17.

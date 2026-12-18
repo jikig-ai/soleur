@@ -1,6 +1,6 @@
 # Decision challenges: feat-one-shot-14081-peer-tls-pr2a (#14081 PR 2a)
 
-Plan: `knowledge-base/project/plans/2026-12-17-feat-14081-peer-tls-pr2a-client-cutover-plan.md`.
+Plan: `knowledge-base/project/plans/archive/20261218-104957-2026-12-17-feat-14081-peer-tls-pr2a-client-cutover-plan.md`.
 
 Rulings R5, R6 and R8 were issued for the whole #14081 rollout on 2026-12-17 and are recorded in full in `knowledge-base/project/specs/archive/20261217-122412-feat-one-shot-14081-webhook-peer-tls/decision-challenges.md`. They are carried forward here unchanged. F1 to F6 are the residual forks this PR needed, ruled on 2026-12-17.
 
