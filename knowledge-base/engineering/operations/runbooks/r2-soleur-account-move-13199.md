@@ -1396,6 +1396,20 @@ comment, and get a CTO ruling. An exit-2 transport error (`reason=list-failed`, 
 revoke and Step 7's `overwritten config=prd_cla` line (Window W3), "stop" means halt with W3 open (Branch C rules:
 never repoint back) and the CTO rules how it closes. A step's own routing always wins over this default.
 
+**Named non-transport refusals (every step that fetches a ledger or seals).** Each is an `error reason=<r>` line. They are never re-run as
+transport errors, whatever their exit code:
+
+- `ledger-git-config-unsafe` (exit 2): the checkout's own git config or git dir could redirect or rewrite
+  the ledger (an `insteadOf` that rewrites a ledger URL, a repo-scope `http.*` key, a `remote.<name>.proxy` or
+  `vcs` key, a `[remote]` section named as a ledger URL, a `refs/replace` ref, or an `info/grafts` file). Halt.
+  Inspect `git config --show-scope --get-regexp '^(url|http|remote)\.'`, `git for-each-ref refs/replace` and the
+  git dir's `info/grafts`, remove the offending entry (never add a bypass), post what was removed in the progress
+  comment, and re-run the same line once.
+- `hash-invalid` (exit 1): a computed SHA-256 was empty or malformed before it reached a manifest or a
+  provenance row. Halt: an integrity failure. Escalate to the CTO; do not re-run.
+- `ledger-pin-malformed` (exit 1): the pin `provenance-seal` was about to seal is not
+  `jikig-ai@<40hex>,soleur-ai@<40hex>`. Halt and escalate to the CTO; do not re-run.
+
 #### Step 0: draft the PR, legal-only exception gate (H0), merge `main`, pre-flight checks and the T+30 deletion issue
 
 Step 0 is not read-only: it converts PR `#14284` to draft, may merge the legal-only PR under hold `H0`, and
