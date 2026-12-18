@@ -1910,34 +1910,85 @@ unset GAK_PRD_KEY GAK_ISO_KEY GAK_RETIRED_KEY GAK_ISO_MARK GAK_PRD_MARK
 # STDIN config, never its argv (/proc/<pid>/cmdline and `ps` are readable by every local user).
 # Executes the real function with a curl stub that APPENDS its argv and its stdin to separate
 # files, then pins the request shape (URL, body, content type, one call) and the CORRECT signature.
+# #14081 PR 2a (Guard 1): the peer is dialed at https://<peer>:9443 with --proto =https --proto-redir =https --tlsv1.3
+# --cacert <pinned CA>, never -k/--insecure and never :9000; the logger stub captures, so the accepted line's
+# via=https:9443 suffix is pinned too. The CA is a synthesized PEM-shaped text fixture (the stub never parses it).
 FO_FIX="$(mktemp -d)"
-FO_ARGV="$FO_FIX/argv"; FO_STDIN="$FO_FIX/stdin"; : > "$FO_ARGV"; : > "$FO_STDIN"
+FO_ARGV="$FO_FIX/argv"; FO_ARGV0="$FO_FIX/argv0"; FO_STDIN="$FO_FIX/stdin"; FO_LOG="$FO_FIX/log"
+: > "$FO_ARGV"; : > "$FO_ARGV0"; : > "$FO_STDIN"; : > "$FO_LOG"
 printf '%s\n' '[{"id":"deploy-peer","trigger-rule":{"match":{"type":"payload-hmac-sha256","secret":"fixture-fanout-secret"}}}]' > "$FO_FIX/hooks.json"
+printf '%s\n' '-----BEGIN CERTIFICATE-----' 'c3ludGhlc2l6ZWQtZml4dHVyZS1ub3QtYS1jZXJ0aWZpY2F0ZQ==' '-----END CERTIFICATE-----' > "$FO_FIX/ca.pem"
 awk '/^fan_out_to_peers\(\) \{$/{f=1} f{print} f&&/^}$/{exit}' "$DEPLOY_SCRIPT" > "$FO_FIX/fn.sh"
 FO_PAYLOAD='{"command":"deploy fixture"}'
 FO_WANT_SIG="$(printf '%s' "$FO_PAYLOAD" | openssl dgst -sha256 -hmac fixture-fanout-secret | sed 's/.*= //')"
 FO_RC=0
 (
   set -uo pipefail
-  export LOG_TAG=fanout-test SOLEUR_DEPLOY_PEERS="10.9.9.9" SOLEUR_HOOKS_JSON="$FO_FIX/hooks.json"
-  SSH_ORIGINAL_COMMAND="deploy fixture"; ip() { return 0; }; logger() { :; }
+  export LOG_TAG=fanout-test SOLEUR_DEPLOY_PEERS="10.9.9.9" SOLEUR_HOOKS_JSON="$FO_FIX/hooks.json" SOLEUR_WEBHOOK_TLS_CA_FILE="$FO_FIX/ca.pem"
+  SSH_ORIGINAL_COMMAND="deploy fixture"; ip() { return 0; }; logger() { printf '%s\n' "$*" >> "$FO_LOG"; }
   # A bounded read: a mutant that stops feeding stdin must fail the rows, not hang the suite on the runner's stdin.
-  curl() { printf '%s\n' "$*" >> "$FO_ARGV"; timeout 2 cat >> "$FO_STDIN" || true; printf 202; }
+  # $FO_ARGV0 keeps every argv token NUL-terminated, so the whole list is compared token by token below (TD-1/SS-3).
+  curl() { printf '%s\n' "$*" >> "$FO_ARGV"; printf '%s\0' "$@" >> "$FO_ARGV0"; timeout 2 cat >> "$FO_STDIN" || true; printf 202; }
   # shellcheck disable=SC1091
   source "$FO_FIX/fn.sh"
   fan_out_to_peers
 ) > /dev/null 2>&1 < /dev/null || FO_RC=$?
+# The WHOLE argv must EQUAL this list (nothing varies here: the peer, the CA path and the payload are all fixtures). An
+# added flag anywhere (`-s` -> `-sk`, a trailing `--tlsv1.2 --proto =all`) breaks equality.
+printf '%s\0' --disable --noproxy '*' -s -o /dev/null -w '%{http_code}' --max-time 30 \
+  --proto '=https' --proto-redir '=https' --tlsv1.3 --cacert "$FO_FIX/ca.pem" \
+  -X POST "https://10.9.9.9:9443/hooks/deploy-peer" -H "Content-Type: application/json" \
+  --config - --data-binary "$FO_PAYLOAD" > "$FO_FIX/want.argv0"
+# _t06_argv_forbidden <argv0-file>: prints each forbidden token (empty = clean): -k/--insecure and any short-flag bundle
+# carrying k, x or L (-sk, -kL, -x), --proxy/--location/--capath in any spelling, a TLS floor below 1.3, and a
+# --proto/--proto-redir whose value is not exactly =https. (Same scan as cat-deploy-state.test.sh's _argv_forbidden.)
+_t06_argv_forbidden() {
+  local -a t=(); local i
+  mapfile -d '' -t t < "$1"
+  for i in "${!t[@]}"; do
+    case "${t[$i]}" in
+      --insecure|--proxy|--proxy=*|--proxy-*|--location|--location-trusted|--capath|--capath=*|--tlsv1|--tlsv1.0|--tlsv1.1|--tlsv1.2|--sslv2|--sslv3|--proto=*|--proto-redir=*|--proto-default*)
+        printf '%s ' "${t[$i]}" ;;
+      --proto|--proto-redir)
+        [[ "${t[$((i + 1))]-}" == "=https" ]] || printf '%s ' "${t[$i]} ${t[$((i + 1))]-}" ;;
+    esac
+    [[ "${t[$i]}" =~ ^-[A-Za-z]*[kxL][A-Za-z]*$ ]] && printf '%s ' "${t[$i]}"
+  done
+  return 0
+}
+_t06_argv_count() {  # _t06_argv_count <argv0-file> <token>: exact-token occurrences
+  local -a t=(); local n=0 x
+  mapfile -d '' -t t < "$1"
+  for x in "${t[@]}"; do [[ "$x" == "$2" ]] && n=$((n + 1)); done
+  printf '%s' "$n"
+}
+FO_FORBID="$(_t06_argv_forbidden "$FO_ARGV0")"
+FO_ONCE_BAD=""
+for _tok in --proto --proto-redir --tlsv1.3 --cacert; do
+  _n="$(_t06_argv_count "$FO_ARGV0" "$_tok")"; [[ "$_n" == 1 ]] || FO_ONCE_BAD+=" $_tok=$_n"
+done
+printf '%s\0' --disable -sk --proto =all --tlsv1.2 -x http://p:1 -L --capath /x --proxy http://p > "$FO_FIX/bad.argv0"
 TOTAL=$((TOTAL + 1))
 if [[ -s "$FO_FIX/fn.sh" && "$FO_RC" -eq 0 && "$(wc -l < "$FO_ARGV")" -eq 1 && "${#FO_WANT_SIG}" -eq 64 ]] \
+   && cmp -s "$FO_ARGV0" "$FO_FIX/want.argv0" \
+   && [[ -z "$FO_FORBID" && -z "$FO_ONCE_BAD" ]] \
+   && [[ "$(_t06_argv_forbidden "$FO_FIX/bad.argv0")" == '-sk --proto =all --tlsv1.2 -x -L --capath --proxy ' ]] \
    && ! /usr/bin/grep -qiE 'x-signature|sha256=|[0-9a-f]{64}' "$FO_ARGV" \
    && /usr/bin/grep -qE -- '(^| )--config -( |$)' "$FO_ARGV" \
    && /usr/bin/grep -qE -- '^--disable --noproxy \* ' "$FO_ARGV" \
-   && /usr/bin/grep -qF -- '-X POST http://10.9.9.9:9000/hooks/deploy-peer' "$FO_ARGV" \
+   && /usr/bin/grep -qF -- '-X POST https://10.9.9.9:9443/hooks/deploy-peer' "$FO_ARGV" \
+   && /usr/bin/grep -qF -- '--proto =https ' "$FO_ARGV" \
+   && /usr/bin/grep -qF -- '--proto-redir =https ' "$FO_ARGV" \
+   && /usr/bin/grep -qE -- '(^| )--tlsv1\.3( |$)' "$FO_ARGV" \
+   && /usr/bin/grep -qF -- "--cacert $FO_FIX/ca.pem " "$FO_ARGV" \
+   && ! /usr/bin/grep -qE -- '(^| )(-k|--insecure)( |$)' "$FO_ARGV" \
+   && ! /usr/bin/grep -qF -- ':9000' "$FO_ARGV" \
+   && /usr/bin/grep -qE -- 'FANOUT: peer 10\.9\.9\.9 accepted deploy \(HTTP 202\) via=https:9443$' "$FO_LOG" \
    && /usr/bin/grep -qF -- "-H Content-Type: application/json" "$FO_ARGV" \
    && /usr/bin/grep -qF -- "--data-binary $FO_PAYLOAD" "$FO_ARGV"; then
-  PASS=$((PASS + 1)); echo "  PASS: T-9795-1 fan-out: one curl to the peer hook with the JSON body and content type, no signature or 64-hex run in argv, --config - present, transport confined (--disable --noproxy)"
+  PASS=$((PASS + 1)); echo "  PASS: T-9795-1 fan-out: one curl whose WHOLE argv equals the pinned list (no forbidden token: -k/-sk/--insecure, --proxy/-x, -L/--location, --capath, --tlsv1.2, --proto =all; --proto/--proto-redir/--tlsv1.3/--cacert exactly once) to https://<peer>:9443/hooks/deploy-peer with --proto/--proto-redir =https, --tlsv1.3 and --cacert <pinned CA> (no -k/--insecure, no :9000), the JSON body and content type, no signature or 64-hex run in argv, --config - present, transport confined (--disable --noproxy), and the accepted line ends via=https:9443"
 else
-  FAIL=$((FAIL + 1)); echo "  FAIL: T-9795-1 fan-out argv carries the signature or a 64-hex run, lacks --config -, is not transport-confined, or the request shape is wrong (rc=$FO_RC argv: $(cut -c1-240 "$FO_ARGV" 2>/dev/null))"
+  FAIL=$((FAIL + 1)); echo "  FAIL: T-9795-1 fan-out argv carries the signature or a 64-hex run, lacks --config -, is not transport-confined, is not TLS 1.3 :9443 against the pinned CA, or the request/log shape is wrong (rc=$FO_RC forbidden=[$FO_FORBID] once=[$FO_ONCE_BAD] argv: $(cut -c1-300 "$FO_ARGV" 2>/dev/null) log: $(cut -c1-120 "$FO_LOG" 2>/dev/null | head -1))"
 fi
 TOTAL=$((TOTAL + 1))
 if [[ "$(cat "$FO_STDIN")" == "header = \"X-Signature-256: sha256=${FO_WANT_SIG}\"" ]]; then
@@ -1945,7 +1996,7 @@ if [[ "$(cat "$FO_STDIN")" == "header = \"X-Signature-256: sha256=${FO_WANT_SIG}
 else
   FAIL=$((FAIL + 1)); echo "  FAIL: T-9795-2 fan-out stdin config is not the expected X-Signature-256 header for this payload and secret (stdin: $(cut -c1-140 "$FO_STDIN" 2>/dev/null))"
 fi
-rm -rf "$FO_FIX"; unset FO_FIX FO_ARGV FO_STDIN FO_RC FO_PAYLOAD FO_WANT_SIG
+rm -rf "$FO_FIX"; unset FO_FIX FO_ARGV FO_ARGV0 FO_STDIN FO_LOG FO_RC FO_PAYLOAD FO_WANT_SIG FO_FORBID FO_ONCE_BAD _tok _n
 
 # #9799 item 3 -- the hook SECRET itself must not ride argv either. T-9795 moved the signature
 # header onto curl's stdin config; the key was still `openssl dgst -hmac "$secret"`, readable in
@@ -1957,6 +2008,9 @@ rm -rf "$FO_FIX"; unset FO_FIX FO_ARGV FO_STDIN FO_RC FO_PAYLOAD FO_WANT_SIG
 FO99="$(mktemp -d)"
 assert_fixture_dir "$FO99"
 awk '/^fan_out_to_peers\(\) \{$/{f=1} f{print} f&&/^}$/{exit}' "$DEPLOY_SCRIPT" > "$FO99/fn.sh"
+# #14081 PR 2a: the CA precheck runs before the secret read, so every row below needs the pinned-CA fixture to reach
+# the signer (synthesized PEM-shaped text; the curl stub never parses it).
+printf '%s\n' '-----BEGIN CERTIFICATE-----' 'c3ludGhlc2l6ZWQtZml4dHVyZS1ub3QtYS1jZXJ0aWZpY2F0ZQ==' '-----END CERTIFICATE-----' > "$FO99/ca.pem"
 fo99_run() {
   local secret="$1" cmd="$2" pymode="$3" rec="${4:-}" shape="${5:-single}" secret2="${6:-}" d="$FO99/run"
   assert_fixture_dir "$d"
@@ -1991,7 +2045,7 @@ fo99_run() {
   local rc=0
   (
     set -uo pipefail
-    export LOG_TAG=fanout-test SOLEUR_DEPLOY_PEERS="10.9.9.9" SOLEUR_HOOKS_JSON="$d/hooks.json"
+    export LOG_TAG=fanout-test SOLEUR_DEPLOY_PEERS="10.9.9.9" SOLEUR_HOOKS_JSON="$d/hooks.json" SOLEUR_WEBHOOK_TLS_CA_FILE="$FO99/ca.pem"
     SSH_ORIGINAL_COMMAND="$cmd"; ip() { return 0; }
     logger() { printf '%s\n' "$*" >> "$d/log"; }
     curl() {
@@ -2111,9 +2165,9 @@ fi
 FO99_E="$FO99/errexit"; assert_fixture_dir "$FO99_E"; mkdir -p "$FO99_E"; : > "$FO99_E/log"; : > "$FO99_E/curl"
 jq -n --arg s "fixture-fanout-secret" '[{id:"deploy-peer","trigger-rule":{match:{type:"payload-hmac-sha256",secret:$s}}}]' > "$FO99_E/hooks.json"
 FO99_E_RC=0
-FO99_E="$FO99_E" FO99_FN="$FO99/fn.sh" bash --noprofile --norc -c '
+FO99_E="$FO99_E" FO99_FN="$FO99/fn.sh" FO99_CA="$FO99/ca.pem" bash --noprofile --norc -c '
   set -euo pipefail
-  export LOG_TAG=fanout-test SOLEUR_DEPLOY_PEERS=10.9.9.9 SOLEUR_HOOKS_JSON="$FO99_E/hooks.json"
+  export LOG_TAG=fanout-test SOLEUR_DEPLOY_PEERS=10.9.9.9 SOLEUR_HOOKS_JSON="$FO99_E/hooks.json" SOLEUR_WEBHOOK_TLS_CA_FILE="$FO99_CA"
   SSH_ORIGINAL_COMMAND="deploy fixture"; ip() { return 0; }
   logger() { printf "%s\n" "$*" >> "$FO99_E/log"; }
   curl() { printf x >> "$FO99_E/curl"; printf 202; }
@@ -2181,6 +2235,228 @@ fi
 unset FO94_OK FO94_MSG FO94_N FO94_REFUSE_OK FO94_REFUSE_MSG FO94_REFUSE_N FO94_BODY _shape _other _sec2
 rm -rf "$FO99"; unset FO99 FO99_E FO99_E_RC FO99_ARGV_N FO99_REFUSE_N _s _c _got _want _case _label _sec _mode _logmsg FO99_SECRETS FO99_CMDS FO99_LONG FO99_RAN FO99_BAD FO99_BADMSG FO99_ARGV_OK FO99_ARGV_MSG \
   FO99_REFUSE_OK FO99_REFUSE_MSG FO99_SNIP_N; unset -f fo99_run fo99_oracle
+
+# #14081 PR 2a (Guard 1) -- fan_out_to_peers dials https://<peer>:9443 over TLS 1.3 against the pinned webhook CA. Its order
+# is: dormant exit, the non-self peer set (empty = silent no-op), the CA precheck, the secret read, sign, dial. These rows
+# EXECUTE the extracted function with a capturing logger, a curl stub that prints a status code and exits with a chosen rc,
+# and a jq wrapper that counts calls (the secret is read with jq, so zero jq calls = the secret was never read).
+# fot_run <ca_path> <hooks_path> <peers_csv> <self_ip|-> <curl_code> <curl_rc>: one call in a fresh $FOT/run.
+# Leaves: rc log curl.argv jq.n.
+FOT="$(mktemp -d)"
+assert_fixture_dir "$FOT"
+awk '/^fan_out_to_peers\(\) \{$/{f=1} f{print} f&&/^}$/{exit}' "$DEPLOY_SCRIPT" > "$FOT/fn.sh"
+# Synthesized PEM-shaped text, never a real certificate: the curl stub never parses it.
+printf '%s\n' '-----BEGIN CERTIFICATE-----' 'c3ludGhlc2l6ZWQtZml4dHVyZS1ub3QtYS1jZXJ0aWZpY2F0ZQ==' '-----END CERTIFICATE-----' > "$FOT/ca.pem"
+jq -n '[{id:"deploy-peer","trigger-rule":{match:{type:"payload-hmac-sha256",secret:"fixture-fanout-secret"}}}]' > "$FOT/hooks.json"
+fot_run() {
+  local ca="$1" hooks="$2" peers="$3" self="$4" ccode="$5" crc="$6" d="$FOT/run"
+  assert_fixture_dir "$d"
+  rm -rf "$d"; mkdir -p "$d"
+  : > "$d/log"; : > "$d/curl.argv"; : > "$d/jq.n"
+  local rc=0
+  (
+    set -uo pipefail
+    export LOG_TAG=fanout-test SOLEUR_DEPLOY_PEERS="$peers" SOLEUR_HOOKS_JSON="$hooks" SOLEUR_WEBHOOK_TLS_CA_FILE="$ca"
+    [[ "$ca" != "<unset>" ]] || unset SOLEUR_WEBHOOK_TLS_CA_FILE # (i): the script's own default path applies
+    SSH_ORIGINAL_COMMAND="deploy fixture"
+    if [[ "$self" == "-" ]]; then
+      ip() { return 0; }
+    else
+      ip() { printf '2: eth1    inet %s/24 brd 10.9.9.255 scope global eth1\n' "$self"; }
+    fi
+    logger() { printf '%s\n' "$*" >> "$d/log"; }
+    jq() { printf 'x\n' >> "$d/jq.n"; command jq "$@"; }
+    # The stub reads FOT_STUB_* globals, not fot_run's locals: the function under test declares its own `local code crc`,
+    # and bash's dynamic scoping would hand the stub THOSE (crc=0) instead of the row's values.
+    FOT_STUB_CODE="$ccode"; FOT_STUB_RC="$crc"
+    curl() { printf '%s\n' "$*" >> "$d/curl.argv"; timeout 2 cat > /dev/null || true; printf '%s' "$FOT_STUB_CODE"; return "$FOT_STUB_RC"; }
+    # shellcheck disable=SC1091
+    source "$FOT/fn.sh"
+    fan_out_to_peers
+  ) > /dev/null 2>&1 < /dev/null || rc=$?
+  printf '%s\n' "$rc" > "$d/rc"
+}
+fot_state() { printf 'rc=%s curl_calls=%s jq_calls=%s log=%s' "$(cat "$FOT/run/rc")" "$(wc -l < "$FOT/run/curl.argv")" \
+  "$(wc -l < "$FOT/run/jq.n")" "$(cut -c1-110 "$FOT/run/log" | head -1)"; }
+
+# (a)-(d): an unusable CA file refuses BEFORE the secret read: rc 1, the CA line, zero curl calls, zero jq calls, and the
+# (absent) hooks.json is never reached, so the "webhook secret unavailable" line must not appear.
+ln -s "$FOT/ca.pem" "$FOT/ca-link.pem"
+mkdir "$FOT/ca-dir"
+cp "$FOT/ca.pem" "$FOT/ca-000.pem"; chmod 000 "$FOT/ca-000.pem"
+CI_DEPLOY_ROOT_SKIPS=0  # set here, never inherited: an exported value could otherwise lower the test-07 floor (TD-9)
+for _case in "a|absent|$FOT/no-such-ca.pem" "b|symlink|$FOT/ca-link.pem" "c|directory|$FOT/ca-dir" "d|mode-000|$FOT/ca-000.pem"; do
+  IFS='|' read -r _row _label _ca <<< "$_case"
+  if [[ "$_row" == d && "$(id -u)" -eq 0 ]]; then
+    echo "  SKIP: T-14081-$_row fan-out CA $_label (running as root, which reads any mode)"
+    CI_DEPLOY_ROOT_SKIPS=$((CI_DEPLOY_ROOT_SKIPS + 1))
+    continue
+  fi
+  fot_run "$_ca" "$FOT/no-such-hooks.json" "10.9.9.9" - 202 0
+  TOTAL=$((TOTAL + 1))
+  if [[ "$(cat "$FOT/run/rc")" == "1" && ! -s "$FOT/run/curl.argv" && ! -s "$FOT/run/jq.n" ]] \
+     && /usr/bin/grep -qF -- "FANOUT: webhook TLS CA unavailable ($_ca)" "$FOT/run/log" \
+     && ! /usr/bin/grep -qF -- 'webhook secret unavailable' "$FOT/run/log"; then
+    PASS=$((PASS + 1)); echo "  PASS: T-14081-$_row fan-out with the CA $_label returns 1, logs 'webhook TLS CA unavailable', never calls curl and never reads the secret"
+  else
+    FAIL=$((FAIL + 1)); echo "  FAIL: T-14081-$_row fan-out with the CA $_label did not refuse before the secret read ($(fot_state))"
+  fi
+done
+chmod 600 "$FOT/ca-000.pem"
+
+# (e) CTO C12: a list naming only this host is a silent no-op even with no CA and no hooks.json (the header's promise).
+fot_run "$FOT/no-such-ca.pem" "$FOT/no-such-hooks.json" "10.9.9.5" 10.9.9.5 202 0
+TOTAL=$((TOTAL + 1))
+if [[ "$(cat "$FOT/run/rc")" == "0" && ! -s "$FOT/run/log" && ! -s "$FOT/run/curl.argv" && ! -s "$FOT/run/jq.n" ]]; then
+  PASS=$((PASS + 1)); echo "  PASS: T-14081-e fan-out with a self-only peer list is a silent no-op (rc 0, no log line, no curl, no secret read) even with no CA and no hooks.json"
+else
+  FAIL=$((FAIL + 1)); echo "  FAIL: T-14081-e self-only peer list is not a silent no-op ($(fot_state))"
+fi
+
+# (f) Table-driven: a status-less failure (code 000) is tls_error for every rc in the set, unreachable otherwise.
+FOT_F_OK=1; FOT_F_MSG=""; FOT_F_N=0
+for _case in 35:tls_error 51:tls_error 58:tls_error 59:tls_error 60:tls_error 66:tls_error 77:tls_error 83:tls_error \
+             90:tls_error 91:tls_error 56:unreachable 28:unreachable 7:unreachable 6:unreachable; do
+  _crc="${_case%%:*}"; _cls="${_case#*:}"
+  fot_run "$FOT/ca.pem" "$FOT/hooks.json" "10.9.9.9" - 000 "$_crc"
+  FOT_F_N=$((FOT_F_N + 1))
+  if [[ "$(cat "$FOT/run/rc")" != "1" || "$(wc -l < "$FOT/run/curl.argv")" -ne 1 ]] \
+     || ! /usr/bin/grep -qF -- "FANOUT: peer 10.9.9.9 NOT accepted (HTTP 000 curl_rc=$_crc class=$_cls)" "$FOT/run/log"; then
+    FOT_F_OK=0; FOT_F_MSG+=" [rc$_crc want=$_cls $(fot_state)]"
+  fi
+done
+TOTAL=$((TOTAL + 1))
+if [[ "$FOT_F_OK" -eq 1 && "$FOT_F_N" -eq 14 ]]; then
+  PASS=$((PASS + 1)); echo "  PASS: T-14081-f fan-out classifies a status-less failure: curl rc 35/51/58/59/60/66/77/83/90/91 log class=tls_error and rc 56/28/7/6 log class=unreachable, each with its curl_rc, and return 1"
+else
+  FAIL=$((FAIL + 1)); echo "  FAIL: T-14081-f fan-out TLS/unreachable classification (cases run: $FOT_F_N, want 14):$FOT_F_MSG"
+fi
+
+# (g) CTO C14: the status line is the peer's verdict, captured apart from curl's rc. One log line per run, which must
+# EQUAL the expected text as a whole line (-x: the accepted line ENDS at via=https:9443; the NOT-accepted line ends
+# with its "— deploy-status will surface per-host state" tail).
+_fot_tail=" — deploy-status will surface per-host state"
+for _case in "g1|403|0|1|FANOUT: peer 10.9.9.9 NOT accepted (HTTP 403 curl_rc=0 class=http)$_fot_tail" \
+             "g2|502|56|1|FANOUT: peer 10.9.9.9 NOT accepted (HTTP 502 curl_rc=56 class=http)$_fot_tail" \
+             "g3|202|28|0|FANOUT: peer 10.9.9.9 accepted deploy (HTTP 202) via=https:9443"; do
+  IFS='|' read -r _row _code _crc _want_rc _want_line <<< "$_case"
+  fot_run "$FOT/ca.pem" "$FOT/hooks.json" "10.9.9.9" - "$_code" "$_crc"
+  TOTAL=$((TOTAL + 1))
+  if [[ "$(cat "$FOT/run/rc")" == "$_want_rc" && "$(wc -l < "$FOT/run/log")" -eq 1 ]] \
+     && /usr/bin/grep -qxF -- "-t fanout-test $_want_line" "$FOT/run/log"; then
+    PASS=$((PASS + 1)); echo "  PASS: T-14081-$_row fan-out HTTP $_code with curl rc $_crc returns $_want_rc and logs '$_want_line'"
+  else
+    FAIL=$((FAIL + 1)); echo "  FAIL: T-14081-$_row fan-out HTTP $_code with curl rc $_crc (want rc $_want_rc and '$_want_line'; got $(fot_state))"
+  fi
+done
+
+# (h) Census (P2-1, structural Guard 1). CONTRACT: every client dial of a webhook HOOK (any id the webhook itself
+# serves, read from hooks.json.tmpl, so a new hook joins by existing) from shell code under apps/web-platform/infra/
+# and scripts/ is https with a verified CA. Population: every non-test *.sh at ANY depth under apps/web-platform/infra/ and scripts/ whose non-comment
+# lines name /hooks/<served id>, plus the three named dialers. Over the LOGICAL non-comment lines (backslash
+# continuations joined; a prose placeholder host such as <web-1> is not dialable and is skipped) it is red on: an
+# http:// URL reaching /hooks or :9000/:9443; a curl carrying -k/--insecure or any short bundle with k (-sk), quoted
+# or not; and any <scheme>://…:9000|9443, scheme-less ${var}:9000|9443, or :9000|9443/hooks dial outside the explicit
+# allowlist (each approved literal exactly once in its file, nothing else on :9000/:9443 on its line); a line whose
+# command is echo/printf/logger is a message and is exempt from the dial arm only (its http:// and -k arms still run). The three
+# predicates are proven to FIRE on a synthetic dialer before the real tree is judged (must-fire control).
+# RESIDUALS (not seen by a static census; each needs a runtime check, not another pattern): a URL assembled across
+# variables or quotes so neither the scheme nor the port sits next to the host; TLS weakened outside the curl line
+# (a curlrc, CURL_* env, `insecure` in a --config file other than the pinned stdin, which T-9795 pins by exact
+# argv/stdin equality instead); dial sites in non-shell files (workflow YAML, cloud-init/terraform templates) or in
+# shell outside the two trees (plugins/, .github/, apps/*/scripts other than infra/); and
+# non-curl clients (wget, openssl s_client to a peer). Self-probes of the local listener (openssl s_client to
+# ${BIND_IP}:9443 in soleur-webhook-tls.sh / soleur-host-bootstrap.sh) name no hook and are out of scope by contract.
+FOT_H_REPO="$(cd "$SCRIPT_DIR/../../.." && pwd)"
+_fot_h_logical() {  # <file>: "<start-line>:<logical line>" for every non-comment logical line
+  # The body of a `cat >&2 <<TAG` heredoc is operator text: each of its lines is emitted as an `echo` message line, so
+  # only the dial arm skips it. Any other heredoc (a curl --config body, a script) is scanned as code.
+  awk '{ if (hd != "") { if ($0 ~ ("^[[:space:]]*" hd "[[:space:]]*$")) { hd = ""; next } print NR ":echo " $0; next }
+         if (buf == "" && $0 ~ /^[[:space:]]*#/) next; if (buf == "") start = NR; line = $0
+         if (line ~ /^[[:space:]]*cat[[:space:]].*>&2.*<<-?[[:space:]]*["\047]?[A-Za-z_]+/) {
+           t = line; sub(/.*<<-?[[:space:]]*["\047]?/, "", t); match(t, /^[A-Za-z_]+/); hd = substr(t, 1, RLENGTH) }
+         if (line ~ /\\$/) { buf = buf substr(line, 1, length(line) - 1) " "; next }
+         print start ":" buf line; buf = "" } END { if (buf != "") print start ":" buf }' "$1"
+}
+FOT_H_IDS="$(/usr/bin/grep -oE '"id"[[:space:]]*:[[:space:]]*"[a-z][a-z0-9-]*"' "$SCRIPT_DIR/hooks.json.tmpl" \
+  | sed -E 's/.*"([a-z][a-z0-9-]*)"$/\1/' | paste -sd'|' -)" || true  # empty ids fail the T-14081-h assertion below
+FOT_H_FILES=()
+while IFS= read -r _f; do FOT_H_FILES+=("$_f"); done < <(
+  { printf '%s\n' "$DEPLOY_SCRIPT" "$SCRIPT_DIR/cat-deploy-state.sh" "$FOT_H_REPO/scripts/cutover-inngest.sh"
+    find "$SCRIPT_DIR" "$FOT_H_REPO/scripts" -type f -name '*.sh' ! -name '*.test.sh' ! -name 'ci-deploy-test-*.sh' \
+      -exec /usr/bin/grep -lE "^[^#]*/hooks/($FOT_H_IDS)([^a-z0-9-]|\$)" {} + | sort; } | awk '!seen[$0]++')
+# Approved dials: the two peer clients, and the cloudflared ingress ORIGIN pin (https, verified by the connector).
+FOT_H_ALLOW=('ci-deploy.sh|"https://${peer}:9443/hooks/deploy-peer"'
+             'cat-deploy-state.sh|"https://${p}:9443/hooks/deploy-status"'
+             'verify-tunnel-ingress-origin.sh|"deploy|https://${WEB1_IP}:9443"')
+_fot_h_re_http='http://[^[:space:]"'"'"']*(/hooks|:9000|:9443)'
+_fot_h_re_curl='(^|[^[:alnum:]_])curl([[:space:]]|$)'
+_fot_h_re_k='(^|[[:space:]])["'"'"']?(--insecure|-[A-Za-z]*k[A-Za-z]*)["'"'"']?([[:space:]=]|$)'
+_fot_h_re_port=':(9000|9443)/hooks|[a-z][a-z0-9+.-]*://[^[:space:]"'"'"'<>]*:(9000|9443)([^0-9]|$)|[$][{]?[A-Za-z_][A-Za-z0-9_]*[}]?:(9000|9443)([^0-9]|$)'
+_fot_h_re_anyport=':(9000|9443)'
+_fot_h_re_msg='^[[:space:]]*(echo|printf|logger)[[:space:]]'
+_fot_h_scan() {  # <file> <basename used for the allowlist>: appends to FOT_H_BAD, counts FOT_H_SEEN[<allow index>]
+  local _f="$1" _b="$2" _l _ln _t _ok _i _a _lit _rest
+  while IFS= read -r _l; do
+    _ln="${_l%%:*}"; _t="${_l#*:}"
+    if [[ "$_t" =~ $_fot_h_re_http ]]; then FOT_H_BAD+=" $_b:$_ln:http"; fi
+    if [[ "$_t" =~ $_fot_h_re_curl && "$_t" =~ $_fot_h_re_k ]]; then FOT_H_BAD+=" $_b:$_ln:curl-insecure"; fi
+    # A message line (echo/printf/logger as the command) names a host:port for the operator; it dials nothing.
+    if [[ "$_t" =~ $_fot_h_re_port && ! "$_t" =~ $_fot_h_re_msg ]]; then
+      _ok=""
+      for _i in "${!FOT_H_ALLOW[@]}"; do
+        _a="${FOT_H_ALLOW[$_i]}"; [[ "$_b" == "${_a%%|*}" ]] || continue
+        _lit="${_a#*|}"; _rest="${_t/"$_lit"/}"
+        if [[ "$_rest" != "$_t" && "$_rest" != *"$_lit"* && ! "$_rest" =~ $_fot_h_re_anyport ]]; then _ok="$_i"; fi
+      done
+      if [[ -n "$_ok" ]]; then FOT_H_SEEN[$_ok]=$((${FOT_H_SEEN[$_ok]:-0} + 1)); else FOT_H_BAD+=" $_b:$_ln:peer-port"; fi
+    fi
+  done < <(_fot_h_logical "$_f")
+}
+# Must-fire control: each predicate fires on a synthetic dialer, and a benign mention fires nothing.
+FOT_H_BAD=""; declare -A FOT_H_SEEN=()
+printf '%s\n' 'curl -sk "https://${x}:9443/hooks/deploy-peer"' 'curl -s "http://${x}:9000/hooks/deploy"' \
+  'curl --cacert "$c" "https://${y}:9443/hooks/deploy-status"' 'echo "web-1:9443 is the terminator"' \
+  'U="${peer}:9000"' "curl -s '-k' \"https://\${z}/x\"" 'echo "::error::the origin ${W}:9443 refused"' \
+  'cat >&2 <<EOF' 'the origin ${W}:9443 refused' 'EOF' 'V="${q}:9443"' > "$FOT/census-probe.sh"
+_fot_h_scan "$FOT/census-probe.sh" census-probe.sh
+FOT_H_CTL="$FOT_H_BAD"
+FOT_H_CTL_WANT=" census-probe.sh:1:curl-insecure census-probe.sh:1:peer-port census-probe.sh:2:http census-probe.sh:2:peer-port census-probe.sh:3:peer-port census-probe.sh:5:peer-port census-probe.sh:6:curl-insecure census-probe.sh:11:peer-port"
+# The real tree.
+FOT_H_BAD=""; FOT_H_MISSING=""; FOT_H_SUBDIR=0; declare -A FOT_H_SEEN=()
+for _f in "$DEPLOY_SCRIPT" "$SCRIPT_DIR/cat-deploy-state.sh" "$FOT_H_REPO/scripts/cutover-inngest.sh"; do
+  [[ -r "$_f" ]] || FOT_H_MISSING+=" $_f"
+done
+for _f in "${FOT_H_FILES[@]}"; do
+  case "$_f" in "$SCRIPT_DIR"/*/*) FOT_H_SUBDIR=1 ;; esac
+  _fot_h_scan "$_f" "${_f##*/}"
+done
+FOT_H_OK=1
+for _i in "${!FOT_H_ALLOW[@]}"; do [[ "${FOT_H_SEEN[$_i]:-0}" -eq 1 ]] || FOT_H_OK=0; done
+TOTAL=$((TOTAL + 1))
+if [[ "$FOT_H_CTL" == "$FOT_H_CTL_WANT" && -n "$FOT_H_IDS" && "$FOT_H_IDS" == *deploy-peer* && "$FOT_H_SUBDIR" == 1 \
+      && -z "$FOT_H_MISSING" && -z "$FOT_H_BAD" && "${#FOT_H_FILES[@]}" -ge 4 && "$FOT_H_OK" == 1 ]]; then
+  PASS=$((PASS + 1)); echo "  PASS: T-14081-h dial-site census over ${#FOT_H_FILES[@]} files (hook ids from hooks.json.tmpl, any depth): each of the ${#FOT_H_ALLOW[@]} allowlisted https dials exactly once, no http:// hook dial, no curl -k/--insecure, no other :9000/:9443 dial; must-fire control fired"
+else
+  FAIL=$((FAIL + 1)); echo "  FAIL: T-14081-h dial-site census: control=[$FOT_H_CTL] (want [$FOT_H_CTL_WANT]) ids=[${FOT_H_IDS:0:80}] subdir=$FOT_H_SUBDIR allow-seen=[$(for _i in "${!FOT_H_ALLOW[@]}"; do printf '%s=%s ' "$_i" "${FOT_H_SEEN[$_i]:-0}"; done)] files=${#FOT_H_FILES[@]} missing=[$FOT_H_MISSING] violations=[$(printf '%s' "$FOT_H_BAD" | cut -c1-300)]"
+fi
+
+# (i) TD-2: with SOLEUR_WEBHOOK_TLS_CA_FILE UNSET the script's own default applies, and it must be the path the installer
+# writes (read off soleur-host-bootstrap.sh's `install ... "$WTLS_CA_NORM" <path>`, not hard-coded here). That path is
+# absent on a test host, so the fan-out refuses before the secret read and names the default in its log line.
+FOT_I_CA="$(/usr/bin/grep -vE '^[[:space:]]*#' "$SCRIPT_DIR/soleur-host-bootstrap.sh" | /usr/bin/grep -oE 'install -D [^;|&]*"[$]WTLS_CA_NORM" [^[:space:];]+' | awk '{print $NF}' | sort -u || true)"
+fot_run "<unset>" "$FOT/no-such-hooks.json" "10.9.9.9" - 202 0
+TOTAL=$((TOTAL + 1))
+if [[ "$FOT_I_CA" == /* && "$FOT_I_CA" != *$'\n'* && ! -e "$FOT_I_CA" && "$(cat "$FOT/run/rc")" == "1" ]] \
+   && [[ ! -s "$FOT/run/curl.argv" && ! -s "$FOT/run/jq.n" ]] \
+   && /usr/bin/grep -qxF -- "-t fanout-test FANOUT: webhook TLS CA unavailable ($FOT_I_CA) — cannot forward to peers" "$FOT/run/log"; then
+  PASS=$((PASS + 1)); echo "  PASS: T-14081-i fan-out with SOLEUR_WEBHOOK_TLS_CA_FILE unset uses the installer's CA path ($FOT_I_CA, absent here): refuses before the secret read and names it"
+else
+  FAIL=$((FAIL + 1)); echo "  FAIL: T-14081-i fan-out with the CA variable unset did not refuse on the installer path '$FOT_I_CA' ($(fot_state))"
+fi
+rm -rf "$FOT"; unset FOT FOT_F_OK FOT_F_MSG FOT_F_N FOT_H_REPO FOT_H_FILES FOT_H_ALLOW FOT_H_BAD FOT_H_OK FOT_H_MISSING FOT_H_SEEN FOT_I_CA \
+  _fot_h_re_http _fot_h_re_curl _fot_h_re_k _fot_h_re_port _fot_h_re_anyport _fot_tail \
+  _case _row _label _ca _crc _cls _code _want_rc _want_line; unset -f fot_run fot_state _fot_h_logical
 
 # ---------------------------------------------------------------------------------------------------------------------
 # #12167 PR-E -- the session relay (:8443) is PUBLISHED on the host's private IP and bound 0.0.0.0 INSIDE the bridge netns.

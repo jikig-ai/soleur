@@ -637,7 +637,7 @@ write_files:
       # yields an empty value, which the loop below skips (values under 6 bytes).
       vals+=("$(sed -n 's/^DOPPLER_TOKEN=//p' /etc/default/inngest-flip 2>/dev/null)")
       if [ -n "$DOPPLER_TOKEN" ]; then
-        while IFS= read -r v; do vals+=("$v"); done < <(doppler secrets download --no-file --format json --project soleur-inngest --config ${inngest_doppler_config} 2>/dev/null | jq -r 'to_entries[]|select(.key|startswith("DOPPLER_")|not)|.value' 2>/dev/null)
+        while IFS= read -r v; do vals+=("$v"); done < <(doppler secrets download --no-file --no-fallback --format json --project soleur-inngest --config ${inngest_doppler_config} 2>/dev/null | jq -r 'to_entries[]|select(.key|startswith("DOPPLER_")|not)|.value' 2>/dev/null)
       fi
       for s in "$${vals[@]}"; do
         [ -n "$s" ] && [ "$(printf %s "$s" | wc -c)" -ge 6 ] && data="$${data//"$s"/REDACTED}"
@@ -1238,7 +1238,7 @@ write_files:
       # Names only — NEVER values: a secret's name is not sensitive; its value is. NO .foreign=
       # field means the set matched the allowlist but failed the floor. A check that dies
       # before printing yields an empty suffix — the pre-#12707 shape, never a stale verdict.
-      if d=$(doppler run --project soleur-inngest --config ${inngest_doppler_config} -- bash -s <<'CHKEOF'
+      if d=$(doppler run --project soleur-inngest --config ${inngest_doppler_config} --no-fallback -- bash -s <<'CHKEOF'
       set -euo pipefail
       doppler secrets --only-names --json | jq -r 'keys[]' | grep -v '^DOPPLER_' | awk -v re='^(INNGEST_((SIGNING|EVENT)_KEY|REDIS_(PASSWORD|LUKS_KEY)|POSTGRES_URI|CUTOVER_FLIP|DIAGNOSTIC_BOOT|CONFIG_DIGEST|LUKS_(CUTOVER|ACTIVE_VOLUME_ID)|TLS_(KEY|CERT)|TRACE_RETENTION_(DAYS|BATCH|MAX_BATCHES|SIZE_BUDGET_BYTES)|HEARTBEAT_URL)|BETTERSTACK_LOGS_TOKEN)$' '{m=$0~re;i+=m}!m{f=f".foreign="$0}END{print f".n_total="NR".n_inngest="i+0;exit(NR!=i||i<6)}'
       CHKEOF
@@ -2302,7 +2302,7 @@ write_files:
       # parameterization every sibling --config site on this path uses (#9175 census):
       # the rehearsal render resolves it to soleur-inngest/rehearsal_<runid>, never a
       # literal prd, and the census regexes in inngest.test.sh accept only that form.
-      ExecStart=/usr/bin/doppler run --project soleur-inngest --config ${inngest_doppler_config} --only-secrets INNGEST_CONFIG_DIGEST --no-exit-on-missing-only-secrets -- /usr/local/bin/inngest-config-refresh.sh
+      ExecStart=/usr/bin/doppler run --project soleur-inngest --config ${inngest_doppler_config} --only-secrets INNGEST_CONFIG_DIGEST --no-exit-on-missing-only-secrets --no-fallback -- /usr/local/bin/inngest-config-refresh.sh
 
       [Install]
       WantedBy=multi-user.target
@@ -2462,7 +2462,7 @@ runcmd:
     set -a
     . /etc/default/inngest-doppler
     set +a
-    doppler run --project soleur-inngest --config ${inngest_doppler_config} -- bash -s <<'LUKSEOF'
+    doppler run --project soleur-inngest --config ${inngest_doppler_config} --only-secrets INNGEST_REDIS_LUKS_KEY,INNGEST_LUKS_ACTIVE_VOLUME_ID --no-exit-on-missing-only-secrets --no-fallback -- bash -s <<'LUKSEOF'
     set -euo pipefail
     # HEREDOC-LOCAL STAGE + TRAP. This is a CHILD of `doppler run`, so the parent's STAGE and
     # on_err do not cross the exec boundary — without a local trap a failed luksOpen and a
