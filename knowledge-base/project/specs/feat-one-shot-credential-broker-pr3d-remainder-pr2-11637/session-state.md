@@ -4,7 +4,7 @@
 - Plan file: knowledge-base/project/plans/2026-12-17-feat-credential-broker-pr3d-remainder-pr2-plan.md
 - Status: complete
 - run_health_dir: .soleur/runs/feat-one-shot-credential-broker-pr3d-remainder-pr2-11637-20261217T194736Z
-- cto_spawns=0 (one-shot gate budget; planning-phase CTO rulings recorded in decision-challenges.md)
+- cto_spawns=1 (ship Phase 5.5 AC-8 no-run ruling; one-shot gate budget; planning-phase CTO rulings recorded in decision-challenges.md)
 
 ### Errors
 - CTO-F2 premise failed (App not installed org-wide; fork cannot be Terraform-managed) — re-ruled to agent-run bootstrap script.
@@ -30,3 +30,11 @@ soleur:plan, soleur:plan-review, soleur:deepen-plan; agents repo-research-analys
 - Deviations: (1) watcher suite floor 65 -> 64 (moved assertion); (2) TR4 exempts the closed `&& 'a' || 'b'` templated-environment form where neither literal is fr-s2-probe, because cutover-inngest.yml and mint-origin-ca-cert.yml already use it on main; (3) new suite measured ~190-285 s vs 1740 ms shard estimate.
 - 0.2: evidence added to #6167 (existing audit) instead of a duplicate issue. 0.3: #13946 carries the three FR-S2 checklist lines.
 - Pending: 2.5 OP-GO-BOOTSTRAP hold; 3.4 first scheduled check-in (2026-12-18 06:17 UTC) read before ready; 3.5; 5.6-5.7; Phase 6 post-merge.
+
+## Ship Phase (2026-12-18)
+- Status: draft exit — ready HELD by CTO ruling SHIP-AC8 until the 2026-12-19 06:17 UTC scheduled check-in of `scheduled-egress-injector-watch` reads `ok` (no ok by the 2026-12-20 cycle: revert routing to unrouted + follow-up).
+- Gates passed: trailer-parse, review evidence (full 13/13), preflight (Check 10 ran sandboxed: `1` RC 0), review-findings exit (0), technical-ruling (25 rows), merge-base lints, format-lint, counsel (skip), deploy-fix (n/a), CMO (skip).
+- Net-issue-flow: +1 from #14393 (REVIEW-ESC-1 leftovers) — override in PR body; #14394 (action-required operator holds) is Mandated-By exempt via `Tracks #14394`.
+- Local affected battery hung (bash spin after enumeration, outer timeout never fired) — killed; infra runner re-run separately. CI `test` red is the draft light battery ("full battery owed at ready"); `deploy-script-tests (1/4)` red was `web-host-provisioner-parity-mutation` 720s timeout (unrelated suite) — rerun requested.
+- Holds: HOLD-MERGE recorded in plan `## Operator Holds` + session hold; OP-GO-BOOTSTRAP / OP-APPROVE-RUN tracked on #14394.
+- KB archival (Phase 6.45) deferred to the session that readies the PR (plan + decision-challenges still read live).
