@@ -1157,7 +1157,7 @@ Not triggered. The change touches no `.tf`, migration, cloud-init or compose fil
   - `indeterminate` → no write. Install returns 503.
   - `owned` with an equal id → a conditional write with `match: { repo_url }`.
   - A null `repo_url` → today's behaviour.
-- [ ] AC-P12 Client:
+- [x] AC-P12 Client:
   - `FailedState` with `errorCode="repo_access_denied"` renders the entry and the "Choose a different repository" call to action.
   - All three create calls keep `repo_access_denied`. A 400, then detect `installed:true`, then a retried create returning 403 `repo_access_denied` → `failed` with that code, never `github_redirect`.
   - `github_identity_required` from setup or any create call → `github_resolve`, with both create keys cleared.
@@ -1168,7 +1168,7 @@ Not triggered. The change touches no `.tf`, migration, cloud-init or compose fil
     - on the no-options path, detect `bound:false` → `redirectToConnectRepo()`.
   - `ProjectSetupCard` on `"access_denied"` shows the refusal, hides Reconnect, and shows "Choose a different repository".
 - [ ] AC-P13 Wording: `git diff origin/main...HEAD -U0 -- . | grep -E '^\+' | grep -v NEUTRAL-WORDING-PATTERN | grep -ciE 'GHSA-|security advisory|exploit|attacker|vulnerab|bypass|breach|privilege escalation|CVE-|no oracle|renamed or reused'` → `0`. The same pattern over `git log origin/main..HEAD --format=%B` and over the PR body → `0`. The PR body uses the Overview summary. <!-- NEUTRAL-WORDING-PATTERN -->
-- [ ] AC-P14 The ADR-044 amendment is present with every part listed in the ADR section. The `model.c4` edge is added. The C4 tests are green.
+- [x] AC-P14 The ADR-044 amendment is present with every part listed in the ADR section. The `model.c4` edge is added. The C4 tests are green.
 - [ ] AC-P15 `NODE_OPTIONS=--max-old-space-size=8192 npx tsc --noEmit` is clean, including the `@ts-expect-error` row. `vitest related` and the pin suites are green. CI `test` is green on the pushed head.
 - [x] AC-P16 Re-check script, run in-process through `main()`:
   - Guard 1 is green, with every mutation and harness row exercised.

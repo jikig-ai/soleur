@@ -2900,6 +2900,17 @@
 "id": "2pdvbpkpcib7q",
 "title": "Reaps the agent session by stopping its scope, via BindsTo= on the terminal's own scope — a UNIT dependency, because adoption moves the process out of the terminal's cgroup so co-membership can no longer do it (ADR-161)"
 },
+"2phmqs2zy3zqo": {
+"technology": "HTTPS/REST",
+"source": {
+"model": "platform.webapp.api"
+},
+"target": {
+"model": "github"
+},
+"id": "2phmqs2zy3zqo",
+"title": "Repo connect (setup, create, install and detect routes; workspace-sync-health backfill): covering-installation lookup, installation details, the connecting user's repository permission and org membership, via the repository-connect GitHub App (App JWT + installation token; ADR-350)"
+},
 "2prv3rd7qvp6e": {
 "technology": "Vector → Better Stack Logs (HTTPS)",
 "source": {
@@ -7999,6 +8010,7 @@
 "1mg8k50sc6cmo",
 "1sqwkvp8bvaqw",
 "21oqpwt1wvybl",
+"2phmqs2zy3zqo",
 "33oelk4lvl3u7",
 "38xgeqr75f8v9",
 "3mxkvx15xswfp",
@@ -14507,6 +14519,7 @@
 "12uwtp6e65sao",
 "1mg8k50sc6cmo",
 "21oqpwt1wvybl",
+"2phmqs2zy3zqo",
 "mej2q3j6su6b"
 ],
 "color": "gray",
@@ -25217,7 +25230,8 @@
 "relations": [
 "12uwtp6e65sao",
 "1mg8k50sc6cmo",
-"21oqpwt1wvybl"
+"21oqpwt1wvybl",
+"2phmqs2zy3zqo"
 ],
 "color": "gray",
 "line": "dashed",
