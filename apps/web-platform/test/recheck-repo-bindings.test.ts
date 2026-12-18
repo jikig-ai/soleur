@@ -1,5 +1,5 @@
 import { describe, test, expect, vi, beforeEach, afterEach } from "vitest";
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, fstatSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -582,8 +582,15 @@ describe("recheck-repo-bindings main()", () => {
     const now = new Date("2026-01-01T00:00:00Z");
     const { code } = await run(["--detail-out", path], { ...deps, now: () => now });
     expect(code).toBe(0);
-    expect(statSync(path).mode & 0o777).toBe(0o600);
-    const text = readFileSync(path, "utf8");
+    // Stat and read through one descriptor so both observe the same file.
+    const fd = openSync(path, "r");
+    let text: string;
+    try {
+      expect(fstatSync(fd).mode & 0o777).toBe(0o600);
+      text = readFileSync(fd, "utf8");
+    } finally {
+      closeSync(fd);
+    }
     expect(text.split("\n")[0]).toBe("delete by 2026-01-31");
     expect(text).toContain(`${fakeHash(WS_A)} PASS`);
     expect(text).not.toContain(WS_A);
