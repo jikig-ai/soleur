@@ -34,7 +34,7 @@ Design artifact: `knowledge-base/product/design/onboarding/connect-repo-installa
 - [x] 1.7a `verify-signature.test.ts`: byte cap, `Content-Length`, equal-secrets refusal (T48); T43 middleware reachability; T44 cache-order; T49 Inngest consumer skips; T39 slug grep; T42 `OPS_FILES`/`CUSTOMER_FILES`
 - [ ] 1.8 `connect-repo-not-bound-state.test.tsx`: five sources; Start Fresh hidden (S8)
 - [x] 1.9 Mock-assertion sweep over the 53 `github-app` mock suites (Phase 4b item 3)
-- [ ] 1.10 Key-rotate parity and workflow pins; bootstrap `webhook-align` and `resolve-binding` cases
+- [x] 1.10 Key-rotate parity and workflow pins; bootstrap `webhook-align` and `resolve-binding` cases
 
 ## Phase 2: `appKind` split (commit 1)
 
@@ -61,10 +61,10 @@ Design artifact: `knowledge-base/product/design/onboarding/connect-repo-installa
 
 ## Phase 5: Rotation enrollment (commit 4)
 
-- [ ] 5.1 Parity test: drop the exemption; change `rows.length` to 18.
-- [ ] 5.2 `key-rotate.sh` rows, widened case arms, `key-rotate.yml`, workflow test pins.
-- [ ] 5.3 `--stage webhook-align` and `--stage resolve-binding`.
-- [ ] 5.4 Runbook `key-rotation.md`. `github-app.tf` comment.
+- [x] 5.1 Parity test: drop the exemption; change `rows.length` to 18.
+- [x] 5.2 `key-rotate.sh` rows, widened case arms, `key-rotate.yml`, workflow test pins.
+- [x] 5.3 `--stage webhook-align` and `--stage resolve-binding`.
+- [x] 5.4 Runbook `key-rotation.md`. `github-app.tf` comment.
 
 ## Phase 5b: Connect page (commit 5)
 
