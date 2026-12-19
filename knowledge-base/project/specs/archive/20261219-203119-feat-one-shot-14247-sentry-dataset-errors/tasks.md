@@ -1,6 +1,6 @@
 # Tasks — fix Sentry organization events dataset migration (#14247)
 
-Plan: `knowledge-base/project/plans/2026-12-15-fix-sentry-events-dataset-plan.md`
+Plan: `knowledge-base/project/plans/archive/20261219-203119-2026-12-15-fix-sentry-events-dataset-plan.md`
 Branch: `feat-one-shot-14247-sentry-dataset-errors`
 Draft PR: #14248
 

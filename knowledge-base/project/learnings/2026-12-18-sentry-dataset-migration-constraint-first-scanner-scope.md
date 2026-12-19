@@ -72,6 +72,8 @@ git mv knowledge-base/project/specs/archive/20261218-160411-feat-one-shot-14247-
 bash plugins/soleur/scripts/completion-floor.sh --phase qa
 ```
 
+Current archive (2026-12-19): the plan is at `knowledge-base/project/plans/archive/20261219-203119-2026-12-15-fix-sentry-events-dataset-plan.md` and the spec is at `knowledge-base/project/specs/archive/20261219-203119-feat-one-shot-14247-sentry-dataset-errors/`. The paths in the restore example above are historical and intentionally retained.
+
 The first QA floor read failed with `missing=test-scenarios-or-marker`; after restoration, its single retry passed. QA re-read the active plan and confirmed that its scenarios are prose only, so no dev server was started. Ten stale seats were swept to `status=crash` without a blind respawn. The technical-ruling and review floors passed, and the branch tally remained below its agent-round gate with the escalation cap unchanged.
 
 The inherited TypeScript crash has a measured workaround, not an unverified success claim:
