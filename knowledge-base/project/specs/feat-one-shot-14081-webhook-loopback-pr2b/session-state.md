@@ -5,13 +5,14 @@ run_health_dir: .soleur/runs/feat-one-shot-14081-webhook-loopback-pr2b-20261218T
 ## Plan Phase
 - Status: **HOLD — revised planning diff pushed and CI-classified; no listener implementation or production action authorized**
 - Plan artifact: `knowledge-base/project/plans/2026-12-18-feat-webhook-loopback-narrowing-plan.md`
-- Last pushed SHA at authoring: `5c5fb9f0a88f266c5ecbeb00959fccd5d2db4236`; this CI-classification receipt is the final planning bookkeeping push
+- Last pushed SHA at authoring: `4843c5909a964c085ab944bb173c96c7a6a0ee15`; this edited-trigger classification receipt is the final planning bookkeeping push
 - Operator decisions: no CPO-4 entry-risk waiver; expanded in-place/manifest/canary package rejected; use `Ref #14081` with delayed closure
 - CTO re-scope: immutable host replacement only; alert file deferred; merged prep abandoned; no collector/canary/workflow automation; later listener/records maximum 11 files after separate prerequisites and fresh operator authorization
 - Current planning metadata: `BASELINE_DECLARED_PROBES` 122→123 and PLACEMENT/TRUTH/NO-SUBSTITUTE comment included in the planning diff per CTO Re-scope Item 8
-- Exact-head gates passed on `5c5fb9f0a8`: full discoverability suite (179 pass/1,197 assertions), plan-scope suites (28 pass), Guard Contract lint, technical-ruling gate (24 rows), frontmatter/whitespace, PAT-shaped variable scan, and diff checks
-- Branch freshness: merged `origin/main` `74482ae721` locally; `origin/main...HEAD` was 0 behind/4 ahead at `5c5fb9f0a8`
+- Exact-head gates passed on `4843c5909a`: full discoverability suite (179 pass/1,197 assertions), Guard Contract lint, technical-ruling gate (24 rows), frontmatter/whitespace, and diff checks; plan-scope suites also passed 28/28 on the prior planning head
+- Branch freshness: merged `origin/main` `74482ae721` locally; `origin/main...HEAD` was 0 behind/5 ahead at `4843c5909a`
 - CI classification on `5c5fb9f0a8`: run `50516212677` aggregate `test` job `155873280699` failed intentionally with `DRAFT_LIGHT=true` and `draft: full battery owed at ready`; every other completed check passed or skipped, and both production `apply` jobs skipped. PR #14408 remains draft/BLOCKED as required by the HOLD; no ready transition is authorized merely to clear this expected red.
+- CI classification on `4843c5909a`: aggregate `test` job `155879058891` repeated the intentional draft-light verdict. `quality-guards` run `50518028543` was cancelled when the PR-body edit triggered `pull_request.types: [edited]` and the workflow's cancel-in-progress concurrency; replacement run `50518272122` completed every step successfully. Evaluate every same-name check row, not the first row. The Node.js 20 deprecation warning came from unchanged action pins forced onto Node.js 24; the replacement run succeeded and this diff changes no action pin.
 - Push warning classification: nine open default-branch Dependabot alerts are already tracked (#435 critical `vite`; #434/#432/#431 `semver`; #430/#429/#428 `css-what`; #427 `protobufjs` medium; #426 `protobufjs` low). Their manifests are `apps/web-platform/package-lock.json` and `plugins/soleur/skills/pencil-setup/scripts/pen-cli/package-lock.json`, neither changed by this diff; no dependency fix or duplicate issue is in scope.
 
 ### Errors
