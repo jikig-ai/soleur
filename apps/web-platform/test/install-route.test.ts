@@ -81,6 +81,7 @@ vi.mock("@/server/workspace-repo-mirror", () => ({
 }));
 
 import { POST } from "../app/api/repo/install/route";
+import { _resetRepoBindRateLimitsForTesting } from "@/server/repo-bind-rate-limit";
 import {
   createClient as mockCreateClient,
   createServiceClient as mockCreateServiceClient,
@@ -88,6 +89,10 @@ import {
 import { validateOrigin as mockValidateOrigin } from "@/lib/auth/validate-origin";
 import { resolveActiveWorkspace as mockResolveActiveWorkspace } from "@/server/workspace-resolver";
 import { writeRepoColsToWorkspace as mockWriteRepoColsToWorkspace } from "@/server/workspace-repo-mirror";
+
+beforeEach(() => {
+  _resetRepoBindRateLimitsForTesting();
+});
 
 describe("install route behavioral enforcement", () => {
   beforeEach(() => {
@@ -175,7 +180,7 @@ describe("install route behavioral enforcement", () => {
     mockFetch.mockResolvedValue({
       ok: true,
       status: 200,
-      json: async () => ({ account: { login: "mallory", id: 7, type: "User" } }),
+      json: async () => ({ account: { login: "mallory", id: 145963795, type: "User" } }),
     });
 
     const response = await POST(installRequest(42));
@@ -191,7 +196,7 @@ describe("install route behavioral enforcement", () => {
     mockFetch.mockResolvedValue({
       ok: true,
       status: 200,
-      json: async () => ({ account: { login: "alice", id: 7, type: "User" } }),
+      json: async () => ({ account: { login: "alice", id: 145963795, type: "User" } }),
     });
 
     const response = await POST(installRequest(42));

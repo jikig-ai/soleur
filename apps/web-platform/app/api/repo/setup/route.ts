@@ -7,7 +7,11 @@ import { isWorkspaceBeingReaped } from "@/server/workspace-reap-guard";
 import { WorkspaceReapInProgressError } from "@/server/workspace-reap-error";
 import { scanProjectHealth } from "@/server/project-scanner";
 import { normalizeRepoUrl } from "@/lib/repo-url";
-import { clearKbSyncHeldCols, writeRepoColsToWorkspace } from "@/server/workspace-repo-mirror";
+import {
+  clearKbSyncHeldCols,
+  writeRepoColsToWorkspace,
+} from "@/server/workspace-repo-mirror";
+import { isInstallationNotBoundError } from "@/server/github/installation-errors";
 import { resolveActiveWorkspace } from "@/server/workspace-resolver";
 import { isCoveredProbeFault } from "@/server/covered-probe";
 import {
@@ -20,8 +24,11 @@ import {
   REPO_ACCESS_CHECK_DEADLINE_MS,
   githubIdentityRequired,
   githubIdentityUnavailable,
+  installationNotBoundRefusal,
+  logRepoConnectRefusal,
   repoAccessCheckUnavailable,
-  repoAccessDenied,
+  repoBindRateLimited,
+  repoBindRateLimitResponse,
   reportRepoAccessIndeterminate,
 } from "@/server/repo-connect-responses";
 import { GitOperationError, sanitizeGitStderr } from "@/server/git-auth";
@@ -51,6 +58,9 @@ export async function POST(request: Request) {
 
   if (!user) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  }
+  if (repoBindRateLimited("setup", user.id)) {
+    return repoBindRateLimitResponse();
   }
 
   // #8211 quiet-window (CTO ruling): connecting a repo clones a working tree onto the web host, so
@@ -188,19 +198,18 @@ export async function POST(request: Request) {
     case "owned":
       installationId = owning.installId;
       break;
+    case "installation-not-bound":
     case "no-write":
     case "not-visible":
-      return repoAccessDenied({
-        route: "connect",
-        outcome: owning.outcome,
-        userId: user.id,
-      });
+      logRepoConnectRefusal({ route: "connect", outcome: owning.outcome, userId: user.id });
+      return installationNotBoundRefusal();
     case "indeterminate":
       // A covered repo whose probe faulted is answered exactly like an
       // uncovered one, so the status cannot show the repo exists.
       if (isCoveredProbeFault(owning)) {
         reportRepoAccessIndeterminate("connect", owning.stage);
-        return repoAccessDenied({ route: "connect", outcome: "not-visible", userId: user.id });
+        logRepoConnectRefusal({ route: "connect", outcome: "not-visible", userId: user.id });
+        return installationNotBoundRefusal();
       }
       return repoAccessCheckUnavailable("connect", owning.stage);
     default: {
@@ -288,19 +297,25 @@ export async function POST(request: Request) {
   }
 
   const cloningAt = new Date().toISOString();
-  const { data: lockResult, error: updateError } = await serviceClient
-    .from("workspaces")
-    .update({
-      repo_url: repoUrl,
-      github_installation_id: installationId,
-      repo_status: "cloning",
-      repo_error: null,
-      repo_last_synced_at: cloningAt,
-    })
-    .eq("id", activeWorkspaceId)
-    .neq("repo_status", "cloning")
-    .select("id")
-    .maybeSingle();
+  let flip: { data: { id: string } | null; error: unknown };
+  try {
+    flip = await writeRepoColsToWorkspace(
+      serviceClient,
+      activeWorkspaceId,
+      {
+        repo_url: repoUrl,
+        github_installation_id: installationId,
+        repo_status: "cloning",
+        repo_error: null,
+        repo_last_synced_at: cloningAt,
+      },
+      { cloningFlip: true },
+    );
+  } catch (err) {
+    if (isInstallationNotBoundError(err)) return installationNotBoundRefusal();
+    throw err;
+  }
+  const { data: lockResult, error: updateError } = flip;
 
   if (updateError) {
     logger.error(

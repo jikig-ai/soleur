@@ -10,8 +10,17 @@ const { privateKey } = generateKeyPairSync("rsa", {
 // Set env BEFORE any imports that read them at load time
 process.env.GITHUB_APP_ID = "12345";
 process.env.GITHUB_APP_PRIVATE_KEY = privateKey;
+const ORIGINAL_CUSTOMER_ID = process.env.CUSTOMER_GITHUB_APP_ID;
+const ORIGINAL_CUSTOMER_KEY = process.env.CUSTOMER_GITHUB_APP_PRIVATE_KEY;
 
-import { describe, test, expect, vi, beforeEach, afterAll } from "vitest";
+afterEach(() => {
+  if (ORIGINAL_CUSTOMER_ID === undefined) delete process.env.CUSTOMER_GITHUB_APP_ID;
+  else process.env.CUSTOMER_GITHUB_APP_ID = ORIGINAL_CUSTOMER_ID;
+  if (ORIGINAL_CUSTOMER_KEY === undefined) delete process.env.CUSTOMER_GITHUB_APP_PRIVATE_KEY;
+  else process.env.CUSTOMER_GITHUB_APP_PRIVATE_KEY = ORIGINAL_CUSTOMER_KEY;
+});
+
+import { describe, test, expect, vi, beforeEach, afterEach, afterAll } from "vitest";
 
 // ---------------------------------------------------------------------------
 // Mock global fetch for GitHub API calls
@@ -153,5 +162,56 @@ describe("findInstallationForLogin", () => {
     expect(mockFetch.mock.calls[0][0]).toContain(
       "/users/user%20with%20spaces/installation",
     );
+  });
+});
+
+describe("findInstallationForLogin — customer binding filter", () => {
+  beforeEach(() => {
+    process.env.CUSTOMER_GITHUB_APP_ID = "12346";
+    process.env.CUSTOMER_GITHUB_APP_PRIVATE_KEY = privateKey;
+    mockFetch.mockReset();
+  });
+
+  test("skips an unbound org before any token mint", async () => {
+    mockFetch.mockResolvedValueOnce({ ok: false, status: 404 });
+    mockFetch.mockResolvedValueOnce({
+      ok: true,
+      json: async () => [
+        {
+          id: 999,
+          account: { id: 999, login: "unbound-org", type: "Organization" },
+          suspended_at: null,
+        },
+        {
+          id: 123,
+          account: { id: 145963795, login: "bound-org", type: "Organization" },
+          suspended_at: null,
+        },
+      ],
+    });
+    mockFetch.mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        account: { id: 145963795, login: "bound-org", type: "Organization" },
+        suspended_at: null,
+      }),
+    });
+    mockFetch.mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({
+        ...loadGithubFixture<{ token: string; expires_at: string }>(
+          "installation-access-token",
+        ),
+        expires_at: new Date(Date.now() + 3600000).toISOString(),
+      }),
+    });
+    mockFetch.mockResolvedValueOnce({ status: 204 });
+
+    await expect(
+      findInstallationForLogin("customer", "orgmember"),
+    ).resolves.toBe(123);
+    const urls = mockFetch.mock.calls.map((call) => String(call[0]));
+    expect(urls.some((url) => url.includes("/app/installations/999/access_tokens"))).toBe(false);
   });
 });

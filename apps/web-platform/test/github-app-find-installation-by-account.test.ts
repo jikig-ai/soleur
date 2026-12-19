@@ -23,8 +23,17 @@ const { privateKey } = generateKeyPairSync("rsa", {
 
 process.env.GITHUB_APP_ID = "12345";
 process.env.GITHUB_APP_PRIVATE_KEY = privateKey;
+const ORIGINAL_CUSTOMER_ID = process.env.CUSTOMER_GITHUB_APP_ID;
+const ORIGINAL_CUSTOMER_KEY = process.env.CUSTOMER_GITHUB_APP_PRIVATE_KEY;
 
-import { describe, test, expect, vi, beforeEach, afterAll } from "vitest";
+afterEach(() => {
+  if (ORIGINAL_CUSTOMER_ID === undefined) delete process.env.CUSTOMER_GITHUB_APP_ID;
+  else process.env.CUSTOMER_GITHUB_APP_ID = ORIGINAL_CUSTOMER_ID;
+  if (ORIGINAL_CUSTOMER_KEY === undefined) delete process.env.CUSTOMER_GITHUB_APP_PRIVATE_KEY;
+  else process.env.CUSTOMER_GITHUB_APP_PRIVATE_KEY = ORIGINAL_CUSTOMER_KEY;
+});
+
+import { describe, test, expect, vi, beforeEach, afterEach, afterAll } from "vitest";
 
 const mockFetch = vi.fn();
 const originalFetch = globalThis.fetch;
@@ -100,5 +109,48 @@ describe("findInstallationByAccountLogin", () => {
     });
     const result = await findInstallationByAccountLogin("ops", ORG.account.login);
     expect(result).toBeNull();
+  });
+});
+
+describe("findInstallationByAccountLogin — customer binding filter", () => {
+  beforeEach(() => {
+    process.env.CUSTOMER_GITHUB_APP_ID = "12346";
+    process.env.CUSTOMER_GITHUB_APP_PRIVATE_KEY = privateKey;
+    mockFetch.mockReset();
+  });
+
+  function listWith(installationId: number, accountId: number, login: string, suspendedAt: string | null = null) {
+    mockFetch.mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      json: async () => [
+        {
+          id: installationId,
+          account: { id: accountId, login, type: "Organization" },
+          suspended_at: suspendedAt,
+        },
+      ],
+    });
+  }
+
+  test("ignores an unbound account even when its login matches", async () => {
+    listWith(999, 999, "unbound-org");
+    await expect(
+      findInstallationByAccountLogin("customer", "unbound-org"),
+    ).resolves.toBeNull();
+  });
+
+  test("accepts the dogfood account", async () => {
+    listWith(123, 145963795, "bound-org");
+    await expect(
+      findInstallationByAccountLogin("customer", "bound-org"),
+    ).resolves.toBe(123);
+  });
+
+  test("treats a suspended dogfood installation as unbound", async () => {
+    listWith(124, 145963795, "bound-org", "2026-12-19T00:00:00Z");
+    await expect(
+      findInstallationByAccountLogin("customer", "bound-org"),
+    ).resolves.toBeNull();
   });
 });

@@ -24,8 +24,10 @@
 // standing Sentry signal clears on the next scan. Team workspaces (never
 // auto-detect their install — see detect-installation) and findings the
 // authority does not answer `owned` for keep a visible per-reason
-// reportSilentFallback signal (Sentry folds the recurring occurrences into one
-// issue per reason, no daily flood). An inconclusive answer no-ops as transient,
+// reportSilentFallback signal, except typed installation-not-bound refusals,
+// which emit one info breadcrumb without a per-tick Sentry error. Other signals
+// fold recurring occurrences into one issue per reason, no daily flood. An
+// inconclusive answer no-ops as transient,
 // self-recovers next fire, and is folded into one arm1-indeterminate signal
 // per run. It NEVER flips `repo_status` (a state flip to 'error'
 // would 409 the /api/kb/tree read and BLANK the user's tree — strictly worse
@@ -36,7 +38,10 @@
 // ADR-033 invariants: I1 (all IO inside step.run), I2 (no claude/BYOK),
 // I5 (deterministic step.run return shapes), I6 (emits no Inngest events).
 
+import * as Sentry from "@sentry/nextjs";
 import { inngest } from "@/server/inngest/client";
+import { assertCustomerInstallationBound } from "@/server/github/customer-bindings";
+import { isInstallationNotBoundError } from "@/server/github/installation-errors";
 import { reportSilentFallback } from "@/server/observability";
 import { getDefaultBranchHeadCommitAt } from "@/server/github-app";
 import {
@@ -75,6 +80,24 @@ async function workspaceDirExists(path: string): Promise<boolean> {
 
 const SENTRY_MONITOR_SLUG = "cron-workspace-sync-health";
 const SENTRY_FEATURE = "workspace-sync-health";
+
+function addInstallationNotBoundBreadcrumb(
+  op: string,
+  workspaceId: string,
+  installationId?: number,
+): void {
+  Sentry.addBreadcrumb({
+    category: "workspace-sync-health",
+    message: "installation-not-bound",
+    level: "info",
+    data: {
+      op,
+      reason: "installation-not-bound",
+      workspaceId,
+      ...(installationId === undefined ? {} : { installationId }),
+    },
+  });
+}
 
 // Arm 3 (#4717) — went-quiet detection tuning.
 // Cross-clock guard: the default-branch HEAD `committer.date` comes from GitHub's
@@ -155,11 +178,11 @@ function parseOwnerRepo(repoUrl: string): [string, string] | null {
 // Arm-1 reconcile decision (#5675). A 3-outcome union (simplicity review):
 //   reconciled → backfill the owned install via a conditional
 //                writeRepoColsToWorkspace.
-//   skip       → keep the visible per-reason reportSilentFallback signal (ALL
-//                skip reasons stay visible — a ready+NULL-install workspace is
-//                stuck regardless of why it is unresolvable, including a
+//   skip       → keep the visible per-reason reportSilentFallback signal,
+//                except installation-not-bound, which gets an info breadcrumb
+//                and no per-tick error. Other reasons stay visible, including a
 //                malformed repo_url; the caller emits op:ready-null-installation
-//                carrying the reason).
+//                carrying the reason.
 //   transient  → an inconclusive answer (identity read, GitHub, membership read
 //                or deadline); no write, no per-finding signal, self-recovers;
 //                folded into one arm1-indeterminate signal per run.
@@ -168,6 +191,7 @@ type Arm1SkipReason =
   | "malformed-repo-url"
   | "owner-login-unresolved"
   | "owner-lacks-repo-write"
+  | "installation-not-bound"
   | "needs-reauth";
 type Arm1Outcome =
   | { kind: "reconciled"; installId: number; repoUrl: string }
@@ -235,6 +259,8 @@ async function decideArm1Reconcile(
       return { kind: "reconciled", installId: owning.installId, repoUrl };
     case "no-write":
       return { kind: "skip", reason: "owner-lacks-repo-write" };
+    case "installation-not-bound":
+      return { kind: "skip", reason: "installation-not-bound" };
     case "not-visible":
       return { kind: "skip", reason: "needs-reauth" };
     case "indeterminate":
@@ -330,6 +356,17 @@ export async function cronWorkspaceSyncHealthHandler({
             "@/lib/supabase/service"
           );
           const service = createServiceClient();
+          const skipInstallationNotBound = (installationId?: number) => {
+            addInstallationNotBoundBreadcrumb(
+              "ready-null-installation",
+              f.workspaceId,
+              installationId,
+            );
+            return {
+              kind: "skip" as const,
+              reason: "installation-not-bound" as const,
+            };
+          };
           const isSolo = ownerById !== null && f.workspaceId in ownerById;
           const decision = await decideArm1Reconcile(service, f, isSolo);
           let didSync: boolean | undefined;
@@ -339,12 +376,21 @@ export async function cronWorkspaceSyncHealthHandler({
             // repo_url (a concurrent connect or disconnect wins). A 0-row result
             // under the match is an expected race: no Sentry event, no re-sync.
             // A db error is still mirrored by the helper.
-            const { written } = await writeRepoColsToWorkspace(
-              service,
-              f.workspaceId,
-              { github_installation_id: decision.installId },
-              { match: { github_installation_id: null, repo_url: decision.repoUrl } },
-            );
+            let written: boolean;
+            try {
+              const result = await writeRepoColsToWorkspace(
+                service,
+                f.workspaceId,
+                { github_installation_id: decision.installId },
+                { match: { github_installation_id: null, repo_url: decision.repoUrl } },
+              );
+              written = result.written;
+            } catch (err) {
+              if (isInstallationNotBoundError(err)) {
+                return skipInstallationNotBound(decision.installId);
+              }
+              throw err;
+            }
             if (!written) return { ...decision, raced: true };
             // #5689 item 2 — immediate re-sync. The backfill above COMMITS FIRST
             // (re-entrancy: the row leaves arm-1's ready+NULL-install scan, so a
@@ -406,12 +452,12 @@ export async function cronWorkspaceSyncHealthHandler({
               }
             }
           } else if (decision.kind === "skip") {
-            // Keep a visible signal (op unchanged) for EVERY skip reason — a
-            // ready+NULL-install workspace is stuck regardless of why it is
-            // unresolvable. Message path (null first argument) so the reason tag
-            // survives, and one fingerprint per reason so each reason is its own
-            // standing issue under the feature-only alert.
             const reason = decision.reason;
+            if (reason === "installation-not-bound") {
+              return skipInstallationNotBound();
+            }
+            // Other skip reasons keep their visible per-reason signal. Message
+            // path (null first argument) preserves the reason tag and fingerprint.
             reportSilentFallback(null, {
               feature: SENTRY_FEATURE,
               op: "ready-null-installation",
@@ -538,6 +584,13 @@ export async function cronWorkspaceSyncHealthHandler({
         // false-negatively excluded them (#5470 Test Scenario 6).
         const install = await resolveInstallationIdForWorkspace(r.id, service);
         if (install === null) continue;
+        try {
+          await assertCustomerInstallationBound(install);
+        } catch (err) {
+          if (!isInstallationNotBoundError(err)) throw err;
+          addInstallationNotBoundBreadcrumb("stale-sync-failed", r.id, install);
+          continue;
+        }
         reportSilentFallback(
           new Error("ready+installed workspace's latest KB sync failed"),
           {
@@ -591,9 +644,9 @@ export async function cronWorkspaceSyncHealthHandler({
   // data can have a legacy tail), but it IS an accepted coverage gap, not health.
   //
   // Heartbeat isolation is STRUCTURAL: the heartbeat is its own later step.run and
-  // consumes only arm-1's `scan.ok` — it never reads arm-3 state. The try/catch
-  // below is belt-and-suspenders (keeps this step's return clean); do NOT fold the
-  // heartbeat into this step on the belief the try/catch alone protects it.
+  // consumes only arm-1's `scan.ok` — it never reads arm-3 state. Unexpected
+  // errors are mirrored and rethrown so credential/unknown failures propagate;
+  // typed installation refusals are handled per row before the GitHub probe.
   await step.run("scan-went-quiet", async (): Promise<{ wentQuiet: number }> => {
     try {
       const { createServiceClient } = await import("@/lib/supabase/service");
@@ -683,6 +736,13 @@ export async function cronWorkspaceSyncHealthHandler({
         // connected → skip, exactly as the old predicate filtered it out.
         const install = await resolveInstallationIdForWorkspace(r.id, service);
         if (install === null) continue;
+        try {
+          await assertCustomerInstallationBound(install);
+        } catch (err) {
+          if (!isInstallationNotBoundError(err)) throw err;
+          addInstallationNotBoundBreadcrumb("went-quiet-probe", r.id, install);
+          continue;
+        }
 
         let headCommitAt: number | null;
         try {
@@ -693,6 +753,10 @@ export async function cronWorkspaceSyncHealthHandler({
             repo,
           );
         } catch (err) {
+          if (isInstallationNotBoundError(err)) {
+            addInstallationNotBoundBreadcrumb("went-quiet-probe", r.id, install);
+            continue;
+          }
           // One unreachable repo (revoked install, deleted repo) must not abort
           // the scan for everyone else.
           reportSilentFallback(err, {
@@ -735,7 +799,7 @@ export async function cronWorkspaceSyncHealthHandler({
         op: "scan-went-quiet",
         message: "Went-quiet scan threw unexpectedly",
       });
-      return { wentQuiet: 0 };
+      throw err;
     }
   });
 

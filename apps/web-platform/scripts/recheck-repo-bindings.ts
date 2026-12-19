@@ -248,6 +248,7 @@ async function checkOwner(
         : { kind: "fail", cls: "installation-mismatch" };
     case "no-write":
       return { kind: "fail", cls: "no-write" };
+    case "installation-not-bound":
     case "not-visible":
       return { kind: "fail", cls: "not-visible" };
     case "indeterminate":

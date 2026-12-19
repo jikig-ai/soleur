@@ -137,6 +137,10 @@ vi.mock("../server/domain-leaders", () => {
 });
 vi.mock("../server/domain-router", () => ({ routeMessage: vi.fn() }));
 vi.mock("../server/session-sync", () => ({ syncPull: mockSyncPull, syncPush: vi.fn() }));
+vi.mock("@/server/workspace-binding-gate", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/server/workspace-binding-gate")>()),
+  assertActiveWorkspaceBound: vi.fn(async () => {}),
+}));
 vi.mock("../server/github-api", () => ({
   githubApiGet: vi.fn().mockResolvedValue({ default_branch: "main" }),
   githubApiGetText: vi.fn().mockResolvedValue(""),

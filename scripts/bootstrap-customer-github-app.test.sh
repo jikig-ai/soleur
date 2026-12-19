@@ -112,7 +112,7 @@ case "\$url" in
     if [[ "\${MOCK_APP_DRIFT:-0}" == "1" ]]; then
       emit '{"id":987654,"slug":"soleur-customer","permissions":{"administration":"write"},"events":["push"]}'
     else
-      emit '{"id":987654,"slug":"soleur-customer","permissions":{"actions":"write","administration":"read","checks":"write","contents":"write","issues":"write","metadata":"read","pull_requests":"write"},"events":["issues","pull_request","push","workflow_run"]}'
+      emit '{"id":987654,"slug":"soleur-customer","permissions":{"actions":"write","administration":"read","checks":"write","contents":"write","issues":"write","members":"read","metadata":"read","pull_requests":"write"},"events":["issues","pull_request","push","workflow_run"]}'
     fi
     ;;
   *)

@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { InstallationNotBoundError } from "@/server/github/installation-errors";
 
 // cron-workspace-sync-health — read-only daily scan that reports workspaces
 // which are repo_status='ready' but github_installation_id IS NULL (so the
@@ -134,6 +135,18 @@ vi.mock("@/lib/supabase/service", () => ({
   createServiceClient: () => ({ from: serviceFrom }),
 }));
 
+const assertCustomerInstallationBoundSpy = vi.fn();
+vi.mock("@/server/github/customer-bindings", () => ({
+  assertCustomerInstallationBound: (...args: unknown[]) =>
+    assertCustomerInstallationBoundSpy(...args),
+}));
+
+const addBreadcrumbSpy = vi.fn();
+vi.mock("@sentry/nextjs", () => ({
+  addBreadcrumb: (breadcrumb: unknown) => addBreadcrumbSpy(breadcrumb),
+  captureException: vi.fn(),
+}));
+
 const reportSilentFallbackSpy = vi.fn();
 vi.mock("@/server/observability", () => ({
   reportSilentFallback: reportSilentFallbackSpy,
@@ -186,6 +199,7 @@ const resolveReachableSpy = vi.fn(
 type OwningOutcome =
   | { outcome: "owned"; installId: number }
   | { outcome: "no-write" }
+  | { outcome: "installation-not-bound" }
   | { outcome: "not-visible" }
   | { outcome: "indeterminate"; stage: string };
 const resolveOwningDetailedSpy = vi.fn(
@@ -254,9 +268,17 @@ vi.mock("@/server/session-sync", async (importOriginal) => {
       appendKbSyncRowForWorkspaceSpy(...(a as [])),
   };
 });
-// @/server/logger is NOT mocked — syncWorkspace is mocked, so the module logger
-// arg is never exercised, and a wholesale mock would drop named exports
-// (createChildLogger) that sibling real modules need transitively.
+// Keep repeated vi.resetModules() from constructing a pino transport per test.
+// Sibling real modules still receive both logger export shapes (#14411).
+vi.mock("@/server/logger", () => {
+  const makeLogger = () => ({
+    info: vi.fn(),
+    warn: vi.fn(),
+    error: vi.fn(),
+    debug: vi.fn(),
+  });
+  return { default: makeLogger(), createChildLogger: makeLogger };
+});
 // node:fs — control workspaceDirExists per test (default: dir present).
 const fsStatSpy = vi.fn(async () => ({ isDirectory: () => true }));
 vi.mock("node:fs", async (importOriginal) => {
@@ -294,6 +316,9 @@ beforeEach(() => {
   USERS_QUERY_ERROR = null;
   WORKSPACE_INSTALL_BY_ID = {};
   serviceFrom.mockClear();
+  assertCustomerInstallationBoundSpy.mockReset();
+  assertCustomerInstallationBoundSpy.mockResolvedValue(undefined);
+  addBreadcrumbSpy.mockReset();
   wsEqSpy.mockClear();
   usersEqSpy.mockClear();
   usersInSpy.mockClear();
@@ -582,6 +607,52 @@ describe("cron-workspace-sync-health — stale-sync-failed (item 2)", () => {
     expect(reportSilentFallbackSpy).toHaveBeenCalledWith(
       expect.anything(),
       expect.objectContaining({ feature: "workspace-sync-health", op: "scan-went-quiet" }),
+    );
+  });
+
+  it("typed-skips an unbound installation instead of reporting stale-sync-failed", async () => {
+    READY_WORKSPACE_ROWS = [{ id: "user-unbound", repo_url: null }];
+    USERS_ROWS = [
+      { id: "user-unbound", kb_sync_history: [okFalse], github_installation_id: 99 },
+    ];
+    assertCustomerInstallationBoundSpy.mockRejectedValueOnce(
+      new InstallationNotBoundError(99),
+    );
+    const handler = await importHandler();
+
+    await handler({ step: makeStep(), logger });
+
+    expect(assertCustomerInstallationBoundSpy).toHaveBeenCalledWith(99);
+    expect(reportSilentFallbackSpy).not.toHaveBeenCalled();
+    expect(addBreadcrumbSpy).toHaveBeenCalledTimes(1);
+    expect(addBreadcrumbSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        level: "info",
+        data: expect.objectContaining({ workspaceId: "user-unbound" }),
+      }),
+    );
+  });
+
+  it("propagates credential and unknown arm-2 binding-check failures", async () => {
+    READY_WORKSPACE_ROWS = [{ id: "user-binding-error", repo_url: null }];
+    USERS_ROWS = [
+      {
+        id: "user-binding-error",
+        kb_sync_history: [okFalse],
+        github_installation_id: 99,
+      },
+    ];
+    assertCustomerInstallationBoundSpy.mockRejectedValueOnce(
+      new Error("synthetic credential unavailable"),
+    );
+    const handler = await importHandler();
+
+    await expect(handler({ step: makeStep(), logger })).rejects.toThrow(
+      "synthetic credential unavailable",
+    );
+    expect(reportSilentFallbackSpy).not.toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ op: "stale-sync-failed" }),
     );
   });
 });
@@ -873,6 +944,69 @@ describe("cron-workspace-sync-health — went-quiet (item 3, #4717)", () => {
     expect(result).toEqual({ ok: true, findings: [], error: null });
     expect(postSentryHeartbeatSpy).toHaveBeenCalledWith(expect.objectContaining({ ok: true }));
   });
+
+  it("typed-skips an unbound installation before the GitHub probe, without went-quiet reports", async () => {
+    USERS_ROWS = [userRow({ id: "user-unbound-q", lastOkDaysAgo: 10 })];
+    assertCustomerInstallationBoundSpy.mockRejectedValueOnce(
+      new InstallationNotBoundError(123),
+    );
+    getDefaultBranchHeadCommitAtSpy.mockResolvedValue(Date.now());
+    const handler = await importHandler();
+
+    const result = await handler({ step: makeStep(), logger });
+
+    expect(result).toEqual({ ok: true, findings: [], error: null });
+    expect(assertCustomerInstallationBoundSpy).toHaveBeenCalledWith(123);
+    expect(getDefaultBranchHeadCommitAtSpy).not.toHaveBeenCalled();
+    expect(reportSilentFallbackSpy).not.toHaveBeenCalled();
+    expect(addBreadcrumbSpy).toHaveBeenCalledTimes(1);
+    expect(addBreadcrumbSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        level: "info",
+        data: expect.objectContaining({ workspaceId: "user-unbound-q" }),
+      }),
+    );
+    expect(postSentryHeartbeatSpy).toHaveBeenCalledWith(expect.objectContaining({ ok: true }));
+  });
+
+  it("typed-skips a refusal raised by the probe after the entry re-check, without a probe error report", async () => {
+    USERS_ROWS = [userRow({ id: "user-unbound-race-q", lastOkDaysAgo: 10 })];
+    getDefaultBranchHeadCommitAtSpy.mockRejectedValue(
+      new InstallationNotBoundError(123),
+    );
+    const handler = await importHandler();
+
+    await handler({ step: makeStep(), logger });
+
+    expect(assertCustomerInstallationBoundSpy).toHaveBeenCalledWith(123);
+    expect(getDefaultBranchHeadCommitAtSpy).toHaveBeenCalledTimes(1);
+    expect(reportSilentFallbackSpy).not.toHaveBeenCalled();
+    expect(addBreadcrumbSpy).toHaveBeenCalledTimes(1);
+    expect(addBreadcrumbSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        level: "info",
+        data: expect.objectContaining({ workspaceId: "user-unbound-race-q" }),
+      }),
+    );
+  });
+
+  it("propagates credential and unknown arm-3 binding-check failures", async () => {
+    USERS_ROWS = [userRow({ id: "user-binding-error-q", lastOkDaysAgo: 10 })];
+    assertCustomerInstallationBoundSpy.mockRejectedValueOnce(
+      new Error("synthetic credential unavailable"),
+    );
+    getDefaultBranchHeadCommitAtSpy.mockResolvedValue(Date.now());
+    const handler = await importHandler();
+
+    await expect(handler({ step: makeStep(), logger })).rejects.toThrow(
+      "synthetic credential unavailable",
+    );
+    expect(getDefaultBranchHeadCommitAtSpy).not.toHaveBeenCalled();
+    expect(reportSilentFallbackSpy).not.toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ op: "went-quiet-probe" }),
+    );
+  });
 });
 
 // #5675: arm-1 is no longer a pure reporter — for a ready+NULL-install SOLO
@@ -959,6 +1093,30 @@ describe("cron-workspace-sync-health — arm-1 reconcile (#5675)", () => {
 
     expect(writeRepoColsSpy).not.toHaveBeenCalled();
     expect(skipReport("solo-2")?.[1]).toMatchObject({ tags: { reason } });
+  });
+
+  it("installation-not-bound: one info breadcrumb, no per-tick report, no write or sync", async () => {
+    WORKSPACE_ROWS = [{ id: "solo-unbound", repo_url: SOLO_URL }];
+    USERS_ROWS = [{ id: "solo-unbound", github_username: "synthetic-owner" }];
+    resolveOwningDetailedSpy.mockResolvedValue({ outcome: "installation-not-bound" });
+    const handler = await importHandler();
+
+    await handler({ step: makeStep(), logger });
+
+    expect(writeRepoColsSpy).not.toHaveBeenCalled();
+    expect(syncWorkspaceSpy).not.toHaveBeenCalled();
+    expect(skipReport("solo-unbound")).toBeUndefined();
+    expect(reportSilentFallbackSpy).not.toHaveBeenCalled();
+    expect(addBreadcrumbSpy).toHaveBeenCalledTimes(1);
+    expect(addBreadcrumbSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        level: "info",
+        data: expect.objectContaining({
+          workspaceId: "solo-unbound",
+          reason: "installation-not-bound",
+        }),
+      }),
+    );
   });
 
   it("the skip arm reports through the message path with the reason tag and a per-reason fingerprint", async () => {
@@ -1196,6 +1354,48 @@ describe("cron-workspace-sync-health — arm-1 immediate re-sync after backfill 
     expect(step.sendEvent).not.toHaveBeenCalled();
     // Reconciled + synced → no standing failure signal.
     expect(reportSilentFallbackSpy).not.toHaveBeenCalled();
+  });
+
+  it("a write-sentinel InstallationNotBoundError becomes a deterministic skip with no sync or audit", async () => {
+    reconcilable();
+    writeRepoColsSpy.mockRejectedValue(new InstallationNotBoundError(501));
+    const handler = await importHandler();
+
+    await expect(handler({ step: makeStep(), logger })).resolves.toEqual({
+      ok: true,
+      findings: [{ workspaceId: "solo-1", repoUrl: SOLO.repo_url }],
+      error: null,
+    });
+
+    expect(syncWorkspaceSpy).not.toHaveBeenCalled();
+    expect(appendKbSyncRowForWorkspaceSpy).not.toHaveBeenCalled();
+    expect(reportSilentFallbackSpy).not.toHaveBeenCalled();
+    expect(addBreadcrumbSpy).toHaveBeenCalledTimes(1);
+    expect(addBreadcrumbSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        level: "info",
+        data: expect.objectContaining({
+          workspaceId: "solo-1",
+          reason: "installation-not-bound",
+        }),
+      }),
+    );
+    expect(logger.info).toHaveBeenCalledWith(
+      expect.objectContaining({ reconciled: 0, skipped: 1, synced: 0 }),
+      "Arm-1 reconcile complete",
+    );
+  });
+
+  it("a write-sentinel unrelated error is rethrown and never reaches syncWorkspace", async () => {
+    reconcilable();
+    writeRepoColsSpy.mockRejectedValue(new Error("synthetic write failed"));
+    const handler = await importHandler();
+
+    await expect(handler({ step: makeStep(), logger })).rejects.toThrow(
+      "synthetic write failed",
+    );
+    expect(syncWorkspaceSpy).not.toHaveBeenCalled();
+    expect(appendKbSyncRowForWorkspaceSpy).not.toHaveBeenCalled();
   });
 
   it("3.2: reconciled solo with a missing workspace dir → workspace_not_ready audit row, does NOT sync, does not throw", async () => {

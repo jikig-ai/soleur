@@ -20,6 +20,8 @@ const { privateKey } = generateKeyPairSync("rsa", {
 
 process.env.GITHUB_APP_ID = "12345";
 process.env.GITHUB_APP_PRIVATE_KEY = privateKey;
+process.env.CUSTOMER_GITHUB_APP_ID = "12346";
+process.env.CUSTOMER_GITHUB_APP_PRIVATE_KEY = privateKey;
 
 import { afterAll, beforeEach, describe, expect, test, vi } from "vitest";
 
@@ -45,6 +47,7 @@ import {
   revokeInstallationToken,
   ScopedMintError,
 } from "../server/github-app";
+import { InstallationNotBoundError } from "../server/github/installation-errors";
 
 // The broker's map, spelled here rather than imported: github-app.ts imports nothing from credential-broker/, and this
 // test pins the function against its argument (the session-scope test pins the map itself).
@@ -149,6 +152,18 @@ describe("mintScopedInstallationToken: the request", () => {
   test("a repository name that is no allowlist entry's repo half mints nothing", async () => {
     await expectRefused(mint(uniqueId(), { repositories: ["widgets", "secret-repo"] }), "scope-mismatch");
     expect(mockFetch).not.toHaveBeenCalled();
+  });
+  test("an unbound customer installation is refused before the access_tokens POST", async () => {
+    mockFetch.mockResolvedValueOnce(reply({}, 404));
+    await expect(
+      mintScopedInstallationToken("customer", uniqueId(), {
+        repositories: NAMES,
+        allowlist: ALLOW,
+        permissions: PERMS,
+      }),
+    ).rejects.toBeInstanceOf(InstallationNotBoundError);
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+    expect(String(mockFetch.mock.calls[0][0])).not.toContain("/access_tokens");
   });
 });
 

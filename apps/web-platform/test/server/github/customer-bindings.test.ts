@@ -9,8 +9,16 @@ import {
 import {
   DOGFOOD_ACCOUNT_IDS,
   assertCustomerInstallationBound,
+  filterBoundInstallationIds,
   isCustomerInstallationBound,
 } from "@/server/github/customer-bindings";
+
+const { mockReportSilentFallback } = vi.hoisted(() => ({
+  mockReportSilentFallback: vi.fn(),
+}));
+vi.mock("@/server/observability", () => ({
+  reportSilentFallback: mockReportSilentFallback,
+}));
 
 const { privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
 const PRIVATE_KEY = privateKey.export({ type: "pkcs8", format: "pem" }).toString();
@@ -36,6 +44,7 @@ function boundBody(accountId = 145963795) {
 
 describe("customer installation bindings", () => {
   beforeEach(() => {
+    mockReportSilentFallback.mockReset();
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-12-18T00:00:00Z"));
     process.env.CUSTOMER_GITHUB_APP_ID = "2002";
@@ -83,6 +92,43 @@ describe("customer installation bindings", () => {
     await expect(isCustomerInstallationBound(5)).resolves.toBe("unknown");
     await expect(isCustomerInstallationBound(6)).resolves.toBe("unknown");
     await expect(isCustomerInstallationBound(7)).resolves.toBe("unknown");
+  });
+
+  it("treats a malformed success payload as unbound and caches that refusal", async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValue(installationResponse(200, { unexpected: true }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(isCustomerInstallationBound(303)).resolves.toBe("unbound");
+    await expect(isCustomerInstallationBound(303)).resolves.toBe("unbound");
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("filters unbound and unknown installations and mirrors each refusal", async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(installationResponse(404))
+      .mockResolvedValueOnce(installationResponse(200, boundBody()))
+      .mockResolvedValueOnce(installationResponse(500));
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(filterBoundInstallationIds([410, 411, 412])).resolves.toEqual([411]);
+    expect(mockReportSilentFallback).toHaveBeenCalledTimes(2);
+    expect(mockReportSilentFallback).toHaveBeenCalledWith(
+      expect.objectContaining({ name: "InstallationNotBoundError" }),
+      expect.objectContaining({
+        op: "customer-installation-not-bound",
+        extra: { installationId: 410, state: "unbound" },
+      }),
+    );
+    expect(mockReportSilentFallback).toHaveBeenCalledWith(
+      expect.objectContaining({ name: "InstallationNotBoundError" }),
+      expect.objectContaining({
+        op: "customer-installation-not-bound",
+        extra: { installationId: 412, state: "unknown" },
+      }),
+    );
   });
 
   it("uses only a customer JWT for the installation lookup", async () => {

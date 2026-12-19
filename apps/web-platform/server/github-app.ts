@@ -19,8 +19,14 @@ import {
   createAppJwt,
   type AppKind,
 } from "./github/app-private-key";
+import {
+  DOGFOOD_ACCOUNT_IDS,
+  assertCustomerInstallationBound,
+} from "./github/customer-bindings";
+import { isInstallationNotBoundError } from "./github/installation-errors";
 import { isRetryable, delay, MAX_RETRIES, BASE_DELAY_MS } from "./github-retry";
 import { githubEgressUrl } from "./github-url";
+import { INSTALLATION_NOT_BOUND_ERROR } from "@/lib/repo-connect-codes";
 
 const log = createChildLogger("github-app");
 
@@ -63,11 +69,15 @@ interface InstallationAccount {
  */
 export type VerifyResult =
   | { verified: true }
-  | { verified: false; status: 403 | 502; error: string };
+  | {
+      verified: false;
+      status: 403 | 502;
+      error: string;
+      code?: "installation_not_bound";
+    };
 
 /** The one body every installation-ownership refusal returns (403). */
-export const INSTALLATION_REFUSAL_ERROR =
-  "This GitHub installation can't be connected to your account.";
+export const INSTALLATION_REFUSAL_ERROR = INSTALLATION_NOT_BOUND_ERROR;
 /** The one body every installation-ownership upstream fault returns (502). */
 export const INSTALLATION_FAULT_ERROR =
   "Couldn't verify the GitHub installation right now. Please retry.";
@@ -210,6 +220,25 @@ const GITHUB_GENERATE_TIMEOUT_MS = 30_000;
 // leading/trailing hyphens. Defense-in-depth — values from getInstallationAccount
 // are GitHub-controlled but we don't trust upstream regressions.
 const GITHUB_LOGIN_RE = /^[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,38})$/;
+
+interface AppInstallationSummary {
+  id: number;
+  account: { id?: number; login: string; type: string } | null;
+  suspended_at?: string | null;
+}
+
+function installationEligible(
+  kind: AppKind,
+  installation: AppInstallationSummary,
+): boolean {
+  if (kind === "ops") return true;
+  const accountId = installation.account?.id;
+  return (
+    typeof accountId === "number" &&
+    DOGFOOD_ACCOUNT_IDS.some((id) => id === accountId) &&
+    installation.suspended_at == null
+  );
+}
 
 async function githubFetch(
   url: string,
@@ -355,7 +384,8 @@ type VerifyRefusalReason =
   | "invalid-login"
   | "suspended"
   | "org-not-member"
-  | "personal-not-owner";
+  | "personal-not-owner"
+  | "not-bound";
 type VerifyFaultReason =
   | "installation-fetch-failed"
   | "token-mint-failed"
@@ -381,7 +411,12 @@ export async function verifyInstallationOwnership(
 ): Promise<VerifyResult> {
   const refuse = (reason: VerifyRefusalReason): VerifyResult => {
     log.warn({ installationId, reason }, "Installation ownership refused");
-    return { verified: false, status: 403, error: INSTALLATION_REFUSAL_ERROR };
+    return {
+      verified: false,
+      status: 403,
+      error: INSTALLATION_REFUSAL_ERROR,
+      ...(kind === "customer" ? { code: "installation_not_bound" as const } : {}),
+    };
   };
   const fault = (reason: VerifyFaultReason, err?: unknown): VerifyResult => {
     log.error(
@@ -400,6 +435,14 @@ export async function verifyInstallationOwnership(
 
   try {
     if (!HELPER_LOGIN_RE.test(expectedLogin)) return refuse("invalid-login");
+    if (kind === "customer") {
+      try {
+        await assertCustomerInstallationBound(installationId);
+      } catch (err) {
+        if (isInstallationNotBoundError(err)) return refuse("not-bound");
+        throw err;
+      }
+    }
 
     let details: InstallationDetails;
     try {
@@ -621,18 +664,14 @@ async function findOrgInstallationForUser(
     return { installationId: null, degraded: true };
   }
 
-  interface AppInstallation {
-    id: number;
-    account: { login: string; type: string };
-  }
-
-  const installations = (await response.json()) as AppInstallation[];
+  const installations = (await response.json()) as AppInstallationSummary[];
   const orgInstallations = installations.filter(
-    (i) => i.account?.type === "Organization",
+    (i) => i.account?.type === "Organization" && installationEligible(kind, i),
   );
 
   let degraded = false;
   for (const inst of orgInstallations) {
+    if (!inst.account) continue;
     // Past the caller's deadline the remaining orgs are unchecked, not absent.
     if (signal?.aborted) {
       degraded = true;
@@ -714,15 +753,12 @@ export async function findInstallationByAccountLogin(
     return null;
   }
 
-  interface AppInstallation {
-    id: number;
-    account: { login?: string } | null;
-  }
-
-  const installations = (await response.json()) as AppInstallation[];
+  const installations = (await response.json()) as AppInstallationSummary[];
   const target = login.toLowerCase();
   const match = installations.find(
-    (i) => i.account?.login?.toLowerCase() === target,
+    (i) =>
+      installationEligible(kind, i) &&
+      i.account?.login?.toLowerCase() === target,
   );
   return match?.id ?? null;
 }
@@ -888,6 +924,9 @@ export async function generateInstallationToken(
     signal?: AbortSignal;
   } = {},
 ): Promise<string> {
+  if (kind === "customer") {
+    await assertCustomerInstallationBound(installationId);
+  }
   const minRemainingMs = opts.minRemainingMs ?? TOKEN_SAFETY_MARGIN_MS;
   const { permissions, repositories, signal } = opts;
   const cacheKey = `${kind}:${installationTokenCacheKey(
@@ -1426,6 +1465,9 @@ export async function mintScopedInstallationToken<P extends string>(
     permissions: Readonly<Record<P, ScopedPermissionLevel>>;
   },
 ): Promise<ScopedInstallationToken<P>> {
+  if (kind === "customer") {
+    await assertCustomerInstallationBound(installationId);
+  }
   const { repositories, allowlist, permissions } = opts;
   const requested = Object.entries(permissions) as [string, ScopedPermissionLevel][];
   if (repositories.length === 0 || allowlist.length === 0 || requested.length === 0) {

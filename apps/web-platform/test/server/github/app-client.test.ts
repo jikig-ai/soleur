@@ -1,4 +1,5 @@
-import { describe, it, expect, beforeEach, vi } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
+import { InstallationNotBoundError } from "@/server/github/installation-errors";
 import { generateKeyPairSync } from "crypto";
 
 // Tests for the GitHub App per-request factory (PR-H Phase 3 + PR-H+1 #4098).
@@ -59,6 +60,16 @@ const STUB_PRIVATE_KEY = generateKeyPairSync("rsa", {
 }).privateKey as string;
 
 const SYNTHETIC_FOUNDER_ID = "00000000-0000-4000-8000-000000000001";
+const ORIGINAL_CUSTOMER_ID = process.env.CUSTOMER_GITHUB_APP_ID;
+const ORIGINAL_CUSTOMER_KEY = process.env.CUSTOMER_GITHUB_APP_PRIVATE_KEY;
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+  if (ORIGINAL_CUSTOMER_ID === undefined) delete process.env.CUSTOMER_GITHUB_APP_ID;
+  else process.env.CUSTOMER_GITHUB_APP_ID = ORIGINAL_CUSTOMER_ID;
+  if (ORIGINAL_CUSTOMER_KEY === undefined) delete process.env.CUSTOMER_GITHUB_APP_PRIVATE_KEY;
+  else process.env.CUSTOMER_GITHUB_APP_PRIVATE_KEY = ORIGINAL_CUSTOMER_KEY;
+});
 
 describe("createGitHubAppClient (PR-H Phase 3 + PR-H+1 audit hook)", () => {
   beforeEach(() => {
@@ -274,5 +285,18 @@ describe("createGitHubAppClient (PR-H Phase 3 + PR-H+1 audit hook)", () => {
     expect(recordCalls.mock.calls[1][0]).toMatchObject({
       founderId: FOUNDER_B,
     });
+  });
+
+  it("refuses an unbound customer before requesting an installation Octokit", async () => {
+    process.env.CUSTOMER_GITHUB_APP_ID = "2002";
+    process.env.CUSTOMER_GITHUB_APP_PRIVATE_KEY = STUB_PRIVATE_KEY;
+    const fetchMock = vi.fn().mockResolvedValue(new Response("{}", { status: 404 }));
+    vi.stubGlobal("fetch", fetchMock);
+    const mod = await import("@/server/github/app-client");
+
+    await expect(
+      mod.createGitHubAppClient("customer", 42, SYNTHETIC_FOUNDER_ID),
+    ).rejects.toBeInstanceOf(InstallationNotBoundError);
+    expect(getInstallationOctokit).not.toHaveBeenCalled();
   });
 });

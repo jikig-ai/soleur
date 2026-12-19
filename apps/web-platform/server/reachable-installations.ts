@@ -8,6 +8,8 @@ import {
 import { reportSilentFallback } from "@/server/observability";
 import { COVERED_PROBE_STAGE } from "@/server/covered-probe";
 import type { AppKind } from "@/server/github/app-private-key";
+import { assertCustomerInstallationBound } from "@/server/github/customer-bindings";
+import { isInstallationNotBoundError } from "@/server/github/installation-errors";
 
 interface ServiceClientLike {
   from: (table: string) => unknown; // PostgREST chain
@@ -151,6 +153,7 @@ export type IndeterminateStage =
 
 export type OwningInstallationOutcome =
   | { outcome: "owned"; installId: number }
+  | { outcome: "installation-not-bound" }
   | { outcome: "no-write" }
   | { outcome: "not-visible" }
   | { outcome: "indeterminate"; stage: IndeterminateStage };
@@ -257,6 +260,16 @@ export async function resolveOwningInstallationForRepoDetailed(kind: AppKind, ar
     }
   }
   if (lookup.suspended) return { outcome: "not-visible" };
+  if (kind === "customer") {
+    try {
+      await assertCustomerInstallationBound(lookup.installationId);
+    } catch (err) {
+      if (isInstallationNotBoundError(err)) {
+        return { outcome: "installation-not-bound" };
+      }
+      throw err;
+    }
+  }
 
   const reach = await checkFoundInstallationReachable(kind, reachable, lookup, callerLogin, signal);
   switch (reach) {

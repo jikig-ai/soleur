@@ -17,8 +17,18 @@ import { reportSilentFallback } from "@/server/observability";
 import { hashUserIdValue } from "@/server/userid-pseudonymize";
 import {
   GITHUB_IDENTITY_REQUIRED_CODE,
+  INSTALLATION_NOT_BOUND_CODE,
+  INSTALLATION_NOT_BOUND_ERROR,
   REPO_ACCESS_DENIED_CODE,
+  REPO_CREATE_UNAVAILABLE_CODE,
 } from "@/lib/repo-connect-codes";
+export {
+  repoBindRateLimited,
+  repoBindRateLimitResponse,
+  _resetRepoBindRateLimitsForTesting,
+} from "@/server/repo-bind-rate-limit";
+import { assertCustomerInstallationBound } from "@/server/github/customer-bindings";
+import { isInstallationNotBoundError } from "@/server/github/installation-errors";
 import { parseGithubOwnerRepoStrict } from "@/server/github-repo-parse";
 import {
   resolveGithubLoginForUser,
@@ -44,9 +54,35 @@ export const REPO_ACCESS_UNAVAILABLE_ERROR =
   "We couldn't check your access to this repository with GitHub just now. Nothing was changed. Try again in a minute.";
 export const REPO_CREATE_UNAVAILABLE_ERROR =
   "We couldn't check with GitHub whether your account can create a repository here. Nothing was created. Try again in a minute.";
+export const REPO_CREATE_NOT_AVAILABLE_ERROR =
+  "Repository creation is not available with this GitHub App. Nothing was created. Connect an existing repository instead.";
 export const GITHUB_IDENTITY_REQUIRED_ERROR =
   "Connect your GitHub account before connecting a repository.";
 export const GITHUB_IDENTITY_UNAVAILABLE_ERROR = "Failed to resolve GitHub identity";
+
+/** Return the typed code for an unbound/unknown installation, or null when bound. */
+export async function customerBindingErrorCode(
+  installationId: number,
+): Promise<string | null> {
+  try {
+    await assertCustomerInstallationBound(installationId);
+    return null;
+  } catch (err) {
+    if (isInstallationNotBoundError(err)) return INSTALLATION_NOT_BOUND_CODE;
+    throw err;
+  }
+}
+
+/** One typed body for an unbound installation and for bound-but-not-owned refusals. */
+export function installationNotBoundRefusal(): NextResponse {
+  return NextResponse.json(
+    {
+      error: INSTALLATION_NOT_BOUND_ERROR,
+      code: INSTALLATION_NOT_BOUND_CODE,
+    },
+    { status: 403 },
+  );
+}
 
 /** The route a repo-connect response or report belongs to. */
 export type RepoConnectRoute = "connect" | "create" | "install" | "detect";
@@ -68,6 +104,7 @@ export type RepoConnectRefusalOutcome =
   | "no-write"
   | "not-visible"
   | "identity-required"
+  | "installation-not-bound"
   | "unparseable-repo-url"
   | "other-installation";
 
@@ -139,6 +176,17 @@ export function repoCreateDenied(args: {
   });
   return NextResponse.json(
     { error: REPO_CREATE_DENIED_ERROR, code: REPO_ACCESS_DENIED_CODE },
+    { status: 403 },
+  );
+}
+
+/** 403 when the customer App cannot create repositories by design (G9/S8). */
+export function repoCreateUnavailable(): NextResponse {
+  return NextResponse.json(
+    {
+      error: REPO_CREATE_NOT_AVAILABLE_ERROR,
+      code: REPO_CREATE_UNAVAILABLE_CODE,
+    },
     { status: 403 },
   );
 }
@@ -311,6 +359,7 @@ export async function decideInstallationWriteForWorkspace(args: {
       return owning.installId === candidateInstallationId
         ? { kind: "write", repoUrl }
         : { kind: "refuse", outcome: "other-installation" };
+    case "installation-not-bound":
     case "no-write":
     case "not-visible":
       return { kind: "refuse", outcome: owning.outcome };

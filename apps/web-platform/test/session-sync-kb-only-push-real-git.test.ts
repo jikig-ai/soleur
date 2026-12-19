@@ -68,6 +68,9 @@ vi.mock("@/server/observability", () => ({
 vi.mock("@/server/logger", () => ({ createChildLogger: () => H.log, default: H.log }));
 vi.mock("@/server/workspace-repo-mirror", () => ({ writeRepoColsToWorkspace: H.writeRepoCols, writeKbSyncHeldCols: H.writeHeld }));
 vi.mock("@/server/resolve-installation-id", () => ({ resolveInstallationId: async () => 1 }));
+vi.mock("@/server/github/customer-bindings", () => ({
+  assertCustomerInstallationBound: vi.fn(async () => undefined),
+}));
 vi.mock("@/server/current-repo-url", () => ({ getCurrentRepoUrl: async () => "https://github.com/acme/widget" }));
 vi.mock("@/server/github-app", () => ({
   generateInstallationToken: async () => ["ghs", "_", "b".repeat(40)].join(""),

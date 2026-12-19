@@ -28,9 +28,9 @@ Design artifact: `knowledge-base/product/design/onboarding/connect-repo-installa
 - [x] 1.2 `github-app-kind-isolation.test.ts`: the merged census, `OPS_FILES` and cache partition (S5)
 - [x] 1.3 `customer-bindings.test.ts`: the `DOGFOOD_ACCOUNT_IDS` pin and module source scan, the tri-state cache, the customer-JWT `iss` (T9), and 403 → `unknown` (S1, S10, D4-vii)
 - [ ] 1.4 `github-customer-route.test.ts`: the moved pipeline plus the gate; and the rewritten `github-route.test.ts` (S2)
-- [ ] 1.5 Install, setup and detect refusal tests: identity, then binding, then ownership; identical 403 bodies; rate limit (G3, G4, D1, D4-i, D4-ii; T40, T41, T46, T47)
-- [ ] 1.6 Session-gate table: `agent-runner` entry, `cc-dispatcher` warm and cold arms, `agent-on-spawn-requested`, null installation id, support persona; widened LLM-egress census; refusal copy (G5, S3, D2; T25, T38, T45)
-- [ ] 1.7 `writeRepoColsToWorkspace` sentinel (non-null only) and writer census including `disconnect` (Phase 4b item 10)
+- [x] 1.5 Install, setup and detect refusal tests: identity, then binding, then ownership; identical 403 bodies; rate limit (G3, G4, D1, D4-i, D4-ii; T40, T41, T46, T47)
+- [x] 1.6 Session-gate table: `agent-runner` entry, `cc-dispatcher` warm and cold arms, `agent-on-spawn-requested`, null installation id, support persona; widened LLM-egress census; refusal copy (G5, S3, D2; T25, T38, T45)
+- [x] 1.7 `writeRepoColsToWorkspace` sentinel (non-null only) and writer census including `disconnect` (Phase 4b item 10)
 - [ ] 1.7a `verify-signature.test.ts`: byte cap, `Content-Length`, equal-secrets refusal (T48); T43 middleware reachability; T44 cache-order; T49 Inngest consumer skips; T39 slug grep; T42 `OPS_FILES`/`CUSTOMER_FILES`
 - [ ] 1.8 `connect-repo-not-bound-state.test.tsx`: five sources; Start Fresh hidden (S8)
 - [x] 1.9 Mock-assertion sweep over the 53 `github-app` mock suites (Phase 4b item 3)
@@ -45,13 +45,13 @@ Design artifact: `knowledge-base/product/design/onboarding/connect-repo-installa
 
 ## Phase 3: Binding gate and chokepoints (commit 2)
 
-- [ ] 3.1 `installation-errors.ts`; `customer-bindings.ts` with its own customer-JWT `GET /app/installations/{id}` lookup (zod, no `kind` param, D4-vii); customer listing filtered by dogfood ids (D4-iii).
-- [ ] 3.2 Mint gate on the census mint set, ahead of the `tokenCache` read (T44).
-- [ ] 3.3 Install and setup: identity (from the hotfix), then binding, then ownership; one 403 body; `SlidingWindowCounter`. `setup`'s direct write moves onto `writeRepoColsToWorkspace`. `VerifyResult.code`. `detect-installation` chokepoint. `repos` and `create` typed codes.
-- [ ] 3.4 Session gate at the three D2 anchors (`agent-runner` entry, `cc-dispatcher` `dispatchSoleurGoInner`, `agent-on-spawn-requested`), with the S3 message; close warm queries on refusal.
-- [ ] 3.5 `writeRepoColsToWorkspace` sentinel.
-- [ ] 3.6 Typed skips in `session-sync`, `cron-workspace-sync-health`, `workspace-reconcile-on-push` and `github-on-event` (D4-vi).
-- [ ] 3.7 Customer manifest: `members: read` and `setup_url` `/connect-repo`. `cla.yml` allowlist. Drift-probe slug assertion.
+- [x] 3.1 `installation-errors.ts`; `customer-bindings.ts` with its own customer-JWT `GET /app/installations/{id}` lookup (zod, no `kind` param, D4-vii); customer listing filtered by dogfood ids (D4-iii).
+- [x] 3.2 Mint gate on the census mint set, ahead of the `tokenCache` read (T44).
+- [x] 3.3 Install and setup: identity (from the hotfix), then binding, then ownership; one 403 body; `SlidingWindowCounter`. `setup`'s direct write moves onto `writeRepoColsToWorkspace`. `VerifyResult.code`. `detect-installation` chokepoint. `repos` and `create` typed codes.
+- [x] 3.4 Session gate at the three D2 anchors (`agent-runner` entry, `cc-dispatcher` `dispatchSoleurGoInner`, `agent-on-spawn-requested`), with the S3 message; close warm queries on refusal.
+- [x] 3.5 `writeRepoColsToWorkspace` sentinel.
+- [x] 3.6 Typed skips in `session-sync`, `cron-workspace-sync-health`, `workspace-reconcile-on-push` and `github-on-event` (D4-vi).
+- [x] 3.7 Customer manifest: `members: read` and `setup_url` `/connect-repo`. `cla.yml` allowlist. Drift-probe slug assertion.
 
 ## Phase 4: Webhook routes (commit 3)
 

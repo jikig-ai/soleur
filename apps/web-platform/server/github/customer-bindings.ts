@@ -3,7 +3,10 @@ import { z } from "zod/v4";
 import { githubEgressUrl } from "../github-url";
 import { reportSilentFallback } from "../observability";
 import { createAppJwt } from "./app-private-key";
-import { InstallationNotBoundError } from "./installation-errors";
+import {
+  InstallationNotBoundError,
+  isInstallationNotBoundError,
+} from "./installation-errors";
 
 /** The complete committed binding set. Additions require a reviewed PR. */
 export const DOGFOOD_ACCOUNT_IDS = [145963795] as const;
@@ -58,22 +61,21 @@ export async function isCustomerInstallationBound(
   if (cached && cached.expiresAt > Date.now()) return cached.state;
   if (cached) cache.delete(installationId);
 
+  const url = githubEgressUrl(
+    `https://api.github.com/app/installations/${installationId}`,
+    "github-app",
+  );
+  const jwt = createAppJwt("customer");
   let response: Response;
   try {
-    response = await fetch(
-      githubEgressUrl(
-        `https://api.github.com/app/installations/${installationId}`,
-        "github-app",
-      ),
-      {
-        headers: {
-          Authorization: `Bearer ${createAppJwt("customer")}`,
-          Accept: "application/vnd.github+json",
-          "X-GitHub-Api-Version": "2022-11-28",
-        },
-        signal: AbortSignal.timeout(LOOKUP_TIMEOUT_MS),
+    response = await fetch(url, {
+      headers: {
+        Authorization: `Bearer ${jwt}`,
+        Accept: "application/vnd.github+json",
+        "X-GitHub-Api-Version": "2022-11-28",
       },
-    );
+      signal: AbortSignal.timeout(LOOKUP_TIMEOUT_MS),
+    });
   } catch {
     return "unknown";
   }
@@ -101,6 +103,24 @@ export async function isCustomerInstallationBound(
     return remember(installationId, "unbound");
   }
   return remember(installationId, "bound");
+}
+
+/** Keep only bound installations; unknown is refused, reported, and never cached. */
+export async function filterBoundInstallationIds(
+  installationIds: readonly number[],
+): Promise<number[]> {
+  const bound = await Promise.all(
+    installationIds.map(async (id) => {
+      try {
+        await assertCustomerInstallationBound(id);
+        return true;
+      } catch (err) {
+        if (isInstallationNotBoundError(err)) return false;
+        throw err;
+      }
+    }),
+  );
+  return installationIds.filter((_, index) => bound[index]);
 }
 
 /** Refuse every state other than bound, mirroring the refusal once per process. */

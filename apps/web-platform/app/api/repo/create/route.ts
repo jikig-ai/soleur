@@ -13,10 +13,15 @@ import { resolveInstallationIdForWorkspace } from "@/server/resolve-installation
 import { resolveActiveWorkspace } from "@/server/workspace-resolver";
 import {
   REPO_ACCESS_CHECK_DEADLINE_MS,
+  customerBindingErrorCode,
   githubIdentityRequired,
   githubIdentityUnavailable,
+  installationNotBoundRefusal,
   repoAccessCheckUnavailable,
+  repoBindRateLimited,
+  repoBindRateLimitResponse,
   repoCreateDenied,
+  repoCreateUnavailable,
 } from "@/server/repo-connect-responses";
 import { reportSilentFallback } from "@/server/observability";
 import { verifiedUserId } from "@/server/request-auth";
@@ -42,6 +47,9 @@ export async function POST(request: Request) {
 
   if (!userId) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  }
+  if (repoBindRateLimited("create", userId)) {
+    return repoBindRateLimitResponse();
   }
 
   // #8211 quiet-window (review P2): creating the repo is the first half of a flow whose second half
@@ -126,6 +134,10 @@ export async function POST(request: Request) {
     return githubIdentityRequired({ route: "create", userId });
   }
 
+  if (await customerBindingErrorCode(installationId)) {
+    return installationNotBoundRefusal();
+  }
+
   // Can the caller connect what is created (F12)? Personal installation: the
   // caller is the account; organization installation: the caller is an active
   // org admin. Suspended or any other account type is denied.
@@ -173,6 +185,7 @@ export async function POST(request: Request) {
           extra: { statusCode: 403, userId, repoName: name },
         });
       }
+      if (err.statusCode === 403) return repoCreateUnavailable();
       return NextResponse.json({ error: err.message }, { status });
     }
 

@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { stripComments } from "./helpers/strip-comments";
+import { InstallationNotBoundError } from "@/server/github/installation-errors";
 
 import {
   _resetSlugCacheForTesting,
@@ -72,6 +73,7 @@ describe("App-kind token-cache isolation", () => {
   afterEach(() => {
     restoreEnv();
     vi.unstubAllGlobals();
+    vi.useRealTimers();
   });
 
   it("never serves an ops-cached token to the customer kind", async () => {
@@ -81,6 +83,15 @@ describe("App-kind token-cache isolation", () => {
         const url = String(input);
         const authorization = new Headers(init?.headers).get("authorization");
         calls.push({ url, authorization });
+        if (!url.endsWith("/access_tokens")) {
+          return new Response(
+            JSON.stringify({
+              account: { id: 145963795, login: "synthetic", type: "Organization" },
+              suspended_at: null,
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          );
+        }
         const payload = JSON.parse(
           Buffer.from((authorization ?? "").split(".")[1], "base64url").toString(
             "utf8",
@@ -110,11 +121,53 @@ describe("App-kind token-cache isolation", () => {
       "ops-token",
     );
 
-    expect(calls).toHaveLength(2);
+    expect(calls).toHaveLength(3);
     expect(calls.map((call) => call.url)).toEqual([
       "https://api.github.com/app/installations/9101/access_tokens",
+      "https://api.github.com/app/installations/9101",
       "https://api.github.com/app/installations/9101/access_tokens",
     ]);
+  });
+  it("refuses an unbound installation before serving its cached customer token", async () => {
+    vi.useFakeTimers();
+    const calls: string[] = [];
+    let lookups = 0;
+    const fetchMock = vi.fn().mockImplementation(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      calls.push(url);
+      if (url.endsWith("/access_tokens")) {
+        return new Response(
+          JSON.stringify({
+            token: "customer-token",
+            expires_at: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
+            repository_selection: "all",
+            permissions: {},
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      lookups += 1;
+      if (lookups === 1) {
+        return new Response(
+          JSON.stringify({
+            account: { id: 145963795, login: "synthetic", type: "Organization" },
+            suspended_at: null,
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return new Response(JSON.stringify({}), { status: 404 });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(generateInstallationToken("customer", 9102)).resolves.toBe(
+      "customer-token",
+    );
+    vi.advanceTimersByTime(10 * 60 * 1000 + 1);
+    await expect(generateInstallationToken("customer", 9102)).rejects.toBeInstanceOf(
+      InstallationNotBoundError,
+    );
+    expect(calls.filter((url) => url.endsWith("/access_tokens"))).toHaveLength(1);
   });
 });
 

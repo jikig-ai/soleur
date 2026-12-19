@@ -1,4 +1,4 @@
-import { describe, test, expect, vi, beforeEach } from "vitest";
+import { describe, test, expect, vi, beforeEach, afterEach } from "vitest";
 
 // ---------------------------------------------------------------------------
 // Mock modules BEFORE importing the route handler
@@ -9,6 +9,12 @@ const mockServiceFrom = vi.fn();
 const mockAdminGetUserById = vi.fn();
 const mockRpc = vi.fn();
 const mockUsersUpdate = vi.fn();
+const { mockAssertCustomerInstallationBound } = vi.hoisted(() => ({
+  mockAssertCustomerInstallationBound: vi.fn(),
+}));
+afterEach(() => {
+  mockAssertCustomerInstallationBound.mockReset();
+});
 
 vi.mock("@/lib/supabase/server", () => ({
   createClient: async () => ({
@@ -39,6 +45,10 @@ vi.mock("@/server/github-app", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/server/github-app")>()),
   verifyInstallationOwnership: vi.fn(),
 }));
+vi.mock("@/server/github/customer-bindings", () => ({
+  assertCustomerInstallationBound: mockAssertCustomerInstallationBound,
+}));
+
 
 vi.mock("@/server/userid-pseudonymize", () => ({
   hashUserIdValue: (id: string) => `hash:${id}`,
@@ -61,18 +71,25 @@ vi.mock("@/server/reachable-installations", () => ({
 }));
 
 import { POST } from "../app/api/repo/install/route";
+import { _resetRepoBindRateLimitsForTesting } from "@/server/repo-bind-rate-limit";
 import {
   INSTALLATION_FAULT_ERROR,
   INSTALLATION_REFUSAL_ERROR,
   verifyInstallationOwnership as mockVerifyOwnership,
 } from "../server/github-app";
 import { reportSilentFallback as mockReportSilentFallback } from "../server/observability";
+import { InstallationNotBoundError } from "../server/github/installation-errors";
+import { INSTALLATION_NOT_BOUND_CODE } from "../lib/repo-connect-codes";
 import { resolveActiveWorkspace as mockResolveActiveWorkspace } from "../server/workspace-resolver";
 import { writeRepoColsToWorkspace as mockWriteRepoColsToWorkspace } from "../server/workspace-repo-mirror";
 import {
   resolveOwningInstallationForRepoDetailed as mockResolveOwning,
   resolveReachableInstallationIdsDetailed as mockResolveReachable,
 } from "../server/reachable-installations";
+
+beforeEach(() => {
+  _resetRepoBindRateLimitsForTesting();
+});
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -282,7 +299,10 @@ describe("POST /api/repo/install — identity resolution", () => {
     const res = await POST(makeRequest({ installationId: 999 }));
     expect(res.status).toBe(403);
     // The one shared refusal body, whatever the reason.
-    expect(await res.json()).toEqual({ error: INSTALLATION_REFUSAL_ERROR });
+    expect(await res.json()).toEqual({
+      error: INSTALLATION_REFUSAL_ERROR,
+      code: INSTALLATION_NOT_BOUND_CODE,
+    });
     expect(mockWriteRepoColsToWorkspace).not.toHaveBeenCalled();
   });
 
@@ -434,6 +454,25 @@ describe("POST /api/repo/install — identity resolution", () => {
     expect(mockVerifyOwnership).not.toHaveBeenCalledWith("customer", 100, "bob");
   });
 
+  test("an unbound installation is refused before ownership verification or any write", async () => {
+    mockIdentitiesQuery("user-unbound", [
+      { provider: "github", identity_data: { user_name: "carol" } },
+    ]);
+    mockAssertCustomerInstallationBound.mockRejectedValue(
+      new InstallationNotBoundError(100),
+    );
+
+    const res = await POST(makeRequest({ installationId: 100 }));
+
+    expect(res.status).toBe(403);
+    expect(await res.json()).toEqual({
+      error: INSTALLATION_REFUSAL_ERROR,
+      code: INSTALLATION_NOT_BOUND_CODE,
+    });
+    expect(mockVerifyOwnership).not.toHaveBeenCalled();
+    expect(mockWriteRepoColsToWorkspace).not.toHaveBeenCalled();
+  });
+
   // --- ADR-044 PR-2: active-workspace resolution + owner-gate + write cutover ---
 
   function mockGithubUser(id: string) {
@@ -557,12 +596,15 @@ describe("POST /api/repo/install — workspace that already has a repository (G1
     ["no-write", { outcome: "no-write" }],
     ["not-visible", { outcome: "not-visible" }],
     ["owned by another installation", { outcome: "owned", installId: 77 }],
-  ] as const)("%s: 200 { ok: true } and no write", async (_label, result) => {
+  ] as const)("%s: 403 installation_not_bound and no write", async (_label, result) => {
     vi.mocked(mockResolveOwning).mockResolvedValue(result as never);
 
     const res = await POST(makeRequest({ installationId: 100 }));
-    expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({ ok: true });
+    expect(res.status).toBe(403);
+    expect(await res.json()).toEqual({
+      error: INSTALLATION_REFUSAL_ERROR,
+      code: INSTALLATION_NOT_BOUND_CODE,
+    });
     expect(mockWriteRepoColsToWorkspace).not.toHaveBeenCalled();
   });
 

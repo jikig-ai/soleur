@@ -1,3 +1,6 @@
+export const INSTALLATION_NOT_BOUND_SESSION_MESSAGE =
+  "This project's GitHub connection isn't enabled for Soleur. Open Settings, choose Disconnect, then connect the repository again.";
+
 /** A customer-App installation outside the committed binding set. */
 export class InstallationNotBoundError extends Error {
   readonly code = "installation_not_bound" as const;

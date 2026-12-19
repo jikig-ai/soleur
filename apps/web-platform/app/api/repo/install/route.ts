@@ -8,9 +8,13 @@ import { writeRepoColsToWorkspace } from "@/server/workspace-repo-mirror";
 import { verifiedUserId } from "@/server/request-auth";
 import { GITHUB_IDENTITY_REQUIRED_CODE } from "@/lib/repo-connect-codes";
 import {
+  customerBindingErrorCode,
   decideInstallationWriteForWorkspace,
+  installationNotBoundRefusal,
   logRepoConnectRefusal,
   repoAccessCheckUnavailable,
+  repoBindRateLimited,
+  repoBindRateLimitResponse,
 } from "@/server/repo-connect-responses";
 import logger from "@/server/logger";
 
@@ -32,6 +36,9 @@ export async function POST(request: Request) {
 
   if (!userId) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  }
+  if (repoBindRateLimited("install", userId)) {
+    return repoBindRateLimitResponse();
   }
 
   const body = await request.json().catch(() => null);
@@ -82,6 +89,10 @@ export async function POST(request: Request) {
     );
   }
 
+  if (await customerBindingErrorCode(body.installationId)) {
+    return installationNotBoundRefusal();
+  }
+
   const verification = await verifyInstallationOwnership(
     "customer",
     body.installationId,
@@ -93,6 +104,7 @@ export async function POST(request: Request) {
       { userId, installationId: body.installationId, error: verification.error },
       "Installation ownership verification failed",
     );
+    if (verification.status === 403) return installationNotBoundRefusal();
     return NextResponse.json(
       { error: verification.error },
       { status: verification.status },
@@ -164,6 +176,14 @@ export async function POST(request: Request) {
       break;
     case "refuse":
       logRepoConnectRefusal({ route: "install", outcome: decision.outcome, userId });
+      if (
+        decision.outcome === "installation-not-bound" ||
+        decision.outcome === "no-write" ||
+        decision.outcome === "not-visible" ||
+        decision.outcome === "other-installation"
+      ) {
+        return installationNotBoundRefusal();
+      }
       return NextResponse.json({ ok: true });
     case "indeterminate":
       return repoAccessCheckUnavailable("install", decision.stage);

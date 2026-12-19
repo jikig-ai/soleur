@@ -36,6 +36,7 @@ import {
   extractRepoFullName,
 } from "./audit-writer";
 import { appCredentials, type AppKind } from "./app-private-key";
+import { assertCustomerInstallationBound } from "./customer-bindings";
 
 /**
  * Returns an Octokit client scoped to a single GitHub App installation
@@ -69,6 +70,9 @@ export async function createGitHubAppClient(
   installationId: number,
   founderId: string,
 ) {
+  if (kind === "customer") {
+    await assertCustomerInstallationBound(installationId);
+  }
   const credentials = appCredentials(kind);
   const app = new App({
     appId: credentials.appId,

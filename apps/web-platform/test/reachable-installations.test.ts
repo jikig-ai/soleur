@@ -10,6 +10,7 @@ const {
   mockProbeOrgMembership,
   mockCheckRepoAccess,
   mockReportSilentFallback,
+  mockAssertCustomerInstallationBound,
 } = vi.hoisted(() => ({
   mockFindInstallationForLoginDetailed: vi.fn(),
   mockFindRepoInstallation: vi.fn(),
@@ -18,6 +19,7 @@ const {
   mockProbeOrgMembership: vi.fn(),
   mockCheckRepoAccess: vi.fn(),
   mockReportSilentFallback: vi.fn(),
+  mockAssertCustomerInstallationBound: vi.fn(),
 }));
 
 vi.mock("@/server/github-app", () => ({
@@ -32,6 +34,10 @@ vi.mock("@/server/github-app", () => ({
 vi.mock("@/server/observability", () => ({
   reportSilentFallback: mockReportSilentFallback,
 }));
+vi.mock("@/server/github/customer-bindings", () => ({
+  assertCustomerInstallationBound: mockAssertCustomerInstallationBound,
+}));
+
 
 import {
   resolveReachableInstallationIds,
@@ -40,6 +46,7 @@ import {
   type ReachableSet,
 } from "@/server/reachable-installations";
 import { isCoveredProbeFault } from "@/server/covered-probe";
+import { InstallationNotBoundError } from "@/server/github/installation-errors";
 
 type MembershipRow = {
   workspaces:
@@ -95,6 +102,7 @@ function found(installationId: number, account: { login: string; type: string },
 
 beforeEach(() => {
   vi.clearAllMocks();
+  mockAssertCustomerInstallationBound.mockReset();
   mockFindInstallationForLoginDetailed.mockResolvedValue({ installationId: null, degraded: false });
   mockGenerateInstallationToken.mockResolvedValue("ghs_<<synthetic>>");
 });
@@ -425,6 +433,27 @@ describe("resolveOwningInstallationForRepoDetailed", () => {
     expect(mockFindRepoInstallation.mock.calls[0][1].signal).toBe(ac.signal);
     expect(mockProbeOrgMembership.mock.calls[0][3]).toBe(ac.signal);
     expect(mockCheckCallerRepoWriteAccess.mock.calls[0][1].signal).toBe(ac.signal);
+  });
+
+  test("an unbound installation stops before reachability and write checks", async () => {
+    mockFindRepoInstallation.mockResolvedValue(
+      found(930, { login: "synthetic-org", type: "Organization" }),
+    );
+    mockAssertCustomerInstallationBound.mockRejectedValue(
+      new InstallationNotBoundError(930),
+    );
+    mockProbeOrgMembership.mockResolvedValue("member");
+    mockCheckCallerRepoWriteAccess.mockResolvedValue("write");
+
+    const r = await resolveOwningInstallationForRepoDetailed("customer", {
+      ...base,
+      reachable: reachable({ ids: [930] }),
+    });
+
+    expect(r).toEqual({ outcome: "installation-not-bound" });
+    expect(mockAssertCustomerInstallationBound).toHaveBeenCalledWith(930);
+    expect(mockProbeOrgMembership).not.toHaveBeenCalled();
+    expect(mockCheckCallerRepoWriteAccess).not.toHaveBeenCalled();
   });
 
   test("checkRepoAccess is never called", async () => {

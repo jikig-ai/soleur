@@ -179,6 +179,10 @@ import {
   RepoNotReadyError,
   type RepoReadiness,
 } from "./repo-readiness";
+import {
+  assertActiveWorkspaceBound,
+  isInstallationNotBoundSessionError,
+} from "./workspace-binding-gate";
 // FIX 1a — dispatch self-heal orchestrator. Wraps the PURE evaluateRepoReadiness
 // with the on-disk re-clone recovery (under an optimistic clone lock) so a
 // `repo_status=error` workspace heals + re-evaluates instead of dead-ending at
@@ -1971,6 +1975,7 @@ const CLOSE_LEASE_POLICY: Record<CloseQueryReason, CloseLeasePolicy> = {
   "stale-resume": { skipRelease: true, skipReplicate: false },
   "auth-failed": { skipRelease: true, skipReplicate: false },
   "workspace-recloned": { skipRelease: true, skipReplicate: true },
+  "installation-not-bound": { skipRelease: false, skipReplicate: true },
 };
 
 const DEFAULT_CLOSE_LEASE_POLICY: CloseLeasePolicy = { skipRelease: false, skipReplicate: false };
@@ -4719,7 +4724,7 @@ registerLiveLoopProbe(hasActiveCcQuery);
  */
 export function closeCcConversation(
   conversationId: string,
-  reason?: "disconnected" | "workspace-recloned",
+  reason?: CloseQueryReason,
 ): void {
   if (!_runner) return;
   _runner.closeConversation(conversationId, reason);
@@ -5563,6 +5568,27 @@ async function dispatchSoleurGoInner(
   // captured sink. For the Command Center `sendToClient === defaultSendToClient`,
   // so this is a no-op.
   const runner = getSoleurGoRunner(defaultSendToClient);
+
+  // D2: gate every repo-lifecycle arm before path resolution, reprovision,
+  // warm reuse, or cold factory egress. Support persona has no repo lifecycle.
+  if (resolveWorkspaceMode(args.persona).runRepoLifecycle) {
+    try {
+      await assertActiveWorkspaceBound(userId, tenant);
+    } catch (err) {
+      if (!isInstallationNotBoundSessionError(err)) throw err;
+      await reportDispatchSoleurGoError(err, {
+        userId,
+        conversationId,
+        sendToClient,
+        sessionId,
+        onSessionIdPersisted,
+        mirrorOp: "session-binding-gate",
+        revertOp: "session-binding-gate-revert",
+      });
+      closeCcConversation(conversationId, "installation-not-bound");
+      return;
+    }
+  }
 
   // Resolve workspace path in parallel with `runner.dispatch` so cold-start
   // LTFT (latency-to-first-token) does not pay an extra serial Supabase RTT.

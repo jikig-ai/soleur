@@ -1,4 +1,5 @@
 import { describe, test, expect, vi, beforeEach } from "vitest";
+import { _resetRepoBindRateLimitsForTesting } from "@/server/repo-bind-rate-limit";
 
 // feat-repo-connect-block-offer-join — route-level mapping of the connect-time
 // guard's outcome to the HTTP contract. The guard's BRANCH logic is unit-tested
@@ -15,6 +16,7 @@ const mockServiceFrom = vi.fn();
 const mockValidateOrigin = vi.fn();
 const mockProvisionWorkspaceWithRepo = vi.fn();
 const mockWriteRepoColsToWorkspace = vi.fn();
+const mockWriteRepoCloningFlipToWorkspace = vi.fn();
 const mockResolveReachable = vi.fn();
 const mockResolveOwning = vi.fn();
 const mockResolveActiveWorkspace = vi.fn();
@@ -47,7 +49,9 @@ vi.mock("@/server/agent-runner", () => ({
 vi.mock("@/lib/repo-url", () => ({ normalizeRepoUrl: (u: string) => u }));
 vi.mock("@/server/workspace-repo-mirror", () => ({
   writeRepoColsToWorkspace: (...a: unknown[]) =>
-    mockWriteRepoColsToWorkspace(...a),
+    (a[3] as { cloningFlip?: boolean } | undefined)?.cloningFlip
+      ? mockWriteRepoCloningFlipToWorkspace(...a)
+      : mockWriteRepoColsToWorkspace(...a),
   clearKbSyncHeldCols: vi.fn(async () => {}),
 }));
 vi.mock("@/server/workspace-resolver", () => ({
@@ -58,9 +62,10 @@ vi.mock("@/server/git-auth", () => ({
   GitOperationError: class extends Error {},
   sanitizeGitStderr: (s: string) => s,
 }));
-vi.mock("@/server/logger", () => ({
-  default: { warn: vi.fn(), error: vi.fn(), info: vi.fn() },
-}));
+vi.mock("@/server/logger", () => {
+  const noop = { warn: vi.fn(), error: vi.fn(), info: vi.fn(), debug: vi.fn() };
+  return { default: noop, createChildLogger: vi.fn(() => noop) };
+});
 vi.mock("@/server/observability", () => ({ reportSilentFallback: vi.fn() }));
 vi.mock("@/server/userid-pseudonymize", () => ({
   hashUserIdValue: (id: string) => id,
@@ -109,13 +114,10 @@ function setupServiceClient() {
     }
     if (table === "workspaces") {
       return {
-        update: (patch: Record<string, unknown>) => {
+        update: () => {
           const chain: Record<string, unknown> = {
             eq: () => chain,
-            neq: () => {
-              if (patch.repo_status === "cloning") cloningFlipCalled = true;
-              return chain;
-            },
+            neq: () => chain,
             select: () => chain,
             maybeSingle: async () => ({ data: { id: "user-1" }, error: null }),
           };
@@ -138,6 +140,7 @@ function makeRequest(body: unknown) {
 describe("POST /api/repo/setup — connect-time block mapping", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    _resetRepoBindRateLimitsForTesting();
     mockValidateOrigin.mockReturnValue({
       valid: true,
       origin: "https://app.soleur.ai",
@@ -159,6 +162,12 @@ describe("POST /api/repo/setup — connect-time block mapping", () => {
     mockResolveOwning.mockResolvedValue({ outcome: "owned", installId: 42 });
     mockProvisionWorkspaceWithRepo.mockResolvedValue("/workspaces/user-1");
     mockWriteRepoColsToWorkspace.mockResolvedValue(undefined);
+    mockWriteRepoCloningFlipToWorkspace.mockImplementation(
+      async (_service: unknown, _workspaceId: string, patch: Record<string, unknown>) => {
+        if (patch.repo_status === "cloning") cloningFlipCalled = true;
+        return { data: { id: "user-1" }, error: null };
+      },
+    );
     setupServiceClient();
   });
 
@@ -168,6 +177,7 @@ describe("POST /api/repo/setup — connect-time block mapping", () => {
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({ status: "cloning" });
     expect(cloningFlipCalled).toBe(true);
+    expect(mockWriteRepoCloningFlipToWorkspace).toHaveBeenCalledTimes(1);
   });
 
   test("AC2 switch → 409 carries existingWorkspaceId, flip NOT reached", async () => {
