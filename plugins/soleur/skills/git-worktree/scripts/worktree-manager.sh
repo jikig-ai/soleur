@@ -837,6 +837,16 @@ fi
 # Relocated from the detection block above (#7394): both run ONCE, here, on healed state.
 ensure_git_root_absolute
 WORKTREE_DIR="$GIT_ROOT/.worktrees"
+# A linked worktree's --show-toplevel is local; shared worktrees belong to the common root.
+_wt_gitdir="$(git rev-parse --absolute-git-dir 2>/dev/null || true)"
+if [[ -n "$_common_dir" && "$_wt_gitdir" == "$_common_dir/worktrees/"* ]]; then
+  if [[ "$_common_dir" == */.git ]]; then
+    WORKTREE_DIR="${_common_dir%/.git}/.worktrees"
+  else
+    WORKTREE_DIR="$_common_dir/.worktrees"
+  fi
+fi
+unset _wt_gitdir
 
 # Normalize a bare repo's SHARED config so per-worktree core.bare resolution is never
 # engaged (#7394 — polarity reversed; the previous header described the opposite fix).

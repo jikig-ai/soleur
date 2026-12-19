@@ -764,6 +764,40 @@ else
 fi
 
 # ---------------------------------------------------------------------------------
+echo "Case 23: [shared-root] clean linked worktree with common-dir bare=false creates under the shared root"
+# WORKTREE_DIR must follow the shared repository layout, not the linked worktree's
+# local --show-toplevel. The common-dir bare probe is asserted false first so this
+# case cannot pass by accidentally exercising the already-covered bare=true arm.
+C23="$TMP/c23"
+new_bare_in_dotgit "$C23"
+add_worktree "$C23" "feat-clean"
+git config --file "$C23/.git/config" core.bare false
+CASES=$((CASES + 1)); assert_eq "false" "$(git -C "$C23/.git" rev-parse --is-bare-repository 2>/dev/null || echo ERR)" \
+  "fixture proves the common-dir bare probe is false"
+set +e
+# run_sourced evaluates this single-quoted program after recomputing WORKTREE_DIR.
+# shellcheck disable=SC2016
+C23_WTDIR="$(run_sourced "$C23/.worktrees/feat-clean" 'echo "WTDIR=$WORKTREE_DIR"' 2>&1 | grep -oP '(?<=^WTDIR=).*' || true)"
+set -e
+CASES=$((CASES + 1)); assert_eq "$C23/.worktrees" "$C23_WTDIR" \
+  "WORKTREE_DIR uses the shared root when the common-dir bare probe is false"
+set +e
+run_sourced "$C23/.worktrees/feat-clean" 'YES_FLAG=true; SOLEUR_WORKTREE_SKIP_INSTALL=1; create_worktree "feat-shared" "main" >/dev/null 2>&1' >/dev/null 2>&1
+set -e
+CASES=$((CASES + 1))
+if [[ -d "$C23/.worktrees/feat-shared" ]]; then
+  echo "  PASS: create lands under the shared <root>/.worktrees"; PASS=$((PASS + 1))
+else
+  echo "  FAIL: create did not land under the shared <root>/.worktrees"; FAIL=$((FAIL + 1))
+fi
+CASES=$((CASES + 1))
+if [[ ! -e "$C23/.worktrees/feat-clean/.worktrees/feat-shared" ]]; then
+  echo "  PASS: no nested worktree appears below the linked worktree"; PASS=$((PASS + 1))
+else
+  echo "  FAIL: create nested a new worktree below the linked worktree"; FAIL=$((FAIL + 1))
+fi
+
+# ---------------------------------------------------------------------------------
 # ANTI-VACUITY FLOOR. Deleting a whole case block left the suite reporting
 # "ALL TESTS PASSED" at a lower count with exit 0 — assertions are the thing being
 # counted, so the count itself needs a floor. Mirrors net-issue-flow.test.sh.
