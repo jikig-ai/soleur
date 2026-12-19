@@ -174,8 +174,14 @@ Recovery is a new measurement of the current tree, not a continuation of an old 
     - **Recovery:** identified the actual processes by `/proc/<pid>/cwd` and process group, terminated only the later `ci-deploy` group (rc 143), and marked that A/B result invalid; the Zot comparison was left running, and `ci-deploy` later passed sequentially on the merged head.
     - **Prevention:** run heavyweight A/B suites one at a time and resolve each process's own cwd/process group before signalling anything.
 33. **The inherited `preflight-result.md` recorded Check 10 as PASS for a command containing `| sort -u`, but the canonical shell-active reject fails that command.**
-    - **Recovery:** confirmed the verb gate passes while the shell-active reject fails, removed only the pipe from the plan command, and verified that it prints exactly `dataset=errors` and passes the same reject; the sandboxed re-run remains pending.
+    - **Recovery:** confirmed the verb gate passes while the shell-active reject fails, removed only the pipe from the plan command, and verified on `8a3fe6b03b` that the canonical sandbox returns rc 0 with stdout exactly `dataset=errors` and empty stderr.
     - **Prevention:** re-run inherited verification claims against the current tree and the actual sandbox instead of trusting an old PASS receipt.
+34. **A scratch-copy command repeated the `jikog-ai` typo in its workdir, so the copy did not run.**
+    - **Recovery:** reran with the correct worktree path and verified the updated draft before scanning it.
+    - **Prevention:** omit the workdir argument when the session is already in the feature worktree and use repository-relative paths for file operands.
+35. **The final founder-check invocation also mistyped the plugin root as `jikog-ai`, producing rc 2 before any check ran.**
+    - **Recovery:** corrected the root and reran `founder-check.py verify` to `NO-BLOCK` with rc 0 on head `9227722f01`.
+    - **Prevention:** use one verified literal root or a repository-relative script path, and never treat the failed invocation as a founder-check result.
 
 ## Recurring-vs-One-Off Triage
 
@@ -211,7 +217,9 @@ Recovery is a new measurement of the current tree, not a continuation of an old 
 | Recovery 30 — SSOT regex transcription | one-off | canonical literal re-read from preflight; match unchanged |
 | Recovery 31 — pipeline status misattribution | recurring | producer rc captured directly; no-match result confirmed |
 | Recovery 32 — concurrent A/B contention | one-off | invalid run discarded; sequential merged-head rerun passed |
-| Recovery 33 — inherited preflight false PASS | recurring | minimal no-pipe plan correction applied; sandboxed re-run owed |
+| Recovery 33 — inherited preflight false PASS | recurring | minimal no-pipe plan correction applied; canonical sandbox rerun passed |
+| Recovery 34 — scratch-copy workdir typo | one-off | corrected path and verified the updated draft before scanning |
+| Recovery 35 — founder-check root typo | one-off | corrected root and reran verify to NO-BLOCK with rc 0 |
 
 ## Verification Notes
 
