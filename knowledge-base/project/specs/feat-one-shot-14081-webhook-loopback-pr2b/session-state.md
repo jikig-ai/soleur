@@ -5,12 +5,13 @@ run_health_dir: .soleur/runs/feat-one-shot-14081-webhook-loopback-pr2b-20261218T
 ## Plan Phase
 - Status: **HOLD — revised planning diff prepared; no listener implementation or production action authorized**
 - Plan artifact: `knowledge-base/project/plans/2026-12-18-feat-webhook-loopback-narrowing-plan.md`
-- Last pushed SHA: `5a90d1b53c7f788c480e9003182261d471701177` (initialization only); revised artifacts are not yet committed/pushed
+- Last pushed SHA: `5a90d1b53c7f788c480e9003182261d471701177` (initialization only); revised artifacts are committed locally but not yet pushed
+- Gate-receipt head: `d934bad794dcdc3800a87b876349b45661e1c65b`; this session-state receipt is a state-only commit before the final head check and push
 - Operator decisions: no CPO-4 entry-risk waiver; expanded in-place/manifest/canary package rejected; use `Ref #14081` with delayed closure
 - CTO re-scope: immutable host replacement only; alert file deferred; merged prep abandoned; no collector/canary/workflow automation; later listener/records maximum 11 files after separate prerequisites and fresh operator authorization
 - Current planning metadata: `BASELINE_DECLARED_PROBES` 122→123 and PLACEMENT/TRUTH/NO-SUBSTITUTE comment included in the planning diff per CTO Re-scope Item 8
-- Local gates passed before sync: targeted G1 (1 pass), full discoverability suite (179 pass/1,197 assertions), plan-scope suites (28 pass), Guard Contract lint, technical-ruling gate (24 rows), frontmatter/whitespace, and PAT-shaped variable scan
-- Branch freshness: `origin/main` advanced to `74482ae721` while HEAD was initialization `5a90d1b53c`; commit the planning WIP, merge `origin/main` without pushing, then rerun the exact-head gates before push
+- Exact-head gates passed on `d934bad`: targeted G1 (1 pass), full discoverability suite (179 pass/1,197 assertions), plan-scope suites (28 pass), Guard Contract lint, technical-ruling gate (24 rows), frontmatter/whitespace, PAT-shaped variable scan, and diff checks
+- Branch freshness: merged `origin/main` `74482ae721` locally without pushing; `origin/main...HEAD` was 0 behind/3 ahead at the gate-receipt head
 
 ### Errors
 - Planning subagent `ses_d750462fcffeOAYiW3bIhj7B9p` stopped on OpenCode Go monthly usage limit; no plan artifact was written. Specialized agents subsequently completed; no failed-child review is claimed.
@@ -32,6 +33,6 @@ run_health_dir: .soleur/runs/feat-one-shot-14081-webhook-loopback-pr2b-20261218T
 - Pre-existing stale guidance in `inngest-server.md` was identified during review but excluded by the CTO's minimal-scope ruling. It remains documented as a limitation requiring separate triage/authorization, not a fixed item.
 
 ## Current Worktree Boundary
-- Modified/untracked files are confined to `knowledge-base/**` planning/learning artifacts and `plugins/soleur/test/preflight-discoverability-test.test.ts` test metadata.
+- Changed files are confined to `knowledge-base/**` planning/learning artifacts and `plugins/soleur/test/preflight-discoverability-test.test.ts` test metadata.
 - No file under `apps/web-platform/**`, `.github/workflows/**`, `scripts/encryption-posture-ledger.json`, or production Terraform has been edited.
-- PR #14408 remains draft at the initialization SHA until the planning gates pass. No merge, apply, replace, release dispatch, or issue closure has occurred.
+- PR #14408 remains draft at the initialization SHA until this receipt is pushed. No merge, apply, replace, release dispatch, or issue closure has occurred.

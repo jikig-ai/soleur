@@ -14,7 +14,7 @@
 - [x] **0.2** Record the CTO re-scope: defer the alert file, abandon merged prep, withdraw the in-place deviation/collector/canary/workflow package and two new ledger rows, correct tmpfs/evidence wording, and require immutable replacement later.
 - [x] **0.3** Rewrite the plan/tasks around zero current listener edits and a maximum 11-file later listener/records diff; name the alert deferral and unmet web-1/#6964 prerequisites explicitly.
 - [x] **0.4** Add the genuine discoverability declaration's 122→123 `BASELINE_DECLARED_PROBES` update and PLACEMENT/TRUTH/NO-SUBSTITUTE comment to `plugins/soleur/test/preflight-discoverability-test.test.ts` in this planning diff, per the CTO follow-up ruling.
-- [ ] **0.5** Run targeted G1, Guard Contract, technical-ruling, frontmatter, and documentation checks on the exact head. Investigate every failure; do not push while G1 is red.
+- [x] **0.5** Ran targeted G1, full discoverability (179 pass), plan-scope suites (28 pass), Guard Contract, technical-ruling (24 rows), frontmatter/whitespace, PAT scan, and diff checks on exact head `d934bad794dcdc3800a87b876349b45661e1c65b`. All passed; rerun after the state-only receipt commit before push.
 - [ ] **0.6** Commit only the planning/learning artifacts and test metadata, push the draft, and update PR #14408 with `Ref #14081`, HOLD status, revised scope, and `## Changelog`. Verify the pushed diff contains no listener/product file and no production workflow runs.
 
 ## Phase 1 — Prerequisites Before Any Later Listener Edit
