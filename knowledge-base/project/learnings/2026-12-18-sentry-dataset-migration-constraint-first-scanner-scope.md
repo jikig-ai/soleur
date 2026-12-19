@@ -184,9 +184,9 @@ Recovery is a new measurement of the current tree, not a continuation of an old 
 35. **The final founder-check invocation also mistyped the plugin root as `jikog-ai`, producing rc 2 before any check ran.**
     - **Recovery:** corrected the root and reran `founder-check.py verify` to `NO-BLOCK` with rc 0 on head `9227722f01`.
     - **Prevention:** use one verified literal root or a repository-relative script path, and never treat the failed invocation as a founder-check result.
-36. **The archival-head TypeScript check was invoked from the repository root rather than `apps/web-platform`, so it printed compiler help and exited 1 without checking the project.**
-    - **Recovery:** discarded that invocation as evidence and reran `bunx tsc --noEmit` with the canonical 6144 MB heap from `apps/web-platform`.
-    - **Prevention:** set the shell workdir explicitly for project-local commands and require the expected project marker in the output before accepting a TypeScript receipt.
+36. **The archival-head TypeScript check was repeatedly invoked from the repository root rather than `apps/web-platform`, so it printed compiler help and exited 1 without checking the project.**
+    - **Recovery:** discarded every root-level invocation as evidence, then used an explicit project-directory change and reran `bunx tsc --noEmit` with the canonical 6144 MB heap from `apps/web-platform` to rc 0.
+    - **Prevention:** verify the shell's actual working directory before project-local commands, use an explicit project-directory change when the workdir field is not applied, and require the expected project marker in the output before accepting a TypeScript receipt.
 
 ## Recurring-vs-One-Off Triage
 
@@ -225,7 +225,7 @@ Recovery is a new measurement of the current tree, not a continuation of an old 
 | Recovery 33 — inherited preflight false PASS | recurring | minimal no-pipe plan correction applied; canonical sandbox rerun passed |
 | Recovery 34 — scratch-copy workdir typo | one-off | corrected path and verified the updated draft before scanning |
 | Recovery 35 — founder-check root typo | one-off | corrected root and reran verify to NO-BLOCK with rc 0 |
-| Recovery 36 — TypeScript workdir mistake | one-off | discarded the root-level help output and reran from `apps/web-platform` with the canonical heap |
+| Recovery 36 — repeated TypeScript workdir mistake | recurring | discarded every root-level help output and reran from `apps/web-platform` with the canonical heap |
 
 ## Verification Notes
 
