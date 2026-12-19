@@ -3,7 +3,7 @@
 - **Plan:** `knowledge-base/project/plans/2026-12-18-feat-webhook-loopback-narrowing-plan.md`
 - **Decisions & Rulings:** `knowledge-base/project/specs/feat-one-shot-14081-webhook-loopback-pr2b/decision-challenges.md`
 - **Draft PR:** #14408
-- **Last pushed SHA:** `5a90d1b53c7f788c480e9003182261d471701177`
+- **Last pushed SHA at authoring:** `5c5fb9f0a88f266c5ecbeb00959fccd5d2db4236`; the CI-classification receipt is the final planning bookkeeping push
 - **Status:** **HOLD — planning only. No listener/product edit, prep-PR merge, production apply/replace/dispatch, or issue closure is authorized.**
 - **Operator decisions:** no CPO-4 entry-risk waiver; expanded in-place/manifest/canary package rejected; use `Ref #14081` with delayed closure.
 - **CTO re-scope:** immutable host replacement is the only compliant later delivery path; later listener/records diff is capped at 11 files after separate prerequisites and fresh operator authorization.
@@ -15,7 +15,7 @@
 - [x] **0.3** Rewrite the plan/tasks around zero current listener edits and a maximum 11-file later listener/records diff; name the alert deferral and unmet web-1/#6964 prerequisites explicitly.
 - [x] **0.4** Add the genuine discoverability declaration's 122→123 `BASELINE_DECLARED_PROBES` update and PLACEMENT/TRUTH/NO-SUBSTITUTE comment to `plugins/soleur/test/preflight-discoverability-test.test.ts` in this planning diff, per the CTO follow-up ruling.
 - [x] **0.5** Ran targeted G1, full discoverability (179 pass), plan-scope suites (28 pass), Guard Contract, technical-ruling (24 rows), frontmatter/whitespace, PAT scan, and diff checks on exact head `d934bad794dcdc3800a87b876349b45661e1c65b`. All passed; rerun after the state-only receipt commit before push.
-- [ ] **0.6** Commit only the planning/learning artifacts and test metadata, push the draft, and update PR #14408 with `Ref #14081`, HOLD status, revised scope, and `## Changelog`. Verify the pushed diff contains no listener/product file and no production workflow runs.
+- [x] **0.6** Committed and pushed the planning/learning artifacts and test metadata at `5c5fb9f0a88f266c5ecbeb00959fccd5d2db4236`; updated PR #14408 with `Ref #14081`, HOLD status, revised scope, and `## Changelog`. Verified six pushed files, no listener/product file, and both production `apply` jobs skipped. The CI-classification receipt is the final planning bookkeeping push.
 
 ## Phase 1 — Prerequisites Before Any Later Listener Edit
 

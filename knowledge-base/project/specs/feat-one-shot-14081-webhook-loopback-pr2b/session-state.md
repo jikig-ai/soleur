@@ -3,15 +3,16 @@
 run_health_dir: .soleur/runs/feat-one-shot-14081-webhook-loopback-pr2b-20261218T210711Z
 
 ## Plan Phase
-- Status: **HOLD — revised planning diff prepared; no listener implementation or production action authorized**
+- Status: **HOLD — revised planning diff pushed and CI-classified; no listener implementation or production action authorized**
 - Plan artifact: `knowledge-base/project/plans/2026-12-18-feat-webhook-loopback-narrowing-plan.md`
-- Last pushed SHA: `5a90d1b53c7f788c480e9003182261d471701177` (initialization only); revised artifacts are committed locally but not yet pushed
-- Gate-receipt head: `d934bad794dcdc3800a87b876349b45661e1c65b`; this session-state receipt is a state-only commit before the final head check and push
+- Last pushed SHA at authoring: `5c5fb9f0a88f266c5ecbeb00959fccd5d2db4236`; this CI-classification receipt is the final planning bookkeeping push
 - Operator decisions: no CPO-4 entry-risk waiver; expanded in-place/manifest/canary package rejected; use `Ref #14081` with delayed closure
 - CTO re-scope: immutable host replacement only; alert file deferred; merged prep abandoned; no collector/canary/workflow automation; later listener/records maximum 11 files after separate prerequisites and fresh operator authorization
 - Current planning metadata: `BASELINE_DECLARED_PROBES` 122→123 and PLACEMENT/TRUTH/NO-SUBSTITUTE comment included in the planning diff per CTO Re-scope Item 8
-- Exact-head gates passed on `d934bad`: targeted G1 (1 pass), full discoverability suite (179 pass/1,197 assertions), plan-scope suites (28 pass), Guard Contract lint, technical-ruling gate (24 rows), frontmatter/whitespace, PAT-shaped variable scan, and diff checks
-- Branch freshness: merged `origin/main` `74482ae721` locally without pushing; `origin/main...HEAD` was 0 behind/3 ahead at the gate-receipt head
+- Exact-head gates passed on `5c5fb9f0a8`: full discoverability suite (179 pass/1,197 assertions), plan-scope suites (28 pass), Guard Contract lint, technical-ruling gate (24 rows), frontmatter/whitespace, PAT-shaped variable scan, and diff checks
+- Branch freshness: merged `origin/main` `74482ae721` locally; `origin/main...HEAD` was 0 behind/4 ahead at `5c5fb9f0a8`
+- CI classification on `5c5fb9f0a8`: run `50516212677` aggregate `test` job `155873280699` failed intentionally with `DRAFT_LIGHT=true` and `draft: full battery owed at ready`; every other completed check passed or skipped, and both production `apply` jobs skipped. PR #14408 remains draft/BLOCKED as required by the HOLD; no ready transition is authorized merely to clear this expected red.
+- Push warning classification: nine open default-branch Dependabot alerts are already tracked (#435 critical `vite`; #434/#432/#431 `semver`; #430/#429/#428 `css-what`; #427 `protobufjs` medium; #426 `protobufjs` low). Their manifests are `apps/web-platform/package-lock.json` and `plugins/soleur/skills/pencil-setup/scripts/pen-cli/package-lock.json`, neither changed by this diff; no dependency fix or duplicate issue is in scope.
 
 ### Errors
 - Planning subagent `ses_d750462fcffeOAYiW3bIhj7B9p` stopped on OpenCode Go monthly usage limit; no plan artifact was written. Specialized agents subsequently completed; no failed-child review is claimed.
@@ -35,4 +36,4 @@ run_health_dir: .soleur/runs/feat-one-shot-14081-webhook-loopback-pr2b-20261218T
 ## Current Worktree Boundary
 - Changed files are confined to `knowledge-base/**` planning/learning artifacts and `plugins/soleur/test/preflight-discoverability-test.test.ts` test metadata.
 - No file under `apps/web-platform/**`, `.github/workflows/**`, `scripts/encryption-posture-ledger.json`, or production Terraform has been edited.
-- PR #14408 remains draft at the initialization SHA until this receipt is pushed. No merge, apply, replace, release dispatch, or issue closure has occurred.
+- PR #14408 is draft at `5c5fb9f0a8` until this final receipt is pushed. No merge, apply, replace, release dispatch, or issue closure has occurred; both CI `apply` jobs skipped.
