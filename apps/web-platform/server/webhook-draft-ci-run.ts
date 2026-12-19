@@ -95,8 +95,9 @@ export async function isDraftPrCiRun(args: {
   installationId: number;
   fullName: string;
   run: WorkflowRunFields | undefined;
+  appKind?: "ops" | "customer";
 }): Promise<DraftCiRunVerdict> {
-  const { installationId, fullName, run } = args;
+  const { installationId, fullName, run, appKind } = args;
   if (!run || !isCiWorkflowRun(run)) return { drop: false, reason: "not-ci-workflow" };
   if (run.event !== "pull_request") return { drop: false, reason: "not-pull-request-event" };
   if (!DRAFT_LIGHT_REPOS.has(fullName)) return { drop: false, reason: "repo-not-in-scope" };
@@ -105,6 +106,7 @@ export async function isDraftPrCiRun(args: {
   if (typeof headSha !== "string" || !SHA_RE.test(headSha)) {
     reportSilentFallback(null, {
       feature: "github-webhook",
+      ...(appKind ? { tags: { appKind } } : {}),
       op: "draft-ci-input",
       message: "draft-PR CI-run filter: malformed head_sha — failing open",
       extra: { installationId, hasHeadSha: typeof headSha === "string" },
@@ -141,6 +143,7 @@ export async function isDraftPrCiRun(args: {
   } catch (err) {
     reportSilentFallback(err, {
       feature: "github-webhook",
+      ...(appKind ? { tags: { appKind } } : {}),
       op: "draft-ci-lookup",
       message: "draft-PR CI-run filter: head-SHA PR lookup failed — failing open (card raised)",
       extra: { installationId, fullName, headSha },
@@ -157,6 +160,7 @@ export async function isDraftPrCiRun(args: {
   if (matches.length > 1) {
     reportSilentFallback(null, {
       feature: "github-webhook",
+      ...(appKind ? { tags: { appKind } } : {}),
       op: "draft-ci-ambiguous",
       message: "draft-PR CI-run filter: multiple open PRs share the head SHA — failing open",
       extra: {

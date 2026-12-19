@@ -27,11 +27,11 @@ Design artifact: `knowledge-base/product/design/onboarding/connect-repo-installa
 - [x] 1.1 `app-credentials.test.ts`, including the ops-id refusal (S4)
 - [x] 1.2 `github-app-kind-isolation.test.ts`: the merged census, `OPS_FILES` and cache partition (S5)
 - [x] 1.3 `customer-bindings.test.ts`: the `DOGFOOD_ACCOUNT_IDS` pin and module source scan, the tri-state cache, the customer-JWT `iss` (T9), and 403 → `unknown` (S1, S10, D4-vii)
-- [ ] 1.4 `github-customer-route.test.ts`: the moved pipeline plus the gate; and the rewritten `github-route.test.ts` (S2)
+- [x] 1.4 `github-customer-route.test.ts`: the moved pipeline plus the gate; and the rewritten `github-route.test.ts` (S2)
 - [x] 1.5 Install, setup and detect refusal tests: identity, then binding, then ownership; identical 403 bodies; rate limit (G3, G4, D1, D4-i, D4-ii; T40, T41, T46, T47)
 - [x] 1.6 Session-gate table: `agent-runner` entry, `cc-dispatcher` warm and cold arms, `agent-on-spawn-requested`, null installation id, support persona; widened LLM-egress census; refusal copy (G5, S3, D2; T25, T38, T45)
 - [x] 1.7 `writeRepoColsToWorkspace` sentinel (non-null only) and writer census including `disconnect` (Phase 4b item 10)
-- [ ] 1.7a `verify-signature.test.ts`: byte cap, `Content-Length`, equal-secrets refusal (T48); T43 middleware reachability; T44 cache-order; T49 Inngest consumer skips; T39 slug grep; T42 `OPS_FILES`/`CUSTOMER_FILES`
+- [x] 1.7a `verify-signature.test.ts`: byte cap, `Content-Length`, equal-secrets refusal (T48); T43 middleware reachability; T44 cache-order; T49 Inngest consumer skips; T39 slug grep; T42 `OPS_FILES`/`CUSTOMER_FILES`
 - [ ] 1.8 `connect-repo-not-bound-state.test.tsx`: five sources; Start Fresh hidden (S8)
 - [x] 1.9 Mock-assertion sweep over the 53 `github-app` mock suites (Phase 4b item 3)
 - [ ] 1.10 Key-rotate parity and workflow pins; bootstrap `webhook-align` and `resolve-binding` cases
@@ -55,9 +55,9 @@ Design artifact: `knowledge-base/product/design/onboarding/connect-repo-installa
 
 ## Phase 4: Webhook routes (commit 3)
 
-- [ ] 4.0 Add the shared `verifyWebhookSignature` and byte-counted body read (D4-x).
-- [ ] 4.1 Move the pipeline to `/api/webhooks/github-customer`: event filter, owner-id pre-filter, then gate, before the DB; equal-secrets 500; Sentry `feature=github-webhook` + `appKind` tag and bad-signature fingerprint (D4-iv, v, ix, xi). Add the route to `csrf-coverage.test.ts` `EXEMPT_ROUTES`.
-- [ ] 4.2 Reduce the ops route to verify-and-drop.
+- [x] 4.0 Add the shared `verifyWebhookSignature` and byte-counted body read (D4-x).
+- [x] 4.1 Move the pipeline to `/api/webhooks/github-customer`: event filter, owner-id pre-filter, then gate, before the DB; equal-secrets 500; Sentry `feature=github-webhook` + `appKind` tag and bad-signature fingerprint (D4-iv, v, ix, xi). Add the route to `csrf-coverage.test.ts` `EXEMPT_ROUTES`.
+- [x] 4.2 Reduce the ops route to verify-and-drop.
 
 ## Phase 5: Rotation enrollment (commit 4)
 

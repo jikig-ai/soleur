@@ -44,9 +44,9 @@ cto_spawns=1
 - The first affected-gate attempt expired at its wall-clock budget and explicitly produced no evidence. Failed suites were re-run in isolation; terminated suites were re-run separately. The focused G1-HD12 mutation row passes all 494 checks after its anchor was updated for the new kind argument.
 - One `git-auth` fixture failure is confirmed pre-existing: `/tmp/x` is a regular file predating this session, and both that test and `host-git.ts` are byte-identical to `origin/main`. It is not counted as a regression from this diff.
 
-## Work Phase 3 — binding gate and chokepoints, code complete 2026-12-19
+## Work Phase 3 — binding gate and chokepoints, committed 2026-12-19
 
-- Local commits `1860cbedfc`, `05dbbc3611`, and `55e710e08e` contain the design move, binding primitives, and appKind split. The current binding/chokepoint slice is uncommitted and unpushed.
+- Local commits `1860cbedfc`, `05dbbc3611`, and `55e710e08e` contain the design move, binding primitives, and appKind split. Commit `ea9fcdd598` contains the completed binding/chokepoint slice. Later slices remain uncommitted and unpushed.
 - Route order is identity → binding → ownership, with shared typed 403 bodies and per-route/per-user throttles. S12: CTO ruled five requests per route per user per 60 seconds; the counter is module-scoped and pruned.
 - Customer lookup malformed success payloads are `unbound` and cached ≤ 60 s per the plan; 5xx/network/403 and other statuses are `unknown`, refused and never cached. Repository listing filters through the asserting binding path so unbound and unknown refusals are mirrored. Detect and repos refuse an entirely unbound reachable set before listing or writing. Customer create 403 maps to `repo_create_unavailable`.
 - Customer manifest now pins `members: read` and `/connect-repo`; the CLA allowlist includes the customer bot; the drift guard rejects customer slug substitution. Derived credential censuses still pass without allowlist changes.
@@ -56,3 +56,9 @@ cto_spawns=1
 - All three D2 session-entry gates and their behavioral/order tests are complete. The AST LLM-egress census covers query/sdkQuery/messages.create/messages.stream and engine cwd sites, with mutation controls and an import guard for currently unwired Codex/OpenCode dispatch. S13 records the CTO ruling that sandboxWrite-none is support-only and covered by the support-exemption row; normal, broker-on, null-effective-id, and warm command-center refusal rows pass. The derived affected run passes 44 files / 936 tests; final lint and commit are pending before webhook routes.
 - GDPR gate (advisory, not legal review): 69 files examined, 5 regulated API routes matched. No schema/column/FK changes and no new non-EEA vendor, SDK, or credential, so no new Art. 6/5e/17/17-caller/9 or Chapter-V finding. Hook reported operator-attested mode because the cron timestamp was unverified.
 - Separate schedule: R16 Better Stack 24-hour outcome-marker query is due around 2026-12-19T06:15Z; it was not yet due at 00:04Z. F1b/G2a remain open and block PR-ready.
+
+## Work Phase 4 — webhook routes, verified uncommitted 2026-12-19
+
+- Starting from committed Phase 3 `ea9fcdd598`. Shared pure HMAC/byte-bounded body reading is implemented; the existing pipeline moved to `/api/webhooks/github-customer` with event/owner/binding gates before any DB work; the ops route now verifies and drops. ADR-036 dedup ordering and existing Inngest payload shapes are preserved.
+- Combined verification in the main session passes 14 files / 259 tests, TypeScript, ESLint, and `git diff --check`. Customer-route oracle passes 53 tests; shared signature helper passes 29; ops route passes 12; founder/push/helper suites pass 42; middleware and CSRF pass 39. Logs: `/tmp/opencode/webhook-full-verification.log`, `/tmp/opencode/webhook-full-eslint.log`, `/tmp/opencode/webhook-full-tsc.log`.
+- Required follow-up for the ops-only `repository_advisory` and `secret_scanning_alert` routines is filed as #14420 in milestone "Phase 4: Validate + Scale". No production defect was found by the delegated route suites.
