@@ -503,6 +503,11 @@ jobs:
           # advances between event and ref rebuild, and a miss would silently
           # run the PR-controlled HEAD copy (fix-round P2, #12329).
           base_sha="$(git rev-parse HEAD^1 2>/dev/null || true)"
+          # GitHub App bot actors end in `[bot]`, outside the base driver's login grammar.
+          # Keep them distinct from the owner-only `deruelle` authorization arm.
+          case "$PR_AUTHOR" in
+            *'[bot]') PR_AUTHOR="${PR_AUTHOR%\[bot\]}-bot" ;;
+          esac
           if [ "${EVENT_NAME}" = pull_request ] && [ -n "$base_sha" ] \
             && git cat-file -e "${base_sha}:scripts/ci-oracle-review.sh" 2>/dev/null; then
             git show "${base_sha}:scripts/ci-oracle-review.sh" > "$driver" || rc=$?
