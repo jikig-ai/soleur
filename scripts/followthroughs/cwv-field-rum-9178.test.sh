@@ -121,6 +121,24 @@ expect() { # <name> <expected-rc> <branch-marker-substring> — reads $WORK/rc +
   fi
 }
 
+# Prove the comparison-owning expect wrapper in both directions without
+# leaking instrument counters into the real 34-case floor.
+# shellcheck disable=SC2030,SC2031 # instrument counters are intentionally subshell-local
+(
+  passes=0; fails=0; cases=0
+  printf '0\n' > "$WORK/rc"
+  printf 'instrument marker\n' > "$WORK/out"
+  expect "instrument CWV expect must-pass" 0 "instrument marker"
+  printf '1\n' > "$WORK/rc"
+  printf 'different output\n' > "$WORK/out"
+  expect "instrument CWV expect must-fail" 0 "instrument marker"
+  if (( passes != 1 || fails != 1 || cases != 2 )); then
+    printf 'FATAL: CWV expect controls did not move the expected counters (passes=%d fails=%d cases=%d)\n' "$passes" "$fails" "$cases" >&2
+    exit 1
+  fi
+) || exit 1
+# shellcheck enable=all
+
 echo "== cwv-field-rum-9178.sh arms =="
 
 # 1 — PASS: a pageload row carrying vital measurements.

@@ -192,6 +192,20 @@ check_true() { # <name> <test-command...>
   fi
 }
 
+# The wrapper, not only pass/fail, owns the verdict. Prove both directions in a
+# subshell so an always-pass check_true cannot satisfy the floor or conservation.
+# shellcheck disable=SC2030,SC2031 # instrument counters are intentionally subshell-local
+(
+  passes=0; fails=0; cases=0
+  check_true "instrument check_true must-pass" true
+  check_true "instrument check_true must-fail" false
+  if (( passes != 1 || fails != 1 || cases != 2 )); then
+    printf 'FATAL: check_true wrapper controls did not move the expected counters (passes=%d fails=%d cases=%d)\n' "$passes" "$fails" "$cases" >&2
+    exit 1
+  fi
+) || exit 1
+# shellcheck enable=all
+
 # Compare the fixed manifest census with the affected-runner edge census. The three meta entries
 # are intentional: the suite itself, the scanner implementation, and the declarations file.
 parity_exact_files() { # <manifest-file> <test-affected-paths.sh>

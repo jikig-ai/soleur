@@ -65,8 +65,9 @@ mktmp()  { mktemp "$@"; }
 mktmpd() { mktemp -d "$@"; }
 
 PROBE_SRC="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/anthropic-admin-key-6297.sh"
+passes=0
 fails=0
-pass() { echo "  PASS: $1"; }
+pass() { echo "  PASS: $1"; passes=$((passes + 1)); }
 fail() { echo "  FAIL: $1"; fails=$((fails + 1)); }
 # if/else, not `cond && pass || fail` (SC2015): under that form a non-zero
 # return from pass() would silently run fail() too and corrupt the count.
@@ -395,6 +396,27 @@ oracle_expect_reject() { # <label> <argv-file>
   oracle_rows=$((oracle_rows + 1))
   if ! sentry_argv_contract_ok "$file"; then pass "$label"; else fail "$label"; fi
 }
+
+# Exercise both oracle wrappers with compliant and non-compliant argv in a
+# subshell. The real oracle_rows floor does not inherit these instrument calls.
+# shellcheck disable=SC2030,SC2031 # instrument counters are intentionally subshell-local
+(
+  passes=0; fails=0; oracle_rows=0
+  good="$d/instrument-compliant.argv"
+  bad="$d/instrument-noncompliant.argv"
+  printf '%s\0' --disable --noproxy '*' -sS --fail --max-time 25 -G --data-urlencode dataset=errors --config - 'https://example.invalid/api/0/organizations/example/events/' > "$good"
+  printf '%s\0' --noproxy '*' -sS --fail --max-time 25 -G --data-urlencode dataset=errors --config - 'https://example.invalid/api/0/organizations/example/events/' > "$bad"
+  oracle_expect_accept "instrument oracle accept must-pass" "$good"
+  oracle_expect_accept "instrument oracle accept must-fail" "$bad"
+  oracle_expect_reject "instrument oracle reject must-pass" "$bad"
+  oracle_expect_reject "instrument oracle reject must-fail" "$good"
+  if (( passes != 2 || fails != 2 || oracle_rows != 4 )); then
+    printf 'FATAL: oracle wrapper controls did not move the expected counters (passes=%d fails=%d rows=%d)\n' "$passes" "$fails" "$oracle_rows" >&2
+    exit 1
+  fi
+) || exit 1
+# shellcheck enable=all
+
 argv_mut="$d/curl.argv.mutant"
 printf '%s\0' --disable --noproxy '*' -sS --fail --max-time 25 -G --data-urlencode dataset=errors --config - 'https://example.invalid/api/0/organizations/example/events/' > "$argv_mut"
 oracle_expect_accept "the pair oracle accepts the compliant argv shape" "$argv_mut"

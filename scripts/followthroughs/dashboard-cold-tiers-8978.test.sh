@@ -118,6 +118,35 @@ check_true() { # <name> <test-command...>
   fi
 }
 
+# Prove both verdict-owning wrappers in isolated subshells; parent floors do not
+# inherit these instrument counters.
+# shellcheck disable=SC2030,SC2031 # instrument counters are intentionally subshell-local
+(
+  passes=0; fails=0; cases=0
+  check_true "instrument dashboard check_true must-pass" true
+  check_true "instrument dashboard check_true must-fail" false
+  if (( passes != 1 || fails != 1 || cases != 2 )); then
+    printf 'FATAL: dashboard check_true controls did not move the expected counters (passes=%d fails=%d cases=%d)\n' "$passes" "$fails" "$cases" >&2
+    exit 1
+  fi
+) || exit 1
+# shellcheck enable=all
+# shellcheck disable=SC2030,SC2031 # instrument counters are intentionally subshell-local
+(
+  passes=0; fails=0; cases=0
+  printf '0\n' > "$WORK/rc"
+  printf 'instrument marker\n' > "$WORK/out"
+  expect "instrument dashboard expect must-pass" 0 "instrument marker"
+  printf '1\n' > "$WORK/rc"
+  printf 'different output\n' > "$WORK/out"
+  expect "instrument dashboard expect must-fail" 0 "instrument marker"
+  if (( passes != 1 || fails != 1 || cases != 2 )); then
+    printf 'FATAL: dashboard expect controls did not move the expected counters (passes=%d fails=%d cases=%d)\n' "$passes" "$fails" "$cases" >&2
+    exit 1
+  fi
+) || exit 1
+# shellcheck enable=all
+
 out_lacks() { ! grep -qF -- "$1" "$WORK/out"; }
 
 argv_has() { grep -qF -- "$1" "$WORK/last-argv"; }
@@ -215,11 +244,12 @@ expect "newline-bearing token -> TRANSIENT" 2 "TRANSIENT: SENTRY_ACTIONS_RO_TOKE
 check_true "newline-bearing token -> zero curl calls" test ! -e "$WORK/last-argv"
 
 # 7 — xtrace plus a live credential refuses before any request.
+rm -f "$WORK/last-argv"
 rc=0
 env -i PATH="$WORK/bin:/usr/bin:/bin" HOME="$HOME" SENTRY_ACTIONS_RO_TOKEN=stub-token \
   bash -x "$SUT" >"$WORK/out" 2>&1 || rc=$?
 cases=$((cases + 1))
-if [[ "$rc" -eq 78 ]] && grep -qF 'refusing to run under xtrace' "$WORK/out"; then
+if [[ "$rc" -eq 78 ]] && grep -qF 'refusing to run under xtrace' "$WORK/out" && test ! -e "$WORK/last-argv"; then
   pass "xtrace + credential -> refusal (exit 78)"
 else
   fail "xtrace refusal — expected 78 + refusal marker, got exit $rc"
