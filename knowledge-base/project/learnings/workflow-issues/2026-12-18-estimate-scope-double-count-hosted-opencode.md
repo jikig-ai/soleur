@@ -158,9 +158,9 @@ The first OpenRouter effort estimates treated shared hosted-OpenCode capabilitie
 
 **[23] The required design-delta `.pen` creation failed because Pencil MCP was unavailable, `PEN_CLI_KEY` was unset, and Node spawning returned `ENOENT`.**
 
-- **Recovery:** preserved the original baseline, loaded `pencil-setup`, loaded the key from Doppler without printing it, passed the headless dependency check, and confirmed `tools.pencil.read_skill({})` succeeds. The UX lead is producing the delta at a new path with original-SHA verification.
-- **Prevention:** verify connector, Node, and key-name health before authoring; never claim a delta exists without a confirmed save, frame count, SHA, and screenshots.
-- **Triage:** connector recovered; artifact verification remains pending rather than declaring a hard-block.
+- **Recovery:** preserved the original baseline, loaded `pencil-setup`, loaded the key from Doppler without printing it, passed the headless dependency check, and confirmed `tools.pencil.read_skill({})` succeeds. The UX lead committed the revised delta at `5f3d3cf0b92c5095f52a24e98215f984be417f95` with final SHA-256 `824033d4fa434c3b8946acec0209dfadfd000e0929a6a10747880786a5cd5b2a`, 11 frames, and 11 PNGs; the original SHA is unchanged.
+- **Prevention:** verify connector, Node, and key-name health before authoring; never claim a delta exists without a confirmed save, frame count, SHA, and screenshots. Static images do not certify browser accessibility.
+- **Triage:** connector and packaging recovered; operator/CPO review and independent browser verification remain pending rather than declaring a hard-block.
 
 **[24] The first unauthenticated settings probe printed `307` but exited 28 after timeout.**
 
@@ -192,9 +192,57 @@ The first OpenRouter effort estimates treated shared hosted-OpenCode capabilitie
 - **Prevention:** check alert provenance and diff scope before attributing vulnerabilities to the PR; do not file a duplicate tracker.
 - **Triage:** pre-existing and unrelated to this PR.
 
+**[29] Two file operations used the mistyped root `jikog-ai` instead of `jikig-ai` and returned path-not-found errors.**
+
+- **Recovery:** investigated the failed paths, confirmed no file changed, and reran against the exact worktree root `/data/git-repositories/jikig-ai/soleur/.worktrees/feat-openrouter-hosted-opencode`.
+- **Prevention:** construct absolute paths from the verified worktree variable rather than copying the repository name manually.
+- **Triage:** corrected inline; no definition change needed because the failure was visible.
+
+**[30] A WBS edit assumed a blank separator before W42 and failed to match.**
+
+- **Recovery:** read the current rows, found the actual separators were before W41 and W43, and removed only those blank lines so the package table remains continuous.
+- **Prevention:** after a failed exact match, read the local context before retrying rather than assuming the document shape.
+- **Triage:** corrected inline.
+
+**[31] Cross-document verification found contradictory duplicate-settlement/delete/residency contracts, stale architecture-review status, missing acceptance links, and a mixed-category estimate headline.**
+
+- **Recovery:** aligned the plan/spec/guards/WBS with T29–T35, restored single owners and contributor links, marked the architecture findings resolved by T26–T39, and labeled 25–46 as an arithmetic checksum while keeping D1–D10 categories separate.
+- **Prevention:** run contract, arithmetic, acceptance-registry, and provenance audits together before every planning commit; distinguish identical idempotent duplicates from ID/payload conflicts and inference eligibility from safe owner lifecycle.
+- **Triage:** corrected inline; revised CTO/CFO/plan review remains pending.
+
+**[32] Completion messages were emitted while planning work and validation remained active.**
+
+- **Recovery:** resumed from the checkpoint/background result and continued the actual edits and gates instead of treating the work as done.
+- **Prevention:** emit completion only when the deliverable is finished, otherwise give an accurate pending state; never issue no-op waits.
+- **Triage:** recurring communication-discipline misstep; the earlier prevention is reaffirmed.
+
+**[33] The first consolidated audit script crashed on a stray loop, and a guessed root Markdown binary path did not exist.**
+
+- **Recovery:** removed the script defect and reran the complete audit to PASS; read `scripts/markdown-lint.sh` and used its pin-verified sibling binary instead of claiming the missing local binary was a lint result.
+- **Prevention:** validate verification scripts before trusting their output and use the repository’s pinned invoker/manifests rather than guessed tool paths.
+- **Triage:** corrected inline.
+
+**[34] Direct Markdown/YAML checks found extra provenance-table blanks, bare issue/PR URLs, and D9 prose inside the encryption YAML fence with wording that implied D9 execution.**
+
+- **Recovery:** made the provenance table continuous, converted URLs to links, moved the prose outside the fence, and limited D9 to row-content/recovery design while assigning actual ledger edits and failure injection to separately approved D10 work.
+- **Prevention:** lint excluded planning documents directly with the pinned binary and parse every YAML fence before every planning commit.
+- **Triage:** corrected inline; Markdown/YAML reruns pass on the working tree, with pushed-head recheck pending.
+
+**[35] Live tracker verification found stale label assumptions and a CWV enrollment-contract mismatch.**
+
+- **Recovery:** read both issue bodies and confirmed automated triage labels exist but no `follow-through` label/directive does; recorded that #14417 requests a tracker-named probe while the plan reuses `cwv-field-rum-9178.sh`.
+- **Prevention:** verify issue bodies and directives, not only label presence, before claiming enrollment or reuse compliance.
+- **Triage:** plan updated; CTO reuse-versus-wrapper ruling and issue/plan alignment remain pending before enrollment.
+
+**[36] The first workflow trigger-matrix script treated null YAML event keys as absent and produced unreliable PR/merge counts.**
+
+- **Recovery:** corrected the script to test event-key presence separately from event configuration truthiness, reran it against all 39 combined PR/staged files, and independently read the tenant job’s event/diff branches. Final census: nine main-push workflows/351 rows, four PR workflows/156 rows, four merge-queue workflows/156 rows, zero feature-branch `on.push` matches.
+- **Prevention:** distinguish key presence from truthiness and validate census scripts against direct workflow reads before publishing counts.
+- **Triage:** corrected inline.
+
 ## Solution
 
-Use a reuse-first estimate with four explicitly separated buckets:
+Use a reuse-first estimate with explicitly separated buckets:
 
 | Bucket | Corrected planning range |
 |---|---:|
@@ -207,7 +255,7 @@ Use a reuse-first estimate with four explicitly separated buckets:
 | Model 1 internal legal/compliance | **6–12 person-days** plus specialist review |
 | External legal/vendor waiting | Tracked separately; not engineering effort |
 
-**2026-12-19 addendum, reaffirmed 2026-12-20:** CTO T25 **withdrew** the 10–18-day envelope and every component range as confirmed estimates. Phases 1–3 are each **UNESTIMATED**, and no revised numeric range is approved. Required method: one owner and unique work package per capability/acceptance criterion, classified as existing unchanged, reuse with adaptation, net-new, or external dependency; estimate adaptation, integration, threat modeling, migrations, positive/negative tests, telemetry, operational evidence, and documentation; count shared suites once and later phases only their deltas; sum unique packages for engineering person-days and derive elapsed schedule from the critical path. Never convert file count directly to days. Design, review, QA/accessibility/browser verification, internal compliance, external waiting, full #9773, triggered requalification, and production rollout evidence are separate estimates; external waiting is elapsed time, not engineering effort. CTO T23 also holds apply until strict post-apply identity/readiness/file/probe checks are wired and mutation-tested. Draft `wbs-estimate.md` now computes **57–104 engineering person-days** plus **18–31 separate person-days**, with low confidence and CTO/CFO review pending; it does not change the UNESTIMATED status or approve a schedule.
+**2026-12-19 addendum, reaffirmed 2026-12-20:** CTO T25 **withdrew** the 10–18-day envelope and every component range as confirmed estimates. Phases 1–3 are each **UNESTIMATED**, and no revised numeric range is approved. Required method: one owner and unique work package per capability/acceptance criterion, classified as existing unchanged, reuse with adaptation, net-new, or external dependency; estimate adaptation, integration, threat modeling, migrations, positive/negative tests, telemetry, operational evidence, and documentation; count shared suites once and later phases only their deltas; sum unique packages for engineering person-days and derive elapsed schedule from the critical path. Never convert file count directly to days. Design, review, QA/accessibility/browser verification, internal compliance, external waiting, full #9773, triggered requalification, and production rollout evidence are separate estimates; external waiting is elapsed time, not engineering effort. CTO T23 also holds apply until strict post-apply identity/readiness/file/probe checks are wired and mutation-tested. Draft `wbs-estimate.md` v2.1 now computes **99–190 engineering person-days**. Separate rows remain distinct: D1 design 3–5, D2 review 3–5, D3 QA/accessibility/browser 4–7, D4 internal legal/compliance 5–9, D5 rollout evidence 5–10 (D1–D5 subtotal 20–36), and D9 Phase 4 architecture 5–10 person-days. Their **25–46 arithmetic checksum** is not a unified schedule or approved estimate; D6 external waiting, D7 full #9773, D8 requalification, and D10 Model 1 implementation remain UNESTIMATED. CTO/CFO review is pending and no figure changes the UNESTIMATED status.
 
 The reusable capabilities are encrypted key storage, tenant-scoped leases, model pass-through, launcher credential derivation, sandbox deny-census generation, the existing gauntlet structure, exact-host egress enforcement, settings eligibility enumeration, and route-decision event shapes.
 

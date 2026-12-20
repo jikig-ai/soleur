@@ -1,0 +1,45 @@
+---
+date: 2026-12-20
+branch: feat-openrouter-hosted-opencode
+issue: 14404
+pr: 14403
+status: findings-resolved-by-cto-T26-T39-plan-re-review-pending
+---
+
+# Architecture Review Findings — OpenRouter hosted OpenCode
+
+Reviewed pushed head `1cb24376874655026c74eda5b0277c60ded3dd45`. The stack detector reported `typescript=yes`; the advertised `typescript-reviewer` was unavailable, so `architecture-strategist` performed the correctness review using the TypeScript checklist and direct data-flow inspection. This was not an independent `typescript-reviewer` run. No files were edited by the reviewer and no test suites were run.
+
+**2026-12-20 disposition addendum:** CTO T26–T39 are now recorded in canonical `decision-challenges.md`; this document remains the original findings input, not a current approval or a substitute for revised plan review. The canonical T35 ruling grants no AP-024 waiver. Production, credentials, customer data, and implementation remain blocked.
+
+## Critical Findings Requiring Binding Technical Rulings
+
+| Proposed ID | Finding and consequence | Required ruling |
+|---|---|---|
+| T26 | “Broker or proxy” is not yet an enforceable per-request boundary. A credential-release broker can leave direct OpenRouter requests/retries outside atomic caps and exact endpoints. Current lease acquisition also decrypts before the required verification/reservation sequence. | Select the concrete production architecture and exact verification→reservation→decryption→request→settlement sequence, including whether every OpenCode HTTP request must pass an inference proxy and how direct egress is denied. |
+| T27 | Continued runs can substitute runtime provider/model despite persisted provenance. Missing `dataClass` also fails open to `synthetic`, bypassing customer-data qualification. | Define `bindingSchemaVersion`, strict non-coercing parsing, persisted binding as sole identity authority, runtime facilities versus identity, and required explicit `dataClass` on every production path with safe cancellation/erasure. |
+| T28 | Actor, credential owner, workspace, and cap tenancy are not bound into one tuple. Two users in one workspace or one user across workspaces can mix content authority, credential ownership, and budget debit. | Define the authoritative actor/credential-owner/workspace/organization/run/route/key-purpose/version/lease tuple, shared-run continuation authority, repository scope, and ledger RPC authorization. |
+| T29 | Cap settlement has contradictory duplicate, unknown-cost, and crash semantics. Duplicate rejection can break normal retries; post-dispatch unknown actual cannot be “stopped” retroactively; crash/restart/response-loss/DB-failure and late/out-of-order behavior are unspecified. Authorized in-flight overage is also conflated with cap breach. | Define reservation states and transactional invariants for pre-request unknown estimate, post-dispatch unknown actual, idempotent duplicates versus ID/payload conflict, under/over-estimate, price/token versioning, expiry/reconciliation, crash/cancel/logout/dispose/restart/response loss/DB failure, and authorized versus unauthorized overage. |
+| T30 | Lifecycle safety and non-destructive rotation lack implementable writer paths. Eligibility before DELETE can trap credentials; cancellation currently acquires a lease; `(user_id,provider)` upsert has no version history or independent local/provider revocation states. | Separate connect/inference eligibility from owner-authorized delete/revoke/cancel/reconcile/erase with flags off and no inference decryption. Define exposure settlement and transactional versioned rotation with bounded rollback and local/provider propagation/deletion/backup/offboarding states. |
+| T31 | Default-zero budgets and unknown residency have loaders but no authoritative writers, creating permanent zero/unknown or an unaudited cap-increase path. | Define server-side versioned budget-policy and region/data-class writers with actor authorization, tenant scope, audit history, effective time, concurrency semantics, and settings projection. |
+| T32 | Usage provenance needs versioned data shapes. Numeric clamping makes missing/malformed/negative tokens indistinguishable from real zero, and old events cannot be reduced safely. | Version per-metric `reported|estimated|unavailable` provenance and request/generation/reservation correlation. Define old/missing/malformed behavior, explicit-zero rules, persistence/WS/reducer/UI behavior, and late/duplicate generations. |
+| T33 | Migration 208/209 deployment and down-migration ordering is unspecified, allowing old-app/new-schema and new-app/old-schema bypasses and orphaned in-flight reservations. Provider-check down migration can also block credential deletion. | Define expand/contract ordering, additive-first strict dual-shape readers, old-shape inference refusal, application rollback before destructive changes, append-only cap/audit records, destructive-down prohibitions during active reservations, and rolling deploy/rollback/down tests with lifecycle deletion preserved. |
+| T34 | Sink-failure observability is not proven independent, and the five-minute heartbeat is stated as existing before its writer/reader chain exists. An event through the failed chain cannot page. | Define pino/Vector/Better Stack/Sentry/recipient outage matrix, independent dead-man/external alert and local fail-closed denial, total/partitioned outage tests, and heartbeat `design-target` status until implementation exists. Assign the work package. |
+| T35 | Immutable replacement lacks dark-launch sequencing and real rollback coverage. Scratch revert does not prove host destroy/create, volume preservation, origin reconciliation, host-key recapture, downtime, or drained state. Known-bad/canary/probe writes also need AP-024 actor/verdict separation; AP-023 counters need anti-subshell/verdict-helper mechanics. | Require non-blocking strict proof on at least one real deploy before a blocking/draining gate, a separately estimated real replacement/rollback exercise, independent actor/credentials/write/verdict surfaces with no AP-024 waiver, and AP-023 counter/floor/conservation mechanics. |
+
+## High-Severity Findings to Apply Mechanically
+
+- **H1 — Lifecycle/version writers:** T30 includes the required owner-authorized lifecycle and versioned rotation mechanics; no separate operator question.
+- **H2 — Budget/residency writers:** T31 includes the required authoritative write paths and audit history.
+- **H3 — Usage shapes:** T32 includes versioned per-metric provenance and removes numeric clamping.
+- **H4 — Migration ordering:** T33 includes expand/contract and in-flight safety.
+- **H5 — Observability independence:** T34 includes outage independence and honest `design-target` heartbeat status.
+- **H6 — Dark launch:** T35 applies `wg-dark-launch-deploy-gates`: new strict checks must run non-blocking on at least one real deploy before becoming blocking/draining gates. Actual replacement/rollback execution is separately estimated in WBS D5.
+- **H7 — Guard mechanics:** T35 includes AP-023 derived populations, counter increments outside subshells/verdict helpers, direct `printf >&2` + `exit 1` floors, conservation checks, and mutation tests for dropped rows/no-op helpers. AP-024 requires independent writer/verdict surfaces; canonical T35 grants no waiver.
+- **H8 — Encryption ledger:** Add distinct rows for BYOK inference keys, management keys, Model 1 inference keys, parent control-plane credentials, one-time recovery material, and broker transient/crash handling. Each row names purpose/version metadata, KDF/AAD and tenant binding, backup/retention, rotation/revocation, zeroization limits, evidence, and disclosure anchor. This extends T24 rather than creating a new architecture.
+- **H9 — TypeScript contracts:** Add cross-consumer censuses for shared-type widening and all three discriminated-union patterns (`never` rails, `.kind ===`, `?.kind ===`), runtime schema narrowing at HTTP/DB/WS boundaries, `next typegen`, `tsc --noEmit`, `next build` route-export validation, and project lint/format checks.
+- **H10 — WBS traceability:** Stable F/N/Q identifiers and single accountable owners are recorded in `wbs-estimate.md` v2.1. Inline phase ranges are withdrawn. Support/readiness and actual replacement work are explicitly packaged; D5 covers actual production replacement/rollback evidence rather than assuming it is free. Contributor-link and arithmetic checks remain subject to revised CTO/CFO review.
+
+## Review Disposition
+
+The original T26–T35 findings have canonical CTO rulings, and T36–T39 additionally record customer authorization, the net-new broker, separate cap ledger, and canonical JSONB binding contracts. Mechanical documentation corrections are being applied and verified before revised plan review. This review file selects no production architecture by itself and grants no AP-024 waiver, production approval, credential/customer-data authorization, or implementation start. The technical-ruling gate and revised plan/WBS reviews remain required.
