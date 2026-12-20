@@ -71,7 +71,14 @@ describe("OpenCode generated documents and conditional architecture record", () 
 
   test("ADR-339 is additive and preserves every pre-addendum byte and residual", () => {
     const current = readFileSync(adrPath, "utf-8");
-    const original = Bun.spawnSync(["git", "show", `HEAD:${adrRelative}`], {
+    const addendum = Bun.spawnSync(
+      ["git", "log", "-1", "--format=%H", "--fixed-strings", "--grep=feat(review): document enhanced seat authority", "--", adrRelative],
+      { cwd: repoRoot, env: gitCleanEnv(), stdout: "pipe", stderr: "pipe" },
+    );
+    expect(addendum.exitCode).toBe(0);
+    const addendumSha = addendum.stdout.toString().trim();
+    expect(addendumSha).toMatch(/^[0-9a-f]{40}$/);
+    const original = Bun.spawnSync(["git", "show", `${addendumSha}^:${adrRelative}`], {
       cwd: repoRoot,
       env: gitCleanEnv(),
       stdout: "pipe",
