@@ -1385,7 +1385,7 @@ Dated bodies above are left as written.
 
 ## Amendment — 2026-12-18 (#14320): the in-job step gate replaces detect → heavy → aggregator for three path-gated required checks
 
-Append-only; nothing above is edited. Rulings: `knowledge-base/project/specs/feat-one-shot-14320-collapse-fast-path-required/decision-challenges.md`.
+Append-only; nothing above is edited. Rulings: `knowledge-base/project/specs/archive/20261220-134350-feat-one-shot-14320-collapse-fast-path-required/decision-challenges.md`.
 
 **What changed.** `sentry-destroy-required` (`apply-sentry-infra.yml`), `rundevoo-destroy-required`
 (`apply-rundevoo-infra.yml`) and `vendor-pin-required` (`vendor-pin-verify.yml`) are no longer an
@@ -1450,7 +1450,7 @@ kill switch or census, so ADR-276 Decision 3(g) does not apply.
 `scripts/required-check-wallclock-bounds.tsv` and ADR-276 Decision 4.
 
 **Measured saving.** The BEFORE sample (2026-12-18, `decompose-check-latency-14041.sh --sample 30`,
-saved in `knowledge-base/project/specs/feat-one-shot-14320-collapse-fast-path-required/latency-before.md`)
+saved in `knowledge-base/project/specs/archive/20261220-134350-feat-one-shot-14320-collapse-fast-path-required/latency-before.md`)
 puts the tail-mean DAG wait of the six (context, surface) rows at 58-217 s. That wait is the hop this
 change removes. The expected AFTER value is about 0 s, because on the fast path the required job is the
 run's first and only non-skipped job. The follow-through probe
