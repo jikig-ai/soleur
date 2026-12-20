@@ -1,3 +1,4 @@
+import "./lib/opencode-host-effect-mock";
 import { describe, expect, test } from "bun:test";
 import { createHash } from "crypto";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "fs";
@@ -12,7 +13,7 @@ import {
   installOpenCodeAdapter,
   installProblems,
 } from "../scripts/install-opencode-adapter";
-import { defaultAdapterFreshness } from "../opencode/plugin";
+const { defaultAdapterFreshness } = await import("../opencode/plugin");
 
 function workspace(): { target: string; checkout: string } {
   const base = mkdtempSync(join(tmpdir(), "soleur-opencode-install-"));

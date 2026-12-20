@@ -1,13 +1,17 @@
+import "./lib/opencode-host-effect-mock";
 import { describe, expect, test } from "bun:test";
 import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync, mkdirSync } from "fs";
 import { tmpdir } from "os";
 import { join, resolve } from "path";
-import {
+import type { DecideOptions, PermissionEvaluateEvent, ScriptRunner, SetupContext } from "../opencode/plugin";
+
+const { Tool } = await import("@opencode/plugin/effect");
+const {
   claudeToolName,
   compactionDirective,
   createSetup,
-  decideBash as decideBashWithAuthority,
-  decidePermission as decidePermissionWithAuthority,
+  decideBash: decideBashWithAuthority,
+  decidePermission: decidePermissionWithAuthority,
   decidesBash,
   decisionMessage,
   guardEnvelope,
@@ -18,11 +22,7 @@ import {
   resolveWorkdir,
   rulesInjection,
   stripFrontmatter,
-  type DecideOptions,
-  type PermissionEvaluateEvent,
-  type ScriptRunner,
-  type SetupContext,
-} from "../opencode/plugin";
+} = await import("../opencode/plugin");
 
 const pluginRoot = resolve(import.meta.dir, "..");
 const repoRoot = resolve(pluginRoot, "../..");
@@ -136,12 +136,15 @@ describe("opencode plugin — the load shape the runtime requires", () => {
     expect(typeof module.default.setup).toBe("function");
   });
 
-  test("the module has no runtime dependency — nothing but node: builtins is imported", () => {
+  test("the only non-node import is the host-provided Tool constructor", () => {
     const source = readFileSync(join(pluginRoot, "opencode/plugin.ts"), "utf8");
     const imports = source.split("\n").filter((line) => /^import\b/.test(line));
     expect(imports.length).toBeGreaterThan(0);
-    for (const line of imports) expect(line).toContain('from "node:');
-    expect(source).not.toContain('from "@opencode');
+    const hostImports = imports.filter((line) => line.includes("@opencode"));
+    expect(hostImports).toEqual(['import { Tool } from "@opencode/plugin/effect";']);
+    for (const line of imports.filter((entry) => !entry.includes("@opencode"))) expect(line).toContain('from "node:');
+    expect(imports.some((line) => line.includes("@opencode/schema/tool"))).toBe(false);
+    expect(imports.some((line) => line.includes("sync-opencode-adapter") || line.includes("agent-registry"))).toBe(false);
   });
 });
 
@@ -1064,17 +1067,24 @@ describe("opencode hook disposition ledger", () => {
     expect(operatorStage[0]).toContain("absent-with-reason");
   });
 
-  test("the capture-only binding is recorded as a binding, with what it does and does not deliver", () => {
-    // #10819: `tool.execute.before` used to sit in the rejected-surfaces case above, because it
-    // was unbound. It is bound now — as a capture — and a row that still reads "absent" would be
-    // a false record. All three fields are asserted: disposition, binding call site, and the
-    // reason, because the disposition alone would also pass for a binding that delivers a decision.
+  test("Bash capture and top-level execute have distinct measured ledger rows", () => {
     const rows = ledger.filter((row) => row[1].includes('ctx.tool.hook("execute.before")'));
-    expect(rows.length).toBe(1);
-    expect(rows[0][2]).toBe("PreToolUse");
-    expect(rows[0][4]).toBe("bind");
-    expect(rows[0][5]).toContain("capture-only");
-    expect(rows[0][5]).toContain("delivers no decision");
+    expect(rows.length).toBe(2);
+    const capture = rows.filter((row) => row[3] === "Bash" && row[5].includes("capture-only"));
+    expect(capture.length).toBe(1);
+    expect(capture[0][2]).toBe("PreToolUse");
+    expect(capture[0][4]).toBe("bind");
+    expect(capture[0][5]).toContain("delivers no decision");
+
+    const execute = rows.filter((row) => row[3] === "execute");
+    expect(execute.length).toBe(1);
+    expect(execute[0][2]).toBe("PreToolUse");
+    expect(execute[0][4]).toBe("downgraded");
+    expect(execute[0][5]).toContain("RS-EXECUTE");
+    expect(execute[0][5]).toContain("GUARD_RUN_FAILURE");
+    expect(execute[0][5]).toContain("nested tools retain independent hooks");
+    expect(execute[0][5]).toContain("Non-review execute is not a sandbox");
+    expect(execute[0][5]).toContain("direct shell and execute canaries");
   });
 
   test("the one downgrade that matters is recorded by name", () => {
@@ -1767,6 +1777,157 @@ describe("opencode plugin — fresh identity and review-shell authority", () => 
       expect(runs.length).toBe(0);
     } finally {
       rmSync(root, { recursive: true, force: true });
+    }
+  });
+});
+
+async function captureToolError(handler: () => unknown): Promise<unknown> {
+  try {
+    await handler();
+    return undefined;
+  } catch (error) {
+    return error;
+  }
+}
+
+function expectStructuredToolError(error: unknown, code: string): void {
+  expect(error).toBeInstanceOf(Tool.Error);
+  if (!(error instanceof Error)) throw new Error("structured Tool.Error was not an Error instance");
+  expect(error.name).toBe("Tool.Error");
+  expect(error.message).toContain(code);
+}
+
+describe("opencode plugin — top-level execute authority", () => {
+  test("an exact review identity receives structured Tool.Error RS-EXECUTE before execution", async () => {
+    const root = authorityFixture();
+    try {
+      const { runs, run } = fakeRunner("", "", "");
+      const { ctx, handlers } = fakeContext();
+      await createSetup(run, root, () => {}, () => {}, () => ({ status: "clean" }))(ctx);
+      const error = await captureToolError(() =>
+        handlers["tool:execute.before"]({
+          tool: "execute",
+          agent: "engineering/review/code-simplicity-reviewer",
+          input: { code: "void 0" },
+        }),
+      );
+      expectStructuredToolError(error, "RS-EXECUTE");
+      expect(runs.length).toBe(0);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("verified main, non-review, and hidden internal execute calls remain unchanged", async () => {
+    const root = authorityFixture();
+    try {
+      for (const agent of ["build", "plan", "general", "explore", "compaction", "title", "summary", "engineering/cto"]) {
+        const { runs, run } = fakeRunner("", "", "");
+        const { ctx, handlers } = fakeContext();
+        await createSetup(run, root, () => {}, () => {}, () => ({ status: "clean" }))(ctx);
+        const error = await captureToolError(() =>
+          handlers["tool:execute.before"]({ tool: "execute", agent, input: { code: "void 0" } }),
+        );
+        expect(error, agent).toBeUndefined();
+        expect(runs.length, agent).toBe(0);
+      }
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("unknown, missing, and malformed execute identities fail closed with GUARD_RUN_FAILURE", async () => {
+    const root = authorityFixture();
+    try {
+      for (const agent of [undefined, null, 42, "", "unknown/custom", { id: "build" }, ["build"]]) {
+        const { runs, run } = fakeRunner("", "", "");
+        const { ctx, handlers } = fakeContext();
+        await createSetup(run, root, () => {}, () => {}, () => ({ status: "clean" }))(ctx);
+        const error = await captureToolError(() =>
+          handlers["tool:execute.before"]({ tool: "execute", agent, input: { code: "void 0" } }),
+        );
+        expectStructuredToolError(error, GUARD_RUN_FAILURE);
+        expect(runs.length).toBe(0);
+      }
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("invalid or newly stale execute authority fails closed on the next call", async () => {
+    const root = authorityFixture();
+    try {
+      const { runs, run } = fakeRunner("", "", "");
+      const { ctx, handlers } = fakeContext();
+      await createSetup(run, root, () => {}, () => {}, () => ({ status: "clean" }))(ctx);
+      const first = await captureToolError(() =>
+        handlers["tool:execute.before"]({ tool: "execute", agent: "build", input: { code: "void 0" } }),
+      );
+      expect(first).toBeUndefined();
+      const path = join(root, "opencode", "opencode.json");
+      const document = JSON.parse(readFileSync(path, "utf-8")) as { defaultPolicy: unknown };
+      document.defaultPolicy = "allow";
+      writeFileSync(path, JSON.stringify(document));
+      const second = await captureToolError(() =>
+        handlers["tool:execute.before"]({ tool: "execute", agent: "build", input: { code: "void 0" } }),
+      );
+      expectStructuredToolError(second, GUARD_RUN_FAILURE);
+      expect(runs.length).toBe(0);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("execute refusal does not disable nested shell capture, permission hooks, or never-throw containment", async () => {
+    const root = authorityFixture();
+    const session = mkdtempSync(join(tmpdir(), "oc-execute-session-"));
+    const workdir = mkdtempSync(join(tmpdir(), "oc-execute-workdir-"));
+    try {
+      const { runs, run } = fakeRunner("", "", "");
+      const { ctx, handlers } = fakeContext({ directory: session });
+      await createSetup(run, root, () => {}, () => {}, () => ({ status: "clean" }))(ctx);
+      const denied = await captureToolError(() =>
+        handlers["tool:execute.before"]({
+          tool: "execute",
+          agent: "engineering/review/code-simplicity-reviewer",
+          input: { code: "void 0" },
+        }),
+      );
+      expectStructuredToolError(denied, "RS-EXECUTE");
+
+      const hostile = await captureToolError(() =>
+        handlers["tool:execute.before"]({ tool: "shell", id: "hostile", messageID: "msg", input: { workdir: 42 } }),
+      );
+      expect(hostile).toBeUndefined();
+      const captured = await captureToolError(() =>
+        handlers["tool:execute.before"]({
+          tool: "shell",
+          id: "call_nested",
+          messageID: "msg_nested",
+          agent: "engineering/review/code-simplicity-reviewer",
+          input: { workdir },
+        }),
+      );
+      expect(captured).toBeUndefined();
+      const event = {
+        action: "shell",
+        resources: ["ls"],
+        agent: "engineering/review/code-simplicity-reviewer",
+        source: { type: "tool", id: "call_nested", messageID: "msg_nested" },
+        effect: "allow" as const,
+      };
+      handlers["permission:evaluate"](event);
+      expect(event.effect).toBe("allow");
+      expect(runs.length).toBe(3);
+      for (const call of runs) {
+        const envelope = JSON.parse(call.stdin);
+        expect(envelope.cwd).toBe(realpathSync(workdir));
+        expect(envelope.agent_type).toBe("soleur:engineering:review:code-simplicity-reviewer");
+      }
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+      rmSync(session, { recursive: true, force: true });
+      rmSync(workdir, { recursive: true, force: true });
     }
   });
 });

@@ -6,10 +6,9 @@
  * export carrying an `id` and a `setup` function. The V1 named-export form
  * (`export const Soleur = async (ctx) => ({ hooks })`) is rejected outright:
  *   `Plugin must export a default definition with an id and an effect or setup function.`
- * A plain object importing only `node:` builtins is enough to load (arms B/C), so this
- * module deliberately imports nothing from `@opencode/plugin` and carries no runtime
- * dependency. That is also why the pin task resolves to "nothing to pin": there is no vendor
- * package on the module's import graph (measurement §6.6, "Package identity").
+ * A plain object importing `node:` builtins plus the host-provided `Tool` constructor is enough
+ * to load (arms B/C). The only non-node import is `@opencode/plugin/effect`, supplied by the
+ * host; no generator, agent-registry, schema-tool, or other package enters the import graph.
  *
  * WHY THIS FILE IS NOT GENERATED. It holds dispatch logic that has to be unit-tested by
  * import, and a generator-owned template string cannot be imported. The generator therefore
@@ -26,12 +25,12 @@
  *   - `effect = "ask"` + `message` ⇒ the tool stays `running` awaiting a decision. A real
  *     prompt, so a guard's `ask` is delivered as an `ask` and NOT downgraded to a refusal.
  *
- * `ctx.tool.hook("execute.before")` is bound **as a capture, never as a guard** (#10819). It fires
- * *before* the permission hook, and its only refusal channel is a thrown error, so a `deny`-or-`ask`
- * there would collapse into a throw and preempt the real ask behind it. What it *can* do without
- * deciding anything is publish `input.workdir`, the one value the permission event does not carry:
- * a `shell` call with `workdir=$HOME` was judged against the session directory, so `rm -rf *` was
- * allowed that the destructive guard **denies** in the directory the command asked for. The
+ * `ctx.tool.hook("execute.before")` has two independent branches. Top-level `execute` uses fresh
+ * identity classification and throws the host's structured `Tool.Error` before execution; nested
+ * tools keep their own hooks. A `shell` call remains **capture-only** (#10819): it publishes
+ * `input.workdir`, the value the permission event does not carry, and never throws into the real
+ * ask. A shell call with `workdir=$HOME` was judged against the session directory, so `rm -rf *`
+ * was allowed that the destructive guard **denies** in the directory the command asked for. The
  * permission hook consumes that capture by call key and passes it as the envelope `cwd`.
  *
  * INVARIANTS. (1) One predicate, `decidesBash`, answers "is this a call the Bash guards see" — and
@@ -52,6 +51,7 @@
 import { spawnSync } from "node:child_process";
 import { appendFileSync, existsSync, lstatSync, readFileSync, readdirSync, realpathSync, statSync } from "node:fs";
 import { basename, join, relative, resolve } from "node:path";
+import { Tool } from "@opencode/plugin/effect";
 
 /** Replaced in place by `install-opencode-adapter.ts` with the checkout path. */
 const INSTALLED_ROOT = "__SOLEUR_PLUGIN_ROOT__";
@@ -632,6 +632,40 @@ function runGuard(guard: RuntimeGuard, envelope: string, cwd: string, runner: Sc
   };
 }
 
+type FreshClassification =
+  | { readonly kind: "verified"; readonly authority: RuntimeAuthority; readonly classification: RuntimeClassification }
+  | { readonly kind: "denied"; readonly decision: GuardDecision };
+
+function classifyFreshIdentity(pluginRoot: string, options: DecideOptions): FreshClassification {
+  let authority: RuntimeAuthority;
+  try {
+    const reader = options.authorityReader ?? readAuthoritySnapshot;
+    authority = validateAuthoritySnapshot(reader(pluginRoot));
+  } catch (error) {
+    return {
+      kind: "denied",
+      decision: {
+        guard: AUTHORITY_INVALID,
+        decision: "deny",
+        reason: `authority validation failed: ${clip(String(error))}. The command was NOT run.`,
+      },
+    };
+  }
+  const classification =
+    typeof options.agent === "string" && options.agent !== "" ? authority.classifications.get(options.agent) : undefined;
+  if (classification === undefined) {
+    return {
+      kind: "denied",
+      decision: {
+        guard: UNCLASSIFIED_AGENT,
+        decision: "deny",
+        reason: "the OpenCode agent identity is missing, malformed, or absent from fresh authority tuples. The command was NOT run.",
+      },
+    };
+  }
+  return { kind: "verified", authority, classification };
+}
+
 /**
  * Validate fresh authority and classify the exact OpenCode identity before running any guard.
  * Verified main/non-review calls retain first-decision-wins. Exact review calls carry canonical
@@ -646,26 +680,9 @@ export function decideBash(
   options: DecideOptions = {},
 ): GuardDecision | undefined {
   if (!decidesBash(tool)) return undefined;
-  let authority: RuntimeAuthority;
-  try {
-    const reader = options.authorityReader ?? readAuthoritySnapshot;
-    authority = validateAuthoritySnapshot(reader(pluginRoot));
-  } catch (error) {
-    return {
-      guard: AUTHORITY_INVALID,
-      decision: "deny",
-      reason: `authority validation failed: ${clip(String(error))}. The command was NOT run.`,
-    };
-  }
-  const classification =
-    typeof options.agent === "string" && options.agent !== "" ? authority.classifications.get(options.agent) : undefined;
-  if (classification === undefined) {
-    return {
-      guard: UNCLASSIFIED_AGENT,
-      decision: "deny",
-      reason: "the OpenCode agent identity is missing, malformed, or absent from fresh authority tuples. The command was NOT run.",
-    };
-  }
+  const classified = classifyFreshIdentity(pluginRoot, options);
+  if (classified.kind === "denied") return classified.decision;
+  const { authority, classification } = classified;
   const review = classification.class === "review";
   const envelope = guardEnvelope(tool, input, cwd, review ? { agentType: classification.canonicalId ?? undefined } : {});
   if (envelope === undefined) return undefined;
@@ -1148,10 +1165,11 @@ export function createSetup(
     });
 
     /**
-     * Capture-only (#10819): publish `input.workdir` for the decision above. Bound **after** the
-     * decision surface, so a runtime that rejects this registration cannot leave the guards
+     * Shell capture only (#10819): publish `input.workdir` for the decision above. Bound **after**
+     * the decision surface, so a runtime that rejects this registration cannot leave the guards
      * unbound; wrapped, because optional chaining covers an absent `tool` and not a rejecting
      * `hook()`. Never decides, never throws — a throw here would preempt the real ask behind it.
+     * Top-level execute refusal is deliberately outside this containment in `executeBefore`.
      */
     const capture = (event: ToolBeforeEvent): void => {
       try {
@@ -1179,11 +1197,30 @@ export function createSetup(
       }
     };
 
+    /** Top-level execute refusal is separate from Bash capture and never sends JavaScript to guards. */
+    const enforceExecute = (event: ToolBeforeEvent): void => {
+      const classified = classifyFreshIdentity(pluginRoot, { agent: event.agent, authorityReader });
+      if (classified.kind === "denied") {
+        throw new Tool.Error({ message: `${GUARD_RUN_FAILURE}: ${classified.decision.reason}` });
+      }
+      if (classified.classification.class === "review") {
+        throw new Tool.Error({ message: "RS-EXECUTE: top-level execute is refused for an exact review identity before execution." });
+      }
+    };
+
+    const executeBefore = (event: ToolBeforeEvent): void => {
+      if (event.tool === "execute") {
+        enforceExecute(event);
+        return;
+      }
+      capture(event);
+    };
+
     const noToolSurface = (reason: string): void => {
       announce(
         "no-tool-hook-surface",
-        `workdir-unavailable\treason=${field(reason)}`,
-        `this runtime offers no usable \`tool.execute.before\` surface (${clip(reason)}), so a shell call's \`workdir\` cannot be captured — every command is judged against the session directory, as before this fix. The permission guards remain bound.`,
+        `workdir-unavailable\texecute-unenforced\treason=${field(reason)}`,
+        `this runtime offers no usable \`tool.execute.before\` surface (${clip(reason)}), so a shell call's \`workdir\` cannot be captured and top-level execute cannot be classified or refused — shell commands are judged against the session directory. The permission guards remain bound, but enhanced review coverage is unsupported.`,
       );
     };
 
@@ -1191,7 +1228,7 @@ export function createSetup(
       noToolSurface("the surface is absent");
     } else {
       try {
-        await ctx.tool.hook("execute.before", capture);
+        await ctx.tool.hook("execute.before", executeBefore);
       } catch (error) {
         noToolSurface(String(error));
       }
