@@ -66,3 +66,14 @@
 - Evidence storage: the existing `run-health-emit.sh` gains a strict minimized-evidence mode with non-zero validation/write failures and no new store; `run-health-schema.md` and `run-health-emit.test.sh` cover it. Default best-effort behavior remains unchanged.
 - Meta-guard and parser: `scripts/guard-vacuity-floor.test.sh` gains the live-evidence `PROMOTED_FILES`/deferred-ledger registration. Enhanced preflight requires a proven supported `execute.before` surface and strict duplicate/malformed registry rejection; announce-and-continue is not evidence.
 - Fixture correction: the existing no-machine-path assertion must compare against the temporary fixture root, not the real `pluginRoot`.
+
+## Work Phase
+
+### Errors
+
+- The first generator GREEN verification returned 18 pass / 3 fail. The implementation had regenerated tokenized public paths; the failures were incorrect fixtures: an added canonical agent now also drifts `opencode.json`, the token-safety fixture explicitly passed an absolute public root, and the independent CPO tuple had the wrong OpenCode ID/order. The fixtures were corrected without weakening the authority assertions. Separate `git diff --check` and search tool calls used a misspelled worktree path and did not execute; the correctly rooted reruns exited 0 or returned the expected search results. These visible errors are retained here for the compound phase rather than silently reclassified as passes.
+
+### Evidence
+
+- Task 1.1 RED: `.soleur/runs/feat-one-shot-14415-20261219T204322Z/red-generator.log` — 19 pass / 2 expected fail, 21 tests.
+- Task 1.2 GREEN: `.soleur/runs/feat-one-shot-14415-20261219T204322Z/green-generator-test-1.log` — 21 pass / 0 fail, 159 assertions. `bun plugins/soleur/scripts/sync-opencode-adapter.ts --check` printed `opencode-adapter ok` and exited 0; `git diff --check` exited 0. Generated public paths use `__SOLEUR_PLUGIN_ROOT__`; no worktree path remains in `opencode/opencode.json`.

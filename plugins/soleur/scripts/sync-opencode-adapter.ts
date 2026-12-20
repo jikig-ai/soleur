@@ -61,6 +61,129 @@ export interface CanonicalAgent {
   description: string;
 }
 
+export interface GuardTuple {
+  id: string;
+  script: string;
+}
+
+export type AgentClass = "main" | "non-review" | "review" | "internal-non-review";
+
+export interface AgentClassification {
+  opencodeId: string;
+  canonicalId: string | null;
+  class: AgentClass;
+}
+
+export interface ConfigFragment {
+  skills: string[];
+  instructions: string[];
+  bashGuards: GuardTuple[];
+  agentClassifications: AgentClassification[];
+  defaultPolicy: "deny-unclassified";
+}
+
+const BUILT_IN_CLASSIFICATIONS: readonly AgentClassification[] = [
+  { opencodeId: "build", canonicalId: null, class: "main" },
+  { opencodeId: "plan", canonicalId: null, class: "main" },
+  { opencodeId: "general", canonicalId: null, class: "non-review" },
+  { opencodeId: "explore", canonicalId: null, class: "non-review" },
+  { opencodeId: "compaction", canonicalId: null, class: "internal-non-review" },
+  { opencodeId: "title", canonicalId: null, class: "internal-non-review" },
+  { opencodeId: "summary", canonicalId: null, class: "internal-non-review" },
+];
+
+const ADAPTER_GUARD_IDS = [
+  "browser-snapshot-credential-guard",
+  "destructive-command-guard",
+  "review-seat-guard",
+] as const;
+
+const ADAPTER_ABSENT_GUARD_IDS = new Set(["operator-stage-approval"]);
+
+function objectValue(value: unknown, path: string): Record<string, unknown> {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) {
+    throw new Error(`${path} must be an object`);
+  }
+  return value as Record<string, unknown>;
+}
+
+function arrayValue(value: unknown, path: string): unknown[] {
+  if (!Array.isArray(value)) throw new Error(`${path} must be an array`);
+  return value;
+}
+
+function stringValue(value: unknown, path: string): string {
+  if (typeof value !== "string" || value === "") throw new Error(`${path} must be a non-empty string`);
+  return value;
+}
+
+function readJsonObject(path: string): Record<string, unknown> {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(readFileSync(path, "utf-8"));
+  } catch (error) {
+    throw new Error(`invalid JSON in ${path}: ${String(error)}`);
+  }
+  return objectValue(parsed, path);
+}
+
+function opencodeAgentId(path: string): string {
+  return path.replace(/^agents\//, "").replace(/\.md$/, "");
+}
+
+function isReviewAgent(agent: CanonicalAgent): boolean {
+  return agent.id.startsWith("soleur:engineering:review:") || agent.id === "soleur:engineering:research:git-history-analyzer";
+}
+
+function guardTuples(root: string): GuardTuple[] {
+  const document = readJsonObject(join(root, "hooks", "hooks.json"));
+  const hooks = objectValue(document["hooks"], "hooks.json hooks");
+  const registrations = arrayValue(hooks["PreToolUse"], "hooks.json PreToolUse");
+  const found = new Map<string, GuardTuple>();
+  for (const [index, value] of registrations.entries()) {
+    const registration = objectValue(value, `PreToolUse[${index}]`);
+    const commands = arrayValue(registration["hooks"], `PreToolUse[${index}].hooks`);
+    for (const [hookIndex, hookValue] of commands.entries()) {
+      const hook = objectValue(hookValue, `PreToolUse[${index}].hooks[${hookIndex}]`);
+      const command = stringValue(hook["command"], `PreToolUse[${index}].hooks[${hookIndex}].command`);
+      const match = command.match(/hooks\/([a-z-]+)\.sh/);
+      if (match === null) throw new Error(`unsupported guard command: ${command}`);
+      const id = match[1];
+      if (ADAPTER_ABSENT_GUARD_IDS.has(id)) continue;
+      if (!(ADAPTER_GUARD_IDS as readonly string[]).includes(id)) {
+        throw new Error(`unclassified PreToolUse guard requires an explicit adapter disposition: ${id}`);
+      }
+      if (found.has(id)) throw new Error(`duplicate guard registration: ${id}`);
+      found.set(id, { id, script: `hooks/${id}.sh` });
+    }
+  }
+  const missing = ADAPTER_GUARD_IDS.filter((id) => !found.has(id));
+  if (missing.length > 0) throw new Error(`missing required guard registrations: ${missing.join(", ")}`);
+  return ADAPTER_GUARD_IDS.map((id) => {
+    const guard = found.get(id);
+    if (guard === undefined) throw new Error(`missing guard tuple: ${id}`);
+    return guard;
+  });
+}
+
+function agentClassifications(root: string): AgentClassification[] {
+  const classifications = BUILT_IN_CLASSIFICATIONS.map((entry) => ({ ...entry }));
+  for (const agent of walkAgents(root)) {
+    classifications.push({
+      opencodeId: opencodeAgentId(agent.path),
+      canonicalId: agent.id,
+      class: isReviewAgent(agent) ? "review" : "non-review",
+    });
+  }
+  classifications.sort((a, b) => a.opencodeId.localeCompare(b.opencodeId));
+  const seen = new Set<string>();
+  for (const entry of classifications) {
+    if (seen.has(entry.opencodeId)) throw new Error(`duplicate OpenCode agent id: ${entry.opencodeId}`);
+    seen.add(entry.opencodeId);
+  }
+  return classifications;
+}
+
 function frontmatter(path: string): Record<string, unknown> {
   const raw = readFileSync(path, "utf-8");
   const match = raw.match(/^---\n([\s\S]*?)\n---\n?/);
@@ -167,20 +290,24 @@ function commandStub(name: string, description: string, record: Record<string, u
 }
 
 /**
- * The two config keys the adapter contributes, as one definition: this file emits the fragment
- * with the token standing in for the checkout, and `install-opencode-adapter.ts` unions the SAME
- * values (token resolved) into the operator's config. Two shapes written twice drift apart
- * silently — `test/opencode-adapter-install.test.ts` now pins the two copies to each other.
+ * The adapter's public config keys and private runtime authority, as one definition. Canonical
+ * hooks/agents are read from `canonicalRoot`; public paths are emitted from `publicRoot` (the
+ * token when the tree is committed). Keeping those roots separate prevents a fixture or an
+ * installed copy from proving its own authority. The installer unions only `skills` and
+ * `instructions` into operator config; private members never take that path.
  */
-export function configFragmentValues(root: string): { skills: string[]; instructions: string[] } {
+export function configFragmentValues(canonicalRoot: string, publicRoot = PLUGIN_ROOT_TOKEN): ConfigFragment {
   return {
-    skills: [join(root, "skills")],
-    instructions: [join(root, ADAPTER_DIR, "INSTRUCTIONS.md")],
+    skills: [join(publicRoot, "skills")],
+    instructions: [join(publicRoot, ADAPTER_DIR, "INSTRUCTIONS.md")],
+    bashGuards: guardTuples(canonicalRoot),
+    agentClassifications: agentClassifications(canonicalRoot),
+    defaultPolicy: "deny-unclassified",
   };
 }
 
-function configFragment(): string {
-  return `${JSON.stringify(configFragmentValues(PLUGIN_ROOT_TOKEN), null, 2)}\n`;
+function configFragment(canonicalRoot: string, publicRoot = PLUGIN_ROOT_TOKEN): string {
+  return `${JSON.stringify(configFragmentValues(canonicalRoot, publicRoot), null, 2)}\n`;
 }
 
 function instructions(): string {
@@ -379,7 +506,7 @@ function instructions(): string {
  * Every file this generator owns, keyed by plugin-root-relative path.
  * The map is the whole truth: `--check` compares the committed tree against it.
  */
-export function expectedOpenCodeAdapter(root: string): Map<string, string> {
+export function expectedOpenCodeAdapter(root: string, publicRoot = PLUGIN_ROOT_TOKEN): Map<string, string> {
   const files = new Map<string, string>();
   for (const agent of walkAgents(root)) {
     // The stub path IS the id: `agents/engineering/cto.md` → `opencode/agents/engineering/cto.md`
@@ -391,7 +518,7 @@ export function expectedOpenCodeAdapter(root: string): Map<string, string> {
     const description = typeof record["description"] === "string" ? record["description"] : "";
     files.set(`${ADAPTER_DIR}/commands/${name}.md`, commandStub(name, description, record));
   }
-  files.set(`${ADAPTER_DIR}/opencode.json`, configFragment());
+  files.set(`${ADAPTER_DIR}/opencode.json`, configFragment(root, publicRoot));
   files.set(`${ADAPTER_DIR}/INSTRUCTIONS.md`, instructions());
   return files;
 }
@@ -422,8 +549,8 @@ function committedOpenCodeAdapter(root: string): string[] {
 }
 
 /** Drift between the committed tree and a fresh walk. Empty means clean. */
-export function openCodeAdapterProblems(root: string): string[] {
-  const expected = expectedOpenCodeAdapter(root);
+export function openCodeAdapterProblems(root: string, publicRoot = PLUGIN_ROOT_TOKEN): string[] {
+  const expected = expectedOpenCodeAdapter(root, publicRoot);
   const problems: string[] = [];
   for (const [path, content] of expected) {
     const full = join(root, path);
@@ -445,8 +572,8 @@ export function openCodeAdapterProblems(root: string): string[] {
 }
 
 /** Write the whole tree, then report the post-write check (which catches stale extras). */
-export function writeOpenCodeAdapter(root: string): string[] {
-  const expected = expectedOpenCodeAdapter(root);
+export function writeOpenCodeAdapter(root: string, publicRoot = PLUGIN_ROOT_TOKEN): string[] {
+  const expected = expectedOpenCodeAdapter(root, publicRoot);
   for (const [path, content] of expected) {
     const full = join(root, path);
     mkdirSync(dirname(full), { recursive: true });
@@ -457,7 +584,7 @@ export function writeOpenCodeAdapter(root: string): string[] {
   for (const path of committedOpenCodeAdapter(root)) {
     if (!expected.has(path) && !isAdapterSource(path)) rmSync(join(root, path), { force: true });
   }
-  return openCodeAdapterProblems(root);
+  return openCodeAdapterProblems(root, publicRoot);
 }
 
 export function parseRoot(argv: readonly string[]): string {
