@@ -181,6 +181,8 @@ census_extra() { # <root> ; reads root-relative paths on stdin; prints each lib-
   done
 }
 census_list() { git -C "$REPO_ROOT" ls-files -- '*.sh' | grep -vE '(\.test\.sh$|(^|/)tests?/)'; }
+CENSUS_N="$(census_list | grep -c .)" || true
+if [[ "$CENSUS_N" =~ ^[0-9]+$ ]] && (( CENSUS_N >= 200 )); then pass "census population is real ($CENSUS_N shell files; review TD-FR2)"; else fail "census population collapsed: ${CENSUS_N:-none} shell files (git ls-files failed?)"; fi
 check "census: no lib-reading shell file outside the manifest" "" "$(census_list | census_extra "$REPO_ROOT")"
 CEN_DIR="$TMP_ROOT/census"; mkdir -p "$CEN_DIR"
 assert_fixture_dir "$CEN_DIR"
@@ -199,15 +201,20 @@ check "census mutant: a sixth shell file naming the lib in code is red, a commen
 # entry (apps/web-platform/infra/run-registered-suites.sh) is not the entry. The lib's own path is exempt: every
 # consumer must name it. Residual: an entry assembled from fragments ('bearer-' 'curl.sh') is not seen.
 entry_ere() { # <entry> ; ERE matching the entry as a whole token
-  local esc tail='([^A-Za-z0-9_-]|$)'
-  esc="$(printf '%s' "$1" | sed -E 's/[].^$*+?(){}|\\[]/\\&/g')"
-  [[ "$1" == */ ]] && tail='([^A-Za-z0-9_]|$)'
+  local e="$1" esc tail='([^A-Za-z0-9_-]|$)'
+  # A directory entry is matched with or without its slash (`infra*`, `${f#…/infra}`, review CQ-F2): the bare
+  # name then ends the token, or the slash is followed by no further path character.
+  if [[ "$e" == */ ]]; then e="${e%/}"; tail='(/([^A-Za-z0-9_]|$)|[^A-Za-z0-9_./-]|$)'; fi
+  esc="$(printf '%s' "$e" | sed -E 's/[].^$*+?(){}|\\[]/\\&/g')"
   printf '(^|[^A-Za-z0-9_.-])%s%s' "$esc" "$tail"
 }
 literal_hits() { # <file> ; prints "<n> <entry>|" per entry with a whole-token copy, or nothing
   local txt e n
-  # Regex spellings normalised first, so `\.github/...` or `action[.]yml` in a pattern is still the entry.
-  txt="$(code_only "$1" | grep -vE '^[[:space:]]*(echo|printf)[[:space:]]' | sed -E 's/\[\.\]/./g; s/\\\././g')"
+  # Only a PURE message line (`echo "…"`, optionally to stderr) is skipped: an echo or printf feeding a pipe or a
+  # list decides (review CQ-F1/TD-FR3). Regex spellings are normalised, so `\.github/…`, `action[.]yml`, `\/`,
+  # `[/]` and `[-]` in a pattern are still the entry.
+  txt="$(code_only "$1" | grep -vE '^[[:space:]]*echo[[:space:]]+"[^"]*"[[:space:]]*(>&2)?[[:space:]]*$' \
+    | sed -E 's/\[\.\]/./g; s/\\\././g; s/\[\/\]/\//g; s/\\\//\//g; s/\[-\]/-/g')"
   for e in "${REAL[@]}"; do
     [[ "$e" == "$LIB_REL" ]] && continue
     n="$(grep -cE -- "$(entry_ere "$e")" <<<"$txt")" || true
@@ -232,6 +239,8 @@ done
 check "G4 ran one runner mutant per non-lib entry" "$(( ${#REAL[@]} - 1 ))" "$g4_i"
 g4_mutant RX "$RUNNER" 'grep -qE "^apps/web-platform/infra/" <<<"$_diff_names" && _infra_in_diff=1'
 g4_mutant W1 "$WAIT" "_hit=\$(grep -cF 'scripts/lib/bearer-curl.sh' <<<\"\$CHANGED\")"
+g4_mutant RE "$RUNNER" 'echo "$_diff_names" | grep -qF scripts/lib/bearer-curl.sh && _infra_in_diff=1'
+g4_mutant RG "$RUNNER" 'case "$f" in apps/web-platform/infra*) _infra_in_diff=1 ;; esac'
 g4_mutant O1 "$OWED" 'INFRA_RE="${INFRA_RE}|^\.github/actions/infra-credentials/action[.]yml$"'
 assert_fixture_dir "$G4_DIR"
 { cat "$RUNNER"; printf '%s\n' "# grep -qF 'scripts/lib/bearer-curl.sh' (a comment)" "  echo \"NOTE: apps/web-platform/infra/ was skipped\""; } > "$G4_DIR/prose.sh"
@@ -239,13 +248,14 @@ check "G4 must-pass: a comment and a message line naming entries are not copies"
 
 # Review F5: _affected_classify takes the FIRST matching row, so P4 is only about the array the runner really
 # routes to while the runner has exactly one row, and that row names AFFECTED_INFRA_RUNNER_PATHS.
-runner_rows() { code_only "$1" | grep -E '^[[:space:]]*"apps/web-platform/infra/run-registered-suites\.sh\|' ; }
-check "P4 premise: the runner has exactly one edge row, mapping to AFFECTED_INFRA_RUNNER_PATHS" \
-  '1 "apps/web-platform/infra/run-registered-suites.sh|AFFECTED_INFRA_RUNNER_PATHS"' \
-  "$(r="$(runner_rows "$AFF_LIB")"; printf '%s %s' "$(grep -c . <<<"$r")" "$(sed -E 's/^[[:space:]]+//' <<<"$r" | head -1)")"
+# Read from the SOURCED array (what the classifier walks), never from the text: prints "<rows> <first row's array>".
+runner_rows() { bash -c 'source "$1" >/dev/null 2>&1 || exit 3; n=0; t=""; for r in "${AFFECTED_CONSUMED_EDGES[@]}"; do [[ "${r%%|*}" == "apps/web-platform/infra/run-registered-suites.sh" ]] || continue; n=$((n + 1)); [[ -n "$t" ]] || t="${r#*|}"; done; printf "%s %s" "$n" "$t"' _ "$1"; }
+P4_PREMISE_OK="1 AFFECTED_INFRA_RUNNER_PATHS"
+check "P4 premise: the runner has exactly one edge row, and it maps to AFFECTED_INFRA_RUNNER_PATHS" "$P4_PREMISE_OK" "$(runner_rows "$AFF_LIB")"
 assert_fixture_dir "$G4_DIR"
 sed 's#^  "apps/web-platform/infra/run-registered-suites.sh|AFFECTED_INFRA_RUNNER_PATHS"$#  "apps/web-platform/infra/run-registered-suites.sh|AFFECTED_SCRIPTS_TEST_ALL_SH_PATHS"\n&#' "$AFF_LIB" > "$G4_DIR/aff-dup.sh"
-check "P4 premise mutant: a second runner row above the real one is red" "2" "$(runner_rows "$G4_DIR/aff-dup.sh" | grep -c .)"
+p4p="$(runner_rows "$G4_DIR/aff-dup.sh")"
+if [[ "$p4p" != "$P4_PREMISE_OK" ]]; then pass "P4 premise mutant: a second runner row above the real one is red ($p4p)"; else fail "P4 premise mutant survived: $p4p"; fi
 
 # =============================================================================
 # Guard 1 — P4: AFFECTED_INFRA_RUNNER_PATHS is the list plus THIS FILE, exactly (both directions, counts)
@@ -420,7 +430,7 @@ mrow TA6 "the receipt prints a constant" "$(lib_text "${REAL[@]}" "$SENTINEL")" 
 # its CONTIGUOUS assignments into a mutant. The self-test asserts passes == 1, so the literal is proven, not chosen.
 SELFTEST_PASSES=1
 REAL_PASSES=$((passes - SELFTEST_PASSES))
-MIN_CASES=75
+MIN_CASES=78
 if [[ "$fails" -eq 0 && "$REAL_PASSES" -lt "$MIN_CASES" ]]; then
   printf 'FATAL: anti-vacuity floor — %s real assertions passed, expected at least %s\n' \
     "$REAL_PASSES" "$MIN_CASES" >&2

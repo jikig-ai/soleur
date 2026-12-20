@@ -286,7 +286,7 @@ infra_state() { # echoes clean | infra | unresolved
       6) echo "battery-refusal-wait: scripts/lib/infra-triggers.sh unreadable (an empty entry)" >&2 ;;
       *) echo "battery-refusal-wait: scripts/lib/infra-triggers.sh unreadable (missing or source failed)" >&2 ;;
     esac
-    echo "battery-refusal-wait: if this branch predates the lib, rebase onto origin/main; never copy the lib in" >&2
+    echo "battery-refusal-wait: the exit-12 action is unchanged (the queued run covers it); if this branch predates the lib, never copy the lib in" >&2
     echo triggers-unreadable; return 0
   fi
   while IFS= read -r lit; do
