@@ -49,3 +49,20 @@
 
 - `git push` of `b23c0cd156` succeeded and GitHub reported nine vulnerabilities on the default branch. Read-only Dependabot API verification matched one critical (#435, Vite), seven medium (#434, #432, #431, #430, #429, #428, #427), and one low (#426, protobufjs) open alert.
 - This branch changes only four Markdown planning artifacts and no package manifest or lockfile. The alerts are pre-existing default-branch state, not introduced by this diff, and the existing Dependabot records are their durable trackers; no duplicate issue was filed and no dependency remediation was pulled into this issue.
+
+## Work Pre-flight
+
+- Cleanup completed with exit `0` and `logical_bytes=0`; no worktree was removed. The feature worktree is clean and no stash exists (`refs/stash` probe rc `1`).
+- `origin/main` advanced four commits. Rebase completed cleanly and was pushed with `--force-with-lease=feat-one-shot-14415:57c8aa71ce`; current HEAD is `58cb1382f4`. The diff again contains only the four planning documents.
+- Formatter setup changed nothing; initial format check passed (`RESULT exit=0`, 2133 Markdown files clean, Ruff and ESLint-test-dir ratchets OK). No design artifacts or baselined-file drawdown matches were found.
+- Execution tier is Tier C (sequential): current-source-dependent fixtures and shared RED→GREEN file dependencies leave fewer than three independent workstreams. `todo.md` now gives every implementation unit a RED predecessor.
+- Post-rebase target probes remain clear. Overlap preflight returned exit `13` again, adding unrelated CI-restructuring PR #14395, Cursor-capture PR #9745, and the already-classified Sentry PR #14248 (now also touching `run-health-schema.md`). Updated result: `prs=8626,9745,14248,14284,14350,14395`; disposition remains continue with notice.
+
+## Seam Survey Resolutions
+
+- Host constructor: official v2.6.4 and v2.6.6 `packages/plugin/src/effect/index.ts` export `Tool` from `@opencode/schema/tool`. An isolated config imported `@opencode/plugin/effect` and proved `HOST_TOOL_ERROR_TYPE=function`, `HOST_TOOL_ERROR_NAME=Tool.Error`, `HOST_TOOL_ERROR_MESSAGE=RS-EXECUTE`, and `HOST_TOOL_ERROR_INSTANCE=true`. The import test may name only this host-provided exception; `@opencode/schema/tool` and generator imports remain forbidden. Local CLI version is now v2.6.6, so final-runtime recapture is required.
+- Authority reading: fresh canonical walking and JSON validation stay in `plugin.ts` with Node built-ins only; `sync-opencode-adapter.ts` and `lib/agent-registry.ts` are not imported into the runtime plugin.
+- Vendored authority: enhanced coverage requires independent `--authority-root` or `--expected-authority-digest`. Missing independent authority is `authority-unverified`, even when file-presence checks pass; recovery requires trusted-source reinstall, restart, and both canaries. Jointly stale fixtures and independent expected digests are required.
+- Evidence storage: the existing `run-health-emit.sh` gains a strict minimized-evidence mode with non-zero validation/write failures and no new store; `run-health-schema.md` and `run-health-emit.test.sh` cover it. Default best-effort behavior remains unchanged.
+- Meta-guard and parser: `scripts/guard-vacuity-floor.test.sh` gains the live-evidence `PROMOTED_FILES`/deferred-ledger registration. Enhanced preflight requires a proven supported `execute.before` surface and strict duplicate/malformed registry rejection; announce-and-continue is not evidence.
+- Fixture correction: the existing no-machine-path assertion must compare against the temporary fixture root, not the real `pluginRoot`.
