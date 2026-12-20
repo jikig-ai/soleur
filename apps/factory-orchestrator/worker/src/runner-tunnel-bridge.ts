@@ -40,6 +40,7 @@ import {
   verifyCanonicalHmacResponse,
 } from "../../contract/canonical-hmac.ts";
 import {
+  PURGE_CLIENT_TIMEOUT_MS,
   PURGE_EXECUTION_EPOCH,
   RUNNER_RESPONSE_BODY_CAP_BYTES,
   WIRE_HEADERS,
@@ -544,7 +545,7 @@ export function createRunnerPurgeClient(deps: {
   readonly timeoutMs?: number;
 }): RunnerPurgeClient {
   const nowMs = deps.nowMs ?? (() => Date.now());
-  const timeoutMs = deps.timeoutMs ?? DEFAULT_RECONCILE_TIMEOUT_MS;
+  const timeoutMs = deps.timeoutMs ?? PURGE_CLIENT_TIMEOUT_MS;
   const purgePath = new URL(deps.config.purgeUrl).pathname;
   return {
     async purge(tenantIdHash: string): Promise<RunnerPurgeCallResult> {

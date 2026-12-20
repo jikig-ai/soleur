@@ -37,7 +37,7 @@ describe("D7 startup recovery", () => {
     await waitFor(() => engine.isRunning("run-a:implement"), "running");
     await first.stop(); // shutdown leaves the row running, as a crash would
     // A leftover workspace from the dead process (container tmpfs survives in this test).
-    mkdirSync(workspaceDirFor(dirs.workspaceRoot, "run-a:implement"), { recursive: true });
+    mkdirSync(workspaceDirFor(dirs.workspaceRoot, { opKey: "run-a:implement", executionEpoch: 1, stageAttempt: 1 }), { recursive: true });
 
     const transport = new FakeTransport();
     const listeningAtRecovery: boolean[] = [];
@@ -68,7 +68,7 @@ describe("D7 startup recovery", () => {
     expect(listeningAtRecovery).toEqual([false]);
     const row = runner.store!.getOps({ opKey: "run-a:implement", executionEpoch: 1, stageAttempt: 1 });
     expect(row).toMatchObject({ state: "completed", outcome: "failed", reason: "runner_restart_aborted" });
-    expect(existsSync(workspaceDirFor(dirs.workspaceRoot, "run-a:implement"))).toBe(false);
+    expect(existsSync(workspaceDirFor(dirs.workspaceRoot, { opKey: "run-a:implement", executionEpoch: 1, stageAttempt: 1 }))).toBe(false);
     await waitFor(() => transport.sent.length === 1, "restart callback");
     expect(transport.sent[0]?.body).toMatchObject({ outcome: "failed", reason: "runner_restart_aborted", stageAttempt: 1 });
     await waitFor(() => runner.store!.getOps({ opKey: "run-a:implement", executionEpoch: 1, stageAttempt: 1 })?.callbackState === "delivered", "delivered");

@@ -9,7 +9,9 @@
  *   running, delete its workspace, `abandoned`; 400/413 `abandoned` plus `callback_rejected`;
  *   401, 503, a transport error and any answer the table does not list (429, other 5xx, a WAF
  *   403, a 3xx) retry with jittered 2-60 s backoff until the stage deadline plus 15 minutes, then
- *   `abandoned`. Every move to `abandoned` logs `callback_abandoned` with `opKey` and `reason`.
+ *   `abandoned`. A callback still failing after `CALLBACK_BACKOFF_ESCALATE_AFTER_MS` keeps
+ *   doubling its backoff up to `CALLBACK_BACKOFF_PERSISTENT_MAX_MS`, and a run of same-reason
+ *   `callback_retry` lines is logged on its first retry and every `CALLBACK_RETRY_LOG_EVERY`th. Every move to `abandoned` logs `callback_abandoned` with `opKey` and `reason`.
  * - Deliveries live in a Map keyed by the ops primary key, each with its own controller and
  *   `done` promise; purge aborts a tenant's deliveries and shutdown awaits all of them.
  *
@@ -23,8 +25,11 @@ import { setTimeout as sleepFor } from "node:timers/promises";
 import { createCanonicalHmacHeader } from "../../factory-orchestrator/contract/canonical-hmac.ts";
 import {
   CALLBACK_ANSWER_CAP_BYTES,
+  CALLBACK_BACKOFF_ESCALATE_AFTER_MS,
   CALLBACK_BACKOFF_MAX_MS,
   CALLBACK_BACKOFF_MIN_MS,
+  CALLBACK_BACKOFF_PERSISTENT_MAX_MS,
+  CALLBACK_RETRY_LOG_EVERY,
   CALLBACK_DEADLINE_GRACE_MS,
   CALLBACK_PATH,
   CALLBACK_SEND_TIMEOUT_MS,
@@ -207,6 +212,24 @@ export function classifyAnswer(status: number | null): AnswerAction {
   return "retry";
 }
 
+/**
+ * The next un-jittered backoff base: double the previous one (the first is the D5 floor), capped
+ * at 60 s while the callback has failed for less than `CALLBACK_BACKOFF_ESCALATE_AFTER_MS`, and at
+ * `CALLBACK_BACKOFF_PERSISTENT_MAX_MS` after.
+ *
+ * @param previousBaseMs - The previous base, or 0 before the first retry.
+ * @param failingForMs - Time since the first failed send of this delivery.
+ */
+export function nextBackoffBaseMs(previousBaseMs: number, failingForMs: number): number {
+  const cap = failingForMs >= CALLBACK_BACKOFF_ESCALATE_AFTER_MS ? CALLBACK_BACKOFF_PERSISTENT_MAX_MS : CALLBACK_BACKOFF_MAX_MS;
+  return Math.min(cap, Math.max(CALLBACK_BACKOFF_MIN_MS, previousBaseMs * 2));
+}
+
+/** Whether the `retriesInRun`th consecutive same-reason retry writes a `callback_retry` line. */
+export function shouldLogRetry(retriesInRun: number): boolean {
+  return retriesInRun === 1 || retriesInRun % CALLBACK_RETRY_LOG_EVERY === 0;
+}
+
 /** The `reason` of a `callback_retry` line: the status class. */
 export function retryReason(status: number | null): string {
   if (status === null) return "transport_error";
@@ -223,7 +246,12 @@ export interface CallbackDeliveryDeps {
   readonly sleep: Sleep;
   readonly random: () => number;
   readonly newNonce: () => string;
-  readonly callbackSecret: string;
+  /**
+   * `null` when the secrets file is absent: no callback is signed (never with an empty key); each
+   * row stays `pending` for the next start with secrets, and one `invariant_violation
+   * reason=callback_secret_missing` line is logged per process.
+   */
+  readonly callbackSecret: string | null;
   readonly workerOrigin: string;
   /** D5 409/404/410: abort the attempt if still running and delete its workspace. */
   readonly onTerminalAnswer: (key: OpsKey) => void;
@@ -241,6 +269,7 @@ interface DeliveryEntry {
 export class CallbackDelivery {
   private readonly deps: CallbackDeliveryDeps;
   private readonly entries = new Map<string, DeliveryEntry>();
+  private secretMissingLogged = false;
 
   constructor(deps: CallbackDeliveryDeps) {
     this.deps = deps;
@@ -318,10 +347,9 @@ export class CallbackDelivery {
     await Promise.allSettled(dones);
   }
 
-  private backoffMs(attempt: number): number {
-    const base = Math.min(CALLBACK_BACKOFF_MAX_MS, CALLBACK_BACKOFF_MIN_MS * 2 ** Math.min(attempt - 1, 10));
+  private jitter(base: number): number {
     const jittered = base / 2 + (base / 2) * this.deps.random();
-    return Math.min(CALLBACK_BACKOFF_MAX_MS, Math.max(CALLBACK_BACKOFF_MIN_MS, Math.round(jittered)));
+    return Math.min(base, Math.max(CALLBACK_BACKOFF_MIN_MS, Math.round(jittered)));
   }
 
   private abandon(store: RunnerStore, row: OpsRow, reason: string): void {
@@ -330,13 +358,13 @@ export class CallbackDelivery {
     }
   }
 
-  private async sendOnce(row: OpsRow, signal: AbortSignal): Promise<number | null> {
+  private async sendOnce(row: OpsRow, secret: string, signal: AbortSignal): Promise<number | null> {
     const body = buildCallbackBody(row);
     const timestampSec = String(Math.floor(this.deps.clock.now() / 1000));
     const nonce = this.deps.newNonce();
     const executionEpoch = String(row.executionEpoch);
     const signature = await createCanonicalHmacHeader({
-      secret: this.deps.callbackSecret,
+      secret,
       direction: "runner-to-worker",
       method: "POST",
       path: CALLBACK_PATH,
@@ -368,7 +396,18 @@ export class CallbackDelivery {
   }
 
   private async deliver(key: OpsKey, signal: AbortSignal): Promise<void> {
-    let attempt = 0;
+    const secret = this.deps.callbackSecret;
+    if (secret === null) {
+      if (!this.secretMissingLogged) {
+        this.secretMissingLogged = true;
+        this.deps.log({ event: "invariant_violation", reason: "callback_secret_missing", opKey: key.opKey });
+      }
+      return;
+    }
+    let base = 0;
+    let firstFailureMs: number | null = null;
+    let lastReason: string | null = null;
+    let retriesInRun = 0;
     for (;;) {
       if (signal.aborted) return;
       const store = this.deps.store();
@@ -381,8 +420,7 @@ export class CallbackDelivery {
         this.abandon(store, row, "deadline_passed");
         return;
       }
-      attempt += 1;
-      const status = await this.sendOnce(row, signal);
+      const status = await this.sendOnce(row, secret, signal);
       if (signal.aborted) return;
       const current = this.deps.store();
       if (current === null) return;
@@ -400,8 +438,16 @@ export class CallbackDelivery {
           this.abandon(current, row, `http_${status ?? 0}`);
           return;
         case "retry": {
-          this.deps.log({ event: "callback_retry", reason: retryReason(status), opKey: row.opKey, runId: row.runId });
-          const wait = Math.min(this.backoffMs(attempt), deadline - this.deps.clock.now());
+          const reason = retryReason(status);
+          retriesInRun = reason === lastReason ? retriesInRun + 1 : 1;
+          lastReason = reason;
+          if (shouldLogRetry(retriesInRun)) {
+            this.deps.log({ event: "callback_retry", reason, opKey: row.opKey, runId: row.runId });
+          }
+          const now = this.deps.clock.now();
+          firstFailureMs ??= now;
+          base = nextBackoffBaseMs(base, now - firstFailureMs);
+          const wait = Math.min(this.jitter(base), deadline - now);
           if (wait > 0) {
             try {
               await this.deps.sleep(wait, signal);

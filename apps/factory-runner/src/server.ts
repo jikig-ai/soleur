@@ -45,7 +45,7 @@ import { SyntheticEngine } from "./engine/synthetic.ts";
 import type { StageEngine } from "./engine/stage-engine.ts";
 import type { LogFn } from "./log.ts";
 import { commitPurge, finishPurge, preparePurge } from "./purge.ts";
-import { decideReconcile, prepareReconcile } from "./reconcile.ts";
+import { decideReconcile } from "./reconcile.ts";
 import {
   unsignedRefusal,
   verifyRunnerRequest,
@@ -54,7 +54,7 @@ import {
   type RouteOutcome,
   type VerifiedRequest,
 } from "./request-auth.ts";
-import { StageRunner, removeWorkspace, systemClock, workspaceDirFor, type Clock } from "./stage-runner.ts";
+import { StageRunner, removeWorkspaceAsync, systemClock, workspaceDirFor, type Clock } from "./stage-runner.ts";
 import { recoverOnStartup } from "./startup-recovery.ts";
 import { checkStateMount, storePath } from "./state-mount.ts";
 import { NonceReplayError, RunnerStore, type OpsRow } from "./store.ts";
@@ -168,11 +168,11 @@ export class Runner {
       sleep: opts.sleep ?? systemSleep,
       random: opts.random ?? Math.random,
       newNonce: opts.newNonce ?? randomUUID,
-      callbackSecret: opts.secrets?.callbackSecret ?? "",
+      callbackSecret: opts.secrets === null ? null : opts.secrets.callbackSecret,
       workerOrigin: opts.settings.workerOrigin,
       onTerminalAnswer: (key) => {
         void this.stages.abortKey(key, "callback_terminal");
-        removeWorkspace(workspaceDirFor(workspaceRoot, key.opKey));
+        void removeWorkspaceAsync(workspaceDirFor(workspaceRoot, key));
       },
     });
     this.stages = new StageRunner({
@@ -218,7 +218,8 @@ export class Runner {
   private ensureStore(): RunnerStore | null {
     const stateDir = this.opts.settings.stateDir;
     if (checkStateMount(stateDir) !== "mounted") {
-      if (this.storeHandle === null) this.storeState = "unmounted";
+      this.storeState = "unmounted";
+      if (this.storeHandle !== null) this.dropStore();
       return null;
     }
     if (this.storeHandle !== null) return this.storeHandle;
@@ -243,9 +244,23 @@ export class Runner {
     return opened.store;
   }
 
-  /** Runs one sweeper pass now (startup, the interval, tests). */
-  sweepNow(): void {
+  /**
+   * The sentinel vanished under an open store: abort in-process stages and deliveries (rows stay
+   * as they are for the next open's recovery) and close the handle, so nothing keeps writing to
+   * it and a remount reopens the store and re-runs startup recovery.
+   */
+  private dropStore(): void {
     const store = this.storeHandle;
+    this.storeHandle = null;
+    this.log({ event: "invariant_violation", reason: "state_mount_lost" });
+    void this.stages.abortAll("shutdown");
+    void this.deliveries.shutdown();
+    store?.close();
+  }
+
+  /** Runs one sweeper pass now (startup, the interval, tests); re-checks the mount first. */
+  sweepNow(): void {
+    const store = this.ensureStore();
     if (store === null || this.closing) return;
     try {
       sweepOnce({
@@ -262,7 +277,8 @@ export class Runner {
   }
 
   /**
-   * Startup: store open and recovery (when mounted), sweeper interval, then `listen()`.
+   * Startup: store open and recovery (only when already mounted; otherwise both run on the
+   * first `ensureStore()` after the mount appears), sweeper interval, then `listen()`.
    *
    * @returns The bound address.
    */
@@ -473,7 +489,7 @@ export class Runner {
       if (route === "dispatch" && preparedDispatch !== null) {
         outcome = decideDispatch(ctx, verified, preparedDispatch);
       } else if (route === "reconcile") {
-        outcome = decideReconcile(ctx, verified, prepareReconcile(json, verified));
+        outcome = decideReconcile(ctx, verified, json);
       } else {
         const committed = commitPurge(ctx, verified, preparePurge(json, verified));
         outcome = committed.ok ? await finishPurge(ctx, committed.commit, this.opts.purgeSettleMs) : committed.outcome;

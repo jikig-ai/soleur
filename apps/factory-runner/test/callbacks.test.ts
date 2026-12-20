@@ -10,12 +10,24 @@ import { join } from "node:path";
 import type { SecureVersion } from "node:tls";
 
 import {
+  CALLBACK_BACKOFF_ESCALATE_AFTER_MS,
   CALLBACK_BACKOFF_MAX_MS,
   CALLBACK_BACKOFF_MIN_MS,
+  CALLBACK_BACKOFF_PERSISTENT_MAX_MS,
   CALLBACK_DEADLINE_GRACE_MS,
+  CALLBACK_RETRY_LOG_EVERY,
   ENVELOPE_KEYS,
+  RUNNER_MAX_TIMEOUT_MS,
 } from "../../factory-orchestrator/contract/runner-wire.ts";
-import { classifyAnswer, createCallbackAgent, createHttpsTransport, postCallback, retryReason } from "../src/callbacks.ts";
+import {
+  classifyAnswer,
+  createCallbackAgent,
+  createHttpsTransport,
+  nextBackoffBaseMs,
+  postCallback,
+  retryReason,
+  shouldLogRetry,
+} from "../src/callbacks.ts";
 import { workspaceDirFor } from "../src/stage-runner.ts";
 import {
   BlockingStageEngine,
@@ -23,6 +35,7 @@ import {
   captureLogs,
   envelope,
   flush,
+  manualSleep,
   startTestRunner,
   waitFor,
   type TestRunner,
@@ -115,10 +128,48 @@ describe("D5 callback answer table", () => {
     const abandoned = t.logs.entries().filter((e) => e["event"] === "callback_abandoned");
     expect(abandoned).toEqual([expect.objectContaining({ reason: "deadline_passed", opKey: "run-a:implement" })]);
     const sleeps = (t.sleep as ReturnType<typeof autoSleep>).calls;
+    let slept = 0;
     for (const ms of sleeps.slice(0, -1)) {
       expect(ms).toBeGreaterThanOrEqual(CALLBACK_BACKOFF_MIN_MS);
-      expect(ms).toBeLessThanOrEqual(CALLBACK_BACKOFF_MAX_MS);
+      // D5 2-60 s cadence until the delivery has failed for the escalation window.
+      expect(ms).toBeLessThanOrEqual(slept < CALLBACK_BACKOFF_ESCALATE_AFTER_MS ? CALLBACK_BACKOFF_MAX_MS : CALLBACK_BACKOFF_PERSISTENT_MAX_MS);
+      slept += ms;
     }
+  });
+
+  test("backoff schedule: doubles from the 2 s floor, holds 60 s, then escalates to the persistent cap", () => {
+    const early: number[] = [];
+    let base = 0;
+    for (let i = 0; i < 8; i++) early.push((base = nextBackoffBaseMs(base, 0)));
+    expect(early).toEqual([2_000, 4_000, 8_000, 16_000, 32_000, 60_000, 60_000, 60_000]);
+    const late: number[] = [];
+    for (let i = 0; i < 6; i++) late.push((base = nextBackoffBaseMs(base, CALLBACK_BACKOFF_ESCALATE_AFTER_MS)));
+    expect(late).toEqual([120_000, 240_000, 480_000, 900_000, 900_000, 900_000]);
+    expect(CALLBACK_BACKOFF_PERSISTENT_MAX_MS).toBe(900_000);
+  });
+
+  test("retry log lines: first of a run, every Nth after, and again on a reason change", () => {
+    const logged = Array.from({ length: 45 }, (_, i) => i + 1).filter(shouldLogRetry);
+    expect(logged).toEqual([1, CALLBACK_RETRY_LOG_EVERY, CALLBACK_RETRY_LOG_EVERY * 2]);
+  });
+
+  test("a persistent 401 under the maximum timeout stays well under the D5-cadence attempt count and logs sparsely", async () => {
+    const t = await completeOne([], { timeoutMs: RUNNER_MAX_TIMEOUT_MS, defaultAnswer: 401 });
+    await waitFor(() => t.runner.callbackDeliveries.size === 0, "deliveries settled", 20_000);
+    const row = t.runner.store!.getOps(KEY)!;
+    expect(row.callbackState).toBe("abandoned");
+    // ~1,860 sends at a flat 2-60 s cadence; the escalated schedule needs a small fraction.
+    expect(t.transport.sent.length).toBeLessThan(250);
+    const retries = t.logs.entries().filter((e) => e["event"] === "callback_retry");
+    expect(retries.length).toBeLessThanOrEqual(Math.ceil(t.transport.sent.length / CALLBACK_RETRY_LOG_EVERY) + 1);
+    expect(retries.every((e) => e["reason"] === "http_401")).toBe(true);
+    for (const ms of (t.sleep as ReturnType<typeof autoSleep>).calls) expect(ms).toBeLessThanOrEqual(CALLBACK_BACKOFF_PERSISTENT_MAX_MS);
+  }, 30_000);
+
+  test("a change of failure reason logs a callback_retry line at once", async () => {
+    const t = await completeOne([401, 401, 503, 200]);
+    await settled(t);
+    expect(t.logs.entries().filter((e) => e["event"] === "callback_retry").map((e) => e["reason"])).toEqual(["http_401", "http_503"]);
   });
 
   test("each send re-reads its row: a row deleted between attempts stops delivery silently", async () => {
@@ -131,9 +182,32 @@ describe("D5 callback answer table", () => {
     expect(t.transport.sent.length).toBeLessThanOrEqual(2);
   });
 
+  test("DI-1: a late terminal answer for attempt N leaves attempt N+1's live workspace in place", async () => {
+    const sleep = manualSleep();
+    active = await startTestRunner({ sleep });
+    const t = active;
+    t.transport.answers(503, 409);
+    await t.post({ route: "dispatch", body: envelope({ timeoutMs: 600_000 }) });
+    const engine = t.engine as BlockingStageEngine;
+    await waitFor(() => engine.isRunning("run-a:implement"), "attempt 1 running");
+    engine.release("run-a:implement");
+    await waitFor(() => sleep.waiting.length === 1, "attempt 1 callback in backoff");
+    await t.post({ route: "dispatch", body: envelope({ timeoutMs: 600_000, stageAttempt: 2 }) });
+    await waitFor(() => engine.isRunning("run-a:implement"), "attempt 2 running");
+    const dir1 = workspaceDirFor(t.dirs.workspaceRoot, KEY);
+    const dir2 = workspaceDirFor(t.dirs.workspaceRoot, { ...KEY, stageAttempt: 2 });
+    expect(dir2).not.toBe(dir1);
+    expect(existsSync(dir2)).toBe(true);
+    sleep.waiting[0]!.release();
+    await waitFor(() => t.runner.store!.getOps(KEY)?.callbackState === "abandoned", "attempt 1 abandoned on 409");
+    expect(existsSync(dir2)).toBe(true);
+    expect(engine.isRunning("run-a:implement")).toBe(true);
+    engine.release("run-a:implement");
+  });
+
   test("a terminal answer removes the attempt's workspace if one remains", async () => {
     const t = await completeOne([409]);
-    const dir = workspaceDirFor(t.dirs.workspaceRoot, "run-a:implement");
+    const dir = workspaceDirFor(t.dirs.workspaceRoot, { opKey: "run-a:implement", executionEpoch: 1, stageAttempt: 1 });
     mkdirSync(dir, { recursive: true });
     await settled(t);
     await waitFor(() => !existsSync(dir), "workspace removed");

@@ -26,9 +26,6 @@ export const SEGMENT_ID_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 /** opKey grammar: 1-128 characters of `[a-zA-Z0-9._:-]` (the Worker's `runId:stage:attempt` shape). */
 export const OP_KEY_RE = /^[a-zA-Z0-9._:-]{1,128}$/;
 
-/** Maximum opKey length, equal to the bound inside {@link OP_KEY_RE}. */
-export const OP_KEY_MAX_LENGTH = 128;
-
 /** Lowercase hex SHA-256 (a `tenantIdHash` or `projectIdHash`). */
 export const SHA256_HEX_RE = /^[0-9a-f]{64}$/;
 
@@ -283,16 +280,6 @@ export const RUNNER_WIRE_TABLE: Readonly<Record<RunnerRoute, ReadonlyArray<WireT
   ],
 };
 
-/**
- * Pipeline refusals answered before any route handler runs (request pipeline step 2); always
- * unsigned and identical on every route.
- */
-export const PIPELINE_REFUSALS: ReadonlyArray<WireTableRow> = [
-  { status: 404, code: "route_not_found", signed: false },
-  { status: 405, code: "method_not_allowed", signed: false },
-  { status: 413, code: "payload_too_large", signed: false },
-  { status: 415, code: "unsupported_media_type", signed: false },
-];
 
 /**
  * Statuses with at least one signed row, per route. A status listed here can still have an
@@ -364,6 +351,19 @@ export const CALLBACK_BACKOFF_MIN_MS = 2_000;
 /** D5: jittered callback retry backoff upper bound. */
 export const CALLBACK_BACKOFF_MAX_MS = 60_000;
 
+/**
+ * Once a callback has failed for this long at the D5 2-60 s cadence (a persistent fault such as a
+ * credential drift, not a blip), the backoff keeps doubling past 60 s up to
+ * `CALLBACK_BACKOFF_PERSISTENT_MAX_MS`. The D5 deadline is unchanged.
+ */
+export const CALLBACK_BACKOFF_ESCALATE_AFTER_MS = 900_000;
+
+/** Backoff ceiling for a callback that has failed past `CALLBACK_BACKOFF_ESCALATE_AFTER_MS`. */
+export const CALLBACK_BACKOFF_PERSISTENT_MAX_MS = 900_000;
+
+/** A run of same-reason `callback_retry` lines is logged on its first retry and every Nth one. */
+export const CALLBACK_RETRY_LOG_EVERY = 20;
+
 /** Per-attempt callback send timeout. */
 export const CALLBACK_SEND_TIMEOUT_MS = 30_000;
 
@@ -372,6 +372,13 @@ export const CALLBACK_ANSWER_CAP_BYTES = 4_096;
 
 /** Purge waits about this long for aborted engines to settle before deleting workspaces. */
 export const PURGE_ENGINE_SETTLE_MS = 10_000;
+
+/**
+ * The Worker purge client's per-call timeout. Strictly above {@link PURGE_ENGINE_SETTLE_MS} plus
+ * workspace removal and tunnel time, so a full-length settle is not counted `unacknowledged`
+ * (which would re-run the purge and record attempt 2's zero counts).
+ */
+export const PURGE_CLIENT_TIMEOUT_MS = PURGE_ENGINE_SETTLE_MS + 10_000;
 
 /** Request body cap on every runner route (64 KiB). */
 export const REQUEST_BODY_CAP_BYTES = 65_536;
@@ -382,7 +389,7 @@ export const RUNNER_RESPONSE_BODY_CAP_BYTES = 65_536;
 /** Nonce length bounds (the runner's `nonces` table CHECK; the Worker sends a 36-character UUID). */
 export const NONCE_MIN_LENGTH = 16;
 
-/** Upper nonce length bound, equal to the canonical verifier's limit. */
+/** Upper nonce length bound; the canonical verifier refuses a longer nonce with this constant. */
 export const NONCE_MAX_LENGTH = 128;
 
 /** D6: backoff in seconds of the at-most-five 503 retries (345 s total, covering the 300 s fresh window). */

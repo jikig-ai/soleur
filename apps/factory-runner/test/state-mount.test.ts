@@ -6,7 +6,7 @@ import { join } from "node:path";
 
 import { tenantIdHash } from "../../factory-orchestrator/contract/canonical-hmac.ts";
 import { checkStateMount, sentinelPath, storePath } from "../src/state-mount.ts";
-import { TENANT, envelope, isUnsigned, makeDirs, rawRequest, startTestRunner, type TestRunner } from "./helpers.ts";
+import { TENANT, envelope, isUnsigned, makeDirs, rawRequest, startTestRunner, waitFor, type TestRunner } from "./helpers.ts";
 
 let active: TestRunner | null = null;
 afterEach(async () => {
@@ -75,13 +75,19 @@ describe("D8 mount sentinel (FR-11)", () => {
   test("the sentinel disappearing under a live process answers 503 again; its return restores service", async () => {
     active = await startTestRunner();
     const t = active;
+    const before = t.runner.store;
+    expect(before).not.toBeNull();
     rmSync(sentinelPath(t.dirs.stateDir));
     const down = await t.post({ route: "dispatch", body: envelope() });
     expect(down.answer.json).toEqual({ code: "state_store_unavailable" });
+    // The stale handle is dropped, not kept for the sweeper or deliveries to write through.
+    expect(t.runner.store).toBeNull();
+    expect(t.logs.entries().filter((e) => e["reason"] === "state_mount_lost")).toHaveLength(1);
     expect((await rawRequest(t.port, { method: "GET", path: "/health" })).json["store"]).toBe("unmounted");
     writeFileSync(sentinelPath(t.dirs.stateDir), "");
     const up = await t.post({ route: "dispatch", body: envelope() });
     expect(up.answer.status).toBe(202);
+    expect(t.runner.store).not.toBe(before);
   });
 
   test("a mounted state dir whose SQLite cannot open reports store open_failed", async () => {
@@ -105,5 +111,27 @@ describe("D8 mount sentinel (FR-11)", () => {
     expect(health.json).toMatchObject({ secrets: "missing", store: "mounted" });
     const r = await active.post({ route: "dispatch", body: envelope() });
     expect(r.answer.json).toEqual({ code: "state_store_unavailable" });
+  });
+
+  test("absent secrets: a pending callback is never signed with an empty key; it stays pending with one named log line", async () => {
+    active = await startTestRunner({ secrets: null });
+    const t = active;
+    await rawRequest(t.port, { method: "GET", path: "/health" });
+    const store = t.runner.store!;
+    const now = t.clock.now();
+    const hash = "d".repeat(64);
+    for (const opKey of ["run-a:implement", "run-b:implement"]) {
+      const key = { opKey, executionEpoch: 1, stageAttempt: 1 };
+      store.transaction(() =>
+        store.insertRunning({ ...key, runId: opKey.split(":")[0]!, stage: "implement", projectIdHash: "e".repeat(64), tenantIdHash: hash, deadlineMs: now + 600_000, createdMs: now }),
+      );
+      store.transaction(() => store.completeIfRunning(store.getOps(key)!, { outcome: "failed", reason: "stage_error" }, now));
+      t.runner.callbackDeliveries.enqueue({ ...key, tenantIdHash: hash });
+    }
+    await waitFor(() => t.runner.callbackDeliveries.size === 0, "deliveries settled");
+    expect(t.transport.sent).toEqual([]);
+    expect(store.getOps({ opKey: "run-a:implement", executionEpoch: 1, stageAttempt: 1 })?.callbackState).toBe("pending");
+    const missing = t.logs.entries().filter((e) => e["reason"] === "callback_secret_missing");
+    expect(missing).toEqual([expect.objectContaining({ event: "invariant_violation" })]);
   });
 });

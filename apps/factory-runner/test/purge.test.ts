@@ -96,7 +96,7 @@ describe("purge (FR-12, D10, F19)", () => {
     await t.post({ route: "dispatch", body: envelope() });
     await t.post({ route: "dispatch", body: envelope({ runId: "run-b", opKey: "run-b:implement", tenantId: TENANT_B }) });
     await waitFor(() => blocking(t).isRunning("run-a:implement") && blocking(t).isRunning("run-b:implement"), "both running");
-    const dirA = workspaceDirFor(t.dirs.workspaceRoot, "run-a:implement");
+    const dirA = workspaceDirFor(t.dirs.workspaceRoot, { opKey: "run-a:implement", executionEpoch: 1, stageAttempt: 1 });
     expect(existsSync(dirA)).toBe(true);
     const r = await t.post({ route: "purge", body: { tenantIdHash: hash } });
     expect(r.answer.status).toBe(200);
@@ -109,7 +109,7 @@ describe("purge (FR-12, D10, F19)", () => {
     expect(t.transport.sent.filter((s) => s.body["tenantIdHash"] === hash)).toEqual([]);
     // The other tenant is untouched.
     expect(blocking(t).isRunning("run-b:implement")).toBe(true);
-    expect(readdirSync(t.dirs.workspaceRoot)).toEqual([workspaceNameFor("run-b:implement")]);
+    expect(readdirSync(t.dirs.workspaceRoot)).toEqual([workspaceNameFor({ opKey: "run-b:implement", executionEpoch: 1, stageAttempt: 1 })]);
     // Dispatch and reconcile for the erased tenant now answer 410.
     const d = await t.post({ route: "dispatch", body: envelope({ stageAttempt: 2 }) });
     expect(d.answer.status).toBe(410);

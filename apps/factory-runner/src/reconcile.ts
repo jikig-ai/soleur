@@ -6,31 +6,25 @@
  * the row with the highest `(executionEpoch, stageAttempt)` for `WHERE op_key = ? AND
  * tenant_id_hash = ?` is reported, so an opKey alone cannot read another tenant's row; no row
  * (or a row under another runId) is `not_found`, echoing the request. Every reply echoes
- * `opKey`, `runId`, `executionEpoch` and `stageAttempt`, and carries `workspace`.
+ * `opKey`, `runId`, `executionEpoch` and `stageAttempt`, and carries `workspace`: whether the
+ * answered attempt's own directory exists (the bound row's, else the requested attempt's).
  */
 
 import { existsSync } from "node:fs";
 
 import {
   parseReconcileRequest,
-  type ParseResult,
-  type ReconcileRequest,
   type WireScalar,
 } from "../../factory-orchestrator/contract/runner-wire.ts";
 import { signedRefusal, unsignedRefusal, type RouteContext, type RouteOutcome, type VerifiedRequest } from "./request-auth.ts";
 import { workspaceDirFor } from "./stage-runner.ts";
 
 /**
- * Parses a verified reconcile body (headers bound to the body).
+ * Parses the verified body (headers bound to the body) and makes the synchronous reconcile
+ * decision. Records the request nonce on every signed answer.
  */
-export function prepareReconcile(json: unknown, verified: VerifiedRequest): ParseResult<ReconcileRequest> {
-  return parseReconcileRequest(json, { opKey: verified.opKeyHeader, executionEpoch: verified.executionEpochHeader });
-}
-
-/**
- * The synchronous reconcile decision. Records the request nonce on every signed answer.
- */
-export function decideReconcile(ctx: RouteContext, verified: VerifiedRequest, parsed: ParseResult<ReconcileRequest>): RouteOutcome {
+export function decideReconcile(ctx: RouteContext, verified: VerifiedRequest, json: unknown): RouteOutcome {
+  const parsed = parseReconcileRequest(json, { opKey: verified.opKeyHeader, executionEpoch: verified.executionEpochHeader });
   if (!parsed.ok) return unsignedRefusal(400, "invalid_envelope");
   const req = parsed.value;
   const { store, clock } = ctx;
@@ -39,8 +33,10 @@ export function decideReconcile(ctx: RouteContext, verified: VerifiedRequest, pa
     store.insertNonce(verified.nonce, now, verified.tsMs);
     if (store.isTenantErased(req.tenantIdHash, now)) return signedRefusal(410, "tenant_erased");
     const found = store.highestForOpKeyAndTenant(req.opKey, req.tenantIdHash);
-    const workspace = existsSync(workspaceDirFor(ctx.workspaceRoot, req.opKey)) ? "present" : "absent";
-    if (found === undefined || found.runId !== req.runId || found.stage !== req.stage) {
+    const bound = found !== undefined && found.runId === req.runId && found.stage === req.stage ? found : undefined;
+    // The workspace reported is the answered attempt's own: the bound row's, else the request's.
+    const workspace = existsSync(workspaceDirFor(ctx.workspaceRoot, bound ?? req)) ? "present" : "absent";
+    if (bound === undefined) {
       return {
         kind: "signed",
         status: 200,
@@ -55,15 +51,15 @@ export function decideReconcile(ctx: RouteContext, verified: VerifiedRequest, pa
       };
     }
     const extra: Record<string, WireScalar> = {
-      kind: found.state === "running" ? "found_running" : "found_completed",
+      kind: bound.state === "running" ? "found_running" : "found_completed",
       runId: req.runId,
-      executionEpoch: found.executionEpoch,
-      stageAttempt: found.stageAttempt,
+      executionEpoch: bound.executionEpoch,
+      stageAttempt: bound.stageAttempt,
     };
-    if (found.state === "completed" && found.outcome !== null) {
-      extra["outcome"] = found.outcome;
-      if (found.outcome === "succeeded" && found.headSha !== null) extra["headSha"] = found.headSha;
-      if (found.outcome === "failed" && found.reason !== null) extra["reason"] = found.reason;
+    if (bound.state === "completed" && bound.outcome !== null) {
+      extra["outcome"] = bound.outcome;
+      if (bound.outcome === "succeeded" && bound.headSha !== null) extra["headSha"] = bound.headSha;
+      if (bound.outcome === "failed" && bound.reason !== null) extra["reason"] = bound.reason;
     }
     extra["workspace"] = workspace;
     return { kind: "signed", status: 200, code: null, extra };

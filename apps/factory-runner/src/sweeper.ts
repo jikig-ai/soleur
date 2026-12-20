@@ -67,7 +67,7 @@ export function sweepOnce(deps: SweeperDeps): SweepResult {
     const changed = store.transaction(() => store.completeIfRunning(row, { outcome: "failed", reason: "timeout" }, now));
     if (!changed) continue;
     stuckRowsFailed += 1;
-    void stages.abortKey(row, "callback_terminal");
+    void stages.abortKey(row, "timeout");
     log({ event: "stage_completed", reason: "timeout", opKey: row.opKey, runId: row.runId, tenantIdHash: row.tenantIdHash });
     const completed = store.getOps(row);
     if (completed !== undefined) deps.onCompleted(completed);
@@ -76,7 +76,7 @@ export function sweepOnce(deps: SweeperDeps): SweepResult {
   // 1. Directory listing first, then the running set, then delete outside the set.
   const listed = listWorkspaces(workspaceRoot);
   deps.betweenReads?.();
-  const running = new Set(store.runningOpKeys().map(workspaceNameFor));
+  const running = new Set(store.runningKeys().map(workspaceNameFor));
   let workspacesRemoved = 0;
   for (const name of listed) {
     if (running.has(name)) continue;

@@ -1,6 +1,9 @@
 /**
- * Startup recovery (ADR-352 D7; plan "Request invariants"). Runs to completion before
- * `listen()`:
+ * Startup recovery (ADR-352 D7; plan "Request invariants"). Runs synchronously inside the
+ * store open (`ensureStore()`), before anything else uses that store: before `listen()` when the
+ * volume is mounted at start, else lazily on the first request or `/health` poll after the LUKS
+ * mount appears (`factory-runner.service` only `Wants=` the LUKS unit). Each open, including a
+ * reopen after a remount, runs it again:
  *
  * - every row still `running` (a stage the previous process never finished) moves through
  *   `completeIfRunning(failed, runner_restart_aborted)`, loses its workspace and gets its
@@ -40,7 +43,7 @@ export function recoverOnStartup(deps: {
     const changed = store.transaction(() =>
       store.completeIfRunning(row, { outcome: "failed", reason: "runner_restart_aborted" }, now),
     );
-    removeWorkspace(workspaceDirFor(workspaceRoot, row.opKey));
+    removeWorkspace(workspaceDirFor(workspaceRoot, row));
     if (!changed) continue;
     aborted += 1;
     log({ event: "stage_completed", reason: "runner_restart_aborted", opKey: row.opKey, runId: row.runId, tenantIdHash: row.tenantIdHash });

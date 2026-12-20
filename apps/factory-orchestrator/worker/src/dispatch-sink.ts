@@ -268,7 +268,7 @@ function buildDispatchSinkHandler(
         method: "POST",
         path: url.pathname,
         timestampSec: request.headers.get("x-soleur-timestamp") ?? "",
-        nonce: request.headers.get("x-soleur-nonce") ?? "",
+        nonce: request.headers.get(WIRE_HEADERS.nonce) ?? "",
         opKey,
         executionEpoch: headerEpoch,
         bodyBytes: read.bytes,
@@ -354,7 +354,7 @@ function buildDispatchSinkHandler(
         request: {
           method: "POST",
           path: url.pathname,
-          nonce: request.headers.get("x-soleur-nonce") ?? "",
+          nonce: request.headers.get(WIRE_HEADERS.nonce) ?? "",
           opKey,
           executionEpoch: headerEpoch,
         },

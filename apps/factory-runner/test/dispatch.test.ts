@@ -77,7 +77,7 @@ describe("dispatch accept (FR-5, FR-7, FR-9)", () => {
     expect(row?.tenantIdHash).toBe(await tenantIdHash(TENANT));
     expect(store.hasNonce(res.nonce)).toBe(true);
     await waitFor(() => blocking(t).isRunning("run-a:implement"), "stage started");
-    expect(existsSync(workspaceDirFor(t.dirs.workspaceRoot, "run-a:implement"))).toBe(true);
+    expect(existsSync(workspaceDirFor(t.dirs.workspaceRoot, { opKey: "run-a:implement", executionEpoch: 1, stageAttempt: 1 }))).toBe(true);
   });
 
   test("a signed response delivered against another request fails verification (binding)", async () => {
@@ -348,7 +348,7 @@ describe("stage lifecycle", () => {
     const t = await boot();
     await t.post({ route: "dispatch", body: envelope({ timeoutMs: 120_000 }) });
     await waitFor(() => blocking(t).isRunning("run-a:implement"), "running");
-    const dir = workspaceDirFor(t.dirs.workspaceRoot, "run-a:implement");
+    const dir = workspaceDirFor(t.dirs.workspaceRoot, { opKey: "run-a:implement", executionEpoch: 1, stageAttempt: 1 });
     expect(existsSync(dir)).toBe(true);
     t.clock.advance(120_000 - STAGE_KILL_MARGIN_MS - 1);
     await flush();
@@ -400,7 +400,7 @@ describe("stage lifecycle", () => {
     expect(verdict.ok).toBe(true);
     expect(sent.bodyText.includes(TENANT)).toBe(false);
     expect(DISPATCH_SECRET).not.toBe(CALLBACK_SECRET);
-    await waitFor(() => !existsSync(workspaceDirFor(dirs.workspaceRoot, "run-a:implement")), "workspace removed");
+    await waitFor(() => !existsSync(workspaceDirFor(dirs.workspaceRoot, { opKey: "run-a:implement", executionEpoch: 1, stageAttempt: 1 })), "workspace removed");
     await t.stop();
     active = null;
     dirs.cleanup();

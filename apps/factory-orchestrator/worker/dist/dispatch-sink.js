@@ -78,6 +78,9 @@ function isStageOutcome(value) {
 function isSha256Hex(value) {
   return typeof value === "string" && SHA256_HEX_RE.test(value);
 }
+var PURGE_ENGINE_SETTLE_MS = 1e4;
+var PURGE_CLIENT_TIMEOUT_MS = PURGE_ENGINE_SETTLE_MS + 1e4;
+var NONCE_MAX_LENGTH = 128;
 var BODY_KEY_RE = /^[a-zA-Z][a-zA-Z0-9]{0,63}$/;
 function buildSignedBody(fields) {
   const out = {};
@@ -836,7 +839,7 @@ async function createCanonicalHmacHeader(input) {
   return bytesToHex(new Uint8Array(sigBuf));
 }
 async function verifyCanonicalHmacSignature(input) {
-  if (!/^\d{9,12}$/.test(input.timestampSec) || input.nonce.length === 0 || input.nonce.length > 128 || CONTROL_OR_SEP_RE.test(input.nonce) || CONTROL_OR_SEP_RE.test(input.opKey) || CONTROL_OR_SEP_RE.test(input.executionEpoch)) {
+  if (!/^\d{9,12}$/.test(input.timestampSec) || input.nonce.length === 0 || input.nonce.length > NONCE_MAX_LENGTH || CONTROL_OR_SEP_RE.test(input.nonce) || CONTROL_OR_SEP_RE.test(input.opKey) || CONTROL_OR_SEP_RE.test(input.executionEpoch)) {
     return { ok: false, reason: "invalid_signature" };
   }
   const tsMs = Number.parseInt(input.timestampSec, 10) * 1000;
@@ -1056,7 +1059,7 @@ function buildDispatchSinkHandler(env, nonceStore) {
         method: "POST",
         path: url.pathname,
         timestampSec: request.headers.get("x-soleur-timestamp") ?? "",
-        nonce: request.headers.get("x-soleur-nonce") ?? "",
+        nonce: request.headers.get(WIRE_HEADERS.nonce) ?? "",
         opKey,
         executionEpoch: headerEpoch,
         bodyBytes: read.bytes,
@@ -1132,7 +1135,7 @@ function buildDispatchSinkHandler(env, nonceStore) {
         request: {
           method: "POST",
           path: url.pathname,
-          nonce: request.headers.get("x-soleur-nonce") ?? "",
+          nonce: request.headers.get(WIRE_HEADERS.nonce) ?? "",
           opKey,
           executionEpoch: headerEpoch
         },

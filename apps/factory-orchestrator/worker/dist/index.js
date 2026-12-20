@@ -142,7 +142,10 @@ function isSignedResponse(route, status, code) {
 }
 var RUNNER_MAX_TIMEOUT_MS = 82800000;
 var RUNNER_MIN_TIMEOUT_MS = 120000;
+var PURGE_ENGINE_SETTLE_MS = 1e4;
+var PURGE_CLIENT_TIMEOUT_MS = PURGE_ENGINE_SETTLE_MS + 1e4;
 var RUNNER_RESPONSE_BODY_CAP_BYTES = 65536;
+var NONCE_MAX_LENGTH = 128;
 var DISPATCH_503_BACKOFF_SEC = [15, 30, 60, 120, 120];
 var RETRY_BACKOFF_FLOOR_SEC = 15;
 var RETRY_AFTER_MAX_SEC = 300;
@@ -1573,7 +1576,7 @@ async function createCanonicalHmacHeader(input) {
   return bytesToHex(new Uint8Array(sigBuf));
 }
 async function verifyCanonicalHmacSignature(input) {
-  if (!/^\d{9,12}$/.test(input.timestampSec) || input.nonce.length === 0 || input.nonce.length > 128 || CONTROL_OR_SEP_RE.test(input.nonce) || CONTROL_OR_SEP_RE.test(input.opKey) || CONTROL_OR_SEP_RE.test(input.executionEpoch)) {
+  if (!/^\d{9,12}$/.test(input.timestampSec) || input.nonce.length === 0 || input.nonce.length > NONCE_MAX_LENGTH || CONTROL_OR_SEP_RE.test(input.nonce) || CONTROL_OR_SEP_RE.test(input.opKey) || CONTROL_OR_SEP_RE.test(input.executionEpoch)) {
     return { ok: false, reason: "invalid_signature" };
   }
   const tsMs = Number.parseInt(input.timestampSec, 10) * 1000;
@@ -5489,7 +5492,7 @@ async function signedRunnerHeaders(input) {
 }
 function createRunnerPurgeClient(deps) {
   const nowMs = deps.nowMs ?? (() => Date.now());
-  const timeoutMs = deps.timeoutMs ?? DEFAULT_RECONCILE_TIMEOUT_MS;
+  const timeoutMs = deps.timeoutMs ?? PURGE_CLIENT_TIMEOUT_MS;
   const purgePath = new URL(deps.config.purgeUrl).pathname;
   return {
     async purge(tenantIdHash) {

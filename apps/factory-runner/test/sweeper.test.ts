@@ -53,8 +53,8 @@ describe("D11 sweeper", () => {
     const t = active;
     const store = t.runner.store!;
     store.transaction(() => store.insertRunning(newRow(t, "run-live:implement")));
-    const live = workspaceDirFor(t.dirs.workspaceRoot, "run-live:implement");
-    const stale = workspaceDirFor(t.dirs.workspaceRoot, "run-gone:implement");
+    const live = workspaceDirFor(t.dirs.workspaceRoot, { opKey: "run-live:implement", executionEpoch: 1, stageAttempt: 1 });
+    const stale = workspaceDirFor(t.dirs.workspaceRoot, { opKey: "run-gone:implement", executionEpoch: 1, stageAttempt: 1 });
     const foreign = join(t.dirs.workspaceRoot, "lost+found");
     for (const d of [live, stale, foreign]) mkdirSync(d, { recursive: true });
     const result = sweep(t);
@@ -68,7 +68,7 @@ describe("D11 sweeper", () => {
     active = await startTestRunner();
     const t = active;
     const store = t.runner.store!;
-    const late = workspaceDirFor(t.dirs.workspaceRoot, "run-late:implement");
+    const late = workspaceDirFor(t.dirs.workspaceRoot, { opKey: "run-late:implement", executionEpoch: 1, stageAttempt: 1 });
     sweep(t, () => {
       store.transaction(() => store.insertRunning(newRow(t, "run-late:implement")));
       mkdirSync(late, { recursive: true });
@@ -81,7 +81,7 @@ describe("D11 sweeper", () => {
     const t = active;
     const store = t.runner.store!;
     store.transaction(() => store.insertRunning(newRow(t, "run-stuck:implement", { deadlineMs: t.clock.now() + 82_800_000 })));
-    const dir = workspaceDirFor(t.dirs.workspaceRoot, "run-stuck:implement");
+    const dir = workspaceDirFor(t.dirs.workspaceRoot, { opKey: "run-stuck:implement", executionEpoch: 1, stageAttempt: 1 });
     mkdirSync(dir, { recursive: true });
     t.clock.advance(WORKSPACE_MAX_AGE_MS);
     expect(sweep(t).stuckRowsFailed).toBe(0);
@@ -163,6 +163,6 @@ describe("D11 sweeper", () => {
     const engine = t.engine as BlockingStageEngine;
     await waitFor(() => engine.isRunning("run-a:implement"), "running");
     t.runner.sweepNow();
-    expect(readdirSync(t.dirs.workspaceRoot)).toEqual([workspaceNameFor("run-a:implement")]);
+    expect(readdirSync(t.dirs.workspaceRoot)).toEqual([workspaceNameFor({ opKey: "run-a:implement", executionEpoch: 1, stageAttempt: 1 })]);
   });
 });

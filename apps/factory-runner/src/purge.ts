@@ -21,7 +21,8 @@ import {
   type ParseResult,
 } from "../../factory-orchestrator/contract/runner-wire.ts";
 import { unsignedRefusal, type RouteContext, type RouteOutcome, type VerifiedRequest } from "./request-auth.ts";
-import { removeWorkspace, workspaceDirFor } from "./stage-runner.ts";
+import { removeWorkspaceAsync, workspaceDirFor } from "./stage-runner.ts";
+import type { OpsKey } from "./store.ts";
 
 /**
  * Parses a verified purge body and binds it to the canonical opKey and epoch the signature
@@ -40,7 +41,7 @@ export function preparePurge(json: unknown, verified: VerifiedRequest): ParseRes
 export interface PurgeCommit {
   readonly tenantIdHash: string;
   readonly erasedOps: number;
-  readonly runningOpKeys: ReadonlyArray<string>;
+  readonly runningKeys: ReadonlyArray<OpsKey>;
   readonly settles: ReadonlyArray<Promise<void>>;
 }
 
@@ -58,16 +59,16 @@ export function commitPurge(
   const hash = parsed.value.tenantIdHash;
   const { store, clock } = ctx;
   const now = clock.now();
-  const { erasedOps, runningOpKeys } = store.transaction(() => {
+  const { erasedOps, runningKeys } = store.transaction(() => {
     store.insertNonce(verified.nonce, now, verified.tsMs);
     store.recordErasedTenant(hash, now);
-    const running = store.runningForTenant(hash).map((r) => r.opKey);
+    const running = store.runningForTenant(hash).map((r): OpsKey => ({ opKey: r.opKey, executionEpoch: r.executionEpoch, stageAttempt: r.stageAttempt }));
     const deleted = store.deleteOpsForTenant(hash);
-    return { erasedOps: deleted, runningOpKeys: running };
+    return { erasedOps: deleted, runningKeys: running };
   });
   store.checkpoint();
   const settles = [...ctx.stages.abortTenant(hash, "purge"), ...ctx.deliveries.abortTenant(hash)];
-  return { ok: true, commit: { tenantIdHash: hash, erasedOps, runningOpKeys, settles } };
+  return { ok: true, commit: { tenantIdHash: hash, erasedOps, runningKeys, settles } };
 }
 
 /**
@@ -86,9 +87,9 @@ export async function finishPurge(ctx: RouteContext, commit: PurgeCommit, settle
     timer.cancel?.();
   }
   let workspacesDeleted = 0;
-  for (const opKey of commit.runningOpKeys) {
-    const dir = workspaceDirFor(ctx.workspaceRoot, opKey);
-    if (existsSync(dir) && removeWorkspace(dir)) workspacesDeleted += 1;
+  for (const key of commit.runningKeys) {
+    const dir = workspaceDirFor(ctx.workspaceRoot, key);
+    if (existsSync(dir) && (await removeWorkspaceAsync(dir))) workspacesDeleted += 1;
   }
   return {
     kind: "signed",

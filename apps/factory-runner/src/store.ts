@@ -476,11 +476,15 @@ export class RunnerStore {
     return this.stmt("SELECT * FROM ops WHERE state = 'running'").all().map(decodeOpsRow);
   }
 
-  /** The stored `op_key` of every running row (sweeper running set). */
-  runningOpKeys(): string[] {
-    const out: string[] = [];
-    for (const row of this.stmt("SELECT op_key FROM ops WHERE state = 'running'").all()) {
-      if (isRecord(row) && typeof row["op_key"] === "string") out.push(row["op_key"]);
+  /** The primary key of every running row (sweeper running set). */
+  runningKeys(): OpsKey[] {
+    const out: OpsKey[] = [];
+    for (const row of this.stmt("SELECT op_key, execution_epoch, stage_attempt FROM ops WHERE state = 'running'").all()) {
+      if (!isRecord(row)) continue;
+      const opKey = row["op_key"];
+      const executionEpoch = row["execution_epoch"];
+      const stageAttempt = row["stage_attempt"];
+      if (typeof opKey === "string" && safeInt(executionEpoch) && safeInt(stageAttempt)) out.push({ opKey, executionEpoch, stageAttempt });
     }
     return out;
   }
@@ -548,7 +552,13 @@ export class RunnerStore {
 
   /** D6/D11: deletes nonces once `max(seen_ms, ts_ms) + 600 s` is strictly before `nowMs`. */
   pruneNonces(nowMs: number): number {
-    return this.write("DELETE FROM nonces WHERE max(seen_ms, ts_ms) + ? < ?", NONCE_RETENTION_MS, nowMs);
+    // `seen_ms < now - retention` is implied by the predicate; it lets the scan use nonces_seen.
+    return this.write(
+      "DELETE FROM nonces WHERE seen_ms < ? AND max(seen_ms, ts_ms) + ? < ?",
+      nowMs - NONCE_RETENTION_MS,
+      NONCE_RETENTION_MS,
+      nowMs,
+    );
   }
 
   /** D11: deletes expired `erased_tenants` rows. */

@@ -10,6 +10,7 @@
 
 import { createHash } from "node:crypto";
 import { mkdirSync, rmSync } from "node:fs";
+import { rm } from "node:fs/promises";
 import { join } from "node:path";
 
 import { HEAD_SHA_RE, STAGE_KILL_MARGIN_MS } from "../../factory-orchestrator/contract/runner-wire.ts";
@@ -34,20 +35,32 @@ export const systemClock: Clock = {
   },
 };
 
-/** Why a stage was aborted; only `timeout` writes a terminal row from the stage itself. */
-export type AbortCause = "timeout" | "purge" | "shutdown" | "callback_terminal";
+/** Every abort cause a stage controller is given. */
+export const ABORT_CAUSES = ["timeout", "purge", "shutdown", "callback_terminal"] as const;
 
-/**
- * The workspace directory of an opKey: `<workspaceRoot>/<sha256(opKey)>`. The hash keeps the
- * caller-chosen opKey out of the filesystem namespace.
- */
-export function workspaceDirFor(workspaceRoot: string, opKey: string): string {
-  return join(workspaceRoot, workspaceNameFor(opKey));
+/** Why a stage was aborted; only `timeout` writes a terminal row from the stage itself. */
+export type AbortCause = (typeof ABORT_CAUSES)[number];
+
+/** The typed abort cause of an aborted signal, or `null` when it is not aborted or not ours. */
+export function abortCauseOf(signal: AbortSignal): AbortCause | null {
+  if (!signal.aborted) return null;
+  const reason: unknown = signal.reason;
+  return ABORT_CAUSES.find((c) => c === reason) ?? null;
 }
 
-/** The directory name of an opKey's workspace (64 lowercase hex characters). */
-export function workspaceNameFor(opKey: string): string {
-  return createHash("sha256").update(opKey, "utf8").digest("hex");
+/**
+ * The workspace directory of one stage attempt: `<workspaceRoot>/<sha256(opsKeyId(key))>`. The
+ * hash keeps the caller-chosen opKey out of the filesystem namespace, and keying on the full
+ * `(opKey, executionEpoch, stageAttempt)` keeps a late attempt N from touching attempt N+1's
+ * directory.
+ */
+export function workspaceDirFor(workspaceRoot: string, key: OpsKey): string {
+  return join(workspaceRoot, workspaceNameFor(key));
+}
+
+/** The directory name of one attempt's workspace (64 lowercase hex characters). */
+export function workspaceNameFor(key: OpsKey): string {
+  return createHash("sha256").update(opsKeyId(key), "utf8").digest("hex");
 }
 
 /** The Map key of an ops primary key. */
@@ -56,7 +69,9 @@ export function opsKeyId(key: OpsKey): string {
 }
 
 /**
- * Removes a workspace directory.
+ * Removes a workspace directory synchronously. Kept for the paths whose contract is synchronous
+ * (the sweeper pass and startup recovery inside the store open); per-stage paths use
+ * {@link removeWorkspaceAsync} so a large checkout does not block the event loop.
  *
  * @returns `true` when something was removed.
  */
@@ -67,6 +82,25 @@ export function removeWorkspace(dir: string): boolean {
   } catch {
     try {
       rmSync(dir, { recursive: true, force: true });
+    } catch {
+      // the sweeper's no-running-row rule removes any leftover
+    }
+    return false;
+  }
+}
+
+/**
+ * Removes a workspace directory off the event loop (`fs.promises.rm`), with the same fallback.
+ *
+ * @returns `true` when something was removed.
+ */
+export async function removeWorkspaceAsync(dir: string): Promise<boolean> {
+  try {
+    await rm(dir, { recursive: true, force: false, maxRetries: 2 });
+    return true;
+  } catch {
+    try {
+      await rm(dir, { recursive: true, force: true });
     } catch {
       // the sweeper's no-running-row rule removes any leftover
     }
@@ -152,14 +186,14 @@ export class StageRunner {
     await Promise.allSettled(dones);
   }
 
-  private terminalForAbort(reason: unknown): TerminalWrite | null {
-    return reason === "timeout" ? { outcome: "failed", reason: "timeout" } : null;
+  private terminalForAbort(cause: AbortCause | null): TerminalWrite | null {
+    return cause === "timeout" ? { outcome: "failed", reason: "timeout" } : null;
   }
 
   private async runStage(entry: StageEntry, row: OpsRow): Promise<void> {
     const { clock, engine, workspaceRoot } = this.deps;
     const { signal } = entry.controller;
-    const workspaceDir = workspaceDirFor(workspaceRoot, row.opKey);
+    const workspaceDir = workspaceDirFor(workspaceRoot, row);
     let cancelKill: (() => void) | null = null;
     try {
       if (signal.aborted) return;
@@ -170,20 +204,20 @@ export class StageRunner {
       try {
         const result = await engine.run({ opKey: row.opKey, workspaceDir, signal });
         if (signal.aborted) {
-          terminal = this.terminalForAbort(signal.reason);
+          terminal = this.terminalForAbort(abortCauseOf(signal));
         } else if (HEAD_SHA_RE.test(result.headSha)) {
           terminal = { outcome: "succeeded", headSha: result.headSha };
         } else {
           terminal = { outcome: "failed", reason: "stage_error" };
         }
       } catch {
-        terminal = signal.aborted ? this.terminalForAbort(signal.reason) : { outcome: "failed", reason: "stage_error" };
+        terminal = signal.aborted ? this.terminalForAbort(abortCauseOf(signal)) : { outcome: "failed", reason: "stage_error" };
       }
       if (terminal !== null) this.finish(row, terminal);
     } finally {
       if (cancelKill !== null) cancelKill();
       // Purge owns the workspace removal of a purged stage, so its count is real.
-      if (signal.reason !== "purge") removeWorkspace(workspaceDir);
+      if (abortCauseOf(signal) !== "purge") await removeWorkspaceAsync(workspaceDir);
       this.stages.delete(opsKeyId(row));
     }
   }

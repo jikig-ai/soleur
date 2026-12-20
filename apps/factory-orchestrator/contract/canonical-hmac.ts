@@ -12,6 +12,7 @@
  */
 
 import { CONTROL_OR_SEP_RE, UTF8_ENCODER, bytesToHex, hexToBytes, isRecord } from "./bytes.ts";
+import { NONCE_MAX_LENGTH } from "./runner-wire.ts";
 
 /** Allowed clock skew between signer and verifier: ±300 s. Nonces are kept for twice this. */
 export const TIMESTAMP_SKEW_MS = 300_000;
@@ -295,7 +296,7 @@ export async function verifyCanonicalHmacSignature(input: CanonicalHmacVerifyInp
   if (
     !/^\d{9,12}$/.test(input.timestampSec) ||
     input.nonce.length === 0 ||
-    input.nonce.length > 128 ||
+    input.nonce.length > NONCE_MAX_LENGTH ||
     CONTROL_OR_SEP_RE.test(input.nonce) ||
     CONTROL_OR_SEP_RE.test(input.opKey) ||
     CONTROL_OR_SEP_RE.test(input.executionEpoch)

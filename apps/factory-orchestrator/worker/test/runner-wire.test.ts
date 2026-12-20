@@ -5,6 +5,8 @@ import { describe, expect, test } from "bun:test";
 import { UTF8_ENCODER } from "../../contract/bytes.ts";
 import {
   ADMISSION_CAP,
+  PURGE_CLIENT_TIMEOUT_MS,
+  PURGE_ENGINE_SETTLE_MS,
   ALLOWED_WORKER_ORIGIN_HOSTS,
   CALLBACK_REASONS,
   DISPATCH_503_BACKOFF_SEC,
@@ -146,6 +148,12 @@ describe("closed sets and constants", () => {
     expect(SYNTHETIC_TENANT_RE.test(`tenant-staging-${"a".repeat(50)}`)).toBe(false);
     // Every admitted tenant is also a valid segment id.
     expect(SEGMENT_ID_RE.test(`tenant-staging-${"a".repeat(49)}`)).toBe(true);
+  });
+});
+
+describe("purge timing (PERF-2)", () => {
+  test("the Worker purge client outwaits the runner's engine-settle bound with margin", () => {
+    expect(PURGE_CLIENT_TIMEOUT_MS).toBeGreaterThanOrEqual(PURGE_ENGINE_SETTLE_MS + 5_000);
   });
 });
 
