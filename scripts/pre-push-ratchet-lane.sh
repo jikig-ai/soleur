@@ -83,15 +83,17 @@
 # A budget ABORT after an overloaded TIMEOUT, with no hard-RED member, carries
 # `retry=load` (that retry and UNMEASURED's are the same single retry;
 # ready-run-wait.md owns the text).
-# BRANCH-TIER BOUND (#14319; deliberately no suite-durations.tsv affected edge: the
-# table is read at runtime from the merged scratch, and the suite uses fixture
-# tables). A branch-tier member with a `measured` row in the MERGED tree's
-# scripts/suite-durations.tsv runs under
-# min(COND_TIMEOUT, max(B, ceil(1.5 x measured_s))), measured_s = ms/1000
-# truncated (509421 ms -> 509 s -> 764). The row is found by exact repo path,
-# then by the member's run_suite label from the lane's own --enumerate-commands
-# probe (a degraded probe drops only the label key); path wins; `floor` and
-# `estimate` rows are ignored; no row or no table leaves MEMBER_TIMEOUT. When the bound differs
+# BRANCH-TIER BOUND (#14319, #14399; deliberately no suite-durations.tsv affected
+# edge: the tables are read at runtime from the merged scratch, and the suite uses
+# fixture tables). A branch-tier member with a `measured` row in any table of
+# SUITE_DURATION_TABLES (scripts, infra, heavy, in that order) in the MERGED tree
+# runs under min(COND_TIMEOUT, max(B, ceil(1.5 x measured_s))), measured_s = ms/1000
+# truncated (509421 ms -> 509 s -> 764). An exact repo-path row in ANY table wins
+# over every label row; otherwise the first run_suite label row in declared order
+# (the label comes from the lane's own --enumerate-commands probe; a degraded probe
+# drops only the label key). A duplicate key resolves in declared order; a missing
+# table is skipped without hiding the others; `floor` and `estimate` rows are
+# ignored; no row or no readable table leaves MEMBER_TIMEOUT. When the bound differs
 # from MEMBER_TIMEOUT the lane prints its own
 # `RATCHET_LANE bound member=<name> measured_s=<n> bound_s=<b>` line before the
 # member runs; member_line never gains a field (the ready verdict block reads
@@ -159,6 +161,10 @@ MEMBER_TIMEOUT_EXPLICIT="${PREPUSH_LANE_MEMBER_TIMEOUT:+1}"
 MEMBER_TIMEOUT="${PREPUSH_LANE_MEMBER_TIMEOUT:-$MEMBER_TIMEOUT_DEFAULT}"
 FETCH_TIMEOUT="${PREPUSH_LANE_FETCH_TIMEOUT:-90}"
 COND_TIMEOUT_DEFAULT=900
+# The committed duration tables branch_bound reads, in declared order: scripts (group=light), infra (group=infra),
+# heavy (group=heavy). Order resolves a key present in two tables. Keep this one line: pre-push-ratchet-lane.test.sh
+# Arm 30 (f) parses it and requires it to equal the tracked *suite-durations*.tsv set (#14399).
+SUITE_DURATION_TABLES=(scripts/suite-durations.tsv apps/web-platform/infra/suite-durations.tsv scripts/suite-durations-heavy.tsv)
 COND_TIMEOUT="${PREPUSH_LANE_CONDITIONAL_TIMEOUT:-$COND_TIMEOUT_DEFAULT}"
 BRANCH_TIER_CAP=12
 # Whole-lane bound: per-member caps still permit a pathological tail (every
@@ -1241,24 +1247,30 @@ ci_step_workflow() {
 
 # branch_bound <repo-path> — sets BB_BOUND (the member's timeout) and BB_MEASURED (its measured seconds, empty when
 # no row was used). Not a capture subshell: the caller reads both globals. A branch member with a `measured` row in
-# the MERGED tree's scripts/suite-durations.tsv ($SCRATCH, never the operator's tree) runs under
+# any readable table of SUITE_DURATION_TABLES in the MERGED tree ($SCRATCH, never the operator's tree) runs under
 # min(COND_TIMEOUT, max(B, ceil(1.5 x measured_s))), measured_s = the row's ms / 1000, truncated. B is MEMBER_TIMEOUT
 # (the default, or an explicit PREPUSH_LANE_MEMBER_TIMEOUT at or above it, which is then a floor). An explicit value
-# below the default runs verbatim (the suite's seams). The row is looked up by exact repo path, then by the member's
-# run_suite label (SUITE_LABEL, only while the membership probe is whole); path wins. A missing or unreadable table,
-# no matching row, or a non-numeric bound gives the flat MEMBER_TIMEOUT (today's behaviour).
+# below the default runs verbatim (the suite's seams). The readable tables are passed to ONE awk in declared order:
+# it exits on the first exact repo-path row in any of them and otherwise uses the first row keyed by the member's
+# run_suite label (SUITE_LABEL, only while the membership probe is whole), so a path row wins across tables and a
+# duplicate key resolves in declared order. Only readable tables are passed (awk aborts on a missing operand, which
+# would hide its siblings). No readable table, no matching row, or a non-numeric bound gives the flat MEMBER_TIMEOUT.
 branch_bound() {
-  local _bf="$1" _tbl="$SCRATCH/scripts/suite-durations.tsv" _lbl="" _ms="" _b
+  local _bf="$1" _t _lbl="" _ms="" _b
+  local -a _tbls=()
   BB_BOUND="$MEMBER_TIMEOUT"; BB_MEASURED=""
   [[ "$MEMBER_TIMEOUT" =~ ^[0-9]{1,9}$ && "$COND_TIMEOUT" =~ ^[0-9]{1,9}$ ]] || return 0
   if [[ "$MEMBER_TIMEOUT_EXPLICIT" == 1 ]] && (( 10#$MEMBER_TIMEOUT < MEMBER_TIMEOUT_DEFAULT )); then return 0; fi
-  [[ -f "$_tbl" && -r "$_tbl" ]] || return 0
+  for _t in "${SUITE_DURATION_TABLES[@]}"; do
+    if [[ -f "$SCRATCH/$_t" && -r "$SCRATCH/$_t" ]]; then _tbls+=("$SCRATCH/$_t"); fi
+  done
+  (( ${#_tbls[@]} > 0 )) || return 0  # awk with no operand would read stdin: the member list
   [[ "$MEMBERSHIP_OK" == 1 ]] && _lbl="${SUITE_LABEL[$_bf]:-}"
   _ms="$(LC_ALL=C awk -F'\t' -v p="$_bf" -v l="$_lbl" '
     $3 != "measured" || $2 !~ /^[0-9]+$/ { next }
     $1 == p { print $2; hit = 1; exit }
     l != "" && $1 == l && lv == "" { lv = $2 }
-    END { if (!hit && lv != "") print lv }' "$_tbl" 2>/dev/null)" || _ms=""
+    END { if (!hit && lv != "") print lv }' "${_tbls[@]}" 2>/dev/null)" || _ms=""
   [[ "$_ms" =~ ^[0-9]{1,12}$ ]] || return 0
   BB_MEASURED=$(( 10#$_ms / 1000 ))
   _b=$(( (BB_MEASURED * 3 + 1) / 2 ))
