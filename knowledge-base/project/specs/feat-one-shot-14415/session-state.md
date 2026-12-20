@@ -31,7 +31,7 @@
 
 ## Plan Review
 
-- Status: consolidated plan revised on 2026-12-20. Post-planning collision re-probe completed with continue-with-notice. CPO implementation SIGN-OFF was recorded on 2026-12-20 after three low mechanical corrections; it is not merge approval. Task generation and commit are next before `work`. CLO L1/L2 remain merge-blocking, and L3’s binding evidence conditions are recorded.
+- Status: consolidated plan and tasks committed and pushed as `b23c0cd156` on 2026-12-20. Post-planning collision re-probe completed with continue-with-notice. CPO implementation SIGN-OFF was recorded after three low mechanical corrections; it is not merge approval. `work` is next. CLO L1/L2 remain merge-blocking, and L3’s binding evidence conditions are recorded.
 - Technical-ruling gate: `[PASS]`, 20 decision rows examined.
 - Canonical GDPR gate ran with credential-based cron lookups disabled: `gdpr-gate: path scan complete — 15 examined, 0 matched`.
 - Plan and decision ledger lint clean with `--ignore-path /dev/null`; the repository default `.markdownlintignore` excludes `knowledge-base/project/`, so the plan’s verification command must name that override explicitly.
@@ -44,3 +44,8 @@
 - Historical #13331/PR #13391 overlap was verified as merged canonical-guard work with no OpenCode adapter, generator, installer, enhanced preflight, or execute implementation. MEMBER-authored #14415 confirms residual new scope.
 - Open file overlaps #8626, #14248, #14284, and #14350 are unrelated scopes. `pr-overlap-preflight.sh` returned exit `13` (continue with notice; do not touch their changes).
 - Only this feature worktree matched the defect nouns. Capacity reported `measured_runs=0`; duplicate searches found no new genuine duplicate. Disposition: continue with notice and re-probe before merge.
+
+## Push Warning Classification
+
+- `git push` of `b23c0cd156` succeeded and GitHub reported nine vulnerabilities on the default branch. Read-only Dependabot API verification matched one critical (#435, Vite), seven medium (#434, #432, #431, #430, #429, #428, #427), and one low (#426, protobufjs) open alert.
+- This branch changes only four Markdown planning artifacts and no package manifest or lockfile. The alerts are pre-existing default-branch state, not introduced by this diff, and the existing Dependabot records are their durable trackers; no duplicate issue was filed and no dependency remediation was pulled into this issue.
