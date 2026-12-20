@@ -239,12 +239,10 @@ fi
 # overstated version is what gets a condition deleted by the next person to check
 # it, and the narrower claim is still enough to justify refusing here.
 #
-# ONE PREFIX PER test-all.sh TRIGGER (scripts/test-all.sh, the `_infra_in_diff`
-# block; four since #12158). The workflow entry is not decoration: apex-single-node-replace
-# reads apply-web-platform-infra.yml's `-target=` allow-list, so a diff dropping
-# an entry from that workflow ALONE is an infra regression. An earlier revision
-# re-derived the predicate with one prefix and drifted on its first write; the
-# parity row in the suite now fails if test-all.sh grows another.
+# THE SAME TRIGGER LIST test-all.sh reads: scripts/lib/infra-triggers.sh (#14381), turned
+# into INFRA_RE below. Each entry carries its reason there (the apply workflow, for one, holds
+# apex-single-node-replace's `-target=` allow-list, so a diff to it ALONE is an infra change).
+# Hand copies drifted twice; there is no copy here to drift.
 #
 # SELF-RETIRING: evaluated only while `infra-validate-required` is absent from
 # the LIVE required set. When #6480 lands and that context becomes required,
@@ -274,11 +272,46 @@ if [[ -z "${CHANGED//[[:space:]]/}" ]] && ! git merge-base --is-ancestor HEAD re
   undecidable "${OPERATOR_CI_WORDS:+operator ci-is-the-gate set but }the branch diff is empty but HEAD is not an ancestor of origin/main; cannot scope the infra check"
 fi
 # INFRA_RE is deliberately NARROWER than infra-validation.yml's trigger set (#12332): it tracks what the LOCAL infra shard
-# can test (apps/web-platform/infra/run-registered-suites.sh globs only apps/web-platform/infra/) plus the apply workflow
-# and the refusals both its apply steps source (#13826; an infra suite reads that script), and the infra-credentials
-# loader (#12158; the flip-read relay suite under apps/web-platform/infra/scripts/ checks the REAL action.yml);
-# widening it would demand a local battery that cannot exercise the added paths. The wider trigger set is #6480's concern.
-INFRA_RE='^(apps/web-platform/infra/|\.github/workflows/apply-web-platform-infra\.yml$|tests/scripts/lib/apply-refusals\.sh$|\.github/actions/infra-credentials/action\.yml$)'
+# can test, which is the list in scripts/lib/infra-triggers.sh (the runner's glob root plus the files its suites read by
+# name). Widening it would demand a local battery that cannot exercise the added paths; the wider set is #6480's concern.
+#
+# WHICH REPO HAS AN INFRA SURFACE is keyed on the lib itself, never on scripts/test-all.sh, which a customer repo may well
+# have (D7a). The lib is present when HEAD's tree has it OR origin/main has it: a branch that deletes or breaks it while
+# main still carries it is UNDECIDABLE, never "no infra". A failing origin/main probe is undecidable too; `ls-tree` is
+# read for its output, so "absent" means it answered and printed nothing.
+# Entries are ^[A-Za-z0-9._/-]+$ (the lib's grammar), so `.` is the only character to escape; a trailing `/` is a prefix.
+INFRA_RE=""
+_infra_lib="scripts/lib/infra-triggers.sh"
+_infra_present=0
+if [[ -f "${_tp:-.}/$_infra_lib" ]]; then
+  _infra_present=1
+else
+  _ilt_rc=0
+  _ilt="$(git -C "${_tp:-.}" ls-tree --name-only refs/remotes/origin/main -- "$_infra_lib" 2>/dev/null)" || _ilt_rc=$?
+  (( _ilt_rc == 0 )) || undecidable "${OPERATOR_CI_WORDS:+operator ci-is-the-gate set but }the origin/main probe for the infra trigger set ($_infra_lib) failed (rc=$_ilt_rc)"
+  [[ -z "$_ilt" ]] || _infra_present=1
+fi
+if (( _infra_present == 1 )); then
+  _il_rc=0
+  _il="$(env -u SOLEUR_INFRA_TRIGGER_PATHS bash -c 'source "$1" || exit 3; [[ "$(declare -p SOLEUR_INFRA_TRIGGER_PATHS 2>/dev/null)" == "declare -a"* ]] || exit 4; (( ${#SOLEUR_INFRA_TRIGGER_PATHS[@]} > 0 )) || exit 5; printf "%s\n" "${SOLEUR_INFRA_TRIGGER_PATHS[@]}"' _ "${_tp:-.}/$_infra_lib" 2>/dev/null)" || _il_rc=$?
+  case "$_il_rc" in
+    0) _il_cause="" ;;
+    4) _il_cause="not an array" ;;
+    5) _il_cause="empty" ;;
+    *) _il_cause="source failed" ;;
+  esac
+  _il_alt=""
+  if [[ -z "$_il_cause" ]]; then
+    while IFS= read -r _ile; do
+      if [[ ! "$_ile" =~ ^[A-Za-z0-9._/-]+$ ]]; then _il_cause="entry '$_ile' out of charset"; break; fi
+      _ile="${_ile//./[.]}"
+      [[ "$_ile" == */ ]] || _ile="${_ile}\$"
+      _il_alt="${_il_alt:+$_il_alt|}$_ile"
+    done <<<"$_il"
+  fi
+  [[ -z "$_il_cause" ]] || undecidable "${OPERATOR_CI_WORDS:+operator ci-is-the-gate set but }the infra trigger set ($_infra_lib) is unreadable (${_il_cause}); if this branch predates the lib, do not copy it in"
+  INFRA_RE="^(${_il_alt})"
+fi
 
 # The operator-token arm. Condition 1 no longer guarantees a clean tree, so it builds its OWN path list from four
 # NUL-delimited, rename-free sources: the committed diff, tracked working-tree changes, staged changes (a path staged then
@@ -303,8 +336,12 @@ if [[ -n "$OPERATOR_CI_WORDS" ]]; then
     owed "operator ci-is-the-gate set, but a merge is in progress or paths are unmerged"
   fi
   _all="${_w1}"$'\n'"${_w2}"$'\n'"${_w3}"$'\n'"${_w4}"
-  _n="$(printf '%s\n%s\n' "$_all" 'apps/web-platform/infra/__sentinel__' | grep -cE "$INFRA_RE")"
-  [[ "$_n" =~ ^[0-9]+$ ]] && (( _n >= 1 )) || undecidable "operator ci-is-the-gate set but the infra scope check did not run"
+  # No infra surface (no trigger lib in this repo): nothing to refuse on.
+  _n=1
+  if [[ -n "$INFRA_RE" ]]; then
+    _n="$(printf '%s\n%s\n' "$_all" 'apps/web-platform/infra/__sentinel__' | grep -cE "$INFRA_RE")"
+    [[ "$_n" =~ ^[0-9]+$ ]] && (( _n >= 1 )) || undecidable "operator ci-is-the-gate set but the infra scope check did not run"
+  fi
   (( _n > 1 )) && owed "operator ci-is-the-gate set, but the diff touches the infra surface (no required CI check, #6480): the local infra shard is its only BLOCKING gate"
   skippable "operator declared CI the gate (untrusted text from session-state.md: ${OPERATOR_CI_WORDS}): local battery NOT executed; this script read no CI state. Record in the PR Test plan: local battery NOT executed per operator constraint; operator declared CI test the gate. The repo-wide ratchet lane is still owed before ready: quote the final RATCHET_LANE verdict= line (the one without member=) from the push of the head you ready; if you cannot quote it, run bash scripts/pre-push-ratchet-lane.sh from the repo root; ready only on verdict=PASS. Also owed before ready, and not deferred by this token: every guard in ready-run-wait.md (every line of its ready-repo-guards and tsc blocks and the reads it prescribes, not only the ones a past PR tripped), the closed-set token sweeps, and test-affected-kb-consumers when a suite file changed (the lane above runs the selected workflow-consumer suites; dropped or SKIPped ones are owed to CI)"
 fi
@@ -472,7 +509,7 @@ fi
 # `any(.[]; .context == $c)`, not `index($c)`: REQUIRED_JSON is an array of
 # {context, integration_id} OBJECTS, so a bare-string index never matches and the
 # condition would never retire.
-if ! jq -e --arg c "infra-validate-required" 'any(.[]; .context == $c)' <<<"$REQUIRED_JSON" >/dev/null 2>&1; then
+if [[ -n "$INFRA_RE" ]] && ! jq -e --arg c "infra-validate-required" 'any(.[]; .context == $c)' <<<"$REQUIRED_JSON" >/dev/null 2>&1; then
   # The grep runs on the paths PLUS one sentinel infra path (as in the token arm): a here-string or pipe that silently fails
   # (a full TMPDIR for a large list) would otherwise read as "no infra match" and fall through to SKIPPABLE.
   _n461="$(printf '%s\n%s\n' "$CHANGED" 'apps/web-platform/infra/__sentinel__' | grep -cE "$INFRA_RE")"

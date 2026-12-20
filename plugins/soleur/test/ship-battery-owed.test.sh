@@ -78,11 +78,15 @@ FAIL=$(( FAIL - 1 ))   # subtract the deliberate failure
 # --- fixture builder ---------------------------------------------------------
 # Builds: a bare "origin" with a main branch, a clone on a feature branch whose
 # upstream is current. Returns the clone path on stdout.
+# The seed commit on main carries the infra trigger list (scripts/lib/infra-triggers.sh, #14381):
+# the gate has an infra surface only where that lib exists. The optional second argument is the
+# lib's CONTENTS (default: the real lib); the literal __NONE__ seeds none (a customer-shaped repo).
 # `git_fixture_env` EXPORTS into the calling shell and prints nothing; it is
 # called directly, never in a command substitution. Each fixture-mutating block
 # runs in its own subshell so those exports cannot leak into the gate run.
+REAL_INFRA_LIB_TEXT="$(cat "$HERE/../../../scripts/lib/infra-triggers.sh")"
 build_fixture() {
-  local root="$1"
+  local root="$1" lib="${2-$REAL_INFRA_LIB_TEXT}"
   local origin="$root/origin.git" work="$root/work"
   (
     git_fixture_env "$root" || exit 1
@@ -94,6 +98,7 @@ build_fixture() {
     git_fixture_env "$work" || exit 1
     mkdir -p plugins/soleur
     printf 'seed\n' > README.md
+    if [[ "$lib" != "__NONE__" ]]; then mkdir -p scripts/lib && printf '%s\n' "$lib" > scripts/lib/infra-triggers.sh; fi
     git add -A
     git commit --quiet -m "seed"
     git branch -M main
@@ -490,7 +495,7 @@ assert_eq "$OWED" "$(run_gate "$WORK" "$STUB")" \
 # =============================================================================
 # T12 — the 15s bound is asserted in SOURCE, not only behaviourally.
 # T10b's window admits anything under 40s, so widening `timeout 15` to `timeout 35`
-# was free. Pin the literal the way T11 pins INFRA_RE.
+# was free. Pin the literal in source.
 # =============================================================================
 GATE_SRC="$(git rev-parse --show-toplevel)/plugins/soleur/skills/ship/scripts/battery-owed.sh"
 if grep -qE '^\s*REQUIRED_JSON="\$\(timeout 15 gh api' "$GATE_SRC"; then
@@ -568,45 +573,7 @@ else
   assert_eq "took ${_elapsed}s" "bounded" "T10b the gate did NOT bound the hanging call"
 fi
 
-# =============================================================================
-# T11 — parity with test-all.sh's own infra predicate.
-#
-# The gate re-derives which paths make the infra runner relevant. test-all.sh is
-# the authority; this row fails if it grows a prefix the gate does not match, so
-# the drift is caught at the source rather than by a future incident.
-# =============================================================================
 REPO_ROOT="$(git rev-parse --show-toplevel)"
-# The authority: every literal test-all.sh's _infra_in_diff block greps for.
-# DERIVE the set with an OPEN pattern. An earlier revision extracted with a
-# fixed two-literal alternation naming the very prefixes it expected, so a third
-# prefix added to test-all.sh was invisible and `_auth_n` was 2 BY CONSTRUCTION —
-# the row's own comment ("fails if test-all.sh grows a third") was false, and that
-# is the single thing this row exists to do. Verified: injecting a third
-# `grep -qF '...'` into the authority left every T11 row green.
-#
-# The shape, not the content: every operand of a `grep -qF '<prefix>'` inside the
-# _infra_in_diff block.
-AUTHORITY_PREFIXES="$(awk '/^_infra_in_diff=0$/,/^fi$/' "$REPO_ROOT/scripts/test-all.sh" \
-  | grep -oE "grep -qF '[^']+'" | sed -E "s/^grep -qF '//; s/'$//" | sort -u)"
-GATE_RE_LINE="$(grep -F 'INFRA_RE=' "$REPO_ROOT/plugins/soleur/skills/ship/scripts/battery-owed.sh" | tr -d '\\')"
-
-# Non-vacuity: the extraction must find AT LEAST the two we know of. A `>=` floor,
-# not `== 2`: the whole point is that the authority may grow.
-_auth_n="$(printf '%s\n' "$AUTHORITY_PREFIXES" | grep -c .)"
-if [[ "$_auth_n" -ge 2 ]]; then
-  assert_eq "ok" "ok" "T11 authority extraction derived $_auth_n infra prefix(es) from test-all.sh (>=2)"
-else
-  assert_eq "derived $_auth_n" "ok" "T11 authority extraction found $_auth_n prefixes — the extractor is broken, so every row below is vacuous"
-fi
-
-while IFS= read -r _p; do
-  [[ -z "$_p" ]] && continue
-  if printf '%s\n' "$GATE_RE_LINE" | grep -cF >/dev/null "$_p"; then
-    assert_eq "ok" "ok" "T11 gate matches test-all.sh infra prefix '$_p'"
-  else
-    assert_eq "MISSING" "ok" "T11 gate does NOT match test-all.sh infra prefix '$_p' — predicate drift"
-  fi
-done <<< "$AUTHORITY_PREFIXES"
 
 # =============================================================================
 # T14 — WHICH condition fired, not merely "not 42".
@@ -681,7 +648,7 @@ assert_eq "$OWED" "$(run_gate "$WORKD" "$STUBD")" \
 # T13 — parity with the premise the WHOLE gate rests on.
 #
 # The gate's containment argument is that CI's required `test` context covers
-# every test-all.sh group except infra. T11 pins the infra half. Nothing pinned
+# every test-all.sh group except infra. T22 pins the infra half (INFRA_RE is built from the shared list). Nothing pinned
 # this half: if ci.yml's `test` aggregator drops a shard from its `needs:` list,
 # the gate keeps skipping a suite CI no longer runs, and its verdict line is
 # unchanged. Measured while adding this row: `test` is `needs: [test-webplat,
@@ -1926,7 +1893,83 @@ assert_eq "0" "$(grep -c '^- ci-is-the-gate:' "$W21f/$T21_SS" 2>/dev/null || tru
 assert_eq "$OWED" "$(run_gate_args "$W21f" "$S21f" "$TOKFLAG")" "T21f after the remover deletes every token line -> OWED"
 reason_args "$W21f" "$S21f" "no operator ci-is-the-gate token" "T21f the reason is the missing token" "$TOKFLAG"
 
+# =============================================================================
+# T22 — INFRA_RE is built from scripts/lib/infra-triggers.sh, and only a repo carrying that lib has an
+# infra surface (#14381, plan Guard 4). Exact codes throughout: an UNDECIDABLE (2) cannot pass a 0 or 42 row.
+# =============================================================================
+T22_LIB=scripts/lib/infra-triggers.sh
+mapfile -t T22_ENTRIES < <(env -u SOLEUR_INFRA_TRIGGER_PATHS bash -c 'source "$1" && printf "%s\n" "${SOLEUR_INFRA_TRIGGER_PATHS[@]}"' _ "$HERE/../../../$T22_LIB")
+if (( ${#T22_ENTRIES[@]} < 2 )); then printf 'FATAL: T22 could not load the real trigger list (%s entries)\n' "${#T22_ENTRIES[@]}" >&2; exit 1; fi
+t22_lib() { local e; printf 'SOLEUR_INFRA_TRIGGER_PATHS=(\n'; for e in "$@"; do printf '  "%s"\n' "$e"; done; printf ')\n'; }
+t22_fx() { # <out-var> <lib-contents|__NONE__> <branch shell snippet> ; builds, commits the snippet, stubs green on HEAD
+  local __r __w
+  new_fixture_root __r; __w="$(build_fixture "$__r" "$2")"
+  in_fixture "$__w" bash -c "$3" || true
+  make_stub "$__r/stub" "$TWO_REQUIRED" "$GREEN_CHECKS" "$(head_sha_of "$__w")"
+  printf -v "$1" '%s' "$__w"
+}
+t22_add() { printf 'mkdir -p "$(dirname %s)" && printf x > %s && git add -A && git commit --quiet -m t22' "$1" "$1"; }
+t22_lib_in_diff() { git -C "$1" diff --name-only refs/remotes/origin/main...HEAD | grep -cxF "$T22_LIB" || true; }
+t22_row() { # <work> <expected-rc> <label> [<reason-needle>]
+  local w="$1"
+  assert_eq "$2" "$(run_gate "$w" "${w%/work}/stub")" "$3"
+  [[ -z "${4:-}" ]] || assert_reason "$w" "${w%/work}/stub" "$4" "$3 (reason)"
+}
+T22_INFRA='diff touches the infra surface'
+T22_HINT='if this branch predates the lib, do not copy it in'
+# Rows 1-3: the generated ERE (file entries are exact, `.` is literal, a `/` entry is an open prefix).
+t22_fx W22a "$REAL_INFRA_LIB_TEXT" "$(t22_add tests/scripts/lib/apply-refusals.sh.bak)"
+assert_eq "0" "$(t22_lib_in_diff "$W22a")" "T22a (precondition) the lib is seeded on main, not in the branch diff"
+t22_row "$W22a" "$SKIPPABLE" "T22a apply-refusals.sh.bak is not the file entry apply-refusals.sh (file entries end in \$)"
+t22_fx W22b "$REAL_INFRA_LIB_TEXT" "$(t22_add tests/scripts/lib/apply-refusalsXsh)"
+t22_row "$W22b" "$SKIPPABLE" "T22b apply-refusalsXsh is not apply-refusals.sh (the . is escaped)"
+t22_fx W22c "$REAL_INFRA_LIB_TEXT" "$(t22_add apps/web-platform/infra/main.tf)"
+t22_row "$W22c" "$OWED" "T22c a child of the prefix entry apps/web-platform/infra/ owes (prefix entries stay open)" "$T22_INFRA"
+# Every entry of the real list is picked up with no edit to the gate: each file entry, and a child of each prefix entry.
+for e in "${T22_ENTRIES[@]}"; do
+  p="$e"; [[ "$e" == */ ]] && p="${e}t22-child.txt"
+  # The lib's own entry: append a comment (overwriting it would make it unreadable, which is T22n's row).
+  snip="$(t22_add "$p")"; [[ "$e" == "$T22_LIB" ]] && snip="printf '# t22\n' >> $T22_LIB && git commit --quiet -am t22-self"
+  t22_fx W22e "$REAL_INFRA_LIB_TEXT" "$snip"
+  t22_row "$W22e" "$OWED" "T22c' list entry '$e' owes ($p)"
+done
+# Row 8: a list without the loader path does not owe on it (no literal fallback in the gate).
+T22_DROP='.github/actions/infra-credentials/action.yml'
+T22_REDUCED=(); for e in "${T22_ENTRIES[@]}"; do [[ "$e" == "$T22_DROP" ]] || T22_REDUCED+=("$e"); done
+t22_fx W22h "$(t22_lib "${T22_REDUCED[@]}")" "$(t22_add "$T22_DROP")"
+assert_eq "0" "$(t22_lib_in_diff "$W22h")" "T22h (precondition) the reduced lib is seeded on main, not in the branch diff"
+t22_row "$W22h" "$SKIPPABLE" "T22h a list without $T22_DROP does not owe on it (INFRA_RE follows the list)"
+# Must-pass: reordered, a sentinel LAST, a trailing comment line.
+T22_REORD=(); for (( i=${#T22_ENTRIES[@]}-1; i>=0; i-- )); do T22_REORD+=("${T22_ENTRIES[$i]}"); done
+T22_REORD_TEXT="$(t22_lib "${T22_REORD[@]}" 'zz-infra-sentinel/trigger.txt')
+# trailing comment line"
+t22_fx W22i "$T22_REORD_TEXT" "$(t22_add zz-infra-sentinel/trigger.txt)"
+t22_row "$W22i" "$OWED" "T22i must-pass: a reordered list owes on its LAST entry (a sentinel)" "$T22_INFRA"
+t22_fx W22j "$T22_REORD_TEXT" "$(t22_add docs/zz-not-infra.md)"
+t22_row "$W22j" "$SKIPPABLE" "T22j must-pass: the same reordered list stays skippable on a non-trigger diff"
+# Rows 4/4b and Guard 2: origin/main carries the lib, HEAD's is missing or unreadable -> UNDECIDABLE with the hint.
+t22_fx W22k "$REAL_INFRA_LIB_TEXT" "git rm --quiet $T22_LIB && git commit --quiet -m t22-rm"
+t22_row "$W22k" "$UNDECIDABLE" "T22k the branch deletes the lib while origin/main has it -> UNDECIDABLE" "$T22_HINT"
+t22_fx W22l "$REAL_INFRA_LIB_TEXT" "printf 'SOLEUR_INFRA_TRIGGER_PATHS=()\n' > $T22_LIB && git commit --quiet -am t22-empty"
+t22_row "$W22l" "$UNDECIDABLE" "T22l an empty array at HEAD -> UNDECIDABLE" "unreadable (empty)"
+t22_fx W22m "$REAL_INFRA_LIB_TEXT" "printf 'SOLEUR_INFRA_TRIGGER_PATHS=(\n  \"apps/web-platform/infra/*\"\n)\n' > $T22_LIB && git commit --quiet -am t22-charset"
+t22_row "$W22m" "$UNDECIDABLE" "T22m an out-of-charset entry at HEAD -> UNDECIDABLE" "out of charset"
+t22_fx W22n "$REAL_INFRA_LIB_TEXT" "printf 'SOLEUR_INFRA_TRIGGER_PATHS=(\n' > $T22_LIB && git commit --quiet -am t22-syntax"
+t22_row "$W22n" "$UNDECIDABLE" "T22n a lib that fails to source at HEAD -> UNDECIDABLE" "unreadable (source failed)"
+t22_fx W22o "$REAL_INFRA_LIB_TEXT" ": > $T22_LIB && git commit --quiet -am t22-blank"
+assert_eq "$UNDECIDABLE" "$( cd "$W22o" && git_fixture_env "$W22o" >/dev/null 2>&1; SOLEUR_INFRA_TRIGGER_PATHS=apps/ PATH="${W22o%/work}/stub:$PATH" bash "$GATE" >/dev/null 2>&1; printf '%s' "$?" )" \
+  "T22o an empty lib file plus an exported SOLEUR_INFRA_TRIGGER_PATHS=apps/ -> UNDECIDABLE (no env stand-in)"
+# 4b: the origin/main probe fails (git exits 128 for ls-tree and cat-file) -> UNDECIDABLE naming the probe.
+t22_fx W22p "$REAL_INFRA_LIB_TEXT" "git rm --quiet $T22_LIB && git commit --quiet -m t22-rm"
+( cd "${W22p%/work}/stub" && printf '#!/usr/bin/env bash\ncase " $* " in *" ls-tree "*|*" cat-file "*) exit 128 ;; esac\nexec %s "$@"\n' "$(command -v git)" > git && chmod +x git )
+t22_row "$W22p" "$UNDECIDABLE" "T22p a failing origin/main lib probe (git 128) -> UNDECIDABLE, never the no-lib arm" "origin/main probe for the infra trigger set"
+# Row 5 (D7a): a customer-shaped repo (its own scripts/test-all.sh, no lib anywhere) has no infra surface. The expected
+# verdict is the one the pre-change gate gave on this fixture (measured on 92cc452a74's battery-owed.sh): SKIPPABLE.
+t22_fx W22q __NONE__ "mkdir -p scripts && printf '#!/usr/bin/env bash\n' > scripts/test-all.sh && git add -A && git commit --quiet -m own-runner"
+t22_row "$W22q" "$SKIPPABLE" "T22q a customer-shaped repo (own scripts/test-all.sh, no lib) keeps its pre-change verdict"
+# Row 7 positive control for the arm above: the same shape WITH the lib owes on an infra diff (T22c is that row).
+
 # The floor counts the instrument self-test's two rows plus every row above.
 # Set EQUAL to the current count, not below it: slack is budget for a silently
 # deleted row.
-print_results 499
+print_results 524
