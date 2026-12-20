@@ -3,45 +3,60 @@ date: 2026-12-18
 delta_updated: 2026-12-20
 issue: 14404
 pr: 14403
-status: design-target-flag-off
-delta_review: operator/CPO required
+status: historical-non-normative-do-not-implement
+delta_review: withheld-original-and-current-delta-are-historical
 brand_survival_threshold: single-user incident
 ---
 
-# OpenRouter hosted OpenCode wireframes — final delta
+# OpenRouter hosted OpenCode wireframes — historical design record
+
+> **HISTORICAL / NON-NORMATIVE / DO NOT IMPLEMENT.** The original baseline `.pen` and `screenshots/`, and the currently committed delta `.pen` and `delta-2026-12-18-screenshots/`, are preserved bytes for audit and design history only. Neither artifact is approved, current, or implementation authority. The remainder of this note records how those artifacts were authored and reviewed; it does not certify their copy, accessibility, custody model, billing presentation, or production readiness. A future revised delta requires OD-02–OD-05 and CLO wording, regenerated artifacts/hashes, operator/CPO review, and independent browser verification.
 
 ## Artifact identity and review status
 
 - **Delta source:** `knowledge-base/product/design/hosted-opencode/openrouter-connection-and-managed-onboarding-delta-2026-12-18.pen`
 - **Delta screenshots:** `knowledge-base/product/design/hosted-opencode/delta-2026-12-18-screenshots/`
 - **Starting point:** the existing saved delta with SHA-256 `7f88bfe87214e35398d494989099cfca3e45033e2c84a9334c2fc74ec47882f4` (123,658 bytes, 11 frames). No duplicate design was created.
-- **Final delta:** SHA-256 `824033d4fa434c3b8946acec0209dfadfd000e0929a6a10747880786a5cd5b2a`; **123,640 bytes**; **11 top-level frames**; no top-level `fileToken`.
-- **Status:** `design-target-flag-off`. This is a synthetic design target, not production availability, legal approval, or an operator/CPO approval claim. Operator/CPO delta review is still required.
-- **Original baseline:** `knowledge-base/product/design/hosted-opencode/openrouter-connection-and-managed-onboarding.pen` remains SHA-256 `2b31fed957dae6922b240ccf7b9b4578a75c3d1416313c838dceed75459f6c43`, **108,118 bytes**, **11 top-level frames**. Its screenshots remain byte-identical; see [Preservation verification](#preservation-verification).
+- **Historical delta:** SHA-256 `824033d4fa434c3b8946acec0209dfadfd000e0929a6a10747880786a5cd5b2a`; **123,640 bytes**; **11 top-level frames**; no top-level `fileToken`.
+- **Status:** `historical-non-normative-do-not-implement`. The earlier `design-target-flag-off` label is retained only as history. This is not production availability, legal approval, an operator/CPO approval claim, or a current design target. Operator/CPO delta review is withheld.
+- **Original baseline:** `knowledge-base/product/design/hosted-opencode/openrouter-connection-and-managed-onboarding.pen` remains SHA-256 `2b31fed957dae6922b240ccf7b9b4578a75c3d1416313c838dceed75459f6c43`, **108,118 bytes**, **11 top-level frames**. Its screenshots remain byte-identical; see [Preservation verification](#preservation-verification). The original baseline and screenshots are **historical/non-normative/do-not-implement**.
+- **Current delta:** the delta `.pen` and all 11 delta PNGs are also **historical/non-normative/do-not-implement**. Their hashes and measurements below are historical evidence only and do not certify a future revision or WCAG conformance.
 
-The original baseline and its `screenshots/` directory are preserved separately. The delta reuses the existing 11 frame IDs and the Solar Forge dark-gold card system; frames 02–11 were revised in place. Screens 09–11 are **Phase 4 / Model 1**, not Phase 2. Filename identifiers containing `refusal` or `cap` are artifact names only; visible customer copy uses plain reasons and next actions.
+The original baseline and its `screenshots/` directory are preserved separately. The historical delta reuses the existing 11 frame IDs and the Solar Forge dark-gold card system; frames 02–11 were revised in place. Historical screens 09–11 used **Phase 4 / Model 1** labels, which are not approved offering names and must not be reused without OD-02. Filename identifiers containing `refusal` or `cap` are artifact names only; visible customer copy uses plain reasons and next actions.
+
+### Controlling supersession for this historical note
+
+The plan, spec, `decision-challenges.md` final addenda, and `review-consolidation-2026-12-20.md` control over every conflicting statement below. In particular:
+
+- Any wording that says Jikigai delivers a decrypted key to OpenCode, uses tenant-scoped five-minute leases as the production delivery shape, or treats env/proxy delivery as approved is **superseded**. Production validation and decryption occur only through the sole `opencode.broker.v1` Unix-socket broker; OpenCode receives only `soleur-broker-placeholder-v1` and authenticated grant metadata. The existing lease accessor is custody/synthetic comparison evidence only.
+- Any wording that asserts a previous key is “active and unchanged,” or that local/provider/lease/effective-key state is known without authoritative read-back, is **superseded**. States must be independently reported as `confirmed`, `partial`, or `unknown`; failed or unknown operations never report success.
+- Any wording that presents BYOK customer-direct payment as Model 1 terms, or puts BYOK budget/cap flows under an unapproved Phase 4/Model 1 label, is **superseded**. BYOK and Model 1 require separate offering, payer, custody, commercial, and authorization decisions under OD-02/OD-03.
+- Any wording that offers a customer synthetic evaluation example, tells the customer to alert ops, promises an alert was delivered, or treats static PNG/contrast/bounds measurements as accessibility approval is **superseded**. Synthetic qualification is operator-only; W41 independently records alert delivery as confirmed/unconfirmed/unknown; independent browser verification remains required.
+- The cap promise is **“stop new requests,” never “maximum final spend.”** For reserved R and known actual A, A<R releases only verified R−A, A=R releases zero, and A>R retains full actual exposure plus incremental negative headroom and blocks future requests for the affected tenant. Unknown pre-dispatch estimates deny without a hold; unknown post-dispatch actuals retain exposure for reconciliation. Automatic upstream retries are denied and `attempts>1` is a mismatch.
+
+These markers do not modify the preserved `.pen` or PNG bytes and do not approve a revised design.
 
 ## Designer-only authorization and scope notes
 
 These details were intentionally moved out of visible customer copy during the final taste correction:
 
-- CPO conditional GO applies only to flag-off synthetic work after plan gates; shared enablement is HOLD. Customer BYOK and Model 1 are not approved.
+- CPO conditional GO applies only to flag-off synthetic work after plan gates; shared enablement is HOLD. Customer BYOK and Model 1 are not approved. **[HISTORICAL/SUPERSEDED: CPO’s earlier conditional GO is not effective at this head; CPO and user-impact sign-off are withheld.]**
 - CTO production flags and credential paths are OFF. CLO L1–L4 are BLOCKED. Production checks are still unresolved.
 - `Refusal 1 of 6` and the other R1–R6 labels are designer registry identifiers, not customer-facing copy. The visible screens say what happened, why, and what the customer can do next.
 - The customer promise is exactly **“stop new requests.”** It is not a spending-ceiling promise. Dispatched requests may finish; late usage and customer-paid overage may occur.
 - CLO L4 managed-unavailable wording is retained: **“Managed execution is not currently available. No Soleur-paid provider key, workspace, Connect organization, customer recharge, or customer content will be used unless executed vendor and customer terms expressly permit the selected architecture. Connect architecture and one-time-key recovery are unproven.”**
 - Managed onboarding distinguishes **the customer does not paste or manage keys** from **no keys exist and no rotation/revocation occurs**. A future managed flow would have Jikigai handle key storage, rotation, and revocation; those operations are not claimed to be nonexistent.
 - `mistralai/mistral-5-flash` remains a Preview candidate, not an approved hosted route. Catalog tags and `mistral/zdr` or `mistral/eu` labels are not guarantees; EU+ZDR is unconfirmed. No substitute model or endpoint is used.
-- Customer-direct OpenRouter billing does not remove Jikigai from processing. Jikigai validates before encryption, stores encrypted, decrypts for tenant-scoped leases up to five minutes, delivers only to the approved hosted OpenCode process/broker, and transmits workspace content to OpenRouter/the approved upstream. The customer’s OpenRouter relationship does not itself create a direct Mistral relationship.
+- Customer-direct OpenRouter billing does not remove Jikigai from processing. Jikigai validates before encryption, stores encrypted, decrypts for tenant-scoped leases up to five minutes, delivers only to the approved hosted OpenCode process/broker, and transmits workspace content to OpenRouter/the approved upstream. The customer’s OpenRouter relationship does not itself create a direct Mistral relationship. **[HISTORICAL/SUPERSEDED: production validation/decryption is sole-broker-only; no decrypted key or production five-minute lease is delivered to OpenCode, which receives placeholder/authenticated grant metadata.]**
 - Logout, rotation, local deletion, provider revocation, issued leases, in-flight work, propagation, backups, and transient memory residue are distinct. Provider revocation may propagate up to 300 seconds.
-- Production shape is a credential/inference broker or proxy with atomic per-model-request reservation and idempotent settlement. Environment-variable delivery is example-only, not an enforcement path. Settled spend, in-flight count/estimated exposure, UNKNOWN cost, reset time, possible excluded fees, late usage, and customer-paid overage remain visible. UNKNOWN is never displayed as zero.
+- Production shape is a credential/inference broker or proxy with atomic per-model-request reservation and idempotent settlement. Environment-variable delivery is example-only, not an enforcement path. **[HISTORICAL/SUPERSEDED: the authoritative shape is the six-export opencode.broker.v1 loopback Unix-socket contract/client/sidecar, with no network proxy hop or direct production BYOK default.]** Settled spend, in-flight count/estimated exposure, UNKNOWN cost, reset time, possible excluded fees, late usage, and customer-paid overage remain visible. UNKNOWN is never displayed as zero.
 - Credential inputs contain only the obvious fake placeholder `your-openrouter-key-here` or masked bullets. Dollar amounts and request counts are synthesized examples, not prices, customer data, or real credentials.
 
-## Screens and final PNGs
+## Screens and historical PNGs
 
-All PNGs were exported from the final saved delta at **3× scale** from 1440px frames. Every file is non-empty and **4320px wide**. Total PNG size: **5,545,320 bytes**.
+All PNGs were exported from the historical saved delta at **3× scale** from 1440px frames. Every file is non-empty and **4320px wide**. Total PNG size: **5,545,320 bytes**.
 
-| # | Final filename | Dimensions | Bytes |
+| # | Historical filename | Dimensions | Bytes |
 |---|---|---:|---:|
 | 01 | `01-flag-off-legal-hold.png` | 4320×1797 | 295,524 |
 | 02 | `02-connect-authorization-hold.png` | 4320×3369 | 1,086,723 |
@@ -76,9 +91,9 @@ The registry below is designer/verification documentation. It is not visible cus
 ### R1 — Current unavailability / legal and production hold
 
 - **Screen / trigger:** Frame 01, `01-flag-off-legal-hold.png`; a customer opens hosted OpenCode or attempts to connect while the route is unavailable.
-- **Server effect:** no real credential or customer content is accepted; no inference, lease, dispatch, or fallback occurs. Designer context: CPO conditional GO is limited to flag-off synthetic work after plan gates; shared enablement is HOLD; CTO production flags/credential paths are OFF; CLO L1–L4 are BLOCKED.
+- **Server effect:** no real credential or customer content is accepted; no inference, lease, dispatch, or fallback occurs. Designer context: CPO conditional GO is limited to flag-off synthetic work after plan gates; shared enablement is HOLD; CTO production flags/credential paths are OFF; CLO L1–L4 are BLOCKED. **[HISTORICAL/SUPERSEDED: the earlier CPO conditional GO is not effective at this head; no synthetic implementation is authorized while OD-01 and the other holds remain.]**
 - **Customer copy:** “OpenRouter hosted OpenCode is not available for customer use right now. Do not add a real key or customer content.” The screen gives a return action and disclaims marketplace, campaign, hidden routing, and automatic substitution.
-- **Allowed actions / exit / recovery:** Return to Connected Services; continue only with the explicitly authorized evaluation example. No real-key recovery or provider substitution is offered.
+- **Allowed actions / exit / recovery:** Return to Connected Services; continue only with the explicitly authorized evaluation example. No real-key recovery or provider substitution is offered. **[HISTORICAL/SUPERSEDED: synthetic qualification is operator-only and is not a customer action or recovery path; customer exits are Connected Services, current status, and Support.]**
 - **Telemetry:** record an availability denial with a non-sensitive reason code; never log the key or workspace content. Production requires the reviewed Better Stack WARN/ERROR and Sentry mirror path; synthetic authoring does not claim a production event was emitted.
 - **Accessibility:** availability is text plus `role=status`; disabled Connect has an accessible disabled reason and is not activated. Return to Connected Services has a visible name, focus indicator, and 44px target.
 - **Outcome test:** attempting real key/content produces no credential write, lease, inference, or fallback; the denial is announced, focus reaches Return, and any production deny event contains no secret payload.
@@ -86,8 +101,8 @@ The registry below is designer/verification documentation. It is not visible cus
 ### R2 — Invalid or rejected replacement key
 
 - **Screen / trigger:** Frame 04, `04-refusal-2-replacement-key-rejected.png`; OpenRouter rejects a replacement during rotation.
-- **Server effect:** the current encrypted key and custody version remain unchanged; no replacement is saved. New requests for the affected route stop. No fallback credential, model, or endpoint is used.
-- **Customer copy:** “OpenRouter did not accept the replacement key in this example. The current key remains active and unchanged; no new key is saved.”
+- **Server effect:** the current encrypted key and custody version remain unchanged; no replacement is saved. New requests for the affected route stop. No fallback credential, model, or endpoint is used. **[HISTORICAL/SUPERSEDED: non-promotion and prior ciphertext state require authoritative local read-back; provider/lease/effective-key states may remain unknown.]**
+- **Customer copy:** “OpenRouter did not accept the replacement key in this example. The current key remains active and unchanged; no new key is saved.” **[HISTORICAL/SUPERSEDED: never claim the prior key is active or unchanged without evidence; report confirmed/partial/unknown states independently and do not claim replacement success.]**
 - **Allowed actions / exit / recovery:** Cancel or Return to Connected Services. Retry is unavailable in the example; a future retry requires corrected input and successful validation. Focus returns to the rotation trigger/current-key status.
 - **Telemetry:** record validation failure and route denial with a non-sensitive reason and custody version; never record key material. Mirror the production failure through the reviewed telemetry path.
 - **Accessibility:** `role=alert` / assertive live region for the rejection; initial focus moves to the error heading, then Cancel/Return. Retry exposes its disabled reason. Error text is not conveyed by color alone and targets are at least 44px.
@@ -106,7 +121,7 @@ The registry below is designer/verification documentation. It is not visible cus
 ### R4 — Rotation, removal, or provider-revocation failure
 
 - **Screen / trigger:** Frame 07, `07-refusal-4-lifecycle-operation-failure.png`; rotation, local removal, or provider revocation fails.
-- **Server effect:** no state transition is claimed. Local encrypted custody remains connected/unchanged unless a confirmed local deletion actually completed; OpenRouter provider state may remain active. Issued leases, in-flight work, propagation up to 300 seconds, backups, and transient memory residue require separate handling.
+- **Server effect:** no state transition is claimed. Local encrypted custody remains connected/unchanged unless a confirmed local deletion actually completed; OpenRouter provider state may remain active. Issued leases, in-flight work, propagation up to 300 seconds, backups, and transient memory residue require separate handling. **[HISTORICAL/SUPERSEDED: local ciphertext/credentialVersion, provider, lease/effective-key, dependent-run, in-flight, propagation, backup, and residue states are independent confirmed/partial/unknown dimensions established only by authoritative read-back.]**
 - **Customer copy:** “Rotation, local removal, or provider revocation did not complete in this example.” The screen says not to claim deletion or revocation succeeded.
 - **Allowed actions / exit / recovery:** Retry update (example recovery), review provider state independently, or Return to Connected Services. No automatic delete/revoke or fallback occurs; focus returns to the originating operation.
 - **Telemetry:** record operation type, failure, and independent local/provider outcomes without credentials or content; alert through the reviewed failure path.
@@ -117,11 +132,11 @@ The registry below is designer/verification documentation. It is not visible cus
 
 - **Screen / trigger:** Frame 08, `08-refusal-5-telemetry-sink-failure.png`; the mandatory Better Stack WARN/ERROR + Sentry telemetry/sink path fails.
 - **Server effect:** stop new requests before dispatch, lease, or decryption for a new request; alert `ops@jikigai.com`. Already dispatched/in-flight work is disclosed separately and is not represented as erased or successfully completed. No fallback route or silent failure is allowed.
-- **Customer copy:** “The telemetry service could not be reached. Stop new requests and alert [ops@jikigai.com](mailto:ops@jikigai.com).”
+- **Customer copy:** “The telemetry service could not be reached. Stop new requests and alert [ops@jikigai.com](mailto:ops@jikigai.com).” **[HISTORICAL/SUPERSEDED: do not tell the customer to alert ops or claim delivery. Say new work is paused because a required safety check is unavailable; already-started work may finish and is shown separately. W41 records alert delivery as confirmed/unconfirmed/unknown.]**
 - **Allowed actions / exit / recovery:** Retry health check, View incident status, or Return to Connected Services. New requests remain stopped until the reviewed sink/alert path is healthy and the failure is acknowledged; focus returns to the health trigger or Connected Services.
 - **Telemetry:** sink failure is fail-closed and alerts `ops@jikigai.com`; do not claim delivery when the sink failed. Record only non-sensitive admission/failure metadata through the available local failure path.
 - **Accessibility:** assertive `role=alert` and focus on the telemetry error, then health recovery/Return. Health status uses a live region; the illustrated combined action must be implemented as separately named Retry health check and Return controls, each with a 44px target.
-- **Outcome test:** a known-bad sink blocks every new paid request and produces an acknowledged ops alert, with no lease/dispatch/success event. Recovery requires both a healthy sink and acknowledgement.
+- **Outcome test:** a known-bad sink blocks every new paid request and produces an acknowledged ops alert, with no lease/dispatch/success event. Recovery requires both a healthy sink and acknowledgement. **[HISTORICAL/SUPERSEDED: pre-request failure denies before reservation/decryption; post-dispatch failure preserves exposure and blocks only subsequent requests for the affected tenant while safe reconciliation/cancel/erase continues. Independent recipient/actors remain OD-09.]**
 
 ### R6 — Budget reached, UNKNOWN cost, or late settlement
 
@@ -258,7 +273,7 @@ These requirements apply to every screen and are implementation requirements, no
 - Post-save gate: `POST-SAVE GATE OK sha256=824033d4fa434c3b8946acec0209dfadfd000e0929a6a10747880786a5cd5b2a size=123640 children=11 fileToken=false`.
 - `git diff --check` on the design paths is clean; `git diff --cached --check` is run again after exact staging and before commit.
 - **PNG ignore rule:** `.gitignore:108` contains the blanket `*.png` rule. It was reviewed and **not edited**. Only the 11 exact intended PNG paths listed above are staged with `git add -f`; no plan/spec/WBS/other files are included.
-- Final commit message: `design: add verified OpenRouter connection delta`. No push is performed.
+- Historical delta commit message: `design: add verified OpenRouter connection delta`. The design-note Markdown CI fix was subsequently pushed as `9f7ec5b7138b813331f43ee2e4d2926f56dfb810`; UX verified that it changed no `.pen` bytes. Neither commit approves the historical artifacts.
 
 ## Authoring recovery
 
@@ -275,5 +290,5 @@ These requirements apply to every screen and are implementation requirements, no
 ## Remaining verification and review limits
 
 - Static PNGs and JSON measurements do **not** certify WCAG, browser keyboard operation, focus trapping, screen-reader announcements, or production accessibility. Independent implementation/browser verification is required, including the per-screen tab orders, dialog trap/Escape/return-focus behavior, live regions, disabled reasons, reduced motion, contrast, and target sizes specified above.
-- Operator/CPO delta review is still required. This artifact remains `design-target-flag-off`; it does not approve customer BYOK, Phase 4 / Model 1, real credentials, customer content, production flags, or expenditure.
+- Operator/CPO delta review is withheld. This artifact is `historical-non-normative-do-not-implement`; it does not approve customer BYOK, D9/D10-RQ/D10-IMP, real credentials, customer content, production flags, public financial claims, tracker enrollment, or expenditure.
 - The repository’s blanket `*.png` rule remains unchanged as instructed. Exact intended PNGs are force-staged explicitly so they are not silently omitted; future exports need the same deliberate path review.

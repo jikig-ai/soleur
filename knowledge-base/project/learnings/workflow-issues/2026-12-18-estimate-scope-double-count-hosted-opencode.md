@@ -160,7 +160,7 @@ The first OpenRouter effort estimates treated shared hosted-OpenCode capabilitie
 
 - **Recovery:** preserved the original baseline, loaded `pencil-setup`, loaded the key from Doppler without printing it, passed the headless dependency check, and confirmed `tools.pencil.read_skill({})` succeeds. The UX lead committed the revised delta at `5f3d3cf0b92c5095f52a24e98215f984be417f95` with final SHA-256 `824033d4fa434c3b8946acec0209dfadfd000e0929a6a10747880786a5cd5b2a`, 11 frames, and 11 PNGs; the original SHA is unchanged.
 - **Prevention:** verify connector, Node, and key-name health before authoring; never claim a delta exists without a confirmed save, frame count, SHA, and screenshots. Static images do not certify browser accessibility.
-- **Triage:** connector and packaging recovered; operator/CPO review and independent browser verification remain pending rather than declaring a hard-block.
+- **Triage:** connector and packaging recovered; the original and current delta are now historical/non-normative/do-not-implement. Operator/CPO review and independent browser verification remain withheld pending OD-02–OD-05 and CLO wording rather than declaring a hard-block.
 
 **[24] The first unauthenticated settings probe printed `307` but exited 28 after timeout.**
 
@@ -206,7 +206,7 @@ The first OpenRouter effort estimates treated shared hosted-OpenCode capabilitie
 
 **[31] Cross-document verification found contradictory duplicate-settlement/delete/residency contracts, stale architecture-review status, missing acceptance links, and a mixed-category estimate headline.**
 
-- **Recovery:** aligned the plan/spec/guards/WBS with T29–T35, restored single owners and contributor links, marked the architecture findings resolved by T26–T39, and labeled 25–46 as an arithmetic checksum while keeping D1–D10 categories separate.
+- **Recovery:** aligned the plan/spec/guards/WBS with T29–T35, restored single owners and contributor links, marked the architecture findings resolved by T26–T39, and labeled 25–46 as an arithmetic checksum while keeping D1–D10 categories separate; CTO subsequently withdrew that checksum and all v2.1 totals.
 - **Prevention:** run contract, arithmetic, acceptance-registry, and provenance audits together before every planning commit; distinguish identical idempotent duplicates from ID/payload conflicts and inference eligibility from safe owner lifecycle.
 - **Triage:** corrected inline; revised CTO/CFO/plan review remains pending.
 
@@ -232,7 +232,7 @@ The first OpenRouter effort estimates treated shared hosted-OpenCode capabilitie
 
 - **Recovery:** read both issue bodies and confirmed automated triage labels exist but no `follow-through` label/directive does; recorded that #14417 requests a tracker-named probe while the plan reuses `cwv-field-rum-9178.sh`.
 - **Prevention:** verify issue bodies and directives, not only label presence, before claiming enrollment or reuse compliance.
-- **Triage:** plan updated; CTO reuse-versus-wrapper ruling and issue/plan alignment remain pending before enrollment.
+- **Triage:** CTO T42 subsequently selected the shared versioned profile plus issue-required wrapper/suite; #14417 body/plan alignment and enrollment remain pending.
 
 **[36] The first workflow trigger-matrix script treated null YAML event keys as absent and produced unreliable PR/merge counts.**
 
@@ -240,11 +240,59 @@ The first OpenRouter effort estimates treated shared hosted-OpenCode capabilitie
 - **Prevention:** distinguish key presence from truthiness and validate census scripts against direct workflow reads before publishing counts.
 - **Triage:** corrected inline.
 
+**[37] Two coordinated-revision grep patterns were invalid:** one used unsupported lookahead and another left `{{USER_BRAND_IMPACT}}` unescaped as a regex.
+
+- **Recovery:** investigated both regex errors and reran with supported expressions and a literal placeholder search. Neither failed search changed a file or produced a valid compliance result.
+- **Prevention:** validate regex syntax before a compliance sweep and use literal matching for placeholders/braces.
+- **Triage:** corrected inline; recorded in `session-state.md` and the consolidated review record.
+
+**[38] One decision-register edit used the mistyped root `jikog-ai` instead of `jikig-ai` and returned file-not-found.**
+
+- **Recovery:** confirmed no file changed and reran against `/data/git-repositories/jikig-ai/soleur/.worktrees/feat-openrouter-hosted-opencode`.
+- **Prevention:** construct every absolute path from the verified worktree root rather than copying the repository name manually; this recurs error 29.
+- **Triage:** corrected inline; recorded in `session-state.md` and the consolidated review record.
+
+**[39] A follow-up sweep repeated the unsupported-lookahead regex error in three parallel searches.**
+
+- **Recovery:** all three searches failed before returning a valid result and changed no file. Switched the phase/stage check to Python or literal searches and added the missing seven-boundary spec contract found by direct content inspection.
+- **Prevention:** do not use lookahead/lookbehind in the repository grep tool; use Python regex or literal matching.
+- **Triage:** corrected inline; recorded in `session-state.md` and the consolidated review record.
+
+**[40] `gh workflow view claude-code-review.yml --json name,path,state` failed because this `gh` version does not support `--json` for that subcommand.**
+
+- **Recovery:** no state changed. Used read-only `gh api repos/jikig-ai/soleur/actions/workflows/claude-code-review.yml --jq '{name,path,state}'`, which returned `disabled_manually`.
+- **Prevention:** check subcommand capabilities or use the read-only Actions REST endpoint rather than assuming CLI JSON flags.
+- **Triage:** corrected inline; recorded in `session-state.md` and the consolidated review record.
+
+**[41] The first structural validator reported 239 rather than 241 non-Phase-0 paths and two unmarked historical totals.**
+
+- **Recovery:** investigation showed the validator excluded paths appearing in both Phase 0 and later PRs, while the declared census counts every applicable population; one learning line also needed an explicit later-withdrawn marker. Fixed the validator to count any non-Phase-0 occurrence, clarified the learning line, and reran with 265 total/241 non-Phase-0/265 provenance rows and zero failures.
+- **Prevention:** test census scripts against cross-phase duplicate paths and require explicit historical markers.
+- **Triage:** validator and document corrected inline; recorded in `session-state.md` and the consolidated review record.
+
+**[42] Direct 12-file Markdown lint failed on plan list/heading blanks and eight malformed provenance rows.**
+
+- **Recovery:** added required blank lines, repaired trailing pipes without changing the path set, and reran direct lint plus the structural validator with zero findings.
+- **Prevention:** run the pin-verified binary directly on excluded planning documents and recheck map/provenance counts after formatting edits.
+- **Triage:** corrected inline; recorded in `session-state.md` and the consolidated review record.
+
+**[43] Infrastructure lint flagged plan line 26 because “manually disabled” appeared next to Terraform-apply discussion.**
+
+- **Recovery:** replaced the prose with exact REST enum `disabled_manually` and reran all ten documents with `OK: no human-run infra steps`; no ignore region was added.
+- **Prevention:** use exact machine-state enums in census prose and rerun infrastructure lint after workflow-census edits.
+- **Triage:** corrected inline; recorded in `session-state.md` and the consolidated review record.
+
+**[44] A two-dot `origin/main` comparison unexpectedly showed deployable files.**
+
+- **Recovery:** verified that `origin/main` advanced independently from merge base `1921819ef80589a824c93931f58918fe2ce57fbf` to `5c27b395cd5dab30b586298fa2d16b107e3fe50c`; the triple-dot committed diff is the earlier 39 KB files and the merge-base-to-worktree population is 40 KB files with an empty deploy pathspec.
+- **Prevention:** compute PR populations from the merge base plus staged work, never a two-dot comparison that mixes unrelated main-side changes.
+- **Triage:** corrected inline and recorded both populations separately in `session-state.md` and the consolidated review record.
+
 ## Solution
 
 Use a reuse-first estimate with explicitly separated buckets:
 
-| Bucket | Corrected planning range |
+| Bucket | Withdrawn historical hypothesis — not a current estimate |
 |---|---:|
 | Flag-off synthetic prototype | **2–3 engineering days** |
 | OpenRouter BYOK increment after shared enablement | **3–5 engineering days** |
@@ -255,7 +303,11 @@ Use a reuse-first estimate with explicitly separated buckets:
 | Model 1 internal legal/compliance | **6–12 person-days** plus specialist review |
 | External legal/vendor waiting | Tracked separately; not engineering effort |
 
-**2026-12-19 addendum, reaffirmed 2026-12-20:** CTO T25 **withdrew** the 10–18-day envelope and every component range as confirmed estimates. Phases 1–3 are each **UNESTIMATED**, and no revised numeric range is approved. Required method: one owner and unique work package per capability/acceptance criterion, classified as existing unchanged, reuse with adaptation, net-new, or external dependency; estimate adaptation, integration, threat modeling, migrations, positive/negative tests, telemetry, operational evidence, and documentation; count shared suites once and later phases only their deltas; sum unique packages for engineering person-days and derive elapsed schedule from the critical path. Never convert file count directly to days. Design, review, QA/accessibility/browser verification, internal compliance, external waiting, full #9773, triggered requalification, and production rollout evidence are separate estimates; external waiting is elapsed time, not engineering effort. CTO T23 also holds apply until strict post-apply identity/readiness/file/probe checks are wired and mutation-tested. Draft `wbs-estimate.md` v2.1 now computes **99–190 engineering person-days**. Separate rows remain distinct: D1 design 3–5, D2 review 3–5, D3 QA/accessibility/browser 4–7, D4 internal legal/compliance 5–9, D5 rollout evidence 5–10 (D1–D5 subtotal 20–36), and D9 Phase 4 architecture 5–10 person-days. Their **25–46 arithmetic checksum** is not a unified schedule or approved estimate; D6 external waiting, D7 full #9773, D8 requalification, and D10 Model 1 implementation remain UNESTIMATED. CTO/CFO review is pending and no figure changes the UNESTIMATED status.
+**2026-12-19 addendum, reaffirmed 2026-12-20:** CTO T25 **withdrew** the 10–18-day envelope and every component range as confirmed estimates. Phases 1–3 are each **UNESTIMATED**, and no revised numeric range is approved. Required method: one owner and unique work package per capability/acceptance criterion, classified as existing unchanged, reuse with adaptation, net-new, or external dependency; estimate adaptation, integration, threat modeling, migrations, positive/negative tests, telemetry, operational evidence, and documentation; count shared suites once and later phases only their deltas; sum unique packages for engineering person-days and derive elapsed schedule from the critical path. Never convert file count directly to days. Design, review, QA/accessibility/browser verification, internal compliance, external waiting, full #9773, triggered requalification, and production rollout evidence are separate estimates; external waiting is elapsed time, not engineering effort. CTO T23 also holds apply until strict post-apply identity/readiness/file/probe checks are wired and mutation-tested. Draft `wbs-estimate.md` v2.1 now computes **99–190 engineering person-days**. Separate rows remain distinct: D1 design 3–5, D2 review 3–5, D3 QA/accessibility/browser 4–7, D4 internal legal/compliance 5–9, D5 rollout evidence 5–10 (D1–D5 subtotal 20–36), and D9 Phase 4 architecture 5–10 person-days. Their **25–46 arithmetic checksum** is not a unified schedule or approved estimate; D6 external waiting, D7 full #9773, D8 requalification, and D10 Model 1 implementation remain UNESTIMATED. CTO/CFO review is pending and no figure changes the UNESTIMATED status. **[SUPERSEDED by the 2026-12-20 final CFO/CTO disposition below.]**
+
+**2026-12-20 final estimate and scope addendum — controlling:** CFO confirmed WBS v2.1’s arithmetic but rejected it as a complete estimate. CTO withdrew **99–190 engineering person-days**, its **15–29 / 59–108 / 25–53** phase sums, and the **25–46** checksum; every numeric range in the historical table and preceding addendum is withdrawn, not a current allowance. WBS v2.2 contains **45 packages and 38 acceptance IDs**, including W44 migration ownership, W45 strict-boot verification, Q05C, and Q12 support readiness. It requires quantity-based assumptions and PR-specific actual recalibration; **no replacement numeric total is approved**. PR B actuals are W01–W06 only, W42 actuals belong to PR C, and `evidence/actuals.md` is the single append-only ledger. Engineering, design, review, QA/accessibility/browser, compliance, external waiting, requalification, rollout, and D9/D10-RQ/D10-IMP estimates remain separate. External-counsel spending is **US$0 for now**. Public financial-claim remediation is reserved **OD-08** and is not silently included.
+
+The final technical addenda also require candidate/validation/inference grants, distinct `credentialId`/`credentialVersion`/`encryptionEnvelopeVersion`/`contentScopeId`, the six-export `opencode.broker.v1` Unix-socket broker, corrected cap arithmetic, no automatic upstream retries, three host-local outbox orderings, W41/W18 independent telemetry/quota paths, and report-only strict proof that never drains rotation. The original and current design artifacts are historical/non-normative/do-not-implement. Reserved decisions **OD-01–OD-13** and fresh revised reviews remain open; no `work` is authorized.
 
 The reusable capabilities are encrypted key storage, tenant-scoped leases, model pass-through, launcher credential derivation, sandbox deny-census generation, the existing gauntlet structure, exact-host egress enforcement, settings eligibility enumeration, and route-decision event shapes.
 
