@@ -1048,6 +1048,13 @@ Cited above as "Diagnosis (no SSH)" with a step number. Run in this order. Every
    table identifier is the committed `RUNNER_BS_TABLE` in `runner-observability-probe.sh`, landed by the post-A1
    alerts PR (§3.2), and the probe exits 3 until then.**]**
 
+   **[Updated 2026-12-20 (#14326, review fix PR-07):** besides the six identifiers, Vector ships PID-1 failure rows
+   about the runner's own units (its `include_matches.UNIT` arm): "Dependency failed", "Failed to start", "Failed with
+   result". These arrive with `syslog_identifier = 'systemd'` and the unit in the field `unit`, so a filter on the six
+   names never shows them. Routine PID-1 rows (PRIORITY 6: Starting, Started, Deactivated, Consumed) are dropped on the
+   host. Query shape: `syslog_identifier = 'systemd' AND unit LIKE 'factory-runner%'`; with the third form below, add
+   `--grep systemd` and print `\(.unit)` beside the identifier.**]**
+
    ```bash
    doppler run -p soleur -c prd_terraform -- apps/factory-orchestrator/infra/scripts/runner-observability-probe.sh
    doppler run -p soleur -c prd_terraform -- apps/factory-orchestrator/infra/scripts/runner-observability-probe.sh \

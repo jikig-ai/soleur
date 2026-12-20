@@ -545,6 +545,11 @@ To eliminate customer SPOF, Redis/LUKS ops overhead, and SSPL 1.0 exposure from 
 `accepted`), with its "Addendum — 2026-12-20 (#14326): as built".** The text below is the Worker-side contract v0 as
 recorded before that merge; where it differs from ADR-352, ADR-352 governs.
 
+[**Addendum 2026-12-20 (#14326):** the orchestrator root `apps/factory-orchestrator/infra/` is now closed by
+`infra/tests/runner-closed-sets.sh`: no `module` block, no `*.tf.json` file, no `hcloud_*` outside `runner-*.tf`, and no
+runner-owned address or runner name referenced from a non-runner file; `runner-apply.sh steady` refuses runner-class
+changes by plan value. See ADR-352 Addendum A14, "Root closure".]
+
 [**Superseded 2026-12-20 (#14326), as to the status line that follows:**]
 **Status: Worker-side contract v0 (proposed), to be ratified by the `#14326` runner ADR (ADR-352).** Runner side designed in ADR-352 (proposed, 2026-12-18); ratified when the `#14326` build PR merges. `dispatch-sink.ts` (the Gate 2
 staging sink) is reference behavior only; it is not the runner.

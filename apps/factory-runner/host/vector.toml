@@ -33,7 +33,8 @@ include_matches.SYSLOG_IDENTIFIER = [
 # stamps on rows about a unit instead: the Vector journald source ORs every include field,
 # so a row ships when its SYSLOG_IDENTIFIER is in the list above OR its UNIT is in this list.
 # The `systemd` identifier never joins the SYSLOG_IDENTIFIER list: that would ship every
-# Started/Stopped line for every unit on the host. The list equals every .service file under
+# Started/Stopped line for every unit on the host; the routine rows this arm does admit are
+# dropped by the filter below. The list equals every .service file under
 # host/ (host.test.sh checks both directions); the same scrub and allowlist below apply.
 include_matches.UNIT = [
   "factory-runner-luks.service",
@@ -47,6 +48,21 @@ include_matches.UNIT = [
   "factory-runner-start.service",
 ]
 
+# PID-1 routine-row drop (PR-06). The UNIT arm above also admits PID 1's routine lifecycle rows
+# ("Starting", "Started"/"Finished", "Deactivated successfully.", "Consumed ..."), about three
+# per activation; the heartbeat oneshot fires every 60 s, so that is about 4,300 rows a day.
+# Those rows are all PRIORITY 6 (info). The failure class above is logged at PRIORITY 3-4
+# ("Failed to start", "Dependency failed", "Failed with result", "Main process exited"), the
+# same window apps/web-platform/infra/vector.toml Source 1 admits PID-1 rows by. So this drops
+# a row only when its SYSLOG_IDENTIFIER is `systemd` AND its PRIORITY is 6 or above. The
+# runner's own identifiers keep no level floor (their info lines still ship). A PRIORITY
+# test, not a MESSAGE_ID list: it needs no catalog IDs and also covers rows that carry none.
+# host.test.sh reads the identifier and threshold from the condition line below.
+[transforms.factory_runner_pid1_routine_drop]
+type = "filter"
+inputs = ["factory_runner_journald"]
+condition = '!((to_string(.SYSLOG_IDENTIFIER) ?? "") == "systemd" && (to_int(.PRIORITY) ?? 0) >= 6)'
+
 # Credential-shape scrub, then a field allowlist: the event is rebuilt from named fields so
 # journald metadata such as _CMDLINE or _EXE never leaves the host.
 # Listed patterns (host.test.sh pins one fixture per pattern):
@@ -57,7 +73,7 @@ include_matches.UNIT = [
 #   5. Authorization: Bearer <...>          -> Authorization: Bearer [redacted]
 [transforms.factory_runner_scrub]
 type = "remap"
-inputs = ["factory_runner_journald"]
+inputs = ["factory_runner_pid1_routine_drop"]
 source = '''
 msg = to_string(.message) ?? ""
 if length(msg) > 10000 {

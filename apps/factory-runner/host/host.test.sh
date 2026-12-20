@@ -561,6 +561,7 @@ case "$1" in
   luksOpen)
     [ "$*" = "luksOpen --key-file=- $DEV factory-runner-state" ] || exit 64
     k="$(cat)"; [ "$k" = "$STUB_KEY" ] && echo "stdin_key_ok open" >> "$CALLS"
+    [ "${STUB_OPEN_RC:-0}" -eq 0 ] || exit "$STUB_OPEN_RC"
     : > "$ROOT/dev/mapper/factory-runner-state"; exit 0 ;;
   *) exit 64 ;;
 esac
@@ -588,6 +589,7 @@ STUB
 mkstub "$LTPL/usr/bin" mount <<'STUB'
 printf "mount %s\n" "$*" >> "$CALLS"
 [ "$*" = "-o nodev,nosuid,noexec $ROOT/dev/mapper/factory-runner-state $ROOT/var/lib/factory-runner" ] || exit 64
+[ "${STUB_MOUNT_RC:-0}" -eq 0 ] || exit "$STUB_MOUNT_RC"
 : > "$ROOT/.mounted"
 STUB
 mkstub "$LTPL/usr/bin" mountpoint <<'STUB'
@@ -671,6 +673,15 @@ ok "$( [ "$LUKS_RC" -eq 1 ] && ! called '^cryptsetup' && grep -qF 'reason=attach
 LUKS_ENV=(STUB_ISLUKS_RC=1 STUB_BLKID_DEV_RC=2 STUB_BLKID_MAP_RC=2 STUB_MKFS_RC=1); luks_case l9
 ok "$( [ "$LUKS_RC" -ne 0 ] && called '^mkfs' && [ ! -e "$LR/var/lib/factory-runner/.luks-mapper" ]; echo $? )" "LUKS L9 a failed mkfs leaves no sentinel (rc=$LUKS_RC)"
 ok "$( [ "$LUKS_RC" -eq 3 ] && grep -qF 'result=refused reason=mkfs_failed_after_luks_format' <<< "$LUKS_OUT"; echo $? )" "LUKS L9b a failed mkfs is terminal (rc 3, named reason), since the next run refuses the container (rc=$LUKS_RC)"
+# L9c-e (CQ-06) a failed open or mount after this run's luksFormat is terminal with a named
+# reason (the rerun would refuse the container); on an existing container it stays a retry.
+LUKS_ENV=(STUB_ISLUKS_RC=1 STUB_BLKID_DEV_RC=2 STUB_OPEN_RC=1); luks_case l9c
+ok "$( [ "$LUKS_RC" -eq 3 ] && called 'luksFormat' && grep -qF 'result=refused reason=luks_open_failed_after_luks_format' <<< "$LUKS_OUT"; echo $? )" "LUKS L9c a failed open after a fresh format is terminal (rc=$LUKS_RC)" "$LUKS_OUT"
+LUKS_ENV=(STUB_ISLUKS_RC=1 STUB_BLKID_DEV_RC=2 STUB_BLKID_MAP_RC=2 STUB_MOUNT_RC=32); luks_case l9d
+ok "$( [ "$LUKS_RC" -eq 3 ] && called '^mkfs' && grep -qF 'result=refused reason=mount_failed_after_luks_format' <<< "$LUKS_OUT"; echo $? )" "LUKS L9d a failed mount after a fresh format is terminal (rc=$LUKS_RC)" "$LUKS_OUT"
+LUKS_PRE_SENTINEL=1 LUKS_ENV=(STUB_ISLUKS_RC=0 STUB_BLKID_MAP_RC=0 STUB_BLKID_MAP_TYPE=ext4 STUB_MOUNT_RC=32); luks_case l9e
+LUKS_PRE_SENTINEL=0
+ok "$( [ "$LUKS_RC" -eq 1 ] && ! called 'luksFormat' && grep -qF 'result=failed reason=mount_failed' <<< "$LUKS_OUT"; echo $? )" "LUKS L9e a failed mount on an existing store stays a retry (rc=$LUKS_RC)" "$LUKS_OUT"
 # L10 existing store mounted but sentinel missing -> refuse
 LUKS_ENV=(STUB_ISLUKS_RC=0 STUB_BLKID_MAP_RC=0 STUB_BLKID_MAP_TYPE=ext4); luks_case l10
 ok "$( [ "$LUKS_RC" -eq 3 ] && grep -qF 'reason=sentinel_absent_on_existing_store' <<< "$LUKS_OUT"; echo $? )" "LUKS L10 an existing store without the sentinel is refused"
@@ -754,14 +765,27 @@ ok "$( [ -n "$INC_UNIT" ] && [ "$INC_UNIT" = "$HOST_UNITS" ]; echo $? )" "LOGS P
 # shellcheck disable=SC2086 # word-splitting the space-separated identifier and unit lists is the intent
 ok "$( if printf '%s\n' $INC | grep -qx systemd; then echo 1; else echo 0; fi )" "LOGS systemd never joins the SYSLOG_IDENTIFIER list"
 t "LOGS allowlist carries the PID-1 UNIT field" cgrep -qF '"unit": .UNIT,' "$VT"
-# Emulate the journald source's OR admission over the two include arms for a PID-1
-# "Dependency failed" row and a Started line for a foreign unit.
+# PR-06: the PID-1 routine-row filter. Its identifier and PRIORITY threshold are read from the
+# condition line, and the scrub must take its input from the filter (else the filter is bypassed).
+DROP_RULE="$(sed -n 's/^condition = .!((to_string(\.SYSLOG_IDENTIFIER) ?? "") == "\([a-z]*\)" \&\& (to_int(\.PRIORITY) ?? 0) >= \([0-9]\)).$/\1 \2/p' "$VT")"
+DROP_IDENT="${DROP_RULE% *}"; DROP_MIN="${DROP_RULE#* }"
+t "LOGS the PID-1 routine filter sits between the journald source and the scrub" awk '
+  /^\[transforms\.factory_runner_pid1_routine_drop\]$/{f=1; s=0} /^\[transforms\.factory_runner_scrub\]$/{s=1; f=0}
+  f && $0 == "inputs = [\"factory_runner_journald\"]"{a=1} s && $0 == "inputs = [\"factory_runner_pid1_routine_drop\"]"{b=1}
+  END{exit !(a && b)}' "$VT"
+# Emulate the journald source's OR admission over the two include arms, then the filter, for a
+# PID-1 row (identifier systemd, a unit, a PRIORITY).
 # shellcheck disable=SC2086 # word-splitting the space-separated identifier and unit lists is the intent
-admit() { # admit IDENT UNIT -> rc 0 when either include arm matches
-  printf '%s\n' $INC | grep -qx -- "$1" || printf '%s\n' $INC_UNIT | grep -qx -- "$2"
+admit() { # admit IDENT UNIT PRIORITY -> rc 0 when an include arm matches and the filter keeps it
+  printf '%s\n' $INC | grep -qx -- "$1" || printf '%s\n' $INC_UNIT | grep -qx -- "$2" || return 1
+  [ -n "$DROP_RULE" ] && [ "$1" = "$DROP_IDENT" ] && [ "$3" -ge "$DROP_MIN" ] && return 1
+  return 0
 }
-t "LOGS a PID-1 'Dependency failed for factory-runner.service' row is admitted" admit systemd factory-runner.service
-tn "LOGS a PID-1 row about a foreign unit is not admitted" admit systemd ssh.service
+t "LOGS a PID-1 'Dependency failed for factory-runner.service' row (PRIORITY 4) is admitted" admit systemd factory-runner.service 4
+t "LOGS a PID-1 'Failed to start factory-runner-heartbeat.service' row (PRIORITY 3) is admitted" admit systemd factory-runner-heartbeat.service 3
+tn "LOGS a PID-1 'factory-runner-heartbeat.service: Deactivated successfully.' row (PRIORITY 6) is dropped" admit systemd factory-runner-heartbeat.service 6
+t "LOGS the runner's own info line (runner_heartbeat, PRIORITY 6) still ships" admit factory-runner-heartbeat factory-runner-heartbeat.service 6
+tn "LOGS a PID-1 row about a foreign unit is not admitted" admit systemd ssh.service 3
 for u in $SERVICES; do
   if [ "$u" = factory-runner-vector.service ]; then
     tn "LOGS Vector's own unit pins no SyslogIdentifier (never self-shipped)" uhas "$H/$u" '^SyslogIdentifier='
@@ -774,7 +798,8 @@ tn "LOGS no host_metrics or network collector" grep -qE 'host_metrics|internal_m
 t "LOGS sink verifies certificates" grep -qxF 'tls.verify_certificate = true' "$VT"
 t "LOGS sink targets the per-source ingest host" grep -qxF 'uri = "https://${FACTORY_RUNNER_BETTERSTACK_INGEST_HOST}/"' "$VT"
 t "LOGS sink token from env" grep -qxF 'authorization = "Bearer ${BETTERSTACK_INGEST_TOKEN}"' "$VT"
-tn "LOGS no level floor (info ships)" grep -qE 'PRIORITY' <(grep -vE '^[[:space:]]*#' "$VT" | grep -v 'level_priority')
+# The only PRIORITY test is the PID-1 filter's condition line (PR-06), scoped to `systemd`.
+tn "LOGS no level floor (info ships; PRIORITY only in the systemd-scoped PID-1 filter)" grep -qE 'PRIORITY' <(grep -vE '^[[:space:]]*#' "$VT" | grep -v 'level_priority' | grep -vxF "condition = '!((to_string(.SYSLOG_IDENTIFIER) ?? \"\") == \"systemd\" && (to_int(.PRIORITY) ?? 0) >= 6)'")
 J="$H/journald-factory-runner.conf"
 for k in 'Storage=volatile' 'RuntimeMaxUse=64M' 'MaxRetentionSec=7day'; do t "LOGS journald $k" grep -qxF "$k" "$J"; done
 t "LOGS docker log-driver journald" python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); sys.exit(0 if d.get("log-driver")=="journald" else 1)' "$H/docker-daemon.json"
@@ -851,11 +876,11 @@ ok "$((_r != 1))" "PROVENANCE P8 bootstrap refuses unexpected arguments"
 t "PROVENANCE bootstrap runs verify_provenance before installing anything" awk '/^verify_provenance "\$REPO_DIR" "\$PIN"$/{a=NR} /^_sysuser factory-runner 10001/{b=NR} END{exit !(a && b && a < b)}' "$B"
 
 echo
-# 300 unconditional rows: INSTRUMENT 4, SYNTAX 5, NET 46, NFT 12, UNITS 87, CUSTODY 17, SECRETS 39,
-# LUKS 37, HEARTBEAT 9, LOGS 35, PROVENANCE 9. Shellcheck adds 4 rows when present (SC_RAN).
+# 306 unconditional rows: INSTRUMENT 4, SYNTAX 5, NET 46, NFT 12, UNITS 87, CUSTODY 17, SECRETS 39,
+# LUKS 40, HEARTBEAT 9, LOGS 38, PROVENANCE 9. Shellcheck adds 4 rows when present (SC_RAN).
 # SC_RAN is re-bound here so the floor block stands alone (guard-vacuity-floor mutates only this block).
 SC_RAN="${SC_RAN:-0}"
-MIN_CASES=$((300 + 4 * SC_RAN))
+MIN_CASES=$((306 + 4 * SC_RAN))
 if [[ "$cases" -lt "$MIN_CASES" ]]; then
   printf 'host.test: FAIL (only %d assertions ran; floor %d)\n' "$cases" "$MIN_CASES" >&2; exit 1
 fi

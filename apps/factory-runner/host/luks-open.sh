@@ -18,7 +18,8 @@
 # handed to cryptsetup with the `printf` builtin over a pipe (--key-file=-), never on argv.
 #
 # Exit codes: 0 open and mounted; 1 retryable (key fetch failed, attach wait expired);
-# 3 refusal (format rule, size-0 node, no filesystem, a failed first-birth mkfs, missing sentinel). The unit sets
+# 3 refusal (format rule, size-0 node, no filesystem, a failed first-birth mkfs, open or mount,
+# missing sentinel). The unit sets
 # RestartPreventExitStatus=3 so a refusal is never retried into a loop.
 #
 # Every binary that touches the device is called by absolute path. The only indirection is
@@ -79,6 +80,14 @@ assert_fixture_dir() {
 log() { printf 'event=luks_open %s\n' "$*"; }
 refuse() { printf '<3>event=luks_open result=refused reason=%s\n' "$1"; exit 3; }
 retry() { printf '<3>event=luks_open result=failed reason=%s\n' "$1"; exit 1; }
+# A failure after this run's luksFormat (CQ-06) is terminal, never a retry: the rerun sees
+# _luks_created_now=0, so it refuses an unformatted mapper as existing_container_has_no_filesystem
+# or a mounted store without the sentinel as sentinel_absent_on_existing_store. The refusal
+# names the real cause instead. On an existing container the same failure really retries.
+open_fail() {
+  if [ "${_luks_created_now:-0}" -eq 1 ]; then refuse "$1_after_luks_format"; fi
+  retry "$1"
+}
 
 # FACTORY_RUNNER_VOLUME_ID arrives through the unit's EnvironmentFile=/etc/factory-runner/host.env
 # (non-secret; written by bootstrap.sh from the Terraform-templated cloud-init value).
@@ -131,10 +140,10 @@ if [ ! -e "$MAPPER_DEV" ]; then
   esac
   _key
   printf '%s' "$KEY" | "$R"/usr/sbin/cryptsetup luksOpen --key-file=- "$DEV" "$MAPPER_NAME" \
-    || retry luks_open_failed
+    || open_fail luks_open_failed
 fi
 KEY=""
-[ -e "$MAPPER_DEV" ] || retry mapper_absent_after_open
+[ -e "$MAPPER_DEV" ] || open_fail mapper_absent_after_open
 
 # --- the mkfs rule (_luks_created_now) --------------------------------------------------
 _fs_rc=0
@@ -160,9 +169,9 @@ if ! "$MOUNTPOINT" -q "$MNT"; then
   # Unmounted mountpoint: root-owned, mode 0000, so it can never receive a database.
   chown 0:0 "$MNT"
   chmod 0000 "$MNT"
-  "$MOUNT_BIN" -o nodev,nosuid,noexec "$MAPPER_DEV" "$MNT" || retry mount_failed
+  "$MOUNT_BIN" -o nodev,nosuid,noexec "$MAPPER_DEV" "$MNT" || open_fail mount_failed
 fi
-"$MOUNTPOINT" -q "$MNT" || retry not_mounted_after_mount
+"$MOUNTPOINT" -q "$MNT" || open_fail not_mounted_after_mount
 
 # --- the sentinel rule ------------------------------------------------------------------
 if [ "$_luks_created_now" -eq 1 ]; then

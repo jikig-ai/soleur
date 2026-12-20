@@ -11,6 +11,9 @@ related: [ADR-344, ADR-349, ADR-331, ADR-235]
 
 # ADR-352 — Factory runner: execution engine and runner-side wire contract
 
+> [Superseded 2026-12-20 — the status is `accepted` (frontmatter), built and not provisioned; see the 2026-12-20
+> line below and the Addendum Status. The 2026-12-18 text is kept as the design-time record.]
+>
 > **Status: `proposed` (2026-12-18). Design only.** Nothing in this ADR is built. Every runner, Worker and
 > infrastructure item below is PLANNED for the build PR under #14326, and this ADR moves to `accepted` only when that
 > build PR merges. The only present-tense description of the system is the "On `main` today:" list in Context.
@@ -639,6 +642,10 @@ repository ADR convention. Read each "will" and "PLANNED" in the design text thr
   configure time even with zero hcloud resources; `terraform_data.runner_guard` requires a 64-character token
   whenever `runner_enabled`. Raising the pin needs a fresh `userDataHashSum` measurement (the hash-only state claim
   was measured on 1.63.0 and 1.70.0 only).
+- **D2 amendment (F25).** D2 carries an inline `[Amended 2026-12-20 (#14326, CTO F25)]` note: the encryption-posture
+  lint's count-gated, wrapper-minted key-chain arm (`scripts/lib/encryption_posture/luks.py`, check C6) is a second
+  enforcer of "no read token in Terraform", beside Guard 3, which stays. The ruling is the F25 row of
+  `knowledge-base/project/specs/feat-one-shot-14326-factory-runner-build/decision-challenges.md`.
 
 ### A3 — D3 Runtime (CTO T2, F13, F20)
 
@@ -704,6 +711,10 @@ repository ADR convention. Read each "will" and "PLANNED" in the design text thr
 - **Wait timeout (F4).** In `hetzner_tunnel` mode a `waitForEvent` timeout runs one reconcile step before committing
   `timed_out`. A bound `found_completed` commits that outcome.
 - The callback dedup key includes `stageAttempt`.
+- **Reconcile `workspace` field (review fix DI-1).** Workspaces are per attempt: `workspaceDirFor` names the directory
+  from `(opKey, executionEpoch, stageAttempt)`. So the reconcile `200` `workspace: present | absent` answers for the
+  attempt the reply binds (the bound row, else the request's attempt), not for "any workspace of this opKey" as D5
+  and its runbook precondition (iii) read. No Worker or runbook consumes the field today.
 
 ### A8 — D8 Storage
 
@@ -759,6 +770,15 @@ repository ADR convention. Read each "will" and "PLANNED" in the design text thr
   the dedicated source `soleur-factory-runner-stg` with `BETTERSTACK_INGEST_TOKEN`. `vector.toml` passed `vector
   validate` on 0.43.1, and its scrub program was run against the credential-shape fixtures (2026-12-20).
 - journald: `Storage=volatile`, `RuntimeMaxUse=64M`, `MaxRetentionSec=7day`, as designed.
+- **PID-1 rows (review fix PR-01, PR-06).** Besides the six identifiers, Vector's journald source has a second
+  include arm, `include_matches.UNIT`, equal to every `.service` file under `apps/factory-runner/host/`. It admits rows
+  PID 1 writes about those units under the `systemd` identifier ("Dependency failed", "Failed to start", "Failed
+  with result"), which no runner identifier carries. A filter transform then drops `systemd`-identifier rows at
+  PRIORITY 6 or above (the routine Starting, Started, Deactivated and Consumed rows), so the failure rows (PRIORITY
+  3-4) ship and the 60 s heartbeat oneshot's lifecycle noise does not. The allowlist carries the unit as the field
+  `unit`. Query shape for these rows: `syslog_identifier = 'systemd' AND unit LIKE 'factory-runner%'`. The filter
+  transform was added after the `vector validate` run above and has not been run under Vector; `host.test.sh` pins
+  its wiring and threshold.
 
 ### A14 — D14 Infra shape (CTO T11, T12, T15, T17, F5, F5r, F11, F14, F15, F17, F18, F22, F23, F24)
 
@@ -839,6 +859,13 @@ repository ADR convention. Read each "will" and "PLANNED" in the design text thr
   every read token; the Terraform half is two applies of committed diffs (first `delete_protection = false` on the
   volume, then `prevent_destroy` removed and `runner_enabled = false`). It is due within 30 days of a host removal
   that no host replaces (D11).
+- **Root closure (review fix, `infra/tests/runner-closed-sets.sh`).** The guard closes the whole ADR-344 orchestrator
+  root `apps/factory-orchestrator/infra/`, not only the runner files: it refuses any `module` block (runner-related or
+  not), any `*.tf.json` file, any `hcloud_*` resource or data source outside `runner-*.tf`, and any reference to a
+  runner-owned address or the `"soleur-factory-runner"` literal outside `runner-*.tf`. At run time,
+  `runner-plan-shape.sh` judges a `steady` plan by value, not by HCL spelling: it refuses a row with no `.type`, any
+  module-scoped row, any `hcloud_*` row, any `doppler_*` row whose project is the runner project, and any `doppler_*`
+  row outside the runner-owned set whose project is unknown at plan time.
 
 ### A-Legal — Legal row and Legal posture (CLO ruling)
 
