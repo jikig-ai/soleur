@@ -752,8 +752,11 @@ FPEERS_DIR="$(mktemp -d)"
 jq -n '[{id:"deploy-peer","trigger-rule":{match:{type:"payload-hmac-sha256",secret:"fixture-fanout-secret",parameter:{source:"header",name:"X-Signature-256"}}}}]' \
   > "$FPEERS_DIR/hooks.json"
 
+# $4 (optional): the deploy-status .reason the run must also leave. #14081 PR 2a: a missing CA fixture makes the fan-out
+# fail its precheck, which yields ok_peer_fanout_degraded with fanout_peers STILL written, so a fanout_peers-only check
+# would pass silently on that regression.
 assert_fanout_peers_state() {
-  local description="$1" peers_val="$2" want="$3"
+  local description="$1" peers_val="$2" want="$3" want_reason="${4:-}"
   TOTAL=$((TOTAL + 1))
   local d out rc
   d=$(mktemp -d)
@@ -762,10 +765,13 @@ assert_fanout_peers_state() {
       CI_DEPLOY_STATE="$d/state"
     run_deploy "deploy web-platform ghcr.io/jikig-ai/soleur-web-platform v1.0.0" >/dev/null 2>&1
   ) && rc=0 || rc=$?
-  local got absent
+  local got absent got_reason
   got="$(jq -r '.fanout_peers // "<absent>"' "$d/state" 2>/dev/null || echo "<absent>")"
+  got_reason="$(jq -r '.reason // "<absent>"' "$d/state" 2>/dev/null || echo "<absent>")"
   rm -rf "$d"
-  if [[ "$want" == "<absent>" ]]; then
+  if [[ -n "$want_reason" && "$got_reason" != "$want_reason" ]]; then
+    FAIL=$((FAIL + 1)); echo "  FAIL: $description (want reason='$want_reason', got '$got_reason'; fanout_peers='$got')"
+  elif [[ "$want" == "<absent>" ]]; then
     absent=0; [[ "$got" == "<absent>" ]] && absent=1
     if [[ "$absent" == "1" ]]; then
       PASS=$((PASS + 1)); echo "  PASS: $description"
@@ -781,7 +787,7 @@ assert_fanout_peers_state() {
 
 assert_fanout_peers_state \
   "fanout_peers persisted for a fan-out deploy (reason ok on a 202 accept)" \
-  "10.9.9.9" "10.9.9.9"
+  "10.9.9.9" "10.9.9.9" "ok"
 assert_fanout_peers_state \
   "fanout_peers drops self (127.0.0.1) and blank entries" \
   "127.0.0.1, 10.9.9.9,," "10.9.9.9"

@@ -389,6 +389,26 @@ table/comments and posts nothing; `--print-report` prints the derived
 population + raw rows + flagged set. Retirement checklist: the workflow
 header.
 
+### On-demand latency decomposition (`decompose-check-latency-14041.sh`, #14041)
+
+When `wallclock-p90-watch` flags a multi-minute latency breach on a check whose
+execution duration is seconds, run the sibling developer-shell instrument to
+telescope `latency_s` into `anchor_skew_s`, `concurrency_wait_s`,
+`dag_position_s` (sweep-line split into upstream queue vs upstream exec),
+`runner_queue_s`, and `execution_s` over a 30-run sample (strictly ADR-057
+aggregate-only; refuses `GITHUB_ACTIONS=true` in live mode to protect the
+1,000 req/hr `GITHUB_TOKEN` budget; `--fixture <DIR>` runs offline anywhere):
+
+```bash
+( set +x; bash scripts/decompose-check-latency-14041.sh --sample 30 --save-fetch /var/tmp/decomp-fetch --format markdown > /var/tmp/decomp.md )
+bash scripts/decompose-check-latency-14041.sh --fixture /var/tmp/decomp-fetch --sample 30 --format tsv > /var/tmp/decomp.tsv
+rm -rf /var/tmp/decomp-fetch
+```
+
+First full 30-run audit report and attribution dispositions:
+`knowledge-base/engineering/audits/2026-12-17-required-check-latency-decomposition.md`
+(follow-ups #14319 and #14320).
+
 ## Why the OLD positional method is retained
 
 `SCRIPTS_SHARD=k/K` keeps suites whose registration ordinal ≡ k−1 (mod K)

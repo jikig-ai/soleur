@@ -52,6 +52,7 @@ apps/web-platform/infra/disk-monitor.test.sh	2000	measured
 apps/web-platform/infra/docker-run-tuple.test.sh	106000	measured
 apps/web-platform/infra/doppler-download-error-channel.test.sh	3000	measured
 apps/web-platform/infra/doppler-injection-bound.test.sh	26000	measured
+apps/web-platform/infra/doppler-no-fallback.test.sh	18000	measured
 apps/web-platform/infra/egress-gateway.test.sh	6000	measured
 apps/web-platform/infra/egress-gw-image-staleness.test.sh	0	measured
 apps/web-platform/infra/firewall-9000-deny.test.sh	0	measured
@@ -145,7 +146,8 @@ apps/web-platform/infra/lb-weight-gate.test.sh	2000	measured
 apps/web-platform/infra/lib/mutation-scorer-consumers.test.sh	29500	measured
 apps/web-platform/infra/lib/mutation-scorer.test.sh	1000	measured
 apps/web-platform/infra/live-verify.tf.test.sh	0	measured
-apps/web-platform/infra/luks-monitor-install.test.sh	234000	measured
+apps/web-platform/infra/luks-monitor-install-g34.test.sh	77000	estimate
+apps/web-platform/infra/luks-monitor-install.test.sh	63000	estimate
 apps/web-platform/infra/luks-monitor.test.sh	8500	measured
 apps/web-platform/infra/mu1-runbook-cleanup.test.sh	500	measured
 apps/web-platform/infra/nic-wait-gate.test.sh	1000	measured
@@ -175,6 +177,7 @@ apps/web-platform/infra/sandbox-canary-soak.test.sh	1000	measured
 apps/web-platform/infra/scripts/g1b-ssh-trio-bootstrap.test.sh	4000	floor
 apps/web-platform/infra/scripts/gen-github-egress-cidr.test.sh	7500	measured
 apps/web-platform/infra/scripts/jump-dial-probe.test.sh	4000	floor
+apps/web-platform/infra/scripts/relay-inngest-flip-read-token.test.sh	4000	floor
 apps/web-platform/infra/scripts/sigpipe-triage-feasibility.test.sh	2500	measured
 apps/web-platform/infra/seo-redirect-monitors.test.sh	0	measured
 apps/web-platform/infra/server-tf-set-e.test.sh	0	measured
@@ -182,6 +185,7 @@ apps/web-platform/infra/soleur-host-bootstrap-observability.test.sh	1000	measure
 apps/web-platform/infra/ssl-full-mitigation-mutation.test.sh	4000	measured
 apps/web-platform/infra/ssl-full-mitigation.test.sh	0	measured
 apps/web-platform/infra/store-vs-data-mount-parity.test.sh	0	measured
+apps/web-platform/infra/suite-bounds-ratchet.test.sh	30000	estimate
 apps/web-platform/infra/supabase-advisor/scan-workflow-mutation.test.sh	13000	measured
 apps/web-platform/infra/supabase-advisor/scan-workflow.test.sh	0	measured
 apps/web-platform/infra/templatefile-bare-dollar-guard.test.sh	0	measured

@@ -392,9 +392,135 @@ describe("useReconnect", () => {
       expect(calls).toContain("/api/repo/status");
       // poll reached a terminal `error` — DO NOT refresh as if ready
       expect(onReconnected).not.toHaveBeenCalled();
-      expect(result.current.resetupError).toBe(true);
+      expect(result.current.resetupError).toBe("retryable");
       expect(result.current.isPending).toBe(false);
     });
+
+    test("setup refused with the repository access code → access-denied state, no report, no redirect", async () => {
+      const fetchMock = makeRouter({
+        setup: new Response(
+          JSON.stringify({ error: "refused", code: "repo_access_denied" }),
+          { status: 403 },
+        ),
+      });
+      vi.stubGlobal("fetch", fetchMock);
+
+      const onReconnected = vi.fn();
+      const { result } = renderHook(() =>
+        useReconnect(onReconnected, {
+          repoUrl: REPO_URL,
+          repoStatus: "error",
+          pollIntervalMs: 0,
+          maxPollAttempts: 5,
+        }),
+      );
+
+      await act(async () => {
+        await result.current.reconnect();
+      });
+
+      expect(result.current.resetupError).toBe("access_denied");
+      expect(mockReport).not.toHaveBeenCalled();
+      expect(mockWarn).not.toHaveBeenCalled();
+      expect(onReconnected).not.toHaveBeenCalled();
+      expect(assignSpy).not.toHaveBeenCalled();
+      const calls = fetchMock.mock.calls.map((c) => c[0]);
+      expect(calls).not.toContain("/api/repo/status");
+    });
+
+    test("setup refused with the identity-required code → no report, redirect to connect-repo", async () => {
+      const fetchMock = makeRouter({
+        setup: new Response(
+          JSON.stringify({ error: "x", code: "github_identity_required" }),
+          { status: 403 },
+        ),
+      });
+      vi.stubGlobal("fetch", fetchMock);
+
+      const onReconnected = vi.fn();
+      const { result } = renderHook(() =>
+        useReconnect(onReconnected, {
+          repoUrl: REPO_URL,
+          repoStatus: "error",
+          pollIntervalMs: 0,
+          maxPollAttempts: 5,
+        }),
+      );
+
+      await act(async () => {
+        await result.current.reconnect();
+      });
+
+      expect(mockReport).not.toHaveBeenCalled();
+      expect(onReconnected).not.toHaveBeenCalled();
+      expect(result.current.resetupError).toBe(false);
+      expect(assignSpy).toHaveBeenCalledWith(
+        "/connect-repo?return_to=" + encodeURIComponent("/dashboard/kb/some/file"),
+      );
+    });
+
+    test("an unexplained setup 403 stays retryable and is reported", async () => {
+      const fetchMock = makeRouter({
+        setup: new Response(JSON.stringify({ error: "nope" }), { status: 403 }),
+      });
+      vi.stubGlobal("fetch", fetchMock);
+
+      const { result } = renderHook(() =>
+        useReconnect(vi.fn(), {
+          repoUrl: REPO_URL,
+          repoStatus: "error",
+          pollIntervalMs: 0,
+          maxPollAttempts: 5,
+        }),
+      );
+
+      await act(async () => {
+        await result.current.reconnect();
+      });
+
+      expect(result.current.resetupError).toBe("retryable");
+      expect(mockReport).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  test("no-options path: detect found the installation but did not bind it → redirect to connect-repo, no refresh", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(
+      new Response(
+        JSON.stringify({ installed: true, repos: [], bound: false }),
+        { status: 200 },
+      ),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const onReconnected = vi.fn();
+    const { result } = renderHook(() => useReconnect(onReconnected));
+
+    await act(async () => {
+      await result.current.reconnect();
+    });
+
+    expect(onReconnected).not.toHaveBeenCalled();
+    expect(assignSpy).toHaveBeenCalledWith(
+      "/connect-repo?return_to=" + encodeURIComponent("/dashboard/kb/some/file"),
+    );
+    expect(mockReport).not.toHaveBeenCalled();
+  });
+
+  test("no-options path: an installed answer without the bound field keeps refreshing in place", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(
+      new Response(JSON.stringify({ installed: true, repos: [] }), { status: 200 }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const onReconnected = vi.fn();
+    const { result } = renderHook(() => useReconnect(onReconnected));
+
+    await act(async () => {
+      await result.current.reconnect();
+    });
+
+    expect(onReconnected).toHaveBeenCalledTimes(1);
+    expect(assignSpy).not.toHaveBeenCalled();
   });
 
   test("isPending toggles true during the request and clears after", async () => {

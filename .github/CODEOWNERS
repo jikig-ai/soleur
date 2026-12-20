@@ -344,3 +344,9 @@
 /apps/keyward/host/keyward-host.sha256                  @deruelle
 /apps/keyward/host/release-generation                   @deruelle
 /scripts/lib/publish-pinned-release.sh                  @deruelle
+
+# keyward custody classification (#13783, ADR-341 amendment 2026-12-17). The custody audit stops a
+# deploy on any name this file does not class, and a name moved from custody to safe stops being
+# flagged. Documentation only until branch protection requires code-owner review (see above); the
+# in-repo check is the custody floor in apps/keyward/bin/keyward-custody-audit.test.sh.
+/apps/keyward/bin/keyward-custody-names.json            @deruelle

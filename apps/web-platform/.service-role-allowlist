@@ -276,9 +276,10 @@ apps/web-platform/server/inngest/functions/workspace-reconcile-on-push.ts
 # SOLO-ONLY github_installation_id backfill via writeRepoColsToWorkspace, keyed on
 # the finding's OWN server-derived workspace id (resolveActiveWorkspace-equivalent
 # — the scan id is the authoritative row id, never req.body). The install is
-# resolved within the owner's entitlement scope (resolveReachableInstallationIds
-# keyed on the owner's user_id == solo workspace id), so it cannot bind an install
-# the owner is not entitled to reach. It NEVER flips repo_status (the narrow
+# the one the binding authority answers `owned` for (resolveOwningInstallationForRepoDetailed
+# with the owner's login, keyed on the owner's user_id == solo workspace id), and the
+# write is conditional on the row still having no install and the same repo_url, so
+# it cannot bind an install the owner is not entitled to. It NEVER flips repo_status (the narrow
 # ADR-044 "never persist repo_status=error" sub-rule). Arms 2/3 remain read-only;
 # same cron posture as cron-membership-health and workspace-reconcile-on-push.
 apps/web-platform/server/inngest/functions/cron-workspace-sync-health.ts

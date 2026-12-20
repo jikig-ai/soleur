@@ -333,6 +333,7 @@ scripts/lint-orphan-test-suites	knowledge-base/legal/audits/2026-10-12-8209-k1-n
 scripts/lint-orphan-test-suites	knowledge-base/legal/audits/2026-10-counsel-review-9601.md
 scripts/lint-orphan-test-suites	knowledge-base/legal/audits/2026-12-counsel-review-13199-p6.md
 scripts/lint-orphan-test-suites	knowledge-base/legal/audits/2026-12-counsel-review-13559.md
+scripts/lint-orphan-test-suites	knowledge-base/legal/audits/2026-12-counsel-review-13634.md
 scripts/lint-orphan-test-suites	knowledge-base/legal/breach-register.md
 scripts/lint-orphan-test-suites	knowledge-base/legal/ccla-register.md
 scripts/lint-orphan-test-suites	knowledge-base/legal/compliance-posture.md

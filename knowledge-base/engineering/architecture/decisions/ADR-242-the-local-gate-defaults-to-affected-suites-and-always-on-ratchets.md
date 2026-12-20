@@ -5,6 +5,7 @@ date: 2026-09-18
 amends: ADR-181, ADR-183, ADR-196, ADR-133
 related_adrs: [ADR-181, ADR-183, ADR-196, ADR-133, ADR-177, ADR-312]
 amended_by:
+  - "#14319 (2026-12-17) — derived per-member branch bounds from measured durations, the lane hint split, and the ready-path load wait plus one load-gated run, with the ladder state kept per head; see ## Amendment — 2026-12-17 (#14319)"
   - "#14136 (2026-12-14) — the workflow-consumers selector runs its selection in a bounded pool (fixed width 4, chain/free/star over test-suite-lanes.sh tokens, least-loaded in selection order); named rows pass a static cost admission (reason=cost); census-check adds census-wall beside the unchanged 450000 ms work sum; --jobs 1 is the byte-identical serial reference; the lane retains the member log on PASS; see ## Amendment — 2026-12-14 (#14136)"
   - "#12728 (2026-12-12) — delegated runner budget expiry emits AFFECTED_GATE_BUDGET_EXPIRED on stdout for armed rc=124 (including failed-before-budget), prints a stdout deadline explanation on failed-before-budget, and scopes rc=137 'deferral still applies' strictly to budget-deferred; see ## Amendment — 2026-12-12 (#12728)"
   - "#13762 (2026-12-11) — the ratchet lane gains the `workflow-consumers` conditional member (selector, census registry, cap 12 over name-matched suites only, the branch-side change list) and the `UNMEASURED` verdict (exit 3: every non-PASS member a TIMEOUT sampled at load1 > cores; one retry with raised bounds); ready still requires PASS; the required `test` context stays the merge gate; see ## Amendment — 2026-12-11 (#13762)"
@@ -1316,3 +1317,31 @@ Alternatives considered: a member bound derived from census cost times a measure
 heaviest rows moved to `exclude cost:` (rejected, D1: about 9 rows go, including the #13884 incident suite); a
 backfill scheduler ported from test-all (rejected, D2: every token row shares `lock:test-all`, so it would build the
 same chain); a core-derived width (rejected, R2: `--census-check` would become host-dependent).
+
+## Amendment — 2026-12-17 (#14319)
+
+On #14316 the ready lane came back UNMEASURED twice and ABORT once, because `ci-head-verdict.test.sh` (measured
+362.9 s) can never finish inside the flat 300 s branch-tier bound. This amendment changes how a member's bound is set
+and what the ready path does after the raised-bounds retry. The rulings (T2, T3, T4, T10, T11) and their reasons are in
+`knowledge-base/project/specs/archive/20261218-035029-feat-one-shot-14319-cancelled-run-concurrency-locks/decision-challenges.md`; they are
+not restated here.
+
+- **Derived member bounds.** A branch-tier member's bound is
+  `min(COND_TIMEOUT, max(B, ceil(1.5 x measured_s)))`, where `B` is the member timeout (the named default 300 s, or an explicit `PREPUSH_LANE_MEMBER_TIMEOUT` at or above it) and `measured_s` is the
+  member's `measured` row in `scripts/suite-durations.tsv` (ms / 1000, truncated). The lookup is the exact repo path
+  first, then the member's `run_suite` label. `estimate` and `floor` rows are not measurements and are ignored. The
+  lane prints each derived bound on its own `RATCHET_LANE bound` line; the member line is unchanged.
+- **Explicit override (T10).** An explicit `PREPUSH_LANE_MEMBER_TIMEOUT` below `B` wins verbatim, so a test can still
+  force a short bound. At or above `B` it is a floor the derived bound can raise; the `COND_TIMEOUT` ceiling still caps a member that has a measured row, so an explicit value above 900 s applies in full only to members without one.
+- **Hint split (T3).** At default bounds the UNMEASURED hint is byte-identical to before. At non-default bounds the
+  lane names no `PREPUSH_LANE_` assignment and points at the verdict block instead. `ready-run-wait.md` step 3 is
+  the only thing that decides the lane outcome; raw `$D/out` lines are diagnostics.
+- **Ready-path retry sequence (T4, T11).** This supersedes "a second UNMEASURED leaves the PR a draft" in the
+  2026-12-11 amendment above. The sequence is now: one retry with raised bounds; then, if that run is also
+  UNMEASURED (or ABORTs with `retry=load`), a `READY_LANE load-wait:` wait of at most 29 sleeps x 60 s (1740 s) inside one Monitor until load5 is
+  below the core count; then one load-gated run; then the unchanged stop line
+  `READY_LANE retry spent: leave the PR a draft`. A non-numeric load reading keeps waiting. The ladder is kept per head:
+  after the load-gated run, or a load-wait timeout, the launcher refuses `ladder-spent` for that head. Each run's wait
+  cap (3600 s first run, 7200 s raised or load-gated) is read from its recorded start, never counted in conversation. Worst case for the ready path is about 5.5 h of wall clock.
+- **Unchanged.** A RED run is never retried. Ready still requires `RATCHET_LANE verdict=PASS`, and the required
+  `test` context stays the only merge gate. `COND_TIMEOUT` stays 900 s.

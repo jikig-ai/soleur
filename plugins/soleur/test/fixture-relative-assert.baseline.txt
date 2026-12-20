@@ -277,7 +277,7 @@
 4	apps/web-platform/infra/resend-inbound-bootstrap.test.sh
 1	apps/web-platform/infra/resource-monitor.sh
 12	apps/web-platform/infra/resource-monitor.test.sh
-5	apps/web-platform/infra/run-registered-suites.sh
+2	apps/web-platform/infra/run-registered-suites.sh
 1	apps/web-platform/infra/run-registered-suites.test.sh
 2	apps/web-platform/infra/scripts/gen-github-egress-cidr.sh
 2	apps/web-platform/infra/scripts/jump-dial-probe.sh
@@ -370,6 +370,7 @@
 4	knowledge-base/project/specs/archive/20261118-222343-feat-one-shot-12600-syncpush-owner-approval/probes-12600/probe9.sh
 5	knowledge-base/project/specs/archive/20261118-222343-feat-one-shot-12600-syncpush-owner-approval/probes-12718-12714/probe1.sh
 1	knowledge-base/project/specs/archive/20261203-110740-feat-one-shot-13157-bastion-kernel-marker/bootstrap.sh
+2	knowledge-base/project/specs/archive/20261218-111258-feat-one-shot-13634-doppler-no-fallback/fallback-probe/run_probe.sh
 2	plugins/soleur/hooks/lib/log-rotation.sh
 3	plugins/soleur/hooks/memory-backstop.sh
 1	plugins/soleur/hooks/operator-stage-approval.sh
@@ -488,6 +489,7 @@
 4	plugins/soleur/test/proc.test.sh
 2	plugins/soleur/test/pr-overlap-preflight.test.sh
 1	plugins/soleur/test/ralph-loop.test.sh
+17	plugins/soleur/test/ready-ratchet-lane-fence.test.sh
 56	plugins/soleur/test/regenerate-shard-manifest.test.sh
 1	plugins/soleur/test/required-checks-canonical-parity.test.sh
 1	plugins/soleur/test/resolve-debt.test.sh
@@ -595,6 +597,7 @@
 2	scripts/orphan-process-reaper.test.sh
 7	scripts/plugin-delivery-canary.sh
 1	scripts/plugin-delivery-canary.test.sh
+3	scripts/pre-push-ratchet-lane.test.sh
 1	scripts/probe-github-app-mint.sh
 30	scripts/prod-version-drift-check.test.sh
 4	scripts/r2-cla-evidence-move.sh

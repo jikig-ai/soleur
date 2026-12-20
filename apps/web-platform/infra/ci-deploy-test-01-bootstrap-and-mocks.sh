@@ -40,6 +40,16 @@ export WORKTREE_HOST_ROOT_ALLOW_UNSAFE=1
 INNGEST_LINK_TEST_DIR="$(mktemp -d)"
 export INNGEST_LINK_DIR="$INNGEST_LINK_TEST_DIR/inngest-link"
 
+# #14081 PR 2a: fan_out_to_peers refuses to dial a peer unless the pinned webhook CA file is a readable regular file
+# (SOLEUR_WEBHOOK_TLS_CA_FILE, default /etc/soleur/webhook-tls-ca.pem, absent on the runner). Every deploy subshell inherits
+# this export, so every full-run row that sets SOLEUR_DEPLOY_PEERS passes the precheck and reaches the curl mock's :9443 arm.
+# Synthesized PEM-shaped text, never a real certificate (the curl mock never parses it). Lives in the scratch dir above, so
+# the EXIT trap removes it: no new mktemp.
+SOLEUR_WEBHOOK_TLS_CA_FILE="$INNGEST_LINK_TEST_DIR/webhook-tls-ca.pem"
+printf '%s\n' '-----BEGIN CERTIFICATE-----' 'c3ludGhlc2l6ZWQtZml4dHVyZS1ub3QtYS1jZXJ0aWZpY2F0ZQ==' '-----END CERTIFICATE-----' \
+  > "$SOLEUR_WEBHOOK_TLS_CA_FILE"
+export SOLEUR_WEBHOOK_TLS_CA_FILE
+
 # #10934: the unified curl mock answers the https self-gate (`*8443/health*`) from the SAME measured profile table and `-w` printer the
 # resolver suite uses (test-fixtures/curl-w-profiles.sh), selected by MOCK_IL_SELFGATE_PROFILE (default ok200). An unknown profile or
 # write-out variable exits 99 and drops the sentinel; a closing row asserts it was never dropped. The scratch dir is the one above
@@ -1780,10 +1790,13 @@ case "$URL" in
     # to the legacy "OK" body below, which maps to no key (name_unmapped), as every pre-#12910 row expects.
     if [[ -n "${MOCK_METADATA_HOSTNAME:-}" ]]; then write_body "$MOCK_METADATA_HOSTNAME"; exit 0; fi
     ;;
-  *":9000/hooks/deploy-peer"*)
+  *"https://"*":9443/hooks/deploy-peer"*)
     # #8743: the fan-out POST target. 202 = the peer ACCEPTED the trigger (the
     # contract fan_out_to_peers reads). MOCK_CURL_DEPLOY_PEER_CODE overrides for
     # the degraded arm (e.g. 500 → ok_peer_fanout_degraded).
+    # #14081 PR 2a: only the TLS :9443 URL reaches this arm (a revert to http://<peer>:9000 falls through to the
+    # generic 200 below, so every 202-dependent row goes red). The argv is appended to MOCK_CURL_PEER_LOG.
+    printf '%s\n' "$*" >> "${MOCK_CURL_PEER_LOG:-/dev/null}"
     if [[ "$WANT_HTTP_CODE" == "1" ]]; then printf '%s' "${MOCK_CURL_DEPLOY_PEER_CODE:-202}"; fi
     exit 0
     ;;

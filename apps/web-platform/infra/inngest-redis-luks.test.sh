@@ -155,7 +155,7 @@ fi
 # T1.7 No `|| true` / `|| :` / `set +e` on a mount. The whole apparatus is defeated by one of them:
 # a swallowed mount failure leaves /mnt/data as a plain directory on the root disk while every
 # downstream check that reads the STRING "/mnt/data" still passes.
-LUKS_BLOCK="$(awk '/doppler run --project soleur-inngest --config \${inngest_doppler_config\} -- bash -s <<.LUKSEOF.$/,/^    LUKSEOF$/' "$CLOUD_INIT")"
+LUKS_BLOCK="$(awk '/doppler run --project soleur-inngest --config \${inngest_doppler_config\} .*-- bash -s <<.LUKSEOF.$/,/^    LUKSEOF$/' "$CLOUD_INIT")"
 if [ -n "$LUKS_BLOCK" ]; then ok "T1.7a the LUKS stage block extracts"; else no "T1.7a could not extract the LUKS stage from $CLOUD_INIT — every assertion below it would be vacuous"; fi
 # A POSITIVE CONTROL ON WHAT THE RANGE ACTUALLY CAPTURED. `-n` is satisfied by a range that
 # stopped after two harmless lines AND by one that swallowed half the file because its terminator
@@ -339,7 +339,7 @@ if [ -z "$_t14" ]; then ok "T1.14 no doubled-dollar expansion in any delivered l
 # captured into a variable, and that variable checked against exactly 0-or-2 on the next statement.
 # An unclassified site is a RED, which is what makes "a second reader that skips the probe" visible
 # (mutation row 3). The site count here is a floor, never the definition.
-_G1_STAGE="$(awk '/doppler run --project soleur-inngest --config \${inngest_doppler_config\} -- bash -s <<.LUKSEOF.$/{f=1;next} /^    LUKSEOF$/{f=0} f' "$CLOUD_INIT")"
+_G1_STAGE="$(awk '/doppler run --project soleur-inngest --config \${inngest_doppler_config\} .*-- bash -s <<.LUKSEOF.$/{f=1;next} /^    LUKSEOF$/{f=0} f' "$CLOUD_INIT")"
 _G1_REOPEN="$(awk '/^  - path: \/usr\/local\/bin\/inngest-luks-open\.sh$/{f=1;next} f&&/^    content: \|$/{c=1;next} c&&/^    owner:/{exit} c' "$CLOUD_INIT")"
 _g1_sites=0; _g1_bad=""
 _g1_classify() {  # _g1_classify <label> <text>
@@ -661,6 +661,10 @@ while IFS= read -r _hit; do
     # NO writer, injector or stager since #10112: a site that reappears is UNCLASSIFIED (G4.b) or a direct write (G4.g3), never
     # silently allowlisted, and a returning dispatch read is counted by _g4_dispatch_read below (G4.i expects none).
     *'jq -e '"'"'has("INNGEST_LUKS_ACTIVE_VOLUME_ID")'"'"''*) _g4_dispatch_read=$((_g4_dispatch_read + 1)) ;; # a dispatch pre-write READ is back: G4.i reds
+    # #13634: the first-boot LUKS stage's `doppler run` names the pointer in its --only-secrets bound, so the stage's
+    # resolver READ above still receives it. Matched as the WHOLE line (no glob), so any other `doppler … secrets`
+    # spelling on a pointer line still falls to the arm below; T1.16m pins the same line byte for byte.
+    '    doppler run --project soleur-inngest --config ${inngest_doppler_config} --only-secrets INNGEST_REDIS_LUKS_KEY,INNGEST_LUKS_ACTIVE_VOLUME_ID --no-exit-on-missing-only-secrets --no-fallback -- bash -s <<'"'"'LUKSEOF'"'"'') : ;;
     *'doppler'*'secrets'*) _g4_bad="${_g4_bad} ${_f##*/}:${_ln}:secrets-verb-on-a-pointer-line" ;;   # never allowlisted by a text arm below
     *'::error::op='*'INNGEST_LUKS_ACTIVE_VOLUME_ID'*) : ;;                                        # operator-facing refusal text
     *) _g4_bad="${_g4_bad} ${_f##*/}:${_ln}:UNCLASSIFIED" ;;
@@ -771,11 +775,18 @@ if printf '%s\n' "$_LUKS_OPEN_UNITSEC" | grep -cxF '      After=systemd-remount-
 # variable would be retunable through Doppler and would need an attach_wait_invalid class to
 # defend itself. Asserted ABSENT over the whole file.
 if grep -qF 'INNGEST_LUKS_ATTACH_WAIT_S' "$CLOUD_INIT"; then no "T1.16l an INNGEST_LUKS_ATTACH_WAIT_S env seam is present — the bound must be a literal, not a Doppler-retunable"; else ok "T1.16l no attach-wait env seam exists (the 300s bound is a literal)"; fi
-# T1.16m the `doppler run … -- bash -s <<'LUKSEOF'` invocation is BYTE-IDENTICAL to main — no
-# `env -u`, nothing inserted. A whole-line exact match is the only form that also pins the
-# indent and refuses a silently doubled invocation.
-_T116_INVOCATION='    doppler run --project soleur-inngest --config ${inngest_doppler_config} -- bash -s <<'"'"'LUKSEOF'"'"''
-if [ "$(grep -cxF "$_T116_INVOCATION" "$CLOUD_INIT")" -eq 1 ]; then ok "T1.16m the doppler run -- bash -s <<'LUKSEOF' invocation is byte-identical (no env -u strip)"; else no "T1.16m the doppler invocation drifted — something was inserted or the line moved"; fi
+# T1.16m the `doppler run … -- bash -s <<'LUKSEOF'` invocation is pinned byte for byte — no
+# `env -u`, nothing else inserted. #13634 bounded it: the two names the heredoc reads, the
+# optional pointer tolerated as missing, and --no-fallback so no encrypted whole-config copy
+# lands on the root disk. A whole-line exact match is the only form that also pins the indent
+# and refuses a silently doubled invocation.
+_T116_INVOCATION='    doppler run --project soleur-inngest --config ${inngest_doppler_config} --only-secrets INNGEST_REDIS_LUKS_KEY,INNGEST_LUKS_ACTIVE_VOLUME_ID --no-exit-on-missing-only-secrets --no-fallback -- bash -s <<'"'"'LUKSEOF'"'"''
+if [ "$(grep -cxF "$_T116_INVOCATION" "$CLOUD_INIT")" -eq 1 ]; then ok "T1.16m the doppler run -- bash -s <<'LUKSEOF' invocation is byte-identical (bounded, --no-fallback, no env -u strip)"; else no "T1.16m the doppler invocation drifted — something was inserted or the line moved"; fi
+# T1.16m2 (#13634) --no-exit-on-missing-only-secrets lets a MISSING INNGEST_REDIS_LUKS_KEY reach the
+# heredoc, so the heredoc's own empty-key refusal is now the only thing between that and an
+# unencrypted mount. Pin it inside the LUKS block: the test, the FATAL and the exit on one line.
+_T116_FATAL='[ -n "$${INNGEST_REDIS_LUKS_KEY:-}" ] || { echo "FATAL: INNGEST_REDIS_LUKS_KEY empty'
+if [ "$(printf '%s\n' "$_G1_STAGE" | grep -F "$_T116_FATAL" | grep -cF 'exit 1; }')" -eq 1 ]; then ok "T1.16m2 the LUKS heredoc refuses an empty INNGEST_REDIS_LUKS_KEY (fatal, exit 1)"; else no "T1.16m2 the empty-key refusal is gone from the LUKS heredoc — a missing key would now reach an unencrypted mount"; fi
 
 # ═══ T1.16n-q — design-review hardening of the self-heal (PR #10228 design pass) ═══
 # T1.16n ATOMIC fstab install: a mid-write death on `cat tmp > /etc/fstab` truncates the file

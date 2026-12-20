@@ -49,6 +49,14 @@ describe("ReconnectNotice", () => {
     expect(mockUseReconnect).toHaveBeenCalledWith(onReconnected);
   });
 
+  test("uses the no-options reconnect path, so an unbound detect answer redirects to connect-repo", () => {
+    render(<ReconnectNotice variant="banner" onReconnected={vi.fn()} />);
+    // No options object: the hook's no-options branch owns the bound:false redirect.
+    for (const call of mockUseReconnect.mock.calls) {
+      expect(call).toHaveLength(1);
+    }
+  });
+
   test("disables the button and shows 'Reconnecting…' when pending", () => {
     mockUseReconnect.mockReturnValue({
       reconnect: mockReconnect,

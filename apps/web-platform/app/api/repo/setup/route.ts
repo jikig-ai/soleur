@@ -9,11 +9,21 @@ import { scanProjectHealth } from "@/server/project-scanner";
 import { normalizeRepoUrl } from "@/lib/repo-url";
 import { clearKbSyncHeldCols, writeRepoColsToWorkspace } from "@/server/workspace-repo-mirror";
 import { resolveActiveWorkspace } from "@/server/workspace-resolver";
+import { isCoveredProbeFault } from "@/server/covered-probe";
 import {
-  resolveReachableInstallationIds,
-  resolveOwningInstallationForRepo,
+  resolveReachableInstallationIdsDetailed,
+  resolveOwningInstallationForRepoDetailed,
 } from "@/server/reachable-installations";
-import { resolveGithubLogin } from "@/server/github-login";
+import { resolveGithubLoginForUser } from "@/server/github-login";
+import { parseGithubOwnerRepoStrict } from "@/server/github-repo-parse";
+import {
+  REPO_ACCESS_CHECK_DEADLINE_MS,
+  githubIdentityRequired,
+  githubIdentityUnavailable,
+  repoAccessCheckUnavailable,
+  repoAccessDenied,
+  reportRepoAccessIndeterminate,
+} from "@/server/repo-connect-responses";
 import { GitOperationError, sanitizeGitStderr } from "@/server/git-auth";
 import logger from "@/server/logger";
 import { reportSilentFallback } from "@/server/observability";
@@ -109,12 +119,12 @@ export async function POST(request: Request) {
     );
   }
 
-  // Validate URL format (must be HTTPS GitHub URL with valid owner/repo).
-  // `normalizeRepoUrl` runs BEFORE the format regex so the validator sees
-  // the canonical form — any subsequent DB write scopes match the same
-  // form every read-site normalization produces.
+  // Strict github.com owner/repo shape (G5). `normalizeRepoUrl` runs first so
+  // the parser sees the canonical form — every subsequent DB write scopes match
+  // the same form every read-site normalization produces.
   const repoUrl = normalizeRepoUrl(body.repoUrl);
-  if (!/^https:\/\/github\.com\/[a-zA-Z0-9._-]+\/[a-zA-Z0-9._-]+$/.test(repoUrl)) {
+  const parsedRepo = parseGithubOwnerRepoStrict(repoUrl);
+  if (!parsedRepo) {
     return NextResponse.json(
       { error: "Invalid GitHub repository URL" },
       { status: 400 },
@@ -123,73 +133,79 @@ export async function POST(request: Request) {
 
   const serviceClient = createServiceClient();
 
-  // Email + GitHub login stay on `users` (not relocated by ADR-044). The stored
-  // install id is read from the active `workspaces` row in the degraded-fallback
-  // below (ADR-044 PR-2 — it moved off `users`).
-  const { data: userData } = await serviceClient
-    .from("users")
-    .select("email, github_username")
-    .eq("id", user.id)
-    .single();
-
-  // Resolve the installation that should be used for THIS repo. Priority:
-  //   1. Owning install from the reachable set (most correct): the install
-  //      that actually has the repo, regardless of whether
-  //      users.github_installation_id is set. This is the path that lets an
-  //      org member clone an org-owned repo via a workspace-membership install
-  //      (ADR-044) without a stored personal install.
-  //   2. Stored users.github_installation_id (preserves the personal happy
-  //      path even when the owning-install probe is degraded/inconclusive).
-  //   3. Otherwise -> keep the 400 "not installed" contract.
-  //
-  // We do NOT write the resolved install back onto users.github_installation_id
-  // (unique constraint — ADR-044 resolves the shared case per-request).
-  //
-  // Parse owner/repo from the already-normalized repoUrl (canonical
-  // <owner>/<repo> guaranteed by the format regex above).
-  const ownerRepoMatch = repoUrl.match(
-    /^https:\/\/github\.com\/([^/]+)\/([^/]+)$/,
+  // The caller's GitHub login, read before any GitHub call (D3). A degraded
+  // read fails closed and loud (500, reported by the helper) — it never reads
+  // as "no GitHub identity".
+  const identity = await resolveGithubLoginForUser(
+    serviceClient,
+    user.id,
+    "repo-setup",
   );
-  let installationId: number | null = null;
-  if (ownerRepoMatch) {
-    const [, owner, repo] = ownerRepoMatch;
-    const githubLogin = await resolveGithubLogin(
-      serviceClient,
-      user.id,
-      userData?.github_username,
-    );
-    const reachable = await resolveReachableInstallationIds(
-      serviceClient,
-      user.id,
-      githubLogin,
-    );
-    installationId = await resolveOwningInstallationForRepo(
-      reachable,
-      owner,
-      repo,
-    );
+  if (!identity.ok) return githubIdentityUnavailable();
+  if (!identity.login) {
+    return githubIdentityRequired({ route: "connect", userId: user.id });
   }
+  const callerLogin = identity.login;
 
-  // Degraded-probe fallback: owning resolution was inconclusive, but a stored
-  // install exists on the active workspace — use it. ADR-044 PR-2: read it from
-  // `workspaces.<activeWorkspaceId>` (was `users.github_installation_id`). The
-  // column is REVOKE'd from `authenticated`, but `service_role` reads it directly.
-  if (installationId == null) {
-    const { data: wsRow } = await serviceClient
-      .from("workspaces")
-      .select("github_installation_id")
-      .eq("id", activeWorkspaceId)
-      .maybeSingle();
-    if (wsRow?.github_installation_id != null) {
-      installationId = wsRow.github_installation_id as number;
+  // One deadline shared by the reachable-set read and the binding authority
+  // (R3); its expiry is inconclusive (503), never a refusal.
+  const deadline = AbortSignal.timeout(REPO_ACCESS_CHECK_DEADLINE_MS);
+  const reachable = await resolveReachableInstallationIdsDetailed(
+    serviceClient,
+    user.id,
+    callerLogin,
+    deadline,
+  );
+  if (reachable.ids.length === 0) {
+    if (reachable.membershipDegraded || reachable.loginLookupDegraded) {
+      return repoAccessCheckUnavailable(
+        "connect",
+        reachable.membershipDegraded ? "membership-degraded" : "reachability",
+      );
     }
-  }
-
-  if (installationId == null) {
     return NextResponse.json(
       { error: "GitHub App not installed. Please install the app first." },
       { status: 400 },
     );
+  }
+
+  // The binding authority (D1): the installation GitHub names for the
+  // repository, not suspended, reachable by the caller, and the caller's own
+  // GitHub account has write on the repository. There is no fallback to the
+  // installation stored on the workspace (F3). GitHub path segments are
+  // case-insensitive, so the checks run on the lowercased owner/repo; the
+  // stored `repo_url` keeps the form the user chose.
+  const owning = await resolveOwningInstallationForRepoDetailed({
+    reachable,
+    owner: parsedRepo.owner.toLowerCase(),
+    repo: parsedRepo.repo.toLowerCase(),
+    callerLogin,
+    signal: deadline,
+  });
+  let installationId: number;
+  switch (owning.outcome) {
+    case "owned":
+      installationId = owning.installId;
+      break;
+    case "no-write":
+    case "not-visible":
+      return repoAccessDenied({
+        route: "connect",
+        outcome: owning.outcome,
+        userId: user.id,
+      });
+    case "indeterminate":
+      // A covered repo whose probe faulted is answered exactly like an
+      // uncovered one, so the status cannot show the repo exists.
+      if (isCoveredProbeFault(owning)) {
+        reportRepoAccessIndeterminate("connect", owning.stage);
+        return repoAccessDenied({ route: "connect", outcome: "not-visible", userId: user.id });
+      }
+      return repoAccessCheckUnavailable("connect", owning.stage);
+    default: {
+      const unreachable: never = owning;
+      return unreachable;
+    }
   }
 
   // ADR-044 amendment — application-enforced scoped solo-uniqueness. BEFORE the
@@ -199,7 +215,7 @@ export async function POST(request: Request) {
   // makes the non-push webhook founder resolver fail-closed: WEB-PLATFORM-3M).
   // Running before the cloning-flip lock below means a declined/switched connect
   // leaves zero partial provisioning to roll back. `installationId` is server-
-  // derived and non-null here; `repoUrl` is normalized above; `serviceClient` is held above.
+  // derived (the binding authority's `owned` id); `repoUrl` is normalized above; `serviceClient` is held above.
   const connectOutcome = await evaluateRepoConnect({
     installationId,
     repoUrl,
@@ -307,6 +323,13 @@ export async function POST(request: Request) {
   // SEPARATE best-effort UPDATE after the flip: it never throws, and a failure (a missing column) sends one mirror
   // and leaves this route's status and response unchanged.
   await clearKbSyncHeldCols(serviceClient, activeWorkspaceId);
+
+  // Email stays on `users` (not relocated by ADR-044).
+  const { data: userData } = await serviceClient
+    .from("users")
+    .select("email")
+    .eq("id", user.id)
+    .single();
 
   // Kick off clone in the background (don't await)
   const userName = user.user_metadata?.full_name ?? user.email?.split("@")[0] ?? "Soleur User";

@@ -43,6 +43,17 @@ export type HmacDirection =
   | "control-plane-to-worker";
 
 /**
+ * Exhaustive runtime list of canonical HMAC directions (`tsc` enforces one key per
+ * `HmacDirection` member); the golden-vector test asserts its fixture covers every key.
+ */
+export const HMAC_DIRECTIONS: Readonly<Record<HmacDirection, true>> = {
+  "worker-to-runner": true,
+  "runner-to-worker": true,
+  "worker-to-do": true,
+  "control-plane-to-worker": true,
+};
+
+/**
  * Bijectively encodes a dotted domain event name into Cloudflare Workflows'
  * `^[a-zA-Z0-9_][a-zA-Z0-9-_]*$` alphabet (<=100 chars) via prefix-free escaping:
  * `_` -> `__`, `-` -> `_-`, `.` -> `-`.
@@ -358,8 +369,48 @@ export type DispatchOutcome =
   | { readonly kind: "retryable_upstream"; readonly status: 429 | 502 | 503 }
   | { readonly kind: "reconcile_by_op_key"; readonly status: 504 | 524 | 0; readonly reason: string }
   | { readonly kind: "transport_or_redirect_error"; readonly reason: string }
+  // Produced only by the Worker's own `isTenantErased` pre-check (dispatch and redispatch).
+  // Saved step results of this kind replay as cancelled without re-reading, because their
+  // producer had already confirmed the tombstone; before this PR no runner 410 mapped to this
+  // kind and hetzner_tunnel was never deployed (CLO ruling D3, 2026-12-17).
   | { readonly kind: "tenant_erased"; readonly status: 410 }
+  // The runner's unsigned 410 body claims an erasure; the Workflow cancels only when the
+  // Worker's own tombstone confirms it (DI-1), otherwise it fails as unconfirmed.
+  | { readonly kind: "runner_claimed_tenant_erased"; readonly status: 410 }
   | { readonly kind: "unexpected_status"; readonly status: number };
+
+/**
+ * Cap on a runner 409/410 error body read for its `code`: 64 KiB. Written as a literal
+ * (not `64 * 1024`) so the bundler drops it from `dist/dispatch-sink.js`, which never uses it.
+ */
+export const DISPATCH_ERROR_BODY_CAP_BYTES = 65_536;
+
+/**
+ * Reads a runner 409/410 error body and returns its `code` when the bounded body is a JSON
+ * record whose `code` is a string, else "". No trim or case-fold: callers compare exactly.
+ * An unreadable (oversize, read error) or non-JSON body emits a warning without body text.
+ */
+async function readDispatchErrorCode(
+  res: Response,
+  telemetry: TelemetrySink | undefined,
+  runId: string,
+  status: 409 | 410,
+): Promise<string> {
+  const event = status === 409 ? "dispatch_409_unparseable_body" : "dispatch_410_unparseable_body";
+  const bodyRead = await readBoundedResponseText(res, DISPATCH_ERROR_BODY_CAP_BYTES);
+  if (!bodyRead.ok) {
+    telemetry?.emit({ event, level: "warning", reason: bodyRead.reason, surface: "workflow", runId });
+    return "";
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(bodyRead.text);
+  } catch {
+    telemetry?.emit({ event, level: "warning", surface: "workflow", runId });
+    return "";
+  }
+  return isRecord(parsed) && typeof parsed["code"] === "string" ? parsed["code"] : "";
+}
 
 /**
  * Dispatches a stage asynchronously to the Hetzner runner over Cloudflare Tunnel +
@@ -450,36 +501,22 @@ export async function dispatchStageOverTunnel(input: {
       await res.body?.cancel().catch(() => undefined);
       return { kind: "access_or_waf_blocked", status: 403 };
     case 409: {
-      let code = "";
-      const bodyRead = await readBoundedResponseText(res, 64 * 1024);
-      if (bodyRead.ok) {
-        try {
-          const parsed: unknown = JSON.parse(bodyRead.text);
-          if (isRecord(parsed) && typeof parsed["code"] === "string") {
-            code = parsed["code"];
-          }
-        } catch {
-          input.telemetry?.emit({
-            event: "dispatch_409_unparseable_body",
-            level: "warning",
-            surface: "workflow",
-            runId: cleanEnvelope.runId,
-          });
-          code = "";
-        }
-      } else {
-        input.telemetry?.emit({
-          event: "dispatch_409_unparseable_body",
-          level: "warning",
-          reason: bodyRead.reason,
-          surface: "workflow",
-          runId: cleanEnvelope.runId,
-        });
-      }
+      const code = await readDispatchErrorCode(res, input.telemetry, cleanEnvelope.runId, 409);
       if (code === "stale_execution_epoch") {
         return { kind: "stale_epoch_rejected", status: 409 };
       }
       return { kind: "duplicate_in_flight", status: 409 };
+    }
+    case 410: {
+      // Only a bounded JSON record whose `code` is exactly "tenant_erased" is a runner
+      // erasure claim (confirmed against the Worker tombstone by the Workflow); any other
+      // 410 (read failure, oversize, non-JSON, non-record) is a stray status. Body text
+      // never reaches telemetry.
+      const code = await readDispatchErrorCode(res, input.telemetry, cleanEnvelope.runId, 410);
+      if (code === "tenant_erased") {
+        return { kind: "runner_claimed_tenant_erased", status: 410 };
+      }
+      return { kind: "unexpected_status", status: 410 };
     }
     case 429:
       await res.body?.cancel().catch(() => undefined);
@@ -647,12 +684,16 @@ export class FactoryRunWorkflow {
     params: FactoryRunParams,
     targetStatus: "succeeded" | "timed_out" | "failed" | "cancelled",
     terminationReason?: string,
+    options: { readonly skipTombstoneRecheck?: boolean } = {},
   ): Promise<"succeeded" | "timed_out" | "failed" | "cancelled"> {
+    // `skipTombstoneRecheck`: the caller's own tombstone read in this same step failed or had
+    // no dependency (DI-1 unconfirmed commit), so a re-read must neither repeat nor flip it.
+    const tombstone = options.skipTombstoneRecheck === true ? undefined : this.isTenantErased;
     const current = await this.runRepo.getRun(params.runId);
     if (current === null) {
       if (
         (targetStatus === "cancelled" && terminationReason === "tenant_erased") ||
-        (this.isTenantErased !== undefined && (await this.isTenantErased(params.tenantId)))
+        (tombstone !== undefined && (await tombstone(params.tenantId)))
       ) {
         // Control-plane Art. 17 cascade may delete the Postgres run row concurrently
         // (including while parked in waitForEvent); terminate gracefully as cancelled.
@@ -705,8 +746,8 @@ export class FactoryRunWorkflow {
     let effectiveReason = terminationReason;
     if (
       effectiveStatus !== "cancelled" &&
-      this.isTenantErased !== undefined &&
-      (await this.isTenantErased(params.tenantId))
+      tombstone !== undefined &&
+      (await tombstone(params.tenantId))
     ) {
       this.telemetry.emit({
         event: "workflow_tenant_erased_cancelled",
@@ -735,6 +776,67 @@ export class FactoryRunWorkflow {
       throw new Error(`RunStateRepository OCC conflict on ${params.runId}: ${res.reason}`);
     }
     return effectiveStatus;
+  }
+
+  /**
+   * DI-1 (CLO ruling): a runner 410 `tenant_erased` claim rides an unsigned body, so it
+   * cancels the run only when the Worker's own tombstone confirms it. False, a failed
+   * read, or no tombstone dependency commits `failed` / `dispatch_runner_erased_unconfirmed`
+   * (no retry, no deletion). The tombstone read happens inside the commit step, so a
+   * replay reuses the saved status instead of re-reading.
+   *
+   * A thrown tombstone read commits unconfirmed without step retry by design: the outcome
+   * asserts no erasure and has no side effect, and a confirmed erasure cascades the run row;
+   * contrast the dispatch pre-check, which guards a not-yet-made dispatch (CLO ruling D1).
+   */
+  private async commitRunnerClaimedErasure(
+    params: FactoryRunParams,
+    step: WorkflowStepPort,
+    commitStepName: string,
+  ): Promise<"succeeded" | "timed_out" | "failed" | "cancelled"> {
+    return step.do(commitStepName, async () => {
+      let tombstone: "erased" | "not_erased" | "error" | "unavailable" = "unavailable";
+      if (this.isTenantErased !== undefined) {
+        try {
+          tombstone = (await this.isTenantErased(params.tenantId)) ? "erased" : "not_erased";
+        } catch {
+          tombstone = "error";
+        }
+      }
+      // This helper emits its own events only after the commit returns (CTO ruling F1), so a
+      // step attempt that throws emits none of them. `commitTerminalOutcome` still emits its
+      // own `workflow_tenant_erased_cancelled` before `transitionRun` on the F2 re-check path,
+      // so an OCC-conflict retry there can repeat that one event.
+      if (tombstone === "erased") {
+        const status = await this.commitTerminalOutcome(params, "cancelled", "tenant_erased");
+        if (status === "cancelled") {
+          this.telemetry.emit({
+            event: "workflow_tenant_erased_cancelled",
+            level: "warning",
+            reason: "tenant_erased",
+            surface: "workflow",
+            runId: params.runId,
+          });
+        }
+        return status;
+      }
+      // `not_erased` re-checks at commit (CTO ruling F2): an erasure landing between the two
+      // reads commits cancelled (and `commitTerminalOutcome` emits that event). `error` and
+      // `unavailable` skip the re-read so a second read can neither repeat nor flip them.
+      const status = await this.commitTerminalOutcome(params, "failed", "dispatch_runner_erased_unconfirmed", {
+        skipTombstoneRecheck: tombstone !== "not_erased",
+      });
+      if (status === "failed") {
+        this.telemetry.emit({
+          event: "dispatch_runner_erased_unconfirmed",
+          level: "error",
+          reason: `tombstone_${tombstone}`,
+          surface: "workflow",
+          runId: params.runId,
+        });
+      }
+      return status;
+    });
   }
 
   async run(params: FactoryRunParams, step: WorkflowStepPort): Promise<FactoryRunResult> {
@@ -899,38 +1001,57 @@ export class FactoryRunWorkflow {
               });
             });
             effectiveDispatchOutcome = retryOutcome;
-            if (retryOutcome.kind === "tenant_erased") {
-              this.telemetry.emit({
-                event: "workflow_tenant_erased_cancelled",
-                level: "warning",
-                reason: "tenant_erased",
-                surface: "workflow",
-                runId: params.runId,
-              });
-              const finalStatus = await step.do(commitStepName, async () =>
-                this.commitTerminalOutcome(params, "cancelled", "tenant_erased"),
-              );
-              return { status: finalStatus, dispatchOutcome: effectiveDispatchOutcome, reconcileResult };
+            switch (retryOutcome.kind) {
+              case "tenant_erased": {
+                this.telemetry.emit({
+                  event: "workflow_tenant_erased_cancelled",
+                  level: "warning",
+                  reason: "tenant_erased",
+                  surface: "workflow",
+                  runId: params.runId,
+                });
+                const finalStatus = await step.do(commitStepName, async () =>
+                  this.commitTerminalOutcome(params, "cancelled", "tenant_erased"),
+                );
+                return { status: finalStatus, dispatchOutcome: effectiveDispatchOutcome, reconcileResult };
+              }
+              case "runner_claimed_tenant_erased": {
+                const finalStatus = await this.commitRunnerClaimedErasure(params, step, commitStepName);
+                return { status: finalStatus, dispatchOutcome: effectiveDispatchOutcome, reconcileResult };
+              }
+              case "accepted":
+              case "duplicate_in_flight":
+              case "reconcile_by_op_key":
+                proceedToWait = true;
+                break;
+              case "unexpected_sync_200":
+              case "auth_rejected":
+              case "access_or_waf_blocked":
+              case "stale_epoch_rejected":
+              case "retryable_upstream":
+              case "transport_or_redirect_error":
+              case "unexpected_status": {
+                this.telemetry.emit({
+                  event: "dispatch_failed",
+                  level: "error",
+                  reason: `redispatch_${retryOutcome.kind}`,
+                  surface: "workflow",
+                  runId: params.runId,
+                  ...(retryOutcome.kind === "unexpected_status"
+                    ? { extra: { status: retryOutcome.status } }
+                    : {}),
+                });
+                const finalStatus = await step.do(commitStepName, async () =>
+                  this.commitTerminalOutcome(params, "failed", `redispatch_${retryOutcome.kind}`),
+                );
+                return { status: finalStatus, dispatchOutcome: effectiveDispatchOutcome, reconcileResult };
+              }
+              default: {
+                const _exhaustiveRetry: never = retryOutcome;
+                throw new Error(`Unhandled redispatch outcome: ${JSON.stringify(_exhaustiveRetry)}`);
+              }
             }
-            if (
-              retryOutcome.kind === "accepted" ||
-              retryOutcome.kind === "duplicate_in_flight" ||
-              retryOutcome.kind === "reconcile_by_op_key"
-            ) {
-              proceedToWait = true;
-              break;
-            }
-            this.telemetry.emit({
-              event: "dispatch_failed",
-              level: "error",
-              reason: `redispatch_${retryOutcome.kind}`,
-              surface: "workflow",
-              runId: params.runId,
-            });
-            const finalStatus = await step.do(commitStepName, async () =>
-              this.commitTerminalOutcome(params, "failed", `redispatch_${retryOutcome.kind}`),
-            );
-            return { status: finalStatus, dispatchOutcome: effectiveDispatchOutcome, reconcileResult };
+            break;
           }
           case "probe_error": {
             this.telemetry.emit({
@@ -969,6 +1090,14 @@ export class FactoryRunWorkflow {
           ...(recordedReconcileResult !== undefined ? { reconcileResult: recordedReconcileResult } : {}),
         };
       }
+      case "runner_claimed_tenant_erased": {
+        const finalStatus = await this.commitRunnerClaimedErasure(params, step, commitStepName);
+        return {
+          status: finalStatus,
+          dispatchOutcome: effectiveDispatchOutcome,
+          ...(recordedReconcileResult !== undefined ? { reconcileResult: recordedReconcileResult } : {}),
+        };
+      }
       case "unexpected_sync_200":
       case "auth_rejected":
       case "access_or_waf_blocked":
@@ -982,6 +1111,9 @@ export class FactoryRunWorkflow {
           reason: dispatchOutcome.kind,
           surface: "workflow",
           runId: params.runId,
+          ...(dispatchOutcome.kind === "unexpected_status"
+            ? { extra: { status: dispatchOutcome.status } }
+            : {}),
         });
         const finalStatus = await step.do(commitStepName, async () =>
           this.commitTerminalOutcome(params, "failed", `dispatch_${dispatchOutcome.kind}`),

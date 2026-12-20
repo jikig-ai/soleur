@@ -1,6 +1,6 @@
 "use client";
 
-import { QUIET_WINDOW_CODE } from "@/lib/repo-connect-codes";
+import { QUIET_WINDOW_CODE, REPO_ACCESS_DENIED_CODE } from "@/lib/repo-connect-codes";
 import { XCircleIcon } from "@/components/icons";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
@@ -58,6 +58,20 @@ const ERROR_COPY: Record<string, ErrorCopy> = {
       "Then click Try Again.",
     ],
     primaryCta: { label: "Try Again", action: "retry" },
+  },
+  // POST /api/repo/setup and /api/repo/create refuse with this one code whenever the caller's GitHub
+  // account cannot connect (or create) the repository. One entry, worded for both, that names what the
+  // user can change without saying which condition failed. Choosing again is the forward path, not retry.
+  [REPO_ACCESS_DENIED_CODE]: {
+    headline: "Soleur can't set up this project",
+    body: "Soleur only connects or creates a repository where your GitHub account can make changes and the Soleur GitHub App has access. Nothing was connected.",
+    steps: [
+      "Choose an existing repository your GitHub account can make changes to.",
+      "Or ask the repository's owner to give your GitHub account the Write role on it, then choose it again.",
+      "If the Soleur GitHub App should have access, update its repository access on GitHub, then try again.",
+      "If your account already has that access, GitHub may have been briefly unavailable: wait a moment, then try again.",
+    ],
+    primaryCta: { label: "Choose a different repository", action: "choose" },
   },
   // STATE 1 — switch: the caller's OWN (ready) workspace already owns this repo,
   // reached while connecting from a different active workspace.

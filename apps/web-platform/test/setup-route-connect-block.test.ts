@@ -71,15 +71,16 @@ vi.mock("@sentry/nextjs", () => ({
   getCurrentScope: () => ({ setUser: vi.fn() }),
 }));
 vi.mock("@/server/reachable-installations", () => ({
-  resolveReachableInstallationIds: (...a: unknown[]) =>
+  resolveReachableInstallationIdsDetailed: (...a: unknown[]) =>
     mockResolveReachable(...a),
-  resolveOwningInstallationForRepo: (...a: unknown[]) => mockResolveOwning(...a),
+  resolveOwningInstallationForRepoDetailed: (...a: unknown[]) =>
+    mockResolveOwning(...a),
 }));
 vi.mock("@/server/auto-sync-trigger", () => ({
   triggerHeadlessSync: vi.fn(async () => {}),
 }));
 vi.mock("@/server/github-login", () => ({
-  resolveGithubLogin: vi.fn(async () => "octo"),
+  resolveGithubLoginForUser: vi.fn(async () => ({ ok: true, login: "synthetic-caller" })),
 }));
 vi.mock("@/server/repo-connect-guard", () => ({
   evaluateRepoConnect: (...a: unknown[]) => mockEvaluateRepoConnect(...a),
@@ -99,7 +100,7 @@ function setupServiceClient() {
         select: () => ({
           eq: () => ({
             single: async () => ({
-              data: { email: "u@example.com", github_username: "octo" },
+              data: { email: "u@example.com" },
               error: null,
             }),
           }),
@@ -149,8 +150,13 @@ describe("POST /api/repo/setup — connect-time block mapping", () => {
       ok: true,
       workspaceId: "user-1",
     });
-    mockResolveReachable.mockResolvedValue([122213433]);
-    mockResolveOwning.mockResolvedValue(122213433);
+    mockResolveReachable.mockResolvedValue({
+      ids: [42],
+      membershipIds: [],
+      membershipDegraded: false,
+      loginLookupDegraded: false,
+    });
+    mockResolveOwning.mockResolvedValue({ outcome: "owned", installId: 42 });
     mockProvisionWorkspaceWithRepo.mockResolvedValue("/workspaces/user-1");
     mockWriteRepoColsToWorkspace.mockResolvedValue(undefined);
     setupServiceClient();
@@ -158,7 +164,7 @@ describe("POST /api/repo/setup — connect-time block mapping", () => {
 
   test("ok → 200 cloning, flip reached", async () => {
     mockEvaluateRepoConnect.mockResolvedValue({ outcome: "ok" });
-    const res = await POST(makeRequest({ repoUrl: "https://github.com/octo/repo" }));
+    const res = await POST(makeRequest({ repoUrl: "https://github.com/synthetic-org/synthetic-repo" }));
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({ status: "cloning" });
     expect(cloningFlipCalled).toBe(true);
@@ -171,7 +177,7 @@ describe("POST /api/repo/setup — connect-time block mapping", () => {
       existingWorkspaceId: "user-1",
       canRequestJoin: false,
     });
-    const res = await POST(makeRequest({ repoUrl: "https://github.com/octo/repo" }));
+    const res = await POST(makeRequest({ repoUrl: "https://github.com/synthetic-org/synthetic-repo" }));
     expect(res.status).toBe(409);
     const body = await res.json();
     expect(body.outcome).toBe("switch");
@@ -186,7 +192,7 @@ describe("POST /api/repo/setup — connect-time block mapping", () => {
       code: "repo_connect_blocked",
       canRequestJoin: false,
     });
-    const res = await POST(makeRequest({ repoUrl: "https://github.com/octo/repo" }));
+    const res = await POST(makeRequest({ repoUrl: "https://github.com/synthetic-org/synthetic-repo" }));
     expect(res.status).toBe(409);
     const body = await res.json();
     expect(body).toEqual({

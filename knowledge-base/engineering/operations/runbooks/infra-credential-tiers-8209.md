@@ -107,6 +107,7 @@ reads Doppler" is the wrong discriminator and the inventory has to show that it 
 | `apply-web-platform-infra.yml::apply` | push, workflow_dispatch | **(none)** — removed deliberately (PR #4220 note in the file) | `DOPPLER_TOKEN` → `prd_terraform` (`--name-transformer tf-var` ×3), `DOPPLER_TOKEN_WRITE`, R2 state `AWS_*` | **write** — 11 apply invocations plus 6 plans | **B** — production apply of the web-platform root, and it holds a read/write Doppler token |
 | `::inngest_host` | workflow_dispatch | (none) | `DOPPLER_TOKEN` tf-var, R2 state `AWS_*` | **write** — plan ×6 then apply ×2 | **B** — apply |
 | `::inngest_host_replace` | workflow_dispatch | (none) | `DOPPLER_TOKEN`, `HCLOUD_TOKEN`, R2 state `AWS_*` | **write** — plan then apply/`-replace` | **B** — replaces a production host |
+| `::inngest_host_replace` (flip-read token, row added 2026-12-17, #12158) | workflow_dispatch | **`infra-privileged`** | `DOPPLER_TOKEN_INNGEST_FLIP_READ`, the read-only `inngest-ci-flip-read` token on `soleur-inngest/prd`. Until PR 2, it is the **repo** secret, bound at step level on `Preflight - inherited-done check, fails closed on a blind instrument (#8252, #9927)` and `Pre-destroy interlocks (#10544, #13204, #13535, #13663)`. From PR 2, it is the Tier-B key of the same name, delivered by the loader opt-in `inngest-flip-read-token: true`, with both step bindings removed | **read** — a names list in each step and one flag `get`; the token itself reads the whole config, LUKS passphrase included | **B** from PR 2; until then a repo secret (advisory D2 deviation, ADR-282 addendum 2026-11-05). See §Inngest flip-read token: withheld by default (#12158) |
 | `::registry_host_replace` | workflow_dispatch | (none) | `DOPPLER_TOKEN`, `HCLOUD_TOKEN`, R2 state `AWS_*` | **write** | **B** — apply |
 | `::registry_region_migrate` | workflow_dispatch | (none) | `DOPPLER_TOKEN`, `HCLOUD_TOKEN`, R2 state `AWS_*` | **write** | **B** — apply |
 | `::registry_pull_path_gate` | workflow_dispatch (gated on `apply_target == registry-luks-recut`) | (none) | `DOPPLER_TOKEN` → `HCLOUD_TOKEN`, `api.hetzner.cloud` GETs | **read** — the job carries no `-target` and performs no Terraform action at all (its own header says so) | **A** — read-only existence probe → `HCLOUD_TOKEN_READONLY` |
@@ -1353,6 +1354,185 @@ done
 A `FAIL` on a group (a) job means it needs the token: add its opt-in and G8c entry (§Adding a job). A
 `FAIL` on a group (b) job with `state=doppler_token_tf=withheld` means its opt-in was lost. Any other
 `FAIL` is read from its annotations first.
+
+## Inngest flip-read token: withheld by default (#12158)
+
+`DOPPLER_TOKEN_INNGEST_FLIP_READ` is the read-only Doppler service token `inngest-ci-flip-read`. It
+reads every key of `soleur-inngest/prd`, including the Redis LUKS passphrase. D2-3 (#12158, Ref
+#9927) moves its delivery from a repo secret to a key of the same name in
+`soleur-infra-privileged/prd`. The reasoning, the D3 deviation (accepted until #14331 closes) and
+the residuals are in ADR-241's 2026-12-17 amendment; this section is the operating manual.
+
+**What a job gets.** The loader withholds every key whose upper-cased name contains
+`INNGEST_FLIP_READ`. This applies to both export loops, so a `…_NEXT`, `…_OLD` or lower-case
+copy is withheld too, and to the `exporting DOPPLER_-prefixed keys` notice. There is no stand-in and no `TF_VAR_` twin. A loader step
+that sets `inngest-flip-read-token: true` (default `false`; anything other than exactly `true`
+or `false` is refused) gets exactly `DOPPLER_TOKEN_INNGEST_FLIP_READ`, masked, on the Tier-B arm
+only.
+
+**Who opts in.** Nobody until PR 2. The one list is census map `IFR_OPTIN_EXPECTED` in
+`tests/scripts/test-infra-privileged-tier-census.sh`. It is empty after PR 1, and PR 2 adds
+`apply-web-platform-infra.yml::inngest_host_replace`. Adding a job needs the opt-in line and the
+census entry in one PR. Print the map:
+
+```bash
+grep -n -A3 '^IFR_OPTIN_EXPECTED' tests/scripts/test-infra-privileged-tier-census.sh
+```
+
+**The notice field.** The Tier-B notice prints `inngest_flip_read_token=<state>`. The
+deploy-channel notice and the legacy-arm warning print a fixed `inngest_flip_read_token=withheld`.
+
+| State | Meaning |
+|---|---|
+| `delivered` | opted in; the real value exported |
+| `withheld` | not opted in, and the canonical key `DOPPLER_TOKEN_INNGEST_FLIP_READ` (the loader's `IFR_NAME`, exact name) holds a value in `soleur-infra-privileged/prd` |
+| `withheld_copy` | not opted in, the canonical key is empty or missing, and some other key whose name contains `INNGEST_FLIP_READ` (any case, `_NEXT` copies included) holds a value. That copy is withheld too, but PR 2's consumer will not find the canonical name |
+| `absent` | not opted in, and no key whose name contains `INNGEST_FLIP_READ` holds a value in the project (the state before the seed) |
+| (no field) | the loader step predates PR 1. After the seed, such a run must not be re-run (below) |
+
+**Refusals, by verdict.** Each one stops the job before the generic export, so nothing is partly
+delivered.
+
+- `inngest_flip_read_token_input_invalid`: the input is not exactly `true` or `false`.
+- `inngest_flip_read_token_malformed`: opted in, but the value is multi-line or not a bearer-shaped
+  token. Nothing is written for the name. Fix: re-run the relay (below).
+- `inngest_flip_read_token_absent`: opted in, but the key is not in the project. The same verdict
+  is returned for an opt-in on the legacy or deploy-channel arm, which never deliver it. Fix: seed
+  with the relay, or fix the job's arm.
+- `inngest_flip_read_token_aliased aliased=<names>`: another key holds the value of a stem-named
+  key, so the generic export would hand it to every job. The check runs whether or not the job
+  opted in, so it stops every broad-arm job. Fix: delete the alias key, under its own go-ahead.
+- `doppler_cli_env_refused` naming the key, in the loader, `mint-infra-app-token` or
+  `cf-tunnel-ssh-bridge`: the withhold is broken and the name reached a later step's environment.
+  The name is deliberately not allow-listed. Act on it with the removal order below.
+
+**Seed and re-seed (owner-gated production write).** The seed uses the relay
+`apps/web-platform/infra/scripts/relay-inngest-flip-read-token.sh`, which copies the Terraform
+output `inngest_flip_read_token` over stdin. Run it from a fresh `main` checkout with the
+web-platform root initialised. The write stage runs only on the owner's explicit in-session go; a
+menu acknowledgement is not that go. Its preflight and write stage refuse until `main`'s loader carries the
+withhold, no queued or running run on `main` predates PR 1, and no finished Tier-B run on a pre-PR-1
+commit was re-run after PR 1 landed. Each refusal prints `SOLEUR_RELAY_VERDICT stage=<stage>
+verdict=<code>` and names the next action. A refusal about a run names it as `run=<id>
+workflow=<name> head=<sha>`. The loader check reads the loader's structure, not its exact text. If a
+loader refactor (for example the withheld-family fold, #14335) makes it refuse with `d1_skip_count`,
+update the relay's `d1_loader_verdict` in the same PR. The relay suite runs that check against the
+real `action.yml`.
+
+```bash
+bash apps/web-platform/infra/scripts/relay-inngest-flip-read-token.sh --list
+bash apps/web-platform/infra/scripts/relay-inngest-flip-read-token.sh --stage preflight
+bash apps/web-platform/infra/scripts/relay-inngest-flip-read-token.sh --stage relay-tierb-secret
+bash apps/web-platform/infra/scripts/relay-inngest-flip-read-token.sh --stage relay-tierb-secret --apply --plan-digest <digest printed by the previous command>
+bash apps/web-platform/infra/scripts/relay-inngest-flip-read-token.sh --stage verify
+```
+
+`verify` prints `equal` or `unequal`, never a digest. It also prints `SOLEUR_RELAY_VERIFY
+evidence=<state>`, read from the loader logs of the finished Tier-B runs on `main` since the seed.
+It lists runs per Tier-B workflow, so the narrow deploy-channel runs, such as
+`scheduled-inngest-health.yml`, are not counted. The seed is dated by the checkout's run ledger. A
+checkout with no seed record counts every run since PR 1 landed as post-seed. The loader prints
+`withheld` only when the canonical name `DOPPLER_TOKEN_INNGEST_FLIP_READ` holds a value where it
+reads. A stem-named copy alone prints `withheld_copy`. So a `withheld` run is itself post-seed
+evidence that the key sits where the consumer reads it. Before it reads any evidence, `verify` runs
+the same in-flight check as preflight. While a queued or running run (or re-run) on `main` sits on a
+pre-PR-1 commit, it refuses with `d1_pre_pr1_run` naming the run, never `confirmed`. Cancel that
+run, then re-run `verify`: once the run has finished, `verify` reads its log.
+**Gate on exit 0 together with `SOLEUR_RELAY_VERIFY evidence=confirmed`.** Every other state exits
+non-zero and prints `SOLEUR_RELAY_VERDICT stage=verify verdict=evidence_<state>`:
+
+- `confirmed`: the newest post-seed run that logged the loader's notice reported
+  `inngest_flip_read_token=withheld`, without the name in the exporting-keys notice.
+- `copy_only`: a post-seed run reported `withheld_copy`. Tier B holds only a non-canonical copy
+  where the loader reads, so PR 2's consumer will not find `DOPPLER_TOKEN_INNGEST_FLIP_READ`.
+  Either `DOPPLER_TOKEN_INFRA_PRIVILEGED` reads a different config from the one the relay wrote, or
+  the canonical key was deleted or renamed after the seed. Re-seed the canonical name where that
+  token reads, dispatch a fresh run, then re-run `verify`. Do not start PR 2.
+- `pending`: no finished Tier-B run since the seed yet. Dispatch one with
+  `gh workflow run scheduled-terraform-drift.yml --repo jikig-ai/soleur --ref main`, watch it with
+  `gh run watch <run-id> --repo jikig-ai/soleur`, then re-run `verify`. Left alone, the twice-daily
+  drift run supplies one within about 12 hours.
+- `key_removal`: a post-seed run ran on a pre-PR-1 commit (a re-run or a late start), named the key
+  in its exporting notice, or logged no state field. Follow the removal order below. With no seed
+  record in the checkout, a run on a pre-PR-1 commit is judged by its own log, not by its commit.
+  Every loader on `main` since 2026-09-23 prints its DOPPLER_-prefixed key notice before it
+  exports, so the key's name appears there if and only if the run exported it. A run that logged
+  its tier_b notice without the name in that notice exported nothing, and is skipped.
+- `possible_exposure_undated`: no seed record in the checkout, and a run on a pre-PR-1 commit
+  finished after PR 1 landed, but its log cannot decide (no tier_b notice, no loader job this
+  checkout can name, or a loader without the notice). Decide by time. Compare the run's
+  completion (`gh run view <run-id> --repo jikig-ai/soleur --json updatedAt`) with the seed time,
+  read from the `tierb_seeded` line in the run ledger of the checkout that seeded, or from the
+  key's creation in the Doppler activity log. If the run finished before the seed, nothing was
+  exposed: run `verify` from the seeding checkout. Otherwise, or if you cannot tell, follow the
+  removal order below.
+- `loader_absent`: a post-seed run reported `absent`, so Tier B does not hold the key where the
+  loader reads it, and PR 2's consumer will not find it. Either the key was deleted after the seed,
+  or `DOPPLER_TOKEN_INFRA_PRIVILEGED` reads a different config from the one the relay wrote. Do not
+  start PR 2.
+- `absent_undated`: the same `absent`, seen from a checkout with no seed record, so the run may
+  predate the seed. Dispatch a fresh run as for `pending`, then re-run `verify`.
+- `inconclusive`: no post-seed run logged the loader's notice, or a run's commit is not in this
+  checkout (run `git fetch origin`). Dispatch a fresh run, then re-run `verify`.
+
+The deciding run is printed as `SOLEUR_RELAY_VERIFY run=<id> workflow=<file> attempt=<n>
+head=<sha>`. **Re-seed** after any change to the token's key (the dead-token repair in `inngest-server.md`,
+or the #14331 rotation): the Tier-B copy is stale until the relay is re-run. Until PR 2, a stale
+copy breaks nothing, because the consumer still reads the repo secret. PR 2 starts only after a
+verify `equal` and an observed `withheld` state are both recorded on #12158.
+
+**Never re-run a pre-PR-1 Tier-B run after the seed.** A re-run uses the loader of its own head
+commit, so a run on a commit before PR 1 would export the seeded key to every later step. GitHub
+re-runs a run for up to 30 days, and `infra-privileged` has no reviewers, so the rule holds for 30
+days after the seed. Dispatch a fresh run from `main` instead (for the drift check:
+`gh workflow run scheduled-terraform-drift.yml --repo jikig-ai/soleur --ref main`).
+`apply-web-platform-infra.yml` sets `cancel-in-progress: false`, so a queued older run is not
+cancelled for you: the relay refuses to seed while one is queued.
+
+**The operator rule:** after the seed, never `gh run rerun` (or click "Re-run" on) a run whose head
+commit predates PR 1's merge commit. Dispatch a fresh run from `main` instead. This applies even
+when an issue or a drift report says "re-run it".
+
+Nothing prevents such a re-run. The relay only DETECTS one after it has happened. GitHub allows a
+re-run for 30 days, and this is an accepted residual (ADR-241, #13790). The detection works like
+this:
+
+- `verify` reports `key_removal` naming the run, but only if `verify` runs after the re-run has
+  finished. While the re-run is queued or running, `verify` refuses with `d1_pre_pr1_run`.
+- `verify` reads `attempt` and `updatedAt` for each Tier-B workflow's runs created from 31 days
+  before the seed onward. The window goes back at most 62 days, so run `verify` within a month of
+  the seed.
+- Preflight and the write stage refuse with `d1_pre_pr1_rerun` while a pre-PR-1 run that was
+  re-run after PR 1 landed is on that list.
+
+A re-run made after the last `verify` is not seen by anything.
+
+**Revert rule: after the seed, forward-fix only.** Before any revert of PR 1, delete the Tier-B
+key first, then confirm with a names-only read that the name is absent:
+
+```bash
+doppler secrets delete DOPPLER_TOKEN_INNGEST_FLIP_READ -p soleur-infra-privileged -c prd --yes >/dev/null
+```
+
+The delete is an owner-gated production write. The rule also lives in ADR-241's 2026-12-17 entry,
+which a revert does not remove.
+
+**If a post-seed Tier-B run is red with the key named** (a refuser's `doppler_cli_env_refused`, or a
+`verify` that prints the key-removal sentence), act in this order:
+
+1. Remove the key with the command above, then confirm the name is absent.
+2. Dispatch a fresh Tier-B run from `main`, for example the drift check
+   (`gh workflow run scheduled-terraform-drift.yml --repo jikig-ai/soleur --ref main`, then
+   `gh run watch <run-id> --repo jikig-ai/soleur`), and confirm it is green with
+   `inngest_flip_read_token=absent`.
+3. Fix the loader forward.
+4. Re-seed with the relay.
+5. Re-run `verify` until it reports `confirmed`.
+
+**Residuals** (ADR-241, 2026-12-17). Once the key is seeded, `DOPPLER_TOKEN_INFRA_PRIVILEGED`
+reaches `soleur-inngest/prd` in one hop, so #13790 must move this key too. Owner-side whole-config
+`doppler run --name-transformer tf-var` processes carry an unused `TF_VAR_` copy. The token's `.key`
+stays in Tier-A-readable state until #14331.
 
 ## Release-job App source (#9321)
 
