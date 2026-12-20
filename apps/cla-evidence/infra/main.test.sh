@@ -170,6 +170,7 @@ fi
 lv_dir="$(mktemp -d)"
 trap 'rm -rf "$lv_dir"' EXIT
 awk '/command = <<-EOT/{f=1;next} f&&/^[[:space:]]*EOT$/{f=0} f' object_lock.tf | sed 's/^      //' >"$lv_dir/prov.sh"
+# shellcheck disable=SC2016 # literal $CF_BUCKET: matched in the extracted script text, not expanded
 if ! grep -q 'r2/buckets/$CF_BUCKET/lock' "$lv_dir/prov.sh" || ! command -v jq >/dev/null; then
   red "FAIL: could not extract the object_lock.tf provisioner script, or jq is missing (the executed verifier rows cannot run)."
   fail=1
