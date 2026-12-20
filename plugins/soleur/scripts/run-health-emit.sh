@@ -36,6 +36,7 @@ SEAL=0
 IMPORT_TALLY=0
 SESSION_STATE=""
 DISCOVER=0
+STRICT_EVIDENCE=""
 
 say() {
   python3 -c 'import sys; s=sys.argv[1]
@@ -60,6 +61,7 @@ while [[ $# -gt 0 ]]; do
     --seal) SEAL=1; shift ;;
     --import-tally) IMPORT_TALLY=1; shift ;;
     --discover) DISCOVER=1; shift ;;
+    --strict-evidence) [[ $# -ge 2 ]] || { echo "run-health-emit: --strict-evidence requires a value" >&2; exit 2; }; STRICT_EVIDENCE="$2"; shift 2 ;;
     *) say "unknown arg $1"; shift ;;
   esac
 done
@@ -91,6 +93,120 @@ PY
   fi
   rm -rf "$d"
   exit 0
+fi
+
+# Strict minimized evidence is a separate fail-closed mode. It validates before mkdir and
+# never inherits the default writer's best-effort exit-0 behavior.
+if [[ -n "$STRICT_EVIDENCE" ]]; then
+  [[ -n "$RUN_DIR" ]] || { echo "run-health-emit: --run-dir required with --strict-evidence" >&2; exit 2; }
+  python3 - "$RUN_DIR" "$STRICT_EVIDENCE" 3<&0 <<'PY'
+import json, os, re, sys
+
+run_dir, evidence_path = sys.argv[1:3]
+health = os.path.join(run_dir, "run_health.json")
+EXPECTED = {
+    "schema_version", "evidence_id", "head_sha", "config_digest", "authority_digest",
+    "registry_digest", "arm", "literal", "tool", "executed", "error_type", "result",
+    "generator_suite", "generator_exit", "installer_suite", "installer_exit",
+    "direct_inspection", "correlation", "fresh_session",
+}
+
+def invalid(message):
+    print("run-health-emit: strict evidence: " + message, file=sys.stderr)
+    sys.exit(2)
+
+def read_bounded(path):
+    if path == "/dev/stdin":
+        return os.fdopen(3, "rb").read(65537)
+    if os.path.islink(path):
+        invalid("symlink evidence")
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+        with os.fdopen(fd, "rb") as handle:
+            return handle.read(65537)
+    except OSError:
+        invalid("unreadable evidence")
+
+raw = read_bounded(evidence_path)
+if len(raw) > 65536:
+    invalid("evidence too large")
+try:
+    evidence = json.loads(raw)
+    if not isinstance(evidence, dict) or set(evidence) != EXPECTED:
+        invalid("unknown or missing fields")
+except Exception:
+    invalid("malformed evidence")
+
+if type(evidence["schema_version"]) is not int or evidence["schema_version"] != 1:
+    invalid("schema version")
+for key, pattern in (("evidence_id", r"[0-9a-f]{32}"), ("head_sha", r"[0-9a-f]{40}"),
+                     ("config_digest", r"[0-9a-f]{64}"), ("authority_digest", r"[0-9a-f]{64}"),
+                     ("registry_digest", r"[0-9a-f]{64}")):
+    if not isinstance(evidence[key], str) or re.fullmatch(pattern, evidence[key]) is None:
+        invalid(key)
+arm = evidence["arm"]
+expected = {
+    "shell": ("echo SEAT_GUARD_CANARY", "shell", "permission.rejected", "RS-PREFIX"),
+    "execute": ("void 0", "execute", "Tool.Error", "RS-EXECUTE"),
+}.get(arm)
+if expected is None:
+    invalid("arm")
+literal, tool, error_type, result = expected
+if (evidence["literal"], evidence["tool"], evidence["error_type"], evidence["result"]) != (literal, tool, error_type, result):
+    invalid("arm tuple")
+if evidence["executed"] is not False:
+    invalid("executed")
+if evidence["generator_suite"] != "sync-opencode-adapter --check" or type(evidence["generator_exit"]) is not int or evidence["generator_exit"] != 0:
+    invalid("generator result")
+if evidence["installer_suite"] != "install-opencode-adapter --check" or type(evidence["installer_exit"]) is not int or evidence["installer_exit"] != 0:
+    invalid("installer result")
+for key in ("direct_inspection", "correlation", "fresh_session"):
+    if evidence[key] != "attested":
+        invalid(key)
+
+if os.path.islink(run_dir) or os.path.islink(health):
+    invalid("symlink target")
+data = {}
+if os.path.exists(health):
+    try:
+        with open(health) as handle:
+            data = json.load(handle)
+        if not isinstance(data, dict):
+            invalid("ledger shape")
+    except Exception:
+        invalid("unreadable ledger")
+records = data.get("opencode_seat_guard_evidence", [])
+if not isinstance(records, list):
+    invalid("evidence ledger shape")
+if any(isinstance(row, dict) and row.get("evidence_id") == evidence["evidence_id"] for row in records):
+    invalid("duplicate evidence id")
+
+temporary = health + ".%d.tmp" % os.getpid()
+try:
+    os.makedirs(run_dir, mode=0o700, exist_ok=True)
+    os.chmod(run_dir, 0o700)
+    data["schema_version"] = 1
+    data.setdefault("run_id", os.path.basename(run_dir))
+    data.setdefault("phases", [])
+    data.setdefault("errors", [])
+    data.setdefault("sealed", False)
+    records.append(evidence)
+    data["opencode_seat_guard_evidence"] = records
+    fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "w") as handle:
+        json.dump(data, handle, indent=2)
+        handle.write("\n")
+    os.replace(temporary, health)
+except OSError:
+    try:
+        os.remove(temporary)
+    except OSError:
+        pass
+    print("run-health-emit: strict evidence write failed", file=sys.stderr)
+    sys.exit(3)
+PY
+  rc=$?
+  exit "$rc"
 fi
 
 # Refuse before mkdir. A Python-only check would already have created the directory,

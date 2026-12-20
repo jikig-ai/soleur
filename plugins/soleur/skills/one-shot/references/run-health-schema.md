@@ -26,6 +26,34 @@
   - `resealed_at` — set when a later terminal `--seal` closes the entry.
   - `status` — set in the same write as `resealed_at`: the terminal `--status` of that reseal.
 
+## Strict minimized OpenCode evidence
+
+`--strict-evidence <path>` is an additive, fail-closed mode over the existing `run_health.json`; it creates no parallel store and does not change the default best-effort behavior. Validation or write failure exits non-zero. The writer refuses unknown or missing fields, malformed values, duplicate evidence IDs, symlink targets, and writes only after the complete minimized record validates. New ledgers and replacement files are mode `0600`.
+
+Direct export is streamed straight through the filter into the writer—never saved or printed raw:
+
+```bash
+opencode session export <session-id> | bash <plugin-root>/skills/review/scripts/seat-guard-live-evidence.sh \
+  --arm shell --head <full-sha> --config <sha256> --authority <sha256> --registry <sha256> \
+  --call-id <transient-call-id> --session-id <transient-session-id> \
+  --generator-exit 0 --installer-exit 0 \
+  --attest-direct --attest-correlation --attest-fresh-session |
+  bash <plugin-root>/scripts/run-health-emit.sh --run-dir "$RUN_DIR" --strict-evidence /dev/stdin
+```
+
+Use `--arm execute` with literal `void 0` for the execute canary. The call and session IDs are used only for transient correlation and are not persisted. Closed direct-inspection, correlation, and fresh-session attestations are required; reading only the minimized record later is not direct proof.
+
+The top-level `opencode_seat_guard_evidence` array accepts only records with exactly these fields:
+
+- `schema_version` — integer `1`; `evidence_id` — 32 lowercase hex characters from an independent CSPRNG, not a session, message, or call ID.
+- `head_sha` — full 40-character head SHA; `config_digest`, `authority_digest`, `registry_digest` — 64-character digests correlated with the enhanced preflight.
+- `arm`, `literal`, `tool` — `shell` / `echo SEAT_GUARD_CANARY` / `shell`, or `execute` / `void 0` / `execute`.
+- `executed` — boolean `false`; `error_type` — `permission.rejected` or `Tool.Error`; `result` — `RS-PREFIX` or `RS-EXECUTE`, matched to the arm.
+- `generator_suite` and `installer_suite` — the public check names `sync-opencode-adapter --check` and `install-opencode-adapter --check`; `generator_exit` and `installer_exit` — integer `0`.
+- `direct_inspection`, `correlation`, `fresh_session` — each the closed token `attested`.
+
+Raw session/message/call IDs and mappings, cwd, prompts, raw export or tool records, raw unknown IDs, environment values, credentials, free-form terminal messages, and unrelated content are forbidden. The filter rejects malformed input, unknown fields, correlation or digest mismatch, missing `executed:false`, missing attestations, and ambiguous records without emitting minimized output.
+
 ## Seal rule
 
 Pass `--seal` with `--run-dir` and a terminal `--status`. That sets `sealed`, `completed_at`, and ledger `status` to that token. `--seal` with `started`, or with any other token, does not set `sealed`. A phase name such as `8`, `exit`, or `ship` does not seal by itself. A later phase upsert does not clear `sealed`, `completed_at`, or the terminal `status`. If work resumes in the same session after the seal, start it with a `--phase <x> --status started` write (it opens a resume entry) and seal again at the new end. After the first seal, `sealed`, `completed_at`, `status`, `goto_count`, `tally_show`, `unclosed_phases` and `phases` keep their first-seal values. Four fields still change: `reviewed_coverage` (on `--reviewed-coverage`, and when the seat summary derives `degraded`), `seats_summary` (recomputed on every write), `errors` (post-seal rows, above) and `resumes` (entries opened, given phase rows, and resealed, above).
