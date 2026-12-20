@@ -8,7 +8,7 @@
 export interface StageEngineInput {
   /** The stage's opKey (also the synthetic engine's only content). */
   readonly opKey: string;
-  /** A fresh, empty directory owned by this stage (`<workspaceRoot>/<sha256(opKey)>`). */
+  /** A fresh, empty directory owned by this stage (`<workspaceRoot>/<sha256(opsKeyId(key))>`, one per attempt; see `workspaceDirFor`). */
   readonly workspaceDir: string;
   /** Aborted on timeout kill, purge, a terminal callback answer or shutdown. */
   readonly signal: AbortSignal;

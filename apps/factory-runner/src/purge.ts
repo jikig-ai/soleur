@@ -78,6 +78,9 @@ export function commitPurge(
  * @param settleMs - Upper bound on the wait (default {@link PURGE_ENGINE_SETTLE_MS}).
  */
 export async function finishPurge(ctx: RouteContext, commit: PurgeCommit, settleMs: number = PURGE_ENGINE_SETTLE_MS): Promise<RouteOutcome> {
+  // Taken before the first await: each purged stage's own `finally` also removes its workspace,
+  // and a directory it removed during the settle still counts as deleted by this purge.
+  const present = commit.runningKeys.map((key) => workspaceDirFor(ctx.workspaceRoot, key)).filter((dir) => existsSync(dir));
   if (commit.settles.length > 0) {
     const timer: { cancel: (() => void) | null } = { cancel: null };
     const bound = new Promise<void>((resolve) => {
@@ -87,9 +90,9 @@ export async function finishPurge(ctx: RouteContext, commit: PurgeCommit, settle
     timer.cancel?.();
   }
   let workspacesDeleted = 0;
-  for (const key of commit.runningKeys) {
-    const dir = workspaceDirFor(ctx.workspaceRoot, key);
-    if (existsSync(dir) && (await removeWorkspaceAsync(dir))) workspacesDeleted += 1;
+  for (const dir of present) {
+    if (existsSync(dir)) await removeWorkspaceAsync(dir);
+    if (!existsSync(dir)) workspacesDeleted += 1;
   }
   return {
     kind: "signed",

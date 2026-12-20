@@ -35,16 +35,28 @@ export function storePath(stateDir: string): string {
   return join(stateDir, STORE_FILE_NAME);
 }
 
+/** A sentinel check: a {@link MountState}, or `check_failed` when `lstat` failed for another reason. */
+export type MountCheck = MountState | "check_failed";
+
 /**
  * Reports whether the sentinel is a regular file (a symlink or directory does not count).
  *
+ * Only `ENOENT` and `ENOTDIR` mean the sentinel is absent. Any other `lstat` error (`EIO`,
+ * `ELOOP`, `EACCES` ...) is `check_failed`: the caller refuses that one request but does not
+ * treat a transient error as an unmount.
+ *
  * @param stateDir - Absolute state dir.
- * @returns `mounted` when the sentinel is a regular file, else `unmounted`.
+ * @param onCheckFailed - Called with the error code when the result is `check_failed`.
+ * @returns `mounted` when the sentinel is a regular file, `unmounted` when it is absent or not a
+ *   regular file, else `check_failed`.
  */
-export function checkStateMount(stateDir: string): MountState {
+export function checkStateMount(stateDir: string, onCheckFailed?: (code: string) => void): MountCheck {
   try {
     return lstatSync(sentinelPath(stateDir)).isFile() ? "mounted" : "unmounted";
-  } catch {
-    return "unmounted";
+  } catch (err) {
+    const code = err instanceof Error && "code" in err ? err.code : undefined;
+    if (code === "ENOENT" || code === "ENOTDIR") return "unmounted";
+    onCheckFailed?.(typeof code === "string" ? code : "unknown");
+    return "check_failed";
   }
 }

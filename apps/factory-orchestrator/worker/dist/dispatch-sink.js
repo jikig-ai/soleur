@@ -1052,18 +1052,18 @@ function buildDispatchSinkHandler(env, nonceStore) {
         return jsonResponse({ reason: read.reason }, 413);
       }
       const opKey = request.headers.get("soleur-op-key") ?? "";
-      const headerEpoch = request.headers.get("x-soleur-execution-epoch") ?? "";
+      const headerEpoch = request.headers.get(WIRE_HEADERS.executionEpoch) ?? "";
       const auth = await verifyCanonicalHmacHeader({
         secret: hmacSecret,
         direction: "worker-to-runner",
         method: "POST",
         path: url.pathname,
-        timestampSec: request.headers.get("x-soleur-timestamp") ?? "",
+        timestampSec: request.headers.get(WIRE_HEADERS.timestamp) ?? "",
         nonce: request.headers.get(WIRE_HEADERS.nonce) ?? "",
         opKey,
         executionEpoch: headerEpoch,
         bodyBytes: read.bytes,
-        signatureHex: request.headers.get("x-soleur-signature") ?? "",
+        signatureHex: request.headers.get(WIRE_HEADERS.signature) ?? "",
         nowMs: currentNowMs,
         nonceStore
       });

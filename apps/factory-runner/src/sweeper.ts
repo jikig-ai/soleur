@@ -17,7 +17,7 @@ import { join } from "node:path";
 
 import { OPS_RETENTION_MS, WORKSPACE_MAX_AGE_MS } from "../../factory-orchestrator/contract/runner-wire.ts";
 import type { LogFn } from "./log.ts";
-import { removeWorkspace, workspaceNameFor, type Clock, type StageRunner } from "./stage-runner.ts";
+import { removeWorkspaceAsync, workspaceNameFor, type Clock, type StageRunner } from "./stage-runner.ts";
 import type { OpsRow, RunnerStore } from "./store.ts";
 
 /** What one pass removed. */
@@ -54,9 +54,11 @@ function listWorkspaces(root: string): string[] {
 }
 
 /**
- * Runs one sweep pass. Synchronous apart from fire-and-forget aborts.
+ * Runs one sweep pass. Every store read and write is synchronous, before the first await; only
+ * the workspace removals (`fs.promises.rm`) run after, so a large checkout does not block the
+ * event loop and the store is never touched after a dropped handle.
  */
-export function sweepOnce(deps: SweeperDeps): SweepResult {
+export async function sweepOnce(deps: SweeperDeps): Promise<SweepResult> {
   const { store, clock, workspaceRoot, stages, log } = deps;
   const now = clock.now();
 
@@ -77,11 +79,7 @@ export function sweepOnce(deps: SweeperDeps): SweepResult {
   const listed = listWorkspaces(workspaceRoot);
   deps.betweenReads?.();
   const running = new Set(store.runningKeys().map(workspaceNameFor));
-  let workspacesRemoved = 0;
-  for (const name of listed) {
-    if (running.has(name)) continue;
-    if (removeWorkspace(join(workspaceRoot, name))) workspacesRemoved += 1;
-  }
+  const orphans = listed.filter((name) => !running.has(name));
 
   // 3. Retention deletes, one short transaction per class.
   const opsDeleted = store.transaction(() => store.deleteCompletedBefore(now - OPS_RETENTION_MS));
@@ -90,6 +88,13 @@ export function sweepOnce(deps: SweeperDeps): SweepResult {
 
   // 4. Keep swept hashes out of the WAL too.
   store.checkpoint();
+
+  // The removal set was fixed above: a stage launched from here on has a running row and a name
+  // outside it.
+  let workspacesRemoved = 0;
+  for (const name of orphans) {
+    if (await removeWorkspaceAsync(join(workspaceRoot, name))) workspacesRemoved += 1;
+  }
   log({ event: "sweeper_run", reason: "ok" });
   return { workspacesRemoved, stuckRowsFailed, opsDeleted, noncesDeleted, erasedDeleted };
 }

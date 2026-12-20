@@ -1,12 +1,12 @@
 import "./no-network.ts";
 
 import { afterEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { tenantIdHash } from "../../factory-orchestrator/contract/canonical-hmac.ts";
 import { checkStateMount, sentinelPath, storePath } from "../src/state-mount.ts";
-import { TENANT, envelope, isUnsigned, makeDirs, rawRequest, startTestRunner, waitFor, type TestRunner } from "./helpers.ts";
+import { BlockingStageEngine, TENANT, envelope, isUnsigned, makeDirs, rawRequest, startTestRunner, waitFor, type TestRunner } from "./helpers.ts";
 
 let active: TestRunner | null = null;
 afterEach(async () => {
@@ -28,6 +28,42 @@ describe("D8 mount sentinel (FR-11)", () => {
     writeFileSync(sentinelPath(dirs.stateDir), "");
     expect(checkStateMount(dirs.stateDir)).toBe("mounted");
     dirs.cleanup();
+  });
+
+  test("DI-8: only ENOENT/ENOTDIR mean unmounted; any other lstat error is check_failed with its code", () => {
+    const dirs = makeDirs({ sentinel: false });
+    const file = join(dirs.root, "plain-file");
+    writeFileSync(file, "x");
+    const codes: string[] = [];
+    expect(checkStateMount(file, (c) => codes.push(c))).toBe("unmounted"); // ENOTDIR
+    const loop = join(dirs.root, "loop");
+    symlinkSync(loop, loop);
+    expect(checkStateMount(loop, (c) => codes.push(c))).toBe("check_failed"); // ELOOP
+    expect(codes).toEqual(["ELOOP"]);
+    dirs.cleanup();
+  });
+
+  test("DI-8: a transient sentinel error refuses that request but keeps the handle and running stages", async () => {
+    active = await startTestRunner();
+    const t = active;
+    await t.post({ route: "dispatch", body: envelope() });
+    const engine = t.engine as BlockingStageEngine;
+    await waitFor(() => engine.isRunning("run-a:implement"), "running");
+    const before = t.runner.store;
+    const moved = `${t.dirs.stateDir}.moved`;
+    renameSync(t.dirs.stateDir, moved);
+    symlinkSync(t.dirs.stateDir, t.dirs.stateDir); // lstat(<stateDir>/.luks-mapper) is ELOOP
+    const down = await t.post({ route: "dispatch", body: envelope({ runId: "run-b", opKey: "run-b:implement" }) });
+    rmSync(t.dirs.stateDir);
+    renameSync(moved, t.dirs.stateDir);
+    expect(down.answer.status).toBe(503);
+    expect(down.answer.json).toEqual({ code: "state_store_unavailable" });
+    expect(t.runner.store).toBe(before);
+    expect(engine.isRunning("run-a:implement")).toBe(true);
+    expect(t.logs.entries().filter((e) => e["reason"] === "state_mount_check_failed_eloop")).toHaveLength(1);
+    expect(t.logs.entries().filter((e) => e["reason"] === "state_mount_lost")).toHaveLength(0);
+    engine.release("run-a:implement");
+    await waitFor(() => t.runner.store!.getOps({ opKey: "run-a:implement", executionEpoch: 1, stageAttempt: 1 })?.state === "completed", "stage completed on the kept handle");
   });
 
   test("no database is created when the sentinel is absent; every endpoint answers unsigned 503 state_store_unavailable and /health fails", async () => {

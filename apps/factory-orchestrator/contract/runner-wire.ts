@@ -351,19 +351,6 @@ export const CALLBACK_BACKOFF_MIN_MS = 2_000;
 /** D5: jittered callback retry backoff upper bound. */
 export const CALLBACK_BACKOFF_MAX_MS = 60_000;
 
-/**
- * Once a callback has failed for this long at the D5 2-60 s cadence (a persistent fault such as a
- * credential drift, not a blip), the backoff keeps doubling past 60 s up to
- * `CALLBACK_BACKOFF_PERSISTENT_MAX_MS`. The D5 deadline is unchanged.
- */
-export const CALLBACK_BACKOFF_ESCALATE_AFTER_MS = 900_000;
-
-/** Backoff ceiling for a callback that has failed past `CALLBACK_BACKOFF_ESCALATE_AFTER_MS`. */
-export const CALLBACK_BACKOFF_PERSISTENT_MAX_MS = 900_000;
-
-/** A run of same-reason `callback_retry` lines is logged on its first retry and every Nth one. */
-export const CALLBACK_RETRY_LOG_EVERY = 20;
-
 /** Per-attempt callback send timeout. */
 export const CALLBACK_SEND_TIMEOUT_MS = 30_000;
 

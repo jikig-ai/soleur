@@ -170,9 +170,8 @@ export class Runner {
       newNonce: opts.newNonce ?? randomUUID,
       callbackSecret: opts.secrets === null ? null : opts.secrets.callbackSecret,
       workerOrigin: opts.settings.workerOrigin,
-      onTerminalAnswer: (key) => {
-        void this.stages.abortKey(key, "callback_terminal");
-        void removeWorkspaceAsync(workspaceDirFor(workspaceRoot, key));
+      onTerminalAnswer: async (key) => {
+        await Promise.all([this.stages.abortKey(key, "callback_terminal"), removeWorkspaceAsync(workspaceDirFor(workspaceRoot, key))]);
       },
     });
     this.stages = new StageRunner({
@@ -217,7 +216,15 @@ export class Runner {
    */
   private ensureStore(): RunnerStore | null {
     const stateDir = this.opts.settings.stateDir;
-    if (checkStateMount(stateDir) !== "mounted") {
+    const mount = checkStateMount(stateDir, (code) =>
+      this.log({
+        event: "invariant_violation",
+        reason: `state_mount_check_failed_${code.toLowerCase().replace(/[^a-z0-9_]/g, "")}`.slice(0, 64),
+      }),
+    );
+    // A transient sentinel error refuses this request only; the open handle and its stages stay.
+    if (mount === "check_failed") return null;
+    if (mount !== "mounted") {
       this.storeState = "unmounted";
       if (this.storeHandle !== null) this.dropStore();
       return null;
@@ -236,11 +243,10 @@ export class Runner {
     recoverOnStartup({
       store: opened.store,
       clock: this.clock,
-      workspaceRoot: this.opts.settings.workspaceRoot,
       log: this.log,
       enqueue: (row: OpsRow) => this.deliveries.enqueue(row),
     });
-    this.sweepNow();
+    void this.sweepNow();
     return opened.store;
   }
 
@@ -259,11 +265,11 @@ export class Runner {
   }
 
   /** Runs one sweeper pass now (startup, the interval, tests); re-checks the mount first. */
-  sweepNow(): void {
+  async sweepNow(): Promise<void> {
     const store = this.ensureStore();
     if (store === null || this.closing) return;
     try {
-      sweepOnce({
+      await sweepOnce({
         store,
         clock: this.clock,
         workspaceRoot: this.opts.settings.workspaceRoot,
@@ -286,7 +292,7 @@ export class Runner {
     this.ensureStore();
     const interval = this.opts.sweepIntervalMs === undefined ? SWEEPER_INTERVAL_MS : this.opts.sweepIntervalMs;
     if (interval !== null) {
-      this.sweepTimer = setInterval(() => this.sweepNow(), interval);
+      this.sweepTimer = setInterval(() => void this.sweepNow(), interval);
       this.sweepTimer.unref();
     }
     const { listenHost, port } = this.opts.settings;

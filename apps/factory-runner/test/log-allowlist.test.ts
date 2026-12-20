@@ -112,7 +112,7 @@ describe("Guard 2: D12 log field allowlist", () => {
       await t.post({ route: "purge", body: { tenantIdHash: "not-a-hash" }, opKey: "purge:x" });
     });
     await segment("sweeper", async () => {
-      t.runner.sweepNow();
+      await t.runner.sweepNow();
     });
     await segment("startup recovery", async () => {
       await t.post({ route: "dispatch", body: envelope({ runId: "run-b", opKey: "run-b:implement", tenantId: "tenant-staging-zulu" }) });

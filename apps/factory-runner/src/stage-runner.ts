@@ -9,7 +9,7 @@
  */
 
 import { createHash } from "node:crypto";
-import { mkdirSync, rmSync } from "node:fs";
+import { mkdirSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import { join } from "node:path";
 
@@ -69,28 +69,9 @@ export function opsKeyId(key: OpsKey): string {
 }
 
 /**
- * Removes a workspace directory synchronously. Kept for the paths whose contract is synchronous
- * (the sweeper pass and startup recovery inside the store open); per-stage paths use
- * {@link removeWorkspaceAsync} so a large checkout does not block the event loop.
- *
- * @returns `true` when something was removed.
- */
-export function removeWorkspace(dir: string): boolean {
-  try {
-    rmSync(dir, { recursive: true, force: false, maxRetries: 2 });
-    return true;
-  } catch {
-    try {
-      rmSync(dir, { recursive: true, force: true });
-    } catch {
-      // the sweeper's no-running-row rule removes any leftover
-    }
-    return false;
-  }
-}
-
-/**
- * Removes a workspace directory off the event loop (`fs.promises.rm`), with the same fallback.
+ * Removes a workspace directory off the event loop (`fs.promises.rm`), so a large checkout does
+ * not block `/health`, dispatch or purge; on failure it retries with `force` and leaves any
+ * leftover to the sweeper.
  *
  * @returns `true` when something was removed.
  */
@@ -216,8 +197,9 @@ export class StageRunner {
       if (terminal !== null) this.finish(row, terminal);
     } finally {
       if (cancelKill !== null) cancelKill();
-      // Purge owns the workspace removal of a purged stage, so its count is real.
-      if (abortCauseOf(signal) !== "purge") await removeWorkspaceAsync(workspaceDir);
+      // A purged stage removes its workspace too: an engine that outlived the purge's settle bound
+      // may have recreated files after the purge removed and counted the directory.
+      await removeWorkspaceAsync(workspaceDir);
       this.stages.delete(opsKeyId(row));
     }
   }

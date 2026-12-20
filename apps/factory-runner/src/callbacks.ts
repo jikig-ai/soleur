@@ -25,11 +25,8 @@ import { setTimeout as sleepFor } from "node:timers/promises";
 import { createCanonicalHmacHeader } from "../../factory-orchestrator/contract/canonical-hmac.ts";
 import {
   CALLBACK_ANSWER_CAP_BYTES,
-  CALLBACK_BACKOFF_ESCALATE_AFTER_MS,
   CALLBACK_BACKOFF_MAX_MS,
   CALLBACK_BACKOFF_MIN_MS,
-  CALLBACK_BACKOFF_PERSISTENT_MAX_MS,
-  CALLBACK_RETRY_LOG_EVERY,
   CALLBACK_DEADLINE_GRACE_MS,
   CALLBACK_PATH,
   CALLBACK_SEND_TIMEOUT_MS,
@@ -64,6 +61,20 @@ export const systemSleep: Sleep = async (ms, signal) => {
 
 /** The event type a stage callback carries. */
 export const CALLBACK_EVENT_TYPE = "stage.completed";
+
+// Runner-internal tunables: the Worker never reads them, so they stay out of the shared contract.
+/**
+ * Once a callback has failed for this long at the D5 2-60 s cadence (a persistent fault such as a
+ * credential drift, not a blip), the backoff keeps doubling past 60 s up to
+ * `CALLBACK_BACKOFF_PERSISTENT_MAX_MS`. The D5 deadline is unchanged.
+ */
+export const CALLBACK_BACKOFF_ESCALATE_AFTER_MS = 900_000;
+
+/** Backoff ceiling for a callback that has failed past `CALLBACK_BACKOFF_ESCALATE_AFTER_MS`. */
+export const CALLBACK_BACKOFF_PERSISTENT_MAX_MS = 900_000;
+
+/** A run of same-reason `callback_retry` lines is logged on its first retry and every Nth one. */
+export const CALLBACK_RETRY_LOG_EVERY = 20;
 
 /**
  * Builds the TLS 1.3-only agent the callback path uses (D2).
@@ -253,8 +264,11 @@ export interface CallbackDeliveryDeps {
    */
   readonly callbackSecret: string | null;
   readonly workerOrigin: string;
-  /** D5 409/404/410: abort the attempt if still running and delete its workspace. */
-  readonly onTerminalAnswer: (key: OpsKey) => void;
+  /**
+   * D5 409/404/410: abort the attempt if still running and delete its workspace. The delivery
+   * awaits the returned promise, so its settle covers the cleanup.
+   */
+  readonly onTerminalAnswer: (key: OpsKey) => Promise<void>;
 }
 
 interface DeliveryEntry {
@@ -287,12 +301,14 @@ export class CallbackDelivery {
 
   /**
    * Registers and starts the delivery of `row`'s callback in this tick. A delivery already in
-   * flight for the same key is asked to run once more instead of starting a second sender.
+   * flight for the same key is asked to run once more instead of starting a second sender; one
+   * already aborted (a dropped store whose settle is still pending) counts as absent, so a
+   * re-enqueue after a remount starts a fresh delivery.
    */
   enqueue(row: OpsKey & { readonly tenantIdHash: string }): void {
     const id = opsKeyId(row);
     const existing = this.entries.get(id);
-    if (existing !== undefined) {
+    if (existing !== undefined && !existing.controller.signal.aborted) {
       existing.again = true;
       return;
     }
@@ -429,10 +445,12 @@ export class CallbackDelivery {
         case "delivered":
           current.settleCallback(row, "delivered");
           return;
-        case "abandon_terminal":
-          this.deps.onTerminalAnswer(row);
+        case "abandon_terminal": {
+          const cleanup = this.deps.onTerminalAnswer(row);
           this.abandon(current, row, `http_${status ?? 0}`);
+          await cleanup;
           return;
+        }
         case "abandon_rejected":
           this.deps.log({ event: "callback_rejected", reason: `http_${status ?? 0}`, opKey: row.opKey, runId: row.runId });
           this.abandon(current, row, `http_${status ?? 0}`);

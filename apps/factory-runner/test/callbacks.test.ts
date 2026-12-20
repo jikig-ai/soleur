@@ -10,16 +10,16 @@ import { join } from "node:path";
 import type { SecureVersion } from "node:tls";
 
 import {
-  CALLBACK_BACKOFF_ESCALATE_AFTER_MS,
   CALLBACK_BACKOFF_MAX_MS,
   CALLBACK_BACKOFF_MIN_MS,
-  CALLBACK_BACKOFF_PERSISTENT_MAX_MS,
   CALLBACK_DEADLINE_GRACE_MS,
-  CALLBACK_RETRY_LOG_EVERY,
   ENVELOPE_KEYS,
   RUNNER_MAX_TIMEOUT_MS,
 } from "../../factory-orchestrator/contract/runner-wire.ts";
 import {
+  CALLBACK_BACKOFF_ESCALATE_AFTER_MS,
+  CALLBACK_BACKOFF_PERSISTENT_MAX_MS,
+  CALLBACK_RETRY_LOG_EVERY,
   classifyAnswer,
   createCallbackAgent,
   createHttpsTransport,
@@ -198,11 +198,34 @@ describe("D5 callback answer table", () => {
     const dir2 = workspaceDirFor(t.dirs.workspaceRoot, { ...KEY, stageAttempt: 2 });
     expect(dir2).not.toBe(dir1);
     expect(existsSync(dir2)).toBe(true);
+    // The delivery's settle covers the terminal cleanup (abort and workspace removal), so the
+    // asserts below run after that cleanup finished, not after a poll.
+    const settled = Promise.all(t.runner.callbackDeliveries.pending());
     sleep.waiting[0]!.release();
-    await waitFor(() => t.runner.store!.getOps(KEY)?.callbackState === "abandoned", "attempt 1 abandoned on 409");
+    await settled;
+    expect(t.runner.store!.getOps(KEY)?.callbackState).toBe("abandoned");
     expect(existsSync(dir2)).toBe(true);
     expect(engine.isRunning("run-a:implement")).toBe(true);
     engine.release("run-a:implement");
+  });
+
+  test("TS-8: a re-enqueue in the same tick as a dropped store's abort starts a fresh delivery", async () => {
+    const sleep = manualSleep();
+    active = await startTestRunner({ sleep });
+    const t = active;
+    t.transport.answers(503, 202);
+    await t.post({ route: "dispatch", body: envelope() });
+    const engine = t.engine as BlockingStageEngine;
+    await waitFor(() => engine.isRunning("run-a:implement"), "running");
+    engine.release("run-a:implement");
+    await waitFor(() => sleep.waiting.length === 1, "callback in backoff");
+    const row = t.runner.store!.getOps(KEY)!;
+    // dropStore's abort: the aborted entry stays registered until its settle runs.
+    const old = t.runner.callbackDeliveries.shutdown();
+    t.runner.callbackDeliveries.enqueue(row);
+    await old;
+    await waitFor(() => t.runner.store!.getOps(KEY)?.callbackState === "delivered", "re-enqueued callback delivered");
+    expect(t.transport.sent).toHaveLength(2);
   });
 
   test("a terminal answer removes the attempt's workspace if one remains", async () => {

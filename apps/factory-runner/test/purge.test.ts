@@ -1,11 +1,13 @@
 import "./no-network.ts";
 
 import { afterEach, describe, expect, test } from "bun:test";
-import { existsSync, readdirSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 
 import { tenantIdHash } from "../../factory-orchestrator/contract/canonical-hmac.ts";
 import { RUNNER_WIRE_TABLE, parsePurgeReply } from "../../factory-orchestrator/contract/runner-wire.ts";
 import { ERASED_TENANT_RETENTION_MS } from "../src/store.ts";
+import type { StageEngine, StageEngineInput, StageEngineResult } from "../src/engine/stage-engine.ts";
 import { workspaceDirFor, workspaceNameFor } from "../src/stage-runner.ts";
 import {
   BlockingStageEngine,
@@ -113,6 +115,40 @@ describe("purge (FR-12, D10, F19)", () => {
     // Dispatch and reconcile for the erased tenant now answer 410.
     const d = await t.post({ route: "dispatch", body: envelope({ stageAttempt: 2 }) });
     expect(d.answer.status).toBe(410);
+  });
+
+  test("DI-2: an engine that outlives the settle bound and rewrites its workspace loses it in its own finally", async () => {
+    // Ignores its abort signal until released, then writes a loose object like git-objects.ts.
+    const stubborn = new (class implements StageEngine {
+      readonly name = "stubborn";
+      input: StageEngineInput | null = null;
+      release: (() => void) | null = null;
+      run(input: StageEngineInput): Promise<StageEngineResult> {
+        this.input = input;
+        return new Promise<StageEngineResult>((resolve) => {
+          this.release = () => {
+            mkdirSync(join(input.workspaceDir, "objects", "ab"), { recursive: true });
+            writeFileSync(join(input.workspaceDir, "objects", "ab", "cd"), "x");
+            resolve({ headSha: "a".repeat(40) });
+          };
+        });
+      }
+    })();
+    const t = await boot({ engine: stubborn, extra: { purgeSettleMs: 1 } });
+    const hash = await tenantIdHash(TENANT);
+    await t.post({ route: "dispatch", body: envelope() });
+    await waitFor(() => stubborn.input !== null, "running");
+    const dir = workspaceDirFor(t.dirs.workspaceRoot, { opKey: "run-a:implement", executionEpoch: 1, stageAttempt: 1 });
+    expect(existsSync(dir)).toBe(true);
+    const purge = t.post({ route: "purge", body: { tenantIdHash: hash } });
+    // The abort and the settle timer are armed in the same tick.
+    await waitFor(() => stubborn.input!.signal.aborted, "purge aborted the stage");
+    t.clock.advance(1);
+    const r = await purge;
+    expect(r.answer.json).toMatchObject({ erasedOps: 1, workspacesDeleted: 1 });
+    expect(existsSync(dir)).toBe(false);
+    stubborn.release!();
+    await waitFor(() => !existsSync(dir) && t.runner.stageRunner.size === 0, "late engine's workspace removed by its finally");
   });
 
   test("purge aborts a pending callback delivery of the hash (no send after purge)", async () => {

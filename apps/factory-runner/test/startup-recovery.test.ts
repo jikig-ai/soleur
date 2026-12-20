@@ -68,7 +68,8 @@ describe("D7 startup recovery", () => {
     expect(listeningAtRecovery).toEqual([false]);
     const row = runner.store!.getOps({ opKey: "run-a:implement", executionEpoch: 1, stageAttempt: 1 });
     expect(row).toMatchObject({ state: "completed", outcome: "failed", reason: "runner_restart_aborted" });
-    expect(existsSync(workspaceDirFor(dirs.workspaceRoot, { opKey: "run-a:implement", executionEpoch: 1, stageAttempt: 1 }))).toBe(false);
+    // The sweep pass the store open runs after recovery removes it off the event loop.
+    await waitFor(() => !existsSync(workspaceDirFor(dirs.workspaceRoot, { opKey: "run-a:implement", executionEpoch: 1, stageAttempt: 1 })), "recovered workspace removed");
     await waitFor(() => transport.sent.length === 1, "restart callback");
     expect(transport.sent[0]?.body).toMatchObject({ outcome: "failed", reason: "runner_restart_aborted", stageAttempt: 1 });
     await waitFor(() => runner.store!.getOps({ opKey: "run-a:implement", executionEpoch: 1, stageAttempt: 1 })?.callbackState === "delivered", "delivered");

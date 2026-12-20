@@ -6,15 +6,16 @@
  * reopen after a remount, runs it again:
  *
  * - every row still `running` (a stage the previous process never finished) moves through
- *   `completeIfRunning(failed, runner_restart_aborted)`, loses its workspace and gets its
- *   signed failure callback queued;
+ *   `completeIfRunning(failed, runner_restart_aborted)` and gets its signed failure callback
+ *   queued; its workspace falls outside the running set, so the sweep pass the store open runs
+ *   right after recovery removes it;
  * - every `pending` callback resumes, except one whose delivery deadline (stage deadline plus
  *   15 minutes) has passed, which moves to `abandoned` at once with `callback_abandoned`.
  */
 
 import { CALLBACK_DEADLINE_GRACE_MS } from "../../factory-orchestrator/contract/runner-wire.ts";
 import type { LogFn } from "./log.ts";
-import { removeWorkspace, workspaceDirFor, type Clock } from "./stage-runner.ts";
+import type { Clock } from "./stage-runner.ts";
 import type { OpsRow, RunnerStore } from "./store.ts";
 
 /** What recovery did. */
@@ -32,18 +33,16 @@ export interface RecoveryResult {
 export function recoverOnStartup(deps: {
   readonly store: RunnerStore;
   readonly clock: Clock;
-  readonly workspaceRoot: string;
   readonly log: LogFn;
   readonly enqueue: (row: OpsRow) => void;
 }): RecoveryResult {
-  const { store, clock, workspaceRoot, log } = deps;
+  const { store, clock, log } = deps;
   const now = clock.now();
   let aborted = 0;
   for (const row of store.runningRows()) {
     const changed = store.transaction(() =>
       store.completeIfRunning(row, { outcome: "failed", reason: "runner_restart_aborted" }, now),
     );
-    removeWorkspace(workspaceDirFor(workspaceRoot, row));
     if (!changed) continue;
     aborted += 1;
     log({ event: "stage_completed", reason: "runner_restart_aborted", opKey: row.opKey, runId: row.runId, tenantIdHash: row.tenantIdHash });

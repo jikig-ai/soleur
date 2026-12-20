@@ -57,7 +57,7 @@ describe("D11 sweeper", () => {
     const stale = workspaceDirFor(t.dirs.workspaceRoot, { opKey: "run-gone:implement", executionEpoch: 1, stageAttempt: 1 });
     const foreign = join(t.dirs.workspaceRoot, "lost+found");
     for (const d of [live, stale, foreign]) mkdirSync(d, { recursive: true });
-    const result = sweep(t);
+    const result = await sweep(t);
     expect(result.workspacesRemoved).toBe(1);
     expect(existsSync(live)).toBe(true);
     expect(existsSync(stale)).toBe(false);
@@ -69,7 +69,7 @@ describe("D11 sweeper", () => {
     const t = active;
     const store = t.runner.store!;
     const late = workspaceDirFor(t.dirs.workspaceRoot, { opKey: "run-late:implement", executionEpoch: 1, stageAttempt: 1 });
-    sweep(t, () => {
+    await sweep(t, () => {
       store.transaction(() => store.insertRunning(newRow(t, "run-late:implement")));
       mkdirSync(late, { recursive: true });
     });
@@ -84,9 +84,9 @@ describe("D11 sweeper", () => {
     const dir = workspaceDirFor(t.dirs.workspaceRoot, { opKey: "run-stuck:implement", executionEpoch: 1, stageAttempt: 1 });
     mkdirSync(dir, { recursive: true });
     t.clock.advance(WORKSPACE_MAX_AGE_MS);
-    expect(sweep(t).stuckRowsFailed).toBe(0);
+    expect((await sweep(t)).stuckRowsFailed).toBe(0);
     t.clock.advance(1);
-    expect(sweep(t).stuckRowsFailed).toBe(1);
+    expect((await sweep(t)).stuckRowsFailed).toBe(1);
     expect(store.getOps({ opKey: "run-stuck:implement", executionEpoch: 1, stageAttempt: 1 })).toMatchObject({
       state: "completed",
       outcome: "failed",
@@ -109,9 +109,9 @@ describe("D11 sweeper", () => {
     store.transaction(() => store.insertRunning(newRow(t, key.opKey)));
     store.completeIfRunning(key, { outcome: "failed", reason: "stage_error" }, t.clock.now());
     t.clock.advance(OPS_RETENTION_MS);
-    expect(sweep(t).opsDeleted).toBe(0);
+    expect((await sweep(t)).opsDeleted).toBe(0);
     t.clock.advance(1);
-    expect(sweep(t).opsDeleted).toBe(1);
+    expect((await sweep(t)).opsDeleted).toBe(1);
     expect(store.getOps(key)).toBeUndefined();
   });
 
@@ -125,12 +125,12 @@ describe("D11 sweeper", () => {
       store.insertNonce("nonce-boundary-ts-00000000000000002", now - 5_000, now + 120_000);
     });
     t.clock.set(now + NONCE_RETENTION_MS);
-    expect(sweep(t).noncesDeleted).toBe(0);
+    expect((await sweep(t)).noncesDeleted).toBe(0);
     t.clock.set(now + NONCE_RETENTION_MS + 1);
-    expect(sweep(t).noncesDeleted).toBe(1);
+    expect((await sweep(t)).noncesDeleted).toBe(1);
     expect(store.hasNonce("nonce-boundary-ts-00000000000000002")).toBe(true);
     t.clock.set(now + 120_000 + NONCE_RETENTION_MS + 1);
-    expect(sweep(t).noncesDeleted).toBe(1);
+    expect((await sweep(t)).noncesDeleted).toBe(1);
   });
 
   test("expired erased_tenants rows are deleted; unexpired rows stay", async () => {
@@ -139,9 +139,9 @@ describe("D11 sweeper", () => {
     const store = t.runner.store!;
     store.transaction(() => store.recordErasedTenant(H, t.clock.now()));
     t.clock.advance(ERASED_TENANT_RETENTION_MS - 1);
-    expect(sweep(t).erasedDeleted).toBe(0);
+    expect((await sweep(t)).erasedDeleted).toBe(0);
     t.clock.advance(1);
-    expect(sweep(t).erasedDeleted).toBe(1);
+    expect((await sweep(t)).erasedDeleted).toBe(1);
     expect(t.logs.entries().filter((e) => e["event"] === "sweeper_run").length).toBeGreaterThanOrEqual(2);
   });
 
@@ -162,7 +162,7 @@ describe("D11 sweeper", () => {
     await t.post({ route: "dispatch", body: envelope() });
     const engine = t.engine as BlockingStageEngine;
     await waitFor(() => engine.isRunning("run-a:implement"), "running");
-    t.runner.sweepNow();
+    await t.runner.sweepNow();
     expect(readdirSync(t.dirs.workspaceRoot)).toEqual([workspaceNameFor({ opKey: "run-a:implement", executionEpoch: 1, stageAttempt: 1 })]);
   });
 });
