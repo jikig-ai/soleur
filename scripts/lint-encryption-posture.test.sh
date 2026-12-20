@@ -2350,6 +2350,14 @@ ca_case "CA-21 the mint script outside <module>/scripts/ -> FAIL" 1 "is not a ca
 # any other project shape (a local here) fails closed (MB-L3d).
 V_CA3E="$(ca_variant c7-project-literal)"
 sed -i '/resource "doppler_secret" "luks"/,/^}/ s/^  project = doppler_project.runner\[0\].name$/  project = "fixture-runner"/' "$V_CA3E/$CA_INFRA/doppler.tf"
+# TD-6: the PASS below proves nothing unless the sed above actually rewrote the secret's project.
+CA3E_LUKS_SECRET="$(sed -n '/resource "doppler_secret" "luks"/,/^}/p' "$V_CA3E/$CA_INFRA/doppler.tf")"
+if grep -qx '  project = "fixture-runner"' <<<"$CA3E_LUKS_SECRET" \
+  && ! grep -qF 'doppler_project.runner[0].name' <<<"$CA3E_LUKS_SECRET"; then
+  pass "CA-21b-fixture the secret's project was rewritten to the literal"
+else
+  fail "CA-21b-fixture the secret's project was rewritten to the literal" "sed did not change $V_CA3E/$CA_INFRA/doppler.tf"
+fi
 ca_case "CA-21b the secret names its project by the mint script's literal -> PASS" 0 "encryption-posture:" "$V_CA3E"
 V="$(ca_variant c7-project-literal-other)"
 sed -i '/resource "doppler_secret" "luks"/,/^}/ s/^  project = doppler_project.runner\[0\].name$/  project = "other-runner"/' "$V/$CA_INFRA/doppler.tf"
@@ -2429,6 +2437,87 @@ run_mutation "MB-L13" "MB-L13" "$V_CA13" "$CA_LEDGER"
 run_mutation "MB-L4c" "MB-L4c" "$V_CA4C" "$CA_LEDGER"
 run_mutation "MB-L19" "MB-L19" "$V_CA19" "$CA_LEDGER"
 run_mutation "MB-L20" "MB-L20" "$V_CA20" "$CA_LEDGER"
+
+# C12 per-host totality (SA-B1, MB-L22): walk from the consumer to EVERY attachment targeting it.
+V_CA22A="$(ca_variant c12-second-attachment)"
+cat >>"$V_CA22A/$CA_INFRA/host.tf" <<'EOF'
+
+resource "hcloud_volume_attachment" "extra" {
+  count     = local.host_count
+  volume_id = hcloud_volume.state[0].id
+  server_id = hcloud_server.host[0].id
+  automount = false
+}
+EOF
+ca_case "CA-40 a second attachment to the count-gated host -> FAIL per-host totality" 1 "per-host totality: hcloud_volume_attachment.extra attaches a volume to the consumer" "$V_CA22A"
+# A plaintext-exception volume (ledgered, so MB-1 stays quiet) that puts itself on the host through
+# its own server_id with automount: no hcloud_volume_attachment at all.
+V_CA22B="$(ca_variant c12-volume-server-id)"
+cat >>"$V_CA22B/$CA_INFRA/volume.tf" <<'EOF'
+
+resource "hcloud_volume" "scratch" {
+  count     = local.host_count
+  name      = "fixture-scratch"
+  size      = 10
+  format    = "ext4"
+  automount = true
+  server_id = hcloud_server.host[0].id
+}
+EOF
+CA_LEDGER_SCRATCH="$TMPDIR_TEST/ca-scratch-exception-ledger.json"
+python3 -I - "$CA_LEDGER" "$CA_LEDGER_SCRATCH" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+d["store_classes"]["hcloud_volume"]["mechanisms"] = ["luks", "plaintext-exception"]
+d["stores"].append({
+    "store": "hcloud_volume.scratch",
+    "kind": "guest-luks-volume",
+    "at_rest": {
+        "mechanism": "plaintext-exception",
+        "evidence": "synthetic fixture: scratch volume left plaintext",
+        "defends_against": "nothing at rest; the scratch data is plaintext ext4",
+        "does_not_defend": "a seized or RMA'd disk; a raw volume snapshot",
+        "disclosed_as": "not-publicly-claimed",
+        "live_verification": "unavailable:no probe in this fixture",
+        "exception": {
+            "justification": "synthetic fixture row for the per-host totality check",
+            "tracking_issue": "#1",
+            "reevaluate_when": "never: fixture only",
+            "expires_on": "2026-09-30",
+        },
+    },
+})
+json.dump(d, open(sys.argv[2], "w"), indent=2)
+PY
+# The control: the same scratch volume WITHOUT server_id/automount is clean under the same ledger.
+V_CA22C="$(ca_variant c12-volume-detached)"
+cp "$V_CA22B/$CA_INFRA/volume.tf" "$V_CA22C/$CA_INFRA/volume.tf"
+sed -i '/resource "hcloud_volume" "scratch"/,/^}/ { /^  automount = true$/d; /^  server_id = hcloud_server.host\[0\].id$/d }' "$V_CA22C/$CA_INFRA/volume.tf"
+if grep -qE '^  (automount|server_id) ' "$V_CA22C/$CA_INFRA/volume.tf" || ! grep -q '"fixture-scratch"' "$V_CA22C/$CA_INFRA/volume.tf"; then
+  fail "CA-41a-fixture the control's scratch volume lost server_id and automount" "sed did not change $V_CA22C/$CA_INFRA/volume.tf"
+else
+  pass "CA-41a-fixture the control's scratch volume lost server_id and automount"
+fi
+ca_case "CA-41a the plaintext-exception scratch volume, detached, is otherwise clean -> PASS" 0 "encryption-posture:" "$V_CA22C" "$CA_LEDGER_SCRATCH"
+ca_case "CA-41 a plaintext-exception volume with server_id = <consumer>[0].id and automount -> FAIL" 1 "hcloud_volume.scratch attaches to the consumer through its own server_id (hcloud_server.host[0].id) with automount = true" "$V_CA22B" "$CA_LEDGER_SCRATCH"
+# SA-B3 (MB-L24): the count-gated binding's directory called as a child module multiplies it.
+V_CA24="$(ca_variant c12-module-call)"
+write_file "$V_CA24/apps/orch/caller/main.tf" <<'EOF'
+module "runner_twice" {
+  source = "../infra"
+}
+EOF
+ca_case "CA-42 the count-gated binding's directory called as a child module -> FAIL" 1 "per-host totality: infra/ is called as a child module" "$V_CA24"
+# SA-B2 (MB-L23): a *.tf.json anywhere in the scan scope is refused (the inventory parses HCL only).
+V_CA23="$(ca_variant c12-tf-json)"
+write_file "$V_CA23/$CA_INFRA/extra.tf.json" <<'EOF'
+{ "resource": { "hcloud_volume": { "json_store": { "size": 10 } } } }
+EOF
+ca_case "CA-43 a *.tf.json in the scan scope -> FAIL unparsed form" 1 "apps/orch/infra/extra.tf.json is a *.tf.json Terraform file" "$V_CA23"
+run_mutation "MB-L22/second-attachment" "MB-L22" "$V_CA22A" "$CA_LEDGER"
+run_mutation "MB-L22/volume-server-id" "MB-L22" "$V_CA22B" "$CA_LEDGER_SCRATCH"
+run_mutation "MB-L24" "MB-L24" "$V_CA24" "$CA_LEDGER"
+run_mutation "MB-L23" "MB-L23" "$V_CA23" "$CA_LEDGER"
 
 # ---------------------------------------------------------------------------
 # Redis client dependency without a redis.* ledger row (ADR-068 Phase 4a store):

@@ -34,6 +34,27 @@ def find_tf_files(repo_root: Path) -> list[Path]:
     return files
 
 
+def check_no_tf_json(repo_root: Path, fails: list[str]) -> None:
+    """SA-B2: Terraform loads `*.tf.json`, but the inventory parses HCL only, so a JSON-form store
+    (or doppler_service_token) would escape MB-1/MB-5 and the wrapper arm's emptiness checks. The
+    unparsed form is refused over the same scan scope as find_tf_files (fail-closed)."""
+    # MUTATION-TARGET: MB-L23 start (*.tf.json refused: the inventory parses HCL only)
+    for base in ("apps", "infra"):
+        root = repo_root / base
+        if not root.is_dir():
+            continue
+        for dirpath, dirnames, filenames in os.walk(root):
+            dirnames[:] = sorted(d for d in dirnames if d not in _PKG_SKIP_DIRS)
+            for fn in sorted(filenames):
+                if fn.endswith(".tf.json"):
+                    rel = (Path(dirpath) / fn).relative_to(repo_root)
+                    fails.append(
+                        f"FAIL: {rel} is a *.tf.json Terraform file -> the encryption-posture inventory "
+                        "parses HCL only; declare it as .tf (a JSON-form store would escape MB-1/MB-5)"
+                    )
+    # MUTATION-TARGET: MB-L23 end
+
+
 def find_infra_files(repo_root: Path) -> list[Path]:
     """Every file under apps/*/infra/ — the R1 clause-(a) LUKS apparatus scope
     (cloud-init, bootstrap, OR cutover; any file, not just *.tf)."""

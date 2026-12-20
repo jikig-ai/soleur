@@ -772,6 +772,94 @@ def check_count_binding(
     return {"attach_code": acode, "attach_skel": askel, "index": "0"}
 
 
+_MODULE_HEADER = r'^[ \t]*module[ \t]+"[^"\n]*"[ \t]*\{'
+
+
+def _module_call_dirs(tf_files: list[Path], cache: dict) -> set[Path]:
+    """Every directory some scanned file calls as a child module (`module "x" { source = "./d" }`,
+    local sources only; a registry source cannot point back into the repo)."""
+    dirs: set[Path] = set()
+    for f in tf_files:
+        for code, skel in top_blocks(f, cache, _MODULE_HEADER):
+            for depth, val in attr_sites(code, skel, "source"):
+                src = val.strip().strip('"')
+                if depth == 1 and src.startswith((".", "/")):
+                    dirs.add((f.parent / src).resolve())
+    return dirs
+
+
+def check_consumer_attachment_totality(ledger: dict, tf_files: list[Path], cache: dict, fails: list[str]) -> None:
+    """SA-B1 per-host totality for the count-gated (wrapper-minted) arm. The row checks walk from a
+    ledger row to its own attachment; this walks from the consumer to EVERY attachment that targets
+    it. Across the consumer's module, the hcloud_volume_attachment blocks that reference the consumer
+    must be exactly the attachments of the LUKS rows naming it, and no hcloud_volume may attach itself
+    to it through a volume-level server_id (automount = true on one is named explicitly). SA-B3: the
+    row's volume, attachment and consumer sit in one directory that no scanned file calls as a child
+    module (a module call multiplies instances the row's count gate never sees)."""
+    by_consumer: dict[str, list[dict]] = {}
+    count_consumers: set[str] = set()
+    for row in ledger.get("stores", []):
+        db = row.get("device_binding") or {}
+        kc = db.get("key_chain") or {}
+        if row.get("at_rest", {}).get("mechanism") != "luks" or not kc.get("consumer"):
+            continue
+        by_consumer.setdefault(kc["consumer"], []).append(db)
+        if kc.get("custody") == WRAPPER_CUSTODY:
+            count_consumers.add(kc["consumer"])
+    module_dirs: set[Path] | None = None
+    # MUTATION-TARGET: MB-L22 start (consumer-side totality: every attachment to the host is a ledgered LUKS attachment)
+    for consumer in sorted(count_consumers):
+        decls = find_declarations(tf_files, consumer, cache)
+        if len(decls) != 1:
+            continue  # the row's _unique_decl already FAILed
+        con_dir = decls[0][0].parent
+        allowed = {db["attachment"] for db in by_consumer[consumer] if db.get("attachment")}
+        # MUTATION-TARGET: MB-L24 start (SA-B3: the binding sits in one root-module directory)
+        if module_dirs is None:
+            module_dirs = _module_call_dirs(tf_files, cache)
+        for db in by_consumer[consumer]:
+            for what in ("volume", "attachment"):
+                found = find_declarations(tf_files, db.get(what) or "", cache)
+                if len(found) == 1 and found[0][0].parent != con_dir:
+                    fails.append(
+                        f"FAIL: {consumer} per-host totality: the {what} {db[what]} is declared in "
+                        f"{found[0][0].parent.name}/, not beside its consumer -> a count-gated binding's "
+                        "volume, attachment and consumer share one module directory"
+                    )
+        if con_dir.resolve() in module_dirs:
+            fails.append(
+                f"FAIL: {consumer} per-host totality: {con_dir.name}/ is called as a child module "
+                "-> a count-gated binding must sit in a root module; a module call multiplies its instances"
+            )
+        # MUTATION-TARGET: MB-L24 end
+        ref = re.compile(r"(?<![\w.])" + re.escape(consumer) + r"(?![\w])")
+        targeting: set[str] = set()
+        for f in module_tf_files(decls[0][0], tf_files):
+            for type_, name, code, skel in decl_blocks(f, cache):
+                addr = f"{type_}.{name}"
+                if type_ == "hcloud_volume_attachment" and ref.search(code):
+                    targeting.add(addr)
+                elif type_ == "hcloud_volume":
+                    sids = [v for d, v in attr_sites(code, skel, "server_id") if ref.search(v)]
+                    if sids:
+                        auto = [v for d, v in attr_sites(code, skel, "automount") if v == "true"]
+                        fails.append(
+                            f"FAIL: {consumer} per-host totality: {addr} attaches to the consumer through "
+                            f"its own server_id ({sids[0]})"
+                            + (" with automount = true" if auto else "")
+                            + " -> only a ledgered LUKS row's hcloud_volume_attachment may put a volume on this host"
+                        )
+        for extra in sorted(targeting - allowed):
+            fails.append(
+                f"FAIL: {consumer} per-host totality: {extra} attaches a volume to the consumer but is not "
+                "the attachment of a LUKS row naming it -> every volume on this host must be a ledgered LUKS "
+                f"binding (allowed: {sorted(allowed)})"
+            )
+        # The reverse direction (a ledgered attachment that does not target the consumer) is the row
+        # check's own server_id pin (MB-L10c); repeating it here would make that branch non-load-bearing.
+    # MUTATION-TARGET: MB-L22 end
+
+
 def _deref_local(
     code: str, skel: str, mod_files: list[Path], cache: dict, hops: list[int]
 ) -> tuple[str, str] | None:

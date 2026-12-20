@@ -57,14 +57,20 @@ rcs_tf() {
 }
 
 # --- R1. static closed sets --------------------------------------------------
-RCS_R1_OUT="$(python3 -I - "$INFRA_DIR" "$RCS_REPO_ROOT" <<'PY'
+# The *.tf count is taken here, independently of the scanner, as its totality companion (SA-A1).
+RCS_ROOT_TF_COUNT="$(find "$INFRA_DIR" -maxdepth 1 -type f -name '*.tf' | wc -l)"
+RCS_R1_OUT="$(python3 -I - "$INFRA_DIR" "$RCS_REPO_ROOT" "$RCS_ROOT_TF_COUNT" <<'PY'
 import json
+import os
 import pathlib
 import re
+import shutil
 import sys
+import tempfile
 
 infra = pathlib.Path(sys.argv[1])
 repo = pathlib.Path(sys.argv[2])
+root_tf_count = int(sys.argv[3])
 
 RUNNER_FILES = {
     "runner-access.tf", "runner-doppler.tf", "runner-guards.tf", "runner-host.tf",
@@ -362,13 +368,115 @@ def scan(files, tfvars_text, sets_doc, all_root_text):
     return v
 
 
+PROJECT_LITERAL = re.compile(r'"soleur-factory-runner"')  # exact literal, never a substring of a longer name
+RUNNER_FILE_RE = re.compile(r"^runner-[^/]*\.tf$")
+
+
+def owned_ref_re(owned):
+    if not owned:
+        return None
+    alts = "|".join(re.escape(a) for a in sorted(owned))
+    return re.compile(r"(?<![\w.])(?:" + alts + r")(?![\w-])")
+
+
+def scan_root(root_dir, owned, expected_tf_count):
+    """SA-A1: the runner window is EVERY *.tf of the root (derived from the directory, never
+    hand-listed). Outside runner-*.tf no resource/data/locals block may touch the runner: no
+    hcloud_*, no reference to a runner_owned address, no "soleur-factory-runner" project literal.
+    Anywhere in the root: no module block, no *.tf.json (unparsed form), and no moved/import/removed
+    block naming a runner_owned address. `output` (read-only) and `variable` blocks are allowed."""
+    v = []
+    names = sorted(os.listdir(root_dir))
+    listed = [n for n in names if n.endswith(".tf") and (root_dir / n).is_file()]
+    for n in names:
+        if n.endswith(".tf.json"):
+            v.append(f"{n}: *.tf.json is refused in this root (unparsed form, fail-closed)")
+    ref = owned_ref_re(owned)
+    scanned = []
+    for n in listed:
+        text = (root_dir / n).read_text()
+        scanned.append(n)
+        runner_file = bool(RUNNER_FILE_RE.match(n))
+        for kind, labels, body in top_blocks(text):
+            where = f"{n}: {kind} {' '.join(labels)}".rstrip()
+            if kind == "module":
+                v.append(f"{where}: module blocks are refused in this root")
+                continue
+            if kind in ("moved", "import", "removed"):
+                if ref and ref.search(body):
+                    v.append(f"{where}: {kind} block names a runner_owned address")
+                continue
+            if runner_file:
+                continue
+            if kind == "<stray>":
+                v.append(f"{n}: non-canonical top-level line {labels} (unparsed form, fail-closed)")
+                continue
+            if kind in ("resource", "data") and labels and labels[0].startswith("hcloud_"):
+                v.append(f"{where}: hcloud_* declared outside runner-*.tf")
+            if kind in ("resource", "data", "locals"):
+                if ref and ref.search(body):
+                    v.append(f"{where}: references a runner_owned address outside runner-*.tf")
+                if PROJECT_LITERAL.search(body):
+                    v.append(f'{where}: names the "soleur-factory-runner" project outside runner-*.tf')
+    s = set(scanned)
+    if not scanned or len(scanned) != expected_tf_count or not RUNNER_FILES <= s or not s - RUNNER_FILES:
+        v.append(f"root scan totality: scanned {len(scanned)} *.tf, expected {expected_tf_count} (> 0, runner and non-runner files)")
+    return v
+
+
 files = {p.name: p.read_text() for p in sorted(infra.glob("runner-*.tf"))}
-tfvars = (infra / "runner.auto.tfvars").read_text() if (infra / "runner.auto.tfvars").exists() else ""
+tfvars =(infra / "runner.auto.tfvars").read_text() if (infra / "runner.auto.tfvars").exists() else ""
 sets_doc = json.loads((infra / "runner-expected-sets.json").read_text())
 root_text = "\n".join(p.read_text() for p in sorted(infra.glob("*.tf")))
 results = []
 viol = scan(files, tfvars, sets_doc, root_text)
 results.append(("OK", "R1 closed sets clean") if not viol else ("FAIL", "R1 closed sets: " + "; ".join(viol)))
+
+# SA-A1: whole-root runner window, with a synthetic fixture tree per row (a scratch copy of the
+# real root's *.tf with one block injected), each proven RED against the clean baseline.
+owned_set = set(sets_doc.get("runner_owned", []))
+root_viol = scan_root(infra, owned_set, root_tf_count)
+if root_tf_count <= 0:
+    root_viol.append("root scan totality: zero *.tf counted")
+results.append(("OK", f"R1r root window clean ({root_tf_count} *.tf scanned)") if not root_viol else ("FAIL", "R1r root window: " + "; ".join(root_viol)))
+
+ROOT_MUT = [
+    # (label, {file: appended text}, expected substring or None for must-stay-clean)
+    ("R1r1_tf_json_file", {"extra.tf.json": '{"resource": {"hcloud_volume": {"x": {"size": 10}}}}\n'}, "*.tf.json is refused"),
+    ("R1r2_module_block", {"main.tf": '\nmodule "runner_extra" {\n  source = "./modules/x"\n}\n'}, "module blocks are refused"),
+    ("R1r3_moved_runner_address", {"main.tf": "\nmoved {\n  from = hcloud_server.factory_runner\n  to   = hcloud_server.factory_runner_v2\n}\n"}, "moved block names a runner_owned address"),
+    ("R1r4_import_runner_address", {"worker.tf": '\nimport {\n  to = hcloud_volume.factory_runner_state\n  id = "1"\n}\n'}, "import block names a runner_owned address"),
+    ("R1r5_removed_runner_address", {"main.tf": "\nremoved {\n  from = doppler_project.factory_runner\n\n  lifecycle {\n    destroy = false\n  }\n}\n"}, "removed block names a runner_owned address"),
+    ("R1r6_hcloud_in_new_file", {"extra.tf": 'resource "hcloud_volume" "scratch" {\n  size = 10\n}\n'}, "hcloud_* declared outside runner-*.tf"),
+    ("R1r7_attachment_in_main", {"main.tf": '\nresource "hcloud_volume_attachment" "x" {\n  volume_id = hcloud_volume.factory_runner_state[0].id\n  server_id = hcloud_server.factory_runner[0].id\n}\n'}, "references a runner_owned address outside runner-*.tf"),
+    ("R1r8_dns_record_on_runner_tunnel", {"access.tf": '\nresource "cloudflare_dns_record" "x" {\n  content = cloudflare_zero_trust_tunnel_cloudflared.factory_runner[0].id\n}\n'}, "references a runner_owned address outside runner-*.tf"),
+    ("R1r9_doppler_secret_runner_project", {"worker.tf": '\nresource "doppler_secret" "x" {\n  project = "soleur-factory-runner"\n  config  = "stg"\n}\n'}, 'names the "soleur-factory-runner" project'),
+    ("R1r10_local_launders_runner_address", {"extra.tf": "locals {\n  alias = hcloud_server.factory_runner\n}\n"}, "references a runner_owned address outside runner-*.tf"),
+    ("R1r11_moved_non_runner_stays_clean", {"main.tf": "\nmoved {\n  from = random_password.dispatch_hmac_secret\n  to   = random_password.dispatch_hmac_secret_v2\n}\n"}, None),
+    ("R1r12_output_of_runner_stays_clean", {"extra.tf": 'output "x" {\n  value = one(hcloud_server.factory_runner[*].id)\n}\n'}, None),
+    ("R1r13_longer_project_name_stays_clean", {"extra.tf": 'resource "doppler_secret" "y" {\n  project = "soleur-factory-runner-purge-staging"\n}\n'}, None),
+]
+with tempfile.TemporaryDirectory(prefix="rcs-root-") as td:
+    for label, inject, expect in ROOT_MUT:
+        root = pathlib.Path(td) / label
+        root.mkdir()
+        for p in infra.glob("*.tf"):
+            shutil.copyfile(p, root / p.name)
+        for n, add in inject.items():
+            with open(root / n, "a") as fh:
+                fh.write(add)
+        count = sum(1 for p in root.glob("*.tf") if p.is_file())
+        joined = "\n".join(scan_root(root, owned_set, count))
+        if expect is None:
+            results.append(("OK", f"mutation {label} stays clean") if not joined else ("FAIL", f"mutation {label}: expected clean, got {joined!r}"))
+        else:
+            results.append(("OK", f"mutation {label} caught") if expect in joined else ("FAIL", f"mutation {label}: expected {expect!r}, got {joined!r}"))
+    # Totality / anti-vacuity: an empty root and a miscounted root both go RED.
+    empty_root = pathlib.Path(td) / "empty"
+    empty_root.mkdir()
+    for label, rdir, cnt in (("R1r14_empty_root", empty_root, 0), ("R1r15_miscounted_root", infra, root_tf_count + 1)):
+        joined = "\n".join(scan_root(rdir, owned_set, cnt))
+        results.append(("OK", f"mutation {label} caught") if "root scan totality" in joined else ("FAIL", f"mutation {label}: totality not caught, got {joined!r}"))
 
 MUT = [
     # (label, file, old, new, expected substring)
