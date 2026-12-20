@@ -1,0 +1,12 @@
+# Secret-scan config for the cla-signatures evidence branch (#13199 P6).
+# Default rules stay on. One exemption: generic-api-key fires on the
+# `key_sha256` field of CLA-evidence provenance/manifest rows because the
+# field name contains "key"; the value is a SHA-256 digest of an object
+# name, not a credential. Anchored to that exact match shape only.
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "SHA-256 digests in key_sha256 fields of CLA-evidence rows (#13199)"
+regexTarget = "match"
+regexes = ['''^key_sha256":"[0-9a-f]{64}"?$''']
