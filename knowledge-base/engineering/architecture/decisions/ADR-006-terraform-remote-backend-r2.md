@@ -87,3 +87,7 @@ Appended; no earlier paragraph is edited. Takes effect at the merge of PR #14137
 - **Unchanged.** R2 still keeps no versions; #7992 stays open.
 
 Procedure and rollback: `knowledge-base/engineering/operations/runbooks/r2-soleur-account-move-13199.md`. Plan: the file ending in `2026-12-14-infra-r2-p4-shared-state-move-plan.md` (archived in PR #14137 under `knowledge-base/project/plans/archive/`, timestamp-prefixed). No status change.
+
+## Addendum — 2026-12-17 (#14141, Ref #13199 P6)
+
+Appended; no earlier paragraph is edited. Conditioned on the merge of PR #14284 and completion of the P6 live cutover (void if unmerged): `apps/cla-evidence/infra/iam.tf` and its dead legacy `cla_evidence_state_write` token resource (previously cited in the 2026-12-14 amendment above as a residual write path on the legacy `soleur-terraform-state` copy) are retired from Terraform state via `removed { lifecycle { destroy = false } }` (`Closes #14141`) and revoked on the legacy Cloudflare account during P6 cutover. The remaining legacy-side note (`CF_API_TOKEN_R2`, account-admin tokens, and `#7992` no object versioning) is unchanged. No status change.
