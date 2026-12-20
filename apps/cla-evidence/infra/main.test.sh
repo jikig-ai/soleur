@@ -162,6 +162,68 @@ if [[ "$rb_src" != *"doppler secrets get CF_ACCOUNT_ID "* ]] || grep -q 'doppler
   fail=1
 fi
 
+# Executed Lock Rule verifier (#14284 review SS-2/UI-3): run object_lock.tf's REAL
+# provisioner script against a stub curl. The PUT reply carries no rules (measured
+# 2026-12-20), so the verdict must come from the GET read-back; a static grep cannot
+# see a revert to a PUT-only check. Each row: PUT reply | GET reply | GET curl rc |
+# expected rc (0 or nonzero) | expected stderr substring | expected curl call count.
+lv_dir="$(mktemp -d)"
+trap 'rm -rf "$lv_dir"' EXIT
+awk '/command = <<-EOT/{f=1;next} f&&/^[[:space:]]*EOT$/{f=0} f' object_lock.tf | sed 's/^      //' >"$lv_dir/prov.sh"
+if ! grep -q 'r2/buckets/$CF_BUCKET/lock' "$lv_dir/prov.sh" || ! command -v jq >/dev/null; then
+  red "FAIL: could not extract the object_lock.tf provisioner script, or jq is missing (the executed verifier rows cannot run)."
+  fail=1
+else
+  mkdir -p "$lv_dir/bin"
+  cat >"$lv_dir/bin/curl" <<'STUB'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >>"$LV_LOG"
+cat >/dev/null
+for a in "$@"; do [[ "$a" == PUT ]] && { printf '%s' "$LV_PUT"; exit 0; }; done
+printf '%s' "$LV_GET"; exit "$LV_GET_RC"
+STUB
+  chmod +x "$lv_dir/bin/curl"
+  live='{"success":true,"result":{"rules":[{"id":"cla-evidence-10yr-retention","enabled":true,"prefix":"","condition":{"type":"Age","maxAgeSeconds":315360000}}]}}'
+  lv_rows=(
+    "ok|{\"success\":true}|$live|0|0||2"
+    "get-empty|{\"success\":true}|{\"success\":true,\"result\":{\"rules\":[]}}|0|1|read-back failed|2"
+    "get-prefixed|{\"success\":true}|${live/\"prefix\":\"\"/\"prefix\":\"evidence/\"}|0|1|read-back failed|2"
+    "get-disabled|{\"success\":true}|${live/\"enabled\":true/\"enabled\":false}|0|1|read-back failed|2"
+    "get-short|{\"success\":true}|${live/315360000/315359999}|0|1|read-back failed|2"
+    "get-http-error|{\"success\":true}||22|1||2"
+    "put-refused|{\"success\":false,\"errors\":[{\"code\":10000,\"message\":\"denied\"}]}|$live|0|1|PUT failed: 10000|1"
+  )
+  lv_ran=0
+  for row in "${lv_rows[@]}"; do
+    IFS='|' read -r name put get get_rc want_nz want_err want_calls <<<"$row"
+    : >"$lv_dir/log"
+    rc=0
+    env PATH="$lv_dir/bin:$PATH" LV_LOG="$lv_dir/log" LV_PUT="$put" LV_GET="$get" LV_GET_RC="$get_rc" \
+      CF_ACCOUNT_ID=0123456789abcdef0123456789abcdef CF_BUCKET=soleur-cla-evidence CF_ADMIN_TOKEN=tok-STUBSECRET \
+      CF_LOCK_RULE='{"rules":[]}' CF_MAX_AGE_FLOOR=315360000 \
+      bash "$lv_dir/prov.sh" >/dev/null 2>"$lv_dir/err" || rc=$?
+    calls=$(wc -l <"$lv_dir/log" | tr -d ' ')
+    lv_ran=$((lv_ran + 1))
+    if { [[ "$want_nz" == 0 ]] && [[ "$rc" -ne 0 ]]; } || { [[ "$want_nz" == 1 ]] && [[ "$rc" -eq 0 ]]; } \
+       || [[ -n "$want_err" && "$(cat "$lv_dir/err")" != *"$want_err"* ]] || [[ "$calls" != "$want_calls" ]]; then
+      red "FAIL: Lock Rule verifier row '$name': rc=$rc calls=$calls (want nonzero=$want_nz calls=$want_calls err~'$want_err')."
+      fail=1
+    fi
+    if grep -q 'STUBSECRET' "$lv_dir/log"; then
+      red "FAIL: Lock Rule verifier row '$name': the admin token reached curl's argv."
+      fail=1
+    fi
+    if [[ "$want_calls" == 2 ]] && grep -q -- '-X PUT' <(sed -n 2p "$lv_dir/log"); then
+      red "FAIL: Lock Rule verifier row '$name': the second call is not a GET read-back."
+      fail=1
+    fi
+  done
+  if [[ "$lv_ran" -lt 7 ]]; then
+    echo "FAIL: Lock Rule verifier ran $lv_ran of 7 rows." >&2
+    exit 1
+  fi
+fi
+
 # Cloudflare provider 5xx retry budget (#10643): the provider block must carry
 # retries/min_backoff/max_backoff set ABOVE the v4 defaults (3/1/30), so a
 # multi-minute upstream API blip cannot hard-fail a plan on ~7s of backoff.
@@ -243,7 +305,7 @@ if [[ "$LIVE_MODE" -eq 1 ]]; then
   # Capture stderr separately so curl warnings (TLS, retry) do not corrupt
   # the JSON body fed to jq.
   curl_err=$(mktemp)
-  trap 'rm -f "$curl_err"' EXIT
+  trap 'rm -f "$curl_err"; rm -rf "$lv_dir"' EXIT
   if ! [[ "$CF_ADMIN_TOKEN_BOOTSTRAP" =~ ^[A-Za-z0-9._~+/=-]+$ ]]; then
     red "FAIL: CF_ADMIN_TOKEN_BOOTSTRAP contains invalid header characters."
     fail=1
