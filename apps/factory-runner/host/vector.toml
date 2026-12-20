@@ -24,6 +24,28 @@ include_matches.SYSLOG_IDENTIFIER = [
   "factory-runner-boot",
   "factory-runner-heartbeat",
 ]
+# PID-1 rows about the runner's own units (PR-01). Some unit failures are logged ONLY by
+# systemd itself under SYSLOG_IDENTIFIER=systemd, before the unit's script writes a line:
+# "Dependency failed for factory-runner.service", "start operation timed out",
+# "Failed with result 'start-limit-hit'" or "'oom-kill'", status=203/EXEC and 226/NAMESPACE.
+# apps/web-platform/infra/vector.toml ships that class on purpose (its Source 1 PRIORITY arm,
+# #9963). This host keeps no level floor, so it admits the class by the UNIT= field PID 1
+# stamps on rows about a unit instead: the Vector journald source ORs every include field,
+# so a row ships when its SYSLOG_IDENTIFIER is in the list above OR its UNIT is in this list.
+# The `systemd` identifier never joins the SYSLOG_IDENTIFIER list: that would ship every
+# Started/Stopped line for every unit on the host. The list equals every .service file under
+# host/ (host.test.sh checks both directions); the same scrub and allowlist below apply.
+include_matches.UNIT = [
+  "factory-runner-luks.service",
+  "factory-runner-secrets-base.service",
+  "factory-runner-secrets.service",
+  "factory-runner.service",
+  "factory-runner-cloudflared.service",
+  "factory-runner-heartbeat.service",
+  "factory-runner-nftables.service",
+  "factory-runner-vector.service",
+  "factory-runner-start.service",
+]
 
 # Credential-shape scrub, then a field allowlist: the event is rebuilt from named fields so
 # journald metadata such as _CMDLINE or _EXE never leaves the host.
@@ -52,6 +74,7 @@ msg = replace(msg, r'(?i)(authorization:\s*bearer\s+)\S+', "$${1}[redacted]")
   "level_priority": .PRIORITY,
   "syslog_identifier": .SYSLOG_IDENTIFIER,
   "systemd_unit": ._SYSTEMD_UNIT,
+  "unit": .UNIT,
   "container_name": .CONTAINER_NAME,
   "host_name": "factory-runner-staging",
   "shipper": "vector"

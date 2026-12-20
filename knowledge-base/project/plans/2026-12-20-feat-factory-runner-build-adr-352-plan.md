@@ -1023,6 +1023,10 @@ All in the existing root `apps/factory-orchestrator/infra/` (R2 backend unchange
   so the cold A1 apply cannot race with `Could not find requested config`. If the privileged-tier census requires
   literals, keep them and add `depends_on = [doppler_environment.factory_runner_stg]` instead. No
   `doppler_service_token`, no `data "doppler_secret(s)"`.
+  **Superseded 2026-12-20:** the code uses the literal `project = "soleur-factory-runner"` plus a config reference
+  (census rule): every `doppler_secret` names `config = doppler_environment.factory_runner_stg[0].slug`, which orders
+  it after the environment, and carries no `depends_on`; the environment carries
+  `depends_on = [doppler_project.factory_runner]`. The privileged-tier census (narrow-D11) forced the literal.
 - `runner-volume.tf` (unstaged, `runner_enabled`): `hcloud_volume.factory_runner_state` (10 GB, `location =
   var.runner_location`, no `format`, `delete_protection = true`, `prevent_destroy`).
 - `runner-host.tf` (A2, `runner_stage >= host`): `terraform_data.runner_host_inputs` (input = SHA-256 of the keyless

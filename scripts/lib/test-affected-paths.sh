@@ -6168,9 +6168,11 @@ AFFECTED_APPS_FACTORY_RUNNER_PATHS=(
   "scripts/lib/test-affected-paths.sh"
 )
 
-# apps/factory-runner/host/host.test.sh (#14326) — reads every unit, script and config under host/ as data.
+# apps/factory-runner/host/host.test.sh (#14326) — reads every unit, script and config under host/ as data,
+# plus apps/web-platform/Dockerfile (the "NET web-platform Dockerfile base is the same family" row).
 AFFECTED_APPS_FACTORY_RUNNER_HOST_HOST_TEST_SH_PATHS=(
   "apps/factory-runner/host/"
+  "apps/web-platform/Dockerfile"
   "scripts/lib/test-affected-paths.sh"
 )
 

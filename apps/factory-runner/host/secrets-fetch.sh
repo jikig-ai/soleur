@@ -184,7 +184,16 @@ _shred_cloud_init() {
     assert_fixture_dir "$tmp"
     chmod 600 "$tmp" || { rm -f "$tmp"; continue; }
     # Drop every line carrying the token (fixed string, read from a pipe, never argv) or the marker.
-    grep -v -F -f <(printf '%s\n%s\n' "$TOKEN" "$TOKEN_MARKER") "$f" > "$tmp" || true
+    # grep rc 1 only means every line matched (nothing kept); rc >= 2 is a read or write
+    # error, and the partial copy must never replace the original (CQ-04): keep the log,
+    # drop the copy, and log the failure. The final hit count below still reports the token.
+    local grc=0
+    grep -v -F -f <(printf '%s\n%s\n' "$TOKEN" "$TOKEN_MARKER") "$f" > "$tmp" || grc=$?
+    if [ "$grc" -ge 2 ]; then
+      rm -f "$tmp"
+      errmark log_scrub_failed "file=${f##*/} grep_rc=${grc}"
+      continue
+    fi
     shred --zero --iterations=1 "$f" 2>/dev/null || true
     mv -f "$tmp" "$f" || rm -f "$tmp"
   done

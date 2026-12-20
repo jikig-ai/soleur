@@ -11,18 +11,12 @@ related: [ADR-344, ADR-349, ADR-331, ADR-235]
 
 # ADR-352 — Factory runner: execution engine and runner-side wire contract
 
-> **Status: `accepted` (2026-12-20, effective on the merge of PR #14442, the #14326 build PR). Built, not
-> provisioned.** The runner, the Worker obligations and the Terraform stages are on `main` from that merge. No runner
-> host, tunnel, Access app or runner Doppler project exists until the attended applies of the cutover runbook §3 run
-> under the two standing operator holds (Hetzner project and token; the attended apply). The present-tense
-> description of the system is "On `main` today (from the merge of PR #14442)" in the
-> [Addendum — 2026-12-20 (#14326)](#addendum--2026-12-20-14326-as-built), which also records every place the build
-> departs from the design text.
+> **Status: `proposed` (2026-12-18). Design only.** Nothing in this ADR is built. Every runner, Worker and
+> infrastructure item below is PLANNED for the build PR under #14326, and this ADR moves to `accepted` only when that
+> build PR merges. The only present-tense description of the system is the "On `main` today:" list in Context.
 >
-> **Superseded 2026-12-20 (#14326), as to the 2026-12-18 banner** "Status: `proposed` (2026-12-18). Design only.
-> Nothing in this ADR is built. Every runner, Worker and infrastructure item below is PLANNED for the build PR under
-> #14326, and this ADR moves to `accepted` only when that build PR merges." The design text below keeps its 2026-12-18
-> future tense as the design record; read each "will" and "PLANNED" through the Addendum.
+> **2026-12-20 (#14326):** status `accepted`, built and not provisioned. See
+> [Addendum — 2026-12-20 (#14326): Status](#status-2026-12-20), which reads every "will" and "PLANNED" below.
 
 ## Context
 
@@ -35,8 +29,7 @@ binding, `opKey` dedupe, replay across restarts, purge ordering and log shipping
 staging sink to the runner is #14327, which stays blocked until the runner exists. The operator chose "design now,
 build later" on 2026-12-18 (D15), so this ADR records the runner design and the build is a later PR.
 
-On `main` on 2026-12-18 (the design-time record; superseded 2026-12-20 by "On `main` today (from the merge of PR
-#14442)" in the Addendum):
+On `main` today:
 
 - The Worker-side contract v0 (proposed) is ADR-344 §2.3.1 in
   `knowledge-base/engineering/architecture/decisions/ADR-344-factory-loop-orchestrator-and-internal-workflows.md`.
@@ -434,39 +427,38 @@ as the ratified contract.]
 ## Obligation matrix
 
 The single owner of the build items. Every row is PLANNED for the #14326 build PR unless it names another owner.
-[**Superseded 2026-12-20 (#14326):** every row below is built by PR #14442 unless its Status cell says otherwise.
-The Status cells keep the 2026-12-18 value and carry the 2026-12-20 marker.]
+[**2026-12-20 (#14326):** the rows below keep their 2026-12-18 text; the as-built status of each row is in
+[Addendum — 2026-12-20 (#14326): Obligation matrix status](#a-matrix--obligation-matrix-status-2026-12-20).]
 
 | Decision | Side | Status | Closes (ADR-344 §2.3.1 item) | Obligation |
 |---|---|---|---|---|
-| D1 Engine | runner | PLANNED; built 2026-12-20 (PR #14442) | execution engine | `apps/factory-runner/` service with `StageEngine` and the `synthetic` engine |
-| D3 Runtime | runner | PLANNED; built 2026-12-20 (PR #14442) | — | Node 24, `node:sqlite`, `bun test`, digest-pinned image |
-| D4 HMAC module | Worker | PLANNED; built 2026-12-20 (PR #14442) | — | extract the builder and verifier out of `apps/factory-orchestrator/worker/src/workflow.ts` into the shared module; add `credentialGrade` vectors |
-| D4 HMAC module | runner | PLANNED; built 2026-12-20 (PR #14442) | golden-vector conformance (runbook precondition 3) | import the shared module and pass every golden vector in CI |
-| D5 Response signing | runner | PLANNED; built 2026-12-20 (PR #14442) | reconcile response signing; response authenticity row | sign every response the wire tables mark signed |
-| D5 Response signing | Worker | PLANNED; built 2026-12-20 (PR #14442) | reconcile response signing | verify signatures on every signed response; missing or invalid maps to `probe_error` (reconcile) or `failed` (dispatch) |
-| D6 Nonces | runner | PLANNED; built 2026-12-20 (PR #14442) | replay across restarts | durable nonces in the `ops` transaction; 503 `nonce_store_fresh` for a store younger than 300 s |
-| D6 Nonces | Worker | PLANNED; built 2026-12-20 (PR #14442) | replay across restarts | replace the terminal `retryable_upstream` handling of 503 with bounded retry plus backoff covering the 300 s window (the 503 mapping itself already exists) |
-| D7 State | runner | PLANNED; built 2026-12-20 (PR #14442) | dispatch dedupe by `opKey` | rows keyed by `(opKey, executionEpoch, stageAttempt)`; refusals decided before any write; insert before 202; 409 `duplicate_in_flight` with terminal-callback re-send; 409 `attempt_in_flight` while an earlier attempt runs; reconcile reads the highest attempt; restart abort with `runner_restart_aborted` callbacks; resume `pending` callbacks; log `callback_abandoned` |
-| D7 State | Worker | PLANNED; built 2026-12-20 (PR #14442) | reconcile reply binding | bind reconcile replies on `runId`, `executionEpoch`, `stageAttempt` and `opKey`; add `stageAttempt` to the callback dedup key (`runId:opKey:executionEpoch:stageAttempt`); require `stageAttempt` on callbacks and refuse stale-attempt callbacks (D5 callbacks); retry and record `attempt_in_flight` per D7; accept the `runner_restart_aborted` failure reason |
-| D8 Storage | runner | PLANNED; built 2026-12-20 (PR #14442) | — | tmpfs workspace root; SQLite only on the LUKS mapper path; 503 `state_store_unavailable` |
-| D10 Purge | runner | PLANNED; built 2026-12-20 (PR #14442) | runner-side erasure source of truth | idempotent signed purge on `/v1/purge` (hash only); `erased_tenants`; reconcile checks `erased_tenants` first and answers 410 only with a row; purge golden vector |
-| D10 Purge | Worker | PLANNED; built 2026-12-20 (PR #14442) | reconcile `410` mapping (table row) | map reconcile 410 `tenant_erased` to cancel only when `isTenantErased` confirms, else `probe_error`; tombstone check on every dispatch attempt; call purge after the R2 tombstone with durable retry for 23 h 30 min; add the tenant to the reconcile request if absent; record `runner-acknowledged` or `runner-unacknowledged` |
-| D11 Lifetime | runner | PLANNED; built 2026-12-20 (PR #14442) | — | 400 above 23 h; kill at `timeoutMs − 60 s`; 23 h 30 min workspace bound; 15-minute sweeper deleting workspaces, `ops` rows at 30 days, nonces at 600 s and `erased_tenants` at `expires_at` |
-| D11 Lifetime | Worker | PLANNED; built 2026-12-20 (PR #14442) | — | lower the accepted `timeoutMs` bound to 23 h in `hetzner_tunnel` mode, as a refusal, in or before the enabling PR |
-| Dispatch mapping | Worker | PLANNED; built 2026-12-20 (PR #14442) | — | retry 429 honouring `Retry-After`; 400 `stage_timeout_exceeds_runner_cap` and 422 `tenant_not_admitted` (D13) are terminal `failed`, the code recorded as the reason; 409 `duplicate_in_flight` waits for the callback; 409 `attempt_in_flight` per D7 |
-| `dispatchMode` on `/health` | Worker | PLANNED (#14327, CTO F4b, or the #14326 build PR if it lands first); built 2026-12-20 in PR #14442 (CTO T13) | — | observable dispatch mode |
-| D12 Logs | infra | PLANNED; built 2026-12-20 (PR #14442) | log shipping (runbook precondition vii) | journald settings, Vector allowlist rows and drift fixture, Better Stack test marker |
-| D14 Infra | infra | PLANNED; built 2026-12-20 (PR #14442) | topology | Terraform stages A1/A2/A3 and the unstaged resources (D14), firewall, volume, tunnel, Access app and service token, `random_password`, runner Doppler project, decommission step |
-| D14 Access | infra | PLANNED; built 2026-12-20 (PR #14442) | — | per-ingress `origin_request.access`, with the service-token JWT probe (a) |
-| D2 Worker Doppler wording | infra | PLANNED; built 2026-12-20 in PR #14442: wording corrected, the branch config kept (CTO T10) | — | `apps/factory-orchestrator/infra/access.tf`, `apps/factory-orchestrator/infra/variables.tf` and `apps/factory-orchestrator/infra/outputs.tf` call `soleur/dev_factory_staging` "isolated", but it is a branch of `soleur/dev` sharing 62 inherited secret names (measured 2026-12-18, names only); correct the wording and decide whether that config should stop inheriting from `soleur/dev` |
-| Posture | infra | PLANNED; built 2026-12-20 (PR #14442) | — | encryption-posture ledger rows for the new connections and volume; Access service-token expiry notification coverage |
-| Legal | infra | PLANNED; superseded 2026-12-20: the Article 30 PA-42 and compliance-posture edits are built in PR #14442, the Privacy Policy §5.14 disclosure is deferred (CLO, Addendum A-Legal) | — | Hetzner posture row and Article 30 PA-42 recipient entry, worded "on the merge of PR #N"; Privacy Policy §5.14 disclosure of the runner as a further Better Stack log emitter (`tenantIdHash`, Better Stack retention) |
+| D1 Engine | runner | PLANNED | execution engine | `apps/factory-runner/` service with `StageEngine` and the `synthetic` engine |
+| D3 Runtime | runner | PLANNED | — | Node 24, `node:sqlite`, `bun test`, digest-pinned image |
+| D4 HMAC module | Worker | PLANNED | — | extract the builder and verifier out of `apps/factory-orchestrator/worker/src/workflow.ts` into the shared module; add `credentialGrade` vectors |
+| D4 HMAC module | runner | PLANNED | golden-vector conformance (runbook precondition 3) | import the shared module and pass every golden vector in CI |
+| D5 Response signing | runner | PLANNED | reconcile response signing; response authenticity row | sign every response the wire tables mark signed |
+| D5 Response signing | Worker | PLANNED | reconcile response signing | verify signatures on every signed response; missing or invalid maps to `probe_error` (reconcile) or `failed` (dispatch) |
+| D6 Nonces | runner | PLANNED | replay across restarts | durable nonces in the `ops` transaction; 503 `nonce_store_fresh` for a store younger than 300 s |
+| D6 Nonces | Worker | PLANNED | replay across restarts | replace the terminal `retryable_upstream` handling of 503 with bounded retry plus backoff covering the 300 s window (the 503 mapping itself already exists) |
+| D7 State | runner | PLANNED | dispatch dedupe by `opKey` | rows keyed by `(opKey, executionEpoch, stageAttempt)`; refusals decided before any write; insert before 202; 409 `duplicate_in_flight` with terminal-callback re-send; 409 `attempt_in_flight` while an earlier attempt runs; reconcile reads the highest attempt; restart abort with `runner_restart_aborted` callbacks; resume `pending` callbacks; log `callback_abandoned` |
+| D7 State | Worker | PLANNED | reconcile reply binding | bind reconcile replies on `runId`, `executionEpoch`, `stageAttempt` and `opKey`; add `stageAttempt` to the callback dedup key (`runId:opKey:executionEpoch:stageAttempt`); require `stageAttempt` on callbacks and refuse stale-attempt callbacks (D5 callbacks); retry and record `attempt_in_flight` per D7; accept the `runner_restart_aborted` failure reason |
+| D8 Storage | runner | PLANNED | — | tmpfs workspace root; SQLite only on the LUKS mapper path; 503 `state_store_unavailable` |
+| D10 Purge | runner | PLANNED | runner-side erasure source of truth | idempotent signed purge on `/v1/purge` (hash only); `erased_tenants`; reconcile checks `erased_tenants` first and answers 410 only with a row; purge golden vector |
+| D10 Purge | Worker | PLANNED | reconcile `410` mapping (table row) | map reconcile 410 `tenant_erased` to cancel only when `isTenantErased` confirms, else `probe_error`; tombstone check on every dispatch attempt; call purge after the R2 tombstone with durable retry for 23 h 30 min; add the tenant to the reconcile request if absent; record `runner-acknowledged` or `runner-unacknowledged` |
+| D11 Lifetime | runner | PLANNED | — | 400 above 23 h; kill at `timeoutMs − 60 s`; 23 h 30 min workspace bound; 15-minute sweeper deleting workspaces, `ops` rows at 30 days, nonces at 600 s and `erased_tenants` at `expires_at` |
+| D11 Lifetime | Worker | PLANNED | — | lower the accepted `timeoutMs` bound to 23 h in `hetzner_tunnel` mode, as a refusal, in or before the enabling PR |
+| Dispatch mapping | Worker | PLANNED | — | retry 429 honouring `Retry-After`; 400 `stage_timeout_exceeds_runner_cap` and 422 `tenant_not_admitted` (D13) are terminal `failed`, the code recorded as the reason; 409 `duplicate_in_flight` waits for the callback; 409 `attempt_in_flight` per D7 |
+| `dispatchMode` on `/health` | Worker | PLANNED (#14327, CTO F4b, or the #14326 build PR if it lands first) | — | observable dispatch mode |
+| D12 Logs | infra | PLANNED | log shipping (runbook precondition vii) | journald settings, Vector allowlist rows and drift fixture, Better Stack test marker |
+| D14 Infra | infra | PLANNED | topology | Terraform stages A1/A2/A3 and the unstaged resources (D14), firewall, volume, tunnel, Access app and service token, `random_password`, runner Doppler project, decommission step |
+| D14 Access | infra | PLANNED | — | per-ingress `origin_request.access`, with the service-token JWT probe (a) |
+| D2 Worker Doppler wording | infra | PLANNED | — | `apps/factory-orchestrator/infra/access.tf`, `apps/factory-orchestrator/infra/variables.tf` and `apps/factory-orchestrator/infra/outputs.tf` call `soleur/dev_factory_staging` "isolated", but it is a branch of `soleur/dev` sharing 62 inherited secret names (measured 2026-12-18, names only); correct the wording and decide whether that config should stop inheriting from `soleur/dev` |
+| Posture | infra | PLANNED | — | encryption-posture ledger rows for the new connections and volume; Access service-token expiry notification coverage |
+| Legal | infra | PLANNED | — | Hetzner posture row and Article 30 PA-42 recipient entry, worded "on the merge of PR #N"; Privacy Policy §5.14 disclosure of the runner as a further Better Stack log emitter (`tenantIdHash`, Better Stack retention) |
 
 ## PLANNED, not built
 
-Build items: see Obligation matrix. [**Superseded 2026-12-20 (#14326):** the build items are built by PR #14442 and
-not provisioned. The production-authorization gates below stay open: PR #14442 clears none of them.]
+Build items: see Obligation matrix.
 
 Production-authorization gates, none of which the #14326 build PR clears:
 
@@ -488,12 +480,12 @@ in-cell amendments; the rows added by the build are in Addendum A-Cred.]
 | # | Credential | Held by | Read by | Rotation and revoke path |
 |---|---|---|---|---|
 | 1 | cloudflared tunnel token | runner Doppler project | runner host cloudflared | rotate the tunnel secret through the Cloudflare API (`PATCH` on the tunnel, cutover runbook §7.2 step 1), then replace the host; revoking it disconnects the origin first, so a stolen connector cannot impersonate the runner |
-| 2 | config-scoped Doppler read token | runner host | runner service at boot | revoke every service token on the runner config in Doppler, then re-issue through the build PR's minting path; it unlocks every secret below, which is why it is second. [**Amended 2026-12-20 (CTO T1 and its order refinement):** minted outside Terraform by `apps/factory-orchestrator/infra/scripts/mint-runner-read-token.sh mint` inside the attended `runner-apply.sh` host-stage apply, templated into `user_data` (a hash in state on the pinned hcloud 1.63.0 provider), read by `secrets-fetch.sh` (root) from the metadata endpoint; the old tokens are revoked with `--revoke-others` only after the new host's first `runner_heartbeat` line; the R-compromise revoke is `--revoke-all`.] |
+| 2 | config-scoped Doppler read token | runner host | runner service at boot | revoke every service token on the runner config in Doppler, then re-issue through the build PR's minting path; it unlocks every secret below, which is why it is second |
 | 3 | dispatch HMAC secret (`FACTORY_RUNNER_DISPATCH_HMAC_SECRET`) | one `random_password`, copied to the Worker and the runner | Worker (sign requests, verify responses), runner (verify requests, sign responses) | one Terraform apply regenerates both copies |
 | 4 | callback HMAC secret (`CALLBACK_HMAC_SECRET`) | one `random_password`, copied to the Worker and the runner | runner (sign callbacks), Worker (verify) | one Terraform apply regenerates both copies |
 | 5 | LUKS volume key | runner Doppler project | cloud-init at unlock | add a new keyslot, re-key, remove the old slot; keyward release is a production gate |
-| 6 | Better Stack source token | runner Doppler project | Vector on the runner host | rotate the source token in Better Stack and update the config [**Amended 2026-12-20 (CTO T12):** stored as `BETTERSTACK_INGEST_TOKEN` in `soleur-factory-runner/stg` by `create-betterstack-source.sh` (value on stdin, never argv), beside `BETTERSTACK_HEARTBEAT_URL`; not a Terraform resource] |
-| 7 | GHCR pull token (only if the image is private) | runner Doppler project | container runtime at pull | revoke in GitHub and re-issue [**Superseded 2026-12-20 (CTO T2): this credential does not exist.** No image is built or pulled from GHCR; the host pulls the public digest-pinned base from `mirror.gcr.io` with no credential. The row stays only as the record of the 2026-12-18 design.] |
+| 6 | Better Stack source token | runner Doppler project | Vector on the runner host | rotate the source token in Better Stack and update the config |
+| 7 | GHCR pull token (only if the image is private) | runner Doppler project | container runtime at pull | revoke in GitHub and re-issue |
 
 The Access service token (`FACTORY_RUNNER_ACCESS_CLIENT_ID`, `FACTORY_RUNNER_ACCESS_CLIENT_SECRET`) is Worker-held,
 not runner-held; it rotates per `knowledge-base/engineering/operations/runbooks/cloudflare-service-token-rotation.md`.
@@ -558,6 +550,20 @@ supersedes the 2026-12-18 design text only where an item says so; every 2026-12-
 measured. Nothing in it is provisioned: each live resource appears only through the attended applies of
 `knowledge-base/engineering/operations/runbooks/adr-344-factory-runner-tunnel-cutover.md` §3, under the two standing
 operator holds.
+
+### Status (2026-12-20)
+
+**Status: `accepted` (2026-12-20, effective on the merge of PR #14442, the #14326 build PR). Built, not
+provisioned.** The runner, the Worker obligations and the Terraform stages are on `main` from that merge. No runner
+host, tunnel, Access app or runner Doppler project exists until the attended applies of the cutover runbook §3 run
+under the two standing operator holds (Hetzner project and token; the attended apply). The present-tense
+description of the system is "On `main` today (from the merge of PR #14442)" in the
+[Addendum — 2026-12-20 (#14326)](#addendum--2026-12-20-14326-as-built), which also records every place the build
+departs from the design text.
+
+The 2026-12-18 banner, the "On `main` today" list, the Obligation-matrix Status cells and credential rows 2, 6 and 7
+keep their design-time text as the dated record (append-only). The frontmatter `status:` flips in place, per the
+repository ADR convention. Read each "will" and "PLANNED" in the design text through this addendum.
 
 ### On `main` today (from the merge of PR #14442)
 
@@ -844,6 +850,38 @@ operator holds.
   the merge of PR #14442". The Better Stack entity is corrected inside PA-42 (d) only; the other `Better Stack s.r.o.`
   leftovers in the register go to one deferral issue.
 
+### A-Matrix — Obligation matrix status (2026-12-20)
+
+The as-built status of each Obligation-matrix row. The 2026-12-18 column repeats the design-time cell.
+
+| Decision | Side | 2026-12-18 | 2026-12-20 (PR #14442) |
+|---|---|---|---|
+| D1 Engine | runner | PLANNED | built 2026-12-20 (PR #14442) |
+| D3 Runtime | runner | PLANNED | built 2026-12-20 (PR #14442) |
+| D4 HMAC module | Worker | PLANNED | built 2026-12-20 (PR #14442) |
+| D4 HMAC module | runner | PLANNED | built 2026-12-20 (PR #14442) |
+| D5 Response signing | runner | PLANNED | built 2026-12-20 (PR #14442) |
+| D5 Response signing | Worker | PLANNED | built 2026-12-20 (PR #14442) |
+| D6 Nonces | runner | PLANNED | built 2026-12-20 (PR #14442) |
+| D6 Nonces | Worker | PLANNED | built 2026-12-20 (PR #14442) |
+| D7 State | runner | PLANNED | built 2026-12-20 (PR #14442) |
+| D7 State | Worker | PLANNED | built 2026-12-20 (PR #14442) |
+| D8 Storage | runner | PLANNED | built 2026-12-20 (PR #14442) |
+| D10 Purge | runner | PLANNED | built 2026-12-20 (PR #14442) |
+| D10 Purge | Worker | PLANNED | built 2026-12-20 (PR #14442) |
+| D11 Lifetime | runner | PLANNED | built 2026-12-20 (PR #14442) |
+| D11 Lifetime | Worker | PLANNED | built 2026-12-20 (PR #14442) |
+| Dispatch mapping | Worker | PLANNED | built 2026-12-20 (PR #14442) |
+| `dispatchMode` on `/health` | Worker | PLANNED (#14327, CTO F4b, or the #14326 build PR if it lands first) | PLANNED (#14327, CTO F4b, or the #14326 build PR if it lands first); built 2026-12-20 in PR #14442 (CTO T13) |
+| D12 Logs | infra | PLANNED | built 2026-12-20 (PR #14442) |
+| D14 Infra | infra | PLANNED | built 2026-12-20 (PR #14442) |
+| D14 Access | infra | PLANNED | built 2026-12-20 (PR #14442) |
+| D2 Worker Doppler wording | infra | PLANNED | built 2026-12-20 in PR #14442: wording corrected, the branch config kept (CTO T10) |
+| Posture | infra | PLANNED | built 2026-12-20 (PR #14442) |
+| Legal | infra | PLANNED | superseded 2026-12-20: the Article 30 PA-42 and compliance-posture edits are built in PR #14442, the Privacy Policy §5.14 disclosure is deferred (CLO, Addendum A-Legal) |
+
+§"PLANNED, not built", "Build items: see Obligation matrix." [**Superseded 2026-12-20 (#14326):** the build items are built by PR #14442 and not provisioned. The production-authorization gates listed in that section stay open: PR #14442 clears none of them.]
+
 ### A-Cred — Credential inventory additions
 
 | Credential | Held by | Read by | Rotation and revoke path |
@@ -855,6 +893,12 @@ operator holds.
 
 Row 5 (LUKS key) is a Terraform `random_password.runner_luks_key` with its `doppler_secret.runner_luks_key`
 (`RUNNER_LUKS_KEY`), both `prevent_destroy`, so the key is also in Terraform state.
+
+Amendments to the 2026-12-18 credential rows (the rows above keep their design-time text):
+
+- Row 2 (config-scoped Doppler read token): [**Amended 2026-12-20 (CTO T1 and its order refinement):** minted outside Terraform by `apps/factory-orchestrator/infra/scripts/mint-runner-read-token.sh mint` inside the attended `runner-apply.sh` host-stage apply, templated into `user_data` (a hash in state on the pinned hcloud 1.63.0 provider), read by `secrets-fetch.sh` (root) from the metadata endpoint; the old tokens are revoked with `--revoke-others` only after the new host's first `runner_heartbeat` line; the R-compromise revoke is `--revoke-all`.]
+- Row 6 (Better Stack source token): [**Amended 2026-12-20 (CTO T12):** stored as `BETTERSTACK_INGEST_TOKEN` in `soleur-factory-runner/stg` by `create-betterstack-source.sh` (value on stdin, never argv), beside `BETTERSTACK_HEARTBEAT_URL`; not a Terraform resource]
+- Row 7 (GHCR pull token (only if the image is private)): [**Superseded 2026-12-20 (CTO T2): this credential does not exist.** No image is built or pulled from GHCR; the host pulls the public digest-pinned base from `mirror.gcr.io` with no credential. The row stays only as the record of the 2026-12-18 design.]
 
 ### Measurements recorded by the build (2026-12-20)
 

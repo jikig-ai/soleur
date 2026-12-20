@@ -69,6 +69,9 @@ uval() { ujoin "$1" | sed -n "s/^$2=//p"; }
 uhas() { ujoin "$1" | grep -E "$2" >/dev/null; }
 # Script body without comment lines (shebang kept).
 sbody() { grep -vE '^[[:space:]]*#([^!]|$)' "$1"; }
+# cgrep GREP-ARGS... FILE: grep over the comment-stripped body (TD-5), so a commented-out or
+# documented-only line never satisfies a static row. Positive static rows over scripts use it.
+cgrep() { local f="${*: -1}"; grep "${@:1:$#-1}" <(sbody "$f"); }  # no pipe: grep -q exiting early must not SIGPIPE sbody under pipefail
 
 # Stub writer: every stub refuses unexpected argv with exit 64.
 mkstub() { # dir name  (body on stdin, normally a quoted heredoc)
@@ -183,12 +186,12 @@ t "NET entry is node main.ts" grep -qE -- ' \$\{FACTORY_RUNNER_IMAGE\} node apps
 t "NET image pulled before run" uhas "$RUN_UNIT" '^ExecStartPre=/usr/bin/docker pull \$\{FACTORY_RUNNER_IMAGE\}$'
 t "NET --pull never on run" grep -qE -- '--pull never' <<< "$EXEC"
 B="$H/bootstrap.sh"
-t "NET bootstrap pins the image repo to the web base family" grep -qF 'IMAGE_REPO="mirror.gcr.io/library/node:24-trixie-slim"' "$B"
+t "NET bootstrap pins the image repo to the web base family" cgrep -qF 'IMAGE_REPO="mirror.gcr.io/library/node:24-trixie-slim"' "$B"
 t "NET web-platform Dockerfile base is the same family" grep -qE '^FROM mirror\.gcr\.io/library/node:24-trixie-slim@sha256:[0-9a-f]{64}' "$REPO_ROOT/apps/web-platform/Dockerfile"
-t "NET bootstrap refuses a non-sha256 digest" grep -qF '[[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]] || die base_image_digest_invalid' "$B"
-t "NET bootstrap REPO_DIR equals the unit's repo bind" grep -qF 'REPO_DIR="/opt/factory-runner/repo"' "$B"
-t "NET runner listens on 0.0.0.0 inside its namespace" grep -qF 'FACTORY_RUNNER_LISTEN_HOST=0.0.0.0' "$B"
-t "NET runner port 8787" grep -qF 'FACTORY_RUNNER_PORT=8787' "$B"
+t "NET bootstrap refuses a non-sha256 digest" cgrep -qF '[[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]] || die base_image_digest_invalid' "$B"
+t "NET bootstrap REPO_DIR equals the unit's repo bind" cgrep -qF 'REPO_DIR="/opt/factory-runner/repo"' "$B"
+t "NET runner listens on 0.0.0.0 inside its namespace" cgrep -qF 'FACTORY_RUNNER_LISTEN_HOST=0.0.0.0' "$B"
+t "NET runner port 8787" cgrep -qF 'FACTORY_RUNNER_PORT=8787' "$B"
 t "NET daemon.json default bind ip is loopback" python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); sys.exit(0 if d.get("ip")=="127.0.0.1" else 1)' "$H/docker-daemon.json"
 
 # =====================================================================================
@@ -216,7 +219,7 @@ NU="$H/factory-runner-nftables.service"
 t "NFT unit Before=docker.service" uhas "$NU" '^Before=.*\bdocker\.service\b'
 t "NFT unit RequiredBy=docker.service" uhas "$NU" '^RequiredBy=docker\.service$'
 t "NFT unit loads the installed rules file" uhas "$NU" '^ExecStart=/usr/sbin/nft -f /etc/factory-runner/factory-runner\.nft$'
-t "NFT bootstrap installs the rules file there" grep -qF 'install -m 0644 "$SRC/factory-runner.nft" "$ETC/factory-runner.nft"' "$B"
+t "NFT bootstrap installs the rules file there" cgrep -qF 'install -m 0644 "$SRC/factory-runner.nft" "$ETC/factory-runner.nft"' "$B"
 t "NFT bootstrap loads the table before restarting docker" awk '/systemctl start factory-runner-nftables.service/{a=NR} /systemctl restart docker.service/{b=NR} END{exit !(a && b && a < b)}' "$B"
 
 # =====================================================================================
@@ -224,6 +227,7 @@ t "NFT bootstrap loads the table before restarting docker" awk '/systemctl start
 # =====================================================================================
 for u in $SERVICES; do
   user="$(uval "$H/$u" User | tail -1)"
+  # shellcheck disable=SC2086 # word-splitting the space-separated unit list is the intent; names carry no glob characters
   if printf '%s\n' $ROOT_SERVICES | grep -x "$u" >/dev/null; then
     ok "$( [ "$user" = root ]; echo $? )" "UNITS $u is in the closed root set and says User=root"
   else
@@ -234,6 +238,7 @@ for u in $SERVICES; do
     t "UNITS $u InaccessiblePaths covers cloud-init" uhas "$H/$u" '^InaccessiblePaths=-/var/lib/cloud -/run/cloud-init$'
   fi
 done
+# shellcheck disable=SC2086 # word-splitting the space-separated unit list is the intent; names carry no glob characters
 n=$(printf '%s\n' $ROOT_SERVICES | wc -l)
 ok "$((n != 6))" "UNITS the root set is exactly six units"
 n=0; for u in $SERVICES factory-runner-heartbeat.timer; do if ujoin "$H/$u" | grep '_TEST_' >/dev/null; then n=$((n + 1)); fi; done
@@ -269,15 +274,15 @@ CEXEC="$(uval "$C" ExecStart)"
 t "UNITS cloudflared TimeoutStartSec=60" uhas "$C" '^TimeoutStartSec=60$'
 t "UNITS cloudflared User=cloudflared" uhas "$C" '^User=cloudflared$'
 t "UNITS cloudflared --metrics on fixed loopback port" grep -qE -- '--metrics 127\.0\.0\.1:20241( |$)' <<< "$CEXEC"
-t "UNITS heartbeat reads /ready on the same port" grep -qF 'READY_URL="http://127.0.0.1:20241/ready"' "$H/heartbeat.sh"
+t "UNITS heartbeat reads /ready on the same port" cgrep -qF 'READY_URL="http://127.0.0.1:20241/ready"' "$H/heartbeat.sh"
 tn "UNITS cloudflared never takes --token on argv" grep -q -- '--token' <<< "$CEXEC"
 t "UNITS cloudflared token via EnvironmentFile" uhas "$C" '^EnvironmentFile=/run/factory-runner/cloudflared\.secrets$'
 t "UNITS cloudflared TUNNEL_POST_QUANTUM=true" uhas "$C" '^Environment=TUNNEL_POST_QUANTUM=true$'
 t "UNITS cloudflared Requires= phase 2" uhas "$C" '^Requires=factory-runner-secrets\.service$'
 t "UNITS cloudflared version pinned" grep -qxF 'CLOUDFLARED_VERSION="2026.10.4"' "$B"
-t "UNITS cloudflared sha256 pinned and checked" grep -qE '^CLOUDFLARED_SHA256="[0-9a-f]{64}"$' "$B"
-t "UNITS cloudflared install fails closed on checksum" grep -qF 'sha256sum -c --quiet - || die cloudflared_checksum' "$B"
-t "UNITS vector sha256 pinned and checked" grep -qF 'sha256sum -c --quiet - || die vector_checksum' "$B"
+t "UNITS cloudflared sha256 pinned and checked" cgrep -qE '^CLOUDFLARED_SHA256="[0-9a-f]{64}"$' "$B"
+t "UNITS cloudflared install fails closed on checksum" cgrep -qF 'sha256sum -c --quiet - || die cloudflared_checksum' "$B"
+t "UNITS vector sha256 pinned and checked" cgrep -qF 'sha256sum -c --quiet - || die vector_checksum' "$B"
 TM="$H/factory-runner-heartbeat.timer"
 t "UNITS heartbeat timer OnUnitActiveSec=60 (F17)" uhas "$TM" '^OnUnitActiveSec=60$'
 t "UNITS heartbeat timer first beat" uhas "$TM" '^OnActiveSec=60$'
@@ -288,16 +293,16 @@ for u in factory-runner-secrets-base.service factory-runner-luks.service factory
   t "UNITS starter queues $u" grep -qF " $u" <<< " $SEXEC "
 done
 t "UNITS starter WantedBy=multi-user.target" uhas "$S" '^WantedBy=multi-user\.target$'
-t "UNITS bootstrap first-boot start is --no-block" grep -qF 'systemctl start --no-block factory-runner-start.service' "$B"
+t "UNITS bootstrap first-boot start is --no-block" cgrep -qF 'systemctl start --no-block factory-runner-start.service' "$B"
 # every unit file in the dir is installed, and every installed unit exists
 UNITS_LIST="$(sed -n 's/^UNITS="\(.*\)"$/\1/p' "$B" | tr ' ' '\n' | sort)"
-DIR_UNITS="$(cd "$H" && ls -1 ./*.service ./*.timer | sed 's#^\./##' | sort)"
+DIR_UNITS="$(cd "$H" && find . -maxdepth 1 \( -name '*.service' -o -name '*.timer' \) -printf '%f\n' | sort)"
 ok "$( [ -n "$UNITS_LIST" ] && [ "$UNITS_LIST" = "$DIR_UNITS" ]; echo $? )" "UNITS bootstrap UNITS list equals the unit files on disk (both directions)"
 for s in luks-open.sh secrets-fetch.sh heartbeat.sh; do
   n=$(grep -rhoF "/usr/local/libexec/factory-runner/$s" "$H"/*.service "$H/luks-open.sh" | wc -l || true)
   ok "$((n < 1))" "UNITS $s is referenced at the installed libexec path"
 done
-t "UNITS bootstrap installs libexec scripts" grep -qF 'for s in luks-open.sh secrets-fetch.sh heartbeat.sh; do' "$B"
+t "UNITS bootstrap installs libexec scripts" cgrep -qF 'for s in luks-open.sh secrets-fetch.sh heartbeat.sh; do' "$B"
 t "UNITS bootstrap LIBEXEC path" grep -qxF 'LIBEXEC="/usr/local/libexec/factory-runner"' "$B"
 
 # =====================================================================================
@@ -316,16 +321,16 @@ for s in secrets-fetch.sh heartbeat.sh luks-open.sh; do
   n=$((n + $(sbody "$H/$s" | grep -cE -- '(-H|--header)[[:space:]]+["'"'"']?Authorization' || true)))
 done
 ok "$n" "CUSTODY no Authorization header on curl argv in any script"
-t "CUSTODY Doppler token reaches curl through a config on a pipe" grep -qF -- "-K <(printf 'header = \"Authorization: Bearer %s\"\\n' \"\$TOKEN\")" "$H/secrets-fetch.sh"
-t "CUSTODY heartbeat URL reaches curl through a config on a pipe" grep -qF -- "-K <(printf 'url = \"%s\"\\n' \"\$url\")" "$H/heartbeat.sh"
-t "CUSTODY Doppler fetch is https-only and TLS 1.3" grep -qE -- "--proto '=https' --tlsv1\.3" "$H/secrets-fetch.sh"
-t "CUSTODY token alphabet check before use" grep -qF '[[ ! "$TOKEN" =~ ^[A-Za-z0-9._-]{8,512}$ ]]' "$H/secrets-fetch.sh"
+t "CUSTODY Doppler token reaches curl through a config on a pipe" cgrep -qF -- "-K <(printf 'header = \"Authorization: Bearer %s\"\\n' \"\$TOKEN\")" "$H/secrets-fetch.sh"
+t "CUSTODY heartbeat URL reaches curl through a config on a pipe" cgrep -qF -- "-K <(printf 'url = \"%s\"\\n' \"\$url\")" "$H/heartbeat.sh"
+t "CUSTODY Doppler fetch is https-only and TLS 1.3" cgrep -qE -- "--proto '=https' --tlsv1\.3" "$H/secrets-fetch.sh"
+t "CUSTODY token alphabet check before use" cgrep -qF '[[ ! "$TOKEN" =~ ^[A-Za-z0-9._-]{8,512}$ ]]' "$H/secrets-fetch.sh"
 # Order on the one atomic-write line: chmod 600, then the content write, then chown, then mv -f.
 t "CUSTODY atomic write: mktemp beside target, chmod 600 before content, then mv -f" awk -v a='! chmod 600 ' -v b='! cat ' -v c='! chown ' -v d='! mv -f ' \
   'index($0, a) && index($0, d) { n++; if (index($0, a) < index($0, b) && index($0, b) < index($0, c) && index($0, c) < index($0, d)) ok++ } END { exit !(n == 1 && ok == 1) }' "$H/secrets-fetch.sh"
-t "CUSTODY atomic write: the temp file is created beside its target" grep -qF 'tmp="$(mktemp "${dest}.XXXXXX")" || return 1' "$H/secrets-fetch.sh"
-t "CUSTODY LUKS key handed to cryptsetup by printf over a pipe" grep -qF "printf '%s' \"\$KEY\" | \"\$R\"/usr/sbin/cryptsetup luksOpen --key-file=- \"\$DEV\" \"\$MAPPER_NAME\" \\" "$H/luks-open.sh"
-t "CUSTODY luks-open fetches its own key as a child" grep -qF 'KEY="$("$SECRETS_FETCH" --print RUNNER_LUKS_KEY)"' "$H/luks-open.sh"
+t "CUSTODY atomic write: the temp file is created beside its target" cgrep -qF 'tmp="$(mktemp "${dest}.XXXXXX")" || return 1' "$H/secrets-fetch.sh"
+t "CUSTODY LUKS key handed to cryptsetup by printf over a pipe" cgrep -qF "printf '%s' \"\$KEY\" | \"\$R\"/usr/sbin/cryptsetup luksOpen --key-file=- \"\$DEV\" \"\$MAPPER_NAME\" \\" "$H/luks-open.sh"
+t "CUSTODY luks-open fetches its own key as a child" cgrep -qF 'KEY="$("$SECRETS_FETCH" --print RUNNER_LUKS_KEY)"' "$H/luks-open.sh"
 # env -i shape of the documented cloud-init call: only PATH, HOME and the five non-secret inputs.
 # No match yields an empty set, which the equality row below reports as a failure.
 ENVI="$(awk '/env -i /,/bootstrap\.sh$/' "$B" | grep -oE '[A-Z_]+=' | sort -u | tr -d '=' | paste -sd' ' || true)"
@@ -393,7 +398,7 @@ sf_json() { # file k v [k v...]
 }
 sf_run() { # args...  -> SF_RC, SF_OUT
   SF_RC=0
-  SF_OUT="$(env -i PATH="$SFSTUB:/usr/bin:/bin" HOME="$SFR" \
+  SF_OUT="$(env -i PATH="${SF_PATH_PRE:+$SF_PATH_PRE:}$SFSTUB:/usr/bin:/bin" HOME="$SFR" \
     FACTORY_RUNNER_SECRETS_TEST_ROOT="$SFR/root" FACTORY_RUNNER_SECRETS_TEST_POLL_SEC=0 FACTORY_RUNNER_SECRETS_TEST_MAX_ROUNDS=1 \
     STUB_ARGV_LOG="$SFR/argv.log" STUB_KCFG_LOG="$SFR/kcfg.log" STUB_NAMES_LOG="$SFR/names.log" \
     STUB_USERDATA="$SFR/userdata" STUB_DOPPLER_DIR="$SFR/doppler" STUB_DOPPLER_CODE="${SF_CODE:-200}" \
@@ -485,6 +490,20 @@ sf_json "$SFR/doppler/$BASE_NAMES.json" BETTERSTACK_INGEST_TOKEN "$SYN_INGEST" B
 mkdir -p "$SFR/root/var/lib/cloud/data"; printf '%s\n' "$SYN_TOKEN" > "$SFR/root/var/lib/cloud/data/stray"
 sf_run --phase base
 t "SECRETS S11 a stray copy is reported as shred_incomplete at error level" grep -qE '^<3>event=shred_incomplete phase=base hits=1$' <<< "$SF_OUT"
+# S11b the scrub grep fails with rc 2 (read error) -> the original log is kept, never
+# replaced by the partial copy, and the failure is logged at error level (CQ-04).
+sf_fixture s11b
+sf_json "$SFR/doppler/$BASE_NAMES.json" BETTERSTACK_INGEST_TOKEN "$SYN_INGEST" BETTERSTACK_HEARTBEAT_URL "$SYN_HB"
+printf 'line one\nuser-data had %s here\n' "$SYN_TOKEN" > "$SFR/root/var/log/cloud-init.log"
+GREP2="$SFR/grep2"; mkdir -p "$GREP2"
+{ printf '#!/bin/bash\n'
+  printf 'if [ "$1" = -v ] && [ "$2" = -F ] && [ "$3" = -f ]; then exit 2; fi\n'
+  printf 'for g in /usr/bin/grep /bin/grep; do [ -x "$g" ] && exec "$g" "$@"; done\nexit 2\n'; } > "$GREP2/grep"
+chmod +x "$GREP2/grep"
+SF_PATH_PRE="$GREP2" sf_run --phase base
+ok "$( grep -qF "$SYN_TOKEN" "$SFR/root/var/log/cloud-init.log" && grep -qx 'line one' "$SFR/root/var/log/cloud-init.log"; echo $? )" "SECRETS S11b a grep read error keeps the original log (no truncating replace)"
+t "SECRETS S11b the scrub failure is logged at error level" grep -qE '^<3>event=log_scrub_failed file=cloud-init\.log grep_rc=2$' <<< "$SF_OUT"
+ok "$( [ -z "$(find "$SFR/root/var/log" -maxdepth 1 -name 'cloud-init.log.*' -print -quit)" ]; echo $? )" "SECRETS S11b no partial copy is left behind"
 # S12 heartbeat URL of the wrong shape -> unhealthy, nothing written
 sf_fixture s12
 sf_json "$SFR/doppler/$BASE_NAMES.json" BETTERSTACK_INGEST_TOKEN "$SYN_INGEST" BETTERSTACK_HEARTBEAT_URL "https://evil.example/beat"
@@ -526,8 +545,8 @@ t "LUKS mapper name factory-runner-state" grep -qxF 'MAPPER_NAME="factory-runner
 t "LUKS lint mount evidence MAPPER= names MAPPER_NAME" grep -qxF 'MAPPER=/dev/mapper/factory-runner-state' "$LO"
 t "LUKS lint mount evidence MOUNT= is the mountpoint" grep -qxF 'MOUNT=/var/lib/factory-runner' "$LO"
 t "LUKS acts on the test-root-prefixed mapper and mountpoint" grep -qxF 'MNT="$R$MOUNT"' "$LO"
-t "LUKS format rule probes LUKS2 only (a LUKS1 header is refused by blkid)" grep -qF '"$CRYPTSETUP" isLuks --type luks2 "$DEV"' "$LO"
-t "LUKS opens the by-id Hetzner device" grep -qF 'DEV="$R/dev/disk/by-id/scsi-0HC_Volume_${VOLUME_ID}"' "$LO"
+t "LUKS format rule probes LUKS2 only (a LUKS1 header is refused by blkid)" cgrep -qF '"$CRYPTSETUP" isLuks --type luks2 "$DEV"' "$LO"
+t "LUKS opens the by-id Hetzner device" cgrep -qF 'DEV="$R/dev/disk/by-id/scsi-0HC_Volume_${VOLUME_ID}"' "$LO"
 t "LUKS sentinel path" grep -qxF 'SENTINEL="$MNT/.luks-mapper"' "$LO"
 
 LTPL="$SCRATCH/luks-tpl"
@@ -651,6 +670,7 @@ ok "$( [ "$LUKS_RC" -eq 1 ] && ! called '^cryptsetup' && grep -qF 'reason=attach
 # L9 blank + mkfs fails -> non-zero, sentinel absent (mutation 4)
 LUKS_ENV=(STUB_ISLUKS_RC=1 STUB_BLKID_DEV_RC=2 STUB_BLKID_MAP_RC=2 STUB_MKFS_RC=1); luks_case l9
 ok "$( [ "$LUKS_RC" -ne 0 ] && called '^mkfs' && [ ! -e "$LR/var/lib/factory-runner/.luks-mapper" ]; echo $? )" "LUKS L9 a failed mkfs leaves no sentinel (rc=$LUKS_RC)"
+ok "$( [ "$LUKS_RC" -eq 3 ] && grep -qF 'result=refused reason=mkfs_failed_after_luks_format' <<< "$LUKS_OUT"; echo $? )" "LUKS L9b a failed mkfs is terminal (rc 3, named reason), since the next run refuses the container (rc=$LUKS_RC)"
 # L10 existing store mounted but sentinel missing -> refuse
 LUKS_ENV=(STUB_ISLUKS_RC=0 STUB_BLKID_MAP_RC=0 STUB_BLKID_MAP_TYPE=ext4); luks_case l10
 ok "$( [ "$LUKS_RC" -eq 3 ] && grep -qF 'reason=sentinel_absent_on_existing_store' <<< "$LUKS_OUT"; echo $? )" "LUKS L10 an existing store without the sentinel is refused"
@@ -722,8 +742,26 @@ INC="$(awk '/^include_matches\.SYSLOG_IDENTIFIER = \[/{p=1; next} p&&/^\]/{exit}
 ok "$( [ -n "$EMIT" ] && [ "$EMIT" = "$INC" ]; echo $? )" "LOGS emitted identifiers equal Vector include_matches" "emit=[$EMIT] include=[$INC]"
 ok "$( [ "$INC" = "$SIX_IDENTIFIERS" ]; echo $? )" "LOGS the set is the plan's six names" "$INC"
 for name in $INC; do
+  # shellcheck disable=SC2086 # word-splitting the space-separated unit list is the intent; names carry no glob characters
   ok "$( printf '%s\n' $EMIT | grep -x "$name" >/dev/null; echo $? )" "LOGS include entry $name has an emitter"
 done
+# PR-01: PID-1 rows about the runner's units ship through the UNIT arm. The arm must equal
+# every .service file under host/ in both directions, and `systemd` must never join the
+# identifier list (it would ship every unit's Started/Stopped line).
+INC_UNIT="$(awk '/^include_matches\.UNIT = \[/{p=1; next} p&&/^\]/{exit} p' "$VT" | grep -oE '"[^"]+"' | tr -d '"' | sort -u | paste -sd' ' || true)"
+HOST_UNITS="$(cd "$H" && find . -maxdepth 1 -name '*.service' -printf '%f\n' | sort -u | paste -sd' ')"
+ok "$( [ -n "$INC_UNIT" ] && [ "$INC_UNIT" = "$HOST_UNITS" ]; echo $? )" "LOGS PID-1 UNIT arm equals every host .service file" "unit=[$INC_UNIT] host=[$HOST_UNITS]"
+# shellcheck disable=SC2086 # word-splitting the space-separated identifier and unit lists is the intent
+ok "$( if printf '%s\n' $INC | grep -qx systemd; then echo 1; else echo 0; fi )" "LOGS systemd never joins the SYSLOG_IDENTIFIER list"
+t "LOGS allowlist carries the PID-1 UNIT field" cgrep -qF '"unit": .UNIT,' "$VT"
+# Emulate the journald source's OR admission over the two include arms for a PID-1
+# "Dependency failed" row and a Started line for a foreign unit.
+# shellcheck disable=SC2086 # word-splitting the space-separated identifier and unit lists is the intent
+admit() { # admit IDENT UNIT -> rc 0 when either include arm matches
+  printf '%s\n' $INC | grep -qx -- "$1" || printf '%s\n' $INC_UNIT | grep -qx -- "$2"
+}
+t "LOGS a PID-1 'Dependency failed for factory-runner.service' row is admitted" admit systemd factory-runner.service
+tn "LOGS a PID-1 row about a foreign unit is not admitted" admit systemd ssh.service
 for u in $SERVICES; do
   if [ "$u" = factory-runner-vector.service ]; then
     tn "LOGS Vector's own unit pins no SyslogIdentifier (never self-shipped)" uhas "$H/$u" '^SyslogIdentifier='
@@ -740,7 +778,7 @@ tn "LOGS no level floor (info ships)" grep -qE 'PRIORITY' <(grep -vE '^[[:space:
 J="$H/journald-factory-runner.conf"
 for k in 'Storage=volatile' 'RuntimeMaxUse=64M' 'MaxRetentionSec=7day'; do t "LOGS journald $k" grep -qxF "$k" "$J"; done
 t "LOGS docker log-driver journald" python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); sys.exit(0 if d.get("log-driver")=="journald" else 1)' "$H/docker-daemon.json"
-t "LOGS bootstrap logs through systemd-cat -t factory-runner-boot" grep -qF 'systemd-cat -t factory-runner-boot -p info' "$B"
+t "LOGS bootstrap logs through systemd-cat -t factory-runner-boot" cgrep -qF 'systemd-cat -t factory-runner-boot -p info' "$B"
 
 SCRUB_PY='
 import re, sys

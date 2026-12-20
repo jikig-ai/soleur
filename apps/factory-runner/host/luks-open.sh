@@ -18,7 +18,7 @@
 # handed to cryptsetup with the `printf` builtin over a pipe (--key-file=-), never on argv.
 #
 # Exit codes: 0 open and mounted; 1 retryable (key fetch failed, attach wait expired);
-# 3 refusal (format rule, size-0 node, no filesystem, missing sentinel). The unit sets
+# 3 refusal (format rule, size-0 node, no filesystem, a failed first-birth mkfs, missing sentinel). The unit sets
 # RestartPreventExitStatus=3 so a refusal is never retried into a loop.
 #
 # Every binary that touches the device is called by absolute path. The only indirection is
@@ -143,7 +143,11 @@ case "$_fs_rc" in
   0) [ "$_fs_type" = "ext4" ] || refuse "mapper_fs_${_fs_type:-unknown}" ;;
   2)
     [ "$_luks_created_now" -eq 1 ] || refuse existing_container_has_no_filesystem
-    "$MKFS_EXT4" -q -O project "$MAPPER_DEV" || retry mkfs_failed
+    # Terminal, not retryable (CQ-02): the container now exists, so the next run sees
+    # _luks_created_now=0 and the mkfs rule refuses it as existing_container_has_no_filesystem.
+    # A retry label would promise a recovery the format guard (T9) forbids; the store must be
+    # re-born by the operator (Volume lifecycle), so the refusal names why it happened.
+    "$MKFS_EXT4" -q -O project "$MAPPER_DEV" || refuse mkfs_failed_after_luks_format
     ;;
   *) refuse "mapper_blkid_rc_${_fs_rc}" ;;
 esac
