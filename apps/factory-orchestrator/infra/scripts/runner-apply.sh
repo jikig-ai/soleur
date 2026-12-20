@@ -137,7 +137,8 @@ need() {
 
 # http / st / bd: the one pinned request helper (credential -> its own vendor base, curl flag pins, xtrace
 # refusal). The suite copies lib/ beside the sandbox scripts.
-. "$SCRIPT_DIR/lib/runner-http.sh"
+# shellcheck source=lib/runner-http.sh
+. "$SCRIPT_DIR/lib/runner-http.sh" || { printf 'runner-apply: refused: the credential HTTP helper lib/runner-http.sh could not be loaded\n' >&2; exit 2; }
 
 # --- tmpfs work directory -----------------------------------------------------
 [ -n "${XDG_RUNTIME_DIR:-}" ] && [ -d "$XDG_RUNTIME_DIR" ] && [ -O "$XDG_RUNTIME_DIR" ] || die 1 'refused: XDG_RUNTIME_DIR must be an owned tmpfs directory (plans hold user_data in cleartext)'
@@ -307,9 +308,11 @@ plan_into() { # $1 dir; writes $1/plan.tfplan and $1/plan.json
   factory_tf show -json "$1/plan.tfplan" >"$1/plan.json" 2>/dev/null || die 1 'terraform show -json failed'
 }
 changes() { "$JQ" -r '.resource_changes[]? | select(.change.actions != ["no-op"]) | "\(.change.actions | join(",")) \(.address)"' "$1" | LC_ALL=C sort; }
-# A set that removes, replaces or updates the host in place pauses the heartbeat first, so an armed heartbeat never pages
-# while the attended apply takes the host down (create-betterstack-source.sh --pause, F17).
-HOST_REMOVED=0 # set by pause_heartbeat: a delete, replace or in-place update of the host paused it
+# A set that removes or replaces the host, or updates it in place in a way that powers it off, pauses the heartbeat
+# first, so an armed heartbeat never pages while the attended apply takes the host down (create-betterstack-source.sh
+# --pause, F17).
+REARM_FORM='the runbook section 3.4 arm form (apps/web-platform/infra/arm-heartbeats.sh --arm-one)'
+HOST_REMOVED=0 # set by pause_heartbeat: a delete, replace or rebooting in-place update of the host paused it
 pause_heartbeat() {
   need BETTERSTACK_API_TOKEN
   /bin/bash "$BSS" --pause >&2 || die 1 'refused: the heartbeat could not be paused before removing the host; nothing applied'
@@ -319,16 +322,27 @@ pause_heartbeat() {
 creates_server() { "$JQ" -e --arg s "$SERVER_ADDR" '[.resource_changes[]? | select(.address == $s and (.change.actions | index("create")))] | length > 0' "$1" >/dev/null; }
 rearm_note() { # $1 plan.json
   [ "$HOST_REMOVED" -eq 1 ] || return 0
-  if creates_server "$1" || updates_server "$1"; then
-    say "re-arm: once the new host's heartbeat is ok (runner-observability-probe.sh --event factory-runner-heartbeat=event=runner_heartbeat --since $START), re-arm soleur-factory-runner-stg with the runbook section 3.4 arm form (apps/web-platform/infra/arm-heartbeats.sh --arm-one)"
+  if updates_server "$1"; then
+    say "re-arm: once the host's heartbeat is ok again after the in-place update (runner-observability-probe.sh --event factory-runner-heartbeat=event=runner_heartbeat --since $START), re-arm soleur-factory-runner-stg with $REARM_FORM"
+  elif creates_server "$1"; then
+    say "re-arm: once the new host's heartbeat is ok (runner-observability-probe.sh --event factory-runner-heartbeat=event=runner_heartbeat --since $START), re-arm soleur-factory-runner-stg with $REARM_FORM"
   else
     say 'heartbeat stays paused: this set removed the host and created none'
   fi
 }
 touches_host() { "$JQ" -e --arg s "$SERVER_ADDR" --arg a "$ATTACH_ADDR" '[.resource_changes[]? | select((.address == $s or .address == $a) and (.change.actions | index("delete")))] | length > 0' "$1" >/dev/null; }
-# An in-place update of the server (a server_type resize powers it off for the change; review CQ-05) also pauses
-# the heartbeat, but is not quiesced: the provider powers the host back on itself, and a spurious pause is cheap.
-updates_server() { "$JQ" -e --arg s "$SERVER_ADDR" '[.resource_changes[]? | select(.address == $s and .change.actions == ["update"])] | length > 0' "$1" >/dev/null; }
+# An in-place update of the server that powers it off (review CQ-05, CQ-05b) also pauses the heartbeat, but is not
+# quiesced: the provider powers the host back on itself. Only the attributes that power-cycle or rebuild the host
+# count (server_type resize, image = rebuild, user_data, iso, placement_group_id); a labels, firewall_ids or
+# protection update never took the host down, and a pause is NOT cheap: the re-arm is a manual step. An attribute
+# whose new value is unknown at plan time counts as changed.
+REBOOT_ATTRS='["server_type","image","user_data","iso","placement_group_id"]'
+updates_server() {
+  "$JQ" -e --arg s "$SERVER_ADDR" --argjson ks "$REBOOT_ATTRS" '[.resource_changes[]?
+    | select(.address == $s and .change.actions == ["update"])
+    | .change as $c | $ks[] | select(($c.before // {})[.] != ($c.after // {})[.] or ($c.after_unknown // {})[.] == true)]
+    | length > 0' "$1" >/dev/null
+}
 before_host_change() { # $1 plan.json
   if touches_host "$1"; then
     pause_heartbeat; quiesce "$1"
@@ -413,6 +427,10 @@ cleanup() {
   if [ -n "${APPLY_DIR:-}" ]; then
     assert_fixture_dir "$APPLY_DIR"
     rm -rf "$APPLY_DIR"
+  fi
+  # A failed apply or quiesce after the pause leaves the heartbeat paused: say so, with the re-arm step (CQ-05b).
+  if [ "$HOST_REMOVED" -eq 1 ] && [ "${APPLIED:-0}" -ne 1 ]; then
+    say "heartbeat soleur-factory-runner-stg is PAUSED and set $SET did not apply: once the host's heartbeat is ok (runner-observability-probe.sh --event factory-runner-heartbeat=event=runner_heartbeat --since $START), re-arm it with $REARM_FORM"
   fi
   if [ -n "$NEW_SLUG" ] && [ "${APPLIED:-0}" -ne 1 ]; then
     /bin/bash "$MINT" --revoke-slug "$NEW_SLUG" || say "could not revoke the just-minted slug $NEW_SLUG; revoke it by hand"

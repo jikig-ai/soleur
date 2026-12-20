@@ -11,12 +11,14 @@
 #
 # Refused before curl runs (each is a die, so inside $(...) the request is simply never made):
 #   - xtrace on at call time (78): -x would print the config line that carries the credential (#7797);
+#   - a method outside GET|POST|PUT|PATCH|DELETE (1): it rides argv as -X, so CR/LF there would inject a header;
 #   - a URL outside the pin table below, or one carrying whitespace, a control character or a backslash (1);
 #   - a credential aimed at another vendor's base: the table binds each credential to its own vendor (1);
 #   - an empty credential, the infra-credentials loader's withheld DOPPLER_TOKEN_TF stand-in (#13626), or a value
 #     that cannot ride a quoted curl config line (10).
 # curl is pinned: --disable (no ~/.curlrc), --noproxy '*', --proto '=https', --tlsv1.2, --max-redirs 0 (a 3xx is
-# returned, never followed to another host), --max-time 30.
+# returned, never followed to another host), --max-time 30, --globoff (a `{a,b}` or `[1-9]` in a URL is sent
+# literally, never expanded into one credentialed request per value: review SR-01).
 
 # Source-time refusal as well (the callers refuse xtrace in their own prologue too): nothing below runs traced.
 case "$-" in
@@ -39,6 +41,10 @@ http() {
     *x*) printf '[FATAL] refusing to send a credential under xtrace: -x would print it (see #7797)\n' >&2; exit 78 ;;
   esac
   local cred="$1" method="$2" url="$3" body="${4:-}" want host
+  case "$method" in
+    GET | POST | PUT | PATCH | DELETE) ;;
+    *) die 1 'refused: http method is not one of GET POST PUT PATCH DELETE' ;;
+  esac
   case "$url" in
     *[[:space:][:cntrl:]\\]*) die 1 'refused: http destination carries whitespace, a control character or a backslash' ;;
   esac
@@ -52,7 +58,7 @@ http() {
   case "${!cred}" in
     *[[:space:][:cntrl:]\"\\]*) die 10 "refused: $cred cannot ride a quoted curl config line (whitespace, quote or backslash)" ;;
   esac
-  local -a pin=(--disable --noproxy '*' -sS --proto '=https' --tlsv1.2 --max-redirs 0 --max-time 30 -X "$method")
+  local -a pin=(--disable --noproxy '*' -sS --proto '=https' --tlsv1.2 --max-redirs 0 --max-time 30 --globoff -X "$method")
   if [ -z "$body" ]; then
     "$CURL" "${pin[@]}" -K <(printf 'header = "Authorization: Bearer %s"\nheader = "Accept: application/json"\n' "${!cred}") \
       -w '\n%{http_code}' "$url" </dev/null 2>/dev/null

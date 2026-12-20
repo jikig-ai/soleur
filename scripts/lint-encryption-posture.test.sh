@@ -2518,6 +2518,82 @@ run_mutation "MB-L22/second-attachment" "MB-L22" "$V_CA22A" "$CA_LEDGER"
 run_mutation "MB-L22/volume-server-id" "MB-L22" "$V_CA22B" "$CA_LEDGER_SCRATCH"
 run_mutation "MB-L24" "MB-L24" "$V_CA24" "$CA_LEDGER"
 run_mutation "MB-L23" "MB-L23" "$V_CA23" "$CA_LEDGER"
+# SB-3 (MB-L25, round 2): the per-host walk is lexical, so its input is confined to what it models: in the
+# count-gated consumer's module every volume placement's server_id is a direct hcloud_server.<name>[<n>].id.
+# Each fixture routes a SECOND attachment (or the scratch volume) to the host through an indirection the walk
+# cannot see; with MB-L25 deleted each one goes green, so each row is a red of the confinement alone.
+V_CA44="$(ca_variant c12-server-id-via-local)"
+cat >>"$V_CA44/$CA_INFRA/host.tf" <<'TF'
+
+locals {
+  sid = hcloud_server.host[0].id
+}
+
+resource "hcloud_volume_attachment" "via_local" {
+  count     = local.host_count
+  volume_id = hcloud_volume.state[0].id
+  server_id = local.sid
+  automount = false
+}
+TF
+ca_case "CA-44 an attachment whose server_id is a local -> FAIL not a direct reference" 1 "hcloud_volume_attachment.via_local server_id (local.sid) is not a direct hcloud_server" "$V_CA44"
+V_CA45="$(ca_variant c12-server-id-via-var)"
+cat >>"$V_CA45/$CA_INFRA/host.tf" <<'TF'
+
+variable "host_id" {
+  type = string
+}
+
+resource "hcloud_volume_attachment" "via_var" {
+  count     = local.host_count
+  volume_id = hcloud_volume.state[0].id
+  server_id = var.host_id
+  automount = false
+}
+TF
+ca_case "CA-45 an attachment whose server_id is a variable -> FAIL not a direct reference" 1 "hcloud_volume_attachment.via_var server_id (var.host_id) is not a direct hcloud_server" "$V_CA45"
+V_CA46="$(ca_variant c12-server-id-via-data)"
+cat >>"$V_CA46/$CA_INFRA/host.tf" <<'TF'
+
+data "hcloud_server" "by_name" {
+  name = "fixture-host"
+}
+
+resource "hcloud_volume_attachment" "via_data" {
+  count     = local.host_count
+  volume_id = hcloud_volume.state[0].id
+  server_id = data.hcloud_server.by_name.id
+  automount = false
+}
+TF
+ca_case "CA-46 an attachment whose server_id is a data source -> FAIL not a direct reference" 1 "hcloud_volume_attachment.via_data server_id (data.hcloud_server.by_name.id) is not a direct hcloud_server" "$V_CA46"
+# The volume-level route through a local: the CA-41a control's scratch volume, given server_id = local.sid.
+V_CA47="$(ca_variant c12-volume-server-id-via-local)"
+cp "$V_CA22C/$CA_INFRA/volume.tf" "$V_CA47/$CA_INFRA/volume.tf"
+sed -i 's/^  name      = "fixture-scratch"$/  name      = "fixture-scratch"\n  server_id = local.scratch_sid/' "$V_CA47/$CA_INFRA/volume.tf"
+printf '\nlocals {\n  scratch_sid = hcloud_server.host[0].id\n}\n' >>"$V_CA47/$CA_INFRA/volume.tf"
+if grep -q '^  server_id = local.scratch_sid$' "$V_CA47/$CA_INFRA/volume.tf"; then
+  pass "CA-47-fixture the scratch volume gained server_id = local.scratch_sid"
+else
+  fail "CA-47-fixture the scratch volume gained server_id = local.scratch_sid" "sed did not change $V_CA47/$CA_INFRA/volume.tf"
+fi
+ca_case "CA-47 a plaintext-exception volume whose server_id is a local -> FAIL not a direct reference" 1 "hcloud_volume.scratch server_id (local.scratch_sid) is not a direct hcloud_server" "$V_CA47" "$CA_LEDGER_SCRATCH"
+run_mutation "MB-L25/local" "MB-L25" "$V_CA44" "$CA_LEDGER"
+run_mutation "MB-L25/var" "MB-L25" "$V_CA45" "$CA_LEDGER"
+run_mutation "MB-L25/data" "MB-L25" "$V_CA46" "$CA_LEDGER"
+run_mutation "MB-L25/volume-local" "MB-L25" "$V_CA47" "$CA_LEDGER_SCRATCH"
+# Positive control on the REAL tree (SB-3 non-vacuity): with the runner row's attachment renamed in a scratch
+# ledger, the walk must name the real runner attachment as the one (count == 1) volume on hcloud_server.factory_runner.
+CA_REAL_LEDGER="$TMPDIR_TEST/ca-real-renamed-attachment-ledger.json"
+jq '(.stores[] | select(.device_binding.key_chain.consumer == "hcloud_server.factory_runner") | .device_binding.attachment) = "hcloud_volume_attachment.not_the_real_one"' \
+  "$SCRIPT_DIR/encryption-posture-ledger.json" >"$CA_REAL_LEDGER"
+ca_real_out="$(python3 "$SUT_EXEC" --repo-sweep --repo-root "$SCRIPT_DIR/.." --ledger "$CA_REAL_LEDGER" 2>&1 || true)"
+ca_real_n="$(grep -cE 'hcloud_server\.factory_runner per-host totality: hcloud_volume_attachment\.[A-Za-z0-9_]+ attaches a volume to the consumer' <<<"$ca_real_out" || true)"
+if [[ "$ca_real_n" == "1" ]] && grep -qF 'per-host totality: hcloud_volume_attachment.factory_runner_state attaches a volume to the consumer' <<<"$ca_real_out"; then
+  pass "CA-48 real tree: the walk finds exactly the runner attachment on hcloud_server.factory_runner (count == 1)"
+else
+  fail "CA-48 real tree: the walk finds exactly the runner attachment on hcloud_server.factory_runner (count == 1)" "found $ca_real_n targeting line(s)"
+fi
 
 # ---------------------------------------------------------------------------
 # Redis client dependency without a redis.* ledger row (ADR-068 Phase 4a store):

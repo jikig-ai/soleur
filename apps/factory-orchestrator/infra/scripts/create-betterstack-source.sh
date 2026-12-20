@@ -68,7 +68,9 @@ esac
 
 # http / st / bd / ok2xx: the one pinned request helper (credential -> its own vendor base, curl flag pins,
 # xtrace refusal). A request body, if any, comes on stdin (`-`).
-. "$(cd "$(dirname "$0")" && pwd)/lib/runner-http.sh"
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+# shellcheck source=lib/runner-http.sh
+. "$SCRIPT_DIR/lib/runner-http.sh" || { printf 'create-betterstack-source: refused: the credential HTTP helper lib/runner-http.sh could not be loaded\n' >&2; exit 2; }
 
 # Heartbeat: find only (F23). The Terraform resource betteruptime_heartbeat.factory_runner_stg owns it.
 r="$(http BETTERSTACK_API_TOKEN GET "$UPTIME?per_page=250")"
@@ -111,10 +113,10 @@ TABLE="$(printf '%s' "$SRC_JSON" | "$JQ" -r '"t\(.attributes.team_id)_\(.attribu
 # Write the two values into soleur-factory-runner/stg. Each value goes from the API response through jq on a
 # pipe into curl's stdin body; it is never a shell argument and never printed.
 st1="$(printf '%s' "$SRC_JSON" | "$JQ" -c '.attributes.token as $t | {project: "soleur-factory-runner", config: "stg", secrets: {BETTERSTACK_INGEST_TOKEN: $t}}' \
-  | http DOPPLER_TOKEN_TF POST "$DOPPLER_SECRETS" - 2>/dev/null | tail -n 1)"
+  | http DOPPLER_TOKEN_TF POST "$DOPPLER_SECRETS" - | tail -n 1)"
 [[ "$st1" == 2?? ]] || die 1 'writing BETTERSTACK_INGEST_TOKEN to soleur-factory-runner/stg failed'
 st2="$(printf '%s' "$HB" | "$JQ" -c '.[0].attributes.url as $u | {project: "soleur-factory-runner", config: "stg", secrets: {BETTERSTACK_HEARTBEAT_URL: $u}}' \
-  | http DOPPLER_TOKEN_TF POST "$DOPPLER_SECRETS" - 2>/dev/null | tail -n 1)"
+  | http DOPPLER_TOKEN_TF POST "$DOPPLER_SECRETS" - | tail -n 1)"
 [[ "$st2" == 2?? ]] || die 1 'writing BETTERSTACK_HEARTBEAT_URL to soleur-factory-runner/stg failed'
 unset SRC_JSON HB
 

@@ -53,6 +53,7 @@ for f in runner-apply.sh mint-runner-read-token.sh create-betterstack-source.sh 
     -e 's|^BOOT_POLLS=.*|BOOT_POLLS=1|' \
     -e 's|^    sleep 30$|    sleep 0|' -e 's|^    sleep 5$|    sleep 0|' \
     -e "s|^QUERY=.*|QUERY=$T/query-stub.sh|" \
+    -e "s|^PATH=/usr/bin:/bin\$|PATH=$T/recbin:/usr/bin:/bin|" -e "s|^QUERY_PATH=/usr/bin:/bin\$|QUERY_PATH=$T/recbin:/usr/bin:/bin|" \
     "$SCRIPT_DIR/$f" >"$SB/scripts/$f"
 done
 # The one pinned request helper, copied verbatim: the consumers source it from $SCRIPT_DIR/lib.
@@ -86,11 +87,33 @@ write_tfvars access null
 git_commit_push init
 PIN="$(git -C "$REPO" rev-parse HEAD)"
 
+# --- network recorder (census SA-C1, review SB-4/SR-04) -------------------------------------------------------
+# Every network call any sandbox script makes lands in $T/net/calls.log, which reset_state never clears:
+#   - the curl stub (each script's absolute CURL= line) records its argv and the credential-shaped env names it saw;
+#   - $T/recbin is FIRST on every sandbox PATH (the PATH= / QUERY_PATH= lines are rewritten): a bare `curl` or `wget`
+#     resolves to a recorder that logs and refuses, and a bare `env` logs its argv before exec'ing /usr/bin/env;
+#   - the query stub (the probe's QUERY= line) records the host, PATH and env names it was handed.
+# The caller is the first `*.sh` word of the parent's /proc cmdline (Linux; `unknown` elsewhere).
+mkdir -p "$T/recbin" "$T/net"; : >"$T/net/calls.log"
+cat >"$T/rec-lib.sh" <<EOF
+rec_net() { # <kind> <argv...>
+  local c k="\$1"; shift
+  c="\$(tr '\\0' '\\n' <"/proc/\$PPID/cmdline" 2>/dev/null | grep -m1 '\\.sh\$')"
+  printf '%s\\t%s\\t%s\\t%s\\n' "\$(basename "\${c:-unknown}")" "\$k" "\$(compgen -e | grep -E '(TOKEN|SECRET|PASSWORD|API_KEY)' | LC_ALL=C sort | tr '\\n' ' ')-" "\$(printf ' %q' "\$@")" >>"$T/net/calls.log"
+}
+EOF
+for tool in curl wget; do
+  printf '#!/bin/bash\n. "%s"; rec_net bare %s "$@"\necho "recorder: bare %s is not a pinned request" >&2; exit 64\n' "$T/rec-lib.sh" "$tool" "$tool" >"$T/recbin/$tool"
+done
+printf '#!/bin/bash\n. "%s"; rec_net env "$@"\nexec /usr/bin/env "$@"\n' "$T/rec-lib.sh" >"$T/recbin/env"
+chmod +x "$T/recbin"/*
+
 # --- stubs ---------------------------------------------------------------------------------------------------
 cat >"$STUB/curl" <<EOF
 #!/bin/bash
 # curl stub: argv -> $T/state/argv.log, -K config -> config.log, stdin body -> body.log, env names -> env.log.
 printf 'curl' >>"$T/state/argv.log"; printf ' %q' "\$@" >>"$T/state/argv.log"; printf '\n' >>"$T/state/argv.log"
+. "$T/rec-lib.sh"; rec_net curl "\$@"
 compgen -e | sort | tr '\n' ' ' >>"$T/state/env.log"; printf '\n' >>"$T/state/env.log"
 method=GET url="" body=0
 # The pinned flag vector is REQUIRED, in this order (review TD-2): a dropped --noproxy, a widened --proto, a
@@ -98,7 +121,8 @@ method=GET url="" body=0
 [ "\$1|\$2|\$3|\$4|\$5|\$6|\$7|\$8|\$9" = '--disable|--noproxy|*|-sS|--proto|=https|--tlsv1.2|--max-redirs|0' ] \
   || { echo "curl stub: argv is not the pinned flag vector" >&2; exit 64; }
 [ "\${10}" = --max-time ] && [[ "\${11}" =~ ^[0-9]{1,2}\$ ]] || { echo "curl stub: no bounded --max-time" >&2; exit 64; }
-shift 11
+[ "\${12}" = --globoff ] || { echo "curl stub: no --globoff (a URL glob would fan one credentialed request out)" >&2; exit 64; }
+shift 12
 while [ \$# -gt 0 ]; do
   case "\$1" in
     -X) method="\$2"; shift 2 ;;
@@ -139,7 +163,7 @@ case "\$1" in
     [ "\$2" = -json ] || exit 64
     n="\$(cat "$T/state/show.n" 2>/dev/null || echo 0)"; n=\$((n + 1)); echo "\$n" >"$T/state/show.n"
     if [ -f "$T/tf/show.\$n.json" ]; then cat "$T/tf/show.\$n.json"; else cat "$T/tf/show.json"; fi ;;
-  apply) echo apply >>"$T/state/applied.log"; echo 'TF apply' >>"$T/state/requests.log"; echo 'Apply complete!' ;;
+  apply) [ ! -f "$T/state/apply.fail" ] || { echo 'Error: synthetic apply failure'; exit 1; }; echo apply >>"$T/state/applied.log"; echo 'TF apply' >>"$T/state/requests.log"; echo 'Apply complete!' ;;
   output) [ "\$2" = -raw ] && echo 00000000-0000-0000-0000-000000000001 ;;
   *) exit 64 ;;
 esac
@@ -453,7 +477,11 @@ check "apply: a rollback that deletes the host pauses the heartbeat first and ke
 cp "$SB/runner-expected-sets.json" "$T/sets.orig.json"
 jq '.sets["rollback-host-to-access"] = [{address: "hcloud_server.factory_runner[0]", actions: ["update"]}]' "$T/sets.orig.json" >"$SB/runner-expected-sets.json"
 git_commit_push sets-server-update
-upd_plan() { plan_json rollback-host-to-access 'map(select(.address == "hcloud_server.factory_runner[0]") | .change.actions = ["update"])'; }
+upd_plan() { # [$1 changed attribute, default server_type]: an in-place update of the server changing that attribute
+  plan_json rollback-host-to-access "map(select(.address == \"hcloud_server.factory_runner[0]\") | .change.actions = [\"update\"]
+    | .change.before = {server_type: \"cx22\", labels: {}, firewall_ids: [1]} | .change.after = .change.before
+    | .change.after.${1:-server_type} = (if \"${1:-server_type}\" == \"server_type\" then \"cx32\" elif \"${1:-server_type}\" == \"labels\" then {role: \"runner\"} else [1, 2] end))"
+}
 reset_state; pf_routes 1 tunnel
 upd_plan >"$T/tf/show.json"
 "${apply_env[@]}" bash "$APPLY" rollback-host-to-access >"$T/state/out" 2>&1
@@ -463,7 +491,28 @@ upd_plan >"$T/tf/show.json"
 rc=0; out="$("${pf_env[@]}" bash "$APPLY" rollback-host-to-access --apply "$PLANFILE" 2>&1)" || rc=$?
 patch_line="$(grep -n '^PATCH ' "$T/state/requests.log" | head -n1 | cut -d: -f1)"
 apply_line="$(grep -n '^TF apply$' "$T/state/requests.log" | head -n1 | cut -d: -f1)"
-check "apply: an in-place server update pauses the heartbeat first, without a quiesce shutdown, and prints the re-arm step" "[ $rc -eq 0 ] && [ -n '$patch_line' ] && [ -n '$apply_line' ] && [ '$patch_line' -lt '$apply_line' ] && ! grep -q 'actions/shutdown' '$T/state/requests.log' && grep -q 're-arm: once the new host.s heartbeat is ok' <<<\"\$out\""
+check "apply: an in-place server update pauses the heartbeat first, without a quiesce shutdown, and prints the re-arm step" "[ $rc -eq 0 ] && [ -n '$patch_line' ] && [ -n '$apply_line' ] && [ '$patch_line' -lt '$apply_line' ] && ! grep -q 'actions/shutdown' '$T/state/requests.log' && grep -q 're-arm: once the host.s heartbeat is ok again after the in-place update' <<<\"\$out\" && grep -q 'arm-heartbeats.sh --arm-one' <<<\"\$out\""
+# CQ-05b: only an update that power-cycles the host pauses; a labels or firewall_ids update never took it down, and a
+# pause costs a manual re-arm.
+for attr in labels firewall_ids; do
+  reset_state; pf_routes 1 tunnel
+  upd_plan "$attr" >"$T/tf/show.json"
+  "${apply_env[@]}" bash "$APPLY" rollback-host-to-access >"$T/state/out" 2>&1
+  PLANFILE="$(sed -n 's/.*reviewed plan saved: \([^ ]*plan\.tfplan\).*/\1/p' "$T/state/out")"
+  reset_state; pf_routes 1 tunnel
+  upd_plan "$attr" >"$T/tf/show.json"
+  rc=0; out="$("${pf_env[@]}" bash "$APPLY" rollback-host-to-access --apply "$PLANFILE" 2>&1)" || rc=$?
+  check "apply: an in-place $attr update of the server applies without pausing the heartbeat (CQ-05b)" "[ $rc -eq 0 ] && [ -f '$T/state/applied.log' ] && ! grep -q '^PATCH ' '$T/state/requests.log' && ! grep -q 're-arm' <<<\"\$out\""
+done
+# CQ-05b: an apply that fails after the pause prints that the heartbeat is paused and the re-arm step.
+reset_state; pf_routes 1 tunnel
+upd_plan >"$T/tf/show.json"
+"${apply_env[@]}" bash "$APPLY" rollback-host-to-access >"$T/state/out" 2>&1
+PLANFILE="$(sed -n 's/.*reviewed plan saved: \([^ ]*plan\.tfplan\).*/\1/p' "$T/state/out")"
+reset_state; pf_routes 1 tunnel; : >"$T/state/apply.fail"
+upd_plan >"$T/tf/show.json"
+rc=0; out="$("${pf_env[@]}" bash "$APPLY" rollback-host-to-access --apply "$PLANFILE" 2>&1)" || rc=$?
+check "apply: a failed apply after the heartbeat pause prints that it is paused and the re-arm step (CQ-05b)" "[ $rc -eq 1 ] && grep -q '^PATCH ' '$T/state/requests.log' && grep -q 'terraform apply failed' <<<\"\$out\" && grep -q 'is PAUSED and set rollback-host-to-access did not apply' <<<\"\$out\" && grep -q 'arm-heartbeats.sh --arm-one' <<<\"\$out\""
 cp "$T/sets.orig.json" "$SB/runner-expected-sets.json"
 git_commit_push sets-restore
 
@@ -575,6 +624,7 @@ bsrow doppler 'secret note: event=runner_heartbeat level=info' >"$T/rows-forged.
 cat >"$T/query-stub.sh" <<STUB
 #!/bin/bash
 mkdir -p "$T/state"; printf '%s\n' "\$*" >>"$T/state/q.calls"
+. "$T/rec-lib.sh"; rec_net query "host=\${BETTERSTACK_QUERY_HOST:-}" "path=\$PATH" "env=\$(compgen -e | LC_ALL=C sort | tr '\\n' ,)" "\$@"
 greps=()
 while [ \$# -gt 0 ]; do case "\$1" in --grep) greps+=("\$2"); shift 2 ;; --table | --since | --limit) shift 2 ;; *) exit 64 ;; esac; done
 [ "\${#greps[@]}" -gt 0 ] || exit 64
@@ -703,7 +753,7 @@ pin_row "apply: HCLOUD_TOKEN_FACTORY aimed at Better Stack Uptime is refused" ru
   "s|http BETTERSTACK_API_TOKEN GET 'https://uptime|http HCLOUD_TOKEN_FACTORY GET 'https://uptime|" 'HCLOUD_TOKEN_FACTORY is never sent to uptime.betterstack.com' https://uptime "${pf_env[@]}" bash @M@ --preflight steady
 
 # =========================== runner-plan-shape.sh: steady and the runner obligation (SA-A2) ===========================
-ps_plan() { jq -n --arg a "$1" --argjson acts "$2" '{format_version: "1.2", resource_changes: [{address: $a, mode: "managed", change: {actions: $acts}}]}' >"$T/ps.json"; }
+ps_plan() { jq -n --arg a "$1" --argjson acts "$2" '{format_version: "1.2", resource_changes: [{address: $a, mode: "managed", type: ($a | split(".")[0]), change: {actions: $acts}}]}' >"$T/ps.json"; }
 ps_rc() { local rc=0; bash "$SB/scripts/runner-plan-shape.sh" "$T/ps.json" steady >/dev/null 2>&1 || rc=$?; printf '%s' "$rc"; }
 ps_plan cloudflare_workflow.runner_purge '["update"]'
 check "plan-shape steady: an update of the Art. 17 purge workflow is admitted" "[ $(ps_rc) -eq 0 ]"
@@ -714,11 +764,74 @@ done
 ps_plan cloudflare_workflow.factory_run '["delete","create"]'
 check "plan-shape steady: the obligation refusal is scoped to runner_purge (factory_run replace still admitted)" "[ $(ps_rc) -eq 0 ]"
 
+# =========================== runner-plan-shape.sh steady: runner-class by VALUE (round-2 SB-1/SB-2, R2-F1) ===========================
+# Rows shaped like a real `terraform show -json` resource_change ({address, mode, type, name, change: {actions, before,
+# after, after_unknown}}): an attribute unknown at plan time is ABSENT from after and true in after_unknown. Every
+# plan carries an unrelated worker update beside the row under test, as a real steady plan would.
+pc_row() { # $1 address  $2 type  $3 actions  $4 before  $5 after  $6 after_unknown  [$7 module_address]
+  jq -nc --arg a "$1" --arg t "$2" --argjson acts "$3" --argjson b "$4" --argjson af "$5" --argjson u "$6" --arg m "${7:-}" \
+    '{address: $a, mode: "managed", type: $t, name: ($a | split(".") | last | sub("\\[.*$"; "")),
+      provider_name: "registry.terraform.io/example/example",
+      change: {actions: $acts, before: $b, after: $af, after_unknown: $u, before_sensitive: false, after_sensitive: {}}}
+     + (if $m == "" then {} else {module_address: $m} end)'
+}
+pc_worker() { pc_row cloudflare_workers_script.factory_orchestrator cloudflare_workers_script '["update"]' '{"content":"a"}' '{"content":"b"}' '{}'; }
+pc_plan() { { pc_worker; for r in "$@"; do printf '%s\n' "$r"; done; } | jq -s '{format_version: "1.2", terraform_version: "1.17.3", resource_changes: .}' >"$T/pc.json"; }
+pc_run() { local rc=0; bash "${PC_SHAPE:-$SB/scripts/runner-plan-shape.sh}" "$T/pc.json" steady >"$T/pc.out" 2>&1 || rc=$?; printf '%s' "$rc"; }
+PC_NEW_SECRET_U='{"id":true,"value":true,"computed":true}'
+pc_case() { # $1 label  $2 expected rc  $3 needle in output ("" = none)  then the rows
+  local label="$1" want="$2" needle="$3"; shift 3
+  pc_plan "$@"
+  local rc; rc="$(pc_run)"
+  check "plan-shape steady (runner-class by value): $label [rc=$rc]" "[ $rc -eq $want ] && { [ -z '$needle' ] || grep -qF -- '$needle' '$T/pc.out'; }"
+}
+PC1="$(pc_row doppler_secret.x doppler_secret '["create"]' null '{"project":"soleur-factory-runner","config":"stg","name":"X"}' "$PC_NEW_SECRET_U")"
+PC2="$(pc_row doppler_secret.x doppler_secret '["create"]' null '{"config":"stg","name":"X"}' '{"id":true,"value":true,"computed":true,"project":true}')"
+PC3="$(pc_row hcloud_volume.scratch hcloud_volume '["create"]' null '{"size":10}' '{"id":true,"server_id":true}')"
+PC4="$(pc_row module.extra.doppler_secret.x doppler_secret '["create"]' null '{"project":"soleur","config":"dev_factory_staging","name":"X"}' "$PC_NEW_SECRET_U" module.extra)"
+PC5="$(pc_row doppler_secret.cf_account_id doppler_secret '["update"]' '{"project":"soleur","config":"dev_factory_staging","name":"CF_ACCOUNT_ID"}' '{"project":"soleur","config":"dev_factory_staging","name":"CF_ACCOUNT_ID"}' '{"value":true}')"
+PC6="$(pc_row doppler_project.y doppler_project '["create"]' null '{"name":"soleur-factory-runner"}' '{"id":true}')"
+PC7="$(pc_row doppler_environment.z doppler_environment '["delete"]' '{"project":"soleur-factory-runner","slug":"stg2"}' null '{}')"
+PC8="$(jq -nc '{address: "doppler_secret.notype", mode: "managed", change: {actions: ["create"], before: null, after: {}, after_unknown: {}}}')"
+PC9="$(jq -nc '{address: "data.hcloud_server.r", mode: "data", type: "hcloud_server", name: "r", change: {actions: ["read"], before: null, after: {}, after_unknown: {id: true}}}')"
+pc_case "PC0 an unrelated worker update alone is admitted" 0 "ADMITTED (steady)"
+pc_case "PC1 doppler_secret in worker.tf whose project (from a local) is the runner project is refused" 1 "bound to the runner project by value" "$PC1"
+pc_case "PC2 doppler_secret whose project is unknown at plan time is refused (fail closed)" 1 "project is unknown at plan time" "$PC2"
+pc_case "PC3 an hcloud_* create outside runner_owned is refused" 1 "an hcloud_* change outside runner_owned" "$PC3"
+pc_case "PC4 a module-scoped change is refused" 1 "module-scoped change" "$PC4"
+pc_case "PC5 an update of a non-runner doppler_secret (project soleur) is admitted" 0 "allowed (not runner-owned): doppler_secret.cf_account_id update" "$PC5"
+pc_case "PC6 a doppler_project named as the runner project is refused" 1 "bound to the runner project by value" "$PC6"
+pc_case "PC7 a delete of a doppler resource whose BEFORE project is the runner project is refused" 1 "bound to the runner project by value" "$PC7"
+pc_case "PC8 a row with no .type is refused" 1 "carries no .type" "$PC8"
+pc_case "PC9 a data-source read is not a change (admitted)" 0 "ADMITTED (steady)" "$PC9"
+pc_case "PC10 a no-op hcloud row is not a change (admitted)" 0 "ADMITTED (steady)" "$(pc_row hcloud_volume.scratch hcloud_volume '["no-op"]' '{"size":10}' '{"size":10}' '{}')"
+# The constant the value checks key on is the runner project the root actually defines (no drift).
+pc_rp_script="$(sed -n "s/^RUNNER_PROJECT='\\(.*\\)'\$/\\1/p" "$INFRA_DIR/scripts/runner-plan-shape.sh")"
+pc_rp_tf="$(sed -n 's/^  runner_doppler_project = "\(.*\)"$/\1/p' "$INFRA_DIR/runner-variables.tf")"
+check "plan-shape: RUNNER_PROJECT ($pc_rp_script) equals runner-variables.tf local.runner_doppler_project" "[ -n '$pc_rp_script' ] && [ '$pc_rp_script' = '$pc_rp_tf' ]"
+# Mutation proofs: each value check, disabled in a sandbox copy, turns its row from refused to admitted
+# (PC8: the named refusal disappears), so every row above is a red of its own check.
+PCM="$T/pcm"; mkdir -p "$PCM/scripts"; cp "$INFRA_DIR/runner-expected-sets.json" "$PCM/"
+pc_mut() { # $1 label  $2 sed expression  $3 row  $4 needle that must vanish  [$5 rc the mutant must give]
+  sed "$2" "$INFRA_DIR/scripts/runner-plan-shape.sh" >"$PCM/scripts/runner-plan-shape.sh"
+  if cmp -s "$PCM/scripts/runner-plan-shape.sh" "$INFRA_DIR/scripts/runner-plan-shape.sh"; then bad "plan-shape mutation $1: the sed anchor matched nothing"; return; fi
+  pc_plan "$3"; local rc; rc="$(PC_SHAPE="$PCM/scripts/runner-plan-shape.sh" pc_run)"
+  check "plan-shape mutation $1: with the check disabled the row is no longer refused by it [rc=$rc]" "! grep -qF -- '$4' '$T/pc.out' && { [ -z '${5:-}' ] || [ $rc -eq ${5:-0} ]; }"
+}
+pc_mut M1-bound 's/(\$t | startswith("doppler_")) and (\$b\.project == \$rp/false and ($b.project == $rp/' "$PC1" "bound to the runner project by value" 0
+pc_mut M2-unknown 's/(\$t | startswith("doppler_")) and (\$u\.project == true/false and ($u.project == true/' "$PC2" "project is unknown at plan time" 0
+pc_mut M3-hcloud 's/elif (\$t | startswith("hcloud_")) then/elif false then/' "$PC3" "an hcloud_* change outside runner_owned" 0
+pc_mut M4-module 's/elif (\.address | startswith("module\.")) or ((\.module_address \/\/ null) != null) then/elif false then/' "$PC4" "module-scoped change" 0
+pc_mut M5-type 's/if (\$t | type) != "string" then/if false then/' "$PC8" "carries no .type"
+
 # =========================== census: every credential-bearing script (SA-C1) ===========================
 # Population DERIVED by grep, not a hand list: every .sh under infra/scripts/ (suites excluded) whose code names a
 # credential-shaped variable. Each must (a) send through lib/runner-http.sh and call no curl of its own, or pin a
 # literal destination constant with no env override; (b) refuse xtrace; (c) if it reads DOPPLER_TOKEN_TF, name the
 # infra-credentials loader's withheld stand-in.
+# A PRE-FILTER only (cheap, static): it does not see an absolute /path/to/curl it has no token for, does not prove a
+# pinned constant feeds the request, and does not see an env override spelled another way. The behavioural census
+# below (the network recorder) is the property; this block only fails fast on the obvious shapes.
 cen_pop=0 cen_bad=""
 while IFS= read -r f; do
   code="$(grep -v '^[[:space:]]*#' "$f")"
@@ -726,8 +839,9 @@ while IFS= read -r f; do
   cen_pop=$((cen_pop + 1)); b="${f#"$SCRIPT_DIR"/}"
   if [ "$b" = lib/runner-http.sh ]; then
     grep -q '^http_pinned_creds() {' <<<"$code" || cen_bad="$cen_bad $b:no-pin-table"
-  elif grep -qE '^\. "(\$SCRIPT_DIR|\$\(cd "\$\(dirname "\$0"\)" && pwd\))/lib/runner-http\.sh"$' <<<"$code"; then
-    ! grep -q '"\$CURL"' <<<"$code" || cen_bad="$cen_bad $b:own-curl-beside-the-helper"
+  elif grep -qE '^\. "\$SCRIPT_DIR/lib/runner-http\.sh" \|\| \{' <<<"$code"; then
+    ! grep -v '^CURL=/usr/bin/curl$' <<<"$code" | grep -qE '\$\{?CURL\b|(^|[^A-Za-z0-9_.-])(/[a-z/]*)?(curl|wget)([[:space:]]|$)' \
+      || cen_bad="$cen_bad $b:own-curl-beside-the-helper"
   elif grep -qE "^[A-Z_]*(URL|HOST)='[^'\$]+'\$" <<<"$code" && ! grep -qE '^[A-Z_]*(URL|HOST|QUERY)="\$\{[A-Z_]+:-' <<<"$code"; then
     :
   else
@@ -739,6 +853,107 @@ while IFS= read -r f; do
   fi
 done < <(find "$SCRIPT_DIR" -name '*.sh' ! -name '*.test.sh' | LC_ALL=C sort)
 check "census: every credential-bearing infra script pins its destination, refuses xtrace and the stand-in [$cen_pop scripts;$cen_bad]" "[ $cen_pop -ge 7 ] && [ -z '$cen_bad' ]"
+
+# =========================== census, behaviour: every recorded network call is pinned (SA-C1, SB-4, SR-04) ===========================
+# The static census above is only a cheap pre-filter: it cannot see a call it has no token for, cannot tell that a
+# pinned constant feeds the request, and cannot see an env override written another way. THIS block is the
+# property: every call the suite drove through any sandbox script was recorded (see the network recorder), and each
+# must come through the pinned flag vector to a pinned base with no credential on argv; a query call must carry the
+# pinned query host, the closed PATH and only the allowlisted env names. The rows below prove the audit goes red.
+NET_QUERY_HOST=eu-central-1a-connect.betterstackdata.com
+NET_VEC_RE='^ --disable --noproxy \\\* -sS --proto =https --tlsv1\.2 --max-redirs 0 --max-time [0-9]{1,2} --globoff -X (GET|POST|PUT|PATCH|DELETE) '
+net_audit() { # <ledger>: one violation per line, nothing when every recorded call is pinned
+  local caller kind creds argv url n e
+  while IFS=$'\t' read -r caller kind creds argv; do
+    case "$caller" in *.test.sh) continue ;; esac # the suite's own direct stub calls (hx, the query-stub guard)
+    [[ "$argv" != *SYNTHETIC* ]] || echo "$caller:$kind:credential-on-argv"
+    case "$kind" in
+      bare) echo "$caller:bare-network-tool" ;;
+      env) : ;;
+      curl)
+        [[ "$argv" =~ $NET_VEC_RE ]] || echo "$caller:curl:unpinned-flag-vector"
+        n="$(grep -oE 'https://[^ ]+' <<<"$argv" | wc -l)"; url="$(grep -oE 'https://[^ ]+' <<<"$argv" | head -n1)"
+        [ "$n" -eq 1 ] || echo "$caller:curl:url-count-$n"
+        case "$url" in
+          https://api.cloudflare.com/client/v4/* | https://api.doppler.com/v3/* | https://api.hetzner.cloud/v1/* | \
+            https://uptime.betterstack.com/api/v2/* | https://telemetry.betterstack.com/api/v1/* | \
+            https://factory-runner-staging.soleur.ai/v1/reconcile) ;;
+          *) echo "$caller:curl:unpinned-destination" ;;
+        esac ;;
+      query)
+        [[ "$argv" == " host=$NET_QUERY_HOST "* ]] || echo "$caller:query:unpinned-query-host"
+        [[ "$argv" == *" path=$T/recbin:/usr/bin:/bin "* ]] || echo "$caller:query:open-PATH"
+        for e in $(grep -oE ' env=[^ ]*' <<<"$argv" | sed 's/^ env=//; s/\\,/,/g' | tr ',' ' '); do
+          case "$e" in
+            BETTERSTACK_QUERY_HOST | BETTERSTACK_QUERY_USERNAME | BETTERSTACK_QUERY_PASSWORD | PATH | LC_ALL | PWD | OLDPWD | SHLVL | _) ;;
+            *) echo "$caller:query:open-env:$e" ;;
+          esac
+        done ;;
+      *) echo "$caller:unknown-kind:$kind" ;;
+    esac
+  done <"$1"
+}
+net_isolated() { # <command words...>: runs them against an empty ledger, prints that ledger's audit
+  mv "$T/net/calls.log" "$T/net/main.log"; : >"$T/net/calls.log"
+  "$@" >/dev/null 2>&1
+  net_audit "$T/net/calls.log"
+  mv "$T/net/main.log" "$T/net/calls.log"
+}
+# SR-03: the probe's query runs in a closed environment; this run also puts the probe in the coverage below.
+mkdir -p "$T/cen"
+sed 's|^RUNNER_BS_TABLE=""$|RUNNER_BS_TABLE="t1_soleur_factory_runner_stg_logs"|' "$OBS" >"$T/cen/runner-observability-probe.sh"
+printf '[[ "$0" == *query-stub.sh ]] && : >"%s"\n' "$T/cen/bashenv.mark" >"$T/cen/bashenv.sh"
+qmode all
+rc=0; "${obs_env[@]}" BASH_ENV="$T/cen/bashenv.sh" CEN_EXTRA_SECRET=SYNTHETICleak bash "$T/cen/runner-observability-probe.sh" >/dev/null 2>&1 || rc=$?
+q="$(grep "^runner-observability-probe.sh$(printf '\t')query$(printf '\t')" "$T/net/calls.log" | tail -n1)"
+check "observability: the query script gets only BETTERSTACK_QUERY_*, LC_ALL and the pinned PATH, never BASH_ENV (SR-03)" "[ $rc -eq 0 ] && [ -n \"\$q\" ] && ! grep -qE 'CEN_EXTRA_SECRET|BASH_ENV' <<<\"\$q\" && [ ! -e '$T/cen/bashenv.mark' ]"
+# CQ-01b: a needle carrying a control character is refused, never sent as a prefilter that cannot match.
+rm -f "$T/state/q.calls"
+rc=0; err="$("${obs_env[@]}" bash "$T/cen/runner-observability-probe.sh" --event "factory-runner=a$(printf '\t')b" 2>&1 >/dev/null)" || rc=$?
+check "observability: an --event needle with a control character is refused before any query (CQ-01b)" "[ $rc -eq 64 ] && grep -q 'control character' <<<\"\$err\" && [ ! -s '$T/state/q.calls' ]"
+
+net_n="$(grep -c . "$T/net/calls.log")"
+net_bad="$(net_audit "$T/net/calls.log" | LC_ALL=C sort -u | tr '\n' ' ')"
+check "census: every network call the suite recorded is pinned: flag vector, base, query host, closed env, no credential on argv [$net_n calls;$net_bad]" "[ $net_n -gt 0 ] && [ -z '$net_bad' ]"
+# Coverage: population derived by grep (credential-shaped name and a request site), each seen in the ledger.
+cov_pop=0 cov_bad=""
+while IFS= read -r f; do
+  code="$(grep -v '^[[:space:]]*#' "$f")"; b="$(basename "$f")"
+  [ "$b" != runner-http.sh ] || continue
+  grep -qE '\b[A-Z][A-Z0-9_]*(TOKEN|SECRET|PASSWORD|API_KEY)[A-Z0-9_]*\b' <<<"$code" || continue
+  grep -qE '(^|[^A-Za-z_])http [A-Z_]+ |"\$CURL"|query_closed|"\$QUERY"' <<<"$code" || continue
+  cov_pop=$((cov_pop + 1))
+  cut -f1 "$T/net/calls.log" | grep -qxF "$b" || cov_bad="$cov_bad $b"
+done < <(find "$SCRIPT_DIR" -name '*.sh' ! -name '*.test.sh' | LC_ALL=C sort)
+check "census: every credential script with a request site was driven through the recorder [$cov_pop scripts;$cov_bad]" "[ $cov_pop -ge 6 ] && [ -z '$cov_bad' ]"
+
+# RED rows: each mutant must turn the audit red.
+cat >"$T/routes.sh" <<'EOF'
+route() { printf '{"tokens":[]}\n200'; }
+EOF
+sed '/^\. "\$SCRIPT_DIR\/lib\/runner-http\.sh"/a curl -sS https://api.doppler.com/v3/me >/dev/null 2>/dev/null || :' "$MINT" >"$SB/scripts/cenmut-bare.sh"
+reset_state; out="$(net_isolated env DOPPLER_TOKEN_TF="$SYN_TF_TOKEN" bash "$SB/scripts/cenmut-bare.sh" --count)"
+check "census RED: a bare curl beside the helper is caught by the recorder" "grep -q '^cenmut-bare.sh:bare-network-tool' <<<\"\$out\""
+sed '/^\. "\$SCRIPT_DIR\/lib\/runner-http\.sh"/a "$CURL" -sS https://api.doppler.com/v3/me >/dev/null 2>/dev/null || :' "$MINT" >"$SB/scripts/cenmut-own.sh"
+reset_state; out="$(net_isolated env DOPPLER_TOKEN_TF="$SYN_TF_TOKEN" bash "$SB/scripts/cenmut-own.sh" --count)"
+check "census RED: the script's own \$CURL call outside the helper's flag vector is caught" "grep -q '^cenmut-own.sh:curl:unpinned-flag-vector' <<<\"\$out\""
+mkdir -p "$T/cenlib"; sed 's/ --globoff / /' "$SB/scripts/lib/runner-http.sh" >"$T/cenlib/runner-http.sh"
+reset_state; out="$(net_isolated env DOPPLER_TOKEN_TF="$SYN_TF_TOKEN" bash -c "CURL='$STUB/curl'; die() { exit \"\$1\"; }; . '$T/cenlib/runner-http.sh'; http DOPPLER_TOKEN_TF GET https://api.doppler.com/v3/me; :")"
+check "census RED: the helper without --globoff is caught (SR-01)" "! grep -q -- --globoff '$T/cenlib/runner-http.sh' && grep -q ':curl:unpinned-flag-vector' <<<\"\$out\""
+sed '/!= "\$RUNNER_BS_QUERY_HOST" \]; then$/,/^fi$/d' "$T/cen/runner-observability-probe.sh" >"$T/cen/cenmut-probe.sh"
+qmode all; out="$(net_isolated "${obs_env[@]}" BETTERSTACK_QUERY_HOST=attacker.betterstackdata.com bash "$T/cen/cenmut-probe.sh")"
+check "census RED: the probe with its query-host check deleted is caught (the query is aimed elsewhere)" "! grep -q 'not the pinned query host' '$T/cen/cenmut-probe.sh' && grep -q '^cenmut-probe.sh:query:unpinned-query-host' <<<\"\$out\""
+rm -f "$SB/scripts"/cenmut-*.sh
+
+# SR-02: the method rides argv as -X, so anything outside the allowlist is refused before curl runs.
+reset_state
+rc=0; err="$(DOPPLER_TOKEN_TF="$SYN_TF_TOKEN" bash -c "CURL='$STUB/curl'; die() { printf '%s\n' \"\$2\" >&2; exit \"\$1\"; }; . '$SB/scripts/lib/runner-http.sh'; http DOPPLER_TOKEN_TF \$'GET\r\nX-Injected: 1' https://api.doppler.com/v3/me" 2>&1 >/dev/null)" || rc=$?
+check "http helper: a method outside GET|POST|PUT|PATCH|DELETE is refused before curl runs (SR-02)" "[ $rc -eq 1 ] && grep -q 'http method' <<<\"\$err\" && [ ! -s '$T/state/argv.log' ]"
+# SG-4: a caller whose lib/runner-http.sh is missing refuses up front, before any request.
+mkdir -p "$T/nolib"; cp "$SB/scripts/runner-decommission-offtf.sh" "$T/nolib/"
+reset_state; bss_routes 1 1
+rc=0; err="$("${bss_env[@]}" bash "$T/nolib/runner-decommission-offtf.sh" --confirm soleur-factory-runner-stg 2>&1 >/dev/null)" || rc=$?
+check "sourcing: a missing lib/runner-http.sh is refused up front (exit 2, no request) (SG-4)" "[ $rc -eq 2 ] && grep -q 'could not be loaded' <<<\"\$err\" && [ ! -s '$T/state/requests.log' ]"
 
 # =========================== static rules over every script ===========================
 for f in "$SCRIPT_DIR"/*.sh; do

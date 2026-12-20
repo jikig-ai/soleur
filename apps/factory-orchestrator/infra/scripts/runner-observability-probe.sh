@@ -49,6 +49,11 @@ QUERY="$SCRIPT_DIR/../../../../scripts/betterstack-query.sh"
 # The ONE query host BETTERSTACK_QUERY_PASSWORD may be sent to (runbook betterstack-log-query.md "Query host"):
 # betterstack-query.sh allows any *.betterstackdata.com, this probe pins the exact region endpoint (review SA-C1).
 RUNNER_BS_QUERY_HOST='eu-central-1a-connect.betterstackdata.com'
+# The query script resolves a bare `curl` from PATH and reads BASH_ENV at start-up, so it runs in a closed
+# environment (review SR-03): only the three BETTERSTACK_QUERY_* values, LC_ALL and this absolute PATH are passed, no
+# exported function survives. The host passed on is the caller's value only after the equality check below pinned it
+# (the suite's census deletes that check in a mutant and sees the query aimed elsewhere).
+QUERY_PATH=/usr/bin:/bin
 CLUSTER_RETRIES="${RUNNER_OBS_CLUSTER_RETRIES:-10}" # x 30 s for a fresh source's CLUSTER_DOESNT_EXIST
 SLEEP="${RUNNER_OBS_SLEEP:-30}"
 
@@ -60,6 +65,11 @@ while [ "$#" -gt 0 ]; do
     --event)
       [ "$#" -ge 2 ] || usage
       [[ "$2" =~ ^[a-z][a-z0-9-]*=.+$ ]] || usage
+      case "$2" in
+        *[[:cntrl:]]*)
+          printf 'runner-observability-probe: refused: an --event needle carrying a control character can never match (the raw column stores it JSON-escaped, review CQ-01b)\n' >&2
+          exit 64 ;;
+      esac
       SELECTORS+=("$2"); shift 2 ;;
     --since) [ "$#" -ge 2 ] && [ -n "$2" ] || usage; SINCE="$2"; shift 2 ;;
     *) usage ;;
@@ -98,12 +108,29 @@ for s in "${SELECTORS[@]}"; do
   [ -n "$g" ] || usage
   args+=(--grep "$g")
 done
+# Runs in its own subshell: every exported name but the allowlist and every function is dropped, then the query
+# script is exec'd. The password stays in the environment (betterstack-query.sh reads it there), never on argv.
+query_closed() {
+  (
+    local n
+    while IFS= read -r n; do unset -f "$n"; done < <(compgen -A function)
+    while IFS= read -r n; do
+      case "$n" in
+        BETTERSTACK_QUERY_HOST | BETTERSTACK_QUERY_USERNAME | BETTERSTACK_QUERY_PASSWORD) ;;
+        # shellcheck disable=SC2163 # indirect on purpose: un-export the variable NAMED by $n (a readonly one)
+        *) unset -v "$n" 2>/dev/null || export -n "$n" 2>/dev/null || exit 64 ;;
+      esac
+    done < <(compgen -e)
+    export PATH="$QUERY_PATH" LC_ALL=C
+    exec /bin/bash "$QUERY" "$@"
+  )
+}
 ERRF="$(mktemp -t runner-obs.XXXXXX)" || exit 1
 trap 'rm -f "$ERRF"' EXIT
 
 attempt=0
 while :; do
-  out="$(/bin/bash "$QUERY" "${args[@]}" 2>"$ERRF")"
+  out="$(query_closed "${args[@]}" 2>"$ERRF")"
   rc=$?
   err="$(cat "$ERRF" 2>/dev/null)"
   if [ "$rc" -ne 0 ] && grep -q 'CLUSTER_DOESNT_EXIST' <<<"$err" && [ "$attempt" -lt "$CLUSTER_RETRIES" ]; then

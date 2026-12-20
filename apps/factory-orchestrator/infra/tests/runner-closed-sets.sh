@@ -57,9 +57,7 @@ rcs_tf() {
 }
 
 # --- R1. static closed sets --------------------------------------------------
-# The *.tf count is taken here, independently of the scanner, as its totality companion (SA-A1).
-RCS_ROOT_TF_COUNT="$(find "$INFRA_DIR" -maxdepth 1 -type f -name '*.tf' | wc -l)"
-RCS_R1_OUT="$(python3 -I - "$INFRA_DIR" "$RCS_REPO_ROOT" "$RCS_ROOT_TF_COUNT" <<'PY'
+RCS_R1_OUT="$(python3 -I - "$INFRA_DIR" "$RCS_REPO_ROOT" <<'PY'
 import json
 import os
 import pathlib
@@ -70,7 +68,6 @@ import tempfile
 
 infra = pathlib.Path(sys.argv[1])
 repo = pathlib.Path(sys.argv[2])
-root_tf_count = int(sys.argv[3])
 
 RUNNER_FILES = {
     "runner-access.tf", "runner-doppler.tf", "runner-guards.tf", "runner-host.tf",
@@ -368,8 +365,21 @@ def scan(files, tfvars_text, sets_doc, all_root_text):
     return v
 
 
-PROJECT_LITERAL = re.compile(r'"soleur-factory-runner"')  # exact literal, never a substring of a longer name
+PROJECT_PREFIX = "soleur-factory-runner"  # any string literal equal to it or starting with it (SB-2)
+# The one non-runner string literal that starts with the runner project name: the Art. 17 purge
+# workflow's name (a cloudflare_workflow, not a doppler project). Allowlisted as the exact whole line.
+PROJECT_PREFIX_ALLOW = re.compile(r'^\s*runner_purge_workflow_name\s*=\s*"soleur-factory-runner-purge-staging"\s*$')
+STRING_LIT = re.compile(r'"((?:[^"\\]|\\.)*)"')
+HEREDOC = re.compile(r"<<-?\s*[A-Za-z_]")
+RAW_HEADER = re.compile(r'(?m)^[a-z_]+(?:[ \t]+"[^"]*")*[ \t]*\{[ \t]*$')
 RUNNER_FILE_RE = re.compile(r"^runner-[^/]*\.tf$")
+# Block kinds a NON-runner root file may hold (SB-2: an allowlist, never a denylist). resource,
+# locals, variable, output, terraform and provider are what main/worker/access/storage/dispatch-sink/
+# outputs/variables.tf use; data is admitted for non-runner provider types only; moved/import/removed
+# are admitted only while they name no runner_owned address. check, ephemeral, module and any
+# kind Terraform adds later are refused outside runner-*.tf.
+NON_RUNNER_KINDS = {"resource", "data", "locals", "variable", "output", "terraform", "provider", "moved", "import", "removed"}
+RUNNER_PROVIDER_DATA = ("hcloud_", "doppler_", "cloudflare_zero_trust_")
 
 
 def owned_ref_re(owned):
@@ -379,25 +389,57 @@ def owned_ref_re(owned):
     return re.compile(r"(?<![\w.])(?:" + alts + r")(?![\w-])")
 
 
-def scan_root(root_dir, owned, expected_tf_count):
-    """SA-A1: the runner window is EVERY *.tf of the root (derived from the directory, never
-    hand-listed). Outside runner-*.tf no resource/data/locals block may touch the runner: no
-    hcloud_*, no reference to a runner_owned address, no "soleur-factory-runner" project literal.
-    Anywhere in the root: no module block, no *.tf.json (unparsed form), and no moved/import/removed
-    block naming a runner_owned address. `output` (read-only) and `variable` blocks are allowed."""
+def runner_names(root_dir, listed):
+    """Names DEFINED in runner-*.tf, parsed from the files (never a hand list): every attribute of a
+    top-level locals block, and every variable label."""
+    locs, vars_ = set(), set()
+    for n in listed:
+        if not RUNNER_FILE_RE.match(n):
+            continue
+        for kind, labels, body in top_blocks((root_dir / n).read_text()):
+            if kind == "locals":
+                locs |= set(re.findall(r"(?m)^  ([A-Za-z_][A-Za-z0-9_-]*)\s*=", body))
+            elif kind == "variable" and labels:
+                vars_.add(labels[0])
+    return locs, vars_
+
+
+def scan_root(root_dir, owned):
+    """SA-A1/SB-1/SB-2: the runner window is EVERY *.tf of the root (derived from the directory, never
+    hand-listed). Anywhere in the root: no module block, no *.tf.json and no *override.tf (unparsed or
+    merging forms), no heredoc (the comment stripper is line-based, SB-5), no moved/import/removed block
+    naming a runner_owned address, and every column-0 block header the raw text holds is one the
+    parser found (SB-8 positive control). Outside runner-*.tf: only NON_RUNNER_KINDS; no hcloud_*; no
+    resource/data header that IS a runner_owned address; no data source of a runner provider type; no
+    reference (outside output, and outside provider credentials) to a runner_owned address or to a
+    local/var DEFINED in runner-*.tf; no string literal equal to or starting with
+    "soleur-factory-runner" except the one allowlisted line. The plan-time binding is
+    scripts/runner-plan-shape.sh steady; this static window covers what a plan cannot see."""
     v = []
     names = sorted(os.listdir(root_dir))
     listed = [n for n in names if n.endswith(".tf") and (root_dir / n).is_file()]
     for n in names:
         if n.endswith(".tf.json"):
             v.append(f"{n}: *.tf.json is refused in this root (unparsed form, fail-closed)")
+        if n == "override.tf" or n.endswith("_override.tf"):
+            v.append(f"{n}: override files are refused in this root (they merge into any block, SB-6)")
     ref = owned_ref_re(owned)
-    scanned = []
+    rlocals, rvars = runner_names(root_dir, listed)
+    name_ref = None
+    if rlocals or rvars:
+        alts = [r"local\." + re.escape(x) for x in sorted(rlocals)] + [r"var\." + re.escape(x) for x in sorted(rvars)]
+        name_ref = re.compile(r"(?<![\w.])(?:" + "|".join(alts) + r")(?![\w-])")
     for n in listed:
         text = (root_dir / n).read_text()
-        scanned.append(n)
         runner_file = bool(RUNNER_FILE_RE.match(n))
-        for kind, labels, body in top_blocks(text):
+        if HEREDOC.search(text):
+            v.append(f"{n}: heredocs are refused in this root (the line-based comment stripper cannot see inside one, SB-5)")
+        blocks = top_blocks(text)
+        parsed = sum(1 for k, _, _ in blocks if k != "<stray>")
+        raw = len(RAW_HEADER.findall(text))
+        if raw != parsed:
+            v.append(f"{n}: block header count mismatch: raw text has {raw}, the parser found {parsed} (fail-closed)")
+        for kind, labels, body in blocks:
             where = f"{n}: {kind} {' '.join(labels)}".rstrip()
             if kind == "module":
                 v.append(f"{where}: module blocks are refused in this root")
@@ -405,22 +447,37 @@ def scan_root(root_dir, owned, expected_tf_count):
             if kind in ("moved", "import", "removed"):
                 if ref and ref.search(body):
                     v.append(f"{where}: {kind} block names a runner_owned address")
-                continue
             if runner_file:
                 continue
             if kind == "<stray>":
                 v.append(f"{n}: non-canonical top-level line {labels} (unparsed form, fail-closed)")
                 continue
-            if kind in ("resource", "data") and labels and labels[0].startswith("hcloud_"):
-                v.append(f"{where}: hcloud_* declared outside runner-*.tf")
-            if kind in ("resource", "data", "locals"):
+            if kind not in NON_RUNNER_KINDS:
+                v.append(f"{where}: block kind {kind!r} is not allowed outside runner-*.tf")
+                continue
+            if kind in ("resource", "data") and labels:
+                if labels[0].startswith("hcloud_"):
+                    v.append(f"{where}: hcloud_* declared outside runner-*.tf")
+                if len(labels) > 1 and f"{labels[0]}.{labels[1]}" in owned:
+                    v.append(f"{where}: redeclares a runner_owned address outside runner-*.tf")
+                if kind == "data" and labels[0].startswith(RUNNER_PROVIDER_DATA):
+                    v.append(f"{where}: data source of a runner provider type outside runner-*.tf")
+            if kind not in ("output", "moved", "import", "removed"):
                 if ref and ref.search(body):
                     v.append(f"{where}: references a runner_owned address outside runner-*.tf")
-                if PROJECT_LITERAL.search(body):
-                    v.append(f'{where}: names the "soleur-factory-runner" project outside runner-*.tf')
-    s = set(scanned)
-    if not scanned or len(scanned) != expected_tf_count or not RUNNER_FILES <= s or not s - RUNNER_FILES:
-        v.append(f"root scan totality: scanned {len(scanned)} *.tf, expected {expected_tf_count} (> 0, runner and non-runner files)")
+                if kind != "provider" and name_ref:
+                    hit = name_ref.search(body)
+                    if hit:
+                        v.append(f"{where}: references {hit.group(0)}, defined in runner-*.tf, outside runner-*.tf")
+            for line in [" ".join(f'"{x}"' for x in labels)] + body.splitlines():
+                if PROJECT_PREFIX_ALLOW.match(line):
+                    continue
+                if any(s.startswith(PROJECT_PREFIX) for s in STRING_LIT.findall(line)):
+                    v.append(f'{where}: names a "soleur-factory-runner" string literal outside runner-*.tf')
+                    break
+    s = set(listed)
+    if not listed or not RUNNER_FILES <= s or not s - RUNNER_FILES:
+        v.append(f"root scan totality: scanned {len(listed)} *.tf (> 0, every runner file and a non-runner file)")
     return v
 
 
@@ -435,10 +492,18 @@ results.append(("OK", "R1 closed sets clean") if not viol else ("FAIL", "R1 clos
 # SA-A1: whole-root runner window, with a synthetic fixture tree per row (a scratch copy of the
 # real root's *.tf with one block injected), each proven RED against the clean baseline.
 owned_set = set(sets_doc.get("runner_owned", []))
-root_viol = scan_root(infra, owned_set, root_tf_count)
-if root_tf_count <= 0:
-    root_viol.append("root scan totality: zero *.tf counted")
-results.append(("OK", f"R1r root window clean ({root_tf_count} *.tf scanned)") if not root_viol else ("FAIL", "R1r root window: " + "; ".join(root_viol)))
+root_viol = scan_root(infra, owned_set)
+root_listed = sorted(p.name for p in infra.glob("*.tf") if p.is_file())
+results.append(("OK", f"R1r root window clean ({len(root_listed)} *.tf scanned)") if not root_viol else ("FAIL", "R1r root window: " + "; ".join(root_viol)))
+# Non-vacuity of the derived runner-name set and of the one allowlisted literal line (SB-1/SB-2).
+rl, rv = runner_names(infra, root_listed)
+results.append(("OK", f"R1r runner names derived ({len(rl)} locals, {len(rv)} variables)")
+               if {"runner_doppler_project", "runner_cloud_init_inputs", "runner_host_count"} <= rl and "hcloud_token_factory" in rv
+               else ("FAIL", f"R1r runner-name parse lost a known name: locals={sorted(rl)} vars={sorted(rv)}"))
+allow_hits = sum(1 for n in root_listed if not RUNNER_FILE_RE.match(n)
+                 for line in (infra / n).read_text().splitlines() if PROJECT_PREFIX_ALLOW.match(line))
+results.append(("OK", "R1r the allowlisted runner_purge_workflow_name literal line exists once") if allow_hits == 1
+               else ("FAIL", f"R1r allowlisted runner_purge_workflow_name line found {allow_hits} times (stale allowlist)"))
 
 ROOT_MUT = [
     # (label, {file: appended text}, expected substring or None for must-stay-clean)
@@ -450,11 +515,25 @@ ROOT_MUT = [
     ("R1r6_hcloud_in_new_file", {"extra.tf": 'resource "hcloud_volume" "scratch" {\n  size = 10\n}\n'}, "hcloud_* declared outside runner-*.tf"),
     ("R1r7_attachment_in_main", {"main.tf": '\nresource "hcloud_volume_attachment" "x" {\n  volume_id = hcloud_volume.factory_runner_state[0].id\n  server_id = hcloud_server.factory_runner[0].id\n}\n'}, "references a runner_owned address outside runner-*.tf"),
     ("R1r8_dns_record_on_runner_tunnel", {"access.tf": '\nresource "cloudflare_dns_record" "x" {\n  content = cloudflare_zero_trust_tunnel_cloudflared.factory_runner[0].id\n}\n'}, "references a runner_owned address outside runner-*.tf"),
-    ("R1r9_doppler_secret_runner_project", {"worker.tf": '\nresource "doppler_secret" "x" {\n  project = "soleur-factory-runner"\n  config  = "stg"\n}\n'}, 'names the "soleur-factory-runner" project'),
+    ("R1r9_doppler_secret_runner_project", {"worker.tf": '\nresource "doppler_secret" "x" {\n  project = "soleur-factory-runner"\n  config  = "stg"\n}\n'}, 'names a "soleur-factory-runner" string literal'),
     ("R1r10_local_launders_runner_address", {"extra.tf": "locals {\n  alias = hcloud_server.factory_runner\n}\n"}, "references a runner_owned address outside runner-*.tf"),
     ("R1r11_moved_non_runner_stays_clean", {"main.tf": "\nmoved {\n  from = random_password.dispatch_hmac_secret\n  to   = random_password.dispatch_hmac_secret_v2\n}\n"}, None),
     ("R1r12_output_of_runner_stays_clean", {"extra.tf": 'output "x" {\n  value = one(hcloud_server.factory_runner[*].id)\n}\n'}, None),
-    ("R1r13_longer_project_name_stays_clean", {"extra.tf": 'resource "doppler_secret" "y" {\n  project = "soleur-factory-runner-purge-staging"\n}\n'}, None),
+    ("R1r13_runner_prefixed_literal_off_the_allowlisted_line", {"extra.tf": 'resource "doppler_secret" "y" {\n  project = "soleur-factory-runner-purge-staging"\n}\n'}, 'names a "soleur-factory-runner" string literal'),
+    # Round 2 (SB-1/SB-2/SB-5/SB-6/SB-8, TD-8): the class, not more spellings. Each needle is unique to one check.
+    ("R1r15_swallowed_block_header", {"extra.tf": 'locals {\n  a = 1\n  }\nresource "hcloud_volume" "x" {\n  size = 1\n}\n'}, "block header count mismatch"),
+    ("R1r16_stray_line", {"extra.tf": "hcloud_server.factory_runner\n"}, "non-canonical top-level line"),
+    ("R1r17_runner_local_carries_project", {"worker.tf": '\nresource "doppler_secret" "x" {\n  project = local.runner_doppler_project\n  config  = "stg"\n  name    = "X"\n  value   = "y"\n}\n'}, "references local.runner_doppler_project, defined in runner-*.tf"),
+    ("R1r18_runner_local_carries_volume_id", {"extra.tf": "locals {\n  v = local.runner_cloud_init_inputs.state_volume_id\n}\n"}, "references local.runner_cloud_init_inputs, defined in runner-*.tf"),
+    ("R1r19_runner_variable_read", {"worker.tf": '\nresource "terraform_data" "x" {\n  input = var.runner_stage\n}\n'}, "references var.runner_stage, defined in runner-*.tf"),
+    ("R1r20_variable_default_literal", {"variables.tf": '\nvariable "p" {\n  type    = string\n  default = "soleur-factory-runner"\n}\n'}, 'names a "soleur-factory-runner" string literal'),
+    ("R1r21_check_block", {"main.tf": '\ncheck "c" {\n  assert {\n    condition     = true\n    error_message = "x"\n  }\n}\n'}, "block kind 'check' is not allowed outside runner-*.tf"),
+    ("R1r22_ephemeral_block", {"main.tf": '\nephemeral "random_password" "e" {\n  length = 8\n}\n'}, "block kind 'ephemeral' is not allowed outside runner-*.tf"),
+    ("R1r23_runner_provider_data_source", {"access.tf": '\ndata "cloudflare_zero_trust_tunnel_cloudflared" "t" {\n  name = "factory-runner"\n}\n'}, "data source of a runner provider type outside runner-*.tf"),
+    ("R1r24_heredoc_hides_a_reference", {"worker.tf": '\nlocals {\n  t = <<-EOT\n  # ${hcloud_server.factory_runner[0].id}\n  EOT\n}\n'}, "heredocs are refused in this root"),
+    ("R1r25_override_file", {"main_override.tf": 'resource "doppler_project" "factory_runner" {\n  name = "x"\n}\n'}, "override files are refused"),
+    ("R1r26_redeclares_runner_owned_address", {"extra.tf": 'resource "cloudflare_zero_trust_tunnel_cloudflared" "factory_runner" {\n  name = "x"\n}\n'}, "redeclares a runner_owned address outside runner-*.tf"),
+    ("R1r27_non_runner_local_stays_clean", {"worker.tf": '\nresource "terraform_data" "x" {\n  input = local.workflow_name\n}\n'}, None),
 ]
 with tempfile.TemporaryDirectory(prefix="rcs-root-") as td:
     for label, inject, expect in ROOT_MUT:
@@ -465,17 +544,16 @@ with tempfile.TemporaryDirectory(prefix="rcs-root-") as td:
         for n, add in inject.items():
             with open(root / n, "a") as fh:
                 fh.write(add)
-        count = sum(1 for p in root.glob("*.tf") if p.is_file())
-        joined = "\n".join(scan_root(root, owned_set, count))
+        joined = "\n".join(scan_root(root, owned_set))
         if expect is None:
             results.append(("OK", f"mutation {label} stays clean") if not joined else ("FAIL", f"mutation {label}: expected clean, got {joined!r}"))
         else:
             results.append(("OK", f"mutation {label} caught") if expect in joined else ("FAIL", f"mutation {label}: expected {expect!r}, got {joined!r}"))
-    # Totality / anti-vacuity: an empty root and a miscounted root both go RED.
+    # Totality / anti-vacuity: an empty root goes RED.
     empty_root = pathlib.Path(td) / "empty"
     empty_root.mkdir()
-    for label, rdir, cnt in (("R1r14_empty_root", empty_root, 0), ("R1r15_miscounted_root", infra, root_tf_count + 1)):
-        joined = "\n".join(scan_root(rdir, owned_set, cnt))
+    for label, rdir in (("R1r14_empty_root", empty_root),):
+        joined = "\n".join(scan_root(rdir, owned_set))
         results.append(("OK", f"mutation {label} caught") if "root scan totality" in joined else ("FAIL", f"mutation {label}: totality not caught, got {joined!r}"))
 
 MUT = [
@@ -968,9 +1046,9 @@ rcs_plan_from_set host 'map(if .address == "hcloud_firewall.factory_runner[0]" t
 rcs_shape_case "G1m9_import_row_refused" host "$RCS_PLANS/m9.json" RED
 printf 'not json\n' >"$RCS_PLANS/m10.json"
 rcs_shape_case "G1m10_unparseable_plan" host "$RCS_PLANS/m10.json" RED
-jq -n '{format_version: "1.2", resource_changes: [{address: "cloudflare_workers_script.factory_orchestrator", mode: "managed", change: {actions: ["update"]}}, {address: "hcloud_server.factory_runner[0]", mode: "managed", change: {actions: ["no-op"]}}]}' >"$RCS_PLANS/s1.json"
+jq -n '{format_version: "1.2", resource_changes: [{address: "cloudflare_workers_script.factory_orchestrator", mode: "managed", type: "cloudflare_workers_script", change: {actions: ["update"]}}, {address: "hcloud_server.factory_runner[0]", mode: "managed", type: "hcloud_server", change: {actions: ["no-op"]}}]}' >"$RCS_PLANS/s1.json"
 rcs_shape_case "G1s1_steady_allows_non_runner_change" steady "$RCS_PLANS/s1.json" PASS
-jq -n '{format_version: "1.2", resource_changes: [{address: "terraform_data.runner_host_inputs[0]", mode: "managed", change: {actions: ["update"]}}, {address: "hcloud_server.factory_runner[0]", mode: "managed", change: {actions: ["delete","create"]}}]}' >"$RCS_PLANS/s2.json"
+jq -n '{format_version: "1.2", resource_changes: [{address: "terraform_data.runner_host_inputs[0]", mode: "managed", type: "terraform_data", change: {actions: ["update"]}}, {address: "hcloud_server.factory_runner[0]", mode: "managed", type: "hcloud_server", change: {actions: ["delete","create"]}}]}' >"$RCS_PLANS/s2.json"
 rcs_shape_case "G1s2_steady_refuses_unattended_host_replace" steady "$RCS_PLANS/s2.json" RED
 
 # Row 5 (harness): a REAL `terraform show -json` of a mocked root, against a sandbox copy of the

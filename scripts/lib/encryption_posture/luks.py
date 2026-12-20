@@ -788,6 +788,22 @@ def _module_call_dirs(tf_files: list[Path], cache: dict) -> set[Path]:
     return dirs
 
 
+# The index only picks an instance of the SAME named server (a for_each binding's each.key is the
+# indexed arm, MB-L20's to route), so it never hides which host the placement targets.
+_DIRECT_SERVER_REF = re.compile(r"hcloud_server\.[A-Za-z_][\w-]*(?:\[(?:\d+|each\.key|count\.index)\])?\.id")
+
+
+def _indirect_server_ids(type_: str, code: str, skel: str) -> list[str]:
+    """SB-3: the server_id values of a volume placement block that are NOT a direct
+    `hcloud_server.<name>[<n> | each.key | count.index].id` / `hcloud_server.<name>.id` reference (a local, var, data source or
+    function hides the host from a lexical walk). An attachment without a top-level server_id is
+    reported too, so the per-host walk over direct references is total on what it admits."""
+    sites = attr_sites(code, skel, "server_id")
+    if type_ == "hcloud_volume_attachment" and not sites:
+        return ["<absent>"]
+    return [v.strip() or "<empty>" for d, v in sites if d != 1 or not _DIRECT_SERVER_REF.fullmatch(v.strip())]
+
+
 def check_consumer_attachment_totality(ledger: dict, tf_files: list[Path], cache: dict, fails: list[str]) -> None:
     """SA-B1 per-host totality for the count-gated (wrapper-minted) arm. The row checks walk from a
     ledger row to its own attachment; this walks from the consumer to EVERY attachment that targets
@@ -795,7 +811,9 @@ def check_consumer_attachment_totality(ledger: dict, tf_files: list[Path], cache
     must be exactly the attachments of the LUKS rows naming it, and no hcloud_volume may attach itself
     to it through a volume-level server_id (automount = true on one is named explicitly). SA-B3: the
     row's volume, attachment and consumer sit in one directory that no scanned file calls as a child
-    module (a module call multiplies instances the row's count gate never sees)."""
+    module (a module call multiplies instances the row's count gate never sees). SB-3: the walk is
+    lexical, so its input is confined to what it models exactly: every hcloud_volume_attachment and
+    every hcloud_volume.server_id in that module must be a direct hcloud_server reference."""
     by_consumer: dict[str, list[dict]] = {}
     count_consumers: set[str] = set()
     for row in ledger.get("stores", []):
@@ -837,6 +855,16 @@ def check_consumer_attachment_totality(ledger: dict, tf_files: list[Path], cache
         for f in module_tf_files(decls[0][0], tf_files):
             for type_, name, code, skel in decl_blocks(f, cache):
                 addr = f"{type_}.{name}"
+                # MUTATION-TARGET: MB-L25 start (SB-3: every volume placement in the module names its server directly)
+                if type_ in ("hcloud_volume_attachment", "hcloud_volume"):
+                    off = _indirect_server_ids(type_, code, skel)
+                    if off:
+                        fails.append(
+                            f"FAIL: {consumer} per-host totality: {addr} server_id ({off[0]}) is not a direct "
+                            "hcloud_server.<name>[<n>].id reference -> in a count-gated consumer's module every volume "
+                            "placement names its server literally, so the per-host walk cannot be routed around"
+                        )
+                # MUTATION-TARGET: MB-L25 end
                 if type_ == "hcloud_volume_attachment" and ref.search(code):
                     targeting.add(addr)
                 elif type_ == "hcloud_volume":

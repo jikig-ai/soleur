@@ -62,7 +62,8 @@ die() { printf 'runner-decommission-offtf: %s\n' "$2" >&2; exit "$1"; }
 
 # http: the one pinned request helper (BETTERSTACK_API_TOKEN goes only to the Better Stack API bases, curl flag
 # pins, xtrace refusal); this script's copy used to send the token to whatever URL it was handed (review CS-01).
-. "$SCRIPT_DIR/lib/runner-http.sh"
+# shellcheck source=lib/runner-http.sh
+. "$SCRIPT_DIR/lib/runner-http.sh" || { printf 'runner-decommission-offtf: refused: the credential HTTP helper lib/runner-http.sh could not be loaded\n' >&2; exit 2; }
 
 # 1. pause first
 /bin/bash "$BSS" --pause || die 1 'step 1: heartbeat pause failed; nothing else done'

@@ -14,7 +14,8 @@
 #   --count                   print the number of tokens on the config (no slug, no value).
 #
 # Credential: DOPPLER_TOKEN_TF (soleur-infra-privileged/prd), read only from this process's environment and
-# handed to curl through a config on stdin (`-K -`), never on argv. Invocation:
+# handed to curl through a process-substitution config (`-K <(...)`, lib/runner-http.sh), never on argv; a request
+# body rides curl's stdin. Invocation:
 #   doppler run -p soleur-infra-privileged -c prd -- apps/factory-orchestrator/infra/scripts/mint-runner-read-token.sh --count
 #
 # CLOSED ENVIRONMENT (the plugins/soleur/scripts/cloudflare-readonly.sh block): after the xtrace refusal the
@@ -99,7 +100,9 @@ esac
 # api <method> <url> [<json body>]: the response body then a final status line, in memory only, through the one
 # pinned request helper (lib/runner-http.sh: DOPPLER_TOKEN_TF goes only to api.doppler.com/v3, curl flag pins,
 # xtrace refusal). The credential rides a process-substitution curl config, the body curl's stdin.
-. "$(cd "$(dirname "$0")" && pwd)/lib/runner-http.sh"
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+# shellcheck source=lib/runner-http.sh
+. "$SCRIPT_DIR/lib/runner-http.sh" || { printf 'mint-runner-read-token: refused: the credential HTTP helper lib/runner-http.sh could not be loaded\n' >&2; exit 2; }
 api() {
   if [ -n "${3:-}" ]; then
     printf '%s' "$3" | http DOPPLER_TOKEN_TF "$1" "$2" -

@@ -20,6 +20,11 @@
 #     steady must compare at least one pair (vacuity, Guard 1 row 2);
 #   - steady admits the plan only when no pair touches a runner_owned resource (any instance key), and no
 #     pair deletes or replaces a runner OBLIGATION resource (below; an update or a create is allowed);
+#   - steady also judges every non-no-op, non-read row by VALUE, not by HCL spelling (round-2 SB-1/SB-2,
+#     the run-time binding the static root window in tests/runner-closed-sets.sh cannot give): it refuses
+#     a row with no .type, any module-scoped row, any hcloud_* row, any doppler_* row whose before/after
+#     project (doppler_project: name) is the runner project, and any doppler_* row outside runner_owned
+#     whose project is unknown at plan time (after_unknown.project == true: fail closed);
 #     every other pair is allowed and printed.
 # The plan JSON embeds sensitive values (user_data, HMAC secrets) in cleartext, so this script prints
 # only addresses and action verbs, never a value.
@@ -40,6 +45,8 @@ SETS_FILE="$SCRIPT_DIR/../runner-expected-sets.json"
 # workflow, ungated by ruling (T7/F6/F19), so it is in no stage set; a delete or replace of it drops in-flight purge
 # instances, so steady refuses one (review SA-A2). An update (a new script version) stays admitted.
 OBLIGATIONS='cloudflare_workflow.runner_purge'
+# The runner's Doppler project (runner-variables.tf local.runner_doppler_project; runner-scripts.test.sh pins parity).
+RUNNER_PROJECT='soleur-factory-runner'
 
 refuse() { printf 'runner-plan-shape: REFUSED (%s): %s\n' "$SET" "$1" >&2; exit 1; }
 
@@ -69,11 +76,38 @@ actual="$(jq -r '.resource_changes[]
 if [[ "$SET" == steady ]]; then
   owned="$(jq -r '.runner_owned[]' "$SETS_FILE")"
   bad=0
+  # Runner-class by value: one "<address>[ deposed]<TAB><reason>" line per refused row. In a real
+  # `terraform show -json`, an attribute unknown at plan time is ABSENT from .after and true in .after_unknown.
+  classbad="$(jq -r --arg rp "$RUNNER_PROJECT" --slurpfile sets "$SETS_FILE" '
+    def obj(x): if (x | type) == "object" then x else {} end;
+    $sets[0].runner_owned as $owned
+    | .resource_changes[]
+    | select(.change.actions != ["no-op"] and .change.actions != ["read"])
+    | "\(.address)\(if (.deposed // null) != null then " deposed" else "" end)" as $a
+    | (.address | sub("\\[.*$"; "")) as $base
+    | (.type // null) as $t
+    | obj(.change.before) as $b | obj(.change.after) as $af | obj(.change.after_unknown) as $u
+    | if ($t | type) != "string" then "\($a)\tthe row carries no .type (not a terraform show -json resource_change)"
+      elif (.address | startswith("module.")) or ((.module_address // null) != null) then "\($a)\ta module-scoped change (a module call carries values past the root window)"
+      elif any($owned[]; . == $base) then empty
+      elif ($t | startswith("hcloud_")) then "\($a)\tan hcloud_* change outside runner_owned (hcloud is runner-class by type)"
+      elif ($t | startswith("doppler_")) and ($b.project == $rp or $af.project == $rp
+             or ($t == "doppler_project" and ($b.name == $rp or $af.name == $rp))) then "\($a)\ta doppler resource bound to the runner project by value"
+      elif ($t | startswith("doppler_")) and ($u.project == true or ($t == "doppler_project" and $u.name == true)) then "\($a)\ta doppler resource whose project is unknown at plan time (fail closed: it could be the runner project)"
+      else empty end' "$PLAN")"
+  while IFS=$'\t' read -r addr why; do
+    [[ -n "$addr" ]] || continue
+    printf 'runner-plan-shape: runner-class change refused under steady: %s: %s\n' "$addr" "$why" >&2
+    bad=1
+  done <<<"$classbad"
+  classaddrs="$(cut -f1 <<<"$classbad")"
   while IFS=$'\t' read -r addr acts; do
     [[ -n "$addr" ]] || continue
     base="${addr%% deposed}"
     base="${base%%\[*}"
-    if grep -Fqx -- "$base" <<<"$owned"; then
+    if [[ -n "$classbad" ]] && grep -Fqx -- "$addr" <<<"$classaddrs"; then
+      continue
+    elif grep -Fqx -- "$base" <<<"$owned"; then
       printf 'runner-plan-shape: runner-owned change refused under steady: %s %s\n' "$addr" "$acts" >&2
       bad=1
     elif grep -Fqx -- "$base" <<<"$OBLIGATIONS" && [[ ",$acts," == *,delete,* ]]; then
@@ -83,7 +117,7 @@ if [[ "$SET" == steady ]]; then
       printf 'runner-plan-shape: allowed (not runner-owned): %s %s\n' "$addr" "$acts"
     fi
   done <<<"$actual"
-  [[ "$bad" -eq 0 ]] || refuse "steady admits zero changes to runner-owned addresses and no delete or replace of a runner obligation"
+  [[ "$bad" -eq 0 ]] || refuse "steady admits zero changes to runner-owned or runner-class rows and no delete or replace of a runner obligation"
   printf 'runner-plan-shape: ADMITTED (steady): no runner-owned change\n'
   exit 0
 fi
