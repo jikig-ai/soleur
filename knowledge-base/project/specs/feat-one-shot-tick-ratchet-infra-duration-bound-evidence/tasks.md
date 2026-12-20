@@ -28,5 +28,6 @@ Plan: `knowledge-base/project/plans/2026-12-20-docs-tick-ratchet-infra-duration-
       ship with this PR's own Review-Evidence posted against the final head; ship archives this branch's artifacts.
       Later run-health upserts omit `--prompt-file`.
       (Review: 5-seat panel at 7038b4d6, then fix rounds through the one covering this tick, canary denied each time;
-      compound: `2026-12-20-i-cited-the-suites-tally-line-as-its-pass-verdict.md`; ship: Review-Evidence on #14453
-      carried to the archive commit by archive-kb's route; upserts ran without `--prompt-file`.)
+      compound: `2026-12-20-i-cited-the-suites-tally-line-as-its-pass-verdict.md`; upserts ran without `--prompt-file`;
+      ship: completed by this PR's own ship, whose arm check refuses the merge until a Review-Evidence comment on
+      #14453 covers the head, carried to the archive commit by archive-kb's archive-commit route.)
