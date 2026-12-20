@@ -1104,6 +1104,37 @@ fi
 # shellcheck source=scripts/lib/test-relevance-paths.sh
 source "$_REL_LIB"
 
+# --- Local infra trigger set (#14381) ----------------------------------------
+#
+# Degrade toward SELECTING, never refuse (CTO ruling D4): an unreadable list makes
+# _infra_trigger_hit answer "hit", so the infra runner is selected and the run goes on.
+# The unset first means an exported string cannot stand in for an empty lib, and the
+# source sits in an `if` so `set -e` cannot abort on it.
+_INFRA_TRIG_LIB="$(dirname "${BASH_SOURCE[0]}")/lib/infra-triggers.sh"
+_INFRA_TRIG_OK=0
+_infra_trig_cause="source failed"
+unset SOLEUR_INFRA_TRIGGER_PATHS
+# shellcheck source=scripts/lib/infra-triggers.sh
+if [[ -r "$_INFRA_TRIG_LIB" ]] && source "$_INFRA_TRIG_LIB"; then
+  if [[ "$(declare -p SOLEUR_INFRA_TRIGGER_PATHS 2>/dev/null)" != "declare -a"* ]]; then
+    _infra_trig_cause="not an array"
+  elif (( ${#SOLEUR_INFRA_TRIGGER_PATHS[@]} == 0 )); then
+    _infra_trig_cause="empty"
+  else
+    _INFRA_TRIG_OK=1
+    for (( _infra_trig_i=0; _infra_trig_i<${#SOLEUR_INFRA_TRIGGER_PATHS[@]}; _infra_trig_i++ )); do
+      if [[ ! "${SOLEUR_INFRA_TRIGGER_PATHS[$_infra_trig_i]}" =~ ^[A-Za-z0-9._/-]+$ ]]; then
+        _INFRA_TRIG_OK=0
+        _infra_trig_cause="entry '${SOLEUR_INFRA_TRIGGER_PATHS[$_infra_trig_i]}' out of charset"
+        break
+      fi
+    done
+  fi
+fi
+if (( _INFRA_TRIG_OK != 1 )); then
+  echo "ERROR: scripts/lib/infra-triggers.sh unreadable (${_infra_trig_cause}); selecting the infra runner fail-safe and continuing. Fix the file, or restore it: git checkout origin/main -- scripts/lib/infra-triggers.sh" >&2
+fi
+
 # --- Affected-mode declarations (#8322) --------------------------------------
 #
 # The _TC_LIB class of contract — degrade, never block — and deliberately NOT
@@ -4281,19 +4312,23 @@ _affected_declined=0
 # not_in_diff declines, which SOLEUR_TEST_FORCE_ALL cannot force -- see the epilogue lever.
 _relevance_declined=0
 
+# Answers "does the diff touch a local infra trigger?" from scripts/lib/infra-triggers.sh.
+# Fail-safe in both directions it can fail: an unreadable list, or a grep that errors (rc 2),
+# answers "hit", so the runner is selected rather than declined.
+_infra_trigger_hit() {
+  local _ith_i _ith_rc
+  (( _INFRA_TRIG_OK == 1 )) || return 0
+  for (( _ith_i=0; _ith_i<${#SOLEUR_INFRA_TRIGGER_PATHS[@]}; _ith_i++ )); do
+    _ith_rc=0
+    grep -qF -- "${SOLEUR_INFRA_TRIGGER_PATHS[$_ith_i]}" <<<"$_diff_names" || _ith_rc=$?
+    (( _ith_rc == 1 )) || return 0
+  done
+  return 1
+}
+
 _infra_in_diff=0
-# Four paths, not one. The infra guards assert against
-# `.github/workflows/apply-web-platform-infra.yml` as well as against the `.tf`
-# files -- `apex-single-node-replace.test.sh` reads its `-target=` allow-list --
-# so a PR editing ONLY that workflow could drop an allow-list entry while this
-# runner declined the whole infra suite as not-in-diff (#7640). The third is the
-# refusal script both apply steps source, which pr-plan-inert-tfvars.test.sh reads (#13826).
-# The fourth is the infra-credentials loader: the flip-read relay suite runs its seed-order
-# check against the REAL action.yml (#12158), so a loader-only edit must select this runner.
-if grep -qF 'apps/web-platform/infra/' <<<"$_diff_names" \
-  || grep -qF '.github/workflows/apply-web-platform-infra.yml' <<<"$_diff_names" \
-  || grep -qF 'tests/scripts/lib/apply-refusals.sh' <<<"$_diff_names" \
-  || grep -qF '.github/actions/infra-credentials/action.yml' <<<"$_diff_names"; then
+# The trigger list, and each entry's reason, live in scripts/lib/infra-triggers.sh.
+if _infra_trigger_hit; then
   _infra_in_diff=1
 fi
 
@@ -4713,6 +4748,9 @@ fi
 # per-suite bits (the whole battery runs), so it says so instead of inventing a
 # selection.
 if (( _AFFECTED == 1 && _ENUMERATE == 0 )) && [[ "$TEST_GROUP" == "all" ]]; then
+  # Would this diff select the infra runner? Read after the trigger block AND the
+  # _diff_detect_ok fail-safe, so it is the real value (#14381). Print-only.
+  if (( _PRINT_SELECTION == 1 )); then printf 'INFRA_IN_DIFF\t%s\n' "$_infra_in_diff"; fi
   if (( _aff_ready == 1 )); then
     _aff_n_always=0
     _aff_n_edge=0
