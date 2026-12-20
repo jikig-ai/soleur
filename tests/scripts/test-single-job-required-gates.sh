@@ -764,11 +764,66 @@ for bad in (True, "${{ steps.filter.outputs.sentry }} == 'true'"):
 report(norm_if("${{ always() }}") == "always()" and norm_if(" a  &&\n b ") == "a && b",
        "norm_if strips a whole wrapper and collapses whitespace")
 
+# ── L-row: the anchors cover every repo file the job executes or reads ──────
+# Derived from the job's own run: text plus each script's "$HERE/x.sh" /
+# "$(dirname ...)/x.sh" callees, so a new callee joins the checked set by
+# existing (a hand-kept list is how sentry-forget-import-bijection.sh was
+# missed; #14395 fix round). The verdict script must appear in the derived
+# set (the extractor is live), and an injected unanchored path must red.
+REF_WS = re.compile(r"\$\{GITHUB_WORKSPACE\}/([A-Za-z0-9_./-]+\.(?:sh|py|jq|json))")
+REF_REL = re.compile(r"(?:\bbash|\bpython3|\bsource|-f)\s+\"?((?:scripts|tests|plugins|\.github)/[A-Za-z0-9_./-]+\.(?:sh|py|jq))")
+REF_HERE = re.compile(r"(?:\bbash|\bsource|\bpython3|\.)\s+\"\$(?:\{?HERE\}?|\(dirname [^)]*\))/([A-Za-z0-9_.-]+\.(?:sh|py|jq))\"")
+ANCHOR = re.compile(r"grep -qE '(\^\([^']*)'")
+
+
+def executed_files(steps):
+    text = "\n".join(x.get("run", "") for x in steps if isinstance(x.get("run"), str))
+    todo = {p for rx in (REF_WS, REF_REL) for p in rx.findall(text)}
+    seen = set()
+    while todo:
+        p = todo.pop()
+        if p in seen or not os.path.isfile(os.path.join(ROOT, p)):
+            continue
+        seen.add(p)
+        if p.endswith(".sh"):
+            body = open(os.path.join(ROOT, p), errors="replace").read()
+            todo |= {os.path.normpath(os.path.join(os.path.dirname(p), c)) for c in REF_HERE.findall(body)}
+            todo |= set(REF_REL.findall(body))
+    return seen
+
+
+def uncovered(paths, pattern):
+    return sorted(p for p in paths
+                  if subprocess.run(["grep", "-qE", pattern], input=p + "\n", text=True).returncode != 0)
+
+
+for c in CFGS:
+    if c["key"] not in DOCS:
+        continue
+    st = ((DOCS[c["key"]].get("jobs") or {}).get(c["job"]) or {}).get("steps") or []
+    flt = [x for x in st if x.get("id") == "filter"]
+    m = ANCHOR.search(flt[0].get("run", "")) if len(flt) == 1 else None
+    files = executed_files(st)
+    live = f"scripts/{c['script']}" in files
+    report(m is not None and live, f"{c['file']} L-row extractor: anchor regex found and the verdict script is in the derived set ({len(files)} files)",
+           f"anchor={'found' if m else 'missing'} verdict_in_set={live}")
+    if m is None:
+        report(False, f"{c['file']} L-row coverage", "no anchor regex")
+        report(False, f"{c['file']} L-row control", "no anchor regex")
+        continue
+    miss = uncovered(files, m.group(1))
+    report(not miss, f"{c['file']} L-row: every executed/read repo file matches the detect anchors", f"unanchored: {miss}")
+    ctl = uncovered(files | {"scripts/zz-unanchored-callee-14395.sh"}, m.group(1))
+    report("scripts/zz-unanchored-callee-14395.sh" in ctl, f"{c['file']} L-row control: an injected unanchored path reds",
+           f"got {ctl}")
+
+
 # ── count floor: an exact literal, emitted outside report() ──────────────────
 # 3 files x 10 pins + 3 x 6 E-rows + 3 x 38 mutants + 3 census rows
-# + 3 x 3 census mutants + 3 x 4 D-rows (3 cells + control) + 4 self-tests = 190.
+# + 3 x 3 census mutants + 3 x 4 D-rows (3 cells + control) + 3 x 3 L-rows
+# (extractor, coverage, control) + 4 self-tests = 199.
 # A literal, not derived from len(MUTATIONS): deleting a mutant must red here.
-EXPECTED = 190
+EXPECTED = 199
 ran = PASSES + FAILS
 print(f"=== {PASSES} passed, {FAILS} failed ===")
 if ran != EXPECTED:

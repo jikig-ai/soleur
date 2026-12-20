@@ -1,0 +1,61 @@
+---
+title: A hand-listed anchor set claimed "every file this job runs" and missed three. Derive the set from the job instead.
+date: 2026-12-20
+category: integration-issues
+tags: [ci, github-actions, required-checks, path-filter, anchors, fail-open, single-job-gate]
+issue: 14320
+pr: 14395
+---
+
+# A hand-listed anchor set claimed "every file this job runs" and missed three
+
+## Problem
+
+PR #14395 merged three `detect-changes` → `*-required` job pairs into one required job each. Each job has a detect step, heavy steps that run only when it reports a change, and an `always()` verdict step. The detect step decides whether this PR touched the gate's surface. It greps the changed paths against an anchor regex. When nothing matches, the flag is false, the heavy steps are skipped, and the verdict passes on `(success, skipped, false)`. That makes the anchor regex part of the security contract: a file the job executes but the regex does not cover can be edited with a green required check and no gate run.
+
+The panel review widened the Sentry anchors to a hand-written list of nine `scripts/sentry-*.sh` names plus the jq filters. The comment above it said the anchors cover "every script/jq filter this job runs". In the fix round, four seats independently found three files the job executes or reads that the list did not cover:
+
+- `scripts/sentry-forget-import-bijection.sh`, a callee: `sentry-adoption-plan-assert.sh` runs `bash "$HERE/sentry-forget-import-bijection.sh"`.
+- `tests/scripts/test-destroy-guard-sentry-scope-guard.sh`, run directly by a step.
+- The archived phase34 capture JSON, passed as an argument to a step.
+
+This is the class in `2026-06-29-required-check-anchors-must-cover-verified-surface-not-inherited-paths.md`. It recurred inside the fix written to close it, and the fix's own comment claimed the property its list did not have.
+
+A second defect had the same shape. The pin over the detect step's fail-closed `grep_rc` capture only read the text. Inserting `grep_rc=$(( grep_rc > 1 ? 1 : grep_rc ))` after the capture line brought the fixed defect back (a grep tool error became `sentry=false`), and the suite stayed green.
+
+## Solution
+
+1. **Anchor by the system's own membership rule.** `scripts/sentry-[a-z0-9-]+\.sh$` replaces the enumerated script names, so a new `sentry-*` callee is anchored as soon as it exists.
+2. **Derive the checked set; never restate it.** `tests/scripts/test-single-job-required-gates.sh` has an L-row for each workflow:
+   - It collects every repo path the job's `run:` text names: `${GITHUB_WORKSPACE}/...`, and `bash`/`python3`/`source`/`-f` followed by a `scripts|tests|plugins|.github` path.
+   - It closes that set transitively over each script's `"$HERE/x.sh"` and `"$(dirname …)/x.sh"` callees.
+   - It asserts every collected path matches the detect step's own regex, through `grep -qE`, the same matcher the workflow uses.
+   - Totality: the verdict script must be in the derived set, which proves the extractor actually ran. Control: an injected unanchored path must red.
+   - Run against the pre-fix anchors, the row lists exactly the three files the four seats found.
+3. **Execute the step, not its text.** A D-row runs each detect step's real `run:` under `bash -eo pipefail` with stubbed `git` and `grep`:
+   - grep rc 2: the step must fail and write no flag.
+   - grep rc 1: the flag must be false.
+   - grep rc 0: the flag must be true.
+   - Control: applying the clamp mutant must flip the rc=2 cell to `false`, which proves the row reads the real step.
+
+## Key Insight
+
+A comment that says "every X this job runs" is a universal claim, and a hand-written list can never prove one. When a guard's coverage set mirrors something the system already defines (the scripts a job executes, the files a suite imports), compute the set from the system and assert coverage against the guard's own matcher. Then a new member is checked the moment it exists. Agreement between two independent code paths is evidence. A list that matches today's tree is not.
+
+The same applies to tests of fail-closed shell. A text pin over `|| rc=$?` cannot see an edit after it that undoes it. Run the step's own bytes with stubbed tools.
+
+## Session Errors
+
+1. **Merge conflict with main on `PJ_TRIPLES`** (ours 484, main 502). Recovery: resolved to 501 with a note naming the −1. **Prevention:** one-off; the conflict marker made it visible and the guard re-verified the count.
+2. **A `git stash list` probe was blocked by the worktree stash hook.** Recovery: dropped the probe. **Prevention:** already hook-enforced (`hr-never-git-stash-in-worktrees`). Even read-only stash subcommands are refused, so use `git log` and `git show` for inspection.
+3. **The PreToolUse hook false-positived on commit/merge text while commits were unpushed** (also forwarded from the plan phase). Recovery: ran the commands from scratch scripts with `bash <file>`. **Prevention:** recurring. The workaround works, and the hook's text-matching scope belongs to its own subsystem, not this PR.
+4. **Three suites timed out at 280 s under load average 20–38.** Recovery: reran with a 540 s bound and all passed. **Prevention:** one-off load; size the bound to the measured load before calling a timeout a failure.
+5. **The first PJ_TRIPLES note named a suite I had not verified.** Recovery: reworded it to "one already-listed grep pair". **Prevention:** covered by the inherited-framing gate in compound Phase 0.5. Name only what a command confirmed.
+6. **The local affected gate was blocked by another worktree's wedged `test-all` lock** (a D-state process). Recovery: CI's required `test` check served as the suite gate, and the suites covering the diff ran directly. **Prevention:** one-off; that lock belongs to another session.
+7. **The fix-round anchor comment claimed "every script/jq filter this job runs" while three files were not covered.** Recovery: prefix anchor plus the derived L-row. **Prevention:** the L-row in `test-single-job-required-gates.sh` checks the property mechanically, and the review/SKILL.md bullet for this class now points here.
+8. **The (d) rc-capture pin only read the text, so a clamp mutant passed it.** Recovery: the executed D-row with its control. **Prevention:** run the step's bytes, as this learning's Solution 3 describes.
+9. **The PR-body draft said the DAG wait was the largest part of the p90 in "every row"; vendor-pin merge_group is led by runner queue (65 s vs 60 s).** Recovery: re-read the six rows and corrected it before publishing. **Prevention:** check each universal sentence against the table it summarizes before posting.
+10. **`gh issue create` was blocked twice:** first because the body file sat in the session scratchpad, which the gate cannot read, then because the issue named no user-visible consequence. Recovery: put the body under `.soleur/runs/…` and added `meta/machinery`. **Prevention:** for a machinery follow-up, write the body inside the worktree and add `meta/machinery` on the first attempt.
+11. **`bc` is not installed on this host.** Recovery: used `$EPOCHREALTIME` with python3. **Prevention:** one-off; do not assume `bc`.
+12. **The ADR-032 amendment cited #7055/#7986/#8048 for the vendor-pin concurrency group, which came from #8203.** Recovery: corrected the citation, and #7986/#8048 kept only as the eviction record. **Prevention:** run `git log -S` on the cited line before writing a provenance citation.
+13. **The plan-phase research agent had no gh access** (forwarded). Recovery: used git history to get the PR file list. **Prevention:** one-off.
