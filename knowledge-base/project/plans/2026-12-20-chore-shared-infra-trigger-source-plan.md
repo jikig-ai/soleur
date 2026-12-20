@@ -839,39 +839,39 @@ surface (D7a).
 
 <!-- founder-stated check: see plan-founder-check.md -->
 
-- [ ] AC1. `scripts/lib/infra-triggers.sh` exists, is declarations-only, and defines
+- [x] AC1. `scripts/lib/infra-triggers.sh` exists, is declarations-only, and defines
   `SOLEUR_INFRA_TRIGGER_PATHS` with exactly the seven entries in Proposed Solution. Its header
   carries the D3 criterion and the entry grammar, and holds no hand-written count.
   Verify: `bash -c 'set -u; source scripts/lib/infra-triggers.sh; printf "%s\n" "${SOLEUR_INFRA_TRIGGER_PATHS[@]}"'`
   prints the seven lines.
-- [ ] AC2. test-all.sh, battery-refusal-wait.sh and battery-owed.sh each select from the list, not
+- [x] AC2. test-all.sh, battery-refusal-wait.sh and battery-owed.sh each select from the list, not
   from literals: Guard 3 rows 1-3 (test-all.sh, wait script) and Guard 4 row 8 (battery-owed) are
   green, and each goes RED against its literal-fallback mutant. battery-owed.sh holds no `INFRA_RE='`
   literal assignment (`grep -c -F -e "INFRA_RE='"` prints `0`). Guard 1 shows each names the lib.
-- [ ] AC3. `AFFECTED_INFRA_RUNNER_PATHS` equals the list plus its THIS-FILE entry: no
+- [x] AC3. `AFFECTED_INFRA_RUNNER_PATHS` equals the list plus its THIS-FILE entry: no
   `workspaces-luks-recut.yml`, and `bearer-curl.sh` and `infra-triggers.sh` present. Guard 1 row P4.
-- [ ] AC4. The wait script answers 12 with `reason=trigger-set-unreadable` for each of: lib missing,
+- [x] AC4. The wait script answers 12 with `reason=trigger-set-unreadable` for each of: lib missing,
   empty array, source failure, out-of-charset entry. It never answers 42 for any of them. Guard 2
   rows.
-- [ ] AC5. test-all.sh with the lib missing or empty prints the one `ERROR:` line above and sets
+- [x] AC5. test-all.sh with the lib missing or empty prints the one `ERROR:` line above and sets
   `_infra_in_diff=1`. Verified by the Guard 3 row 5 receipt (`INFRA_IN_DIFF\t1`). Under affected
   mode, local selection of the runner is then the intersection with `AFFECTED_INFRA_RUNNER_PATHS`
   (`:1862-1868`). A diff that touches the lib is always covered, because the lib is a member of that
   array.
-- [ ] AC6. battery-owed.sh exits 2 in a fixture whose origin/main carries the lib while HEAD's lib is
+- [x] AC6. battery-owed.sh exits 2 in a fixture whose origin/main carries the lib while HEAD's lib is
   missing, empty or malformed, and its UNDECIDABLE text ends with the "do not copy it in" hint. In a
   customer-shaped fixture (own `scripts/test-all.sh`, no lib on either side) its verdict is identical
   to the pinned pre-change verdict. Guard 2 row 4, Guard 4 rows 4, 4b, 5 and 7.
-- [ ] AC7. V2 is closed. Guard 3's sentinel rows go RED against a test-all.sh mutant whose block
+- [x] AC7. V2 is closed. Guard 3's sentinel rows go RED against a test-all.sh mutant whose block
   reads another variable, and against one with a renamed block variable. Both mutants are recorded in
   the PR body with the row that reddened.
-- [ ] AC8. The F literal loop, F13, F13b and T11 are gone, and F13c is kept. Checks:
+- [x] AC8. The F literal loop, F13, F13b and T11 are gone, and F13c is kept. Checks:
   - each of `grep -c -F -e 'F infra literal in the live runner'`, `grep -c -F -e 'F13 the live runner'`
     and `grep -c -F -e 'F13b every'` on `plugins/soleur/test/ship-battery-refusal-wait.test.sh`
     prints `0`;
   - `grep -c -F -e 'F13c the runner assigns'` on that file prints `1`;
   - `grep -c -F -e 'T11 ' plugins/soleur/test/ship-battery-owed.test.sh` prints `0`.
-- [ ] AC9. No hand-written count of the infra set remains. Run
+- [x] AC9. No hand-written count of the infra set remains. Run
   `grep -nEi '\b(two|three|four|five|six|seven) (other )?(infra )?(triggers?|paths|literals|prefixes)\b|\b(two|three|four|five|six|seven) since #'`
   over `battery-owed.sh`, `battery-refusal-wait.sh` and `battery-refusal-wait.md`, and over
   test-all.sh's `_infra_trigger_hit` + `_infra_in_diff` region only. Extract that region with
@@ -879,16 +879,16 @@ surface (D7a).
   test-all.sh holds unrelated "two trigger files" and "not two literals" text at `:2980` and
   `:8522`. The extraction must be non-empty and contain `_infra_in_diff=1`, so a rename to
   `function _infra_trigger_hit {` cannot make the check pass on nothing. The grep must print nothing. Guard 1 row P5 applies the same pattern to the `.md`.
-- [ ] AC10. Every builder in the sandbox census copies `scripts/lib/infra-triggers.sh`, and each
+- [x] AC10. Every builder in the sandbox census copies `scripts/lib/infra-triggers.sh`, and each
   touched suite passes. Check: the census command
   `git grep -lE 'cp[^#]*(test-relevance-paths\.sh|test-all\.sh|\$RUNNER|\$TARGET)' -- '*.test.sh'`,
   filtered to files that relocate test-all.sh and lack `infra-triggers.sh`, prints nothing.
-- [ ] AC11. RED-first evidence. Each Guard 1-4 matrix row was run against its mutant before the fix.
+- [x] AC11. RED-first evidence. Each Guard 1-4 matrix row was run against its mutant before the fix.
   Per `2026-12-18-reverting-every-fixed-site-at-once...`, each consumer's wiring was reverted alone
   and the row that reddened was named in the PR body.
-- [ ] AC12. No workflow file is in the diff:
+- [x] AC12. No workflow file is in the diff:
   `git fetch origin main && git diff --name-only origin/main...HEAD -- .github/workflows` is empty.
-- [ ] AC13. `--print-selection` prints exactly one `INFRA_IN_DIFF\t<0|1>` line, before
+- [x] AC13. `--print-selection` prints exactly one `INFRA_IN_DIFF\t<0|1>` line, before
   `AFFECTED_SUMMARY`, on the ready, fallback and no-fallback paths. A run without `--print-selection`
   prints none. The line is documented in `affected-gate-contract.md`. No existing `--print-selection`
   consumer reddens: `scripts/test-all-affected.test.sh`, `scripts/test-affected-derive.test.sh`,
