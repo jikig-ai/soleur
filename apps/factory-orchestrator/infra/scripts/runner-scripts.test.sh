@@ -132,7 +132,7 @@ case "\$1" in
     [ "\$2" = -json ] || exit 64
     n="\$(cat "$T/state/show.n" 2>/dev/null || echo 0)"; n=\$((n + 1)); echo "\$n" >"$T/state/show.n"
     if [ -f "$T/tf/show.\$n.json" ]; then cat "$T/tf/show.\$n.json"; else cat "$T/tf/show.json"; fi ;;
-  apply) echo apply >>"$T/state/applied.log"; echo 'Apply complete!' ;;
+  apply) echo apply >>"$T/state/applied.log"; echo 'TF apply' >>"$T/state/requests.log"; echo 'Apply complete!' ;;
   output) [ "\$2" = -raw ] && echo 00000000-0000-0000-0000-000000000001 ;;
   *) exit 64 ;;
 esac
@@ -333,8 +333,106 @@ host_routes 403
 plan_json host >"$T/tf/show.1.json"
 rc=0; out="$("${apply_env[@]}" bash "$APPLY" host --apply "$PLANFILE" 2>&1)" || rc=$?
 check "apply: a token the download API rejects stops before any re-plan or apply" "[ $rc -eq 1 ] && [ ! -f '$T/state/applied.log' ] && [ -f '$T/state/revoked' ]"
+
+# --- preflight preconditions per stage (F23 heartbeat from A1 on; DNS absent until A2 creates it) ---------------
+cat >"$T/pf-routes.sh" <<'ROUTES'
+route() {
+  local cf=https://api.cloudflare.com/client/v4 acct=66d4f93f7397f196544e9fe84c3557c2 zone=951ce525552201ec6c696b24251abed7
+  case "$1 $2" in
+    "GET $cf/accounts/$acct/workers/scripts" | "GET $cf/accounts/$acct/access/apps" | "GET $cf/accounts/$acct/cfd_tunnel?per_page=1" | \
+      "GET $cf/accounts/$acct/workflows" | "GET $cf/zones/$zone/dns_records?per_page=1") printf '{"result":[]}\n200' ;;
+    "POST $cf/accounts/$acct/cfd_tunnel") printf '{"result":{"id":"preflight-tunnel-1"}}\n200' ;;
+    "DELETE $cf/accounts/$acct/cfd_tunnel/preflight-tunnel-1") printf '{"result":{}}\n200' ;;
+    "GET $cf/zones/$zone/dns_records?name=factory-runner-staging.soleur.ai") printf '%s\n200' "$(cat "__STATE__/dns.json")" ;;
+    "GET https://api.doppler.com/v3/me") printf '{"type":"personal","workplace":{"name":"Soleur"}}\n200' ;;
+    "POST https://api.doppler.com/v3/projects") printf '{"project":{}}\n200' ;;
+    "DELETE https://api.doppler.com/v3/projects/project") printf '{}\n200' ;;
+    "GET https://api.hetzner.cloud/v1/servers?per_page=1") printf '{"meta":{"pagination":{"total_entries":0}}}\n200' ;;
+    "GET https://api.hetzner.cloud/v1/server_types?name=cx23") printf '{"server_types":[{"locations":[{"name":"hel1","available":true}]}]}\n200' ;;
+    "GET https://uptime.betterstack.com/api/v2/heartbeats?per_page=250") printf '%s\n200' "$(cat "__STATE__/hb.json")" ;;
+    "PATCH https://uptime.betterstack.com/api/v2/heartbeats/4242") printf '{}\n200' ;;
+    "POST https://api.doppler.com/v3/configs/config/tokens") printf '{"token":{"key":"__READ__","slug":"__SLUG__"}}\n200' ;;
+    "DELETE https://api.doppler.com/v3/configs/config/tokens/token") echo revoked >>"__STATE__/revoked"; printf '{}\n200' ;;
+    "GET https://api.doppler.com/v3/configs/config/secrets/download?format=json&secrets=RUNNER_LUKS_KEY,BETTERSTACK_INGEST_TOKEN,BETTERSTACK_HEARTBEAT_URL")
+      printf '{"RUNNER_LUKS_KEY":"synthetic-luks","BETTERSTACK_INGEST_TOKEN":"synthetic-ingest","BETTERSTACK_HEARTBEAT_URL":"https://uptime.betterstack.com/api/v1/heartbeat/synthetic"}\n200' ;;
+    "GET https://api.doppler.com/v3/configs/config/tokens?project=soleur-factory-runner&config=stg") printf '{"tokens":[{"slug":"__SLUG__"}]}\n200' ;;
+    *) return 1 ;;
+  esac
+}
+ROUTES
+pf_routes() { # $1 heartbeat present (0|1), $2 dns: none|tunnel
+  sed -e "s|__STATE__|$T/state|g" -e "s|__READ__|$SYN_READ_TOKEN|" -e "s|__SLUG__|$SYN_SLUG|g" "$T/pf-routes.sh" >"$T/routes.sh"
+  if [ "$1" = 1 ]; then
+    printf '%s' '{"data":[{"id":"4242","attributes":{"name":"soleur-factory-runner-stg","url":"https://uptime.betterstack.com/api/v1/heartbeat/SYNTHETIChb","paused":true}}]}' >"$T/state/hb.json"
+  else
+    printf '%s' '{"data":[]}' >"$T/state/hb.json"
+  fi
+  if [ "$2" = tunnel ]; then
+    printf '%s' '{"result":[{"content":"00000000-0000-0000-0000-000000000001.cfargotunnel.com","proxied":true}]}' >"$T/state/dns.json"
+  else
+    printf '%s' '{"result":[]}' >"$T/state/dns.json"
+  fi
+}
+pf_env=("${apply_env[@]}" HCLOUD_TOKEN_FACTORY=SYNTHETIChcloudToken00000000000000000000000000000000000000000000 CF_API_TOKEN_DNS_EDIT=SYNTHETICdnsEditToken00000000000 BETTERSTACK_API_TOKEN="$SYN_BS_TOKEN")
+reset_state; pf_routes 1 none
+rc=0; out="$("${pf_env[@]}" bash "$APPLY" --preflight host 2>&1)" || rc=$?
+check "preflight host: passes before A2 with no runner DNS record yet (the record is A2's to create)" "[ $rc -eq 0 ] && grep -q 'preflight ok: no factory-runner-staging.soleur.ai record yet' <<<\"\$out\""
+reset_state; pf_routes 1 tunnel
+rc=0; out="$("${pf_env[@]}" bash "$APPLY" --preflight host 2>&1)" || rc=$?
+check "preflight host: an existing runner DNS record before A2 is a collision" "[ $rc -eq 1 ] && grep -q 'already exist before A2 creates it' <<<\"\$out\""
+reset_state; pf_routes 1 tunnel
+rc=0; out="$("${pf_env[@]}" bash "$APPLY" --preflight host-replace 2>&1)" || rc=$?
+check "preflight host-replace: requires the proxied tunnel CNAME (host already deployed)" "[ $rc -eq 0 ] && grep -q 'is the proxied tunnel CNAME' <<<\"\$out\""
+reset_state; pf_routes 0 none
+rc=0; out="$("${pf_env[@]}" bash "$APPLY" --preflight host 2>&1)" || rc=$?
+check "preflight host: a missing heartbeat fails from A1 on (F23)" "[ $rc -eq 1 ] && grep -q 'preflight FAIL: heartbeat soleur-factory-runner-stg not found' <<<\"\$out\""
+
+# --- heartbeat pause before a set that replaces or removes the host --------------------------------------------
+replace_plan() { plan_json host-replace '.' "${1:-UNMINTED}"; }
+reset_state; pf_routes 1 tunnel
+replace_plan >"$T/tf/show.json"
+"${apply_env[@]}" bash "$APPLY" host-replace >"$T/state/out" 2>&1
+PLANFILE="$(sed -n 's/.*reviewed plan saved: \([^ ]*plan\.tfplan\).*/\1/p' "$T/state/out")"
+reset_state; pf_routes 1 tunnel
+replace_plan >"$T/tf/show.1.json"
+replace_plan "$SYN_READ_TOKEN" >"$T/tf/show.2.json"
+rc=0; out="$("${pf_env[@]}" bash "$APPLY" host-replace --apply "$PLANFILE" 2>&1)" || rc=$?
+patch_line="$(grep -n '^PATCH https://uptime.betterstack.com/api/v2/heartbeats/4242$' "$T/state/requests.log" | head -n1 | cut -d: -f1)"
+apply_line="$(grep -n '^TF apply$' "$T/state/requests.log" | head -n1 | cut -d: -f1)"
+check "apply: host-replace pauses the heartbeat before the apply" "[ $rc -eq 0 ] && [ -n '$patch_line' ] && [ -n '$apply_line' ] && [ '$patch_line' -lt '$apply_line' ]"
+check "apply: host-replace prints the re-arm step (section 3.4 arm form after the new host's heartbeat)" "grep -q 're-arm: once the new host.s heartbeat is ok' <<<\"\$out\" && grep -q 'arm-heartbeats.sh --arm-one' <<<\"\$out\""
+reset_state; pf_routes 0 tunnel
+replace_plan >"$T/tf/show.json"
+"${apply_env[@]}" bash "$APPLY" host-replace >"$T/state/out" 2>&1
+PLANFILE="$(sed -n 's/.*reviewed plan saved: \([^ ]*plan\.tfplan\).*/\1/p' "$T/state/out")"
+reset_state; pf_routes 0 tunnel
+replace_plan >"$T/tf/show.1.json"
+replace_plan "$SYN_READ_TOKEN" >"$T/tf/show.2.json"
+rc=0; out="$("${pf_env[@]}" bash "$APPLY" host-replace --apply "$PLANFILE" 2>&1)" || rc=$?
+check "apply: a heartbeat that cannot be paused stops the host replace before any apply" "[ $rc -eq 1 ] && [ ! -f '$T/state/applied.log' ] && grep -q 'could not be paused' <<<\"\$out\""
+rc=0; "${pf_env[@]}" bash "$SB/scripts/create-betterstack-source.sh" --resume >/dev/null 2>&1 || rc=$?
+check "betterstack: there is no off-runbook re-arm path (--resume is usage; arming is arm-heartbeats.sh)" "[ $rc -eq 64 ]"
+
+# Apply 0 (none): the heartbeat PR lands before A1, so preflight does not require it yet.
+write_tfvars none null
+git_commit_push to-none
+reset_state; pf_routes 0 none
+rc=0; out="$("${pf_env[@]}" bash "$APPLY" --preflight none 2>&1)" || rc=$?
+check "preflight none: Apply 0 passes without the heartbeat (F23: required from A1 on)" "[ $rc -eq 0 ] && grep -q 'preflight skip: heartbeat' <<<\"\$out\""
+
+# rollback-host-to-access (no server create): pauses first and leaves the heartbeat paused.
 write_tfvars access null
 git_commit_push back-to-access
+reset_state; pf_routes 1 tunnel
+plan_json rollback-host-to-access >"$T/tf/show.json"
+"${apply_env[@]}" bash "$APPLY" rollback-host-to-access >"$T/state/out" 2>&1
+PLANFILE="$(sed -n 's/.*reviewed plan saved: \([^ ]*plan\.tfplan\).*/\1/p' "$T/state/out")"
+reset_state; pf_routes 1 tunnel
+plan_json rollback-host-to-access >"$T/tf/show.json"
+rc=0; out="$("${pf_env[@]}" bash "$APPLY" rollback-host-to-access --apply "$PLANFILE" 2>&1)" || rc=$?
+patch_line="$(grep -n '^PATCH ' "$T/state/requests.log" | head -n1 | cut -d: -f1)"
+apply_line="$(grep -n '^TF apply$' "$T/state/requests.log" | head -n1 | cut -d: -f1)"
+check "apply: a rollback that deletes the host pauses the heartbeat first and keeps it paused" "[ $rc -eq 0 ] && [ -n '$patch_line' ] && [ -n '$apply_line' ] && [ '$patch_line' -lt '$apply_line' ] && grep -q 'heartbeat stays paused' <<<\"\$out\""
 
 # =========================== create-betterstack-source.sh ===========================
 BSS="$SB/scripts/create-betterstack-source.sh"
@@ -419,17 +517,48 @@ obs_env=(env BETTERSTACK_QUERY_HOST=synthetic.invalid BETTERSTACK_QUERY_USERNAME
 rc=0; "${obs_env[@]}" bash "$OBS" >/dev/null 2>&1 || rc=$?
 check "observability: the committed table constant is unset until the post-A1 PR (exit 3)" "[ $rc -eq 3 ]"
 sed 's|^RUNNER_BS_TABLE=""$|RUNNER_BS_TABLE="t1_soleur_factory_runner_stg_logs"|' "$OBS" >"$T/obs.sh"
-qstub() { printf '#!/bin/bash\n%s\n' "$1" >"$T/query-stub.sh"; chmod +x "$T/query-stub.sh"; }
-qstub "printf '{\"raw\":\"event=runner_heartbeat level=info\"}\n{\"raw\":\"event=sweeper_run n=0\"}\n'"
+# Rows in betterstack-query.sh's JSONEachRow shape: `raw` is the double-encoded record Vector shipped, with
+# the emitter under the lowercase key `syslog_identifier` (apps/factory-runner/host/vector.toml remap).
+bsrow() { jq -cn --arg e "$1" --arg m "$2" '{dt: "2026-12-20 12:00:00", raw: ({message: $m, syslog_identifier: $e, host_name: "factory-runner-staging"} | tojson)}'; }
+{ bsrow factory-runner-heartbeat 'event=runner_heartbeat level=info health=ok'
+  bsrow factory-runner '{"level":"info","event":"sweeper_run","reason":"ok"}'
+  bsrow cloudflared 'Updated to new configuration config="{\"ingress\":[{\"originRequest\":{\"access\":{\"required\":true}}}]}"'
+} >"$T/rows-all.jsonl"
+# A doppler event-log row quoting the needle verbatim: right text, wrong emitter.
+bsrow doppler 'secret note: event=runner_heartbeat level=info' >"$T/rows-forged.jsonl"
+cat >"$T/query-stub.sh" <<STUB
+#!/bin/bash
+case "\$(cat "$T/state/q.mode" 2>/dev/null || echo all)" in
+  all) cat "$T/rows-all.jsonl" ;;
+  forged) cat "$T/rows-forged.jsonl" ;;
+  empty) exit 0 ;;
+  unknown) echo "Code: 60. DB::Exception: UNKNOWN_TABLE" >&2; exit 1 ;;
+  cluster)
+    n=\$(cat "$T/state/q.n" 2>/dev/null || echo 0); echo \$((n+1)) >"$T/state/q.n"
+    if [ "\$n" -lt 2 ]; then echo CLUSTER_DOESNT_EXIST >&2; exit 1; fi
+    cat "$T/rows-all.jsonl" ;;
+esac
+STUB
+chmod +x "$T/query-stub.sh"
+qmode() { mkdir -p "$T/state"; printf '%s' "$1" >"$T/state/q.mode"; rm -f "$T/state/q.n"; }
+qmode all
 rc=0; out="$("${obs_env[@]}" bash "$T/obs.sh" 2>&1)" || rc=$?
-check "observability: rows found exit 0 and print event names" "[ $rc -eq 0 ] && grep -q 'event=runner_heartbeat' <<<\"\$out\" && grep -q 'event=sweeper_run' <<<\"\$out\""
-qstub 'exit 0'
+check "observability: emitter-selected rows for every default selector exit 0" "[ $rc -eq 0 ] && grep -q 'factory-runner-heartbeat event=runner_heartbeat rows=1' <<<\"\$out\" && grep -q 'factory-runner \"event\":\"sweeper_run\" rows=1' <<<\"\$out\" && grep -q 'cloudflared \"required\":true rows=1' <<<\"\$out\""
+qmode forged
+rc=0; out="$("${obs_env[@]}" bash "$T/obs.sh" --event factory-runner-heartbeat=event=runner_heartbeat 2>&1)" || rc=$?
+check "observability: a row from another emitter quoting the needle never counts (#8875)" "[ $rc -eq 2 ] && grep -q 'rows=0' <<<\"\$out\""
+qmode all
+rc=0; "${obs_env[@]}" bash "$T/obs.sh" --event factory-runner-boot=event=boot >/dev/null 2>&1 || rc=$?
+check "observability: a selector with no matching emitter exits 2" "[ $rc -eq 2 ]"
+rc=0; "${obs_env[@]}" bash "$T/obs.sh" --grep event=boot >/dev/null 2>&1 || rc=$?
+check "observability: the emitter-less --grep form is gone (usage)" "[ $rc -eq 64 ]"
+qmode empty
 rc=0; "${obs_env[@]}" bash "$T/obs.sh" >/dev/null 2>&1 || rc=$?
 check "observability: no rows exit 2" "[ $rc -eq 2 ]"
-qstub 'echo "Code: 60. DB::Exception: UNKNOWN_TABLE" >&2; exit 1'
+qmode unknown
 rc=0; "${obs_env[@]}" bash "$T/obs.sh" >/dev/null 2>&1 || rc=$?
 check "observability: unknown table exit 3" "[ $rc -eq 3 ]"
-qstub "n=\$(cat '$T/state/q.n' 2>/dev/null || echo 0); echo \$((n+1)) >'$T/state/q.n'; if [ \$n -lt 2 ]; then echo CLUSTER_DOESNT_EXIST >&2; exit 1; fi; printf '{\"raw\":\"event=runner_heartbeat\"}\n'"
+qmode cluster
 rc=0; "${obs_env[@]}" bash "$T/obs.sh" >/dev/null 2>&1 || rc=$?
 check "observability: a fresh source's CLUSTER_DOESNT_EXIST is retried within the bound" "[ $rc -eq 0 ] && [ \$(cat '$T/state/q.n') -eq 3 ]"
 

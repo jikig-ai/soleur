@@ -186,7 +186,11 @@ Phase 5.
 `cloudflare_workflow.runner_purge`):
 
 1. Run `git revert <squash>` in a PR, then merge it.
-2. Run Apply 0 through `runner-apply.sh steady`.
+2. Apply with the bare pre-#14326 form, because the revert also deletes `runner-apply.sh` and the Guard 1 table:
+   `factory_tf plan -input=false -out=<tmpfs dir>/revert.tfplan`, then read the change list with
+   `factory_tf show -json <plan> | jq -r '.resource_changes[] | select(.change.actions != ["no-op"]) | "\(.change.actions | join(",")) \(.address)"'`.
+   Run `factory_tf apply <plan>` only when that list is exactly the expected plan below; this manual check stands in
+   for Guard 1 on this one apply (runbook §3.1, "Rollback of PR #14442").
 
 Expected plan: delete `terraform_data.runner_guard[0]`, delete `cloudflare_workflow.runner_purge`, and update both
 `cloudflare_workers_script` bundles.

@@ -5714,6 +5714,8 @@ AFFECTED_SCRIPTS_LINT_ENCRYPTION_POSTURE_PATHS=(
   "apps/factory-orchestrator/worker/src/runner-tunnel-bridge.ts"
   "apps/factory-orchestrator/worker/src/supabase-run-repo.ts"
   "apps/factory-orchestrator/worker/src/workflow.ts"
+  "apps/factory-orchestrator/contract/"  # cited by the factory-runner connection rows (#14326)
+  "apps/factory-runner/"                 # host units, secrets-fetch, vector.toml, src/ cited by the ledger (#14326)
   "apps/web-platform/server/account-delete.ts"
   "apps/web-platform/server/factory-orchestrator-privacy.ts"
   "apps/web-platform/supabase/migrations/204_factory_orchestrator_state.sql"

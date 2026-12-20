@@ -94,6 +94,7 @@ assert_fixture_dir "$REPO_ROOT"
 SHAPE="$SCRIPT_DIR/runner-plan-shape.sh"
 MINT="$SCRIPT_DIR/mint-runner-read-token.sh"
 OBS="$SCRIPT_DIR/runner-observability-probe.sh"
+BSS="$SCRIPT_DIR/create-betterstack-source.sh"
 CF_ACCOUNT_ID=66d4f93f7397f196544e9fe84c3557c2 # = local.cf_account_id (variables.tf)
 SOLEUR_ZONE_ID=951ce525552201ec6c696b24251abed7 # = local.soleur_zone_id
 RUNNER_HOSTNAME=factory-runner-staging.soleur.ai
@@ -254,24 +255,35 @@ preflight() {
   else
     say "preflight FAIL: HCLOUD_TOKEN_FACTORY absent (operator hold 1)"; fail=1
   fi
-  # DNS record: none before A2; after A2 the tunnel CNAME, proxied.
+  # The committed stage (F11) decides the DNS and heartbeat preconditions below.
+  stage_check
+  # DNS record: it must be ABSENT before the set that creates it (A2 = host) and before every earlier set
+  # (a collision); it must be the proxied tunnel CNAME whenever the deployed stage already has the host.
+  local dns_want=absent
+  case "$SET" in
+    none | access | host | rollback-access-to-none) dns_want=absent ;;
+    tunnel_up | host-replace | generation-rotation | callback-rotation | rollback-tunnel_up-to-host | rollback-host-to-access) dns_want=tunnel ;;
+    steady) case "$STAGE" in host | tunnel_up) dns_want=tunnel ;; *) dns_want=absent ;; esac ;;
+  esac
   r="$(http CF_API_TOKEN_DNS_EDIT GET "$cf/zones/$SOLEUR_ZONE_ID/dns_records?name=$RUNNER_HOSTNAME")"
   local n
   n="$(bd "$r" | "$JQ" -r '.result | length' 2>/dev/null || printf 'x')"
-  case "$SET" in
-    none | access)
-      if [ "$n" = 0 ]; then say "preflight ok: no $RUNNER_HOSTNAME record before A2"; else say "preflight FAIL: $n record(s) named $RUNNER_HOSTNAME exist before A2"; fail=1; fi ;;
-    *)
-      local tid
-      tid="$(factory_tf output -raw runner_tunnel_id 2>/dev/null || true)"
-      if [ "$n" = 1 ] && [ -n "$tid" ] && [ "$(bd "$r" | "$JQ" -r '.result[0] | "\(.content) \(.proxied)"')" = "$tid.cfargotunnel.com true" ]; then
-        say "preflight ok: $RUNNER_HOSTNAME is the proxied tunnel CNAME"
-      else
-        say "preflight FAIL: $RUNNER_HOSTNAME is not exactly one proxied CNAME to the tunnel"; fail=1
-      fi ;;
-  esac
-  # Heartbeat exists (F23, Terraform-owned in apps/web-platform/infra), before A1.
-  if [ -n "${BETTERSTACK_API_TOKEN:-}" ]; then
+  if [ "$dns_want" = absent ]; then
+    if [ "$n" = 0 ]; then say "preflight ok: no $RUNNER_HOSTNAME record yet (set $SET precedes or is A2)"; else say "preflight FAIL: $n record(s) named $RUNNER_HOSTNAME already exist before A2 creates it"; fail=1; fi
+  else
+    local tid
+    tid="$(factory_tf output -raw runner_tunnel_id 2>/dev/null || true)"
+    if [ "$n" = 1 ] && [ -n "$tid" ] && [ "$(bd "$r" | "$JQ" -r '.result[0] | "\(.content) \(.proxied)"')" = "$tid.cfargotunnel.com true" ]; then
+      say "preflight ok: $RUNNER_HOSTNAME is the proxied tunnel CNAME"
+    else
+      say "preflight FAIL: $RUNNER_HOSTNAME is not exactly one proxied CNAME to the tunnel"; fail=1
+    fi
+  fi
+  # Heartbeat exists (F23, Terraform-owned in apps/web-platform/infra): its PR lands before A1, not before
+  # Apply 0, so it is required from A1 on only.
+  if [ "$SET" = none ] || { [ "$SET" = steady ] && [ "$STAGE" = none ]; }; then
+    say 'preflight skip: heartbeat soleur-factory-runner-stg is required from A1 on (F23)'
+  elif [ -n "${BETTERSTACK_API_TOKEN:-}" ]; then
     r="$(http BETTERSTACK_API_TOKEN GET 'https://uptime.betterstack.com/api/v2/heartbeats?per_page=250')"
     if [ "$(bd "$r" | "$JQ" -r '[.data[]? | select(.attributes.name == "soleur-factory-runner-stg")] | length' 2>/dev/null)" = 1 ]; then
       say 'preflight ok: heartbeat soleur-factory-runner-stg exists'
@@ -282,7 +294,6 @@ preflight() {
     say 'preflight FAIL: BETTERSTACK_API_TOKEN absent'; fail=1
   fi
   # Contract skew between the pinned host commit and origin/main (Apply 0 exempt).
-  stage_check
   if [ "$SET" != none ] && [ -n "$COMMIT" ]; then
     if git -C "$REPO_ROOT" diff --quiet "$COMMIT" origin/main -- apps/factory-orchestrator/contract; then
       say 'preflight ok: contract/ equal at runner_commit_sha and origin/main'
@@ -305,6 +316,24 @@ plan_into() { # $1 dir; writes $1/plan.tfplan and $1/plan.json
   factory_tf show -json "$1/plan.tfplan" >"$1/plan.json" 2>/dev/null || die 1 'terraform show -json failed'
 }
 changes() { "$JQ" -r '.resource_changes[]? | select(.change.actions != ["no-op"]) | "\(.change.actions | join(",")) \(.address)"' "$1" | LC_ALL=C sort; }
+# A set that removes or replaces the host pauses the heartbeat first, so an armed heartbeat never pages
+# while the attended apply takes the host down (create-betterstack-source.sh --pause, F17).
+HOST_REMOVED=0
+pause_heartbeat() {
+  need BETTERSTACK_API_TOKEN
+  /bin/bash "$BSS" --pause >&2 || die 1 'refused: the heartbeat could not be paused before removing the host; nothing applied'
+  HOST_REMOVED=1
+  say 'heartbeat soleur-factory-runner-stg paused before the host removal'
+}
+creates_server() { "$JQ" -e --arg s "$SERVER_ADDR" '[.resource_changes[]? | select(.address == $s and (.change.actions | index("create")))] | length > 0' "$1" >/dev/null; }
+rearm_note() { # $1 plan.json
+  [ "$HOST_REMOVED" -eq 1 ] || return 0
+  if creates_server "$1"; then
+    say "re-arm: once the new host's heartbeat is ok (runner-observability-probe.sh --event factory-runner-heartbeat=event=runner_heartbeat --since $START), re-arm soleur-factory-runner-stg with the runbook section 3.4 arm form (apps/web-platform/infra/arm-heartbeats.sh --arm-one)"
+  else
+    say 'heartbeat stays paused: this set removed the host and created none'
+  fi
+}
 touches_host() { "$JQ" -e --arg s "$SERVER_ADDR" --arg a "$ATTACH_ADDR" '[.resource_changes[]? | select((.address == $s or .address == $a) and (.change.actions | index("delete")))] | length > 0' "$1" >/dev/null; }
 creates_server_with_sentinel() {
   "$JQ" -e --arg s "$SERVER_ADDR" '([.resource_changes[]? | select(.address == $s and (.change.actions | index("create")))] | length > 0) and ((.variables.runner_doppler_read_token.value // "UNMINTED") == "UNMINTED")' "$1" >/dev/null
@@ -331,7 +360,7 @@ token_count_and_revoke() { # $1 new slug (may be empty), $2 apply start (ISO-860
   count="$(/bin/bash "$MINT" --count 2>/dev/null)" || { say 'token count unavailable (mint-runner-read-token.sh --count failed)'; return 0; }
   say "read tokens on soleur-factory-runner/stg: $count"
   if [ "$count" -gt 1 ] && [ -n "$1" ]; then
-    if /bin/bash "$OBS" --grep event=runner_heartbeat --since "$2" >/dev/null 2>&1; then
+    if /bin/bash "$OBS" --event factory-runner-heartbeat=event=runner_heartbeat --since "$2" >/dev/null 2>&1; then
       /bin/bash "$MINT" --revoke-others "$1" || say "revoke-others failed; pending: mint-runner-read-token.sh --revoke-others $1"
     else
       say "pending revoke: no runner_heartbeat after $2 yet (AP-027); run mint-runner-read-token.sh --revoke-others $1 once one arrives"
@@ -342,8 +371,8 @@ token_count_and_revoke() { # $1 new slug (may be empty), $2 apply start (ISO-860
 boot_poll() { # $1 apply start
   local i last=""
   for ((i = 0; i < BOOT_POLLS; i++)); do
-    if /bin/bash "$OBS" --grep "event=secrets_latched phase=base" --since "$1" >/dev/null 2>&1; then say 'boot: phase-1 secrets latched'; return 0; fi
-    if [ -z "$last" ] && /bin/bash "$OBS" --grep event=boot --since "$1" >/dev/null 2>&1; then last=factory-runner-boot; say 'boot: factory-runner-boot marker seen'; fi
+    if /bin/bash "$OBS" --event "factory-runner-secrets=event=secrets_latched phase=base" --since "$1" >/dev/null 2>&1; then say 'boot: phase-1 secrets latched'; return 0; fi
+    if [ -z "$last" ] && /bin/bash "$OBS" --event factory-runner-boot=event=boot --since "$1" >/dev/null 2>&1; then last=factory-runner-boot; say 'boot: factory-runner-boot marker seen'; fi
     sleep 30
   done
   say "boot: bound expired; last marker seen: ${last:-none}. Remaining causes: the first secrets phase never latched, Vector never started, or the host has no egress"
@@ -414,12 +443,13 @@ if [ "$SERVER_CREATING" != "${SERVER_CREATING/ $SET /}" ] && "$JQ" -e --arg s "$
   [ "$(changes "$APPLY_DIR/plan.json")" = "$REVIEWED" ] || die 1 'refused: the minted re-plan differs from the reviewed plan'
   /bin/bash "$SHAPE" "$APPLY_DIR/plan.json" "$SET" || die 1 'Guard 1 refused the minted re-plan'
   creates_server_with_sentinel "$APPLY_DIR/plan.json" && die 1 'refused: the re-plan still creates the server with the UNMINTED sentinel'
-  touches_host "$APPLY_DIR/plan.json" && quiesce "$APPLY_DIR/plan.json"
+  if touches_host "$APPLY_DIR/plan.json"; then pause_heartbeat; quiesce "$APPLY_DIR/plan.json"; fi
   # 4. apply the saved re-plan at once
   factory_tf apply -input=false -no-color "$APPLY_DIR/plan.tfplan" >"$APPLY_DIR/apply.log" 2>&1 || { grep -E '^(Error|Apply)' "$APPLY_DIR/apply.log" >&2; die 1 'terraform apply failed'; }
   APPLIED=1
   unset READ_TOKEN TF_EXTRA_ENV
   say "applied set $SET (server created with the minted token slug $NEW_SLUG)"
+  rearm_note "$APPLY_DIR/plan.json"
   # 5. boot markers, then the token count and the guarded revoke
   boot_poll "$START" || true
   token_count_and_revoke "$NEW_SLUG" "$START"
@@ -427,9 +457,10 @@ if [ "$SERVER_CREATING" != "${SERVER_CREATING/ $SET /}" ] && "$JQ" -e --arg s "$
 fi
 
 creates_server_with_sentinel "$REVIEW_DIR/plan.json" && die 1 'refused: this plan creates the server with the UNMINTED sentinel'
-touches_host "$REVIEW_DIR/plan.json" && quiesce "$REVIEW_DIR/plan.json"
+if touches_host "$REVIEW_DIR/plan.json"; then pause_heartbeat; quiesce "$REVIEW_DIR/plan.json"; fi
 factory_tf apply -input=false -no-color "$APPLY_PLAN" >"$REVIEW_DIR/apply.log" 2>&1 || { grep -E '^(Error|Apply)' "$REVIEW_DIR/apply.log" >&2; die 1 'terraform apply failed'; }
 APPLIED=1
 say "applied set $SET"
+rearm_note "$REVIEW_DIR/plan.json"
 case "$SET" in tunnel_up) token_count_and_revoke "" "$START" ;; esac
 exit 0

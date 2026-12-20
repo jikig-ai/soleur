@@ -260,8 +260,8 @@ later. Whether to split the attended session across merges or hold one session o
 
 | Stage | Lands on `main` first | Attended command | Safe resume point after it |
 |---|---|---|---|
-| Heartbeat | heartbeat PR in `apps/web-platform/infra` (paused `betteruptime_heartbeat.factory_runner_stg` and its `plugins/soleur/lib/heartbeat-manifest.ts` row) | that root's own apply path | yes: a paused heartbeat pages nobody |
 | Apply 0 | PR #14442 (`runner_stage = "none"`) | `runner_apply none` (§3.1) | yes: both Worker bundles refreshed, `cloudflare_workflow.runner_purge` created, no runner resource |
+| Heartbeat | heartbeat PR in `apps/web-platform/infra` (paused `betteruptime_heartbeat.factory_runner_stg` and its `plugins/soleur/lib/heartbeat-manifest.ts` row) | that root's own apply path | yes: a paused heartbeat pages nobody |
 | A1 | tfvars PR: `runner_stage = "access"`, `runner_enabled = true` | `runner_apply access`, then `create-betterstack-source.sh` (§3.2) | yes, once the alerts PR has merged |
 | Alerts | alerts PR: the two log alerts in `apps/web-platform/infra/betterstack-logs-alerts.tf` and `RUNNER_BS_TABLE` in `runner-observability-probe.sh` | that root's own apply path | yes |
 | A2 | tfvars PR: `runner_stage = "host"`, `runner_commit_sha`, `runner_betterstack_ingest_host` | `runner_apply host` (§3.3) | yes: host up and logging, no tunnel token yet |
@@ -310,13 +310,18 @@ The `runner_tokens` and `jq 'length'` helpers that §7.2 cites are replaced by `
 
 - `runner_apply --preflight <stage>` probes every credential against the API it must write, the Hetzner capacity of
   the committed type at the committed location, the DNS record state, the Terraform-owned heartbeat and the
-  contract skew. It runs no Terraform. Its only writes are a disposable `factory-runner-preflight-<utc>` tunnel and
+  contract skew. The DNS and heartbeat checks follow the stage's real preconditions: the runner DNS record must be
+  absent before `none`, `access` and `host` (A2 creates it) and must be the proxied tunnel CNAME for every set that
+  runs with the host already deployed. The heartbeat is required from A1 on, never for Apply 0, where the line reads
+  `preflight skip: heartbeat ... required from A1 on (F23)`. It runs no Terraform. Its only writes are a disposable `factory-runner-preflight-<utc>` tunnel and
   Doppler project, each created and then deleted. It ends `preflight passed`, or it exits 1 before any write.
 - `runner_apply <set>` plans only. It prints the change list and the delete count and runs Guard 1
   (`runner-plan-shape.sh` against the committed `runner-expected-sets.json`). Then it prints
   `reviewed plan saved: <path> (apply with: runner-apply.sh <set> --apply <path>)`.
 - `runner_apply <set> --apply <path>` applies only a plan that this script saved, after Guard 1 passes again. For a
-  plan that deletes or replaces the server, it first stops the server (Hetzner shutdown and a bounded poll for `off`).
+  plan that deletes or replaces the server, it first pauses the heartbeat (`create-betterstack-source.sh --pause`;
+  it refuses to apply if the pause fails), then stops the server (Hetzner shutdown and a bounded poll for `off`).
+  After a replace it prints the re-arm step; after a removal it prints that the heartbeat stays paused.
   For a set that creates the server (`host`, `host-replace`, `generation-rotation`, `callback-rotation`), it mints the
   runner config's read token into memory and checks that the token reads the A1 secrets. Then it re-plans with the
   token and applies only when the change list equals the reviewed one. After the apply it polls the boot markers and
@@ -337,10 +342,11 @@ Rules for every run:
    `factory_tf apply` is never run.
 4. **Environment.** `XDG_RUNTIME_DIR` points at a tmpfs directory (the plan is written there), and no `TF_LOG*`
    variable is set (provider logs carry the token-bearing `user_data` in cleartext; the script refuses).
-5. **Pause the heartbeat before the host goes away.** `runner-apply.sh` does not pause the heartbeat. Before any set
-   that deletes or replaces the server (`rollback-host-to-access`, `host-replace`, `generation-rotation`,
-   `callback-rotation`) and before the §7.3 decommission, pause it (the replace window of about 5 to 10 minutes
-   exceeds the 180 s grace). After a replace, re-arm it once the new host's heartbeat is `ok` (§3.4):
+5. **The heartbeat is paused before the host goes away.** `runner-apply.sh` pauses it itself before any set that
+   deletes or replaces the server (`rollback-host-to-access`, `host-replace`, `generation-rotation`,
+   `callback-rotation`), because the replace window of about 5 to 10 minutes exceeds the 180 s grace. After a replace,
+   re-arm it once the new host's heartbeat is `ok`, with the §3.4 arm form that the script prints. Only §7.3 step 1,
+   which takes the host's secrets away before any `runner_apply` run, pauses it by hand:
 
    ```bash
    doppler run -p soleur -c prd_terraform --only-secrets BETTERSTACK_API_TOKEN -- \
@@ -357,9 +363,9 @@ rollback whose expected set names the deletions. Guard 1 enforces this; any refu
 
 ### 3.1 Preflight and Apply 0
 
-Preconditions: PR #14442 has merged (§2.2 item 1), hold 1 is done (§2.1; the preflight fails without
-`HCLOUD_TOKEN_FACTORY`), and the heartbeat PR has merged and its root has created the paused heartbeat. The preflight
-checks the heartbeat at every stage, Apply 0 included.
+Preconditions: PR #14442 has merged (§2.2 item 1) and hold 1 is done (§2.1; the preflight fails without
+`HCLOUD_TOKEN_FACTORY`). The heartbeat PR is not a precondition of Apply 0: it must merge, and its root must create the
+paused heartbeat, before A1 (F23), and the preflight requires the heartbeat from A1 on.
 
 ```bash
 bun apps/factory-orchestrator/worker/scripts/build-worker.ts --check
@@ -367,8 +373,8 @@ runner_apply --preflight none
 runner_apply none
 ```
 
-Expected: `build-worker.ts --check` exits 0, every preflight line reads `preflight ok:` and the last reads
-`preflight passed`. The change list is the committed `none` set: in-place updates of
+Expected: `build-worker.ts --check` exits 0, every preflight line reads `preflight ok:` except the heartbeat line,
+which reads `preflight skip:`, and the last reads `preflight passed`. The change list is the committed `none` set: in-place updates of
 `cloudflare_workers_script.factory_dispatch_sink` and `cloudflare_workers_script.factory_orchestrator` (both bundles
 refresh), and creates of `cloudflare_workflow.runner_purge` and `terraform_data.runner_guard[0]`. The delete count is
 `0`.
@@ -506,13 +512,13 @@ the alerts PR creates this alert with `paused = true`, and a one-line follow-up 
 
 ### 3.3 A2: host, zero-inbound firewall, volume attachment, tunnel, tunnel config, DNS
 
-Run the DNS-absence preflight while `main` still says `access`: `runner_apply --preflight access`, so that it reads
-zero `factory-runner-staging.soleur.ai` records. The `host` form of the preflight expects the proxied tunnel CNAME,
-which exists only after this apply. Then merge the A2 tfvars PR: `runner_stage = "host"`, `runner_commit_sha` = a
-40-hex commit that is an ancestor of `origin/main`, and `runner_betterstack_ingest_host` = the ingest host that §3.2
-printed.
+Merge the A2 tfvars PR: `runner_stage = "host"`, `runner_commit_sha` = a 40-hex commit that is an ancestor of
+`origin/main`, and `runner_betterstack_ingest_host` = the ingest host that §3.2 printed. The `host` preflight then
+requires zero `factory-runner-staging.soleur.ai` records, because this apply creates the record; an existing record is
+a collision and stops the run.
 
 ```bash
+runner_apply --preflight host
 runner_apply host
 ```
 
@@ -555,13 +561,14 @@ rm -f "$a2_body"
 ```
 
 The `grep` count must be `0`: a runner reason code in the POST body means the request reached an origin. Then
-`runner_apply --preflight host` must pass; it now reads the record back as exactly one proxied CNAME to
-`<runner_tunnel_id>.cfargotunnel.com`. The `user_data` of `hcloud_server.factory_runner` in state is a digest, not the
+`runner_apply --preflight steady` must pass with `host` committed; it now reads the record back as exactly one
+proxied CNAME to `<runner_tunnel_id>.cfargotunnel.com`. The `user_data` of `hcloud_server.factory_runner` in state is a digest, not the
 rendered template. Once `runner_heartbeat` rows arrive, open the one-line follow-up that unpauses the heartbeat-rows
 alert of the alerts PR.
 
-A2 rollback, on any failed check: pause the heartbeat (§3.0 rule 5), merge a tfvars PR lowering `runner_stage` to
-`"access"`, then run `runner_apply rollback-host-to-access` and its `--apply` under the same hold. Its committed set
+A2 rollback, on any failed check: merge a tfvars PR lowering `runner_stage` to `"access"`, then run
+`runner_apply rollback-host-to-access` and its `--apply` under the same hold. The `--apply` pauses the heartbeat
+before it removes the host (§3.0 rule 5). Its committed set
 deletes exactly the A2 resources and never the volume.
 
 ### 3.4 A3: the three runner-config secrets, then cloudflared
@@ -615,8 +622,10 @@ Verify A3 (read-only):
    ```
 
 3. Both §3.3 paired probes still return Access 401 or 403 with a running connector.
-4. Runner logs in Better Stack: the probe prints the event names it finds, and it must find `runner_heartbeat`,
-   `sweeper_run` and cloudflared's configuration line carrying `"required":true`:
+4. Runner logs in Better Stack: the probe prints `<emitter> <needle> rows=<n>` for each selector and exits 0 only
+   when all three match: `runner_heartbeat` from `factory-runner-heartbeat`, `sweeper_run` from `factory-runner`,
+   and cloudflared's configuration line carrying `"required":true`. A row counts only when its decoded
+   `syslog_identifier` is that emitter:
 
    ```bash
    doppler run -p soleur -c prd_terraform -- apps/factory-orchestrator/infra/scripts/runner-observability-probe.sh
@@ -1042,15 +1051,16 @@ Cited above as "Diagnosis (no SSH)" with a step number. Run in this order. Every
    ```bash
    doppler run -p soleur -c prd_terraform -- apps/factory-orchestrator/infra/scripts/runner-observability-probe.sh
    doppler run -p soleur -c prd_terraform -- apps/factory-orchestrator/infra/scripts/runner-observability-probe.sh \
-     --grep cloudflared --grep factory-runner --since 1h
+     --event factory-runner-boot=event=boot --event factory-runner-secrets=event=secrets_latched --since 1h
    doppler run -p soleur -c prd_terraform -- scripts/betterstack-query.sh --table <RUNNER_BS_TABLE> --since 1h \
      --grep factory-runner-luks --grep factory-runner-secrets --grep factory-runner-boot --limit 200 \
      | jq -r '.raw | fromjson | "\(.syslog_identifier) \(.message)"'
    ```
 
-   The first form prints the event names it finds: `runner_heartbeat`, `sweeper_run` and cloudflared's
-   `"required":true` configuration line, the only observable sign that origin Access is enforced. The `--grep` form
-   exits 0 only when a row matches. In the third form, `<RUNNER_BS_TABLE>` is the committed constant. Rows are
+   The first form reads the three default selectors: `runner_heartbeat`, `sweeper_run` and cloudflared's
+   `"required":true` configuration line, the only observable sign that origin Access is enforced. Each `--event
+   <emitter>=<needle>` selector counts a row only when its decoded `syslog_identifier` equals the emitter (#8875), and
+   the probe exits 0 only when every selector matched. In the third form, `<RUNNER_BS_TABLE>` is the committed constant. Rows are
    double-encoded JSON, so decode them before matching, and field-isolate on `syslog_identifier` (see the header of
    `scripts/betterstack-query.sh`). Boot-time causes in order: a `factory-runner-luks` error (unlock or mount failed),
    `factory-runner-secrets` `secrets_waiting` with its `reason` (`token_rejected`, `secrets_missing`, Doppler

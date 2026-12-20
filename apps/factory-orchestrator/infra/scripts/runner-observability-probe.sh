@@ -4,12 +4,20 @@
 # scripts/betterstack-query.sh (the ClickHouse connection; the Telemetry API token reads source
 # metadata only, never rows) and prints the event names it finds. Never SSH.
 #
-#   runner-observability-probe.sh                         runner_heartbeat, sweeper_run, and cloudflared's
+#   runner-observability-probe.sh                         the default selectors: runner_heartbeat from
+#                                                         factory-runner-heartbeat, sweeper_run from the
+#                                                         factory-runner container, and cloudflared's
 #                                                         configuration-update line carrying "required":true
 #                                                         (the only observable sign origin Access is enforced)
-#   runner-observability-probe.sh --grep <s> [--grep <s>] [--since <t>]
-#                                                         exit 0 only when a row matches (runner-apply.sh's
-#                                                         boot-marker and heartbeat polls use this form)
+#   runner-observability-probe.sh --event <emitter>=<needle> [--event ...] [--since <t>]
+#                                                         exit 0 only when EVERY selector matched a row
+#                                                         (runner-apply.sh's boot-marker and heartbeat polls)
+#
+# EMITTER SELECTION (#8875, scripts/lint-betterstack-emitter-read.sh). The needle only narrows the query;
+# a row counts only when its DECODED record's emitter field equals the selector's emitter. Vector ships the
+# journald SYSLOG_IDENTIFIER as the lowercase key `syslog_identifier` (apps/factory-runner/host/vector.toml
+# remap), so the jq select reads `.SYSLOG_IDENTIFIER // .syslog_identifier`: a doppler event-log row, or any
+# other emitter quoting the needle, never counts as a runner emission.
 #
 # Invocation: doppler run -p soleur -c prd_terraform -- apps/factory-orchestrator/infra/scripts/runner-observability-probe.sh
 #
@@ -38,17 +46,22 @@ QUERY="${RUNNER_OBS_QUERY:-$SCRIPT_DIR/../../../../scripts/betterstack-query.sh}
 CLUSTER_RETRIES="${RUNNER_OBS_CLUSTER_RETRIES:-10}" # x 30 s for a fresh source's CLUSTER_DOESNT_EXIST
 SLEEP="${RUNNER_OBS_SLEEP:-30}"
 
-GREPS=()
+usage() { printf 'usage: runner-observability-probe.sh [--event <emitter>=<needle>]... [--since <t>]\n' >&2; exit 64; }
+SELECTORS=()
 SINCE=1h
-DEFAULT=1
 while [ "$#" -gt 0 ]; do
   case "$1" in
-    --grep) [ "$#" -ge 2 ] && [ -n "$2" ] || { printf 'usage: runner-observability-probe.sh [--grep <s>]... [--since <t>]\n' >&2; exit 64; }; GREPS+=("$2"); DEFAULT=0; shift 2 ;;
-    --since) [ "$#" -ge 2 ] && [ -n "$2" ] || exit 64; SINCE="$2"; shift 2 ;;
-    *) printf 'usage: runner-observability-probe.sh [--grep <s>]... [--since <t>]\n' >&2; exit 64 ;;
+    --event)
+      [ "$#" -ge 2 ] || usage
+      [[ "$2" =~ ^[a-z][a-z0-9-]*=.+$ ]] || usage
+      SELECTORS+=("$2"); shift 2 ;;
+    --since) [ "$#" -ge 2 ] && [ -n "$2" ] || usage; SINCE="$2"; shift 2 ;;
+    *) usage ;;
   esac
 done
-[ "$DEFAULT" -eq 1 ] && GREPS=(event=runner_heartbeat event=sweeper_run '"required":true')
+if [ "${#SELECTORS[@]}" -eq 0 ]; then
+  SELECTORS=('factory-runner-heartbeat=event=runner_heartbeat' 'factory-runner="event":"sweeper_run"' 'cloudflared="required":true')
+fi
 
 if [ -z "${BETTERSTACK_QUERY_HOST:-}" ] || [ -z "${BETTERSTACK_QUERY_USERNAME:-}" ] || [ -z "${BETTERSTACK_QUERY_PASSWORD:-}" ]; then
   printf 'runner-observability-probe: BETTERSTACK_QUERY_{HOST,USERNAME,PASSWORD} not set: re-run under doppler run -p soleur -c prd_terraform\n' >&2
@@ -59,15 +72,16 @@ if ! [[ "$RUNNER_BS_TABLE" =~ ^t[0-9]+_[a-z0-9_]+_logs$ ]]; then
   exit 3
 fi
 
-args=(--table "$RUNNER_BS_TABLE" --since "$SINCE" --limit 200)
-for g in "${GREPS[@]}"; do args+=(--grep "$g"); done
+args=(--table "$RUNNER_BS_TABLE" --since "$SINCE" --limit 500)
+for s in "${SELECTORS[@]}"; do args+=(--grep "${s#*=}"); done
+ERRF="$(mktemp -t runner-obs.XXXXXX)" || exit 1
+trap 'rm -f "$ERRF"' EXIT
 
 attempt=0
 while :; do
-  out="$(/bin/bash "$QUERY" "${args[@]}" 2>"${TMPDIR:-/tmp}/runner-obs.$$.err")"
+  out="$(/bin/bash "$QUERY" "${args[@]}" 2>"$ERRF")"
   rc=$?
-  err="$(cat "${TMPDIR:-/tmp}/runner-obs.$$.err" 2>/dev/null)"
-  rm -f "${TMPDIR:-/tmp}/runner-obs.$$.err"
+  err="$(cat "$ERRF" 2>/dev/null)"
   if [ "$rc" -ne 0 ] && grep -q 'CLUSTER_DOESNT_EXIST' <<<"$err" && [ "$attempt" -lt "$CLUSTER_RETRIES" ]; then
     attempt=$((attempt + 1))
     printf 'runner-observability-probe: fresh source, CLUSTER_DOESNT_EXIST (retry %d/%d)\n' "$attempt" "$CLUSTER_RETRIES" >&2
@@ -82,11 +96,23 @@ if [ "$rc" -ne 0 ]; then
   printf 'runner-observability-probe: query failed (rc %d)\n' "$rc" >&2
   exit 1
 fi
-if [ -z "$(printf '%s' "$out" | tr -d '[:space:]')" ]; then
-  printf 'runner-observability-probe: no rows since %s for: %s\n' "$SINCE" "${GREPS[*]}" >&2
+# Decode each JSONEachRow row's double-encoded `raw`, then select on the emitter field. The needle is matched
+# with backslashes removed: cloudflared prints its configuration JSON escaped inside its message. Event names and
+# counts only (never the raw rows, which can carry hostnames and ids).
+missing=0
+for s in "${SELECTORS[@]}"; do
+  emitter="${s%%=*}" needle="${s#*=}"
+  n="$(jq -rn --arg e "$emitter" --arg m "$needle" '
+    [inputs | objects | (.raw | if type == "string" then (fromjson? // null) else . end) | objects
+      | select((.SYSLOG_IDENTIFIER // .syslog_identifier) == $e)
+      | select((.message | type) == "string" and (.message | gsub("\\\\"; "") | contains($m)))] | length' <<<"$out")"
+  jrc=$?
+  if [ "$jrc" -ne 0 ]; then printf 'runner-observability-probe: selector_failed jq_rc=%d\n' "$jrc" >&2; exit 1; fi
+  printf '%s %s rows=%s\n' "$emitter" "$needle" "$n"
+  [ "$n" -gt 0 ] || missing=1
+done
+if [ "$missing" -ne 0 ]; then
+  printf 'runner-observability-probe: no emitter-selected rows since %s for at least one selector\n' "$SINCE" >&2
   exit 2
 fi
-# Event names only (never the raw rows, which can carry hostnames and ids).
-printf '%s\n' "$out" | grep -oE 'event=[a-z_]+' | LC_ALL=C sort | uniq -c
-if grep -qF '"required":true' <<<"${out//\\/}"; then printf 'cloudflared origin Access: "required":true seen\n'; fi
 exit 0

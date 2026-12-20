@@ -8,7 +8,9 @@
 #                                           create it; write BETTERSTACK_INGEST_TOKEN and BETTERSTACK_HEARTBEAT_URL
 #                                           into soleur-factory-runner/stg; print only the source id, ingest host,
 #                                           table identifier and heartbeat id. Creates no alert (F15).
-#   create-betterstack-source.sh --pause    pause the heartbeat. Every step that removes the host calls it first.
+#   create-betterstack-source.sh --pause    pause the heartbeat. Every step that removes the host calls it first
+#                                           (runner-apply.sh does so itself for a set that deletes or replaces it;
+#                                           re-arming goes through arm-heartbeats.sh, runbook section 3.4).
 #
 # Credentials (environment only, curl configs on a pipe, never argv): BETTERSTACK_API_TOKEN
 # (soleur/prd_terraform) and DOPPLER_TOKEN_TF (soleur-infra-privileged/prd). Invocation:
