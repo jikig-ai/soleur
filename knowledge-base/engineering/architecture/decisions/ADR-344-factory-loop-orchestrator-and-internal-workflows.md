@@ -540,6 +540,12 @@ To eliminate customer SPOF, Redis/LUKS ops overhead, and SSPL 1.0 exposure from 
 
 #### 2.3.1 Gate 3 runner topology and runner wire contract
 
+**Status (2026-12-20, from the merge of PR #14442): the ratified runner wire contract is ADR-352
+(`knowledge-base/engineering/architecture/decisions/ADR-352-factory-runner-execution-engine-and-runner-contract.md`,
+`accepted`), with its "Addendum — 2026-12-20 (#14326): as built".** The text below is the Worker-side contract v0 as
+recorded before that merge; where it differs from ADR-352, ADR-352 governs.
+
+[**Superseded 2026-12-20 (#14326), as to the status line that follows:**]
 **Status: Worker-side contract v0 (proposed), to be ratified by the `#14326` runner ADR (ADR-352).** Runner side designed in ADR-352 (proposed, 2026-12-18); ratified when the `#14326` build PR merges. `dispatch-sink.ts` (the Gate 2
 staging sink) is reference behavior only; it is not the runner.
 

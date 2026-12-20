@@ -175,3 +175,105 @@ optional `reason` on `found_completed`):
 - `FactoryWorkerEnv` gains `dispatchMode` and `runnerPurge`; `CfRuntimeEnv` gains `FACTORY_RUNNER_PURGE_URL` and
   `RUNNER_PURGE_WORKFLOW`: built only in `cf-runtime.ts` `toWorkerEnv`; the S2 source scan pins the declaration
   set and the `resolveRunnerPurgeConfig(` / `createRunnerPurgeClient(` call sites.
+
+## Rollback rehearsal
+
+The PR lands as one squash commit, `<squash>`. Both arms were rehearsed offline on 2026-12-20 in scratch copies of
+the tree: `git archive` read-only extracts, with no git write and no Terraform state. The runbook §3 edit belongs to
+Phase 5.
+
+**Arm 1: before A1** (only Apply 0 has run, so state holds `terraform_data.runner_guard[0]` and
+`cloudflare_workflow.runner_purge`):
+
+1. Run `git revert <squash>` in a PR, then merge it.
+2. Run Apply 0 through `runner-apply.sh steady`.
+
+Expected plan: delete `terraform_data.runner_guard[0]`, delete `cloudflare_workflow.runner_purge`, and update both
+`cloudflare_workers_script` bundles.
+
+How it was rehearsed: `terraform graph` was run on `origin/main`'s root (the revert state, 32 nodes) and on the
+branch root (59 nodes). The 27 nodes found only on the branch are exactly the runner resources and data sources.
+Below `runner_stage = access`, every one of those runner resources has count 0. So the only branch addresses in state
+after Apply 0 are the guard and the purge workflow. No `prevent_destroy` resource exists in state yet, so the revert
+plan cannot stop on one.
+
+**Arm 2: after A1.** A full revert would drop the `prevent_destroy` resources (the Doppler project, the `stg`
+environment, the LUKS key and the volume) from the configuration, and the apply would stop on them. Instead, in one PR:
+
+1. Restore `apps/factory-orchestrator/worker/` from `<squash>^` on top of HEAD. Keep `apps/factory-orchestrator/contract/`.
+2. In `infra/worker.tf`, also remove the `RUNNER_PURGE_WORKFLOW` binding and `resource "cloudflare_workflow"
+   "runner_purge"`.
+   - The rehearsal showed this is required. The restored Worker does not export `RunnerPurgeWorkflowEntrypoint`:
+     a grep of the restored `worker/` found zero hits.
+   - A binding to a missing class would make the script upload fail. That is the expected Cloudflare behaviour; it
+     was not measured live.
+   - With both removed, `terraform validate` and `fmt -check` pass.
+3. Update the pins that `main.test.sh --guard-only` then fails on in the rehearsal. It reported exactly 4 FAIL lines:
+   - the closed-set violation "expected exactly 1 RUNNER_PURGE_WORKFLOW binding". In the same section, also drop
+     `cloudflare_workflow.runner_purge` from the workflow closed set and lower the `seen_workflows` floor to 1.
+   - the anchors of mutation rows M90, M91 and M92. Delete those three rows.
+   - The rehearsal did not cover two more updates. Drop `cloudflare_workflow.runner_purge` from the `none` set in
+     `runner-expected-sets.json`. Drop the node from `RCS_GUARD3_EXPECTED_NODES` in `tests/runner-closed-sets.sh`.
+     Both checks are skipped under `--guard-only`.
+4. Rebuild both bundles. Run the worker suite and `build-worker.ts --check`. Adjust
+   `apps/factory-runner/test/worker-runner.integration.test.ts`, which imports the Worker.
+5. Apply through `runner-apply.sh steady`.
+   - Expected plan: delete `cloudflare_workflow.runner_purge` and update both bundles. These addresses are outside
+     `runner_owned`, so `steady` admits them.
+   - The host, tunnel, Access and Doppler resources stay unchanged. With the old Worker, nothing dispatches to the
+     host. To retire the host after that, lower `runner_stage` one step per reviewed PR (the rollback sets in
+     `runner-expected-sets.json`).
+
+## Status-flip sweep
+
+Phase 5 task 5.5, run 2026-12-20. Scope: `knowledge-base/legal/`, `knowledge-base/engineering/operations/runbooks/`,
+`knowledge-base/engineering/architecture/diagrams/model.c4` and `views.c4`. Terms searched: `factory-runner`,
+`factory runner`, `stage runner`, `Gate 3`, `ADR-352`, on lines that also say `will`, `PLANNED`, `not built`,
+`proposed` or `does not exist`. Each hit is listed below with its anchor and what was done.
+
+Legal registers (CLO append-only wording, "on the merge of PR #14442", void if unmerged):
+
+1. `article-30-register.md` PA-42, `**Scope note (read first).**` ("STATUS: NOT LIVE — Gate 1 synthetic feasibility
+   spike only"). A dated bracket was appended: the runner is built but not provisioned, admits synthetic
+   `tenant-staging-*` only, and the status remains NOT LIVE for personal data.
+2. PA-42 `(d) Recipients` ("Hetzner Online GmbH (processor — EU stage-runner execution host `hel1`)"). A dated bracket
+   adds the dedicated Hetzner project, the EU location set `hel1`/`fsn1`/`nbg1`, the dedicated Better Stack source
+   `soleur-factory-runner-stg` and the runner's own Tunnel and Access app. A separate dated Superseded marker corrects
+   the entity `Better Stack s.r.o.` in that cell only.
+3. PA-42 `(e)` ("Hetzner `hel1` compute remains intra-EU"). No edit: still true for the whole set, since `fsn1` and
+   `nbg1` are in Germany. The (d) bracket records the widened set.
+4. PA-42 `(f) Envisaged retention periods` and `(g) Technical & organisational measures (Art. 32)`. These carry no
+   negative claim. Dated brackets were added per the CLO ruling (runner retention bounds; measures 10 to 17).
+5. PA-42 `(h) Lawful basis & data-subject rights` ("Prospective Gate 3+ (pre-Gate-3 counsel gate)"). No edit: it is
+   about Gate 3 authorization, not the build.
+6. `compliance-posture.md`, the `Hetzner Online GmbH` DPA row. One dated Notes-column sentence was added.
+7. `data-processing-agreement-template.md` item `4. **Access control.**` ("NOT LIVE for Customer Data pending Gate 3
+   authorization"). No edit: still true.
+8. `drafts/2026-12-15-counsel-brief-14053-ec1-ec5.md`, `**Runner limb (design only, ADR-352 `proposed`; not built).**`.
+   **Not edited:** this is a dated counsel brief, a historical record of what was sent for review. The PA-42 brackets
+   carry the current state. Residual for the CLO if counsel is re-briefed.
+9. `drafts/2026-12-15-pa42-docs-legal-lockstep-draft.md` ("ahead of Gate 3"). No edit: still true.
+
+Runbooks:
+
+10. `adr-344-factory-runner-tunnel-cutover.md`. The following hits were edited:
+    - the `> **STOP. Do not execute this runbook yet.** The Factory runner is not built` banner, which is kept under a
+      dated Superseded marker below a new status banner;
+    - "What this does" ("dedicated Hetzner runner (PLANNED, #14326)"), rewritten;
+    - `## 1. Topology (PLANNED, built by #14326)`, retitled;
+    - the §1 **Wire contract.** bullet ("v0 (proposed) ... ADR-352, proposed ... unsigned in v0"), which got a dated
+      Superseded bracket;
+    - the variable-gated staging paragraph ("they do not exist today"), rewritten with a dated marker;
+    - §2.2 item 1 ("ADR-352 moved from `proposed` to accepted"), which got a dated gate on PR #14442;
+    - §2.3 ("Each item below is false as of 2026-12-17"), which got a dated note on the five #14326 rows;
+    - §7.3 step 5 ("the separate decommission step #14326 writes"), replaced by the written decommission.
+11. No other runbook under `runbooks/` matched.
+
+C4:
+
+12. `model.c4` `factoryRunner` and its edges (PLANNED / not built) were rewritten in task 5.2 to "built, not
+    provisioned - Gate 3 target". After the edit the sweep finds no runner hit in `model.c4` or `views.c4`. The
+    remaining matches are unrelated: the `#14182` credential proxy and a GitHub Actions runner edge.
+
+Outside the sweep scope but fixed in the same pass: `apps/factory-orchestrator/README.md` ("stage runner is not built",
+"Runner wire contract v0 (proposed)", and the golden-vector path moved to `contract/fixtures/`).

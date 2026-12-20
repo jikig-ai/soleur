@@ -91,7 +91,8 @@
   "cloudflare_workers_custom_domain",
   "cloudflare_workers_script",
   "cloudflare_workers_script_subdomain",
-  "cloudflare_workflow"
+  "cloudflare_workflow",
+  "cloudflare_dns_record"
  ],
  "non_iac_stores": [
   "supabase.prd",
@@ -632,6 +633,25 @@
     "symmetric_key_bits": 256,
     "pqc_status": "symmetric-256-grover-safe"
    }
+  },
+  {
+   "store": "hcloud_volume.factory_runner_state",
+   "kind": "guest-luks-volume",
+   "device_binding": {
+    "volume": "hcloud_volume.factory_runner_state",
+    "attachment": "hcloud_volume_attachment.factory_runner_state",
+    "mapper": "factory-runner-state"
+   },
+   "at_rest": {
+    "mechanism": "luks",
+    "evidence": "apps/factory-runner/host/luks-open.sh, anchored on content (cq-cite-content-anchor-not-line-number): `luksFormat --batch-mode --type luks2` with `--cipher aes-xts-plain64 --key-size 512` (two 256-bit AES keys), run only when `cryptsetup isLuks` returns 1 AND `blkid` on the raw device returns 2 (CTO T9; any other signature, return code, size-0 node or failed attach wait fails closed), and MAPPER_NAME=\"factory-runner-state\" opened from /dev/disk/by-id/scsi-0HC_Volume_<id>. Key: random_password.runner_luks_key + doppler_secret.runner_luks_key (RUNNER_LUKS_KEY in soleur-factory-runner/stg, both prevent_destroy; apps/factory-orchestrator/infra/runner-doppler.tf), read at unlock by secrets-fetch.sh --print RUNNER_LUKS_KEY. Volume: apps/factory-orchestrator/infra/runner-volume.tf (10 GB, no format, delete_protection = true, prevent_destroy). The runner opens SQLite only when the .luks-mapper sentinel on the mount is a regular file (apps/factory-runner/src/state-mount.ts); the store holds only SHA-256 tenantIdHash and projectIdHash (ADR-352 D7, D9). Built by #14326 (PR #14442); not provisioned until the attended A1 apply creates the volume and A2 attaches it.",
+    "defends_against": "a seized or decommissioned Hetzner volume, a raw volume snapshot, a detached volume after host removal: unreadable without RUNNER_LUKS_KEY",
+    "does_not_defend": "root on the live host (the volume is unlocked while the host runs); a leaked runner Doppler read token plus access to the volume (the token reads RUNNER_LUKS_KEY); the Hetzner metadata service, which serves user_data carrying that read token to any host process (the container and non-root host services are cut off by the table inet factory_runner nftables drops, host root is not; the on-disk cloud-init copies are shredded after each boot's phase-1 fetch, best effort on ext4 because of its journal); a holder of HCLOUD_TOKEN_FACTORY (rescue mode exposes the metadata user_data and with it the read token); a reader of the R2 Terraform state (random_password.runner_luks_key is in state)",
+    "disclosed_as": "not-publicly-claimed",
+    "live_verification": "unavailable:host not provisioned until the attended A2 apply (#14326); the factory-runner-luks unit then logs its unlock result to Better Stack source soleur-factory-runner-stg",
+    "symmetric_key_bits": 256,
+    "pqc_status": "symmetric-256-grover-safe"
+   }
   }
  ],
  "connections": [
@@ -1164,6 +1184,75 @@
     "min_tls_version": "1.2",
     "pqc_kex": "vendor-blocked",
     "pqc_evidence": "Supabase managed PostgREST edge terminates TLS 1.2/1.3 with classical KEX only (no ML-KEM support announced as of 2026-12-16; ADR-343)"
+   }
+  },
+  {
+   "connection": "factory-orchestrator Worker -> factory-runner-staging.soleur.ai (Access edge -> dedicated runner tunnel -> cloudflared)",
+   "enforced_at": "apps/factory-orchestrator/worker/src/runner-tunnel-bridge.ts (assertRunnerEndpointAllowed: https only, factory-runner-staging.soleur.ai only); apps/factory-orchestrator/infra/runner-access.tf (non_identity service-token Access policy, service_auth_401_redirect = true); apps/factory-orchestrator/infra/runner-tunnel.tf (per-ingress origin_request.access required = true, team_name, aud_tag: configured at the origin; enforcement is not directly observable, because every service-token request carries the JWT); apps/factory-runner/host/factory-runner-cloudflared.service (TUNNEL_POST_QUANTUM=true); apps/factory-orchestrator/contract/canonical-hmac.ts (9-field HMAC both ways, signed runner responses)",
+   "in_transit": {
+    "tls": "TLS 1.3 at the Cloudflare edge for the runner hostname; edge to cloudflared over the tunnel's QUIC with post-quantum key agreement (TUNNEL_POST_QUANTUM=true); every request also carries the Access service token and the worker-to-runner HMAC, and every terminal answer is signed runner-to-worker-response",
+    "cert_verification": "on",
+    "does_not_defend": "a compromised Cloudflare edge; a stolen Access service token together with FACTORY_RUNNER_DISPATCH_HMAC_SECRET",
+    "disclosed_as": "not-publicly-claimed",
+    "min_tls_version": "1.3",
+    "pqc_kex": "hybrid-mlkem",
+    "pqc_evidence": "cloudflared TUNNEL_POST_QUANTUM=true pinned in apps/factory-runner/host/factory-runner-cloudflared.service (asserted by apps/factory-runner/host/host.test.sh); built by #14326, not provisioned; measured from the cloudflared connection log line after the attended A3 apply, and the edge hostname by scripts/probe-pqc-compliance.sh --host factory-runner-staging.soleur.ai in the #14327 runbook section 6 item 7"
+   }
+  },
+  {
+   "connection": "cloudflared -> factory-runner via host 127.0.0.1:8787 (loopback publish of the container port, same host)",
+   "enforced_at": "apps/factory-runner/host/factory-runner.service (ExecStart: dedicated bridge network factory-runner, publish -p 127.0.0.1:8787:8787 only, never --network host; CTO F14); apps/factory-orchestrator/infra/runner-tunnel.tf (ingress service http://127.0.0.1:8787)",
+   "in_transit": {
+    "tls": "none (loopback on one host, carrying requests already authenticated by Access and the 9-field HMAC; the same shape as the existing web tunnel loopback ingress rows)",
+    "cert_verification": "off",
+    "does_not_defend": "root on the runner host; an L2 neighbour reaching a 127.0.0.1-published port on Docker releases before 28.0 (moby #45610), mitigated by the zero-rule hcloud_firewall and Hetzner's routed /32 networking; the installed docker.io version is not yet measured (no host)",
+    "disclosed_as": "not-publicly-claimed",
+    "min_tls_version": "none",
+    "pqc_kex": "n/a-plaintext-exception",
+    "exception": {
+     "justification": "loopback plaintext between cloudflared and the runner on one host carries already-authenticated, HMAC-signed requests and never leaves the host; synthetic tenant-staging-* traffic only until production authorization",
+     "tracking_issue": "#14327",
+     "reevaluate_when": "the real-engine production-authorization gate (tenant data on the host)",
+     "expires_on": "2027-03-06"
+    }
+   }
+  },
+  {
+   "connection": "factory-runner -> factory-orchestrator Worker /v1/callbacks/stage (WORKER_ORIGIN, soleur-factory-orchestrator-staging.soleur.workers.dev)",
+   "enforced_at": "apps/factory-runner/src/callbacks.ts (postCallback over an https Agent with minVersion TLSv1.3); apps/factory-runner/src/config.ts (WORKER_ORIGIN host must equal the one allowlisted host, ALLOWED_WORKER_ORIGIN_HOSTS in apps/factory-orchestrator/contract/runner-wire.ts; CTO F22); apps/factory-orchestrator/infra/runner-cloud-init.yml (origin templated into the keyless render)",
+   "in_transit": {
+    "tls": "TLS 1.3 only (Node 24 OpenSSL default groups), certificate verified; each callback signed runner-to-worker with CALLBACK_HMAC_SECRET",
+    "cert_verification": "on",
+    "does_not_defend": "a stolen CALLBACK_HMAC_SECRET (forges callbacks); Cloudflare edge TLS termination",
+    "disclosed_as": "not-publicly-claimed",
+    "min_tls_version": "1.3",
+    "pqc_kex": "classical-exception",
+    "pqc_evidence": "Node 24 (v24.23.0 in the pinned base) may already offer X25519MLKEM768; the negotiated group is unmeasured until the first live callback after the attended A3 apply",
+    "pqc_exception": {
+     "justification": "the negotiated group is unmeasured until the first live callback after A3; Node 24 OpenSSL may already offer X25519MLKEM768; synthetic traffic only",
+     "tracking_issue": "#14327",
+     "reevaluate_when": "the runner logs its first live callback in staging and the negotiated group is recorded",
+     "expires_on": "2027-03-06"
+    }
+   }
+  },
+  {
+   "connection": "factory-runner host -> api.doppler.com, the per-source Better Stack ingest host and uptime.betterstack.com, mirror.gcr.io, github.com (pinned-commit clone)",
+   "enforced_at": "apps/factory-runner/host/secrets-fetch.sh (curl --tlsv1.3 --proto =https to the Doppler download API); apps/factory-runner/host/heartbeat.sh (curl --tlsv1.3 to the Better Stack heartbeat URL); apps/factory-runner/host/vector.toml (sink to https://<per-source ingest host>, tls.verify_certificate = true); apps/factory-runner/host/factory-runner.service (docker pull of the digest-pinned mirror.gcr.io base); apps/factory-orchestrator/infra/runner-cloud-init.yml and apps/factory-runner/host/bootstrap.sh (clone fetching refs/heads/main only with --filter=blob:none, merge-base --is-ancestor and rev-parse pin checks: integrity plus main ancestry, CTO F20)",
+   "in_transit": {
+    "tls": "TLS 1.3 for Doppler and Better Stack (curl --tlsv1.3); TLS 1.2+ for github.com and mirror.gcr.io, where integrity rests on the pinned commit id and the image digest, not the transport",
+    "cert_verification": "on",
+    "does_not_defend": "a compromised vendor endpoint; a stolen runner Doppler read token or Better Stack ingest token",
+    "disclosed_as": "not-publicly-claimed",
+    "min_tls_version": "1.2",
+    "pqc_kex": "classical-exception",
+    "pqc_evidence": "measured 2026-12-20 from a workstation (curl 8.23.0, OpenSSL 4.1.1): api.doppler.com, uptime.betterstack.com, an s<id>.eu-fsn-3.betterstackdata.com ingest host and mirror.gcr.io each completed a TLS 1.3-only handshake negotiating X25519MLKEM768 (knowledge-base/project/specs/feat-one-shot-14326-factory-runner-build/pr-body-notes.md, Phase 0.5); the host's own curl (Ubuntu 24.04, OpenSSL 3.0) offers no ML-KEM group, so the host leg stays classical",
+    "pqc_exception": {
+     "justification": "the runner host's Ubuntu 24.04 curl links OpenSSL 3.0, which offers no ML-KEM group, so the host's egress negotiates classical key exchange even though the vendors support X25519MLKEM768; clone and image integrity rest on the pinned commit and digest",
+     "tracking_issue": "#14327",
+     "reevaluate_when": "a post-A3 probe records the negotiated group per endpoint from the host, or the host image moves to an OpenSSL with X25519MLKEM768",
+     "expires_on": "2027-03-06"
+    }
    }
   }
  ],

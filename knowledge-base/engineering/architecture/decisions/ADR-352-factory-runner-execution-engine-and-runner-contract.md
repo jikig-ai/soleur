@@ -1,6 +1,6 @@
 ---
 title: "ADR-352 — Factory runner: execution engine and runner-side wire contract (Gate 3 runner design)"
-status: proposed
+status: accepted
 date: 2026-12-18
 plan: knowledge-base/project/plans/archive/20261218-160504-2026-12-18-docs-factory-runner-adr-execution-engine-plan.md
 spec: knowledge-base/project/specs/archive/20261218-160504-feat-factory-runner-adr-14326/spec.md
@@ -11,9 +11,18 @@ related: [ADR-344, ADR-349, ADR-331, ADR-235]
 
 # ADR-352 — Factory runner: execution engine and runner-side wire contract
 
-> **Status: `proposed` (2026-12-18). Design only.** Nothing in this ADR is built. Every runner, Worker and
-> infrastructure item below is PLANNED for the build PR under #14326, and this ADR moves to `accepted` only when that
-> build PR merges. The only present-tense description of the system is the "On `main` today:" list in Context.
+> **Status: `accepted` (2026-12-20, effective on the merge of PR #14442, the #14326 build PR). Built, not
+> provisioned.** The runner, the Worker obligations and the Terraform stages are on `main` from that merge. No runner
+> host, tunnel, Access app or runner Doppler project exists until the attended applies of the cutover runbook §3 run
+> under the two standing operator holds (Hetzner project and token; the attended apply). The present-tense
+> description of the system is "On `main` today (from the merge of PR #14442)" in the
+> [Addendum — 2026-12-20 (#14326)](#addendum--2026-12-20-14326-as-built), which also records every place the build
+> departs from the design text.
+>
+> **Superseded 2026-12-20 (#14326), as to the 2026-12-18 banner** "Status: `proposed` (2026-12-18). Design only.
+> Nothing in this ADR is built. Every runner, Worker and infrastructure item below is PLANNED for the build PR under
+> #14326, and this ADR moves to `accepted` only when that build PR merges." The design text below keeps its 2026-12-18
+> future tense as the design record; read each "will" and "PLANNED" through the Addendum.
 
 ## Context
 
@@ -26,7 +35,8 @@ binding, `opKey` dedupe, replay across restarts, purge ordering and log shipping
 staging sink to the runner is #14327, which stays blocked until the runner exists. The operator chose "design now,
 build later" on 2026-12-18 (D15), so this ADR records the runner design and the build is a later PR.
 
-On `main` today:
+On `main` on 2026-12-18 (the design-time record; superseded 2026-12-20 by "On `main` today (from the merge of PR
+#14442)" in the Addendum):
 
 - The Worker-side contract v0 (proposed) is ADR-344 §2.3.1 in
   `knowledge-base/engineering/architecture/decisions/ADR-344-factory-loop-orchestrator-and-internal-workflows.md`.
@@ -60,6 +70,8 @@ The factory runner will be a thin, separate TypeScript service on its own Hetzne
 and Doppler project. In v1 it will run only a `synthetic` engine and will implement the runner side of the ADR-344
 §2.3.1 contract with response signing, durable replay protection, a fail-closed encrypted state store, a hashed
 erasure record and a bounded workspace lifetime. Each decision below is PLANNED for the #14326 build PR.
+[**Superseded 2026-12-20 (#14326):** each decision is built by PR #14442, not provisioned. The Addendum records, per
+decision, where the build departs from the text below.]
 
 ### D1 — Engine
 
@@ -106,11 +118,19 @@ invariant of that ruling stands.
   config, so exactly one read token exists, and will check that its Terraform Doppler token can create a project before the first apply.
 - The runner's outbound fetch agent will set `minVersion: "TLSv1.3"` (Node's default floor is TLS 1.2).
 
+[**Amended 2026-12-20 (#14326, CTO T1, T10, F7, F8):** the read-token minting path, the Worker-side Doppler wording,
+the DNS-edit alias and the hcloud placeholder token are in Addendum A2. The 2026-12-18 measurement above (77, 65 and
+62 names) stands as measured.]
+
 ### D3 — Runtime
 
 TypeScript on Node 24, built on web-platform's pinned base image, using `node:sqlite` for state, with tests under
 `bun test` and a digest-pinned image. Changing the image will mean replacing the host (see Volume lifecycle for why
 the state volume survives that replace).
+
+[**Amended 2026-12-20 (#14326, CTO T2, F13, F20):** there is no image build and no registry. The host runs the
+digest-pinned `node:24-trixie-slim` base with the source of a pinned, main-ancestor commit mounted read-only
+("integrity plus main ancestry"); see Addendum A3.]
 
 ### D4 — HMAC module
 
@@ -134,6 +154,11 @@ responses with `FACTORY_RUNNER_DISPATCH_HMAC_SECRET`.
   map to `probe_error`; on dispatch it will map to `failed`. An unsigned purge `200` will not count as an
   acknowledgement: the cascade keeps retrying, and records `runner-unacknowledged` only when its retry window ends.
 - New golden vectors will pin the direction, including one for a signed purge `200`.
+
+[**Amended 2026-12-20 (#14326, CTO T5, T8):** the response wire shape (`x-soleur-signature` plus a fresh
+`x-soleur-timestamp`, the canonical input rebuilt from the Worker's own request, numeric `status` and `opKey` bound in
+the JSON body), the signed sink `202` and the hashed reconcile tenant field are in Addendum A5. Unsigned refusals can
+force a terminal failure but never a forged success.]
 
 #### Wire contract: `/v1/dispatch`
 
@@ -198,6 +223,9 @@ stale-attempt refusal in `apps/factory-orchestrator/worker/src/index.ts` runs on
 | `400`, `413` | abort, mark `abandoned`, never retry, log `callback_rejected` |
 | `401`, `503`, transport error | retry with a fresh nonce and jittered backoff, bounded by the stage deadline plus 15 min, then `abandoned` |
 
+[**Amended 2026-12-20 (#14326, CTO T6, F1):** callbacks carry an optional closed-enum `reason`, and in
+`hetzner_tunnel` mode `tenantIdHash` and `projectIdHash` instead of raw identifiers; see Addendum A5.]
+
 ### D6 — Nonces
 
 Nonces will persist in SQLite (WAL, `synchronous=FULL`) and commit in the same transaction as the `opKey` row, before
@@ -240,6 +268,10 @@ One SQLite file will hold three tables: `ops` (keyed by `(opKey, executionEpoch,
 - Every reconcile reply will echo `opKey`, `runId`, `executionEpoch` and `stageAttempt`, so the Worker can bind on all
   four (ADR-344's "reconcile reply binding" item).
 
+[**Amended 2026-12-20 (#14326, CTO T6, F1, F2, F4):** the reconcile reply binding rules (`earlier_attempt_active`,
+`stale_epoch_rejected`), the reconcile-before-`timed_out` step and the `ops` columns `project_id_hash` and `stage` are
+in Addendum A7.]
+
 ### D8 — Storage
 
 - The workspace root will be a 2 GiB tmpfs mounted `noexec,nosuid,nodev`. The host will run with no swap.
@@ -255,6 +287,10 @@ One SQLite file will hold three tables: `ops` (keyed by `(opKey, executionEpoch,
 `ops` and `erased_tenants` will store only the unsalted SHA-256 `tenantIdHash`, the same derivation the Worker uses.
 That hash is pseudonymous personal data under Art. 4(5), not anonymous data. The raw tenant ID will exist only in
 process memory during a stage; purge carries only the hash.
+
+[**Amended 2026-12-20 (#14326, CTO F21):** `project_id` is also stored only as `project_id_hash`, and one shared
+identifier validator refuses an `opKey`, `runId`, `projectId` or `stage` that embeds the raw tenant id; see Addendum
+A9.]
 
 ### D10 — Purge
 
@@ -274,6 +310,10 @@ will still get a `200` and a row.
   `runner-unacknowledged` means.
 - Reconcile `410` will be answered only when an `erased_tenants` row exists, and the Worker will map it to the cancel
   path only when its own tombstone confirms the erasure, otherwise `probe_error`.
+
+[**Amended 2026-12-20 (#14326, CTO T7, F6, F19):** the purge order, the first-expiry rule for `erased_tenants` (it
+supersedes `expires_at = max(existing, now + 30 d)`), the `RunnerPurgeWorkflow` and its hash-only params and receipt
+are in Addendum A10.]
 
 ### D11 — Lifetime
 
@@ -309,6 +349,9 @@ The runner will admit only synthetic `tenant-staging-*` tenants until PA-42 is L
 merges (prior CLO ruling, #14323). Any other tenant gets a signed 422 `tenant_not_admitted` on dispatch, which the Worker records as the stage's
 terminal failure reason. The Worker-side refusal of non-synthetic tenants in `hetzner_tunnel` mode is
 #14327's runbook precondition (ix).
+
+[**Amended 2026-12-20 (#14326, CTO T6):** the Worker records the refusal as `failed` with terminal reason
+`dispatch_tenant_not_admitted` (dispatch-side terminal reasons are `dispatch_<code>`).]
 
 ### D14 — Infra shape for the build PR
 
@@ -353,6 +396,11 @@ Build-PR verification items for origin Access validation:
 
 Either way, the 9-field HMAC will stay the authenticator the runner trusts; the Access check is defence in depth.
 
+[**Amended 2026-12-20 (#14326, CTO T11, T12, T15, T17, F7, F8, F11, F14, F15, F22, F23, F24):** the unstaged gating
+variable, the A1 Better Stack script, the A3 secret wait, the container hardening, the network shape (corrected T17(b)
+wording), the committed stage file and the `runner-apply.sh steady` chokepoint are in Addendum A14. The GHCR pull
+token named in the unstaged list above does not exist (T2).]
+
 ### D15 — Sequencing
 
 ADR and spec now, build later. The staging dispatch sink's PQC exception (`expires_on` 2027-03-06 in
@@ -364,47 +412,56 @@ before 2027-03-06, tracked on #14327.
 Everything in this ADR outside the "On `main` today:" list is PLANNED (status banner); the Obligation matrix is the
 build list. ADR-344 §2.3.1 stays "Worker-side contract v0 (proposed)" until the build PR merges.
 
+[**Superseded 2026-12-20 (#14326):** from the merge of PR #14442, the #14326 build PR, ADR-344 §2.3.1 points here
+as the ratified contract.]
+
 ### Volume lifecycle
 
 - The LUKS `hcloud_volume` will be a separate resource with `delete_protection = true` and `prevent_destroy`. It will
   survive every host replace, including the D3 image-change replace, by detach and re-attach.
 - cloud-init will guard `luksFormat` with `cryptsetup isLuks`. An unlock failure will fail closed (D8) and alert; it
   will never reformat.
+  [**Amended 2026-12-20 (#14326, CTO T9):** stricter than `isLuks` alone. `luksFormat` runs only when
+  `cryptsetup isLuks` returns 1 and `blkid` on the raw device returns 2 (no signature at all); any other signature,
+  return code, size-0 node or failed attach wait fails closed (`apps/factory-runner/host/luks-open.sh`).]
 - If the volume is lost anyway, the D6 fresh-store refusal covers replay and the Worker tombstone covers erasure.
 
 ## Obligation matrix
 
 The single owner of the build items. Every row is PLANNED for the #14326 build PR unless it names another owner.
+[**Superseded 2026-12-20 (#14326):** every row below is built by PR #14442 unless its Status cell says otherwise.
+The Status cells keep the 2026-12-18 value and carry the 2026-12-20 marker.]
 
 | Decision | Side | Status | Closes (ADR-344 §2.3.1 item) | Obligation |
 |---|---|---|---|---|
-| D1 Engine | runner | PLANNED | execution engine | `apps/factory-runner/` service with `StageEngine` and the `synthetic` engine |
-| D3 Runtime | runner | PLANNED | — | Node 24, `node:sqlite`, `bun test`, digest-pinned image |
-| D4 HMAC module | Worker | PLANNED | — | extract the builder and verifier out of `apps/factory-orchestrator/worker/src/workflow.ts` into the shared module; add `credentialGrade` vectors |
-| D4 HMAC module | runner | PLANNED | golden-vector conformance (runbook precondition 3) | import the shared module and pass every golden vector in CI |
-| D5 Response signing | runner | PLANNED | reconcile response signing; response authenticity row | sign every response the wire tables mark signed |
-| D5 Response signing | Worker | PLANNED | reconcile response signing | verify signatures on every signed response; missing or invalid maps to `probe_error` (reconcile) or `failed` (dispatch) |
-| D6 Nonces | runner | PLANNED | replay across restarts | durable nonces in the `ops` transaction; 503 `nonce_store_fresh` for a store younger than 300 s |
-| D6 Nonces | Worker | PLANNED | replay across restarts | replace the terminal `retryable_upstream` handling of 503 with bounded retry plus backoff covering the 300 s window (the 503 mapping itself already exists) |
-| D7 State | runner | PLANNED | dispatch dedupe by `opKey` | rows keyed by `(opKey, executionEpoch, stageAttempt)`; refusals decided before any write; insert before 202; 409 `duplicate_in_flight` with terminal-callback re-send; 409 `attempt_in_flight` while an earlier attempt runs; reconcile reads the highest attempt; restart abort with `runner_restart_aborted` callbacks; resume `pending` callbacks; log `callback_abandoned` |
-| D7 State | Worker | PLANNED | reconcile reply binding | bind reconcile replies on `runId`, `executionEpoch`, `stageAttempt` and `opKey`; add `stageAttempt` to the callback dedup key (`runId:opKey:executionEpoch:stageAttempt`); require `stageAttempt` on callbacks and refuse stale-attempt callbacks (D5 callbacks); retry and record `attempt_in_flight` per D7; accept the `runner_restart_aborted` failure reason |
-| D8 Storage | runner | PLANNED | — | tmpfs workspace root; SQLite only on the LUKS mapper path; 503 `state_store_unavailable` |
-| D10 Purge | runner | PLANNED | runner-side erasure source of truth | idempotent signed purge on `/v1/purge` (hash only); `erased_tenants`; reconcile checks `erased_tenants` first and answers 410 only with a row; purge golden vector |
-| D10 Purge | Worker | PLANNED | reconcile `410` mapping (table row) | map reconcile 410 `tenant_erased` to cancel only when `isTenantErased` confirms, else `probe_error`; tombstone check on every dispatch attempt; call purge after the R2 tombstone with durable retry for 23 h 30 min; add the tenant to the reconcile request if absent; record `runner-acknowledged` or `runner-unacknowledged` |
-| D11 Lifetime | runner | PLANNED | — | 400 above 23 h; kill at `timeoutMs − 60 s`; 23 h 30 min workspace bound; 15-minute sweeper deleting workspaces, `ops` rows at 30 days, nonces at 600 s and `erased_tenants` at `expires_at` |
-| D11 Lifetime | Worker | PLANNED | — | lower the accepted `timeoutMs` bound to 23 h in `hetzner_tunnel` mode, as a refusal, in or before the enabling PR |
-| Dispatch mapping | Worker | PLANNED | — | retry 429 honouring `Retry-After`; 400 `stage_timeout_exceeds_runner_cap` and 422 `tenant_not_admitted` (D13) are terminal `failed`, the code recorded as the reason; 409 `duplicate_in_flight` waits for the callback; 409 `attempt_in_flight` per D7 |
-| `dispatchMode` on `/health` | Worker | PLANNED (#14327, CTO F4b, or the #14326 build PR if it lands first) | — | observable dispatch mode |
-| D12 Logs | infra | PLANNED | log shipping (runbook precondition vii) | journald settings, Vector allowlist rows and drift fixture, Better Stack test marker |
-| D14 Infra | infra | PLANNED | topology | Terraform stages A1/A2/A3 and the unstaged resources (D14), firewall, volume, tunnel, Access app and service token, `random_password`, runner Doppler project, decommission step |
-| D14 Access | infra | PLANNED | — | per-ingress `origin_request.access`, with the service-token JWT probe (a) |
-| D2 Worker Doppler wording | infra | PLANNED | — | `apps/factory-orchestrator/infra/access.tf`, `apps/factory-orchestrator/infra/variables.tf` and `apps/factory-orchestrator/infra/outputs.tf` call `soleur/dev_factory_staging` "isolated", but it is a branch of `soleur/dev` sharing 62 inherited secret names (measured 2026-12-18, names only); correct the wording and decide whether that config should stop inheriting from `soleur/dev` |
-| Posture | infra | PLANNED | — | encryption-posture ledger rows for the new connections and volume; Access service-token expiry notification coverage |
-| Legal | infra | PLANNED | — | Hetzner posture row and Article 30 PA-42 recipient entry, worded "on the merge of PR #N"; Privacy Policy §5.14 disclosure of the runner as a further Better Stack log emitter (`tenantIdHash`, Better Stack retention) |
+| D1 Engine | runner | PLANNED; built 2026-12-20 (PR #14442) | execution engine | `apps/factory-runner/` service with `StageEngine` and the `synthetic` engine |
+| D3 Runtime | runner | PLANNED; built 2026-12-20 (PR #14442) | — | Node 24, `node:sqlite`, `bun test`, digest-pinned image |
+| D4 HMAC module | Worker | PLANNED; built 2026-12-20 (PR #14442) | — | extract the builder and verifier out of `apps/factory-orchestrator/worker/src/workflow.ts` into the shared module; add `credentialGrade` vectors |
+| D4 HMAC module | runner | PLANNED; built 2026-12-20 (PR #14442) | golden-vector conformance (runbook precondition 3) | import the shared module and pass every golden vector in CI |
+| D5 Response signing | runner | PLANNED; built 2026-12-20 (PR #14442) | reconcile response signing; response authenticity row | sign every response the wire tables mark signed |
+| D5 Response signing | Worker | PLANNED; built 2026-12-20 (PR #14442) | reconcile response signing | verify signatures on every signed response; missing or invalid maps to `probe_error` (reconcile) or `failed` (dispatch) |
+| D6 Nonces | runner | PLANNED; built 2026-12-20 (PR #14442) | replay across restarts | durable nonces in the `ops` transaction; 503 `nonce_store_fresh` for a store younger than 300 s |
+| D6 Nonces | Worker | PLANNED; built 2026-12-20 (PR #14442) | replay across restarts | replace the terminal `retryable_upstream` handling of 503 with bounded retry plus backoff covering the 300 s window (the 503 mapping itself already exists) |
+| D7 State | runner | PLANNED; built 2026-12-20 (PR #14442) | dispatch dedupe by `opKey` | rows keyed by `(opKey, executionEpoch, stageAttempt)`; refusals decided before any write; insert before 202; 409 `duplicate_in_flight` with terminal-callback re-send; 409 `attempt_in_flight` while an earlier attempt runs; reconcile reads the highest attempt; restart abort with `runner_restart_aborted` callbacks; resume `pending` callbacks; log `callback_abandoned` |
+| D7 State | Worker | PLANNED; built 2026-12-20 (PR #14442) | reconcile reply binding | bind reconcile replies on `runId`, `executionEpoch`, `stageAttempt` and `opKey`; add `stageAttempt` to the callback dedup key (`runId:opKey:executionEpoch:stageAttempt`); require `stageAttempt` on callbacks and refuse stale-attempt callbacks (D5 callbacks); retry and record `attempt_in_flight` per D7; accept the `runner_restart_aborted` failure reason |
+| D8 Storage | runner | PLANNED; built 2026-12-20 (PR #14442) | — | tmpfs workspace root; SQLite only on the LUKS mapper path; 503 `state_store_unavailable` |
+| D10 Purge | runner | PLANNED; built 2026-12-20 (PR #14442) | runner-side erasure source of truth | idempotent signed purge on `/v1/purge` (hash only); `erased_tenants`; reconcile checks `erased_tenants` first and answers 410 only with a row; purge golden vector |
+| D10 Purge | Worker | PLANNED; built 2026-12-20 (PR #14442) | reconcile `410` mapping (table row) | map reconcile 410 `tenant_erased` to cancel only when `isTenantErased` confirms, else `probe_error`; tombstone check on every dispatch attempt; call purge after the R2 tombstone with durable retry for 23 h 30 min; add the tenant to the reconcile request if absent; record `runner-acknowledged` or `runner-unacknowledged` |
+| D11 Lifetime | runner | PLANNED; built 2026-12-20 (PR #14442) | — | 400 above 23 h; kill at `timeoutMs − 60 s`; 23 h 30 min workspace bound; 15-minute sweeper deleting workspaces, `ops` rows at 30 days, nonces at 600 s and `erased_tenants` at `expires_at` |
+| D11 Lifetime | Worker | PLANNED; built 2026-12-20 (PR #14442) | — | lower the accepted `timeoutMs` bound to 23 h in `hetzner_tunnel` mode, as a refusal, in or before the enabling PR |
+| Dispatch mapping | Worker | PLANNED; built 2026-12-20 (PR #14442) | — | retry 429 honouring `Retry-After`; 400 `stage_timeout_exceeds_runner_cap` and 422 `tenant_not_admitted` (D13) are terminal `failed`, the code recorded as the reason; 409 `duplicate_in_flight` waits for the callback; 409 `attempt_in_flight` per D7 |
+| `dispatchMode` on `/health` | Worker | PLANNED (#14327, CTO F4b, or the #14326 build PR if it lands first); built 2026-12-20 in PR #14442 (CTO T13) | — | observable dispatch mode |
+| D12 Logs | infra | PLANNED; built 2026-12-20 (PR #14442) | log shipping (runbook precondition vii) | journald settings, Vector allowlist rows and drift fixture, Better Stack test marker |
+| D14 Infra | infra | PLANNED; built 2026-12-20 (PR #14442) | topology | Terraform stages A1/A2/A3 and the unstaged resources (D14), firewall, volume, tunnel, Access app and service token, `random_password`, runner Doppler project, decommission step |
+| D14 Access | infra | PLANNED; built 2026-12-20 (PR #14442) | — | per-ingress `origin_request.access`, with the service-token JWT probe (a) |
+| D2 Worker Doppler wording | infra | PLANNED; built 2026-12-20 in PR #14442: wording corrected, the branch config kept (CTO T10) | — | `apps/factory-orchestrator/infra/access.tf`, `apps/factory-orchestrator/infra/variables.tf` and `apps/factory-orchestrator/infra/outputs.tf` call `soleur/dev_factory_staging` "isolated", but it is a branch of `soleur/dev` sharing 62 inherited secret names (measured 2026-12-18, names only); correct the wording and decide whether that config should stop inheriting from `soleur/dev` |
+| Posture | infra | PLANNED; built 2026-12-20 (PR #14442) | — | encryption-posture ledger rows for the new connections and volume; Access service-token expiry notification coverage |
+| Legal | infra | PLANNED; superseded 2026-12-20: the Article 30 PA-42 and compliance-posture edits are built in PR #14442, the Privacy Policy §5.14 disclosure is deferred (CLO, Addendum A-Legal) | — | Hetzner posture row and Article 30 PA-42 recipient entry, worded "on the merge of PR #N"; Privacy Policy §5.14 disclosure of the runner as a further Better Stack log emitter (`tenantIdHash`, Better Stack retention) |
 
 ## PLANNED, not built
 
-Build items: see Obligation matrix.
+Build items: see Obligation matrix. [**Superseded 2026-12-20 (#14326):** the build items are built by PR #14442 and
+not provisioned. The production-authorization gates below stay open: PR #14442 clears none of them.]
 
 Production-authorization gates, none of which the #14326 build PR clears:
 
@@ -420,16 +477,18 @@ Production-authorization gates, none of which the #14326 build PR clears:
 ## Credential inventory and first-revoke order
 
 In first-revoke order for the compromise runbook. Every credential is PLANNED.
+[**Amended 2026-12-20 (#14326):** built in PR #14442 and created only by the attended applies. Rows 2, 6 and 7 carry
+in-cell amendments; the rows added by the build are in Addendum A-Cred.]
 
 | # | Credential | Held by | Read by | Rotation and revoke path |
 |---|---|---|---|---|
 | 1 | cloudflared tunnel token | runner Doppler project | runner host cloudflared | rotate the tunnel secret through the Cloudflare API (`PATCH` on the tunnel, cutover runbook §7.2 step 1), then replace the host; revoking it disconnects the origin first, so a stolen connector cannot impersonate the runner |
-| 2 | config-scoped Doppler read token | runner host | runner service at boot | revoke every service token on the runner config in Doppler, then re-issue through the build PR's minting path; it unlocks every secret below, which is why it is second |
+| 2 | config-scoped Doppler read token | runner host | runner service at boot | revoke every service token on the runner config in Doppler, then re-issue through the build PR's minting path; it unlocks every secret below, which is why it is second. [**Amended 2026-12-20 (CTO T1 and its order refinement):** minted outside Terraform by `apps/factory-orchestrator/infra/scripts/mint-runner-read-token.sh mint` inside the attended `runner-apply.sh` host-stage apply, templated into `user_data` (a hash in state on the pinned hcloud 1.63.0 provider), read by `secrets-fetch.sh` (root) from the metadata endpoint; the old tokens are revoked with `--revoke-others` only after the new host's first `runner_heartbeat` line; the R-compromise revoke is `--revoke-all`.] |
 | 3 | dispatch HMAC secret (`FACTORY_RUNNER_DISPATCH_HMAC_SECRET`) | one `random_password`, copied to the Worker and the runner | Worker (sign requests, verify responses), runner (verify requests, sign responses) | one Terraform apply regenerates both copies |
 | 4 | callback HMAC secret (`CALLBACK_HMAC_SECRET`) | one `random_password`, copied to the Worker and the runner | runner (sign callbacks), Worker (verify) | one Terraform apply regenerates both copies |
 | 5 | LUKS volume key | runner Doppler project | cloud-init at unlock | add a new keyslot, re-key, remove the old slot; keyward release is a production gate |
-| 6 | Better Stack source token | runner Doppler project | Vector on the runner host | rotate the source token in Better Stack and update the config |
-| 7 | GHCR pull token (only if the image is private) | runner Doppler project | container runtime at pull | revoke in GitHub and re-issue |
+| 6 | Better Stack source token | runner Doppler project | Vector on the runner host | rotate the source token in Better Stack and update the config [**Amended 2026-12-20 (CTO T12):** stored as `BETTERSTACK_INGEST_TOKEN` in `soleur-factory-runner/stg` by `create-betterstack-source.sh` (value on stdin, never argv), beside `BETTERSTACK_HEARTBEAT_URL`; not a Terraform resource] |
+| 7 | GHCR pull token (only if the image is private) | runner Doppler project | container runtime at pull | revoke in GitHub and re-issue [**Superseded 2026-12-20 (CTO T2): this credential does not exist.** No image is built or pulled from GHCR; the host pulls the public digest-pinned base from `mirror.gcr.io` with no credential. The row stays only as the record of the 2026-12-18 design.] |
 
 The Access service token (`FACTORY_RUNNER_ACCESS_CLIENT_ID`, `FACTORY_RUNNER_ACCESS_CLIENT_SECRET`) is Worker-held,
 not runner-held; it rotates per `knowledge-base/engineering/operations/runbooks/cloudflare-service-token-rotation.md`.
@@ -448,8 +507,16 @@ not runner-held; it rotates per `knowledge-base/engineering/operations/runbooks/
   the Better Stack retention, out of purge's reach.
 - The runner will be a further Better Stack log emitter; the build PR adds it to Privacy Policy §5.14 (Obligation
   matrix, Legal row).
+  [**Superseded 2026-12-20 (#14326, CLO ruling):** the build PR does not edit §5.14. No personal data reaches Better
+  Stack from the runner before production authorization (admission is synthetic-only), and a lone §5.14 edit would
+  break CLO Ruling L1 (PA-42 lockstep publication). The §5.14, §5.7 and `docs/legal/sub-processors.md` runner
+  disclosure moves into the PA-42 lockstep publication at production authorization, tracked by a deferral issue
+  filed with PR #14442.]
 - The Hetzner posture row and the Article 30 PA-42 recipient entry will be edited by the build PR, worded "on the
   merge of PR #N". This PR edits no `docs/legal/*` file.
+  [**Amended 2026-12-20 (#14326):** done in PR #14442 as dated brackets on PA-42 (scope note, (d), (f), (g)) and one
+  Notes sentence on the Hetzner row of `knowledge-base/legal/compliance-posture.md`, each worded "on the merge of PR
+  #14442". PR #14442 edits no `docs/legal/*` file either.]
 - The EC-4 runner limb is added to the unsent L1a counsel brief
   `knowledge-base/legal/drafts/2026-12-15-counsel-brief-14053-ec1-ec5.md`.
 
@@ -476,6 +543,322 @@ not runner-held; it rotates per `knowledge-base/engineering/operations/runbooks/
   the engine, so the real engine will not reopen them. Tenant-to-tenant isolation on the runner does depend on it and
   is a production-authorization gate.
 - The Worker takes on the PLANNED rows in the Obligation matrix; ADR-344 §2.3.1 points here instead of copying them.
+
+## Addendum — 2026-12-20 (#14326): as built
+
+Dated record, appended by the #14326 build PR (PR #14442). Plan:
+`knowledge-base/project/plans/2026-12-20-feat-factory-runner-build-adr-352-plan.md`. Rulings (CTO T1-T17, F1-F24,
+CLO): `knowledge-base/project/specs/feat-one-shot-14326-factory-runner-build/decision-challenges.md`. This addendum
+supersedes the 2026-12-18 design text only where an item says so; every 2026-12-18 measurement above stands as
+measured. Nothing in it is provisioned: each live resource appears only through the attended applies of
+`knowledge-base/engineering/operations/runbooks/adr-344-factory-runner-tunnel-cutover.md` §3, under the two standing
+operator holds.
+
+### On `main` today (from the merge of PR #14442)
+
+- **Shared contract**, `apps/factory-orchestrator/contract/`: `canonical-hmac.ts` (Web Crypto and `TextEncoder`
+  only: the 9-field builder and verifier, `signCanonicalHmacResponse` and `verifyCanonicalHmacResponse`,
+  `tenantIdHash` and `projectIdHash`), `runner-wire.ts` (wire tables, error codes, callback reasons, the identifier
+  validator and every numeric bound) and `bytes.ts`. The golden fixture moved to
+  `apps/factory-orchestrator/contract/fixtures/canonical-hmac-golden-vectors.json`: the 8 primitive vectors
+  (`credentialGrade: false`) plus 9 synthesized credential-grade vectors (48-byte material): one per direction for
+  all five directions, the signed `202` and `409` responses, the purge request and the signed purge `200`. The Worker
+  and the runner both import the module by relative `.ts` path (T4); neither keeps a copy.
+- **Worker obligations**, `apps/factory-orchestrator/worker/src/`: response verification on dispatch and reconcile;
+  `dispatchWithRetries`, one shared attempt budget per call (`DISPATCH_RETRY_ATTEMPT_BUDGET = 120` `step.do`
+  attempts) for 429, `attempt_in_flight` and the unsigned 503 codes; the reconcile binding rules; the hashed callback
+  envelope in `hetzner_tunnel` mode; the 23 h `timeoutMs` refusal in `hetzner_tunnel` mode; `RunnerPurgeWorkflow`
+  (`runner-purge-workflow.ts`); `dispatchMode` on `/health`; `RUNNER_TELEMETRY_EVENTS` in `telemetry.ts`. The staging
+  dispatch sink signs its `202`, so response verification also runs in `staging_sink` mode.
+  `WORKFLOW_STEP_BUDGET = 1_024` in `runner-wire.ts` is the Workers Free figure from the Cloudflare Workflows limits
+  page (read 2026-12-20: 1,024 steps on Free, 10,000 by default on Paid; `step.sleep` does not count), the smallest
+  documented value, so the retry budget holds on either plan.
+- **Runner**, `apps/factory-runner/`: a zero-dependency Node 24 service (`node:http`, `node:sqlite`, Web Crypto), run
+  from source with type stripping. `src/` holds the routes, the store, the stage runner, the synthetic engine
+  (`engine/synthetic.ts`, a pure-JS git object writer, T3), signed callbacks, the sweeper and restart recovery. The
+  package has no `dependencies` key and no lockfile. `apps/factory-runner/README.md` is the layout reference.
+- **Host**, `apps/factory-runner/host/`: `bootstrap.sh`, `luks-open.sh`, `secrets-fetch.sh`, `heartbeat.sh`,
+  `vector.toml`, `factory-runner.nft`, `journald-factory-runner.conf`, `docker-daemon.json` and ten systemd unit
+  files (see A14).
+- **Terraform** in the existing root `apps/factory-orchestrator/infra/`: `runner-variables.tf`, `runner-guards.tf`,
+  `runner-access.tf`, `runner-doppler.tf`, `runner-volume.tf`, `runner-host.tf`, `runner-tunnel.tf`,
+  `runner-tunnel-up.tf`, `runner-cloud-init.yml`; `cloudflare_workflow.runner_purge` and the `RUNNER_PURGE_WORKFLOW`
+  binding in `worker.tf`; the committed `runner.auto.tfvars` (`runner_stage = "none"`, `runner_enabled = false`);
+  the Guard 1 table `runner-expected-sets.json`; and the scripts in `apps/factory-orchestrator/infra/scripts/`
+  (`runner-apply.sh`, `runner-plan-shape.sh`, `mint-runner-read-token.sh`, `create-betterstack-source.sh`,
+  `runner-access-jwt-probe.sh`, `runner-observability-probe.sh`, `runner-decommission-offtf.sh`).
+- **Not on `main` and not live:** no runner host, tunnel, Access app, runner Doppler project, Better Stack source or
+  runner heartbeat exists. The Worker has no `FACTORY_DISPATCH_MODE` and no `FACTORY_RUNNER_*` binding (#14327, Apply
+  B), so it still dispatches to the staging sink, and no runner purge config resolves.
+
+### A2 — D2 Isolation (CTO T1 and its order refinement, T10, F7, F8, F10, F12)
+
+- The runner Doppler project is `soleur-factory-runner` with one environment, `stg` (`doppler_project.factory_runner`,
+  `doppler_environment.factory_runner_stg`, both `prevent_destroy`). This fixes the name D2 called provisional.
+- **Read token (T1).** Minted outside Terraform by `mint-runner-read-token.sh mint`, which `runner-apply.sh` runs inside
+  the attended host-stage apply. The owner reviews a plan made with the sentinel `UNMINTED`, which holds no
+  credential. At `--apply` the wrapper mints one token named `factory-runner-host-<utc>`, checks it against the Doppler
+  download API for the A1 secret names, re-plans, refuses unless the change set equals the reviewed one, and applies.
+  The value goes to Terraform as a sensitive variable templated into `user_data`; the server carries
+  `ignore_changes = [user_data]`, so state holds only the provider's hash. An `EXIT` trap revokes the new slug on any
+  failure before the apply succeeds. **Order (T1 refinement):** the new token is minted first, and the other tokens are
+  revoked with `--revoke-others <slug>` only after a `runner_heartbeat` line timestamped after the apply's start
+  arrives, so an abandoned apply never strands the running host. The wrapper prints the token count after every host
+  or `tunnel_up` run.
+- **Recorded exceptions.** The out-of-Terraform mint departs from AP-001 (Terraform-only provisioning) and from
+  `hr-tf-variable-no-operator-mint-default`. Both are accepted here because D2 forbids the read token in Terraform
+  state, and the mint is a committed script, not a human step. The same AP-001 departure covers the
+  script-created Better Stack log source (A14, T12).
+- **Worker-side Doppler (T10).** The Worker-side copies stay in `soleur/dev_factory_staging`. The word "isolated" is
+  removed from `access.tf`, `variables.tf` and `outputs.tf`. Its inheritance from `soleur/dev` is accepted, because no
+  machine token is minted for it and only Terraform reads it. `main.test.sh` asserts the root declares no
+  `doppler_service_token`. This answers the Obligation matrix's "decide whether that config should stop inheriting":
+  it keeps inheriting.
+- **Secret distinctness (F10).** The runner dispatch secret is `random_password.runner_dispatch_hmac_secret` (48
+  characters), distinct from the sink's `FACTORY_DISPATCH_HMAC_SECRET`. No runner secret is shared with web-platform
+  or the sink. `CALLBACK_HMAC_SECRET` (`random_password.callback_hmac_secret`) is the one named shared secret, pinned by
+  address in `main.test.sh`.
+- **DNS credential (F7).** `cloudflare_dns_record.factory_runner` is the only resource of a second provider alias,
+  `cloudflare.dns`, whose token is `soleur/prd_terraform` `CF_API_TOKEN_DNS_EDIT` (Zone.DNS:Edit on soleur.ai), read
+  at apply time. The factory root therefore holds a production-zone DNS token during an apply; `main.test.sh` asserts
+  exactly one resource uses the alias. Measured at plan time: `CF_FACTORY_API_TOKEN` 403 and `CF_API_TOKEN_DNS_EDIT`
+  200 on the zone's DNS records.
+- **hcloud provider (F8, F12).** Pinned `~> 1.63.0`, lock 1.63.0. The token is
+  `coalesce(var.hcloud_token_factory, format("%064d", 0))`, because the provider refuses a null or short token at
+  configure time even with zero hcloud resources; `terraform_data.runner_guard` requires a 64-character token
+  whenever `runner_enabled`. Raising the pin needs a fresh `userDataHashSum` measurement (the hash-only state claim
+  was measured on 1.63.0 and 1.70.0 only).
+
+### A3 — D3 Runtime (CTO T2, F13, F20)
+
+- **No registry, no image build (T2).** Cloud-init clones the public repository at a pinned 40-character commit and
+  runs the runner with `docker run` of the digest-pinned base `mirror.gcr.io/library/node:24-trixie-slim`, with the
+  checkout bind-mounted read-only and `node apps/factory-runner/src/main.ts` as the command. The default of
+  `runner_base_image_digest` equals web-platform's Dockerfile digest (`sha256:83079001…2143`, Node v24.23.0), with a
+  parity test. Either pin changing replaces the host (`terraform_data.runner_host_inputs`, `replace_triggered_by`).
+- **Provenance (F20, amends T2): "integrity plus main ancestry".** Cloud-init fetches only `refs/heads/main`
+  (`--filter=blob:none`, never a by-SHA fetch, which can return pull-request and fork objects) and fails closed
+  unless the pin is an ancestor of the fetched main tip, `git rev-parse HEAD` equals the pin and the checkout is
+  unmodified (`bootstrap.sh` `verify_provenance`). `runner-apply.sh` repeats the ancestry check, and a
+  `runner-closed-sets.sh` row checks the committed `runner_commit_sha` in CI.
+- **Measured on the pinned base, 2026-12-20:** `await import("node:sqlite")` prints no `ExperimentalWarning`, so the
+  unit runs plain `node` with no `--disable-warning` flag.
+- **Type-check toolchain (F13).** The runner borrows web-platform's locked TypeScript 5.9.3 and `@types/node` 22.19.15.
+  The types lag the Node 24 runtime by one major; the runner `typecheck` script is a developer aid outside the
+  required check, and the authority is `apps/factory-runner/test/node-runtime.test.sh`, which runs the service in
+  the pinned image. The Worker type-check is a CI step.
+
+### A5 — D5 Response signing and callbacks (CTO T5, T6, T8, F1, F9)
+
+- **Response wire shape (T5).** A signed response carries only `x-soleur-signature` and a fresh `x-soleur-timestamp`.
+  The Worker rebuilds the canonical input from its own request (method, path, nonce, `opKey`, `executionEpoch`) with
+  direction `runner-to-worker-response`. Every signed body is JSON with a numeric `status` and the `opKey` (error
+  bodies add `code`). `verifyCanonicalHmacResponse` checks the skew, the signature, `body.status` equal to the HTTP
+  status and `body.opKey` equal to the request's, with no nonce store. A response signed for request A fails against
+  request B.
+- **Sink signing (T5).** The staging dispatch sink signs its `202`, so verification runs in `staging_sink` mode too.
+- **Reconcile tenant field (T8).** The reconcile body carries `tenantIdHash`, never `tenantId`.
+- **What an unsigned answer can do.** A missing or invalid signature on a signed dispatch status commits `failed` with
+  `dispatch_response_signature_invalid`; on reconcile it is `probe_error`. An unsigned refusal (429, 503) can at most
+  exhaust the retry budget into a terminal failure (`dispatch_runner_busy_exhausted`, `dispatch_retryable_upstream`),
+  never a forged success. An unsigned 400 or 401 never yields `response_signature_invalid`.
+- **Callback reason channel (T6).** An optional closed-enum `reason` (`timeout`, `runner_restart_aborted`,
+  `stage_error`); `outcome` stays `succeeded` or `failed`, and `reason` with `succeeded` is a 400. `reason=timeout`
+  maps to `timed_out` with terminal reason `stage_timeout`; the others map to `failed` with
+  `stage_failed_<reason>`. Reconcile `found_completed` carries the same optional `reason`. Dispatch-side terminal
+  reasons are `dispatch_<code>`. There is no `purge_aborted` callback.
+- **Hashed callback identity (F1).** In `hetzner_tunnel` mode a callback carries `tenantIdHash` and `projectIdHash`,
+  never the raw ids (a raw `tenantId` is refused 400). The Worker compares the hash with `sha256(run.tenantId)` and
+  reads the tombstone by hash.
+- **Dispatch mapping.** 429 honours `Retry-After`; the unsigned 503 codes retry at 15, 30, 60, 120 and 120 s; an edge
+  502 maps to `reconcile_by_op_key` (F9: the origin may have committed the row and lost the `202`), and 530 stays
+  terminal.
+
+### A6 — D6 Nonces
+
+- As designed. D6's "Host stage A2 will destroy the old host before creating the new one" is built as the
+  delete-then-create replace sets of `runner-expected-sets.json` (`host-replace`, `generation-rotation`,
+  `callback-rotation`). Before any plan that deletes or replaces the server or its volume attachment,
+  `runner-apply.sh` requests a Hetzner shutdown and polls, with a bound, until the server is `off`, so the LUKS mapper
+  and SQLite close before the volume moves.
+
+### A7 — D7 State and restart (CTO F1, F2, F3, F4)
+
+- `ops` also stores `project_id_hash` and `stage` (F1), so a restart callback can be signed and sent without a raw id.
+- **Reconcile binding (F2).** `opKey` and `runId` bind exactly. A lower `(executionEpoch, stageAttempt)` in the reply
+  gives `earlier_attempt_active`, which is retried in the `attempt_in_flight` loop and never committed; a higher one
+  gives the terminal `reconcile_stale_epoch_rejected`; `not_found` echoes the request.
+- **Fresh store (F3).** Reconcile keeps the `nonce_store_fresh` refusal; the Worker retries both unsigned 503 codes in
+  its 15/30/60/120/120 s step loop before `probe_error`.
+- **Wait timeout (F4).** In `hetzner_tunnel` mode a `waitForEvent` timeout runs one reconcile step before committing
+  `timed_out`. A bound `found_completed` commits that outcome.
+- The callback dedup key includes `stageAttempt`.
+
+### A8 — D8 Storage
+
+- The workspace root is a container tmpfs, `--tmpfs /workspaces:rw,noexec,nosuid,nodev,size=2g`. The container runs
+  with `--memory 3g --memory-swap 3g`, and cloud-init disables swap on the host.
+- SQLite opens only when the `.luks-mapper` sentinel on the mount is a regular file, with `journal_mode=WAL`,
+  `synchronous=FULL` and `secure_delete=ON`.
+
+### A9 — D9 Tenant identifiers (CTO F21)
+
+- `project_id` is stored only as `project_id_hash`, checked against the callback's `projectIdHash`.
+- One shared validator in `contract/runner-wire.ts` refuses an `opKey`, `runId`, `projectId` or `stage` that fails the
+  segment rule or the length cap, or that embeds the raw tenant id. The Worker and the runner both enforce it.
+
+### A10 — D10 Purge (CTO T7, F6, F19)
+
+- **Runner order.** (1) One transaction deletes the tenant's `ops` rows and writes `erased_tenants` with
+  `INSERT ... ON CONFLICT(tenant_id_hash) DO UPDATE SET expires_ms = excluded.expires_ms WHERE
+  erased_tenants.expires_ms <= :now`. (2) The tenant's running stages are aborted in the same tick. (3) Their
+  workspaces are removed after the engines settle. (4) The signed `200` reports the real counts. **Supersedes**
+  "`expires_at = max(existing, now + 30 d)`, so a retry refreshes it without resetting it": the first expiry stands
+  and only an expired, unswept row is renewed (F19), so a retry can never extend the record past its 30-day purpose.
+- **Worker (T7, as amended by F6 and F19).** `RunnerPurgeWorkflow`, deployed as Cloudflare workflow
+  `soleur-factory-runner-purge-staging` (`cloudflare_workflow.runner_purge`, `jurisdiction = "eu"`, binding
+  `RUNNER_PURGE_WORKFLOW`). The erase handler creates instance `purge-<tenantIdHash>` right after
+  `installTenantTombstone`, whenever a runner purge config resolves, **regardless of dispatch mode** (F6 supersedes
+  T7's "started only in `hetzner_tunnel` mode": a mode rollback leaves tenant hashes on the runner). An
+  already-existing errored, terminated or unacknowledged instance is followed by `purge-<hash>-r<n>`, up to `-r5`.
+  Instance params are exactly `{tenantIdHash, deadlineMs}` and every step result carries the hash only (F19). It
+  retries from 30 s, doubling to a 30 min cap, inside the 23 h 30 min deadline, and stops once the tombstone is absent
+  or expired. It writes the receipt `v1/erased-tenants/<tenantIdHash>.runner-receipt.json` under the existing
+  `erased-tenants-30d` lifecycle rule (F19 supersedes T7's `erasure-receipts/<hash>/runner.json`), recording
+  `runner-acknowledged` or `runner-unacknowledged`, and emits `runner_purge_acknowledged` or
+  `runner_purge_unacknowledged` (also from its final catch).
+- The path cannot run before #14327 binds the runner purge URL; its alert belongs to #14327's precondition (viii).
+
+### A11 — D11 Lifetime (CTO T14)
+
+- The Worker refuses, never clamps, a `timeoutMs` above `MAX_HETZNER_TUNNEL_STAGE_TIMEOUT_MS = 82_800_000` in
+  `hetzner_tunnel` mode, at ingress and again in the Workflow, with reason `timeout_ms_exceeds_hetzner_tunnel_cap`.
+  `staging_sink` keeps the 24 h bound. This lands in the build PR, before the enabling PR.
+- The runner also refuses a `timeoutMs` below its 120 s floor. A `running` row older than 23 h 30 min is completed
+  `failed` with reason `timeout` and loses its workspace. Nonce rows are deleted once `max(seen, ts) + 600 s` is
+  strictly past.
+
+### A12 — D12 Logs
+
+- The runner host emits exactly six `SyslogIdentifier` values, the same set as Vector's allowlist, checked both ways in
+  `host.test.sh`: `factory-runner` (the container, through the journald log driver tag), `cloudflared`,
+  `factory-runner-luks`, `factory-runner-secrets`, `factory-runner-boot` and `factory-runner-heartbeat`.
+- Vector 0.43.1 is installed by `bootstrap.sh` from the upstream musl tarball, pinned by version and sha256 (not a
+  `.deb`), and runs as `factory-runner-vector.service` under its own user. It ships to the per-source ingest host of
+  the dedicated source `soleur-factory-runner-stg` with `BETTERSTACK_INGEST_TOKEN`. `vector.toml` passed `vector
+  validate` on 0.43.1, and its scrub program was run against the credential-shape fixtures (2026-12-20).
+- journald: `Storage=volatile`, `RuntimeMaxUse=64M`, `MaxRetentionSec=7day`, as designed.
+
+### A14 — D14 Infra shape (CTO T11, T12, T15, T17, F5, F5r, F11, F14, F15, F17, F18, F22, F23, F24)
+
+- **Variables (T15).** `runner_stage` (`none`, `access`, `host`, `tunnel_up`; default `none`) gates the staged
+  resources; `runner_enabled` (default `false`) alone gates the unstaged ones, so lowering the stage to `none` never
+  meets `prevent_destroy`. `runner_location` (`hel1`, `fsn1`, `nbg1`; default `hel1`), `runner_server_type` (`cx23`,
+  with `cpx12` allowed), `runner_commit_sha`, `runner_base_image_digest`, `runner_betterstack_ingest_host` and
+  `runner_secret_generation` complete the set. **`factory_dispatch_mode` is not added**: #14327 owns Apply B.
+- **Committed stage (F11, F24).** `runner.auto.tfvars` assigns exactly eight non-secret names. `runner-apply.sh`
+  fetches `origin/main` and refuses unless the file equals main's, so every stage transition, rollback step and pin
+  bump lands through a reviewed PR before its apply.
+- **One apply path (F24).** From A1 on, every apply of the root runs through `runner-apply.sh <set>`, and every apply
+  that is not a runner stage step uses the `steady` set, which admits no change to any runner-owned address. Bare
+  `factory_tf apply` is retired. `runner-plan-shape.sh` compares each saved plan with one committed set of
+  `runner-expected-sets.json` (Guard 1): `none` (Apply 0), `access` (A1), `host` (A2), `tunnel_up` (A3), `steady`,
+  `host-replace`, `generation-rotation`, `callback-rotation` and the three rollback steps.
+- **Stage contents as built.** Apply 0 updates both Worker bundles and creates `cloudflare_workflow.runner_purge` and
+  `terraform_data.runner_guard[0]`. A1 creates the Access application, policy and service token,
+  `random_password.runner_dispatch_hmac_secret` and its three Worker-side copies, plus the unstaged Doppler project and
+  `stg` environment, `random_password.runner_luks_key` with `RUNNER_LUKS_KEY`, and `hcloud_volume.factory_runner_state`;
+  `create-betterstack-source.sh` then runs. A2 creates the server, the zero-rule firewall, the volume attachment, the
+  tunnel secret, the tunnel and its config, the DNS record and `terraform_data.runner_host_inputs`. A3 writes three
+  secrets into `soleur-factory-runner/stg`: `TUNNEL_TOKEN`, `FACTORY_RUNNER_DISPATCH_HMAC_SECRET` and
+  `CALLBACK_HMAC_SECRET`.
+- **Worker origin (T17(d), F22).** `WORKER_ORIGIN` is not a secret: it is templated into `runner-cloud-init.yml`
+  inside the keyless-render hash, and `config.ts` accepts only the host
+  `soleur-factory-orchestrator-staging.soleur.workers.dev`. A Doppler writer therefore cannot redirect signed
+  callbacks.
+- **A3 secret wait (T17(a)).** Two root fetch units poll the Doppler download API every 60 s with curl (TLS 1.3 only):
+  `factory-runner-secrets-base.service` for `BETTERSTACK_INGEST_TOKEN` and `BETTERSTACK_HEARTBEAT_URL`, then
+  `factory-runner-secrets.service` for the three A3 secrets. Each round ships a wait marker; only a complete, healthy
+  set latches.
+- **Container and network (T17(b) wording corrected by F14).** Supersedes T17(b)'s "listener on `127.0.0.1`": the
+  listener is on `0.0.0.0` inside the container's own network namespace on a dedicated bridge network
+  (`factory-runner`), published only on host `127.0.0.1:8787`, which cloudflared dials; never `--network host`. Flags:
+  `--read-only --cap-drop ALL --security-opt no-new-privileges --user 10001:10001 --pids-limit 256 --memory 3g`. A
+  dedicated nftables `table inet factory_runner`, loaded `Before=docker.service`, accepts metadata-endpoint
+  (`169.254.169.254`) output for uid 0 only and drops the rest, and drops forwarded traffic to it; it never uses
+  `flush ruleset`. Docker releases before 28.0 let L2 neighbours reach ports published on `127.0.0.1` (moby #45610);
+  the zero-rule `hcloud_firewall` and Hetzner's routed /32 networking mitigate that. The host installs the Ubuntu
+  24.04 archive `docker.io`, not version-pinned; its installed version is not yet measured (no host exists) and is
+  read at the first attended boot.
+- **Secrets (T17(c)).** HMAC secrets are 48-character `random_password` values; the runner refuses any under 32 bytes
+  and refuses equal secrets.
+- **Origin Access (T11).** Per-ingress `origin_request = { access = { required = true, team_name, aud_tag } }` in
+  attribute form (the block form fails validate on provider v5.30.0). `runner-access-jwt-probe.sh` is verification
+  item (a) after A3; a failed probe rolls back A3 and files application-level validation as a tracked issue.
+  cloudflared 2026.10.4 is pinned by version and sha256, runs as the unprivileged `cloudflared` user with
+  `TimeoutStartSec=60` and `TUNNEL_POST_QUANTUM=true`, and serves `/ready` on `--metrics 127.0.0.1:20241`.
+- **Host units.** Ten unit files: `factory-runner-nftables.service`, `factory-runner-secrets-base.service`,
+  `factory-runner-secrets.service`, `factory-runner-luks.service`, `factory-runner.service`,
+  `factory-runner-cloudflared.service`, `factory-runner-vector.service`, `factory-runner-heartbeat.service`,
+  `factory-runner-heartbeat.timer` and `factory-runner-start.service`. Three were added during the build beyond the
+  plan's list: the nftables loader (F14), the Vector unit, and `factory-runner-start.service`, which drives every boot
+  after the first (cloud-init runs `bootstrap.sh` once). Six units run as root (nftables, the two secret fetchers,
+  LUKS, the container launcher, which needs the Docker socket, and the start unit); cloudflared, Vector and the
+  heartbeat run as their own non-root users.
+- **Heartbeat (F17, F18, F23).** `factory-runner-heartbeat.timer` (`OnUnitActiveSec=60`) pings
+  `BETTERSTACK_HEARTBEAT_URL` only when the runner `/health` is ok and cloudflared `/ready` answers 200; the Better
+  Stack heartbeat uses a 60 s period and 180 s grace. The heartbeat `soleur-factory-runner-stg` is Terraform-owned in
+  `apps/web-platform/infra` (`betteruptime_heartbeat.factory_runner_stg`, created paused with its
+  `heartbeat-manifest.ts` row by a separate PR that lands before A1); `create-betterstack-source.sh` only finds it.
+  cloudflared's `/ready` answer before its first edge connection was not measured (no binary in the build
+  environment); it is recorded at the first attended boot.
+- **Better Stack source (T12).** The log source is found or created by `create-betterstack-source.sh` after A1, not by
+  Terraform (the `logtail_source` resource does not mark the ingest token sensitive; ADR-198 addendum, #13341). It
+  writes `BETTERSTACK_INGEST_TOKEN` and `BETTERSTACK_HEARTBEAT_URL` into `soleur-factory-runner/stg` over stdin and
+  prints only the source id, ingest host, table identifier and heartbeat id.
+- **Alerts (F15, F16).** This PR creates no alert. A post-A1 PR adds both log alerts (`callback_abandoned` count >= 1;
+  fewer than 1 `runner_heartbeat` row in 15 min) to `apps/web-platform/infra/betterstack-logs-alerts.tf`, keyed by a
+  committed source-id local, and commits the runner table constant in `runner-observability-probe.sh`. This
+  supersedes the E11 script-created alert, so no ADR-218 departure remains.
+- **Rotation (F5, F5r).** Secret rotation is a host replace driven by `runner_secret_generation`, which feeds only
+  `random_password.runner_dispatch_hmac_secret` and `terraform_data.runner_host_inputs`. The callback secret rotates
+  with `-replace=random_password.callback_hmac_secret` in the same attended host-stage apply as a generation bump,
+  under the `callback-rotation` set, so the Worker binding, both Doppler copies and the host move in one plan.
+- **Decommission.** `runner-decommission-offtf.sh` pauses the heartbeat, deletes the Better Stack source and revokes
+  every read token; the Terraform half is two applies of committed diffs (first `delete_protection = false` on the
+  volume, then `prevent_destroy` removed and `runner_enabled = false`). It is due within 30 days of a host removal
+  that no host replaces (D11).
+
+### A-Legal — Legal row and Legal posture (CLO ruling)
+
+- No `docs/legal/*` or `plugins/soleur/docs/pages/legal/*` file changes in PR #14442. The Privacy Policy §5.14, §5.7
+  and `docs/legal/sub-processors.md` runner disclosure is deferred into the PA-42 lockstep publication at production
+  authorization (CLO Ruling L1), tracked by a deferral issue filed with PR #14442.
+- `knowledge-base/legal/article-30-register.md` PA-42 carries dated brackets on the scope note and limbs (d), (f) and
+  (g), and `knowledge-base/legal/compliance-posture.md` carries one Notes sentence on the Hetzner row, each worded "on
+  the merge of PR #14442". The Better Stack entity is corrected inside PA-42 (d) only; the other `Better Stack s.r.o.`
+  leftovers in the register go to one deferral issue.
+
+### A-Cred — Credential inventory additions
+
+| Credential | Held by | Read by | Rotation and revoke path |
+|---|---|---|---|
+| `BETTERSTACK_HEARTBEAT_URL` | runner Doppler project | `heartbeat.sh` | rotate the heartbeat URL in Better Stack (web-root Terraform), then re-run `create-betterstack-source.sh` |
+| `HCLOUD_TOKEN_FACTORY` (project-scoped Hetzner token) | Doppler `soleur-infra-privileged/prd` (operator hold 1) | Terraform and `runner-apply.sh` at apply time | rotate in the Hetzner console project (no API); a holder can boot the host into rescue mode and read the metadata `user_data`, which carries the read token |
+| `CF_API_TOKEN_DNS_EDIT` (second consumer) | Doppler `soleur/prd_terraform` | the `cloudflare.dns` alias at apply time | per `knowledge-base/engineering/operations/runbooks/cloudflare-service-token-rotation.md` |
+| Hetzner emailed root password | Hetzner account email | nobody | inert: password SSH is off, root login is disabled and `ssh.service` is masked by cloud-init |
+
+Row 5 (LUKS key) is a Terraform `random_password.runner_luks_key` with its `doppler_secret.runner_luks_key`
+(`RUNNER_LUKS_KEY`), both `prevent_destroy`, so the key is also in Terraform state.
+
+### Measurements recorded by the build (2026-12-20)
+
+- TLS 1.3-only handshakes from a workstation (curl 8.23.0, OpenSSL 4.1.1) to `api.doppler.com`,
+  `uptime.betterstack.com`, a `*.eu-fsn-3.betterstackdata.com` ingest host and `mirror.gcr.io` all succeeded, each
+  negotiating `X25519MLKEM768`. The host's own curl (Ubuntu 24.04, OpenSSL 3.0) offers no ML-KEM group, so the
+  host-egress ledger rows stay `classical-exception` until the post-A3 probe.
+- Not measured: cloudflared `/ready` before connection (A14); the installed `docker.io` version (A14); the negotiated
+  group of the first live callback (ledger exception, #14327).
 
 ## References
 

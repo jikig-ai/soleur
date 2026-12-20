@@ -816,6 +816,7 @@ Basic-auth'd against a regional ClickHouse endpoint, separate from both tokens.
   **(#7772) CORRECTED 2026-09-04 — this line read `region eu-fsn-3, 3-day log retention` and both halves were wrong.** The region is a vendor RENAME, not a move (see the naming note below). The retention was a FREE-TIER value that predates the 2026-08-16 move to a paid plan; measured twice on two endpoint shapes (`GET /api/v2/sources` and `GET /api/v2/sources/<id>`), this source reports `logs_retention=90` and `metrics_retention=90`. The stale figure had propagated into the Art. 30 register and both published legal documents, all corrected in the same change. `logs_retention` is a PER-SOURCE attribute, not a billing field — so read it here rather than inferring it from the account tier, which genuinely cannot be pulled (`/sources/<id>/usage`, `/usage`, `/billing` all 404).
 - Source: `soleur-git-data-prd` — id **2734275**, team **520508**, table_name `soleur_git_data_prd`, `data_region` `eu-central-1a`, **90-day log retention**, ingesting host `s2734275.eu-central-1a.betterstackdata.com`. git-data's OWN source since #7772. `remote()` identifier: `t520508_soleur_git_data_prd_logs`.
 - Source: `soleur-bastion-logs-prd` (#13157) — team **520508**, `data_region` `eu-central-1a`, **90-day log retention**, one writer (the bastion's kernel marker) plus one historical `SOLEUR_BOOTSTRAP_PROBE` row from the 2026-12-03 run; **(#12867 J-log) a second writer**, the bastion's jump login log (`SOLEUR_BASTION_JUMP v=1 role=bastion` lines, read with `scripts/bastion-jump-log-read.sh`), from the first replace that boots it. Minted out of band by the `mint` stage of the #13157 spec directory's `bootstrap.sh` (owner go); its id and `remote()` identifiers are the `BS_BASTION_*` constants in `scripts/lib/betterstack-sources.sh`, and its ingesting URL is the `bastion_betterstack_ingest_url` local in `apps/web-platform/infra/bastion.tf` (no script reads it elsewhere; the ingest-parity gate binds that host to the lib id), all filled from the mint's `SOLEUR_BKM_PINS` line on 2026-12-03 (source id 2868384). The existing connection reads it, after a short delay (the measurement is in the region-naming note below).
+- Source: `soleur-factory-runner-stg` (#14326, ADR-352; **built, not provisioned**) — created at the runner's A1 stage by `apps/factory-orchestrator/infra/scripts/create-betterstack-source.sh`, which prints its id, ingest host and table identifier (never a token). It has one writer: the factory runner host's Vector. It ships six journald `SyslogIdentifier` values, rebuilt from an allowlist, so the identifier is the lowercase field `syslog_identifier`. No new query connection is planned: as for the bastion source, the existing connection is expected to read it once the read delay has passed. Its table identifier is the committed `RUNNER_BS_TABLE` constant in `apps/factory-orchestrator/infra/scripts/runner-observability-probe.sh`, landed by the post-A1 alerts PR (CTO F16). Until then that constant is empty, and the probe exits 3. See [Querying the factory runner source](#querying-the-factory-runner-source-soleur-factory-runner-stg-14326).
 - **Region naming, so nobody re-derives it:** `eu-fsn-3` and `eu-central-1a` are the SAME cluster — the former is the vendor's earlier name, CNAMEs to the latter, and both resolve to an identical five-address A set (`195.63.225.49/.50/.53/.70/.72`, measured 2026-09-04). Query creds are region-scoped, not source-scoped, so ONE connection reaches BOTH sources. **(#13157) CORRECTED 2026-12-03** — this note said a connection does not read a source created after it, so a new source needs a new connection. That was not observed on 2026-12-03, which is not proof it never happens: the multi-day gap in #7867 may have been the vendor fault it fixed. Measured 2026-12-03 on the bastion mint (source 2868384): a read through the connection Doppler `prd_terraform` holds, seconds after the mint, answered HTTP 500 `CLUSTER_DOESNT_EXIST`; the SAME connection read the bastion table a few minutes later. Every connection then listed (424104, 260227) predates the source; the third, 607388, was an orphan Doppler never received, deleted the same day (below). A new source becomes queryable only after a short delay, and a read in that window looks exactly like a connection that does not cover it.
 - Query host: `eu-central-1a-connect.betterstackdata.com` (region-scoped — creds fail against other clusters).
   **(#7898) CORRECTED 2026-09-09 — this line named the stale `eu-fsn-3` connect hostname, with an explicit `:443`.** (The dead string is not reproduced here: a grep for it is an acceptance criterion, and a corrective note that keeps the token alive defeats the check.) Pulled read-only from the config the workflows actually inject (`doppler secrets get BETTERSTACK_QUERY_HOST -p soleur -c prd_terraform --plain`), the live value is `eu-central-1a-connect.betterstackdata.com`, with no explicit `:443`. This is a stale NAME, not a wrong cluster — per the naming note above, `eu-fsn-3` and `eu-central-1a` are the same cluster and the old name still resolves. Both values share the `betterstackdata.com` apex, which is what `scripts/betterstack-query.sh`'s allowlist pins.
@@ -2356,3 +2357,36 @@ doppler run -p soleur -c prd_terraform -- scripts/betterstack-query.sh \
    ORDER BY dt DESC LIMIT 50
    FORMAT JSONEachRow"
 ```
+
+## Querying the factory runner source (`soleur-factory-runner-stg`, #14326)
+
+The ADR-352 factory runner posts to its OWN source, so a query against the shared source never shows it. It is
+**built, not provisioned**: the source exists only from the runner's A1 stage
+(`knowledge-base/engineering/operations/runbooks/adr-344-factory-runner-tunnel-cutover.md` §3.2). Read it through the
+committed probe, which wraps `scripts/betterstack-query.sh --table <RUNNER_BS_TABLE>`:
+
+```bash
+# Event names present in the last window: runner_heartbeat, sweeper_run, cloudflared's "required":true line
+doppler run -p soleur -c prd_terraform -- apps/factory-orchestrator/infra/scripts/runner-observability-probe.sh
+# Exit 0 only when a row matches (runner-apply.sh's boot and heartbeat polls use this form)
+doppler run -p soleur -c prd_terraform -- apps/factory-orchestrator/infra/scripts/runner-observability-probe.sh \
+  --grep event=runner_heartbeat --since 15m
+```
+
+Probe exits: `0` rows found, `2` no rows, `3` unknown table (the constant is unset until the post-A1 alerts PR, or the
+table does not exist), `10` missing credentials, `1` query error.
+
+| `syslog_identifier` | Writer | Lines worth grepping |
+|---|---|---|
+| `factory-runner` | the runner container (docker journald driver) | JSON lines with `"event":"..."`: `sweeper_run`, `callback_abandoned` (with `opKey` and `reason`), `callback_tls_negotiated`, `log_field_dropped` |
+| `cloudflared` | the tunnel connector | the configuration-update line carrying `"required":true` (origin Access enforced) |
+| `factory-runner-luks` | the LUKS open unit | unlock and mount outcomes; an error-level line means the store stays unmounted |
+| `factory-runner-secrets` | the secret-fetch units | `secrets_latched phase=base\|runner`, `secrets_waiting phase=<p> reason=<r>` |
+| `factory-runner-boot` | `bootstrap.sh` | `event=boot` markers |
+| `factory-runner-heartbeat` | the heartbeat timer, every 60 s | `event=runner_heartbeat health=<ok\|fail> tunnel=<...> clock_synced=<...>` plus `/health` field values on a failed beat |
+
+Fields on every row are limited to `message`, `timestamp`, `level_priority`, `syslog_identifier`, `systemd_unit`,
+`container_name`, `host_name` (`factory-runner-staging`) and `shipper`. The message is credential-scrubbed on the host
+before shipment. Runner JSON lines carry `tenantIdHash` and never a raw tenant id. The two log alerts of the post-A1
+alerts PR (`callback_abandoned` count >= 1, and fewer than 1 `runner_heartbeat` row in 15 min) are written out in the
+cutover runbook §3.2.
