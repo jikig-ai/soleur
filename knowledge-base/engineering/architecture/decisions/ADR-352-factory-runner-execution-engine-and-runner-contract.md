@@ -122,6 +122,11 @@ invariant of that ruling stands.
 the DNS-edit alias and the hcloud placeholder token are in Addendum A2. The 2026-12-18 measurement above (77, 65 and
 62 names) stands as measured.]
 
+[**Amended 2026-12-20 (#14326, CTO F25):** a second enforcer of "no read token in Terraform": the
+encryption-posture lint's count-gated, wrapper-minted key-chain arm (`scripts/lib/encryption_posture/luks.py`, check
+C6) fails the `hcloud_volume.factory_runner_state` row on any `doppler_service_token` resource or `doppler_secret(s)`
+data source in the runner root, beside the `terraform graph` Guard 3, which stays; D2's substance is unchanged.]
+
 ### D3 — Runtime
 
 TypeScript on Node 24, built on web-platform's pinned base image, using `node:sqlite` for state, with tests under

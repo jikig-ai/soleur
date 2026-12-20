@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from pathlib import Path, PurePosixPath
 
-from .constants import KEY_CHAIN_FIELDS
+from .constants import KEY_CHAIN_FIELDS, WRAPPER_CUSTODY
 from .infra import (
     _enforcement_view,
     _infra_view,
@@ -19,8 +19,14 @@ from .infra import (
     find_declarations,
     hcl_views,
     line_comment_view,
+    local_value,
+    module_tf_files,
+    object_literal,
     parse_address,
     read_text,
+    split_args,
+    top_blocks,
+    unwrap_call,
 )
 from .luks_cipher import (
     _cached_luksformat,
@@ -303,16 +309,25 @@ def check_luks_row(
     # MUTATION-TARGET: MB-L11 end
     attach_file, attach_code, attach_skel = att_decls[0]
 
+    # The arm is chosen from the shape of the attachment's ONE top-level volume_id, never from what the
+    # row claims (CTO ruling F25): `<vtype>.<vname>[0].id` (any volume, so a sibling's [0] still lands
+    # here and fails the count arm's own binding check) is the count-gated arm; a `<volume>[...]`
+    # reference of any other index is the indexed arm, which accepts only [each.key]; anything else is
+    # the singleton arm.
     vparsed = parse_address(vol_addr) or ("", "")
-    indexed = any(
+    vid_top = [v for d, v in attr_sites(attach_code, attach_skel, "volume_id") if d == 1]
+    count_shaped = len(vid_top) == 1 and bool(_COUNT_VOLUME_ID_RE.fullmatch(vid_top[0]))
+    indexed = not count_shaped and any(
         d == 1 and re.match(rf"{re.escape(vparsed[0])}\.{re.escape(vparsed[1])}\s*\[", v)
         for d, v in attr_sites(attach_code, attach_skel, "volume_id")
     )
     ctx: dict | None = None
-    if indexed:
-        ctx = check_indexed_binding(store_addr, db, tf_files, cache, fails)
-        if ctx is None:
-            return
+    if indexed or count_shaped:
+        if indexed:
+            ctx = check_indexed_binding(store_addr, db, tf_files, cache, fails)
+            if ctx is None:
+                return
+            ctx["index"] = "each.key"
         missing = False
         # MUTATION-TARGET: MB-L8a start (an indexed row names the apparatus it relies on)
         if not db.get("apparatus"):
@@ -334,6 +349,32 @@ def check_luks_row(
         # MUTATION-TARGET: MB-L8b end
         if missing:
             return
+        custody = (db.get("key_chain") or {}).get("custody")
+        # MUTATION-TARGET: MB-L20 start (a wrapper-minted key_chain never rides a for_each binding)
+        if indexed and custody == WRAPPER_CUSTODY:
+            fails.append(
+                f"FAIL: {store_addr} key_chain custody '{WRAPPER_CUSTODY}' on an indexed binding (the "
+                f"attachment's volume_id is {vol_addr}[each.key].id) -> a wrapper-minted token is one "
+                "variable for one count-gated host; a for_each binding needs the Terraform-token "
+                "key_chain {consumer, token, secret, password}"
+            )
+            return
+        # MUTATION-TARGET: MB-L20 end
+        # The other direction has no mutation row: deleting it is an equivalent mutant, because a
+        # Terraform-token key_chain on a count-gated row then reaches check_key_chain, whose MB-L10
+        # accepts only `server_id = <consumer>[each.key].id`. WC-F25-R pins the message.
+        if count_shaped and custody != WRAPPER_CUSTODY:
+            fails.append(
+                f"FAIL: {store_addr} count-gated binding (the attachment's volume_id is "
+                f"{vid_top[0]}) requires key_chain custody '{WRAPPER_CUSTODY}' -> a Terraform-token "
+                "key_chain belongs to a for_each binding; name the wrapper-minted chain {consumer, "
+                "custody, token_variable, template_keys, secret, password, mint_script, wrapper}"
+            )
+            return
+        if count_shaped:
+            ctx = check_count_binding(store_addr, db, tf_files, cache, fails)
+            if ctx is None:
+                return
     else:
         if db.get("apparatus") or db.get("key_chain"):
             fails.append(
@@ -350,11 +391,18 @@ def check_luks_row(
         ):
             return
 
-    # An indexed row cannot reach here without both keys (MB-L8a/b refuse it above); the `.get`s keep
-    # this block total, so removing a mandatory-key check degrades to the name join instead of crashing.
+    # An indexed or count-gated row cannot reach here without both keys (MB-L8a/b refuse it above); the
+    # `.get`s keep this block total, so removing a mandatory-key check degrades to the name join instead
+    # of crashing. After MB-L20 and its reverse the custody equals the binding's arm, so dispatching the
+    # chain on custody IS dispatching on shape; MB-L20's mutation row proves the exclusivity is what
+    # makes it so (without it a for_each row with a wrapper-minted chain passes).
     kc_ctx: dict | None = None
-    if ctx is not None and db.get("key_chain"):
-        kc_ctx = check_key_chain(store_addr, db, ctx, tf_files, cache, fails)
+    kc = db.get("key_chain")
+    if ctx is not None and kc:
+        if kc.get("custody") == WRAPPER_CUSTODY:
+            kc_ctx = check_wrapper_chain(store_addr, db, ctx, tf_files, cache, fails, repo_root)
+        else:
+            kc_ctx = check_key_chain(store_addr, db, ctx, tf_files, cache, fails)
         if kc_ctx is None:
             return
     if db.get("apparatus"):
@@ -636,6 +684,454 @@ def check_key_chain(
     return {"consumer_file": consumer[0], "user_data": ud_code}
 
 
+# --- CTO ruling F25 (#14326): the count-gated, wrapper-minted key chain arm ------------------------
+#
+# A volume whose attachment reads `volume_id = <volume>[0].id`: one host, gated by `count = <cond> ? 1
+# : 0`, whose Doppler read token is minted OUTSIDE Terraform by a wrapper script and reaches the host
+# through a sensitive variable templated into user_data (ADR-352 D2). Every hop is read on the
+# comment-free code view; every address must resolve to exactly one declaration; anything this arm
+# cannot resolve fails the row. The provider behaviour that keeps the token out of state (user_data
+# stored as a hash, measured on hcloud 1.63.0) is evidence text on the row, never a check here.
+
+_COUNT_VOLUME_ID_RE = re.compile(r"[A-Za-z0-9_]+\.[A-Za-z0-9_]+\[0\]\.id")
+_GATE_RE = re.compile(r"([^?:]*\S)\s*\?\s*1\s*:\s*0")
+_LIT_RE = re.compile(r'"([^"$%\\]+)"')
+_REF_ATTR = r"[A-Za-z0-9_]+"
+
+
+def _gate_expr(decl: tuple[Path, str, str], tf_files: list[Path], cache: dict) -> tuple[str | None, str]:
+    """(the ONE top-level count expression, '') when the block has exactly one top-level count, no
+    for_each at any depth, no nested count, and the count resolves directly or through one `local.`
+    hop (in the block's own module) to the fullmatch `<cond> ? 1 : 0`; else (None, reason)."""
+    f, code, skel = decl
+    counts = attr_sites(code, skel, "count")
+    if attr_sites(code, skel, "for_each"):
+        return None, "carries a for_each"
+    if any(d != 1 for d, _ in counts) or len(counts) != 1:
+        return None, f"carries {len(counts)} count argument(s) or one inside a nested block"
+    expr = counts[0][1]
+    val: str | None = expr
+    m = re.fullmatch(rf"local\.({_REF_ATTR})", expr)
+    if m:
+        lv = local_value(module_tf_files(f, tf_files), m.group(1), cache)
+        val = " ".join(lv[0].split()) if lv else None
+    if val is None or not _GATE_RE.fullmatch(val):
+        return None, f"count = {expr} does not resolve (directly or through one local.) to <cond> ? 1 : 0"
+    return expr, ""
+
+
+def check_count_binding(
+    store: str, db: dict, tf_files: list[Path], cache: dict, fails: list[str]
+) -> dict | None:
+    """The count-gated arm of the volume binding: the volume, the attachment and the consumer each
+    gated by one `count = <cond> ? 1 : 0`, the attachment and the consumer by the same expression,
+    and `volume_id = <volume>[0].id`. Returns what the key-chain checks need, or None after a FAIL."""
+    vol_addr, att_addr = db["volume"], db["attachment"]
+    consumer_addr = (db.get("key_chain") or {}).get("consumer") or ""
+    vol = _unique_decl(store, "count binding: volume", vol_addr, tf_files, cache, fails)
+    att = _unique_decl(store, "count binding: attachment", att_addr, tf_files, cache, fails)
+    con = _unique_decl(store, "count binding: key_chain consumer", consumer_addr, tf_files, cache, fails)
+    if not vol or not att or not con:
+        return None
+    (_af, acode, askel) = att
+    # MUTATION-TARGET: MB-L15 start (one-host count gate on the volume, attachment and consumer; attachment and consumer share it)
+    exprs: dict[str, str] = {}
+    for label, decl in (("volume", vol), ("attachment", att), ("consumer", con)):
+        expr, why = _gate_expr(decl, tf_files, cache)
+        if expr is None:
+            fails.append(
+                f"FAIL: {store} count binding: the {label} {why} -> a count-gated binding needs exactly "
+                "one top-level count of the form <cond> ? 1 : 0 (directly or through one local.) and "
+                "no for_each"
+            )
+            return None
+        exprs[label] = expr
+    if exprs["attachment"] != exprs["consumer"]:
+        fails.append(
+            f"FAIL: {store} count binding: the attachment's count {exprs['attachment']!r} differs from "
+            f"the consumer's {exprs['consumer']!r} -> the attachment must exist exactly when its host does"
+        )
+        return None
+    # MUTATION-TARGET: MB-L15 end
+    vids = attr_sites(acode, askel, "volume_id")
+    if len(vids) != 1 or vids[0][0] != 1:
+        fails.append(
+            f"FAIL: {store} count binding: {att_addr} carries {len(vids)} volume_id argument(s) or one "
+            "inside a nested block -> declare exactly one top-level volume_id"
+        )
+        return None
+    # MUTATION-TARGET: MB-L16 start (the count-gated attachment attaches this row's volume, not a sibling's [0])
+    if vids[0][1] != f"{vol_addr}[0].id":
+        fails.append(
+            f"FAIL: {store} device_binding.attachment {att_addr} does not attach device_binding.volume "
+            f"{vol_addr} (volume_id = {vids[0][1]}) -> the only count-gated form accepted is "
+            f"volume_id = {vol_addr}[0].id"
+        )
+        return None
+    # MUTATION-TARGET: MB-L16 end
+    return {"attach_code": acode, "attach_skel": askel, "index": "0"}
+
+
+def _deref_local(
+    code: str, skel: str, mod_files: list[Path], cache: dict, hops: list[int]
+) -> tuple[str, str] | None:
+    """Follow `local.<name>` (whole value) one hop at a time, at most two hops in all (`hops` is the
+    shared counter); any other value is returned as it is."""
+    while True:
+        m = re.fullmatch(rf"\s*local\.({_REF_ATTR})\s*", skel)
+        if not m:
+            return code, skel
+        hops[0] += 1
+        if hops[0] > 2:
+            return None
+        got = local_value(mod_files, m.group(1), cache)
+        if got is None:
+            return None
+        code, skel = got
+
+
+def _user_data_template(
+    consumer: tuple[Path, str, str], tf_files: list[Path], cache: dict
+) -> tuple[Path, list[tuple[str, str]]] | str:
+    """Follow the consumer's user_data through an optional base64gzip(...) and at most two `local.`
+    hops, inside the consumer's module, to ONE templatefile("${path.module}/<file>", <map>) whose map
+    is an object literal or merge() of object literals (each possibly one of the local hops). Returns
+    (template file, [map (code, skeleton)]) or the reason it could not."""
+    cfile, ccode, cskel = consumer
+    mod_files = module_tf_files(cfile, tf_files)
+    code = _top_attr(ccode, cskel, "user_data", collapse=False)
+    skel = _top_attr(cskel, cskel, "user_data", collapse=False)
+    if code is None or skel is None:
+        return "no single top-level user_data argument"
+    hops = [0]
+    got = _deref_local(code, skel, mod_files, cache, hops)
+    if got is None:
+        return "user_data does not resolve within two local. hops"
+    inner = unwrap_call(got[0], got[1], "base64gzip")
+    if inner is not None:
+        got = _deref_local(inner[0], inner[1], mod_files, cache, hops)
+        if got is None:
+            return "user_data does not resolve within two local. hops"
+    call = unwrap_call(got[0], got[1], "templatefile")
+    if call is None:
+        return "user_data does not reach one templatefile() call"
+    args = split_args(*call)
+    if len(args) != 2:
+        return "templatefile() does not take exactly two arguments"
+    pm = re.fullmatch(r'\s*"\$\{path\.module\}/([A-Za-z0-9][A-Za-z0-9._-]*)"\s*', args[0][0])
+    if not pm:
+        return 'templatefile() path is not "${path.module}/<file>"'
+    tpl = cfile.parent / pm.group(1)
+    if not tpl.is_file() or tpl.is_symlink():
+        return f"template {pm.group(1)} is not a regular file in the consumer's module"
+    mexpr = _deref_local(args[1][0], args[1][1], mod_files, cache, hops)
+    if mexpr is None:
+        return "templatefile() map does not resolve within two local. hops"
+    parts = [mexpr]
+    merged = unwrap_call(mexpr[0], mexpr[1], "merge")
+    if merged is not None:
+        parts = []
+        for a in split_args(*merged):
+            r = _deref_local(a[0], a[1], mod_files, cache, hops)
+            if r is None:
+                return "a merge() argument does not resolve within two local. hops"
+            parts.append(r)
+    maps: list[tuple[str, str]] = []
+    for c, s in parts:
+        obj = object_literal(c, s)
+        if obj is None:
+            return "the templatefile() map is not an object literal or a merge() of object literals"
+        maps.append(obj)
+    return tpl, maps
+
+
+def _map_values(maps: list[tuple[str, str]], key: str) -> list[str]:
+    """Every top-level value (skeleton text, so no string literal can stand in for a reference) of
+    `key` across the merged maps."""
+    return [v for _c, s in maps for d, v in attr_sites(s, s, key) if d == 0]
+
+
+def _live_interpolation(text: str, key: str) -> bool:
+    return bool(re.search(rf"(?<!\$)\$\{{\s*{re.escape(key)}\s*\}}", text))
+
+
+def _resolved_literal(
+    store: str, what: str, ref: str | None, pattern: str, attr: str,
+    tf_files: list[Path], cache: dict, fails: list[str],
+) -> str | None:
+    """`ref` must fullmatch `pattern` (capturing a resource address); that resource's top-level `attr`
+    must be a string literal, directly or through one `local.` hop in its module."""
+    m = re.fullmatch(pattern, ref or "")
+    decl = _unique_decl(store, what, m.group(1), tf_files, cache, fails) if m else None
+    if decl is None:
+        if not m:
+            fails.append(
+                f"FAIL: {store} key_chain secret {what} is {ref!r}, not the {pattern} reference this arm "
+                "resolves -> the lint fails closed on what it cannot resolve"
+            )
+        return None
+    f, code, skel = decl
+    v = _top_attr(code, skel, attr)
+    lm = re.fullmatch(rf"local\.({_REF_ATTR})", v or "")
+    if lm:
+        lv = local_value(module_tf_files(f, tf_files), lm.group(1), cache)
+        v = lv[0].strip() if lv else None
+    lit = _LIT_RE.fullmatch(v or "")
+    if not lit:
+        fails.append(
+            f"FAIL: {store} key_chain {what} {m.group(1)}.{attr} does not resolve to a string literal "
+            "(directly or through one local.) -> the lint fails closed on what it cannot resolve"
+        )
+        return None
+    return lit.group(1)
+
+
+def _shell_literal(view: str, var: str) -> str | None:
+    """The literal of the ONE `VAR='literal'` assignment in a comment-stripped shell view (any other
+    assignment form, or a second assignment, is None)."""
+    hits = re.findall(rf"(?m)^[ \t]*(?:export[ \t]+|readonly[ \t]+)?{var}=(.*)$", view)
+    if len(hits) != 1:
+        return None
+    m = re.fullmatch(r"'([^'\n]+)'[ \t]*", hits[0])
+    return m.group(1) if m else None
+
+
+def _module_script(path: str, module_dir: Path, repo_root: Path) -> Path | None:
+    target = _resolve_confined_path(path, repo_root, require_apps=True)
+    if target is None or target.parent != module_dir / "scripts":
+        return None
+    return target
+
+
+def check_wrapper_chain(
+    store: str,
+    db: dict,
+    ctx: dict,
+    tf_files: list[Path],
+    cache: dict,
+    fails: list[str],
+    repo_root: Path,
+) -> dict | None:
+    """Passphrase custody for a count-gated row whose host read token is minted outside Terraform
+    (CTO ruling F25 checks C3-C9). Returns what the apparatus install hop (C10) needs."""
+    kc = db["key_chain"]
+    idx = ctx["index"]  # "0" from the count arm; MB-L20 keeps every other arm out
+    tv = kc["token_variable"]
+    tkeys = kc["template_keys"]
+    pw_addr = kc["password"]  # a random_password resource ADDRESS, never a credential value
+    consumer = _unique_decl(store, "key_chain consumer", kc["consumer"], tf_files, cache, fails)
+    sec_decl = _unique_decl(store, "key_chain secret", kc["secret"], tf_files, cache, fails)
+    pw_decl = _unique_decl(store, "key_chain password", pw_addr, tf_files, cache, fails)
+    if not consumer or not sec_decl or not pw_decl:
+        return None
+    cfile = consumer[0]
+    mod_dir = cfile.parent
+    mod_files = module_tf_files(cfile, tf_files)
+    vtype, vname = parse_address(db["volume"]) or ("", "")
+    # C3.
+    # MUTATION-TARGET: MB-L10c start (the count-gated attachment binds the host whose user_data carries the token)
+    sid = attr_sites(ctx["attach_code"], ctx["attach_skel"], "server_id")
+    if len(sid) != 1 or sid[0][0] != 1 or sid[0][1] != f"{kc['consumer']}[{idx}].id":
+        fails.append(
+            f"FAIL: {store} key_chain consumer {kc['consumer']} is not the host the attachment binds "
+            f"(server_id must be {kc['consumer']}[{idx}].id) -> the host that reads the key must be the "
+            "host the volume is attached to"
+        )
+        return None
+    # MUTATION-TARGET: MB-L10c end
+    # C4. user_data -> base64gzip -> <=2 local. hops -> templatefile(map); the template uses both keys.
+    got = _user_data_template(consumer, tf_files, cache)
+    if isinstance(got, str):
+        fails.append(
+            f"FAIL: {store} key_chain consumer {kc['consumer']} user_data: {got} -> the lint follows "
+            "user_data through base64gzip() and at most two local. hops to one templatefile() in the "
+            "consumer's module, and fails closed on anything else"
+        )
+        return None
+    tpl, maps = got
+    tpl_raw = read_text(tpl)
+    tok_vals = _map_values(maps, tkeys["token"])
+    # MUTATION-TARGET: MB-L17 start (the template's token key is exactly var.<token_variable>, and the template renders it)
+    # templatefile() renders every line of the file, YAML comments included (the template's own header
+    # says so), and the host reads the token from such a marker line; the token key must be a live
+    # interpolation (not $${...}-escaped), wherever it sits.
+    if tok_vals != [f"var.{tv}"] or not _live_interpolation(tpl_raw, tkeys["token"]):
+        fails.append(
+            f"FAIL: {store} key_chain token: the templatefile() map's {tkeys['token']} is {tok_vals!r} "
+            f"(must be exactly ['var.{tv}']), or {tpl.name} does not interpolate "
+            f"${{{tkeys['token']}}} -> the host must get the wrapper-minted token through the sensitive "
+            "variable the row names"
+        )
+        return None
+    # MUTATION-TARGET: MB-L17 end
+    vol_vals = _map_values(maps, tkeys["volume"])
+    ref = rf"{re.escape(vtype)}\.{re.escape(vname)}\[{re.escape(idx)}\]\.id"
+    # MUTATION-TARGET: MB-L18 start (the template's volume key carries this volume's [0].id, on a live template line)
+    if (
+        len(vol_vals) != 1
+        or not re.fullmatch(rf"(?:[^?]*\?\s*)?{ref}(?:\s*:[^?]*)?", vol_vals[0])
+        or not _live_interpolation(line_comment_view(tpl_raw), tkeys["volume"])
+    ):
+        fails.append(
+            f"FAIL: {store} key_chain volume: the templatefile() map's {tkeys['volume']} is {vol_vals!r} "
+            f"(must reference {db['volume']}[{idx}].id as the whole value or the true branch of one "
+            f"ternary), or {tpl.name} has no non-comment ${{{tkeys['volume']}}} -> the host must get "
+            "this volume's id"
+        )
+        return None
+    # MUTATION-TARGET: MB-L18 end
+    # C5. The token variable: declared once in the consumer's module, sensitive.
+    var_blocks = [
+        b for f in mod_files for b in top_blocks(f, cache, rf'^[ \t]*variable[ \t]+"{re.escape(tv)}"[ \t]*\{{')
+    ]
+    if len(var_blocks) != 1:
+        fails.append(
+            f"FAIL: {store} key_chain token_variable {tv} is declared {len(var_blocks)} time(s) in "
+            f"{mod_dir.relative_to(repo_root).as_posix()}/ -> declare variable \"{tv}\" exactly once"
+        )
+        return None
+    # MUTATION-TARGET: MB-L21 start (the token variable is sensitive)
+    if _top_attr(var_blocks[0][0], var_blocks[0][1], "sensitive") != "true":
+        fails.append(
+            f"FAIL: {store} key_chain token_variable {tv} is not sensitive = true -> Terraform must "
+            "redact the token in plan and apply output"
+        )
+        return None
+    # MUTATION-TARGET: MB-L21 end
+    # C6. Static mirror of Guard 3 (the terraform-graph test stays): no Terraform token, no secret read.
+    # MUTATION-TARGET: MB-L12 start (no doppler_service_token resource and no doppler_secret(s) data source in the consumer's module)
+    for f in mod_files:
+        fcode = hcl_views(cache.get(f) or read_text(f))[0]
+        hit = re.search(
+            r'(?m)^[ \t]*(resource[ \t]+"doppler_service_token"|data[ \t]+"doppler_secrets?")[ \t]', fcode
+        )
+        if hit:
+            fails.append(
+                f"FAIL: {store} key_chain custody '{WRAPPER_CUSTODY}' but {f.relative_to(repo_root).as_posix()} "
+                f"declares {hit.group(1)} -> a wrapper-minted chain keeps every Doppler token and secret "
+                "read out of Terraform (ADR-352 D2)"
+            )
+            return None
+    # MUTATION-TARGET: MB-L12 end
+    # C7. The mint script writes the token for the config the secret is written to.
+    mint = _module_script(kc["mint_script"], mod_dir, repo_root)
+    wrapper = _module_script(kc["wrapper"], mod_dir, repo_root)
+    if mint is None or wrapper is None:
+        fails.append(
+            f"FAIL: {store} key_chain mint_script {kc['mint_script']!r} or wrapper {kc['wrapper']!r} is "
+            f"not a canonical relative path to a regular file in {mod_dir.relative_to(repo_root).as_posix()}"
+            "/scripts/ (no '..', '.', '//' or symlink) -> fix the path"
+        )
+        return None
+    mint_view = line_comment_view(read_text(mint))
+    m_proj, m_cfg = _shell_literal(mint_view, "PROJECT"), _shell_literal(mint_view, "CONFIG")
+    if m_proj is None or m_cfg is None:
+        fails.append(
+            f"FAIL: {store} key_chain mint_script {kc['mint_script']} does not hold exactly one "
+            "PROJECT='<literal>' and one CONFIG='<literal>' assignment -> the lint reads the config the "
+            "token is minted for from those two lines"
+        )
+        return None
+    sec_proj = _resolved_literal(
+        store, "project", _top_attr(sec_decl[1], sec_decl[2], "project"),
+        rf"(doppler_project\.{_REF_ATTR})\[0\]\.name", "name", tf_files, cache, fails,
+    )
+    if sec_proj is None:
+        return None
+    sec_cfg = _resolved_literal(
+        store, "config", _top_attr(sec_decl[1], sec_decl[2], "config"),
+        rf"(doppler_environment\.{_REF_ATTR})\[0\]\.slug", "slug", tf_files, cache, fails,
+    )
+    if sec_cfg is None:
+        return None
+    # MUTATION-TARGET: MB-L3c start (the minted token reads the Doppler config the secret is written to)
+    if (m_proj, m_cfg) != (sec_proj, sec_cfg):
+        fails.append(
+            f"FAIL: {store} key_chain mint_script mints for {m_proj}/{m_cfg} but the secret is written "
+            f"to {sec_proj}/{sec_cfg} -> the host token must read the config the passphrase is in"
+        )
+        return None
+    # MUTATION-TARGET: MB-L3c end
+    # C8. The wrapper runs the mint script and hands the token to Terraform as TF_VAR_<token_variable>.
+    wrap_view = line_comment_view(read_text(wrapper))
+    # MUTATION-TARGET: MB-L13 start (the wrapper invokes the mint script and sets TF_VAR_<token_variable>)
+    if not re.search(rf"(?<![\w.-]){re.escape(mint.name)}(?![\w.-])", wrap_view) or not re.search(
+        rf"(?<!\w)TF_VAR_{re.escape(tv)}=", wrap_view
+    ):
+        fails.append(
+            f"FAIL: {store} key_chain wrapper {kc['wrapper']} does not name {mint.name} and set "
+            f"TF_VAR_{tv}= on code lines -> the token must reach Terraform only through the attended "
+            "wrapper that mints it"
+        )
+        return None
+    # MUTATION-TARGET: MB-L13 end
+    # C9.
+    # MUTATION-TARGET: MB-L4c start (the count-gated secret's value is the named password)
+    if _top_attr(sec_decl[1], sec_decl[2], "value") != f"{pw_addr}[0].result":
+        fails.append(
+            f"FAIL: {store} key_chain secret value is not {pw_addr}[0].result -> the secret must be "
+            "written from the password the row claims"
+        )
+        return None
+    # MUTATION-TARGET: MB-L4c end
+    return {"wrapper": True, "consumer": kc["consumer"], "consumer_file": cfile, "template": tpl}
+
+
+def _runcmd_section(init_text: str) -> str:
+    """The cloud-init `runcmd:` section of a comment-stripped YAML text; it ends at the next column-0
+    line that is not a list item (any other top-level key)."""
+    run_at = re.search(r"(?m)^runcmd:[ \t]*$", init_text)
+    section = init_text[run_at.end() :] if run_at else ""
+    return re.split(r"(?m)^[^\s\-].*$", section, maxsplit=1)[0]
+
+
+def _check_host_install_hop(
+    store: str, path: str, target: Path, kc_ctx: dict, repo_root: Path, fails: list[str]
+) -> bool:
+    """C10: the pinned host script is installed on the consumer. The consumer's cloud-init runcmd runs
+    `<...>/apps/<app>/host/bootstrap.sh` from the pin's own directory, that bootstrap installs the pin's
+    basename (an install loop naming it, or an install line), and a unit in that directory runs it."""
+    base = target.name
+    pin_dir = PurePosixPath(path).parent.as_posix()
+    init_text = line_comment_view(read_text(kc_ctx["template"]))
+    boot_ok = bool(
+        re.search(
+            rf"(?m)^[ \t]*-[ \t]*/\S*/{re.escape(pin_dir)}/bootstrap\.sh[ \t]*$",
+            _runcmd_section(init_text),
+        )
+    )
+    boot = target.parent / "bootstrap.sh"
+    loop_ok = False
+    if boot.is_file() and not boot.is_symlink():
+        bview = line_comment_view(read_text(boot))
+        for m in re.finditer(
+            r"(?m)^[ \t]*for[ \t]+([A-Za-z_][A-Za-z0-9_]*)[ \t]+in[ \t]+([^;\n]*);[ \t]*do[ \t]*$", bview
+        ):
+            if base in m.group(2).split():
+                body = re.split(r"(?m)^[ \t]*done\b", bview[m.end() :], maxsplit=1)[0]
+                if re.search(rf"(?m)^[ \t]*install\b[^\n]*\$\{{?{m.group(1)}\}}?(?!\w)", body):
+                    loop_ok = True
+        if re.search(rf"(?m)^[ \t]*install\b[^\n]*[/\s\"']{re.escape(base)}(?=[\s\"']|$)", bview):
+            loop_ok = True
+    unit_ok = any(
+        re.search(rf"(?m)^ExecStart=\S*/{re.escape(base)}(?:[ \t]|$)", line_comment_view(read_text(u)))
+        for u in sorted(target.parent.glob("*.service"))
+        if u.is_file() and not u.is_symlink()
+    )
+    # MUTATION-TARGET: MB-L19 start (the pinned host script is installed and run on the consumer)
+    if not (boot_ok and loop_ok and unit_ok):
+        fails.append(
+            f"FAIL: {store} apparatus {path} is not installed by the consumer {kc_ctx['consumer']} -> a "
+            "file no host installs proves nothing about the volume. Checked: "
+            f"`- <...>/{pin_dir}/bootstrap.sh` under runcmd: in {kc_ctx['template'].name}: {boot_ok}; "
+            f"{pin_dir}/bootstrap.sh installs {base}: {loop_ok}; a {pin_dir}/*.service with "
+            f"ExecStart=<...>/{base}: {unit_ok}"
+        )
+        return False
+    # MUTATION-TARGET: MB-L19 end
+    return True
+
+
 def check_password_claims(
     ledger: dict, tf_files: list[Path], cache: dict, fails: list[str]
 ) -> None:
@@ -730,6 +1226,19 @@ def check_pinned_apparatus(
     mapper = db["mapper"]
     pp = PurePosixPath(path)
     target = repo_root / path
+    if kc_ctx is not None and kc_ctx.get("wrapper"):
+        # CTO ruling F25 (C10), this arm only: the pin is a host script under apps/<app>/host/ (same
+        # canonical-spelling and no-symlink rules), installed through that directory's bootstrap.sh.
+        host_target = _resolve_confined_path(path, repo_root, require_apps=True)
+        if host_target is None or len(pp.parts) != 4 or pp.parts[2] != "host":
+            fails.append(
+                f"FAIL: {store} device_binding.apparatus '{path}' must be a canonical relative path to a "
+                "regular file directly under apps/<app>/host/ (no '..', '.', '//' or symlink) -> fix the pin"
+            )
+            return False
+        if not _check_host_install_hop(store, path, host_target, kc_ctx, repo_root, fails):
+            return False
+        return _pinned_apparatus_evidence(store, path, mapper, host_target, cache, fails)
     # The path must be spelled canonically (so two spellings of one file cannot dodge the one-row-per-
     # file rule), stay relative with no '..', be a regular file under apps/*/infra/ (the infra_files
     # set), and not resolve through a symlink at any depth.
@@ -783,6 +1292,14 @@ def check_pinned_apparatus(
                 f"{ci_path.name if ci_path else '(no templatefile in user_data)'}: {init_ok}"
             )
             return False
+    return _pinned_apparatus_evidence(store, path, mapper, target, cache, fails)
+
+
+def _pinned_apparatus_evidence(
+    store: str, path: str, mapper: str, target: Path, cache: dict, fails: list[str]
+) -> bool:
+    """The pinned file itself: a cryptsetup luksFormat+luksOpen site for the mapper and its own mount
+    evidence (shared by the indexed arm and the count-gated arm)."""
     view = _infra_view(target, cache)
     raw = cache.get(target)
     if raw is None:

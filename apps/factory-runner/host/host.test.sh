@@ -324,7 +324,7 @@ t "CUSTODY token alphabet check before use" grep -qF '[[ ! "$TOKEN" =~ ^[A-Za-z0
 t "CUSTODY atomic write: mktemp beside target, chmod 600 before content, then mv -f" awk -v a='! chmod 600 ' -v b='! cat ' -v c='! chown ' -v d='! mv -f ' \
   'index($0, a) && index($0, d) { n++; if (index($0, a) < index($0, b) && index($0, b) < index($0, c) && index($0, c) < index($0, d)) ok++ } END { exit !(n == 1 && ok == 1) }' "$H/secrets-fetch.sh"
 t "CUSTODY atomic write: the temp file is created beside its target" grep -qF 'tmp="$(mktemp "${dest}.XXXXXX")" || return 1' "$H/secrets-fetch.sh"
-t "CUSTODY LUKS key handed to cryptsetup by printf over a pipe" grep -qF "printf '%s' \"\$KEY\" | \"\$CRYPTSETUP\" open --type luks2 --key-file=- \"\$DEV\" \"\$MAPPER_NAME\"" "$H/luks-open.sh"
+t "CUSTODY LUKS key handed to cryptsetup by printf over a pipe" grep -qF "printf '%s' \"\$KEY\" | \"\$R\"/usr/sbin/cryptsetup luksOpen --key-file=- \"\$DEV\" \"\$MAPPER_NAME\" \\" "$H/luks-open.sh"
 t "CUSTODY luks-open fetches its own key as a child" grep -qF 'KEY="$("$SECRETS_FETCH" --print RUNNER_LUKS_KEY)"' "$H/luks-open.sh"
 # env -i shape of the documented cloud-init call: only PATH, HOME and the five non-secret inputs.
 # No match yields an empty set, which the equality row below reports as a failure.
@@ -518,9 +518,15 @@ for b in mount mountpoint udevadm; do
 done
 n=$(grep -cE '(^|[[:space:];|&(])(cryptsetup|blkid|blockdev|mkfs\.ext4|mount|mountpoint|udevadm)[[:space:]]' <<< "$LB" || true)
 ok "$n" "LUKS no bare-name call to a device binary"
-t "LUKS mkfs uses -O project without quota (ADR-163)" grep -qF '"$MKFS_EXT4" -q -O project "$MAPPER"' <<< "$LB"
+t "LUKS mkfs uses -O project without quota (ADR-163)" grep -qF '"$MKFS_EXT4" -q -O project "$MAPPER_DEV"' <<< "$LB"
 tn "LUKS never enables the quota feature" grep -qE 'quota' <<< "$LB"
 t "LUKS mapper name factory-runner-state" grep -qxF 'MAPPER_NAME="factory-runner-state"' "$LO"
+# The literal MAPPER=/MOUNT= pair is the mount evidence the encryption-posture lint reads from this
+# pinned apparatus (CTO ruling F25); it must name the same mapper and the real mountpoint.
+t "LUKS lint mount evidence MAPPER= names MAPPER_NAME" grep -qxF 'MAPPER=/dev/mapper/factory-runner-state' "$LO"
+t "LUKS lint mount evidence MOUNT= is the mountpoint" grep -qxF 'MOUNT=/var/lib/factory-runner' "$LO"
+t "LUKS acts on the test-root-prefixed mapper and mountpoint" grep -qxF 'MNT="$R$MOUNT"' "$LO"
+t "LUKS format rule probes LUKS2 only (a LUKS1 header is refused by blkid)" grep -qF '"$CRYPTSETUP" isLuks --type luks2 "$DEV"' "$LO"
 t "LUKS opens the by-id Hetzner device" grep -qF 'DEV="$R/dev/disk/by-id/scsi-0HC_Volume_${VOLUME_ID}"' "$LO"
 t "LUKS sentinel path" grep -qxF 'SENTINEL="$MNT/.luks-mapper"' "$LO"
 
@@ -528,13 +534,13 @@ LTPL="$SCRATCH/luks-tpl"
 mkstub "$LTPL/usr/sbin" cryptsetup <<'STUB'
 printf "cryptsetup %s\n" "$*" >> "$CALLS"
 case "$1" in
-  isLuks) [ "$#" -eq 2 ] && [ "$2" = "$DEV" ] || exit 64; exit "${STUB_ISLUKS_RC:-0}" ;;
+  isLuks) [ "$#" -eq 4 ] && [ "$2 $3" = "--type luks2" ] && [ "$4" = "$DEV" ] || exit 64; exit "${STUB_ISLUKS_RC:-0}" ;;
   luksFormat)
     [ "$*" = "luksFormat --batch-mode --type luks2 --cipher aes-xts-plain64 --key-size 512 --key-file=- $DEV" ] || exit 64
     k="$(cat)"; [ "$k" = "$STUB_KEY" ] && echo "stdin_key_ok format" >> "$CALLS"
     exit "${STUB_FORMAT_RC:-0}" ;;
-  open)
-    [ "$*" = "open --type luks2 --key-file=- $DEV factory-runner-state" ] || exit 64
+  luksOpen)
+    [ "$*" = "luksOpen --key-file=- $DEV factory-runner-state" ] || exit 64
     k="$(cat)"; [ "$k" = "$STUB_KEY" ] && echo "stdin_key_ok open" >> "$CALLS"
     : > "$ROOT/dev/mapper/factory-runner-state"; exit 0 ;;
   *) exit 64 ;;
@@ -626,7 +632,7 @@ ok "$( [ "$LUKS_RC" -eq 3 ] && ! called 'luksFormat'; echo $? )" "LUKS L3b damag
 # L4 must-PASS: existing LUKS opens without formatting
 LUKS_PRE_SENTINEL=1 LUKS_ENV=(STUB_ISLUKS_RC=0 STUB_BLKID_MAP_RC=0 STUB_BLKID_MAP_TYPE=ext4); luks_case l4
 LUKS_PRE_SENTINEL=0
-ok "$( [ "$LUKS_RC" -eq 0 ] && called '^cryptsetup open --type luks2 --key-file=- ' && ! called 'luksFormat' && ! called '^mkfs' && called '^mount '; echo $? )" "LUKS L4 already-LUKS volume opens and mounts without formatting (rc=$LUKS_RC)" "$LUKS_OUT"
+ok "$( [ "$LUKS_RC" -eq 0 ] && called '^cryptsetup luksOpen --key-file=- ' && ! called 'luksFormat' && ! called '^mkfs' && called '^mount '; echo $? )" "LUKS L4 already-LUKS volume opens and mounts without formatting (rc=$LUKS_RC)" "$LUKS_OUT"
 ok "$( ! called '^chown 10001'; echo $? )" "LUKS L4 an existing store keeps its ownership"
 # L5 isLuks 0 + opened mapper has no filesystem -> refuse, never mkfs (mutation 6)
 LUKS_ENV=(STUB_ISLUKS_RC=0 STUB_BLKID_MAP_RC=2); luks_case l5

@@ -24,6 +24,14 @@
 # Every binary that touches the device is called by absolute path. The only indirection is
 # the test seam FACTORY_RUNNER_LUKS_TEST_ROOT, a prefix that host.test.sh points at a stub
 # tree; no unit sets it (host.test.sh asserts that), so in production it is empty.
+#
+# LINT SHAPE (CTO ruling F25): scripts/lint-encryption-posture.py pins this file as the volume's
+# apparatus and reads it literally, so three lines keep the shape it parses. luksFormat and luksOpen
+# are spelled `"$R"/usr/sbin/cryptsetup <action>` (an absolute path whose basename is cryptsetup),
+# the luksOpen line ends at its mapper operand, and the mount evidence is the literal
+# MAPPER=/dev/mapper/<name> + MOUNT=<path> pair below. luksOpen opens any LUKS version, so the
+# format rule probes `isLuks --type luks2`: a LUKS1 header answers 1, then blkid finds its
+# signature (rc 0) and the volume is refused, never opened.
 set -euo pipefail
 umask 077
 
@@ -38,15 +46,17 @@ CRYPTSETUP="$R/usr/sbin/cryptsetup"
 BLKID="$R/usr/sbin/blkid"
 BLOCKDEV="$R/usr/sbin/blockdev"
 MKFS_EXT4="$R/usr/sbin/mkfs.ext4"
-MOUNT="$R/usr/bin/mount"
+MOUNT_BIN="$R/usr/bin/mount"
 MOUNTPOINT="$R/usr/bin/mountpoint"
 UDEVADM="$R/usr/bin/udevadm"
 SECRETS_FETCH="$R/usr/local/libexec/factory-runner/secrets-fetch.sh"
 
 ATTACH_WAIT="${FACTORY_RUNNER_LUKS_TEST_ATTACH_WAIT:-300}"
 MAPPER_NAME="factory-runner-state"
-MAPPER="$R/dev/mapper/$MAPPER_NAME"
-MNT="$R/var/lib/factory-runner"
+MAPPER=/dev/mapper/factory-runner-state
+MOUNT=/var/lib/factory-runner
+MAPPER_DEV="$R$MAPPER"
+MNT="$R$MOUNT"
 SENTINEL="$MNT/.luks-mapper"
 RUNNER_UID_GID="10001:10001"
 
@@ -99,9 +109,9 @@ _key() {
 
 # --- the format rule (T9) -------------------------------------------------------------
 _luks_created_now=0
-if [ ! -e "$MAPPER" ]; then
+if [ ! -e "$MAPPER_DEV" ]; then
   _isluks_rc=0
-  "$CRYPTSETUP" isLuks "$DEV" >/dev/null 2>&1 || _isluks_rc=$?
+  "$CRYPTSETUP" isLuks --type luks2 "$DEV" >/dev/null 2>&1 || _isluks_rc=$?
   case "$_isluks_rc" in
     0) : ;;
     1)
@@ -112,7 +122,7 @@ if [ ! -e "$MAPPER" ]; then
       # probe could not read the device. Neither is a blank volume.
       [ "$_blk_rc" -eq 2 ] || refuse "isluks_1_blkid_rc_${_blk_rc}"
       _key
-      printf '%s' "$KEY" | "$CRYPTSETUP" luksFormat --batch-mode --type luks2 \
+      printf '%s' "$KEY" | "$R"/usr/sbin/cryptsetup luksFormat --batch-mode --type luks2 \
         --cipher aes-xts-plain64 --key-size 512 --key-file=- "$DEV" || retry luks_format_failed
       _luks_created_now=1
       log "result=formatted"
@@ -120,19 +130,20 @@ if [ ! -e "$MAPPER" ]; then
     *) refuse "isluks_rc_${_isluks_rc}" ;;
   esac
   _key
-  printf '%s' "$KEY" | "$CRYPTSETUP" open --type luks2 --key-file=- "$DEV" "$MAPPER_NAME" || retry luks_open_failed
+  printf '%s' "$KEY" | "$R"/usr/sbin/cryptsetup luksOpen --key-file=- "$DEV" "$MAPPER_NAME" \
+    || retry luks_open_failed
 fi
 KEY=""
-[ -e "$MAPPER" ] || retry mapper_absent_after_open
+[ -e "$MAPPER_DEV" ] || retry mapper_absent_after_open
 
 # --- the mkfs rule (_luks_created_now) --------------------------------------------------
 _fs_rc=0
-_fs_type="$("$BLKID" -o value -s TYPE "$MAPPER" 2>/dev/null)" || _fs_rc=$?
+_fs_type="$("$BLKID" -o value -s TYPE "$MAPPER_DEV" 2>/dev/null)" || _fs_rc=$?
 case "$_fs_rc" in
   0) [ "$_fs_type" = "ext4" ] || refuse "mapper_fs_${_fs_type:-unknown}" ;;
   2)
     [ "$_luks_created_now" -eq 1 ] || refuse existing_container_has_no_filesystem
-    "$MKFS_EXT4" -q -O project "$MAPPER" || retry mkfs_failed
+    "$MKFS_EXT4" -q -O project "$MAPPER_DEV" || retry mkfs_failed
     ;;
   *) refuse "mapper_blkid_rc_${_fs_rc}" ;;
 esac
@@ -145,7 +156,7 @@ if ! "$MOUNTPOINT" -q "$MNT"; then
   # Unmounted mountpoint: root-owned, mode 0000, so it can never receive a database.
   chown 0:0 "$MNT"
   chmod 0000 "$MNT"
-  "$MOUNT" -o nodev,nosuid,noexec "$MAPPER" "$MNT" || retry mount_failed
+  "$MOUNT_BIN" -o nodev,nosuid,noexec "$MAPPER_DEV" "$MNT" || retry mount_failed
 fi
 "$MOUNTPOINT" -q "$MNT" || retry not_mounted_after_mount
 

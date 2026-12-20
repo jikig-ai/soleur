@@ -25,3 +25,6 @@ run_health_dir: .soleur/runs/feat-one-shot-14326-factory-runner-build-20261220T1
 - constraint: Operator-authorizes: creating the dedicated Hetzner project and its project-scoped hcloud token.
 - constraint: Operator-authorizes: the attended terraform apply that creates the runner host, tunnel and Access app-policy.
 - constraint: Out of scope for this run: the downstream cutover issue, the counsel-blocked legal item, and the tenant-integration red caused by stale dev rows.
+
+- cto_spawns=1 (work phase: LUKS ledger lint fork, count-gated volume vs luks.py indexed/singleton arms)
+- Follow-up filed: #14450 (runner Access service-token in-place rotation)

@@ -640,11 +640,25 @@
    "device_binding": {
     "volume": "hcloud_volume.factory_runner_state",
     "attachment": "hcloud_volume_attachment.factory_runner_state",
-    "mapper": "factory-runner-state"
+    "mapper": "factory-runner-state",
+    "apparatus": "apps/factory-runner/host/luks-open.sh",
+    "key_chain": {
+     "consumer": "hcloud_server.factory_runner",
+     "custody": "wrapper-minted",
+     "token_variable": "runner_doppler_read_token",
+     "template_keys": {
+      "volume": "state_volume_id",
+      "token": "runner_doppler_read_token"
+     },
+     "secret": "doppler_secret.runner_luks_key",
+     "password": "random_password.runner_luks_key",
+     "mint_script": "apps/factory-orchestrator/infra/scripts/mint-runner-read-token.sh",
+     "wrapper": "apps/factory-orchestrator/infra/scripts/runner-apply.sh"
+    }
    },
    "at_rest": {
     "mechanism": "luks",
-    "evidence": "apps/factory-runner/host/luks-open.sh, anchored on content (cq-cite-content-anchor-not-line-number): `luksFormat --batch-mode --type luks2` with `--cipher aes-xts-plain64 --key-size 512` (two 256-bit AES keys), run only when `cryptsetup isLuks` returns 1 AND `blkid` on the raw device returns 2 (CTO T9; any other signature, return code, size-0 node or failed attach wait fails closed), and MAPPER_NAME=\"factory-runner-state\" opened from /dev/disk/by-id/scsi-0HC_Volume_<id>. Key: random_password.runner_luks_key + doppler_secret.runner_luks_key (RUNNER_LUKS_KEY in soleur-factory-runner/stg, both prevent_destroy; apps/factory-orchestrator/infra/runner-doppler.tf), read at unlock by secrets-fetch.sh --print RUNNER_LUKS_KEY. Volume: apps/factory-orchestrator/infra/runner-volume.tf (10 GB, no format, delete_protection = true, prevent_destroy). The runner opens SQLite only when the .luks-mapper sentinel on the mount is a regular file (apps/factory-runner/src/state-mount.ts); the store holds only SHA-256 tenantIdHash and projectIdHash (ADR-352 D7, D9). Built by #14326 (PR #14442); not provisioned until the attended A1 apply creates the volume and A2 attaches it.",
+    "evidence": "apps/factory-runner/host/luks-open.sh, anchored on content (cq-cite-content-anchor-not-line-number): `luksFormat --batch-mode --type luks2` with `--cipher aes-xts-plain64 --key-size 512` (two 256-bit AES keys), run only when `cryptsetup isLuks --type luks2` returns 1 AND `blkid` on the raw device returns 2 (CTO T9; any other signature, a LUKS1 header included, return code, size-0 node or failed attach wait fails closed), and MAPPER_NAME=\"factory-runner-state\" opened by `cryptsetup luksOpen` from /dev/disk/by-id/scsi-0HC_Volume_<id>, mounted through the MAPPER=/dev/mapper/factory-runner-state + MOUNT=/var/lib/factory-runner pair. Key: random_password.runner_luks_key + doppler_secret.runner_luks_key (RUNNER_LUKS_KEY in soleur-factory-runner/stg, both prevent_destroy; apps/factory-orchestrator/infra/runner-doppler.tf), read at unlock by secrets-fetch.sh --print RUNNER_LUKS_KEY. Volume: apps/factory-orchestrator/infra/runner-volume.tf (10 GB, no format, delete_protection = true, prevent_destroy). The runner opens SQLite only when the .luks-mapper sentinel on the mount is a regular file (apps/factory-runner/src/state-mount.ts); the store holds only SHA-256 tenantIdHash and projectIdHash (ADR-352 D7, D9). Built by #14326 (PR #14442); not provisioned until the attended A1 apply creates the volume and A2 attaches it. Linted by the count-gated, wrapper-minted key-chain arm (CTO F25, scripts/lib/encryption_posture/luks.py): one identical `<cond> ? 1 : 0` count on the attachment and hcloud_server.factory_runner (the volume's own), volume_id = hcloud_volume.factory_runner_state[0].id, server_id = hcloud_server.factory_runner[0].id, user_data -> base64gzip -> templatefile with runner_doppler_read_token = var.runner_doppler_read_token (sensitive) and state_volume_id = the volume's [0].id, no doppler_service_token or doppler_secret(s) data source in the root (static mirror of Guard 3), mint-runner-read-token.sh PROJECT/CONFIG equal to the secret's project and config, runner-apply.sh running the mint and setting TF_VAR_runner_doppler_read_token, the secret value random_password.runner_luks_key[0].result, and the install hop (runner-cloud-init.yml runcmd -> apps/factory-runner/host/bootstrap.sh -> luks-open.sh, ExecStart in factory-runner-luks.service). NOT enforced by the lint, evidence only: the token stays out of Terraform state because the locked hcloud provider stores user_data as a hash (userDataHashSum, measured on 1.63.0, CTO F12).",
     "defends_against": "a seized or decommissioned Hetzner volume, a raw volume snapshot, a detached volume after host removal: unreadable without RUNNER_LUKS_KEY",
     "does_not_defend": "root on the live host (the volume is unlocked while the host runs); a leaked runner Doppler read token plus access to the volume (the token reads RUNNER_LUKS_KEY); the Hetzner metadata service, which serves user_data carrying that read token to any host process (the container and non-root host services are cut off by the table inet factory_runner nftables drops, host root is not; the on-disk cloud-init copies are shredded after each boot's phase-1 fetch, best effort on ext4 because of its journal); a holder of HCLOUD_TOKEN_FACTORY (rescue mode exposes the metadata user_data and with it the read token); a reader of the R2 Terraform state (random_password.runner_luks_key is in state)",
     "disclosed_as": "not-publicly-claimed",
