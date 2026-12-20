@@ -10,6 +10,43 @@ lane: procedural
 
 # docs: tick the evidence-pending checkboxes of PR #14407's archived plan and tasks
 
+## Enhancement Summary
+
+**Deepened on:** 2026-12-20
+**Scope of the deepen pass:** proportionate to a docs-only edit of three checkbox lines with no code, infrastructure,
+UI, or library surface. All halt gates ran mechanically. The skill's broad skill-, learning-, and review-agent fan-out
+was not repeated. The plan phase had already run the CTO ruling, the learnings-researcher and a two-seat plan-review
+panel over the same plan, and there is no framework, API or external dependency to research. Context7 and web search
+do not apply.
+
+### Gate results
+
+- 4.6 User-Brand Impact: present, threshold `none`; no Files-to-Edit path matches the sensitive-path regex. Pass.
+- 4.7 Observability: skipped. Every Files-to-Edit path is under `knowledge-base/`, so the plan is pure docs.
+- 4.8 PAT-shaped variables: no match.
+- 4.9 / 4.10 / 4.11 / 4.13: not triggered (no UI surface, store or connection, guard, or autonomous task).
+- 4.12 Scope Check: one unfenced section with all three subsections, no `unmapped` status, both `inferred` rows
+  justified, and the `Recommendation:` line present. Pass.
+- 4.55 Downtime and 4.5 Network-outage: not triggered.
+
+### Citations verified live
+
+- Rule IDs `cq-cite-content-anchor-not-line-number` and `wg-kb-artifacts-archived-in-pr` are both active in `AGENTS.md`.
+- `ADR-183-full-suite-runs-at-ship-not-at-implementation-exit.md` exists. `plugins/soleur/skills/work/SKILL.md` contains
+  the quoted "tick it `owned by CI at <sha>`" sentence exactly once.
+- Archive-edit precedents: `221d1de613` (#13353) and `63eedc57f7` (#13140) each show `M` on an existing
+  `knowledge-base/project/plans/archive/*.md` file (`git show --name-status`).
+- PR #14407, issue #14399, check-runs on 91e308e3ce, comment 7889127493, the shard `test-scripts (9/12)` log line, and
+  the `bash -n` rc=0 results are as recorded under Premise Validation.
+
+### Key improvements over the first draft
+
+1. The evidence notes separate the aggregate `test` job (the linked URL) from the shard log line that evidences the
+   lane suite. They quote `unresolved-P1-P2=0` verbatim.
+2. AC4 admits ship's compound learning and drops the gitignored `knowledge-base/INDEX.md`. AC3 is now a numstat check
+   plus a `+`-line check rather than a circular byte-identity check.
+3. Each Phase 1 check names the boxes it gates, so a stale artifact blocks only the ticks that depend on it.
+
 ## Overview
 
 PR #14407 merged the ratchet-lane fix that reads every declared suite-duration table. Its archived plan keeps one
