@@ -118,34 +118,56 @@ check_true() { # <name> <test-command...>
   fi
 }
 
-# Prove both verdict-owning wrappers in isolated subshells; parent floors do not
-# inherit these instrument counters.
-# shellcheck disable=SC2030,SC2031 # instrument counters are intentionally subshell-local
-(
-  passes=0; fails=0; cases=0
+# Prove both verdict-owning wrappers with function-local counters and
+# independent rc/marker axes; parent floors do not inherit instrument totals.
+run_check_true_controls() {
+  local passes=0 fails=0 cases=0
   check_true "instrument dashboard check_true must-pass" true
+  if (( passes != 1 || fails != 0 || cases != 1 )); then
+    printf 'FATAL: dashboard check_true must-pass counters (passes=%d fails=%d cases=%d, expected 1/0/1)\n' "$passes" "$fails" "$cases" >&2
+    return 1
+  fi
   check_true "instrument dashboard check_true must-fail" false
   if (( passes != 1 || fails != 1 || cases != 2 )); then
-    printf 'FATAL: dashboard check_true controls did not move the expected counters (passes=%d fails=%d cases=%d)\n' "$passes" "$fails" "$cases" >&2
-    exit 1
+    printf 'FATAL: dashboard check_true must-fail counters (passes=%d fails=%d cases=%d, expected 1/1/2)\n' "$passes" "$fails" "$cases" >&2
+    return 1
   fi
-) || exit 1
-# shellcheck enable=all
-# shellcheck disable=SC2030,SC2031 # instrument counters are intentionally subshell-local
-(
-  passes=0; fails=0; cases=0
+}
+run_expect_controls() {
+  local passes=0 fails=0 cases=0
   printf '0\n' > "$WORK/rc"
   printf 'instrument marker\n' > "$WORK/out"
   expect "instrument dashboard expect must-pass" 0 "instrument marker"
-  printf '1\n' > "$WORK/rc"
-  printf 'different output\n' > "$WORK/out"
-  expect "instrument dashboard expect must-fail" 0 "instrument marker"
-  if (( passes != 1 || fails != 1 || cases != 2 )); then
-    printf 'FATAL: dashboard expect controls did not move the expected counters (passes=%d fails=%d cases=%d)\n' "$passes" "$fails" "$cases" >&2
-    exit 1
+  if (( passes != 1 || fails != 0 || cases != 1 )); then
+    printf 'FATAL: dashboard expect must-pass counters (passes=%d fails=%d cases=%d, expected 1/0/1)\n' "$passes" "$fails" "$cases" >&2
+    return 1
   fi
-) || exit 1
-# shellcheck enable=all
+  printf '0\n' > "$WORK/rc"
+  printf 'different output\n' > "$WORK/out"
+  expect "instrument dashboard expect wrong-marker must-fail" 0 "instrument marker"
+  if (( passes != 1 || fails != 1 || cases != 2 )); then
+    printf 'FATAL: dashboard expect wrong-marker counters (passes=%d fails=%d cases=%d, expected 1/1/2)\n' "$passes" "$fails" "$cases" >&2
+    return 1
+  fi
+  printf '1\n' > "$WORK/rc"
+  printf 'instrument marker\n' > "$WORK/out"
+  expect "instrument dashboard expect wrong-rc must-fail" 0 "instrument marker"
+  if (( passes != 1 || fails != 2 || cases != 3 )); then
+    printf 'FATAL: dashboard expect wrong-rc counters (passes=%d fails=%d cases=%d, expected 1/2/3)\n' "$passes" "$fails" "$cases" >&2
+    return 1
+  fi
+}
+instrument_p0=$passes; instrument_f0=$fails; instrument_c0=$cases
+run_check_true_controls || exit 1
+if (( passes != instrument_p0 || fails != instrument_f0 || cases != instrument_c0 )); then
+  printf 'FATAL: dashboard check_true instruments leaked parent counters (before=%d/%d/%d after=%d/%d/%d)\n' "$instrument_p0" "$instrument_f0" "$instrument_c0" "$passes" "$fails" "$cases" >&2
+  exit 1
+fi
+run_expect_controls || exit 1
+if (( passes != instrument_p0 || fails != instrument_f0 || cases != instrument_c0 )); then
+  printf 'FATAL: dashboard expect instruments leaked parent counters (before=%d/%d/%d after=%d/%d/%d)\n' "$instrument_p0" "$instrument_f0" "$instrument_c0" "$passes" "$fails" "$cases" >&2
+  exit 1
+fi
 
 out_lacks() { ! grep -qF -- "$1" "$WORK/out"; }
 

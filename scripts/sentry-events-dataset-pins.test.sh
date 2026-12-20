@@ -192,19 +192,27 @@ check_true() { # <name> <test-command...>
   fi
 }
 
-# The wrapper, not only pass/fail, owns the verdict. Prove both directions in a
-# subshell so an always-pass check_true cannot satisfy the floor or conservation.
-# shellcheck disable=SC2030,SC2031 # instrument counters are intentionally subshell-local
-(
-  passes=0; fails=0; cases=0
+# The wrapper, not only pass/fail, owns the verdict. Function-local counters
+# isolate the instruments without hiding parent reads behind suppressions.
+run_check_true_controls() {
+  local passes=0 fails=0 cases=0
   check_true "instrument check_true must-pass" true
+  if (( passes != 1 || fails != 0 || cases != 1 )); then
+    printf 'FATAL: check_true must-pass counters (passes=%d fails=%d cases=%d, expected 1/0/1)\n' "$passes" "$fails" "$cases" >&2
+    return 1
+  fi
   check_true "instrument check_true must-fail" false
   if (( passes != 1 || fails != 1 || cases != 2 )); then
-    printf 'FATAL: check_true wrapper controls did not move the expected counters (passes=%d fails=%d cases=%d)\n' "$passes" "$fails" "$cases" >&2
-    exit 1
+    printf 'FATAL: check_true must-fail counters (passes=%d fails=%d cases=%d, expected 1/1/2)\n' "$passes" "$fails" "$cases" >&2
+    return 1
   fi
-) || exit 1
-# shellcheck enable=all
+}
+instrument_p0=$passes; instrument_f0=$fails; instrument_c0=$cases
+run_check_true_controls || exit 1
+if (( passes != instrument_p0 || fails != instrument_f0 || cases != instrument_c0 )); then
+  printf 'FATAL: check_true instruments leaked parent counters (before=%d/%d/%d after=%d/%d/%d)\n' "$instrument_p0" "$instrument_f0" "$instrument_c0" "$passes" "$fails" "$cases" >&2
+  exit 1
+fi
 
 # Compare the fixed manifest census with the affected-runner edge census. The three meta entries
 # are intentional: the suite itself, the scanner implementation, and the declarations file.

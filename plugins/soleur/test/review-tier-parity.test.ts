@@ -428,33 +428,59 @@ describe("CI-red reduced round parity (D5)", () => {
 
 describe("constraint-first remediation contract", () => {
   // Tokenize HTML instead of reviving the incomplete-sanitization regex removed by
-  // fb7f9ca044. Exact section markers must move with their headings. Residual: a
-  // negation in a SEPARATE paragraph is not interpreted as semantics by this pin.
+  // fb7f9ca044. Unique operative token source maps bound each section; non-comment
+  // raw HTML omits only its containing block. Residual: negation in a SEPARATE
+  // paragraph is not interpreted as semantics by this pin.
   const markdown = new MarkdownIt({ html: true });
   const normalize = (text: string) => text.replace(/\s+/g, " ").trim();
   const operativeBlocks = (source: string): string[] => {
     const blocks: string[] = [];
     for (const token of markdown.parse(source, {})) {
-      if (token.type === "html_block" || token.type !== "inline") continue;
+      if (token.type !== "inline") continue;
       let content = token.content;
+      let excluded = false;
       for (const child of token.children ?? []) {
-        if (child.type === "html_inline") content = content.split(child.content).join("");
+        if (child.type !== "html_inline") continue;
+        if (child.content.startsWith("<!--") && child.content.endsWith("-->")) {
+          content = content.split(child.content).join("");
+        } else {
+          excluded = true;
+          break;
+        }
       }
+      if (excluded) continue;
       const normalized = normalize(content);
       if (normalized) blocks.push(normalized);
     }
     return blocks;
   };
+  const markerLine = (source: string, marker: string): number => {
+    const lines = source.split("\n");
+    const wanted = marker.trim();
+    const matches = markdown.parse(source, {}).flatMap((token) => {
+      if (token.type !== "inline" || !token.map) return [];
+      const line = (lines[token.map[0]] ?? "").trim();
+      return line === wanted || (line.startsWith(wanted) && /\s/.test(line[wanted.length] ?? ""))
+        ? [token.map[0]]
+        : [];
+    });
+    if (matches.length !== 1) {
+      throw new Error(`expected one operative section marker ${marker}, found ${matches.length}`);
+    }
+    const [line] = matches;
+    if (line === undefined) throw new Error(`unreadable operative section marker ${marker}`);
+    return line;
+  };
+  const between = (source: string, start: string, end: string) => {
+    const lines = source.split("\n");
+    const startLine = markerLine(source, start);
+    const endLine = markerLine(source, end);
+    if (endLine <= startLine) throw new Error(`section markers out of order: ${start} / ${end}`);
+    return lines.slice(startLine, endLine).join("\n");
+  };
   const count = (hay: string, needle: string) => {
     const expected = normalize(needle);
     return operativeBlocks(hay).filter((block) => block === expected).length;
-  };
-  const between = (source: string, start: string, end: string) => {
-    const startAt = source.indexOf(start);
-    expect(startAt, `missing section start ${start}`).toBeGreaterThanOrEqual(0);
-    const endAt = source.indexOf(end, startAt + start.length);
-    expect(endAt, `missing section end ${end}`).toBeGreaterThan(startAt);
-    return source.slice(startAt, endAt);
   };
   const expectPinnedOnce = (hay: string, needle: string, label: string) => {
     expect(count(hay, needle), label).toBe(1);
@@ -502,7 +528,7 @@ describe("constraint-first remediation contract", () => {
       "before the first fix, and stop one-pattern-at-a-time scanner hardening after repeated sibling escapes. If the fork selects a structural rewrite " +
       "or an operator/CTO residual ruling, implement that class path instead of dispatching spelling-only resolvers.";
     expectPinnedOnce(
-      between(ONE_SHOT, "**Steps 3-8: Implementation, Review, and Ship**", "\n5.5. **Claude:**"),
+      between(ONE_SHOT, "**Steps 3-8: Implementation, Review, and Ship**", "5.5. **Claude:**"),
       oneShotParagraph,
       "one-shot pins the complete pre-resolver structural-comparison paragraph",
     );
@@ -519,11 +545,27 @@ describe("constraint-first remediation contract", () => {
     );
   });
 
-  test("operative pin controls reject comment, prefix, and exception decoys", () => {
+  test("operative pin controls reject content and section decoys", () => {
     const needle = "The plan requires a structural rewrite.";
+    const start = "### 2.12. Guard Contract Gate";
+    const end = "### 3. SpecFlow Analysis";
     expect(count(`<!-- ${needle} -->`, needle), "comment-only decoy").toBe(0);
     expect(count(`Rejected: ${needle}`, needle), "rejected-prefix decoy").toBe(0);
     expect(count(`${needle} Except for legacy callers.`, needle), "appended-exception decoy").toBe(0);
+    expect(count(`<code>${needle}</code>`, needle), "raw-HTML code decoy").toBe(0);
+    expect(count(`<del>${needle}</del>`, needle), "raw-HTML deleted decoy").toBe(0);
+    expect(count(`\`${needle}\``, needle), "Markdown code-span decoy").toBe(0);
     expect(count(needle, needle), "positive control").toBe(1);
+
+    const commentMarkers = `<!--\n${start}\n${needle}\n${end}\n-->\n\n${start}\n\nRejected: ${needle}\n\n${end}`;
+    expect(count(between(commentMarkers, start, end), needle), "comment-embedded section markers").toBe(0);
+    const fencedMarkers = `\`\`\`\n${start}\n${needle}\n${end}\n\`\`\`\n\n${start}\n\nRejected: ${needle}\n\n${end}`;
+    expect(count(between(fencedMarkers, start, end), needle), "fenced-code section markers").toBe(0);
+    expect(() => between(`${start}\n${start}\n${end}`, start, end), "duplicate operative start").toThrow();
+    expect(() => between(`${start}\n${end}\n${end}`, start, end), "duplicate operative end").toThrow();
+    expect(
+      count(between(`${start}\n\n${needle}\n\n${end}`, start, end), needle),
+      "operative section positive control",
+    ).toBe(1);
   });
 });

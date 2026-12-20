@@ -121,23 +121,38 @@ expect() { # <name> <expected-rc> <branch-marker-substring> — reads $WORK/rc +
   fi
 }
 
-# Prove the comparison-owning expect wrapper in both directions without
-# leaking instrument counters into the real 34-case floor.
-# shellcheck disable=SC2030,SC2031 # instrument counters are intentionally subshell-local
-(
-  passes=0; fails=0; cases=0
+# Prove both expect conjuncts independently with function-local counters;
+# the real 34-case floor and parent counters remain outside the instruments.
+run_expect_controls() {
+  local passes=0 fails=0 cases=0
   printf '0\n' > "$WORK/rc"
   printf 'instrument marker\n' > "$WORK/out"
   expect "instrument CWV expect must-pass" 0 "instrument marker"
-  printf '1\n' > "$WORK/rc"
-  printf 'different output\n' > "$WORK/out"
-  expect "instrument CWV expect must-fail" 0 "instrument marker"
-  if (( passes != 1 || fails != 1 || cases != 2 )); then
-    printf 'FATAL: CWV expect controls did not move the expected counters (passes=%d fails=%d cases=%d)\n' "$passes" "$fails" "$cases" >&2
-    exit 1
+  if (( passes != 1 || fails != 0 || cases != 1 )); then
+    printf 'FATAL: CWV expect must-pass counters (passes=%d fails=%d cases=%d, expected 1/0/1)\n' "$passes" "$fails" "$cases" >&2
+    return 1
   fi
-) || exit 1
-# shellcheck enable=all
+  printf '0\n' > "$WORK/rc"
+  printf 'different output\n' > "$WORK/out"
+  expect "instrument CWV expect wrong-marker must-fail" 0 "instrument marker"
+  if (( passes != 1 || fails != 1 || cases != 2 )); then
+    printf 'FATAL: CWV expect wrong-marker counters (passes=%d fails=%d cases=%d, expected 1/1/2)\n' "$passes" "$fails" "$cases" >&2
+    return 1
+  fi
+  printf '1\n' > "$WORK/rc"
+  printf 'instrument marker\n' > "$WORK/out"
+  expect "instrument CWV expect wrong-rc must-fail" 0 "instrument marker"
+  if (( passes != 1 || fails != 2 || cases != 3 )); then
+    printf 'FATAL: CWV expect wrong-rc counters (passes=%d fails=%d cases=%d, expected 1/2/3)\n' "$passes" "$fails" "$cases" >&2
+    return 1
+  fi
+}
+instrument_p0=$passes; instrument_f0=$fails; instrument_c0=$cases
+run_expect_controls || exit 1
+if (( passes != instrument_p0 || fails != instrument_f0 || cases != instrument_c0 )); then
+  printf 'FATAL: CWV expect instruments leaked parent counters (before=%d/%d/%d after=%d/%d/%d)\n' "$instrument_p0" "$instrument_f0" "$instrument_c0" "$passes" "$fails" "$cases" >&2
+  exit 1
+fi
 
 echo "== cwv-field-rum-9178.sh arms =="
 
