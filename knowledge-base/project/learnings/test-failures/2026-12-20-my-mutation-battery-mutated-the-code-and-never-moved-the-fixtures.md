@@ -50,7 +50,7 @@ check that each cell has a fixture. Here the axes were table position (absent fi
 kills every mutant you thought of says nothing about cells no fixture occupies.
 
 Second, smaller: any command that reads files named as operands (`awk`, `sed`, `cat`, `grep`) falls back to
-stdin when the operand list is empty. Inside a `while read` loop that is a silent data-loss bug, not an error.
+stdin when the operand list is empty (`grep -r` instead searches the working directory). Inside a `while read` loop that is a silent data-loss bug, not an error.
 Guard the empty list, and fixture it with at least two loop items.
 
 ## Session Errors
