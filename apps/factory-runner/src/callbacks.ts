@@ -1,0 +1,422 @@
+/**
+ * Stage callback delivery (ADR-352 D2, D5, D7; plan Phase 3 "Outbound callbacks").
+ *
+ * - The body is rebuilt at send time from the row's columns with `buildSignedBody()`; no
+ *   callback blob is stored, so no free-form field reaches disk.
+ * - Every send is signed `runner-to-worker` with `CALLBACK_HMAC_SECRET`, a fresh nonce and a
+ *   fresh timestamp, and first re-reads its row by primary key, synchronously.
+ * - Answers follow the D5 table: 200/202 `delivered`; 409/404/410 abort the attempt if still
+ *   running, delete its workspace, `abandoned`; 400/413 `abandoned` plus `callback_rejected`;
+ *   401, 503, a transport error and any answer the table does not list (429, other 5xx, a WAF
+ *   403, a 3xx) retry with jittered 2-60 s backoff until the stage deadline plus 15 minutes, then
+ *   `abandoned`. Every move to `abandoned` logs `callback_abandoned` with `opKey` and `reason`.
+ * - Deliveries live in a Map keyed by the ops primary key, each with its own controller and
+ *   `done` promise; purge aborts a tenant's deliveries and shutdown awaits all of them.
+ *
+ * `postCallback()` is the only outbound network call the runner makes (D1): `node:https` on an
+ * `Agent({ minVersion: "TLSv1.3" })`. `node:https` follows no redirect, so a 3xx is unlisted.
+ */
+
+import * as https from "node:https";
+import { setTimeout as sleepFor } from "node:timers/promises";
+
+import { createCanonicalHmacHeader } from "../../factory-orchestrator/contract/canonical-hmac.ts";
+import {
+  CALLBACK_ANSWER_CAP_BYTES,
+  CALLBACK_BACKOFF_MAX_MS,
+  CALLBACK_BACKOFF_MIN_MS,
+  CALLBACK_DEADLINE_GRACE_MS,
+  CALLBACK_PATH,
+  CALLBACK_SEND_TIMEOUT_MS,
+  WIRE_HEADERS,
+  buildSignedBody,
+  type WireScalar,
+} from "../../factory-orchestrator/contract/runner-wire.ts";
+import { isAbortError } from "./engine/stage-engine.ts";
+import type { LogFn } from "./log.ts";
+import type { Clock } from "./stage-runner.ts";
+import { opsKeyId } from "./stage-runner.ts";
+import type { OpsKey, OpsRow, RunnerStore } from "./store.ts";
+
+/** One outbound callback request. */
+export interface CallbackRequest {
+  readonly url: string;
+  readonly headers: Readonly<Record<string, string>>;
+  readonly body: Uint8Array;
+  readonly signal: AbortSignal;
+}
+
+/** Sends one callback; resolves with the HTTP status or rejects on a transport error. */
+export type CallbackTransport = (request: CallbackRequest) => Promise<{ readonly status: number }>;
+
+/** Waits `ms` or rejects with an `AbortError` when `signal` aborts. */
+export type Sleep = (ms: number, signal: AbortSignal) => Promise<void>;
+
+/** The real sleep (`node:timers/promises` with `{ signal }`). */
+export const systemSleep: Sleep = async (ms, signal) => {
+  await sleepFor(ms, undefined, { signal });
+};
+
+/** The event type a stage callback carries. */
+export const CALLBACK_EVENT_TYPE = "stage.completed";
+
+/**
+ * Builds the TLS 1.3-only agent the callback path uses (D2).
+ *
+ * @param extra - Test-only extra trust anchors for a loopback TLS server.
+ */
+export function createCallbackAgent(extra: { readonly ca?: string } = {}): https.Agent {
+  return new https.Agent({
+    minVersion: "TLSv1.3",
+    keepAlive: false,
+    ...(extra.ca !== undefined ? { ca: extra.ca } : {}),
+  });
+}
+
+/**
+ * Posts one callback (D2). Rejects on a request error and on a response error or abort; reads
+ * at most {@link CALLBACK_ANSWER_CAP_BYTES} of the answer, then discards the rest.
+ *
+ * @param url - `WORKER_ORIGIN` + `/v1/callbacks/stage`.
+ * @param headers - Signed headers.
+ * @param body - The exact signed body bytes.
+ * @param purgeSignal - Aborted by purge or shutdown; combined with a 30 s send timeout.
+ * @param options.agent - The TLS 1.3 agent.
+ * @param options.onSecureConnect - Called with the negotiated key-exchange group name.
+ * @returns The answer's HTTP status.
+ */
+export function postCallback(
+  url: string,
+  headers: Readonly<Record<string, string>>,
+  body: Uint8Array,
+  purgeSignal: AbortSignal,
+  options: { readonly agent: https.Agent; readonly onSecureConnect?: (group: string) => void },
+): Promise<{ readonly status: number }> {
+  return new Promise((resolve, reject) => {
+    const target = new URL(url);
+    const signal = AbortSignal.any([purgeSignal, AbortSignal.timeout(CALLBACK_SEND_TIMEOUT_MS)]);
+    const req = https.request(
+      {
+        protocol: target.protocol,
+        hostname: target.hostname,
+        port: target.port === "" ? 443 : Number(target.port),
+        path: target.pathname,
+        method: "POST",
+        agent: options.agent,
+        signal,
+        headers: { ...headers, "content-length": String(body.byteLength) },
+      },
+      (res) => {
+        let read = 0;
+        let settled = false;
+        const finish = (): void => {
+          if (settled) return;
+          settled = true;
+          resolve({ status: res.statusCode ?? 0 });
+        };
+        res.on("data", (chunk: Buffer) => {
+          read += chunk.byteLength;
+          if (read > CALLBACK_ANSWER_CAP_BYTES) {
+            finish();
+            res.destroy();
+          }
+        });
+        res.on("end", finish);
+        res.on("error", (err) => {
+          if (!settled) {
+            settled = true;
+            reject(err);
+          }
+        });
+        res.on("aborted", () => {
+          if (!settled) {
+            settled = true;
+            reject(new Error("callback response aborted"));
+          }
+        });
+      },
+    );
+    req.on("socket", (socket) => {
+      socket.once("secureConnect", () => {
+        const getInfo: unknown = Reflect.get(socket, "getEphemeralKeyInfo");
+        const info: unknown = typeof getInfo === "function" ? Reflect.apply(getInfo, socket, []) : null;
+        const name: unknown = info !== null && typeof info === "object" ? Reflect.get(info, "name") : undefined;
+        options.onSecureConnect?.(typeof name === "string" && name.length > 0 ? name : "unknown");
+      });
+    });
+    req.on("error", reject);
+    req.end(body);
+  });
+}
+
+/**
+ * The production transport: {@link postCallback} on the TLS 1.3 agent, logging the negotiated
+ * group once per process as `callback_tls_negotiated` (the PQC measurement for #14327).
+ */
+export function createHttpsTransport(options: { readonly log: LogFn; readonly agent?: https.Agent }): CallbackTransport {
+  const agent = options.agent ?? createCallbackAgent();
+  let tlsLogged = false;
+  return (request) =>
+    postCallback(request.url, request.headers, request.body, request.signal, {
+      agent,
+      onSecureConnect: (group) => {
+        if (tlsLogged) return;
+        tlsLogged = true;
+        options.log({ event: "callback_tls_negotiated", reason: group.replace(/[^A-Za-z0-9_-]/g, "").slice(0, 64) || "unknown" });
+      },
+    });
+}
+
+/**
+ * Builds a callback body from a completed row's columns (never from a stored blob).
+ *
+ * @param row - A completed row.
+ * @returns The exact bytes to sign and send.
+ * @throws {TypeError} When the row is not completed.
+ */
+export function buildCallbackBody(row: OpsRow): Uint8Array<ArrayBuffer> {
+  if (row.state !== "completed" || row.outcome === null) throw new TypeError("callback body needs a completed row");
+  const fields: Record<string, WireScalar> = {
+    runId: row.runId,
+    tenantIdHash: row.tenantIdHash,
+    projectIdHash: row.projectIdHash,
+    stage: row.stage,
+    stageAttempt: row.stageAttempt,
+    executionEpoch: row.executionEpoch,
+    opKey: row.opKey,
+    eventType: CALLBACK_EVENT_TYPE,
+    outcome: row.outcome,
+  };
+  if (row.outcome === "succeeded" && row.headSha !== null) fields["headSha"] = row.headSha;
+  if (row.outcome === "failed" && row.reason !== null) fields["reason"] = row.reason;
+  return buildSignedBody(fields).bytes;
+}
+
+/** How one answer is handled (D5 table). */
+export type AnswerAction = "delivered" | "abandon_terminal" | "abandon_rejected" | "retry";
+
+/**
+ * Classifies a Worker answer per the D5 callback table.
+ *
+ * @param status - The HTTP status, or `null` for a transport error.
+ */
+export function classifyAnswer(status: number | null): AnswerAction {
+  if (status === 200 || status === 202) return "delivered";
+  if (status === 409 || status === 404 || status === 410) return "abandon_terminal";
+  if (status === 400 || status === 413) return "abandon_rejected";
+  return "retry";
+}
+
+/** The `reason` of a `callback_retry` line: the status class. */
+export function retryReason(status: number | null): string {
+  if (status === null) return "transport_error";
+  if (status === 401 || status === 503 || status === 429 || status === 403) return `http_${status}`;
+  return `http_${Math.floor(status / 100)}xx`;
+}
+
+/** Dependencies of {@link CallbackDelivery}. */
+export interface CallbackDeliveryDeps {
+  readonly store: () => RunnerStore | null;
+  readonly clock: Clock;
+  readonly log: LogFn;
+  readonly transport: CallbackTransport;
+  readonly sleep: Sleep;
+  readonly random: () => number;
+  readonly newNonce: () => string;
+  readonly callbackSecret: string;
+  readonly workerOrigin: string;
+  /** D5 409/404/410: abort the attempt if still running and delete its workspace. */
+  readonly onTerminalAnswer: (key: OpsKey) => void;
+}
+
+interface DeliveryEntry {
+  readonly key: OpsKey;
+  readonly tenantIdHash: string;
+  readonly controller: AbortController;
+  again: boolean;
+  done: Promise<void>;
+}
+
+/** Owns every in-flight callback delivery of this process. */
+export class CallbackDelivery {
+  private readonly deps: CallbackDeliveryDeps;
+  private readonly entries = new Map<string, DeliveryEntry>();
+
+  constructor(deps: CallbackDeliveryDeps) {
+    this.deps = deps;
+  }
+
+  /** Number of in-flight deliveries. */
+  get size(): number {
+    return this.entries.size;
+  }
+
+  /** Settle promises of every in-flight delivery (tests). */
+  pending(): Promise<void>[] {
+    return [...this.entries.values()].map((e) => e.done);
+  }
+
+  /**
+   * Registers and starts the delivery of `row`'s callback in this tick. A delivery already in
+   * flight for the same key is asked to run once more instead of starting a second sender.
+   */
+  enqueue(row: OpsKey & { readonly tenantIdHash: string }): void {
+    const id = opsKeyId(row);
+    const existing = this.entries.get(id);
+    if (existing !== undefined) {
+      existing.again = true;
+      return;
+    }
+    const controller = new AbortController();
+    const entry: DeliveryEntry = {
+      key: { opKey: row.opKey, executionEpoch: row.executionEpoch, stageAttempt: row.stageAttempt },
+      tenantIdHash: row.tenantIdHash,
+      controller,
+      again: false,
+      done: Promise.resolve(),
+    };
+    this.entries.set(id, entry);
+    entry.done = (async () => {
+      do {
+        entry.again = false;
+        await this.deliver(entry.key, controller.signal);
+      } while (entry.again && !controller.signal.aborted);
+    })()
+      .catch((err: unknown) => {
+        if (!isAbortError(err)) {
+          this.deps.log({
+            event: "invariant_violation",
+            reason: `callback_${err instanceof Error ? err.name : "unknown"}`.slice(0, 64),
+            opKey: entry.key.opKey,
+          });
+        }
+      })
+      .finally(() => {
+        if (this.entries.get(id) === entry) this.entries.delete(id);
+      });
+  }
+
+  /** Aborts every delivery of a tenant hash in this tick; returns their settle promises. */
+  abortTenant(tenantIdHash: string): Promise<void>[] {
+    const out: Promise<void>[] = [];
+    for (const entry of this.entries.values()) {
+      if (entry.tenantIdHash === tenantIdHash) {
+        entry.controller.abort("purge");
+        out.push(entry.done);
+      }
+    }
+    return out;
+  }
+
+  /** Aborts every delivery and resolves once all have settled (rows stay `pending`). */
+  async shutdown(): Promise<void> {
+    const dones: Promise<void>[] = [];
+    for (const entry of this.entries.values()) {
+      entry.controller.abort("shutdown");
+      dones.push(entry.done);
+    }
+    await Promise.allSettled(dones);
+  }
+
+  private backoffMs(attempt: number): number {
+    const base = Math.min(CALLBACK_BACKOFF_MAX_MS, CALLBACK_BACKOFF_MIN_MS * 2 ** Math.min(attempt - 1, 10));
+    const jittered = base / 2 + (base / 2) * this.deps.random();
+    return Math.min(CALLBACK_BACKOFF_MAX_MS, Math.max(CALLBACK_BACKOFF_MIN_MS, Math.round(jittered)));
+  }
+
+  private abandon(store: RunnerStore, row: OpsRow, reason: string): void {
+    if (store.settleCallback(row, "abandoned")) {
+      this.deps.log({ event: "callback_abandoned", reason, opKey: row.opKey, runId: row.runId, tenantIdHash: row.tenantIdHash });
+    }
+  }
+
+  private async sendOnce(row: OpsRow, signal: AbortSignal): Promise<number | null> {
+    const body = buildCallbackBody(row);
+    const timestampSec = String(Math.floor(this.deps.clock.now() / 1000));
+    const nonce = this.deps.newNonce();
+    const executionEpoch = String(row.executionEpoch);
+    const signature = await createCanonicalHmacHeader({
+      secret: this.deps.callbackSecret,
+      direction: "runner-to-worker",
+      method: "POST",
+      path: CALLBACK_PATH,
+      timestampSec,
+      nonce,
+      opKey: row.opKey,
+      executionEpoch,
+      bodyBytes: body,
+    });
+    if (signal.aborted) return null;
+    try {
+      const answer = await this.deps.transport({
+        url: `${this.deps.workerOrigin}${CALLBACK_PATH}`,
+        headers: {
+          "content-type": "application/json",
+          [WIRE_HEADERS.opKey]: row.opKey,
+          [WIRE_HEADERS.timestamp]: timestampSec,
+          [WIRE_HEADERS.nonce]: nonce,
+          [WIRE_HEADERS.executionEpoch]: executionEpoch,
+          [WIRE_HEADERS.signature]: signature,
+        },
+        body,
+        signal,
+      });
+      return answer.status;
+    } catch {
+      return null;
+    }
+  }
+
+  private async deliver(key: OpsKey, signal: AbortSignal): Promise<void> {
+    let attempt = 0;
+    for (;;) {
+      if (signal.aborted) return;
+      const store = this.deps.store();
+      if (store === null) return;
+      // Each attempt first re-reads the row by primary key, synchronously.
+      const row = store.getOps(key);
+      if (row === undefined || row.state !== "completed" || row.callbackState !== "pending") return;
+      const deadline = row.deadlineMs + CALLBACK_DEADLINE_GRACE_MS;
+      if (this.deps.clock.now() >= deadline) {
+        this.abandon(store, row, "deadline_passed");
+        return;
+      }
+      attempt += 1;
+      const status = await this.sendOnce(row, signal);
+      if (signal.aborted) return;
+      const current = this.deps.store();
+      if (current === null) return;
+      const action = classifyAnswer(status);
+      switch (action) {
+        case "delivered":
+          current.settleCallback(row, "delivered");
+          return;
+        case "abandon_terminal":
+          this.deps.onTerminalAnswer(row);
+          this.abandon(current, row, `http_${status ?? 0}`);
+          return;
+        case "abandon_rejected":
+          this.deps.log({ event: "callback_rejected", reason: `http_${status ?? 0}`, opKey: row.opKey, runId: row.runId });
+          this.abandon(current, row, `http_${status ?? 0}`);
+          return;
+        case "retry": {
+          this.deps.log({ event: "callback_retry", reason: retryReason(status), opKey: row.opKey, runId: row.runId });
+          const wait = Math.min(this.backoffMs(attempt), deadline - this.deps.clock.now());
+          if (wait > 0) {
+            try {
+              await this.deps.sleep(wait, signal);
+            } catch (err) {
+              if (isAbortError(err) || signal.aborted) return;
+              throw err;
+            }
+          }
+          break;
+        }
+        default: {
+          const never: never = action;
+          throw new TypeError(`unhandled answer action ${String(never)}`);
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,109 @@
+import "./no-network.ts";
+
+import { afterEach, describe, expect, test } from "bun:test";
+import { existsSync, mkdirSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+
+import { tenantIdHash } from "../../factory-orchestrator/contract/canonical-hmac.ts";
+import { checkStateMount, sentinelPath, storePath } from "../src/state-mount.ts";
+import { TENANT, envelope, isUnsigned, makeDirs, rawRequest, startTestRunner, type TestRunner } from "./helpers.ts";
+
+let active: TestRunner | null = null;
+afterEach(async () => {
+  await active?.stop();
+  active = null;
+});
+
+describe("D8 mount sentinel (FR-11)", () => {
+  test("checkStateMount: a regular sentinel file is mounted; absent, a directory or a symlink is not", () => {
+    const dirs = makeDirs({ sentinel: false });
+    expect(checkStateMount(dirs.stateDir)).toBe("unmounted");
+    mkdirSync(sentinelPath(dirs.stateDir));
+    expect(checkStateMount(dirs.stateDir)).toBe("unmounted");
+    rmSync(sentinelPath(dirs.stateDir), { recursive: true });
+    writeFileSync(join(dirs.root, "elsewhere"), "x");
+    symlinkSync(join(dirs.root, "elsewhere"), sentinelPath(dirs.stateDir));
+    expect(checkStateMount(dirs.stateDir)).toBe("unmounted");
+    rmSync(sentinelPath(dirs.stateDir));
+    writeFileSync(sentinelPath(dirs.stateDir), "");
+    expect(checkStateMount(dirs.stateDir)).toBe("mounted");
+    dirs.cleanup();
+  });
+
+  test("no database is created when the sentinel is absent; every endpoint answers unsigned 503 state_store_unavailable and /health fails", async () => {
+    const dirs = makeDirs({ sentinel: false });
+    active = await startTestRunner({ dirs });
+    const t = active;
+    expect(existsSync(storePath(dirs.stateDir))).toBe(false);
+    const hash = await tenantIdHash(TENANT);
+    const answers = [
+      await t.post({ route: "dispatch", body: envelope() }),
+      await t.post({ route: "reconcile", body: { runId: "run-a", tenantIdHash: hash, stage: "implement", stageAttempt: 1, executionEpoch: 1, opKey: "run-a:implement" } }),
+      await t.post({ route: "purge", body: { tenantIdHash: hash } }),
+    ];
+    for (const a of answers) {
+      expect(a.answer.status).toBe(503);
+      expect(a.answer.json).toEqual({ code: "state_store_unavailable" });
+      expect(isUnsigned(a.answer)).toBe(true);
+    }
+    const health = await rawRequest(t.port, { method: "GET", path: "/health" });
+    expect(health.status).toBe(503);
+    expect(health.json).toMatchObject({ status: "fail", store: "unmounted", secrets: "loaded" });
+    expect(readdirSync(dirs.stateDir)).toEqual([]);
+    expect(t.logs.entries().filter((e) => e["event"] === "request_refused").map((e) => e["route"])).toEqual([
+      "/v1/dispatch",
+      "/v1/reconcile",
+      "/v1/purge",
+    ]);
+    await t.stop();
+    active = null;
+    dirs.cleanup();
+  });
+
+  test("/health ok carries store, secrets, fresh_store, admission and workspace_tmpfs_used_pct and no identifiers", async () => {
+    active = await startTestRunner();
+    const t = active;
+    await t.post({ route: "dispatch", body: envelope() });
+    const health = await rawRequest(t.port, { method: "GET", path: "/health" });
+    expect(health.status).toBe(200);
+    expect(Object.keys(health.json).sort()).toEqual(["admission", "fresh_store", "secrets", "status", "store", "workspace_tmpfs_used_pct"]);
+    expect(health.json).toMatchObject({ status: "ok", store: "mounted", secrets: "loaded", fresh_store: false, admission: "1/4" });
+    expect(typeof health.json["workspace_tmpfs_used_pct"]).toBe("number");
+    expect(health.bodyText.includes("run-a")).toBe(false);
+  });
+
+  test("the sentinel disappearing under a live process answers 503 again; its return restores service", async () => {
+    active = await startTestRunner();
+    const t = active;
+    rmSync(sentinelPath(t.dirs.stateDir));
+    const down = await t.post({ route: "dispatch", body: envelope() });
+    expect(down.answer.json).toEqual({ code: "state_store_unavailable" });
+    expect((await rawRequest(t.port, { method: "GET", path: "/health" })).json["store"]).toBe("unmounted");
+    writeFileSync(sentinelPath(t.dirs.stateDir), "");
+    const up = await t.post({ route: "dispatch", body: envelope() });
+    expect(up.answer.status).toBe(202);
+  });
+
+  test("a mounted state dir whose SQLite cannot open reports store open_failed", async () => {
+    const dirs = makeDirs();
+    mkdirSync(storePath(dirs.stateDir));
+    active = await startTestRunner({ dirs });
+    const health = await rawRequest(active.port, { method: "GET", path: "/health" });
+    expect(health.status).toBe(503);
+    expect(health.json["store"]).toBe("open_failed");
+    const r = await active.post({ route: "dispatch", body: envelope() });
+    expect(r.answer.json).toEqual({ code: "state_store_unavailable" });
+    await active.stop();
+    active = null;
+    dirs.cleanup();
+  });
+
+  test("absent secrets: /health reports secrets missing and routes answer 503 state_store_unavailable", async () => {
+    active = await startTestRunner({ secrets: null });
+    const health = await rawRequest(active.port, { method: "GET", path: "/health" });
+    expect(health.status).toBe(503);
+    expect(health.json).toMatchObject({ secrets: "missing", store: "mounted" });
+    const r = await active.post({ route: "dispatch", body: envelope() });
+    expect(r.answer.json).toEqual({ code: "state_store_unavailable" });
+  });
+});

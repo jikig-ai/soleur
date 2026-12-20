@@ -6154,6 +6154,31 @@ AFFECTED_APPS_FACTORY_ORCHESTRATOR_WORKER_PATHS=(
   "scripts/lib/test-affected-paths.sh"
 )
 
+# apps/factory-runner (#14326, ADR-352): bun test over the runner imports the shared wire contract in
+# apps/factory-orchestrator/contract/ and reads its golden vectors; config.test.ts reads host/bootstrap.sh and
+# host/secrets-fetch.sh as data (inside apps/factory-runner/ already).
+AFFECTED_APPS_FACTORY_RUNNER_PATHS=(
+  "apps/factory-runner/"
+  "apps/factory-orchestrator/contract/"
+  "scripts/lib/test-affected-paths.sh"
+)
+
+# apps/factory-runner/host/host.test.sh (#14326) — reads every unit, script and config under host/ as data.
+AFFECTED_APPS_FACTORY_RUNNER_HOST_HOST_TEST_SH_PATHS=(
+  "apps/factory-runner/host/"
+  "scripts/lib/test-affected-paths.sh"
+)
+
+# apps/factory-runner/node24 (#14326) — node-runtime.test.sh runs the runner, its tests' Node leg and the
+# contract inside the pinned node:24 image; it takes the image digest from apps/web-platform/Dockerfile and its
+# docker mount arguments from host/factory-runner.service.
+AFFECTED_APPS_FACTORY_RUNNER_NODE24_PATHS=(
+  "apps/factory-runner/"
+  "apps/factory-orchestrator/contract/"
+  "apps/web-platform/Dockerfile"
+  "scripts/lib/test-affected-paths.sh"
+)
+
 # scripts/lint-subprocessors-parity-{unit,live} (Wave 3A-1, #4350): bounded 6-file closure
 # (compliance-posture.md, canonical + mirror sub-processors.md, linter + unit suite, and
 # shared encryption_posture provider-table helpers). Edge-selected per ADR-262 / #12348 E5.

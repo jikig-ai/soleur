@@ -7599,6 +7599,7 @@ if want_bun; then
   # is registered in the scripts shard below as `--guard3-only`; its terraform half runs in infra-validation.yml.
   run_suite "apps/keyward/worker" bun test apps/keyward/worker/
   run_suite "apps/factory-orchestrator/worker" bun test apps/factory-orchestrator/worker/
+  run_suite "apps/factory-runner" bun test apps/factory-runner/
   # keyward-host (#13762, ADR-341 slice B): the git-data host's Go client. go vet, go mod verify and go test
   # (canonical parity and the policy.js oracle need bun, hence this shard); build.test.sh (build.sh refusals,
   # one --check build, test.sh's tool gates) is its own registration. Both fail closed under CI without go;
@@ -7855,6 +7856,8 @@ if want_scripts; then
   # keyward Guard 3 (#13620, ADR-341), scanner + mutation rows only (python3, no terraform): this is the run that
   # sees a worker-only PR on every PR. fmt/validate need terraform and run in infra-validation.yml's validate matrix.
   run_suite "apps/keyward/infra/main-guard3" bash apps/keyward/infra/main.test.sh --guard3-only
+  run_suite "apps/factory-runner/host/host.test.sh" bash apps/factory-runner/host/host.test.sh
+  run_suite "apps/factory-runner/node24" bash apps/factory-runner/test/node-runtime.test.sh
   # #7103 R3/R4/R5(b) + the R5(a) follow-up. These live in scripts/, which the glob below does
   # NOT cover (it reaches scripts/lib/*.test.sh, not scripts/*.test.sh), so each is registered
   # explicitly — an unregistered gate is the #3366 class, a suite whose whole claim is "this
