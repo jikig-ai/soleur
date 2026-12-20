@@ -6,7 +6,7 @@
       "id": "Xarvn",
       "x": 0,
       "y": 0,
-      "name": "01 Phase 1 - Flag-off eligibility",
+      "name": "01 Currently unavailable - OpenRouter",
       "clip": true,
       "width": 1440,
       "fill": "$bg",
@@ -21,7 +21,7 @@
           "fill": "$gold",
           "textGrowth": "fixed-width",
           "width": "fill_container",
-          "content": "CURRENT STATE - FLAG OFF / GATES UNRESOLVED",
+          "content": "CURRENTLY UNAVAILABLE — DO NOT ADD A KEY",
           "lineHeight": 1.35,
           "fontFamily": "$fontBody",
           "fontSize": 12,
@@ -50,7 +50,8 @@
           "content": "Manage API tokens for third-party services.",
           "lineHeight": 1.35,
           "fontFamily": "$fontBody",
-          "fontSize": 14
+          "fontSize": 14,
+          "fontWeight": "normal"
         },
         {
           "type": "text",
@@ -148,7 +149,8 @@
               "content": "Hosted OpenCode is not enabled for customer runs.",
               "lineHeight": 1.35,
               "fontFamily": "$fontBody",
-              "fontSize": 14
+              "fontSize": 14,
+              "fontWeight": "normal"
             },
             {
               "type": "frame",
@@ -217,10 +219,41 @@
               "fill": "$textSecondary",
               "textGrowth": "fixed-width",
               "width": "fill_container",
-              "content": "Production checks are still unresolved. Synthetic qualification only; no customer credentials or customer data. The existing settings projection supplies this row and its blockers.",
+              "content": "OpenRouter hosted OpenCode is not available for customer use right now. Do not add a real key or customer content. Customer-provided keys and managed execution are unavailable. Return to Connected Services or continue with the evaluation example. No provider marketplace, promotional campaign, hidden routing, or automatic model/endpoint substitution is used.",
               "lineHeight": 1.35,
               "fontFamily": "$fontBody",
-              "fontSize": 13
+              "fontSize": 13,
+              "fontWeight": "normal"
+            }
+          ]
+        },
+        {
+          "type": "frame",
+          "id": "m9kUvb",
+          "name": "01 Exit to Synthetic Qualification",
+          "width": 320,
+          "height": 44,
+          "fill": "$surface2",
+          "cornerRadius": 8,
+          "stroke": "$gold",
+          "strokeWidth": 1,
+          "padding": [
+            10,
+            18
+          ],
+          "alignItems": "center",
+          "children": [
+            {
+              "type": "text",
+              "id": "Z38H7d",
+              "name": "01 Exit Label",
+              "fill": "$goldBright",
+              "textGrowth": "fixed-width",
+              "width": "fill_container",
+              "content": "Return to Connected Services",
+              "fontFamily": "$fontBody",
+              "fontSize": 14,
+              "fontWeight": "600"
             }
           ]
         }
@@ -230,8 +263,8 @@
       "type": "frame",
       "id": "VOMim",
       "x": 0,
-      "y": 597,
-      "name": "02 Phase 1 - Connect key",
+      "y": 679,
+      "name": "02 Connect with custody and authorization",
       "clip": true,
       "width": 1440,
       "fill": "$bg",
@@ -246,7 +279,7 @@
           "fill": "$gold",
           "textGrowth": "fixed-width",
           "width": "fill_container",
-          "content": "TARGET STATE - ONLY AFTER PRODUCTION GATES PASS",
+          "content": "EXAMPLE ONLY — CONNECTION UNAVAILABLE",
           "lineHeight": 1.35,
           "fontFamily": "$fontBody",
           "fontSize": 12,
@@ -259,7 +292,7 @@
           "fill": "$textPrimary",
           "textGrowth": "fixed-width",
           "width": "fill_container",
-          "content": "Connected Services",
+          "content": "Connect with explicit custody and authorization",
           "lineHeight": 1.35,
           "fontFamily": "$fontBody",
           "fontSize": 28,
@@ -272,10 +305,11 @@
           "fill": "$textSecondary",
           "textGrowth": "fixed-width",
           "width": "fill_container",
-          "content": "Connect a customer-direct provider credential through the existing provider card.",
+          "content": "This connection is not available yet. Provider, model, and endpoint changes are disclosed; no substitute model or endpoint is used.",
           "lineHeight": 1.35,
           "fontFamily": "$fontBody",
-          "fontSize": 14
+          "fontSize": 14,
+          "fontWeight": "normal"
         },
         {
           "type": "frame",
@@ -297,7 +331,7 @@
               "fill": "$textPrimary",
               "textGrowth": "fixed-width",
               "width": "fill_container",
-              "content": "Your provider credential",
+              "content": "Customer-direct billing does not remove Jikigai from processing",
               "lineHeight": 1.35,
               "fontFamily": "$fontBody",
               "fontSize": 14,
@@ -310,10 +344,11 @@
               "fill": "$textSecondary",
               "textGrowth": "fixed-width",
               "width": "fill_container",
-              "content": "Requests use your OpenRouter account and its retention, region, and account terms. Only connect an account you are authorized to use for the workspace data you submit.",
+              "content": "Your OpenRouter account and billing are customer-direct, but Jikigai still processes the key and workspace content on Jikigai machines. Jikigai sends the key to OpenRouter for validation before encrypted storage, stores it encrypted, decrypts it for tenant-scoped leases of up to five minutes, delivers it only to the approved hosted OpenCode process/broker, and transmits workspace content to OpenRouter and the approved upstream provider. Your OpenRouter relationship does not itself create a direct Mistral relationship.",
               "lineHeight": 1.35,
               "fontFamily": "$fontBody",
-              "fontSize": 13
+              "fontSize": 13,
+              "fontWeight": "normal"
             }
           ]
         },
@@ -370,7 +405,7 @@
                       "fill": "$textSecondary",
                       "textGrowth": "fixed-width",
                       "width": 105,
-                      "content": "Not connected",
+                      "content": "Unavailable",
                       "lineHeight": 1.35,
                       "fontFamily": "$fontBody",
                       "fontSize": 12,
@@ -395,7 +430,7 @@
                   "fill": "$textSecondary",
                   "textGrowth": "fixed-width",
                   "width": "fill_container",
-                  "content": "OpenRouter API key",
+                  "content": "OpenRouter key field — unavailable; do not enter a real key",
                   "lineHeight": 1.35,
                   "fontFamily": "$fontBody",
                   "fontSize": 13,
@@ -427,7 +462,8 @@
                       "content": "your-openrouter-key-here",
                       "lineHeight": 1.35,
                       "fontFamily": "$fontBody",
-                      "fontSize": 14
+                      "fontSize": 14,
+                      "fontWeight": "normal"
                     }
                   ]
                 }
@@ -453,7 +489,7 @@
                   "fill": "$textPrimary",
                   "textGrowth": "fixed-width",
                   "width": "fill_container",
-                  "content": "Encrypted before saving",
+                  "content": "Distinct lifecycle events - no implied deletion",
                   "lineHeight": 1.35,
                   "fontFamily": "$fontBody",
                   "fontSize": 14,
@@ -466,10 +502,11 @@
                   "fill": "$textSecondary",
                   "textGrowth": "fixed-width",
                   "width": "fill_container",
-                  "content": "Validated before saving and encrypted at rest. Soleur never displays the saved key. It is used only for your approved fixed-model hosted OpenCode route, with no Soleur-key fallback.",
+                  "content": "Logout, rotation, local deletion, provider revocation, issued leases, in-flight work, propagation, backups, and transient memory residue are distinct. Provider revocation may propagate up to 300 seconds. Local deletion does not revoke the provider key; issued leases and in-flight work may continue as disclosed. No cross-tenant use, Jikigai-purpose use, or unreviewed fallback is authorized.",
                   "lineHeight": 1.35,
                   "fontFamily": "$fontBody",
-                  "fontSize": 13
+                  "fontSize": 13,
+                  "fontWeight": "normal"
                 }
               ]
             },
@@ -493,7 +530,7 @@
                   "fill": "$warning",
                   "textGrowth": "fixed-width",
                   "width": "fill_container",
-                  "content": "Region limitations",
+                  "content": "Model candidate — not currently available",
                   "lineHeight": 1.35,
                   "fontFamily": "$fontBody",
                   "fontSize": 14,
@@ -506,10 +543,95 @@
                   "fill": "$textSecondary",
                   "textGrowth": "fixed-width",
                   "width": "fill_container",
-                  "content": "An EU endpoint alone does not make account, billing, security, operational, or upstream-routing records EU-resident. Review the approved data-location terms before connecting.",
+                  "content": "mistralai/mistral-5-flash is a Preview candidate and is not currently available for hosted use. Catalog tags and mistral/zdr or mistral/eu labels are not guarantees; EU+ZDR is unconfirmed. No substitute model or endpoint will be used. An EU endpoint alone does not make account, billing, authentication, security, operational, or upstream records EU-resident.",
                   "lineHeight": 1.35,
                   "fontFamily": "$fontBody",
-                  "fontSize": 13
+                  "fontSize": 13,
+                  "fontWeight": "normal"
+                }
+              ]
+            },
+            {
+              "type": "frame",
+              "id": "S4Hgnk",
+              "name": "02 Explicit Customer Authorization - Unavailable",
+              "width": "fill_container",
+              "fill": "$warningBg",
+              "cornerRadius": 8,
+              "stroke": "$warningBorder",
+              "strokeWidth": 1,
+              "layout": "vertical",
+              "gap": 8,
+              "padding": 16,
+              "children": [
+                {
+                  "type": "text",
+                  "id": "JmvYv",
+                  "name": "02 Authorization Title",
+                  "fill": "$warning",
+                  "textGrowth": "fixed-width",
+                  "width": "fill_container",
+                  "content": "Customer authorization — unavailable until current terms are approved",
+                  "fontFamily": "$fontBody",
+                  "fontSize": 14,
+                  "fontWeight": "600"
+                },
+                {
+                  "type": "text",
+                  "id": "zILFt",
+                  "name": "02 Authorization Body",
+                  "fill": "$textSecondary",
+                  "textGrowth": "fixed-width",
+                  "width": "fill_container",
+                  "content": "If this connection becomes available, I confirm that I am authorized to connect this OpenRouter key and submit this workspace’s content. I instruct Jikigai to perform the validation, encrypted storage, decryption, five-minute leasing, approved delivery, and OpenRouter/upstream transmission described above. I have reviewed the current role, retention, deletion, backup, international-transfer, and upstream-provider terms, including logout, rotation, revocation, and in-flight work. No cross-tenant use, Jikigai-purpose use, unapproved training or retention, or unreviewed fallback is authorized.",
+                  "fontFamily": "$fontBody",
+                  "fontSize": 13,
+                  "fontWeight": "normal"
+                },
+                {
+                  "type": "text",
+                  "id": "YOB8v",
+                  "name": "02 Authorization Unavailable Notice",
+                  "fill": "$warning",
+                  "textGrowth": "fixed-width",
+                  "width": "fill_container",
+                  "content": "Unavailable until current role, retention, deletion, backup, international-transfer, and upstream-provider terms are approved. A checkbox is not a lawful-basis cure. Do not select or submit a real key; return to Connected Services.",
+                  "fontFamily": "$fontBody",
+                  "fontSize": 13,
+                  "fontWeight": "600"
+                },
+                {
+                  "type": "frame",
+                  "id": "uKI0T",
+                  "name": "02 Disabled Authorization Checkbox Row",
+                  "width": "fill_container",
+                  "gap": 12,
+                  "alignItems": "center",
+                  "children": [
+                    {
+                      "type": "rectangle",
+                      "cornerRadius": 4,
+                      "id": "n75EnN",
+                      "name": "02 Disabled Checkbox",
+                      "fill": "$surface",
+                      "width": 20,
+                      "height": 20,
+                      "stroke": "$warning",
+                      "strokeWidth": 2
+                    },
+                    {
+                      "type": "text",
+                      "id": "dnR3o",
+                      "name": "02 Disabled Checkbox Label",
+                      "fill": "$textSecondary",
+                      "textGrowth": "fixed-width",
+                      "width": "fill_container",
+                      "content": "Disabled: customer authorization is unavailable until the current terms are approved. A checkbox is not a lawful-basis cure.",
+                      "fontFamily": "$fontBody",
+                      "fontSize": 13,
+                      "fontWeight": "normal"
+                    }
+                  ]
                 }
               ]
             },
@@ -517,11 +639,11 @@
               "type": "frame",
               "id": "t0cknE",
               "name": "02 Save Key",
-              "width": 240,
-              "height": 44,
-              "fill": "$gold",
+              "width": 300,
+              "height": 56,
+              "fill": "$surface2",
               "cornerRadius": 8,
-              "stroke": "$gold",
+              "stroke": "$warningBorder",
               "strokeWidth": 1,
               "padding": [
                 10,
@@ -534,16 +656,73 @@
                   "type": "text",
                   "id": "iOuai",
                   "name": "02 Save Key Label",
-                  "fill": "$onGold",
+                  "fill": "$warning",
                   "textGrowth": "fixed-width",
                   "width": "fill_container",
-                  "content": "Validate and save key",
+                  "content": "Key submission unavailable",
                   "lineHeight": 1.35,
                   "fontFamily": "$fontBody",
                   "fontSize": 14,
                   "fontWeight": "600"
                 }
               ]
+            },
+            {
+              "type": "frame",
+              "id": "bTxW3",
+              "name": "02 Exit to Synthetic Qualification",
+              "width": 320,
+              "height": 44,
+              "fill": "$surface2",
+              "cornerRadius": 8,
+              "stroke": "$gold",
+              "strokeWidth": 1,
+              "padding": [
+                10,
+                18
+              ],
+              "alignItems": "center",
+              "children": [
+                {
+                  "type": "text",
+                  "id": "n6xHi",
+                  "name": "02 Exit Label",
+                  "fill": "$goldBright",
+                  "textGrowth": "fixed-width",
+                  "width": "fill_container",
+                  "content": "Return to Connected Services",
+                  "fontFamily": "$fontBody",
+                  "fontSize": 14,
+                  "fontWeight": "600"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "frame",
+          "id": "ciSGS",
+          "name": "02 Accessibility and Flow Notes",
+          "width": "fill_container",
+          "fill": "$surface2",
+          "cornerRadius": 8,
+          "stroke": "$border",
+          "strokeWidth": 1,
+          "layout": "vertical",
+          "gap": 8,
+          "padding": 16,
+          "children": [
+            {
+              "type": "text",
+              "id": "c6qwn",
+              "name": "02 Accessibility Notes",
+              "fill": "$textSecondary",
+              "textGrowth": "fixed-width",
+              "width": "fill_container",
+              "content": "Accessibility implementation must be verified in the browser. Static examples do not certify WCAG or keyboard/screen-reader behavior.",
+              "fontFamily": "$fontBody",
+              "fontSize": 13,
+              "fontWeight": "normal"
             }
           ]
         }
@@ -553,8 +732,8 @@
       "type": "frame",
       "id": "f6edJ",
       "x": 0,
-      "y": 1399,
-      "name": "03 Phase 1 - Connected and rotate",
+      "y": 1882,
+      "name": "03 Rotation and route checks",
       "clip": true,
       "width": 1440,
       "fill": "$bg",
@@ -569,7 +748,7 @@
           "fill": "$gold",
           "textGrowth": "fixed-width",
           "width": "fill_container",
-          "content": "TARGET STATE - ONLY AFTER PRODUCTION GATES PASS",
+          "content": "EXAMPLE ONLY — CONNECTION UNAVAILABLE",
           "lineHeight": 1.35,
           "fontFamily": "$fontBody",
           "fontSize": 12,
@@ -582,7 +761,7 @@
           "fill": "$textPrimary",
           "textGrowth": "fixed-width",
           "width": "fill_container",
-          "content": "Connected Services",
+          "content": "Rotation and route checks",
           "lineHeight": 1.35,
           "fontFamily": "$fontBody",
           "fontSize": 28,
@@ -595,10 +774,11 @@
           "fill": "$textSecondary",
           "textGrowth": "fixed-width",
           "width": "fill_container",
-          "content": "The saved key stays hidden; rotation validates a replacement before changing custody.",
+          "content": "Example only. The current key is preserved until a replacement is validated.",
           "lineHeight": 1.35,
           "fontFamily": "$fontBody",
-          "fontSize": 14
+          "fontSize": 14,
+          "fontWeight": "normal"
         },
         {
           "type": "frame",
@@ -661,7 +841,7 @@
                           "fill": "$success",
                           "textGrowth": "fixed-width",
                           "width": 75,
-                          "content": "Connected",
+                          "content": "Example only",
                           "lineHeight": 1.35,
                           "fontFamily": "$fontBody",
                           "fontSize": 12,
@@ -675,6 +855,7 @@
                   "type": "frame",
                   "id": "T8opY",
                   "name": "03 Provider Actions",
+                  "width": 328,
                   "gap": 8,
                   "justifyContent": "end",
                   "alignItems": "center",
@@ -703,7 +884,7 @@
                           "fill": "$textPrimary",
                           "textGrowth": "fixed-width",
                           "width": "fill_container",
-                          "content": "Cancel",
+                          "content": "Exit",
                           "lineHeight": 1.35,
                           "fontFamily": "$fontBody",
                           "fontSize": 14,
@@ -715,11 +896,11 @@
                       "type": "frame",
                       "id": "e5vTsl",
                       "name": "03 Remove",
-                      "width": 110,
+                      "width": 220,
                       "height": 44,
-                      "fill": "$dangerBg",
+                      "fill": "$surface2",
                       "cornerRadius": 8,
-                      "stroke": "$danger",
+                      "stroke": "$border",
                       "strokeWidth": 1,
                       "padding": [
                         10,
@@ -732,10 +913,10 @@
                           "type": "text",
                           "id": "G1cQ39",
                           "name": "03 Remove Label",
-                          "fill": "$danger",
+                          "fill": "$textMuted",
                           "textGrowth": "fixed-width",
                           "width": "fill_container",
-                          "content": "Remove",
+                          "content": "Remove unavailable",
                           "lineHeight": 1.35,
                           "fontFamily": "$fontBody",
                           "fontSize": 14,
@@ -754,10 +935,11 @@
               "fill": "$textSecondary",
               "textGrowth": "fixed-width",
               "width": "fill_container",
-              "content": "Validated just now - synthetic status; key hidden",
+              "content": "Example metadata only — no real key, suffix, customer data, or successful hosted run is shown.",
               "lineHeight": 1.35,
               "fontFamily": "$fontBody",
-              "fontSize": 13
+              "fontSize": 13,
+              "fontWeight": "normal"
             },
             {
               "type": "frame",
@@ -774,7 +956,7 @@
                   "fill": "$textSecondary",
                   "textGrowth": "fixed-width",
                   "width": "fill_container",
-                  "content": "Replacement OpenRouter API key",
+                  "content": "Replacement key — unavailable in this example",
                   "lineHeight": 1.35,
                   "fontFamily": "$fontBody",
                   "fontSize": 13,
@@ -806,7 +988,8 @@
                       "content": "your-openrouter-key-here",
                       "lineHeight": 1.35,
                       "fontFamily": "$fontBody",
-                      "fontSize": 14
+                      "fontSize": 14,
+                      "fontWeight": "normal"
                     }
                   ]
                 }
@@ -832,7 +1015,7 @@
                   "fill": "$textPrimary",
                   "textGrowth": "fixed-width",
                   "width": "fill_container",
-                  "content": "Current key remains active",
+                  "content": "Rotation preserves the current key on failure",
                   "lineHeight": 1.35,
                   "fontFamily": "$fontBody",
                   "fontSize": 14,
@@ -845,10 +1028,11 @@
                   "fill": "$textSecondary",
                   "textGrowth": "fixed-width",
                   "width": "fill_container",
-                  "content": "Your current key stays active until the replacement validates. Rotation never reveals the existing key.",
+                  "content": "A replacement is validated before custody changes. Rotation, logout, local deletion, and provider revocation remain separate; issued leases and in-flight requests are not represented as instantly erased.",
                   "lineHeight": 1.35,
                   "fontFamily": "$fontBody",
-                  "fontSize": 13
+                  "fontSize": 13,
+                  "fontWeight": "normal"
                 }
               ]
             },
@@ -872,7 +1056,7 @@
                   "fill": "$textPrimary",
                   "textGrowth": "fixed-width",
                   "width": "fill_container",
-                  "content": "Fixed infrastructure",
+                  "content": "Fixed candidate; no silent substitution",
                   "lineHeight": 1.35,
                   "fontFamily": "$fontBody",
                   "fontSize": 14,
@@ -885,10 +1069,11 @@
                   "fill": "$textSecondary",
                   "textGrowth": "fixed-width",
                   "width": "fill_container",
-                  "content": "No model picker. The approved model remains fixed; no silent substitution or automatic failover.",
+                  "content": "Every model request uses an atomic budget reservation through the credential/inference broker or proxy. Environment-variable delivery is example-only. The exact model, configuration, endpoint, binary, and policy version are checked; a mismatch or more than one attempt stops new requests with no fallback.",
                   "lineHeight": 1.35,
                   "fontFamily": "$fontBody",
-                  "fontSize": 13
+                  "fontSize": 13,
+                  "fontWeight": "normal"
                 }
               ]
             },
@@ -896,11 +1081,11 @@
               "type": "frame",
               "id": "KaJ3Y",
               "name": "03 Replace Key",
-              "width": 250,
-              "height": 44,
-              "fill": "$gold",
+              "width": 300,
+              "height": 56,
+              "fill": "$surface2",
               "cornerRadius": 8,
-              "stroke": "$gold",
+              "stroke": "$warningBorder",
               "strokeWidth": 1,
               "padding": [
                 10,
@@ -913,10 +1098,10 @@
                   "type": "text",
                   "id": "dG1Kw",
                   "name": "03 Replace Key Label",
-                  "fill": "$onGold",
+                  "fill": "$warning",
                   "textGrowth": "fixed-width",
                   "width": "fill_container",
-                  "content": "Validate and replace key",
+                  "content": "Rotation unavailable",
                   "lineHeight": 1.35,
                   "fontFamily": "$fontBody",
                   "fontSize": 14,
@@ -932,8 +1117,8 @@
       "type": "frame",
       "id": "oRDWQ",
       "x": 0,
-      "y": 2154,
-      "name": "04 Phase 1 - Rotation validation error",
+      "y": 2667,
+      "name": "04 Key rejected - current key preserved",
       "clip": true,
       "width": 1440,
       "fill": "$bg",
@@ -948,7 +1133,7 @@
           "fill": "$gold",
           "textGrowth": "fixed-width",
           "width": "fill_container",
-          "content": "TARGET STATE - ONLY AFTER PRODUCTION GATES PASS",
+          "content": "EXAMPLE ONLY — KEY NOT ACCEPTED",
           "lineHeight": 1.35,
           "fontFamily": "$fontBody",
           "fontSize": 12,
@@ -961,7 +1146,7 @@
           "fill": "$textPrimary",
           "textGrowth": "fixed-width",
           "width": "fill_container",
-          "content": "Connected Services",
+          "content": "Replacement refused; current key preserved",
           "lineHeight": 1.35,
           "fontFamily": "$fontBody",
           "fontSize": 28,
@@ -974,10 +1159,11 @@
           "fill": "$textSecondary",
           "textGrowth": "fixed-width",
           "width": "fill_container",
-          "content": "A failed replacement does not damage the working connection.",
+          "content": "Example only. No real key or customer data is used.",
           "lineHeight": 1.35,
           "fontFamily": "$fontBody",
-          "fontSize": 14
+          "fontSize": 14,
+          "fontWeight": "normal"
         },
         {
           "type": "frame",
@@ -1026,6 +1212,7 @@
                       "type": "frame",
                       "id": "cbXxJ",
                       "name": "04 Status Pill",
+                      "width": 240,
                       "fill": "$successBg",
                       "cornerRadius": 999,
                       "padding": [
@@ -1039,8 +1226,8 @@
                           "name": "04 Status Pill Label",
                           "fill": "$success",
                           "textGrowth": "fixed-width",
-                          "width": 142,
-                          "content": "Current key active",
+                          "width": 220,
+                          "content": "Current key preserved",
                           "lineHeight": 1.35,
                           "fontFamily": "$fontBody",
                           "fontSize": 12,
@@ -1067,7 +1254,7 @@
                   "fill": "$textSecondary",
                   "textGrowth": "fixed-width",
                   "width": "fill_container",
-                  "content": "Replacement OpenRouter API key",
+                  "content": "Rejected replacement — masked example value",
                   "lineHeight": 1.35,
                   "fontFamily": "$fontBody",
                   "fontSize": 13,
@@ -1099,7 +1286,8 @@
                       "content": "••••••••••••",
                       "lineHeight": 1.35,
                       "fontFamily": "$fontBody",
-                      "fontSize": 14
+                      "fontSize": 14,
+                      "fontWeight": "normal"
                     }
                   ]
                 }
@@ -1125,7 +1313,7 @@
                   "fill": "$danger",
                   "textGrowth": "fixed-width",
                   "width": "fill_container",
-                  "content": "Replacement not validated",
+                  "content": "The replacement key was not accepted",
                   "lineHeight": 1.35,
                   "fontFamily": "$fontBody",
                   "fontSize": 14,
@@ -1138,10 +1326,11 @@
                   "fill": "$textSecondary",
                   "textGrowth": "fixed-width",
                   "width": "fill_container",
-                  "content": "We couldn't validate the replacement key. Nothing changed. Your current key is still active.",
+                  "content": "OpenRouter did not accept the replacement key in this example. The current key remains active and unchanged; no new key is saved. Stop new requests for the affected route. You can cancel or return to Connected Services; retry is unavailable in this example. No fallback credential, model, or endpoint is used.",
                   "lineHeight": 1.35,
                   "fontFamily": "$fontBody",
-                  "fontSize": 13
+                  "fontSize": 13,
+                  "fontWeight": "normal"
                 }
               ]
             },
@@ -1158,7 +1347,7 @@
                   "type": "frame",
                   "id": "Q2lmJD",
                   "name": "04 Cancel",
-                  "width": 110,
+                  "width": 170,
                   "height": 44,
                   "fill": "$surface",
                   "cornerRadius": 8,
@@ -1178,7 +1367,7 @@
                       "fill": "$textPrimary",
                       "textGrowth": "fixed-width",
                       "width": "fill_container",
-                      "content": "Cancel",
+                      "content": "Cancel / exit",
                       "lineHeight": 1.35,
                       "fontFamily": "$fontBody",
                       "fontSize": 14,
@@ -1190,11 +1379,11 @@
                   "type": "frame",
                   "id": "tHijE",
                   "name": "04 Try Again",
-                  "width": 140,
+                  "width": 220,
                   "height": 44,
-                  "fill": "$gold",
+                  "fill": "$surface2",
                   "cornerRadius": 8,
-                  "stroke": "$gold",
+                  "stroke": "$warningBorder",
                   "strokeWidth": 1,
                   "padding": [
                     10,
@@ -1207,10 +1396,10 @@
                       "type": "text",
                       "id": "zqkaw",
                       "name": "04 Try Again Label",
-                      "fill": "$onGold",
+                      "fill": "$warning",
                       "textGrowth": "fixed-width",
                       "width": "fill_container",
-                      "content": "Try again",
+                      "content": "Retry unavailable",
                       "lineHeight": 1.35,
                       "fontFamily": "$fontBody",
                       "fontSize": 14,
@@ -1228,8 +1417,8 @@
       "type": "frame",
       "id": "rQGNl",
       "x": 0,
-      "y": 2766,
-      "name": "05 Phase 1 - Key rejected",
+      "y": 3297,
+      "name": "05 Route mismatch - no substitution",
       "clip": true,
       "width": 1440,
       "fill": "$bg",
@@ -1244,7 +1433,7 @@
           "fill": "$gold",
           "textGrowth": "fixed-width",
           "width": "fill_container",
-          "content": "TARGET STATE - ONLY AFTER PRODUCTION GATES PASS",
+          "content": "EXAMPLE ONLY — ROUTE CHECK FAILED",
           "lineHeight": 1.35,
           "fontFamily": "$fontBody",
           "fontSize": 12,
@@ -1257,7 +1446,7 @@
           "fill": "$textPrimary",
           "textGrowth": "fixed-width",
           "width": "fill_container",
-          "content": "Connected Services",
+          "content": "Route check failed: stop new requests",
           "lineHeight": 1.35,
           "fontFamily": "$fontBody",
           "fontSize": 28,
@@ -1270,10 +1459,11 @@
           "fill": "$textSecondary",
           "textGrowth": "fixed-width",
           "width": "fill_container",
-          "content": "Key health is visible; a refused run never appears to have succeeded.",
+          "content": "A route mismatch or more than one attempt stops the request; it is not a successful run.",
           "lineHeight": 1.35,
           "fontFamily": "$fontBody",
-          "fontSize": 14
+          "fontSize": 14,
+          "fontWeight": "normal"
         },
         {
           "type": "frame",
@@ -1322,6 +1512,7 @@
                       "type": "frame",
                       "id": "Ldtdf",
                       "name": "05 Status Pill",
+                      "width": 160,
                       "fill": "$dangerBg",
                       "cornerRadius": 999,
                       "padding": [
@@ -1335,8 +1526,8 @@
                           "name": "05 Status Pill Label",
                           "fill": "$danger",
                           "textGrowth": "fixed-width",
-                          "width": 120,
-                          "content": "Needs attention",
+                          "width": 140,
+                          "content": "Refused",
                           "lineHeight": 1.35,
                           "fontFamily": "$fontBody",
                           "fontSize": 12,
@@ -1358,7 +1549,7 @@
                       "type": "frame",
                       "id": "Ggtu6",
                       "name": "05 Rotate",
-                      "width": 140,
+                      "width": 170,
                       "height": 44,
                       "fill": "$gold",
                       "cornerRadius": 8,
@@ -1378,7 +1569,7 @@
                           "fill": "$onGold",
                           "textGrowth": "fixed-width",
                           "width": "fill_container",
-                          "content": "Rotate key",
+                          "content": "Review configuration",
                           "lineHeight": 1.35,
                           "fontFamily": "$fontBody",
                           "fontSize": 14,
@@ -1390,7 +1581,7 @@
                       "type": "frame",
                       "id": "X4nbSV",
                       "name": "05 Remove",
-                      "width": 110,
+                      "width": 100,
                       "height": 44,
                       "fill": "$dangerBg",
                       "cornerRadius": 8,
@@ -1410,7 +1601,7 @@
                           "fill": "$danger",
                           "textGrowth": "fixed-width",
                           "width": "fill_container",
-                          "content": "Remove",
+                          "content": "Exit",
                           "lineHeight": 1.35,
                           "fontFamily": "$fontBody",
                           "fontSize": 14,
@@ -1442,7 +1633,7 @@
                   "fill": "$danger",
                   "textGrowth": "fixed-width",
                   "width": "fill_container",
-                  "content": "OpenRouter rejected this key",
+                  "content": "The route configuration did not match",
                   "lineHeight": 1.35,
                   "fontFamily": "$fontBody",
                   "fontSize": 14,
@@ -1455,10 +1646,11 @@
                   "fill": "$textSecondary",
                   "textGrowth": "fixed-width",
                   "width": "fill_container",
-                  "content": "Affected hosted OpenCode runs are paused. No Soleur key or different model was substituted.",
+                  "content": "The returned model, upstream endpoint, configuration, binary, or policy version does not match the expected route, or more than one attempt was detected. Stop new requests. No silent/dynamic provider or model substitution, automatic failover, or Soleur-paid key fallback is used. This connection is not currently available; this is an example only.",
                   "lineHeight": 1.35,
                   "fontFamily": "$fontBody",
-                  "fontSize": 13
+                  "fontSize": 13,
+                  "fontWeight": "normal"
                 }
               ]
             },
@@ -1482,7 +1674,7 @@
                   "fill": "$textPrimary",
                   "textGrowth": "fixed-width",
                   "width": "fill_container",
-                  "content": "Run refusal stays explicit",
+                  "content": "Error and exit path",
                   "lineHeight": 1.35,
                   "fontFamily": "$fontBody",
                   "fontSize": 14,
@@ -1495,10 +1687,11 @@
                   "fill": "$textSecondary",
                   "textGrowth": "fixed-width",
                   "width": "fill_container",
-                  "content": "Eligibility, region, cap, and credential refusals keep their own reason in the existing run/status surface; this card reports key health only.",
+                  "content": "Show the mismatch reason and attempt count in the run/status area. You can review the configuration, cancel, or return to Connected Services; never claim success. A new route or model requires a new review before use.",
                   "lineHeight": 1.35,
                   "fontFamily": "$fontBody",
-                  "fontSize": 13
+                  "fontSize": 13,
+                  "fontWeight": "normal"
                 }
               ]
             }
@@ -1510,8 +1703,8 @@
       "type": "frame",
       "id": "d3UET",
       "x": 0,
-      "y": 3337,
-      "name": "06 Phase 1 - Remove confirmation",
+      "y": 3904,
+      "name": "06 Confirm local deletion",
       "clip": true,
       "width": 1440,
       "fill": "$bg",
@@ -1526,7 +1719,7 @@
           "fill": "$gold",
           "textGrowth": "fixed-width",
           "width": "fill_container",
-          "content": "TARGET STATE - ONLY AFTER PRODUCTION GATES PASS",
+          "content": "EXAMPLE ONLY — CONFIRM LOCAL DELETION",
           "lineHeight": 1.35,
           "fontFamily": "$fontBody",
           "fontSize": 12,
@@ -1539,7 +1732,7 @@
           "fill": "$textPrimary",
           "textGrowth": "fixed-width",
           "width": "fill_container",
-          "content": "Connected Services",
+          "content": "Confirm local deletion separately",
           "lineHeight": 1.35,
           "fontFamily": "$fontBody",
           "fontSize": 28,
@@ -1552,10 +1745,11 @@
           "fill": "$textSecondary",
           "textGrowth": "fixed-width",
           "width": "fill_container",
-          "content": "Confirm destructive credential deletion.",
+          "content": "Confirm whether to delete only the encrypted copy. Cancel returns to Connected Services.",
           "lineHeight": 1.35,
           "fontFamily": "$fontBody",
-          "fontSize": 14
+          "fontSize": 14,
+          "fontWeight": "normal"
         },
         {
           "type": "frame",
@@ -1577,7 +1771,7 @@
               "fill": "$textPrimary",
               "textGrowth": "fixed-width",
               "width": "fill_container",
-              "content": "Delete the encrypted OpenRouter key?",
+              "content": "Delete only Jikigai's encrypted copy?",
               "lineHeight": 1.35,
               "fontFamily": "$fontBody",
               "fontSize": 20,
@@ -1590,10 +1784,11 @@
               "fill": "$textSecondary",
               "textGrowth": "fixed-width",
               "width": "fill_container",
-              "content": "This removes Soleur's encrypted copy and stops hosted OpenCode runs that require it.",
+              "content": "This example dialog does not revoke the OpenRouter key and does not erase issued leases, in-flight work, backups, or transient memory residue. This connection is not currently available.",
               "lineHeight": 1.35,
               "fontFamily": "$fontBody",
-              "fontSize": 14
+              "fontSize": 14,
+              "fontWeight": "normal"
             },
             {
               "type": "frame",
@@ -1615,7 +1810,7 @@
                   "fill": "$warning",
                   "textGrowth": "fixed-width",
                   "width": "fill_container",
-                  "content": "Provider revocation is separate",
+                  "content": "Local versus provider state",
                   "lineHeight": 1.35,
                   "fontFamily": "$fontBody",
                   "fontSize": 14,
@@ -1628,10 +1823,11 @@
                   "fill": "$textSecondary",
                   "textGrowth": "fixed-width",
                   "width": "fill_container",
-                  "content": "This does not revoke the key at OpenRouter. Revoke it in your OpenRouter account as well.",
+                  "content": "Logout, rotation, local deletion, provider revocation, issued leases, in-flight work, propagation, backups, and transient memory residue are distinct. Provider revocation may propagate up to 300 seconds. Review the lifecycle notice before confirming.",
                   "lineHeight": 1.35,
                   "fontFamily": "$fontBody",
-                  "fontSize": 13
+                  "fontSize": 13,
+                  "fontWeight": "normal"
                 }
               ]
             },
@@ -1648,7 +1844,7 @@
                   "type": "frame",
                   "id": "l3KvYb",
                   "name": "06 Keep Key",
-                  "width": 130,
+                  "width": 190,
                   "height": 44,
                   "fill": "$surface",
                   "cornerRadius": 8,
@@ -1668,7 +1864,7 @@
                       "fill": "$textPrimary",
                       "textGrowth": "fixed-width",
                       "width": "fill_container",
-                      "content": "Keep key",
+                      "content": "Keep key / cancel",
                       "lineHeight": 1.35,
                       "fontFamily": "$fontBody",
                       "fontSize": 14,
@@ -1680,11 +1876,11 @@
                   "type": "frame",
                   "id": "i6wM6D",
                   "name": "06 Delete Key",
-                  "width": 220,
+                  "width": 270,
                   "height": 44,
-                  "fill": "$dangerBg",
+                  "fill": "$surface2",
                   "cornerRadius": 8,
-                  "stroke": "$danger",
+                  "stroke": "$warningBorder",
                   "strokeWidth": 1,
                   "padding": [
                     10,
@@ -1697,10 +1893,10 @@
                       "type": "text",
                       "id": "mA7Pj",
                       "name": "06 Delete Key Label",
-                      "fill": "$danger",
+                      "fill": "$warning",
                       "textGrowth": "fixed-width",
                       "width": "fill_container",
-                      "content": "Delete encrypted key",
+                      "content": "Delete unavailable",
                       "lineHeight": 1.35,
                       "fontFamily": "$fontBody",
                       "fontSize": 14,
@@ -1718,8 +1914,8 @@
       "type": "frame",
       "id": "aqNbo",
       "x": 0,
-      "y": 3893,
-      "name": "07 Phase 1 - Remove failed",
+      "y": 4478,
+      "name": "07 Update failed - local and provider state",
       "clip": true,
       "width": 1440,
       "fill": "$bg",
@@ -1734,7 +1930,7 @@
           "fill": "$gold",
           "textGrowth": "fixed-width",
           "width": "fill_container",
-          "content": "TARGET STATE - ONLY AFTER PRODUCTION GATES PASS",
+          "content": "EXAMPLE ONLY — UPDATE FAILED",
           "lineHeight": 1.35,
           "fontFamily": "$fontBody",
           "fontSize": 12,
@@ -1747,7 +1943,7 @@
           "fill": "$textPrimary",
           "textGrowth": "fixed-width",
           "width": "fill_container",
-          "content": "Connected Services",
+          "content": "Failure keeps local and provider state honest",
           "lineHeight": 1.35,
           "fontFamily": "$fontBody",
           "fontSize": 28,
@@ -1760,10 +1956,11 @@
           "fill": "$textSecondary",
           "textGrowth": "fixed-width",
           "width": "fill_container",
-          "content": "A failed deletion never produces a false removed state.",
+          "content": "No false removed, rotated, or revoked status; no success claim.",
           "lineHeight": 1.35,
           "fontFamily": "$fontBody",
-          "fontSize": 14
+          "fontSize": 14,
+          "fontWeight": "normal"
         },
         {
           "type": "frame",
@@ -1812,8 +2009,10 @@
                       "type": "frame",
                       "id": "ZW6SL",
                       "name": "07 Status Pill",
-                      "fill": "$successBg",
+                      "width": 180,
+                      "fill": "$warningBg",
                       "cornerRadius": 999,
+                      "stroke": "$warningBorder",
                       "padding": [
                         6,
                         10
@@ -1823,10 +2022,10 @@
                           "type": "text",
                           "id": "rEarm",
                           "name": "07 Status Pill Label",
-                          "fill": "$success",
+                          "fill": "$warning",
                           "textGrowth": "fixed-width",
-                          "width": 75,
-                          "content": "Connected",
+                          "width": 160,
+                          "content": "State unchanged",
                           "lineHeight": 1.35,
                           "fontFamily": "$fontBody",
                           "fontSize": 12,
@@ -1848,7 +2047,7 @@
                       "type": "frame",
                       "id": "kdqJh",
                       "name": "07 Rotate",
-                      "width": 110,
+                      "width": 160,
                       "height": 44,
                       "fill": "$surface",
                       "cornerRadius": 8,
@@ -1868,7 +2067,7 @@
                           "fill": "$textPrimary",
                           "textGrowth": "fixed-width",
                           "width": "fill_container",
-                          "content": "Rotate",
+                          "content": "Retry update",
                           "lineHeight": 1.35,
                           "fontFamily": "$fontBody",
                           "fontSize": 14,
@@ -1880,7 +2079,7 @@
                       "type": "frame",
                       "id": "EEQJ8",
                       "name": "07 Remove",
-                      "width": 110,
+                      "width": 100,
                       "height": 44,
                       "fill": "$dangerBg",
                       "cornerRadius": 8,
@@ -1900,7 +2099,7 @@
                           "fill": "$danger",
                           "textGrowth": "fixed-width",
                           "width": "fill_container",
-                          "content": "Remove",
+                          "content": "Exit",
                           "lineHeight": 1.35,
                           "fontFamily": "$fontBody",
                           "fontSize": 14,
@@ -1932,7 +2131,7 @@
                   "fill": "$danger",
                   "textGrowth": "fixed-width",
                   "width": "fill_container",
-                  "content": "Delete failed",
+                  "content": "The update did not complete",
                   "lineHeight": 1.35,
                   "fontFamily": "$fontBody",
                   "fontSize": 14,
@@ -1945,10 +2144,11 @@
                   "fill": "$textSecondary",
                   "textGrowth": "fixed-width",
                   "width": "fill_container",
-                  "content": "Couldn't delete the encrypted key. It remains connected; no change was made. Try again.",
+                  "content": "Rotation, local removal, or provider revocation did not complete in this example. Local encrypted custody remains connected/unchanged unless a confirmed local deletion actually completed; OpenRouter provider state may remain active. Issued leases, in-flight work, propagation up to 300 seconds, backups, and transient memory residue require separate handling. Do not claim deletion or revocation succeeded.",
                   "lineHeight": 1.35,
                   "fontFamily": "$fontBody",
-                  "fontSize": 13
+                  "fontSize": 13,
+                  "fontWeight": "normal"
                 }
               ]
             },
@@ -1959,10 +2159,11 @@
               "fill": "$textSecondary",
               "textGrowth": "fixed-width",
               "width": "fill_container",
-              "content": "The status stays Connected because deletion failed.",
+              "content": "Return to Connected Services, retry the update, or review provider state. Local and provider status are shown independently; this connection is not currently available.",
               "lineHeight": 1.35,
               "fontFamily": "$fontBody",
-              "fontSize": 13
+              "fontSize": 13,
+              "fontWeight": "normal"
             }
           ]
         }
@@ -1972,8 +2173,8 @@
       "type": "frame",
       "id": "VBuP9",
       "x": 0,
-      "y": 4405,
-      "name": "08 Phase 1 - Deleted locally",
+      "y": 5026,
+      "name": "08 Telemetry unavailable - requests stopped",
       "clip": true,
       "width": 1440,
       "fill": "$bg",
@@ -1988,7 +2189,7 @@
           "fill": "$gold",
           "textGrowth": "fixed-width",
           "width": "fill_container",
-          "content": "TARGET STATE - ONLY AFTER PRODUCTION GATES PASS",
+          "content": "EXAMPLE ONLY — NEW REQUESTS STOPPED",
           "lineHeight": 1.35,
           "fontFamily": "$fontBody",
           "fontSize": 12,
@@ -2001,7 +2202,7 @@
           "fill": "$textPrimary",
           "textGrowth": "fixed-width",
           "width": "fill_container",
-          "content": "Connected Services",
+          "content": "Telemetry unavailable: stop new requests",
           "lineHeight": 1.35,
           "fontFamily": "$fontBody",
           "fontSize": 28,
@@ -2014,10 +2215,11 @@
           "fill": "$textSecondary",
           "textGrowth": "fixed-width",
           "width": "fill_container",
-          "content": "Local deletion is confirmed without implying provider revocation.",
+          "content": "Mandatory Better Stack WARN/ERROR and Sentry telemetry failure blocks new paid requests.",
           "lineHeight": 1.35,
           "fontFamily": "$fontBody",
-          "fontSize": 14
+          "fontSize": 14,
+          "fontWeight": "normal"
         },
         {
           "type": "frame",
@@ -2058,8 +2260,10 @@
                   "type": "frame",
                   "id": "CcBxS",
                   "name": "08 Status Pill",
-                  "fill": "$surface2",
+                  "width": 220,
+                  "fill": "$warningBg",
                   "cornerRadius": 999,
+                  "stroke": "$warningBorder",
                   "padding": [
                     6,
                     10
@@ -2069,10 +2273,10 @@
                       "type": "text",
                       "id": "sfAfW",
                       "name": "08 Status Pill Label",
-                      "fill": "$textSecondary",
+                      "fill": "$warning",
                       "textGrowth": "fixed-width",
-                      "width": 105,
-                      "content": "Not connected",
+                      "width": 200,
+                      "content": "New requests stopped",
                       "lineHeight": 1.35,
                       "fontFamily": "$fontBody",
                       "fontSize": 12,
@@ -2085,11 +2289,11 @@
             {
               "type": "frame",
               "id": "yYy7w",
-              "name": "08 Deleted Confirmation",
+              "name": "08 Telemetry Unavailable",
               "width": "fill_container",
-              "fill": "$successBg",
+              "fill": "$dangerBg",
               "cornerRadius": 8,
-              "stroke": "$successBorder",
+              "stroke": "$dangerBorder",
               "strokeWidth": 1,
               "layout": "vertical",
               "gap": 8,
@@ -2098,11 +2302,11 @@
                 {
                   "type": "text",
                   "id": "ekQ0I",
-                  "name": "08 Deleted Confirmation Title",
-                  "fill": "$success",
+                  "name": "08 Telemetry Unavailable Title",
+                  "fill": "$danger",
                   "textGrowth": "fixed-width",
                   "width": "fill_container",
-                  "content": "Soleur copy deleted",
+                  "content": "Telemetry is unavailable",
                   "lineHeight": 1.35,
                   "fontFamily": "$fontBody",
                   "fontSize": 14,
@@ -2115,10 +2319,11 @@
                   "fill": "$textSecondary",
                   "textGrowth": "fixed-width",
                   "width": "fill_container",
-                  "content": "Soleur's encrypted copy was deleted. Hosted OpenCode runs requiring this key are stopped.",
+                  "content": "The telemetry service could not be reached. Stop new requests and alert ops@jikigai.com; do not dispatch, lease, decrypt for a new request, or report a successful run. Already dispatched/in-flight work is disclosed separately and is not represented as erased or successfully completed. No fallback route or silent failure is allowed.",
                   "lineHeight": 1.35,
                   "fontFamily": "$fontBody",
-                  "fontSize": 13
+                  "fontSize": 13,
+                  "fontWeight": "normal"
                 }
               ]
             },
@@ -2142,7 +2347,7 @@
                   "fill": "$warning",
                   "textGrowth": "fixed-width",
                   "width": "fill_container",
-                  "content": "Revoke at OpenRouter",
+                  "content": "Recovery and exit path",
                   "lineHeight": 1.35,
                   "fontFamily": "$fontBody",
                   "fontSize": 14,
@@ -2155,10 +2360,11 @@
                   "fill": "$textSecondary",
                   "textGrowth": "fixed-width",
                   "width": "fill_container",
-                  "content": "The OpenRouter key may still be active. Revoke it in your OpenRouter account.",
+                  "content": "New requests remain stopped until the telemetry and alert path is healthy and the failure is acknowledged. You can retry the health check, view incident status, or return to Connected Services. Customer-provided keys and managed execution are not currently available; this is an example only.",
                   "lineHeight": 1.35,
                   "fontFamily": "$fontBody",
-                  "fontSize": 13
+                  "fontSize": 13,
+                  "fontWeight": "normal"
                 }
               ]
             },
@@ -2166,7 +2372,7 @@
               "type": "frame",
               "id": "N0Jbuf",
               "name": "08 Connect Again",
-              "width": 140,
+              "width": 220,
               "height": 44,
               "fill": "$gold",
               "cornerRadius": 8,
@@ -2186,7 +2392,7 @@
                   "fill": "$onGold",
                   "textGrowth": "fixed-width",
                   "width": "fill_container",
-                  "content": "Connect",
+                  "content": "Return / health check",
                   "lineHeight": 1.35,
                   "fontFamily": "$fontBody",
                   "fontSize": 14,
@@ -2201,10 +2407,11 @@
               "fill": "$textSecondary",
               "textGrowth": "fixed-width",
               "width": "fill_container",
-              "content": "No saved key or key suffix is shown.",
+              "content": "No successful run is claimed. No silent fallback, real credential, or customer data is used. Local deletion, provider revocation, issued leases, in-flight work, propagation, backups, and transient memory residue remain distinct.",
               "lineHeight": 1.35,
               "fontFamily": "$fontBody",
-              "fontSize": 13
+              "fontSize": 13,
+              "fontWeight": "normal"
             }
           ]
         }
@@ -2214,8 +2421,8 @@
       "type": "frame",
       "id": "A6cj1",
       "x": 0,
-      "y": 5054,
-      "name": "09 Phase 2 - Managed onboarding",
+      "y": 5729,
+      "name": "09 Phase 4 / Model 1 - Managed onboarding unavailable",
       "clip": true,
       "width": 1440,
       "fill": "$bg",
@@ -2226,11 +2433,11 @@
         {
           "type": "text",
           "id": "t6DPxx",
-          "name": "09 Phase 2 - Managed onboarding Annotation",
+          "name": "09 Phase 4 / Model 1 - Managed onboarding Annotation",
           "fill": "$gold",
           "textGrowth": "fixed-width",
           "width": "fill_container",
-          "content": "PHASE 2 DESIGN TARGET - NOT AN AVAILABILITY CLAIM",
+          "content": "PHASE 4 / MODEL 1 — MANAGED EXECUTION UNAVAILABLE",
           "lineHeight": 1.35,
           "fontFamily": "$fontBody",
           "fontSize": 12,
@@ -2239,11 +2446,11 @@
         {
           "type": "text",
           "id": "i05eVh",
-          "name": "09 Phase 2 - Managed onboarding Title",
+          "name": "09 Phase 4 / Model 1 - Managed onboarding Title",
           "fill": "$textPrimary",
           "textGrowth": "fixed-width",
           "width": "fill_container",
-          "content": "Managed execution, without key management",
+          "content": "Managed execution is not currently available",
           "lineHeight": 1.35,
           "fontFamily": "$fontBody",
           "fontSize": 28,
@@ -2252,14 +2459,15 @@
         {
           "type": "text",
           "id": "Y10iW",
-          "name": "09 Phase 2 - Managed onboarding Subtitle",
+          "name": "09 Phase 4 / Model 1 - Managed onboarding Subtitle",
           "fill": "$textSecondary",
           "textGrowth": "fixed-width",
           "width": "fill_container",
-          "content": "Soleur handles the provider connection for your workspace.",
+          "content": "Phase 4 / Model 1 is a separate managed offering and is not currently available.",
           "lineHeight": 1.35,
           "fontFamily": "$fontBody",
-          "fontSize": 14
+          "fontSize": 14,
+          "fontWeight": "normal"
         },
         {
           "type": "frame",
@@ -2290,7 +2498,7 @@
                   "fill": "$textPrimary",
                   "textGrowth": "fixed-width",
                   "width": 442,
-                  "content": "No credential setup for the founder",
+                  "content": "Phase 4 / Model 1 — managed onboarding",
                   "lineHeight": 1.35,
                   "fontFamily": "$fontBody",
                   "fontSize": 20,
@@ -2300,6 +2508,7 @@
                   "type": "frame",
                   "id": "NQnry",
                   "name": "09 Eligibility Pill",
+                  "width": 190,
                   "fill": "$warningBg",
                   "cornerRadius": 999,
                   "padding": [
@@ -2313,8 +2522,8 @@
                       "name": "09 Eligibility Pill Label",
                       "fill": "$warning",
                       "textGrowth": "fixed-width",
-                      "width": 150,
-                      "content": "Pending eligibility",
+                      "width": 170,
+                      "content": "Unavailable",
                       "lineHeight": 1.35,
                       "fontFamily": "$fontBody",
                       "fontSize": 12,
@@ -2344,7 +2553,7 @@
                   "fill": "$textPrimary",
                   "textGrowth": "fixed-width",
                   "width": "fill_container",
-                  "content": "No provider account or key",
+                  "content": "Customer does not paste or manage keys",
                   "lineHeight": 1.35,
                   "fontFamily": "$fontBody",
                   "fontSize": 14,
@@ -2357,10 +2566,11 @@
                   "fill": "$textSecondary",
                   "textGrowth": "fixed-width",
                   "width": "fill_container",
-                  "content": "There is no provider account or API key to create, fund, paste, rotate, or revoke.",
+                  "content": "Managed execution is not currently available. In a future managed flow, the customer does not paste or manage keys; Jikigai would handle key storage, rotation, and revocation. This does not mean no keys exist and no rotation/revocation occurs. No Soleur-paid provider key, workspace, Connect organization, customer recharge, or customer content will be used unless executed vendor and customer terms expressly permit the selected architecture. Connect architecture and one-time-key recovery are unproven.",
                   "lineHeight": 1.35,
                   "fontFamily": "$fontBody",
-                  "fontSize": 13
+                  "fontSize": 13,
+                  "fontWeight": "normal"
                 }
               ]
             },
@@ -2384,7 +2594,7 @@
                   "fill": "$textPrimary",
                   "textGrowth": "fixed-width",
                   "width": "fill_container",
-                  "content": "Soleur-managed custody",
+                  "content": "If managed execution becomes available",
                   "lineHeight": 1.35,
                   "fontFamily": "$fontBody",
                   "fontSize": 14,
@@ -2397,10 +2607,11 @@
                   "fill": "$textSecondary",
                   "textGrowth": "fixed-width",
                   "width": "fill_container",
-                  "content": "Soleur manages a dedicated workspace credential, including storage, rotation, and revocation, only after vendor, legal, sandbox, residency, and cap checks pass.",
+                  "content": "Any future budget limit stops new requests; already dispatched requests may finish and late usage may settle. Fees, taxes, usage attribution, support, liability, data transfers, and offboarding will be stated in the applicable customer order form. Written OpenRouter and Mistral permission and architecture-specific terms are required; technical capability is not permission.",
                   "lineHeight": 1.35,
                   "fontFamily": "$fontBody",
-                  "fontSize": 13
+                  "fontSize": 13,
+                  "fontWeight": "normal"
                 }
               ]
             },
@@ -2424,7 +2635,7 @@
                   "fill": "$textPrimary",
                   "textGrowth": "fixed-width",
                   "width": "fill_container",
-                  "content": "Fixed invisible infrastructure",
+                  "content": "Provider and model notices",
                   "lineHeight": 1.35,
                   "fontFamily": "$fontBody",
                   "fontSize": 14,
@@ -2437,10 +2648,11 @@
                   "fill": "$textSecondary",
                   "textGrowth": "fixed-width",
                   "width": "fill_container",
-                  "content": "The provider and approved model stay hidden. No provider picker, automatic failover, or silent model substitution.",
+                  "content": "No provider marketplace or promotional campaign is shown. Provider, model, and endpoint changes are disclosed; no silent or dynamic substitution is used. Any future managed route requires separate review and exact model/endpoint disclosure. No substitute model or endpoint is authorized.",
                   "lineHeight": 1.35,
                   "fontFamily": "$fontBody",
-                  "fontSize": 13
+                  "fontSize": 13,
+                  "fontWeight": "normal"
                 }
               ]
             }
@@ -2466,7 +2678,7 @@
               "fill": "$warning",
               "textGrowth": "fixed-width",
               "width": "fill_container",
-              "content": "Region status: not yet confirmed",
+              "content": "Residency and recovery remain unconfirmed",
               "lineHeight": 1.35,
               "fontFamily": "$fontBody",
               "fontSize": 14,
@@ -2479,22 +2691,23 @@
               "fill": "$textSecondary",
               "textGrowth": "fixed-width",
               "width": "fill_container",
-              "content": "Managed execution stays off until data-location and upstream-routing reviews are complete. An EU endpoint alone does not regionalize every account, billing, security, or operational record.",
+              "content": "EU+ZDR is unconfirmed; catalog tags and mistral/zdr or mistral/eu labels are not guarantees. An EU endpoint alone does not regionalize account, billing, authentication, security, operational, or upstream records. Connect one-time-key recovery has not been proven; no alternate dashboard setup is used.",
               "lineHeight": 1.35,
               "fontFamily": "$fontBody",
-              "fontSize": 13
+              "fontSize": 13,
+              "fontWeight": "normal"
             }
           ]
         },
         {
           "type": "frame",
           "id": "Vq7lj",
-          "name": "09 Unavailable Action",
-          "width": 280,
+          "name": "09 Exit to Synthetic Qualification",
+          "width": 320,
           "height": 44,
           "fill": "$surface2",
           "cornerRadius": 8,
-          "stroke": "$border",
+          "stroke": "$gold",
           "strokeWidth": 1,
           "padding": [
             10,
@@ -2506,11 +2719,11 @@
             {
               "type": "text",
               "id": "V2wgkO",
-              "name": "09 Unavailable Action Label",
-              "fill": "$textMuted",
+              "name": "09 Exit Label",
+              "fill": "$goldBright",
               "textGrowth": "fixed-width",
               "width": "fill_container",
-              "content": "Unavailable until checks pass",
+              "content": "Return to Connected Services",
               "lineHeight": 1.35,
               "fontFamily": "$fontBody",
               "fontSize": 14,
@@ -2524,8 +2737,8 @@
       "type": "frame",
       "id": "u21La0",
       "x": 0,
-      "y": 5863,
-      "name": "10 Phase 2 - Budget and spend approval",
+      "y": 6628,
+      "name": "10 Phase 4 / Model 1 - Budget and usage",
       "clip": true,
       "width": 1440,
       "fill": "$bg",
@@ -2536,11 +2749,11 @@
         {
           "type": "text",
           "id": "i1Vxu",
-          "name": "10 Phase 2 - Budget and spend approval Annotation",
+          "name": "10 Phase 4 / Model 1 - Budget and spend approval Annotation",
           "fill": "$gold",
           "textGrowth": "fixed-width",
           "width": "fill_container",
-          "content": "PHASE 2 DESIGN TARGET - SYNTHETIC EXAMPLE",
+          "content": "PHASE 4 / MODEL 1 — EXAMPLE BUDGET AND USAGE",
           "lineHeight": 1.35,
           "fontFamily": "$fontBody",
           "fontSize": 12,
@@ -2549,11 +2762,11 @@
         {
           "type": "text",
           "id": "uL7y1",
-          "name": "10 Phase 2 - Budget and spend approval Title",
+          "name": "10 Phase 4 / Model 1 - Budget and spend approval Title",
           "fill": "$textPrimary",
           "textGrowth": "fixed-width",
           "width": "fill_container",
-          "content": "Monthly spend budget",
+          "content": "Explicit per-tenant budget; stop new requests",
           "lineHeight": 1.35,
           "fontFamily": "$fontBody",
           "fontSize": 28,
@@ -2562,14 +2775,15 @@
         {
           "type": "text",
           "id": "S1mfdN",
-          "name": "10 Phase 2 - Budget and spend approval Subtitle",
+          "name": "10 Phase 4 / Model 1 - Budget and spend approval Subtitle",
           "fill": "$textSecondary",
           "textGrowth": "fixed-width",
           "width": "fill_container",
-          "content": "Used spend and the hard cap are different numbers, shown in plain language.",
+          "content": "Atomic reservation is required for every model request. Environment-variable delivery is example-only and is not used for enforcement.",
           "lineHeight": 1.35,
           "fontFamily": "$fontBody",
-          "fontSize": 14
+          "fontSize": 14,
+          "fontWeight": "normal"
         },
         {
           "type": "frame",
@@ -2591,7 +2805,7 @@
               "fill": "$textPrimary",
               "textGrowth": "fixed-width",
               "width": "fill_container",
-              "content": "$42 used of $100 hard cap",
+              "content": "$0 settled spend / $0 default budget",
               "lineHeight": 1.35,
               "fontFamily": "$fontBody",
               "fontSize": 32,
@@ -2600,8 +2814,11 @@
             {
               "type": "frame",
               "id": "aQ1l7",
+              "x": 24,
+              "y": 83,
               "name": "10 Budget Progress",
-              "width": "fill_container",
+              "enabled": false,
+              "width": "fill_container(1312)",
               "height": 12,
               "fill": "$surface2",
               "cornerRadius": 999,
@@ -2613,6 +2830,7 @@
                   "x": 0,
                   "y": 0,
                   "name": "10 Budget Progress Fill",
+                  "enabled": false,
                   "width": 551,
                   "height": 12,
                   "fill": "$gold",
@@ -2627,10 +2845,11 @@
               "fill": "$textSecondary",
               "textGrowth": "fixed-width",
               "width": "fill_container",
-              "content": "$58 remaining this billing cycle",
+              "content": "In-flight: 0 requests / estimated exposure: $0.00 (example) / UNKNOWN cost: 0 requests (example)",
               "lineHeight": 1.35,
               "fontFamily": "$fontBody",
-              "fontSize": 16
+              "fontSize": 16,
+              "fontWeight": "normal"
             },
             {
               "type": "text",
@@ -2639,10 +2858,11 @@
               "fill": "$textSecondary",
               "textGrowth": "fixed-width",
               "width": "fill_container",
-              "content": "Used shows recorded managed-execution spend. The hard cap is the maximum for this cycle; there is no automatic overage.",
+              "content": "Default-zero explicit per-tenant budget. Settled spend, in-flight count/estimated exposure, UNKNOWN cost, reset time, and possible excluded fees are shown separately. Dispatched requests and late usage can still settle and may cost more than the settled amount shown. Customer pays OpenRouter directly for all usage, including dispatched/in-flight and late-reported usage/overage.",
               "lineHeight": 1.35,
               "fontFamily": "$fontBody",
-              "fontSize": 14
+              "fontSize": 14,
+              "fontWeight": "normal"
             }
           ]
         },
@@ -2666,7 +2886,7 @@
               "fill": "$textPrimary",
               "textGrowth": "fixed-width",
               "width": "fill_container",
-              "content": "Additional work beyond your plan",
+              "content": "Check before every model request",
               "lineHeight": 1.35,
               "fontFamily": "$fontBody",
               "fontSize": 20,
@@ -2679,7 +2899,7 @@
               "fill": "$goldBright",
               "textGrowth": "fixed-width",
               "width": "fill_container",
-              "content": "Estimated additional spend: $18",
+              "content": "Reserve estimated cost before each request; reconcile the final cost without duplicate charges.",
               "lineHeight": 1.35,
               "fontFamily": "$fontBody",
               "fontSize": 24,
@@ -2692,10 +2912,11 @@
               "fill": "$textSecondary",
               "textGrowth": "fixed-width",
               "width": "fill_container",
-              "content": "If approved, recorded month-to-date spend would be $60 of your $100 hard cap. Work starts only after your approval.",
+              "content": "A credential/inference broker or proxy checks the tenant lease, key state, exact binary/config/model/endpoint, policy versions, budget reservation, and egress host before decryption or release. Missing price or cost is UNKNOWN and stops new paid requests. No environment, saved-account, plugin, or direct-SDK bypass.",
               "lineHeight": 1.35,
               "fontFamily": "$fontBody",
-              "fontSize": 14
+              "fontSize": 14,
+              "fontWeight": "normal"
             },
             {
               "type": "frame",
@@ -2730,7 +2951,7 @@
                       "fill": "$textPrimary",
                       "textGrowth": "fixed-width",
                       "width": "fill_container",
-                      "content": "Not now",
+                      "content": "Exit",
                       "lineHeight": 1.35,
                       "fontFamily": "$fontBody",
                       "fontSize": 14,
@@ -2742,11 +2963,11 @@
                   "type": "frame",
                   "id": "Z4IpA",
                   "name": "10 Approve",
-                  "width": 230,
+                  "width": 310,
                   "height": 44,
-                  "fill": "$gold",
+                  "fill": "$surface2",
                   "cornerRadius": 8,
-                  "stroke": "$gold",
+                  "stroke": "$warningBorder",
                   "strokeWidth": 1,
                   "padding": [
                     10,
@@ -2759,10 +2980,10 @@
                       "type": "text",
                       "id": "eujMr",
                       "name": "10 Approve Label",
-                      "fill": "$onGold",
+                      "fill": "$warning",
                       "textGrowth": "fixed-width",
                       "width": "fill_container",
-                      "content": "Approve $18 estimate",
+                      "content": "Set budget unavailable",
                       "lineHeight": 1.35,
                       "fontFamily": "$fontBody",
                       "fontSize": 14,
@@ -2777,7 +2998,7 @@
         {
           "type": "frame",
           "id": "FORXP",
-          "name": "10 Enablement Gate",
+          "name": "10 Reset and Fee Disclosure",
           "width": "fill_container",
           "fill": "$warningBg",
           "cornerRadius": 8,
@@ -2790,11 +3011,11 @@
             {
               "type": "text",
               "id": "laoQb",
-              "name": "10 Enablement Gate Title",
+              "name": "10 Reset and Fee Disclosure Title",
               "fill": "$warning",
               "textGrowth": "fixed-width",
               "width": "fill_container",
-              "content": "Design gate before enablement",
+              "content": "Reset and fee disclosure",
               "lineHeight": 1.35,
               "fontFamily": "$fontBody",
               "fontSize": 14,
@@ -2803,14 +3024,15 @@
             {
               "type": "text",
               "id": "Qw56o",
-              "name": "10 Enablement Gate Body",
+              "name": "10 Reset and Fee Disclosure Body",
               "fill": "$textSecondary",
               "textGrowth": "fixed-width",
               "width": "fill_container",
-              "content": "Confirm and disclose how in-flight requests are counted so the hard-cap promise remains true.",
+              "content": "Reset time: next reviewed billing reset (example, not a promise). Possible excluded fees, taxes, provider charges, and late-reported usage may apply. UNKNOWN cost stops new paid requests; never display UNKNOWN as zero. New paid requests remain unavailable; return to Connected Services.",
               "lineHeight": 1.35,
               "fontFamily": "$fontBody",
-              "fontSize": 13
+              "fontSize": 13,
+              "fontWeight": "normal"
             }
           ]
         }
@@ -2820,8 +3042,8 @@
       "type": "frame",
       "id": "uPzLL",
       "x": 0,
-      "y": 6683,
-      "name": "11 Phase 2 - Hard cap reached",
+      "y": 7476,
+      "name": "11 Phase 4 / Model 1 - Usage budget reached",
       "clip": true,
       "width": 1440,
       "fill": "$bg",
@@ -2832,11 +3054,11 @@
         {
           "type": "text",
           "id": "aJdKt",
-          "name": "11 Phase 2 - Hard cap reached Annotation",
+          "name": "11 Phase 4 / Model 1 - Usage budget reached Annotation",
           "fill": "$gold",
           "textGrowth": "fixed-width",
           "width": "fill_container",
-          "content": "PHASE 2 DESIGN TARGET - SYNTHETIC EXAMPLE",
+          "content": "PHASE 4 / MODEL 1 — BUDGET REACHED; NEW REQUESTS STOPPED",
           "lineHeight": 1.35,
           "fontFamily": "$fontBody",
           "fontSize": 12,
@@ -2845,11 +3067,11 @@
         {
           "type": "text",
           "id": "aRcs2",
-          "name": "11 Phase 2 - Hard cap reached Title",
+          "name": "11 Phase 4 / Model 1 - Usage budget reached Title",
           "fill": "$textPrimary",
           "textGrowth": "fixed-width",
           "width": "fill_container",
-          "content": "Monthly hard cap reached",
+          "content": "Budget reached: stop new requests",
           "lineHeight": 1.35,
           "fontFamily": "$fontBody",
           "fontSize": 28,
@@ -2858,14 +3080,15 @@
         {
           "type": "text",
           "id": "ZW1TA",
-          "name": "11 Phase 2 - Hard cap reached Subtitle",
+          "name": "11 Phase 4 / Model 1 - Usage budget reached Subtitle",
           "fill": "$textSecondary",
           "textGrowth": "fixed-width",
           "width": "fill_container",
-          "content": "The cap pauses execution; it does not trigger silent overage.",
+          "content": "The budget stops new requests. Dispatched requests and late usage can still settle and may cost more than the settled amount shown.",
           "lineHeight": 1.35,
           "fontFamily": "$fontBody",
-          "fontSize": 14
+          "fontSize": 14,
+          "fontWeight": "normal"
         },
         {
           "type": "frame",
@@ -2892,11 +3115,11 @@
                 {
                   "type": "text",
                   "id": "syHcl",
-                  "name": "11 Cap Headline",
+                  "name": "11 Usage Headline",
                   "fill": "$textPrimary",
                   "textGrowth": "fixed-width",
                   "width": 524,
-                  "content": "$100 used of $100 hard cap",
+                  "content": "$100 settled / $100 explicit budget (example)",
                   "lineHeight": 1.35,
                   "fontFamily": "$fontBody",
                   "fontSize": 32,
@@ -2920,7 +3143,7 @@
                       "fill": "$warning",
                       "textGrowth": "fixed-width",
                       "width": 53,
-                      "content": "Paused",
+                      "content": "Stopped",
                       "lineHeight": 1.35,
                       "fontFamily": "$fontBody",
                       "fontSize": 12,
@@ -2960,7 +3183,7 @@
               "fill": "$warning",
               "textGrowth": "fixed-width",
               "width": "fill_container",
-              "content": "Automated execution is paused",
+              "content": "Stop new requests",
               "lineHeight": 1.35,
               "fontFamily": "$fontBody",
               "fontSize": 20,
@@ -2969,14 +3192,15 @@
             {
               "type": "text",
               "id": "GMLoJ",
-              "name": "11 Cap Explanation",
+              "name": "11 Usage Explanation",
               "fill": "$textSecondary",
               "textGrowth": "fixed-width",
               "width": "fill_container",
-              "content": "No additional spend will run automatically. Wait until the next billing cycle or review a written extension.",
+              "content": "In-flight: 2 requests / estimated exposure: $18.00 (example). UNKNOWN cost: 1 request. Reset time: next reviewed billing reset. Possible excluded fees and late-reported usage/overage may apply. Customer pays OpenRouter directly for all usage, including dispatched/in-flight and late-reported usage/overage.",
               "lineHeight": 1.35,
               "fontFamily": "$fontBody",
-              "fontSize": 14
+              "fontSize": 14,
+              "fontWeight": "normal"
             }
           ]
         },
@@ -3000,7 +3224,7 @@
               "fill": "$textPrimary",
               "textGrowth": "fixed-width",
               "width": "fill_container",
-              "content": "Proposed extension: +$25",
+              "content": "No automatic extension or fallback",
               "lineHeight": 1.35,
               "fontFamily": "$fontBody",
               "fontSize": 20,
@@ -3013,10 +3237,11 @@
               "fill": "$textSecondary",
               "textGrowth": "fixed-width",
               "width": "fill_container",
-              "content": "New hard cap if approved: $125. Additional work still requires its own estimate and approval.",
+              "content": "Already dispatched requests may finish, and late usage may settle above the displayed settled spend. Stop new requests unless each request has an atomic reservation and an explicit per-tenant budget. No substitute model/endpoint, Soleur-paid key, or silent overage is used. You can view usage or return to Connected Services; budget review is unavailable in this example.",
               "lineHeight": 1.35,
               "fontFamily": "$fontBody",
-              "fontSize": 14
+              "fontSize": 14,
+              "fontWeight": "normal"
             },
             {
               "type": "frame",
@@ -3051,7 +3276,7 @@
                       "fill": "$textPrimary",
                       "textGrowth": "fixed-width",
                       "width": "fill_container",
-                      "content": "View usage",
+                      "content": "View usage / exit",
                       "lineHeight": 1.35,
                       "fontFamily": "$fontBody",
                       "fontSize": 14,
@@ -3065,9 +3290,9 @@
                   "name": "11 Review Extension",
                   "width": 240,
                   "height": 44,
-                  "fill": "$gold",
+                  "fill": "$surface2",
                   "cornerRadius": 8,
-                  "stroke": "$gold",
+                  "stroke": "$warningBorder",
                   "strokeWidth": 1,
                   "padding": [
                     10,
@@ -3080,10 +3305,10 @@
                       "type": "text",
                       "id": "m7Jjcr",
                       "name": "11 Review Extension Label",
-                      "fill": "$onGold",
+                      "fill": "$warning",
                       "textGrowth": "fixed-width",
                       "width": "fill_container",
-                      "content": "Review written extension",
+                      "content": "Budget review unavailable",
                       "lineHeight": 1.35,
                       "fontFamily": "$fontBody",
                       "fontSize": 14,
@@ -3111,11 +3336,11 @@
             {
               "type": "text",
               "id": "d2NEe",
-              "name": "11 In-flight Gate Title",
+              "name": "11 Usage and Revocation Title",
               "fill": "$warning",
               "textGrowth": "fixed-width",
               "width": "fill_container",
-              "content": "Design gate before enablement",
+              "content": "Usage and revocation details",
               "lineHeight": 1.35,
               "fontFamily": "$fontBody",
               "fontSize": 14,
@@ -3124,14 +3349,15 @@
             {
               "type": "text",
               "id": "ShCAq",
-              "name": "11 In-flight Gate Body",
+              "name": "11 Usage and Revocation Body",
               "fill": "$textSecondary",
               "textGrowth": "fixed-width",
               "width": "fill_container",
-              "content": "Disclose any in-flight request that can finish after the cap; do not claim a hard stop until that behavior is verified.",
+              "content": "Settlement is recorded once per request/generation. Provider revocation may propagate up to 300 seconds; issued leases and in-flight work are distinct from local deletion and backups. UNKNOWN cost remains visible and stops new paid requests. This example does not mean the connection is available.",
               "lineHeight": 1.35,
               "fontFamily": "$fontBody",
-              "fontSize": 13
+              "fontSize": 13,
+              "fontWeight": "normal"
             }
           ]
         }
@@ -3165,11 +3391,11 @@
     },
     "textSecondary": {
       "type": "color",
-      "value": "#848484"
+      "value": "#B8B8B8"
     },
     "textMuted": {
       "type": "color",
-      "value": "#6A6A6A"
+      "value": "#A0A0A0"
     },
     "gold": {
       "type": "color",
