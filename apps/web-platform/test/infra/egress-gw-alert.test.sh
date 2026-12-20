@@ -650,18 +650,16 @@ s = s[:i] + "    SELECT 1\n" + s[j:]' \
     "higher_than 0"
   mutate_red "silent: the greatest(..., 0) floor dropped (surplus emitters yield a negative or wrapped value)" TF \
     'old = "greatest(toInt64(${length(var.web_hosts)}) - toInt64(count(DISTINCT JSONExtractString(raw, \x27host_name\x27))), 0) AS value"
-assert s.count(old) == 1
-s = s.replace(old, "(toInt64(${length(var.web_hosts)}) - toInt64(count(DISTINCT JSONExtractString(raw, \x27host_name\x27)))) AS value")' \
+# Scoped to the egress local: #14081 PR 2a gave webhook_tls_probe_silent_sql the same expression (CTO R5 mirror).
+s = edit(s, SILLOC, old, "(toInt64(${length(var.web_hosts)}) - toInt64(count(DISTINCT JSONExtractString(raw, \x27host_name\x27)))) AS value", SQLEND)' \
     "silent predicate"
   mutate_red "silent: the toInt64 casts removed (unsigned count() wraps on a surplus of emitters)" TF \
     'old = "greatest(toInt64(${length(var.web_hosts)}) - toInt64(count(DISTINCT JSONExtractString(raw, \x27host_name\x27))), 0) AS value"
-assert s.count(old) == 1
-s = s.replace(old, "greatest(${length(var.web_hosts)} - count(DISTINCT JSONExtractString(raw, \x27host_name\x27)), 0) AS value")' \
+s = edit(s, SILLOC, old, "greatest(${length(var.web_hosts)} - count(DISTINCT JSONExtractString(raw, \x27host_name\x27)), 0) AS value", SQLEND)' \
     "silent predicate"
   mutate_red "silent: the roster interpolation replaced by a literal 2 (fleet growth silently detaches it)" TF \
     'old = "greatest(toInt64(${length(var.web_hosts)}) - toInt64("
-assert s.count(old) == 1
-s = s.replace(old, "greatest(toInt64(2) - toInt64(")' \
+s = edit(s, SILLOC, old, "greatest(toInt64(2) - toInt64(", SQLEND)' \
     "silent predicate"
   mutate_red "silent: DISTINCT host_name regresses to count(*) (the host-mask defect)" TF \
     'old = "toInt64(count(DISTINCT JSONExtractString(raw, \x27host_name\x27)))"

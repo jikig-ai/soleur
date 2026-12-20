@@ -208,7 +208,16 @@ describe("MEASURED_BASELINE, CACHES_MODEL and DEAD_FORWARDER", () => {
     expect("<missing>").not.toMatch(DEAD_FORWARDER);
   });
   it("the precondition list is the documented set", () => {
-    expect(PRECONDITIONS.map((p) => p.name)).toEqual(["versions", "sdk-entry", "arms-present", "control", "teardown", "post-teardown-ran", "asked"]);
+    expect(PRECONDITIONS.map((p) => p.name)).toEqual([
+      "versions",
+      "sdk-entry",
+      "arms-present",
+      "control",
+      "f2-gateway-never-delivered",
+      "teardown",
+      "post-teardown-ran",
+      "asked",
+    ]);
     expect(ARMS).toEqual(["control", "B", "D", "E", "F", "F2"]);
     expect(CONTROL_DECOYS).toHaveLength(5);
   });
@@ -341,7 +350,9 @@ describe("INCONCLUSIVE: one case per precondition (one-field change, exact reaso
     ["f-barrier seen=no", (_s, a) => (a.get("F")!.toolResult = a.get("F")!.toolResult.replace("f-barrier seen=yes", "f-barrier seen=no")), "candidate:teardown"],
     ["f2-barrier seen=no", (_s, a) => (a.get("F2")!.toolResult = a.get("F2")!.toolResult.replace("f2-barrier seen=yes", "f2-barrier seen=no")), "candidate:teardown"],
     ["F gateway carries a second CONNECT", (_s, a) => a.get("F")!.gateway.push({ line: CONNECT, authOk: true, authPresent: true }), "candidate:teardown"],
-    ["F2 gateway empty", (_s, a) => (a.get("F2")!.gateway = []), "candidate:teardown"],
+    ["F2 gateway carries a second CONNECT", (_s, a) => a.get("F2")!.gateway.push({ line: CONNECT, authOk: true, authPresent: true }), "candidate:teardown"],
+    ["F gateway empty", (_s, a) => (a.get("F")!.gateway = []), "candidate:teardown"],
+    ["F2 gateway empty", (_s, a) => (a.get("F2")!.gateway = []), "candidate:f2-gateway-never-delivered"],
     ["f-3 did not hit the dead forwarder", (_s, a) => (a.get("F")!.toolResult = a.get("F")!.toolResult.replace(`f-3 ${DEAD}`, "f-3 rc=0 out=403")), "candidate:post-teardown-ran"],
     ["f-3 never ran", (_s, a) => (a.get("F")!.toolResult = a.get("F")!.toolResult.replace(`R f-3 ${DEAD}`, "")), "candidate:post-teardown-ran"],
     ["f2-2 did not hit the dead forwarder", (_s, a) => (a.get("F2")!.toolResult = a.get("F2")!.toolResult.replace(`f2-2 ${DEAD}`, "f2-2 rc=0 out=403")), "candidate:post-teardown-ran"],

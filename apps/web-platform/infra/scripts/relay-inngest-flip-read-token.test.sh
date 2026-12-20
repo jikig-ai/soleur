@@ -139,7 +139,7 @@ if [[ $# -eq 7 && "$1 $2 $3 $4 $6" == "secrets --only-names --json -p -c" ]]; th
   esac
   no "$@"
 fi
-if [[ "$*" == "secrets download --no-file --format json -p soleur-infra-privileged -c prd" ]]; then
+if [[ "$*" == "secrets download --no-file --no-fallback --format json -p soleur-infra-privileged -c prd" ]]; then
   [[ ! -f "$D/nodownload" ]] || exit 1
   {
     printf '{"DOPPLER_CONFIG":"prd","DOPPLER_ENVIRONMENT":"prd","DOPPLER_PROJECT":"soleur-infra-privileged"}\n'
