@@ -1425,14 +1425,21 @@ nothing. `vendor-pin-required` has no job `if:`.
 **`env -i` on the verdict.** The sentry and rundevoo plan steps export backend and provider credentials
 to `$GITHUB_ENV`. The verdict step therefore runs its PR-checkout script under
 `env -i PATH="$PATH" HOME="$HOME" GITHUB_STEP_SUMMARY="${GITHUB_STEP_SUMMARY:-}"`, with only the three
-outcome values passed as arguments (CTO D1). vendor-pin uses the same line for uniformity.
+outcome values passed as arguments (CTO D1). vendor-pin uses the same line for uniformity. The allow-list
+scopes only the verdict step: the plan steps themselves still run PR-checkout Terraform with those
+credentials, exactly as the retired `plan_pr` job did (the same-repo PR trust boundary is unchanged).
 
 **Concurrency.** The workflow-level `concurrency:` block of the two apply workflows moved onto
 `jobs.apply`, with a byte-identical group (`terraform-apply-<x>-infra-${{ github.ref }}`,
 `cancel-in-progress: false`). Keeping a workflow-level block *and* a job-level block with the same group
 name would self-deadlock: the run would hold the group while its own `apply` job waited for it. The
-required jobs hold no group, so a merge-group or PR run never queues behind a `main` apply.
-`vendor-pin-verify.yml` has no `concurrency:` block at all (CTO F3). Superseded PR runs are still reaped
+required jobs hold no group, so a merge-group or PR run still never queues behind a `main` apply.
+`vendor-pin-verify.yml` has no `concurrency:` block at all (CTO F3). This deliberately drops the
+job-level `vendor-pin-verify-${{ github.ref }}` group the retired verify job carried (#7055/#7986/#8048):
+that group existed to serialize runs on one ref without cancelling one mid-flight, yet a
+`cancel-in-progress: false` group still evicts all but one *pending* run, which posts `cancelled` on the
+required context. The verify step is read-only, so concurrent runs on one ref cannot interfere, and no
+group means no eviction at all. Superseded PR runs are still reaped
 by `cancel-superseded-pr-runs.yml` (ADR-216).
 
 **Not an ADR-276 stage.** This removes runner acquisitions inside three workflows. It changes no pool,

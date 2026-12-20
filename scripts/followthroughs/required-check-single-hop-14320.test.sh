@@ -109,7 +109,7 @@ CASE=""
 FX=""
 new_case() { CASE="$WORK/case-$1"; FX="$CASE/fx"; assert_fixture_dir "$FX"; mkdir -p "$FX"; printf '%s' "$FX" >"$STUBBIN/fx"; : >"$FX/requests.log"; }
 
-# jobs <run id> <workflow> <shape>: compliant | detect | planpr | verify | preflight | extra | missing | twice | incomplete
+# jobs <run id> <workflow> <shape>: compliant | detect | planpr | verify | preflight | extra | missing | twice | swapped | incomplete
 jobs() {
   local id="$1" wf="$2" shape="$3" req="${REQ[$2]}"
   jq -n --arg req "$req" --arg wf "$wf" --arg shape "$shape" '
@@ -124,6 +124,7 @@ jobs() {
        elif $shape == "extra" then $base + [j("zz-extra"; "success")]
        elif $shape == "missing" then $base | map(select(.name != $req))
        elif $shape == "twice" then $base + [j($req; "success")]
+       elif $shape == "swapped" then ($base | map(if .name == $req then .conclusion = "skipped" else . end)) + [j("zz-other"; "success")]
        else $base end) as $jobs
     | {total_count: (if $shape == "incomplete" then ($jobs | length) + 1 else ($jobs | length) end), jobs: $jobs}' \
     >"$FX/jobs-$id.json"
@@ -251,6 +252,10 @@ want_rc 1 R1e; want_line R1e "vendor-pin-verify.yml pull_request run=$(run_id ve
 row "1f the required job listed twice -> 1"
 new_case r1f; all_cells 5; cell apply-rundevoo-infra.yml pull_request 5 twice; run_probe
 want_rc 1 R1f; want_line R1f "apply-rundevoo-infra.yml pull_request run=$(run_id apply-rundevoo-infra.yml pull_request 1) not-single-hop"
+
+row "1g exactly one live job, and it is not the required one -> 1"
+new_case r1g; all_cells 5; cell apply-sentry-infra.yml pull_request 5 swapped; run_probe
+want_rc 1 R1g; want_line R1g "apply-sentry-infra.yml pull_request run=$(run_id apply-sentry-infra.yml pull_request 1) not-single-hop"
 
 row "2 (probe mutant) the sample loop iterates zero workflows -> 2, never a vacuous 0"
 new_case r2; all_cells 5
@@ -450,13 +455,15 @@ b_prefloor() {
 }
 b_four() { all_cells 5; cell vendor-pin-verify.yml pull_request 4; }
 b_extra() { all_cells 5; cell apply-sentry-infra.yml merge_group 5 extra; }
+b_swapped() { all_cells 5; cell apply-sentry-infra.yml pull_request 5 swapped; }
 b_jobsfail() { all_cells 5; touch "$FX/fail-jobs"; }
 mutant M1-retired '.name == "detect-changes" or .name == "plan_pr" or .name == "verify-upstream-blobs"' '.name == "detect-changes" or .name == "verify-upstream-blobs"' b_planpr 1 0
 mutant M2-window 'select(.created_at > $floor and .event == $ev)' 'select(.event == $ev)' b_prefloor 2 1
 mutant M3-need 'NEED=5' 'NEED=4' b_four 2 0
 mutant M4-single '($live | length) != 1 or' 'false or' b_extra 1 0
 mutant M5-jobsfail '|| { cannot_record jobs-read-failed "run=$id"; continue; }' '|| { continue; }' b_jobsfail 3 0
-if [[ "$MUT_RUN" == 5 && "$MUT_CAUGHT" == 5 ]]; then pass "MUTANTS: $MUT_CAUGHT of $MUT_RUN caught"; else fail "MUTANTS: $MUT_CAUGHT of $MUT_RUN caught (every mutant must be caught)"; fi
+mutant M6-reqname 'or $live[0].name != $req then' 'or false then' b_swapped 1 0
+if [[ "$MUT_RUN" == 6 && "$MUT_CAUGHT" == 6 ]]; then pass "MUTANTS: $MUT_CAUGHT of $MUT_RUN caught"; else fail "MUTANTS: $MUT_CAUGHT of $MUT_RUN caught (every mutant must be caught)"; fi
 
 # ── harness row: an always-PASS probe must be refused by the rows ────────────────────────────────────────────
 row "H an always-PASS probe turns the red rows red"
@@ -470,8 +477,8 @@ if [[ "$h1" != 1 && "$h2" != 2 && "$h3" != 3 ]]; then pass "H: the always-PASS p
 printf '\n=== Results: %s passed, %s failed (%s assertions, %s rows) ===\n' "$PASS" "$FAIL" "$((PASS + FAIL))" "$ROWS"
 # The floor literals sit directly above the floor (scripts/guard-vacuity-floor.test.sh slices this block into a neutered
 # mutant and needs the bindings in the slice): raise them in the same commit as a new row.
-ROW_FLOOR=34
-ASSERT_FLOOR=99
+ROW_FLOOR=35
+ASSERT_FLOOR=102
 if (( ROWS < ROW_FLOOR )); then
   printf 'FATAL: only %s rows dispatched; floor %s\n' "$ROWS" "$ROW_FLOOR" >&2
   exit 1

@@ -77,7 +77,7 @@ jobs:
           if [[ "$EVENT_NAME" == "merge_group" ]]; then
             # Merge-queue candidate (#5780): skip the upstream-blob
             # verification (authoritative pre-queue PR run already passed).
-            # The always-run aggregator posts vendor-pin-required via the
+            # The always-run verdict step posts vendor-pin-required via the
             # detect=success + verify=skipped PASS branch, so the required
             # context reports (never pending) without re-running.
             printf 'vendor=false\n' >> "$GITHUB_OUTPUT"
@@ -93,9 +93,9 @@ jobs:
           fi
           # A git/checkout error (missing origin/$BASE_REF, etc.) must FAIL the
           # job — never silently emit vendor=false. The gate job treats a
-          # detect-changes failure as fail-closed (see vendor-pin-required).
+          # detect failure as fail-closed (see vendor-pin-required).
           if ! CHANGED=$(set -o pipefail; git diff -z --no-renames --ignore-submodules=none --name-only "origin/${BASE_REF}...HEAD" | tr '\0' '\n'); then
-            echo "::error::git diff against origin/${BASE_REF} failed; failing detect-changes closed." >&2
+            echo "::error::git diff against origin/${BASE_REF} failed; failing detect closed." >&2
             exit 1
           fi
           # Anchors are LITERAL per-bundle paths, not a `skills/*/NOTICE`
@@ -132,7 +132,7 @@ jobs:
           grep -qE '^(plugins/soleur/skills/gdpr-gate/NOTICE$|plugins/soleur/skills/gdpr-gate/references/|plugins/soleur/skills/gdpr-gate/scripts/vendor-pin-integrity\.sh$|plugins/soleur/skills/gdpr-gate/scripts/notice-frontmatter\.sh$|plugins/soleur/skills/legal-generate/NOTICE$|plugins/soleur/skills/legal-generate/references/|plugins/soleur/test/vendor-bundle-coverage\.test\.sh$|\.github/workflows/vendor-pin-verify\.yml$|scripts/vendor-pin-gate-verdict\.sh$|tests/scripts/test-vendor-pin-gate-verdict\.sh$)' <<<"$CHANGED" \
             || grep_rc=$?
           if (( grep_rc > 1 )); then
-            echo "::error::anchor grep failed (rc=$grep_rc); failing detect-changes closed." >&2
+            echo "::error::anchor grep failed (rc=$grep_rc); failing detect closed." >&2
             exit 1
           elif (( grep_rc == 0 )); then
             printf 'vendor=true\n' >> "$GITHUB_OUTPUT"
@@ -170,7 +170,7 @@ jobs:
             fi
           done
           # Anti-vacuity floor: a broken notice-frontmatter.sh (this file's
-          # detect-changes anchors cover it) makes EVERY NOTICE parse empty →
+          # detect anchors cover it) makes EVERY NOTICE parse empty →
           # all skipped → fails=0 → green gate that verified nothing. Zero
           # conforming bundles is a gate failure, not a clean pass.
           if (( conforming == 0 )); then

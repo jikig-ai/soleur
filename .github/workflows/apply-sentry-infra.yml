@@ -226,7 +226,7 @@ jobs:
           set -uo pipefail
           if [[ "$EVENT_NAME" != "pull_request" ]]; then
             # merge_group: the authoritative plan already ran on the PR; the
-            # aggregator PASSes via detect=success + plan=skipped so the required
+            # verdict step PASSes via detect=success + plan=skipped so the required
             # context reports without re-running (and without needing secrets).
             # push/workflow_dispatch: the PR gate does not apply — the push-to-main
             # `apply` job owns those events and carries its own destroy guard.
@@ -234,17 +234,24 @@ jobs:
             exit 0
           fi
           # A git/checkout error must FAIL the job — never silently emit
-          # sentry=false. The aggregator treats a detect-changes failure as
+          # sentry=false. The verdict step treats a detect failure as
           # fail-closed, so this cannot degrade to a green.
           if ! CHANGED=$(set -o pipefail; git diff -z --no-renames --ignore-submodules=none --name-only "origin/${BASE_REF}...HEAD" | tr '\0' '\n'); then
-            echo "::error::git diff against origin/${BASE_REF} failed; failing detect-changes closed." >&2
+            echo "::error::git diff against origin/${BASE_REF} failed; failing detect closed." >&2
             exit 1
           fi
-          # Anchors mirror the `paths:` filter above PLUS this workflow file and
-          # the jq filter (anti-bypass: the gate logic lives in both, so a PR
-          # editing either must run the gate against itself — the same
-          # self-trigger posture ci.yml uses).
-          if printf '%s\n' "$CHANGED" | grep -cE '^(apps/web-platform/infra/sentry/|tests/scripts/lib/destroy-guard-filter-sentry\.jq$|scripts/sentry-alert-reference-gate\.sh$|scripts/sentry-monitor-binding-gate\.sh$|tests/scripts/lib/sentry-alert-projection\.jq$|\.github/workflows/apply-sentry-infra\.yml$)' >/dev/null; then
+          # Anchors cover the Sentry root PLUS this workflow file and every
+          # script/jq filter this job runs (anti-bypass: a PR editing any piece
+          # of the gate must run the gate against itself — the same
+          # self-trigger posture ci.yml uses). A grep error (rc>1) fails the
+          # job closed; only rc=1 (no match) emits sentry=false (#14395 review).
+          grep_rc=0
+          grep -qE '^(apps/web-platform/infra/sentry/|tests/scripts/lib/destroy-guard-filter-sentry\.jq$|tests/scripts/lib/sentry-alert-projection\.jq$|scripts/sentry-(alert-reference-gate|monitor-binding-gate|destroy-counts|destroy-gate-verdict|create-gate|squash-ack-detect|adoption-plan-assert|issue-alert-create-tripwire|last-applied-sha)\.sh$|tests/scripts/test-sentry-destroy-gate-verdict\.sh$|\.github/workflows/apply-sentry-infra\.yml$)' <<<"$CHANGED" \
+            || grep_rc=$?
+          if (( grep_rc > 1 )); then
+            echo "::error::anchor grep failed (rc=$grep_rc); failing detect closed." >&2
+            exit 1
+          elif (( grep_rc == 0 )); then
             printf 'sentry=true\n' >> "$GITHUB_OUTPUT"
           else
             printf 'sentry=false\n' >> "$GITHUB_OUTPUT"
@@ -331,7 +338,7 @@ jobs:
           # green — it restores the annotation naming why. #7304.
           # sentry-plan-410-handler (#8451)
           set +e
-          # Nothing here is applied (plan_pr has no apply step; the saved plan
+          # Nothing here is applied (this job has no apply step; the saved plan
           # is only read by the gates below). The plan is FULL-ROOT (no -target=) — that is the contract this gate exists to
           # enforce, and AC3 pins that no -target= survives in this file.
           # One attempt, no retry: Sentry removed the legacy alert-rule API (persistent 410, #8451),
@@ -414,7 +421,7 @@ jobs:
           # matching reference. On mismatch it prints the leaf diff, the
           # regeneration command, and the exact expected document (step summary
           # + the artifact the next step uploads). A red here reds this job, and
-          # `sentry-destroy-required` is fail-closed on a red `plan_pr`.
+          # `sentry-destroy-required` is fail-closed on a red plan step.
           # The `apply` job deliberately has NO copy of this call: it projects
           # its own reference from the plan it applies, so a stale committed
           # file can never red the apply.
@@ -869,7 +876,7 @@ jobs:
           fi
           set -e
           # Type-scope assertion against the PLAN (state UNION config) — see the
-          # identical call in the plan_pr job. The CI-side run of this guard sees
+          # identical call in the sentry-destroy-required job. The CI-side run of this guard sees
           # only the .tf half; this run is the one that catches a state-only type
           # whose array-of-blocks shrink the filter would silently count as 0.
           plan_types=$(terraform show -json tfplan | jq -r '[.resource_changes[].type] | unique | .[]')
@@ -887,7 +894,7 @@ jobs:
           # truth: tests/scripts/lib/destroy-guard-filter-sentry.jq (also
           # exercised by tests/scripts/test-destroy-guard-counter-sentry.sh).
           # Counts + validation + the destroy_count sum come from ONE script that
-          # the plan_pr gate above calls identically — see its header for why
+          # the sentry-destroy-required gate above calls identically — see its header for why
           # (these blocks were inline in both jobs and the arithmetic drifted).
           terraform show -json tfplan > /tmp/sentry-apply-plan.json
 
@@ -899,7 +906,7 @@ jobs:
           # after the apply is live state Terraform does not own or evidence the
           # apply did not do what it reported — true by construction, not by a
           # committed file being fresh. (The committed copy exists for the daily
-          # job, which has no Terraform access; `plan_pr` holds it equal.)
+          # job, which has no Terraform access; `sentry-destroy-required` holds it equal.)
           # `|| proj_rc=$?`, NOT a post-command `rc=$?` branch: `set -e` is
           # re-armed above this point, so a bare `rc=$?` after a failing jq would
           # be dead code (the #7304 class this step already documents); the `||`
@@ -928,7 +935,7 @@ jobs:
           fi
 
           # ── EVERYTHING BELOW RUNS BEFORE THE ACK IS CONSULTED ────────────
-          # This job RE-PLANS. Whatever `plan_pr` saw on the PR is not what gets
+          # This job RE-PLANS. Whatever the PR plan saw is not what gets
           # applied — this plan is. Its only pre-#7650 gate was `destroy_count`,
           # which the merge's `[ack-destroy]` greens by design (the adoption
           # legitimately reports 27 forgets and 142 nested shrinks). So on the
@@ -965,7 +972,7 @@ jobs:
           }
           eval "$counts"
 
-          # Guard A(i) — the diff-matched create gate, ported from `plan_pr`.
+          # Guard A(i) — the diff-matched create gate, ported from the PR plan in `sentry-destroy-required`.
           # This job computed `$resource_creates` and never read it: the apply
           # arm had NO create check at all, so the one worst case of a botched
           # adoption — 27 duplicate live paging rules — was created ungated.
@@ -1038,7 +1045,7 @@ jobs:
             # forget in the human plan. Without it this excerpt is EMPTY on a
             # forget-only plan while the annotation above claims N destructive
             # changes — the same empty-manifest failure the address-display jq
-            # in `plan_pr` had.
+            # in the PR plan had.
             grep -E 'will be destroyed|will no longer be managed|Plan:' tfplan.txt | head -30 >&2
             exit 1
           fi

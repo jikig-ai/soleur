@@ -18,7 +18,11 @@
 # step after `gate`. The loader raises on a duplicate YAML key (PyYAML
 # otherwise keeps the last value silently). An executed row (E-row) runs each
 # verdict step's real `run:` line, with a `|| true` control that proves it ran.
-# An in-suite mutation self-test proves each assertion can go red.
+# An in-suite mutation self-test proves each assertion can go red. A census
+# (k) over EVERY workflow file proves each required context is posted by
+# exactly one job tree-wide (a second, skipped job with the same check name
+# would read as passing). report() is itself driven once before any row and
+# the run aborts unless it counted exactly one pass and one fail.
 #
 # Offline: PyYAML + bash only. No network, no git.
 set -uo pipefail
@@ -43,6 +47,23 @@ def report(ok, label, detail=""):
     else:
         FAILS += 1
         print(f"[FAIL] {AMEND} {label} {detail}", file=sys.stderr)
+
+
+def _instrument():
+    """report() is the instrument every row goes through: prove it counts before trusting it."""
+    global PASSES, FAILS
+    import contextlib, io
+    p0, f0 = PASSES, FAILS
+    with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+        report(True, "instrument-pass")
+        report(False, "instrument-fail")
+    if (PASSES - p0, FAILS - f0) != (1, 1):
+        sys.stderr.write("[FATAL] instrument self-test: report() did not count exactly one pass and one fail\n")
+        sys.exit(1)
+    PASSES, FAILS = p0, f0
+
+
+_instrument()
 
 
 # ── loader: a duplicate key is an error, not a silent last-wins ─────────────
@@ -212,6 +233,19 @@ def check(doc, c):
     outs = written_outputs(flt.get("run"))
     if outs != {c["flag"]}:
         e("d", f"the detect step writes outputs {sorted(outs)}; want exactly [{c['flag']!r}] (the key every guard and FLAG read)")
+    # (d) the anchor grep fails closed: its rc is captured once, and rc>1 exits 1
+    # before the rc==0 arm (a tool error must never read as "no match" -> flag=false).
+    lines = [ln.strip() for ln in str(flt.get("run") or "").splitlines()
+             if ln.strip() and not ln.strip().startswith("#")]
+    if lines.count("grep_rc=0") != 1 or sum(ln.endswith("|| grep_rc=$?") for ln in lines) != 1:
+        e("d", "the anchor grep's exit code is not captured exactly once with `|| grep_rc=$?`")
+    elif lines.count("if (( grep_rc > 1 )); then") != 1 or lines.count("elif (( grep_rc == 0 )); then") != 1:
+        e("d", "the anchor grep lacks exactly one rc>1 arm and one rc==0 arm")
+    else:
+        k = lines.index("if (( grep_rc > 1 )); then")
+        z = lines.index("elif (( grep_rc == 0 )); then")
+        if not (k < z and "exit 1" in lines[k + 1:z]):
+            e("d", "the anchor grep's rc>1 arm does not `exit 1` (fail closed) before the rc==0 arm")
     # (f) exactly one gate; closed tail after it.
     if ids.count("gate") != 1:
         e("f", f"want exactly one step id: gate, found {ids.count('gate')}")
@@ -390,6 +424,24 @@ def m_del(path_fn, key):
 JOB = lambda d, c: d["jobs"][c["job"]]
 CO = lambda d, c: steps_of(d, c)[0]["with"]
 VERD = lambda d, c: steps_of(d, c)[-1]
+
+
+def FLT(d, c):
+    st = steps_of(d, c)
+    return st[[s.get("id") for s in st].index("filter")]
+
+
+def m_rc_true(d, c):
+    f = FLT(d, c)
+    assert "|| grep_rc=$?" in f["run"]
+    f["run"] = f["run"].replace("|| grep_rc=$?", "|| true")
+
+
+def m_rc_noexit(d, c):
+    f = FLT(d, c)
+    new = re.sub(r"(if \(\( grep_rc > 1 \)\); then\n[^\n]*\n\s*)exit 1", r"\1:", f["run"], count=1)
+    assert new != f["run"]
+    f["run"] = new
 VENV = lambda d, c: steps_of(d, c)[-1]["env"]
 GATE = lambda d, c: steps_of(d, c)[gate_idx(d, c)]
 
@@ -512,6 +564,8 @@ MUTATIONS = [
     ("c", "the checkout gains an if:", lambda d, c: steps_of(d, c)[0].update({"if": "github.event_name == 'push'"})),
     ("c", "fetch-depth with a falsy unquoted 0", m_set(CO, "fetch-depth", "${{ github.event_name == 'pull_request' && 0 || 1 }}")),
     ("d", "the detect step writes changed= instead of the flag", m_filter_writes_changed),
+    ("d", "the anchor grep capture becomes || true", m_rc_true),
+    ("d", "the anchor grep's rc>1 arm no longer exits", m_rc_noexit),
     ("e", "a second heavy step loses its guard", m_second_heavy_unguarded),
     ("e", "`always() || <guard>` on the gate", m_always_or),
     ("e", "a partly wrapped `${{ flag }} == 'true'`", m_partly_wrapped),
@@ -551,6 +605,47 @@ for c in CFGS:
         got = [x for x in check(d, c) if x not in base and x.startswith(f"({letter})")]
         report(bool(got), f"mutant {c['key']} ({letter}) {what} -> red")
 
+# ── (k) census: exactly one job in the whole workflow tree posts each context ─
+def census(docs_by_file):
+    """{context: [file:jobkey, ...]} for every job whose check-run name equals a required context."""
+    want = {c["job"] for c in CFGS}
+    found = {w: [] for w in want}
+    for fn, d in docs_by_file.items():
+        jobs = d.get("jobs") if isinstance(d, dict) else None
+        if not isinstance(jobs, dict):
+            continue
+        for jk, j in jobs.items():
+            nm = j.get("name", jk) if isinstance(j, dict) else jk
+            if isinstance(nm, str) and nm in want:
+                found[nm].append(f"{fn}:{jk}")
+    return found
+
+
+WF_DIR = os.path.join(ROOT, ".github/workflows")
+ALL, LOAD_ERR = {}, []
+for fn in sorted(os.listdir(WF_DIR)):
+    if fn.endswith((".yml", ".yaml")):
+        try:
+            ALL[fn] = yaml.safe_load(open(os.path.join(WF_DIR, fn)))
+        except Exception as x:  # noqa: BLE001 — an unreadable file is a census gap: every (k) row reds
+            LOAD_ERR.append(f"{fn}: {x}")
+BASE_CENSUS = census(ALL)
+for c in CFGS:
+    got = BASE_CENSUS[c["job"]]
+    report(not LOAD_ERR and got == [f"{c['file']}:{c['job']}"],
+           f"(k) census: {c['job']!r} is posted by exactly one job tree-wide",
+           f"got {got}; load errors {LOAD_ERR[:3]}")
+for c in CFGS:
+    other = next(f for f in ("ci.yml",) + tuple(ALL) if f in ALL and f != c["file"])
+    for what, key, job in (
+            ("a skipped shadow job with the same name:", "shadow",
+             {"name": c["job"], "if": "false", "runs-on": "ubuntu-latest", "steps": [{"run": "true"}]}),
+            ("a job keyed like it", c["job"], {"runs-on": "ubuntu-latest", "steps": [{"run": "true"}]})):
+        mut = copy.deepcopy(ALL)
+        mut[other].setdefault("jobs", {})[key] = job
+        report(census(mut)[c["job"]] != [f"{c['file']}:{c['job']}"],
+               f"mutant {c['key']} (k) {what} in {other} -> red")
+
 # ── loader and normalization self-tests ─────────────────────────────────────
 try:
     load("a: 1\na: 2\n")
@@ -567,9 +662,10 @@ report(norm_if("${{ always() }}") == "always()" and norm_if(" a  &&\n b ") == "a
        "norm_if strips a whole wrapper and collapses whitespace")
 
 # ── count floor: an exact literal, emitted outside report() ──────────────────
-# 3 files x 10 pins + 3 x 6 E-rows + 3 x 33 mutants + 4 self-tests = 151.
+# 3 files x 10 pins + 3 x 6 E-rows + 3 x 35 mutants + 3 census rows
+# + 3 x 2 census mutants + 4 self-tests = 166.
 # A literal, not derived from len(MUTATIONS): deleting a mutant must red here.
-EXPECTED = 151
+EXPECTED = 166
 ran = PASSES + FAILS
 print(f"=== {PASSES} passed, {FAILS} failed ===")
 if ran != EXPECTED:
