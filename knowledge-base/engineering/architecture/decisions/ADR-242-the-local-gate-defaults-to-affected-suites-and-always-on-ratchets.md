@@ -1365,6 +1365,17 @@ retry sequence and the `COND_TIMEOUT` ceiling are unchanged. The rulings (R3-R6)
 - **Readable tables only.** Each readable table is passed to the one lookup; a missing table is skipped and does not
   hide the others. No readable table leaves the flat member timeout.
 - **Parity.** Arm 30 of `scripts/pre-push-ratchet-lane.test.sh` fails when the tracked `*suite-durations*.tsv` set
-  and the declared array differ, so a new per-group table cannot be committed without a lane reader.
+  and the declared array differ, so a new per-group table cannot be committed without a lane reader. The check sees
+  only names matching that glob: a duration table committed under another name has no parity check.
+- **One key, one table.** Arm 30 also fails when any key appears in more than one tracked table (ruled by the CTO
+  agent, 2026-12-20). `scripts/workflow-consumer-suites.sh` reads `scripts/suite-durations*.tsv` first-wins in glob
+  order (heavy before scripts), so without this check the two readers could pick different rows for a duplicate.
+  With it, lookup order cannot change the value either reader gets. Two differences remain on purpose: that reader
+  prices `estimate` rows and does not read the infra table (infra-registered suites are skipped there and cost
+  nothing), while `branch_bound` reads `measured` rows only.
 - **Budget.** The 1800 s `LANE_BUDGET` is unchanged. Longer derived bounds can spend more of it, and
-  `PREPUSH_LANE_BUDGET` stays the only budget control.
+  `PREPUSH_LANE_BUDGET` stays the only budget control. The budget is checked only before each dispatch, in the
+  conditional and branch loops alike, so the worst-case lane time is `LANE_BUDGET + COND_TIMEOUT`, about 2700 s at
+  the defaults. That is by design (ruled by the CTO agent, 2026-12-20): clamping a member's bound to the remaining
+  budget would stop a suite before its measured time and bring back the false timeouts this amendment removes. A
+  deadline cap, if one is ever wanted, is a separate change covering both loops.

@@ -85,3 +85,15 @@
 - Secondary issue, not the cause of the print: `seat-stop-classify.sh --canary` expects a Claude transcript shape and returns `CANARY printed reason=no-call` for the OpenCode export. Independent bounded SQLite evidence establishes the actual print and exit 0.
 - Operator selected the separate enforcement-fix route. Filed and read back OPEN issue #14415, `OpenCode review seats: enforce review-seat-guard and truthful preflight coverage`, with labels `type/bug` and `domain/engineering`: https://github.com/jikig-ai/soleur/issues/14415. The issue excludes the transcript-classifier adapter and all #14399 implementation scope; no worktree or product-code change was made for it.
 - Session-start hygiene: the gate refreshed tracked `.mcp.json` to main, removing this branch's `--chromium-fallback` flag. Diff and SHA-256 comparison confirmed the gate-made change; the HEAD bytes were restored directly without `git checkout` or `git update-index`. Final `.mcp.json` and HEAD SHA-256 are both d36e08c80628715b73c61d9ffb45e604e6f7d30706ed5f0835ab99ed4118de11, and the tracked diff is empty.
+
+## Claude Code Resume — 2026-12-20
+
+> Supersedes the "Session Outcome" status above; that block is kept as the record of the fifth abort.
+
+- Harness: Claude Code (`cloud-detect.sh` → `not-local:no-devin-env`). Origin/main preflight `SEAT_GUARD_ACTIVE`; canary seat returned `CANARY denied` (`seat-stop-classify.sh --canary`), so plan review, work and the review panel ran.
+- Work: `branch_bound` reads `SUITE_DURATION_TABLES` (scripts, infra, heavy) in one awk; fixtures (a)–(f); commits df41b17690, 70d2481f05. R3's rationale corrected by appended notes (heavy changes no live bound; kept for R4 parity).
+- Review panel (code class, tier none, 8 report-only seats + canary): P1=0. P2s: TD-1..TD-4 (unfixtured axes), PERF-1 (budget overshoot), GH-2/ARCH-1 (reader order divergence), S-01 (rationale in three files).
+- Ruled by CTO agent, 2026-12-20: A=(a) accept and document the one-member budget overshoot; B=(b) add the cross-table key-uniqueness invariant. Recorded in decision-challenges.md and ADR-242's #14399 amendment.
+- Review fixes: fixtures (g) absent-before-present, (h) infra label row, (i) duplicate label + infra/heavy duplicate path, a30n second member (awk-on-stdin), (f2) key uniqueness; `MIN_ASSERTED` 336 → 342. Lane suite 341/0 rc 0. Review-round battery: 6/6 mutants red on their intended row (control's only failures were arm 24a–c, a sandbox artifact with no `hooks/pre-push`).
+- Deferred P3s, not fixed: SEC-1 `! -L` on tables (pre-existing), PAT-5/ARCH-3 second table-set pin in `test-all-corpus-weight-budget.test.sh` (pre-existing), TD-6 unreadable-table fixture (git checkout cannot produce one), S-02..S-05 / CQ-4..CQ-7 style nits.
+- Affected gate: the first run queued behind a sibling's test-all lock for 22 min without starting; it was stopped and is re-run once on the post-review head.

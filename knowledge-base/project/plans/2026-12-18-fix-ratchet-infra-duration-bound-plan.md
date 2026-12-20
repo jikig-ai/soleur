@@ -219,7 +219,7 @@ The ADR amendment lands with the code and fixtures in this PR. There is no adopt
 
 ### Guard 1 — cross-table branch-bound lookup
 
-**Property.** Every branch-tier member with an eligible exact-path `measured` row in either merged-scratch duration table derives its bound from that path row before any `run_suite` label row.
+**Property.** Every branch-tier member with an eligible exact-path `measured` row in any declared merged-scratch duration table derives its bound from that path row before any `run_suite` label row.
 
 **Assembly.** All branch-tier dispatches flow through `branch_bound` in `scripts/pre-push-ratchet-lane.sh`; the function reads the readable members of the declared table array in declared order and receives `SUITE_LABEL` only from the lane's membership probe. Arm 30 observes the real `timeout` argv for each member, so no second lookup path is outside the guard.
 
@@ -277,7 +277,7 @@ Row eligibility (`floor`/`estimate`) is pinned by the existing `a3-floor` row; t
 - [ ] The actual group-less infra-file fixture is RED at 300 before the fix and GREEN at 554 with `measured_s=369` after it; the cross-table fixture is RED at 600 and GREEN at 554; fixture (c) derives 545 (infra) and 506 (heavy); fixtures (d) and (e) derive 545; fixture (f) passes; all pre-existing Arm 30 rows, including a30s's six bound lines, retain their expected values.
 - [ ] Bound receipts and `member_line` keep their existing shapes, explicit `PREPUSH_LANE_*` behavior and the `COND_TIMEOUT` ceiling are unchanged, and no new or raised timeout override is introduced.
 - [ ] Every new assertion has a Guard 1 mutation row that drives it RED, the timeout-shim dispatch has a positive control, and `MIN_ASSERTED` plus its derivation comment increase by the exact added count.
-- [ ] ADR-242 records the two-table contract in this PR; no duration table, host Doppler call site, cloud-init template, Terraform file, or production dispatch changes.
+- [ ] ADR-242 records the declared-table contract in this PR; no duration table, host Doppler call site, cloud-init template, Terraform file, or production dispatch changes.
 - [ ] The complete lane suite, changed-file syntax checks, the affected-test gate, and CI's required `test` check pass on the pushed head; PR #14407 carries its own Review-Evidence.
 
 ## Domain Review

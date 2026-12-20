@@ -37,3 +37,8 @@ Panel: architecture-strategist (0/2/7), code-simplicity-reviewer (0/2/4), CTO de
 > the other two heavy rows are `run_suite` labels of heavy-group suites, which the lane skips as `needs-deps` under a
 > whole probe and cannot key by label under a degraded one. R3's decision (include heavy, last) stands on R4's parity
 > ground and is unchanged; only its rationale is corrected, in ADR-242's #14399 amendment and the plan.
+
+## Review round — 2026-12-20 (#14399, PR #14407)
+
+- Ruled by CTO agent, 2026-12-20: A=(a) — accept the one-member overshoot past `LANE_BUDGET` (worst case `LANE_BUDGET + COND_TIMEOUT`) and record it in ADR-242's #14399 amendment; clamping a bound to the remaining budget would bring back the false timeouts this change removes.
+- Ruled by CTO agent, 2026-12-20: B=(b) — add the live-data invariant "no key appears in more than one tracked suite-durations table" to the lane suite's parity arm, so `branch_bound` and `scripts/workflow-consumer-suites.sh` agree by construction; no change to `workflow-consumer-suites.sh` and no follow-up for aligning its order.

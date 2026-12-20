@@ -1264,7 +1264,7 @@ branch_bound() {
   for _t in "${SUITE_DURATION_TABLES[@]}"; do
     if [[ -f "$SCRATCH/$_t" && -r "$SCRATCH/$_t" ]]; then _tbls+=("$SCRATCH/$_t"); fi
   done
-  (( ${#_tbls[@]} > 0 )) || return 0
+  (( ${#_tbls[@]} > 0 )) || return 0  # awk with no operand would read stdin: the member list
   [[ "$MEMBERSHIP_OK" == 1 ]] && _lbl="${SUITE_LABEL[$_bf]:-}"
   _ms="$(LC_ALL=C awk -F'\t' -v p="$_bf" -v l="$_lbl" '
     $3 != "measured" || $2 !~ /^[0-9]+$/ { next }
