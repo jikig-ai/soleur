@@ -138,10 +138,12 @@ export interface RuntimeAuthority {
 
 /** Fresh, injectable authority input. The default reader is bounded and Node-only. */
 export type AuthorityReader = (pluginRoot: string) => unknown;
+export type RegistryReader = () => unknown;
 
 export interface DecideOptions {
   readonly agent?: unknown;
   readonly authorityReader?: AuthorityReader;
+  readonly registryReader?: RegistryReader;
 }
 
 const BUILT_IN_CLASSIFICATIONS: readonly RuntimeClassification[] = [
@@ -632,6 +634,52 @@ function runGuard(guard: RuntimeGuard, envelope: string, cwd: string, runner: Sc
   };
 }
 
+const MAX_REGISTRY_ENTRIES = 1024;
+const MAX_REGISTRY_BYTES = 4 * 1024 * 1024;
+const REGISTRY_TIMEOUT_MS = 3_000;
+
+/** Read the live registry with a hard process, output, and wall-clock bound. */
+export function readLiveRegistry(): unknown {
+  const result = spawnSync("opencode", ["debug", "agents"], {
+    encoding: "utf8",
+    timeout: REGISTRY_TIMEOUT_MS,
+    maxBuffer: MAX_REGISTRY_BYTES,
+    env: process.env,
+  });
+  if (result.error !== undefined) throw new Error(`live registry read failed: ${result.error.message}`);
+  if (result.status !== 0) throw new Error(`live registry exited ${String(result.status)}`);
+  const stdout = typeof result.stdout === "string" ? result.stdout : "";
+  if (Buffer.byteLength(stdout, "utf8") > MAX_REGISTRY_BYTES) throw new Error("live registry output exceeds its bound");
+  return JSON.parse(stdout) as unknown;
+}
+
+/** Require exact live tuples for generated IDs; valid extra custom IDs remain unclassified. */
+export function validateLiveRegistry(
+  expected: ReadonlyMap<string, RuntimeClassification>,
+  snapshot: unknown,
+): void {
+  const entries = authorityArray(snapshot, "live registry", MAX_REGISTRY_ENTRIES);
+  const actual = new Map<string, { mode: string; hidden: boolean }>();
+  for (const [index, value] of entries.entries()) {
+    const path = `live registry[${index}]`;
+    const record = authorityRecord(value, path);
+    const id = authorityString(record["id"], `${path}.id`);
+    const mode = authorityString(record["mode"], `${path}.mode`);
+    if (mode !== "primary" && mode !== "subagent") throw new Error(`${path}.mode is invalid`);
+    const hidden = record["hidden"];
+    if (typeof hidden !== "boolean") throw new Error(`${path}.hidden must be boolean`);
+    if (actual.has(id)) throw new Error(`duplicate live registry id: ${id}`);
+    actual.set(id, { mode, hidden });
+  }
+  for (const [id, classification] of expected) {
+    const entry = actual.get(id);
+    if (entry === undefined) throw new Error(`live registry is missing generated id: ${id}`);
+    const mode = classification.class === "main" || classification.class === "internal-non-review" ? "primary" : "subagent";
+    const hidden = classification.class === "internal-non-review";
+    if (entry.mode !== mode || entry.hidden !== hidden) throw new Error(`live registry mode/hidden mismatch: ${id}`);
+  }
+}
+
 type FreshClassification =
   | { readonly kind: "verified"; readonly authority: RuntimeAuthority; readonly classification: RuntimeClassification }
   | { readonly kind: "denied"; readonly decision: GuardDecision };
@@ -641,6 +689,8 @@ function classifyFreshIdentity(pluginRoot: string, options: DecideOptions): Fres
   try {
     const reader = options.authorityReader ?? readAuthoritySnapshot;
     authority = validateAuthoritySnapshot(reader(pluginRoot));
+    const registryReader = options.registryReader ?? readLiveRegistry;
+    validateLiveRegistry(authority.classifications, registryReader());
   } catch (error) {
     return {
       kind: "denied",
@@ -981,6 +1031,7 @@ export function createSetup(
   report: (line: string) => void = (line) => console.error(line),
   adapterFreshness: AdapterFreshness = () => defaultAdapterFreshness(pluginRoot),
   authorityReader: AuthorityReader = readAuthoritySnapshot,
+  registryReader: RegistryReader = readLiveRegistry,
 ): (ctx: SetupContext) => Promise<void> {
   const sessions = new Map<string, SessionState>();
   const calls = new Map<string, WorkdirCapture>();
@@ -1143,6 +1194,7 @@ export function createSetup(
           decidePermission(action, event.resources ?? [], target.cwd, runner, pluginRoot, {
             agent: event.agent,
             authorityReader,
+            registryReader,
           }),
         );
         return;
@@ -1157,6 +1209,7 @@ export function createSetup(
         decidePermission(action, event.resources ?? [], sessionCwd, runner, pluginRoot, {
           agent: event.agent,
           authorityReader,
+          registryReader,
         }),
       );
       if (event.effect !== "allow") return;
@@ -1199,7 +1252,7 @@ export function createSetup(
 
     /** Top-level execute refusal is separate from Bash capture and never sends JavaScript to guards. */
     const enforceExecute = (event: ToolBeforeEvent): void => {
-      const classified = classifyFreshIdentity(pluginRoot, { agent: event.agent, authorityReader });
+      const classified = classifyFreshIdentity(pluginRoot, { agent: event.agent, authorityReader, registryReader });
       if (classified.kind === "denied") {
         throw new Tool.Error({ message: `${GUARD_RUN_FAILURE}: ${classified.decision.reason}` });
       }

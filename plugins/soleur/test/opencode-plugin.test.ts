@@ -9,7 +9,7 @@ const { Tool } = await import("@opencode/plugin/effect");
 const {
   claudeToolName,
   compactionDirective,
-  createSetup,
+  createSetup: createSetupWithRegistry,
   decideBash: decideBashWithAuthority,
   decidePermission: decidePermissionWithAuthority,
   decidesBash,
@@ -19,6 +19,9 @@ const {
   parseGuardOutput,
   permissionCommand,
   readAuthoritySnapshot,
+  readLiveRegistry,
+  validateAuthoritySnapshot,
+  validateLiveRegistry,
   resolveWorkdir,
   rulesInjection,
   stripFrontmatter,
@@ -33,6 +36,19 @@ const RUNTIME_GUARDS = (
   }
 ).bashGuards;
 
+function registryForRoot(root: string): unknown {
+  const fixture = join(root, "opencode", "registry.json");
+  if (existsSync(fixture)) return JSON.parse(readFileSync(fixture, "utf-8")) as unknown;
+  const document = JSON.parse(readFileSync(join(root, "opencode", "opencode.json"), "utf-8")) as {
+    agentClassifications: Array<{ opencodeId: string; class: string }>;
+  };
+  return document.agentClassifications.map((entry) => ({
+    id: entry.opencodeId,
+    mode: entry.class === "main" || entry.class === "internal-non-review" ? "primary" : "subagent",
+    hidden: entry.class === "internal-non-review",
+  }));
+}
+
 /** Legacy must-PASS calls name build explicitly; new identity tests override this trailing option. */
 function decideBash(
   tool: string,
@@ -42,7 +58,11 @@ function decideBash(
   root = pluginRoot,
   options: DecideOptions = {},
 ) {
-  return decideBashWithAuthority(tool, input, cwd, runner, root, { agent: "build", ...options });
+  return decideBashWithAuthority(tool, input, cwd, runner, root, {
+    agent: "build",
+    registryReader: () => registryForRoot(root),
+    ...options,
+  });
 }
 
 function decidePermission(
@@ -53,7 +73,17 @@ function decidePermission(
   root = pluginRoot,
   options: DecideOptions = {},
 ) {
-  return decidePermissionWithAuthority(action, resources, cwd, runner, root, { agent: "build", ...options });
+  return decidePermissionWithAuthority(action, resources, cwd, runner, root, {
+    agent: "build",
+    registryReader: () => registryForRoot(root),
+    ...options,
+  });
+}
+
+function createSetup(...args: Parameters<typeof createSetupWithRegistry>) {
+  const root = args[1] ?? pluginRoot;
+  const registryReader = args[6] ?? (() => registryForRoot(root));
+  return createSetupWithRegistry(args[0], args[1], args[2], args[3], args[4], args[5], registryReader);
 }
 
 /** A script runner that records its calls and replays canned stdout, one entry per call. */
@@ -1119,6 +1149,7 @@ describe("opencode plugin — a guard that cannot run fails closed (review fix, 
     });
     const decision = decideBash("shell", { command: "rm -rf /" }, "/project", run, "/nope", {
       authorityReader: () => readAuthoritySnapshot(pluginRoot),
+      registryReader: () => registryForRoot(pluginRoot),
     });
     expect(decision?.decision).toBe("deny");
     expect(decision?.guard).toBe(GUARD_RUN_FAILURE);
@@ -1129,6 +1160,7 @@ describe("opencode plugin — a guard that cannot run fails closed (review fix, 
     const run: ScriptRunner = () => ({ status: null, stdout: "", stderr: "" });
     const decision = decideBash("shell", { command: "terraform destroy" }, "/project", run, "/nope", {
       authorityReader: () => readAuthoritySnapshot(pluginRoot),
+      registryReader: () => registryForRoot(pluginRoot),
     });
     expect(decision?.decision).toBe("deny");
     expect(decision?.guard).toBe(GUARD_RUN_FAILURE);
@@ -1150,6 +1182,7 @@ describe("opencode plugin — a guard that cannot run fails closed (review fix, 
       undefined,
       undefined,
       () => readAuthoritySnapshot(pluginRoot),
+      () => registryForRoot(pluginRoot),
     )(ctx);
     const event: PermissionEvaluateEvent = { action: "shell", resources: ["rm -rf /"], effect: "allow" };
     handlers["permission:evaluate"](event);
@@ -1484,6 +1517,17 @@ function authorityFixture(): string {
     ].sort((a, b) => a.opencodeId.localeCompare(b.opencodeId)),
     defaultPolicy: "deny-unclassified",
   });
+  writeAuthorityJson(
+    root,
+    "opencode/registry.json",
+    [...BUILT_IN_AUTHORITY, ...AUTHORITY_AGENTS]
+      .map((entry) => ({
+        id: entry.opencodeId,
+        mode: entry.class === "main" || entry.class === "internal-non-review" ? "primary" : "subagent",
+        hidden: entry.class === "internal-non-review",
+      }))
+      .sort((a, b) => a.id.localeCompare(b.id)),
+  );
   return root;
 }
 
@@ -1929,5 +1973,144 @@ describe("opencode plugin — top-level execute authority", () => {
       rmSync(session, { recursive: true, force: true });
       rmSync(workdir, { recursive: true, force: true });
     }
+  });
+});
+
+interface RegistryFixtureEntry {
+  id: string;
+  mode?: string;
+  hidden?: boolean;
+}
+
+function readRegistryFixture(root: string): RegistryFixtureEntry[] {
+  return JSON.parse(readFileSync(join(root, "opencode", "registry.json"), "utf-8")) as RegistryFixtureEntry[];
+}
+
+function writeRegistryFixture(root: string, entries: RegistryFixtureEntry[]): void {
+  writeAuthorityJson(root, "opencode/registry.json", entries);
+}
+
+describe("opencode plugin — live registry authority (RED)", () => {
+  test("missing, wrong-mode, wrong-hidden, duplicate, and malformed registry data denies before guards", () => {
+    const mutations: Array<(entries: RegistryFixtureEntry[]) => RegistryFixtureEntry[]> = [
+      (entries) => entries.filter((entry) => entry.id !== "build"),
+      (entries) => entries.map((entry) => (entry.id === "build" ? { ...entry, mode: "subagent" } : entry)),
+      (entries) => entries.map((entry) => (entry.id === "compaction" ? { ...entry, hidden: false } : entry)),
+      (entries) => [...entries, { ...entries[0] }],
+      (entries) => entries.map((entry, index) => (index === 0 ? { id: entry.id, hidden: entry.hidden } : entry)),
+    ];
+    for (const mutate of mutations) {
+      const root = authorityFixture();
+      try {
+        writeRegistryFixture(root, mutate(readRegistryFixture(root)));
+        const { runs, run } = fakeRunner("", "", "");
+        expect(decideIdentity(root, "build", run)?.guard).toBe("authority-invalid");
+        expect(runs.length).toBe(0);
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
+    }
+  });
+
+  test("a valid extra custom registry ID is allowed but remains unclassified when it calls", () => {
+    const root = authorityFixture();
+    try {
+      writeRegistryFixture(root, [
+        ...readRegistryFixture(root),
+        { id: "custom/unknown", mode: "subagent", hidden: false },
+      ]);
+      const ordinary = fakeRunner("", "", "");
+      expect(decideIdentity(root, "build", ordinary.run)).toBeUndefined();
+      expect(ordinary.runs.length).toBe(3);
+      const custom = fakeRunner("", "", "");
+      expect(decideIdentity(root, "custom/unknown", custom.run)?.guard).toBe("unclassified-agent");
+      expect(custom.runs.length).toBe(0);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("registry data is re-read for every classification", () => {
+    const root = authorityFixture();
+    try {
+      const first = fakeRunner("", "", "");
+      expect(decideIdentity(root, "build", first.run)).toBeUndefined();
+      expect(first.runs.length).toBe(3);
+      writeRegistryFixture(root, readRegistryFixture(root).filter((entry) => entry.id !== "build"));
+      const second = fakeRunner("", "", "");
+      expect(decideIdentity(root, "build", second.run)?.guard).toBe("authority-invalid");
+      expect(second.runs.length).toBe(0);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("a registry reader failure denies before guards", () => {
+    const root = authorityFixture();
+    try {
+      let reads = 0;
+      const { runs, run } = fakeRunner("", "", "");
+      const decision = decideBash("shell", { command: "ls" }, "/project", run, root, {
+        agent: "build",
+        registryReader: () => {
+          reads += 1;
+          throw new Error("synthesized registry read failure");
+        },
+      });
+      expect(decision?.guard).toBe("authority-invalid");
+      expect(reads).toBe(1);
+      expect(runs.length).toBe(0);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("execute shares live-registry validation and maps failure to GUARD_RUN_FAILURE", async () => {
+    const root = authorityFixture();
+    try {
+      writeRegistryFixture(root, readRegistryFixture(root).filter((entry) => entry.id !== "build"));
+      const { runs, run } = fakeRunner("", "", "");
+      const { ctx, handlers } = fakeContext();
+      await createSetup(run, root, () => {}, () => {}, () => ({ status: "clean" }))(ctx);
+      const error = await captureToolError(() =>
+        handlers["tool:execute.before"]({ tool: "execute", agent: "build", input: { code: "void 0" } }),
+      );
+      expectStructuredToolError(error, GUARD_RUN_FAILURE);
+      expect(runs.length).toBe(0);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("the registry validator enforces its entry bound even when every expected ID is present", () => {
+    const root = authorityFixture();
+    try {
+      const extras = Array.from({ length: 1025 }, (_, index) => ({
+        id: `custom/extra-${index}`,
+        mode: "subagent",
+        hidden: false,
+      }));
+      writeRegistryFixture(root, [...readRegistryFixture(root), ...extras]);
+      const { runs, run } = fakeRunner("", "", "");
+      expect(decideIdentity(root, "build", run)?.guard).toBe("authority-invalid");
+      expect(runs.length).toBe(0);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("the default live reader detects a stale ambient registry instead of trusting it", () => {
+    const authority = validateAuthoritySnapshot(readAuthoritySnapshot(pluginRoot));
+    const registry = readLiveRegistry();
+    expect(Array.isArray(registry)).toBe(true);
+    let error: unknown;
+    try {
+      validateLiveRegistry(authority.classifications, registry);
+    } catch (caught) {
+      error = caught;
+    }
+    expect(error).toBeInstanceOf(Error);
+    if (!(error instanceof Error)) throw new Error("registry mismatch was not an Error");
+    expect(error.message).toContain("live registry");
   });
 });
