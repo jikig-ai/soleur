@@ -1,0 +1,99 @@
+#!/usr/bin/env bash
+# runner-plan-shape.sh <plan.json> <set> - Guard 1 (ADR-352 D14), the single chokepoint that decides
+# whether a saved plan of apps/factory-orchestrator/infra may be applied for a factory-runner stage.
+# scripts/runner-apply.sh calls it with `terraform show -json <planfile>`; nothing else applies.
+#
+# <set> names one committed set in ../runner-expected-sets.json (the file beside this script's
+# directory, never a path the caller passes, so one diff cannot edit both the table and the plan):
+#   none access host tunnel_up                     the forward stage transitions (Apply 0, A1, A2, A3)
+#   steady                                         every other apply from A1 on (CTO ruling F24)
+#   host-replace generation-rotation callback-rotation
+#   rollback-tunnel_up-to-host rollback-host-to-access rollback-access-to-none
+#
+# Rule (follows scripts/git-data-rung2-plan-shape.sh, stricter on pairs):
+#   - an unparseable plan, a plan without resource_changes, or one with zero rows is refused;
+#   - any row carrying a non-null .change.importing is refused (an import plans as no-op or update);
+#   - every row whose actions are not exactly ["no-op"] is compared as an (address, actions) pair;
+#     ["read"] data rows, ["forget"] rows (a `removed` block) and both replace orders are pairs like
+#     any other, so an action Terraform adds later is refused by default;
+#   - a named set admits the plan only when its pairs equal the set's pairs exactly; every set but
+#     steady must compare at least one pair (vacuity, Guard 1 row 2);
+#   - steady admits the plan only when no pair touches a runner_owned resource (any instance key);
+#     every other pair is allowed and printed.
+# The plan JSON embeds sensitive values (user_data, HMAC secrets) in cleartext, so this script prints
+# only addresses and action verbs, never a value.
+#
+# Exit: 0 admitted | 1 refused (or unparseable) | 64 usage.
+set -euo pipefail
+
+usage() { printf 'usage: runner-plan-shape.sh <plan.json> <set>\n' >&2; exit 64; }
+[[ $# -eq 2 ]] || usage
+PLAN="$1"
+SET="$2"
+[[ "$SET" =~ ^[a-z_-]{1,40}$ ]] || usage
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SETS_FILE="$SCRIPT_DIR/../runner-expected-sets.json"
+
+refuse() { printf 'runner-plan-shape: REFUSED (%s): %s\n' "$SET" "$1" >&2; exit 1; }
+
+command -v jq >/dev/null 2>&1 || refuse "jq is not installed"
+[[ -r "$SETS_FILE" ]] || refuse "cannot read runner-expected-sets.json"
+jq -e --arg s "$SET" '.sets | has($s)' "$SETS_FILE" >/dev/null 2>&1 || usage
+[[ -r "$PLAN" ]] || refuse "cannot read the plan JSON"
+
+if ! jq -e 'type == "object" and (.resource_changes | type == "array")' "$PLAN" >/dev/null 2>&1; then
+  refuse "unparseable plan JSON or no resource_changes array; an unreadable plan is never read as a clean one"
+fi
+if jq -e '.resource_changes | length == 0' "$PLAN" >/dev/null; then
+  refuse "the plan has zero resource_changes rows (a plan of this root always lists its resources)"
+fi
+
+imports="$(jq -r '.resource_changes[] | select((.change.importing // null) != null) | .address' "$PLAN")"
+if [[ -n "$imports" ]]; then
+  while IFS= read -r a; do printf 'runner-plan-shape: import refused: %s\n' "$a" >&2; done <<<"$imports"
+  refuse "the plan imports existing objects"
+fi
+
+# One line per compared pair: <address>[ deposed]<TAB><actions joined by ,>, sorted.
+actual="$(jq -r '.resource_changes[]
+  | select(.change.actions != ["no-op"])
+  | "\(.address)\(if (.deposed // null) != null then " deposed" else "" end)\t\(.change.actions | join(","))"' "$PLAN" | LC_ALL=C sort)"
+
+if [[ "$SET" == steady ]]; then
+  owned="$(jq -r '.runner_owned[]' "$SETS_FILE")"
+  bad=0
+  while IFS=$'\t' read -r addr acts; do
+    [[ -n "$addr" ]] || continue
+    base="${addr%% deposed}"
+    base="${base%%\[*}"
+    if grep -Fqx -- "$base" <<<"$owned"; then
+      printf 'runner-plan-shape: runner-owned change refused under steady: %s %s\n' "$addr" "$acts" >&2
+      bad=1
+    else
+      printf 'runner-plan-shape: allowed (not runner-owned): %s %s\n' "$addr" "$acts"
+    fi
+  done <<<"$actual"
+  [[ "$bad" -eq 0 ]] || refuse "steady admits zero changes to runner-owned addresses"
+  printf 'runner-plan-shape: ADMITTED (steady): no runner-owned change\n'
+  exit 0
+fi
+
+expected="$(jq -r --arg s "$SET" '.sets[$s][] | "\(.address)\t\(.actions | join(","))"' "$SETS_FILE" | LC_ALL=C sort)"
+[[ -n "$expected" ]] || refuse "the committed set is empty"
+[[ -n "$actual" ]] || refuse "zero compared pairs: the plan changes nothing this set expects"
+
+if [[ "$actual" != "$expected" ]]; then
+  while IFS= read -r line; do
+    [[ -n "$line" ]] && printf 'runner-plan-shape: unexpected: %s\n' "${line/$'\t'/ }" >&2
+  done < <(LC_ALL=C comm -23 <(printf '%s\n' "$actual") <(printf '%s\n' "$expected"))
+  while IFS= read -r line; do
+    [[ -n "$line" ]] && printf 'runner-plan-shape: missing: %s\n' "${line/$'\t'/ }" >&2
+  done < <(LC_ALL=C comm -13 <(printf '%s\n' "$actual") <(printf '%s\n' "$expected"))
+  refuse "the plan's (address, actions) pairs differ from the committed set"
+fi
+
+# An empty committed set is a valid admission (0 pairs), and grep -c exits 1 on zero matches.
+count="$(printf '%s\n' "$actual" | grep -c .)" || true
+printf 'runner-plan-shape: ADMITTED (%s): %s pair(s) equal the committed set\n' "$SET" "$count"
+while IFS=$'\t' read -r addr acts; do printf '  %s %s\n' "$addr" "$acts"; done <<<"$actual"

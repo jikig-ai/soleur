@@ -6172,6 +6172,14 @@ AFFECTED_APPS_FACTORY_RUNNER_HOST_HOST_TEST_SH_PATHS=(
   "scripts/lib/test-affected-paths.sh"
 )
 
+# apps/factory-orchestrator/infra/scripts/runner-scripts.test.sh (#14326) — drives every runner wrapper script
+# under infra/scripts/ with stubbed doppler/curl/terraform, and reads runner-expected-sets.json, the runner .tf
+# files and runner-cloud-init.yml as data.
+AFFECTED_APPS_FACTORY_ORCHESTRATOR_INFRA_SCRIPTS_RUNNER_SCRIPTS_TEST_SH_PATHS=(
+  "apps/factory-orchestrator/infra/"
+  "scripts/lib/test-affected-paths.sh"
+)
+
 # apps/factory-runner/node24 (#14326) — node-runtime.test.sh runs the runner, its tests' Node leg and the
 # contract inside the pinned node:24 image; it takes the image digest from apps/web-platform/Dockerfile and its
 # docker mount arguments from host/factory-runner.service.

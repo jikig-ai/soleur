@@ -7858,6 +7858,7 @@ if want_scripts; then
   run_suite "apps/keyward/infra/main-guard3" bash apps/keyward/infra/main.test.sh --guard3-only
   run_suite "apps/factory-runner/host/host.test.sh" bash apps/factory-runner/host/host.test.sh
   run_suite "apps/factory-runner/node24" bash apps/factory-runner/test/node-runtime.test.sh
+  run_suite "apps/factory-orchestrator/infra/scripts/runner-scripts.test.sh" bash apps/factory-orchestrator/infra/scripts/runner-scripts.test.sh
   # #7103 R3/R4/R5(b) + the R5(a) follow-up. These live in scripts/, which the glob below does
   # NOT cover (it reaches scripts/lib/*.test.sh, not scripts/*.test.sh), so each is registered
   # explicitly — an unregistered gate is the #3366 class, a suite whose whole claim is "this

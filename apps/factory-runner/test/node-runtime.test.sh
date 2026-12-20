@@ -42,7 +42,7 @@ skip_or_fail() {
   exit 0
 }
 
-WORK="$(mktemp -d "${TMPDIR:-/tmp}/factory-runner-node-runtime.XXXXXX")"
+WORK="$(mktemp -d -t factory-runner-node-runtime.XXXXXX)"
 trap 'rm -rf "$WORK"' EXIT
 CERT_DIR="$WORK/certs"
 mkdir -p "$CERT_DIR"

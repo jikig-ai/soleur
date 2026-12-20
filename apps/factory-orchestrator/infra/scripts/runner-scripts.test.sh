@@ -1,0 +1,454 @@
+#!/usr/bin/env bash
+# runner-scripts.test.sh - offline suite for the factory-runner credential-bearing scripts (ADR-352, plan Phase 4b).
+# Every script runs from a SANDBOX copy whose absolute tool lines (CURL=, TERRAFORM=, DOPPLER=) point at stubs
+# written here. A stub answers only the requests a route table admits and exits 64 on any unexpected argv, so a
+# script that calls an endpoint the test did not foresee fails loudly. Stubs log argv, curl configs (-K) and
+# request bodies separately, which is how "a credential never reaches argv" is asserted.
+#
+# Fixtures are SYNTHESIZED (cq-test-fixtures-synthesized-only), 2026-12-20, from the documented response shapes:
+#   Doppler   docs.doppler.com service-token endpoints (POST/GET/DELETE /v3/configs/config/tokens, token.key/slug),
+#             /v3/configs/config/secrets/download?format=json (flat name -> value object), /v3/me (workplace.name)
+#   Better Stack  Telemetry /api/v1/sources (data[].id, attributes.{name,token,ingesting_host,table_name,team_id}),
+#             Uptime /api/v2/heartbeats (data[].id, attributes.{name,url,paused})
+#   Terraform `terraform show -json` (format_version, resource_changes[].{address,change.actions}, variables)
+# Every token below is a synthetic placeholder; no live system is contacted.
+#
+# Run: bash apps/factory-orchestrator/infra/scripts/runner-scripts.test.sh
+set -uo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+INFRA_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
+T="$(mktemp -d -t runner-scripts-test.XXXXXX)"
+trap 'rm -rf "$T"' EXIT
+
+pass=0
+fail=0
+ok() { pass=$((pass + 1)); printf 'ok   %s\n' "$1"; }
+bad() { fail=$((fail + 1)); printf 'FAIL %s\n' "$1"; }
+check() { if eval "$2"; then ok "$1"; else bad "$1"; fi; }
+
+SYN_TF_TOKEN='dp.pt.SYNTHETICdopplerTfToken000000000000'
+SYN_READ_TOKEN='dp.st.stg.SYNTHETICreadToken0000000000000000'
+SYN_SLUG='aaaaaaaa-1111-2222-3333-bbbbbbbbbbbb'
+SYN_OLD_SLUG='cccccccc-4444-5555-6666-dddddddddddd'
+SYN_OLD2_SLUG='eeeeeeee-7777-8888-9999-ffffffffffff'
+SYN_BS_TOKEN='SYNTHETICbetterstackApiToken0000'
+SYN_INGEST_TOKEN='SYNTHETICingestToken000000000000'
+SYN_CF_TOKEN='SYNTHETICcfFactoryApiToken000000000000'
+SYN_ACCESS_ID='synthetic-access-client-id.access'
+SYN_ACCESS_SECRET='SYNTHETICaccessClientSecret000000000000'
+
+# --- sandbox repo: apps/factory-orchestrator/infra/{scripts,...} with a local origin --------------------------
+REPO="$T/repo"
+SB="$REPO/apps/factory-orchestrator/infra"
+STUB="$T/stub"
+mkdir -p "$SB/scripts" "$STUB" "$T/state" "$T/xdg" "$T/tf"
+chmod 700 "$T/xdg"
+for f in runner-apply.sh mint-runner-read-token.sh create-betterstack-source.sh runner-access-jwt-probe.sh \
+  runner-observability-probe.sh runner-decommission-offtf.sh runner-plan-shape.sh; do
+  sed -e "s|^CURL=/usr/bin/curl$|CURL=$STUB/curl|" \
+    -e "s|^TERRAFORM=.*|TERRAFORM=$STUB/terraform|" \
+    -e "s|^DOPPLER=.*|DOPPLER=$STUB/doppler|" \
+    -e 's|^QUIESCE_POLLS=.*|QUIESCE_POLLS=2|' \
+    -e 's|^BOOT_POLLS=.*|BOOT_POLLS=1|' \
+    -e 's|^    sleep 30$|    sleep 0|' -e 's|^    sleep 5$|    sleep 0|' \
+    "$SCRIPT_DIR/$f" >"$SB/scripts/$f"
+done
+cp "$INFRA_DIR/runner-expected-sets.json" "$SB/"
+for f in runner-apply.sh mint-runner-read-token.sh create-betterstack-source.sh runner-access-jwt-probe.sh runner-decommission-offtf.sh; do
+  if grep -q "^CURL=$STUB/curl$" "$SB/scripts/$f"; then ok "sandbox: $f CURL line rewritten to the stub"; else bad "sandbox: $f CURL line not rewritten"; fi
+done
+check "sandbox: runner-apply.sh TERRAFORM and DOPPLER lines rewritten" "grep -q '^TERRAFORM=$STUB/terraform\$' '$SB/scripts/runner-apply.sh' && grep -q '^DOPPLER=$STUB/doppler\$' '$SB/scripts/runner-apply.sh'"
+
+write_tfvars() { # $1 stage, $2 commit or null
+  local c="null"
+  [ "$2" = null ] || c="\"$2\""
+  cat >"$SB/runner.auto.tfvars" <<EOF
+runner_stage                   = "$1"
+runner_enabled                 = true
+runner_commit_sha              = $c
+runner_betterstack_ingest_host = "s000000.eu-nbg-2.betterstackdata.com"
+runner_secret_generation       = 1
+runner_server_type             = "cx23"
+runner_location                = "hel1"
+runner_base_image_digest       = "sha256:83079001d4ca6bf276035aa1c7b819b9542fc87a858a4fdc52ccc014bbf92143"
+EOF
+}
+git_commit_push() {
+  git -C "$REPO" add -A >/dev/null && git -C "$REPO" -c user.email=t@example.invalid -c user.name=t commit -qm "$1" >/dev/null && git -C "$REPO" push -q origin main >/dev/null 2>&1
+}
+git init -q -b main "$REPO" && git init -q --bare "$T/origin.git" && git -C "$REPO" remote add origin "$T/origin.git"
+write_tfvars access null
+git_commit_push init
+PIN="$(git -C "$REPO" rev-parse HEAD)"
+
+# --- stubs ---------------------------------------------------------------------------------------------------
+cat >"$STUB/curl" <<EOF
+#!/bin/bash
+# curl stub: argv -> $T/state/argv.log, -K config -> config.log, stdin body -> body.log, env names -> env.log.
+printf 'curl' >>"$T/state/argv.log"; printf ' %q' "\$@" >>"$T/state/argv.log"; printf '\n' >>"$T/state/argv.log"
+compgen -e | sort | tr '\n' ' ' >>"$T/state/env.log"; printf '\n' >>"$T/state/env.log"
+method=GET url="" body=0
+while [ \$# -gt 0 ]; do
+  case "\$1" in
+    --disable | -sS) shift ;;
+    --proto | --tlsv1.2) [ "\$1" = --proto ] && shift 2 || shift ;;
+    --max-time) shift 2 ;;
+    -X) method="\$2"; shift 2 ;;
+    -K) cat "\$2" >>"$T/state/config.log"; shift 2 ;;
+    -H) printf '%s\n' "\$2" >>"$T/state/config.log"; shift 2 ;;
+    --data-binary) [ "\$2" = @- ] || exit 64; body=1; shift 2 ;;
+    -w) [ "\$2" = '\n%{http_code}' ] || exit 64; shift 2 ;;
+    https://*) url="\$1"; shift ;;
+    *) echo "curl stub: unexpected argv \$1" >&2; exit 64 ;;
+  esac
+done
+[ "\$body" -eq 1 ] && { cat >>"$T/state/body.log"; printf '\n' >>"$T/state/body.log"; }
+printf '%s %s\n' "\$method" "\$url" >>"$T/state/requests.log"
+. "$T/routes.sh"
+out="\$(route "\$method" "\$url")" || { echo "curl stub: unexpected request \$method \$url" >&2; exit 64; }
+printf '%s' "\$out"
+EOF
+cat >"$STUB/doppler" <<EOF
+#!/bin/bash
+printf 'doppler' >>"$T/state/argv.log"; printf ' %q' "\$@" >>"$T/state/argv.log"; printf '\n' >>"$T/state/argv.log"
+[ "\$1" = run ] && [ "\$2" = -p ] && [ "\$3" = soleur ] && [ "\$4" = -c ] && [ "\$5" = dev ] || exit 64
+case "\$6" in --preserve-env=*) : ;; *) exit 64 ;; esac
+[ "\$7" = -- ] || exit 64
+shift 7
+export NEXT_PUBLIC_SUPABASE_URL=https://synthetic.supabase.invalid SUPABASE_SERVICE_ROLE_KEY=synthetic-service-role
+exec "\$@"
+EOF
+cat >"$STUB/terraform" <<EOF
+#!/bin/bash
+printf 'terraform' >>"$T/state/argv.log"; printf ' %q' "\$@" >>"$T/state/argv.log"; printf '\n' >>"$T/state/argv.log"
+printf '%s\n' "\${TF_VAR_runner_doppler_read_token:-UNMINTED}" >>"$T/state/tf-token.log"
+case "\$1" in -chdir=*) shift ;; *) exit 64 ;; esac
+case "\$1" in
+  plan)
+    for a in "\$@"; do case "\$a" in -target*) exit 64 ;; -out=*) : >"\${a#-out=}" ;; esac; done
+    echo 'Plan: synthetic' ;;
+  show)
+    [ "\$2" = -json ] || exit 64
+    n="\$(cat "$T/state/show.n" 2>/dev/null || echo 0)"; n=\$((n + 1)); echo "\$n" >"$T/state/show.n"
+    if [ -f "$T/tf/show.\$n.json" ]; then cat "$T/tf/show.\$n.json"; else cat "$T/tf/show.json"; fi ;;
+  apply) echo apply >>"$T/state/applied.log"; echo 'Apply complete!' ;;
+  output) [ "\$2" = -raw ] && echo 00000000-0000-0000-0000-000000000001 ;;
+  *) exit 64 ;;
+esac
+EOF
+chmod +x "$STUB"/*
+
+reset_state() { rm -rf "$T/state" "$T/tf"; mkdir -p "$T/state" "$T/tf"; : >"$T/state/argv.log"; : >"$T/state/requests.log"; }
+plan_json() { # $1 set, [$2 jq filter], [$3 read-token value] - a synthesized show -json for that set
+  jq --arg s "$1" --arg tok "${3:-UNMINTED}" "{format_version: \"1.2\", terraform_version: \"1.17.3\",
+    variables: {runner_doppler_read_token: {value: \$tok}},
+    resource_changes: ([.sets[\$s][] | {address, mode: \"managed\", change: {actions}}] | ${2:-.})}" "$INFRA_DIR/runner-expected-sets.json"
+}
+
+# =========================== mint-runner-read-token.sh ===========================
+MINT="$SB/scripts/mint-runner-read-token.sh"
+reset_state
+cat >"$T/routes.sh" <<'EOF'
+route() { echo; echo 500; return 0; }
+EOF
+rc=0; env DOPPLER_TOKEN_TF="$SYN_TF_TOKEN" bash -x "$MINT" --count >/dev/null 2>&1 || rc=$?
+check "mint: xtrace with a credential set exits 78" "[ $rc -eq 78 ]"
+rc=0; env -u DOPPLER_TOKEN_TF bash "$MINT" --count >/dev/null 2>&1 || rc=$?
+check "mint: no credential exits 10" "[ $rc -eq 10 ]"
+rc=0; DOPPLER_TOKEN_TF="$SYN_TF_TOKEN" bash "$MINT" mint --fd 1 >/dev/null 2>&1 || rc=$?
+check "mint: --fd 1 (captured stdout) is refused as usage" "[ $rc -eq 64 ]"
+rc=0; DOPPLER_TOKEN_TF="$SYN_TF_TOKEN" bash "$MINT" --revoke-slug 'x;rm' >/dev/null 2>&1 || rc=$?
+check "mint: malformed slug refused as usage" "[ $rc -eq 64 ]"
+
+reset_state
+cat >"$T/routes.sh" <<EOF
+route() {
+  case "\$1 \$2" in
+    'POST https://api.doppler.com/v3/configs/config/tokens') printf '{"token":{"key":"$SYN_READ_TOKEN","slug":"$SYN_SLUG","name":"factory-runner-host"}}\n200' ;;
+    *) return 1 ;;
+  esac
+}
+EOF
+out="$(DOPPLER_TOKEN_TF="$SYN_TF_TOKEN" UNRELATED_SYNTHETIC_VAR=leak bash "$MINT" mint --fd 3 3>"$T/state/fd3" 2>"$T/state/mint.err")"; rc=$?
+check "mint: mint exits 0" "[ $rc -eq 0 ]"
+check "mint: value written to the caller's fd" "[ \"\$(cat '$T/state/fd3')\" = '$SYN_READ_TOKEN' ]"
+check "mint: stdout is empty" "[ -z \"\$out\" ]"
+check "mint: slug on stderr, value not" "grep -q 'minted slug=$SYN_SLUG' '$T/state/mint.err' && ! grep -q '$SYN_READ_TOKEN' '$T/state/mint.err'"
+check "mint: credential only in the curl config, never on argv" "grep -q '$SYN_TF_TOKEN' '$T/state/config.log' && ! grep -q '$SYN_TF_TOKEN' '$T/state/argv.log'"
+check "mint: closed environment (an unrelated variable does not reach curl)" "! grep -q UNRELATED_SYNTHETIC_VAR '$T/state/env.log'"
+check "mint: requests a read token on soleur-factory-runner/stg" "grep -qF 'project\\\":\\\"soleur-factory-runner\\\",\\\"config\\\":\\\"stg' '$T/state/config.log' && grep -qF 'access\\\":\\\"read' '$T/state/config.log'"
+
+reset_state
+cat >"$T/routes.sh" <<EOF
+route() {
+  case "\$1 \$2" in
+    'POST https://api.doppler.com/v3/configs/config/tokens') printf '{"token":{"key":"not-a-service-token","slug":"$SYN_SLUG"}}\n200' ;;
+    'DELETE https://api.doppler.com/v3/configs/config/tokens/token') printf '{"success":true}\n200' ;;
+    *) return 1 ;;
+  esac
+}
+EOF
+rc=0; DOPPLER_TOKEN_TF="$SYN_TF_TOKEN" bash "$MINT" mint --fd 3 3>/dev/null 2>/dev/null || rc=$?
+check "mint: a wrong-shape token is revoked and the run exits 14" "[ $rc -eq 14 ] && grep -q '^DELETE ' '$T/state/requests.log'"
+
+reset_state
+cat >"$T/routes.sh" <<'EOF'
+route() { case "$1" in GET) printf '{}\n401' ;; *) return 1 ;; esac; }
+EOF
+rc=0; DOPPLER_TOKEN_TF="$SYN_TF_TOKEN" bash "$MINT" --count >/dev/null 2>&1 || rc=$?
+check "mint: 401 exits 11" "[ $rc -eq 11 ]"
+
+# revoke-others: three tokens, keep one; the list after the revokes holds only the kept slug.
+reset_state
+cat >"$T/routes.sh" <<EOF
+route() {
+  case "\$1 \$2" in
+    'GET https://api.doppler.com/v3/configs/config/tokens?project=soleur-factory-runner&config=stg')
+      if [ -f "$T/state/revoked" ]; then printf '{"tokens":[{"slug":"$SYN_SLUG"}]}\n200'
+      else printf '{"tokens":[{"slug":"$SYN_OLD_SLUG"},{"slug":"$SYN_SLUG"},{"slug":"$SYN_OLD2_SLUG"}]}\n200'; fi ;;
+    'DELETE https://api.doppler.com/v3/configs/config/tokens/token') echo x >>"$T/state/revoked"; printf '{}\n200' ;;
+    *) return 1 ;;
+  esac
+}
+EOF
+rc=0; DOPPLER_TOKEN_TF="$SYN_TF_TOKEN" bash "$MINT" --revoke-others "$SYN_SLUG" >/dev/null 2>&1 || rc=$?
+check "mint: --revoke-others revokes the two others and asserts one remains" "[ $rc -eq 0 ] && [ \$(grep -c '^DELETE' '$T/state/requests.log') -eq 2 ] && ! grep -q '$SYN_SLUG' '$T/state/body.log' 2>/dev/null"
+check "mint: --revoke-others never revokes the kept slug" "! grep -q '\"slug\":\"$SYN_SLUG\"' '$T/state/config.log'"
+reset_state
+rc=0; DOPPLER_TOKEN_TF="$SYN_TF_TOKEN" bash "$MINT" --revoke-others 99999999-0000-0000-0000-000000000000 >/dev/null 2>&1 || rc=$?
+check "mint: --revoke-others with a slug not on the config revokes nothing" "[ $rc -eq 14 ] && ! grep -q '^DELETE' '$T/state/requests.log'"
+
+# =========================== runner-apply.sh ===========================
+APPLY="$SB/scripts/runner-apply.sh"
+apply_env=(env XDG_RUNTIME_DIR="$T/xdg" HOME="$T" CF_FACTORY_API_TOKEN="$SYN_CF_TOKEN" DOPPLER_TOKEN_TF="$SYN_TF_TOKEN"
+  TF_STATE_AWS_ACCESS_KEY_ID=SYNTHETICAKID TF_STATE_AWS_SECRET_ACCESS_KEY=SYNTHETICsecretAccessKey000)
+reset_state
+rc=0; "${apply_env[@]}" TF_LOG=DEBUG bash "$APPLY" access >/dev/null 2>&1 || rc=$?
+check "apply: TF_LOG set is refused before any call" "[ $rc -eq 1 ] && [ ! -s '$T/state/argv.log' ]"
+rc=0; "${apply_env[@]}" TF_LOG_PATH=/dev/null bash "$APPLY" access >/dev/null 2>&1 || rc=$?
+check "apply: TF_LOG_PATH set is refused" "[ $rc -eq 1 ]"
+rc=0; "${apply_env[@]}" bash -x "$APPLY" access >/dev/null 2>&1 || rc=$?
+check "apply: xtrace with a credential set exits 78" "[ $rc -eq 78 ]"
+rc=0; "${apply_env[@]}" bash "$APPLY" bogus-set >/dev/null 2>&1 || rc=$?
+check "apply: unknown set exits 64" "[ $rc -eq 64 ]"
+rc=0; "${apply_env[@]}" bash "$APPLY" access --apply "" >/dev/null 2>&1 || rc=$?
+check "apply: an empty --apply argument is usage, not a plan-only run" "[ $rc -eq 64 ]"
+rc=0; "${apply_env[@]}" bash "$APPLY" access --target x >/dev/null 2>&1 || rc=$?
+check "apply: no -target passthrough (usage)" "[ $rc -eq 64 ]"
+
+# Guard 1 through the wrapper: a plan with one extra pair is refused; the exact set is admitted.
+reset_state
+cat >"$T/routes.sh" <<'EOF'
+route() { return 1; }
+EOF
+plan_json access '. + [{address: "hcloud_firewall.factory_runner[0]", mode: "managed", change: {actions: ["create"]}}]' >"$T/tf/show.json"
+rc=0; out="$("${apply_env[@]}" bash "$APPLY" access 2>&1)" || rc=$?
+check "apply: refuses a plan that does not match the access set (Guard 1)" "[ $rc -eq 1 ] && grep -q 'Guard 1 refused' <<<\"\$out\""
+check "apply: a refused plan leaves nothing in the tmpfs directory" "[ -z \"\$(ls -A '$T/xdg/factory-runner-apply' | grep '^plan\.')\" ]"
+reset_state
+plan_json access >"$T/tf/show.json"
+rc=0; out="$("${apply_env[@]}" bash "$APPLY" access 2>&1)" || rc=$?
+check "apply: admits the exact access set and saves the plan in tmpfs" "[ $rc -eq 0 ] && grep -q 'reviewed plan saved: $T/xdg/factory-runner-apply/plan\.' <<<\"\$out\""
+check "apply: credentials never on any stub argv" "! grep -qE '$SYN_CF_TOKEN|$SYN_TF_TOKEN|SYNTHETICsecretAccessKey000' '$T/state/argv.log'"
+check "apply: terraform runs through doppler run -p soleur -c dev" "grep -q '^doppler run -p soleur -c dev' '$T/state/argv.log'"
+check "apply: no -var runner_* and no -target reach terraform" "! grep -qE -- '-var runner_|-target' '$T/state/argv.log'"
+PLANFILE="$(sed -n 's/.*reviewed plan saved: \([^ ]*plan\.tfplan\).*/\1/p' <<<"$out")"
+check "apply: the saved plan directory is 0700" "[ \"\$(stat -c %a \"\$(dirname '$PLANFILE')\" 2>/dev/null)\" = 700 ]"
+
+reset_state
+rc=0; "${apply_env[@]}" bash "$APPLY" host >/dev/null 2>&1 || rc=$?
+check "apply: set host refused while runner_stage = access is committed (F11)" "[ $rc -eq 1 ]"
+write_tfvars host null
+rc=0; out="$("${apply_env[@]}" bash "$APPLY" host 2>&1)" || rc=$?
+check "apply: refused when runner.auto.tfvars differs from origin/main (F11)" "[ $rc -eq 1 ] && grep -q 'differs from origin/main' <<<\"\$out\""
+write_tfvars access null
+
+reset_state
+: >"$T/state/elsewhere.tfplan"
+rc=0; "${apply_env[@]}" bash "$APPLY" access --apply "$T/state/elsewhere.tfplan" >/dev/null 2>&1 || rc=$?
+check "apply: --apply refuses a plan outside its tmpfs directory" "[ $rc -eq 1 ] && [ ! -f '$T/state/applied.log' ]"
+plan_json access >"$T/tf/show.json"
+rc=0; "${apply_env[@]}" bash "$APPLY" access --apply "$PLANFILE" >/dev/null 2>&1 || rc=$?
+check "apply: --apply of the reviewed access plan applies once and removes the plan" "[ $rc -eq 0 ] && [ \$(cat '$T/state/applied.log' | wc -l) -eq 1 ] && [ ! -e '$PLANFILE' ]"
+
+# Host stage: mint, token check, re-plan; a re-plan that still carries the sentinel is refused and the
+# just-minted slug is revoked by the EXIT trap.
+write_tfvars host "$PIN"
+git_commit_push host
+host_routes() { # $1: download answer status for the token check
+  cat >"$T/routes.sh" <<EOF
+route() {
+  case "\$1 \$2" in
+    'POST https://api.doppler.com/v3/configs/config/tokens') printf '{"token":{"key":"$SYN_READ_TOKEN","slug":"$SYN_SLUG"}}\n200' ;;
+    'DELETE https://api.doppler.com/v3/configs/config/tokens/token') echo revoked >>"$T/state/revoked"; printf '{}\n200' ;;
+    'GET https://api.doppler.com/v3/configs/config/secrets/download?format=json&secrets=RUNNER_LUKS_KEY,BETTERSTACK_INGEST_TOKEN,BETTERSTACK_HEARTBEAT_URL')
+      printf '{"RUNNER_LUKS_KEY":"synthetic-luks","BETTERSTACK_INGEST_TOKEN":"synthetic-ingest","BETTERSTACK_HEARTBEAT_URL":"https://uptime.betterstack.com/api/v1/heartbeat/synthetic"}\n$1' ;;
+    'GET https://api.doppler.com/v3/configs/config/tokens?project=soleur-factory-runner&config=stg') printf '{"tokens":[{"slug":"$SYN_OLD_SLUG"},{"slug":"$SYN_SLUG"}]}\n200' ;;
+    *) return 1 ;;
+  esac
+}
+EOF
+}
+reset_state
+host_routes 200
+plan_json host >"$T/tf/show.json"
+rc=0; out="$("${apply_env[@]}" bash "$APPLY" host 2>&1)" || rc=$?
+check "apply: the reviewed host plan is made with the UNMINTED sentinel and no mint" "[ $rc -eq 0 ] && ! grep -q '^POST' '$T/state/requests.log' && ! grep -qv '^UNMINTED\$' '$T/state/tf-token.log'"
+PLANFILE="$(sed -n 's/.*reviewed plan saved: \([^ ]*plan\.tfplan\).*/\1/p' <<<"$out")"
+reset_state
+host_routes 200
+plan_json host >"$T/tf/show.1.json"
+plan_json host >"$T/tf/show.2.json" # re-plan still reports the sentinel
+rc=0; out="$("${apply_env[@]}" bash "$APPLY" host --apply "$PLANFILE" 2>&1)" || rc=$?
+[ -n "${RST_DEBUG:-}" ] && { printf '%s\n' "$out"; cat "$T/state/requests.log"; } >&2
+check "apply: refuses a server create that still carries the UNMINTED sentinel" "[ $rc -eq 1 ] && grep -q 'UNMINTED sentinel' <<<\"\$out\" && [ ! -f '$T/state/applied.log' ]"
+check "apply: the EXIT trap revokes the just-minted slug after a refusal" "[ -f '$T/state/revoked' ] && grep -qF '$SYN_SLUG' '$T/state/config.log'"
+
+reset_state
+host_routes 200
+plan_json host >"$T/tf/show.json"
+"${apply_env[@]}" bash "$APPLY" host >"$T/state/out" 2>&1
+PLANFILE="$(sed -n 's/.*reviewed plan saved: \([^ ]*plan\.tfplan\).*/\1/p' "$T/state/out")"
+reset_state
+host_routes 200
+plan_json host >"$T/tf/show.1.json"
+plan_json host . "$SYN_READ_TOKEN" >"$T/tf/show.2.json"
+rc=0; out="$("${apply_env[@]}" bash "$APPLY" host --apply "$PLANFILE" 2>&1)" || rc=$?
+[ -n "${RST_DEBUG:-}" ] && printf '%s\n' "$out" >&2
+check "apply: host --apply mints, checks, re-plans with the token and applies once" "[ $rc -eq 0 ] && [ \$(wc -l <'$T/state/applied.log') -eq 1 ]"
+check "apply: the read token reaches terraform only through TF_VAR_ (env), never argv" "grep -q '$SYN_READ_TOKEN' '$T/state/tf-token.log' && ! grep -q '$SYN_READ_TOKEN' '$T/state/argv.log'"
+check "apply: the read token is never printed" "! grep -q '$SYN_READ_TOKEN' <<<\"\$out\""
+check "apply: the token check prints names only" "grep -q 'token check: RUNNER_LUKS_KEY present' <<<\"\$out\" && ! grep -q 'synthetic-luks' <<<\"\$out\""
+check "apply: no revoke after a successful apply without a post-apply heartbeat (AP-027)" "[ ! -f '$T/state/revoked' ] && grep -q 'pending revoke' <<<\"\$out\""
+check "apply: the token count is printed" "grep -q 'read tokens on soleur-factory-runner/stg: 2' <<<\"\$out\""
+
+reset_state
+host_routes 403
+plan_json host >"$T/tf/show.json"
+"${apply_env[@]}" bash "$APPLY" host >"$T/state/out" 2>&1
+PLANFILE="$(sed -n 's/.*reviewed plan saved: \([^ ]*plan\.tfplan\).*/\1/p' "$T/state/out")"
+reset_state
+host_routes 403
+plan_json host >"$T/tf/show.1.json"
+rc=0; out="$("${apply_env[@]}" bash "$APPLY" host --apply "$PLANFILE" 2>&1)" || rc=$?
+check "apply: a token the download API rejects stops before any re-plan or apply" "[ $rc -eq 1 ] && [ ! -f '$T/state/applied.log' ] && [ -f '$T/state/revoked' ]"
+write_tfvars access null
+git_commit_push back-to-access
+
+# =========================== create-betterstack-source.sh ===========================
+BSS="$SB/scripts/create-betterstack-source.sh"
+bss_routes() { # $1 heartbeat count (0|1), $2 source exists (0|1)
+  local hb='[]' src='[]'
+  [ "$1" = 1 ] && hb='[{"id":"4242","attributes":{"name":"soleur-factory-runner-stg","url":"https://uptime.betterstack.com/api/v1/heartbeat/SYNTHETIChb","paused":true}}]'
+  [ "$2" = 1 ] && src="[{\"id\":\"777\",\"attributes\":{\"name\":\"soleur-factory-runner-stg\",\"token\":\"$SYN_INGEST_TOKEN\",\"ingesting_host\":\"s000777.eu-nbg-2.betterstackdata.com\",\"table_name\":\"soleur_factory_runner_stg\",\"team_id\":1}}]"
+  cat >"$T/routes.sh" <<EOF
+route() {
+  case "\$1 \$2" in
+    'GET https://uptime.betterstack.com/api/v2/heartbeats?per_page=250') printf '%s\n200' '{"data":$hb}' ;;
+    'PATCH https://uptime.betterstack.com/api/v2/heartbeats/4242') printf '{}\n200' ;;
+    'GET https://telemetry.betterstack.com/api/v1/sources?per_page=250') printf '%s\n200' '{"data":$src}' ;;
+    'POST https://telemetry.betterstack.com/api/v1/sources') printf '%s\n201' '{"data":{"id":"778","attributes":{"name":"soleur-factory-runner-stg","token":"$SYN_INGEST_TOKEN","ingesting_host":"s000778.eu-nbg-2.betterstackdata.com","table_name":"soleur_factory_runner_stg","team_id":1}}}' ;;
+    'POST https://api.doppler.com/v3/configs/config/secrets') printf '{"secrets":{}}\n200' ;;
+    'DELETE https://telemetry.betterstack.com/api/v1/sources/777') printf '\n204' ;;
+    'GET https://api.doppler.com/v3/configs/config/tokens?project=soleur-factory-runner&config=stg')
+      if [ -f "$T/state/revoked" ]; then printf '{"tokens":[]}\n200'; else printf '{"tokens":[{"slug":"$SYN_SLUG"}]}\n200'; fi ;;
+    'DELETE https://api.doppler.com/v3/configs/config/tokens/token') echo r >>"$T/state/revoked"; printf '{}\n200' ;;
+    *) return 1 ;;
+  esac
+}
+EOF
+}
+bss_env=(env BETTERSTACK_API_TOKEN="$SYN_BS_TOKEN" DOPPLER_TOKEN_TF="$SYN_TF_TOKEN")
+reset_state; bss_routes 0 0
+rc=0; "${bss_env[@]}" bash "$BSS" >/dev/null 2>&1 || rc=$?
+check "betterstack: heartbeat is find-only (absent -> refused, nothing created)" "[ $rc -eq 1 ] && ! grep -q '^POST' '$T/state/requests.log'"
+reset_state; bss_routes 1 0
+rc=0; out="$("${bss_env[@]}" bash "$BSS" 2>/dev/null)" || rc=$?
+check "betterstack: creates the missing source and prints only ids, host, table" "[ $rc -eq 0 ] && grep -q '^source_id=778 created=true\$' <<<\"\$out\" && grep -q '^table=t1_soleur_factory_runner_stg_logs\$' <<<\"\$out\" && grep -q '^heartbeat_id=4242\$' <<<\"\$out\""
+check "betterstack: the ingest token is never printed nor on argv" "! grep -q '$SYN_INGEST_TOKEN' <<<\"\$out\" && ! grep -q '$SYN_INGEST_TOKEN' '$T/state/argv.log'"
+check "betterstack: writes both Doppler secrets into soleur-factory-runner/stg through a body on stdin" "[ \$(grep -c '\"project\":\"soleur-factory-runner\"' '$T/state/body.log') -eq 2 ] && grep -q BETTERSTACK_INGEST_TOKEN '$T/state/body.log' && grep -q BETTERSTACK_HEARTBEAT_URL '$T/state/body.log'"
+check "betterstack: creates no alert and never creates a heartbeat" "! grep -qE 'POST https://uptime|alert|incident' '$T/state/requests.log'"
+reset_state; bss_routes 1 1
+rc=0; out="$("${bss_env[@]}" bash "$BSS" 2>/dev/null)" || rc=$?
+check "betterstack: finds an existing source (no create)" "[ $rc -eq 0 ] && grep -q '^source_id=777 created=false\$' <<<\"\$out\" && ! grep -q '^POST https://telemetry' '$T/state/requests.log'"
+reset_state; bss_routes 1 1
+rc=0; "${bss_env[@]}" bash "$BSS" --pause >/dev/null 2>&1 || rc=$?
+check "betterstack: --pause patches the heartbeat only" "[ $rc -eq 0 ] && grep -q '^PATCH https://uptime.betterstack.com/api/v2/heartbeats/4242\$' '$T/state/requests.log' && [ \$(wc -l <'$T/state/requests.log') -eq 2 ]"
+rc=0; env BETTERSTACK_API_TOKEN="$SYN_BS_TOKEN" bash -x "$BSS" --pause >/dev/null 2>&1 || rc=$?
+check "betterstack: xtrace with a credential set exits 78" "[ $rc -eq 78 ]"
+
+# =========================== runner-decommission-offtf.sh ===========================
+DECOM="$SB/scripts/runner-decommission-offtf.sh"
+reset_state; bss_routes 1 1
+rc=0; "${bss_env[@]}" bash "$DECOM" >/dev/null 2>&1 || rc=$?
+check "decommission: refuses without --confirm" "[ $rc -eq 64 ] && [ ! -s '$T/state/requests.log' ]"
+rc=0; "${bss_env[@]}" bash "$DECOM" --confirm soleur-factory-runner-stg >/dev/null 2>&1 || rc=$?
+check "decommission: runs to the end" "[ $rc -eq 0 ]"
+first_patch="$(grep -n '^PATCH' "$T/state/requests.log" | head -n1 | cut -d: -f1)"
+first_delete="$(grep -n '^DELETE' "$T/state/requests.log" | head -n1 | cut -d: -f1)"
+check "decommission: pauses the heartbeat before any delete" "[ -n '$first_patch' ] && [ -n '$first_delete' ] && [ '$first_patch' -lt '$first_delete' ]"
+check "decommission: deletes the source and revokes the token; never deletes the Terraform-owned heartbeat" "grep -q '^DELETE https://telemetry.betterstack.com/api/v1/sources/777\$' '$T/state/requests.log' && [ -f '$T/state/revoked' ] && ! grep -q '^DELETE https://uptime' '$T/state/requests.log'"
+
+# =========================== runner-access-jwt-probe.sh ===========================
+JWT="$SB/scripts/runner-access-jwt-probe.sh"
+jwt_routes() { # $1 with-token answer, $2 without answer
+  cat >"$T/routes.sh" <<EOF
+route() {
+  [ "\$1 \$2" = 'POST https://factory-runner-staging.soleur.ai/v1/reconcile' ] || return 1
+  if grep -q 'CF-Access-Client-Secret' "$T/state/config.log" 2>/dev/null && [ ! -f "$T/state/first" ]; then : >"$T/state/first"; printf '%s' '$1'; else printf '%s' '$2'; fi
+}
+EOF
+}
+jwt_env=(env FACTORY_RUNNER_ACCESS_CLIENT_ID="$SYN_ACCESS_ID" FACTORY_RUNNER_ACCESS_CLIENT_SECRET="$SYN_ACCESS_SECRET")
+reset_state; jwt_routes $'{"error":"invalid_signature"}\n401' $'<html>Forbidden</html>\n403'
+rc=0; out="$("${jwt_env[@]}" bash "$JWT" 2>&1)" || rc=$?
+check "jwt probe: 401 invalid_signature with the token and 403 without passes" "[ $rc -eq 0 ] && [ \$(grep -c 'verdict=ok' <<<\"\$out\") -eq 2 ]"
+check "jwt probe: the service-token secret never on argv nor printed" "! grep -q '$SYN_ACCESS_SECRET' '$T/state/argv.log' && ! grep -q '$SYN_ACCESS_SECRET' <<<\"\$out\""
+reset_state; jwt_routes $'{"ok":true}\n200' $'{"error":"invalid_signature"}\n401'
+rc=0; out="$("${jwt_env[@]}" bash "$JWT" 2>&1)" || rc=$?
+check "jwt probe: a bypassed origin (200, and the runner answering without Access) fails" "[ $rc -eq 1 ] && [ \$(grep -c 'verdict=FAIL' <<<\"\$out\") -eq 2 ]"
+rc=0; env -u FACTORY_RUNNER_ACCESS_CLIENT_SECRET FACTORY_RUNNER_ACCESS_CLIENT_ID="$SYN_ACCESS_ID" bash "$JWT" >/dev/null 2>&1 || rc=$?
+check "jwt probe: missing credential exits 10" "[ $rc -eq 10 ]"
+
+# =========================== runner-observability-probe.sh ===========================
+OBS="$SB/scripts/runner-observability-probe.sh"
+rc=0; env -u BETTERSTACK_QUERY_HOST bash "$OBS" >/dev/null 2>&1 || rc=$?
+check "observability: missing ClickHouse credentials exit 10" "[ $rc -eq 10 ]"
+obs_env=(env BETTERSTACK_QUERY_HOST=synthetic.invalid BETTERSTACK_QUERY_USERNAME=u BETTERSTACK_QUERY_PASSWORD=SYNTHETICpw RUNNER_OBS_SLEEP=0 RUNNER_OBS_QUERY="$T/query-stub.sh")
+rc=0; "${obs_env[@]}" bash "$OBS" >/dev/null 2>&1 || rc=$?
+check "observability: the committed table constant is unset until the post-A1 PR (exit 3)" "[ $rc -eq 3 ]"
+sed 's|^RUNNER_BS_TABLE=""$|RUNNER_BS_TABLE="t1_soleur_factory_runner_stg_logs"|' "$OBS" >"$T/obs.sh"
+qstub() { printf '#!/bin/bash\n%s\n' "$1" >"$T/query-stub.sh"; chmod +x "$T/query-stub.sh"; }
+qstub "printf '{\"raw\":\"event=runner_heartbeat level=info\"}\n{\"raw\":\"event=sweeper_run n=0\"}\n'"
+rc=0; out="$("${obs_env[@]}" bash "$T/obs.sh" 2>&1)" || rc=$?
+check "observability: rows found exit 0 and print event names" "[ $rc -eq 0 ] && grep -q 'event=runner_heartbeat' <<<\"\$out\" && grep -q 'event=sweeper_run' <<<\"\$out\""
+qstub 'exit 0'
+rc=0; "${obs_env[@]}" bash "$T/obs.sh" >/dev/null 2>&1 || rc=$?
+check "observability: no rows exit 2" "[ $rc -eq 2 ]"
+qstub 'echo "Code: 60. DB::Exception: UNKNOWN_TABLE" >&2; exit 1'
+rc=0; "${obs_env[@]}" bash "$T/obs.sh" >/dev/null 2>&1 || rc=$?
+check "observability: unknown table exit 3" "[ $rc -eq 3 ]"
+qstub "n=\$(cat '$T/state/q.n' 2>/dev/null || echo 0); echo \$((n+1)) >'$T/state/q.n'; if [ \$n -lt 2 ]; then echo CLUSTER_DOESNT_EXIST >&2; exit 1; fi; printf '{\"raw\":\"event=runner_heartbeat\"}\n'"
+rc=0; "${obs_env[@]}" bash "$T/obs.sh" >/dev/null 2>&1 || rc=$?
+check "observability: a fresh source's CLUSTER_DOESNT_EXIST is retried within the bound" "[ $rc -eq 0 ] && [ \$(cat '$T/state/q.n') -eq 3 ]"
+
+# =========================== static rules over every script ===========================
+for f in "$SCRIPT_DIR"/*.sh; do
+  b="$(basename "$f")"
+  [ "$b" = runner-scripts.test.sh ] && continue
+  if grep -qE -- '(^|[[:space:]])-target([=[:space:]]|$)' <<<"$(grep -v '^[[:space:]]*#' "$f")"; then bad "static: $b passes -target (NFR-4)"; else ok "static: $b has no -target (NFR-4)"; fi
+  if bash -n "$f"; then ok "static: $b parses"; else bad "static: $b does not parse"; fi
+done
+for b in runner-apply.sh mint-runner-read-token.sh create-betterstack-source.sh runner-access-jwt-probe.sh runner-decommission-offtf.sh; do
+  f="$SCRIPT_DIR/$b"
+  if grep -q 'case "\$-" in' "$f" && grep -q 'exit 78' "$f" && grep -q 'compgen -e' "$f" && grep -q '^PATH=/usr/bin:/bin$' "$f" && grep -q '^export LC_ALL=C$' "$f"; then
+    ok "static: $b has the closed-environment prologue"
+  else
+    bad "static: $b lacks the closed-environment prologue"
+  fi
+  if grep -qE 'Authorization: Bearer \$|-H "Authorization|-u [^ ]*:\$' <<<"$(grep -v '^[[:space:]]*#' "$f")"; then bad "static: $b puts a credential on argv"; else ok "static: $b keeps credentials off argv"; fi
+done
+
+printf '\nSummary: %d passed, %d failed\n' "$pass" "$fail"
+[ "$fail" -eq 0 ]
