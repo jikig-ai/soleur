@@ -71,10 +71,24 @@ The escalated review panel found the derived set still had four holes, each one 
 - **Dotfiles.** The walk dropped `.terraform.lock.hcl`, which `terraform init -lockfile=readonly` reads.
 - **The job's own workflow file.**
 
-Two of these were confirmed with sandbox mutants that narrowed an anchor and stayed green. The exclusion list was keyed on the path alone, so it now also reds when an excluded file is named on any line that is not an `echo`, `printf` or `::error::` message. **Prevention:** for a derived set, list where its inputs come from and check that none of them is the thing under test.
+Two of these were confirmed with sandbox mutants that narrowed an anchor and stayed green. The exclusion list was keyed on the path alone. It now reds when an excluded file is named outside a message. **Prevention:** for a derived set, list where its inputs come from and check that none of them is the thing under test.
 
 Session errors in this round, plus how each was recovered and what prevents it:
 
 - **A stray read-only `git stash list` hit the stash hook again.** Recovery: re-ran the command without it. **Prevention:** already hook-enforced. Do not paste stash probes into a compound command.
 - **The first glob rule accepted a bare `*` and derived the whole repo.** Recovery: a glob now needs a literal first directory and no `**`. **Prevention:** the synthetic tree's glob row, plus the live rows going red.
 - **The first fix for incident/NOTICE anchored it and broke TS6.** Recovery: reverted, and recorded the file as an accepted gap. **Prevention:** before adding an anchor, grep the suites that pin the anchored file for the path.
+
+A second escalated panel found the first fix to the exclusion rule still failed open. It judged a whole line: `bash <excluded> || echo "failed"` contains `echo`, so it counted as a message, though six of the eight seats proved the file ran. The rule now removes the quoted arguments of `echo`/`printf` and `cat <<EOF` bodies, then looks for the name in what remains.
+
+The same panel also found smaller sources the set did not read yet. Each now has a synthetic case:
+
+- dot-directory paths;
+- paths held in `env:`/`with:` values;
+- a script that a step runs from inside a walked tree;
+- symlink targets;
+- terraform module and `templatefile()` paths;
+- composite-action `run:` steps;
+- globs inside a `cd` directory.
+
+Everything moved into one function, `l_assess()`, which both the live rows and the self-tests call, and 33 sandbox mutants each go red. Two over-reaches surfaced on the live tree and were narrowed: a `case` pattern `*x*` read as a glob, and absolute `/dev/*` paths. **Prevention:** a self-test that hands the checker a hand-built input (a dict of mentions) pins the checker but not the code that builds that input. Drive the self-tests through the same entry point the live rows use.

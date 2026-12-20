@@ -1443,17 +1443,23 @@ group means no eviction at all. Superseded PR runs are still reaped
 by `cancel-superseded-pr-runs.yml` (ADR-216).
 
 **Anchor coverage is derived (#14395).** Since the step gate makes a narrow anchor a green check that
-never ran the gate, `tests/scripts/test-single-job-required-gates.sh` derives the files each job reads.
-That set is the job's own workflow file, the files its run text names and the files those scripts reach, its
-working-directory trees, its globs and its NOTICE entries. The test asserts each file against the job's
-own detect regex. The anchor-surface rule above ("document every accepted gap") has two
-slots there:
-- `L_EXCLUDE` holds a file the job only names in a message. It reds if the file is named on any other line.
-- `L_ACCEPTED` holds a file the job reads but deliberately leaves unanchored. It must name the required
-  check that covers that file instead. Today that is `incident/NOTICE`, which TS6 of
-  `vendor-bundle-coverage.test.sh` forbids enrolling and TS4 covers.
+never ran the gate, `tests/scripts/test-single-job-required-gates.sh` (`l_assess()`) derives the files
+each job reads and asserts each against the job's own detect regex. Its sources are listed in the
+comment above `TOKEN`. In short:
+- the job's own workflow file;
+- path tokens in each step's run text and env/with values, except the filter step's own pattern;
+- the scripts those tokens reach;
+- working-directory and `uses: ./` trees, with their symlink targets and local terraform module and
+  `templatefile()` paths;
+- globs and NOTICE entries.
 
-Both slots red when an entry stops being derived.
+The anchor-surface rule above ("document every accepted gap") has two slots there:
+- `L_EXCLUDE` holds a file the job only names inside a message (a quoted echo/printf argument or a
+  `cat <<EOF` body). The row reds if the file is named anywhere outside a message, or nowhere.
+- `L_ACCEPTED` holds a file the job reads but deliberately leaves unanchored, naming the required
+  check that covers it. The row reds if the file stops being derived. Today it holds
+  `incident/NOTICE`: TS6 of `vendor-bundle-coverage.test.sh` forbids enrolling it, and once it
+  declares both `upstream:` and `pinned-commit:`, TS3 and TS4 there red the required `test` check.
 
 **Not an ADR-276 stage.** This removes runner acquisitions inside three workflows. It changes no pool,
 kill switch or census, so ADR-276 Decision 3(g) does not apply.

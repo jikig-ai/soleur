@@ -165,6 +165,18 @@ want_err_empty() { if [[ ! -s "$CASE/err" ]]; then pass "$1: stderr empty"; else
 
 PASS_LINE="PASS: 6 of 6 cells hold >= 5 completed runs since $FLOOR, and every sampled run's only non-skipped job is the required one"
 
+row "S the stub gh refuses a fixture dir that is not a case dir, before any write"
+SX="$WORK/stub-refusal"; mkdir -p "$SX/bin"; cp "$STUBBIN/gh" "$SX/bin/gh"
+for bad in "" "$WORK" "$SX/not-a-case/fx"; do
+  printf '%s' "$bad" >"$SX/bin/fx"
+  rc=0; "$SX/bin/gh" api repos/x >/dev/null 2>"$SX/err" || rc=$?
+  if [[ "$rc" == 65 ]] && [[ -z "$(find "$SX" "$WORK" -maxdepth 1 -name 'requests.log')" ]]; then
+    pass "S: fx=[${bad:-<empty>}] refused with 65 and nothing written"
+  else
+    fail "S: fx=[${bad:-<empty>}] rc=$rc (want 65) or a requests.log was written"
+  fi
+done
+
 # ── P: the must-PASS row ─────────────────────────────────────────────────────────────────────────────────────
 row "P every cell holds 5 compliant runs -> 0"
 new_case p; all_cells 5; run_probe
@@ -484,8 +496,8 @@ if [[ "$h1" != 1 && "$h2" != 2 && "$h3" != 3 ]]; then pass "H: the always-PASS p
 printf '\n=== Results: %s passed, %s failed (%s assertions, %s rows) ===\n' "$PASS" "$FAIL" "$((PASS + FAIL))" "$ROWS"
 # The floor literals sit directly above the floor (scripts/guard-vacuity-floor.test.sh slices this block into a neutered
 # mutant and needs the bindings in the slice): raise them in the same commit as a new row.
-ROW_FLOOR=35
-ASSERT_FLOOR=102
+ROW_FLOOR=36
+ASSERT_FLOOR=105
 if (( ROWS < ROW_FLOOR )); then
   printf 'FATAL: only %s rows dispatched; floor %s\n' "$ROWS" "$ROW_FLOOR" >&2
   exit 1
