@@ -80,6 +80,8 @@ Token usage pricing is excluded at the operator’s request. CTO T25 withdrew ev
 
 CTO T25 requires an owner and unique work package for every capability and acceptance criterion, classified as existing unchanged, reuse with adaptation, net-new, or external dependency. Estimate adaptation, integration, threat modeling, migrations, positive/negative tests, telemetry, operational evidence, and documentation; count shared suites once and later phases only their deltas; sum unique packages for engineering person-days and derive elapsed schedule from the critical path. Recalibrate from Phase 1 actuals and after any binary, model, package, host, or recovery-scope change. Never convert file count directly to days. Design, review, QA/accessibility/browser verification, internal compliance, external waiting, full #9773, triggered requalification, and production rollout evidence are separate estimates; external waiting is elapsed time, not engineering effort.
 
+Draft WBS evidence in `knowledge-base/project/specs/feat-openrouter-hosted-opencode/wbs-estimate.md` computes **57–104 engineering person-days** plus **18–31 separate person-days**, with low confidence and CTO/CFO review pending. It does not change the UNESTIMATED status or approve a schedule.
+
 Earlier rough external-counsel allowances (**US$500–2,500** BYOK and **US$3k–10k+** Model 1) are historical budgeting context, not quotes or approval. The operator subsequently set **US$0 external-counsel spending for now**. Phase 4 engineering requires a fresh plan-time estimate after the Connect/control-plane, recovery, cap, and credential-delivery architecture is selected; the BYOK increment must not be reused as a Model 1 estimate.
 
 ## Domain Assessments

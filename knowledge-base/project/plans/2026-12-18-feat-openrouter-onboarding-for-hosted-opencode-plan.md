@@ -344,6 +344,7 @@ The implementation reuses encrypted `api_keys` custody, tenant-scoped leases, th
 
 - **CTO T25 withdrew the 10–18-day envelope and every component range as confirmed estimates.** Phases 1, 2, and 3 are each **UNESTIMATED**. The earlier 8–15-day figure and the 2–3/5–10/3–5 component ranges are withdrawn history only; no revised numeric range is approved.
 - **Required estimation method:** assign every capability and acceptance criterion one owner and one unique work package; classify existing unchanged, reuse with adaptation, net-new, or external dependency; estimate adaptation, integration, threat modeling, migrations, positive/negative tests, telemetry, operational evidence, and documentation; count shared suites once and later phases only their deltas; sum unique packages for engineering person-days and derive elapsed schedule from the critical path. Recalibrate from Phase 1 actuals and after any binary, model, package, host, or recovery-scope change. Never convert file count directly to days.
+- **Draft WBS evidence:** `knowledge-base/project/specs/feat-openrouter-hosted-opencode/wbs-estimate.md` packages the work into P1–P25 and computes **57–104 engineering person-days**, plus **18–31 person-days** of separately named design/review/QA/compliance/rollout packages. Confidence is low and CTO/CFO review is pending; this draft does **not** change the UNESTIMATED status or authorize a schedule.
 - **Separate estimates:** design-delta completion, plan/domain/architecture review, QA/accessibility/browser verification, internal legal/compliance, external legal/vendor waiting, full #9773, triggered requalification, and production rollout evidence. External waiting is elapsed time, not engineering effort. Earlier 3–6/6–12 internal-compliance figures are also unconfirmed hypotheses, not approved ranges. Operator-approved external-counsel spending remains **US$0 for now**.
 - CTO T2 selects no binary bump now. Any later bump, requalification, review, rollout evidence, and existing-run migration requires a fresh estimate; the earlier 1–3-day mechanics figure is withdrawn history. Phase 4 Model 1 engineering, including initial Connect management-key automation and one-time-key recovery, requires a fresh architecture and estimate.
 
@@ -648,6 +649,7 @@ New migration ordinals are provisional. A 2026-12-19 `git fetch origin --prune` 
 - `knowledge-base/project/specs/feat-openrouter-hosted-opencode/decision-challenges.md`
 - `knowledge-base/project/specs/feat-openrouter-hosted-opencode/byok-exception-charter.md`
 - `knowledge-base/project/specs/feat-openrouter-hosted-opencode/gdpr-gate-2026-12-19.md`
+- `knowledge-base/project/specs/feat-openrouter-hosted-opencode/wbs-estimate.md` — draft bottom-up package estimate pending CTO/CFO review
 - `knowledge-base/project/specs/feat-openrouter-hosted-opencode/tasks.md` — generated after plan review from the finalized plan
 - `knowledge-base/product/design/hosted-opencode/openrouter-connection-and-managed-onboarding-delta-2026-12-18.pen` — required revised delta; original baseline remains untouched
 
@@ -946,10 +948,12 @@ The 2026-12-19 advisory pass is recorded at `knowledge-base/project/specs/feat-o
 
 | `knowledge-base/project/specs/feat-openrouter-hosted-opencode/tasks.md` | asks 1–22 | inferred — justification: post-review task breakdown required by the plan workflow; generated only after review decisions are applied |
 
+| `knowledge-base/project/specs/feat-openrouter-hosted-opencode/wbs-estimate.md` | asks 1–3, 11–12 | inferred — justification: CTO T25 requires owner-per-work-package bottom-up estimation with shared suites counted once and separate review/compliance/waiting buckets |
+
 ### Split Assessment
 
 - Subsystems touched: 6 — apps/web-platform, .github/workflows, scripts, docs, knowledge-base, plugins/soleur
-- Planned paths: 174 unique implementation paths, plus Phase 0-only documents (183 unique file-list paths total); changed-line and engineering-day estimates require bottom-up estimation after CTO T1–T8/T25, the file census, and IaC T23/T24. CTO T25 withdrew the earlier ~3,500-line/10–18-day figures and every component range
+- Planned paths: 174 unique implementation paths, plus Phase 0-only documents (184 unique file-list paths total); changed-line and engineering-day estimates require bottom-up estimation after CTO T1–T8/T25, the file census, and IaC T23/T24. CTO T25 withdrew the earlier ~3,500-line/10–18-day figures and every component range
 - Thresholds: >= 4 subsystem roots OR > 25 planned files OR > 800 estimated lines
 - Recommendation: split — PR B synthetic increment, PR C shared production enablement, PR D OpenRouter production delta, PR E separately estimated Model 1. Current PR #14403 remains planning artifacts only.
 
