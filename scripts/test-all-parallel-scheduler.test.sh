@@ -251,6 +251,7 @@ build_sandbox() {
   # keys on that form. The others go through the variable loop so the file list
   # lives in one place.
   cp "$REPO_ROOT/scripts/lib/repo-write-boundary.sh" "$(dirname "$out")/lib/" || return 1
+  cp "$REPO_ROOT/scripts/lib/infra-triggers.sh" "$(dirname "$out")/lib/" || return 1
   for _lib in test-relevance-paths.sh test-suite-lanes.sh; do
     cp "$REPO_ROOT/scripts/lib/$_lib" "$(dirname "$out")/lib/" || return 1
   done
@@ -1181,6 +1182,7 @@ sb_nolock="$TMP/runner-nolock.sh"
 cp "$TARGET" "$sb_nolock"
 mkdir -p "$TMP/lib"
 cp "$REPO_ROOT/scripts/lib/repo-write-boundary.sh" "$TMP/lib/"
+cp "$REPO_ROOT/scripts/lib/infra-triggers.sh" "$TMP/lib/"
 for _lib in test-relevance-paths.sh test-suite-lanes.sh; do
   cp "$REPO_ROOT/scripts/lib/$_lib" "$TMP/lib/"
 done

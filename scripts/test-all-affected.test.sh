@@ -137,6 +137,7 @@ build_sandbox() {
   cp "$RUNNER" "$out" || return 1
   cp "$REL_LIB" "$dir/lib/" || return 1
   cp "$REPO_ROOT/scripts/lib/repo-write-boundary.sh" "$dir/lib/" || return 1
+  cp "$REPO_ROOT/scripts/lib/infra-triggers.sh" "$dir/lib/" || return 1
   if [[ "$with_lib" != "no-lib" && "$with_lib" != "no-glob-lib" ]]; then
     # no-glob-lib: the declarations lib loads but the classifier is absent —
     # the _AFF_LIB_OK fold must degrade to index-missing, never rc-127 (#10198).
@@ -1143,8 +1144,12 @@ if [[ "$ARM_RC" == "0" ]] \
   && grep -qF $'AFFECTED_RUNNER_IN_SCOPE\treason=registration-only' <<<"$ARM_OUT" \
   && grep -qF 'fallback=none' <<<"$_re1_sum" \
   && ! grep -qF 'AFFECTED_FALLBACK' <<<"$ARM_OUT" \
-  && grep -qF $'AFFECTED_SELECTED\tzz/new-suite\t1\tunclassified' <<<"$ARM_OUT"; then
-  pass "re1: a registration-only runner edit takes the bounded selection and selects the new suite"
+  && grep -qF $'AFFECTED_SELECTED\tzz/new-suite\t1\tunclassified' <<<"$ARM_OUT" \
+  && [[ "$(grep -cxF $'INFRA_IN_DIFF\t0' <<<"$ARM_OUT")" == 1 ]] \
+  && [[ "$(grep -oE '^(INFRA_IN_DIFF|AFFECTED_SUMMARY)' <<<"$ARM_OUT" | head -1)" == "INFRA_IN_DIFF" ]]; then
+  # The ready path prints the INFRA_IN_DIFF receipt once, before AFFECTED_SUMMARY (#14381; the fallback path's
+  # receipt is pinned in scripts/lib/infra-triggers.test.sh).
+  pass "re1: a registration-only runner edit takes the bounded selection, selects the new suite, and prints one INFRA_IN_DIFF receipt first"
 else
   fail "re1: rc=$ARM_RC summary='${_re1_sum}' out: $(grep -E 'AFFECTED_|\[affected\]' <<<"$ARM_OUT" | head -6 | tr '\n' '|')"
 fi

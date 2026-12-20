@@ -1115,6 +1115,7 @@ SKEW_DIR="$TESTROOT/skew"
 mkdir -p "$SKEW_DIR/scripts/lib"
 cp "$RUNNER" "$SKEW_DIR/scripts/test-all.sh"
 cp "$REPO_ROOT/scripts/lib/test-relevance-paths.sh" "$SKEW_DIR/scripts/lib/" 2>/dev/null || true
+cp "$REPO_ROOT/scripts/lib/infra-triggers.sh" "$SKEW_DIR/scripts/lib/" 2>/dev/null || true
 # a lib with tc_acquire and NO tc_capacity_line
 { echo 'tc_preamble() { :; }'; echo 'tc_epilogue() { :; }'; echo 'tc_tmp_entry_count() { printf "0\n"; }'
   echo 'tc_used_bytes() { printf "0\n"; }'; echo 'tc_siblings() { :; }'; echo 'tc_acquire() { :; }'
