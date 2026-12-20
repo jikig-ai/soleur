@@ -19,7 +19,9 @@
 # otherwise keeps the last value silently). An executed row (E-row) runs each
 # verdict step's real `run:` line, with a `|| true` control that proves it ran;
 # a D-row runs each detect step's real `run:` with a stub grep (rc 2/1/0).
-# An in-suite mutation self-test proves each assertion can go red. A census
+# An in-suite mutation self-test proves each text pin can go red, and a
+# control per executed row (E: `|| true`; D: a clamp after the rc capture)
+# proves the executed rows discriminate. A census
 # (k) over EVERY workflow file proves each required context is posted by
 # exactly one job tree-wide (a second, skipped job with the same check name
 # would read as passing). report() is itself driven once before any row and
@@ -430,7 +432,8 @@ def run_detect(step, flag, grep_rc):
         open(out, "w").close()
         env = {"PATH": stub + os.pathsep + os.environ.get("PATH", "/usr/bin:/bin"),
                "HOME": td, "GITHUB_OUTPUT": out, "EVENT_NAME": "pull_request", "BASE_REF": "main"}
-        p = subprocess.run(["bash", "--noprofile", "--norc", "-e", "-c", step["run"]], cwd=td, env=env,
+        # The shell Actions uses for a bare run: block.
+        p = subprocess.run(["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", step["run"]], cwd=td, env=env,
                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         vals = [ln.split("=", 1)[1] for ln in open(out).read().splitlines() if ln.startswith(flag + "=")]
         return p.returncode, vals
@@ -450,6 +453,16 @@ for c in CFGS:
         ok = (rc != 0 if want_rc == "fail" else rc == want_rc) and vals == ([want_flag] if want_flag else [])
         report(ok, f"{c['file']} D-row grep rc={g} -> {'step fails, no flag' if want_flag is None else c['flag'] + '=' + want_flag}",
                f"got rc={rc} flag lines={vals}")
+    # Control: clamping grep_rc after the capture (the #14395 FR-1 mutant) must
+    # turn the rc=2 cell green-with-false, or the D-row is not reading the step.
+    cap = "|| grep_rc=$?\n"
+    if flt[0]["run"].count(cap) == 1:
+        m = dict(flt[0], run=flt[0]["run"].replace(cap, cap + "grep_rc=$(( grep_rc > 1 ? 1 : grep_rc ))\n"))
+        rc, vals = run_detect(m, c["flag"], 2)
+        report(rc == 0 and vals == ["false"], f"{c['file']} D-row control: a grep_rc clamp flips rc=2 to {c['flag']}=false",
+               f"got rc={rc} flag lines={vals} — the D-row is not executing the real detect step")
+    else:
+        report(False, f"{c['file']} D-row control", "no single `|| grep_rc=$?` line to mutate")
 
 # ── mutation self-test: each assertion can go red ───────────────────────────
 def steps_of(d, c):
@@ -753,9 +766,9 @@ report(norm_if("${{ always() }}") == "always()" and norm_if(" a  &&\n b ") == "a
 
 # ── count floor: an exact literal, emitted outside report() ──────────────────
 # 3 files x 10 pins + 3 x 6 E-rows + 3 x 38 mutants + 3 census rows
-# + 3 x 3 census mutants + 3 x 3 D-rows + 4 self-tests = 187.
+# + 3 x 3 census mutants + 3 x 4 D-rows (3 cells + control) + 4 self-tests = 190.
 # A literal, not derived from len(MUTATIONS): deleting a mutant must red here.
-EXPECTED = 187
+EXPECTED = 190
 ran = PASSES + FAILS
 print(f"=== {PASSES} passed, {FAILS} failed ===")
 if ran != EXPECTED:
