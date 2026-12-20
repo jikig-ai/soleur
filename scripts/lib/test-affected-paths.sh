@@ -6156,10 +6156,13 @@ AFFECTED_APPS_FACTORY_ORCHESTRATOR_WORKER_PATHS=(
 
 # apps/factory-runner (#14326, ADR-352): bun test over the runner imports the shared wire contract in
 # apps/factory-orchestrator/contract/ and reads its golden vectors; config.test.ts reads host/bootstrap.sh and
-# host/secrets-fetch.sh as data (inside apps/factory-runner/ already).
+# host/secrets-fetch.sh as data (inside apps/factory-runner/ already); test/worker-runner.integration.test.ts
+# imports the Worker's own dispatch, reconcile, purge and callback code from apps/factory-orchestrator/worker/src/
+# and drives it against an in-process runner, so a Worker source change re-runs this suite too.
 AFFECTED_APPS_FACTORY_RUNNER_PATHS=(
   "apps/factory-runner/"
   "apps/factory-orchestrator/contract/"
+  "apps/factory-orchestrator/worker/src/"
   "scripts/lib/test-affected-paths.sh"
 )
 
