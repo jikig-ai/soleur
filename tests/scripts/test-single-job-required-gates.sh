@@ -797,7 +797,7 @@ def strip_comments(text):
     return "\n".join(l for l in text.splitlines() if not l.lstrip().startswith("#"))
 
 
-def executed_files(steps, root=None, exclude=frozenset()):
+def executed_files(steps, root=None, exclude=frozenset(), env=None):
     root = root or ROOT
     rootp = os.path.realpath(root)
 
@@ -809,10 +809,14 @@ def executed_files(steps, root=None, exclude=frozenset()):
         toks = set()
         for mt in TOKEN.finditer(text):
             t = mt.group(0).rstrip("./") or mt.group(0)
-            if mt.start() and text[mt.start() - 1] == "$":
-                t = t.partition("/")[2]  # "$HERE/x.sh" -> "x.sh": drop the variable name
-            toks.add(t)
-        toks = [t for t in toks if t and ("/" in t or "." in t)]
+            if mt.start() and text[mt.start() - 1] == "$" and "/" in t:
+                # "$HERE/x.sh" -> "x.sh"; "$HERE/common" -> "common" is kept
+                # even with no "/" or "." (TD-7): it follows a directory var.
+                toks.add("$" + t.partition("/")[2])
+            else:
+                toks.add(t)
+        toks = [t.lstrip("$") for t in toks if t.startswith("$") or "/" in t or "." in t]
+        toks = [t for t in toks if t]
         dirs, files = set(bases), set()
         for t in toks:
             for b in bases:
@@ -832,13 +836,35 @@ def executed_files(steps, root=None, exclude=frozenset()):
     todo = resolve(text, {"."})
     missing = {p for rx in (REF_WS, REF_REL) for p in rx.findall(text)
                if not os.path.isfile(os.path.join(root, p))}
+    # A step's working-directory (the terraform root) is read whole (TD-6).
+    for x in steps:
+        wd = x.get("working-directory")
+        if not isinstance(wd, str):
+            continue
+        wd = re.sub(r"\$\{\{\s*env\.([A-Za-z_]+)\s*\}\}", lambda m: str((env or {}).get(m.group(1), m.group(0))), wd)
+        wd = os.path.normpath(wd)
+        if "${{" in wd or not inside(wd) or not os.path.isdir(os.path.join(root, wd)):
+            missing.add(f"working-directory:{x.get('working-directory')}")
+            continue
+        for dp, dn, fn in os.walk(os.path.join(root, wd)):
+            dn[:] = [n for n in dn if not n.startswith(".")]
+            todo |= {os.path.relpath(os.path.join(dp, n), root) for n in fn if not n.startswith(".")}
     seen = set()
     while todo:
         p = todo.pop()
         if p in seen:
             continue
         seen.add(p)
-        if p.endswith((".sh", ".py")) and p not in exclude:
+        if p in exclude:
+            continue
+        if os.path.basename(p) == "NOTICE":
+            # A vendoring manifest: its `path:` entries are files the verify
+            # step reads, relative to the NOTICE's dir (TD-6).
+            nd = os.path.dirname(p) or "."
+            for q in re.findall(r"^\s*-?\s*path:\s*(\S+)", open(os.path.join(root, p), errors="replace").read(), re.M):
+                r = os.path.normpath(os.path.join(nd, q))
+                (todo if os.path.isfile(os.path.join(root, r)) else missing).add(r)
+        if p.endswith((".sh", ".py")):
             body = strip_comments(open(os.path.join(root, p), errors="replace").read())
             d = os.path.dirname(p) or "."
             todo |= resolve(body, {d, "."}) - seen
@@ -848,6 +874,16 @@ def executed_files(steps, root=None, exclude=frozenset()):
                     missing.add(q)
             missing |= {q for q in REF_REL.findall(body) if not os.path.isfile(os.path.join(root, q))}
     return {os.path.normpath(p) for p in seen}, sorted(missing)
+
+
+def one_anchor(run):
+    am = list(ANCHOR.finditer(run))
+    return am[0] if len(am) == 1 else None  # exactly one anchor grep, or None
+
+
+def l_check(files, excl, pattern):
+    """(unanchored, stale exclusions): an exclusion must still be derived."""
+    return uncovered(files - excl, pattern), sorted(set(excl) - files)
 
 
 def uncovered(paths, pattern):
@@ -862,6 +898,7 @@ with tempfile.TemporaryDirectory() as sx:
         open(os.path.join(sx, rel), "w").write(body)
     put("scripts/entry.sh", 'HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"\n'
         'bash "$HERE/callee.sh"\n'
+        'source "$HERE/common"\n'
         'filter_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/../lib/f" && pwd)"\n'
         'jq -f "$filter_dir/x.jq" plan.json\n')
     put("scripts/callee.sh", "source scripts/deep.sh\n")
@@ -869,17 +906,26 @@ with tempfile.TemporaryDirectory() as sx:
     put("scripts/comment-only.sh", "true\n")
     put("lib/f/x.jq", ".\n")
     put("plugins/p/scripts/n.sh", 'SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"\ncat "$SCRIPT_DIR/../NOTICE"\n')
-    put("plugins/p/NOTICE", "x\n")
+    put("plugins/p/NOTICE", "lifted-files:\n  - path: references/r.md\n")
+    put("plugins/p/references/r.md", "x\n")
+    put("scripts/common", "true\n")
+    put("infra/x/main.tf", "x\n")
     sx_files, sx_missing = executed_files(
-        [{"run": 'bash "${GITHUB_WORKSPACE}/scripts/entry.sh"\nbash plugins/p/scripts/n.sh'}], root=sx)
-    want = {"scripts/entry.sh", "scripts/callee.sh", "scripts/deep.sh", "lib/f/x.jq",
-            "plugins/p/scripts/n.sh", "plugins/p/NOTICE"}
+        [{"run": 'bash "${GITHUB_WORKSPACE}/scripts/entry.sh"\nbash plugins/p/scripts/n.sh'},
+         {"run": "terraform plan", "working-directory": "${{ env.D }}"}], root=sx, env={"D": "infra/x"})
+    want = {"scripts/entry.sh", "scripts/callee.sh", "scripts/deep.sh", "lib/f/x.jq", "scripts/common",
+            "plugins/p/scripts/n.sh", "plugins/p/NOTICE", "plugins/p/references/r.md", "infra/x/main.tf"}
     report(sx_files == want and sx_missing == ["scripts/gone.sh"],
-           "L-row extractor self-test: HERE, dirname-dir+file, SCRIPT_DIR/.., body REF_REL resolve; comments skipped; a missing callee is reported",
+           "L-row extractor self-test: HERE, extensionless HERE, dirname-dir+file, SCRIPT_DIR/.., body REF_REL, NOTICE path:, working-directory resolve; comments skipped; a missing callee is reported",
            f"got {sorted(sx_files)} missing={sx_missing}")
     sx_un = uncovered(sx_files, r"^(scripts/entry\.sh$|lib/|plugins/)")
-    report(sx_un == ["scripts/callee.sh", "scripts/deep.sh"],
+    report(sx_un == ["infra/x/main.tf", "scripts/callee.sh", "scripts/common", "scripts/deep.sh"],
            "L-row extractor self-test: an unanchored transitive callee reds", f"got {sx_un}")
+    st_un, st_stale = l_check(sx_files, {"scripts/never.sh"}, r"^(.*)")
+    two = one_anchor("grep -qE '^(a/)' x\ngrep -qE '^(b/)' y")
+    report(st_un == [] and st_stale == ["scripts/never.sh"] and two is None and one_anchor("grep -qE '^(a/)' x") is not None,
+           "L-row self-test: a stale exclusion is reported; two anchor greps are refused",
+           f"stale={st_stale} two={two}")
 
 
 for c in CFGS:
@@ -887,10 +933,11 @@ for c in CFGS:
         continue
     st = ((DOCS[c["key"]].get("jobs") or {}).get(c["job"]) or {}).get("steps") or []
     flt = [x for x in st if x.get("id") == "filter"]
-    am = list(ANCHOR.finditer(flt[0].get("run", ""))) if len(flt) == 1 else []
-    m = am[0] if len(am) == 1 else None  # exactly one anchor grep, or the row reds
+    m = one_anchor(flt[0].get("run", "")) if len(flt) == 1 else None
     excl = set(L_EXCLUDE.get(c["key"], {}))
-    files, missing = executed_files(st, exclude=excl)
+    job = (DOCS[c["key"]].get("jobs") or {}).get(c["job"]) or {}
+    wenv = {**(DOCS[c["key"]].get("env") or {}), **(job.get("env") or {})}
+    files, missing = executed_files(st, exclude=excl, env=wenv)
     live = f"scripts/{c['script']}" in files
     report(m is not None and live, f"{c['file']} L-row extractor: anchor regex found and the verdict script is in the derived set ({len(files)} files)",
            f"anchor={'found' if m else 'missing'} verdict_in_set={live}")
@@ -898,8 +945,7 @@ for c in CFGS:
         report(False, f"{c['file']} L-row coverage", "no anchor regex")
         report(False, f"{c['file']} L-row control", "no anchor regex")
         continue
-    stale = sorted(excl - files)
-    miss = uncovered(files - excl, m.group(1))
+    miss, stale = l_check(files, excl, m.group(1))
     report(not miss and not missing and not stale, f"{c['file']} L-row: every executed/read repo file matches the detect anchors",
            f"unanchored: {miss} missing-callees: {missing} stale-exclusions: {stale}")
     ctl = uncovered(files | {"scripts/zz-unanchored-callee-14395.sh"}, m.group(1))
@@ -910,9 +956,9 @@ for c in CFGS:
 # ── count floor: an exact literal, emitted outside report() ──────────────────
 # 3 files x 10 pins + 3 x 6 E-rows + 3 x 38 mutants + 3 census rows
 # + 3 x 3 census mutants + 3 x 4 D-rows (3 cells + control) + 3 x 3 L-rows
-# (extractor, coverage, control) + 4 self-tests + 2 L-row closure self-tests = 201.
+# (extractor, coverage, control) + 4 self-tests + 3 L-row self-tests = 202.
 # A literal, not derived from len(MUTATIONS): deleting a mutant must red here.
-EXPECTED = 201
+EXPECTED = 202
 ran = PASSES + FAILS
 print(f"=== {PASSES} passed, {FAILS} failed ===")
 if ran != EXPECTED:
