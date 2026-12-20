@@ -1,4 +1,4 @@
-# Tasks — Credential Broker PR-3d remainder PR 2 (FR-S2 public-pair probe + egress-injector watch routing)
+# Tasks — Credential Broker PR-3d remainder PR 2 (FR-S2 public-pair probe; watch routing reverted to #14436)
 
 Plan: `knowledge-base/project/plans/archive/20261220-121045-2026-12-17-feat-credential-broker-pr3d-remainder-pr2-plan.md`
 Decisions: `knowledge-base/project/specs/archive/20261220-121045-feat-one-shot-credential-broker-pr3d-remainder-pr2-11637/decision-challenges.md`
@@ -144,11 +144,11 @@ Ref #11637, Ref #13946 (item 4). Dark: `FLAG_CREDENTIAL_BROKER` stays 0.
 - [x] 5.4 `bash plugins/soleur/test/c4-count-parity.test.sh`; the `sentry-monitors-audit.sh` self-check.
 - [x] 5.5 AC-11 trigger-path diff check, and an empty `.tf` diff outside `infra/sentry/` (AC-3). Read Doppler `FLAG_CREDENTIAL_BROKER=0` (dev, prd).
 - [ ] 5.6 CI on the pushed head: the required `test` check, and `plan_pr` green.
-- [ ] 5.7 HOLD-MERGE: get the operator's go for the merge (it fires `apply-sentry-infra` and `apply-web-platform-infra`, and edits `.github/workflows/**`).
+- [ ] 5.7 HOLD-MERGE: get the operator's go for the merge (it edits `.github/workflows/**`). Amended 2026-12-20 (SHIP-AC8-R2): after the revert the merge matches neither apply workflow's `on.push.paths` (no `apps/web-platform/infra/` file, no filter-listed `tests/scripts/lib/` file, no apply workflow yml), so it fires neither `apply-sentry-infra` nor `apply-web-platform-infra`.
 
 ## Phase 6 — Post-merge (agent)
 
-- [x] 6.1 N/A (amended 2026-12-20, SHIP-AC8-R2): this merge touches no `apps/web-platform/infra/` path, so no apply run fires and AC-16 is deferred to #14436. Do not open a routing fix-forward PR.
+- [x] 6.1 N/A (amended 2026-12-20, SHIP-AC8-R2): this merge matches neither apply workflow's `on.push.paths` (no `apps/web-platform/infra/` file, no filter-listed `tests/scripts/lib/` file, no apply workflow yml), so no apply run fires and AC-16 is deferred to #14436. Do not open a routing fix-forward PR.
 - [ ] 6.2 Class R reads:
   - [ ] the env secrets are exactly the 3 names;
   - [ ] the environment is re-verified: reviewer, `prevent_self_review=false`, `{main}`;

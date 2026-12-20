@@ -1,5 +1,5 @@
 ---
-title: "feat: Credential Broker PR-3d remainder PR 2 — FR-S2 fork-object read probe (public pair) + egress-injector watch Sentry routing"
+title: "feat: Credential Broker PR-3d remainder PR 2 — FR-S2 fork-object read probe (public pair); egress-injector watch Sentry routing reverted to #14436"
 type: feat
 date: 2026-12-17
 slug: feat-credential-broker-pr3d-remainder-pr2
@@ -379,7 +379,7 @@ on the pushed head, plus `plan_pr` for Sentry green after regeneration.
 
 **Phase 6 — Post-merge (agent; ship/postmerge).**
 
-- **Apply runs.** None expected (amended 2026-12-20, SHIP-AC8-R2). After the revert this merge changes no path under `apps/web-platform/infra/`, so neither `apply-sentry-infra` nor `apply-web-platform-infra` fires and there is nothing to read. Do not open a routing fix-forward PR: the routing is #14436.
+- **Apply runs.** None expected (amended 2026-12-20, SHIP-AC8-R2). After the revert this merge matches neither apply workflow's `on.push.paths` (no `apps/web-platform/infra/` file, no filter-listed `tests/scripts/lib/` file, no apply workflow yml), so neither `apply-sentry-infra` nor `apply-web-platform-infra` fires and there is nothing to read. Do not open a routing fix-forward PR: the routing is #14436.
 - **Class R reads before dispatch.**
   - `gh secret list --env fr-s2-probe` shows exactly 3 names.
   - The environment is verified again (CLO-Q4.6): the required reviewer is unchanged, `prevent_self_review=false`, and the branch policy is `{main}`.
@@ -806,7 +806,7 @@ The bootstrap go (OP-GO-BOOTSTRAP, `scripts/fr-s2-fixture-bootstrap.sh all`) is 
   - environment re-verified: the reviewer, `prevent_self_review=false`, policy `{main}`;
   - fork public, parent correct, author constant;
   - SHA absent from the parent mirror;
-  - no apply run is read (amended 2026-12-20, SHIP-AC8-R2: this merge touches no `apps/web-platform/infra/` path, so neither apply workflow fires);
+  - no apply run is read (amended 2026-12-20, SHIP-AC8-R2: this merge matches neither apply workflow's `on.push.paths` (no `apps/web-platform/infra/` file, no filter-listed `tests/scripts/lib/` file, no apply workflow yml), so neither apply workflow fires);
   - no prior completed `scope=public_pair` comment, unless it was inconclusive.
 
   Non-success outcomes follow the Phase 6 branches. After the operator's environment approval and run completion, it posts ONE #13946 comment containing only the `FR_S2 …` outcome lines, the run id, the date and the sentence "public pair: harness validation; FR-S2 not discharged; private pair outstanding".

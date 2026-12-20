@@ -32,7 +32,7 @@ soleur:plan, soleur:plan-review, soleur:deepen-plan; agents repo-research-analys
 - Pending: 2.5 OP-GO-BOOTSTRAP hold; 3.4 first scheduled check-in (2026-12-18 06:17 UTC) read before ready; 3.5; 5.6-5.7; Phase 6 post-merge.
 
 ## Ship Phase (2026-12-18)
-- Status: draft exit — ready HELD by CTO ruling SHIP-AC8 until the 2026-12-19 06:17 UTC scheduled check-in of `scheduled-egress-injector-watch` reads `ok` (no ok by the 2026-12-20 cycle: revert routing to unrouted + follow-up).
+- Status: draft exit — ready HELD by CTO ruling SHIP-AC8 until the 2026-12-19 06:17 UTC scheduled check-in of `scheduled-egress-injector-watch` reads `ok` (no ok by the 2026-12-20 cycle: revert routing to unrouted + follow-up). Superseded 2026-12-20: both cycles read `error`, SHIP-AC8-R2 reverted the routing (21bfdd73f9, follow-up #14436), and this hold no longer applies.
 - Gates passed: trailer-parse, review evidence (full 13/13), preflight (Check 10 ran sandboxed: `1` RC 0), review-findings exit (0), technical-ruling (25 rows), merge-base lints, format-lint, counsel (skip), deploy-fix (n/a), CMO (skip).
 - Net-issue-flow: +1 from #14393 (REVIEW-ESC-1 leftovers) — override in PR body; #14394 (action-required operator holds) is Mandated-By exempt via `Tracks #14394`.
 - Local affected battery hung (bash spin after enumeration, outer timeout never fired) — killed; infra runner re-run separately. CI `test` red is the draft light battery ("full battery owed at ready"); `deploy-script-tests (1/4)` red was `web-host-provisioner-parity-mutation` 720s timeout (unrelated suite) — rerun requested.

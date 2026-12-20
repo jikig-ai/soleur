@@ -1,4 +1,4 @@
-# Decision Challenges — Credential Broker PR-3d Remainder PR 2 (FR-S2 probe + egress-injector watch routing)
+# Decision Challenges — Credential Broker PR-3d Remainder PR 2 (FR-S2 probe; egress-injector watch routing reverted to #14436)
 
 Feature: `feat-one-shot-credential-broker-pr3d-remainder-pr2-11637` (Ref `#11637`, Ref `#13946` item 4, draft PR `#14350`)
 Date: 2026-12-17
