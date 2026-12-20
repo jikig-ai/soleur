@@ -36,7 +36,7 @@ See brainstorm: `knowledge-base/project/brainstorms/2026-12-18-openrouter-hosted
 - Reuse the existing encrypted key custody, tenant-scoped lease, OpenCode launcher, credential deny census, egress resolver, settings enumeration, and route-decision audit framework.
 - Complete the shared OpenCode customer-production prerequisites before any real credential or customer-data enablement.
 - Add one explicitly selected fixed-model customer-BYOK OpenRouter route after written custody and customer-authorization requirements are satisfied.
-- Produce a separate, estimated Phase 2 design for Soleur-paid Model 1 with per-tenant Soleur-owned keys, founder caps, managed onboarding, and legal/vendor onboarding.
+- Produce a separate, estimated Phase 4 design for Soleur-paid Model 1 with per-tenant Soleur-owned keys, founder caps, managed onboarding, and legal/vendor onboarding.
 - Keep OpenRouter and the selected model invisible infrastructure; do not introduce a provider marketplace or silent model substitution.
 
 ## Non-Goals
@@ -54,39 +54,39 @@ See brainstorm: `knowledge-base/project/brainstorms/2026-12-18-openrouter-hosted
 
 ### FR1: Fixed-model selection
 
-Operator approved `mistralai/mistral-5-flash` as the Phase 1 candidate on 2026-12-18, subject to compatibility, tool/reasoning, legal, and cost verification. Current OpenRouter catalogs list the model, but it is absent from OpenCode v2.5.1’s bundled models.dev snapshot. Prove catalog refresh or explicit model configuration, actual inference and response `model`, tool calling, structured outputs, reasoning, streaming, and usage/cost fields before selection is final. The dated canonical slug returned 404 during research; do not assume it is routable. If refresh or explicit configuration cannot provide deterministic day-one behavior, budget a binary bump and full requalification.
+Operator approved `mistralai/mistral-5-flash` as the Phase 1 candidate on 2026-12-18, subject to compatibility, tool/reasoning, legal, and cost verification. CTO’s complete v2.5.1 snapshot check found zero candidate occurrences and ruled on 2026-12-19 that a constrained, server-owned, atomic, versioned model-config writer is required; no binary bump is approved now. Prove schema-constrained config, route/model/config/evidence/binary/package binding provenance, actual inference and response `model`, upstream endpoint, one-attempt/no-fallback behavior, tool calling, structured outputs, reasoning, streaming, and usage/cost fields before selection is final. The dated canonical slug returned 404; catalog metadata is not inference evidence. If the writer cannot express required controls or measured inference fails, trigger re-estimation for a binary bump and full requalification.
 
 ### FR2: One provider write path
 
-Add OpenRouter to the existing provider union/configuration, database provider check, and token-validation path. Prefer the generic Connected Services `/api/services` flow where it satisfies the UX; do not also extend `/api/keys` unless that separate rotation path is explicitly required.
+Add OpenRouter to the existing provider union/configuration, database provider check, and token-validation path only through the generic Connected Services `/api/services` flow. Add and test a server-side write gate before provider registration; client-side hiding is not a boundary. Keep `/api/keys` unchanged.
 
 ### FR3: Customer-BYOK lease and route
 
-Add an OpenRouter BYOK route with the selected model, `OPENROUTER_API_KEY`, billing mode `byok`, exact egress hosts, and a register cell. Prove correct tenant-row selection, missing/invalid-key behavior, rotation/revocation, logout, and no fallback to a Soleur key.
+Add an OpenRouter BYOK route with the selected model, `OPENROUTER_API_KEY` for synthetic fixtures, billing mode `byok`, measured exact egress hosts, and a register cell. Production uses CTO T3’s credential/inference broker or proxy, not direct env-shaped delivery. Prove correct tenant-row selection, missing/invalid-key behavior, rotation/revocation, logout, atomic per-request cap reservation/settlement, and no fallback to a Soleur key or alternate credential path.
 
 ### FR4: Shared OpenCode production enablement
 
-Complete the shared real-sandbox boundary or CTO-recorded measured equivalent, customer-qualification and cap policy, live conversation/routine dispatch caller, registry/flag enablement, and production route-decision observability sink before customer production use.
+Complete the shared real-sandbox boundary or CTO-recorded measured equivalent, explicit model-config writer and binding provenance, production broker and per-request cap ledger, authoritative cap/residency loaders, live conversation/routine lifecycle callers, registry/flag enablement, mandatory production observability, and usage/cost persistence before customer production use.
 
 ### FR5: Provider qualification
 
-Run the existing synthetic decoy, lease, launcher, deny-census, egress, and route tests with OpenRouter values. Before real credentials, record provider-specific real-sandbox evidence proving the key reaches OpenRouter but not Bash tools, `/proc`, tenant-readable files, argv, or logs. Add the provider to the env-shape approved set only after that evidence passes.
+Run the existing synthetic decoy, lease, launcher, deny-census, egress, and route tests with OpenRouter values. Satisfy CLO L1–L3 before any real or test credential. Then record provider-specific real-sandbox evidence proving the key reaches OpenRouter only through the approved broker and not Bash tools, `/proc`, tenant-readable files, argv, logs, transcripts, session DB, or crash artifacts. Env shape remains synthetic-only; production approval applies only to the proven broker shape.
 
-### FR6: Customer-direct BYOK legal and disclosure path
+### FR6: Hosted-BYOK legal and disclosure path
 
-Obtain written OpenRouter confirmation for Soleur’s key custody/leasing model and explicit customer authorization. Verify upstream routing/fallback, retention/ZDR declarations, deletion, incident handling, and residency behavior. Preserve the customer-direct relationship; reclassify and expand review if Soleur instead uploads credentials into its own OpenRouter organization.
+CLO ruled on 2026-12-19 that customer-direct billing does not remove Jikigai from processing. Obtain written role allocation and exact lifecycle permission for customer, Jikigai, OpenRouter, Mistral, and any Customer Controllers, plus explicit customer authorization and current account-specific DPA/EU/transfer instruments. Cover validation before encryption, storage/decryption/five-minute leases/delivery, rotation/revocation/deletion/backups/offboarding, logout with issued leases and in-flight work, provider propagation, transient memory residue, content transmission, and international transfers. Verify upstream routing/fallback, retention/ZDR declarations, deletion, incident handling, and residency behavior. Reclassify and expand review if Soleur instead uploads credentials into its own OpenRouter organization.
 
 ### FR7: Settings, audit, and error behavior
 
-Expose the generic eligibility row and blockers through the existing settings projection. Verify OpenRouter provider/model/billing/data-class fields in route-decision events and preserve token/cost/error fields through NDJSON translation. Cover invalid-key, rotation, refusal, and cap-alert behavior without building a new observability pipeline.
+Expose the generic eligibility row and blockers through the existing settings projection. Verify OpenRouter provider/model/billing/data-class/config/evidence fields in mandatory route-decision events and preserve reported/estimated/unavailable token, cost, error, retry, and in-flight fields through NDJSON translation, the OpenCode WS mapper, and client/status projections. Use the existing Better Stack/Sentry surfaces with WARN/ERROR admission, pseudonymization, and `ops@jikigai.com` alerts; sink failure stops new requests. Cover invalid-key, rotation, refusal, and cap-alert behavior without building a parallel observability pipeline.
 
-### FR8: Phase 2 managed Model 1
+### FR8: Phase 4 managed Model 1
 
-Produce a separate Phase 2 architecture and estimate for per-tenant Soleur-owned OpenRouter keys or workspaces, independent revocation/rotation, founder-cap enforcement, credential delivery, managed onboarding, and usage attribution. Resolve reseller/terms, current DPA, subprocessor, upstream-provider, residency, cap-overage, and Gate A requirements before managed customer processing.
+Produce a separate Phase 4 architecture and estimate for CTO T7’s conditional Connect customer organizations with parent billing and per-customer management keys behind protected provisioning/inference brokers, independent revocation/rotation, founder-cap enforcement, credential delivery, managed onboarding, and usage attribution. Design a protected provisioning control plane for initial management-key automation without keys in Terraform state, and prove one-time-key replay/recovery plus purpose-separated management/inference metadata so the current provider upsert cannot overwrite or lease one key type as the other. Ordinary workspaces, direct Terraform initial-key handling, and alternate key stores are not fallbacks. Resolve reseller/terms, Connect entitlement, current DPA, subprocessor, upstream-provider, residency, cap-overage, and Gate A requirements before managed customer processing.
 
 ### FR9: UI flows and wireframes
 
-Cover only the affected Connected Services connection/rotation/revocation/status/error states and Phase 2 managed-onboarding/spend-cap explanation. Reuse existing patterns; do not invent a provider marketplace. Commit the required `.pen` wireframe artifact and screenshots before planning handoff, with no real credentials or customer data.
+Cover only the affected Connected Services connection/rotation/revocation/status/error states and Phase 4 managed-onboarding/spend-cap explanation. Reuse existing patterns; do not invent a provider marketplace. Preserve the original `.pen` baseline and commit the required revised delta `.pen` artifact and screenshots before planning handoff, with no real credentials or customer data.
 
 ### Wireframe traceability
 
@@ -108,7 +108,7 @@ Source: `knowledge-base/product/design/hosted-opencode/openrouter-connection-and
 
 ### TR1: Reuse boundaries
 
-Use `PROVIDER_CONFIG` and the existing Connected Services path where possible, `createOpencodeByokProviderForUser(userId, providerId)`, the route-driven launcher environment, derived sandbox deny census, exact-host egress evidence, and existing route-decision events. Any new subsystem requires an explicit plan-time justification.
+Use `PROVIDER_CONFIG` and the existing Connected Services path with a server-side write gate, `createOpencodeByokProviderForUser(userId, providerId)`, the route-driven launcher, derived sandbox deny census, exact-host egress evidence, settings projection, and existing route-decision events. CTO T3’s broker/proxy and cap ledger are justified net-new mechanisms because per-dispatch checks and direct env delivery cannot provide atomic per-model-request reservation or endpoint enforcement; they extend the existing custody/lease/egress/audit interfaces rather than creating parallel subsystems. Any other new subsystem requires explicit plan-time justification.
 
 ### TR2: Fail-closed enablement
 
@@ -120,7 +120,7 @@ Pin approved models/providers and disable unreviewed fallback/Auto Router where 
 
 ### TR4: Spend and cap semantics
 
-Define the BYOK cap policy while the current all-model cap loader returns `false`. For Model 1, verify whether OpenRouter workspace budgets can finish in-flight requests after the cap and reconcile that with the “no surprise overages” commitment before enablement.
+CTO T3/T5 requires a default-zero explicit per-tenant BYOK budget with atomic estimated-cost reservation before every new model request through the production broker, idempotent settlement/reconciliation, and an authoritative workspace/organization residency source. The customer promise is “stop new requests,” not “maximum final spend”: dispatched work may finish, usage may arrive late, and provider revocation can propagate for up to 300 seconds. Unavailable price, tokens, or cost is `UNKNOWN`, never zero, and blocks new paid requests. The operator approved customer-direct payment of all usage including in-flight/late overage; CFO review is pending. For Model 1, verify Connect/budget in-flight behavior before enablement.
 
 ### TR5: Legal and compliance artifacts
 
@@ -136,48 +136,49 @@ Run affected route-config, credential-provider, credential-gauntlet, launcher/ad
 
 ## Planning Estimates
 
-- Synthetic prototype: **2–3 engineering days**.
-- OpenRouter BYOK increment after shared enablement: **3–5 engineering days**; **1–3 days** is only the best-case code/config/CI subset.
-- Shared OpenCode production residual: **5–10 engineering days**; full #9773 instead of a measured equivalent is weeks-scale and outside that range.
-- All-in BYOK engineering from current `main`: **8–15 days**.
-- BYOK legal/compliance: **3–6 internal person-days** plus review; Model 1: **6–12 person-days** plus specialist review.
-- External legal/vendor waiting is separate from engineering and internal compliance. A binary bump adds **1–3 days** and invalidates affected qualification.
-- Phase 2 Model 1 engineering requires a fresh estimate after its managed-key, cap, and credential-delivery architecture is selected.
+- **CTO T25 withdrew the 10–18-day envelope and every component range as confirmed estimates.** Phases 1, 2, and 3 are each **UNESTIMATED**. The earlier 8–15-day and 2–3/5–10/3–5 figures are withdrawn history only; no revised numeric range is approved.
+- **Required estimation method:** assign every capability and acceptance criterion one owner and one unique work package; classify existing unchanged, reuse with adaptation, net-new, or external dependency; estimate adaptation, integration, threat modeling, migrations, positive/negative tests, telemetry, operational evidence, and documentation; count shared suites once and later phases only their deltas; sum unique packages for engineering person-days and derive elapsed schedule from the critical path. Recalibrate from Phase 1 actuals and after any binary, model, package, host, or recovery-scope change. Never convert file count directly to days.
+- **Separate estimates:** design-delta completion, plan/domain/architecture review, QA/accessibility/browser verification, internal legal/compliance, external legal/vendor waiting, full #9773, triggered requalification, and production rollout evidence. External waiting is elapsed time, not engineering effort. Earlier 3–6/6–12 internal-compliance figures are unconfirmed hypotheses. External-counsel spending remains **US$0 for now** by operator decision.
+- CTO selected no binary bump now. Any later bump, requalification, review, rollout, and existing-run migration requires a fresh estimate; the earlier 1–3-day mechanics figure is withdrawn history.
+- Phase 4 Model 1 engineering, including initial Connect management-key automation and one-time-key recovery, requires a fresh architecture and estimate.
 
-## Domain Review (carry-forward)
+## Domain Review (2026-12-19)
 
-- **CTO:** reuse the merged framework; complete shared production residuals separately from the OpenRouter increment. Rule on the sandbox equivalent, BYOK cap policy, credential shape, binary compatibility, and dispatch/observability wiring.
-- **CPO:** Model 1 remains the Segment B default; BYOK is a time-boxed exception. Keep provider/model invisible and require explicit fixed-model and phase-timing decisions.
-- **CLO:** draft assessment only. BYOK needs written custody permission and customer-direct evidence; Model 1 needs reseller/terms, current DPA, subprocessor, upstream, residency, cap, and Gate A resolution. CLO sign-off is required before real credentials or customer data.
-- **COO:** provider onboarding is configuration, existing gauntlet evidence, CI, and rollout verification when the shared environment is ready. External waiting and shared blockers are not OpenRouter engineering.
+- **CTO:** T1–T8 are ruled. Hosted-OpenCode-only credential use, explicit config writer/provenance, production broker with atomic per-request caps, measured sandbox evidence, default-zero tenant budgets, mandatory Better Stack/Sentry telemetry, conditional Connect architecture, and measured task-basket approval are required. Production flags and credential paths remain off.
+- **CPO:** conditional GO only for flag-off synthetic work after plan gates; shared enablement is HOLD and customer BYOK/Model 1 are not approved. Model 1 remains the Segment B default; BYOK has operator-approved conditional charter terms but still needs CPO sign-off.
+- **CLO:** L1–L4 are ruled **BLOCKED**. Hosted BYOK still involves Jikigai processing despite customer-direct billing. Written role/lifecycle permission, explicit customer authorization, current executed instruments, candidate license/ZDR/commercial evidence, and Model 1 reseller permission are required. See `decision-challenges.md` §CLO Rulings.
+- **COO/IaC:** initial management-key automation is missing and web-2 lacks static-allowlist delivery. Use coherent image bake plus gated `web_host_replace`, not hot delivery, manual SSH, or dashboard steps. CTO T23 holds apply until strict post-apply identity/readiness/file/probe checks are wired and mutation-tested; best-effort boot trails and skipped exit 0 are insufficient. Phase 4 also requires one-time-key recovery and purpose-separated custody.
+- **CFO:** CTO T25 withdrew the 10–18-day envelope and every component range; all phases are UNESTIMATED pending bottom-up WBS estimation. Review/QA/design/requalification and newly ruled broker/ledger/control-plane work remain separate estimates.
+- **SpecFlow/UX:** revised frames 02–11, six refusal variants, accessibility/flow review, honest Jikigai-custody and stop-new-request copy, value-focused notices, and the operator-approved BYOK cap state are required.
 
 ## Visual Design
 
-Operator approved the 11-screen Solar Forge / dark-gold cost-time-risk-card direction on 2026-12-18.
+Operator approved the original 11-screen Solar Forge / dark-gold cost-time-risk-card direction on 2026-12-18 as `design-target-flag-off` only.
 
-- `.pen` source: `knowledge-base/product/design/hosted-opencode/openrouter-connection-and-managed-onboarding.pen`
-- Screenshots: `knowledge-base/product/design/hosted-opencode/screenshots/` (11 PNGs)
+- Original `.pen` source, preserved unchanged: `knowledge-base/product/design/hosted-opencode/openrouter-connection-and-managed-onboarding.pen`
+- Original screenshots: `knowledge-base/product/design/hosted-opencode/screenshots/` (11 PNGs)
 - Assumptions and verification: `knowledge-base/product/design/hosted-opencode/openrouter-connection-and-managed-onboarding.md`
-- Verification: 108,118-byte source, 11 top-level frames, SHA-256 `2b31fed957dae6922b240ccf7b9b4578a75c3d1416313c838dceed75459f6c43`; no measured clipping; all PNGs verified at 4320 px width.
-- Automatic `xdg-open` timed out; the operator reviewed the supplied screens and explicitly approved continuation.
+- Original verification: 108,118-byte source, 11 top-level frames, SHA-256 `2b31fed957dae6922b240ccf7b9b4578a75c3d1416313c838dceed75459f6c43`; no measured clipping; all PNGs verified at 4320 px width.
+- Required delta: `knowledge-base/product/design/hosted-opencode/openrouter-connection-and-managed-onboarding-delta-2026-12-18.pen`, with revised frames 02–11, six refusal variants, accessibility/flow fixes, CLO custody wording, and a BYOK cap state after cap policy is decided. It is not yet committed; Pencil recovery is in progress.
 
 ## Open Questions
 
-- Does pinned OpenCode v2.5.1 resolve `mistralai/mistral-5-flash` after refresh or explicit configuration, or is a binary bump and requalification required? The candidate is absent from the bundled snapshot and its dated slug returned 404.
-- Is customer BYOK approved as a time-boxed design-partner exception, and when does Phase 2 start?
-- Does env-shape delivery pass, or is a proxy required?
-- Is full #9773 required or is a CTO-recorded measured equivalent sufficient?
-- What BYOK cap policy and production route-decision sink/dispatch caller are required?
-- What external-counsel budget and standard-versus-custom OpenRouter terms are approved?
+- Can the candidate satisfy CLO L1’s written license, commercial, attribution, endpoint/ZDR, and actual-response requirements? Missing evidence requires rejection and new explicit operator candidate approval.
+- What current account-specific contracts and customer authorizations satisfy CLO L2/L3, and how is the 2027-01-03/2027-01-10 transition re-review automated?
+- Will CPO approve the exception charter/shared enablement and will CFO approve customer financial terms and the re-estimated WBS? Operator conditional terms are recorded but do not clear these holds.
+- What standard-versus-custom OpenRouter terms are required under the operator’s US$0-for-now external-counsel budget, and when must that budget be revisited?
+- Can the required design delta be saved and verified after Pencil recovery, with the approved cap state and required notices?
+- What owner-per-work-package bottom-up estimate results from the final CTO/CLO/COO file map and IaC review? CTO T25 approved no numeric range, so each phase remains UNESTIMATED until that work exists.
 
 ## Acceptance Criteria
 
-- [ ] Fixed model and binary compatibility are recorded.
-- [ ] One provider write path and the OpenRouter route/register/egress records are implemented and tested.
+- [ ] Fixed model and binary compatibility are recorded through the explicit versioned config writer and binding provenance; CLO L1 evidence is complete or the candidate is rejected and explicitly re-approved by the operator.
+- [ ] One server-gated `/api/services` provider write path and the OpenRouter route/register/egress records are implemented and tested; `/api/keys` remains unchanged and legacy injection is independently excluded without a deny-census gap.
 - [ ] Synthetic prototype evidence is committed without real keys or customer data.
-- [ ] Shared OpenCode production prerequisites and live dispatch/observability wiring are complete.
-- [ ] Provider-specific real-sandbox credential and egress evidence passes before real credentials.
-- [ ] BYOK written custody/customer authorization and disclosure requirements are satisfied.
-- [ ] Phase 2 has a separately estimated managed-key/cap/proxy architecture and all Model 1 legal gates are resolved before managed processing.
-- [x] Required `.pen` wireframes and screenshots are committed.
-- [ ] Affected test/observability evidence is committed.
+- [ ] Shared OpenCode production prerequisites, binding migration, production broker/per-request cap ledger, live lifecycle dispatch, and mandatory observability wiring are complete and independently approved.
+- [ ] CLO L2/L3 role, lifecycle, customer-authorization, and current-instrument requirements pass before any real or test credential; provider broker real-sandbox credential/egress evidence then passes.
+- [ ] BYOK exception charter and disclosure requirements are approved; cap wording is “stop new requests,” with atomic reservation, in-flight exposure, late usage, and customer-paid overage behavior disclosed.
+- [ ] Phase 4 has a separately estimated Connect/control-plane architecture with proven one-time-key recovery, purpose-separated management/inference custody, no keys in Terraform state, and all Model 1 legal gates resolved before managed processing.
+- [x] Original 11-frame `.pen` baseline and screenshots are committed and preserved.
+- [ ] Required revised delta `.pen`, screenshots, accessibility review, and flow review are committed.
+- [ ] Affected test/observability evidence and the bottom-up WBS estimate are committed.
