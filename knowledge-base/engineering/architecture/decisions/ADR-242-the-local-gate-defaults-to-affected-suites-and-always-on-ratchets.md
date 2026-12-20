@@ -1345,3 +1345,37 @@ not restated here.
   cap (3600 s first run, 7200 s raised or load-gated) is read from its recorded start, never counted in conversation. Worst case for the ready path is about 5.5 h of wall clock.
 - **Unchanged.** A RED run is never retried. Ready still requires `RATCHET_LANE verdict=PASS`, and the required
   `test` context stays the only merge gate. `COND_TIMEOUT` stays 900 s.
+
+## Amendment — 2026-12-20 (#14399)
+
+The 2026-12-17 (#14319) amendment above names one table: `measured_s` came from `scripts/suite-durations.tsv`
+only. That left every infra and heavy suite at the flat 300 s bound, because their measured rows live in their own
+tables. This amendment widens the lookup; the formula, the explicit override (T10), the hint split, the ready-path
+retry sequence and the `COND_TIMEOUT` ceiling are unchanged. The rulings (R3-R6) and their reasons are in
+`knowledge-base/project/specs/archive/20261220-155620-feat-one-shot-14399-ratchet-infra-duration-bound/decision-challenges.md`.
+
+- **Declared tables.** The lane declares one array, `SUITE_DURATION_TABLES`, in this order:
+  `scripts/suite-durations.tsv` (group=light), `apps/web-platform/infra/suite-durations.tsv` (group=infra),
+  `scripts/suite-durations-heavy.tsv` (group=heavy). Heavy is included so that every tracked table has a reader
+  (the parity row below). Today it changes no bound: `run-all.sh` is never a branch member, and its other rows are
+  `run_suite` labels of heavy-group suites, which the lane skips as `needs-deps` while the probe is whole and cannot
+  key by label when it is degraded.
+- **Precedence.** An exact repo-path row in any table wins over every `run_suite` label row. With no path row, the
+  first label row in declared order is used. A key present in two tables resolves in declared order.
+- **Readable tables only.** Each readable table is passed to the one lookup; a missing table is skipped and does not
+  hide the others. No readable table leaves the flat member timeout.
+- **Parity.** Arm 30 of `scripts/pre-push-ratchet-lane.test.sh` fails when the tracked `*suite-durations*.tsv` set
+  and the declared array differ, so a new per-group table cannot be committed without a lane reader. The check sees
+  only names matching that glob: a duration table committed under another name has no parity check.
+- **One key, one table.** Arm 30 also fails when any key appears in more than one tracked table (ruled by the CTO
+  agent, 2026-12-20). `scripts/workflow-consumer-suites.sh` reads `scripts/suite-durations*.tsv` first-wins in glob
+  order (heavy before scripts), so without this check the two readers could pick different rows for a duplicate.
+  With it, lookup order cannot change the value either reader gets. Two differences remain on purpose: that reader
+  prices `estimate` rows and does not read the infra table (infra-registered suites are skipped there and cost
+  nothing), while `branch_bound` reads `measured` rows only.
+- **Budget.** The 1800 s `LANE_BUDGET` is unchanged. Longer derived bounds can spend more of it, and
+  `PREPUSH_LANE_BUDGET` stays the only budget control. The budget is checked only before each dispatch, in the
+  conditional and branch loops alike, so the worst-case lane time is `LANE_BUDGET + COND_TIMEOUT`, about 2700 s at
+  the defaults. That is by design (ruled by the CTO agent, 2026-12-20): clamping a member's bound to the remaining
+  budget would stop a suite before its measured time and bring back the false timeouts this amendment removes. A
+  deadline cap, if one is ever wanted, is a separate change covering both loops.
