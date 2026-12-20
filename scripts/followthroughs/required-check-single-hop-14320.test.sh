@@ -85,6 +85,10 @@ mkdir -p "$STUBBIN"
 cat >"$STUBBIN/gh" <<'STUB'
 #!/usr/bin/env bash
 FX="$(cat "$(dirname "$0")/fx")"
+# The stub writes only into a case fixture dir new_case created; anything else
+# (an empty or foreign fx file) stops it before its first write.
+case "$FX" in */case-*/fx) [[ -d "$FX" ]] || { echo "stub gh: fixture dir [$FX] missing" >&2; exit 65; } ;;
+  *) echo "stub gh: refusing fixture dir [$FX]" >&2; exit 65 ;; esac
 refuse() { printf 'REFUSED %s\n' "$*" >>"$FX/refused.log"; exit 64; }
 [[ "$#" -eq 2 && "$1" == "api" ]] || refuse "$@"
 ep="$2"
@@ -334,7 +338,7 @@ want_rc 2 R4; want_grep R4 '^NOT YET: 5 of 6 cells hold >= 5 runs'
 want_line R4 "cell vendor-pin-verify.yml pull_request sampled=4"
 
 row "4b a cell with no runs at all inside the deadline -> 2"
-new_case r4b; all_cells 5; rm -f "$FX/runs-apply-sentry-infra.yml-merge_group.json"; run_probe
+new_case r4b; all_cells 5; assert_fixture_dir "$FX"; rm -f "$FX/runs-apply-sentry-infra.yml-merge_group.json"; run_probe
 want_rc 2 R4b; want_line R4b "cell apply-sentry-infra.yml merge_group sampled=0"
 
 row "5 a pre-floor run carrying detect-changes is outside the window -> 0"

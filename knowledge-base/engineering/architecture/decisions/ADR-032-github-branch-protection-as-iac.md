@@ -1442,6 +1442,19 @@ eviction recorded for `tenant-integration.yml` at #7986/#8048). The verify step 
 group means no eviction at all. Superseded PR runs are still reaped
 by `cancel-superseded-pr-runs.yml` (ADR-216).
 
+**Anchor coverage is derived (#14395).** Since the step gate makes a narrow anchor a green check that
+never ran the gate, `tests/scripts/test-single-job-required-gates.sh` derives the files each job reads.
+That set is the job's own workflow file, the files its run text names and the files those scripts reach, its
+working-directory trees, its globs and its NOTICE entries. The test asserts each file against the job's
+own detect regex. The anchor-surface rule above ("document every accepted gap") has two
+slots there:
+- `L_EXCLUDE` holds a file the job only names in a message. It reds if the file is named on any other line.
+- `L_ACCEPTED` holds a file the job reads but deliberately leaves unanchored. It must name the required
+  check that covers that file instead. Today that is `incident/NOTICE`, which TS6 of
+  `vendor-bundle-coverage.test.sh` forbids enrolling and TS4 covers.
+
+Both slots red when an entry stops being derived.
+
 **Not an ADR-276 stage.** This removes runner acquisitions inside three workflows. It changes no pool,
 kill switch or census, so ADR-276 Decision 3(g) does not apply.
 

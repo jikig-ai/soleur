@@ -33,7 +33,7 @@ set -uo pipefail
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 
 python3 -I - "$REPO_ROOT" <<'PYEOF'
-import copy, os, re, subprocess, sys, tempfile
+import copy, glob, os, re, subprocess, sys, tempfile
 import yaml
 
 ROOT = sys.argv[1]
@@ -765,31 +765,51 @@ report(norm_if("${{ always() }}") == "always()" and norm_if(" a  &&\n b ") == "a
        "norm_if strips a whole wrapper and collapses whitespace")
 
 # ── L-row: the anchors cover every repo file the job executes or reads ──────
-# Derived, not hand-listed (a hand list is how three files were missed; #14395
-# fix rounds). Every path-shaped token in the job's run: text resolves against
-# the repo root; every token in a reached .sh/.py body resolves against that
-# script's dir, the root, and any directory the body names (so
-# `filter_dir="$(dirname ...)/../tests/scripts/lib"` + `"$filter_dir/x.jq"` and
-# `$SCRIPT_DIR/../NOTICE` both resolve). Whole-line comments are stripped. A
-# token that does not resolve to a file is not a reference, so an EXPLICIT
-# callee form (bash/source/python3/-f <path>, ${GITHUB_WORKSPACE}/<path>,
-# "$HERE/x") that names a missing file is reported as missing (TD-3). A
-# synthetic tree pins the closure itself (TD-2): one callee per form.
-TOKEN = re.compile(r"(?:\.\./|[A-Za-z0-9_])[A-Za-z0-9_./-]*")
-REF_WS = re.compile(r"\$\{GITHUB_WORKSPACE\}/([A-Za-z0-9_./-]+\.(?:sh|py|jq|json))")
-REF_REL = re.compile(r"(?:\bbash|\bpython3|\bsource|-f)\s+\"?((?:scripts|tests|plugins|\.github)/[A-Za-z0-9_./-]+\.(?:sh|py|jq))")
-REF_HERE = re.compile(r"(?:\bbash|\bsource|\bpython3|\.)\s+\"\$(?:\{?HERE\}?|\(dirname [^)]*\))/([A-Za-z0-9_.-]+\.(?:sh|py|jq))\"")
+# Derived, not hand-listed: a hand list missed three files (#14395). Sources of
+# the derived set, per job:
+#   * the job's own workflow file (GitHub reads it to run the job);
+#   * every path token in each step's run: text (the `id: filter` step is
+#     skipped: its grep pattern is the thing under test, and reading it would
+#     make every anchored file look derived), resolved against the repo root
+#     and the step's working-directory; a token holding `*` is globbed;
+#   * each reached .sh/.py body, whose tokens resolve against its own dir, the
+#     root and any directory the body names (`filter_dir="$(dirname ..)/../x"`
+#     then `"$filter_dir/y.jq"`, `$SCRIPT_DIR/../NOTICE`, `"$HERE/common"`);
+#   * every file under a step's working-directory (a terraform root, dotfiles
+#     like .terraform.lock.hcl included) and under a `uses: ./<dir>` action:
+#     read, not followed as code;
+#   * the `path:` entries of a reached NOTICE (vendoring manifest).
+# Whole-line comments are stripped. An explicit call (bash/source/python3/`.`/
+# jq -f) of a path that resolves nowhere is reported missing, as is a
+# working-directory or NOTICE entry that does not exist.
+# Not derived, by design: checkout-level inputs (.gitattributes) - a change that
+# breaks script bytes breaks every suite and reds the required `test` check;
+# Python os.path.join-split paths (none in these jobs).
+TOKEN = re.compile(r"(?:\.\./|[A-Za-z0-9_*])[A-Za-z0-9_./*-]*")
+CALL = re.compile(r"(?:\bbash|\bsource|\bpython3|^\s*\.|\bjq\s+-f)\s+\"?"
+                  r"(\$\{?[A-Za-z_]+\}?/|\$\(dirname [^)]*\)/)?([A-Za-z0-9_./-]+\.(?:sh|py|jq))\b", re.M)
 ANCHOR = re.compile(r"grep -qE '(\^\([^']*)'")
+MESSAGE = re.compile(r"\becho\b|\bprintf\b|::(?:error|warning|notice)::")
 
 
-# Reviewed exclusions: a resolved token the job never executes or reads; its
-# body is not followed. Each entry must still be derived (a stale entry reds
-# the coverage row).
+# Reviewed exclusions: a file the job only NAMES in a message line (a remedy
+# echo), never runs or reads. An excluded file reached by a token is neither
+# followed nor coverage-checked. The row reds when an entry is named on any line
+# that is not a message (it may be executed now) or is named nowhere (stale).
 L_EXCLUDE = {
     "sentry": {"tests/scripts/test-destroy-guard-counter-sentry.sh":
                "named only in scope-guard's remedy echo; the job never runs it"},
-    "rundevoo": {"infra/rundevoo-run/bootstrap.sh":
-                 "named only in an ::error:: remedy echo; the job never runs it"},
+}
+
+
+# Accepted gaps (ADR-032: record every accepted gap): a file the job reads but
+# deliberately does not anchor, each naming the REQUIRED check that covers it
+# instead. The entry must still be derived, or the row reds as stale.
+L_ACCEPTED = {
+    "vendor": {"plugins/soleur/skills/incident/NOTICE":
+               "the skills/*/NOTICE loop reads it, but it is a prose NOTICE that "
+               "vendor-bundle-coverage.test.sh TS6 forbids enrolling here; once it "
+               "gains upstream: frontmatter, TS4 there reds the required `test` check"},
 }
 
 
@@ -797,7 +817,9 @@ def strip_comments(text):
     return "\n".join(l for l in text.splitlines() if not l.lstrip().startswith("#"))
 
 
-def executed_files(steps, root=None, exclude=frozenset(), env=None):
+def executed_files(steps, root=None, exclude=frozenset(), env=None, default_wd=None):
+    """(files, missing, mentions): mentions maps each excluded path to the
+    stripped lines (run text and followed bodies) that name it."""
     root = root or ROOT
     rootp = os.path.realpath(root)
 
@@ -805,75 +827,129 @@ def executed_files(steps, root=None, exclude=frozenset(), env=None):
         a = os.path.realpath(os.path.join(root, rel))
         return a == rootp or a.startswith(rootp + os.sep)
 
-    def resolve(text, bases):
+    def isfile(rel):
+        return not rel.startswith("..") and inside(rel) and os.path.isfile(os.path.join(root, rel))
+
+    def norm(rel):
+        return os.path.normpath(rel)
+
+    def with_target(rel):
+        out = {norm(rel)}
+        if os.path.islink(os.path.join(root, rel)):  # a symlink: its target is read too
+            out.add(os.path.relpath(os.path.realpath(os.path.join(root, rel)), rootp))
+        return {r for r in out if isfile(r)}
+
+    def tokens(text):
         toks = set()
         for mt in TOKEN.finditer(text):
-            t = mt.group(0).rstrip("./") or mt.group(0)
-            if mt.start() and text[mt.start() - 1] == "$" and "/" in t:
-                # "$HERE/x.sh" -> "x.sh"; "$HERE/common" -> "common" is kept
-                # even with no "/" or "." (TD-7): it follows a directory var.
-                toks.add("$" + t.partition("/")[2])
-            else:
+            t, s0 = mt.group(0), mt.start()
+            t = t.rstrip("/")
+            if t.endswith(".") and not t.endswith(".."):
+                t = t[:-1]  # sentence punctuation, not part of the path
+            after_var = s0 >= 2 and text[s0 - 1] == "/" and text[s0 - 2] in "})"
+            if s0 and text[s0 - 1] == "$":
+                if "/" not in t:
+                    continue  # a bare $VAR
+                t, after_var = t.partition("/")[2], True
+            if "*" in t and ("**" in t or not re.fullmatch(r"[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.*-]+)+", t)):
+                continue  # a glob is read only under a literal first dir, never `**`
+            if t and (after_var or "/" in t or "." in t or "*" in t):
                 toks.add(t)
-        toks = [t.lstrip("$") for t in toks if t.startswith("$") or "/" in t or "." in t]
-        toks = [t for t in toks if t]
+        return toks
+
+    def resolve(text, bases):
+        toks = tokens(text)
         dirs, files = set(bases), set()
         for t in toks:
             for b in bases:
-                r = os.path.normpath(os.path.join(b, t))
-                if r.startswith("..") or not inside(r):
-                    continue
-                if os.path.isdir(os.path.join(root, r)) and "/" in t:
+                r = norm(os.path.join(b, t))
+                if ("/" in t or t == "..") and not r.startswith("..") and inside(r) \
+                        and os.path.isdir(os.path.join(root, r)):
                     dirs.add(r)
         for t in toks:
             for b in dirs:
-                r = os.path.normpath(os.path.join(b, t))
-                if not r.startswith("..") and inside(r) and os.path.isfile(os.path.join(root, r)):
-                    files.add(r)
+                if "*" in t:
+                    for g in glob.glob(os.path.join(root, b, t)):
+                        files |= with_target(os.path.relpath(g, root))
+                else:
+                    r = norm(os.path.join(b, t))
+                    if isfile(r):
+                        files |= with_target(r)
         return files
 
-    text = strip_comments("\n".join(x.get("run", "") for x in steps if isinstance(x.get("run"), str)))
-    todo = resolve(text, {"."})
-    missing = {p for rx in (REF_WS, REF_REL) for p in rx.findall(text)
-               if not os.path.isfile(os.path.join(root, p))}
-    # A step's working-directory (the terraform root) is read whole (TD-6).
+    def missing_calls(text, bases, found):
+        out = set()
+        for var, rest in CALL.findall(text):
+            if "$" in rest or "*" in rest:
+                continue
+            cands = [norm(os.path.join(b, rest)) for b in (bases if var else {"."} | set(bases))]
+            # A var-prefixed call resolves through whatever dir the var names:
+            # found if the resolver reached a file with that tail.
+            if var and any(f == rest or f.endswith("/" + rest) for f in found):
+                continue
+            if not any(isfile(c) for c in cands):
+                out.add(rest if not var else f"{var}{rest}")
+        return out
+
+    def walk(d):
+        out = set()
+        for dp, dn, fn in os.walk(os.path.join(root, d)):
+            dn[:] = [n for n in dn if n not in (".terraform", ".git")]
+            out |= {os.path.relpath(os.path.join(dp, n), root) for n in fn}
+        return out
+
+    texts, missing, todo, read_only = [], set(), set(), set()
     for x in steps:
-        wd = x.get("working-directory")
-        if not isinstance(wd, str):
+        senv = {**(env or {}), **(x.get("env") or {})}
+        wd = x.get("working-directory") or default_wd
+        bases = {"."}
+        if isinstance(wd, str):
+            w = norm(re.sub(r"\$\{\{\s*env\.([A-Za-z_]+)\s*\}\}",
+                            lambda m: str(senv.get(m.group(1), m.group(0))), wd))
+            if "${{" in w or not inside(w) or not os.path.isdir(os.path.join(root, w)):
+                missing.add(f"working-directory:{wd}")
+            else:
+                bases.add(w)
+                read_only |= walk(w)
+        u = x.get("uses")
+        if isinstance(u, str) and u.startswith("./"):
+            ud = norm(u)
+            if os.path.isdir(os.path.join(root, ud)):
+                read_only |= walk(ud)
+            else:
+                missing.add(f"uses:{u}")
+        if x.get("id") == "filter" or not isinstance(x.get("run"), str):
             continue
-        wd = re.sub(r"\$\{\{\s*env\.([A-Za-z_]+)\s*\}\}", lambda m: str((env or {}).get(m.group(1), m.group(0))), wd)
-        wd = os.path.normpath(wd)
-        if "${{" in wd or not inside(wd) or not os.path.isdir(os.path.join(root, wd)):
-            missing.add(f"working-directory:{x.get('working-directory')}")
-            continue
-        for dp, dn, fn in os.walk(os.path.join(root, wd)):
-            dn[:] = [n for n in dn if not n.startswith(".")]
-            todo |= {os.path.relpath(os.path.join(dp, n), root) for n in fn if not n.startswith(".")}
+        text = strip_comments(x["run"])
+        texts.append(text)
+        got = resolve(text, bases)
+        todo |= got
+        missing |= missing_calls(text, bases, got)
+    todo |= read_only
     seen = set()
     while todo:
         p = todo.pop()
-        if p in seen:
+        if p in seen or p in exclude:
             continue
         seen.add(p)
-        if p in exclude:
-            continue
         if os.path.basename(p) == "NOTICE":
-            # A vendoring manifest: its `path:` entries are files the verify
-            # step reads, relative to the NOTICE's dir (TD-6).
             nd = os.path.dirname(p) or "."
             for q in re.findall(r"^\s*-?\s*path:\s*(\S+)", open(os.path.join(root, p), errors="replace").read(), re.M):
-                r = os.path.normpath(os.path.join(nd, q))
-                (todo if os.path.isfile(os.path.join(root, r)) else missing).add(r)
-        if p.endswith((".sh", ".py")):
+                r = norm(os.path.join(nd, q))
+                if isfile(r):
+                    todo |= with_target(r)
+                else:
+                    missing.add(r)
+        if p.endswith((".sh", ".py")) and p not in read_only:  # a walked tree is read, not run
             body = strip_comments(open(os.path.join(root, p), errors="replace").read())
+            texts.append(body)
             d = os.path.dirname(p) or "."
-            todo |= resolve(body, {d, "."}) - seen
-            for c in REF_HERE.findall(body):
-                q = os.path.normpath(os.path.join(d, c))
-                if not os.path.isfile(os.path.join(root, q)):
-                    missing.add(q)
-            missing |= {q for q in REF_REL.findall(body) if not os.path.isfile(os.path.join(root, q))}
-    return {os.path.normpath(p) for p in seen}, sorted(missing)
+            got = resolve(body, {d, "."})
+            todo |= got
+            missing |= missing_calls(body, {d, "."}, got)
+    mentions = {e: [l.strip() for t in texts for l in t.splitlines() if os.path.basename(e) in l]
+                for e in exclude}
+    return {norm(p) for p in seen}, sorted(missing), mentions
 
 
 def one_anchor(run):
@@ -881,9 +957,11 @@ def one_anchor(run):
     return am[0] if len(am) == 1 else None  # exactly one anchor grep, or None
 
 
-def l_check(files, excl, pattern):
-    """(unanchored, stale exclusions): an exclusion must still be derived."""
-    return uncovered(files - excl, pattern), sorted(set(excl) - files)
+def l_check(files, pattern, mentions, accepted=frozenset()):
+    """(unanchored, stale exclusions or accepted gaps, excluded-but-not-message-only)."""
+    stale = sorted(e for e, ls in mentions.items() if not ls) + sorted(set(accepted) - files)
+    live = sorted(e for e, ls in mentions.items() if any(not MESSAGE.search(l) for l in ls))
+    return uncovered(files - set(accepted), pattern), stale, live
 
 
 def uncovered(paths, pattern):
@@ -891,7 +969,8 @@ def uncovered(paths, pattern):
                   if subprocess.run(["grep", "-qE", pattern], input=p + "\n", text=True).returncode != 0)
 
 
-# L-row closure self-test (TD-2): a synthetic tree with one callee per form.
+# L-row self-tests: a synthetic tree with one member per source and per
+# missing-call form, and the exclusion rules driven both ways.
 with tempfile.TemporaryDirectory() as sx:
     def put(rel, body):
         os.makedirs(os.path.dirname(os.path.join(sx, rel)), exist_ok=True)
@@ -900,54 +979,89 @@ with tempfile.TemporaryDirectory() as sx:
         'bash "$HERE/callee.sh"\n'
         'source "$HERE/common"\n'
         'filter_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/../lib/f" && pwd)"\n'
-        'jq -f "$filter_dir/x.jq" plan.json\n')
+        'jq -f "$filter_dir/x.jq" plan.json\n'
+        'UP="$(cd "$HERE/.." && pwd)"\n'
+        'bash "$UP/top/up.sh"\n'
+        'bash "${HERE}/gone2.sh"\n'
+        'echo "run scripts/mention.sh to fix it" >&2\n')
     put("scripts/callee.sh", "source scripts/deep.sh\n")
     put("scripts/deep.sh", "# bash scripts/comment-only.sh\nbash scripts/gone.sh\n")
     put("scripts/comment-only.sh", "true\n")
+    put("scripts/mention.sh", "bash scripts/never-followed.sh\n")
+    put("scripts/never-followed.sh", "true\n")
+    put("top/up.sh", "true\n")
     put("lib/f/x.jq", ".\n")
     put("plugins/p/scripts/n.sh", 'SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"\ncat "$SCRIPT_DIR/../NOTICE"\n')
-    put("plugins/p/NOTICE", "lifted-files:\n  - path: references/r.md\n")
+    put("plugins/p/NOTICE", "lifted-files:\n  - path: references/r.md\n  - path: references/gone.md\n")
     put("plugins/p/references/r.md", "x\n")
+    put("plugins/q/NOTICE", "x\n")
     put("scripts/common", "true\n")
     put("infra/x/main.tf", "x\n")
-    sx_files, sx_missing = executed_files(
-        [{"run": 'bash "${GITHUB_WORKSPACE}/scripts/entry.sh"\nbash plugins/p/scripts/n.sh'},
-         {"run": "terraform plan", "working-directory": "${{ env.D }}"}], root=sx, env={"D": "infra/x"})
+    put("infra/x/.terraform.lock.hcl", "x\n")
+    put("infra/x/helper.sh", "bash scripts/never-followed.sh\n")
+    put(".github/actions/a/action.yml", "x\n")
+    put("lib/filteronly", "x\n")  # named only by the filter step's pattern
+    steps = [{"id": "filter", "run": "grep -qE '^(lib/filteronly$)' x"},
+             {"run": 'bash "${GITHUB_WORKSPACE}/scripts/entry.sh"\nbash plugins/p/scripts/n.sh\n'
+                     'for n in plugins/*/NOTICE; do :; done'},
+             {"run": "terraform plan", "working-directory": "${{ env.D }}"},
+             {"uses": "./.github/actions/a"}]
+    sx_files, sx_missing, sx_ment = executed_files(steps, root=sx, env={"D": "infra/x"},
+                                                   exclude={"scripts/mention.sh"})
     want = {"scripts/entry.sh", "scripts/callee.sh", "scripts/deep.sh", "lib/f/x.jq", "scripts/common",
-            "plugins/p/scripts/n.sh", "plugins/p/NOTICE", "plugins/p/references/r.md", "infra/x/main.tf"}
-    report(sx_files == want and sx_missing == ["scripts/gone.sh"],
-           "L-row extractor self-test: HERE, extensionless HERE, dirname-dir+file, SCRIPT_DIR/.., body REF_REL, NOTICE path:, working-directory resolve; comments skipped; a missing callee is reported",
+            "top/up.sh", "plugins/p/scripts/n.sh", "plugins/p/NOTICE", "plugins/q/NOTICE",
+            "plugins/p/references/r.md", "infra/x/main.tf", "infra/x/.terraform.lock.hcl",
+            "infra/x/helper.sh", ".github/actions/a/action.yml"}
+    report(sx_files == want and sx_missing == ["${HERE}/gone2.sh", "plugins/p/references/gone.md", "scripts/gone.sh"],
+           "L-row extractor self-test: every source resolves (HERE, extensionless, dirname-dir, $HERE/.., "
+           "SCRIPT_DIR/.., body calls, glob, NOTICE path:, working-directory with dotfiles, uses: ./); "
+           "the filter step, comments and excluded/walked bodies are not followed; missing calls are reported",
            f"got {sorted(sx_files)} missing={sx_missing}")
-    sx_un = uncovered(sx_files, r"^(scripts/entry\.sh$|lib/|plugins/)")
-    report(sx_un == ["infra/x/main.tf", "scripts/callee.sh", "scripts/common", "scripts/deep.sh"],
+    sx_un = uncovered(sx_files, r"^(scripts/entry\.sh$|lib/|plugins/|infra/|top/|\.github/)")
+    report(sx_un == ["scripts/callee.sh", "scripts/common", "scripts/deep.sh"],
            "L-row extractor self-test: an unanchored transitive callee reds", f"got {sx_un}")
-    st_un, st_stale = l_check(sx_files, {"scripts/never.sh"}, r"^(.*)")
+    _, ok_stale, ok_live = l_check(sx_files, r"^(.*)", sx_ment)
+    _, st_stale, _ = l_check(sx_files, r"^(.*)", {"scripts/named-nowhere.sh": []}, {"scripts/never-derived.sh"})
+    acc_un, _, _ = l_check(sx_files, r"^(scripts/)", {}, sx_files - {"top/up.sh"})
+    _, _, ex_live = l_check(sx_files, r"^(.*)", {"scripts/mention.sh": ['bash "$HERE/mention.sh"']})
     two = one_anchor("grep -qE '^(a/)' x\ngrep -qE '^(b/)' y")
-    report(st_un == [] and st_stale == ["scripts/never.sh"] and two is None and one_anchor("grep -qE '^(a/)' x") is not None,
-           "L-row self-test: a stale exclusion is reported; two anchor greps are refused",
-           f"stale={st_stale} two={two}")
+    report(ok_stale == [] and ok_live == [] and st_stale == ["scripts/named-nowhere.sh", "scripts/never-derived.sh"] and acc_un == ["top/up.sh"]
+           and ex_live == ["scripts/mention.sh"] and two is None and one_anchor("grep -qE '^(a/)' x") is not None,
+           "L-row self-test: a message-only exclusion passes; a stale or executed exclusion, or a stale accepted gap, reds; an accepted gap leaves coverage; two anchor greps are refused",
+           f"ok={ok_stale}/{ok_live} stale={st_stale} live={ex_live} two={two}")
 
 
 for c in CFGS:
     if c["key"] not in DOCS:
         continue
-    st = ((DOCS[c["key"]].get("jobs") or {}).get(c["job"]) or {}).get("steps") or []
+    doc = DOCS[c["key"]]
+    job = (doc.get("jobs") or {}).get(c["job"]) or {}
+    st = job.get("steps") or []
     flt = [x for x in st if x.get("id") == "filter"]
     m = one_anchor(flt[0].get("run", "")) if len(flt) == 1 else None
     excl = set(L_EXCLUDE.get(c["key"], {}))
-    job = (DOCS[c["key"]].get("jobs") or {}).get(c["job"]) or {}
-    wenv = {**(DOCS[c["key"]].get("env") or {}), **(job.get("env") or {})}
-    files, missing = executed_files(st, exclude=excl, env=wenv)
+    wenv = {**(doc.get("env") or {}), **(job.get("env") or {})}
+    dwd = (((job.get("defaults") or {}).get("run") or {}).get("working-directory")
+           or ((doc.get("defaults") or {}).get("run") or {}).get("working-directory"))
+    files, missing, ment = executed_files(st, exclude=excl, env=wenv, default_wd=dwd)
+    files |= {f".github/workflows/{c['file']}"}  # GitHub reads the job's own workflow file
     live = f"scripts/{c['script']}" in files
-    report(m is not None and live, f"{c['file']} L-row extractor: anchor regex found and the verdict script is in the derived set ({len(files)} files)",
-           f"anchor={'found' if m else 'missing'} verdict_in_set={live}")
+    why = ("no `id: filter` step" if not flt else
+           f"{len(ANCHOR.findall(flt[0].get('run', '')))} anchor greps in the filter step (need exactly 1)")
+    report(m is not None and live,
+           f"{c['file']} L-row extractor: anchor regex found and the verdict script is in the derived set ({len(files)} files)",
+           f"job {c['job']}: anchor={'found' if m else 'missing: ' + why} verdict scripts/{c['script']} derived={live}")
     if m is None:
         report(False, f"{c['file']} L-row coverage", "no anchor regex")
         report(False, f"{c['file']} L-row control", "no anchor regex")
         continue
-    miss, stale = l_check(files, excl, m.group(1))
-    report(not miss and not missing and not stale, f"{c['file']} L-row: every executed/read repo file matches the detect anchors",
-           f"unanchored: {miss} missing-callees: {missing} stale-exclusions: {stale}")
+    miss, stale, lived = l_check(files, m.group(1), ment, L_ACCEPTED.get(c["key"], {}))
+    report(not miss and not missing and not stale and not lived,
+           f"{c['file']} L-row: every executed/read repo file matches the detect anchors",
+           f"job {c['job']}: unanchored {miss} -> add each to the `id: filter` grep -qE anchor in {c['file']} "
+           f"(L_EXCLUDE only for a file the job merely names in an echo); missing {missing} -> fix the reference; "
+           f"stale L_EXCLUDE/L_ACCEPTED {stale} -> delete the entry; L_EXCLUDE named outside a message {lived} -> delete the "
+           f"entry and anchor the file")
     ctl = uncovered(files | {"scripts/zz-unanchored-callee-14395.sh"}, m.group(1))
     report("scripts/zz-unanchored-callee-14395.sh" in ctl, f"{c['file']} L-row control: an injected unanchored path reds",
            f"got {ctl}")

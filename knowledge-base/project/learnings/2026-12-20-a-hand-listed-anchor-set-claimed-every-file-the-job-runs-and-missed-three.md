@@ -26,10 +26,10 @@ A second defect had the same shape. The pin over the detect step's fail-closed `
 ## Solution
 
 1. **Anchor by the system's own membership rule.** `scripts/sentry-[a-z0-9-]+\.sh$` replaces the enumerated script names, so a new `sentry-*` callee is anchored as soon as it exists.
-2. **Derive the checked set; never restate it.** `tests/scripts/test-single-job-required-gates.sh` has an L-row for each workflow:
-   - It collects every repo path the job's `run:` text names: `${GITHUB_WORKSPACE}/...`, and `bash`/`python3`/`source`/`-f` followed by a `scripts|tests|plugins|.github` path.
-   - It closes that set transitively over each script's `"$HERE/x.sh"` and `"$(dirname …)/x.sh"` callees.
-   - It asserts every collected path matches the detect step's own regex, through `grep -qE`, the same matcher the workflow uses.
+2. **Derive the checked set; never restate it.** `tests/scripts/test-single-job-required-gates.sh` has an L-row for each workflow. Its current sources are listed in the block comment above `TOKEN`; the Addendum below records how they grew:
+   - the job's own workflow file, plus every path token in each step's `run:` text except the `id: filter` step, whose pattern is the thing under test;
+   - closed transitively over the `.sh`/`.py` bodies reached, plus whole working-directory trees, `uses: ./` actions, globbed reads and NOTICE `path:` entries;
+   - asserted against the detect step's own regex through `grep -qE`, the same matcher the workflow uses.
    - Totality: the verdict script must be in the derived set, which proves the extractor actually ran. Control: an injected unanchored path must red.
    - Run against the pre-fix anchors, the row lists exactly the three files the four seats found.
 3. **Execute the step, not its text.** A D-row runs each detect step's real `run:` under `bash -eo pipefail` with stubbed `git` and `grep`:
@@ -63,3 +63,18 @@ The same applies to tests of fail-closed shell. A text pin over `|| rc=$?` canno
 ## Addendum — 2026-12-20 (#14395 fix round)
 
 The derived set had the same flaw one level down: it read a fixed list of callee shapes, so it still missed `$SCRIPT_DIR/../NOTICE`, a `dirname/../dir` plus a filename, and extensionless files. Dropping three real anchors left the suite at 199/0. The L-row now takes every token in the run text that contains a `/` or a `.`. It resolves each against the repo root and follows the `.sh`/`.py` bodies it reaches. Tokens in a body resolve against the script's dir, the root and any directory the body names. Whole-line comments are stripped first. Files that are only mentioned go on a reviewed exclusion list, whose bodies are not followed, and an exclusion that no longer matches anything reds. A synthetic tree with one callee per form pins the closure. The wider resolution over-reaches, and that is safe: its first two extra hits were remedy-message mentions, `test-destroy-guard-counter-sentry.sh` and `infra/rundevoo-run/bootstrap.sh`. Following the second pulled in `_cf-admin-token.sh`, a file the job never runs, and a first fix anchored it. A review seat traced that hit back to the echo. **Prevention:** give a derived set its own self-test on a synthetic tree. A live-tree row can pass because the run text names the file directly, so it proves nothing about the closure. Before anchoring a newly derived file, trace how the job reaches it, because a path in a message is not an execution.
+
+The escalated review panel found the derived set still had four holes, each one a source the row did not read:
+
+- **Its own seed.** It scanned the `id: filter` step, so every path the anchor regex named counted as derived. That made the row circular: removing both legal-generate anchors stayed green.
+- **A glob read.** The vendor gate's `for notice in plugins/soleur/skills/*/NOTICE` reads `incident/NOTICE`. Anchoring it broke TS6 of `vendor-bundle-coverage.test.sh`, which forbids enrolling a prose NOTICE. So it became the first `L_ACCEPTED` entry, which names TS4 in the required `test` check as the control that covers it.
+- **Dotfiles.** The walk dropped `.terraform.lock.hcl`, which `terraform init -lockfile=readonly` reads.
+- **The job's own workflow file.**
+
+Two of these were confirmed with sandbox mutants that narrowed an anchor and stayed green. The exclusion list was keyed on the path alone, so it now also reds when an excluded file is named on any line that is not an `echo`, `printf` or `::error::` message. **Prevention:** for a derived set, list where its inputs come from and check that none of them is the thing under test.
+
+Session errors in this round, plus how each was recovered and what prevents it:
+
+- **A stray read-only `git stash list` hit the stash hook again.** Recovery: re-ran the command without it. **Prevention:** already hook-enforced. Do not paste stash probes into a compound command.
+- **The first glob rule accepted a bare `*` and derived the whole repo.** Recovery: a glob now needs a literal first directory and no `**`. **Prevention:** the synthetic tree's glob row, plus the live rows going red.
+- **The first fix for incident/NOTICE anchored it and broke TS6.** Recovery: reverted, and recorded the file as an accepted gap. **Prevention:** before adding an anchor, grep the suites that pin the anchored file for the path.
