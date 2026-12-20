@@ -45,6 +45,7 @@ import {
   InMemoryTelemetrySink,
   MemStorage,
   synthSecret,
+  signedRunnerFetcher,
 } from "./helpers.ts";
 
 const WORKER_ORIGIN = "https://soleur-factory-orchestrator-staging.soleur.workers.dev";
@@ -527,13 +528,17 @@ describe("Gate 2 Hardening #2: External reconcile-by-opKey Probe on 504/524", ()
     });
 
     let dispatchCalls = 0;
+    const signedAnswer = signedRunnerFetcher(DISPATCH_SECRET, {
+      status: secondDispatchStatus,
+      fields: secondDispatchStatus === 202 ? { accepted: true } : { code: "stale_execution_epoch" },
+    });
     const tunnelFetcher: TunnelFetcher = {
-      async fetch() {
+      async fetch(input, init) {
         dispatchCalls += 1;
         if (dispatchCalls === 1) {
           return new Response("gateway timeout", { status: 524 });
         }
-        return new Response(JSON.stringify({ accepted: true }), { status: secondDispatchStatus });
+        return signedAnswer.fetch(input, init);
       },
     };
 

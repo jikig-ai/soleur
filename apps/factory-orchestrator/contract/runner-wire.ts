@@ -42,6 +42,11 @@ export const FORBIDDEN_PROTO_KEYS: ReadonlySet<string> = new Set(["__proto__", "
  * The closed orchestrator envelope key set (`ALLOWED_ENVELOPE_KEYS` in `worker/src/contracts.ts`
  * is built from this list). The runner's dispatch parser refuses any other key, so both sides
  * share one copy and cannot drift.
+ *
+ * `reason` is the closed {@link CALLBACK_REASONS} failure reason (T6). `tenantIdHash` and
+ * `projectIdHash` are 64-lowercase-hex SHA-256 values: in `hetzner_tunnel` mode a runner
+ * callback carries them instead of the raw `tenantId` and `projectId` (F1, F21), because the
+ * runner stores hashes only (ADR-352 D9).
  */
 export const ENVELOPE_KEYS = [
   "runId",
@@ -67,6 +72,9 @@ export const ENVELOPE_KEYS = [
   "novel",
   "escalated",
   "tsIso",
+  "reason",
+  "tenantIdHash",
+  "projectIdHash",
 ] as const;
 
 /** One member of {@link ENVELOPE_KEYS}. */
@@ -185,6 +193,36 @@ export const STAGE_OUTCOMES = ["succeeded", "failed"] as const;
 
 /** One member of {@link STAGE_OUTCOMES}. */
 export type StageOutcome = (typeof STAGE_OUTCOMES)[number];
+
+/**
+ * Type guard for {@link CALLBACK_REASONS}: an exact, case-sensitive member, no trimming.
+ *
+ * @param value - Any parsed value.
+ * @returns `true` when `value` is one of the closed failure reasons.
+ */
+export function isCallbackReason(value: unknown): value is CallbackReason {
+  return typeof value === "string" && CALLBACK_REASONS.some((member) => member === value);
+}
+
+/**
+ * Type guard for {@link STAGE_OUTCOMES}: `succeeded` or `failed`, exactly.
+ *
+ * @param value - Any parsed value.
+ * @returns `true` when `value` is a wire stage outcome.
+ */
+export function isStageOutcome(value: unknown): value is StageOutcome {
+  return typeof value === "string" && STAGE_OUTCOMES.some((member) => member === value);
+}
+
+/**
+ * Type guard for a 64-character lowercase hex SHA-256 (`tenantIdHash`, `projectIdHash`).
+ *
+ * @param value - Any parsed value.
+ * @returns `true` when `value` matches {@link SHA256_HEX_RE}.
+ */
+export function isSha256Hex(value: unknown): value is string {
+  return typeof value === "string" && SHA256_HEX_RE.test(value);
+}
 
 /** Reconcile reply kinds. */
 export const RECONCILE_KINDS = ["found_running", "not_found", "found_completed"] as const;
@@ -952,6 +990,11 @@ export function parseDispatchRequest(json: unknown, headers: BoundRequestHeaders
   if (!isNonNegativeSafeInt(timeoutMs) || timeoutMs < RUNNER_MIN_TIMEOUT_MS) return { ok: false, code: "invalid_field" };
   if (present(r, "repoId") && (typeof r["repoId"] !== "string" || !SEGMENT_ID_RE.test(r["repoId"]))) {
     return { ok: false, code: "invalid_field" };
+  }
+  // Callback-only keys share the closed set; on a dispatch they must still be well formed.
+  if (present(r, "reason") && !isCallbackReason(r["reason"])) return { ok: false, code: "invalid_field" };
+  for (const hashKey of ["tenantIdHash", "projectIdHash"]) {
+    if (present(r, hashKey) && !isSha256Hex(r[hashKey])) return { ok: false, code: "invalid_field" };
   }
   const ids = validateWireIdentifiers({ opKey, runId, projectId, stage }, tenantId);
   if (!ids.ok) return { ok: false, code: ids.code };

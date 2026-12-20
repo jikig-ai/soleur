@@ -28,6 +28,98 @@ import type {
   WorkflowInstancePort,
   WorkflowStepPort,
 } from "../src/workflow.ts";
+import { signCanonicalHmacResponse } from "../../contract/canonical-hmac.ts";
+import { SIGNED_STATUSES, type RunnerRoute } from "../../contract/runner-wire.ts";
+
+/** The request fields a signed runner response is bound to. */
+export interface SignableRequest {
+  readonly url: string;
+  readonly headers: Readonly<Record<string, string>>;
+}
+
+/** Lower-cased header map of a `Request` (or a recorded request). */
+export function requestHeaderMap(req: Request): Record<string, string> {
+  const headers: Record<string, string> = {};
+  req.headers.forEach((v, k) => {
+    headers[k.toLowerCase()] = v;
+  });
+  return headers;
+}
+
+/** The runner route a URL path names (`/v1/dispatch`, `/v1/reconcile`, `/v1/purge`); dispatch otherwise. */
+export function routeOfUrl(url: string): RunnerRoute {
+  const path = new URL(url).pathname;
+  if (path === "/v1/reconcile") return "reconcile";
+  if (path === "/v1/purge") return "purge";
+  return "dispatch";
+}
+
+/**
+ * Builds a runner response signed with direction `runner-to-worker-response` against the
+ * request (ADR-352 T5). `fields` are merged after `{ status, opKey }` (the opKey read from the
+ * request's `soleur-op-key` header unless `fields.opKey` overrides it); `rawBody` signs those
+ * exact bytes instead. `timestampSec` defaults to the request's own timestamp.
+ */
+export async function signedRunnerResponse(input: {
+  readonly request: SignableRequest;
+  readonly secret: string;
+  readonly status: number;
+  readonly fields?: Readonly<Record<string, unknown>>;
+  readonly rawBody?: string;
+  readonly headers?: Readonly<Record<string, string>>;
+  readonly timestampSec?: string;
+}): Promise<Response> {
+  const h = input.request.headers;
+  const opKey = h["soleur-op-key"] ?? "";
+  const bodyText =
+    input.rawBody ?? JSON.stringify({ status: input.status, opKey, ...(input.fields ?? {}) });
+  const bodyBytes = new TextEncoder().encode(bodyText);
+  const timestampSec = input.timestampSec ?? h["x-soleur-timestamp"] ?? "0";
+  const signature = await signCanonicalHmacResponse({
+    secret: input.secret,
+    request: {
+      method: "POST",
+      path: new URL(input.request.url).pathname,
+      nonce: h["x-soleur-nonce"] ?? "",
+      opKey,
+      executionEpoch: h["x-soleur-execution-epoch"] ?? "",
+    },
+    timestampSec,
+    bodyBytes,
+  });
+  return new Response(bodyText, {
+    status: input.status,
+    headers: {
+      "content-type": "application/json",
+      "x-soleur-timestamp": timestampSec,
+      "x-soleur-signature": signature,
+      ...(input.headers ?? {}),
+    },
+  });
+}
+
+/**
+ * A tunnel fetcher answering every request with a runner response signed against it
+ * (default: a signed 202). `onFetch` runs first, for counting or side effects.
+ */
+export function signedRunnerFetcher(
+  secret: string,
+  answer: { readonly status?: number; readonly fields?: Readonly<Record<string, unknown>> } = {},
+  onFetch?: () => void,
+): TunnelFetcher {
+  return {
+    async fetch(input: Request | string, init?: RequestInit): Promise<Response> {
+      onFetch?.();
+      const req = typeof input === "string" ? new Request(input, init) : input;
+      return signedRunnerResponse({
+        request: { url: req.url, headers: requestHeaderMap(req) },
+        secret,
+        status: answer.status ?? 202,
+        ...(answer.fields !== undefined ? { fields: answer.fields } : {}),
+      });
+    },
+  };
+}
 
 /** Injectable deterministic clock (zero real sleeps in tests). */
 export class FakeClock {
@@ -319,6 +411,8 @@ interface PendingWaiter {
 export class FakeWorkflowRuntime implements WorkflowBindingLike {
   readonly jurisdictionCalls: Array<string | undefined> = [];
   readonly executedSteps: Array<{ readonly instanceId: string; readonly stepName: string }> = [];
+  /** Every non-memoized `step.sleep`, in order (also appended to `executedSteps`). */
+  readonly sleptSteps: Array<{ readonly instanceId: string; readonly stepName: string; readonly durationMs: number }> = [];
   readonly memoizedSteps = new Map<string, Map<string, unknown>>();
   readonly bufferedEvents = new Map<string, Map<string, Array<{ readonly payload: unknown; readonly timestamp: Date }>>>();
   readonly waiters = new Map<string, PendingWaiter[]>();
@@ -467,6 +561,16 @@ export class FakeWorkflowRuntime implements WorkflowBindingLike {
         });
         memo.set(name, structuredClone(resolved));
         return resolved as { readonly payload: T; readonly timestamp: Date; readonly type: string };
+      },
+      // Memoized like `step.do`; a fresh sleep advances the fake clock by its duration.
+      sleep: async (name: string, durationMs: number): Promise<void> => {
+        if (memo.has(name)) {
+          return;
+        }
+        this.executedSteps.push({ instanceId, stepName: name });
+        this.sleptSteps.push({ instanceId, stepName: name, durationMs });
+        this.clock.advanceMs(durationMs);
+        memo.set(name, null);
       },
     };
   }
@@ -768,6 +872,17 @@ export class FakeTunnelOrigin implements FetcherLike {
   simulateRedirect = false;
   simulateAbortTimeout = false;
   onBeforeRespond?: (req: FakeTunnelRecordedRequest) => Promise<void>;
+  /**
+   * When set, a status the wire table marks signed for the request's route is answered with
+   * `{ status, opKey, ...nextBody }` signed with this secret (ADR-352 T5), as the runner does.
+   */
+  responseSecret: string | null;
+  /** Forces an unsigned answer even for a signed status (signature-missing tests). */
+  unsigned = false;
+
+  constructor(responseSecret: string | null = null) {
+    this.responseSecret = responseSecret;
+  }
 
   async fetch(input: Request | string, init?: RequestInit): Promise<Response> {
     const req = typeof input === "string" ? new Request(input, init) : input;
@@ -800,6 +915,21 @@ export class FakeTunnelOrigin implements FetcherLike {
 
     if (this.onBeforeRespond !== undefined) {
       await this.onBeforeRespond(entry);
+    }
+
+    if (
+      this.responseSecret !== null &&
+      !this.unsigned &&
+      SIGNED_STATUSES[routeOfUrl(entry.url)].includes(this.nextStatus)
+    ) {
+      const { status: _s, opKey: _o, ...rest } = this.nextBody;
+      return signedRunnerResponse({
+        request: entry,
+        secret: this.responseSecret,
+        status: this.nextStatus,
+        fields: rest,
+        headers: this.nextHeaders,
+      });
     }
 
     return new Response(JSON.stringify(this.nextBody), {

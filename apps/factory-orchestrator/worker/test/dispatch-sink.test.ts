@@ -135,6 +135,7 @@ describe("Gate 2 Staging Dispatch Sink Worker (dispatch-sink.ts)", () => {
     expect(res1.status).toBe(202);
     expect(res1.headers.get("cache-control")).toBe("no-store");
     expect(await res1.json()).toEqual({
+      status: 202,
       accepted: true,
       surface: "factory-dispatch-sink-staging",
       runId: "gate2-staging-smoke-run",
@@ -171,6 +172,7 @@ describe("Gate 2 Staging Dispatch Sink Worker (dispatch-sink.ts)", () => {
     const res3 = await handler.fetch(reqDerivedOpKey);
     expect(res3.status).toBe(202);
     expect(await res3.json()).toEqual({
+      status: 202,
       accepted: true,
       surface: "factory-dispatch-sink-staging",
       runId: "gate2-staging-smoke-run",

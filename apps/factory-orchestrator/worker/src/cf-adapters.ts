@@ -654,6 +654,7 @@ export function adaptCfWorkflowStep(cfStep: {
     name: string,
     options: { readonly type: string; readonly timeout?: string | number },
   ): Promise<{ readonly payload: T; readonly timestamp: Date; readonly type: string }>;
+  sleep(name: string, duration: number | string): Promise<void>;
 }): WorkflowStepPort {
   return {
     do<T>(name: string, fn: () => Promise<T>): Promise<T> {
@@ -667,6 +668,9 @@ export function adaptCfWorkflowStep(cfStep: {
         type: options.type,
         timeout: options.timeout,
       });
+    },
+    sleep(name: string, durationMs: number): Promise<void> {
+      return cfStep.sleep(name, durationMs);
     },
   };
 }

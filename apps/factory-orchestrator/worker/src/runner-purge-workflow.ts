@@ -1,0 +1,303 @@
+/**
+ * ADR-352 D9 / F6 / F19: the runner purge Workflow (`RunnerPurgeWorkflow`, binding
+ * `RUNNER_PURGE_WORKFLOW`, Cloudflare workflow `soleur-factory-runner-purge-staging`).
+ *
+ * The erase handler (`index.ts`) creates one instance `purge-<tenantIdHash>` right after
+ * `installTenantTombstone`, whenever a runner purge config resolves, regardless of dispatch
+ * mode. Instance params are exactly `{ tenantIdHash, deadlineMs }` and every step result
+ * carries the hash only: Cloudflare keeps params and step results after completion, so a raw
+ * tenant id there would be a new store of it after erasure.
+ *
+ * The Workflow calls the signed `/v1/purge` (a verified signed 200 is the only
+ * acknowledgement), retrying from 30 s doubling to a 30 min cap within the deadline, and stops
+ * once the tombstone is absent or expired so a late retry cannot re-create a swept runner row.
+ * It writes the receipt `v1/erased-tenants/<hash>.runner-receipt.json` and emits
+ * `runner_purge_acknowledged` or `runner_purge_unacknowledged`; its final catch also emits
+ * `runner_purge_unacknowledged`, so an instance that throws is never silent.
+ */
+
+import {
+  PURGE_RESCHEDULE_CAP,
+  PURGE_RETRY_INITIAL_MS,
+  PURGE_RETRY_MAX_MS,
+  PURGE_WORKFLOW_DEADLINE_MS,
+  isSha256Hex,
+} from "../../contract/runner-wire.ts";
+import { GuardRefusalError, isRecord, type TelemetrySink } from "./contracts.ts";
+import type { RunnerPurgeCallResult, RunnerPurgeClient } from "./runner-tunnel-bridge.ts";
+import type { WorkflowStepPort } from "./workflow.ts";
+
+/** The instance params: exactly these two keys (F19). */
+export interface RunnerPurgeParams {
+  readonly tenantIdHash: string;
+  /** Absolute epoch ms after which the Workflow stops retrying (23 h 30 min from creation). */
+  readonly deadlineMs: number;
+}
+
+/** The instance output (hash-free). */
+export interface RunnerPurgeResult {
+  readonly result: "runner-acknowledged" | "runner-unacknowledged";
+  readonly attempts: number;
+}
+
+/** The base instance id for a tenant hash. */
+export function runnerPurgeInstanceId(tenantIdHash: string, reschedule = 0): string {
+  return reschedule === 0 ? `purge-${tenantIdHash}` : `purge-${tenantIdHash}-r${reschedule}`;
+}
+
+/** The backoff before retry `k` (1-based): 30 s doubling to the 30 min cap. */
+export function runnerPurgeBackoffMs(k: number): number {
+  return Math.min(PURGE_RETRY_MAX_MS, PURGE_RETRY_INITIAL_MS * 2 ** Math.min(k - 1, 16));
+}
+
+/** Validates the instance params: exactly `{ tenantIdHash, deadlineMs }`. */
+export function parseRunnerPurgeParams(raw: unknown): RunnerPurgeParams {
+  if (!isRecord(raw)) {
+    throw new GuardRefusalError("invalid_envelope_value", 400, "Runner purge params must be an object");
+  }
+  const keys = Object.keys(raw).sort();
+  if (keys.length !== 2 || keys[0] !== "deadlineMs" || keys[1] !== "tenantIdHash") {
+    throw new GuardRefusalError("invalid_envelope_value", 400, "Runner purge params must be exactly tenantIdHash and deadlineMs");
+  }
+  const tenantIdHash = raw["tenantIdHash"];
+  const deadlineMs = raw["deadlineMs"];
+  if (!isSha256Hex(tenantIdHash)) {
+    throw new GuardRefusalError("invalid_envelope_value", 400, "tenantIdHash must be 64 lowercase hex", { field: "tenantIdHash" });
+  }
+  if (typeof deadlineMs !== "number" || !Number.isSafeInteger(deadlineMs) || deadlineMs <= 0) {
+    throw new GuardRefusalError("invalid_envelope_value", 400, "deadlineMs must be a positive integer", { field: "deadlineMs" });
+  }
+  return { tenantIdHash, deadlineMs };
+}
+
+type TombstoneCheck = "erased" | "absent" | "error";
+
+/** The runner purge Workflow body (the Cloudflare entrypoint is `RunnerPurgeWorkflowEntrypoint`). */
+export class RunnerPurgeWorkflow {
+  private readonly purgeClient: RunnerPurgeClient | undefined;
+  private readonly isTenantErasedByHash: (tenantIdHash: string) => Promise<boolean>;
+  private readonly writeReceipt: (input: {
+    readonly tenantIdHash: string;
+    readonly result: RunnerPurgeResult["result"];
+    readonly attempts: number;
+    readonly firstAtIso: string;
+    readonly lastAtIso: string;
+  }) => Promise<unknown>;
+  private readonly telemetry: TelemetrySink;
+  private readonly nowMs: () => number;
+  private readonly unconfiguredReason: string;
+
+  constructor(deps: {
+    /** `undefined` when no purge config resolves; every attempt is then unacknowledged. */
+    readonly purgeClient: RunnerPurgeClient | undefined;
+    readonly isTenantErasedByHash: (tenantIdHash: string) => Promise<boolean>;
+    readonly writeReceipt: RunnerPurgeWorkflow["writeReceipt"];
+    readonly telemetry: TelemetrySink;
+    readonly nowMs?: () => number;
+    readonly unconfiguredReason?: string;
+  }) {
+    this.purgeClient = deps.purgeClient;
+    this.isTenantErasedByHash = deps.isTenantErasedByHash;
+    this.writeReceipt = deps.writeReceipt;
+    this.telemetry = deps.telemetry;
+    this.nowMs = deps.nowMs ?? (() => Date.now());
+    this.unconfiguredReason = deps.unconfiguredReason ?? "purge_config_unresolved";
+  }
+
+  async run(rawParams: unknown, step: WorkflowStepPort): Promise<RunnerPurgeResult> {
+    let attempts = 0;
+    try {
+      const params = parseRunnerPurgeParams(rawParams);
+      const firstAtIso = await step.do("purge-start", async () => new Date(this.nowMs()).toISOString());
+      const firstAtMs = Date.parse(firstAtIso);
+      let sleptMs = 0;
+      let lastReason = "purge_not_attempted";
+      for (let i = 1; ; i += 1) {
+        const tombstone = await step.do<TombstoneCheck>(`purge-tombstone-check-${i}`, async () => {
+          try {
+            return (await this.isTenantErasedByHash(params.tenantIdHash)) ? "erased" : "absent";
+          } catch {
+            return "error";
+          }
+        });
+        if (tombstone === "absent") {
+          // The tombstone expired or was never written: purging now could re-create a swept row.
+          lastReason = "tombstone_absent";
+          break;
+        }
+        attempts = i;
+        const outcome = await step.do<RunnerPurgeCallResult>(`purge-attempt-${i}`, async () => {
+          if (this.purgeClient === undefined) {
+            return { kind: "unacknowledged", reason: this.unconfiguredReason };
+          }
+          try {
+            return await this.purgeClient.purge(params.tenantIdHash);
+          } catch {
+            return { kind: "unacknowledged", reason: "purge_call_threw" };
+          }
+        });
+        if (outcome.kind === "acknowledged") {
+          await this.finish(step, params.tenantIdHash, "runner-acknowledged", attempts, firstAtIso);
+          this.telemetry.emit({
+            event: "runner_purge_acknowledged",
+            level: "info",
+            reason: "runner_purge_acknowledged",
+            surface: "runner_purge",
+            extra: {
+              tenantIdHash: params.tenantIdHash,
+              attempts,
+              erasedOps: outcome.erasedOps,
+              workspacesDeleted: outcome.workspacesDeleted,
+            },
+          });
+          return { result: "runner-acknowledged", attempts };
+        }
+        lastReason = outcome.reason;
+        const backoffMs = runnerPurgeBackoffMs(i);
+        // Replay-stable deadline: memoized start plus the loop's own sleeps.
+        if (firstAtMs + sleptMs + backoffMs > params.deadlineMs) {
+          lastReason = `deadline_exceeded:${lastReason}`;
+          break;
+        }
+        await step.sleep(`purge-backoff-${i}`, backoffMs);
+        sleptMs += backoffMs;
+      }
+      await this.finish(step, params.tenantIdHash, "runner-unacknowledged", attempts, firstAtIso);
+      this.telemetry.emit({
+        event: "runner_purge_unacknowledged",
+        level: "error",
+        reason: lastReason.startsWith("deadline_exceeded") ? "deadline_exceeded" : lastReason,
+        surface: "runner_purge",
+        extra: { tenantIdHash: params.tenantIdHash, attempts },
+      });
+      return { result: "runner-unacknowledged", attempts };
+    } catch (err) {
+      // Final catch: an instance that throws is never silent.
+      this.telemetry.emit({
+        event: "runner_purge_unacknowledged",
+        level: "error",
+        reason: err instanceof GuardRefusalError ? err.reason : "purge_workflow_threw",
+        surface: "runner_purge",
+        extra: { attempts, errName: err instanceof Error ? err.name : typeof err },
+      });
+      throw err;
+    }
+  }
+
+  private async finish(
+    step: WorkflowStepPort,
+    tenantIdHash: string,
+    result: RunnerPurgeResult["result"],
+    attempts: number,
+    firstAtIso: string,
+  ): Promise<void> {
+    await step.do("purge-receipt", async () => {
+      await this.writeReceipt({
+        tenantIdHash,
+        result,
+        attempts,
+        firstAtIso,
+        lastAtIso: new Date(this.nowMs()).toISOString(),
+      });
+      return null;
+    });
+  }
+}
+
+/** The subset of a Cloudflare Workflow binding the erase handler uses to schedule a purge. */
+export interface RunnerPurgeBindingPort {
+  create(options: { readonly id: string; readonly params: RunnerPurgeParams }): Promise<unknown>;
+  get(id: string): Promise<{ status(): Promise<{ readonly status: string }> }>;
+}
+
+/** Result of {@link scheduleRunnerPurge}. */
+export type RunnerPurgeScheduleResult =
+  | { readonly ok: true; readonly instanceId: string; readonly created: boolean }
+  | { readonly ok: true; readonly instanceId: null; readonly created: false; readonly exhausted: true }
+  | { readonly ok: false; readonly cause: string; readonly errName: string };
+
+const LIVE_INSTANCE_STATUSES: ReadonlySet<string> = new Set([
+  "queued",
+  "running",
+  "waiting",
+  "paused",
+  "waitingForPause",
+]);
+
+function errorText(err: unknown): string {
+  return err instanceof Error ? `${err.name} ${err.message}` : String(err);
+}
+
+function isAlreadyExists(err: unknown): boolean {
+  return /already[\s_-]?exists/i.test(errorText(err));
+}
+
+function isNotFound(err: unknown): boolean {
+  return /not[\s_-]?found/i.test(errorText(err));
+}
+
+/**
+ * Creates `purge-<hash>` (F6). On "already exists" it checks that instance and then probes
+ * `purge-<hash>-r1` .. `-r5` in order: a live instance (queued, running, waiting or paused)
+ * counts as scheduled, and the first id that does not exist is created. `n` is never derived
+ * from receipt counters, which race. Once `-r5` is used up it emits
+ * `runner_purge_unacknowledged` and reports `exhausted` (the erase itself continues). Any other
+ * create or status failure is `ok: false` (the caller answers `art17_purge_incomplete` 503,
+ * phase `runner_purge_schedule`). Params carry the hash only.
+ */
+export async function scheduleRunnerPurge(input: {
+  readonly binding: RunnerPurgeBindingPort;
+  readonly tenantIdHash: string;
+  readonly nowMs: number;
+  readonly telemetry: TelemetrySink;
+}): Promise<RunnerPurgeScheduleResult> {
+  const fail = (cause: string, err: unknown): RunnerPurgeScheduleResult => ({
+    ok: false,
+    cause,
+    errName: err instanceof Error ? err.name : typeof err,
+  });
+  if (!isSha256Hex(input.tenantIdHash)) {
+    return { ok: false, cause: "invalid_tenant_id_hash", errName: "TypeError" };
+  }
+  for (let n = 0; n <= PURGE_RESCHEDULE_CAP; n += 1) {
+    const id = runnerPurgeInstanceId(input.tenantIdHash, n);
+    if (n > 0) {
+      // Probe before create: a live instance counts as scheduled.
+      let status: string | null = null;
+      try {
+        status = (await (await input.binding.get(id)).status()).status;
+      } catch (err) {
+        if (!isNotFound(err)) return fail("runner_purge_status_failed", err);
+      }
+      if (status !== null) {
+        if (LIVE_INSTANCE_STATUSES.has(status)) return { ok: true, instanceId: id, created: false };
+        continue;
+      }
+    }
+    try {
+      await input.binding.create({
+        id,
+        params: { tenantIdHash: input.tenantIdHash, deadlineMs: input.nowMs + PURGE_WORKFLOW_DEADLINE_MS },
+      });
+      return { ok: true, instanceId: id, created: true };
+    } catch (err) {
+      if (!isAlreadyExists(err)) return fail("runner_purge_create_failed", err);
+      if (n === 0) {
+        try {
+          const status = (await (await input.binding.get(id)).status()).status;
+          if (LIVE_INSTANCE_STATUSES.has(status)) return { ok: true, instanceId: id, created: false };
+        } catch (statusErr) {
+          if (!isNotFound(statusErr)) return fail("runner_purge_status_failed", statusErr);
+        }
+      }
+    }
+  }
+  input.telemetry.emit({
+    event: "runner_purge_unacknowledged",
+    level: "error",
+    reason: "reschedule_cap_exhausted",
+    surface: "runner_purge",
+    extra: { tenantIdHash: input.tenantIdHash },
+  });
+  return { ok: true, instanceId: null, created: false, exhausted: true };
+}

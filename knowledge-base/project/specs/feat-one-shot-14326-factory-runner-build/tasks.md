@@ -16,7 +16,7 @@ Terraform.
   contract import via type stripping, one golden vector, `node:sqlite` stderr check, inside
   `mirror.gcr.io/library/node:24-trixie-slim@<digest>` with the unit's repo-root mount.
 - [x] 0.4 Cite the Cloudflare Workflows per-instance step limit in the PR body (becomes `WORKFLOW_STEP_BUDGET`).
-- [ ] 0.5 Measure vendor TLS 1.3 support (Doppler, Better Stack uptime and ingest, `mirror.gcr.io`) and the pinned
+- [x] 0.5 Measure vendor TLS 1.3 support (Doppler, Better Stack uptime and ingest, `mirror.gcr.io`) and the pinned
   cloudflared `/ready` behaviour (F18); confirm the Doppler download API name filter; record in the PR body.
 - [ ] 0.6 Confirm the Worker `tsc` step's `ci.yml` job is not skipped by the `test-webplat` oracle on a factory-only
   diff; fix the container `--memory` figure above the 2 GiB tmpfs.
@@ -39,24 +39,24 @@ Terraform.
 
 ## Phase 2: Worker obligations (commit 2)
 
-- [ ] 2.1 Failing tests first: `runner-response-signing.test.ts`, `dispatch-runner-mapping.test.ts`,
+- [x] 2.1 Failing tests first: `runner-response-signing.test.ts`, `dispatch-runner-mapping.test.ts`,
   `runner-purge-workflow.test.ts`, `callback-attempt-reason.test.ts`, bridge tests per reconcile branch.
-- [ ] 2.2 `WorkflowStepPort` gains `sleep` (`cf-adapters.ts` and the three test fakes); step callbacks never throw.
+- [x] 2.2 `WorkflowStepPort` gains `sleep` (`cf-adapters.ts` and the three test fakes); step callbacks never throw.
   `dispatchWithRetries(stepPrefix)` used by both dispatch sites; shared attempt budget; 15 s floor; 502 to
   reconcile, 530 terminal; exhaustive `never` switches.
-- [ ] 2.3 Signed-response verification on dispatch/reconcile/purge and the sink's signed 202.
-- [ ] 2.4 Reconcile binding per F2 (`earlier_attempt_active`, `stale_epoch_rejected`), 503 retry loop (F3),
+- [x] 2.3 Signed-response verification on dispatch/reconcile/purge and the sink's signed 202.
+- [x] 2.4 Reconcile binding per F2 (`earlier_attempt_active`, `stale_epoch_rejected`), 503 retry loop (F3),
   reconcile after `waitForEvent` timeout (F4), `tenantIdHash` in reconcile and callbacks (F1), `projectIdHash` in
   callbacks and the F21 identifier refusal at `hetzner_tunnel` ingress.
-- [ ] 2.5 Callback rules: `stageAttempt` required, closed `reason` enum, `outcome` enum, dedup key, mapping of
+- [x] 2.5 Callback rules: `stageAttempt` required, closed `reason` enum, `outcome` enum, dedup key, mapping of
   `reason=timeout` to `timed_out`.
-- [ ] 2.6 `RunnerPurgeWorkflow` with hash-only params and `isTenantErasedByHash` (F19), created right after
+- [x] 2.6 `RunnerPurgeWorkflow` with hash-only params and `isTenantErasedByHash` (F19), created right after
   `installTenantTombstone` whenever a purge config resolves (F6), ordered `-r1`..`-r5` probe, receipt under
   `v1/erased-tenants/`, telemetry including the final catch; `cf-entrypoint.ts` export.
-- [ ] 2.7 23 h cap in `hetzner_tunnel` mode, 120 s `timeoutMs` floor, explicit `opKey` required, `/health`
+- [x] 2.7 23 h cap in `hetzner_tunnel` mode, 120 s `timeoutMs` floor, explicit `opKey` required, `/health`
   `dispatchMode`.
-- [ ] 2.8 `live-staging-smoke.ts --target runner`; new `live-runner-dr-drill.ts`.
-- [ ] 2.9 List union consumers found by the three `cq-union-widening-grep-three-patterns` greps in the PR body;
+- [x] 2.8 `live-staging-smoke.ts --target runner`; new `live-runner-dr-drill.ts`.
+- [x] 2.9 List union consumers found by the three `cq-union-widening-grep-three-patterns` greps in the PR body;
   rebuild both bundles.
 
 ## Phase 3: Runner service (commit 3)
@@ -81,11 +81,11 @@ Terraform.
 
 ## Phase 4a: Host files (commit 4a)
 
-- [ ] 4a.1 `bootstrap.sh` (`--no-block` starts, `systemd-cat -t factory-runner-boot`, main-ancestry check, F20),
+- [x] 4a.1 `bootstrap.sh` (`--no-block` starts, `systemd-cat -t factory-runner-boot`, main-ancestry check, F20),
   `luks-open.sh` (T9 rule, by-id device, `_luks_created_now` mkfs gate, own key over a pipe), `secrets-fetch.sh`
   (two phases, per-consumer 0600 files, atomic writes, token via curl config on a pipe, three-secret latch),
   `heartbeat.sh` (60 s beat, `/health` and cloudflared `/ready`, `runner_heartbeat` line).
-- [ ] 4a.2 Units: luks, secrets-base, secrets, runner (dedicated bridge network, `-p 127.0.0.1:8787:8787`,
+- [x] 4a.2 Units: luks, secrets-base, secrets, runner (dedicated bridge network, `-p 127.0.0.1:8787:8787`,
   bind-mounted secrets file, journald log driver, container flags), cloudflared (pinned `.deb`, non-root,
   `--metrics`, `TimeoutStartSec=60`), Vector and heartbeat (non-root, `SyslogIdentifier=`), nftables table unit
   `Before=docker.service`; journald drop-in; `docker-daemon.json`; `vector.toml` (journald only, listed scrub
@@ -94,7 +94,7 @@ Terraform.
   dedicated `table inet factory_runner` (never `flush ruleset`), per-boot shred list plus fixed-string sweep, no
   swap, `ssh_pwauth: false`, `disable_root: true`, `lock_passwd`, masked sshd, time-sync ordering, `WORKER_ORIGIN`
   templated (F22).
-- [ ] 4a.4 `host.test.sh` asserting all of the above.
+- [x] 4a.4 `host.test.sh` asserting all of the above.
 
 ## Phase 4b: Terraform and scripts (commit 4b)
 

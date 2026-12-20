@@ -35,6 +35,7 @@ import {
   type TenantPurgeResult,
 } from "./contracts.ts";
 import { tenantIdHash as contractTenantIdHash } from "../../contract/canonical-hmac.ts";
+import { isSha256Hex } from "../../contract/runner-wire.ts";
 
 export interface R2ObjectPort {
   readonly key: string;
@@ -123,6 +124,30 @@ async function deriveTombstoneIdentity(
  */
 export async function buildErasedTenantTombstoneKey(tenantId: string): Promise<string> {
   return (await deriveTombstoneIdentity(tenantId)).key;
+}
+
+function assertTenantIdHash(tenantIdHash: string): string {
+  if (!isSha256Hex(tenantIdHash)) {
+    throw new GuardRefusalError("invalid_segment_id", 400, "tenantIdHash must be 64 lowercase hex");
+  }
+  return tenantIdHash;
+}
+
+/**
+ * The runner purge receipt key (ADR-352 F19): under `v1/erased-tenants/`, so the existing
+ * `erased-tenants-30d` lifecycle rule expires it; the key holds the hash only.
+ */
+export function buildRunnerPurgeReceiptKey(tenantIdHash: string): string {
+  return `${TOMBSTONE_PREFIX}${assertTenantIdHash(tenantIdHash)}.runner-receipt.json`;
+}
+
+/** The runner purge receipt body (hash only, F19). */
+export interface RunnerPurgeReceipt {
+  readonly tenantIdHash: string;
+  readonly result: "runner-acknowledged" | "runner-unacknowledged";
+  readonly attempts: number;
+  readonly firstAt: string;
+  readonly lastAt: string;
 }
 
 /**
@@ -481,6 +506,61 @@ export class CloudflareR2ArtifactStore implements ArtifactStore {
     if (res.state === "absent") return false;
     if (res.state === "corrupt") return this.emitTombstoneFailClosed(tenantIdHash);
     return this.nowMs() < res.expiresAtMs;
+  }
+
+  /**
+   * {@link isTenantErased} keyed by the tenant hash (F19): the runner purge Workflow holds only
+   * the hash, and reads the same `${TOMBSTONE_PREFIX}<hash>.tombstone` record with the same
+   * fail-closed rules (corrupt counts as erased).
+   */
+  async isTenantErasedByHash(tenantIdHash: string): Promise<boolean> {
+    const hash = assertTenantIdHash(tenantIdHash);
+    const res = await this.readVerifiedTombstone(`${TOMBSTONE_PREFIX}${hash}.tombstone`, hash);
+    if (res.state === "absent") return false;
+    if (res.state === "corrupt") return this.emitTombstoneFailClosed(hash);
+    return this.nowMs() < res.expiresAtMs;
+  }
+
+  /**
+   * Writes the runner purge receipt with a read-modify-write that keeps the first `firstAt`
+   * across re-scheduled instances (`purge-<hash>-rN`). An unreadable prior receipt restarts
+   * `firstAt` at this write.
+   */
+  async writeRunnerPurgeReceipt(input: {
+    readonly tenantIdHash: string;
+    readonly result: RunnerPurgeReceipt["result"];
+    readonly attempts: number;
+    readonly firstAtIso: string;
+    readonly lastAtIso: string;
+  }): Promise<RunnerPurgeReceipt> {
+    const key = buildRunnerPurgeReceiptKey(input.tenantIdHash);
+    let firstAt = input.firstAtIso;
+    const prior = await this.bucket.get(key);
+    if (prior !== null) {
+      try {
+        const parsed: unknown = JSON.parse(await prior.text());
+        if (
+          isRecord(parsed) &&
+          parsed["tenantIdHash"] === input.tenantIdHash &&
+          typeof parsed["firstAt"] === "string" &&
+          Number.isFinite(Date.parse(parsed["firstAt"])) &&
+          Date.parse(parsed["firstAt"]) < Date.parse(firstAt)
+        ) {
+          firstAt = parsed["firstAt"];
+        }
+      } catch {
+        // An unreadable prior receipt keeps this write's firstAt.
+      }
+    }
+    const receipt: RunnerPurgeReceipt = {
+      tenantIdHash: input.tenantIdHash,
+      result: input.result,
+      attempts: input.attempts,
+      firstAt,
+      lastAt: input.lastAtIso,
+    };
+    await this.bucket.put(key, JSON.stringify(receipt));
+    return receipt;
   }
 
   /**
