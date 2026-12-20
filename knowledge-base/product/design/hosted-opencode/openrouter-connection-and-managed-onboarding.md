@@ -117,7 +117,7 @@ The registry below is designer/verification documentation. It is not visible cus
 
 - **Screen / trigger:** Frame 08, `08-refusal-5-telemetry-sink-failure.png`; the mandatory Better Stack WARN/ERROR + Sentry telemetry/sink path fails.
 - **Server effect:** stop new requests before dispatch, lease, or decryption for a new request; alert `ops@jikigai.com`. Already dispatched/in-flight work is disclosed separately and is not represented as erased or successfully completed. No fallback route or silent failure is allowed.
-- **Customer copy:** “The telemetry service could not be reached. Stop new requests and alert ops@jikigai.com.”
+- **Customer copy:** “The telemetry service could not be reached. Stop new requests and alert [ops@jikigai.com](mailto:ops@jikigai.com).”
 - **Allowed actions / exit / recovery:** Retry health check, View incident status, or Return to Connected Services. New requests remain stopped until the reviewed sink/alert path is healthy and the failure is acknowledged; focus returns to the health trigger or Connected Services.
 - **Telemetry:** sink failure is fail-closed and alerts `ops@jikigai.com`; do not claim delivery when the sink failed. Record only non-sensitive admission/failure metadata through the available local failure path.
 - **Accessibility:** assertive `role=alert` and focus on the telemetry error, then health recovery/Return. Health status uses a live region; the illustrated combined action must be implemented as separately named Retry health check and Return controls, each with a 44px target.
