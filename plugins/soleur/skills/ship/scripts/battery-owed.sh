@@ -272,11 +272,11 @@ if [[ -z "${CHANGED//[[:space:]]/}" ]] && ! git merge-base --is-ancestor HEAD re
   undecidable "${OPERATOR_CI_WORDS:+operator ci-is-the-gate set but }the branch diff is empty but HEAD is not an ancestor of origin/main; cannot scope the infra check"
 fi
 # INFRA_RE is deliberately NARROWER than infra-validation.yml's trigger set (#12332): it tracks what the LOCAL infra shard
-# can test, which is the list in scripts/lib/infra-triggers.sh (the runner's glob root plus the files its suites read by
-# name). Widening it would demand a local battery that cannot exercise the added paths; the wider set is #6480's concern.
+# can test, which is the list in scripts/lib/infra-triggers.sh (the runner's glob root plus SOME of the files its suites read by
+# name; the rest are #14449's census). Widening it would demand a local battery that cannot exercise the added paths; the wider set is #6480's concern.
 #
 # WHICH REPO HAS AN INFRA SURFACE is keyed on the lib itself, never on scripts/test-all.sh, which a customer repo may well
-# have (D7a). The lib is present when HEAD's tree has it OR origin/main has it: a branch that deletes or breaks it while
+# have (D7a). The lib is present when the working tree has it OR origin/main has it: a branch that deletes or breaks it while
 # main still carries it is UNDECIDABLE, never "no infra". A failing origin/main probe is undecidable too; `ls-tree` is
 # read for its output, so "absent" means it answered and printed nothing.
 # Entries are ^[A-Za-z0-9._/-]+$ (the lib's grammar), so `.` is the only character to escape; a trailing `/` is a prefix.
@@ -290,14 +290,20 @@ else
   _ilt="$(git -C "${_tp:-.}" ls-tree --name-only refs/remotes/origin/main -- "$_infra_lib" 2>/dev/null)" || _ilt_rc=$?
   (( _ilt_rc == 0 )) || undecidable "${OPERATOR_CI_WORDS:+operator ci-is-the-gate set but }the origin/main probe for the infra trigger set ($_infra_lib) failed (rc=$_ilt_rc)"
   [[ -z "$_ilt" ]] || _infra_present=1
+  # Review SEC-3: a stale origin/main ref plus a branch cut before the lib looks like a customer repo. The infra
+  # runner existing in the working tree means this IS the infra-bearing repo, so the answer is UNDECIDABLE.
+  if (( _infra_present == 0 )) && [[ -f "${_tp:-.}/apps/web-platform/infra/run-registered-suites.sh" ]]; then
+    undecidable "${OPERATOR_CI_WORDS:+operator ci-is-the-gate set but }the infra trigger set ($_infra_lib) is absent from this branch and from origin/main, but the infra runner exists; fetch origin/main and rebase"
+  fi
 fi
 if (( _infra_present == 1 )); then
   _il_rc=0
-  _il="$(env -u SOLEUR_INFRA_TRIGGER_PATHS bash -c 'source "$1" || exit 3; [[ "$(declare -p SOLEUR_INFRA_TRIGGER_PATHS 2>/dev/null)" == "declare -a"* ]] || exit 4; (( ${#SOLEUR_INFRA_TRIGGER_PATHS[@]} > 0 )) || exit 5; printf "%s\n" "${SOLEUR_INFRA_TRIGGER_PATHS[@]}"' _ "${_tp:-.}/$_infra_lib" 2>/dev/null)" || _il_rc=$?
+  _il="$(env -u SOLEUR_INFRA_TRIGGER_PATHS bash -c 'source "$1" || exit 3; [[ "$(declare -p SOLEUR_INFRA_TRIGGER_PATHS 2>/dev/null)" == "declare -a"* ]] || exit 4; (( ${#SOLEUR_INFRA_TRIGGER_PATHS[@]} > 0 )) || exit 5; for _e in "${SOLEUR_INFRA_TRIGGER_PATHS[@]}"; do [[ -n "$_e" ]] || exit 6; done; printf "%s\n" "${SOLEUR_INFRA_TRIGGER_PATHS[@]}"' _ "${_tp:-.}/$_infra_lib" 2>/dev/null)" || _il_rc=$?
   case "$_il_rc" in
     0) _il_cause="" ;;
     4) _il_cause="not an array" ;;
     5) _il_cause="empty" ;;
+    6) _il_cause="an empty entry" ;;
     *) _il_cause="source failed" ;;
   esac
   _il_alt=""

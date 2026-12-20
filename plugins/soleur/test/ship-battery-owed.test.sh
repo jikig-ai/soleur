@@ -1952,6 +1952,8 @@ t22_fx W22k "$REAL_INFRA_LIB_TEXT" "git rm --quiet $T22_LIB && git commit --quie
 t22_row "$W22k" "$UNDECIDABLE" "T22k the branch deletes the lib while origin/main has it -> UNDECIDABLE" "$T22_HINT"
 t22_fx W22l "$REAL_INFRA_LIB_TEXT" "printf 'SOLEUR_INFRA_TRIGGER_PATHS=()\n' > $T22_LIB && git commit --quiet -am t22-empty"
 t22_row "$W22l" "$UNDECIDABLE" "T22l an empty array at HEAD -> UNDECIDABLE" "unreadable (empty)"
+t22_fx W22l2 "$REAL_INFRA_LIB_TEXT" "printf 'SOLEUR_INFRA_TRIGGER_PATHS=(\"apps/web-platform/infra/\" \"\")\n' > $T22_LIB && git commit --quiet -am t22-empty-entry"
+t22_row "$W22l2" "$UNDECIDABLE" "T22l2 a trailing empty entry at HEAD -> UNDECIDABLE (review CQ-3)" "unreadable (an empty entry)"
 t22_fx W22m "$REAL_INFRA_LIB_TEXT" "printf 'SOLEUR_INFRA_TRIGGER_PATHS=(\n  \"apps/web-platform/infra/*\"\n)\n' > $T22_LIB && git commit --quiet -am t22-charset"
 t22_row "$W22m" "$UNDECIDABLE" "T22m an out-of-charset entry at HEAD -> UNDECIDABLE" "out of charset"
 t22_fx W22n "$REAL_INFRA_LIB_TEXT" "printf 'SOLEUR_INFRA_TRIGGER_PATHS=(\n' > $T22_LIB && git commit --quiet -am t22-syntax"
@@ -1967,9 +1969,11 @@ t22_row "$W22p" "$UNDECIDABLE" "T22p a failing origin/main lib probe (git 128) -
 # verdict is the one the pre-change gate gave on this fixture (measured on 92cc452a74's battery-owed.sh): SKIPPABLE.
 t22_fx W22q __NONE__ "mkdir -p scripts && printf '#!/usr/bin/env bash\n' > scripts/test-all.sh && git add -A && git commit --quiet -m own-runner"
 t22_row "$W22q" "$SKIPPABLE" "T22q a customer-shaped repo (own scripts/test-all.sh, no lib) keeps its pre-change verdict"
+t22_fx W22r __NONE__ "$(t22_add apps/web-platform/infra/run-registered-suites.sh)"
+t22_row "$W22r" "$UNDECIDABLE" "T22r no lib anywhere but the infra runner exists (stale origin/main, review SEC-3) -> UNDECIDABLE" "the infra runner exists"
 # Row 7 positive control for the arm above: the same shape WITH the lib owes on an infra diff (T22c is that row).
 
 # The floor counts the instrument self-test's two rows plus every row above.
 # Set EQUAL to the current count, not below it: slack is budget for a silently
 # deleted row.
-print_results 524
+print_results 528

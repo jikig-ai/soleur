@@ -12,7 +12,10 @@
 #       helper such a suite drives (never reached only through a glob), OR
 #   (c) this file itself: an edit here changes what the only blocking infra gate selects.
 # In practice: an infra suite that starts reading a file outside apps/web-platform/infra/ by
-# name must add that file here. The by-name census and a criterion lint are #14449.
+# name must add that file here. The list does NOT meet (b) yet: infra suites already read other
+# files by name (scripts/lib/jump-holder.sh, tests/scripts/lib/hcl-effective-text.sh, dozens of
+# workflow files) that are not listed, so a diff touching only one of those selects no local infra
+# run. The by-name census and a criterion lint that close that gap are #14449.
 #
 # ENTRY GRAMMAR. An entry ending in `/` is a directory prefix; any other entry is one exact file.
 # Every entry matches ^[A-Za-z0-9._/-]+$, so `.` is the only regex metacharacter an entry can

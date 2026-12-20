@@ -956,6 +956,7 @@ executes.
 | "Derive" patch mode in the notice suite (D9) | Tests a patched copy and adds an anchor. The `INFRA_IN_DIFF` receipt reads the real path | Rejected, no deferral |
 | Live spread into `AFFECTED_INFRA_RUNNER_PATHS` (D6) | Derive-cache key and fixture copies would silently miss it | Rejected, no deferral |
 | Lib under `plugins/soleur/scripts/lib/` (D4) | test-all.sh would depend on the plugin tree, outside the `scripts/lib/*` full-battery arm | Rejected, no deferral |
+| Fold the list into `scripts/lib/test-relevance-paths.sh`, which every sandbox already copies (review SD-1) | That file is itself an infra trigger once it holds the list, so each of its frequent edits (22 commits in 3 months) would select the infra runner. A separate small lib keeps that cost to edits of the list itself | Rejected, no deferral |
 | Full census of by-name infra reads now (D3) | About 283 tokens mixed with fixtures need triage | Deferred: #14449 |
 | Matching CI's `infra-validation.yml` paths (V4 and the write-ssh-config CI gap) | Out of scope by the #14448 ruling | #14448, #14449 |
 

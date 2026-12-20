@@ -6,10 +6,12 @@
 # (AFFECTED_INFRA_RUNNER_PATHS) equals the list plus its THIS-FILE entry. This is the local
 # test-selection set only: no workflow's on.push.paths is a consumer (CTO ruling, #14448).
 #
-# TWO HALVES.
-#   Guard 1 (text): a hard-coded five-consumer manifest, the P4 copy parity, the P5 count-phrase
-#     check, and the lib's own shape. No scan looks for entries INSIDE the scripts: whether a
-#     script reads the list is proven by behaviour (below, and the two ship suites).
+# THREE PARTS.
+#   Guard 1 (text): a hard-coded five-consumer manifest plus a census that no other shell file reads
+#     the lib, the P4 copy parity (and its one-runner-row premise), the P5 count-phrase check, and the
+#     lib's own shape.
+#   Guard 4 (text, the negative): no consumer's code holds ANY entry as a literal, anywhere in the
+#     file. Behaviour rows drop one entry, so they cannot see a copy of another one (review F1-F3).
 #   Guard 3 (behaviour, test-all.sh): a sandboxed `test-all.sh --print-selection --paths=<p>`
 #     prints `INFRA_IN_DIFF<TAB><0|1>`, read after the trigger block and its fail-safes. Fixture
 #     lists (a sentinel entry no real list holds, the real list minus one entry) prove the verdict
@@ -17,8 +19,8 @@
 #     each row can go red. The wait script's and battery-owed's behaviour rows live in
 #     plugins/soleur/test/ship-battery-refusal-wait.test.sh (C2) and ship-battery-owed.test.sh (T22).
 #
-# Stated residual (D10): a brand-new sixth file that hand-copies the list is caught only in review
-# until #14449 lands.
+# Stated residuals: a brand-new sixth file that hand-copies entries WITHOUT naming the lib, and an entry
+# assembled from fragments, are caught only in review until #14449 lands.
 set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -80,7 +82,7 @@ echo "infra-triggers.test.sh"
 # Loads a lib file in a clean subshell and prints its entries, one per line; rc 3/4/5 = source failed / not an
 # array / empty. The same contract the consumers use.
 load_list() { # <lib-path>
-  env -u SOLEUR_INFRA_TRIGGER_PATHS bash -c 'set -u; source "$1" || exit 3; [[ "$(declare -p SOLEUR_INFRA_TRIGGER_PATHS 2>/dev/null)" == "declare -a"* ]] || exit 4; (( ${#SOLEUR_INFRA_TRIGGER_PATHS[@]} > 0 )) || exit 5; printf "%s\n" "${SOLEUR_INFRA_TRIGGER_PATHS[@]}"' _ "$1"
+  env -u SOLEUR_INFRA_TRIGGER_PATHS bash -c 'set -u; source "$1" || exit 3; [[ "$(declare -p SOLEUR_INFRA_TRIGGER_PATHS 2>/dev/null)" == "declare -a"* ]] || exit 4; (( ${#SOLEUR_INFRA_TRIGGER_PATHS[@]} > 0 )) || exit 5; for _e in "${SOLEUR_INFRA_TRIGGER_PATHS[@]}"; do [[ -n "$_e" ]] || exit 6; done; printf "%s\n" "${SOLEUR_INFRA_TRIGGER_PATHS[@]}"' _ "$1"
 }
 lib_text() { # <entry>... ; a declarations-only lib holding exactly these entries
   local e
@@ -89,6 +91,8 @@ lib_text() { # <entry>... ; a declarations-only lib holding exactly these entrie
   printf ')\n'
 }
 mapfile -t REAL < <(load_list "$LIB")
+# A script's code: full-line and trailing ` #` comments removed (a `#` inside `${#a[@]}` is kept).
+code_only() { sed -E 's/(^|[[:space:]])#.*$//' "$1"; }
 
 # =============================================================================
 # Guard 1 — the lib's shape
@@ -153,10 +157,95 @@ consumers_checked=0
 for c in "${MANIFEST[@]}"; do
   consumers_checked=$((consumers_checked + 1))
   if [[ -f "$REPO_ROOT/$c" ]]; then pass "consumer exists: $c"; else fail "consumer missing (renamed?): $c"; fi
-  n="$(grep -cF 'infra-triggers.sh' "$REPO_ROOT/$c" 2>/dev/null)" || true
+  # A script must name the lib in CODE: a comment naming it is not a read (review TD1).
+  if [[ "$c" == *.sh ]]; then
+    n="$(code_only "$REPO_ROOT/$c" 2>/dev/null | grep -cF 'infra-triggers.sh')" || true
+  else
+    n="$(grep -cF 'infra-triggers.sh' "$REPO_ROOT/$c" 2>/dev/null)" || true
+  fi
   if [[ "$n" =~ ^[0-9]+$ ]] && (( n > 0 )); then pass "consumer names the lib: $c"; else fail "consumer does not name scripts/lib/infra-triggers.sh: $c"; fi
 done
 check "the manifest loop ran exactly five per-consumer checks" "5" "$consumers_checked"
+
+# Census (review F4): every tracked non-test shell file whose CODE names the lib is a manifest member, or the
+# path registry that lists the lib as a battery path. A sixth reader fails here until it joins the manifest.
+# A sixth file that hand-copies entries WITHOUT naming the lib is the stated residual (#14449).
+CENSUS_EXEMPT="scripts/lib/test-relevance-paths.sh"
+census_extra() { # <root> ; reads root-relative paths on stdin; prints each lib-naming one outside the manifest
+  local f m known
+  while IFS= read -r f; do
+    [[ "$f" == "$LIB_REL" || "$f" == "$CENSUS_EXEMPT" ]] && continue
+    code_only "$1/$f" 2>/dev/null | grep -qF 'infra-triggers.sh' || continue
+    known=0; for m in "${MANIFEST[@]}"; do [[ "$m" == "$f" ]] && known=1; done
+    (( known == 1 )) || printf '%s ' "$f"
+  done
+}
+census_list() { git -C "$REPO_ROOT" ls-files -- '*.sh' | grep -vE '(\.test\.sh$|(^|/)tests?/)'; }
+check "census: no lib-reading shell file outside the manifest" "" "$(census_list | census_extra "$REPO_ROOT")"
+CEN_DIR="$TMP_ROOT/census"; mkdir -p "$CEN_DIR"
+assert_fixture_dir "$CEN_DIR"
+printf 'source scripts/lib/infra-triggers.sh\n' > "$CEN_DIR/reader.sh"
+printf '# scripts/lib/infra-triggers.sh (a comment only)\n' > "$CEN_DIR/mention.sh"
+check "census mutant: a sixth shell file naming the lib in code is red, a comment-only mention is not" "reader.sh " \
+  "$(printf '%s\n' reader.sh mention.sh | census_extra "$CEN_DIR")"
+
+# =============================================================================
+# Guard 4 — no consumer holds a literal copy of ANY entry (the negative, over the whole file; review F1-F3)
+# =============================================================================
+# Guard 3 and the ship rows drop ONE entry, so a hand copy of any other entry, one reading `git diff` directly, or
+# one placed after the receipt passed them. This asserts the property itself: outside the lib and the one permitted
+# copy (AFFECTED_INFRA_RUNNER_PATHS, held by P4), no consumer's code holds an entry as a whole token. Comments and
+# echo/printf message lines are not decisions and are skipped; a longer path that merely starts with a directory
+# entry (apps/web-platform/infra/run-registered-suites.sh) is not the entry. The lib's own path is exempt: every
+# consumer must name it. Residual: an entry assembled from fragments ('bearer-' 'curl.sh') is not seen.
+entry_ere() { # <entry> ; ERE matching the entry as a whole token
+  local esc tail='([^A-Za-z0-9_-]|$)'
+  esc="$(printf '%s' "$1" | sed -E 's/[].^$*+?(){}|\\[]/\\&/g')"
+  [[ "$1" == */ ]] && tail='([^A-Za-z0-9_]|$)'
+  printf '(^|[^A-Za-z0-9_.-])%s%s' "$esc" "$tail"
+}
+literal_hits() { # <file> ; prints "<n> <entry>|" per entry with a whole-token copy, or nothing
+  local txt e n
+  # Regex spellings normalised first, so `\.github/...` or `action[.]yml` in a pattern is still the entry.
+  txt="$(code_only "$1" | grep -vE '^[[:space:]]*(echo|printf)[[:space:]]' | sed -E 's/\[\.\]/./g; s/\\\././g')"
+  for e in "${REAL[@]}"; do
+    [[ "$e" == "$LIB_REL" ]] && continue
+    n="$(grep -cE -- "$(entry_ere "$e")" <<<"$txt")" || true
+    [[ "$n" =~ ^[0-9]+$ ]] && (( n > 0 )) && printf '%s %s|' "$n" "$e"
+  done
+}
+for c in "$RUNNER" "$WAIT" "$OWED"; do
+  check "G4: no literal entry copy in ${c#"$REPO_ROOT/"}" "" "$(literal_hits "$c")"
+done
+G4_DIR="$TMP_ROOT/g4"; mkdir -p "$G4_DIR"
+g4_mutant() { # <id> <consumer> <line> ; the consumer with <line> appended, checked for a hit
+  assert_fixture_dir "$G4_DIR"
+  { cat "$2"; printf '%s\n' "$3"; } > "$G4_DIR/$1.sh"
+  if [[ -n "$(literal_hits "$G4_DIR/$1.sh")" ]]; then pass "G4 mutant $1 is killed"; else fail "G4 mutant $1 survived: $3"; fi
+}
+g4_i=0
+for e in "${REAL[@]}"; do
+  [[ "$e" == "$LIB_REL" ]] && continue
+  g4_i=$((g4_i + 1))
+  g4_mutant "R$g4_i" "$RUNNER" "_late=\$(git diff --name-only origin/main...HEAD | grep -cF '$e')"
+done
+check "G4 ran one runner mutant per non-lib entry" "$(( ${#REAL[@]} - 1 ))" "$g4_i"
+g4_mutant RX "$RUNNER" 'grep -qE "^apps/web-platform/infra/" <<<"$_diff_names" && _infra_in_diff=1'
+g4_mutant W1 "$WAIT" "_hit=\$(grep -cF 'scripts/lib/bearer-curl.sh' <<<\"\$CHANGED\")"
+g4_mutant O1 "$OWED" 'INFRA_RE="${INFRA_RE}|^\.github/actions/infra-credentials/action[.]yml$"'
+assert_fixture_dir "$G4_DIR"
+{ cat "$RUNNER"; printf '%s\n' "# grep -qF 'scripts/lib/bearer-curl.sh' (a comment)" "  echo \"NOTE: apps/web-platform/infra/ was skipped\""; } > "$G4_DIR/prose.sh"
+check "G4 must-pass: a comment and a message line naming entries are not copies" "" "$(literal_hits "$G4_DIR/prose.sh")"
+
+# Review F5: _affected_classify takes the FIRST matching row, so P4 is only about the array the runner really
+# routes to while the runner has exactly one row, and that row names AFFECTED_INFRA_RUNNER_PATHS.
+runner_rows() { code_only "$1" | grep -E '^[[:space:]]*"apps/web-platform/infra/run-registered-suites\.sh\|' ; }
+check "P4 premise: the runner has exactly one edge row, mapping to AFFECTED_INFRA_RUNNER_PATHS" \
+  '1 "apps/web-platform/infra/run-registered-suites.sh|AFFECTED_INFRA_RUNNER_PATHS"' \
+  "$(r="$(runner_rows "$AFF_LIB")"; printf '%s %s' "$(grep -c . <<<"$r")" "$(sed -E 's/^[[:space:]]+//' <<<"$r" | head -1)")"
+assert_fixture_dir "$G4_DIR"
+sed 's#^  "apps/web-platform/infra/run-registered-suites.sh|AFFECTED_INFRA_RUNNER_PATHS"$#  "apps/web-platform/infra/run-registered-suites.sh|AFFECTED_SCRIPTS_TEST_ALL_SH_PATHS"\n&#' "$AFF_LIB" > "$G4_DIR/aff-dup.sh"
+check "P4 premise mutant: a second runner row above the real one is red" "2" "$(runner_rows "$G4_DIR/aff-dup.sh" | grep -c .)"
 
 # =============================================================================
 # Guard 1 — P4: AFFECTED_INFRA_RUNNER_PATHS is the list plus THIS FILE, exactly (both directions, counts)
@@ -331,7 +420,7 @@ mrow TA6 "the receipt prints a constant" "$(lib_text "${REAL[@]}" "$SENTINEL")" 
 # its CONTIGUOUS assignments into a mutant. The self-test asserts passes == 1, so the literal is proven, not chosen.
 SELFTEST_PASSES=1
 REAL_PASSES=$((passes - SELFTEST_PASSES))
-MIN_CASES=57
+MIN_CASES=75
 if [[ "$fails" -eq 0 && "$REAL_PASSES" -lt "$MIN_CASES" ]]; then
   printf 'FATAL: anti-vacuity floor — %s real assertions passed, expected at least %s\n' \
     "$REAL_PASSES" "$MIN_CASES" >&2

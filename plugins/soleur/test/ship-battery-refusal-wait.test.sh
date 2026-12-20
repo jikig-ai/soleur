@@ -523,6 +523,8 @@ infra_fixture LW_CHARSET ':' "$(lib_text "${REAL_ENTRIES[@]}" 'apps/web-platform
 infra_fixture LW_BLANK ':' ''
 lib_row "no lib in the repo -> 12 trigger-set-unreadable" "$LW_NONE" "12/QUEUE_IN_LOCK/trigger-set-unreadable"
 lib_row "an empty array -> 12 trigger-set-unreadable" "$LW_EMPTY" "12/QUEUE_IN_LOCK/trigger-set-unreadable"
+infra_fixture LW_EMPTYENT ':' 'SOLEUR_INFRA_TRIGGER_PATHS=("apps/web-platform/infra/" "")'
+lib_row "a trailing empty entry -> 12 trigger-set-unreadable (review CQ-3)" "$LW_EMPTYENT" "12/QUEUE_IN_LOCK/trigger-set-unreadable"
 lib_row "a lib that fails to source -> 12 trigger-set-unreadable" "$LW_SYNTAX" "12/QUEUE_IN_LOCK/trigger-set-unreadable"
 lib_row "an out-of-charset entry -> 12 trigger-set-unreadable" "$LW_CHARSET" "12/QUEUE_IN_LOCK/trigger-set-unreadable"
 SOLEUR_INFRA_TRIGGER_PATHS=apps/ lib_row "an empty lib file plus an exported SOLEUR_INFRA_TRIGGER_PATHS=apps/ -> 12 (no env stand-in)" "$LW_BLANK" "12/QUEUE_IN_LOCK/trigger-set-unreadable"
@@ -944,4 +946,4 @@ assert_eq "$(( PASS + FAIL + 1 ))" "$H1_FLOOR" "H1b the numeric PASS floor equal
 
 # The floor counts the instrument self-test's two rows plus every row above. Set EQUAL to the
 # current count, not below it: slack is budget for a silently deleted row.
-print_results 242
+print_results 243

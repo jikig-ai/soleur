@@ -278,13 +278,15 @@ infra_state() { # echoes clean | infra | unresolved
   top="$(git rev-parse --show-toplevel 2>/dev/null)" || { echo unresolved; return 0; }
   # The trigger list (scripts/lib/infra-triggers.sh), loaded in a subshell. `env -u` and the
   # `declare -a` check mean an exported string cannot stand in for an empty lib.
-  lits="$(env -u SOLEUR_INFRA_TRIGGER_PATHS bash -c 'source "$1" || exit 3; [[ "$(declare -p SOLEUR_INFRA_TRIGGER_PATHS 2>/dev/null)" == "declare -a"* ]] || exit 4; (( ${#SOLEUR_INFRA_TRIGGER_PATHS[@]} > 0 )) || exit 5; printf "%s\n" "${SOLEUR_INFRA_TRIGGER_PATHS[@]}"' _ "$top/scripts/lib/infra-triggers.sh" 2>/dev/null)" || lrc=$?
+  lits="$(env -u SOLEUR_INFRA_TRIGGER_PATHS bash -c 'source "$1" || exit 3; [[ "$(declare -p SOLEUR_INFRA_TRIGGER_PATHS 2>/dev/null)" == "declare -a"* ]] || exit 4; (( ${#SOLEUR_INFRA_TRIGGER_PATHS[@]} > 0 )) || exit 5; for _e in "${SOLEUR_INFRA_TRIGGER_PATHS[@]}"; do [[ -n "$_e" ]] || exit 6; done; printf "%s\n" "${SOLEUR_INFRA_TRIGGER_PATHS[@]}"' _ "$top/scripts/lib/infra-triggers.sh" 2>/dev/null)" || lrc=$?
   if (( lrc != 0 )); then
     case "$lrc" in
       4) echo "battery-refusal-wait: scripts/lib/infra-triggers.sh unreadable (not an array)" >&2 ;;
       5) echo "battery-refusal-wait: scripts/lib/infra-triggers.sh unreadable (empty)" >&2 ;;
-      *) echo "battery-refusal-wait: scripts/lib/infra-triggers.sh unreadable (source failed)" >&2 ;;
+      6) echo "battery-refusal-wait: scripts/lib/infra-triggers.sh unreadable (an empty entry)" >&2 ;;
+      *) echo "battery-refusal-wait: scripts/lib/infra-triggers.sh unreadable (missing or source failed)" >&2 ;;
     esac
+    echo "battery-refusal-wait: if this branch predates the lib, rebase onto origin/main; never copy the lib in" >&2
     echo triggers-unreadable; return 0
   fi
   while IFS= read -r lit; do
