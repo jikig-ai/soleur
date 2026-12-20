@@ -1,8 +1,10 @@
 # Tasks — Credential Broker PR-3d remainder PR 2 (FR-S2 public-pair probe + egress-injector watch routing)
 
-Plan: `knowledge-base/project/plans/2026-12-17-feat-credential-broker-pr3d-remainder-pr2-plan.md`
-Decisions: `knowledge-base/project/specs/feat-one-shot-credential-broker-pr3d-remainder-pr2-11637/decision-challenges.md`
+Plan: `knowledge-base/project/plans/archive/20261220-121045-2026-12-17-feat-credential-broker-pr3d-remainder-pr2-plan.md`
+Decisions: `knowledge-base/project/specs/archive/20261220-121045-feat-one-shot-credential-broker-pr3d-remainder-pr2-11637/decision-challenges.md`
 Ref #11637, Ref #13946 (item 4). Dark: `FLAG_CREDENTIAL_BROKER` stays 0.
+
+> **Amended 2026-12-20 (SHIP-AC8-R2):** the Sentry routing tasks (1.4, 3.1 to 3.3) were done and then reverted in `21bfdd73f9`; the routing moves to #14436. The branch leaves the four `apps/web-platform` Sentry files identical to main.
 
 ## Phase 0 — Preconditions
 
@@ -79,7 +81,7 @@ Ref #11637, Ref #13946 (item 4). Dark: `FLAG_CREDENTIAL_BROKER` stays 0.
   - [x] `http.followRedirects=false`;
   - [x] the token file is written atomically;
   - [x] the measurement deadline stops new legs and reports them inconclusive.
-- [x] 1.4 Invert `it("is unrouted until its first apply …")` in `apps/web-platform/test/server/inngest/sentry-monitor-iac-parity.test.ts` to routed:
+- [x] 1.4 (reverted in `21bfdd73f9`, SHIP-AC8-R2; moves to #14436) Invert `it("is unrouted until its first apply …")` in `apps/web-platform/test/server/inngest/sentry-monitor-iac-parity.test.ts` to routed:
   - [x] extract the `monitor_ids` and unrouted-map blocks, and assert both are non-empty;
   - [x] assert exactly one `sentry_cron_monitor.scheduled_egress_injector_watch.id,` line;
   - [x] assert no unrouted entry;
@@ -111,16 +113,16 @@ Ref #11637, Ref #13946 (item 4). Dark: `FLAG_CREDENTIAL_BROKER` stays 0.
 
 ## Phase 3 — Sentry routing
 
-- [x] 3.1 `cron-monitor-alerts.tf`:
+- [x] 3.1 (reverted in `21bfdd73f9`, SHIP-AC8-R2; moves to #14436) `cron-monitor-alerts.tf`:
   - [x] remove the unrouted entry and its comment;
   - [x] insert `sentry_cron_monitor.scheduled_egress_injector_watch.id` in sorted position;
   - [x] add nothing else (AC-18).
-- [x] 3.2 `cron-monitors.tf`: update the ROUTING comment.
-- [x] 3.3 Derive `alert-reference.json` locally (projection jq plus the detector id from a read-only Sentry API call). Confirm `plan_pr` is green on the FINAL head; fall back to the artifact byte-exact.
-- [ ] 3.4 Before marking ready, read via the Sentry API that the first scheduled check-in (2026-12-18 06:17 UTC) is `ok`.
-  - [ ] If it is not, fix the watcher, waiting at most 2 more cycles.
-  - [ ] If it is still not ok, revert the routing to unrouted and file a follow-up issue.
-- [ ] 3.5 Just before merge: re-read for an open Sentry issue on the monitor, and resolve it via the API if present.
+- [x] 3.2 (reverted in `21bfdd73f9`) `cron-monitors.tf`: update the ROUTING comment.
+- [x] 3.3 (reverted in `21bfdd73f9`) Derive `alert-reference.json` locally (projection jq plus the detector id from a read-only Sentry API call). Confirm `plan_pr` is green on the FINAL head; fall back to the artifact byte-exact.
+- [x] 3.4 Before marking ready, read via the Sentry API that the first scheduled check-in (2026-12-18 06:17 UTC) is `ok`. Read: both allowed cycles were `error` on true findings (2026-12-18T12:46Z, 2026-12-19T12:09Z).
+  - [x] If it is not, fix the watcher, waiting at most 2 more cycles. Not needed: the watcher is correct (SHIP-AC8-R2).
+  - [x] If it is still not ok, revert the routing to unrouted and file a follow-up issue. Done: `21bfdd73f9`, follow-up #14436.
+- [x] 3.5 Just before merge: re-read for an open Sentry issue on the monitor, and resolve it via the API if present. N/A after the revert: the monitor is unrouted, so an open issue pages no one; #14436 owns it.
 
 ## Phase 4 — Ledgers and records
 
@@ -146,7 +148,7 @@ Ref #11637, Ref #13946 (item 4). Dark: `FLAG_CREDENTIAL_BROKER` stays 0.
 
 ## Phase 6 — Post-merge (agent)
 
-- [ ] 6.1 Read that the `apply-sentry-infra` push run succeeded and the live `cron-monitor-failure` binds the detector (AC-16). Read that the `apply-web-platform-infra` push run is green with no changes. If either failed, open a fix-forward PR.
+- [x] 6.1 N/A (amended 2026-12-20, SHIP-AC8-R2): this merge touches no `apps/web-platform/infra/` path, so no apply run fires and AC-16 is deferred to #14436. Do not open a routing fix-forward PR.
 - [ ] 6.2 Class R reads:
   - [ ] the env secrets are exactly the 3 names;
   - [ ] the environment is re-verified: reviewer, `prevent_self_review=false`, `{main}`;

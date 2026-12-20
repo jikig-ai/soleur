@@ -1,7 +1,7 @@
 # Session State
 
 ## Plan Phase
-- Plan file: knowledge-base/project/plans/2026-12-17-feat-credential-broker-pr3d-remainder-pr2-plan.md
+- Plan file: knowledge-base/project/plans/archive/20261220-121045-2026-12-17-feat-credential-broker-pr3d-remainder-pr2-plan.md
 - Status: complete
 - run_health_dir: .soleur/runs/feat-one-shot-credential-broker-pr3d-remainder-pr2-11637-20261217T194736Z
 - cto_spawns=2 (2026-12-20 watcher true-positive ruling; ship Phase 5.5 AC-8 no-run ruling; one-shot gate budget; planning-phase CTO rulings recorded in decision-challenges.md)
@@ -14,7 +14,7 @@
 ### Decisions
 - Credentials: three fr-s2-probe environment secrets relayed from soleur/dev_scheduled over stdin; no Terraform credential resource; token scoped to mu1-fixture, masked first, revoked in always(); no artifacts.
 - Probe: five read shapes x {token, anon} + four controls + wiring proof; content-verified success, per-shape deny allowlist, verdict precedence token_delta > inconclusive > not_readable > no_token_delta; fork-only absence via full mirror clone.
-- Sentry routing: scheduled_egress_injector_watch moves into cron_monitor_failure.monitor_ids; alert-reference.json regenerated; iac-parity test inverted; revert if 2 bad cycles.
+- Sentry routing: planned (move scheduled_egress_injector_watch into cron_monitor_failure.monitor_ids), done, then reverted 2026-12-20 in 21bfdd73f9 (SHIP-AC8-R2) after both cycles read `error` on true findings; moves to #14436. The branch leaves the four apps/web-platform Sentry files identical to main.
 - Public pair only; private pair out of scope (OP-SCOPE-PRIVATE, needs CLO L9b).
 - Operator holds: OP-GO-BOOTSTRAP, OP-APPROVE-RUN, HOLD-MERGE.
 

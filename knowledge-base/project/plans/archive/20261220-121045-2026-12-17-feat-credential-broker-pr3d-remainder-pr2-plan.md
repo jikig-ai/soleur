@@ -16,6 +16,8 @@ requires_cpo_signoff: true
 
 # Credential Broker PR-3d remainder PR 2
 
+> **Amended 2026-12-20 (SHIP-AC8-R2): this PR ships the FR-S2 public-pair probe only.** The Sentry routing half (Deliverable B, Guard 5, Phase 3, the Observability block, the routing test scenario and every other passage below that says the watcher is routed or that merging runs `apply-sentry-infra`) was reverted before merge in `21bfdd73f9` and moves to #14436, a blocking pre-flag-on item on #13946. Read those passages as the design #14436 inherits, not as what this PR does. AC-7 and AC-16 are deferred to #14436; AC-8 was resolved by the revert arm.
+
 ## Enhancement Summary
 
 **Deepened on:** 2026-12-17. **Sections enhanced:** Proposed Solution (A1-A4, B, C), Implementation Phases 0/3/4/6, Guard Contract (Guards 1-2), Task Design, Acceptance Criteria, Test Scenarios, Dependencies & Risks, Sharp Edges.
@@ -377,7 +379,7 @@ on the pushed head, plus `plan_pr` for Sentry green after regeneration.
 
 **Phase 6 — Post-merge (agent; ship/postmerge).**
 
-- **Apply runs.** Read that the `apply-sentry-infra` push run succeeded and that the live alert `cron-monitor-failure` binds the detector (`scripts/sentry-alert-live-fidelity.sh` or a Sentry API read). Also read that the `apply-web-platform-infra` push run, which this merge fires because its `on.push.paths` covers `apps/web-platform/infra/sentry/**`, is green with zero changes. A failed apply gets a fix-forward PR, never a manual apply.
+- **Apply runs.** None expected (amended 2026-12-20, SHIP-AC8-R2). After the revert this merge changes no path under `apps/web-platform/infra/`, so neither `apply-sentry-infra` nor `apply-web-platform-infra` fires and there is nothing to read. Do not open a routing fix-forward PR: the routing is #14436.
 - **Class R reads before dispatch.**
   - `gh secret list --env fr-s2-probe` shows exactly 3 names.
   - The environment is verified again (CLO-Q4.6): the required reviewer is unchanged, `prevent_self_review=false`, and the branch policy is `{main}`.
@@ -399,7 +401,7 @@ on the pushed head, plus `plan_pr` for Sentry green after regeneration.
 - `scripts/fr-s2-probe.sh`
 - `scripts/fr-s2-fixture-bootstrap.sh`
 - `plugins/soleur/test/fr-s2-probe.test.sh`
-- `knowledge-base/project/specs/feat-one-shot-credential-broker-pr3d-remainder-pr2-11637/tasks.md` (plan phase)
+- `knowledge-base/project/specs/archive/20261220-121045-feat-one-shot-credential-broker-pr3d-remainder-pr2-11637/tasks.md` (plan phase)
 
 ## Files to Edit
 
@@ -413,7 +415,7 @@ on the pushed head, plus `plan_pr` for Sentry green after regeneration.
 - `scripts/workflow-consumer-census.tsv`: add the new suite's row and update line 43's reason text, since TR4 moved out.
 - `scripts/suite-durations.tsv`, `scripts/suite-shard-legs.tsv`: generated rows.
 - `knowledge-base/project/specs/archive/20261211-192328-feat-credential-broker-pr3b2-11637/decision-challenges.md`: Superseded marker (CLO L9a).
-- `knowledge-base/project/specs/feat-one-shot-credential-broker-pr3d-remainder-pr2-11637/decision-challenges.md` (plan phase).
+- `knowledge-base/project/specs/archive/20261220-121045-feat-one-shot-credential-broker-pr3d-remainder-pr2-11637/decision-challenges.md` (plan phase).
 
 ## Open Code-Review Overlap
 
@@ -790,7 +792,7 @@ The bootstrap go (OP-GO-BOOTSTRAP, `scripts/fr-s2-fixture-bootstrap.sh all`) is 
 - [ ] **AC-5 Mask-first ordering (CLO-Q4.3).** In `scripts/fr-s2-probe.sh` the `::add-mask::` of the token is the first statement after the mint response is parsed. A derived Basic value is also masked before use. Test-asserted by order (Guard 3 row 4).
 - [ ] **AC-6 Bootstrap (stub-tested).** `scripts/fr-s2-fixture-bootstrap.sh` subcommands `fork|relay|retire|all` are idempotent under stubs. `relay` uses stdin only (an argv-capture stub asserts no secret on argv) and ends with exactly three names. `retire` never calls a repo-delete. The fork commit's `author` and `committer` are the constant `Jikigai FR-S2 fixture <noreply@soleur.ai>`. The script refuses under `xtrace`.
 - [ ] **AC-7 Sentry routing.** `scheduled_egress_injector_watch` is in `monitor_ids` (sorted position) and absent from the unrouted map. `cron-monitors.tf` prose is updated. `sentry-monitor-iac-parity.test.ts` asserts routed. `sentry-cron-monitor-routing-parity.test.ts` is green. `alert-reference.json` equals the `sentry-alert-reference-expected-<run-id>` artifact byte-for-byte, and `plan_pr` is green. **Deferred 2026-12-20 (SHIP-AC8-R2):** routing reverted in this PR; moves to the iron-proxy re-pin PR (#14436).
-- [x] **AC-8 Sentry Class R (CTO-F8).** Before marking ready, a Sentry API read shows the monitor's first scheduled check-in (2026-12-18 06:17 UTC) as `ok`, quoted in the PR body. If it is `error` or `missed`, the watcher is fixed in this PR, bounded at 2 more scheduled cycles. After that the routing reverts to unrouted, and a follow-up issue is filed (Phase 3). A re-read just before merge shows no open Sentry issue for the monitor (resolved via the API if present). **Resolved 2026-12-20 by the revert arm (SHIP-AC8-R2):** scheduled check-ins read `error` on 2026-12-18T12:46Z and 2026-12-19T12:09Z; the watcher reported true findings (`status=fail`, a newer upstream release, two open upstream advisories, and fixable critical (2) and high (55) image findings). Routing reverted to unrouted; follow-up #14436, blocking flag-on on #13946.
+- [x] **AC-8 Sentry Class R (CTO-F8).** Before marking ready, a Sentry API read shows the monitor's first scheduled check-in (2026-12-18 06:17 UTC) as `ok`, quoted in the PR body. If it is `error` or `missed`, the watcher is fixed in this PR, bounded at 2 more scheduled cycles. After that the routing reverts to unrouted, and a follow-up issue is filed (Phase 3). A re-read just before merge shows no open Sentry issue for the monitor (resolved via the API if present). **Resolved 2026-12-20 by the revert arm (SHIP-AC8-R2):** scheduled check-ins read `error` on 2026-12-18T12:46Z and 2026-12-19T12:09Z; the watcher reported true findings (`status=fail`, a newer upstream release, two open upstream advisories, and fixable critical (2) and high (55) image findings). Routing reverted to unrouted; follow-up #14436, blocking flag-on on #13946. The pre-merge "no open Sentry issue" re-read no longer applies: the monitor is unrouted, so an open issue pages no one, and #14436 owns resolving it when it routes the monitor.
 - [ ] **AC-9 Parity unchanged.** `bash plugins/soleur/test/c4-count-parity.test.sh` green. `function-registry-count.test.ts` and `sentry-monitors-audit.sh` self-check green (no count moved).
 - [ ] **AC-10 Ledgers.** A `scripts/workflow-consumer-census.tsv` row exists for `plugins/soleur/test/fr-s2-probe.test.sh` and `scripts/workflow-consumer-suites.sh --census-check` passes. `suite-durations.tsv`/`suite-shard-legs.tsv` rows are generated by `regenerate-shard-manifest.py --incremental --write`. `lint-orphan-test-suites.sh` passes. `tests/scripts/argv-bearer-sweep/05-s4-through-guard2-row12.sh` lists `scripts/fr-s2-probe.sh` in `S4_SCRIPT_MANIFEST`, and the S3 workflow population is unchanged. `guard-vacuity-floor.test.sh` is green after the TR4 case move. Census line 43's reason text is updated.
 - [ ] **AC-11 Dark and trigger-free (CLO-Q2, TR6).** `git diff --name-only origin/main...HEAD` contains no path under `apps/web-platform/server/`, `docs/legal/`, `plugins/soleur/docs/pages/legal/`, `apps/web-platform/lib/legal/` or `knowledge-base/legal/`, and no `egress-*`, `agent-env.ts`, `feature-flags/server.ts` or `infra/vector.toml`. Doppler `FLAG_CREDENTIAL_BROKER` is read as `0` in `dev` and `prd` (read-only).
@@ -804,7 +806,7 @@ The bootstrap go (OP-GO-BOOTSTRAP, `scripts/fr-s2-fixture-bootstrap.sh all`) is 
   - environment re-verified: the reviewer, `prevent_self_review=false`, policy `{main}`;
   - fork public, parent correct, author constant;
   - SHA absent from the parent mirror;
-  - `apply-sentry-infra` and `apply-web-platform-infra` push runs green;
+  - no apply run is read (amended 2026-12-20, SHIP-AC8-R2: this merge touches no `apps/web-platform/infra/` path, so neither apply workflow fires);
   - no prior completed `scope=public_pair` comment, unless it was inconclusive.
 
   Non-success outcomes follow the Phase 6 branches. After the operator's environment approval and run completion, it posts ONE #13946 comment containing only the `FR_S2 …` outcome lines, the run id, the date and the sentence "public pair: harness validation; FR-S2 not discharged; private pair outstanding".
