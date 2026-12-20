@@ -34,6 +34,7 @@
 # Assertions are single-quoted `eval` bodies, expanded at assert time on purpose.
 # shellcheck disable=SC2016
 set -uo pipefail
+unset OPENCODE
 export TMPDIR="${TMPDIR:-/var/tmp}"
 
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -156,7 +157,7 @@ ERRF="$T/stderr.txt"
 # run <cwd> <args...> -> OUT, ERR, RC (stdout/stderr/rc of the preflight, cwd fixed per row)
 run() {
   local cwd="$1"; shift
-  OUT="$(cd "$cwd" && bash "$SUT" "$@" 2>"$ERRF")"; RC=$?
+  OUT="$(cd "$cwd" && env -u OPENCODE bash "$SUT" "$@" 2>"$ERRF")"; RC=$?
   ERR="$(cat "$ERRF")"
 }
 
@@ -436,6 +437,281 @@ run "$NOREPO" --loaded-root "$REPO_ROOT/plugins/soleur"
 assert "S1 the tracked plugins/soleur/hooks/hooks.json reads ACTIVE" \
   '[[ "$OUT" == "SEAT_GUARD_ACTIVE loaded=$REPO_ROOT/plugins/soleur reference=none" && "$RC" -eq 0 ]]' "rc=$RC out=$OUT err=$ERR"
 
+# ── Enhanced OpenCode fixtures ────────────────────────────────────────────────────────────────────
+run_oc() {
+  local cwd="$1"; shift
+  OUT="$(cd "$cwd" && env -u CLAUDECODE -u SOLEUR_DISABLE_REVIEW_SEAT_GUARD OPENCODE=1 bash "$SUT" "$@" 2>"$ERRF")"; RC=$?
+  ERR="$(cat "$ERRF")"
+}
+
+run_oc_marker() {
+  local cwd="$1" marker="$2"; shift 2
+  OUT="$(cd "$cwd" && env -u CLAUDECODE -u SOLEUR_DISABLE_REVIEW_SEAT_GUARD OPENCODE="$marker" bash "$SUT" "$@" 2>"$ERRF")"; RC=$?
+  ERR="$(cat "$ERRF")"
+}
+
+oc_classifications_json() {
+  jq -n '[
+    {opencodeId:"build",canonicalId:null,class:"main"},
+    {opencodeId:"compaction",canonicalId:null,class:"internal-non-review"},
+    {opencodeId:"engineering/cto",canonicalId:"soleur:engineering:cto",class:"non-review"},
+    {opencodeId:"engineering/research/git-history-analyzer",canonicalId:"soleur:engineering:research:git-history-analyzer",class:"review"},
+    {opencodeId:"engineering/review/code-simplicity-reviewer",canonicalId:"soleur:engineering:review:code-simplicity-reviewer",class:"review"},
+    {opencodeId:"engineering/review/security-sentinel",canonicalId:"soleur:engineering:review:security-sentinel",class:"review"},
+    {opencodeId:"explore",canonicalId:null,class:"non-review"},
+    {opencodeId:"general",canonicalId:null,class:"non-review"},
+    {opencodeId:"plan",canonicalId:null,class:"main"},
+    {opencodeId:"summary",canonicalId:null,class:"internal-non-review"},
+    {opencodeId:"title",canonicalId:null,class:"internal-non-review"}
+  ] | sort_by(.opencodeId)'
+}
+
+oc_manifest_json() {
+  jq -n '{schemaVersion:1,plugin:"soleur",count:4,agents:[
+    {id:"soleur:engineering:cto",path:"agents/engineering/cto.md",name:"cto",description:"Synthesized.",model:"inherit"},
+    {id:"soleur:engineering:review:code-simplicity-reviewer",path:"agents/engineering/review/code-simplicity-reviewer.md",name:"code-simplicity-reviewer",description:"Synthesized.",model:"inherit"},
+    {id:"soleur:engineering:review:security-sentinel",path:"agents/engineering/review/security-sentinel.md",name:"security-sentinel",description:"Synthesized.",model:"inherit"},
+    {id:"soleur:engineering:research:git-history-analyzer",path:"agents/engineering/research/git-history-analyzer.md",name:"git-history-analyzer",description:"Synthesized.",model:"inherit"}
+  ]}'
+}
+
+oc_registry_json() {
+  oc_classifications_json | jq -c 'map({
+    id: .opencodeId,
+    mode: (if (.class == "main" or .class == "internal-non-review") then "primary" else "subagent" end),
+    hidden: (.class == "internal-non-review")
+  })'
+}
+
+make_oc_root() {
+  local d="$T/$1" agent
+  mkdir -p "$d/hooks" "$d/opencode" "$d/.claude-plugin" "$d/commands" \
+    "$d/agents/engineering/review" "$d/agents/engineering/research"
+  printf '%s\n' 'const INSTALLED_ROOT = "__SOLEUR_PLUGIN_ROOT__";' > "$d/opencode/plugin.ts"
+  printf '%s\n' '---' 'description: Synthesized' '---' '' '$ARGUMENTS' > "$d/commands/go.md"
+  for agent in engineering/cto engineering/review/code-simplicity-reviewer engineering/review/security-sentinel engineering/research/git-history-analyzer; do
+    printf '%s\n' '---' 'name: synthesized' 'description: Synthesized.' 'model: inherit' '---' '' 'Fixture.' > "$d/agents/$agent.md"
+  done
+  hooks_json \
+    "PreToolUse|^Bash\$|$(cmd_of browser-snapshot-credential-guard.sh)" \
+    "PreToolUse|^Bash\$|$(cmd_of operator-stage-approval.sh)" \
+    "PreToolUse|^Bash\$|$(cmd_of destructive-command-guard.sh)" \
+    "PreToolUse|^Bash\$|$(cmd_of review-seat-guard.sh)" > "$d/hooks/hooks.json"
+  for agent in browser-snapshot-credential-guard destructive-command-guard review-seat-guard; do
+    printf '#!/usr/bin/env bash\nexit 0\n' > "$d/hooks/$agent.sh"
+  done
+  oc_manifest_json > "$d/.claude-plugin/agents.manifest.json"
+  jq -n --argjson classifications "$(oc_classifications_json)" '{
+    skills:["__SOLEUR_PLUGIN_ROOT__/skills"],
+    instructions:["__SOLEUR_PLUGIN_ROOT__/opencode/INSTRUCTIONS.md"],
+    bashGuards:[
+      {id:"browser-snapshot-credential-guard",script:"hooks/browser-snapshot-credential-guard.sh"},
+      {id:"destructive-command-guard",script:"hooks/destructive-command-guard.sh"},
+      {id:"review-seat-guard",script:"hooks/review-seat-guard.sh"}
+    ],
+    agentClassifications:$classifications,
+    defaultPolicy:"deny-unclassified"
+  }' > "$d/opencode/opencode.json"
+  oc_registry_json > "$T/$1-registry.json"
+  local digest
+  digest="$(sha256sum "$d/opencode/opencode.json" | cut -d' ' -f1)"
+  jq -n --arg digest "$digest" '{tool:"execute.before",status:"supported",configDigest:$digest,attestation:"direct-host-registration",hostVersion:"2.6.6"}' \
+    > "$d/opencode/tool-surface.json"
+  printf '%s' "$d"
+}
+
+oc_authority_digest() {
+  jq -cS '{bashGuards,agentClassifications,defaultPolicy}' "$1/opencode/opencode.json" | sha256sum | cut -d' ' -f1
+}
+
+L="$(make_oc_root oc-healthy)"
+A="$T/oc-authority"
+cp -a "$L" "$A"
+run_oc "$NOREPO" --loaded-root "$L" --authority-root "$A" --registry-file "$T/oc-healthy-registry.json"
+assert "OC1 independent authority root -> enhanced ACTIVE with correlated digests" \
+  '[[ "$RC" -eq 0 && "$OUT" == *"SEAT_GUARD_ACTIVE coverage=opencode-runtime"* && "$OUT" == *"reference=authority-root"* && "$OUT" =~ config=[0-9a-f]{64} && "$OUT" =~ authority=[0-9a-f]{64} && "$OUT" =~ registry=[0-9a-f]{64} ]]' \
+  "rc=$RC out=$OUT err=$ERR"
+
+DIGEST="$(oc_authority_digest "$L")"
+run_oc "$NOREPO" --loaded-root "$L" --expected-authority-digest "$DIGEST" --registry-file "$T/oc-healthy-registry.json"
+assert "OC2 independent expected digest -> enhanced ACTIVE reference=expected-digest" \
+  '[[ "$RC" -eq 0 && "$OUT" == *"SEAT_GUARD_ACTIVE coverage=opencode-runtime"* && "$OUT" == *"reference=expected-digest"* ]]' \
+  "rc=$RC out=$OUT err=$ERR"
+
+R="$T/oc-origin-repo"
+mkdir -p "$R/plugins"
+cp -a "$L" "$R/plugins/soleur"
+git -C "$R" init -q -b main >/dev/null 2>&1 || git -C "$R" init -q "$R" >/dev/null
+git -C "$R" add -A >/dev/null
+git -C "$R" commit -q -m reference >/dev/null
+git -C "$R" update-ref refs/remotes/origin/main HEAD
+run_oc "$R" --loaded-root "$L" --registry-file "$T/oc-healthy-registry.json"
+assert "OC3 origin/main independent reference -> enhanced ACTIVE reference=origin-main" \
+  '[[ "$RC" -eq 0 && "$OUT" == *"SEAT_GUARD_ACTIVE coverage=opencode-runtime"* && "$OUT" == *"reference=origin-main"* ]]' \
+  "rc=$RC out=$OUT err=$ERR"
+
+run_oc "$NOREPO" --loaded-root "$L" --registry-file "$T/oc-healthy-registry.json"
+assert "OC4 reference=none without independent proof -> INACTIVE reference-unverified" \
+  '[[ "$RC" -eq 1 && "$OUT" == "SEAT_GUARD_INACTIVE reason=reference-unverified loaded=$L" ]]' \
+  "rc=$RC out=$OUT err=$ERR"
+
+OUT="$(cd "$NOREPO" && env -u SOLEUR_DISABLE_REVIEW_SEAT_GUARD CLAUDECODE=1 OPENCODE=1 bash "$SUT" --loaded-root "$L" 2>"$ERRF")"; RC=$?
+assert "OC5 CLAUDECODE takes precedence over OPENCODE=1 and remains legacy" \
+  '[[ "$RC" -eq 0 && "$OUT" == "SEAT_GUARD_ACTIVE loaded=$L reference=none" && "$OUT" != *"coverage=opencode-runtime"* ]]' \
+  "rc=$RC out=$OUT err=$ERR"
+
+run_oc_marker "$NOREPO" 2 --loaded-root "$L"
+assert "OC6 nonempty OPENCODE other than 1 -> INACTIVE unsupported-opencode-value" \
+  '[[ "$RC" -eq 1 && "$OUT" == "SEAT_GUARD_INACTIVE reason=unsupported-opencode-value loaded=$L" ]]' \
+  "rc=$RC out=$OUT err=$ERR"
+
+OUT="$(cd "$NOREPO" && env -u CLAUDECODE -u OPENCODE -u SOLEUR_DISABLE_REVIEW_SEAT_GUARD bash "$SUT" --loaded-root "$L" 2>"$ERRF")"; RC=$?
+assert "OC7 both markers unset -> legacy ACTIVE, never enhanced proof" \
+  '[[ "$RC" -eq 0 && "$OUT" == "SEAT_GUARD_ACTIVE loaded=$L reference=none" && "$OUT" != *"coverage=opencode-runtime"* ]]' \
+  "rc=$RC out=$OUT err=$ERR"
+
+OUT="$(cd "$NOREPO" && env -u CLAUDECODE SOLEUR_DISABLE_REVIEW_SEAT_GUARD=1 OPENCODE=1 bash "$SUT" --loaded-root "$L" 2>"$ERRF")"; RC=$?
+assert "OC8 OpenCode DISABLED keeps its verdict and exit 0 but has no enhanced ACTIVE" \
+  '[[ "$RC" -eq 0 && "$OUT" == "SEAT_GUARD_DISABLED reason=kill-switch loaded=$L" && "$OUT" != *"coverage=opencode-runtime"* ]]' \
+  "rc=$RC out=$OUT err=$ERR"
+
+assert "OC9 the legacy suite itself starts with OPENCODE unset" '[[ -z "${OPENCODE+x}" ]]'
+
+oc_inactive() {
+  local name="$1" reason="$2"
+  assert "$name" "[[ \"\$RC\" -eq 1 && \"\$OUT\" == \"SEAT_GUARD_INACTIVE reason=$reason loaded=$L\" ]]" "rc=$RC out=$OUT err=$ERR"
+}
+
+oc_active() {
+  local name="$1" reference="$2"
+  assert "$name" "[[ \"\$RC\" -eq 0 && \"\$OUT\" == *\"SEAT_GUARD_ACTIVE coverage=opencode-runtime\"* && \"\$OUT\" == *\"reference=$reference\"* ]]" "rc=$RC out=$OUT err=$ERR"
+}
+
+L="$(make_oc_root oc-bad-config)"; A="$T/oc-bad-config-authority"; cp -a "$L" "$A"
+printf '{ not json\n' > "$L/opencode/opencode.json"
+run_oc "$NOREPO" --loaded-root "$L" --authority-root "$A" --registry-file "$T/oc-bad-config-registry.json"
+oc_inactive "OC10 unreadable runtime config has a distinct INACTIVE reason" "unreadable-runtime-config"
+
+L="$(make_oc_root oc-no-binding)"; A="$T/oc-no-binding-authority"; cp -a "$L" "$A"
+jq 'del(.bashGuards)' "$L/opencode/opencode.json" > "$L/opencode/opencode.json.tmp" && mv "$L/opencode/opencode.json.tmp" "$L/opencode/opencode.json"
+run_oc "$NOREPO" --loaded-root "$L" --authority-root "$A" --registry-file "$T/oc-no-binding-registry.json"
+oc_inactive "OC11 missing runtime guard binding -> missing-runtime-binding" "missing-runtime-binding"
+
+L="$(make_oc_root oc-order)"; A="$T/oc-order-authority"; cp -a "$L" "$A"
+jq '.bashGuards |= [.[1],.[0],.[2]]' "$L/opencode/opencode.json" > "$L/opencode/opencode.json.tmp" && mv "$L/opencode/opencode.json.tmp" "$L/opencode/opencode.json"
+run_oc "$NOREPO" --loaded-root "$L" --authority-root "$A" --registry-file "$T/oc-order-registry.json"
+oc_inactive "OC12 reordered guards -> guard-order-drift" "guard-order-drift"
+
+L="$(make_oc_root oc-missing-tuple)"; A="$T/oc-missing-tuple-authority"; cp -a "$L" "$A"
+jq '.agentClassifications |= map(select(.opencodeId != "engineering/cto"))' "$L/opencode/opencode.json" > "$L/opencode/opencode.json.tmp" && mv "$L/opencode/opencode.json.tmp" "$L/opencode/opencode.json"
+run_oc "$NOREPO" --loaded-root "$L" --authority-root "$A" --registry-file "$T/oc-missing-tuple-registry.json"
+oc_inactive "OC13 missing classification tuple -> missing-authority-tuple" "missing-authority-tuple"
+
+L="$(make_oc_root oc-extra-tuple)"; A="$T/oc-extra-tuple-authority"; cp -a "$L" "$A"
+jq '.agentClassifications += [{opencodeId:"custom/unknown",canonicalId:null,class:"non-review"}]' "$L/opencode/opencode.json" > "$L/opencode/opencode.json.tmp" && mv "$L/opencode/opencode.json.tmp" "$L/opencode/opencode.json"
+run_oc "$NOREPO" --loaded-root "$L" --authority-root "$A" --registry-file "$T/oc-extra-tuple-registry.json"
+oc_inactive "OC14 extra classification tuple -> extra-authority-tuple" "extra-authority-tuple"
+
+L="$(make_oc_root oc-swapped-tuple)"; A="$T/oc-swapped-tuple-authority"; cp -a "$L" "$A"
+jq '(.agentClassifications[] | select(.opencodeId == "engineering/cto") | .canonicalId) = "soleur:engineering:review:code-simplicity-reviewer"
+    | (.agentClassifications[] | select(.opencodeId == "engineering/review/code-simplicity-reviewer") | .canonicalId) = "soleur:engineering:cto"' \
+  "$L/opencode/opencode.json" > "$L/opencode/opencode.json.tmp" && mv "$L/opencode/opencode.json.tmp" "$L/opencode/opencode.json"
+run_oc "$NOREPO" --loaded-root "$L" --authority-root "$A" --registry-file "$T/oc-swapped-tuple-registry.json"
+oc_inactive "OC15 swapped canonical tuples -> swapped-authority-tuple" "swapped-authority-tuple"
+
+L="$(make_oc_root oc-missing-script)"; A="$T/oc-missing-script-authority"; cp -a "$L" "$A"
+: > "$L/hooks/review-seat-guard.sh"
+run_oc "$NOREPO" --loaded-root "$L" --authority-root "$A" --registry-file "$T/oc-missing-script-registry.json"
+oc_inactive "OC16 zero-byte generated guard script -> missing-script" "missing-script"
+
+L="$(make_oc_root oc-registry-mode)"; A="$T/oc-registry-mode-authority"; cp -a "$L" "$A"
+jq '.[0].mode = "subagent"' "$T/oc-registry-mode-registry.json" > "$T/oc-registry-mode-registry.tmp" && mv "$T/oc-registry-mode-registry.tmp" "$T/oc-registry-mode-registry.json"
+run_oc "$NOREPO" --loaded-root "$L" --authority-root "$A" --registry-file "$T/oc-registry-mode-registry.json"
+oc_inactive "OC17 wrong live registry mode -> registry-mode-mismatch" "registry-mode-mismatch"
+
+L="$(make_oc_root oc-registry-missing)"; A="$T/oc-registry-missing-authority"; cp -a "$L" "$A"
+jq 'map(select(.id != "build"))' "$T/oc-registry-missing-registry.json" > "$T/oc-registry-missing-registry.tmp" && mv "$T/oc-registry-missing-registry.tmp" "$T/oc-registry-missing-registry.json"
+run_oc "$NOREPO" --loaded-root "$L" --authority-root "$A" --registry-file "$T/oc-registry-missing-registry.json"
+oc_inactive "OC18 missing expected live registry id -> registry-missing-id" "registry-missing-id"
+
+L="$(make_oc_root oc-registry-extra)"; A="$T/oc-registry-extra-authority"; cp -a "$L" "$A"
+jq '. += [{id:"custom/unknown",mode:"subagent",hidden:false}]' "$T/oc-registry-extra-registry.json" > "$T/oc-registry-extra-registry.tmp" && mv "$T/oc-registry-extra-registry.tmp" "$T/oc-registry-extra-registry.json"
+run_oc "$NOREPO" --loaded-root "$L" --authority-root "$A" --registry-file "$T/oc-registry-extra-registry.json"
+oc_active "OC19 a valid extra custom live agent does not invalidate installation" "authority-root"
+
+L="$(make_oc_root oc-registry-duplicate)"; A="$T/oc-registry-duplicate-authority"; cp -a "$L" "$A"
+jq '.[1].id = .[0].id' "$T/oc-registry-duplicate-registry.json" > "$T/oc-registry-duplicate-registry.tmp" && mv "$T/oc-registry-duplicate-registry.tmp" "$T/oc-registry-duplicate-registry.json"
+run_oc "$NOREPO" --loaded-root "$L" --authority-root "$A" --registry-file "$T/oc-registry-duplicate-registry.json"
+oc_inactive "OC20 duplicate live registry id -> duplicate-registry-id" "duplicate-registry-id"
+
+L="$(make_oc_root oc-registry-malformed)"; A="$T/oc-registry-malformed-authority"; cp -a "$L" "$A"
+jq '.[0] |= del(.mode)' "$T/oc-registry-malformed-registry.json" > "$T/oc-registry-malformed-registry.tmp" && mv "$T/oc-registry-malformed-registry.tmp" "$T/oc-registry-malformed-registry.json"
+run_oc "$NOREPO" --loaded-root "$L" --authority-root "$A" --registry-file "$T/oc-registry-malformed-registry.json"
+oc_inactive "OC21 malformed live registry entry -> malformed-registry" "malformed-registry"
+
+L="$(make_oc_root oc-no-surface)"; A="$T/oc-no-surface-authority"; cp -a "$L" "$A"
+rm "$L/opencode/tool-surface.json"
+run_oc "$NOREPO" --loaded-root "$L" --authority-root "$A" --registry-file "$T/oc-no-surface-registry.json"
+oc_inactive "OC22 absent direct execute-surface attestation -> unsupported-tool-surface" "unsupported-tool-surface"
+
+L="$(make_oc_root oc-rejected-surface)"; A="$T/oc-rejected-surface-authority"; cp -a "$L" "$A"
+jq '.status = "rejected"' "$L/opencode/tool-surface.json" > "$L/opencode/tool-surface.tmp" && mv "$L/opencode/tool-surface.tmp" "$L/opencode/tool-surface.json"
+run_oc "$NOREPO" --loaded-root "$L" --authority-root "$A" --registry-file "$T/oc-rejected-surface-registry.json"
+oc_inactive "OC23 rejected execute.before surface -> unsupported-tool-surface" "unsupported-tool-surface"
+
+L="$(make_oc_root oc-stale-surface)"; A="$T/oc-stale-surface-authority"; cp -a "$L" "$A"
+jq '.configDigest = "0000000000000000000000000000000000000000000000000000000000000000"' "$L/opencode/tool-surface.json" > "$L/opencode/tool-surface.tmp" && mv "$L/opencode/tool-surface.tmp" "$L/opencode/tool-surface.json"
+run_oc "$NOREPO" --loaded-root "$L" --authority-root "$A" --registry-file "$T/oc-stale-surface-registry.json"
+oc_inactive "OC24 stale execute-surface config digest -> stale-tool-surface" "stale-tool-surface"
+
+L="$(make_oc_root oc-vendored)"
+printf '{"format":1}\n' > "$L/.soleur-vendored.json"
+run_oc "$NOREPO" --loaded-root "$L" --registry-file "$T/oc-vendored-registry.json"
+oc_inactive "OC25 vendored root without independent authority -> authority-unverified" "authority-unverified"
+
+GENERATOR="$REPO_ROOT/plugins/soleur/scripts/sync-opencode-adapter.ts"
+oc_add_stale_agent() {
+  local root="$1"
+  printf '%s\n' '---' 'name: stale-reviewer' 'description: Stale synthesized authority.' 'model: inherit' '---' '' 'Fixture.' \
+    > "$root/agents/engineering/review/stale-reviewer.md"
+  jq '.count = 5 | .agents += [{id:"soleur:engineering:review:stale-reviewer",path:"agents/engineering/review/stale-reviewer.md",name:"stale-reviewer",description:"Stale synthesized authority.",model:"inherit"}]' \
+    "$root/.claude-plugin/agents.manifest.json" > "$root/.claude-plugin/agents.manifest.tmp" && mv "$root/.claude-plugin/agents.manifest.tmp" "$root/.claude-plugin/agents.manifest.json"
+  bun "$GENERATOR" --root "$root" >/dev/null
+}
+
+L="$(make_oc_root oc-joint-stale)"; A="$T/oc-joint-stale-authority"; cp -a "$L" "$A"
+DIGEST="$(oc_authority_digest "$L")"
+oc_add_stale_agent "$L"
+oc_add_stale_agent "$A"
+run_oc "$NOREPO" --loaded-root "$L" --expected-authority-digest "$DIGEST" --registry-file "$T/oc-joint-stale-registry.json"
+oc_inactive "OC26 jointly stale canonical and installed copies reject the old independent digest" "stale-authority"
+
+L="$(make_oc_root oc-stale-reference)"
+R="$T/oc-stale-reference-repo"
+mkdir -p "$R/plugins"
+cp -a "$L" "$R/plugins/soleur"
+git -C "$R" init -q -b main >/dev/null 2>&1 || git -C "$R" init -q "$R" >/dev/null
+git -C "$R" add -A >/dev/null
+git -C "$R" commit -q -m reference >/dev/null
+git -C "$R" update-ref refs/remotes/origin/main HEAD
+oc_add_stale_agent "$L"
+run_oc "$R" --loaded-root "$L" --registry-file "$T/oc-stale-reference-registry.json"
+oc_inactive "OC27 locally consistent but origin-stale adapter -> stale-reference" "stale-reference"
+
+L="$(make_oc_root oc-bad-digest)"
+run_oc "$NOREPO" --loaded-root "$L" --expected-authority-digest not-a-digest --registry-file "$T/oc-bad-digest-registry.json"
+oc_inactive "OC28 malformed expected authority digest -> malformed-authority-digest" "malformed-authority-digest"
+
+L="$(make_oc_root oc-malformed-surface)"; A="$T/oc-malformed-surface-authority"; cp -a "$L" "$A"
+printf '{ not json\n' > "$L/opencode/tool-surface.json"
+run_oc "$NOREPO" --loaded-root "$L" --authority-root "$A" --registry-file "$T/oc-malformed-surface-registry.json"
+oc_inactive "OC29 malformed execute-surface attestation -> malformed-tool-surface" "malformed-tool-surface"
+
+L="$(make_oc_root oc-alias-authority)"
+ln -s "$L" "$T/oc-alias-authority-link"
+run_oc "$NOREPO" --loaded-root "$L" --authority-root "$T/oc-alias-authority-link" --registry-file "$T/oc-alias-authority-registry.json"
+oc_inactive "OC30 a symlink alias of the loaded root is not independent authority" "authority-unverified"
+
 # ── Accounting conservation (ADR-193 #3) — reported directly, never via verdict helpers ──────────
 if [[ $((passes + fails)) -ne "$CASES" ]]; then
   printf '\n[FATAL] accounting: passes+fails (%d) != CASES (%d).\n' "$((passes + fails))" "$CASES" >&2
@@ -443,7 +719,7 @@ if [[ $((passes + fails)) -ne "$CASES" ]]; then
 fi
 
 # ── Anti-vacuity floor (ADR-193 #1) — reads the INDEPENDENT counter ──────────────────────────────
-PREFLIGHT_MIN_ASSERTIONS=49
+PREFLIGHT_MIN_ASSERTIONS=79
 if (( CASES < PREFLIGHT_MIN_ASSERTIONS )); then
   printf '\n[FATAL] anti-vacuity floor: only %d assertion(s) ran, expected >= %d.\n' \
     "$CASES" "$PREFLIGHT_MIN_ASSERTIONS" >&2
