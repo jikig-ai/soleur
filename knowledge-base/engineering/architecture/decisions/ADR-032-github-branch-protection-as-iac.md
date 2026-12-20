@@ -1446,6 +1446,7 @@ by `cancel-superseded-pr-runs.yml` (ADR-216).
 never ran the gate, `tests/scripts/test-single-job-required-gates.sh` (`l_assess()`) derives the files
 each job reads and asserts each against the job's own detect regex. Its sources are listed in the
 comment above `TOKEN`. In short:
+
 - the job's own workflow file;
 - path tokens in each step's run text and env/with values, except the filter step's own pattern;
 - the scripts those tokens reach;
@@ -1454,6 +1455,7 @@ comment above `TOKEN`. In short:
 - globs and NOTICE entries.
 
 The anchor-surface rule above ("document every accepted gap") has two slots there:
+
 - `L_EXCLUDE` holds a file the job only names inside a message (a quoted echo/printf argument or a
   `cat <<EOF` body). The row reds if the file is named anywhere outside a message, or nowhere.
 - `L_ACCEPTED` holds a file the job reads but deliberately leaves unanchored, naming the required
