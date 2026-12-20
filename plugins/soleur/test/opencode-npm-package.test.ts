@@ -8,6 +8,7 @@ import { PACKAGE_SOURCE_FILES, expectedPackage, packageProblems, writePackage } 
 
 const REPO_ROOT = resolve(dirname(import.meta.filename), "..", "..", "..");
 const COMMITTED_PACKAGE_ROOT = join(REPO_ROOT, "packages", "opencode-plugin");
+const CANONICAL_PLUGIN_ROOT = join(REPO_ROOT, "plugins", "soleur");
 
 describe("@soleur/opencode npm package", () => {
   let tempRoot = "";
@@ -35,6 +36,14 @@ describe("@soleur/opencode npm package", () => {
     expect(mode & 0o111).toBeGreaterThan(0);
   });
 
+  test("help names the independent authority required for vendored freshness", () => {
+    const cli = join(tempPkg, "bin", "soleur-opencode.js");
+    const help = spawnSync("node", [cli, "--help"], { encoding: "utf-8" });
+    expect(help.status).toBe(0);
+    expect(help.stdout).toContain("--authority-root");
+    expect(help.stdout).toContain("--expected-authority-digest");
+  });
+
   test("bin/soleur-opencode.js installs a durable vendored payload that preserves +x and survives source removal", () => {
     const target = join(tempRoot, "config");
     mkdirSync(target, { recursive: true });
@@ -45,16 +54,20 @@ describe("@soleur/opencode npm package", () => {
     expect(installRun.status).toBe(0);
     expect(installRun.stdout).toContain("opencode-adapter installed into");
 
-    const checkRun = spawnSync("node", [cli, "install", "--check", "--target", target], {
+    const checkRun = spawnSync("node", [cli, "install", "--check", "--target", target, "--authority-root", CANONICAL_PLUGIN_ROOT], {
       encoding: "utf-8",
     });
+    expect(checkRun.stderr).toBe("");
     expect(checkRun.status).toBe(0);
     expect(checkRun.stdout.trim()).toBe("opencode-install ok");
 
     const vendoredRoot = join(target, "soleur");
     expect(existsSync(join(vendoredRoot, ".soleur-vendored.json"))).toBe(true);
     expect(existsSync(join(vendoredRoot, "providers.lock.json"))).toBe(true);
-    expect(installProblems(target, vendoredRoot)).toEqual([]);
+    expect(installProblems(target, vendoredRoot)).toEqual([
+      "AUTHORITY-UNVERIFIED: opencode/opencode.json reason=authority-unverified",
+    ]);
+    expect(installProblems(target, vendoredRoot, { authorityRoot: CANONICAL_PLUGIN_ROOT })).toEqual([]);
     expect(statSync(join(vendoredRoot, "scripts", "admin-merge-ready.sh")).mode & 0o111).toBeGreaterThan(0);
 
     const config = JSON.parse(readFileSync(join(target, "opencode.json"), "utf-8"));

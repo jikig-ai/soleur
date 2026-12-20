@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "fs";
+import { createHash } from "crypto";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { join, resolve } from "path";
 import {
@@ -11,6 +12,7 @@ import {
   installOpenCodeAdapter,
   installProblems,
 } from "../scripts/install-opencode-adapter";
+import { defaultAdapterFreshness } from "../opencode/plugin";
 
 function workspace(): { target: string; checkout: string } {
   const base = mkdtempSync(join(tmpdir(), "soleur-opencode-install-"));
@@ -41,8 +43,49 @@ function workspace(): { target: string; checkout: string } {
     join(checkout, "opencode", "plugin.ts"),
     `const INSTALLED_ROOT = "${PLUGIN_ROOT_TOKEN}";\nexport default { id: "soleur", async setup() {} };\n`,
   );
+  mkdirSync(join(checkout, "hooks"), { recursive: true });
+  const registrations = [
+    "${CLAUDE_PLUGIN_ROOT}/hooks/browser-snapshot-credential-guard.sh",
+    "${CLAUDE_PLUGIN_ROOT}/hooks/operator-stage-approval.sh",
+    "bash \"${CLAUDE_PLUGIN_ROOT}/hooks/destructive-command-guard.sh\"",
+    "bash \"${CLAUDE_PLUGIN_ROOT}/hooks/review-seat-guard.sh\"",
+  ];
+  writeFileSync(
+    join(checkout, "hooks", "hooks.json"),
+    `${JSON.stringify(
+      {
+        hooks: {
+          PreToolUse: registrations.map((command) => ({ matcher: "^Bash$", hooks: [{ type: "command", command }] })),
+        },
+      },
+      null,
+      2,
+    )}\n`,
+  );
+  for (const name of ["browser-snapshot-credential-guard", "destructive-command-guard", "review-seat-guard"]) {
+    writeFileSync(join(checkout, "hooks", `${name}.sh`), "#!/usr/bin/env bash\nexit 0\n");
+  }
   expect(writeOpenCodeAdapter(checkout)).toEqual([]);
   return { target, checkout };
+}
+
+/** Independent test oracle for the ordered private-authority digest; no installer import. */
+function authorityDigest(root: string): string {
+  const document = JSON.parse(readFileSync(join(root, "opencode", "opencode.json"), "utf-8")) as {
+    bashGuards: Array<{ id: string; script: string }>;
+    agentClassifications: Array<{ opencodeId: string; canonicalId: string | null; class: string }>;
+    defaultPolicy: string;
+  };
+  const projection = {
+    bashGuards: document.bashGuards.map(({ id, script }) => ({ id, script })),
+    agentClassifications: document.agentClassifications.map(({ opencodeId, canonicalId, class: agentClass }) => ({
+      opencodeId,
+      canonicalId,
+      class: agentClass,
+    })),
+    defaultPolicy: document.defaultPolicy,
+  };
+  return createHash("sha256").update(JSON.stringify(projection), "utf-8").digest("hex");
 }
 
 describe("opencode adapter install", () => {
@@ -457,8 +500,6 @@ describe("opencode adapter install — vendored payload mode (npm distribution)"
     try {
       mkdirSync(join(checkout, "scripts"), { recursive: true });
       writeFileSync(join(checkout, "scripts", "guard.sh"), "#!/usr/bin/env bash\necho ok\n");
-      mkdirSync(join(checkout, "hooks"), { recursive: true });
-      writeFileSync(join(checkout, "hooks", "hooks.json"), "{}\n");
       mkdirSync(join(checkout, "lib"), { recursive: true });
       writeFileSync(join(checkout, "lib", "helper.ts"), "export const x = 1;\n");
       mkdirSync(join(checkout, ".claude-plugin"), { recursive: true });
@@ -477,10 +518,211 @@ describe("opencode adapter install — vendored payload mode (npm distribution)"
       expect(stub).toContain(join(vendoredRoot, "agents/engineering/cto.md"));
       expect(stub).not.toContain(checkout);
 
-      // Even after the ephemeral npx cache (`checkout`) is deleted, `--check` against the
-      // vendored root passes and every referenced file still exists on disk.
+      // Even after the ephemeral npx cache (`checkout`) is deleted, every referenced file still
+      // exists. File presence is not freshness proof: enhanced coverage remains unverified until
+      // an independent authority root or expected digest is supplied.
       rmSync(checkout, { recursive: true, force: true });
-      expect(installProblems(target, vendoredRoot)).toEqual([]);
+      expect(installProblems(target, vendoredRoot)).toEqual([
+        "AUTHORITY-UNVERIFIED: opencode/opencode.json reason=authority-unverified",
+      ]);
+    } finally {
+      rmSync(join(target, ".."), { recursive: true, force: true });
+    }
+  });
+});
+
+describe("opencode adapter install — runtime authority and independent freshness", () => {
+  test("checkout install preserves the source document and strips private authority from operator config", () => {
+    const { target, checkout } = workspace();
+    try {
+      const sourcePath = join(checkout, "opencode", "opencode.json");
+      const sourceBefore = readFileSync(sourcePath, "utf-8");
+      writeFileSync(
+        join(target, "opencode.json"),
+        `${JSON.stringify(
+          {
+            theme: "tokyonight",
+            skills: ["/home/operator/.local/skills"],
+            bashGuards: [{ id: "operator-injected", script: "hooks/operator-injected.sh" }],
+            agentClassifications: [{ opencodeId: "custom", canonicalId: null, class: "review" }],
+            defaultPolicy: "allow",
+          },
+          null,
+          2,
+        )}\n`,
+      );
+
+      installOpenCodeAdapter(target, checkout);
+
+      expect(readFileSync(sourcePath, "utf-8")).toBe(sourceBefore);
+      const config = JSON.parse(readFileSync(join(target, "opencode.json"), "utf-8"));
+      expect(config.theme).toBe("tokyonight");
+      expect(config.skills).toContain("/home/operator/.local/skills");
+      expect(config).not.toHaveProperty("bashGuards");
+      expect(config).not.toHaveProperty("agentClassifications");
+      expect(config).not.toHaveProperty("defaultPolicy");
+      expect(installProblems(target, checkout)).toEqual([]);
+    } finally {
+      rmSync(join(target, ".."), { recursive: true, force: true });
+    }
+  });
+
+  test("a missing source runtime document is MISSING", () => {
+    const { target, checkout } = workspace();
+    try {
+      installOpenCodeAdapter(target, checkout);
+      rmSync(join(checkout, "opencode", "opencode.json"));
+      expect(installProblems(target, checkout)).toContain("MISSING: opencode/opencode.json");
+    } finally {
+      rmSync(join(target, ".."), { recursive: true, force: true });
+    }
+  });
+
+  test("malformed and semantically invalid source documents are INVALID", () => {
+    const { target, checkout } = workspace();
+    try {
+      installOpenCodeAdapter(target, checkout);
+      const sourcePath = join(checkout, "opencode", "opencode.json");
+      const sourceBefore = readFileSync(sourcePath, "utf-8");
+      writeFileSync(sourcePath, "{ not json\n");
+      expect(installProblems(target, checkout)).toContain("INVALID: opencode/opencode.json");
+
+      const invalid = JSON.parse(sourceBefore);
+      invalid.defaultPolicy = "allow";
+      writeFileSync(sourcePath, `${JSON.stringify(invalid, null, 2)}\n`);
+      expect(installProblems(target, checkout)).toContain("INVALID: opencode/opencode.json");
+    } finally {
+      rmSync(join(target, ".."), { recursive: true, force: true });
+    }
+  });
+
+  test("a valid-shaped but stale authority tuple sequence is STALE", () => {
+    const { target, checkout } = workspace();
+    try {
+      installOpenCodeAdapter(target, checkout);
+      const sourcePath = join(checkout, "opencode", "opencode.json");
+      const document = JSON.parse(readFileSync(sourcePath, "utf-8"));
+      const classifications = document.agentClassifications;
+      [classifications[0], classifications[1]] = [classifications[1], classifications[0]];
+      writeFileSync(sourcePath, `${JSON.stringify(document, null, 2)}\n`);
+      expect(installProblems(target, checkout)).toContain("STALE: opencode/opencode.json");
+    } finally {
+      rmSync(join(target, ".."), { recursive: true, force: true });
+    }
+  });
+
+  test("vendored runtime bytes resolve to the durable root without source or target leakage", () => {
+    const { target, checkout } = workspace();
+    try {
+      const sourcePath = join(checkout, "opencode", "opencode.json");
+      const sourceBefore = readFileSync(sourcePath, "utf-8");
+      installOpenCodeAdapter(target, checkout, { vendorPayload: true });
+      const vendoredRoot = join(target, "soleur");
+      const installed = readFileSync(join(vendoredRoot, "opencode", "opencode.json"), "utf-8");
+
+      expect(installed).toContain(join(vendoredRoot, "skills"));
+      expect(installed).not.toContain(PLUGIN_ROOT_TOKEN);
+      expect(installed).not.toContain(checkout);
+      expect(readFileSync(sourcePath, "utf-8")).toBe(sourceBefore);
+      expect(sourceBefore).not.toContain(target);
+      const operatorConfig = JSON.parse(readFileSync(join(target, "opencode.json"), "utf-8"));
+      expect(operatorConfig).not.toHaveProperty("bashGuards");
+      expect(operatorConfig).not.toHaveProperty("agentClassifications");
+      expect(operatorConfig).not.toHaveProperty("defaultPolicy");
+      expect(installProblems(target, checkout, { vendorPayload: true })).toEqual([]);
+    } finally {
+      rmSync(join(target, ".."), { recursive: true, force: true });
+    }
+  });
+
+  test("vendored freshness requires independent authority and accepts either independent proof", () => {
+    const { target, checkout } = workspace();
+    try {
+      const authority = join(target, "..", "authority");
+      cpSync(checkout, authority, { recursive: true });
+      installOpenCodeAdapter(target, checkout, { vendorPayload: true });
+      const vendoredRoot = join(target, "soleur");
+      rmSync(checkout, { recursive: true, force: true });
+
+      expect(installProblems(target, vendoredRoot)).toEqual([
+        "AUTHORITY-UNVERIFIED: opencode/opencode.json reason=authority-unverified",
+      ]);
+      expect(installProblems(target, vendoredRoot, { authorityRoot: vendoredRoot })).toEqual([
+        "AUTHORITY-UNVERIFIED: opencode/opencode.json reason=authority-unverified",
+      ]);
+      expect(installProblems(target, vendoredRoot, { authorityRoot: authority })).toEqual([]);
+      expect(installProblems(target, vendoredRoot, { expectedAuthorityDigest: authorityDigest(authority) })).toEqual([]);
+    } finally {
+      rmSync(join(target, ".."), { recursive: true, force: true });
+    }
+  });
+
+  test("jointly stale source and installed copies fail against fresh independent authority", () => {
+    const { target, checkout } = workspace();
+    try {
+      const authority = join(target, "..", "authority");
+      cpSync(checkout, authority, { recursive: true });
+      const agentPath = join(checkout, "agents", "engineering", "review", "stale-reviewer.md");
+      writeFileSync(
+        agentPath,
+        '---\nname: stale-reviewer\ndescription: "Stale review authority."\nmodel: inherit\n---\n\nCanonical body.\n',
+      );
+      expect(writeOpenCodeAdapter(checkout)).toEqual([]);
+      installOpenCodeAdapter(target, checkout, { vendorPayload: true });
+      const vendoredRoot = join(target, "soleur");
+
+      expect(installProblems(target, vendoredRoot, { authorityRoot: authority })).toContain(
+        "STALE: opencode/opencode.json reason=authority-mismatch",
+      );
+      expect(installProblems(target, vendoredRoot, { expectedAuthorityDigest: authorityDigest(authority) })).toContain(
+        "STALE: opencode/opencode.json reason=authority-mismatch",
+      );
+
+      installOpenCodeAdapter(target, authority, { vendorPayload: true });
+      expect(installProblems(target, vendoredRoot, { authorityRoot: authority })).toEqual([]);
+    } finally {
+      rmSync(join(target, ".."), { recursive: true, force: true });
+    }
+  });
+
+  test("plugin freshness does not reinstall and claim refresh for authority-unverified vendoring", () => {
+    const target = mkdtempSync(join(tmpdir(), "soleur-opencode-freshness-"));
+    const pluginRoot = resolve(import.meta.dir, "..");
+    try {
+      installOpenCodeAdapter(target, pluginRoot, { vendorPayload: true });
+      const vendoredRoot = join(target, "soleur");
+      const result = defaultAdapterFreshness(vendoredRoot, target);
+      expect(result.status).toBe("failed");
+      expect(result.detail).toContain("authority-unverified");
+    } finally {
+      rmSync(target, { recursive: true, force: true });
+    }
+  });
+
+  test("CLI authority flags prove a vendored check without reading the ephemeral source", () => {
+    const { target, checkout } = workspace();
+    const installer = join(resolve(import.meta.dir, ".."), "scripts", "install-opencode-adapter.ts");
+    try {
+      const authority = join(target, "..", "authority");
+      cpSync(checkout, authority, { recursive: true });
+      installOpenCodeAdapter(target, checkout, { vendorPayload: true });
+      const vendoredRoot = join(target, "soleur");
+      rmSync(checkout, { recursive: true, force: true });
+      const run = (extra: string[]) =>
+        Bun.spawnSync(["bun", installer, "--check", "--target", target, "--plugin-root", vendoredRoot, ...extra], {
+          stdout: "pipe",
+          stderr: "pipe",
+        });
+
+      const missing = run([]);
+      expect(missing.exitCode).toBe(1);
+      expect(`${missing.stdout}${missing.stderr}`).toContain("reason=authority-unverified");
+      const rooted = run(["--authority-root", authority]);
+      expect(rooted.exitCode).toBe(0);
+      expect(rooted.stdout.toString()).toContain("opencode-install ok");
+      const digested = run(["--expected-authority-digest", authorityDigest(authority)]);
+      expect(digested.exitCode).toBe(0);
+      expect(digested.stdout.toString()).toContain("opencode-install ok");
     } finally {
       rmSync(join(target, ".."), { recursive: true, force: true });
     }

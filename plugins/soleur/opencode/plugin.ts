@@ -510,6 +510,13 @@ export function defaultAdapterFreshness(
   }
   if (check.status === 0) return { status: "clean" };
   if (check.status === null) return { status: "failed", detail: "bun check timed out or did not start" };
+  const checkDetail = `${check.stderr ?? ""}\n${check.stdout ?? ""}`.trim();
+  if (checkDetail.includes("reason=authority-unverified")) {
+    return {
+      status: "failed",
+      detail: "authority-unverified: vendored enhanced coverage needs independent --authority-root or --expected-authority-digest proof; reinstall was not attempted",
+    };
+  }
   const install = spawnSync("bun", [installer, ...common], { encoding: "utf8", timeout });
   if (install.error !== undefined) {
     return { status: "failed", detail: `bun install failed: ${install.error.message}` };

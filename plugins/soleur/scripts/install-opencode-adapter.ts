@@ -37,6 +37,7 @@
  * on a difference.
  */
 
+import { createHash } from "crypto";
 import {
   chmodSync,
   closeSync,
@@ -53,13 +54,16 @@ import {
   statSync,
   writeFileSync,
 } from "fs";
-import { dirname, join, relative, resolve } from "path";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "path";
 import {
   ADAPTER_DIR,
   ADAPTER_SOURCE_FILES,
   PLUGIN_ROOT_TOKEN,
   configFragmentValues,
   expectedOpenCodeAdapter,
+  type AgentClassification,
+  type ConfigFragment,
+  type GuardTuple,
 } from "./sync-opencode-adapter";
 
 const PLUGIN_ROOT = resolve(dirname(import.meta.filename), "..");
@@ -218,6 +222,196 @@ export interface InstallOptions {
    * copy instead of at `pluginRoot`. Used by the npm distribution, which has no checkout.
    */
   vendorPayload?: boolean;
+  /** Independent canonical root used to prove a vendored runtime document is fresh. */
+  authorityRoot?: string;
+  /** Independent SHA-256 of the ordered private-authority projection. */
+  expectedAuthorityDigest?: string;
+}
+
+function runtimeDocumentPath(root: string): string {
+  return join(root, ADAPTER_DIR, "opencode.json");
+}
+
+function recordValue(value: unknown, path: string): Record<string, unknown> {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) {
+    throw new Error(`${path} must be an object`);
+  }
+  return value as Record<string, unknown>;
+}
+
+function exactKeys(value: Record<string, unknown>, expected: readonly string[], path: string): void {
+  const actual = Object.keys(value).sort();
+  const wanted = [...expected].sort();
+  if (actual.length !== wanted.length || actual.some((key, index) => key !== wanted[index])) {
+    throw new Error(`${path} keys must be exactly ${wanted.join(", ")}`);
+  }
+}
+
+function stringValue(value: unknown, path: string): string {
+  if (typeof value !== "string" || value === "") throw new Error(`${path} must be a non-empty string`);
+  return value;
+}
+
+function stringArray(value: unknown, path: string): string[] {
+  if (!Array.isArray(value) || value.length === 0) throw new Error(`${path} must be a non-empty array`);
+  return value.map((entry, index) => stringValue(entry, `${path}[${index}]`));
+}
+
+function parseGuardTuples(value: unknown): GuardTuple[] {
+  if (!Array.isArray(value)) throw new Error("bashGuards must be an array");
+  const seen = new Set<string>();
+  return value.map((entry, index) => {
+    const path = `bashGuards[${index}]`;
+    const record = recordValue(entry, path);
+    exactKeys(record, ["id", "script"], path);
+    const guard = { id: stringValue(record["id"], `${path}.id`), script: stringValue(record["script"], `${path}.script`) };
+    if (seen.has(guard.id)) throw new Error(`duplicate bashGuards id: ${guard.id}`);
+    seen.add(guard.id);
+    return guard;
+  });
+}
+
+function parseAgentClassifications(value: unknown): AgentClassification[] {
+  if (!Array.isArray(value)) throw new Error("agentClassifications must be an array");
+  const seen = new Set<string>();
+  return value.map((entry, index) => {
+    const path = `agentClassifications[${index}]`;
+    const record = recordValue(entry, path);
+    exactKeys(record, ["opencodeId", "canonicalId", "class"], path);
+    const canonicalId = record["canonicalId"];
+    if (canonicalId !== null && (typeof canonicalId !== "string" || canonicalId === "")) {
+      throw new Error(`${path}.canonicalId must be null or a non-empty string`);
+    }
+    const agentClass = stringValue(record["class"], `${path}.class`);
+    if (agentClass !== "main" && agentClass !== "non-review" && agentClass !== "review" && agentClass !== "internal-non-review") {
+      throw new Error(`${path}.class is not classified: ${agentClass}`);
+    }
+    const classification: AgentClassification = {
+      opencodeId: stringValue(record["opencodeId"], `${path}.opencodeId`),
+      canonicalId,
+      class: agentClass,
+    };
+    if (seen.has(classification.opencodeId)) throw new Error(`duplicate agentClassifications id: ${classification.opencodeId}`);
+    seen.add(classification.opencodeId);
+    return classification;
+  });
+}
+
+/** Parse the resolved-root runtime document from unknown bytes; unknown fields are refused. */
+export function parseRuntimeDocument(raw: string): ConfigFragment {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch (error) {
+    throw new Error(`invalid runtime document JSON: ${String(error)}`);
+  }
+  const record = recordValue(parsed, "runtime document");
+  exactKeys(record, ["skills", "instructions", "bashGuards", "agentClassifications", "defaultPolicy"], "runtime document");
+  const defaultPolicy = stringValue(record["defaultPolicy"], "defaultPolicy");
+  if (defaultPolicy !== "deny-unclassified") throw new Error("defaultPolicy must be deny-unclassified");
+  return {
+    skills: stringArray(record["skills"], "skills"),
+    instructions: stringArray(record["instructions"], "instructions"),
+    bashGuards: parseGuardTuples(record["bashGuards"]),
+    agentClassifications: parseAgentClassifications(record["agentClassifications"]),
+    defaultPolicy,
+  };
+}
+
+/** Ordered private authority only; resolved public paths do not change the digest. */
+function authorityProjection(document: ConfigFragment): Pick<ConfigFragment, "bashGuards" | "agentClassifications" | "defaultPolicy"> {
+  return {
+    bashGuards: document.bashGuards.map(({ id, script }) => ({ id, script })),
+    agentClassifications: document.agentClassifications.map(({ opencodeId, canonicalId, class: agentClass }) => ({
+      opencodeId,
+      canonicalId,
+      class: agentClass,
+    })),
+    defaultPolicy: document.defaultPolicy,
+  };
+}
+
+export function runtimeAuthorityDigest(document: ConfigFragment): string {
+  return createHash("sha256").update(JSON.stringify(authorityProjection(document)), "utf-8").digest("hex");
+}
+
+function pathContains(parent: string, child: string): boolean {
+  const rel = relative(resolve(parent), resolve(child));
+  return rel === "" || (rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel));
+}
+
+function generatedRuntimeDocument(root: string): string {
+  const content = expectedOpenCodeAdapter(root).get(`${ADAPTER_DIR}/opencode.json`);
+  if (content === undefined) throw new Error(`generator emitted no ${ADAPTER_DIR}/opencode.json`);
+  return content;
+}
+
+/**
+ * Validate actual source bytes against a fresh canonical walk, then against independent authority
+ * when supplied. A vendored root without independent proof is explicitly unverified, never fresh.
+ */
+function runtimeDocumentProblems(targetDir: string, pluginRoot: string, options: InstallOptions): string[] {
+  let raw: string;
+  try {
+    raw = readFileSync(runtimeDocumentPath(pluginRoot), "utf-8");
+  } catch {
+    return [`MISSING: ${ADAPTER_DIR}/opencode.json`];
+  }
+  let actual: ConfigFragment;
+  try {
+    actual = parseRuntimeDocument(raw);
+  } catch {
+    return [`INVALID: ${ADAPTER_DIR}/opencode.json`];
+  }
+
+  const problems: string[] = [];
+  let selfExpected: string;
+  try {
+    const generated = generatedRuntimeDocument(pluginRoot);
+    selfExpected = isVendoredRoot(pluginRoot) ? resolveToken(generated, pluginRoot) : generated;
+  } catch {
+    return [`INVALID: ${ADAPTER_DIR}/opencode.json reason=canonical-input`];
+  }
+  if (raw !== selfExpected) problems.push(`STALE: ${ADAPTER_DIR}/opencode.json`);
+
+  let authorityRoot: string | undefined;
+  if (options.authorityRoot !== undefined) {
+    const candidate = resolve(options.authorityRoot);
+    const independent =
+      !pathContains(candidate, targetDir) &&
+      !pathContains(targetDir, candidate) &&
+      !pathContains(candidate, pluginRoot) &&
+      !pathContains(pluginRoot, candidate);
+    if (independent) authorityRoot = candidate;
+  }
+  const digest = options.expectedAuthorityDigest;
+  const validDigest = digest !== undefined && /^[0-9a-f]{64}$/.test(digest);
+  if (digest !== undefined && !validDigest) problems.push(`INVALID: ${ADAPTER_DIR}/opencode.json reason=authority-digest`);
+
+  if (isVendoredRoot(pluginRoot) && authorityRoot === undefined && !validDigest) {
+    problems.push(`AUTHORITY-UNVERIFIED: ${ADAPTER_DIR}/opencode.json reason=authority-unverified`);
+  }
+  if (authorityRoot !== undefined) {
+    try {
+      const expected = parseRuntimeDocument(generatedRuntimeDocument(authorityRoot));
+      if (JSON.stringify(authorityProjection(actual)) !== JSON.stringify(authorityProjection(expected))) {
+        problems.push(`STALE: ${ADAPTER_DIR}/opencode.json reason=authority-mismatch`);
+      }
+    } catch {
+      problems.push(`INVALID: ${ADAPTER_DIR}/opencode.json reason=authority-root`);
+    }
+  }
+  if (validDigest && runtimeAuthorityDigest(actual) !== digest) {
+    problems.push(`STALE: ${ADAPTER_DIR}/opencode.json reason=authority-mismatch`);
+  }
+  return [...new Set(problems)].sort();
+}
+
+export class RuntimeAuthorityError extends Error {
+  constructor(readonly problems: readonly string[]) {
+    super(`runtime authority validation refused installation: ${problems.join("; ")}`);
+    this.name = "RuntimeAuthorityError";
+  }
 }
 
 function resolveEffectiveRoot(targetDir: string, pluginRoot: string, options: InstallOptions): string {
@@ -229,12 +423,16 @@ function resolveToken(content: string, pluginRoot: string): string {
   return content.split(PLUGIN_ROOT_TOKEN).join(pluginRoot);
 }
 
-/** Union a fragment's path arrays into an existing config, preserving every other key. */
+/**
+ * Union only public path arrays into operator config. Runtime authority is adapter-owned and is
+ * stripped even when an older or hand-edited target config copied it into the wrong document.
+ */
 export function mergeFragment(
   existing: Record<string, unknown>,
   fragment: { skills: string[]; instructions: string[] },
 ): Record<string, unknown> {
   const merged: Record<string, unknown> = { ...existing };
+  for (const key of ["bashGuards", "agentClassifications", "defaultPolicy"]) delete merged[key];
   for (const key of ["skills", "instructions"] as const) {
     const present = Array.isArray(existing[key]) ? (existing[key] as unknown[]) : [];
     merged[key] = [...present, ...fragment[key]].filter((value, index, all) => all.indexOf(value) === index);
@@ -276,7 +474,7 @@ export function expectedInstalled(
   for (const [path, entry] of payloadExpected(targetDir, pluginRoot, effectiveRoot, options)) {
     expected.set(path, entry.content);
   }
-  const fragment = configFragmentValues(effectiveRoot);
+  const fragment = configFragmentValues(pluginRoot, effectiveRoot);
   const existing = pruneStaleSoleurConfigPaths(config ?? readConfig(join(targetDir, "opencode.json")), targetDir, effectiveRoot);
   const merged = mergeFragment(existing, {
     skills: fragment.skills,
@@ -336,7 +534,7 @@ function payloadExpected(
   const prefix = relative(targetDir, effectiveRoot).split("\\").join("/");
   if (prefix === "" || prefix.startsWith("..")) return result;
   for (const [path, entry] of expectedPayloadEntries(sourceRoot)) {
-    result.set(`${prefix}/${path}`, entry);
+    result.set(`${prefix}/${path}`, { ...entry, content: resolveToken(entry.content, effectiveRoot) });
   }
   result.set(`${prefix}/${VENDOR_MARKER}`, { content: vendorMarkerContent(), executable: false });
   return result;
@@ -431,6 +629,8 @@ export interface InstallResult {
   written: string[];
   unchanged: string[];
   removed: string[];
+  /** File installation completed, but independent vendored freshness was not proven. */
+  authorityUnverified?: boolean;
 }
 
 export function installOpenCodeAdapter(
@@ -438,7 +638,15 @@ export function installOpenCodeAdapter(
   pluginRoot = PLUGIN_ROOT,
   options: InstallOptions = {},
 ): InstallResult {
-  const result: InstallResult = { written: [], unchanged: [], removed: [] };
+  const authorityProblems = runtimeDocumentProblems(targetDir, pluginRoot, options);
+  const blockingAuthorityProblems = authorityProblems.filter((problem) => !problem.startsWith("AUTHORITY-UNVERIFIED:"));
+  if (blockingAuthorityProblems.length > 0) throw new RuntimeAuthorityError(blockingAuthorityProblems);
+  const result: InstallResult = {
+    written: [],
+    unchanged: [],
+    removed: [],
+    ...(authorityProblems.length > 0 ? { authorityUnverified: true } : {}),
+  };
   const configPath = join(targetDir, "opencode.json");
   let config: Record<string, unknown> | undefined;
   try {
@@ -483,7 +691,7 @@ export function installOpenCodeAdapter(
 }
 
 export function installProblems(targetDir: string, pluginRoot = PLUGIN_ROOT, options: InstallOptions = {}): string[] {
-  const problems: string[] = [];
+  const problems: string[] = runtimeDocumentProblems(targetDir, pluginRoot, options);
   const effectiveRoot = resolveEffectiveRoot(targetDir, pluginRoot, options);
   const payload = payloadExpected(targetDir, pluginRoot, effectiveRoot, options);
   const expected = expectedInstalled(targetDir, pluginRoot, undefined, options);
@@ -514,19 +722,23 @@ function parseArg(argv: readonly string[], flag: string): string | undefined {
 }
 
 const USAGE = [
-  "Usage: bun plugins/soleur/scripts/install-opencode-adapter.ts [install] [--target DIR] [--plugin-root DIR] [--vendor-payload] [--check] [--force] [--help]",
+  "Usage: bun plugins/soleur/scripts/install-opencode-adapter.ts [install] [--target DIR] [--plugin-root DIR] [--vendor-payload] [--authority-root DIR | --expected-authority-digest SHA256] [--check] [--force] [--help]",
   "",
   "  --target DIR       config dir to install into (default: $HOME/.config/opencode)",
   "  --plugin-root DIR  checkout (or package) the installed files should point at (default: this checkout)",
   "  --vendor-payload   copy the payload into <target>/soleur/ and point the installed files at that",
   "                     copy; required when there is no checkout to point at (the npm distribution)",
-  "  --check            write nothing; report MISSING / STALE / EXTRA",
+  "  --authority-root DIR  independent canonical root proving a vendored runtime document is fresh",
+  "  --expected-authority-digest SHA256",
+  "                     independent digest of the ordered private-authority projection",
+  "  --check            write nothing; report MISSING / STALE / EXTRA / AUTHORITY-UNVERIFIED",
   "  --force            replace an existing opencode.json that cannot be parsed (backup first)",
   "  --help, -h         print this text and exit 0 without writing",
 ].join("\n");
 
 function validateArgs(argv: readonly string[], usage = USAGE): void {
-  const withValue = new Set(["--target", "--plugin-root"]);
+  const directoryFlags = new Set(["--target", "--plugin-root", "--authority-root"]);
+  const withValue = new Set([...directoryFlags, "--expected-authority-digest"]);
   const known = new Set([...withValue, "--vendor-payload", "--check", "--force", "--help", "-h"]);
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
@@ -541,7 +753,7 @@ function validateArgs(argv: readonly string[], usage = USAGE): void {
     if (withValue.has(arg)) {
       const next = argv[i + 1];
       if (next === undefined || next.startsWith("-")) {
-        console.error(`${arg} requires a directory\n${usage}`);
+        console.error(`${arg} requires ${directoryFlags.has(arg) ? "a directory" : "a value"}\n${usage}`);
         process.exit(2);
       }
       i += 1;
@@ -574,9 +786,17 @@ export function runCli(
   }
   const targetDir = resolve(explicitTarget ?? join(configBase as string, "opencode"));
   const pluginRoot = resolve(parseArg(argv, "--plugin-root") ?? defaultPluginRoot);
+  const authorityRoot = parseArg(argv, "--authority-root");
+  const expectedAuthorityDigest = parseArg(argv, "--expected-authority-digest");
+  if (expectedAuthorityDigest !== undefined && !/^[0-9a-f]{64}$/.test(expectedAuthorityDigest)) {
+    console.error(`--expected-authority-digest requires 64 lowercase hex characters\n${usage}`);
+    process.exit(2);
+  }
   const options: InstallOptions = {
     force: argv.includes("--force"),
     vendorPayload: defaultVendorPayload || argv.includes("--vendor-payload"),
+    authorityRoot: authorityRoot === undefined ? undefined : resolve(authorityRoot),
+    expectedAuthorityDigest,
   };
   try {
     if (argv.includes("--check")) {
@@ -592,8 +812,11 @@ export function runCli(
     console.log(
       `opencode-adapter installed into ${targetDir} (${result.written.length} written, ${result.unchanged.length} unchanged, ${result.removed.length} removed)`,
     );
+    if (result.authorityUnverified === true) {
+      console.error("opencode-adapter reason=authority-unverified: enhanced coverage needs --authority-root or --expected-authority-digest");
+    }
   } catch (error) {
-    if (error instanceof UnparseableConfigError) {
+    if (error instanceof UnparseableConfigError || error instanceof RuntimeAuthorityError) {
       console.error(error.message);
       process.exit(1);
     }
