@@ -1,0 +1,79 @@
+# factory-runner host Vector config (ADR-352 D12). Ships journald ONLY (no host metrics, no
+# network collector) to the Better Stack source soleur-factory-runner-stg.
+#
+# Env (factory-runner-vector.service): FACTORY_RUNNER_BETTERSTACK_INGEST_HOST from the
+# non-secret /etc/factory-runner/host.env; BETTERSTACK_INGEST_TOKEN from the 0600 tmpfs file
+# /run/factory-runner/vector.secrets. A doubled dollar below is Vector's escape for a literal
+# dollar (VRL capture-group references), because Vector interpolates env references across the
+# whole file, comments included.
+#
+# The SYSLOG_IDENTIFIER list is the exact set the host emits: the docker journald log-driver
+# tag, each unit's SyslogIdentifier= and bootstrap.sh's `systemd-cat -t`. host.test.sh checks
+# the two sets are equal in BOTH directions. There is no level floor: info lines ship
+# (runner_heartbeat, secrets_waiting, secrets_latched, boot markers).
+data_dir = "/var/lib/vector"
+
+[sources.factory_runner_journald]
+type = "journald"
+current_boot_only = true
+include_matches.SYSLOG_IDENTIFIER = [
+  "factory-runner",
+  "cloudflared",
+  "factory-runner-luks",
+  "factory-runner-secrets",
+  "factory-runner-boot",
+  "factory-runner-heartbeat",
+]
+
+# Credential-shape scrub, then a field allowlist: the event is rebuilt from named fields so
+# journald metadata such as _CMDLINE or _EXE never leaves the host.
+# Listed patterns (host.test.sh pins one fixture per pattern):
+#   1. user:pass@host in any scheme://      -> scheme://[redacted]@
+#   2. Doppler service token dp.st.<...>    -> dp.st.[redacted]
+#   3. base64 JSON blob starting eyJ        -> [redacted-b64json]  (the cloudflared tunnel token)
+#   4. the Better Stack heartbeat URL path  -> /api/v1/heartbeat/[redacted]
+#   5. Authorization: Bearer <...>          -> Authorization: Bearer [redacted]
+[transforms.factory_runner_scrub]
+type = "remap"
+inputs = ["factory_runner_journald"]
+source = '''
+msg = to_string(.message) ?? ""
+if length(msg) > 10000 {
+  msg = slice!(msg, 0, 10000)
+}
+msg = replace(msg, r'([a-zA-Z][a-zA-Z0-9+.-]*://)[^:/@\s]+:[^@/\s]+@', "$${1}[redacted]@")
+msg = replace(msg, r'dp\.st\.[A-Za-z0-9_.-]+', "dp.st.[redacted]")
+msg = replace(msg, r'eyJ[A-Za-z0-9+/=_-]{16,}', "[redacted-b64json]")
+msg = replace(msg, r'(/api/v1/heartbeat/)[A-Za-z0-9]+', "$${1}[redacted]")
+msg = replace(msg, r'(?i)(authorization:\s*bearer\s+)\S+', "$${1}[redacted]")
+. = {
+  "message": msg,
+  "timestamp": .timestamp,
+  "level_priority": .PRIORITY,
+  "syslog_identifier": .SYSLOG_IDENTIFIER,
+  "systemd_unit": ._SYSTEMD_UNIT,
+  "container_name": .CONTAINER_NAME,
+  "host_name": "factory-runner-staging",
+  "shipper": "vector"
+}
+'''
+
+[sinks.betterstack]
+type = "http"
+inputs = ["factory_runner_scrub"]
+uri = "https://${FACTORY_RUNNER_BETTERSTACK_INGEST_HOST}/"
+method = "post"
+encoding.codec = "json"
+batch.max_events = 50
+tls.verify_certificate = true
+tls.verify_hostname = true
+
+[sinks.betterstack.request.headers]
+authorization = "Bearer ${BETTERSTACK_INGEST_TOKEN}"
+content-type = "application/json"
+
+[sinks.betterstack.request]
+timeout_secs = 10
+retry_attempts = 5
+retry_initial_backoff_secs = 1
+retry_max_duration_secs = 60

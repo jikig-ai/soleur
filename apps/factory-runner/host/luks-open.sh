@@ -1,0 +1,162 @@
+#!/bin/bash
+# luks-open.sh: open (and on first birth only, create) the factory-runner state volume.
+# Run as root by factory-runner-luks.service on every boot (ADR-352 D8, Volume lifecycle).
+#
+# THE FORMAT RULE (T9, Guard 4; quoted in the ADR-352 Volume lifecycle amendment):
+#   luksFormat runs ONLY when `cryptsetup isLuks` returns 1 AND `blkid` on the raw device
+#   returns 2 (no signature of any kind). Every other combination, a size-0 device node, or a
+#   failed attach wait exits non-zero without writing to the device.
+# THE MKFS RULE (cloud-init-git-data.yml precedent, `_luks_created_now`):
+#   mkfs.ext4 runs only inside the same run that called luksFormat. An existing LUKS container
+#   that opens to no filesystem is damage or an aborted first birth: fatal, never mkfs.
+#   `-O project` with no `quota` (ADR-163: the quota feature needs a module the image lacks).
+# THE SENTINEL RULE (D8): /var/lib/factory-runner/.luks-mapper is written only right after
+#   that fresh mkfs, on the mounted filesystem. The runner refuses to open SQLite without it,
+#   and the unmounted mountpoint is root-owned mode 0000, so nothing can land on the root disk.
+#
+# THE KEY never touches a file: it is read from secrets-fetch.sh's stdout into memory and
+# handed to cryptsetup with the `printf` builtin over a pipe (--key-file=-), never on argv.
+#
+# Exit codes: 0 open and mounted; 1 retryable (key fetch failed, attach wait expired);
+# 3 refusal (format rule, size-0 node, no filesystem, missing sentinel). The unit sets
+# RestartPreventExitStatus=3 so a refusal is never retried into a loop.
+#
+# Every binary that touches the device is called by absolute path. The only indirection is
+# the test seam FACTORY_RUNNER_LUKS_TEST_ROOT, a prefix that host.test.sh points at a stub
+# tree; no unit sets it (host.test.sh asserts that), so in production it is empty.
+set -euo pipefail
+umask 077
+
+R="${FACTORY_RUNNER_LUKS_TEST_ROOT:-}"
+case "$R" in
+  "") ;;
+  /*) case "$R" in */../*|*/..) echo "<3>event=luks_open result=refused reason=bad_test_root"; exit 3 ;; esac ;;
+  *) echo "<3>event=luks_open result=refused reason=bad_test_root"; exit 3 ;;
+esac
+
+CRYPTSETUP="$R/usr/sbin/cryptsetup"
+BLKID="$R/usr/sbin/blkid"
+BLOCKDEV="$R/usr/sbin/blockdev"
+MKFS_EXT4="$R/usr/sbin/mkfs.ext4"
+MOUNT="$R/usr/bin/mount"
+MOUNTPOINT="$R/usr/bin/mountpoint"
+UDEVADM="$R/usr/bin/udevadm"
+SECRETS_FETCH="$R/usr/local/libexec/factory-runner/secrets-fetch.sh"
+
+ATTACH_WAIT="${FACTORY_RUNNER_LUKS_TEST_ATTACH_WAIT:-300}"
+MAPPER_NAME="factory-runner-state"
+MAPPER="$R/dev/mapper/$MAPPER_NAME"
+MNT="$R/var/lib/factory-runner"
+SENTINEL="$MNT/.luks-mapper"
+RUNNER_UID_GID="10001:10001"
+
+# The canonical path guard, byte-identical to plugins/soleur/test/test-helpers.sh
+# (fixture-dir-operand-assert.test.sh compares every copy). It refuses an empty, relative,
+# root or synthetic-fs path before any write. Every path here is absolute by construction
+# (the only variable part is the empty-or-absolute test-root prefix); this proves it at the
+# write instead of trusting the construction.
+assert_fixture_dir() {
+  case "${1-}" in
+    "") printf 'FATAL: fixture dir is EMPTY; git -C "" would operate on %s\n' "$PWD" >&2; exit 2 ;;
+    */../*|*/..) printf 'FATAL: fixture dir %s contains ..; refusing\n' "$1" >&2; exit 2 ;;
+    /proc/*|/sys/*|/dev/*) printf 'FATAL: fixture dir %s is a synthetic-fs path; refusing\n' "$1" >&2; exit 2 ;;
+    /|//|/.) printf 'FATAL: fixture dir resolves to the filesystem root; refusing\n' >&2; exit 2 ;;
+    /*) : ;;
+    *)  printf 'FATAL: fixture dir %s is RELATIVE; refusing\n' "$1" >&2; exit 2 ;;
+  esac
+}
+
+log() { printf 'event=luks_open %s\n' "$*"; }
+refuse() { printf '<3>event=luks_open result=refused reason=%s\n' "$1"; exit 3; }
+retry() { printf '<3>event=luks_open result=failed reason=%s\n' "$1"; exit 1; }
+
+# FACTORY_RUNNER_VOLUME_ID arrives through the unit's EnvironmentFile=/etc/factory-runner/host.env
+# (non-secret; written by bootstrap.sh from the Terraform-templated cloud-init value).
+VOLUME_ID="${FACTORY_RUNNER_VOLUME_ID:-}"
+[[ "$VOLUME_ID" =~ ^[0-9]{1,20}$ ]] || refuse volume_id_invalid
+[[ "$ATTACH_WAIT" =~ ^[0-9]{1,4}$ ]] || refuse attach_wait_invalid
+DEV="$R/dev/disk/by-id/scsi-0HC_Volume_${VOLUME_ID}"
+
+_size() { timeout -k 2 10 "$BLOCKDEV" --getsize64 "$DEV" 2>/dev/null || echo 0; }
+
+# --- attach wait (the attachment is created after the server; git-data #10138 shape) -------
+_i=0
+while [ "$_i" -lt "$ATTACH_WAIT" ]; do
+  if [ -e "$DEV" ] && [ "$(_size)" -gt 0 ]; then break; fi
+  sleep 1; _i=$((_i + 1))
+done
+"$UDEVADM" settle --timeout=10 >/dev/null 2>&1 || true
+[ -e "$DEV" ] || retry attach_timeout
+[ "$(_size)" -gt 0 ] || refuse device_size_zero
+
+KEY=""
+_key() {
+  if [ -z "$KEY" ]; then
+    KEY="$("$SECRETS_FETCH" --print RUNNER_LUKS_KEY)" || retry key_fetch_failed
+    [ "${#KEY}" -ge 32 ] || retry key_too_short
+  fi
+}
+
+# --- the format rule (T9) -------------------------------------------------------------
+_luks_created_now=0
+if [ ! -e "$MAPPER" ]; then
+  _isluks_rc=0
+  "$CRYPTSETUP" isLuks "$DEV" >/dev/null 2>&1 || _isluks_rc=$?
+  case "$_isluks_rc" in
+    0) : ;;
+    1)
+      _blk_rc=0
+      "$BLKID" -o value -s TYPE "$DEV" >/dev/null 2>&1 || _blk_rc=$?
+      # Only rc 2 ("no signature found") authorises a format. rc 0 means SOME signature
+      # (a damaged LUKS header, a filesystem, a partition table); anything else means the
+      # probe could not read the device. Neither is a blank volume.
+      [ "$_blk_rc" -eq 2 ] || refuse "isluks_1_blkid_rc_${_blk_rc}"
+      _key
+      printf '%s' "$KEY" | "$CRYPTSETUP" luksFormat --batch-mode --type luks2 \
+        --cipher aes-xts-plain64 --key-size 512 --key-file=- "$DEV" || retry luks_format_failed
+      _luks_created_now=1
+      log "result=formatted"
+      ;;
+    *) refuse "isluks_rc_${_isluks_rc}" ;;
+  esac
+  _key
+  printf '%s' "$KEY" | "$CRYPTSETUP" open --type luks2 --key-file=- "$DEV" "$MAPPER_NAME" || retry luks_open_failed
+fi
+KEY=""
+[ -e "$MAPPER" ] || retry mapper_absent_after_open
+
+# --- the mkfs rule (_luks_created_now) --------------------------------------------------
+_fs_rc=0
+_fs_type="$("$BLKID" -o value -s TYPE "$MAPPER" 2>/dev/null)" || _fs_rc=$?
+case "$_fs_rc" in
+  0) [ "$_fs_type" = "ext4" ] || refuse "mapper_fs_${_fs_type:-unknown}" ;;
+  2)
+    [ "$_luks_created_now" -eq 1 ] || refuse existing_container_has_no_filesystem
+    "$MKFS_EXT4" -q -O project "$MAPPER" || retry mkfs_failed
+    ;;
+  *) refuse "mapper_blkid_rc_${_fs_rc}" ;;
+esac
+
+# --- mount (fatal, never a fallback to anything but the mapper) ------------------------
+if ! "$MOUNTPOINT" -q "$MNT"; then
+  if [ ! -d "$MNT" ]; then
+    mkdir -p "$MNT"
+  fi
+  # Unmounted mountpoint: root-owned, mode 0000, so it can never receive a database.
+  chown 0:0 "$MNT"
+  chmod 0000 "$MNT"
+  "$MOUNT" -o nodev,nosuid,noexec "$MAPPER" "$MNT" || retry mount_failed
+fi
+"$MOUNTPOINT" -q "$MNT" || retry not_mounted_after_mount
+
+# --- the sentinel rule ------------------------------------------------------------------
+if [ "$_luks_created_now" -eq 1 ]; then
+  chown "$RUNNER_UID_GID" "$MNT"
+  chmod 0700 "$MNT"
+  assert_fixture_dir "$SENTINEL"
+  : > "$SENTINEL"
+  chmod 0444 "$SENTINEL"
+  log "result=created sentinel=written"
+fi
+[ -f "$SENTINEL" ] || refuse sentinel_absent_on_existing_store
+log "result=mounted created_now=${_luks_created_now}"
