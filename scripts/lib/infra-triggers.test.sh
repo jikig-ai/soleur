@@ -175,7 +175,7 @@ census_extra() { # <root> ; reads root-relative paths on stdin; prints each lib-
   local f m known
   while IFS= read -r f; do
     [[ "$f" == "$LIB_REL" || "$f" == "$CENSUS_EXEMPT" ]] && continue
-    code_only "$1/$f" 2>/dev/null | grep -qF 'infra-triggers.sh' || continue
+    grep -qF 'infra-triggers.sh' < <(code_only "$1/$f" 2>/dev/null) || continue
     known=0; for m in "${MANIFEST[@]}"; do [[ "$m" == "$f" ]] && known=1; done
     (( known == 1 )) || printf '%s ' "$f"
   done
@@ -239,7 +239,7 @@ done
 check "G4 ran one runner mutant per non-lib entry" "$(( ${#REAL[@]} - 1 ))" "$g4_i"
 g4_mutant RX "$RUNNER" 'grep -qE "^apps/web-platform/infra/" <<<"$_diff_names" && _infra_in_diff=1'
 g4_mutant W1 "$WAIT" "_hit=\$(grep -cF 'scripts/lib/bearer-curl.sh' <<<\"\$CHANGED\")"
-g4_mutant RE "$RUNNER" 'echo "$_diff_names" | grep -qF scripts/lib/bearer-curl.sh && _infra_in_diff=1'
+g4_mutant RE "$RUNNER" 'printf "%s\n" "$_diff_names" | grep -cF scripts/lib/bearer-curl.sh >/dev/null && _infra_in_diff=1'
 g4_mutant RG "$RUNNER" 'case "$f" in apps/web-platform/infra*) _infra_in_diff=1 ;; esac'
 g4_mutant O1 "$OWED" 'INFRA_RE="${INFRA_RE}|^\.github/actions/infra-credentials/action[.]yml$"'
 assert_fixture_dir "$G4_DIR"
