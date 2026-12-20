@@ -1345,3 +1345,26 @@ not restated here.
   cap (3600 s first run, 7200 s raised or load-gated) is read from its recorded start, never counted in conversation. Worst case for the ready path is about 5.5 h of wall clock.
 - **Unchanged.** A RED run is never retried. Ready still requires `RATCHET_LANE verdict=PASS`, and the required
   `test` context stays the only merge gate. `COND_TIMEOUT` stays 900 s.
+
+## Amendment — 2026-12-20 (#14399)
+
+The 2026-12-17 (#14319) amendment above names one table: `measured_s` came from `scripts/suite-durations.tsv`
+only. That left every infra and heavy suite at the flat 300 s bound, because their measured rows live in their own
+tables. This amendment widens the lookup; the formula, the explicit override (T10), the hint split, the ready-path
+retry sequence and the `COND_TIMEOUT` ceiling are unchanged. The rulings (R3-R6) and their reasons are in
+`knowledge-base/project/specs/feat-one-shot-14399-ratchet-infra-duration-bound/decision-challenges.md`.
+
+- **Declared tables.** The lane declares one array, `SUITE_DURATION_TABLES`, in this order:
+  `scripts/suite-durations.tsv` (group=light), `apps/web-platform/infra/suite-durations.tsv` (group=infra),
+  `scripts/suite-durations-heavy.tsv` (group=heavy). Heavy is included so that every tracked table has a reader
+  (the parity row below). Today it changes no bound: `run-all.sh` is never a branch member, and its other rows are
+  `run_suite` labels of heavy-group suites, which the lane skips as `needs-deps` while the probe is whole and cannot
+  key by label when it is degraded.
+- **Precedence.** An exact repo-path row in any table wins over every `run_suite` label row. With no path row, the
+  first label row in declared order is used. A key present in two tables resolves in declared order.
+- **Readable tables only.** Each readable table is passed to the one lookup; a missing table is skipped and does not
+  hide the others. No readable table leaves the flat member timeout.
+- **Parity.** Arm 30 of `scripts/pre-push-ratchet-lane.test.sh` fails when the tracked `*suite-durations*.tsv` set
+  and the declared array differ, so a new per-group table cannot be committed without a lane reader.
+- **Budget.** The 1800 s `LANE_BUDGET` is unchanged. Longer derived bounds can spend more of it, and
+  `PREPUSH_LANE_BUDGET` stays the only budget control.

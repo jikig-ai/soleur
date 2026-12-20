@@ -31,3 +31,9 @@ Panel: architecture-strategist (0/2/7), code-simplicity-reviewer (0/2/4), CTO de
 | PS-2 / P3-4: mutation matrix | mechanical | Applied: one 7-row matrix; Phase 2 points at it; data-edit and unbacked rows removed; eligibility left to `a3-floor`. |
 | P3-1, P3-2, P3-3, P3-6, P3-7, PS-3, PS-4, PS-5, PS-6, CTO-3, CTO-4 | mechanical | Applied in the plan (a30_suite mkdir, separate fixtures, RED values, metric wording, discoverability, awk text unchanged, a30_table path arg, group-less dependencies, budget note, groups named in ADR). |
 | P3-5: heavy rationale | mechanical | Superseded by R3 (heavy included; ADR states why). |
+
+> **Correction 2026-12-20 (work phase, #14399):** R3's stated reason does not hold. Measured with the lane's own
+> `is_suite_file`, `.github/scripts/test/run-all.sh` is not suite-shaped and is never dispatched as a branch member;
+> the other two heavy rows are `run_suite` labels of heavy-group suites, which the lane skips as `needs-deps` under a
+> whole probe and cannot key by label under a degraded one. R3's decision (include heavy, last) stands on R4's parity
+> ground and is unchanged; only its rationale is corrected, in ADR-242's #14399 amendment and the plan.
