@@ -85,13 +85,11 @@ GHA_LIB_DIR="$SCRIPT_DIR/../../../scripts/lib"
 
 # A8 exemptions (#14319, CTO T12): jobs whose job-level `if:` carries always() without a
 # top-level !cancelled() on purpose. Keyed <file>:<job-id>; the value is the reason. This
-# literal is the source of truth the ADR-216 addendum names; a sixth key needs a review that
+# literal is the source of truth the ADR-216 addendum names; a fourth key needs a review that
 # reads this line. A key that is not an in-scope, non-compliant A8 record, for ANY reason
 # (absent, renamed, compliant, dropped always(), moved out of scope), FAILs as stale.
 declare -A EXEMPT=(
   ["ci.yml:test"]="required context (ADR-032): a skipped required check can pass fail-open"
-  ["apply-sentry-infra.yml:sentry-destroy-required"]="required aggregator the reaper can cancel (ADR-032); #14320 owns any change"
-  ["apply-rundevoo-infra.yml:rundevoo-destroy-required"]="required aggregator the reaper can cancel (ADR-032); #14320 owns any change"
   ["infra-validation.yml:infra-validate-required"]="advisory aggregator (not a required context): seconds-long, holds only its own workflow's group"
   ["infra-validation.yml:deploy-script-tests-done"]="advisory aggregator (not a required context): classifies a cancelled run on purpose, seconds-long"
 )
@@ -510,7 +508,7 @@ run_part_a() {
 # job-level if: contains always() carries !cancelled() as a top-level && conjunct, unless it
 # is one of the EXEMPT keys. Without it a superseded run re-spawns the job after the cancel
 # and holds the workflow's concurrency group for the job's whole runtime (585 s / 618 s
-# measured), freezing the new head's required contexts. Fixed minimum per run: 5 exemption
+# measured), freezing the new head's required contexts. Fixed minimum per run: 3 exemption
 # checks + 1 precondition + 1 anti-vacuity + >= 3 fixed-job records + 2 named scope lines.
 run_a8() { # <enum-file>
   local enum="$1" f job scope ok key conc prt n
@@ -856,21 +854,22 @@ run_part_b() {
   red_mutant B-A8-1 "$m" "^  FAIL: A8 pr-quality-guards[.]yml:quality-advisory: add $a8_add"
 
   # B-A8-2 — own dispatch: always() -> true in every job-level if: of the in-scope files.
-  # Every member drops out, so anti-vacuity reds AND all five exemptions go stale
-  # (the "dropped always()" case), exactly five times.
+  # Every member drops out, so anti-vacuity reds AND all three exemptions go stale
+  # (the "dropped always()" case), exactly three times. apply-sentry-infra.yml and
+  # apply-rundevoo-infra.yml left A8 scope in #14320 (job-level concurrency only).
   m="$(make_copy)"; assert_fixture_dir "$m"
   for f in ci.yml pr-quality-guards.yml skill-security-scan-corpus.yml validate-vector-config.yml \
-           apply-sentry-infra.yml apply-rundevoo-infra.yml infra-validation.yml scheduled-real-sdk-ask-probe.yml; do
+           infra-validation.yml scheduled-real-sdk-ask-probe.yml; do
     mutate_yaml "$m" "$f" "[j.__setitem__('if', __import__('re').sub(r'(?i)always\\s*\\(\\s*\\)', 'true', j['if'])) for j in (doc.get('jobs') or {}).values() if isinstance(j, dict) and isinstance(j.get('if'), str)]"
   done
   red_mutant B-A8-2 "$m" '^  FAIL: A8 anti-vacuity: the compliant in-scope records lack: ci[.]yml:oracle-index-check' "^  FAIL: A8 stale exemption ci[.]yml:test:$a8_stale"
   CASES=$((CASES + 1))
   local nstale
   nstale="$(grep -cE '^  FAIL: A8 stale exemption ' "$m/child.out" 2>/dev/null)"
-  if [[ "$nstale" == "5" ]]; then
-    pass "B-A8-2 exactly 5 stale-exemption lines"
+  if [[ "$nstale" == "3" ]]; then
+    pass "B-A8-2 exactly 3 stale-exemption lines"
   else
-    fail "B-A8-2 stale-exemption line count" "5" "'$nstale'"
+    fail "B-A8-2 stale-exemption line count" "3" "'$nstale'"
   fi
 
   # B-A8-3 — a second member named `test` in validate-vector-config.yml: also catches an
@@ -914,8 +913,9 @@ run_part_b() {
   # B-A8-10 — an advisory always() job in a cancel-in-progress: false workflow: the scope
   # keys on the workflow-level concurrency: block, never on cancel.
   m="$(make_copy)"; assert_fixture_dir "$m"
-  mutate_yaml "$m" apply-sentry-infra.yml "doc['jobs']['zz-advisory'] = $a8_job"
-  red_mutant B-A8-10 "$m" "^  FAIL: A8 apply-sentry-infra[.]yml:zz-advisory: add $a8_add"
+  # (apply-sentry-infra.yml left A8 scope in #14320: its concurrency is job-level on apply.)
+  mutate_yaml "$m" scheduled-real-sdk-ask-probe.yml "doc['jobs']['zz-advisory'] = $a8_job"
+  red_mutant B-A8-10 "$m" "^  FAIL: A8 scheduled-real-sdk-ask-probe[.]yml:zz-advisory: add $a8_add"
 
   # B-A8-12 — the PR-excluding conjunct removed from the BLOCK-SCALAR if: of
   # notify-main-failure, by raw sed so the `if: |` survives: proves a multi-line if:
@@ -1013,24 +1013,25 @@ echo "=== pr-fanout-ledger.test.sh ==="
 # RED mutants (B1-B8, B6b, B6c, B6d, B6e, B6f, B7b, B-sym, B11, B12) x (landed +
 # verdict) = 34, 3 must-PASS rows (B9, B9b, B10) x 2 = 6, plus B0, the B8
 # direct-exit check and B-A7 x 3 = 5 -> 45; 122 + 45 = 167 for a full run.
-# A8 (#14319) adds a fixed Part A minimum of 12 (5 exemption checks + 1
-# precondition + 1 anti-vacuity + 3 fixed-job records + 2 named scope lines)
-# -> 134 for Part A, and to Part B 11 child-run RED rows (B-A8-1..5, 7, 8, 10,
-# 12-14) x 2 = 22, the B-A8-2 exact-five count and the B-A8-5 shape check = 2,
-# and 11 classify() unit rows x 1 (B-A8-6, 11, H2, H3, H5, H6, H7, H9-H12) = 11
-# -> 80; 134 + 80 = 214 for a full run. These are lower bounds, never the
+# A8 (#14319) adds a fixed Part A minimum of 10 (3 exemption checks + 1
+# precondition + 1 anti-vacuity + 3 fixed-job records + 2 named scope lines;
+# 12 with 5 exemptions before #14320 retired two) -> 132 for Part A, and to
+# Part B 11 child-run RED rows (B-A8-1..5, 7, 8, 10, 12-14) x 2 = 22, the B-A8-2
+# exact-three count and the B-A8-5 shape check = 2, and 11 classify() unit rows
+# x 1 (B-A8-6, 11, H2, H3, H5, H6, H7, H9-H12) = 11 -> 80; 132 + 80 = 212 for a
+# full run. These are lower bounds, never the
 # measured count (a legitimately deleted workflow must not redden A7).
 # Measured on the 2026-09-14 tree (22 firing): 178 Part A + 45 Part B = 223 (the
 # figure is read from the run, never hand-summed). A Part-A-only run
 # (PR_FANOUT_PARTS=A) gets the Part A floor; children pass 0.
 if [[ -z "${PR_FANOUT_MIN_CASES:-}" ]]; then
-  if [[ "$PARTS" == *B* ]]; then PR_FANOUT_MIN_CASES=214; else PR_FANOUT_MIN_CASES=134; fi
+  if [[ "$PARTS" == *B* ]]; then PR_FANOUT_MIN_CASES=212; else PR_FANOUT_MIN_CASES=132; fi
 fi
-# The `:-214` default duplicates the full-run literal above on purpose: the
+# The `:-212` default duplicates the full-run literal above on purpose: the
 # meta-guard constructs its mutant from a LITERAL bound adjacent to the `if`
 # below, and an env-only bound is unconstructible (measured: it dropped this
 # suite into the uncovered set).
-MIN_CASES="${PR_FANOUT_MIN_CASES:-214}"
+MIN_CASES="${PR_FANOUT_MIN_CASES:-212}"
 if [[ "$CASES" -lt "$MIN_CASES" ]]; then
   echo "FAIL: only $CASES assertions ran (floor $MIN_CASES)" >&2
   exit 1
