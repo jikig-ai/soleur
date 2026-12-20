@@ -588,8 +588,25 @@ else
   fail "strict minimized evidence refuses a symlink write target" "rc=$rc"
 fi
 
+R42="$TMP/run-strict-malformed"
+printf '{ not json\n' > "$TMP/minimized-malformed.json"
+bash "$SUT" --run-dir "$R42" --strict-evidence "$TMP/minimized-malformed.json" >"$TMP/strict-malformed.out" 2>"$TMP/strict-malformed.err"; rc=$?
+if [[ "$rc" -ne 0 && ! -e "$R42/run_health.json" ]]; then
+  pass "strict minimized evidence rejects malformed JSON without a write"
+else
+  fail "strict minimized evidence rejects malformed JSON without a write" "rc=$rc"
+fi
+jq '.evidence_id = "ses_raw"' "$MINIMIZED" > "$TMP/minimized-raw-id.json"
+R43="$TMP/run-strict-raw-id"
+bash "$SUT" --run-dir "$R43" --strict-evidence "$TMP/minimized-raw-id.json" >"$TMP/strict-raw-id.out" 2>"$TMP/strict-raw-id.err"; rc=$?
+if [[ "$rc" -ne 0 && ! -e "$R43/run_health.json" ]]; then
+  pass "strict minimized evidence rejects raw session identifiers"
+else
+  fail "strict minimized evidence rejects raw session identifiers" "rc=$rc"
+fi
+
 echo "passes=$passes fails=$fails"
-# 56 is every pass() that remains after instrument_self_test restores its
-# counters: 53 prior sites plus three strict-evidence sites. Deleting a site fails.
-[[ "$passes" -eq 56 ]]
+# 58 is every pass() that remains after instrument_self_test restores its
+# counters: 53 prior sites plus five strict-evidence sites. Deleting a site fails.
+[[ "$passes" -eq 58 ]]
 [[ "$fails" -eq 0 ]]
