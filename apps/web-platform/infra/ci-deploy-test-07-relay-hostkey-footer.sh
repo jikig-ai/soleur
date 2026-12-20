@@ -966,7 +966,16 @@ echo "=== Results: $PASS/$TOTAL passed, $FAIL failed ==="
 # KB-1, KB-2 x3 (rc=1 failjson, rc=2, rc=1 empty), KB-3 x2 (probe_absent pre_rc 1/124), KB-4 x6 (#4941 exit codes
 # 124/125/126/127/137/143), KB-5 (runtime order), KB-6 (upstream short-circuit), KB-7 (Node 22 ExperimentalWarning tolerance),
 # KB-8 (static source & isolation pins), KB-9 (anchored mutation self-checks).
-CI_DEPLOY_ASSERT_FLOOR=853
+# #14081 PR 2a (peer fan-out TLS cutover): 853 (main's floor) -> 869 (this PR's measured total, receipt in mutation-evidence-ws-a.md), T-14081-a..h in test-06 (CA absent, symlink,
+# directory, mode 000, self-only no-op, rc table, 403/502+rc56/202+rc28, dial-site census), measured 869 total.
+# #14081 PR 2a review fix round: 869 -> 870 (+1), T-14081-i (CA variable unset → the installer's default path, read off
+# soleur-host-bootstrap.sh). T-9795-1 now pins the whole argv and T-14081-h became the multi-file dial-site census, both
+# in place (+0). 870 is computed from the added row, not yet measured (the full run timed out under host load; the fan-out
+# slice of test-06 ran 13/13 in isolation).
+# A root run skips exactly the T-14081-d mode-000 row (CI_DEPLOY_ROOT_SKIPS, set in test-06), so the floor drops by
+# the rows it SKIPPED, never more.
+(( ${CI_DEPLOY_ROOT_SKIPS:-0} <= 1 )) || { printf 'FAIL: CI_DEPLOY_ROOT_SKIPS=%s exceeds the one root-skippable row\n' "$CI_DEPLOY_ROOT_SKIPS"; exit 1; }
+CI_DEPLOY_ASSERT_FLOOR=$((870 - ${CI_DEPLOY_ROOT_SKIPS:-0}))
 if [[ "$TOTAL" -lt "$CI_DEPLOY_ASSERT_FLOOR" || $((PASS + FAIL)) -ne "$TOTAL" ]]; then
   printf 'FAIL: assertion-count floor: TOTAL=%s (PASS+FAIL=%s), expected TOTAL >= %s and PASS+FAIL == TOTAL — the suite narrowed or a row miscounted.\n' \
     "$TOTAL" "$((PASS + FAIL))" "$CI_DEPLOY_ASSERT_FLOOR"

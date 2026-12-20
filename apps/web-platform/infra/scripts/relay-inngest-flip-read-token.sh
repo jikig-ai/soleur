@@ -440,7 +440,7 @@ TIERB_TARGET=""; TIERB_ALIASES=""; TIERB_NONCONFORMING=""
 tierb_state() {
   local out
   TIERB_TARGET=""; TIERB_ALIASES=""; TIERB_NONCONFORMING=""
-  out="$(doppler secrets download --no-file --format json -p "$TIERB_PROJECT" -c "$TIERB_CONFIG" 2>/dev/null | tierb_scan "$1")" || out=""
+  out="$(doppler secrets download --no-file --no-fallback --format json -p "$TIERB_PROJECT" -c "$TIERB_CONFIG" 2>/dev/null | tierb_scan "$1")" || out=""
   TIERB_TARGET="$(sed -n '/^target=/{s/^target=//p;q;}' <<<"$out")"
   TIERB_ALIASES="$(sed -n 's/^alias=//p' <<<"$out" | paste -sd, -)"
   TIERB_NONCONFORMING="$(sed -n 's/^nonconforming=//p' <<<"$out" | paste -sd, -)"

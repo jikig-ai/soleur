@@ -3284,7 +3284,14 @@ describe("#7393 G — credentials_required corpus baseline", () => {
   // source 2457081. NO SUBSTITUTE: Better Stack Logs exposes no unauthenticated read surface, and
   // no public endpoint exposes host-local TLS terminator liveness on private-network web-2 without
   // SSH. Genuine.
-  const BASELINE_DECLARED_PROBES = 121;
+  // 121 -> 122 on 2026-12-17 (#14081 PR 2a): the new entry is
+  // `2026-12-17-feat-14081-peer-tls-pr2a-client-cutover-plan.md`. PLACEMENT: a correctly-indented
+  // child of its `discoverability_test:` sub-block, value on one line. TRUTH: the probe reads
+  // `SOLEUR_WEBHOOK_TLS_HEALTH` from the Better Stack warehouse (`BETTERSTACK_QUERY_{HOST,USERNAME,
+  // PASSWORD}` from Doppler soleur/prd_terraform), a timer-driven row every web host emits in every
+  // 30-minute window. NO SUBSTITUTE: `FANOUT: peer` is deploy-driven, so a fixed-window read of it
+  // would be flaky, and Better Stack Logs exposes no unauthenticated read surface. Genuine.
+  const BASELINE_DECLARED_PROBES = 122;
 
   test("G1 the number of plans declaring credentials_required equals the baseline", () => {
     const plansDir = join(import.meta.dir, "..", "..", "..", "knowledge-base", "project", "plans");
