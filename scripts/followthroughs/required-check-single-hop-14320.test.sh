@@ -112,6 +112,7 @@ new_case() { CASE="$WORK/case-$1"; FX="$CASE/fx"; assert_fixture_dir "$FX"; mkdi
 # jobs <run id> <workflow> <shape>: compliant | detect | planpr | verify | preflight | extra | missing | twice | swapped | incomplete
 jobs() {
   local id="$1" wf="$2" shape="$3" req="${REQ[$2]}"
+  assert_fixture_dir "$FX"
   jq -n --arg req "$req" --arg wf "$wf" --arg shape "$shape" '
     def j($n; $c): {name: $n, status: "completed", conclusion: $c};
     (if $wf == "vendor-pin-verify.yml" then [j($req; "success")]
@@ -134,6 +135,7 @@ run_id() { printf '%d%d%02d' "${WFI[$1]}" "${EVI[$2]}" "$3"; }
 cell() {
   local wf="$1" ev="$2" n="$3" first="${4:-compliant}" i id ts
   local rows=()
+  assert_fixture_dir "$FX"
   for ((i = n; i >= 1; i--)); do
     id="$(run_id "$wf" "$ev" "$i")"
     ts="$(date -u -d "@$((FLOOR_EPOCH + i * 3600))" +%Y-%m-%dT%H:%M:%SZ)"
@@ -189,6 +191,7 @@ fi
 full_cell() {
   local wf="$1" ev="$2" bad="$3" order="$4" shape="$5" i id ts
   local rows=()
+  assert_fixture_dir "$FX"
   for ((i = 100; i >= 1; i--)); do
     id="$(run_id "$wf" "$ev" "$i")"
     ts="$(date -u -d "@$((FLOOR_EPOCH + i * 600))" +%Y-%m-%dT%H:%M:%SZ)"
@@ -283,7 +286,7 @@ new_case r2bii; all_cells 5; touch "$FX/fail-runs"; run_probe
 want_rc 3 R2b-ii; want_line R2b-ii "CANNOT ESTABLISH: run-list-failed apply-sentry-infra.yml pull_request"
 
 row "2b-iii a malformed runs listing -> 3"
-new_case r2biii; all_cells 5; printf '{"message":"x"}\n' >"$FX/runs-vendor-pin-verify.yml-pull_request.json"; run_probe
+new_case r2biii; all_cells 5; assert_fixture_dir "$FX"; printf '{"message":"x"}\n' >"$FX/runs-vendor-pin-verify.yml-pull_request.json"; run_probe
 want_rc 3 R2b-iii; want_line R2b-iii "CANNOT ESTABLISH: run-list-unreadable vendor-pin-verify.yml pull_request"
 
 row "2b-iv a jobs page whose total_count exceeds the listed jobs -> 3"
@@ -291,7 +294,7 @@ new_case r2biv; all_cells 5; cell apply-sentry-infra.yml pull_request 5 incomple
 want_rc 3 R2b-iv; want_line R2b-iv "CANNOT ESTABLISH: jobs-page-incomplete run=$(run_id apply-sentry-infra.yml pull_request 1)"
 
 row "2b-v a malformed jobs body -> 3"
-new_case r2bv; all_cells 5; printf 'not json\n' >"$FX/jobs-$(run_id apply-rundevoo-infra.yml pull_request 3).json"; run_probe
+new_case r2bv; all_cells 5; assert_fixture_dir "$FX"; printf 'not json\n' >"$FX/jobs-$(run_id apply-rundevoo-infra.yml pull_request 3).json"; run_probe
 want_rc 3 R2b-v; want_line R2b-v "CANNOT ESTABLISH: jobs-read-failed run=$(run_id apply-rundevoo-infra.yml pull_request 3)"
 
 row "2b-vi GH_TOKEN unset -> 3"
@@ -335,7 +338,7 @@ new_case r4b; all_cells 5; rm -f "$FX/runs-apply-sentry-infra.yml-merge_group.js
 want_rc 2 R4b; want_line R4b "cell apply-sentry-infra.yml merge_group sampled=0"
 
 row "5 a pre-floor run carrying detect-changes is outside the window -> 0"
-new_case r5; all_cells 5
+new_case r5; all_cells 5; assert_fixture_dir "$FX"
 PRE_ID=999
 jobs "$PRE_ID" apply-sentry-infra.yml detect
 jq --argjson id "$PRE_ID" --arg ts "$(date -u -d "@$((FLOOR_EPOCH - 3600))" +%Y-%m-%dT%H:%M:%SZ)" \
@@ -346,7 +349,7 @@ want_rc 0 R5; want_line R5 "$PASS_LINE"
 if grep -q "actions/runs/$PRE_ID/jobs" "$FX/requests.log"; then fail "R5: the pre-floor run was read"; else pass "R5: the pre-floor run was never read"; fi
 
 row "5b a pre-floor run alone does not count toward the floor -> 2"
-new_case r5b; all_cells 5; cell vendor-pin-verify.yml merge_group 4
+new_case r5b; all_cells 5; cell vendor-pin-verify.yml merge_group 4; assert_fixture_dir "$FX"
 jobs 998 vendor-pin-verify.yml compliant
 jq --arg ts "$(date -u -d "@$((FLOOR_EPOCH - 60))" +%Y-%m-%dT%H:%M:%SZ)" \
   '.workflow_runs += [{id: 998, event: "merge_group", status: "completed", created_at: $ts}] | .total_count += 1' \
@@ -355,7 +358,7 @@ run_probe
 want_rc 2 R5b; want_line R5b "cell vendor-pin-verify.yml merge_group sampled=4"
 
 row "5c a run of the wrong event in a listing is not counted -> 2"
-new_case r5c; all_cells 5; cell apply-sentry-infra.yml merge_group 4
+new_case r5c; all_cells 5; cell apply-sentry-infra.yml merge_group 4; assert_fixture_dir "$FX"
 jobs 997 apply-sentry-infra.yml compliant
 jq --arg ts "$(date -u -d "@$((FLOOR_EPOCH + 60))" +%Y-%m-%dT%H:%M:%SZ)" \
   '.workflow_runs += [{id: 997, event: "push", status: "completed", created_at: $ts}] | .total_count += 1' \
@@ -364,7 +367,7 @@ run_probe
 want_rc 2 R5c; want_line R5c "cell apply-sentry-infra.yml merge_group sampled=4"
 
 row "V a violation outranks a read failure elsewhere -> 1"
-new_case v; all_cells 5; cell apply-sentry-infra.yml pull_request 5 detect
+new_case v; all_cells 5; cell apply-sentry-infra.yml pull_request 5 detect; assert_fixture_dir "$FX"
 printf 'not json\n' >"$FX/jobs-$(run_id vendor-pin-verify.yml merge_group 2).json"; run_probe
 want_rc 1 V; want_grep V 'retired-job$'
 
@@ -448,7 +451,7 @@ b_preflight() { all_cells 5; cell apply-rundevoo-infra.yml pull_request 5 prefli
 b_planpr() { all_cells 5; cell apply-rundevoo-infra.yml merge_group 5 planpr; }
 # 4 post-floor runs plus one pre-floor run carrying detect-changes: only a dropped window filter samples it
 b_prefloor() {
-  all_cells 5; cell apply-sentry-infra.yml pull_request 4; jobs 999 apply-sentry-infra.yml detect
+  assert_fixture_dir "$FX"; all_cells 5; cell apply-sentry-infra.yml pull_request 4; jobs 999 apply-sentry-infra.yml detect
   jq --arg ts "$(date -u -d "@$((FLOOR_EPOCH - 3600))" +%Y-%m-%dT%H:%M:%SZ)" \
     '.workflow_runs += [{id: 999, event: "pull_request", status: "completed", created_at: $ts}]' \
     "$FX/runs-apply-sentry-infra.yml-pull_request.json" >"$FX/t.json" && mv "$FX/t.json" "$FX/runs-apply-sentry-infra.yml-pull_request.json"
