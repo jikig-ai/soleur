@@ -274,8 +274,10 @@ if the file list changes).
       50643037946, `bash -n` as "post-merge", the affected gate as "owned by CI at 91e308e3ce" (never "ran"), and run
       50642236552 as draft-skipped; the tasks.md review note names comment 7889127493 and quotes
       `unresolved-P1-P2=0` verbatim.
-- [ ] AC6 — CI's required `test` check passes on this PR's pushed head, and this PR carries its own Review-Evidence
-      comment.
+- [x] AC6 — CI's required `test` check passes on this PR's pushed head, and this PR carries its own Review-Evidence
+      comment. (`test` owned by CI on the merged head: it is a required check, so the squash cannot land red; the
+      Review-Evidence comment on #14453 names the fix-round head that covers this tick, and archive-kb's archive-commit
+      route carries it to the archive commit.)
 
 ## Domain Review
 
