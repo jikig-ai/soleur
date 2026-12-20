@@ -165,7 +165,7 @@ jobs:
           # job closed; rc=1 emits rundevoo=false (#14395 review). rc=1 also covers
           # a failed here-string redirect, which a hosted runner does not hit.
           grep_rc=0
-          grep -qE '^(infra/rundevoo-run/|tests/scripts/lib/destroy-guard-filter-rundevoo\.jq$|scripts/rundevoo-destroy-counts\.sh$|scripts/rundevoo-destroy-gate-verdict\.sh$|scripts/rundevoo-squash-ack-detect\.sh$|scripts/rundevoo-dns-set-equality\.sh$|tests/scripts/test-destroy-guard-counter-rundevoo\.sh$|tests/scripts/test-rundevoo-|\.github/workflows/apply-rundevoo-infra\.yml$|\.github/workflows/scheduled-terraform-drift\.yml$)' <<<"$CHANGED" \
+          grep -qE '^(infra/rundevoo-run/|tests/scripts/lib/destroy-guard-filter-rundevoo\.jq$|scripts/rundevoo-destroy-counts\.sh$|scripts/rundevoo-destroy-gate-verdict\.sh$|scripts/rundevoo-squash-ack-detect\.sh$|scripts/rundevoo-dns-set-equality\.sh$|apps/cla-evidence/scripts/_cf-admin-token\.sh$|tests/scripts/test-destroy-guard-counter-rundevoo\.sh$|tests/scripts/test-rundevoo-|\.github/workflows/apply-rundevoo-infra\.yml$|\.github/workflows/scheduled-terraform-drift\.yml$)' <<<"$CHANGED" \
             || grep_rc=$?
           if (( grep_rc > 1 )); then
             echo "::error::anchor grep failed (rc=$grep_rc); failing detect closed." >&2
