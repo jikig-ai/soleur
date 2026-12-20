@@ -266,20 +266,20 @@ if the file list changes).
 
 ## Acceptance Criteria
 
-- [ ] AC1 — Phase 1 checks 1–4 print their expected values on the work-phase date; each tick is made only after the
+- [x] AC1 — Phase 1 checks 1–4 print their expected values on the work-phase date; each tick is made only after the
       checks that gate it pass.
-- [ ] AC2 — `grep -c '^- \[ \]'` prints `0` for both archived files (on `origin/main` at 5c27b395cd: 1 and 2).
-- [ ] AC3 — `git diff --numstat origin/main...HEAD -- <archived plan> <archived tasks.md>` prints `1 1` for the plan and
+- [x] AC2 — `grep -c '^- \[ \]'` prints `0` for both archived files (on `origin/main` at 5c27b395cd: 1 and 2).
+- [x] AC3 — `git diff --numstat origin/main...HEAD -- <archived plan> <archived tasks.md>` prints `1 1` for the plan and
       `N 2` for tasks.md (N = 2 + the continuation lines). For each removed line L, the diff adds a line that starts
       with L with its first `[ ]` replaced by `[x]` (plan: followed by ` (Evidence`; tasks.md: exactly that line), and
       every other added tasks.md line starts with six spaces.
-- [ ] AC4 — `git diff --name-only origin/main...HEAD` lists only the two archived files, this branch's plan and
+- [x] AC4 — `git diff --name-only origin/main...HEAD` lists only the two archived files, this branch's plan and
       `specs/feat-one-shot-tick-ratchet-infra-duration-bound-evidence/` files (or their `archive/` paths after ship),
       and any `knowledge-base/project/learnings/*.md` added by ship's compound step. No path under `scripts/`,
       `.github/`, `apps/`, `plugins/`, `knowledge-base/engineering/architecture/`, or any `*suite-durations*.tsv`; a
       compound edit outside `knowledge-base/project/` (e.g. `plugins/`, `AGENTS.rules.md`) goes to a follow-up issue,
       not this PR.
-- [ ] AC5 — Each note matches its Phase 2 text block: the plan AC note and the tasks.md `bash -n` note each name run
+- [x] AC5 — Each note matches its Phase 2 text block: the plan AC note and the tasks.md `bash -n` note each name run
       50643037946, `bash -n` as "post-merge", the affected gate as "owned by CI at 91e308e3ce" (never "ran"), and run
       50642236552 as draft-skipped; the tasks.md review note names comment 7889127493 and quotes
       `unresolved-P1-P2=0` verbatim.
