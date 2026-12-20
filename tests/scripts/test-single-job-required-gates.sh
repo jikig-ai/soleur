@@ -788,6 +788,8 @@ ANCHOR = re.compile(r"grep -qE '(\^\([^']*)'")
 L_EXCLUDE = {
     "sentry": {"tests/scripts/test-destroy-guard-counter-sentry.sh":
                "named only in scope-guard's remedy echo; the job never runs it"},
+    "rundevoo": {"infra/rundevoo-run/bootstrap.sh":
+                 "named only in an ::error:: remedy echo; the job never runs it"},
 }
 
 
