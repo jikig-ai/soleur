@@ -209,8 +209,8 @@ run "stage_access" {
   }
 
   assert {
-    condition     = doppler_environment.factory_runner_stg[0].slug == "stg" && doppler_project.factory_runner[0].name == "soleur-factory-runner"
-    error_message = "the runner Doppler project must be soleur-factory-runner with exactly the stg environment."
+    condition     = doppler_environment.factory_runner_stg[0].slug == "stg" && doppler_project.factory_runner[0].name == "soleur-factory-runner" && doppler_environment.factory_runner_stg[0].project == doppler_project.factory_runner[0].name && doppler_secret.runner_luks_key[0].project == doppler_project.factory_runner[0].name && doppler_secret.runner_luks_key[0].config == doppler_environment.factory_runner_stg[0].slug
+    error_message = "the runner Doppler project must be soleur-factory-runner with exactly the stg environment, and the environment and the LUKS secret must name that project (their literal) and config."
   }
 
   assert {

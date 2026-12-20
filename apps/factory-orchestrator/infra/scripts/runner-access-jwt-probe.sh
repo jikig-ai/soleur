@@ -57,12 +57,12 @@ done
 BODY='{"probe":"runner-access-jwt-probe"}'
 req() { # $1 with|without
   if [ "$1" = with ]; then
-    printf '%s' "$BODY" | "$CURL" --disable -sS --proto '=https' --tlsv1.2 --max-time 20 -X POST \
+    printf '%s' "$BODY" | "$CURL" --disable --noproxy '*' -sS --proto '=https' --tlsv1.2 --max-time 20 -X POST \
       -K <(printf 'header = "CF-Access-Client-Id: %s"\nheader = "CF-Access-Client-Secret: %s"\nheader = "Content-Type: application/json"\n' \
         "$FACTORY_RUNNER_ACCESS_CLIENT_ID" "$FACTORY_RUNNER_ACCESS_CLIENT_SECRET") \
       --data-binary @- -w '\n%{http_code}' "$URL" 2>/dev/null
   else
-    printf '%s' "$BODY" | "$CURL" --disable -sS --proto '=https' --tlsv1.2 --max-time 20 -X POST \
+    printf '%s' "$BODY" | "$CURL" --disable --noproxy '*' -sS --proto '=https' --tlsv1.2 --max-time 20 -X POST \
       -H 'Content-Type: application/json' --data-binary @- -w '\n%{http_code}' "$URL" 2>/dev/null
   fi
 }

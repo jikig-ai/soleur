@@ -15,7 +15,7 @@ data "cloudflare_zero_trust_tunnel_cloudflared_token" "factory_runner" {
 resource "doppler_secret" "runner_tunnel_token" {
   count = local.runner_tunnel_up_count
 
-  project = doppler_project.factory_runner[0].name
+  project = "soleur-factory-runner"
   config  = doppler_environment.factory_runner_stg[0].slug
   name    = "TUNNEL_TOKEN"
   value   = data.cloudflare_zero_trust_tunnel_cloudflared_token.factory_runner[0].token
@@ -24,7 +24,7 @@ resource "doppler_secret" "runner_tunnel_token" {
 resource "doppler_secret" "runner_dispatch_hmac_secret" {
   count = local.runner_tunnel_up_count
 
-  project = doppler_project.factory_runner[0].name
+  project = "soleur-factory-runner"
   config  = doppler_environment.factory_runner_stg[0].slug
   name    = "FACTORY_RUNNER_DISPATCH_HMAC_SECRET"
   value   = random_password.runner_dispatch_hmac_secret[0].result
@@ -35,7 +35,7 @@ resource "doppler_secret" "runner_dispatch_hmac_secret" {
 resource "doppler_secret" "runner_callback_hmac_secret" {
   count = local.runner_tunnel_up_count
 
-  project = doppler_project.factory_runner[0].name
+  project = "soleur-factory-runner"
   config  = doppler_environment.factory_runner_stg[0].slug
   name    = "CALLBACK_HMAC_SECRET"
   value   = random_password.callback_hmac_secret.result

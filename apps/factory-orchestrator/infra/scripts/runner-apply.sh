@@ -24,21 +24,17 @@
 #   doppler run -p soleur -c prd_terraform --only-secrets CF_API_TOKEN_DNS_EDIT,BETTERSTACK_API_TOKEN,BETTERSTACK_QUERY_HOST,BETTERSTACK_QUERY_USERNAME,BETTERSTACK_QUERY_PASSWORD -- \
 #     doppler run -p soleur-infra-privileged -c prd -- apps/factory-orchestrator/infra/scripts/runner-apply.sh <args>
 #
-# CLOSED ENVIRONMENT as plugins/soleur/scripts/cloudflare-readonly.sh: xtrace refused while a credential is
-# set, one re-exec under `env -u` keeping only the allowlist, LC_ALL=C, fixed PATH, absolute tools, every
+# CLOSED ENVIRONMENT as plugins/soleur/scripts/cloudflare-readonly.sh: xtrace refused unconditionally, one re-exec under `env -u` keeping only the allowlist, LC_ALL=C, fixed PATH, absolute tools, every
 # credential handed to curl through a process-substitution config (`-K <(...)`), never argv. TF_LOG* is refused
 # because provider logs carry the token-bearing user_data in cleartext.
 #
 # Exit: 0 ok | 1 refused or failed | 10 missing credential | 64 usage | 78 xtrace with a credential.
 set -uo pipefail
 
+# Unconditional: the script ACQUIRES a credential at runtime (the minted host read token), which is empty when
+# this line runs, so a `${VAR:+x}` hatch would be open at exactly the moment the mint is traced.
 case "$-" in
-  *x*)
-    if [ -n "${CF_FACTORY_API_TOKEN:+x}${DOPPLER_TOKEN_TF:+x}${HCLOUD_TOKEN_FACTORY:+x}${CF_API_TOKEN_DNS_EDIT:+x}${TF_STATE_AWS_SECRET_ACCESS_KEY:+x}${BETTERSTACK_API_TOKEN:+x}${BETTERSTACK_QUERY_PASSWORD:+x}" ]; then
-      printf '[FATAL] refusing to trace with a live credential set (see #7797)\n' >&2
-      exit 78
-    fi
-    ;;
+  *x*) printf '[FATAL] refusing to run under xtrace: this script handles a live credential and -x would print it (see #7797)\n' >&2; exit 78 ;;
 esac
 for v in TF_LOG TF_LOG_CORE TF_LOG_PROVIDER TF_LOG_PATH; do
   if [ -n "${!v+x}" ]; then printf 'runner-apply: refused: %s is set (provider logs carry user_data in cleartext)\n' "$v" >&2; exit 1; fi
@@ -129,18 +125,35 @@ esac
 case "$SETS" in *" $SET "*) : ;; *) usage ;; esac
 case "$DISPATCH_MODE" in "" | staging_sink | hetzner_tunnel) : ;; *) usage ;; esac
 
-need() { for n in "$@"; do [ -n "${!n:-}" ] || die 10 "no-credential ($n)"; done; }
+# The infra-credentials loader's withheld DOPPLER_TOKEN_TF stand-in (#13626) has the dp.pt. shape on purpose:
+# refused by name, before any use, instead of dying on an opaque Doppler 401.
+need() {
+  for n in "$@"; do
+    [ -n "${!n:-}" ] || die 10 "no-credential ($n)"
+    [ "${!n}" != 'dp.pt.tierAplaceholderNotARealToken0000000000' ] \
+      || die 10 "refused: $n is the infra-credentials loader's withheld DOPPLER_TOKEN_TF stand-in (export the real token)"
+  done
+}
 
 # http <credential env name> <method> <url> [<body file>]: body then a status line; the credential travels in a
 # process-substitution config, the body (if any) on stdin.
 http() {
-  local cred="$1" method="$2" url="$3" body="${4:-}"
+  local cred="$1" method="$2" url="$3" body="${4:-}" want
+  # Destination pin, bound to the credential: each token goes only to its own vendor's API.
+  case "$url" in
+    https://api.cloudflare.com/client/v4/*) want=' CF_FACTORY_API_TOKEN CF_API_TOKEN_DNS_EDIT ' ;;
+    https://api.doppler.com/v3/*) want=' DOPPLER_TOKEN_TF READ_TOKEN ' ;;
+    https://api.hetzner.cloud/v1/*) want=' HCLOUD_TOKEN_FACTORY ' ;;
+    https://uptime.betterstack.com/api/v2/*) want=' BETTERSTACK_API_TOKEN ' ;;
+    *) die 1 'refused: http destination is not a pinned API base' ;;
+  esac
+  [[ "$want" == *" $cred "* ]] || die 1 "refused: $cred is never sent to ${url%%/v[0-9]*}"
   if [ -n "$body" ]; then
-    "$CURL" --disable -sS --proto '=https' --tlsv1.2 --max-time 30 -X "$method" \
+    "$CURL" --disable --noproxy '*' -sS --proto '=https' --tlsv1.2 --max-time 30 -X "$method" \
       -K <(printf 'header = "Authorization: Bearer %s"\nheader = "Content-Type: application/json"\n' "${!cred}") \
-      --data-binary @- -w '\n%{http_code}' "$url" <"$body" 2>/dev/null
+      --data-binary @- -w '\n%{http_code}' "$url" < "$body" 2>/dev/null
   else
-    "$CURL" --disable -sS --proto '=https' --tlsv1.2 --max-time 30 -X "$method" \
+    "$CURL" --disable --noproxy '*' -sS --proto '=https' --tlsv1.2 --max-time 30 -X "$method" \
       -K <(printf 'header = "Authorization: Bearer %s"\n' "${!cred}") \
       -w '\n%{http_code}' "$url" 2>/dev/null
   fi

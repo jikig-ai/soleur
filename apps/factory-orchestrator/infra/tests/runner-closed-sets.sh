@@ -297,6 +297,10 @@ def scan(files, tfvars_text, sets_doc, all_root_text):
         v.append("doppler_environment.factory_runner_stg: slug must be local.runner_doppler_config (= stg)")
     if 'runner_doppler_project = "soleur-factory-runner"' not in files.get("runner-variables.tf", ""):
         v.append("local.runner_doppler_project must be soleur-factory-runner")
+    # The project literal (census G7c/G7k admit no indexed reference): the environment names the same project
+    # as local.runner_doppler_project and orders after it explicitly.
+    if attr(env, "project") != '"soleur-factory-runner"' or attr(env, "depends_on") != "[doppler_project.factory_runner]":
+        v.append('doppler_environment.factory_runner_stg: project must be "soleur-factory-runner" with depends_on = [doppler_project.factory_runner]')
     for addr, (fname, body) in resources.items():
         if addr.startswith("doppler_") and re.search(r'"prd[^"]*"', body):
             v.append(f"{addr}: no runner Doppler resource names a prd slug, config or project")
@@ -309,7 +313,7 @@ def scan(files, tfvars_text, sets_doc, all_root_text):
             v.append(f"doppler_secret.{name}: must write {sname} = {val} into soleur/dev_factory_staging")
     for name, (sname, val) in RUNNER_CONFIG_SECRETS.items():
         b = secrets.get(name, "")
-        if attr(b, "project") != "doppler_project.factory_runner[0].name" or attr(b, "config") != "doppler_environment.factory_runner_stg[0].slug" or attr(b, "name") != f'"{sname}"' or attr(b, "value") != val:
+        if attr(b, "project") != '"soleur-factory-runner"' or attr(b, "config") != "doppler_environment.factory_runner_stg[0].slug" or attr(b, "name") != f'"{sname}"' or attr(b, "value") != val:
             v.append(f"doppler_secret.{name}: must write {sname} = {val} into soleur-factory-runner/stg")
     for name, b in secrets.items():
         for forbidden in SHARED_FORBIDDEN:

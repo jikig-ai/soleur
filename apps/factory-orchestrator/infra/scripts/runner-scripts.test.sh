@@ -92,6 +92,7 @@ method=GET url="" body=0
 while [ \$# -gt 0 ]; do
   case "\$1" in
     --disable | -sS) shift ;;
+    --noproxy) [ "\$2" = '*' ] || exit 64; shift 2 ;;
     --proto | --tlsv1.2) [ "\$1" = --proto ] && shift 2 || shift ;;
     --max-time) shift 2 ;;
     -X) method="\$2"; shift 2 ;;
@@ -156,6 +157,10 @@ rc=0; env DOPPLER_TOKEN_TF="$SYN_TF_TOKEN" bash -x "$MINT" --count >/dev/null 2>
 check "mint: xtrace with a credential set exits 78" "[ $rc -eq 78 ]"
 rc=0; env -u DOPPLER_TOKEN_TF bash "$MINT" --count >/dev/null 2>&1 || rc=$?
 check "mint: no credential exits 10" "[ $rc -eq 10 ]"
+# The infra-credentials loader's withheld DOPPLER_TOKEN_TF stand-in (#13626; census G8g) is refused by name.
+DTF_STANDIN_LIT='dp.pt.tierAplaceholderNotARealToken0000000000'
+rc=0; err="$(DOPPLER_TOKEN_TF="$DTF_STANDIN_LIT" bash "$MINT" --count 2>&1 >/dev/null)" || rc=$?
+check "mint: the loader's withheld stand-in is refused by name (exit 10, no request)" "[ $rc -eq 10 ] && grep -q 'withheld stand-in' <<<\"\$err\" && [ ! -s '$T/state/requests.log' ]"
 rc=0; DOPPLER_TOKEN_TF="$SYN_TF_TOKEN" bash "$MINT" mint --fd 1 >/dev/null 2>&1 || rc=$?
 check "mint: --fd 1 (captured stdout) is refused as usage" "[ $rc -eq 64 ]"
 rc=0; DOPPLER_TOKEN_TF="$SYN_TF_TOKEN" bash "$MINT" --revoke-slug 'x;rm' >/dev/null 2>&1 || rc=$?
@@ -236,6 +241,9 @@ rc=0; "${apply_env[@]}" bash "$APPLY" access --apply "" >/dev/null 2>&1 || rc=$?
 check "apply: an empty --apply argument is usage, not a plan-only run" "[ $rc -eq 64 ]"
 rc=0; "${apply_env[@]}" bash "$APPLY" access --target x >/dev/null 2>&1 || rc=$?
 check "apply: no -target passthrough (usage)" "[ $rc -eq 64 ]"
+reset_state
+rc=0; err="$("${apply_env[@]}" DOPPLER_TOKEN_TF="$DTF_STANDIN_LIT" bash "$APPLY" access 2>&1 >/dev/null)" || rc=$?
+check "apply: the loader's withheld DOPPLER_TOKEN_TF stand-in is refused by name before any call" "[ $rc -eq 10 ] && grep -q 'withheld DOPPLER_TOKEN_TF stand-in' <<<\"\$err\" && [ ! -s '$T/state/argv.log' ]"
 
 # Guard 1 through the wrapper: a plan with one extra pair is refused; the exact set is admitted.
 reset_state
@@ -475,12 +483,17 @@ rc=0; "${bss_env[@]}" bash "$BSS" --pause >/dev/null 2>&1 || rc=$?
 check "betterstack: --pause patches the heartbeat only" "[ $rc -eq 0 ] && grep -q '^PATCH https://uptime.betterstack.com/api/v2/heartbeats/4242\$' '$T/state/requests.log' && [ \$(wc -l <'$T/state/requests.log') -eq 2 ]"
 rc=0; env BETTERSTACK_API_TOKEN="$SYN_BS_TOKEN" bash -x "$BSS" --pause >/dev/null 2>&1 || rc=$?
 check "betterstack: xtrace with a credential set exits 78" "[ $rc -eq 78 ]"
+reset_state; bss_routes 1 0
+rc=0; err="$(env BETTERSTACK_API_TOKEN="$SYN_BS_TOKEN" DOPPLER_TOKEN_TF="$DTF_STANDIN_LIT" bash "$BSS" 2>&1 >/dev/null)" || rc=$?
+check "betterstack: the loader's withheld stand-in is refused by name (exit 10, nothing created or written)" "[ $rc -eq 10 ] && grep -q 'withheld stand-in' <<<\"\$err\" && ! grep -q '^POST' '$T/state/requests.log'"
 
 # =========================== runner-decommission-offtf.sh ===========================
 DECOM="$SB/scripts/runner-decommission-offtf.sh"
 reset_state; bss_routes 1 1
 rc=0; "${bss_env[@]}" bash "$DECOM" >/dev/null 2>&1 || rc=$?
 check "decommission: refuses without --confirm" "[ $rc -eq 64 ] && [ ! -s '$T/state/requests.log' ]"
+rc=0; err="$(env BETTERSTACK_API_TOKEN="$SYN_BS_TOKEN" DOPPLER_TOKEN_TF="$DTF_STANDIN_LIT" bash "$DECOM" --confirm soleur-factory-runner-stg 2>&1 >/dev/null)" || rc=$?
+check "decommission: the loader's withheld stand-in is refused by name before any request" "[ $rc -eq 10 ] && grep -q 'withheld stand-in' <<<\"\$err\" && [ ! -s '$T/state/requests.log' ]"
 rc=0; "${bss_env[@]}" bash "$DECOM" --confirm soleur-factory-runner-stg >/dev/null 2>&1 || rc=$?
 check "decommission: runs to the end" "[ $rc -eq 0 ]"
 first_patch="$(grep -n '^PATCH' "$T/state/requests.log" | head -n1 | cut -d: -f1)"

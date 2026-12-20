@@ -857,18 +857,31 @@ def _live_interpolation(text: str, key: str) -> bool:
 
 def _resolved_literal(
     store: str, what: str, ref: str | None, pattern: str, attr: str,
-    tf_files: list[Path], cache: dict, fails: list[str],
+    tf_files: list[Path], cache: dict, fails: list[str], allow_literal: bool = False,
 ) -> str | None:
     """`ref` must fullmatch `pattern` (capturing a resource address); that resource's top-level `attr`
-    must be a string literal, directly or through one `local.` hop in its module."""
+    must be a string literal, directly or through one `local.` hop in its module. With `allow_literal`,
+    `ref` may instead BE a plain string literal: the narrow-D11 census (G7c/G7k of
+    tests/scripts/test-infra-privileged-tier-census.sh) admits a doppler_* resource's `project` only as a
+    literal or an unindexed reference, so a count-gated secret names its project literally. Anything
+    else (a variable, a local, a module output, an interpolation) still fails closed."""
+    # MUTATION-TARGET: MB-L3e start (the project-only literal arm)
+    if allow_literal:
+        direct = _LIT_RE.fullmatch(ref or "")
+        if direct:
+            return direct.group(1)
+    # MUTATION-TARGET: MB-L3e end
     m = re.fullmatch(pattern, ref or "")
     decl = _unique_decl(store, what, m.group(1), tf_files, cache, fails) if m else None
     if decl is None:
+        # MUTATION-TARGET: MB-L3d start (a secret project/config that is neither the resolvable reference nor, for project, a literal fails closed)
         if not m:
             fails.append(
                 f"FAIL: {store} key_chain secret {what} is {ref!r}, not the {pattern} reference this arm "
-                "resolves -> the lint fails closed on what it cannot resolve"
+                f"resolves{' or a string literal' if allow_literal else ''} -> the lint fails closed on "
+                "what it cannot resolve"
             )
+        # MUTATION-TARGET: MB-L3d end
         return None
     f, code, skel = decl
     v = _top_attr(code, skel, attr)
@@ -1035,6 +1048,7 @@ def check_wrapper_chain(
     sec_proj = _resolved_literal(
         store, "project", _top_attr(sec_decl[1], sec_decl[2], "project"),
         rf"(doppler_project\.{_REF_ATTR})\[0\]\.name", "name", tf_files, cache, fails,
+        allow_literal=True,
     )
     if sec_proj is None:
         return None

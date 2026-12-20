@@ -55,9 +55,13 @@ die() { printf 'runner-decommission-offtf: %s\n' "$2" >&2; exit "$1"; }
 [ "$#" -eq 2 ] && [ "$1" = --confirm ] && [ "$2" = "$NAME" ] || die 64 "usage: runner-decommission-offtf.sh --confirm $NAME"
 [ -n "${BETTERSTACK_API_TOKEN:-}" ] || die 10 'no-credential (BETTERSTACK_API_TOKEN)'
 [ -n "${DOPPLER_TOKEN_TF:-}" ] || die 10 'no-credential (DOPPLER_TOKEN_TF)'
+# The infra-credentials loader's withheld DOPPLER_TOKEN_TF stand-in (#13626) has the dp.pt. shape on purpose:
+# refused by name, before any use, instead of dying on an opaque Doppler 401.
+[ "$DOPPLER_TOKEN_TF" != 'dp.pt.tierAplaceholderNotARealToken0000000000' ] \
+  || die 10 "refused: DOPPLER_TOKEN_TF is the infra-credentials loader's withheld stand-in (export the real token)"
 
 http() { # <method> <url>
-  "$CURL" --disable -sS --proto '=https' --tlsv1.2 --max-time 30 -X "$1" \
+  "$CURL" --disable --noproxy '*' -sS --proto '=https' --tlsv1.2 --max-time 30 -X "$1" \
     -K <(printf 'header = "Authorization: Bearer %s"\n' "$BETTERSTACK_API_TOKEN") -w '\n%{http_code}' "$2" 2>/dev/null
 }
 

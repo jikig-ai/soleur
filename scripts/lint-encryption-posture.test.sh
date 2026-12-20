@@ -2345,6 +2345,21 @@ mkdir -p "$V/$CA_INFRA/other" && mv "$V/$CA_INFRA/scripts/mint.sh" "$V/$CA_INFRA
 CA_LEDGER_MINT_PATH="$TMPDIR_TEST/ca-mint-path-ledger.json"
 mk_countarm_ledger "$CA_LEDGER_MINT_PATH" "$CA_APP" "${CA_KC//scripts\/mint.sh/other\/mint.sh}"
 ca_case "CA-21 the mint script outside <module>/scripts/ -> FAIL" 1 "is not a canonical relative path to a regular file in apps/orch/infra/scripts/" "$V" "$CA_LEDGER_MINT_PATH"
+# The secret's project as a plain literal (the shape the narrow-D11 census G7c admits for a count-gated
+# secret): resolved directly and still compared with the mint script's PROJECT; config stays reference-only;
+# any other project shape (a local here) fails closed (MB-L3d).
+V_CA3E="$(ca_variant c7-project-literal)"
+sed -i '/resource "doppler_secret" "luks"/,/^}/ s/^  project = doppler_project.runner\[0\].name$/  project = "fixture-runner"/' "$V_CA3E/$CA_INFRA/doppler.tf"
+ca_case "CA-21b the secret names its project by the mint script's literal -> PASS" 0 "encryption-posture:" "$V_CA3E"
+V="$(ca_variant c7-project-literal-other)"
+sed -i '/resource "doppler_secret" "luks"/,/^}/ s/^  project = doppler_project.runner\[0\].name$/  project = "other-runner"/' "$V/$CA_INFRA/doppler.tf"
+ca_case "CA-21c the secret's literal project is not the mint script's -> FAIL" 1 "mints for fixture-runner/stg but the secret is written to other-runner/stg" "$V"
+V_CA3D="$(ca_variant c7-project-local)"
+sed -i '/resource "doppler_secret" "luks"/,/^}/ s/^  project = doppler_project.runner\[0\].name$/  project = local.doppler_project/' "$V_CA3D/$CA_INFRA/doppler.tf"
+ca_case "CA-21d the secret's project is a local (neither reference nor literal) -> FAIL closed" 1 "key_chain secret project is 'local.doppler_project', not the" "$V_CA3D"
+V="$(ca_variant c7-config-literal)"
+sed -i '/resource "doppler_secret" "luks"/,/^}/ s/^  config  = doppler_environment.stg\[0\].slug$/  config  = "stg"/' "$V/$CA_INFRA/doppler.tf"
+ca_case "CA-21e the secret's config as a literal (the literal arm is project-only) -> FAIL closed" 1 "key_chain secret config is '\"stg\"', not the" "$V"
 
 # C8 wrapper (MB-L13)
 V_CA13="$(ca_variant c8-wrapper)"
@@ -2408,6 +2423,8 @@ run_mutation "MB-L18" "MB-L18" "$V_CA18" "$CA_LEDGER"
 run_mutation "MB-L21" "MB-L21" "$V_CA21" "$CA_LEDGER"
 run_mutation "MB-L12" "MB-L12" "$V_CA12" "$CA_LEDGER"
 run_mutation "MB-L3c" "MB-L3c" "$V_CA3C" "$CA_LEDGER"
+run_mutation "MB-L3d" "MB-L3d" "$V_CA3D" "$CA_LEDGER"
+run_mutation_inverse "MB-L3e" "MB-L3e" "$V_CA3E" "$CA_LEDGER"
 run_mutation "MB-L13" "MB-L13" "$V_CA13" "$CA_LEDGER"
 run_mutation "MB-L4c" "MB-L4c" "$V_CA4C" "$CA_LEDGER"
 run_mutation "MB-L19" "MB-L19" "$V_CA19" "$CA_LEDGER"

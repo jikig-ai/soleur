@@ -23,7 +23,7 @@ set -uo pipefail
 
 case "$-" in
   *x*)
-    if [ -n "${BETTERSTACK_API_TOKEN:+x}${DOPPLER_TOKEN_TF:+x}" ]; then
+    if [ -n "${BETTERSTACK_API_TOKEN:+x}${BETTERSTACK_INGEST_TOKEN:+x}${DOPPLER_TOKEN_TF:+x}" ]; then
       printf '[FATAL] refusing to trace with a live credential set (see #7797)\n' >&2
       exit 78
     fi
@@ -68,12 +68,19 @@ esac
 
 # http <cred env name> <method> <url>; a request body, if any, comes on stdin. Prints body then status.
 http() {
-  local cred="$1" method="$2" url="$3"
+  local cred="$1" method="$2" url="$3" want
+  # Destination pin, bound to the credential: each token goes only to its own vendor's API.
+  case "$url" in
+    https://telemetry.betterstack.com/api/v1/* | https://uptime.betterstack.com/api/v2/*) want=BETTERSTACK_API_TOKEN ;;
+    https://api.doppler.com/v3/*) want=DOPPLER_TOKEN_TF ;;
+    *) die 1 'refused: http destination is not a pinned API base' ;;
+  esac
+  [ "$cred" = "$want" ] || die 1 "refused: $cred is never sent to ${url%%/api/*}"
   if [ "$method" = GET ]; then
-    "$CURL" --disable -sS --proto '=https' --tlsv1.2 --max-time 30 -X GET \
+    "$CURL" --disable --noproxy '*' -sS --proto '=https' --tlsv1.2 --max-time 30 -X GET \
       -K <(printf 'header = "Authorization: Bearer %s"\n' "${!cred}") -w '\n%{http_code}' "$url" 2>/dev/null
   else
-    "$CURL" --disable -sS --proto '=https' --tlsv1.2 --max-time 30 -X "$method" \
+    "$CURL" --disable --noproxy '*' -sS --proto '=https' --tlsv1.2 --max-time 30 -X "$method" \
       -K <(printf 'header = "Authorization: Bearer %s"\nheader = "Content-Type: application/json"\n' "${!cred}") \
       --data-binary @- -w '\n%{http_code}' "$url" 2>/dev/null
   fi
@@ -97,6 +104,10 @@ if [ "$PAUSE" -eq 1 ]; then
   exit 0
 fi
 [ -n "${DOPPLER_TOKEN_TF:-}" ] || die 10 'no-credential (DOPPLER_TOKEN_TF)'
+# The infra-credentials loader's withheld DOPPLER_TOKEN_TF stand-in (#13626) has the dp.pt. shape on purpose:
+# refused by name, before any use, instead of dying on an opaque Doppler 401.
+[ "$DOPPLER_TOKEN_TF" != 'dp.pt.tierAplaceholderNotARealToken0000000000' ] \
+  || die 10 "refused: DOPPLER_TOKEN_TF is the infra-credentials loader's withheld stand-in (export the real token)"
 
 # Source: find or create (Vector platform).
 r="$(http BETTERSTACK_API_TOKEN GET "$TELEMETRY?per_page=250")"

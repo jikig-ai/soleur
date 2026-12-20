@@ -90,6 +90,10 @@ case "${1:-}" in
 esac
 
 [ -n "${DOPPLER_TOKEN_TF:-}" ] || die 10 'no-credential (DOPPLER_TOKEN_TF)'
+# The infra-credentials loader's withheld DOPPLER_TOKEN_TF stand-in (#13626) has the dp.pt. shape on purpose:
+# refused by name, before any use, instead of dying on an opaque Doppler 401.
+[ "$DOPPLER_TOKEN_TF" != 'dp.pt.tierAplaceholderNotARealToken0000000000' ] \
+  || die 10 "refused: DOPPLER_TOKEN_TF is the infra-credentials loader's withheld stand-in (export the real token)"
 [[ "$DOPPLER_TOKEN_TF" =~ $TOKEN_RE ]] || die 64 'refused: DOPPLER_TOKEN_TF shape'
 
 # api <method> <url> [<json body>]: the response body then a final status line, in memory only.
@@ -103,7 +107,7 @@ api() {
       printf 'header = "Content-Type: application/json"\n'
       printf 'data-binary = "%s"\n' "$(printf '%s' "$3" | sed 's/\\/\\\\/g; s/"/\\"/g')"
     fi
-  } | "$CURL" --disable -sS --proto '=https' --tlsv1.2 --max-time 30 -X "$1" -K - -w '\n%{http_code}' "$2" 2>/dev/null
+  } | "$CURL" --disable --noproxy '*' -sS --proto '=https' --tlsv1.2 --max-time 30 -X "$1" -K - -w '\n%{http_code}' "$2" 2>/dev/null
 }
 status_of() { printf '%s' "$1" | tail -n 1; }
 body_of() { printf '%s' "$1" | sed '$d'; }
