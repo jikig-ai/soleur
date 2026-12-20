@@ -32,7 +32,7 @@ Design artifact: `knowledge-base/product/design/onboarding/connect-repo-installa
 - [x] 1.6 Session-gate table: `agent-runner` entry, `cc-dispatcher` warm and cold arms, `agent-on-spawn-requested`, null installation id, support persona; widened LLM-egress census; refusal copy (G5, S3, D2; T25, T38, T45)
 - [x] 1.7 `writeRepoColsToWorkspace` sentinel (non-null only) and writer census including `disconnect` (Phase 4b item 10)
 - [x] 1.7a `verify-signature.test.ts`: byte cap, `Content-Length`, equal-secrets refusal (T48); T43 middleware reachability; T44 cache-order; T49 Inngest consumer skips; T39 slug grep; T42 `OPS_FILES`/`CUSTOMER_FILES`
-- [ ] 1.8 `connect-repo-not-bound-state.test.tsx`: five sources; Start Fresh hidden (S8)
+- [x] 1.8 `connect-repo-not-bound-state.test.tsx`: five sources; Start Fresh hidden (S8)
 - [x] 1.9 Mock-assertion sweep over the 53 `github-app` mock suites (Phase 4b item 3)
 - [x] 1.10 Key-rotate parity and workflow pins; bootstrap `webhook-align` and `resolve-binding` cases
 
@@ -68,7 +68,7 @@ Design artifact: `knowledge-base/product/design/onboarding/connect-repo-installa
 
 ## Phase 5b: Connect page (commit 5)
 
-- [ ] 5b.1 Typed code checked first for all five sources (including `github_identity_required` routed to `github-resolve`); refusal state with C3b/C3d copy; Start Fresh hidden.
+- [x] 5b.1 Typed code checked first for all five sources (including `github_identity_required` routed to `github-resolve`); refusal state with C3b/C3d copy; Start Fresh hidden.
 
 ## Phase 6: ADR, C4, runbook, legal (commit 6)
 

@@ -1,8 +1,13 @@
 "use client";
 
-import { QUIET_WINDOW_CODE, REPO_ACCESS_DENIED_CODE } from "@/lib/repo-connect-codes";
+import {
+  INSTALLATION_NOT_BOUND_CODE,
+  QUIET_WINDOW_CODE,
+  REPO_ACCESS_DENIED_CODE,
+} from "@/lib/repo-connect-codes";
 import { XCircleIcon } from "@/components/icons";
 import { Button } from "@/components/ui/button";
+import { GOLD_GRADIENT } from "@/components/ui/constants";
 import { Card } from "@/components/ui/card";
 import { usePendingAction } from "@/hooks/use-pending-action";
 import { createClient } from "@/lib/supabase/client";
@@ -15,6 +20,7 @@ import type { GitErrorCode } from "@/server/git-auth";
 
 interface FailedStateProps {
   onRetry: () => void;
+  onSkip?: () => void;
   errorMessage?: string | null;
   errorCode?: GitErrorCode | string | null;
   // feat-repo-connect-block-offer-join: present ONLY for the switch state
@@ -23,13 +29,26 @@ interface FailedStateProps {
   existingWorkspaceId?: string | null;
 }
 
+type ErrorStep =
+  | string
+  | {
+      before: string;
+      link: { label: string; href: string };
+      after: string;
+    };
+
 type ErrorCopy = {
   headline: string;
   body: string;
-  steps: string[];
+  steps: ErrorStep[];
   primaryCta: {
     label: string;
-    action: "retry" | "reinstall" | "choose" | "switch";
+    action: "retry" | "reinstall" | "choose" | "switch" | "apply";
+    href?: string;
+  };
+  secondaryCta?: {
+    label: string;
+    action: "skip";
   };
 };
 
@@ -107,6 +126,28 @@ const ERROR_COPY: Record<string, ErrorCopy> = {
     ],
     primaryCta: { label: "Connect existing repo instead", action: "choose" },
   },
+  [INSTALLATION_NOT_BOUND_CODE]: {
+    headline: "Repo connection isn't available for your account yet",
+    body: "Repository connection is currently limited to Soleur Beta Testers. Nothing was connected to your Soleur workspace.",
+    steps: [
+      "Apply as a Beta Tester.",
+      "Already accepted: keep the app installed, and reply to your onboarding email or write to hello@soleur.ai.",
+      {
+        before: "Not applying: ",
+        link: {
+          label: "remove the app",
+          href: "https://github.com/settings/installations",
+        },
+        after: ".",
+      },
+    ],
+    primaryCta: {
+      label: "Apply as a Beta Tester",
+      action: "apply",
+      href: "https://soleur.ai/pricing/#apply",
+    },
+    secondaryCta: { label: "Continue to dashboard", action: "skip" },
+  },
   REPO_ACCESS_REVOKED: {
     headline: "Soleur no longer has access",
     body: "The Soleur GitHub App no longer has access to this repository. Reinstall the app and try again.",
@@ -157,6 +198,7 @@ const ERROR_COPY: Record<string, ErrorCopy> = {
 
 export function FailedState({
   onRetry,
+  onSkip,
   errorMessage,
   errorCode,
   existingWorkspaceId,
@@ -284,7 +326,19 @@ export function FailedState({
               <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full border border-soleur-border-default text-xs font-medium text-soleur-text-secondary">
                 {i + 1}
               </span>
-              <span className="text-sm text-soleur-text-secondary">{step}</span>
+              <span className="text-sm text-soleur-text-secondary">
+                {typeof step === "string" ? (
+                  step
+                ) : (
+                  <>
+                    {step.before}
+                    <a className="underline" href={step.link.href}>
+                      {step.link.label}
+                    </a>
+                    {step.after}
+                  </>
+                )}
+              </span>
             </li>
           ))}
         </ol>
@@ -297,22 +351,39 @@ export function FailedState({
       ) : null}
 
       <div className="flex items-center justify-center gap-3">
-        <Button
-          variant="gold"
-          type="button"
-          onClick={handlePrimary}
-          disabled={switchAction.pending || reinstall.pending}
-          loading={switchAction.pending || reinstall.pending}
-        >
-          {copy?.primaryCta.label ?? "Try Again"}
-        </Button>
-        <Button
-          variant="outlined"
-          type="button"
-          onClick={() => window.open("https://www.githubstatus.com", "_blank")}
-        >
-          GitHub Status Page
-        </Button>
+        {copy?.primaryCta.href ? (
+          <a
+            className="soleur-btn soleur-btn-pad text-soleur-text-on-accent hover:opacity-90"
+            style={{ background: GOLD_GRADIENT }}
+            href={copy.primaryCta.href}
+          >
+            {copy.primaryCta.label}
+          </a>
+        ) : (
+          <Button
+            variant="gold"
+            type="button"
+            onClick={handlePrimary}
+            disabled={switchAction.pending || reinstall.pending}
+            loading={switchAction.pending || reinstall.pending}
+          >
+            {copy?.primaryCta.label ?? "Try Again"}
+          </Button>
+        )}
+        {errorCode !== INSTALLATION_NOT_BOUND_CODE && (
+          <Button
+            variant="outlined"
+            type="button"
+            onClick={() => window.open("https://www.githubstatus.com", "_blank")}
+          >
+            GitHub Status Page
+          </Button>
+        )}
+        {copy?.secondaryCta && (
+          <Button variant="ghost" type="button" onClick={onSkip ?? onRetry}>
+            {copy.secondaryCta.label}
+          </Button>
+        )}
       </div>
     </div>
   );

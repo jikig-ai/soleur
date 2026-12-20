@@ -2,6 +2,7 @@
 
 import {
   GITHUB_IDENTITY_REQUIRED_CODE,
+  INSTALLATION_NOT_BOUND_CODE,
   QUIET_WINDOW_CODE,
   REPO_ACCESS_DENIED_CODE,
 } from "@/lib/repo-connect-codes";
@@ -117,6 +118,31 @@ export default function ConnectRepoPage() {
   const loadingRef = useRef(false);
   const detectAttemptedRef = useRef(false);
 
+  const clearPendingCreateFlow = useCallback((): void => {
+    clearCreateIntent();
+    setPendingCreate(null);
+    if (stepTimerRef.current) {
+      clearInterval(stepTimerRef.current);
+      stepTimerRef.current = null;
+    }
+    if (pollRef.current) {
+      clearInterval(pollRef.current);
+      pollRef.current = null;
+    }
+  }, []);
+
+  const showInstallationNotBound = useCallback(
+    (code: string = INSTALLATION_NOT_BOUND_CODE): void => {
+      clearPendingCreateFlow();
+      // Server messages stay in logs; the client constant owns the displayed copy.
+      setSetupError(null);
+      setSetupErrorCode(code);
+      setExistingWorkspaceId(null);
+      setState("failed");
+    },
+    [clearPendingCreateFlow],
+  );
+
   // ---------------------------------------------------------------------------
   // On mount: fetch dynamic app slug and check for GitHub callback params
   // ---------------------------------------------------------------------------
@@ -165,8 +191,23 @@ export default function ConnectRepoPage() {
         const res = await fetch("/api/repo/detect-installation", {
           method: "POST",
         });
+        const data = await res.json().catch(() => null);
+        if (
+          data?.code === INSTALLATION_NOT_BOUND_CODE ||
+          data?.reason === INSTALLATION_NOT_BOUND_CODE
+        ) {
+          showInstallationNotBound();
+          return;
+        }
+        if (
+          data?.code === GITHUB_IDENTITY_REQUIRED_CODE ||
+          data?.reason === "no_github_identity"
+        ) {
+          clearCreateIntent();
+          setState("github_resolve");
+          return;
+        }
         if (!res.ok) return;
-        const data = await res.json();
         if (data.installed && data.repos) {
           if (data.repos.length > 0) {
             setRepos(data.repos);
@@ -211,6 +252,10 @@ export default function ConnectRepoPage() {
           const refusal: { code?: unknown } | null = await installRes
             .json()
             .catch(() => null);
+          if (refusal?.code === INSTALLATION_NOT_BOUND_CODE) {
+            showInstallationNotBound();
+            return;
+          }
           if (refusal?.code === GITHUB_IDENTITY_REQUIRED_CODE) {
             setState("github_resolve");
           } else {
@@ -243,6 +288,10 @@ export default function ConnectRepoPage() {
           });
           if (!createRes.ok) {
             const data = await createRes.json().catch(() => null);
+            if (data?.code === INSTALLATION_NOT_BOUND_CODE) {
+              showInstallationNotBound();
+              return;
+            }
             if (data?.code === GITHUB_IDENTITY_REQUIRED_CODE) {
               clearCreateIntent();
               setState("github_resolve");
@@ -300,8 +349,17 @@ export default function ConnectRepoPage() {
     setReposLoading(true);
     try {
       const res = await fetch("/api/repo/repos");
+      const data = await res.json().catch(() => null);
+      if (data?.code === INSTALLATION_NOT_BOUND_CODE) {
+        showInstallationNotBound();
+        return;
+      }
+      if (data?.code === GITHUB_IDENTITY_REQUIRED_CODE) {
+        clearCreateIntent();
+        setState("github_resolve");
+        return;
+      }
       if (!res.ok) throw new Error("Failed to fetch repos");
-      const data = await res.json();
       if (data.repos && data.repos.length > 0) {
         setRepos(data.repos);
         setState("select_project");
@@ -313,7 +371,7 @@ export default function ConnectRepoPage() {
     } finally {
       setReposLoading(false);
     }
-  }, []);
+  }, [showInstallationNotBound]);
 
   // ---------------------------------------------------------------------------
   // Refresh repos (error-safe — keeps current state on failure)
@@ -395,6 +453,12 @@ export default function ConnectRepoPage() {
         if (!res.ok) {
           if (stepTimerRef.current) clearInterval(stepTimerRef.current);
           const data = await res.json().catch(() => null);
+          if (data?.code === INSTALLATION_NOT_BOUND_CODE) {
+            showInstallationNotBound(
+              repos.length > 0 ? REPO_ACCESS_DENIED_CODE : INSTALLATION_NOT_BOUND_CODE,
+            );
+            return;
+          }
           // No verified GitHub identity: the existing GitHub sign-in step.
           if (data?.code === GITHUB_IDENTITY_REQUIRED_CODE) {
             clearCreateIntent();
@@ -456,19 +520,12 @@ export default function ConnectRepoPage() {
         }
       }, 2000);
     },
-    [],
+    [repos, showInstallationNotBound],
   );
 
   // ---------------------------------------------------------------------------
   // Handlers
   // ---------------------------------------------------------------------------
-  function handleCreateNew() {
-    try {
-      sessionStorage.setItem("soleur_create_flow", "true");
-    } catch { /* sessionStorage unavailable */ }
-    setState("create_project");
-  }
-
   async function handleConnectExisting() {
     if (loadingRef.current) return;
     loadingRef.current = true;
@@ -487,12 +544,38 @@ export default function ConnectRepoPage() {
         return;
       }
 
+      const reposError = await res.json().catch(() => null);
+      if (reposError?.code === INSTALLATION_NOT_BOUND_CODE) {
+        showInstallationNotBound();
+        return;
+      }
+      if (reposError?.code === GITHUB_IDENTITY_REQUIRED_CODE) {
+        clearCreateIntent();
+        setState("github_resolve");
+        return;
+      }
+
       // 2. Try auto-detection (app installed on GitHub but not registered in DB)
       const detectRes = await fetch("/api/repo/detect-installation", {
         method: "POST",
       });
+      const detectData = await detectRes.json().catch(() => null);
+      if (
+        detectData?.code === INSTALLATION_NOT_BOUND_CODE ||
+        detectData?.reason === INSTALLATION_NOT_BOUND_CODE
+      ) {
+        showInstallationNotBound();
+        return;
+      }
+      if (
+        detectData?.code === GITHUB_IDENTITY_REQUIRED_CODE ||
+        detectData?.reason === "no_github_identity"
+      ) {
+        clearCreateIntent();
+        setState("github_resolve");
+        return;
+      }
       if (detectRes.ok) {
-        const detectData = await detectRes.json();
         if (detectData.installed && detectData.repos) {
           if (detectData.repos.length > 0) {
             setRepos(detectData.repos);
@@ -500,11 +583,6 @@ export default function ConnectRepoPage() {
           } else {
             setState("no_projects");
           }
-          return;
-        }
-        // Email-only user: resolve GitHub identity via OAuth first
-        if (detectData.reason === "no_github_identity") {
-          setState("github_resolve");
           return;
         }
       }
@@ -568,6 +646,10 @@ export default function ConnectRepoPage() {
         return;
       }
       const errorData = await createRes.json().catch(() => null);
+      if (errorData?.code === INSTALLATION_NOT_BOUND_CODE) {
+        showInstallationNotBound();
+        return;
+      }
       if (errorData?.code === GITHUB_IDENTITY_REQUIRED_CODE) {
         clearCreateIntent();
         setState("github_resolve");
@@ -578,8 +660,23 @@ export default function ConnectRepoPage() {
         const detectRes = await fetch("/api/repo/detect-installation", {
           method: "POST",
         });
+        const detectData = await detectRes.json().catch(() => null);
+        if (
+          detectData?.code === INSTALLATION_NOT_BOUND_CODE ||
+          detectData?.reason === INSTALLATION_NOT_BOUND_CODE
+        ) {
+          showInstallationNotBound();
+          return;
+        }
+        if (
+          detectData?.code === GITHUB_IDENTITY_REQUIRED_CODE ||
+          detectData?.reason === "no_github_identity"
+        ) {
+          clearCreateIntent();
+          setState("github_resolve");
+          return;
+        }
         if (detectRes.ok) {
-          const detectData = await detectRes.json();
           if (detectData.installed) {
             // Installation found — retry create
             const retryRes = await fetch("/api/repo/create", {
@@ -595,6 +692,10 @@ export default function ConnectRepoPage() {
             // The installation exists, so a failed retry is an answer, never a
             // reason to send the user through the GitHub install again.
             const retryData = await retryRes.json().catch(() => null);
+            if (retryData?.code === INSTALLATION_NOT_BOUND_CODE) {
+              showInstallationNotBound();
+              return;
+            }
             if (retryData?.code === GITHUB_IDENTITY_REQUIRED_CODE) {
               clearCreateIntent();
               setState("github_resolve");
@@ -603,11 +704,6 @@ export default function ConnectRepoPage() {
             setSetupError(retryData?.error ?? "Failed to create repository");
             setSetupErrorCode(passThroughCreateCode(retryData?.code));
             setState("failed");
-            return;
-          }
-          // Email-only user: resolve GitHub identity via OAuth first
-          if (detectData.reason === "no_github_identity") {
-            setState("github_resolve");
             return;
           }
         }
@@ -723,7 +819,6 @@ export default function ConnectRepoPage() {
               </div>
             )}
             <ChooseState
-              onCreateNew={handleCreateNew}
               onConnectExisting={handleConnectExisting}
               onSkip={handleSkip}
               navPending={navPending}
@@ -781,6 +876,7 @@ export default function ConnectRepoPage() {
         {state === "failed" && (
           <FailedState
             onRetry={handleRetry}
+            onSkip={handleSkip}
             errorMessage={setupError}
             errorCode={setupErrorCode}
             existingWorkspaceId={existingWorkspaceId}
