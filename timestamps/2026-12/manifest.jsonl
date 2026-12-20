@@ -3,10 +3,12 @@
 {"key":"signatures/31267f438aca3662e2e79c032a7e84b4092ccd3d6b187cffcbb626ce2b0b63d3.json","etag":"\"333295aeaab6b7364ee9b65c3bfb29d3\"","size":560,"last_modified":"2026-12-03T11:15:21.862000+00:00"}
 {"key":"signatures/37fb382cf0872a3a568bda631696b5b3dd86554dfe380409fbcf75b1a29931cc.json","etag":"\"76f9c32ad285f09cff1c29000cac9317\"","size":750,"last_modified":"2026-12-03T11:17:30.769000+00:00"}
 {"key":"signatures/38b66ea8a5c5736632a449377f9aa283fea3f2a20294aa87085db939815680e9.json","etag":"\"001140d6d109997f2b08952696bb7ddc\"","size":611,"last_modified":"2026-12-04T12:05:16.648000+00:00"}
+{"key":"signatures/501dd2098f30d622752ce0860ad8296d0ba17bfc071335768ad0808239b70b6b.json","etag":"\"7bd213ad8412c9c923207d82e081832b\"","size":1529,"last_modified":"2026-12-17T23:31:15.312000+00:00"}
 {"key":"signatures/728b32a671b123e4236e1cf7786cd9e265fc0266f0bac3e1fdcb741b54e7565f.json","etag":"\"7a49d32e0629b0cc3db454f363fa4953\"","size":612,"last_modified":"2026-12-04T10:41:38.696000+00:00"}
 {"key":"signatures/7760d1b9ac8e2d7bb5816aa8cf1be18278afbd754ac2a1f6f693c75bd9a18c1f.json","etag":"\"ffccb619bb7eb1f3a591556ae61d7a75\"","size":612,"last_modified":"2026-12-07T10:03:18.544000+00:00"}
 {"key":"signatures/a44e5f4bc90defaca924eff5e940351f1c03c98c08467aa00310ac2ffe09ed71.json","etag":"\"4e1297e70cc05570765b9263673a1ceb\"","size":565,"last_modified":"2026-12-07T10:02:26.860000+00:00"}
 {"key":"signatures/aaa47ba1901afcda25922d70454ecc1b6c0312deba67205f1ae5e825a16eb6f0.json","etag":"\"5efe53033e62b07c7c027f69cc2af20a\"","size":1599,"last_modified":"2026-12-14T13:51:19.745000+00:00"}
+{"key":"signatures/b73b847116c03f007b3641af885201b9d9f7d19a42415e88327a6d51656ccbe4.json","etag":"\"ddc531ecee36c847f2560dd1d0c9fa97\"","size":2251,"last_modified":"2026-12-17T23:25:04.696000+00:00"}
 {"key":"allowlist/claude-bot/2026-q2.json","etag":"\"ab39ae7c19b494a6f131348b720572f0\"","size":221,"last_modified":"2026-05-18T09:37:23.574000+00:00"}
 {"key":"allowlist/dependabot-bot/2026-q2.json","etag":"\"ef7983b12e638221d872e28ed26a8691\"","size":228,"last_modified":"2026-05-19T08:09:14.712000+00:00"}
 {"key":"allowlist/dependabot-bot/2026-q3.json","etag":"\"4bf76711e1f3c8046709521785c2e067\"","size":228,"last_modified":"2026-07-21T10:54:58.591000+00:00"}
