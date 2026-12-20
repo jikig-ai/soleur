@@ -3766,17 +3766,21 @@ SHIM
 ok|fast|bash $FD/pass.sh
 EOF
 }
-a30_suite() {  # <repo path> ... — a passing branch-tier suite file per path, staged
+a30_suite() {  # <repo path> ... — a passing branch-tier suite file per path, staged (its parent dir is created)
   local p
   for p in "$@"; do
     assert_fixture_dir "$F/$p"
+    mkdir -p "$(dirname "$F/$p")"
     printf '#!/usr/bin/env bash\nexit 0\n' > "$F/$p"
     g "$F" add -- "$p"
   done
 }
-a30_table() {  # <rows: key<TAB>ms<TAB>kind per line> — writes $F/scripts/suite-durations.tsv with a comment header
-  assert_fixture_dir "$F/scripts/suite-durations.tsv"
-  { printf '# suite-durations.tsv — fixture\n# group=light\n'; printf '%b' "$1"; } > "$F/scripts/suite-durations.tsv"
+a30_table() {  # <rows: key<TAB>ms<TAB>kind per line> [table repo path] — writes the table (default
+  # scripts/suite-durations.tsv) with a comment header; the caller stages it
+  local t="${2:-scripts/suite-durations.tsv}"
+  assert_fixture_dir "$F/$t"
+  mkdir -p "$(dirname "$F/$t")"
+  { printf '# suite-durations fixture\n# group=fixture\n'; printf '%b' "$1"; } > "$F/$t"
 }
 a30_run() {  # <load1> [ENV=val ...]
   local l="$1"; shift
@@ -3880,12 +3884,14 @@ a30_table 'scripts/b-row.test.sh\t900000\tmeasured\n'
 a30_run 1.00
 a30_check "row 2 (merged-tree table, not the untracked working copy)" scripts/b-row.test.sh 545
 
-# No table in the merged tree: the flat bound, and no bound line.
+# No table in the merged tree: the flat bound, and no bound line. Two members: an awk run with no table operand
+# reads the branch loop's stdin (the member list) and swallows the second member's dispatch (#14399).
 a30_fixture a30n
-a30_suite scripts/n-row.test.sh
+a30_suite scripts/n-row.test.sh scripts/n-row2.test.sh
 g "$F" commit -qm n-row
 a30_run 1.00
 a30_check "no table" scripts/n-row.test.sh 300
+a30_check "no table, second member still dispatched" scripts/n-row2.test.sh 300
 if ! grep -q '^RATCHET_LANE bound ' "$LANE_OUT"; then pass "arm 30 no table: no bound line"
 else fail "arm 30 no table printed: $(grep '^RATCHET_LANE bound' "$LANE_OUT")"; fi
 ASSERTED=$((ASSERTED + 1))
@@ -3908,6 +3914,165 @@ a30_run 1.00 PREPUSH_LANE_MEMBER_TIMEOUT=
 a30_check "row 10 (an exported empty value is not explicit)" scripts/e-row.test.sh 545
 a30_run 1.00 PREPUSH_LANE_MEMBER_TIMEOUT=300
 a30_check "row 12 (explicit 300 equals the default: a floor)" scripts/e-row.test.sh 545
+
+# Fixtures (a)-(f), #14399: the lookup reads every readable table of the lane's declared array (scripts, then infra,
+# then heavy); an exact path row in ANY table wins over every label row; duplicate keys resolve in declared order.
+# Each fixture is its own repo, so a30s's six-bound-line count is untouched. INFRA_T and HEAVY_T name the two
+# non-scripts tables; the expected bounds derive from the fixture ms values via (s*3+1)/2, floored at 300.
+INFRA_T=apps/web-platform/infra/suite-durations.tsv
+HEAVY_T=scripts/suite-durations-heavy.tsv
+# a30_stub_enum <label> <path> — a stub runner whose `scripts` group names one SUITE_COMMAND; every group exits 0, so
+# the membership probe stays whole.
+a30_stub_enum() {
+  assert_fixture_dir "$F/scripts/test-all.sh"
+  {
+    cat <<'STUB'
+#!/usr/bin/env bash
+[[ "${1:-}" == --enumerate-commands ]] || exit 4
+STUB
+    printf 'if [[ "${2:-}" == scripts ]]; then printf %%s %q; fi\nexit 0\n' "SUITE_COMMAND"$'\t'"$1"$'\t'"bash"$'\t'"$2"$'\n'
+  } > "$F/scripts/test-all.sh"
+}
+# (a) The actual group-less shape (CTO ruling 2): an infra suite no SUITE_COMMAND names, whole probe. The scripts table
+# carries only an unrelated label row; the infra table carries the member's exact path. Before the fix the lane read
+# only the scripts table and fell back to 300.
+a30_fixture a30a
+a30_suite apps/web-platform/infra/a8-infra-only.test.sh
+a30_stub_enum scripts/inngest-provision-unit-8562 scripts/followthroughs/inngest-provision-unit-8562.test.sh
+a30_table 'scripts/inngest-provision-unit-8562\t769\tmeasured\n'
+a30_table 'apps/web-platform/infra/a8-infra-only.test.sh\t369500\tmeasured\n' "$INFRA_T"
+g "$F" add scripts/test-all.sh scripts/suite-durations.tsv "$INFRA_T"
+g "$F" commit -qm a30a
+a30_run 1.00
+a30_check "(a) group-less infra member, whole probe" apps/web-platform/infra/a8-infra-only.test.sh 554
+if grep -qFx 'RATCHET_LANE bound member=a8-infra-only.test measured_s=369 bound_s=554' "$LANE_OUT" \
+   && ! grep -q 'membership-probe=degraded' "$LANE_OUT"; then
+  pass "arm 30 (a): the receipt reads measured_s=369 bound_s=554 and the membership probe stayed whole"
+else
+  fail "arm 30 (a): $(grep -E '^RATCHET_LANE bound|membership-probe' "$LANE_OUT" | head -4)"
+fi
+ASSERTED=$((ASSERTED + 1))
+# (b) Cross-table precedence: the member's scripts-table LABEL row says 400000 ms (600 if it were used), its infra
+# exact PATH row says 369500 ms. The path wins across tables.
+a30_fixture a30b
+a30_suite apps/web-platform/infra/b8-both.test.sh
+a30_stub_enum scripts/b8-both apps/web-platform/infra/b8-both.test.sh
+a30_table 'scripts/b8-both\t400000\tmeasured\n'
+a30_table 'apps/web-platform/infra/b8-both.test.sh\t369500\tmeasured\n' "$INFRA_T"
+g "$F" add scripts/test-all.sh scripts/suite-durations.tsv "$INFRA_T"
+g "$F" commit -qm a30b
+a30_run 1.00
+a30_check "(b) infra path row wins over a scripts label row" apps/web-platform/infra/b8-both.test.sh 554
+if grep -qFx 'RATCHET_LANE bound member=b8-both.test measured_s=369 bound_s=554' "$LANE_OUT"; then
+  pass "arm 30 (b): the receipt names the path row's 369 measured seconds, not the label's 400"
+else
+  fail "arm 30 (b): $(grep '^RATCHET_LANE bound' "$LANE_OUT" | head -4)"
+fi
+ASSERTED=$((ASSERTED + 1))
+# (c) Scripts table present WITHOUT the row (CTO ruling R6), degraded probe (no runner): the infra member's row is in
+# the infra table only, and a heavy-only member's row is in the heavy table only (CTO ruling R3).
+a30_fixture a30c
+a30_suite apps/web-platform/infra/c8-infra.test.sh scripts/a8-heavy-only.test.sh
+a30_table 'scripts/unrelated.test.sh\t363000\tmeasured\n'
+a30_table 'apps/web-platform/infra/c8-infra.test.sh\t363000\tmeasured\n' "$INFRA_T"
+a30_table 'scripts/a8-heavy-only.test.sh\t337082\tmeasured\n' "$HEAVY_T"
+g "$F" add scripts/suite-durations.tsv "$INFRA_T" "$HEAVY_T"
+g "$F" commit -qm a30c
+a30_run 1.00
+a30_check "(c) row only in the infra table" apps/web-platform/infra/c8-infra.test.sh 545
+a30_check "(c) row only in the heavy table" scripts/a8-heavy-only.test.sh 506
+# (d) Duplicate exact path: scripts says 363000 ms, infra says 900000 ms. Declared order (scripts first) gives 545; a
+# reversed order gives the 900 ceiling.
+a30_fixture a30d
+a30_suite apps/web-platform/infra/d8-dup.test.sh
+a30_table 'apps/web-platform/infra/d8-dup.test.sh\t363000\tmeasured\n'
+a30_table 'apps/web-platform/infra/d8-dup.test.sh\t900000\tmeasured\n' "$INFRA_T"
+g "$F" add scripts/suite-durations.tsv "$INFRA_T"
+g "$F" commit -qm a30d
+a30_run 1.00
+a30_check "(d) duplicate exact path resolves in declared order" apps/web-platform/infra/d8-dup.test.sh 545
+# (e) A scripts exact path (363000 ms) against an infra LABEL row (400000 ms) for the same member: the path wins; a
+# per-table lookup that tried infra first would return the label's 600.
+a30_fixture a30e2
+a30_suite scripts/e8-path.test.sh
+a30_stub_enum scripts/e8-path scripts/e8-path.test.sh
+a30_table 'scripts/e8-path.test.sh\t363000\tmeasured\n'
+a30_table 'scripts/e8-path\t400000\tmeasured\n' "$INFRA_T"
+g "$F" add scripts/test-all.sh scripts/suite-durations.tsv "$INFRA_T"
+g "$F" commit -qm a30e2
+a30_run 1.00
+a30_check "(e) scripts path row wins over an infra label row" scripts/e8-path.test.sh 545
+# (g) No scripts table at all, infra table present: an absent table ahead of a present one hides nothing.
+a30_fixture a30g
+a30_suite apps/web-platform/infra/g8-noscripts.test.sh
+a30_table 'apps/web-platform/infra/g8-noscripts.test.sh\t363000\tmeasured\n' "$INFRA_T"
+g "$F" add "$INFRA_T"
+g "$F" commit -qm a30g
+a30_run 1.00
+a30_check "(g) absent scripts table does not hide the infra table" apps/web-platform/infra/g8-noscripts.test.sh 545
+# (h) A label row read from a non-scripts table: the scripts table lacks the member, the infra table carries only its
+# run_suite label (whole probe), so the label is honoured whichever table holds it.
+a30_fixture a30h
+a30_suite scripts/h8-lbl.test.sh
+a30_stub_enum scripts/h8-lbl scripts/h8-lbl.test.sh
+a30_table 'scripts/unrelated.test.sh\t900000\tmeasured\n'
+a30_table 'scripts/h8-lbl\t363000\tmeasured\n' "$INFRA_T"
+g "$F" add scripts/test-all.sh scripts/suite-durations.tsv "$INFRA_T"
+g "$F" commit -qm a30h
+a30_run 1.00
+a30_check "(h) label row in the infra table" scripts/h8-lbl.test.sh 545
+# (i) Declared order past the first pair: a duplicate LABEL (scripts 363000, infra 900000) resolves to the first, and a
+# duplicate PATH between infra (363000) and heavy (900000) resolves to infra. Last-label-wins or a heavy-before-infra
+# order gives the 900 ceiling.
+a30_fixture a30i
+a30_suite scripts/i8-lbl.test.sh apps/web-platform/infra/i8-dup.test.sh
+a30_stub_enum scripts/i8-lbl scripts/i8-lbl.test.sh
+a30_table 'scripts/i8-lbl\t363000\tmeasured\n'
+a30_table 'scripts/i8-lbl\t900000\tmeasured\napps/web-platform/infra/i8-dup.test.sh\t363000\tmeasured\n' "$INFRA_T"
+a30_table 'apps/web-platform/infra/i8-dup.test.sh\t900000\tmeasured\n' "$HEAVY_T"
+g "$F" add scripts/test-all.sh scripts/suite-durations.tsv "$INFRA_T" "$HEAVY_T"
+g "$F" commit -qm a30i
+a30_run 1.00
+a30_check "(i) duplicate label resolves to the first table" scripts/i8-lbl.test.sh 545
+a30_check "(i) duplicate path resolves infra before heavy" apps/web-platform/infra/i8-dup.test.sh 545
+# (f) Table parity (CTO ruling R4): every tracked *suite-durations*.tsv in this repository is in the lane's declared
+# array, and the array names nothing untracked. The exclusion list is empty; a table deliberately not read would be
+# listed here with its reason.
+A30F_EXCLUDED=()
+_decl="$(grep -E '^SUITE_DURATION_TABLES=\(' "$SUT")" || _decl=""
+_decl="${_decl#SUITE_DURATION_TABLES=(}"; _decl="${_decl%)*}"
+read -r -a _declared <<< "$_decl"
+_tracked="$( for _v in $(compgen -e); do [[ "$_v" == GIT_* ]] && unset "$_v"; done
+  git -C "$REPO_ROOT" ls-files -- '*suite-durations*.tsv' )" || _tracked=""
+_missing=""; _extra=""
+while IFS= read -r _t; do
+  [[ -n "$_t" ]] || continue
+  case " ${_declared[*]} ${A30F_EXCLUDED[*]-} " in *" $_t "*) ;; *) _missing="$_missing $_t" ;; esac
+done <<< "$_tracked"
+for _t in ${_declared[@]+"${_declared[@]}"}; do
+  case $'\n'"$_tracked"$'\n' in *$'\n'"$_t"$'\n'*) ;; *) _extra="$_extra $_t" ;; esac
+done
+if (( ${#_declared[@]} >= 3 )) && [[ -n "$_tracked" && -z "$_missing" && -z "$_extra" ]]; then
+  pass "arm 30 (f): the declared table array (${#_declared[@]}) equals the tracked *suite-durations*.tsv set"
+else
+  fail "arm 30 (f): declared=[${_declared[*]}] unlisted=[${_missing# }] untracked=[${_extra# }]"
+fi
+ASSERTED=$((ASSERTED + 1))
+# (f2) Cross-table key uniqueness (CTO ruling, 2026-12-20): no key appears in more than one tracked table, so
+# branch_bound's declared order and scripts/workflow-consumer-suites.sh's glob order can never return different values.
+_dups=""
+if (( ${#_declared[@]} > 0 )); then
+  _dups="$( cd "$REPO_ROOT" && LC_ALL=C awk -F'\t' '
+    FNR == 1 { f++ } $1 == "" || $1 ~ /^#/ { next }
+    !(($1, f) in seen) { seen[$1, f] = 1; n[$1]++; where[$1] = where[$1] " " FILENAME }
+    END { for (k in n) if (n[k] > 1) print k " in" where[k] }' "${_declared[@]}" 2>/dev/null )" || _dups="unreadable"
+fi
+if (( ${#_declared[@]} >= 3 )) && [[ -z "$_dups" ]]; then
+  pass "arm 30 (f2): no key appears in more than one suite-durations table"
+else
+  fail "arm 30 (f2): a key may live in exactly one suite-durations table; delete the stale row: ${_dups:-no tables parsed}"
+fi
+ASSERTED=$((ASSERTED + 1))
 
 # --- Arm 31: no lane-side relaunch hint once the bounds are non-default (Guard 3 row 5, #14319) ----------------
 # The ready path owns the one retry. A lane run with ANY of the three bounds raised must not name a PREPUSH_LANE_
@@ -3949,9 +4114,11 @@ printf '\n=== Results: %s passed, %s failed ===\n' "$PASS" "$FAIL"
 # a13q, 1 SKIP row + a loop over 8 held shapes) + 9 (#14096 escalated round 2: qfirst leaves a13n (-1); a13p
 # loops over 1 + 10 shapes (-3); a13q 1 + 9 (+1); a13r 1 + 11 (+12)) + 20 (#14319 Arm 30, Guard 2: H1, the 7 shared-
 # fixture bound checks, the bound-line row, row 8, Guard 3 row 6, row 2, the 2 no-table rows, rows 7 x2, 9 x2, 10, 12)
-# + 3 (#14319 Arm 31, Guard 3 row 5: the 3-export loop). Recount when a row, loop or
-# the shipped member count changes.
-MIN_ASSERTED=327
+# + 3 (#14319 Arm 31, Guard 3 row 5: the 3-export loop) + 9 (#14399 Arm 30 declared-table fixtures: (a) bound +
+# receipt/whole-probe row, (b) bound + receipt row, (c) infra and heavy bounds, (d), (e), (f) parity) + 6 (#14399
+# review round: a30n's second member, (g), (h), (i) x2, (f2) key uniqueness). Recount when a row, loop or the
+# shipped member count changes.
+MIN_ASSERTED=342
 if (( ASSERTED < MIN_ASSERTED )); then
   printf 'FAIL: only %s assertions ran (expected >= %s) — a suite that measured less certifies less\n' \
     "$ASSERTED" "$MIN_ASSERTED" >&2
