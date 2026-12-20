@@ -99,3 +99,25 @@ Everything in this addendum fires on the merge of PR #14284 and is void if that 
 **Decision.** DISCHARGED for the P6 retry on the merge of PR #14284, on rulings C1–C4 and the provenance row shape above. The #14317 amendment is a precondition of the T+30 decommission, not of the retry.
 
 *Recorded 2026-12-18 by `soleur:legal:clo` as the internal v1 counsel-review attestation (conditioned on the merge of PR #14284; operator retains an optional veto; not external legal counsel). Draft material for counsel review, not legal advice.*
+
+## Addendum — 2026-12-20 (#13199 P6, live cutover H1–H8 complete)
+
+Everything in this addendum fires on the merge of PR #14284 and is void if that PR closes unmerged. It is a delta review of what changed after the 2026-12-18 addendum: one legal-surface edit, one Terraform verifier fix, a merge from main, and the live results of holds H1–H8.
+
+**Legal surface.** Commit `371667bff1` changes only the date of this PR's own first GDPR Policy `Last Updated` entry, December 17 → December 20, 2026, in `docs/legal/gdpr-policy.md` and in the mirror's header and first entry, and re-pins `LEGAL_DOC_SHAS["gdpr-policy"]` (`sha256sum` equal; `check-tc-document-sha.sh` exits 0). The entry's prose and #14337's December 17 entry are unchanged. This is the runbook Step 9 re-dating that the 2026-12-17 addendum provided for. **TRUE.** If the merge lands on a day other than December 20, 2026, Step 9 applies again before the merge. Merge `796eabc11a` touched `breach-register.md` and `lint-legal-registers.sh` only by union: the #13634 row from main and this audit's row are both kept, the count reads thirty-three, 33 rows are present, and `lint-legal-registers.sh` exits 0. **TRUE.**
+
+**Lock Rule verifier (`8eee98d62b`).** The `null_resource.cla_evidence_object_lock` check now tests `.success` on the PUT and asserts the rule shape (`local.lock_rule`) on a GET read-back of the live rules, because the PUT reply carries no rules. This supersedes, for that check only, the data-flow table's "strict … response check" on the PUT reply. The control is stronger, since it reads the live state. The earlier failure was in the verifier, not in the Lock Rule: no Lock Rule `enabled=false` toggle was invoked, and Rollback Branches A2/B were never invoked. Triggers 3 and 4 **did not fire**.
+
+**N2 preconditions, measured.** These are the PII-free #13199 receipts for `p6_step=4`–`8`, plus CLO read-only re-reads on 2026-12-20:
+
+- `L6-4c`: `signer_count=4 excluded_count=6 hard_abort_count=0`, and the ledger pin is set for both organisations. 37 records were copied, with `strict-equal` and `extra_count=0`. The 43-object frozen legacy inventory is exactly 37 copied plus 6 excluded, and the delta copy found 0 new. Trigger 2 **did not fire**: `excluded_count > 0` is the expected outcome.
+- `L6-5a`: rule `cla-evidence-10yr-retention` is live (`enabled`, prefix `""`, `Age`, `maxAgeSeconds` 315360000). `main.test.sh --live --strict-rule-count` returned `rule_count=1`, and `do_probe_worm` returned `worm=ok`. The 5-target `do_probe_scope` returned `scope-ok`.
+- `L6b`/`L6c`, re-read by the CLO on account `66d4f93f…`: `WEUR`/`default`, r2.dev disabled, 0 custom domains, 0 deleting lifecycle rules, and 1 Lock Rule.
+- `L5`: the legacy write token is deleted and a legacy write returns 401. Both Doppler configs were overwritten, the boundary checks passed, and the dead #14141 admin key names are deleted.
+- `L6-2` steps 1–3: `provenance.{jsonl,tsr}` on `cla-signatures` hash to the sealed `3f6d7fc2…`/`72506d56…`. The file holds 44 rows: the `ledger_pin` row first, 37 copied, 6 excluded. The `ledger_pin` value is the same in the seal, the receipt and the Step 8 PR body (R8 met). The excluded rows carry only `disposition`, `key_sha256` and `sha256`. A grep finds no raw contributor key, login or comment in the file. A CLO re-run of `openssl ts -verify` against `apps/cla-evidence/freetsa/` returned `Verification: OK`. Trigger 3 **did not fire**. No `L6b` exposure or unauthorized access was found, so there is no Art. 33 triage.
+
+**Still open after merge (not conditions of the merge).** The N2 register statements wait on: H10, the `L6-2` step 4 Soleur seal and the re-enable of the monthly timestamp workflow; and H11, the off-repo Cloudflare Audit Log archive, the temporary-credential teardown and its receipt. The T+30 decommission stays gated by N3 and by the 2026-12-18 amendment of #14317, which is open.
+
+**Decision.** **DISCHARGED** on the merge of PR #14284. There are no in-PR conditions beyond the carried Step 9 re-dating rule. Triggers 1–5 did not fire.
+
+*Recorded 2026-12-20 by `soleur:legal:clo` as the internal v1 counsel-review attestation (conditioned on the merge of PR #14284; operator retains an optional veto; not external legal counsel). Draft material for counsel review, not legal advice.*
