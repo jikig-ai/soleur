@@ -75,12 +75,14 @@ literal `BASH_SOURCE` would have moved AC2 from 6 to 7.
    hook.** — Recovery: ran the scan, the push and the rest as separate calls. — **Prevention:**
    make the push its own Bash call.
 10. **A review fix renamed the token that the plan's `discoverability_test` greps.** —
-    Recovery: rewrote the probe in fix round 2. — **Prevention:** a routed bullet in
-    `plan-sharp-edges.md`. A mechanism amended in review re-runs every plan probe and AC that
-    names the old token.
+    Recovery: rewrote the probe in fix round 2. — **Prevention:** an addition to the
+    run-every-prescribed-command bullet in `plan-sharp-edges.md`: the plan prescribes a task to
+    re-run every plan probe and AC that greps the old token after a review amendment renames or
+    replaces the mechanism.
 11. **The RED step reverted all four sites at once.** — Recovery: review TD-1 added st.5r, and each
-    site was then measured alone. — **Prevention:** the same routed bullet. For an N-site fix the
-    plan prescribes per-site RED.
+    site was then measured alone. — **Prevention:** a routed bullet in `plan-sharp-edges.md`. For a
+    fix that changes N independently reachable sites the plan prescribes per-site RED; sites that
+    all feed one OR'd check are stripped together instead (the negative-control bullet).
 12. **The brief's `$SCRIPT_PATH` was taken without checking it against the file the digest
     hashes.** — Recovery: switched to `$SCRIPT_REAL` in review. — **Prevention:** when a fix names a
     "self path" variable, check that it is the same resolved path the integrity check hashes.

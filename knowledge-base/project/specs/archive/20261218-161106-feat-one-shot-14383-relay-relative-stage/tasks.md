@@ -1,6 +1,6 @@
 # Tasks: fix relay --stage by a relative path (#14383)
 
-Plan: `knowledge-base/project/plans/2026-12-18-fix-relay-relative-path-stage-dispatch-plan.md`
+Plan: `knowledge-base/project/plans/archive/20261218-161106-2026-12-18-fix-relay-relative-path-stage-dispatch-plan.md`
 
 Never run the relay script outside its fixture suite (no live Doppler, gh or Terraform; no `--apply`).
 
@@ -19,8 +19,8 @@ Never run the relay script outside its fixture suite (no live Doppler, gh or Ter
 
 ## Phase 3 - Testing
 
-- [x] 3.1 Suite ends `105 passed, 0 failed`, exit 0 (AC4).
-- [x] 3.2 AC1: the `dispatch_stage` awk range has 0 `BASH_SOURCE` and 4 `"$SCRIPT_PATH"`; AC2: `grep -c BASH_SOURCE` on the script prints 6, and the merge-base diff shows four changed lines, all in `dispatch_stage()`.
+- [x] 3.1 Suite ends `106 passed, 0 failed`, exit 0 (AC4; 105 before the review fix added st.5r).
+- [x] 3.2 AC1: the `dispatch_stage` awk range has 0 `BASH_SOURCE` and 4 `"$SCRIPT_REAL"` (`"$SCRIPT_PATH"` before the review fix); AC2: `grep -c BASH_SOURCE` on the script prints 6, and the merge-base diff shows four changed lines, all in `dispatch_stage()`.
 - [x] 3.3 AC5: `bash scripts/guard-vacuity-floor.test.sh` passes.
 - [x] 3.4 AC7: shellcheck on both files shows no finding absent from the merge-base copies.
 - [ ] 3.5 CI's required `test` check on the pushed head.
@@ -28,4 +28,4 @@ Never run the relay script outside its fixture suite (no live Doppler, gh or Ter
 ## Phase 4 - Ship follow-through
 
 - [x] 4.1 (Filed #14402.) File the tracking issue for the operator-bootstrap template hardening (plan Non-Goals) and link it in the PR body.
-- [ ] 4.2 Post-merge: comment on #12158 that the relative-path workaround is no longer needed and the earlier plan digest is void; re-run the plan line for a fresh digest. Comment only, no stage run.
+- [ ] 4.2 Post-merge: comment on #12158 that the relative-path workaround is no longer needed and the earlier plan digest is void, and asking the owner to re-run the `relay-tierb-secret` plan line themselves and use the digest it prints. The agent runs no relay command: even plan mode reads prd Doppler and the Terraform token output.

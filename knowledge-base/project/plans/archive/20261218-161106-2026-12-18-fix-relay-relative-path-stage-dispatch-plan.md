@@ -355,7 +355,8 @@ takes no `"$stage"` argument. (`"$SCRIPT_REAL" "$stage"` alone also matches the 
 - [x] AC7: `shellcheck` on both edited files reports no finding that is absent from the same run on
   the merge-base copies.
 - [x] AC8 (measured at ship: the two edited files, this plan, the three spec files, plus compound's learning and its one routed `plan-sharp-edges.md` bullet): The PR's changed-file set is the two edited files plus this feature's pipeline artifacts
-  (this plan, `knowledge-base/project/specs/feat-one-shot-14383-relay-relative-stage/{tasks.md,decision-challenges.md,session-state.md}`,
+  (this plan, `knowledge-base/project/specs/feat-one-shot-14383-relay-relative-stage/{tasks.md,decision-challenges.md,session-state.md}`
+  (both archived at ship under `plans/archive/20261218-161106-…` and `specs/archive/20261218-161106-feat-one-shot-14383-relay-relative-stage/`),
   and any generated `knowledge-base/INDEX.md` refresh) - nothing else.
 
 ### Addendum - 2026-12-18 (review of PR #14396)
