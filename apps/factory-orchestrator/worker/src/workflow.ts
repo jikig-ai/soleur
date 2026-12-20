@@ -1,7 +1,8 @@
 /**
  * Gate 1 Ask #1: Prefix-free bijective Cloudflare Workflows event codec,
- * directional 9-field canonical Web Crypto HMAC-SHA256 signing & async Tunnel
- * dispatch, and FactoryRunWorkflow / CloudflareOrchestratorAdapter.
+ * async Tunnel dispatch signed with the shared 9-field canonical HMAC
+ * (`apps/factory-orchestrator/contract/canonical-hmac.ts`, ADR-352 D4),
+ * and FactoryRunWorkflow / CloudflareOrchestratorAdapter.
  */
 
 import {
@@ -10,8 +11,6 @@ import {
   MAX_STAGE_TIMEOUT_MS,
   UTF8_ENCODER,
   assertMinimalOrchestratorPayload,
-  bytesToHex,
-  hexToBytes,
   isRecord,
   readBoundedResponseText,
   type MinimalOrchestratorEnvelope,
@@ -22,12 +21,12 @@ import {
   type Stage,
   type TelemetrySink,
 } from "./contracts.ts";
+import { createCanonicalHmacHeader } from "../../contract/canonical-hmac.ts";
 
 /** Cloudflare Workflows event-type grammar and length limit. */
 const CF_EVENT_TYPE_RE = /^[a-zA-Z0-9_][a-zA-Z0-9-_]*$/;
 const CF_EVENT_TYPE_MAX_LEN = 100;
 const DOMAIN_EVENT_RE = /^[a-zA-Z0-9_][a-zA-Z0-9._-]*$/;
-const TIMESTAMP_SKEW_MS = 300_000;
 const DEFAULT_DISPATCH_TIMEOUT_MS = 30_000;
 const TERMINAL_STATUSES: ReadonlySet<RunState["status"]> = new Set([
   "succeeded",
@@ -35,23 +34,6 @@ const TERMINAL_STATUSES: ReadonlySet<RunState["status"]> = new Set([
   "timed_out",
   "cancelled",
 ]);
-
-export type HmacDirection =
-  | "worker-to-runner"
-  | "runner-to-worker"
-  | "worker-to-do"
-  | "control-plane-to-worker";
-
-/**
- * Exhaustive runtime list of canonical HMAC directions (`tsc` enforces one key per
- * `HmacDirection` member); the golden-vector test asserts its fixture covers every key.
- */
-export const HMAC_DIRECTIONS: Readonly<Record<HmacDirection, true>> = {
-  "worker-to-runner": true,
-  "runner-to-worker": true,
-  "worker-to-do": true,
-  "control-plane-to-worker": true,
-};
 
 /**
  * Bijectively encodes a dotted domain event name into Cloudflare Workflows'
@@ -135,224 +117,6 @@ export function denormalizeWorkflowEventType(encoded: string): string {
     }
   }
   return out;
-}
-
-/** Async-compatible replay protection store (isolate-local or durable DO/Postgres). */
-export interface NonceReplayStore {
-  checkAndRecord(nonce: string, nowMs: number, ttlMs: number): boolean | Promise<boolean>;
-}
-
-/** Bounded TTL store preventing unbounded isolate memory growth for nonces and dedup keys. */
-export class BoundedNonceStore implements NonceReplayStore {
-  private readonly maxEntries: number;
-  private readonly seen = new Map<string, number>();
-
-  constructor(maxEntries = 10_000) {
-    this.maxEntries = maxEntries;
-  }
-
-  has(nonce: string, nowMs: number): boolean {
-    const expiresAt = this.seen.get(nonce);
-    if (expiresAt === undefined) return false;
-    if (expiresAt <= nowMs) {
-      this.seen.delete(nonce);
-      return false;
-    }
-    return true;
-  }
-
-  record(nonce: string, nowMs: number, ttlMs = TIMESTAMP_SKEW_MS * 2): void {
-    if (this.seen.size >= this.maxEntries) {
-      // Stop on the first unexpired front entry (O(1) amortized under fixed-TTL monotonic insertion).
-      for (const [k, exp] of this.seen.entries()) {
-        if (exp <= nowMs) {
-          this.seen.delete(k);
-        } else {
-          break;
-        }
-      }
-      while (this.seen.size >= this.maxEntries) {
-        const oldest = this.seen.keys().next();
-        if (oldest.done) break;
-        this.seen.delete(oldest.value);
-      }
-    }
-    this.seen.set(nonce, nowMs + ttlMs);
-  }
-
-  checkAndRecord(nonce: string, nowMs: number, ttlMs = TIMESTAMP_SKEW_MS * 2): boolean {
-    if (this.has(nonce, nowMs)) {
-      return false;
-    }
-    this.record(nonce, nowMs, ttlMs);
-    return true;
-  }
-}
-
-const HMAC_KEY_CACHE = new Map<string, Promise<CryptoKey>>();
-
-function importHmacKey(secret: string): Promise<CryptoKey> {
-  const cached = HMAC_KEY_CACHE.get(secret);
-  if (cached !== undefined) {
-    return cached;
-  }
-  if (HMAC_KEY_CACHE.size >= 32) {
-    HMAC_KEY_CACHE.clear();
-  }
-  const encoded = UTF8_ENCODER.encode(secret);
-  const rawBuf = new Uint8Array(new ArrayBuffer(encoded.byteLength));
-  rawBuf.set(encoded);
-  const promise = crypto.subtle.importKey(
-    "raw",
-    rawBuf,
-    { name: "HMAC", hash: "SHA-256" },
-    false,
-    ["sign", "verify"],
-  );
-  HMAC_KEY_CACHE.set(secret, promise);
-  return promise;
-}
-
-async function sha256Hex(bytes: Uint8Array): Promise<string> {
-  const copy = new Uint8Array(new ArrayBuffer(bytes.byteLength));
-  copy.set(bytes);
-  const digest = await crypto.subtle.digest("SHA-256", copy);
-  return bytesToHex(new Uint8Array(digest));
-}
-
-function buildCanonicalHmacInput(fields: {
-  readonly domain?: string;
-  readonly direction: HmacDirection;
-  readonly method: string;
-  readonly path: string;
-  readonly timestampSec: string;
-  readonly nonce: string;
-  readonly opKey: string;
-  readonly executionEpoch: string;
-  readonly bodySha256Hex: string;
-}): Uint8Array<ArrayBuffer> {
-  const canonical = [
-    fields.domain ?? "soleur-factory/v1",
-    fields.direction,
-    fields.method.toUpperCase(),
-    fields.path,
-    fields.timestampSec,
-    fields.nonce,
-    fields.opKey,
-    fields.executionEpoch,
-    fields.bodySha256Hex,
-  ].join("\n");
-  const encoded = UTF8_ENCODER.encode(canonical);
-  const copy = new Uint8Array(new ArrayBuffer(encoded.byteLength));
-  copy.set(encoded);
-  return copy;
-}
-
-/**
- * Computes the 9-field directional canonical HMAC-SHA256 hex digest using Web Crypto.
- */
-export async function createCanonicalHmacHeader(input: {
-  readonly domain?: string;
-  readonly secret: string;
-  readonly direction: HmacDirection;
-  readonly method: string;
-  readonly path: string;
-  readonly timestampSec: string;
-  readonly nonce: string;
-  readonly opKey: string;
-  readonly executionEpoch: string;
-  readonly bodyBytes: Uint8Array;
-}): Promise<string> {
-  const bodyHash = await sha256Hex(input.bodyBytes);
-  const key = await importHmacKey(input.secret);
-  const payload = buildCanonicalHmacInput({
-    ...(input.domain !== undefined ? { domain: input.domain } : {}),
-    direction: input.direction,
-    method: input.method,
-    path: input.path,
-    timestampSec: input.timestampSec,
-    nonce: input.nonce,
-    opKey: input.opKey,
-    executionEpoch: input.executionEpoch,
-    bodySha256Hex: bodyHash,
-  });
-  const sigBuf = await crypto.subtle.sign("HMAC", key, payload);
-  return bytesToHex(new Uint8Array(sigBuf));
-}
-
-export type HmacVerifyResult =
-  | { readonly ok: true }
-  | { readonly ok: false; readonly reason: "invalid_signature" | "timestamp_out_of_window" | "nonce_replay" };
-
-/**
- * Verifies the 9-field directional canonical HMAC-SHA256 signature via constant-time
- * Web Crypto `crypto.subtle.verify`, enforcing `±300s` skew and nonce replay defense.
- * Records nonces ONLY after cryptographic verification succeeds to prevent unauthenticated DoS.
- */
-export async function verifyCanonicalHmacHeader(input: {
-  readonly domain?: string;
-  readonly secret: string;
-  readonly direction: HmacDirection;
-  readonly method: string;
-  readonly path: string;
-  readonly timestampSec: string;
-  readonly nonce: string;
-  readonly opKey: string;
-  readonly executionEpoch: string;
-  readonly bodyBytes: Uint8Array;
-  readonly signatureHex: string;
-  readonly nowMs: number;
-  readonly nonceStore: BoundedNonceStore | NonceReplayStore;
-}): Promise<HmacVerifyResult> {
-  if (
-    !/^\d{9,12}$/.test(input.timestampSec) ||
-    input.nonce.length === 0 ||
-    input.nonce.length > 128 ||
-    CONTROL_OR_SEP_RE.test(input.nonce) ||
-    CONTROL_OR_SEP_RE.test(input.opKey) ||
-    CONTROL_OR_SEP_RE.test(input.executionEpoch)
-  ) {
-    return { ok: false, reason: "invalid_signature" };
-  }
-
-  const tsMs = Number.parseInt(input.timestampSec, 10) * 1000;
-  if (!Number.isFinite(tsMs) || Math.abs(input.nowMs - tsMs) > TIMESTAMP_SKEW_MS) {
-    return { ok: false, reason: "timestamp_out_of_window" };
-  }
-
-  const sigBytes = hexToBytes(input.signatureHex);
-  if (sigBytes === null || sigBytes.byteLength !== 32) {
-    return { ok: false, reason: "invalid_signature" };
-  }
-
-  const bodyHash = await sha256Hex(input.bodyBytes);
-  const key = await importHmacKey(input.secret);
-  const payload = buildCanonicalHmacInput({
-    ...(input.domain !== undefined ? { domain: input.domain } : {}),
-    direction: input.direction,
-    method: input.method,
-    path: input.path,
-    timestampSec: input.timestampSec,
-    nonce: input.nonce,
-    opKey: input.opKey,
-    executionEpoch: input.executionEpoch,
-    bodySha256Hex: bodyHash,
-  });
-
-  const valid = await crypto.subtle.verify("HMAC", key, sigBytes, payload);
-  if (!valid) {
-    return { ok: false, reason: "invalid_signature" };
-  }
-
-  const fresh = await input.nonceStore.checkAndRecord(
-    input.nonce,
-    input.nowMs,
-    TIMESTAMP_SKEW_MS * 2,
-  );
-  if (!fresh) {
-    return { ok: false, reason: "nonce_replay" };
-  }
-  return { ok: true };
 }
 
 export interface TunnelFetcher {

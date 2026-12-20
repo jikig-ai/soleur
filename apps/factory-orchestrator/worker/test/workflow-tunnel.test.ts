@@ -6,16 +6,18 @@ import { join } from "node:path";
 
 import { GuardRefusalError, isRecord, readBoundedResponseText, type RunState } from "../src/contracts.ts";
 import {
+  BoundedNonceStore,
+  createCanonicalHmacHeader,
+  verifyCanonicalHmacHeader,
+} from "../../contract/canonical-hmac.ts";
+import {
   CloudflareOrchestratorFactory,
   DISPATCH_ERROR_BODY_CAP_BYTES,
   FactoryRunWorkflow,
-  createCanonicalHmacHeader,
   denormalizeWorkflowEventType,
   dispatchStageOverTunnel,
   isWaitForEventTimeoutError,
   normalizeWorkflowEventType,
-  verifyCanonicalHmacHeader,
-  BoundedNonceStore,
 } from "../src/workflow.ts";
 import worker, { createWorkerFetchHandler, type FactoryWorkerEnv } from "../src/index.ts";
 import { assertStagingSmokeSafe } from "../scripts/live-staging-smoke.ts";

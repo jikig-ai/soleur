@@ -4,10 +4,36 @@
  * Contains ZERO Cloudflare runtime types so all domain orchestration, fencing,
  * merge-admission, compounding, and cost logic stays portable across
  * OrchestratorProvider implementations (Cloudflare Workflows vs. Hetzner EU Restate).
+ *
+ * The byte helpers, the identifier regexes, the forbidden prototype keys and the envelope key
+ * set live in the shared contract (`apps/factory-orchestrator/contract/`, ADR-352 D4) so the
+ * Worker and the factory runner use one copy; this module imports them and re-exports them.
  */
 
-/** Strict identifier segment regex for tenant/project/run/artifact/repo path segments. */
-export const SEGMENT_ID_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
+import {
+  CONTROL_OR_SEP_RE,
+  UTF8_ENCODER,
+  bytesToHex,
+  hexToBytes,
+  isRecord,
+} from "../../contract/bytes.ts";
+import {
+  ENVELOPE_KEYS,
+  FORBIDDEN_PROTO_KEYS,
+  OP_KEY_RE,
+  SEGMENT_ID_RE,
+} from "../../contract/runner-wire.ts";
+
+export {
+  CONTROL_OR_SEP_RE,
+  FORBIDDEN_PROTO_KEYS,
+  OP_KEY_RE,
+  SEGMENT_ID_RE,
+  UTF8_ENCODER,
+  bytesToHex,
+  hexToBytes,
+  isRecord,
+};
 
 /** Single-source-of-truth Gate 2/3 staging sink host and forbidden production Soleur hosts. */
 export const ALLOWED_STAGING_HOST = "dispatch-staging.soleur.ai";
@@ -19,9 +45,6 @@ export const PRODUCTION_FORBIDDEN_HOSTS: ReadonlySet<string> = new Set([
   "deploy-bridge.soleur.ai",
 ]);
 export const RAW_DOT_SEGMENT_RE = /(?:^|[\\/])(?:\.|%2e){1,2}(?:[\\/]|$)/i;
-
-/** Control characters (C0 + C1) and Unicode line/paragraph separators (escape-only form). */
-export const CONTROL_OR_SEP_RE = /[\x00-\x1f\x7f-\x9f\u2028\u2029]/;
 
 /** Hex git/artifact digest validation regex. */
 export const SHA_RE = /^[a-f0-9]{7,64}$/;
@@ -39,8 +62,7 @@ export const MAX_ARTIFACT_INPUT_BYTES = 256 * 1024;
 /** Maximum stage wait timeout accepted in orchestrator envelopes (24h). */
 export const MAX_STAGE_TIMEOUT_MS = 86_400_000;
 
-/** Shared UTF-8 encoder/decoder singletons to avoid per-call allocations. */
-export const UTF8_ENCODER = new TextEncoder();
+/** Shared UTF-8 decoder singleton to avoid per-call allocations (the encoder lives in the contract). */
 export const UTF8_DECODER = new TextDecoder();
 
 export type Stage =
@@ -567,34 +589,6 @@ export class GuardRefusalError extends Error {
   }
 }
 
-export function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-/** Encodes bytes to lowercase hexadecimal. */
-export function bytesToHex(bytes: Uint8Array): string {
-  let hex = "";
-  for (let i = 0; i < bytes.length; i += 1) {
-    const b = bytes[i];
-    if (b !== undefined) {
-      hex += b.toString(16).padStart(2, "0");
-    }
-  }
-  return hex;
-}
-
-/** Decodes hexadecimal to an ArrayBuffer-backed Uint8Array, or null on invalid input. */
-export function hexToBytes(hex: string): Uint8Array<ArrayBuffer> | null {
-  if (hex.length === 0 || hex.length % 2 !== 0 || !/^[0-9a-f]+$/i.test(hex)) {
-    return null;
-  }
-  const out = new Uint8Array(new ArrayBuffer(hex.length / 2));
-  for (let i = 0; i < out.length; i += 1) {
-    out[i] = Number.parseInt(hex.slice(i * 2, i * 2 + 2), 16);
-  }
-  return out;
-}
-
 /**
  * Streams a request body up to `maxBytes` without buffering unbounded chunked payloads.
  */
@@ -1003,39 +997,9 @@ const ALLOWED_RETENTION_CLASSES: ReadonlySet<string> = new Set<ArtifactRetention
   "stage-manifests",
 ]);
 
-const ALLOWED_ENVELOPE_KEYS: ReadonlySet<string> = new Set([
-  "runId",
-  "tenantId",
-  "projectId",
-  "repoId",
-  "stage",
-  "stageAttempt",
-  "executionEpoch",
-  "opKey",
-  "timeoutMs",
-  "eventType",
-  "status",
-  "outcome",
-  "headSha",
-  "fencingToken",
-  "guardEpoch",
-  "retryCount",
-  "spendMicroUsd",
-  "artifactKey",
-  "artifactSha256",
-  "retentionClass",
-  "novel",
-  "escalated",
-  "tsIso",
-]);
+/** Closed envelope key set; the list is shared with the runner through `contract/runner-wire.ts`. */
+const ALLOWED_ENVELOPE_KEYS: ReadonlySet<string> = new Set<string>(ENVELOPE_KEYS);
 
-export const FORBIDDEN_PROTO_KEYS: ReadonlySet<string> = new Set([
-  "__proto__",
-  "constructor",
-  "prototype",
-]);
-
-export const OP_KEY_RE = /^[a-zA-Z0-9._:-]{1,128}$/;
 const OUTCOME_RE = /^[a-z0-9_:-]{1,64}$/;
 const EVENT_TYPE_ENVELOPE_RE = /^[a-zA-Z0-9_.-]{1,100}$/;
 

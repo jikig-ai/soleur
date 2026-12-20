@@ -4,12 +4,8 @@ import { describe, expect, test } from "bun:test";
 
 import { UTF8_ENCODER } from "../src/contracts.ts";
 import { runFactoryWorkflowEntrypoint, type CfRuntimeEnv } from "../src/cf-runtime.ts";
-import {
-  BoundedNonceStore,
-  verifyCanonicalHmacHeader,
-  type FactoryRunParams,
-  type WorkflowStepPort,
-} from "../src/workflow.ts";
+import { BoundedNonceStore, verifyCanonicalHmacHeader } from "../../contract/canonical-hmac.ts";
+import { type FactoryRunParams, type WorkflowStepPort } from "../src/workflow.ts";
 import {
   FakeClock,
   FakeR2Bucket,

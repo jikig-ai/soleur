@@ -4,38 +4,9 @@ import {
   WorkflowEntrypoint
 } from "cloudflare:workers";
 
-// src/contracts.ts
-var SEGMENT_ID_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
-var ALLOWED_STAGING_HOST = "dispatch-staging.soleur.ai";
-var PRODUCTION_FORBIDDEN_HOSTS = new Set([
-  "deploy.soleur.ai",
-  "ssh.soleur.ai",
-  "registry.soleur.ai",
-  "app.soleur.ai",
-  "deploy-bridge.soleur.ai"
-]);
-var RAW_DOT_SEGMENT_RE = /(?:^|[\\/])(?:\.|%2e){1,2}(?:[\\/]|$)/i;
-var CONTROL_OR_SEP_RE = /[\x00-\x1f\x7f-\x9f\u2028\u2029]/;
-var SHA_RE = /^[a-f0-9]{7,64}$/;
-var R2_ARTIFACT_KEY_RE = /^v1\/(forensic-transcripts|structured-evidence|stage-manifests)\/[a-z0-9][a-z0-9_-]{0,63}\/[a-z0-9][a-z0-9_-]{0,63}\/[a-z0-9][a-z0-9_-]{0,63}\/[a-z0-9][a-z0-9_-]{0,63}\.json$/;
-var MAX_ORCHESTRATOR_ENVELOPE_BYTES = 64 * 1024;
-var MAX_ARTIFACT_INPUT_BYTES = 256 * 1024;
-var MAX_STAGE_TIMEOUT_MS = 86400000;
+// ../contract/bytes.ts
 var UTF8_ENCODER = new TextEncoder;
-var UTF8_DECODER = new TextDecoder;
-
-class GuardRefusalError extends Error {
-  reason;
-  statusCode;
-  safeExtra;
-  constructor(reason, statusCode, message, safeExtra = {}) {
-    super(message);
-    this.name = "GuardRefusalError";
-    this.reason = reason;
-    this.statusCode = statusCode;
-    this.safeExtra = safeExtra;
-  }
-}
+var CONTROL_OR_SEP_RE = /[\x00-\x1f\x7f-\x9f\u2028\u2029]/;
 function isRecord(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -58,6 +29,66 @@ function hexToBytes(hex) {
     out[i] = Number.parseInt(hex.slice(i * 2, i * 2 + 2), 16);
   }
   return out;
+}
+
+// ../contract/runner-wire.ts
+var SEGMENT_ID_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
+var OP_KEY_RE = /^[a-zA-Z0-9._:-]{1,128}$/;
+var FORBIDDEN_PROTO_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+var ENVELOPE_KEYS = [
+  "runId",
+  "tenantId",
+  "projectId",
+  "repoId",
+  "stage",
+  "stageAttempt",
+  "executionEpoch",
+  "opKey",
+  "timeoutMs",
+  "eventType",
+  "status",
+  "outcome",
+  "headSha",
+  "fencingToken",
+  "guardEpoch",
+  "retryCount",
+  "spendMicroUsd",
+  "artifactKey",
+  "artifactSha256",
+  "retentionClass",
+  "novel",
+  "escalated",
+  "tsIso"
+];
+
+// src/contracts.ts
+var ALLOWED_STAGING_HOST = "dispatch-staging.soleur.ai";
+var PRODUCTION_FORBIDDEN_HOSTS = new Set([
+  "deploy.soleur.ai",
+  "ssh.soleur.ai",
+  "registry.soleur.ai",
+  "app.soleur.ai",
+  "deploy-bridge.soleur.ai"
+]);
+var RAW_DOT_SEGMENT_RE = /(?:^|[\\/])(?:\.|%2e){1,2}(?:[\\/]|$)/i;
+var SHA_RE = /^[a-f0-9]{7,64}$/;
+var R2_ARTIFACT_KEY_RE = /^v1\/(forensic-transcripts|structured-evidence|stage-manifests)\/[a-z0-9][a-z0-9_-]{0,63}\/[a-z0-9][a-z0-9_-]{0,63}\/[a-z0-9][a-z0-9_-]{0,63}\/[a-z0-9][a-z0-9_-]{0,63}\.json$/;
+var MAX_ORCHESTRATOR_ENVELOPE_BYTES = 64 * 1024;
+var MAX_ARTIFACT_INPUT_BYTES = 256 * 1024;
+var MAX_STAGE_TIMEOUT_MS = 86400000;
+var UTF8_DECODER = new TextDecoder;
+
+class GuardRefusalError extends Error {
+  reason;
+  statusCode;
+  safeExtra;
+  constructor(reason, statusCode, message, safeExtra = {}) {
+    super(message);
+    this.name = "GuardRefusalError";
+    this.reason = reason;
+    this.statusCode = statusCode;
+    this.safeExtra = safeExtra;
+  }
 }
 async function readCapped(request, maxBytes) {
   const contentLengthHeader = request.headers.get("content-length");
@@ -365,37 +396,7 @@ var ALLOWED_RETENTION_CLASSES = new Set([
   "structured-evidence",
   "stage-manifests"
 ]);
-var ALLOWED_ENVELOPE_KEYS = new Set([
-  "runId",
-  "tenantId",
-  "projectId",
-  "repoId",
-  "stage",
-  "stageAttempt",
-  "executionEpoch",
-  "opKey",
-  "timeoutMs",
-  "eventType",
-  "status",
-  "outcome",
-  "headSha",
-  "fencingToken",
-  "guardEpoch",
-  "retryCount",
-  "spendMicroUsd",
-  "artifactKey",
-  "artifactSha256",
-  "retentionClass",
-  "novel",
-  "escalated",
-  "tsIso"
-]);
-var FORBIDDEN_PROTO_KEYS = new Set([
-  "__proto__",
-  "constructor",
-  "prototype"
-]);
-var OP_KEY_RE = /^[a-zA-Z0-9._:-]{1,128}$/;
+var ALLOWED_ENVELOPE_KEYS = new Set(ENVELOPE_KEYS);
 var OUTCOME_RE = /^[a-z0-9_:-]{1,64}$/;
 var EVENT_TYPE_ENVELOPE_RE = /^[a-zA-Z0-9_.-]{1,100}$/;
 function assertCleanBoundedString(raw, field, maxLen, pattern) {
@@ -1073,6 +1074,154 @@ function adaptCfQueueBinding(queue, jurisdiction) {
   };
 }
 
+// ../contract/canonical-hmac.ts
+var TIMESTAMP_SKEW_MS = 300000;
+var DEFAULT_HMAC_DOMAIN = "soleur-factory/v1";
+class BoundedNonceStore {
+  maxEntries;
+  seen = new Map;
+  constructor(maxEntries = 1e4) {
+    this.maxEntries = maxEntries;
+  }
+  has(nonce, nowMs) {
+    const expiresAt = this.seen.get(nonce);
+    if (expiresAt === undefined)
+      return false;
+    if (expiresAt <= nowMs) {
+      this.seen.delete(nonce);
+      return false;
+    }
+    return true;
+  }
+  record(nonce, nowMs, ttlMs = TIMESTAMP_SKEW_MS * 2) {
+    if (this.seen.size >= this.maxEntries) {
+      for (const [k, exp] of this.seen.entries()) {
+        if (exp <= nowMs) {
+          this.seen.delete(k);
+        } else {
+          break;
+        }
+      }
+      while (this.seen.size >= this.maxEntries) {
+        const oldest = this.seen.keys().next();
+        if (oldest.done)
+          break;
+        this.seen.delete(oldest.value);
+      }
+    }
+    this.seen.set(nonce, nowMs + ttlMs);
+  }
+  checkAndRecord(nonce, nowMs, ttlMs = TIMESTAMP_SKEW_MS * 2) {
+    if (this.has(nonce, nowMs)) {
+      return false;
+    }
+    this.record(nonce, nowMs, ttlMs);
+    return true;
+  }
+}
+var HMAC_KEY_CACHE = new Map;
+function importHmacKey(secret) {
+  const cached = HMAC_KEY_CACHE.get(secret);
+  if (cached !== undefined) {
+    return cached;
+  }
+  if (HMAC_KEY_CACHE.size >= 32) {
+    HMAC_KEY_CACHE.clear();
+  }
+  const encoded = UTF8_ENCODER.encode(secret);
+  const rawBuf = new Uint8Array(new ArrayBuffer(encoded.byteLength));
+  rawBuf.set(encoded);
+  const promise = crypto.subtle.importKey("raw", rawBuf, { name: "HMAC", hash: "SHA-256" }, false, ["sign", "verify"]);
+  HMAC_KEY_CACHE.set(secret, promise);
+  return promise;
+}
+async function sha256Hex(bytes) {
+  const copy = new Uint8Array(new ArrayBuffer(bytes.byteLength));
+  copy.set(bytes);
+  const digest = await crypto.subtle.digest("SHA-256", copy);
+  return bytesToHex(new Uint8Array(digest));
+}
+async function tenantIdHash(tenantId) {
+  return sha256Hex(UTF8_ENCODER.encode(tenantId));
+}
+function buildCanonicalHmacInput(fields) {
+  const canonical = [
+    fields.domain ?? DEFAULT_HMAC_DOMAIN,
+    fields.direction,
+    fields.method.toUpperCase(),
+    fields.path,
+    fields.timestampSec,
+    fields.nonce,
+    fields.opKey,
+    fields.executionEpoch,
+    fields.bodySha256Hex
+  ].join(`
+`);
+  const encoded = UTF8_ENCODER.encode(canonical);
+  const copy = new Uint8Array(new ArrayBuffer(encoded.byteLength));
+  copy.set(encoded);
+  return copy;
+}
+async function createCanonicalHmacHeader(input) {
+  const bodyHash = await sha256Hex(input.bodyBytes);
+  const key = await importHmacKey(input.secret);
+  const payload = buildCanonicalHmacInput({
+    ...input.domain !== undefined ? { domain: input.domain } : {},
+    direction: input.direction,
+    method: input.method,
+    path: input.path,
+    timestampSec: input.timestampSec,
+    nonce: input.nonce,
+    opKey: input.opKey,
+    executionEpoch: input.executionEpoch,
+    bodySha256Hex: bodyHash
+  });
+  const sigBuf = await crypto.subtle.sign("HMAC", key, payload);
+  return bytesToHex(new Uint8Array(sigBuf));
+}
+async function verifyCanonicalHmacSignature(input) {
+  if (!/^\d{9,12}$/.test(input.timestampSec) || input.nonce.length === 0 || input.nonce.length > 128 || CONTROL_OR_SEP_RE.test(input.nonce) || CONTROL_OR_SEP_RE.test(input.opKey) || CONTROL_OR_SEP_RE.test(input.executionEpoch)) {
+    return { ok: false, reason: "invalid_signature" };
+  }
+  const tsMs = Number.parseInt(input.timestampSec, 10) * 1000;
+  if (!Number.isFinite(tsMs) || Math.abs(input.nowMs - tsMs) > TIMESTAMP_SKEW_MS) {
+    return { ok: false, reason: "timestamp_out_of_window" };
+  }
+  const sigBytes = hexToBytes(input.signatureHex);
+  if (sigBytes === null || sigBytes.byteLength !== 32) {
+    return { ok: false, reason: "invalid_signature" };
+  }
+  const bodyHash = await sha256Hex(input.bodyBytes);
+  const key = await importHmacKey(input.secret);
+  const payload = buildCanonicalHmacInput({
+    ...input.domain !== undefined ? { domain: input.domain } : {},
+    direction: input.direction,
+    method: input.method,
+    path: input.path,
+    timestampSec: input.timestampSec,
+    nonce: input.nonce,
+    opKey: input.opKey,
+    executionEpoch: input.executionEpoch,
+    bodySha256Hex: bodyHash
+  });
+  const valid = await crypto.subtle.verify("HMAC", key, sigBytes, payload);
+  if (!valid) {
+    return { ok: false, reason: "invalid_signature" };
+  }
+  return { ok: true };
+}
+async function verifyCanonicalHmacHeader(input) {
+  const signature = await verifyCanonicalHmacSignature(input);
+  if (!signature.ok) {
+    return signature;
+  }
+  const fresh = await input.nonceStore.checkAndRecord(input.nonce, input.nowMs, TIMESTAMP_SKEW_MS * 2);
+  if (!fresh) {
+    return { ok: false, reason: "nonce_replay" };
+  }
+  return { ok: true };
+}
+
 // src/compounding-pipeline.ts
 var ERASED_TENANT_TOMBSTONE_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 var TOMBSTONE_PREFIX = "v1/erased-tenants/";
@@ -1095,8 +1244,8 @@ var PEM_PRIVATE_SUFFIX = "PRIVATE KEY-----";
 var PEM_END_MARKER = "-----END ";
 async function deriveTombstoneIdentity(tenantId) {
   const cleanTenant = assertSegmentId(tenantId, "tenantId");
-  const tenantIdHash = await sha256HexString(cleanTenant);
-  return { cleanTenant, key: `${TOMBSTONE_PREFIX}${tenantIdHash}.tombstone`, tenantIdHash };
+  const tenantIdHash2 = await tenantIdHash(cleanTenant);
+  return { cleanTenant, key: `${TOMBSTONE_PREFIX}${tenantIdHash2}.tombstone`, tenantIdHash: tenantIdHash2 };
 }
 function buildArtifactKey(retentionClass, tenantId, projectId, runId, artifactId) {
   if (!isRetentionClass(retentionClass)) {
@@ -1450,16 +1599,16 @@ class CloudflareR2ArtifactStore {
     }
     let cleanTenant;
     let tombstoneExpiresAtIso;
-    let tenantIdHash;
+    let tenantIdHash2;
     if (options.skipTombstoneInstall === true && options.existingTombstoneExpiresAtIso !== undefined) {
       cleanTenant = assertSegmentId(tenantId, "tenantId");
       tombstoneExpiresAtIso = options.existingTombstoneExpiresAtIso;
-      tenantIdHash = await sha256HexString(cleanTenant);
+      tenantIdHash2 = await tenantIdHash(cleanTenant);
     } else {
       const installed = await this.installTenantTombstone(tenantId);
       cleanTenant = installed.cleanTenant;
       tombstoneExpiresAtIso = installed.tombstoneExpiresAtIso;
-      tenantIdHash = installed.tenantIdHash;
+      tenantIdHash2 = installed.tenantIdHash;
     }
     let deletedCount = 0;
     let pagesScanned = 0;
@@ -1470,7 +1619,7 @@ class CloudflareR2ArtifactStore {
         budgetExhausted = true;
         break;
       }
-      const res = await this.sweepRetentionClass(cls, cleanTenant, tenantIdHash, remainingPages);
+      const res = await this.sweepRetentionClass(cls, cleanTenant, tenantIdHash2, remainingPages);
       deletedCount += res.deleted;
       pagesScanned += res.pages;
       if (res.budgetExhausted) {
@@ -1489,7 +1638,7 @@ class CloudflareR2ArtifactStore {
             verifiedEmpty = false;
             break;
           }
-          const resweep = await this.sweepRetentionClass(cls, cleanTenant, tenantIdHash, remainingPages);
+          const resweep = await this.sweepRetentionClass(cls, cleanTenant, tenantIdHash2, remainingPages);
           deletedCount += resweep.deleted;
           pagesScanned += resweep.pages;
           if (resweep.budgetExhausted) {
@@ -1509,7 +1658,7 @@ class CloudflareR2ArtifactStore {
         level: "error",
         reason: "art17_purge_incomplete",
         surface: "r2_artifact_store",
-        extra: { tenantIdHash, deletedCount, pagesScanned }
+        extra: { tenantIdHash: tenantIdHash2, deletedCount, pagesScanned }
       });
     }
     return { deletedCount, pagesScanned, verifiedEmpty, tombstoneExpiresAtIso };
@@ -1696,7 +1845,7 @@ async function processCompoundingBatch(batch, deps) {
             break;
           }
           if (await deps.artifactStore.isTenantErased(cleanEnvelope.tenantId)) {
-            const tenantIdHash = await sha256HexString(cleanEnvelope.tenantId);
+            const tenantIdHash2 = await tenantIdHash(cleanEnvelope.tenantId);
             if (msg.attempts > 1 && deps.artifactStore instanceof CloudflareR2ArtifactStore) {
               try {
                 await deps.artifactStore.deleteDeterministicArtifact({
@@ -1712,7 +1861,7 @@ async function processCompoundingBatch(batch, deps) {
                   level: "error",
                   reason: "art17_orphan_cleanup_failed",
                   surface: "compounding_queue",
-                  extra: { tenantIdHash, kind: "compound_event", attempts: msg.attempts }
+                  extra: { tenantIdHash: tenantIdHash2, kind: "compound_event", attempts: msg.attempts }
                 });
               }
             }
@@ -1721,7 +1870,7 @@ async function processCompoundingBatch(batch, deps) {
               level: "info",
               reason: "tenant_erased",
               surface: "compounding_queue",
-              extra: { tenantIdHash, kind: "compound_event", attempts: msg.attempts }
+              extra: { tenantIdHash: tenantIdHash2, kind: "compound_event", attempts: msg.attempts }
             });
             msg.ack();
             acked += 1;
@@ -1765,7 +1914,7 @@ async function processCompoundingBatch(batch, deps) {
           const rawRun = envObj["runId"];
           const rawKind = msg.body["kind"];
           if (typeof rawTenant === "string" && SEGMENT_ID_RE.test(rawTenant)) {
-            const tenantIdHash = await sha256HexString(rawTenant);
+            const tenantIdHash2 = await tenantIdHash(rawTenant);
             if (msg.attempts > 1 && deps.artifactStore instanceof CloudflareR2ArtifactStore && typeof rawProject === "string" && typeof rawRun === "string" && (rawKind === "forensics_batch" || rawKind === "compound_event")) {
               try {
                 await deps.artifactStore.deleteDeterministicArtifact({
@@ -1781,7 +1930,7 @@ async function processCompoundingBatch(batch, deps) {
                   level: "error",
                   reason: "art17_orphan_cleanup_failed",
                   surface: "compounding_queue",
-                  extra: { tenantIdHash, kind: rawKind, attempts: msg.attempts }
+                  extra: { tenantIdHash: tenantIdHash2, kind: rawKind, attempts: msg.attempts }
                 });
               }
             }
@@ -1791,7 +1940,7 @@ async function processCompoundingBatch(batch, deps) {
               reason: "tenant_erased",
               surface: "compounding_queue",
               extra: {
-                tenantIdHash,
+                tenantIdHash: tenantIdHash2,
                 kind: typeof rawKind === "string" ? rawKind : "unknown",
                 attempts: msg.attempts
               }
@@ -1812,834 +1961,6 @@ async function processCompoundingBatch(batch, deps) {
     }
   }
   return { acked, retried, skippedNovelty };
-}
-
-// src/workflow.ts
-var CF_EVENT_TYPE_RE = /^[a-zA-Z0-9_][a-zA-Z0-9-_]*$/;
-var CF_EVENT_TYPE_MAX_LEN = 100;
-var DOMAIN_EVENT_RE = /^[a-zA-Z0-9_][a-zA-Z0-9._-]*$/;
-var TIMESTAMP_SKEW_MS = 300000;
-var DEFAULT_DISPATCH_TIMEOUT_MS = 30000;
-var TERMINAL_STATUSES = new Set([
-  "succeeded",
-  "failed",
-  "timed_out",
-  "cancelled"
-]);
-function normalizeWorkflowEventType(domainEvent) {
-  if (domainEvent.length === 0 || CONTROL_OR_SEP_RE.test(domainEvent) || !DOMAIN_EVENT_RE.test(domainEvent)) {
-    throw new GuardRefusalError("invalid_event_type", 400, "Domain event type violates allowed grammar");
-  }
-  let out = "";
-  for (let i = 0;i < domainEvent.length; i += 1) {
-    const ch = domainEvent[i];
-    if (ch === "_") {
-      out += "__";
-    } else if (ch === "-") {
-      out += "_-";
-    } else if (ch === ".") {
-      out += "-";
-    } else if (ch !== undefined) {
-      out += ch;
-    }
-  }
-  if (out.length > CF_EVENT_TYPE_MAX_LEN) {
-    throw new GuardRefusalError("event_type_too_long", 400, `Normalized workflow event type exceeds ${CF_EVENT_TYPE_MAX_LEN} chars`, { length: out.length });
-  }
-  if (!CF_EVENT_TYPE_RE.test(out)) {
-    throw new GuardRefusalError("invalid_event_type", 400, "Normalized workflow event type failed Cloudflare regex");
-  }
-  return out;
-}
-class BoundedNonceStore {
-  maxEntries;
-  seen = new Map;
-  constructor(maxEntries = 1e4) {
-    this.maxEntries = maxEntries;
-  }
-  has(nonce, nowMs) {
-    const expiresAt = this.seen.get(nonce);
-    if (expiresAt === undefined)
-      return false;
-    if (expiresAt <= nowMs) {
-      this.seen.delete(nonce);
-      return false;
-    }
-    return true;
-  }
-  record(nonce, nowMs, ttlMs = TIMESTAMP_SKEW_MS * 2) {
-    if (this.seen.size >= this.maxEntries) {
-      for (const [k, exp] of this.seen.entries()) {
-        if (exp <= nowMs) {
-          this.seen.delete(k);
-        } else {
-          break;
-        }
-      }
-      while (this.seen.size >= this.maxEntries) {
-        const oldest = this.seen.keys().next();
-        if (oldest.done)
-          break;
-        this.seen.delete(oldest.value);
-      }
-    }
-    this.seen.set(nonce, nowMs + ttlMs);
-  }
-  checkAndRecord(nonce, nowMs, ttlMs = TIMESTAMP_SKEW_MS * 2) {
-    if (this.has(nonce, nowMs)) {
-      return false;
-    }
-    this.record(nonce, nowMs, ttlMs);
-    return true;
-  }
-}
-var HMAC_KEY_CACHE = new Map;
-function importHmacKey(secret) {
-  const cached = HMAC_KEY_CACHE.get(secret);
-  if (cached !== undefined) {
-    return cached;
-  }
-  if (HMAC_KEY_CACHE.size >= 32) {
-    HMAC_KEY_CACHE.clear();
-  }
-  const encoded = UTF8_ENCODER.encode(secret);
-  const rawBuf = new Uint8Array(new ArrayBuffer(encoded.byteLength));
-  rawBuf.set(encoded);
-  const promise = crypto.subtle.importKey("raw", rawBuf, { name: "HMAC", hash: "SHA-256" }, false, ["sign", "verify"]);
-  HMAC_KEY_CACHE.set(secret, promise);
-  return promise;
-}
-async function sha256Hex(bytes) {
-  const copy = new Uint8Array(new ArrayBuffer(bytes.byteLength));
-  copy.set(bytes);
-  const digest = await crypto.subtle.digest("SHA-256", copy);
-  return bytesToHex(new Uint8Array(digest));
-}
-function buildCanonicalHmacInput(fields) {
-  const canonical = [
-    fields.domain ?? "soleur-factory/v1",
-    fields.direction,
-    fields.method.toUpperCase(),
-    fields.path,
-    fields.timestampSec,
-    fields.nonce,
-    fields.opKey,
-    fields.executionEpoch,
-    fields.bodySha256Hex
-  ].join(`
-`);
-  const encoded = UTF8_ENCODER.encode(canonical);
-  const copy = new Uint8Array(new ArrayBuffer(encoded.byteLength));
-  copy.set(encoded);
-  return copy;
-}
-async function createCanonicalHmacHeader(input) {
-  const bodyHash = await sha256Hex(input.bodyBytes);
-  const key = await importHmacKey(input.secret);
-  const payload = buildCanonicalHmacInput({
-    ...input.domain !== undefined ? { domain: input.domain } : {},
-    direction: input.direction,
-    method: input.method,
-    path: input.path,
-    timestampSec: input.timestampSec,
-    nonce: input.nonce,
-    opKey: input.opKey,
-    executionEpoch: input.executionEpoch,
-    bodySha256Hex: bodyHash
-  });
-  const sigBuf = await crypto.subtle.sign("HMAC", key, payload);
-  return bytesToHex(new Uint8Array(sigBuf));
-}
-async function verifyCanonicalHmacHeader(input) {
-  if (!/^\d{9,12}$/.test(input.timestampSec) || input.nonce.length === 0 || input.nonce.length > 128 || CONTROL_OR_SEP_RE.test(input.nonce) || CONTROL_OR_SEP_RE.test(input.opKey) || CONTROL_OR_SEP_RE.test(input.executionEpoch)) {
-    return { ok: false, reason: "invalid_signature" };
-  }
-  const tsMs = Number.parseInt(input.timestampSec, 10) * 1000;
-  if (!Number.isFinite(tsMs) || Math.abs(input.nowMs - tsMs) > TIMESTAMP_SKEW_MS) {
-    return { ok: false, reason: "timestamp_out_of_window" };
-  }
-  const sigBytes = hexToBytes(input.signatureHex);
-  if (sigBytes === null || sigBytes.byteLength !== 32) {
-    return { ok: false, reason: "invalid_signature" };
-  }
-  const bodyHash = await sha256Hex(input.bodyBytes);
-  const key = await importHmacKey(input.secret);
-  const payload = buildCanonicalHmacInput({
-    ...input.domain !== undefined ? { domain: input.domain } : {},
-    direction: input.direction,
-    method: input.method,
-    path: input.path,
-    timestampSec: input.timestampSec,
-    nonce: input.nonce,
-    opKey: input.opKey,
-    executionEpoch: input.executionEpoch,
-    bodySha256Hex: bodyHash
-  });
-  const valid = await crypto.subtle.verify("HMAC", key, sigBytes, payload);
-  if (!valid) {
-    return { ok: false, reason: "invalid_signature" };
-  }
-  const fresh = await input.nonceStore.checkAndRecord(input.nonce, input.nowMs, TIMESTAMP_SKEW_MS * 2);
-  if (!fresh) {
-    return { ok: false, reason: "nonce_replay" };
-  }
-  return { ok: true };
-}
-var DISPATCH_ERROR_BODY_CAP_BYTES = 65536;
-async function readDispatchErrorCode(res, telemetry, runId, status) {
-  const event = status === 409 ? "dispatch_409_unparseable_body" : "dispatch_410_unparseable_body";
-  const bodyRead = await readBoundedResponseText(res, DISPATCH_ERROR_BODY_CAP_BYTES);
-  if (!bodyRead.ok) {
-    telemetry?.emit({ event, level: "warning", reason: bodyRead.reason, surface: "workflow", runId });
-    return "";
-  }
-  let parsed;
-  try {
-    parsed = JSON.parse(bodyRead.text);
-  } catch {
-    telemetry?.emit({ event, level: "warning", surface: "workflow", runId });
-    return "";
-  }
-  return isRecord(parsed) && typeof parsed["code"] === "string" ? parsed["code"] : "";
-}
-async function dispatchStageOverTunnel(input) {
-  const url = new URL(input.dispatchUrl);
-  const isLoopback = url.hostname === "127.0.0.1" || url.hostname === "localhost";
-  if (url.protocol !== "https:" && !(input.allowLoopbackHttpForTest === true && isLoopback && url.protocol === "http:")) {
-    throw new GuardRefusalError("invalid_url_scheme", 400, "Tunnel dispatch URL must use https://", { protocol: url.protocol });
-  }
-  const cleanEnvelope = assertMinimalOrchestratorPayload(input.payload, "workflow", input.telemetry);
-  const opKey = cleanEnvelope.opKey ?? `${cleanEnvelope.runId}:${cleanEnvelope.stage ?? "stage"}:${cleanEnvelope.stageAttempt ?? 1}`;
-  const executionEpoch = String(cleanEnvelope.executionEpoch ?? 0);
-  const timestampSec = String(Math.floor(input.nowMs / 1000));
-  const bodyText = JSON.stringify(cleanEnvelope);
-  const bodyBytes = UTF8_ENCODER.encode(bodyText);
-  const signature = await createCanonicalHmacHeader({
-    secret: input.hmacSecret,
-    direction: "worker-to-runner",
-    method: "POST",
-    path: url.pathname,
-    timestampSec,
-    nonce: input.nonce,
-    opKey,
-    executionEpoch,
-    bodyBytes
-  });
-  let res;
-  try {
-    res = await input.fetcher.fetch(input.dispatchUrl, {
-      method: "POST",
-      redirect: "error",
-      signal: AbortSignal.timeout(input.timeoutMs ?? DEFAULT_DISPATCH_TIMEOUT_MS),
-      headers: {
-        "content-type": "application/json",
-        "cf-access-client-id": input.accessClientId,
-        "cf-access-client-secret": input.accessClientSecret,
-        "soleur-op-key": opKey,
-        "x-soleur-timestamp": timestampSec,
-        "x-soleur-nonce": input.nonce,
-        "x-soleur-execution-epoch": executionEpoch,
-        "x-soleur-signature": signature
-      },
-      body: bodyText
-    });
-  } catch (err) {
-    if (err instanceof Error && (err.name === "TimeoutError" || err.name === "AbortError")) {
-      return { kind: "reconcile_by_op_key", status: 0, reason: "client_dispatch_timeout" };
-    }
-    return {
-      kind: "transport_or_redirect_error",
-      reason: err instanceof Error ? err.name : "unknown_transport_error"
-    };
-  }
-  switch (res.status) {
-    case 202:
-      await res.body?.cancel().catch(() => {
-        return;
-      });
-      return { kind: "accepted", status: 202 };
-    case 200:
-      await res.body?.cancel().catch(() => {
-        return;
-      });
-      return { kind: "unexpected_sync_200", status: 200 };
-    case 401:
-      await res.body?.cancel().catch(() => {
-        return;
-      });
-      return { kind: "auth_rejected", status: 401 };
-    case 403:
-      await res.body?.cancel().catch(() => {
-        return;
-      });
-      return { kind: "access_or_waf_blocked", status: 403 };
-    case 409: {
-      const code = await readDispatchErrorCode(res, input.telemetry, cleanEnvelope.runId, 409);
-      if (code === "stale_execution_epoch") {
-        return { kind: "stale_epoch_rejected", status: 409 };
-      }
-      return { kind: "duplicate_in_flight", status: 409 };
-    }
-    case 410: {
-      const code = await readDispatchErrorCode(res, input.telemetry, cleanEnvelope.runId, 410);
-      if (code === "tenant_erased") {
-        return { kind: "runner_claimed_tenant_erased", status: 410 };
-      }
-      return { kind: "unexpected_status", status: 410 };
-    }
-    case 429:
-      await res.body?.cancel().catch(() => {
-        return;
-      });
-      return { kind: "retryable_upstream", status: 429 };
-    case 502:
-      await res.body?.cancel().catch(() => {
-        return;
-      });
-      return { kind: "retryable_upstream", status: 502 };
-    case 503:
-      await res.body?.cancel().catch(() => {
-        return;
-      });
-      return { kind: "retryable_upstream", status: 503 };
-    case 504:
-      await res.body?.cancel().catch(() => {
-        return;
-      });
-      return { kind: "reconcile_by_op_key", status: 504, reason: "gateway_timeout" };
-    case 524:
-      await res.body?.cancel().catch(() => {
-        return;
-      });
-      return { kind: "reconcile_by_op_key", status: 524, reason: "cloudflare_edge_timeout_524" };
-    default:
-      await res.body?.cancel().catch(() => {
-        return;
-      });
-      return { kind: "unexpected_status", status: res.status };
-  }
-}
-function isWaitForEventTimeoutError(err) {
-  if (!(err instanceof Error)) {
-    return false;
-  }
-  if (err.name === "WaitForEventTimeoutError" || err.name === "WorkflowTimeoutError") {
-    return true;
-  }
-  return /timed?\s*out\s+waiting\s+for\s+event|event\s+timeout\s+exceeded/i.test(err.message);
-}
-var NOOP_TELEMETRY = {
-  emit() {}
-};
-
-class FactoryRunWorkflow {
-  tunnelFetcher;
-  dispatchUrl;
-  accessClientId;
-  accessClientSecret;
-  hmacSecret;
-  runRepo;
-  telemetry;
-  reconciler;
-  isTenantErased;
-  nowMs;
-  constructor(deps) {
-    this.tunnelFetcher = deps.tunnelFetcher;
-    this.dispatchUrl = deps.dispatchUrl;
-    this.accessClientId = deps.accessClientId;
-    this.accessClientSecret = deps.accessClientSecret;
-    this.hmacSecret = deps.hmacSecret;
-    this.runRepo = deps.runRepo;
-    this.telemetry = deps.telemetry ?? NOOP_TELEMETRY;
-    this.reconciler = deps.reconciler;
-    this.isTenantErased = deps.isTenantErased;
-    this.nowMs = deps.nowMs ?? (() => Date.now());
-  }
-  async commitTerminalOutcome(params, targetStatus, terminationReason, options = {}) {
-    const tombstone = options.skipTombstoneRecheck === true ? undefined : this.isTenantErased;
-    const current = await this.runRepo.getRun(params.runId);
-    if (current === null) {
-      if (targetStatus === "cancelled" && terminationReason === "tenant_erased" || tombstone !== undefined && await tombstone(params.tenantId)) {
-        if (targetStatus !== "cancelled") {
-          this.telemetry.emit({
-            event: "workflow_tenant_erased_cancelled",
-            level: "warning",
-            reason: "tenant_erased",
-            surface: "workflow",
-            runId: params.runId
-          });
-        }
-        return "cancelled";
-      }
-      this.telemetry.emit({
-        event: "run_state_missing",
-        level: "error",
-        reason: "run_not_found",
-        surface: "workflow",
-        runId: params.runId
-      });
-      throw new Error(`RunStateRepository missing run ${params.runId}`);
-    }
-    if (current.executionEpoch !== params.executionEpoch) {
-      this.telemetry.emit({
-        event: "workflow_epoch_superseded",
-        level: "warning",
-        reason: "stale_execution_epoch",
-        surface: "workflow",
-        runId: params.runId
-      });
-      throw new GuardRefusalError("stale_execution_epoch", 409, "Run executionEpoch advanced before workflow outcome commit");
-    }
-    if (TERMINAL_STATUSES.has(current.status)) {
-      if (current.status === "succeeded" || current.status === "timed_out" || current.status === "failed" || current.status === "cancelled") {
-        return current.status;
-      }
-    }
-    let effectiveStatus = targetStatus;
-    let effectiveReason = terminationReason;
-    if (effectiveStatus !== "cancelled" && tombstone !== undefined && await tombstone(params.tenantId)) {
-      this.telemetry.emit({
-        event: "workflow_tenant_erased_cancelled",
-        level: "warning",
-        reason: "tenant_erased",
-        surface: "workflow",
-        runId: params.runId
-      });
-      effectiveStatus = "cancelled";
-      effectiveReason = "tenant_erased";
-    }
-    const res = await this.runRepo.transitionRun(params.runId, current.version, {
-      status: effectiveStatus,
-      ...effectiveReason !== undefined ? { terminationReason: effectiveReason } : {},
-      updatedAtIso: new Date(this.nowMs()).toISOString()
-    });
-    if (!res.ok) {
-      this.telemetry.emit({
-        event: "run_state_occ_conflict",
-        level: "error",
-        reason: res.reason,
-        surface: "workflow",
-        runId: params.runId
-      });
-      throw new Error(`RunStateRepository OCC conflict on ${params.runId}: ${res.reason}`);
-    }
-    return effectiveStatus;
-  }
-  async commitRunnerClaimedErasure(params, step, commitStepName) {
-    return step.do(commitStepName, async () => {
-      let tombstone = "unavailable";
-      if (this.isTenantErased !== undefined) {
-        try {
-          tombstone = await this.isTenantErased(params.tenantId) ? "erased" : "not_erased";
-        } catch {
-          tombstone = "error";
-        }
-      }
-      if (tombstone === "erased") {
-        const status = await this.commitTerminalOutcome(params, "cancelled", "tenant_erased");
-        if (status === "cancelled") {
-          this.telemetry.emit({
-            event: "workflow_tenant_erased_cancelled",
-            level: "warning",
-            reason: "tenant_erased",
-            surface: "workflow",
-            runId: params.runId
-          });
-        }
-        return status;
-      }
-      const status = await this.commitTerminalOutcome(params, "failed", "dispatch_runner_erased_unconfirmed", {
-        skipTombstoneRecheck: tombstone !== "not_erased"
-      });
-      if (status === "failed") {
-        this.telemetry.emit({
-          event: "dispatch_runner_erased_unconfirmed",
-          level: "error",
-          reason: `tombstone_${tombstone}`,
-          surface: "workflow",
-          runId: params.runId
-        });
-      }
-      return status;
-    });
-  }
-  async run(params, step) {
-    if (!Number.isSafeInteger(params.timeoutMs) || params.timeoutMs < 1 || params.timeoutMs > MAX_STAGE_TIMEOUT_MS) {
-      throw new GuardRefusalError("invalid_envelope_value", 400, "FactoryRunWorkflow requires bounded positive timeoutMs", { field: "timeoutMs" });
-    }
-    const dispatchStepName = params.stageAttempt === 1 ? "dispatch-stage" : `dispatch-stage-attempt-${params.stageAttempt}`;
-    const waitStepName = params.stageAttempt === 1 ? "wait-stage-completion" : `wait-stage-completion-attempt-${params.stageAttempt}`;
-    const commitStepName = params.stageAttempt === 1 ? "commit-run-outcome" : `commit-run-outcome-attempt-${params.stageAttempt}`;
-    const dispatchOutcome = await step.do(dispatchStepName, async () => {
-      if (this.isTenantErased !== undefined && await this.isTenantErased(params.tenantId)) {
-        return { kind: "tenant_erased", status: 410 };
-      }
-      return dispatchStageOverTunnel({
-        fetcher: this.tunnelFetcher,
-        dispatchUrl: this.dispatchUrl,
-        accessClientId: this.accessClientId,
-        accessClientSecret: this.accessClientSecret,
-        hmacSecret: this.hmacSecret,
-        nonce: crypto.randomUUID(),
-        nowMs: this.nowMs(),
-        payload: {
-          runId: params.runId,
-          tenantId: params.tenantId,
-          projectId: params.projectId,
-          repoId: params.repoId,
-          stage: params.stage,
-          stageAttempt: params.stageAttempt,
-          executionEpoch: params.executionEpoch,
-          opKey: params.opKey,
-          timeoutMs: params.timeoutMs
-        },
-        telemetry: this.telemetry
-      });
-    });
-    let effectiveDispatchOutcome = dispatchOutcome;
-    let recordedReconcileResult;
-    let proceedToWait = false;
-    switch (dispatchOutcome.kind) {
-      case "accepted":
-      case "duplicate_in_flight":
-        proceedToWait = true;
-        break;
-      case "reconcile_by_op_key": {
-        this.telemetry.emit({
-          event: "dispatch_reconcile_required",
-          level: "warning",
-          reason: dispatchOutcome.reason,
-          surface: "workflow",
-          runId: params.runId
-        });
-        if (this.reconciler === undefined) {
-          proceedToWait = true;
-          break;
-        }
-        const reconcileStepName = params.stageAttempt === 1 ? "reconcile-stage-by-opkey" : `reconcile-stage-by-opkey-attempt-${params.stageAttempt}`;
-        const reconcileResult = await step.do(reconcileStepName, async () => {
-          try {
-            return await this.reconciler.reconcileByOpKey({
-              runId: params.runId,
-              tenantId: params.tenantId,
-              projectId: params.projectId,
-              repoId: params.repoId,
-              stage: params.stage,
-              stageAttempt: params.stageAttempt,
-              executionEpoch: params.executionEpoch,
-              opKey: params.opKey
-            });
-          } catch {
-            return { kind: "probe_error", reason: "reconcile_probe_threw" };
-          }
-        });
-        recordedReconcileResult = reconcileResult;
-        if (reconcileResult.kind !== "probe_error" && reconcileResult.opKey !== params.opKey) {
-          const mismatchResult = {
-            kind: "probe_error",
-            reason: "reconcile_op_key_mismatch"
-          };
-          this.telemetry.emit({
-            event: "dispatch_reconcile_failed",
-            level: "error",
-            reason: "reconcile_op_key_mismatch",
-            surface: "workflow",
-            runId: params.runId
-          });
-          const finalStatus = await step.do(commitStepName, async () => this.commitTerminalOutcome(params, "failed", "reconcile_op_key_mismatch"));
-          return {
-            status: finalStatus,
-            dispatchOutcome: effectiveDispatchOutcome,
-            reconcileResult: mismatchResult
-          };
-        }
-        switch (reconcileResult.kind) {
-          case "found_running":
-            proceedToWait = true;
-            break;
-          case "found_completed": {
-            const target = reconcileResult.outcome === "succeeded" ? "succeeded" : "failed";
-            const finalStatus = await step.do(commitStepName, async () => this.commitTerminalOutcome(params, target, target === "failed" ? "reconciled_remote_failure" : undefined));
-            return { status: finalStatus, dispatchOutcome: effectiveDispatchOutcome, reconcileResult };
-          }
-          case "not_found": {
-            const retryStepName = params.stageAttempt === 1 ? "redispatch-stage-after-reconcile" : `redispatch-stage-after-reconcile-attempt-${params.stageAttempt}`;
-            const retryOutcome = await step.do(retryStepName, async () => {
-              if (this.isTenantErased !== undefined && await this.isTenantErased(params.tenantId)) {
-                return { kind: "tenant_erased", status: 410 };
-              }
-              return dispatchStageOverTunnel({
-                fetcher: this.tunnelFetcher,
-                dispatchUrl: this.dispatchUrl,
-                accessClientId: this.accessClientId,
-                accessClientSecret: this.accessClientSecret,
-                hmacSecret: this.hmacSecret,
-                nonce: crypto.randomUUID(),
-                nowMs: this.nowMs(),
-                payload: {
-                  runId: params.runId,
-                  tenantId: params.tenantId,
-                  projectId: params.projectId,
-                  repoId: params.repoId,
-                  stage: params.stage,
-                  stageAttempt: params.stageAttempt,
-                  executionEpoch: params.executionEpoch,
-                  opKey: params.opKey,
-                  timeoutMs: params.timeoutMs
-                },
-                telemetry: this.telemetry
-              });
-            });
-            effectiveDispatchOutcome = retryOutcome;
-            switch (retryOutcome.kind) {
-              case "tenant_erased": {
-                this.telemetry.emit({
-                  event: "workflow_tenant_erased_cancelled",
-                  level: "warning",
-                  reason: "tenant_erased",
-                  surface: "workflow",
-                  runId: params.runId
-                });
-                const finalStatus = await step.do(commitStepName, async () => this.commitTerminalOutcome(params, "cancelled", "tenant_erased"));
-                return { status: finalStatus, dispatchOutcome: effectiveDispatchOutcome, reconcileResult };
-              }
-              case "runner_claimed_tenant_erased": {
-                const finalStatus = await this.commitRunnerClaimedErasure(params, step, commitStepName);
-                return { status: finalStatus, dispatchOutcome: effectiveDispatchOutcome, reconcileResult };
-              }
-              case "accepted":
-              case "duplicate_in_flight":
-              case "reconcile_by_op_key":
-                proceedToWait = true;
-                break;
-              case "unexpected_sync_200":
-              case "auth_rejected":
-              case "access_or_waf_blocked":
-              case "stale_epoch_rejected":
-              case "retryable_upstream":
-              case "transport_or_redirect_error":
-              case "unexpected_status": {
-                this.telemetry.emit({
-                  event: "dispatch_failed",
-                  level: "error",
-                  reason: `redispatch_${retryOutcome.kind}`,
-                  surface: "workflow",
-                  runId: params.runId,
-                  ...retryOutcome.kind === "unexpected_status" ? { extra: { status: retryOutcome.status } } : {}
-                });
-                const finalStatus = await step.do(commitStepName, async () => this.commitTerminalOutcome(params, "failed", `redispatch_${retryOutcome.kind}`));
-                return { status: finalStatus, dispatchOutcome: effectiveDispatchOutcome, reconcileResult };
-              }
-              default: {
-                const _exhaustiveRetry = retryOutcome;
-                throw new Error(`Unhandled redispatch outcome: ${JSON.stringify(_exhaustiveRetry)}`);
-              }
-            }
-            break;
-          }
-          case "probe_error": {
-            this.telemetry.emit({
-              event: "dispatch_reconcile_failed",
-              level: "error",
-              reason: reconcileResult.reason,
-              surface: "workflow",
-              runId: params.runId
-            });
-            const finalStatus = await step.do(commitStepName, async () => this.commitTerminalOutcome(params, "failed", "reconcile_probe_error"));
-            return { status: finalStatus, dispatchOutcome: effectiveDispatchOutcome, reconcileResult };
-          }
-          default: {
-            const _exhaustiveReconcile = reconcileResult;
-            throw new Error(`Unhandled reconcile result: ${JSON.stringify(_exhaustiveReconcile)}`);
-          }
-        }
-        break;
-      }
-      case "tenant_erased": {
-        this.telemetry.emit({
-          event: "workflow_tenant_erased_cancelled",
-          level: "warning",
-          reason: "tenant_erased",
-          surface: "workflow",
-          runId: params.runId
-        });
-        const finalStatus = await step.do(commitStepName, async () => this.commitTerminalOutcome(params, "cancelled", "tenant_erased"));
-        return {
-          status: finalStatus,
-          dispatchOutcome: effectiveDispatchOutcome,
-          ...recordedReconcileResult !== undefined ? { reconcileResult: recordedReconcileResult } : {}
-        };
-      }
-      case "runner_claimed_tenant_erased": {
-        const finalStatus = await this.commitRunnerClaimedErasure(params, step, commitStepName);
-        return {
-          status: finalStatus,
-          dispatchOutcome: effectiveDispatchOutcome,
-          ...recordedReconcileResult !== undefined ? { reconcileResult: recordedReconcileResult } : {}
-        };
-      }
-      case "unexpected_sync_200":
-      case "auth_rejected":
-      case "access_or_waf_blocked":
-      case "stale_epoch_rejected":
-      case "retryable_upstream":
-      case "transport_or_redirect_error":
-      case "unexpected_status": {
-        this.telemetry.emit({
-          event: "dispatch_failed",
-          level: "error",
-          reason: dispatchOutcome.kind,
-          surface: "workflow",
-          runId: params.runId,
-          ...dispatchOutcome.kind === "unexpected_status" ? { extra: { status: dispatchOutcome.status } } : {}
-        });
-        const finalStatus = await step.do(commitStepName, async () => this.commitTerminalOutcome(params, "failed", `dispatch_${dispatchOutcome.kind}`));
-        return {
-          status: finalStatus,
-          dispatchOutcome: effectiveDispatchOutcome,
-          ...recordedReconcileResult !== undefined ? { reconcileResult: recordedReconcileResult } : {}
-        };
-      }
-      default: {
-        const _exhaustive = dispatchOutcome;
-        throw new Error(`Unhandled dispatch outcome: ${JSON.stringify(_exhaustive)}`);
-      }
-    }
-    if (!proceedToWait) {
-      return {
-        status: "failed",
-        dispatchOutcome: effectiveDispatchOutcome,
-        ...recordedReconcileResult !== undefined ? { reconcileResult: recordedReconcileResult } : {}
-      };
-    }
-    const normalizedEventType = normalizeWorkflowEventType("stage.completed");
-    let eventResult;
-    try {
-      eventResult = await step.waitForEvent(waitStepName, {
-        type: normalizedEventType,
-        timeout: params.timeoutMs
-      });
-    } catch (err) {
-      if (!isWaitForEventTimeoutError(err)) {
-        throw err;
-      }
-      this.telemetry.emit({
-        event: "workflow_timed_out",
-        level: "warning",
-        reason: "ttl_exceeded",
-        surface: "workflow",
-        runId: params.runId,
-        extra: {
-          stage: params.stage,
-          stageAttempt: params.stageAttempt,
-          normalizedEventType
-        }
-      });
-      const finalStatus = await step.do(commitStepName, async () => this.commitTerminalOutcome(params, "timed_out", "ttl_exceeded"));
-      return {
-        status: finalStatus,
-        dispatchOutcome: effectiveDispatchOutcome,
-        ...recordedReconcileResult !== undefined ? { reconcileResult: recordedReconcileResult } : {}
-      };
-    }
-    const cleanCallback = assertMinimalOrchestratorPayload(eventResult.payload, "workflow", this.telemetry);
-    if (cleanCallback.runId !== params.runId || cleanCallback.tenantId !== params.tenantId || cleanCallback.projectId !== params.projectId || cleanCallback.stage !== params.stage || cleanCallback.stageAttempt !== params.stageAttempt || cleanCallback.executionEpoch !== params.executionEpoch || cleanCallback.opKey !== params.opKey) {
-      throw new GuardRefusalError("callback_field_mismatch", 409, "Workflow callback payload fields do not match active stage execution ownership");
-    }
-    const targetStatus = cleanCallback.outcome === "failed" || cleanCallback.status === "failed" ? "failed" : "succeeded";
-    const finalStatus = await step.do(commitStepName, async () => this.commitTerminalOutcome(params, targetStatus, targetStatus === "failed" ? "stage_failed" : undefined));
-    return {
-      status: finalStatus,
-      dispatchOutcome: effectiveDispatchOutcome,
-      callbackEnvelope: cleanCallback,
-      ...recordedReconcileResult !== undefined ? { reconcileResult: recordedReconcileResult } : {}
-    };
-  }
-}
-
-class CloudflareOrchestratorAdapter {
-  providerId = "cloudflare-workflows-eu";
-  binding;
-  jurisdiction;
-  telemetry;
-  runRepo;
-  nowMs;
-  constructor(binding, jurisdiction, telemetry, runRepo, nowMs) {
-    this.binding = binding;
-    this.jurisdiction = jurisdiction;
-    this.telemetry = telemetry;
-    this.runRepo = runRepo;
-    this.nowMs = nowMs ?? (() => Date.now());
-  }
-  async startRun(input) {
-    const cleanParams = assertMinimalOrchestratorPayload({
-      runId: input.runId,
-      tenantId: input.tenantId,
-      projectId: input.projectId,
-      repoId: input.repoId,
-      stage: input.stage,
-      stageAttempt: input.stageAttempt,
-      executionEpoch: input.executionEpoch,
-      opKey: input.opKey,
-      timeoutMs: input.timeoutMs
-    }, "workflow", this.telemetry);
-    const instance = await this.binding.create({
-      id: input.runId,
-      params: cleanParams,
-      jurisdiction: this.jurisdiction
-    });
-    return { instanceId: instance.id };
-  }
-  async deliverEvent(input) {
-    const cleanPayload = assertMinimalOrchestratorPayload(input.payload, "workflow", this.telemetry);
-    const normalizedType = normalizeWorkflowEventType(input.domainEventType);
-    const instance = await this.binding.get(input.runId);
-    await instance.sendEvent({ type: normalizedType, payload: cleanPayload });
-    return { normalizedType };
-  }
-  async cancelRun(runId) {
-    try {
-      const instance = await this.binding.get(runId);
-      await instance.terminate();
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      if (/not[_ ]found|already[_ ]terminated|cannot terminate/i.test(msg)) {
-        this.telemetry?.emit({
-          event: "workflow_cancel_already_absent",
-          level: "warning",
-          reason: "workflow_instance_absent",
-          surface: "workflow",
-          runId
-        });
-      } else {
-        throw err;
-      }
-    }
-    if (this.runRepo !== undefined) {
-      const current = await this.runRepo.getRun(runId);
-      if (current !== null && !TERMINAL_STATUSES.has(current.status)) {
-        const res = await this.runRepo.transitionRun(runId, current.version, {
-          status: "cancelled",
-          terminationReason: "cancelled_by_caller",
-          updatedAtIso: new Date(this.nowMs()).toISOString()
-        });
-        if (!res.ok) {
-          const latest = await this.runRepo.getRun(runId);
-          if (latest !== null && TERMINAL_STATUSES.has(latest.status)) {
-            return;
-          }
-          this.telemetry?.emit({
-            event: "run_state_occ_conflict",
-            level: "error",
-            reason: res.reason,
-            surface: "workflow",
-            runId
-          });
-          throw new Error(`cancelRun OCC conflict for ${runId}: ${res.reason}`);
-        }
-      }
-    }
-  }
 }
 
 // src/main-guard-do.ts
@@ -3413,6 +2734,699 @@ function createDefaultSentrySink(nowMs, component = "factory-orchestrator") {
       }
     }
   };
+}
+
+// src/workflow.ts
+var CF_EVENT_TYPE_RE = /^[a-zA-Z0-9_][a-zA-Z0-9-_]*$/;
+var CF_EVENT_TYPE_MAX_LEN = 100;
+var DOMAIN_EVENT_RE = /^[a-zA-Z0-9_][a-zA-Z0-9._-]*$/;
+var DEFAULT_DISPATCH_TIMEOUT_MS = 30000;
+var TERMINAL_STATUSES = new Set([
+  "succeeded",
+  "failed",
+  "timed_out",
+  "cancelled"
+]);
+function normalizeWorkflowEventType(domainEvent) {
+  if (domainEvent.length === 0 || CONTROL_OR_SEP_RE.test(domainEvent) || !DOMAIN_EVENT_RE.test(domainEvent)) {
+    throw new GuardRefusalError("invalid_event_type", 400, "Domain event type violates allowed grammar");
+  }
+  let out = "";
+  for (let i = 0;i < domainEvent.length; i += 1) {
+    const ch = domainEvent[i];
+    if (ch === "_") {
+      out += "__";
+    } else if (ch === "-") {
+      out += "_-";
+    } else if (ch === ".") {
+      out += "-";
+    } else if (ch !== undefined) {
+      out += ch;
+    }
+  }
+  if (out.length > CF_EVENT_TYPE_MAX_LEN) {
+    throw new GuardRefusalError("event_type_too_long", 400, `Normalized workflow event type exceeds ${CF_EVENT_TYPE_MAX_LEN} chars`, { length: out.length });
+  }
+  if (!CF_EVENT_TYPE_RE.test(out)) {
+    throw new GuardRefusalError("invalid_event_type", 400, "Normalized workflow event type failed Cloudflare regex");
+  }
+  return out;
+}
+var DISPATCH_ERROR_BODY_CAP_BYTES = 65536;
+async function readDispatchErrorCode(res, telemetry, runId, status) {
+  const event = status === 409 ? "dispatch_409_unparseable_body" : "dispatch_410_unparseable_body";
+  const bodyRead = await readBoundedResponseText(res, DISPATCH_ERROR_BODY_CAP_BYTES);
+  if (!bodyRead.ok) {
+    telemetry?.emit({ event, level: "warning", reason: bodyRead.reason, surface: "workflow", runId });
+    return "";
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(bodyRead.text);
+  } catch {
+    telemetry?.emit({ event, level: "warning", surface: "workflow", runId });
+    return "";
+  }
+  return isRecord(parsed) && typeof parsed["code"] === "string" ? parsed["code"] : "";
+}
+async function dispatchStageOverTunnel(input) {
+  const url = new URL(input.dispatchUrl);
+  const isLoopback = url.hostname === "127.0.0.1" || url.hostname === "localhost";
+  if (url.protocol !== "https:" && !(input.allowLoopbackHttpForTest === true && isLoopback && url.protocol === "http:")) {
+    throw new GuardRefusalError("invalid_url_scheme", 400, "Tunnel dispatch URL must use https://", { protocol: url.protocol });
+  }
+  const cleanEnvelope = assertMinimalOrchestratorPayload(input.payload, "workflow", input.telemetry);
+  const opKey = cleanEnvelope.opKey ?? `${cleanEnvelope.runId}:${cleanEnvelope.stage ?? "stage"}:${cleanEnvelope.stageAttempt ?? 1}`;
+  const executionEpoch = String(cleanEnvelope.executionEpoch ?? 0);
+  const timestampSec = String(Math.floor(input.nowMs / 1000));
+  const bodyText = JSON.stringify(cleanEnvelope);
+  const bodyBytes = UTF8_ENCODER.encode(bodyText);
+  const signature = await createCanonicalHmacHeader({
+    secret: input.hmacSecret,
+    direction: "worker-to-runner",
+    method: "POST",
+    path: url.pathname,
+    timestampSec,
+    nonce: input.nonce,
+    opKey,
+    executionEpoch,
+    bodyBytes
+  });
+  let res;
+  try {
+    res = await input.fetcher.fetch(input.dispatchUrl, {
+      method: "POST",
+      redirect: "error",
+      signal: AbortSignal.timeout(input.timeoutMs ?? DEFAULT_DISPATCH_TIMEOUT_MS),
+      headers: {
+        "content-type": "application/json",
+        "cf-access-client-id": input.accessClientId,
+        "cf-access-client-secret": input.accessClientSecret,
+        "soleur-op-key": opKey,
+        "x-soleur-timestamp": timestampSec,
+        "x-soleur-nonce": input.nonce,
+        "x-soleur-execution-epoch": executionEpoch,
+        "x-soleur-signature": signature
+      },
+      body: bodyText
+    });
+  } catch (err) {
+    if (err instanceof Error && (err.name === "TimeoutError" || err.name === "AbortError")) {
+      return { kind: "reconcile_by_op_key", status: 0, reason: "client_dispatch_timeout" };
+    }
+    return {
+      kind: "transport_or_redirect_error",
+      reason: err instanceof Error ? err.name : "unknown_transport_error"
+    };
+  }
+  switch (res.status) {
+    case 202:
+      await res.body?.cancel().catch(() => {
+        return;
+      });
+      return { kind: "accepted", status: 202 };
+    case 200:
+      await res.body?.cancel().catch(() => {
+        return;
+      });
+      return { kind: "unexpected_sync_200", status: 200 };
+    case 401:
+      await res.body?.cancel().catch(() => {
+        return;
+      });
+      return { kind: "auth_rejected", status: 401 };
+    case 403:
+      await res.body?.cancel().catch(() => {
+        return;
+      });
+      return { kind: "access_or_waf_blocked", status: 403 };
+    case 409: {
+      const code = await readDispatchErrorCode(res, input.telemetry, cleanEnvelope.runId, 409);
+      if (code === "stale_execution_epoch") {
+        return { kind: "stale_epoch_rejected", status: 409 };
+      }
+      return { kind: "duplicate_in_flight", status: 409 };
+    }
+    case 410: {
+      const code = await readDispatchErrorCode(res, input.telemetry, cleanEnvelope.runId, 410);
+      if (code === "tenant_erased") {
+        return { kind: "runner_claimed_tenant_erased", status: 410 };
+      }
+      return { kind: "unexpected_status", status: 410 };
+    }
+    case 429:
+      await res.body?.cancel().catch(() => {
+        return;
+      });
+      return { kind: "retryable_upstream", status: 429 };
+    case 502:
+      await res.body?.cancel().catch(() => {
+        return;
+      });
+      return { kind: "retryable_upstream", status: 502 };
+    case 503:
+      await res.body?.cancel().catch(() => {
+        return;
+      });
+      return { kind: "retryable_upstream", status: 503 };
+    case 504:
+      await res.body?.cancel().catch(() => {
+        return;
+      });
+      return { kind: "reconcile_by_op_key", status: 504, reason: "gateway_timeout" };
+    case 524:
+      await res.body?.cancel().catch(() => {
+        return;
+      });
+      return { kind: "reconcile_by_op_key", status: 524, reason: "cloudflare_edge_timeout_524" };
+    default:
+      await res.body?.cancel().catch(() => {
+        return;
+      });
+      return { kind: "unexpected_status", status: res.status };
+  }
+}
+function isWaitForEventTimeoutError(err) {
+  if (!(err instanceof Error)) {
+    return false;
+  }
+  if (err.name === "WaitForEventTimeoutError" || err.name === "WorkflowTimeoutError") {
+    return true;
+  }
+  return /timed?\s*out\s+waiting\s+for\s+event|event\s+timeout\s+exceeded/i.test(err.message);
+}
+var NOOP_TELEMETRY = {
+  emit() {}
+};
+
+class FactoryRunWorkflow {
+  tunnelFetcher;
+  dispatchUrl;
+  accessClientId;
+  accessClientSecret;
+  hmacSecret;
+  runRepo;
+  telemetry;
+  reconciler;
+  isTenantErased;
+  nowMs;
+  constructor(deps) {
+    this.tunnelFetcher = deps.tunnelFetcher;
+    this.dispatchUrl = deps.dispatchUrl;
+    this.accessClientId = deps.accessClientId;
+    this.accessClientSecret = deps.accessClientSecret;
+    this.hmacSecret = deps.hmacSecret;
+    this.runRepo = deps.runRepo;
+    this.telemetry = deps.telemetry ?? NOOP_TELEMETRY;
+    this.reconciler = deps.reconciler;
+    this.isTenantErased = deps.isTenantErased;
+    this.nowMs = deps.nowMs ?? (() => Date.now());
+  }
+  async commitTerminalOutcome(params, targetStatus, terminationReason, options = {}) {
+    const tombstone = options.skipTombstoneRecheck === true ? undefined : this.isTenantErased;
+    const current = await this.runRepo.getRun(params.runId);
+    if (current === null) {
+      if (targetStatus === "cancelled" && terminationReason === "tenant_erased" || tombstone !== undefined && await tombstone(params.tenantId)) {
+        if (targetStatus !== "cancelled") {
+          this.telemetry.emit({
+            event: "workflow_tenant_erased_cancelled",
+            level: "warning",
+            reason: "tenant_erased",
+            surface: "workflow",
+            runId: params.runId
+          });
+        }
+        return "cancelled";
+      }
+      this.telemetry.emit({
+        event: "run_state_missing",
+        level: "error",
+        reason: "run_not_found",
+        surface: "workflow",
+        runId: params.runId
+      });
+      throw new Error(`RunStateRepository missing run ${params.runId}`);
+    }
+    if (current.executionEpoch !== params.executionEpoch) {
+      this.telemetry.emit({
+        event: "workflow_epoch_superseded",
+        level: "warning",
+        reason: "stale_execution_epoch",
+        surface: "workflow",
+        runId: params.runId
+      });
+      throw new GuardRefusalError("stale_execution_epoch", 409, "Run executionEpoch advanced before workflow outcome commit");
+    }
+    if (TERMINAL_STATUSES.has(current.status)) {
+      if (current.status === "succeeded" || current.status === "timed_out" || current.status === "failed" || current.status === "cancelled") {
+        return current.status;
+      }
+    }
+    let effectiveStatus = targetStatus;
+    let effectiveReason = terminationReason;
+    if (effectiveStatus !== "cancelled" && tombstone !== undefined && await tombstone(params.tenantId)) {
+      this.telemetry.emit({
+        event: "workflow_tenant_erased_cancelled",
+        level: "warning",
+        reason: "tenant_erased",
+        surface: "workflow",
+        runId: params.runId
+      });
+      effectiveStatus = "cancelled";
+      effectiveReason = "tenant_erased";
+    }
+    const res = await this.runRepo.transitionRun(params.runId, current.version, {
+      status: effectiveStatus,
+      ...effectiveReason !== undefined ? { terminationReason: effectiveReason } : {},
+      updatedAtIso: new Date(this.nowMs()).toISOString()
+    });
+    if (!res.ok) {
+      this.telemetry.emit({
+        event: "run_state_occ_conflict",
+        level: "error",
+        reason: res.reason,
+        surface: "workflow",
+        runId: params.runId
+      });
+      throw new Error(`RunStateRepository OCC conflict on ${params.runId}: ${res.reason}`);
+    }
+    return effectiveStatus;
+  }
+  async commitRunnerClaimedErasure(params, step, commitStepName) {
+    return step.do(commitStepName, async () => {
+      let tombstone = "unavailable";
+      if (this.isTenantErased !== undefined) {
+        try {
+          tombstone = await this.isTenantErased(params.tenantId) ? "erased" : "not_erased";
+        } catch {
+          tombstone = "error";
+        }
+      }
+      if (tombstone === "erased") {
+        const status = await this.commitTerminalOutcome(params, "cancelled", "tenant_erased");
+        if (status === "cancelled") {
+          this.telemetry.emit({
+            event: "workflow_tenant_erased_cancelled",
+            level: "warning",
+            reason: "tenant_erased",
+            surface: "workflow",
+            runId: params.runId
+          });
+        }
+        return status;
+      }
+      const status = await this.commitTerminalOutcome(params, "failed", "dispatch_runner_erased_unconfirmed", {
+        skipTombstoneRecheck: tombstone !== "not_erased"
+      });
+      if (status === "failed") {
+        this.telemetry.emit({
+          event: "dispatch_runner_erased_unconfirmed",
+          level: "error",
+          reason: `tombstone_${tombstone}`,
+          surface: "workflow",
+          runId: params.runId
+        });
+      }
+      return status;
+    });
+  }
+  async run(params, step) {
+    if (!Number.isSafeInteger(params.timeoutMs) || params.timeoutMs < 1 || params.timeoutMs > MAX_STAGE_TIMEOUT_MS) {
+      throw new GuardRefusalError("invalid_envelope_value", 400, "FactoryRunWorkflow requires bounded positive timeoutMs", { field: "timeoutMs" });
+    }
+    const dispatchStepName = params.stageAttempt === 1 ? "dispatch-stage" : `dispatch-stage-attempt-${params.stageAttempt}`;
+    const waitStepName = params.stageAttempt === 1 ? "wait-stage-completion" : `wait-stage-completion-attempt-${params.stageAttempt}`;
+    const commitStepName = params.stageAttempt === 1 ? "commit-run-outcome" : `commit-run-outcome-attempt-${params.stageAttempt}`;
+    const dispatchOutcome = await step.do(dispatchStepName, async () => {
+      if (this.isTenantErased !== undefined && await this.isTenantErased(params.tenantId)) {
+        return { kind: "tenant_erased", status: 410 };
+      }
+      return dispatchStageOverTunnel({
+        fetcher: this.tunnelFetcher,
+        dispatchUrl: this.dispatchUrl,
+        accessClientId: this.accessClientId,
+        accessClientSecret: this.accessClientSecret,
+        hmacSecret: this.hmacSecret,
+        nonce: crypto.randomUUID(),
+        nowMs: this.nowMs(),
+        payload: {
+          runId: params.runId,
+          tenantId: params.tenantId,
+          projectId: params.projectId,
+          repoId: params.repoId,
+          stage: params.stage,
+          stageAttempt: params.stageAttempt,
+          executionEpoch: params.executionEpoch,
+          opKey: params.opKey,
+          timeoutMs: params.timeoutMs
+        },
+        telemetry: this.telemetry
+      });
+    });
+    let effectiveDispatchOutcome = dispatchOutcome;
+    let recordedReconcileResult;
+    let proceedToWait = false;
+    switch (dispatchOutcome.kind) {
+      case "accepted":
+      case "duplicate_in_flight":
+        proceedToWait = true;
+        break;
+      case "reconcile_by_op_key": {
+        this.telemetry.emit({
+          event: "dispatch_reconcile_required",
+          level: "warning",
+          reason: dispatchOutcome.reason,
+          surface: "workflow",
+          runId: params.runId
+        });
+        if (this.reconciler === undefined) {
+          proceedToWait = true;
+          break;
+        }
+        const reconcileStepName = params.stageAttempt === 1 ? "reconcile-stage-by-opkey" : `reconcile-stage-by-opkey-attempt-${params.stageAttempt}`;
+        const reconcileResult = await step.do(reconcileStepName, async () => {
+          try {
+            return await this.reconciler.reconcileByOpKey({
+              runId: params.runId,
+              tenantId: params.tenantId,
+              projectId: params.projectId,
+              repoId: params.repoId,
+              stage: params.stage,
+              stageAttempt: params.stageAttempt,
+              executionEpoch: params.executionEpoch,
+              opKey: params.opKey
+            });
+          } catch {
+            return { kind: "probe_error", reason: "reconcile_probe_threw" };
+          }
+        });
+        recordedReconcileResult = reconcileResult;
+        if (reconcileResult.kind !== "probe_error" && reconcileResult.opKey !== params.opKey) {
+          const mismatchResult = {
+            kind: "probe_error",
+            reason: "reconcile_op_key_mismatch"
+          };
+          this.telemetry.emit({
+            event: "dispatch_reconcile_failed",
+            level: "error",
+            reason: "reconcile_op_key_mismatch",
+            surface: "workflow",
+            runId: params.runId
+          });
+          const finalStatus = await step.do(commitStepName, async () => this.commitTerminalOutcome(params, "failed", "reconcile_op_key_mismatch"));
+          return {
+            status: finalStatus,
+            dispatchOutcome: effectiveDispatchOutcome,
+            reconcileResult: mismatchResult
+          };
+        }
+        switch (reconcileResult.kind) {
+          case "found_running":
+            proceedToWait = true;
+            break;
+          case "found_completed": {
+            const target = reconcileResult.outcome === "succeeded" ? "succeeded" : "failed";
+            const finalStatus = await step.do(commitStepName, async () => this.commitTerminalOutcome(params, target, target === "failed" ? "reconciled_remote_failure" : undefined));
+            return { status: finalStatus, dispatchOutcome: effectiveDispatchOutcome, reconcileResult };
+          }
+          case "not_found": {
+            const retryStepName = params.stageAttempt === 1 ? "redispatch-stage-after-reconcile" : `redispatch-stage-after-reconcile-attempt-${params.stageAttempt}`;
+            const retryOutcome = await step.do(retryStepName, async () => {
+              if (this.isTenantErased !== undefined && await this.isTenantErased(params.tenantId)) {
+                return { kind: "tenant_erased", status: 410 };
+              }
+              return dispatchStageOverTunnel({
+                fetcher: this.tunnelFetcher,
+                dispatchUrl: this.dispatchUrl,
+                accessClientId: this.accessClientId,
+                accessClientSecret: this.accessClientSecret,
+                hmacSecret: this.hmacSecret,
+                nonce: crypto.randomUUID(),
+                nowMs: this.nowMs(),
+                payload: {
+                  runId: params.runId,
+                  tenantId: params.tenantId,
+                  projectId: params.projectId,
+                  repoId: params.repoId,
+                  stage: params.stage,
+                  stageAttempt: params.stageAttempt,
+                  executionEpoch: params.executionEpoch,
+                  opKey: params.opKey,
+                  timeoutMs: params.timeoutMs
+                },
+                telemetry: this.telemetry
+              });
+            });
+            effectiveDispatchOutcome = retryOutcome;
+            switch (retryOutcome.kind) {
+              case "tenant_erased": {
+                this.telemetry.emit({
+                  event: "workflow_tenant_erased_cancelled",
+                  level: "warning",
+                  reason: "tenant_erased",
+                  surface: "workflow",
+                  runId: params.runId
+                });
+                const finalStatus = await step.do(commitStepName, async () => this.commitTerminalOutcome(params, "cancelled", "tenant_erased"));
+                return { status: finalStatus, dispatchOutcome: effectiveDispatchOutcome, reconcileResult };
+              }
+              case "runner_claimed_tenant_erased": {
+                const finalStatus = await this.commitRunnerClaimedErasure(params, step, commitStepName);
+                return { status: finalStatus, dispatchOutcome: effectiveDispatchOutcome, reconcileResult };
+              }
+              case "accepted":
+              case "duplicate_in_flight":
+              case "reconcile_by_op_key":
+                proceedToWait = true;
+                break;
+              case "unexpected_sync_200":
+              case "auth_rejected":
+              case "access_or_waf_blocked":
+              case "stale_epoch_rejected":
+              case "retryable_upstream":
+              case "transport_or_redirect_error":
+              case "unexpected_status": {
+                this.telemetry.emit({
+                  event: "dispatch_failed",
+                  level: "error",
+                  reason: `redispatch_${retryOutcome.kind}`,
+                  surface: "workflow",
+                  runId: params.runId,
+                  ...retryOutcome.kind === "unexpected_status" ? { extra: { status: retryOutcome.status } } : {}
+                });
+                const finalStatus = await step.do(commitStepName, async () => this.commitTerminalOutcome(params, "failed", `redispatch_${retryOutcome.kind}`));
+                return { status: finalStatus, dispatchOutcome: effectiveDispatchOutcome, reconcileResult };
+              }
+              default: {
+                const _exhaustiveRetry = retryOutcome;
+                throw new Error(`Unhandled redispatch outcome: ${JSON.stringify(_exhaustiveRetry)}`);
+              }
+            }
+            break;
+          }
+          case "probe_error": {
+            this.telemetry.emit({
+              event: "dispatch_reconcile_failed",
+              level: "error",
+              reason: reconcileResult.reason,
+              surface: "workflow",
+              runId: params.runId
+            });
+            const finalStatus = await step.do(commitStepName, async () => this.commitTerminalOutcome(params, "failed", "reconcile_probe_error"));
+            return { status: finalStatus, dispatchOutcome: effectiveDispatchOutcome, reconcileResult };
+          }
+          default: {
+            const _exhaustiveReconcile = reconcileResult;
+            throw new Error(`Unhandled reconcile result: ${JSON.stringify(_exhaustiveReconcile)}`);
+          }
+        }
+        break;
+      }
+      case "tenant_erased": {
+        this.telemetry.emit({
+          event: "workflow_tenant_erased_cancelled",
+          level: "warning",
+          reason: "tenant_erased",
+          surface: "workflow",
+          runId: params.runId
+        });
+        const finalStatus = await step.do(commitStepName, async () => this.commitTerminalOutcome(params, "cancelled", "tenant_erased"));
+        return {
+          status: finalStatus,
+          dispatchOutcome: effectiveDispatchOutcome,
+          ...recordedReconcileResult !== undefined ? { reconcileResult: recordedReconcileResult } : {}
+        };
+      }
+      case "runner_claimed_tenant_erased": {
+        const finalStatus = await this.commitRunnerClaimedErasure(params, step, commitStepName);
+        return {
+          status: finalStatus,
+          dispatchOutcome: effectiveDispatchOutcome,
+          ...recordedReconcileResult !== undefined ? { reconcileResult: recordedReconcileResult } : {}
+        };
+      }
+      case "unexpected_sync_200":
+      case "auth_rejected":
+      case "access_or_waf_blocked":
+      case "stale_epoch_rejected":
+      case "retryable_upstream":
+      case "transport_or_redirect_error":
+      case "unexpected_status": {
+        this.telemetry.emit({
+          event: "dispatch_failed",
+          level: "error",
+          reason: dispatchOutcome.kind,
+          surface: "workflow",
+          runId: params.runId,
+          ...dispatchOutcome.kind === "unexpected_status" ? { extra: { status: dispatchOutcome.status } } : {}
+        });
+        const finalStatus = await step.do(commitStepName, async () => this.commitTerminalOutcome(params, "failed", `dispatch_${dispatchOutcome.kind}`));
+        return {
+          status: finalStatus,
+          dispatchOutcome: effectiveDispatchOutcome,
+          ...recordedReconcileResult !== undefined ? { reconcileResult: recordedReconcileResult } : {}
+        };
+      }
+      default: {
+        const _exhaustive = dispatchOutcome;
+        throw new Error(`Unhandled dispatch outcome: ${JSON.stringify(_exhaustive)}`);
+      }
+    }
+    if (!proceedToWait) {
+      return {
+        status: "failed",
+        dispatchOutcome: effectiveDispatchOutcome,
+        ...recordedReconcileResult !== undefined ? { reconcileResult: recordedReconcileResult } : {}
+      };
+    }
+    const normalizedEventType = normalizeWorkflowEventType("stage.completed");
+    let eventResult;
+    try {
+      eventResult = await step.waitForEvent(waitStepName, {
+        type: normalizedEventType,
+        timeout: params.timeoutMs
+      });
+    } catch (err) {
+      if (!isWaitForEventTimeoutError(err)) {
+        throw err;
+      }
+      this.telemetry.emit({
+        event: "workflow_timed_out",
+        level: "warning",
+        reason: "ttl_exceeded",
+        surface: "workflow",
+        runId: params.runId,
+        extra: {
+          stage: params.stage,
+          stageAttempt: params.stageAttempt,
+          normalizedEventType
+        }
+      });
+      const finalStatus = await step.do(commitStepName, async () => this.commitTerminalOutcome(params, "timed_out", "ttl_exceeded"));
+      return {
+        status: finalStatus,
+        dispatchOutcome: effectiveDispatchOutcome,
+        ...recordedReconcileResult !== undefined ? { reconcileResult: recordedReconcileResult } : {}
+      };
+    }
+    const cleanCallback = assertMinimalOrchestratorPayload(eventResult.payload, "workflow", this.telemetry);
+    if (cleanCallback.runId !== params.runId || cleanCallback.tenantId !== params.tenantId || cleanCallback.projectId !== params.projectId || cleanCallback.stage !== params.stage || cleanCallback.stageAttempt !== params.stageAttempt || cleanCallback.executionEpoch !== params.executionEpoch || cleanCallback.opKey !== params.opKey) {
+      throw new GuardRefusalError("callback_field_mismatch", 409, "Workflow callback payload fields do not match active stage execution ownership");
+    }
+    const targetStatus = cleanCallback.outcome === "failed" || cleanCallback.status === "failed" ? "failed" : "succeeded";
+    const finalStatus = await step.do(commitStepName, async () => this.commitTerminalOutcome(params, targetStatus, targetStatus === "failed" ? "stage_failed" : undefined));
+    return {
+      status: finalStatus,
+      dispatchOutcome: effectiveDispatchOutcome,
+      callbackEnvelope: cleanCallback,
+      ...recordedReconcileResult !== undefined ? { reconcileResult: recordedReconcileResult } : {}
+    };
+  }
+}
+
+class CloudflareOrchestratorAdapter {
+  providerId = "cloudflare-workflows-eu";
+  binding;
+  jurisdiction;
+  telemetry;
+  runRepo;
+  nowMs;
+  constructor(binding, jurisdiction, telemetry, runRepo, nowMs) {
+    this.binding = binding;
+    this.jurisdiction = jurisdiction;
+    this.telemetry = telemetry;
+    this.runRepo = runRepo;
+    this.nowMs = nowMs ?? (() => Date.now());
+  }
+  async startRun(input) {
+    const cleanParams = assertMinimalOrchestratorPayload({
+      runId: input.runId,
+      tenantId: input.tenantId,
+      projectId: input.projectId,
+      repoId: input.repoId,
+      stage: input.stage,
+      stageAttempt: input.stageAttempt,
+      executionEpoch: input.executionEpoch,
+      opKey: input.opKey,
+      timeoutMs: input.timeoutMs
+    }, "workflow", this.telemetry);
+    const instance = await this.binding.create({
+      id: input.runId,
+      params: cleanParams,
+      jurisdiction: this.jurisdiction
+    });
+    return { instanceId: instance.id };
+  }
+  async deliverEvent(input) {
+    const cleanPayload = assertMinimalOrchestratorPayload(input.payload, "workflow", this.telemetry);
+    const normalizedType = normalizeWorkflowEventType(input.domainEventType);
+    const instance = await this.binding.get(input.runId);
+    await instance.sendEvent({ type: normalizedType, payload: cleanPayload });
+    return { normalizedType };
+  }
+  async cancelRun(runId) {
+    try {
+      const instance = await this.binding.get(runId);
+      await instance.terminate();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (/not[_ ]found|already[_ ]terminated|cannot terminate/i.test(msg)) {
+        this.telemetry?.emit({
+          event: "workflow_cancel_already_absent",
+          level: "warning",
+          reason: "workflow_instance_absent",
+          surface: "workflow",
+          runId
+        });
+      } else {
+        throw err;
+      }
+    }
+    if (this.runRepo !== undefined) {
+      const current = await this.runRepo.getRun(runId);
+      if (current !== null && !TERMINAL_STATUSES.has(current.status)) {
+        const res = await this.runRepo.transitionRun(runId, current.version, {
+          status: "cancelled",
+          terminationReason: "cancelled_by_caller",
+          updatedAtIso: new Date(this.nowMs()).toISOString()
+        });
+        if (!res.ok) {
+          const latest = await this.runRepo.getRun(runId);
+          if (latest !== null && TERMINAL_STATUSES.has(latest.status)) {
+            return;
+          }
+          this.telemetry?.emit({
+            event: "run_state_occ_conflict",
+            level: "error",
+            reason: res.reason,
+            surface: "workflow",
+            runId
+          });
+          throw new Error(`cancelRun OCC conflict for ${runId}: ${res.reason}`);
+        }
+      }
+    }
+  }
 }
 
 // src/index.ts

@@ -2,7 +2,8 @@ import "./no-network.ts";
 
 import { describe, expect, test } from "bun:test";
 import { MAX_ORCHESTRATOR_ENVELOPE_BYTES, UTF8_ENCODER } from "../src/contracts.ts";
-import { createCanonicalHmacHeader, dispatchStageOverTunnel } from "../src/workflow.ts";
+import { createCanonicalHmacHeader } from "../../contract/canonical-hmac.ts";
+import { dispatchStageOverTunnel } from "../src/workflow.ts";
 import dispatchSinkDefault, {
   createDispatchSinkHandler,
   type DispatchSinkEnv,

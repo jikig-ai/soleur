@@ -29,11 +29,11 @@ import {
   readBoundedResponseText,
 } from "./contracts.ts";
 import type { CfRuntimeEnv } from "./cf-runtime.ts";
-import {
-  createCanonicalHmacHeader,
-  type ExternalReconcilePort,
-  type ExternalReconcileResult,
-  type TunnelFetcher,
+import { createCanonicalHmacHeader } from "../../contract/canonical-hmac.ts";
+import type {
+  ExternalReconcilePort,
+  ExternalReconcileResult,
+  TunnelFetcher,
 } from "./workflow.ts";
 
 export const STAGING_SINK_HOST = ALLOWED_STAGING_HOST;

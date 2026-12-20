@@ -8,7 +8,7 @@ import {
   createRunnerTunnelBridge,
   resolveRunnerBridgeConfig,
 } from "../src/runner-tunnel-bridge.ts";
-import { BoundedNonceStore, verifyCanonicalHmacHeader } from "../src/workflow.ts";
+import { BoundedNonceStore, verifyCanonicalHmacHeader } from "../../contract/canonical-hmac.ts";
 
 // ---------------------------------------------------------------------------
 // Synthesized credential values (cq-test-fixtures-synthesized-only): assembled at
@@ -777,13 +777,20 @@ function stripComments(src: string): string {
 }
 
 const SRC_DIR = join(import.meta.dir, "..", "src");
+const CONTRACT_DIR = join(import.meta.dir, "..", "..", "contract");
 const BRIDGE_FILE = "runner-tunnel-bridge.ts";
 
+/** Worker sources plus the shared contract modules (ADR-352 D4), which the Worker bundles too. */
 function srcFiles(): ReadonlyArray<{ readonly rel: string; readonly code: string }> {
-  return (readdirSync(SRC_DIR, { recursive: true }) as string[])
+  const worker = (readdirSync(SRC_DIR, { recursive: true }) as string[])
     .filter((rel) => rel.endsWith(".ts"))
     .sort()
     .map((rel) => ({ rel, code: stripComments(readFileSync(join(SRC_DIR, rel), "utf8")) }));
+  const contract = readdirSync(CONTRACT_DIR)
+    .filter((name) => name.endsWith(".ts"))
+    .sort()
+    .map((name) => ({ rel: `../contract/${name}`, code: stripComments(readFileSync(join(CONTRACT_DIR, name), "utf8")) }));
+  return [...worker, ...contract];
 }
 
 function countMatches(code: string, re: RegExp): number {

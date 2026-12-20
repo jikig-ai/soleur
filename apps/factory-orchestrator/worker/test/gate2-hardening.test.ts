@@ -31,10 +31,10 @@ import {
   calibrateRunProfileFromTelemetry,
   type StageTelemetrySample,
 } from "../src/metered-cogs.ts";
+import { createCanonicalHmacHeader } from "../../contract/canonical-hmac.ts";
 import {
   CloudflareOrchestratorAdapter,
   FactoryRunWorkflow,
-  createCanonicalHmacHeader,
   type ExternalReconcilePort,
   type TunnelFetcher,
 } from "../src/workflow.ts";

@@ -27,7 +27,7 @@ import {
   type TelemetrySink,
 } from "./contracts.ts";
 import { createDefaultSentrySink } from "./telemetry.ts";
-import { BoundedNonceStore, verifyCanonicalHmacHeader } from "./workflow.ts";
+import { BoundedNonceStore, verifyCanonicalHmacHeader } from "../../contract/canonical-hmac.ts";
 
 const BASE64URL_SEGMENT_RE = /^[A-Za-z0-9_-]+$/;
 const MAX_ACCESS_JWT_BYTES = 8 * 1024;

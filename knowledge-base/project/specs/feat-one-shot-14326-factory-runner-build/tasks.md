@@ -7,15 +7,15 @@ Terraform.
 
 ## Phase 0: Baseline
 
-- [ ] 0.1 Record baseline pass counts in the PR body: `bun test apps/factory-orchestrator/worker/`,
+- [x] 0.1 Record baseline pass counts in the PR body: `bun test apps/factory-orchestrator/worker/`,
   `bun apps/factory-orchestrator/worker/scripts/build-worker.ts --check`,
   `bash apps/factory-orchestrator/infra/main.test.sh`.
-- [ ] 0.2 Record `apps/web-platform/node_modules/.bin/tsc -p apps/factory-orchestrator/worker/tsconfig.json`; fix
+- [x] 0.2 Record `apps/web-platform/node_modules/.bin/tsc -p apps/factory-orchestrator/worker/tsconfig.json`; fix
   or file pre-existing errors.
 - [ ] 0.3 Write `apps/factory-runner/test/node-runtime.test.sh` case 1 (RED first): WAL open with pragma read-back,
   contract import via type stripping, one golden vector, `node:sqlite` stderr check, inside
   `mirror.gcr.io/library/node:24-trixie-slim@<digest>` with the unit's repo-root mount.
-- [ ] 0.4 Cite the Cloudflare Workflows per-instance step limit in the PR body (becomes `WORKFLOW_STEP_BUDGET`).
+- [x] 0.4 Cite the Cloudflare Workflows per-instance step limit in the PR body (becomes `WORKFLOW_STEP_BUDGET`).
 - [ ] 0.5 Measure vendor TLS 1.3 support (Doppler, Better Stack uptime and ingest, `mirror.gcr.io`) and the pinned
   cloudflared `/ready` behaviour (F18); confirm the Doppler download API name filter; record in the PR body.
 - [ ] 0.6 Confirm the Worker `tsc` step's `ci.yml` job is not skipped by the `test-webplat` oracle on a factory-only
@@ -23,19 +23,19 @@ Terraform.
 
 ## Phase 1: Shared contract (commit 1)
 
-- [ ] 1.1 `git mv` the golden-vector fixture to `apps/factory-orchestrator/contract/fixtures/`.
-- [ ] 1.2 Create `contract/bytes.ts` (helpers moved out of `worker/src/contracts.ts`, which re-imports them).
-- [ ] 1.3 Create `contract/canonical-hmac.ts` (five directions incl. `runner-to-worker-response`, nonce-free
+- [x] 1.1 `git mv` the golden-vector fixture to `apps/factory-orchestrator/contract/fixtures/`.
+- [x] 1.2 Create `contract/bytes.ts` (helpers moved out of `worker/src/contracts.ts`, which re-imports them).
+- [x] 1.3 Create `contract/canonical-hmac.ts` (five directions incl. `runner-to-worker-response`, nonce-free
   signature verifier, response verifier, `tenantIdHash` delegating byte for byte to `sha256HexString` with a
   tombstone-key parity test); `compounding-pipeline.ts` uses `tenantIdHash`.
-- [ ] 1.4 Create `contract/runner-wire.ts` (closed `as const` sets, `ADMISSION_CAP`, `LOG_KEYS`,
+- [x] 1.4 Create `contract/runner-wire.ts` (closed `as const` sets, `ADMISSION_CAP`, `LOG_KEYS`,
   `WORKFLOW_STEP_BUDGET`, `LOG_EVENTS`, the F21 identifier validator, the F22 origin allowlist, envelope key set, `parseRunnerResponse`/`parseDispatchRequest`/`parseReconcileReply`).
-- [ ] 1.5 Repoint every Worker importer; `worker/tsconfig.json` `include: ["src", "../contract"]`.
-- [ ] 1.6 Add synthesized vectors: `credentialGrade: true` for all five directions, signed 202/409 responses, purge
+- [x] 1.5 Repoint every Worker importer; `worker/tsconfig.json` `include: ["src", "../contract"]`.
+- [x] 1.6 Add synthesized vectors: `credentialGrade: true` for all five directions, signed 202/409 responses, purge
   request and purge 200.
-- [ ] 1.7 `worker/test/contract-imports.test.ts` import-shape test (relative `./*.ts` only, no `node:`, nothing under `../worker`); TSDoc on all
+- [x] 1.7 `worker/test/contract-imports.test.ts` import-shape test (relative `./*.ts` only, no `node:`, nothing under `../worker`); TSDoc on all
   exports.
-- [ ] 1.8 Verify: worker suite green with only import changes, `build-worker.ts --check` green, Worker `tsc` clean.
+- [x] 1.8 Verify: worker suite green with only import changes, `build-worker.ts --check` green, Worker `tsc` clean.
 
 ## Phase 2: Worker obligations (commit 2)
 

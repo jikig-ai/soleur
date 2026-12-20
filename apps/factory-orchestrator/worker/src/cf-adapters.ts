@@ -21,7 +21,8 @@ import {
 } from "./contracts.ts";
 import type { QueueBindingPort, R2BucketPort, R2ListResultPort, R2ObjectPort } from "./compounding-pipeline.ts";
 import type { MainGuardStorage, MainGuardStorageTxn } from "./main-guard-do.ts";
-import type { NonceReplayStore, WorkflowStepPort } from "./workflow.ts";
+import type { NonceReplayStore } from "../../contract/canonical-hmac.ts";
+import type { WorkflowStepPort } from "./workflow.ts";
 
 export const CALLBACK_INBOX_HMAC_DOMAIN = "soleur-factory/v1/callback-inbox";
 

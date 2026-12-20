@@ -51,11 +51,8 @@ import {
 } from "./compounding-pipeline.ts";
 import { MAIN_GUARD_HMAC_DOMAIN, MainGuardDO, type MainGuardDONamespace } from "./main-guard-do.ts";
 import { buildSentryCompatibleEvent, createDefaultSentrySink } from "./telemetry.ts";
-import {
-  BoundedNonceStore,
-  FactoryRunWorkflow,
-  verifyCanonicalHmacHeader,
-} from "./workflow.ts";
+import { FactoryRunWorkflow } from "./workflow.ts";
+import { BoundedNonceStore, verifyCanonicalHmacHeader } from "../../contract/canonical-hmac.ts";
 
 /** Dedicated cryptographic HMAC domain for Worker privacy endpoints (EC-4). */
 export const PRIVACY_HMAC_DOMAIN = "soleur-factory/v1/privacy";

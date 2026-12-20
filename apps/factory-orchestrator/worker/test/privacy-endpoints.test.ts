@@ -36,10 +36,12 @@ import { MAIN_GUARD_HMAC_DOMAIN } from "../src/main-guard-do.ts";
 import { buildSentryCompatibleEvent } from "../src/telemetry.ts";
 import {
   BoundedNonceStore,
-  CloudflareOrchestratorAdapter,
-  FactoryRunWorkflow,
   createCanonicalHmacHeader,
   verifyCanonicalHmacHeader,
+} from "../../contract/canonical-hmac.ts";
+import {
+  CloudflareOrchestratorAdapter,
+  FactoryRunWorkflow,
   type WorkflowStepPort,
 } from "../src/workflow.ts";
 import {

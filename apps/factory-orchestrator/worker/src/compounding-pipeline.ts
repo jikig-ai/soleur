@@ -34,6 +34,7 @@ import {
   type TenantPurgeOptions,
   type TenantPurgeResult,
 } from "./contracts.ts";
+import { tenantIdHash as contractTenantIdHash } from "../../contract/canonical-hmac.ts";
 
 export interface R2ObjectPort {
   readonly key: string;
@@ -112,7 +113,7 @@ async function deriveTombstoneIdentity(
   tenantId: string,
 ): Promise<{ readonly cleanTenant: string; readonly key: string; readonly tenantIdHash: string }> {
   const cleanTenant = assertSegmentId(tenantId, "tenantId");
-  const tenantIdHash = await sha256HexString(cleanTenant);
+  const tenantIdHash = await contractTenantIdHash(cleanTenant);
   return { cleanTenant, key: `${TOMBSTONE_PREFIX}${tenantIdHash}.tombstone`, tenantIdHash };
 }
 
@@ -145,7 +146,11 @@ export function buildArtifactKey(
   return `v1/${retentionClass}/${t}/${p}/${r}/${a}.json`;
 }
 
-/** Computes lowercase hex SHA-256 of a UTF-8 string (e.g. Art. 4(5) pseudonymous tenantIdHash). */
+/**
+ * Computes lowercase hex SHA-256 of a UTF-8 string. Tenant hashes in this module come from the
+ * shared contract's `tenantIdHash`, which is byte for byte this function (parity pinned in
+ * `test/canonical-hmac-contract.test.ts`), so tombstone keys and the runner agree.
+ */
 export async function sha256HexString(input: string): Promise<string> {
   const digest = await crypto.subtle.digest("SHA-256", UTF8_ENCODER.encode(input));
   return bytesToHex(new Uint8Array(digest));
@@ -714,7 +719,7 @@ export class CloudflareR2ArtifactStore implements ArtifactStore {
     ) {
       cleanTenant = assertSegmentId(tenantId, "tenantId");
       tombstoneExpiresAtIso = options.existingTombstoneExpiresAtIso;
-      tenantIdHash = await sha256HexString(cleanTenant);
+      tenantIdHash = await contractTenantIdHash(cleanTenant);
     } else {
       const installed = await this.installTenantTombstone(tenantId);
       cleanTenant = installed.cleanTenant;
@@ -1092,7 +1097,7 @@ export async function processCompoundingBatch(
 
           // Pre-synthesis tombstone check prevents unnecessary LLM synthesis for erased tenants.
           if (await deps.artifactStore.isTenantErased(cleanEnvelope.tenantId)) {
-            const tenantIdHash = await sha256HexString(cleanEnvelope.tenantId);
+            const tenantIdHash = await contractTenantIdHash(cleanEnvelope.tenantId);
             if (msg.attempts > 1 && deps.artifactStore instanceof CloudflareR2ArtifactStore) {
               try {
                 await deps.artifactStore.deleteDeterministicArtifact({
@@ -1168,7 +1173,7 @@ export async function processCompoundingBatch(
           const rawRun = envObj["runId"];
           const rawKind = msg.body["kind"];
           if (typeof rawTenant === "string" && SEGMENT_ID_RE.test(rawTenant)) {
-            const tenantIdHash = await sha256HexString(rawTenant);
+            const tenantIdHash = await contractTenantIdHash(rawTenant);
             if (
               msg.attempts > 1 &&
               deps.artifactStore instanceof CloudflareR2ArtifactStore &&
