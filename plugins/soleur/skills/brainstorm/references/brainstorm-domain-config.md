@@ -33,6 +33,8 @@ Phase 0.5 Processing Instructions: when `USER_BRAND_CRITICAL=true`, expand the r
 
 **Why:** Triggered by #2887 — the dev/prd Doppler-config collapse needed product framing (worst-user-outcome), legal framing (data-isolation compliance), and architectural framing (blast radius) at brainstorm time, but no gate forced any of those leaders into the room. AGENTS.md `hr-weigh-every-decision-against-target-user-impact` codifies this; this section is the brainstorm-side enforcement.
 
+**Triad conflicts are reconciled before synthesis.** The triad runs in parallel, so no leader sees another's ruling. When two leaders conflict, for example a CLO storage or retention ruling against a CTO design, re-prompt the deciding leader (the CTO for technical shape) with the other rulings quoted and scoped to the conflicting points. Do this before Phase 3.5 writes the brainstorm doc. A doc written from conflicting rulings anchors on whichever ruling was read first. **Why:** #14326, where the CTO and CLO conflicted on four points and three CTO rulings changed. See `knowledge-base/project/learnings/workflow-patterns/2026-12-18-parallel-domain-leaders-can-rule-against-each-other-reconcile-before-synthesis.md`.
+
 ## New-capability leader mandate
 
 > **Rule `hr-new-skills-agents-or-user-facing` — migrated out of `AGENTS.rules.md` on 2026-09-14 (PR #8175).**
