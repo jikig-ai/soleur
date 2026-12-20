@@ -14,6 +14,50 @@ lane: cross-domain
 
 # chore: one shared infra trigger source for test-all's `_infra_in_diff` and its hand copies
 
+## Enhancement Summary
+
+**Deepened on:** 2026-12-20.
+
+**Passes:**
+
+- deepen-plan halts 4.6-4.13: all pass.
+- A realism verification pass covering post-edit self-audit, verify-the-negative, citation checks and
+  string-literal consistency.
+- A test-design review of the Guard rows.
+
+The plan had already been through repo research, learnings research, functional discovery, three
+CTO rounds, a sharp-edges pass and a three-seat plan review. The deepen fan-out was therefore scoped
+to those two passes rather than to every agent.
+
+### Key Improvements
+
+1. Plan-review cuts (D10-D13) removed Guard 1's census and text scans, the stale-base arms and the
+   derived sentinel. battery-owed's repo probe now keys on the lib itself (D7a). The estimate fell from
+   about 760 to about 600 lines.
+2. Guard 2 rows now assert their cause as well as their exit code, and use a diff with no `apps/`
+   substring. Before this, an exported stand-in list could satisfy them by matching.
+3. Fixture lib variants now land in the seed commit on main, and rows that expect 42 assert that the
+   lib is absent from the branch diff. Before this, the lib's self-entry made those rows unpassable.
+4. The Guard 3 sandbox now copies `repo-write-boundary.sh`, runs under `ENV_SCRUB` and starts with an
+   instrument-control row. The costly ready-path row moved into `test-all-affected.test.sh` as one
+   assertion.
+5. Line anchors were corrected:
+   - battery-owed `:256-258`;
+   - `build_repo` `:111-153`;
+   - F13b `:635-637`;
+   - T11 `:572-608`, plus the comments at `:493` and `:684`.
+
+### New Considerations Discovered
+
+- The `cat-file -e` mutant cannot be caught by a shim that fails only `ls-tree`. The shim fails both.
+- `INFRA_RE` escaping uses `[.]`, because older bash handles a backslash in a quoted replacement
+  differently.
+- The state token `triggers-unreadable` (inside `infra_state()`) and the verdict reason
+  `trigger-set-unreadable` are different strings on purpose.
+- #7640 is the existing citation for apex-single-node-replace's `-target=` allow-list
+  (`apex-single-node-replace.test.sh:3`). Its issue title is the Pages migration. The citation is
+  inherited unchanged.
+
 ## Overview
 
 The local infra-runner trigger set is the list of paths that make `scripts/test-all.sh` run
@@ -142,8 +186,9 @@ changes.
     the sandbox `lib/`.
 - Parity rows being replaced:
   - `plugins/soleur/test/ship-battery-refusal-wait.test.sh:610-613` (F literal loop), `:626-628`
-    (F13), `:635-636` (F13b). `:638` (F13c) is kept.
-  - `plugins/soleur/test/ship-battery-owed.test.sh:579-605` (T11).
+    (F13), `:635-637` (F13b). `:638` (F13c) is kept.
+  - `plugins/soleur/test/ship-battery-owed.test.sh:572-608` (T11, header through its last assert). The
+    `T11` mentions in other tests' comments at `:493` and `:684` are reworded in the same edit.
 - Sandboxes that relocate `test-all.sh` with an explicit lib list. Each must also copy the new lib,
   or it measures the fail-safe:
   - `scripts/test-all-infra-coverage-notice.test.sh`
@@ -337,7 +382,7 @@ No hand-written count appears anywhere.
 ### `plugins/soleur/skills/ship/scripts/battery-owed.sh`
 
 1. **Is this the Soleur repo? (D7a)** Set `_infra_lib=scripts/lib/infra-triggers.sh`. Run the probe
-   only after the existing guard that `refs/remotes/origin/main` resolves (`:249`, already
+   only after the existing guard that `refs/remotes/origin/main` resolves (`:256-258`, already
    UNDECIDABLE). The repo is the Soleur repo when `[[ -f "$_tp/$_infra_lib" ]]` holds, or when
    `git -C "$_tp" ls-tree --name-only refs/remotes/origin/main -- "$_infra_lib"` prints the path.
    - A non-zero `ls-tree` exit is UNDECIDABLE. Do not use `cat-file -e`: it exits 128 both on
@@ -389,13 +434,21 @@ lib into this branch."
 - **New `scripts/lib/infra-triggers.test.sh`.** It holds:
   - Guard 1, the one parity row over every consumer, plus the lib's own shape rows.
   - Guard 3's test-all.sh rows. These run `TEST_GROUP=all bash <sandbox>/test-all.sh --print-selection --paths=<p>`
-    from `REPO_ROOT`, in a small sandbox that copies `test-all.sh`, `lib/test-relevance-paths.sh` and a
-    FIXTURE `lib/infra-triggers.sh`. Each row reads the `INFRA_IN_DIFF` receipt.
+    from `REPO_ROOT`, in a small sandbox that copies `test-all.sh`, `lib/test-relevance-paths.sh`,
+    `lib/repo-write-boundary.sh` (test-all.sh exits 2 without it, `:1068-1076`) and a FIXTURE
+    `lib/infra-triggers.sh`. Each row reads the `INFRA_IN_DIFF` receipt.
+  - Every sandbox runs under the `ENV_SCRUB` list of `scripts/test-all-affected.test.sh:118`, so
+    `SCRIPTS_SHARD` (exported by the CI test-scripts job), `CI`, `SOLEUR_TEST_FORCE_ALL` and
+    `SOLEUR_SUBAGENT` cannot leak in.
+  - An instrument-control row runs first: the real lib, `--paths=docs/zz-not-infra.md`, rc 0, and
+    `grep -cxF $'INFRA_IN_DIFF\t0'` prints `1`. Every row expecting `0` asserts the `\t0` line is
+    present exactly once, never that `\t1` is absent.
   - The sandbox deliberately omits `lib/test-affected-paths.sh`. That takes the `index-missing`
     fallback, which still prints the receipt and exits at `:4738`, and skips the enumerate child and
-    the classification walk over every registration (`test-all-affected.test.sh` survives that only
-    through its python keep-list patch at `:155+`). One extra row copies the full lib set to cover
-    the ready path.
+    the classification walk over every registration. The ready-path receipt is instead ONE added
+    assertion (the `INFRA_IN_DIFF` line present exactly once, before `AFFECTED_SUMMARY`) on an existing
+    ready-path `--print-selection` arm of `scripts/test-all-affected.test.sh`, which already pays
+    that cost through its python keep-list patch (`:155+`).
   - `--paths=` rejects an element ending in `/` (`:382`, exit 2). A prefix entry is fed as a child
     path, for example `apps/web-platform/infra/x.tf`.
   - The below-floor and zero-selected refusals (`:4505`, `:4609`) exit 4 before the receipt. A row
@@ -408,11 +461,17 @@ lib into this branch."
     `scripts/lib/infra-triggers.sh` (drop an entry, empty the array, add an out-of-charset entry).
   - Add the Guard 2 and Guard 3 wait-script rows, using fixture repos that carry their own
     `scripts/lib/infra-triggers.sh`.
-  - EVERY fixture gets the real lib, copied in `build_repo` (`:111-145`) and committed in the seed
+  - EVERY fixture gets the real lib, copied in `build_repo` (`:111-153`) and committed in the seed
     commit on main. Not on the feature branch: there, the lib's self-entry would match the branch diff
     and every row that expects 42 (`IW_SUBSTR_OUT`, `scn_ciyml`) would answer 12.
+  - `build_repo` takes the lib CONTENTS as a parameter, so the sentinel, reduced and reordered
+    variants also land in the seed commit on main. Every row that expects 42 (or, in battery-owed,
+    not-infra) first asserts
+    `git -C "$fx" diff --name-only origin/main...HEAD | grep -cxF scripts/lib/infra-triggers.sh`
+    prints `0`. The only rows that change the lib on the branch are Guard 4 rows 4/4b and the Guard 2
+    missing-at-HEAD rows.
 - **`plugins/soleur/test/ship-battery-owed.test.sh`.**
-  - Delete T11.
+  - Delete T11 (`:572-608`) and reword the `T11` mentions at `:493` and `:684`.
   - Add the Guard 4 rows. Existing fixtures that reach an infra check get a copy of the real lib in
     their seed commit on main.
   - Add the customer-shaped row: `scripts/test-all.sh` present, no lib, verdict unchanged.
@@ -527,7 +586,7 @@ liveness_signal:
   configured_in: "scripts/lib/infra-triggers.sh, scripts/test-all.sh, plugins/soleur/skills/ship/scripts/battery-refusal-wait.sh, plugins/soleur/skills/ship/scripts/battery-owed.sh"
 error_reporting:
   destination: "stderr and the verdict line on stdout (local developer tooling; there is no Sentry surface)"
-  fail_loud: "test-all.sh prints 'ERROR: ... infra trigger set ... unreadable' and selects the infra runner; the wait script prints verdict=QUEUE_IN_LOCK reason=trigger-set-unreadable and exits 12; battery-owed prints its UNDECIDABLE line and exits 2"
+  fail_loud: "test-all.sh prints 'ERROR: scripts/lib/infra-triggers.sh unreadable (<cause>); selecting the infra runner fail-safe and continuing...' and selects the infra runner; the wait script prints verdict=QUEUE_IN_LOCK reason=trigger-set-unreadable and exits 12; battery-owed prints its UNDECIDABLE line and exits 2"
 failure_modes:
   - mode: "lib missing, empty, unparseable or holding an out-of-charset entry"
     detection: "each consumer's fail-closed verdict line; Guard 2 rows in CI"
@@ -599,12 +658,13 @@ until #14449 lands. Recorded as a comment on #14449.
 | 1 | Add an entry to the lib only (not to AFFECTED_INFRA_RUNNER_PATHS) | RED (P4) |
 | 2 | Add an entry to AFFECTED_INFRA_RUNNER_PATHS only | RED (P4, the reverse direction) |
 | 3 | A listed consumer is renamed or missing | RED (existence row) |
-| 4 | The wait script stops naming the lib (its load is deleted) | RED (names-the-lib row), and Guard 2 row 2 behaviourally |
+| 4 | The wait script stops naming the lib (its load is deleted) | RED (names-the-lib row), and behaviourally Guard 2 mutation 1 and Guard 3 mutation 3 |
 | 5 | A second consumer violates after a compliant first: the scripts pass and the `.md` regains "the other three infra triggers" | RED (P5; the loop does not stop at the first member) |
 | 6 | The lib's array is emptied (`SOLEUR_INFRA_TRIGGER_PATHS=()`) | RED (shape row) |
 | 7 | A lib entry gains a regex metacharacter (`apps/web-platform/infra/*`) | RED (charset row) |
 | 8 | The lib gains a line `exit 0` after the array | RED (declarations-only row) |
-| 9 | Corrupt the P5 pattern (drop a paren) so grep exits 2 | RED (pattern-compile guard; never read as "zero") |
+| 9 | Corrupt the P5 pattern (drop the closing paren of its first group) so grep exits 2 | RED (pattern-compile guard; never read as "zero") |
+| 10 | Weaken the P5 pattern so it matches nothing (for example a typo in `triggers?`) | RED: the known-positive control `printf 'the other three infra triggers\n' \| grep -cE "$P5_RE"` must print `1` |
 
 **Harness rows.**
 
@@ -623,7 +683,13 @@ text.
 **Property.** No consumer turns "could not read the trigger list" into "this diff has no infra
 change".
 
-**Assembly.** The three load sites, each the only way into its consumer's trigger loop:
+**Assembly.** The three load sites, each the only way into its consumer's trigger loop. Every Guard 2
+row asserts its CAUSE as well as its code: the wait script's verdict line carries
+`trigger-set-unreadable`; battery-owed's UNDECIDABLE text names `scripts/lib/infra-triggers.sh` and
+ends with `; if this branch predates the lib, do not copy it in`; test-all prints exactly one
+`ERROR: scripts/lib/infra-triggers.sh unreadable` line. Each row's diff (or `--paths=`) is
+`docs/zz-not-infra.md`, which holds no list entry and no `apps/` substring, so an exported stand-in
+such as `SOLEUR_INFRA_TRIGGER_PATHS=apps/` cannot produce the expected verdict by matching.
 
 - the `_INFRA_TRIG_OK` load in test-all.sh, feeding `_infra_trigger_hit`;
 - the subshell load in `infra_state()`, feeding the chokepoint `case`;
@@ -674,7 +740,7 @@ real list. A reduced list is the real list minus `.github/actions/infra-credenti
 | 2 | test-all.sh keeps a literal fallback (`\|\| grep -qF '.github/actions/infra-credentials/action.yml'`) | RED: the reduced list with `--paths=.github/actions/infra-credentials/action.yml` expects `INFRA_IN_DIFF\t0` |
 | 3 | The wait script re-inlines `for lit in '<four literals>'` beside the lib loop | RED: the reduced-list fixture with a diff of the dropped path expects 42 |
 | 4 | Second member: test-all.sh's predicate and the wait script's loop key on the first list entry only (stop at `${arr[0]}`) | RED: a sentinel placed LAST in the fixture list expects `INFRA_IN_DIFF\t1` and 12 |
-| 5 | test-all.sh: `_infra_trigger_hit` returns 1 when the lib is missing or empty | RED: a sandbox with no `lib/infra-triggers.sh`, and one whose array is empty, each expect `INFRA_IN_DIFF\t1` plus one `ERROR:` line naming `infra-triggers.sh` (D9 condition 5) |
+| 5 | test-all.sh: `_infra_trigger_hit` returns 1 when the lib is missing or empty | RED: a sandbox with no `lib/infra-triggers.sh`, and one whose array is empty, each expect `INFRA_IN_DIFF\t1` plus one `ERROR:` line naming `infra-triggers.sh` (D9) |
 | 6 | Guard dispatch: the receipt prints a constant, or prints before the block runs | RED: the sentinel-path call and the no-trigger-path call (`--paths=docs/zz-not-infra.md`) must print different receipts. The pair is the vacuity check |
 
 **Harness rows.**
@@ -704,17 +770,17 @@ surface (D7a).
 |---|---|---|
 | 1 | The builder drops `$` on file entries | RED: a diff of `tests/scripts/lib/apply-refusals.sh.bak` must not classify as infra |
 | 2 | The builder leaves `.` unescaped | RED: a diff of `tests/scripts/lib/apply-refusalsXsh` must not classify as infra |
-| 3 | The builder anchors prefix entries with `$` | RED: a diff of `apps/web-platform/infra/main.tf` must classify as infra |
+| 3 | The builder anchors prefix entries with `$` | RED: a diff of `apps/web-platform/infra/main.tf` must give rc exactly 0 and a verdict line containing `diff touches the infra surface`. Rows 1-3 assert exact codes (0 or 42), never "not 42": the `$`-anchored mutant also breaks the hard-coded sentinel and exits 2 |
 | 4 | Lib presence reads the working tree only | RED: a fixture whose branch deletes the lib (origin/main still has it) must exit 2, not take the empty arm |
-| 4b | The origin/main probe uses `cat-file -e`, or treats a non-zero `ls-tree` exit as "absent" | RED: a fixture where the probe's read fails (a PATH `git` shim that fails only `ls-tree`) with the lib deleted on the branch must exit 2, not take the empty arm |
+| 4b | The origin/main probe uses `cat-file -e`, or treats a non-zero `ls-tree` exit as "absent" | RED: a fixture with the lib deleted on the branch and a PATH `git` shim that exits 128 for both `ls-tree` and `cat-file` (every other argv passes through) must exit 2 with UNDECIDABLE text naming the origin/main lib probe. A sibling row without the shim proves the fixture reaches the probe |
 | 5 | Repo detection keys on `scripts/test-all.sh` | RED: the customer-shaped fixture (test-all.sh present, no lib) must keep its pre-change verdict |
-| 7 | Guard dispatch: every fixture lacks the lib, so every row takes the empty arm | RED: a positive control with the lib must owe on an infra diff |
+| 7 | (row 6 was cut by D13) Guard dispatch: every fixture lacks the lib, so every row takes the empty arm | RED: a positive control with the lib must owe on an infra diff |
 | 8 | battery-owed keeps a literal `INFRA_RE` (or a literal fallback alternative) instead of building from the list | RED: a fixture list minus `.github/actions/infra-credentials/action.yml`, with a diff of only that path, must not classify as infra (D10) |
 
 **Harness rows.**
 
-- Suite edit: make the fixture builder skip writing the lib. Rows 1-3 must go RED as UNDECIDABLE, not
-  pass.
+- Suite edit: make the fixture builder skip writing the lib. Rows 1-3 must go RED (they assert exact
+  codes, so UNDECIDABLE cannot pass them).
 - Must-PASS: a list with entries in another order, with a sentinel last. The classification is
   unchanged.
 
@@ -732,7 +798,7 @@ surface (D7a).
 | 6 | "The suite's own literal loop and the hand-written trigger counts in prose then go away." [issue #14381] | Delete the F loop, F13, F13b and T11; prose rewrites in test-all.sh, battery-owed.sh, battery-refusal-wait.sh and battery-refusal-wait.md; P5 count-phrase row | mapped |
 | 7 | "close the V2 gap from the issue's 2026-12-18 comment (F13/F13b/F13c in ship-battery-refusal-wait.test.sh are blind to an infra-block condition reading a variable other than `_diff_names`, or a renamed block variable)" [brief] | Guard 3 behavioural sentinel rows | mapped |
 | 8 | "do not touch any workflow's on.push.paths" [brief] | No workflow in Files to Edit; the CI-path gap is recorded in #14449 | mapped |
-| 9 | "the shared trigger lib is the LOCAL test-selection set, not the production trigger set; its parity row covers only shell consumers, never workflow on.push.paths" [brief] | Lib header; Guard 1 allowlists `infra-validation.yml` | mapped |
+| 9 | "the shared trigger lib is the LOCAL test-selection set, not the production trigger set; its parity row covers only shell consumers, never workflow on.push.paths" [brief] | Lib header; Guard 1's manifest holds only the shell consumers and the `.md`, and no workflow is a consumer | mapped |
 | 10 | "Note the CTO observed `_infra_in_diff` already includes the infra-credentials loader ... — verify on disk." [brief] | Research Reconciliation row 1 (verified at `test-all.sh:4296`) | mapped |
 | 11 | "The per-entry decision on the two extra AFFECTED_INFRA_RUNNER_PATHS entries is technical: rule it via the CTO and record it." [brief] | `decision-challenges.md` D1, D2 | mapped |
 | 12 | V4 (`apply-web-platform-infra.yml` on.push.paths and the loader) [issue comment] | descoped | descoped — justification: Ruled by CTO agent, 2026-12-20, filed as #14448; the brief puts V4 out of this PR |
@@ -813,13 +879,15 @@ surface (D7a).
   test-all.sh holds unrelated "two trigger files" and "not two literals" text at `:2980` and
   `:8522`. The extraction must be non-empty and contain `_infra_in_diff=1`, so a rename to
   `function _infra_trigger_hit {` cannot make the check pass on nothing. The grep must print nothing. Guard 1 row P5 applies the same pattern to the `.md`.
-- [ ] AC10. Every builder in the sandbox census copies `scripts/lib/infra-triggers.sh`. Each touched
-  suite passes, and none prints the infra-trigger `ERROR:` line.
+- [ ] AC10. Every builder in the sandbox census copies `scripts/lib/infra-triggers.sh`, and each
+  touched suite passes. Check: the census command
+  `git grep -lE 'cp[^#]*(test-relevance-paths\.sh|test-all\.sh|\$RUNNER|\$TARGET)' -- '*.test.sh'`,
+  filtered to files that relocate test-all.sh and lack `infra-triggers.sh`, prints nothing.
 - [ ] AC11. RED-first evidence. Each Guard 1-4 matrix row was run against its mutant before the fix.
   Per `2026-12-18-reverting-every-fixed-site-at-once...`, each consumer's wiring was reverted alone
   and the row that reddened was named in the PR body.
 - [ ] AC12. No workflow file is in the diff:
-  `git diff --name-only origin/main...HEAD -- .github/workflows` is empty.
+  `git fetch origin main && git diff --name-only origin/main...HEAD -- .github/workflows` is empty.
 - [ ] AC13. `--print-selection` prints exactly one `INFRA_IN_DIFF\t<0|1>` line, before
   `AFFECTED_SUMMARY`, on the ready, fallback and no-fallback paths. A run without `--print-selection`
   prints none. The line is documented in `affected-gate-contract.md`. No existing `--print-selection`
@@ -855,8 +923,9 @@ executes.
 
 - Given the real lib, when sourced under `set -u`, then the array is non-empty, in charset and
   duplicate-free, and holds the runner root and the lib's own path (Guard 1 shape).
-- Given the five consumers, when Guard 1 runs, then the derived consumer set has exactly five members
-  and P1-P5 pass. Given a sixth file with a hand copy, then RED.
+- Given the hard-coded five-consumer manifest, when Guard 1 runs, then exactly five per-consumer
+  checks ran and the P4, P5 and lib-shape rows pass. A sixth file with a hand copy is NOT detected
+  (stated residual, D10, #14449).
 - Given a wait-script fixture repo with a sentinel list, when the diff touches the sentinel, then 12
   `infra-diff`. When the diff touches a real-list path the fixture list omits, then 42 (no literal
   fallback).

@@ -16,21 +16,25 @@ Rulings D1-D13 and D7a: `decision-challenges.md` in this directory.
 ## Phase 2: RED tests first (cq-write-failing-tests-before)
 
 - [ ] 2.1 Create `scripts/lib/infra-triggers.test.sh` with the Guard 1 rows:
-  - the five-consumer manifest, with an existence row and a names-the-lib row for each;
+  - the five-consumer manifest: an existence row for each of five, and a names-the-lib row for four
+    (all but `test-affected-paths.sh`);
   - P4 exact set equality;
   - the P5 `.md` count pattern;
   - the lib shape rows, including declarations-only.
 - [ ] 2.2 Add Guard 3's test-all.sh receipt rows to the same suite:
-  - a sandbox without `test-affected-paths.sh`, plus one full-lib ready-path row;
+  - `index-missing` sandboxes only (copying `repo-write-boundary.sh`, under `ENV_SCRUB`), with an
+    instrument-control row first; the ready-path receipt is one added assertion in
+    `scripts/test-all-affected.test.sh`;
   - child paths for prefix entries;
   - rc 0 asserted before the receipt is read.
 - [ ] 2.3 Edit `plugins/soleur/test/ship-battery-refusal-wait.test.sh`:
   - delete F loop, F13, F13b, M8a, M29 and M30, and keep F13c;
   - re-create the three mutants against the fixture lib;
-  - copy the real lib into the `build_repo` seed commit;
+  - `build_repo` takes the lib contents and writes them into the seed commit on main; rows expecting
+    42 assert the lib is not in the branch diff;
   - add the Guard 2 and Guard 3 wait-script rows.
 - [ ] 2.4 Edit `plugins/soleur/test/ship-battery-owed.test.sh`:
-  - delete T11;
+  - delete T11 (`:572-608`) and reword the `T11` mentions at `:493` and `:684`;
   - add the Guard 4 rows 1-5, 7 and 8 (lib-keyed, D7a), the Guard 2 owed rows, and the
     customer-shaped row with the pinned oracle.
 - [ ] 2.5 Run each new row against the unchanged tree and record which rows are RED (AC11).
@@ -44,7 +48,7 @@ Rulings D1-D13 and D7a: `decision-challenges.md` in this directory.
   - no count.
 - [ ] 3.2 Edit `scripts/test-all.sh`:
   - the `_INFRA_TRIG_LIB` load (`unset`, sourced inside `if`, the declare-a, non-empty and charset
-    checks, the F4 ERROR line);
+    checks, the exact `ERROR:` line from the plan's test-all.sh step 1);
   - `_infra_trigger_hit`;
   - the block, keeping its notice-suite anchors;
   - the comment rewrite;
