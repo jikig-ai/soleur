@@ -3,21 +3,22 @@ import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSyn
 import { tmpdir } from "os";
 import { join, resolve } from "path";
 import {
-  BASH_GUARDS,
   claudeToolName,
   compactionDirective,
   createSetup,
-  decideBash,
-  decidePermission,
+  decideBash as decideBashWithAuthority,
+  decidePermission as decidePermissionWithAuthority,
   decidesBash,
   decisionMessage,
   guardEnvelope,
   GUARD_RUN_FAILURE,
   parseGuardOutput,
   permissionCommand,
+  readAuthoritySnapshot,
   resolveWorkdir,
   rulesInjection,
   stripFrontmatter,
+  type DecideOptions,
   type PermissionEvaluateEvent,
   type ScriptRunner,
   type SetupContext,
@@ -25,6 +26,35 @@ import {
 
 const pluginRoot = resolve(import.meta.dir, "..");
 const repoRoot = resolve(pluginRoot, "../..");
+/** Independent generated-document oracle for legacy guard-count and registration-triangle tests. */
+const RUNTIME_GUARDS = (
+  JSON.parse(readFileSync(join(pluginRoot, "opencode", "opencode.json"), "utf-8")) as {
+    bashGuards: Array<{ id: string; script: string }>;
+  }
+).bashGuards;
+
+/** Legacy must-PASS calls name build explicitly; new identity tests override this trailing option. */
+function decideBash(
+  tool: string,
+  input: unknown,
+  cwd: string,
+  runner?: ScriptRunner,
+  root = pluginRoot,
+  options: DecideOptions = {},
+) {
+  return decideBashWithAuthority(tool, input, cwd, runner, root, { agent: "build", ...options });
+}
+
+function decidePermission(
+  action: unknown,
+  resources: readonly unknown[],
+  cwd: string,
+  runner?: ScriptRunner,
+  root = pluginRoot,
+  options: DecideOptions = {},
+) {
+  return decidePermissionWithAuthority(action, resources, cwd, runner, root, { agent: "build", ...options });
+}
 
 /** A script runner that records its calls and replays canned stdout, one entry per call. */
 function fakeRunner(...outputs: string[]): {
@@ -64,7 +94,16 @@ function fakeContext(options: { tool?: boolean; toolRejects?: boolean; directory
   let subscribed = false;
   const ctx: SetupContext = {
     location: { directory: options.directory ?? process.cwd() },
-    permission: { hook: async (name, handler) => void (handlers[`permission:${name}`] = handler) },
+    permission: {
+      hook: async (name, handler) => {
+        handlers[`permission:${name}`] = (event) => {
+          // Legacy must-PASS events predate identity. Repair only an absent key; an explicitly
+          // present undefined/null/unknown identity remains a default-deny fixture.
+          if (event !== null && typeof event === "object" && !("agent" in event)) event.agent = "build";
+          return handler(event);
+        };
+      },
+    },
     ...(options.tool === false
       ? {}
       : {
@@ -215,15 +254,15 @@ describe("opencode plugin — decisions", () => {
   test("the first guard to decide ends the walk, and its id is recorded", () => {
     const { runs, run } = fakeRunner(denial("first"));
     const decision = decideBash("shell", { command: "x" }, "/project", run);
-    expect(decision).toEqual({ guard: BASH_GUARDS[0].id, decision: "deny", reason: "first" });
+    expect(decision).toEqual({ guard: RUNTIME_GUARDS[0].id, decision: "deny", reason: "first" });
     expect(runs.length).toBe(1);
-    expect(runs[0].script).toBe(join(pluginRoot, BASH_GUARDS[0].script));
+    expect(runs[0].script).toBe(join(pluginRoot, RUNTIME_GUARDS[0].script));
   });
 
   test("a guard that declines falls through to the next one", () => {
     const { runs, run } = fakeRunner("", denial("second"));
     const decision = decideBash("shell", { command: "x" }, "/project", run);
-    expect(decision?.guard).toBe(BASH_GUARDS[1].id);
+    expect(decision?.guard).toBe(RUNTIME_GUARDS[1].id);
     expect(runs.length).toBe(2);
   });
 
@@ -268,7 +307,7 @@ describe("opencode plugin — the guards themselves fire through the plugin (liv
   });
 
   test("every bound guard script exists in the plugin", () => {
-    for (const guard of BASH_GUARDS) expect(existsSync(join(pluginRoot, guard.script))).toBe(true);
+    for (const guard of RUNTIME_GUARDS) expect(existsSync(join(pluginRoot, guard.script))).toBe(true);
   });
 });
 
@@ -404,7 +443,7 @@ describe("opencode plugin — the per-call workdir reaches the guard envelope (#
     try {
       const { runs, lines, reports } = await drive({ directory: session, workdir });
       const physical = realpathSync(workdir);
-      expect(runs.length).toBe(BASH_GUARDS.length);
+      expect(runs.length).toBe(RUNTIME_GUARDS.length);
       expect(runs[0].cwd).toBe(physical);
       expect(JSON.parse(runs[0].stdin).cwd).toBe(physical);
       expect(lines.filter((line) => line.includes("workdir-correlated")).length).toBe(1);
@@ -492,7 +531,7 @@ describe("opencode plugin — the per-call workdir reaches the guard envelope (#
         source: { type: "rule", id: "call_1", messageID: "msg_1" },
       };
       handlers["permission:evaluate"](event);
-      expect(JSON.parse(runs[BASH_GUARDS.length].stdin).cwd).toBe(session);
+      expect(JSON.parse(runs[RUNTIME_GUARDS.length].stdin).cwd).toBe(session);
       expect(lines.some((line) => line.includes("cause=source-not-tool"))).toBe(true);
     } finally {
       rmSync(session, { recursive: true, force: true });
@@ -512,7 +551,7 @@ describe("opencode plugin — the per-call workdir reaches the guard envelope (#
         source: { type: "tool", id: "call_1" },
       };
       handlers["permission:evaluate"](event);
-      expect(JSON.parse(runs[BASH_GUARDS.length].stdin).cwd).toBe(session);
+      expect(JSON.parse(runs[RUNTIME_GUARDS.length].stdin).cwd).toBe(session);
       expect(lines.some((line) => line.includes("cause=message-id-absent"))).toBe(true);
     } finally {
       rmSync(session, { recursive: true, force: true });
@@ -538,7 +577,7 @@ describe("opencode plugin — the per-call workdir reaches the guard envelope (#
     const workdir = tempDir("oc-vanished-");
     try {
       const { runs, lines, reports, handlers } = await drive({ directory: session, workdir });
-      expect(runs.length).toBe(BASH_GUARDS.length);
+      expect(runs.length).toBe(RUNTIME_GUARDS.length);
       rmSync(workdir, { recursive: true, force: true });
       const event: PermissionEvaluateEvent = {
         action: "shell",
@@ -554,8 +593,8 @@ describe("opencode plugin — the per-call workdir reaches the guard envelope (#
       expect(reports.some((line) => line.includes("not a directory this plugin can use"))).toBe(true);
       // The guards still ran — against the session directory — because their cwd-independent
       // classes must not be skipped when the requested directory is unknown.
-      expect(runs.length).toBe(BASH_GUARDS.length * 2);
-      expect(JSON.parse(runs[BASH_GUARDS.length].stdin).cwd).toBe(session);
+      expect(runs.length).toBe(RUNTIME_GUARDS.length * 2);
+      expect(JSON.parse(runs[RUNTIME_GUARDS.length].stdin).cwd).toBe(session);
     } finally {
       rmSync(session, { recursive: true, force: true });
     }
@@ -627,7 +666,7 @@ describe("opencode plugin — the per-call workdir reaches the guard envelope (#
       };
       handlers["permission:evaluate"](external);
       expect(external.effect).toBe("allow");
-      expect(runs.length).toBe(BASH_GUARDS.length);
+      expect(runs.length).toBe(RUNTIME_GUARDS.length);
       const shell: PermissionEvaluateEvent = {
         action: "shell",
         resources: ["rm -rf build"],
@@ -635,8 +674,8 @@ describe("opencode plugin — the per-call workdir reaches the guard envelope (#
         source: { type: "tool", id: "call_1", messageID: "msg_1" },
       };
       handlers["permission:evaluate"](shell);
-      expect(runs.length).toBe(BASH_GUARDS.length * 2);
-      expect(JSON.parse(runs[BASH_GUARDS.length].stdin).cwd).toBe(realpathSync(workdir));
+      expect(runs.length).toBe(RUNTIME_GUARDS.length * 2);
+      expect(JSON.parse(runs[RUNTIME_GUARDS.length].stdin).cwd).toBe(realpathSync(workdir));
     } finally {
       rmSync(session, { recursive: true, force: true });
       rmSync(workdir, { recursive: true, force: true });
@@ -655,8 +694,8 @@ describe("opencode plugin — the per-call workdir reaches the guard envelope (#
         source: { type: "tool", id: "call_1", messageID: "msg_1" },
       };
       handlers["permission:evaluate"](again);
-      expect(runs.length).toBe(BASH_GUARDS.length * 2);
-      expect(JSON.parse(runs[BASH_GUARDS.length].stdin).cwd).toBe(realpathSync(workdir));
+      expect(runs.length).toBe(RUNTIME_GUARDS.length * 2);
+      expect(JSON.parse(runs[RUNTIME_GUARDS.length].stdin).cwd).toBe(realpathSync(workdir));
     } finally {
       rmSync(session, { recursive: true, force: true });
       rmSync(workdir, { recursive: true, force: true });
@@ -753,7 +792,7 @@ describe("opencode plugin — the per-call workdir reaches the guard envelope (#
         source: { type: "tool", id: "call_2", messageID: "msg_1" },
       };
       handlers["permission:evaluate"](later);
-      expect(JSON.parse(runs[BASH_GUARDS.length].stdin).cwd).toBe(realpathSync(second));
+      expect(JSON.parse(runs[RUNTIME_GUARDS.length].stdin).cwd).toBe(realpathSync(second));
       const earlier: PermissionEvaluateEvent = {
         action: "shell",
         resources: ["rm -rf build"],
@@ -761,7 +800,7 @@ describe("opencode plugin — the per-call workdir reaches the guard envelope (#
         source: { type: "tool", id: "call_1", messageID: "msg_1" },
       };
       handlers["permission:evaluate"](earlier);
-      expect(JSON.parse(runs[BASH_GUARDS.length * 2].stdin).cwd).toBe(realpathSync(first));
+      expect(JSON.parse(runs[RUNTIME_GUARDS.length * 2].stdin).cwd).toBe(realpathSync(first));
     } finally {
       rmSync(session, { recursive: true, force: true });
       rmSync(first, { recursive: true, force: true });
@@ -1002,12 +1041,14 @@ describe("opencode hook disposition ledger", () => {
     for (const row of ledger) expect(allowed.has(row[4])).toBe(true);
   });
 
-  test("every guard the plugin binds has exactly one row, and the binding is the measured one", () => {
-    for (const guard of BASH_GUARDS) {
+  test("every generated guard has one measured row; review-shell stays downgraded pending direct proof", () => {
+    for (const guard of RUNTIME_GUARDS) {
       const rows = ledger.filter((row) => row[5].includes(`${guard.id}.sh`));
       expect(rows.length).toBe(1);
       expect(rows[0][1]).toBe('ctx.permission.hook("evaluate")');
-      expect(rows[0][4]).toBe("bind");
+      const reviewGuard = guard.id === "review-seat-guard";
+      expect(rows[0][4]).toBe(reviewGuard ? "downgraded" : "bind");
+      if (reviewGuard) expect(rows[0][5]).toContain("direct shell and execute canaries");
     }
   });
 
@@ -1066,15 +1107,19 @@ describe("opencode plugin — a guard that cannot run fails closed (review fix, 
       stdout: "",
       stderr: "bash: /nope/hooks/browser-snapshot-credential-guard.sh: No such file or directory",
     });
-    const decision = decideBash("shell", { command: "rm -rf /" }, "/project", run, "/nope");
+    const decision = decideBash("shell", { command: "rm -rf /" }, "/project", run, "/nope", {
+      authorityReader: () => readAuthoritySnapshot(pluginRoot),
+    });
     expect(decision?.decision).toBe("deny");
     expect(decision?.guard).toBe(GUARD_RUN_FAILURE);
-    expect(decision?.reason).toContain(join("/nope", BASH_GUARDS[0].script));
+    expect(decision?.reason).toContain(join("/nope", RUNTIME_GUARDS[0].script));
   });
 
   test("a timed-out or unspawnable guard (status null) is a deny, never an implicit allow", () => {
     const run: ScriptRunner = () => ({ status: null, stdout: "", stderr: "" });
-    const decision = decideBash("shell", { command: "terraform destroy" }, "/project", run, "/nope");
+    const decision = decideBash("shell", { command: "terraform destroy" }, "/project", run, "/nope", {
+      authorityReader: () => readAuthoritySnapshot(pluginRoot),
+    });
     expect(decision?.decision).toBe("deny");
     expect(decision?.guard).toBe(GUARD_RUN_FAILURE);
   });
@@ -1088,7 +1133,14 @@ describe("opencode plugin — a guard that cannot run fails closed (review fix, 
     const written: string[] = [];
     const run: ScriptRunner = () => ({ status: 127, stdout: "", stderr: "" });
     const { ctx, handlers } = fakeContext();
-    await createSetup(run, "/nope", (line) => void written.push(line))(ctx);
+    await createSetup(
+      run,
+      "/nope",
+      (line) => void written.push(line),
+      undefined,
+      undefined,
+      () => readAuthoritySnapshot(pluginRoot),
+    )(ctx);
     const event: PermissionEvaluateEvent = { action: "shell", resources: ["rm -rf /"], effect: "allow" };
     handlers["permission:evaluate"](event);
     expect(event.effect).toBe("deny");
@@ -1171,7 +1223,7 @@ describe("opencode plugin — unkeyed and malformed context events (review fix, 
 });
 
 describe("opencode guard registration triangle (review fix, 2026-10-19)", () => {
-  // The hooks.json ↔ BASH_GUARDS ↔ ledger triangle, closed in the direction that was open. A
+  // The hooks.json ↔ generated runtime bashGuards ↔ ledger triangle, closed in the direction that was open. A
   // third PreToolUse Bash guard added to hooks/hooks.json with a `bind` ledger row used to pass
   // both existing two-way pins while `plugin.ts` never bound it — silently absent on OpenCode,
   // with the ledger asserting that it was bound.
@@ -1182,7 +1234,7 @@ describe("opencode guard registration triangle (review fix, 2026-10-19)", () => 
     .split("\n")
     .filter((line) => line !== "" && !line.startsWith("#"))
     .map((line) => line.split("\t"));
-  const bound = new Set(BASH_GUARDS.map((guard) => guard.script.replace(/^hooks\//, "")));
+  const bound = new Set(RUNTIME_GUARDS.map((guard) => guard.script.replace(/^hooks\//, "")));
 
   /** `hooks/<name>.sh` from a hooks.json command string. */
   const scriptOf = (command: string): string => (command.match(/hooks\/[a-z-]+\.sh/) ?? [""])[0].replace(/^hooks\//, "");
@@ -1325,6 +1377,396 @@ describe("opencode plugin — adapter freshness collaborator at setup (issue #14
       expect(failed.detail).toContain("Refusing to overwrite");
     } finally {
       rmSync(target, { recursive: true, force: true });
+    }
+  });
+});
+
+interface AuthorityAgentFixture {
+  path: string;
+  id: string;
+  opencodeId: string;
+  class: "non-review" | "review";
+}
+
+const AUTHORITY_AGENTS: readonly AuthorityAgentFixture[] = [
+  { path: "agents/engineering/cto.md", id: "soleur:engineering:cto", opencodeId: "engineering/cto", class: "non-review" },
+  {
+    path: "agents/engineering/review/code-simplicity-reviewer.md",
+    id: "soleur:engineering:review:code-simplicity-reviewer",
+    opencodeId: "engineering/review/code-simplicity-reviewer",
+    class: "review",
+  },
+  {
+    path: "agents/engineering/review/security-sentinel.md",
+    id: "soleur:engineering:review:security-sentinel",
+    opencodeId: "engineering/review/security-sentinel",
+    class: "review",
+  },
+  {
+    path: "agents/engineering/research/git-history-analyzer.md",
+    id: "soleur:engineering:research:git-history-analyzer",
+    opencodeId: "engineering/research/git-history-analyzer",
+    class: "review",
+  },
+];
+
+const BUILT_IN_AUTHORITY = [
+  { opencodeId: "build", canonicalId: null, class: "main" },
+  { opencodeId: "compaction", canonicalId: null, class: "internal-non-review" },
+  { opencodeId: "explore", canonicalId: null, class: "non-review" },
+  { opencodeId: "general", canonicalId: null, class: "non-review" },
+  { opencodeId: "plan", canonicalId: null, class: "main" },
+  { opencodeId: "summary", canonicalId: null, class: "internal-non-review" },
+  { opencodeId: "title", canonicalId: null, class: "internal-non-review" },
+] as const;
+
+function writeAuthorityJson(root: string, path: string, value: unknown): void {
+  const full = join(root, path);
+  mkdirSync(join(full, ".."), { recursive: true });
+  writeFileSync(full, `${JSON.stringify(value, null, 2)}\n`);
+}
+
+/** Synthesized authority only: no real seat, credential, gh, Doppler, or SSH input. */
+function authorityFixture(): string {
+  const root = mkdtempSync(join(tmpdir(), "oc-authority-"));
+  for (const agent of AUTHORITY_AGENTS) {
+    const full = join(root, agent.path);
+    mkdirSync(join(full, ".."), { recursive: true });
+    writeFileSync(full, "---\nname: synthesized\ndescription: Synthesized authority fixture.\nmodel: inherit\n---\n\nFixture.\n");
+  }
+  const registrations = [
+    '${CLAUDE_PLUGIN_ROOT}/hooks/browser-snapshot-credential-guard.sh',
+    '${CLAUDE_PLUGIN_ROOT}/hooks/operator-stage-approval.sh',
+    'bash "${CLAUDE_PLUGIN_ROOT}/hooks/destructive-command-guard.sh"',
+    'bash "${CLAUDE_PLUGIN_ROOT}/hooks/review-seat-guard.sh"',
+  ];
+  writeAuthorityJson(root, "hooks/hooks.json", {
+    hooks: {
+      PreToolUse: registrations.map((command) => ({ matcher: "^Bash$", hooks: [{ type: "command", command }] })),
+    },
+  });
+  for (const id of ["browser-snapshot-credential-guard", "destructive-command-guard", "review-seat-guard"]) {
+    writeFileSync(join(root, "hooks", `${id}.sh`), "#!/usr/bin/env bash\nexit 0\n");
+  }
+  writeAuthorityJson(root, ".claude-plugin/agents.manifest.json", {
+    schemaVersion: 1,
+    plugin: "soleur",
+    count: AUTHORITY_AGENTS.length,
+    agents: AUTHORITY_AGENTS.map((agent) => ({
+      id: agent.id,
+      path: agent.path,
+      name: "synthesized",
+      description: "Synthesized authority fixture.",
+      model: "inherit",
+    })),
+  });
+  writeAuthorityJson(root, "opencode/opencode.json", {
+    skills: [join(root, "skills")],
+    instructions: [join(root, "opencode", "INSTRUCTIONS.md")],
+    bashGuards: [
+      { id: "browser-snapshot-credential-guard", script: "hooks/browser-snapshot-credential-guard.sh" },
+      { id: "destructive-command-guard", script: "hooks/destructive-command-guard.sh" },
+      { id: "review-seat-guard", script: "hooks/review-seat-guard.sh" },
+    ],
+    agentClassifications: [
+      ...BUILT_IN_AUTHORITY,
+      ...AUTHORITY_AGENTS.map((agent) => ({ opencodeId: agent.opencodeId, canonicalId: agent.id, class: agent.class })),
+    ].sort((a, b) => a.opencodeId.localeCompare(b.opencodeId)),
+    defaultPolicy: "deny-unclassified",
+  });
+  return root;
+}
+
+function askDecision(reason: string): string {
+  return guardPayload({
+    hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "ask", permissionDecisionReason: reason },
+  });
+}
+
+function decideIdentity(root: string, agent: unknown, run: ScriptRunner, command = "ls") {
+  return decideBash("shell", { command }, "/project", run, root, { agent });
+}
+
+describe("opencode plugin — fresh identity and review-shell authority", () => {
+  test("verified main, non-review, and hidden internal identities keep first-decision behavior without review scope", () => {
+    const root = authorityFixture();
+    try {
+      for (const agent of ["build", "plan", "general", "explore", "compaction", "title", "summary", "engineering/cto"]) {
+        const { runs, run } = fakeRunner("", "", "");
+        expect(decideIdentity(root, agent, run), agent).toBeUndefined();
+        expect(runs.length, agent).toBe(3);
+        for (const call of runs) expect(JSON.parse(call.stdin).agent_type, agent).toBeUndefined();
+      }
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("every exact review mapping receives only its canonical agent_type", () => {
+    const root = authorityFixture();
+    try {
+      for (const agent of AUTHORITY_AGENTS.filter((entry) => entry.class === "review")) {
+        const { runs, run } = fakeRunner("", "", "");
+        expect(decideIdentity(root, agent.opencodeId, run), agent.opencodeId).toBeUndefined();
+        expect(runs.length, agent.opencodeId).toBe(3);
+        for (const call of runs) expect(JSON.parse(call.stdin).agent_type).toBe(agent.id);
+      }
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("review shell evaluates every guard and a later deny beats an earlier ask", () => {
+    const root = authorityFixture();
+    try {
+      const { runs, run } = fakeRunner(askDecision("first-ask"), denial("later-deny"), askDecision("later-ask"));
+      const decision = decideIdentity(root, "engineering/review/code-simplicity-reviewer", run, "echo SEAT_GUARD_CANARY");
+      expect(decision).toEqual({ guard: "destructive-command-guard", decision: "deny", reason: "later-deny" });
+      expect(runs.length).toBe(3);
+      for (const call of runs) {
+        expect(JSON.parse(call.stdin).agent_type).toBe("soleur:engineering:review:code-simplicity-reviewer");
+      }
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("verified non-review retains first-decision-wins", () => {
+    const root = authorityFixture();
+    try {
+      const { runs, run } = fakeRunner(askDecision("first-ask"), denial("unused-deny"), denial("unused-later"));
+      expect(decideIdentity(root, "build", run)).toEqual({
+        guard: "browser-snapshot-credential-guard",
+        decision: "ask",
+        reason: "first-ask",
+      });
+      expect(runs.length).toBe(1);
+      expect(JSON.parse(runs[0].stdin).agent_type).toBeUndefined();
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("missing, non-string, malformed, unknown, and canonical-form identities default-deny before guards", () => {
+    const root = authorityFixture();
+    try {
+      for (const agent of [
+        undefined,
+        null,
+        42,
+        "",
+        "unknown/custom",
+        "soleur:engineering:review:code-simplicity-reviewer",
+        { id: "build" },
+        ["build"],
+      ]) {
+        const { runs, run } = fakeRunner("", "", "");
+        const decision = decideIdentity(root, agent, run);
+        expect(decision?.guard, String(agent)).toBe("unclassified-agent");
+        expect(decision?.decision, String(agent)).toBe("deny");
+        expect(runs.length, String(agent)).toBe(0);
+      }
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("missing, malformed, stale, swapped, extra, and pairwise-mismatched authority denies before guards", () => {
+    const mutations: Array<(root: string) => void> = [
+      (root) => rmSync(join(root, "opencode", "opencode.json")),
+      (root) => writeFileSync(join(root, "opencode", "opencode.json"), "{ not json\n"),
+      (root) => {
+        const path = join(root, "opencode", "opencode.json");
+        const document = JSON.parse(readFileSync(path, "utf-8")) as { defaultPolicy: unknown };
+        document.defaultPolicy = "allow";
+        writeFileSync(path, JSON.stringify(document));
+      },
+      (root) => {
+        const path = join(root, "opencode", "opencode.json");
+        const document = JSON.parse(readFileSync(path, "utf-8")) as { agentClassifications: unknown[] };
+        [document.agentClassifications[0], document.agentClassifications[1]] = [
+          document.agentClassifications[1],
+          document.agentClassifications[0],
+        ];
+        writeFileSync(path, JSON.stringify(document));
+      },
+      (root) => {
+        const path = join(root, "opencode", "opencode.json");
+        const document = JSON.parse(readFileSync(path, "utf-8")) as { agentClassifications: unknown[] };
+        document.agentClassifications.push({ opencodeId: "unknown/custom", canonicalId: null, class: "review" });
+        writeFileSync(path, JSON.stringify(document));
+      },
+      (root) => {
+        const path = join(root, ".claude-plugin", "agents.manifest.json");
+        const manifest = JSON.parse(readFileSync(path, "utf-8")) as { agents: Array<{ path: string }> };
+        [manifest.agents[0].path, manifest.agents[1].path] = [manifest.agents[1].path, manifest.agents[0].path];
+        writeFileSync(path, JSON.stringify(manifest));
+      },
+      (root) => {
+        const path = join(root, "hooks", "hooks.json");
+        const hooks = JSON.parse(readFileSync(path, "utf-8")) as { hooks: { PreToolUse: unknown[] } };
+        [hooks.hooks.PreToolUse[0], hooks.hooks.PreToolUse[2]] = [
+          hooks.hooks.PreToolUse[2],
+          hooks.hooks.PreToolUse[0],
+        ];
+        writeFileSync(path, JSON.stringify(hooks));
+      },
+      (root) => writeFileSync(join(root, "hooks", "review-seat-guard.sh"), ""),
+    ];
+    for (const mutate of mutations) {
+      const root = authorityFixture();
+      try {
+        mutate(root);
+        const { runs, run } = fakeRunner("", "", "");
+        const decision = decideIdentity(root, "build", run);
+        expect(decision?.guard).toBe("authority-invalid");
+        expect(decision?.decision).toBe("deny");
+        expect(runs.length).toBe(0);
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
+    }
+  });
+
+  test("authority is re-read for every classification rather than cached at setup", () => {
+    const root = authorityFixture();
+    try {
+      const first = fakeRunner("", "", "");
+      expect(decideIdentity(root, "build", first.run)).toBeUndefined();
+      expect(first.runs.length).toBe(3);
+      const path = join(root, "opencode", "opencode.json");
+      const document = JSON.parse(readFileSync(path, "utf-8")) as { defaultPolicy: unknown };
+      document.defaultPolicy = "allow";
+      writeFileSync(path, JSON.stringify(document));
+      const second = fakeRunner("", "", "");
+      expect(decideIdentity(root, "build", second.run)?.guard).toBe("authority-invalid");
+      expect(second.runs.length).toBe(0);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("the authority reader is injectable and a read failure denies without running guards", () => {
+    const root = authorityFixture();
+    try {
+      let reads = 0;
+      const { runs, run } = fakeRunner("", "", "");
+      const decision = decideBash("shell", { command: "ls" }, "/project", run, root, {
+        agent: "build",
+        authorityReader: () => {
+          reads += 1;
+          throw new Error("synthesized authority read failure");
+        },
+      });
+      expect(decision?.guard).toBe("authority-invalid");
+      expect(reads).toBe(1);
+      expect(runs.length).toBe(0);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("review identity survives a usable captured workdir", async () => {
+    const root = authorityFixture();
+    const session = mkdtempSync(join(tmpdir(), "oc-identity-session-"));
+    const workdir = mkdtempSync(join(tmpdir(), "oc-identity-workdir-"));
+    try {
+      const { runs, run } = fakeRunner("", "", "");
+      const { ctx, handlers } = fakeContext({ directory: session });
+      await createSetup(run, root, () => {}, () => {}, () => ({ status: "clean" }))(ctx);
+      handlers["tool:execute.before"]({
+        tool: "shell",
+        id: "call_review",
+        messageID: "msg_review",
+        agent: "engineering/review/code-simplicity-reviewer",
+        input: { workdir },
+      });
+      const event = {
+        action: "shell",
+        resources: ["ls"],
+        agent: "engineering/review/code-simplicity-reviewer",
+        source: { type: "tool", id: "call_review", messageID: "msg_review" },
+        effect: "allow" as const,
+      };
+      handlers["permission:evaluate"](event);
+      expect(event.effect).toBe("allow");
+      expect(runs.length).toBe(3);
+      for (const call of runs) {
+        const envelope = JSON.parse(call.stdin);
+        expect(envelope.cwd).toBe(realpathSync(workdir));
+        expect(envelope.agent_type).toBe("soleur:engineering:review:code-simplicity-reviewer");
+      }
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+      rmSync(session, { recursive: true, force: true });
+      rmSync(workdir, { recursive: true, force: true });
+    }
+  });
+
+  test("review identity survives the unusable-workdir branch and an arriving deny is never relaxed", async () => {
+    const root = authorityFixture();
+    const session = mkdtempSync(join(tmpdir(), "oc-identity-session-"));
+    try {
+      const { runs, run } = fakeRunner(askDecision("first-ask"), denial("later-deny"), askDecision("later-ask"));
+      const { ctx, handlers } = fakeContext({ directory: session });
+      await createSetup(run, root, () => {}, () => {}, () => ({ status: "clean" }))(ctx);
+      const missing = join(session, "missing");
+      handlers["tool:execute.before"]({
+        tool: "shell",
+        id: "call_review",
+        messageID: "msg_review",
+        agent: "engineering/review/code-simplicity-reviewer",
+        input: { workdir: missing },
+      });
+      const event = {
+        action: "shell",
+        resources: ["ls"],
+        agent: "engineering/review/code-simplicity-reviewer",
+        source: { type: "tool", id: "call_review", messageID: "msg_review" },
+        effect: "deny" as const,
+        message: "arriving-deny",
+      };
+      handlers["permission:evaluate"](event);
+      expect(event.effect).toBe("deny");
+      expect(runs.length).toBe(3);
+      for (const call of runs) {
+        const envelope = JSON.parse(call.stdin);
+        expect(envelope.cwd).toBe(session);
+        expect(envelope.agent_type).toBe("soleur:engineering:review:code-simplicity-reviewer");
+      }
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+      rmSync(session, { recursive: true, force: true });
+    }
+  });
+
+  test("the default authority reader enforces its byte bound before classification", () => {
+    const root = authorityFixture();
+    try {
+      const path = join(root, "opencode", "opencode.json");
+      const document = JSON.parse(readFileSync(path, "utf-8")) as { skills: string[] };
+      document.skills[0] = "x".repeat(4 * 1024 * 1024);
+      writeFileSync(path, JSON.stringify(document));
+      const { runs, run } = fakeRunner("", "", "");
+      expect(decideIdentity(root, "build", run)?.guard).toBe("authority-invalid");
+      expect(runs.length).toBe(0);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("the permission hook forwards an unknown identity to default-deny", async () => {
+    const root = authorityFixture();
+    try {
+      const { runs, run } = fakeRunner("", "", "");
+      const { ctx, handlers } = fakeContext();
+      await createSetup(run, root, () => {}, () => {}, () => ({ status: "clean" }))(ctx);
+      const event = { action: "shell", resources: ["ls"], agent: "unknown/custom", effect: "allow" as const };
+      handlers["permission:evaluate"](event);
+      expect(event.effect).toBe("deny");
+      expect(runs.length).toBe(0);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
     }
   });
 });

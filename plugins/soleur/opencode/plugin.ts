@@ -50,8 +50,8 @@
  */
 
 import { spawnSync } from "node:child_process";
-import { appendFileSync, existsSync, lstatSync, readFileSync, realpathSync, statSync } from "node:fs";
-import { basename, join, resolve } from "node:path";
+import { appendFileSync, existsSync, lstatSync, readFileSync, readdirSync, realpathSync, statSync } from "node:fs";
+import { basename, join, relative, resolve } from "node:path";
 
 /** Replaced in place by `install-opencode-adapter.ts` with the checkout path. */
 const INSTALLED_ROOT = "__SOLEUR_PLUGIN_ROOT__";
@@ -108,14 +108,9 @@ const CLAUDE_TOOL_NAME: Readonly<Record<string, string>> = {
 };
 
 /**
- * Guards that decide a shell call, in `hooks.json` registration order. The first guard to
- * return a decision ends the walk, matching the Claude registrations, where an earlier hook's
- * `deny` is already final.
+ * Shell guards are read fresh from the resolved `opencode/opencode.json` and validated against
+ * canonical hooks before every classification. There is deliberately no hardcoded guard export.
  */
-export const BASH_GUARDS: readonly { id: string; script: string }[] = [
-  { id: "browser-snapshot-credential-guard", script: "hooks/browser-snapshot-credential-guard.sh" },
-  { id: "destructive-command-guard", script: "hooks/destructive-command-guard.sh" },
-];
 
 /**
  * Wall-clock bound for one guard spawn. In `hooks.json` the browser credential guard has no timeout field (the harness default
@@ -123,6 +118,293 @@ export const BASH_GUARDS: readonly { id: string; script: string }[] = [
  * adapter is not an allow: it denies with installer advice (`GUARD_RUN_FAILURE`), and the destructive-command guard stops
  * itself by 9 s. Its resend-once `bound-deadline` deny therefore does not apply to an OpenCode timeout (#13668).
  */
+export type RuntimeAgentClass = "main" | "non-review" | "review" | "internal-non-review";
+
+export interface RuntimeGuard {
+  readonly id: string;
+  readonly script: string;
+}
+
+export interface RuntimeClassification {
+  readonly opencodeId: string;
+  readonly canonicalId: string | null;
+  readonly class: RuntimeAgentClass;
+}
+
+export interface RuntimeAuthority {
+  readonly guards: readonly RuntimeGuard[];
+  readonly classifications: ReadonlyMap<string, RuntimeClassification>;
+}
+
+/** Fresh, injectable authority input. The default reader is bounded and Node-only. */
+export type AuthorityReader = (pluginRoot: string) => unknown;
+
+export interface DecideOptions {
+  readonly agent?: unknown;
+  readonly authorityReader?: AuthorityReader;
+}
+
+const BUILT_IN_CLASSIFICATIONS: readonly RuntimeClassification[] = [
+  { opencodeId: "build", canonicalId: null, class: "main" },
+  { opencodeId: "plan", canonicalId: null, class: "main" },
+  { opencodeId: "general", canonicalId: null, class: "non-review" },
+  { opencodeId: "explore", canonicalId: null, class: "non-review" },
+  { opencodeId: "compaction", canonicalId: null, class: "internal-non-review" },
+  { opencodeId: "title", canonicalId: null, class: "internal-non-review" },
+  { opencodeId: "summary", canonicalId: null, class: "internal-non-review" },
+];
+
+const MAX_AUTHORITY_BYTES = 4 * 1024 * 1024;
+const MAX_AUTHORITY_AGENTS = 256;
+const MAX_AUTHORITY_GUARDS = 32;
+const MAX_AUTHORITY_SCRIPTS = 256;
+const MAX_AUTHORITY_CLASSIFICATIONS = 512;
+
+function authorityRecord(value: unknown, path: string): Record<string, unknown> {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) throw new Error(`${path} must be an object`);
+  return value as Record<string, unknown>;
+}
+
+function authorityArray(value: unknown, path: string, maximum: number): unknown[] {
+  if (!Array.isArray(value) || value.length > maximum) throw new Error(`${path} must be an array of at most ${maximum}`);
+  return value;
+}
+
+function authorityString(value: unknown, path: string): string {
+  if (typeof value !== "string" || value === "") throw new Error(`${path} must be a non-empty string`);
+  return value;
+}
+
+function authorityKeys(value: Record<string, unknown>, expected: readonly string[], path: string): void {
+  const actual = Object.keys(value).sort();
+  const wanted = [...expected].sort();
+  if (actual.length !== wanted.length || actual.some((key, index) => key !== wanted[index])) {
+    throw new Error(`${path} has missing or unknown fields`);
+  }
+}
+
+function readAuthorityJson(path: string): unknown {
+  const stat = lstatSync(path);
+  if (!stat.isFile() || stat.isSymbolicLink() || stat.size <= 0 || stat.size > MAX_AUTHORITY_BYTES) {
+    throw new Error(`authority file is not a bounded regular file: ${path}`);
+  }
+  return JSON.parse(readFileSync(path, "utf-8")) as unknown;
+}
+
+function canonicalAgentPaths(root: string): string[] {
+  const agentsRoot = join(root, "agents");
+  const found: string[] = [];
+  const visit = (directory: string): void => {
+    for (const entry of readdirSync(directory, { withFileTypes: true })) {
+      if (entry.isSymbolicLink()) throw new Error(`symbolic link in canonical agents: ${entry.name}`);
+      const full = join(directory, entry.name);
+      if (entry.isDirectory()) {
+        visit(full);
+        continue;
+      }
+      if (!entry.isFile() || !entry.name.endsWith(".md")) continue;
+      if (found.length >= MAX_AUTHORITY_AGENTS) throw new Error("too many canonical agents");
+      found.push(`agents/${relative(agentsRoot, full).split("\\").join("/")}`);
+    }
+  };
+  visit(agentsRoot);
+  return found.sort();
+}
+
+function authorityScriptSizes(root: string): Record<string, number> {
+  const hooksRoot = join(root, "hooks");
+  const sizes: Record<string, number> = {};
+  const entries = readdirSync(hooksRoot, { withFileTypes: true });
+  if (entries.length > MAX_AUTHORITY_SCRIPTS) throw new Error("too many hook directory entries");
+  for (const entry of entries) {
+    if (!entry.name.endsWith(".sh")) continue;
+    if (entry.isSymbolicLink() || !entry.isFile()) throw new Error(`invalid guard script: ${entry.name}`);
+    sizes[`hooks/${entry.name}`] = statSync(join(hooksRoot, entry.name)).size;
+  }
+  return sizes;
+}
+
+/** Read every authority input afresh; no setup-time snapshot is reused for a decision. */
+export function readAuthoritySnapshot(pluginRoot: string): unknown {
+  return {
+    document: readAuthorityJson(join(pluginRoot, "opencode", "opencode.json")),
+    agentPaths: canonicalAgentPaths(pluginRoot),
+    manifest: readAuthorityJson(join(pluginRoot, ".claude-plugin", "agents.manifest.json")),
+    hooks: readAuthorityJson(join(pluginRoot, "hooks", "hooks.json")),
+    scriptSizes: authorityScriptSizes(pluginRoot),
+  };
+}
+
+function parseRuntimeGuards(value: unknown): RuntimeGuard[] {
+  const guards = authorityArray(value, "bashGuards", MAX_AUTHORITY_GUARDS).map((entry, index) => {
+    const path = `bashGuards[${index}]`;
+    const record = authorityRecord(entry, path);
+    authorityKeys(record, ["id", "script"], path);
+    const id = authorityString(record["id"], `${path}.id`);
+    const script = authorityString(record["script"], `${path}.script`);
+    if (!/^[a-z0-9-]+$/.test(id) || script !== `hooks/${id}.sh`) throw new Error(`${path} has an invalid guard tuple`);
+    return { id, script };
+  });
+  if (new Set(guards.map((guard) => guard.id)).size !== guards.length) throw new Error("duplicate bashGuards id");
+  return guards;
+}
+
+function parseRuntimeClassifications(value: unknown): RuntimeClassification[] {
+  const classifications = authorityArray(value, "agentClassifications", MAX_AUTHORITY_CLASSIFICATIONS).map((entry, index) => {
+    const path = `agentClassifications[${index}]`;
+    const record = authorityRecord(entry, path);
+    authorityKeys(record, ["opencodeId", "canonicalId", "class"], path);
+    const opencodeId = authorityString(record["opencodeId"], `${path}.opencodeId`);
+    if (opencodeId.length > 512 || opencodeId.includes(":") || opencodeId.includes("\\") || opencodeId.split("/").includes("..")) {
+      throw new Error(`${path}.opencodeId is malformed`);
+    }
+    const canonicalId = record["canonicalId"];
+    if (canonicalId !== null && (typeof canonicalId !== "string" || !canonicalId.startsWith("soleur:"))) {
+      throw new Error(`${path}.canonicalId is malformed`);
+    }
+    const agentClass = authorityString(record["class"], `${path}.class`);
+    if (agentClass !== "main" && agentClass !== "non-review" && agentClass !== "review" && agentClass !== "internal-non-review") {
+      throw new Error(`${path}.class is unknown`);
+    }
+    if (agentClass === "review" && canonicalId === null) throw new Error(`${path} review scope has no canonical id`);
+    return { opencodeId, canonicalId, class: agentClass };
+  });
+  if (new Set(classifications.map((entry) => entry.opencodeId)).size !== classifications.length) {
+    throw new Error("duplicate agentClassifications id");
+  }
+  return classifications;
+}
+
+function parseRuntimeDocument(value: unknown): { guards: RuntimeGuard[]; classifications: RuntimeClassification[] } {
+  const record = authorityRecord(value, "runtime document");
+  authorityKeys(record, ["skills", "instructions", "bashGuards", "agentClassifications", "defaultPolicy"], "runtime document");
+  for (const key of ["skills", "instructions"] as const) {
+    const paths = authorityArray(record[key], key, 32);
+    if (paths.length === 0) throw new Error(`${key} must not be empty`);
+    paths.forEach((entry, index) => authorityString(entry, `${key}[${index}]`));
+  }
+  if (record["defaultPolicy"] !== "deny-unclassified") throw new Error("defaultPolicy must be deny-unclassified");
+  return {
+    guards: parseRuntimeGuards(record["bashGuards"]),
+    classifications: parseRuntimeClassifications(record["agentClassifications"]),
+  };
+}
+
+function classificationForPath(path: string): RuntimeClassification {
+  if (!/^agents\/[A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)*\.md$/.test(path)) throw new Error(`invalid canonical agent path: ${path}`);
+  const opencodeId = path.slice("agents/".length, -".md".length);
+  const canonicalId = `soleur:${opencodeId.split("/").join(":")}`;
+  const review = canonicalId.startsWith("soleur:engineering:review:") || canonicalId === "soleur:engineering:research:git-history-analyzer";
+  return { opencodeId, canonicalId, class: review ? "review" : "non-review" };
+}
+
+function canonicalClassifications(value: unknown): RuntimeClassification[] {
+  const paths = authorityArray(value, "agentPaths", MAX_AUTHORITY_AGENTS).map((entry, index) =>
+    authorityString(entry, `agentPaths[${index}]`),
+  );
+  if (new Set(paths).size !== paths.length) throw new Error("duplicate canonical agent path");
+  return paths.map(classificationForPath);
+}
+
+function manifestClassifications(value: unknown): RuntimeClassification[] {
+  const record = authorityRecord(value, "manifest");
+  authorityKeys(record, ["schemaVersion", "plugin", "count", "agents"], "manifest");
+  if (record["schemaVersion"] !== 1 || record["plugin"] !== "soleur") throw new Error("manifest identity is not Soleur v1");
+  const agents = authorityArray(record["agents"], "manifest.agents", MAX_AUTHORITY_AGENTS).map((entry, index) => {
+    const path = `manifest.agents[${index}]`;
+    const agent = authorityRecord(entry, path);
+    authorityKeys(agent, ["id", "path", "name", "description", "model"], path);
+    for (const key of ["id", "path", "name", "description", "model"] as const) authorityString(agent[key], `${path}.${key}`);
+    const agentPath = authorityString(agent["path"], `${path}.path`);
+    const classification = classificationForPath(agentPath);
+    if (classification.canonicalId !== agent["id"]) throw new Error(`${path} id/path tuple mismatch`);
+    return classification;
+  });
+  if (record["count"] !== agents.length) throw new Error("manifest count does not match its agents");
+  return agents;
+}
+
+function matcherAdmitsBash(value: unknown): boolean {
+  if (typeof value !== "string") return false;
+  if (value === "" || value === "*") return true;
+  if (/^[A-Za-z0-9_|]+$/.test(value)) return value.split("|").includes("Bash");
+  try {
+    return new RegExp(value).test("Bash");
+  } catch {
+    return false;
+  }
+}
+
+function canonicalGuardTuples(value: unknown): RuntimeGuard[] {
+  const document = authorityRecord(value, "hooks.json");
+  const hooks = authorityRecord(document["hooks"], "hooks.json.hooks");
+  const registrations = authorityArray(hooks["PreToolUse"], "hooks.json.PreToolUse", MAX_AUTHORITY_GUARDS * 2);
+  const guards: RuntimeGuard[] = [];
+  for (const [index, entry] of registrations.entries()) {
+    const path = `PreToolUse[${index}]`;
+    const registration = authorityRecord(entry, path);
+    authorityKeys(registration, ["matcher", "hooks"], path);
+    if (!matcherAdmitsBash(registration["matcher"])) continue;
+    const commands = authorityArray(registration["hooks"], `${path}.hooks`, MAX_AUTHORITY_GUARDS);
+    for (const [hookIndex, commandEntry] of commands.entries()) {
+      const commandPath = `${path}.hooks[${hookIndex}]`;
+      const command = authorityRecord(commandEntry, commandPath);
+      const keys = Object.keys(command).sort();
+      if (keys.some((key) => !["type", "command", "timeout"].includes(key)) || !keys.includes("type") || !keys.includes("command")) {
+        throw new Error(`${commandPath} has missing or unknown fields`);
+      }
+      if (command["type"] !== "command") throw new Error(`${commandPath}.type must be command`);
+      const text = authorityString(command["command"], `${commandPath}.command`);
+      if (command["timeout"] !== undefined && (typeof command["timeout"] !== "number" || command["timeout"] <= 0)) {
+        throw new Error(`${commandPath}.timeout is invalid`);
+      }
+      const match = text.match(/hooks\/([a-z0-9-]+)\.sh/);
+      if (match === null) throw new Error(`${commandPath} has no guard script`);
+      const id = match[1];
+      if (id === "operator-stage-approval") continue;
+      guards.push({ id, script: `hooks/${id}.sh` });
+    }
+  }
+  if (guards.length === 0 || guards.length > MAX_AUTHORITY_GUARDS) throw new Error("invalid canonical guard count");
+  if (new Set(guards.map((guard) => guard.id)).size !== guards.length) throw new Error("duplicate canonical guard id");
+  return guards;
+}
+
+function sameJson(left: unknown, right: unknown): boolean {
+  return JSON.stringify(left) === JSON.stringify(right);
+}
+
+/** Validate all authority inputs pairwise and return only exact, ordered classifications. */
+export function validateAuthoritySnapshot(snapshot: unknown): RuntimeAuthority {
+  const record = authorityRecord(snapshot, "authority snapshot");
+  authorityKeys(record, ["document", "agentPaths", "manifest", "hooks", "scriptSizes"], "authority snapshot");
+  const document = parseRuntimeDocument(record["document"]);
+  const canonical = canonicalClassifications(record["agentPaths"]);
+  const manifest = manifestClassifications(record["manifest"]);
+  const byCanonicalId = (left: RuntimeClassification, right: RuntimeClassification): number =>
+    (left.canonicalId ?? "").localeCompare(right.canonicalId ?? "");
+  const byOpenCodeId = (left: RuntimeClassification, right: RuntimeClassification): number =>
+    left.opencodeId.localeCompare(right.opencodeId);
+  const canonicalSorted = [...canonical].sort(byCanonicalId);
+  const manifestSorted = [...manifest].sort(byCanonicalId);
+  if (!sameJson(canonicalSorted, manifestSorted)) throw new Error("canonical agent walk and manifest tuples differ");
+  const expectedClassifications = [...BUILT_IN_CLASSIFICATIONS, ...canonical].sort(byOpenCodeId);
+  if (!sameJson(document.classifications, expectedClassifications)) throw new Error("runtime classifications are stale or not exact");
+  const guards = canonicalGuardTuples(record["hooks"]);
+  if (!sameJson(document.guards, guards)) throw new Error("runtime guards differ from canonical order");
+  const scriptSizes = authorityRecord(record["scriptSizes"], "scriptSizes");
+  for (const guard of guards) {
+    const size = scriptSizes[guard.script];
+    if (typeof size !== "number" || !Number.isFinite(size) || size <= 0 || size > MAX_AUTHORITY_BYTES) {
+      throw new Error(`guard script is missing or empty: ${guard.script}`);
+    }
+  }
+  return {
+    guards,
+    classifications: new Map(expectedClassifications.map((entry) => [entry.opencodeId, entry])),
+  };
+}
+
 const GUARD_TIMEOUT_MS = 12_000;
 
 export interface ScriptRun {
@@ -217,11 +499,22 @@ export function decidesBash(tool: string): boolean {
  * on an absent or non-string `command` is to **ask**, and pre-extracting here would silently
  * turn that ask into an allow.
  */
-export function guardEnvelope(tool: string, input: unknown, cwd: string): string | undefined {
+export function guardEnvelope(
+  tool: string,
+  input: unknown,
+  cwd: string,
+  options: { readonly agentType?: string } = {},
+): string | undefined {
   if (!decidesBash(tool)) return undefined;
   const name = claudeToolName(tool);
   const toolInput = input !== null && typeof input === "object" && !Array.isArray(input) ? input : {};
-  return JSON.stringify({ hook_event_name: "PreToolUse", tool_name: name, tool_input: toolInput, cwd });
+  return JSON.stringify({
+    hook_event_name: "PreToolUse",
+    tool_name: name,
+    tool_input: toolInput,
+    cwd,
+    ...(options.agentType === undefined ? {} : { agent_type: options.agentType }),
+  });
 }
 
 /**
@@ -293,12 +586,13 @@ export function parseGuardOutput(stdout: string): { decision: "deny" | "ask"; re
 
 /** The guard id a failed guard *run* is reported under — never a guard that examined and declined. */
 export const GUARD_RUN_FAILURE = "guard-did-not-run";
+export const AUTHORITY_INVALID = "authority-invalid";
+export const UNCLASSIFIED_AGENT = "unclassified-agent";
 
 /**
- * Run the Bash guards in order for a tool call; the first decision wins. `undefined` means
- * every guard **ran and declined**, and the call proceeds unchanged.
+ * Run one generated guard. `undefined` means it examined the call and declined.
  *
- * A run that did not produce a decision is not the same event. Both guard scripts print a
+ * A run that did not produce a decision is not the same event. Guard scripts print a
  * decision or nothing and exit 0 in every path, so a non-zero status (missing or moved checkout,
  * an unresolved `__SOLEUR_PLUGIN_ROOT__` → 127, a spawn error, the 12 s timeout → `null`) means
  * the guard never spoke. That is a **deny**, with the dead path in the reason: the alternative is
@@ -307,47 +601,86 @@ export const GUARD_RUN_FAILURE = "guard-did-not-run";
  * `decideBash("shell", {command:"rm -rf /"}, …)` returned `undefined` for a `{status:127}` runner
  * before this branch (10-seat review, 2026-10-19).
  */
+function runGuard(guard: RuntimeGuard, envelope: string, cwd: string, runner: ScriptRunner, pluginRoot: string): GuardDecision | undefined {
+  const script = join(pluginRoot, guard.script);
+  const run = runner(script, envelope, cwd);
+  const parsed = parseGuardOutput(run.stdout);
+  if (parsed !== undefined) return { guard: guard.id, ...parsed };
+  if (run.status === 0) return undefined;
+  // A directory that cannot be entered and a guard that could not start share `status: null`, so
+  // the error code decides which sentence the operator reads. Only a *directory* fault gets the
+  // directory sentence: `ETIMEDOUT`/`ENOBUFS` are the guard's own limits, and `ENOENT` with an
+  // existing cwd is a missing interpreter or script — telling that operator to create a
+  // directory would send them to the wrong fix.
+  if (run.error !== undefined && (run.error === "EACCES" || run.error === "ENOTDIR" || !existsSync(cwd))) {
+    return {
+      guard: GUARD_RUN_FAILURE,
+      decision: "deny",
+      reason: `the guard could not be started in \`${clip(cwd)}\` (${run.error}): ${script}. The working directory this call asked for is not enterable, so the command was NOT judged and NOT run. Create that directory and re-issue, or drop the \`workdir\` to be judged in the session directory.`,
+    };
+  }
+  const how =
+    run.status === null
+      ? run.error === undefined
+        ? "timed out or could not be spawned"
+        : `could not be spawned (${run.error})`
+      : `exited ${run.status}`;
+  return {
+    guard: GUARD_RUN_FAILURE,
+    decision: "deny",
+    reason: `the guard did not run (${how}): ${script}. The checkout the adapter points at may have moved or been removed — re-run \`bun "${INSTALLED_ROOT}/scripts/install-opencode-adapter.ts" --check\` from the plugin checkout. The command was NOT run, because an unrunnable guard cannot vouch for it.`,
+  };
+}
+
+/**
+ * Validate fresh authority and classify the exact OpenCode identity before running any guard.
+ * Verified main/non-review calls retain first-decision-wins. Exact review calls carry canonical
+ * agent_type, evaluate every guard, and aggregate deny > ask > allow in canonical order.
+ */
 export function decideBash(
   tool: string,
   input: unknown,
   cwd: string,
   runner: ScriptRunner = runScript,
   pluginRoot: string = PLUGIN_ROOT,
+  options: DecideOptions = {},
 ): GuardDecision | undefined {
-  const envelope = guardEnvelope(tool, input, cwd);
+  if (!decidesBash(tool)) return undefined;
+  let authority: RuntimeAuthority;
+  try {
+    const reader = options.authorityReader ?? readAuthoritySnapshot;
+    authority = validateAuthoritySnapshot(reader(pluginRoot));
+  } catch (error) {
+    return {
+      guard: AUTHORITY_INVALID,
+      decision: "deny",
+      reason: `authority validation failed: ${clip(String(error))}. The command was NOT run.`,
+    };
+  }
+  const classification =
+    typeof options.agent === "string" && options.agent !== "" ? authority.classifications.get(options.agent) : undefined;
+  if (classification === undefined) {
+    return {
+      guard: UNCLASSIFIED_AGENT,
+      decision: "deny",
+      reason: "the OpenCode agent identity is missing, malformed, or absent from fresh authority tuples. The command was NOT run.",
+    };
+  }
+  const review = classification.class === "review";
+  const envelope = guardEnvelope(tool, input, cwd, review ? { agentType: classification.canonicalId ?? undefined } : {});
   if (envelope === undefined) return undefined;
-  for (const guard of BASH_GUARDS) {
-    const script = join(pluginRoot, guard.script);
-    const run = runner(script, envelope, cwd);
-    const parsed = parseGuardOutput(run.stdout);
-    if (parsed !== undefined) return { guard: guard.id, ...parsed };
-    if (run.status !== 0) {
-      // A directory that cannot be entered and a guard that could not start share `status: null`, so
-      // the error code decides which sentence the operator reads. Only a *directory* fault gets the
-      // directory sentence: `ETIMEDOUT`/`ENOBUFS` are the guard's own limits, and `ENOENT` with an
-      // existing cwd is a missing interpreter or script — telling that operator to create a
-      // directory would send them to the wrong fix.
-      if (run.error !== undefined && (run.error === "EACCES" || run.error === "ENOTDIR" || !existsSync(cwd))) {
-        return {
-          guard: GUARD_RUN_FAILURE,
-          decision: "deny",
-          reason: `the guard could not be started in \`${clip(cwd)}\` (${run.error}): ${script}. The working directory this call asked for is not enterable, so the command was NOT judged and NOT run. Create that directory and re-issue, or drop the \`workdir\` to be judged in the session directory.`,
-        };
-      }
-      const how =
-        run.status === null
-          ? run.error === undefined
-            ? "timed out or could not be spawned"
-            : `could not be spawned (${run.error})`
-          : `exited ${run.status}`;
-      return {
-        guard: GUARD_RUN_FAILURE,
-        decision: "deny",
-        reason: `the guard did not run (${how}): ${script}. The checkout the adapter points at may have moved or been removed — re-run \`bun "${INSTALLED_ROOT}/scripts/install-opencode-adapter.ts" --check\` from the plugin checkout. The command was NOT run, because an unrunnable guard cannot vouch for it.`,
-      };
+  let selected: GuardDecision | undefined;
+  for (const guard of authority.guards) {
+    const decision = runGuard(guard, envelope, cwd, runner, pluginRoot);
+    if (!review && decision !== undefined) return decision;
+    if (!review || decision === undefined) continue;
+    if (decision.decision === "deny") {
+      if (selected?.decision !== "deny") selected = decision;
+    } else if (selected === undefined) {
+      selected = decision;
     }
   }
-  return undefined;
+  return selected;
 }
 
 /**
@@ -372,9 +705,10 @@ export function decidePermission(
   cwd: string,
   runner: ScriptRunner = runScript,
   pluginRoot: string = PLUGIN_ROOT,
+  options: DecideOptions = {},
 ): GuardDecision | undefined {
   if (typeof action !== "string") return undefined;
-  return decideBash(action, { command: permissionCommand(resources) }, cwd, runner, pluginRoot);
+  return decideBash(action, { command: permissionCommand(resources) }, cwd, runner, pluginRoot, options);
 }
 
 /**
@@ -548,6 +882,7 @@ export interface ToolBeforeEvent {
   readonly tool?: unknown;
   readonly id?: unknown;
   readonly messageID?: unknown;
+  readonly agent?: unknown;
   readonly input?: unknown;
 }
 
@@ -628,6 +963,7 @@ export function createSetup(
   write: (line: string) => void = defaultWriter,
   report: (line: string) => void = (line) => console.error(line),
   adapterFreshness: AdapterFreshness = () => defaultAdapterFreshness(pluginRoot),
+  authorityReader: AuthorityReader = readAuthoritySnapshot,
 ): (ctx: SetupContext) => Promise<void> {
   const sessions = new Map<string, SessionState>();
   const calls = new Map<string, WorkdirCapture>();
@@ -785,7 +1121,13 @@ export function createSetup(
       if (typeof action !== "string" || !decidesBash(action)) return;
       const target = decisionCwd(event);
       if (target.kind === "decide") {
-        applyDecision(event, decidePermission(action, event.resources ?? [], target.cwd, runner, pluginRoot));
+        applyDecision(
+          event,
+          decidePermission(action, event.resources ?? [], target.cwd, runner, pluginRoot, {
+            agent: event.agent,
+            authorityReader,
+          }),
+        );
         return;
       }
       // A captured workdir that cannot be used does NOT skip the guards: their cwd-independent
@@ -793,7 +1135,13 @@ export function createSetup(
       // default branch) are the ones that must survive, and running them costs one prompt at most.
       // Only when they decline does the unresolvable directory become the decision — and an
       // arriving `deny` is still never relaxed into that prompt.
-      applyDecision(event, decidePermission(action, event.resources ?? [], sessionCwd, runner, pluginRoot));
+      applyDecision(
+        event,
+        decidePermission(action, event.resources ?? [], sessionCwd, runner, pluginRoot, {
+          agent: event.agent,
+          authorityReader,
+        }),
+      );
       if (event.effect !== "allow") return;
       event.effect = "ask";
       event.message = target.message;
