@@ -17,7 +17,8 @@
 # `${{ x }} == 'true'`, a `|| 'false'` on the verdict flag, or an unguarded
 # step after `gate`. The loader raises on a duplicate YAML key (PyYAML
 # otherwise keeps the last value silently). An executed row (E-row) runs each
-# verdict step's real `run:` line, with a `|| true` control that proves it ran.
+# verdict step's real `run:` line, with a `|| true` control that proves it ran;
+# a D-row runs each detect step's real `run:` with a stub grep (rc 2/1/0).
 # An in-suite mutation self-test proves each assertion can go red. A census
 # (k) over EVERY workflow file proves each required context is posted by
 # exactly one job tree-wide (a second, skipped job with the same check name
@@ -237,8 +238,13 @@ def check(doc, c):
     # before the rc==0 arm (a tool error must never read as "no match" -> flag=false).
     lines = [ln.strip() for ln in str(flt.get("run") or "").splitlines()
              if ln.strip() and not ln.strip().startswith("#")]
-    if lines.count("grep_rc=0") != 1 or sum(ln.endswith("|| grep_rc=$?") for ln in lines) != 1:
+    caps = [i for i, ln in enumerate(lines) if ln.endswith("|| grep_rc=$?")]
+    if lines.count("grep_rc=0") != 1 or len(caps) != 1:
         e("d", "the anchor grep's exit code is not captured exactly once with `|| grep_rc=$?`")
+    elif not (lines[caps[0]] == "|| grep_rc=$?" and caps[0] > 0
+              and lines[caps[0] - 1].startswith("grep -qE '^(")
+              and lines[caps[0] - 1].endswith('<<<"$CHANGED" \\')):
+        e("d", "`|| grep_rc=$?` is not the continuation of the `grep -qE '^(...)' <<<\"$CHANGED\"` anchor grep")
     elif lines.count("if (( grep_rc > 1 )); then") != 1 or lines.count("elif (( grep_rc == 0 )); then") != 1:
         e("d", "the anchor grep lacks exactly one rc>1 arm and one rc==0 arm")
     else:
@@ -342,7 +348,7 @@ def check(doc, c):
     # check, and the PR or merge queue waits forever). pull_request keeps
     # exactly `branches: [main]`; merge_group takes no filter at all.
     elif on.get("pull_request") != {"branches": ["main"]}:
-        e("j", f"pull_request filter {on.get('pull_request')!r} != {{'branches': ['main']}}")
+        e("j", f"pull_request filter {on.get('pull_request')!r} != {{'branches': ['main']}} (a paths/types filter can leave the required context unposted; widen this pin deliberately if a filter is ever needed)")
     elif on.get("merge_group") is not None:
         e("j", f"merge_group carries a filter {on.get('merge_group')!r}")
     return errs
@@ -402,6 +408,49 @@ for c in CFGS:
     report(rc == 0, f"{c['file']} E-row control (H3): '|| true' flips (success,skipped,true) to 0",
            f"got rc={rc} {why} — the E-row is not executing the real run line")
 
+
+# ── D-row: execute the real detect run: with a stub grep (rc 2/1/0) ─────────
+# The (d) text pin cannot see an edit that clamps grep_rc after the capture;
+# running the step's own bytes can. git is stubbed to print one path; grep
+# returns the cell's rc. A tool error (2) must fail the step and write no flag.
+D_CELLS = [(2, "fail", None), (1, 0, "false"), (0, 0, "true")]
+
+
+def run_detect(step, flag, grep_rc):
+    with tempfile.TemporaryDirectory() as td:
+        stub = os.path.join(td, "bin")
+        os.mkdir(stub)
+        with open(os.path.join(stub, "git"), "w") as f:
+            f.write("#!/usr/bin/env bash\nprintf 'README.md\\0'\n")
+        with open(os.path.join(stub, "grep"), "w") as f:
+            f.write(f"#!/usr/bin/env bash\ncat >/dev/null\nexit {grep_rc}\n")
+        for x in ("git", "grep"):
+            os.chmod(os.path.join(stub, x), 0o755)
+        out = os.path.join(td, "out")
+        open(out, "w").close()
+        env = {"PATH": stub + os.pathsep + os.environ.get("PATH", "/usr/bin:/bin"),
+               "HOME": td, "GITHUB_OUTPUT": out, "EVENT_NAME": "pull_request", "BASE_REF": "main"}
+        p = subprocess.run(["bash", "--noprofile", "--norc", "-e", "-c", step["run"]], cwd=td, env=env,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        vals = [ln.split("=", 1)[1] for ln in open(out).read().splitlines() if ln.startswith(flag + "=")]
+        return p.returncode, vals
+
+
+for c in CFGS:
+    if c["key"] not in DOCS:
+        continue
+    st = ((DOCS[c["key"]].get("jobs") or {}).get(c["job"]) or {}).get("steps") or []
+    flt = [x for x in st if x.get("id") == "filter"]
+    if len(flt) != 1 or not isinstance(flt[0].get("run"), str):
+        for g, _, _ in D_CELLS:
+            report(False, f"{c['file']} D-row grep rc={g}", "no single detect run: to execute")
+        continue
+    for g, want_rc, want_flag in D_CELLS:
+        rc, vals = run_detect(flt[0], c["flag"], g)
+        ok = (rc != 0 if want_rc == "fail" else rc == want_rc) and vals == ([want_flag] if want_flag else [])
+        report(ok, f"{c['file']} D-row grep rc={g} -> {'step fails, no flag' if want_flag is None else c['flag'] + '=' + want_flag}",
+               f"got rc={rc} flag lines={vals}")
+
 # ── mutation self-test: each assertion can go red ───────────────────────────
 def steps_of(d, c):
     return d["jobs"][c["job"]]["steps"]
@@ -443,6 +492,12 @@ def m_rc_true(d, c):
     f = FLT(d, c)
     assert "|| grep_rc=$?" in f["run"]
     f["run"] = f["run"].replace("|| grep_rc=$?", "|| true")
+
+
+def m_rc_detached(d, c):
+    f = FLT(d, c)
+    assert "grep -qE '^(" in f["run"]
+    f["run"] = f["run"].replace("grep -qE '^(", "true; grep -qE '^(", 1)
 
 
 def m_rc_noexit(d, c):
@@ -582,6 +637,7 @@ MUTATIONS = [
     ("d", "the detect step writes changed= instead of the flag", m_filter_writes_changed),
     ("d", "the anchor grep capture becomes || true", m_rc_true),
     ("d", "the anchor grep's rc>1 arm no longer exits", m_rc_noexit),
+    ("d", "the rc capture is detached from the anchor grep", m_rc_detached),
     ("e", "a second heavy step loses its guard", m_second_heavy_unguarded),
     ("e", "`always() || <guard>` on the gate", m_always_or),
     ("e", "a partly wrapped `${{ flag }} == 'true'`", m_partly_wrapped),
@@ -607,7 +663,7 @@ MUTATIONS = [
     ("i", "preflight loses its event gate (vendor-pin: required job gains a group)", m_preflight_ungated),
     ("j", "a pull_request_target trigger is added", m_trigger_added),
     ("j", "pull_request gains a paths: filter", m_pr_paths),
-    ("j", "merge_group gains a branches: filter", m_mg_types),
+    ("j", "merge_group gains a types:+branches: filter", m_mg_types),
 ]
 for c in CFGS:
     if c["key"] not in DOCS:
@@ -624,8 +680,21 @@ for c in CFGS:
         report(bool(got), f"mutant {c['key']} ({letter}) {what} -> red")
 
 # ── (k) census: exactly one job in the whole workflow tree posts each context ─
+EXPR = re.compile(r"\$\{\{.*?\}\}", re.S)
+
+
+def name_could_be(nm, ctx):
+    """True when a job name could post `ctx`: each ${{ }} part may expand to anything."""
+    if not isinstance(nm, str):
+        return False
+    parts = EXPR.split(nm)
+    if len(parts) == 1:
+        return nm == ctx
+    return re.fullmatch(".*".join(re.escape(x) for x in parts), ctx, re.S) is not None
+
+
 def census(docs_by_file):
-    """{context: [file:jobkey, ...]} for every job whose check-run name equals a required context."""
+    """{context: [file:jobkey, ...]} for every job whose check-run name is, or could expand to, a required context."""
     want = {c["job"] for c in CFGS}
     found = {w: [] for w in want}
     for fn, d in docs_by_file.items():
@@ -633,9 +702,10 @@ def census(docs_by_file):
         if not isinstance(jobs, dict):
             continue
         for jk, j in jobs.items():
-            nm = j.get("name", jk) if isinstance(j, dict) else jk
-            if isinstance(nm, str) and nm in want:
-                found[nm].append(f"{fn}:{jk}")
+            nm = j.get("name", jk) if isinstance(j, dict) and j.get("name") is not None else jk
+            for w in want:
+                if name_could_be(nm, w):
+                    found[w].append(f"{fn}:{jk}")
     return found
 
 
@@ -644,7 +714,7 @@ ALL, LOAD_ERR = {}, []
 for fn in sorted(os.listdir(WF_DIR)):
     if fn.endswith((".yml", ".yaml")):
         try:
-            ALL[fn] = yaml.safe_load(open(os.path.join(WF_DIR, fn)))
+            ALL[fn] = load(open(os.path.join(WF_DIR, fn)).read())
         except Exception as x:  # noqa: BLE001 — an unreadable file is a census gap: every (k) row reds
             LOAD_ERR.append(f"{fn}: {x}")
 BASE_CENSUS = census(ALL)
@@ -658,7 +728,9 @@ for c in CFGS:
     for what, key, job in (
             ("a skipped shadow job with the same name:", "shadow",
              {"name": c["job"], "if": "false", "runs-on": "ubuntu-latest", "steps": [{"run": "true"}]}),
-            ("a job keyed like it", c["job"], {"runs-on": "ubuntu-latest", "steps": [{"run": "true"}]})):
+            ("a job keyed like it", c["job"], {"runs-on": "ubuntu-latest", "steps": [{"run": "true"}]}),
+            ("an expression-named job that expands to it", "shadow_expr",
+             {"name": "${{ '%s' }}" % c["job"], "runs-on": "ubuntu-latest", "steps": [{"run": "true"}]})):
         mut = copy.deepcopy(ALL)
         mut[other].setdefault("jobs", {})[key] = job
         report(census(mut)[c["job"]] != [f"{c['file']}:{c['job']}"],
@@ -680,10 +752,10 @@ report(norm_if("${{ always() }}") == "always()" and norm_if(" a  &&\n b ") == "a
        "norm_if strips a whole wrapper and collapses whitespace")
 
 # ── count floor: an exact literal, emitted outside report() ──────────────────
-# 3 files x 10 pins + 3 x 6 E-rows + 3 x 37 mutants + 3 census rows
-# + 3 x 2 census mutants + 4 self-tests = 172.
+# 3 files x 10 pins + 3 x 6 E-rows + 3 x 38 mutants + 3 census rows
+# + 3 x 3 census mutants + 3 x 3 D-rows + 4 self-tests = 187.
 # A literal, not derived from len(MUTATIONS): deleting a mutant must red here.
-EXPECTED = 172
+EXPECTED = 187
 ran = PASSES + FAILS
 print(f"=== {PASSES} passed, {FAILS} failed ===")
 if ran != EXPECTED:

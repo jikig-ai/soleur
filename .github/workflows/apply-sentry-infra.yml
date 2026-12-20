@@ -240,13 +240,16 @@ jobs:
             echo "::error::git diff against origin/${BASE_REF} failed; failing detect closed." >&2
             exit 1
           fi
-          # Anchors cover the Sentry root PLUS this workflow file and every
-          # script/jq filter this job runs (anti-bypass: a PR editing any piece
+          # Anchors cover the Sentry root PLUS this workflow file, both jq
+          # filters, every scripts/sentry-*.sh (the gate scripts and their
+          # sentry-* callees, by prefix so a new callee joins by existing) and
+          # the two tests and the archived phase34 capture the job reads (anti-bypass: a PR editing any piece
           # of the gate must run the gate against itself — the same
           # self-trigger posture ci.yml uses). A grep error (rc>1) fails the
-          # job closed; only rc=1 (no match) emits sentry=false (#14395 review).
+          # job closed; rc=1 emits sentry=false (#14395 review). rc=1 also covers
+          # a failed here-string redirect, which a hosted runner does not hit.
           grep_rc=0
-          grep -qE '^(apps/web-platform/infra/sentry/|tests/scripts/lib/destroy-guard-filter-sentry\.jq$|tests/scripts/lib/sentry-alert-projection\.jq$|scripts/sentry-(alert-reference-gate|monitor-binding-gate|destroy-counts|destroy-gate-verdict|create-gate|squash-ack-detect|adoption-plan-assert|issue-alert-create-tripwire|last-applied-sha)\.sh$|tests/scripts/test-sentry-destroy-gate-verdict\.sh$|\.github/workflows/apply-sentry-infra\.yml$)' <<<"$CHANGED" \
+          grep -qE '^(apps/web-platform/infra/sentry/|tests/scripts/lib/destroy-guard-filter-sentry\.jq$|tests/scripts/lib/sentry-alert-projection\.jq$|scripts/sentry-[a-z0-9-]+\.sh$|tests/scripts/test-destroy-guard-sentry-scope-guard\.sh$|tests/scripts/test-sentry-destroy-gate-verdict\.sh$|knowledge-base/project/specs/archive/20261013-051752-fix-7650-sentry-alert-migration/phase34-live-workflows-capture-2026-09-09\.json$|\.github/workflows/apply-sentry-infra\.yml$)' <<<"$CHANGED" \
             || grep_rc=$?
           if (( grep_rc > 1 )); then
             echo "::error::anchor grep failed (rc=$grep_rc); failing detect closed." >&2
@@ -421,7 +424,7 @@ jobs:
           # matching reference. On mismatch it prints the leaf diff, the
           # regeneration command, and the exact expected document (step summary
           # + the artifact the next step uploads). A red here reds this job, and
-          # `sentry-destroy-required` is fail-closed on a red plan step.
+          # the verdict step is fail-closed on a red plan step.
           # The `apply` job deliberately has NO copy of this call: it projects
           # its own reference from the plan it applies, so a stale committed
           # file can never red the apply.

@@ -1435,10 +1435,10 @@ credentials, exactly as the retired `plan_pr` job did (the same-repo PR trust bo
 name would self-deadlock: the run would hold the group while its own `apply` job waited for it. The
 required jobs hold no group, so a merge-group or PR run still never queues behind a `main` apply.
 `vendor-pin-verify.yml` has no `concurrency:` block at all (CTO F3). This deliberately drops the
-job-level `vendor-pin-verify-${{ github.ref }}` group the retired verify job carried (#7055/#7986/#8048):
-that group existed to serialize runs on one ref without cancelling one mid-flight, yet a
-`cancel-in-progress: false` group still evicts all but one *pending* run, which posts `cancelled` on the
-required context. The verify step is read-only, so concurrent runs on one ref cannot interfere, and no
+job-level `vendor-pin-verify-${{ github.ref }}` group the retired verify job carried (#8203): that group
+existed to serialize runs on one ref without cancelling one mid-flight, yet a `cancel-in-progress: false`
+group still evicts all but one *pending* run, which posts `cancelled` on the required context (the
+eviction recorded for `tenant-integration.yml` at #7986/#8048). The verify step is read-only, so concurrent runs on one ref cannot interfere, and no
 group means no eviction at all. Superseded PR runs are still reaped
 by `cancel-superseded-pr-runs.yml` (ADR-216).
 

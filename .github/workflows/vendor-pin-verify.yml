@@ -34,7 +34,7 @@ on:
   # → must report on the gh-readonly-queue/main/* temp ref or the queue
   # stalls. The upstream-blob verification is NOT re-run on merge_group: it
   # already ran authoritatively on the PR pre-queue. The detect step emits
-  # vendor=false on merge_group and the verdict step posts a PASS via the
+  # vendor=false on merge_group and the verdict step passes the job via the
   # verify=skipped path.
   merge_group:
   workflow_dispatch: {}
@@ -77,7 +77,7 @@ jobs:
           if [[ "$EVENT_NAME" == "merge_group" ]]; then
             # Merge-queue candidate (#5780): skip the upstream-blob
             # verification (authoritative pre-queue PR run already passed).
-            # The always-run verdict step posts vendor-pin-required via the
+            # The always-run verdict step passes vendor-pin-required via the
             # detect=success + verify=skipped PASS branch, so the required
             # context reports (never pending) without re-running.
             printf 'vendor=false\n' >> "$GITHUB_OUTPUT"
@@ -92,7 +92,7 @@ jobs:
             exit 0
           fi
           # A git/checkout error (missing origin/$BASE_REF, etc.) must FAIL the
-          # job — never silently emit vendor=false. The gate job treats a
+          # job — never silently emit vendor=false. The verdict step treats a
           # detect failure as fail-closed (see vendor-pin-required).
           if ! CHANGED=$(set -o pipefail; git diff -z --no-renames --ignore-submodules=none --name-only "origin/${BASE_REF}...HEAD" | tr '\0' '\n'); then
             echo "::error::git diff against origin/${BASE_REF} failed; failing detect closed." >&2
@@ -101,7 +101,7 @@ jobs:
           # Anchors are LITERAL per-bundle paths, not a `skills/*/NOTICE`
           # wildcard (#3492 — translating `paths:` globs into an under-matching
           # regex silently un-anchors the surface). Each conforming vendored
-          # bundle anchors its NOTICE + references/ prefix; the verify job's
+          # bundle anchors its NOTICE + references/ prefix; the verify step's
           # parser (notice-frontmatter.sh) and the integrity script itself are
           # anchored because a broken parser makes every NOTICE parse empty →
           # all skipped → the anti-vacuity floor below is what catches that —

@@ -162,7 +162,8 @@ jobs:
           # Anchors mirror the `paths:` filter PLUS this workflow file and the
           # gate scripts: a PR editing any piece of the gate must run the gate
           # against itself (self-trigger posture). A grep error (rc>1) fails the
-          # job closed; only rc=1 (no match) emits rundevoo=false (#14395 review).
+          # job closed; rc=1 emits rundevoo=false (#14395 review). rc=1 also covers
+          # a failed here-string redirect, which a hosted runner does not hit.
           grep_rc=0
           grep -qE '^(infra/rundevoo-run/|tests/scripts/lib/destroy-guard-filter-rundevoo\.jq$|scripts/rundevoo-destroy-counts\.sh$|scripts/rundevoo-destroy-gate-verdict\.sh$|scripts/rundevoo-squash-ack-detect\.sh$|scripts/rundevoo-dns-set-equality\.sh$|tests/scripts/test-destroy-guard-counter-rundevoo\.sh$|tests/scripts/test-rundevoo-|\.github/workflows/apply-rundevoo-infra\.yml$|\.github/workflows/scheduled-terraform-drift\.yml$)' <<<"$CHANGED" \
             || grep_rc=$?
