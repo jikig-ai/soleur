@@ -273,11 +273,11 @@ Row eligibility (`floor`/`estimate`) is pinned by the existing `a3-floor` row; t
 
 ## Acceptance Criteria
 
-- [ ] `branch_bound` reads every readable member of the declared table array (scripts, infra, heavy); an exact path row in any table wins over every label row, duplicate keys resolve in declared order, one missing table does not hide another, no readable table preserves the flat default, and `floor`/`estimate` rows remain ignored.
-- [ ] The actual group-less infra-file fixture is RED at 300 before the fix and GREEN at 554 with `measured_s=369` after it; the cross-table fixture is RED at 600 and GREEN at 554; fixture (c) derives 545 (infra) and 506 (heavy); fixtures (d) and (e) derive 545; fixture (f) passes; all pre-existing Arm 30 rows, including a30s's six bound lines, retain their expected values.
-- [ ] Bound receipts and `member_line` keep their existing shapes, explicit `PREPUSH_LANE_*` behavior and the `COND_TIMEOUT` ceiling are unchanged, and no new or raised timeout override is introduced.
-- [ ] Every new assertion has a Guard 1 mutation row that drives it RED, the timeout-shim dispatch has a positive control, and `MIN_ASSERTED` plus its derivation comment increase by the exact added count.
-- [ ] ADR-242 records the declared-table contract in this PR; no duration table, host Doppler call site, cloud-init template, Terraform file, or production dispatch changes.
+- [x] `branch_bound` reads every readable member of the declared table array (scripts, infra, heavy); an exact path row in any table wins over every label row, duplicate keys resolve in declared order, one missing table does not hide another, no readable table preserves the flat default, and `floor`/`estimate` rows remain ignored.
+- [x] The actual group-less infra-file fixture is RED at 300 before the fix and GREEN at 554 with `measured_s=369` after it; the cross-table fixture is RED at 600 and GREEN at 554; fixture (c) derives 545 (infra) and 506 (heavy); fixtures (d) and (e) derive 545; fixture (f) passes; all pre-existing Arm 30 rows, including a30s's six bound lines, retain their expected values.
+- [x] Bound receipts and `member_line` keep their existing shapes, explicit `PREPUSH_LANE_*` behavior and the `COND_TIMEOUT` ceiling are unchanged, and no new or raised timeout override is introduced.
+- [x] Every new assertion has a Guard 1 mutation row that drives it RED, the timeout-shim dispatch has a positive control, and `MIN_ASSERTED` plus its derivation comment increase by the exact added count.
+- [x] ADR-242 records the declared-table contract in this PR; no duration table, host Doppler call site, cloud-init template, Terraform file, or production dispatch changes.
 - [ ] The complete lane suite, changed-file syntax checks, the affected-test gate, and CI's required `test` check pass on the pushed head; PR #14407 carries its own Review-Evidence.
 
 ## Domain Review

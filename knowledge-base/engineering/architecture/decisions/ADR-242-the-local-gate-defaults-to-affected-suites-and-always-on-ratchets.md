@@ -1352,7 +1352,7 @@ The 2026-12-17 (#14319) amendment above names one table: `measured_s` came from 
 only. That left every infra and heavy suite at the flat 300 s bound, because their measured rows live in their own
 tables. This amendment widens the lookup; the formula, the explicit override (T10), the hint split, the ready-path
 retry sequence and the `COND_TIMEOUT` ceiling are unchanged. The rulings (R3-R6) and their reasons are in
-`knowledge-base/project/specs/feat-one-shot-14399-ratchet-infra-duration-bound/decision-challenges.md`.
+`knowledge-base/project/specs/archive/20261220-155620-feat-one-shot-14399-ratchet-infra-duration-bound/decision-challenges.md`.
 
 - **Declared tables.** The lane declares one array, `SUITE_DURATION_TABLES`, in this order:
   `scripts/suite-durations.tsv` (group=light), `apps/web-platform/infra/suite-durations.tsv` (group=infra),
