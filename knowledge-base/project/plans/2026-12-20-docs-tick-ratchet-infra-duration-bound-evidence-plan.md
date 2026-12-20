@@ -39,20 +39,12 @@ do not apply.
 - PR #14407, issue #14399, check-runs on 91e308e3ce, comment 7889127493, the shard `test-scripts (9/12)` log line, and
   the `bash -n` rc=0 results are as recorded under Premise Validation.
 
-### Key improvements over the first draft
-
-1. The evidence notes separate the aggregate `test` job (the linked URL) from the shard log line that evidences the
-   lane suite. They quote `unresolved-P1-P2=0` verbatim.
-2. AC4 admits ship's compound learning and drops the gitignored `knowledge-base/INDEX.md`. AC3 is now a numstat check
-   plus a `+`-line check rather than a circular byte-identity check.
-3. Each Phase 1 check names the boxes it gates, so a stale artifact blocks only the ticks that depend on it.
-
 ## Overview
 
 PR #14407 merged the ratchet-lane fix that reads every declared suite-duration table. Its archived plan keeps one
 acceptance criterion unticked and its archived tasks file keeps two Phase 3 items unticked, because their evidence (a
 green required CI `test` check on the final head, and the Review-Evidence comment) landed after the ship-time archive
-commit. This follow-up ticks those three boxes, each with a short evidence note, in its own docs-only PR (draft #14453)
+commit. This follow-up ticks those three boxes, each with a short evidence note, in its own docs-only PR (#14453)
 that carries its own Review-Evidence.
 
 Issue #14399 is CLOSED by PR #14407. This PR references it (`Ref #14399`) and closes nothing.
@@ -102,7 +94,7 @@ applies (see Domain Review).
 
 - `plugins/soleur/skills/work/SKILL.md` (Phase 2 exit, ADR-183): "A plan task that prescribes a local run this skill
   gives to CI loses: tick it `owned by CI at <sha>` with the CI run link." This governs the affected-test-gate
-  sub-claim: CI's required `test` context runs the full battery, a superset of the affected selection.
+  sub-claim: CI's required `test` context runs the full battery, a superset of the affected selection (bar ADR-262's PR-gated five).
 - `cq-cite-content-anchor-not-line-number`: edits and checks key on line content, not line numbers.
 - `wg-kb-artifacts-archived-in-pr` / `.claude/hooks/ship-kb-archive-gate.sh`: this PR's own live plan, tasks, and
   decision-challenges must be archived by ship before merge. Editing files already under `archive/` is not gated.
@@ -167,7 +159,7 @@ reading:
    the same line:
 
    ```text
-    (Evidence, ticked post-merge 2026-12-20, all at head 91e308e3ce: CI `test` = required `test` job success in run 50643037946 (https://github.com/jikig-ai/soleur/actions/runs/50643037946/job/156278020716); lane suite = that run's shard `test-scripts (9/12)` log line "=== Results: 341 passed, 0 failed ==="; syntax checks = post-merge `bash -n` rc=0 on both changed .sh files; affected-test gate owned by CI at 91e308e3ce; Review-Evidence = https://github.com/jikig-ai/soleur/pull/14407#issuecomment-7889127493. Earlier run 50642236552 on the same head failed only because the draft PR skipped its test legs.)
+    (Evidence, ticked post-merge 2026-12-20, all at head 91e308e3ce: CI `test` = required `test` job success in run 50643037946 (https://github.com/jikig-ai/soleur/actions/runs/50643037946/job/156278020716); lane suite = that run's shard `test-scripts (9/12)` (https://github.com/jikig-ai/soleur/actions/runs/50643037946/job/156267534146) runner verdict "[ok] scripts/pre-push-ratchet-lane (112370ms)"; syntax checks = post-merge `bash -n` rc=0 on both changed .sh files; affected-test gate owned by CI at 91e308e3ce; Review-Evidence = https://github.com/jikig-ai/soleur/pull/14407#issuecomment-7889127493. Earlier run 50642236552 on the same head failed only because the draft PR skipped its test legs.)
    ```
 
 2. Archived tasks.md, Phase 3 item beginning "`bash -n` on changed shell files": `- [ ]` → `- [x]`, keep the item text,
@@ -176,8 +168,8 @@ reading:
    ```text
          (post-merge 2026-12-20: `bash -n` rc=0 on scripts/pre-push-ratchet-lane{,.test}.sh at 91e308e3ce; affected gate
          owned by CI at 91e308e3ce; CI `test` success in run 50643037946:
-         https://github.com/jikig-ai/soleur/actions/runs/50643037946/job/156278020716 (draft run 50642236552 skipped its
-         test legs; no test failed).)
+         https://github.com/jikig-ai/soleur/actions/runs/50643037946/job/156278020716 (draft run 50642236552 failed only
+         because it skipped its test legs; no test failed).)
    ```
 
 3. Archived tasks.md, Phase 3 item beginning "Review (seat-guard preflight + canary first)": `- [ ]` → `- [x]`, with:
@@ -215,7 +207,6 @@ reading:
 - `knowledge-base/project/plans/2026-12-20-docs-tick-ratchet-infra-duration-bound-evidence-plan.md` (this plan)
 - `knowledge-base/project/specs/feat-one-shot-tick-ratchet-infra-duration-bound-evidence/tasks.md`
 - `knowledge-base/project/specs/feat-one-shot-tick-ratchet-infra-duration-bound-evidence/decision-challenges.md`
-
 - `knowledge-base/project/specs/feat-one-shot-tick-ratchet-infra-duration-bound-evidence/session-state.md` — already on
   disk, untracked; committed and archived with the spec dir. Its `run_health_dir:` line stays as is.
 

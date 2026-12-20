@@ -1,6 +1,6 @@
 # Tasks — tick PR #14407's evidence-pending checkboxes
 
-Plan: `knowledge-base/project/plans/2026-12-20-docs-tick-ratchet-infra-duration-bound-evidence-plan.md`. Draft PR
+Plan: `knowledge-base/project/plans/2026-12-20-docs-tick-ratchet-infra-duration-bound-evidence-plan.md`. PR
 #14453. Ref #14399 (closed by #14407; this PR closes nothing).
 
 ## Phase 1 — Re-verify evidence (read-only)

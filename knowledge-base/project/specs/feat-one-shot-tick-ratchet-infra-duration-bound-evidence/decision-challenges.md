@@ -18,3 +18,9 @@ issue: 14399
 | (v) Evidence-note format | technical | Ruled by CTO agent, 2026-12-20: one inline parenthetical per box after the unchanged original text - matches the repo's `owned by CI at <sha>` tick form and keeps evidence beside its claim. |
 | Brand-survival threshold | taste | Default applied: `none` - docs-only edit to two archived planning records; no user data, credential, runtime, or production surface. |
 | Precedent limit (CTO residual risk) | technical | Ruled by CTO agent, 2026-12-20: a post-merge check counts only because the checked blobs are byte-identical at head and merge; it must not be reused where a file changed between review and merge. |
+
+> **Correction 2026-12-20 (review of #14453):** row (i)/(ii)'s "341 passed, 0 failed" is the suite's pass count
+> printed before its `MIN_ASSERTED` floor, not "341 assertions" and not the pass verdict; the notes cite the runner
+> line `[ok] scripts/pre-push-ratchet-lane (112370ms)` from shard job 156267534146 instead. Row (v)'s "the repo's
+> `owned by CI at <sha>` tick form" is the work skill's prescribed form (`plugins/soleur/skills/work/SKILL.md`),
+> not a form an archived file already used. The rulings themselves are unchanged.
