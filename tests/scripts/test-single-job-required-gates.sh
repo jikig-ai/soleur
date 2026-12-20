@@ -337,6 +337,14 @@ def check(doc, c):
     keys = set(on) if isinstance(on, dict) else set()
     if keys != TRIGGERS:
         e("j", f"trigger events {sorted(keys)} != {sorted(TRIGGERS)}")
+    # (j) the required job must run on EVERY PR and merge group: no paths:,
+    # paths-ignore:, types: or tag filters there (a filtered-out run posts no
+    # check, and the PR or merge queue waits forever). pull_request keeps
+    # exactly `branches: [main]`; merge_group takes no filter at all.
+    elif on.get("pull_request") != {"branches": ["main"]}:
+        e("j", f"pull_request filter {on.get('pull_request')!r} != {{'branches': ['main']}}")
+    elif on.get("merge_group") is not None:
+        e("j", f"merge_group carries a filter {on.get('merge_group')!r}")
     return errs
 
 
@@ -538,6 +546,14 @@ def m_trigger_added(d, c):
     d.get("on", d.get(True))["pull_request_target"] = None
 
 
+def m_pr_paths(d, c):
+    d.get("on", d.get(True))["pull_request"]["paths"] = ["infra/**"]
+
+
+def m_mg_types(d, c):
+    d.get("on", d.get(True))["merge_group"] = {"types": ["checks_requested"], "branches": ["release"]}
+
+
 def m_job_if_pr_only(d, c):
     JOB(d, c)["if"] = "github.event_name == 'pull_request'"
 
@@ -590,6 +606,8 @@ MUTATIONS = [
     ("i", "apply group changed (vendor-pin: a job gains a group)", m_apply_group),
     ("i", "preflight loses its event gate (vendor-pin: required job gains a group)", m_preflight_ungated),
     ("j", "a pull_request_target trigger is added", m_trigger_added),
+    ("j", "pull_request gains a paths: filter", m_pr_paths),
+    ("j", "merge_group gains a branches: filter", m_mg_types),
 ]
 for c in CFGS:
     if c["key"] not in DOCS:
@@ -662,10 +680,10 @@ report(norm_if("${{ always() }}") == "always()" and norm_if(" a  &&\n b ") == "a
        "norm_if strips a whole wrapper and collapses whitespace")
 
 # ── count floor: an exact literal, emitted outside report() ──────────────────
-# 3 files x 10 pins + 3 x 6 E-rows + 3 x 35 mutants + 3 census rows
-# + 3 x 2 census mutants + 4 self-tests = 166.
+# 3 files x 10 pins + 3 x 6 E-rows + 3 x 37 mutants + 3 census rows
+# + 3 x 2 census mutants + 4 self-tests = 172.
 # A literal, not derived from len(MUTATIONS): deleting a mutant must red here.
-EXPECTED = 166
+EXPECTED = 172
 ran = PASSES + FAILS
 print(f"=== {PASSES} passed, {FAILS} failed ===")
 if ran != EXPECTED:
