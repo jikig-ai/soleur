@@ -135,31 +135,9 @@ need() {
   done
 }
 
-# http <credential env name> <method> <url> [<body file>]: body then a status line; the credential travels in a
-# process-substitution config, the body (if any) on stdin.
-http() {
-  local cred="$1" method="$2" url="$3" body="${4:-}" want
-  # Destination pin, bound to the credential: each token goes only to its own vendor's API.
-  case "$url" in
-    https://api.cloudflare.com/client/v4/*) want=' CF_FACTORY_API_TOKEN CF_API_TOKEN_DNS_EDIT ' ;;
-    https://api.doppler.com/v3/*) want=' DOPPLER_TOKEN_TF READ_TOKEN ' ;;
-    https://api.hetzner.cloud/v1/*) want=' HCLOUD_TOKEN_FACTORY ' ;;
-    https://uptime.betterstack.com/api/v2/*) want=' BETTERSTACK_API_TOKEN ' ;;
-    *) die 1 'refused: http destination is not a pinned API base' ;;
-  esac
-  [[ "$want" == *" $cred "* ]] || die 1 "refused: $cred is never sent to ${url%%/v[0-9]*}"
-  if [ -n "$body" ]; then
-    "$CURL" --disable --noproxy '*' -sS --proto '=https' --tlsv1.2 --max-time 30 -X "$method" \
-      -K <(printf 'header = "Authorization: Bearer %s"\nheader = "Content-Type: application/json"\n' "${!cred}") \
-      --data-binary @- -w '\n%{http_code}' "$url" < "$body" 2>/dev/null
-  else
-    "$CURL" --disable --noproxy '*' -sS --proto '=https' --tlsv1.2 --max-time 30 -X "$method" \
-      -K <(printf 'header = "Authorization: Bearer %s"\n' "${!cred}") \
-      -w '\n%{http_code}' "$url" 2>/dev/null
-  fi
-}
-st() { printf '%s' "$1" | tail -n 1; }
-bd() { printf '%s' "$1" | sed '$d'; }
+# http / st / bd: the one pinned request helper (credential -> its own vendor base, curl flag pins, xtrace
+# refusal). The suite copies lib/ beside the sandbox scripts.
+. "$SCRIPT_DIR/lib/runner-http.sh"
 
 # --- tmpfs work directory -----------------------------------------------------
 [ -n "${XDG_RUNTIME_DIR:-}" ] && [ -d "$XDG_RUNTIME_DIR" ] && [ -O "$XDG_RUNTIME_DIR" ] || die 1 'refused: XDG_RUNTIME_DIR must be an owned tmpfs directory (plans hold user_data in cleartext)'
@@ -329,28 +307,36 @@ plan_into() { # $1 dir; writes $1/plan.tfplan and $1/plan.json
   factory_tf show -json "$1/plan.tfplan" >"$1/plan.json" 2>/dev/null || die 1 'terraform show -json failed'
 }
 changes() { "$JQ" -r '.resource_changes[]? | select(.change.actions != ["no-op"]) | "\(.change.actions | join(",")) \(.address)"' "$1" | LC_ALL=C sort; }
-# A set that removes or replaces the host pauses the heartbeat first, so an armed heartbeat never pages
+# A set that removes, replaces or updates the host in place pauses the heartbeat first, so an armed heartbeat never pages
 # while the attended apply takes the host down (create-betterstack-source.sh --pause, F17).
-HOST_REMOVED=0
+HOST_REMOVED=0 # set by pause_heartbeat: a delete, replace or in-place update of the host paused it
 pause_heartbeat() {
   need BETTERSTACK_API_TOKEN
   /bin/bash "$BSS" --pause >&2 || die 1 'refused: the heartbeat could not be paused before removing the host; nothing applied'
   HOST_REMOVED=1
-  say 'heartbeat soleur-factory-runner-stg paused before the host removal'
+  say 'heartbeat soleur-factory-runner-stg paused before the host change'
 }
 creates_server() { "$JQ" -e --arg s "$SERVER_ADDR" '[.resource_changes[]? | select(.address == $s and (.change.actions | index("create")))] | length > 0' "$1" >/dev/null; }
 rearm_note() { # $1 plan.json
   [ "$HOST_REMOVED" -eq 1 ] || return 0
-  if creates_server "$1"; then
+  if creates_server "$1" || updates_server "$1"; then
     say "re-arm: once the new host's heartbeat is ok (runner-observability-probe.sh --event factory-runner-heartbeat=event=runner_heartbeat --since $START), re-arm soleur-factory-runner-stg with the runbook section 3.4 arm form (apps/web-platform/infra/arm-heartbeats.sh --arm-one)"
   else
     say 'heartbeat stays paused: this set removed the host and created none'
   fi
 }
 touches_host() { "$JQ" -e --arg s "$SERVER_ADDR" --arg a "$ATTACH_ADDR" '[.resource_changes[]? | select((.address == $s or .address == $a) and (.change.actions | index("delete")))] | length > 0' "$1" >/dev/null; }
-creates_server_with_sentinel() {
-  "$JQ" -e --arg s "$SERVER_ADDR" '([.resource_changes[]? | select(.address == $s and (.change.actions | index("create")))] | length > 0) and ((.variables.runner_doppler_read_token.value // "UNMINTED") == "UNMINTED")' "$1" >/dev/null
+# An in-place update of the server (a server_type resize powers it off for the change; review CQ-05) also pauses
+# the heartbeat, but is not quiesced: the provider powers the host back on itself, and a spurious pause is cheap.
+updates_server() { "$JQ" -e --arg s "$SERVER_ADDR" '[.resource_changes[]? | select(.address == $s and .change.actions == ["update"])] | length > 0' "$1" >/dev/null; }
+before_host_change() { # $1 plan.json
+  if touches_host "$1"; then
+    pause_heartbeat; quiesce "$1"
+  elif updates_server "$1"; then
+    pause_heartbeat
+  fi
 }
+creates_server_with_sentinel() { creates_server "$1" && "$JQ" -e '(.variables.runner_doppler_read_token.value // "UNMINTED") == "UNMINTED"' "$1" >/dev/null; }
 
 quiesce() { # $1 plan.json
   need HCLOUD_TOKEN_FACTORY
@@ -435,7 +421,7 @@ cleanup() {
 }
 trap cleanup EXIT
 
-if [ "$SERVER_CREATING" != "${SERVER_CREATING/ $SET /}" ] && "$JQ" -e --arg s "$SERVER_ADDR" '[.resource_changes[]? | select(.address == $s and (.change.actions | index("create")))] | length > 0' "$REVIEW_DIR/plan.json" >/dev/null; then
+if [ "$SERVER_CREATING" != "${SERVER_CREATING/ $SET /}" ] && creates_server "$REVIEW_DIR/plan.json"; then
   # 1. mint (old token kept), value on fd 3 into memory only
   # fd 3 of the mint is this command substitution's pipe: the value never touches a file.
   READ_TOKEN="$(/bin/bash "$MINT" mint --fd 3 3>&1 1>/dev/null 2>"$REVIEW_DIR/mint.err")" || { cat "$REVIEW_DIR/mint.err" >&2; die 1 'mint failed'; }
@@ -456,7 +442,7 @@ if [ "$SERVER_CREATING" != "${SERVER_CREATING/ $SET /}" ] && "$JQ" -e --arg s "$
   [ "$(changes "$APPLY_DIR/plan.json")" = "$REVIEWED" ] || die 1 'refused: the minted re-plan differs from the reviewed plan'
   /bin/bash "$SHAPE" "$APPLY_DIR/plan.json" "$SET" || die 1 'Guard 1 refused the minted re-plan'
   creates_server_with_sentinel "$APPLY_DIR/plan.json" && die 1 'refused: the re-plan still creates the server with the UNMINTED sentinel'
-  if touches_host "$APPLY_DIR/plan.json"; then pause_heartbeat; quiesce "$APPLY_DIR/plan.json"; fi
+  before_host_change "$APPLY_DIR/plan.json"
   # 4. apply the saved re-plan at once
   factory_tf apply -input=false -no-color "$APPLY_DIR/plan.tfplan" >"$APPLY_DIR/apply.log" 2>&1 || { grep -E '^(Error|Apply)' "$APPLY_DIR/apply.log" >&2; die 1 'terraform apply failed'; }
   APPLIED=1
@@ -470,7 +456,7 @@ if [ "$SERVER_CREATING" != "${SERVER_CREATING/ $SET /}" ] && "$JQ" -e --arg s "$
 fi
 
 creates_server_with_sentinel "$REVIEW_DIR/plan.json" && die 1 'refused: this plan creates the server with the UNMINTED sentinel'
-if touches_host "$REVIEW_DIR/plan.json"; then pause_heartbeat; quiesce "$REVIEW_DIR/plan.json"; fi
+before_host_change "$REVIEW_DIR/plan.json"
 factory_tf apply -input=false -no-color "$APPLY_PLAN" >"$REVIEW_DIR/apply.log" 2>&1 || { grep -E '^(Error|Apply)' "$REVIEW_DIR/apply.log" >&2; die 1 'terraform apply failed'; }
 APPLIED=1
 say "applied set $SET"

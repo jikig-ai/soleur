@@ -66,28 +66,9 @@ case "$#:${1:-}" in
 esac
 [ -n "${BETTERSTACK_API_TOKEN:-}" ] || die 10 'no-credential (BETTERSTACK_API_TOKEN)'
 
-# http <cred env name> <method> <url>; a request body, if any, comes on stdin. Prints body then status.
-http() {
-  local cred="$1" method="$2" url="$3" want
-  # Destination pin, bound to the credential: each token goes only to its own vendor's API.
-  case "$url" in
-    https://telemetry.betterstack.com/api/v1/* | https://uptime.betterstack.com/api/v2/*) want=BETTERSTACK_API_TOKEN ;;
-    https://api.doppler.com/v3/*) want=DOPPLER_TOKEN_TF ;;
-    *) die 1 'refused: http destination is not a pinned API base' ;;
-  esac
-  [ "$cred" = "$want" ] || die 1 "refused: $cred is never sent to ${url%%/api/*}"
-  if [ "$method" = GET ]; then
-    "$CURL" --disable --noproxy '*' -sS --proto '=https' --tlsv1.2 --max-time 30 -X GET \
-      -K <(printf 'header = "Authorization: Bearer %s"\n' "${!cred}") -w '\n%{http_code}' "$url" 2>/dev/null
-  else
-    "$CURL" --disable --noproxy '*' -sS --proto '=https' --tlsv1.2 --max-time 30 -X "$method" \
-      -K <(printf 'header = "Authorization: Bearer %s"\nheader = "Content-Type: application/json"\n' "${!cred}") \
-      --data-binary @- -w '\n%{http_code}' "$url" 2>/dev/null
-  fi
-}
-st() { printf '%s' "$1" | tail -n 1; }
-bd() { printf '%s' "$1" | sed '$d'; }
-ok2xx() { case "$(st "$1")" in 2??) return 0 ;; *) return 1 ;; esac; }
+# http / st / bd / ok2xx: the one pinned request helper (credential -> its own vendor base, curl flag pins,
+# xtrace refusal). A request body, if any, comes on stdin (`-`).
+. "$(cd "$(dirname "$0")" && pwd)/lib/runner-http.sh"
 
 # Heartbeat: find only (F23). The Terraform resource betteruptime_heartbeat.factory_runner_stg owns it.
 r="$(http BETTERSTACK_API_TOKEN GET "$UPTIME?per_page=250")"
@@ -98,7 +79,7 @@ HB_ID="$(printf '%s' "$HB" | "$JQ" -r '.[0].id')"
 [[ "$HB_ID" =~ ^[0-9]+$ ]] || die 1 'bad-response (heartbeat id)'
 
 if [ "$PAUSE" -eq 1 ]; then
-  r="$(printf '{"paused":true}' | http BETTERSTACK_API_TOKEN PATCH "$UPTIME/$HB_ID")"
+  r="$(printf '{"paused":true}' | http BETTERSTACK_API_TOKEN PATCH "$UPTIME/$HB_ID" -)"
   ok2xx "$r" || die 1 "heartbeat pause answered $(st "$r")"
   printf 'heartbeat_id=%s paused=true\n' "$HB_ID"
   exit 0
@@ -116,7 +97,7 @@ SRC="$(bd "$r" | "$JQ" -c --arg n "$NAME" '[.data[]? | select(.attributes.name =
 case "$(printf '%s' "$SRC" | "$JQ" 'length')" in
   1) SRC_JSON="$(printf '%s' "$SRC" | "$JQ" -c '.[0]')"; CREATED=false ;;
   0)
-    r="$("$JQ" -nc --arg n "$NAME" '{name: $n, platform: "vector"}' | http BETTERSTACK_API_TOKEN POST "$TELEMETRY")"
+    r="$("$JQ" -nc --arg n "$NAME" '{name: $n, platform: "vector"}' | http BETTERSTACK_API_TOKEN POST "$TELEMETRY" -)"
     ok2xx "$r" || die 1 "source create answered $(st "$r")"
     SRC_JSON="$(bd "$r" | "$JQ" -c '.data')"; CREATED=true ;;
   *) die 1 "refused: more than one source named $NAME" ;;
@@ -130,10 +111,10 @@ TABLE="$(printf '%s' "$SRC_JSON" | "$JQ" -r '"t\(.attributes.team_id)_\(.attribu
 # Write the two values into soleur-factory-runner/stg. Each value goes from the API response through jq on a
 # pipe into curl's stdin body; it is never a shell argument and never printed.
 st1="$(printf '%s' "$SRC_JSON" | "$JQ" -c '.attributes.token as $t | {project: "soleur-factory-runner", config: "stg", secrets: {BETTERSTACK_INGEST_TOKEN: $t}}' \
-  | http DOPPLER_TOKEN_TF POST "$DOPPLER_SECRETS" 2>/dev/null | tail -n 1)"
+  | http DOPPLER_TOKEN_TF POST "$DOPPLER_SECRETS" - 2>/dev/null | tail -n 1)"
 [[ "$st1" == 2?? ]] || die 1 'writing BETTERSTACK_INGEST_TOKEN to soleur-factory-runner/stg failed'
 st2="$(printf '%s' "$HB" | "$JQ" -c '.[0].attributes.url as $u | {project: "soleur-factory-runner", config: "stg", secrets: {BETTERSTACK_HEARTBEAT_URL: $u}}' \
-  | http DOPPLER_TOKEN_TF POST "$DOPPLER_SECRETS" 2>/dev/null | tail -n 1)"
+  | http DOPPLER_TOKEN_TF POST "$DOPPLER_SECRETS" - 2>/dev/null | tail -n 1)"
 [[ "$st2" == 2?? ]] || die 1 'writing BETTERSTACK_HEARTBEAT_URL to soleur-factory-runner/stg failed'
 unset SRC_JSON HB
 

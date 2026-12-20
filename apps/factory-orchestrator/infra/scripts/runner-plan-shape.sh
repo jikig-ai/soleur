@@ -18,7 +18,8 @@
 #     any other, so an action Terraform adds later is refused by default;
 #   - a named set admits the plan only when its pairs equal the set's pairs exactly; every set but
 #     steady must compare at least one pair (vacuity, Guard 1 row 2);
-#   - steady admits the plan only when no pair touches a runner_owned resource (any instance key);
+#   - steady admits the plan only when no pair touches a runner_owned resource (any instance key), and no
+#     pair deletes or replaces a runner OBLIGATION resource (below; an update or a create is allowed);
 #     every other pair is allowed and printed.
 # The plan JSON embeds sensitive values (user_data, HMAC secrets) in cleartext, so this script prints
 # only addresses and action verbs, never a value.
@@ -34,6 +35,11 @@ SET="$2"
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SETS_FILE="$SCRIPT_DIR/../runner-expected-sets.json"
+
+# Runner obligations outside runner_owned: cloudflare_workflow.runner_purge (worker.tf) is the Art. 17 purge
+# workflow, ungated by ruling (T7/F6/F19), so it is in no stage set; a delete or replace of it drops in-flight purge
+# instances, so steady refuses one (review SA-A2). An update (a new script version) stays admitted.
+OBLIGATIONS='cloudflare_workflow.runner_purge'
 
 refuse() { printf 'runner-plan-shape: REFUSED (%s): %s\n' "$SET" "$1" >&2; exit 1; }
 
@@ -70,11 +76,14 @@ if [[ "$SET" == steady ]]; then
     if grep -Fqx -- "$base" <<<"$owned"; then
       printf 'runner-plan-shape: runner-owned change refused under steady: %s %s\n' "$addr" "$acts" >&2
       bad=1
+    elif grep -Fqx -- "$base" <<<"$OBLIGATIONS" && [[ ",$acts," == *,delete,* ]]; then
+      printf 'runner-plan-shape: runner obligation delete or replace refused under steady: %s %s\n' "$addr" "$acts" >&2
+      bad=1
     else
       printf 'runner-plan-shape: allowed (not runner-owned): %s %s\n' "$addr" "$acts"
     fi
   done <<<"$actual"
-  [[ "$bad" -eq 0 ]] || refuse "steady admits zero changes to runner-owned addresses"
+  [[ "$bad" -eq 0 ]] || refuse "steady admits zero changes to runner-owned addresses and no delete or replace of a runner obligation"
   printf 'runner-plan-shape: ADMITTED (steady): no runner-owned change\n'
   exit 0
 fi

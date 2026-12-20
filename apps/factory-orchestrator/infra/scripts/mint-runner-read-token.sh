@@ -96,21 +96,19 @@ esac
   || die 10 "refused: DOPPLER_TOKEN_TF is the infra-credentials loader's withheld stand-in (export the real token)"
 [[ "$DOPPLER_TOKEN_TF" =~ $TOKEN_RE ]] || die 64 'refused: DOPPLER_TOKEN_TF shape'
 
-# api <method> <url> [<json body>]: the response body then a final status line, in memory only.
-# The credential and the body travel in curl's stdin config; values are shape-checked upstream so no
-# quote or newline can reach the config.
+# api <method> <url> [<json body>]: the response body then a final status line, in memory only, through the one
+# pinned request helper (lib/runner-http.sh: DOPPLER_TOKEN_TF goes only to api.doppler.com/v3, curl flag pins,
+# xtrace refusal). The credential rides a process-substitution curl config, the body curl's stdin.
+. "$(cd "$(dirname "$0")" && pwd)/lib/runner-http.sh"
 api() {
-  {
-    printf 'header = "Authorization: Bearer %s"\n' "$DOPPLER_TOKEN_TF"
-    printf 'header = "Accept: application/json"\n'
-    if [ -n "${3:-}" ]; then
-      printf 'header = "Content-Type: application/json"\n'
-      printf 'data-binary = "%s"\n' "$(printf '%s' "$3" | sed 's/\\/\\\\/g; s/"/\\"/g')"
-    fi
-  } | "$CURL" --disable --noproxy '*' -sS --proto '=https' --tlsv1.2 --max-time 30 -X "$1" -K - -w '\n%{http_code}' "$2" 2>/dev/null
+  if [ -n "${3:-}" ]; then
+    printf '%s' "$3" | http DOPPLER_TOKEN_TF "$1" "$2" -
+  else
+    http DOPPLER_TOKEN_TF "$1" "$2"
+  fi
 }
-status_of() { printf '%s' "$1" | tail -n 1; }
-body_of() { printf '%s' "$1" | sed '$d'; }
+status_of() { st "$1"; }
+body_of() { bd "$1"; }
 check() { # $1 response; exits on a non-2xx
   local st
   st="$(status_of "$1")"

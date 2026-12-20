@@ -52,8 +52,12 @@ for f in runner-apply.sh mint-runner-read-token.sh create-betterstack-source.sh 
     -e 's|^QUIESCE_POLLS=.*|QUIESCE_POLLS=2|' \
     -e 's|^BOOT_POLLS=.*|BOOT_POLLS=1|' \
     -e 's|^    sleep 30$|    sleep 0|' -e 's|^    sleep 5$|    sleep 0|' \
+    -e "s|^QUERY=.*|QUERY=$T/query-stub.sh|" \
     "$SCRIPT_DIR/$f" >"$SB/scripts/$f"
 done
+# The one pinned request helper, copied verbatim: the consumers source it from $SCRIPT_DIR/lib.
+mkdir -p "$SB/scripts/lib" && cp "$SCRIPT_DIR/lib/runner-http.sh" "$SB/scripts/lib/"
+check "sandbox: runner-observability-probe.sh QUERY line rewritten to the query stub" "grep -q '^QUERY=$T/query-stub.sh\$' '$SB/scripts/runner-observability-probe.sh'"
 cp "$INFRA_DIR/runner-expected-sets.json" "$SB/"
 for f in runner-apply.sh mint-runner-read-token.sh create-betterstack-source.sh runner-access-jwt-probe.sh runner-decommission-offtf.sh; do
   if grep -q "^CURL=$STUB/curl$" "$SB/scripts/$f"; then ok "sandbox: $f CURL line rewritten to the stub"; else bad "sandbox: $f CURL line not rewritten"; fi
@@ -89,14 +93,16 @@ cat >"$STUB/curl" <<EOF
 printf 'curl' >>"$T/state/argv.log"; printf ' %q' "\$@" >>"$T/state/argv.log"; printf '\n' >>"$T/state/argv.log"
 compgen -e | sort | tr '\n' ' ' >>"$T/state/env.log"; printf '\n' >>"$T/state/env.log"
 method=GET url="" body=0
+# The pinned flag vector is REQUIRED, in this order (review TD-2): a dropped --noproxy, a widened --proto, a
+# missing --max-redirs 0 or --tlsv1.2 is an unexpected argv, never a request.
+[ "\$1|\$2|\$3|\$4|\$5|\$6|\$7|\$8|\$9" = '--disable|--noproxy|*|-sS|--proto|=https|--tlsv1.2|--max-redirs|0' ] \
+  || { echo "curl stub: argv is not the pinned flag vector" >&2; exit 64; }
+[ "\${10}" = --max-time ] && [[ "\${11}" =~ ^[0-9]{1,2}\$ ]] || { echo "curl stub: no bounded --max-time" >&2; exit 64; }
+shift 11
 while [ \$# -gt 0 ]; do
   case "\$1" in
-    --disable | -sS) shift ;;
-    --noproxy) [ "\$2" = '*' ] || exit 64; shift 2 ;;
-    --proto | --tlsv1.2) [ "\$1" = --proto ] && shift 2 || shift ;;
-    --max-time) shift 2 ;;
     -X) method="\$2"; shift 2 ;;
-    -K) cat "\$2" >>"$T/state/config.log"; shift 2 ;;
+    -K) [ "\$2" != - ] || exit 64; cat "\$2" >>"$T/state/config.log"; shift 2 ;;
     -H) printf '%s\n' "\$2" >>"$T/state/config.log"; shift 2 ;;
     --data-binary) [ "\$2" = @- ] || exit 64; body=1; shift 2 ;;
     -w) [ "\$2" = '\n%{http_code}' ] || exit 64; shift 2 ;;
@@ -182,7 +188,7 @@ check "mint: stdout is empty" "[ -z \"\$out\" ]"
 check "mint: slug on stderr, value not" "grep -q 'minted slug=$SYN_SLUG' '$T/state/mint.err' && ! grep -q '$SYN_READ_TOKEN' '$T/state/mint.err'"
 check "mint: credential only in the curl config, never on argv" "grep -q '$SYN_TF_TOKEN' '$T/state/config.log' && ! grep -q '$SYN_TF_TOKEN' '$T/state/argv.log'"
 check "mint: closed environment (an unrelated variable does not reach curl)" "! grep -q UNRELATED_SYNTHETIC_VAR '$T/state/env.log'"
-check "mint: requests a read token on soleur-factory-runner/stg" "grep -qF 'project\\\":\\\"soleur-factory-runner\\\",\\\"config\\\":\\\"stg' '$T/state/config.log' && grep -qF 'access\\\":\\\"read' '$T/state/config.log'"
+check "mint: requests a read token on soleur-factory-runner/stg (body on stdin, never in the config)" "grep -qF '\"project\":\"soleur-factory-runner\",\"config\":\"stg' '$T/state/body.log' && grep -qF '\"access\":\"read' '$T/state/body.log' && ! grep -q project '$T/state/config.log'"
 
 reset_state
 cat >"$T/routes.sh" <<EOF
@@ -219,7 +225,7 @@ route() {
 EOF
 rc=0; DOPPLER_TOKEN_TF="$SYN_TF_TOKEN" bash "$MINT" --revoke-others "$SYN_SLUG" >/dev/null 2>&1 || rc=$?
 check "mint: --revoke-others revokes the two others and asserts one remains" "[ $rc -eq 0 ] && [ \$(grep -c '^DELETE' '$T/state/requests.log') -eq 2 ] && ! grep -q '$SYN_SLUG' '$T/state/body.log' 2>/dev/null"
-check "mint: --revoke-others never revokes the kept slug" "! grep -q '\"slug\":\"$SYN_SLUG\"' '$T/state/config.log'"
+check "mint: --revoke-others never revokes the kept slug" "grep -q '\"slug\":\"$SYN_OLD_SLUG\"' '$T/state/body.log' && ! grep -q '\"slug\":\"$SYN_SLUG\"' '$T/state/body.log'"
 reset_state
 rc=0; DOPPLER_TOKEN_TF="$SYN_TF_TOKEN" bash "$MINT" --revoke-others 99999999-0000-0000-0000-000000000000 >/dev/null 2>&1 || rc=$?
 check "mint: --revoke-others with a slug not on the config revokes nothing" "[ $rc -eq 14 ] && ! grep -q '^DELETE' '$T/state/requests.log'"
@@ -311,7 +317,7 @@ plan_json host >"$T/tf/show.2.json" # re-plan still reports the sentinel
 rc=0; out="$("${apply_env[@]}" bash "$APPLY" host --apply "$PLANFILE" 2>&1)" || rc=$?
 [ -n "${RST_DEBUG:-}" ] && { printf '%s\n' "$out"; cat "$T/state/requests.log"; } >&2
 check "apply: refuses a server create that still carries the UNMINTED sentinel" "[ $rc -eq 1 ] && grep -q 'UNMINTED sentinel' <<<\"\$out\" && [ ! -f '$T/state/applied.log' ]"
-check "apply: the EXIT trap revokes the just-minted slug after a refusal" "[ -f '$T/state/revoked' ] && grep -qF '$SYN_SLUG' '$T/state/config.log'"
+check "apply: the EXIT trap revokes the just-minted slug after a refusal" "[ -f '$T/state/revoked' ] && grep -qF '$SYN_SLUG' '$T/state/body.log'"
 
 reset_state
 host_routes 200
@@ -442,6 +448,25 @@ patch_line="$(grep -n '^PATCH ' "$T/state/requests.log" | head -n1 | cut -d: -f1
 apply_line="$(grep -n '^TF apply$' "$T/state/requests.log" | head -n1 | cut -d: -f1)"
 check "apply: a rollback that deletes the host pauses the heartbeat first and keeps it paused" "[ $rc -eq 0 ] && [ -n '$patch_line' ] && [ -n '$apply_line' ] && [ '$patch_line' -lt '$apply_line' ] && grep -q 'heartbeat stays paused' <<<\"\$out\""
 
+# CQ-05: an in-place update of the server (a server_type resize powers it off) pauses the heartbeat too, without the
+# quiesce shutdown (the provider powers it back on), and prints the re-arm step. The sandbox table admits the update.
+cp "$SB/runner-expected-sets.json" "$T/sets.orig.json"
+jq '.sets["rollback-host-to-access"] = [{address: "hcloud_server.factory_runner[0]", actions: ["update"]}]' "$T/sets.orig.json" >"$SB/runner-expected-sets.json"
+git_commit_push sets-server-update
+upd_plan() { plan_json rollback-host-to-access 'map(select(.address == "hcloud_server.factory_runner[0]") | .change.actions = ["update"])'; }
+reset_state; pf_routes 1 tunnel
+upd_plan >"$T/tf/show.json"
+"${apply_env[@]}" bash "$APPLY" rollback-host-to-access >"$T/state/out" 2>&1
+PLANFILE="$(sed -n 's/.*reviewed plan saved: \([^ ]*plan\.tfplan\).*/\1/p' "$T/state/out")"
+reset_state; pf_routes 1 tunnel
+upd_plan >"$T/tf/show.json"
+rc=0; out="$("${pf_env[@]}" bash "$APPLY" rollback-host-to-access --apply "$PLANFILE" 2>&1)" || rc=$?
+patch_line="$(grep -n '^PATCH ' "$T/state/requests.log" | head -n1 | cut -d: -f1)"
+apply_line="$(grep -n '^TF apply$' "$T/state/requests.log" | head -n1 | cut -d: -f1)"
+check "apply: an in-place server update pauses the heartbeat first, without a quiesce shutdown, and prints the re-arm step" "[ $rc -eq 0 ] && [ -n '$patch_line' ] && [ -n '$apply_line' ] && [ '$patch_line' -lt '$apply_line' ] && ! grep -q 'actions/shutdown' '$T/state/requests.log' && grep -q 're-arm: once the new host.s heartbeat is ok' <<<\"\$out\""
+cp "$T/sets.orig.json" "$SB/runner-expected-sets.json"
+git_commit_push sets-restore
+
 # =========================== create-betterstack-source.sh ===========================
 BSS="$SB/scripts/create-betterstack-source.sh"
 bss_routes() { # $1 heartbeat count (0|1), $2 source exists (0|1)
@@ -526,7 +551,12 @@ check "jwt probe: missing credential exits 10" "[ $rc -eq 10 ]"
 OBS="$SB/scripts/runner-observability-probe.sh"
 rc=0; env -u BETTERSTACK_QUERY_HOST bash "$OBS" >/dev/null 2>&1 || rc=$?
 check "observability: missing ClickHouse credentials exit 10" "[ $rc -eq 10 ]"
-obs_env=(env BETTERSTACK_QUERY_HOST=synthetic.invalid BETTERSTACK_QUERY_USERNAME=u BETTERSTACK_QUERY_PASSWORD=SYNTHETICpw RUNNER_OBS_SLEEP=0 RUNNER_OBS_QUERY="$T/query-stub.sh")
+obs_env=(env BETTERSTACK_QUERY_HOST=eu-central-1a-connect.betterstackdata.com BETTERSTACK_QUERY_USERNAME=u BETTERSTACK_QUERY_PASSWORD=SYNTHETICpw RUNNER_OBS_SLEEP=0)
+# SA-C1: the password goes only to the pinned query host. Another *.betterstackdata.com host is refused before the
+# query script runs at all (the stub logs every call to q.calls).
+rm -f "$T/state/q.calls"
+rc=0; err="$("${obs_env[@]}" BETTERSTACK_QUERY_HOST=attacker.betterstackdata.com bash "$OBS" 2>&1 >/dev/null)" || rc=$?
+check "observability: a query host other than the pinned one is refused before any query (exit 64)" "[ $rc -eq 64 ] && grep -q 'not the pinned query host' <<<\"\$err\" && [ ! -s '$T/state/q.calls' ]"
 rc=0; "${obs_env[@]}" bash "$OBS" >/dev/null 2>&1 || rc=$?
 check "observability: the committed table constant is unset until the post-A1 PR (exit 3)" "[ $rc -eq 3 ]"
 sed 's|^RUNNER_BS_TABLE=""$|RUNNER_BS_TABLE="t1_soleur_factory_runner_stg_logs"|' "$OBS" >"$T/obs.sh"
@@ -539,17 +569,25 @@ bsrow() { jq -cn --arg e "$1" --arg m "$2" '{dt: "2026-12-20 12:00:00", raw: ({m
 } >"$T/rows-all.jsonl"
 # A doppler event-log row quoting the needle verbatim: right text, wrong emitter.
 bsrow doppler 'secret note: event=runner_heartbeat level=info' >"$T/rows-forged.jsonl"
+# The stub honours --grep with betterstack-query.sh's semantics: a row is returned when ANY needle is a substring of
+# its `raw` column (raw LIKE '%<needle>%' on the serialised record), so a needle that can never match the stored
+# form returns no rows here either (review CQ-01).
 cat >"$T/query-stub.sh" <<STUB
 #!/bin/bash
+mkdir -p "$T/state"; printf '%s\n' "\$*" >>"$T/state/q.calls"
+greps=()
+while [ \$# -gt 0 ]; do case "\$1" in --grep) greps+=("\$2"); shift 2 ;; --table | --since | --limit) shift 2 ;; *) exit 64 ;; esac; done
+[ "\${#greps[@]}" -gt 0 ] || exit 64
+like() { jq -c --args 'select(.raw as \$r | any(\$ARGS.positional[]; . as \$g | \$r | contains(\$g)))' "\${greps[@]}"; }
 case "\$(cat "$T/state/q.mode" 2>/dev/null || echo all)" in
-  all) cat "$T/rows-all.jsonl" ;;
-  forged) cat "$T/rows-forged.jsonl" ;;
+  all) like <"$T/rows-all.jsonl" ;;
+  forged) like <"$T/rows-forged.jsonl" ;;
   empty) exit 0 ;;
   unknown) echo "Code: 60. DB::Exception: UNKNOWN_TABLE" >&2; exit 1 ;;
   cluster)
     n=\$(cat "$T/state/q.n" 2>/dev/null || echo 0); echo \$((n+1)) >"$T/state/q.n"
     if [ "\$n" -lt 2 ]; then echo CLUSTER_DOESNT_EXIST >&2; exit 1; fi
-    cat "$T/rows-all.jsonl" ;;
+    like <"$T/rows-all.jsonl" ;;
 esac
 STUB
 chmod +x "$T/query-stub.sh"
@@ -563,6 +601,9 @@ check "observability: a row from another emitter quoting the needle never counts
 qmode all
 rc=0; "${obs_env[@]}" bash "$T/obs.sh" --event factory-runner-boot=event=boot >/dev/null 2>&1 || rc=$?
 check "observability: a selector with no matching emitter exits 2" "[ $rc -eq 2 ]"
+# CQ-01 guard on the stub itself: the old quoted needle sent as the SQL prefilter matches no stored row.
+qmode all
+check "observability: the query stub models the escaped raw column (a quoted needle prefilter matches nothing)" "[ -z \"\$(bash '$T/query-stub.sh' --table t --since 1h --limit 5 --grep '\"event\":\"sweeper_run\"')\" ] && [ -n \"\$(bash '$T/query-stub.sh' --table t --since 1h --limit 5 --grep sweeper_run)\" ]"
 rc=0; "${obs_env[@]}" bash "$T/obs.sh" --grep event=boot >/dev/null 2>&1 || rc=$?
 check "observability: the emitter-less --grep form is gone (usage)" "[ $rc -eq 64 ]"
 qmode empty
@@ -574,6 +615,130 @@ check "observability: unknown table exit 3" "[ $rc -eq 3 ]"
 qmode cluster
 rc=0; "${obs_env[@]}" bash "$T/obs.sh" >/dev/null 2>&1 || rc=$?
 check "observability: a fresh source's CLUSTER_DOESNT_EXIST is retried within the bound" "[ $rc -eq 0 ] && [ \$(cat '$T/state/q.n') -eq 3 ]"
+
+# =========================== lib/runner-http.sh: the one pinned request helper (CS-01, TD-1) ===========================
+cat >"$T/routes.sh" <<'EOF'
+route() { printf '{}\n200'; }
+EOF
+hx() { # <credential name> <url>: one GET through the sandbox helper with every synthetic credential set
+  (
+    CURL="$STUB/curl"
+    die() { printf '%s\n' "$2" >&2; exit "$1"; }
+    CF_FACTORY_API_TOKEN="$SYN_CF_TOKEN" DOPPLER_TOKEN_TF="$SYN_TF_TOKEN" READ_TOKEN="$SYN_READ_TOKEN" \
+      HCLOUD_TOKEN_FACTORY=SYNTHETIChcloudToken000000 BETTERSTACK_API_TOKEN="$SYN_BS_TOKEN" CF_API_TOKEN_DNS_EDIT=SYNTHETICdns0000000
+    . "$SB/scripts/lib/runner-http.sh"
+    r="$(http "$1" GET "$2")" || exit $?
+    st "$r"
+  )
+}
+for pair in "CF_FACTORY_API_TOKEN https://api.cloudflare.com/client/v4/user/tokens/verify" \
+  "DOPPLER_TOKEN_TF https://api.doppler.com/v3/me" "HCLOUD_TOKEN_FACTORY https://api.hetzner.cloud/v1/servers" \
+  "BETTERSTACK_API_TOKEN https://uptime.betterstack.com/api/v2/heartbeats" "BETTERSTACK_API_TOKEN https://telemetry.betterstack.com/api/v1/sources"; do
+  reset_state
+  out="$(hx $pair 2>&1)"
+  check "http helper: ${pair%% *} reaches its own pinned base (${pair#* })" "[ \"\$out\" = 200 ] && grep -qF '${pair#* }' '$T/state/requests.log'"
+done
+for url in https://api.doppler.com.evil.invalid/v3/me http://api.doppler.com/v3/me https://api.doppler.com/v2/me https://evil.invalid/v3/me 'https://api.doppler.com/v3/me x'; do
+  reset_state
+  rc=0; err="$(hx DOPPLER_TOKEN_TF "$url" 2>&1 >/dev/null)" || rc=$?
+  check "http helper: a non-pinned destination is refused before curl runs ($url)" "[ $rc -eq 1 ] && grep -qE 'not a pinned API base|whitespace' <<<\"\$err\" && [ ! -s '$T/state/argv.log' ]"
+done
+for pair in "BETTERSTACK_API_TOKEN https://api.doppler.com/v3/me api.doppler.com" "DOPPLER_TOKEN_TF https://uptime.betterstack.com/api/v2/heartbeats uptime.betterstack.com" \
+  "HCLOUD_TOKEN_FACTORY https://api.cloudflare.com/client/v4/zones api.cloudflare.com" "CF_FACTORY_API_TOKEN https://api.hetzner.cloud/v1/servers api.hetzner.cloud" \
+  "READ_TOKEN https://telemetry.betterstack.com/api/v1/sources telemetry.betterstack.com"; do
+  set -- $pair
+  reset_state
+  rc=0; err="$(hx "$1" "$2" 2>&1 >/dev/null)" || rc=$?
+  check "http helper: $1 aimed at another vendor's base is refused before curl runs ($3)" "[ $rc -eq 1 ] && grep -qF '$1 is never sent to $3' <<<\"\$err\" && [ ! -s '$T/state/argv.log' ]"
+done
+set --
+reset_state
+rc=0; (set -x; hx DOPPLER_TOKEN_TF https://api.doppler.com/v3/me) >/dev/null 2>&1 || rc=$?
+check "http helper: xtrace at call time exits 78 before curl runs" "[ $rc -eq 78 ] && [ ! -s '$T/state/argv.log' ]"
+rc=0; err="$(DOPPLER_TOKEN_TF="$DTF_STANDIN_LIT" bash -c "CURL='$STUB/curl'; die() { printf '%s\n' \"\$2\" >&2; exit \"\$1\"; }; . '$SB/scripts/lib/runner-http.sh'; http DOPPLER_TOKEN_TF GET https://api.doppler.com/v3/me" 2>&1 >/dev/null)" || rc=$?
+check "http helper: the loader's withheld stand-in is refused by name before curl runs" "[ $rc -eq 10 ] && grep -q 'withheld DOPPLER_TOKEN_TF stand-in' <<<\"\$err\" && [ ! -s '$T/state/argv.log' ]"
+
+# Each consumer, end to end: a sandbox mutant whose destination leaves the pin, or whose call names another vendor's
+# credential, is refused by the helper and the request never reaches curl.
+printf 'pinmut-*\n' >>"$REPO/.git/info/exclude"
+pin_mut() { # <script> <sed expression>: writes $SB/scripts/pinmut-<script>, echoes it; empty when the edit missed
+  local m="$SB/scripts/pinmut-$1"
+  sed -e "$2" "$SB/scripts/$1" >"$m"
+  if cmp -s "$m" "$SB/scripts/$1"; then rm -f "$m"; else printf '%s' "$m"; fi
+}
+pin_row() { # <label> <script> <sed> <refusal needle> <never-requested fixed string> <command words, @M@ = mutant>
+  local label="$1" f="$2" ex="$3" needle="$4" never="$5" m rc=0 out
+  shift 5
+  m="$(pin_mut "$f" "$ex")"
+  [ -n "$m" ] || { bad "pin: $label (the mutation did not land)"; return; }
+  out="$("${@//@M@/$m}" 2>&1)" || rc=$?
+  [ -n "${RST_DEBUG:-}" ] && printf "%s\n" "$out" | tail -n 6 >&2
+  check "pin: $label" "[ $rc -ne 0 ] && grep -qF '$needle' <<<\"\$out\" && ! grep -qF '$never' '$T/state/argv.log'"
+  rm -f "$m"
+}
+mint_env=(env DOPPLER_TOKEN_TF="$SYN_TF_TOKEN")
+reset_state
+pin_row "mint: a destination off the pinned Doppler base is refused" mint-runner-read-token.sh \
+  "s|^API='https://api.doppler.com/v3/|API='https://api.doppler.com.evil.invalid/v3/|" 'not a pinned API base' evil.invalid "${mint_env[@]}" bash @M@ --count
+reset_state
+pin_row "mint: DOPPLER_TOKEN_TF's call re-aimed through another credential is refused" mint-runner-read-token.sh \
+  's|http DOPPLER_TOKEN_TF "$1" "$2"$|http BETTERSTACK_API_TOKEN "$1" "$2"|' 'BETTERSTACK_API_TOKEN is never sent to api.doppler.com' https:// "${mint_env[@]}" bash @M@ --count
+reset_state; bss_routes 1 1
+pin_row "betterstack: a destination off the pinned Better Stack base is refused" create-betterstack-source.sh \
+  "s|^UPTIME='https://uptime.betterstack.com/|UPTIME='https://uptime.betterstack.com.evil.invalid/|" 'not a pinned API base' evil.invalid "${bss_env[@]}" bash @M@ --pause
+reset_state; bss_routes 1 1
+pin_row "betterstack: DOPPLER_TOKEN_TF aimed at Better Stack Uptime is refused" create-betterstack-source.sh \
+  's|http BETTERSTACK_API_TOKEN GET "$UPTIME|http DOPPLER_TOKEN_TF GET "$UPTIME|' 'DOPPLER_TOKEN_TF is never sent to uptime.betterstack.com' https://uptime "${bss_env[@]}" bash @M@ --pause
+reset_state; bss_routes 1 1
+pin_row "decommission: a destination off the pinned Better Stack base is refused (the copy that had no pin)" runner-decommission-offtf.sh \
+  "s|^TELEMETRY='https://telemetry.betterstack.com/|TELEMETRY='https://telemetry.evil.invalid/|" 'not a pinned API base' evil.invalid "${bss_env[@]}" bash @M@ --confirm soleur-factory-runner-stg
+reset_state; bss_routes 1 1
+pin_row "decommission: DOPPLER_TOKEN_TF aimed at Better Stack Telemetry is refused" runner-decommission-offtf.sh \
+  's|http BETTERSTACK_API_TOKEN GET "$TELEMETRY|http DOPPLER_TOKEN_TF GET "$TELEMETRY|' 'DOPPLER_TOKEN_TF is never sent to telemetry.betterstack.com' https://telemetry "${bss_env[@]}" bash @M@ --confirm soleur-factory-runner-stg
+reset_state; pf_routes 1 none
+pin_row "apply: a destination off the pinned Better Stack base is refused" runner-apply.sh \
+  's|https://uptime.betterstack.com/api/v2/heartbeats?per_page=250|https://uptime.betterstack.com.evil.invalid/api/v2/heartbeats?per_page=250|' 'not a pinned API base' evil.invalid "${pf_env[@]}" bash @M@ --preflight steady
+reset_state; pf_routes 1 none
+pin_row "apply: HCLOUD_TOKEN_FACTORY aimed at Better Stack Uptime is refused" runner-apply.sh \
+  "s|http BETTERSTACK_API_TOKEN GET 'https://uptime|http HCLOUD_TOKEN_FACTORY GET 'https://uptime|" 'HCLOUD_TOKEN_FACTORY is never sent to uptime.betterstack.com' https://uptime "${pf_env[@]}" bash @M@ --preflight steady
+
+# =========================== runner-plan-shape.sh: steady and the runner obligation (SA-A2) ===========================
+ps_plan() { jq -n --arg a "$1" --argjson acts "$2" '{format_version: "1.2", resource_changes: [{address: $a, mode: "managed", change: {actions: $acts}}]}' >"$T/ps.json"; }
+ps_rc() { local rc=0; bash "$SB/scripts/runner-plan-shape.sh" "$T/ps.json" steady >/dev/null 2>&1 || rc=$?; printf '%s' "$rc"; }
+ps_plan cloudflare_workflow.runner_purge '["update"]'
+check "plan-shape steady: an update of the Art. 17 purge workflow is admitted" "[ $(ps_rc) -eq 0 ]"
+for acts in '["delete"]' '["delete","create"]' '["create","delete"]'; do
+  ps_plan cloudflare_workflow.runner_purge "$acts"
+  check "plan-shape steady: $acts of the Art. 17 purge workflow (cloudflare_workflow.runner_purge) is refused" "[ $(ps_rc) -eq 1 ]"
+done
+ps_plan cloudflare_workflow.factory_run '["delete","create"]'
+check "plan-shape steady: the obligation refusal is scoped to runner_purge (factory_run replace still admitted)" "[ $(ps_rc) -eq 0 ]"
+
+# =========================== census: every credential-bearing script (SA-C1) ===========================
+# Population DERIVED by grep, not a hand list: every .sh under infra/scripts/ (suites excluded) whose code names a
+# credential-shaped variable. Each must (a) send through lib/runner-http.sh and call no curl of its own, or pin a
+# literal destination constant with no env override; (b) refuse xtrace; (c) if it reads DOPPLER_TOKEN_TF, name the
+# infra-credentials loader's withheld stand-in.
+cen_pop=0 cen_bad=""
+while IFS= read -r f; do
+  code="$(grep -v '^[[:space:]]*#' "$f")"
+  grep -qE '\b[A-Z][A-Z0-9_]*(TOKEN|SECRET|PASSWORD|API_KEY)[A-Z0-9_]*\b' <<<"$code" || continue
+  cen_pop=$((cen_pop + 1)); b="${f#"$SCRIPT_DIR"/}"
+  if [ "$b" = lib/runner-http.sh ]; then
+    grep -q '^http_pinned_creds() {' <<<"$code" || cen_bad="$cen_bad $b:no-pin-table"
+  elif grep -qE '^\. "(\$SCRIPT_DIR|\$\(cd "\$\(dirname "\$0"\)" && pwd\))/lib/runner-http\.sh"$' <<<"$code"; then
+    ! grep -q '"\$CURL"' <<<"$code" || cen_bad="$cen_bad $b:own-curl-beside-the-helper"
+  elif grep -qE "^[A-Z_]*(URL|HOST)='[^'\$]+'\$" <<<"$code" && ! grep -qE '^[A-Z_]*(URL|HOST|QUERY)="\$\{[A-Z_]+:-' <<<"$code"; then
+    :
+  else
+    cen_bad="$cen_bad $b:no-destination-pin"
+  fi
+  { grep -qF 'case "$-" in' <<<"$code" && grep -qF '*x*)' <<<"$code" && grep -q 'exit 78' <<<"$code"; } || cen_bad="$cen_bad $b:no-xtrace-refusal"
+  if grep -qE '\$\{?DOPPLER_TOKEN_TF\b' <<<"$code"; then
+    grep -qF "$DTF_STANDIN_LIT" <<<"$code" || cen_bad="$cen_bad $b:no-stand-in-refusal"
+  fi
+done < <(find "$SCRIPT_DIR" -name '*.sh' ! -name '*.test.sh' | LC_ALL=C sort)
+check "census: every credential-bearing infra script pins its destination, refuses xtrace and the stand-in [$cen_pop scripts;$cen_bad]" "[ $cen_pop -ge 7 ] && [ -z '$cen_bad' ]"
 
 # =========================== static rules over every script ===========================
 for f in "$SCRIPT_DIR"/*.sh; do

@@ -25,7 +25,8 @@
 # alerts, once create-betterstack-source.sh has printed it. Until then the probe exits 3.
 #
 # Exit: 0 rows found | 2 no rows | 3 unknown table (constant unset or the table does not exist) |
-#       10 missing credentials | 1 query error | 64 usage | 78 xtrace with a credential.
+#       10 missing credentials | 1 query error | 64 usage or a query host other than the pinned one |
+#       78 xtrace with a credential.
 set -uo pipefail
 
 case "$-" in
@@ -42,7 +43,12 @@ export LC_ALL=C
 RUNNER_BS_TABLE=""
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-QUERY="${RUNNER_OBS_QUERY:-$SCRIPT_DIR/../../../../scripts/betterstack-query.sh}"
+# No env override of the query script: the password goes only where this line says (the suite rewrites this line
+# in a sandbox copy, as it rewrites CURL= in the other scripts).
+QUERY="$SCRIPT_DIR/../../../../scripts/betterstack-query.sh"
+# The ONE query host BETTERSTACK_QUERY_PASSWORD may be sent to (runbook betterstack-log-query.md "Query host"):
+# betterstack-query.sh allows any *.betterstackdata.com, this probe pins the exact region endpoint (review SA-C1).
+RUNNER_BS_QUERY_HOST='eu-central-1a-connect.betterstackdata.com'
 CLUSTER_RETRIES="${RUNNER_OBS_CLUSTER_RETRIES:-10}" # x 30 s for a fresh source's CLUSTER_DOESNT_EXIST
 SLEEP="${RUNNER_OBS_SLEEP:-30}"
 
@@ -67,13 +73,31 @@ if [ -z "${BETTERSTACK_QUERY_HOST:-}" ] || [ -z "${BETTERSTACK_QUERY_USERNAME:-}
   printf 'runner-observability-probe: BETTERSTACK_QUERY_{HOST,USERNAME,PASSWORD} not set: re-run under doppler run -p soleur -c prd_terraform\n' >&2
   exit 10
 fi
+if [ "$BETTERSTACK_QUERY_HOST" != "$RUNNER_BS_QUERY_HOST" ]; then
+  printf 'runner-observability-probe: refused: BETTERSTACK_QUERY_HOST is not the pinned query host %s; the password is never sent elsewhere\n' "$RUNNER_BS_QUERY_HOST" >&2
+  exit 64
+fi
 if ! [[ "$RUNNER_BS_TABLE" =~ ^t[0-9]+_[a-z0-9_]+_logs$ ]]; then
   printf 'runner-observability-probe: the runner table constant is not landed yet (post-A1 PR, F16)\n' >&2
   exit 3
 fi
 
 args=(--table "$RUNNER_BS_TABLE" --since "$SINCE" --limit 500)
-for s in "${SELECTORS[@]}"; do args+=(--grep "${s#*=}"); done
+# The SQL prefilter (betterstack-query.sh: raw LIKE '%<grep>%') runs on the JSON-SERIALISED `raw` column, where a
+# quote in the message is stored as \" (review CQ-01). A needle with no quote or backslash is stored verbatim and
+# prefilters as itself; any other needle prefilters on its longest [A-Za-z0-9_] token, and the full needle is
+# matched only by the jq stage below, on the decoded message.
+prefilter() { # <needle>
+  local n="$1" t best=""
+  case "$n" in *[\"\\]*) : ;; *) printf '%s' "$n"; return ;; esac
+  for t in $(printf '%s' "$n" | tr -c 'A-Za-z0-9_' ' '); do [ "${#t}" -gt "${#best}" ] && best="$t"; done
+  printf '%s' "$best"
+}
+for s in "${SELECTORS[@]}"; do
+  g="$(prefilter "${s#*=}")"
+  [ -n "$g" ] || usage
+  args+=(--grep "$g")
+done
 ERRF="$(mktemp -t runner-obs.XXXXXX)" || exit 1
 trap 'rm -f "$ERRF"' EXIT
 

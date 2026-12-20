@@ -60,22 +60,21 @@ die() { printf 'runner-decommission-offtf: %s\n' "$2" >&2; exit "$1"; }
 [ "$DOPPLER_TOKEN_TF" != 'dp.pt.tierAplaceholderNotARealToken0000000000' ] \
   || die 10 "refused: DOPPLER_TOKEN_TF is the infra-credentials loader's withheld stand-in (export the real token)"
 
-http() { # <method> <url>
-  "$CURL" --disable --noproxy '*' -sS --proto '=https' --tlsv1.2 --max-time 30 -X "$1" \
-    -K <(printf 'header = "Authorization: Bearer %s"\n' "$BETTERSTACK_API_TOKEN") -w '\n%{http_code}' "$2" 2>/dev/null
-}
+# http: the one pinned request helper (BETTERSTACK_API_TOKEN goes only to the Better Stack API bases, curl flag
+# pins, xtrace refusal); this script's copy used to send the token to whatever URL it was handed (review CS-01).
+. "$SCRIPT_DIR/lib/runner-http.sh"
 
 # 1. pause first
 /bin/bash "$BSS" --pause || die 1 'step 1: heartbeat pause failed; nothing else done'
 
 # 2. delete the log source (absent is fine: re-runnable)
-r="$(http GET "$TELEMETRY?per_page=250")"
+r="$(http BETTERSTACK_API_TOKEN GET "$TELEMETRY?per_page=250")"
 case "$(printf '%s' "$r" | tail -n 1)" in 2??) : ;; *) die 1 'step 2: source list failed' ;; esac
 ids="$(printf '%s' "$r" | sed '$d' | "$JQ" -r --arg n "$NAME" '.data[]? | select(.attributes.name == $n) | .id' 2>/dev/null)"
 [ "$(printf '%s' "$ids" | grep -c .)" -le 1 ] || die 1 "step 2: more than one source named $NAME; delete none"
 if [ -n "$ids" ]; then
   [[ "$ids" =~ ^[0-9]+$ ]] || die 1 'step 2: bad source id'
-  r="$(http DELETE "$TELEMETRY/$ids")"
+  r="$(http BETTERSTACK_API_TOKEN DELETE "$TELEMETRY/$ids")"
   case "$(printf '%s' "$r" | tail -n 1)" in 2??) printf 'source_id=%s deleted\n' "$ids" ;; *) die 1 'step 2: source delete failed' ;; esac
 else
   printf 'source %s already absent\n' "$NAME"
