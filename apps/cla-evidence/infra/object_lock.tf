@@ -74,15 +74,25 @@ resource "null_resource" "cla_evidence_object_lock" {
         "https://api.cloudflare.com/client/v4/accounts/$CF_ACCOUNT_ID/r2/buckets/$CF_BUCKET/lock" \
         -H "Content-Type: application/json" \
         --data "$CF_LOCK_RULE")
+      if ! printf '%s' "$response" | jq -e '.success == true' >/dev/null; then
+        err_msg=$(printf '%s' "$response" | jq -r '.errors // [] | map("\(.code // "?"): \(.message // "?")") | join("; ")' 2>/dev/null || echo "unparseable-response")
+        echo "CF Lock Rules PUT failed: $err_msg" >&2
+        exit 1
+      fi
+      # The PUT reply does not echo the rules (measured 2026-12-20, #13199 P6
+      # Step 5: success with no .result.rules while the rule was live), so the
+      # shape is asserted on a GET read-back of the live rules instead.
+      response=$(printf 'header = "Authorization: Bearer %s"\n' "$CF_ADMIN_TOKEN" | curl --disable --noproxy '*' --max-time 30 -fsS --config - \
+        "https://api.cloudflare.com/client/v4/accounts/$CF_ACCOUNT_ID/r2/buckets/$CF_BUCKET/lock")
       # Stricter than `success == true`: assert an active bucket-wide Age rule
-      # satisfying the 10-year floor landed. Project only .errors on failure.
+      # satisfying the 10-year floor is live. Project only .errors on failure.
       if ! printf '%s' "$response" | jq -e --argjson floor "$CF_MAX_AGE_FLOOR" '
         .success == true
         and (.result.rules | length >= 1)
         and ([.result.rules[]? | select(.enabled == true and (.prefix == null or .prefix == "") and .condition.type == "Age" and (.condition.maxAgeSeconds | type == "number")) | .condition.maxAgeSeconds] | max // 0) >= $floor
       ' >/dev/null; then
         err_msg=$(printf '%s' "$response" | jq -r '.errors // [] | map("\(.code // "?"): \(.message // "?")") | join("; ")' 2>/dev/null || echo "unparseable-response")
-        echo "CF Lock Rules PUT failed or rule shape regressed: $err_msg" >&2
+        echo "CF Lock Rules read-back failed or rule shape regressed: $err_msg" >&2
         exit 1
       fi
     EOT
