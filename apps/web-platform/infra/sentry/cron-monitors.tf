@@ -1019,8 +1019,9 @@ resource "sentry_cron_monitor" "scheduled_keyward_host_watch" {
 # scheduled_keyward_host_watch above (1109-min max + 15-min job ceiling + ~3 h headroom,
 # kept under the 1440-min daily interval). max_runtime_minutes tracks the 15-min job ceiling.
 #
-# ROUTING: routed into sentry_alert.cron_monitor_failure (cron-monitor-alerts.tf) by
-# PR-3d remainder PR 2, after PR 1's first apply created the monitor (two-PR rule, #8630).
+# ROUTING: listed in local.cron_monitor_alert_unrouted (cron-monitor-alerts.tf) under the
+# two-PR rule (#8630); PR 2 moves it into cron_monitor_failure and regenerates
+# alert-reference.json after first apply.
 resource "sentry_cron_monitor" "scheduled_egress_injector_watch" {
   organization            = var.sentry_org
   project                 = data.sentry_project.web_platform.slug

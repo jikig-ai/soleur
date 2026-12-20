@@ -4,7 +4,7 @@
 - Plan file: knowledge-base/project/plans/2026-12-17-feat-credential-broker-pr3d-remainder-pr2-plan.md
 - Status: complete
 - run_health_dir: .soleur/runs/feat-one-shot-credential-broker-pr3d-remainder-pr2-11637-20261217T194736Z
-- cto_spawns=1 (ship Phase 5.5 AC-8 no-run ruling; one-shot gate budget; planning-phase CTO rulings recorded in decision-challenges.md)
+- cto_spawns=2 (2026-12-20 watcher true-positive ruling; ship Phase 5.5 AC-8 no-run ruling; one-shot gate budget; planning-phase CTO rulings recorded in decision-challenges.md)
 
 ### Errors
 - CTO-F2 premise failed (App not installed org-wide; fork cannot be Terraform-managed) — re-ruled to agent-run bootstrap script.
@@ -38,3 +38,4 @@ soleur:plan, soleur:plan-review, soleur:deepen-plan; agents repo-research-analys
 - Local affected battery hung (bash spin after enumeration, outer timeout never fired) — killed; infra runner re-run separately. CI `test` red is the draft light battery ("full battery owed at ready"); `deploy-script-tests (1/4)` red was `web-host-provisioner-parity-mutation` 720s timeout (unrelated suite) — rerun requested.
 - Holds: HOLD-MERGE recorded in plan `## Operator Holds` + session hold; OP-GO-BOOTSTRAP / OP-APPROVE-RUN tracked on #14394.
 - KB archival (Phase 6.45) deferred to the session that readies the PR (plan + decision-challenges still read live).
+- 2026-12-20: watcher ran (~6 h late) 2026-12-18 and 2026-12-19, both `error` on TRUE findings (iron-proxy v0.56.0: 2 open GHSA, fixable crit/high). CTO ruling SHIP-AC8-R2 -> AC-8 revert arm: Sentry routing reverted (4 files restored to main), follow-up #14436 filed and listed as blocking on #13946. Merged origin/main (grep-q-pipe-guard PJ_TRIPLES conflict -> 503, suite green).
