@@ -37,8 +37,8 @@
 #   42  CI_IS_THE_GATE   budget elapsed, sibling still running, diff positively resolved with no
 #                        infra trigger, no --full: record it and continue WITHOUT local evidence
 #   10  RETRY            capacity reports idle (CAPACITY_OK measured_runs=0): relaunch the battery
-#   12  QUEUE_IN_LOCK    the local run is the sole blocking gate (infra diff, unresolved diff) or
-#                        was asked for by name (--full, or AFFECTED_FALLBACK reason=force-all in the log):
+#   12  QUEUE_IN_LOCK    the local run is the sole blocking gate (infra diff, unresolved diff,
+#                        unreadable infra trigger set) or was asked for by name (--full, or AFFECTED_FALLBACK reason=force-all in the log):
 #                        queue inside the lock instead
 #   11  NOT_WAITABLE     time cannot clear this refusal (or capacity was never readable): stop
 #    2  usage error, or a bad runtime input (state file, clock): stop
@@ -57,16 +57,17 @@
 #
 # INFRA. The apps/web-platform/infra tree has no required CI check (#6480), so CI is NOT its
 # gate and a deferral there would delete the only blocking one. The predicate follows
-# scripts/test-all.sh (the `_diff_names` assembly and `_infra_in_diff`): the same four triggers (#13826 added the refusals both apply steps source; #12158 the
-# infra-credentials loader, whose real action.yml the flip-read relay suite reads),
-# rename SOURCES included (`--name-status -M`), untracked files included, unanchored substring
+# scripts/test-all.sh (the `_diff_names` assembly and `_infra_in_diff`) and reads the same trigger
+# list, scripts/lib/infra-triggers.sh (#14381), in a subshell so the list cannot write this
+# script's variables. A missing, empty, non-array or out-of-charset list is "unreadable" and
+# answers 12, never 42. Rename SOURCES included (`--name-status -M`), untracked files included, unanchored substring
 # match. Each `git diff` read ends in --ignore-submodules=none (a gitlink hidden by config or a
 # committed ignore=all is still listed; #12332). The NUL-delimited form (-z --no-renames) is
 # deliberately NOT used here: the unanchored substring match is blind to C-quoting and
 # `--name-status -M` already lists rename sources, so the predicate keeps following test-all.sh.
 # It is STRICTER on failure: any git read that fails, a grep that errors, or an empty
 # change set is "unresolved". Git runs from the repo root with the same GIT_* variables cleared
-# as the runner. The suite pins both trigger literals against the live runner.
+# as the runner.
 #
 # NOT WAITABLE: SOLEUR_SUBAGENT=1 is a declared env var polling cannot clear; selection
 # refusals mean a gutted index; [FAIL]/[KILLED] mean the battery ran; a toolchain fault means it
@@ -273,8 +274,25 @@ done
 
 # --- infra predicate (follows scripts/test-all.sh; see the header) --------------------------------
 infra_state() { # echoes clean | infra | unresolved
-  local top names="" out lit rc hit=0
+  local top names="" out lit rc hit=0 lits lrc=0
   top="$(git rev-parse --show-toplevel 2>/dev/null)" || { echo unresolved; return 0; }
+  # The trigger list (scripts/lib/infra-triggers.sh), loaded in a subshell. `env -u` and the
+  # `declare -a` check mean an exported string cannot stand in for an empty lib.
+  lits="$(env -u SOLEUR_INFRA_TRIGGER_PATHS bash -c 'source "$1" || exit 3; [[ "$(declare -p SOLEUR_INFRA_TRIGGER_PATHS 2>/dev/null)" == "declare -a"* ]] || exit 4; (( ${#SOLEUR_INFRA_TRIGGER_PATHS[@]} > 0 )) || exit 5; printf "%s\n" "${SOLEUR_INFRA_TRIGGER_PATHS[@]}"' _ "$top/scripts/lib/infra-triggers.sh" 2>/dev/null)" || lrc=$?
+  if (( lrc != 0 )); then
+    case "$lrc" in
+      4) echo "battery-refusal-wait: scripts/lib/infra-triggers.sh unreadable (not an array)" >&2 ;;
+      5) echo "battery-refusal-wait: scripts/lib/infra-triggers.sh unreadable (empty)" >&2 ;;
+      *) echo "battery-refusal-wait: scripts/lib/infra-triggers.sh unreadable (source failed)" >&2 ;;
+    esac
+    echo triggers-unreadable; return 0
+  fi
+  while IFS= read -r lit; do
+    if [[ ! "$lit" =~ ^[A-Za-z0-9._/-]+$ ]]; then
+      echo "battery-refusal-wait: scripts/lib/infra-triggers.sh unreadable (entry '$lit' out of charset)" >&2
+      echo triggers-unreadable; return 0
+    fi
+  done <<<"$lits"
   out="$(git -C "$top" -c core.quotePath=false diff --name-only origin/main...HEAD --ignore-submodules=none 2>/dev/null)" || { echo unresolved; return 0; }
   names="${names}
 ${out}"
@@ -292,14 +310,14 @@ ${out}"
 ${out}"
   # A branch with nothing to test is not "clean": an empty change set means a read went wrong.
   [[ -n "${names//[[:space:]]/}" ]] || { echo unresolved; return 0; }
-  for lit in 'apps/web-platform/infra/' '.github/workflows/apply-web-platform-infra.yml' 'tests/scripts/lib/apply-refusals.sh' '.github/actions/infra-credentials/action.yml'; do
+  while IFS= read -r lit; do
     grep -qF -- "$lit" <<<"$names"; rc=$?
     case "$rc" in
       0) hit=1 ;;
       1) ;;
       *) echo unresolved; return 0 ;;
     esac
-  done
+  done <<<"$lits"
   if (( hit == 1 )); then echo infra; else echo clean; fi
 }
 
@@ -314,6 +332,8 @@ case "$CLASS_OK:$BUDGET_DONE:$SEEN:$FULL:$infra" in
     verdict QUEUE_IN_LOCK "$RC_QUEUE" infra-diff ;;
   1:1:1:0:unresolved)
     verdict QUEUE_IN_LOCK "$RC_QUEUE" diff-unresolved ;;
+  1:1:1:0:triggers-unreadable)
+    verdict QUEUE_IN_LOCK "$RC_QUEUE" trigger-set-unreadable ;;
   1:1:1:0:clean)
     verdict CI_IS_THE_GATE "$RC_CI" sibling-contention-budget-elapsed ;;
   *)
