@@ -186,6 +186,12 @@ The first OpenRouter effort estimates treated shared hosted-OpenCode capabilitie
 - **Prevention:** distinguish selecting an existing workflow from proving its current output. Require strict identity/readiness evidence and mutation tests before any apply, and re-estimate after the proof-work scope is known.
 - **Triage:** corrected inline in the plan; apply and all numeric estimates remain open gates.
 
+**[28] Both pushes reported nine default-branch Dependabot vulnerabilities.**
+
+- **Recovery:** verified alert #435 is a pre-existing critical Vite advisory (CVE-2026-140097) opened 2026-12-16, while the pushed commits change documentation only and no lockfile. Dependabot already tracks the issue.
+- **Prevention:** check alert provenance and diff scope before attributing vulnerabilities to the PR; do not file a duplicate tracker.
+- **Triage:** pre-existing and unrelated to this PR.
+
 ## Solution
 
 Use a reuse-first estimate with four explicitly separated buckets:

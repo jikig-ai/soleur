@@ -990,7 +990,7 @@ The 2026-12-19 advisory pass is recorded at `knowledge-base/project/specs/feat-o
 
 ### Quality Gates
 
-- [ ] Affected suites pass using the verified package runner (`cd apps/web-platform && npm run test:ci -- <affected-paths>`), typecheck passes with `cd apps/web-platform && ./node_modules/.bin/tsc --noEmit`, and CI’s required `test` check passes on the pushed head; no competing full battery runs alongside sibling worktrees.
+- [ ] Affected suites selected from the diff pass using the verified package runner (`cd apps/web-platform && npm run test:ci -- <affected-paths>`), typecheck passes with `cd apps/web-platform && ./node_modules/.bin/tsc --noEmit`, and CI’s required `test` check passes on the pushed head. Any concurrent-suite avoidance is an execution choice, not an acceptance condition.
 - [ ] Documentation links, prescribed paths, and every CLI invocation are verified against local help, source, or official references before user-facing publication.
 - [ ] Required CPO, CTO production-envelope, CLO, CFO, and review-time `soleur:engineering:review:user-impact-reviewer` evaluations are complete; operator conditional terms alone do not clear them.
 - [ ] Rollback, known-good canary, known-bad alert injection, and post-deploy field Core Web Vitals evidence are proven before enablement expands.

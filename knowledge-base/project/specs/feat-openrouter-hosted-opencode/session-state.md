@@ -55,6 +55,8 @@ Errors 1–18 from brainstorm/compound are preserved with recovery and preventio
 
 27. **CTO readiness review found that the selected replacement job was not yet proof of a healthy boot.** Recovery: added a strict readiness hold with workflow post-apply proof, strict host name/id/anchor verdicts, installed-file SHA/mode/owner checks, and skipped-read/identity mutations. Best-effort trails and skipped exit 0 are insufficient. Prevention: distinguish selecting an existing workflow from proving its output and require mutation evidence before apply. Triage: apply remains held.
 
+28. **Both pushes reported nine default-branch Dependabot vulnerabilities.** Recovery: verified alert #435 is a pre-existing critical Vite advisory (CVE-2026-140097) opened 2026-12-16, while the pushed commits change documentation only and no lockfile. Prevention: check alert provenance and diff scope before attributing vulnerabilities to the PR; Dependabot already tracks the issue, so do not file a duplicate. Triage: pre-existing and unrelated to this PR.
+
 ## Open Questions
 
 - Can CLO L1–L4 evidence and current account-specific instruments be obtained? Missing candidate evidence requires rejection and new explicit operator candidate approval. DPA transition re-review must be automated for 2027-01-03 and 2027-01-10.
