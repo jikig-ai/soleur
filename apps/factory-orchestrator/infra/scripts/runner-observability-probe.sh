@@ -115,9 +115,9 @@ query_closed() {
     local n
     while IFS= read -r n; do unset -f "$n"; done < <(compgen -A function)
     while IFS= read -r n; do
+      # shellcheck disable=SC2163 # indirect on purpose: un-export the variable NAMED by $n (a readonly one)
       case "$n" in
         BETTERSTACK_QUERY_HOST | BETTERSTACK_QUERY_USERNAME | BETTERSTACK_QUERY_PASSWORD) ;;
-        # shellcheck disable=SC2163 # indirect on purpose: un-export the variable NAMED by $n (a readonly one)
         *) unset -v "$n" 2>/dev/null || export -n "$n" 2>/dev/null || exit 64 ;;
       esac
     done < <(compgen -e)
