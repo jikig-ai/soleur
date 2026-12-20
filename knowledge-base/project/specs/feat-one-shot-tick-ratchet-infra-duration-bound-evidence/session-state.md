@@ -10,6 +10,8 @@
 
 ### Decisions
 - Ruled by CTO agent, 2026-12-20: tick all three boxes, one artifact cited per sub-claim (CI test job 156278020716 / run 50643037946; shard log 341 passed 0 failed; post-merge bash -n rc=0 on byte-identical head blobs; affected gate owned by CI at 91e308e3ce; Review-Evidence 7889127493; merged learning for compound).
+  (Review correction 2026-12-20: the lane-suite artifact is the shard runner line `[ok] scripts/pre-push-ratchet-lane`,
+  not the 341-passed count; see decision-challenges.md.)
 - Ruled by CTO agent, 2026-12-20: disclose draft-skipped run 50642236552 in both CI-citing notes.
 - Ruled by CTO agent, 2026-12-20: one inline note per box after the unchanged original text.
 - Prior CTO rulings (table order, fixture split, A=(a), B=(b)) preserved; no code/table/workflow/ADR paths touched.
