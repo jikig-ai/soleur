@@ -226,7 +226,7 @@ The first OpenRouter effort estimates treated shared hosted-OpenCode capabilitie
 
 - **Recovery:** made the provenance table continuous, converted URLs to links, moved the prose outside the fence, and limited D9 to row-content/recovery design while assigning actual ledger edits and failure injection to separately approved D10 work.
 - **Prevention:** lint excluded planning documents directly with the pinned binary and parse every YAML fence before every planning commit.
-- **Triage:** corrected inline; Markdown/YAML reruns pass on the working tree, with pushed-head recheck pending.
+- **Triage:** corrected inline at that revision; Markdown/YAML reruns passed then. The earlier “row-content/recovery design” recovery is superseded by DS-09’s exact no-implementation-map wording, and current-revision reruns remain pending.
 
 **[35] Live tracker verification found stale label assumptions and a CWV enrollment-contract mismatch.**
 
@@ -268,7 +268,7 @@ The first OpenRouter effort estimates treated shared hosted-OpenCode capabilitie
 
 - **Recovery:** investigation showed the validator excluded paths appearing in both Phase 0 and later PRs, while the declared census counts every applicable population; one learning line also needed an explicit later-withdrawn marker. Fixed the validator to count any non-Phase-0 occurrence, clarified the learning line, and reran with 265 total/241 non-Phase-0/265 provenance rows and zero failures.
 - **Prevention:** test census scripts against cross-phase duplicate paths and require explicit historical markers.
-- **Triage:** validator and document corrected inline; recorded in `session-state.md` and the consolidated review record.
+- **Triage:** validator and document corrected inline at that earlier 265/241 revision; recorded in `session-state.md` and the consolidated review record. Current measured counts must be recomputed rather than reused.
 
 **[42] Direct 12-file Markdown lint failed on plan list/heading blanks and eight malformed provenance rows.**
 
@@ -288,6 +288,42 @@ The first OpenRouter effort estimates treated shared hosted-OpenCode capabilitie
 - **Prevention:** compute PR populations from the merge base plus staged work, never a two-dot comparison that mixes unrelated main-side changes.
 - **Triage:** corrected inline and recorded both populations separately in `session-state.md` and the consolidated review record.
 
+**[45] Stale-head and evidence attribution recurred (ARCH-10/PERF-08).**
+
+- **Recovery:** documents called the revision uncommitted, cited `9f7ec5b713` as current, retained the 179-ref probe, and initially omitted dynamic CodeQL. Exact-head claims now name SHA/run/population/probe scope: pushed `0e1cd7e403` has 11 completed runs (10 PR/`pull_request_target` runs = 8 successes + 2 expected failures, plus dynamic CodeQL success), and the fresh migration probe has 180 refs/highest 206/no 207–211 claims. Earlier heads and staged results are historical.
+- **Prevention:** attach SHA, run, population, probe scope, and timestamp to every evidence claim; repropagate and rerun on every head/rebase. During the gate run, `origin/main` advanced independently to `7af5e8a27937f1171b9c1be45b05cf2fe0bf235e` while the merge base remained `1921819ef80589a824c93931f58918fe2ce57fbf`; the census/status was refreshed, GitHub returned `mergeable=UNKNOWN`/`mergeStateStatus=UNKNOWN`, and no rebase occurred.
+- **Triage:** coordinated local gates pass on the staged revision; new-commit CI and fresh full-panel review remain pending.
+
+**[46] A WBS diagnostic crashed with `IndexError: list index out of range`.**
+
+- **Recovery:** the crashed run produced no valid result. A bounded replacement now reports actionable section/column/duplicate errors and passes the current WBS plus three malformed-input tests, measuring 45 packages, 38 acceptance IDs, 42 UNESTIMATED rows, retained labels only for W02/W05/W22, and W10 capacity UNVERIFIED.
+- **Prevention:** return an actionable parse error instead of an unhandled index access, and test diagnostics against short/malformed rows.
+- **Triage:** the original crash remains invalid; the successful rerun does not approve the estimate or replace full review.
+
+**[47] Premature `Done.` messages recurred while reviews and coordinated edits remained active.**
+
+- **Recovery:** this recurs errors 14 and 32, including during the current revision. Work resumed from actual seat reports/background results and the deliverable remains open.
+- **Prevention:** emit one accurate pending or final message only after the deliverable and gates finish; OpenCode’s completion marker is advisory.
+- **Triage:** recurring communication-discipline misstep; no completion claim is made here.
+
+**[48] PR quality guards found bare `ops@jikigai.com` in design-note line 120.**
+
+- **Recovery:** converted it to a Markdown `mailto:` link in commit `9f7ec5b7138b813331f43ee2e4d2926f56dfb810`; pushed `0e1cd7e403` PR quality guards succeeded and UX verified no `.pen` change.
+- **Prevention:** run direct Markdown lint on every affected document and preserve design bytes.
+- **Triage:** corrected at that named head; not evidence for the current uncommitted revision.
+
+**[49] The initial CLA identity jq selector had a syntax error.**
+
+- **Recovery:** corrected the selector and verified that `deruelle` has a signature while branch commit `954fb55d04a38976ed86acb7f9a56a329fd5245d` has unsigned null-login `t <t@t>` identity.
+- **Prevention:** validate jq selectors and every branch author/committer before claiming CLA readiness.
+- **Triage:** selector corrected; no history rewrite or CLA signature occurred and OD-11 remains open.
+
+**[50] Coordinated-revision exact edits and validator expectations mismatched.**
+
+- **Recovery:** several exact edit patterns failed to match local text, including a backtick-qualified PNG pattern, a short metadata phrase, and a per-screen recovery block; each was retried only after reading actual context. The structural validator reported stale 265/241 map targets, a 179-ref target, and a Q05C plan/spec mismatch. The final map was re-measured at 270 total/246 non-Phase-0/270 provenance rows with zero duplicates, N03/Q05C/F13 wording was synchronized, and fixed-target assertions are being replaced with measured-versus-declared checks.
+- **Prevention:** read before editing and derive counts from the final parser instead of forcing an earlier target.
+- **Triage:** coordinated local gates pass; new-commit CI and independent panel review remain pending, and no overall completion is claimed.
+
 ## Solution
 
 Use a reuse-first estimate with explicitly separated buckets:
@@ -305,13 +341,13 @@ Use a reuse-first estimate with explicitly separated buckets:
 
 **2026-12-19 addendum, reaffirmed 2026-12-20:** CTO T25 **withdrew** the 10–18-day envelope and every component range as confirmed estimates. Phases 1–3 are each **UNESTIMATED**, and no revised numeric range is approved. Required method: one owner and unique work package per capability/acceptance criterion, classified as existing unchanged, reuse with adaptation, net-new, or external dependency; estimate adaptation, integration, threat modeling, migrations, positive/negative tests, telemetry, operational evidence, and documentation; count shared suites once and later phases only their deltas; sum unique packages for engineering person-days and derive elapsed schedule from the critical path. Never convert file count directly to days. Design, review, QA/accessibility/browser verification, internal compliance, external waiting, full #9773, triggered requalification, and production rollout evidence are separate estimates; external waiting is elapsed time, not engineering effort. CTO T23 also holds apply until strict post-apply identity/readiness/file/probe checks are wired and mutation-tested. Draft `wbs-estimate.md` v2.1 now computes **99–190 engineering person-days**. Separate rows remain distinct: D1 design 3–5, D2 review 3–5, D3 QA/accessibility/browser 4–7, D4 internal legal/compliance 5–9, D5 rollout evidence 5–10 (D1–D5 subtotal 20–36), and D9 Phase 4 architecture 5–10 person-days. Their **25–46 arithmetic checksum** is not a unified schedule or approved estimate; D6 external waiting, D7 full #9773, D8 requalification, and D10 Model 1 implementation remain UNESTIMATED. CTO/CFO review is pending and no figure changes the UNESTIMATED status. **[SUPERSEDED by the 2026-12-20 final CFO/CTO disposition below.]**
 
-**2026-12-20 final estimate and scope addendum — controlling:** CFO confirmed WBS v2.1’s arithmetic but rejected it as a complete estimate. CTO withdrew **99–190 engineering person-days**, its **15–29 / 59–108 / 25–53** phase sums, and the **25–46** checksum; every numeric range in the historical table and preceding addendum is withdrawn, not a current allowance. WBS v2.2 contains **45 packages and 38 acceptance IDs**, including W44 migration ownership, W45 strict-boot verification, Q05C, and Q12 support readiness. It requires quantity-based assumptions and PR-specific actual recalibration; **no replacement numeric total is approved**. PR B actuals are W01–W06 only, W42 actuals belong to PR C, and `evidence/actuals.md` is the single append-only ledger. Engineering, design, review, QA/accessibility/browser, compliance, external waiting, requalification, rollout, and D9/D10-RQ/D10-IMP estimates remain separate. External-counsel spending is **US$0 for now**. Public financial-claim remediation is reserved **OD-08** and is not silently included.
+**2026-12-20 final estimate and scope addendum — controlling:** CFO confirmed WBS v2.1’s arithmetic but rejected it as a complete estimate. CTO withdrew **99–190 engineering person-days**, its **15–29 / 59–108 / 25–53** phase sums, and the **25–46** checksum; every numeric range in the historical table and preceding addendum is withdrawn, not a current allowance. WBS v2.2 contains **45 packages and 38 acceptance IDs**, including W44 migration ownership, future `W45-NNNN` strict-boot verification, Q05C, and Q12 support readiness. Only **W02/W05/W22** retain bounded **CFO low-confidence allowance only** labels; the other 16 former allowance rows join the existing 26 for **42 UNESTIMATED rows**, with no summing or replacement total. Quantity-based assumptions and PR-specific actual recalibration remain required. One append-only `evidence/actuals.md` starts as a PR B shell for W01–W06; PR C records W42/W07–W26/W41/W43/W44 with no W45 row/hours; PR D records W27–W40 with no W45 row/hours; continuing W18 uses §Ongoing operations as `W18/PR D/<window>` and `W18/post-PR D/<window>`; future authorized W45 uses only `W45-NNNN/<authorized-phase>/<window>`; D5 uses `D5/<window>`. Engineering, design, review, QA/accessibility/browser, compliance, external waiting, requalification, rollout, and D9/D10-RQ/D10-IMP estimates remain separate. External-counsel spending is **US$0 for now**. Public financial-claim remediation is reserved **OD-08** and is not silently included. D9 uses exactly “D9 architecture/options comparison and D10-RQ/D10-IMP estimation inputs and assumptions only; no implementation map, implementation paths, provisioning, credentials, customer data, commercial qualification, or authorized file list.” Any `model1-architecture.md` is only a conditional proposed container, not an authorized file list or implementation instruction.
 
-The final technical addenda also require candidate/validation/inference grants, distinct `credentialId`/`credentialVersion`/`encryptionEnvelopeVersion`/`contentScopeId`, the six-export `opencode.broker.v1` Unix-socket broker, corrected cap arithmetic, no automatic upstream retries, three host-local outbox orderings, W41/W18 independent telemetry/quota paths, and report-only strict proof that never drains rotation. The original and current design artifacts are historical/non-normative/do-not-implement. Reserved decisions **OD-01–OD-13** and fresh revised reviews remain open; no `work` is authorized.
+The final technical addenda also require `credential_validation` before any raw-body read, a distinct current customer inference instruction before atomic ACTIVE promotion and version-bound `inference` grant, conditional `credential_lifecycle` for credential-bearing administration with direct-customer exclusion otherwise, independent local `safe_lifecycle`, distinct `credentialId`/`credentialVersion`/`encryptionEnvelopeVersion`/`contentScopeId`, `api_key_versions` as sole new ciphertext/version authority with `api_keys` only as time-bounded projection, the six-export `opencode.broker.v1` contract/client/sidecar with a separate OS process per operation/attempt, the absolute-path pinned native `session.http.request` plugin with custom provider `soleur-openrouter` and placeholder only, seven express-purpose content boundaries with fresh membership/role, canonical CFO cap arithmetic, no automatic upstream retries, three host-local outbox orderings, W17/W10/W18 measurement ownership, W09 sole financial usage with W19 non-financial projection, W41 reuse-with-adaptation with exactly one synthetic producer and thin clients, future-only `W45-NNNN`, and report-only strict proof that never drains rotation. The original and current design artifacts are historical/non-normative/do-not-implement. Reserved decisions **OD-01–OD-13** and fresh revised reviews remain open; no `work` is authorized.
 
-The reusable capabilities are encrypted key storage, tenant-scoped leases, model pass-through, launcher credential derivation, sandbox deny-census generation, the existing gauntlet structure, exact-host egress enforcement, settings eligibility enumeration, and route-decision event shapes.
+The reusable capabilities are application-layer encryption/HKDF and RLS patterns, existing custody/tenant-scoped lease/model-pass-through/launcher credential-derivation evidence **for custody and synthetic comparison only**, sandbox deny-census generation, the existing gauntlet structure, exact-host egress enforcement, settings eligibility enumeration, and route-decision event shapes. DS-11 qualifies the earlier reuse claim: existing tenant-scoped lease access and launcher credential derivation are not production delivery mechanisms. Production uses `api_key_versions` authority, `api_keys` only as projection, broker-delivered placeholder/authenticated metadata/capabilities, and sidecar-only decryption.
 
-The OpenRouter-specific residual is provider registration and validation, one key write path, route/model compatibility evidence, provider qualification records, egress/register evidence, and observability fixtures. Shared OpenCode production residuals are not recharged to OpenRouter.
+The OpenRouter-specific residual is provider shape and broker validation through the sole `/api/services` write path (`/api/keys` unchanged), route/model compatibility evidence, provider qualification records, egress/register evidence, and observability fixtures. Shared OpenCode production residuals are not recharged to OpenRouter.
 
 **Code changes:** none in this learning capture; the feature branch contains planning documents, taste-profile reinforcement, and verified design artifacts only.
 
@@ -350,6 +386,8 @@ No real credentials or customer data were used.
 - Separate engineering days, internal legal/compliance person-days, external counsel allowances, and external elapsed waiting.
 - Verify current deny gates and the actual consumer path before calling a merged framework production-ready.
 - Keep live brainstorm/spec paths stable through planning; defer archival until after ship Phase 6.
+- Recompute file-map, provenance, acceptance, migration-ref, and workflow populations from the final artifacts; never force an earlier count or treat file count as duration.
+- DS-14 distinguishes required planned runbook authoring from execution evidence: author required runbooks in the authorized package, but create genuine execution evidence only after authorized runs. Do not mark required runbooks themselves genuine-evidence-only.
 
 ## Related Issues
 
