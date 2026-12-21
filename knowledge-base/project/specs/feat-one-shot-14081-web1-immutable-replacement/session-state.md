@@ -5,14 +5,14 @@ Worktree: `/data/git-repositories/jikig-ai/soleur/.worktrees/feat-one-shot-14081
 Issue: `Ref #14081` (delayed qualified closure; do not auto-close)
 Related: `Ref #6964`, `Ref #14409`, `Ref #14367`, `Ref #14419`, `Ref #14397`
 PR: draft #14414
-Latest pushed head before this correction: `62aae057b43d379cfc971e361cf26ff0fdd533ab`
-Current correction: planning-artifact edits; the exact pushed head is bound in PR #14414's evidence body and CI records rather than self-recorded here
+Latest pushed head before this 2026-12-21 correction: `e150f380263d66bb2186f1c759bb92c1cc82c0ee`
+Current correction: 2026-12-21 planning-artifact edits applying CTO 9-item follow-up rulings and 12-seat `e150f38026` panel mechanical findings; the exact pushed head is bound in PR #14414's evidence body and CI records rather than self-recorded here
 
 ## Current status
 
 **READ-ONLY/DESIGN/SYNTHESIZED WORK ONLY; IMPLEMENTATION AND PRODUCTION HOLD.** No apply, detach, destroy, replace, release, dispatch, triggering merge, disposable-cloud rehearsal, guest/action/API mutation, implementation, or recovery command has been authorized or executed by this correction.
 
-The operator selected the singleton Q → F(detach) → R candidate and descoped the original attachment `for_each` and generic conditional-birth requests. Q/F/R is CTO-ruled/inferred, not operator-specified. S and forget-based corrected B are withdrawn; `shutdown_before_deletion=false`. The controlling CTO 12-item ruling is now reflected in the plan and decision/research records. CPO and user-impact sign-off are withheld; CLO conditional pass is limited to read-only/design/synthesized work; COO, CCO, CFO, and CMO are HOLD.
+The operator settled the singleton scope and descoped the original attachment `for_each` and generic conditional-birth requests. Q → F(detach) → R remains only the CTO-ruled/inferred candidate, not an operator-specified or authorized sequence. S and forget-based corrected B are withdrawn; `shutdown_before_deletion=false`. Both the controlling CTO 12-item ruling and the 2026-12-20 CTO 9-item follow-up rulings are now reflected across the plan and companion artifacts. On pushed head `e150f38026`, Code Simplicity granted SIGN-OFF and CMO granted limited sign-off for the corrected non-fix PR title/body and claim direction; CPO/user-impact sign-off remain WITHHELD; CLO conditional pass is limited to read-only/design/synthesized work; CTO, Architecture, SpecFlow, Observability, COO, CCO, CFO, and CMO overall remain HOLD. AC2 is presently unmet (different-ID disposable evidence is nonreusable) and PR #14408 is presently a semantic-rebase HOLD.
 
 ## Completed evidence and artifacts
 
@@ -35,14 +35,14 @@ The operator selected the singleton Q → F(detach) → R candidate and descoped
 - CI run `50572431938`: aggregate `test` job `156048746197` was the intentional draft-light red with `DRAFT_LIGHT=true`; separate `lint-bot-statuses` job `156047219011` failed the no-human-steps lint. Current-head secret-scan run `50572431904` succeeded.
 - PR quality-guards run `50572431871` subsequently concluded `success`, including job `156047218374` against a packed object store.
 
-## Correction checks
+## Correction checks (2026-12-21)
 
 - `python3 scripts/lint-infra-no-human-steps.py --changed --base origin/main`: **pass**, five scanned files, no ignore region added.
 - `bun test plugins/soleur/test/preflight-discoverability-test.test.ts`: **179 pass, 0 fail**, 1197 expectations.
-- Guard Contract: **pass**, three guards. Technical-ruling gate: **pass**, 39 rows examined.
+- Guard Contract: **pass**, three guards. Technical-ruling gate: **pass**, 49 rows examined.
 - Frontmatter assertions: **pass** (`issue: 14081`, expected refs, no `closes`, `single-user incident`, CPO sign-off required). Workflow YAML parse: **123 files passed**.
-- Changed-file repository-path citations: **23 checked, 0 missing**; changed-file internal Markdown-link check found no broken links. `git diff --check`: **pass**.
-- Actionlint `-shellcheck=`: **rc=1 with four findings**, not a clean claim. The same four findings reproduce on `origin/main`; `new_vs_base=0` and `resolved_vs_base=0`, so they are classified as pre-existing and no workflow file is edited by this diff.
+- Changed-file repository-path citations: **40 checked, 0 missing**; changed-file internal Markdown-link check: **0 broken**. `git diff --check`: **pass**.
+- Actionlint `-shellcheck=`: **rc=1 with four findings** (measured on prior head, unchanged — no workflow file is edited by this diff; same four reproduce on `origin/main`, `new_vs_base=0`, classified pre-existing).
 - **Not claimed:** Markdown lint (`markdownlint` and `markdownlint-cli2` unavailable) and independent TypeScript review (`Unknown agent: engineering/review/typescript-reviewer`).
 
 ## Errors and recovered workarounds
@@ -75,6 +75,13 @@ The operator selected the singleton Q → F(detach) → R candidate and descoped
 - Current runbooks contain conflicting re-dispatch/replacement and older holder-verdict guidance; explicit supersession belongs only in the future implementation PR. Support lacks a deduplicated action-required destination, incident roles, approved messages/cadence, and phase-specific safe holding/abort/unpause criteria.
 - The later maximum-11-file listener/records PR remains separate and must preserve `soleur-wait-ready port 9000 webhook_bound || exit 1`, `DENIED_PORTS = (9000, 9443)`, existing TLS client transport, and required `disclosed_as: "not-publicly-claimed"` fields. It starts only from an exact evidence-complete handoff; any textual/semantic rebase conflict is HOLD.
 
+## Checks on pushed head `e150f38026` (terminal)
+
+- All 11 active CI/workflow runs on `e150f380263d66bb2186f1c759bb92c1cc82c0ee` plus replacement quality-guards run `50626169262` concluded terminal.
+- `lint-bot-statuses` (including no-human-steps), `secret-scan`, `pr-quality-guards`, `test-bun`, `web-platform-build`, and both infrastructure workflows (with `apply` and `plan_pr` legs skipped) succeeded.
+- CI run `50624508298` aggregate `test` job `156213424836` was confirmed as the intentional `DRAFT_LIGHT=true` red (`draft: full battery owed at ready`).
+- 12-seat review panel completed on `e150f38026` plus CTO 9-item follow-up rulings; TypeScript seat again returned `Unknown agent: engineering/review/typescript-reviewer`.
+
 ## Next authorized work
 
-Complete the local planning-artifact checks, commit only the corrected planning/test artifacts, push the exact head through the authorized PR workflow, update draft PR #14414 accurately, and watch all CI to terminal state in the same turn. Then re-review the corrected pushed head with CTO, SpecFlow, user-impact, and required domain reviewers. Only after plan approval may synthesized Q/F/R and recovery rehearsals run in existing batteries. Any real disposable rehearsal, implementation beyond the approved planning vehicle, production command, recovery command, or triggering merge requires new verbatim approval immediately before execution and a same-turn terminal watch.
+Run all local planning/lint checks on the 2026-12-21 corrected artifacts, commit only those six planning/learning artifacts, push the new exact head, update draft PR #14414 with the new SHA and 12-seat/CTO-follow-up status, and watch every CI run through terminal state in the same turn. Then re-review the new pushed head with CTO, Architecture, SpecFlow, User-Impact, Observability, and required domain seats. Implementation, synthesized rehearsal under the plan approval gate, any real disposable rehearsal, production/cloud mutation, recovery command, triggering merge, and PR #14408 listener handoff remain independently HOLD.
