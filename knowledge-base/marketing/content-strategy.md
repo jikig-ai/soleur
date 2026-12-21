@@ -1,5 +1,5 @@
 ---
-last_updated: 2026-12-17
+last_updated: 2026-12-19
 last_reviewed: 2026-12-12
 review_cadence: weekly
 owner: CMO
@@ -82,6 +82,8 @@ Second proof point for the same piece (PR #14358, CMO ship-gate 2026-12-18): the
 | Our Own Safety Check Said "NOT PASSED (PARTIAL)", and We Published It | Trust case study | 1,000–1,400 | **P3** | Telling a safety check that can say no from one that only ever says yes: every check was shown failing on purpose before we trusted it, and the result was published as it stood. Plain-language companion to the "All Clear" explainer above; blog, then X and Discord, not LinkedIn or paid. Publish only after #14326, #14327, #14053 and #14038 complete, and state in the post, as true on the publish date, whether customer work runs on this system and whether it processes customer data. Say "test accounts on a staging system"; the banned wording is the qualification report's `## Wording constraints` list (#14344). |
 | What Happens When You Leave Your Engineering Partner? Your Code, Cloud, and Offboarding Checklist | Ownership guide | 1,200–1,600 | **P2** | Ensuring founder-owned GitHub, cloud, domain, and clean credential revocation from day one. |
 
+Scheduled proof point for *"All Clear" From Your AI: Did It Actually Check, or Did It Just Not Look?* (PR #14418, CMO ship-gate 2026-12-21; brief #14494): passing rehearsed mock checks is not enough when live runtime behavior diverges from assumptions; pair the plain-language lesson with founder approval controls and keep technical details in the GitHub PR/ADR link. Hold publication until PR #14418 merges.
+
 ### Pillar 4: Phase 2+ Vision & Secondary Technical Surfaces
 
 - **Phase 2+ Vision pages (`/vision/`, `/company-as-a-service/`, `/agents/`, `/skills/`):** Maintained as dated/badged long-term vision surfaces linking back to `/ai-cto/`. No new CaaS pillar posts are queued until Segment B validates.
@@ -89,6 +91,12 @@ Second proof point for the same piece (PR #14358, CMO ship-gate 2026-12-18): the
 - **Developer/CLI write-ups (BSL 1.1 self-hosted plugin):** Live in GitHub PRs, ADRs, and `/getting-started/` — not on the founder blog.
 
 ---
+
+## Distribution Pipeline
+
+| Piece | Type | Timing | Channels | Status | Tracker |
+|---|---|---|---|---|---|
+| A Static Scanner Can Pin a Corpus, Not Prove Runtime Confinement | engineering-deep-dive | Draft; schedule 2–5 days after PR #14248 merges and exact-head verification completes | GitHub/docs, Discord, Bluesky, Hacker News; no founder blog, LinkedIn, or X | draft | #14410 |
 
 ## Guardrails for Automated & Human Content Writers
 

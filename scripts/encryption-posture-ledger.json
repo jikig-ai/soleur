@@ -369,12 +369,13 @@
    },
    "at_rest": {
     "mechanism": "luks",
-    "evidence": "apps/web-platform/infra/workspaces-cutover.sh, content anchors: `cryptsetup luksFormat --type luks2 --cipher aes-xts-plain64 --key-size 512 --key-file - \"$FRESH_DEV\"`, `cryptsetup luksOpen --key-file - \"$FRESH_DEV\" \"$MAPPER_NAME\"`, `MAPPER_NAME=${WORKSPACES_MAPPER_NAME:-workspaces}`; key: random_password.workspaces_luks + doppler_secret.workspaces_luks_key (workspaces-luks.tf); mount gate: soleur-host-bootstrap.sh (`WORKSPACES_MOUNT=\"${WORKSPACES_MOUNT:-/mnt/data}\"`, `LUKS_MAPPER=\"${LUKS_MAPPER:-/dev/mapper/workspaces}\"`); live cryptsetup status cipher/keysize verification added in luks-monitor.sh + .github/workflows/workspaces-luks-verify.yml (#13772; pqc_status stays unverified until live post-merge observation on web-1, promotion tracked #14020); #13365 (PR #13677 + PR #13701, deployed 2026-12-07, release run 47941271063): this volume also backs web_host.container_writable_layer on soleur-web-platform via per-container-generation bind-mounts (/mnt/data/worktrees/<gen>/worktrees -> /var/lib/soleur/worktrees and <gen>/claude -> /home/soleur/.claude), verified live on soleur-web-platform (WORKTREES_LUKS_CHECK: ok, WORKTREES_LUKS_CANARY: ok http=200, WORKTREES_REAP, worktrees_luks_probe enforced=1 with all 4 LUKS booleans true)",
+    "evidence": "apps/web-platform/infra/workspaces-cutover.sh, content anchors: `cryptsetup luksFormat --type luks2 --cipher aes-xts-plain64 --key-size 512 --key-file - \"$FRESH_DEV\"`, `cryptsetup luksOpen --key-file - \"$FRESH_DEV\" \"$MAPPER_NAME\"`, `MAPPER_NAME=${WORKSPACES_MAPPER_NAME:-workspaces}`; key: random_password.workspaces_luks + doppler_secret.workspaces_luks_key (workspaces-luks.tf); mount gate: soleur-host-bootstrap.sh (`WORKSPACES_MOUNT=\"${WORKSPACES_MOUNT:-/mnt/data}\"`, `LUKS_MAPPER=\"${LUKS_MAPPER:-/dev/mapper/workspaces}\"`); live cryptsetup status cipher/keysize verification added in luks-monitor.sh + .github/workflows/workspaces-luks-verify.yml (#13772, PR #14016); OBSERVED LIVE on web-1 (#14020): workspaces-luks-verify.yml run 48904602323 (2026-12-12, main 1c9073ccb94efd77499c71df93a9c56e98bcb83a) and scheduled run 50613085740 (2026-12-20, main 183f1f0736f2a0b190b16ce55812ca8174f90286, zero-decay C2 anchor) both succeeded (outcome_class=pass outcome_reason=verified) with `[luks-monitor] OK: /mnt/data is LUKS-backed (device_type=crypto_LUKS mount_source=/dev/mapper/workspaces escrow=ok header=readable cipher=aes-xts-plain64 keysize=512 boot_id=8c86d413-5e03-46de-9c73-dabec64c096e)` (aes-xts-plain64 keysize=512 => 256-bit effective XTS symmetric key per ADR-343; web_host.container_writable_layer and shared-anchor siblings hcloud_volume.workspaces and hcloud_volume.git_data_luks stay unverified until live-measured); #13365 (PR #13677 + PR #13701, deployed 2026-12-07, release run 47941271063): this volume also backs web_host.container_writable_layer on soleur-web-platform via per-container-generation bind-mounts (/mnt/data/worktrees/<gen>/worktrees -> /var/lib/soleur/worktrees and <gen>/claude -> /home/soleur/.claude), verified live on soleur-web-platform (WORKTREES_LUKS_CHECK: ok, WORKTREES_LUKS_CANARY: ok http=200, WORKTREES_REAP, worktrees_luks_probe enforced=1 with all 4 LUKS booleans true)",
     "defends_against": "a seized/RMA'd or snapshot-imaged Hetzner block volume: workspace working copies (WORKTREE_ROOT), CLI session transcripts ($HOME/.claude), DSAR export temp workspace copies (<raw WORKTREE_ROOT>/.dsar-export-*), and legacy /workspaces data are unreadable without the Doppler-held LUKS passphrase",
     "does_not_defend": "a leaked service-role credential, an RLS bypass, an SSRF reaching the store, any read on the live host where the mapper is already unlocked, or a compromise of the serving host (#8624: passphrase is reachable through a credential held on the server). Deleting/reaping generations or workspaces on ext4 does not overwrite freed blocks on the encrypted volume. Historical D38 residual: pre-2026-12-07 unencrypted copies written to soleur-web-platform's root disk (server 123931471, created 2026-03-17; working copies 2026-11-05..2026-12-07, transcripts 2026-03-18..2026-12-07, export temp copies 2026-12-04..2026-12-07) may persist in unoverwritten root-disk blocks until reused or that server is next replaced. Container /tmp (used by buildArchiveToDisk ZIP staging, pdf-linearize, and inflight-checkpoint temp index) is mounted --tmpfs /tmp (RAM-backed; host swap posture unmeasured).",
     "disclosed_as": "docs/legal/privacy-policy.md:Encrypted workspace storage",
     "live_verification": "available",
-    "pqc_status": "unverified"
+    "symmetric_key_bits": 256,
+    "pqc_status": "symmetric-256-grover-safe"
    }
   },
   {
@@ -626,7 +627,7 @@
     "mechanism": "app-layer-envelope:aes-256-gcm-hkdf-sha256",
     "evidence": "apps/web-platform/server/byok.ts:const ALGORITHM = \"aes-256-gcm\" && hkdfSync(\"sha256\", && createCipheriv(ALGORITHM, key, iv, { authTagLength: 16 }) && BYOK_ENVELOPE_MAGIC && cipher.setAAD(header) && decipher.setAAD(header) && inspectByokEnvelope(encrypted) && hasByokEnvelopeMagic(encrypted)",
     "defends_against": "a Supabase database dump or SQL read without the Doppler-held 256-bit BYOK_ENCRYPTION_KEY, plus header tampering or algorithm confusion on SBYK-versioned rows; AES-256-GCM + HKDF-SHA256 provides ~128-bit post-quantum symmetric security under Grover",
-    "does_not_defend": "a compromised web-platform container holding BYOK_ENCRYPTION_KEY in process memory, V8 string internment after buffer-to-string conversion for SDK calls, or single-master-key rotation without KMS envelope versioning (tracked #2612); SBYK envelope writer stays gated behind BYOK_ENVELOPE_V1=1 for one release cycle (expand/contract rollout, #13772; default-ON activation tracked #14019)",
+    "does_not_defend": "a compromised web-platform container holding BYOK_ENCRYPTION_KEY in process memory, V8 string internment after buffer-to-string conversion for SDK calls, or single-master-key rotation without KMS envelope versioning (tracked #2612); pre-existing unprefixed rows (legacy v1 and pre-#14019 v2) remain unprefixed without SBYK AAD header authentication until re-saved, lazily migrated, or rotated",
     "disclosed_as": "docs/legal/privacy-policy.md:User API keys are encrypted using AES-256-GCM before storage",
     "live_verification": "unavailable:code-verified app-layer envelope; master-key KMS envelope tracked #2612",
     "symmetric_key_bits": 256,
@@ -1081,38 +1082,26 @@
    "connection": "web hosts <-> web hosts session-router proxy (:8443, private network)",
    "enforced_at": "apps/web-platform/server/proxy-tls.ts (INTERNAL_TLS_MIN_VERSION TLSv1.3 + pinned PROXY_TLS_CERT); apps/web-platform/server/session-proxy.ts (createProxyServer and proxyClientToOwner minVersion TLSv1.3 + SOLEUR_PROXY_PEER_ALLOWLIST); apps/web-platform/infra/proxy-tls.tf",
    "in_transit": {
-    "tls": "TLS 1.3 enforced (minVersion TLSv1.3) with pinned ECDSA PROXY_TLS_CERT over Hetzner private network",
+    "tls": "TLS 1.3 enforced (minVersion TLSv1.3, hybrid X25519MLKEM768 on Node 24 / OpenSSL 3.5+) with pinned ECDSA PROXY_TLS_CERT over Hetzner private network",
     "cert_verification": "on",
-    "does_not_defend": "A compromised web host holding PROXY_TLS_KEY/PROXY_HELLO_HMAC_KEY, a Terraform-state reader with private-net access, or HNDL until live X25519MLKEM768 is verified post-deploy",
+    "does_not_defend": "A compromised web host holding PROXY_TLS_KEY/PROXY_HELLO_HMAC_KEY, a Terraform-state reader with private-net access, classical TLS 1.3 fallback (X25519) if a peer downgrades or during rolling-upgrade skew (ecdhCurve is not pinned PQ-only; caught at next deploy by ci-deploy pqc_peer_kex_probe rather than continuous real-time alerting), classical ECDSA server identity (PROXY_TLS_CERT, ADR-343 Class C), or a future break of both ML-KEM-768 and X25519",
     "disclosed_as": "not-publicly-claimed",
     "min_tls_version": "1.3",
-    "pqc_kex": "classical-exception",
-    "pqc_evidence": "Node 24 / OpenSSL 3.5+ TLS 1.3 enforced (#13769); awaiting post-deploy live X25519MLKEM768 verification via scripts/followthroughs/web-platform-node24-pqc-13769.sh (#13840)",
-    "pqc_exception": {
-     "justification": "Session-router proxy (:8443) enforces TLS 1.3 on Node 24/OpenSSL 3.5+ (#13769), awaiting post-deploy live X25519MLKEM768 measurement before claiming hybrid-mlkem per ADR-343 C1.",
-     "tracking_issue": "#13840",
-     "reevaluate_when": "scripts/followthroughs/web-platform-node24-pqc-13769.sh emits VERIFIED_READY_FOR_LEDGER_FLIP on #13840 (live pqc_peer_kex_probe confirms X25519MLKEM768 on :8443 across all web hosts; session_proxy_kex adds opportunistic runtime confirmation when peer routing is active) or expires_on is reached",
-     "expires_on": "2027-03-06"
-    }
+    "pqc_kex": "hybrid-mlkem",
+    "pqc_evidence": "Verified live post-deploy on 2026-12-21 via Better Stack ci-deploy telemetry (#13769 / #13840, VERIFIED_READY_FOR_LEDGER_FLIP; corroborated by daily sweeper comments 7821850516..7894371016 on #13840): soleur-web-platform@2026-12-20T22:33:27Z (node=v24.23.0, openssl=3.5.9, ssh=OpenSSH_10.0p2, ssh_mlkem=yes, origin_kex_cap=X25519MLKEM768, peer soleur-web-2 :8443=TLSv1.3/X25519MLKEM768) and soleur-web-2@2026-12-20T22:34:58Z (node=v24.23.0, openssl=3.5.9, ssh=OpenSSH_10.0p2, ssh_mlkem=yes, origin_kex_cap=X25519MLKEM768, peer soleur-web-platform :8443=TLSv1.3/X25519MLKEM768)."
    }
   },
   {
    "connection": "web hosts -> exec web host inngest-exec-receiver (:8445, private network)",
    "enforced_at": "apps/web-platform/server/proxy-tls.ts (INTERNAL_TLS_MIN_VERSION TLSv1.3 + pinned PROXY_TLS_CERT); apps/web-platform/server/inngest-exec-receiver.ts (startInngestExecReceiver minVersion TLSv1.3 + SOLEUR_PROXY_PEER_ALLOWLIST); apps/web-platform/server/inngest/exec-forward-client.ts (forwardStepCall minVersion TLSv1.3); apps/web-platform/infra/proxy-tls.tf",
    "in_transit": {
-    "tls": "TLS 1.3 enforced (minVersion TLSv1.3) with pinned ECDSA PROXY_TLS_CERT over Hetzner private network",
+    "tls": "TLS 1.3 enforced (minVersion TLSv1.3, hybrid X25519MLKEM768 on Node 24 / OpenSSL 3.5+) with pinned ECDSA PROXY_TLS_CERT over Hetzner private network",
     "cert_verification": "on",
-    "does_not_defend": "A compromised web host holding PROXY_TLS_KEY and Inngest signing material, a Terraform-state reader with private-network access, or HNDL until live X25519MLKEM768 is verified post-deploy",
+    "does_not_defend": "A compromised web host holding PROXY_TLS_KEY and Inngest signing material, a Terraform-state reader with private-network access, classical TLS 1.3 fallback (X25519) if a peer downgrades or during rolling-upgrade skew (ecdhCurve is not pinned PQ-only; caught at next deploy by ci-deploy pqc_peer_kex_probe rather than continuous real-time alerting), classical ECDSA server identity (PROXY_TLS_CERT, ADR-343 Class C), or a future break of both ML-KEM-768 and X25519",
     "disclosed_as": "not-publicly-claimed",
     "min_tls_version": "1.3",
-    "pqc_kex": "classical-exception",
-    "pqc_evidence": "Node 24 / OpenSSL 3.5+ TLS 1.3 enforced (#13769); awaiting post-deploy live X25519MLKEM768 verification via scripts/followthroughs/web-platform-node24-pqc-13769.sh (#13840)",
-    "pqc_exception": {
-     "justification": "Inngest exec-step receiver (:8445) enforces TLS 1.3 on Node 24/OpenSSL 3.5+ (#13769), awaiting post-deploy live X25519MLKEM768 measurement before claiming hybrid-mlkem per ADR-343 C1.",
-     "tracking_issue": "#13840",
-     "reevaluate_when": "scripts/followthroughs/web-platform-node24-pqc-13769.sh emits VERIFIED_READY_FOR_LEDGER_FLIP on #13840 (live pqc_peer_kex_probe confirms X25519MLKEM768 on :8445 across all web hosts; exec_forward_kex adds opportunistic runtime confirmation when peer forwarding is active) or expires_on is reached",
-     "expires_on": "2027-03-06"
-    }
+    "pqc_kex": "hybrid-mlkem",
+    "pqc_evidence": "Verified live post-deploy on 2026-12-21 via Better Stack ci-deploy telemetry (#13769 / #13840, VERIFIED_READY_FOR_LEDGER_FLIP; corroborated by daily sweeper comments 7821850516..7894371016 on #13840): soleur-web-platform@2026-12-20T22:33:27Z (node=v24.23.0, openssl=3.5.9, ssh=OpenSSH_10.0p2, ssh_mlkem=yes, origin_kex_cap=X25519MLKEM768, peer soleur-web-2 :8445=TLSv1.3/X25519MLKEM768) and soleur-web-2@2026-12-20T22:34:58Z (node=v24.23.0, openssl=3.5.9, ssh=OpenSSH_10.0p2, ssh_mlkem=yes, origin_kex_cap=X25519MLKEM768, peer soleur-web-platform :8445=TLSv1.3/X25519MLKEM768)."
    }
   },
   {
