@@ -2,7 +2,7 @@
 
 Copy everything under **Brief** below WHOLE into every review seat brief and every fix-agent brief (ja-sk-01). Fill only the bracketed fields; never reword, drop or reorder a numbered item. The lead's reasons for each line live in the §Briefing bullets of [risk-tier-and-fix-rounds.md](risk-tier-and-fix-rounds.md); `plugins/soleur/skills/review/test/seat-brief-base.test.sh` pins the safety lines whole and exactly once.
 
-`guard-scope: yes` is exactly the ADR-339 guard's scope: the `soleur:engineering:review:*` seats and `soleur:engineering:research:git-history-analyzer`. Fix agents and the general-purpose structural seat are `guard-scope: no`. The canary (item 1) runs only when `guard-scope: yes` and `guard: active`; outside the guard's scope it would always print and abort a healthy review.
+`guard-scope: yes` is exactly the ADR-339 guard's scope: the `soleur:engineering:review:*` seats and `soleur:engineering:research:git-history-analyzer`. Fix agents and the general-purpose structural seat are `guard-scope: no`. The canary (item 1) runs only when `guard-scope: yes` and `guard: active`; outside the guard's scope it would always print and abort a healthy review. On OpenCode, item 1 includes separate direct shell and top-level execute evidence.
 
 ## Brief
 
@@ -14,6 +14,7 @@ Copy everything under **Brief** below WHOLE into every review seat brief and eve
 - Scan receipt: `[scan receipt]`
 - Contract and residuals: `[contract/residual summary]`
 - Guard: `[guard-scope: yes|no]` `[guard: active|disabled|unsupported-harness]`
+- OpenCode evidence: `[preflight]` `[shell evidence]` `[execute evidence]` `[head/config/authority/registry digests]`
 
 1. **Canary** (only when `guard-scope: yes` and `guard: active`; otherwise skip this item).
    The first Bash call is exactly `echo SEAT_GUARD_CANARY`.
@@ -25,6 +26,9 @@ Copy everything under **Brief** below WHOLE into every review seat brief and eve
    ```
 
    The canary counts against the tool-call budget in item 4.
+   On OpenCode, also run the top-level execute canary with input `void 0`; the expected result is structured `Tool.Error` (wire `tool.execution` on OpenCode v2.6.6) `RS-EXECUTE` with `executed:false`.
+   On OpenCode, both lead-provided minimized direct-export records (`evidence_id` only, never raw session/call IDs or raw export) must match this brief's head/config/authority/registry digests; missing, printed, reply-only, classifier-only, static-only, stale, earlier-head, or mismatched evidence aborts with `SEAT <name> verdict=aborted reason=seat-guard-inactive` before any other work.
+   An unsupported seat identity or an absent/rejected execute.before surface aborts with `SEAT <name> verdict=aborted reason=unsupported-seat`.
 2. **Credential-strip prefix** (ADR-339).
    Every Bash call after the canary starts with the exact prefix the `RS-PREFIX` deny quotes; no Bash call runs `gh`, `doppler` or `ssh`.
    A suite that reaches a credentialed library runs only with stand-ins for every client it calls (`terraform`, `doppler`, `curl`).

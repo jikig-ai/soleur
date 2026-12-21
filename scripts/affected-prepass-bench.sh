@@ -833,6 +833,7 @@ import os, resource, subprocess, sys, time
 cwd, out, err = sys.argv[1:4]
 cmd = sys.argv[4:]
 env = {k: v for k, v in os.environ.items() if k not in ("CI", "SOLEUR_TEST_FORCE_ALL")}
+env["SOLEUR_SELECTION_CACHE"] = "0"
 r0 = resource.getrusage(resource.RUSAGE_CHILDREN); t0 = time.monotonic()
 with open(out, "wb") as o, open(err, "wb") as e:
     rc = subprocess.run(cmd, cwd=cwd, stdout=o, stderr=e, stdin=subprocess.DEVNULL, env=env).returncode

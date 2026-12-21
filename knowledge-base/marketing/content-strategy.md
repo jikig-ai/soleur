@@ -83,6 +83,8 @@ Second proof point for the same piece (PR #14358, CMO ship-gate 2026-12-18): the
 | Your Customer Asked You to Delete Their Data. Can You Prove You Did? | Trust explainer | 1,200–1,600 | **P3** | Asking any vendor for proof of deletion and knowing what a real one looks like: an erasure receipt, identifiers scrambled before storage, a server unreachable from the open internet, storage that refuses to start unencrypted. Ends with the Beta Tester call to action; one closing link to ADR-352. Publish only after real (non-synthetic) tenants run through the factory loop (#14503) and a real erasure receipt exists (#14507). |
 | What Happens When You Leave Your Engineering Partner? Your Code, Cloud, and Offboarding Checklist | Ownership guide | 1,200–1,600 | **P2** | Ensuring founder-owned GitHub, cloud, domain, and clean credential revocation from day one. |
 
+Scheduled proof point for *"All Clear" From Your AI: Did It Actually Check, or Did It Just Not Look?* (PR #14418, CMO ship-gate 2026-12-21; brief #14494): passing rehearsed mock checks is not enough when live runtime behavior diverges from assumptions; pair the plain-language lesson with founder approval controls and keep technical details in the GitHub PR/ADR link. Hold publication until PR #14418 merges.
+
 ### Pillar 4: Phase 2+ Vision & Secondary Technical Surfaces
 
 - **Phase 2+ Vision pages (`/vision/`, `/company-as-a-service/`, `/agents/`, `/skills/`):** Maintained as dated/badged long-term vision surfaces linking back to `/ai-cto/`. No new CaaS pillar posts are queued until Segment B validates.
