@@ -133,7 +133,7 @@ const DOPPLER_GET_RE = new RegExp(
   `\\b(?:dopplerGet|get)\\s*\\(\\s*${Q}([^"'\`]*)${Q}\\s*,\\s*${Q}([^"'\`]*)${Q}\\s*,\\s*${Q}([A-Za-z0-9_]+)${Q}\\s*,?\\s*\\)`,
   "g",
 );
-const DOPPLER_ARGV_RE = new RegExp(`\\[\\s*${Q}secrets${Q}\\s*,\\s*${Q}get${Q}\\s*,\\s*${Q}([A-Za-z0-9_]+)${Q}([^\\]]*)\\]`, "g");
+const DOPPLER_ARGV_RE = new RegExp(`${Q}secrets${Q}\\s*,\\s*${Q}get${Q}\\s*,\\s*${Q}([A-Za-z0-9_]+)${Q}([^\\]]*)\\]`, "g");
 const DOPPLER_SHELL_RE = /\bdoppler\s+secrets\s+get\s+([^\n;|&`)]+)/g;
 export const dopplerNames = (src) =>
   [
@@ -142,12 +142,16 @@ export const dopplerNames = (src) =>
     ...[...src.matchAll(/\bdoppler\s+secrets\s+get\s+(?:(?:-[pc]|--project|--config)[ =]\S+\s+|-(?!(?:[pc]|-project|-config)[ =])[a-z-]+\s+)*["']?([A-Za-z0-9_]+)/g)].map((m) => m[1]),
   ].sort();
 const argvFlag = (rest, shortF, longF) => {
-  const m = rest.match(new RegExp(`${Q}(?:${shortF}|${longF})${Q}\\s*,\\s*${Q}([^"'\`]*)${Q}`));
-  return m ? m[1] : "<unspecified>";
+  const matches = [...rest.matchAll(new RegExp(`${Q}(?:${shortF}|${longF})${Q}\\s*,\\s*${Q}([^"'\`]*)${Q}`, "g"))];
+  if (matches.length === 0) return "<unspecified>";
+  if (matches.length > 1) return "<duplicate>";
+  return matches[0][1];
 };
 const shellFlag = (rest, shortF, longF) => {
-  const m = rest.match(new RegExp(`(?:^|\\s)(?:${shortF}|${longF})(?:=|\\s+)["']?([^\\s"']+)["']?`));
-  return m ? m[1] : "<unspecified>";
+  const matches = [...rest.matchAll(new RegExp(`(?:^|\\s)(?:${shortF}|${longF})(?:=|\\s+)["']?([^\\s"']+)["']?`, "g"))];
+  if (matches.length === 0) return "<unspecified>";
+  if (matches.length > 1) return "<duplicate>";
+  return matches[0][1];
 };
 export const dopplerTuples = (src) =>
   [
@@ -178,8 +182,9 @@ const uniq = (a) => [...new Set(a)].sort();
 describe("Guard 1 census: account ids in keyward surfaces", () => {
   test("the scan covers every expected surface (anti-vacuity)", () => {
     for (const f of [...Object.keys(ALLOWED_HEX), ...Object.keys(ALLOWED_DOPPLER), ...Object.keys(ALLOWED_DOPPLER_TUPLES), ...Object.keys(ALLOWED_ENV), ...STATE_URL_FILES]) expect(SURFACES).toContain(f);
-    for (const [f, tuples] of Object.entries(ALLOWED_DOPPLER_TUPLES)) {
-      expect(tuples.map((t) => t.split("/")[2]).sort()).toEqual([...(ALLOWED_DOPPLER[f] ?? [])].sort());
+    expect(Object.keys(ALLOWED_DOPPLER_TUPLES).sort()).toEqual(Object.keys(ALLOWED_DOPPLER).sort());
+    for (const f of new Set([...Object.keys(ALLOWED_DOPPLER), ...Object.keys(ALLOWED_DOPPLER_TUPLES)])) {
+      expect((ALLOWED_DOPPLER_TUPLES[f] ?? []).map((t) => t.split("/")[2]).sort()).toEqual([...(ALLOWED_DOPPLER[f] ?? [])].sort());
     }
     expect(SURFACES.length).toBeGreaterThanOrEqual(10);
   });
@@ -265,12 +270,18 @@ describe("census extractors (harness rows)", () => {
     expect(
       dopplerTuples(`run("doppler", ["secrets", "get", "AWS_ACCESS_KEY_ID", "-p", "soleur-infra-privileged", "-c", "prd"])`),
     ).toEqual(["soleur-infra-privileged/prd/AWS_ACCESS_KEY_ID"]);
+    expect(
+      dopplerTuples(`Bun.spawnSync(["doppler", "secrets", "get", "AWS_ACCESS_KEY_ID", "-p", "soleur-infra-privileged", "-c", "prd"])`),
+    ).toEqual(["soleur-infra-privileged/prd/AWS_ACCESS_KEY_ID"]);
     expect(dopplerTuples(`run("doppler", ["secrets", "get", "AWS_ACCESS_KEY_ID", "--plain"])`)).toEqual([
       "<unspecified>/<unspecified>/AWS_ACCESS_KEY_ID",
     ]);
     expect(dopplerTuples(`doppler secrets get -p soleur-infra-privileged -c prd AWS_ACCESS_KEY_ID --plain`)).toEqual([
       "soleur-infra-privileged/prd/AWS_ACCESS_KEY_ID",
     ]);
+    expect(
+      dopplerTuples(`doppler secrets get -p soleur -c prd_terraform -p soleur-infra-privileged -c prd AWS_ACCESS_KEY_ID`),
+    ).toEqual(["<duplicate>/<duplicate>/AWS_ACCESS_KEY_ID"]);
     expect(
       dopplerTuples(
         `get("soleur", "prd_terraform", "AWS_ACCESS_KEY_ID"); get("soleur", "prd", "KEYWARD_CF_ACCOUNT_ID")`,
