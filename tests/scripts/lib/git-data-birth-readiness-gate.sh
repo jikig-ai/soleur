@@ -1426,21 +1426,46 @@ _git_data_rung2_check_artifacts() {
   return 1
 }
 
+# _git_data_rung2_norm_repo_rel <joined-path>
+#   Pure-bash lexical normalization of a repo-relative path without touching the filesystem.
+#   Refuses empty paths, absolute paths, embedded newlines/CRs, or paths escaping above repo root.
+_git_data_rung2_norm_repo_rel() {
+  local _joined="$1" _seg
+  [[ -n "$_joined" && "$_joined" != /* && "$_joined" != *$'\n'* && "$_joined" != *$'\r'* ]] || return 1
+  local -a _parts=() _out=()
+  local IFS='/'
+  read -r -a _parts <<< "$_joined"
+  for _seg in "${_parts[@]}"; do
+    case "$_seg" in
+      ""|".") continue ;;
+      "..")
+        if [[ "${#_out[@]}" -eq 0 ]]; then return 1; fi
+        unset "_out[$((${#_out[@]} - 1))]"
+        ;;
+      *) _out+=("$_seg") ;;
+    esac
+  done
+  [[ "${#_out[@]}" -gt 0 ]] || return 1
+  printf '%s' "${_out[*]}"
+}
+
 # _git_data_rung2_hash_at_sha <toplevel> <repo-rel-dir> <cloud-init-basename> <head_sha>
 #   Re-hashes the bound files AT THE COMMIT THE RUN RAN. Prints "OK|<sha256>" or
 #   "<token>|<detail>".
 _git_data_rung2_hash_at_sha() {
   local _top="$1" _rel_dir="$2" _base="$3" _sha="$4"
+  if [[ ! "$_sha" =~ ^[0-9a-f]{40}$ ]]; then
+    printf 'RUN_HASH_UNCOMPUTABLE|invalid commit sha (%s); refused before reading repository.\n' "$(_git_data_rung2_safe "$_sha" 60)"
+    return 1
+  fi
+  if [[ -z "$_base" || "$_base" == *"/"* || "$_base" == "." || "$_base" == ".." ]]; then
+    printf 'RUN_HASH_UNCOMPUTABLE|invalid cloud-init basename (%s); refused before hashing.\n' "$(_git_data_rung2_safe "$_base" 60)"
+    return 1
+  fi
   if ! git -C "$_top" cat-file -e "${_sha}^{commit}" 2>/dev/null; then
     printf 'RUN_SHA_UNREACHABLE|commit %s is not in this clone, so the bytes the run rehearsed could not be read. Run `git fetch origin main` and re-run; a shallow clone (CI checkout with fetch-depth: 1) cannot reach it at all. THIS GATE DOES NOT FETCH: a gate must not mutate the repository it judges, and an unbounded fetch is an offline stall.\n' "$_sha"
     return 1
   fi
-  local _treeish
-  # The TREE-ISH form is load-bearing, measured both ways: `git archive <sha> -- <dir>` emits
-  # repo-root-relative entries (so <tmp>/<basename> would not exist), and where the cloud-init
-  # directory IS the repo root the repo-relative dir is the empty string — `git archive <sha>
-  # -- ""` is fatal. `<sha>:<dir>` roots the archive at the directory; `<sha>:` covers the root.
-  if [[ -z "$_rel_dir" || "$_rel_dir" == "." ]]; then _treeish="${_sha}:"; else _treeish="${_sha}:${_rel_dir}"; fi
   local _tmp
   # Owning trap at the allocation site (ADR-129): the extracted tree is consumed
   # entirely inside this function, so a RETURN trap reaps it on every return path —
@@ -1469,10 +1494,93 @@ _git_data_rung2_hash_at_sha() {
   # verdict is RUN_HASH_MISMATCH — correct direction, wrong named cause. No `.gitattributes`
   # exists under the infra directory today (checked), and the honest fix if one ever lands is
   # to hash blobs directly (see the note below).
-  if ! git -C "$_top" -c core.attributesfile=/dev/null archive "$_treeish" 2>/dev/null \
-       | tar -x --no-same-owner --no-same-permissions -C "$_tmp" 2>/dev/null; then
-    printf 'RUN_HASH_UNCOMPUTABLE|the tree at %s could not be extracted (the path %s may not exist at that commit).\n' "$_sha" "${_rel_dir:-<repo root>}"
+  #
+  # PRESERVING REPO-RELATIVE LAYOUT FOR SUBDIRS: apps/web-platform/infra/modules/git-data-userdata/
+  # main.tf binds cross-directory Keyward B-2 payloads (../../../../keyward/host/keyward-host.sha256
+  # and ../../../../keyward/host/release-generation) outside _rel_dir. Extracting `<sha>:<dir>`
+  # flattened at `_tmp/` caused `../../../../` to climb out of `_tmp` and HOLD
+  # [RUN_HASH_UNCOMPUTABLE]. Extracting with `:(literal)<_clean_dir>` preserves the repo-relative
+  # directory depth under `_tmp/`. Every `${path.module}/…` reference in `main.tf` is then
+  # lexically normalized in BOTH root and subdir modes: any reference climbing above repo root
+  # fails closed immediately (preventing host-filesystem reads / live-worktree laundering), and
+  # any external regular-file blob (`100644`/`100755` via `git ls-tree`) is extracted from `_sha`
+  # before the final symlink/hardlink sweep and hash.
+  local _archived_ci _bad _clean_dir="" _mod_rel="" _arch_mod_tf=""
+  if [[ -z "$_rel_dir" || "$_rel_dir" == "." ]]; then
+    if ! ( set -o pipefail; git -C "$_top" -c core.attributesfile=/dev/null archive "${_sha}:" 2>/dev/null \
+         | tar -x --no-same-owner --no-same-permissions -C "$_tmp" 2>/dev/null ); then
+      printf 'RUN_HASH_UNCOMPUTABLE|the tree at %s could not be extracted (the path %s may not exist at that commit).\n' "$_sha" "${_rel_dir:-<repo root>}"
+      return 1
+    fi
+    _archived_ci="${_tmp}/${_base}"
+    _mod_rel="modules/git-data-userdata"
+    _arch_mod_tf="${_tmp}/modules/git-data-userdata/main.tf"
+  else
+    if ! _clean_dir="$(_git_data_rung2_norm_repo_rel "$_rel_dir")"; then
+      printf 'RUN_HASH_UNCOMPUTABLE|the tree at %s could not be extracted (the path %s is invalid).\n' "$_sha" "$_rel_dir"
+      return 1
+    fi
+    if ! git -C "$_top" cat-file -e "${_sha}:${_clean_dir}" 2>/dev/null; then
+      printf 'RUN_HASH_UNCOMPUTABLE|the tree at %s could not be extracted (the path %s may not exist at that commit).\n' "$_sha" "$_rel_dir"
+      return 1
+    fi
+    if ! ( set -o pipefail; git -C "$_top" -c core.attributesfile=/dev/null archive "$_sha" -- ":(literal)${_clean_dir}" 2>/dev/null \
+         | tar -x --no-same-owner --no-same-permissions -C "$_tmp" 2>/dev/null ); then
+      printf 'RUN_HASH_UNCOMPUTABLE|the tree at %s could not be extracted (the path %s may not exist at that commit).\n' "$_sha" "$_rel_dir"
+      return 1
+    fi
+    _archived_ci="${_tmp}/${_clean_dir}/${_base}"
+    _mod_rel="${_clean_dir}/modules/git-data-userdata"
+    _arch_mod_tf="${_tmp}/${_clean_dir}/modules/git-data-userdata/main.tf"
+  fi
+  # Refuse symlinks/hardlinks BEFORE reading main.tf to validate/derive payload paths.
+  _bad="$(find "$_tmp" \( -type l -o \( -type f -links +1 \) \) -print -quit 2>/dev/null)"
+  if [[ -n "$_bad" ]]; then
+    printf 'RUN_HASH_UNCOMPUTABLE|the tree archived at %s contains a symlink or hardlink entry (%s); it was refused before hashing.\n' "$_sha" "$(_git_data_rung2_safe "${_bad#"$_tmp"/}" 120)"
     return 1
+  fi
+  if [[ -f "$_arch_mod_tf" && -r "$_arch_mod_tf" ]]; then
+    local -a _extra_specs=()
+    local _seen=$'\n' _ref _norm _ls _mode
+    while IFS= read -r _ref; do
+      [[ -n "$_ref" ]] || continue
+      if ! _norm="$(_git_data_rung2_norm_repo_rel "${_mod_rel}/${_ref}")"; then
+        printf 'RUN_HASH_UNCOMPUTABLE|the tree archived at %s references payload %s escaping the repository root; it was refused before hashing.\n' "$_sha" "$(_git_data_rung2_safe "$_ref" 120)"
+        return 1
+      fi
+      [[ -n "$_clean_dir" ]] || continue
+      if [[ "$_norm" == "$_clean_dir" || "$_norm" == "${_clean_dir}/"* ]]; then continue; fi
+      if [[ "$_seen" == *$'\n'"${_norm}"$'\n'* ]]; then continue; fi
+      _seen+="${_norm}"$'\n'
+      _ls="$(git -C "$_top" ls-tree "$_sha" -- ":(literal)${_norm}" 2>/dev/null)" || {
+        printf 'RUN_HASH_UNCOMPUTABLE|could not inspect external bound payload %s at %s.\n' "$(_git_data_rung2_safe "$_norm" 120)" "$_sha"
+        return 1
+      }
+      [[ -n "$_ls" ]] || continue
+      _mode="${_ls%% *}"
+      case "$_mode" in
+        100644|100755) _extra_specs+=(":(literal)${_norm}") ;;
+        120000)
+          printf 'RUN_HASH_UNCOMPUTABLE|the tree archived at %s contains a symlink or hardlink entry (%s); it was refused before hashing.\n' "$_sha" "$(_git_data_rung2_safe "$_norm" 120)"
+          return 1
+          ;;
+        *)
+          printf 'RUN_HASH_UNCOMPUTABLE|the tree archived at %s references non-file entry (%s, mode %s); it was refused before hashing.\n' "$_sha" "$(_git_data_rung2_safe "$_norm" 120)" "$(_git_data_rung2_safe "$_mode" 16)"
+          return 1
+          ;;
+      esac
+    done < <(
+      sed 's/^[[:space:]]*#.*$//' "$_arch_mod_tf" \
+        | { grep -oE '(^|[^A-Za-z])file[a-z0-9]*\("\$\{path\.module\}/[^"]+"' || true; } \
+        | sed -E 's/.*\("\$\{path\.module\}\///; s/"$//'
+    )
+    if [[ "${#_extra_specs[@]}" -gt 0 ]]; then
+      if ! ( set -o pipefail; git -C "$_top" -c core.attributesfile=/dev/null archive "$_sha" -- "${_extra_specs[@]}" 2>/dev/null \
+           | tar -x --no-same-owner --no-same-permissions -C "$_tmp" 2>/dev/null ); then
+        printf 'RUN_HASH_UNCOMPUTABLE|the external bound payloads at %s could not be extracted.\n' "$_sha"
+        return 1
+      fi
+    fi
   fi
   # THE ARCHIVED TREE COMES FROM AN ATTACKER-INFLUENCEABLE COMMIT. A mode-120000 entry
   # pointing at /etc/shadow or back into the live worktree is both an arbitrary read and a
@@ -1489,14 +1597,13 @@ _git_data_rung2_hash_at_sha() {
   # `git_data_rung2_user_data_sha256`, which this gate and the capture script deliberately
   # SHARE — re-deriving it against a tree-ish would fork that single source, which is the
   # property the delegation exists to protect. Tracked as the follow-up in #8397.
-  local _bad
   _bad="$(find "$_tmp" \( -type l -o \( -type f -links +1 \) \) -print -quit 2>/dev/null)"
   if [[ -n "$_bad" ]]; then
     printf 'RUN_HASH_UNCOMPUTABLE|the tree archived at %s contains a symlink or hardlink entry (%s); it was refused before hashing.\n' "$_sha" "$(_git_data_rung2_safe "${_bad#"$_tmp"/}" 120)"
     return 1
   fi
   local _out
-  if ! _out="$(git_data_rung2_user_data_sha256 "${_tmp}/${_base}" 2>&1)"; then
+  if ! _out="$(git_data_rung2_user_data_sha256 "$_archived_ci" 2>&1)"; then
     printf 'RUN_HASH_UNCOMPUTABLE|the tree archived at %s could not be hashed: %s\n' "$_sha" "$(printf '%s' "$_out" | head -1)"
     return 1
   fi
