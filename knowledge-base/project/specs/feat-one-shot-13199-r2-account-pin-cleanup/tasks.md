@@ -47,4 +47,4 @@ lane: cross-domain
 
 ## Operator Holds (not in this PR; carried by the P7 issue)
 
-- Hold: Operator-authorizes: `doppler secrets delete CF_R2_ACCOUNT_ID -p soleur -c prd_terraform --yes > /dev/null` (P7, after the Terraform PR's apply).
+- Carried to #14482, Operator-authorizes (owner go): `doppler secrets delete CF_R2_ACCOUNT_ID -p soleur -c prd_terraform --yes > /dev/null` (P7, after the Terraform PR's apply).

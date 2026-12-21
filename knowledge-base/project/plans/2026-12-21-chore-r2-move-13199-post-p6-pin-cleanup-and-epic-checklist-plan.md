@@ -400,10 +400,12 @@ Mandated-By: wg-when-deferring-a-capability-create-a
 
 ## Operator Holds
 
-None of these runs in this PR. The hold below is carried by the P7 tracking issue and runs only
-after its preconditions hold.
+None for this PR. A hold binds the PR whose plan carries it, and the act below can only run after
+this PR merges, so recording it here would block this PR's merge forever (ship
+`operator-holds.md` section 1). It is carried to P7 by #14482 (item 2, owner go) and becomes a hold of
+the P7 Terraform PR's plan. Recorded here for reference only:
 
-- Hold: Operator-authorizes: `doppler secrets delete CF_R2_ACCOUNT_ID -p soleur -c prd_terraform --yes > /dev/null`
+- Carried to #14482, Operator-authorizes (owner go): `doppler secrets delete CF_R2_ACCOUNT_ID -p soleur -c prd_terraform --yes > /dev/null`
   - When: P7, after the P7 Terraform PR (forget the three legacy buckets, delete the variable, its
     validation and the `cloudflare.r2` alias) has merged and its `apply-web-platform-infra.yml` run
     concluded `success` with exactly 3 forgets and 0 add, change or destroy.
