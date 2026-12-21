@@ -3,7 +3,7 @@ title: "Soleur vs. Paperclip: Domain Intelligence vs. AI Company Orchestration"
 seoTitle: "Soleur vs. Paperclip: Source-Available vs. Open-Source AI Company Platforms"
 date: 2026-03-31
 updated: 2026-07-20
-description: "Soleur (source-available, BSL 1.1) vs. Paperclip (open-source, MIT): two AI company platforms from opposite directions. One provides infrastructure, the other provides intelligence."
+description: "Soleur (source-available, BSL 1.1) vs. Paperclip (open-source, MIT): two AI company platforms from opposite directions: infrastructure vs. intelligence."
 ogImage: "blog/og-soleur-vs-paperclip.png"
 pillar: soleur-comparisons
 tags:
