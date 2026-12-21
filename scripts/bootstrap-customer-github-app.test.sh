@@ -563,7 +563,7 @@ check_vb_reject() {
     [[ '$rc' -eq '$want_rc' ]] \
       && test ! -s '$out_f' \
       && grep -qF -- \"\$WANT_ERR\" '$err_f' \
-      && ! grep -qE '770001|770002|770099|779999|145963795|123456789|synth-partner-org|synth-solo-founder|synth-mismatch-login|synth-wrong-org|doppler-internal-secret|BEGIN [A-Z ]*PRIVATE KEY' '$out_f' '$err_f' \
+      && ! grep -qE '770001|770002|770003|770099|779999|880001|999999|145963795|123456789|synth-partner-org|synth-solo-founder|synth-mismatch-login|synth-wrong-org|doppler-internal-secret|BEGIN [A-Z ]*PRIVATE KEY' '$out_f' '$err_f' \
       && test -z \"\$(ls -A '$MOCK_PEM_DIR')\"
   "
 }
@@ -649,23 +649,26 @@ MOCK_DOPPLER_BINDINGS_RAW='{"DPA-2026-001":{"account_id":770001,"installation_id
     "already pins installation_id" \
     --record-id DPA-2026-001 --pre-install --register "$VB_REG" --bindings "$VB_BIND_EMPTY"
 
-# T17: CLI mutual exclusion, empty option values, and cross-stage flag refusal (exit 2)
+# T17: CLI mutual exclusion, empty option values (per-flag stderr), and cross-stage flag refusal (exit 2)
 T17_BOTH_RC=0; T17_NEITHER_RC=0; T17_CROSS_RC=0
-T17_EMPTY_BJF=0; T17_EMPTY_INST=0; T17_EMPTY_REG=0; T17_EMPTY_BIND=0; T17_EMPTY_REC=0; T17_EMPTY_SUP=0
 bash "$SUT" --stage verify-binding --record-id DPA-2026-001 --pre-install --installation-id 123 >/dev/null 2>&1 || T17_BOTH_RC=$?
 bash "$SUT" --stage verify-binding --record-id DPA-2026-001 >/dev/null 2>&1 || T17_NEITHER_RC=$?
 bash "$SUT" --stage resolve-binding --record-id DPA-2026-001 123 >/dev/null 2>&1 || T17_CROSS_RC=$?
-bash "$SUT" --stage verify-binding --record-id DPA-2026-001 --pre-install --bindings-json-file "" >/dev/null 2>&1 || T17_EMPTY_BJF=$?
-bash "$SUT" --stage verify-binding --record-id DPA-2026-001 --pre-install --installation-id "" >/dev/null 2>&1 || T17_EMPTY_INST=$?
-bash "$SUT" --stage verify-binding --record-id DPA-2026-001 --pre-install --register "" >/dev/null 2>&1 || T17_EMPTY_REG=$?
-bash "$SUT" --stage verify-binding --record-id DPA-2026-001 --pre-install --bindings "" >/dev/null 2>&1 || T17_EMPTY_BIND=$?
-bash "$SUT" --stage verify-binding --record-id "" --pre-install >/dev/null 2>&1 || T17_EMPTY_REC=$?
-bash "$SUT" --stage verify-binding --record-id DPA-2026-001 --pre-install --supersedes "" >/dev/null 2>&1 || T17_EMPTY_SUP=$?
-check "T17: verify-binding enforces mutual exclusion, rejects empty flag values, and rejects cross-stage flags (rc=2)" bash -c "
-  [[ '$T17_BOTH_RC' -eq 2 && '$T17_NEITHER_RC' -eq 2 && '$T17_CROSS_RC' -eq 2 ]] \
-    && [[ '$T17_EMPTY_BJF' -eq 2 && '$T17_EMPTY_INST' -eq 2 && '$T17_EMPTY_REG' -eq 2 ]] \
-    && [[ '$T17_EMPTY_BIND' -eq 2 && '$T17_EMPTY_REC' -eq 2 && '$T17_EMPTY_SUP' -eq 2 ]]
+check "T17a: verify-binding enforces mutual exclusion and rejects cross-stage flags (rc=2)" bash -c "
+  [[ '$T17_BOTH_RC' -eq 2 && '$T17_NEITHER_RC' -eq 2 && '$T17_CROSS_RC' -eq 2 ]]
 "
+check_vb_reject "T17b: rejects empty --bindings-json-file value (rc=2)" 2 "--bindings-json-file requires a non-empty value" \
+  --record-id DPA-2026-001 --pre-install --bindings-json-file ""
+check_vb_reject "T17c: rejects empty --installation-id value (rc=2)" 2 "--installation-id requires a non-empty value" \
+  --record-id DPA-2026-001 --pre-install --installation-id ""
+check_vb_reject "T17d: rejects empty --register value (rc=2)" 2 "--register requires a non-empty value" \
+  --record-id DPA-2026-001 --pre-install --register ""
+check_vb_reject "T17e: rejects empty --bindings value (rc=2)" 2 "--bindings requires a non-empty value" \
+  --record-id DPA-2026-001 --pre-install --bindings ""
+check_vb_reject "T17f: rejects empty --record-id value (rc=2)" 2 "--record-id requires a non-empty value" \
+  --record-id "" --pre-install
+check_vb_reject "T17g: rejects empty --supersedes value (rc=2)" 2 "--supersedes requires a non-empty value" \
+  --record-id DPA-2026-001 --pre-install --supersedes ""
 
 # T18: granular whole-map Doppler rejections via --bindings-json-file (exact stderr + neutrality + tmpfs)
 VB_NL="$TMP/vb-nl.json"; printf '{"DPA-2026-001":\n{"account_id":770001}}' > "$VB_NL"
@@ -696,7 +699,9 @@ VB_ESC_NL="$TMP/vb-esc-nl.json"; write_vb_file "$VB_ESC_NL" '{"DPA-2026-001":{"a
 VB_SYMLINK="$TMP/vb-symlink.json"; ln -s "$VB_GOOD_FILE" "$VB_SYMLINK"
 VB_MISS_SIB="$TMP/vb-miss-sib.json"; write_vb_file "$VB_MISS_SIB" '{"DPA-2026-001":{"account_id":770001}}'
 VB_TERM_KEY="$TMP/vb-term-key.json"; write_vb_file "$VB_TERM_KEY" '{"DPA-2026-001":{"account_id":770001},"DPA-2026-003":{"account_id":770003}}'
+VB_TERM_KEY_LOWER="$TMP/vb-term-key-lower.json"; write_vb_file "$VB_TERM_KEY_LOWER" '{"DPA-2026-001":{"account_id":770001},"dpa-2026-003":{"account_id":770003}}'
 VB_SUP_UNDECLARED="$TMP/vb-sup-undeclared.json"; write_vb_file "$VB_SUP_UNDECLARED" '{"DPA-2026-001":{"account_id":770001},"DPA-2025-001":{"account_id":770001}}'
+VB_SUP_SIB_COLLIDE="$TMP/vb-sup-sib-collide.json"; write_vb_file "$VB_SUP_SIB_COLLIDE" '{"DPA-2026-001":{"account_id":770001},"DPA-2025-001":{"account_id":770001,"installation_id":880001},"DPA-2026-002":{"account_id":770002,"installation_id":880001}}'
 VB_TERM_TARGET="$TMP/vb-term-target.json"; write_vb_file "$VB_TERM_TARGET" '{"DPA-2026-003":{"account_id":770003}}'
 
 check_vb_reject "T18a: rejects newline in CUSTOMER_GITHUB_APP_BINDINGS" 1 "compact single-line JSON" \
@@ -737,6 +742,8 @@ check_vb_reject "T18r: rejects terminated DPA key lingering in Doppler" 1 "still
   --record-id DPA-2026-001 --pre-install --register "$VB_REG" --bindings "$VB_BIND_ONE" --bindings-json-file "$VB_TERM_KEY"
 check_vb_reject "T18s: rejects undeclared superseded DPA key in Doppler" 1 "undeclared superseded DPA Record ID" \
   --record-id DPA-2026-001 --pre-install --register "$VB_REG" --bindings "$VB_BIND_ONE" --bindings-json-file "$VB_SUP_UNDECLARED"
+check_vb_reject "T18t: rejects case-variant terminated DPA key lingering in Doppler" 1 "still contains a terminated DPA Record ID" \
+  --record-id DPA-2026-001 --pre-install --register "$VB_REG" --bindings "$VB_BIND_ONE" --bindings-json-file "$VB_TERM_KEY_LOWER"
 
 # T19: granular register, commitment, Doppler-failure, supersession, and live-GitHub rejections
 check_vb_reject "T19a: rejects non-admissible target DPA status even when Doppler has key" 1 "admissible status check" \
@@ -752,11 +759,12 @@ T19E_RC=0
 PATH="$MOCK_BIN:$PATH" BOOTSTRAP_TMPFS_DIR="$MOCK_PEM_DIR" MOCK_DOPPLER_FAIL_BINDINGS=1 \
   bash "$SUT" --stage verify-binding --record-id DPA-2026-001 --pre-install \
     --register "$VB_REG" --bindings "$VB_BIND_ONE" >"$TMP/t19e-dop.out" 2>"$TMP/t19e-dop.err" || T19E_RC=$?
-check "T19e: Doppler failure emits single clean error line without leaking Doppler stderr" bash -c "
+check "T19e: Doppler failure emits single clean error line without leaking Doppler stderr and shreds tmpfs" bash -c "
   [[ '$T19E_RC' -eq 1 ]] && test ! -s '$TMP/t19e-dop.out' \
     && [[ \$(wc -l < '$TMP/t19e-dop.err') -eq 1 ]] \
     && grep -qF 'cannot read CUSTOMER_GITHUB_APP_BINDINGS from soleur/prd' '$TMP/t19e-dop.err' \
-    && ! grep -q 'doppler-internal-secret' '$TMP/t19e-dop.err'
+    && ! grep -q 'doppler-internal-secret' '$TMP/t19e-dop.err' \
+    && test -z \"\$(ls -A '$MOCK_PEM_DIR')\"
 "
 
 MOCK_INSTALLATION_FIXTURE=org_partner \
@@ -798,9 +806,12 @@ check "T20a: --supersedes allows overlapping account_id when old record is super
 check_vb_reject "T20b: --supersedes refuses when named old record is not status superseded" 1 "does not have status 'superseded'" \
   --record-id DPA-2026-001 --supersedes DPA-2026-002 --pre-install \
   --register "$VB_REG" --bindings "$VB_BIND_ONE" --bindings-json-file "$VB_GOOD_FILE"
+check_vb_reject "T20c: --supersedes refuses pinned installation_id colliding with a sibling active entry" 1 "collides with a sibling entry" \
+  --record-id DPA-2026-001 --supersedes DPA-2025-001 --pre-install \
+  --register "$VB_REG" --bindings "$VB_BIND_TWO" --bindings-json-file "$VB_SUP_SIB_COLLIDE"
 
 echo "=== Results: $PASS/$TOTAL passed, $FAIL failed ==="
-MIN_TOTAL=80
+MIN_TOTAL=88
 if [[ "$TOTAL" -lt "$MIN_TOTAL" ]]; then
   printf '[FATAL] anti-vacuity floor: only %d/%d checks ran\n' "$TOTAL" "$MIN_TOTAL" >&2
   exit 1

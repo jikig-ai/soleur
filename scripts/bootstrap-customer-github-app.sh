@@ -33,8 +33,8 @@ if [[ "${SHELLOPTS:-}" == *xtrace* ]]; then
   exit 78
 fi
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd -P)"
 MANIFEST_TEMPLATE="$REPO_ROOT/apps/web-platform/infra/github-app-customer-manifest.json"
 GITHUB_API_BASE="${BOOTSTRAP_GITHUB_API_BASE:-https://api.github.com}"
 RETRY_SLEEP="${BOOTSTRAP_RETRY_SLEEP:-2}"
@@ -697,6 +697,10 @@ def has_symlink_ancestor_under_repo(path: str) -> bool:
         rel = abs_path.relative_to(REPO_ROOT)
     except ValueError:
         return False
+    if ".." in Path(path).parts:
+        return True
+    if Path(os.path.realpath(path)) != abs_path:
+        return True
     cur = REPO_ROOT
     for part in rel.parts:
         cur = cur / part
@@ -788,6 +792,7 @@ try:
         if not sep:
             fail("malformed register statuses output")
         register_statuses[rid] = st_val
+    register_statuses_lower = {rid.lower(): st for rid, st in register_statuses.items()}
 
     committed_set = set(committed_ids)
     is_committed = target_record_id in committed_set
@@ -811,7 +816,7 @@ try:
             fail("CUSTOMER_GITHUB_APP_BINDINGS contains case-insensitive duplicate Record ID keys")
         seen_keys_lower.add(lower)
 
-        reg_status = register_statuses.get(key)
+        reg_status = register_statuses_lower.get(lower)
         if reg_status in REVOKED_STATUSES:
             fail("CUSTOMER_GITHUB_APP_BINDINGS still contains a terminated DPA Record ID; prune before deploy")
         if reg_status == "superseded" and key != supersedes_record_id:
@@ -871,6 +876,11 @@ try:
             if inst_id in seen_installs:
                 fail("CUSTOMER_GITHUB_APP_BINDINGS contains duplicate installation_id across entries")
             seen_installs[inst_id] = key
+
+    if supersedes_record_id and supersedes_record_id in parsed_entries:
+        sup_inst = parsed_entries[supersedes_record_id]["installation_id"]
+        if sup_inst is not None and sup_inst in seen_installs and seen_installs[sup_inst] != target_record_id:
+            fail("--supersedes Record ID installation_id collides with a sibling entry")
 
     extra_uncommitted_count = sum(
         1

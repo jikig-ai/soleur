@@ -13,7 +13,12 @@ process.env.GITHUB_APP_PRIVATE_KEY = privateKey;
 const ORIGINAL_CUSTOMER_ID = process.env.CUSTOMER_GITHUB_APP_ID;
 const ORIGINAL_CUSTOMER_KEY = process.env.CUSTOMER_GITHUB_APP_PRIVATE_KEY;
 
+beforeEach(() => {
+  _resetCustomerBindingStateForTesting();
+});
+
 afterEach(() => {
+  _resetCustomerBindingStateForTesting();
   if (ORIGINAL_CUSTOMER_ID === undefined) delete process.env.CUSTOMER_GITHUB_APP_ID;
   else process.env.CUSTOMER_GITHUB_APP_ID = ORIGINAL_CUSTOMER_ID;
   if (ORIGINAL_CUSTOMER_KEY === undefined) delete process.env.CUSTOMER_GITHUB_APP_PRIVATE_KEY;
@@ -45,11 +50,6 @@ import { loadGithubFixture } from "./fixtures/github/load";
 describe("findInstallationForLogin", () => {
   beforeEach(() => {
     mockFetch.mockReset();
-    _resetCustomerBindingStateForTesting();
-  });
-
-  afterEach(() => {
-    _resetCustomerBindingStateForTesting();
   });
 
   test("returns installation ID when app is installed on user account", async () => {

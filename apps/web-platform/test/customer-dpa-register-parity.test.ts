@@ -80,21 +80,40 @@ describe("Customer DPA register parity (ADR-350, #14422)", () => {
       Number(bootstrapMaxMatch![1]),
     );
 
-    // 3. FORBIDDEN_JSON_KEYS / FORBIDDEN_KEYS parity across all 3 files
-    for (const key of ['"__proto__"', '"constructor"', '"prototype"']) {
-      expect(tsSource).toContain(key);
-      expect(guardSource).toContain(key);
-      expect(bootstrapSource).toContain(key);
-    }
+    // 3. FORBIDDEN_JSON_KEYS / FORBIDDEN_KEYS set equality across all 3 files (anchored declarations)
+    const parseQuotedSet = (raw: string): string[] =>
+      [...raw.matchAll(/"([^"]+)"/g)].map((m) => m[1]).sort();
+    const tsForbidden = tsSource.match(
+      /^const FORBIDDEN_JSON_KEYS = new Set\(\[([^\]]+)\]\);$/m,
+    );
+    const guardForbidden = guardSource.match(/^FORBIDDEN_KEYS = \{([^}]+)\}$/m);
+    const bootstrapForbidden = bootstrapSource.match(
+      /^FORBIDDEN_KEYS = \{([^}]+)\}$/m,
+    );
+    expect(tsForbidden).not.toBeNull();
+    expect(guardForbidden).not.toBeNull();
+    expect(bootstrapForbidden).not.toBeNull();
+    const expectedForbidden = ["__proto__", "constructor", "prototype"];
+    expect(parseQuotedSet(tsForbidden![1])).toEqual(expectedForbidden);
+    expect(parseQuotedSet(guardForbidden![1])).toEqual(expectedForbidden);
+    expect(parseQuotedSet(bootstrapForbidden![1])).toEqual(expectedForbidden);
 
     // 4. RECORD_ID_RE core pattern parity and strict Python \A...\Z anchoring (never trailing-\n matching $)
-    expect(tsSource).toContain(`const RECORD_ID_RE = /^${RECORD_ID_CORE}$/;`);
-    const pyAnchored = `RECORD_ID_RE = re.compile(r"\\A${RECORD_ID_CORE}\\Z")`;
-    expect(guardSource).toContain(pyAnchored);
-    expect(bootstrapSource).toContain(pyAnchored);
+    const tsRegexLine = tsSource.match(/^const RECORD_ID_RE = \/\^(.+)\$\/;$/m);
+    const guardRegexLine = guardSource.match(
+      /^RECORD_ID_RE = re\.compile\(r"\\A(.+)\\Z"\)$/m,
+    );
+    const bootstrapRegexLine = bootstrapSource.match(
+      /^RECORD_ID_RE = re\.compile\(r"\\A(.+)\\Z"\)$/m,
+    );
+    expect(tsRegexLine?.[1]).toBe(RECORD_ID_CORE);
+    expect(guardRegexLine?.[1]).toBe(RECORD_ID_CORE);
+    expect(bootstrapRegexLine?.[1]).toBe(RECORD_ID_CORE);
 
     // 5. MAX_SAFE_INT parity in bootstrap-customer-github-app.sh (no stale 9007199054740991 typo)
     expect(bootstrapSource).not.toContain("9007199054740991");
-    expect(bootstrapSource).toContain(`MAX_SAFE_INT = ${Number.MAX_SAFE_INTEGER}`);
+    expect(bootstrapSource).toMatch(
+      new RegExp(`^MAX_SAFE_INT = ${Number.MAX_SAFE_INTEGER}$`, "m"),
+    );
   });
 });

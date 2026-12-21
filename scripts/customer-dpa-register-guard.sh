@@ -9,7 +9,7 @@
 #   2  cannot decide / malformed input / invalid CLI usage (never a vacuous 0)
 set -euo pipefail
 
-REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 REGISTER="$REPO_ROOT/knowledge-base/legal/customer-dpa-register.md"
 BINDINGS="$REPO_ROOT/apps/web-platform/server/github/gate-a-binding-records.json"
 
@@ -123,8 +123,8 @@ H1_H2_RE = re.compile(r"^ {0,3}#{1,2}(?:[ \t]|$)")
 # tilde fences may contain any info string.
 FENCE_OPEN_RE = re.compile(r"^ {0,3}(?:(`{3,})[^`]*|(~{3,}).*)$")
 SEP_CELL_RE = re.compile(r"^:?-+:?$")
-FM_EXECUTED_ROWS_RE = re.compile(r"^executed_rows:[ \t]*(\S+)[ \t]*$")
-FM_NOT_YET_RE = re.compile(r"^not_yet_executed:[ \t]*(\S+)[ \t]*$")
+FM_EXECUTED_ROWS_RE = re.compile(r"^executed_rows:(.*)$")
+FM_NOT_YET_RE = re.compile(r"^not_yet_executed:(.*)$")
 OPTIONAL_EVIDENCE_COLUMNS = {"Notes"}
 
 
@@ -144,6 +144,10 @@ def has_symlink_ancestor_under_repo(path: str) -> bool:
         rel = abs_path.relative_to(REPO_ROOT)
     except ValueError:
         return False
+    if ".." in Path(path).parts:
+        return True
+    if Path(os.path.realpath(path)) != abs_path:
+        return True
     cur = REPO_ROOT
     for part in rel.parts:
         cur = cur / part
@@ -189,6 +193,10 @@ def split_strict_lines(text: str, label: str) -> list[str]:
     return re.split(r"\r?\n", text)
 
 
+def strip_yaml_inline_comment(raw: str) -> str:
+    return raw.split("#", 1)[0].strip(" \t")
+
+
 def parse_frontmatter(lines: list[str]) -> tuple[int | None, bool | None]:
     if not lines or lines[0] != "---":
         return None, None
@@ -198,20 +206,24 @@ def parse_frontmatter(lines: list[str]) -> tuple[int | None, bool | None]:
             end_idx = idx
             break
     if end_idx is None:
-        return None, None
+        err_exit(2, "unclosed YAML frontmatter in register")
     executed_rows: int | None = None
     not_yet_executed: bool | None = None
     for line in lines[1:end_idx]:
         m_rows = FM_EXECUTED_ROWS_RE.match(line)
         if m_rows:
-            raw_val = m_rows.group(1)
+            if executed_rows is not None:
+                err_exit(2, "duplicate frontmatter executed_rows key")
+            raw_val = strip_yaml_inline_comment(m_rows.group(1))
             if not re.match(r"\A(?:0|[1-9][0-9]*)\Z", raw_val):
                 err_exit(2, "frontmatter executed_rows must be a non-negative integer")
             executed_rows = int(raw_val)
             continue
         m_nye = FM_NOT_YET_RE.match(line)
         if m_nye:
-            raw_val = m_nye.group(1).lower()
+            if not_yet_executed is not None:
+                err_exit(2, "duplicate frontmatter not_yet_executed key")
+            raw_val = strip_yaml_inline_comment(m_nye.group(1)).lower()
             if raw_val not in ("true", "false"):
                 err_exit(2, "frontmatter not_yet_executed must be true or false")
             not_yet_executed = raw_val == "true"
@@ -336,15 +348,15 @@ def parse_register(path: str) -> dict[str, str]:
             if is_fence_close(line, fence_char, fence_len):
                 in_fence = False
             continue
-        opened = match_fence_open(line)
-        if opened is not None:
-            fence_char, fence_len = opened
-            in_fence = True
-            continue
         if in_html_comment:
             if TARGET_HEADING_RE.match(line):
                 err_exit(2, "Executed Customer DPAs heading is inside an HTML comment")
             in_html_comment = update_html_comment_state(line, in_html_comment)
+            continue
+        opened = match_fence_open(line)
+        if opened is not None:
+            fence_char, fence_len = opened
+            in_fence = True
             continue
         if TARGET_HEADING_RE.match(line):
             heading_indices.append(idx)

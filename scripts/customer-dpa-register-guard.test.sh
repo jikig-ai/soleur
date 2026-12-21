@@ -124,8 +124,16 @@ assert_guard_rc "CR4: check-record rejects absent ID (rc=1)" 1 "absent or not in
   --register "$reg_good" check-record DPA-2026-999
 assert_guard_rc "CR5: check-record rejects case-mismatch ID (rc=1)" 1 "absent or not in an admissible DPA status" \
   --register "$reg_good" check-record dpa-2026-001
-assert_guard_rc "DS1: dump-statuses prints sorted record=status lines" 0 "DPA-2026-004=superseded" \
-  --register "$reg_good" dump-statuses
+cases=$((cases + 1))
+ds1_out=""
+ds1_rc=0
+ds1_out="$(bash "$GUARD" --register "$reg_good" dump-statuses 2>&1)" || ds1_rc=$?
+ds1_want="$(printf 'DPA-2026-001=dpa-signed\nDPA-2026-002=active\nDPA-2026-003=dpa-signed\nDPA-2026-004=superseded')"
+if [[ "$ds1_rc" -eq 0 && "$ds1_out" == "$ds1_want" ]]; then
+  pass "DS1: dump-statuses prints exact sorted record=status lines (rc=0)"
+else
+  fail "DS1: got '${ds1_out}|${ds1_rc}', want '${ds1_want}|0'"
+fi
 
 # --- Guard 1 Row 2: multi-member completeness (second entry terminated-deletion-pending) ---
 reg_second_term="$SANDBOX/reg-second-term.md"
@@ -168,6 +176,27 @@ reg_html_wrap="$SANDBOX/reg-html-wrap.md"
 write_bytes "$reg_html_wrap" "$(printf '<!--\n## Executed Customer DPAs (Append-Only)\n\n%s\n%s\n%s\n\n## Status Values\n-->\n' "$HEADER" "$SEP" "$ROW_SIGNED")"
 assert_guard_rc "M4d2: HTML comment wrapping heading and table exits 2" 2 "heading is inside an HTML comment" \
   --register "$reg_html_wrap" --bindings "$bind_one" assert-parity
+
+reg_html_fence_desync="$SANDBOX/reg-html-fence-desync.md"
+python3 -I - "$reg_html_fence_desync" "$HEADER" "$SEP" "$ROW_TERM_DELETED_DECOY" "$ROW_SIGNED" <<'PY'
+import sys
+out, hdr, sep, row_dead, row_live = sys.argv[1:]
+# Per CommonMark §4.6, ``` inside <!-- ... --> is literal comment text, NOT a fence opener.
+# The real table is terminated-deleted; the active row is inside a real fenced code block.
+content = (
+    "<!--\n```\n-->\n\n"
+    "## Executed Customer DPAs (Append-Only)\n\n"
+    + hdr + "\n" + sep + "\n" + row_dead + "\n\n"
+    "## Status Values\n\n"
+    "```markdown\n-->\n## Executed Customer DPAs (Append-Only)\n\n"
+    + hdr + "\n" + sep + "\n" + row_live + "\n```\n"
+)
+with open(out, "wb") as fh:
+    fh.write(content.encode("utf-8"))
+PY
+assert_guard_rc "M4d3: code fence inside HTML comment cannot desync parser onto decoy fenced active table (rc=1)" 1 \
+  "1 committed Gate-A binding record(s) lack an admissible" \
+  --register "$reg_html_fence_desync" --bindings "$bind_one" assert-parity
 
 reg_fenced_spoof="$SANDBOX/reg-fenced-spoof.md"
 python3 -I - "$reg_fenced_spoof" "$HEADER" "$SEP" "$ROW_SIGNED" "$PLACEHOLDER" <<'PY'
@@ -354,6 +383,28 @@ PY
 assert_guard_rc "M4p2: frontmatter not_yet_executed drift exits 2" 2 "frontmatter not_yet_executed (true) disagrees with parsed row count (1)" \
   --register "$reg_fm_nye_drift" --bindings "$bind_one" assert-parity
 
+reg_fm_unclosed="$SANDBOX/reg-fm-unclosed.md"
+python3 -I - "$reg_fm_unclosed" "$HEADER" "$SEP" "$PLACEHOLDER" <<'PY'
+import sys
+out, hdr, sep, ph = sys.argv[1:]
+content = "---\nexecuted_rows: 0\n\n## Executed Customer DPAs (Append-Only)\n\n" + hdr + "\n" + sep + "\n" + ph + "\n"
+with open(out, "wb") as fh:
+    fh.write(content.encode("utf-8"))
+PY
+assert_guard_rc "M4p3: unclosed YAML frontmatter exits 2" 2 "unclosed YAML frontmatter" \
+  --register "$reg_fm_unclosed" --bindings "$bind_empty" assert-parity
+
+reg_fm_blank="$SANDBOX/reg-fm-blank.md"
+python3 -I - "$reg_fm_blank" "$HEADER" "$SEP" "$PLACEHOLDER" <<'PY'
+import sys
+out, hdr, sep, ph = sys.argv[1:]
+content = "---\nexecuted_rows:\n---\n\n## Executed Customer DPAs (Append-Only)\n\n" + hdr + "\n" + sep + "\n" + ph + "\n"
+with open(out, "wb") as fh:
+    fh.write(content.encode("utf-8"))
+PY
+assert_guard_rc "M4p4: blank frontmatter executed_rows exits 2" 2 "frontmatter executed_rows must be a non-negative integer" \
+  --register "$reg_fm_blank" --bindings "$bind_empty" assert-parity
+
 reg_dir="$SANDBOX/reg-dir"
 mkdir -p "$reg_dir"
 assert_guard_rc "M4q: non-regular file (directory) register exits 2" 2 "not a regular file" \
@@ -435,7 +486,7 @@ else
   fail "SELF2: expected mutated guard to exit 1 instead of 2, got rc=$mut2_rc"
 fi
 
-MIN_CASES=53
+MIN_CASES=56
 if [[ "$cases" -lt "$MIN_CASES" ]]; then
   printf '[FATAL] anti-vacuity floor: only %d/%d cases ran\n' "$cases" "$MIN_CASES" >&2
   exit 1
