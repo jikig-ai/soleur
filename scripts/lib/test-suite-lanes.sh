@@ -30,7 +30,11 @@
 # a grep cannot see (the collision inventory: whole-box observers, shared
 # artifacts, live-worktree assertions). An override WINS — it is the full token
 # set for that label, not an addition — because an override exists precisely
-# when derivation cannot see the real resource.
+# when derivation cannot see the real resource. An EMPTY override may only clear
+# a named non-lock false positive (a comment-line repo:index, cpu:pool or
+# artifact:_site hit, named in its reason); it may never mask lock:test-all,
+# which after #14252 is a code-line mention of the runner by definition — move
+# the mention off the code line instead. Section 6 of the lanes test enforces it.
 #
 # FAIL CLOSED, PER SUITE, NEVER PER RUN. A suite the classifier cannot map to a
 # readable file resolves to `*` — that suite gets a drain barrier, the run does
@@ -148,12 +152,6 @@ lane_declare "scripts/test-all-parallel-contention" "lock:test-all" \
 lane_declare "scripts/test-all-parallel-benchmark" "*" \
   "self-SUT (#14131): times sandboxed runner arms — wall-clock is the measurement and requires a quiet host"
 
-# #14136 (R10/R11 contingent remedy after #14157 repriced durations and pushed census-wall to 143755 ms > 142000 ms):
-# grep-false-positive lock:test-all — only mentions test-all.sh in a header comment ("scripts/test-all.sh's scripts
-# group"), never invokes the runner, and writes only inside its own mktemp directory.
-lane_declare "tests/scripts/git-data-root-token-census" "" \
-  "#14136: grep-false-positive lock:test-all — comment-only mention of test-all.sh; pure read-only census + mktemp mutations"
-
 
 # --- The classifier ----------------------------------------------------------
 
@@ -247,10 +245,13 @@ _lane_suite_file() {
 # from the suite's own source.
 #
 # Derived signals, each conservative in the direction it can be wrong:
-#   test-all.sh mentioned in the body        -> lock:test-all  (self-SUT
+#   test-all.sh mentioned on a non-comment line -> lock:test-all  (self-SUT
 #       spawner: drives a nested copy of this runner — sandboxed, enumerated or
 #       lock-neutered today, and mutually serialized here so two of them never
-#       run their nested walks side by side)
+#       run their nested walks side by side). Full-line `#` comments, indented
+#       or not, are stripped first: a header that only names the runner is not
+#       a spawner (#14252). A trailing `cmd  # test-all.sh` still counts.
+#   The three signals below still match comment lines too.
 #   git -C $REPO_ROOT <state-changing verb>  -> repo:index     (live-repo git
 #       that refreshes .git/index — index.lock contention is a measured failure
 #       mode of this boundary; read-only verbs ls-files/rev-parse/grep/show/
@@ -284,7 +285,13 @@ _lane_derive() {
     return 0
   fi
   local toks=""
-  grep -qE 'test-all\.sh' "$f" 2>/dev/null && toks+="lock:test-all "
+  # Full-line comments are stripped for the lock signal only (#14252): a header that merely NAMES the runner is not a
+  # spawner. One capture into a function-local, then a here-string — never `grep -v | grep -q` (under pipefail the
+  # early-exiting consumer SIGPIPEs the producer on a large body and the lock silently vanishes); `local` because
+  # every consumer sources this file and the lanes test uses `_body` itself.
+  local _body
+  _body="$(grep -vE '^[[:space:]]*#' "$f" 2>/dev/null || true)"
+  grep -qE 'test-all\.sh' <<<"$_body" && toks+="lock:test-all "
   grep -qE 'git -C ["'"'"']?\$[{]?(REPO_ROOT|REPO)["'"'"']? (status|diff|add|commit|checkout|restore|reset|stash|worktree|tag|merge|rebase|push|pull|fetch)' "$f" 2>/dev/null \
     && toks+="repo:index "
   grep -qE 'xargs[^|]*-P|--max-pool-size' "$f" 2>/dev/null && toks+="cpu:pool "

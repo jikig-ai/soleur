@@ -10,7 +10,7 @@
 # a stub scripts/test-all.sh that prints SUITE_COMMAND records from enum.<group>
 # files, a census registry and stub suites. The rows that read the LIVE repo (L1-L4) run the shipped selector against this
 # checkout's registry and runner. Mutation rows copy the selector, change one literal, and run ONE row on the copy.
-# The pool rows (#14136, S12p-S44 and PM1-PM19; plan 2026-12-14-chore-workflow-consumers-member-fits-default-bound,
+# The pool rows (#14136, S12p-S44 and PM1-PM21; plan 2026-12-14-chore-workflow-consumers-member-fits-default-bound,
 # Guard Contract 1-4) observe concurrency from an append-only event log and fire kills on events, never on sleeps.
 #
 #   bash scripts/workflow-consumer-suites.test.sh                 driver: rows + mutation rows
@@ -145,8 +145,9 @@ pool_repo() {
 }
 # pstub <name> <census|<workflow basename>> <free|token|star> <ms|-> [body-line...]: tests/<name>.test.sh, registered
 # as tests/<name> (argv `bash tests/<name>.test.sh`, plus `<PSTUB_ARG>-<name>` when PSTUB_ARG is set: the cmdline token
-# the survivor check reads), a census row or a reader of that workflow. `token` carries test-all.sh in a comment, so the
-# lanes lib derives lock:test-all; `star` is declared `*` in the fixture's own lanes lib. <ms> is its duration row.
+# the survivor check reads), a census row or a reader of that workflow. `token` carries test-all.sh on a no-op code line,
+# so the lanes lib derives lock:test-all (a comment-only mention derives nothing, #14252); `star` is declared `*` in the
+# fixture's own lanes lib. <ms> is its duration row.
 # The stub appends `start`/`end` events to $MARK/events (append-only: overlap is read from the log, never from the
 # clock), touches $MARK/start.<name> / end.<name>, and goes red (printing one line) when $R/red.<name> exists.
 PSTUB_ARG=""
@@ -155,7 +156,7 @@ pstub() {
   assert_fixture_dir "$R"; p="$R/tests/$n.test.sh"; assert_fixture_dir "$p"
   {
     printf '#!/usr/bin/env bash\n'
-    [[ "$cls" == token ]] && printf '# drives a sandboxed scripts/test-all.sh (fixture: the lanes lib derives lock:test-all)\n'
+    [[ "$cls" == token ]] && printf ': scripts/test-all.sh  # fixture: a code-line mention, so the lanes lib derives lock:test-all\n'
     [[ "$kind" == census ]] || printf 'F=".github/workflows/%s"\n' "$kind"
     cat <<EOS
 M="$MARK"; n="$n"
@@ -248,8 +249,9 @@ nfiles() { local d="$1" n=0 x; for x in "$d"/$2; do [[ -e "$x" ]] && n=$((n + 1)
 await_files() { local i=0; while (( $(nfiles "$1" "$2") < $3 && i < $4 )); do sleep 0.1; i=$((i + 1)); done; (( $(nfiles "$1" "$2") >= $3 )); }
 # s32_fixture <name>: 6 census rows (c1, c2 token; c3-c6 free) and 3 ci.yml readers (n1 token; n2, n3 free). The
 # token rows are priced 1000 ms each (three unmeasured 60000 ms chain rows exceed CENSUS_WALL_MS=142000, so n1 would
-# be cost-dropped); the free rows stay unmeasured (two per free worker, 120000). Under the pool: chain=c1,c2,n1; c3-c6 and n2, n3 least-loaded over the 3 free workers; n3 is the last
-# token-free row (PM1's target).
+# be cost-dropped); the free rows stay unmeasured (60000 each). Under the pool (#14252 W1: a free row may take worker 0
+# when it is strictly less loaded): chain=c1,c2,n1 (all on worker 0); c3->w1, c4->w2, c5->w3, c6->w0 (2000 < 60000),
+# n1 admitted on w0 (63000), n2->w1, n3->w2 (120000 each); n3 is still the last token-free row (PM1's target).
 s32_fixture() {
   pool_repo "$1"
   pstub c1 census token 1000; pstub c2 census token 1000
@@ -668,10 +670,15 @@ if want S32p; then s32_fixture s32p
     done
     [[ "$(grep -cE '^WORKFLOW_CONSUMERS pool jobs=4 chain=3 free=6 star=0 load1=[^ ]+ epoch=[0-9]+$' <<<"$OUT")" == 1 ]] || v=1
     [[ "$(grep -cE '^WORKFLOW_CONSUMERS assign worker=[0-3] ms=[0-9]+ suites=[^ ]+$' <<<"$OUT")" == 4 ]] || v=1
+    # the placement s32_fixture's header derives (#14252 W1): c6 joins the chain on worker 0
+    has 'WORKFLOW_CONSUMERS assign worker=0 ms=63000 suites=tests/c1.test.sh,tests/c2.test.sh,tests/c6.test.sh,tests/n1.test.sh' || v=1
+    has 'WORKFLOW_CONSUMERS assign worker=1 ms=120000 suites=tests/c3.test.sh,tests/n2.test.sh' || v=1
+    has 'WORKFLOW_CONSUMERS assign worker=2 ms=120000 suites=tests/c4.test.sh,tests/n3.test.sh' || v=1
+    has 'WORKFLOW_CONSUMERS assign worker=3 ms=60000 suites=tests/c5.test.sh' || v=1
     [[ "$(grep -cE '^WORKFLOW_CONSUMERS drain load1=[^ ]+ epoch=[0-9]+$' <<<"$OUT")" == 1 ]] || v=1
     ! grep -q 'rc-unreadable\|^WORKFLOW_CONSUMERS red:' <<<"$OUT" || v=1
   fi
-  row "S32p pool completeness: exit 0, every selected suite has exactly one running: and one done: rc=0 line, one pool line, one assign line per worker, one drain line" $v; fi
+  row "S32p pool completeness: exit 0, every selected suite has exactly one running: and one done: rc=0 line, one pool line, one assign line per worker (the derived placement), one drain line" $v; fi
 if want S33; then s32_fixture s33; touch "$R/red.c4"
   psel s33 --base main --run; v=1
   if [[ "$RC" == 1 && "$(grep -c '^WORKFLOW_CONSUMERS red: ' <<<"$OUT")" == 1 ]] \
@@ -750,6 +757,28 @@ if want S38c; then pool_repo s38c; pstub s1 census star 50000; pstub c1 census t
     && has 'WORKFLOW_CONSUMERS assign worker=star ms=50000 suites=tests/s1.test.sh' \
     && grep -q '^WORKFLOW_CONSUMERS census-wall-over-budget ms=150000 limit_ms=142000 (' <<<"$OUT"
   row "S38c a star census row adds to max worker load in census-wall (100000+50000=150000 > 142000), prints assign worker=star, exits 2" $?; fi
+# S38d/S38e (#14252 W1, Decision A): a free row may also go to worker 0 when it is strictly less loaded than the
+# least-loaded free worker; ties go to the free worker. Both walls are under the limit, so --census-check prints no
+# assign lines: the --run arm reads the same assignment from the pool's own assign lines.
+if want S38d; then pool_repo s38d; pstub c1 census token 10000
+  pstub f1 census free 40000; pstub f2 census free 40000; pstub f3 census free 40000; pstub f4 census free 40000; pool_commit
+  psel s38d --census-check; v=1
+  [[ "$RC" == 0 ]] && has 'WORKFLOW_CONSUMERS census-wall ms=50000 jobs=4 limit_ms=142000' && grep -q '^WORKFLOW_CONSUMERS census-check ok ' <<<"$OUT" && v=0
+  o1="$OUT"; psel s38d-run --base main --run
+  [[ "$RC" == 0 ]] && has 'WORKFLOW_CONSUMERS assign worker=0 ms=50000 suites=tests/c1.test.sh,tests/f4.test.sh' \
+    && has 'WORKFLOW_CONSUMERS assign worker=1 ms=40000 suites=tests/f1.test.sh' \
+    && grep -qE '^WORKFLOW_CONSUMERS pool jobs=4 chain=1 free=4 star=0 ' <<<"$OUT" || v=1
+  (( v == 0 )) || OUT="--- census-check:"$'\n'"$o1"$'\n'"--- run (rc=$RC):"$'\n'"$OUT"
+  row "S38d a free row goes to the chain worker when it is strictly the least loaded (c1 10000 + f4 40000 = 50000 < 80000): census-wall ms=50000, census-check ok, assign worker=0 holds c1,f4, pool line still counts f4 as free" $v; fi
+if want S38e; then pool_repo s38e; pstub c1 census token 40000
+  pstub f1 census free 40000; pstub f2 census free 40000; pstub f3 census free 40000; pstub f4 census free 40000; pool_commit
+  psel s38e --census-check; v=1
+  [[ "$RC" == 0 ]] && has 'WORKFLOW_CONSUMERS census-wall ms=80000 jobs=4 limit_ms=142000' && grep -q '^WORKFLOW_CONSUMERS census-check ok ' <<<"$OUT" && v=0
+  o1="$OUT"; psel s38e-run --base main --run
+  [[ "$RC" == 0 ]] && has 'WORKFLOW_CONSUMERS assign worker=1 ms=80000 suites=tests/f1.test.sh,tests/f4.test.sh' \
+    && has 'WORKFLOW_CONSUMERS assign worker=0 ms=40000 suites=tests/c1.test.sh' || v=1
+  (( v == 0 )) || OUT="--- census-check:"$'\n'"$o1"$'\n'"--- run (rc=$RC):"$'\n'"$OUT"
+  row "S38e a tie between worker 0 and the least-loaded free worker goes to the free worker (c1 40000 vs w1 40000): f4 joins f1 on worker 1, worker 0 holds only c1" $v; fi
 # S40 (Guard 4): 3 token-free stubs and 1 token stub record `<pid> <token>` and sleep. The kill fires on an EVENT (all
 # pid files present), as the lane's own group kill: GNU timeout reads SIGALRM as its own expiry.
 s40_fixture() {
@@ -995,6 +1024,9 @@ for p in ${PIDS[@]+"${PIDS[@]}"}; do wait "$p" 2>/dev/null; done; PIDS=()'
   smrow PM13 S43 "apply admission under --jobs 1" 'if (( jobs > 1 )); then   # R1 admission' 'if (( jobs >= 1 )); then   # R1 admission'
   smrow PM14 S15m "row_cost_ms stops calling skip_reason (a skipped row is priced)" 'ROW_SKIP="$(skip_reason "$f")"; ROW_MS=0' 'ROW_SKIP=""; ROW_MS=0'
   smrow PM19 S42b "admission walks the named rows in enumerate order, not the cap's take order" '${TAKE_SEQ[@]+"${TAKE_SEQ[@]}"}' '${NAMED_SEL[@]+"${NAMED_SEL[@]}"}'
+  # PM20/PM21 (#14252 W1, Decision A; the plan's PM11/PM12, renumbered because those ids are taken above)
+  smrow PM20 S38e "a tie between worker 0 and the least-loaded free worker goes to worker 0" '(( AP_LOAD[0] < AP_LOAD[k] )) && k=0' '(( AP_LOAD[0] <= AP_LOAD[k] )) && k=0'
+  smrow PM21 S38d "free rows never go to worker 0 (the worker-0 clause deleted)" '(( AP_LOAD[0] < AP_LOAD[k] )) && k=0' ':'
   SM_ISO=1
   smrow PM15 S40p "set -m before the worker launch (each worker leaves the member's process group)" 'PIDS=()   # the worker launch' 'set -m; PIDS=()   # the worker launch'
   smrow PM16 S40b "the worker's TERM trap stops forwarding to its suite" "trap 'trap \"\" TERM INT; is_child_pid \"\$sp\" && kill -TERM \"\$sp\" 2$_GT/dev/null; is_child_pid \"\$sp\" && wait" "trap 'trap \"\" TERM INT; is_child_pid \"\$sp\" && wait"
@@ -1004,11 +1036,11 @@ fi
 
 # FLOOR is the measured full-run count (named rows plus mutation rows: 88 with M34b, 90 with S15n and M35, 92 with S15o
 # and M36, 94 with S15p and M37; TD-E6; 132 with #14136's initial 20 pool rows + 18 PM rows; 137 after review fixes
-# adding S38c, S42c, M13p, PM3b, PM11b). A one-row
+# adding S38c, S42c, M13p, PM3b, PM11b; 141 with #14252 W1's S38d, S38e, PM20, PM21). A one-row
 # (WCS_ONLY) run ends here by design and scores on its label. The two
 # assignments above the `if` stay plain (no `;`, no command substitution) so guard-vacuity-floor can build its mutant.
 TOTAL=$((PASSES + FAILS))
-FLOOR=137
+FLOOR=141
 if (( TOTAL < FLOOR )) && [[ -z "${WCS_ONLY:-}" ]]; then
   printf '[FATAL] only %d assertions ran (floor %d)\n' "$TOTAL" "$FLOOR" >&2; exit 1
 fi

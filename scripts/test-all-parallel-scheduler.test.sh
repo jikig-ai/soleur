@@ -38,6 +38,11 @@
 #       (unless SOLEUR_DISABLE_SESSION_STATE=1), TEST_TIMING_LOG is demoted from
 #       child env while both outer rows still record, and GIT_OPTIONAL_LOCKS is
 #       NOT exported globally (operator-bootstrap scripts refuse unknown GIT_*).
+#   A13 (#14252) the timing log's __run_boundary_start__ row carries `jobs=<N>`, the
+#       EFFECTIVE pool width _pj_resolve_run_mode settled on (the engaged banner's
+#       width=N; 1 on every serial fallback and on the unset default), never the
+#       requested SOLEUR_TEST_JOBS; the __run_boundary_end__ row stays unstamped.
+#       regenerate-shard-manifest.py refuses to price a window stamped jobs>1.
 #
 # The sandbox follows the killed-classification convention: copy the runner,
 # assert each splice anchor occurs exactly once, neuter the advisory lock and
@@ -54,7 +59,7 @@ REPO_ROOT="$(pwd)"
 export REPO_ROOT
 
 PASSES=0; FAILURES=0
-MIN_PASSES_FLOOR=111  # the full green count (100 + 11 for A12 #14131); raise it in the same edit that adds an arm
+MIN_PASSES_FLOOR=119  # the full green count (100 + 11 for A12 #14131 + 8 for A13 #14252); raise it in the same edit that adds an arm
 pass() { PASSES=$((PASSES + 1)); printf '[pass] %s\n' "$1"; }
 fail() { FAILURES=$((FAILURES + 1)); printf '[FAIL] %s\n' "$1"; }
 dump() { sed 's/^/    /' <<<"${1:-}"; }
@@ -347,6 +352,7 @@ calls = {
     "a11unknown":[("w1","live_wait.sh",f"{fixtures}/a11unknown.r1")],
     "a11rc":     [("selfrc","ok.sh")],
     "a11rc_skip":[("rcskip","rc_then_wait.sh",f"{fixtures}/a11rc_skip.r1")],
+    "jobstamp":  [("okfixture","ok.sh")],
 }[arm]
 
 def _a11_poller(arm_name, sigs):
@@ -395,6 +401,11 @@ _a11u_r1={shlex.quote(f"{fixtures}/a11unknown.r1")}
 ''',
     "a11rc_skip": f'''
 _a11rs_r1={shlex.quote(f"{fixtures}/a11rc_skip.r1")}
+''',
+    # A13 (#14252): the real runner emits the start boundary AFTER _pj_resolve_run_mode (pinned
+    # statically in A13) — extra_body sits after the prelude's resolve, so the order is preserved.
+    "jobstamp": '''
+_emit_bytes_probe "__run_boundary_start__"
 ''',
     # Drive the sidecar writer for a spread of rcs and print the runner's own class for each.
     "couple": '''
@@ -461,7 +472,9 @@ _pj_sig=1
 _pj_sig_name=SIGTERM
 '''
 
-body = prelude + extra_body + "".join(_fmt_call(c) for c in calls) + post_calls + "_pj_drain\n"
+# A13: the end boundary follows the drain, as in the real runner.
+tail = '_emit_bytes_probe "__run_boundary_end__"\n' if arm == "jobstamp" else ""
+body = prelude + extra_body + "".join(_fmt_call(c) for c in calls) + post_calls + "_pj_drain\n" + tail
 s = s[:i] + body + s[j:]
 
 s = sub_once(s, 'tc_acquire "test-all"', 'true "test-all"  # sandbox: lock neutered', 'tc_acquire call')
@@ -1235,21 +1248,34 @@ _SESSION_LOCK_ACQUIRED[test-all]=1
 _pj_lock_held=1
 unset -f lane_tokens_has_star
 _pj_resolve_run_mode
+_emit_bytes_probe "__run_boundary_start__"
 run_suite "okfixture" bash "''' + fixtures + '''/ok.sh"
 _pj_drain
+_emit_bytes_probe "__run_boundary_end__"
 '''
 s = s[:i] + body + s[j:]
 s = s.replace(a, 'true "test-all"  # sandbox: lock neutered', 1)
 s = re.sub(r'^tc_preamble\b.*$', 'true  # sandbox: preamble neutered', s, count=1, flags=re.M)
 open(path, 'w').write(s)
 PY
+assert_fixture_dir "$TMP"
+SL_TIMING="$TMP/stalelib-timing.tsv"; : > "$SL_TIMING"   # a REAL file: the A13 fallback stamp is read back from it
 SL_OUT=$(cd "$REPO_ROOT" && env -u CI SOLEUR_SUBAGENT= SOLEUR_ALLOW_FULL_GATE= \
-        TEST_TIMING_LOG=/dev/null TEST_GROUP=all SOLEUR_TEST_JOBS=8 \
+        TEST_TIMING_LOG="$SL_TIMING" TEST_GROUP=all SOLEUR_TEST_JOBS=8 \
         timeout 60 bash "$sb_stale" 2>&1) || true
 if grep -q 'serial fallback — reason=lane-table-unavailable' <<<"$SL_OUT" && ! grep -q '\[parallel\] mode engaged' <<<"$SL_OUT"; then
   pass "A6 — a lane lib without lane_tokens_has_star falls back to serial with the named banner (never an all-parked pool)"
 else
   fail "A6 — stale-lib run did not take the lane-table-unavailable fallback"; dump "$SL_OUT"
+fi
+# A13 (#14252): the fallback REQUESTED 8 and ran serial, so the start row must say jobs=1 — a stamp read from
+# SOLEUR_TEST_JOBS (the requested width) would print jobs=8 here and let a parallel-looking window be refused
+# or, worse, a serial one be mislabelled.
+if [[ "$(grep -cE '^__run_boundary_start__'$'\t' "$SL_TIMING" || true)" == "1" ]] \
+   && grep -qE '^__run_boundary_start__'$'\t''0'$'\t''bytes_tmp=[0-9]+'$'\t''bytes_tmpdir=[0-9]+'$'\t''jobs=1$' "$SL_TIMING"; then
+  pass "A13 — the lane-table-unavailable fallback (requested 8) stamps the effective jobs=1 on the start boundary row"
+else
+  fail "A13 — fallback start row is not stamped jobs=1: $(tr '\t\n' '>|' < "$SL_TIMING" 2>/dev/null || true)"; dump "$SL_OUT"
 fi
 
 # jobs validation: malformed values exit 2. The `|| RC=$?` shape is required —
@@ -1497,6 +1523,73 @@ if awk -F'\t' '$1=="envprobe" && $2 ~ /^[0-9]+$/ {e++} $1=="okfixture" && $2 ~ /
 else
   fail "A12e — timing log missing or duplicated envprobe/okfixture rows: $(tr '\t\n' '>|' < "$A12E_TIMING" 2>/dev/null || true)"; dump "$ARM_OUT"
 fi
+
+# --- A13: the start boundary row carries the EFFECTIVE width (#14252) ----------
+# The sandbox splices the real call sites away (both sit inside the tc_acquire..tc_epilogue window), so the
+# producer ORDER is pinned statically: exactly one start-boundary emit, after the one top-level resolve call.
+a13_strip="$(sed 's/#.*$//' "$TARGET")"
+a13_res_ln="$(grep -nE '^_pj_resolve_run_mode[[:space:]]*$' <<<"$a13_strip" | cut -d: -f1 | paste -sd, - || true)"
+a13_emit_ln="$(grep -nE '^[[:space:]]*_emit_bytes_probe[[:space:]]+"__run_boundary_start__"[[:space:]]*$' <<<"$a13_strip" | cut -d: -f1 | paste -sd, - || true)"
+if [[ "$a13_res_ln" =~ ^[0-9]+$ && "$a13_emit_ln" =~ ^[0-9]+$ ]] && (( a13_res_ln < a13_emit_ln )); then
+  pass "A13 — exactly one start-boundary emit, after the single top-level _pj_resolve_run_mode call"
+else
+  fail "A13 — start-boundary emit not uniquely after _pj_resolve_run_mode (resolve=${a13_res_ln:-none} emit=${a13_emit_ln:-none})"
+fi
+# a13_rows <timing-file> <expected-start-jobs> — exactly one start row stamped jobs=<N> and one UNSTAMPED end row.
+a13_rows() {
+  local f="$1" n="$2" t=$'\t'
+  [[ "$(grep -cE "^__run_boundary_start__${t}" "$f" || true)" == "1" ]] \
+    && grep -qE "^__run_boundary_start__${t}0${t}bytes_tmp=[0-9]+${t}bytes_tmpdir=[0-9]+${t}jobs=${n}\$" "$f" \
+    && [[ "$(grep -cE "^__run_boundary_end__${t}" "$f" || true)" == "1" ]] \
+    && grep -qE "^__run_boundary_end__${t}0${t}bytes_tmp=[0-9]+${t}bytes_tmpdir=[0-9]+\$" "$f"
+}
+assert_fixture_dir "$TMP"
+# Engaged: request 2, read N back from the banner (a small host narrows the width, so never assume a literal 2).
+TIMING_FILE="$TMP/a13-engaged.tsv"; : > "$TIMING_FILE"
+run_arm jobstamp 2 || true
+a13_w="$(grep -oE '^\[parallel\] mode engaged — width=[0-9]+' <<<"$ARM_OUT" | grep -oE '[0-9]+$' | head -1 || true)"
+if [[ -z "$a13_w" ]] && grep -q 'serial fallback — reason=width-1' <<<"$ARM_OUT"; then
+  printf '[SKIP] A13 — engaged arm: host capacity leaves one slot (width-1 fallback), so jobs=N>=2 cannot be exercised here\n'
+elif [[ "$ARM_RC" == "0" && "$a13_w" =~ ^[0-9]+$ ]] && (( a13_w >= 2 )); then
+  pass "A13 — SOLEUR_TEST_JOBS=2 engaged the pool (banner width=$a13_w >= 2)"
+  if a13_rows "$TIMING_FILE" "$a13_w"; then
+    pass "A13 — engaged start row stamps jobs=$a13_w (the banner width) and the end row stays unstamped"
+  else
+    fail "A13 — engaged boundary rows wrong (want start jobs=$a13_w): $(tr '\t\n' '>|' < "$TIMING_FILE")"; dump "$ARM_OUT"
+  fi
+else
+  fail "A13 — SOLEUR_TEST_JOBS=2 neither engaged (width>=2) nor took the width-1 fallback (rc=$ARM_RC w=${a13_w:-none})"; dump "$ARM_OUT"
+fi
+if [[ "$(cut -f1 "$TIMING_FILE" | paste -sd' ' -)" == "__run_boundary_start__ okfixture __run_boundary_end__" ]]; then
+  pass "A13 — the engaged arm's suite row still lands between the boundary rows"
+else
+  fail "A13 — engaged arm wrote no okfixture row: $(tr '\t\n' '>|' < "$TIMING_FILE")"
+fi
+# Unset knob: the silent serial default stamps jobs=1.
+TIMING_FILE="$TMP/a13-unset.tsv"; : > "$TIMING_FILE"
+run_arm jobstamp "" || true
+if [[ "$ARM_RC" == "0" ]] && ! grep -q '\[parallel\] mode engaged' <<<"$ARM_OUT" && a13_rows "$TIMING_FILE" 1; then
+  pass "A13 — SOLEUR_TEST_JOBS unset stamps jobs=1 on the start row (end row unstamped)"
+else
+  fail "A13 — unset-knob boundary rows wrong (rc=$ARM_RC): $(tr '\t\n' '>|' < "$TIMING_FILE")"; dump "$ARM_OUT"
+fi
+# Explicit serial request: jobs=1 is both requested and effective — the row must agree.
+TIMING_FILE="$TMP/a13-one.tsv"; : > "$TIMING_FILE"
+run_arm jobstamp 1 || true
+if [[ "$ARM_RC" == "0" ]] && a13_rows "$TIMING_FILE" 1; then
+  pass "A13 — SOLEUR_TEST_JOBS=1 stamps jobs=1"
+else
+  fail "A13 — jobs=1 boundary rows wrong (rc=$ARM_RC): $(tr '\t\n' '>|' < "$TIMING_FILE")"; dump "$ARM_OUT"
+fi
+# Lock-not-held fallback: requested 4, ran serial, so the stamp must be the effective 1.
+TIMING_FILE="$TMP/a13-nolock.tsv"; : > "$TIMING_FILE"
+ARM_LOCK_HELD=0 run_arm jobstamp 4 || true
+if [[ "$ARM_RC" == "0" ]] && grep -q 'serial fallback — reason=lock-not-held' <<<"$ARM_OUT" && a13_rows "$TIMING_FILE" 1; then
+  pass "A13 — the lock-not-held fallback (requested 4) stamps the effective jobs=1"
+else
+  fail "A13 — lock-not-held boundary rows wrong (rc=$ARM_RC): $(tr '\t\n' '>|' < "$TIMING_FILE")"; dump "$ARM_OUT"
+fi
+unset TIMING_FILE
 
 # --- Done --------------------------------------------------------------------
 # Dispatch floor, reported directly (never through fail()): deleting a block of arms lowers PASSES.

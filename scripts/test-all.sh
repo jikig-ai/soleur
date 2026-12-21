@@ -1105,11 +1105,15 @@ fi
 # arms it on local affected-shaped runs, so the two df probes ride that arm.
 _emit_bytes_probe() {
   [[ -n "${TEST_TIMING_LOG:-}" ]] || return 0
-  local tmpfs_bytes disk_bytes
+  local tmpfs_bytes disk_bytes jobs_field=""
   tmpfs_bytes=$(tc_used_bytes "${TC_TMPDIR:-/tmp}")
   disk_bytes=$(tc_used_bytes "${TMPDIR:-/var/tmp}")
-  printf '%s\t0\tbytes_tmp=%s\tbytes_tmpdir=%s\n' \
-    "$1" "$tmpfs_bytes" "$disk_bytes" >> "$TEST_TIMING_LOG"
+  # #14252: the START row carries the EFFECTIVE pool width (_pj_jobs, settled by _pj_resolve_run_mode:
+  # 1 on every serial fallback), never the requested SOLEUR_TEST_JOBS, which lies on a fallback.
+  # regenerate-shard-manifest.py refuses to price a window stamped jobs>1. The end row stays unstamped.
+  if [[ "$1" == "__run_boundary_start__" ]]; then jobs_field=$'\t'"jobs=${_pj_jobs}"; fi
+  printf '%s\t0\tbytes_tmp=%s\tbytes_tmpdir=%s%s\n' \
+    "$1" "$tmpfs_bytes" "$disk_bytes" "$jobs_field" >> "$TEST_TIMING_LOG"
 }
 
 # --- Relevance predicates (ADR-181) ---

@@ -57,6 +57,45 @@ explicitly the balance-correction path; an add/remove PR's regen diff is
 confined to the changed rows instead of the 10 unrelated moves #9402
 measured on a routine refresh.
 
+**Amended 2026-12-21 (#14252, PR-A):** shard prices stay serial.
+`scripts/test-all.sh` runs suites in parallel when `SOLEUR_TEST_JOBS` > 1,
+and a parallel window inflates every suite's wall time. So a price must
+come only from runs where suites ran one at a time.
+
+- **The run mode is stamped.** The `__run_boundary_start__` row of
+  `suite-timings.tsv` carries `jobs=<N>`, where N is the effective pool
+  width after every fallback (1 when the runner fell back to serial), never
+  the requested `SOLEUR_TEST_JOBS`. A file with no stamp is legacy serial:
+  no workflow set `SOLEUR_TEST_JOBS` before this amendment.
+- **Regen refuses a non-serial price window.** `--write` and
+  `--durations-out` exit before opening any output when any timing file in
+  the window is not `jobs=1`. A malformed stamp (`jobs=`, non-integer, `0`)
+  counts as not serial. The check sits in `merge_tsv`, which every file
+  passes through from both the fetch path and `--timings-dir`. The message
+  starts `refusing to price from a non-serial window:` and names each
+  offending run or dir. `--drift-report` never refuses: it reports.
+- **Every window-loading mode prints `RUN_MODE <group> jobs=<widths>
+  source=<ci.yml|main-health-monitor.yml|timings-dir> files=<n>`**, so a
+  reader can see which population a number came from.
+- **`main-health-monitor.yml` is the serial price source once `ci.yml`
+  runs W>1.** Its scripts legs upload `suite-timings-scripts-<k>` and
+  `suite-timings-scripts-heavy-<k>` and never set `SOLEUR_TEST_JOBS`. Regen
+  reads it with `--workflow main-health-monitor.yml`. A monitor run
+  qualifies on its own `test-scripts` and `test-scripts-heavy` jobs (all
+  `success`, all artifacts listed and unexpired), not on the whole-run
+  conclusion: `test-infra` has kept every whole run red since 2026-12-10.
+
+Rejected alternatives:
+
+- **Adopt W=2 prices.** `DRIFT_TOTAL_PCT = 0.10`, and the #14131 A/B
+  measured +18.2% inflation at W=2. Every price would drift past the
+  threshold, and more suites would cross the 600 s corpus cap.
+- **A serial emitter with no stamp.** Nothing would stop a W=2 window from
+  being priced by accident; the stamp is what makes the refusal possible.
+
+Rulings: `knowledge-base/project/specs/archive/*feat-one-shot-14252-test-jobs-2-and-lane-comment-fix/decision-challenges.md`
+(R1, C1-C3, S3, D1). The `ci.yml` flip itself is a later PR.
+
 ## Context
 
 ADR-238's carve-out + K=5 cut the worst `test-scripts*` leg from 31–39 min

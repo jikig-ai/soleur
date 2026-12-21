@@ -43,9 +43,11 @@
 # the census 2-3x slower than CI, so the serial run overran the lane's 900 s bound. --run therefore runs the selection
 # in a bounded pool of width --jobs (default 4, no clamp, no env knob: the lane's env -i would strip one; R2):
 #   - classes from scripts/lib/test-suite-lanes.sh (row_class): a row whose lane tokens hold `*` is `star`, any other
-#     token-bearing row is `chain`, a token-free row is `free`. Every chain row runs in turn on worker 0, free rows go
-#     to the least-loaded free worker (1..J-1, ties to the lowest) in selection order, and star rows run alone after
-#     every worker is reaped (D2, R4). That is the exclusion test-all's own pool keeps, by construction (Guard 2).
+#     token-bearing row is `chain`, a token-free row is `free`. Every chain row runs in turn on worker 0 and only there;
+#     a free row goes, in selection order, to the least-loaded free worker (1..J-1, ties to the lowest), or to worker 0
+#     when worker 0's load is strictly lower (a tie goes to the free worker; #14252 W1, Decision A); star rows run alone
+#     after every worker is reaped (D2, R4). A free row on worker 0 only queues behind the chain, so the exclusion
+#     test-all's own pool keeps still holds by construction (Guard 2).
 #   - R1 admission (J>1 only, R1a): a NAMED row is placed only while its worker's modelled load (CI ms from the
 #     durations table, row_cost_ms) stays <= CENSUS_WALL_MS; census rows are never dropped (F4e). Named rows are
 #     walked in the order the round-robin cap took them (DP3), and selection-only runs print the same cut (DP4).
@@ -54,8 +56,9 @@
 #   - a kill: workers stay in this process group (never setsid), each forwards TERM to its suite and reaps it, and
 #     the parent's TERM trap prints `killed done=<n>/<total> in-flight=<...> unstarted=<n>` and waits for every worker
 #     before exit 143, so timeout's -k KILL still reaches a suite that ignores TERM (R5, R7, Guard 4).
-#   - lines: `pool jobs= chain= free= star= load1= epoch=`, one `assign worker=<k> ms=<load> suites=<a>,<b>` per
-#     non-empty worker, `done: <f> rc=<n> seconds=<s>` per finished suite (D8, both paths), `drain load1= epoch=`.
+#   - lines: `pool jobs= chain= free= star= load1= epoch=` (counted by class, not by worker), one
+#     `assign worker=<k> ms=<load> suites=<a>,<b>` per non-empty worker, `done: <f> rc=<n> seconds=<s>` per finished
+#     suite (D8, both paths), `drain load1= epoch=`.
 #   --jobs 1 is the serial reference: today's foreground loop and output byte for byte apart from its `done:` lines,
 #   with no admission (R6, R1a). The lanes library is required: missing, `blocked reason=lanes-lib-missing` (R3).
 #
@@ -371,19 +374,21 @@ row_class() {
 # selection (J>1: census rows in selection order, then named rows in the cap's take order, DP3) and so by the run and
 # R1 admission. The first <n-census> rows are never dropped; each later (named) row is placed only while modelled wall
 # stays <= CENSUS_WALL_MS (including AP_STARMS), else it is cost-dropped and the walk goes on (R1). Sets AP_WORKER[<f>]
-# (a worker index or `star`), AP_LOAD[k], AP_STAR, AP_STARMS, AP_COSTDROP and AP_WALL (largest worker + the star sum).
-declare -A AP_WORKER=()
+# (a worker index or `star`), AP_CLASS[<f>] (row_class's verdict, which the pool line counts by), AP_LOAD[k], AP_STAR,
+# AP_STARMS, AP_COSTDROP and AP_WALL (largest worker + the star sum).
+declare -A AP_WORKER=() AP_CLASS=()
 AP_LOAD=() AP_STAR=() AP_COSTDROP=() AP_STARMS=0 AP_WALL=0
 assign_pool() {
   local J="$1" nc="$2" i=0 j k f c cur mx
   shift 2
-  AP_WORKER=() AP_LOAD=() AP_STAR=() AP_COSTDROP=() AP_STARMS=0 AP_WALL=0
+  AP_WORKER=() AP_CLASS=() AP_LOAD=() AP_STAR=() AP_COSTDROP=() AP_STARMS=0 AP_WALL=0
   for (( k = 0; k < J; k++ )); do AP_LOAD[k]=0; done
   for f in "$@"; do
-    row_class "$f"; row_cost_ms "$f"; c=$ROW_MS
+    row_class "$f"; row_cost_ms "$f"; c=$ROW_MS; AP_CLASS[$f]=$ROW_CLASS
     if [[ "$ROW_CLASS" == star ]]; then k=star
     elif [[ "$ROW_CLASS" == chain ]]; then k=0
     else k=1; for (( j = 2; j < J; j++ )); do (( AP_LOAD[j] < AP_LOAD[k] )) && k=$j; done
+         (( AP_LOAD[0] < AP_LOAD[k] )) && k=0
     fi
     if (( i >= nc )); then   # a named row: R1 admission (census rows are never dropped, F4e)
       if [[ "$k" == star ]]; then cur=0; for j in "${AP_LOAD[@]}"; do (( j > cur )) && cur=$j; done; cur=$((cur + AP_STARMS))
@@ -423,7 +428,7 @@ if [[ "$mode" == census ]]; then
       names=""; for p in "${AP_STAR[@]}"; do names+="${names:+,}$p"; done
       say "assign worker=star ms=$AP_STARMS suites=$names"
     fi
-    say "census-wall-over-budget ms=$AP_WALL limit_ms=$CENSUS_WALL_MS (inspect the assign lines above for the long pole — chain worker 0, free worker, or star rows: give a row whose lock:test-all is a grep false positive a reasoned lane_declare override in scripts/lib/test-suite-lanes.sh and run scripts/lib/test-suite-lanes.test.sh, or move the heaviest long-pole census row to exclude with cost: <ms> ms, CI runs it; never raise CENSUS_WALL_MS)"
+    say "census-wall-over-budget ms=$AP_WALL limit_ms=$CENSUS_WALL_MS (inspect the assign lines above for the long pole — worker 0 (every chain row, plus any free row it was least loaded for), a free worker, or star rows: if a long-pole row's lock:test-all comes from a test-all.sh mention it does not need on a code line, move that mention into a full-line comment and run scripts/lib/test-suite-lanes.test.sh, or move the heaviest long-pole census row to exclude with cost: <ms> ms, CI runs it; never mask lock:test-all with a lane_declare override and never raise CENSUS_WALL_MS)"
     exit 2
   fi
   say "census-check ok rows=$rows"
@@ -539,8 +544,8 @@ for i in "${!ORDERED[@]}"; do
   case "$k" in
     "") ;;
     star) STARIDX+="$i "; nstar=$((nstar + 1)) ;;
-    0) QIDX[0]+="$i "; nchain=$((nchain + 1)) ;;
-    *) QIDX[k]+="$i "; nfree=$((nfree + 1)) ;;
+    *) QIDX[k]+="$i "   # worker 0 holds every chain row and may hold free rows too (#14252 W1): count by class
+       if [[ "${AP_CLASS[${ORDERED[i]}]:-}" == chain ]]; then nchain=$((nchain + 1)); else nfree=$((nfree + 1)); fi ;;
   esac
 done
 load1() { local l _; read -r l _ 2>/dev/null < /proc/loadavg || l=na; printf '%s' "${l:-na}"; }
