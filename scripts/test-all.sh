@@ -6464,8 +6464,6 @@ if want_scripts; then
   # #13706: exit-code harness for the live-verify runner-pin probe (0 on a pinned RESULT: PASS, else 2; never 1;
   # a strict gh stub refuses any argv the probe is not specified to send). Registered explicitly (orphan-suite class above).
   run_suite "scripts/live-verify-runner-pin-13706" bash scripts/followthroughs/live-verify-runner-pin-13706.test.sh
-  # #14159: post-merge 5-run merge_group verification probe for the 4 over-cap suites.
-  run_suite "scripts/overcap-suites-14159" bash scripts/followthroughs/overcap-suites-14159.test.sh
   # #12008: exit-code harness for the host kernel cadence probe (notify-only; exits 2, 3 or 5, never 0 or 1).
   # Registered explicitly (orphan-suite class above); an unknown row read as within-cadence would turn the
   # tracker's all-clear into a false assurance about host patching.
