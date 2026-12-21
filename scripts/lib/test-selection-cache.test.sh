@@ -171,33 +171,41 @@ PY
   g "$dir" commit -qm "seed mini repo"
 }
 
-# Helper: compute the exact `.sel` cache path for (<repo_dir>, <paths>, <cache_dir>) and seed
-# a structurally valid `.sel` file for negative/ordering tests.
+# Helper: compute the exact `.sel` cache path for (<repo_dir>, <paths>, <cache_dir>) via
+# a script file (not `bash -c`, which adds `c` to `$-`) under `set -euo pipefail` + ENV_SCRUB
+# so `$-` matches `bash scripts/test-all.sh` byte-for-byte in `_sc_envfp()`.
 seed_valid_sel() {
   local repo="$1" paths="$2" cdir="$3"
   assert_fixture_dir "$cdir"
   mkdir -p "$cdir/v1"
-  (
-    cd "$repo" || exit 2
-    # shellcheck source=/dev/null
-    source "$repo/scripts/lib/test-selection-cache.sh" || exit 2
-    _SC_ROOT="$repo"
-    _t="$(_sc_tree_oid)" || exit 2
-    _k="$(_sc_key "$_t" "$paths")" || exit 2
-    _rec="$cdir/v1/${_k}.sel"
-    {
-      printf 'schema\tv1\n'
-      printf 'tree\t%s\n' "$_t"
-      printf 'paths\t%s\n' "$paths"
-      printf '%s\n' '---BODY---'
-      printf 'AFFECTED_SELECTED\talways-a\t1\talways_on\t\n'
-      printf 'AFFECTED_SUMMARY selected=1 of=1 always_on=1 edge=0 fallback=none\n'
-      printf '%s\n' '---END-BODY---'
-    } > "$_rec"
-    _s="$(cksum < "$_rec")"
-    printf 'sum\t%s\nend\n' "$_s" >> "$_rec"
-    printf '%s\n' "$_rec"
-  )
+  local seed_sh="$cdir/seed-sel.sh"
+  assert_fixture_dir "$seed_sh"
+  cat > "$seed_sh" <<'SH'
+#!/usr/bin/env bash
+set -euo pipefail
+repo="$1"; paths="$2"; cdir="$3"
+# shellcheck source=/dev/null
+source "$repo/scripts/lib/test-selection-cache.sh"
+_SC_ROOT="$repo"
+_t="$(_sc_tree_oid)"
+_k="$(_sc_key "$_t" "$paths")"
+_rec="$cdir/v1/${_k}.sel"
+assert_fixture_dir "$_rec"
+{
+  printf 'schema\tv1\n'
+  printf 'tree\t%s\n' "$_t"
+  printf 'paths\t%s\n' "$paths"
+  printf '%s\n' '---BODY---'
+  printf 'AFFECTED_SELECTED\talways-a\t1\talways_on\t\n'
+  printf 'AFFECTED_SUMMARY selected=1 of=1 always_on=1 edge=0 fallback=none\n'
+  printf '%s\n' '---END-BODY---'
+} > "$_rec"
+_s="$(cksum < "$_rec")"
+printf 'sum\t%s\nend\n' "$_s" >> "$_rec"
+printf '%s\n' "$_rec"
+SH
+  ( cd "$repo" && env "${ENV_SCRUB[@]}" bash "$seed_sh" "$repo" "$paths" "$cdir" )
+  rm -f "$seed_sh"
 }
 
 # ---- Row 1: Floor & Bash 3.2 static hygiene ---------------------------------------------------------
@@ -424,22 +432,28 @@ PY
       bash "$R2_DIR/scripts/test-all.sh" --print-selection --paths=README.md ) >"$TESTROOT/r9-a.out" 2>"$TESTROOT/r9-a.err" || _r9_rc=$?
   (( _r9_rc == 0 )) && cmp -s "$TESTROOT/r9-base.out" "$TESTROOT/r9-a.out" \
     && grep -qE '^SELECTION_CACHE[[:space:]]+state=on[[:space:]]+result=miss[[:space:]]+stored=1' "$TESTROOT/r9-a.err" || R9_FAIL="${R9_FAIL}bitflip "
-  # (b) crafted `sum<TAB>` line inside body WITH matching recomputed prefix cksum (only strict framing rejects it!)
+  # (b) crafted `sum<TAB>` line inside body WITH trailer cksum matching the pre-injection
+  # prefix (`header + ---BODY---\n`), which is what `_sc_lookup`'s `index($0, "sum\t") == 1 {exit}`
+  # hashes — so a framing-relaxed mutant passes cksum and ONLY strict framing rejects it!
   python3 - "$TESTROOT/r9-good.sel" "$R9_SEL" <<'PY'
 import subprocess, sys
 src, dst = sys.argv[1], sys.argv[2]
 lines = open(src).readlines()
-prefix = []
+pre_inject = []
+full_body = []
+seen_body = False
 for ln in lines:
     if ln.startswith("sum\t"):
         break
-    prefix.append(ln)
-    if ln.startswith("---BODY---"):
-        prefix.append("sum\t0 0\n")
-raw = "".join(prefix).encode("utf-8")
-ck = subprocess.check_output(["cksum"], input=raw).decode("utf-8").strip()
+    full_body.append(ln)
+    if not seen_body:
+        pre_inject.append(ln)
+        if ln.startswith("---BODY---"):
+            seen_body = True
+            full_body.append("sum\t0 0\n")
+ck = subprocess.check_output(["cksum"], input="".join(pre_inject).encode("utf-8")).decode("utf-8").strip()
 with open(dst, "wb") as f:
-    f.write(raw)
+    f.write("".join(full_body).encode("utf-8"))
     f.write(f"sum\t{ck}\nend\n".encode("utf-8"))
 PY
   _r9_rc=0; ( cd "$R2_DIR" && env "${ENV_SCRUB[@]}" SOLEUR_DISABLE_SESSION_STATE=1 SOLEUR_SELECTION_CACHE_DIR="$R9_CACHE" \
@@ -474,20 +488,26 @@ R10_OUT="$TESTROOT/r10.out"; R10_ERR="$TESTROOT/r10.err"
 _r10_rc=0
 ( cd "$R2_DIR" && env "${ENV_SCRUB[@]}" SOLEUR_DISABLE_SESSION_STATE=1 SOLEUR_SELECTION_CACHE_DIR="$R10_CACHE" \
     bash "$R2_DIR/scripts/test-all.sh" --print-selection --paths=scripts/test-all.sh ) >"$R10_OUT" 2>"$R10_ERR" || _r10_rc=$?
-# Also test pre-warmed cache for README.md when _MIN_ALWAYS_ON_DECLARED floor is breached (must refuse rc=4, never serve cache!)
+# Also test pre-warmed cache for README.md: first verify positive-control HIT with normal floor
+# (proving seed_valid_sel's key matches test-all.sh's exact `$-` / envfp), then verify refusal
+# (rc=4, never serving the cache) when _MIN_ALWAYS_ON_DECLARED floor is breached.
 R10_CACHE2="$TESTROOT/r10-cache2"
 R10_SEEDED2="$(seed_valid_sel "$R2_DIR" "README.md" "$R10_CACHE2")"
+_r10_ctrl_rc=0
+( cd "$R2_DIR" && env "${ENV_SCRUB[@]}" SOLEUR_DISABLE_SESSION_STATE=1 SOLEUR_SELECTION_CACHE_DIR="$R10_CACHE2" \
+    bash "$R2_DIR/scripts/test-all.sh" --print-selection --paths=README.md ) >"$TESTROOT/r10ctrl.out" 2>"$TESTROOT/r10ctrl.err" || _r10_ctrl_rc=$?
 _r10_rc2=0
 ( cd "$R2_DIR" && env "${ENV_SCRUB[@]}" SOLEUR_DISABLE_SESSION_STATE=1 SOLEUR_SELECTION_CACHE_DIR="$R10_CACHE2" MINI_MIN_ALWAYS_ON=99 \
     bash "$R2_DIR/scripts/test-all.sh" --print-selection --paths=README.md ) >"$TESTROOT/r10b.out" 2>"$TESTROOT/r10b.err" || _r10_rc2=$?
-if [[ -f "$R10_SEEDED" && -f "$R10_SEEDED2" ]] && (( _r10_rc == 0 && _r10_rc2 == 4 )) \
+if [[ -f "$R10_SEEDED" && -f "$R10_SEEDED2" ]] && (( _r10_ctrl_rc == 0 && _r10_rc == 0 && _r10_rc2 == 4 )) \
+   && grep -qE '^SELECTION_CACHE[[:space:]]+state=on[[:space:]]+result=hit' "$TESTROOT/r10ctrl.err" \
    && grep -qE '^AFFECTED_FALLBACK[[:space:]]+reason=runner-changed$' "$R10_OUT" \
    && ! grep -q '^SELECTION_CACHE' "$R10_ERR" \
    && grep -qE '^AFFECTED_UNRESOLVED[[:space:]]+reason=below-floor' "$TESTROOT/r10b.out" \
    && ! grep -q '^SELECTION_CACHE' "$TESTROOT/r10b.err"; then
-  pass "10: pre-warmed caches never bypass runner-changed fallback or _MIN_ALWAYS_ON_DECLARED floor refusal"
+  pass "10: pre-warmed caches (key parity verified via HIT control) never bypass runner-changed or _MIN_ALWAYS_ON_DECLARED"
 else
-  fail "10: rc=$_r10_rc rc2=$_r10_rc2 out1=[$(cat "$R10_OUT")] out2=[$(cat "$TESTROOT/r10b.out")]"
+  fail "10: ctrl_rc=$_r10_ctrl_rc rc=$_r10_rc rc2=$_r10_rc2 ctrl_err=[$(cat "$TESTROOT/r10ctrl.err")] out1=[$(cat "$R10_OUT")] out2=[$(cat "$TESTROOT/r10b.out")]"
 fi
 
 # ---- Row 11: Kill switches (SOLEUR_SELECTION_CACHE=0 and SOLEUR_AFFECTED_DERIVE_CACHE=0) ------------
@@ -543,6 +563,8 @@ _r13_err="$TESTROOT/r13.err"
   TEST_GROUP="all"; _PRINT_AFFECTED=0; _FULL_GATE=0; _AFF_SCOPE="branch"
   # shellcheck disable=SC2034
   _aff_fallback=""; _aff_ready=1; _aff_cmd_records=1
+  # shellcheck disable=SC2034
+  SUITE_GLOBS=( "scripts/lib/*.test.sh" )
   # shellcheck disable=SC2329 # invoked indirectly by sourced _sc_store
   _aff_print_selection_stream() {
     printf 'AFFECTED_SELECTED\talways-a\t1\talways_on\t\n'
@@ -617,23 +639,24 @@ script, root, ready, out_p, sig_name = sys.argv[1:6]
 sig = getattr(signal, "SIG" + sig_name)
 with open(out_p, "wb") as o:
     p = subprocess.Popen(["bash", script, root, ready], stdout=o, stderr=subprocess.STDOUT, start_new_session=True)
-    ready_ok = False
-    for _ in range(50):
-        if os.path.exists(ready):
-            ready_ok = True
-            break
-        time.sleep(0.1)
-    if not ready_ok:
-        os.killpg(p.pid, signal.SIGKILL)
-        p.wait()
-        sys.exit(97)
-    p.send_signal(sig)
-    rc = p.wait(timeout=10)
-    # Clean up the fixture's background sleep in the isolated process group.
     try:
-        os.killpg(p.pid, signal.SIGKILL)
-    except ProcessLookupError:
-        pass
+        ready_ok = False
+        for _ in range(50):
+            if os.path.exists(ready):
+                ready_ok = True
+                break
+            time.sleep(0.1)
+        if not ready_ok:
+            sys.exit(97)
+        p.send_signal(sig)
+        rc = p.wait(timeout=10)
+    finally:
+        try:
+            os.killpg(p.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        if p.poll() is None:
+            p.wait()
 sys.exit(rc if rc >= 0 else 128 - rc)
 PY
     if (( _r15_rc != _want )) || [[ -d "$_r15_root" ]] || grep -q '^CONTINUED_AFTER_SIGNAL$' "$_r15_out"; then
@@ -689,14 +712,20 @@ with open(out_p, "wb") as o, open(err_p, "wb") as e:
         p.wait()
         sys.exit(124)
 # Verify SIGKILL terminated the parent (rc == -9) and no grandchild survives in its process group.
-time.sleep(0.2)
 pg_alive = False
-try:
-    os.killpg(p.pid, 0)
-    pg_alive = True
-    os.killpg(p.pid, signal.SIGKILL)
-except ProcessLookupError:
-    pg_alive = False
+for _ in range(20):
+    try:
+        os.killpg(p.pid, 0)
+        pg_alive = True
+        time.sleep(0.05)
+    except ProcessLookupError:
+        pg_alive = False
+        break
+if pg_alive:
+    try:
+        os.killpg(p.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
 if rc != -signal.SIGKILL:
     sys.stderr.write(f"expected rc={-signal.SIGKILL}, got {rc}\n")
     sys.exit(88)
@@ -742,27 +771,28 @@ else
   fail "18: test-affected-kb-consumers.test.sh missing ROWS_ERR / SELECTION_CACHE parser"
 fi
 
-# ---- Row 19 (Structural P2-2): gitignored *.test.sh matching SUITE_GLOBS bypasses cache -------------
+# ---- Row 19 (Structural P2-2): gitignored file matching real SUITE_GLOBS bypasses cache -------------
 cases=$((cases + 1))
 R19_DIR="$TESTROOT/r19"
 make_mini_repo "$R19_DIR"
-printf 'scripts/ignored-*.test.sh\n' >> "$R19_DIR/.gitignore"
+mkdir -p "$R19_DIR/.claude/hooks"
+printf '.claude/hooks/ignored-*.test.sh\n' >> "$R19_DIR/.gitignore"
 g "$R19_DIR" add .gitignore
-g "$R19_DIR" commit -qm "ignore pattern"
+g "$R19_DIR" commit -qm "ignore real SUITE_GLOBS pattern"
 # Warm cache cleanly first
 _r19_rc1=0
 ( cd "$R19_DIR" && env "${ENV_SCRUB[@]}" SOLEUR_DISABLE_SESSION_STATE=1 \
     bash "$R19_DIR/scripts/test-all.sh" --print-selection --paths=README.md ) >"$TESTROOT/r19-1.out" 2>"$TESTROOT/r19-1.err" || _r19_rc1=$?
-# Plant a gitignored *.test.sh file matching SUITE_GLOBS
-printf '#!/usr/bin/env bash\nexit 0\n' > "$R19_DIR/scripts/ignored-extra.test.sh"
+# Plant a gitignored *.test.sh file matching real SUITE_GLOBS entry `.claude/hooks/*.test.sh`
+printf '#!/usr/bin/env bash\nexit 0\n' > "$R19_DIR/.claude/hooks/ignored-extra.test.sh"
 _r19_rc2=0
 ( cd "$R19_DIR" && env "${ENV_SCRUB[@]}" SOLEUR_DISABLE_SESSION_STATE=1 \
     bash "$R19_DIR/scripts/test-all.sh" --print-selection --paths=README.md ) >"$TESTROOT/r19-2.out" 2>"$TESTROOT/r19-2.err" || _r19_rc2=$?
-rm -f "$R19_DIR/scripts/ignored-extra.test.sh"
+rm -f "$R19_DIR/.claude/hooks/ignored-extra.test.sh"
 if (( _r19_rc1 == 0 && _r19_rc2 == 0 )) \
    && grep -qE '^SELECTION_CACHE[[:space:]]+state=on[[:space:]]+result=miss[[:space:]]+stored=1' "$TESTROOT/r19-1.err" \
    && grep -qE '^SELECTION_CACHE[[:space:]]+state=on[[:space:]]+result=skip[[:space:]]+reason=dirty-tree$' "$TESTROOT/r19-2.err"; then
-  pass "19: gitignored *.test.sh matching SUITE_GLOBS bypasses selection cache (result=skip reason=dirty-tree)"
+  pass "19: gitignored .claude/hooks/*.test.sh matching real SUITE_GLOBS bypasses selection cache (result=skip reason=dirty-tree)"
 else
   fail "19: rc1=$_r19_rc1 rc2=$_r19_rc2 err1=[$(cat "$TESTROOT/r19-1.err")] err2=[$(cat "$TESTROOT/r19-2.err")]"
 fi

@@ -56,7 +56,8 @@ _sc_git() {
 }
 
 _sc_emit() {
-  printf 'SELECTION_CACHE\t%s\n' "$1" >&2
+  local IFS=$'\t'
+  printf 'SELECTION_CACHE\t%s\n' "$*" >&2
 }
 
 _sc_note() {
@@ -65,15 +66,16 @@ _sc_note() {
 }
 
 # Clean-tree check: no tracked/staged/untracked/submodule dirt, AND no gitignored
-# test files matching SUITE_GLOBS (which `--enumerate-commands` expands on disk).
+# test files matching the runner's single-source-of-truth SUITE_GLOBS array
+# (which `--enumerate-commands` expands directly on disk). Fail closed if
+# SUITE_GLOBS is unset/empty.
 _sc_is_clean() {
   local _st="" _rc=0
   _st="$(_sc_git status --porcelain --untracked-files=normal --ignore-submodules=none)" || _rc=$?
   (( _rc == 0 )) && [[ -z "$_st" ]] || return 1
+  (( ${#SUITE_GLOBS[@]} > 0 )) || return 1
   local _ign="" _irc=0
-  _ign="$(_sc_git ls-files --others --ignored --exclude-standard -- \
-    'scripts/*.test.sh' 'scripts/lib/*.test.sh' 'plugins/soleur/test/*.test.sh' \
-    'tests/scripts/test-*.sh' 'tests/scripts/test_*.py')" || _irc=$?
+  _ign="$(_sc_git ls-files --others --ignored --exclude-standard -- "${SUITE_GLOBS[@]}")" || _irc=$?
   (( _irc == 0 )) && [[ -z "$_ign" ]]
 }
 
@@ -109,14 +111,18 @@ _sc_key() { # <tree_oid> <paths> -> hex key on stdout
     | _sc_git hash-object --stdin
 }
 
+_sc_path_safe() {
+  case "${1:-}" in
+    ""|"/"|//*|*/../*|*/..|../*|/proc|/proc/*|/sys|/sys/*|/dev|/dev/*) return 1 ;;
+    /*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
 _sc_resolve_dir() {
   if [[ -n "${SOLEUR_SELECTION_CACHE_DIR:-}" ]]; then
     local _ovr="${SOLEUR_SELECTION_CACHE_DIR%/}"
-    case "$_ovr" in
-      ""|"/"|//*|*/../*|*/..|../*|/proc|/proc/*|/sys|/sys/*|/dev|/dev/*) return 1 ;;
-      /*) ;;
-      *) return 1 ;;
-    esac
+    _sc_path_safe "$_ovr" || return 1
     _SC_DIR="$_ovr/$_SC_SCHEMA"
     return 0
   fi
@@ -128,7 +134,7 @@ _sc_resolve_dir() {
       _common="$(cd "$_SC_ROOT" && cd "$_raw" 2>/dev/null && pwd -P)" || _common=""
     fi
   fi
-  [[ -n "$_common" && "$_common" == /* && -d "$_common" ]] || return 1
+  _sc_path_safe "$_common" && [[ -d "$_common" ]] || return 1
   _SC_DIR="$_common/soleur-cache/selection/$_SC_SCHEMA"
   return 0
 }
@@ -200,13 +206,23 @@ _sc_lookup() { # <key> <tree> <paths>
 
   local _raw=""
   _raw="$(cat "$_rec" 2>/dev/null; printf 'X')" || return 1
+  local _old_lc="${LC_ALL-}" _had_lc=0
+  [[ -n "${LC_ALL+x}" ]] && _had_lc=1
+  LC_ALL=C
   _raw="${_raw%X}"
+  if (( _had_lc == 1 )); then LC_ALL="$_old_lc"; else unset LC_ALL; fi
   [[ -n "$_raw" ]] || return 1
 
-  # Single-pass strict framing & header validation in awk; prints stored `sum` on stdout.
+  # Single-pass strict framing & header validation in awk; pass paths via ENVIRON
+  # so C-style backslash escapes are never interpreted; prints stored `sum` on stdout.
   local _r_sum=""
-  _r_sum="$(LC_ALL=C awk -v want_schema="$_SC_SCHEMA" -v want_tree="$_tree" -v want_paths="$_paths" '
-    BEGIN { state = "hdr"; s_sc = 0; s_tr = 0; s_pa = 0; rows = 0; seen_sum_row = 0; r_sum = "" }
+  _r_sum="$(SC_WANT_SCHEMA="$_SC_SCHEMA" SC_WANT_TREE="$_tree" SC_WANT_PATHS="$_paths" LC_ALL=C awk '
+    BEGIN {
+      want_schema = ENVIRON["SC_WANT_SCHEMA"]
+      want_tree = ENVIRON["SC_WANT_TREE"]
+      want_paths = ENVIRON["SC_WANT_PATHS"]
+      state = "hdr"; s_sc = 0; s_tr = 0; s_pa = 0; rows = 0; seen_sum_row = 0; r_sum = ""
+    }
     {
       if (state == "hdr") {
         if ($0 == "---BODY---") {
@@ -276,34 +292,34 @@ _sc_try_serve() {
   (( ${_PRINT_SELECTION:-0} == 1 && ${_PRINT_PATHS_REQ:-0} == 1 )) || return 1
 
   if [[ "${SOLEUR_SELECTION_CACHE:-1}" == "0" || "${SOLEUR_AFFECTED_DERIVE_CACHE:-1}" == "0" ]]; then
-    _sc_emit "state=off	reason=disabled"
+    _sc_emit "state=off" "reason=disabled"
     return 1
   fi
 
   if [[ "${TEST_GROUP:-all}" != "all" ]] || (( ${_PRINT_AFFECTED:-0} != 0 || ${_FULL_GATE:-0} != 0 )); then
-    _sc_emit "state=on	result=skip	reason=mode"
+    _sc_emit "state=on" "result=skip" "reason=mode"
     return 1
   fi
 
   if [[ "${_AFF_SCOPE:-branch}" != "branch" ]]; then
-    _sc_emit "state=on	result=skip	reason=scope"
+    _sc_emit "state=on" "result=skip" "reason=scope"
     return 1
   fi
 
   if [[ -n "${CI:-}" || -n "${VITEST_SHARD:-}" || "${SOLEUR_INCIDENT_SKIP:-0}" == "1" \
      || -n "${GLOBIGNORE:-}" || -n "${BASH_ENV:-}" ]]; then
-    _sc_emit "state=on	result=skip	reason=env"
+    _sc_emit "state=on" "result=skip" "reason=env"
     return 1
   fi
 
   if [[ -n "${_aff_fallback:-}" ]]; then
-    _sc_emit "state=on	result=skip	reason=fallback"
+    _sc_emit "state=on" "result=skip" "reason=fallback"
     return 1
   fi
 
   case "${_PRINT_PATHS:-}" in
     ""|*$'\t'*|*$'\n'*)
-      _sc_emit "state=on	result=skip	reason=paths-unsafe"
+      _sc_emit "state=on" "result=skip" "reason=paths-unsafe"
       return 1
       ;;
   esac
@@ -311,7 +327,7 @@ _sc_try_serve() {
   local _r=""
   _r="$(_sc_git_env rev-parse --show-toplevel)" || _r=""
   if [[ -z "$_r" || ! -d "$_r" || ! "$PWD" -ef "$_r" ]]; then
-    _sc_emit "state=on	result=skip	reason=not-repo-root"
+    _sc_emit "state=on" "result=skip" "reason=not-repo-root"
     return 1
   fi
   _SC_ROOT="$_r"
@@ -322,25 +338,25 @@ _sc_try_serve() {
   if [[ -z "${_SC_RUNNER:-}" ]] \
      || [[ ! "$_SC_RUNNER" -ef "$_SC_ROOT/scripts/test-all.sh" ]] \
      || [[ ! "${BASH_SOURCE[0]}" -ef "$_SC_ROOT/scripts/lib/test-selection-cache.sh" ]]; then
-    _sc_emit "state=on	result=skip	reason=non-canonical-runner"
+    _sc_emit "state=on" "result=skip" "reason=non-canonical-runner"
     return 1
   fi
 
   if ! _sc_is_clean; then
-    _sc_emit "state=on	result=skip	reason=dirty-tree"
+    _sc_emit "state=on" "result=skip" "reason=dirty-tree"
     return 1
   fi
 
   local _tree=""
   _tree="$(_sc_tree_oid)" || _tree=""
   if [[ -z "$_tree" ]]; then
-    _sc_emit "state=on	result=skip	reason=no-tree"
+    _sc_emit "state=on" "result=skip" "reason=no-tree"
     return 1
   fi
   _SC_TREE="$_tree"
 
   if ! _sc_resolve_dir; then
-    _sc_emit "state=on	result=skip	reason=no-cache-dir"
+    _sc_emit "state=on" "result=skip" "reason=no-cache-dir"
     return 1
   fi
 
@@ -350,13 +366,13 @@ _sc_try_serve() {
     ""|*[!0-9a-f]*) _key="" ;;
   esac
   if [[ -z "$_key" ]] || (( ${#_key} < 40 )); then
-    _sc_emit "state=on	result=skip	reason=no-key"
+    _sc_emit "state=on" "result=skip" "reason=no-key"
     return 1
   fi
   _SC_KEY="$_key"
 
   if _sc_lookup "$_SC_KEY" "$_SC_TREE" "$_PRINT_PATHS"; then
-    _sc_emit "state=on	result=hit	key=${_SC_KEY:0:12}	tree=${_SC_TREE}"
+    _sc_emit "state=on" "result=hit" "key=${_SC_KEY:0:12}" "tree=${_SC_TREE}"
     return 0
   fi
 
@@ -365,7 +381,7 @@ _sc_try_serve() {
 }
 
 # Store the completed clean, non-fallback selection body produced by the runner's
-# single-source formatter (`_aff_print_selection_stream`, or caller-provided stdin/arg).
+# single-source formatter (`_aff_print_selection_stream`).
 # Zero temp-dir helpers; atomic dot-prefixed temp file with umask 077 + noclobber +
 # pre-commit TOCTOU re-verification.
 _sc_store() {
@@ -374,12 +390,12 @@ _sc_store() {
 
   local _k12="${_SC_KEY:0:12}"
   if (( ${_aff_ready:-0} != 1 )) || [[ -n "${_aff_fallback:-}" ]] || (( ${_aff_cmd_records:-0} <= 0 )); then
-    _sc_emit "state=on	result=miss	stored=0	reason=not-ready	key=${_k12}	tree=${_SC_TREE}"
+    _sc_emit "state=on" "result=miss" "stored=0" "reason=not-ready" "key=${_k12}" "tree=${_SC_TREE}"
     return 0
   fi
 
   if ! declare -F _aff_print_selection_stream >/dev/null 2>&1; then
-    _sc_emit "state=on	result=miss	stored=0	reason=no-formatter	key=${_k12}	tree=${_SC_TREE}"
+    _sc_emit "state=on" "result=miss" "stored=0" "reason=no-formatter" "key=${_k12}" "tree=${_SC_TREE}"
     return 0
   fi
 
@@ -388,12 +404,12 @@ _sc_store() {
   local _rows=0
   _rows="$(grep -c $'^AFFECTED_SELECTED\t' <<<"$_body" 2>/dev/null || true)"
   if (( _rows <= 0 )); then
-    _sc_emit "state=on	result=miss	stored=0	reason=zero-rows	key=${_k12}	tree=${_SC_TREE}"
+    _sc_emit "state=on" "result=miss" "stored=0" "reason=zero-rows" "key=${_k12}" "tree=${_SC_TREE}"
     return 0
   fi
 
   if ! _sc_ensure_dir; then
-    _sc_emit "state=on	result=miss	stored=0	reason=unwritable	key=${_k12}	tree=${_SC_TREE}"
+    _sc_emit "state=on" "result=miss" "stored=0" "reason=unwritable" "key=${_k12}" "tree=${_SC_TREE}"
     return 0
   fi
 
@@ -417,7 +433,7 @@ _sc_store() {
   ) 2>/dev/null; then
     rm -f "$_tmp" 2>/dev/null || true
     _sc_note "record write failed"
-    _sc_emit "state=on	result=miss	stored=0	reason=write-failed	key=${_k12}	tree=${_SC_TREE}"
+    _sc_emit "state=on" "result=miss" "stored=0" "reason=write-failed" "key=${_k12}" "tree=${_SC_TREE}"
     return 0
   fi
 
@@ -425,14 +441,14 @@ _sc_store() {
   _sum="$(cksum < "$_tmp" 2>/dev/null)" || _sum=""
   if [[ -z "$_sum" ]]; then
     rm -f "$_tmp" 2>/dev/null || true
-    _sc_emit "state=on	result=miss	stored=0	reason=cksum-failed	key=${_k12}	tree=${_SC_TREE}"
+    _sc_emit "state=on" "result=miss" "stored=0" "reason=cksum-failed" "key=${_k12}" "tree=${_SC_TREE}"
     return 0
   fi
 
   if ! printf 'sum\t%s\nend\n' "$_sum" >> "$_tmp" 2>/dev/null; then
     rm -f "$_tmp" 2>/dev/null || true
     _sc_note "record trailer write failed"
-    _sc_emit "state=on	result=miss	stored=0	reason=write-failed	key=${_k12}	tree=${_SC_TREE}"
+    _sc_emit "state=on" "result=miss" "stored=0" "reason=write-failed" "key=${_k12}" "tree=${_SC_TREE}"
     return 0
   fi
   chmod 600 "$_tmp" 2>/dev/null || true
@@ -442,7 +458,7 @@ _sc_store() {
   _now_tree="$(_sc_tree_oid)" || _now_tree=""
   if ! _sc_is_clean || [[ "$_now_tree" != "$_SC_TREE" ]]; then
     rm -f "$_tmp" 2>/dev/null || true
-    _sc_emit "state=on	result=miss	stored=0	reason=toctou	key=${_k12}	tree=${_SC_TREE}"
+    _sc_emit "state=on" "result=miss" "stored=0" "reason=toctou" "key=${_k12}" "tree=${_SC_TREE}"
     return 0
   fi
 
@@ -452,7 +468,7 @@ _sc_store() {
   if ! mv "$_tmp" "$_rec" 2>/dev/null; then
     rm -f "$_tmp" 2>/dev/null || true
     _sc_note "record commit failed"
-    _sc_emit "state=on	result=miss	stored=0	reason=commit-failed	key=${_k12}	tree=${_SC_TREE}"
+    _sc_emit "state=on" "result=miss" "stored=0" "reason=commit-failed" "key=${_k12}" "tree=${_SC_TREE}"
     return 0
   fi
 
@@ -460,6 +476,6 @@ _sc_store() {
     find "$_SC_DIR" -maxdepth 1 -type f \( -name '*.sel' -mtime +7 -o -name '.*.tmp.*' -mtime +0 \) -delete 2>/dev/null || true
   fi
 
-  _sc_emit "state=on	result=miss	stored=1	key=${_k12}	tree=${_SC_TREE}"
+  _sc_emit "state=on" "result=miss" "stored=1" "key=${_k12}" "tree=${_SC_TREE}"
   return 0
 }
