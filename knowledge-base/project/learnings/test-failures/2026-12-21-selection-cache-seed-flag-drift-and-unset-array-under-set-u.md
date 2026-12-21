@@ -4,7 +4,7 @@ date: 2026-12-21
 category: engineering
 tags: [ratchet-lane, selection-cache, bash-set-u, dollar-hyphen, test-fixtures, pre-push]
 symptoms:
-  - "Pre-seeded selection cache negative control silently misses live runner key because bash -euo pipefail -c adds 'c' to $- (ehcuB vs ehuB)"
+  - "Pre-seeded selection cache negative control silently misses live runner key when seeder shell flags ($-) drift from bash scripts/test-all.sh (huB or bash -c ehuBc vs file-mode ehuB)"
   - "(( ${#SUITE_GLOBS[@]} > 0 )) aborts under set -u when SUITE_GLOBS is unset or empty on Bash 3.2"
   - "Clean-tree fixture repo fails _sc_store TOCTOU check when cold derive writes untracked .soleur/cache/affected-derive/v1/"
 module: scripts
@@ -22,7 +22,7 @@ severity: medium
 
 While implementing and reviewing PR #14477 (`#14437`: window-peak overload sampling, shared tree-keyed selection cache `scripts/lib/test-selection-cache.sh`, `test-affected-kb-consumers.test.sh` signal-exit traps, and `--print-selection` watchdog), three subtle bash testing and portability bugs surfaced across TDD and fix-round reviews:
 
-1. **Vacuous negative control from `$-` shell-flag drift (`bash -c` vs script file):** `scripts/lib/test-selection-cache.sh` hashes `$-` inside `_sc_envfp` (mirroring `_ADC_ENVFP`). Row 10 seeded a pre-warmed `.sel` file using `bash -euo pipefail -c 'source ...'` to prove that a pre-warmed cache never bypasses `runner-changed` or `_MIN_ALWAYS_ON_DECLARED`. Because `bash -c` inserts `c` into `$-` (`ehcuB`), while `bash scripts/test-all.sh` runs a script file (`ehuB`), the seeded key did not match the live runner's key — turning the negative control into an ordinary cache miss rather than proving precedence over a matching entry.
+1. **Vacuous negative control from `$-` shell-flag drift (inline subshell / `bash -c` vs script file):** `scripts/lib/test-selection-cache.sh` hashes `$-` inside `_sc_envfp` (mirroring `_ADC_ENVFP`). In fix-round 1, Row 10 seeded a pre-warmed `.sel` file using an inline `set -uo pipefail` subshell (`$-` = `huB`, missing `e`), and switching to `bash -euo pipefail -c` still diverges because `-c` inserts `c` into `$-` (`ehuBc`) while `bash scripts/test-all.sh` runs a script file (`ehuB`). Because the seeded key did not match the live runner's key, the negative control turned into an ordinary cache miss rather than proving precedence over a matching entry.
 2. **Unset/empty array length under `set -u` (`(( ${#SUITE_GLOBS[@]} > 0 ))`):** After replacing five hardcoded glob patterns in `_sc_is_clean()` with `"${SUITE_GLOBS[@]}"`, the guard `(( ${#SUITE_GLOBS[@]} > 0 )) || return 1` passed all live tests (where `scripts/test-all.sh` defines `SUITE_GLOBS`) but aborts under `set -u` when `test-selection-cache.sh` is sourced standalone with `SUITE_GLOBS` unset (and on Bash 3.2 when the array is empty).
 3. **Cold derive dirtying clean-tree test fixtures:** Minimal test repos created by `make_mini_repo` lacked `.soleur/` in `.gitignore`. A cold `--print-selection` run created `.soleur/cache/affected-derive/v1/` inside the fixture worktree, which tripped `_sc_store`'s pre-commit clean-tree TOCTOU check (`stored=0 reason=toctou`).
 
@@ -50,7 +50,7 @@ Any test that pre-seeds a cache keyed on shell state (`$-`, `shopt`, `IFS`, loca
    **Prevention:** Run `npx markdownlint-cli2` on every modified markdown file before committing.
 6. **Copied `assert_fixture_dir()` drifted from `plugins/soleur/test/test-helpers.sh` (`SC2182` / extra `"$1"` on root-refusal `printf`):** Triggered 4 `fixture-relative-assert` sites and `fixture-dir-operand-assert` drift.
    **Prevention:** Copy `assert_fixture_dir()` byte-for-byte from `plugins/soleur/test/test-helpers.sh` and run `fixture-relative-assert.test.sh` + `fixture-dir-operand-assert.test.sh` before pushing new shell tests.
-7. **Row 10 `seed_valid_sel()` used `bash -euo pipefail -c` (`$-` = `ehcuB` vs live `ehuB`):** Rendered the negative-control cache seed vacuous until caught in fix-round 1. (Null guardrail check: no static lint detects seeder-vs-live `$-` drift; a positive HIT control in the same test row is the durable runtime guard.)
+7. **Row 10 `seed_valid_sel()` initially ran under `set -uo pipefail` (`$-` = `huB`, missing `e`), and `bash -euo pipefail -c` also drifts (`ehuBc` vs live `ehuB`):** Rendered the negative-control cache seed vacuous until caught and fixed in fix-round 2. (Null guardrail check: no static lint detects seeder-vs-live `$-` drift; a positive HIT control in the same test row is the durable runtime guard.)
    **Prevention:** Seed cache fixtures via script-file execution under `ENV_SCRUB` and pair every cache-precedence negative control with a positive `result=hit` control using the exact same seeded file.
 8. **`(( ${#SUITE_GLOBS[@]} > 0 ))` aborted under `set -u` when `SUITE_GLOBS` was unset (or empty on Bash 3.2):** Caught by fresh-eyes verification pass after fix-round 2. (Null guardrail check: `shellcheck` does not catch unset-array `set -u` aborts; direct unit testing under `set -euo pipefail` with `unset ARR` is the durable guard.)
    **Prevention:** Always guard caller-provided arrays with `[[ -n "${ARR[*]+x}" ]]` before `${#ARR[@]}` and add an explicit `set -euo pipefail; unset ARR` unit test case.

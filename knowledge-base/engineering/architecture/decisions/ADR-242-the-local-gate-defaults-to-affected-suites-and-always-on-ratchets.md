@@ -1398,17 +1398,20 @@ The binding CTO rulings (T1–T4) are recorded in
 - **Shared tree-keyed selection snapshot cache (`scripts/lib/test-selection-cache.sh`).** Caches deterministic
   `test-all.sh --print-selection --paths=<P>` stdout under `<git-common-dir>/soleur-cache/selection/v1/` (overridable
   via `SOLEUR_SELECTION_CACHE_DIR`, disabled via `SOLEUR_SELECTION_CACHE=0` or `SOLEUR_AFFECTED_DERIVE_CACHE=0`), keyed
-  on `(schema, HEAD^{tree}, paths, envfp)`. Strictly gated to clean trees (`--ignore-submodules=none`), `branch` scope,
-  `TEST_GROUP=all`, non-`CI`, non-`VITEST_SHARD`, non-`SOLEUR_INCIDENT_SKIP`, non-fallback, canonical repo runner
-  (`-ef`), with strict single-section framing, `cksum` + `end` validation, zero `mktemp`, pre-commit TOCTOU re-check,
-  and stderr-only `SELECTION_CACHE` telemetry (surfaced in `test-affected-kb-consumers.test.sh` Row 1). Leaves
-  per-worktree `scripts/lib/test-affected-derive-cache.sh` untouched, and `scripts/affected-prepass-bench.sh` sets
-  `SOLEUR_SELECTION_CACHE=0` to preserve Decision 16's derive-CPU benchmark invariant.
+  on `(schema, HEAD^{tree}, paths, envfp)`. Strictly gated to clean trees (`--ignore-submodules=none` plus zero
+  gitignored `SUITE_GLOBS` matches), `branch` scope, `TEST_GROUP=all`, non-`CI`, non-`VITEST_SHARD`,
+  non-`SOLEUR_INCIDENT_SKIP`, non-`GLOBIGNORE`, non-`BASH_ENV`, non-fallback, and unconditional canonical repo runner
+  and parent-directory identity (`-ef`), with strict single-section framing, `cksum` + `end` validation, zero `mktemp`,
+  pre-commit TOCTOU re-check, and stderr-only `SELECTION_CACHE` telemetry (surfaced in
+  `test-affected-kb-consumers.test.sh` Row 1). Leaves per-worktree `scripts/lib/test-affected-derive-cache.sh` untouched,
+  and `scripts/affected-prepass-bench.sh` sets `SOLEUR_SELECTION_CACHE=0` to preserve Decision 16's derive-CPU benchmark
+  invariant.
 - **`--print-selection` deadline watchdog and signal-exit hygiene.** `scripts/test-all.sh` hoists `_enum_wd_disarm()`
   and `_wd_descendants()` above `_provisional_scratch_exit()`, disarms inside `_provisional_scratch_exit()` (leaving
-  `trap _provisional_scratch_exit EXIT` unchanged), redirects watchdog `sleep` FDs to `/dev/null`, and widens the
-  watchdog arm to `_ENUMERATE == 1 || _PRINT_SELECTION == 1` with transitive descendant reaping.
-  `scripts/test-affected-kb-consumers.test.sh` replaces `trap cleanup EXIT INT TERM HUP` with explicit signal-exiting
-  traps (`129`/`130`/`143`) plus `trap cleanup EXIT`.
+  `trap _provisional_scratch_exit EXIT` unchanged), installs explicit HUP/INT/TERM signal-exiting traps (`129`/`130`/`143`)
+  for `--print-selection`, redirects watchdog `sleep` FDs to `/dev/null`, widens the watchdog arm to
+  `_ENUMERATE == 1 || _PRINT_SELECTION == 1`, and mirrors `#8993` fire ordering (announce diagnostics and escalate
+  transitive descendants to `SIGKILL` before signaling the parent). `scripts/test-affected-kb-consumers.test.sh`
+  replaces `trap cleanup EXIT INT TERM HUP` with explicit signal-exiting traps (`129`/`130`/`143`) plus `trap cleanup EXIT`.
 - **Scope boundary (`branch_bound`).** Per CTO ruling T1 (2026-12-21), Comment 4's slow-host `branch_bound` adjustment
   is handled exclusively in `#14462` (PR `#14476`) rather than duplicated here.

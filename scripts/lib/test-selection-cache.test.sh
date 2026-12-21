@@ -143,7 +143,7 @@ for ln in lines:
         continue
     out.append(ln)
     if ln.strip() == "_aff_ordinal=0":
-        out.append('      if [[ -n "${MINI_PARENT_SLEEP:-}" ]]; then bash -c "sleep ${MINI_PARENT_SLEEP}"; fi\n')
+        out.append('      if [[ -n "${MINI_PARENT_SLEEP:-}" ]]; then if [[ "${MINI_GRACE_TRAP_TERM:-0}" == "1" ]]; then bash -c "trap \x27\x27 TERM; sleep ${MINI_PARENT_SLEEP}; :"; else bash -c "sleep ${MINI_PARENT_SLEEP}; :"; fi; fi\n')
     if ln.strip() == "if (( _PRINT_SELECTION == 1 )); then exit 0; fi":
         found_exit = True
         break
@@ -400,8 +400,23 @@ _r8_rc=0; ( cd "$R2_DIR" && env "${ENV_SCRUB[@]}" SOLEUR_DISABLE_SESSION_STATE=1
 _r8_rc=0; ( cd "$R2_DIR" && env "${ENV_SCRUB[@]}" GLOBIGNORE='*.sh' SOLEUR_DISABLE_SESSION_STATE=1 \
     bash "$R2_DIR/scripts/test-all.sh" --print-selection --paths=README.md ) >"$TESTROOT/r8-gi.out" 2>"$TESTROOT/r8-gi.err" || _r8_rc=$?
 (( _r8_rc == 0 )) && grep -qE '^SELECTION_CACHE[[:space:]]+state=on[[:space:]]+result=skip[[:space:]]+reason=env$' "$TESTROOT/r8-gi.err" || R8_FAIL="${R8_FAIL}GLOBIGNORE(rc=$_r8_rc) "
+# (g) BASH_ENV set skips cache
+_r8_rc=0; ( cd "$R2_DIR" && env "${ENV_SCRUB[@]}" BASH_ENV=/dev/null SOLEUR_DISABLE_SESSION_STATE=1 \
+    bash "$R2_DIR/scripts/test-all.sh" --print-selection --paths=README.md ) >"$TESTROOT/r8-be.out" 2>"$TESTROOT/r8-be.err" || _r8_rc=$?
+(( _r8_rc == 0 )) && grep -qE '^SELECTION_CACHE[[:space:]]+state=on[[:space:]]+result=skip[[:space:]]+reason=env$' "$TESTROOT/r8-be.err" || R8_FAIL="${R8_FAIL}BASH_ENV(rc=$_r8_rc) "
+# (h) Symlinked out-of-tree runner dir pairing canonical inodes with custom sibling libs must skip
+R8_SYM="$TESTROOT/r8-sym"
+assert_fixture_dir "$R8_SYM"
+mkdir -p "$R8_SYM/scripts/lib"
+cp -R "$R2_DIR/scripts/lib/." "$R8_SYM/scripts/lib/"
+rm -f "$R8_SYM/scripts/lib/test-selection-cache.sh"
+ln -s "$R2_DIR/scripts/test-all.sh" "$R8_SYM/scripts/test-all.sh"
+ln -s "$R2_DIR/scripts/lib/test-selection-cache.sh" "$R8_SYM/scripts/lib/test-selection-cache.sh"
+_r8_rc=0; ( cd "$R2_DIR" && env "${ENV_SCRUB[@]}" SOLEUR_DISABLE_SESSION_STATE=1 \
+    bash "$R8_SYM/scripts/test-all.sh" --print-selection --paths=README.md ) >"$TESTROOT/r8-sym.out" 2>"$TESTROOT/r8-sym.err" || _r8_rc=$?
+(( _r8_rc == 0 )) && grep -qE '^SELECTION_CACHE[[:space:]]+state=on[[:space:]]+result=skip[[:space:]]+reason=non-canonical-runner$' "$TESTROOT/r8-sym.err" || R8_FAIL="${R8_FAIL}sym-dir(rc=$_r8_rc) "
 if [[ -z "$R8_FAIL" ]]; then
-  pass "8: CI=1 (zero-store), VITEST_SHARD, SOLEUR_INCIDENT_SKIP, GLOBIGNORE, --affected-scope=staged, and out-of-tree runner (incl. with CACHE_DIR) all skip cache"
+  pass "8: CI=1 (zero-store), VITEST_SHARD, SOLEUR_INCIDENT_SKIP, GLOBIGNORE, BASH_ENV, --affected-scope=staged, and out-of-tree/symlink-dir runners all skip cache"
 else
   fail "8: cross-env/runner isolation failures: $R8_FAIL"
 fi
@@ -545,47 +560,56 @@ else
   fail "12: rc=$_r12_rc notes=$_r12_notes err=[$(cat "$TESTROOT/r12.err")]"
 fi
 
-# ---- Row 13: Mid-flight TOCTOU protection before atomic commit --------------------------------------
+# ---- Row 13: Mid-flight TOCTOU protection before atomic commit & unset/empty SUITE_GLOBS under set -u
 cases=$((cases + 1))
 R13_CACHE="$TESTROOT/r13-cache"
 assert_fixture_dir "$R13_CACHE"
 mkdir -p "$R13_CACHE"
 _r13_rc=0
 _r13_err="$TESTROOT/r13.err"
-(
-  cd "$R2_WT" || exit 2
-  set -uo pipefail
-  # shellcheck source=/dev/null
-  source "$R2_WT/scripts/lib/test-selection-cache.sh" || exit 2
-  # shellcheck disable=SC2034 # consumed by sourced _sc_try_serve/_sc_store
-  _PRINT_SELECTION=1; _PRINT_PATHS_REQ=1; _PRINT_PATHS="README.md"
-  # shellcheck disable=SC2034
-  TEST_GROUP="all"; _PRINT_AFFECTED=0; _FULL_GATE=0; _AFF_SCOPE="branch"
-  # shellcheck disable=SC2034
-  _aff_fallback=""; _aff_ready=1; _aff_cmd_records=1
-  # Also verify unset SUITE_GLOBS under set -euo pipefail degrades cleanly (returns 1, never aborts).
-  _r13_unset_rc=0
-  ( set -euo pipefail; unset SUITE_GLOBS; _SC_ROOT="$R2_WT"; _sc_is_clean ) || _r13_unset_rc=$?
-  (( _r13_unset_rc == 1 )) || exit 91
-  # shellcheck disable=SC2034
-  SUITE_GLOBS=( "scripts/lib/*.test.sh" )
-  # shellcheck disable=SC2329 # invoked indirectly by sourced _sc_store
-  _aff_print_selection_stream() {
-    printf 'AFFECTED_SELECTED\talways-a\t1\talways_on\t\n'
-    printf 'AFFECTED_SUMMARY selected=1 of=1 always_on=1 edge=0 fallback=none\n'
-  }
-  export SOLEUR_SELECTION_CACHE_DIR="$R13_CACHE"
-  # shellcheck disable=SC2034
-  _SC_RUNNER="$R2_WT/scripts/test-all.sh"
-  _sc_try_serve >/dev/null || true
-  printf 'mid-flight\n' > "$R2_WT/toctou-dirty.txt"
-  _sc_store
-) 2>"$_r13_err" || _r13_rc=$?
+_r13_sh="$TESTROOT/r13-run.sh"
+cat > "$_r13_sh" <<'SH'
+#!/usr/bin/env bash
+set -uo pipefail
+R2_WT="$1"
+R13_CACHE="$2"
+cd "$R2_WT" || exit 2
+# shellcheck source=/dev/null
+source "$R2_WT/scripts/lib/test-selection-cache.sh" || exit 2
+# Verify unset AND empty SUITE_GLOBS under set -euo pipefail return 1 cleanly without aborting.
+# Explicit sentinel exit 42 discriminates clean return 1 from a set -u abort (which exits 1).
+_u_rc=0
+( set -euo pipefail; unset SUITE_GLOBS; _SC_ROOT="$R2_WT"; if _sc_is_clean; then exit 92; else exit 42; fi ) || _u_rc=$?
+(( _u_rc == 42 )) || exit 91
+_e_rc=0
+( set -euo pipefail; SUITE_GLOBS=(); _SC_ROOT="$R2_WT"; if _sc_is_clean; then exit 94; else exit 42; fi ) || _e_rc=$?
+(( _e_rc == 42 )) || exit 93
+# shellcheck disable=SC2034 # consumed by sourced _sc_try_serve/_sc_store
+_PRINT_SELECTION=1; _PRINT_PATHS_REQ=1; _PRINT_PATHS="README.md"
+# shellcheck disable=SC2034
+TEST_GROUP="all"; _PRINT_AFFECTED=0; _FULL_GATE=0; _AFF_SCOPE="branch"
+# shellcheck disable=SC2034
+_aff_fallback=""; _aff_ready=1; _aff_cmd_records=1
+# shellcheck disable=SC2034
+SUITE_GLOBS=( "scripts/lib/*.test.sh" )
+# shellcheck disable=SC2329 # invoked indirectly by sourced _sc_store
+_aff_print_selection_stream() {
+  printf 'AFFECTED_SELECTED\talways-a\t1\talways_on\t\n'
+  printf 'AFFECTED_SUMMARY selected=1 of=1 always_on=1 edge=0 fallback=none\n'
+}
+export SOLEUR_SELECTION_CACHE_DIR="$R13_CACHE"
+# shellcheck disable=SC2034
+_SC_RUNNER="$R2_WT/scripts/test-all.sh"
+_sc_try_serve >/dev/null || true
+printf 'mid-flight\n' > "$R2_WT/toctou-dirty.txt"
+_sc_store
+SH
+env "${ENV_SCRUB[@]}" bash "$_r13_sh" "$R2_WT" "$R13_CACHE" 2>"$_r13_err" || _r13_rc=$?
 rm -f "$R2_WT/toctou-dirty.txt"
 _r13_files="$(find "$R13_CACHE" -type f 2>/dev/null || true)"
 if (( _r13_rc == 0 )) && [[ -z "$_r13_files" ]] \
    && grep -qE '^SELECTION_CACHE[[:space:]]+state=on[[:space:]]+result=miss[[:space:]]+stored=0[[:space:]]+reason=toctou' "$_r13_err"; then
-  pass "13: mid-flight worktree dirtying before _sc_store aborts commit (stored=0 reason=toctou, zero .sel or .tmp files)"
+  pass "13: mid-flight TOCTOU aborts commit (stored=0 reason=toctou) and unset/empty SUITE_GLOBS return 1 cleanly under set -euo pipefail"
 else
   fail "13: rc=$_r13_rc files=[$_r13_files] err=[$(cat "$_r13_err")]"
 fi
@@ -674,75 +698,83 @@ else
   fail "15: signal-exit trap failures: $R15_FAIL"
 fi
 
-# ---- Row 16 (Guard 3): --print-selection watchdog kills stalled run + grandchild under masked SIGTERM
+# ---- Row 16 (Guard 3): --print-selection watchdog kills stalled run + real grandchild (masked & unmasked SIGTERM)
 cases=$((cases + 1))
 R16_OUT="$TESTROOT/r16.out"; R16_ERR="$TESTROOT/r16.err"
+R16B_OUT="$TESTROOT/r16b.out"; R16B_ERR="$TESTROOT/r16b.err"
 _r16_t0="$(date +%s)"
 _r16_rc=0
-python3 - "$R2_DIR" "$R16_OUT" "$R16_ERR" <<'PY' || _r16_rc=$?
+env "${ENV_SCRUB[@]}" python3 - "$R2_DIR" "$R16_OUT" "$R16_ERR" "$R16B_OUT" "$R16B_ERR" <<'PY' || _r16_rc=$?
 import os, signal, subprocess, sys, time
-repo, out_p, err_p = sys.argv[1:4]
-signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTERM})
-sigblk_hex = None
-with open("/proc/self/status", "r", encoding="utf-8") as f:
-    for ln in f:
-        if ln.startswith("SigBlk:"):
-            sigblk_hex = ln.split(":", 1)[1].strip()
+repo, out_a, err_a, out_b, err_b = sys.argv[1:6]
+
+def run_case(mask_term, trap_term_child, out_p, err_p, want_rcs):
+    base_env = dict(os.environ)
+    base_env["SOLEUR_DISABLE_SESSION_STATE"] = "1"
+    base_env["SOLEUR_SELECTION_CACHE"] = "0"
+    base_env["SOLEUR_ENUM_DEADLINE_S"] = "2"
+    base_env["MINI_PARENT_SLEEP"] = "120"
+    if trap_term_child:
+        base_env["MINI_GRACE_TRAP_TERM"] = "1"
+    if mask_term:
+        signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTERM})
+        sigblk_hex = None
+        with open("/proc/self/status", "r", encoding="utf-8") as f:
+            for ln in f:
+                if ln.startswith("SigBlk:"):
+                    sigblk_hex = ln.split(":", 1)[1].strip()
+                    break
+        if sigblk_hex is None or (int(sigblk_hex, 16) & (1 << (signal.SIGTERM - 1))) == 0:
+            sys.stderr.write(f"FATAL: SigBlk did not mask SIGTERM (got {sigblk_hex})\n")
+            sys.exit(99)
+    else:
+        signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGTERM})
+    with open(out_p, "wb") as o, open(err_p, "wb") as e:
+        p = subprocess.Popen(
+            ["bash", os.path.join(repo, "scripts/test-all.sh"), "--print-selection", "--paths=README.md"],
+            cwd=repo, stdout=o, stderr=e, env=base_env, start_new_session=True
+        )
+        try:
+            rc = p.wait(timeout=25)
+        except subprocess.TimeoutExpired:
+            os.killpg(p.pid, signal.SIGKILL)
+            p.wait()
+            sys.exit(124)
+    pg_alive = False
+    for _ in range(30):
+        try:
+            os.killpg(p.pid, 0)
+            pg_alive = True
+            time.sleep(0.05)
+        except ProcessLookupError:
+            pg_alive = False
             break
-if sigblk_hex is None or (int(sigblk_hex, 16) & (1 << (signal.SIGTERM - 1))) == 0:
-    sys.stderr.write(f"FATAL: SigBlk did not mask SIGTERM (got {sigblk_hex})\n")
-    sys.exit(99)
-drop = {
-    "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR",
-    "CI", "TEST_GROUP", "SCRIPTS_SHARD", "VITEST_SHARD", "GLOBIGNORE", "BASH_ENV",
-    "_ENUM_WD_PID", "SOLEUR_TEST_FORCE_ALL", "SOLEUR_INCIDENT_SKIP",
-    "SOLEUR_AFFECTED_DERIVE_CACHE", "SOLEUR_SELECTION_CACHE",
-    "SOLEUR_SELECTION_CACHE_DIR", "SOLEUR_ENUM_DEADLINE_S",
-}
-env = {k: v for k, v in os.environ.items() if k not in drop}
-env["SOLEUR_DISABLE_SESSION_STATE"] = "1"
-env["SOLEUR_SELECTION_CACHE"] = "0"
-env["SOLEUR_ENUM_DEADLINE_S"] = "2"
-env["MINI_PARENT_SLEEP"] = "120"
-with open(out_p, "wb") as o, open(err_p, "wb") as e:
-    p = subprocess.Popen(
-        ["bash", os.path.join(repo, "scripts/test-all.sh"), "--print-selection", "--paths=README.md"],
-        cwd=repo, stdout=o, stderr=e, env=env, start_new_session=True
-    )
-    try:
-        rc = p.wait(timeout=25)
-    except subprocess.TimeoutExpired:
-        os.killpg(p.pid, signal.SIGKILL)
-        p.wait()
-        sys.exit(124)
-# Verify SIGKILL terminated the parent (rc == -9) and no grandchild survives in its process group.
-pg_alive = False
-for _ in range(20):
-    try:
-        os.killpg(p.pid, 0)
-        pg_alive = True
-        time.sleep(0.05)
-    except ProcessLookupError:
-        pg_alive = False
-        break
-if pg_alive:
-    try:
-        os.killpg(p.pid, signal.SIGKILL)
-    except ProcessLookupError:
-        pass
-if rc != -signal.SIGKILL:
-    sys.stderr.write(f"expected rc={-signal.SIGKILL}, got {rc}\n")
-    sys.exit(88)
-if pg_alive:
-    sys.stderr.write("grandchild process survived watchdog SIGKILL\n")
-    sys.exit(89)
+    if pg_alive:
+        try:
+            os.killpg(p.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+    if rc not in want_rcs:
+        sys.stderr.write(f"mask={mask_term} expected rc in {want_rcs}, got {rc}\n")
+        sys.exit(88)
+    if pg_alive:
+        sys.stderr.write(f"mask={mask_term} grandchild process survived watchdog SIGKILL\n")
+        sys.exit(89)
+
+# (a) Masked SIGTERM on parent: watchdog SIGKILLs real grandchild (bash -> sleep) + parent (rc == -9)
+run_case(True, False, out_a, err_a, {-signal.SIGKILL})
+# (b) Unmasked SIGTERM on parent with TERM-resistant grandchild (#8993 ordering):
+# watchdog announces ERROR and SIGKILLs grandchild BEFORE signaling parent (rc == 143)
+run_case(False, True, out_b, err_b, {143})
 sys.exit(0)
 PY
 _r16_dt=$(( $(date +%s) - _r16_t0 ))
-if (( _r16_rc == 0 && _r16_dt < 25 )) && grep -q '^ERROR: enumerate deadline exceeded' "$R16_ERR"; then
-  pass "16: --print-selection watchdog SIGKILLed stalled run + grandchildren under masked SIGTERM in ${_r16_dt}s (< 25s)"
+if (( _r16_rc == 0 && _r16_dt < 45 )) \
+   && grep -q '^ERROR: enumerate deadline exceeded' "$R16_ERR" \
+   && grep -q '^ERROR: enumerate deadline exceeded' "$R16B_ERR"; then
+  pass "16: --print-selection watchdog killed stalled run + real grandchildren (masked SIGTERM & unmasked TERM-resistant child) in ${_r16_dt}s"
 else
-  fail "16: rc=$_r16_rc dt=${_r16_dt}s err=[$(cat "$R16_ERR")] out=[$(cat "$R16_OUT")]"
+  fail "16: rc=$_r16_rc dt=${_r16_dt}s err_a=[$(cat "$R16_ERR")] err_b=[$(cat "$R16B_ERR")]"
 fi
 
 # ---- Row 17 (Guard 3): _provisional_scratch_exit disarms _ENUM_WD_PID & clean $() capture -----------

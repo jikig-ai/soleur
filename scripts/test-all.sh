@@ -986,27 +986,31 @@ if (( _ENUMERATE == 1 || _PRINT_SELECTION == 1 )); then
       _wd_now="$(ps -o lstart= -p "$_ENUM_TOP_PID" 2>/dev/null)"
       if [[ -z "$_ENUM_TOP_LSTART" || -z "$_wd_now" \
           || "$_wd_now" == "$_ENUM_TOP_LSTART" ]]; then
-        # Kill the walk's IN-FLIGHT DESCENDANTS first: a wedged git/grep child
-        # (or a --print-selection subshell grandchild) keeps burning CPU AND
-        # holds the inherited receipt pipe open. _wd_descendants walks the
-        # transitive tree while excluding this watchdog's own subtree (_wd_self).
-        # Snapshot before TERM and re-snapshot before KILL so both reparented
-        # children and anything forked during the 5s grace window are reaped.
+        # Announce FIRST (#8993): under --print-selection, the runner's TERM trap
+        # runs _provisional_scratch_exit -> _enum_wd_disarm, so emitting diagnostics
+        # or escalating descendants AFTER signaling _ENUM_TOP_PID races our own teardown.
+        printf 'ERROR: enumerate deadline exceeded (%ss) — terminating the walk (override: SOLEUR_ENUM_DEADLINE_S)\n' "$_ENUM_DEADLINE_S" >&2 || true
+        printf 'ERROR: enumerate deadline exceeded (%ss) — terminating the walk (override: SOLEUR_ENUM_DEADLINE_S)\n' "$_ENUM_DEADLINE_S" || true
+        # Escalate IN-FLIGHT DESCENDANTS to completion (TERM -> 5s grace -> KILL)
+        # BEFORE signaling _ENUM_TOP_PID so a TERM-resistant grandchild cannot survive
+        # when the parent's EXIT trap disarms this watchdog (#8993, #14437).
+        # _wd_descendants walks the transitive tree excluding this watchdog's subtree.
         _wd_kids="$(_wd_descendants "$_wd_self" "$_ENUM_TOP_PID" || true)"
         for _wd_kid in $_wd_kids; do
           kill -TERM "$_wd_kid" 2>/dev/null || true
         done
-        kill -TERM "$_ENUM_TOP_PID" 2>/dev/null || true
-        printf 'ERROR: enumerate deadline exceeded (%ss) — terminating the walk (override: SOLEUR_ENUM_DEADLINE_S)\n' "$_ENUM_DEADLINE_S" >&2 || true
-        printf 'ERROR: enumerate deadline exceeded (%ss) — terminating the walk (override: SOLEUR_ENUM_DEADLINE_S)\n' "$_ENUM_DEADLINE_S" || true
         sleep 5 >/dev/null 2>&1 & _wd_sleep=$!
         wait "$_wd_sleep" 2>/dev/null || true
         _wd_sleep=""
         _wd_kids_after="$(_wd_descendants "$_wd_self" "$_ENUM_TOP_PID" || true)"
-        kill -KILL "$_ENUM_TOP_PID" 2>/dev/null || true
         for _wd_kid in $_wd_kids $_wd_kids_after; do
           kill -KILL "$_wd_kid" 2>/dev/null || true
         done
+        kill -TERM "$_ENUM_TOP_PID" 2>/dev/null || true
+        sleep 1 >/dev/null 2>&1 & _wd_sleep=$!
+        wait "$_wd_sleep" 2>/dev/null || true
+        _wd_sleep=""
+        kill -KILL "$_ENUM_TOP_PID" 2>/dev/null || true
       fi
     fi
   ) &
@@ -4827,11 +4831,11 @@ if (( _AFFECTED == 1 && _ENUMERATE == 0 )) && [[ "$TEST_GROUP" == "all" ]]; then
     :
   elif (( _aff_ready == 1 )); then
     _aff_print_selection_stream
-    if (( _PRINT_SELECTION == 1 && _SC_LIB_OK == 1 )); then
-      _sc_store
-    fi
   elif [[ -n "$_aff_fallback" ]]; then
     printf 'AFFECTED_SUMMARY selected=all of=all always_on=all edge=all fallback=%s\n' "$_aff_fallback"
+  fi
+  if (( _PRINT_SELECTION == 1 && _SC_LIB_OK == 1 )); then
+    _sc_store
   fi
   if (( _PRINT_SELECTION == 1 )); then exit 0; fi
 fi

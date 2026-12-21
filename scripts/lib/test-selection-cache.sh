@@ -113,15 +113,24 @@ _sc_key() { # <tree_oid> <paths> -> hex key on stdout
 
 _sc_path_safe() {
   case "${1:-}" in
-    ""|"/"|//*|*/../*|*/..|../*|/proc|/proc/*|/sys|/sys/*|/dev|/dev/*) return 1 ;;
+    ""|"/"|//*|*//*|*/|*/../*|*/..|../*|/proc|/proc/*|/sys|/sys/*|/dev|/dev/*) return 1 ;;
     /*) return 0 ;;
     *) return 1 ;;
   esac
 }
 
+_sc_strip_trailing_slashes() {
+  local _s="$1"
+  while [[ "$_s" == */ && "$_s" != "/" ]]; do
+    _s="${_s%/}"
+  done
+  printf '%s' "$_s"
+}
+
 _sc_resolve_dir() {
   if [[ -n "${SOLEUR_SELECTION_CACHE_DIR:-}" ]]; then
-    local _ovr="${SOLEUR_SELECTION_CACHE_DIR%/}"
+    local _ovr=""
+    _ovr="$(_sc_strip_trailing_slashes "$SOLEUR_SELECTION_CACHE_DIR")"
     _sc_path_safe "$_ovr" || return 1
     _SC_DIR="$_ovr/$_SC_SCHEMA"
     return 0
@@ -134,15 +143,34 @@ _sc_resolve_dir() {
       _common="$(cd "$_SC_ROOT" && cd "$_raw" 2>/dev/null && pwd -P)" || _common=""
     fi
   fi
+  _common="$(_sc_strip_trailing_slashes "$_common")"
   _sc_path_safe "$_common" && [[ -d "$_common" ]] || return 1
   _SC_DIR="$_common/soleur-cache/selection/$_SC_SCHEMA"
+  return 0
+}
+
+_sc_check_parents_safe() {
+  local _lvls=() _lvl
+  if [[ -n "${SOLEUR_SELECTION_CACHE_DIR:-}" ]]; then
+    local _ovr=""
+    _ovr="$(_sc_strip_trailing_slashes "$SOLEUR_SELECTION_CACHE_DIR")"
+    _lvls=("$_ovr" "$_SC_DIR")
+  else
+    local _p2="${_SC_DIR%/*}"
+    local _p1="${_p2%/*}"
+    _lvls=("$_p1" "$_p2" "$_SC_DIR")
+  fi
+  for _lvl in "${_lvls[@]}"; do
+    [[ -d "$_lvl" && ! -L "$_lvl" && -O "$_lvl" ]] || return 1
+  done
   return 0
 }
 
 _sc_ensure_dir() {
   local _lvls=() _lvl _is_ovr_parent=0
   if [[ -n "${SOLEUR_SELECTION_CACHE_DIR:-}" ]]; then
-    local _ovr="${SOLEUR_SELECTION_CACHE_DIR%/}"
+    local _ovr=""
+    _ovr="$(_sc_strip_trailing_slashes "$SOLEUR_SELECTION_CACHE_DIR")"
     _lvls=("$_ovr" "$_SC_DIR")
   else
     local _p2="${_SC_DIR%/*}"
@@ -161,7 +189,7 @@ _sc_ensure_dir() {
       return 1
     fi
     if [[ ! -d "$_lvl" ]]; then
-      if ! mkdir -p "$_lvl" 2>/dev/null; then
+      if ! ( umask 077; mkdir -p "$_lvl" ) 2>/dev/null; then
         _sc_note "cache dir unwritable ($_lvl)"
         return 1
       fi
@@ -196,11 +224,11 @@ _sc_ensure_dir() {
 }
 
 # Validate and stream a cached selection record to stdout.
-# Single pathname open (read once into memory after dir+file ownership checks)
+# Single pathname open (read once into memory after parent+dir+file ownership checks)
 # eliminates validate-vs-emit TOCTOU and validates strict framing in one awk pass.
 _sc_lookup() { # <key> <tree> <paths>
   local _key="$1" _tree="$2" _paths="$3"
-  [[ -d "$_SC_DIR" && ! -L "$_SC_DIR" && -O "$_SC_DIR" ]] || return 1
+  _sc_check_parents_safe || return 1
   local _rec="$_SC_DIR/$_key.sel"
   [[ -f "$_rec" && ! -L "$_rec" && -O "$_rec" && -r "$_rec" ]] || return 1
 
@@ -262,7 +290,7 @@ _sc_lookup() { # <key> <tree> <paths>
         if ($0 == "end") state = "done"
         else exit 1
       } else if (state == "done") {
-        if ($0 != "") exit 1
+        if ($0 != "") { state = "err"; exit 1 }
       }
     }
     END {
@@ -274,10 +302,10 @@ _sc_lookup() { # <key> <tree> <paths>
 
   # Verify POSIX cksum over everything strictly before `sum<TAB>` from the same in-memory buffer.
   local _computed=""
-  _computed="$(awk 'index($0, "sum\t") == 1 {exit} {print}' <<<"$_raw" 2>/dev/null | cksum 2>/dev/null)" || _computed=""
+  _computed="$(LC_ALL=C awk 'index($0, "sum\t") == 1 {exit} {print}' <<<"$_raw" 2>/dev/null | cksum 2>/dev/null)" || _computed=""
   [[ -n "$_computed" && "$_computed" == "$_r_sum" ]] || return 1
 
-  awk '/^---BODY---$/ {p=1; next} /^---END-BODY---$/ {exit} p {print}' <<<"$_raw"
+  LC_ALL=C awk '/^---BODY---$/ {p=1; next} /^---END-BODY---$/ {exit} p {print}' <<<"$_raw"
   return 0
 }
 
@@ -333,11 +361,14 @@ _sc_try_serve() {
   _SC_ROOT="$_r"
 
   # Unconditional canonical-runner soundness guard (even when SOLEUR_SELECTION_CACHE_DIR
-  # is set): _sc_key() hashes HEAD^{tree}, not runner bytes, so out-of-tree runners must
+  # is set): _sc_key() hashes HEAD^{tree}, not runner bytes, so out-of-tree runners or
+  # symlink/hardlink directories pairing canonical inodes with modified sibling libs must
   # never read or poison a tree-keyed cache.
   if [[ -z "${_SC_RUNNER:-}" ]] \
      || [[ ! "$_SC_RUNNER" -ef "$_SC_ROOT/scripts/test-all.sh" ]] \
-     || [[ ! "${BASH_SOURCE[0]}" -ef "$_SC_ROOT/scripts/lib/test-selection-cache.sh" ]]; then
+     || [[ ! "$(dirname "$_SC_RUNNER")" -ef "$_SC_ROOT/scripts" ]] \
+     || [[ ! "${BASH_SOURCE[0]}" -ef "$_SC_ROOT/scripts/lib/test-selection-cache.sh" ]] \
+     || [[ ! "$(dirname "${BASH_SOURCE[0]}")" -ef "$_SC_ROOT/scripts/lib" ]]; then
     _sc_emit "state=on" "result=skip" "reason=non-canonical-runner"
     return 1
   fi
@@ -418,40 +449,39 @@ _sc_store() {
   assert_fixture_dir "$_tmp"
   assert_fixture_dir "$_rec"
 
+  if [[ -d "$_rec" && ! -L "$_rec" ]]; then
+    _sc_note "refusing commit over directory ($_rec)"
+    _sc_emit "state=on" "result=miss" "stored=0" "reason=commit-failed" "key=${_k12}" "tree=${_SC_TREE}"
+    return 0
+  fi
+
+  local _payload=""
+  _payload="$(
+    printf 'schema\t%s\n' "$_SC_SCHEMA"
+    printf 'tree\t%s\n' "$_SC_TREE"
+    printf 'paths\t%s\n' "$_PRINT_PATHS"
+    printf '%s\n' '---BODY---'
+    printf '%s\n' "$_body"
+    printf '%s\n' '---END-BODY---'
+  )"
+  local _sum=""
+  _sum="$(printf '%s\n' "$_payload" | cksum 2>/dev/null)" || _sum=""
+  if [[ -z "$_sum" ]]; then
+    _sc_emit "state=on" "result=miss" "stored=0" "reason=cksum-failed" "key=${_k12}" "tree=${_SC_TREE}"
+    return 0
+  fi
+
   rm -f "$_tmp" 2>/dev/null || true
   if ! (
     umask 077
     set -C
-    {
-      printf 'schema\t%s\n' "$_SC_SCHEMA"
-      printf 'tree\t%s\n' "$_SC_TREE"
-      printf 'paths\t%s\n' "$_PRINT_PATHS"
-      printf '%s\n' '---BODY---'
-      printf '%s\n' "$_body"
-      printf '%s\n' '---END-BODY---'
-    } > "$_tmp"
+    printf '%s\nsum\t%s\nend\n' "$_payload" "$_sum" > "$_tmp"
   ) 2>/dev/null; then
     rm -f "$_tmp" 2>/dev/null || true
     _sc_note "record write failed"
     _sc_emit "state=on" "result=miss" "stored=0" "reason=write-failed" "key=${_k12}" "tree=${_SC_TREE}"
     return 0
   fi
-
-  local _sum=""
-  _sum="$(cksum < "$_tmp" 2>/dev/null)" || _sum=""
-  if [[ -z "$_sum" ]]; then
-    rm -f "$_tmp" 2>/dev/null || true
-    _sc_emit "state=on" "result=miss" "stored=0" "reason=cksum-failed" "key=${_k12}" "tree=${_SC_TREE}"
-    return 0
-  fi
-
-  if ! printf 'sum\t%s\nend\n' "$_sum" >> "$_tmp" 2>/dev/null; then
-    rm -f "$_tmp" 2>/dev/null || true
-    _sc_note "record trailer write failed"
-    _sc_emit "state=on" "result=miss" "stored=0" "reason=write-failed" "key=${_k12}" "tree=${_SC_TREE}"
-    return 0
-  fi
-  chmod 600 "$_tmp" 2>/dev/null || true
 
   # Mid-flight TOCTOU check: tree must still be clean and at the exact same HEAD^{tree}.
   local _now_tree=""
@@ -465,7 +495,7 @@ _sc_store() {
   if [[ -L "$_rec" ]]; then
     rm -f "$_rec" 2>/dev/null || true
   fi
-  if ! mv "$_tmp" "$_rec" 2>/dev/null; then
+  if [[ -d "$_rec" && ! -L "$_rec" ]] || ! mv "$_tmp" "$_rec" 2>/dev/null; then
     rm -f "$_tmp" 2>/dev/null || true
     _sc_note "record commit failed"
     _sc_emit "state=on" "result=miss" "stored=0" "reason=commit-failed" "key=${_k12}" "tree=${_SC_TREE}"
