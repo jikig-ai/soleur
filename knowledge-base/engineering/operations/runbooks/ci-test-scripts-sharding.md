@@ -185,10 +185,6 @@ so a one-row re-price is a hand edit. Why that edit is sanctioned, and its bound
 amendment 2026-11-26. Precedent: #12419 (replay-a, `measured` 1033094 → 160004 ms from three
 green merge_group runs; it predates this recipe and ran no drift gate).
 
-A re-price can red a test that pins a number derived from these tables: `git grep` the old value
-first. Replace such a pin with an oracle derived from the tables, not a new literal; see
-`knowledge-base/project/learnings/2026-12-21-a-test-pin-copied-from-a-priced-table-and-the-three-oracles-it-took-to-replace-it.md`.
-
 Out of bounds for this recipe, use the generator instead: adding a row, turning a `floor` or
 `estimate` row into `measured`, and any re-price whose gate violations name another label. The
 infra table (`apps/web-platform/infra/suite-durations.tsv`) is out of scope too; its re-measure
@@ -284,7 +280,11 @@ heavy table.
    `bash plugins/soleur/test/scripts-shard-manifest.test.sh`,
    `bash scripts/test-all-corpus-weight-budget.test.sh` and
    `bash scripts/test-all-fast-tier-budget.test.sh`
-   (`grep -l 'suite-durations' scripts/*.test.sh plugins/soleur/test/*.sh` lists the rest). A
+   (`git grep -l 'suite-durations' -- '*.test.sh'` lists the rest, `scripts/followthroughs/`
+   included). A consumer can pin a number summed from several rows, which no grep for the old
+   value finds, so run them all. Replace such a pin with an oracle derived from the tables, not a
+   new literal; see
+   `knowledge-base/project/learnings/2026-12-21-a-test-pin-copied-from-a-priced-table-and-the-three-oracles-it-took-to-replace-it.md`. A
    price that crosses the 600000 ms per-suite cap, or makes a `scripts/suite-weight-exemptions.tsv`
    row stale, reconciles that ledger in the same commit (#12419 deleted one). Commit the row, the
    manifest header lines and, on the `--allow-growth` path, the table's changed header lines

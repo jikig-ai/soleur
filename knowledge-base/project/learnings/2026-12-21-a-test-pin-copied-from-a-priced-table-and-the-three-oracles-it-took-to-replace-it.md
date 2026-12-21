@@ -4,6 +4,8 @@ date: 2026-12-21
 category: testing
 tags: [test-design, oracles, re-price, adr-242, review-fix-rounds, awk-precision]
 issue: "#14159"
+pr: "#14474"
+module: CI test sharding
 ---
 
 # Learning: replacing a pin copied from committed data with a derived oracle
@@ -13,9 +15,9 @@ issue: "#14159"
 PR #14474 (#14159 PR 2) re-priced four suites in `scripts/suite-durations{,-heavy}.tsv`. Two rows of
 `scripts/followthroughs/pr-battery-gate-saving-9323.test.sh` pinned `realized_saving_min=85.5` and `=41.5`. Those
 numbers were sums of the committed prices, so the re-price reddened them, and the first fix was to re-pin them by
-hand to 55.5 and 22.4. Review (TD-1) noted that every future re-price would red the rows again. This happens in a
-PR that only touched TSVs, and the 9323 suite has no durations-table affected edge (#14480), so the red surfaces
-only in the full gate.
+hand to 55.5 and 22.4. Review (TD-1) noted that every future re-price would red the rows again. A future re-price
+PR that touches only the TSVs would not run that suite either: it has no durations-table affected edge (#14480), so
+the red surfaces only in the full gate.
 
 Replacing the pin took three fix rounds. Each round's oracle had a defect that the next review seat found:
 
@@ -74,15 +76,16 @@ needs its own adversarial pass: here, two of three fix rounds introduced the nex
    **Prevention:** expected behaviour; record the refusal in the PR body rather than retrying under contention.
 8. **The commit-guard hook gave a false positive.** A command that pipes `git show … | bash -s` (the seat-guard
    preflight) and also contains the word "commit" in a sed replacement was read as an unresolvable `git commit`.
-   Recovery: ran the preflight as its own Bash call. **Prevention:** run the review seat-guard preflight alone,
-   exactly as `risk-tier-and-fix-rounds.md` prescribes, never chained with other text.
+   Recovery: ran the preflight as its own Bash call. **Prevention:** run the review seat-guard preflight as its own
+   Bash call, with no other text in the command.
 9. **Pinned literals copied from committed prices, then two flawed oracles (TD-1 → TD-3 → TD-7): three fix
    rounds plus an escalated 8-seat panel.** Recovery: the three-step replacement above. **Prevention:** the
    Solution bullets above; the re-price runbook now points here.
 10. **`lint-orphan-test-suites` timed out at 300 s under host contention.** Recovery: its verdict cannot move
     (the fix added no suite file); it passed at da2c902e72. **Prevention:** none beyond reporting UNVERIFIED.
-11. **I first deferred TD-7 to an issue, against the review skill's cost-of-filing gate** (a PR-introduced fix
-    under 100 lines must be fixed inline). Recovery: fixed it in 11dbd48315. **Prevention:** before deferring a
-    review finding, check the gate in `review/SKILL.md` §5; deferral is for >100 lines or one of four criteria.
+11. **I first deferred TD-7 to an issue, against the review skill's cost-of-filing gate** (a fix of at most 100 lines and
+    4 files, with no technical dissent, is fixed inline). Recovery: fixed it in 11dbd48315. **Prevention:** before deferring a
+    review finding, check the gate in `review/SKILL.md` §5; only a finding past that first filter
+    goes on to the four scope-out criteria.
 12. **A three-mutant sandbox loop exceeded the 600 s Bash timeout and moved to the background.** Recovery: waited
     for its notification. **Prevention:** under load, run one mutant per Bash call.
