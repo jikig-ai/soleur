@@ -443,6 +443,7 @@ These come from the plan-review panel (typescript-reviewer, architecture-strateg
    - a connect-funnel event and pre-redirect eligibility check (CPO-5)
    - redelivery automation for deliveries dropped during the cutover (CTO-devex-5)
    - customer App private-key rotation enrollment (CTO-devex-6)
+6. Full-diff GDPR adjudication (2026-12-20): assert the STORED installation binding in `resolveEffectiveInstallationId` before every account/owner probe and outside the fail-soft catch, with an unbound-stored/bound-owner regression test. Replace ordinary duplicated account fixtures with synthesized IDs or `DOGFOOD_ACCOUNT_IDS[0]` references while preserving the required production pin. Record the CTO S14 cache/telemetry residuals without changing S10/S12 or compliant webhook drop fields; add malformed-`unbound` expiry, cross-key independence, owner-pre-filter canary, and route-level 429 wiring evidence for detect/install/setup/create.
 
 ### Phase 7: Verification and ship
 
@@ -759,7 +760,8 @@ Pre-merge (all checked in CI or by the named command):
 - [ ] AC18h (S10): binding-cache tri-state behavior per Guard 2 row 4 (T11).
 - [ ] AC18i (D1): the identity hotfix PR is merged to `main` before this PR is marked ready, and this branch is rebased onto it; T46 stays green here.
 - [ ] AC18j (D2): the session gate runs at the three anchors, including warm `cc-dispatcher` turns and `agent-on-spawn-requested` before `messages.create`; the widened LLM-egress census is green (T25, T38, T45).
-- [ ] AC18k (D4-i, D4-ii): a bound-but-not-owned and an unbound installation return byte-identical 403 bodies; the three bind routes are rate limited (T47).
+- [x] AC18k (D4-i, D4-ii): a bound-but-not-owned and an unbound installation return byte-identical 403 bodies; the three bind routes are rate limited (T47).
+- [x] AC18l (full-diff GDPR adjudication): direct Workstream effective-installation resolution asserts the STORED binding before account/owner probes; unbound STORED + bound OWNER refuses with no fallback. Ordinary fixtures use synthesized IDs or the production constant by reference, owner-pre-filter drops have sensitive-canary proof, and detect/install/setup/create each prove sixth-request 429 wiring before DB/GitHub work.
 - [ ] AC18l (D4-v, D4-x): both webhook routes use `verifyWebhookSignature` and the byte-counted body cap; equal ops and customer webhook secrets make the customer route return 500 (T48).
 - [ ] AC18m (P1-2): the customer mint gate runs before the `tokenCache` read (Guard 2 row 11, T44).
 - [ ] AC18n: `csrf-coverage.test.ts` exempts the customer webhook route, and the route is reachable through `middleware.ts` without a session (T43).

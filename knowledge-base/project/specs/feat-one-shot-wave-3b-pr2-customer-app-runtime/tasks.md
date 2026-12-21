@@ -72,12 +72,12 @@ Design artifact: `knowledge-base/product/design/onboarding/connect-repo-installa
 
 ## Phase 6: ADR, C4, runbook, legal (commit 6)
 
-- [ ] 6.1 ADR-350 `accepted`, plus an amendment that edits the permission list.
-- [ ] 6.2 C4: update the `api -> github` clause and add the inbound customer webhook edge; run the C4 suites.
-- [ ] 6.3 Offboarding runbook: suspend the installation; effective within 10 min per process or at the redeploy; reap the clone after the redeploy health check (D3). Note the deferred Gate-A path.
-- [ ] 6.4 Widen the scope of the `compliance-posture.md` GitHub Inc row (gdpr-gate Chapter V). Route through the CLO.
-- [ ] 6.5 Run `soleur:gdpr-gate` on the diff. Run `soleur:marketing:copywriter` on the refusal copy.
-- [ ] 6.6 File follow-ups (Ref #13980), each with a milestone:
+- [x] 6.1 ADR-350 `accepted`, plus an amendment that edits the permission list.
+- [x] 6.2 C4: update the `api -> github` clause and add the inbound customer webhook edge; run the C4 suites.
+- [x] 6.3 Offboarding runbook: suspend the installation; effective within 10 min per process or at the redeploy; reap the clone after the redeploy health check (D3). Note the deferred Gate-A path.
+- [x] 6.4 Widen the scope of the `compliance-posture.md` GitHub Inc row (gdpr-gate Chapter V). Route through the CLO.
+- [x] 6.5 Run `soleur:gdpr-gate` on the diff. Run `soleur:marketing:copywriter` on the refusal copy.
+- [x] 6.6 File follow-ups (Ref #13980), each with a milestone:
   - the Gate-A binding path (S1)
   - lost ops routines (S2)
   - the not-eligible banner (G10)
@@ -86,6 +86,7 @@ Design artifact: `knowledge-base/product/design/onboarding/connect-repo-installa
   - customer private-key rotation
   - restricting `soleur-ai` direct installs
   - ops webhook-align parity (F7)
+- [x] 6.7 Full-diff GDPR adjudication: stored-binding promotion gate and regression test; synthesized ordinary fixtures with the production pin preserved; S14 residuals documented; cache/owner-drop canaries and detect/install/setup/create route-level 429 wiring.
 
 ## Phase 7: Verification
 
