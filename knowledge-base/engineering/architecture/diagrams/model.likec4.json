@@ -2829,17 +2829,6 @@
 "id": "2hx5cdjc3tumy",
 "title": "Fetches its OWN zot image at first boot as the pinned release asset zot-image-<version>-<D12> (a prerelease of this repo) - NEVER from itself (bootstrap paradox) and NEVER from ghcr.io, which the first runcmd entry name-resolution-denies (heartbeat ghcr_blocked). zot-image-fetch.sh runs under env -i and refuses unless the tarball sha256 is the pinned T, its manifest is D naming config C, and the loaded image ID is C or D; zot runs by that verified ID (heartbeat zot_image_fetch). Every route that creates the host runs preflight P6 on the asset first; rule-audit probes it on its cron. amd64 only. Detail: ADR-096 amendment 2026-09-28 (part 2)"
 },
-"2iadhyxz49oa9": {
-"technology": "HTTPS",
-"source": {
-"model": "platform.infra.factoryOrchestrator"
-},
-"target": {
-"model": "sentry"
-},
-"id": "2iadhyxz49oa9",
-"title": "Emits allowlisted structured telemetry (zero secrets, hashed tenant IDs)"
-},
 "2ihr6w1d3eko8": {
 "technology": "PostgreSQL / PostgREST RPC",
 "source": {
@@ -3581,6 +3570,17 @@
 },
 "id": "3j8813akqb6wl",
 "title": "Allow-listed-by-absence-of-deny CONNECT to :443 public hosts only; deny-set refuses private/link-local/metadata ranges; every decision logged"
+},
+"3ja8wgoui8c2g": {
+"technology": "HTTPS",
+"source": {
+"model": "platform.infra.factoryOrchestrator"
+},
+"target": {
+"model": "sentry"
+},
+"id": "3ja8wgoui8c2g",
+"title": "Planned: allowlisted Sentry-shaped telemetry (zero secrets, hashed tenant IDs). Today the Worker writes it to Cloudflare Workers Logs only (telemetry.ts console sink); no Sentry transport is wired"
 },
 "3ku3wazmvnqte": {
 "technology": "HTTPS via CF edge",
@@ -9357,10 +9357,10 @@
 "parent": null,
 "relations": [
 "26c9aw13zugvx",
-"2iadhyxz49oa9",
 "2wogwmd0wxwkk",
 "3a1o3k7elr0ys",
 "3c8of06gao2w5",
+"3ja8wgoui8c2g",
 "jzagcoobk6s8"
 ],
 "color": "gray",
@@ -22387,32 +22387,32 @@
 785
 ],
 [
-14255,
+14247,
 802
 ],
 [
-14241,
+14233,
 788
 ],
 [
-14206,
+14198,
 753
 ],
 [
-14207,
+14199,
 712
 ],
 [
-14241,
+14233,
 677
 ],
 [
-14303,
+14295,
 614
 ],
 [
-17334,
-664
+17333,
+665
 ],
 [
 17419,
@@ -23276,24 +23276,24 @@
 514
 ],
 [
-16371,
-520
+16370,
+519
 ],
 [
-14198,
-547
+14192,
+546
 ],
 [
-13518,
+13510,
 677
 ],
 [
-12883,
+12878,
 799
 ],
 [
-12518,
-626
+12515,
+629
 ],
 [
 12142,
@@ -25401,31 +25401,31 @@
 642
 ],
 [
-17509,
+17508,
 722
 ],
 [
-14743,
+14737,
 592
 ],
 [
-14360,
+14353,
 677
 ],
 [
-14244,
+14237,
 703
 ],
 [
-14233,
+14225,
 762
 ],
 [
-14117,
+14109,
 788
 ],
 [
-14082,
+14074,
 795
 ],
 [
@@ -25450,7 +25450,7 @@
 ]
 ],
 "labelBBox": {
-"x": 14361,
+"x": 14354,
 "y": 712,
 "width": 130,
 "height": 39
@@ -25615,15 +25615,15 @@
 715
 ],
 [
-15667,
+15666,
 762
 ],
 [
-14804,
+14803,
 788
 ],
 [
-14767,
+14766,
 789
 ],
 [
@@ -26159,32 +26159,32 @@
 791
 ],
 [
-13236,
-797
+13228,
+798
 ],
 [
-13204,
+13196,
 788
 ],
 [
-13122,
+13114,
 762
 ],
 [
-13125,
+13117,
 708
 ],
 [
-13044,
+13036,
 677
 ],
 [
-12826,
-595
+12820,
+596
 ],
 [
-12158,
-544
+12157,
+545
 ],
 [
 11830,
@@ -26431,47 +26431,47 @@
 ],
 [
 14050,
-997
+996
 ],
 [
-13888,
+13887,
 896
 ],
 [
-13639,
+13637,
 796
 ],
 [
-13600,
+13598,
 780
 ],
 [
-12930,
+12922,
 800
 ],
 [
-12890,
+12882,
 788
 ],
 [
-12808,
+12800,
 761
 ],
 [
-12810,
+12802,
 709
 ],
 [
-12730,
+12722,
 677
 ],
 [
-12430,
-558
+12425,
+559
 ],
 [
-12052,
-525
+12050,
+526
 ],
 [
 11830,
@@ -26590,31 +26590,31 @@
 521
 ],
 [
-12173,
+12171,
 538
 ],
 [
-12951,
+12945,
 585
 ],
 [
-13201,
+13193,
 677
 ],
 [
-13282,
+13274,
 707
 ],
 [
-13279,
+13271,
 762
 ],
 [
-13361,
+13353,
 788
 ],
 [
-13383,
+13375,
 794
 ],
 [
@@ -27273,7 +27273,7 @@
 "label": "CI Claude turns (claude-code-action, \nci.yml real-turn gates) on the \nsoleur-ci-eval workspace key — \nspend-limited, never a prd key \n(ADR-244); the non-blocking real-SDK ask ",
 "points": [
 [
-11820,
+11819,
 522
 ],
 [
@@ -27281,11 +27281,11 @@
 545
 ],
 [
-13667,
+13666,
 613
 ],
 [
-14804,
+14803,
 677
 ],
 [
@@ -27915,35 +27915,35 @@
 526
 ],
 [
-12115,
+12113,
 550
 ],
 [
-12696,
+12689,
 604
 ],
 [
-12887,
+12879,
 677
 ],
 [
-12968,
+12960,
 708
 ],
 [
-12965,
+12957,
 762
 ],
 [
-13047,
+13039,
 788
 ],
 [
-13077,
+13069,
 797
 ],
 [
-15289,
+15288,
 782
 ],
 [
@@ -31270,7 +31270,7 @@
 "id": "1okp44a",
 "source": "platform.infra.factoryOrchestrator",
 "target": "sentry",
-"label": "Emits allowlisted structured telemetry \n(zero secrets, hashed tenant IDs)",
+"label": "Planned: allowlisted Sentry-shaped \ntelemetry (zero secrets, hashed tenant \nIDs). Today the Worker writes it to \nCloudflare Workers Logs only \n(telemetry.ts console sink); no Sentry ",
 "points": [
 [
 9373,
@@ -31289,51 +31289,51 @@
 796
 ],
 [
-10067,
-629
+10066,
+628
 ],
 [
-13975,
-759
+13968,
+735
 ],
 [
-14529,
-757
+14522,
+732
 ],
 [
-14635,
-757
+14630,
+731
 ],
 [
-14666,
-725
+14664,
+696
 ],
 [
-14767,
-757
+14766,
+732
 ],
 [
-14845,
-782
+14852,
+762
 ],
 [
-14920,
-834
+14933,
+826
 ],
 [
-14977,
-882
+14990,
+881
 ]
 ],
 "labelBBox": {
-"x": 14530,
-"y": 703,
-"width": 235,
-"height": 56
+"x": 14523,
+"y": 678,
+"width": 243,
+"height": 106
 },
 "parent": null,
 "relations": [
-"2iadhyxz49oa9"
+"3ja8wgoui8c2g"
 ],
 "color": "gray",
 "line": "dashed",
@@ -31347,27 +31347,27 @@
 "label": "CI is both an emitter and the applier: \nthe ./.github/actions/sentry-heartbeat \ncomposite posts ok|error check-ins from \n22 workflows, in two groups — 16 \nGHA-`schedule:`-fired (image-cve-scan ",
 "points": [
 [
-11819,
+11820,
 536
 ],
 [
-12329,
+12328,
 601
 ],
 [
-13769,
+13761,
 786
 ],
 [
-13794,
+13786,
 788
 ],
 [
-13895,
+13889,
 795
 ],
 [
-14149,
+14147,
 784
 ],
 [
@@ -31388,7 +31388,7 @@
 ]
 ],
 "labelBBox": {
-"x": 13795,
+"x": 13787,
 "y": 678,
 "width": 252,
 "height": 106
@@ -33143,31 +33143,31 @@
 642
 ],
 [
-17686,
+17685,
 685
 ],
 [
-14286,
+14278,
 613
 ],
 [
-14084,
+14076,
 677
 ],
 [
-14002,
+13994,
 703
 ],
 [
-14006,
+13998,
 762
 ],
 [
-13924,
+13916,
 788
 ],
 [
-13888,
+13880,
 799
 ],
 [
@@ -33245,15 +33245,15 @@
 766
 ],
 [
-12884,
+12879,
 678
 ],
 [
-12925,
+12920,
 677
 ],
 [
-13048,
+13043,
 675
 ],
 [
