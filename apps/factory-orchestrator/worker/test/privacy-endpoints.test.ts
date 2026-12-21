@@ -36,10 +36,12 @@ import { MAIN_GUARD_HMAC_DOMAIN } from "../src/main-guard-do.ts";
 import { buildSentryCompatibleEvent } from "../src/telemetry.ts";
 import {
   BoundedNonceStore,
-  CloudflareOrchestratorAdapter,
-  FactoryRunWorkflow,
   createCanonicalHmacHeader,
   verifyCanonicalHmacHeader,
+} from "../../contract/canonical-hmac.ts";
+import {
+  CloudflareOrchestratorAdapter,
+  FactoryRunWorkflow,
   type WorkflowStepPort,
 } from "../src/workflow.ts";
 import {
@@ -49,6 +51,7 @@ import {
   InMemoryRunStateRepository,
   InMemoryTelemetrySink,
   MemStorage,
+  signedRunnerFetcher,
 } from "./helpers.ts";
 
 const WORKER_ORIGIN = "https://factory.internal";
@@ -212,6 +215,7 @@ describe("EC-4 Worker Privacy Endpoints (/v1/privacy/tenants/:tenantId/{erase,ex
       status: "ok",
       surface: "factory-orchestrator-gate2",
       mode: "staging-qualified",
+      dispatchMode: "staging_sink",
     });
   });
 
@@ -1356,9 +1360,7 @@ describe("EC-4 Worker Privacy Endpoints (/v1/privacy/tenants/:tenantId/{erase,ex
       telemetry,
       isTenantErased: (t) => store.isTenantErased(t),
       nowMs: () => clock.nowMs(),
-      tunnelFetcher: {
-        fetch: async () => new Response(null, { status: 202 }),
-      },
+      tunnelFetcher: signedRunnerFetcher("dispatch-secret-32-chars-minimum"),
       runRepo: {
         createRun: async () => {},
         getRun: async () => ({
@@ -1414,6 +1416,7 @@ describe("EC-4 Worker Privacy Endpoints (/v1/privacy/tenants/:tenantId/{erase,ex
       },
       {
         do: async (_name, fn) => fn(),
+        sleep: async () => undefined,
         waitForEvent: async () => {
           // Simulate Art. 17 tombstone installed while workflow was parked in waitForEvent
           await store.installTenantTombstone("tenant-wake");

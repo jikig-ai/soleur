@@ -34,6 +34,27 @@ def find_tf_files(repo_root: Path) -> list[Path]:
     return files
 
 
+def check_no_tf_json(repo_root: Path, fails: list[str]) -> None:
+    """SA-B2: Terraform loads `*.tf.json`, but the inventory parses HCL only, so a JSON-form store
+    (or doppler_service_token) would escape MB-1/MB-5 and the wrapper arm's emptiness checks. The
+    unparsed form is refused over the same scan scope as find_tf_files (fail-closed)."""
+    # MUTATION-TARGET: MB-L23 start (*.tf.json refused: the inventory parses HCL only)
+    for base in ("apps", "infra"):
+        root = repo_root / base
+        if not root.is_dir():
+            continue
+        for dirpath, dirnames, filenames in os.walk(root):
+            dirnames[:] = sorted(d for d in dirnames if d not in _PKG_SKIP_DIRS)
+            for fn in sorted(filenames):
+                if fn.endswith(".tf.json"):
+                    rel = (Path(dirpath) / fn).relative_to(repo_root)
+                    fails.append(
+                        f"FAIL: {rel} is a *.tf.json Terraform file -> the encryption-posture inventory "
+                        "parses HCL only; declare it as .tf (a JSON-form store would escape MB-1/MB-5)"
+                    )
+    # MUTATION-TARGET: MB-L23 end
+
+
 def find_infra_files(repo_root: Path) -> list[Path]:
     """Every file under apps/*/infra/ — the R1 clause-(a) LUKS apparatus scope
     (cloud-init, bootstrap, OR cutover; any file, not just *.tf)."""
@@ -582,6 +603,114 @@ def _map_attr(m: tuple[str, str] | None, name: str) -> str | None:
         return None
     sites = [v for d, v in attr_sites(m[1], m[1], name) if d == 0]
     return sites[0] if len(sites) == 1 else None
+
+
+# --- CTO ruling F25 (#14326): count-gated, wrapper-minted key chain helpers ----------------------
+# Generic readers over the same (code, skeleton) views: top-level non-resource blocks (`locals`,
+# `variable "x"`), one `local.` hop, and a function call's argument list. Each returns None when it
+# cannot resolve exactly one thing, so a caller fails closed.
+
+
+def module_tf_files(f: Path, tf_files: list[Path]) -> list[Path]:
+    """The .tf files of the Terraform module (directory) that holds `f`, within the scan scope."""
+    return [p for p in tf_files if p.parent == f.parent]
+
+
+def top_blocks(f: Path, cache: dict, header: str) -> list[tuple[str, str]]:
+    """[(code_block, skeleton_block)] of every TOP-LEVEL block of `f` whose header matches `header`
+    (a multiline regex ending in `{`), matched on the comment-free code view; the header's first
+    character must be code on the skeleton too (a string or a comment cannot open a block)."""
+    key = (f, "top-blocks", header)
+    if key in cache:
+        return cache[key]
+    text = cache.get(f)
+    if text is None:
+        text = read_text(f)
+        cache[f] = text
+    code, skel = hcl_views(text)
+    out: list[tuple[str, str]] = []
+    for m in re.finditer(header, code, re.M):
+        start = m.end() - 1
+        if skel.count("{", 0, m.start()) != skel.count("}", 0, m.start()) or skel[start] != "{":
+            continue
+        word = re.match(r"\s*([A-Za-z_]+)", code[m.start() :])
+        if not word or skel[m.start() + word.start(1) : m.start() + word.end(1)] != word.group(1):
+            continue
+        depth = 0
+        i = start
+        while i < len(skel):
+            depth += (skel[i] == "{") - (skel[i] == "}")
+            if depth == 0:
+                break
+            i += 1
+        out.append((code[start : i + 1], skel[start : i + 1]))
+    cache[key] = out
+    return out
+
+
+def local_value(mod_files: list[Path], name: str, cache: dict) -> tuple[str, str] | None:
+    """(code, skeleton) of the ONE `name = ...` attribute across the module's `locals` blocks, or
+    None when it is defined zero times or more than once."""
+    hits: list[tuple[str, str]] = []
+    for f in mod_files:
+        for bc, bs in top_blocks(f, cache, r"^[ \t]*locals[ \t]*\{"):
+            codes = attr_sites(bc, bs, name, collapse=False)
+            skels = attr_sites(bs, bs, name, collapse=False)
+            for (d, vc), (_d, vs) in zip(codes, skels):
+                if d == 1:
+                    hits.append((vc.strip(), vs.strip()))
+    return hits[0] if len(hits) == 1 else None
+
+
+def unwrap_call(code: str, skel: str, fname: str) -> tuple[str, str] | None:
+    """(code, skeleton) of the argument text of `fname( ... )` when the WHOLE value is that one call
+    (nothing before the name, nothing after the matching parenthesis), else None."""
+    lead = len(skel) - len(skel.lstrip())
+    m = re.match(rf"{re.escape(fname)}\s*\(", skel[lead:])
+    if not m:
+        return None
+    open_idx = lead + m.end() - 1
+    depth = 0
+    for j in range(open_idx, len(skel)):
+        depth += (skel[j] == "(") - (skel[j] == ")")
+        if depth == 0:
+            if skel[j + 1 :].strip():
+                return None
+            return code[open_idx + 1 : j], skel[open_idx + 1 : j]
+    return None
+
+
+def split_args(code: str, skel: str) -> list[tuple[str, str]]:
+    """A call's argument text split at its top-level commas (counted on the skeleton); a trailing
+    comma adds no argument."""
+    parts: list[tuple[str, str]] = []
+    depth = 0
+    start = 0
+    for j, ch in enumerate(skel):
+        if ch in "([{":
+            depth += 1
+        elif ch in ")]}":
+            depth -= 1
+        elif ch == "," and depth == 0:
+            parts.append((code[start:j], skel[start:j]))
+            start = j + 1
+    if skel[start:].strip():
+        parts.append((code[start:], skel[start:]))
+    return parts
+
+
+def object_literal(code: str, skel: str) -> tuple[str, str] | None:
+    """(code, skeleton) of the inside of `{ ... }` when the WHOLE value is one object literal."""
+    s = skel.strip()
+    if not s.startswith("{"):
+        return None
+    m = _template_map(code, skel)
+    if m is None:
+        return None
+    lead = len(skel) - len(skel.lstrip())
+    if skel[lead + 1 + len(m[1]) + 1 :].strip():
+        return None
+    return m
 
 
 

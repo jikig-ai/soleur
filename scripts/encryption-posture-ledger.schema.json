@@ -85,21 +85,48 @@
             "attachment": { "type": "string", "minLength": 1 },
             "mapper": { "type": "string", "minLength": 1, "description": "The resolved /dev/mapper/<name> name; must match the luksOpen operand (after one level of ${VAR:-default} resolution) AND the mount/gate." },
             "apparatus": {
-              "description": "#9372/#9572: the repo-relative file under apps/*/infra/ that holds THIS volume's cryptsetup luksFormat and luksOpen. Only for an indexed ([each.key]) binding, where it is REQUIRED (resolving the mapper by name would reach a sibling volume's apparatus); a singleton row may not carry it. At most one row may pin a given file.",
+              "description": "#9372/#9572: the repo-relative file under apps/*/infra/ that holds THIS volume's cryptsetup luksFormat and luksOpen. Only for an indexed ([each.key]) or count-gated ([0]) binding, where it is REQUIRED (resolving the mapper by name would reach a sibling volume's apparatus); a singleton row may not carry it. At most one row may pin a given file. For a count-gated binding with a wrapper-minted key_chain (CTO ruling F25) the file sits under apps/<app>/host/ instead, installed by that directory's bootstrap.sh, which the consumer's cloud-init runcmd runs.",
               "type": "string",
               "minLength": 1
             },
             "key_chain": {
-              "description": "#9372/#9572: passphrase custody for a host that reads the key through a fresh-boot token. Only for an indexed binding, where it is REQUIRED; a singleton row may not carry it. It replaces the same-file random_password+doppler_secret pair check for that row.",
-              "type": "object",
-              "required": ["consumer", "token", "secret", "password"],
-              "additionalProperties": false,
-              "properties": {
-                "consumer": { "type": "string", "minLength": 1, "description": "The hcloud_server whose user_data carries the volume id and the token." },
-                "token": { "type": "string", "minLength": 1, "description": "The doppler_service_token the host reads the key with; its config must equal the secret's." },
-                "secret": { "type": "string", "minLength": 1, "description": "The doppler_secret holding the passphrase; its value must be <password>.result." },
-                "password": { "type": "string", "minLength": 1, "pattern": "^random_password\\.", "description": "The random_password this row claims; no password may be claimed by two luks rows." }
-              }
+              "description": "#9372/#9572 and CTO ruling F25 (#14326): passphrase custody for a host that reads the key through a token. REQUIRED for an indexed or count-gated binding; a singleton row may not carry it. It replaces the same-file random_password+doppler_secret pair check for that row. The lint picks the arm from the attachment's volume_id shape, never from this object: <volume>[each.key].id takes the first branch (a Terraform-managed doppler_service_token), <volume>[0].id takes the second (a token minted outside Terraform by a wrapper script); a key_chain of the other branch fails.",
+              "oneOf": [
+                {
+                  "type": "object",
+                  "required": ["consumer", "token", "secret", "password"],
+                  "additionalProperties": false,
+                  "properties": {
+                    "consumer": { "type": "string", "minLength": 1, "description": "The hcloud_server whose user_data carries the volume id and the token." },
+                    "token": { "type": "string", "minLength": 1, "description": "The doppler_service_token the host reads the key with; its config must equal the secret's." },
+                    "secret": { "type": "string", "minLength": 1, "description": "The doppler_secret holding the passphrase; its value must be <password>.result." },
+                    "password": { "type": "string", "minLength": 1, "pattern": "^random_password\\.", "description": "The random_password this row claims; no password may be claimed by two luks rows." }
+                  }
+                },
+                {
+                  "type": "object",
+                  "required": ["consumer", "custody", "token_variable", "template_keys", "secret", "password", "mint_script", "wrapper"],
+                  "additionalProperties": false,
+                  "properties": {
+                    "consumer": { "type": "string", "minLength": 1, "description": "The count-gated hcloud_server the attachment binds (server_id = <consumer>[0].id); its user_data reaches one templatefile() through base64gzip() and at most two local. hops." },
+                    "custody": { "const": "wrapper-minted", "description": "The host read token is minted outside Terraform; no doppler_service_token resource or doppler_secret(s) data source may exist in the consumer's module." },
+                    "token_variable": { "type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*$", "description": "The sensitive Terraform variable the token arrives through (TF_VAR_<name>, set by the wrapper)." },
+                    "template_keys": {
+                      "type": "object",
+                      "required": ["volume", "token"],
+                      "additionalProperties": false,
+                      "properties": {
+                        "volume": { "type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*$", "description": "The templatefile map key whose value is <volume>[0].id (whole value or true branch of one ternary)." },
+                        "token": { "type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*$", "description": "The templatefile map key whose value is exactly var.<token_variable>." }
+                      }
+                    },
+                    "secret": { "type": "string", "minLength": 1, "description": "The count-gated doppler_secret holding the passphrase; its value must be <password>[0].result and its project/config must equal the mint script's PROJECT/CONFIG literals." },
+                    "password": { "type": "string", "minLength": 1, "pattern": "^random_password\\.", "description": "The random_password this row claims; no password may be claimed by two luks rows." },
+                    "mint_script": { "type": "string", "minLength": 1, "description": "Repo-relative path of the mint script in <consumer module>/scripts/." },
+                    "wrapper": { "type": "string", "minLength": 1, "description": "Repo-relative path of the attended wrapper in <consumer module>/scripts/ that runs the mint script and sets TF_VAR_<token_variable>." }
+                  }
+                }
+              ]
             }
           }
         },

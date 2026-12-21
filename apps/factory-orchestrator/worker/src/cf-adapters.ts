@@ -21,7 +21,8 @@ import {
 } from "./contracts.ts";
 import type { QueueBindingPort, R2BucketPort, R2ListResultPort, R2ObjectPort } from "./compounding-pipeline.ts";
 import type { MainGuardStorage, MainGuardStorageTxn } from "./main-guard-do.ts";
-import type { NonceReplayStore, WorkflowStepPort } from "./workflow.ts";
+import type { NonceReplayStore } from "../../contract/canonical-hmac.ts";
+import type { WorkflowStepPort } from "./workflow.ts";
 
 export const CALLBACK_INBOX_HMAC_DOMAIN = "soleur-factory/v1/callback-inbox";
 
@@ -653,6 +654,7 @@ export function adaptCfWorkflowStep(cfStep: {
     name: string,
     options: { readonly type: string; readonly timeout?: string | number },
   ): Promise<{ readonly payload: T; readonly timestamp: Date; readonly type: string }>;
+  sleep(name: string, duration: number | string): Promise<void>;
 }): WorkflowStepPort {
   return {
     do<T>(name: string, fn: () => Promise<T>): Promise<T> {
@@ -666,6 +668,9 @@ export function adaptCfWorkflowStep(cfStep: {
         type: options.type,
         timeout: options.timeout,
       });
+    },
+    sleep(name: string, durationMs: number): Promise<void> {
+      return cfStep.sleep(name, durationMs);
     },
   };
 }
