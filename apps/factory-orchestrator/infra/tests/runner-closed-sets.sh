@@ -556,19 +556,25 @@ PINNED_KINDS = ("terraform", "provider")
 # the exact (file, canonical call text) entries of FILE_CALL_ALLOW, each at most its measured count; the arguments
 # match exactly, and the path literal each filesha256 argument names is pinned by FILE_PATH_LOCAL_ALLOW (the only
 # canonical lines that may assign those locals). Measured from the real tree on 2026-12-21: worker.tf:16 and
-# dispatch-sink.tf:16 (filesha256 of the Worker bundles), runner-host.tf:27 and :31 (templatefile, the cloud-init
+# dispatch-sink.tf:16 (filesha256 of the Worker bundles), runner-host.tf:29 and :38 (templatefile, the cloud-init
 # render at both arms). A drift and a load-bearing row per entry re-derive them.
 FILE_FUNCS_ALL = ("abspath", "file", "filebase64", "filebase64sha256", "filebase64sha512", "fileexists", "filemd5",
                   "fileset", "filesha1", "filesha512", "pathexpand")
 FILE_FUNCS_PINNED = ("filesha256", "templatefile")
 FILE_FUNC_RE = re.compile(r"(?<![\w.:-])(" + "|".join(FILE_FUNCS_ALL + FILE_FUNCS_PINNED) + r") ?\(")
+# The non-secret keys both cloud-init renders pass (runner-host.tf), canonical form.
+CLOUD_INIT_INPUT_KEYS = ('runner_commit_sha = local.runner_cloud_init_inputs.runner_commit_sha '
+                         'runner_base_image_digest = local.runner_cloud_init_inputs.runner_base_image_digest '
+                         'worker_origin = local.runner_cloud_init_inputs.worker_origin '
+                         'betterstack_ingest_host = local.runner_cloud_init_inputs.betterstack_ingest_host '
+                         'state_volume_id = local.runner_cloud_init_inputs.state_volume_id ')
 FILE_CALL_ALLOW = {
     ("dispatch-sink.tf", "filesha256(local.dispatch_sink_dist_file)"): 1,
     ("worker.tf", "filesha256(local.worker_dist_file)"): 1,
-    ("runner-host.tf", 'templatefile("${path.module}/runner-cloud-init.yml", merge(local.runner_cloud_init_inputs, '
-                       '{ runner_doppler_read_token = "UNMINTED" }))'): 1,
-    ("runner-host.tf", 'templatefile("${path.module}/runner-cloud-init.yml", merge(local.runner_cloud_init_inputs, '
-                       '{ runner_doppler_read_token = var.runner_doppler_read_token }))'): 1,
+    ("runner-host.tf", 'templatefile("${path.module}/runner-cloud-init.yml", { ' + CLOUD_INIT_INPUT_KEYS +
+                       'runner_doppler_read_token = "UNMINTED" })'): 1,
+    ("runner-host.tf", 'templatefile("${path.module}/runner-cloud-init.yml", { ' + CLOUD_INIT_INPUT_KEYS +
+                       'runner_doppler_read_token = var.runner_doppler_read_token })'): 1,
 }
 FILE_PATH_LOCAL_ALLOW = {
     ("variables.tf", 'worker_dist_file = "${path.module}/../worker/dist/index.js"'): 1,
@@ -971,12 +977,12 @@ ROOT_MUT = [
     # (c) provider and terraform blocks are pinned WHOLE (comment-stripped canonical body): endpoint redirection.
     ("R1r64_hcloud_provider_endpoint", {"main.tf": ('  token = coalesce(var.hcloud_token_factory, format("%064d", 0))\n', '  token    = coalesce(var.hcloud_token_factory, format("%064d", 0))\n  endpoint = "https://example.invalid/v1"\n')}, "provider hcloud block body is not the pinned text"),
     ("R1r65_cloudflare_provider_base_url", {"main.tf": ("  api_token = var.cf_factory_api_token\n", '  api_token = var.cf_factory_api_token\n  base_url  = "https://example.invalid/client/v4"\n')}, "provider cloudflare block body is not the pinned text"),
-    ("R1r66_backend_endpoints_redirect", {"main.tf": ("r2.cloudflarestorage.com", "example.invalid")}, "terraform block body is not the pinned text"),
+    ("R1r66_backend_endpoints_redirect", {"main.tf": ("66d4f93f7397f196544e9fe84c3557c2.r2.cloudflarestorage.com", "example.invalid")}, "terraform block body is not the pinned text"),
     ("R1r67_provider_block_in_runner_file", {"runner-host.tf": '\nprovider "random" {\n}\n'}, "provider random block body is not the pinned text"),
     # (c) lead decision: filesha256/templatefile only as the exact measured calls, path literals included.
     ("R1r69_new_filesha256_call_elsewhere", {"storage.tf": '\nlocals {\n  h = filesha256(local.worker_dist_file)\n}\n'}, "file-reading function filesha256() is refused"),
     ("R1r70_allowlisted_call_argument_changed", {"worker.tf": ("filesha256(local.worker_dist_file)", 'filesha256("/proc/self/environ")')}, "file-reading function filesha256() is refused"),
-    ("R1r71_allowlisted_templatefile_copied_to_non_runner_file", {"main.tf": '\nlocals {\n  t = templatefile("${path.module}/runner-cloud-init.yml", merge(local.runner_cloud_init_inputs, { runner_doppler_read_token = "UNMINTED" }))\n}\n'}, "file-reading function templatefile() is refused"),
+    ("R1r71_allowlisted_templatefile_copied_to_non_runner_file", {"main.tf": '\nlocals {\n  t = templatefile("${path.module}/runner-cloud-init.yml", { runner_doppler_read_token = "UNMINTED" })\n}\n'}, "file-reading function templatefile() is refused"),
     ("R1r72_pinned_path_literal_changed", {"variables.tf": ("../worker/dist/index.js", "../../../.env")}, "assigns a pinned file-path local off FILE_PATH_LOCAL_ALLOW"),
     ("R1r73_allowlisted_call_duplicated_in_its_file", {"worker.tf": '\nlocals {\n  d = filesha256(local.worker_dist_file)\n}\n'}, "allowlisted file-function call appears 2 times"),
     ("R1r68_comment_in_pinned_block_stays_clean", {"main.tf": ("provider \"doppler\" {\n", "provider \"doppler\" {\n  # a reviewed comment /* is not text */\n")}, None),
