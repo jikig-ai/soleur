@@ -16,6 +16,26 @@ lane: cross-domain
 
 Spec lacks valid lane: — defaulted to cross-domain (TR2 fail-closed).
 
+## Enhancement Summary
+
+**Deepened on:** 2026-12-21
+**Sections enhanced:** 9 (Phase 1, Phase 2, Phase 3, Phase 4, Guard Contract 1-3, Observability, Acceptance Criteria, Test Scenarios, Dependencies & Risks)
+**Research agents used:** general-purpose realism sweep (verify-the-negative + post-edit self-audit), soleur:engineering:research:repo-research-analyst (probe and regen feasibility), soleur:engineering:review:test-design-reviewer (guard harness adequacy), soleur:engineering:cto (rulings D1-D2)
+
+### Key Improvements
+
+1. The precondition probe now fits the sweeper's 300 s per-probe cap: a download-free NOT-YET path, bounded parallel downloads under a 240 s deadline, and a verdict taken only from `drift_violations` imported from regen, never from regen's overloaded exit 2 (CTO D2).
+2. `--workflow` is refused under `--drift-report` (which fetches nothing), and `RUN_MODE ... source=` is printed by every window-loading mode (CTO D1, superseding part of S5).
+3. Guard harnesses gain the capabilities their rows assumed: a jobs-API stub with pagination and must-skip rows, sentinel-byte checks for "refuse before output", a section 6 predicate run over fixtures (the real table has no empty override left), tab and 1 MiB `pipefail` fixtures, mirror-direction drift rows, and an enumerate seam for the probe test.
+4. A committed workflow-parity row replaces reliance on the one-time dry-run dispatch for regression protection.
+
+### New Considerations Discovered
+
+- Merging PR-A triggers the routine release workflows (`version-bump-and-release`, `web-platform-release`, `deploy-docs`, `codex-marketplace`) via the `plugins/soleur/**` edits; the earlier "no push filter matches" claim was wrong. A post-merge AC now verifies those runs.
+- Two further `suite-timings.tsv` readers (`debug-probe-residue-budget-13882.sh`, `pr-battery-gate-saving-9323.sh`) select by exact label and are unaffected by the stamp.
+- Regen prices the registered set, so a label missing from one window becomes a floor row, not a drift violation; the probe compares measured label sets itself.
+- The W=4 local-gate default is confirmed in code (`plugins/soleur/scripts/affected-tests.sh`, `SOLEUR_TEST_JOBS="${SOLEUR_TEST_JOBS:-4}"`).
+
 ## Overview
 
 #14252 asks for three things: strip comment-only `lock:test-all` derivations (AC3), confirm W=1 vs
@@ -40,7 +60,7 @@ The CTO agent ruled (2026-12-21, R1, after an advisor consult recommended the sa
   3. **Trigger for PR-B.** A follow-through tracker "PR-B serial-source precondition for #14252" with
      probe `scripts/followthroughs/serial-source-ready-14252.sh`; the sweeper closes it the day the
      monitor window prices and agrees with merge_group (CTO S6).
-- **PR-B — later, new branch off a main that contains PR-A, `Ref #14252` + follow-through directive:**
+- **PR-B — later, new branch off a main that contains PR-A, `Ref #14252` + its own AC4 follow-through directive on #14252:**
   the flip, the AC4 follow-through probe, and the 5+5 interleaved W=1 vs W=2 A/B record. It opens only
   once the precondition tracker closes. Its spec is recorded in `## PR-B Hand-off`.
 
@@ -150,9 +170,9 @@ Functional-discovery (3/3 registries): no community skill or agent overlaps.
 ### Phase 1 — AC3: comment-only `lock:test-all` (tests first)
 
 1. In `scripts/lib/test-suite-lanes.test.sh` (CTO Q5, S1, S2):
-   - **Section 8** (five synthetic fixtures in one `mktemp -d`, removed by extending the existing EXIT trap — never a second `trap ... EXIT`, which would replace section 7's): `comment-only.sh` (`# Auto-globbed by test-all.sh`) -> `""`; `indented.sh` (four spaces, then `# see scripts/test-all.sh`) -> `""`; `code.sh` (`bash "$REPO_ROOT/scripts/test-all.sh" --enumerate`) -> contains `lock:test-all`; `trailing.sh` (`echo hi  # test-all.sh`) -> contains `lock:test-all`; `mixed.sh` (a comment line mentioning test-all.sh, then a code line mentioning it) -> contains `lock:test-all`.
+   - **Section 8** (five synthetic fixtures in one `mktemp -d`, removed by extending the existing EXIT trap — never a second `trap ... EXIT`, which would replace section 7's): `comment-only.sh` (`# Auto-globbed by test-all.sh`) -> `""`; `indented.sh` (four spaces, then `# see scripts/test-all.sh`) -> `""`; `code.sh` (`bash "$REPO_ROOT/scripts/test-all.sh" --enumerate`) -> contains `lock:test-all`; `trailing.sh` (`echo hi  # test-all.sh`) -> contains `lock:test-all`; `mixed.sh` (a comment line mentioning test-all.sh, then a code line mentioning it) -> contains `lock:test-all`. Two harness fixtures beyond S2's five (test-design review): `tabbed.sh` (a TAB, then `# test-all.sh`) -> `""`, which kills a `^ *#` predicate; `large.sh` (the code-line mention on line 2, then ~1 MiB of filler), derived under `set -o pipefail` -> contains `lock:test-all`, which kills the `grep -v | grep -q` pipe form (a small fixture fits the pipe buffer and never trips SIGPIPE). The section counts fixtures checked and asserts the count is 7 (the `PASSES` floor counts `pass()` calls, not fixtures).
    - **Section 8b** (population census, no second copy of the predicate): run `_lane_derive` over every label the section-1 census resolves, print `lock_census locked=<n> total=<m>` for the PR body, assert `locked >= 1` and `total` equals the section-1 count.
-   - **Section 6 rewrite** (S1): for each `lane_declare` entry with an empty token set, compute the RAW derivation (call `_lane_derive` on the file directly, bypassing the override table); fail if it is empty (redundant override) or contains `lock:test-all` (masks a real code-line dependency), and fail if the entry's reason does not name the token it clears (`repo:index`, `cpu:pool` or `artifact:_site`).
+   - **Section 6 rewrite** (S1): for each `lane_declare` entry with an empty token set, compute the RAW derivation (call `_lane_derive` on the file directly, bypassing the override table); fail if it is empty (redundant override) or contains `lock:test-all` (masks a real code-line dependency), and fail if the entry's reason does not name a token the raw derivation actually produced (`repo:index`, `cpu:pool` or `artifact:_site`). Implement the check as one function taking label, tokens, reason and file, run it over the real table (zero empty entries after this PR, so the real-table loop alone would check nothing) AND over fixtures that bypass `argv_of`: must-PASS (raw `repo:index` only, reason names `repo:index`); must-FAIL redundant (raw empty), lock-masking (raw contains `lock:test-all`), reasonless, and wrong-token (raw `repo:index`, reason names `cpu:pool`).
    - Raise the dispatch floor 9 -> 11; update the header's section list.
    - Run it against the UNMODIFIED classifier: section 8 (comment-only, indented) and section 6 (the `git-data-root-token-census` override is lock-masking today) must FAIL; quote the failing lines in the PR body.
 2. `scripts/lib/test-suite-lanes.sh`: in `_lane_derive`, read the stripped body once into a function-local variable and test that — `local _body; _body="$(grep -vE '^[[:space:]]*#' "$f" 2>/dev/null || true)"; grep -qE 'test-all\.sh' <<<"$_body" && toks+="lock:test-all "` (no `grep | grep -q` pipe in a sourced function under `pipefail`; `local` because the lib is sourced into test-all.sh, workflow-consumer-suites.sh and the lanes test, which itself uses `_body`). The other three signals (`repo:index`, `cpu:pool`, `artifact:_site`) are unchanged and still match comments.
@@ -160,31 +180,32 @@ Functional-discovery (3/3 registries): no community skill or agent overlaps.
 4. `scripts/workflow-consumer-suites.test.sh`: `pstub` token line becomes `printf ': scripts/test-all.sh  # fixture: a code-line mention, so the lanes lib derives lock:test-all\n'`; doc comment: "`token` carries test-all.sh on a no-op code line".
 5. Rewrite the two fix-it texts that prescribe "a reasoned `lane_declare` override" for a false-positive `lock:test-all` (S1): the `census-wall-over-budget` message in `scripts/workflow-consumer-suites.sh` and the matching sentence in `plugins/soleur/skills/ship/references/ready-run-wait.md`. New remedy: move the test-all.sh mention off a code line, or move the heaviest long-pole row to `exclude` with `cost: <ms> ms`; never raise `CENSUS_WALL_MS`. Keep the `census-wall-over-budget ms=<n> limit_ms=<L>` prefix (S38 pins it).
 6. Run (priced durations from `scripts/suite-durations.tsv`): `bash scripts/lib/test-suite-lanes.test.sh` (~5 s), `bash scripts/test-all-parallel-contention.test.sh` (~15 s), `bash scripts/test-all-parallel-benchmark.test.sh` (~6 s), `bash scripts/lib/test-selection-cache.test.sh` (~2 s), `bash plugins/soleur/scripts/affected-tests.test.sh` (~34 s), `bash scripts/test-all-parallel-scheduler.test.sh` (~64 s), `bash scripts/pre-push-ratchet-lane.test.sh` (~108 s), `bash scripts/workflow-consumer-suites.test.sh` (~168 s), and every suite that reads `ready-run-wait.md` (`git grep -l ready-run-wait -- '*.test.*'`; today 9 suites under `plugins/soleur/`). Record `bash scripts/workflow-consumer-suites.sh --census-check` wall before and after (#14136 recorded 143,755 ms against a 142,000 ms limit; removing false locks should lower it).
-7. **The changed default path (C4).** Since #12013 the `soleur:ship`/`soleur:work` affected gate hands the runner `SOLEUR_TEST_JOBS=4` itself, so AC3 changes every pipeline's local gate. Before marking PR-A ready, run `SOLEUR_TEST_JOBS=4 bash scripts/test-all.sh scripts` twice on the final head and record pass/fail and wall time of each in the PR body. A suite that newly flakes because it lost a lock gets an explicit `lane_declare` with a reason citing the run.
+7. **The changed default path (C4).** The `soleur:ship`/`soleur:work` affected gate hands the runner `SOLEUR_TEST_JOBS=4` itself (`plugins/soleur/scripts/affected-tests.sh`, the `SOLEUR_TEST_JOBS="${SOLEUR_TEST_JOBS:-4}"` call; #12013), so AC3 changes every pipeline's local gate. Before marking PR-A ready, run `SOLEUR_TEST_JOBS=4 bash scripts/test-all.sh scripts` twice on the final head and record pass/fail and wall time of each in the PR body. A suite that newly flakes because it lost a lock gets an explicit `lane_declare` with a reason citing the run.
 
 ### Phase 2 — `jobs=N` stamp
 
 1. `_emit_bytes_probe` appends `\tjobs=<_pj_jobs>` to the `__run_boundary_start__` row only (end row unchanged). `_pj_jobs` is the EFFECTIVE width (set once, after every fallback; `1` on any serial fallback), never the requested `SOLEUR_TEST_JOBS`.
-2. Boundary-row consumers were checked in plan review: `regenerate-shard-manifest.py` (`merge_tsv`), `scripts/lib/test-weight-drift.sh`, `scripts/watch-shard-balance-11564.sh`, `scripts/followthroughs/ci-leg-balance-9232.sh` all skip the row by a first-field prefix match, so an appended field is safe. Extend the `scripts/test-all-weight-drift.test.sh` boundary fixture with the new field as the regression pin.
-3. `scripts/test-all-parallel-scheduler.test.sh`: one arm asserting the timing log's start row — engaged under `SOLEUR_TEST_JOBS=2`: the stamp equals the `width=N` of that run's own `mode engaged` banner (not a literal 2: `_pj_resolve_run_mode` narrows on a small host); fallback (the lanes-lib-unavailable arm): `jobs=1`; `SOLEUR_TEST_JOBS` unset: `jobs=1`.
+2. Boundary-row consumers were checked in plan review: `regenerate-shard-manifest.py` (`merge_tsv`), `scripts/lib/test-weight-drift.sh`, `scripts/watch-shard-balance-11564.sh`, `scripts/followthroughs/ci-leg-balance-9232.sh` all skip the row by a first-field prefix match, so an appended field is safe. Two further readers of `suite-timings.tsv` select rows by one exact suite label (`scripts/followthroughs/debug-probe-residue-budget-13882.sh`, `scripts/followthroughs/pr-battery-gate-saving-9323.sh`), so a boundary row never matches them; confirm the 9323 parse at implementation time. Extend the `scripts/test-all-weight-drift.test.sh` boundary fixture with the new field as the regression pin.
+3. `scripts/test-all-parallel-scheduler.test.sh`: one arm asserting the timing log's start row — engaged under `SOLEUR_TEST_JOBS=2`: the banner is present with N >= 2 (otherwise an explicit SKIP line naming host capacity, never a vacuous pass) and the stamp equals that `width=N` (not a literal 2: `_pj_resolve_run_mode` narrows on a small host); the fallback arm writes a real timing file (today's A6 arm logs to `/dev/null`); fallback (the lanes-lib-unavailable arm): `jobs=1`; `SOLEUR_TEST_JOBS` unset: `jobs=1`.
 
 ### Phase 3 — Serial-only pricing and the serial source
 
 1. `scripts/regenerate-shard-manifest.py`:
    - **Stamp parse.** There is no single window loader: fetched runs go through `fetch_timings_from_run`, local dirs through `fetch_timings_from_dir`, and both feed `merge_tsv`, which skips `__run_boundary*` rows and collapses files into `{label: max_ms}`. Parse `jobs=` from the `__run_boundary_start__` row inside `merge_tsv` (the one place every file passes through) and return it per file; both fetchers collect the widths per run or dir. Absent stamp = legacy serial (`jobs=1`): every merge_group and monitor artifact before PR-A is serial because neither workflow has ever set `SOLEUR_TEST_JOBS`. A malformed stamp (empty, non-integer, or `0`) counts as not serial (S3). A file with several start rows is not serial if any of them is (cannot happen today: test-all.sh runs `export -n TEST_TIMING_LOG`). The one unstamped parallel population is #14131's A/B dispatches on the deleted `ab-14131-*` branches (artifacts expire ~2026-12-30); no fetched population can contain them, and the runbook warns against passing their directories via `--timings-dir`.
-   - **Refusal (one predicate, S3/C3).** `--write` and `--durations-out` die before opening any output when any file in the window is not effectively `jobs=1`. The message lists each offending run id or dir with its `jobs=` value, gives the remedy for the input mode in use (fetch: `--workflow main-health-monitor.yml`; `--timings-dir`: pass serial dirs only), and names `knowledge-base/engineering/operations/runbooks/ci-test-scripts-sharding.md`.
-   - **`--drift-report`** never refuses; it prints `RUN_MODE <group> jobs=<sorted distinct widths> source=<workflow or timings-dir> files=<n>`.
-   - **`--workflow`** (default `ci.yml`; closed allow-list `ci.yml`, `main-health-monitor.yml`; anything else refused) is passed to `green_main_runs(workflow=...)`. Refused with `--group infra` and with `--incremental`; accepted with `--drift-report` (S5). Under `main-health-monitor.yml`, `--event auto` resolves to `--branch main --event workflow_dispatch`, and an explicit `--event merge_group` or `push` is refused (C2). A monitor run qualifies when it completed, every `test-scripts` (or `test-scripts-heavy`) matrix job concluded `success` (jobs API), and 12/12 (or 3/3) artifacts are present; the whole-run conclusion is ignored (C1). Dry-run dispatches are accepted (identical suites). Leg counts stay read from ci.yml's matrices; assert the monitor's matrices match (`read_ci_leg_count` already parses the monitor's job blocks).
-2. `plugins/soleur/test/regenerate-shard-manifest.test.sh`: the Guard 2 rows (see Guard Contract).
+   - **Refusal (one predicate, S3/C3).** `--write` and `--durations-out` die before opening any output when any file in the window is not effectively `jobs=1`. The message starts with the fixed prefix `refusing to price from a non-serial window:` (the Guard 2 rows anchor on it), then lists each offending run id or dir with its `jobs=` value, gives the remedy for the input mode in use (fetch: `--workflow main-health-monitor.yml`; `--timings-dir`: pass serial dirs only), and names `knowledge-base/engineering/operations/runbooks/ci-test-scripts-sharding.md`.
+   - **`RUN_MODE`** (D1): every window-loading mode prints `RUN_MODE <group> jobs=<sorted distinct widths> source=<ci.yml|main-health-monitor.yml|timings-dir> files=<n>` — on stdout for `--drift-report` (which never refuses a non-serial window and always reads `source=timings-dir`, since it fetches nothing), on stderr for the fetch and price paths.
+   - **`--workflow`** (default `ci.yml`; closed allow-list `ci.yml`, `main-health-monitor.yml`; anything else refused) is passed to `green_main_runs(workflow=...)`. Refused with `--group infra`, with `--incremental`, and with `--drift-report` (D1, same report-mode-fetches-nothing wording as `--event`). Under `main-health-monitor.yml`, `--event auto` resolves to `--branch main --event workflow_dispatch`, and an explicit `--event merge_group` or `push` is refused (C2). A monitor run qualifies when it completed, every `test-scripts` (or `test-scripts-heavy`) matrix job concluded `success` (jobs API), and 12/12 (or 3/3) artifacts are listed and unexpired (artifacts-list API, no download); the whole-run conclusion is ignored (C1). The selector drops `--status success` for `--status completed` plus that check, and lives in ONE function (e.g. `qualifying_runs(workflow, group, n)`) that regen's fetch path calls and the precondition probe imports, so qualification has one copy. Cost: one jobs call and one artifacts-list call per candidate examined (~5-6 typical, at most the candidate cap). Dry-run dispatches are accepted (identical suites). Leg counts stay read from ci.yml's matrices; assert the monitor's matrices match (`read_ci_leg_count` already parses the monitor's job blocks).
+2. `plugins/soleur/test/regenerate-shard-manifest.test.sh`: the Guard 2 rows (see Guard Contract), plus one workflow-parity row read from the real files, so the one-time dry-run evidence has a committed regression check: the monitor's upload names match regen's artifact pattern, `TEST_TIMING_LOG` is set on both monitor scripts runner steps, the monitor's `actions/upload-artifact` SHA equals ci.yml's, `read_ci_leg_count` returns the same leg counts for both workflows (12 and 3 today), and the monitor sets no `SOLEUR_TEST_JOBS`. Capture regen output to a file and grep the file; never `regen ... | grep -q` under ignored SIGPIPE.
 3. `.github/workflows/main-health-monitor.yml`: on the runner step of `test-scripts` and `test-scripts-heavy`, add `TEST_TIMING_LOG: ${{ runner.temp }}/suite-timings.tsv`, and an `if: always()` upload step named exactly as ci.yml's (`suite-timings-scripts-${{ strategy.job-index }}`, `suite-timings-scripts-heavy-${{ strategy.job-index }}`; `retention-days: 14`; `if-no-files-found: warn`), pinned to the same `actions/upload-artifact` SHA ci.yml uses. Artifact names are run-scoped, so they cannot collide with ci.yml's, and the report job downloads only `monitor-leg-*`. Do not set `SOLEUR_TEST_JOBS`. Run every suite that reads `main-health-monitor.yml` (`git grep -l main-health-monitor -- '*.test.*' scripts plugins tests`) and the workflow-consumer lane for the edited workflow.
 4. Validate on the branch: `gh workflow run main-health-monitor.yml --ref feat-one-shot-14252-test-jobs-2-and-lane-comment-fix -f dry_run=true` (files no tracker, sends no heartbeat), arm a Monitor until-loop on completion (the dry run shares the `main-health-monitor-dry-run` concurrency group; a run cancelled while pending is re-dispatched, not read), then confirm 12 `suite-timings-scripts-<k>` + 3 `suite-timings-scripts-heavy-<k>` artifacts, each start row stamped `jobs=1`, and that `python3 scripts/regenerate-shard-manifest.py --drift-report --group light --timings-dir <the 12 dirs>` prints `RUN_MODE light jobs=1 source=timings-dir files=12` and `GROUP_SHAPE light <n> 12` (n = the head's light count, 875 today).
 
 ### Phase 4 — Precondition probe, records and hand-off
 
 1. **Precondition probe (CTO S6, S4).** `scripts/followthroughs/serial-source-ready-14252.sh` + `scripts/followthroughs/serial-source-ready-14252.test.sh`, registered with `run_suite` in `scripts/test-all.sh`, its affected edges in `scripts/lib/test-affected-paths.sh`, then `python3 scripts/regenerate-shard-manifest.py --incremental --write`. Contract (`ci-leg-balance-9232.sh` template, `secrets=GH_TOKEN`):
-   - Window M: the newest 5 qualifying main-health-monitor runs (C1). Window G: the newest 5 green merge_group ci.yml runs whose light artifacts are all effectively `jobs=1`.
-   - It prices each window with `regenerate-shard-manifest.py --group light --durations-out` (M with `--workflow main-health-monitor.yml`) and compares both ways (each table as `--baseline-durations` against the other) with the existing drift rule (no row over 1.5x and over 10 s; total within 10%). The label sets must be equal except labels whose registration differs between the two windows' newest head SHAs (`bash scripts/test-all.sh --enumerate-commands scripts` at each, from a `git worktree` or `git show` read), each listed.
-   - Exit 0 = both windows full and agreeing (the sweeper closes the tracker; the closing comment carries both windows' run ids). 2 = NOT YET (fewer than 5 qualifying monitor runs). 1 = the windows disagree (comment the offending rows; stays open). 3 = gh/API failure. 78 = refused under xtrace. Never 0 on an empty or partial window.
+   - Runtime contract (CTO D2): the sweeper kills a probe at `FT_PROBE_TIMEOUT` = 300 s (`scripts/sweep-followthroughs.sh`) and the convention treats a slow probe as a probe defect. Skeleton from `scripts/followthroughs/ci-leg-balance-9232.sh` (xtrace refusal, `GH_TOKEN` check, hardcoded `REPO=jikig-ai/soleur` because the launcher forwards no `GH_REPO`); resolve repo scripts from the probe's own dir (`ci-push-dedupe-soak-9512.sh` pattern).
+   - **Cheap pass (no downloads).** Import regen via importlib (it has a `__main__` guard) and call its qualification function: window M = newest 5 qualifying main-health-monitor runs (C1); window G = newest 5 green merge_group ci.yml runs with 12/12 unexpired light artifacts. Fewer than 5 in either -> exit 2. Most sweeps end here after a few API calls.
+   - **Deciding pass.** Download the 10 runs' light artifacts with parallelism 4, each download under its own timeout, all under a 240 s internal deadline, into per-run dirs; run regen `--group light --durations-out <tmp> --timings-dir <dirs>` once per window (each must exit 0 — a non-zero regen exit is never read as a verdict). Compare the two tables both ways by calling the imported `drift_violations` (each table as baseline of the other; existing rule: no row over 1.5x and over 10 s, total within 10%). The label sets must be equal except labels whose registration differs between the two windows' newest head SHAs: when the SHAs differ, `git archive <sha> | tar -x -C <dir>` (full tree; the sweeper checks out with fetch-depth 0) and `bash scripts/test-all.sh --enumerate-commands scripts` there (~3 s each; keep `SUITE_COMMAND` rows), each such label listed.
+   - Exit 0 = both windows full and agreeing (the sweeper closes the tracker; the closing comment carries both windows' run ids). 2 = NOT YET (fewer than 5 qualifying runs, or artifacts expired mid-sweep). 1 = the windows disagree (comment the offending rows; stays open). 3 = gh/API failure, download failure, non-zero regen exit, or the 240 s deadline. 78 = refused under xtrace. Never 0 on an empty or partial window.
 2. **ADR-240 amendment** via `soleur:architecture` (amend, not a new ADR): shard pricing stays serial; the run mode is stamped in suite-timings; regen refuses non-serial price windows and reports `RUN_MODE` on drift reports; `main-health-monitor.yml` is the serial price source once ci.yml runs W>1, qualifying runs by scripts-job conclusion. Alternatives: adopt W=2 prices (rejected: `DRIFT_TOTAL_PCT = 0.10` against +18.2% inflation measured in #14131, plus more 600 s cap crossings); a serial emitter with no stamp (rejected: nothing stops a W=2 window being priced by accident).
 3. Runbooks: `knowledge-base/engineering/operations/runbooks/ci-test-scripts-sharding.md` — the stamp, the refusal message and both remedies, `RUN_MODE ... source=`, `--workflow main-health-monitor.yml` in the regen recipe (mandatory once ci.yml is parallel), that same-named artifacts of the two workflows are told apart only by run id, the `ab-14131-*` `--timings-dir` warning, and the AC3 change (comments no longer derive `lock:test-all`; the other three signals still do). `knowledge-base/engineering/operations/runbooks/local-gate-parallel-mode.md` — drop the closed #14159 from the CI row's blocker list; name the precondition tracker and #14252 (C4).
 4. **Tracker and comments (ship phase).** File the follow-through tracker "PR-B serial-source precondition for #14252" (labels `follow-through`, `domain/engineering`, `chore`; milestone of #14252) whose body states the close criteria above, points at this plan's `## PR-B Hand-off` and `decision-challenges.md`, carries the verbatim resume prompt `/soleur:one-shot #14252 PR-B: flip SOLEUR_TEST_JOBS=2 per the PR-B Hand-off in knowledge-base/project/plans/<archived plan path>`, and ends with the directive `<!-- soleur:followthrough script=scripts/followthroughs/serial-source-ready-14252.sh earliest=<filing ISO time> secrets=GH_TOKEN -->` (before merge the probe reports NOT YET: no merged monitor run carries artifacts). Comment on #14252: the split, PR-A's scope, the tracker link (no directive on #14252 until PR-B). Comment on #14478: once ci.yml is parallel its regen must use `--workflow main-health-monitor.yml` (or the newest serial merge_group runs while they remain serial).
@@ -213,7 +234,7 @@ Q3, Q7, Q8, R2-R4, C6 and S4-S5 of
 | Adopt W=2 merge_group timings as prices | Blocked by the 10% total-growth drift gate and the 600 s cap (CTO Q6). |
 | Rely on the weekly shard-balance watch for AC4 | Absolute bound already fails at W=1; mode-blind (CTO Q7). |
 
-Nothing here is deferred without a tracker: PR-B is tracked by #14252 (stays open); the rebalance by #14478.
+Nothing here is deferred without a tracker: PR-B is tracked by #14252 (stays open) and triggered by the precondition follow-through tracker PR-A files; the rebalance by #14478.
 
 ## Architecture Decision (ADR/C4)
 
@@ -249,7 +270,7 @@ liveness_signal:
 
 error_reporting:
   destination: "GitHub Actions job status (ci.yml required test aggregator; main-health-monitor report job); regenerate-shard-manifest.py stderr; follow-through sweeper comments on the precondition tracker"
-  fail_loud: "refusing to price from a window with a run that is not jobs=1: <run id> jobs=<n> ... (remedy for this input mode; see ci-test-scripts-sharding.md)"
+  fail_loud: "refusing to price from a non-serial window: <run id or dir> jobs=<n> ... (remedy for this input mode; see ci-test-scripts-sharding.md)"
 
 failure_modes:
   - mode: "a W>1 timing window is priced into suite-durations.tsv"
@@ -267,8 +288,8 @@ logs:
   retention: "14 days for artifacts (retention-days: 14); run logs per repo default; issue comments indefinitely"
 
 discoverability_test:
-  command: "grep -o -e 'refusing to price from a window with' scripts/regenerate-shard-manifest.py"
-  expected_output: "refusing to price from a window with"
+  command: "grep -o -m1 -e 'RUN_MODE' scripts/regenerate-shard-manifest.py"
+  expected_output: "RUN_MODE"
 ```
 
 ## Guard Contract
@@ -288,9 +309,12 @@ discoverability_test:
 | 3 | Drop every line containing `#` (loses trailing-comment code lines) | RED: section 8 trailing |
 | 4 | Test only the first line that mentions test-all.sh | RED: section 8 mixed |
 | 5 | Delete the derivation line (never `lock:test-all`) | RED: section 8 code, trailing, mixed; 8b `locked >= 1` |
-| 6 | Section 8/8b iterate zero fixtures or labels (own dispatch) | RED: the `PASSES < 11` floor and 8b's `total` equal to the section-1 count |
+| 6 | Section 8/8b iterate zero fixtures or labels (own dispatch) | RED: section 8's fixture count == 7 and 8b's `total` equal to the section-1 count |
 | 7 | Re-add the `git-data-root-token-census` empty override, or add an empty override on a suite with a code-line mention | RED: section 6 (redundant or lock-masking) |
-| 8 | An empty override whose reason names no token | RED: section 6 reason check |
+| 8 | An empty override whose reason names no token, or names a token the raw derivation did not produce | RED: section 6 reasonless and wrong-token fixtures |
+| 9 | Predicate `^ *#` (spaces only) | RED: section 8 tabbed |
+| 10 | `grep -vE ... "$f" \| grep -qE 'test-all\.sh'` pipe under `pipefail` | RED: section 8 large (SIGPIPE on the producer) |
+| 11 | Delete section 6's check body | RED: the must-FAIL fixtures (the real table has no empty entry left) |
 
 **Harness rows:** (H1) Make section 6 read tokens through `lane_tokens_for` (which honours the override) instead of `_lane_derive` on the file — the override then hides its own raw derivation and row 7 stays green; RED on row 7 under the real harness proves section 6 bypasses the table. (H2) Must-PASS non-canonical input: a fixture empty override on a suite whose raw derivation is only `repo:index` from a comment, with a reason naming `repo:index`, passes section 6.
 
@@ -307,15 +331,17 @@ discoverability_test:
 | # | Mutation | Expected |
 |---|---|---|
 | 1 | Delete the refusal | RED: the `jobs=2` `--timings-dir` window writes |
-| 2 | Check only the first file of the window | RED: window `[jobs=1, jobs=2]` writes |
-| 3 | Refuse on `--write` but not `--durations-out` | RED: the `--durations-out` row, which also asserts the output file does not exist after the refusal |
-| 4 | Refuse only in `fetch_timings_from_dir` | RED: the gh stub serves a `jobs=2` artifact zip and `--runs 1 --write` must refuse |
+| 2 | Check only the first file of the window | RED: two shapes — two `--timings-dir` args, and one dir with two artifact subdirs — with `jobs=2` in the one that sorts last (`sorted()` puts `-12` before `-2`) |
+| 3 | Refuse on `--write` but not `--durations-out`, or open an output before refusing | RED: the `--durations-out` row pre-seeds the manifest and the `--durations-out` file with sentinel bytes and asserts both are byte-identical after the refusal |
+| 4 | Refuse only in `fetch_timings_from_dir` | RED: the gh stub serves a `jobs=2` artifact zip and both `--runs 1 --write` and `--run <id> --write` must refuse (separate branches in `main()`) |
 | 5 | Stamp the requested `SOLEUR_TEST_JOBS` instead of the effective `_pj_jobs` | RED: scheduler fallback arm must stamp `jobs=1` |
 | 6 | Refuse on `--drift-report` too | RED: the W=2 drift-report row must print `RUN_MODE light jobs=2 source=timings-dir` and leg rows |
 | 7 | Treat a malformed stamp (`jobs=`, `jobs=x`, `jobs=0`) as serial | RED: malformed-stamp row refuses |
 | 8 | Select monitor runs by whole-run `success` | RED: stub run with a red `test-infra` job and green scripts jobs must price (C1) |
 | 9 | Pass `--event merge_group` through under the monitor workflow | RED: the stub asserts the full gh argv (`--workflow main-health-monitor.yml --branch main --event workflow_dispatch`) (C2) |
-| 10 | Accept any `--workflow` value | RED: `--workflow deploy.yml` refused; `--group infra` and `--incremental` with `--workflow` refused |
+| 10 | Accept any `--workflow` value | RED: `--workflow deploy.yml` refused; `--group infra`, `--incremental` and `--drift-report` with `--workflow` refused (D1) |
+| 11 | Qualify every completed monitor run | RED: must-skip rows — a red or cancelled `test-scripts` leg; a red `test-scripts-heavy` leg with green light legs (kills a prefix match on `test-scripts`); 11/12 artifacts; a red leg on page 2 of the jobs API (the monitor has ~25+ jobs; the stub paginates) |
+| 12 | Print `RUN_MODE` only under `--drift-report` | RED: a fetch-path row asserts stderr carries `RUN_MODE light jobs=1 source=main-health-monitor.yml` |
 
 **Harness rows:** (H1) a fixture with `jobs=2` on the END boundary row only must not count as W=2 — proves the test reads the start row. (H2) Must-PASS: a legacy unstamped serial window (today's artifact shape) still writes.
 
@@ -325,7 +351,7 @@ discoverability_test:
 
 **Property.** `scripts/followthroughs/serial-source-ready-14252.sh` exits 0 only when both windows hold 5 qualifying runs with complete artifacts and agree both ways under the S4 label rule.
 
-**Assembly.** One probe, one exit site for 0; window selection reuses regen's `--workflow` path (Guard 2) so qualification is not re-implemented.
+**Assembly.** One probe, one exit site for 0. Run qualification and drift thresholds are imported from regen (its qualification function and `drift_violations`), never re-implemented, so Guard 2's selection and this probe cannot diverge; regen's exit status is never a verdict input.
 
 **Mutation matrix.**
 
@@ -333,13 +359,18 @@ discoverability_test:
 |---|---|---|
 | 1 | Exit 0 when the monitor window is empty | RED: zero-runs row expects 2 |
 | 2 | Accept 4 qualifying runs | RED: four-runs row expects 2 |
-| 3 | Compare one way only (monitor as candidate) | RED: a monitor window 20% lower than merge_group expects 1 |
-| 4 | Ignore missing labels | RED: a monitor leg missing two labels (registration unchanged) expects 1 |
+| 3 | Compare one way only (either direction) | RED: two mirror rows — a monitor window 20% lower than merge_group expects 1, and 20% higher expects 1 (the drift rule flags growth only, so each direction needs its own row) |
+| 4 | Ignore missing labels | RED: a monitor leg missing two labels (registration unchanged) expects 1. Regen prices the registered set, so a missing label becomes a floor row, not a violation: the probe compares the MEASURED label sets of the two windows itself |
 | 5 | Treat a gh API failure as NOT YET or PASS | RED: API-failure row expects 3 |
+| 6 | Read regen's non-zero exit as a disagreement | RED: a stub regen exiting 2 expects 3, not 1 |
+| 7 | Copy the drift thresholds into the probe | RED: changing `DRIFT_SUITE_FACTOR` in a copied regen flips the verdict row |
+| 8 | Ignore the internal deadline | RED: a download stub that sleeps past a lowered deadline expects 3 |
+| 9 | Treat artifacts expired mid-sweep as disagreement | RED: the expired-artifact row expects 2 |
+| 10 | Treat a non-serial merge_group file in window G as NOT YET | RED: a `jobs=2` merge_group artifact expects 3 with `merge_group window is no longer serial` (after PR-B the precondition can no longer be established from merge_group) |
 
-**Harness rows:** (H1) a stub `gh` that ignores its arguments and returns the same canned list must not keep the zero-run and API-failure rows green — the stub asserts its argv. (H2) Must-PASS: a label added between the two windows' head SHAs is listed and does not fail.
+**Harness rows:** (H1) a stub `gh` that ignores its arguments and returns the same canned list must not keep the zero-run and API-failure rows green — the stub asserts its argv. (H2) Must-PASS: a label added between the two windows' head SHAs is listed and does not fail. The label rule's enumerate step goes through a seam (`SOLEUR_SSR_ENUMERATE_CMD`, default `git archive` + `--enumerate-commands scripts`) so the suite feeds per-SHA label lists without touching the live `.git`. Failure injection runs inside the regen subprocess (a stub artifact or jobs call returning 500) and the suite asserts the exit class from the probe's own stderr line, not only its exit code.
 
-**Anchor.** Thresholds are regen's own constants, read by calling regen, not copied.
+**Anchor.** Thresholds and qualification are regen's own code, imported, not copied (row 7 proves it).
 
 ## Scope Check
 
@@ -414,7 +445,7 @@ discoverability_test:
 
 ### Pre-merge (PR-A)
 
-- [ ] `_lane_derive` derives `lock:test-all` iff `test-all.sh` is on a non-full-line-comment line; the five section 8 fixtures and the 8b census pass; section 8 and section 6 were shown RED against the unmodified classifier (failing lines quoted in the PR body).
+- [ ] `_lane_derive` derives `lock:test-all` iff `test-all.sh` is on a non-full-line-comment line; the seven section 8 fixtures (S2's five plus `tabbed`, `large`) and the 8b census pass; section 8 and section 6 were shown RED against the unmodified classifier (failing lines quoted in the PR body).
 - [ ] The PR body records the 8b census (`locked`/`total`) before and after on the final head (197 locked of 900 today; about 71 after).
 - [ ] Section 6 admits an empty override only when its raw derivation is non-empty, lacks `lock:test-all`, and its reason names the cleared token; `tests/scripts/git-data-root-token-census` has no override.
 - [ ] Both fix-it texts prescribe moving the mention off a code line or moving the row to `exclude`; S38 and the `ready-run-wait.md` readers pass.
@@ -432,6 +463,7 @@ discoverability_test:
 ### Post-merge (automated)
 
 - [ ] The first main-health-monitor run whose `headSha` contains the merge commit uploads 15 `suite-timings-scripts*` artifacts with `jobs=1` start rows (postmerge phase: `gh run list --workflow main-health-monitor.yml --json databaseId,headSha`, `git merge-base --is-ancestor <merge> <headSha>`, then `gh run download <id> -p 'suite-timings-scripts-*'`).
+- [ ] The push-triggered runs on the merge commit — `version-bump-and-release.yml`, `web-platform-release.yml`, `deploy-docs.yml`, `codex-marketplace.yml` — conclude `success` (postmerge phase, `gh run list --commit <merge sha>`).
 - [ ] The follow-through sweeper runs `serial-source-ready-14252.sh` on the precondition tracker; exit 0 closes it, the signal to resume #14252 with PR-B.
 
 ## Domain Review
@@ -441,18 +473,19 @@ discoverability_test:
 ### Engineering
 
 **Status:** reviewed
-**Assessment:** The CTO agent ruled Q1-Q8, R1-R4, C1-C6 and S1-S6 (`knowledge-base/project/specs/feat-one-shot-14252-test-jobs-2-and-lane-comment-fix/decision-challenges.md`): measure without waiting for #14478; paired Gate 1; AC3 inside the W=2 arm; serial-only pricing with a `jobs=N` stamp and main-health-monitor as the serial source qualified by scripts-job conclusion; split into PR-A (this plan) and PR-B with a machine-checked precondition tracker; AC4 as a follow-through probe on a merge_group baseline; a pre-registered re-measurement rule. Plan review (architecture-strategist, code-simplicity-reviewer, CTO devex lens) produced the C and S rulings. No operator decision is required; the sequencing is surfaced as U1. Product, Marketing, Legal, Finance, Operations, Sales, Support: no implications (internal CI scheduling; no user-facing surface, spend, or data).
+**Assessment:** The CTO agent ruled Q1-Q8, R1-R4, C1-C6, S1-S6 and D1-D2 (`knowledge-base/project/specs/feat-one-shot-14252-test-jobs-2-and-lane-comment-fix/decision-challenges.md`): measure without waiting for #14478; paired Gate 1; AC3 inside the W=2 arm; serial-only pricing with a `jobs=N` stamp and main-health-monitor as the serial source qualified by scripts-job conclusion; split into PR-A (this plan) and PR-B with a machine-checked precondition tracker; AC4 as a follow-through probe on a merge_group baseline; a pre-registered re-measurement rule. Plan review (architecture-strategist, code-simplicity-reviewer, CTO devex lens) produced the C and S rulings; the deepen pass (realism sweep, repo research, test-design review) produced D1-D2. No operator decision is required; the sequencing is surfaced as U1. Product, Marketing, Legal, Finance, Operations, Sales, Support: no implications (internal CI scheduling; no user-facing surface, spend, or data).
 
 ## Test Scenarios
 
 - (unit) Given a suite whose only `test-all.sh` mention is `# Auto-globbed by test-all.sh`, when `_lane_derive` runs, then it prints `""`.
-- (unit) Indented comment -> `""`; `bash "$REPO_ROOT/scripts/test-all.sh"` -> `lock:test-all`; `echo hi  # test-all.sh` -> `lock:test-all`; comment line then code line -> `lock:test-all`.
-- (unit) An empty override whose raw derivation is only `repo:index` and whose reason names it passes section 6; a redundant or lock-masking one fails.
+- (unit) Space- and tab-indented comments -> `""`; a code-line mention followed by ~1 MiB under `pipefail` -> `lock:test-all`; `bash "$REPO_ROOT/scripts/test-all.sh"` -> `lock:test-all`; `echo hi  # test-all.sh` -> `lock:test-all`; comment line then code line -> `lock:test-all`.
+- (unit) An empty override whose raw derivation is only `repo:index` and whose reason names it passes section 6; redundant, lock-masking, reasonless and wrong-token ones fail.
 - (integration) Given the real enumerated population, section 8b prints `locked`/`total` with `locked >= 1`.
 - (integration) Given the workflow-consumer pooled fixture with two `token` stubs, S35's pair never overlaps and the token-free pair does.
 - (integration) Given `SOLEUR_TEST_JOBS=2` with the pool engaged, the start row stamps the banner's width; forced fallback and unset stamp `jobs=1`.
+- (unit) Regen workflow-parity row: monitor upload names, `TEST_TIMING_LOG`, upload-artifact SHA and leg counts match ci.yml.
 - (unit) Regen: a `jobs=2` file from `--timings-dir` or from a stubbed artifact zip refuses `--write` and `--durations-out` (no output file left); malformed stamps refuse; `--drift-report` prints `RUN_MODE light jobs=2 source=timings-dir`; a legacy window writes; an end-row-only stamp does not count; a monitor run with red `test-infra` and green scripts jobs prices; the gh argv under the monitor is `--branch main --event workflow_dispatch`.
-- (unit) Precondition probe: zero or four qualifying runs -> 2; agreeing windows -> 0; a 20% lower monitor window or missing labels -> 1; API failure -> 3; a label added between head SHAs is listed and passes.
+- (unit) Precondition probe: zero or four qualifying runs -> 2; agreeing windows -> 0; a monitor window 20% lower or 20% higher, or missing measured labels -> 1; API failure, regen failure, deadline, or a non-serial merge_group file -> 3; artifacts expired mid-sweep -> 2; a label added between head SHAs is listed and passes; a changed `DRIFT_SUITE_FACTOR` in a copied regen changes the verdict.
 - (e2e, `pyramid-justified: proves the monitor workflow's real matrix uploads the artifacts regen reads`) The branch `dry_run=true` main-health-monitor dispatch.
 
 ## Success Metrics
@@ -466,7 +499,7 @@ discoverability_test:
 - **The monitor is red on `test-infra`.** Job-level qualification (C1) keeps scripts timings usable; if a scripts leg itself goes red the window just has fewer candidates and the probe reports NOT YET.
 - **No dispatcher starts PR-B.** The tracker's close (sweeper comment with both windows' run ids) and its resume prompt are the hand-off (S6, stated residual).
 - **#14478 interaction:** until PR-B merges, merge_group windows stay serial and priceable; afterwards its regen must pass `--workflow main-health-monitor.yml` — the refusal makes the wrong window fail loudly. #14478 landing a manifest change before PR-B's series triggers R4's both-arms re-run.
-- **Merging PR-A mutates no production system:** no push-triggered workflow's `paths:` filter matches its files, and main-health-monitor is dispatch-only.
+- **Merging PR-A triggers the routine release workflows.** `plugins/soleur/**` edits (the regen test and `ready-run-wait.md`) match the push filters of `version-bump-and-release.yml`; `ready-run-wait.md` also matches `web-platform-release.yml` (which excludes only `plugins/soleur/docs/**` and `plugins/soleur/test/**`), `deploy-docs.yml` (`plugins/soleur/skills/**`) and `codex-marketplace.yml`. This is the same release path every skill edit takes; no app code changes. The postmerge phase verifies each of those runs concludes `success` (`wg-after-a-pr-merges-to-main-verify-all`). `scripts/`, `knowledge-base/` and `main-health-monitor.yml` (dispatch-only) match no push filter.
 
 ## Sharp Edges
 
@@ -479,5 +512,5 @@ discoverability_test:
 - The `jobs=` parse belongs in `merge_tsv`; a refusal in only one fetcher leaves the other price path open (Guard 2 row 4).
 - Never select monitor runs with `--status success`: `test-infra` has kept every run red since 2026-12-10.
 - A follow-through probe's exit 0 closes the issue it sits on; the precondition directive goes on its own tracker, never on #14252.
-- The `discoverability_test` grep returns nothing until Phase 3 lands; it is a post-implementation probe.
+- The `discoverability_test` grep (`RUN_MODE` in regen) returns nothing until Phase 3 lands; it is a post-implementation probe.
 - Do not touch ci.yml in PR-A; the flip and its G2f-pinned shape belong to PR-B.
