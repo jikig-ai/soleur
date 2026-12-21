@@ -1230,10 +1230,8 @@ mutate_yml y-prneeds-extra "  guards-ruleset:
 mutate_yml y-agg-skipre-returns "          oracle_tolerated=\",\"" "          skip_re='^test-bun\$'
           oracle_tolerated=\",\"" legparity L-SKIPRE
 # the census of references to the retired lever's outputs: one more consumer, anywhere, is a tag
-mutate_yml y-census-step-if "        # silently stop running tsc if the matrix is renumbered.
-        if: strategy.job-index == 0
-" "        # silently stop running tsc if the matrix is renumbered.
-        if: strategy.job-index == 0 && needs.pr-selection.outputs.active != 'true'
+mutate_yml y-census-step-if "        if: strategy.job-index == 0
+" "        if: strategy.job-index == 0 && needs.pr-selection.outputs.active != 'true'
 " prcensus C-REF:test-webplat.steps
 mutate_yml y-census-matrix-exclude "        shard: [\"1/2\", \"2/2\"]
 " "        shard: [\"1/2\", \"2/2\"]

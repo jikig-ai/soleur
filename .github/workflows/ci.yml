@@ -1695,8 +1695,10 @@ jobs:
         # #14326 (ADR-352): the Worker and the shared runner contract had no type-check. It
         # borrows web-platform's locked tsc (installed by the npm ci above), so it lives in
         # this job; ci.yml has no paths filter and the oracle lane lists no factory path, so a
-        # factory-only diff still runs it.
-        if: strategy.job-index == 0
+        # factory-only diff still runs it. The ${{ }} form keeps the bare
+        # `if: strategy.job-index == 0` line unique to the tsc step above, which
+        # scripts/ci-push-dedupe.test.sh's census mutant anchors on.
+        if: ${{ strategy.job-index == 0 }}
         run: ./node_modules/.bin/tsc -p ../factory-orchestrator/worker/tsconfig.json
         working-directory: apps/web-platform
 
@@ -1704,7 +1706,7 @@ jobs:
         # #14326 (ADR-352): apps/factory-runner/src (and the shared contract it imports) under
         # its own strict tsconfig, with the same borrowed tsc. Its typeRoots point at
         # web-platform's @types, installed by the npm ci above.
-        if: strategy.job-index == 0
+        if: ${{ strategy.job-index == 0 }}
         run: ./node_modules/.bin/tsc --noEmit -p ../factory-runner/tsconfig.json
         working-directory: apps/web-platform
 
