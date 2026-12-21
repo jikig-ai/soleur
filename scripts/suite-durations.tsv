@@ -823,7 +823,7 @@ tests/scripts/lint-rule-bodies	3440	measured
 tests/scripts/lint-rule-ids	930	measured
 tests/scripts/main-duplicate-skip	498	measured
 tests/scripts/no-tofu-ssh	2717	measured
-tests/scripts/no-tofu-ssh-mutation	337702	measured
+tests/scripts/no-tofu-ssh-mutation	39252	measured
 tests/scripts/plan-gate-preamble	161	measured
 tests/scripts/preapply-entrypoint-gate	1645	measured
 tests/scripts/publish-pinned-release	1746	floor
