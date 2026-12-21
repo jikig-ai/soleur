@@ -955,14 +955,19 @@ cutover runbook, the posture ledger, `article-30-register`, `privacy-policy.md`,
 ## Operator Holds
 
 <!-- lint-infra-ignore start: names the two standing operator authorization holds from the brief verbatim; this PR performs neither -->
-- Hold: Operator-authorizes: creating the dedicated Hetzner project and its project-scoped hcloud token (Hetzner offers no project-create API; the token is staged in Doppler `soleur-infra-privileged/prd` as `HCLOUD_TOKEN_FACTORY`, runbook §2.1).
-- Hold: Operator-authorizes: the attended terraform apply that creates the runner host, tunnel and Access app/policy (the Apply 0 bundle refresh, A1, A2 and A3 stages of runbook §3, each named per command in-session; the ADR-331 gated Access family halts routine apply).
+- Carried (stands; binds the stage-transition PRs, tracked in #14503): Operator-authorizes: creating the dedicated Hetzner project and its project-scoped hcloud token (Hetzner offers no project-create API; the token is staged in Doppler `soleur-infra-privileged/prd` as `HCLOUD_TOKEN_FACTORY`, runbook §2.1).
+- Carried (stands; binds the stage-transition PRs, tracked in #14503): Operator-authorizes: the attended terraform apply that creates the runner host, tunnel and Access app/policy (the Apply 0 bundle refresh, A1, A2 and A3 stages of runbook §3, each named per command in-session; the ADR-331 gated Access family halts routine apply).
 <!-- lint-infra-ignore end -->
 
 Both holds stand after merge. This PR ships code and Terraform only; nothing is provisioned by the merge. At ship
 time the work phase files one `action-required` issue carrying both holds verbatim, and `#14327` is marked
 blocked by it (`gh issue edit 14327 --add-blocked-by <N>`), so closing #14326 leaves the holds tracked
 (`wg-block-pr-ready-on-undeferred-operator-steps`).
+
+Ship-time note (2026-12-21): both acts can only run after this PR merges, so they are carried rather than
+recorded as `Hold:` lines of this plan (operator-holds.md section 1: a hold binds the PR whose plan carries it, and a
+post-merge act recorded here would block the merge it depends on). Neither is discharged: #14503 holds both verbatim,
+#14327 is blocked by it, and the A1 transition PR's plan records them as its own `Hold:` lines.
 
 ## User-Brand Impact
 
