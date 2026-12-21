@@ -126,7 +126,8 @@ S_EXCL=("telegram-bridge/terraform.tfstate")
 S_NATIVE=("factory-orchestrator/terraform.tfstate")
 # The validator pins in index order 1-9, the suite's own literal (the oracle the wrapper's
 # SHARED_VALIDATORS is compared to), from the 09:47Z P2 inventory (confirmed 10:17Z after the re-pin):
-# indices 3-5 hold no resources.
+# indices 3-5 hold no resources. Index 8 re-pinned at P6 (2026-12-21 Tier-A state list of
+# apps/cla-evidence/infra): the bucket, since P6 forgot the two cla-evidence API tokens.
 # The PII allowlist, the suite's own literal: the operator domains plus exactly the one vendor domain the
 # CLO allowed (disposition (a)); any other domain is a widening the ruling did not grant.
 S_PII_ALLOW="soleur.ai jikigai.com jikig.ai github.com sentry.io dmarc.postmarkapp.com"
@@ -138,7 +139,7 @@ S_VALID=(
   "empty"
   "populated github_repository_ruleset.ci_required"
   "populated cloudflare_zone.rundevoo_run"
-  "populated cloudflare_api_token.cla_evidence_object_write"
+  "populated cloudflare_r2_bucket.cla_evidence"
   "populated cloudflare_account_token.keyward_watch"
 )
 TENANT_CANARY="tncanary$(od -An -N6 -tx1 /dev/urandom | tr -d ' \n')"
@@ -1498,7 +1499,7 @@ assert_eq 9 "${#W_VALID[@]}" "P4: one validator pin per index (got ${#W_VALID[@]
 w_pii_lines="$(grep -c '^readonly PII_ALLOW_DOMAINS=' "$WRAPPER" || true)"
 assert_eq 1 "$w_pii_lines" "CLO P2-PII: the wrapper defines PII_ALLOW_DOMAINS exactly once"
 assert_eq "$S_PII_ALLOW" "$(sed -n 's/^readonly PII_ALLOW_DOMAINS="\([^"]*\)"$/\1/p' "$WRAPPER")" "CLO P2-PII: PII_ALLOW_DOMAINS is exactly the suite's allowlist (a closed set)"
-assert_eq "$(printf '%s\n' "${S_VALID[@]}")" "$(printf '%s\n' "${W_VALID[@]}")" "P2 re-pin: SHARED_VALIDATORS is the suite's pin list in index order 1-9 (3-5 empty, 8 the cla-evidence token)"
+assert_eq "$(printf '%s\n' "${S_VALID[@]}")" "$(printf '%s\n' "${W_VALID[@]}")" "P2 re-pin: SHARED_VALIDATORS is the suite's pin list in index order 1-9 (3-5 empty, 8 the cla-evidence bucket since P6)"
 bad_pins=""
 for v in "${W_VALID[@]}"; do [[ "$v" =~ ^(populated\ [a-z0-9_]+\.[a-z0-9_]+|empty)$ ]] || bad_pins+=" [$v]"; done
 assert_eq "" "$bad_pins" "P4: every pin is 'populated <type>.<name>' or 'empty'"
@@ -1566,6 +1567,16 @@ make_sstate "$SFIX/6-dmarc-lookalike.json" "${S_SER[6]}" "${S_LINS[6]}" "${S_PIN
 make_sstate "$SFIX/6-dmarc-parent.json" "${S_SER[6]}" "${S_LINS[6]}" "${S_PIN[6]}" '.resources[0].instances[0].attributes.owner = "rua=mailto:x@postmarkapp.com"'
 make_sstate "$SFIX/6-dmarc-nodot.json" "${S_SER[6]}" "${S_LINS[6]}" "${S_PIN[6]}" '.resources[0].instances[0].attributes.owner = "rua=mailto:x@evildmarc.postmarkapp.com"'
 make_sstate "$SFIX/1-data-pin.json" "${S_SER[1]}" "${S_LINS[1]}" "${S_PIN[1]}" '.resources[0].mode = "data"'
+# Index 8, hand-written (never from S_PIN, which follows the wrapper's W_VALID): the pre-P6 body (the two
+# cla-evidence API tokens, no bucket) and the live 2026-12-21 body (the bucket plus the object-lock resource).
+s8_body() {
+  jq -n --argjson s "${S_SER[8]}" --arg l "${S_LINS[8]}" --argjson r "$1" \
+    '{version: 4, terraform_version: "1.10.5", serial: $s, lineage: $l, outputs: {}, resources: $r, check_results: null}'
+}
+assert_fixture_dir "$SFIX/8-pre-p6.json"
+s8_body '[{"mode":"managed","type":"cloudflare_api_token","name":"cla_evidence_object_write","provider":"provider[\"registry.terraform.io/cloudflare/cloudflare\"]","instances":[{"schema_version":0,"attributes":{"id":"tok-ow"}}]},{"mode":"managed","type":"cloudflare_api_token","name":"cla_evidence_state_write","provider":"provider[\"registry.terraform.io/cloudflare/cloudflare\"]","instances":[{"schema_version":0,"attributes":{"id":"tok-sw"}}]}]' >"$SFIX/8-pre-p6.json"
+assert_fixture_dir "$SFIX/8-live.json"
+s8_body '[{"mode":"managed","type":"cloudflare_r2_bucket","name":"cla_evidence","provider":"provider[\"registry.terraform.io/cloudflare/cloudflare\"]","instances":[{"schema_version":0,"attributes":{"id":"soleur-cla-evidence"}}]},{"mode":"managed","type":"null_resource","name":"cla_evidence_object_lock","provider":"provider[\"registry.terraform.io/hashicorp/null\"]","instances":[{"schema_version":0,"attributes":{"id":"1"}}]}]' >"$SFIX/8-live.json"
 make_sstate "$SFIX/6-pii.json" "${S_SER[6]}" "${S_LINS[6]}" "${S_PIN[6]}" ".resources[0].instances[0].attributes.owner = \"$PII_CANARY\""
 
 # The expected manifest: SHA-256 over the LC_ALL=C-sorted lines `<key> <sha256> <serial> <lineage>`,
@@ -1802,6 +1813,13 @@ run_s branch "${s_copy_args[@]}"
 assert_eq 2 "$W_RC" "G15: an empty state where populated is pinned exits 2"
 assert_out "refused reason=validator index=6" "G15: prints refused reason=validator index=6"
 assert_eq 5 "$(req_count '.kind == "PUT"')" "G15: exactly 5 PUTs (index 1 to 5)"
+new_run_s "G15-8-pre-p6" copy-and-prove
+seed_legacy_full
+seed_s legacy "$(s_key 8)" "$SFIX/8-pre-p6.json"
+run_s branch "${s_copy_args[@]}"
+assert_eq 2 "$W_RC" "G15-8: the pre-P6 index-8 body (two API tokens, no bucket) exits 2"
+assert_out "refused reason=validator index=8" "G15-8: prints refused reason=validator index=8"
+assert_eq 7 "$(req_count '.kind == "PUT"')" "G15-8: exactly 7 PUTs (index 1 to 7)"
 
 # ---- P4-4: each conjunct of the generic check and of the pin has a far-side fixture ----------------
 # s_val_case <label> <jq filter on index 1's state> <expected line>: index 1 carries the variant; the
@@ -2090,6 +2108,12 @@ for i in $(seq 1 9); do exp+=$'\n'"pii index=$i count=0"$'\n'"$(s_inv_line "$i")
 exp+=$'\n'"inventory index=11 key_class=native"
 assert_eq "$exp" "$W_OUT" "N3: exact lines; the native key is printed as key_class=native with no body fields"
 assert_eq 0 "$(req_count ".key == \"${S_NATIVE[0]}\"")" "N3: the native body is never read"
+new_run_s "inv-soleur-8-live" inventory "{$PRD_EXPECT, \"side\": \"soleur\"}"
+seed_copy soleur; seed_s soleur "$(s_key 8)" "$SFIX/8-live.json"; seed_s soleur "${S_NATIVE[0]}" "$SFIX/native.bin"
+run_s prd-new inventory --side soleur
+assert_eq 0 "$W_RC" "P6 re-pin: a hand-written live index-8 body (bucket + object lock) inventories with rc 0"
+assert_out "inventory index=8 key_class=root bytes=$(file_size "$SFIX/8-live.json") etag=$(file_md5 "$SFIX/8-live.json") serial=${S_SER[8]} lineage=${S_LINS[8]} instances=2 outputs=0" "P6 re-pin: prints the index-8 key_class=root inventory line for the live body (instances=2)"
+assert_eq 0 "$(grep -c '^refused ' <<<"$W_OUT" || true)" "P6 re-pin: no refused line for the live index-8 body"
 new_run_s "N4-inv-soleur-unknown" inventory "{$PRD_EXPECT, \"side\": \"soleur\"}"
 seed_copy soleur; seed_s soleur "${S_NATIVE[0]}" "$SFIX/native.bin"; seed_s soleur "${S_EXCL[0]}" "$SFIX/excluded.json"
 run_s prd-new inventory --side soleur
