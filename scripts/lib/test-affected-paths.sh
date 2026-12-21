@@ -1237,6 +1237,7 @@ AFFECTED_SCRIPTS_WORKFLOW_CONSUMER_SUITES_PATHS=(
   "scripts/lib/test-contention.sh"
   "scripts/lib/affected-glob.sh"
   "scripts/lib/test-affected-derive-cache.sh"
+  "scripts/lib/test-selection-cache.sh"
 )
 # #9400 — the pre-push ratchet lane's Guard Contract suite. The edge set covers
 # the lane's own pair, every member argv's file (a member whose semantics move
@@ -4309,8 +4310,19 @@ AFFECTED_SCRIPTS_TEST_ALL_PARALLEL_CONTENTION_PATHS=(
   "scripts/lib/test-contention.sh"
   "scripts/lib/test-relevance-paths.sh"
   "scripts/lib/repo-write-boundary.sh"
+  "scripts/lib/test-selection-cache.sh"
   "apps/web-platform/infra/run-registered-suites.sh"
   "plugins/soleur/scripts/lib/session-state.sh"
+  "scripts/lib/test-affected-paths.sh"
+)
+# #14437: shared tree-keyed selection cache, kb-consumers signal-exit hygiene, and
+# --print-selection deadline watchdog battery (glob-registered under scripts/lib/*.test.sh).
+AFFECTED_SCRIPTS_LIB_TEST_SELECTION_CACHE_TEST_SH_PATHS=(
+  "scripts/lib/test-selection-cache.test.sh"
+  "scripts/lib/test-selection-cache.sh"
+  "scripts/test-all.sh"
+  "scripts/test-affected-kb-consumers.test.sh"
+  "scripts/affected-prepass-bench.sh"
   "scripts/lib/test-affected-paths.sh"
 )
 AFFECTED_SCRIPTS_TEST_ALL_PARALLEL_BENCHMARK_PATHS=(

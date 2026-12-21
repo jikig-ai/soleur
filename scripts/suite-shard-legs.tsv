@@ -586,6 +586,7 @@ scripts/lib/rows-range.test.sh	6
 scripts/lib/rule-line-regex-parity.test.sh	3
 scripts/lib/scratch-root.test.sh	9
 scripts/lib/supabase-logs-verdict.test.sh	4
+scripts/lib/test-selection-cache.test.sh	1
 scripts/lib/test-suite-lanes.test.sh	12
 scripts/lib/trusted-verdict.test.sh	4
 scripts/lib/tweet-eligibility.test.sh	6
