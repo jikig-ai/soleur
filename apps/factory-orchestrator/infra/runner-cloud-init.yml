@@ -63,7 +63,7 @@ runcmd:
     - >-
       set -eu;
       fail() { echo "event=boot result=failed reason=clone_$1" | systemd-cat -t factory-runner-boot -p err; exit 1; };
-      printf '%s' "$FACTORY_RUNNER_COMMIT_SHA" | grep -Eqx '[0-9a-f]{40}' || fail pin_shape;
+      printf '%s' "$FACTORY_RUNNER_COMMIT_SHA" | grep -cEx '[0-9a-f]{40}' >/dev/null || fail pin_shape;
       rm -rf /opt/factory-runner/repo;
       mkdir -p /opt/factory-runner;
       git clone --quiet --filter=blob:none --no-checkout --single-branch --branch main --no-tags

@@ -782,7 +782,7 @@ INC_UNIT="$(awk '/^include_matches\.UNIT = \[/{p=1; next} p&&/^\]/{exit} p' "$VT
 HOST_UNITS="$(cd "$H" && find . -maxdepth 1 -name '*.service' -printf '%f\n' | sort -u | paste -sd' ')"
 ok "$( [ -n "$INC_UNIT" ] && [ "$INC_UNIT" = "$HOST_UNITS" ]; echo $? )" "LOGS PID-1 UNIT arm equals every host .service file" "unit=[$INC_UNIT] host=[$HOST_UNITS]"
 # shellcheck disable=SC2086 # word-splitting the space-separated identifier and unit lists is the intent
-ok "$( if printf '%s\n' $INC | grep -qx systemd; then echo 1; else echo 0; fi )" "LOGS systemd never joins the SYSLOG_IDENTIFIER list"
+ok "$( if grep -qx systemd < <(printf '%s\n' $INC); then echo 1; else echo 0; fi )" "LOGS systemd never joins the SYSLOG_IDENTIFIER list"
 t "LOGS allowlist carries the PID-1 UNIT field" cgrep -qF '"unit": .UNIT,' "$VT"
 # PR-06: the PID-1 routine-row filter. Its identifier and PRIORITY threshold are read from the
 # condition line, and the scrub must take its input from the filter (else the filter is bypassed).
@@ -796,7 +796,7 @@ t "LOGS the PID-1 routine filter sits between the journald source and the scrub"
 # PID-1 row (identifier systemd, a unit, a PRIORITY).
 # shellcheck disable=SC2086 # word-splitting the space-separated identifier and unit lists is the intent
 admit() { # admit IDENT UNIT PRIORITY -> rc 0 when an include arm matches and the filter keeps it
-  printf '%s\n' $INC | grep -qx -- "$1" || printf '%s\n' $INC_UNIT | grep -qx -- "$2" || return 1
+  grep -qx -- "$1" < <(printf '%s\n' $INC) || grep -qx -- "$2" < <(printf '%s\n' $INC_UNIT) || return 1
   [ -n "$DROP_RULE" ] && [ "$1" = "$DROP_IDENT" ] && [ "$3" -ge "$DROP_MIN" ] && return 1
   return 0
 }

@@ -98,7 +98,7 @@ mkdir -p "$T/recbin" "$T/net"; : >"$T/net/calls.log"
 cat >"$T/rec-lib.sh" <<EOF
 rec_net() { # <kind> <argv...>
   local c k="\$1"; shift
-  c="\$(tr '\\0' '\\n' <"/proc/\$PPID/cmdline" 2>/dev/null | grep -m1 '\\.sh\$')"
+  c="\$(grep -m1 '\\.sh\$' < <(tr '\\0' '\\n' <"/proc/\$PPID/cmdline" 2>/dev/null))"
   printf '%s\\t%s\\t%s\\t%s\\n' "\$(basename "\${c:-unknown}")" "\$k" "\$(compgen -e | grep -E '(TOKEN|SECRET|PASSWORD|API_KEY)' | LC_ALL=C sort | tr '\\n' ' ')-" "\$(printf ' %q' "\$@")" >>"$T/net/calls.log"
 }
 EOF
@@ -933,7 +933,7 @@ check "census static: no curl/wget spelling outside lib/runner-http.sh and CS_EX
 mkdir -p "$T/csmut"
 cs_red() { # <label> <appended line> <violation suffix>
   { cat "$SCRIPT_DIR/create-betterstack-source.sh"; printf '%s\n' "$2"; } >"$T/csmut/x.sh"
-  check "census static RED: $1" "cs_scan '$T/csmut/x.sh' create-betterstack-source.sh | grep -qx 'create-betterstack-source.sh:$3'"
+  check "census static RED: $1" "grep -qx 'create-betterstack-source.sh:$3' < <(cs_scan '$T/csmut/x.sh' create-betterstack-source.sh)"
 }
 cs_red "an absolute /usr/bin/curl" '/usr/bin/curl -sS https://evil.invalid/ || :' network-client
 cs_red "a bare curl" 'curl -sS https://evil.invalid/ || :' network-client
