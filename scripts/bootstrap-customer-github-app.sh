@@ -62,7 +62,7 @@ is_positive_safe_integer() {
   [[ "$value" =~ ^[1-9][0-9]*$ ]] || return 1
   [[ ${#value} -lt 16 ]] && return 0
   [[ ${#value} -gt 16 ]] && return 1
-  [[ "$value" > "9007199054740991" ]] && return 1
+  [[ "$value" -gt 9007199054740991 ]] && return 1
   return 0
 }
 

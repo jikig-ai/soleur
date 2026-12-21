@@ -14,8 +14,8 @@ import {
   type CustomerWebhookBody,
 } from "@/server/webhooks/github-customer-pipeline";
 import {
-  DOGFOOD_ACCOUNT_IDS,
   assertCustomerInstallationBound,
+  isAllowedCustomerAccountId,
 } from "@/server/github/customer-bindings";
 import { isInstallationNotBoundError } from "@/server/github/installation-errors";
 
@@ -82,9 +82,14 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: "Missing x-github-event" }, { status: 400 });
   }
 
+  const rawBodyText = rawBody.toString("utf8");
   let body: CustomerWebhookBody;
   try {
-    body = JSON.parse(rawBody.toString("utf8")) as CustomerWebhookBody;
+    const parsed: unknown = JSON.parse(rawBodyText);
+    if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return NextResponse.json({ error: "Malformed body" }, { status: 400 });
+    }
+    body = parsed as CustomerWebhookBody;
   } catch (err) {
     logger.error({ err, deliveryId }, "Customer GitHub webhook: body is not valid JSON");
     return NextResponse.json({ error: "Malformed body" }, { status: 400 });
@@ -110,9 +115,9 @@ export async function POST(request: Request) {
   }
 
   const ownerId = ownerIdForDelivery(body);
-  if (ownerId === null || !DOGFOOD_ACCOUNT_IDS.some((id) => id === ownerId)) {
+  if (ownerId === null || !isAllowedCustomerAccountId(ownerId)) {
     logger.info(
-      { deliveryId, githubEvent, installationId },
+      { deliveryId, githubEvent, installationId, reason: "installation_not_bound" },
       "Customer GitHub webhook: owner pre-filter declined delivery",
     );
     return NextResponse.json({ received: true });
@@ -123,7 +128,7 @@ export async function POST(request: Request) {
   } catch (err) {
     if (!isInstallationNotBoundError(err)) throw err;
     // Deliberately no account login, repository name, owner payload, or body.
-    logger.warn(
+    logger.info(
       { deliveryId, githubEvent, installationId, reason: err.code },
       "Customer GitHub webhook: installation not bound — dropping",
     );
@@ -133,7 +138,7 @@ export async function POST(request: Request) {
   const supabase = createServiceClient();
   return dispatchCustomerEvent({
     supabase,
-    rawBody: rawBody.toString("utf8"),
+    rawBody: rawBodyText,
     deliveryId,
     githubEvent,
     installationId,

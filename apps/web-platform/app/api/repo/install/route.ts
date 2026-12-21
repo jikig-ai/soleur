@@ -7,6 +7,7 @@ import { resolveActiveWorkspace } from "@/server/workspace-resolver";
 import { writeRepoColsToWorkspace } from "@/server/workspace-repo-mirror";
 import { verifiedUserId } from "@/server/request-auth";
 import { GITHUB_IDENTITY_REQUIRED_CODE } from "@/lib/repo-connect-codes";
+import { isInstallationNotBoundError } from "@/server/github/installation-errors";
 import {
   customerBindingErrorCode,
   decideInstallationWriteForWorkspace,
@@ -205,6 +206,9 @@ export async function POST(request: Request) {
       { throwOnError: true, match },
     );
   } catch (writeErr) {
+    if (isInstallationNotBoundError(writeErr)) {
+      return installationNotBoundRefusal();
+    }
     logger.error(
       { err: writeErr, userId, workspaceId: activeWorkspaceId },
       "Failed to store installation ID on the active workspace",

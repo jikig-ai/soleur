@@ -183,7 +183,8 @@ async function checkFoundInstallationReachable(
   let token: string;
   try {
     token = await generateInstallationToken(kind, found.installationId, { signal });
-  } catch {
+  } catch (err) {
+    if (isInstallationNotBoundError(err)) throw err;
     return "fault";
   }
   try {
@@ -271,7 +272,13 @@ export async function resolveOwningInstallationForRepoDetailed(kind: AppKind, ar
     }
   }
 
-  const reach = await checkFoundInstallationReachable(kind, reachable, lookup, callerLogin, signal);
+  let reach: Awaited<ReturnType<typeof checkFoundInstallationReachable>>;
+  try {
+    reach = await checkFoundInstallationReachable(kind, reachable, lookup, callerLogin, signal);
+  } catch (err) {
+    if (isInstallationNotBoundError(err)) return { outcome: "installation-not-bound" };
+    throw err;
+  }
   switch (reach) {
     case "reachable":
       if (signal?.aborted) return deadline;
@@ -288,13 +295,19 @@ export async function resolveOwningInstallationForRepoDetailed(kind: AppKind, ar
     }
   }
 
-  const write = await checkCallerRepoWriteAccess(kind, {
-    installationId: lookup.installationId,
-    owner,
-    repo,
-    login: callerLogin,
-    signal,
-  });
+  let write: Awaited<ReturnType<typeof checkCallerRepoWriteAccess>>;
+  try {
+    write = await checkCallerRepoWriteAccess(kind, {
+      installationId: lookup.installationId,
+      owner,
+      repo,
+      login: callerLogin,
+      signal,
+    });
+  } catch (err) {
+    if (isInstallationNotBoundError(err)) return { outcome: "installation-not-bound" };
+    throw err;
+  }
   if (signal?.aborted) return deadline;
   switch (write) {
     case "write":

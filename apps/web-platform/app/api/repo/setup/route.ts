@@ -12,6 +12,10 @@ import {
   writeRepoColsToWorkspace,
 } from "@/server/workspace-repo-mirror";
 import { isInstallationNotBoundError } from "@/server/github/installation-errors";
+import {
+  INSTALLATION_NOT_BOUND_CODE,
+  INSTALLATION_NOT_BOUND_ERROR,
+} from "@/lib/repo-connect-codes";
 import { resolveActiveWorkspace } from "@/server/workspace-resolver";
 import { isCoveredProbeFault } from "@/server/covered-probe";
 import {
@@ -482,9 +486,19 @@ export async function POST(request: Request) {
         });
       });
 
-      const rawMessage = err instanceof Error ? err.message : String(err);
-      const code =
-        err instanceof GitOperationError ? err.errorCode : "CLONE_UNKNOWN";
+      const isNotBound =
+        isInstallationNotBoundError(err) ||
+        (err instanceof Error && isInstallationNotBoundError(err.cause));
+      const rawMessage = isNotBound
+        ? INSTALLATION_NOT_BOUND_ERROR
+        : err instanceof Error
+          ? err.message
+          : String(err);
+      const code = isNotBound
+        ? INSTALLATION_NOT_BOUND_CODE
+        : err instanceof GitOperationError
+          ? err.errorCode
+          : "CLONE_UNKNOWN";
       // Sanitize unconditionally — GitOperationError messages are already
       // sanitized, but other error paths (token-generation failure,
       // UUID-validation, preflight) write raw `err.message` which can

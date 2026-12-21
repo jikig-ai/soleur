@@ -141,13 +141,19 @@ export async function isDraftPrCiRun(args: {
     ]);
     if (!Array.isArray(pulls)) throw new Error("commit pulls lookup returned a non-array body");
   } catch (err) {
-    reportSilentFallback(err, {
-      feature: "github-webhook",
-      ...(appKind ? { tags: { appKind } } : {}),
-      op: "draft-ci-lookup",
-      message: "draft-PR CI-run filter: head-SHA PR lookup failed — failing open (card raised)",
-      extra: { installationId, fullName, headSha },
-    });
+    reportSilentFallback(
+      {
+        name: err instanceof Error ? err.name : typeof err,
+        message: err instanceof Error ? err.message : String(err),
+      },
+      {
+        feature: "github-webhook",
+        ...(appKind ? { tags: { appKind } } : {}),
+        op: "draft-ci-lookup",
+        message: "draft-PR CI-run filter: head-SHA PR lookup failed — failing open (card raised)",
+        extra: { installationId, fullName, headSha },
+      },
+    );
     return { drop: false, reason: "lookup-failed" };
   } finally {
     if (timer !== undefined) clearTimeout(timer);

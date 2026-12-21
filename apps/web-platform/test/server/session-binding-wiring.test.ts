@@ -38,14 +38,20 @@ describe("D2 session binding wiring and egress order", () => {
     assertBefore(send, /await assertActiveWorkspaceBound\(/, /startAgentSession\(/);
   });
 
-  it("gates cc dispatch before path resolution and both reprovision arms, with support exemption", () => {
+  it("gates cc dispatch before message/attachment persistence, path resolution, and both reprovision arms, with support exemption", () => {
     const contents = source("../../server/cc-dispatcher.ts");
     const dispatch = contents.slice(contents.indexOf("async function dispatchSoleurGoInner"));
-    assertBefore(dispatch, /const runner = getSoleurGoRunner\(/, /await assertActiveWorkspaceBound\(/);
+    assertBefore(dispatch, /tenant = await getFreshTenantClient\(/, /await assertActiveWorkspaceBound\(/);
+    assertBefore(dispatch, /await assertActiveWorkspaceBound\(/, /tenant\.from\("messages"\)\.insert\(/);
+    assertBefore(dispatch, /await assertActiveWorkspaceBound\(/, /persistAndDownloadAttachments\(/);
     assertBefore(dispatch, /await assertActiveWorkspaceBound\(/, /void fetchUserWorkspacePath\(/);
     assertBefore(dispatch, /await assertActiveWorkspaceBound\(/, /reprovisionWorkspaceOnDispatch\(/);
-    expect(dispatch).toMatch(/resolveWorkspaceMode\(args\.persona\)\.runRepoLifecycle[\s\S]{0,500}assertActiveWorkspaceBound/);
-    expect(dispatch).toMatch(/closeCcConversation\(conversationId, "installation-not-bound"\)/);
+    expect(dispatch).toMatch(/if\s*\(\s*resolveWorkspaceMode\(args\.persona\)\.runRepoLifecycle\s*\)[\s\S]{0,200}await assertActiveWorkspaceBound\(/);
+    assertBefore(
+      dispatch,
+      /closeCcConversation\(conversationId, "installation-not-bound"\)/,
+      /mirrorOp: "session-binding-gate"/,
+    );
   });
 
   it("threads a distinct installation-not-bound close reason with release-but-no-replicate policy", () => {
@@ -62,6 +68,7 @@ describe("D2 session binding wiring and egress order", () => {
     expect(resolver).toMatch(/export async function resolveWorkspaceRepoMetadataForWorkspace\(/);
     expect(resolver).toMatch(/select\("repo_url, github_installation_id"\)/);
     assertBefore(handler, /await assertWorkspaceBound\(/, /client\.messages\.create\(/);
+    assertBefore(handler, /await assertCustomerInstallationBound\(install\)/, /client\.messages\.create\(/);
   });
 
   it("pins the three wired anchors before their own LLM egress", () => {

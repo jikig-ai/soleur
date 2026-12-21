@@ -5,8 +5,8 @@
 // repository listing/creation via the GitHub App API.
 //
 // Environment variables (server-only, NOT in agent allowlist):
-//   GITHUB_APP_ID         — numeric App ID
-//   GITHUB_APP_PRIVATE_KEY — PEM-encoded RSA private key (may have \n escaped)
+//   GITHUB_APP_ID / GITHUB_APP_PRIVATE_KEY                   — internal ops App
+//   CUSTOMER_GITHUB_APP_ID / CUSTOMER_GITHUB_APP_PRIVATE_KEY — customer repo App
 // ---------------------------------------------------------------------------
 
 import { createHash, randomUUID } from "crypto";
@@ -20,8 +20,8 @@ import {
   type AppKind,
 } from "./github/app-private-key";
 import {
-  DOGFOOD_ACCOUNT_IDS,
   assertCustomerInstallationBound,
+  isAllowedCustomerAccountId,
 } from "./github/customer-bindings";
 import { isInstallationNotBoundError } from "./github/installation-errors";
 import { isRetryable, delay, MAX_RETRIES, BASE_DELAY_MS } from "./github-retry";
@@ -169,11 +169,17 @@ export async function getAppSlug(kind: AppKind): Promise<string> {
   try {
     jwt = createAppJwt(kind);
   } catch (err) {
-    reportSilentFallback(err, {
-      feature: "github-app",
-      op: "app-slug-credentials",
-      message: "App slug credentials unavailable; using the ops literal",
-    });
+    reportSilentFallback(
+      {
+        name: err instanceof Error ? err.name : typeof err,
+        message: err instanceof Error ? err.message : String(err),
+      },
+      {
+        feature: "github-app",
+        op: "app-slug-credentials",
+        message: "App slug credentials unavailable; using the ops literal",
+      },
+    );
     return fallback;
   }
   const response = await fetch(`https://api.github.com/app`, {
@@ -203,6 +209,11 @@ export async function getAppSlug(kind: AppKind): Promise<string> {
 export function _resetSlugCacheForTesting(): void {
   cachedSlug.ops = null;
   cachedSlug.customer = null;
+}
+
+/** @internal Test-only: reset the in-memory installation token cache. */
+export function _resetTokenCacheForTesting(): void {
+  tokenCache.clear();
 }
 
 // ---------------------------------------------------------------------------
@@ -235,7 +246,7 @@ function installationEligible(
   const accountId = installation.account?.id;
   return (
     typeof accountId === "number" &&
-    DOGFOOD_ACCOUNT_IDS.some((id) => id === accountId) &&
+    isAllowedCustomerAccountId(accountId) &&
     installation.suspended_at == null
   );
 }
@@ -464,6 +475,7 @@ export async function verifyInstallationOwnership(
       try {
         token = await generateInstallationToken(kind, installationId);
       } catch (err) {
+        if (isInstallationNotBoundError(err)) return refuse("not-bound");
         return fault("token-mint-failed", err);
       }
       const outcome = await probeOrgMembership(account.login, expectedLogin, token);
@@ -529,10 +541,28 @@ export async function findInstallationForLoginDetailed(
     { headers: { Authorization: `Bearer ${jwt}` }, ...(signal ? { signal } : {}) },
   );
 
+  let ineligiblePersonalId: number | null = null;
   if (response.ok) {
-    const data = (await response.json()) as { id?: number };
+    const data = (await response.json()) as {
+      id?: number;
+      account?: { id?: number; login?: string; type?: string } | null;
+      suspended_at?: string | null;
+    };
     if (typeof data.id === "number") {
-      return { installationId: data.id, degraded: false };
+      if (
+        kind === "ops" ||
+        (data.account != null &&
+          typeof data.account.id === "number" &&
+          isAllowedCustomerAccountId(data.account.id) &&
+          data.suspended_at == null)
+      ) {
+        return { installationId: data.id, degraded: false };
+      }
+      // Ineligible personal install on customer kind: check org installations
+      // first so a bound org member is never shadowed by a personal install.
+      // Preserve the ineligible personal ID as a fallback so a user who ONLY
+      // has an unbound personal install still reaches the typed refusal.
+      ineligiblePersonalId = data.id;
     }
   } else if (response.status !== 404) {
     degraded = true;
@@ -545,7 +575,10 @@ export async function findInstallationForLoginDetailed(
   // 2. Check org installations — iterate all app installations and look for
   //    orgs where the user is a member
   const org = await findOrgInstallationForUser(kind, jwt, githubLogin, signal);
-  return { installationId: org.installationId, degraded: degraded || org.degraded };
+  if (org.installationId !== null) {
+    return { installationId: org.installationId, degraded: degraded || org.degraded };
+  }
+  return { installationId: ineligiblePersonalId, degraded: degraded || org.degraded };
 }
 
 // ---------------------------------------------------------------------------
@@ -1238,7 +1271,8 @@ export async function checkCallerRepoWriteAccess(kind: AppKind, args: {
     let token: string;
     try {
       token = await generateInstallationToken(kind, installationId, { signal });
-    } catch {
+    } catch (err) {
+      if (isInstallationNotBoundError(err)) throw err;
       return "indeterminate";
     }
     const url = `${GITHUB_API}/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/collaborators/${encodeURIComponent(login)}/permission`;
@@ -1259,6 +1293,7 @@ export async function checkCallerRepoWriteAccess(kind: AppKind, args: {
     if (response.status === 404) return "no-write";
     return "indeterminate";
   } catch (err) {
+    if (isInstallationNotBoundError(err)) throw err;
     log.warn({ installationId, errName: (err as Error)?.name }, "checkCallerRepoWriteAccess: check failed");
     return "indeterminate";
   }
@@ -1343,7 +1378,8 @@ export async function checkCallerCanCreateRepoUnder(kind: AppKind, args: {
     let token: string;
     try {
       token = await generateInstallationToken(kind, installationId, { signal });
-    } catch {
+    } catch (err) {
+      if (isInstallationNotBoundError(err)) throw err;
       return result("indeterminate", "token-mint-failed");
     }
     // uses /memberships because the role is needed
@@ -1367,6 +1403,7 @@ export async function checkCallerCanCreateRepoUnder(kind: AppKind, args: {
     if (response.status === 404) return result("denied", "org-not-member");
     return result("indeterminate", "org-check-fault");
   } catch (err) {
+    if (isInstallationNotBoundError(err)) throw err;
     log.warn({ installationId, errName: (err as Error)?.name }, "checkCallerCanCreateRepoUnder: check failed");
     return result("indeterminate", signal?.aborted ? "aborted" : "installation-fault");
   }
@@ -1622,6 +1659,7 @@ export async function checkRepoAccess(
   try {
     token = await generateInstallationToken(kind, installationId);
   } catch (err) {
+    if (isInstallationNotBoundError(err)) throw err;
     // Token-gen failure is its own error class and is wrapped upstream;
     // report as degraded so the clone path still runs — the underlying
     // clone will fail loudly if auth is actually broken.

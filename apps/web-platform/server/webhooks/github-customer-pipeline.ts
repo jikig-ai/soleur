@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import * as Sentry from "@sentry/nextjs";
 import logger from "@/server/logger";
+import { reportSilentFallback } from "@/server/observability";
 import { PG_UNIQUE_VIOLATION } from "@/lib/postgres-errors";
 import { isGranted } from "@/server/scope-grants/is-granted";
 import type { ActionClass } from "@/server/scope-grants/action-class-map";
@@ -162,14 +163,19 @@ export async function dispatchCustomerEvent({
         { feature: "github-webhook", deliveryId },
       );
     } catch (err) {
-      logger.error(
-        { err, deliveryId },
-        "GitHub webhook push: inngest.send failed — releasing dedup row",
+      reportSilentFallback(
+        {
+          name: err instanceof Error ? err.name : typeof err,
+          message: err instanceof Error ? err.message : String(err),
+        },
+        {
+          feature: "github-webhook",
+          op: "inngest-send-push",
+          tags: { appKind: "customer" },
+          extra: { deliveryId, installationId },
+          message: "GitHub webhook push: inngest.send failed — releasing dedup row",
+        },
       );
-      Sentry.captureException(err, {
-        tags: { feature: "github-webhook", op: "inngest-send-push", appKind: "customer" },
-        extra: { deliveryId, installationId },
-      });
       await releaseDedupRow(supabase, deliveryId);
       return NextResponse.json({ error: "Dispatch failed" }, { status: 500 });
     }
@@ -290,14 +296,19 @@ export async function dispatchCustomerEvent({
       { feature: "github-webhook", deliveryId },
     );
   } catch (err) {
-    logger.error(
-      { err, deliveryId, actionClass },
-      "GitHub webhook: inngest.send failed — releasing dedup row",
+    reportSilentFallback(
+      {
+        name: err instanceof Error ? err.name : typeof err,
+        message: err instanceof Error ? err.message : String(err),
+      },
+      {
+        feature: "github-webhook",
+        op: "inngest-send",
+        tags: { appKind: "customer" },
+        extra: { deliveryId, actionClass, founderId },
+        message: "GitHub webhook: inngest.send failed — releasing dedup row",
+      },
     );
-    Sentry.captureException(err, {
-      tags: { feature: "github-webhook", op: "inngest-send", appKind: "customer" },
-      extra: { deliveryId, actionClass, founderId },
-    });
     await releaseDedupRow(supabase, deliveryId);
     return NextResponse.json({ error: "Dispatch failed" }, { status: 500 });
   }

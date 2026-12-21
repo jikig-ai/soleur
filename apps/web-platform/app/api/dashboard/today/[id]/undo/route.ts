@@ -38,6 +38,7 @@ import { NextResponse } from "next/server";
 import { createClient } from "@/lib/supabase/server";
 import { getServiceClient } from "@/lib/supabase/service";
 import { createGitHubAppClient } from "@/server/github/app-client";
+import { isInstallationNotBoundError } from "@/server/github/installation-errors";
 import { resolveInstallationId } from "@/server/resolve-installation-id";
 import { validateOrigin, rejectCsrf } from "@/lib/auth/validate-origin";
 import { reportSilentFallback } from "@/server/observability";
@@ -171,11 +172,22 @@ export async function POST(
     );
   }
 
-  const octokit = (await createGitHubAppClient(
-    "customer",
-    installationId,
-    userId,
-  )) as OctokitLike;
+  let octokit: OctokitLike;
+  try {
+    octokit = (await createGitHubAppClient(
+      "customer",
+      installationId,
+      userId,
+    )) as OctokitLike;
+  } catch (err) {
+    if (isInstallationNotBoundError(err)) {
+      return NextResponse.json(
+        { error: "github_installation_unauthorized" },
+        { status: 403 },
+      );
+    }
+    throw err;
+  }
 
   const ledger: ElementLedgerEntry[] = [];
   const stillFailing: ReversalHandle[] = [];

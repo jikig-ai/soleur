@@ -87,6 +87,10 @@ import {
   isInstallationNotBoundSessionError,
 } from "./workspace-binding-gate";
 import {
+  INSTALLATION_NOT_BOUND_SESSION_MESSAGE,
+  isInstallationNotBoundError,
+} from "./github/installation-errors";
+import {
   resolveActiveWorkspace,
   resolveActiveWorkspacePath,
   isGitDataStoreEnabled,
@@ -2961,19 +2965,19 @@ are the requirements to implement.`;
         // errors internally (concurrency.ts) — no extra .catch needed.
         await releaseSlot(userId, conversationId);
       }
-    } else if (isInstallationNotBoundSessionError(err)) {
+    } else if (isInstallationNotBoundSessionError(err) || isInstallationNotBoundError(err)) {
       log.info(
         {
           feature: "agent-runner",
           op: "session-binding-gate",
-          reason: err.reason,
+          reason: "installation_not_bound",
           userIdHash: hashUserId(userId),
           conversationId,
           leaderId,
         },
         "session binding gate: refused legacy session (installation not bound)",
       );
-      sendToClient(userId, { type: "error", message: err.message });
+      sendToClient(userId, { type: "error", message: INSTALLATION_NOT_BOUND_SESSION_MESSAGE });
       await releaseSlot(userId, conversationId);
     } else if (
       resumeSessionId &&
@@ -3347,18 +3351,18 @@ async function sendUserMessageInner(
   const resumeSessionId = activeSession?.sessionId ?? conv.session_id ?? undefined;
 
   const handleSessionError = async (err: unknown): Promise<void> => {
-    if (isInstallationNotBoundSessionError(err)) {
+    if (isInstallationNotBoundSessionError(err) || isInstallationNotBoundError(err)) {
       log.info(
         {
           feature: "agent-runner",
           op: "session-binding-gate",
-          reason: err.reason,
+          reason: "installation_not_bound",
           userIdHash: hashUserId(userId),
           conversationId,
         },
         "session binding gate: refused legacy session (installation not bound)",
       );
-      sendToClient(userId, { type: "error", message: err.message });
+      sendToClient(userId, { type: "error", message: INSTALLATION_NOT_BOUND_SESSION_MESSAGE });
       return;
     }
     // Phase 3.2 AC-D: MissingByokKeyError fires the info-level breadcrumb

@@ -199,10 +199,7 @@ export default function ConnectRepoPage() {
           showInstallationNotBound();
           return;
         }
-        if (
-          data?.code === GITHUB_IDENTITY_REQUIRED_CODE ||
-          data?.reason === "no_github_identity"
-        ) {
+        if (data?.code === GITHUB_IDENTITY_REQUIRED_CODE) {
           clearCreateIntent();
           setState("github_resolve");
           return;

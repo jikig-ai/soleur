@@ -73,6 +73,7 @@ vi.mock("@/server/github-api", () => ({
 }));
 vi.mock("@/server/github/customer-bindings", () => ({
   DOGFOOD_ACCOUNT_IDS: [424242001],
+  isAllowedCustomerAccountId: (id: number) => id === 424242001,
   assertCustomerInstallationBound: mockAssertCustomerInstallationBound,
 }));
 vi.mock("@/server/session-sync", () => ({
@@ -271,6 +272,7 @@ function expectSanitizedOwnerDrop(githubEvent = "pull_request"): void {
       deliveryId: DELIVERY_ID,
       githubEvent,
       installationId: INSTALLATION_ID,
+      reason: "installation_not_bound",
     },
     "Customer GitHub webhook: owner pre-filter declined delivery",
   );
@@ -302,8 +304,8 @@ function expectSanitizedOwnerDrop(githubEvent = "pull_request"): void {
 }
 
 function expectSanitizedBindingDrop(): void {
-  expect(mockLogger.warn).toHaveBeenCalledTimes(1);
-  expect(mockLogger.warn).toHaveBeenCalledWith(
+  expect(mockLogger.info).toHaveBeenCalledTimes(1);
+  expect(mockLogger.info).toHaveBeenCalledWith(
     {
       deliveryId: DELIVERY_ID,
       githubEvent: "pull_request",
@@ -312,7 +314,7 @@ function expectSanitizedBindingDrop(): void {
     },
     "Customer GitHub webhook: installation not bound — dropping",
   );
-  expect(mockLogger.info).not.toHaveBeenCalled();
+  expect(mockLogger.warn).not.toHaveBeenCalled();
   expect(mockLogger.error).not.toHaveBeenCalled();
   expect(mockSentryCaptureMessage).not.toHaveBeenCalled();
   expect(mockSentryCaptureException).not.toHaveBeenCalled();
@@ -762,14 +764,19 @@ describe("POST /api/webhooks/github-customer — dedup, grants, and dispatch rec
     expect(first.status).toBe(500);
     expect(mockInngestSend).toHaveBeenCalledTimes(1);
     expect(mockDeleteEq).toHaveBeenCalledWith("delivery_id", DELIVERY_ID);
-    expect(mockSentryCaptureException).toHaveBeenCalledWith(dispatchError, {
-      tags: { feature: "github-webhook", op: "inngest-send", appKind: "customer" },
-      extra: {
-        deliveryId: DELIVERY_ID,
-        actionClass: "engineering.pr_review_pending",
-        founderId: FOUNDER_ID,
-      },
-    });
+    expect(mockReportSilentFallback).toHaveBeenCalledWith(
+      { name: dispatchError.name, message: dispatchError.message },
+      expect.objectContaining({
+        feature: "github-webhook",
+        op: "inngest-send",
+        tags: { appKind: "customer" },
+        extra: {
+          deliveryId: DELIVERY_ID,
+          actionClass: "engineering.pr_review_pending",
+          founderId: FOUNDER_ID,
+        },
+      }),
+    );
 
     const second = await postBody();
 
@@ -824,10 +831,12 @@ describe("POST /api/webhooks/github-customer — dedup, grants, and dispatch rec
       expect(res.status).toBe(500);
       expect(mockInngestSend).toHaveBeenCalledTimes(3);
       expect(mockDeleteEq).toHaveBeenCalledWith("delivery_id", DELIVERY_ID);
-      expect(mockSentryCaptureException).toHaveBeenCalledWith(
-        fetchError,
+      expect(mockReportSilentFallback).toHaveBeenCalledWith(
+        { name: fetchError.name, message: fetchError.message },
         expect.objectContaining({
-          tags: { feature: "github-webhook", op: "inngest-send", appKind: "customer" },
+          feature: "github-webhook",
+          op: "inngest-send",
+          tags: { appKind: "customer" },
         }),
       );
     } finally {
@@ -1090,10 +1099,15 @@ describe("POST /api/webhooks/github-customer — push reconcile", () => {
     expect(res.status).toBe(500);
     expect(mockInngestSend).toHaveBeenCalledTimes(1);
     expect(mockDeleteEq).toHaveBeenCalledWith("delivery_id", DELIVERY_ID);
-    expect(mockSentryCaptureException).toHaveBeenCalledWith(dispatchError, {
-      tags: { feature: "github-webhook", op: "inngest-send-push", appKind: "customer" },
-      extra: { deliveryId: DELIVERY_ID, installationId: INSTALLATION_ID },
-    });
+    expect(mockReportSilentFallback).toHaveBeenCalledWith(
+      { name: dispatchError.name, message: dispatchError.message },
+      expect.objectContaining({
+        feature: "github-webhook",
+        op: "inngest-send-push",
+        tags: { appKind: "customer" },
+        extra: { deliveryId: DELIVERY_ID, installationId: INSTALLATION_ID },
+      }),
+    );
   });
 });
 
@@ -1217,7 +1231,7 @@ describe("POST /api/webhooks/github-customer — draft CI filtering", () => {
     expect(res.status).toBe(200);
     expectCiCard();
     expect(mockReportSilentFallback).toHaveBeenCalledWith(
-      boom,
+      { name: boom.name, message: boom.message },
       expect.objectContaining({
         feature: "github-webhook",
         tags: { appKind: "customer" },

@@ -1,8 +1,12 @@
 import { createPrivateKey, createSign } from "crypto";
 import { createChildLogger } from "../logger";
+import { reportSilentFallback } from "../observability";
 
 const log = createChildLogger("github-app-credentials");
-let pemShapeWarned = false;
+const pemShapeWarned: Record<AppKind, boolean> = {
+  ops: false,
+  customer: false,
+};
 
 // Canonicalize the GitHub App private key to a clean LF-only PKCS#8 PEM BEFORE
 // handing it to @octokit/app. Shared by every `new App({ privateKey })` site
@@ -50,7 +54,7 @@ export function normalizeAppPrivateKey(raw: string): string {
 // value (the client_id-confusion class) is UNRECOVERABLE — thrown loud and
 // self-explaining so the next recurrence reads its own cause instead of GitHub's
 // opaque error.
-export function readAppId(raw: string): string {
+export function readAppId(raw: string, envName = "GITHUB_APP_ID"): string {
   const id = raw.trim();
   if (!/^[0-9]+$/.test(id)) {
     const shape = /^Iv\d/.test(id)
@@ -59,12 +63,24 @@ export function readAppId(raw: string): string {
         ? "an empty/whitespace-only value"
         : "a non-numeric value";
     throw new Error(
-      `GITHUB_APP_ID must be the numeric GitHub App ID (e.g. "3261325"), got ${shape}. ` +
+      `${envName} must be the numeric GitHub App ID (e.g. "3261325"), got ${shape}. ` +
         `A non-numeric App ID is signed verbatim into the JWT \`iss\` and GitHub ` +
         `rejects it as the opaque "A JSON web token could not be decoded".`,
     );
   }
   return id;
+}
+
+/** Thrown when required credentials for a GitHub App kind are absent or collide. */
+export class AppCredentialsMissingError extends Error {
+  constructor(
+    public readonly kind: AppKind,
+    public readonly envVar: string,
+    message: string,
+  ) {
+    super(message);
+    this.name = "AppCredentialsMissingError";
+  }
 }
 
 /** The two GitHub Apps whose credentials must never be substituted. */
@@ -90,9 +106,22 @@ const APP_ENV: Record<AppKind, { id: string; privateKey: string }> = {
   },
 };
 
-function readRequiredEnv(name: string): string {
+function readRequiredEnv(kind: AppKind, name: string): string {
   const value = process.env[name];
-  if (!value) throw new Error(`${name} is not set`);
+  if (!value) {
+    const err = new AppCredentialsMissingError(kind, name, `${name} is not set`);
+    reportSilentFallback(
+      { name: err.name, message: err.message },
+      {
+        feature: "github-app",
+        op: "app-credentials-missing",
+        tags: { kind },
+        extra: { kind, envVar: name },
+        message: "GitHub App credentials missing at call time",
+      },
+    );
+    throw err;
+  }
   return value;
 }
 
@@ -102,17 +131,32 @@ function readRequiredEnv(name: string): string {
  */
 export function appCredentials(kind: AppKind): AppCredentials {
   const names = APP_ENV[kind];
-  const appId = readAppId(readRequiredEnv(names.id));
-  const opsId = process.env.GITHUB_APP_ID;
-  if (kind === "customer" && opsId && appId === readAppId(opsId)) {
-    throw new Error("CUSTOMER_GITHUB_APP_ID must differ from GITHUB_APP_ID");
+  const appId = readAppId(readRequiredEnv(kind, names.id), names.id);
+  const trimmedOpsId = process.env.GITHUB_APP_ID?.trim();
+  if (kind === "customer" && trimmedOpsId && appId === trimmedOpsId) {
+    const err = new AppCredentialsMissingError(
+      kind,
+      names.id,
+      "CUSTOMER_GITHUB_APP_ID must differ from GITHUB_APP_ID",
+    );
+    reportSilentFallback(
+      { name: err.name, message: err.message },
+      {
+        feature: "github-app",
+        op: "app-credentials-missing",
+        tags: { kind },
+        extra: { kind, envVar: names.id },
+        message: "Customer GitHub App ID collides with ops GitHub App ID",
+      },
+    );
+    throw err;
   }
-  const rawPrivateKey = readRequiredEnv(names.privateKey);
+  const rawPrivateKey = readRequiredEnv(kind, names.privateKey);
   const pem = rawPrivateKey.replace(/\\n/g, "\n");
-  if (!pemShapeWarned && !/^-----BEGIN (RSA )?PRIVATE KEY-----/.test(pem)) {
-    pemShapeWarned = true;
+  if (!pemShapeWarned[kind] && !/^-----BEGIN (RSA )?PRIVATE KEY-----/.test(pem)) {
+    pemShapeWarned[kind] = true;
     log.warn(
-      { rawLength: pem.length, hasBeginMarker: pem.includes("-----BEGIN") },
+      { kind, rawLength: pem.length, hasBeginMarker: pem.includes("-----BEGIN") },
       "PEM does not start with expected header — key may be corrupted",
     );
   }

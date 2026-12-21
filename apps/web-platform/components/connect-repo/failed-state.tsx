@@ -4,6 +4,8 @@ import {
   INSTALLATION_NOT_BOUND_CODE,
   QUIET_WINDOW_CODE,
   REPO_ACCESS_DENIED_CODE,
+  REPO_CONNECT_BLOCKED_CODE,
+  WORKSPACE_SWITCH_REQUIRED_CODE,
 } from "@/lib/repo-connect-codes";
 import { XCircleIcon } from "@/components/icons";
 import { Button } from "@/components/ui/button";
@@ -12,10 +14,6 @@ import { Card } from "@/components/ui/card";
 import { usePendingAction } from "@/hooks/use-pending-action";
 import { createClient } from "@/lib/supabase/client";
 import { reportSilentFallback } from "@/lib/client-observability";
-import {
-  REPO_CONNECT_BLOCKED_CODE,
-  WORKSPACE_SWITCH_REQUIRED_CODE,
-} from "@/lib/repo-connect-codes";
 import type { GitErrorCode } from "@/server/git-auth";
 
 interface FailedStateProps {

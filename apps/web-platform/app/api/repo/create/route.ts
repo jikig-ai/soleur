@@ -25,6 +25,7 @@ import {
 } from "@/server/repo-connect-responses";
 import { reportSilentFallback } from "@/server/observability";
 import { verifiedUserId } from "@/server/request-auth";
+import { isInstallationNotBoundError } from "@/server/github/installation-errors";
 import logger from "@/server/logger";
 
 /**
@@ -141,11 +142,17 @@ export async function POST(request: Request) {
   // Can the caller connect what is created (F12)? Personal installation: the
   // caller is the account; organization installation: the caller is an active
   // org admin. Suspended or any other account type is denied.
-  const createCheck = await checkCallerCanCreateRepoUnder("customer", {
-    installationId,
-    callerLogin: identity.login,
-    signal: AbortSignal.timeout(REPO_ACCESS_CHECK_DEADLINE_MS),
-  });
+  let createCheck: Awaited<ReturnType<typeof checkCallerCanCreateRepoUnder>>;
+  try {
+    createCheck = await checkCallerCanCreateRepoUnder("customer", {
+      installationId,
+      callerLogin: identity.login,
+      signal: AbortSignal.timeout(REPO_ACCESS_CHECK_DEADLINE_MS),
+    });
+  } catch (err) {
+    if (isInstallationNotBoundError(err)) return installationNotBoundRefusal();
+    throw err;
+  }
   switch (createCheck.status) {
     case "allowed":
       break;
@@ -168,6 +175,7 @@ export async function POST(request: Request) {
     );
     return NextResponse.json(result);
   } catch (err) {
+    if (isInstallationNotBoundError(err)) return installationNotBoundRefusal();
     if (err instanceof GitHubApiError && (err.statusCode === 422 || err.statusCode === 403)) {
       const status = err.statusCode === 422 ? 409 : 403;
       logger.warn(

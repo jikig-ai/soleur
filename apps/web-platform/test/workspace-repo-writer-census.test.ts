@@ -58,14 +58,20 @@ for (const file of ROOT_FILES) {
     // Absent root file: nothing to scan.
   }
 }
+const WRITER_CANDIDATE_RE = /\bwriteRepoColsToWorkspace\b|["'`]workspaces["'`]/;
 const sources = new Map(
   files.map((file) => {
     const relative = path.relative(APP, file).split(path.sep).join("/");
-    return [relative, stripComments(readFileSync(file, "utf8"), relative)] as const;
+    const raw = readFileSync(file, "utf8");
+    return [
+      relative,
+      WRITER_CANDIDATE_RE.test(raw) ? stripComments(raw, relative) : "",
+    ] as const;
   }),
 );
 
 function canonicalCredentialWrites(src: string, file: string): string[] {
+  if (!src.includes("writeRepoColsToWorkspace")) return [];
   const writes: string[] = [];
   for (const writer of CANONICAL_WRITERS) {
     for (const call of callSites(src, file, writer)) {
@@ -130,15 +136,18 @@ const propertyName = (name: ts.PropertyName): string | null =>
 
 type DirectUpdateHit = { file: string; kind: "credential" | "spread" | "computed" };
 
-/** Every direct workspaces UPDATE, classified by whether its patch can carry the credential. */
+/** Every direct workspaces UPDATE/UPSERT/INSERT, classified by whether its patch can carry the credential. */
 function directWorkspaceUpdates(src: string, file: string): DirectUpdateHit[] {
+  if (!src || !src.includes("workspaces")) return [];
   const sf = parseSource(src, file);
   const hits: DirectUpdateHit[] = [];
   const visit = (node: ts.Node): void => {
     if (
       ts.isCallExpression(node) &&
       ts.isPropertyAccessExpression(node.expression) &&
-      node.expression.name.text === "update" &&
+      (node.expression.name.text === "update" ||
+        node.expression.name.text === "upsert" ||
+        node.expression.name.text === "insert") &&
       fromWorkspaces(node.expression.expression)
     ) {
       const patch = node.arguments[0];

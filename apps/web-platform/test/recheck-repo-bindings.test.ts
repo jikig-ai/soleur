@@ -385,7 +385,7 @@ describe("recheck-repo-bindings main()", () => {
     const { deps, spies } = baseDeps({});
     await run([], deps);
     expect(spies.resolveOwningInstallationForRepoDetailed).toHaveBeenCalledWith(
-      "ops",
+      "customer",
       expect.objectContaining({ owner: "synthetic-org", repo: "synthetic-repo", callerLogin: "synthetic-a" }),
     );
     const reachableSignal = spies.resolveReachableInstallationIdsDetailed.mock.calls[0][4];

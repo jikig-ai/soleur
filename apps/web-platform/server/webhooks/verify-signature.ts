@@ -33,10 +33,10 @@ export async function readBoundedBody(
       return { ok: false, reason: "read_failed" };
     }
     const declared = Number(lengthHeader);
-    if (declared > maxBytes) return { ok: false, reason: "too_large" };
     if (!Number.isSafeInteger(declared)) {
       return { ok: false, reason: "read_failed" };
     }
+    if (declared > maxBytes) return { ok: false, reason: "too_large" };
   }
 
   if (request.body === null) return { ok: true, body: Buffer.alloc(0) };
@@ -52,7 +52,7 @@ export async function readBoundedBody(
 
       total += value.byteLength;
       if (total > maxBytes) {
-        await reader.cancel();
+        await reader.cancel().catch(() => {});
         return { ok: false, reason: "too_large" };
       }
       chunks.push(value);

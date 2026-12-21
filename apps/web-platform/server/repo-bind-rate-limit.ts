@@ -18,7 +18,7 @@ export function repoBindRateLimited(route: string, userId: string): boolean {
 export function repoBindRateLimitResponse(): NextResponse {
   return NextResponse.json(
     { error: "Too many requests. Please wait before trying again." },
-    { status: 429 },
+    { status: 429, headers: { "Retry-After": "60" } },
   );
 }
 

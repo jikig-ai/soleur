@@ -1,8 +1,16 @@
 import { createPublicKey, createVerify, generateKeyPairSync } from "node:crypto";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+const { mockReportSilentFallback } = vi.hoisted(() => ({
+  mockReportSilentFallback: vi.fn(),
+}));
+vi.mock("@/server/observability", () => ({
+  reportSilentFallback: mockReportSilentFallback,
+}));
 
 import {
   APP_SLUG_LITERAL,
+  AppCredentialsMissingError,
   appCredentials,
   createAppJwt,
 } from "@/server/github/app-private-key";
@@ -49,6 +57,7 @@ function expectValidSignature(jwt: string, publicKey: string): void {
 
 describe("appCredentials", () => {
   beforeEach(() => {
+    mockReportSilentFallback.mockReset();
     for (const name of ENV_NAMES) delete process.env[name];
     process.env.GITHUB_APP_ID = "1001";
     process.env.GITHUB_APP_PRIVATE_KEY = OPS_KEY.privateKey;
@@ -66,11 +75,21 @@ describe("appCredentials", () => {
 
   it("throws for a missing customer id without borrowing the ops credential", () => {
     delete process.env.CUSTOMER_GITHUB_APP_ID;
-    expect(() => appCredentials("customer")).toThrow(/CUSTOMER_GITHUB_APP_ID/);
+    expect(process.env.CUSTOMER_GITHUB_APP_ID).toBeUndefined();
+    expect(() => appCredentials("customer")).toThrow(AppCredentialsMissingError);
+    expect(mockReportSilentFallback).toHaveBeenCalledWith(
+      expect.objectContaining({ name: "AppCredentialsMissingError" }),
+      expect.objectContaining({
+        feature: "github-app",
+        op: "app-credentials-missing",
+        tags: { kind: "customer" },
+      }),
+    );
   });
 
   it("throws for a missing customer key without borrowing the ops credential", () => {
     delete process.env.CUSTOMER_GITHUB_APP_PRIVATE_KEY;
+    expect(process.env.CUSTOMER_GITHUB_APP_PRIVATE_KEY).toBeUndefined();
     expect(() => appCredentials("customer")).toThrow(
       /CUSTOMER_GITHUB_APP_PRIVATE_KEY/,
     );
@@ -78,12 +97,22 @@ describe("appCredentials", () => {
 
   it("throws for a missing ops id without borrowing the customer credential", () => {
     delete process.env.GITHUB_APP_ID;
+    expect(process.env.GITHUB_APP_ID).toBeUndefined();
     expect(() => appCredentials("ops")).toThrow(/GITHUB_APP_ID/);
   });
 
   it("throws for a missing ops key without borrowing the customer credential", () => {
     delete process.env.GITHUB_APP_PRIVATE_KEY;
+    expect(process.env.GITHUB_APP_PRIVATE_KEY).toBeUndefined();
     expect(() => appCredentials("ops")).toThrow(/GITHUB_APP_PRIVATE_KEY/);
+  });
+
+  it("does not fail customer reads when GITHUB_APP_ID is malformed", () => {
+    process.env.GITHUB_APP_ID = "Iv1.malformed";
+    expect(appCredentials("customer")).toEqual({
+      appId: "2002",
+      privateKey: CUSTOMER_KEY.privateKey,
+    });
   });
 
   it("returns only the requested kind's normalized credentials", () => {
@@ -112,6 +141,7 @@ describe("appCredentials", () => {
 
 describe("createAppJwt", () => {
   beforeEach(() => {
+    for (const name of ENV_NAMES) delete process.env[name];
     process.env.GITHUB_APP_ID = "1001";
     process.env.GITHUB_APP_PRIVATE_KEY = OPS_KEY.privateKey;
     process.env.CUSTOMER_GITHUB_APP_ID = "2002";

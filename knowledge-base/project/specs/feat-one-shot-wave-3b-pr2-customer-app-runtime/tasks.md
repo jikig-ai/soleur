@@ -90,6 +90,6 @@ Design artifact: `knowledge-base/product/design/onboarding/connect-repo-installa
 
 ## Phase 7: Verification
 
-- [ ] 7.1 Derive the touched suites from `git diff --name-only origin/main -- 'apps/web-platform/test/**'`. Then run `tsc`, the key-rotate and bootstrap suites, `bun test` parity, the C4 suites and the infra lint.
-- [ ] 7.2 Review must include `user-impact-reviewer`, `security-sentinel`, `observability-coverage-reviewer` and `test-design-reviewer`.
+- [x] 7.1 Derive the touched suites from `git diff --name-only origin/main -- 'apps/web-platform/test/**'`. Then run `tsc`, the key-rotate and bootstrap suites, `bun test` parity, the C4 suites and the infra lint.
+- [x] 7.2 Review must include `user-impact-reviewer`, `security-sentinel`, `observability-coverage-reviewer` and `test-design-reviewer`.
 - [ ] 7.3 After merge: the probe returns 401; zero rows remain on `122213433` after Disconnect and Connect.

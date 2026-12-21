@@ -653,7 +653,7 @@ describe("Phase 4: Auto-detect existing installation", () => {
 // ===========================================================================
 
 describe("Phase 5: Email-only users", () => {
-  test("on mount: routes to github_resolve when no GitHub identity", async () => {
+  test("on mount: stays on choose when no GitHub identity (no auto-redirect)", async () => {
     setupFetchMock({
       "/api/repo/detect-installation": () =>
         Promise.resolve(
@@ -667,9 +667,11 @@ describe("Phase 5: Email-only users", () => {
     render(<ConnectRepoPage />);
 
     expect(
-      await screen.findByRole("button", { name: "Continue with GitHub" }),
+      await screen.findByText("Give Your AI Team the Full Picture"),
     ).toBeInTheDocument();
-    expect(screen.queryByText("Give Your AI Team the Full Picture")).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "Continue with GitHub" }),
+    ).not.toBeInTheDocument();
   });
 
   test("Connect Existing: shows github_resolve state when no GitHub identity", async () => {
@@ -721,7 +723,7 @@ describe("Phase 5: Email-only users", () => {
       "/api/repo/detect-installation": () =>
         Promise.resolve(
           new Response(
-            JSON.stringify({ installed: false, reason: "not_installed" }),
+            JSON.stringify({ installed: false, reason: "no_github_identity" }),
             { status: 200 },
           ),
         ),

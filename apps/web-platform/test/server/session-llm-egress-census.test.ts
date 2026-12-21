@@ -6,7 +6,7 @@ import { describe, expect, it } from "vitest";
 import { stripComments } from "../helpers/strip-comments";
 
 const APP = path.join(__dirname, "../..");
-const SERVER = path.join(APP, "server");
+const SCAN_ROOTS = ["server", "app", "lib"].map((d) => path.join(APP, d));
 
 const GATED_ANCHORS: Record<string, RegExp> = {
   "server/agent-runner.ts": /await assertActiveWorkspaceBound\(/,
@@ -34,6 +34,7 @@ const ENGINE_CWD_ALLOWLIST = new Set([
   "server/codex-app-server-session.ts",
   "server/codex-web-runtime.ts",
   "server/codex-web-transport.ts",
+  "server/opencode-code-adapter.ts",
   "server/opencode-launcher.ts",
   "server/opencode-web-runtime.ts",
 ]);
@@ -54,7 +55,10 @@ const ENGINE_DEPENDENCY_IMPORTERS: Record<string, string[]> = {
     "server/codex-routine-dispatch.ts",
   ],
   "codex-web-transport": ["server/codex-web-runtime.ts"],
-  "opencode-conversation-dispatch": ["server/opencode-routine-dispatch.ts"],
+  "opencode-conversation-dispatch": [
+    "app/api/dashboard/settings/agent-engine/route.ts",
+    "server/opencode-routine-dispatch.ts",
+  ],
   "opencode-launcher": [
     "server/opencode-code-adapter.ts",
     "server/opencode-conversation-dispatch.ts",
@@ -101,9 +105,17 @@ function relative(file: string): string {
 
 function readSources(): Map<string, string> {
   const sources = new Map<string, string>();
-  for (const file of walk(SERVER)) {
-    const rel = relative(file);
-    sources.set(rel, stripComments(readFileSync(file, "utf8"), rel));
+  const anchorFiles = new Set([
+    ...Object.keys(GATED_ANCHORS),
+    ...Object.keys(NON_REPO_LLM_ANCHORS),
+  ]);
+  for (const root of SCAN_ROOTS) {
+    for (const file of walk(root)) {
+      const rel = relative(file);
+      const raw = readFileSync(file, "utf8");
+      // AST passes ignore comments natively; only anchor-regex files need comment stripping.
+      sources.set(rel, anchorFiles.has(rel) ? stripComments(raw, rel) : raw);
+    }
   }
   return sources;
 }
@@ -120,30 +132,32 @@ function propertyName(name: ts.PropertyName): string | null {
     : null;
 }
 
-const sourceFileCache = new WeakMap<
-  ReadonlyMap<string, string>,
-  Map<string, ts.SourceFile>
->();
+const parsedByFileAndCode = new Map<string, { code: string; sf: ts.SourceFile }>();
+
+function parseOne(file: string, code: string): ts.SourceFile {
+  const prev = parsedByFileAndCode.get(file);
+  if (prev && prev.code === code) return prev.sf;
+  const sf = ts.createSourceFile(
+    file,
+    code,
+    ts.ScriptTarget.Latest,
+    true,
+    file.endsWith("x") ? ts.ScriptKind.TSX : ts.ScriptKind.TS,
+  );
+  parsedByFileAndCode.set(file, { code, sf });
+  return sf;
+}
+
+const EGRESS_CANDIDATE_RE = /\b(?:query|sdkQuery|messages|cwd)\b|codex|opencode/;
 
 function sourceFiles(
   sources: ReadonlyMap<string, string>,
 ): ReadonlyMap<string, ts.SourceFile> {
-  const cached = sourceFileCache.get(sources);
-  if (cached) return cached;
   const parsed = new Map<string, ts.SourceFile>();
   for (const [file, code] of sources) {
-    parsed.set(
-      file,
-      ts.createSourceFile(
-        file,
-        code,
-        ts.ScriptTarget.Latest,
-        true,
-        file.endsWith("x") ? ts.ScriptKind.TSX : ts.ScriptKind.TS,
-      ),
-    );
+    if (!EGRESS_CANDIDATE_RE.test(code)) continue;
+    parsed.set(file, parseOne(file, code));
   }
-  sourceFileCache.set(sources, parsed);
   return parsed;
 }
 
@@ -166,7 +180,7 @@ function egressHits(sources: ReadonlyMap<string, string>): Hit[] {
         }
       }
       if (
-        ts.isPropertyAssignment(node) &&
+        (ts.isPropertyAssignment(node) || ts.isShorthandPropertyAssignment(node)) &&
         propertyName(node.name) === "cwd" &&
         /(?:codex|opencode)/i.test(file)
       ) {
@@ -204,13 +218,14 @@ function allEngineImporters(
     Object.keys(ENGINE_DEPENDENCY_IMPORTERS).map((basename) => [basename, []]),
   );
   for (const [file, source] of sourceFiles(sources)) {
+    const fileDir = path.posix.dirname(file);
     const record = (specifier: string): void => {
+      const normalized = specifier.startsWith(".")
+        ? path.posix.normalize(path.posix.join(fileDir, specifier)).replace(/\.(?:ts|tsx|js|mjs)$/, "")
+        : specifier.replace(/^@\//, "").replace(/\.(?:ts|tsx|js|mjs)$/, "");
       for (const basename of importers.keys()) {
-        if (file.endsWith(`/${basename}.ts`)) continue;
-        if (
-          specifier === `./${basename}` ||
-          specifier === `@/server/${basename}`
-        ) {
+        if (file === `server/${basename}.ts`) continue;
+        if (normalized === `server/${basename}`) {
           importers.get(basename)!.push(file);
         }
       }

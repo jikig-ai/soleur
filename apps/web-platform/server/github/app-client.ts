@@ -9,8 +9,8 @@
 // installation token leak across the boundary (vercel/next.js#65350)
 // and across simultaneous request/founder pairs in the same worker.
 // The plan's load-bearing primitive is "no module-scope state":
-//   - `createGitHubAppClient(installationId, founderId)` instantiates a
-//     fresh `App` on every call from per-request env reads.
+//   - `createGitHubAppClient(kind, installationId, founderId)` instantiates a
+//     fresh `App` on every call from per-request `appCredentials(kind)` reads.
 //   - It then returns `app.getInstallationOctokit(installationId)`
 //     which auto-refreshes the installation token at
 //     `expires_at - 60s` internally (@octokit/auth-app v8+). Layering
@@ -44,9 +44,10 @@ import { assertCustomerInstallationBound } from "./customer-bindings";
  *
  * INVARIANTS:
  *   - Per-request only. NO module-scope cache, NO singleton.
- *   - Reads `GITHUB_APP_ID` + `GITHUB_APP_PRIVATE_KEY` from process.env
+ *   - Reads only the requested `AppKind` credentials via `appCredentials(kind)`
  *     on every call (Next.js worker boots may surface different envs
  *     across deploys).
+ *   - Customer kind enforces `assertCustomerInstallationBound` before any mint.
  *   - Auto-refreshing installation token is the responsibility of
  *     `@octokit/auth-app` internally; do NOT layer a manual cache.
  *   - PR-H+1: every response (success or error) writes one audit row

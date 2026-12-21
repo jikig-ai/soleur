@@ -9,6 +9,7 @@ import {
 } from "@/server/github-app";
 import { resolveReachableInstallationIds } from "@/server/reachable-installations";
 import { filterBoundInstallationIds } from "@/server/github/customer-bindings";
+import { isInstallationNotBoundError } from "@/server/github/installation-errors";
 import { INSTALLATION_NOT_BOUND_CODE } from "@/lib/repo-connect-codes";
 import { resolveGithubLogin } from "@/server/github-login";
 import { resolveInstallationIdForWorkspace } from "@/server/resolve-installation-id-for-workspace";
@@ -215,15 +216,25 @@ export async function POST(request: Request) {
       case "no-repo": {
         // Conditional on repo_url still being NULL: a setup that binds a repo
         // between the read and this write must not be completed unchecked.
-        const { written } = await writeRepoColsToWorkspace(
-          serviceClient,
-          userId,
-          { github_installation_id: personalInstallationId },
-          { match: { repo_url: null } },
-        );
-        if (!written) {
-          bound = false;
-          break;
+        try {
+          const { written } = await writeRepoColsToWorkspace(
+            serviceClient,
+            userId,
+            { github_installation_id: personalInstallationId },
+            { match: { repo_url: null } },
+          );
+          if (!written) {
+            bound = false;
+            break;
+          }
+        } catch (writeErr) {
+          if (isInstallationNotBoundError(writeErr)) {
+            return NextResponse.json({
+              installed: false,
+              reason: INSTALLATION_NOT_BOUND_CODE,
+            });
+          }
+          throw writeErr;
         }
         logger.info(
           { userId, installationId: personalInstallationId, githubLogin },
@@ -232,13 +243,23 @@ export async function POST(request: Request) {
         break;
       }
       case "write": {
-        const { written } = await writeRepoColsToWorkspace(
-          serviceClient,
-          userId,
-          { github_installation_id: personalInstallationId },
-          { match: { repo_url: decision.repoUrl } },
-        );
-        if (!written) bound = false;
+        try {
+          const { written } = await writeRepoColsToWorkspace(
+            serviceClient,
+            userId,
+            { github_installation_id: personalInstallationId },
+            { match: { repo_url: decision.repoUrl } },
+          );
+          if (!written) bound = false;
+        } catch (writeErr) {
+          if (isInstallationNotBoundError(writeErr)) {
+            return NextResponse.json({
+              installed: false,
+              reason: INSTALLATION_NOT_BOUND_CODE,
+            });
+          }
+          throw writeErr;
+        }
         break;
       }
       case "refuse":

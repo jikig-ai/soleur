@@ -5477,6 +5477,28 @@ async function dispatchSoleurGoInner(
     throw mintErr;
   }
 
+  // D2: gate every repo-lifecycle arm BEFORE message/attachment persistence,
+  // path resolution, reprovision, warm reuse, or cold factory egress.
+  // Support persona has no repo lifecycle.
+  if (resolveWorkspaceMode(args.persona).runRepoLifecycle) {
+    try {
+      await assertActiveWorkspaceBound(userId, tenant);
+    } catch (err) {
+      if (!isInstallationNotBoundSessionError(err)) throw err;
+      closeCcConversation(conversationId, "installation-not-bound");
+      await reportDispatchSoleurGoError(err, {
+        userId,
+        conversationId,
+        sendToClient,
+        sessionId,
+        onSessionIdPersisted,
+        mirrorOp: "session-binding-gate",
+        revertOp: "session-binding-gate-revert",
+      });
+      return;
+    }
+  }
+
   // Read the parent conversation's `workspace_id` once via the already-minted
   // tenant client (no second mint — Kieran single-RTT). Threaded into BOTH the
   // user-row INSERT below and the assistant-row INSERT (via `buildRow`) so
@@ -5568,27 +5590,6 @@ async function dispatchSoleurGoInner(
   // captured sink. For the Command Center `sendToClient === defaultSendToClient`,
   // so this is a no-op.
   const runner = getSoleurGoRunner(defaultSendToClient);
-
-  // D2: gate every repo-lifecycle arm before path resolution, reprovision,
-  // warm reuse, or cold factory egress. Support persona has no repo lifecycle.
-  if (resolveWorkspaceMode(args.persona).runRepoLifecycle) {
-    try {
-      await assertActiveWorkspaceBound(userId, tenant);
-    } catch (err) {
-      if (!isInstallationNotBoundSessionError(err)) throw err;
-      await reportDispatchSoleurGoError(err, {
-        userId,
-        conversationId,
-        sendToClient,
-        sessionId,
-        onSessionIdPersisted,
-        mirrorOp: "session-binding-gate",
-        revertOp: "session-binding-gate-revert",
-      });
-      closeCcConversation(conversationId, "installation-not-bound");
-      return;
-    }
-  }
 
   // Resolve workspace path in parallel with `runner.dispatch` so cold-start
   // LTFT (latency-to-first-token) does not pay an extra serial Supabase RTT.
