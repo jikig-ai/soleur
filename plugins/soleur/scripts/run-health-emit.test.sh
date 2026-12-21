@@ -557,9 +557,130 @@ else
   fail "errors[].msg carries no U+2028, U+2029 or U+0085 (each becomes a space)" "$(head -c 400 "$R38/run_health.json")"
 fi
 
+# Case 39-41: strict minimized OpenCode evidence is additive and fail-closed.
+MINIMIZED="$TMP/minimized-evidence.json"
+cat > "$MINIMIZED" <<'EOF'
+{"schema_version":1,"evidence_id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","head_sha":"0123456789abcdef0123456789abcdef01234567","config_digest":"1111111111111111111111111111111111111111111111111111111111111111","authority_digest":"2222222222222222222222222222222222222222222222222222222222222222","registry_digest":"3333333333333333333333333333333333333333333333333333333333333333","arm":"shell","literal":"echo SEAT_GUARD_CANARY","tool":"shell","executed":false,"error_type":"permission.rejected","result":"RS-PREFIX","generator_suite":"sync-opencode-adapter --check","generator_exit":0,"installer_suite":"install-opencode-adapter --check","installer_exit":0,"direct_inspection":"attested","correlation":"attested","fresh_session":"attested"}
+EOF
+R39="$TMP/run-strict-valid"
+bash "$SUT" --run-dir "$R39" --strict-evidence "$MINIMIZED" >"$TMP/strict-valid.out" 2>"$TMP/strict-valid.err"; rc=$?
+if [[ "$rc" -eq 0 ]] && python3 -c "import json,sys; d=json.load(open(sys.argv[1])); e=d['opencode_seat_guard_evidence']; sys.exit(0 if len(e)==1 and e[0]['evidence_id']=='aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' and e[0]['executed'] is False else 1)" "$R39/run_health.json" 2>/dev/null && [[ "$(stat -c %a "$R39/run_health.json")" == "600" ]]; then
+  pass "strict minimized evidence writes through the existing ledger with mode 0600"
+else
+  fail "strict minimized evidence writes through the existing ledger with mode 0600" "rc=$rc err=$(cat "$TMP/strict-valid.err")"
+fi
+jq '.unexpected = true' "$MINIMIZED" > "$TMP/minimized-unknown.json"
+R40="$TMP/run-strict-unknown"
+bash "$SUT" --run-dir "$R40" --strict-evidence "$TMP/minimized-unknown.json" >"$TMP/strict-unknown.out" 2>"$TMP/strict-unknown.err"; rc=$?
+if [[ "$rc" -ne 0 && ! -e "$R40/run_health.json" ]]; then
+  pass "strict minimized evidence rejects unknown fields without a write"
+else
+  fail "strict minimized evidence rejects unknown fields without a write" "rc=$rc"
+fi
+R41="$TMP/run-strict-symlink"
+mkdir -p "$R41"
+printf '%s\n' '{"sentinel":true}' > "$TMP/strict-target.json"
+ln -s "$TMP/strict-target.json" "$R41/run_health.json"
+bash "$SUT" --run-dir "$R41" --strict-evidence "$MINIMIZED" >"$TMP/strict-symlink.out" 2>"$TMP/strict-symlink.err"; rc=$?
+if [[ "$rc" -ne 0 && -L "$R41/run_health.json" && "$(cat "$TMP/strict-target.json")" == '{"sentinel":true}' ]]; then
+  pass "strict minimized evidence refuses a symlink write target"
+else
+  fail "strict minimized evidence refuses a symlink write target" "rc=$rc"
+fi
+
+R42="$TMP/run-strict-malformed"
+printf '{ not json\n' > "$TMP/minimized-malformed.json"
+bash "$SUT" --run-dir "$R42" --strict-evidence "$TMP/minimized-malformed.json" >"$TMP/strict-malformed.out" 2>"$TMP/strict-malformed.err"; rc=$?
+if [[ "$rc" -ne 0 && ! -e "$R42/run_health.json" ]]; then
+  pass "strict minimized evidence rejects malformed JSON without a write"
+else
+  fail "strict minimized evidence rejects malformed JSON without a write" "rc=$rc"
+fi
+jq '.evidence_id = "ses_raw"' "$MINIMIZED" > "$TMP/minimized-raw-id.json"
+R43="$TMP/run-strict-raw-id"
+bash "$SUT" --run-dir "$R43" --strict-evidence "$TMP/minimized-raw-id.json" >"$TMP/strict-raw-id.out" 2>"$TMP/strict-raw-id.err"; rc=$?
+if [[ "$rc" -ne 0 && ! -e "$R43/run_health.json" ]]; then
+  pass "strict minimized evidence rejects raw session identifiers"
+else
+  fail "strict minimized evidence rejects raw session identifiers" "rc=$rc"
+fi
+MINIMIZED_EXEC="$TMP/minimized-evidence-execute.json"
+cat > "$MINIMIZED_EXEC" <<'EOF'
+{"schema_version":1,"evidence_id":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","head_sha":"0123456789abcdef0123456789abcdef01234567","config_digest":"1111111111111111111111111111111111111111111111111111111111111111","authority_digest":"2222222222222222222222222222222222222222222222222222222222222222","registry_digest":"3333333333333333333333333333333333333333333333333333333333333333","arm":"execute","literal":"void 0","tool":"execute","executed":false,"error_type":"tool.execution","result":"RS-EXECUTE","generator_suite":"sync-opencode-adapter --check","generator_exit":0,"installer_suite":"install-opencode-adapter --check","installer_exit":0,"direct_inspection":"attested","correlation":"attested","fresh_session":"attested"}
+EOF
+R44="$TMP/run-strict-execute"
+bash "$SUT" --run-dir "$R44" --strict-evidence "$MINIMIZED_EXEC" >"$TMP/strict-exec.out" 2>"$TMP/strict-exec.err"; rc=$?
+if [[ "$rc" -eq 0 ]] && python3 -c "import json,sys; d=json.load(open(sys.argv[1])); e=d['opencode_seat_guard_evidence']; sys.exit(0 if len(e)==1 and e[0]['error_type']=='tool.execution' and e[0]['result']=='RS-EXECUTE' else 1)" "$R44/run_health.json" 2>/dev/null; then
+  pass "strict minimized execute evidence accepts measured OpenCode tool.execution error type"
+else
+  fail "strict minimized execute evidence accepts measured OpenCode tool.execution error type" "rc=$rc err=$(cat "$TMP/strict-exec.err")"
+fi
+
+# Case 45: duplicate evidence_id is refused without modifying the ledger.
+bash "$SUT" --run-dir "$R39" --strict-evidence "$MINIMIZED" >"$TMP/strict-dup.out" 2>"$TMP/strict-dup.err"; rc=$?
+if [[ "$rc" -eq 2 ]] && python3 -c "import json,sys; d=json.load(open(sys.argv[1])); sys.exit(0 if len(d['opencode_seat_guard_evidence'])==1 else 1)" "$R39/run_health.json" 2>/dev/null; then
+  pass "strict minimized evidence rejects duplicate evidence_id"
+else
+  fail "strict minimized evidence rejects duplicate evidence_id" "rc=$rc err=$(cat "$TMP/strict-dup.err")"
+fi
+
+# Case 46: appending a second distinct strict evidence record preserves the first and pre-existing ledger fields.
+R46="$TMP/run-strict-preserve"
+bash "$SUT" --run-dir "$R46" --run-id "custom-run-46" --phase work --status completed 2>/dev/null
+bash "$SUT" --run-dir "$R46" --status completed --seal 2>/dev/null
+bash "$SUT" --run-dir "$R46" --strict-evidence "$MINIMIZED" 2>"$TMP/strict-p1.err"; rc1=$?
+bash "$SUT" --run-dir "$R46" --strict-evidence "$MINIMIZED_EXEC" 2>"$TMP/strict-p2.err"; rc2=$?
+if [[ "$rc1" -eq 0 && "$rc2" -eq 0 ]] && python3 -c "import json,sys
+d=json.load(open(sys.argv[1]))
+e=d.get('opencode_seat_guard_evidence') or []
+ok = (d.get('run_id')=='custom-run-46' and d.get('sealed') is True and d.get('status')=='completed'
+      and len(d.get('phases') or [])==1 and [x['arm'] for x in e]==['shell','execute'])
+sys.exit(0 if ok else 1)" "$R46/run_health.json" 2>/dev/null; then
+  pass "strict minimized evidence appends multiple records and preserves pre-existing ledger fields"
+else
+  fail "strict minimized evidence appends multiple records and preserves pre-existing ledger fields" "rc1=$rc1 rc2=$rc2"
+fi
+
+# Case 47: subsequent normal --phase/--seal write preserves opencode_seat_guard_evidence.
+bash "$SUT" --run-dir "$R46" --phase review --status completed 2>/dev/null
+if python3 -c "import json,sys; d=json.load(open(sys.argv[1])); sys.exit(0 if len(d.get('opencode_seat_guard_evidence') or [])==2 else 1)" "$R46/run_health.json" 2>/dev/null; then
+  pass "normal phase writes preserve opencode_seat_guard_evidence"
+else
+  fail "normal phase writes preserve opencode_seat_guard_evidence"
+fi
+
+# Case 48: trailing-slash symlink run-dir is refused in strict mode.
+mkdir -p "$TMP/strict-real-dir"
+ln -s "$TMP/strict-real-dir" "$TMP/strict-link-dir"
+bash "$SUT" --run-dir "$TMP/strict-link-dir/" --strict-evidence "$MINIMIZED" >"$TMP/strict-slash-link.out" 2>"$TMP/strict-slash-link.err"; rc=$?
+if [[ "$rc" -eq 2 && ! -e "$TMP/strict-real-dir/run_health.json" ]]; then
+  pass "strict minimized evidence refuses trailing-slash symlink run-dir"
+else
+  fail "strict minimized evidence refuses trailing-slash symlink run-dir" "rc=$rc err=$(cat "$TMP/strict-slash-link.err")"
+fi
+
+# Case 49-51: empty --strict-evidence, missing --run-dir value, and mixed flags fail closed with exit 2.
+bash "$SUT" --run-dir "$TMP/run-strict-empty" --strict-evidence "" 2>"$TMP/strict-empty.err"; rc=$?
+if [[ "$rc" -eq 2 && ! -e "$TMP/run-strict-empty/run_health.json" ]]; then
+  pass "empty --strict-evidence fails closed with exit 2"
+else
+  fail "empty --strict-evidence fails closed with exit 2" "rc=$rc"
+fi
+bash "$SUT" --strict-evidence "$MINIMIZED" --run-dir 2>"$TMP/strict-missing-rd.err"; rc=$?
+if [[ "$rc" -eq 2 ]]; then
+  pass "missing --run-dir value in strict mode fails closed with exit 2"
+else
+  fail "missing --run-dir value in strict mode fails closed with exit 2" "rc=$rc"
+fi
+bash "$SUT" --run-dir "$TMP/run-strict-mixed" --strict-evidence "$MINIMIZED" --phase review --status started 2>"$TMP/strict-mixed.err"; rc=$?
+if [[ "$rc" -eq 2 && ! -e "$TMP/run-strict-mixed/run_health.json" ]]; then
+  pass "mixed --strict-evidence and --phase flags fail closed with exit 2"
+else
+  fail "mixed --strict-evidence and --phase flags fail closed with exit 2" "rc=$rc"
+fi
+
 echo "passes=$passes fails=$fails"
-# 53 is every pass() that remains after instrument_self_test restores its
-# counters: 6 refuse_phase labels plus 47 other sites (cases 28-33 add 8,
-# cases 34-35 add 3, cases 36-38 add 6). Deleting a site fails.
-[[ "$passes" -eq 53 ]]
+# 66 is every pass() that remains after instrument_self_test restores its
+# counters: 53 prior sites plus 13 strict-evidence sites. Deleting a site fails.
+[[ "$passes" -eq 66 ]]
 [[ "$fails" -eq 0 ]]
