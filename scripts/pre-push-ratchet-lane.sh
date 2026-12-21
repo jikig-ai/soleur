@@ -71,8 +71,9 @@
 # `RATCHET_LANE verdict=PASS|RED|UNMEASURED|MERGE_CONFLICT|ABORT` line.
 # Exit: 0 pass · 1 member red · 2 infra abort / merge conflict · 3 unmeasured.
 # A member killed at its bound (rc 124/137) is `verdict=TIMEOUT` with
-# `load=<1m>/<cores> overloaded=yes|no` appended: overloaded means load1 strictly
-# above the core count, sampled when it was killed; an unreadable load or core
+# `load=<1m>/<cores> overloaded=yes|no` appended: overloaded means peak load1
+# across the member's execution window (start, periodic samples, and kill time)
+# strictly above the core count; an unreadable load or core
 # count reads `unknown` and is not overloaded. Its log is retained, never tailed
 # (a killed run's output is not a verdict). When every non-PASS member is an
 # overloaded TIMEOUT the lane ends `verdict=UNMEASURED` (exit 3, still not a
@@ -115,8 +116,10 @@
 #                                the default 300 runs every branch member
 #                                verbatim; at or above it, it is the floor B
 #                                of the derived branch-tier bound above.
-#   PREPUSH_LANE_LOADAVG_FILE  — the load source read at a TIMEOUT (default
-#                                /proc/loadavg; first field = load1)
+#   PREPUSH_LANE_LOADAVG_FILE  — the load source sampled across a member's run
+#                                window (default /proc/loadavg; first field = load1)
+#   PREPUSH_LANE_LOAD_SAMPLE_INTERVAL — seconds between background load samples
+#                                during a member run (positive ASCII integer, default 5)
 #   PREPUSH_LANE_CORES         — the core count compared against it (default
 #                                getconf _NPROCESSORS_ONLN, then nproc)
 #   SOLEUR_SCRATCH_ROOT — honoured by scripts/lib/scratch-root.sh
@@ -244,6 +247,7 @@ KB_CONSUMERS_INPUTS=(
   "scripts/check-cloudflare-token-drift.sh"
   "scripts/check-cloudflare-token-drift.test.sh"
   "scripts/lib/test-affected-paths.sh"
+  "scripts/lib/test-selection-cache.sh"
   "scripts/registry-pull-path-health.sh"
   "scripts/registry-restore-from-ghcr.sh"
   "scripts/suite-exit-class-parity.test.sh"
@@ -399,9 +403,128 @@ PARENT=""
 if ! PARENT="$(mktemp -d "$LANE_BASE/prepush-lane.XXXXXXXX")"; then
   abort "skipped:mktemp-failed" "mktemp"
 fi
+# --- Window-peak load sampling (Guard 3, #13762 retro; #14437) --------------------
+# Defined ABOVE cleanup(), pipe_guard_reason(), and the marked splice blocks so
+# early-abort exits can always call stop_load_sampler() and Arm 26/Arm 3 anchors
+# stay untouched. Read-only, the review-scan-gate `_read_load1` shape.
+LOAD_PEAK_FILE=""
+LOAD_SAMPLER_PID=""
+TL_FIELD=""
+TL_OVER=0
+
+lane_load1() {
+  local v="" f="${PREPUSH_LANE_LOADAVG_FILE:-/proc/loadavg}"
+  if [[ -f "$f" && -r "$f" ]]; then
+    { read -r -n 64 v _ <"$f"; } 2>/dev/null || true
+  fi
+  if [[ "$v" =~ ^[0-9]+(\.[0-9]+)?$ ]]; then printf '%s' "$v"; else printf 'unknown'; fi
+}
+lane_cores() {
+  local n=""
+  if [[ -n "${PREPUSH_LANE_CORES+x}" ]]; then
+    n="$PREPUSH_LANE_CORES"
+  else
+    n="$(getconf _NPROCESSORS_ONLN 2>/dev/null || true)"
+    [[ "$n" =~ ^[1-9][0-9]*$ ]] || n="$(nproc 2>/dev/null || true)"
+  fi
+  if [[ "$n" =~ ^[1-9][0-9]*$ ]]; then printf '%s' "$n"; else printf 'unknown'; fi
+}
+stop_load_sampler() {
+  if [[ -n "${LOAD_SAMPLER_PID:-}" ]]; then
+    local _sp="$LOAD_SAMPLER_PID"
+    kill -TERM "$_sp" 2>/dev/null || true
+    local _d=0
+    while (( _d < 20 )) \
+      && kill -0 "$_sp" 2>/dev/null \
+      && [[ "$(ps -o stat= -p "$_sp" 2>/dev/null)" != Z* ]]; do
+      sleep 0.05; _d=$(( _d + 1 ))
+    done
+    if (( _d >= 20 )) \
+      && kill -0 "$_sp" 2>/dev/null \
+      && [[ "$(ps -o stat= -p "$_sp" 2>/dev/null)" != Z* ]]; then
+      local _sp_kids _sp_kid
+      _sp_kids="$(pgrep -P "$_sp" 2>/dev/null || true)"
+      for _sp_kid in $_sp_kids; do
+        kill -KILL "$_sp_kid" 2>/dev/null || true
+      done
+      kill -KILL "$_sp" 2>/dev/null || true
+    fi
+    wait "$_sp" 2>/dev/null || true
+    LOAD_SAMPLER_PID=""
+  fi
+  return 0
+}
+start_load_sampler() { # [member_bound_s]
+  stop_load_sampler
+  LOAD_PEAK_FILE="$PARENT/member-load-peak.txt"
+  assert_fixture_dir "$LOAD_PEAK_FILE"
+  printf '%s\n' "$(lane_load1)" > "$LOAD_PEAK_FILE"
+  local _interval=5
+  if [[ "${PREPUSH_LANE_LOAD_SAMPLE_INTERVAL:-}" =~ ^[0123456789]{1,6}$ ]] \
+    && (( 10#$PREPUSH_LANE_LOAD_SAMPLE_INTERVAL > 0 )); then
+    _interval=$(( 10#$PREPUSH_LANE_LOAD_SAMPLE_INTERVAL ))
+  fi
+  local _bound_s="${1:-0}" _cap_s=0
+  [[ "${LANE_BUDGET:-}" =~ ^[0123456789]{1,6}$ ]] && _cap_s=$(( 10#$LANE_BUDGET ))
+  if [[ "$_bound_s" =~ ^[0123456789]{1,6}$ ]] && (( 10#$_bound_s > _cap_s )); then
+    _cap_s=$(( 10#$_bound_s ))
+  fi
+  (( _cap_s > 0 )) || _cap_s="$LANE_BUDGET_DEFAULT"
+  local _lane_pid=$$
+  local _sp_cap=$(( SECONDS + _cap_s + 60 ))
+  (
+    set +e
+    _sp_sleep=""
+    trap '[[ -n "$_sp_sleep" ]] && kill -TERM "$_sp_sleep" 2>/dev/null; exit 0' TERM
+    trap '' PIPE
+    while kill -0 "$_lane_pid" 2>/dev/null \
+      && [[ "$(ps -o stat= -p "$_lane_pid" 2>/dev/null)" != Z* ]] \
+      && [[ -f "$LOAD_PEAK_FILE" ]] \
+      && (( SECONDS < _sp_cap )); do
+      _t=0
+      while (( _t < _interval )) && (( SECONDS < _sp_cap )); do
+        sleep 1 & _sp_sleep=$!
+        wait "$_sp_sleep" 2>/dev/null || true
+        _sp_sleep=""
+        _t=$(( _t + 1 ))
+        kill -0 "$_lane_pid" 2>/dev/null || exit 0
+        [[ "$(ps -o stat= -p "$_lane_pid" 2>/dev/null)" != Z* ]] || exit 0
+        [[ -f "$LOAD_PEAK_FILE" ]] || exit 0
+      done
+      [[ -f "$LOAD_PEAK_FILE" ]] || exit 0
+      printf '%s\n' "$(lane_load1)" >> "$LOAD_PEAK_FILE" 2>/dev/null || exit 0
+    done
+  ) </dev/null >/dev/null 2>&1 &
+  LOAD_SAMPLER_PID=$!
+  return 0
+}
+# timeout_load — compute window peak across start, periodic samples, and kill time:
+# sets TL_FIELD (`load=<peak>/<cores> overloaded=yes|no`) and TL_OVER (1 when peak > cores
+# as decimals, else 0). Preserves exact raw decimal strings (e.g. 32.00) in one awk pass.
+# Not a capture subshell: the caller reads both globals.
+timeout_load() {
+  stop_load_sampler
+  local l c res peak over
+  l="$(lane_load1)"; c="$(lane_cores)"; TL_OVER=0
+  res="$( { [[ -n "${LOAD_PEAK_FILE:-}" && -f "$LOAD_PEAK_FILE" ]] && cat "$LOAD_PEAK_FILE" 2>/dev/null || true; printf '%s\n' "$l"; } \
+    | LC_ALL=C awk -v c="$c" '
+      $1 ~ /^[0-9]+(\.[0-9]+)?$/ { v = $1 + 0; if (!seen || v > max_v) { max_v = v; max_s = $1; seen = 1 } }
+      END {
+        p = seen ? max_s : "unknown"
+        o = (seen && c ~ /^[1-9][0-9]*$/ && max_v > c + 0) ? 1 : 0
+        print p, o
+      }
+    ' )"
+  read -r peak over <<<"${res:-unknown 0}"
+  [[ -n "$peak" ]] || peak="unknown"
+  TL_OVER="${over:-0}"
+  TL_FIELD="load=$peak/$c overloaded=$( (( TL_OVER == 1 )) && echo yes || echo no)"
+}
+
 SCRATCH=""
 SCRATCH_OWNED=0
 cleanup() {
+  stop_load_sampler
   # Only ever remove a worktree the lane itself created — an env-pinned
   # PREPUSH_LANE_WORKTREE_DIR that add failed on may be a pre-existing
   # registered worktree of this repo; removing it would destroy that state.
@@ -663,39 +786,6 @@ pipe_guard_reason() {
   return 1
 }
 
-# --- Load at a TIMEOUT (Guard 3, #13762 retro) -------------------------------------
-# Read-only, the review-scan-gate `_read_load1` shape. Defined above the marked
-# blocks: the suite's reorder arm splices them, so everything they call precedes them.
-lane_load1() {
-  local v="" f="${PREPUSH_LANE_LOADAVG_FILE:-/proc/loadavg}"
-  if [[ -f "$f" && -r "$f" ]]; then
-    { read -r -n 64 v _ <"$f"; } 2>/dev/null || true
-  fi
-  if [[ "$v" =~ ^[0-9]+(\.[0-9]+)?$ ]]; then printf '%s' "$v"; else printf 'unknown'; fi
-}
-lane_cores() {
-  local n=""
-  if [[ -n "${PREPUSH_LANE_CORES+x}" ]]; then
-    n="$PREPUSH_LANE_CORES"
-  else
-    n="$(getconf _NPROCESSORS_ONLN 2>/dev/null || true)"
-    [[ "$n" =~ ^[1-9][0-9]*$ ]] || n="$(nproc 2>/dev/null || true)"
-  fi
-  if [[ "$n" =~ ^[1-9][0-9]*$ ]]; then printf '%s' "$n"; else printf 'unknown'; fi
-}
-# timeout_load — sample once at a TIMEOUT: sets TL_FIELD (`load=<x>/<n>
-# overloaded=yes|no`) and TL_OVER (1 when load1 > cores as decimals, else 0).
-# Not a capture subshell: the caller reads both globals.
-TL_FIELD=""; TL_OVER=0
-timeout_load() {
-  local l c
-  l="$(lane_load1)"; c="$(lane_cores)"; TL_OVER=0
-  if [[ "$l" != unknown && "$c" != unknown ]] && awk -v l="$l" -v c="$c" 'BEGIN { exit !(l + 0 > c + 0) }'; then
-    TL_OVER=1
-  fi
-  TL_FIELD="load=$l/$c overloaded=$( (( TL_OVER == 1 )) && echo yes || echo no)"
-}
-
 # kb_trigger_member <name> — rc 0 when the name uses the kb-consumers trigger
 # (the member by its production name; the suite's seam rows use that same name);
 # the dispatch block also reads it to print the kb-trigger=degraded receipt only
@@ -930,10 +1020,12 @@ for row in ${MEMBERS[@]+"${MEMBERS[@]}"}; do
   DISPATCHED["$name"]=1
   mlog="$PARENT/member-${name}.log"
   assert_fixture_dir "$mlog"
-  mrc=0
+  mrc=0; TL_OVER=0; TL_FIELD=""
   _s="$(date +%s)"
+  start_load_sampler "$timeout_n"
   ( cd "$SCRATCH" && run_bounded "$timeout_n" "${LANE_ENV[@]}" bash -c "$argv" ) \
     >"$mlog" 2>&1 || mrc=$?
+  stop_load_sampler
   _e="$(date +%s)"
   case "$mrc" in
     0) mv=PASS ;;
@@ -1347,10 +1439,12 @@ while IFS= read -r bf; do
   # Its own line, never a member_line field: the ready verdict block's awk reads member_line's $4 and $NF.
   branch_bound "$bf"
   [[ "$BB_BOUND" == "$MEMBER_TIMEOUT" ]] || say "bound member=$(san "$bname") measured_s=$BB_MEASURED bound_s=$BB_BOUND"
-  mrc=0
+  mrc=0; TL_OVER=0; TL_FIELD=""
   _s="$(date +%s)"
+  start_load_sampler "$BB_BOUND"
   ( cd "$SCRATCH" && run_bounded "$BB_BOUND" "${LANE_ENV[@]}" bash -- "$bf" ) \
     >"$mlog" 2>&1 || mrc=$?
+  stop_load_sampler
   _e="$(date +%s)"
   case "$mrc" in
     0) mv=PASS ;;

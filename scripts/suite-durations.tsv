@@ -522,7 +522,6 @@ scripts/followthroughs/soleur-repo-owner-13473	96	measured
 scripts/followthroughs/ssh-pq-kex-13771	4105	measured
 scripts/followthroughs/t5-skip-persistence-bound-7510	56829	measured
 scripts/followthroughs/tty-ack-migration-9387	3012	measured
-scripts/followthroughs/web-platform-node24-pqc-13769	1753	measured
 scripts/ga-lb-pool-soak-6027	4768	measured
 scripts/generate-kb-index-live	1303	measured
 scripts/gh-org-transfer-snapshot	4409	measured
@@ -584,6 +583,7 @@ scripts/lib/rows-range.test.sh	23	measured
 scripts/lib/rule-line-regex-parity.test.sh	16	measured
 scripts/lib/scratch-root.test.sh	87	measured
 scripts/lib/supabase-logs-verdict.test.sh	132	measured
+scripts/lib/test-selection-cache.test.sh	1740	floor
 scripts/lib/test-suite-lanes.test.sh	4750	measured
 scripts/lib/trusted-verdict.test.sh	61090	measured
 scripts/lib/tweet-eligibility.test.sh	612	measured

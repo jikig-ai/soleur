@@ -29,7 +29,7 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 SUT="$SCRIPT_DIR/pre-push-ratchet-lane.sh"
 # Bound isolation: run_lane passes `env "$@"`, so the caller's environment reaches the SUT. A shell holding the ready
 # path's retry exports would turn every default-bounds row into a false RED (or a false GREEN); start from none.
-unset PREPUSH_LANE_MEMBER_TIMEOUT PREPUSH_LANE_CONDITIONAL_TIMEOUT PREPUSH_LANE_BUDGET
+unset PREPUSH_LANE_MEMBER_TIMEOUT PREPUSH_LANE_CONDITIONAL_TIMEOUT PREPUSH_LANE_BUDGET PREPUSH_LANE_LOAD_SAMPLE_INTERVAL
 
 PASS=0; FAIL=0; ASSERTED=0
 TESTROOT="$(mktemp -d "${TMPDIR:-/tmp}/prepush-lane-suite.XXXXXXXX")" || exit 2
@@ -3367,10 +3367,11 @@ else
   fail "arm 27 U7: rc=$LANE_RC; out: $(tail -8 "$LANE_OUT")"
 fi
 ASSERTED=$((ASSERTED + 1))
-# U8: two TIMEOUTs, one sampled high and one low (the second stub lowers the pinned load before it is killed) -> RED.
+# U8: two TIMEOUTs, one sampled high and one low (`a` lowers the pinned load before `b` starts so `b`'s entire
+# window is low) -> RED.
 a27_fixture a27u8
-stub "$FD/a-to.sh" 'exit 0'
-stub "$FD/b-to.sh" "printf '2.00 1.00 1.00 1/1 1\\n' > '$LOADF'" 'exit 0'
+stub "$FD/a-to.sh" "printf '2.00 1.00 1.00 1/1 1\\n' > '$LOADF'" 'exit 0'
+stub "$FD/b-to.sh" 'exit 0'
 write_members "$FD/members.txt" <<EOF
 a|fast|bash $FD/a-to.sh
 b|fast|bash $FD/b-to.sh
@@ -3443,6 +3444,103 @@ if [[ $LANE_RC -eq 3 ]] && has 'verdict=UNMEASURED' \
   pass "arm 27 U11: an overloaded conditional TIMEOUT -> UNMEASURED, its trigger kept, killed at the conditional bound"
 else
   fail "arm 27 U11: rc=$LANE_RC; out: $(tail -8 "$LANE_OUT")"
+fi
+ASSERTED=$((ASSERTED + 1))
+# U12a (#14437 Guard 1): mid-run spike (1.00 -> 32.00 held 3s -> 2.00 at kill) is caught by the window sampler -> UNMEASURED.
+a27_fixture a27u12a
+stub "$FD/spike-to.sh" \
+  "printf '32.00 1.00 1.00 1/1 1\\n' > '$LOADF'" \
+  'sleep 3' \
+  "printf '2.00 1.00 1.00 1/1 1\\n' > '$LOADF'" \
+  'exit 0'
+write_members "$FD/members.txt" <<EOF
+spike|fast|bash $FD/spike-to.sh
+EOF
+a27_run 1.00 16 PREPUSH_LANE_LOAD_SAMPLE_INTERVAL=1
+if [[ $LANE_RC -eq 3 ]] && has 'verdict=UNMEASURED' \
+   && grep -qE '^RATCHET_LANE member=spike tier=fast verdict=TIMEOUT seconds=[0-9]+ load=32\.00/16 overloaded=yes$' "$LANE_OUT"; then
+  pass "arm 27 U12a: mid-run load spike (1.00->32.00->2.00) caught by window sampler -> load=32.00/16 overloaded=yes, UNMEASURED"
+else
+  fail "arm 27 U12a: rc=$LANE_RC; out: $(tail -8 "$LANE_OUT")"
+fi
+ASSERTED=$((ASSERTED + 1))
+# U12b (#14437 Guard 1): start-spike caught even on a fast kill (32.00 at start, immediately lowered to 2.00).
+a27_fixture a27u12b
+stub "$FD/startspike-to.sh" \
+  "printf '2.00 1.00 1.00 1/1 1\\n' > '$LOADF'" \
+  'exit 0'
+write_members "$FD/members.txt" <<EOF
+startspike|fast|bash $FD/startspike-to.sh
+EOF
+a27_run 32.00 16 PREPUSH_LANE_LOAD_SAMPLE_INTERVAL=5
+if [[ $LANE_RC -eq 3 ]] && has 'verdict=UNMEASURED' \
+   && grep -qE '^RATCHET_LANE member=startspike tier=fast verdict=TIMEOUT seconds=[0-9]+ load=32\.00/16 overloaded=yes$' "$LANE_OUT"; then
+  pass "arm 27 U12b: start-spike (32.00->2.00) caught by initial sample -> load=32.00/16 overloaded=yes, UNMEASURED"
+else
+  fail "arm 27 U12b: rc=$LANE_RC; out: $(tail -8 "$LANE_OUT")"
+fi
+ASSERTED=$((ASSERTED + 1))
+# U12c (#14437 Guard 1, negative control): peak <= cores throughout (1.00 -> 14.00 -> 2.00 on 16 cores) stays RED.
+a27_fixture a27u12c
+stub "$FD/lowwin-to.sh" \
+  "printf '14.00 1.00 1.00 1/1 1\\n' > '$LOADF'" \
+  'sleep 3' \
+  "printf '2.00 1.00 1.00 1/1 1\\n' > '$LOADF'" \
+  'exit 0'
+write_members "$FD/members.txt" <<EOF
+lowwin|fast|bash $FD/lowwin-to.sh
+EOF
+a27_run 1.00 16 PREPUSH_LANE_LOAD_SAMPLE_INTERVAL=1
+if [[ $LANE_RC -eq 1 ]] && has 'RATCHET_LANE verdict=RED' && ! has 'UNMEASURED' \
+   && grep -qE '^RATCHET_LANE member=lowwin tier=fast verdict=TIMEOUT seconds=[0-9]+ load=14\.00/16 overloaded=no$' "$LANE_OUT"; then
+  pass "arm 27 U12c: uncontended window peak (1.00->14.00->2.00 <= 16) reports load=14.00/16 overloaded=no and stays RED"
+else
+  fail "arm 27 U12c: rc=$LANE_RC; out: $(tail -8 "$LANE_OUT")"
+fi
+ASSERTED=$((ASSERTED + 1))
+# U12d (#14437 Guard 1): sampler disarms promptly on PASS with a huge interval and leaves no peak file or orphan.
+a27_fixture a27u12d
+_u12d_scratch="$FD/scratch-root"
+assert_fixture_dir "$_u12d_scratch"
+mkdir -p "$_u12d_scratch"
+stub "$FD/fastpass.sh" 'exit 0'
+write_members "$FD/members.txt" <<EOF
+fastpass|fast|bash $FD/fastpass.sh
+EOF
+_u12d_int=$(( 30000 + $$ ))
+_u12d_t0="$(date +%s)"
+a27_run 1.00 16 PREPUSH_LANE_LOAD_SAMPLE_INTERVAL="$_u12d_int" SOLEUR_SCRATCH_ROOT="$_u12d_scratch"
+_u12d_dt=$(( $(date +%s) - _u12d_t0 ))
+_u12d_leftover="$(find "$_u12d_scratch" -name 'member-load-peak.txt' 2>/dev/null || true)"
+if [[ $LANE_RC -eq 0 ]] && (( _u12d_dt < 15 )) && [[ -z "$_u12d_leftover" ]]; then
+  pass "arm 27 U12d: sampler disarms immediately on PASS (${_u12d_dt}s < 15s with interval=${_u12d_int}) and scratch is clean"
+else
+  fail "arm 27 U12d: rc=$LANE_RC dt=${_u12d_dt}s leftover=[$_u12d_leftover]; out: $(tail -6 "$LANE_OUT")"
+fi
+ASSERTED=$((ASSERTED + 1))
+# U12e (#14437 Guard 1): branch-tier loop also wires window-peak sampling (1.00 -> 32.00 -> 2.00 -> UNMEASURED).
+a27_fixture a27u12e
+assert_fixture_dir "$F"
+mkdir -p "$F/scripts"
+cat > "$F/scripts/test-branch-spike-to.sh" <<EOF
+#!/usr/bin/env bash
+printf '32.00 1.00 1.00 1/1 1\\n' > '$LOADF'
+sleep 3
+printf '2.00 1.00 1.00 1/1 1\\n' > '$LOADF'
+exit 0
+EOF
+g "$F" add scripts/test-branch-spike-to.sh
+g "$F" commit -qm branch-spike
+stub "$FD/pass.sh" 'exit 0'
+write_members "$FD/members.txt" <<EOF
+ok|fast|bash $FD/pass.sh
+EOF
+a27_run 1.00 16 PREPUSH_LANE_LOAD_SAMPLE_INTERVAL=1
+if [[ $LANE_RC -eq 3 ]] && has 'verdict=UNMEASURED members=2 timeout=1' \
+   && grep -qE '^RATCHET_LANE member=test-branch-spike-to tier=branch verdict=TIMEOUT seconds=[0-9]+ load=32\.00/16 overloaded=yes$' "$LANE_OUT"; then
+  pass "arm 27 U12e: branch-tier mid-run spike (1.00->32.00->2.00) caught by window sampler -> load=32.00/16 overloaded=yes, UNMEASURED"
+else
+  fail "arm 27 U12e: rc=$LANE_RC; out: $(tail -8 "$LANE_OUT")"
 fi
 ASSERTED=$((ASSERTED + 1))
 
@@ -4116,9 +4214,9 @@ printf '\n=== Results: %s passed, %s failed ===\n' "$PASS" "$FAIL"
 # fixture bound checks, the bound-line row, row 8, Guard 3 row 6, row 2, the 2 no-table rows, rows 7 x2, 9 x2, 10, 12)
 # + 3 (#14319 Arm 31, Guard 3 row 5: the 3-export loop) + 9 (#14399 Arm 30 declared-table fixtures: (a) bound +
 # receipt/whole-probe row, (b) bound + receipt row, (c) infra and heavy bounds, (d), (e), (f) parity) + 6 (#14399
-# review round: a30n's second member, (g), (h), (i) x2, (f2) key uniqueness). Recount when a row, loop or the
-# shipped member count changes.
-MIN_ASSERTED=342
+# review round: a30n's second member, (g), (h), (i) x2, (f2) key uniqueness) + 5 (#14437 Arm 27 window-peak
+# sampling: U12a, U12b, U12c, U12d, U12e). Recount when a row, loop or the shipped member count changes.
+MIN_ASSERTED=347
 if (( ASSERTED < MIN_ASSERTED )); then
   printf 'FAIL: only %s assertions ran (expected >= %s) — a suite that measured less certifies less\n' \
     "$ASSERTED" "$MIN_ASSERTED" >&2
