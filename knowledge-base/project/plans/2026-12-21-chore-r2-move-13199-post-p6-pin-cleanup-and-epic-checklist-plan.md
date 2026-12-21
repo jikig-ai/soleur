@@ -17,6 +17,30 @@ lane: cross-domain
 PR: draft #14475 (already open for this branch; do not open another). PR body uses `Ref #13199` and
 `Ref #14140`, never a closing keyword: this PR must not close #13199.
 
+## Enhancement Summary
+
+**Deepened on:** 2026-12-21
+**Sections enhanced:** 4 (P7 Issue Body, Guard Contract, Implementation Phases, Acceptance Criteria)
+**Research used:** the halt gates (4.6, 4.7, 4.8, 4.11 via `scripts/lint-guard-contract.py` rc 0, 4.12;
+4.5, 4.9, 4.10, 4.13 and 4.55 not triggered), a name census by id and by name over the repo, and direct
+reads of `scripts/r2-state-move.sh` and its suite. The plan-review panel (architecture-strategist,
+code-simplicity-reviewer, CTO devex seat) and an advisor consult had already run in this session, so no
+second all-agent fan-out was spawned: it would have re-reviewed the same six-file diff.
+
+### Key Improvements
+1. The P7 legacy-token list now names every consumer the census found, including
+   `test-infra-privileged-tier-census.sh` (`TIER_B_NAMES`, G8 opt-in), the remint bootstrap test seed and the
+   `workspaces-luks-header.tf` comment, with the census command to re-run before the P7 PR.
+2. Verified the output shapes the ACs assert: `say "inventory$IDX key_class=$1 ..."`
+   (`r2-state-move.sh`, the `inventory` say line) and the native line
+   `say "inventory index=... key_class=native"`; the duplicate-pin check is the suite's TD4 assertion over
+   `dup_pins`.
+3. #13505 is tied to the drift-arm retirement: it narrows to the Soleur token at P7.
+
+### New Considerations Discovered
+- The suite's census seeds `CF_API_TOKEN_R2` under `soleur-infra-privileged` too, so the P7 Doppler removal
+  must check that config (names only) as well as `soleur-r2-account-tokens/prd`.
+
 ## Overview
 
 Spec lacks valid lane: — defaulted to cross-domain (TR2 fail-closed).
@@ -316,12 +340,19 @@ The legacy R2 token `CF_API_TOKEN_R2` and `var.cf_api_token_r2` (second PR, afte
       refusals) with `infra-credentials.test.sh`; `scripts/lib/doppler-read.sh` with `doppler-read.test.sh`;
       the `TF_VAR_cf_api_token_r2` lines in `.github/workflows/infra-validation.yml`;
       `tests/scripts/test-break-glass-git-data-refusal.sh`; `r2-account-tokens-project.tf`;
-      `encryption-posture-ledger.json`; `plugins/soleur/skills/admin-ip-refresh/SKILL.md`. Removing the
+      `scripts/encryption-posture-ledger.json`; `plugins/soleur/skills/admin-ip-refresh/SKILL.md`; the
+      `TIER_B_NAMES` list and the G8 opt-in check in `tests/scripts/test-infra-privileged-tier-census.sh`;
+      the synthetic `CF_API_TOKEN_R2` seed in `tests/scripts/test-cf-old-login-token-remint-bootstrap.sh`;
+      the `var.cf_api_token_r2` comment in `workspaces-luks-header.tf`. Re-run the census first:
+      `git grep -l 'CF_API_TOKEN_R2\b\|cf_api_token_r2\b' -- . ':!knowledge-base'` (the `\b` keeps the
+      `_SOLEUR` names out) and a names-only read of every Doppler config that may hold the key, since the
+      census suite seeds it under `soleur-infra-privileged` as well as `soleur-r2-account-tokens`. Removing the
       Doppler key first makes every push-apply refuse (missing key); dropping the name from code first fails
       the unexpected-keys check. Ship either one PR whose merge is immediately followed by the Doppler
       removal, or a transitional loader that accepts either set.
 - [ ] `scripts/check-cloudflare-token-drift.sh`: drop `CF_VERIFY_R2_ACCOUNT` and the `*R2*` arm after
-      `CF_API_TOKEN_R2` is out of Doppler and revoked; update test rows A2, A2b, A2c.
+      `CF_API_TOKEN_R2` is out of Doppler and revoked; update test rows A2, A2b, A2c. The `*R2_SOLEUR*` arm
+      stays, and #13505 (drift coverage and expiry warning for both R2 tokens) narrows to the Soleur token.
 
 Other surfaces:
 - [ ] Retire `scripts/r2-state-move.sh`, `scripts/r2-luks-header-move.sh`, `scripts/r2-cla-evidence-move.sh`,
@@ -441,7 +472,7 @@ element by element (`r2-state-move.test.sh:1490-1501`). The pinned resource must
 |---|---|---|
 | 1 | Restore index 8 to `populated cloudflare_api_token.cla_evidence_object_write` in the wrapper only | parity row RED |
 | 2 | Seed index 8 with the pre-P6 body (two token resources, no bucket) | new Guard 2 row: `refused reason=validator index=8`, rc 2, 7 PUTs |
-| 3 | Pin index 8 to a resource another index pins (for example index 7's `cloudflare_zone.rundevoo_run`) in both wrapper and oracle | the suite's `dup_pins` row RED |
+| 3 | Pin index 8 to a resource another index pins (for example index 7's `cloudflare_zone.rundevoo_run`) in both wrapper and oracle | the suite's TD4 assertion over `dup_pins` RED |
 | 4 | Seed a correct index 8, then a second member (index 9) without its pin | G8 still RED at index 9 after 8 copied (the check does not stop at the first compliant member) |
 | 5 | Make `set_index` skip the validator for index 8 (own dispatch) | the new Guard 2 row RED (a body with no bucket is accepted) |
 
