@@ -31,8 +31,8 @@ Give founders a browser-based surface for the same Company-as-a-Service workflow
 ### Hosted OpenCode
 
 - `server/opencode-route-config.ts` is the default-deny provider/model/billing eligibility chokepoint; a route row or flag flip alone does not authorize customer production use.
-- `server/opencode-credential-provider.ts`, the OpenCode launcher, derived sandbox deny census, exact-host egress evidence, settings eligibility enumeration, and route-decision events are the shared provider-onboarding interfaces.
-- The engine is flag-off and synthetic-only. Provider additions reuse these interfaces and the generic Connected Services `PROVIDER_CONFIG` write path rather than parallel custody, network-control, or observability subsystems. See [ADR-349](../../engineering/architecture/decisions/ADR-349-opencode-vendor-neutral-sandbox-engine.md).
+- The OpenCode launcher, derived sandbox deny census, exact-host egress evidence, settings eligibility enumeration, and route-decision events are the shared provider-onboarding interfaces. `server/opencode-credential-provider.ts` is custody/synthetic comparison evidence only (not a production credential-delivery path); production provider enablement uses broker-only validation and decryption over the reviewed `opencode.broker.v1` sibling-container boundary with `api_key_versions` custody and placeholder-only delivery to OpenCode.
+- The engine is flag-off and synthetic-only. Provider additions reuse these reviewed interfaces and the generic Connected Services `PROVIDER_CONFIG` write path (with fail-closed rollout hiding while flag-off) rather than parallel custody, network-control, or observability subsystems. See [ADR-349](../../engineering/architecture/decisions/ADR-349-opencode-vendor-neutral-sandbox-engine.md).
 
 ## Dependencies
 

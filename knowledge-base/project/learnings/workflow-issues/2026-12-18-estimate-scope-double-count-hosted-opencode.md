@@ -290,9 +290,9 @@ The first OpenRouter effort estimates treated shared hosted-OpenCode capabilitie
 
 **[45] Stale-head and evidence attribution recurred (ARCH-10/PERF-08).**
 
-- **Recovery:** documents called the revision uncommitted, cited `9f7ec5b713` as current, retained the 179-ref probe, and initially omitted dynamic CodeQL. Exact-head claims now name SHA/run/population/probe scope: pushed `0e1cd7e403` has 11 completed runs (10 PR/`pull_request_target` runs = 8 successes + 2 expected failures, plus dynamic CodeQL success), and the fresh migration probe has 180 refs/highest 206/no 207–211 claims. Earlier heads and staged results are historical.
-- **Prevention:** attach SHA, run, population, probe scope, and timestamp to every evidence claim; repropagate and rerun on every head/rebase. During the gate run, `origin/main` advanced independently to `7af5e8a27937f1171b9c1be45b05cf2fe0bf235e` while the merge base remained `1921819ef80589a824c93931f58918fe2ce57fbf`; the census/status was refreshed, GitHub returned `mergeable=UNKNOWN`/`mergeStateStatus=UNKNOWN`, and no rebase occurred.
-- **Triage:** coordinated local gates pass on the staged revision; new-commit CI and fresh full-panel review remain pending.
+- **Recovery:** documents called the revision uncommitted, cited `9f7ec5b713` as current, retained the 179-ref probe, and initially omitted dynamic CodeQL. Exact-head claims now name SHA/run/population/probe scope: historical pushed `0e1cd7e403` had 11 completed runs (8 successes + 2 expected failures + CodeQL success), pushed `7a726e4a9cf980f1debefc61544ec5c3a2027174` had 11 completed runs (8 successes + 2 expected draft/CLA failures + 1 `secret-scan` `lint-fixture-content` failure on entry `[48]` below), and the fresh migration probe has 180 refs/highest 206/no 207–211 claims. Earlier heads and pre-commit results are historical.
+- **Prevention:** attach SHA, run, population, probe scope, and timestamp to every evidence claim; repropagate and rerun on every head/rebase. During the earlier gate run, `origin/main` advanced independently to `7af5e8a27937f1171b9c1be45b05cf2fe0bf235e` while the merge base remained `1921819ef80589a824c93931f58918fe2ce57fbf`; no rebase occurred.
+- **Triage:** mechanical fixes and CTO T43–T47 rulings from the 12-seat independent re-review at `7a726e4a9c` are applied in this revision; new-commit CI remains pending.
 
 **[46] A WBS diagnostic crashed with `IndexError: list index out of range`.**
 
@@ -306,11 +306,11 @@ The first OpenRouter effort estimates treated shared hosted-OpenCode capabilitie
 - **Prevention:** emit one accurate pending or final message only after the deliverable and gates finish; OpenCode’s completion marker is advisory.
 - **Triage:** recurring communication-discipline misstep; no completion claim is made here.
 
-**[48] PR quality guards found bare `ops@jikigai.com` in design-note line 120.**
+**[48] PR quality guards found a bare ops recipient address in design-note line 120.**
 
-- **Recovery:** converted it to a Markdown `mailto:` link in commit `9f7ec5b7138b813331f43ee2e4d2926f56dfb810`; pushed `0e1cd7e403` PR quality guards succeeded and UX verified no `.pen` change.
-- **Prevention:** run direct Markdown lint on every affected document and preserve design bytes.
-- **Triage:** corrected at that named head; not evidence for the current uncommitted revision.
+- **Recovery:** converted it to a Markdown `mailto:` link in commit `9f7ec5b7138b813331f43ee2e4d2926f56dfb810`; pushed `0e1cd7e403` and `7a726e4a9c` PR quality guards succeeded and UX verified no `.pen` change.
+- **Prevention:** run direct Markdown lint and `lint-fixture-content.mjs` on every affected document and preserve design bytes.
+- **Triage:** corrected at that named head; the bare email literal that later tripped `lint-fixture-content` on `7a726e4a9c` (see `[51]`) is removed here.
 
 **[49] The initial CLA identity jq selector had a syntax error.**
 
@@ -320,9 +320,15 @@ The first OpenRouter effort estimates treated shared hosted-OpenCode capabilitie
 
 **[50] Coordinated-revision exact edits and validator expectations mismatched.**
 
-- **Recovery:** several exact edit patterns failed to match local text, including a backtick-qualified PNG pattern, a short metadata phrase, and a per-screen recovery block; each was retried only after reading actual context. The structural validator reported stale 265/241 map targets, a 179-ref target, and a Q05C plan/spec mismatch. The final map was re-measured at 270 total/246 non-Phase-0/270 provenance rows with zero duplicates, N03/Q05C/F13 wording was synchronized, and fixed-target assertions are being replaced with measured-versus-declared checks.
+- **Recovery:** several exact edit patterns failed to match local text, including a backtick-qualified PNG pattern, a short metadata phrase, and a per-screen recovery block; each was retried only after reading actual context. The structural validator reported stale 265/241 map targets, a 179-ref target, and a Q05C plan/spec mismatch. The earlier staged map measured 270 total/246 non-Phase-0/270 provenance rows with zero duplicates, N03/Q05C/F13 wording was synchronized, and fixed-target assertions were replaced with measured-versus-declared checks.
 - **Prevention:** read before editing and derive counts from the final parser instead of forcing an earlier target.
-- **Triage:** coordinated local gates pass; new-commit CI and independent panel review remain pending, and no overall completion is claimed.
+- **Triage:** historical pre-commit gate pass for `7a726e4a9c`; superseded by the post-12-seat-review revision below.
+
+**[51] `secret-scan` CI failed on `7a726e4a9c` (`lint-fixture-content.mjs`) and the fresh 12-seat independent review uncovered codebase-verified regressions.**
+
+- **Recovery:** `gh run view 50781511797 --log-failed` showed `lint-fixture-content` failed on line 309 of this learning file due to the literal ops email address in `[48]`. Replaced the literal with descriptive wording and added `lint-fixture-content.mjs` to local pre-push verification. In parallel, the first true independent 12-seat panel re-review (including an independent `typescript-reviewer`) uncovered codebase-verified regressions (`Dockerfile` UID `1001` cannot `setuid()` to `soleur-broker`, PR B `SERVICE_PROVIDERS` UI leak, `api_keys` `UNIQUE (user_id, provider)` collision + rollback `DELETE` resurrection, live mig 138 `agent_engine_events` key/payload restrictions, `server/byok.ts` tuple AAD / unconditional envelope gap, `opencode-route-config.ts`/`opencode-launcher.ts` `"broker"` shape conflict, missing `PUBLIC_PATHS` / dynamic routes / `legal-doc-shas.ts` / `rpc-cases.ts` / `account-delete.ts` / `vector-admission.test.sh` / `fresh-host-boot-trail.sh`, and zero Better Stack uptime headroom in `expenses.md`). Binding CTO rulings `T43`–`T47` and `OD-01-tech`/`OD-03-tech`/`OD-11-tech` resolved the technical forks cleanly before propagating every mechanical fix across the planning set.
+- **Prevention:** always run `node apps/web-platform/scripts/lint-fixture-content.mjs` locally on changed files matching `secret-scan.yml` scope, and verify every planned interface against live codebase files during plan review.
+- **Triage:** mechanical fixes and CTO T43–T47 propagated in this revision; new-head CI and operator disposition of narrowed OD-01–OD-13 remain pending.
 
 ## Solution
 

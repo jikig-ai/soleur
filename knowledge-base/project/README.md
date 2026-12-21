@@ -162,7 +162,7 @@ Knowledge artifacts follow a lifecycle: **create** during brainstorm/plan, **use
 
 ### Merged Is Not Production-Enabled
 
-A merged engine adapter is not a production-enabled provider. Hosted OpenCode remains flag-off and synthetic-only until route-specific qualification and shared production gates pass. Reuse its route-configuration, tenant-credential lease, sandbox/egress, settings, and route-decision audit interfaces rather than creating provider-specific custody or telemetry stacks. See [Web Platform](./components/web-platform.md) and [ADR-349](../engineering/architecture/decisions/ADR-349-opencode-vendor-neutral-sandbox-engine.md).
+A merged engine adapter is not a production-enabled provider. Hosted OpenCode remains flag-off and synthetic-only until route-specific qualification and shared production gates pass. Reuse its route-configuration, sandbox/egress, settings, and route-decision audit interfaces rather than creating provider-specific custody or telemetry stacks; legacy env-shape tenant-credential leasing (`opencode-credential-provider.ts`) is custody/synthetic comparison evidence only, and production provider enablement uses broker-only validation and decryption over the reviewed `opencode.broker.v1` boundary. See [Web Platform](./components/web-platform.md) and [ADR-349](../engineering/architecture/decisions/ADR-349-opencode-vendor-neutral-sandbox-engine.md).
 
 ### Convention Over Configuration
 
