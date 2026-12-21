@@ -6269,12 +6269,32 @@ AFFECTED_SCRIPTS_LINT_SUBPROCESSORS_PARITY_LIVE_PATHS=(
   "scripts/lib/test-affected-paths.sh"
 )
 
-# scripts/bootstrap-customer-github-app (Wave 3B PR 1, ADR-350): reads and asserts the
-# committed customer manifest alongside the bootstrap script and test.
+# scripts/bootstrap-customer-github-app (Wave 3B PR 1 & #14422, ADR-350): reads and asserts the
+# committed customer manifest, DPA register guard, and Gate-A binding records alongside the bootstrap script and test.
 AFFECTED_SCRIPTS_BOOTSTRAP_CUSTOMER_GITHUB_APP_PATHS=(
   "scripts/bootstrap-customer-github-app.sh"
   "scripts/bootstrap-customer-github-app.test.sh"
+  "scripts/customer-dpa-register-guard.sh"
   "apps/web-platform/infra/github-app-customer-manifest.json"
+  "apps/web-platform/server/github/gate-a-binding-records.json"
+  "knowledge-base/legal/customer-dpa-register.md"
+  "scripts/lib/test-affected-paths.sh"
+)
+
+# scripts/customer-dpa-register-guard-{unit,live} (#14422, ADR-350): Gate-A Customer DPA register
+# parity guard over knowledge-base/legal/customer-dpa-register.md and gate-a-binding-records.json.
+AFFECTED_SCRIPTS_CUSTOMER_DPA_REGISTER_GUARD_UNIT_PATHS=(
+  "scripts/customer-dpa-register-guard.sh"
+  "scripts/customer-dpa-register-guard.test.sh"
+  "knowledge-base/legal/customer-dpa-register.md"
+  "apps/web-platform/server/github/gate-a-binding-records.json"
+  "scripts/lib/test-affected-paths.sh"
+)
+
+AFFECTED_SCRIPTS_CUSTOMER_DPA_REGISTER_GUARD_LIVE_PATHS=(
+  "scripts/customer-dpa-register-guard.sh"
+  "knowledge-base/legal/customer-dpa-register.md"
+  "apps/web-platform/server/github/gate-a-binding-records.json"
   "scripts/lib/test-affected-paths.sh"
 )
 

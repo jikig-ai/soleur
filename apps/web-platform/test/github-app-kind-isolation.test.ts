@@ -25,6 +25,7 @@ const ENV_NAMES = [
   "GITHUB_APP_PRIVATE_KEY",
   "CUSTOMER_GITHUB_APP_ID",
   "CUSTOMER_GITHUB_APP_PRIVATE_KEY",
+  "CUSTOMER_GITHUB_APP_BINDINGS",
 ] as const;
 const originalEnv = Object.fromEntries(
   ENV_NAMES.map((name) => [name, process.env[name]]),
@@ -97,6 +98,7 @@ describe("App-kind token-cache isolation", () => {
         if (!url.endsWith("/access_tokens")) {
           return new Response(
             JSON.stringify({
+              id: 9101,
               account: { id: DOGFOOD_ACCOUNT_IDS[0], login: "synthetic", type: "Organization" },
               suspended_at: null,
             }),
@@ -162,6 +164,7 @@ describe("App-kind token-cache isolation", () => {
       if (lookups === 1) {
         return new Response(
           JSON.stringify({
+            id: 9102,
             account: { id: DOGFOOD_ACCOUNT_IDS[0], login: "synthetic", type: "Organization" },
             suspended_at: null,
           }),
@@ -186,8 +189,10 @@ describe("App-kind token-cache isolation", () => {
     const fetchMock = vi.fn().mockImplementation(async (input: RequestInfo | URL) => {
       const url = String(input);
       if (!url.endsWith("/access_tokens")) {
+        const requestedId = Number(url.split("/").pop());
         return new Response(
           JSON.stringify({
+            id: requestedId,
             account: { id: 999999999, login: "unbound-org", type: "Organization" },
             suspended_at: null,
           }),

@@ -1917,17 +1917,6 @@
 "id": "1c618krbm4m37",
 "title": "Art. 17 erasure of the user's bare repo over the REMOVE key's forced command (git-data-remove.sh), reached from account deletion (the API route and the agent's account tool, both via server/account-delete.ts); NOT gated on GIT_DATA_STORE_ENABLED, so a repo left by a flag-on window is still erased. Host key pinned (ADR-237); an absent or malformed pin returns `unconfigured` without dialing (#5914)"
 },
-"1cyi1mel5rnr9": {
-"technology": "HTTPS/REST",
-"source": {
-"model": "platform.webapp.api"
-},
-"target": {
-"model": "github"
-},
-"id": "1cyi1mel5rnr9",
-"title": "Repo connect (setup, create, install and detect routes; workspace-sync-health backfill): covering-installation lookup, installation details, the connecting user's repository permission and org membership, via the accepted Customer GitHub App (CUSTOMER_GITHUB_APP_*; App JWT + installation token). ADR-350 (accepted): customer calls use appKind customer and assert the DOGFOOD_ACCOUNT_IDS binding gate before ownership verification or workspace writes; install/setup order is identity → binding → ownership, and no customer path falls back to soleur-ai (GITHUB_APP_*)"
-},
 "1d3me9ksz1bvh": {
 "technology": "gh CLI (HTTPS)",
 "source": {
@@ -2035,17 +2024,6 @@
 },
 "id": "1gpyh0umep7aw",
 "title": "claude plugin marketplace add jikig-ai/soleur-marketplace — fetches the manifest only (~39 KB, ~13s)"
-},
-"1gtk85ycvvsgo": {
-"technology": "HTTPS webhook (HMAC-SHA256)",
-"source": {
-"model": "github"
-},
-"target": {
-"model": "platform.webapp.api"
-},
-"id": "1gtk85ycvvsgo",
-"title": "Customer webhook ingress (ADR-350, accepted): POST /api/webhooks/github-customer verifies the exact bounded body using CUSTOMER_GITHUB_APP_WEBHOOK_SECRET HMAC-SHA256 and refuses equal customer/ops secrets; subscribed-event and DOGFOOD_ACCOUNT_IDS owner-id filters run before assertCustomerInstallationBound, which must pass before createServiceClient, any DB read/write, processed_github_events dedup, or Inngest dispatch. Unbound/unknown deliveries are acknowledged and dropped. The separate ops POST /api/webhooks/github verifies GITHUB_APP_WEBHOOK_SECRET and drops every delivery without payload parsing, DB, dedup, or Inngest work."
 },
 "1hqe3x15cq7z6": {
 "technology": "HTTPS (flagsmith-nodejs, edge API)",
@@ -2166,6 +2144,17 @@
 },
 "id": "1mqtkqcmy9lsb",
 "title": "Art. 17 solo-workspace erasure & active-run cancel via 9-field PRIVACY_HMAC_SECRET (disabled no-op while PA-42 NOT LIVE; Art. 15 manifest client staged in factory-orchestrator-privacy.ts)"
+},
+"1nfnm996wa7qv": {
+"technology": "HTTPS/REST",
+"source": {
+"model": "platform.webapp.api"
+},
+"target": {
+"model": "github"
+},
+"id": "1nfnm996wa7qv",
+"title": "Repo connect (setup, create, install and detect routes; workspace-sync-health backfill): covering-installation lookup, installation details, the connecting user's repository permission and org membership, via the accepted Customer GitHub App (CUSTOMER_GITHUB_APP_*; App JWT + installation token). ADR-350 (accepted): customer calls use appKind customer and assert the DOGFOOD_ACCOUNT_IDS plus reviewed Gate-A split-record binding gate (gate-a-binding-records.json intersected with Doppler CUSTOMER_GITHUB_APP_BINDINGS, enforced by scripts/customer-dpa-register-guard.sh against customer-dpa-register.md, verifying account_id and optional installation_id) before ownership verification or workspace writes; install/setup order is identity → binding → ownership, and no customer path falls back to soleur-ai (GITHUB_APP_*)"
 },
 "1ofrp838pka8h": {
 "technology": "HTTPS (Supabase Management API)",
@@ -2773,17 +2762,6 @@
 },
 "id": "2eeaw1pytdwjh",
 "title": "Hosted agent sessions run the same gated branch of canUseTool in-process and consume an approved request once for a byte-identical re-proposal (the Concierge cc dispatcher registers github_push_branch through the same gate, ADR-309 addendum, #11636); no decide path is imported by the agent tool builders (sentinel-tested; the in-process residual risk is recorded in ADR-309)"
-},
-"2evocwc128onx": {
-"technology": "HTTPS (REST + GraphQL)",
-"source": {
-"model": "platform.webapp.api"
-},
-"target": {
-"model": "github"
-},
-"id": "2evocwc128onx",
-"title": "Workstream tab: reads connected-repo issues (REST) + Project v2 board Status (GraphQL); AND writes issues — create / title / label-driven status / close-reopen — via the audited GitHub App-token client (ADR-109). The board is the canonical Status store (ADR-097); a status write is a label mutation that the board-status-sync workflow (github-internal) mirrors. owner/repo/installation resolve from the active workspace (ADR-044), never request input. ALSO Pages cert admin: the cron-gh-pages-cert-reissue routine (served by this container, event-triggered) does PUT /pages cname-toggle to re-order a bad_authz TLS cert via a least-privilege App token holding BOTH administration:write AND pages:write — PUT /pages requires both, proven empirically (pages-only 403, admin-only 403, both 204); GitHub's REST docs do not state it (ADR-125, #6698). AND the diagram-editor re-render: commits the .c4 source and the rendered model.likec4.json (Contents API) and fetches ONLY the regular-file LikeC4 source blobs of that commit's diagrams folder (Contents listing + Trees/Blobs API) to render in a private staging dir — the repo's likec4 config, symlinks and submodules are refused, never loaded, and the render does not read the workspace clone (ADR-050 amendment 2026-09-24). Dual-App separation (ADR-350, accepted): internal ops crons stay on soleur-ai (GITHUB_APP_*) while customer repository operations use the separate least-privilege Customer GitHub App (CUSTOMER_GITHUB_APP_*; appKind-partitioned credentials and token caches with no cross-App fallback; installations outside DOGFOOD_ACCOUNT_IDS are refused; webhook /api/webhooks/github-customer; PEM isolated in soleur-github-app/prd; both audited by cron-github-app-drift-guard.ts)."
 },
 "2fmazya3lcaum": {
 "technology": "Supabase JS (service_role)",
@@ -3549,6 +3527,17 @@
 "id": "3idpj0g67ih89",
 "title": "Incident mirror (ADR-298, epic #10390): scheduled-betterstack-incident-mirror.yml runs every 15 min (watchdog-dispatch primary — it watches the paging substrate, so it cannot be Inngest-scheduled — plus schedule: fallback), reads GET /api/v2/incidents?resolved=false with BETTERSTACK_API_TOKEN_READONLY (GET-only; bearer on curl stdin config, never argv; projected {id,name,cause,started_at} — ping URLs never echo) and files/dedupes/resolves [ci/betterstack-incident] issues on jikig-ai/soleur keyed on a <!-- betterstack-incident id= --> body marker, never title alone (the #10918 title-confusion class). Read failures are fail-loud: error Sentry check-in on sentry_cron_monitor.scheduled_betterstack_incident_mirror (unrouted at first apply, two-PR rule) + ::error::. The issue WRITE is github-internal (github.token, issues:write) — a github -> github self-relation LikeC4 refuses, recorded here per the #8359/ADR-232 convention"
 },
+"3ikw08fntngf6": {
+"technology": "HTTPS webhook (HMAC-SHA256)",
+"source": {
+"model": "github"
+},
+"target": {
+"model": "platform.webapp.api"
+},
+"id": "3ikw08fntngf6",
+"title": "Customer webhook ingress (ADR-350, accepted): POST /api/webhooks/github-customer verifies the exact bounded body using CUSTOMER_GITHUB_APP_WEBHOOK_SECRET HMAC-SHA256 and refuses equal customer/ops secrets; subscribed-event and DOGFOOD_ACCOUNT_IDS plus reviewed Gate-A split-record (account_id, installation_id) filters (gate-a-binding-records.json intersected with Doppler CUSTOMER_GITHUB_APP_BINDINGS, guarded by scripts/customer-dpa-register-guard.sh against customer-dpa-register.md) run before assertCustomerInstallationBound, which must pass before createServiceClient, any DB read/write, processed_github_events dedup, or Inngest dispatch. Unbound/unknown deliveries are acknowledged and dropped. The separate ops POST /api/webhooks/github verifies GITHUB_APP_WEBHOOK_SECRET and drops every delivery without payload parsing, DB, dedup, or Inngest work."
+},
 "3iwk8dw7n1ck1": {
 "technology": "HTTPS (Flagsmith Admin API)",
 "source": {
@@ -3647,6 +3636,17 @@
 },
 "id": "3o47brr5vqnmy",
 "title": "Closed request set to the dispatcher's production channelDepsFactory (server/credential-broker/channel-deps.ts, #11637 PR-3c): flag and strict web-access re-reads (resolveWebEgressStrict), conversation+tool-scoped list-live (CLO L28(b)), consume (plus live consumed WS status), allowlist-checked canonical create-vend (plus Owner WS card via server/approval/vend-card-emit.ts, CLO L31(b)), and one-way vend/refusal audits (with binding.conversationId session overwrite, CLO L31(a)) and fault notice; concurrent in-flight requests capped at MAX_CHANNEL_IN_FLIGHT_REQUESTS=64; the dispatcher binds workspace, conversation and requester (B-7)"
+},
+"3oaf62trhloqp": {
+"technology": "HTTPS (REST + GraphQL)",
+"source": {
+"model": "platform.webapp.api"
+},
+"target": {
+"model": "github"
+},
+"id": "3oaf62trhloqp",
+"title": "Workstream tab: reads connected-repo issues (REST) + Project v2 board Status (GraphQL); AND writes issues — create / title / label-driven status / close-reopen — via the audited GitHub App-token client (ADR-109). The board is the canonical Status store (ADR-097); a status write is a label mutation that the board-status-sync workflow (github-internal) mirrors. owner/repo/installation resolve from the active workspace (ADR-044), never request input. ALSO Pages cert admin: the cron-gh-pages-cert-reissue routine (served by this container, event-triggered) does PUT /pages cname-toggle to re-order a bad_authz TLS cert via a least-privilege App token holding BOTH administration:write AND pages:write — PUT /pages requires both, proven empirically (pages-only 403, admin-only 403, both 204); GitHub's REST docs do not state it (ADR-125, #6698). AND the diagram-editor re-render: commits the .c4 source and the rendered model.likec4.json (Contents API) and fetches ONLY the regular-file LikeC4 source blobs of that commit's diagrams folder (Contents listing + Trees/Blobs API) to render in a private staging dir — the repo's likec4 config, symlinks and submodules are refused, never loaded, and the render does not read the workspace clone (ADR-050 amendment 2026-09-24). Dual-App separation (ADR-350, accepted): internal ops crons stay on soleur-ai (GITHUB_APP_*) while customer repository operations use the separate least-privilege Customer GitHub App (CUSTOMER_GITHUB_APP_*; appKind-partitioned credentials and token caches with no cross-App fallback; installations outside DOGFOOD_ACCOUNT_IDS or the reviewed Gate-A split-record binding set — gate-a-binding-records.json intersected with Doppler CUSTOMER_GITHUB_APP_BINDINGS, enforced by scripts/customer-dpa-register-guard.sh against customer-dpa-register.md, verifying account_id and optional installation_id — are refused; webhook /api/webhooks/github-customer; PEM isolated in soleur-github-app/prd; both audited by cron-github-app-drift-guard.ts)."
 },
 "3obmevh0tpryb": {
 "source": {
@@ -8242,14 +8242,14 @@
 "relations": [
 "12uwtp6e65sao",
 "15jcg8gdjqck",
-"1cyi1mel5rnr9",
 "1lmgy7k8vxuti",
+"1nfnm996wa7qv",
 "1sqwkvp8bvaqw",
 "21oqpwt1wvybl",
-"2evocwc128onx",
 "33oelk4lvl3u7",
 "38xgeqr75f8v9",
 "3mxkvx15xswfp",
+"3oaf62trhloqp",
 "3q854svtnsms8",
 "mej2q3j6su6b"
 ],
@@ -9633,7 +9633,6 @@
 "relations": [
 "11l15c18hxs15",
 "185ndqtdifoo6",
-"1gtk85ycvvsgo",
 "1lhs1dhaddyly",
 "1ofrp838pka8h",
 "1p9p2q3cf0u6q",
@@ -9641,6 +9640,7 @@
 "2p04ibwa142xp",
 "2tj8f33jl4xt5",
 "2yr82vu9vvbf7",
+"3ikw08fntngf6",
 "3uqa0opk3z597",
 "7lwv9h6xngcj"
 ],
@@ -15167,9 +15167,9 @@
 "parent": null,
 "relations": [
 "12uwtp6e65sao",
-"1cyi1mel5rnr9",
+"1nfnm996wa7qv",
 "21oqpwt1wvybl",
-"2evocwc128onx",
+"3oaf62trhloqp",
 "mej2q3j6su6b"
 ],
 "color": "gray",
@@ -15505,9 +15505,9 @@
 "parent": null,
 "relations": [
 "11l15c18hxs15",
-"1gtk85ycvvsgo",
 "2g0w538bran25",
 "2tj8f33jl4xt5",
+"3ikw08fntngf6",
 "7lwv9h6xngcj"
 ],
 "color": "gray",
@@ -26233,9 +26233,9 @@
 "parent": null,
 "relations": [
 "12uwtp6e65sao",
-"1cyi1mel5rnr9",
+"1nfnm996wa7qv",
 "21oqpwt1wvybl",
-"2evocwc128onx"
+"3oaf62trhloqp"
 ],
 "color": "gray",
 "line": "dashed",
@@ -26823,7 +26823,7 @@
 },
 "parent": null,
 "relations": [
-"1gtk85ycvvsgo"
+"3ikw08fntngf6"
 ],
 "color": "gray",
 "line": "dashed",

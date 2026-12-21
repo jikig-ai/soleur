@@ -194,6 +194,7 @@ describe("findInstallationForLogin — customer binding filter", () => {
       ok: true,
       status: 200,
       json: async () => ({
+        id: 123,
         account: { id: DOGFOOD_ACCOUNT_IDS[0], login: "bound-org", type: "Organization" },
         suspended_at: null,
       }),
@@ -214,5 +215,101 @@ describe("findInstallationForLogin — customer binding filter", () => {
     ).resolves.toBe(123);
     const urls = mockFetch.mock.calls.map((call) => String(call[0]));
     expect(urls.some((url) => url.includes("/app/installations/999/access_tokens"))).toBe(false);
+  });
+
+  test("T7: pinned personal installation mismatch does not shadow a bound org installation, and falls back to ineligiblePersonalId when no bound org exists", async () => {
+    const prevBindings = process.env.CUSTOMER_GITHUB_APP_BINDINGS;
+    try {
+      process.env.CUSTOMER_GITHUB_APP_BINDINGS = JSON.stringify({
+        "DPA-2026-001": { account_id: 770001, installation_id: 880000 },
+        "DPA-2026-002": { account_id: 770002 },
+      });
+      vi.resetModules();
+      vi.doMock("../server/github/gate-a-binding-records.json", () => ({
+        default: ["DPA-2026-001", "DPA-2026-002"],
+      }));
+      vi.doMock("@/server/github/gate-a-binding-records.json", () => ({
+        default: ["DPA-2026-001", "DPA-2026-002"],
+      }));
+      const { findInstallationForLoginDetailed } = await import(
+        "../server/github-app"
+      );
+
+      // Case 1: personal account 770001 pinned to 880000, live personal install is 880001 -> must fall through to bound org 770002 (install 880002)
+      mockFetch.mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        json: async () => ({
+          id: 880001,
+          account: { id: 770001, login: "synth-founder", type: "User" },
+          suspended_at: null,
+        }),
+      });
+      mockFetch.mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        json: async () => [
+          {
+            id: 880002,
+            account: { id: 770002, login: "synth-partner-org", type: "Organization" },
+            suspended_at: null,
+          },
+        ],
+      });
+      mockFetch.mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        json: async () => ({
+          id: 880002,
+          account: { id: 770002, login: "synth-partner-org", type: "Organization" },
+          suspended_at: null,
+        }),
+      });
+      mockFetch.mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        json: async () => ({
+          ...loadGithubFixture<{ token: string; expires_at: string }>(
+            "installation-access-token",
+          ),
+          expires_at: new Date(Date.now() + 3600000).toISOString(),
+        }),
+      });
+      mockFetch.mockResolvedValueOnce({ status: 204 });
+
+      await expect(
+        findInstallationForLoginDetailed("customer", "synth-founder"),
+      ).resolves.toEqual({ installationId: 880002, degraded: false });
+
+      // Case 2: when no bound org exists, returns ineligiblePersonalId (880001) so caller hits typed refusal
+      mockFetch.mockReset();
+      mockFetch.mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        json: async () => ({
+          id: 880001,
+          account: { id: 770001, login: "synth-founder", type: "User" },
+          suspended_at: null,
+        }),
+      });
+      mockFetch.mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        json: async () => [],
+      });
+
+      await expect(
+        findInstallationForLoginDetailed("customer", "synth-founder"),
+      ).resolves.toEqual({ installationId: 880001, degraded: false });
+    } finally {
+      vi.doUnmock("../server/github/gate-a-binding-records.json");
+      vi.doUnmock("@/server/github/gate-a-binding-records.json");
+      vi.resetModules();
+      if (prevBindings === undefined) {
+        delete process.env.CUSTOMER_GITHUB_APP_BINDINGS;
+      } else {
+        process.env.CUSTOMER_GITHUB_APP_BINDINGS = prevBindings;
+      }
+    }
   });
 });

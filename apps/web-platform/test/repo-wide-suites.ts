@@ -59,6 +59,7 @@ export const REPO_WIDE_SUITES: readonly string[] = [
   "test/credential-broker/b11-notice-version.test.ts",
   "test/credential-broker/vend-agent-text.test.ts",
   "test/cron-plugin-hooks-no-posttooluse.test.ts",
+  "test/customer-dpa-register-parity.test.ts",
   "test/destroy-ask-hook-parity.test.ts",
   "test/dsar-workspace-source.test.ts",
   "test/dsar-worm-guc-sites.test.ts",

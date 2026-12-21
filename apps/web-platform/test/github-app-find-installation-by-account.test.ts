@@ -154,4 +154,42 @@ describe("findInstallationByAccountLogin — customer binding filter", () => {
       findInstallationByAccountLogin("customer", "bound-org"),
     ).resolves.toBeNull();
   });
+
+  test("T7: skips a pinned Gate-A org installation when installation.id mismatches", async () => {
+    const prevBindings = process.env.CUSTOMER_GITHUB_APP_BINDINGS;
+    try {
+      process.env.CUSTOMER_GITHUB_APP_BINDINGS = JSON.stringify({
+        "DPA-2026-001": { account_id: 770001, installation_id: 880001 },
+      });
+      vi.resetModules();
+      vi.doMock("../server/github/gate-a-binding-records.json", () => ({
+        default: ["DPA-2026-001"],
+      }));
+      vi.doMock("@/server/github/gate-a-binding-records.json", () => ({
+        default: ["DPA-2026-001"],
+      }));
+      const { findInstallationByAccountLogin: findIsolated } = await import(
+        "../server/github-app"
+      );
+
+      listWith(880002, 770001, "synth-pinned-org");
+      await expect(
+        findIsolated("customer", "synth-pinned-org"),
+      ).resolves.toBeNull();
+
+      listWith(880001, 770001, "synth-pinned-org");
+      await expect(
+        findIsolated("customer", "synth-pinned-org"),
+      ).resolves.toBe(880001);
+    } finally {
+      vi.doUnmock("../server/github/gate-a-binding-records.json");
+      vi.doUnmock("@/server/github/gate-a-binding-records.json");
+      vi.resetModules();
+      if (prevBindings === undefined) {
+        delete process.env.CUSTOMER_GITHUB_APP_BINDINGS;
+      } else {
+        process.env.CUSTOMER_GITHUB_APP_BINDINGS = prevBindings;
+      }
+    }
+  });
 });

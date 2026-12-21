@@ -6393,6 +6393,8 @@ if want_scripts; then
   run_suite "scripts/lint-legal-mirror-drift-baseline-live" bash scripts/lint-legal-mirror-drift-baseline.sh
   run_suite "scripts/tenant-dpa-register-guard-unit" bash scripts/tenant-dpa-register-guard.test.sh
   run_suite "scripts/tenant-dpa-register-guard-live" bash scripts/tenant-dpa-register-guard.sh count-signed
+  run_suite "scripts/customer-dpa-register-guard-unit" bash scripts/customer-dpa-register-guard.test.sh
+  run_suite "scripts/customer-dpa-register-guard-live" bash scripts/customer-dpa-register-guard.sh assert-parity
   run_suite "scripts/lint-legal-registers-unit" bash scripts/lint-legal-registers.test.sh
   # DELIBERATELY LIVE-ONLY (#7786). probe-legal-corpus-truth.sh has no `*.test.sh`
   # sibling, so lint-orphan-test-suites.sh does not require one; the unit arm with a

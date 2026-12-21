@@ -19,6 +19,9 @@
 #
 #   Resolve an installation binding (read-only Doppler -> customer JWT -> GET installation -> three non-secret fields):
 #     bash scripts/bootstrap-customer-github-app.sh --stage resolve-binding <installation_id>
+#
+#   Verify a Gate-A partner binding before activation (DPA register + whole-map Doppler JSON + optional live customer-JWT check):
+#     bash scripts/bootstrap-customer-github-app.sh --stage verify-binding --record-id <RECORD_ID> (--installation-id <ID> | --pre-install) [--require-committed] [--register <path>] [--bindings <path>] [--bindings-json-file <path>]
 set -euo pipefail
 
 # Refuse shell trace modes that would print secret values to stderr (#7797).
@@ -42,6 +45,13 @@ APP_DOMAIN="app.soleur.ai"
 OUT_HTML=""
 CONVERSION_CODE=""
 INSTALLATION_ID=""
+VERIFY_RECORD_ID=""
+VERIFY_PRE_INSTALL=0
+VERIFY_REQUIRE_COMMITTED=0
+VERIFY_REGISTER="$REPO_ROOT/knowledge-base/legal/customer-dpa-register.md"
+VERIFY_BINDINGS="$REPO_ROOT/apps/web-platform/server/github/gate-a-binding-records.json"
+VERIFY_BINDINGS_JSON_FILE=""
+VERIFY_FLAG_USED=0
 APPLY_DOPPLER=0
 ALLOW_EPHEMERAL=0
 ALLOW_DISK_TMP=0
@@ -54,15 +64,26 @@ Usage:
   bootstrap-customer-github-app.sh --stage 2 --code <conversion-code> [--domain app.soleur.ai] --apply-doppler [--allow-disk-tmp]
   bootstrap-customer-github-app.sh --stage webhook-align [--domain app.soleur.ai]
   bootstrap-customer-github-app.sh --stage resolve-binding <installation_id>
+  bootstrap-customer-github-app.sh --stage verify-binding --record-id <RECORD_ID> (--installation-id <ID> | --pre-install) [--require-committed] [--register <path>] [--bindings <path>] [--bindings-json-file <path>]
 EOF
 }
 
 is_positive_safe_integer() {
   local value="$1"
   [[ "$value" =~ ^[1-9][0-9]*$ ]] || return 1
-  [[ ${#value} -lt 16 ]] && return 0
-  [[ ${#value} -gt 16 ]] && return 1
-  [[ "$value" -gt 9007199054740991 ]] && return 1
+  if [[ ${#value} -lt 16 ]]; then return 0; fi
+  if [[ ${#value} -gt 16 ]]; then return 1; fi
+  if [[ "$value" -gt 9007199254740991 ]]; then return 1; fi
+  return 0
+}
+
+is_valid_record_id() {
+  local value="$1"
+  [[ "$value" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$ ]] || return 1
+  [[ "$value" =~ [A-Za-z] ]] || return 1
+  case "$value" in
+    __proto__|constructor|prototype) return 1 ;;
+  esac
   return 0
 }
 
@@ -73,6 +94,13 @@ while [[ $# -gt 0 ]]; do
     --domain) [[ $# -ge 2 ]] || { echo "ERROR: --domain requires a value" >&2; exit 2; }; APP_DOMAIN="$2"; shift 2 ;;
     --out) [[ $# -ge 2 ]] || { echo "ERROR: --out requires a value" >&2; exit 2; }; OUT_HTML="$2"; shift 2 ;;
     --code) [[ $# -ge 2 ]] || { echo "ERROR: --code requires a value" >&2; exit 2; }; CONVERSION_CODE="$2"; shift 2 ;;
+    --record-id) [[ $# -ge 2 ]] || { echo "ERROR: --record-id requires a value" >&2; exit 2; }; VERIFY_RECORD_ID="$2"; VERIFY_FLAG_USED=1; shift 2 ;;
+    --installation-id) [[ $# -ge 2 ]] || { echo "ERROR: --installation-id requires a value" >&2; exit 2; }; INSTALLATION_ID="$2"; VERIFY_FLAG_USED=1; shift 2 ;;
+    --pre-install) VERIFY_PRE_INSTALL=1; VERIFY_FLAG_USED=1; shift ;;
+    --require-committed) VERIFY_REQUIRE_COMMITTED=1; VERIFY_FLAG_USED=1; shift ;;
+    --register) [[ $# -ge 2 ]] || { echo "ERROR: --register requires a value" >&2; exit 2; }; VERIFY_REGISTER="$2"; VERIFY_FLAG_USED=1; shift 2 ;;
+    --bindings) [[ $# -ge 2 ]] || { echo "ERROR: --bindings requires a value" >&2; exit 2; }; VERIFY_BINDINGS="$2"; VERIFY_FLAG_USED=1; shift 2 ;;
+    --bindings-json-file) [[ $# -ge 2 ]] || { echo "ERROR: --bindings-json-file requires a value" >&2; exit 2; }; VERIFY_BINDINGS_JSON_FILE="$2"; VERIFY_FLAG_USED=1; shift 2 ;;
     --apply-doppler) APPLY_DOPPLER=1; shift ;;
     --allow-ephemeral-conversion) ALLOW_EPHEMERAL=1; shift ;;
     --allow-disk-tmp) ALLOW_DISK_TMP=1; shift ;;
@@ -82,13 +110,19 @@ while [[ $# -gt 0 ]]; do
 done
 
 case "$STAGE" in
-  1|2|webhook-align|resolve-binding) ;;
+  1|2|webhook-align|resolve-binding|verify-binding) ;;
   *)
-    echo "ERROR: --stage must be 1, 2, webhook-align, or resolve-binding" >&2
+    echo "ERROR: --stage must be 1, 2, webhook-align, resolve-binding, or verify-binding" >&2
     usage >&2
     exit 2
     ;;
 esac
+
+if [[ "$STAGE" != "verify-binding" && "$VERIFY_FLAG_USED" -eq 1 ]]; then
+  echo "ERROR: verify-binding flags are only valid with --stage verify-binding" >&2
+  usage >&2
+  exit 2
+fi
 
 if [[ "$STAGE" == "resolve-binding" ]]; then
   if [[ ${#POSITIONAL[@]} -ne 1 ]]; then
@@ -98,6 +132,27 @@ if [[ "$STAGE" == "resolve-binding" ]]; then
   INSTALLATION_ID="${POSITIONAL[0]}"
   if ! is_positive_safe_integer "$INSTALLATION_ID"; then
     echo "ERROR: <installation_id> must be one positive safe integer" >&2
+    exit 2
+  fi
+elif [[ "$STAGE" == "verify-binding" ]]; then
+  if [[ ${#POSITIONAL[@]} -gt 0 ]]; then
+    echo "ERROR: --stage verify-binding takes no positional arguments" >&2
+    exit 2
+  fi
+  if [[ -z "$VERIFY_RECORD_ID" ]] || ! is_valid_record_id "$VERIFY_RECORD_ID"; then
+    echo "ERROR: --record-id must be a valid opaque DPA register Record ID" >&2
+    exit 2
+  fi
+  if [[ "$VERIFY_PRE_INSTALL" -eq 1 && -n "$INSTALLATION_ID" ]]; then
+    echo "ERROR: --pre-install and --installation-id are mutually exclusive" >&2
+    exit 2
+  fi
+  if [[ "$VERIFY_PRE_INSTALL" -eq 0 && -z "$INSTALLATION_ID" ]]; then
+    echo "ERROR: --stage verify-binding requires either --installation-id <ID> or --pre-install" >&2
+    exit 2
+  fi
+  if [[ -n "$INSTALLATION_ID" ]] && ! is_positive_safe_integer "$INSTALLATION_ID"; then
+    echo "ERROR: --installation-id must be one positive safe integer" >&2
     exit 2
   fi
 elif [[ ${#POSITIONAL[@]} -gt 0 ]]; then
@@ -217,6 +272,8 @@ setup_customer_work_dir() {
   CURL_CFG="$WORK_DIR/curl-auth.cfg"
   SECRET_FILE="$WORK_DIR/webhook-secret"
   INSTALL_FILE="$WORK_DIR/installation.json"
+  BINDINGS_ENV_FILE="$WORK_DIR/bindings-env.json"
+  VERIFY_META_FILE="$WORK_DIR/verify-meta.json"
 
   # Arm shredding immediately after mktemp and before the first Doppler read.
   trap customer_cleanup EXIT
@@ -369,6 +426,45 @@ if [[ "$STAGE" == "webhook-align" ]]; then
   exit 0
 fi
 
+fetch_customer_installation_json() {
+  local installation_id="$1"
+  local redact_stderr="${2:-0}"
+  local http_code=""
+  local curl_rc=0
+  if [[ "$redact_stderr" == "1" ]]; then
+    http_code="$(curl --disable --noproxy '*' --connect-timeout 10 --max-time 30 -sS -X GET \
+      -H "Accept: application/vnd.github+json" \
+      -H "X-GitHub-Api-Version: 2022-11-28" \
+      -K "$CURL_CFG" \
+      --output "$INSTALL_FILE" --write-out '%{http_code}' \
+      "${GITHUB_API_BASE}/app/installations/${installation_id}" 2>/dev/null)" || curl_rc=$?
+    if [[ "$curl_rc" -ne 0 ]]; then
+      echo "ERROR: GET /app/installations/<redacted> curl failed with exit ${curl_rc} (HTTP ${http_code:-unknown})" >&2
+      return 1
+    fi
+    if [[ ! "$http_code" =~ ^2[0-9][0-9]$ ]]; then
+      echo "ERROR: GET /app/installations/<redacted> returned HTTP ${http_code:-unknown}" >&2
+      return 1
+    fi
+  else
+    http_code="$(curl --disable --noproxy '*' --connect-timeout 10 --max-time 30 -sS -X GET \
+      -H "Accept: application/vnd.github+json" \
+      -H "X-GitHub-Api-Version: 2022-11-28" \
+      -K "$CURL_CFG" \
+      --output "$INSTALL_FILE" --write-out '%{http_code}' \
+      "${GITHUB_API_BASE}/app/installations/${installation_id}")" || curl_rc=$?
+    if [[ "$curl_rc" -ne 0 ]]; then
+      echo "ERROR: GET /app/installations/${installation_id} curl failed with exit ${curl_rc} (HTTP ${http_code:-unknown})" >&2
+      return 1
+    fi
+    if [[ ! "$http_code" =~ ^2[0-9][0-9]$ ]]; then
+      echo "ERROR: GET /app/installations/${installation_id} returned HTTP ${http_code:-unknown}" >&2
+      return 1
+    fi
+  fi
+  return 0
+}
+
 # ---------------------------------------------------------------------------
 # resolve-binding: validate one installation id, read the customer credential
 # pair, and print only account.id, account.type, and suspended_at.
@@ -380,20 +476,7 @@ if [[ "$STAGE" == "resolve-binding" ]]; then
   read_customer_app_id
   write_customer_curl_auth_cfg
 
-  http_code=""
-  curl_rc=0
-  http_code="$(curl --disable --noproxy '*' -sS -X GET \
-    -H "Accept: application/vnd.github+json" \
-    -H "X-GitHub-Api-Version: 2022-11-28" \
-    -K "$CURL_CFG" \
-    --output "$INSTALL_FILE" --write-out '%{http_code}' \
-    "${GITHUB_API_BASE}/app/installations/${INSTALLATION_ID}")" || curl_rc=$?
-  if [[ "$curl_rc" -ne 0 ]]; then
-    echo "ERROR: GET /app/installations/${INSTALLATION_ID} curl failed with exit ${curl_rc} (HTTP ${http_code:-unknown})" >&2
-    exit 1
-  fi
-  if [[ ! "$http_code" =~ ^2[0-9][0-9]$ ]]; then
-    echo "ERROR: GET /app/installations/${INSTALLATION_ID} returned HTTP ${http_code:-unknown}" >&2
+  if ! fetch_customer_installation_json "$INSTALLATION_ID" 0; then
     exit 1
   fi
 
@@ -420,7 +503,7 @@ account = data.get("account")
 if type(account) is not dict:
     fail("malformed installation account")
 account_id = account.get("id")
-if type(account_id) is not int or not 1 <= account_id <= 9007199054740991:
+if type(account_id) is not int or not 1 <= account_id <= 9007199254740991:
     fail("malformed account id")
 account_type = account.get("type")
 if type(account_type) is not str or not account_type or has_control_chars(account_type):
@@ -441,6 +524,362 @@ PY
   customer_shred_file "$CURL_CFG"
   customer_shred_file "$PEM_FILE"
   exit 0
+fi
+
+# ---------------------------------------------------------------------------
+# verify-binding: pre-activation Gate-A verifier (ADR-350, #14422).
+# Checks customer-dpa-register.md parity, whole-map Doppler single-line JSON
+# validity & collisions, and (unless --pre-install) live customer-JWT
+# GET /app/installations/<id>. Emits strictly neutral status tokens only.
+# ---------------------------------------------------------------------------
+if [[ "$STAGE" == "verify-binding" ]]; then
+  if ! command -v python3 >/dev/null 2>&1; then
+    echo "ERROR: required command missing: python3" >&2
+    exit 1
+  fi
+  if [[ -z "$VERIFY_BINDINGS_JSON_FILE" || "$VERIFY_PRE_INSTALL" -eq 0 ]]; then
+    if ! command -v doppler >/dev/null 2>&1; then
+      echo "ERROR: required command missing: doppler" >&2
+      exit 1
+    fi
+  fi
+  if [[ "$VERIFY_PRE_INSTALL" -eq 0 ]]; then
+    for bin in curl openssl; do
+      if ! command -v "$bin" >/dev/null 2>&1; then
+        echo "ERROR: required command missing: $bin" >&2
+        exit 1
+      fi
+    done
+    if [[ "$GITHUB_API_BASE" != https://* && "${BOOTSTRAP_ALLOW_INSECURE_API_BASE:-0}" != "1" ]]; then
+      echo "ERROR: GITHUB_API_BASE must use https://" >&2
+      exit 2
+    fi
+  fi
+
+  setup_customer_work_dir
+
+  GUARD_SCRIPT="$REPO_ROOT/scripts/customer-dpa-register-guard.sh"
+  if [[ ! -f "$GUARD_SCRIPT" ]]; then
+    echo "ERROR: missing customer DPA register guard script" >&2
+    exit 1
+  fi
+
+  REGISTER_STATUS_LINE=""
+  reg_rc=0
+  REGISTER_STATUS_LINE="$(bash "$GUARD_SCRIPT" --register "$VERIFY_REGISTER" check-record "$VERIFY_RECORD_ID" 2>/dev/null)" || reg_rc=$?
+  if [[ "$reg_rc" -ne 0 || "$REGISTER_STATUS_LINE" != record_status=* ]]; then
+    echo "ERROR: target Record ID failed customer-dpa-register.md admissible status check" >&2
+    exit 1
+  fi
+  REGISTER_STATUS="${REGISTER_STATUS_LINE#record_status=}"
+
+  parity_rc=0
+  bash "$GUARD_SCRIPT" --register "$VERIFY_REGISTER" --bindings "$VERIFY_BINDINGS" assert-parity >/dev/null 2>&1 || parity_rc=$?
+  if [[ "$parity_rc" -ne 0 ]]; then
+    echo "ERROR: committed gate-a-binding-records.json failed customer-dpa-register.md parity check" >&2
+    exit 1
+  fi
+
+  BINDINGS_SOURCE=""
+  if [[ -n "$VERIFY_BINDINGS_JSON_FILE" ]]; then
+    BINDINGS_SOURCE="$VERIFY_BINDINGS_JSON_FILE"
+  else
+    doppler_rc=0
+    doppler secrets get CUSTOMER_GITHUB_APP_BINDINGS --project soleur --config prd --json 2>/dev/null \
+      | python3 -I -c '
+import json, os, sys
+out_path = sys.argv[1]
+try:
+    raw_stdin = sys.stdin.read()
+    if not raw_stdin:
+        sys.stderr.write("ERROR: cannot read CUSTOMER_GITHUB_APP_BINDINGS from soleur/prd\n")
+        sys.exit(1)
+    envelope = json.loads(raw_stdin)
+    if type(envelope) is not dict or "CUSTOMER_GITHUB_APP_BINDINGS" not in envelope:
+        sys.stderr.write("ERROR: Doppler JSON envelope missing CUSTOMER_GITHUB_APP_BINDINGS\n")
+        sys.exit(1)
+    entry = envelope["CUSTOMER_GITHUB_APP_BINDINGS"]
+    if type(entry) is not dict or type(entry.get("computed")) is not str:
+        sys.stderr.write("ERROR: Doppler JSON envelope missing computed string for CUSTOMER_GITHUB_APP_BINDINGS\n")
+        sys.exit(1)
+    fd = os.open(out_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    os.fchmod(fd, 0o600)
+    with os.fdopen(fd, "wb") as fh:
+        fh.write(entry["computed"].encode("utf-8"))
+except SystemExit:
+    raise
+except Exception:
+    sys.stderr.write("ERROR: failed extracting CUSTOMER_GITHUB_APP_BINDINGS from Doppler JSON\n")
+    sys.exit(1)
+' "$BINDINGS_ENV_FILE" || doppler_rc=$?
+    if [[ "$doppler_rc" -ne 0 ]]; then
+      echo "ERROR: cannot read CUSTOMER_GITHUB_APP_BINDINGS from soleur/prd" >&2
+      exit 1
+    fi
+    BINDINGS_SOURCE="$BINDINGS_ENV_FILE"
+  fi
+
+  validate_rc=0
+  python3 -I - "$BINDINGS_SOURCE" "$VERIFY_BINDINGS" "$VERIFY_RECORD_ID" "$VERIFY_PRE_INSTALL" "$INSTALLATION_ID" "$VERIFY_REQUIRE_COMMITTED" "$VERIFY_META_FILE" <<'PY' || validate_rc=$?
+import json, os, re, stat, sys
+
+(
+    bindings_source,
+    committed_path,
+    target_record_id,
+    pre_install_flag,
+    target_install_id,
+    require_committed_flag,
+    meta_out_path,
+) = sys.argv[1:8]
+
+pre_install = pre_install_flag == "1"
+require_committed = require_committed_flag == "1"
+MAX_CHARS = 65536
+MAX_SAFE_INT = 9007199254740991
+# Must match DOGFOOD_ACCOUNT_IDS in apps/web-platform/server/github/customer-bindings.ts.
+DOGFOOD_ACCOUNT_IDS = {145963795}
+FORBIDDEN_KEYS = {"__proto__", "constructor", "prototype"}
+RECORD_ID_RE = re.compile(r"^(?=.*[A-Za-z])[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+
+
+def fail(msg: str) -> None:
+    sys.stderr.write(f"ERROR: {msg}\n")
+    sys.exit(1)
+
+
+try:
+    try:
+        st = os.stat(bindings_source)
+    except OSError:
+        fail("bindings source file is unreadable")
+    if not stat.S_ISREG(st.st_mode):
+        fail("bindings source path is not a regular file")
+    with open(bindings_source, "rb") as fh:
+        raw_bytes = fh.read()
+    if not raw_bytes:
+        fail("CUSTOMER_GITHUB_APP_BINDINGS is empty")
+    if b"\n" in raw_bytes or b"\r" in raw_bytes:
+        fail("CUSTOMER_GITHUB_APP_BINDINGS must be compact single-line JSON with no newline or CR bytes")
+    try:
+        raw_text = raw_bytes.decode("utf-8")
+    except UnicodeDecodeError:
+        fail("CUSTOMER_GITHUB_APP_BINDINGS is not valid UTF-8")
+    if "\ufeff" in raw_text:
+        fail("CUSTOMER_GITHUB_APP_BINDINGS must not contain UTF-8 BOM")
+    if len(raw_text) > MAX_CHARS:
+        fail("CUSTOMER_GITHUB_APP_BINDINGS exceeds maximum permitted length")
+
+    def strict_object_pairs(pairs):
+        obj = {}
+        for k, v in pairs:
+            if k in FORBIDDEN_KEYS:
+                raise ValueError("forbidden_key")
+            if k in obj:
+                raise ValueError("duplicate_json_key")
+            obj[k] = v
+        return obj
+
+    def reject_constant(token):
+        raise ValueError("forbidden_constant")
+
+    try:
+        doppler_map = json.loads(
+            raw_text,
+            object_pairs_hook=strict_object_pairs,
+            parse_constant=reject_constant,
+        )
+    except ValueError as exc:
+        code = str(exc)
+        if code == "forbidden_key":
+            fail("CUSTOMER_GITHUB_APP_BINDINGS contains a forbidden JSON key")
+        if code == "duplicate_json_key":
+            fail("CUSTOMER_GITHUB_APP_BINDINGS contains duplicate JSON keys")
+        fail("CUSTOMER_GITHUB_APP_BINDINGS is malformed JSON")
+
+    if type(doppler_map) is not dict:
+        fail("CUSTOMER_GITHUB_APP_BINDINGS root must be a JSON object")
+
+    with open(committed_path, "r", encoding="utf-8") as fh:
+        committed_ids = json.load(fh)
+    if type(committed_ids) is not list:
+        fail("committed gate-a-binding-records.json must be a JSON array")
+
+    committed_set = set(committed_ids)
+    is_committed = target_record_id in committed_set
+    if require_committed and not is_committed:
+        fail("target Record ID is not yet committed in gate-a-binding-records.json")
+
+    seen_keys_lower = set()
+    seen_accounts = set()
+    seen_installs = set()
+
+    for key, val in doppler_map.items():
+        if type(key) is not str or not RECORD_ID_RE.match(key) or key in FORBIDDEN_KEYS:
+            fail("CUSTOMER_GITHUB_APP_BINDINGS contains an invalid Record ID key")
+        lower = key.lower()
+        if lower in seen_keys_lower:
+            fail("CUSTOMER_GITHUB_APP_BINDINGS contains case-insensitive duplicate Record ID keys")
+        seen_keys_lower.add(lower)
+
+        if type(val) is not dict:
+            fail("CUSTOMER_GITHUB_APP_BINDINGS entry must be a JSON object")
+        allowed_keys = {"account_id", "installation_id"}
+        if "account_id" not in val or any(k not in allowed_keys for k in val):
+            fail("CUSTOMER_GITHUB_APP_BINDINGS entry has missing or unexpected keys")
+
+        acc_id = val["account_id"]
+        if type(acc_id) is not int or not (1 <= acc_id <= MAX_SAFE_INT):
+            fail("CUSTOMER_GITHUB_APP_BINDINGS account_id must be a positive safe integer")
+        if acc_id in DOGFOOD_ACCOUNT_IDS:
+            fail("CUSTOMER_GITHUB_APP_BINDINGS account_id collides with DOGFOOD_ACCOUNT_IDS")
+        if acc_id in seen_accounts:
+            fail("CUSTOMER_GITHUB_APP_BINDINGS contains duplicate account_id across entries")
+        seen_accounts.add(acc_id)
+
+        if "installation_id" in val:
+            inst_id = val["installation_id"]
+            if type(inst_id) is not int or not (1 <= inst_id <= MAX_SAFE_INT):
+                fail("CUSTOMER_GITHUB_APP_BINDINGS installation_id must be a positive safe integer")
+            if inst_id in seen_installs:
+                fail("CUSTOMER_GITHUB_APP_BINDINGS contains duplicate installation_id across entries")
+            seen_installs.add(inst_id)
+
+    for cid in committed_ids:
+        if cid not in doppler_map:
+            fail("an already-committed Gate-A Record ID is missing from CUSTOMER_GITHUB_APP_BINDINGS")
+
+    if target_record_id not in doppler_map:
+        fail("target Record ID is missing from CUSTOMER_GITHUB_APP_BINDINGS")
+
+    target_entry = doppler_map[target_record_id]
+    extra_uncommitted_count = sum(
+        1 for k in doppler_map if k not in committed_set and k != target_record_id
+    )
+
+    if pre_install:
+        if "installation_id" in target_entry:
+            fail("target Record ID already pins installation_id; re-run with --installation-id instead of --pre-install")
+        install_match = "skipped_pre_install"
+    else:
+        if "installation_id" in target_entry:
+            if str(target_entry["installation_id"]) != target_install_id:
+                fail("supplied --installation-id does not match pinned installation_id in CUSTOMER_GITHUB_APP_BINDINGS")
+            install_match = "pinned_ok"
+        else:
+            install_match = "unpinned_ok"
+
+    meta = {
+        "expected_account_id": target_entry["account_id"],
+        "committed": "yes" if is_committed else "pending_pr",
+        "extra_uncommitted_count": extra_uncommitted_count,
+        "installation_match": install_match,
+    }
+    fd = os.open(meta_out_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    os.fchmod(fd, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        json.dump(meta, fh)
+except SystemExit:
+    raise
+except Exception:
+    fail("unexpected validation error while checking CUSTOMER_GITHUB_APP_BINDINGS")
+PY
+
+  customer_shred_file "$BINDINGS_ENV_FILE"
+  if [[ "$validate_rc" -ne 0 ]]; then
+    exit "$validate_rc"
+  fi
+
+  if [[ "$VERIFY_PRE_INSTALL" -eq 1 ]]; then
+    python3 -I - "$VERIFY_META_FILE" "$VERIFY_RECORD_ID" "$REGISTER_STATUS" <<'PY'
+import json, sys
+meta_path, record_id, register_status = sys.argv[1:4]
+with open(meta_path, "r", encoding="utf-8") as fh:
+    meta = json.load(fh)
+sys.stdout.write("verify_binding=ok\n")
+sys.stdout.write(f"record_id={record_id}\n")
+sys.stdout.write(f"register_status={register_status}\n")
+sys.stdout.write(f"committed={meta['committed']}\n")
+sys.stdout.write(f"extra_uncommitted_count={meta['extra_uncommitted_count']}\n")
+sys.stdout.write("live_installation_check=skipped_pre_install\n")
+sys.stdout.write("account_match=skipped_pre_install\n")
+sys.stdout.write("installation_match=skipped_pre_install\n")
+sys.stdout.write("account_type=skipped_pre_install\n")
+sys.stdout.write("suspended=skipped_pre_install\n")
+PY
+    customer_shred_file "$VERIFY_META_FILE"
+    exit 0
+  fi
+
+  read_customer_pem
+  read_customer_app_id
+  write_customer_curl_auth_cfg
+
+  if ! fetch_customer_installation_json "$INSTALLATION_ID" 1; then
+    exit 1
+  fi
+
+  live_rc=0
+  python3 -I - "$INSTALL_FILE" "$VERIFY_META_FILE" "$INSTALLATION_ID" "$VERIFY_RECORD_ID" "$REGISTER_STATUS" <<'PY' || live_rc=$?
+import json, sys
+
+response_path, meta_path, requested_id, record_id, register_status = sys.argv[1:6]
+
+
+def fail(msg: str) -> None:
+    sys.stderr.write(f"ERROR: {msg}\n")
+    sys.exit(1)
+
+
+try:
+    with open(meta_path, "r", encoding="utf-8") as fh:
+        meta = json.load(fh)
+    try:
+        with open(response_path, "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+    except (OSError, UnicodeError, json.JSONDecodeError):
+        fail("malformed installation JSON from GitHub")
+    if type(data) is not dict:
+        fail("malformed installation JSON from GitHub")
+    if type(data.get("id")) is not int or str(data["id"]) != requested_id:
+        fail("top-level installation id mismatch from GitHub")
+    account = data.get("account")
+    if type(account) is not dict:
+        fail("malformed installation account from GitHub")
+    account_id = account.get("id")
+    if type(account_id) is not int or account_id != meta["expected_account_id"]:
+        fail("live installation account.id does not match CUSTOMER_GITHUB_APP_BINDINGS")
+    if "suspended_at" not in data or data["suspended_at"] is not None:
+        fail("installation is suspended or missing suspended_at")
+    account_type = account.get("type")
+    if account_type not in ("Organization", "User"):
+        fail("unsupported installation account.type")
+
+    sys.stdout.write("verify_binding=ok\n")
+    sys.stdout.write(f"record_id={record_id}\n")
+    sys.stdout.write(f"register_status={register_status}\n")
+    sys.stdout.write(f"committed={meta['committed']}\n")
+    sys.stdout.write(f"extra_uncommitted_count={meta['extra_uncommitted_count']}\n")
+    sys.stdout.write("live_installation_check=ok\n")
+    sys.stdout.write("account_match=ok\n")
+    sys.stdout.write(f"installation_match={meta['installation_match']}\n")
+    sys.stdout.write(f"account_type={account_type}\n")
+    sys.stdout.write("suspended=false\n")
+    if account_type == "User":
+        sys.stdout.write(
+            "WARN: account.type=User — CLO Ruling L2 requires verified B2B Order Block, Doppler Inc Art. 28(3) DPA + Schedule 2 alignment, Selected-repositories scope, and branch-protection/Environment feasibility before activation\n"
+        )
+except SystemExit:
+    raise
+except Exception:
+    fail("unexpected verification error while checking live installation")
+PY
+
+  customer_shred_file "$VERIFY_META_FILE"
+  customer_shred_file "$INSTALL_FILE"
+  customer_shred_file "$CURL_CFG"
+  customer_shred_file "$PEM_FILE"
+  exit "$live_rc"
 fi
 
 # ---------------------------------------------------------------------------
