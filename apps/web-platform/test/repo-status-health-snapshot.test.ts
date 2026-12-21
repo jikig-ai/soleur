@@ -20,6 +20,7 @@ const {
   mockUserMaybeSingle,
   mockConvMaybeSingle,
   mockWsEq,
+  mockUserEq,
   mockFrom,
   mockLoggerInfo,
 } = vi.hoisted(() => ({
@@ -30,6 +31,7 @@ const {
   mockUserMaybeSingle: vi.fn(),
   mockConvMaybeSingle: vi.fn(),
   mockWsEq: vi.fn(),
+  mockUserEq: vi.fn(),
   mockFrom: vi.fn(),
   mockLoggerInfo: vi.fn(),
 }));
@@ -52,7 +54,7 @@ vi.mock("@/lib/supabase/server", () => {
   // users: select("health_snapshot") → eq("id", …) → maybeSingle
   const userChain = {
     select: vi.fn(() => userChain),
-    eq: vi.fn(() => userChain),
+    eq: mockUserEq.mockImplementation(() => userChain),
     maybeSingle: mockUserMaybeSingle,
   };
 
@@ -94,14 +96,24 @@ vi.mock("fs", async () => {
   return { ...actual, existsSync: mockExistsSync };
 });
 
+import { GET } from "@/app/api/repo/status/route";
+
 // ---------------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------------
 
 describe("GET /api/repo/status — health_snapshot", () => {
+  const TEAM_WS_ID = "00000000-0000-4000-8000-000000000456";
+  const STALE_WS_ID = "00000000-0000-4000-8000-000000000999";
+
   beforeEach(() => {
     vi.clearAllMocks();
     mockExistsSync.mockReturnValue(false);
+    mockWorkspaceMaybeSingle.mockReset();
+    mockUserMaybeSingle.mockReset();
+    mockConvMaybeSingle.mockReset();
+    mockUserMaybeSingle.mockResolvedValue({ data: { health_snapshot: null }, error: null });
+    mockConvMaybeSingle.mockResolvedValue({ data: null, error: null });
     mockResolveActiveWorkspacePath.mockResolvedValue("/workspaces/user-123");
     // Active workspace defaults to the caller's own id (solo).
     mockResolveActiveWorkspace.mockResolvedValue({
@@ -144,10 +156,6 @@ describe("GET /api/repo/status — health_snapshot", () => {
       error: null,
     });
 
-    const { GET } = await import(
-      "@/app/api/repo/status/route"
-    );
-
     const res = await GET(new Request("http://localhost/test"));
     const body = await res.json();
 
@@ -158,7 +166,7 @@ describe("GET /api/repo/status — health_snapshot", () => {
     expect(body.lastSyncedAt).toBe("2026-04-10T00:00:00.000Z");
     expect(mockResolveActiveWorkspace).toHaveBeenCalledWith(
       "user-123",
-      expect.anything(),
+      expect.objectContaining({ from: mockFrom }),
     );
   });
 
@@ -172,20 +180,6 @@ describe("GET /api/repo/status — health_snapshot", () => {
       },
       error: null,
     });
-    mockUserMaybeSingle.mockResolvedValue({
-      data: { health_snapshot: null },
-      error: null,
-    });
-
-    // No active sync conversation
-    mockConvMaybeSingle.mockResolvedValue({
-      data: null,
-      error: null,
-    });
-
-    const { GET } = await import(
-      "@/app/api/repo/status/route"
-    );
 
     const res = await GET(new Request("http://localhost/test"));
     const body = await res.json();
@@ -213,13 +207,7 @@ describe("GET /api/repo/status — health_snapshot", () => {
       },
       error: null,
     });
-    mockUserMaybeSingle.mockResolvedValue({
-      data: { health_snapshot: null },
-      error: null,
-    });
-    mockConvMaybeSingle.mockResolvedValue({ data: null, error: null });
 
-    const { GET } = await import("@/app/api/repo/status/route");
     const res = await GET(new Request("http://localhost/test"));
     const body = await res.json();
 
@@ -232,7 +220,6 @@ describe("GET /api/repo/status — health_snapshot", () => {
   });
 
   it("Scenario 9: queries non-solo active workspace and threads activeWorkspaceId into resolveActiveWorkspacePath", async () => {
-    const TEAM_WS_ID = "00000000-0000-4000-8000-000000000456";
     mockResolveActiveWorkspace.mockResolvedValue({
       ok: true,
       workspaceId: TEAM_WS_ID,
@@ -250,13 +237,7 @@ describe("GET /api/repo/status — health_snapshot", () => {
       },
       error: null,
     });
-    mockUserMaybeSingle.mockResolvedValue({
-      data: { health_snapshot: null },
-      error: null,
-    });
-    mockConvMaybeSingle.mockResolvedValue({ data: null, error: null });
 
-    const { GET } = await import("@/app/api/repo/status/route");
     const res = await GET(new Request("http://localhost/test"));
     const body = await res.json();
 
@@ -265,6 +246,7 @@ describe("GET /api/repo/status — health_snapshot", () => {
     expect(body.repoName).toBe("synthetic-org/team-repo");
     expect(body.hasKnowledgeBase).toBe(true);
     expect(mockWsEq).toHaveBeenCalledWith("id", TEAM_WS_ID);
+    expect(mockUserEq).toHaveBeenCalledWith("id", "user-123");
     expect(mockResolveActiveWorkspacePath).toHaveBeenCalledWith(
       "user-123",
       expect.anything(),
@@ -278,7 +260,6 @@ describe("GET /api/repo/status — health_snapshot", () => {
       reason: "db-error",
     });
 
-    const { GET } = await import("@/app/api/repo/status/route");
     const res = await GET(new Request("http://localhost/test"));
     const body = await res.json();
 
@@ -291,7 +272,6 @@ describe("GET /api/repo/status — health_snapshot", () => {
   });
 
   it("Scenario 11: stale team claim reset to solo logs reset, reads solo workspace, and threads solo id", async () => {
-    const STALE_WS_ID = "00000000-0000-4000-8000-000000000999";
     mockResolveActiveWorkspace.mockResolvedValue({
       ok: true,
       workspaceId: "user-123",
@@ -306,13 +286,7 @@ describe("GET /api/repo/status — health_snapshot", () => {
       },
       error: null,
     });
-    mockUserMaybeSingle.mockResolvedValue({
-      data: { health_snapshot: null },
-      error: null,
-    });
-    mockConvMaybeSingle.mockResolvedValue({ data: null, error: null });
 
-    const { GET } = await import("@/app/api/repo/status/route");
     const res = await GET(new Request("http://localhost/test"));
 
     expect(res.status).toBe(200);
@@ -330,7 +304,6 @@ describe("GET /api/repo/status — health_snapshot", () => {
   });
 
   it("Scenario 17: non-ready error status on non-solo active workspace parses repo_error without calling resolveActiveWorkspacePath", async () => {
-    const TEAM_WS_ID = "00000000-0000-4000-8000-000000000456";
     mockResolveActiveWorkspace.mockResolvedValue({
       ok: true,
       workspaceId: TEAM_WS_ID,
@@ -344,12 +317,7 @@ describe("GET /api/repo/status — health_snapshot", () => {
       },
       error: null,
     });
-    mockUserMaybeSingle.mockResolvedValue({
-      data: { health_snapshot: null },
-      error: null,
-    });
 
-    const { GET } = await import("@/app/api/repo/status/route");
     const res = await GET(new Request("http://localhost/test"));
     const body = await res.json();
 

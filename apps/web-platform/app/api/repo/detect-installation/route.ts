@@ -23,7 +23,7 @@ import {
   repoBindRateLimitResponse,
   reportRepoAccessIndeterminate,
 } from "@/server/repo-connect-responses";
-import { reportSilentFallback } from "@/server/observability";
+import { hashUserId, reportSilentFallback } from "@/server/observability";
 import logger from "@/server/logger";
 
 /**
@@ -75,9 +75,11 @@ async function aggregateReposForInstalls(
  * - { installed: true, repos: [...] } — installation found and registered on
  *   the caller's active workspace
  * - { installed: true, repos: [...], bound: false } — installation found, but
- *   the caller's active workspace already has a repository this installation
- *   was not written for (G1); the client continues to POST /api/repo/setup,
- *   which binds or explains the refusal
+ *   not written to the active workspace (either because the active workspace is
+ *   a shared non-solo workspace — never auto-persisted on mount, bound
+ *   explicitly via `POST /api/repo/setup` or `/api/repo/install` — or because
+ *   the solo workspace already has a repository this installation was not
+ *   authorized for under G1)
  * - { installed: false, reason: string } — no installation detected
  */
 export async function POST(request: Request) {
@@ -121,7 +123,7 @@ export async function POST(request: Request) {
     reportSilentFallback(ownerRes.error, {
       feature: "repo-detect",
       op: "is-workspace-owner",
-      extra: { userId, workspaceId: activeWorkspaceId },
+      extra: { userId, workspaceIdHash: hashUserId(activeWorkspaceId) },
       message: "is_workspace_owner check failed during detect-installation",
     });
     return NextResponse.json(
@@ -186,153 +188,154 @@ export async function POST(request: Request) {
     });
   }
 
-  // Check for a login-matched personal install (own account or GitHub-reported
-  // org member). When verified and owner-gated above, it is persisted to the
-  // caller's active workspace (`workspaces.id = activeWorkspaceId`). If the
-  // owner later selects an org repo under a different installation,
-  // `POST /api/repo/setup` overwrites `github_installation_id` with the repo's
-  // owning installation.
-  const personalInstallationId = await findInstallationForLogin("customer", githubLogin);
-
-  // `false` when the found installation was NOT written because the active
-  // workspace already has a repository it was not authorized for (G1).
+  // `false` when the active workspace was NOT bound by this call — either
+  // because it is a disconnected non-solo shared workspace (never auto-persisted
+  // on mount) or because the solo workspace already has a repository it was not
+  // authorized for (G1).
   let bound: false | undefined;
 
-  if (personalInstallationId) {
-    if (await customerBindingErrorCode(personalInstallationId)) {
-      return NextResponse.json({
-        installed: false,
-        reason: INSTALLATION_NOT_BOUND_CODE,
-      });
-    }
-    // Verify ownership before storing.
-    const verification = await verifyInstallationOwnership(
-      "customer",
-      personalInstallationId,
-      githubLogin,
-    );
-    if (!verification.verified) {
-      logger.warn(
-        {
-          userId,
-          installationId: personalInstallationId,
-          error: verification.error,
-        },
-        "Detected installation failed ownership verification",
-      );
-      return NextResponse.json({
-        installed: false,
-        reason:
-          verification.status === 403
-            ? INSTALLATION_NOT_BOUND_CODE
-            : "ownership_verification_failed",
-      });
-    }
-
-    // ADR-044 / #14515: persist the verified login-matched installation onto
-    // the caller's owner-gated ACTIVE workspace (`workspaces.id = activeWorkspaceId`).
-    // `workspaces.github_installation_id` is intentionally non-unique (ADR-044
-    // fan-out, mig 079), so multiple workspaces owned by the user can share an
-    // installation ID; cross-tenant attribution is enforced by webhook fan-out
-    // over `(installation_id, normalizeRepoUrl(repo_url))`. If the owner later
-    // picks an org repo belonging to another installation, `POST /api/repo/setup`
-    // overwrites `workspaces.github_installation_id` with that repo's owning
-    // installation.
+  if (activeWorkspaceId === userId) {
+    // Auto-persist a verified login-matched personal installation ONLY onto the
+    // caller's own solo workspace (`workspaces.id === userId`). On a shared
+    // non-solo workspace, writing the owner's personal installation on passive
+    // `/connect-repo` mount would expose their private personal repos to
+    // non-owner workspace members via `GET /api/repo/repos`
+    // (`resolveReachableInstallationIds` unions `workspace_members` installs).
     //
-    // G1: when the active workspace already has a repository, writing the
+    // G1: when the solo workspace already has a repository, writing the
     // installation id completes a binding, so it passes the setup route's
     // binding authority — `owned` with this very id — and is written only while
     // repo_url is unchanged. Anything else writes nothing and answers
     // `bound: false` (or `installation_not_bound` on explicit refusal).
-    const { writeRepoColsToWorkspace } = await import(
-      "@/server/workspace-repo-mirror"
-    );
-    const decision = await decideInstallationWriteForWorkspace({
-      service: serviceClient,
-      workspaceId: activeWorkspaceId,
-      userId,
-      candidateInstallationId: personalInstallationId,
-      feature: "repo-detect",
-    });
-    switch (decision.kind) {
-      case "no-repo": {
-        // Conditional on repo_url still being NULL: a setup that binds a repo
-        // between the read and this write must not be completed unchecked.
-        try {
-          const { written } = await writeRepoColsToWorkspace(
-            serviceClient,
-            activeWorkspaceId,
-            { github_installation_id: personalInstallationId },
-            { match: { repo_url: null } },
-          );
-          if (!written) {
-            bound = false;
-            break;
-          }
-        } catch (writeErr) {
-          if (isInstallationNotBoundError(writeErr)) {
-            return NextResponse.json({
-              installed: false,
-              reason: INSTALLATION_NOT_BOUND_CODE,
-            });
-          }
-          throw writeErr;
-        }
-        logger.info(
+    const personalInstallationId = await findInstallationForLogin("customer", githubLogin);
+
+    if (personalInstallationId) {
+      if (await customerBindingErrorCode(personalInstallationId)) {
+        return NextResponse.json({
+          installed: false,
+          reason: INSTALLATION_NOT_BOUND_CODE,
+        });
+      }
+      // Verify ownership before storing.
+      const verification = await verifyInstallationOwnership(
+        "customer",
+        personalInstallationId,
+        githubLogin,
+      );
+      if (!verification.verified) {
+        logger.warn(
           {
             userId,
-            workspaceId: activeWorkspaceId,
             installationId: personalInstallationId,
-            githubLogin,
+            error: verification.error,
           },
-          "Auto-detected and registered GitHub App installation",
+          "Detected installation failed ownership verification",
         );
-        break;
+        return NextResponse.json({
+          installed: false,
+          reason:
+            verification.status === 403
+              ? INSTALLATION_NOT_BOUND_CODE
+              : "ownership_verification_failed",
+        });
       }
-      case "write": {
-        try {
-          const { written } = await writeRepoColsToWorkspace(
-            serviceClient,
-            activeWorkspaceId,
-            { github_installation_id: personalInstallationId },
-            { match: { repo_url: decision.repoUrl } },
+
+      const { writeRepoColsToWorkspace } = await import(
+        "@/server/workspace-repo-mirror"
+      );
+      const decision = await decideInstallationWriteForWorkspace({
+        service: serviceClient,
+        workspaceId: activeWorkspaceId,
+        userId,
+        candidateInstallationId: personalInstallationId,
+        feature: "repo-detect",
+      });
+      switch (decision.kind) {
+        case "no-repo": {
+          // Conditional on repo_url still being NULL: a setup that binds a repo
+          // between the read and this write must not be completed unchecked.
+          try {
+            const { written } = await writeRepoColsToWorkspace(
+              serviceClient,
+              activeWorkspaceId,
+              { github_installation_id: personalInstallationId },
+              { match: { repo_url: null } },
+            );
+            if (!written) {
+              bound = false;
+              break;
+            }
+          } catch (writeErr) {
+            if (isInstallationNotBoundError(writeErr)) {
+              return NextResponse.json({
+                installed: false,
+                reason: INSTALLATION_NOT_BOUND_CODE,
+              });
+            }
+            throw writeErr;
+          }
+          logger.info(
+            {
+              userId,
+              workspaceIdHash: hashUserId(activeWorkspaceId),
+              installationId: personalInstallationId,
+              githubLogin,
+            },
+            "Auto-detected and registered GitHub App installation",
           );
-          if (!written) bound = false;
-        } catch (writeErr) {
-          if (isInstallationNotBoundError(writeErr)) {
+          break;
+        }
+        case "write": {
+          try {
+            const { written } = await writeRepoColsToWorkspace(
+              serviceClient,
+              activeWorkspaceId,
+              { github_installation_id: personalInstallationId },
+              { match: { repo_url: decision.repoUrl } },
+            );
+            if (!written) bound = false;
+          } catch (writeErr) {
+            if (isInstallationNotBoundError(writeErr)) {
+              return NextResponse.json({
+                installed: false,
+                reason: INSTALLATION_NOT_BOUND_CODE,
+              });
+            }
+            throw writeErr;
+          }
+          break;
+        }
+        case "refuse":
+          logRepoConnectRefusal({ route: "detect", outcome: decision.outcome, userId });
+          if (
+            decision.outcome === "installation-not-bound" ||
+            decision.outcome === "no-write" ||
+            decision.outcome === "not-visible" ||
+            decision.outcome === "other-installation"
+          ) {
             return NextResponse.json({
               installed: false,
               reason: INSTALLATION_NOT_BOUND_CODE,
             });
           }
-          throw writeErr;
+          bound = false;
+          break;
+        case "indeterminate":
+          reportRepoAccessIndeterminate("detect", decision.stage);
+          bound = false;
+          break;
+        default: {
+          const unreachable: never = decision;
+          return unreachable;
         }
-        break;
-      }
-      case "refuse":
-        logRepoConnectRefusal({ route: "detect", outcome: decision.outcome, userId });
-        if (
-          decision.outcome === "installation-not-bound" ||
-          decision.outcome === "no-write" ||
-          decision.outcome === "not-visible" ||
-          decision.outcome === "other-installation"
-        ) {
-          return NextResponse.json({
-            installed: false,
-            reason: INSTALLATION_NOT_BOUND_CODE,
-          });
-        }
-        bound = false;
-        break;
-      case "indeterminate":
-        reportRepoAccessIndeterminate("detect", decision.stage);
-        bound = false;
-        break;
-      default: {
-        const unreachable: never = decision;
-        return unreachable;
       }
     }
+  } else {
+    // Disconnected non-solo workspace: never auto-persist a personal install;
+    // return `bound: false` so Start Fresh routes to explicit GitHub install
+    // selection (`github_redirect` -> `POST /api/repo/install`) while Connect
+    // Existing still renders all bound reachable repositories below.
+    bound = false;
   }
 
   // Aggregate repos across the full reachable set (personal + org-membership

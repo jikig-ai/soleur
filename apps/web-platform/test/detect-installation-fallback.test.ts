@@ -9,7 +9,6 @@ const mockCreateClient = vi.fn();
 const mockRpc = vi.fn();
 const mockResolveActiveWorkspace = vi.fn();
 const mockLoggerInfo = vi.fn();
-const mockLoggerWarn = vi.fn();
 const mockLoggerError = vi.fn();
 const mockServiceFrom = vi.fn();
 const mockAdminGetUserById = vi.fn();
@@ -68,12 +67,12 @@ vi.mock("@/lib/auth/validate-origin", () => ({
 
 vi.mock("@/server/logger", () => ({
   default: {
-    warn: (...args: unknown[]) => mockLoggerWarn(...args),
+    warn: vi.fn(),
     error: (...args: unknown[]) => mockLoggerError(...args),
     info: (...args: unknown[]) => mockLoggerInfo(...args),
   },
   createChildLogger: () => ({
-    warn: (...args: unknown[]) => mockLoggerWarn(...args),
+    warn: vi.fn(),
     error: (...args: unknown[]) => mockLoggerError(...args),
     info: (...args: unknown[]) => mockLoggerInfo(...args),
   }),
@@ -103,6 +102,7 @@ vi.mock("@/server/reachable-installations", () => ({
 
 vi.mock("@/server/observability", () => ({
   reportSilentFallback: (...args: unknown[]) => mockReportSilentFallback(...args),
+  hashUserId: (id: string) => `hash:${id}`,
 }));
 vi.mock("@/server/github/customer-bindings", () => ({
   assertCustomerInstallationBound: mockAssertCustomerInstallationBound,
@@ -157,10 +157,12 @@ type TableMockConfig = Record<string, { select?: unknown }>;
 // `.eq("id", workspaceId)` so active-workspace assertions cannot pass vacuously.
 let workspaceRepoUrls: Record<string, string | null> = { "user-123": null };
 let queriedWorkspaceIds: string[] = [];
+let queriedUsersIds: string[] = [];
 
 function resetDefaultWorkspaceMocks() {
   workspaceRepoUrls = { "user-123": null };
   queriedWorkspaceIds = [];
+  queriedUsersIds = [];
   mockGetUser.mockResolvedValue({ data: { user: { id: "user-123" } } });
   mockResolveActiveWorkspace.mockResolvedValue({
     ok: true,
@@ -180,10 +182,7 @@ function setupTableRoutes(config: TableMockConfig) {
           eq: (col: string, val: string) => ({
             maybeSingle: async () => {
               if (col === "id") queriedWorkspaceIds.push(val);
-              const repoUrl = Object.prototype.hasOwnProperty.call(
-                workspaceRepoUrls,
-                val,
-              )
+              const repoUrl = Object.hasOwn(workspaceRepoUrls, val)
                 ? workspaceRepoUrls[val]
                 : null;
               return { data: { repo_url: repoUrl }, error: null };
@@ -201,8 +200,11 @@ function setupTableRoutes(config: TableMockConfig) {
     const mock: Record<string, unknown> = {};
     if (tableConfig.select !== undefined) {
       mock.select = vi.fn().mockReturnValue({
-        eq: vi.fn().mockReturnValue({
-          single: vi.fn().mockResolvedValue({ data: tableConfig.select }),
+        eq: vi.fn((col: string, val: string) => {
+          if (table === "users" && col === "id") queriedUsersIds.push(val);
+          return {
+            single: vi.fn().mockResolvedValue({ data: tableConfig.select }),
+          };
         }),
       });
     }
@@ -671,6 +673,7 @@ describe("POST /api/repo/detect-installation — solo workspace that already has
 describe("POST /api/repo/detect-installation — active workspace resolution & owner gate (#14515)", () => {
   const TEAM_WS_ID = "00000000-0000-4000-8000-000000000456";
   const STALE_WS_ID = "00000000-0000-4000-8000-000000000999";
+  const TEAM_REPOS = [{ name: "team-repo", fullName: "synthetic-org/team-repo" }];
 
   beforeEach(() => {
     vi.resetAllMocks();
@@ -701,7 +704,7 @@ describe("POST /api/repo/detect-installation — active workspace resolution & o
     });
   });
 
-  test("Scenario 1: disconnected non-solo active workspace succeeds even when solo holds an unbound install and repo_url", async () => {
+  test("Scenario 1: disconnected non-solo active workspace lists bound repos with bound:false and never auto-persists personal install onto team workspace", async () => {
     workspaceRepoUrls = {
       "user-123": "https://github.com/other/solo-repo",
       [TEAM_WS_ID]: null,
@@ -712,11 +715,9 @@ describe("POST /api/repo/detect-installation — active workspace resolution & o
     mockAssertCustomerInstallationBound.mockImplementation(async (id: number) => {
       if (id === 9001) throw new InstallationNotBoundError(9001);
     });
-    mockFindInstallationForLogin.mockResolvedValue(5555);
-    mockResolveReachable.mockResolvedValue([5555]);
-    mockListInstallationRepos.mockResolvedValue([
-      { name: "team-repo", fullName: "synthetic-org/team-repo" },
-    ]);
+    mockResolveReachable.mockResolvedValue([9001, 5555]);
+    mockFilterBoundInstallationIds.mockResolvedValue([5555]);
+    mockListInstallationRepos.mockResolvedValue(TEAM_REPOS);
 
     const response = await POST(makeRequest());
     const data = await response.json();
@@ -724,8 +725,13 @@ describe("POST /api/repo/detect-installation — active workspace resolution & o
     expect(response.status).toBe(200);
     expect(data).toEqual({
       installed: true,
-      repos: [{ name: "team-repo", fullName: "synthetic-org/team-repo" }],
+      repos: TEAM_REPOS,
+      bound: false,
     });
+    expect(mockResolveActiveWorkspace).toHaveBeenCalledWith(
+      "user-123",
+      expect.objectContaining({ rpc: mockRpc }),
+    );
     expect(mockResolveInstallationIdForWorkspace).toHaveBeenCalledWith(
       TEAM_WS_ID,
       expect.objectContaining({ from: mockServiceFrom }),
@@ -734,19 +740,13 @@ describe("POST /api/repo/detect-installation — active workspace resolution & o
       "user-123",
       expect.anything(),
     );
-    expect(queriedWorkspaceIds).toEqual([TEAM_WS_ID]);
-    expect(mockWriteRepoColsToWorkspace).toHaveBeenCalledWith(
-      expect.objectContaining({ from: mockServiceFrom }),
-      TEAM_WS_ID,
-      { github_installation_id: 5555 },
-      { match: { repo_url: null } },
-    );
-    expect(mockWriteRepoColsToWorkspace).not.toHaveBeenCalledWith(
-      expect.anything(),
-      "user-123",
-      expect.anything(),
-      expect.anything(),
-    );
+    // Amended CTO T1: never auto-persist a login-matched personal installation
+    // onto a shared non-solo workspace on passive /connect-repo mount.
+    expect(mockFindInstallationForLogin).not.toHaveBeenCalled();
+    expect(mockWriteRepoColsToWorkspace).not.toHaveBeenCalled();
+    expect(queriedUsersIds).toEqual(["user-123"]);
+    expect(mockListInstallationRepos).toHaveBeenCalledTimes(1);
+    expect(mockListInstallationRepos).toHaveBeenCalledWith("customer", 5555);
   });
 
   test("Scenario 2: active non-solo workspace with unbound stored installation still refuses fail-closed", async () => {
@@ -769,59 +769,42 @@ describe("POST /api/repo/detect-installation — active workspace resolution & o
     expect(mockWriteRepoColsToWorkspace).not.toHaveBeenCalled();
   });
 
-  test("Scenario 3: G1 existing-repo check and conditional write target active non-solo workspace, not solo", async () => {
-    const TEAM_REPO = "https://github.com/synthetic-org/team-repo";
-    workspaceRepoUrls = {
-      "user-123": "https://github.com/other/solo-repo",
-      [TEAM_WS_ID]: TEAM_REPO,
-    };
-    mockFindInstallationForLogin.mockResolvedValue(5555);
-    mockResolveOwningDetailed.mockResolvedValue({ outcome: "owned", installId: 5555 });
-    mockResolveReachable.mockResolvedValue([5555]);
-    mockListInstallationRepos.mockResolvedValue([
-      { name: "team-repo", fullName: "synthetic-org/team-repo" },
-    ]);
+  test("Scenario 3: disconnected non-solo workspace with zero bound reachable installations refuses fail-closed with installation_not_bound", async () => {
+    mockResolveInstallationIdForWorkspace.mockResolvedValue(null);
+    mockResolveReachable.mockResolvedValue([9001]);
+    mockFilterBoundInstallationIds.mockResolvedValue([]);
 
     const response = await POST(makeRequest());
     const data = await response.json();
 
     expect(response.status).toBe(200);
     expect(data).toEqual({
-      installed: true,
-      repos: [{ name: "team-repo", fullName: "synthetic-org/team-repo" }],
+      installed: false,
+      reason: INSTALLATION_NOT_BOUND_CODE,
     });
-    expect(queriedWorkspaceIds).toEqual([TEAM_WS_ID]);
-    expect(mockResolveOwningDetailed).toHaveBeenCalledWith(
-      "customer",
-      expect.objectContaining({
-        owner: "synthetic-org",
-        repo: "team-repo",
-        callerLogin: "synthetic-caller",
-      }),
-    );
-    expect(mockWriteRepoColsToWorkspace).toHaveBeenCalledWith(
-      expect.objectContaining({ from: mockServiceFrom }),
-      TEAM_WS_ID,
-      { github_installation_id: 5555 },
-      { match: { repo_url: TEAM_REPO } },
-    );
-  });
-
-  test("Scenario 4: non-owner member is rejected upfront with 403 before serviceClient, GitHub, or writes", async () => {
-    mockRpc.mockResolvedValue({ data: false, error: null });
-
-    const response = await POST(makeRequest());
-    const data = await response.json();
-
-    expect(response.status).toBe(403);
-    expect(data).toEqual({
-      error: "Only the workspace owner can connect a repository.",
-    });
-    expect(mockCreateServiceClient).not.toHaveBeenCalled();
-    expect(mockResolveInstallationIdForWorkspace).not.toHaveBeenCalled();
     expect(mockFindInstallationForLogin).not.toHaveBeenCalled();
     expect(mockWriteRepoColsToWorkspace).not.toHaveBeenCalled();
+    expect(mockListInstallationRepos).not.toHaveBeenCalled();
   });
+
+  test.each([false, null, undefined] as const)(
+    "Scenario 4: non-owner or non-true is_workspace_owner (%s) is rejected upfront with 403 before serviceClient, GitHub, or writes",
+    async (ownerData) => {
+      mockRpc.mockResolvedValue({ data: ownerData, error: null });
+
+      const response = await POST(makeRequest());
+      const data = await response.json();
+
+      expect(response.status).toBe(403);
+      expect(data).toEqual({
+        error: "Only the workspace owner can connect a repository.",
+      });
+      expect(mockCreateServiceClient).not.toHaveBeenCalled();
+      expect(mockResolveInstallationIdForWorkspace).not.toHaveBeenCalled();
+      expect(mockFindInstallationForLogin).not.toHaveBeenCalled();
+      expect(mockWriteRepoColsToWorkspace).not.toHaveBeenCalled();
+    },
+  );
 
   test("Scenario 5: resolveActiveWorkspace db-error returns 503 before is_workspace_owner or serviceClient", async () => {
     mockResolveActiveWorkspace.mockResolvedValue({ ok: false, reason: "db-error" });
@@ -839,7 +822,7 @@ describe("POST /api/repo/detect-installation — active workspace resolution & o
     expect(mockWriteRepoColsToWorkspace).not.toHaveBeenCalled();
   });
 
-  test("Scenario 6: is_workspace_owner RPC error returns 500 with single reportSilentFallback and no duplicate logger.error", async () => {
+  test("Scenario 6: is_workspace_owner RPC error returns 500 with single reportSilentFallback carrying hashed workspaceIdHash and no duplicate logger.error", async () => {
     const rpcError = { code: "42501", message: "permission denied" };
     mockRpc.mockResolvedValue({ data: null, error: rpcError });
 
@@ -852,8 +835,11 @@ describe("POST /api/repo/detect-installation — active workspace resolution & o
       expect.objectContaining({
         feature: "repo-detect",
         op: "is-workspace-owner",
-        extra: { userId: "user-123", workspaceId: TEAM_WS_ID },
+        extra: { userId: "user-123", workspaceIdHash: `hash:${TEAM_WS_ID}` },
       }),
+    );
+    expect(mockReportSilentFallback.mock.calls[0][1].extra).not.toHaveProperty(
+      "workspaceId",
     );
     expect(mockLoggerError).not.toHaveBeenCalled();
     expect(mockCreateServiceClient).not.toHaveBeenCalled();
@@ -861,7 +847,7 @@ describe("POST /api/repo/detect-installation — active workspace resolution & o
     expect(mockWriteRepoColsToWorkspace).not.toHaveBeenCalled();
   });
 
-  test("Scenario 7: stale team claim reset to solo logs reset and targets solo workspace only", async () => {
+  test("Scenario 7: stale team claim reset to solo logs reset, targets solo workspace, and logs workspaceIdHash on registration", async () => {
     mockResolveActiveWorkspace.mockResolvedValue({
       ok: true,
       workspaceId: "user-123",
@@ -880,6 +866,15 @@ describe("POST /api/repo/detect-installation — active workspace resolution & o
     expect(mockLoggerInfo).toHaveBeenCalledWith(
       { userId: "user-123", staleClaim: STALE_WS_ID },
       expect.stringContaining("stale team claim reset"),
+    );
+    expect(mockLoggerInfo).toHaveBeenCalledWith(
+      {
+        userId: "user-123",
+        workspaceIdHash: "hash:user-123",
+        installationId: 5555,
+        githubLogin: "synthetic-caller",
+      },
+      "Auto-detected and registered GitHub App installation",
     );
     expect(mockRpc).toHaveBeenCalledWith("is_workspace_owner", {
       p_workspace_id: "user-123",
@@ -907,9 +902,7 @@ describe("POST /api/repo/detect-installation — active workspace resolution & o
     });
     mockResolveReachable.mockResolvedValue([9001, 5555]);
     mockFilterBoundInstallationIds.mockResolvedValue([5555]);
-    mockListInstallationRepos.mockResolvedValue([
-      { name: "team-repo", fullName: "synthetic-org/team-repo" },
-    ]);
+    mockListInstallationRepos.mockResolvedValue(TEAM_REPOS);
 
     const response = await POST(makeRequest());
     const data = await response.json();
@@ -917,7 +910,7 @@ describe("POST /api/repo/detect-installation — active workspace resolution & o
     expect(response.status).toBe(200);
     expect(data).toEqual({
       installed: true,
-      repos: [{ name: "team-repo", fullName: "synthetic-org/team-repo" }],
+      repos: TEAM_REPOS,
     });
     expect(mockResolveInstallationIdForWorkspace).toHaveBeenCalledWith(
       TEAM_WS_ID,
@@ -927,64 +920,16 @@ describe("POST /api/repo/detect-installation — active workspace resolution & o
       "user-123",
       expect.anything(),
     );
+    expect(mockListInstallationRepos).toHaveBeenCalledTimes(1);
+    expect(mockListInstallationRepos).toHaveBeenCalledWith("customer", 5555);
   });
 
-  test("Scenario 13a: concurrent setup race on active non-solo workspace (no-repo arm) returns bound:false", async () => {
-    workspaceRepoUrls = { [TEAM_WS_ID]: null };
-    mockFindInstallationForLogin.mockResolvedValue(5555);
-    mockWriteRepoColsToWorkspace.mockResolvedValue({ written: false });
-    mockResolveReachable.mockResolvedValue([5555]);
-    mockListInstallationRepos.mockResolvedValue([
-      { name: "team-repo", fullName: "synthetic-org/team-repo" },
-    ]);
-
-    const response = await POST(makeRequest());
-    const data = await response.json();
-
-    expect(response.status).toBe(200);
-    expect(data).toEqual({
-      installed: true,
-      repos: [{ name: "team-repo", fullName: "synthetic-org/team-repo" }],
-      bound: false,
+  test("Scenario 14: InstallationNotBoundError thrown on solo workspace write returns installation_not_bound", async () => {
+    mockResolveActiveWorkspace.mockResolvedValue({
+      ok: true,
+      workspaceId: "user-123",
     });
-    expect(mockWriteRepoColsToWorkspace).toHaveBeenCalledWith(
-      expect.anything(),
-      TEAM_WS_ID,
-      { github_installation_id: 5555 },
-      { match: { repo_url: null } },
-    );
-  });
-
-  test("Scenario 13b: concurrent setup race on active non-solo workspace (write arm) returns bound:false", async () => {
-    const TEAM_REPO = "https://github.com/synthetic-org/team-repo";
-    workspaceRepoUrls = { [TEAM_WS_ID]: TEAM_REPO };
-    mockFindInstallationForLogin.mockResolvedValue(5555);
-    mockResolveOwningDetailed.mockResolvedValue({ outcome: "owned", installId: 5555 });
-    mockWriteRepoColsToWorkspace.mockResolvedValue({ written: false });
-    mockResolveReachable.mockResolvedValue([5555]);
-    mockListInstallationRepos.mockResolvedValue([
-      { name: "team-repo", fullName: "synthetic-org/team-repo" },
-    ]);
-
-    const response = await POST(makeRequest());
-    const data = await response.json();
-
-    expect(response.status).toBe(200);
-    expect(data).toEqual({
-      installed: true,
-      repos: [{ name: "team-repo", fullName: "synthetic-org/team-repo" }],
-      bound: false,
-    });
-    expect(mockWriteRepoColsToWorkspace).toHaveBeenCalledWith(
-      expect.anything(),
-      TEAM_WS_ID,
-      { github_installation_id: 5555 },
-      { match: { repo_url: TEAM_REPO } },
-    );
-  });
-
-  test("Scenario 14a: InstallationNotBoundError thrown on write targeting active non-solo workspace returns installation_not_bound", async () => {
-    workspaceRepoUrls = { [TEAM_WS_ID]: null };
+    workspaceRepoUrls = { "user-123": null };
     mockFindInstallationForLogin.mockResolvedValue(5555);
     mockWriteRepoColsToWorkspace.mockRejectedValue(
       new InstallationNotBoundError(5555),
@@ -1000,40 +945,21 @@ describe("POST /api/repo/detect-installation — active workspace resolution & o
     });
     expect(mockWriteRepoColsToWorkspace).toHaveBeenCalledWith(
       expect.anything(),
-      TEAM_WS_ID,
+      "user-123",
       { github_installation_id: 5555 },
       { match: { repo_url: null } },
     );
   });
 
-  test("Scenario 14b: G1 refusal on active non-solo workspace repo returns installation_not_bound with zero writes", async () => {
-    const TEAM_REPO = "https://github.com/synthetic-org/team-repo";
-    workspaceRepoUrls = {
-      "user-123": null,
-      [TEAM_WS_ID]: TEAM_REPO,
-    };
-    mockFindInstallationForLogin.mockResolvedValue(5555);
-    mockResolveOwningDetailed.mockResolvedValue({ outcome: "no-write" });
-
-    const response = await POST(makeRequest());
-    const data = await response.json();
-
-    expect(response.status).toBe(200);
-    expect(data).toEqual({
-      installed: false,
-      reason: INSTALLATION_NOT_BOUND_CODE,
-    });
-    expect(queriedWorkspaceIds).toEqual([TEAM_WS_ID]);
-    expect(mockWriteRepoColsToWorkspace).not.toHaveBeenCalled();
-  });
-
-  test("Scenario 15: is_workspace_owner is invoked on cookie-scoped authenticated createClient(), not serviceClient", async () => {
-    workspaceRepoUrls = { [TEAM_WS_ID]: null };
-    mockFindInstallationForLogin.mockResolvedValue(null);
+  test("Scenario 15: resolveActiveWorkspace and is_workspace_owner are invoked on cookie-scoped authenticated createClient(), not serviceClient", async () => {
     mockResolveReachable.mockResolvedValue([]);
 
     await POST(makeRequest());
 
+    expect(mockResolveActiveWorkspace).toHaveBeenCalledWith(
+      "user-123",
+      expect.objectContaining({ rpc: mockRpc }),
+    );
     expect(mockRpc).toHaveBeenCalledWith("is_workspace_owner", {
       p_workspace_id: TEAM_WS_ID,
       p_user_id: "user-123",
