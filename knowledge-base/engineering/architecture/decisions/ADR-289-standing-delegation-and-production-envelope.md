@@ -479,3 +479,24 @@ The CLO also ruled that the owner-review items on the draft pull request are fou
 4. Wiring `scripts/jump-flip-preflight.sh` `it_connector_census()` to invoke `cloudflare-readonly.sh tunnel-connections` and return `ok` on single-connector F5 elimination against committed `tunnel_connector_holders = ["web-2"]` at `main`'s tip (and `unverified` on post-C-b multi-holder states), while leaving the section 9 item 4 push bar unchanged at its exact two files (`plugins/soleur/scripts/cloudflare-readonly.sh` and `plugins/soleur/test/cloudflare-readonly.test.sh`).
 
 This is not a delegation, adds no Gate kind, and discharges no hold; a read stays evidence and never a precondition. `status: adopting` is unchanged and there is no C4 change: the model still draws no agent-read edges to Cloudflare.
+
+> **Superseded in part 2026-12-21 (Ref #12867):** T4's clause "fails closed as `unverified` on post-C-b multi-holder states (local preflight holds no `SENTRY_ACTIONS_RO_TOKEN` for `bastion-identity`)" and owner-review item 4's "(and `unverified` on post-C-b multi-holder states)" above describe `it_connector_census()` as of 2026-12-12. With committed holders exactly {bastion, web-2} the item now attributes both live connectors. See the Addendum 2026-12-21 (Ref #12867) below. This addendum is otherwise left as written.
+
+## Addendum 2026-12-21 (Ref #12867)
+
+Ruled by CTO agent, 2026-12-21 (rulings F1 to F34 in `knowledge-base/project/specs/feat-one-shot-12867-preflight-two-connector-census/decision-challenges.md`).
+
+`scripts/jump-flip-preflight.sh` `it_connector_census()` gains a two-holder branch. It applies when the committed `tunnel_connector_holders` at `main`'s tip is exactly {bastion, web-2}; the single-holder `["web-2"]` branch T4 describes is unchanged.
+
+- **Committed set.** More than one web host in the committed set is `bad` (the `variables.tf` validation admits one). A single web host other than `web-2` is `bad` with `want web-2`.
+- **Live set.** The live connectors come from the same `cloudflare-readonly.sh tunnel-connections` read. A live count other than 2 is `bad`, with no identity read. Two connectors that share a `client_id` are `unverified`.
+- **Bastion server.** The current bastion server id comes from the memoized `_live_load`: the READY notice of the newest bastion replace job. A replace that did not report READY is `bad` (`bastion_replace_not_ready`). An unreadable server id, including absent Better Stack query credentials, is `unverified`.
+- **Bastion identity.** The bastion's latest `tunnel_connector` identity event for that server is read through the production replace guard's own reader, `_bhrg_cg_sent_id` in `tests/scripts/lib/bastion-host-replace-gate.sh`. That reader already queries organization events with `dataset=errors`, `project:bastion-identity` and a 48-hour window. The preflight binds `SENTRY_ISSUE_RO_TOKEN` to the name the reader expects, inside a subshell that keeps only `PATH`, `LC_ALL` and `TMPDIR` exported. The token reaches curl only on stdin; no started child inherits it.
+- **Verdict.** `ok` only when the bastion's latest identity id equals one live `client_id` on the full UUID; the other live connector is web-2 by elimination. No identity event in 48 hours is `bad` (`bastion_no_identity_48h`). A latest identity older than a live connector's `opened_at` is `bad` (`bastion_identity_stale`); any other mismatch is `bad` (`bastion_sent_id_not_live`). An absent credential, an unavailable reader, a failed read, malformed reader output or an unreadable event time is `unverified`, never `ok`.
+
+Accepted residuals, disclosed on every `ok` as `web2_by_elimination=<id> web2_opened_at=<time>`:
+
+1. The F5 elimination T4 already accepted. If web-2's connector were down and a foreign connector holding the tunnel token were up, the count stays 2 and the item reads `ok`.
+2. A second connector held by bastion infrastructure, such as the old server still running after a partial replace, is invisible to the current-server filter. It would read `ok`, with `web2_by_elimination` naming a bastion connector.
+
+The identity read is read-only preflight evidence for the owner's go. It is not a Class R act and does not widen standing-delegation section 9; reconciling the preflight header's "Class R reads" wording is #14496. When #14301 lands, the preflight moves to the shared Sentry constructor alongside the guard. This is not a delegation, adds no Gate kind, and discharges no hold. `status: adopting` is unchanged and there is no C4 change.
