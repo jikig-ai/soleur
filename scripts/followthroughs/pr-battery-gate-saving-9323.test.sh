@@ -79,7 +79,8 @@ chmod +x "$TMP/bin/gh"
 # tsv-mode: full = every gated skip_suite label (realized: the full gated skip set, PASS), lite = one cheap label
 # (realized ~0.18, FAIL under the bar), none = an empty artifact listing (evidence_absent → NOT YET).
 # arts-per-run: how many suite-timings-(scripts|scripts-heavy)-N artifacts each run carries (a real run has ~11).
-# The full fixture's label set: every gated skip_suite label, one of them (apps/web-platform [unit]) unpriced.
+# The full fixture's label set: 13 gated skip_suite labels (a subset of test-all.sh's), one of them
+# (apps/web-platform [unit]) unpriced.
 FULL_LABELS=("apps/web-platform [unit]" ".github/scripts/test/run-all.sh" "plugins/soleur/test/c4-from-components.test.sh" "scripts/battery-tag-authorship-mutations" "scripts/cf-tunnel-liveness-gate-mutations" "scripts/lint-orphan-test-suites-mutations-a" "scripts/lint-orphan-test-suites-mutations-b" "scripts/orphan-process-reaper-mutations" "scripts/test-all-affected-a" "scripts/test-all-affected-b" "scripts/test-all-affected-c" "scripts/test-all-affected-d" "tests/scripts/registry-gate-mutation-battery")
 # price_sum strict|loose <label>... — the expected realized_saving_min of identical runs carrying <label>... once each,
 # priced from the committed tables by the probe's pricing code (ms/60000 at %.4f per label, summed, %.1f). strict
@@ -382,9 +383,10 @@ build_fx "$TMP/m1" 25 40 0 0 "" full 1
 v1="$(rsm "$(env FX="$TMP/m1" PATH="$TMP/bin:$PATH" GH_TOKEN=x bash "$PROBE" 2>&1)")"
 out="$(env FX="$TMP/m11" PATH="$TMP/bin:$PATH" GH_TOKEN=x bash "$PROBE" 2>&1)"; rc=$?
 v15="$(rsm "$out")"
+[[ "$BAR" =~ ^[0-9]+$ ]] || fail "oracle: REQUIRED_SAVING_MIN= not readable from the probe (got '$BAR'), every expected rc below is 1"
 if [[ "$m_want" =~ ^[0-9]+\.[0-9]$ && "$v1" == "$m_want" && "$v15" == "$v1" && "$rc" == "$(want_rc "$m_want")" && "$out" == *"unpriced=apps/web-platform [unit]"* ]]; then
   pass "15-artifact fixture: cross-artifact dedupe holds (realized_saving_min=$v15 equals the 1-artifact value and the priced full set, not 15x it) and the unpriced gated label is named on the status line"
-else fail "multi-artifact dedupe/unpriced: want=$m_want 1-artifact=$v1 15-artifact=$v15 rc=$rc: $(printf '%s' "$out" | head -3 | tr '\n' '|')"; fi
+else fail "multi-artifact dedupe/unpriced: want=$m_want (rc=$(want_rc "$m_want")) 1-artifact=$v1 15-artifact=$v15 rc=$rc: $(printf '%s' "$out" | head -3 | tr '\n' '|')"; fi
 build_fx "$TMP/dx" 25 40 0 0 "" full 2
 mkdir -p "$TMP/dx/zd1" "$TMP/dx/zd2"
 # one gated label priced twice in a run — once inside a single artifact and once across two artifacts: dedupe must
