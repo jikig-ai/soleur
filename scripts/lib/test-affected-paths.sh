@@ -1189,6 +1189,7 @@ AFFECTED_SCRIPTS_TEST_AFFECTED_KB_CONSUMERS_PATHS=(
   "plugins/soleur/test/c4-from-components.test.sh"  # plugins/soleur/test/scripts-shard-runtime-coverage.test.sh:10
   "plugins/soleur/scripts/generate-c4-from-components.ts"  # plugins/soleur/test/c4-canonical.test.ts:8
   "scripts/lib/test-affected-paths.sh"
+  "scripts/lib/test-selection-cache.sh"
   "tests/scripts/test-registry-restore-from-ghcr.sh"  # AFFECTED_SCRIPTS_TEST_AFFECTED_KB_CONSUMERS_PATHS
   "tests/scripts/test-registry-pull-path-health.sh"  # AFFECTED_SCRIPTS_TEST_AFFECTED_KB_CONSUMERS_PATHS
   "tests/scripts/test-registry-gate-mutation-battery.sh"  # ./scripts/lib/test-relevance-paths.sh:118:# Source of truth

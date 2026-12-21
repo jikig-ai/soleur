@@ -640,9 +640,11 @@ if [[ -f "$_LANES_LIB" ]]; then
   source "$_LANES_LIB" || true
 fi
 # Hoisted above _provisional_scratch_exit (#14437) so --print-selection (which exits
-# early before the full EXIT trap ~4600 lines down) disarms its watchdog cleanly and
+# early before _run_log_retain / the full EXIT trap) disarms its watchdog cleanly and
 # _wd_descendants is already defined when the watchdog subshell fires.
-# Guarded by `${_ENUM_WD_PID:-}` — exits before the arm site are no-ops.
+# Explicit init prevents an ambient exported _ENUM_WD_PID env var from signaling an
+# arbitrary PID on early exits (e.g. --help).
+_ENUM_WD_PID=""
 _enum_wd_disarm() {
   if [[ -n "${_ENUM_WD_PID:-}" ]]; then
     kill "$_ENUM_WD_PID" 2>/dev/null || true
@@ -651,13 +653,15 @@ _enum_wd_disarm() {
     # blocked too, and the KILL lands on a healthy run mid-trap). Poll ~2s —
     # a live trap exits in ms; a zombie answers kill -0, so it is excluded —
     # then escalate to SIGKILL (reaping direct children first), which no mask stops.
-    local _d=0
+    local _d=0 _wd_kid
     while (( _d < 20 )) \
       && kill -0 "$_ENUM_WD_PID" 2>/dev/null \
       && [[ "$(ps -o stat= -p "$_ENUM_WD_PID" 2>/dev/null)" != Z* ]]; do
       sleep 0.1; _d=$(( _d + 1 ))
     done
-    if kill -0 "$_ENUM_WD_PID" 2>/dev/null; then
+    if (( _d >= 20 )) \
+      && kill -0 "$_ENUM_WD_PID" 2>/dev/null \
+      && [[ "$(ps -o stat= -p "$_ENUM_WD_PID" 2>/dev/null)" != Z* ]]; then
       for _wd_kid in $(pgrep -P "$_ENUM_WD_PID" 2>/dev/null || true); do
         kill -KILL "$_wd_kid" 2>/dev/null || true
       done
@@ -937,6 +941,14 @@ fi
 # untrappable parent death (SIGKILL/OOM runs no EXIT trap, no disarm), and the
 # lstart identity comparison at fire time closes pid-reuse on the kill target.
 if (( _ENUMERATE == 1 || _PRINT_SELECTION == 1 )); then
+  # Under --print-selection (which exits before the full EXIT trap / _pj_run), trap
+  # HUP/INT/TERM to exit immediately so _provisional_scratch_exit runs cleanup and
+  # disarms _ENUM_WD_PID on PID-targeted signals too.
+  if (( _PRINT_SELECTION == 1 )); then
+    trap 'exit 129' HUP
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+  fi
   _ENUM_TOP_PID=$$
   _ENUM_TOP_LSTART="$(ps -o lstart= -p $$ 2>/dev/null)"
   _ENUM_T0=$SECONDS
@@ -960,6 +972,7 @@ if (( _ENUMERATE == 1 || _PRINT_SELECTION == 1 )); then
       && (( SECONDS < _wd_end )); do
       sleep 1 >/dev/null 2>&1 & _wd_sleep=$!
       wait "$_wd_sleep" 2>/dev/null || true
+      _wd_sleep=""
     done
     # The loop exits EITHER on deadline or on parent death — an untrappable
     # parent death (SIGKILL/OOM runs no EXIT trap, no disarm) releases the
@@ -977,11 +990,10 @@ if (( _ENUMERATE == 1 || _PRINT_SELECTION == 1 )); then
         # (or a --print-selection subshell grandchild) keeps burning CPU AND
         # holds the inherited receipt pipe open. _wd_descendants walks the
         # transitive tree while excluding this watchdog's own subtree (_wd_self).
-        # Snapshot the descendant list ONCE: after the parent dies they reparent
-        # to init and a second walk enumerates nothing.
+        # Snapshot before TERM and re-snapshot before KILL so both reparented
+        # children and anything forked during the 5s grace window are reaped.
         _wd_kids="$(_wd_descendants "$_wd_self" "$_ENUM_TOP_PID" || true)"
         for _wd_kid in $_wd_kids; do
-          [[ "$_wd_kid" == "$_wd_self" ]] && continue
           kill -TERM "$_wd_kid" 2>/dev/null || true
         done
         kill -TERM "$_ENUM_TOP_PID" 2>/dev/null || true
@@ -989,9 +1001,10 @@ if (( _ENUMERATE == 1 || _PRINT_SELECTION == 1 )); then
         printf 'ERROR: enumerate deadline exceeded (%ss) — terminating the walk (override: SOLEUR_ENUM_DEADLINE_S)\n' "$_ENUM_DEADLINE_S" || true
         sleep 5 >/dev/null 2>&1 & _wd_sleep=$!
         wait "$_wd_sleep" 2>/dev/null || true
+        _wd_sleep=""
+        _wd_kids_after="$(_wd_descendants "$_wd_self" "$_ENUM_TOP_PID" || true)"
         kill -KILL "$_ENUM_TOP_PID" 2>/dev/null || true
-        for _wd_kid in $_wd_kids; do
-          [[ "$_wd_kid" == "$_wd_self" ]] && continue
+        for _wd_kid in $_wd_kids $_wd_kids_after; do
           kill -KILL "$_wd_kid" 2>/dev/null || true
         done
       fi
@@ -4787,28 +4800,33 @@ fi
 # runnable suite and stops here, running nothing. A degraded run has no
 # per-suite bits (the whole battery runs), so it says so instead of inventing a
 # selection.
+# Single-source formatter shared by stdout emission and `_sc_store` (#14437) so
+# cold stdout and cached `.sel` bodies cannot drift in format.
+_aff_print_selection_stream() {
+  local _i _na=0 _ne=0
+  for (( _i=1; _i<=${_aff_ordinal:-0}; _i++ )); do
+    # A DECLINED (relevance) record carries no selection bit: no row for it.
+    [[ -n "${_aff_sel[$_i]:-}" ]] || continue
+    if (( _PRINT_SELECTION == 1 )); then
+      printf 'AFFECTED_SELECTED\t%s\t%s\t%s\t%s\n' "${_aff_label[$_i]}" "${_aff_sel[$_i]}" \
+        "${_aff_cls[$_i]:-}" "${_aff_edges[$_i]:-}"
+    fi
+    if [[ "${_aff_sel[$_i]}" == "1" ]]; then
+      case "${_aff_cls[$_i]:-}" in
+        always_on) _na=$(( _na + 1 )) ;;
+        edge:*)    _ne=$(( _ne + 1 )) ;;
+      esac
+    fi
+  done
+  printf 'AFFECTED_SUMMARY selected=%d of=%d always_on=%d edge=%d fallback=none\n' \
+    "$_aff_selected" "$_aff_cmd_records" "$_na" "$_ne"
+}
+
 if (( _AFFECTED == 1 && _ENUMERATE == 0 )) && [[ "$TEST_GROUP" == "all" ]]; then
   if (( ${_sc_hit:-0} == 1 )); then
     :
   elif (( _aff_ready == 1 )); then
-    _aff_n_always=0
-    _aff_n_edge=0
-    for (( _aff_i=1; _aff_i<=_aff_ordinal; _aff_i++ )); do
-      # A DECLINED (relevance) record carries no selection bit: no row for it.
-      [[ -n "${_aff_sel[$_aff_i]:-}" ]] || continue
-      if (( _PRINT_SELECTION == 1 )); then
-        printf 'AFFECTED_SELECTED\t%s\t%s\t%s\t%s\n' "${_aff_label[$_aff_i]}" "${_aff_sel[$_aff_i]}" \
-          "${_aff_cls[$_aff_i]:-}" "${_aff_edges[$_aff_i]:-}"
-      fi
-      if [[ "${_aff_sel[$_aff_i]}" == "1" ]]; then
-        case "${_aff_cls[$_aff_i]:-}" in
-          always_on) _aff_n_always=$(( _aff_n_always + 1 )) ;;
-          edge:*)    _aff_n_edge=$(( _aff_n_edge + 1 )) ;;
-        esac
-      fi
-    done
-    printf 'AFFECTED_SUMMARY selected=%d of=%d always_on=%d edge=%d fallback=none\n' \
-      "$_aff_selected" "$_aff_cmd_records" "$_aff_n_always" "$_aff_n_edge"
+    _aff_print_selection_stream
     if (( _PRINT_SELECTION == 1 && _SC_LIB_OK == 1 )); then
       _sc_store
     fi
@@ -5259,9 +5277,6 @@ _soleur_inc_cleanup() {
   return 0
 }
 
-# Watchdog disarm must live in the EXIT trap, not only at the enumerate
-# terminator: every abnormal exit after arming — `_wt_missing_die` (the #8761
-# primary path), the graceful deadline's exit 4, any mid-walk `exit`/`set -e`
 # _enum_wd_disarm() and _wd_descendants() are hoisted above _provisional_scratch_exit (#14437).
 
 # The #8993 run-path watchdog's disarm mirrors _enum_wd_disarm exactly: TERM,

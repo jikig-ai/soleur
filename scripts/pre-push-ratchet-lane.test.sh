@@ -4214,8 +4214,8 @@ printf '\n=== Results: %s passed, %s failed ===\n' "$PASS" "$FAIL"
 # fixture bound checks, the bound-line row, row 8, Guard 3 row 6, row 2, the 2 no-table rows, rows 7 x2, 9 x2, 10, 12)
 # + 3 (#14319 Arm 31, Guard 3 row 5: the 3-export loop) + 9 (#14399 Arm 30 declared-table fixtures: (a) bound +
 # receipt/whole-probe row, (b) bound + receipt row, (c) infra and heavy bounds, (d), (e), (f) parity) + 6 (#14399
-# + 5 (#14437 Arm 27 window-peak sampling: U12a, U12b, U12c, U12d, U12e). Recount when a row, loop or the
-# shipped member count changes.
+# review round: a30n's second member, (g), (h), (i) x2, (f2) key uniqueness) + 5 (#14437 Arm 27 window-peak
+# sampling: U12a, U12b, U12c, U12d, U12e). Recount when a row, loop or the shipped member count changes.
 MIN_ASSERTED=347
 if (( ASSERTED < MIN_ASSERTED )); then
   printf 'FAIL: only %s assertions ran (expected >= %s) — a suite that measured less certifies less\n' \

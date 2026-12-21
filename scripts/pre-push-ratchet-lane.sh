@@ -247,6 +247,7 @@ KB_CONSUMERS_INPUTS=(
   "scripts/check-cloudflare-token-drift.sh"
   "scripts/check-cloudflare-token-drift.test.sh"
   "scripts/lib/test-affected-paths.sh"
+  "scripts/lib/test-selection-cache.sh"
   "scripts/registry-pull-path-health.sh"
   "scripts/registry-restore-from-ghcr.sh"
   "scripts/suite-exit-class-parity.test.sh"
@@ -433,12 +434,14 @@ stop_load_sampler() {
     local _sp="$LOAD_SAMPLER_PID"
     kill -TERM "$_sp" 2>/dev/null || true
     local _d=0
-    while (( _d < 10 )) \
+    while (( _d < 20 )) \
       && kill -0 "$_sp" 2>/dev/null \
       && [[ "$(ps -o stat= -p "$_sp" 2>/dev/null)" != Z* ]]; do
-      sleep 0.1; _d=$(( _d + 1 ))
+      sleep 0.05; _d=$(( _d + 1 ))
     done
-    if kill -0 "$_sp" 2>/dev/null; then
+    if (( _d >= 20 )) \
+      && kill -0 "$_sp" 2>/dev/null \
+      && [[ "$(ps -o stat= -p "$_sp" 2>/dev/null)" != Z* ]]; then
       local _sp_kids _sp_kid
       _sp_kids="$(pgrep -P "$_sp" 2>/dev/null || true)"
       for _sp_kid in $_sp_kids; do
@@ -451,7 +454,7 @@ stop_load_sampler() {
   fi
   return 0
 }
-start_load_sampler() {
+start_load_sampler() { # [member_bound_s]
   stop_load_sampler
   LOAD_PEAK_FILE="$PARENT/member-load-peak.txt"
   assert_fixture_dir "$LOAD_PEAK_FILE"
@@ -461,8 +464,14 @@ start_load_sampler() {
     && (( 10#$PREPUSH_LANE_LOAD_SAMPLE_INTERVAL > 0 )); then
     _interval=$(( 10#$PREPUSH_LANE_LOAD_SAMPLE_INTERVAL ))
   fi
+  local _bound_s="${1:-0}" _cap_s=0
+  [[ "${LANE_BUDGET:-}" =~ ^[0123456789]{1,6}$ ]] && _cap_s=$(( 10#$LANE_BUDGET ))
+  if [[ "$_bound_s" =~ ^[0123456789]{1,6}$ ]] && (( 10#$_bound_s > _cap_s )); then
+    _cap_s=$(( 10#$_bound_s ))
+  fi
+  (( _cap_s > 0 )) || _cap_s="$LANE_BUDGET_DEFAULT"
   local _lane_pid=$$
-  local _sp_cap=$(( SECONDS + LANE_BUDGET + 60 ))
+  local _sp_cap=$(( SECONDS + _cap_s + 60 ))
   (
     set +e
     _sp_sleep=""
@@ -473,11 +482,13 @@ start_load_sampler() {
       && [[ -f "$LOAD_PEAK_FILE" ]] \
       && (( SECONDS < _sp_cap )); do
       _t=0
-      while (( _t < _interval )); do
+      while (( _t < _interval )) && (( SECONDS < _sp_cap )); do
         sleep 1 & _sp_sleep=$!
         wait "$_sp_sleep" 2>/dev/null || true
+        _sp_sleep=""
         _t=$(( _t + 1 ))
         kill -0 "$_lane_pid" 2>/dev/null || exit 0
+        [[ "$(ps -o stat= -p "$_lane_pid" 2>/dev/null)" != Z* ]] || exit 0
         [[ -f "$LOAD_PEAK_FILE" ]] || exit 0
       done
       [[ -f "$LOAD_PEAK_FILE" ]] || exit 0
@@ -489,19 +500,24 @@ start_load_sampler() {
 }
 # timeout_load — compute window peak across start, periodic samples, and kill time:
 # sets TL_FIELD (`load=<peak>/<cores> overloaded=yes|no`) and TL_OVER (1 when peak > cores
-# as decimals, else 0). Preserves exact raw decimal strings (e.g. 32.00).
+# as decimals, else 0). Preserves exact raw decimal strings (e.g. 32.00) in one awk pass.
 # Not a capture subshell: the caller reads both globals.
 timeout_load() {
   stop_load_sampler
-  local l c peak
+  local l c res peak over
   l="$(lane_load1)"; c="$(lane_cores)"; TL_OVER=0
-  peak="$( { [[ -n "${LOAD_PEAK_FILE:-}" && -f "$LOAD_PEAK_FILE" ]] && cat "$LOAD_PEAK_FILE" 2>/dev/null || true; printf '%s\n' "$l"; } \
-    | LC_ALL=C awk '$1 ~ /^[0-9]+(\.[0-9]+)?$/ { v = $1 + 0; if (!seen || v > max_v) { max_v = v; max_s = $1; seen = 1 } } END { print (seen ? max_s : "unknown") }' )"
+  res="$( { [[ -n "${LOAD_PEAK_FILE:-}" && -f "$LOAD_PEAK_FILE" ]] && cat "$LOAD_PEAK_FILE" 2>/dev/null || true; printf '%s\n' "$l"; } \
+    | LC_ALL=C awk -v c="$c" '
+      $1 ~ /^[0-9]+(\.[0-9]+)?$/ { v = $1 + 0; if (!seen || v > max_v) { max_v = v; max_s = $1; seen = 1 } }
+      END {
+        p = seen ? max_s : "unknown"
+        o = (seen && c ~ /^[1-9][0-9]*$/ && max_v > c + 0) ? 1 : 0
+        print p, o
+      }
+    ' )"
+  read -r peak over <<<"${res:-unknown 0}"
   [[ -n "$peak" ]] || peak="unknown"
-  if [[ "$peak" != unknown && "$c" != unknown ]] \
-    && LC_ALL=C awk -v l="$peak" -v c="$c" 'BEGIN { exit !(l + 0 > c + 0) }'; then
-    TL_OVER=1
-  fi
+  TL_OVER="${over:-0}"
   TL_FIELD="load=$peak/$c overloaded=$( (( TL_OVER == 1 )) && echo yes || echo no)"
 }
 
@@ -1004,9 +1020,9 @@ for row in ${MEMBERS[@]+"${MEMBERS[@]}"}; do
   DISPATCHED["$name"]=1
   mlog="$PARENT/member-${name}.log"
   assert_fixture_dir "$mlog"
-  mrc=0
+  mrc=0; TL_OVER=0; TL_FIELD=""
   _s="$(date +%s)"
-  start_load_sampler
+  start_load_sampler "$timeout_n"
   ( cd "$SCRATCH" && run_bounded "$timeout_n" "${LANE_ENV[@]}" bash -c "$argv" ) \
     >"$mlog" 2>&1 || mrc=$?
   stop_load_sampler
@@ -1423,9 +1439,9 @@ while IFS= read -r bf; do
   # Its own line, never a member_line field: the ready verdict block's awk reads member_line's $4 and $NF.
   branch_bound "$bf"
   [[ "$BB_BOUND" == "$MEMBER_TIMEOUT" ]] || say "bound member=$(san "$bname") measured_s=$BB_MEASURED bound_s=$BB_BOUND"
-  mrc=0
+  mrc=0; TL_OVER=0; TL_FIELD=""
   _s="$(date +%s)"
-  start_load_sampler
+  start_load_sampler "$BB_BOUND"
   ( cd "$SCRATCH" && run_bounded "$BB_BOUND" "${LANE_ENV[@]}" bash -- "$bf" ) \
     >"$mlog" 2>&1 || mrc=$?
   stop_load_sampler

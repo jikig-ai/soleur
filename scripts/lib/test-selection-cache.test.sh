@@ -6,22 +6,24 @@
 #
 # PROPERTY.
 #   1. Clean-tree, branch-scope, non-CI, non-VITEST_SHARD, non-SOLEUR_INCIDENT_SKIP,
-#      canonical-runner `test-all.sh --print-selection --paths=<P>` (`TEST_GROUP=all`,
-#      non-fallback) caches its stdout under `<git-common-dir>/soleur-cache/selection/v1/`
-#      keyed on (schema, HEAD^{tree}, paths, envfp). Linked worktrees and distinct merge
-#      commits over the same tree hit with byte-identical stdout, skipping enumerate/derive.
-#      Dirty trees, untracked files, dirty submodules, cross-env flags, out-of-tree runners,
-#      corrupt/truncated/symlinked records, fallback runs, and kill switches all fail closed
+#      non-GLOBIGNORE, non-BASH_ENV, canonical-runner `test-all.sh --print-selection
+#      --paths=<P>` (`TEST_GROUP=all`, non-fallback) caches its stdout under
+#      `<git-common-dir>/soleur-cache/selection/v1/` keyed on (schema, HEAD^{tree},
+#      paths, envfp). Linked worktrees and distinct merge commits over the same tree
+#      hit with byte-identical stdout, skipping enumerate/derive. Dirty trees,
+#      untracked files, dirty submodules, gitignored SUITE_GLOBS files, cross-env
+#      flags, out-of-tree runners (even with SOLEUR_SELECTION_CACHE_DIR), corrupt/
+#      truncated/symlinked records, fallback runs, and kill switches all fail closed
 #      to fresh derivation without poisoning the cache.
 #   2. `scripts/test-affected-kb-consumers.test.sh` exits immediately on HUP/INT/TERM
-#      (129/130/143), running cleanup once and executing zero post-kill lines, and captures
-#      Row 1 stderr to surface `SELECTION_CACHE` telemetry.
-#   3. `scripts/test-all.sh --print-selection` arms `_ENUM_WD_PID` so stalled runs terminate
-#      via SIGKILL even under masked SIGTERM, while normal captured runs disarm cleanly
-#      without holding stdout pipes open.
+#      (129/130/143), running cleanup once and executing zero post-kill lines, and
+#      captures Row 1 stderr to surface `SELECTION_CACHE` telemetry.
+#   3. `scripts/test-all.sh --print-selection` arms `_ENUM_WD_PID` so stalled runs
+#      terminate via SIGKILL (killing grandchildren too) even under masked SIGTERM,
+#      while normal captured runs disarm cleanly via `_provisional_scratch_exit`.
 #
-# AUTHORING (work/SKILL.md): never `producer | grep -q` under pipefail; capture rc on its own
-# line; `cases` is incremented at the call site; canonical `assert_fixture_dir`.
+# AUTHORING (work/SKILL.md): never `producer | grep -q` under pipefail; capture rc on
+# its own line; `cases` is incremented at the call site; canonical `assert_fixture_dir`.
 
 # shellcheck disable=SC2016 # fixture text is single-quoted on purpose
 set -uo pipefail
@@ -42,7 +44,7 @@ assert_fixture_dir() {
     "") printf 'FATAL: fixture dir is EMPTY; git -C "" would operate on %s\n' "$PWD" >&2; exit 2 ;;
     */../*|*/..) printf 'FATAL: fixture dir %s contains ..; refusing\n' "$1" >&2; exit 2 ;;
     /proc/*|/sys/*|/dev/*) printf 'FATAL: fixture dir %s is a synthetic-fs path; refusing\n' "$1" >&2; exit 2 ;;
-    /|//|/.) printf 'FATAL: fixture dir resolves to the filesystem root; refusing\n' "$1" >&2; exit 2 ;;
+    /|//|/.) printf 'FATAL: fixture dir resolves to the filesystem root; refusing\n' >&2; exit 2 ;;
     /*) : ;;
     *)  printf 'FATAL: fixture dir %s is RELATIVE; refusing\n' "$1" >&2; exit 2 ;;
   esac
@@ -69,24 +71,31 @@ PASS=$_sp; FAIL=$_sf
 
 echo "== test-selection-cache: Guard 2 (selection cache) + Guard 3 (kb-consumers signal exit & watchdog) =="
 
-# Helper: scrub ambient git/CI/runner env vars when invoking a fixture runner.
-ENV_SCRUB="-u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR -u GIT_OBJECT_DIRECTORY -u GIT_ALTERNATE_OBJECT_DIRECTORIES -u GIT_CONFIG -u GIT_CONFIG_COUNT -u GIT_CONFIG_PARAMETERS -u CI -u GITHUB_EVENT_NAME -u TEST_GROUP -u SCRIPTS_SHARD -u VITEST_SHARD -u SOLEUR_TEST_FORCE_ALL -u SOLEUR_INCIDENT_SKIP -u SOLEUR_AFFECTED_DERIVE_CACHE -u SOLEUR_SELECTION_CACHE -u SOLEUR_SELECTION_CACHE_DIR -u SOLEUR_ENUM_DEADLINE_S"
+# Array form avoids SC2086 word-splitting warnings and scrubs all git/CI/runner vars.
+ENV_SCRUB=(
+  -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR
+  -u GIT_OBJECT_DIRECTORY -u GIT_ALTERNATE_OBJECT_DIRECTORIES
+  -u GIT_CONFIG -u GIT_CONFIG_COUNT -u GIT_CONFIG_PARAMETERS
+  -u GIT_EXTERNAL_DIFF -u GIT_DIFF_OPTS
+  -u CI -u GITHUB_EVENT_NAME -u TEST_GROUP -u SCRIPTS_SHARD -u VITEST_SHARD
+  -u GLOBIGNORE -u BASH_ENV -u _ENUM_WD_PID
+  -u SOLEUR_TEST_FORCE_ALL -u SOLEUR_INCIDENT_SKIP
+  -u SOLEUR_AFFECTED_DERIVE_CACHE -u SOLEUR_SELECTION_CACHE
+  -u SOLEUR_SELECTION_CACHE_DIR -u SOLEUR_ENUM_DEADLINE_S
+)
 
 # Helper: git with synthetic identity.
 g() { git -C "$1" -c user.email=suite@example.com -c user.name=suite "${@:2}"; }
 
-# Build a miniature canonical fixture repo at <dir> that uses a real trimmed copy of scripts/test-all.sh
-# (containing the live pre-pass + watchdog + selection-cache wiring) and the LIVE scripts/lib/test-selection-cache.sh.
-# Why trimmed? Running all 879 live registrations in every fixture case would take minutes; trimming the
-# registration tail while keeping the real runner preamble, watchdog, affected pre-pass, and selection-cache
-# lib tests the EXACT shipped code paths in < 1 s per case.
+# Build a miniature canonical fixture repo at <dir> using a trimmed copy of the REAL
+# scripts/test-all.sh (preamble + watchdog + affected pre-pass + selection-cache wiring)
+# and the LIVE scripts/lib/test-selection-cache.sh.
 make_mini_repo() {
   local dir="$1"
   assert_fixture_dir "$dir"
   mkdir -p "$dir/scripts/lib"
   git init -q -b main "$dir"
 
-  # Copy live libs needed by the pre-pass.
   cp "$REPO_ROOT/scripts/lib/affected-glob.sh" "$dir/scripts/lib/"
   cp "$REPO_ROOT/scripts/lib/scratch-root.sh" "$dir/scripts/lib/"
   cp "$REPO_ROOT/scripts/lib/strip-log-injection.sh" "$dir/scripts/lib/"
@@ -99,8 +108,6 @@ make_mini_repo() {
     cp "$CACHELIB" "$dir/scripts/lib/test-selection-cache.sh"
   fi
 
-  # Minimal declarations libs: keep _MIN_ALWAYS_ON_DECLARED satisfied via 2 always-on + lowered floor in the
-  # trimmed runner copy (and 1 edge suite for scripts/foo.sh).
   cat > "$dir/scripts/lib/test-relevance-paths.sh" <<'EOF'
 RELEVANCE_PATHS_LOADED=1
 EOF
@@ -117,7 +124,6 @@ AFFECTED_FOO_EDGE_PATHS=(
 )
 EOF
 
-  # Synthesized suite files, .gitignore (.soleur/ matches real repo), and probe targets.
   printf '.soleur/\n' > "$dir/.gitignore"
   printf 'readme\n' > "$dir/README.md"
   printf '#!/usr/bin/env bash\necho foo\n' > "$dir/scripts/foo.sh"
@@ -125,21 +131,15 @@ EOF
   printf '#!/usr/bin/env bash\nexit 0\n' > "$dir/scripts/always-a.test.sh"
   printf '#!/usr/bin/env bash\nexit 0\n' > "$dir/scripts/always-b.test.sh"
 
-  # Build the trimmed runner from the REAL scripts/test-all.sh:
-  # - keep everything from line 1 through the `--print-selection` exit line (`if (( _PRINT_SELECTION == 1 )); then exit 0; fi`)
-  # - lower `_MIN_ALWAYS_ON_DECLARED=2` so our 2-suite mini index passes the floor check
-  # - replace the 879-registration tail with 3 synthetic `run_suite` registrations + enumerate terminator
-  # - optionally honor `MINI_ENUM_SLEEP` inside `--enumerate-commands` (used by Guard 3 watchdog test)
-  #   and `MINI_ENUM_MARKER` (writes a file when `--enumerate-commands` actually runs, proving cache hit skips it!)
   python3 - "$RUNNER" "$dir/scripts/test-all.sh" <<'PY'
-import re, sys
+import sys
 src_path, dst_path = sys.argv[1], sys.argv[2]
 lines = open(src_path, "r", encoding="utf-8").readlines()
 out = []
 found_exit = False
 for ln in lines:
     if ln.startswith("_MIN_ALWAYS_ON_DECLARED="):
-        out.append("_MIN_ALWAYS_ON_DECLARED=2\n")
+        out.append("_MIN_ALWAYS_ON_DECLARED=${MINI_MIN_ALWAYS_ON:-2}\n")
         continue
     out.append(ln)
     if ln.strip() == "_aff_ordinal=0":
@@ -148,16 +148,11 @@ for ln in lines:
         found_exit = True
         break
 assert found_exit, "could not find _PRINT_SELECTION exit anchor in scripts/test-all.sh"
-# Append the closing `fi` for the enclosing `if (( _AFFECTED == 1 && _ENUMERATE == 0 ))` block,
-# plus a minimal enumerate block for the 3 synthetic suites.
 out.append("fi\n")
 out.append(r'''
 if (( _ENUMERATE == 1 )); then
   if [[ -n "${MINI_ENUM_MARKER:-}" ]]; then
     printf 'ENUM_RAN\n' >> "$MINI_ENUM_MARKER"
-  fi
-  if [[ -n "${MINI_ENUM_SLEEP:-}" ]]; then
-    bash -c "sleep ${MINI_ENUM_SLEEP}"
   fi
   printf 'SUITE_COMMAND\talways-a\tbash\tscripts/always-a.test.sh\n'
   printf 'SUITE_COMMAND\talways-b\tbash\tscripts/always-b.test.sh\n'
@@ -174,6 +169,35 @@ PY
 
   g "$dir" add -A
   g "$dir" commit -qm "seed mini repo"
+}
+
+# Helper: compute the exact `.sel` cache path for (<repo_dir>, <paths>, <cache_dir>) and seed
+# a structurally valid `.sel` file for negative/ordering tests.
+seed_valid_sel() {
+  local repo="$1" paths="$2" cdir="$3"
+  assert_fixture_dir "$cdir"
+  mkdir -p "$cdir/v1"
+  (
+    cd "$repo" || exit 2
+    # shellcheck source=/dev/null
+    source "$repo/scripts/lib/test-selection-cache.sh" || exit 2
+    _SC_ROOT="$repo"
+    _t="$(_sc_tree_oid)" || exit 2
+    _k="$(_sc_key "$_t" "$paths")" || exit 2
+    _rec="$cdir/v1/${_k}.sel"
+    {
+      printf 'schema\tv1\n'
+      printf 'tree\t%s\n' "$_t"
+      printf 'paths\t%s\n' "$paths"
+      printf '%s\n' '---BODY---'
+      printf 'AFFECTED_SELECTED\talways-a\t1\talways_on\t\n'
+      printf 'AFFECTED_SUMMARY selected=1 of=1 always_on=1 edge=0 fallback=none\n'
+      printf '%s\n' '---END-BODY---'
+    } > "$_rec"
+    _s="$(cksum < "$_rec")"
+    printf 'sum\t%s\nend\n' "$_s" >> "$_rec"
+    printf '%s\n' "$_rec"
+  )
 }
 
 # ---- Row 1: Floor & Bash 3.2 static hygiene ---------------------------------------------------------
@@ -207,19 +231,19 @@ R2_MARKER="$TESTROOT/r2-enum-marker.txt"
 R2_OUT1="$TESTROOT/r2-1.out"; R2_ERR1="$TESTROOT/r2-1.err"
 R2_OUT2="$TESTROOT/r2-2.out"; R2_ERR2="$TESTROOT/r2-2.err"
 _r2_rc1=0
-( cd "$R2_DIR" && env $ENV_SCRUB SOLEUR_DISABLE_SESSION_STATE=1 MINI_ENUM_MARKER="$R2_MARKER" \
+( cd "$R2_DIR" && env "${ENV_SCRUB[@]}" SOLEUR_DISABLE_SESSION_STATE=1 MINI_ENUM_MARKER="$R2_MARKER" \
     bash "$R2_DIR/scripts/test-all.sh" --print-selection --paths=README.md ) >"$R2_OUT1" 2>"$R2_ERR1" || _r2_rc1=$?
 _r2_runs1=0; [[ -f "$R2_MARKER" ]] && _r2_runs1=$(wc -l < "$R2_MARKER" | tr -d ' ')
 _r2_rc2=0
-( cd "$R2_WT" && env $ENV_SCRUB SOLEUR_DISABLE_SESSION_STATE=1 MINI_ENUM_MARKER="$R2_MARKER" \
+( cd "$R2_WT" && env "${ENV_SCRUB[@]}" SOLEUR_DISABLE_SESSION_STATE=1 MINI_ENUM_MARKER="$R2_MARKER" \
     bash "$R2_WT/scripts/test-all.sh" --print-selection --paths=README.md ) >"$R2_OUT2" 2>"$R2_ERR2" || _r2_rc2=$?
 _r2_runs2=0; [[ -f "$R2_MARKER" ]] && _r2_runs2=$(wc -l < "$R2_MARKER" | tr -d ' ')
 if (( _r2_rc1 == 0 && _r2_rc2 == 0 )) \
    && cmp -s "$R2_OUT1" "$R2_OUT2" \
    && grep -qE '^SELECTION_CACHE[[:space:]]+state=on[[:space:]]+result=miss[[:space:]]+stored=1' "$R2_ERR1" \
    && grep -qE '^SELECTION_CACHE[[:space:]]+state=on[[:space:]]+result=hit' "$R2_ERR2" \
-   && ! grep -q 'SELECTION_CACHE' "$R2_OUT1" \
-   && ! grep -q 'SELECTION_CACHE' "$R2_OUT2" \
+   && ! grep -q '^SELECTION_CACHE' "$R2_OUT1" \
+   && ! grep -q '^SELECTION_CACHE' "$R2_OUT2" \
    && (( _r2_runs1 == 1 && _r2_runs2 == 1 )); then
   pass "2: cross-worktree cache miss->hit skips enumerate/derive (runs=$_r2_runs1->$_r2_runs2), stdout byte-identical, telemetry stderr-only"
 else
@@ -230,7 +254,6 @@ fi
 cases=$((cases + 1))
 R3_WT="$TESTROOT/r2-wtc"
 g "$R2_DIR" worktree add -q --detach "$R3_WT" HEAD
-# Create an empty commit (new HEAD commit OID, identical HEAD^{tree} OID).
 g "$R3_WT" commit --allow-empty -qm "second merge commit same tree"
 _r3_h1="$(g "$R2_DIR" rev-parse HEAD)"
 _r3_h2="$(g "$R3_WT" rev-parse HEAD)"
@@ -238,7 +261,7 @@ _r3_t1="$(g "$R2_DIR" rev-parse 'HEAD^{tree}')"
 _r3_t2="$(g "$R3_WT" rev-parse 'HEAD^{tree}')"
 R3_OUT="$TESTROOT/r3.out"; R3_ERR="$TESTROOT/r3.err"
 _r3_rc=0
-( cd "$R3_WT" && env $ENV_SCRUB SOLEUR_DISABLE_SESSION_STATE=1 MINI_ENUM_MARKER="$R2_MARKER" \
+( cd "$R3_WT" && env "${ENV_SCRUB[@]}" SOLEUR_DISABLE_SESSION_STATE=1 MINI_ENUM_MARKER="$R2_MARKER" \
     bash "$R3_WT/scripts/test-all.sh" --print-selection --paths=README.md ) >"$R3_OUT" 2>"$R3_ERR" || _r3_rc=$?
 _r3_runs=0; [[ -f "$R2_MARKER" ]] && _r3_runs=$(wc -l < "$R2_MARKER" | tr -d ' ')
 if (( _r3_rc == 0 )) && [[ "$_r3_h1" != "$_r3_h2" && "$_r3_t1" == "$_r3_t2" ]] \
@@ -254,7 +277,7 @@ fi
 cases=$((cases + 1))
 R4_OUT="$TESTROOT/r4.out"; R4_ERR="$TESTROOT/r4.err"
 _r4_rc=0
-( cd "$R2_DIR" && env $ENV_SCRUB SOLEUR_DISABLE_SESSION_STATE=1 \
+( cd "$R2_DIR" && env "${ENV_SCRUB[@]}" SOLEUR_DISABLE_SESSION_STATE=1 \
     bash "$R2_DIR/scripts/test-all.sh" --print-selection --paths=scripts/foo.sh ) >"$R4_OUT" 2>"$R4_ERR" || _r4_rc=$?
 if (( _r4_rc == 0 )) \
    && grep -qE '^SELECTION_CACHE[[:space:]]+state=on[[:space:]]+result=miss[[:space:]]+stored=1' "$R4_ERR" \
@@ -270,7 +293,7 @@ cases=$((cases + 1))
 printf '# dirty edit\n' >> "$R2_WT/scripts/foo.sh"
 R5_OUT="$TESTROOT/r5.out"; R5_ERR="$TESTROOT/r5.err"
 _r5_rc=0
-( cd "$R2_WT" && env $ENV_SCRUB SOLEUR_DISABLE_SESSION_STATE=1 \
+( cd "$R2_WT" && env "${ENV_SCRUB[@]}" SOLEUR_DISABLE_SESSION_STATE=1 \
     bash "$R2_WT/scripts/test-all.sh" --print-selection --paths=README.md ) >"$R5_OUT" 2>"$R5_ERR" || _r5_rc=$?
 g "$R2_WT" checkout -- scripts/foo.sh
 if (( _r5_rc == 0 )) && grep -qE '^SELECTION_CACHE[[:space:]]+state=on[[:space:]]+result=skip[[:space:]]+reason=dirty-tree' "$R5_ERR"; then
@@ -284,7 +307,7 @@ cases=$((cases + 1))
 printf 'untracked\n' > "$R2_WT/new-untracked.txt"
 R6_OUT="$TESTROOT/r6.out"; R6_ERR="$TESTROOT/r6.err"
 _r6_rc=0
-( cd "$R2_WT" && env $ENV_SCRUB SOLEUR_DISABLE_SESSION_STATE=1 \
+( cd "$R2_WT" && env "${ENV_SCRUB[@]}" SOLEUR_DISABLE_SESSION_STATE=1 \
     bash "$R2_WT/scripts/test-all.sh" --print-selection --paths=README.md ) >"$R6_OUT" 2>"$R6_ERR" || _r6_rc=$?
 rm -f "$R2_WT/new-untracked.txt"
 if (( _r6_rc == 0 )) && grep -qE '^SELECTION_CACHE[[:space:]]+state=on[[:space:]]+result=skip[[:space:]]+reason=dirty-tree' "$R6_ERR"; then
@@ -306,16 +329,14 @@ g "$R7_SUB" commit -qm "seed sub"
 make_mini_repo "$R7_DIR"
 g "$R7_DIR" -c protocol.file.allow=always submodule add -q "$R7_SUB" vendor-sub
 g "$R7_DIR" commit -qm "add submodule"
-# Warm cache while clean
 R7_OUT1="$TESTROOT/r7-1.out"; R7_ERR1="$TESTROOT/r7-1.err"
 _r7_rc1=0
-( cd "$R7_DIR" && env $ENV_SCRUB SOLEUR_DISABLE_SESSION_STATE=1 \
+( cd "$R7_DIR" && env "${ENV_SCRUB[@]}" SOLEUR_DISABLE_SESSION_STATE=1 \
     bash "$R7_DIR/scripts/test-all.sh" --print-selection --paths=README.md ) >"$R7_OUT1" 2>"$R7_ERR1" || _r7_rc1=$?
-# Dirty the submodule with an untracked file inside it
 printf 'sub-dirty\n' > "$R7_DIR/vendor-sub/dirty.txt"
 R7_OUT2="$TESTROOT/r7-2.out"; R7_ERR2="$TESTROOT/r7-2.err"
 _r7_rc2=0
-( cd "$R7_DIR" && env $ENV_SCRUB SOLEUR_DISABLE_SESSION_STATE=1 \
+( cd "$R7_DIR" && env "${ENV_SCRUB[@]}" SOLEUR_DISABLE_SESSION_STATE=1 \
     bash "$R7_DIR/scripts/test-all.sh" --print-selection --paths=README.md ) >"$R7_OUT2" 2>"$R7_ERR2" || _r7_rc2=$?
 if (( _r7_rc1 == 0 && _r7_rc2 == 0 )) \
    && grep -qE '^SELECTION_CACHE[[:space:]]+state=on[[:space:]]+result=miss[[:space:]]+stored=1' "$R7_ERR1" \
@@ -325,36 +346,54 @@ else
   fail "7: rc1=$_r7_rc1 rc2=$_r7_rc2 err1=[$(cat "$R7_ERR1")] err2=[$(cat "$R7_ERR2")]"
 fi
 
-# ---- Row 8: Cross-env & runner-identity isolation ---------------------------------------------------
+# ---- Row 8: Cross-env & runner-identity isolation (incl. cold CI=1 zero-store & GLOBIGNORE) ---------
 cases=$((cases + 1))
 R8_FAIL=""
-# (a) CI=1
-_r8_rc=0; ( cd "$R2_DIR" && env $ENV_SCRUB CI=1 SOLEUR_DISABLE_SESSION_STATE=1 \
+R8_CI_CACHE="$TESTROOT/r8-ci-cache"
+assert_fixture_dir "$R8_CI_CACHE"
+mkdir -p "$R8_CI_CACHE"
+# (a) Cold CI=1 writes zero .sel files, skips cache, and subsequent env -u CI misses cleanly (Guard 2 #3)
+_r8_rc=0; ( cd "$R2_DIR" && env "${ENV_SCRUB[@]}" CI=1 SOLEUR_DISABLE_SESSION_STATE=1 SOLEUR_SELECTION_CACHE_DIR="$R8_CI_CACHE" \
     bash "$R2_DIR/scripts/test-all.sh" --print-selection --paths=README.md ) >"$TESTROOT/r8-ci.out" 2>"$TESTROOT/r8-ci.err" || _r8_rc=$?
-(( _r8_rc == 0 )) && ! grep -q 'result=hit' "$TESTROOT/r8-ci.err" || R8_FAIL="${R8_FAIL}CI=1(rc=$_r8_rc) "
+_r8_ci_files="$(find "$R8_CI_CACHE" -name '*.sel' 2>/dev/null || true)"
+(( _r8_rc == 0 )) && [[ -z "$_r8_ci_files" ]] \
+  && grep -qE '^SELECTION_CACHE[[:space:]]+state=on[[:space:]]+result=skip[[:space:]]+reason=env$' "$TESTROOT/r8-ci.err" \
+  || R8_FAIL="${R8_FAIL}CI=1(rc=$_r8_rc,files=$_r8_ci_files,err=$(cat "$TESTROOT/r8-ci.err")) "
+_r8_rc=0; ( cd "$R2_DIR" && env "${ENV_SCRUB[@]}" SOLEUR_DISABLE_SESSION_STATE=1 SOLEUR_SELECTION_CACHE_DIR="$R8_CI_CACHE" \
+    bash "$R2_DIR/scripts/test-all.sh" --print-selection --paths=README.md ) >"$TESTROOT/r8-noci.out" 2>"$TESTROOT/r8-noci.err" || _r8_rc=$?
+(( _r8_rc == 0 )) && cmp -s "$R2_OUT1" "$TESTROOT/r8-noci.out" \
+  && grep -qE '^SELECTION_CACHE[[:space:]]+state=on[[:space:]]+result=miss[[:space:]]+stored=1' "$TESTROOT/r8-noci.err" \
+  || R8_FAIL="${R8_FAIL}post-CI(rc=$_r8_rc) "
 # (b) VITEST_SHARD=2/2
-_r8_rc=0; ( cd "$R2_DIR" && env $ENV_SCRUB VITEST_SHARD=2/2 SOLEUR_DISABLE_SESSION_STATE=1 \
+_r8_rc=0; ( cd "$R2_DIR" && env "${ENV_SCRUB[@]}" VITEST_SHARD=2/2 SOLEUR_DISABLE_SESSION_STATE=1 \
     bash "$R2_DIR/scripts/test-all.sh" --print-selection --paths=README.md ) >"$TESTROOT/r8-vs.out" 2>"$TESTROOT/r8-vs.err" || _r8_rc=$?
-(( _r8_rc == 0 )) && grep -qE '^SELECTION_CACHE[[:space:]]+state=on[[:space:]]+result=skip' "$TESTROOT/r8-vs.err" || R8_FAIL="${R8_FAIL}VITEST_SHARD(rc=$_r8_rc) "
+(( _r8_rc == 0 )) && grep -qE '^SELECTION_CACHE[[:space:]]+state=on[[:space:]]+result=skip[[:space:]]+reason=env$' "$TESTROOT/r8-vs.err" || R8_FAIL="${R8_FAIL}VITEST_SHARD(rc=$_r8_rc) "
 # (c) SOLEUR_INCIDENT_SKIP=1
-_r8_rc=0; ( cd "$R2_DIR" && env $ENV_SCRUB SOLEUR_INCIDENT_SKIP=1 SOLEUR_DISABLE_SESSION_STATE=1 \
+_r8_rc=0; ( cd "$R2_DIR" && env "${ENV_SCRUB[@]}" SOLEUR_INCIDENT_SKIP=1 SOLEUR_DISABLE_SESSION_STATE=1 \
     bash "$R2_DIR/scripts/test-all.sh" --print-selection --paths=README.md ) >"$TESTROOT/r8-inc.out" 2>"$TESTROOT/r8-inc.err" || _r8_rc=$?
-(( _r8_rc == 0 )) && grep -qE '^SELECTION_CACHE[[:space:]]+state=on[[:space:]]+result=skip' "$TESTROOT/r8-inc.err" || R8_FAIL="${R8_FAIL}INCIDENT_SKIP(rc=$_r8_rc) "
+(( _r8_rc == 0 )) && grep -qE '^SELECTION_CACHE[[:space:]]+state=on[[:space:]]+result=skip[[:space:]]+reason=env$' "$TESTROOT/r8-inc.err" || R8_FAIL="${R8_FAIL}INCIDENT_SKIP(rc=$_r8_rc) "
 # (d) --affected-scope=staged (must emit AFFECTED_SCOPE and skip cache)
-_r8_rc=0; ( cd "$R2_DIR" && env $ENV_SCRUB SOLEUR_DISABLE_SESSION_STATE=1 \
+_r8_rc=0; ( cd "$R2_DIR" && env "${ENV_SCRUB[@]}" SOLEUR_DISABLE_SESSION_STATE=1 \
     bash "$R2_DIR/scripts/test-all.sh" --print-selection --affected-scope=staged --paths=README.md ) >"$TESTROOT/r8-st.out" 2>"$TESTROOT/r8-st.err" || _r8_rc=$?
 (( _r8_rc == 0 )) && grep -qE '^AFFECTED_SCOPE[[:space:]]+scope=staged$' "$TESTROOT/r8-st.out" \
-  && grep -qE '^SELECTION_CACHE[[:space:]]+state=on[[:space:]]+result=skip' "$TESTROOT/r8-st.err" || R8_FAIL="${R8_FAIL}staged(rc=$_r8_rc) "
-# (e) Relocated out-of-tree copy of runner (must NOT read or poison shared cache)
+  && grep -qE '^SELECTION_CACHE[[:space:]]+state=on[[:space:]]+result=skip[[:space:]]+reason=scope$' "$TESTROOT/r8-st.err" || R8_FAIL="${R8_FAIL}staged(rc=$_r8_rc) "
+# (e) Relocated out-of-tree copy of runner (must skip BOTH with and without SOLEUR_SELECTION_CACHE_DIR)
 R8_OOT="$TESTROOT/r8-oot"
 assert_fixture_dir "$R8_OOT"
 mkdir -p "$R8_OOT/scripts/lib"
 cp -R "$R2_DIR/scripts/." "$R8_OOT/scripts/"
-_r8_rc=0; ( cd "$R2_DIR" && env $ENV_SCRUB SOLEUR_DISABLE_SESSION_STATE=1 \
+_r8_rc=0; ( cd "$R2_DIR" && env "${ENV_SCRUB[@]}" SOLEUR_DISABLE_SESSION_STATE=1 \
     bash "$R8_OOT/scripts/test-all.sh" --print-selection --paths=README.md ) >"$TESTROOT/r8-oot.out" 2>"$TESTROOT/r8-oot.err" || _r8_rc=$?
-(( _r8_rc == 0 )) && grep -qE '^SELECTION_CACHE[[:space:]]+state=on[[:space:]]+result=skip[[:space:]]+reason=non-canonical-runner' "$TESTROOT/r8-oot.err" || R8_FAIL="${R8_FAIL}oot(rc=$_r8_rc,err=$(cat "$TESTROOT/r8-oot.err")) "
+(( _r8_rc == 0 )) && grep -qE '^SELECTION_CACHE[[:space:]]+state=on[[:space:]]+result=skip[[:space:]]+reason=non-canonical-runner$' "$TESTROOT/r8-oot.err" || R8_FAIL="${R8_FAIL}oot(rc=$_r8_rc) "
+_r8_rc=0; ( cd "$R2_DIR" && env "${ENV_SCRUB[@]}" SOLEUR_DISABLE_SESSION_STATE=1 SOLEUR_SELECTION_CACHE_DIR="$R8_CI_CACHE" \
+    bash "$R8_OOT/scripts/test-all.sh" --print-selection --paths=README.md ) >"$TESTROOT/r8-oot2.out" 2>"$TESTROOT/r8-oot2.err" || _r8_rc=$?
+(( _r8_rc == 0 )) && grep -qE '^SELECTION_CACHE[[:space:]]+state=on[[:space:]]+result=skip[[:space:]]+reason=non-canonical-runner$' "$TESTROOT/r8-oot2.err" || R8_FAIL="${R8_FAIL}oot-dir(rc=$_r8_rc) "
+# (f) GLOBIGNORE set skips cache (prevents glob-truncated poison)
+_r8_rc=0; ( cd "$R2_DIR" && env "${ENV_SCRUB[@]}" GLOBIGNORE='*.sh' SOLEUR_DISABLE_SESSION_STATE=1 \
+    bash "$R2_DIR/scripts/test-all.sh" --print-selection --paths=README.md ) >"$TESTROOT/r8-gi.out" 2>"$TESTROOT/r8-gi.err" || _r8_rc=$?
+(( _r8_rc == 0 )) && grep -qE '^SELECTION_CACHE[[:space:]]+state=on[[:space:]]+result=skip[[:space:]]+reason=env$' "$TESTROOT/r8-gi.err" || R8_FAIL="${R8_FAIL}GLOBIGNORE(rc=$_r8_rc) "
 if [[ -z "$R8_FAIL" ]]; then
-  pass "8: CI=1, VITEST_SHARD, SOLEUR_INCIDENT_SKIP, --affected-scope=staged, and out-of-tree runner all skip cache safely"
+  pass "8: CI=1 (zero-store), VITEST_SHARD, SOLEUR_INCIDENT_SKIP, GLOBIGNORE, --affected-scope=staged, and out-of-tree runner (incl. with CACHE_DIR) all skip cache"
 else
   fail "8: cross-env/runner isolation failures: $R8_FAIL"
 fi
@@ -365,13 +404,14 @@ R9_CACHE="$TESTROOT/r9-cache"
 assert_fixture_dir "$R9_CACHE"
 mkdir -p "$R9_CACHE"
 _r9_rc=0
-( cd "$R2_DIR" && env $ENV_SCRUB SOLEUR_DISABLE_SESSION_STATE=1 SOLEUR_SELECTION_CACHE_DIR="$R9_CACHE" \
+( cd "$R2_DIR" && env "${ENV_SCRUB[@]}" SOLEUR_DISABLE_SESSION_STATE=1 SOLEUR_SELECTION_CACHE_DIR="$R9_CACHE" \
     bash "$R2_DIR/scripts/test-all.sh" --print-selection --paths=README.md ) >"$TESTROOT/r9-base.out" 2>"$TESTROOT/r9-base.err" || _r9_rc=$?
 R9_SEL="$(find "$R9_CACHE/v1" -maxdepth 1 -name '*.sel' 2>/dev/null | head -n 1)"
 R9_FAIL=""
 if [[ -z "$R9_SEL" || ! -f "$R9_SEL" ]]; then
   R9_FAIL="no-.sel-created "
 else
+  assert_fixture_dir "$R9_SEL"
   cp "$R9_SEL" "$TESTROOT/r9-good.sel"
   # (a) 1-byte flip in body (cksum mismatch)
   python3 - "$R9_SEL" <<'PY'
@@ -380,71 +420,87 @@ p = sys.argv[1]
 s = open(p).read().replace("foo-edge\t0\t", "foo-edge\t1\t", 1)
 open(p, "w").write(s)
 PY
-  _r9_rc=0; ( cd "$R2_DIR" && env $ENV_SCRUB SOLEUR_DISABLE_SESSION_STATE=1 SOLEUR_SELECTION_CACHE_DIR="$R9_CACHE" \
+  _r9_rc=0; ( cd "$R2_DIR" && env "${ENV_SCRUB[@]}" SOLEUR_DISABLE_SESSION_STATE=1 SOLEUR_SELECTION_CACHE_DIR="$R9_CACHE" \
       bash "$R2_DIR/scripts/test-all.sh" --print-selection --paths=README.md ) >"$TESTROOT/r9-a.out" 2>"$TESTROOT/r9-a.err" || _r9_rc=$?
-  (( _r9_rc == 0 )) && cmp -s "$TESTROOT/r9-base.out" "$TESTROOT/r9-a.out" && grep -q 'result=miss' "$TESTROOT/r9-a.err" || R9_FAIL="${R9_FAIL}bitflip "
-  # (b) crafted `sum<TAB>` line inside body (re-checksummed would still violate framing)
+  (( _r9_rc == 0 )) && cmp -s "$TESTROOT/r9-base.out" "$TESTROOT/r9-a.out" \
+    && grep -qE '^SELECTION_CACHE[[:space:]]+state=on[[:space:]]+result=miss[[:space:]]+stored=1' "$TESTROOT/r9-a.err" || R9_FAIL="${R9_FAIL}bitflip "
+  # (b) crafted `sum<TAB>` line inside body WITH matching recomputed prefix cksum (only strict framing rejects it!)
   python3 - "$TESTROOT/r9-good.sel" "$R9_SEL" <<'PY'
-import sys
+import subprocess, sys
 src, dst = sys.argv[1], sys.argv[2]
 lines = open(src).readlines()
-out = []
+prefix = []
 for ln in lines:
-    out.append(ln)
+    if ln.startswith("sum\t"):
+        break
+    prefix.append(ln)
     if ln.startswith("---BODY---"):
-        out.append("sum\t0 0\n")
-open(dst, "w").writelines(out)
+        prefix.append("sum\t0 0\n")
+raw = "".join(prefix).encode("utf-8")
+ck = subprocess.check_output(["cksum"], input=raw).decode("utf-8").strip()
+with open(dst, "wb") as f:
+    f.write(raw)
+    f.write(f"sum\t{ck}\nend\n".encode("utf-8"))
 PY
-  _r9_rc=0; ( cd "$R2_DIR" && env $ENV_SCRUB SOLEUR_DISABLE_SESSION_STATE=1 SOLEUR_SELECTION_CACHE_DIR="$R9_CACHE" \
+  _r9_rc=0; ( cd "$R2_DIR" && env "${ENV_SCRUB[@]}" SOLEUR_DISABLE_SESSION_STATE=1 SOLEUR_SELECTION_CACHE_DIR="$R9_CACHE" \
       bash "$R2_DIR/scripts/test-all.sh" --print-selection --paths=README.md ) >"$TESTROOT/r9-b.out" 2>"$TESTROOT/r9-b.err" || _r9_rc=$?
-  (( _r9_rc == 0 )) && cmp -s "$TESTROOT/r9-base.out" "$TESTROOT/r9-b.out" && grep -q 'result=miss' "$TESTROOT/r9-b.err" || R9_FAIL="${R9_FAIL}crafted-sum "
+  (( _r9_rc == 0 )) && cmp -s "$TESTROOT/r9-base.out" "$TESTROOT/r9-b.out" \
+    && grep -qE '^SELECTION_CACHE[[:space:]]+state=on[[:space:]]+result=miss[[:space:]]+stored=1' "$TESTROOT/r9-b.err" || R9_FAIL="${R9_FAIL}crafted-sum "
   # (c) truncated file missing `end`
   grep -v '^end$' "$TESTROOT/r9-good.sel" > "$R9_SEL"
-  _r9_rc=0; ( cd "$R2_DIR" && env $ENV_SCRUB SOLEUR_DISABLE_SESSION_STATE=1 SOLEUR_SELECTION_CACHE_DIR="$R9_CACHE" \
+  _r9_rc=0; ( cd "$R2_DIR" && env "${ENV_SCRUB[@]}" SOLEUR_DISABLE_SESSION_STATE=1 SOLEUR_SELECTION_CACHE_DIR="$R9_CACHE" \
       bash "$R2_DIR/scripts/test-all.sh" --print-selection --paths=README.md ) >"$TESTROOT/r9-c.out" 2>"$TESTROOT/r9-c.err" || _r9_rc=$?
-  (( _r9_rc == 0 )) && cmp -s "$TESTROOT/r9-base.out" "$TESTROOT/r9-c.out" && grep -q 'result=miss' "$TESTROOT/r9-c.err" || R9_FAIL="${R9_FAIL}truncated "
+  (( _r9_rc == 0 )) && cmp -s "$TESTROOT/r9-base.out" "$TESTROOT/r9-c.out" \
+    && grep -qE '^SELECTION_CACHE[[:space:]]+state=on[[:space:]]+result=miss[[:space:]]+stored=1' "$TESTROOT/r9-c.err" || R9_FAIL="${R9_FAIL}truncated "
   # (d) symlinked `.sel` file
   rm -f "$R9_SEL"
   ln -s "$TESTROOT/r9-good.sel" "$R9_SEL"
-  _r9_rc=0; ( cd "$R2_DIR" && env $ENV_SCRUB SOLEUR_DISABLE_SESSION_STATE=1 SOLEUR_SELECTION_CACHE_DIR="$R9_CACHE" \
+  _r9_rc=0; ( cd "$R2_DIR" && env "${ENV_SCRUB[@]}" SOLEUR_DISABLE_SESSION_STATE=1 SOLEUR_SELECTION_CACHE_DIR="$R9_CACHE" \
       bash "$R2_DIR/scripts/test-all.sh" --print-selection --paths=README.md ) >"$TESTROOT/r9-d.out" 2>"$TESTROOT/r9-d.err" || _r9_rc=$?
-  (( _r9_rc == 0 )) && cmp -s "$TESTROOT/r9-base.out" "$TESTROOT/r9-d.out" && grep -q 'result=miss' "$TESTROOT/r9-d.err" || R9_FAIL="${R9_FAIL}symlink "
+  (( _r9_rc == 0 )) && cmp -s "$TESTROOT/r9-base.out" "$TESTROOT/r9-d.out" \
+    && grep -qE '^SELECTION_CACHE[[:space:]]+state=on[[:space:]]+result=miss[[:space:]]+stored=1' "$TESTROOT/r9-d.err" || R9_FAIL="${R9_FAIL}symlink "
 fi
 if [[ -z "$R9_FAIL" ]]; then
-  pass "9: bitflip, crafted sum-in-body, truncated record, and symlinked .sel are all rejected cleanly"
+  pass "9: bitflip, cksum-valid crafted sum-in-body, truncated record, and symlinked .sel are all rejected cleanly"
 else
   fail "9: integrity/framing failures: $R9_FAIL"
 fi
 
-# ---- Row 10: Fallback non-caching (runner-changed runs BEFORE cache lookup and stores nothing) ------
+# ---- Row 10: Pre-warmed cache NEVER bypasses runner-changed or _MIN_ALWAYS_ON_DECLARED (Guard 2 #6) -
 cases=$((cases + 1))
 R10_CACHE="$TESTROOT/r10-cache"
-assert_fixture_dir "$R10_CACHE"
-mkdir -p "$R10_CACHE"
+R10_SEEDED="$(seed_valid_sel "$R2_DIR" "scripts/test-all.sh" "$R10_CACHE")"
 R10_OUT="$TESTROOT/r10.out"; R10_ERR="$TESTROOT/r10.err"
 _r10_rc=0
-( cd "$R2_DIR" && env $ENV_SCRUB SOLEUR_DISABLE_SESSION_STATE=1 SOLEUR_SELECTION_CACHE_DIR="$R10_CACHE" \
+( cd "$R2_DIR" && env "${ENV_SCRUB[@]}" SOLEUR_DISABLE_SESSION_STATE=1 SOLEUR_SELECTION_CACHE_DIR="$R10_CACHE" \
     bash "$R2_DIR/scripts/test-all.sh" --print-selection --paths=scripts/test-all.sh ) >"$R10_OUT" 2>"$R10_ERR" || _r10_rc=$?
-_r10_files="$(find "$R10_CACHE" -name '*.sel' 2>/dev/null || true)"
-if (( _r10_rc == 0 )) \
+# Also test pre-warmed cache for README.md when _MIN_ALWAYS_ON_DECLARED floor is breached (must refuse rc=4, never serve cache!)
+R10_CACHE2="$TESTROOT/r10-cache2"
+R10_SEEDED2="$(seed_valid_sel "$R2_DIR" "README.md" "$R10_CACHE2")"
+_r10_rc2=0
+( cd "$R2_DIR" && env "${ENV_SCRUB[@]}" SOLEUR_DISABLE_SESSION_STATE=1 SOLEUR_SELECTION_CACHE_DIR="$R10_CACHE2" MINI_MIN_ALWAYS_ON=99 \
+    bash "$R2_DIR/scripts/test-all.sh" --print-selection --paths=README.md ) >"$TESTROOT/r10b.out" 2>"$TESTROOT/r10b.err" || _r10_rc2=$?
+if [[ -f "$R10_SEEDED" && -f "$R10_SEEDED2" ]] && (( _r10_rc == 0 && _r10_rc2 == 4 )) \
    && grep -qE '^AFFECTED_FALLBACK[[:space:]]+reason=runner-changed$' "$R10_OUT" \
-   && [[ -z "$_r10_files" ]]; then
-  pass "10: runner-changed fallback fires before selection cache and stores zero .sel files"
+   && ! grep -q '^SELECTION_CACHE' "$R10_ERR" \
+   && grep -qE '^AFFECTED_UNRESOLVED[[:space:]]+reason=below-floor' "$TESTROOT/r10b.out" \
+   && ! grep -q '^SELECTION_CACHE' "$TESTROOT/r10b.err"; then
+  pass "10: pre-warmed caches never bypass runner-changed fallback or _MIN_ALWAYS_ON_DECLARED floor refusal"
 else
-  fail "10: rc=$_r10_rc files=[$_r10_files] out=[$(cat "$R10_OUT")] err=[$(cat "$R10_ERR")]"
+  fail "10: rc=$_r10_rc rc2=$_r10_rc2 out1=[$(cat "$R10_OUT")] out2=[$(cat "$TESTROOT/r10b.out")]"
 fi
 
 # ---- Row 11: Kill switches (SOLEUR_SELECTION_CACHE=0 and SOLEUR_AFFECTED_DERIVE_CACHE=0) ------------
 cases=$((cases + 1))
-_r11a_rc=0; ( cd "$R2_DIR" && env $ENV_SCRUB SOLEUR_DISABLE_SESSION_STATE=1 SOLEUR_SELECTION_CACHE=0 \
+_r11a_rc=0; ( cd "$R2_DIR" && env "${ENV_SCRUB[@]}" SOLEUR_DISABLE_SESSION_STATE=1 SOLEUR_SELECTION_CACHE=0 \
     bash "$R2_DIR/scripts/test-all.sh" --print-selection --paths=README.md ) >"$TESTROOT/r11a.out" 2>"$TESTROOT/r11a.err" || _r11a_rc=$?
-_r11b_rc=0; ( cd "$R2_DIR" && env $ENV_SCRUB SOLEUR_DISABLE_SESSION_STATE=1 SOLEUR_AFFECTED_DERIVE_CACHE=0 \
+_r11b_rc=0; ( cd "$R2_DIR" && env "${ENV_SCRUB[@]}" SOLEUR_DISABLE_SESSION_STATE=1 SOLEUR_AFFECTED_DERIVE_CACHE=0 \
     bash "$R2_DIR/scripts/test-all.sh" --print-selection --paths=README.md ) >"$TESTROOT/r11b.out" 2>"$TESTROOT/r11b.err" || _r11b_rc=$?
 if (( _r11a_rc == 0 && _r11b_rc == 0 )) \
    && cmp -s "$R2_OUT1" "$TESTROOT/r11a.out" \
    && cmp -s "$R2_OUT1" "$TESTROOT/r11b.out" \
-   && grep -qE '^SELECTION_CACHE[[:space:]]+state=off' "$TESTROOT/r11a.err" \
-   && grep -qE '^SELECTION_CACHE[[:space:]]+state=off' "$TESTROOT/r11b.err"; then
+   && grep -qE '^SELECTION_CACHE[[:space:]]+state=off[[:space:]]+reason=disabled$' "$TESTROOT/r11a.err" \
+   && grep -qE '^SELECTION_CACHE[[:space:]]+state=off[[:space:]]+reason=disabled$' "$TESTROOT/r11b.err"; then
   pass "11: SOLEUR_SELECTION_CACHE=0 and SOLEUR_AFFECTED_DERIVE_CACHE=0 bypass cache (state=off)"
 else
   fail "11: rc_a=$_r11a_rc rc_b=$_r11b_rc err_a=[$(cat "$TESTROOT/r11a.err")] err_b=[$(cat "$TESTROOT/r11b.err")]"
@@ -457,12 +513,13 @@ assert_fixture_dir "$R12_CACHE"
 mkdir -p "$R12_CACHE"
 chmod 500 "$R12_CACHE"
 _r12_rc=0
-( cd "$R2_DIR" && env $ENV_SCRUB SOLEUR_DISABLE_SESSION_STATE=1 SOLEUR_SELECTION_CACHE_DIR="$R12_CACHE" \
+( cd "$R2_DIR" && env "${ENV_SCRUB[@]}" SOLEUR_DISABLE_SESSION_STATE=1 SOLEUR_SELECTION_CACHE_DIR="$R12_CACHE" \
     bash "$R2_DIR/scripts/test-all.sh" --print-selection --paths=README.md ) >"$TESTROOT/r12.out" 2>"$TESTROOT/r12.err" || _r12_rc=$?
 chmod 700 "$R12_CACHE"
 _r12_notes=$(grep -c '^\[selection-cache\]' "$TESTROOT/r12.err" 2>/dev/null || true)
 if (( _r12_rc == 0 )) && cmp -s "$R2_OUT1" "$TESTROOT/r12.out" \
-   && grep -q 'stored=0' "$TESTROOT/r12.err" && (( _r12_notes == 1 )); then
+   && grep -qE '^SELECTION_CACHE[[:space:]]+state=on[[:space:]]+result=miss[[:space:]]+stored=0[[:space:]]+reason=unwritable' "$TESTROOT/r12.err" \
+   && (( _r12_notes == 1 )); then
   pass "12: read-only cache dir degrades advisably (rc=0, byte-identical stdout, stored=0, notes=$_r12_notes)"
 else
   fail "12: rc=$_r12_rc notes=$_r12_notes err=[$(cat "$TESTROOT/r12.err")]"
@@ -473,46 +530,53 @@ cases=$((cases + 1))
 R13_CACHE="$TESTROOT/r13-cache"
 assert_fixture_dir "$R13_CACHE"
 mkdir -p "$R13_CACHE"
-# Unit-drive _sc_store directly after dirtying R2_WT between _sc_init/_sc_key and _sc_store.
 _r13_rc=0
 _r13_err="$TESTROOT/r13.err"
 (
   cd "$R2_WT" || exit 2
   set -uo pipefail
   # shellcheck source=/dev/null
-  source "$CACHELIB" || exit 2
+  source "$R2_WT/scripts/lib/test-selection-cache.sh" || exit 2
+  # shellcheck disable=SC2034 # consumed by sourced _sc_try_serve/_sc_store
   _PRINT_SELECTION=1; _PRINT_PATHS_REQ=1; _PRINT_PATHS="README.md"
+  # shellcheck disable=SC2034
   TEST_GROUP="all"; _PRINT_AFFECTED=0; _FULL_GATE=0; _AFF_SCOPE="branch"
-  _aff_fallback=""; _aff_ready=1; _aff_ordinal=1; _aff_selected=1; _aff_cmd_records=1
-  _aff_n_always=1; _aff_n_edge=0
-  _aff_label=( "" "always-a" ); _aff_sel=( "" "1" ); _aff_cls=( "" "always_on" ); _aff_edges=( "" "" )
+  # shellcheck disable=SC2034
+  _aff_fallback=""; _aff_ready=1; _aff_cmd_records=1
+  # shellcheck disable=SC2329 # invoked indirectly by sourced _sc_store
+  _aff_print_selection_stream() {
+    printf 'AFFECTED_SELECTED\talways-a\t1\talways_on\t\n'
+    printf 'AFFECTED_SUMMARY selected=1 of=1 always_on=1 edge=0 fallback=none\n'
+  }
   export SOLEUR_SELECTION_CACHE_DIR="$R13_CACHE"
+  # shellcheck disable=SC2034
   _SC_RUNNER="$R2_WT/scripts/test-all.sh"
   _sc_try_serve >/dev/null || true
-  # Mutate the worktree mid-flight before _sc_store runs!
   printf 'mid-flight\n' > "$R2_WT/toctou-dirty.txt"
   _sc_store
 ) 2>"$_r13_err" || _r13_rc=$?
 rm -f "$R2_WT/toctou-dirty.txt"
 _r13_files="$(find "$R13_CACHE" -type f 2>/dev/null || true)"
-if (( _r13_rc == 0 )) && [[ -z "$_r13_files" ]] && grep -q 'stored=0' "$_r13_err"; then
-  pass "13: mid-flight worktree dirtying before _sc_store aborts commit (stored=0, zero .sel or .tmp files)"
+if (( _r13_rc == 0 )) && [[ -z "$_r13_files" ]] \
+   && grep -qE '^SELECTION_CACHE[[:space:]]+state=on[[:space:]]+result=miss[[:space:]]+stored=0[[:space:]]+reason=toctou' "$_r13_err"; then
+  pass "13: mid-flight worktree dirtying before _sc_store aborts commit (stored=0 reason=toctou, zero .sel or .tmp files)"
 else
   fail "13: rc=$_r13_rc files=[$_r13_files] err=[$(cat "$_r13_err")]"
 fi
 
-# ---- Row 14: affected-prepass-bench.sh protects ADR-242 Decision 16 (SOLEUR_SELECTION_CACHE=0) ------
+# ---- Row 14: affected-prepass-bench.sh protects ADR-242 Decision 16 (comment-stripped anchor) -------
 cases=$((cases + 1))
-if grep -qE 'SOLEUR_SELECTION_CACHE["'\'']?\]?[[:space:]]*=[[:space:]]*["'\'']?0' "$BENCH"; then
+_r14_code="$TESTROOT/r14-bench.sh"
+awk '!/^[[:space:]]*#/' "$BENCH" > "$_r14_code"
+if grep -qE '^[[:space:]]*env\["SOLEUR_SELECTION_CACHE"\][[:space:]]*=[[:space:]]*"0"' "$_r14_code"; then
   pass "14: affected-prepass-bench.sh disables selection cache (SOLEUR_SELECTION_CACHE=0) in run_timed"
 else
-  fail "14: affected-prepass-bench.sh missing SOLEUR_SELECTION_CACHE=0"
+  fail "14: affected-prepass-bench.sh missing SOLEUR_SELECTION_CACHE=0 assignment"
 fi
 
 # ---- Row 15 (Guard 3): test-affected-kb-consumers.test.sh signal-exit traps -------------------------
 cases=$((cases + 1))
 R15_FAIL=""
-# Extract the exact cleanup + trap lines right below `assert_fixture_dir "$TESTROOT"` from the live suite.
 R15_TRAP_SNIP="$TESTROOT/r15-traps.sh"
 awk '
   /^assert_fixture_dir "\$TESTROOT"$/ { in_blk=1; next }
@@ -542,26 +606,37 @@ SH
     cat >> "$_r15_script" <<'SH'
 printf 'ready\n' > "$READY"
 sleep 10 &
-wait $! || true
+_sp=$!
+wait "$_sp" || true
 printf 'CONTINUED_AFTER_SIGNAL\n'
 SH
-    # Launch via Python (not bash `&`) so POSIX async-list SIGINT=SIG_IGN does not mask INT.
     _r15_rc=0
     python3 - "$_r15_script" "$_r15_root" "$_r15_ready" "$_r15_out" "$_sig" <<'PY' || _r15_rc=$?
 import os, signal, subprocess, sys, time
 script, root, ready, out_p, sig_name = sys.argv[1:6]
 sig = getattr(signal, "SIG" + sig_name)
 with open(out_p, "wb") as o:
-    p = subprocess.Popen(["bash", script, root, ready], stdout=o, stderr=subprocess.STDOUT)
+    p = subprocess.Popen(["bash", script, root, ready], stdout=o, stderr=subprocess.STDOUT, start_new_session=True)
+    ready_ok = False
     for _ in range(50):
         if os.path.exists(ready):
+            ready_ok = True
             break
         time.sleep(0.1)
+    if not ready_ok:
+        os.killpg(p.pid, signal.SIGKILL)
+        p.wait()
+        sys.exit(97)
     p.send_signal(sig)
     rc = p.wait(timeout=10)
+    # Clean up the fixture's background sleep in the isolated process group.
+    try:
+        os.killpg(p.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
 sys.exit(rc if rc >= 0 else 128 - rc)
 PY
-    if (( _r15_rc != _want )) || [[ -d "$_r15_root" ]] || grep -q 'CONTINUED_AFTER_SIGNAL' "$_r15_out"; then
+    if (( _r15_rc != _want )) || [[ -d "$_r15_root" ]] || grep -q '^CONTINUED_AFTER_SIGNAL$' "$_r15_out"; then
       R15_FAIL="${R15_FAIL}${_sig}(rc=$_r15_rc,want=$_want,dir=$([[ -d "$_r15_root" ]] && echo exists || echo gone),out=$(cat "$_r15_out")) "
     fi
   done
@@ -572,17 +647,15 @@ else
   fail "15: signal-exit trap failures: $R15_FAIL"
 fi
 
-# ---- Row 16 (Guard 3): --print-selection watchdog kills stalled run under verified masked SIGTERM ---
+# ---- Row 16 (Guard 3): --print-selection watchdog kills stalled run + grandchild under masked SIGTERM
 cases=$((cases + 1))
 R16_OUT="$TESTROOT/r16.out"; R16_ERR="$TESTROOT/r16.err"
 _r16_t0="$(date +%s)"
 _r16_rc=0
 python3 - "$R2_DIR" "$R16_OUT" "$R16_ERR" <<'PY' || _r16_rc=$?
-import os, signal, subprocess, sys
+import os, signal, subprocess, sys, time
 repo, out_p, err_p = sys.argv[1:4]
-# Block SIGTERM in this process so the child inherits SIGTERM masked (SigBlk bit 15 = 0x4000).
 signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTERM})
-# Verify SigBlk actually masks bit 15 (SIGTERM) before spawning (Guard 3 mutation row 5).
 sigblk_hex = None
 with open("/proc/self/status", "r", encoding="utf-8") as f:
     for ln in f:
@@ -592,10 +665,14 @@ with open("/proc/self/status", "r", encoding="utf-8") as f:
 if sigblk_hex is None or (int(sigblk_hex, 16) & (1 << (signal.SIGTERM - 1))) == 0:
     sys.stderr.write(f"FATAL: SigBlk did not mask SIGTERM (got {sigblk_hex})\n")
     sys.exit(99)
-env = {k: v for k, v in os.environ.items() if k not in (
-    "CI", "TEST_GROUP", "SOLEUR_TEST_FORCE_ALL", "SOLEUR_AFFECTED_DERIVE_CACHE",
-    "SOLEUR_SELECTION_CACHE", "SOLEUR_SELECTION_CACHE_DIR", "SOLEUR_ENUM_DEADLINE_S"
-)}
+drop = {
+    "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR",
+    "CI", "TEST_GROUP", "SCRIPTS_SHARD", "VITEST_SHARD", "GLOBIGNORE", "BASH_ENV",
+    "_ENUM_WD_PID", "SOLEUR_TEST_FORCE_ALL", "SOLEUR_INCIDENT_SKIP",
+    "SOLEUR_AFFECTED_DERIVE_CACHE", "SOLEUR_SELECTION_CACHE",
+    "SOLEUR_SELECTION_CACHE_DIR", "SOLEUR_ENUM_DEADLINE_S",
+}
+env = {k: v for k, v in os.environ.items() if k not in drop}
 env["SOLEUR_DISABLE_SESSION_STATE"] = "1"
 env["SOLEUR_SELECTION_CACHE"] = "0"
 env["SOLEUR_ENUM_DEADLINE_S"] = "2"
@@ -603,49 +680,97 @@ env["MINI_PARENT_SLEEP"] = "120"
 with open(out_p, "wb") as o, open(err_p, "wb") as e:
     p = subprocess.Popen(
         ["bash", os.path.join(repo, "scripts/test-all.sh"), "--print-selection", "--paths=README.md"],
-        cwd=repo, stdout=o, stderr=e, env=env
+        cwd=repo, stdout=o, stderr=e, env=env, start_new_session=True
     )
     try:
         rc = p.wait(timeout=25)
     except subprocess.TimeoutExpired:
-        p.kill()
+        os.killpg(p.pid, signal.SIGKILL)
         p.wait()
         sys.exit(124)
-sys.exit(0 if rc != 0 else 88)
+# Verify SIGKILL terminated the parent (rc == -9) and no grandchild survives in its process group.
+time.sleep(0.2)
+pg_alive = False
+try:
+    os.killpg(p.pid, 0)
+    pg_alive = True
+    os.killpg(p.pid, signal.SIGKILL)
+except ProcessLookupError:
+    pg_alive = False
+if rc != -signal.SIGKILL:
+    sys.stderr.write(f"expected rc={-signal.SIGKILL}, got {rc}\n")
+    sys.exit(88)
+if pg_alive:
+    sys.stderr.write("grandchild process survived watchdog SIGKILL\n")
+    sys.exit(89)
+sys.exit(0)
 PY
 _r16_dt=$(( $(date +%s) - _r16_t0 ))
-if (( _r16_rc == 0 && _r16_dt < 25 )) && grep -q 'ERROR: enumerate deadline exceeded' "$R16_ERR"; then
-  pass "16: --print-selection watchdog killed stalled run under masked SIGTERM in ${_r16_dt}s (< 25s)"
+if (( _r16_rc == 0 && _r16_dt < 25 )) && grep -q '^ERROR: enumerate deadline exceeded' "$R16_ERR"; then
+  pass "16: --print-selection watchdog SIGKILLed stalled run + grandchildren under masked SIGTERM in ${_r16_dt}s (< 25s)"
 else
   fail "16: rc=$_r16_rc dt=${_r16_dt}s err=[$(cat "$R16_ERR")] out=[$(cat "$R16_OUT")]"
 fi
 
-# ---- Row 17 (Guard 3): clean disarm on normal --print-selection captured in $() ---------------------
+# ---- Row 17 (Guard 3): _provisional_scratch_exit disarms _ENUM_WD_PID & clean $() capture -----------
 cases=$((cases + 1))
 _r17_t0="$(date +%s)"
 _r17_rc=0
 _r17_cap=""
-_r17_cap="$(cd "$R2_DIR" && env $ENV_SCRUB SOLEUR_DISABLE_SESSION_STATE=1 SOLEUR_ENUM_DEADLINE_S=30 \
+_r17_cap="$(cd "$R2_DIR" && env "${ENV_SCRUB[@]}" SOLEUR_DISABLE_SESSION_STATE=1 SOLEUR_ENUM_DEADLINE_S=30 \
     bash "$R2_DIR/scripts/test-all.sh" --print-selection --paths=README.md 2>/dev/null)" || _r17_rc=$?
 _r17_dt=$(( $(date +%s) - _r17_t0 ))
-if (( _r17_rc == 0 && _r17_dt < 15 )) && grep -q 'AFFECTED_SUMMARY' <<<"$_r17_cap"; then
-  pass "17: normal --print-selection captured via \$() disarms watchdog cleanly in ${_r17_dt}s (< 15s, deadline=30s)"
+_r17_code="$TESTROOT/r17-runner.sh"
+awk '!/^[[:space:]]*#/' "$RUNNER" > "$_r17_code"
+if (( _r17_rc == 0 && _r17_dt < 15 )) \
+   && grep -qE '^AFFECTED_SUMMARY selected=' <<<"$_r17_cap" \
+   && grep -qE '^_provisional_scratch_exit\(\)[[:space:]]*\{.*_enum_wd_disarm.*\}' "$_r17_code" \
+   && grep -qE '^trap _provisional_scratch_exit EXIT$' "$_r17_code"; then
+  pass "17: _provisional_scratch_exit invokes _enum_wd_disarm (keeping EXIT anchor intact) and \$() capture finishes in ${_r17_dt}s"
 else
   fail "17: rc=$_r17_rc dt=${_r17_dt}s cap=[$_r17_cap]"
 fi
 
-# ---- Row 18: test-affected-kb-consumers.test.sh Row 1 captures stderr & surfaces SELECTION_CACHE ----
+# ---- Row 18: test-affected-kb-consumers.test.sh Row 1 captures stderr & parses SELECTION_CACHE ------
 cases=$((cases + 1))
-if grep -q 'rows\.err' "$KB_SUITE" && grep -q 'SELECTION_CACHE' "$KB_SUITE"; then
-  pass "18: test-affected-kb-consumers.test.sh captures Row 1 stderr to rows.err and surfaces SELECTION_CACHE"
+_r18_code="$TESTROOT/r18-kb.sh"
+awk '!/^[[:space:]]*#/' "$KB_SUITE" > "$_r18_code"
+if grep -qE 'ROWS_ERR="\$TESTROOT/rows\.err"' "$_r18_code" \
+   && grep -qE 'awk .*SELECTION_CACHE.*"\$ROWS_ERR"' "$_r18_code"; then
+  pass "18: test-affected-kb-consumers.test.sh captures Row 1 stderr to rows.err and parses SELECTION_CACHE"
 else
-  fail "18: test-affected-kb-consumers.test.sh does not capture rows.err / SELECTION_CACHE"
+  fail "18: test-affected-kb-consumers.test.sh missing ROWS_ERR / SELECTION_CACHE parser"
+fi
+
+# ---- Row 19 (Structural P2-2): gitignored *.test.sh matching SUITE_GLOBS bypasses cache -------------
+cases=$((cases + 1))
+R19_DIR="$TESTROOT/r19"
+make_mini_repo "$R19_DIR"
+printf 'scripts/ignored-*.test.sh\n' >> "$R19_DIR/.gitignore"
+g "$R19_DIR" add .gitignore
+g "$R19_DIR" commit -qm "ignore pattern"
+# Warm cache cleanly first
+_r19_rc1=0
+( cd "$R19_DIR" && env "${ENV_SCRUB[@]}" SOLEUR_DISABLE_SESSION_STATE=1 \
+    bash "$R19_DIR/scripts/test-all.sh" --print-selection --paths=README.md ) >"$TESTROOT/r19-1.out" 2>"$TESTROOT/r19-1.err" || _r19_rc1=$?
+# Plant a gitignored *.test.sh file matching SUITE_GLOBS
+printf '#!/usr/bin/env bash\nexit 0\n' > "$R19_DIR/scripts/ignored-extra.test.sh"
+_r19_rc2=0
+( cd "$R19_DIR" && env "${ENV_SCRUB[@]}" SOLEUR_DISABLE_SESSION_STATE=1 \
+    bash "$R19_DIR/scripts/test-all.sh" --print-selection --paths=README.md ) >"$TESTROOT/r19-2.out" 2>"$TESTROOT/r19-2.err" || _r19_rc2=$?
+rm -f "$R19_DIR/scripts/ignored-extra.test.sh"
+if (( _r19_rc1 == 0 && _r19_rc2 == 0 )) \
+   && grep -qE '^SELECTION_CACHE[[:space:]]+state=on[[:space:]]+result=miss[[:space:]]+stored=1' "$TESTROOT/r19-1.err" \
+   && grep -qE '^SELECTION_CACHE[[:space:]]+state=on[[:space:]]+result=skip[[:space:]]+reason=dirty-tree$' "$TESTROOT/r19-2.err"; then
+  pass "19: gitignored *.test.sh matching SUITE_GLOBS bypasses selection cache (result=skip reason=dirty-tree)"
+else
+  fail "19: rc1=$_r19_rc1 rc2=$_r19_rc2 err1=[$(cat "$TESTROOT/r19-1.err")] err2=[$(cat "$TESTROOT/r19-2.err")]"
 fi
 
 printf '\n=== Results: %s passed, %s failed (%s cases) ===\n' "$PASS" "$FAIL" "$cases"
 
 # ANTI-VACUITY FLOOR (AP-023) — call-site `cases` count; raise in lockstep when adding rows.
-MIN_CASES=18
+MIN_CASES=19
 if (( cases < MIN_CASES )); then
   printf 'FAIL: only %s cases ran (expected >= %s)\n' "$cases" "$MIN_CASES" >&2
   exit 1
