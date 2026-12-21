@@ -668,6 +668,12 @@ SH
 import os, signal, subprocess, sys, time
 script, root, ready, out_p, sig_name = sys.argv[1:6]
 sig = getattr(signal, "SIG" + sig_name)
+# Reset inherited SIG_IGN / masks (e.g. when the test suite itself is launched via
+# `setsid nohup ... &` in ready-ratchet-lane-launch): POSIX bash refuses to trap
+# a signal that was ignored on entry.
+for s in (signal.SIGINT, signal.SIGHUP, signal.SIGTERM):
+    signal.signal(s, signal.SIG_DFL)
+signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGINT, signal.SIGHUP, signal.SIGTERM})
 with open(out_p, "wb") as o:
     p = subprocess.Popen(["bash", script, root, ready], stdout=o, stderr=subprocess.STDOUT, start_new_session=True)
     try:
