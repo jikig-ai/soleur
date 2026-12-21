@@ -356,10 +356,16 @@ build_fx "$TMP/e1" 25 40 0 0 "" none; expect "missing suite-timings artifact evi
 # strict name selector, the hostile branch, the unpriced gated label, the wall deadline ---------------------
 build_fx "$TMP/m11" 25 40 0 0 "" full 15
                                     expect "15 suite-timings artifacts per run (the real shape at K=12+3, 16 reads/run): 20 fully evidenced under the 320 cap — the old 60 cap starved this to ~5" 0 "qualifying_runs=25 evidenced_runs=20" "$TMP/m11"
+# The dedupe oracle is the same fixture with ONE artifact per run, not a literal copied from the committed prices: a
+# re-price moves both sides together, and a broken dedupe still reads 15x on the m11 side only (#14159 PR 2 review).
+build_fx "$TMP/m1" 25 40 0 0 "" full 1
+out1="$(env FX="$TMP/m1" PATH="$TMP/bin:$PATH" GH_TOKEN=x bash "$PROBE" 2>&1)"; rc1=$?
+v1="$(printf '%s\n' "$out1" | sed -n 's/^realized_saving_min=\([0-9.]*\) .*/\1/p')"
 out="$(env FX="$TMP/m11" PATH="$TMP/bin:$PATH" GH_TOKEN=x bash "$PROBE" 2>&1)"; rc=$?
-if [[ "$rc" == 0 && "$out" == *"realized_saving_min=55.5"* && "$out" == *"unpriced=apps/web-platform [unit]"* ]]; then
-  pass "15-artifact fixture: cross-artifact dedupe holds (the m11 value, not 15x it) and the unpriced gated label is named on the status line"
-else fail "multi-artifact dedupe/unpriced: rc=$rc: $(printf '%s' "$out" | head -3 | tr '\n' '|')"; fi
+v15="$(printf '%s\n' "$out" | sed -n 's/^realized_saving_min=\([0-9.]*\) .*/\1/p')"
+if [[ "$v1" =~ ^[0-9]+\.[0-9]$ && "$v1" != "0.0" && "$v15" == "$v1" && "$rc" == "$rc1" && "$out" == *"unpriced=apps/web-platform [unit]"* ]]; then
+  pass "15-artifact fixture: cross-artifact dedupe holds (realized_saving_min=$v15 equals the 1-artifact value, not 15x it) and the unpriced gated label is named on the status line"
+else fail "multi-artifact dedupe/unpriced: 1-artifact=$v1 (rc=$rc1) 15-artifact=$v15 (rc=$rc): $(printf '%s' "$out" | head -3 | tr '\n' '|')"; fi
 build_fx "$TMP/dx" 25 40 0 0 "" full 2
 mkdir -p "$TMP/dx/zd1" "$TMP/dx/zd2"
 # one gated label priced twice in a run — once inside a single artifact and once across two artifacts: dedupe must
@@ -370,7 +376,16 @@ for i in $(seq 1 25); do
   ( cd "$TMP/dx/zd1" && zip -q "$TMP/dx/art-$((5000 + i * 100 + 1)).zip" suite-timings.tsv )
   ( cd "$TMP/dx/zd2" && zip -q "$TMP/dx/art-$((5000 + i * 100 + 2)).zip" suite-timings.tsv )
 done
-expect "a skip=relevance row priced in two of a run's artifacts (or twice in one) counts once" 0 "realized_saving_min=22.4" "$TMP/dx"
+# b+c+d counted once, priced here from the committed tables by the probe's documented rule (ms/60000 at %.4f per
+# label, summed, %.1f), so a re-price never re-pins this row; the rc follows the 20-min bar rather than assuming it.
+dx_want="$(awk -F'\t' '$2 ~ /^[0-9]+$/ { p[$1] = $2 / 60000 }
+  END { n = split("scripts/test-all-affected-b scripts/test-all-affected-c scripts/test-all-affected-d", L, " ")
+        for (i = 1; i <= n; i++) { if (!(L[i] in p)) exit 1; s += sprintf("%.4f", p[L[i]]) }
+        printf "%.1f", s }' "$REPO_ROOT/scripts/suite-durations.tsv" "$REPO_ROOT/scripts/suite-durations-heavy.tsv")" || dx_want=""
+if [[ "$dx_want" =~ ^[0-9]+\.[0-9]$ ]]; then
+  dx_rc=1; awk -v m="$dx_want" 'BEGIN { exit !(m >= 20) }' && dx_rc=0
+  expect "a skip=relevance row priced in two of a run's artifacts (or twice in one) counts once (b+c+d=$dx_want)" "$dx_rc" "realized_saving_min=$dx_want " "$TMP/dx"
+else fail "dx oracle: b, c or d is unpriced in the committed durations tables (got '$dx_want')"; fi
 build_fx "$TMP/t1" 25 40; rm -f "$TMP/t1/arts-1.json"
                                     expect "a failed artifact LISTING is CANNOT ESTABLISH, never folded into evidence_absent" 3 "CANNOT ESTABLISH" "$TMP/t1"
 build_fx "$TMP/n1" 25 40; for i in $(seq 1 25); do printf '{"artifacts":[{"id":%s,"name":"suite-timings-ts"}]}' "$((5000 + i))" > "$TMP/n1/arts-$i.json"; done
