@@ -12,7 +12,7 @@ Issue: #13881 (Closes #13881 in PR body). CTO rulings: `decision-challenges.md` 
 
 ## 2. Re-price the row (commit B), runbook "Re-price one row from merge_group medians"
 
-- [x] 2.1 Step 1 (scratch `$WORK`): newest 5 green artifact-bearing `merge_group` runs, generator median for `tests/scripts/no-tofu-ssh-mutation`, plus per-run values (need at least 3 non-zero). Do not reuse 39252 or 44272 (CTO Q2).
+- [x] 2.1 Step 1 (scratch `$WORK`): newest 5 green artifact-bearing `merge_group` runs, generator median for `tests/scripts/no-tofu-ssh-mutation`, plus per-run values (need at least 3 non-zero). Do not reuse 39252 or 44272 (CTO Q2). Result: the work-time window returned the same five runs as at plan time, so the re-measured median is again 39252 (review PAT-2).
 - [x] 2.2 Step 2: edit only the ms field of the row in `scripts/suite-durations.tsv`. The runbook `diff` must print nothing.
 - [x] 2.3 Step 3: scratch drift gate vs merge-base. Expect exit 0 and `0 moved`. Any violation means stop; never use `--allow-growth`.
 - [x] 2.4 Step 4: `python3 scripts/regenerate-shard-manifest.py --incremental --durations scripts/suite-durations.tsv --write`. Expect `already in parity — untouched` and `0 moved`, with an empty manifest diff.

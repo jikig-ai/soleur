@@ -189,7 +189,7 @@ consumer can still pin a sum of several rows, which no grep for the old value fi
 
 ### Derived expectations (plan time; recompute at work time)
 
-- Leg 7 committed weight goes from ~1494531 to ~1196081 ms, inside the current 850509..1730162 leg range.
+- Leg 7 committed weight goes from ~1494531 to ~1196081 ms, inside the current 850509..1730162 leg range. (Review PAT-1: 1730162 was leg 6 before the probe row was removed; at the PR head the upper bound is 1728416. The conclusion holds.)
   No leg gate asserts spread (`grep -i spread` on the manifest and corpus suites is empty). Not repacked (CTO Q4).
 - `default-weight-ms` stays `1740`. The median of the 847 `measured` rows is 1740 both before and after.
   Floor rows do not enter the median, so removing the `1746 floor` row does not move it either.
