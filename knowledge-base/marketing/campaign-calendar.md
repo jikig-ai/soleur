@@ -1,5 +1,5 @@
 ---
-last_updated: 2026-12-12
+last_updated: 2026-12-19
 ---
 
 # Campaign Calendar
@@ -30,6 +30,12 @@ Rolling view of content distributions. Auto-generated from `distribution-content
 | Title | Type | Original Date | Channels | Status |
 |-------|------|---------------|----------|--------|
 | AI Agent Platform vs. AI Organization: Which One Runs Your Company? | pillar | 2026-12-08 | discord, x, bluesky, linkedin-company | stale |
+
+## Draft
+
+| Title | Type | Publish Date | Channels | Status |
+|-------|------|--------------|----------|--------|
+| A Static Scanner Can Pin a Corpus, Not Prove Runtime Confinement (#14410) | engineering-deep-dive | 2026-12-23 (tentative; reset after merge and exact-head verification) | github, discord, bluesky, hackernews | draft |
 
 ## Stale Draft — needs approval
 

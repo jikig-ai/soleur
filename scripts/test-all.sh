@@ -6818,6 +6818,10 @@ if want_scripts; then
   # transaction rows carry measurements.{lcp,fcp,cls,inp,ttfb}. Explicit
   # run_suite — scripts/followthroughs/ is covered by no glob here.
   run_suite "scripts/cwv-field-rum-9178" bash scripts/followthroughs/cwv-field-rum-9178.test.sh
+  # #14247 Sentry organization events dataset migration pins. Both suites are explicit:
+  # neither scripts/*.test.sh nor scripts/followthroughs/*.test.sh is auto-discovered here.
+  run_suite "scripts/sentry-events-dataset-pins" bash scripts/sentry-events-dataset-pins.test.sh
+  run_suite "scripts/dashboard-cold-tiers-8978" bash scripts/followthroughs/dashboard-cold-tiers-8978.test.sh
   # #8743: exit-code harness for the web-2 plugin-seed (fchmodat2) soak probe.
   # Registered explicitly — scripts/followthroughs/*.test.sh is not in SUITE_GLOBS,
   # and this probe's exit 0 auto-closes the tracker. The load-bearing arms are the
