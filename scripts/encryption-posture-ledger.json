@@ -626,7 +626,7 @@
     "mechanism": "app-layer-envelope:aes-256-gcm-hkdf-sha256",
     "evidence": "apps/web-platform/server/byok.ts:const ALGORITHM = \"aes-256-gcm\" && hkdfSync(\"sha256\", && createCipheriv(ALGORITHM, key, iv, { authTagLength: 16 }) && BYOK_ENVELOPE_MAGIC && cipher.setAAD(header) && decipher.setAAD(header) && inspectByokEnvelope(encrypted) && hasByokEnvelopeMagic(encrypted)",
     "defends_against": "a Supabase database dump or SQL read without the Doppler-held 256-bit BYOK_ENCRYPTION_KEY, plus header tampering or algorithm confusion on SBYK-versioned rows; AES-256-GCM + HKDF-SHA256 provides ~128-bit post-quantum symmetric security under Grover",
-    "does_not_defend": "a compromised web-platform container holding BYOK_ENCRYPTION_KEY in process memory, V8 string internment after buffer-to-string conversion for SDK calls, or single-master-key rotation without KMS envelope versioning (tracked #2612); SBYK envelope writer stays gated behind BYOK_ENVELOPE_V1=1 for one release cycle (expand/contract rollout, #13772; default-ON activation tracked #14019)",
+    "does_not_defend": "a compromised web-platform container holding BYOK_ENCRYPTION_KEY in process memory, V8 string internment after buffer-to-string conversion for SDK calls, or single-master-key rotation without KMS envelope versioning (tracked #2612); pre-existing unprefixed rows (legacy v1 and pre-#14019 v2) remain unprefixed without SBYK AAD header authentication until re-saved, lazily migrated, or rotated",
     "disclosed_as": "docs/legal/privacy-policy.md:User API keys are encrypted using AES-256-GCM before storage",
     "live_verification": "unavailable:code-verified app-layer envelope; master-key KMS envelope tracked #2612",
     "symmetric_key_bits": 256,

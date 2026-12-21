@@ -19,22 +19,14 @@ const DEV_MASTER_KEY = Buffer.from(
   "hex",
 );
 
-let origByokEnvelopeV1: string | undefined;
 let origByokEncryptionKey: string | undefined;
 
 beforeEach(() => {
-  origByokEnvelopeV1 = process.env.BYOK_ENVELOPE_V1;
   origByokEncryptionKey = process.env.BYOK_ENCRYPTION_KEY;
-  delete process.env.BYOK_ENVELOPE_V1;
   delete process.env.BYOK_ENCRYPTION_KEY;
 });
 
 afterEach(() => {
-  if (origByokEnvelopeV1 === undefined) {
-    delete process.env.BYOK_ENVELOPE_V1;
-  } else {
-    process.env.BYOK_ENVELOPE_V1 = origByokEnvelopeV1;
-  }
   if (origByokEncryptionKey === undefined) {
     delete process.env.BYOK_ENCRYPTION_KEY;
   } else {
@@ -141,7 +133,6 @@ describe("legacy decryption (v1 migration path)", () => {
   });
 
   test("decryptKeyLegacy rejects SBYK-versioned envelopes fail-closed", () => {
-    process.env.BYOK_ENVELOPE_V1 = "1";
     const { encrypted, iv, tag } = encryptKey(
       "sk-ant-api03-versioned-secret",
       TEST_USER_A,
@@ -171,25 +162,7 @@ describe("BYOK versioned envelope (SBYK)", () => {
     expect(Object.isFrozen(BYOK_ENVELOPE_ALGORITHMS)).toBe(true);
   });
 
-  test("expand-phase default (BYOK_ENVELOPE_V1 unset, '0', or 'true') emits unprefixed ciphertext", () => {
-    for (const flagVal of [undefined, "0", "true"]) {
-      if (flagVal === undefined) {
-        delete process.env.BYOK_ENVELOPE_V1;
-      } else {
-        process.env.BYOK_ENVELOPE_V1 = flagVal;
-      }
-      const plaintext = "sk-ant-api03-default-expand-key";
-      const { encrypted, iv, tag } = encryptKey(plaintext, TEST_USER_A);
-
-      expect(inspectByokEnvelope(encrypted)).toBeNull();
-      expect(decryptKey(encrypted, iv, tag, TEST_USER_A).toString("utf8")).toBe(
-        plaintext,
-      );
-    }
-  });
-
-  test("BYOK_ENVELOPE_V1=1 writes SBYK 8-byte header and decrypts unconditionally after flag is unset", () => {
-    process.env.BYOK_ENVELOPE_V1 = "1";
+  test("encryptKey writes SBYK 8-byte AAD-bound v1 header by default and decryptKey round-trips", () => {
     const plaintext = "sk-ant-api03-sbyk-roundtrip-key";
     const { encrypted, iv, tag } = encryptKey(plaintext, TEST_USER_A);
 
@@ -202,16 +175,12 @@ describe("BYOK versioned envelope (SBYK)", () => {
       algorithmId: 1,
       algorithm: "aes-256-gcm-hkdf-sha256",
     });
-
-    // Reader is always-on even when writer flag is turned off (rollback safety)
-    delete process.env.BYOK_ENVELOPE_V1;
     expect(decryptKey(encrypted, iv, tag, TEST_USER_A).toString("utf8")).toBe(
       plaintext,
     );
   });
 
   test("round-trips empty string, 1-byte, multi-byte UTF-8, and 4 KiB payloads with cross-user isolation", () => {
-    process.env.BYOK_ENVELOPE_V1 = "1";
     const cases = ["", "x", "sk-ant-key-\u00e9-\ud83d\udd11-\u65e5\u672c\u8a9e", "k".repeat(4096)];
 
     for (const plaintext of cases) {
@@ -259,7 +228,6 @@ describe("BYOK versioned envelope (SBYK)", () => {
   });
 
   test("SBYK base64 DB round-trip and zeroize isolation (non-empty and empty plaintext)", () => {
-    process.env.BYOK_ENVELOPE_V1 = "1";
     for (const plaintext of ["sk-ant-api03-sbyk-b64-key", ""]) {
       const { encrypted, iv, tag } = encryptKey(plaintext, TEST_USER_A);
       const encoded = Buffer.from(encrypted.toString("base64"), "base64");
@@ -333,16 +301,23 @@ describe("BYOK versioned envelope (SBYK)", () => {
     ).toThrow();
 
     // Prepending SBYK v1 header onto an unprefixed v2 ciphertext fails GCM AAD verification
-    delete process.env.BYOK_ENVELOPE_V1;
-    const unprefixed = encryptKey(plaintext, TEST_USER_A);
-    const forged = Buffer.concat([header, unprefixed.encrypted]);
+    const unprefixedIv = randomBytes(12);
+    const cUnprefixed = createCipheriv("aes-256-gcm", derivedKey, unprefixedIv, {
+      authTagLength: 16,
+    });
+    const unprefixedEncrypted = Buffer.concat([
+      cUnprefixed.update(plaintext, "utf8"),
+      cUnprefixed.final(),
+    ]);
+    const unprefixedTag = cUnprefixed.getAuthTag();
+    expect(inspectByokEnvelope(unprefixedEncrypted)).toBeNull();
+    const forged = Buffer.concat([header, unprefixedEncrypted]);
     expect(() =>
-      decryptKey(forged, unprefixed.iv, unprefixed.tag, TEST_USER_A),
+      decryptKey(forged, unprefixedIv, unprefixedTag, TEST_USER_A),
     ).toThrow();
   });
 
   test("header bytes are AAD-bound and stripping or tampering fails closed without silent fallback", () => {
-    process.env.BYOK_ENVELOPE_V1 = "1";
     const plaintext = "sk-ant-api03-aad-bound-secret";
     const { encrypted, iv, tag } = encryptKey(plaintext, TEST_USER_A);
 
