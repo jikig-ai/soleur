@@ -17,6 +17,61 @@ lane: cross-domain
 
 Spec lacks valid lane: — defaulted to cross-domain (TR2 fail-closed). There is no `spec.md` for this branch.
 
+## Enhancement Summary
+
+**Deepened on:** 2026-12-21. **Mode:** proportionate. This is a mechanical CI-manifest change, the brief
+asked for a minimal plan, and #14474 set the precedent, so the 40-agent fan-out was skipped. The plan had
+already been checked by three agents:
+
+- The CTO ruled on Q1-Q5.
+- architecture-strategist replayed Phases 1-2 in a throwaway sandbox, including the exact generator
+  stdout, the empty manifest diff and leg 7 at ~1196081 ms.
+- code-simplicity-reviewer read it for scope.
+
+**Halt gates (run mechanically on this file):**
+
+- 4.6 User-Brand Impact: pass. The threshold is `none`, and no Files to Edit path matches the
+  sensitive-path regex (only `scripts/*.tsv` and `scripts/test-all.sh`).
+- 4.7 Observability: pass. All 5 fields are present.
+  - `plugins/soleur/skills/preflight/scripts/probe-verb-gate.sh` exits 0 on the command (`grep`).
+  - The suite-shape regex does not match.
+  - `expected_output` is the single literal token `measured`.
+  - On today's tree the command prints nothing and exits 1. On a re-priced row it prints the row.
+- 4.8 PAT-shaped variables: none.
+- 4.12 Scope Check: one unfenced section, one `Recommendation:` line, no `status: BLOCKED`.
+- Skipped because they did not trigger: 4.5 (no SSH/network symptom), 4.55 (no downtime-inducing
+  operation), 4.9 (no UI surface), 4.10 (no store or connection), 4.11 (no guard added; one probe is
+  deleted), 4.13 (no new autonomous task; one is retired).
+
+**Citations verified live (2026-12-21):**
+
+| Citation | Live check |
+|---|---|
+| PR #14184 | MERGED 2026-12-14T23:31:25Z, `5f20cf00d1` on main |
+| PR #14474 | `15491addc9`, an ancestor of `origin/main` |
+| #13881 | OPEN |
+| #14478 | OPEN |
+| #14480 | OPEN |
+| #7942 | OPEN |
+| #11556 | OPEN |
+| #14348 | CLOSED, not touched |
+| #14252 | OPEN, not touched |
+| #14502 | OPEN draft; this branch's own PR |
+| ADR-242 | Its `## Amendment — 2026-11-26 (#12780)` is the one-row re-price sanction the runbook cites |
+| ADR-313 | `ADR-313-rows-arm-letter-suffix-convention.md` exists |
+| Labels `follow-through`, `needs-attention` | Both already on #13881, so both exist |
+
+**Key improvements over the first draft (from plan review):**
+
+1. The legs-table readers are added to the consumer set. Phase 1 edits `suite-shard-legs.tsv`, which a
+   `suite-durations` grep alone misses.
+2. Phase 1 step 3 and Phase 2 step 4 quote the replayed stdout exactly: `1 no longer registered`, `-1 stale
+   row(s)`, `already in parity — untouched`, and an empty manifest diff.
+3. AC1 also checks for a leftover `# #13881:` runner comment. AC3's `growth-acked` check no longer exits 1
+   on a pass.
+4. A census by opaque ID (`git grep 13881`) confirms that the four other hits are provenance comments on
+   the runtime fix and stay.
+
 ## Overview
 
 PR #14184 (merged 2026-12-14T23:31:25Z) cut the runtime of `tests/scripts/no-tofu-ssh-mutation`. The
