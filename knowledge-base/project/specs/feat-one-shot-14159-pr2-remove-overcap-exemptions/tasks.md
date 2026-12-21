@@ -41,12 +41,12 @@ rulings: `decision-challenges.md` in this directory (Q1-Q4, R1-R6).
 
 ## Phase 3 — Verify and ship
 
-- [ ] 3.1 Run the Phase 3 step 1 loop of 13 suites (one PASS/FAIL line each). The slowest is
+- [x] 3.1 Run the Phase 3 step 1 loop of 13 suites (one PASS/FAIL line each). The slowest is
   `pr-battery-gate-saving-9323` at 142.8 s; the others are each 89 s or less. Also run the work skill's
   affected gate. CI's required `test` check on the pushed head is the full-corpus verdict.
 - [ ] 3.2 Before `gh pr ready`, run `gh issue edit 14159 --remove-label follow-through` and confirm
   `index("follow-through")` is `null`.
-- [ ] 3.3 After commit B is pushed, post the hand-off comments on #14252 and #14478. Put their URLs in the
+- [x] 3.3 After commit B is pushed, post the hand-off comments on #14252 and #14478. Put their URLs in the
   PR body.
 - [ ] 3.4 PR body: `Closes #14159` (body only), `Ref #11556`, `Ref #14478`, `Ref #14480`, and the evidence
   block.

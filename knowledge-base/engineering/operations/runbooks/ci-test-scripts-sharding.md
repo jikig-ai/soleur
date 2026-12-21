@@ -185,6 +185,10 @@ so a one-row re-price is a hand edit. Why that edit is sanctioned, and its bound
 amendment 2026-11-26. Precedent: #12419 (replay-a, `measured` 1033094 → 160004 ms from three
 green merge_group runs; it predates this recipe and ran no drift gate).
 
+A re-price can red a test that pins a number derived from these tables: `git grep` the old value
+first. Replace such a pin with an oracle derived from the tables, not a new literal; see
+`knowledge-base/project/learnings/2026-12-21-a-test-pin-copied-from-a-priced-table-and-the-three-oracles-it-took-to-replace-it.md`.
+
 Out of bounds for this recipe, use the generator instead: adding a row, turning a `floor` or
 `estimate` row into `measured`, and any re-price whose gate violations name another label. The
 infra table (`apps/web-platform/infra/suite-durations.tsv`) is out of scope too; its re-measure
