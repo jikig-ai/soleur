@@ -50,7 +50,7 @@ All five buckets are live on the Soleur account (`66d4f93f7397f196544e9fe84c3557
 
 #14459, #14451, #14209, #14169, #14143, #14142, #13505, #13086, #13475, #7813, #14361.
 
-PR #14475 re-pinned `scripts/r2-state-move.sh` index 8 to `cloudflare_r2_bucket.cla_evidence` (P6 had forgotten the token the old pin named, so #14140's gate (b) would have refused a healthy state) and fixed the token-drift script's stale header comment. Since then the legacy-side modes of that script refuse at index 8.
+PR #14475 re-pinned `scripts/r2-state-move.sh` index 8 to `cloudflare_r2_bucket.cla_evidence` (P6 had forgotten the token the old pin named, so #14140's gate (b) would have refused a healthy state) and fixed the token-drift script's stale header comment. Since then legacy-side `inventory` reports `refused reason=validator index=8` (rc 1; every key is still listed), while `delete-destination` reads the legacy validator only when the Soleur copy is invalid or not newer, `copy-and-prove` refuses a non-empty destination before it reads any index, and `state-meta`, `verify` and the probes never read the validator.
 
 ## Done when
 
@@ -58,7 +58,7 @@ PR #14475 re-pinned `scripts/r2-state-move.sh` index 8 to `cloudflare_r2_bucket.
 - [x] Plans are unchanged across each cutover (the receipts above).
 - [x] A LUKS header restore is proven from the new bucket (P5).
 - [x] The legal ruling on the evidence bucket is applied (P6).
-- [ ] No legacy endpoint or account id remains outside archived documents and the guards that reject it on purpose (P7: the move scripts and the drift script name it until then).
+- [ ] No legacy endpoint or account id remains outside archived documents and the guards that reject it on purpose (P7: the move scripts, the drift script and the `cf_r2_account_id` validation in `apps/web-platform/infra/variables.tf` name it until then).
 
 Closing this issue unblocks #13201 (close the legacy account) and #13198.
 

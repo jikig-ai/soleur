@@ -1577,6 +1577,9 @@ assert_fixture_dir "$SFIX/8-pre-p6.json"
 s8_body '[{"mode":"managed","type":"cloudflare_api_token","name":"cla_evidence_object_write","provider":"provider[\"registry.terraform.io/cloudflare/cloudflare\"]","instances":[{"schema_version":0,"attributes":{"id":"tok-ow"}}]},{"mode":"managed","type":"cloudflare_api_token","name":"cla_evidence_state_write","provider":"provider[\"registry.terraform.io/cloudflare/cloudflare\"]","instances":[{"schema_version":0,"attributes":{"id":"tok-sw"}}]}]' >"$SFIX/8-pre-p6.json"
 assert_fixture_dir "$SFIX/8-live.json"
 s8_body '[{"mode":"managed","type":"cloudflare_r2_bucket","name":"cla_evidence","provider":"provider[\"registry.terraform.io/cloudflare/cloudflare\"]","instances":[{"schema_version":0,"attributes":{"id":"soleur-cla-evidence"}}]},{"mode":"managed","type":"null_resource","name":"cla_evidence_object_lock","provider":"provider[\"registry.terraform.io/hashicorp/null\"]","instances":[{"schema_version":0,"attributes":{"id":"1"}}]}]' >"$SFIX/8-live.json"
+# The live body minus the bucket: the object-lock resource alone must not satisfy the pin (review TD-1).
+assert_fixture_dir "$SFIX/8-lock-only.json"
+jq '.resources |= map(select(.type != "cloudflare_r2_bucket"))' "$SFIX/8-live.json" >"$SFIX/8-lock-only.json"
 make_sstate "$SFIX/6-pii.json" "${S_SER[6]}" "${S_LINS[6]}" "${S_PIN[6]}" ".resources[0].instances[0].attributes.owner = \"$PII_CANARY\""
 
 # The expected manifest: SHA-256 over the LC_ALL=C-sorted lines `<key> <sha256> <serial> <lineage>`,
@@ -2114,6 +2117,16 @@ run_s prd-new inventory --side soleur
 assert_eq 0 "$W_RC" "P6 re-pin: a hand-written live index-8 body (bucket + object lock) inventories with rc 0"
 assert_out "inventory index=8 key_class=root bytes=$(file_size "$SFIX/8-live.json") etag=$(file_md5 "$SFIX/8-live.json") serial=${S_SER[8]} lineage=${S_LINS[8]} instances=2 outputs=0" "P6 re-pin: prints the index-8 key_class=root inventory line for the live body (instances=2)"
 assert_eq 0 "$(grep -c '^refused ' <<<"$W_OUT" || true)" "P6 re-pin: no refused line for the live index-8 body"
+# The same command on the two bodies the pin must refuse (review TD-1, TD-3): the pre-P6 tokens, and the object
+# lock without the bucket.
+for s8 in 8-pre-p6 8-lock-only; do
+  new_run_s "inv-soleur-$s8" inventory "{$PRD_EXPECT, \"side\": \"soleur\"}"
+  seed_copy soleur; seed_s soleur "$(s_key 8)" "$SFIX/$s8.json"; seed_s soleur "${S_NATIVE[0]}" "$SFIX/native.bin"
+  run_s prd-new inventory --side soleur
+  assert_eq 1 "$W_RC" "P6 re-pin: the $s8 index-8 body inventories with rc 1"
+  assert_out "refused reason=validator index=8" "P6 re-pin: the $s8 index-8 body prints refused reason=validator index=8"
+  assert_eq 1 "$(grep -c '^refused ' <<<"$W_OUT" || true)" "P6 re-pin: the $s8 body yields exactly one refused line"
+done
 new_run_s "N4-inv-soleur-unknown" inventory "{$PRD_EXPECT, \"side\": \"soleur\"}"
 seed_copy soleur; seed_s soleur "${S_NATIVE[0]}" "$SFIX/native.bin"; seed_s soleur "${S_EXCL[0]}" "$SFIX/excluded.json"
 run_s prd-new inventory --side soleur

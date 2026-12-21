@@ -86,7 +86,7 @@ readonly -a SHARED_COPY_KEYS=(
 # empty indices are interchangeable to the validator, which reads resources only (CTO P4-4 accepts the
 # empty class; CTO DIG-1: outputs are printed, not validated, and step 0 reads them). The comment names the file.
 # Re-pinned at P2 (2026-12-14T09:47Z Tier-A inventory, resource addresses read from main): indices 3, 4
-# and 5 hold resources == [] (empty); index 8 holds the two cloudflare_api_token resources, not the bucket.
+# and 5 hold resources == [] (empty); index 8 then held the two cloudflare_api_token resources, not the bucket.
 # Re-pinned at P6 (2026-12-21 Tier-A terraform state list of apps/cla-evidence/infra: the bucket and
 # null_resource.cla_evidence_object_lock; the two cloudflare_api_token.cla_evidence_* resources were forgotten by
 # apps/cla-evidence/infra/removed-legacy-tokens.tf). The pre-P6 legacy copy no longer validates at index 8.

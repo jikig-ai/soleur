@@ -251,9 +251,8 @@ All five were ruled by the CTO agent on 2026-12-21; full text in
 3. Comment on #13199 with the verified `cf_r2_account_id` inventory only (CTO Q4); link
    `decision-challenges.md` for the rulings instead of restating them (the read-only answers live in the body).
 4. One comment on #14140, next to gate (b): the index-8 re-pin (PR #14475); the pre-merge Soleur-side
-   inventory result (Phase 2 step 5); that legacy-side `inventory`, `copy-and-prove` and
-   `delete-destination` now always refuse at index 8 (the pre-P6 legacy copy holds the tokens, not the
-   bucket), while gate (b) itself is the Soleur-side inventory the re-pin fixes (corrected 2026-12-21: #14140 gate (b) requires every index validator-valid).
+   inventory result (Phase 2 step 5); that, because the pre-P6 legacy copy holds the tokens and not the bucket,
+   legacy-side `inventory` reports `refused reason=validator index=8` (rc 1; every key is still listed), while `delete-destination` reads the legacy validator only when the Soleur copy is invalid or not newer, `copy-and-prove` refuses a non-empty destination before it reads any index, and `state-meta`, `verify` and the probes never read the validator (corrected 2026-12-21 after review), while gate (b) itself is the Soleur-side inventory the re-pin fixes (corrected 2026-12-21: #14140 gate (b) requires every index validator-valid).
 
 ### Phase 5: after merge (GitHub write; no production write)
 
@@ -289,6 +288,9 @@ No file under `apps/` is edited (CTO Q1).
   move the `S_PII_ALLOW` block. #14169 stays open and listed on the epic; P7 retires the suite it names.
 
 ## P7 Issue Body
+
+Filed as #14482 on 2026-12-21; the live issue body is the source of truth from then on, and this copy is the
+filed text, kept for the record.
 
 ```markdown
 ## What
@@ -366,8 +368,7 @@ Other surfaces:
       `scripts/suite-durations.tsv` and `scripts/suite-shard-legs.tsv`.
 - [ ] Remove `apps/cla-evidence/infra/removed-legacy-tokens.tf` once its forgets have applied and settled (#14317).
 - [ ] Note before any legacy-side use of `r2-state-move.sh`: since PR #14475 the index-8 pin is the Soleur bucket, so
-      `copy-and-prove`, `inventory --side legacy` and `delete-destination` always refuse at index 8 (the pre-P6 legacy copy holds the
-      tokens, not the bucket). Nothing after P6 needs those modes; the script retires here.
+      legacy-side `inventory` reports `refused reason=validator index=8` (rc 1; every key is still listed), while `delete-destination` reads the legacy validator only when the Soleur copy is invalid or not newer, `copy-and-prove` refuses a non-empty destination before it reads any index, and `state-meta`, `verify` and the probes never read the validator (the pre-P6 legacy copy holds the tokens, not the bucket). Nothing after P6 needs those modes; the script retires here.
 - [ ] CLO L5: `[Updated <date>]` brackets in `knowledge-base/legal/compliance-posture.md` and
       `knowledge-base/legal/article-30-register.md`.
 - [ ] ADR-329 R2 amendment leaves `adopting`; `model.c4` drops "leaving only the shared legacy R2 pins".
@@ -384,10 +385,12 @@ Other surfaces:
    re-create the key in `soleur/prd_terraform` with the legacy id above (a non-secret account id), on the
    owner's go.
 3. Second PR (the legacy R2 token list above), and in the same session, owner go: remove `CF_API_TOKEN_R2`
-   from `soleur-r2-account-tokens/prd`, then revoke the token by id. Removing before revoking keeps the
+   from `soleur-r2-account-tokens/prd`
+   (`doppler secrets delete CF_API_TOKEN_R2 -p soleur-r2-account-tokens -c prd --yes > /dev/null`: the
+   delete prints the remaining secrets, `CF_API_TOKEN_R2_SOLEUR` among them), then revoke the token by id. Removing before revoking keeps the
    drift scanner from grading a revoked key that Doppler still lists as DEAD.
 4. Retire the move scripts and the drift-script arm (Other surfaces), then the tombstone follow-ups.
-5. Close #13199, which unblocks #13201 and #13198.
+5. Shut #13199 (issue close, never a PR keyword), which unblocks #13201 and #13198.
 
 Ref #13199.
 
