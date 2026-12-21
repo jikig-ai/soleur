@@ -66,11 +66,6 @@ function isByokEnvelopeAlgorithmId(id: number): id is ByokEnvelopeAlgorithmId {
   return Object.hasOwn(BYOK_ENVELOPE_ALGORITHMS, id);
 }
 
-// SOLEUR-DEBT: expand-phase BYOK_ENVELOPE_V1 env gate (#14019); remove and flip SBYK writer default-ON once verify-peer-deploy is green on web-1 and web-2 for one release cycle
-function isByokEnvelopeWriteEnabled(): boolean {
-  return process.env.BYOK_ENVELOPE_V1 === "1";
-}
-
 function buildByokEnvelopeHeader(
   algorithmId: ByokEnvelopeAlgorithmId,
 ): Buffer {
@@ -168,13 +163,12 @@ function deriveUserKey(masterKey: Buffer, userId: string): Buffer {
 /**
  * Encrypt a plaintext user API key under an HKDF-SHA256 per-user key using AES-256-GCM.
  *
- * When `BYOK_ENVELOPE_V1 === "1"`, prepends an 8-byte `"SBYK"` envelope header and binds
- * it as AES-GCM additional authenticated data (`setAAD`). When unset (expand phase), emits
- * unprefixed ciphertext so pre-upgrade replicas can decrypt newly written rows during rollout.
+ * Unconditionally prepends the 8-byte `"SBYK"` v1 envelope header and binds it as
+ * AES-GCM additional authenticated data (`setAAD`).
  *
  * @param plaintext - Secret API key string to encrypt.
  * @param userId - Owning user ID bound via HKDF domain separation.
- * @returns Ciphertext buffer (optionally prefixed with the 8-byte `"SBYK"` header), 12-byte IV, and 16-byte auth tag.
+ * @returns Ciphertext buffer prefixed with the 8-byte `"SBYK"` header, 12-byte IV, and 16-byte auth tag.
  * @throws When `BYOK_ENCRYPTION_KEY` is missing in production or not a 64-character hex string.
  */
 export function encryptKey(
@@ -192,20 +186,10 @@ export function encryptKey(
     // attacker who can substitute the auth tag could downgrade to a
     // shorter tag (4..15 bytes) and cut forgery cost. Per #3244 review.
     const cipher = createCipheriv(ALGORITHM, key, iv, { authTagLength: 16 });
-
-    if (isByokEnvelopeWriteEnabled()) {
-      const header = BYOK_ENVELOPE_V1_ALG1_HEADER;
-      cipher.setAAD(header);
-      const encrypted = Buffer.concat([
-        header,
-        cipher.update(plaintext, "utf8"),
-        cipher.final(),
-      ]);
-      const tag = cipher.getAuthTag();
-      return { encrypted, iv, tag };
-    }
-
+    const header = BYOK_ENVELOPE_V1_ALG1_HEADER;
+    cipher.setAAD(header);
     const encrypted = Buffer.concat([
+      header,
       cipher.update(plaintext, "utf8"),
       cipher.final(),
     ]);

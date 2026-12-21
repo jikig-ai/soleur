@@ -137,8 +137,8 @@ case "$PROFILE" in
     # events (the boot-trail). Monitor slugs are sampled, not enumerated: a moved slug is the
     # consumer's own 404 TRANSIENT, not a scope question.
     probes=(
-      "${CONTROL_HOST}/api/0/organizations/${ORG}/events/?per_page=1&field=title&field=timestamp"
-      "${ORG_HOST}/api/0/organizations/${ORG}/events/?field=count()&statsPeriod=1h"
+      "${CONTROL_HOST}/api/0/organizations/${ORG}/events/?dataset=errors&per_page=1&field=title&field=timestamp"
+      "${ORG_HOST}/api/0/organizations/${ORG}/events/?dataset=errors&field=count()&statsPeriod=1h"
       "${CONTROL_HOST}/api/0/organizations/${ORG}/monitors/scheduled-terraform-drift/checkins/?limit=5"
       "${REGION_HOST_PINNED}/api/0/organizations/${ORG}/monitors/scheduled-community-monitor/checkins/?per_page=1"
       "${REGION_HOST_PINNED}/api/0/projects/${ORG}/${PROJECT}/issues/?limit=1"

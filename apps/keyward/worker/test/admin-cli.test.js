@@ -3141,6 +3141,8 @@ function deployWorld(opts = {}) {
   const gitArgs = [];
   const gitEnvs = [];
   const shArgs = [];
+  const dopplerCalls = [];
+  const storeCreds = [];
   const signals = new EventEmitter();
   const exitCodes = [];
   const overrides = opts.run ?? {};
@@ -3197,21 +3199,29 @@ function deployWorld(opts = {}) {
     },
     dopplerGet: (project, config, name) => {
       events.push(`doppler:${name}`);
+      dopplerCalls.push({ project, config, name });
       if (opts.dopplerError) throw opts.dopplerError;
+      if (opts.denyPrivileged && project === "soleur-infra-privileged") {
+        throw new Unmeasured(`doppler: denied ${name} from ${project}/${config}`);
+      }
+      if (opts.dopplerErrors?.[name]) throw opts.dopplerErrors[name];
       if (name === "KEYWARD_CF_ACCOUNT_ID") return opts.account ?? CF_ACCOUNT_ID;
-      return `SYNTHETIC-${name}`;
+      return `SYNTHETIC-${project}/${config}/${name}`;
     },
-    store: () => ({
-      count: async (prefix, match) => {
-        events.push("store:count");
-        if (opts.listError) throw new Error("403 AccessDenied");
-        return (opts.keys ?? []).filter((k) => k.startsWith(prefix) && match.test(k)).length;
-      },
-      head: async () => {
-        events.push("store:head");
-        return state.etag ? H(`"${state.etag}"`) : null;
-      },
-    }),
+    store: (accessKeyId, secretAccessKey) => {
+      storeCreds.push({ accessKeyId, secretAccessKey });
+      return {
+        count: async (prefix, match) => {
+          events.push("store:count");
+          if (opts.listError) throw new Error("403 AccessDenied");
+          return (opts.keys ?? []).filter((k) => k.startsWith(prefix) && match.test(k)).length;
+        },
+        head: async () => {
+          events.push("store:head");
+          return state.etag ? H(`"${state.etag}"`) : null;
+        },
+      };
+    },
     ttyLine: async () => {
       events.push("tty");
       if (opts.onConfirm) opts.onConfirm(state);
@@ -3237,7 +3247,7 @@ function deployWorld(opts = {}) {
       throw new Error(`exit ${code}`);
     },
   };
-  return { d, events, state, tfEnvs, curlEnvs, audits, gitArgs, gitEnvs, shArgs, deployFile, minterFile, home, infra, repo, xdg, exitCodes, signals };
+  return { d, events, state, tfEnvs, curlEnvs, audits, gitArgs, gitEnvs, shArgs, dopplerCalls, storeCreds, deployFile, minterFile, home, infra, repo, xdg, exitCodes, signals };
 }
 
 const KEY_EVENT = /^(doppler:KEYWARD_CF_ACCOUNT_ID|fetch:.*|run:bash|run:curl|store:.*|run:terraform (init|plan|show|apply)|tty|smoke:.*|promote:.*|exit:.*)$/;
@@ -3306,6 +3316,29 @@ describe("keyward-admin deployCore wiring (Guards 1, 4, 6)", () => {
       expect(env.HOME).toBe(w.tfEnvs[0].HOME);
     }
     expect(existsSync(w.tfEnvs[0].HOME)).toBe(false); // removed on exit
+  });
+
+  test("deployCore reads Tier-B write-capable TF_STATE_AWS_* from soleur-infra-privileged/prd and passes them to store and terraform (#13822, CTO T3)", async () => {
+    const w = deployWorld({ pin: PIN, etag: PIN });
+    await deployCore({}, w.d);
+    expect(w.dopplerCalls).toEqual([
+      { project: "soleur", config: "prd_terraform", name: "KEYWARD_CF_ACCOUNT_ID" },
+      { project: "soleur-infra-privileged", config: "prd", name: "TF_STATE_AWS_ACCESS_KEY_ID" },
+      { project: "soleur-infra-privileged", config: "prd", name: "TF_STATE_AWS_SECRET_ACCESS_KEY" },
+      { project: "soleur-infra-privileged", config: "prd", name: "DOPPLER_TOKEN_TF" },
+    ]);
+    expect(w.dopplerCalls.some((c) => c.name === "AWS_ACCESS_KEY_ID" || c.name === "AWS_SECRET_ACCESS_KEY")).toBe(false);
+    expect(w.storeCreds).toEqual([
+      {
+        accessKeyId: "SYNTHETIC-soleur-infra-privileged/prd/TF_STATE_AWS_ACCESS_KEY_ID",
+        secretAccessKey: "SYNTHETIC-soleur-infra-privileged/prd/TF_STATE_AWS_SECRET_ACCESS_KEY",
+      },
+    ]);
+    expect(w.tfEnvs.length).toBeGreaterThan(0);
+    for (const env of w.tfEnvs) {
+      expect(env.AWS_ACCESS_KEY_ID).toBe("SYNTHETIC-soleur-infra-privileged/prd/TF_STATE_AWS_ACCESS_KEY_ID");
+      expect(env.AWS_SECRET_ACCESS_KEY).toBe("SYNTHETIC-soleur-infra-privileged/prd/TF_STATE_AWS_SECRET_ACCESS_KEY");
+    }
   });
 
   test("apply runs with SIGHUP ignored: exactly sh -c 'trap \"\" HUP; exec terraform \"$@\"' sh apply -input=false <plan>", async () => {
@@ -4451,12 +4484,104 @@ describe("keyward-admin preflight (CTO D7)", () => {
     expect(err.message).toMatch(/^keyward-no-such-tool-synthetic: /);
   });
 
-  test("preflight takes no flags; --help lists it as agent-safe and says it reads the R2 keys", () => {
+  test("preflight reads only Tier-A soleur/prd_terraform credentials and passes them to store (#13822, CTO T1/T2)", async () => {
+    const w = deployWorld({ pin: PIN, etag: PIN });
+    const { code, report } = await pre(w);
+    expect(code).toBe(0);
+    expect(report.state.status).toBe("pass");
+    expect(w.dopplerCalls).toEqual([
+      { project: "soleur", config: "prd_terraform", name: "KEYWARD_CF_ACCOUNT_ID" },
+      { project: "soleur", config: "prd_terraform", name: "AWS_ACCESS_KEY_ID" },
+      { project: "soleur", config: "prd_terraform", name: "AWS_SECRET_ACCESS_KEY" },
+    ]);
+    expect(w.dopplerCalls.some((c) => c.project === "soleur-infra-privileged")).toBe(false);
+    expect(w.storeCreds).toEqual([
+      {
+        accessKeyId: "SYNTHETIC-soleur/prd_terraform/AWS_ACCESS_KEY_ID",
+        secretAccessKey: "SYNTHETIC-soleur/prd_terraform/AWS_SECRET_ACCESS_KEY",
+      },
+    ]);
+  });
+
+  test("preflight succeeds when caller Doppler identity is denied soleur-infra-privileged (#13822)", async () => {
+    const w = deployWorld({ pin: PIN, etag: PIN, denyPrivileged: true });
+    const { code, report } = await pre(w);
+    expect(code).toBe(0);
+    expect(report.preflight).toBe("pass");
+    expect(report.state).toEqual({ status: "pass", pinned: true, etag: PIN, lastModified: LM });
+    expect(w.dopplerCalls).toHaveLength(3);
+    expect(w.dopplerCalls.every((c) => c.project === "soleur" && c.config === "prd_terraform")).toBe(true);
+    // Negative control: the same denyPrivileged harness blocks deployCore's Tier-B read.
+    await expect(deployCore({}, deployWorld({ pin: PIN, etag: PIN, denyPrivileged: true }).d)).rejects.toThrow(
+      /denied TF_STATE_AWS_ACCESS_KEY_ID from soleur-infra-privileged\/prd/,
+    );
+  });
+
+  test.each([
+    [
+      "AWS_ACCESS_KEY_ID",
+      [
+        { project: "soleur", config: "prd_terraform", name: "KEYWARD_CF_ACCOUNT_ID" },
+        { project: "soleur", config: "prd_terraform", name: "AWS_ACCESS_KEY_ID" },
+      ],
+    ],
+    [
+      "AWS_SECRET_ACCESS_KEY",
+      [
+        { project: "soleur", config: "prd_terraform", name: "KEYWARD_CF_ACCOUNT_ID" },
+        { project: "soleur", config: "prd_terraform", name: "AWS_ACCESS_KEY_ID" },
+        { project: "soleur", config: "prd_terraform", name: "AWS_SECRET_ACCESS_KEY" },
+      ],
+    ],
+  ])(
+    "preflight returns unmeasured (exit 2) when soleur/prd_terraform %s fails, without falling back to soleur-infra-privileged or another config (#13822)",
+    async (missingKey, expectedCalls) => {
+      const w = deployWorld({
+        pin: PIN,
+        etag: PIN,
+        dopplerErrors: { [missingKey]: new Unmeasured(`doppler: cannot read ${missingKey} from soleur/prd_terraform`) },
+      });
+      const { code, report } = await pre(w);
+      expect(code).toBe(2);
+      expect(report.preflight).toBe("unmeasured");
+      expect(report.state.status).toBe("unmeasured");
+      expect(report.state.reason).toContain(missingKey);
+      expect(w.dopplerCalls).toEqual(expectedCalls);
+      expect(w.storeCreds).toEqual([]);
+    },
+  );
+
+  test("preflight takes no flags; --help and README list it as agent-safe reading Tier-A read-only R2 keys from soleur/prd_terraform (#13822)", () => {
     expect(parseArgs(["preflight"])).toEqual({ cmd: "preflight", flags: {} });
     expect(() => parseArgs(["preflight", "--accept-state-etag", PIN])).toThrow(/unknown flag/);
-    expect(HELP).toMatch(/and preflight \(it reads no keyward key or token file; it does read the\s+write-capable state-backend R2 keys from Doppler as the caller\)/);
-    expect(HELP).toContain("{preflight,env,git,account,pq,state}");
-    expect(HELP).not.toMatch(/preflight[^]{0,80}read-only/);
+    const preStart = HELP.indexOf("  preflight ");
+    const deployStart = HELP.indexOf("  deploy ");
+    expect(preStart).toBeGreaterThan(0);
+    expect(deployStart).toBeGreaterThan(preStart);
+    const preEntry = HELP.slice(preStart, deployStart);
+    const agentSafeStart = HELP.indexOf("Agent-safe:");
+    expect(agentSafeStart).toBeGreaterThan(deployStart);
+    const agentSafeSentence = HELP.slice(agentSafeStart).split(/\.\s+/)[0] + ".";
+    expect(preEntry).toMatch(/The state guard reads the\s+bucket-scoped read-only R2 state credentials \(AWS_ACCESS_KEY_ID,\s+AWS_SECRET_ACCESS_KEY\) from Doppler soleur\/prd_terraform/);
+    expect(preEntry).toContain("{preflight,env,git,account,pq,state}");
+    expect(preEntry).not.toContain("write-capable");
+    expect(preEntry).not.toMatch(/from Doppler\s+soleur-infra-privileged\/prd/);
+    expect(agentSafeSentence).toMatch(/and preflight \(it reads no keyward key or token file; it reads the\s+bucket-scoped read-only R2 state keys from Doppler soleur\/prd_terraform\s+as the caller\)/);
+    expect(agentSafeSentence).not.toContain("write-capable");
+    expect(agentSafeSentence).not.toContain("soleur-infra-privileged");
+
+    const readmeLines = readFileSync(join(import.meta.dir, "..", "..", "README.md"), "utf8").split("\n");
+    const deployStep2 = readmeLines.find((l) => l.includes("keyward-admin.ts preflight"));
+    const agentSafeLine = readmeLines.find((l) => l.startsWith("Agent-safe:"));
+    expect(deployStep2).toBeDefined();
+    expect(agentSafeLine).toBeDefined();
+    expect(deployStep2).toContain("bucket-scoped read-only R2 state credentials");
+    expect(deployStep2).toContain("`soleur/prd_terraform`");
+    expect(deployStep2).not.toContain("write-capable");
+    expect(deployStep2).not.toContain("from Doppler `soleur-infra-privileged/prd`");
+    expect(agentSafeLine).toContain("and `preflight`, which reads no keyward key or token file (it reads the bucket-scoped read-only R2 state keys from Doppler `soleur/prd_terraform` as the caller)");
+    expect(agentSafeLine).not.toContain("write-capable");
+    expect(agentSafeLine).not.toContain("soleur-infra-privileged");
   });
 });
 

@@ -106,9 +106,9 @@ fi
 # done on the RETURNED measurement fields, not a `has:` query clause — the
 # verdict this probe needs is "rows exist but carry NO vitals", a distinction
 # only the columns can express.
-QUERY='transaction:/dashboard (transaction.op:pageload OR transaction.op:navigation)'
+QUERY='transaction:/dashboard is_transaction:true (transaction.op:pageload OR transaction.op:navigation)'
 QUERY_ENC=$(printf '%s' "$QUERY" | jq -sRr @uri)
-URL="${API}/organizations/${ORG}/events/?query=${QUERY_ENC}&start=${START}&end=${END}&per_page=100&field=title&field=timestamp&field=transaction.op&field=measurements.lcp&field=measurements.fcp&field=measurements.cls&field=measurements.inp&field=measurements.ttfb"
+URL="${API}/organizations/${ORG}/events/?dataset=spans&query=${QUERY_ENC}&start=${START}&end=${END}&per_page=100&field=transaction&field=timestamp&field=transaction.op&field=measurements.lcp&field=measurements.fcp&field=measurements.cls&field=measurements.inp&field=measurements.ttfb"
 
 # The bearer rides curl's stdin config channel, never its argument list.
 RESP=$(curl --disable --noproxy '*' -sS -w '\nHTTP_STATUS:%{http_code}' \
@@ -157,13 +157,13 @@ fi
 
 if [[ "$PAGELOAD_VITALS" -gt 0 ]]; then
   echo "PASS: $PAGELOAD_VITALS vital-bearing /dashboard pageload transaction(s) since $START ($ROWS row(s), $PAGELOADS pageload, $VITALS vital-bearing overall) — field RUM is landing (#9178)"
-  printf '%s\n' "$BODY" | jq -r '(if type == "array" then . else .data end)[] | select((."measurements.lcp" != null) or (."measurements.fcp" != null) or (."measurements.cls" != null) or (."measurements.inp" != null) or (."measurements.ttfb" != null)) | "  - \(."transaction.op") \(."title") @ \(.timestamp) lcp=\(."measurements.lcp" // "-") fcp=\(."measurements.fcp" // "-")"' | head -10
+  printf '%s\n' "$BODY" | jq -r '(if type == "array" then . else .data end)[] | select((."measurements.lcp" != null) or (."measurements.fcp" != null) or (."measurements.cls" != null) or (."measurements.inp" != null) or (."measurements.ttfb" != null)) | "  - \(."transaction.op") \(."transaction") @ \(.timestamp) lcp=\(."measurements.lcp" // "-") fcp=\(."measurements.fcp" // "-")"' | head -10
   exit 0
 fi
 
 if [[ "$PAGELOADS" -gt 0 ]]; then
   echo "FAIL: $PAGELOADS /dashboard pageload transaction(s) landed since $START and NONE carries web-vital measurements — transactions reach Sentry but the vitals attachment is dark (#9178: browserTracingIntegration/webVitals wiring regression)" >&2
-  printf '%s\n' "$BODY" | jq -r '(if type == "array" then . else .data end)[] | "  - \(."transaction.op") \(."title") @ \(.timestamp)"' | head -10 >&2
+  printf '%s\n' "$BODY" | jq -r '(if type == "array" then . else .data end)[] | "  - \(."transaction.op") \(."transaction") @ \(.timestamp)"' | head -10 >&2
   exit 1
 fi
 

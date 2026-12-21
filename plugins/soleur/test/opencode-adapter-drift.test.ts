@@ -6,6 +6,7 @@ import {
   ADAPTER_DIR,
   ADAPTER_SOURCE_FILES,
   PLUGIN_ROOT_TOKEN,
+  configFragmentValues,
   expectedOpenCodeAdapter,
   openCodeAdapterProblems,
   walkAgents,
@@ -49,6 +50,18 @@ function fixture(): string {
     // not resolvable there, so the stub must NOT carry it through.
     model: "sonnet",
   });
+  writeAgent(root, "agents/engineering/review/code-simplicity-reviewer.md", {
+    name: "code-simplicity-reviewer",
+    description: "Reviews simplicity.",
+    model: "inherit",
+  });
+  writeAgent(root, "agents/engineering/research/git-history-analyzer.md", {
+    name: "git-history-analyzer",
+    description: "Analyzes git history.",
+    model: "haiku",
+  });
+  writeHookRegistrations(root);
+  writeAgentManifest(root);
   mkdirSync(join(root, "commands"), { recursive: true });
   writeFileSync(
     join(root, "commands", "go.md"),
@@ -66,6 +79,69 @@ function writeSourceFile(root: string, body = 'const INSTALLED_ROOT = "__SOLEUR_
     mkdirSync(join(full, ".."), { recursive: true });
     writeFileSync(full, body);
   }
+}
+
+function writeHookRegistrations(root: string): void {
+  mkdirSync(join(root, "hooks"), { recursive: true });
+  const registrations = [
+    { matcher: "^(Bash|exec)$", command: "${CLAUDE_PLUGIN_ROOT}/hooks/browser-snapshot-credential-guard.sh" },
+    { matcher: "^(Bash|Monitor|Write|Edit|MultiEdit|NotebookEdit)$", command: "${CLAUDE_PLUGIN_ROOT}/hooks/operator-stage-approval.sh" },
+    { matcher: "^Bash$", command: "bash \"${CLAUDE_PLUGIN_ROOT}/hooks/destructive-command-guard.sh\"" },
+    { matcher: "^Bash$", command: "bash \"${CLAUDE_PLUGIN_ROOT}/hooks/review-seat-guard.sh\"" },
+  ];
+  writeFileSync(
+    join(root, "hooks", "hooks.json"),
+    `${JSON.stringify(
+      {
+        hooks: {
+          PreToolUse: registrations.map((registration) => ({
+            matcher: registration.matcher,
+            hooks: [{ type: "command", command: registration.command }],
+          })),
+        },
+      },
+      null,
+      2,
+    )}\n`,
+  );
+}
+
+function writeAgentManifest(root: string): void {
+  mkdirSync(join(root, ".claude-plugin"), { recursive: true });
+  const agents = [
+    {
+      id: "soleur:engineering:cto",
+      path: "agents/engineering/cto.md",
+      name: "cto",
+      description: "Cross-cutting technical assessment.",
+      model: "inherit",
+    },
+    {
+      id: "soleur:product:cpo",
+      path: "agents/product/cpo.md",
+      name: "cpo",
+      description: "Owns product strategy.",
+      model: "inherit",
+    },
+    {
+      id: "soleur:engineering:review:code-simplicity-reviewer",
+      path: "agents/engineering/review/code-simplicity-reviewer.md",
+      name: "code-simplicity-reviewer",
+      description: "Reviews simplicity.",
+      model: "inherit",
+    },
+    {
+      id: "soleur:engineering:research:git-history-analyzer",
+      path: "agents/engineering/research/git-history-analyzer.md",
+      name: "git-history-analyzer",
+      description: "Analyzes git history.",
+      model: "haiku",
+    },
+  ];
+  writeFileSync(
+    join(root, ".claude-plugin", "agents.manifest.json"),
+    `${JSON.stringify({ schemaVersion: 1, plugin: "soleur", count: agents.length, agents }, null, 2)}\n`,
+  );
 }
 
 describe("opencode adapter drift", () => {
@@ -119,7 +195,10 @@ describe("opencode adapter drift", () => {
       // no stub. A missing-file test alone would pass against a stale tree, so this writes
       // the tree first and then adds the agent.
       writeAgent(root, "agents/finance/controller.md", { name: "controller", description: "Signs off spend." });
-      expect(openCodeAdapterProblems(root)).toEqual(["MISSING: opencode/agents/finance/controller.md"]);
+      expect(openCodeAdapterProblems(root)).toEqual([
+        "DRIFT: opencode/opencode.json",
+        "MISSING: opencode/agents/finance/controller.md",
+      ]);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
@@ -178,10 +257,15 @@ describe("opencode adapter drift", () => {
   test("no emitted file contains a machine-specific absolute path", () => {
     // The fragment and stubs are committed, so any absolute checkout path would be wrong
     // on every other machine and would make `--check` machine-dependent. The token is the
-    // only form that survives a checkout elsewhere; the installer resolves it.
-    const files = expectedOpenCodeAdapter(fixture());
+    // only form that survives a checkout elsewhere; the installer resolves it. Compare
+    // against the temporary canonical and emitted roots, not the developer's real checkout.
+    const canonical = fixture();
+    const emitted = fixture();
+    const files = expectedOpenCodeAdapter(canonical);
     for (const [key, content] of files) {
-      expect(content, `${key} leaked an absolute path`).not.toContain(pluginRoot);
+      expect(content, `${key} leaked the canonical root`).not.toContain(canonical);
+      expect(content, `${key} leaked the emitted root`).not.toContain(emitted);
+      expect(content, `${key} leaked the developer checkout`).not.toContain(pluginRoot);
     }
   });
 
@@ -253,6 +337,57 @@ describe("opencode adapter drift", () => {
   test("no source file is emitted, so nothing hand-written passes as a generated stub", () => {
     const files = expectedOpenCodeAdapter(fixture());
     for (const path of ADAPTER_SOURCE_FILES) expect(files.has(path)).toBe(false);
+  });
+});
+
+describe("opencode adapter drift — runtime authority document", () => {
+  test("canonical input and emitted roots are independent and exact tuples are generated", () => {
+    const canonical = fixture();
+    const emitted = fixture();
+    const fragment = configFragmentValues(canonical, emitted);
+
+    expect(fragment.skills).toEqual([join(emitted, "skills")]);
+    expect(fragment.instructions).toEqual([join(emitted, ADAPTER_DIR, "INSTRUCTIONS.md")]);
+    expect(fragment.bashGuards).toEqual([
+      { id: "browser-snapshot-credential-guard", script: "hooks/browser-snapshot-credential-guard.sh" },
+      { id: "destructive-command-guard", script: "hooks/destructive-command-guard.sh" },
+      { id: "review-seat-guard", script: "hooks/review-seat-guard.sh" },
+    ]);
+    expect(fragment.defaultPolicy).toBe("deny-unclassified");
+    expect(fragment.agentClassifications).toEqual([
+      { opencodeId: "build", canonicalId: null, class: "main" },
+      { opencodeId: "compaction", canonicalId: null, class: "internal-non-review" },
+      { opencodeId: "engineering/cto", canonicalId: "soleur:engineering:cto", class: "non-review" },
+      {
+        opencodeId: "engineering/research/git-history-analyzer",
+        canonicalId: "soleur:engineering:research:git-history-analyzer",
+        class: "review",
+      },
+      {
+        opencodeId: "engineering/review/code-simplicity-reviewer",
+        canonicalId: "soleur:engineering:review:code-simplicity-reviewer",
+        class: "review",
+      },
+      { opencodeId: "explore", canonicalId: null, class: "non-review" },
+      { opencodeId: "general", canonicalId: null, class: "non-review" },
+      { opencodeId: "plan", canonicalId: null, class: "main" },
+      { opencodeId: "product/cpo", canonicalId: "soleur:product:cpo", class: "non-review" },
+      { opencodeId: "summary", canonicalId: null, class: "internal-non-review" },
+      { opencodeId: "title", canonicalId: null, class: "internal-non-review" },
+    ]);
+  });
+
+  test("expectedOpenCodeAdapter emits the same authority document deterministically", () => {
+    const canonical = fixture();
+    const emitted = fixture();
+    const first = expectedOpenCodeAdapter(canonical, emitted).get(`${ADAPTER_DIR}/opencode.json`);
+    const second = expectedOpenCodeAdapter(canonical, emitted).get(`${ADAPTER_DIR}/opencode.json`);
+    if (first === undefined || second === undefined) throw new Error("runtime document missing");
+    expect(second).toBe(first);
+    const config: Record<string, unknown> = JSON.parse(first);
+    expect(config.bashGuards).toHaveLength(3);
+    expect(config.agentClassifications).toHaveLength(11);
+    expect(config.defaultPolicy).toBe("deny-unclassified");
   });
 });
 
