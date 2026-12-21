@@ -1390,7 +1390,7 @@ kill as hard red, the ready block printed `branch-red`, and the raised-bounds re
 `PREPUSH_LANE_MEMBER_TIMEOUT` only raised the floor, so the bound stayed at 1.5x the CI time, and a RED run is never
 retried. This amendment adds a main comparison and lifts the bound on non-default runs. The rulings (T1-T5, E1-E3,
 P1, P2, R1, R2) and their reasons are in
-`knowledge-base/project/specs/feat-one-shot-14462-ratchet-lane-host-slow-timeout/decision-challenges.md`; they are
+`knowledge-base/project/specs/archive/20261221-131120-feat-one-shot-14462-ratchet-lane-host-slow-timeout/decision-challenges.md`; they are
 not restated here.
 
 - **Main comparison.** A branch-tier TIMEOUT at `overloaded=no` whose bound is derived from a `measured` row runs the

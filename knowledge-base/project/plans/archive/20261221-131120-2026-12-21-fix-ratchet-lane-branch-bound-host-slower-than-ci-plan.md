@@ -684,34 +684,34 @@ operator.
 
 <!-- founder-stated check: see plan-founder-check.md -->
 
-- [ ] AC1: A lane run where a measured branch-tier member TIMEOUTs at `overloaded=no` and the same suite also TIMEOUTs
+- [x] AC1: A lane run where a measured branch-tier member TIMEOUTs at `overloaded=no` and the same suite also TIMEOUTs
   on `origin/main` under the same bound prints no `branch-red` for that member. The member line ends
   `overloaded=no main=timeout`, the verdict is `UNMEASURED … host_slow=1 …`, exit 3, and the ready block prints
   `READY_LANE host-slow member=<m>: …` or the retry line, never `READY_LANE branch-red member=<m>` (Arm 32 row 1,
   fence R42).
-- [ ] AC2: Mutation row (1), a slow-host timeout with main also slow, is not read as branch-red: Guard 1 row 1 and
+- [x] AC2: Mutation row (1), a slow-host timeout with main also slow, is not read as branch-red: Guard 1 row 1 and
   Guard 3 row 1 each drive their suite RED when the soft classification is removed.
-- [ ] AC3: Mutation row (2), a branch-only slowdown, is still branch-red: with the main copy finishing inside the
+- [x] AC3: Mutation row (2), a branch-only slowdown, is still branch-red: with the main copy finishing inside the
   bound, the member line ends `main=pass`, the verdict is RED with exit 1, and the ready block prints the plain
   branch-red line (Arm 32 row 2, fence R47).
-- [ ] AC4: On a run with the retry exports (600/1800/3600), a member measured at 466423 ms runs under 1398 s. At
+- [x] AC4: On a run with the retry exports (600/1800/3600), a member measured at 466423 ms runs under 1398 s. At
   default bounds it runs under 699 s. Each single non-default export alone selects 3x (Arm 30 / Arm 32 Guard 2 rows).
-- [ ] AC5: `main=absent`, `main=red`, `main=unavailable` (with `RATCHET_LANE main-baseline=degraded reason=<r>`) are
+- [x] AC5: `main=absent`, `main=red`, `main=unavailable` (with `RATCHET_LANE main-baseline=degraded reason=<r>`) are
   hard. `main=unchecked` is soft and ends the lane `ABORT … reason=budget-exceeded retry=load` (Guard 1 rows 3-6, 17).
-- [ ] AC6: No comparison runs for an `overloaded=yes` TIMEOUT, an unmeasured (flat-bound) branch member, or any
+- [x] AC6: No comparison runs for an `overloaded=yes` TIMEOUT, an unmeasured (flat-bound) branch member, or any
   fast/conditional member (Guard 1 rows 7, 8, 13).
-- [ ] AC6b: Row order holds: an impossible comparison (`origin/main` unresolved, or the file absent on main) reads
+- [x] AC6b: Row order holds: an impossible comparison (`origin/main` unresolved, or the file absent on main) reads
   `unavailable`/`absent` even with a budget below the bound, never `unchecked` (Guard 1 row 18). A `main=timeout`
   member named in main's failed ci.yml log prints `red-on-main`, not host-slow (Guard 3 row 8).
-- [ ] AC6c: On a raised-bounds run, an UNMEASURED with `timeout=0 host_slow=1` makes the ready block print
+- [x] AC6c: On a raised-bounds run, an UNMEASURED with `timeout=0 host_slow=1` makes the ready block print
   `READY_LANE retry spent: host-slow; leave the PR a draft` and write `host-slow:` to `$D/bounds`. A default-bounds run
   prints `READY_LANE retry:` (R50).
-- [ ] AC7: After any lane exit (normal or TERM), `git worktree list --porcelain` in the fixture names no
+- [x] AC7: After any lane exit (normal or TERM), `git worktree list --porcelain` in the fixture names no
   `main-baseline` worktree (Guard 1 row 14).
-- [ ] AC8: Every existing row in `scripts/pre-push-ratchet-lane.test.sh`, `plugins/soleur/test/ready-ratchet-lane-fence.test.sh`
+- [x] AC8: Every existing row in `scripts/pre-push-ratchet-lane.test.sh`, `plugins/soleur/test/ready-ratchet-lane-fence.test.sh`
   and `plugins/soleur/test/ci-head-verdict.test.sh` passes. Arm 30 row 9 is re-baselined (1527/1089 under COND 1800).
   R19, R27, R28 and R35 are unchanged, and both anti-vacuity floors are raised to the exact new counts.
-- [ ] AC9: `scripts/suite-durations.tsv` is unchanged in the diff (`git diff --name-only origin/main...HEAD -- scripts/suite-durations.tsv`
+- [x] AC9: `scripts/suite-durations.tsv` is unchanged in the diff (`git diff --name-only origin/main...HEAD -- scripts/suite-durations.tsv`
   prints nothing), and ADR-242 carries `## Amendment — 2026-12-21 (#14462)`.
 - [ ] AC10: CI's required `test` check is green on the pushed head. A local lane PASS in the ship ready path is
   reported, not asserted here, because host load decides it. The deterministic claims behind it are AC1-AC4
