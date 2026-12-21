@@ -24,6 +24,37 @@ Every technical fork in this plan was ruled by the CTO agent and recorded (F1-F2
 (architecture-strategist, code-simplicity-reviewer, spec-flow-analyzer, CTO devex lens, advisor consult) produced
 F10-F26; they supersede F2(a) (by F15), F5 in part (by F23), F13's remedy text (by F19) and F14's `sent_at=unknown` (by F20).
 
+## Enhancement Summary
+
+**Deepened on:** 2026-12-21
+**Sections enhanced:** 9 (Proposed Solution, Credentials and tracing, Test-only item filter, Implementation Phases, User-Brand Impact, Guard Contract, Acceptance Criteria, Test Scenarios, Sharp Edges)
+**Agents used:** a citation and verify-the-negative sweep (all 14 claims confirmed, no contradictions), soleur:engineering:review:security-sentinel (it ran scratch-shell probes), soleur:engineering:review:test-design-reviewer (score 7.0/10 before these fixes), and soleur:engineering:cto (rulings F27-F34).
+
+### Key Improvements
+
+1. **Credential containment is tighter.**
+   - The script removes every function imported from the environment on its first line (F30).
+   - It turns allexport off (F28) and disables core dumps (F31).
+   - The reader subshell keeps only `PATH LC_ALL TMPDIR` exported, and sets `HOME` to the temp dir so no `~/.jq` loads (F27).
+   - The token is bound only after the library is loaded, and after one more xtrace check (F29).
+   - A leftover `JFP_TEST`/`ONLY_ITEM` in an operator's shell can no longer route a live run onto fixtures or filter it down to one item (F32, F33).
+2. **The test harness observes what it claims.**
+   - The curl stub has its paths written in when the fixture is built, and reads its own `/proc` environment and command line, so leaks are checked by value (F27).
+   - `TMPDIR` and `RUNNER_TEMP` are fixture directories (F34).
+   - The whole existing xtrace loop runs in a clean, stubbed environment (F34).
+   - U4 and S10 can now actually produce their states (F34).
+3. **Runtime is measured, not guessed.**
+   - Phase 0 writes a budget table first.
+   - Redundant runs are folded or dropped (U1, N1, S9's second run).
+   - The 540 s check is read from CI's required `test` check (F34).
+
+### New Considerations Discovered
+
+- The live `opened_at` value has fractional seconds, and `_epoch` rejects fractions. Without truncation a stale identity would be misread as `not_live` and get the wrong remedy (M16).
+- The existing seam pin (`grep -c 'JFP_TEST:-'` == 1) means the filter must live inside the existing `JFP_TEST` block (F33).
+- The preflight's other `jq` calls still read the operator's `~/.jq`. That is tracked as #14497, out of scope here.
+- Residual: the token stays in the preflight's own `/proc/<pid>/environ` for the length of the run. `doppler run` makes this unavoidable, so it is disclosed (F31).
+
 ## Overview
 
 `scripts/jump-flip-preflight.sh` `it_connector_census()` returns `unverified` whenever the committed
@@ -130,39 +161,43 @@ Replacing only the `(( lock_n > 1 ))` early `unverified`:
    5. `_census_sent_id "$LIVE_SERVER"` (below). Lib file missing or `_bhrg_cg_sent_id` undefined after source → `unv "identity reader unavailable (guard lib _bhrg_cg_sent_id)"`. rc != 0 or stdout `unread` → `unv "bastion identity read failed cause=<token|unknown>"`. rc 0 and stdout matching neither `^none$` nor `^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12} ([1-9][0-9]{0,11}|-)$` → `unv "identity reader output malformed"` (F25).
    6. `none` → `bad "bastion_no_identity_48h server=<sid> ready_run=<id> live=<p8>,<p8>"`.
    7. epoch `-` → `unv "bastion identity event time unreadable"` (F20).
-   8. sent id equals neither live id (full-UUID compare): if either live connector's `opened_at` epoch > `sent_at` → `bad "bastion_identity_stale sent=<p> sent_at=<iso> live=<p>,<p> opened_at=<iso>,<iso> server=<sid>"`; else (including unreadable/null `opened_at`) → `bad "bastion_sent_id_not_live sent=<p> sent_at=<iso> live=<p>,<p> opened_at=<iso>,<iso> server=<sid>"` (F19). In both, each printed id prefix is the shortest prefix ≥ 8 chars that distinguishes the sent id from every live id (spec-flow F5), so a prefix twin never reads as a match.
+   8. sent id equals neither live id (full-UUID compare): if either live connector's `opened_at` epoch > `sent_at` → `bad "bastion_identity_stale sent=<p8> sent_at=<iso> live=<p8>,<p8> opened_at=<iso>,<iso> server=<sid>"`; else (including unreadable/null `opened_at`) → `bad "bastion_sent_id_not_live sent=<p8> sent_at=<iso> live=<p8>,<p8> opened_at=<iso>,<iso> server=<sid>"` (F19).
    9. sent id equals one live id → `ok "live=2 expected=2 bastion=<p8> bastion_opened_at=<iso|none> web2_by_elimination=<p8> web2_opened_at=<iso|none> server=<sid> sent_at=<iso> main=<sha10>"` (F14 keys).
 
-`opened_at` is printed truncated to whole seconds so the worst case (12-digit server id) stays ≈ 200 chars under the 240-char `emit` cap; a row asserts the `main=` tail survives. The label `web2_by_elimination` discloses the F8/F26 residual on every `ok`.
+   Every printed id is an 8-character prefix (F14, F34 rejected a variable-length rule); the comparison itself is always the full UUID, so a prefix collision still reads `bad`, never `ok`.
 
-### The identity read (F1, F1a, F21, F25)
+For the F19 comparison the fractional seconds of `opened_at` are dropped before `_epoch` (which accepts only `…:SSZ`); otherwise a live fractional value reads unreadable and a stale identity is misclassified as `not_live` (M16). `opened_at` is printed truncated to whole seconds so the worst case (12-digit server id) stays ≈ 200 chars under the 240-char `emit` cap; a row asserts the `main=` tail survives. The label `web2_by_elimination` discloses the F8/F26 residual on every `ok`.
+
+### The identity read (F1, F1a, F21, F25, F27-F29)
 
 ```bash
 # jump-flip-preflight.sh (sketch; final shape decided at GREEN against the rows)
 _census_sent_id() { # <server id> -> stdout of _bhrg_cg_sent_id; its stderr (cause=) to "$TMPD/census_sent.err"
   local sid="$1" lib="$ROOT/tests/scripts/lib/bastion-host-replace-gate.sh"
   (
+    set +a                                                # F28: no assignment below may auto-export
     _ro="${SENTRY_ISSUE_RO_TOKEN-}"                       # a NON-exported shell var since the top-of-script export -n
-    for _v in $(compgen -e); do case "$_v" in
-      PATH|HOME|LC_ALL|TMPDIR|SSL_CERT_FILE|SSL_CERT_DIR|CURL_CA_BUNDLE) ;;
-      *) export -n "$_v" ;; esac; done                    # allowlist: no other var reaches curl's environ
     unset SENTRY_ISSUE_RO_TOKEN SENTRY_ACTIONS_RO_TOKEN RUNNER_TEMP
-    unset -f bc_curl curl jq                              # no imported function can shadow the transport
-    export TMPDIR="$TMPD"                                 # the lib's temp body lands in the trap-cleaned dir
-    SENTRY_ACTIONS_RO_TOKEN="$_ro"; unset _ro             # bound AFTER the scrub, never exported
-    source "$lib" > /dev/null 2>&1
+    for _v in $(compgen -e); do case "$_v" in
+      PATH|LC_ALL|TMPDIR) ;;                              # F27 allowlist (pinned by a row; full-line match)
+      *) export -n "$_v" ;; esac; done
+    export TMPDIR="$TMPD" HOME="$TMPD"                    # lib temp body in the trap-cleaned dir; no ~/.jq
+    source "$lib" > /dev/null 2>&1 || exit 3
     declare -F _bhrg_cg_sent_id > /dev/null || exit 3
-    _bhrg_cg_sent_id "$sid"
+    case $- in *x*) exit 78 ;; esac                       # F29: re-check xtrace after foreign code loaded
+    SENTRY_ACTIONS_RO_TOKEN="$_ro"; unset _ro             # F29: bound LAST, plain assignment, never exported
+    _bhrg_cg_sent_id "$sid"                               # never the prefix form NAME=val _bhrg_cg_sent_id
   ) 2> "$TMPD/census_sent.err"
 }
 ```
 
-- Top of script, right after the #7797 xtrace refusal (F21): `export -n SENTRY_ISSUE_RO_TOKEN; unset SENTRY_ISSUE_RW_TOKEN SENTRY_AUTH_TOKEN SENTRY_API_TOKEN SENTRY_ACTIONS_RO_TOKEN`. So `gh`, `git`, `python3`, `jq`, Better Stack and every other child never inherits a Sentry token.
+- Top of script (F30, F31, F28, F21): the **first executable line** removes every function imported from the environment (`while IFS= read -r _f; do unset -f -- "$_f"; done < <(compgen -A function)`; at that point the only functions are imported ones). Then `ulimit -c 0`. Right after the #7797 xtrace refusal: `set +a; export -n SENTRY_ISSUE_RO_TOKEN; unset SENTRY_ISSUE_RW_TOKEN SENTRY_AUTH_TOKEN SENTRY_API_TOKEN SENTRY_ACTIONS_RO_TOKEN`. So `gh`, `git`, `python3`, `jq`, Better Stack and every other started child never inherits a Sentry token.
 - `( … )` subshell: the lib's option save/restore, its sourced helpers and its globals never touch the preflight. The parent's EXIT trap does not run in it; `TMPDIR="$TMPD"` keeps the lib's temp body inside the parent's trap-cleaned dir even on interrupt.
-- `bc_curl` reads `${!_bc_var}` and sends the bearer on curl's stdin `--config -`: the token is on neither argv nor any environ.
+- `bc_curl` reads `${!_bc_var}` and sends the bearer on curl's stdin `--config -` (after `--disable`, with `CURL_HOME` and the CA variables stripped by its own `env -u`): the token is in no started child's environment and on no argv. The preflight's own bash keeps it in `/proc/<pid>/environ` for the run (inherent to `doppler run`; disclosed, F31).
+- The function sweep and the narrow allowlist are hygiene, not a boundary: whoever controls the preflight's environment already controls `LD_PRELOAD`/`BASH_ENV` (F30).
 - From `$TMPD/census_sent.err` only `grep -oE 'cause=[A-Za-z0-9_]+' | head -n 1` reaches evidence (default `cause=unknown`); the file dies with `$TMPD` (CPO condition 4).
-- `source` returns the lib's last statement, so success is judged only by `declare -F` (advisor + simplicity finding 6).
-- Under `JFP_TEST=1`, `ROOT=$JFP_ROOT`, so the fixture root supplies the lib copy and the real `bearer-curl.sh`.
+- `source` returns the lib's last statement, so success is judged by `declare -F` (exit 3 → "identity reader unavailable").
+- Under `JFP_TEST=1`, `ROOT=$JFP_ROOT`, so the fixture root supplies the lib copy and the real `bearer-curl.sh`; F32 refuses that seam whenever a live-looking credential is present.
 
 ### Credentials and tracing (F6, F21, F24, CPO condition 3)
 
@@ -170,9 +205,11 @@ _census_sent_id() { # <server id> -> stdout of _bhrg_cg_sent_id; its stderr (cau
 - #7797 xtrace refusal: add `SENTRY_ISSUE_RO_TOKEN`, `SENTRY_ISSUE_RW_TOKEN`, `SENTRY_AUTH_TOKEN`, `SENTRY_API_TOKEN`, `SENTRY_ACTIONS_RO_TOKEN`, written as `${NAME:+x}` so the trace never prints a value.
 - Cloudflare child `env -u`: add the same five names (defense in depth after the top-level unexport).
 
-### Test-only item filter (F10)
+### Test seam hardening and item filter (F10, F32, F33)
 
-In `item()`, when `JFP_TEST=1` and `JFP_ONLY_ITEM` is set, skip any other item id (no line emitted). Ignored without `JFP_TEST=1` (one row proves it). The two-holder group uses it; S1 and the rewritten 2-holder row stay full-act runs. Budget: post-change suite ≤ 540 s.
+- `ONLY_ITEM=""` is set unconditionally at top level next to `unset JFP_RETRY_SLEEP` (load-bearing: an inherited value must never filter a production run). It is assigned from `JFP_ONLY_ITEM` only inside the existing `JFP_TEST` block, so the seam pin `grep -c 'JFP_TEST:-'` == 1 stays true. `item()` returns early (no line) when `ONLY_ITEM` is non-empty and differs from its id.
+- Inside the same `JFP_TEST` block (F32): exit 78 when any credential name (the #7797 xtrace list plus the five Sentry names) holds a value not starting with `fixture-`, or when `DOPPLER_ENVIRONMENT` is set. This closes the false-GO hazard of a stale `JFP_TEST`/`JFP_ROOT` in an operator shell.
+- The two-holder group uses the filter; S1 and the rewritten 2-holder row stay full-act runs. Budget: post-change suite ≤ 540 s as measured by CI's required `test` check.
 
 ## Files to Edit
 
@@ -191,24 +228,25 @@ None.
 ### Phase 0 — Baseline
 
 - Time the suite before any edit (`/usr/bin/time -f %e bash scripts/jump-flip-preflight.test.sh`, expect ≈ 509 s); record it for the PR body.
+- Before adding rows, time one `JFP_ONLY_ITEM`-filtered run and one full-act run of the SUT under `run_sut`, and write a budget table (new runs × per-run cost + current total ≤ 540 s) into the PR draft. Cut or fold rows if the table does not fit (F34).
 
 ### Phase 1 — RED (tests first, `scripts/jump-flip-preflight.test.sh`)
 
 1. `two_holder_fixtures` group helper (F11, not `mk_root`): copy the real `tests/scripts/lib/bastion-host-replace-gate.sh` and its soft-loaded siblings that are NOT already stubbed (`plan-gate-preamble.sh`, `bastion-gate-common.sh`, `bastion-resources.txt`, `scripts/lib/jump-holder.sh`, `scripts/lib/tunnel-config-read.sh`, `scripts/tunnel-connector-census.sh`) plus the REAL `scripts/lib/bearer-curl.sh` into the fixture root from `$REPO_ROOT`. Leave `mk_root`'s C2 stub `tests/scripts/lib/jump-holder-gate.sh` in place (it is a C2 input). A missing source file is one named FAIL row, not a setup exit.
-2. A `curl` stub in `$STUB` (F22): refuses (rc 64, logged) any URL whose host is not `de.sentry.io`; appends the URL to `$JFP_FX/sentry_calls`; records whether any `SENTRY_*`/`CF_*`/`BETTERSTACK_*`/`BS_TOKEN`/`GH_TOKEN` is in its environment and whether the token appears in argv; reads stdin and records whether the bearer line carries `fixture-sentry-ro`; writes `$JFP_FX/sentry_body` to the `-o` path; prints `$(cat $JFP_FX/sentry_code 2>/dev/null || echo 200)` for `-w`. It asserts properties of what the real `bc_curl` sends, never an exact argv.
-3. `run_sut`: always export `SENTRY_ISSUE_RO_TOKEN=fixture-sentry-ro` (unless `$FX/no_sentry_cred`) and `SENTRY_ISSUE_RW_TOKEN`, `SENTRY_AUTH_TOKEN`, `SENTRY_API_TOKEN`, `SENTRY_ACTIONS_RO_TOKEN=fixture-inherited-actions` fixture values, so every run proves isolation. The cloudflare-readonly stub's and the gh stub's leak lists gain `SENTRY_*`.
-4. The existing #7797 xtrace loop and its "no credential set, exit 2" row: `env -u` all five Sentry names (F24 mandatory); X1-X5 are five more names in that loop, each with its "no value reaches stderr" check.
+2. A `curl` stub in `$STUB` (F22, F27), generated per fixture with ABSOLUTE log/body paths written into it (the allowlist unexports `JFP_FX`; the stub never reads `$HOME` or `JFP_FX`): refuses (rc 64, logged to a refusal file asserted empty on every two-holder row) any URL whose host is not `de.sentry.io`; appends the URL and the `-o` path to its log; reads its own `/proc/$$/environ` and `/proc/$$/cmdline` and records yes/no only for (a) environment keys ⊆ {PATH, LC_ALL, TMPDIR, HOME}, (b) any fixture secret VALUE present (`fixture-sentry-ro`, `fixture-inherited-actions`, `fixture-canary`, the other fixture credential values); reads stdin and records yes/no for "bearer line carries `fixture-sentry-ro`"; writes the fixture body to the `-o` path; prints the fixture code for `-w`. It asserts properties of what the real `bc_curl` sends, never an exact argv, and never records bearer bytes.
+3. `run_sut`: always export `SENTRY_ISSUE_RO_TOKEN=fixture-sentry-ro` (unless `$FX/no_sentry_cred`), `SENTRY_ISSUE_RW_TOKEN`/`SENTRY_AUTH_TOKEN`/`SENTRY_API_TOKEN` fixture values, `SENTRY_ACTIONS_RO_TOKEN=fixture-inherited-actions`, `ZZ_CANARY=fixture-canary`, `TMPDIR=$FX/tmp`, `RUNNER_TEMP=$FX/runner_temp`, and forward `JFP_ONLY_ITEM` from `$FX/only_item`, so every run proves isolation. The cloudflare-readonly stub's and the gh stub's leak checks gain `SENTRY_*` by value. The group gets its own row helper (the existing `row()` hard-codes `fresh "$act"` and `STOP/1`).
+4. Convert the WHOLE existing #7797 xtrace loop and its "no credential set, exit 2" row to `env -i PATH="$STUB_SLEEP:$STUB:/usr/bin:/bin" HOME="$WORK" JFP_TEST=1 JFP_ROOT=… <name>=fixture-…` on the two-holder fixture with `--act jb2-merge`, asserting no stub call (today it runs in the ambient environment with real `gh`, F34). X1-X5 are the five Sentry names added to that loop, each with its "no value reaches stderr" check.
 5. Fixture helpers: `sentry_rows <json-array>` (a `{"data":[…]}` body of synthesized rows: stage, host_name `soleur-bastion`, host_id, detail `connector_id=<uuid>`, timestamp), `cf_two <id1> <opened1> <id2> <opened2>`. Synthesized UUIDs only (`cq-test-fixtures-synthesized-only`); server id `4242` from `dr2_fixtures`.
-6. Rows — see `## Test Scenarios`. Rewrite the existing "committed 2-holder post-C-b state (web-2, bastion)" row: with the base single-connector fixture it now reads `bad live=1 expected=2`.
+6. Rows — see `## Test Scenarios`. Rewrite the existing "committed 2-holder post-C-b state (web-2, bastion)" row AND its follow-on evidence assertion (which pins `n=2`, `post-C-b`, `Sentry bastion-identity`): with the base single-connector fixture it now reads `bad live=1 expected=2`. Tighten the existing n=1 web-2 ok evidence assertions from substring to exact equality (replaces a separate N1 run, F34).
 7. Run the suite: every new row RED for the right reason (the n>1 arm still returns the old `unverified`), every existing row green except the rewritten one.
 
 ### Phase 2 — GREEN (`scripts/jump-flip-preflight.sh`)
 
-1. Top-level Sentry unexport/unset; xtrace list; header `--only-secrets`; Cloudflare `env -u`.
-2. F10 filter in `item()`.
+1. First executable line: imported-function sweep (F30); `ulimit -c 0` (F31); after the xtrace refusal `set +a` + Sentry unexport/unset (F28, F21); xtrace list; header `--only-secrets`; Cloudflare `env -u`.
+2. `ONLY_ITEM=""` at top level; inside the existing `JFP_TEST` block, the `JFP_ONLY_ITEM` assignment and the F32 live-credential refusal; early return in `item()` (F33).
 3. `it_connector_census`: committed-set gate, `_census_two`, `_census_sent_id`.
 4. Suite green; `MIN_CASES` raised to the new count; then `bash scripts/sentry-events-dataset-pins.test.sh` and `bash tests/scripts/test-bastion-host-replace-gate.sh` (both untouched, still green), `bash plugins/soleur/test/fixture-relative-assert.test.sh` (regenerate the baseline only if counts moved).
-5. One-time mutation pass on scratch copies (M1-M14, H2); record a red/pass table for the PR body.
+5. One-time mutation pass on scratch copies (M1-M21, H2); record a red/pass table for the PR body.
 
 ### Phase 3 — Docs
 
@@ -220,7 +258,7 @@ None.
 ### Phase 4 — Live read-only verification (pre-merge, from this branch)
 
 - `doppler run -p soleur -c prd_terraform --no-exit-on-missing-only-secrets --only-secrets <the header's --only-secrets list, now including SENTRY_ISSUE_RO_TOKEN> -- bash scripts/jump-flip-preflight.sh --act jb2-merge --jb2-pr 14397` (never under `set -x`; exit 78 by design). Record only the `item=connector_census` line in the PR body. Expected: `result=ok` with `bastion=a9366575 … web2_by_elimination=d2f0c18b` (or a `bad`/`unverified` line whose reason is then investigated, never overridden). Other items may STOP; they are out of scope.
-- Time the suite after; report before/after in the PR body; must be ≤ 540 s (F10).
+- Time the suite after; report before/after in the PR body. The binding number is the per-suite duration from CI's required `test` check on the pushed head (must be ≤ 540 s, F10/F34); the local time is advisory.
 
 ## Open Code-Review Overlap
 
@@ -242,7 +280,9 @@ None.
 
 **If this lands broken, the user experiences:** nothing directly — the preflight is operator-local and read-only. The indirect artifact is the owner's typed go for J-d: a false `ok` could let J-d proceed while the live connector set is not {web-2, bastion}, risking the `deploy.`, `ssh.` and `registry.` tunnel hostnames going dark (operator infrastructure; `app.soleur.ai` resolves directly and stays up).
 
-**If this leaks, the user's data is exposed via:** the read-only Sentry org token (`SENTRY_ISSUE_RO_TOKEN`, [event:read, org:read]). Org events in `web-platform` can carry residual user PII, so a token leak (xtrace, argv, a child's environ, a printed response, a leftover temp body) would expose them. Mitigations: the xtrace refusal covers all five Sentry token names; the token is unexported at the top of the script, so no child inherits it; inside the reader subshell only an allowlist stays exported and the token is bound non-exported after the scrub, reaching curl only via stdin `--config -`; imported `bc_curl`/`curl`/`jq` functions are unset; the lib's temp body lives in the trap-cleaned `$TMPD`; the query is scoped to `project:bastion-identity`; only a UUID, an epoch and a `cause=` word from the Sentry path reach any output (tested with planted markers).
+**If this leaks, the user's data is exposed via:** the read-only Sentry org token (`SENTRY_ISSUE_RO_TOKEN`, [event:read, org:read]). Org events in `web-platform` can carry residual user PII, so a token leak (xtrace, argv, a child's environ, a printed response, a leftover temp body) would expose them. Mitigations: the xtrace refusal covers all five Sentry token names, and the reader subshell re-checks xtrace right before binding; core dumps are off (`ulimit -c 0`); every function imported from the environment is removed on the first line; allexport is forced off; the token is unexported at the top of the script, so no started child inherits it; inside the reader subshell only `PATH LC_ALL TMPDIR` stay exported (`HOME` points at the temp dir so no `~/.jq` loads), and the token is bound last, non-exported, reaching curl only via stdin `--config -`; the lib's temp body lives in the trap-cleaned `$TMPD`; a stale `JFP_TEST` seam refuses live-looking credentials; the query is scoped to `project:bastion-identity`; only a UUID, an epoch and a `cause=` word from the Sentry path reach any output (tested with planted markers and value-level leak checks). These are hygiene against stale shells, not a boundary against an attacker who controls the environment (`LD_PRELOAD`/`BASH_ENV`).
+
+**Residual (F31):** the preflight's own bash process keeps `SENTRY_ISSUE_RO_TOKEN` in `/proc/<pid>/environ` for the length of the run (fixed at exec; inherent to `doppler run`), readable by the same OS user. The claim is "no started child's environment and no argv", not "nowhere".
 
 **Brand-survival threshold:** single-user incident
 
@@ -302,7 +342,7 @@ discoverability_test:
 | # | Mutation | Row that reds |
 |---|---|---|
 | M1 | Drop the "sent id ∈ live ids" test (ok whenever count == 2) | S5a/S5b expect bad |
-| M2 | Compare ids by the 8-char prefix instead of the full UUID | S6 (prefix twin) expects bad with distinguishing prefixes |
+| M2 | Compare ids by the 8-char prefix instead of the full UUID | S6 (prefix twin) expects bad, whole-evidence equality |
 | M3 | Pass a server id other than `LIVE_SERVER` to the reader | S1 (decoded query must end `host_id:4242`) |
 | M4 | Map `unread` to `none` (or `none` to `unread`) | S9 expects unverified; S4 expects bad |
 | M5 | Skip the live-count check (live=3 containing the bastion id) | C3 expects bad |
@@ -313,8 +353,17 @@ discoverability_test:
 | M10 | REORDER: bind the token before the scrub loop | S1 (the scrub unexports/unsets it → reader unread → unverified) |
 | M11 | Drop the top-level `export -n SENTRY_ISSUE_RO_TOKEN` | S1 (gh / cloudflare stub records `SENTRY_*`) |
 | M12 | Drop a Sentry name from the xtrace refusal | X1-X5 |
-| M13 | Print the reader's raw stderr/body into evidence, or leave TMPDIR unset | S9 (planted markers absent from stdout/stderr; no `bhrg-sentry.*` outside `$TMPD`) |
-| M14 | Collapse a `bad` `LIVE_ST` into `unv` | S8b expects `bastion_replace_not_ready` |
+| M13a | Drop `export TMPDIR="$TMPD"` in the subshell | S1 (the stub's `-o` path must match `^$FX/tmp/jfp\.[A-Za-z0-9]{8}/bhrg-sentry\.[A-Za-z0-9]{8}$`) |
+| M13b | Drop `unset RUNNER_TEMP` | S1 (`-o` path under `$FX/runner_temp` fails the regex) |
+| M13c | Print the reader's raw stderr into evidence | S9 (exact-equality evidence) and S5b (planted `detail` marker absent from stdout/stderr) |
+| M14 | Collapse a `bad` `LIVE_ST` into `unv` | S8b expects `bastion_replace_not_ready run=9901` |
+| M15 | Loosen the F25 parse (e.g. `read -r id ep`, or an unanchored regex) | U4 (stub reader prints a near-miss line) expects `identity reader output malformed` |
+| M16 | Compare untruncated fractional `opened_at` | S5a (9-digit fraction) expects `bastion_identity_stale` |
+| M17 | Prefix form `SENTRY_ACTIONS_RO_TOKEN="$_ro" _bhrg_cg_sent_id "$sid"` | S1 (the stub's `/proc` environ check sees a fixture secret value) |
+| M18 | Widen the allowlist (e.g. add `ZZ_CANARY` or `HOME` from the parent) | S1 (`fixture-canary` value check) and the allowlist pin row AL |
+| M19 | Drop `set +a` | X6 (S1 under `SHELLOPTS=allexport`) |
+| M20 | Drop the imported-function sweep | BF (planted `BASH_FUNC_printf%%` / `BASH_FUNC_bc_curl%%` marker files exist) |
+| M21 | Drop the F32 live-credential refusal or the top-level `ONLY_ITEM=""` reset | T2, T2b (exit 78 expected) and T1 (all items emitted) |
 | H2 | Harness: curl stub that always returns the live id | S4, S5a, S5b must red under it |
 
 **Harness / must-PASS rows.**
@@ -324,6 +373,7 @@ discoverability_test:
 | P1 | must-PASS non-canonical: connectors listed bastion-second, variables.tf default `["bastion", "web-2"]`, lock comment lines present → `ok` |
 | P2 | must-PASS: J-log read fails after READY (no start line) → census still `ok` (F15 "READY_RUN, not LIVE_ST" contract) |
 | P3 | must-PASS worst-case length: 9-digit `opened_at` fractions, 12-digit server id → `ok` with the `main=` tail present |
+| P4 | must-PASS: an imported harmless function (`BASH_FUNC_which%%`, as RHEL/Fedora export by default) does not STOP the run (F30 removes rather than refuses) |
 
 **Anchor.** No stored value is compared. The identity anchor lives outside the commit: the Sentry `bastion-identity` project (DSN only in the bastion's cloud-init, #13894 ruling A) and the READY notice in the apply workflow's job log. A diff cannot edit either. P4's drift protection is that the preflight calls the guard's own function from a real lib copy, and S1 asserts the request's properties (F17).
 
@@ -355,7 +405,7 @@ None: the ADR addendum is true at merge.
 | 6 | "`ok` only when live count == committed count and every live connector maps to exactly one committed holder; `bad` on extra/missing/unattributed connectors; `unverified` (never ok) on any unreadable source" [brief] | Verdict order; Test Scenarios | mapped |
 | 7 | "The Sentry read must use the post-migration organization events dataset path … (`dataset=errors`)" [brief] | Reuse of `_bhrg_cg_sent_id`; S1 request assertions | mapped |
 | 8 | "find the canonical Sentry org-events caller it migrated (e.g. scripts/sentry-issue.sh) and reuse it rather than hand-rolling curl" [brief] | Reuse of the guard's migrated reader (F1 = B; sentry-issue.sh cannot read the identity project) | mapped |
-| 9 | "Keep the n=1 web-2 branch unchanged." [brief] | Verdict order step 3; rows N1, N2 | mapped |
+| 9 | "Keep the n=1 web-2 branch unchanged." [brief] | Verdict order step 3; existing n=1 rows tightened to exact equality | mapped |
 | 10 | "Also revisit the ADR-289 single-connector F5 elimination line" [brief] | ADR-289 Addendum 2026-12-21 | mapped |
 | 11 | "read-only (no production writes, no dispatches)" [brief] | Phase 4 read-only run only; no workflow/infra edits | mapped |
 | 12 | "Every technical fork goes to soleur:engineering:cto (ruled, recorded)" [brief] | decision-challenges.md rows F1-F26 | mapped |
@@ -386,15 +436,15 @@ None: the ADR addendum is true at merge.
 
 - [ ] AC1 With committed holders {bastion, web-2} (either order) and live connectors {bastion's latest sent id, one other}, `connector_census` is `ok`; evidence contains `bastion=<p8> bastion_opened_at=`, `web2_by_elimination=<p8> web2_opened_at=`, `server=4242`, `sent_at=`, and the `main=` tail even at worst-case length (S1, P1, P3).
 - [ ] AC2 Live count 1 or 3 with holders {bastion, web-2} → `bad` with `expected=2` and `$FX/sentry_calls` empty (C2, C3, rewritten row).
-- [ ] AC3 `none` → `bad bastion_no_identity_48h`; sent id not live with a live connector opened after `sent_at` → `bad bastion_identity_stale`; otherwise → `bad bastion_sent_id_not_live`; a prefix twin prints distinguishing prefixes (S4, S5a, S5b, S6).
-- [ ] AC4 Every unreadable source → `unverified`, never `ok`: no credential (S2), HTTP 500 (S9), reader output malformed (U4), event time `-` (S10), latest replace unreadable (S8), no Better Stack query creds (S8c), lib missing (U1), function missing (U2), `bearer-curl.sh` missing → `cause=bearer_curl_unloaded` (U5), non-distinct ids (U3). A latest replace that did not report READY → `bad bastion_replace_not_ready` (S8b).
-- [ ] AC5 Any >1-web-host committed set → `bad … more than one web host` (F2, F3); {bastion, web-3} → `bad … want web-2` (F4); n=1 `web-2` evidence byte-identical to `main` (N1 + the unchanged existing n=1 rows).
-- [ ] AC6 The Sentry request happens exactly once when live=2, ids are distinct, the server id is read, the credential is present and the reader loaded, and zero times otherwise (asserted in S1, S2, S8, U1, U3, C2, C3). S1's request: host `de.sentry.io`, path `/organizations/jikigai-eu/events/`, `dataset=errors`, `statsPeriod=48h`, decoded query exactly `project:bastion-identity stage:tunnel_connector host_name:soleur-bastion host_id:4242`; S1's label names the guard reader (F17).
-- [ ] AC7 Credential isolation on S1's run: the curl stub sees the bearer `fixture-sentry-ro` on stdin only (never argv, never env), no `SENTRY_*`/`CF_*`/`BETTERSTACK_*`/`BS_TOKEN`/`GH_TOKEN` in its env, and not the inherited `fixture-inherited-actions`; the gh and cloudflare stubs record no `SENTRY_*`. `bash -x` with any one of the five Sentry names set exits 78 before any read and prints no value; the existing "no credential set, exit 2" row still passes with the five names unset (X1-X5).
-- [ ] AC8 No Sentry `detail` text or response body reaches stdout or stderr, and no `bhrg-sentry.*` file exists outside `$TMPD` after the run (S9).
-- [ ] AC9 The F10 filter applies only under `JFP_TEST=1` (row T1).
-- [ ] AC10 Every M1-M14 mutation and the H2 harness mutation reds its named row (one-time scratch-copy pass; table in the PR body).
-- [ ] AC11 `bash scripts/jump-flip-preflight.test.sh` PASS with `MIN_CASES` raised to the new count and runtime ≤ 540 s; `bash scripts/sentry-events-dataset-pins.test.sh`, `bash tests/scripts/test-bastion-host-replace-gate.sh`, `bash plugins/soleur/test/fixture-relative-assert.test.sh`, `bun test plugins/soleur/test/components.test.ts` PASS; CI's required `test` check green on the pushed head. Runtime before/after in the PR body.
+- [ ] AC3 `none` → `bad bastion_no_identity_48h`; sent id not live with a live connector opened after `sent_at` → `bad bastion_identity_stale`; otherwise → `bad bastion_sent_id_not_live`; a prefix twin (same 8-char prefix, different UUID) reads `bad` (S4, S5a, S5b, S6).
+- [ ] AC4 Every unreadable source → `unverified`, never `ok`: no credential (S2), HTTP 500 (S9), reader output malformed (U4), event time `-` (S10), latest replace unreadable (S8), no Better Stack query creds (S8c), reader function missing (U2), `bearer-curl.sh` missing → `cause=bearer_curl_unloaded` (U5), non-distinct ids (U3). A latest replace that did not report READY → `bad bastion_replace_not_ready run=9901` (S8b).
+- [ ] AC5 Any >1-web-host committed set → `bad … more than one web host` (F2, F3); {bastion, web-3} → `bad … want web-2` (F4); n=1 `web-2` evidence byte-identical to `main` (the existing n=1 rows, tightened to exact equality).
+- [ ] AC6 The Sentry request happens exactly once when live=2, ids are distinct, the server id is read, the credential is present and the reader loaded, and zero times otherwise (asserted in S1, S2, S8, U2, U3, C2, C3). S1's request: host `de.sentry.io`, path `/organizations/jikigai-eu/events/`, `dataset=errors`, `statsPeriod=48h`, decoded query exactly `project:bastion-identity stage:tunnel_connector host_name:soleur-bastion host_id:4242`; S1's label names the guard reader (F17).
+- [ ] AC7 Credential isolation on S1's run: the curl stub's own `/proc` environ keys are within {PATH, LC_ALL, TMPDIR, HOME}; no fixture secret value (`fixture-sentry-ro`, `fixture-inherited-actions`, `fixture-canary`, other fixture credentials) is in its environ or cmdline; the bearer `fixture-sentry-ro` arrives on stdin; the gh and cloudflare stubs record no Sentry value. The same holds under `SHELLOPTS=allexport` (X6). The allowlist `case` line equals the ruled line exactly (AL). `bash -x` with any one of the five Sentry names set exits 78 before any read, prints no value and calls no stub; the converted "no credential set, exit 2" row still passes (X1-X5). Planted `BASH_FUNC_printf%%`/`BASH_FUNC_bc_curl%%` leave no marker and the census reads `ok` (BF).
+- [ ] AC8 No Sentry `detail` text or response body reaches stdout or stderr (S1, S5b, S9 markers); the reader's `-o` path matches `^$FX/tmp/jfp\.[A-Za-z0-9]{8}/bhrg-sentry\.[A-Za-z0-9]{8}$`, and `$FX/tmp` and `$FX/runner_temp` are empty after the run.
+- [ ] AC9 The F10 filter applies only under `JFP_TEST=1` (T1: `items()` == `$JB2_ITEMS`); under `JFP_TEST=1` a live-looking credential value or `DOPPLER_ENVIRONMENT` exits 78 with no stub call (T2, T2b); the seam pin `grep -c 'JFP_TEST:-'` == 1 still passes.
+- [ ] AC10 Every M1-M21 mutation and the H2 harness mutation reds its named row (one-time scratch-copy pass; table in the PR body).
+- [ ] AC11 `bash scripts/jump-flip-preflight.test.sh` PASS with `MIN_CASES` raised to the new count and a per-suite duration ≤ 540 s on CI's required `test` check; `bash scripts/sentry-events-dataset-pins.test.sh`, `bash tests/scripts/test-bastion-host-replace-gate.sh`, `bash plugins/soleur/test/fixture-relative-assert.test.sh`, `bun test plugins/soleur/test/components.test.ts` PASS; CI's required `test` check green on the pushed head. Runtime before/after in the PR body.
 - [ ] AC12 ADR-289 has `## Addendum 2026-12-21 (Ref #12867)` (both residuals) and a supersede note on the 2026-12-12 addendum; `git diff` on the ADR shows only additions.
 - [ ] AC13 `bastion-host.md` has a `connector_census` verdict table naming every `bad` and `unverified` reason above with its remedy, no SSH step and no `plan_only` dispatch as a remedy.
 - [ ] AC14 Phase 4 live read-only run recorded (connector_census line only) in the PR body; PR body uses `Ref #12867`, no `Closes`.
@@ -427,36 +477,42 @@ New group "connector_census two holders (#12867 PR 2)", run with `JFP_ONLY_ITEM=
 
 | Row | Setup | Want |
 |---|---|---|
-| S1 (full act) | holders 2; live {B, C}; sentry rows: server 4242 latest B | ok; F14 evidence; exactly one Sentry request with the AC6 properties; AC7 isolation assertions; jb2-merge GO |
+| S1 (full act; label names the guard reader `_bhrg_cg_sent_id`) | holders 2; live {B, C}; sentry rows: server 4242 latest B, with `MARKER-ok-7f3a` in `detail` after a space following a valid `connector_id=<B>` | ok; F14 evidence (exact); exactly one Sentry request with the AC6 properties; AC7 isolation; AC8 `-o` path and empty temp dirs; marker absent; jb2-merge GO |
 | S2 | as S1, `no_sentry_cred` | unverified `no-credential`; no request |
 | S4 | sentry rows empty for 4242 | bad `bastion_no_identity_48h` |
-| S5a | latest for 4242 is D (not live); C opened after `sent_at` | bad `bastion_identity_stale` |
-| S5b | latest for 4242 is D; both live opened before `sent_at` | bad `bastion_sent_id_not_live` |
-| S6 | live {prefix-twin, C}; sent B | bad `bastion_sent_id_not_live` with `b0000000-0000` vs `b0000000-ffff` |
+| S5a | latest for 4242 is D (not live); C opened after `sent_at` with a 9-digit fractional `opened_at` | bad `bastion_identity_stale` |
+| S5b | latest for 4242 is D; both live opened before `sent_at`; `MARKER-detail-7f3a` planted in a row's `detail` | bad `bastion_sent_id_not_live`; marker absent from `$OUT` and `$FX/err` |
+| S6 | live {prefix-twin, C}; sent B | bad `bastion_sent_id_not_live`; whole evidence equals the expected literal, showing `sent=b0000000` and `live=b0000000,c0000000` (full-UUID compare already made it bad) |
 | S8 | READY run list unreadable | unverified `bastion server id unread`; no request |
-| S8b | latest replace log has `bastion-boot-verify:` but not `READY` | bad `bastion_replace_not_ready run=` |
+| S8b | latest replace log has `bastion-boot-verify:` but not `READY` | bad `bastion_replace_not_ready run=9901` |
 | S8c | no Better Stack query creds | unverified with the `NO_BSQ` text |
-| S9 | HTTP 500 whose body holds `MARKER-body-7f3a`; a second run with S5b plus `MARKER-detail-7f3a` in a row's detail | unverified `cause=http_500_or_no_data_array`; bad; markers absent from `$OUT` and `$FX/err`; no `bhrg-sentry.*` outside `$TMPD` |
-| S10 | latest row's timestamp unparseable (reader prints `<uuid> -`) | unverified `event time unreadable` |
+| S9 | HTTP 500 whose body holds `MARKER-body-7f3a` | evidence exactly `bastion identity read failed cause=http_500_or_no_data_array`; marker absent |
+| S10 | a single (hence latest) row with valid `connector_id=<B>` and timestamp `2026-12-21T00:58:52+01:00` (the lib strips only `+00:00`/`Z`, so it prints `<uuid> -`) | unverified `bastion identity event time unreadable` |
 | C2 | live 1 | bad `live=1 expected=2`; no request |
 | C3 | live 3 containing B | bad `live=3 expected=2`; no request |
-| U1 | lib absent from fixture root | unverified `identity reader unavailable`; no request |
-| U2 | lib present, function renamed | unverified `identity reader unavailable` |
+| U2 | lib present, function renamed | unverified `identity reader unavailable`; no request |
 | U3 | live {B, B} (duplicate ids, schema-valid) | unverified `client_ids not distinct`; no request |
-| U4 | curl stub returns a body that makes the reader print a non-conforming line (stubbed lib variant) | unverified `output malformed` |
+| U4 | fixture lib replaced by a stub defining `_bhrg_cg_sent_id` that prints a near-miss line a looser parse would accept (e.g. `<B> 1766278732 x`, or `<B> 1766278732` then `none`) | evidence exactly `identity reader output malformed` |
 | U5 | `bearer-curl.sh` absent from fixture root | unverified `cause=bearer_curl_unloaded` |
-| N1 | holders 1 web-2 (base) | byte-identical existing ok evidence |
 | F2 | holders {web-2, web-3} | bad `more than one web host` |
 | F3 | holders {bastion, web-2, web-3}, lock 3 | bad `more than one web host` |
 | F4 | holders {bastion, web-3} | bad `want web-2` |
 | P1 | holders `["bastion", "web-2"]`, live listed bastion-second | ok |
 | P2 | J-log read fails after READY | ok |
 | P3 | 9-digit `opened_at` fractions, 12-digit server id | ok; `main=` tail present |
-| T1 | `JFP_ONLY_ITEM` set without `JFP_TEST=1` (direct SUT run outside `run_sut`) | all act items still emitted |
-| X1-X5 | existing xtrace loop, one Sentry name each | exit 78, no value on stderr, no stub call |
+| T1 | `JFP_ONLY_ITEM` set without `JFP_TEST=1`; `$STUB_SLEEP` first in PATH, `fail_all` | `items()` == `$JB2_ITEMS` |
+| T2 | `JFP_TEST=1` with `SENTRY_ISSUE_RO_TOKEN=live-looking` | exit 78; no stub call |
+| T2b | `JFP_TEST=1` with fixture creds and `DOPPLER_ENVIRONMENT=prd` | exit 78; no stub call |
+| X6 | S1 under `SHELLOPTS=allexport` | ok; AC7 value checks pass |
+| AL | read the SUT | the allowlist `case` line equals the ruled `PATH|LC_ALL|TMPDIR) ;;` line exactly |
+| BF | S1 with `BASH_FUNC_printf%%` and `BASH_FUNC_bc_curl%%` planted, each writing a marker file | ok; neither marker file exists |
+| P4 | S1 with a harmless `BASH_FUNC_which%%` imported | ok |
+| X1-X5 | converted xtrace loop (env -i, stub PATH, JFP_TEST fixture, jb2-merge), one Sentry name each | exit 78, no value on stderr, no stub call |
 | Rewritten (full act) | old "committed 2-holder post-C-b state" row | `bad live=1 expected=2` |
 
 ## Dependencies & Risks
+
+- **Follow-up filed:** #14497 (preflight `jq` calls load the operator's `~/.jq`; F27).
 
 - **Coupling to a private function** (`_bhrg_cg_sent_id`): accepted (F1 dissent). S1 with a real lib copy reds on a rename; #13789 and #14301 are the likely renamers, and #14301 gets a consumer comment (F14a).
 - **Census needs Better Stack query creds** via `_live_load` (F15 dissent): no verdict cost in `jb2-merge`, which already STOPs without them.
@@ -472,6 +528,10 @@ New group "connector_census two holders (#12867 PR 2)", run with `JFP_ONLY_ITEM=
 - Do not overwrite `mk_root`'s C2 stub `tests/scripts/lib/jump-holder-gate.sh` with the real file: it is the C2 rows' input and `m_c2_absent` deletes it.
 - Do not edit the 2026-12-12 ADR-289 addendum's sentences — `components.test.ts` pins them; add only the supersede note and the new addendum, and never write the phrase `cannot write`.
 - `emit` truncates at 240 characters and rewrites any byte outside `[A-Za-z0-9 .:@=/_+,()-]` to `_`; keep prefixes short, truncate `opened_at` to seconds, and keep the P3 tail assertion.
+- Never bind the token with the prefix form `SENTRY_ACTIONS_RO_TOKEN=… _bhrg_cg_sent_id`: bash exports a prefix assignment to every child the function starts (M17). Bind it as a plain assignment, last, after the xtrace re-check.
+- Do not "fix" a stub that cannot find its fixture by widening the reader allowlist: the stub carries absolute paths; the allowlist is pinned by row AL (F27).
+- `ONLY_ITEM=""` must stay an unconditional top-level reset; reading `JFP_ONLY_ITEM` outside the existing `JFP_TEST` block would let an operator shell filter a production run to one item and print GO (F33), and would break the `grep -c 'JFP_TEST:-'` seam pin.
+- Other preflight `jq` calls still load the operator's `~/.jq` (tracked as #14497); this PR fixes only the reader subshell.
 - Call `_live_load` only in the parent shell; inside `$(…)` its memo is lost and a second gh read could pick a different READY run than `staleness_tuple` and `dr2` used.
 - `source "$lib"` returns the lib's last statement; judge success only by `declare -F _bhrg_cg_sent_id`.
 - Run the Sentry read only inside the preflight. Do not hand-roll a curl or `doppler run -- bash` probe during work (standing-delegation §9 Credentials); this planning session's one such probe is disclosed above.
@@ -479,6 +539,6 @@ New group "connector_census two holders (#12867 PR 2)", run with `JFP_ONLY_ITEM=
 
 ## References
 
-- Issue #12867; C-b activation comment 2026-12-17; PR #14397 (J-d), #14398 (J-e); PR #14248 (`080ace5a8a`, Sentry dataset migration); #14301 (shared Sentry constructor); #14496 (Class R header follow-up); #13789 (acknowledged overlap); #13894 ruling A (identity project).
+- Issue #12867; C-b activation comment 2026-12-17; PR #14397 (J-d), #14398 (J-e); PR #14248 (`080ace5a8a`, Sentry dataset migration); #14301 (shared Sentry constructor); #14496 (Class R header follow-up); #14497 (`~/.jq` follow-up); #13789 (acknowledged overlap); #13894 ruling A (identity project).
 - ADR-289 Addendum 2026-12-12 T4 / CLO item 4; ADR-327; ADR-114.
 - Decisions: `knowledge-base/project/specs/feat-one-shot-12867-preflight-two-connector-census/decision-challenges.md`.
