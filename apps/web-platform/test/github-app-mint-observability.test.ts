@@ -77,7 +77,7 @@ describe("generateInstallationToken — mint-time observability", () => {
       text: async () => "",
     });
 
-    await generateInstallationToken(installationId);
+    await generateInstallationToken("ops", installationId);
 
     const mintLog = mockLogInfo.mock.calls.find(
       (c) => c[1] === "Minted installation token",
@@ -108,7 +108,7 @@ describe("generateInstallationToken — mint-time observability", () => {
       text: async () => "",
     });
 
-    await generateInstallationToken(installationId);
+    await generateInstallationToken("ops", installationId);
 
     const mintLog = mockLogInfo.mock.calls.find(
       (c) => c[1] === "Minted installation token",

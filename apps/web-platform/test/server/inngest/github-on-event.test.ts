@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
+import { InstallationNotBoundError } from "@/server/github/installation-errors";
 
 // PR-H (#3244) Phase 4 — dispatcher matrix test. Exercises handler
 // directly (not via Inngest runtime) — same pattern as the cfo
@@ -9,12 +10,16 @@ const {
   mockGetFreshTenantClient,
   mockRunWithByokLease,
   mockReportSilentFallback,
+  mockAssertCustomerInstallationBound,
+  mockAddBreadcrumb,
   mockLogger,
 } = vi.hoisted(() => ({
   mockInsert: vi.fn(),
   mockGetFreshTenantClient: vi.fn(),
   mockRunWithByokLease: vi.fn(),
   mockReportSilentFallback: vi.fn(),
+  mockAssertCustomerInstallationBound: vi.fn(),
+  mockAddBreadcrumb: vi.fn(),
   mockLogger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
 }));
 
@@ -28,6 +33,15 @@ vi.mock("@/server/byok-lease", () => ({
 
 vi.mock("@/server/observability", () => ({
   reportSilentFallback: mockReportSilentFallback,
+}));
+
+vi.mock("@/server/github/customer-bindings", () => ({
+  assertCustomerInstallationBound: mockAssertCustomerInstallationBound,
+}));
+
+vi.mock("@sentry/nextjs", () => ({
+  addBreadcrumb: mockAddBreadcrumb,
+  captureException: vi.fn(),
 }));
 
 vi.mock("@/lib/supabase/service", () => ({
@@ -45,7 +59,7 @@ vi.mock("@/server/inngest/client", () => ({
 
 import { githubOnEventHandler } from "@/server/inngest/functions/github-on-event";
 
-const stepRun = async <T>(_name: string, cb: () => Promise<T>): Promise<T> => cb();
+const stepRun = vi.fn(async <T>(_name: string, cb: () => Promise<T>): Promise<T> => cb());
 
 function makeArgs(overrides: {
   name?: string;
@@ -91,6 +105,7 @@ beforeEach(() => {
   mockRunWithByokLease.mockImplementation(async (_id: string, cb: (lease: unknown) => unknown) =>
     cb({}),
   );
+  mockAssertCustomerInstallationBound.mockResolvedValue(undefined);
 });
 
 describe("github-on-event handler", () => {
@@ -112,6 +127,50 @@ describe("github-on-event handler", () => {
     it("deadletters on malformed rawBody (not JSON)", async () => {
       const res = await githubOnEventHandler(makeArgs({ rawBody: "<<not json>>" }) as never);
       expect(res).toEqual({ deadlettered: true, reason: "rawBody-not-json" });
+    });
+  });
+
+  describe("customer installation binding", () => {
+    it("typed-skips an unbound installation before raw-body, BYOK, or DB work", async () => {
+      mockAssertCustomerInstallationBound.mockRejectedValue(
+        new InstallationNotBoundError(42),
+      );
+
+      const res = await githubOnEventHandler(
+        makeArgs({ rawBody: "<<not json>>" }) as never,
+      );
+
+      expect(res).toEqual({ drafted: false, reason: "installation_not_bound" });
+      expect(mockAssertCustomerInstallationBound).toHaveBeenCalledWith(42);
+      expect(stepRun).toHaveBeenCalledWith(
+        "assert-customer-installation-bound",
+        expect.any(Function),
+      );
+      expect(mockRunWithByokLease).not.toHaveBeenCalled();
+      expect(mockInsert).not.toHaveBeenCalled();
+      expect(mockReportSilentFallback).not.toHaveBeenCalled();
+      expect(mockAddBreadcrumb).toHaveBeenCalledTimes(1);
+      expect(mockAddBreadcrumb).toHaveBeenCalledWith(
+        expect.objectContaining({
+          level: "info",
+          data: expect.objectContaining({
+            installationId: 42,
+            deliveryId: "delivery-abc",
+          }),
+        }),
+      );
+    });
+
+    it("propagates credential and unknown binding-check failures", async () => {
+      mockAssertCustomerInstallationBound.mockRejectedValue(
+        new Error("synthetic credential unavailable"),
+      );
+
+      await expect(githubOnEventHandler(makeArgs({}) as never)).rejects.toThrow(
+        "synthetic credential unavailable",
+      );
+      expect(mockRunWithByokLease).not.toHaveBeenCalled();
+      expect(mockInsert).not.toHaveBeenCalled();
     });
   });
 

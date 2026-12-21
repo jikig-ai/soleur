@@ -22,9 +22,13 @@ This vendors the Soleur payload into `~/.config/opencode/soleur/` and installs t
 
 ```bash
 npx @soleur/opencode install --target /path/to/.opencode   # install into a custom config directory
-npx @soleur/opencode install --check                       # verify the installation without writing
+npx @soleur/opencode install --check                       # verify files; vendored freshness also needs independent authority
+npx @soleur/opencode install --check --authority-root /path/to/canonical/plugins/soleur
+npx @soleur/opencode install --check --expected-authority-digest <64-lowercase-hex-sha256>
 npx @soleur/opencode install --force                       # backup and replace an unparseable opencode.json
 ```
+
+A vendored copy cannot prove its own freshness. Without an independent `--authority-root` or `--expected-authority-digest`, file installation can complete but the check reports `authority-unverified`; enhanced review-seat coverage remains inactive. The digest is SHA-256 over the ordered `bashGuards`, `agentClassifications`, and `defaultPolicy` projection, excluding resolved public paths.
 
 ## Usage
 

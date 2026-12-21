@@ -6,6 +6,6 @@
 # generator=regenerate-shard-manifest.py v3
 # growth-acked=b543819296a42c1359ecd790efc3a9079220ebc95bedad06e0aa25be97ec6b58
 .github/scripts/test/run-all.sh	337082	measured
-scripts/battery-tag-authorship-mutations	701940	measured
+scripts/battery-tag-authorship-mutations	51314	measured
 scripts/jump-flip-preflight	509421	measured
 tests/scripts/registry-gate-mutation-battery	745997	measured

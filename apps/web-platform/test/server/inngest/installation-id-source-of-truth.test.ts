@@ -6,7 +6,7 @@ import { stripComments } from "../../helpers/strip-comments";
 // PR-A (#4124) — Sentinel: `installationId` MUST be server-resolved
 // inside `agent-on-spawn-requested` keyed by the SERVER-DERIVED `founderId`.
 // Post-#5470 (ADR-044) the source of truth is the workspaces install credential
-// resolved via `resolveInstallationIdForWorkspace(founderId, …)` — NOT an inline
+// resolved via `resolveWorkspaceRepoMetadataForWorkspace(founderId, …)` — NOT an inline
 // `users.github_installation_id` read (the final `it` enforces that swap). The
 // event payload type EXPLICITLY OMITS `installationId`; this test enforces the
 // runtime counterpart as belt-and-suspenders against the TypeScript guard.
@@ -98,8 +98,8 @@ describe("installation-id source-of-truth sentinel", () => {
     // inline; it is resolved from the user's solo workspace via the service-role
     // resolver (workspaces is the post-ADR-044 source of truth). The key is still
     // the SERVER-DERIVED founderId — never a client-supplied id.
-    expect(fnSrc).toMatch(/resolveInstallationIdForWorkspace\s*\(/);
-    expect(fnSrc).toMatch(/resolveInstallationIdForWorkspace\s*\(\s*founderId\b/);
+    expect(fnSrc).toMatch(/resolveWorkspaceRepoMetadataForWorkspace\s*\(/);
+    expect(fnSrc).toMatch(/resolveWorkspaceRepoMetadataForWorkspace\s*\(\s*founderId\b/);
     // And it no longer reads the install CREDENTIAL (github_installation_id)
     // from the users table inline. Narrowed from a blanket `from("users")` ban
     // to the credential-read pattern: feat-l5-runaway-guard's spawn-entry

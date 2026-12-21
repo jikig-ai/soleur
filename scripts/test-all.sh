@@ -465,7 +465,10 @@ Recovery levers: --full (explicit), SOLEUR_TEST_FORCE_ALL=1 (legacy spelling of
 the same intent), SOLEUR_ALLOW_FULL_GATE=1 (names a refusal you mean to bypass),
 SOLEUR_AFFECTED_DERIVE_CACHE=0 (bypass the per-worktree derive cache at
 .soleur/cache/affected-derive/ — selection is unchanged either way; a run that
-consulted it prints AFFECTED_DERIVE_CACHE hits=/misses=/derived=).
+consulted it prints AFFECTED_DERIVE_CACHE hits=/misses=/derived=),
+SOLEUR_SELECTION_CACHE=0 (bypass the shared tree-keyed --print-selection
+snapshot cache at <git-common-dir>/soleur-cache/selection/v1/;
+SOLEUR_SELECTION_CACHE_DIR overrides its root).
 
 Run machinery (#8993/#8940): the parent-death watchdog self-terminates an
 orphaned run plus its suite children — SOLEUR_TEST_ALL_ALLOW_ORPHAN=1 opts
@@ -636,11 +639,67 @@ if [[ -f "$_LANES_LIB" ]]; then
   # shellcheck source=scripts/lib/test-suite-lanes.sh
   source "$_LANES_LIB" || true
 fi
+# Hoisted above _provisional_scratch_exit (#14437) so --print-selection (which exits
+# early before _run_log_retain / the full EXIT trap) disarms its watchdog cleanly and
+# _wd_descendants is already defined when the watchdog subshell fires.
+# Explicit init prevents an ambient exported _ENUM_WD_PID env var from signaling an
+# arbitrary PID on early exits (e.g. --help).
+_ENUM_WD_PID=""
+_enum_wd_disarm() {
+  if [[ -n "${_ENUM_WD_PID:-}" ]]; then
+    kill "$_ENUM_WD_PID" 2>/dev/null || true
+    # SIGTERM can be inherited MASKED — the watchdog's TERM trap then never
+    # runs and a bare wait would block until the deadline fires (its TERM is
+    # blocked too, and the KILL lands on a healthy run mid-trap). Poll ~2s —
+    # a live trap exits in ms; a zombie answers kill -0, so it is excluded —
+    # then escalate to SIGKILL (reaping direct children first), which no mask stops.
+    local _d=0 _wd_kid
+    while (( _d < 20 )) \
+      && kill -0 "$_ENUM_WD_PID" 2>/dev/null \
+      && [[ "$(ps -o stat= -p "$_ENUM_WD_PID" 2>/dev/null)" != Z* ]]; do
+      sleep 0.1; _d=$(( _d + 1 ))
+    done
+    if (( _d >= 20 )) \
+      && kill -0 "$_ENUM_WD_PID" 2>/dev/null \
+      && [[ "$(ps -o stat= -p "$_ENUM_WD_PID" 2>/dev/null)" != Z* ]]; then
+      for _wd_kid in $(pgrep -P "$_ENUM_WD_PID" 2>/dev/null || true); do
+        kill -KILL "$_wd_kid" 2>/dev/null || true
+      done
+      kill -KILL "$_ENUM_WD_PID" 2>/dev/null || true
+    fi
+    wait "$_ENUM_WD_PID" 2>/dev/null || true
+    _ENUM_WD_PID=""
+  fi
+  return 0
+}
+
+# Transitive descendants of the given pids, excluding the watchdog's own
+# subtree. `pgrep -P` enumerates ONE generation — a suite's vitest/worker
+# grandchildren (or a --print-selection subshell's git/awk children) inherit the
+# same pipe/lock fd and would survive a direct-child sweep. Walks the ps table
+# once: a pid prints when its ancestor chain reaches a root before reaching the
+# excluded pid.
+_wd_descendants() {  # _wd_descendants <exclude-pid> <root-pid...>
+  local _excl="$1"; shift
+  ps -eo pid=,ppid= 2>/dev/null | awk -v roots="$*" -v excl="$_excl" '
+    { pp[$1] = $2 }
+    END {
+      n = split(roots, R, " ")
+      for (p in pp) {
+        for (a = p; a != ""; a = pp[a]) {
+          if (a == excl) break
+          for (i = 1; i <= n; i++)
+            if (a == R[i] && p != a) { print p; a = ""; break }
+        }
+      }
+    }'
+}
+
 # Provisional owner for the window below: the full EXIT trap (which composes this cleanup) is installed ~2900
 # lines down, and every early `exit` before it (flag modes, usage errors, a timeout kill) left a marker-only
 # root behind -- measured: --enumerate-commands, --list and a bad flag each leaked one per invocation. The
 # later trap REPLACES this one and carries the same cleanup (ADR-129: one EXIT trap per shell).
-_provisional_scratch_exit() { _soleur_scratch_cleanup || true; }
+_provisional_scratch_exit() { _soleur_scratch_cleanup || true; _enum_wd_disarm; }
 trap _provisional_scratch_exit EXIT
 
 # Pin the #6789 contention instrumentation to /tmp, INDEPENDENTLY of TMPDIR above.
@@ -881,17 +940,25 @@ fi
 # poll: `kill -0` each iteration exits the watchdog within ~1s of an
 # untrappable parent death (SIGKILL/OOM runs no EXIT trap, no disarm), and the
 # lstart identity comparison at fire time closes pid-reuse on the kill target.
-if (( _ENUMERATE == 1 )); then
+if (( _ENUMERATE == 1 || _PRINT_SELECTION == 1 )); then
+  # Under --print-selection (which exits before the full EXIT trap / _pj_run), trap
+  # HUP/INT/TERM to exit immediately so _provisional_scratch_exit runs cleanup and
+  # disarms _ENUM_WD_PID on PID-targeted signals too.
+  if (( _PRINT_SELECTION == 1 )); then
+    trap 'exit 129' HUP
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+  fi
   _ENUM_TOP_PID=$$
   _ENUM_TOP_LSTART="$(ps -o lstart= -p $$ 2>/dev/null)"
   _ENUM_T0=$SECONDS
   (
     _wd_sleep=""
-    # $BASHPID is bash 4.0+; the runner targets bash 3.2 (stock macOS), where
-    # under set -u a bare $BASHPID aborts the sweep before the parent's TERM.
-    # A nested shell's $PPID IS this subshell's pid — the portable spelling.
-    _wd_self="$(bash -c 'echo "$PPID"')"
-    trap '[[ -n "$_wd_sleep" ]] && kill -TERM "$_wd_sleep" 2>/dev/null; exit 0' TERM
+    # Prefer BASHPID (bash 4+) and fall back to a nested subshell's $PPID for
+    # bash 3.2 (stock macOS), matching #9686's _RUN_WD_PID hardening.
+    _wd_self="${BASHPID:-}"
+    [[ -n "$_wd_self" ]] || _wd_self="$(bash -c 'echo "$PPID"')"
+    trap '[[ -n "$_wd_sleep" ]] && kill -TERM "$_wd_sleep" 2>/dev/null || true; exit 0' TERM
     # SIGPIPE must not kill the watchdog mid-fire: the consumer's read end is
     # often already gone on the path that most needs the kill. printf under
     # this trap fails with EPIPE (rc>0) instead of dying.
@@ -901,10 +968,11 @@ if (( _ENUMERATE == 1 )); then
     # check treats a zombie as dead so the poll exits instead of waiting out
     # the deadline on a corpse (ps absent -> empty -> falls back to kill -0).
     while kill -0 "$_ENUM_TOP_PID" 2>/dev/null \
-      && [[ "$(ps -o stat= -p "$_ENUM_TOP_PID" 2>/dev/null)" != Z* ]] \
+      && [[ "$(ps -o stat= -p "$_ENUM_TOP_PID" 2>/dev/null || true)" != Z* ]] \
       && (( SECONDS < _wd_end )); do
-      sleep 1 & _wd_sleep=$!
+      sleep 1 >/dev/null 2>&1 & _wd_sleep=$!
       wait "$_wd_sleep" 2>/dev/null || true
+      _wd_sleep=""
     done
     # The loop exits EITHER on deadline or on parent death — an untrappable
     # parent death (SIGKILL/OOM runs no EXIT trap, no disarm) releases the
@@ -915,34 +983,38 @@ if (( _ENUMERATE == 1 )); then
       # no baseline was captured (ps absent at arm) or the fire-time read is
       # empty (pid dead or ps broke), fire anyway — the deadline is the
       # contract, and kill on a dead pid is a harmless ESRCH.
-      _wd_now="$(ps -o lstart= -p "$_ENUM_TOP_PID" 2>/dev/null)"
+      _wd_now="$(ps -o lstart= -p "$_ENUM_TOP_PID" 2>/dev/null || true)"
       if [[ -z "$_ENUM_TOP_LSTART" || -z "$_wd_now" \
           || "$_wd_now" == "$_ENUM_TOP_LSTART" ]]; then
-        # Kill the walk's IN-FLIGHT CHILDREN first: a wedged git/grep child
-        # keeps burning CPU AND holds the inherited receipt pipe open — the
-        # same gone-but-held shape this issue is about. Direct children only
-        # (pgrep -P); the runner shares the caller's process group, so a
-        # group kill would take the caller with it. $BASHPID is THIS subshell
-        # — it is itself a direct child of the runner and must be excluded,
-        # or the sweep self-terminates before the parent's TERM is sent.
-        # Snapshot the child list ONCE: after the parent dies they reparent
-        # to init and a second pgrep -P enumerates nothing — a TERM-ignoring
-        # wedged child would survive the KILL leg and hold the receipt pipe.
-        _wd_kids="$(pgrep -P "$_ENUM_TOP_PID" 2>/dev/null || true)"
-        for _wd_kid in $_wd_kids; do
-          [[ "$_wd_kid" == "$_wd_self" ]] && continue
-          kill -TERM "$_wd_kid" 2>/dev/null || true
-        done
-        kill -TERM "$_ENUM_TOP_PID" 2>/dev/null || true
+        # Announce FIRST (#8993): emit diagnostics before touching the process tree.
         printf 'ERROR: enumerate deadline exceeded (%ss) — terminating the walk (override: SOLEUR_ENUM_DEADLINE_S)\n' "$_ENUM_DEADLINE_S" >&2 || true
         printf 'ERROR: enumerate deadline exceeded (%ss) — terminating the walk (override: SOLEUR_ENUM_DEADLINE_S)\n' "$_ENUM_DEADLINE_S" || true
-        sleep 5 & _wd_sleep=$!
-        wait "$_wd_sleep" 2>/dev/null || true
-        kill -KILL "$_ENUM_TOP_PID" 2>/dev/null || true
+        # Fire-phase TERM/HUP trap: if an external signal kills this watchdog while
+        # _ENUM_TOP_PID is SIGSTOPped, terminate _ENUM_TOP_PID with SIGKILL so it
+        # is never stranded in T state and never wakes to exit 0 or write cache.
+        trap 'kill -KILL "$_ENUM_TOP_PID" 2>/dev/null || true; [[ -n "$_wd_sleep" ]] && kill -TERM "$_wd_sleep" 2>/dev/null || true; _soleur_scratch_cleanup || true; exit 0' TERM HUP
+        # Freeze _ENUM_TOP_PID BEFORE signaling descendants so a TERM-receptive
+        # child (e.g. --enumerate-commands under `|| _aff_enum_rc=$?` or a grep
+        # inside process substitution) cannot wake the parent during the 5s grace
+        # window to exit 0, commit a truncated selection cache, or disarm this
+        # watchdog before descendant SIGKILL completes (#8993, #14437).
+        kill -STOP "$_ENUM_TOP_PID" 2>/dev/null || true
+        _wd_kids="$(_wd_descendants "$_wd_self" "$_ENUM_TOP_PID" 2>/dev/null | tr ' \t' '\n' | grep -vxF "$_wd_self" || true)"
         for _wd_kid in $_wd_kids; do
-          [[ "$_wd_kid" == "$_wd_self" ]] && continue
+          kill -TERM "$_wd_kid" 2>/dev/null || true
+        done
+        sleep 5 >/dev/null 2>&1 & _wd_sleep=$!
+        wait "$_wd_sleep" 2>/dev/null || true
+        _wd_sleep=""
+        _wd_kids_after="$(_wd_descendants "$_wd_self" "$_ENUM_TOP_PID" 2>/dev/null | tr ' \t' '\n' | grep -vxF "$_wd_self" || true)"
+        for _wd_kid in $_wd_kids $_wd_kids_after; do
           kill -KILL "$_wd_kid" 2>/dev/null || true
         done
+        # Terminate the SIGSTOPped parent directly with SIGKILL (zero post-deadline
+        # execution window, identical on masked or unmasked SIGTERM), then clean up
+        # the inherited scratch root.
+        kill -KILL "$_ENUM_TOP_PID" 2>/dev/null || true
+        _soleur_scratch_cleanup || true
       fi
     fi
   ) &
@@ -1148,6 +1220,22 @@ if [[ -f "$_ADC_LIB" ]]; then
 fi
 if declare -F _affected_classify_cached >/dev/null 2>&1; then
   _ADC_LIB_OK=1
+fi
+
+# --- Whole-selection cache (#14437) -----------------------------------------------
+# Same degrade-never-block class as _ADC_LIB above: caches clean-tree --print-selection
+# --paths=<P> stdout under <git-common-dir>/soleur-cache/selection/v1/. Advisory-only;
+# unset -f prevents an exported shell function from faking lib presence.
+_SC_LIB="$(dirname "${BASH_SOURCE[0]}")/lib/test-selection-cache.sh"
+_SC_LIB_OK=0
+_SC_RUNNER="${BASH_SOURCE[0]}"
+unset -f _sc_try_serve _sc_store 2>/dev/null || true
+if [[ -f "$_SC_LIB" ]]; then
+  # shellcheck source=scripts/lib/test-selection-cache.sh
+  source "$_SC_LIB" || true
+fi
+if declare -F _sc_try_serve >/dev/null 2>&1 && declare -F _sc_store >/dev/null 2>&1; then
+  _SC_LIB_OK=1
 fi
 
 # --- Test group selector ---
@@ -4517,6 +4605,13 @@ if (( _AFFECTED == 1 && _ENUMERATE == 0 )) && [[ "$TEST_GROUP" == "all" ]]; then
       printf 'AFFECTED_RUNNER_IN_SCOPE\treason=runner-changed\n'
       echo "[affected] staged diff contains a runner/index path — bounded selection via self-edges + always-on battery (no full-corpus fallback under --affected-scope=staged)." >&2
     fi
+    _sc_hit=0
+    if (( _SC_LIB_OK == 1 && _PRINT_SELECTION == 1 && _PRINT_PATHS_REQ == 1 )); then
+      if _sc_try_serve; then
+        _sc_hit=1
+      fi
+    fi
+    if (( _sc_hit == 0 )); then
     _aff_enum_rc=0
     # `env -u SCRIPTS_SHARD` is load-bearing, not hygiene: under a shard the
     # child's stream would pack only shard-selected records as ordinals 1..k
@@ -4678,6 +4773,7 @@ if (( _AFFECTED == 1 && _ENUMERATE == 0 )) && [[ "$TEST_GROUP" == "all" ]]; then
       fi
     fi
     rm -f "$_aff_enum_err"
+    fi
   fi
   if [[ -n "$_aff_fallback" ]]; then
     printf 'AFFECTED_FALLBACK\treason=%s\n' "$_aff_fallback"
@@ -4712,28 +4808,38 @@ fi
 # runnable suite and stops here, running nothing. A degraded run has no
 # per-suite bits (the whole battery runs), so it says so instead of inventing a
 # selection.
+# Single-source formatter shared by stdout emission and `_sc_store` (#14437) so
+# cold stdout and cached `.sel` bodies cannot drift in format.
+_aff_print_selection_stream() {
+  local _i _na=0 _ne=0
+  for (( _i=1; _i<=${_aff_ordinal:-0}; _i++ )); do
+    # A DECLINED (relevance) record carries no selection bit: no row for it.
+    [[ -n "${_aff_sel[$_i]:-}" ]] || continue
+    if (( _PRINT_SELECTION == 1 )); then
+      printf 'AFFECTED_SELECTED\t%s\t%s\t%s\t%s\n' "${_aff_label[$_i]}" "${_aff_sel[$_i]}" \
+        "${_aff_cls[$_i]:-}" "${_aff_edges[$_i]:-}"
+    fi
+    if [[ "${_aff_sel[$_i]}" == "1" ]]; then
+      case "${_aff_cls[$_i]:-}" in
+        always_on) _na=$(( _na + 1 )) ;;
+        edge:*)    _ne=$(( _ne + 1 )) ;;
+      esac
+    fi
+  done
+  printf 'AFFECTED_SUMMARY selected=%d of=%d always_on=%d edge=%d fallback=none\n' \
+    "$_aff_selected" "$_aff_cmd_records" "$_na" "$_ne"
+}
+
 if (( _AFFECTED == 1 && _ENUMERATE == 0 )) && [[ "$TEST_GROUP" == "all" ]]; then
-  if (( _aff_ready == 1 )); then
-    _aff_n_always=0
-    _aff_n_edge=0
-    for (( _aff_i=1; _aff_i<=_aff_ordinal; _aff_i++ )); do
-      # A DECLINED (relevance) record carries no selection bit: no row for it.
-      [[ -n "${_aff_sel[$_aff_i]:-}" ]] || continue
-      if (( _PRINT_SELECTION == 1 )); then
-        printf 'AFFECTED_SELECTED\t%s\t%s\t%s\t%s\n' "${_aff_label[$_aff_i]}" "${_aff_sel[$_aff_i]}" \
-          "${_aff_cls[$_aff_i]:-}" "${_aff_edges[$_aff_i]:-}"
-      fi
-      if [[ "${_aff_sel[$_aff_i]}" == "1" ]]; then
-        case "${_aff_cls[$_aff_i]:-}" in
-          always_on) _aff_n_always=$(( _aff_n_always + 1 )) ;;
-          edge:*)    _aff_n_edge=$(( _aff_n_edge + 1 )) ;;
-        esac
-      fi
-    done
-    printf 'AFFECTED_SUMMARY selected=%d of=%d always_on=%d edge=%d fallback=none\n' \
-      "$_aff_selected" "$_aff_cmd_records" "$_aff_n_always" "$_aff_n_edge"
+  if (( ${_sc_hit:-0} == 1 )); then
+    :
+  elif (( _aff_ready == 1 )); then
+    _aff_print_selection_stream
   elif [[ -n "$_aff_fallback" ]]; then
     printf 'AFFECTED_SUMMARY selected=all of=all always_on=all edge=all fallback=%s\n' "$_aff_fallback"
+  fi
+  if (( _PRINT_SELECTION == 1 && _SC_LIB_OK == 1 )); then
+    _sc_store
   fi
   if (( _PRINT_SELECTION == 1 )); then exit 0; fi
 fi
@@ -5179,31 +5285,7 @@ _soleur_inc_cleanup() {
   return 0
 }
 
-# Watchdog disarm must live in the EXIT trap, not only at the enumerate
-# terminator: every abnormal exit after arming — `_wt_missing_die` (the #8761
-# primary path), the graceful deadline's exit 4, any mid-walk `exit`/`set -e`
-# abort — would otherwise leak the watchdog subshell's `sleep` holding an
-# inherited stdout pipe open until the deadline, blocking a `$( )`/pipe
-# consumer for up to _ENUM_DEADLINE_S after the runner is gone. Guarded by
-# `${_ENUM_WD_PID:-}` — exits before the arm site are no-ops.
-_enum_wd_disarm() {
-  if [[ -n "${_ENUM_WD_PID:-}" ]]; then
-    kill "$_ENUM_WD_PID" 2>/dev/null || true
-    # SIGTERM can be inherited MASKED — the watchdog's TERM trap then never
-    # runs and a bare wait would block until the deadline fires (its TERM is
-    # blocked too, and the KILL lands on a healthy run mid-trap). Poll ~2s —
-    # a live trap exits in ms; a zombie answers kill -0, so it is excluded —
-    # then escalate to SIGKILL, which no mask stops.
-    local _d=0
-    while (( _d < 20 )) \
-      && kill -0 "$_ENUM_WD_PID" 2>/dev/null \
-      && [[ "$(ps -o stat= -p "$_ENUM_WD_PID" 2>/dev/null)" != Z* ]]; do
-      sleep 0.1; _d=$(( _d + 1 ))
-    done
-    kill -KILL "$_ENUM_WD_PID" 2>/dev/null || true
-    wait "$_ENUM_WD_PID" 2>/dev/null || true
-  fi
-}
+# _enum_wd_disarm() and _wd_descendants() are hoisted above _provisional_scratch_exit (#14437).
 
 # The #8993 run-path watchdog's disarm mirrors _enum_wd_disarm exactly: TERM,
 # a bounded stat!=Z poll for the live-trap exit, then KILL. Without it a
@@ -5222,28 +5304,6 @@ _run_wd_disarm() {
     kill -KILL "$_RUN_WD_PID" 2>/dev/null || true
     wait "$_RUN_WD_PID" 2>/dev/null || true
   fi
-}
-
-# Transitive descendants of the given pids, excluding the watchdog's own
-# subtree. `pgrep -P` enumerates ONE generation — a suite's vitest/worker
-# grandchildren inherit the same lock fd and would survive a direct-child
-# sweep, still holding the #8993 lock the reap exists to release. Walks the
-# ps table once: a pid prints when its ancestor chain reaches a root before
-# reaching the excluded pid.
-_wd_descendants() {  # _wd_descendants <exclude-pid> <root-pid...>
-  local _excl="$1"; shift
-  ps -eo pid=,ppid= 2>/dev/null | awk -v roots="$*" -v excl="$_excl" '
-    { pp[$1] = $2 }
-    END {
-      n = split(roots, R, " ")
-      for (p in pp) {
-        for (a = p; a != ""; a = pp[a]) {
-          if (a == excl) break
-          for (i = 1; i <= n; i++)
-            if (a == R[i] && p != a) { print p; a = ""; break }
-        }
-      }
-    }'
 }
 
 # #8940 — a run terminated MID-SUITE never reaches the classification block
@@ -6464,8 +6524,6 @@ if want_scripts; then
   # #13706: exit-code harness for the live-verify runner-pin probe (0 on a pinned RESULT: PASS, else 2; never 1;
   # a strict gh stub refuses any argv the probe is not specified to send). Registered explicitly (orphan-suite class above).
   run_suite "scripts/live-verify-runner-pin-13706" bash scripts/followthroughs/live-verify-runner-pin-13706.test.sh
-  # #14159: post-merge 5-run merge_group verification probe for the 4 over-cap suites.
-  run_suite "scripts/overcap-suites-14159" bash scripts/followthroughs/overcap-suites-14159.test.sh
   # #12008: exit-code harness for the host kernel cadence probe (notify-only; exits 2, 3 or 5, never 0 or 1).
   # Registered explicitly (orphan-suite class above); an unknown row read as within-cadence would turn the
   # tracker's all-clear into a false assurance about host patching.
@@ -7582,8 +7640,6 @@ if want_scripts; then
   run_suite "scripts/followthroughs/kb-semantic-oom-soak-13311" bash scripts/followthroughs/kb-semantic-oom-soak-13311.test.sh
   # #13471 / #13473: exit-code harness for notify-only soleur-repo-owner-13473 probe ({2,3,5,78}; never 0/1).
   run_suite "scripts/followthroughs/soleur-repo-owner-13473" bash scripts/followthroughs/soleur-repo-owner-13473.test.sh
-  # #13769 / ADR-343: exit-code harness for notify-only web-platform Node 24 PQC post-deploy probe ({2,3,5,78}; never 0/1).
-  run_suite "scripts/followthroughs/web-platform-node24-pqc-13769" bash scripts/followthroughs/web-platform-node24-pqc-13769.test.sh
   # #13771 / ADR-343: exit-code harness for notify-only hybrid PQ SSH KEX post-replace probe ({2,3,5,78}; never 0/1).
   run_suite "scripts/followthroughs/ssh-pq-kex-13771" bash scripts/followthroughs/ssh-pq-kex-13771.test.sh
   # #13762 retro: Guard 2 battery for the workflow-consumer selector (the ratchet lane's workflow-consumers

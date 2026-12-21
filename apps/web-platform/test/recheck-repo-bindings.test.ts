@@ -329,7 +329,7 @@ function baseDeps(opts: {
       membershipDegraded: false,
       loginLookupDegraded: false,
     })),
-    resolveOwningInstallationForRepoDetailed: vi.fn(async (args: { callerLogin: string }) =>
+    resolveOwningInstallationForRepoDetailed: vi.fn(async (_kind: string, args: { callerLogin: string }) =>
       opts.owning ? opts.owning(args.callerLogin) : ({ outcome: "owned", installId: 42 } as Owning),
     ),
     hashUserIdValue: vi.fn(fakeHash),
@@ -385,10 +385,11 @@ describe("recheck-repo-bindings main()", () => {
     const { deps, spies } = baseDeps({});
     await run([], deps);
     expect(spies.resolveOwningInstallationForRepoDetailed).toHaveBeenCalledWith(
+      "customer",
       expect.objectContaining({ owner: "synthetic-org", repo: "synthetic-repo", callerLogin: "synthetic-a" }),
     );
-    const reachableSignal = spies.resolveReachableInstallationIdsDetailed.mock.calls[0][3];
-    const resolverSignal = (spies.resolveOwningInstallationForRepoDetailed.mock.calls[0][0] as { signal: AbortSignal }).signal;
+    const reachableSignal = spies.resolveReachableInstallationIdsDetailed.mock.calls[0][4];
+    const resolverSignal = (spies.resolveOwningInstallationForRepoDetailed.mock.calls[0][1] as { signal: AbortSignal }).signal;
     expect(reachableSignal).toBeInstanceOf(AbortSignal);
     expect(resolverSignal).toBe(reachableSignal);
   });

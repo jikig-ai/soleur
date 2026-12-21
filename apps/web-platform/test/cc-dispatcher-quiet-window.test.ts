@@ -92,6 +92,11 @@ vi.mock("@/server/logger", () => ({
   }),
 }));
 
+vi.mock("@/server/workspace-binding-gate", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/server/workspace-binding-gate")>()),
+  assertActiveWorkspaceBound: vi.fn(async () => {}),
+}));
+
 import {
   dispatchSoleurGo,
   __setCcRunnerForTests,

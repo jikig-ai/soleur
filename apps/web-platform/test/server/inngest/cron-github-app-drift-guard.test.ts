@@ -1271,6 +1271,7 @@ describe("cronGithubAppDriftGuardHandler — dual-App customer target (ADR-350)"
       checks: "write",
       contents: "write",
       issues: "write",
+      members: "read",
       metadata: "read",
       pull_requests: "write",
     },
@@ -1280,12 +1281,14 @@ describe("cronGithubAppDriftGuardHandler — dual-App customer target (ADR-350)"
   const healthyCustomerApp = {
     id: 54321,
     client_id: "Iv23liCustomer00001",
+    slug: "soleur-customer",
     permissions: {
       actions: "write",
       administration: "read",
       checks: "write",
       contents: "write",
       issues: "write",
+      members: "read",
       metadata: "read",
       pull_requests: "write",
     },
@@ -1420,6 +1423,38 @@ describe("cronGithubAppDriftGuardHandler — dual-App customer target (ADR-350)"
     const out = await cronGithubAppDriftGuardHandler({ step, logger });
     expect(out.failureMode).toBe("");
     expect(out.customerStatus).toBe("ok");
+  });
+
+  it("rejects customer App kind substitution by slug", async () => {
+    process.env.CUSTOMER_GITHUB_APP_ID = "54321";
+    process.env.CUSTOMER_GITHUB_APP_PRIVATE_KEY = "dummy-customer-key";
+    createAppJwtOctokitSpy.mockImplementation(
+      async (opts?: { appIdEnv?: string }) => ({
+        octokit: {
+          request: async (route: string) => {
+            if (opts?.appIdEnv === "CUSTOMER_GITHUB_APP_ID") {
+              if (route === "GET /app") {
+                return {
+                  status: 200,
+                  data: { ...healthyCustomerApp, slug: "soleur-ai" },
+                  headers: {},
+                };
+              }
+              if (route === "GET /app/installations") {
+                return { status: 200, data: [], headers: { link: "" } };
+              }
+            }
+            return octokitRequestSpy(route);
+          },
+        },
+      }),
+    );
+
+    const { cronGithubAppDriftGuardHandler } = await importHandler();
+    const out = await cronGithubAppDriftGuardHandler({ step: makeStep(), logger });
+    expect(out.failureMode).toBe("customer_slug_mismatch");
+    expect(out.failureLabel).toBe("ci/auth-broken");
+    expect(out.customerStatus).toBe("failed");
   });
 
   it("files distinct customer [ci/auth-broken] issue on unexpected write grant AND green ops run does NOT auto-close it", async () => {

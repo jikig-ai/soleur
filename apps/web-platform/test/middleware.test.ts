@@ -715,3 +715,17 @@ describe("Server-Timing stage emission (authenticated passthroughs)", () => {
     expect(timing).toMatch(/mw-tc;dur=[0-9.]+;desc=hit/);
   });
 });
+
+describe("T43 customer webhook middleware reachability", () => {
+  test("unsigned cookie-less POST passes middleware straight through (200 + x-middleware-next), never a login redirect or getUser", async () => {
+    const request = makeAuthRequest("/api/webhooks/github-customer", {
+      method: "POST",
+    });
+
+    const middlewareResponse = await middleware(request);
+    expect(middlewareResponse.status).toBe(200);
+    expect(middlewareResponse.headers.get("x-middleware-next")).toBe("1");
+    expect(middlewareResponse.headers.get("location")).toBeNull();
+    expect(mockGetUser).not.toHaveBeenCalled();
+  });
+});

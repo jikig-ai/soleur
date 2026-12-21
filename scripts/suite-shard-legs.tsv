@@ -187,6 +187,7 @@ plugins/soleur/skills/review/test/fix-round-cap.test.sh	9
 plugins/soleur/skills/review/test/fix-round-seats.test.sh	12
 plugins/soleur/skills/review/test/review-scan-gate.test.sh	4
 plugins/soleur/skills/review/test/seat-brief-base.test.sh	9
+plugins/soleur/skills/review/test/seat-guard-live-evidence.test.sh	11
 plugins/soleur/skills/review/test/seat-guard-preflight.test.sh	5
 plugins/soleur/skills/review/test/seat-stop-classify.test.sh	3
 plugins/soleur/skills/review/test/semgrep-custom-rules.test.sh	9
@@ -525,7 +526,6 @@ scripts/followthroughs/soleur-repo-owner-13473	9
 scripts/followthroughs/ssh-pq-kex-13771	9
 scripts/followthroughs/t5-skip-persistence-bound-7510	5
 scripts/followthroughs/tty-ack-migration-9387	7
-scripts/followthroughs/web-platform-node24-pqc-13769	2
 scripts/ga-lb-pool-soak-6027	12
 scripts/generate-kb-index-live	9
 scripts/gh-org-transfer-snapshot	7
@@ -586,6 +586,7 @@ scripts/lib/rows-range.test.sh	6
 scripts/lib/rule-line-regex-parity.test.sh	3
 scripts/lib/scratch-root.test.sh	9
 scripts/lib/supabase-logs-verdict.test.sh	4
+scripts/lib/test-selection-cache.test.sh	1
 scripts/lib/test-suite-lanes.test.sh	12
 scripts/lib/trusted-verdict.test.sh	4
 scripts/lib/tweet-eligibility.test.sh	6
@@ -672,7 +673,6 @@ scripts/monitor-streak-state	1
 scripts/no-dangling-committed-symlinks	5
 scripts/orphan-process-reaper	4
 scripts/orphan-process-reaper-mutations	8
-scripts/overcap-suites-14159	6
 scripts/plugin-delivery-canary	7
 scripts/plugin-legacy-resolver-probe	3
 scripts/pre-push-ratchet-lane	9

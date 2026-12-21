@@ -68,6 +68,9 @@ vi.mock("@/server/observability", () => ({
 vi.mock("@/server/logger", () => ({ createChildLogger: () => H.log, default: H.log }));
 vi.mock("@/server/workspace-repo-mirror", () => ({ writeRepoColsToWorkspace: H.writeRepoCols, writeKbSyncHeldCols: H.writeHeld }));
 vi.mock("@/server/resolve-installation-id", () => ({ resolveInstallationId: async () => 1 }));
+vi.mock("@/server/github/customer-bindings", () => ({
+  assertCustomerInstallationBound: vi.fn(async () => undefined),
+}));
 vi.mock("@/server/current-repo-url", () => ({ getCurrentRepoUrl: async () => "https://github.com/acme/widget" }));
 vi.mock("@/server/github-app", () => ({
   generateInstallationToken: async () => ["ghs", "_", "b".repeat(40)].join(""),
@@ -1049,7 +1052,7 @@ describe("protected default branch: side commit on soleur/kb-sync (real git, rea
       expect(heldWarn("side_pending")).toEqual([]);
       // D17: one PR re-check (state=all) finds the open PR on the side tip, so nothing is created
       expect(H.listPullRequestsForHead).toHaveBeenCalledTimes(1);
-      expect(H.listPullRequestsForHead.mock.calls[0]).toEqual([1, "acme", "widget", "soleur/kb-sync", "main"]);
+      expect(H.listPullRequestsForHead.mock.calls[0]).toEqual(["customer", 1, "acme", "widget", "soleur/kb-sync", "main"]);
       expect(H.findOpenPullRequest).not.toHaveBeenCalled();
       expect(H.createPullRequest).not.toHaveBeenCalled();
       expect(H.warnSilentFallback).not.toHaveBeenCalled();

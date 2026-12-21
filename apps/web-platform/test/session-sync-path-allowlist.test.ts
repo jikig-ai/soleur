@@ -108,6 +108,10 @@ vi.mock("../server/git-auth", () => ({
   gitWithInstallationAuth: vi.fn(async () => Buffer.from("")),
 }));
 
+vi.mock("@/server/github/customer-bindings", () => ({
+  assertCustomerInstallationBound: vi.fn(async () => undefined),
+}));
+
 // Capture log messages so vacuous-absence tests can assert that the
 // allowlist was actually evaluated (vs. an early-return elsewhere).
 // Hoisted via `vi.hoisted` because `vi.mock(...)` runs before
