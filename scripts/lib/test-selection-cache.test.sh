@@ -563,6 +563,10 @@ _r13_err="$TESTROOT/r13.err"
   TEST_GROUP="all"; _PRINT_AFFECTED=0; _FULL_GATE=0; _AFF_SCOPE="branch"
   # shellcheck disable=SC2034
   _aff_fallback=""; _aff_ready=1; _aff_cmd_records=1
+  # Also verify unset SUITE_GLOBS under set -euo pipefail degrades cleanly (returns 1, never aborts).
+  _r13_unset_rc=0
+  ( set -euo pipefail; unset SUITE_GLOBS; _SC_ROOT="$R2_WT"; _sc_is_clean ) || _r13_unset_rc=$?
+  (( _r13_unset_rc == 1 )) || exit 91
   # shellcheck disable=SC2034
   SUITE_GLOBS=( "scripts/lib/*.test.sh" )
   # shellcheck disable=SC2329 # invoked indirectly by sourced _sc_store

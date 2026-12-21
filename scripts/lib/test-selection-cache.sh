@@ -73,7 +73,7 @@ _sc_is_clean() {
   local _st="" _rc=0
   _st="$(_sc_git status --porcelain --untracked-files=normal --ignore-submodules=none)" || _rc=$?
   (( _rc == 0 )) && [[ -z "$_st" ]] || return 1
-  (( ${#SUITE_GLOBS[@]} > 0 )) || return 1
+  [[ -n "${SUITE_GLOBS[*]+x}" ]] && (( ${#SUITE_GLOBS[@]} > 0 )) || return 1
   local _ign="" _irc=0
   _ign="$(_sc_git ls-files --others --ignored --exclude-standard -- "${SUITE_GLOBS[@]}")" || _irc=$?
   (( _irc == 0 )) && [[ -z "$_ign" ]]
