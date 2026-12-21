@@ -2541,6 +2541,74 @@ _r2_commit_alone "$_HS/infra/evidence.env"
 _stub_run 80000204 "head_sha=$_HS_C1"
 _row H "H4: a cloud-init in a SUBDIRECTORY re-hashes via the <sha>:<dir> tree-ish form" 0 "RELEASED" "$_HS/infra/ci.yml" "$_HS/infra/evidence.env"
 
+# H4b — SUBDIRECTORY WITH CROSS-DIRECTORY PAYLOADS (exact production shape since Keyward B-2:
+# apps/web-platform/infra/modules/git-data-userdata/main.tf binds ../../../../keyward/host/
+# keyward-host.sha256 and ../../../../keyward/host/release-generation outside _rel_dir).
+# Extracting only <sha>:<_rel_dir> flattened into _tmp makes ../../../../ climb out of _tmp
+# and HOLD [RUN_HASH_UNCOMPUTABLE].
+_HCD="$TMP/hcrossdir"
+assert_fixture_dir "$_HCD"
+mkdir -p "$_HCD/apps/web-platform/infra" "$_HCD/apps/keyward/host"
+cp "$TMP/mixed.yml" "$_HCD/apps/web-platform/infra/ci.yml"
+_r2_write_module "$_HCD/apps/web-platform/infra" "${_r2_payloads[@]}"
+cat >> "$_HCD/apps/web-platform/infra/modules/git-data-userdata/main.tf" <<'EOF'
+locals {
+  kw_pin_present = fileexists("${path.module}/../../../../keyward/host/keyward-host.sha256")
+  kw_pin         = local.kw_pin_present ? file("${path.module}/../../../../keyward/host/keyward-host.sha256") : ""
+  kw_gen         = trimspace(file("${path.module}/../../../../keyward/host/release-generation"))
+}
+EOF
+_a_sibling_var "$_HCD/apps/web-platform/infra/modules/git-data-userdata/variables.tf"
+_a_sibling_out "$_HCD/apps/web-platform/infra/modules/git-data-userdata/outputs.tf"
+for _p in "${_r2_payloads[@]}"; do printf '#!/usr/bin/env bash\n# %s\ntrue\n' "$_p" > "$_HCD/apps/web-platform/infra/$_p"; done
+printf 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa  keyward-host-linux-amd64\n' > "$_HCD/apps/keyward/host/keyward-host.sha256"
+printf '1\n' > "$_HCD/apps/keyward/host/release-generation"
+git -C "$_HCD" init -q -b main || _a_setup_fail "git init failed in $_HCD"
+_g_commit "$_HCD" "c1: subdir module binding cross-directory keyward payloads"
+_HCD_C1="$(git -C "$_HCD" rev-parse HEAD)"
+_r2_evidence_write "$_HCD/apps/web-platform/infra/evidence.env" PASS "https://github.com/jikig-ai/soleur/actions/runs/80000206" "$(_r2_hash "$_HCD/apps/web-platform/infra")" none CLEAN
+_r2_commit_alone "$_HCD/apps/web-platform/infra/evidence.env"
+_stub_run 80000206 "head_sha=$_HCD_C1"
+_row H "H4b: a subdir module binding cross-dir payloads (../../../../keyward/host/*) re-hashes and releases" 0 "RELEASED" "$_HCD/apps/web-platform/infra/ci.yml" "$_HCD/apps/web-platform/infra/evidence.env"
+
+# H4c — a cross-directory payload edited AFTER the rehearsal => HOLD [RUN_HASH_MISMATCH],
+# proving the external files at head_sha are genuinely hashed rather than silently read from live.
+# Copy _HCD so _HCD remains RELEASED for M2d below.
+_HCD_E="$TMP/hcrossdir-edited"
+assert_fixture_dir "$_HCD_E"
+cp -R "$_HCD" "$_HCD_E"
+printf '2\n' > "$_HCD_E/apps/keyward/host/release-generation"
+_g_commit "$_HCD_E" "c2: bump release-generation after rehearsal"
+_r2_evidence_write "$_HCD_E/apps/web-platform/infra/evidence-stale.env" PASS "https://github.com/jikig-ai/soleur/actions/runs/80000206" "$(_r2_hash "$_HCD_E/apps/web-platform/infra")" none CLEAN
+_r2_commit_alone "$_HCD_E/apps/web-platform/infra/evidence-stale.env"
+_row H "H4c: editing a cross-dir payload after rehearsal => HOLD [RUN_HASH_MISMATCH]" 1 "[RUN_HASH_MISMATCH]" "$_HCD_E/apps/web-platform/infra/ci.yml" "$_HCD_E/apps/web-platform/infra/evidence-stale.env"
+
+# H4d — a symlink at a cross-dir payload in the archived commit is refused before hashing.
+_HCDS="$TMP/hcrossdir-sym"
+assert_fixture_dir "$_HCDS"
+mkdir -p "$_HCDS/apps/web-platform/infra" "$_HCDS/apps/keyward/host"
+cp "$TMP/mixed.yml" "$_HCDS/apps/web-platform/infra/ci.yml"
+_r2_write_module "$_HCDS/apps/web-platform/infra" "${_r2_payloads[@]}"
+cat >> "$_HCDS/apps/web-platform/infra/modules/git-data-userdata/main.tf" <<'EOF'
+locals {
+  kw_gen = trimspace(file("${path.module}/../../../../keyward/host/release-generation"))
+}
+EOF
+_a_sibling_var "$_HCDS/apps/web-platform/infra/modules/git-data-userdata/variables.tf"
+_a_sibling_out "$_HCDS/apps/web-platform/infra/modules/git-data-userdata/outputs.tf"
+for _p in "${_r2_payloads[@]}"; do printf '#!/usr/bin/env bash\n# %s\ntrue\n' "$_p" > "$_HCDS/apps/web-platform/infra/$_p"; done
+ln -s /etc/hosts "$_HCDS/apps/keyward/host/release-generation"
+git -C "$_HCDS" init -q -b main || _a_setup_fail "git init failed in $_HCDS"
+_g_commit "$_HCDS" "c1: symlink at cross-dir payload"
+_HCDS_C1="$(git -C "$_HCDS" rev-parse HEAD)"
+rm -f "$_HCDS/apps/keyward/host/release-generation"
+printf '1\n' > "$_HCDS/apps/keyward/host/release-generation"
+_g_commit "$_HCDS" "c2: replace symlink with regular file in live tree"
+_r2_evidence_write "$_HCDS/apps/web-platform/infra/evidence.env" PASS "https://github.com/jikig-ai/soleur/actions/runs/80000207" "$(_r2_hash "$_HCDS/apps/web-platform/infra")" none CLEAN
+_r2_commit_alone "$_HCDS/apps/web-platform/infra/evidence.env"
+_stub_run 80000207 "head_sha=$_HCDS_C1"
+_row H "H4d: a symlink at an archived cross-dir payload is refused [RUN_HASH_UNCOMPUTABLE]" 1 "symlink or hardlink entry" "$_HCDS/apps/web-platform/infra/ci.yml" "$_HCDS/apps/web-platform/infra/evidence.env"
+
 # H5 — the archived tree cannot be hashed at all (a historical module below the roster floor).
 # That is could-not-measure, and it must carry the ABORT's own first line rather than
 # masquerading as a mismatch.
@@ -2553,7 +2621,7 @@ _row H "H5: a sub-floor historical tree is UNCOMPUTABLE, not a mismatch" 1 "[RUN
 # be the thing that speaks first.
 _row H "H6: the live-hash check still reports BEFORE any run resolution" 1 "STALE EVIDENCE" "$R2/ci.yml" "$R2/stale.env"
 
-_expect_rows H 6
+_expect_rows H 9
 
 printf '\n(#8010) F — Guard 5: the monotonic run floor (the downgrade shape)\n'
 
@@ -3064,11 +3132,17 @@ MUTATE_G_NEEDLE="RELEASED" mutate_g "M2a: neutering the head-SHA re-hash release
   's|^  if \[\[ "\$_run_sha" != "\$live_sha" \]\]; then|  if false; then|' \
   0 git_data_rung2_rehearsal_gate "$_HX/ci.yml" "$_HX/h2.env"
 
-# The TREE-ISH form is load-bearing and was measured both ways: the pathspec form emits
-# repo-root-relative entries, so <tmp>/<basename> does not exist and nothing can be hashed.
-MUTATE_G_NEEDLE="[RUN_HASH_UNCOMPUTABLE]" mutate_g "M2b: the <sha>:<dir> tree-ish form is load-bearing — the pathspec form cannot hash at all" \
-  's|_treeish="\${_sha}:\${_rel_dir}"|_treeish="${_sha}"|' \
+# Subdir layout preservation is load-bearing: passing <tmp>/<basename> instead of
+# <tmp>/<clean_dir>/<basename> cannot find the cloud-init file under the pathspec archive.
+MUTATE_G_NEEDLE="[RUN_HASH_UNCOMPUTABLE]" mutate_g "M2b: preserving _clean_dir under _tmp is load-bearing for subdir archives" \
+  's|_archived_ci="\${_tmp}/\${_clean_dir}/\${_base}"|_archived_ci="${_tmp}/${_base}"|' \
   1 git_data_rung2_rehearsal_gate "$_HS/infra/ci.yml" "$_HS/infra/evidence.env"
+
+# Cross-directory external payload extraction is load-bearing for Keyward B-2's
+# ../../../../keyward/host/* bindings: dropping _extra_specs fails H4b with RUN_HASH_UNCOMPUTABLE.
+MUTATE_G_NEEDLE="[RUN_HASH_UNCOMPUTABLE]" mutate_g "M2d: extracting cross-dir external payloads at head_sha is load-bearing for H4b" \
+  's|_extra_specs+=(":(literal)\${_norm}")|:|' \
+  1 git_data_rung2_rehearsal_gate "$_HCD/apps/web-platform/infra/ci.yml" "$_HCD/apps/web-platform/infra/evidence.env"
 
 # The symlink sweep: without it an attacker-influenceable commit can put a mode-120000 entry
 # in the archived tree, which is both an arbitrary read and a same-hash laundering shape.
