@@ -75,21 +75,43 @@
 # across the member's execution window (start, periodic samples, and kill time)
 # strictly above the core count; an unreadable load or core
 # count reads `unknown` and is not overloaded. Its log is retained, never tailed
-# (a killed run's output is not a verdict). When every non-PASS member is an
-# overloaded TIMEOUT the lane ends `verdict=UNMEASURED` (exit 3, still not a
-# PASS): the host, not the branch, decided it; at default bounds its hint names
+# (a killed run's output is not a verdict).
+# MAIN COMPARISON (#14462). A branch-tier member with a measured bound (see
+# BRANCH-TIER BOUND) killed at `overloaded=no` runs once more, the same suite path
+# from a detached worktree of origin/main's commit (resolved once per run, right
+# before the merge, which merges that same commit; $PARENT/main-baseline, created lazily once per run, removed on
+# every exit) under the same bound and env. Its
+# TIMEOUT line then ends `main=<class>` AFTER `overloaded=no`, as the line's last
+# field; an `overloaded=yes` line, an unmeasured (flat-bound) branch member and
+# every fast/conditional member never get one. Classes: `timeout` (main also
+# timed out: host-slow, soft), `unchecked` (the remaining LANE_BUDGET is below the
+# bound, before or after the first worktree add, or the add's allowance is under
+# 1 s or the add was killed at that budget-derived allowance: soft, and dispatch
+# stops with a budget ABORT), `pass` (main finishes: a branch defect), `red` (main
+# exits non-zero itself), `absent` (no such file on origin/main), `unavailable`
+# (origin/main unresolved or the comparison's worktree add failed; a
+# `RATCHET_LANE main-baseline=degraded reason=<r>` line says which). Only timeout
+# and unchecked are soft; when the comparison ran and main did
+# not pass, its log is retained (never tailed) under `<member>.main-baseline`.
+# When every non-PASS member is an overloaded TIMEOUT or a host-slow
+# (`main=timeout`) TIMEOUT, the lane ends `verdict=UNMEASURED` (exit 3, still not
+# a PASS): the host, not the branch, decided it; a `host_slow=<n>` field (only
+# when n > 0) counts the host-slow members. At default bounds its hint names
 # the one retry with raised bounds, and with any bound raised it names no
 # PREPUSH_LANE_ assignment (the READY_LANE verdict block in ready-run-wait.md
-# decides). Any RED member, or a TIMEOUT at load <= cores, ends RED.
-# A budget ABORT after an overloaded TIMEOUT, with no hard-RED member, carries
-# `retry=load` (that retry and UNMEASURED's are the same single retry;
-# ready-run-wait.md owns the text).
-# BRANCH-TIER BOUND (#14319, #14399; deliberately no suite-durations.tsv affected
+# decides). Any RED member, or any other TIMEOUT at load <= cores, ends RED.
+# A budget ABORT after an overloaded TIMEOUT or a host-slow / `main=unchecked`
+# TIMEOUT, with no hard-RED member, carries `retry=load` (that retry and
+# UNMEASURED's are the same single retry; ready-run-wait.md owns the text).
+# BRANCH-TIER BOUND (#14319, #14399, #14462; deliberately no suite-durations.tsv affected
 # edge: the tables are read at runtime from the merged scratch, and the suite uses
 # fixture tables). A branch-tier member with a `measured` row in any table of
 # SUITE_DURATION_TABLES (scripts, infra, heavy, in that order) in the MERGED tree
-# runs under min(COND_TIMEOUT, max(B, ceil(1.5 x measured_s))), measured_s = ms/1000
-# truncated (509421 ms -> 509 s -> 764). An exact repo-path row in ANY table wins
+# runs under min(COND_TIMEOUT, max(B, ceil(1.5 x measured_s))) when all three bounds
+# are default, and under min(COND_TIMEOUT, max(B, 3 x measured_s)) when any of
+# MEMBER_TIMEOUT, COND_TIMEOUT or LANE_BUDGET is non-default (the ready path's one
+# retry and its load-gated run: 466 s -> 1398 at COND 1800); measured_s = ms/1000
+# truncated (509421 ms -> 509 s -> 764 at default bounds). An exact repo-path row in ANY table wins
 # over every label row; otherwise the first run_suite label row in declared order
 # (the label comes from the lane's own --enumerate-commands probe; a degraded probe
 # drops only the label key). A duplicate key resolves in declared order; a missing
@@ -97,8 +119,11 @@
 # ignored; no row or no readable table leaves MEMBER_TIMEOUT. When the bound differs
 # from MEMBER_TIMEOUT the lane prints its own
 # `RATCHET_LANE bound member=<name> measured_s=<n> bound_s=<b>` line before the
-# member runs; member_line never gains a field (the ready verdict block reads
-# its $4 and $NF). Fast and conditional members and LANE_BUDGET are unchanged.
+# member runs; the bound is never a member_line field. The only field a member
+# line gains is the trailing `main=<class>` above (the ready verdict block reads
+# member_line's $2, $4, $NF and any `load=` field, and `$NF == "overloaded=yes"` is unchanged
+# because that line never carries it). Fast and conditional members and
+# LANE_BUDGET are unchanged.
 #
 # `--print-members` prints the member table and exits BEFORE any fetch, worktree
 # or suite runs — safe for preflight probes.
@@ -115,7 +140,11 @@
 #                                An explicit (non-empty) MEMBER_TIMEOUT below
 #                                the default 300 runs every branch member
 #                                verbatim; at or above it, it is the floor B
-#                                of the derived branch-tier bound above.
+#                                of the derived branch-tier bound above. Any
+#                                of the three set to a non-default value
+#                                selects the 3x arm of that bound (1.5x when
+#                                all three are default; an explicit 300 is
+#                                default).
 #   PREPUSH_LANE_LOADAVG_FILE  — the load source sampled across a member's run
 #                                window (default /proc/loadavg; first field = load1)
 #   PREPUSH_LANE_LOAD_SAMPLE_INTERVAL — seconds between background load samples
@@ -176,6 +205,14 @@ BRANCH_TIER_CAP=12
 # exit 2 elsewhere in this file).
 LANE_BUDGET_DEFAULT=1800
 LANE_BUDGET="${PREPUSH_LANE_BUDGET:-$LANE_BUDGET_DEFAULT}"
+# BOUNDS_DEFAULT: 1 when all three bounds equal their defaults (string compare, so an explicit 300 is default), else 0.
+# The one non-default predicate: branch_bound picks 1.5x or 3x from it and the UNMEASURED hint split reads it, so the two
+# can never disagree (#14462).
+BOUNDS_DEFAULT=0
+if [[ "$MEMBER_TIMEOUT" == "$MEMBER_TIMEOUT_DEFAULT" && "$COND_TIMEOUT" == "$COND_TIMEOUT_DEFAULT" \
+      && "$LANE_BUDGET" == "$LANE_BUDGET_DEFAULT" ]]; then
+  BOUNDS_DEFAULT=1
+fi
 
 # --- Member table ---------------------------------------------------------------
 # Rows: name|tier|argv. tier ∈ fast|conditional. __BASE__ expands to the
@@ -523,8 +560,24 @@ timeout_load() {
 
 SCRATCH=""
 SCRATCH_OWNED=0
+# The main comparison's worktree (#14462): always under $PARENT, so the rm -rf below removes its tree. MAIN_WT_STATE is
+# "" (never tried) -> attempted (set BEFORE the add) -> ok | failed; `unresolved` when origin/main does not resolve
+# (no add is ever tried, so the degraded line prints once). Cleanup removes the registration only after an add was
+# attempted (attempted|ok|failed): `unresolved` and "" registered nothing, so they trigger no remove and no prune.
+# MAIN_SHA is origin/main's commit, resolved once right before the merge (empty: unresolved).
+MAIN_WT="$PARENT/main-baseline"
+MAIN_WT_STATE=""
+MAIN_SHA=""
 cleanup() {
   stop_load_sampler
+  # The main comparison's registration goes first, while $MAIN_WT still exists: a targeted remove (--force twice also
+  # removes a registration an interrupted add left locked). Only when that fails does the prune after the rm -rf run,
+  # and git offers no narrower prune than the whole repository's.
+  local _mwt_left=0
+  case "${MAIN_WT_STATE:-}" in
+    attempted|ok|failed)
+      git -C "$REPO_ROOT" worktree remove --force --force "$MAIN_WT" >/dev/null 2>&1 || _mwt_left=1 ;;
+  esac
   # Only ever remove a worktree the lane itself created — an env-pinned
   # PREPUSH_LANE_WORKTREE_DIR that add failed on may be a pre-existing
   # registered worktree of this repo; removing it would destroy that state.
@@ -537,6 +590,11 @@ cleanup() {
   if [[ -n "${PARENT:-}" && -d "${PARENT:-}" ]]; then
     assert_fixture_dir "$PARENT"
     rm -rf "$PARENT"
+  fi
+  # A registration the targeted remove could not take is pruned AFTER the rm -rf: the scratch arm's prune above runs
+  # while $MAIN_WT still exists, so it cannot reap it.
+  if (( _mwt_left == 1 )); then
+    git -C "$REPO_ROOT" worktree prune --expire now >/dev/null 2>&1 || true
   fi
   # Any exit that reached the trap without a verdict (set -e abort, an
   # assert_fixture_dir FATAL) still owes the caller a terminal line —
@@ -890,6 +948,11 @@ conditional_reason() {
   return 1
 }
 
+# The main comparison's commit (#14462): origin/main resolved ONCE, by its full ref name (a local branch or tag named
+# origin/main cannot shadow it), right before the merge; the merge takes this same commit, so the merged tree and the
+# comparison see one origin/main even if another session fetches in between. Unresolved (empty), the merge keeps the
+# short name, as before, and the comparison is unavailable.
+MAIN_SHA="$(git -C "$REPO_ROOT" rev-parse --verify -q 'refs/remotes/origin/main^{commit}' 2>/dev/null)" || MAIN_SHA=""
 # __MERGE_BLOCK_BEGIN__
 MERGE_STATE="ok"
 if (( fetch_rc != 0 )); then
@@ -901,7 +964,7 @@ else
   run_bounded "$MEMBER_TIMEOUT" \
     git -C "$SCRATCH" -c user.name=ratchet-lane -c user.email=ratchet-lane@localhost \
       -c commit.gpgsign=false -c core.hooksPath=/dev/null \
-      merge --no-edit --quiet origin/main || merge_rc=$?
+      merge --no-edit --quiet "${MAIN_SHA:-origin/main}" || merge_rc=$?
   if (( merge_rc != 0 )); then
     say "merge=conflict"
     verdict_out "MERGE_CONFLICT members=0 red=0 seconds=$(( $(date +%s) - T0 )) hint='merge origin/main into the branch first'"
@@ -942,15 +1005,18 @@ retain_log() {
 # conditional member that SKIPs does not hide its own suite file from the tier.
 declare -A DISPATCHED=()
 members_run=0; members_red=0; budget_stop=0
-# members_hard_red: RED members plus TIMEOUTs NOT sampled overloaded. members_timeout_over:
-# TIMEOUTs sampled at load1 > cores. UNMEASURED needs red>0 with hard_red==0.
-members_hard_red=0; members_timeout_over=0
-# tally_member <name> <log> <verdict> <timeout-s>: both dispatch loops count a
+# members_hard_red: RED members plus TIMEOUTs NOT sampled overloaded and not host-slow. members_timeout_over:
+# TIMEOUTs sampled at load1 > cores. members_host_slow (#14462): TIMEOUTs at load1 <= cores whose main comparison
+# read main=timeout or main=unchecked. UNMEASURED needs red>0 with hard_red==0.
+members_hard_red=0; members_timeout_over=0; members_host_slow=0
+# tally_member <name> <log> <verdict> <timeout-s> [main-class]: both dispatch loops count a
 # member here (retained log on non-PASS and PASS workflow-consumers per R8,
-# tail on non-PASS, then the red / hard-red / overloaded-TIMEOUT tallies) so
-# the two loops cannot drift. Reads TL_OVER.
+# tail on non-PASS, then the red / hard-red / overloaded-TIMEOUT / host-slow tallies) so
+# the two loops cannot drift. Reads TL_OVER. The 5th argument is the branch loop's
+# loop-local main comparison class (empty, or absent from the fast/conditional loop);
+# it never reads the MB_CLASS global, so no member is classified by another's comparison.
 tally_member() {
-  local tn="$1" tlog="$2" tv="$3" tto="$4"
+  local tn="$1" tlog="$2" tv="$3" tto="$4" tmc="${5:-}"
   # R8 (#14136): the workflow-consumers member's log also survives a PASS, so its per-suite `done:` lines (the
   # measured local slowdown its pooled-wall limit is derived from) outlive the scratch cleanup
   [[ "$tv" == PASS && "$tn" == workflow-consumers ]] && retain_log "$tn" "$tlog"
@@ -958,6 +1024,8 @@ tally_member() {
     retain_log "$tn" "$tlog"
     local pb; pb="$(sed -n 's/^WORKFLOW_CONSUMERS blocked reason=probe-timeout .* bound=\([0-9]*\)s$/\1/p' "$tlog" 2>/dev/null | head -1)"
     if [[ "$tv" == TIMEOUT && -n "$pb" ]]; then printf '    (stopped itself: its enumerate probe hit the %ss bound inside its %ss timeout; its output is not a verdict — log retained)\n' "$pb" "$tto"
+    elif [[ "$tv" == TIMEOUT && "$tmc" == timeout ]]; then printf '    (killed at its %ss timeout; main also timed out under it — logs retained)\n' "$tto"
+    elif [[ "$tv" == TIMEOUT && "$tmc" == unchecked ]]; then printf '    (killed at its %ss timeout; main comparison not run: budget — log retained)\n' "$tto"
     elif [[ "$tv" == TIMEOUT ]]; then printf '    (killed at its %ss timeout; its output is not a verdict — log retained)\n' "$tto"
     else tail -5 "$tlog" | LC_ALL=C sed 's/[^[:print:]]/?/g; s/^/    /'; fi
   fi
@@ -965,6 +1033,7 @@ tally_member() {
   if [[ "$tv" != "PASS" ]]; then
     members_red=$((members_red + 1))
     if [[ "$tv" == TIMEOUT ]] && (( TL_OVER == 1 )); then members_timeout_over=$((members_timeout_over + 1))
+    elif [[ "$tv" == TIMEOUT && ( "$tmc" == timeout || "$tmc" == unchecked ) ]]; then members_host_slow=$((members_host_slow + 1))
     else members_hard_red=$((members_hard_red + 1)); fi
   fi
 }
@@ -1340,7 +1409,9 @@ ci_step_workflow() {
 # branch_bound <repo-path> — sets BB_BOUND (the member's timeout) and BB_MEASURED (its measured seconds, empty when
 # no row was used). Not a capture subshell: the caller reads both globals. A branch member with a `measured` row in
 # any readable table of SUITE_DURATION_TABLES in the MERGED tree ($SCRATCH, never the operator's tree) runs under
-# min(COND_TIMEOUT, max(B, ceil(1.5 x measured_s))), measured_s = the row's ms / 1000, truncated. B is MEMBER_TIMEOUT
+# min(COND_TIMEOUT, max(B, ceil(1.5 x measured_s))) when BOUNDS_DEFAULT is 1, and under
+# min(COND_TIMEOUT, max(B, 3 x measured_s)) when any bound is non-default (#14462: the ready path's retry and load-gated
+# run give a host slower than CI 3x its CI time); measured_s = the row's ms / 1000, truncated. B is MEMBER_TIMEOUT
 # (the default, or an explicit PREPUSH_LANE_MEMBER_TIMEOUT at or above it, which is then a floor). An explicit value
 # below the default runs verbatim (the suite's seams). The readable tables are passed to ONE awk in declared order:
 # it exits on the first exact repo-path row in any of them and otherwise uses the first row keyed by the member's
@@ -1365,15 +1436,82 @@ branch_bound() {
     END { if (!hit && lv != "") print lv }' "${_tbls[@]}" 2>/dev/null)" || _ms=""
   [[ "$_ms" =~ ^[0-9]{1,12}$ ]] || return 0
   BB_MEASURED=$(( 10#$_ms / 1000 ))
-  _b=$(( (BB_MEASURED * 3 + 1) / 2 ))
+  if (( BOUNDS_DEFAULT == 1 )); then _b=$(( (BB_MEASURED * 3 + 1) / 2 )); else _b=$(( BB_MEASURED * 3 )); fi
   (( _b > 10#$MEMBER_TIMEOUT )) || _b=$(( 10#$MEMBER_TIMEOUT ))
   (( _b < 10#$COND_TIMEOUT )) || _b=$(( 10#$COND_TIMEOUT ))
   BB_BOUND="$_b"
 }
 
+# main_baseline <repo-path> <bound> <member-name> — the main comparison (#14462) for a measured branch-tier member
+# killed at overloaded=no. Sets MB_CLASS to timeout|pass|red|absent|unchecked|unavailable; not a capture subshell, the
+# caller reads the global (and copies it into its loop-local _mc at once). Checks run cheapest and non-soft first, so
+# an impossible comparison is never laundered into the soft `unchecked`: a worktree add that already failed this run
+# (unavailable, never retried), origin/main unresolved (unavailable; MAIN_WT_STATE=unresolved, so the degraded line
+# prints once per run and cleanup, with no add to undo, removes and prunes nothing), no such blob on origin/main
+# (absent: a missing path or a directory), then the budget
+# (ruling T3: unchecked when the remaining LANE_BUDGET is below the bound; the caller stops dispatch). Then a lazy,
+# hooks-off detached add of MAIN_SHA at $MAIN_WT (once per run; MAIN_WT_STATE is `attempted` before it, so cleanup
+# removes even a killed add), bounded by min(MEMBER_TIMEOUT, remaining - bound), so it starts no work the remaining
+# budget cannot hold (a bounded call may still end up to run_bounded's 10 s kill grace past it): an allowance below
+# 1 s (`timeout 0` would mean no limit), or an add killed at an allowance below MEMBER_TIMEOUT (the budget ran out), is
+# unchecked; any other add failure is unavailable. After the add the budget is checked again. Then the same suite path
+# under the same bound and LANE_ENV: rc 0 pass, 124/137 timeout, anything else red. A non-pass comparison log is
+# retained under `<member>.main-baseline` (its own name: retain_log's per-second file name would let the branch log
+# overwrite it); it is never tailed. It is not a member: no member_line, no members_run, no DISPATCHED entry.
+MB_CLASS=""
+main_baseline() {
+  local _bf="$1" _bound="$2" _bn="$3" _why="" _rc=0 _rem _allow _slug _mlog
+  MB_CLASS=unavailable
+  if [[ "$MAIN_WT_STATE" == failed || "$MAIN_WT_STATE" == unresolved ]]; then return 0; fi
+  if [[ -z "$MAIN_SHA" ]]; then
+    _why=no-origin-main; MAIN_WT_STATE=unresolved
+  elif [[ "$(git -C "$REPO_ROOT" cat-file -t "$MAIN_SHA:$_bf" 2>/dev/null)" != blob ]]; then
+    MB_CLASS=absent; return 0
+  else
+    _rem=$(( LANE_BUDGET - ($(date +%s) - T0) ))
+    if (( _rem < 10#$_bound )); then MB_CLASS=unchecked; return 0; fi
+    if [[ "$MAIN_WT_STATE" != ok ]]; then
+      _allow=$(( _rem - 10#$_bound ))
+      (( _allow < 10#$MEMBER_TIMEOUT )) || _allow=$(( 10#$MEMBER_TIMEOUT ))
+      if (( _allow < 1 )); then MB_CLASS=unchecked; return 0; fi
+      assert_fixture_dir "$MAIN_WT"
+      MAIN_WT_STATE=attempted
+      run_bounded "$_allow" \
+        git -C "$REPO_ROOT" -c core.hooksPath=/dev/null worktree add --detach "$MAIN_WT" "$MAIN_SHA" \
+        >/dev/null 2>&1 || _rc=$?
+      if (( _rc == 0 )); then MAIN_WT_STATE=ok
+      else
+        MAIN_WT_STATE=failed
+        if (( (_rc == 124 || _rc == 137) && _allow < 10#$MEMBER_TIMEOUT )); then MB_CLASS=unchecked; return 0; fi
+        _why=worktree-add
+      fi
+      # The re-check: with a `timeout` binary a successful add took under the allowance, so it fires only on a host
+      # without one (run_bounded then runs the add unbounded) or at the 1 s rounding of `date +%s`.
+      if [[ -z "$_why" ]] && (( LANE_BUDGET - ($(date +%s) - T0) < 10#$_bound )); then MB_CLASS=unchecked; return 0; fi
+    fi
+  fi
+  if [[ -n "$_why" ]]; then
+    say "main-baseline=degraded reason=$_why"
+    return 0
+  fi
+  _slug="${_bf//\//_}"; _slug="${_slug//./_}"
+  _mlog="$PARENT/member-main-${_slug}.log"
+  assert_fixture_dir "$_mlog"
+  ( cd "$MAIN_WT" && run_bounded "$_bound" "${LANE_ENV[@]}" bash -- "$_bf" ) >"$_mlog" 2>&1 || _rc=$?
+  case "$_rc" in
+    0) MB_CLASS="pass" ;;
+    124|137) MB_CLASS="timeout" ;;
+    *) MB_CLASS="red" ;;
+  esac
+  [[ "$MB_CLASS" == pass ]] || retain_log "${_bn}.main-baseline" "$_mlog"
+  return 0
+}
+
 _br_count=0
 # A sourced fragment of a split suite (#13099) is an edit of its driver: the loop reads the driver, once.
 while IFS= read -r bf; do
+  # Loop-local main comparison class, reset on EVERY iteration so a member can never inherit another's (#14462).
+  _mc=""
   if ! is_suite_file "$bf"; then
     # Suite-shaped but rejected by is_suite_file. The runner (scripts/
     # test-all.sh) is never a suite. A lib/ file is only dispatchable when the
@@ -1436,7 +1574,8 @@ while IFS= read -r bf; do
   _br_count=$((_br_count + 1))
   mlog="$PARENT/member-branch-${bslug}.log"
   assert_fixture_dir "$mlog"
-  # Its own line, never a member_line field: the ready verdict block's awk reads member_line's $4 and $NF.
+  # The bound is its own line, never a member_line field: the ready verdict block's awk reads member_line's $2, $4,
+  # $NF and any `load=` field, and the only trailing field a branch TIMEOUT line may gain is `main=<class>` (below).
   branch_bound "$bf"
   [[ "$BB_BOUND" == "$MEMBER_TIMEOUT" ]] || say "bound member=$(san "$bname") measured_s=$BB_MEASURED bound_s=$BB_BOUND"
   mrc=0; TL_OVER=0; TL_FIELD=""
@@ -1452,9 +1591,24 @@ while IFS= read -r bf; do
     *) mv=RED ;;
   esac
   _extra=""
-  if [[ "$mv" == TIMEOUT ]]; then timeout_load; _extra="$TL_FIELD"; fi
+  if [[ "$mv" == TIMEOUT ]]; then
+    timeout_load; _extra="$TL_FIELD"
+    # A measured member killed at load1 <= cores: does main also time out here under the same bound? `main=` goes
+    # after `overloaded=no` as the line's LAST field ($NF, read by the ready verdict block); never on overloaded=yes.
+    if (( TL_OVER == 0 )) && [[ -n "$BB_MEASURED" ]]; then
+      main_baseline "$bf" "$BB_BOUND" "$bname"
+      _mc="$MB_CLASS"
+      _extra="$_extra main=$_mc"
+    fi
+  fi
   member_line "$bname" "branch" "$mv" "$((_e - _s))" "$_extra"
-  tally_member "$bname" "$mlog" "$mv" "$BB_BOUND"
+  tally_member "$bname" "$mlog" "$mv" "$BB_BOUND" "$_mc"
+  if [[ "$_mc" == unchecked ]]; then
+    # The budget could not hold the comparison: stop here. The top-of-loop budget line never prints after this break.
+    say "budget=exceeded cap=${LANE_BUDGET}s — main comparison not run; remaining branch members not dispatched"
+    budget_stop=1
+    break
+  fi
 done < <(sed 's#^tests/scripts/argv-bearer-sweep/.*\.sh$#tests/scripts/test-argv-bearer-sweep.sh#' "$BRANCH_ALL" | awk '!seen[$0]++')
 # __DISPATCH_BLOCK_END__
 
@@ -1462,10 +1616,10 @@ done < <(sed 's#^tests/scripts/argv-bearer-sweep/.*\.sh$#tests/scripts/test-argv
 # and an all-SKIP table are the same non-coverage shape. A budget-stopped lane
 # likewise evaluated only a prefix — ABORT, not PASS on what ran.
 if (( budget_stop == 1 )); then
-  # retry=load: a member killed on an overloaded host spent the budget, and no
-  # member is hard-RED (a hard-RED member is a branch defect: fix it, no retry);
-  # the field sits ahead of any hint= (the ready block strips from ` hint=` on).
-  verdict_out "ABORT members=$members_run red=$members_red seconds=$(( $(date +%s) - T0 )) reason=budget-exceeded$( (( members_timeout_over > 0 && members_hard_red == 0 )) && echo ' retry=load')"
+  # retry=load: a member killed on an overloaded host, or a host-slow member (main=timeout, or main=unchecked when the
+  # budget could not hold the comparison), spent the budget, and no member is hard-RED (a hard-RED member is a branch
+  # defect: fix it, no retry); the field sits ahead of any hint= (the ready block strips from ` hint=` on).
+  verdict_out "ABORT members=$members_run red=$members_red seconds=$(( $(date +%s) - T0 )) reason=budget-exceeded$( (( (members_timeout_over + members_host_slow) > 0 && members_hard_red == 0 )) && echo ' retry=load')"
   exit 2
 fi
 if (( members_run == 0 )); then
@@ -1475,11 +1629,12 @@ fi
 if (( members_red > 0 && members_hard_red == 0 )); then
   # The relaunch hint is for a default-bounds run only (its text is byte-pinned by the ready fence's R35). With any
   # bound raised, the one retry is already spent or owned by the ready path: name no PREPUSH_LANE_ assignment.
-  if [[ "$MEMBER_TIMEOUT" == "$MEMBER_TIMEOUT_DEFAULT" && "$COND_TIMEOUT" == "$COND_TIMEOUT_DEFAULT" \
-        && "$LANE_BUDGET" == "$LANE_BUDGET_DEFAULT" ]]; then
-    verdict_out "UNMEASURED members=$members_run timeout=$members_timeout_over seconds=$(( $(date +%s) - T0 )) merge=$MERGE_STATE hint='host overloaded at the timeout: re-launch once with PREPUSH_LANE_MEMBER_TIMEOUT=600 PREPUSH_LANE_CONDITIONAL_TIMEOUT=1800 PREPUSH_LANE_BUDGET=3600'"
+  # host_slow=<n> (#14462, only when n > 0) counts members whose suite also timed out on origin/main; the hint text
+  # is the same either way (the ready block strips hint= and reads host_slow=).
+  if (( BOUNDS_DEFAULT == 1 )); then
+    verdict_out "UNMEASURED members=$members_run timeout=$members_timeout_over$( (( members_host_slow > 0 )) && echo " host_slow=$members_host_slow") seconds=$(( $(date +%s) - T0 )) merge=$MERGE_STATE hint='host overloaded at the timeout: re-launch once with PREPUSH_LANE_MEMBER_TIMEOUT=600 PREPUSH_LANE_CONDITIONAL_TIMEOUT=1800 PREPUSH_LANE_BUDGET=3600'"
   else
-    verdict_out "UNMEASURED members=$members_run timeout=$members_timeout_over seconds=$(( $(date +%s) - T0 )) merge=$MERGE_STATE hint='bounds already non-default: no lane-side retry; the READY_LANE verdict block decides'"
+    verdict_out "UNMEASURED members=$members_run timeout=$members_timeout_over$( (( members_host_slow > 0 )) && echo " host_slow=$members_host_slow") seconds=$(( $(date +%s) - T0 )) merge=$MERGE_STATE hint='bounds already non-default: no lane-side retry; the READY_LANE verdict block decides'"
   fi
   exit 3
 fi
