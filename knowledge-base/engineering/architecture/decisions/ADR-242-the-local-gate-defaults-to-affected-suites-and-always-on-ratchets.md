@@ -5,6 +5,7 @@ date: 2026-09-18
 amends: ADR-181, ADR-183, ADR-196, ADR-133
 related_adrs: [ADR-181, ADR-183, ADR-196, ADR-133, ADR-177, ADR-312]
 amended_by:
+  - "#14462 (2026-12-21) — a measured branch-tier TIMEOUT at overloaded=no is compared against origin/main under the same bound (main=timeout|unchecked soft, host_slow= on UNMEASURED; pass|red|absent|unavailable hard); non-default runs lift the derived bound to 3x measured; the ready path prints host-slow and spends the ladder on a host-slow retry; see ## Amendment — 2026-12-21 (#14462)"
   - "#14319 (2026-12-17) — derived per-member branch bounds from measured durations, the lane hint split, and the ready-path load wait plus one load-gated run, with the ladder state kept per head; see ## Amendment — 2026-12-17 (#14319)"
   - "#14136 (2026-12-14) — the workflow-consumers selector runs its selection in a bounded pool (fixed width 4, chain/free/star over test-suite-lanes.sh tokens, least-loaded in selection order); named rows pass a static cost admission (reason=cost); census-check adds census-wall beside the unchanged 450000 ms work sum; --jobs 1 is the byte-identical serial reference; the lane retains the member log on PASS; see ## Amendment — 2026-12-14 (#14136)"
   - "#12728 (2026-12-12) — delegated runner budget expiry emits AFFECTED_GATE_BUDGET_EXPIRED on stdout for armed rc=124 (including failed-before-budget), prints a stdout deadline explanation on failed-before-budget, and scopes rc=137 'deferral still applies' strictly to budget-deferred; see ## Amendment — 2026-12-12 (#12728)"
@@ -1379,3 +1380,44 @@ retry sequence and the `COND_TIMEOUT` ceiling are unchanged. The rulings (R3-R6)
   the defaults. That is by design (ruled by the CTO agent, 2026-12-20): clamping a member's bound to the remaining
   budget would stop a suite before its measured time and bring back the false timeouts this amendment removes. A
   deadline cap, if one is ever wanted, is a separate change covering both loops.
+
+## Amendment — 2026-12-21 (#14462)
+
+On a host slower than CI, a heavy branch-tier suite ran past its derived bound on `origin/main` as well as on the
+branch (`scripts/test-all-infra-coverage-notice.test.sh`, measured 466 s in CI, killed at 699 s). The lane scored the
+kill as hard red, the ready block printed `branch-red`, and the raised-bounds retry could not help: an explicit
+`PREPUSH_LANE_MEMBER_TIMEOUT` only raised the floor, so the bound stayed at 1.5x the CI time, and a RED run is never
+retried. This amendment adds a main comparison and lifts the bound on non-default runs. The rulings (T1-T5, E1-E3,
+P1, P2, R1, R2) and their reasons are in
+`knowledge-base/project/specs/feat-one-shot-14462-ratchet-lane-host-slow-timeout/decision-challenges.md`; they are
+not restated here.
+
+- **Main comparison.** A branch-tier TIMEOUT at `overloaded=no` whose bound is derived from a `measured` row runs the
+  same suite path once more, from a detached `origin/main` worktree the lane creates lazily (hooks off) and removes
+  and prunes on every exit, under the same bound and environment. The member line then ends `main=<class>` after
+  `overloaded=no` (never after `overloaded=yes`), as its last field. The classes: `timeout` (main also ran past the
+  bound: soft, counted as host-slow), `unchecked` (the remaining budget could not cover the comparison: soft, and the
+  lane stops with an ABORT `reason=budget-exceeded retry=load`), and the hard ones, `pass` (a branch-only slowdown),
+  `red`, `absent` (no such file on main) and `unavailable` (the worktree could not be created or `origin/main` does not
+  resolve; the lane prints `RATCHET_LANE main-baseline=degraded reason=<r>`). An overloaded TIMEOUT, a member at the
+  flat bound (#14437 owns that case) and every fast or conditional member get no comparison. Every run of the ladder
+  (default, raised-bounds, load-gated) applies the same rule under its own bound.
+- **Lifted bound on non-default runs.** This supersedes the 2026-12-17 (#14319) T10 reading "an explicit value at or
+  above `B` is only a floor" for non-default runs. When any of `PREPUSH_LANE_MEMBER_TIMEOUT`,
+  `PREPUSH_LANE_CONDITIONAL_TIMEOUT` or `PREPUSH_LANE_BUDGET` is non-default, a measured branch member's bound is
+  `min(COND_TIMEOUT, max(B, 3 x measured_s))`: 1398 s for 466 s at the retry's `COND_TIMEOUT` of 1800. Default runs
+  keep `min(COND_TIMEOUT, max(B, ceil(1.5 x measured_s)))`, and an explicit value below `B` still wins verbatim. The
+  retry exports (600/1800/3600) are unchanged.
+- **Verdict fields.** The UNMEASURED verdict carries `host_slow=<n>` after `timeout=` when n > 0; its `hint=` text is
+  byte-identical to before. A budget ABORT carries `retry=load` when an overloaded or host-slow member is soft and no
+  member went hard-RED.
+- **Ready path.** `ready-run-wait.md`'s verdict block reads the class from the member line's `$NF`, after the
+  overloaded-TIMEOUT and red-on-main checks (red-on-main keeps precedence): `main=timeout` prints
+  `READY_LANE host-slow member=<m>: …` (not a branch defect), `main=unchecked` prints the `unmeasured … main=unchecked`
+  line (no retry now), `main=unavailable` prints a branch-red line that says the comparison could not run, and every
+  other class still prints the plain branch-red line. A raised-bounds run that ends UNMEASURED with `timeout=0` and a
+  `host_slow=` field prints `READY_LANE retry spent: host-slow; leave the PR a draft` and records `host-slow:<bounds>`,
+  so the launcher refuses `ladder-spent` for that head: a load-gated run would repeat the same 3x bounds on a host
+  whose load is already fine.
+- **Unchanged.** A RED run is never retried. Ready still requires `RATCHET_LANE verdict=PASS`, the required `test`
+  context stays the only merge gate, and `scripts/suite-durations.tsv` is not hand-edited.

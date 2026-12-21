@@ -24,6 +24,7 @@
 #   bash ready-ratchet-lane-fence.test.sh       driver: 7 extraction rows + 77 behaviour rows + the mutation matrix
 #   RLF_DOC=<doc> RLF_ONLY=<row> bash ...       one run over a (mutant) doc, used by the mutation rows
 #   RLF_WRAPPER=<wrapper> RLF_ONLY=<row> bash ... one run over a (mutant) repo-scanning guards wrapper
+#   RLF_LANE=<lane> RLF_ONLY=<row> bash ...    one run over a (mutant) copy of the lane source (R49 only)
 export TMPDIR="${TMPDIR:-/var/tmp}"
 set -uo pipefail
 
@@ -33,6 +34,8 @@ case "$REPO_ROOT" in /?*) : ;; *) echo "FATAL: REPO_ROOT is not absolute: '$REPO
 DOC="${RLF_DOC:-$REPO_ROOT/plugins/soleur/skills/ship/references/ready-run-wait.md}"
 # RLF_WRAPPER: the repo-scanning guards wrapper the G-P/G-B rows read; wrapper mutation rows point it at a copy.
 WRAPPER="${RLF_WRAPPER:-$REPO_ROOT/scripts/ready-repo-scanning-guards.sh}"
+# RLF_LANE: the lane source R49 reads for its main=$_mc emitter; the producer mutation row points it at a copy.
+LANE_SRC="${RLF_LANE:-$REPO_ROOT/scripts/pre-push-ratchet-lane.sh}"
 ONLY="${RLF_ONLY:-}"
 
 cleanup() { rm -rf ${WORK:+"$WORK"}; }
@@ -579,6 +582,112 @@ if (( EXTRACT_OK )); then
     full; ! ok_line && grep -qx 'READY_LANE refuse: lane ABORT reason=budget-exceeded' <<<"$VERDICT" \
       && grep -qx 'READY_LANE branch-red member=broken: fix it on the branch' <<<"$VERDICT" && ! grep -q 'READY_LANE retry' <<<"$VERDICT"
     row "R37 a budget ABORT with a RED member and no retry=load -> branch-red line for the member, no retry line" $?; fi
+  # ---- Guard 3 (plan 2026-12-21, #14462): the ready path reads the lane's main comparison. A branch-tier TIMEOUT line
+  # at overloaded=no may end `main=<class>` (its LAST field); members() reads it from $NF, keyed like the UL read. Order:
+  # unmeasured (overloaded=yes), red-on-main, main=timeout (host-slow), main=unchecked (unmeasured), main=unavailable
+  # (branch-red naming the comparison), then the plain branch-red line (main=pass|red|absent, or no main= field).
+  hs_line() { printf 'READY_LANE host-slow member=%s: main also exceeds its bound on this host; not a branch defect' "$1"; }
+  HS_SPENT='READY_LANE retry spent: host-slow; leave the PR a draft'
+  if want R42; then mk_row r42
+    lane_says $'RATCHET_LANE member=hs.test.sh tier=branch verdict=TIMEOUT seconds=699 load=2.18/16 overloaded=no main=timeout\nRATCHET_LANE member=broken tier=fast verdict=RED seconds=2\nRATCHET_LANE verdict=RED members=2 red=2 seconds=701 merge=ok' 1
+    echo '140 success' > "$R/gh/runlist"
+    full; ! ok_line && grep -qxF "$(hs_line hs.test.sh)" <<<"$VERDICT" \
+      && grep -qx 'READY_LANE branch-red member=broken: fix it on the branch' <<<"$VERDICT" \
+      && ! grep -q 'branch-red member=hs\.test\.sh\|unmeasured member=hs\|READY_LANE retry' <<<"$VERDICT"
+    row "R42 RED with a host-slow member (main=timeout) and a RED member -> one host-slow line, one branch-red line for the RED member, no branch-red for the host-slow one, no retry line" $?; fi
+  if want R43; then mk_row r43
+    lane_says $'RATCHET_LANE member=uc.test.sh tier=branch verdict=TIMEOUT seconds=699 load=2.18/16 overloaded=no main=unchecked\nRATCHET_LANE member=broken tier=fast verdict=RED seconds=2\nRATCHET_LANE verdict=ABORT members=2 red=2 seconds=1810 reason=budget-exceeded' 2
+    echo '141 success' > "$R/gh/runlist"
+    full; ! ok_line && grep -qx 'READY_LANE refuse: lane ABORT reason=budget-exceeded' <<<"$VERDICT" \
+      && grep -qx 'READY_LANE unmeasured member=uc.test.sh main=unchecked: not measured; it runs again with the branch fix, no retry now' <<<"$VERDICT" \
+      && grep -qx 'READY_LANE branch-red member=broken: fix it on the branch' <<<"$VERDICT" \
+      && ! grep -q 'host-slow\|branch-red member=uc\.test\.sh\|READY_LANE retry' <<<"$VERDICT"
+    row "R43 ABORT red>0 without retry=load, a member ending main=unchecked -> the unmeasured main=unchecked line, no host-slow, no retry line" $?; fi
+  if want R44; then mk_row r44
+    lane_says $'RATCHET_LANE main-baseline=degraded reason=no-origin-main\nRATCHET_LANE member=ua.test.sh tier=branch verdict=TIMEOUT seconds=699 load=2.18/16 overloaded=no main=unavailable\nRATCHET_LANE verdict=RED members=1 red=1 seconds=699 merge=ok' 1
+    echo '142 success' > "$R/gh/runlist"
+    full; ! ok_line && grep -qx 'READY_LANE branch-red member=ua.test.sh: fix it on the branch (the main comparison could not run: see the main-baseline=degraded line)' <<<"$VERDICT" \
+      && ! grep -qx 'READY_LANE branch-red member=ua.test.sh: fix it on the branch' <<<"$VERDICT" && ! grep -q 'host-slow\|unmeasured' <<<"$VERDICT"
+    row "R44 main=unavailable -> the branch-red line naming the comparison that could not run (exact line), no host-slow" $?; fi
+  if want R45; then mk_row r45
+    lane_says $'RATCHET_LANE member=X tier=branch verdict=TIMEOUT seconds=9 main=timeout overloaded=no\nRATCHET_LANE verdict=RED members=1 red=1 seconds=9 merge=ok' 1
+    echo '143 success' > "$R/gh/runlist"
+    full; ! ok_line && grep -qx 'READY_LANE branch-red member=X: fix it on the branch' <<<"$VERDICT" && ! grep -q 'host-slow\|unmeasured' <<<"$VERDICT"
+    row "R45 a member line whose main=timeout is not its last field -> plain branch-red (the class is read from \$NF only)" $?; fi
+  if want R46; then mk_row r46
+    lane_says $'RATCHET_LANE member=hs1.test.sh tier=branch verdict=TIMEOUT seconds=699 load=2.18/16 overloaded=no main=timeout\nRATCHET_LANE member=hs2.test.sh tier=branch verdict=TIMEOUT seconds=420 load=2.30/16 overloaded=no main=timeout\nRATCHET_LANE member=broken tier=fast verdict=RED seconds=2\nRATCHET_LANE verdict=RED members=3 red=3 seconds=1121 merge=ok' 1
+    echo '144 success' > "$R/gh/runlist"
+    full; ! ok_line && grep -qxF "$(hs_line hs1.test.sh)" <<<"$VERDICT" && grep -qxF "$(hs_line hs2.test.sh)" <<<"$VERDICT" \
+      && [[ "$(grep -c '^READY_LANE host-slow ' <<<"$VERDICT")" == 2 ]] \
+      && grep -qx 'READY_LANE branch-red member=broken: fix it on the branch' <<<"$VERDICT" && ! grep -q 'branch-red member=hs' <<<"$VERDICT"
+    row "R46 two host-slow members and one RED -> two host-slow lines, one branch-red line (every member is classified)" $?; fi
+  if want R46b; then mk_row r46b
+    lane_says $'RATCHET_LANE member=hs.test.sh tier=branch verdict=TIMEOUT seconds=699 load=2.18/16 overloaded=no main=timeout\nRATCHET_LANE verdict=RED members=1 red=1 seconds=699 merge=ok' 1
+    echo '145 failure' > "$R/gh/runlist"; printf 'test (1/3)\tRun\t[FAIL] hs.test.sh row 3\n' > "$R/gh/log-145"
+    full; ! ok_line && grep -qx 'READY_LANE red-on-main member=hs.test.sh: follow red-on-main-quarantine.md; ready waits for the quarantine or the fix on main' <<<"$VERDICT" \
+      && ! grep -q 'host-slow\|branch-red' <<<"$VERDICT"
+    row "R46b a main=timeout member also named in main's failed ci.yml log -> red-on-main line, no host-slow line (red-on-main keeps precedence)" $?; fi
+  if want R47; then mk_row r47
+    lane_says $'RATCHET_LANE member=bo.test.sh tier=branch verdict=TIMEOUT seconds=699 load=2.18/16 overloaded=no main=pass\nRATCHET_LANE verdict=RED members=1 red=1 seconds=699 merge=ok' 1
+    echo '146 success' > "$R/gh/runlist"
+    full; ! ok_line && grep -qx 'READY_LANE branch-red member=bo.test.sh: fix it on the branch' <<<"$VERDICT" && ! grep -q 'host-slow\|unmeasured\|READY_LANE retry' <<<"$VERDICT"
+    row "R47 main=pass (a branch-only slowdown) -> plain branch-red, no host-slow, no retry line" $?; fi
+  # R48: every prose bullet that lists READY_LANE line kinds names the new lines (Phase 5.3); the old wording is gone.
+  if want R48; then R="$WORK/row-r48"; mkdir -p "$R"
+    RELY="$REPO_ROOT/plugins/soleur/skills/ship/references/rely-on-ci-reply.md"; miss=""
+    for ph in \
+      'followed by `branch-red`, `host-slow`, `red-on-main` or `unmeasured member=` lines' \
+      'a `host_slow=<n>` field means a measured branch member also timed out on `origin/main` under the same bound on this host' \
+      'its one retry runs that member under 3x its CI time' \
+      'ends with `READY_LANE retry spent: host-slow; leave the PR a draft`' \
+      'An `unmeasured member=<m> load=…` or `… main=unchecked` line under a RED or ABORT verdict asks for no retry' \
+      '(a member that went RED, or a TIMEOUT whose member line says `overloaded=no` or carries no `load=`, unless it ends `main=timeout` or `main=unchecked`)' \
+      'Each `host-slow member=<m>` line (the member line ends `main=timeout`)' \
+      'The `main=unavailable` variant of the branch-red line'; do
+      grep -qF -- "$ph" "$DOC" || miss="$miss | doc: $ph"
+    done
+    grep -qF -- 'or a host-slow measured member' "$RELY" || miss="$miss | rely-on-ci-reply.md: or a host-slow measured member"
+    for gone in \
+      'An `unmeasured member=<m> load=<x>/<n>` line under a RED verdict asks for no retry' \
+      'or carries no `load=`) is this branch'"'"'s defect'; do
+      grep -qF -- "$gone" "$DOC" && miss="$miss | stale: $gone"
+    done
+    OUT="missing or stale:${miss:- none}"; [[ -z "$miss" ]]
+    row "R48 the prose names the host-slow, main=unchecked and main=unavailable lines and the host-slow stop line; the old wording is gone" $?; fi
+  # R49: producer/consumer parity. The lane's ONE emitter of the class field (`main=$_mc`, outside comments) and the
+  # verdict block's ONE read (`$NF ~ /^main=/` with `substr($NF, 6)`) name the same token, and the offset skips it.
+  if want R49; then R="$WORK/row-r49"; mkdir -p "$R"
+    LE="$(grep -v '^[[:space:]]*#' "$LANE_SRC" | grep -E '[A-Za-z_]+=\$_mc([^A-Za-z0-9_]|$)')"
+    VR="$(grep -F '$NF ~ /^' "$BLK/verdict.sh" | grep -F 'substr($NF, ')"
+    LT="$(grep -oE '[A-Za-z_]+=\$_mc' <<<"$LE" | sed 's/\$_mc$//')"
+    VT="$(grep -oE '\$NF ~ /\^[A-Za-z_]+=/' <<<"$VR" | sed -E 's/^.*\^//; s#/$##')"
+    OFF="$(grep -oE 'substr\(\$NF, [0-9]+\)' <<<"$VR" | grep -oE '[0-9]+')"
+    OUT="lane emitters: $(grep -c . <<<"$LE") token=[$LT] / verdict reads: $(grep -c . <<<"$VR") token=[$VT] substr=[$OFF]"
+    [[ "$(grep -c . <<<"$LE")" == 1 && "$(grep -c . <<<"$VR")" == 1 && "$LT" == main= && "$VT" == main= && "$OFF" == $(( ${#VT} + 1 )) ]] \
+      && grep -qF 'main=$_mc' <<<"$LE" && grep -qF '$NF ~ /^main=/' <<<"$VR" && grep -qF 'substr($NF, 6)' <<<"$VR"
+    row "R49 the lane's single main=\$_mc emitter and the verdict block's \$NF ~ /^main=/ read with substr(\$NF, 6) name one token" $?; fi
+  # R50 (ruling T5): a raised-bounds UNMEASURED whose soft members are all host-slow (timeout=0 host_slow>0) spends the
+  # ladder: the host-slow stop line, bounds host-slow:<budget> (so the launcher refuses ladder-spent), idempotent on a
+  # re-read. A default-bounds run with the same verdict gets the retry line; timeout=1 host_slow=1 keeps the load wait.
+  if want R50; then r50=0; d50=""
+    UM_HS=$'RATCHET_LANE member=hs.test.sh tier=branch verdict=TIMEOUT seconds=1398 load=2.18/16 overloaded=no main=timeout\nRATCHET_LANE verdict=UNMEASURED members=1 timeout=0 host_slow=1 seconds=1400 merge=ok hint=\'see the verdict block\''
+    mk_row r50a; lane_says "$UM_HS" 3
+    RLF_BUDGET=3600 full; B1="$(cat "$STATE_DIR/bounds" 2>/dev/null)"; V1="$VERDICT"
+    run_block verdict; V1b="$OUT"; B1b="$(cat "$STATE_DIR/bounds" 2>/dev/null)"
+    run_block launch; L1="$OUT"
+    { ! ok_line && [[ ! -e "$STATE_DIR/verdict" && "$B1" == host-slow:3600 && "$B1b" == host-slow:3600 && "$(calls)" == 1 ]] \
+      && grep -qx 'READY_LANE refuse: RATCHET_LANE verdict=UNMEASURED members=1 timeout=0 host_slow=1 seconds=1400 merge=ok' <<<"$V1" \
+      && grep -qxF "$HS_SPENT" <<<"$V1" && grep -qxF "$HS_SPENT" <<<"$V1b" && ! grep -q 'READY_LANE retry:\|READY_LANE load-wait' <<<"$V1$V1b" \
+      && [[ "$L1" == 'RATCHET_READY state=refused:ladder-spent' ]]; } || { r50=1; d50="$d50 | raised timeout=0: bounds=$B1/$B1b launch=$L1 verdict=$V1"; }
+    mk_row r50b; lane_says "$UM_HS" 3
+    full; B2="$(cat "$STATE_DIR/bounds" 2>/dev/null)"; V2="$VERDICT"
+    { [[ "$B2" == default ]] && grep -qxF "$RETRY_LINE" <<<"$V2" && ! grep -q 'retry spent\|load-wait' <<<"$V2"; } || { r50=1; d50="$d50 | default: bounds=$B2 verdict=$V2"; }
+    mk_row r50c
+    lane_says $'RATCHET_LANE member=hs.test.sh tier=branch verdict=TIMEOUT seconds=1398 load=2.18/16 overloaded=no main=timeout\nRATCHET_LANE member=slow tier=conditional verdict=TIMEOUT seconds=1800 load=32.00/16 overloaded=yes\nRATCHET_LANE verdict=UNMEASURED members=2 timeout=1 host_slow=1 seconds=3200 merge=ok' 3
+    RLF_BUDGET=3600 full; B3="$(cat "$STATE_DIR/bounds" 2>/dev/null)"; V3="$VERDICT"
+    { [[ "$B3" == 3600 ]] && grep -qxF "$LOADWAIT_LINE" <<<"$V3" && ! grep -q 'retry spent\|READY_LANE retry:' <<<"$V3"; } || { r50=1; d50="$d50 | raised timeout=1: bounds=$B3 verdict=$V3"; }
+    OUT="${d50:- all three shapes held}"; [[ "$r50" == 0 ]]
+    row "R50 T5: raised bounds + timeout=0 host_slow=1 -> the host-slow stop line, bounds host-slow:3600, ladder-spent on relaunch; default bounds -> the retry line; timeout=1 host_slow=1 -> the load-wait line" $?; fi
   # PAT-7, extended by Guard 3 row 9: every copy of the three retry bounds names one value set - the lane's default
   # UNMEASURED hint, the verdict block's `READY_LANE retry:` line and its `READY_LANE load-wait:` line - and no other doc
   # line names a partial or different copy (the prose does not restate the values).
@@ -825,14 +934,14 @@ PY
   mrow 58 T1 "token sweep refuses the scratch files a suite leaves" 's.replace("--untracked-files=no)\" ||", "--untracked-files=all)\" ||")'
   mrow 56 T16 "token sweep fails open when git status fails after the run" 's.replace("GS=\"$(git status --porcelain --untracked-files=no)\" || {", "GS=\"$(git status --porcelain --untracked-files=no)\"; true || {")'
   mrow 53 T13 "token sweep counts ignored files as dirty" 's.replace("git status --porcelain --untracked-files=all", "git status --porcelain --untracked-files=all --ignored")'
-  # Guard 1 mutation matrix. gmrow <id> <doc|wrapper> <row> <red|pass> <desc> <old> <new>: replaces the literal <old>
-  # once in a copy of the doc (RLF_DOC) or the wrapper (RLF_WRAPPER), runs ONE row on it, and wants it [FAIL] (red) or
-  # [pass] (a must-pass non-canonical form; a one-row run exits non-zero on the floor by design, so only the labels score).
+  # Guard 1 mutation matrix. gmrow <id> <doc|wrapper|lane> <row> <red|pass> <desc> <old> <new>: replaces the literal <old>
+  # once in a copy of the doc (RLF_DOC), the wrapper (RLF_WRAPPER) or the lane source (RLF_LANE), runs ONE row on it,
+  # and wants it [FAIL] (red) or [pass] (a must-pass non-canonical form; a one-row run exits non-zero on the floor by design, so only the labels score).
   # <old> must occur exactly once: a literal that also matches a second copy (the retry and load-wait lines share a tail)
   # would mutate whichever copy comes first, so an ambiguous literal is a FAIL, never a silent first-match.
   gmrow() {
     local id="$1" kind="$2" target="$3" want_v="$4" desc="$5" old="$6" new="$7" src m out rc=0 lbl prc=0
-    src="$DOC"; [[ "$kind" == wrapper ]] && src="$WRAPPER"
+    src="$DOC"; [[ "$kind" == wrapper ]] && src="$WRAPPER"; [[ "$kind" == lane ]] && src="$LANE_SRC"
     m="$MUT/$id.${kind}"; cp "$src" "$m" || { fail "$id: copy failed"; return; }
     python3 -I - "$m" "$old" "$new" <<'PY' || prc=$?
 import sys
@@ -845,6 +954,7 @@ PY
     if (( prc == 8 )); then fail "$id ($desc): the literal is not unique in the ${kind} (count != 1); lengthen it"; return; fi
     if (( prc != 0 )); then fail "$id ($desc): the mutation did not land (the literal no longer matches the ${kind})"; return; fi
     if [[ "$kind" == wrapper ]]; then out="$(RLF_WRAPPER="$m" RLF_ONLY="$target" bash "${BASH_SOURCE[0]}" 2>&1)" || rc=$?
+    elif [[ "$kind" == lane ]]; then out="$(RLF_LANE="$m" RLF_ONLY="$target" bash "${BASH_SOURCE[0]}" 2>&1)" || rc=$?
     else out="$(RLF_DOC="$m" RLF_ONLY="$target" bash "${BASH_SOURCE[0]}" 2>&1)" || rc=$?; fi
     lbl="$target "; [[ "$target" == extraction ]] && lbl="extraction:"
     if [[ "$want_v" == red ]] && (( rc != 0 )) && grep -q "^\[FAIL\] $lbl" <<<"$out"; then pass "$id ($desc): RED on $target"
@@ -881,7 +991,9 @@ PY
   gmrow GU4 doc R26 red "UNMEASURED falls to the catch-all refusal with no retry line" '"RATCHET_LANE verdict=UNMEASURED"*)' '"RATCHET_LANE verdict=UNMEASURED-x"*)'
   gmrow GU5 doc R38 red "a load-gated run still prints the retry line" 'RETRY="READY_LANE retry spent: leave the PR a draft"' ':'
   gmrow GU6 doc R32 red "the launcher stops recording its bounds" 'echo "${RATCHET_READY_MODE:+$RATCHET_READY_MODE:}${PREPUSH_LANE_BUDGET:-default}" > "$D/bounds"' ':'
-  gmrow GU7 doc R34 red "the overloaded-TIMEOUT lookup is not line-anchored" "'/^RATCHET_LANE member=/ && \$2 == m" "'\$1 == \"RATCHET_LANE\" && \$2 == m"
+  gmrow GU7 doc R34 red "the overloaded-TIMEOUT lookup is not line-anchored" \
+    "'/^RATCHET_LANE member=/ && \$2 == m && \$4 == \"verdict=TIMEOUT\" && \$NF == \"overloaded=yes\"" \
+    "'\$1 == \"RATCHET_LANE\" && \$2 == m && \$4 == \"verdict=TIMEOUT\" && \$NF == \"overloaded=yes\""
   gmrow GU8 doc R35 red "the retry line's budget drifts from the lane hint" 'PREPUSH_LANE_BUDGET=3600 in the same Bash call; on lane still running' 'PREPUSH_LANE_BUDGET=3601 in the same Bash call; on lane still running'
   gmrow GU9 doc R36 red "the launcher's refusal overwrites the running run's state" 'then REFUSED="refused:lane-running pid=$P"' 'then REFUSED="refused:lane-running pid=$P"; echo "$REFUSED" > "$D/state"'
   gmrow GU10 doc R37 red "an ABORT with red members prints no member lines" '*" red="[1-9]*) members ;;' '*" red="[1-9]*) : ;;'
@@ -909,15 +1021,40 @@ PY
   gmrow GU29 doc LS3 red "TD2-1: the ladder-spent check refuses every same-head relaunch" 'in *:*) true ;;' 'in ?*) true ;;'
   gmrow GU30 doc LS4 red "AN-7: a spent ladder's non-ok answers lose the stop line" 'in *:*) echo "READY_LANE retry spent: leave the PR a draft" ;; esac; }' 'in *::never::*) echo "READY_LANE retry spent: leave the PR a draft" ;; esac; }'
   gmrow GU31 doc W3 red "CQ-3: a negative elapsed time keeps waiting" 'if (( E < 0 || E >= C ))' 'if (( E >= C ))'
+  # Guard 3 (plan 2026-12-21, #14462) mutation matrix rows 1-9, with the producer/consumer pair (row 7: GU32 mutates the
+  # lane's emitter through RLF_LANE, GU33/GU34 the verdict block's read) and the T5 bounds write and prose pins.
+  gmrow GU32 lane R49 red "row 7 producer: the lane spells the class field baseline= (main=\$_mc -> baseline=\$_mc)" 'main=$_mc' 'baseline=$_mc'
+  gmrow GU33 doc R49 red "row 7 consumer: the verdict block reads baseline= instead of main=" '$NF ~ /^main=/ { print substr($NF, 6); exit }' '$NF ~ /^baseline=/ { print substr($NF, 10); exit }'
+  gmrow GU34 doc R49 red "row 7 consumer: the class offset drifts from the main= token (substr 5)" '{ print substr($NF, 6); exit }' '{ print substr($NF, 5); exit }'
+  gmrow GU35 doc R42 red "row 1: delete the main=timeout (host-slow) branch" 'elif [ "$MC" = timeout ]; then' 'elif false; then'
+  gmrow GU36 doc R43 red "row 2: main=unchecked prints the host-slow line" \
+    'then echo "READY_LANE unmeasured member=$M main=unchecked: not measured; it runs again with the branch fix, no retry now"' \
+    'then echo "READY_LANE host-slow member=$M: main also exceeds its bound on this host; not a branch defect"'
+  gmrow GU37 doc R44 red "row 3: main=unavailable prints the plain branch-red line" \
+    'echo "READY_LANE branch-red member=$M: fix it on the branch (the main comparison could not run: see the main-baseline=degraded line)"' \
+    'echo "READY_LANE branch-red member=$M: fix it on the branch"'
+  gmrow GU38 doc R45 red "row 4: the class is read from any field, not \$NF" \
+    ' && $NF ~ /^main=/ { print substr($NF, 6); exit }' ' { for (i = 5; i <= NF; i++) if ($i ~ /^main=/) { print substr($i, 6); exit } }'
+  gmrow GU39 doc R46 red "row 5: the loop stops after the first host-slow member" 'on this host; not a branch defect"' 'on this host; not a branch defect"; break'
+  gmrow GU40 doc R47 red "row 6: main=pass is read as host-slow" 'elif [ "$MC" = timeout ]; then' 'elif [ "$MC" = timeout ] || [ "$MC" = pass ]; then'
+  gmrow GU41 doc R46b red "row 8: the host-slow branch moves above red-on-main" \
+    '    elif grep -qwF -- "$M" <<<"$LOG"; then' \
+    '    elif [ "$MC" = timeout ]; then echo "READY_LANE host-slow member=$M: moved above red-on-main"
+    elif grep -qwF -- "$M" <<<"$LOG"; then'
+  gmrow GU42 doc R50 red "row 9: drop the T5 host-slow short-circuit" '*" timeout=0 host_slow="[1-9]*) echo' '*::never::*) echo'
+  gmrow GU43 doc R50 red "row 9: the T5 short-circuit also fires on default bounds" '""|default) echo "$RETRY" ;;' '::never::) echo "$RETRY" ;;'
+  gmrow GU44 doc R50 red "T5: the short-circuit stops recording host-slow: in the bounds file" 'echo "host-slow:$BD" > "$D/bounds"' ':'
+  gmrow GU45 doc R48 red "5.3: the ABORT bullet's member-line list drops host-slow" '`branch-red`, `host-slow`, `red-on-main`' '`branch-red`, `red-on-main`'
 fi
 
 # Anti-vacuity floor, reported without the helpers it backstops. SELFTEST_PASSES is the instrument self-test's pass.
-# 7 extraction rows (+ loadwait) + 86 behaviour rows (42 R incl. R26-R41, L1-L7, LS1-LS4, W1-W3, G1, G5, G7, T1-T17,
-# G-A1, G-W1, G-P1, G-P2, G-B1..B6) + 101 mutation rows (55 G4-*, 15 Guard 1 GM*/GP*, 31 Guard 3 GU*) = 194. A mutant run (RLF_ONLY)
+# 7 extraction rows (+ loadwait) + 96 behaviour rows (52 R incl. R26-R50 and R46b, L1-L7, LS1-LS4, W1-W3, G1, G5, G7,
+# T1-T17, G-A1, G-W1, G-P1, G-P2, G-B1..B6) + 115 mutation rows (55 G4-*, 15 Guard 1 GM*/GP*, 45 Guard 3 GU*) = 218.
+# #14462 added 24: 10 behaviour rows (R42-R50 with R46b) and 14 mutation rows (GU32-GU45). A mutant run (RLF_ONLY)
 # executes one row and ends here by design: mutation rows score on the named [FAIL] label, never on this exit code.
 SELFTEST_PASSES=1
 TOTAL=$((PASSES + FAILS - SELFTEST_PASSES))
-FLOOR=194
+FLOOR=218
 if (( TOTAL < FLOOR )); then
   printf '[FATAL] only %d assertions ran (floor %d) — the suite is not exercising what it claims\n' "$TOTAL" "$FLOOR"
   exit 1
