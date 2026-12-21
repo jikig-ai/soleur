@@ -9,32 +9,32 @@ lane: cross-domain
 
 ## 1. Setup
 
-- [ ] 1.1 Confirm no file under `apps/` will be edited (CTO Q1) and no Doppler write runs (CTO Q3).
+- [x] 1.1 Confirm no file under `apps/` will be edited (CTO Q1) and no Doppler write runs (CTO Q3).
 
 ## 2. Failing tests first (Phase 1)
 
-- [ ] 2.1 `plugins/soleur/test/r2-state-move.test.sh`: oracle `S_VALID[8]` -> `populated cloudflare_r2_bucket.cla_evidence`; parity-row message names the bucket; dated re-pin note on the oracle comment (do not repeat the full pin string, AC2 counts it once).
-- [ ] 2.2 Add the Guard 2 row: index 8 seeded with the pre-P6 shape (two `cloudflare_api_token.cla_evidence_*`, no bucket) -> `refused reason=validator index=8`, 7 PUTs.
-- [ ] 2.3 Add the literal positive row: hand-written index-8 body (bucket + `null_resource.cla_evidence_object_lock`), `inventory --side soleur` rc 0 and `inventory index=8 key_class=root`, no `refused`.
-- [ ] 2.4 Run the suite: parity, Guard 2 and positive rows RED against the unchanged wrapper.
+- [x] 2.1 `plugins/soleur/test/r2-state-move.test.sh`: oracle `S_VALID[8]` -> `populated cloudflare_r2_bucket.cla_evidence`; parity-row message names the bucket; dated re-pin note on the oracle comment (do not repeat the full pin string, AC2 counts it once).
+- [x] 2.2 Add the Guard 2 row: index 8 seeded with the pre-P6 shape (two `cloudflare_api_token.cla_evidence_*`, no bucket) -> `refused reason=validator index=8`, 7 PUTs.
+- [x] 2.3 Add the literal positive row: hand-written index-8 body (bucket + `null_resource.cla_evidence_object_lock`), `inventory --side soleur` rc 0 and `inventory index=8 key_class=root`, no `refused`.
+- [x] 2.4 Run the suite: parity, Guard 2 and positive rows RED against the unchanged wrapper.
 
 ## 3. Core implementation
 
-- [ ] 3.1 `scripts/r2-state-move.sh` index 8 -> `"populated cloudflare_r2_bucket.cla_evidence"  # 8 apps/cla-evidence/infra/bucket.tf`; dated note at the `SHARED_VALIDATORS` comment.
-- [ ] 3.2 Confirm no other index pins the bucket.
-- [ ] 3.3 `plugins/soleur/test/r2-state-move.test.sh` green (last measured 28 s).
-- [ ] 3.4 `scripts/check-cloudflare-token-drift.sh:134-135` header comment only; leave `:141` and `CF_VERIFY_R2_ACCOUNT`; `scripts/check-cloudflare-token-drift.test.sh` green.
+- [x] 3.1 `scripts/r2-state-move.sh` index 8 -> `"populated cloudflare_r2_bucket.cla_evidence"  # 8 apps/cla-evidence/infra/bucket.tf`; dated note at the `SHARED_VALIDATORS` comment.
+- [x] 3.2 Confirm no other index pins the bucket.
+- [x] 3.3 `plugins/soleur/test/r2-state-move.test.sh` green (last measured 28 s).
+- [x] 3.4 `scripts/check-cloudflare-token-drift.sh:134-135` header comment only; leave `:141` and `CF_VERIFY_R2_ACCOUNT`; `scripts/check-cloudflare-token-drift.test.sh` green.
 
 ## 4. Live pre-merge gate (read-only)
 
-- [ ] 4.1 From the branch: `r2-state-move.sh inventory --group shared --pair tier-a --side soleur` in the documented launch shape -> rc 0, nine `key_class=root` (1-9), one `index=11 key_class=native`, no `refused`.
+- [x] 4.1 From the branch: `r2-state-move.sh inventory --group shared --pair tier-a --side soleur` in the documented launch shape -> rc 0, nine `key_class=root` (1-9), one `index=11 key_class=native`, no `refused`.
 
 ## 5. Tracking (GitHub writes, no production write)
 
-- [ ] 5.1 File the P7 issue from the plan's `## P7 Issue Body`, labels `priority/p3-low,type/chore,domain/operations`; `gh issue edit <P7> --add-blocked-by 14104,14140,14259,14317`.
-- [ ] 5.2 Replace `#P7_ISSUE` in `epic-13199-body.md`; `grep -c '#P7_ISSUE'` = 0; commit.
-- [ ] 5.3 Comment on #13199: the verified `cf_r2_account_id` inventory, link to `decision-challenges.md`.
-- [ ] 5.4 One comment on #14140: re-pin, legacy-side refusal at index 8 (inventory, copy-and-prove, delete-destination), pre-merge inventory result.
+- [x] 5.1 File the P7 issue from the plan's `## P7 Issue Body`, labels `priority/p3-low,type/chore,domain/operations`; `gh issue edit <P7> --add-blocked-by 14104,14140,14259,14317`.
+- [x] 5.2 Replace `#P7_ISSUE` in `epic-13199-body.md`; `grep -c '#P7_ISSUE'` = 0; commit.
+- [x] 5.3 Comment on #13199: the verified `cf_r2_account_id` inventory, link to `decision-challenges.md`.
+- [x] 5.4 One comment on #14140: re-pin, legacy-side refusal at index 8 (inventory, copy-and-prove, delete-destination), pre-merge inventory result.
 
 ## 6. Testing and ship
 

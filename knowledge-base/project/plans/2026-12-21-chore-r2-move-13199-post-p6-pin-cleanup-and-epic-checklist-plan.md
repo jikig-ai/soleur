@@ -253,7 +253,7 @@ All five were ruled by the CTO agent on 2026-12-21; full text in
 4. One comment on #14140, next to gate (b): the index-8 re-pin (PR #14475); the pre-merge Soleur-side
    inventory result (Phase 2 step 5); that legacy-side `inventory`, `copy-and-prove` and
    `delete-destination` now always refuse at index 8 (the pre-P6 legacy copy holds the tokens, not the
-   bucket), while the gate (b) delete works from a listing, not the validator.
+   bucket), while gate (b) itself is the Soleur-side inventory the re-pin fixes (corrected 2026-12-21: #14140 gate (b) requires every index validator-valid).
 
 ### Phase 5: after merge (GitHub write; no production write)
 

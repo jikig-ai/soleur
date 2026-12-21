@@ -44,7 +44,7 @@ All five buckets are live on the Soleur account (`66d4f93f7397f196544e9fe84c3557
 
 ### Open: P7 retirement (after all four deletions)
 
-- [ ] #P7_ISSUE holds the full inventory and the order (Terraform forget PR, Doppler `CF_R2_ACCOUNT_ID` delete, legacy R2 token PR plus Doppler removal and revoke, script retirement). `cf_r2_account_id` is re-gated there (Ruled by CTO agent, 2026-12-21): it still feeds the three legacy-copy buckets under `prevent_destroy`, so it cannot be retargeted or removed with an unchanged plan before their deletions.
+- [ ] #14482 holds the full inventory and the order (Terraform forget PR, Doppler `CF_R2_ACCOUNT_ID` delete, legacy R2 token PR plus Doppler removal and revoke, script retirement). `cf_r2_account_id` is re-gated there (Ruled by CTO agent, 2026-12-21): it still feeds the three legacy-copy buckets under `prevent_destroy`, so it cannot be retargeted or removed with an unchanged plan before their deletions.
 
 ### Open follow-ups (tracked separately, not blocking P7 unless their issue says so)
 
