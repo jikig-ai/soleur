@@ -24,4 +24,5 @@ Plan: `knowledge-base/project/plans/2026-12-21-chore-promote-workspaces-luks-pqc
   - `bash scripts/lint-betterstack-emitter-read.sh` (last measured: 1.1s)
   - `bash scripts/lint-betterstack-emitter-read.test.sh` (last measured: 2.9s)
   - `bash apps/web-platform/infra/web-hosts-generic.test.sh`
-- [ ] 3.4 Run the affected-test exit gate (`bash "${CLAUDE_PLUGIN_ROOT}/scripts/gate-or-skip.sh"`) before review/ship, and verify CI's required `test` check (including the merge-blocking `encryption-posture` job) passes on the pushed head.
+- [x] 3.4a Run the affected-test exit gate (`bash "${CLAUDE_PLUGIN_ROOT}/scripts/gate-or-skip.sh"`) locally before review/ship (all 5 directly affected suites passed; `gate-or-skip.sh` hit `rc=6 budget-deferred` at 2400s with 0 `[FAIL]` lines, deferring full battery to CI).
+- [ ] 3.4b Verify CI's required `test` check (including the merge-blocking `encryption-posture` job) passes on the pushed ready head.
