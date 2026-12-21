@@ -193,7 +193,7 @@ _shred_cloud_init() {
            "$R"/var/lib/cloud/instance/obj.pkl "$R"/var/lib/cloud/instances/*/obj.pkl \
            "$R"/var/lib/cloud/instance/cloud-config.txt "$R"/var/lib/cloud/instances/*/cloud-config.txt \
            "$R"/var/lib/cloud/instance/scripts/runcmd "$R"/var/lib/cloud/instances/*/scripts/runcmd; do
-    [ -f "$f" ] && [ ! -L "$f" ] && shred --remove --zero --iterations=1 "$f" 2>/dev/null || true
+    if [ -f "$f" ] && [ ! -L "$f" ]; then shred --remove --zero --iterations=1 "$f" 2>/dev/null || true; fi
   done
   for f in "$R"/var/log/cloud-init.log "$R"/var/log/cloud-init-output.log; do
     [ -f "$f" ] || continue

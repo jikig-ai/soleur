@@ -166,7 +166,7 @@ TF_EXTRA_ENV=()
 # --- F11: the committed stage values must equal origin/main's -----------------
 stage_check() {
   assert_fixture_dir "$REPO_ROOT"
-  git -C "$REPO_ROOT" fetch --quiet origin main || die 1 'git fetch origin main failed'
+  git -C "$REPO_ROOT" fetch --quiet --no-tags origin main || die 1 'git fetch origin main failed'
   local committed
   committed="$(git -C "$REPO_ROOT" show origin/main:apps/factory-orchestrator/infra/runner.auto.tfvars 2>/dev/null)" || die 1 'runner.auto.tfvars is not on origin/main yet'
   strip() { grep -v '^[[:space:]]*#' | grep -v '^[[:space:]]*$' | sed 's/[[:space:]]\{1,\}/ /g'; }
