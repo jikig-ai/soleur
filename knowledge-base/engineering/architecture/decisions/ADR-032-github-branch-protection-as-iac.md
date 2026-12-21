@@ -1382,3 +1382,98 @@ and README table. Changing `grouping_strategy` requires editing Guard-2 delibera
 `scripts/ci-parked-hold.sh` and `scripts/ci-kb-archive-gate.sh` enumerate all group members (`position <= anchor_pos`,
 with per-member exemption scoping for `kb-archive`) and fresh CTO + CLO sign-off per ADR-270 Addendum 2026-12-11.
 Dated bodies above are left as written.
+
+## Amendment — 2026-12-18 (#14320): the in-job step gate replaces detect → heavy → aggregator for three path-gated required checks
+
+Append-only; nothing above is edited. Rulings: `knowledge-base/project/specs/archive/20261220-134350-feat-one-shot-14320-collapse-fast-path-required/decision-challenges.md`.
+
+**What changed.** `sentry-destroy-required` (`apply-sentry-infra.yml`), `rundevoo-destroy-required`
+(`apply-rundevoo-infra.yml`) and `vendor-pin-required` (`vendor-pin-verify.yml`) are no longer an
+always-run aggregator behind `detect-changes` and a path-gated heavy job (`plan_pr` /
+`verify-upstream-blobs`). Each is now one job, the registered context itself, with the steps in this order:
+
+1. checkout (no `if:`, `persist-credentials: false`);
+2. the detect step (`id: filter`), whose body is the former `detect-changes` body;
+3. the heavy steps, each guarded by `steps.filter.outputs.<flag> == 'true'` (sentry and rundevoo also
+   require `github.event_name == 'pull_request'`); the last one has `id: gate`;
+4. an `if: always()` verdict step.
+
+The verdict scripts (`scripts/{sentry,rundevoo}-destroy-gate-verdict.sh`,
+`scripts/vendor-pin-gate-verdict.sh`) take three arguments (detect outcome, gate outcome, flag) and pass
+exactly two cells: `(success, success, true)` and `(success, skipped, false)`. Every other value fails
+closed, including an empty or missing flag. `tests/scripts/test-single-job-required-gates.sh` pins the
+shape by exact equality.
+
+**Preferred shape.** This is the #8450 in-job variant. It is now the preferred shape for a path-gated
+required check whose heavy work needs **no** job-level concurrency or mutex. The detect → heavy →
+aggregator shape stays for gates whose heavy job holds a mutex (`tenant-integration-required`, the
+dev-Supabase lock).
+
+**Guard polarity (correcting the #8450 text).** The #8450 amendment says the `e2e` heavy steps carry
+`if: steps.detect.outputs.applicable == 'true'`. The shipped `e2e` steps in `ci.yml` actually carry
+`!= 'false'`: an empty flag runs the heavy work. That sentence is stale. These three gates deliberately use
+`== 'true'`. An empty flag then skips the credentialed steps, and the verdict reds on the
+`(success, skipped, "")` cell. `!= 'false'` would only add a credentialed run before the same red. A
+single polarity across the three also lets the structural suite pin each guard string exactly (CTO D4).
+
+**Job-level `if:`.** On sentry and rundevoo the job `if:` is a pure event literal,
+`github.event_name == 'pull_request' || github.event_name == 'merge_group'`. It has no `needs:` and no
+data dependence. #8450 rejected a *detector-derived* job-level `if:`, because it can green-skip a
+required check. An event literal skips only on `push` and `workflow_dispatch`, where the context gates
+nothing. `vendor-pin-required` has no job `if:`.
+
+**`env -i` on the verdict.** The sentry and rundevoo plan steps export backend and provider credentials
+to `$GITHUB_ENV`. The verdict step therefore runs its PR-checkout script under
+`env -i PATH="$PATH" HOME="$HOME" GITHUB_STEP_SUMMARY="${GITHUB_STEP_SUMMARY:-}"`, with only the three
+outcome values passed as arguments (CTO D1). vendor-pin uses the same line for uniformity. The allow-list
+scopes only the verdict step: the plan steps themselves still run PR-checkout Terraform with those
+credentials, exactly as the retired `plan_pr` job did (the same-repo PR trust boundary is unchanged).
+
+**Concurrency.** The workflow-level `concurrency:` block of the two apply workflows moved onto
+`jobs.apply`, with a byte-identical group (`terraform-apply-<x>-infra-${{ github.ref }}`,
+`cancel-in-progress: false`). Keeping a workflow-level block *and* a job-level block with the same group
+name would self-deadlock: the run would hold the group while its own `apply` job waited for it. The
+required jobs hold no group, so a merge-group or PR run still never queues behind a `main` apply.
+`vendor-pin-verify.yml` has no `concurrency:` block at all (CTO F3). This deliberately drops the
+job-level `vendor-pin-verify-${{ github.ref }}` group the retired verify job carried (#8203): that group
+existed to serialize runs on one ref without cancelling one mid-flight, yet a `cancel-in-progress: false`
+group still evicts all but one *pending* run, which posts `cancelled` on the required context (the
+eviction recorded for `tenant-integration.yml` at #7986/#8048). The verify step is read-only, so concurrent runs on one ref cannot interfere, and no
+group means no eviction at all. Superseded PR runs are still reaped
+by `cancel-superseded-pr-runs.yml` (ADR-216).
+
+**Anchor coverage is derived (#14395).** Since the step gate makes a narrow anchor a green check that
+never ran the gate, `tests/scripts/test-single-job-required-gates.sh` (`l_assess()`) derives the files
+each job reads and asserts each against the job's own detect regex. Its sources are listed in the
+comment above `TOKEN`. In short:
+
+- the job's own workflow file;
+- path tokens in each step's run text and env/with values, except the filter step's own pattern;
+- the scripts those tokens reach;
+- working-directory and `uses: ./` trees, with their symlink targets and local terraform module and
+  `templatefile()` paths;
+- globs and NOTICE entries.
+
+The anchor-surface rule above ("document every accepted gap") has two slots there:
+
+- `L_EXCLUDE` holds a file the job only names inside a message (a quoted echo/printf argument or a
+  `cat <<EOF` body). The row reds if the file is named anywhere outside a message, or nowhere.
+- `L_ACCEPTED` holds a file the job reads but deliberately leaves unanchored, naming the required
+  check that covers it. The row reds if the file stops being derived. Today it holds
+  `incident/NOTICE`: TS6 of `vendor-bundle-coverage.test.sh` forbids enrolling it, and once it
+  declares both `upstream:` and `pinned-commit:`, TS3 and TS4 there red the required `test` check.
+
+**Not an ADR-276 stage.** This removes runner acquisitions inside three workflows. It changes no pool,
+kill switch or census, so ADR-276 Decision 3(g) does not apply.
+
+**Unchanged.** The context names, `infra/github/ruleset-ci-required.tf`,
+`scripts/required-checks.txt`, the canonical required-status-checks JSON,
+`scripts/required-check-wallclock-bounds.tsv` and ADR-276 Decision 4.
+
+**Measured saving.** The BEFORE sample (2026-12-18, `decompose-check-latency-14041.sh --sample 30`,
+saved in `knowledge-base/project/specs/archive/20261220-134350-feat-one-shot-14320-collapse-fast-path-required/latency-before.md`)
+puts the tail-mean DAG wait of the six (context, surface) rows at 58-217 s. That wait is the hop this
+change removes. The expected AFTER value is about 0 s, because on the fast path the required job is the
+run's first and only non-skipped job. The follow-through probe
+`scripts/followthroughs/required-check-single-hop-14320.sh` asserts that property on post-merge runs.
+The comparable AFTER rows are recorded on its tracker issue with the same script and `--sample 30`.

@@ -1,37 +1,34 @@
 #!/usr/bin/env bash
 # One-shot post-merge bootstrap for the cla-evidence layer (PR #3201).
 #
-# Why this exists: the cla-evidence terraform root creates two NEW scoped
-# Cloudflare API tokens via `cloudflare_api_token`. Creating tokens requires
-# a Cloudflare account-admin token with "User → API Tokens → Edit"
-# permission — a scope that, by design, none of our existing scoped Doppler
-# tokens have. So a fresh admin token must be minted once and discarded after.
+# Why this exists: bootstrapping the cla-evidence terraform root applies the
+# Soleur R2 bucket + 10-year Lock Rules (via an ephemeral CF admin token with
+# R2:Edit + User -> API Tokens -> Edit so it can self-revoke), probes the
+# dashboard-minted bucket-scoped R2 S3 pair, configures Doppler `soleur/prd_cla`
+# + `DOPPLER_TOKEN_CLA`, live-verifies the Lock Rule, and dispatches the first
+# timestamp cron. Each step is mechanical and chainable — this script collapses
+# them into one operator invocation.
 #
-# Without this script, the operator would run 5 separate post-merge steps
-# (terraform apply, capture outputs, create Doppler config, create service
-# token, set GH secret, live-verify the Lock Rule, trigger first timestamp
-# cron). Each step is mechanical and chainable — they're only "operator-only"
-# because they need credentials that scoped TF tokens can't carry. This
-# script collapses them into ONE operator step: paste a one-time CF admin
-# token, walk away.
+# NOTE: Do NOT invoke bootstrap.sh during an active cross-account migration
+# (e.g. #13199 P6); it applies object_lock.tf before backfill copy and writes
+# a bootstrap-probe/* object.
 #
 # Workflow contract codified at `hr-multi-step-post-merge-bootstrap-script`.
 #
 # Operator steps (one-time):
 #   1. Mint a one-hour CF admin token at https://dash.cloudflare.com/profile/api-tokens
 #      with permissions: Account → Cloudflare R2 → Edit, User → API Tokens → Edit
-#      scoped to the jikigai account.
-#   2. Create the R2 S3-compat token (separate resource type, distinct from the
-#      generic API Token in step 1) at:
+#      scoped to the Soleur account.
+#   2. Create the bucket-scoped R2 S3-compat token (separate resource type,
+#      distinct from the generic API Token in step 1) at:
 #        Storage & databases → R2 → Manage API Tokens → Create Account API token
 #        Permission: Object Read & Write
 #        Buckets: Apply to specific buckets only → soleur-cla-evidence
 #        TTL: Forever
 #      The dashboard shows the resulting Access Key ID + Secret Access Key ONCE
 #      on creation. Cloudflare R2's S3 surface only accepts credentials minted
-#      via this flow — generic cloudflare_api_token Bearer values do NOT work
-#      as SigV4 HMAC pairs (confirmed via SignatureDoesNotMatch on every run
-#      from 2026-05-16 onward; learning file 2026-05-18-cla-evidence-r2-s3-creds-not-derived.md).
+#      via this flow — generic API Token Bearer values do NOT work as SigV4 HMAC
+#      pairs (learning file 2026-05-18-cla-evidence-r2-s3-creds-not-derived.md).
 #   3. Run this script with all three values exported:
 #        CF_ADMIN_TOKEN_BOOTSTRAP=<paste from step 1> \
 #        R2_S3_ACCESS_KEY_ID=<paste from step 2, 32-char hex> \
@@ -49,7 +46,7 @@
 # Idempotent: every step checks current state before mutating. Re-run is
 # safe.
 #
-# Cost: ~$0 (R2 bucket + 2 tokens are well within the free tier).
+# Cost: ~$0 (R2 bucket is well within the Soleur account free tier).
 
 set -euo pipefail
 
@@ -115,16 +112,15 @@ INFRA_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$INFRA_DIR"
 
 # ─────────────────────────────────────────────────────────────────────────
-# Step 1 — terraform apply (creates bucket + Lock Rules + 2 scoped tokens)
+# Step 1 — terraform apply (creates Soleur R2 bucket + CF Lock Rules)
 # ─────────────────────────────────────────────────────────────────────────
-step "[1/${TOTAL_STEPS}] terraform apply (R2 bucket + CF Lock Rules + 2 scoped tokens)"
+step "[1/${TOTAL_STEPS}] terraform apply (Soleur R2 bucket + CF Lock Rules)"
 
 # Pull supporting values from prd_terraform (existing config — no admin scope
 # needed for these specific values).
-# CF_R2_ACCOUNT_ID, not CF_ACCOUNT_ID: since #12931 (ADR-329) the zone-scoped resources live on the
-# Soleur account while every R2 bucket, this one included, stays on the legacy account.
-# CF_ACCOUNT_ID now names the Soleur account and would point every R2 call here at the wrong one.
-CF_ACCOUNT_ID=$(doppler secrets get CF_R2_ACCOUNT_ID -p soleur -c prd_terraform --plain)
+# #13199 P6 (ADR-329 addendum): soleur-cla-evidence lives on the Soleur account
+# (CF_ACCOUNT_ID), matching all other Soleur R2 buckets.
+CF_ACCOUNT_ID=$(doppler secrets get CF_ACCOUNT_ID -p soleur -c prd_terraform --plain)
 # State-backend creds: the soleur-terraform-state R2 bucket's READ/WRITE pair
 # lives in Tier B (soleur-infra-privileged/prd) as TF_STATE_AWS_* — the
 # prd_terraform AWS_* pair is read-only since O5b (#8209/ADR-241) and 403s the
@@ -154,34 +150,18 @@ tf_env() {
 tf_env terraform init -input=false -no-color >/dev/null
 tf_env terraform apply -auto-approve -input=false -no-color
 
-# Capture outputs (sensitive — never echo).
-OBJECT_WRITE_TOKEN_VALUE=$(tf_env terraform output -raw object_write_token_value)
-OBJECT_WRITE_TOKEN_ID=$(tf_env terraform output -raw object_write_token_id)
-STATE_WRITE_TOKEN=$(tf_env terraform output -raw state_write_token_value)
+# Capture bucket outputs (iam.tf tokens retired in #14141 / #13199 P6).
 BUCKET_NAME=$(tf_env terraform output -raw bucket_name)
 BUCKET_ENDPOINT=$(tf_env terraform output -raw bucket_endpoint)
-[[ -n "$OBJECT_WRITE_TOKEN_VALUE" ]] || { red "object_write_token_value missing"; exit 1; }
-[[ -n "$OBJECT_WRITE_TOKEN_ID"    ]] || { red "object_write_token_id missing — older TF state may need a re-apply"; exit 1; }
-[[ -n "$STATE_WRITE_TOKEN"        ]] || { red "state_write_token_value missing";  exit 1; }
-green "  bucket=$BUCKET_NAME endpoint=$BUCKET_ENDPOINT (tokens captured, not logged)"
+green "  bucket=$BUCKET_NAME endpoint=$BUCKET_ENDPOINT"
 
-# R2 S3-compat HMAC pair — REQUIRED from the caller, NOT derived.
+# R2 S3-compat HMAC pair — REQUIRED from the caller (minted in Cloudflare dashboard).
 #
-# Prior revisions of this script tried to derive the pair from the
-# `cloudflare_api_token` TF resource via:
-#   access_key_id = token.id          (32-char hex)
-#   secret_access_key = sha256(token.value)
-# That derivation is wrong: Cloudflare's S3-compat surface does not accept
-# generic-API-token-derived HMAC values. R2 issues real S3 credentials only
-# when you create an "R2 API Token" (a distinct resource type) via the
+# Cloudflare's S3-compat surface accepts only R2 API Tokens minted via the
 # dashboard route /:account/r2/api-tokens/create — that flow returns a
 # 32-char accessKeyId + 64-char secretAccessKey directly, shown ONCE on
-# creation. The Terraform `cloudflare_api_token` resource here remains
-# load-bearing for the CF Lock Rules and GDPR-override REST calls below
-# (those use Bearer auth, not SigV4), but its value cannot be reused as
-# the R2 S3 secret. Confirmed empirically: pushing the derived pair to
-# Doppler produced `<Code>SignatureDoesNotMatch</Code>` on every workflow
-# run from 2026-05-16 onward.
+# creation (learning file 2026-05-18-cla-evidence-r2-s3-creds-not-derived.md).
+# The two dead Terraform-managed API tokens were retired in #14141 (#13199 P6).
 #
 # Operator workflow:
 #   1. Create the R2 token in the Cloudflare dashboard:
@@ -348,8 +328,7 @@ fi
 
 # ─────────────────────────────────────────────────────────────────────────
 # Self-revoke the bootstrap admin token. The admin token carries
-# `User → API Tokens → Edit` scope (required to create the two scoped
-# tokens earlier), which by definition includes the right to revoke
+# `User → API Tokens → Edit` scope, which includes the right to revoke
 # itself. Operator no longer needs to remember to do this in the
 # dashboard — closes the residual window between bootstrap exit and
 # manual revocation.

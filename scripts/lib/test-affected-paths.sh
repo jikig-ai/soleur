@@ -776,6 +776,16 @@ AFFECTED_PLUGINS_SOLEUR_TEST_GIT_DATA_ROOT_KEY_STATE_ACCOUNT_TEST_SH_PATHS=(
   "plugins/soleur/test/git-data-root-key-state-account.test.sh"
   "scripts/lib/test-affected-paths.sh"  # THIS FILE
 )
+AFFECTED_PLUGINS_SOLEUR_TEST_R2_CLA_EVIDENCE_MOVE_TEST_SH_PATHS=(
+  "plugins/soleur/test/r2-cla-evidence-move.test.sh"
+  "scripts/r2-cla-evidence-move.sh"  # SUT: the #13199 P6 soleur-cla-evidence R2 move & provenance wrapper
+  "knowledge-base/engineering/operations/runbooks/r2-soleur-account-move-13199.md"  # real read: CE37 runbook parity
+  "apps/cla-evidence/freetsa/cacert.pem"  # real read: offline openssl ts -verify CA
+  "apps/cla-evidence/freetsa/tsa.crt"  # real read: offline openssl ts -verify TSA
+  "apps/cla-evidence/scripts/fixtures/manifest.jsonl"  # real read: CE18/CE19 committed FreeTSA fixture
+  "apps/cla-evidence/scripts/fixtures/response.tsr"  # real read: CE18/CE19 committed FreeTSA fixture
+  "scripts/lib/test-affected-paths.sh"  # THIS FILE
+)
 AFFECTED_PLUGINS_SOLEUR_TEST_R2_LUKS_HEADER_MOVE_TEST_SH_PATHS=(
   "plugins/soleur/test/r2-luks-header-move.test.sh"
   "scripts/r2-luks-header-move.sh"  # SUT: the #13199 P5 LUKS header move & restore-proof wrapper
@@ -931,6 +941,16 @@ AFFECTED_APPS_CLA_EVIDENCE_SCRIPTS__R2_SIGV4_CURL_TEST_SH_PATHS=(
   "glob:apps/cla-evidence/**.sh"
   "scripts/lib/bearer-curl.sh"
   "scripts/lib/test-affected-paths.sh"                    # THIS FILE
+)
+
+AFFECTED_APPS_CLA_EVIDENCE_SCRIPTS_TIMESTAMP_TEST_SH_PATHS=(
+  "apps/cla-evidence/scripts/timestamp.test.sh"
+  ".github/workflows/cla-evidence-timestamp.yml"  # SUT: Guard 4 Build manifest regression tests
+  "apps/cla-evidence/freetsa/cacert.pem"  # real read: offline openssl ts -verify CA
+  "apps/cla-evidence/freetsa/tsa.crt"  # real read: offline openssl ts -verify TSA
+  "apps/cla-evidence/scripts/fixtures/manifest.jsonl"  # real read: TS17 committed FreeTSA fixture
+  "apps/cla-evidence/scripts/fixtures/response.tsr"  # real read: TS17 committed FreeTSA fixture
+  "scripts/lib/test-affected-paths.sh"  # THIS FILE
 )
 
 # apps/cla-evidence/scripts/bootstrap-r2-probe.test.sh (#9756) — executes the real infra/bootstrap.sh (named only
@@ -2406,6 +2426,19 @@ AFFECTED_TESTS_SCRIPTS_RUNDEVOO_DESTROY_GATE_VERDICT_PATHS=(
   ".github/workflows/apply-rundevoo-infra.yml"
   "scripts/rundevoo-destroy-gate-verdict.sh"
   "tests/scripts/test-rundevoo-destroy-gate-verdict.sh"
+  "scripts/lib/test-affected-paths.sh"               # THIS FILE
+)
+
+# tests/scripts/single-job-required-gates — subjects are the three collapsed
+# required-check workflows and the verdict scripts its E-row executes (#14320).
+AFFECTED_TESTS_SCRIPTS_SINGLE_JOB_REQUIRED_GATES_PATHS=(
+  ".github/workflows/apply-sentry-infra.yml"
+  ".github/workflows/apply-rundevoo-infra.yml"
+  ".github/workflows/vendor-pin-verify.yml"
+  "scripts/sentry-destroy-gate-verdict.sh"
+  "scripts/rundevoo-destroy-gate-verdict.sh"
+  "scripts/vendor-pin-gate-verdict.sh"
+  "tests/scripts/test-single-job-required-gates.sh"
   "scripts/lib/test-affected-paths.sh"               # THIS FILE
 )
 
@@ -4549,6 +4582,14 @@ AFFECTED_SCRIPTS_DEPLOY_CHANNEL_FIRST_RUN_LOG_13587_PATHS=(
   "scripts/followthroughs/deploy-channel-first-run-log-13587.test.sh"
   "scripts/lib/test-affected-paths.sh"
   "tests/scripts/trio-baseline.tsv"
+)
+
+# scripts/required-check-single-hop-14320 (#14320, Guard 2) — the probe suite drives the probe and mutated copies of it
+# through a stub gh; it reads no workflow file (the job names it checks are literals in the probe).
+AFFECTED_SCRIPTS_REQUIRED_CHECK_SINGLE_HOP_14320_PATHS=(
+  "scripts/followthroughs/required-check-single-hop-14320.sh"
+  "scripts/followthroughs/required-check-single-hop-14320.test.sh"
+  "scripts/lib/test-affected-paths.sh"
 )
 
 # scripts/live-verify-runner-pin-13706 (#13706, Guard 2) — the probe suite pins the probe's argv, its harness-step

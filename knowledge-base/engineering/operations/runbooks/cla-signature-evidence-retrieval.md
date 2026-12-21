@@ -51,7 +51,7 @@ Before generating any credentials or fetching any evidence:
 
 ## 3. Read-token generation (ad-hoc, 24h TTL)
 
-The R2 tokens provisioned by `apps/cla-evidence/infra/iam.tf` are scoped object-write-only (sidecar) and state-write-only (Terraform). Neither has list/read permission. For inspection, operators generate an ad-hoc read token in the Cloudflare dashboard:
+The runtime R2 S3 pair in Doppler `soleur/prd_cla` is a dashboard-minted, bucket-scoped Object Read & Write token on the Soleur Cloudflare account (`66d4f93f7397f196544e9fe84c3557c2`; the two legacy `iam.tf` tokens were retired in `#14141` / `#13199` P6). For ad-hoc inspection outside CI, operators generate a temporary 24-hour read-only token in the **Soleur** Cloudflare dashboard:
 
 1. Navigate to **Cloudflare dashboard → R2 → Manage R2 API Tokens → Create API Token**.
 2. Configure:
@@ -214,7 +214,7 @@ operator's local shell.
      - `Account → Cloudflare R2 → Edit` (mutates the Lock Rule list).
      - `User → API Tokens → Edit` (lets the driver DELETE the token itself
        at the end — closes the residual-window risk).
-   - **Account Resources:** the jikigai account only.
+   - **Account Resources:** the Soleur account (`66d4f93f7397f196544e9fe84c3557c2`) only.
    - **TTL:** 1 hour. Do not extend.
 3. Copy the token value, then export it to the local shell alongside the
    other required vars (see `gdpr-override.sh --help` for the full list and
@@ -222,9 +222,8 @@ operator's local shell.
 
    ```bash
    export CF_ADMIN_TOKEN="<paste from dashboard>"
-   # CF_R2_ACCOUNT_ID, not CF_ACCOUNT_ID: R2 stays on the legacy account (ADR-329, #12931),
-   # while CF_ACCOUNT_ID names the Soleur account once the migration flips it.
-   export CF_ACCOUNT_ID="$(doppler secrets get CF_R2_ACCOUNT_ID -p soleur -c prd_terraform --plain)"
+   # #13199 P6 (ADR-329 addendum): soleur-cla-evidence moved to the Soleur account (CF_ACCOUNT_ID).
+   export CF_ACCOUNT_ID="$(doppler secrets get CF_ACCOUNT_ID -p soleur -c prd_terraform --plain)"
    export R2_CLA_EVIDENCE_BUCKET="soleur-cla-evidence"
    export R2_CLA_EVIDENCE_ENDPOINT="https://${CF_ACCOUNT_ID}.r2.cloudflarestorage.com"
    export TARGET_KEY="signatures/<sha>.json"      # output of §7.2
@@ -421,8 +420,9 @@ Every operation against the bucket (read, write, delete, governance bypass) is r
 
 ```bash
 # Replace the placeholders. The token must have "Account Audit Logs: Read".
-# R2 events are on the legacy account: CF_ACCOUNT_ID here is the CF_R2_ACCOUNT_ID value
-# exported in §7.1 (ADR-329, #12931), never the prd_terraform CF_ACCOUNT_ID key.
+# #13199 P6: R2 events for soleur-cla-evidence are on the Soleur account
+# (CF_ACCOUNT_ID exported in §7.1 from prd_terraform). Historical pre-cutover
+# events remain in the archived legacy account audit log export.
 curl -sS \
   -H "Authorization: Bearer $CF_API_TOKEN" \
   "https://api.cloudflare.com/client/v4/accounts/$CF_ACCOUNT_ID/audit_logs?since=2026-01-01T00:00:00Z&before=2026-01-31T23:59:59Z&action.type=write&per_page=1000" \
