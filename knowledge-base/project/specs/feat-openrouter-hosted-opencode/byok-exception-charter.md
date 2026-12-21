@@ -14,7 +14,7 @@ The operator approved the conditional terms below on 2026-12-19. This is **not p
 
 Soleur-paid Model 1 remains the Segment B commercial default. Customer BYOK is a time-boxed exception, not a silent change to that model. Shared OpenCode production residuals are tracked as in-flight cleanup and are not reclassified as OpenRouter-only work.
 
-The operator’s conditional charter names **CPO accountable owner, CTO technical co-owner, high-priority named exception**. Actual `roadmap.md` recording and #14404 priority/domain alignment (issue #14404 currently carries `priority/p2-medium` and `domain/engineering`) remain reserved decision **OD-07** and require the specified operator/CPO disposition; this charter does not edit `roadmap.md` or change issue labels.
+The operator’s conditional charter names **CPO accountable owner, CTO technical co-owner, high-priority named exception**. On 2026-12-21, under Wave 1 (`OD-07` and `OD-01`), the operator approved recording the named Model 1 soft-freeze exception (linked to `#13980`), relabeled `#14404` to `priority/p1-high` and `domain/product`, and ratified the phased customer-BYOK exception and PR B scope (`W01–W06` + `T46` fail-closed UI filter per CTO `OD-01-tech`). Actual `roadmap.md` editing remains outside PR #14403, and CPO co-sign, remaining ODs (`OD-02`–`OD-13`), CLO L1–L4, WBS v2.2 re-estimation, design/browser QA, and all implementation/production gates remain closed.
 
 ## Decision Rights
 
@@ -25,7 +25,7 @@ The operator’s conditional charter names **CPO accountable owner, CTO technica
 | Product scope and brand disclosure | CPO | Earlier conditional GO is not effective at this head; shared enablement HOLD; customer BYOK and Model 1 not approved; OD-01–OD-13 and T40/design decisions remain open |
 | Custody, customer authorization, DPA/EU terms, and legal risk | CLO and operator | L1–L4 ruled BLOCKED; real/test credentials, customer data, EU-enabled routing, and Model 1 remain blocked |
 | Cap promise, overage allocation, and commercial treatment | Operator and CFO | Operator terms approved; CFO review is still required before customer-facing publication |
-| Roadmap owner and priority | Operator and CPO | Conditional owner/co-owner/high-priority terms recorded; actual roadmap entry and #14404 priority (`priority/p2-medium`) and domain (`domain/engineering`) label alignment remain OD-07 |
+| Roadmap owner and priority | Operator and CPO | Operator approved Wave 1 **OD-07** on 2026-12-21 (named Model 1 soft-freeze exception linked to `#13980`, CPO owner / CTO co-owner / high priority) and relabeled `#14404` to `priority/p1-high` + `domain/product`; external `roadmap.md` entry and CPO sign-off remain tracked |
 | External-counsel spending | Operator | **US$0 for now**; custom terms may remain blocked pending a separate budget decision |
 
 ## Operator-Approved Conditional Terms
@@ -91,7 +91,7 @@ They do not change the current fixed-model candidate, customer-direct BYOK terms
 
 | Role | Decision | Date / evidence |
 |---|---|---|
-| Operator | Conditional cohort, duration, commercial treatment, cap/overage, support/offboarding, visibility, roadmap owner/priority, Model 1 trigger, and US$0 counsel budget approved | 2026-12-19; production not authorized |
+| Operator | Conditional cohort, duration, commercial treatment, cap/overage, support/offboarding, visibility, roadmap owner/priority, Model 1 trigger, and US$0 counsel budget approved (2026-12-19); Wave 1 dispositions **OD-11** (branch history rewrite), **OD-07** (roadmap exception & `#14404` relabeled `priority/p1-high` + `domain/product`), and **OD-01** (phased BYOK exception & PR B scope) approved/ratified (2026-12-21) | 2026-12-19 & 2026-12-21; implementation and production remain blocked pending remaining ODs (`OD-02`–`OD-13`) and CPO/CFO/CLO/UX gates |
 | CPO | Exception-charter sign-off pending; earlier conditional GO is not effective at this head | Shared enablement HOLD; BYOK/Model 1 not approved; OD-01–OD-13 and design/T40 decisions open |
 | CTO | T1–T8/T25/T26–T39, final T41/T42/W44/W45 addenda, and owner/joint ARCH/DS rulings recorded; sole `opencode.broker.v1` contract/client/sidecar, native pinned plugin, explicit config writer, measured sandbox evidence, host-local outbox/independent telemetry, and conditional Connect architecture options selected | Production flags and credential paths off; technical HOLDs and OD-13 production envelope open |
 | CLO | L1–L4 ruled BLOCKED; L2 addendum supersedes raw-key delivery and avoidable-residual acceptance; current executed instruments and written permissions not found | Real/test credentials, customer data, EU routing, public legal/financial wording, and Model 1 blocked |
