@@ -252,7 +252,7 @@ All five were ruled by the CTO agent on 2026-12-21; full text in
    `decision-challenges.md` for the rulings instead of restating them (the read-only answers live in the body).
 4. One comment on #14140, next to gate (b): the index-8 re-pin (PR #14475); the pre-merge Soleur-side
    inventory result (Phase 2 step 5); that, because the pre-P6 legacy copy holds the tokens and not the bucket,
-   legacy-side `inventory` reports `refused reason=validator index=8` (rc 1; every key is still listed), while `delete-destination` reads the legacy validator only when the Soleur copy is invalid or not newer, `copy-and-prove` refuses a non-empty destination before it reads any index, and `state-meta`, `verify` and the probes never read the validator (corrected 2026-12-21 after review), while gate (b) itself is the Soleur-side inventory the re-pin fixes (corrected 2026-12-21: #14140 gate (b) requires every index validator-valid).
+   legacy-side `inventory` reports `refused reason=validator index=8` (rc 1; every key is still listed), while `delete-destination` reads the legacy validator only when the Soleur copy is invalid or not newer, `copy-and-prove` refuses a non-empty destination before its per-index loop (into an empty one it would copy indices 1-7 and then refuse at index 8), and `state-meta`, `verify` and the probes never act on the validator's verdict (corrected 2026-12-21 after review), while gate (b) itself is the Soleur-side inventory the re-pin fixes (corrected 2026-12-21: #14140 gate (b) requires every index validator-valid).
 
 ### Phase 5: after merge (GitHub write; no production write)
 
@@ -368,7 +368,7 @@ Other surfaces:
       `scripts/suite-durations.tsv` and `scripts/suite-shard-legs.tsv`.
 - [ ] Remove `apps/cla-evidence/infra/removed-legacy-tokens.tf` once its forgets have applied and settled (#14317).
 - [ ] Note before any legacy-side use of `r2-state-move.sh`: since PR #14475 the index-8 pin is the Soleur bucket, so
-      legacy-side `inventory` reports `refused reason=validator index=8` (rc 1; every key is still listed), while `delete-destination` reads the legacy validator only when the Soleur copy is invalid or not newer, `copy-and-prove` refuses a non-empty destination before it reads any index, and `state-meta`, `verify` and the probes never read the validator (the pre-P6 legacy copy holds the tokens, not the bucket). Nothing after P6 needs those modes; the script retires here.
+      legacy-side `inventory` reports `refused reason=validator index=8` (rc 1; every key is still listed), while `delete-destination` reads the legacy validator only when the Soleur copy is invalid or not newer, `copy-and-prove` refuses a non-empty destination before its per-index loop (into an empty one it would copy indices 1-7 and then refuse at index 8), and `state-meta`, `verify` and the probes never act on the validator's verdict (the pre-P6 legacy copy holds the tokens, not the bucket). Nothing after P6 needs those modes; the script retires here.
 - [ ] CLO L5: `[Updated <date>]` brackets in `knowledge-base/legal/compliance-posture.md` and
       `knowledge-base/legal/article-30-register.md`.
 - [ ] ADR-329 R2 amendment leaves `adopting`; `model.c4` drops "leaving only the shared legacy R2 pins".
@@ -387,7 +387,8 @@ Other surfaces:
 3. Second PR (the legacy R2 token list above), and in the same session, owner go: remove `CF_API_TOKEN_R2`
    from `soleur-r2-account-tokens/prd`
    (`doppler secrets delete CF_API_TOKEN_R2 -p soleur-r2-account-tokens -c prd --yes > /dev/null`: the
-   delete prints the remaining secrets, `CF_API_TOKEN_R2_SOLEUR` among them), then revoke the token by id. Removing before revoking keeps the
+   delete prints the remaining secrets, `CF_API_TOKEN_R2_SOLEUR` among them; then confirm
+   `doppler secrets get CF_API_TOKEN_R2 -p soleur-r2-account-tokens -c prd --plain >/dev/null 2>&1` now fails), then revoke the token by id. Removing before revoking keeps the
    drift scanner from grading a revoked key that Doppler still lists as DEAD.
 4. Retire the move scripts and the drift-script arm (Other surfaces), then the tombstone follow-ups.
 5. Shut #13199 (issue close, never a PR keyword), which unblocks #13201 and #13198.

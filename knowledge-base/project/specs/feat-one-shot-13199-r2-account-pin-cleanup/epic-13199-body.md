@@ -50,7 +50,7 @@ All five buckets are live on the Soleur account (`66d4f93f7397f196544e9fe84c3557
 
 #14459, #14451, #14209, #14169, #14143, #14142, #13505, #13086, #13475, #7813, #14361.
 
-PR #14475 re-pinned `scripts/r2-state-move.sh` index 8 to `cloudflare_r2_bucket.cla_evidence` (P6 had forgotten the token the old pin named, so #14140's gate (b) would have refused a healthy state) and fixed the token-drift script's stale header comment. Since then legacy-side `inventory` reports `refused reason=validator index=8` (rc 1; every key is still listed), while `delete-destination` reads the legacy validator only when the Soleur copy is invalid or not newer, `copy-and-prove` refuses a non-empty destination before it reads any index, and `state-meta`, `verify` and the probes never read the validator.
+PR #14475 re-pinned `scripts/r2-state-move.sh` index 8 to `cloudflare_r2_bucket.cla_evidence` (P6 had forgotten the token the old pin named, so #14140's gate (b) would have refused a healthy state) and fixed the token-drift script's stale header comment. Since then legacy-side `inventory` reports `refused reason=validator index=8` (rc 1; every key is still listed), while `delete-destination` reads the legacy validator only when the Soleur copy is invalid or not newer, `copy-and-prove` refuses a non-empty destination before its per-index loop (into an empty one it would copy indices 1-7 and then refuse at index 8), and `state-meta`, `verify` and the probes never act on the validator's verdict.
 
 ## Done when
 

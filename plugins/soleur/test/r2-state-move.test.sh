@@ -1580,6 +1580,8 @@ s8_body '[{"mode":"managed","type":"cloudflare_r2_bucket","name":"cla_evidence",
 # The live body minus the bucket: the object-lock resource alone must not satisfy the pin (review TD-1).
 assert_fixture_dir "$SFIX/8-lock-only.json"
 jq '.resources |= map(select(.type != "cloudflare_r2_bucket"))' "$SFIX/8-live.json" >"$SFIX/8-lock-only.json"
+assert_eq "null_resource.cla_evidence_object_lock" "$(jq -r '[.resources[] | "\(.type).\(.name)"] | join(",")' "$SFIX/8-lock-only.json")" \
+  "P6 re-pin: the lock-only fixture holds exactly the object-lock resource"
 make_sstate "$SFIX/6-pii.json" "${S_SER[6]}" "${S_LINS[6]}" "${S_PIN[6]}" ".resources[0].instances[0].attributes.owner = \"$PII_CANARY\""
 
 # The expected manifest: SHA-256 over the LC_ALL=C-sorted lines `<key> <sha256> <serial> <lineage>`,
