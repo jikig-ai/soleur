@@ -36,6 +36,7 @@ afterAll(() => {
 
 // Import AFTER env and fetch mocking
 import { findInstallationForLogin } from "../server/github-app";
+import { DOGFOOD_ACCOUNT_IDS } from "../server/github/customer-bindings";
 import { loadGithubFixture } from "./fixtures/github/load";
 
 describe("findInstallationForLogin", () => {
@@ -184,7 +185,7 @@ describe("findInstallationForLogin — customer binding filter", () => {
         },
         {
           id: 123,
-          account: { id: 145963795, login: "bound-org", type: "Organization" },
+          account: { id: DOGFOOD_ACCOUNT_IDS[0], login: "bound-org", type: "Organization" },
           suspended_at: null,
         },
       ],
@@ -193,7 +194,7 @@ describe("findInstallationForLogin — customer binding filter", () => {
       ok: true,
       status: 200,
       json: async () => ({
-        account: { id: 145963795, login: "bound-org", type: "Organization" },
+        account: { id: DOGFOOD_ACCOUNT_IDS[0], login: "bound-org", type: "Organization" },
         suspended_at: null,
       }),
     });

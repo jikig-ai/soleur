@@ -94,6 +94,12 @@ vi.mock("../server/domain-leaders", () => {
 });
 vi.mock("../server/domain-router", () => ({ routeMessage: vi.fn() }));
 vi.mock("../server/session-sync", () => ({ syncPull: vi.fn(async () => ({ heldFiles: 0, onRecovered: 0, pullReason: null, checkedAt: null })), syncPush: vi.fn() }));
+// This suite measures SDK tool registration, not installation binding. The dedicated
+// workspace-binding suites own the refusal behavior; leave this boot on the allowed-tools path.
+vi.mock("../server/workspace-binding-gate", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../server/workspace-binding-gate")>()),
+  assertActiveWorkspaceBound: vi.fn(async () => {}),
+}));
 vi.mock("../server/github-api", () => ({
   githubApiGet: vi.fn().mockResolvedValue({ default_branch: "main" }),
   githubApiGetText: vi.fn().mockResolvedValue(""),
@@ -121,6 +127,11 @@ vi.mock("../server/permission-callback", async (importOriginal) => {
     },
   };
 });
+
+vi.mock("@/server/github/customer-bindings", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/server/github/customer-bindings")>()),
+  assertCustomerInstallationBound: vi.fn(async () => {}),
+}));
 
 import { join } from "node:path";
 import { startAgentSession } from "../server/agent-runner";

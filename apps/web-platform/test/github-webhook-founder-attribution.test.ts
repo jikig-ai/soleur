@@ -18,7 +18,7 @@ import { createHmac } from "node:crypto";
 
 const CUSTOMER_WEBHOOK_SECRET = "test-customer-webhook-secret";
 const OPS_WEBHOOK_SECRET = "test-ops-webhook-secret-distinct";
-const OWNER_ID = 145963795;
+const OWNER_ID = 424242001;
 
 const {
   mockCreateServiceClient,
@@ -75,7 +75,7 @@ vi.mock("@/server/resolve-founder-for-installation", () => ({
 }));
 
 vi.mock("@/server/github/customer-bindings", () => ({
-  DOGFOOD_ACCOUNT_IDS: [145963795],
+  DOGFOOD_ACCOUNT_IDS: [424242001],
   assertCustomerInstallationBound: mockAssertCustomerInstallationBound,
 }));
 

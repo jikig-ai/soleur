@@ -120,16 +120,36 @@ function propertyName(name: ts.PropertyName): string | null {
     : null;
 }
 
+const sourceFileCache = new WeakMap<
+  ReadonlyMap<string, string>,
+  Map<string, ts.SourceFile>
+>();
+
+function sourceFiles(
+  sources: ReadonlyMap<string, string>,
+): ReadonlyMap<string, ts.SourceFile> {
+  const cached = sourceFileCache.get(sources);
+  if (cached) return cached;
+  const parsed = new Map<string, ts.SourceFile>();
+  for (const [file, code] of sources) {
+    parsed.set(
+      file,
+      ts.createSourceFile(
+        file,
+        code,
+        ts.ScriptTarget.Latest,
+        true,
+        file.endsWith("x") ? ts.ScriptKind.TSX : ts.ScriptKind.TS,
+      ),
+    );
+  }
+  sourceFileCache.set(sources, parsed);
+  return parsed;
+}
+
 function egressHits(sources: ReadonlyMap<string, string>): Hit[] {
   const hits: Hit[] = [];
-  for (const [file, code] of sources) {
-    const source = ts.createSourceFile(
-      file,
-      code,
-      ts.ScriptTarget.Latest,
-      true,
-      file.endsWith("x") ? ts.ScriptKind.TSX : ts.ScriptKind.TS,
-    );
+  for (const [file, source] of sourceFiles(sources)) {
     let llm = false;
     let engineCwd = false;
     const visit = (node: ts.Node): void => {
@@ -170,42 +190,70 @@ function unaccountedHits(hits: readonly Hit[]): Hit[] {
   });
 }
 
-function engineImporters(
+const engineImporterCache = new WeakMap<
+  ReadonlyMap<string, string>,
+  ReadonlyMap<string, string[]>
+>();
+
+function allEngineImporters(
   sources: ReadonlyMap<string, string>,
-  basename: string,
-): string[] {
-  const importers: string[] = [];
-  for (const [file, code] of sources) {
-    if (file.endsWith(`/${basename}.ts`)) continue;
-    const source = ts.createSourceFile(file, code, ts.ScriptTarget.Latest, true);
-    const matches = (specifier: string): boolean =>
-      specifier === `./${basename}` || specifier === `@/server/${basename}`;
+): ReadonlyMap<string, string[]> {
+  const cached = engineImporterCache.get(sources);
+  if (cached) return cached;
+  const importers = new Map<string, string[]>(
+    Object.keys(ENGINE_DEPENDENCY_IMPORTERS).map((basename) => [basename, []]),
+  );
+  for (const [file, source] of sourceFiles(sources)) {
+    const record = (specifier: string): void => {
+      for (const basename of importers.keys()) {
+        if (file.endsWith(`/${basename}.ts`)) continue;
+        if (
+          specifier === `./${basename}` ||
+          specifier === `@/server/${basename}`
+        ) {
+          importers.get(basename)!.push(file);
+        }
+      }
+    };
     const visit = (node: ts.Node): void => {
       if (
         ts.isImportDeclaration(node) &&
-        ts.isStringLiteral(node.moduleSpecifier) &&
-        matches(node.moduleSpecifier.text)
+        ts.isStringLiteral(node.moduleSpecifier)
       ) {
-        importers.push(file);
+        record(node.moduleSpecifier.text);
       }
       if (
         ts.isCallExpression(node) &&
         node.expression.kind === ts.SyntaxKind.ImportKeyword &&
         node.arguments.length > 0 &&
-        ts.isStringLiteral(node.arguments[0]) &&
-        matches(node.arguments[0].text)
+        ts.isStringLiteral(node.arguments[0])
       ) {
-        importers.push(file);
+        record(node.arguments[0].text);
       }
       ts.forEachChild(node, visit);
     };
     visit(source);
   }
-  return [...new Set(importers)].sort();
+  const sorted = new Map<string, string[]>(
+    [...importers].map(([basename, files]) => [
+      basename,
+      [...new Set(files)].sort(),
+    ]),
+  );
+  engineImporterCache.set(sources, sorted);
+  return sorted;
+}
+
+function engineImporters(
+  sources: ReadonlyMap<string, string>,
+  basename: string,
+): string[] {
+  return allEngineImporters(sources).get(basename) ?? [];
 }
 
 const sources = readSources();
 const hits = egressHits(sources);
+const engineImportCensus = allEngineImporters(sources);
 
 describe("D2 LLM-egress census", () => {
   it("scans a non-vacuous population and all required call forms", () => {
@@ -237,22 +285,21 @@ describe("D2 LLM-egress census", () => {
 
   it("keeps currently unwired engine dispatch entry points from gaining a caller silently", () => {
     for (const [basename, expected] of Object.entries(ENGINE_DEPENDENCY_IMPORTERS)) {
-      expect(engineImporters(sources, basename), basename).toEqual(expected);
+      expect(engineImportCensus.get(basename), basename).toEqual(expected);
     }
   });
 
   it("mutation controls: an ungated query and a new engine importer both fail classification", () => {
     const planted = new Map(sources);
     planted.set("server/zz-ungated.ts", "const q = query({});");
-    expect(unaccountedHits(egressHits(planted))).toContainEqual({
-      file: "server/zz-ungated.ts",
-      kind: "llm",
-    });
-
     planted.set(
       "server/zz-engine-caller.ts",
       'import { run } from "./codex-conversation-dispatch"; void run;',
     );
+    expect(unaccountedHits(egressHits(planted))).toContainEqual({
+      file: "server/zz-ungated.ts",
+      kind: "llm",
+    });
     expect(engineImporters(planted, "codex-conversation-dispatch")).toContain(
       "server/zz-engine-caller.ts",
     );

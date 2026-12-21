@@ -81,6 +81,7 @@ vi.mock("@/server/workspace-repo-mirror", () => ({
 }));
 
 import { POST } from "../app/api/repo/install/route";
+import { DOGFOOD_ACCOUNT_IDS } from "@/server/github/customer-bindings";
 import { _resetRepoBindRateLimitsForTesting } from "@/server/repo-bind-rate-limit";
 import {
   createClient as mockCreateClient,
@@ -180,7 +181,7 @@ describe("install route behavioral enforcement", () => {
     mockFetch.mockResolvedValue({
       ok: true,
       status: 200,
-      json: async () => ({ account: { login: "mallory", id: 145963795, type: "User" } }),
+      json: async () => ({ account: { login: "mallory", id: DOGFOOD_ACCOUNT_IDS[0], type: "User" } }),
     });
 
     const response = await POST(installRequest(42));
@@ -196,7 +197,7 @@ describe("install route behavioral enforcement", () => {
     mockFetch.mockResolvedValue({
       ok: true,
       status: 200,
-      json: async () => ({ account: { login: "alice", id: 145963795, type: "User" } }),
+      json: async () => ({ account: { login: "alice", id: DOGFOOD_ACCOUNT_IDS[0], type: "User" } }),
     });
 
     const response = await POST(installRequest(42));
@@ -208,6 +209,39 @@ describe("install route behavioral enforcement", () => {
       { github_installation_id: 42 },
       { throwOnError: true, match: { repo_url: null } },
     );
+  });
+
+  test("rate limit: five requests pass the limiter to validation; the sixth returns 429 after auth before service, GitHub or writes", async () => {
+    vi.clearAllMocks();
+    const mockGetUser = vi.fn().mockResolvedValue({
+      data: { user: { id: "user-123" } },
+    });
+    vi.mocked(mockCreateClient).mockResolvedValue({
+      auth: { getUser: mockGetUser },
+      rpc: vi.fn().mockResolvedValue({ data: true, error: null }),
+    } as never);
+
+    const statuses: number[] = [];
+    for (let index = 0; index < 5; index += 1) {
+      const response = await POST(installRequest(0));
+      statuses.push(response.status);
+      expect(await response.json()).toEqual({ error: "Missing or invalid installationId" });
+    }
+    expect(statuses).toEqual([400, 400, 400, 400, 400]);
+    expect(mockCreateServiceClient).not.toHaveBeenCalled();
+
+    vi.clearAllMocks();
+    const sixth = await POST(installRequest(0));
+
+    expect(sixth.status).toBe(429);
+    expect(await sixth.json()).toEqual({
+      error: "Too many requests. Please wait before trying again.",
+    });
+    expect(mockGetUser).toHaveBeenCalledTimes(1);
+    expect(mockCreateServiceClient).not.toHaveBeenCalled();
+    expect(mockFetch).not.toHaveBeenCalled();
+    expect(mockResolveActiveWorkspace).not.toHaveBeenCalled();
+    expect(mockWriteRepoColsToWorkspace).not.toHaveBeenCalled();
   });
 });
 

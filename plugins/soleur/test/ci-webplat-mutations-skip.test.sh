@@ -384,12 +384,15 @@ for harness in approval-guard1-mutation destroy-ask-mutation home-census-mutatio
     pass "$harness has no knowledge-base link command"
   fi
 done
-if grep -qF 'SB="$(mktemp -d "$(dirname "$REPO")/approval-g1-mut.XXXXXXXX")"' "$REPO_ROOT/apps/web-platform/test/approval-guard1-mutation.test.sh" \
-  && grep -qF 'SB="$(mktemp -d "$(dirname "$REPO")/destroy-ask-mut.XXXXXXXX")"' "$REPO_ROOT/apps/web-platform/test/destroy-ask-mutation.test.sh" \
-  && grep -qF 'SBR="$(mktemp -d "$(dirname "$REPO_ROOT")/home-census-mut.XXXXXXXX")"' "$REPO_ROOT/apps/web-platform/test/home-census-mutations.test.sh"; then
-  pass "all three batteries allocate same-filesystem sandboxes beside the checkout"
+if grep -qF 'mktemp -d "$REPO/.' "$REPO_ROOT/apps/web-platform/test/approval-guard1-mutation.test.sh" \
+  && grep -qF 'mktemp -d "$REPO/.' "$REPO_ROOT/apps/web-platform/test/destroy-ask-mutation.test.sh" \
+  && grep -qF 'mktemp -d "$REPO_ROOT/.' "$REPO_ROOT/apps/web-platform/test/home-census-mutations.test.sh" \
+  && ! grep -qF 'mktemp -d "${TMPDIR:-/var/tmp}/' "$REPO_ROOT/apps/web-platform/test/approval-guard1-mutation.test.sh" \
+  && ! grep -qF 'mktemp -d "${TMPDIR:-/var/tmp}/' "$REPO_ROOT/apps/web-platform/test/destroy-ask-mutation.test.sh" \
+  && ! grep -qF 'mktemp -d "${TMPDIR:-/var/tmp}/' "$REPO_ROOT/apps/web-platform/test/home-census-mutations.test.sh"; then
+  pass "all three batteries allocate inside the registered checkout, outside the orphan-reaper traversal and on the hardlink mount"
 else
-  fail "a battery does not allocate its sandbox beside the checkout for hardlinked node_modules"
+  fail "a battery leaves the registered checkout or the hardlink mount"
 fi
 skip_block="$(step_block "Record webplat-mutations skip verdict")"
 if grep -qxF "        if: steps.detect.outputs.run_battery == 'false'" <<<"$skip_block"; then

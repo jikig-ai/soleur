@@ -72,7 +72,7 @@ vi.mock("@/server/github-api", () => ({
   githubApiGet: mockGithubApiGet,
 }));
 vi.mock("@/server/github/customer-bindings", () => ({
-  DOGFOOD_ACCOUNT_IDS: [145963795],
+  DOGFOOD_ACCOUNT_IDS: [424242001],
   assertCustomerInstallationBound: mockAssertCustomerInstallationBound,
 }));
 vi.mock("@/server/session-sync", () => ({
@@ -86,7 +86,7 @@ import { MAX_WEBHOOK_BODY_BYTES } from "@/server/webhooks/verify-signature";
 
 const CUSTOMER_SECRET = "synthesized-customer-webhook-secret";
 const OPS_SECRET = "synthesized-ops-webhook-secret-distinct";
-const OWNER_ID = 145963795;
+const OWNER_ID = 424242001;
 const INSTALLATION_ID = 42;
 const DELIVERY_ID = "delivery-customer-abc-123";
 const FOUNDER_ID = "founder-customer-1";
@@ -261,6 +261,44 @@ function expectSignatureReport(): void {
       fingerprint: ["github-webhook", "signature"],
     },
   );
+}
+
+function expectSanitizedOwnerDrop(githubEvent = "pull_request"): void {
+  expectNoBindingOrPipelineWork();
+  expect(mockLogger.info).toHaveBeenCalledTimes(1);
+  expect(mockLogger.info).toHaveBeenCalledWith(
+    {
+      deliveryId: DELIVERY_ID,
+      githubEvent,
+      installationId: INSTALLATION_ID,
+    },
+    "Customer GitHub webhook: owner pre-filter declined delivery",
+  );
+  expect(mockLogger.warn).not.toHaveBeenCalled();
+  expect(mockLogger.error).not.toHaveBeenCalled();
+  expect(mockSentryCaptureMessage).not.toHaveBeenCalled();
+  expect(mockSentryCaptureException).not.toHaveBeenCalled();
+  expect(mockReportSilentFallback).not.toHaveBeenCalled();
+
+  const serialized = JSON.stringify({
+    info: mockLogger.info.mock.calls,
+    warn: mockLogger.warn.mock.calls,
+    error: mockLogger.error.mock.calls,
+    sentryMessage: mockSentryCaptureMessage.mock.calls,
+    sentryException: mockSentryCaptureException.mock.calls,
+    report: mockReportSilentFallback.mock.calls,
+  });
+  for (const marker of [
+    SENSITIVE_LOGIN,
+    SENSITIVE_REPO,
+    SENSITIVE_EXCERPT,
+    '"account"',
+    '"owner"',
+    '"repository"',
+    "rawBody",
+  ]) {
+    expect(serialized).not.toContain(marker);
+  }
 }
 
 function expectSanitizedBindingDrop(): void {
@@ -572,29 +610,49 @@ describe("POST /api/webhooks/github-customer — owner and binding pre-filters",
   });
 
   it("does not fall back to installation.account when a present repository has no owner", async () => {
-    const res = await postBody(
-      defaultBody({
-        installation: { id: INSTALLATION_ID, account: { id: OWNER_ID } },
-        repository: { full_name: FULL_NAME, owner: null },
-      }),
-    );
+    const res = await postBody({
+      ...sensitiveBody(),
+      repository: { full_name: SENSITIVE_REPO, owner: null },
+    });
 
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({ received: true });
-    expectNoBindingOrPipelineWork();
+    expectSanitizedOwnerDrop();
   });
 
   it("drops a non-dogfood repository owner even when installation.account is dogfood", async () => {
+    const res = await postBody({
+      ...sensitiveBody(),
+      repository: {
+        full_name: SENSITIVE_REPO,
+        owner: { id: 999, login: SENSITIVE_LOGIN },
+      },
+    });
+
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ received: true });
+    expectSanitizedOwnerDrop();
+  });
+
+  it("sanitizes a non-dogfood installation-account fallback when repository is absent", async () => {
     const res = await postBody(
-      defaultBody({
-        installation: { id: INSTALLATION_ID, account: { id: OWNER_ID } },
-        repository: { full_name: FULL_NAME, owner: { id: 999 } },
-      }),
+      {
+        installation: {
+          id: INSTALLATION_ID,
+          account: { id: 999, login: SENSITIVE_LOGIN },
+        },
+        ref: `refs/heads/${SENSITIVE_REPO}`,
+        before: BEFORE_SHA,
+        after: HEAD_SHA,
+        pusher: { name: SENSITIVE_LOGIN },
+        commits: [{ message: SENSITIVE_EXCERPT }],
+      },
+      "push",
     );
 
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({ received: true });
-    expectNoBindingOrPipelineWork();
+    expectSanitizedOwnerDrop("push");
   });
 
   it.each(["unbound", "unknown"])(

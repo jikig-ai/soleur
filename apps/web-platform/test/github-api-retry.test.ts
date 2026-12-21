@@ -24,6 +24,11 @@ process.env.CUSTOMER_GITHUB_APP_PRIVATE_KEY = privateKey;
 
 import { describe, test, expect, vi, beforeEach, afterAll } from "vitest";
 
+vi.mock("@/server/github/customer-bindings", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/server/github/customer-bindings")>()),
+  assertCustomerInstallationBound: vi.fn(async () => {}),
+}));
+
 // ---------------------------------------------------------------------------
 // Mock global fetch
 // ---------------------------------------------------------------------------

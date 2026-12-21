@@ -29,15 +29,19 @@ afterEach(() => {
   mockFilterBoundInstallationIds.mockReset();
 });
 const mockReportSilentFallback = vi.fn();
+const mockCreateServiceClient = vi.fn();
 
 vi.mock("@/lib/supabase/server", () => ({
   createClient: async () => ({
     auth: { getUser: mockGetUser },
   }),
-  createServiceClient: () => ({
-    from: mockServiceFrom,
-    auth: { admin: { getUserById: mockAdminGetUserById } },
-  }),
+  createServiceClient: () => {
+    mockCreateServiceClient();
+    return {
+      from: mockServiceFrom,
+      auth: { admin: { getUserById: mockAdminGetUserById } },
+    };
+  },
 }));
 
 vi.mock("@/lib/auth/validate-origin", () => ({
@@ -368,6 +372,43 @@ describe("POST /api/repo/detect-installation — github_username fallback", () =
     // The membership-only install is NOT persisted to any workspace — no
     // personal install matched the login, so the write path never runs.
     expect(mockFindInstallationForLogin).toHaveBeenCalledWith("customer", "synthetic-caller");
+    expect(mockWriteRepoColsToWorkspace).not.toHaveBeenCalled();
+  });
+
+  test("rate limit: five requests pass the limiter to detection; the sixth returns 429 after auth before service, GitHub or writes", async () => {
+    setupTableRoutes({
+      users: { select: { github_username: null } },
+    });
+    mockAdminGetUserById.mockResolvedValue({
+      data: { user: { id: "user-123", identities: [] } },
+      error: null,
+    });
+
+    for (let index = 0; index < 5; index += 1) {
+      const response = await POST(makeRequest());
+      expect(response.status).toBe(200);
+      expect(await response.json()).toEqual({
+        installed: false,
+        reason: "no_github_identity",
+      });
+    }
+    expect(mockCreateServiceClient).toHaveBeenCalledTimes(5);
+
+    vi.clearAllMocks();
+    const sixth = await POST(makeRequest());
+
+    expect(sixth.status).toBe(429);
+    expect(await sixth.json()).toEqual({
+      error: "Too many requests. Please wait before trying again.",
+    });
+    expect(mockGetUser).toHaveBeenCalledTimes(1);
+    expect(mockCreateServiceClient).not.toHaveBeenCalled();
+    expect(mockResolveInstallationIdForWorkspace).not.toHaveBeenCalled();
+    expect(mockServiceFrom).not.toHaveBeenCalled();
+    expect(mockFindInstallationForLogin).not.toHaveBeenCalled();
+    expect(mockVerifyInstallationOwnership).not.toHaveBeenCalled();
+    expect(mockListInstallationRepos).not.toHaveBeenCalled();
+    expect(mockResolveReachable).not.toHaveBeenCalled();
     expect(mockWriteRepoColsToWorkspace).not.toHaveBeenCalled();
   });
 });

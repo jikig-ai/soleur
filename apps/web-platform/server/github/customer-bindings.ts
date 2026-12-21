@@ -18,10 +18,14 @@ type CacheableBindingState = Exclude<CustomerBindingState, "unknown">;
 const BOUND_TTL_MS = 10 * 60 * 1000;
 const UNBOUND_TTL_MS = 60 * 1000;
 const LOOKUP_TIMEOUT_MS = 5_000;
+// S14: authorization expiry is enforced at read time. Expired numeric-ID entries
+// may remain physically until the same-key read or process restart; no size bound.
 const cache = new Map<
   number,
   { state: CacheableBindingState; expiresAt: number }
 >();
+// S14: process-lifetime telemetry dedup only, with no size bound; never an
+// authorization cache and never a substitute for the independent lookup above.
 const refusedInstallations = new Set<number>();
 
 const installationSchema = z.object({

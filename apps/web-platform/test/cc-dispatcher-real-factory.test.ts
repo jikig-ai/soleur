@@ -554,6 +554,11 @@ vi.mock("@/server/approval/gate", async (importOriginal) => {
   };
 });
 
+vi.mock("@/server/github/customer-bindings", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/server/github/customer-bindings")>()),
+  assertCustomerInstallationBound: vi.fn(async () => {}),
+}));
+
 import {
   __resetDispatcherForTests,
   CC_REGISTERED_PLATFORM_TOOL_NAMES,

@@ -50,10 +50,10 @@ vi.mock("@/lib/supabase/server", () => ({
     rpc: async () => ({ data: true, error: null }),
   }),
   // The REAL resolveGithubLoginForUser runs against this service mock.
-  createServiceClient: () => ({
+  createServiceClient: vi.fn(() => ({
     from: mockServiceFrom,
     auth: { admin: { getUserById: mockAdminGetUserById } },
-  }),
+  })),
 }));
 
 vi.mock("@/server/workspace-resolver", () => ({
@@ -98,6 +98,7 @@ vi.mock("@sentry/nextjs", () => ({
 }));
 
 import { POST } from "../app/api/repo/create/route";
+import { createServiceClient as mockCreateServiceClient } from "@/lib/supabase/server";
 import { _resetRepoBindRateLimitsForTesting } from "@/server/repo-bind-rate-limit";
 
 beforeEach(() => {
@@ -244,5 +245,31 @@ describe("POST /api/repo/create — error handling", () => {
     const body = await res.json();
     expect(body.error).toBe("Failed to create repository");
     expect(mockCaptureException).toHaveBeenCalled();
+  });
+
+  test("rate limit: five requests pass the limiter to validation; the sixth returns 429 after auth before service, GitHub or writes", async () => {
+    const statuses: number[] = [];
+    for (let index = 0; index < 5; index += 1) {
+      const response = await POST(makeRequest({ name: "", private: true }));
+      statuses.push(response.status);
+      expect(await response.json()).toEqual({ error: "Missing or invalid name" });
+    }
+    expect(statuses).toEqual([400, 400, 400, 400, 400]);
+    expect(mockCreateServiceClient).not.toHaveBeenCalled();
+
+    vi.clearAllMocks();
+    const sixth = await POST(makeRequest({ name: "", private: true }));
+
+    expect(sixth.status).toBe(429);
+    expect(await sixth.json()).toEqual({
+      error: "Too many requests. Please wait before trying again.",
+    });
+    expect(mockGetUser).toHaveBeenCalledTimes(1);
+    expect(mockCreateServiceClient).not.toHaveBeenCalled();
+    expect(mockResolveInstallationId).not.toHaveBeenCalled();
+    expect(mockServiceFrom).not.toHaveBeenCalled();
+    expect(mockAdminGetUserById).not.toHaveBeenCalled();
+    expect(mockCheckCallerCanCreateRepoUnder).not.toHaveBeenCalled();
+    expect(mockCreateRepo).not.toHaveBeenCalled();
   });
 });

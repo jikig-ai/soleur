@@ -48,6 +48,7 @@ vi.mock("../server/observability", () => ({
 }));
 
 import { findInstallationByAccountLogin } from "../server/github-app";
+import { DOGFOOD_ACCOUNT_IDS } from "../server/github/customer-bindings";
 import { loadGithubFixture } from "./fixtures/github/load";
 
 // Synthesized installations-list body (cq-test-fixtures-synthesized-only):
@@ -141,14 +142,14 @@ describe("findInstallationByAccountLogin — customer binding filter", () => {
   });
 
   test("accepts the dogfood account", async () => {
-    listWith(123, 145963795, "bound-org");
+    listWith(123, DOGFOOD_ACCOUNT_IDS[0], "bound-org");
     await expect(
       findInstallationByAccountLogin("customer", "bound-org"),
     ).resolves.toBe(123);
   });
 
   test("treats a suspended dogfood installation as unbound", async () => {
-    listWith(124, 145963795, "bound-org", "2026-12-19T00:00:00Z");
+    listWith(124, DOGFOOD_ACCOUNT_IDS[0], "bound-org", "2026-12-19T00:00:00Z");
     await expect(
       findInstallationByAccountLogin("customer", "bound-org"),
     ).resolves.toBeNull();

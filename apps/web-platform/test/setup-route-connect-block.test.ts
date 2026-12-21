@@ -27,7 +27,7 @@ vi.mock("@/lib/supabase/server", () => ({
     auth: { getUser: mockGetUser },
     rpc: mockRpc,
   }),
-  createServiceClient: () => ({ from: mockServiceFrom }),
+  createServiceClient: vi.fn(() => ({ from: mockServiceFrom })),
 }));
 
 vi.mock("@/lib/auth/validate-origin", () => ({
@@ -92,6 +92,7 @@ vi.mock("@/server/repo-connect-guard", () => ({
 }));
 
 import { POST } from "../app/api/repo/setup/route";
+import { createServiceClient as mockCreateServiceClient } from "@/lib/supabase/server";
 
 const OTHER_USER = "99999999-9999-9999-9999-999999999999";
 // Tracks whether the cloning-flip UPDATE on `workspaces` was issued.
@@ -217,6 +218,40 @@ describe("POST /api/repo/setup — connect-time block mapping", () => {
     expect(serialized).not.toContain(OTHER_USER);
     expect(serialized).not.toContain("existingWorkspaceId");
     expect(serialized).not.toContain("founderId");
+  });
+
+  test("rate limit: five requests pass the limiter to URL validation; the sixth returns 429 after auth before service, GitHub or writes", async () => {
+    const statuses: number[] = [];
+    for (let index = 0; index < 5; index += 1) {
+      const response = await POST(
+        makeRequest({ repoUrl: "https://gitlab.com/synthetic-org/synthetic-repo" }),
+      );
+      statuses.push(response.status);
+      expect(await response.json()).toEqual({ error: "Invalid GitHub repository URL" });
+    }
+    expect(statuses).toEqual([400, 400, 400, 400, 400]);
+    expect(mockCreateServiceClient).not.toHaveBeenCalled();
+
+    vi.clearAllMocks();
+    const sixth = await POST(
+      makeRequest({ repoUrl: "https://gitlab.com/synthetic-org/synthetic-repo" }),
+    );
+
+    expect(sixth.status).toBe(429);
+    expect(await sixth.json()).toEqual({
+      error: "Too many requests. Please wait before trying again.",
+    });
+    expect(mockGetUser).toHaveBeenCalledTimes(1);
+    expect(mockCreateServiceClient).not.toHaveBeenCalled();
+    expect(mockResolveActiveWorkspace).not.toHaveBeenCalled();
+    expect(mockRpc).not.toHaveBeenCalled();
+    expect(mockServiceFrom).not.toHaveBeenCalled();
+    expect(mockResolveReachable).not.toHaveBeenCalled();
+    expect(mockResolveOwning).not.toHaveBeenCalled();
+    expect(mockEvaluateRepoConnect).not.toHaveBeenCalled();
+    expect(mockProvisionWorkspaceWithRepo).not.toHaveBeenCalled();
+    expect(mockWriteRepoColsToWorkspace).not.toHaveBeenCalled();
+    expect(mockWriteRepoCloningFlipToWorkspace).not.toHaveBeenCalled();
   });
 
   // AC4 cross-sub-case byte-identity is proven where it actually varies: at the

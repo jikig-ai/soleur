@@ -43,7 +43,7 @@ vi.mock("@/server/resolve-founder-for-installation", () => ({
 }));
 
 vi.mock("@/server/github/customer-bindings", () => ({
-  DOGFOOD_ACCOUNT_IDS: [145963795],
+  DOGFOOD_ACCOUNT_IDS: [424242001],
   assertCustomerInstallationBound: mockAssertCustomerInstallationBound,
 }));
 
@@ -80,7 +80,7 @@ import { POST } from "@/app/api/webhooks/github-customer/route";
 
 const CUSTOMER_SECRET = "test-customer-webhook-secret-push";
 const OPS_SECRET = "test-ops-webhook-secret-push-distinct";
-const OWNER_ID = 145963795;
+const OWNER_ID = 424242001;
 const ZEROS = "0000000000000000000000000000000000000000";
 const HEAD_SHA = "abc1234567890abcdef1234567890abcdef12345";
 const BEFORE_SHA = "def4567890abcdef1234567890abcdef12345678";

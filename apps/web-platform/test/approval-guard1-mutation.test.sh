@@ -195,7 +195,10 @@ done
 VITEST="$APP/node_modules/.bin/vitest"
 [ -x "$VITEST" ] || { printf 'HALT: %s is missing; run npm ci in apps/web-platform first\n' "$VITEST"; exit 2; }
 
-SB="$(mktemp -d "$(dirname "$REPO")/approval-g1-mut.XXXXXXXX")" || exit 2
+# Keep the sandbox inside the registered checkout: the orphan reaper only
+# traverses unregistered immediate children of .worktrees, and the same mount
+# preserves cp -al hardlinks.
+SB="$(mktemp -d "$REPO/.approval-g1-mut.XXXXXXXX")" || exit 2
 # Canonical assert_fixture_dir — byte-identical copy (fixture-scan.py requires the verbatim body).
 assert_fixture_dir() {
   case "${1-}" in

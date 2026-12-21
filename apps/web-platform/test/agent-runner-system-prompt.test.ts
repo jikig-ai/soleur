@@ -159,6 +159,11 @@ vi.mock("../server/workspace-resolver", async (importOriginal) => {
   };
 });
 
+vi.mock("@/server/github/customer-bindings", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/server/github/customer-bindings")>()),
+  assertCustomerInstallationBound: vi.fn(async () => {}),
+}));
+
 import { startAgentSession, sendUserMessage } from "../server/agent-runner";
 import { InstallationNotBoundSessionError } from "@/server/workspace-binding-gate";
 import { INSTALLATION_NOT_BOUND_SESSION_MESSAGE } from "@/server/github/installation-errors";

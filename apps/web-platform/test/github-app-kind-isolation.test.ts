@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { stripComments } from "./helpers/strip-comments";
+import { DOGFOOD_ACCOUNT_IDS } from "@/server/github/customer-bindings";
 import { InstallationNotBoundError } from "@/server/github/installation-errors";
 
 import {
@@ -86,7 +87,7 @@ describe("App-kind token-cache isolation", () => {
         if (!url.endsWith("/access_tokens")) {
           return new Response(
             JSON.stringify({
-              account: { id: 145963795, login: "synthetic", type: "Organization" },
+              account: { id: DOGFOOD_ACCOUNT_IDS[0], login: "synthetic", type: "Organization" },
               suspended_at: null,
             }),
             { status: 200, headers: { "Content-Type": "application/json" } },
@@ -150,7 +151,7 @@ describe("App-kind token-cache isolation", () => {
       if (lookups === 1) {
         return new Response(
           JSON.stringify({
-            account: { id: 145963795, login: "synthetic", type: "Organization" },
+            account: { id: DOGFOOD_ACCOUNT_IDS[0], login: "synthetic", type: "Organization" },
             suspended_at: null,
           }),
           { status: 200, headers: { "Content-Type": "application/json" } },
@@ -247,7 +248,11 @@ const CALL_NAMES = [
   "resolveOwningInstallationForRepoDetailed",
 ] as const;
 
+let cachedSourceFiles: string[] | null = null;
+const cachedSourceText = new Map<string, string>();
+
 function sourceFiles(): string[] {
+  if (cachedSourceFiles) return cachedSourceFiles;
   const files: string[] = [];
   for (const base of ["app", "server", "lib"]) {
     const entries = readdirSync(join(APP_ROOT, base), {
@@ -266,15 +271,25 @@ function sourceFiles(): string[] {
     }
   }
   files.push("scripts/recheck-repo-bindings.ts");
-  return files.sort();
+  cachedSourceFiles = files.sort();
+  return cachedSourceFiles;
 }
 
 function sourceText(relative: string): string {
-  return stripComments(
+  const cached = cachedSourceText.get(relative);
+  if (cached !== undefined) return cached;
+  const stripped = stripComments(
     readFileSync(join(APP_ROOT, relative), "utf8"),
     relative,
   );
+  cachedSourceText.set(relative, stripped);
+  return stripped;
 }
+
+const APP_KIND_CALL_RE = new RegExp(
+  `(?:${CALL_NAMES.join("|")}|io\\.mint)\\(\\s*["'](ops|customer)["']`,
+  "g",
+);
 
 describe("App-kind source censuses", () => {
   it("pins the literal ops and customer call-site sets", () => {
@@ -282,10 +297,10 @@ describe("App-kind source censuses", () => {
       ops: new Set(),
       customer: new Set(),
     };
-    const callPattern = `(?:${CALL_NAMES.join("|")}|io\\.mint)\\(\\s*["'](ops|customer)["']`;
     for (const relative of sourceFiles()) {
       const source = sourceText(relative);
-      for (const match of source.matchAll(new RegExp(callPattern, "g"))) {
+      APP_KIND_CALL_RE.lastIndex = 0;
+      for (const match of source.matchAll(APP_KIND_CALL_RE)) {
         actual[match[1] as "ops" | "customer"].add(relative);
       }
     }

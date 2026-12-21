@@ -35,7 +35,7 @@ function installationResponse(
   });
 }
 
-function boundBody(accountId = 145963795) {
+function boundBody(accountId: number = DOGFOOD_ACCOUNT_IDS[0]) {
   return {
     account: { id: accountId, login: "synthetic", type: "Organization" },
     suspended_at: null,
@@ -94,7 +94,7 @@ describe("customer installation bindings", () => {
     await expect(isCustomerInstallationBound(7)).resolves.toBe("unknown");
   });
 
-  it("treats a malformed success payload as unbound and caches that refusal", async () => {
+  it("caches a malformed success as unbound for 60 seconds, then re-fetches", async () => {
     const fetchMock = vi
       .fn()
       .mockResolvedValue(installationResponse(200, { unexpected: true }));
@@ -103,6 +103,10 @@ describe("customer installation bindings", () => {
     await expect(isCustomerInstallationBound(303)).resolves.toBe("unbound");
     await expect(isCustomerInstallationBound(303)).resolves.toBe("unbound");
     expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    vi.advanceTimersByTime(60 * 1000 + 1);
+    await expect(isCustomerInstallationBound(303)).resolves.toBe("unbound");
+    expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
   it("filters unbound and unknown installations and mirrors each refusal", async () => {
@@ -160,6 +164,37 @@ describe("customer installation bindings", () => {
     vi.advanceTimersByTime(10 * 60 * 1000 + 1);
     await expect(isCustomerInstallationBound(202)).resolves.toBe("bound");
     expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps cross-key expiry independent without eviction or refresh", async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(installationResponse(200, boundBody()))
+      .mockResolvedValueOnce(installationResponse(404))
+      .mockResolvedValueOnce(installationResponse(404))
+      .mockResolvedValueOnce(installationResponse(200, boundBody()));
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(isCustomerInstallationBound(1001)).resolves.toBe("bound");
+    await expect(isCustomerInstallationBound(1002)).resolves.toBe("unbound");
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+
+    vi.advanceTimersByTime(30 * 1000);
+    await expect(isCustomerInstallationBound(1001)).resolves.toBe("bound");
+    await expect(isCustomerInstallationBound(1002)).resolves.toBe("unbound");
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+
+    vi.advanceTimersByTime(31 * 1000);
+    await expect(isCustomerInstallationBound(1002)).resolves.toBe("unbound");
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    await expect(isCustomerInstallationBound(1001)).resolves.toBe("bound");
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+
+    // The bound key still expires from its original write, not from any later
+    // cross-key lookup: a refresh at 61s would incorrectly survive this read.
+    vi.advanceTimersByTime(9 * 60 * 1000);
+    await expect(isCustomerInstallationBound(1001)).resolves.toBe("bound");
+    expect(fetchMock).toHaveBeenCalledTimes(4);
   });
 
   it("caches unbound for at most 60 seconds", async () => {
