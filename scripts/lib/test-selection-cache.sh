@@ -113,7 +113,7 @@ _sc_key() { # <tree_oid> <paths> -> hex key on stdout
 
 _sc_path_safe() {
   case "${1:-}" in
-    ""|"/"|//*|*//*|*/|*/../*|*/..|../*|/proc|/proc/*|/sys|/sys/*|/dev|/dev/*) return 1 ;;
+    ""|"/"|//*|*//*|*/|*/.|*/./*|*/../*|*/..|../*|/proc|/proc/*|/sys|/sys/*|/dev|/dev/*) return 1 ;;
     /*) return 0 ;;
     *) return 1 ;;
   esac
@@ -420,6 +420,11 @@ _sc_store() {
   _SC_PENDING_STORE=0
 
   local _k12="${_SC_KEY:0:12}"
+  if [[ -n "${_ENUM_T0:-}" && -n "${_ENUM_DEADLINE_S:-}" ]] \
+     && (( SECONDS - _ENUM_T0 >= _ENUM_DEADLINE_S )); then
+    _sc_emit "state=on" "result=miss" "stored=0" "reason=deadline" "key=${_k12}" "tree=${_SC_TREE}"
+    return 0
+  fi
   if (( ${_aff_ready:-0} != 1 )) || [[ -n "${_aff_fallback:-}" ]] || (( ${_aff_cmd_records:-0} <= 0 )); then
     _sc_emit "state=on" "result=miss" "stored=0" "reason=not-ready" "key=${_k12}" "tree=${_SC_TREE}"
     return 0
@@ -495,7 +500,7 @@ _sc_store() {
   if [[ -L "$_rec" ]]; then
     rm -f "$_rec" 2>/dev/null || true
   fi
-  if [[ -d "$_rec" && ! -L "$_rec" ]] || ! mv "$_tmp" "$_rec" 2>/dev/null; then
+  if [[ -d "$_rec" && ! -L "$_rec" ]] || ! mv -f "$_tmp" "$_rec" 2>/dev/null; then
     rm -f "$_tmp" 2>/dev/null || true
     _sc_note "record commit failed"
     _sc_emit "state=on" "result=miss" "stored=0" "reason=commit-failed" "key=${_k12}" "tree=${_SC_TREE}"

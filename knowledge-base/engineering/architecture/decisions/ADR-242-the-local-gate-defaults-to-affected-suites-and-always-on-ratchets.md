@@ -1410,8 +1410,10 @@ The binding CTO rulings (T1–T4) are recorded in
   and `_wd_descendants()` above `_provisional_scratch_exit()`, disarms inside `_provisional_scratch_exit()` (leaving
   `trap _provisional_scratch_exit EXIT` unchanged), installs explicit HUP/INT/TERM signal-exiting traps (`129`/`130`/`143`)
   for `--print-selection`, redirects watchdog `sleep` FDs to `/dev/null`, widens the watchdog arm to
-  `_ENUMERATE == 1 || _PRINT_SELECTION == 1`, and mirrors `#8993` fire ordering (announce diagnostics and escalate
-  transitive descendants to `SIGKILL` before signaling the parent). `scripts/test-affected-kb-consumers.test.sh`
-  replaces `trap cleanup EXIT INT TERM HUP` with explicit signal-exiting traps (`129`/`130`/`143`) plus `trap cleanup EXIT`.
+  `_ENUMERATE == 1 || _PRINT_SELECTION == 1`, and freezes the parent with `SIGSTOP` after announcing the deadline
+  error so transitive descendants escalate (`TERM` -> `SIGKILL`) before `SIGKILL`ing the parent and cleaning up
+  scratch (preventing false-green `exit 0` or partial cache commits on child `SIGTERM`).
+  `scripts/test-affected-kb-consumers.test.sh` replaces `trap cleanup EXIT INT TERM HUP` with explicit signal-exiting
+  traps (`129`/`130`/`143`) plus `trap cleanup EXIT`.
 - **Scope boundary (`branch_bound`).** Per CTO ruling T1 (2026-12-21), Comment 4's slow-host `branch_bound` adjustment
   is handled exclusively in `#14462` (PR `#14476`) rather than duplicated here.

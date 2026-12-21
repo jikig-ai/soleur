@@ -151,6 +151,9 @@ assert found_exit, "could not find _PRINT_SELECTION exit anchor in scripts/test-
 out.append("fi\n")
 out.append(r'''
 if (( _ENUMERATE == 1 )); then
+  if [[ -n "${MINI_ENUM_SLEEP:-}" ]]; then
+    bash -c "sleep ${MINI_ENUM_SLEEP}; :"
+  fi
   if [[ -n "${MINI_ENUM_MARKER:-}" ]]; then
     printf 'ENUM_RAN\n' >> "$MINI_ENUM_MARKER"
   fi
@@ -698,24 +701,25 @@ else
   fail "15: signal-exit trap failures: $R15_FAIL"
 fi
 
-# ---- Row 16 (Guard 3): --print-selection watchdog kills stalled run + real grandchild (masked & unmasked SIGTERM)
+# ---- Row 16 (Guard 3): --print-selection watchdog kills stalled run + real grandchild (masked, unmasked, & --enumerate-commands stall)
 cases=$((cases + 1))
 R16_OUT="$TESTROOT/r16.out"; R16_ERR="$TESTROOT/r16.err"
 R16B_OUT="$TESTROOT/r16b.out"; R16B_ERR="$TESTROOT/r16b.err"
+R16C_OUT="$TESTROOT/r16c.out"; R16C_ERR="$TESTROOT/r16c.err"
+R16C_CACHE="$TESTROOT/r16c-cache"
+assert_fixture_dir "$R16C_CACHE"
+mkdir -p "$R16C_CACHE"
 _r16_t0="$(date +%s)"
 _r16_rc=0
-env "${ENV_SCRUB[@]}" python3 - "$R2_DIR" "$R16_OUT" "$R16_ERR" "$R16B_OUT" "$R16B_ERR" <<'PY' || _r16_rc=$?
+env "${ENV_SCRUB[@]}" python3 - "$R2_DIR" "$R16_OUT" "$R16_ERR" "$R16B_OUT" "$R16B_ERR" "$R16C_OUT" "$R16C_ERR" "$R16C_CACHE" <<'PY' || _r16_rc=$?
 import os, signal, subprocess, sys, time
-repo, out_a, err_a, out_b, err_b = sys.argv[1:6]
+repo, out_a, err_a, out_b, err_b, out_c, err_c, cache_c = sys.argv[1:9]
 
-def run_case(mask_term, trap_term_child, out_p, err_p, want_rcs):
+def run_case(name, mask_term, extra_env, out_p, err_p, want_rcs):
     base_env = dict(os.environ)
     base_env["SOLEUR_DISABLE_SESSION_STATE"] = "1"
-    base_env["SOLEUR_SELECTION_CACHE"] = "0"
     base_env["SOLEUR_ENUM_DEADLINE_S"] = "2"
-    base_env["MINI_PARENT_SLEEP"] = "120"
-    if trap_term_child:
-        base_env["MINI_GRACE_TRAP_TERM"] = "1"
+    base_env.update(extra_env)
     if mask_term:
         signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTERM})
         sigblk_hex = None
@@ -755,26 +759,31 @@ def run_case(mask_term, trap_term_child, out_p, err_p, want_rcs):
         except ProcessLookupError:
             pass
     if rc not in want_rcs:
-        sys.stderr.write(f"mask={mask_term} expected rc in {want_rcs}, got {rc}\n")
+        sys.stderr.write(f"{name}: expected rc in {want_rcs}, got {rc}\n")
         sys.exit(88)
     if pg_alive:
-        sys.stderr.write(f"mask={mask_term} grandchild process survived watchdog SIGKILL\n")
+        sys.stderr.write(f"{name}: grandchild process survived watchdog SIGKILL\n")
         sys.exit(89)
 
-# (a) Masked SIGTERM on parent: watchdog SIGKILLs real grandchild (bash -> sleep) + parent (rc == -9)
-run_case(True, False, out_a, err_a, {-signal.SIGKILL})
-# (b) Unmasked SIGTERM on parent with TERM-resistant grandchild (#8993 ordering):
-# watchdog announces ERROR and SIGKILLs grandchild BEFORE signaling parent (rc == 143)
-run_case(False, True, out_b, err_b, {143})
+# (a) Masked SIGTERM on parent: watchdog SIGSTOPs parent, SIGKILLs real grandchild (bash -> sleep), SIGKILLs parent (rc == -9)
+run_case("masked", True, {"SOLEUR_SELECTION_CACHE": "0", "MINI_PARENT_SLEEP": "120"}, out_a, err_a, {-signal.SIGKILL})
+# (b) Unmasked SIGTERM on parent with TERM-resistant grandchild: SIGSTOP prevents 143/137 disarm race -> rc == -9
+run_case("unmasked-term-resistant", False, {"SOLEUR_SELECTION_CACHE": "0", "MINI_PARENT_SLEEP": "120", "MINI_GRACE_TRAP_TERM": "1"}, out_b, err_b, {-signal.SIGKILL})
+# (c) Unmasked SIGTERM with TERM-receptive --enumerate-commands stall (`|| _aff_enum_rc=$?`):
+# SIGSTOP prevents parent from unwinding to fallback=enumerate-unavailable + exit 0 or writing cache
+run_case("enum-stall", False, {"SOLEUR_SELECTION_CACHE_DIR": cache_c, "MINI_ENUM_SLEEP": "120"}, out_c, err_c, {-signal.SIGKILL})
 sys.exit(0)
 PY
 _r16_dt=$(( $(date +%s) - _r16_t0 ))
-if (( _r16_rc == 0 && _r16_dt < 45 )) \
+_r16c_files="$(find "$R16C_CACHE" -name '*.sel' 2>/dev/null || true)"
+if (( _r16_rc == 0 && _r16_dt < 60 )) \
+   && [[ -z "$_r16c_files" ]] \
    && grep -q '^ERROR: enumerate deadline exceeded' "$R16_ERR" \
-   && grep -q '^ERROR: enumerate deadline exceeded' "$R16B_ERR"; then
-  pass "16: --print-selection watchdog killed stalled run + real grandchildren (masked SIGTERM & unmasked TERM-resistant child) in ${_r16_dt}s"
+   && grep -q '^ERROR: enumerate deadline exceeded' "$R16B_ERR" \
+   && grep -q '^ERROR: enumerate deadline exceeded' "$R16C_ERR"; then
+  pass "16: --print-selection watchdog killed stalled runs + grandchildren (masked, unmasked TERM-resistant, and --enumerate-commands stall; zero cache write) in ${_r16_dt}s"
 else
-  fail "16: rc=$_r16_rc dt=${_r16_dt}s err_a=[$(cat "$R16_ERR")] err_b=[$(cat "$R16B_ERR")]"
+  fail "16: rc=$_r16_rc dt=${_r16_dt}s c_files=[$_r16c_files] err_a=[$(cat "$R16_ERR")] err_b=[$(cat "$R16B_ERR")] err_c=[$(cat "$R16C_ERR")]"
 fi
 
 # ---- Row 17 (Guard 3): _provisional_scratch_exit disarms _ENUM_WD_PID & clean $() capture -----------

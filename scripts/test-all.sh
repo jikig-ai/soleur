@@ -954,10 +954,10 @@ if (( _ENUMERATE == 1 || _PRINT_SELECTION == 1 )); then
   _ENUM_T0=$SECONDS
   (
     _wd_sleep=""
-    # $BASHPID is bash 4.0+; the runner targets bash 3.2 (stock macOS), where
-    # under set -u a bare $BASHPID aborts the sweep before the parent's TERM.
-    # A nested shell's $PPID IS this subshell's pid — the portable spelling.
-    _wd_self="$(bash -c 'echo "$PPID"')"
+    # Prefer BASHPID (bash 4+) and fall back to a nested subshell's $PPID for
+    # bash 3.2 (stock macOS), matching #9686's _RUN_WD_PID hardening.
+    _wd_self="${BASHPID:-}"
+    [[ -n "$_wd_self" ]] || _wd_self="$(bash -c 'echo "$PPID"')"
     trap '[[ -n "$_wd_sleep" ]] && kill -TERM "$_wd_sleep" 2>/dev/null; exit 0' TERM
     # SIGPIPE must not kill the watchdog mid-fire: the consumer's read end is
     # often already gone on the path that most needs the kill. printf under
@@ -968,7 +968,7 @@ if (( _ENUMERATE == 1 || _PRINT_SELECTION == 1 )); then
     # check treats a zombie as dead so the poll exits instead of waiting out
     # the deadline on a corpse (ps absent -> empty -> falls back to kill -0).
     while kill -0 "$_ENUM_TOP_PID" 2>/dev/null \
-      && [[ "$(ps -o stat= -p "$_ENUM_TOP_PID" 2>/dev/null)" != Z* ]] \
+      && [[ "$(ps -o stat= -p "$_ENUM_TOP_PID" 2>/dev/null || true)" != Z* ]] \
       && (( SECONDS < _wd_end )); do
       sleep 1 >/dev/null 2>&1 & _wd_sleep=$!
       wait "$_wd_sleep" 2>/dev/null || true
@@ -983,34 +983,38 @@ if (( _ENUMERATE == 1 || _PRINT_SELECTION == 1 )); then
       # no baseline was captured (ps absent at arm) or the fire-time read is
       # empty (pid dead or ps broke), fire anyway — the deadline is the
       # contract, and kill on a dead pid is a harmless ESRCH.
-      _wd_now="$(ps -o lstart= -p "$_ENUM_TOP_PID" 2>/dev/null)"
+      _wd_now="$(ps -o lstart= -p "$_ENUM_TOP_PID" 2>/dev/null || true)"
       if [[ -z "$_ENUM_TOP_LSTART" || -z "$_wd_now" \
           || "$_wd_now" == "$_ENUM_TOP_LSTART" ]]; then
-        # Announce FIRST (#8993): under --print-selection, the runner's TERM trap
-        # runs _provisional_scratch_exit -> _enum_wd_disarm, so emitting diagnostics
-        # or escalating descendants AFTER signaling _ENUM_TOP_PID races our own teardown.
+        # Announce FIRST (#8993): emit diagnostics before touching the process tree.
         printf 'ERROR: enumerate deadline exceeded (%ss) — terminating the walk (override: SOLEUR_ENUM_DEADLINE_S)\n' "$_ENUM_DEADLINE_S" >&2 || true
         printf 'ERROR: enumerate deadline exceeded (%ss) — terminating the walk (override: SOLEUR_ENUM_DEADLINE_S)\n' "$_ENUM_DEADLINE_S" || true
-        # Escalate IN-FLIGHT DESCENDANTS to completion (TERM -> 5s grace -> KILL)
-        # BEFORE signaling _ENUM_TOP_PID so a TERM-resistant grandchild cannot survive
-        # when the parent's EXIT trap disarms this watchdog (#8993, #14437).
-        # _wd_descendants walks the transitive tree excluding this watchdog's subtree.
-        _wd_kids="$(_wd_descendants "$_wd_self" "$_ENUM_TOP_PID" || true)"
+        # Fire-phase TERM trap: if an external signal kills this watchdog while
+        # _ENUM_TOP_PID is SIGSTOPped, terminate _ENUM_TOP_PID with SIGKILL so it
+        # is never stranded in T state and never wakes to exit 0 or write cache.
+        trap 'kill -KILL "$_ENUM_TOP_PID" 2>/dev/null || true; [[ -n "$_wd_sleep" ]] && kill -TERM "$_wd_sleep" 2>/dev/null; exit 0' TERM
+        # Freeze _ENUM_TOP_PID BEFORE signaling descendants so a TERM-receptive
+        # child (e.g. --enumerate-commands under `|| _aff_enum_rc=$?` or a grep
+        # inside process substitution) cannot wake the parent during the 5s grace
+        # window to exit 0, commit a truncated selection cache, or disarm this
+        # watchdog before descendant SIGKILL completes (#8993, #14437).
+        kill -STOP "$_ENUM_TOP_PID" 2>/dev/null || true
+        _wd_kids="$(_wd_descendants "$_wd_self" "$_ENUM_TOP_PID" 2>/dev/null | tr ' \t' '\n' | grep -vxF "$_wd_self" || true)"
         for _wd_kid in $_wd_kids; do
           kill -TERM "$_wd_kid" 2>/dev/null || true
         done
         sleep 5 >/dev/null 2>&1 & _wd_sleep=$!
         wait "$_wd_sleep" 2>/dev/null || true
         _wd_sleep=""
-        _wd_kids_after="$(_wd_descendants "$_wd_self" "$_ENUM_TOP_PID" || true)"
+        _wd_kids_after="$(_wd_descendants "$_wd_self" "$_ENUM_TOP_PID" 2>/dev/null | tr ' \t' '\n' | grep -vxF "$_wd_self" || true)"
         for _wd_kid in $_wd_kids $_wd_kids_after; do
           kill -KILL "$_wd_kid" 2>/dev/null || true
         done
-        kill -TERM "$_ENUM_TOP_PID" 2>/dev/null || true
-        sleep 1 >/dev/null 2>&1 & _wd_sleep=$!
-        wait "$_wd_sleep" 2>/dev/null || true
-        _wd_sleep=""
+        # Terminate the SIGSTOPped parent directly with SIGKILL (zero post-deadline
+        # execution window, identical on masked or unmasked SIGTERM), then clean up
+        # the inherited scratch root.
         kill -KILL "$_ENUM_TOP_PID" 2>/dev/null || true
+        _soleur_scratch_cleanup || true
       fi
     fi
   ) &
