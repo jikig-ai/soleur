@@ -9,4 +9,5 @@
 # runner: scripts/test-all.sh `_shard_selects` (untabled labels hash-fallback)
 .github/scripts/test/run-all.sh	3
 scripts/battery-tag-authorship-mutations	2
+scripts/jump-flip-preflight	3
 tests/scripts/registry-gate-mutation-battery	1

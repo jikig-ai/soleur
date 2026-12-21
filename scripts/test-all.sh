@@ -1160,8 +1160,8 @@ fi
 #   webplat  only apps/web-platform vitest
 #   bun      3 named bun tests + plugins/soleur + blog-link-validation
 #   scripts  11 pre-suite bash/python + the plugins/soleur/test/*.test.sh glob (SUITE_GLOBS)
-#   scripts-heavy  the three cost-heaviest registrations, carved out of `scripts` so a
-#            dedicated 3-leg ci.yml matrix can run them one-per-leg (#8006). Included
+#   scripts-heavy  the four cost-heaviest registrations, carved out of `scripts` so a
+#            dedicated 3-leg ci.yml matrix can run them apart from the light legs (#8006). Included
 #            in `all`, so a local full-gate run covers them unchanged.
 #   infra    ONLY the CI-registered apps/web-platform/infra/ runner (#7103 R5(a)).
 #            This is the "TEST_GROUP asks" arm of the relevance gate below: an
@@ -1534,7 +1534,7 @@ fi
 # diff would erase every scripts suite without a counted decline), which is
 # exactly the "green that is not evidence" shape ADR-181 closes.
 want_scripts() { [[ "$TEST_GROUP" == "all" || "$TEST_GROUP" == "scripts" ]]; }
-# `scripts-heavy` (#8006): the three cost-heaviest registrations live under this gate so
+# `scripts-heavy` (#8006): the four cost-heaviest registrations live under this gate so
 # ci.yml's dedicated test-scripts-heavy matrix partitions them one-per-leg. `all` must
 # include them — dropping that arm would silently remove the most expensive suites from
 # every full-gate run (ship Phase 4, lefthook, main-health-monitor).
@@ -7880,9 +7880,6 @@ if want_scripts; then
   run_suite "scripts/betterstack-assert-absence" bash scripts/betterstack-assert-absence.test.sh
   # #12867 J-log: the read-only jump login log reader (bash + jq, no network under BJR_TEST).
   run_suite "scripts/bastion-jump-log-read" bash scripts/bastion-jump-log-read.test.sh
-  # #12867 J-b: the read-only jump-flip preflight (bash + jq + python3 yaml; gh, Better Stack and the heartbeat
-  # reader are stubs under JFP_TEST, so no network).
-  run_suite "scripts/jump-flip-preflight" bash scripts/jump-flip-preflight.test.sh
   # #12867 J-b2 (R13): push-to-main jump-drain PR keeper (stubbed gh under JDK_TEST, no network).
   run_suite "scripts/jump-drain-keeper" bash scripts/jump-drain-keeper.test.sh
   run_suite "scripts/digest-oracle-guard" bash scripts/digest-oracle-guard.test.sh
@@ -8116,10 +8113,10 @@ fi
 
 # --- SCRIPTS-HEAVY: THE COST CARVE-OUT (#8006) ----------------------------------------------
 #
-# The three cost-heaviest registrations are gated by want_scripts_heavy, not want_scripts:
+# The four cost-heaviest registrations are gated by want_scripts_heavy, not want_scripts:
 # ci.yml runs them on a dedicated `test-scripts-heavy` matrix so each lands on its own leg,
 # while the lighter scripts group fans out over the K-leg light matrix. TEST_GROUP=all still covers all
-# three — want_scripts_heavy's `all` arm is what keeps the ship gate, the lefthook battery
+# four — want_scripts_heavy's `all` arm is what keeps the ship gate, the lefthook battery
 # and main-health-monitor running them.
 #
 # The column-0 `if`/`fi` shape is load-bearing: scripts-shard-totality.test.sh's Guard 1b
@@ -8184,6 +8181,12 @@ if want_scripts_heavy; then
     skip_suite ".github/scripts/test/run-all.sh" "relevance" \
       "bash .github/scripts/test/run-all.sh"
   fi
+  # #12867 J-b: the read-only jump-flip preflight (bash + jq + python3 yaml; gh, Better Stack and the heartbeat
+  # reader are stubs under JFP_TEST, so no network). Moved from the light group at #12867 PR 2 (#14495): ~509 s
+  # on CI and ~830-1100 s locally, past the ratchet lane's 764 s branch bound, so the lane SKIPs it like every
+  # heavy member and test-scripts-heavy runs it on every PR. Deliberately NOT relevance-gated: per-PR coverage
+  # is unchanged by the move.
+  run_suite "scripts/jump-flip-preflight" bash scripts/jump-flip-preflight.test.sh
 fi
 
 # --- A LEG THAT OWNS NOTHING IS A FAIL, NOT A PASS (#7902) ----------------------------------
