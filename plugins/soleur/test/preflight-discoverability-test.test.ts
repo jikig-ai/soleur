@@ -3292,7 +3292,7 @@ describe("#7393 G — credentials_required corpus baseline", () => {
   // 30-minute window. NO SUBSTITUTE: `FANOUT: peer` is deploy-driven, so a fixed-window read of it
   // would be flaky, and Better Stack Logs exposes no unauthenticated read surface. Genuine.
   // 122 -> 123 on 2026-12-21 (#12867 PR 2): the new entry is
-  // `2026-12-21-feat-preflight-two-connector-census-plan.md`. PLACEMENT: a correctly-indented
+  // `archive/20261221-163009-2026-12-21-feat-preflight-two-connector-census-plan.md`. PLACEMENT: a correctly-indented
   // child of its `discoverability_test:` sub-block, value on one line. TRUTH: the probe runs
   // `scripts/jump-flip-preflight.sh` under Doppler soleur/prd_terraform (CF_API_TOKEN_TUNNEL_READ,
   // SENTRY_ISSUE_RO_TOKEN, Better Stack query creds) to attribute live tunnel connectors to their

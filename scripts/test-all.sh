@@ -1623,7 +1623,8 @@ fi
 # exactly the "green that is not evidence" shape ADR-181 closes.
 want_scripts() { [[ "$TEST_GROUP" == "all" || "$TEST_GROUP" == "scripts" ]]; }
 # `scripts-heavy` (#8006): the four cost-heaviest registrations live under this gate so
-# ci.yml's dedicated test-scripts-heavy matrix partitions them one-per-leg. `all` must
+# ci.yml's dedicated 3-leg test-scripts-heavy matrix partitions them by
+# scripts/suite-shard-legs-heavy.tsv (four suites, three legs: one leg carries two). `all` must
 # include them — dropping that arm would silently remove the most expensive suites from
 # every full-gate run (ship Phase 4, lefthook, main-health-monitor).
 want_scripts_heavy() { [[ "$TEST_GROUP" == "all" || "$TEST_GROUP" == "scripts-heavy" ]]; }
@@ -8170,7 +8171,8 @@ fi
 # --- SCRIPTS-HEAVY: THE COST CARVE-OUT (#8006) ----------------------------------------------
 #
 # The four cost-heaviest registrations are gated by want_scripts_heavy, not want_scripts:
-# ci.yml runs them on a dedicated `test-scripts-heavy` matrix so each lands on its own leg,
+# ci.yml runs them on a dedicated 3-leg `test-scripts-heavy` matrix, placed by
+# scripts/suite-shard-legs-heavy.tsv (four suites on three legs, so one leg carries two),
 # while the lighter scripts group fans out over the K-leg light matrix. TEST_GROUP=all still covers all
 # four — want_scripts_heavy's `all` arm is what keeps the ship gate, the lefthook battery
 # and main-health-monitor running them.
