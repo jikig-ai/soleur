@@ -9,28 +9,28 @@
 
 ## Phase 1: Encryption Posture Ledger Promotion
 
-- [ ] **1.1** Update the `:8443` (`web hosts <-> web hosts session-router proxy (:8443, private network)`) and `:8445` (`web hosts -> exec web host inngest-exec-receiver (:8445, private network)`) connection rows in `scripts/encryption-posture-ledger.json`:
-  - [ ] **1.1.1** Set `in_transit.pqc_kex` to `"hybrid-mlkem"` and delete the entire `in_transit.pqc_exception` object on both rows.
-  - [ ] **1.1.2** Keep `enforced_at`, `cert_verification: "on"`, `disclosed_as: "not-publicly-claimed"`, and `min_tls_version: "1.3"` unchanged; make ZERO edits to `docs/legal/**`, `plugins/soleur/docs/pages/legal/**`, or `knowledge-base/legal/**`.
-  - [ ] **1.1.3** Update `in_transit.tls`, `in_transit.does_not_defend` (removing the stale pre-verification HNDL clause and stating the CTO T4 + CLO post-promotion residuals), and `in_transit.pqc_evidence` (citing the 2026-12-21 live Better Stack `ci-deploy` telemetry across `soleur-web-platform` and `soleur-web-2` with ZERO literal `10.0.1.10`, ZERO quoted `"web-1"`, and ZERO dangling references to `scripts/followthroughs/web-platform-node24-pqc-13769.sh`).
+- [x] **1.1** Update the `:8443` (`web hosts <-> web hosts session-router proxy (:8443, private network)`) and `:8445` (`web hosts -> exec web host inngest-exec-receiver (:8445, private network)`) connection rows in `scripts/encryption-posture-ledger.json`:
+  - [x] **1.1.1** Set `in_transit.pqc_kex` to `"hybrid-mlkem"` and delete the entire `in_transit.pqc_exception` object on both rows.
+  - [x] **1.1.2** Keep `enforced_at`, `cert_verification: "on"`, `disclosed_as: "not-publicly-claimed"`, and `min_tls_version: "1.3"` unchanged; make ZERO edits to `docs/legal/**`, `plugins/soleur/docs/pages/legal/**`, or `knowledge-base/legal/**`.
+  - [x] **1.1.3** Update `in_transit.tls`, `in_transit.does_not_defend` (removing the stale pre-verification HNDL clause and stating the CTO T4 + CLO post-promotion residuals), and `in_transit.pqc_evidence` (citing the 2026-12-21 live Better Stack `ci-deploy` telemetry across `soleur-web-platform` and `soleur-web-2` with ZERO literal `10.0.1.10`, ZERO quoted `"web-1"`, and ZERO dangling references to `scripts/followthroughs/web-platform-node24-pqc-13769.sh`).
 
 ## Phase 2: Retire `#13769` Follow-Through Probe, Registrations & Case 11 Consumer
 
-- [ ] **2.1** Delete both retired probe files via `git rm` (never plain `rm`, so git-index guards reflect deletion immediately):
+- [x] **2.1** Delete both retired probe files via `git rm` (never plain `rm`, so git-index guards reflect deletion immediately):
   - `git rm scripts/followthroughs/web-platform-node24-pqc-13769.sh scripts/followthroughs/web-platform-node24-pqc-13769.test.sh`
-- [ ] **2.2** Remove the 2-line `# #13769 / ADR-343:` comment + `run_suite "scripts/followthroughs/web-platform-node24-pqc-13769" ...` registration from `scripts/test-all.sh`.
-- [ ] **2.3** Remove the 11-line `AFFECTED_SCRIPTS_FOLLOWTHROUGHS_WEB_PLATFORM_NODE24_PQC_13769_PATHS=( ... )` array from `scripts/lib/test-affected-paths.sh`.
-- [ ] **2.4** Hand-delete the single `scripts/followthroughs/web-platform-node24-pqc-13769` row from `scripts/suite-durations.tsv` and `scripts/suite-shard-legs.tsv` (CTO ruling T3; fall back to diff-audited `python3 scripts/regenerate-shard-manifest.py --incremental --write` only if shard parity tests fail or after an `origin/main` TSV merge conflict).
-- [ ] **2.5** Update `apps/web-platform/infra/ci-deploy-pqc-probes.test.sh` (CTO ruling T2): remove the C11 header bullet, `FT_SCRIPT` assignment, and Case 11 block, and lower `MIN_CASES=11` to `MIN_CASES=10` directly above `if [[ "$CASES" -lt "$MIN_CASES" ]]`.
-- [ ] **2.6** Leave `apps/web-platform/infra/ci-deploy.sh` untouched (CTO ruling T1 — prevents `sha256sum` parity drift and avoids firing live production Terraform apply via `.github/workflows/apply-deploy-pipeline-fix.yml`).
+- [x] **2.2** Remove the 2-line `# #13769 / ADR-343:` comment + `run_suite "scripts/followthroughs/web-platform-node24-pqc-13769" ...` registration from `scripts/test-all.sh`.
+- [x] **2.3** Remove the 11-line `AFFECTED_SCRIPTS_FOLLOWTHROUGHS_WEB_PLATFORM_NODE24_PQC_13769_PATHS=( ... )` array from `scripts/lib/test-affected-paths.sh`.
+- [x] **2.4** Hand-delete the single `scripts/followthroughs/web-platform-node24-pqc-13769` row from `scripts/suite-durations.tsv` and `scripts/suite-shard-legs.tsv` (CTO ruling T3; fall back to diff-audited `python3 scripts/regenerate-shard-manifest.py --incremental --write` only if shard parity tests fail or after an `origin/main` TSV merge conflict).
+- [x] **2.5** Update `apps/web-platform/infra/ci-deploy-pqc-probes.test.sh` (CTO ruling T2): remove the C11 header bullet, `FT_SCRIPT` assignment, and Case 11 block, and lower `MIN_CASES=11` to `MIN_CASES=10` directly above `if [[ "$CASES" -lt "$MIN_CASES" ]]`.
+- [x] **2.6** Leave `apps/web-platform/infra/ci-deploy.sh` untouched (CTO ruling T1 — prevents `sha256sum` parity drift and avoids firing live production Terraform apply via `.github/workflows/apply-deploy-pipeline-fix.yml`).
 
 ## Phase 3: Verification & Ship/Close Sequencing
 
-- [ ] **3.1** Run ledger & ratchet verification suites:
+- [x] **3.1** Run ledger & ratchet verification suites:
   - `python3 scripts/lint-encryption-posture.py --repo-sweep` (`0 failing checks -> PASS`)
   - `bash scripts/lint-encryption-posture.test.sh`
   - `bash apps/web-platform/infra/web-hosts-generic.test.sh` (`N_IP <= 292`, `N_KEY <= 437`)
-- [ ] **3.2** Run probe-retirement, guard, vacuity, pipe, shard, and orphan verification suites (after `git rm`):
+- [x] **3.2** Run probe-retirement, guard, vacuity, pipe, shard, and orphan verification suites (after `git rm`):
   - `bash apps/web-platform/infra/ci-deploy-pqc-probes.test.sh` (`10 passed, 0 failed (10 cases)`)
   - `bash scripts/guard-vacuity-floor.test.sh`
   - `bash .claude/hooks/grep-q-pipe-guard.test.sh`
@@ -42,7 +42,7 @@
   - `bash scripts/test-all-corpus-weight-budget.test.sh`
   - `bash scripts/test-affected-kb-consumers.test.sh`
   - `bash scripts/test-all.sh --enumerate scripts | { grep -c web-platform-node24-pqc-13769 || true; }` prints `0`
-- [ ] **3.3** Run negative-scope checks:
+- [x] **3.3** Run negative-scope checks:
   - `git grep -n 'web-platform-node24-pqc-13769' -- ':!knowledge-base/**' ':!apps/web-platform/infra/ci-deploy.sh'` returns empty
   - `git diff origin/main -- docs/legal/ plugins/soleur/docs/pages/legal/ knowledge-base/legal/ apps/web-platform/infra/ci-deploy.sh` returns empty
   - Verify `10.0.1.10` and `"web-1"` do not appear in `git diff -- scripts/encryption-posture-ledger.json`

@@ -5570,17 +5570,6 @@ AFFECTED_SCRIPTS_FOLLOWTHROUGHS_PARKED_GREEN_SYNTHESIS_11362_PATHS=(
   "knowledge-base/marketing/distribution-content/2026-11-19-first-we-made-green-mean-something.md"
   "scripts/lib/test-affected-paths.sh"               # THIS FILE
 )
-AFFECTED_SCRIPTS_FOLLOWTHROUGHS_WEB_PLATFORM_NODE24_PQC_13769_PATHS=(
-  "scripts/followthroughs/web-platform-node24-pqc-13769.sh"
-  "scripts/followthroughs/web-platform-node24-pqc-13769.test.sh"
-  "scripts/betterstack-query.sh"
-  "scripts/lib/betterstack-sources.sh"
-  "knowledge-base/engineering/operations/runbooks/betterstack-log-query.md"
-  "apps/web-platform/infra/ci-deploy.sh"
-  "apps/web-platform/infra/lib/apt-bounded.sh"
-  "apps/web-platform/infra/variables.tf"
-  "scripts/lib/test-affected-paths.sh"               # THIS FILE
-)
 AFFECTED_SCRIPTS_FOLLOWTHROUGHS_SSH_PQ_KEX_13771_PATHS=(
   "scripts/followthroughs/ssh-pq-kex-13771.sh"
   "scripts/followthroughs/ssh-pq-kex-13771.test.sh"
