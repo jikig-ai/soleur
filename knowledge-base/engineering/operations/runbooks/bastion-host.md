@@ -765,6 +765,7 @@ line below makes the verdict `STOP`. Run the preflight again after the remedy; n
 |---|---|---|---|
 | `live=<n> expected=2 holders=bastion,web-2` | bad | A connector is missing or extra | Read the census ("Reading the census" above) and compare the live ids with the bastion's latest sent id ("Census pages") |
 | `name more than one web host` / `want web-2` | bad | The committed holders on `main` are not {bastion, web-2} | Fix `tunnel_connector_holders` and the lock on `main` |
+| `connector rows unreadable` | unverified | The tunnel-connections answer did not parse into connector rows | Run the preflight again; if it repeats, read the census ("Reading the census" above) |
 | `client_ids not distinct` | unverified | Two live entries share one id (Cloudflare API anomaly) | Run the preflight again |
 | `bastion_replace_not_ready run=<id>` | bad | The latest bastion replace did not report READY | "Recovering a failed replace" above |
 | `bastion server id unread: <reason>` | unverified | The READY run or its server line did not read; `NO_BSQ` means no Better Stack query credentials | Run under the header's `doppler run` line; fix the named read |
