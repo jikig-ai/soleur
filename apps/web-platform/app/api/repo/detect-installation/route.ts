@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { createServiceClient } from "@/lib/supabase/server";
+import { createClient, createServiceClient } from "@/lib/supabase/server";
 import { validateOrigin, rejectCsrf } from "@/lib/auth/validate-origin";
 import {
   findInstallationForLogin,
@@ -13,6 +13,7 @@ import { isInstallationNotBoundError } from "@/server/github/installation-errors
 import { INSTALLATION_NOT_BOUND_CODE } from "@/lib/repo-connect-codes";
 import { resolveGithubLogin } from "@/server/github-login";
 import { resolveInstallationIdForWorkspace } from "@/server/resolve-installation-id-for-workspace";
+import { resolveActiveWorkspace } from "@/server/workspace-resolver";
 import { verifiedUserId } from "@/server/request-auth";
 import {
   customerBindingErrorCode,
@@ -22,6 +23,7 @@ import {
   repoBindRateLimitResponse,
   reportRepoAccessIndeterminate,
 } from "@/server/repo-connect-responses";
+import { reportSilentFallback } from "@/server/observability";
 import logger from "@/server/logger";
 
 /**
@@ -70,9 +72,10 @@ async function aggregateReposForInstalls(
  * If an installation is found, it is verified, stored, and repos are returned.
  *
  * Returns:
- * - { installed: true, repos: [...] } — installation found and registered
+ * - { installed: true, repos: [...] } — installation found and registered on
+ *   the caller's active workspace
  * - { installed: true, repos: [...], bound: false } — installation found, but
- *   the caller's solo workspace already has a repository this installation
+ *   the caller's active workspace already has a repository this installation
  *   was not written for (G1); the client continues to POST /api/repo/setup,
  *   which binds or explains the refusal
  * - { installed: false, reason: string } — no installation detected
@@ -90,15 +93,56 @@ export async function POST(request: Request) {
     return repoBindRateLimitResponse();
   }
 
+  // Resolve the caller's membership-verified active workspace and enforce an
+  // upfront owner check using the cookie-scoped `authenticated` client
+  // (`public.is_workspace_owner` revokes EXECUTE from `service_role`) before
+  // touching `createServiceClient()`, GitHub APIs, or workspace writes.
+  const supabase = await createClient();
+  const activeResolution = await resolveActiveWorkspace(userId, supabase);
+  if (!activeResolution.ok) {
+    return NextResponse.json(
+      { error: "Could not resolve your active workspace. Please retry." },
+      { status: 503 },
+    );
+  }
+  const activeWorkspaceId = activeResolution.workspaceId;
+  if (activeResolution.resetFromClaim) {
+    logger.info(
+      { userId, staleClaim: activeResolution.resetFromClaim },
+      "repo detect: stale team claim reset to caller's solo workspace",
+    );
+  }
+
+  const ownerRes = await supabase.rpc("is_workspace_owner", {
+    p_workspace_id: activeWorkspaceId,
+    p_user_id: userId,
+  });
+  if (ownerRes.error) {
+    reportSilentFallback(ownerRes.error, {
+      feature: "repo-detect",
+      op: "is-workspace-owner",
+      extra: { userId, workspaceId: activeWorkspaceId },
+      message: "is_workspace_owner check failed during detect-installation",
+    });
+    return NextResponse.json(
+      { error: "Failed to detect repository installation" },
+      { status: 500 },
+    );
+  }
+  if (ownerRes.data !== true) {
+    return NextResponse.json(
+      { error: "Only the workspace owner can connect a repository." },
+      { status: 403 },
+    );
+  }
+
   const serviceClient = createServiceClient();
 
-  // ADR-044 Amendment 2026-06-17b: the install is read from the caller's solo
-  // `workspaces` row (NOT `users.github_installation_id`, ahead of PR-2b's
-  // column drop) via the service-role-safe resolver — the solo workspace
-  // carries the install (workspaces.id == users.id, ADR-038 N2), same value.
-  // `github_username` is NOT relocated by ADR-044, so it stays a `users` read.
+  // Read the stored installation from the caller's ACTIVE `workspaces` row
+  // (never unconditionally from the solo workspace `userId` — #14515).
+  // `github_username` is user-scoped and stays a `users` read.
   const storedInstallationId = await resolveInstallationIdForWorkspace(
-    userId,
+    activeWorkspaceId,
     serviceClient,
   );
 
@@ -142,12 +186,15 @@ export async function POST(request: Request) {
     });
   }
 
-  // Check for a login-matched PERSONAL install (own account or GitHub-reported
-  // org member). This is the only install we persist on `users` (the unique
-  // constraint forbids storing a membership-only install — ADR-044).
+  // Check for a login-matched personal install (own account or GitHub-reported
+  // org member). When verified and owner-gated above, it is persisted to the
+  // caller's active workspace (`workspaces.id = activeWorkspaceId`). If the
+  // owner later selects an org repo under a different installation,
+  // `POST /api/repo/setup` overwrites `github_installation_id` with the repo's
+  // owning installation.
   const personalInstallationId = await findInstallationForLogin("customer", githubLogin);
 
-  // `false` when the found installation was NOT written because the solo
+  // `false` when the found installation was NOT written because the active
   // workspace already has a repository it was not authorized for (G1).
   let bound: false | undefined;
 
@@ -182,32 +229,27 @@ export async function POST(request: Request) {
       });
     }
 
-    // ADR-044 PR-2: this auto-detect persists the caller's OWN login-matched
-    // personal install to their OWN SOLO workspace (`workspaces.id = userId`) —
-    // the authoritative target (was `users.github_installation_id` + a solo
-    // mirror). A team workspace's install is bound separately via the owner-gated
-    // install/setup routes, never auto-detected, so this stays solo-keyed and
-    // needs no membership resolution.
+    // ADR-044 / #14515: persist the verified login-matched installation onto
+    // the caller's owner-gated ACTIVE workspace (`workspaces.id = activeWorkspaceId`).
+    // `workspaces.github_installation_id` is intentionally non-unique (ADR-044
+    // fan-out, mig 079), so multiple workspaces owned by the user can share an
+    // installation ID; cross-tenant attribution is enforced by webhook fan-out
+    // over `(installation_id, normalizeRepoUrl(repo_url))`. If the owner later
+    // picks an org repo belonging to another installation, `POST /api/repo/setup`
+    // overwrites `workspaces.github_installation_id` with that repo's owning
+    // installation.
     //
-    // The former 23505 unique-violation tolerance branch is DELETED: it guarded
-    // the partial-UNIQUE on `users.github_installation_id` (mig 052). `workspaces`
-    // is intentionally NON-unique (ADR-044 fan-out, mig 079), so the violation can
-    // never fire on a `workspaces` write — the cross-tenant attribution invariant
-    // it served is now enforced by the webhook push-reconcile fan-out over
-    // (installation_id, normalizeRepoUrl(repo_url)). Best-effort: a failed write is
-    // Sentry-mirrored by the helper; the route still returns the repo list.
-    //
-    // G1: when the solo workspace already has a repository, writing the
+    // G1: when the active workspace already has a repository, writing the
     // installation id completes a binding, so it passes the setup route's
     // binding authority — `owned` with this very id — and is written only while
     // repo_url is unchanged. Anything else writes nothing and answers
-    // `bound: false`.
+    // `bound: false` (or `installation_not_bound` on explicit refusal).
     const { writeRepoColsToWorkspace } = await import(
       "@/server/workspace-repo-mirror"
     );
     const decision = await decideInstallationWriteForWorkspace({
       service: serviceClient,
-      workspaceId: userId,
+      workspaceId: activeWorkspaceId,
       userId,
       candidateInstallationId: personalInstallationId,
       feature: "repo-detect",
@@ -219,7 +261,7 @@ export async function POST(request: Request) {
         try {
           const { written } = await writeRepoColsToWorkspace(
             serviceClient,
-            userId,
+            activeWorkspaceId,
             { github_installation_id: personalInstallationId },
             { match: { repo_url: null } },
           );
@@ -237,7 +279,12 @@ export async function POST(request: Request) {
           throw writeErr;
         }
         logger.info(
-          { userId, installationId: personalInstallationId, githubLogin },
+          {
+            userId,
+            workspaceId: activeWorkspaceId,
+            installationId: personalInstallationId,
+            githubLogin,
+          },
           "Auto-detected and registered GitHub App installation",
         );
         break;
@@ -246,7 +293,7 @@ export async function POST(request: Request) {
         try {
           const { written } = await writeRepoColsToWorkspace(
             serviceClient,
-            userId,
+            activeWorkspaceId,
             { github_installation_id: personalInstallationId },
             { match: { repo_url: decision.repoUrl } },
           );
