@@ -1072,18 +1072,18 @@ PY
   # Review round 1: line iteration (SEC-1/S1) and the hard classes (TD-2).
   gmrow GU46 doc R52 red "TD-2: main=red and main=absent are read as host-slow" 'elif [ "$MC" = timeout ]; then' 'elif [ "$MC" = timeout ] || [ "$MC" = red ] || [ "$MC" = absent ]; then'
   gmrow GU47 doc R51 red "SEC-1: member lines are keyed by name (a repeated name keeps only its first line)" '{ m = substr($2, 8); ' '{ m = substr($2, 8); if (m in seen) next; seen[m] = 1; '
-  gmrow GU48 doc R51b red "SEC-1: member lines are keyed by name (reverse order)" '{ m = substr($2, 8); ' '{ m = substr($2, 8); if (m in seen) next; seen[m] = 1; '
 fi
 
 # Anti-vacuity floor, reported without the helpers it backstops. SELFTEST_PASSES is the instrument self-test's pass.
 # 7 extraction rows (+ loadwait) + 96 behaviour rows (52 R incl. R26-R50 and R46b, L1-L7, LS1-LS4, W1-W3, G1, G5, G7,
 # T1-T17, G-A1, G-W1, G-P1, G-P2, G-B1..B6) + 115 mutation rows (55 G4-*, 15 Guard 1 GM*/GP*, 45 Guard 3 GU*) = 218.
 # #14462 added 24: 10 behaviour rows (R42-R50 with R46b) and 14 mutation rows (GU32-GU45); its review round 1 added 6:
-# 3 behaviour rows (R51, R51b, R52) and 3 mutation rows (GU46-GU48). A mutant run (RLF_ONLY)
+# 3 behaviour rows (R51, R51b, R52) and 3 mutation rows (GU46-GU48); its review round 2 dropped GU48 (-1: the same
+# mutant text as GU47, one axis reported twice). A mutant run (RLF_ONLY)
 # executes one row and ends here by design: mutation rows score on the named [FAIL] label, never on this exit code.
 SELFTEST_PASSES=1
 TOTAL=$((PASSES + FAILS - SELFTEST_PASSES))
-FLOOR=224
+FLOOR=223
 if (( TOTAL < FLOOR )); then
   printf '[FATAL] only %d assertions ran (floor %d) — the suite is not exercising what it claims\n' "$TOTAL" "$FLOOR"
   exit 1
