@@ -525,7 +525,6 @@ scripts/followthroughs/soleur-repo-owner-13473	9
 scripts/followthroughs/ssh-pq-kex-13771	9
 scripts/followthroughs/t5-skip-persistence-bound-7510	5
 scripts/followthroughs/tty-ack-migration-9387	7
-scripts/followthroughs/web-platform-node24-pqc-13769	2
 scripts/ga-lb-pool-soak-6027	12
 scripts/generate-kb-index-live	9
 scripts/gh-org-transfer-snapshot	7
