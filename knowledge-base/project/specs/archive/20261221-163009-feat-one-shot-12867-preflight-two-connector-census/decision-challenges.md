@@ -1,6 +1,6 @@
 # Decision challenges: feat-one-shot-12867-preflight-two-connector-census
 
-Plan: `knowledge-base/project/plans/2026-12-21-feat-preflight-two-connector-census-plan.md` (Ref #12867, ADR-327 step 3, PR 2).
+Plan: `knowledge-base/project/plans/archive/20261221-163009-2026-12-21-feat-preflight-two-connector-census-plan.md` (Ref #12867, ADR-327 step 3, PR 2).
 
 ## Decision Classes
 

@@ -1,7 +1,7 @@
 # Tasks: jump-flip-preflight connector_census two-holder branch (Ref #12867, ADR-327 step 3, PR 2)
 
-Plan: knowledge-base/project/plans/2026-12-21-feat-preflight-two-connector-census-plan.md
-Decisions (CTO F1-F34): knowledge-base/project/specs/feat-one-shot-12867-preflight-two-connector-census/decision-challenges.md
+Plan: knowledge-base/project/plans/archive/20261221-163009-2026-12-21-feat-preflight-two-connector-census-plan.md
+Decisions (CTO F1-F34): knowledge-base/project/specs/archive/20261221-163009-feat-one-shot-12867-preflight-two-connector-census/decision-challenges.md
 
 ## Phase 0 - Baseline
 - 0.1 Time `bash scripts/jump-flip-preflight.test.sh` before any edit; record it for the PR body.

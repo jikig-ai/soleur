@@ -1,7 +1,7 @@
 # Session State
 
 ## Plan Phase
-- Plan file: knowledge-base/project/plans/2026-12-21-feat-preflight-two-connector-census-plan.md
+- Plan file: knowledge-base/project/plans/archive/20261221-163009-2026-12-21-feat-preflight-two-connector-census-plan.md
 - Status: complete
 - run_health_dir: .soleur/runs/feat-one-shot-12867-preflight-two-connector-census-20261221T123029Z
 - cto_spawns: 0 (pipeline parent); planning subagent ran CTO rulings F1-F34

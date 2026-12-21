@@ -484,7 +484,7 @@ This is not a delegation, adds no Gate kind, and discharges no hold; a read stay
 
 ## Addendum 2026-12-21 (Ref #12867)
 
-Ruled by CTO agent, 2026-12-21 (rulings F1 to F34, and the review rulings D1 to D7, in `knowledge-base/project/specs/feat-one-shot-12867-preflight-two-connector-census/decision-challenges.md`).
+Ruled by CTO agent, 2026-12-21 (rulings F1 to F34, and the review rulings D1 to D7, in `knowledge-base/project/specs/archive/20261221-163009-feat-one-shot-12867-preflight-two-connector-census/decision-challenges.md`).
 
 `scripts/jump-flip-preflight.sh` `it_connector_census()` gains a two-holder branch. It applies when the committed `tunnel_connector_holders` at `main`'s tip is exactly {bastion, web-2}; the single-holder `["web-2"]` branch T4 describes is unchanged.
 

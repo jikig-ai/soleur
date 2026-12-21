@@ -20,7 +20,7 @@ Ref #12867 (ADR-327 step 3), PR 2 of the follow-on sequence. **Close nothing on 
 There is no spec.md for this branch; `lane: single-domain` is set from the plan's own scope (one script, its suite, one ADR addendum, one runbook table, one test baseline; all engineering).
 
 Every technical fork in this plan was ruled by the CTO agent and recorded (F1-F26) in
-`knowledge-base/project/specs/feat-one-shot-12867-preflight-two-connector-census/decision-challenges.md`. Plan-review
+`knowledge-base/project/specs/archive/20261221-163009-feat-one-shot-12867-preflight-two-connector-census/decision-challenges.md`. Plan-review
 (architecture-strategist, code-simplicity-reviewer, spec-flow-analyzer, CTO devex lens, advisor consult) produced
 F10-F26; they supersede F2(a) (by F15), F5 in part (by F23), F13's remedy text (by F19) and F14's `sent_at=unknown` (by F20).
 
@@ -541,4 +541,4 @@ New group "connector_census two holders (#12867 PR 2)", run with `JFP_ONLY_ITEM=
 
 - Issue #12867; C-b activation comment 2026-12-17; PR #14397 (J-d), #14398 (J-e); PR #14248 (`080ace5a8a`, Sentry dataset migration); #14301 (shared Sentry constructor); #14496 (Class R header follow-up); #14497 (`~/.jq` follow-up); #13789 (acknowledged overlap); #13894 ruling A (identity project).
 - ADR-289 Addendum 2026-12-12 T4 / CLO item 4; ADR-327; ADR-114.
-- Decisions: `knowledge-base/project/specs/feat-one-shot-12867-preflight-two-connector-census/decision-challenges.md`.
+- Decisions: `knowledge-base/project/specs/archive/20261221-163009-feat-one-shot-12867-preflight-two-connector-census/decision-challenges.md`.
