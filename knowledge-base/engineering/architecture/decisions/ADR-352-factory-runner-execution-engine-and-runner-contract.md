@@ -547,8 +547,8 @@ not runner-held; it rotates per `knowledge-base/engineering/operations/runbooks/
 ## Addendum — 2026-12-20 (#14326): as built
 
 Dated record, appended by the #14326 build PR (PR #14442). Plan:
-`knowledge-base/project/plans/2026-12-20-feat-factory-runner-build-adr-352-plan.md`. Rulings (CTO T1-T17, F1-F24,
-CLO): `knowledge-base/project/specs/feat-one-shot-14326-factory-runner-build/decision-challenges.md`. This addendum
+`knowledge-base/project/plans/archive/20261221-170000-2026-12-20-feat-factory-runner-build-adr-352-plan.md`. Rulings (CTO T1-T17, F1-F24,
+CLO): `knowledge-base/project/specs/archive/20261221-170000-feat-one-shot-14326-factory-runner-build/decision-challenges.md`. This addendum
 supersedes the 2026-12-18 design text only where an item says so; every 2026-12-18 measurement above stands as
 measured. Nothing in it is provisioned: each live resource appears only through the attended applies of
 `knowledge-base/engineering/operations/runbooks/adr-344-factory-runner-tunnel-cutover.md` §3, under the two standing
@@ -645,7 +645,7 @@ repository ADR convention. Read each "will" and "PLANNED" in the design text thr
 - **D2 amendment (F25).** D2 carries an inline `[Amended 2026-12-20 (#14326, CTO F25)]` note: the encryption-posture
   lint's count-gated, wrapper-minted key-chain arm (`scripts/lib/encryption_posture/luks.py`, check C6) is a second
   enforcer of "no read token in Terraform", beside Guard 3, which stays. The ruling is the F25 row of
-  `knowledge-base/project/specs/feat-one-shot-14326-factory-runner-build/decision-challenges.md`.
+  `knowledge-base/project/specs/archive/20261221-170000-feat-one-shot-14326-factory-runner-build/decision-challenges.md`.
 
 ### A3 — D3 Runtime (CTO T2, F13, F20)
 

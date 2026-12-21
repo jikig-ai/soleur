@@ -1142,7 +1142,7 @@ Cited above as "Diagnosis (no SSH)" with a step number. Run in this order. Every
 - Live Gate 3 receipt: <https://github.com/jikig-ai/soleur/issues/14038#issuecomment-7807595409>
 - ADR-352: `knowledge-base/engineering/architecture/decisions/ADR-352-factory-runner-execution-engine-and-runner-contract.md`
   (`accepted` on the merge of PR #14442; `## Addendum — 2026-12-20 (#14326): as built`)
-- Build plan and rulings: `knowledge-base/project/plans/2026-12-20-feat-factory-runner-build-adr-352-plan.md`,
-  `knowledge-base/project/specs/feat-one-shot-14326-factory-runner-build/decision-challenges.md` (CTO F11, F15, F16,
+- Build plan and rulings: `knowledge-base/project/plans/archive/20261221-170000-2026-12-20-feat-factory-runner-build-adr-352-plan.md`,
+  `knowledge-base/project/specs/archive/20261221-170000-feat-one-shot-14326-factory-runner-build/decision-challenges.md` (CTO F11, F15, F16,
   F23, F24, E9)
 - Issues: #14038 (parent), #14326 (runner build), #14327 (cutover execution and sink retirement)
