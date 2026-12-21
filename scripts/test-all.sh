@@ -958,7 +958,7 @@ if (( _ENUMERATE == 1 || _PRINT_SELECTION == 1 )); then
     # bash 3.2 (stock macOS), matching #9686's _RUN_WD_PID hardening.
     _wd_self="${BASHPID:-}"
     [[ -n "$_wd_self" ]] || _wd_self="$(bash -c 'echo "$PPID"')"
-    trap '[[ -n "$_wd_sleep" ]] && kill -TERM "$_wd_sleep" 2>/dev/null; exit 0' TERM
+    trap '[[ -n "$_wd_sleep" ]] && kill -TERM "$_wd_sleep" 2>/dev/null || true; exit 0' TERM
     # SIGPIPE must not kill the watchdog mid-fire: the consumer's read end is
     # often already gone on the path that most needs the kill. printf under
     # this trap fails with EPIPE (rc>0) instead of dying.
@@ -989,10 +989,10 @@ if (( _ENUMERATE == 1 || _PRINT_SELECTION == 1 )); then
         # Announce FIRST (#8993): emit diagnostics before touching the process tree.
         printf 'ERROR: enumerate deadline exceeded (%ss) — terminating the walk (override: SOLEUR_ENUM_DEADLINE_S)\n' "$_ENUM_DEADLINE_S" >&2 || true
         printf 'ERROR: enumerate deadline exceeded (%ss) — terminating the walk (override: SOLEUR_ENUM_DEADLINE_S)\n' "$_ENUM_DEADLINE_S" || true
-        # Fire-phase TERM trap: if an external signal kills this watchdog while
+        # Fire-phase TERM/HUP trap: if an external signal kills this watchdog while
         # _ENUM_TOP_PID is SIGSTOPped, terminate _ENUM_TOP_PID with SIGKILL so it
         # is never stranded in T state and never wakes to exit 0 or write cache.
-        trap 'kill -KILL "$_ENUM_TOP_PID" 2>/dev/null || true; [[ -n "$_wd_sleep" ]] && kill -TERM "$_wd_sleep" 2>/dev/null; exit 0' TERM
+        trap 'kill -KILL "$_ENUM_TOP_PID" 2>/dev/null || true; [[ -n "$_wd_sleep" ]] && kill -TERM "$_wd_sleep" 2>/dev/null || true; _soleur_scratch_cleanup || true; exit 0' TERM HUP
         # Freeze _ENUM_TOP_PID BEFORE signaling descendants so a TERM-receptive
         # child (e.g. --enumerate-commands under `|| _aff_enum_rc=$?` or a grep
         # inside process substitution) cannot wake the parent during the 5s grace
