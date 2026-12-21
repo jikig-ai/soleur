@@ -1,13 +1,14 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { createHmac } from "node:crypto";
 
-// #4224 — periodic workspace reconciliation. Tests the `push` dispatch
-// branch added to `app/api/webhooks/github/route.ts` AFTER founder lookup
-// + workflow_run gate, BEFORE the HEADER_TO_ACTION_CLASS lookup. The
-// branch dispatches `platform/workspace.reconcile.requested` to an Inngest
-// function (see `server/inngest/functions/workspace-reconcile-on-push.ts`).
+// #4224 — periodic workspace reconciliation. Tests the customer pipeline's
+// `push` dispatch branch after route authentication, owner pre-filtering, and
+// installation binding. The branch dispatches
+// `platform/workspace.reconcile.requested` to an Inngest function (see
+// `server/inngest/functions/workspace-reconcile-on-push.ts`).
 
 const {
+  mockCreateServiceClient,
   mockInsert,
   mockDeleteEq,
   mockResolveFounder,
@@ -16,7 +17,9 @@ const {
   mockIsGranted,
   mockSentryCaptureMessage,
   mockSentryCaptureException,
+  mockAssertCustomerInstallationBound,
 } = vi.hoisted(() => ({
+  mockCreateServiceClient: vi.fn(),
   mockInsert: vi.fn(),
   mockDeleteEq: vi.fn(),
   // ADR-044 Amendment 2026-06-17b: PUSH must NOT call the founder resolver at
@@ -28,25 +31,26 @@ const {
   mockIsGranted: vi.fn(),
   mockSentryCaptureMessage: vi.fn(),
   mockSentryCaptureException: vi.fn(),
+  mockAssertCustomerInstallationBound: vi.fn(),
 }));
 
 vi.mock("@/lib/supabase/server", () => ({
-  createServiceClient: () => ({
-    from: (table: string) => {
-      if (table === "processed_github_events") {
-        return {
-          insert: mockInsert,
-          delete: () => ({ eq: mockDeleteEq }),
-        };
-      }
-      // The route must NOT touch `users` after the cutover.
-      throw new Error(`Unexpected table access in webhook route: ${table}`);
-    },
-  }),
+  createServiceClient: mockCreateServiceClient,
 }));
 
 vi.mock("@/server/resolve-founder-for-installation", () => ({
   resolveSoloFounderForInstallation: mockResolveFounder,
+}));
+
+vi.mock("@/server/github/customer-bindings", () => ({
+  DOGFOOD_ACCOUNT_IDS: [424242001],
+  isAllowedCustomerAccountId: (id: number) => id === 424242001,
+  assertCustomerInstallationBound: mockAssertCustomerInstallationBound,
+}));
+
+vi.mock("@/server/session-sync", () => ({
+  WORKSPACE_RECONCILE_REQUESTED_EVENT: "platform/workspace.reconcile.requested",
+  WORKSPACE_RECONCILE_SCHEMA_V: "3",
 }));
 
 vi.mock("@/server/logger", () => ({
@@ -72,15 +76,18 @@ vi.mock("@/server/observability", () => ({
   reportSilentFallback: vi.fn(),
 }));
 
-import { POST } from "@/app/api/webhooks/github/route";
+import { InstallationNotBoundError } from "@/server/github/installation-errors";
+import { POST } from "@/app/api/webhooks/github-customer/route";
 
-const SECRET = "test-webhook-secret-push";
+const CUSTOMER_SECRET = "test-customer-webhook-secret-push";
+const OPS_SECRET = "test-ops-webhook-secret-push-distinct";
+const OWNER_ID = 424242001;
 const ZEROS = "0000000000000000000000000000000000000000";
 const HEAD_SHA = "abc1234567890abcdef1234567890abcdef12345";
 const BEFORE_SHA = "def4567890abcdef1234567890abcdef12345678";
 
 function sign(body: string): string {
-  return "sha256=" + createHmac("sha256", SECRET).update(body).digest("hex");
+  return "sha256=" + createHmac("sha256", CUSTOMER_SECRET).update(body).digest("hex");
 }
 
 function makePushRequest(opts: {
@@ -99,9 +106,11 @@ function makePushRequest(opts: {
     before: opts.before ?? BEFORE_SHA,
     after: opts.after ?? HEAD_SHA,
   };
-  if (!opts.omitDefaultBranchField) {
+  const hasRepository = !opts.omitDefaultBranchField;
+  if (hasRepository) {
     const repository: Record<string, unknown> = {
       default_branch: opts.defaultBranch ?? "main",
+      owner: { id: OWNER_ID },
     };
     // ADR-044: repository.full_name is required for the reconcile fan-out;
     // present by default, omittable to exercise the fail-closed path.
@@ -111,14 +120,18 @@ function makePushRequest(opts: {
     body.repository = repository;
   }
   if (opts.installationId !== null) {
-    body.installation = { id: opts.installationId ?? 42 };
+    body.installation = {
+      id: opts.installationId ?? 42,
+      // ownerIdForDelivery uses installation.account only when repository is absent.
+      ...(!hasRepository ? { account: { id: OWNER_ID } } : {}),
+    };
   }
   const raw = JSON.stringify(body);
   const headers = new Headers();
   headers.set("x-hub-signature-256", sign(raw));
   headers.set("x-github-delivery", opts.deliveryId ?? "delivery-push-1");
   headers.set("x-github-event", "push");
-  return new Request("https://soleur.ai/api/webhooks/github", {
+  return new Request("https://soleur.ai/api/webhooks/github-customer", {
     method: "POST",
     headers,
     body: raw,
@@ -127,7 +140,23 @@ function makePushRequest(opts: {
 
 beforeEach(() => {
   vi.clearAllMocks();
-  process.env.GITHUB_APP_WEBHOOK_SECRET = SECRET;
+  delete process.env.GITHUB_APP_WEBHOOK_SECRET;
+  delete process.env.CUSTOMER_GITHUB_APP_WEBHOOK_SECRET;
+  process.env.CUSTOMER_GITHUB_APP_WEBHOOK_SECRET = CUSTOMER_SECRET;
+  process.env.GITHUB_APP_WEBHOOK_SECRET = OPS_SECRET;
+  mockCreateServiceClient.mockImplementation(() => ({
+    from: (table: string) => {
+      if (table === "processed_github_events") {
+        return {
+          insert: mockInsert,
+          delete: () => ({ eq: mockDeleteEq }),
+        };
+      }
+      // The route must NOT touch `users` after the cutover.
+      throw new Error(`Unexpected table access in webhook route: ${table}`);
+    },
+  }));
+  mockAssertCustomerInstallationBound.mockResolvedValue(undefined);
   mockInsert.mockResolvedValue({ error: null });
   mockDeleteEq.mockResolvedValue({ error: null });
   mockResolveFounder.mockResolvedValue({ kind: "found", founderId: "founder-push-1" });
@@ -135,7 +164,7 @@ beforeEach(() => {
   mockInngestSend.mockResolvedValue(undefined);
 });
 
-describe("POST /api/webhooks/github — push dispatch (#4224)", () => {
+describe("POST /api/webhooks/github-customer — push dispatch (#4224)", () => {
   it("Case 1: default-branch push (ref matches default) dispatches reconcile event", async () => {
     const req = makePushRequest({});
     const res = await POST(req);
@@ -243,21 +272,37 @@ describe("POST /api/webhooks/github — push dispatch (#4224)", () => {
     expect(mockInsert).not.toHaveBeenCalled();
   });
 
-  it("Case 9: unmapped installation_id on PUSH → dispatches (no founder gate); reconcile re-derives workspaces", async () => {
-    // ADR-044 Amendment 2026-06-17b: push no longer 404s on an unmapped
-    // installation. The founder reverse-lookup was removed from the push path;
-    // the reconcile fan-out keys on (installation_id, repo_url) and benignly
-    // finds zero workspaces for an uninstalled/unconnected install (the
-    // "no-workspace-match" skip lives in the consumer, not the route). So the
-    // route dispatches and 200s regardless of founder.
+  it("Case 9: bound installation without a workspace mapping still dispatches; reconcile re-derives workspaces", async () => {
+    // Binding is the customer route's consent gate, not a workspace-mapping
+    // lookup. The reconcile fan-out keys on (installation_id, repo_url) and
+    // benignly finds zero workspaces; that skip lives in the consumer.
     const req = makePushRequest({ installationId: 9999 });
     const res = await POST(req);
     expect(res.status).toBe(200);
+    expect(mockAssertCustomerInstallationBound).toHaveBeenCalledWith(9999);
     expect(mockResolveFounder).not.toHaveBeenCalled();
     expect(mockInngestSend).toHaveBeenCalledTimes(1);
     expect(mockInsert).toHaveBeenCalledWith({ delivery_id: "delivery-push-1" });
     expect(mockInngestSend.mock.calls[0][0].data.installationId).toBe(9999);
     expect(mockDeleteEq).not.toHaveBeenCalled();
+  });
+
+  it("Case 9b: genuinely unbound installation is acknowledged with zero DB or dispatch", async () => {
+    mockAssertCustomerInstallationBound.mockRejectedValueOnce(
+      new InstallationNotBoundError(9998),
+    );
+    const req = makePushRequest({ installationId: 9998 });
+    const res = await POST(req);
+
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ received: true });
+    expect(mockAssertCustomerInstallationBound).toHaveBeenCalledWith(9998);
+    expect(mockCreateServiceClient).not.toHaveBeenCalled();
+    expect(mockInsert).not.toHaveBeenCalled();
+    expect(mockDeleteEq).not.toHaveBeenCalled();
+    expect(mockResolveFounder).not.toHaveBeenCalled();
+    expect(mockIsGranted).not.toHaveBeenCalled();
+    expect(mockInngestSend).not.toHaveBeenCalled();
   });
 
   it("Case 10: reconcilable push with duplicate delivery_id (23505) → 200, no dispatch", async () => {

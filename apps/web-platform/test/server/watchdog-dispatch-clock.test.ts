@@ -615,14 +615,15 @@ describe("C12 token scope and request shape (default mint)", () => {
       { owner: "jikig-ai", repo: "soleur" },
     );
     expect(generateInstallationTokenMock).toHaveBeenCalledTimes(1);
-    expect(generateInstallationTokenMock.mock.calls[0][0]).toBe(4242);
-    expect(generateInstallationTokenMock.mock.calls[0][1]).toMatchObject({
+    expect(generateInstallationTokenMock.mock.calls[0][0]).toBe("ops");
+    expect(generateInstallationTokenMock.mock.calls[0][1]).toBe(4242);
+    expect(generateInstallationTokenMock.mock.calls[0][2]).toMatchObject({
       permissions: { actions: "write" },
       repositories: ["soleur"],
     });
     expect(
       Object.keys(
-        (generateInstallationTokenMock.mock.calls[0][1] as { permissions: object })
+        (generateInstallationTokenMock.mock.calls[0][2] as { permissions: object })
           .permissions,
       ),
     ).toEqual(["actions"]);

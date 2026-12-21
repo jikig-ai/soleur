@@ -2,6 +2,7 @@
 
 import {
   GITHUB_IDENTITY_REQUIRED_CODE,
+  INSTALLATION_NOT_BOUND_CODE,
   QUIET_WINDOW_CODE,
   REPO_ACCESS_DENIED_CODE,
 } from "@/lib/repo-connect-codes";
@@ -228,7 +229,10 @@ async function attemptResetup(
       // An answered refusal for this account and repository: expected, not an
       // incident. The refusal is uniform: a transient GitHub fault answers the
       // same way, so a later reconnect can succeed. Do not report it.
-      if (refusal?.code === REPO_ACCESS_DENIED_CODE) {
+      if (
+        refusal?.code === REPO_ACCESS_DENIED_CODE ||
+        refusal?.code === INSTALLATION_NOT_BOUND_CODE
+      ) {
         handlers.onResetupError("access_denied");
         return true;
       }

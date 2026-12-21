@@ -29,5 +29,5 @@ export const LEGAL_DOC_SHAS: Readonly<Record<string, string>> = {
   "privacy-policy":
     "6500455b990583bc91cb7c545db880f2e5024ba7d501c694cc82331f3f3d3d75",
   "sub-processors":
-    "2158b8e101108f8c509a41b10cd2e68dd569af21ec1f7e71679c1f108566321b",
+    "d150078855f0adee5a0b8cebd346551b2354959d2cf3a58529d505e2d310ec15",
 };

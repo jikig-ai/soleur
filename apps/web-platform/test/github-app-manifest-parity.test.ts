@@ -420,6 +420,7 @@ const EXPECTED_CUSTOMER_PERMISSIONS: Record<string, string> = {
   checks: "write",
   contents: "write",
   issues: "write",
+  members: "read",
   metadata: "read",
   pull_requests: "write",
 };
@@ -457,7 +458,7 @@ describe("github-app-customer-manifest.json least-privilege parity (ADR-350)", (
     expect(m.hook_attributes?.url).toBe(
       `https://${APP_DOMAIN_PLACEHOLDER}/api/webhooks/github-customer`,
     );
-    expect(m.setup_url).toBe(`https://${APP_DOMAIN_PLACEHOLDER}/dashboard/repos`);
+    expect(m.setup_url).toBe(`https://${APP_DOMAIN_PLACEHOLDER}/connect-repo`);
     expect(m.redirect_url).toBe(
       `https://${APP_DOMAIN_PLACEHOLDER}/internal/github-app-init`,
     );

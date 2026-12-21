@@ -554,6 +554,11 @@ vi.mock("@/server/approval/gate", async (importOriginal) => {
   };
 });
 
+vi.mock("@/server/github/customer-bindings", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/server/github/customer-bindings")>()),
+  assertCustomerInstallationBound: vi.fn(async () => {}),
+}));
+
 import {
   __resetDispatcherForTests,
   CC_REGISTERED_PLATFORM_TOOL_NAMES,
@@ -1607,7 +1612,7 @@ describe("realSdkQueryFactory — cc-soleur-go SDK binding", () => {
     // install resolves to the SAME workspace as the agent CWD / repo (no second
     // divergent resolve).
     expect(mockResolveInstallationId).toHaveBeenCalledWith("user-1", "user-1");
-    expect(mockGenerateInstallationToken).toHaveBeenCalledWith(
+    expect(mockGenerateInstallationToken).toHaveBeenCalledWith("customer",
       987654,
       expect.objectContaining({ minRemainingMs: expect.any(Number) }),
     );
@@ -2319,15 +2324,16 @@ describe("realSdkQueryFactory — cc-soleur-go SDK binding", () => {
       // The user's login passed to the entitlement gate is derived from the
       // stored install's account (no service-role admin lookup).
       expect(mockFindRepoOwnerInstallationForUser).toHaveBeenCalledWith(
+        "customer",
         "jikig-ai",
         "Elvalio",
       );
       // Load-bearing: GH_TOKEN minted for the OWNER install, not the stored one.
-      expect(mockGenerateInstallationToken).toHaveBeenCalledWith(
+      expect(mockGenerateInstallationToken).toHaveBeenCalledWith("customer",
         OWNER,
         expect.anything(),
       );
-      expect(mockGenerateInstallationToken).not.toHaveBeenCalledWith(
+      expect(mockGenerateInstallationToken).not.toHaveBeenCalledWith("customer",
         STORED,
         expect.anything(),
       );
@@ -2352,7 +2358,7 @@ describe("realSdkQueryFactory — cc-soleur-go SDK binding", () => {
       await realSdkQueryFactory(makeArgs());
 
       expect(mockFindRepoOwnerInstallationForUser).not.toHaveBeenCalled();
-      expect(mockGenerateInstallationToken).toHaveBeenCalledWith(
+      expect(mockGenerateInstallationToken).toHaveBeenCalledWith("customer",
         OWNER,
         expect.anything(),
       );
@@ -2372,7 +2378,7 @@ describe("realSdkQueryFactory — cc-soleur-go SDK binding", () => {
 
       await realSdkQueryFactory(makeArgs());
 
-      expect(mockGenerateInstallationToken).toHaveBeenCalledWith(
+      expect(mockGenerateInstallationToken).toHaveBeenCalledWith("customer",
         STORED,
         expect.anything(),
       );
@@ -2410,7 +2416,7 @@ describe("realSdkQueryFactory — cc-soleur-go SDK binding", () => {
       await realSdkQueryFactory(makeArgs());
 
       expect(mockFindRepoOwnerInstallationForUser).not.toHaveBeenCalled();
-      expect(mockGenerateInstallationToken).toHaveBeenCalledWith(
+      expect(mockGenerateInstallationToken).toHaveBeenCalledWith("customer",
         STORED,
         expect.anything(),
       );
@@ -2445,7 +2451,7 @@ describe("realSdkQueryFactory — cc-soleur-go SDK binding", () => {
           op: "installation-self-heal-probe",
         }),
       );
-      expect(mockGenerateInstallationToken).toHaveBeenCalledWith(
+      expect(mockGenerateInstallationToken).toHaveBeenCalledWith("customer",
         STORED,
         expect.anything(),
       );
@@ -2530,7 +2536,7 @@ const EXPECTED_SA_ACCOUNTS = Array.from(
       await realSdkQueryFactory(makeArgs());
 
       // (a) token minted for the entitled OWNER install (existing :727 style)
-      expect(mockGenerateInstallationToken).toHaveBeenCalledWith(
+      expect(mockGenerateInstallationToken).toHaveBeenCalledWith("customer",
         OWNER,
         expect.anything(),
       );

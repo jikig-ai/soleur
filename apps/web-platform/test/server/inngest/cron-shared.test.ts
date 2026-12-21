@@ -1110,7 +1110,8 @@ describe("mintInstallationToken (least-privilege cron token)", () => {
     });
     expect(token).toBe("ghs_minted");
     expect(generateInstallationTokenSpy).toHaveBeenCalledTimes(1);
-    const [installationId, opts] = generateInstallationTokenSpy.mock.calls[0];
+    const [kind, installationId, opts] = generateInstallationTokenSpy.mock.calls[0];
+    expect(kind).toBe("ops");
     expect(installationId).toBe(424242);
     expect(opts).toMatchObject({
       minRemainingMs: 1000,
@@ -1125,7 +1126,8 @@ describe("mintInstallationToken (least-privilege cron token)", () => {
 
   it("an unscoped mint passes no permissions/repositories (full grant preserved for non-narrowed crons)", async () => {
     await mintInstallationToken({ tokenMinLifetimeMs: 2000 });
-    const [, opts] = generateInstallationTokenSpy.mock.calls[0];
+    const [kind, , opts] = generateInstallationTokenSpy.mock.calls[0];
+    expect(kind).toBe("ops");
     expect(opts.minRemainingMs).toBe(2000);
     expect(opts.permissions).toBeUndefined();
     expect(opts.repositories).toBeUndefined();

@@ -3,6 +3,7 @@ import {
   getInstallationAccount,
 } from "./github-app";
 import { mirrorSelfHealSkip } from "./cc-self-heal-observability";
+import { assertCustomerInstallationBound } from "./github/customer-bindings";
 import { reportSilentFallback } from "./observability";
 import { createChildLogger } from "./logger";
 
@@ -49,10 +50,12 @@ function parseConnectedOwner(repoUrl: string | null): string {
  * used the promoted one, producing a FALSE "workspace reclaimed — couldn't
  * restore" message for org repos a cold turn could recover (review finding).
  *
- * Entirely GitHub-App-JWT driven — NO Supabase service-role. Best-effort: any
- * probe failure keeps the stored install and never throws (mirrors to Sentry).
- * In every non-promotion branch the return equals the stored `installationId`,
- * so this NEVER widens access beyond what the stored install already had.
+ * Entirely GitHub-App-JWT driven — NO Supabase service-role. The STORED
+ * installation's binding is asserted before any account/owner probe; that typed
+ * refusal propagates and is never converted to a fallback. Only subsequent
+ * probe failures are best-effort: they keep the stored install and mirror to
+ * Sentry. In every non-promotion branch the return equals the stored
+ * `installationId`.
  */
 export async function resolveEffectiveInstallationId(args: {
   userId: string;
@@ -63,9 +66,13 @@ export async function resolveEffectiveInstallationId(args: {
   const connectedOwner = parseConnectedOwner(repoUrl);
   if (installationId === null || !connectedOwner) return installationId;
 
+  // Binding precedes every account/owner probe and stays outside the fail-soft
+  // catch so an unbound stored install cannot be laundered into a bound owner.
+  await assertCustomerInstallationBound(installationId);
+
   let effectiveInstallationId = installationId;
   try {
-    const storedAccount = await getInstallationAccount(installationId);
+    const storedAccount = await getInstallationAccount("customer", installationId);
     const alreadyCorrect =
       storedAccount.login.toLowerCase() === connectedOwner.toLowerCase();
     // `alreadyCorrect` is a no-op (stored install already owns the repo), NOT a
@@ -77,6 +84,7 @@ export async function resolveEffectiveInstallationId(args: {
         // Only derive the user's login from a personal (User) install.
         const { installationId: ownerInstall, outcome } =
           await findRepoOwnerInstallationForUser(
+            "customer",
             connectedOwner,
             storedAccount.login,
           );

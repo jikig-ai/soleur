@@ -475,7 +475,7 @@ describe("spawn order and outcome (R19)", () => {
     expect(isEgressChainLive(CID)).toBe(true);
     expect(egressChainStatus(CID)).toEqual({ generation: (out as { generation: number }).generation, state: "live", cause: null, stage: null });
     expect(world.mint).toHaveBeenCalledTimes(1);
-    expect(world.mint).toHaveBeenCalledWith(4242, { repositories: ["widgets"], allowlist: ["acme/widgets"], permissions: { contents: "write", metadata: "read" } });
+    expect(world.mint).toHaveBeenCalledWith("customer", 4242, { repositories: ["widgets"], allowlist: ["acme/widgets"], permissions: { contents: "write", metadata: "read" } });
   });
 
   it("the chain directory is <root>/<chainId>, 0700, on tmpfs, and every file in it is 0600", async () => {
@@ -1346,7 +1346,8 @@ describe("the production mint and revoke bindings (A15, test-design P2-1)", () =
     const inp = input(world, { permissions: BROKER_TOKEN_PERMISSIONS });
     expect(await settle(spawnEgressChain(inp, io))).toMatchObject({ ok: true });
     expect(vi.mocked(mintScopedInstallationToken)).toHaveBeenCalledTimes(1);
-    const [installationId, args] = vi.mocked(mintScopedInstallationToken).mock.calls[0];
+    const [kind, installationId, args] = vi.mocked(mintScopedInstallationToken).mock.calls[0];
+    expect(kind).toBe("customer");
     expect(installationId).toBe(4242);
     expect(args.permissions).toBe(BROKER_TOKEN_PERMISSIONS);
     expect(args).toEqual({ repositories: ["widgets"], allowlist: ["acme/widgets"], permissions: BROKER_TOKEN_PERMISSIONS });

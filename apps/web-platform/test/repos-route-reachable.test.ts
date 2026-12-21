@@ -5,6 +5,9 @@ const mockServiceFrom = vi.fn();
 const mockAdminGetUserById = vi.fn();
 const mockListInstallationRepos = vi.fn();
 const mockResolveReachable = vi.fn();
+const { mockFilterBoundInstallationIds } = vi.hoisted(() => ({
+  mockFilterBoundInstallationIds: vi.fn(),
+}));
 
 vi.mock("@/lib/supabase/server", () => ({
   createClient: async () => ({ auth: { getUser: mockGetUser } }),
@@ -23,12 +26,21 @@ vi.mock("@/server/reachable-installations", () => ({
   resolveReachableInstallationIds: (...args: unknown[]) =>
     mockResolveReachable(...args),
 }));
+vi.mock("@/server/github/customer-bindings", () => ({
+  filterBoundInstallationIds: mockFilterBoundInstallationIds,
+}));
+
 
 vi.mock("@/server/logger", () => ({
   default: { warn: vi.fn(), error: vi.fn(), info: vi.fn() },
+  createChildLogger: () => ({ warn: vi.fn(), error: vi.fn(), info: vi.fn() }),
 }));
 
 import { GET } from "../app/api/repo/repos/route";
+import {
+  INSTALLATION_NOT_BOUND_CODE,
+  INSTALLATION_NOT_BOUND_ERROR,
+} from "../lib/repo-connect-codes";
 
 function makeRepo(fullName: string) {
   return {
@@ -44,6 +56,9 @@ function makeRepo(fullName: string) {
 describe("GET /api/repo/repos — reachable installs", () => {
   beforeEach(() => {
     vi.resetAllMocks();
+    mockFilterBoundInstallationIds.mockImplementation(
+      async (ids: number[]) => ids,
+    );
     mockGetUser.mockResolvedValue({ data: { user: { id: "user-1" } } });
     // users.select(github_username).eq().single()
     mockServiceFrom.mockImplementation((table: string) => {
@@ -70,7 +85,7 @@ describe("GET /api/repo/repos — reachable installs", () => {
 
   test("T7: two reachable installs → repos aggregated + deduped by fullName", async () => {
     mockResolveReachable.mockResolvedValue([111, 122213433]);
-    mockListInstallationRepos.mockImplementation(async (id: number) =>
+    mockListInstallationRepos.mockImplementation(async (_kind: string, id: number) =>
       id === 111
         ? [makeRepo("deruelle/a"), makeRepo("org/shared")]
         : [makeRepo("org/shared"), makeRepo("jikig-ai/soleur")],
@@ -83,6 +98,21 @@ describe("GET /api/repo/repos — reachable installs", () => {
       .map((r: { fullName: string }) => r.fullName)
       .sort();
     expect(fullNames).toEqual(["deruelle/a", "jikig-ai/soleur", "org/shared"]);
+  });
+
+  test("an entirely unbound reachable set returns the typed refusal without listing repos", async () => {
+    mockResolveReachable.mockResolvedValue([111]);
+    mockFilterBoundInstallationIds.mockResolvedValue([]);
+    mockListInstallationRepos.mockResolvedValue([]);
+
+    const res = await GET(new Request("http://localhost/test"));
+
+    expect(res.status).toBe(403);
+    expect(await res.json()).toEqual({
+      error: INSTALLATION_NOT_BOUND_ERROR,
+      code: INSTALLATION_NOT_BOUND_CODE,
+    });
+    expect(mockListInstallationRepos).not.toHaveBeenCalled();
   });
 
   test("T8: reachable set empty → 400 (contract preserved)", async () => {

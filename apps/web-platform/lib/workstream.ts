@@ -520,16 +520,23 @@ export const INITIATED_BY_MARKER = {
   stripRegex: /<!--\s{0,64}soleur:initiated-by[\s\S]{0,200}?-->/g,
 } as const;
 
-/** True iff `login` is the Soleur GitHub-App bot for `botSlug` (case-insensitive
- *  `` `${botSlug}[bot]` ``). Biases to FALSE when the slug is empty/unresolved —
- *  a `login.endsWith("[bot]")` fallback would misclassify `dependabot[bot]` /
- *  `renovate[bot]` as Soleur, the exact confusion this feature removes. */
+/** Static App slugs used for bot attribution without a credential or network read. */
+export const SOLEUR_BOT_SLUGS = ["soleur-ai", "soleur-customer"] as const;
+
+export type BotSlugInput = string | readonly string[] | null | undefined;
+
+/** True iff `login` is one of the Soleur GitHub-App bot logins, case-insensitively.
+ *  Empty input biases to FALSE; no generic `[bot]` suffix heuristic is used. */
 export function isSoleurBotLogin(
   login: string | null | undefined,
-  botSlug: string | null | undefined,
+  botSlug: BotSlugInput,
 ): boolean {
   if (!login || !botSlug) return false;
-  return login.toLowerCase() === `${botSlug.toLowerCase()}[bot]`;
+  const slugs = typeof botSlug === "string" ? [botSlug] : botSlug;
+  const normalized = login.toLowerCase();
+  return slugs.some(
+    (slug) => slug && normalized === `${slug.toLowerCase()}[bot]`,
+  );
 }
 
 /** Extract the human initiator login from an issue body's marker, or null when
@@ -577,7 +584,7 @@ function loginInitials(login: string): string {
 export function deriveCreator(
   authorLogin: string | null | undefined,
   body: string | null | undefined,
-  botSlug: string | null | undefined,
+  botSlug: BotSlugInput,
 ): WorkstreamCreator | undefined {
   if (!authorLogin) return undefined;
   const isSoleur = isSoleurBotLogin(authorLogin, botSlug);
@@ -643,7 +650,7 @@ export function deriveRole(labels: string[]): WorkstreamRole | null {
  */
 export function githubIssueToWorkstreamIssue(
   input: BoardIssueInput,
-  botSlug?: string | null,
+  botSlug?: BotSlugInput,
 ): WorkstreamIssue {
   const user = deriveUser(input.assignees);
   const domains = input.labels.filter((l) => l.startsWith("domain/"));
