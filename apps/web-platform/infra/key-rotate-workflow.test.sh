@@ -11,8 +11,8 @@
 #   A. STATIC, on the PARSED workflow (parsed once to JSON, queried with jq; job conditions EVALUATED, never substring-matched).
 #   B. STATIC, on the script: type-checked sourced symbols, the override points, one Terraform chokepoint, the verdict-token set,
 #      a sha256 over the sourced bodies the script depends on, a credential-free --print-contract.
-#   C. BEHAVIOUR against stubs (gh, doppler, terraform, ssh-keygen, track.sh): every refusal rung, plan for all seven keys, rotate for
-#      the six rotatable keys, the H1 absent paths, post-state precedence, redeploy and notify, and the no-stream test (a stub terraform
+#   C. BEHAVIOUR against stubs (gh, doppler, terraform, ssh-keygen, track.sh): every refusal rung, plan for all eight keys, rotate for
+#      the eight rotatable keys, the H1 absent paths, post-state precedence, redeploy and notify, and the no-stream test (a stub terraform
 #      prints key-shaped strings on BOTH streams; every stream of every scenario is scanned and the scan count must equal the run count).
 #   D. MUTATIONS (Guard Contract 1-4): each guard is removed in a COPY and the scenario that depends on it must change from "stops" to
 #      "proceeds" (a guard no scenario can see is not a guard), plus harness rows. Guard 5 (table versus HCL) lives in
@@ -80,8 +80,8 @@ SYMBOL_SCALARS="KR_GATE_JQ KR_CHANGED KR_DTF_STANDIN KR_DTF_STANDIN_VERDICT"
 SOURCED_CALLED="kr_tf kr_init kr_cleanup kr_tf_prepare kr_scrub kr_gate_rows kr_gate_targets kr_gate_replaces kr_gate_want kr_inflight_check kr_chk_attempt kr_chk_quiet kr_summary kr_token_known kr_now kr_sleep kr_post_write_failure kr_dtf_standin"
 SOURCED_PIN="97d5686b29d33f74489eb6b8bef0f540e0e6edf7ca0000599ef1fbd8f5544223"
 OVERRIDES="kr_refuse kr_ok kr_print_contract main kr_chk_confirm kr_stop_sentence kr_post_write_stop kr_file_issue kr_verdict_recipe kr_converge_cmd kr_cmd_notify"
-KEYS="inngest_manual_trigger_secret_dev inngest_manual_trigger_secret_prd inngest_signing_key_dev inngest_event_key_dev kb_drift_ingest_signing_key egress_audit_ingest_token github_webhook_secret"
-ROTATABLE="inngest_manual_trigger_secret_dev inngest_manual_trigger_secret_prd inngest_signing_key_dev inngest_event_key_dev kb_drift_ingest_signing_key egress_audit_ingest_token github_webhook_secret"
+KEYS="inngest_manual_trigger_secret_dev inngest_manual_trigger_secret_prd inngest_signing_key_dev inngest_event_key_dev kb_drift_ingest_signing_key egress_audit_ingest_token github_webhook_secret customer_github_webhook_secret"
+ROTATABLE="inngest_manual_trigger_secret_dev inngest_manual_trigger_secret_prd inngest_signing_key_dev inngest_event_key_dev kb_drift_ingest_signing_key egress_audit_ingest_token github_webhook_secret customer_github_webhook_secret"
 # #11927 (ADR-317 Amendment 2026-12-05): the soleur/dev-only keys whose rotation skips the production fleet redeploy, in the
 # script's order; every other key redeploys (REDEPLOY_LIT is derived from the two literals, never from the script)
 NO_REDEPLOY_LIT="inngest_manual_trigger_secret_dev inngest_signing_key_dev inngest_event_key_dev"
@@ -94,8 +94,9 @@ inngest_event_key_dev|soleur|dev|INNGEST_EVENT_KEY
 kb_drift_ingest_signing_key|soleur|prd_kb_drift_walker|KB_DRIFT_INGEST_SIGNING_KEY
 kb_drift_ingest_signing_key|soleur|prd|KB_DRIFT_INGEST_SIGNING_KEY
 egress_audit_ingest_token|soleur|prd|EGRESS_AUDIT_INGEST_TOKEN
-github_webhook_secret|soleur|prd|GITHUB_APP_WEBHOOK_SECRET"
-# the four secrets that carry lifecycle.ignore_changes=[value] (their rows are replace-both); the other three update in place
+github_webhook_secret|soleur|prd|GITHUB_APP_WEBHOOK_SECRET
+customer_github_webhook_secret|soleur|prd|CUSTOMER_GITHUB_APP_WEBHOOK_SECRET"
+# the five doppler_secret rows that carry lifecycle.ignore_changes=[value] (replace-both); the other five update in place
 IGNORE_SET="doppler_secret.inngest_manual_trigger_secret_dev doppler_secret.inngest_manual_trigger_secret_prd doppler_secret.inngest_signing_key_dev doppler_secret.inngest_event_key_dev doppler_secret.egress_audit_ingest_token_previous"
 TOKENS="guard_ok ref_refused inputs_invalid actor_refused actor_not_owner rerun_refused confirm_mismatch quiet_window_missing approval_environment_unprotected webhook_patch_not_ready owner_step_open kb_drift_cron_window kb_drift_walker_in_flight run_in_flight run_list_unreadable redaction_coverage_unconfirmed credential_absent authorization_stale copy_unreadable partial_absent_state plan_ok plan_gate_refused replace_not_requested terraform_failed apply_failed post_hash_unreadable value_unchanged copies_differ rotated_redeploy_failed vector_restarted previous_not_cleared previous_not_staged owner_step_pending issue_unfiled rotate_ok rotate_ok_no_redeploy job_cancelled internal_error"
 # tokens only the SOURCED code emits (the script reaches them through kr_chk_attempt, kr_chk_quiet and kr_tf_prepare)
@@ -139,9 +140,10 @@ eq "A2 the push trigger is main-only and scoped to this file alone" "$(wqc '.on.
 eq "A3 the jobs are exactly guard, approve, apply, redeploy, clear, notify" "$(wqc '.jobs | keys')" '["apply","approve","clear","guard","notify","redeploy"]'
 eq "A4 every job carries an if: (its truth is EVALUATED in A20-A21, not matched as text)" "$(wqc '[.jobs[] | has("if")] | all')" 'true'
 eq "A5 the dispatch inputs are mode, key, confirm, quiet_window, webhook_patch_ready (no reason input)" "$(wqc '.on.workflow_dispatch.inputs | keys')" '["confirm","key","mode","quiet_window","webhook_patch_ready"]'
-eq "A6 mode is {plan, rotate} and key is the seven names, both required with no default" "$(wqc '.on.workflow_dispatch.inputs | [.mode.options, .key.options, .mode.required, .key.required, (.mode|has("default")), (.key|has("default"))]')" \
-  '[["plan","rotate"],["inngest_manual_trigger_secret_dev","inngest_manual_trigger_secret_prd","inngest_signing_key_dev","inngest_event_key_dev","kb_drift_ingest_signing_key","egress_audit_ingest_token","github_webhook_secret"],true,true,false,false]'
+eq "A6 mode is {plan, rotate} and key is the eight names, both required with no default" "$(wqc '.on.workflow_dispatch.inputs | [.mode.options, .key.options, .mode.required, .key.required, (.mode|has("default")), (.key|has("default"))]')" \
+  '[["plan","rotate"],["inngest_manual_trigger_secret_dev","inngest_manual_trigger_secret_prd","inngest_signing_key_dev","inngest_event_key_dev","kb_drift_ingest_signing_key","egress_audit_ingest_token","github_webhook_secret","customer_github_webhook_secret"],true,true,false,false]'
 eq "A7 quiet_window and webhook_patch_ready are booleans that default to false" "$(wqc '.on.workflow_dispatch.inputs | [.quiet_window, .webhook_patch_ready] | map([.type, .default])')" '[["boolean",false],["boolean",false]]'
+eq "A7b webhook_patch_ready covers both webhook keys and remains readiness, not authorization" "$(wq '.on.workflow_dispatch.inputs.webhook_patch_ready.description')" 'github_webhook_secret and customer_github_webhook_secret: the owner has the GitHub App private key and the update step at hand for use right after the redeploy. Readiness, not the authorization.'
 eq "A8 run-name starts with key-rotate (inngest-link-flip.sh Guard 3 keys on ^inngest-key-rotate plan)" "$(wq '."run-name"')" 'key-rotate ${{ inputs.mode }} ${{ inputs.key }}'
 check "A9 run-name does not match ^inngest-key-rotate" bash -c "! jq -e '.\"run-name\" | test(\"^inngest-key-rotate\")' '$TMP/wf.json'"
 eq "A10 workflow permissions are contents:read; each job widens only what it needs" "$(wqc '.permissions')" '{"contents":"read"}'
@@ -411,7 +413,7 @@ eq "B12 no Terraform stream file is ever printed: no cat/head/tail/tee/printf/ec
 eq "B13 dop''pler secrets get appears exactly once (the egress PREVIOUS feed's value capture, into a variable, never printed); the sha256-silent classification goes through the shared doppler-read.sh hash mode" "$(code_only "$BODY" | grep -c 'dop''pler secrets get')|$(code_only "$BODY" | grep -c 'doppler-read.sh\" hash')|$(code_only "$BODY" | grep -c 'dop''pler secrets get EGRESS_AUDIT_INGEST_TOKEN --plain --raw -p soleur -c prd')" '1|1|1'
 # gate table
 GATE_ROWS="$(env -i PATH="$PATH" bash -c 'source "$1"; printf "%s\n" "${KR_GATE_TABLE[@]}"' _ "$BODY")"
-eq "B14 the gate table has 16 rows: per key 1 phase-A row (random_id) plus 1 phase-B row per copy (kb_drift has 2 copies)" "$(wc -l <<<"$GATE_ROWS" | tr -d ' ')|$(grep -c '^A|' <<<"$GATE_ROWS")|$(grep -c '^B|' <<<"$GATE_ROWS")" '16|7|9'
+eq "B14 the gate table has 18 rows: per key 1 phase-A row (random_id) plus 1 phase-B row per copy (kb_drift has 2 copies)" "$(wc -l <<<"$GATE_ROWS" | tr -d ' ')|$(grep -c '^A|' <<<"$GATE_ROWS")|$(grep -c '^B|' <<<"$GATE_ROWS")" '18|8|10'
 ROWS_OK=0
 for k in $KEYS; do
   n="$(grep -c "^[AB]|$k|" <<<"$GATE_ROWS")"; want=$ROWS_OTHER; [[ "$k" == kb_drift_ingest_signing_key || "$k" == egress_audit_ingest_token ]] && want=$ROWS_KB
@@ -546,10 +548,10 @@ eq "B40c every KK_NO_REDEPLOY_KEYS member has at least one KK_COPIES row and eve
 nr_probe() { env -i PATH="$PATH" bash -c 'source "$1"; shift; for k in "$@"; do kk_no_redeploy "$k"; printf "%s=%s " "${k:-EMPTY}" "$?"; done' _ "$1" $KEYS "" inngest_manual_trigger_secret_dev_x; }
 NR_WANT="$(for k in $KEYS; do if grep -qw -- "$k" <<<"$NO_REDEPLOY_LIT"; then printf '%s=0 ' "$k"; else printf '%s=1 ' "$k"; fi; done)EMPTY=1 inngest_manual_trigger_secret_dev_x=1 "
 NR_GOT="$(nr_probe "$BODY")"
-eq "B40d kk_no_redeploy (sourced) over all seven keys, the empty string and a _x near-miss: exactly the three soleur/dev keys return 0 (a first-member-only or prefix check turns a field)" "$NR_GOT|$(grep -o '=0 ' <<<"$NR_GOT" | wc -l | tr -d ' ')" "$NR_WANT|3"
-# runbook parity: the keys the runbook's "The seven keys" table marks rotate_ok_no_redeploy are exactly the literal column (a 4th
+eq "B40d kk_no_redeploy (sourced) over all eight keys, the empty string and a _x near-miss: exactly the three soleur/dev keys return 0 (a first-member-only or prefix check turns a field)" "$NR_GOT|$(grep -o '=0 ' <<<"$NR_GOT" | wc -l | tr -d ' ')" "$NR_WANT|3"
+# runbook parity: the keys the runbook's "The eight keys" table marks rotate_ok_no_redeploy are exactly the literal column (a 4th
 # dev-only key added to the script and NO_REDEPLOY_LIT but not to the runbook table, or the reverse, turns this row)
-rb_nr_keys() { sed -n '/^## The seven keys/,/^## /p' "$1" | grep '^| `[a-z_]*` |' | grep -F '`rotate_ok_no_redeploy`' | sed -E 's/^\| `([a-z_]+)`.*/\1/' | sort | tr '\n' ' ' | sed 's/ $//'; }
+rb_nr_keys() { sed -n '/^## The eight keys/,/^## /p' "$1" | grep '^| `[a-z_]*` |' | grep -F '`rotate_ok_no_redeploy`' | sed -E 's/^\| `([a-z_]+)`.*/\1/' | sort | tr '\n' ' ' | sed 's/ $//'; }
 NR_SORTED="$(tr ' ' '\n' <<<"$NO_REDEPLOY_LIT" | sort | tr '\n' ' ' | sed 's/ $//')"
 eq "B40e the runbook key table marks exactly the NO_REDEPLOY_LIT keys rotate_ok_no_redeploy (and every other key's row does not)" "$(rb_nr_keys "$RUNBOOK")" "$NR_SORTED"
 sed '/^| `github_webhook_secret` |/ s/$/ `rotate_ok_no_redeploy`/' "$RUNBOOK" > "$TMP/runbook-mut3.md"
@@ -685,6 +687,7 @@ IGN="doppler_secret.inngest_manual_trigger_secret_dev doppler_secret.inngest_man
 parent_of() { case "$1" in
   doppler_secret.kb_drift_ingest_signing_key|doppler_secret.kb_drift_ingest_signing_key_app_runtime) echo random_id.kb_drift_ingest_signing_key ;;
   doppler_secret.github_app_webhook_secret) echo random_id.github_webhook_secret ;;
+  doppler_secret.customer_github_app_webhook_secret) echo random_id.customer_github_webhook_secret ;;
   doppler_secret.*) echo "random_id.${1#doppler_secret.}" ;;
 esac; }
 copy_of() { case "$1" in # address -> project_config_name (the file stem)
@@ -697,6 +700,7 @@ copy_of() { case "$1" in # address -> project_config_name (the file stem)
   doppler_secret.egress_audit_ingest_token) echo soleur_prd_EGRESS_AUDIT_INGEST_TOKEN ;;
   doppler_secret.egress_audit_ingest_token_previous) echo soleur_prd_EGRESS_AUDIT_INGEST_TOKEN_PREVIOUS ;;
   doppler_secret.github_app_webhook_secret) echo soleur_prd_GITHUB_APP_WEBHOOK_SECRET ;;
+  doppler_secret.customer_github_app_webhook_secret) echo soleur_prd_CUSTOMER_GITHUB_APP_WEBHOOK_SECRET ;;
 esac; }
 sub="$1"; shift
 # STRICT: exactly the modelled argv per subcommand (kr_tf_prepare, kk_gate_plan, kk_cmd_apply); anything else is refused and logged
@@ -1119,12 +1123,12 @@ fresh; set_state env_policies.json '{"count":2,"branch_policies":[{"id":1,"name"
 fresh; set_state env_policies.json '{"count":1,"branch_policies":[{"id":1,"name":"v1.0","type":"tag"}]}'; guard_row C2.12h "a deployment branch policy that admits a TAG instead of main" approval_environment_unprotected egress_audit_ingest_token
 fresh; set_state env_pol_api_rc 1; guard_row C2.12i "the deployment-branch-policies read fails (fail closed)" approval_environment_unprotected egress_audit_ingest_token
 fresh; set_state env_policies.json '{"count":0,"branch_policies":[]}'; guard_row C2.12j "an EMPTY branch policy list (main is not even allowed)" approval_environment_unprotected egress_audit_ingest_token
-for k in inngest_manual_trigger_secret_prd kb_drift_ingest_signing_key github_webhook_secret; do
+for k in inngest_manual_trigger_secret_prd kb_drift_ingest_signing_key github_webhook_secret customer_github_webhook_secret; do
   fresh; set_state env_protection.json '{"protection_rules":[]}'; guard_row C2.13 "$k on an unprotected key-rotate-approval environment (#11923)" approval_environment_unprotected "$k"
   fresh; run_g guard g_rotate "$k"; guard_pass && [[ "$(out_of run_redeploy)|$(grep -c 'KK_NO_REDEPLOY_KEYS' "$D/summary")" == "true|0" ]] && ok "C2.13b $k passes with the protected environment and redeploys (run_redeploy=true, no column line)" || bad "C2.13b $k refused: $(verdict_of) run_redeploy=$(out_of run_redeploy)"
 done
 for k in $NO_REDEPLOY_LIT; do fresh; run_g guard g_rotate "$k"; guard_pass && [[ "$(out_of run_redeploy)|$(grep -cF -- "$NR_SKIP_ROT" "$D/summary")" == "false|1" ]] && ok "C2.14 the dev key $k passes the live environment verify and skips the redeploy (run_redeploy=false, the column line)" || bad "C2.14 $k refused: $(verdict_of) run_redeploy=$(out_of run_redeploy)"; done
-eq "C2.14b the keys that redeploy (KEYS minus NO_REDEPLOY_LIT, both suite literals) are exactly the 4 the C2.12b and C2.13b rows assert run_redeploy=true on" "$(wc -w <<<"$REDEPLOY_LIT" | tr -d ' ')|$(tr ' ' '\n' <<<"$REDEPLOY_LIT" | sort | tr '\n' ' ')" "4|$(printf '%s\n' egress_audit_ingest_token inngest_manual_trigger_secret_prd kb_drift_ingest_signing_key github_webhook_secret | sort | tr '\n' ' ')"
+eq "C2.14b the keys that redeploy (KEYS minus NO_REDEPLOY_LIT, both suite literals) are exactly the 5 the C2.12b and C2.13b rows assert run_redeploy=true on" "$(wc -w <<<"$REDEPLOY_LIT" | tr -d ' ')|$(tr ' ' '\n' <<<"$REDEPLOY_LIT" | sort | tr '\n' ' ')" "5|$(printf '%s\n' egress_audit_ingest_token inngest_manual_trigger_secret_prd kb_drift_ingest_signing_key github_webhook_secret customer_github_webhook_secret | sort | tr '\n' ' ')"
 # the later rungs of the three gated keys are reached through a LIFTED tree (the one-line flag the #11923 PR flips)
 LIFT_BODY="$TMP/lift-key-rotate.sh"
 mutate_file() { # out-file src anchor replacement [func-name]: a landing-checked exact-once edit; prints nothing on success, a reason on failure
@@ -1154,7 +1158,13 @@ eq "B35b control: a copy with the flag flipped back to false violates the B35 pi
 fresh; run_g guard g_rotate github_webhook_secret; RT="$RT_LIFT" run_g guard g_rotate github_webhook_secret
 guard_pass && ok "C2.15 the lifted tree passes the approval rung (the flag is the only difference) for the webhook secret" || bad "C2.15 lifted tree: $(verdict_of)"
 fresh; RT="$RT_LIFT" guard_row C2.16 "github_webhook_secret without webhook_patch_ready" webhook_patch_not_ready github_webhook_secret INPUT_WEBHOOK_PATCH_READY=false
+fresh; RT="$RT_LIFT" guard_row C2.16c "customer_github_webhook_secret without webhook_patch_ready" webhook_patch_not_ready customer_github_webhook_secret INPUT_WEBHOOK_PATCH_READY=false
 fresh; printf '%s' '[{"title":"key-rotate github_webhook_secret owner_step_pending (run 8123)"}]' > "$D/state/issues_owner.json"; RT="$RT_LIFT" guard_row C2.17 "an open owner_step_pending issue for the webhook secret" owner_step_open github_webhook_secret
+fresh; printf '%s' '[{"title":"key-rotate customer_github_webhook_secret owner_step_pending (run 8123)"}]' > "$D/state/issues_owner.json"; RT="$RT_LIFT" guard_row C2.17c "an open owner_step_pending issue for the customer webhook secret" owner_step_open customer_github_webhook_secret
+fresh; printf '%s' '[{"title":"key-rotate github_webhook_secret owner_step_pending (run 8123)"}]' > "$D/state/issues_owner.json"; RT="$RT_LIFT" run_g guard g_rotate customer_github_webhook_secret
+guard_pass && ok "C2.18c the ops owner_step_pending title does NOT block the customer webhook rotate" || bad "C2.18c refused: $(verdict_of)"
+fresh; printf '%s' '[{"title":"key-rotate customer_github_webhook_secret owner_step_pending (run 8123)"}]' > "$D/state/issues_owner.json"; RT="$RT_LIFT" run_g guard g_rotate github_webhook_secret
+guard_pass && ok "C2.18d the customer owner_step_pending title does NOT block the ops webhook rotate" || bad "C2.18d refused: $(verdict_of)"
 fresh; printf '%s' '[{"number":5,"title":"key-rotate github_webhook_secret rotated_redeploy_failed (run 8123)"}]' > "$D/state/issues.json"; RT="$RT_LIFT" run_g guard g_rotate github_webhook_secret
 guard_pass && ok "C2.18 a rotated_redeploy_failed issue does NOT trigger owner_step_open (only the owner_step_pending label and title do)" || bad "C2.18 refused: $(verdict_of)"
 fresh; printf '%s' '[{"title":"key-rotate kb_drift_ingest_signing_key owner_step_pending (run 8123)"}]' > "$D/state/issues_owner.json"; RT="$RT_LIFT" run_g guard g_rotate github_webhook_secret
@@ -1194,10 +1204,10 @@ done
 for st in queued waiting pending requested; do
   fresh; set_state now "$(at 04:00:00)"; printf '%s' '[{"databaseId":5}]' > "$D/state/runs_kb-drift-walker.yml_${st}.json"; RT="$RT_LIFT" guard_row C2.22c "a kb-drift-walker run is ${st}" kb_drift_walker_in_flight "$KB"
 done
-# plan mode for all seven keys
+# plan mode for all eight keys
 for k in $KEYS; do fresh; run_g guard g_plan "$k"; guard_pass && ok "C2.27 plan guard for $k passes with the boolean report" || bad "C2.27 plan guard $k: $(verdict_of)"; done
 
-printf '\n=== C3. apply: plan mode for all seven keys, rotate for the six rotatable keys ===\n'
+printf '\n=== C3. apply: plan mode for all eight keys, rotate for the eight rotatable keys ===\n'
 copies_of() { grep "^$1|" <<<"$COPIES_LIT"; }
 snap_hashes() { local k="$1" p c n; while IFS='|' read -r _ p c n; do sha_of_copy "$p" "$c" "$n"; done < <(copies_of "$k") | tr '\n' ' '; }
 for k in $KEYS; do
@@ -1215,17 +1225,19 @@ fresh; run_g apply a_env rotate "$KB"
 eq "C3.3 kb_drift: both copies end equal (one apply)" "$(copy_val soleur prd_kb_drift_walker KB_DRIFT_INGEST_SIGNING_KEY | SHA256_OF)" "$(copy_val soleur prd KB_DRIFT_INGEST_SIGNING_KEY | SHA256_OF)"
 fresh; run_g apply a_env rotate inngest_signing_key_dev
 eq "C3.3b an inngest_* key replaces BOTH the random_id and the secret (the observed -replace list), a non-ignore key replaces the random_id only" "$(grep '^plan ' "$D/tf.log" | grep -oE 'R (random_id|doppler_secret)\.[a-z_]+' | wc -l | tr -d ' ')" '2'
-fresh; run_g apply a_env rotate github_webhook_secret
-eq "C3.3c github_webhook_secret: the plan replaces the random_id only (the secret updates in place, no absent window)" "$(grep '^plan ' "$D/tf.log" | grep -oE 'R (random_id|doppler_secret)\.[a-z_]+' | wc -l | tr -d ' ')" '1'
+for k in github_webhook_secret customer_github_webhook_secret; do
+  fresh; run_g apply a_env rotate "$k"
+  eq "C3.3c $k: the plan replaces the random_id only (the secret updates in place, no absent window)" "$(grep '^plan ' "$D/tf.log" | grep -oE 'R (random_id|doppler_secret)\.[a-z_]+' | wc -l | tr -d ' ')" '1'
+done
 fresh; run_g apply a_env rotate egress_audit_ingest_token
 eq "C3.4 egress_audit_ingest_token applies: the plan replaces the random_id AND the PREVIOUS row (2 -replace)" "$(grep '^plan ' "$D/tf.log" | grep -oE 'R (random_id|doppler_secret)\.[a-z_]+' | wc -l | tr -d ' ')|$RC|$(tfapplied)" '2|0|1'
 eq "C3.4aa apply-A staged the old CURRENT into PREVIOUS (the CURRENT+PREVIOUS grace window)" "$(cat "$D/state/copy_soleur_prd_EGRESS_AUDIT_INGEST_TOKEN_PREVIOUS")" "$(cat "$D/state/old_soleur_prd_EGRESS_AUDIT_INGEST_TOKEN")"
-for k in inngest_manual_trigger_secret_prd $KB github_webhook_secret egress_audit_ingest_token; do
+for k in inngest_manual_trigger_secret_prd $KB github_webhook_secret customer_github_webhook_secret egress_audit_ingest_token; do
   fresh; set_state env_protection.json '{"protection_rules":[]}'; run_g apply a_env rotate "$k"
   eq "C3.4b $k: approval_environment_unprotected is repeated at apply on the REAL tree (defense in depth), no Terraform call, no write_started" "$RC|$(verdict_of)|$(nlog "$D/tf.log" .)|$(out_of write_started)|$(refusals)" '1|approval_environment_unprotected|0||0'
 done
 fresh; run_g apply a_env rotate tunnel_secret
-eq "C3.4c kk_valid_inputs at apply: a key outside the seven (an API dispatch bypasses the choice list) refuses inputs_invalid before any Terraform call" "$RC|$(verdict_of)|$(nlog "$D/tf.log" .)" '1|inputs_invalid|0'
+eq "C3.4c kk_valid_inputs at apply: a key outside the eight (an API dispatch bypasses the choice list) refuses inputs_invalid before any Terraform call" "$RC|$(verdict_of)|$(nlog "$D/tf.log" .)" '1|inputs_invalid|0'
 fresh; run_g apply a_env apply "$DEVK"
 eq "C3.4d kk_valid_inputs at apply: a mode outside {plan, rotate} refuses inputs_invalid before any Terraform call" "$RC|$(verdict_of)|$(nlog "$D/tf.log" .)" '1|inputs_invalid|0'
 # pre-write refusals at the first act of apply
@@ -1351,7 +1363,7 @@ eq "C4.17b the same absent state in plan mode proceeds to plan_ok" "$(verdict_of
 fresh; rm -f "$D/state/copy_soleur_prd_KB_DRIFT_INGEST_SIGNING_KEY"; run_g apply a_env rotate "$KB"
 eq "C4.18 kb_drift with ONE copy absent: partial_absent_state, urgent, nothing applied, no Terraform call" "$RC|$(verdict_of)|$(tfapplied)|$(grep -c 'URGENT' <<<"$OUT")" '1|partial_absent_state|0|1'
 eq "C4.18b M8 mixed copies: the refusal says to recreate the missing copy in Doppler and never says to run the recovery rotate now (a rotate refuses identically)" "$(grep -c 'recreate the missing copy in Doppler' <<<"$OUT")|$(grep -c 'recovery rotate' <<<"$OUT")" '1|0'
-for pair in "$KB|$R1" "github_webhook_secret|random_id.github_webhook_secret"; do
+for pair in "$KB|$R1" "github_webhook_secret|random_id.github_webhook_secret" "customer_github_webhook_secret|random_id.customer_github_webhook_secret"; do
   IFS='|' read -r k r <<<"$pair"; fresh; touch_state "state_absent_$r"; run_g apply a_env rotate "$k"
   eq "C4.18c M8 $k: a lost random_id state entry while the copies are PRESENT (the copies update in place) is a recoverable bare create, not a permanent plan_gate_refused" "$RC|$(tfapplied)|$(refusals)" '0|1|0'
 done
@@ -1439,11 +1451,12 @@ eq "C5.6c apply_failed with an unchanged copy is still apply_failed (not value_u
 fresh; touch_state apply_noeffect; touch_state "apply_dropcopy_doppler_secret.$DEVK"; run_g apply a_env rotate "$DEVK"
 eq "C5.6d precedence: an absent copy outranks an unchanged one (partial_absent_state before value_unchanged)" "$(verdict_of)" 'partial_absent_state'
 eq "C5.6e M8 a single-copy key with its copy absent: the recovery rotate IS the way out and the sentence says so; it never claims no consumer is affected" "$(grep -c 'run the recovery rotate now' <<<"$OUT")|$(grep -c 'No production consumer' <<<"$OUT")" '1|0'
-declare -A CONSEQ=([inngest_manual_trigger_secret_dev]='no production container reads soleur/dev' [inngest_manual_trigger_secret_prd]='old containers answer 401 on /api/internal' [inngest_signing_key_dev]='a dev server started while the copy is absent' [inngest_event_key_dev]='a dev server started while the copy is absent' [kb_drift_ingest_signing_key]='03:00 UTC kb-drift walker run is rejected' [github_webhook_secret]='GitHub does not retry' [egress_audit_ingest_token]='still accepts the old token through PREVIOUS')
+declare -A CONSEQ=([inngest_manual_trigger_secret_dev]='no production container reads soleur/dev' [inngest_manual_trigger_secret_prd]='old containers answer 401 on /api/internal' [inngest_signing_key_dev]='a dev server started while the copy is absent' [inngest_event_key_dev]='a dev server started while the copy is absent' [kb_drift_ingest_signing_key]='03:00 UTC kb-drift walker run is rejected' [github_webhook_secret]='GitHub does not retry' [customer_github_webhook_secret]='GitHub does not retry' [egress_audit_ingest_token]='still accepts the old token through PREVIOUS')
 for k in $ROTATABLE; do
   fresh; set_state apply_rc 1; run_g apply a_env rotate "$k"
-  eq "C5.7 M1+M3 $k: the apply_failed stop sentence keeps confirm=ROTATE-<KEY>-YYYY-MM-DD intact (the command is appended after the scrub), carries no <token-redacted>, names this key's consequence and never claims no consumer is affected" \
-    "$(grep -c -- "confirm=ROTATE-$(UPPER "$k")-YYYY-MM-DD" <<<"$OUT")|$(grep -c 'token-redacted' <<<"$OUT")|$(grep -c -- "${CONSEQ[$k]}" <<<"$OUT")|$(grep -c 'No production consumer' <<<"$OUT")" '1|0|1|0'
+  want_patch=0; [[ "$k" == github_webhook_secret || "$k" == customer_github_webhook_secret ]] && want_patch=1
+  eq "C5.7 M1+M3 $k: the apply_failed stop sentence keeps confirm=ROTATE-<KEY>-YYYY-MM-DD intact (the command is appended after the scrub), carries no <token-redacted>, names this key's consequence, never claims no consumer is affected, and attests webhook_patch_ready exactly for the two webhook keys" \
+    "$(grep -c -- "confirm=ROTATE-$(UPPER "$k")-YYYY-MM-DD" <<<"$OUT")|$(grep -c 'token-redacted' <<<"$OUT")|$(grep -c -- "${CONSEQ[$k]}" <<<"$OUT")|$(grep -c 'No production consumer' <<<"$OUT")|$(grep -c -- '-f webhook_patch_ready=true' <<<"$OUT")" "1|0|1|0|$want_patch"
 done
 
 printf '\n=== C6. redeploy: three steps ===\n'
@@ -1464,7 +1477,7 @@ eq "C6.3e R1: an unreadable run list is waited on too, then refused (reason run_
 fresh; run_script "redeploy recheck" EFF_MODE=plan "EFF_KEY=$DEVK" GH_TOKEN=ghs_fixture
 eq "C6.3f the redeploy re-checks run for rotate only: EFF_MODE=plan is internal_error, never a pass" "$RC|$(verdict_of)" '1|internal_error'
 fresh; run_script "redeploy recheck" EFF_MODE=rotate EFF_KEY=tunnel_secret GH_TOKEN=ghs_fixture
-eq "C6.3g the redeploy re-checks validate the key: a key outside the seven is inputs_invalid" "$RC|$(verdict_of)" '1|inputs_invalid'
+eq "C6.3g the redeploy re-checks validate the key: a key outside the eight is inputs_invalid" "$RC|$(verdict_of)" '1|inputs_invalid'
 fresh; printf '%s' '[{"databaseId":8000}]' > "$D/state/runs_key-rotate.yml_queued.json"; run_g "redeploy recheck" r_env "$DEVK"
 eq "C6.3b an earlier key-rotate.yml run at the redeploy start: rotated_redeploy_failed" "$(verdict_of)" 'rotated_redeploy_failed'
 for t in 01:36:00 02:50:00 03:10:00; do
@@ -1491,8 +1504,13 @@ eq "C6.9c verdict: a cancelled track step is rotated_redeploy_failed" "$(verdict
 fresh; run_g "redeploy verdict" v_env github_webhook_secret
 eq "C6.10 github_webhook_secret after a good redeploy: owner_step_pending, NON-success, one owner action, neutral wording, no rotate_ok" "$RC|$(verdict_of)|$(grep -c 'rotate_ok' <<<"$OUT")|$(grep -c 'update the GitHub App webhook secret' <<<"$OUT")" '1|owner_step_pending|0|1'
 eq "C6.10b M4 owner_step_pending carries the single owner action and NO re-dispatch command (a re-dispatch would be refused: owner_step_open)" "$(grep -c 'gh workflow run' <<<"$OUT")|$(grep -c 'Read the verdict' <<<"$OUT")|$(grep -c 'Re-dispatching' <<<"$OUT")" '0|1|0'
+fresh; run_g "redeploy verdict" v_env customer_github_webhook_secret
+eq "C6.10c customer_github_webhook_secret after a good redeploy: owner_step_pending names the exact webhook-align command and redeliver failed deliveries, not the ops owner text or rotate_ok" "$RC|$(verdict_of)|$(grep -c 'rotate_ok' <<<"$OUT")|$(grep -cF 'bash scripts/bootstrap-customer-github-app.sh --stage webhook-align' <<<"$OUT")|$(grep -cF 'redeliver failed deliveries' <<<"$OUT")|$(grep -c 'Owner step: update the GitHub App webhook secret' <<<"$OUT")" '1|owner_step_pending|0|1|1|0'
+eq "C6.10d M4 the customer owner_step_pending carries its single owner action and NO re-dispatch command" "$(grep -c 'gh workflow run' <<<"$OUT")|$(grep -c 'Read the verdict' <<<"$OUT")|$(grep -c 'Re-dispatching' <<<"$OUT")" '0|1|0'
 fresh; run_g "redeploy verdict" v_env github_webhook_secret success failure
 eq "C6.11 github_webhook_secret after a failed redeploy: the stop sentence says not to update the webhook secret yet" "$RC|$(verdict_of)|$(grep -c 'Do NOT update the GitHub App webhook secret' <<<"$OUT")" '1|rotated_redeploy_failed|1'
+fresh; run_g "redeploy verdict" v_env customer_github_webhook_secret success failure
+eq "C6.11c customer_github_webhook_secret after a failed redeploy: the stop sentence says not to update the webhook secret yet" "$RC|$(verdict_of)|$(grep -c 'Do NOT update the GitHub App webhook secret' <<<"$OUT")" '1|rotated_redeploy_failed|1'
 fresh; run_g "redeploy verdict" v_env kb_drift_ingest_signing_key success failure
 eq "C6.12 kb_drift redeploy failure names the 03:00 UTC walker consequence" "$(grep -c '03:00 UTC' <<<"$OUT")" '1'
 fresh; run_g "redeploy verdict" v_env inngest_manual_trigger_secret_prd success failure
@@ -1536,6 +1554,8 @@ nrow C7.6 "partial_absent_state before any write still files the urgent issue" "
 nrow C7.7 "a good apply and a failed redeploy: files rotated_redeploy_failed" "key-rotate $DEVK rotated_redeploy_failed (run 9001)" "$DEVK" rotate success true "" failure rotated_redeploy_failed
 nrow_cc C7.8 "a good apply and a redeploy with no verdict (cancelled): job_cancelled, neutral; exit 0 (the cancelled redeploy is the upstream red, F3 does not fire)" "key-rotate $DEVK job_cancelled (run 9001);" "" 0 "" "$DEVK" success true "" cancelled ""
 nrow C7.9 "github_webhook_secret after a good redeploy: files owner_step_pending" "key-rotate github_webhook_secret owner_step_pending (run 9001)" github_webhook_secret rotate success true "" failure owner_step_pending
+nrow C7.9b "customer_github_webhook_secret after a good redeploy: files owner_step_pending" "key-rotate customer_github_webhook_secret owner_step_pending (run 9001)" customer_github_webhook_secret rotate success true "" failure owner_step_pending
+eq "C7.9c the customer owner_step_pending issue names webhook-align and redeliver failed deliveries, with no re-dispatch command" "$(grep -cF 'bash scripts/bootstrap-customer-github-app.sh --stage webhook-align' "$D/issue_body_1.md")|$(grep -cF 'redeliver failed deliveries' "$D/issue_body_1.md")|$(grep -c 'gh workflow run' "$D/issue_body_1.md")" '1|1|0'
 nrow C7.10 "plan mode files nothing" none "$DEVK" plan failure true apply_failed skipped ""
 fresh; run_g notify n_env github_webhook_secret rotate success true "" failure owner_step_pending
 eq "C7.11 the owner_step_pending issue carries BOTH labels; the other issues carry action-required only" "$(cat "$D/issues_created.log")" 'key-rotate github_webhook_secret owner_step_pending (run 9001) | labels: action-required owner_step_pending'
@@ -1565,6 +1585,8 @@ fresh; set_state issue_list_rc 1; run_g notify n_env "$DEVK" rotate failure true
 eq "C7.14d a failing open-issue listing: issue_unfiled" "$(verdict_of)" 'issue_unfiled'
 fresh; run_g notify n_env github_webhook_secret rotate success true "" cancelled ""
 eq "C7.15 the neutral text when the redeploy verdict is missing: check the run, do not update the GitHub App webhook secret until the verdict is read" "$(grep -c 'do not update the GitHub App webhook secret until you have read the verdict' "$D"/issue_body_1.md)" '1'
+fresh; run_g notify n_env customer_github_webhook_secret rotate success true "" cancelled ""
+eq "C7.15c the customer cancelled-redeploy issue carries the same neutral do-not-update warning" "$(grep -c 'do not update the GitHub App webhook secret until you have read the verdict' "$D"/issue_body_1.md)" '1'
 fresh; printf '%s' "[{\"number\":11,\"title\":\"key-rotate $DEVK apply_failed (run 8000)\"},{\"number\":12,\"title\":\"key-rotate $DEVK owner_step_pending (run 8001)\"},{\"number\":13,\"title\":\"key-rotate $KB apply_failed (run 8002)\"},{\"number\":14,\"title\":\"unrelated\"},{\"number\":15,\"title\":\"key-rotate $DEVK apply_failed (run 9500)\"},{\"number\":16,\"title\":\"key-rotate $DEVK apply_failed (run 9001)\"}]" > "$D/state/issues.json"
 run_g notify n_env "$DEVK" rotate success true "" success rotate_ok
 eq "C7.16 on rotate_ok the key's EARLIER open key-rotate issues (run number below this run's 9001) are closed; a LATER run's issue (9500), this run's own number, an owner_step_pending issue, another key's issue and an unrelated issue are not (N2)" "$(sort "$D/issues_closed.log" | tr '\n' ' ')|$(nlog "$D/issues_created.log" .)" '11 |0'
@@ -1576,7 +1598,8 @@ fresh; printf '%s' "$WH_ISSUES" > "$D/state/issues.json"; set_state issue_close_
 eq "C7.16c M5 a failed gh issue close prints a ::warning:: per issue and does not fail the job" "$RC|$(grep -c '::warning::key-rotate: could not close earlier issue #11' <<<"$OUT")" '0|1'
 for k in $ROTATABLE; do
   fresh; run_g notify n_env "$k" rotate failure true apply_failed skipped ""
-  eq "C7.17 M1 $k: the action-required issue body keeps confirm=ROTATE-<KEY>-YYYY-MM-DD intact (appended after the scrub) and carries no <token-redacted>" "$(grep -c -- "confirm=ROTATE-$(UPPER "$k")-YYYY-MM-DD" "$D/issue_body_1.md")|$(grep -c 'token-redacted' "$D/issue_body_1.md")" '1|0'
+  want_patch=0; [[ "$k" == github_webhook_secret || "$k" == customer_github_webhook_secret ]] && want_patch=1
+  eq "C7.17 M1 $k: the action-required issue body keeps confirm=ROTATE-<KEY>-YYYY-MM-DD intact (appended after the scrub), carries no <token-redacted>, and attests webhook_patch_ready exactly for the two webhook keys" "$(grep -c -- "confirm=ROTATE-$(UPPER "$k")-YYYY-MM-DD" "$D/issue_body_1.md")|$(grep -c 'token-redacted' "$D/issue_body_1.md")|$(grep -c -- '-f webhook_patch_ready=true' "$D/issue_body_1.md")" "1|0|$want_patch"
 done
 fresh; run_g notify n_env "$WHK" rotate success true "" failure owner_step_pending
 eq "C7.17b M4 the owner_step_pending issue body names the single owner action and carries no re-dispatch command" "$(grep -c 'Owner step: update the GitHub App webhook secret' "$D/issue_body_1.md")|$(grep -c 'gh workflow run' "$D/issue_body_1.md")" '1|0'
@@ -1874,7 +1897,7 @@ sc_owner_open() { fresh; st_owner_open; mapfile -t _b < <(g_rotate github_webhoo
 sc_label_missing() { fresh; printf '%s' '[{"name":"action-required"}]' > "$D/state/labels.json"; mapfile -t _b < <(g_rotate github_webhook_secret); run_script guard "${_b[@]}"; v; }
 real="$(RT="$RT_LIFT"; sc_owner_open)|$(RT="$RT_LIFT"; sc_label_missing)"
 eq "D3.9-pre (lifted tree) the owner_step_open scenarios stop" "$real" 'owner_step_open|owner_step_open'
-mt mo body $'  [[ "$key" == github_webhook_secret ]] && { kk_check owner_step_clear kk_chk_owner_step || { kk_guard_report; return 1; }; }\n' '' && { real="$(RT="$RT_LIFT"; sc_owner_open)"; mut="$(RT="$MT_TREE"; sc_owner_open)"; [[ "$real" == owner_step_open && "$mut" == guard_ok ]] && ok "D3.9a delete owner_step_open: a github rotate with the owner step open proceeds" || bad "D3.9a owner_step_open" "real='$real' mut='$mut'"; }
+mt mo body $'  [[ "$key" == github_webhook_secret || "$key" == customer_github_webhook_secret ]] && { kk_check owner_step_clear kk_chk_owner_step || { kk_guard_report; return 1; }; }\n' '' && { real="$(RT="$RT_LIFT"; sc_owner_open)"; mut="$(RT="$MT_TREE"; sc_owner_open)"; [[ "$real" == owner_step_open && "$mut" == guard_ok ]] && ok "D3.9a delete owner_step_open: a github rotate with the owner step open proceeds" || bad "D3.9a owner_step_open" "real='$real' mut='$mut'"; }
 mt ml body $'  if ! jq -e \'any(.[]; .name == "owner_step_pending")\' <<<"$labels" >/dev/null 2>&1; then' '  if false; then' && { real="$(RT="$RT_LIFT"; sc_label_missing)"; mut="$(RT="$MT_TREE"; sc_label_missing)"; [[ "$real" == owner_step_open && "$mut" == guard_ok ]] && ok "D3.9b delete the label-exists check: a missing label proceeds" || bad "D3.9b label" "real='$real' mut='$mut'"; }
 BASE_BODY=""
 BASE_BODY="$LIFT_BODY"
@@ -1924,7 +1947,7 @@ BASE_BODY=""; BASE_SIB=""
 sc_apply_nolift() { NOLIFT=1 sc_apply "$1" st_none; }
 M D5.1 "M7 neuter kk_chk_approval's live verify (it passes unconditionally): an unprotected env proceeds at the guard" "sc_guard_unprot inngest_manual_trigger_secret_prd" body approval_environment_unprotected guard_ok $'kk_chk_approval() {\n  local out pol\n' $'kk_chk_approval() {\n  return 0\n  local out pol\n' kk_chk_approval
 sc_apply_badkey() { fresh; mapfile -t _e < <(a_env rotate tunnel_secret); run_script apply "${_e[@]}"; a_out; }
-M D5.2 "M2 remove kk_valid_inputs at apply (an API dispatch bypasses the choice list): a key outside the seven reaches the plan" "sc_apply_badkey" body inputs_invalid plan_gate_refused $'  kk_valid_inputs "$mode" "$key" || return 1\n  kr_init || return 1\n  if [[ "$mode" == rotate ]]; then\n    kk_require_attempt || return 1' $'  kr_init || return 1\n  if [[ "$mode" == rotate ]]; then\n    kk_require_attempt || return 1' kk_cmd_apply
+M D5.2 "M2 remove kk_valid_inputs at apply (an API dispatch bypasses the choice list): a key outside the eight reaches the plan" "sc_apply_badkey" body inputs_invalid plan_gate_refused $'  kk_valid_inputs "$mode" "$key" || return 1\n  kr_init || return 1\n  if [[ "$mode" == rotate ]]; then\n    kk_require_attempt || return 1' $'  kr_init || return 1\n  if [[ "$mode" == rotate ]]; then\n    kk_require_attempt || return 1' kk_cmd_apply
 M D5.3 "M2 remove the EFF_MODE==rotate check at the redeploy re-checks: plan passes as if it were a rotate" "sc_redeploy_recheck $DEVK NONE EFF_MODE=plan" body internal_error passed $'  [[ "${EFF_MODE:-}" == rotate ]] || { kr_refuse internal_error "redeploy runs for rotate only"; return 1; }\n' ''
 sc_roster() { fresh; run_script "redeploy track" 'WEB_HOST_PRIVATE_IPS=10.0.1.10,10.0.1.11;x'; printf 'track=%s' "$(nlog "$D/track.log" .)"; }
 M D5.4 "M2 drop the end anchor of the roster pattern: a roster with a trailing non-address calls track.sh" "sc_roster" body "track=0" "track=1" $'=~ ^[0-9.]+(,[0-9.]+)*$ ]] \\\n    || { kk_say "WEB_HOST_PRIVATE_IPS is unset or malformed; a single-host redeploy' $'=~ ^[0-9.]+(,[0-9.]+)* ]] \\\n    || { kk_say "WEB_HOST_PRIVATE_IPS is unset or malformed; a single-host redeploy' kk_redeploy_track
@@ -2157,7 +2180,7 @@ mut_ok "$TMP/m/swap.body" "$BODY" 'KK_SWAP_MEMBER_WORKFLOWS=(web-platform-releas
 tail_of() { env -i PATH="$PATH" bash -c 'source "$1"; EFF_KEY="$2"; INPUT_KEY="$3"; KR_VERDICT=apply_failed; GITHUB_RUN_ID=77; kk_stop_tail' _ "$1" "$2" "$3" 2>&1; }
 n5_probe() { echo "$(tail_of "$1" "" inngest_signing_key_dev | grep -o -- '-f key=[^ ]*' | head -1)|$(tail_of "$1" 'x::evil' "" | grep -o -- '-f key=[^ ]*' | head -1)|$(tail_of "$1" inngest_signing_key_dev "" | grep -o -- '-f key=[^ ]*' | head -1)|$(tail_of "$1" "" 'evil::$(id) abc' | grep -c 'evil')"; }
 N5_WANT='-f key=<key>|-f key=<key>|-f key=inngest_signing_key_dev|0'
-eq "D6.6 N5 the stop tail never falls back to INPUT_KEY and prints <key> for anything outside the seven names (a valid INPUT_KEY with an empty EFF_KEY, an invalid EFF_KEY, a valid EFF_KEY, and a hostile INPUT_KEY)" "$(n5_probe "$BODY")" "$N5_WANT"
+eq "D6.6 N5 the stop tail never falls back to INPUT_KEY and prints <key> for anything outside the eight names (a valid INPUT_KEY with an empty EFF_KEY, an invalid EFF_KEY, a valid EFF_KEY, and a hostile INPUT_KEY)" "$(n5_probe "$BODY")" "$N5_WANT"
 mut_ok "$TMP/m/n5a.body" "$BODY" '  local k="${EFF_KEY:-}" v ok=1 extra=""' '  local k="${EFF_KEY:-${INPUT_KEY:-<key>}}" v ok=1 extra=""' && eq "D6.6a mutant: the INPUT_KEY fallback restored is seen" "$([[ "$(n5_probe "$(ptree n5a "$TMP/m/n5a.body")")" != "$N5_WANT" ]] && echo differs)" 'differs'
 mut_ok "$TMP/m/n5b.body" "$BODY" '  [[ "$ok" == 0 ]] || k="<key>"' '  :' && eq "D6.6b mutant: the list validation removed is seen" "$([[ "$(n5_probe "$(ptree n5b "$TMP/m/n5b.body")")" != "$N5_WANT" ]] && echo differs)" 'differs'
 
@@ -2248,7 +2271,7 @@ eq "D9.4 N10 every run on a non-mutant tree, section D included, is free of fake
 [[ -z "$MUT_FAIL" ]] && ok "D9.3 every mutation landed (exactly-once anchor, bash -n, inside the target function)" || bad "D9.3 mutations that did not land" "$MUT_FAIL"
 
 printf '\n=== %d passed, %d failed ===\n' "$PASS" "$FAIL"
-FLOOR=690
+FLOOR=711
 if (( PASS + FAIL < FLOOR )); then
   printf 'FAIL ANTI-VACUITY: %d assertions ran, floor is %d\n' $((PASS + FAIL)) "$FLOOR" >&2
   exit 1

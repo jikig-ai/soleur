@@ -131,6 +131,16 @@ vi.mock("../server/observability", () => ({
   reportSilentFallbackWarning: vi.fn(),
 }));
 
+vi.mock("../server/workspace-binding-gate", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../server/workspace-binding-gate")>()),
+  assertActiveWorkspaceBound: vi.fn(async () => {}),
+}));
+
+vi.mock("@/server/github/customer-bindings", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/server/github/customer-bindings")>()),
+  assertCustomerInstallationBound: vi.fn(async () => {}),
+}));
+
 import { startAgentSession } from "../server/agent-runner";
 import { CREDENTIALS_PROMPT_DIRECTIVE } from "../server/soleur-go-runner";
 import { AGENT_AUTH_ENV_VARS, deriveOpencodeCredentialEnvVars } from "../server/agent-auth-env-vars";

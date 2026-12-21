@@ -1917,6 +1917,17 @@
 "id": "1c618krbm4m37",
 "title": "Art. 17 erasure of the user's bare repo over the REMOVE key's forced command (git-data-remove.sh), reached from account deletion (the API route and the agent's account tool, both via server/account-delete.ts); NOT gated on GIT_DATA_STORE_ENABLED, so a repo left by a flag-on window is still erased. Host key pinned (ADR-237); an absent or malformed pin returns `unconfigured` without dialing (#5914)"
 },
+"1cyi1mel5rnr9": {
+"technology": "HTTPS/REST",
+"source": {
+"model": "platform.webapp.api"
+},
+"target": {
+"model": "github"
+},
+"id": "1cyi1mel5rnr9",
+"title": "Repo connect (setup, create, install and detect routes; workspace-sync-health backfill): covering-installation lookup, installation details, the connecting user's repository permission and org membership, via the accepted Customer GitHub App (CUSTOMER_GITHUB_APP_*; App JWT + installation token). ADR-350 (accepted): customer calls use appKind customer and assert the DOGFOOD_ACCOUNT_IDS binding gate before ownership verification or workspace writes; install/setup order is identity → binding → ownership, and no customer path falls back to soleur-ai (GITHUB_APP_*)"
+},
 "1d3me9ksz1bvh": {
 "technology": "gh CLI (HTTPS)",
 "source": {
@@ -2025,6 +2036,17 @@
 "id": "1gpyh0umep7aw",
 "title": "claude plugin marketplace add jikig-ai/soleur-marketplace — fetches the manifest only (~39 KB, ~13s)"
 },
+"1gtk85ycvvsgo": {
+"technology": "HTTPS webhook (HMAC-SHA256)",
+"source": {
+"model": "github"
+},
+"target": {
+"model": "platform.webapp.api"
+},
+"id": "1gtk85ycvvsgo",
+"title": "Customer webhook ingress (ADR-350, accepted): POST /api/webhooks/github-customer verifies the exact bounded body using CUSTOMER_GITHUB_APP_WEBHOOK_SECRET HMAC-SHA256 and refuses equal customer/ops secrets; subscribed-event and DOGFOOD_ACCOUNT_IDS owner-id filters run before assertCustomerInstallationBound, which must pass before createServiceClient, any DB read/write, processed_github_events dedup, or Inngest dispatch. Unbound/unknown deliveries are acknowledged and dropped. The separate ops POST /api/webhooks/github verifies GITHUB_APP_WEBHOOK_SECRET and drops every delivery without payload parsing, DB, dedup, or Inngest work."
+},
 "1hqe3x15cq7z6": {
 "technology": "HTTPS (flagsmith-nodejs, edge API)",
 "source": {
@@ -2079,17 +2101,6 @@
 "id": "1jfrvosmjjtgy",
 "title": "Reads context_queries artifacts (skill-scoped injection)"
 },
-"1kn92nzlhfuo7": {
-"technology": "HTTPS/REST",
-"source": {
-"model": "platform.webapp.api"
-},
-"target": {
-"model": "github"
-},
-"id": "1kn92nzlhfuo7",
-"title": "Repo connect (setup, create, install and detect routes; workspace-sync-health backfill): covering-installation lookup, installation details, the connecting user's repository permission and org membership, via the soleur-ai GitHub App (GITHUB_APP_*; App JWT + installation token). ADR-350 (adopting) moves these customer-repository calls to the separate Customer GitHub App once adopted"
-},
 "1l1gtz1pvduj9": {
 "technology": "HTTPS",
 "source": {
@@ -2133,17 +2144,6 @@
 },
 "id": "1mdu5fywiy7vj",
 "title": "Auth and data. Includes the member egress-audit read path (#9545 PR2, ADR-288 amendment 2026-10-26): the server-rendered Scope Grants audit page calls the get_egress_audit_window_summary RPC and the card hint calls the get_egress_audit_summary RPC, through the signed-in member's cookie client over workspace_egress_audit_rollup. Authenticated workspace members only (membership and jti-denylist checks in the function body); no member SELECT policy, no table grant, no HTTP route; best-effort minimum counts over a 24-hour, 7-day or 30-day window (default 30 days)"
-},
-"1mg8k50sc6cmo": {
-"technology": "HTTPS (REST + GraphQL)",
-"source": {
-"model": "platform.webapp.api"
-},
-"target": {
-"model": "github"
-},
-"id": "1mg8k50sc6cmo",
-"title": "Workstream tab: reads connected-repo issues (REST) + Project v2 board Status (GraphQL); AND writes issues — create / title / label-driven status / close-reopen — via the audited GitHub App-token client (ADR-109). The board is the canonical Status store (ADR-097); a status write is a label mutation that the board-status-sync workflow (github-internal) mirrors. owner/repo/installation resolve from the active workspace (ADR-044), never request input. ALSO Pages cert admin: the cron-gh-pages-cert-reissue routine (served by this container, event-triggered) does PUT /pages cname-toggle to re-order a bad_authz TLS cert via a least-privilege App token holding BOTH administration:write AND pages:write — PUT /pages requires both, proven empirically (pages-only 403, admin-only 403, both 204); GitHub's REST docs do not state it (ADR-125, #6698). AND the diagram-editor re-render: commits the .c4 source and the rendered model.likec4.json (Contents API) and fetches ONLY the regular-file LikeC4 source blobs of that commit's diagrams folder (Contents listing + Trees/Blobs API) to render in a private staging dir — the repo's likec4 config, symlinks and submodules are refused, never loaded, and the render does not read the workspace clone (ADR-050 amendment 2026-09-24). Dual-App separation (ADR-350, adopting): internal ops crons stay on soleur-ai (GITHUB_APP_*) while customer repository operations move to a separate least-privilege Customer GitHub App (CUSTOMER_GITHUB_APP_*, webhook /api/webhooks/github-customer; PEM isolated in soleur-github-app/prd; both audited by cron-github-app-drift-guard.ts)."
 },
 "1mm6t1krgeqjk": {
 "technology": "ACME",
@@ -2773,6 +2773,17 @@
 },
 "id": "2eeaw1pytdwjh",
 "title": "Hosted agent sessions run the same gated branch of canUseTool in-process and consume an approved request once for a byte-identical re-proposal (the Concierge cc dispatcher registers github_push_branch through the same gate, ADR-309 addendum, #11636); no decide path is imported by the agent tool builders (sentinel-tested; the in-process residual risk is recorded in ADR-309)"
+},
+"2evocwc128onx": {
+"technology": "HTTPS (REST + GraphQL)",
+"source": {
+"model": "platform.webapp.api"
+},
+"target": {
+"model": "github"
+},
+"id": "2evocwc128onx",
+"title": "Workstream tab: reads connected-repo issues (REST) + Project v2 board Status (GraphQL); AND writes issues — create / title / label-driven status / close-reopen — via the audited GitHub App-token client (ADR-109). The board is the canonical Status store (ADR-097); a status write is a label mutation that the board-status-sync workflow (github-internal) mirrors. owner/repo/installation resolve from the active workspace (ADR-044), never request input. ALSO Pages cert admin: the cron-gh-pages-cert-reissue routine (served by this container, event-triggered) does PUT /pages cname-toggle to re-order a bad_authz TLS cert via a least-privilege App token holding BOTH administration:write AND pages:write — PUT /pages requires both, proven empirically (pages-only 403, admin-only 403, both 204); GitHub's REST docs do not state it (ADR-125, #6698). AND the diagram-editor re-render: commits the .c4 source and the rendered model.likec4.json (Contents API) and fetches ONLY the regular-file LikeC4 source blobs of that commit's diagrams folder (Contents listing + Trees/Blobs API) to render in a private staging dir — the repo's likec4 config, symlinks and submodules are refused, never loaded, and the render does not read the workspace clone (ADR-050 amendment 2026-09-24). Dual-App separation (ADR-350, accepted): internal ops crons stay on soleur-ai (GITHUB_APP_*) while customer repository operations use the separate least-privilege Customer GitHub App (CUSTOMER_GITHUB_APP_*; appKind-partitioned credentials and token caches with no cross-App fallback; installations outside DOGFOOD_ACCOUNT_IDS are refused; webhook /api/webhooks/github-customer; PEM isolated in soleur-github-app/prd; both audited by cron-github-app-drift-guard.ts)."
 },
 "2fmazya3lcaum": {
 "technology": "Supabase JS (service_role)",
@@ -8231,11 +8242,11 @@
 "relations": [
 "12uwtp6e65sao",
 "15jcg8gdjqck",
-"1kn92nzlhfuo7",
+"1cyi1mel5rnr9",
 "1lmgy7k8vxuti",
-"1mg8k50sc6cmo",
 "1sqwkvp8bvaqw",
 "21oqpwt1wvybl",
+"2evocwc128onx",
 "33oelk4lvl3u7",
 "38xgeqr75f8v9",
 "3mxkvx15xswfp",
@@ -9622,6 +9633,7 @@
 "relations": [
 "11l15c18hxs15",
 "185ndqtdifoo6",
+"1gtk85ycvvsgo",
 "1lhs1dhaddyly",
 "1ofrp838pka8h",
 "1p9p2q3cf0u6q",
@@ -15155,9 +15167,9 @@
 "parent": null,
 "relations": [
 "12uwtp6e65sao",
-"1kn92nzlhfuo7",
-"1mg8k50sc6cmo",
+"1cyi1mel5rnr9",
 "21oqpwt1wvybl",
+"2evocwc128onx",
 "mej2q3j6su6b"
 ],
 "color": "gray",
@@ -15493,6 +15505,7 @@
 "parent": null,
 "relations": [
 "11l15c18hxs15",
+"1gtk85ycvvsgo",
 "2g0w538bran25",
 "2tj8f33jl4xt5",
 "7lwv9h6xngcj"
@@ -19240,7 +19253,7 @@
 "x": 0,
 "y": 0,
 "width": 26467,
-"height": 3301
+"height": 3336
 },
 "nodes": [
 {
@@ -19271,7 +19284,7 @@
 "notation": "Person",
 "kind": "actor",
 "x": 25239,
-"y": 0,
+"y": 1,
 "width": 330,
 "height": 180,
 "labelBBox": {
@@ -19306,8 +19319,8 @@
 ],
 "notation": "Person",
 "kind": "actor",
-"x": 11479,
-"y": 0,
+"x": 11630,
+"y": 1,
 "width": 327,
 "height": 180,
 "labelBBox": {
@@ -19343,7 +19356,7 @@
 "notation": "Person",
 "kind": "actor",
 "x": 24531,
-"y": 422,
+"y": 457,
 "width": 345,
 "height": 180,
 "labelBBox": {
@@ -19406,12 +19419,12 @@
 "kind": "system",
 "depth": 1,
 "x": 20405,
-"y": 806,
+"y": 841,
 "width": 1480,
-"height": 764,
+"height": 763,
 "labelBBox": {
 "x": 6,
-"y": 0,
+"y": -1,
 "width": 109,
 "height": 15
 }
@@ -19440,7 +19453,7 @@
 "kind": "container",
 "navigateTo": "opencodeEngineComponents",
 "x": 20445,
-"y": 888,
+"y": 923,
 "width": 360,
 "height": 180,
 "labelBBox": {
@@ -19476,7 +19489,7 @@
 "notation": "System",
 "kind": "system",
 "x": 25858,
-"y": 888,
+"y": 923,
 "width": 356,
 "height": 180,
 "labelBBox": {
@@ -19526,12 +19539,12 @@
 "notation": "Person",
 "kind": "actor",
 "x": 16700,
-"y": 1350,
+"y": 1384,
 "width": 362,
 "height": 180,
 "labelBBox": {
 "x": 18,
-"y": 28,
+"y": 29,
 "width": 327,
 "height": 119
 }
@@ -19550,6 +19563,7 @@
 "88aov5",
 "inderh",
 "117s18d",
+"1a9r9ll",
 "1qfynqv"
 ],
 "outEdges": [
@@ -19592,8 +19606,8 @@
 "notation": "System",
 "kind": "system",
 "depth": 1,
-"x": 16960,
-"y": 340,
+"x": 15610,
+"y": 375,
 "width": 1453,
 "height": 302,
 "labelBBox": {
@@ -19627,12 +19641,12 @@
 "notation": "Data store",
 "kind": "database",
 "x": 18341,
-"y": 1350,
+"y": 1384,
 "width": 346,
 "height": 180,
 "labelBBox": {
 "x": 18,
-"y": 28,
+"y": 29,
 "width": 311,
 "height": 119
 }
@@ -19665,7 +19679,7 @@
 "notation": "System",
 "kind": "system",
 "x": 18392,
-"y": 1811,
+"y": 1846,
 "width": 341,
 "height": 180,
 "labelBBox": {
@@ -19702,8 +19716,8 @@
 "notation": "Container",
 "technology": "React, Next.js",
 "kind": "container",
-"x": 17494,
-"y": 422,
+"x": 16144,
+"y": 457,
 "width": 324,
 "height": 180,
 "labelBBox": {
@@ -19737,8 +19751,8 @@
 "notation": "Container",
 "technology": "Supabase Auth",
 "kind": "container",
-"x": 17000,
-"y": 422,
+"x": 15650,
+"y": 457,
 "width": 344,
 "height": 180,
 "labelBBox": {
@@ -19775,7 +19789,7 @@
 "notation": "System",
 "kind": "system",
 "x": 25036,
-"y": 888,
+"y": 923,
 "width": 369,
 "height": 180,
 "labelBBox": {
@@ -19793,6 +19807,7 @@
 "inEdges": [
 "fgbv2u",
 "117s18d",
+"1a9r9ll",
 "1qfynqv"
 ],
 "outEdges": [
@@ -19826,8 +19841,8 @@
 "notation": "Container",
 "technology": "Next.js API",
 "kind": "container",
-"x": 18027,
-"y": 422,
+"x": 16677,
+"y": 457,
 "width": 346,
 "height": 180,
 "labelBBox": {
@@ -19863,7 +19878,7 @@
 "notation": "System",
 "kind": "system",
 "x": 22831,
-"y": 888,
+"y": 923,
 "width": 320,
 "height": 180,
 "labelBBox": {
@@ -19899,7 +19914,7 @@
 "notation": "System",
 "kind": "system",
 "x": 24540,
-"y": 888,
+"y": 923,
 "width": 346,
 "height": 180,
 "labelBBox": {
@@ -19949,7 +19964,7 @@
 "technology": "Claude Code",
 "kind": "container",
 "x": 21383,
-"y": 888,
+"y": 923,
 "width": 320,
 "height": 180,
 "labelBBox": {
@@ -20061,9 +20076,9 @@
 "kind": "system",
 "depth": 1,
 "x": 7060,
-"y": 796,
+"y": 830,
 "width": 4393,
-"height": 1711,
+"height": 1712,
 "labelBBox": {
 "x": 6,
 "y": 0,
@@ -20097,7 +20112,7 @@
 "technology": "Supabase (inbox_item, mig 122)",
 "kind": "database",
 "x": 10097,
-"y": 878,
+"y": 913,
 "width": 336,
 "height": 200,
 "labelBBox": {
@@ -20133,7 +20148,7 @@
 "technology": "Supabase (approval_request, mig 180)",
 "kind": "database",
 "x": 10584,
-"y": 878,
+"y": 913,
 "width": 348,
 "height": 200,
 "labelBBox": {
@@ -20169,7 +20184,7 @@
 "technology": "Supabase (beta_contacts, interview_notes, beta_contact_stage_transitions, beta_contact_access_log; mig 126 + 127)",
 "kind": "database",
 "x": 11083,
-"y": 878,
+"y": 913,
 "width": 330,
 "height": 200,
 "labelBBox": {
@@ -20208,12 +20223,12 @@
 "technology": "Plugin Discovery",
 "kind": "container",
 "x": 21370,
-"y": 1350,
+"y": 1384,
 "width": 346,
 "height": 180,
 "labelBBox": {
 "x": 18,
-"y": 46,
+"y": 47,
 "width": 311,
 "height": 84
 }
@@ -20250,12 +20265,12 @@
 "technology": "PreToolUse Guards + Rewriter + PostToolUse hints + SessionStart/PreCompact compaction-lifecycle consumers + repo-local Stop closing-prose gate (fail-open, once per turn)",
 "kind": "container",
 "x": 20837,
-"y": 1350,
+"y": 1384,
 "width": 382,
 "height": 180,
 "labelBBox": {
 "x": 18,
-"y": 19,
+"y": 20,
 "width": 347,
 "height": 138
 }
@@ -20287,12 +20302,12 @@
 "notation": "System",
 "kind": "system",
 "x": 22742,
-"y": 1350,
+"y": 1384,
 "width": 331,
 "height": 180,
 "labelBBox": {
 "x": 18,
-"y": 64,
+"y": 65,
 "width": 296,
 "height": 47
 }
@@ -20326,7 +20341,7 @@
 "notation": "System",
 "kind": "system",
 "x": 20426,
-"y": 1811,
+"y": 1846,
 "width": 379,
 "height": 180,
 "labelBBox": {
@@ -20362,7 +20377,7 @@
 "technology": "Supabase (legal_acceptance, legal_reauth_event; mig 184; legal_acceptance_ack; mig 185)",
 "kind": "database",
 "x": 9613,
-"y": 878,
+"y": 913,
 "width": 333,
 "height": 200,
 "labelBBox": {
@@ -20398,7 +20413,7 @@
 "technology": "Supabase (beta_applications; mig 200)",
 "kind": "database",
 "x": 8095,
-"y": 878,
+"y": 913,
 "width": 330,
 "height": 200,
 "labelBBox": {
@@ -20440,7 +20455,7 @@
 "technology": "cloudflared (ONE tunnel; committed holders var.tunnel_connector_holders = [\"web-2\", \"bastion\"] from #12867 C-b — both live since C-b's activation replace on 2026-12-17 (ADR-327 connector addendum, Activation record); both run TUNNEL_POST_QUANTUM=true PostQuantumStrict. Role moved permanently off LUKS-pinned web-1 under ADR-304; web_tunnel_connector gate is construction-time only)",
 "kind": "container",
 "x": 7591,
-"y": 888,
+"y": 923,
 "width": 353,
 "height": 180,
 "labelBBox": {
@@ -20475,7 +20490,7 @@
 "technology": "Nomad (Phase 4a)",
 "kind": "container",
 "x": 7100,
-"y": 888,
+"y": 923,
 "width": 341,
 "height": 180,
 "labelBBox": {
@@ -20511,7 +20526,7 @@
 "technology": "Self-hosted Redis — TLS, EU (Phase 4a)",
 "kind": "database",
 "x": 8576,
-"y": 878,
+"y": 913,
 "width": 356,
 "height": 200,
 "labelBBox": {
@@ -20553,7 +20568,7 @@
 "technology": "Cloudflare Workers + Workflows (EU) + SQLite Durable Objects + Queues (EU)",
 "kind": "container",
 "x": 9083,
-"y": 888,
+"y": 923,
 "width": 380,
 "height": 180,
 "labelBBox": {
@@ -20591,12 +20606,12 @@
 "technology": "Node — co-located sticky reverse-proxy",
 "kind": "container",
 "x": 10530,
-"y": 1350,
+"y": 1384,
 "width": 356,
 "height": 180,
 "labelBBox": {
 "x": 18,
-"y": 19,
+"y": 20,
 "width": 320,
 "height": 138
 }
@@ -20643,12 +20658,12 @@
 "technology": "Hetzner Cloud",
 "kind": "container",
 "x": 7335,
-"y": 1350,
+"y": 1384,
 "width": 346,
 "height": 180,
 "labelBBox": {
 "x": 18,
-"y": 19,
+"y": 20,
 "width": 311,
 "height": 138
 }
@@ -20678,12 +20693,12 @@
 "technology": "Cloudflare R2 (EU — soleur-factory-artifacts-staging-eu)",
 "kind": "database",
 "x": 9524,
-"y": 1340,
+"y": 1374,
 "width": 337,
 "height": 200,
 "labelBBox": {
 "x": 18,
-"y": 29,
+"y": 30,
 "width": 302,
 "height": 138
 }
@@ -20713,12 +20728,12 @@
 "technology": "Supabase EU Postgres (migrations 204–205 — SHAPE_IV RPC-only)",
 "kind": "database",
 "x": 10012,
-"y": 1340,
+"y": 1374,
 "width": 368,
 "height": 200,
 "labelBBox": {
 "x": 18,
-"y": 29,
+"y": 30,
 "width": 332,
 "height": 138
 }
@@ -20756,12 +20771,12 @@
 "technology": "Node 24 service (node:http, node:sqlite, zero dependencies) in the digest-pinned node:24-trixie-slim container on a dedicated Hetzner host (EU: hel1/fsn1/nbg1, cx23) + its own Cloudflare Tunnel + Access app",
 "kind": "container",
 "x": 8988,
-"y": 1339,
+"y": 1373,
 "width": 385,
 "height": 201,
 "labelBBox": {
 "x": 18,
-"y": 18,
+"y": 19,
 "width": 350,
 "height": 162
 }
@@ -20799,14 +20814,14 @@
 "technology": "Hetzner Cloud cpx12 (soleur-bastion, private 10.0.1.70), no public inbound",
 "kind": "container",
 "x": 8439,
-"y": 1811,
+"y": 1846,
 "width": 356,
 "height": 180,
 "labelBBox": {
 "x": 18,
 "y": 19,
 "width": 320,
-"height": 139
+"height": 138
 }
 },
 {
@@ -20834,14 +20849,14 @@
 "technology": "Hetzner Cloud block volume — guest-side LUKS2, mounted /mnt/data via /dev/mapper/workspaces, bind-mounted into the app container as /workspaces",
 "kind": "database",
 "x": 7100,
-"y": 1801,
+"y": 1836,
 "width": 363,
 "height": 200,
 "labelBBox": {
 "x": 18,
 "y": 29,
 "width": 327,
-"height": 139
+"height": 138
 }
 },
 {
@@ -20869,14 +20884,14 @@
 "technology": "SQLite (node:sqlite, WAL, synchronous=FULL, secure_delete=ON) on a LUKS2 hcloud_volume (10 GB)",
 "kind": "database",
 "x": 8987,
-"y": 1801,
+"y": 1836,
 "width": 387,
 "height": 200,
 "labelBBox": {
 "x": 18,
 "y": 29,
 "width": 351,
-"height": 139
+"height": 138
 }
 },
 {
@@ -20913,15 +20928,15 @@
 "notation": "Data store",
 "technology": "Bare git repos over private net",
 "kind": "database",
-"x": 10922,
-"y": 2267,
+"x": 10976,
+"y": 2302,
 "width": 333,
 "height": 200,
 "labelBBox": {
 "x": 18,
 "y": 29,
 "width": 297,
-"height": 139
+"height": 138
 }
 },
 {
@@ -20944,6 +20959,7 @@
 "1gk167i",
 "1wxn3xn",
 "aiwncp",
+"1a9r9ll",
 "zqfm1s",
 "sd2896",
 "1k162hk",
@@ -20981,8 +20997,8 @@
 ],
 "notation": "System",
 "kind": "system",
-"x": 11466,
-"y": 422,
+"x": 11617,
+"y": 457,
 "width": 353,
 "height": 180,
 "labelBBox": {
@@ -21018,7 +21034,7 @@
 "notation": "Person",
 "kind": "actor",
 "x": 3986,
-"y": 888,
+"y": 923,
 "width": 361,
 "height": 180,
 "labelBBox": {
@@ -21055,7 +21071,7 @@
 "notation": "System",
 "kind": "system",
 "x": 21999,
-"y": 1811,
+"y": 1846,
 "width": 359,
 "height": 180,
 "labelBBox": {
@@ -21094,14 +21110,14 @@
 "technology": "PostgreSQL",
 "kind": "database",
 "x": 9866,
-"y": 1811,
+"y": 1846,
 "width": 356,
 "height": 180,
 "labelBBox": {
 "x": 18,
 "y": 46,
 "width": 321,
-"height": 85
+"height": 84
 }
 },
 {
@@ -21132,12 +21148,12 @@
 "notation": "System",
 "kind": "system",
 "x": 17212,
-"y": 1350,
+"y": 1384,
 "width": 349,
 "height": 180,
 "labelBBox": {
 "x": 18,
-"y": 28,
+"y": 29,
 "width": 313,
 "height": 119
 }
@@ -21174,7 +21190,7 @@
 "notation": "System",
 "kind": "system",
 "x": 16140,
-"y": 2737,
+"y": 2772,
 "width": 427,
 "height": 180,
 "labelBBox": {
@@ -21218,7 +21234,7 @@
 "notation": "System",
 "kind": "system",
 "x": 11493,
-"y": 1811,
+"y": 1846,
 "width": 345,
 "height": 180,
 "labelBBox": {
@@ -21258,7 +21274,7 @@
 "notation": "System",
 "kind": "system",
 "x": 23301,
-"y": 888,
+"y": 923,
 "width": 328,
 "height": 180,
 "labelBBox": {
@@ -21294,7 +21310,7 @@
 "notation": "System",
 "kind": "system",
 "x": 4498,
-"y": 888,
+"y": 923,
 "width": 364,
 "height": 180,
 "labelBBox": {
@@ -21330,7 +21346,7 @@
 "notation": "System",
 "kind": "system",
 "x": 5012,
-"y": 888,
+"y": 923,
 "width": 347,
 "height": 180,
 "labelBBox": {
@@ -21367,7 +21383,7 @@
 "notation": "System",
 "kind": "system",
 "x": 3325,
-"y": 1810,
+"y": 1845,
 "width": 397,
 "height": 182,
 "labelBBox": {
@@ -21403,7 +21419,7 @@
 "notation": "System",
 "kind": "system",
 "x": 5510,
-"y": 887,
+"y": 922,
 "width": 336,
 "height": 182,
 "labelBBox": {
@@ -21442,7 +21458,7 @@
 "notation": "System",
 "kind": "system",
 "x": 22509,
-"y": 1811,
+"y": 1846,
 "width": 362,
 "height": 180,
 "labelBBox": {
@@ -21478,7 +21494,7 @@
 "notation": "System",
 "kind": "system",
 "x": 5996,
-"y": 888,
+"y": 923,
 "width": 350,
 "height": 180,
 "labelBBox": {
@@ -21523,14 +21539,14 @@
 "technology": "Dedicated Hetzner host, private-net 10.0.1.40:8288/:8289",
 "kind": "container",
 "x": 10373,
-"y": 1811,
+"y": 1846,
 "width": 346,
 "height": 180,
 "labelBBox": {
 "x": 18,
 "y": 19,
 "width": 311,
-"height": 139
+"height": 138
 }
 },
 {
@@ -21565,7 +21581,7 @@
 "notation": "System",
 "kind": "system",
 "x": 2292,
-"y": 2277,
+"y": 2312,
 "width": 354,
 "height": 180,
 "labelBBox": {
@@ -21621,7 +21637,7 @@
 "depth": 1,
 "navigateTo": "components",
 "x": 23045,
-"y": 2194,
+"y": 2229,
 "width": 2564,
 "height": 773,
 "labelBBox": {
@@ -21655,15 +21671,15 @@
 "notation": "Data store",
 "technology": "PostgreSQL — dedicated EU project, Supavisor session pooler :5432",
 "kind": "database",
-"x": 9902,
-"y": 2267,
+"x": 9935,
+"y": 2302,
 "width": 346,
 "height": 200,
 "labelBBox": {
 "x": 18,
 "y": 29,
 "width": 310,
-"height": 139
+"height": 138
 }
 },
 {
@@ -21690,15 +21706,15 @@
 "notation": "Container",
 "technology": "Self-hosted Redis — AOF on /mnt/data",
 "kind": "container",
-"x": 10398,
-"y": 2277,
+"x": 10431,
+"y": 2312,
 "width": 362,
 "height": 180,
 "labelBBox": {
 "x": 18,
 "y": 19,
 "width": 327,
-"height": 139
+"height": 138
 }
 },
 {
@@ -21728,7 +21744,7 @@
 "notation": "System",
 "kind": "system",
 "x": 4710,
-"y": 2277,
+"y": 2312,
 "width": 356,
 "height": 180,
 "labelBBox": {
@@ -21765,7 +21781,7 @@
 "notation": "System",
 "kind": "system",
 "x": 6676,
-"y": 2276,
+"y": 2311,
 "width": 344,
 "height": 182,
 "labelBBox": {
@@ -21808,8 +21824,8 @@
 ],
 "notation": "System",
 "kind": "system",
-"x": 14916,
-"y": 888,
+"x": 14825,
+"y": 923,
 "width": 325,
 "height": 180,
 "labelBBox": {
@@ -21857,7 +21873,7 @@
 "notation": "System",
 "kind": "system",
 "x": 4094,
-"y": 2737,
+"y": 2772,
 "width": 388,
 "height": 180,
 "labelBBox": {
@@ -21894,14 +21910,14 @@
 "technology": "Markdown SKILL.md",
 "kind": "container",
 "x": 23623,
-"y": 2277,
+"y": 2312,
 "width": 343,
 "height": 180,
 "labelBBox": {
 "x": 18,
 "y": 19,
 "width": 307,
-"height": 139
+"height": 138
 }
 },
 {
@@ -21931,14 +21947,14 @@
 "technology": "Markdown Agent Defs",
 "kind": "container",
 "x": 25249,
-"y": 2277,
+"y": 2312,
 "width": 320,
 "height": 180,
 "labelBBox": {
 "x": 24,
 "y": 55,
 "width": 272,
-"height": 67
+"height": 66
 }
 },
 {
@@ -21969,14 +21985,14 @@
 "technology": "Python 3 stdlib (redactor + stdio JSON-RPC relay) + bash PreToolUse hook",
 "kind": "component",
 "x": 23085,
-"y": 2277,
+"y": 2312,
 "width": 387,
 "height": 180,
 "labelBBox": {
 "x": 38,
 "y": 19,
 "width": 312,
-"height": 139
+"height": 138
 }
 },
 {
@@ -22004,14 +22020,14 @@
 "technology": "bash PreToolUse hook + Perl shell lexer (hooks/lib/shell-argv.pl, spans byte-identical to .claude/hooks/lib/filing-shape.pl)",
 "kind": "component",
 "x": 24117,
-"y": 2277,
+"y": 2312,
 "width": 427,
 "height": 180,
 "labelBBox": {
 "x": 38,
 "y": 19,
 "width": 352,
-"height": 139
+"height": 138
 }
 },
 {
@@ -22039,14 +22055,14 @@
 "technology": "bash PreToolUse hook + the same Perl shell lexer (hooks/lib/shell-argv.pl)",
 "kind": "component",
 "x": 24695,
-"y": 2277,
+"y": 2312,
 "width": 403,
 "height": 180,
 "labelBBox": {
 "x": 38,
 "y": 19,
 "width": 328,
-"height": 139
+"height": 138
 }
 },
 {
@@ -22077,12 +22093,12 @@
 "notation": "System",
 "kind": "system",
 "x": 10974,
-"y": 3121,
+"y": 3156,
 "width": 345,
 "height": 180,
 "labelBBox": {
 "x": 18,
-"y": 38,
+"y": 37,
 "width": 309,
 "height": 101
 }
@@ -22115,14 +22131,14 @@
 "technology": "Markdown + YAML",
 "kind": "database",
 "x": 24624,
-"y": 2727,
+"y": 2762,
 "width": 348,
 "height": 200,
 "labelBBox": {
 "x": 18,
-"y": 30,
+"y": 29,
 "width": 312,
-"height": 138
+"height": 139
 }
 },
 {
@@ -22152,7 +22168,7 @@
 "notation": "System",
 "kind": "system",
 "x": 22502,
-"y": 2737,
+"y": 2772,
 "width": 372,
 "height": 180,
 "labelBBox": {
@@ -22171,85 +22187,85 @@
 "label": "Conversation PII origin — the operator \ncaptures notes about this third party",
 "points": [
 [
-25473,
-180
+25465,
+181
 ],
 [
-25503,
-225
+25498,
+235
 ],
 [
-25536,
-283
+25535,
+306
 ],
 [
 25552,
-340
+375
 ],
 [
-25639,
-658
+25631,
+695
 ],
 [
 25731,
-863
+898
 ],
 [
 25481,
-1078
+1113
 ],
 [
 25373,
-1171
+1206
 ],
 [
 20510,
-1146
+1181
 ],
 [
 20368,
-1153
+1188
 ],
 [
 19833,
-1182
+1217
 ],
 [
 19702,
-1229
-],
-[
-19168,
 1264
 ],
 [
+19168,
+1298
+],
+[
 18717,
-1293
+1327
 ],
 [
 17579,
-1247
+1282
 ],
 [
 17137,
-1339
+1373
 ],
 [
 17116,
-1343
+1378
 ],
 [
 17094,
-1349
+1384
 ],
 [
 17072,
-1356
+1391
 ]
 ],
 "labelBBox": {
-"x": 25644,
-"y": 703,
+"x": 25641,
+"y": 738,
 "width": 241,
 "height": 56
 },
@@ -22270,72 +22286,72 @@
 "points": [
 [
 17030,
-1529
+1564
 ],
 [
 17064,
-1546
+1581
 ],
 [
 17101,
-1560
+1595
 ],
 [
 17137,
-1569
+1604
 ],
 [
 17365,
-1626
+1661
 ],
 [
 19033,
-1528
+1563
 ],
 [
 19251,
-1615
+1650
 ],
 [
 19319,
-1642
+1677
 ],
 [
 19305,
-1698
+1733
 ],
 [
 19373,
-1726
+1761
 ],
 [
-19595,
-1816
+19612,
+1857
 ],
 [
-21293,
-1778
+21437,
+1806
 ],
 [
-21532,
-1801
+21693,
+1836
 ],
 [
-21687,
-1815
+21792,
+1847
 ],
 [
-21861,
-1842
+21900,
+1868
 ],
 [
 21989,
-1865
+1888
 ]
 ],
 "labelBBox": {
 "x": 19374,
-"y": 1650,
+"y": 1685,
 "width": 169,
 "height": 39
 },
@@ -22356,86 +22372,86 @@
 "points": [
 [
 17062,
-1365
+1400
 ],
 [
 17153,
-1326
+1361
 ],
 [
 17246,
-1283
+1318
 ],
 [
 17258,
-1264
+1298
 ],
 [
-17378,
-1075
+17388,
+1095
 ],
 [
-17265,
-912
+17200,
+937
 ],
 [
-17075,
-796
+16984,
+830
 ],
 [
-17058,
-785
+16966,
+822
 ],
 [
-14247,
-802
+14156,
+836
 ],
 [
-14233,
+14142,
+822
+],
+[
+14107,
 788
 ],
 [
-14198,
-753
+14108,
+747
 ],
 [
-14199,
+14142,
 712
 ],
 [
-14233,
+14180,
+674
+],
+[
+16017,
+691
+],
+[
+16069,
 677
 ],
 [
-14295,
-614
+16100,
+669
 ],
 [
-17333,
-665
+16130,
+656
 ],
 [
-17419,
+16159,
 642
-],
-[
-17450,
-634
-],
-[
-17481,
-621
-],
-[
-17510,
-607
 ]
 ],
 "labelBBox": {
-"x": 17306,
-"y": 958,
+"x": 17294,
+"y": 992,
 "width": 153,
-"height": 38
+"height": 39
 },
 "parent": null,
 "relations": [
@@ -22453,25 +22469,25 @@
 "label": "Calls",
 "points": [
 [
-17818,
-512
+16468,
+547
 ],
 [
-17880,
-512
+16530,
+547
 ],
 [
-17952,
-512
+16602,
+547
 ],
 [
-18017,
-512
+16667,
+547
 ]
 ],
 "labelBBox": {
-"x": 17894,
-"y": 467,
+"x": 16544,
+"y": 502,
 "width": 57,
 "height": 39
 },
@@ -22491,51 +22507,39 @@
 "label": "Spawns agent sessions",
 "points": [
 [
-18373,
-516
+17023,
+547
 ],
 [
-18747,
-524
+17584,
+547
 ],
 [
-19659,
-555
-],
-[
-20412,
-677
-],
-[
-20624,
-712
-],
-[
-20673,
-741
+19404,
+569
 ],
 [
 20880,
-796
+830
 ],
 [
-21048,
-840
+21050,
+861
 ],
 [
-21239,
-892
+21240,
+915
 ],
 [
 21373,
-930
+956
 ]
 ],
 "labelBBox": {
-"x": 20845,
-"y": 712,
+"x": 20774,
+"y": 747,
 "width": 151,
-"height": 39
+"height": 38
 },
 "parent": null,
 "relations": [
@@ -22556,50 +22560,50 @@
 "points": [
 [
 21524,
-1068
+1103
 ],
 [
 21519,
-1095
+1130
 ],
 [
 21514,
-1125
+1160
 ],
 [
 21511,
-1153
+1188
 ],
 [
 21507,
-1202
+1237
 ],
 [
 21507,
-1215
+1250
 ],
 [
 21511,
-1264
+1298
 ],
 [
 21514,
-1288
+1323
 ],
 [
 21518,
-1315
+1350
 ],
 [
 21522,
-1339
+1374
 ]
 ],
 "labelBBox": {
 "x": 21512,
-"y": 1163,
+"y": 1197,
 "width": 300,
-"height": 89
+"height": 90
 },
 "parent": "platform.engine",
 "relations": [
@@ -22618,48 +22622,48 @@
 "points": [
 [
 21383,
-1002
+1037
 ],
 [
 21112,
-1042
+1077
 ],
 [
 20589,
-1122
+1157
 ],
 [
 20563,
-1153
+1188
 ],
 [
 20532,
-1191
+1226
 ],
 [
 20535,
-1223
+1258
 ],
 [
 20563,
-1264
+1298
 ],
 [
 20572,
-1276
+1311
 ],
 [
 20705,
-1325
+1360
 ],
 [
 20827,
-1369
+1403
 ]
 ],
 "labelBBox": {
 "x": 20564,
-"y": 1154,
+"y": 1189,
 "width": 323,
 "height": 106
 },
@@ -22680,36 +22684,36 @@
 "points": [
 [
 21051,
-1350
+1384
 ],
 [
 21070,
-1288
+1323
 ],
 [
 21104,
-1207
+1242
 ],
 [
 21158,
-1153
+1188
 ],
 [
 21217,
-1094
+1129
 ],
 [
 21300,
-1054
+1088
 ],
 [
 21373,
-1026
+1061
 ]
 ],
 "labelBBox": {
 "x": 21159,
-"y": 1154,
+"y": 1189,
 "width": 311,
 "height": 106
 },
@@ -22730,48 +22734,48 @@
 "points": [
 [
 21716,
-1465
+1500
 ],
 [
 21937,
-1495
+1530
 ],
 [
 22329,
-1545
+1580
 ],
 [
 22667,
-1569
+1604
 ],
 [
 22754,
-1576
+1611
 ],
 [
 24171,
-1553
+1588
 ],
 [
 24232,
-1615
+1650
 ],
 [
 24426,
-1815
+1850
 ],
 [
 24112,
-2118
+2153
 ],
 [
 23923,
-2270
+2305
 ]
 ],
 "labelBBox": {
 "x": 24289,
-"y": 1880,
+"y": 1915,
 "width": 94,
 "height": 39
 },
@@ -22792,60 +22796,60 @@
 "points": [
 [
 21716,
-1465
+1500
 ],
 [
 21937,
-1495
+1530
 ],
 [
 22329,
-1546
+1580
 ],
 [
 22667,
-1569
+1604
 ],
 [
 23046,
-1596
+1631
 ],
 [
 23999,
-1556
+1591
 ],
 [
 24374,
-1615
+1650
 ],
 [
 24899,
-1698
+1733
 ],
 [
 25213,
-1615
+1650
 ],
 [
 25478,
-2076
+2111
 ],
 [
 25512,
-2135
+2169
 ],
 [
 25493,
-2209
+2244
 ],
 [
 25467,
-2268
+2302
 ]
 ],
 "labelBBox": {
 "x": 25425,
-"y": 1880,
+"y": 1915,
 "width": 99,
 "height": 39
 },
@@ -22865,61 +22869,61 @@
 "label": "[...]",
 "points": [
 [
-18373,
-517
+17023,
+551
 ],
 [
-19510,
-540
+18266,
+571
 ],
 [
-25875,
-669
+25805,
+693
 ],
 [
-25923,
-677
+25919,
+712
 ],
 [
-26185,
-721
-],
-[
-26440,
-711
+26183,
+756
 ],
 [
 26440,
-977
+745
 ],
 [
 26440,
-977
+1012
 ],
 [
 26440,
-977
+1012
 ],
 [
 26440,
-2368
+1012
 ],
 [
 26440,
-2667
+2403
+],
+[
+26440,
+2702
 ],
 [
 25413,
-2780
+2815
 ],
 [
 24983,
-2814
+2849
 ]
 ],
 "labelBBox": {
 "x": 26441,
-"y": 1658,
+"y": 1693,
 "width": 25,
 "height": 18
 },
@@ -22940,108 +22944,108 @@
 "points": [
 [
 21183,
-1529
+1564
 ],
 [
 21219,
-1546
+1581
 ],
 [
 21257,
-1561
+1595
 ],
 [
 21295,
-1569
+1604
 ],
 [
 21609,
-1644
+1679
 ],
 [
 23889,
-1517
+1552
 ],
 [
 24196,
-1615
+1650
 ],
 [
 24278,
-1642
+1677
 ],
 [
 24275,
-1695
+1730
 ],
 [
 24356,
-1726
+1761
 ],
 [
 24610,
-1822
-],
-[
-24707,
-1708
-],
-[
-24962,
-1801
-],
-[
-25117,
 1857
 ],
 [
+24707,
+1743
+],
+[
+24962,
+1836
+],
+[
+25117,
+1892
+],
+[
 25131,
-1918
+1953
 ],
 [
 25273,
-2001
+2036
 ],
 [
 25434,
-2094
+2129
 ],
 [
 25548,
-2035
+2070
 ],
 [
 25644,
-2194
+2229
 ],
 [
 25716,
-2313
+2348
 ],
 [
 25721,
-2391
+2426
 ],
 [
 25644,
-2507
+2542
 ],
 [
 25500,
-2725
+2759
 ],
 [
 25186,
-2794
+2829
 ],
 [
 24983,
-2816
+2851
 ]
 ],
 "labelBBox": {
 "x": 25638,
-"y": 2102,
+"y": 2137,
 "width": 200,
 "height": 56
 },
@@ -23062,36 +23066,36 @@
 "points": [
 [
 23947,
-2457
+2492
 ],
 [
 23978,
-2474
+2509
 ],
 [
 24011,
-2491
+2526
 ],
 [
 24042,
-2507
+2542
 ],
 [
 24233,
-2601
+2635
 ],
 [
 24459,
-2694
+2729
 ],
 [
 24613,
-2755
+2790
 ]
 ],
 "labelBBox": {
 "x": 24351,
-"y": 2576,
+"y": 2611,
 "width": 85,
 "height": 39
 },
@@ -23112,24 +23116,24 @@
 "points": [
 [
 25290,
-2457
+2492
 ],
 [
 25189,
-2533
+2568
 ],
 [
 25042,
-2643
+2678
 ],
 [
 24935,
-2723
+2758
 ]
 ],
 "labelBBox": {
 "x": 25177,
-"y": 2576,
+"y": 2611,
 "width": 85,
 "height": 39
 },
@@ -23149,109 +23153,97 @@
 "label": "[...]",
 "points": [
 [
-18373,
-524
+17023,
+553
 ],
 [
-18696,
-545
+17424,
+565
 ],
 [
-19365,
-599
+18392,
+605
 ],
 [
-19434,
-677
+18489,
+712
 ],
 [
-19466,
-714
+18522,
+748
 ],
 [
-19469,
-753
-],
-[
-19434,
+18524,
 788
 ],
 [
-19425,
-796
+18489,
+822
 ],
 [
-15862,
-791
+18476,
+836
 ],
 [
-15850,
-796
+15776,
+823
 ],
 [
-15616,
-880
+15759,
+830
 ],
 [
-15603,
-986
+15318,
+1018
 ],
 [
-15418,
-1153
+15444,
+1406
 ],
 [
-15223,
-1330
+15008,
+1604
 ],
 [
-15237,
-1463
+14853,
+1674
 ],
 [
-14996,
-1569
-],
-[
-14841,
-1638
-],
-[
-12125,
-1718
+12126,
+1752
 ],
 [
 11956,
-1726
+1761
 ],
 [
 11588,
-1744
+1778
 ],
 [
 10659,
-1724
+1759
 ],
 [
 10298,
-1801
+1836
 ],
 [
 10277,
-1805
+1840
 ],
 [
 10255,
-1811
+1846
 ],
 [
 10233,
-1818
+1853
 ]
 ],
 "labelBBox": {
-"x": 15419,
-"y": 1196,
+"x": 15394,
+"y": 1230,
 "width": 25,
 "height": 18
 },
@@ -23272,111 +23264,111 @@
 "label": "Validates tokens",
 "points": [
 [
-17000,
-514
+15650,
+553
 ],
 [
-16370,
-519
+15174,
+567
 ],
 [
-14192,
-546
+13845,
+616
 ],
 [
-13510,
-677
+13419,
+712
 ],
 [
-12878,
-799
+12858,
+839
 ],
 [
-12515,
-629
+12539,
+713
 ],
 [
-12142,
-1153
+12216,
+1188
 ],
 [
-12114,
-1193
+12189,
+1229
 ],
 [
-12121,
-1219
+12209,
+1250
 ],
 [
-12142,
-1264
+12216,
+1298
 ],
 [
-12166,
-1312
+12221,
+1333
 ],
 [
-12214,
-1290
-],
-[
-12238,
+12233,
 1339
 ],
 [
-12283,
-1431
+12238,
+1373
+],
+[
+12252,
+1475
 ],
 [
 12303,
-1490
+1525
 ],
 [
 12238,
-1569
+1604
 ],
 [
 12025,
-1832
+1867
 ],
 [
 11828,
-1680
+1715
 ],
 [
 11493,
-1726
+1761
 ],
 [
 10966,
-1797
+1832
 ],
 [
 10818,
-1686
+1721
 ],
 [
 10298,
-1801
+1836
 ],
 [
 10277,
-1805
+1840
 ],
 [
 10255,
-1812
+1847
 ],
 [
 10233,
-1819
+1854
 ]
 ],
 "labelBBox": {
-"x": 12143,
-"y": 1188,
+"x": 12217,
+"y": 1223,
 "width": 107,
-"height": 39
+"height": 38
 },
 "parent": null,
 "relations": [
@@ -23395,120 +23387,120 @@
 "points": [
 [
 21383,
-1007
+1042
 ],
 [
 21249,
-1029
+1064
 ],
 [
 21053,
-1060
+1095
 ],
 [
 20880,
-1078
+1113
 ],
 [
 20332,
-1136
+1171
 ],
 [
 20179,
-1028
+1063
 ],
 [
 19642,
-1153
+1188
 ],
 [
 19519,
-1182
+1217
 ],
 [
 19498,
-1220
+1255
 ],
 [
 19379,
-1264
+1298
 ],
 [
 19272,
-1302
+1337
 ],
 [
 19238,
-1292
+1326
 ],
 [
 19134,
-1339
+1373
 ],
 [
 18957,
-1419
+1454
 ],
 [
 18946,
-1507
-],
-[
-18762,
-1569
-],
-[
-18558,
-1638
-],
-[
-18482,
 1542
 ],
 [
+18762,
+1604
+],
+[
+18558,
+1673
+],
+[
+18482,
+1577
+],
+[
 18280,
-1615
+1650
 ],
 [
 18199,
-1645
+1680
 ],
 [
 18202,
-1700
+1734
 ],
 [
 18120,
-1726
+1761
 ],
 [
 17706,
-1857
+1892
 ],
 [
 10725,
-1718
+1753
 ],
 [
 10298,
-1801
+1836
 ],
 [
 10277,
-1805
+1840
 ],
 [
 10255,
-1811
+1846
 ],
 [
 10233,
-1817
+1852
 ]
 ],
 "labelBBox": {
 "x": 19135,
-"y": 1419,
+"y": 1454,
 "width": 121,
 "height": 39
 },
@@ -23529,60 +23521,60 @@
 "points": [
 [
 16700,
-1425
+1460
 ],
 [
 16323,
-1396
+1431
 ],
 [
 15428,
-1326
+1363
 ],
 [
 14677,
-1264
+1298
 ],
 [
-14113,
-1217
+14145,
+1253
 ],
 [
-13973,
-1184
+14014,
+1218
 ],
 [
-13408,
-1153
+13482,
+1188
 ],
 [
-13032,
-1133
+13098,
+1166
 ],
 [
-10390,
-1155
+10398,
+1191
 ],
 [
 10022,
-1078
+1113
 ],
 [
 10001,
-1074
+1109
 ],
 [
 9979,
-1068
+1102
 ],
 [
 9958,
-1060
+1095
 ]
 ],
 "labelBBox": {
 "x": 14678,
-"y": 1154,
+"y": 1189,
 "width": 262,
 "height": 106
 },
@@ -23603,72 +23595,72 @@
 "points": [
 [
 16700,
-1427
+1462
 ],
 [
 16375,
-1408
+1443
 ],
 [
 15671,
-1366
+1402
 ],
 [
 15077,
-1339
+1373
 ],
 [
-14641,
-1318
+14657,
+1354
 ],
 [
-13540,
-1356
+13598,
+1387
 ],
 [
-13114,
-1264
+13188,
+1298
 ],
 [
-12987,
-1236
+13061,
+1271
 ],
 [
-12970,
-1179
+13044,
+1214
 ],
 [
-12843,
-1153
+12917,
+1188
 ],
 [
-11898,
-959
+11956,
+991
 ],
 [
-9446,
-1273
+9462,
+1311
 ],
 [
 8501,
-1078
+1113
 ],
 [
 8479,
-1074
+1109
 ],
 [
 8457,
-1067
+1102
 ],
 [
 8436,
-1060
+1095
 ]
 ],
 "labelBBox": {
-"x": 13115,
-"y": 1154,
+"x": 13189,
+"y": 1189,
 "width": 255,
 "height": 106
 },
@@ -23689,36 +23681,36 @@
 "points": [
 [
 7791,
-1068
+1103
 ],
 [
 7801,
-1127
+1162
 ],
 [
 7805,
-1204
+1239
 ],
 [
 7773,
-1264
+1298
 ],
 [
 7754,
-1300
+1334
 ],
 [
 7723,
-1329
+1364
 ],
 [
 7690,
-1354
+1389
 ]
 ],
 "labelBBox": {
 "x": 7799,
-"y": 1154,
+"y": 1189,
 "width": 267,
 "height": 106
 },
@@ -23739,74 +23731,74 @@
 "points": [
 [
 7681,
-1370
+1405
 ],
 [
 7721,
-1357
+1392
 ],
 [
 7764,
-1346
+1380
 ],
 [
 7805,
-1339
+1373
 ],
 [
 8198,
-1272
+1307
 ],
 [
 14603,
-1409
+1444
 ],
 [
 14974,
-1264
+1298
 ],
 [
 15042,
-1237
+1272
 ],
 [
 15028,
-1180
+1215
 ],
 [
 15096,
-1153
+1188
 ],
 [
 15395,
-1036
+1070
 ],
 [
 20560,
-1104
+1139
 ],
 [
 20880,
-1078
+1113
 ],
 [
 21049,
-1065
+1099
 ],
 [
 21239,
-1034
+1069
 ],
 [
 21373,
-1011
+1046
 ]
 ],
 "labelBBox": {
 "x": 15097,
-"y": 1188,
+"y": 1223,
 "width": 55,
-"height": 39
+"height": 38
 },
 "parent": null,
 "relations": [
@@ -23825,36 +23817,36 @@
 "points": [
 [
 7465,
-1350
+1385
 ],
 [
 7442,
-1290
+1325
 ],
 [
 7426,
-1213
+1248
 ],
 [
 7461,
-1153
+1188
 ],
 [
 7488,
-1106
+1141
 ],
 [
 7534,
-1070
+1105
 ],
 [
 7582,
-1044
+1079
 ]
 ],
 "labelBBox": {
 "x": 7462,
-"y": 1154,
+"y": 1189,
 "width": 273,
 "height": 106
 },
@@ -23874,157 +23866,157 @@
 "label": "[...]",
 "points": [
 [
-18373,
-521
+17023,
+551
 ],
 [
-18728,
-539
+17452,
+560
 ],
 [
-19511,
-588
+18538,
+594
 ],
 [
-19591,
-677
+18646,
+712
 ],
 [
-19624,
-714
+18679,
+748
 ],
 [
-19626,
-753
-],
-[
-19591,
+18681,
 788
 ],
 [
-19576,
-802
+18646,
+822
 ],
 [
-16603,
-787
+18635,
+833
 ],
 [
-16584,
-796
+16507,
+824
 ],
 [
-16426,
-864
+16493,
+830
 ],
 [
-16474,
-1003
+16335,
+899
 ],
 [
-16319,
-1078
+16382,
+1037
 ],
 [
-16156,
-1158
+16228,
+1113
 ],
 [
-15627,
-1019
+16083,
+1185
+],
+[
+15613,
+1068
 ],
 [
 15505,
-1153
+1188
 ],
 [
 15472,
-1189
+1225
 ],
 [
 15478,
-1223
+1258
 ],
 [
 15505,
-1264
+1298
 ],
 [
 15552,
-1335
+1369
 ],
 [
 15634,
-1268
+1303
 ],
 [
 15681,
-1339
+1373
 ],
 [
 15738,
-1424
+1459
 ],
 [
 15751,
-1494
+1529
 ],
 [
 15681,
-1569
+1604
 ],
 [
 15638,
-1616
+1651
 ],
 [
 15177,
-1605
+1640
 ],
 [
 15115,
-1615
+1650
 ],
 [
 14926,
-1648
+1683
 ],
 [
 14888,
-1699
+1734
 ],
 [
 14698,
-1726
+1761
 ],
 [
 13976,
-1828
+1863
 ],
 [
 12145,
-1751
+1786
 ],
 [
 11418,
-1801
+1836
 ],
 [
 11180,
-1817
+1852
 ],
 [
 10906,
-1851
+1885
 ],
 [
 10730,
-1874
+1909
 ]
 ],
 "labelBBox": {
 "x": 15506,
-"y": 1196,
+"y": 1230,
 "width": 25,
 "height": 18
 },
@@ -24045,72 +24037,72 @@
 "points": [
 [
 7681,
-1528
+1563
 ],
 [
 7721,
-1544
+1579
 ],
 [
 7764,
-1560
+1595
 ],
 [
 7805,
-1569
+1604
 ],
 [
 8155,
-1653
+1687
 ],
 [
 8256,
-1567
+1601
 ],
 [
 8612,
-1615
+1650
 ],
 [
 8840,
-1646
+1681
 ],
 [
 8889,
-1694
+1729
 ],
 [
 9117,
-1726
+1761
 ],
 [
 9637,
-1799
+1834
 ],
 [
 9784,
-1685
+1720
 ],
 [
 10297,
-1801
+1836
 ],
 [
 10319,
-1806
+1840
 ],
 [
 10341,
-1812
+1847
 ],
 [
 10363,
-1820
+1854
 ]
 ],
 "labelBBox": {
 "x": 9118,
-"y": 1658,
+"y": 1693,
 "width": 25,
 "height": 18
 },
@@ -24132,144 +24124,144 @@
 "points": [
 [
 10719,
-1875
+1910
 ],
 [
 10895,
-1852
+1886
 ],
 [
 11175,
-1817
+1852
 ],
 [
 11418,
-1801
+1836
 ],
 [
-12280,
-1744
+12282,
+1778
 ],
 [
-14452,
-1861
+14461,
+1899
 ],
 [
-15305,
-1726
+15316,
+1761
 ],
 [
-15364,
-1716
+15374,
+1751
 ],
 [
 15783,
-1617
+1651
 ],
 [
 15818,
-1569
+1604
 ],
 [
 15879,
-1487
+1522
 ],
 [
 15872,
-1426
+1461
 ],
 [
 15818,
-1339
+1373
 ],
 [
 15779,
-1275
+1310
 ],
 [
 15707,
-1327
+1362
 ],
 [
 15668,
-1264
+1298
 ],
 [
 15642,
-1222
+1257
 ],
 [
 15633,
-1188
+1223
 ],
 [
 15668,
-1153
+1188
 ],
 [
-15753,
-1065
+15752,
+1100
 ],
 [
-17753,
-1109
+17746,
+1151
 ],
 [
-17872,
-1078
+17862,
+1113
 ],
 [
-18136,
-1009
+18074,
+1044
 ],
 [
-18153,
-861
+18065,
+898
 ],
 [
-18418,
-796
+18278,
+830
 ],
 [
-18436,
-791
+18291,
+826
 ],
 [
-19704,
-800
+18762,
+832
 ],
 [
-19717,
-788
+18772,
+822
 ],
 [
-19752,
-753
+18806,
+787
 ],
 [
-19750,
-714
+18805,
+748
 ],
 [
-19717,
-677
+18772,
+712
 ],
 [
-19629,
-580
+18656,
+586
 ],
 [
-18768,
-535
+17491,
+556
 ],
 [
-18383,
-520
+17033,
+550
 ]
 ],
 "labelBBox": {
 "x": 15669,
-"y": 1154,
+"y": 1189,
 "width": 265,
 "height": 106
 },
@@ -24289,39 +24281,39 @@
 "label": "Config + run history",
 "points": [
 [
-10383,
-1991
+10375,
+2026
 ],
 [
-10345,
-2016
+10337,
+2050
 ],
 [
-10306,
-2044
+10300,
+2079
 ],
 [
-10273,
-2076
+10269,
+2111
 ],
 [
-10219,
-2129
+10220,
+2163
 ],
 [
-10170,
-2199
+10180,
+2233
 ],
 [
-10135,
-2257
+10153,
+2291
 ]
 ],
 "labelBBox": {
-"x": 10274,
-"y": 2111,
+"x": 10270,
+"y": 2145,
 "width": 197,
-"height": 38
+"height": 39
 },
 "parent": "platform.infra",
 "relations": [
@@ -24339,39 +24331,39 @@
 "label": "Durable queue + run-state",
 "points": [
 [
-10523,
-1991
+10520,
+2026
 ],
 [
-10512,
-2047
+10507,
+2082
 ],
 [
-10503,
-2121
+10498,
+2157
 ],
 [
 10514,
-2186
+2221
 ],
 [
-10519,
-2213
+10521,
+2249
 ],
 [
-10527,
-2241
+10533,
+2277
 ],
 [
-10536,
-2267
+10547,
+2303
 ]
 ],
 "labelBBox": {
 "x": 10515,
-"y": 2111,
+"y": 2145,
 "width": 167,
-"height": 38
+"height": 39
 },
 "parent": "platform.infra",
 "relations": [
@@ -24390,74 +24382,74 @@
 "points": [
 [
 7945,
-1054
+1089
 ],
 [
 7970,
-1063
+1098
 ],
 [
 7995,
-1071
+1106
 ],
 [
 8020,
-1078
+1113
 ],
 [
 8210,
-1131
+1166
 ],
 [
 8266,
-1104
+1138
 ],
 [
 8457,
-1153
+1188
 ],
 [
 8600,
-1190
+1225
 ],
 [
 8626,
-1235
+1270
 ],
 [
 8771,
-1264
+1298
 ],
 [
 9506,
-1406
+1441
 ],
 [
 9722,
-1182
+1217
 ],
 [
 10455,
-1339
+1373
 ],
 [
 10477,
-1343
+1378
 ],
 [
 10499,
-1349
+1384
 ],
 [
 10520,
-1357
+1391
 ]
 ],
 "labelBBox": {
 "x": 8772,
-"y": 1188,
+"y": 1223,
 "width": 86,
-"height": 39
+"height": 38
 },
 "parent": "platform.infra",
 "relations": [
@@ -24476,74 +24468,74 @@
 "points": [
 [
 10886,
-1417
+1452
 ],
 [
 11095,
-1393
+1428
 ],
 [
 11451,
-1356
+1390
 ],
 [
 11758,
-1339
+1373
 ],
 [
 13885,
-1221
+1256
 ],
 [
 14423,
-1360
+1395
 ],
 [
 16551,
-1264
+1298
 ],
 [
 17208,
-1234
+1269
 ],
 [
 17370,
-1186
+1221
 ],
 [
 18027,
-1153
+1188
 ],
 [
 19294,
-1089
+1124
 ],
 [
 19616,
-1189
+1224
 ],
 [
 20880,
-1078
+1113
 ],
 [
 21049,
-1063
+1098
 ],
 [
 21239,
-1034
+1068
 ],
 [
 21373,
-1010
+1045
 ]
 ],
 "labelBBox": {
 "x": 18028,
-"y": 1188,
+"y": 1223,
 "width": 236,
-"height": 39
+"height": 38
 },
 "parent": null,
 "relations": [
@@ -24562,36 +24554,36 @@
 "points": [
 [
 10549,
-1529
+1564
 ],
 [
 10504,
-1556
+1591
 ],
 [
 10455,
-1586
+1621
 ],
 [
 10412,
-1615
+1650
 ],
 [
 10324,
-1674
+1709
 ],
 [
 10231,
-1747
+1782
 ],
 [
 10160,
-1804
+1839
 ]
 ],
 "labelBBox": {
 "x": 10413,
-"y": 1650,
+"y": 1685,
 "width": 139,
 "height": 39
 },
@@ -24612,38 +24604,38 @@
 "points": [
 [
 7235,
-1068
+1103
 ],
 [
 7218,
-1127
+1162
 ],
 [
 7206,
-1204
+1239
 ],
 [
 7239,
-1264
+1298
 ],
 [
 7259,
-1301
+1336
 ],
 [
 7291,
-1332
+1367
 ],
 [
 7326,
-1356
+1391
 ]
 ],
 "labelBBox": {
 "x": 7240,
-"y": 1188,
+"y": 1223,
 "width": 69,
-"height": 39
+"height": 38
 },
 "parent": "platform.infra",
 "relations": [
@@ -24661,145 +24653,121 @@
 "label": "[...]",
 "points": [
 [
-18373,
-516
+17023,
+548
 ],
 [
-18807,
-524
+17523,
+548
 ],
 [
-19920,
-556
+18946,
+562
 ],
 [
-20031,
-677
+19086,
+712
 ],
 [
-20064,
-713
+19183,
+816
 ],
 [
-20065,
-752
+19076,
+1033
 ],
 [
-20031,
-788
+18972,
+1113
 ],
 [
-20019,
-800
+18857,
+1202
 ],
 [
-19735,
-789
-],
-[
-19719,
-796
-],
-[
-19544,
-865
-],
-[
-19576,
-1005
-],
-[
-19402,
-1078
-],
-[
-18959,
-1265
-],
-[
-18780,
-1003
+18461,
+1144
 ],
 [
 18323,
-1153
+1188
 ],
 [
-18236,
-1182
+18225,
+1219
 ],
 [
-18230,
-1221
+18211,
+1251
 ],
 [
-18149,
-1264
-],
-[
-18075,
-1303
-],
-[
-18049,
+18121,
 1298
 ],
 [
-17975,
-1339
+18057,
+1333
 ],
 [
-17816,
-1426
+18038,
+1336
+],
+[
+17975,
+1373
+],
+[
+17819,
+1467
 ],
 [
 17804,
-1498
+1532
 ],
 [
 17637,
-1569
+1604
 ],
 [
 16658,
-1990
+2025
 ],
 [
 16312,
-1764
+1799
 ],
 [
 15293,
-2076
+2111
 ],
 [
 15167,
-2115
+2149
 ],
 [
-15146,
-2158
+15147,
+2193
 ],
 [
-15017,
-2186
+15018,
+2221
 ],
 [
-14287,
-2344
+14299,
+2378
 ],
 [
-11934,
-2363
+11982,
+2398
 ],
 [
-11267,
-2365
+11321,
+2400
 ]
 ],
 "labelBBox": {
 "x": 17976,
-"y": 1427,
+"y": 1462,
 "width": 25,
 "height": 18
 },
@@ -24820,108 +24788,108 @@
 "points": [
 [
 21383,
-1004
+1039
 ],
 [
 21249,
-1025
+1060
 ],
 [
 21052,
-1055
+1090
 ],
 [
 20880,
-1078
+1113
 ],
 [
 20603,
-1116
+1150
 ],
 [
 20512,
-1042
+1077
 ],
 [
 20256,
-1153
+1188
 ],
 [
 19894,
-1311
+1345
 ],
 [
 19944,
-1579
+1614
 ],
 [
 19577,
-1726
+1761
 ],
 [
 19317,
-1830
+1865
 ],
 [
 18596,
-1770
+1805
 ],
 [
 18317,
-1801
+1836
 ],
 [
 17759,
-1862
+1897
 ],
 [
 17629,
-1943
+1978
 ],
 [
 17071,
-2001
+2036
 ],
 [
 16712,
-2038
+2073
 ],
 [
 15792,
-1961
+1996
 ],
 [
 15450,
-2076
+2111
 ],
 [
 15368,
-2104
+2138
 ],
 [
 15372,
-2159
+2194
 ],
 [
 15290,
-2186
+2221
 ],
 [
-14905,
-2315
+14910,
+2348
 ],
 [
-12018,
-2356
+12065,
+2390
 ],
 [
-11267,
-2364
+11321,
+2399
 ]
 ],
 "labelBBox": {
 "x": 19765,
-"y": 1616,
+"y": 1651,
 "width": 312,
 "height": 106
 },
@@ -24942,84 +24910,84 @@
 "points": [
 [
 7624,
-1529
+1564
 ],
 [
 7653,
-1555
+1590
 ],
 [
 7683,
-1585
+1620
 ],
 [
 7708,
-1615
+1650
 ],
 [
 7743,
-1659
+1694
 ],
 [
 7734,
-1682
+1717
 ],
 [
 7769,
-1726
+1761
 ],
 [
 7886,
-1871
+1905
 ],
 [
 7914,
-1928
+1963
 ],
 [
 8085,
-2001
+2036
 ],
 [
-8508,
-2182
+8509,
+2217
 ],
 [
-9689,
-2163
+9692,
+2198
 ],
 [
-10149,
-2186
+10153,
+2221
 ],
 [
-10187,
-2188
+10193,
+2223
 ],
 [
-10799,
-2183
+10830,
+2218
 ],
 [
-10835,
-2194
+10868,
+2229
 ],
 [
-10881,
-2209
+10918,
+2244
 ],
 [
-10927,
-2235
+10968,
+2270
 ],
 [
-10967,
-2262
+11011,
+2298
 ]
 ],
 "labelBBox": {
 "x": 8086,
-"y": 1847,
+"y": 1881,
 "width": 277,
 "height": 106
 },
@@ -25040,60 +25008,60 @@
 "points": [
 [
 7945,
-1050
+1085
 ],
 [
 7970,
-1059
-],
-[
-7996,
-1069
-],
-[
-8020,
-1078
-],
-[
-8117,
-1114
-],
-[
-8155,
 1094
 ],
 [
+7996,
+1104
+],
+[
+8020,
+1113
+],
+[
+8117,
+1149
+],
+[
+8155,
+1129
+],
+[
 8240,
-1153
+1188
 ],
 [
 8457,
-1304
+1339
 ],
 [
 8526,
-1366
+1401
 ],
 [
 8615,
-1615
+1650
 ],
 [
 8621,
-1633
+1667
 ],
 [
 8621,
-1726
+1760
 ],
 [
 8620,
-1801
+1835
 ]
 ],
 "labelBBox": {
 "x": 8598,
-"y": 1385,
+"y": 1420,
 "width": 282,
 "height": 106
 },
@@ -25114,48 +25082,48 @@
 "points": [
 [
 7647,
-1529
+1564
 ],
 [
 7686,
-1556
+1591
 ],
 [
 7728,
-1586
+1621
 ],
 [
 7766,
-1615
+1650
 ],
 [
 7824,
-1661
+1695
 ],
 [
 7824,
-1692
-],
-[
-7888,
 1726
 ],
 [
+7888,
+1761
+],
+[
 7981,
-1774
+1809
 ],
 [
 8246,
-1831
+1866
 ],
 [
 8429,
-1866
+1901
 ]
 ],
 "labelBBox": {
 "x": 7889,
-"y": 1616,
+"y": 1651,
 "width": 262,
 "height": 106
 },
@@ -25176,60 +25144,60 @@
 "points": [
 [
 8617,
-1811
+1846
 ],
 [
 8617,
-1730
+1765
 ],
 [
 8615,
-1622
+1657
 ],
 [
 8608,
-1615
+1650
 ],
 [
 8541,
-1543
+1578
 ],
 [
 8240,
-1637
+1672
 ],
 [
 8169,
-1569
+1604
 ],
 [
 8033,
-1440
+1475
 ],
 [
 8213,
-1305
+1340
 ],
 [
 8104,
-1153
+1188
 ],
 [
 8083,
-1124
+1159
 ],
 [
 8020,
-1089
+1124
 ],
 [
 7954,
-1057
+1092
 ]
 ],
 "labelBBox": {
 "x": 8170,
-"y": 1385,
+"y": 1420,
 "width": 260,
 "height": 106
 },
@@ -25250,60 +25218,60 @@
 "points": [
 [
 8442,
-1811
+1846
 ],
 [
 8397,
-1785
+1820
 ],
 [
 8349,
-1756
+1791
 ],
 [
 8307,
-1726
+1761
 ],
 [
 8247,
-1683
+1718
 ],
 [
 8251,
-1646
+1681
 ],
 [
 8185,
-1615
+1650
 ],
 [
 8030,
-1545
+1580
 ],
 [
 7969,
-1614
+1649
 ],
 [
 7805,
-1569
+1604
 ],
 [
 7767,
-1559
+1594
 ],
 [
 7728,
-1545
+1580
 ],
 [
 7691,
-1530
+1564
 ]
 ],
 "labelBBox": {
 "x": 8308,
-"y": 1616,
+"y": 1651,
 "width": 266,
 "height": 106
 },
@@ -25324,48 +25292,48 @@
 "points": [
 [
 8795,
-1971
+2005
 ],
 [
 8833,
-1983
+2018
 ],
 [
 8873,
-1994
+2029
 ],
 [
 8912,
-2001
+2036
 ],
 [
 9307,
-2074
+2109
 ],
 [
-10339,
-1938
+10335,
+1985
 ],
 [
 10716,
-2076
+2111
 ],
 [
-10731,
-2081
+10732,
+2116
 ],
 [
-10858,
-2181
+10881,
+2218
 ],
 [
-10960,
-2262
+10998,
+2300
 ]
 ],
 "labelBBox": {
-"x": 10859,
-"y": 2077,
+"x": 10879,
+"y": 2112,
 "width": 262,
 "height": 106
 },
@@ -25385,75 +25353,75 @@
 "label": "Session/replay state",
 "points": [
 [
-18027,
-600
+16677,
+634
 ],
 [
-17984,
-617
+16634,
+652
 ],
 [
-17938,
-633
+16588,
+668
 ],
 [
-17893,
-642
-],
-[
-17508,
-722
-],
-[
-14737,
-592
-],
-[
-14353,
+16543,
 677
 ],
 [
-14237,
-703
+16295,
+729
 ],
 [
-14225,
-762
+14509,
+657
 ],
 [
-14109,
-788
+14262,
+712
 ],
 [
-14074,
-795
+14146,
+738
 ],
 [
-9042,
-785
+14134,
+797
+],
+[
+14018,
+822
+],
+[
+13984,
+830
+],
+[
+9041,
+820
 ],
 [
 9008,
-796
+830
 ],
 [
 8959,
-812
+846
 ],
 [
 8910,
-841
+876
 ],
 [
 8870,
-872
+906
 ]
 ],
 "labelBBox": {
-"x": 14354,
-"y": 712,
+"x": 14263,
+"y": 747,
 "width": 130,
-"height": 39
+"height": 38
 },
 "parent": null,
 "relations": [
@@ -25472,62 +25440,62 @@
 "points": [
 [
 21383,
-921
+956
 ],
 [
 21250,
-877
+912
 ],
 [
 21055,
-820
+855
 ],
 [
 20880,
-796
+830
 ],
 [
-20079,
-684
+19871,
+691
 ],
 [
-18051,
-769
+17316,
+804
 ],
 [
-17243,
-765
+16298,
+800
 ],
 [
-16785,
-764
+15893,
+799
 ],
 [
-9443,
-655
+9393,
+706
 ],
 [
 9008,
-796
+830
 ],
 [
 8959,
-812
+846
 ],
 [
 8911,
-841
+876
 ],
 [
 8870,
-872
+907
 ]
 ],
 "labelBBox": {
-"x": 17062,
-"y": 712,
+"x": 16117,
+"y": 747,
 "width": 179,
-"height": 39
+"height": 38
 },
 "parent": null,
 "relations": [
@@ -25546,24 +25514,24 @@
 "points": [
 [
 7464,
-1529
+1564
 ],
 [
 7428,
-1604
+1639
 ],
 [
 7375,
-1711
+1746
 ],
 [
 7336,
-1791
+1826
 ]
 ],
 "labelBBox": {
 "x": 7423,
-"y": 1616,
+"y": 1651,
 "width": 247,
 "height": 106
 },
@@ -25583,73 +25551,73 @@
 "label": "Art. 17 solo-workspace erasure & \nactive-run cancel via 9-field \nPRIVACY_HMAC_SECRET (disabled no-op \nwhile PA-42 NOT LIVE; Art. 15 manifest \nclient staged in ",
 "points": [
 [
-18027,
-599
+16677,
+633
 ],
 [
-17984,
-616
+16634,
+651
 ],
 [
-17938,
-632
+16588,
+667
 ],
 [
-17893,
-642
-],
-[
-17643,
-697
-],
-[
-16998,
-666
-],
-[
-16743,
+16543,
 677
 ],
 [
-15880,
-715
+16381,
+714
 ],
 [
-15666,
-762
+15963,
+700
 ],
 [
-14803,
-788
+15798,
+712
 ],
 [
-14766,
-789
+15314,
+748
 ],
 [
-9573,
-785
+15196,
+798
+],
+[
+14712,
+822
+],
+[
+14676,
+824
+],
+[
+9572,
+820
 ],
 [
 9538,
-796
+830
 ],
 [
 9481,
-813
-],
-[
-9426,
 848
 ],
 [
+9426,
+883
+],
+[
 9380,
-882
+917
 ]
 ],
 "labelBBox": {
-"x": 16744,
-"y": 678,
+"x": 15799,
+"y": 713,
 "width": 279,
 "height": 106
 },
@@ -25670,36 +25638,36 @@
 "points": [
 [
 9437,
-1068
+1103
 ],
 [
 9473,
-1092
+1127
 ],
 [
 9510,
-1121
+1156
 ],
 [
 9539,
-1153
+1188
 ],
 [
 9586,
-1204
+1239
 ],
 [
 9623,
-1272
+1307
 ],
 [
 9650,
-1329
+1364
 ]
 ],
 "labelBBox": {
 "x": 9616,
-"y": 1179,
+"y": 1214,
 "width": 227,
 "height": 56
 },
@@ -25720,50 +25688,50 @@
 "points": [
 [
 9463,
-1054
+1089
 ],
 [
 9488,
-1063
+1097
 ],
 [
 9514,
-1071
+1106
 ],
 [
 9538,
-1078
+1113
 ],
 [
 9688,
-1122
+1157
 ],
 [
 9743,
-1081
+1116
 ],
 [
 9882,
-1153
+1188
 ],
 [
 9967,
-1197
+1232
 ],
 [
 10047,
-1270
+1305
 ],
 [
 10104,
-1331
+1366
 ]
 ],
 "labelBBox": {
 "x": 10033,
-"y": 1163,
+"y": 1197,
 "width": 290,
-"height": 89
+"height": 90
 },
 "parent": "platform.infra",
 "relations": [
@@ -25782,24 +25750,24 @@
 "points": [
 [
 9255,
-1068
+1103
 ],
 [
 9240,
-1142
+1177
 ],
 [
 9219,
-1249
+1284
 ],
 [
 9203,
-1329
+1363
 ]
 ],
 "labelBBox": {
 "x": 9239,
-"y": 1154,
+"y": 1189,
 "width": 263,
 "height": 106
 },
@@ -25820,48 +25788,48 @@
 "points": [
 [
 8988,
-1346
+1381
 ],
 [
 8959,
-1324
+1358
 ],
 [
 8932,
-1296
+1331
 ],
 [
 8915,
-1264
+1298
 ],
 [
 8891,
-1220
+1255
 ],
 [
 8889,
-1195
+1230
 ],
 [
 8915,
-1153
+1188
 ],
 [
 8935,
-1121
+1156
 ],
 [
 9002,
-1085
+1120
 ],
 [
 9074,
-1054
+1089
 ]
 ],
 "labelBBox": {
 "x": 8916,
-"y": 1154,
+"y": 1189,
 "width": 262,
 "height": 106
 },
@@ -25882,24 +25850,24 @@
 "points": [
 [
 9181,
-1540
+1575
 ],
 [
 9181,
-1614
+1649
 ],
 [
 9181,
-1714
+1749
 ],
 [
 9181,
-1790
+1825
 ]
 ],
 "labelBBox": {
 "x": 9182,
-"y": 1625,
+"y": 1660,
 "width": 241,
 "height": 89
 },
@@ -25919,109 +25887,73 @@
 "label": "Daily org cost/usage report (Admin API, \ncost-report cron)",
 "points": [
 [
-18373,
-517
+17023,
+548
 ],
 [
-18786,
-528
+17503,
+551
 ],
 [
-19803,
-565
+18830,
+571
 ],
 [
-19905,
-677
+18960,
+712
 ],
 [
-19938,
-714
+18993,
+748
 ],
 [
-19940,
-753
+18994,
+787
 ],
 [
-19905,
-788
+18960,
+822
 ],
 [
-19897,
-795
+18949,
+833
 ],
 [
-19128,
-793
+18701,
+825
 ],
 [
-19117,
-796
+18687,
+830
 ],
 [
-18802,
-861
+18490,
+900
 ],
 [
-18755,
-974
+18494,
+1011
 ],
 [
-18451,
-1078
+18311,
+1113
 ],
 [
-18327,
-1121
+18180,
+1186
 ],
 [
-18290,
-1111
-],
-[
-18166,
-1153
-],
-[
-18047,
-1194
-],
-[
-18024,
-1220
-],
-[
-17906,
-1264
-],
-[
-17805,
-1301
-],
-[
-17777,
-1304
-],
-[
-17675,
-1339
-],
-[
-17641,
-1350
-],
-[
-17606,
-1362
+17801,
+1326
 ],
 [
 17571,
-1374
+1408
 ]
 ],
 "labelBBox": {
-"x": 19118,
-"y": 949,
+"x": 18688,
+"y": 984,
 "width": 250,
 "height": 56
 },
@@ -26042,62 +25974,62 @@
 "points": [
 [
 21383,
-1008
+1042
 ],
 [
 21249,
-1030
+1065
 ],
 [
 21053,
-1061
+1096
 ],
 [
 20880,
-1078
+1113
 ],
 [
 20217,
-1144
+1179
 ],
 [
 20048,
-1101
+1135
 ],
 [
 19384,
-1153
+1188
 ],
 [
 19193,
-1168
+1203
 ],
 [
 17861,
-1297
+1332
 ],
 [
 17675,
-1339
+1373
 ],
 [
 17641,
-1346
+1381
 ],
 [
 17605,
-1357
+1391
 ],
 [
 17571,
-1368
+1403
 ]
 ],
 "labelBBox": {
 "x": 19385,
-"y": 1188,
+"y": 1223,
 "width": 63,
-"height": 39
+"height": 38
 },
 "parent": null,
 "relations": [
@@ -26116,84 +26048,84 @@
 "points": [
 [
 16936,
-1350
+1385
 ],
 [
-16966,
-1288
+16967,
+1323
 ],
 [
-16989,
-1208
+16990,
+1242
 ],
 [
 16944,
-1153
+1188
 ],
 [
-16834,
-1019
+16875,
+1107
 ],
 [
-16730,
-1119
+16574,
+1136
 ],
 [
-16561,
-1078
+16470,
+1113
 ],
 [
-16120,
-972
+16028,
+1015
 ],
 [
-16030,
-860
+15939,
+895
 ],
 [
-15581,
-796
+15490,
+830
 ],
 [
-15548,
-791
+15457,
+826
 ],
 [
-13228,
-798
+13137,
+832
 ],
 [
-13196,
-788
+13105,
+822
 ],
 [
-13114,
-762
+13023,
+797
 ],
 [
-13117,
-708
+13025,
+744
 ],
 [
-13036,
-677
+12945,
+712
 ],
 [
-12820,
-596
+12773,
+645
 ],
 [
-12157,
-545
+12261,
+590
 ],
 [
-11830,
-524
+11981,
+564
 ]
 ],
 "labelBBox": {
-"x": 16562,
-"y": 965,
+"x": 16471,
+"y": 1000,
 "width": 25,
 "height": 18
 },
@@ -26214,25 +26146,25 @@
 "label": "Opens untrusted PR — head code runs in \nfix-constraints Stage A (pull_request, \ncontents:read, no write token) (ADR-074)",
 "points": [
 [
-11643,
-180
+11794,
+181
 ],
 [
-11643,
-248
+11794,
+258
 ],
 [
-11643,
-342
+11794,
+368
 ],
 [
-11643,
-412
+11794,
+447
 ]
 ],
 "labelBBox": {
-"x": 11644,
-"y": 256,
+"x": 11795,
+"y": 274,
 "width": 262,
 "height": 72
 },
@@ -26252,58 +26184,58 @@
 "label": "[...]",
 "points": [
 [
-18079,
-422
+16754,
+457
 ],
 [
-18014,
-381
+16687,
+401
 ],
 [
-17931,
-338
+16592,
+333
 ],
 [
-17848,
-326
+16494,
+303
 ],
 [
-17441,
-263
+16355,
+259
 ],
 [
-17334,
-330
+16312,
+299
 ],
 [
-16923,
-340
+16166,
+303
 ],
 [
-14929,
-388
+14543,
+348
 ],
 [
-12512,
-479
+12585,
+488
 ],
 [
-11830,
-505
+11981,
+533
 ]
 ],
 "labelBBox": {
-"x": 17822,
-"y": 281,
+"x": 16318,
+"y": 299,
 "width": 25,
 "height": 18
 },
 "parent": null,
 "relations": [
 "12uwtp6e65sao",
-"1kn92nzlhfuo7",
-"1mg8k50sc6cmo",
-"21oqpwt1wvybl"
+"1cyi1mel5rnr9",
+"21oqpwt1wvybl",
+"2evocwc128onx"
 ],
 "color": "gray",
 "line": "dashed",
@@ -26317,62 +26249,62 @@
 "points": [
 [
 21383,
-920
+955
 ],
 [
 21250,
-877
+911
 ],
 [
 21055,
-819
+854
 ],
 [
 20880,
-796
+830
 ],
 [
-20805,
-785
+20779,
+817
 ],
 [
-18226,
-792
+17308,
+829
 ],
 [
-18151,
-788
+17206,
+822
 ],
 [
-17762,
-762
+16817,
+797
 ],
 [
-17669,
-707
+16724,
+744
 ],
 [
-17280,
-677
+16335,
+712
 ],
 [
-16185,
-592
+16115,
+694
 ],
 [
-12680,
-530
+12809,
+582
 ],
 [
-11830,
-516
+11981,
+554
 ]
 ],
 "labelBBox": {
-"x": 18152,
-"y": 712,
+"x": 17207,
+"y": 747,
 "width": 91,
-"height": 39
+"height": 38
 },
 "parent": null,
 "relations": [
@@ -26390,97 +26322,97 @@
 "label": "Fetches the sha256-pinned keyward-host \nrelease asset at first boot (prerelease \nkeyward-host-<sha256(pin \nfile)[:16]>-g<N>, one asset per arch; \nstage keyward_host_dl) and its three ",
 "points": [
 [
-11257,
-2306
+11311,
+2331
 ],
 [
-11380,
-2266
+11413,
+2293
 ],
 [
-11553,
-2216
+11547,
+2249
 ],
 [
-11709,
-2194
+11671,
+2229
 ],
 [
-11723,
-2192
+11685,
+2227
 ],
 [
-13770,
-2195
+13769,
+2230
 ],
 [
 13781,
-2186
+2221
 ],
 [
-13784,
-2184
+14132,
+1968
 ],
 [
-13996,
-1479
+14024,
+1726
 ],
 [
-14020,
-1264
+14094,
+1298
 ],
 [
-14050,
-996
+14154,
+937
 ],
 [
-13887,
-896
+13771,
+921
 ],
 [
-13637,
+13416,
+830
+],
+[
+13349,
+813
+],
+[
+12857,
+844
+],
+[
+12791,
+822
+],
+[
+12709,
 796
 ],
 [
-13598,
-780
+12711,
+746
 ],
 [
-12922,
-800
+12631,
+712
 ],
 [
-12882,
-788
+12418,
+623
 ],
 [
-12800,
-761
+12155,
+581
 ],
 [
-12802,
-709
-],
-[
-12722,
-677
-],
-[
-12425,
-559
-],
-[
-12050,
-526
-],
-[
-11830,
-516
+11981,
+563
 ]
 ],
 "labelBBox": {
-"x": 14009,
-"y": 1385,
+"x": 14083,
+"y": 1420,
 "width": 261,
 "height": 106
 },
@@ -26501,72 +26433,72 @@
 "points": [
 [
 8988,
-1357
+1392
 ],
 [
 8965,
-1350
+1385
 ],
 [
 8941,
-1343
+1378
 ],
 [
 8918,
-1339
+1373
 ],
 [
 8540,
-1261
+1296
 ],
 [
 7567,
-1282
+1317
 ],
 [
 7181,
-1264
+1298
 ],
 [
 3512,
-1088
+1123
 ],
 [
 3274,
-1262
+1297
 ],
 [
 3665,
-796
+830
 ],
 [
 3859,
-564
+599
 ],
 [
 4033,
-707
+742
 ],
 [
 4334,
-677
+712
 ],
 [
-5776,
-534
+5808,
+566
 ],
 [
-10461,
-516
+10600,
+550
 ],
 [
-11456,
-514
+11607,
+548
 ]
 ],
 "labelBBox": {
 "x": 3666,
-"y": 924,
+"y": 959,
 "width": 244,
 "height": 106
 },
@@ -26586,85 +26518,85 @@
 "label": "GitHub issue notifications — the \ndelivery hop the incident mirror lands \npages on: [ci/betterstack-incident] \nissues filed by \nscheduled-betterstack-incident-mirror.yml ",
 "points": [
 [
-11820,
-521
+11971,
+560
 ],
 [
-12171,
-538
+12278,
+582
 ],
 [
-12945,
-585
+12899,
+635
 ],
 [
-13193,
-677
+13102,
+712
 ],
 [
-13274,
-707
+13183,
+743
 ],
 [
-13271,
-762
+13180,
+797
 ],
 [
-13353,
-788
+13262,
+822
 ],
 [
-13375,
-794
+13284,
+829
 ],
 [
-16602,
-784
+16511,
+819
 ],
 [
-16621,
-796
+16530,
+830
 ],
 [
-16744,
-869
+16653,
+904
 ],
 [
-16662,
-990
+16569,
+1029
 ],
 [
-16775,
-1078
+16684,
+1113
 ],
 [
-16882,
-1161
+16825,
+1216
 ],
 [
-16987,
-1046
+16959,
+1053
 ],
 [
 17070,
-1153
+1188
 ],
 [
-17117,
-1214
+17119,
+1248
 ],
 [
-17068,
-1286
+17069,
+1321
 ],
 [
-17008,
-1343
+17009,
+1378
 ]
 ],
 "labelBBox": {
-"x": 16776,
-"y": 924,
+"x": 16685,
+"y": 959,
 "width": 261,
 "height": 106
 },
@@ -26684,39 +26616,39 @@
 "label": "Publishes the zot restart-loop alarm \nverdict, and since #8038 the weekly \nissue-flow measurement, which updates \none standing public issue with aggregate \ncounts (find-or-update, never re-filed) ",
 "points": [
 [
-11467,
-514
+11617,
+549
 ],
 [
-10404,
-520
+10541,
+555
 ],
 [
-4892,
-559
+4900,
+591
 ],
 [
 4557,
-677
+712
 ],
 [
 4440,
-719
+753
 ],
 [
 4330,
-810
+845
 ],
 [
 4256,
-881
+916
 ]
 ],
 "labelBBox": {
 "x": 4558,
-"y": 688,
+"y": 723,
 "width": 257,
-"height": 86
+"height": 85
 },
 "parent": null,
 "relations": [
@@ -26733,87 +26665,99 @@
 "label": "CI installs a pinned Grok CLI (versioned \nx.ai binary, sha256 content pin) and \nruns the inspect-contract + golden-path \neval (grok-fidelity, ADR-245)",
 "points": [
 [
-11820,
-517
+11971,
+555
 ],
 [
-12872,
-543
+12510,
+576
 ],
 [
-18267,
-674
+14185,
+640
 ],
 [
-18277,
+15573,
 677
 ],
 [
-18359,
-704
+15671,
+680
 ],
 [
-18355,
-762
+17239,
+682
 ],
 [
-18437,
-788
+17332,
+712
 ],
 [
-18483,
-802
+17414,
+739
 ],
 [
-21877,
-776
+17410,
+797
+],
+[
+17492,
+822
+],
+[
+17521,
+832
+],
+[
+21893,
+818
 ],
 [
 21921,
-796
+830
 ],
 [
 22080,
-864
+899
 ],
 [
 22069,
-954
+989
 ],
 [
 22190,
-1078
+1113
 ],
 [
 22223,
-1112
+1147
 ],
 [
 22246,
-1110
+1145
 ],
 [
 22264,
-1153
+1188
 ],
 [
 22354,
-1372
+1407
 ],
 [
 22274,
-1655
+1689
 ],
 [
 22220,
-1801
+1836
 ]
 ],
 "labelBBox": {
 "x": 22295,
-"y": 1163,
+"y": 1197,
 "width": 251,
-"height": 89
+"height": 90
 },
 "parent": null,
 "relations": [
@@ -26825,91 +26769,153 @@
 "technology": "HTTPS (curl) + CLI"
 },
 {
+"id": "1a9r9ll",
+"source": "github",
+"target": "platform.webapp.api",
+"label": "Customer webhook ingress (ADR-350, \naccepted): POST \n/api/webhooks/github-customer verifies \nthe exact bounded body using \nCUSTOMER_GITHUB_APP_WEBHOOK_SECRET ",
+"points": [
+[
+11971,
+534
+],
+[
+12563,
+489
+],
+[
+14534,
+348
+],
+[
+16166,
+303
+],
+[
+16312,
+299
+],
+[
+16355,
+259
+],
+[
+16494,
+303
+],
+[
+16588,
+332
+],
+[
+16679,
+395
+],
+[
+16746,
+450
+]
+],
+"labelBBox": {
+"x": 16167,
+"y": 257,
+"width": 326,
+"height": 106
+},
+"parent": null,
+"relations": [
+"1gtk85ycvvsgo"
+],
+"color": "gray",
+"line": "dashed",
+"head": "normal",
+"technology": "HTTPS webhook (HMAC-SHA256)"
+},
+{
 "id": "zqfm1s",
 "source": "github",
 "target": "platform.infra.supabase",
 "label": "[...]",
 "points": [
 [
-11466,
-513
+11617,
+548
 ],
 [
-10288,
-515
+10428,
+549
 ],
 [
-3604,
-529
+3612,
+561
 ],
 [
 3203,
-677
+712
 ],
 [
 3125,
-706
+741
 ],
 [
 3096,
-721
+756
 ],
 [
 3059,
-796
+830
 ],
 [
 2967,
-982
+1017
 ],
 [
 2908,
-1109
+1144
 ],
 [
 3047,
-1264
+1298
 ],
 [
 3367,
-1620
+1655
 ],
 [
 6853,
-1692
-],
-[
-7331,
 1726
 ],
 [
+7331,
+1761
+],
+[
 8271,
-1793
+1828
 ],
 [
 8512,
-1706
+1741
 ],
 [
 9450,
-1801
+1836
 ],
 [
 9586,
-1814
+1849
 ],
 [
 9738,
-1840
+1875
 ],
 [
 9855,
-1862
+1897
 ]
 ],
 "labelBBox": {
 "x": 3048,
-"y": 1196,
+"y": 1230,
 "width": 25,
 "height": 18
 },
@@ -26929,37 +26935,37 @@
 "label": "CI reaches the deny-all-public zot host \nto dual-push release images, and reaches \nweb hosts' shells for the 29 server.tf \nterraform_data SSH provisioners (28 plus \nthe read-only web_1_host_key_probe, the ",
 "points": [
 [
-11466,
-514
+11617,
+549
 ],
 [
-10831,
-521
+10965,
+553
 ],
 [
-8665,
-560
+8694,
+585
 ],
 [
 8020,
-796
+830
 ],
 [
 7967,
-815
+850
 ],
 [
-7916,
-849
+7915,
+884
 ],
 [
 7873,
-882
+917
 ]
 ],
 "labelBBox": {
-"x": 8526,
-"y": 678,
+"x": 8548,
+"y": 713,
 "width": 266,
 "height": 106
 },
@@ -26979,61 +26985,61 @@
 "label": "Hetzner Cloud control-plane API \n(api.hetzner.cloud), never the hosts \nthemselves. Named here: \ncutover-inngest.yml resolves the created \ntime of the ONE server named ",
 "points": [
 [
-11467,
-514
+11617,
+549
 ],
 [
-10364,
-520
+10502,
+554
 ],
 [
-4437,
-555
+4453,
+588
 ],
 [
 3640,
-677
+712
 ],
 [
 3454,
-706
+741
 ],
 [
 3346,
-645
+680
 ],
 [
 3233,
-796
+830
 ],
 [
 2721,
-1477
+1512
 ],
 [
 3786,
-1220
+1255
 ],
 [
 4120,
-1264
+1298
 ],
 [
 5336,
-1421
+1456
 ],
 [
 6814,
-1438
+1473
 ],
 [
 7324,
-1439
+1474
 ]
 ],
 "labelBBox": {
 "x": 3234,
-"y": 924,
+"y": 959,
 "width": 255,
 "height": 106
 },
@@ -27053,97 +27059,97 @@
 "label": "Transport and root authentication LIVE \n(ADR-220 D1b accepted 2026-09-27). \nReviewer-gated root SSH from \ngit-data-cutover.yml (job `cutover`, \nenvironment web-platform-infra-apply, ",
 "points": [
 [
-11819,
-563
+11971,
+624
 ],
 [
-12336,
-711
+12260,
+745
 ],
 [
-13811,
-1132
+12857,
+983
 ],
 [
-13827,
-1153
+13383,
+1113
 ],
 [
-13856,
-1192
+13620,
+1172
 ],
 [
-13853,
-1222
+14020,
+1085
 ],
 [
-13827,
-1264
+13901,
+1298
 ],
 [
-13787,
-1328
+13870,
+1354
 ],
 [
-13730,
-1288
+13825,
+1329
 ],
 [
-13674,
-1339
+13781,
+1373
 ],
 [
-13416,
-1571
+13536,
+1619
 ],
 [
-13509,
-1758
+13629,
+1807
 ],
 [
-13261,
-2001
+13369,
+2036
 ],
 [
-13145,
-2114
+13219,
+2167
 ],
 [
-13104,
-2143
+13155,
+2178
 ],
 [
-12948,
-2186
+12960,
+2221
 ],
 [
-12915,
-2196
+12890,
+2237
 ],
 [
-11743,
-2190
+11742,
+2218
 ],
 [
-11709,
-2194
+11671,
+2229
 ],
 [
-11557,
-2215
+11551,
+2249
 ],
 [
-11389,
-2263
+11421,
+2290
 ],
 [
-11266,
-2303
+11320,
+2328
 ]
 ],
 "labelBBox": {
-"x": 13675,
-"y": 1385,
+"x": 13782,
+"y": 1420,
 "width": 244,
 "height": 106
 },
@@ -27163,97 +27169,97 @@
 "label": "Born via the bastion-host-create \ndispatch (apply-web-platform-infra.yml \njob bastion_host_create, which calls the \nreusable bastion-host-create.yml; \nenvironment web-platform-infra-apply, ",
 "points": [
 [
-11466,
-515
+11617,
+549
 ],
 [
-10256,
-524
+10394,
+558
 ],
 [
-3223,
-583
+3227,
+616
 ],
 [
 3026,
-677
+712
 ],
 [
 2918,
-729
+764
 ],
 [
 2740,
-984
+1018
 ],
 [
 2689,
-1153
+1188
 ],
 [
 2610,
-1413
+1448
 ],
 [
 2879,
-1483
+1517
 ],
 [
 3137,
-1569
+1604
 ],
 [
 3322,
-1632
+1667
 ],
 [
 3819,
-1600
+1635
 ],
 [
 4014,
-1615
+1650
 ],
 [
 4495,
-1652
+1687
 ],
 [
 4612,
-1696
+1731
 ],
 [
 5093,
-1726
+1761
 ],
 [
 5460,
-1749
+1783
 ],
 [
 8043,
-1718
+1753
 ],
 [
 8401,
-1801
+1836
 ],
 [
 8410,
-1803
+1838
 ],
 [
 8420,
-1805
+1840
 ],
 [
 8429,
-1808
+1843
 ]
 ],
 "labelBBox": {
 "x": 2690,
-"y": 1154,
+"y": 1189,
 "width": 251,
 "height": 106
 },
@@ -27273,61 +27279,61 @@
 "label": "CI Claude turns (claude-code-action, \nci.yml real-turn gates) on the \nsoleur-ci-eval workspace key — \nspend-limited, never a prd key \n(ADR-244); the non-blocking real-SDK ask ",
 "points": [
 [
-11819,
-522
+11971,
+554
 ],
 [
-12299,
-545
+12426,
+572
 ],
 [
-13666,
-613
+13675,
+624
 ],
 [
-14803,
-677
+14712,
+712
 ],
 [
-15613,
-723
+15143,
+749
 ],
 [
-15814,
-759
+15247,
+797
 ],
 [
-16624,
-788
+15679,
+822
 ],
 [
-16636,
-788
+15692,
+823
 ],
 [
-17487,
-787
+17475,
+822
 ],
 [
-17496,
-796
+17484,
+830
 ],
 [
-17639,
-940
+17627,
+975
 ],
 [
-17527,
-1199
+17521,
+1234
 ],
 [
-17448,
-1341
+17445,
+1375
 ]
 ],
 "labelBBox": {
-"x": 17566,
-"y": 924,
+"x": 17556,
+"y": 959,
 "width": 268,
 "height": 106
 },
@@ -27348,48 +27354,48 @@
 "points": [
 [
 16870,
-1529
+1564
 ],
 [
 16854,
-1641
+1676
 ],
 [
 16822,
-1838
+1873
 ],
 [
 16769,
-2001
+2036
 ],
 [
 16670,
-2304
+2339
 ],
 [
 16621,
-2373
+2408
 ],
 [
 16467,
-2652
+2687
 ],
 [
 16453,
-2678
+2712
 ],
 [
 16437,
-2704
+2739
 ],
 [
 16421,
-2729
+2764
 ]
 ],
 "labelBBox": {
 "x": 16744,
-"y": 2087,
+"y": 2122,
 "width": 252,
 "height": 85
 },
@@ -27408,123 +27414,123 @@
 "label": "[...]",
 "points": [
 [
-18373,
-515
+17023,
+554
 ],
 [
-18829,
-520
+17556,
+572
 ],
 [
-20037,
-547
+19143,
+632
 ],
 [
-20157,
-677
+19218,
+712
 ],
 [
-20190,
-713
+19251,
+748
 ],
 [
-20181,
-745
+19223,
+774
 ],
 [
-20157,
-788
+19218,
+822
 ],
 [
-20034,
-1006
+19205,
+953
 ],
 [
-19913,
-1004
+19258,
+1024
 ],
 [
-19674,
-1078
+19161,
+1113
 ],
 [
-19420,
-1157
+19049,
+1216
 ],
 [
-18726,
-1053
+18620,
+1127
 ],
 [
 18480,
-1153
+1188
 ],
 [
-18364,
-1201
+18365,
+1238
 ],
 [
 18358,
-1253
+1288
 ],
 [
 18266,
-1339
+1373
 ],
 [
 18160,
-1437
+1472
 ],
 [
 18160,
-1495
+1530
 ],
 [
 18035,
-1569
+1604
 ],
 [
 17974,
-1606
+1641
 ],
 [
 17928,
-1561
+1596
 ],
 [
 17881,
-1615
+1650
 ],
 [
 17619,
-1918
+1953
 ],
 [
 18023,
-2213
+2247
 ],
 [
 17751,
-2507
+2542
 ],
 [
 17595,
-2676
+2711
 ],
 [
 16931,
-2768
+2803
 ],
 [
 16578,
-2806
+2840
 ]
 ],
 "labelBBox": {
 "x": 17882,
-"y": 1648,
+"y": 1682,
 "width": 236,
-"height": 41
+"height": 42
 },
 "parent": null,
 "relations": [
@@ -27544,120 +27550,120 @@
 "points": [
 [
 7681,
-1489
+1524
 ],
 [
 7794,
-1518
-],
-[
-7944,
 1553
 ],
 [
+7944,
+1588
+],
+[
 8079,
-1569
+1604
 ],
 [
 8321,
-1599
+1634
 ],
 [
 10040,
-1540
+1575
 ],
 [
 10272,
-1615
+1650
 ],
 [
 10354,
-1642
+1677
 ],
 [
 10353,
-1692
+1727
 ],
 [
 10432,
-1726
+1761
 ],
 [
 10583,
-1790
+1825
 ],
 [
 10646,
-1729
+1764
 ],
 [
 10794,
-1801
+1836
 ],
 [
-10918,
-1861
+10919,
+1896
 ],
 [
-10904,
-1945
+10908,
+1980
 ],
 [
-11030,
-2001
+11035,
+2036
 ],
 [
-11256,
-2102
+11260,
+2135
 ],
 [
-11358,
-1970
+11360,
+2005
 ],
 [
 11582,
-2076
+2111
 ],
 [
 11647,
-2107
+2142
 ],
 [
 11638,
-2150
+2185
 ],
 [
 11700,
-2186
+2221
 ],
 [
-12113,
-2427
+12104,
+2458
 ],
 [
-12258,
-2414
+12245,
+2449
 ],
 [
-12728,
-2507
+12704,
+2542
 ],
 [
-13998,
-2758
+13983,
+2798
 ],
 [
-15558,
-2812
+15555,
+2849
 ],
 [
 16130,
-2823
+2859
 ]
 ],
 "labelBBox": {
 "x": 11701,
-"y": 2077,
+"y": 2112,
 "width": 280,
 "height": 106
 },
@@ -27677,37 +27683,37 @@
 "label": "Releases its LUKS passphrase from \nkeyward at boot and enrolls inside an \noperator window (keyward-host, \nX25519MLKEM768-only TLS 1.3 against the \nembedded roots, ADR-341 amendment ",
 "points": [
 [
-11217,
-2464
+11247,
+2501
 ],
 [
-11313,
-2530
+11323,
+2567
 ],
 [
-11451,
-2613
+11433,
+2649
 ],
 [
-11587,
-2652
+11547,
+2687
 ],
 [
-12026,
-2777
+11984,
+2834
 ],
 [
-15246,
-2816
+15240,
+2857
 ],
 [
 16130,
-2824
+2861
 ]
 ],
 "labelBBox": {
-"x": 11588,
-"y": 2543,
+"x": 11548,
+"y": 2578,
 "width": 281,
 "height": 106
 },
@@ -27728,60 +27734,60 @@
 "points": [
 [
 9463,
-1059
+1094
 ],
 [
 9488,
-1067
+1101
 ],
 [
 9513,
-1073
+1108
 ],
 [
 9538,
-1078
+1113
 ],
 [
-9710,
-1111
+9714,
+1147
 ],
 [
-12543,
-1048
+12623,
+1068
 ],
 [
-12682,
-1153
+12756,
+1188
 ],
 [
-12836,
-1270
+12895,
+1313
 ],
 [
-12675,
-1430
+12692,
+1459
 ],
 [
 12809,
-1569
+1604
 ],
 [
-13290,
-2072
+13030,
+1878
 ],
 [
-15428,
-2609
+15386,
+2580
 ],
 [
 16130,
-2775
+2797
 ]
 ],
 "labelBBox": {
-"x": 13545,
-"y": 1847,
+"x": 13718,
+"y": 1881,
 "width": 274,
 "height": 106
 },
@@ -27802,96 +27808,96 @@
 "points": [
 [
 9364,
-1540
+1575
 ],
 [
 9392,
-1552
+1587
 ],
 [
 9421,
-1562
+1597
 ],
 [
 9449,
-1569
+1604
 ],
 [
 9660,
-1623
+1658
 ],
 [
 10222,
-1546
+1580
 ],
 [
 10429,
-1615
+1650
 ],
 [
 10511,
-1643
+1678
 ],
 [
 10509,
-1694
+1729
 ],
 [
 10589,
-1726
+1761
 ],
 [
-10787,
-1805
+10789,
+1840
 ],
 [
-10862,
-1731
+10865,
+1764
 ],
 [
-11063,
-1801
+11068,
+1836
 ],
 [
-11234,
-1860
+11237,
+1895
 ],
 [
-11246,
-1944
+11248,
+1979
 ],
 [
 11418,
-2001
-],
-[
-11674,
-2085
-],
-[
-11753,
 2036
 ],
 [
+11673,
+2121
+],
+[
+11753,
+2071
+],
+[
 12019,
-2076
+2111
 ],
 [
-12432,
-2137
+12227,
+2142
 ],
 [
-15301,
-2641
+15272,
+2672
 ],
 [
 16130,
-2787
+2822
 ]
 ],
 "labelBBox": {
-"x": 12657,
-"y": 2077,
+"x": 12669,
+"y": 2112,
 "width": 254,
 "height": 106
 },
@@ -27911,85 +27917,85 @@
 "label": "[...]",
 "points": [
 [
-11820,
-526
+11970,
+554
 ],
 [
-12113,
-550
+12174,
+566
 ],
 [
-12689,
-604
+12516,
+602
 ],
 [
-12879,
-677
+12788,
+712
 ],
 [
-12960,
-708
+12868,
+744
 ],
 [
-12957,
-762
-],
-[
-13039,
-788
-],
-[
-13069,
+12866,
 797
 ],
 [
-15288,
-782
+12948,
+822
 ],
 [
-15317,
-796
+12978,
+832
 ],
 [
-15463,
-865
+15197,
+817
 ],
 [
-15405,
-1002
+15226,
+830
 ],
 [
-15548,
-1078
+15372,
+900
 ],
 [
-15715,
-1167
+15313,
+1038
 ],
 [
-16267,
-1014
+15457,
+1113
+],
+[
+15642,
+1210
+],
+[
+16252,
+1035
 ],
 [
 16394,
-1153
+1188
 ],
 [
 16605,
-1383
+1417
 ],
 [
 16434,
-2403
+2438
 ],
 [
 16373,
-2727
+2762
 ]
 ],
 "labelBBox": {
-"x": 16497,
-"y": 1658,
+"x": 16498,
+"y": 1693,
 "width": 25,
 "height": 18
 },
@@ -28010,72 +28016,72 @@
 "points": [
 [
 16700,
-1485
+1520
 ],
 [
 16582,
-1513
+1548
 ],
 [
 16425,
-1547
+1582
 ],
 [
 16285,
-1569
+1604
 ],
 [
 16092,
-1600
+1635
 ],
 [
 16026,
-1535
+1570
 ],
 [
 15847,
-1615
+1650
 ],
 [
 15780,
-1645
+1680
 ],
 [
 15793,
-1699
+1733
 ],
 [
 15725,
-1726
+1761
 ],
 [
-15572,
-1787
+15578,
+1820
 ],
 [
-12925,
-1791
+13027,
+1827
 ],
 [
-12761,
-1801
+12869,
+1836
 ],
 [
-12439,
-1819
+12507,
+1855
 ],
 [
-12066,
-1856
+12085,
+1894
 ],
 [
 11849,
-1880
+1916
 ]
 ],
 "labelBBox": {
 "x": 15848,
-"y": 1616,
+"y": 1651,
 "width": 256,
 "height": 106
 },
@@ -28095,49 +28101,49 @@
 "label": "PHASE-1 FALLBACK since keyward slice B-2 \n(#13890, ADR-341 amendment 2026-12-14, \nB11): a reopen asks keyward first \n(gitDataStore -> cloudflare) and opens \nwith the Doppler passphrase only when ",
 "points": [
 [
-11125,
-2266
+11160,
+2301
 ],
 [
-11153,
-2203
+11175,
+2238
 ],
 [
-11196,
-2125
+11204,
+2161
 ],
 [
 11257,
-2076
+2111
 ],
 [
-11342,
-2008
+11336,
+2037
 ],
 [
 11390,
-2044
+2079
 ],
 [
 11489,
-2001
+2036
 ],
 [
 11493,
-1999
+2034
 ],
 [
 11498,
-1997
+2032
 ],
 [
 11502,
-1995
+2030
 ]
 ],
 "labelBBox": {
 "x": 11258,
-"y": 2077,
+"y": 2112,
 "width": 290,
 "height": 106
 },
@@ -28158,72 +28164,72 @@
 "points": [
 [
 9362,
-1540
+1575
 ],
 [
 9391,
-1552
+1587
 ],
 [
 9420,
-1562
+1597
 ],
 [
 9449,
-1569
+1604
 ],
 [
 9618,
-1611
+1646
 ],
 [
 10854,
-1550
+1585
 ],
 [
 11016,
-1615
+1650
 ],
 [
 11084,
-1643
+1677
 ],
 [
 11073,
-1692
+1727
 ],
 [
 11138,
-1726
+1761
 ],
 [
 11280,
-1798
+1833
 ],
 [
 11340,
-1744
+1779
 ],
 [
 11489,
-1801
+1836
 ],
 [
 11494,
-1803
+1838
 ],
 [
 11499,
-1805
+1840
 ],
 [
 11505,
-1807
+1842
 ]
 ],
 "labelBBox": {
 "x": 11139,
-"y": 1616,
+"y": 1651,
 "width": 316,
 "height": 106
 },
@@ -28243,25 +28249,25 @@
 "label": "[...]",
 "points": [
 [
-11644,
-602
+11786,
+637
 ],
 [
-11649,
-849
+11763,
+884
 ],
 [
-11660,
-1542
+11699,
+1578
 ],
 [
-11664,
-1801
+11675,
+1836
 ]
 ],
 "labelBBox": {
-"x": 11656,
-"y": 1196,
+"x": 11735,
+"y": 1230,
 "width": 25,
 "height": 18
 },
@@ -28286,97 +28292,97 @@
 "label": "Injects secrets",
 "points": [
 [
-11838,
-1880
+11839,
+1917
 ],
 [
-12054,
-1856
+12072,
+1893
 ],
 [
-12434,
-1817
+12501,
+1853
 ],
 [
-12761,
-1801
+12869,
+1836
 ],
 [
-12937,
-1792
+13042,
+1827
 ],
 [
-18930,
-1790
+18933,
+1824
 ],
 [
 19094,
-1726
+1761
 ],
 [
 19213,
-1679
+1714
 ],
 [
 19421,
-1417
+1451
 ],
 [
 19523,
-1339
+1373
 ],
 [
 19571,
-1301
+1336
 ],
 [
 19588,
-1298
+1333
 ],
 [
 19639,
-1264
+1298
 ],
 [
 19711,
-1216
+1251
 ],
 [
 19717,
-1182
+1217
 ],
 [
 19799,
-1153
+1188
 ],
 [
 20026,
-1074
+1109
 ],
 [
 20641,
-1104
+1139
 ],
 [
 20880,
-1078
+1113
 ],
 [
 21048,
-1060
+1095
 ],
 [
 21239,
-1030
+1065
 ],
 [
 21373,
-1008
+1043
 ]
 ],
 "labelBBox": {
 "x": 19524,
-"y": 1419,
+"y": 1454,
 "width": 93,
 "height": 39
 },
@@ -28397,72 +28403,72 @@
 "points": [
 [
 11517,
-1811
+1846
 ],
 [
 11508,
-1807
+1842
 ],
 [
 11498,
-1804
+1838
 ],
 [
 11489,
-1801
+1836
 ],
 [
 11154,
-1696
+1731
 ],
 [
 11042,
-1817
+1852
 ],
 [
 10704,
-1726
+1761
 ],
 [
 10591,
-1695
+1730
 ],
 [
 10579,
-1641
+1676
 ],
 [
 10465,
-1615
+1650
 ],
 [
 9889,
-1483
+1518
 ],
 [
 8383,
-1695
+1730
 ],
 [
 7805,
-1569
+1604
 ],
 [
 7767,
-1561
+1596
 ],
 [
 7728,
-1548
+1583
 ],
 [
 7691,
-1533
+1568
 ]
 ],
 "labelBBox": {
 "x": 10705,
-"y": 1616,
+"y": 1651,
 "width": 273,
 "height": 106
 },
@@ -28483,24 +28489,24 @@
 "points": [
 [
 11493,
-1901
+1936
 ],
 [
 11287,
-1901
+1936
 ],
 [
 10941,
-1901
+1936
 ],
 [
 10729,
-1901
+1936
 ]
 ],
 "labelBBox": {
 "x": 10984,
-"y": 1788,
+"y": 1823,
 "width": 245,
 "height": 106
 },
@@ -28520,75 +28526,75 @@
 "label": "Checkout and webhooks",
 "points": [
 [
-18373,
-514
+17023,
+550
 ],
 [
-19229,
-516
+18036,
+562
 ],
 [
-22996,
-535
+23171,
+624
 ],
 [
-23498,
-677
+23492,
+712
 ],
 [
-23600,
-706
+23596,
+741
 ],
 [
-23651,
-704
+23649,
+737
 ],
 [
 23704,
-796
+830
 ],
 [
-23767,
-904
+23768,
+939
 ],
 [
 23786,
-983
+1018
 ],
 [
 23704,
-1078
+1113
 ],
 [
 23566,
-1240
+1275
 ],
 [
 23424,
-1062
+1097
 ],
 [
 23231,
-1153
+1188
 ],
 [
 23137,
-1198
+1232
 ],
 [
 23050,
-1278
+1313
 ],
 [
 22990,
-1342
+1377
 ]
 ],
 "labelBBox": {
-"x": 23759,
-"y": 958,
+"x": 23760,
+"y": 992,
 "width": 157,
-"height": 38
+"height": 39
 },
 "parent": null,
 "relations": [
@@ -28607,36 +28613,36 @@
 "points": [
 [
 21703,
-1004
+1038
 ],
 [
 22014,
-1051
+1086
 ],
 [
 22669,
-1152
+1187
 ],
 [
 22672,
-1153
+1188
 ],
 [
 22713,
-1177
+1212
 ],
 [
 22786,
-1268
+1303
 ],
 [
 22839,
-1341
+1376
 ]
 ],
 "labelBBox": {
 "x": 22781,
-"y": 1154,
+"y": 1189,
 "width": 242,
 "height": 106
 },
@@ -28656,75 +28662,75 @@
 "label": "Page view events",
 "points": [
 [
-17818,
-596
-],
-[
-17860,
-615
-],
-[
-17907,
+16468,
 632
 ],
 [
-17952,
-642
+16510,
+650
 ],
 [
-18125,
-682
+16557,
+667
 ],
 [
-18584,
-610
-],
-[
-18748,
+16602,
 677
 ],
 [
-18816,
-705
+16732,
+706
 ],
 [
-18802,
-761
+17679,
+662
 ],
 [
-18870,
-788
+17803,
+712
 ],
 [
-18920,
-807
+17871,
+739
 ],
 [
-22667,
-780
-],
-[
-22718,
+17857,
 796
 ],
 [
-22776,
-813
+17925,
+822
 ],
 [
-22833,
+17956,
+834
+],
+[
+22686,
+821
+],
+[
+22718,
+830
+],
+[
+22776,
 848
 ],
 [
+22833,
+883
+],
+[
 22880,
-882
+917
 ]
 ],
 "labelBBox": {
-"x": 18871,
-"y": 712,
+"x": 17926,
+"y": 747,
 "width": 114,
-"height": 39
+"height": 38
 },
 "parent": null,
 "relations": [
@@ -28742,37 +28748,37 @@
 "label": "Submits docs-site newsletter and \nwaitlist forms directly (double opt-in, \nArt. 6(1)(a); PA-6)",
 "points": [
 [
-25355,
-180
+25361,
+181
 ],
 [
-25332,
-226
+25336,
+236
 ],
 [
-25306,
-285
+25307,
+308
 ],
 [
 25290,
-340
+375
 ],
 [
-25239,
-525
+25244,
+561
 ],
 [
-25226,
-751
+25228,
+786
 ],
 [
-25222,
-878
+25223,
+913
 ]
 ],
 "labelBBox": {
 "x": 25291,
-"y": 475,
+"y": 510,
 "width": 227,
 "height": 72
 },
@@ -28793,50 +28799,50 @@
 "points": [
 [
 24644,
-602
+637
 ],
 [
 24595,
-667
+702
 ],
 [
 24519,
-750
+785
 ],
 [
 24429,
-788
+822
 ],
 [
 24394,
-802
+837
 ],
 [
 23779,
-784
+819
 ],
 [
 23742,
-796
+830
 ],
 [
 23683,
-813
-],
-[
-23626,
 848
 ],
 [
+23626,
+883
+],
+[
 23578,
-882
+917
 ]
 ],
 "labelBBox": {
 "x": 24574,
-"y": 712,
+"y": 747,
 "width": 230,
-"height": 39
+"height": 38
 },
 "parent": null,
 "relations": [
@@ -28854,61 +28860,61 @@
 "label": "[...]",
 "points": [
 [
-18373,
-523
+17023,
+553
 ],
 [
-18816,
-547
+17589,
+571
 ],
 [
-20026,
-615
+19436,
+630
 ],
 [
-21034,
-677
+20963,
+712
 ],
 [
-21781,
-723
+21689,
+751
 ],
 [
-21967,
-757
+21869,
+793
 ],
 [
-22715,
-788
+22596,
+822
 ],
 [
-22743,
-789
+22631,
+824
 ],
 [
-23199,
-786
+23193,
+819
 ],
 [
 23226,
-796
+830
 ],
 [
 23278,
-814
-],
-[
-23328,
 848
 ],
 [
+23328,
+882
+],
+[
 23368,
-881
+916
 ]
 ],
 "labelBBox": {
-"x": 22716,
-"y": 720,
+"x": 22597,
+"y": 754,
 "width": 25,
 "height": 18
 },
@@ -28928,73 +28934,73 @@
 "label": "The release-outcome operator email: an \ninline `curl` to the Resend API from the \nrunner (NOT via webapp/api, which carry \nthe statutory-triage edges), one of \nfifteen Resend emitters under .github/ ",
 "points": [
 [
-11820,
-518
+11971,
+555
 ],
 [
-12487,
-536
+12510,
+577
 ],
 [
-14919,
-601
+14185,
+644
 ],
 [
-16923,
-642
-],
-[
-17854,
-661
-],
-[
-18089,
-623
-],
-[
-19019,
+15573,
 677
 ],
 [
-19508,
-706
+16684,
+704
 ],
 [
-19626,
-762
+16963,
+669
 ],
 [
-20115,
-788
+18074,
+712
 ],
 [
-20136,
-789
+18850,
+742
 ],
 [
-23206,
-789
+19042,
+797
+],
+[
+19819,
+822
+],
+[
+19842,
+823
+],
+[
+23204,
+823
 ],
 [
 23226,
-796
+830
 ],
 [
 23278,
-813
+848
 ],
 [
 23328,
-847
+882
 ],
 [
 23369,
-881
+916
 ]
 ],
 "labelBBox": {
-"x": 20116,
-"y": 678,
+"x": 19820,
+"y": 713,
 "width": 258,
 "height": 106
 },
@@ -29014,49 +29020,49 @@
 "label": "Inbound email webhook (svix-verified) → \nemail-triage ingress",
 "points": [
 [
-23366,
-888
+23369,
+923
 ],
 [
-23325,
-855
+23327,
+889
 ],
 [
-23276,
-820
+23277,
+854
 ],
 [
 23226,
-796
+830
 ],
 [
-23040,
-705
+22991,
+723
 ],
 [
-22980,
-707
+22913,
+742
 ],
 [
-22775,
-677
+22656,
+712
 ],
 [
-21906,
+21528,
+580
+],
+[
+17892,
+553
+],
+[
+17033,
 549
-],
-[
-19125,
-520
-],
-[
-18383,
-514
 ]
 ],
 "labelBBox": {
-"x": 23205,
-"y": 703,
+"x": 23199,
+"y": 738,
 "width": 255,
 "height": 56
 },
@@ -29076,61 +29082,61 @@
 "label": "Web Push delivery (VAPID) for statutory \ndeadline reminders; transport-accepted, \nnot receipt (ADR-136)",
 "points": [
 [
-18373,
-515
+17023,
+549
 ],
 [
-19306,
-523
+18082,
+553
 ],
 [
-23715,
-570
+23649,
+579
 ],
 [
 23982,
-677
+712
 ],
 [
 24050,
-704
+739
 ],
 [
 24036,
-760
+795
 ],
 [
 24104,
-788
+822
 ],
 [
 24138,
-801
+836
 ],
 [
 24393,
-785
+820
 ],
 [
 24427,
-796
+830
 ],
 [
 24487,
-814
+849
 ],
 [
 24547,
-848
+883
 ],
 [
 24596,
-882
+917
 ]
 ],
 "labelBBox": {
 "x": 24105,
-"y": 695,
+"y": 730,
 "width": 254,
 "height": 72
 },
@@ -29151,48 +29157,48 @@
 "points": [
 [
 10373,
-1980
+2015
 ],
 [
 10348,
-1989
+2023
 ],
 [
 10322,
-1996
+2031
 ],
 [
 10297,
-2001
+2036
 ],
 [
-9762,
-2108
+9770,
+2141
 ],
 [
-5910,
-1929
+5981,
+1982
 ],
 [
-5384,
-2076
+5459,
+2111
 ],
 [
-5245,
-2115
+5303,
+2149
 ],
 [
-5105,
-2202
+5140,
+2237
 ],
 [
-5009,
-2271
+5029,
+2306
 ]
 ],
 "labelBBox": {
-"x": 5385,
-"y": 2077,
+"x": 5460,
+"y": 2112,
 "width": 281,
 "height": 106
 },
@@ -29212,109 +29218,109 @@
 "label": "[...]",
 "points": [
 [
-11467,
-513
+11618,
+548
 ],
 [
-10279,
-515
+10419,
+549
 ],
 [
-3476,
-530
+3492,
+562
 ],
 [
 2568,
-677
+712
 ],
 [
 2394,
-705
+740
 ],
 [
 2315,
-672
+707
 ],
 [
 2190,
-796
+830
 ],
 [
 1895,
-1088
+1123
 ],
 [
 1755,
-1484
+1519
 ],
 [
 2093,
-1726
+1761
 ],
 [
 2290,
-1867
+1901
 ],
 [
 2397,
-1746
+1781
 ],
 [
 2633,
-1801
+1836
 ],
 [
 2914,
-1865
+1900
 ],
 [
 2967,
-1946
+1981
 ],
 [
 3250,
-2001
+2036
 ],
 [
 3707,
-2090
+2125
 ],
 [
 3838,
-1989
+2024
 ],
 [
 4296,
-2076
+2111
 ],
 [
 4468,
-2109
+2144
 ],
 [
 4517,
-2112
+2147
 ],
 [
 4672,
-2194
+2229
 ],
 [
 4711,
-2215
+2250
 ],
 [
 4750,
-2243
+2278
 ],
 [
 4784,
-2270
+2305
 ]
 ],
 "labelBBox": {
 "x": 1949,
-"y": 1427,
+"y": 1462,
 "width": 25,
 "height": 18
 },
@@ -29335,37 +29341,37 @@
 "label": "zot-image-mirror.yml builds the boot \nasset from upstream: fetches manifest D \nand every blob anonymously, verifies \neach digest, packages them reproducibly \nand publishes the immutable prerelease ",
 "points": [
 [
-11466,
-514
+11618,
+549
 ],
 [
-10445,
-520
+10583,
+554
 ],
 [
-5326,
-556
+5333,
+588
 ],
 [
 5018,
-677
+712
 ],
 [
 4912,
-719
+754
 ],
 [
 4817,
-810
+845
 ],
 [
 4755,
-881
+916
 ]
 ],
 "labelBBox": {
 "x": 5019,
-"y": 678,
+"y": 713,
 "width": 258,
 "height": 106
 },
@@ -29385,37 +29391,37 @@
 "label": "iron-proxy-image-mirror.yml (dispatch \nfrom main only; mirror mode needs the \noperator's go-ahead) reads the pinned \niron-proxy image index and copies it \nunchanged to the private GHCR package ",
 "points": [
 [
-11466,
-514
+11617,
+549
 ],
 [
-10484,
-518
+10621,
+553
 ],
 [
-5730,
-547
+5738,
+578
 ],
 [
 5451,
-677
+712
 ],
 [
 5360,
-720
+754
 ],
 [
-5288,
-809
+5287,
+844
 ],
 [
-5242,
-880
+5241,
+915
 ]
 ],
 "labelBBox": {
 "x": 5452,
-"y": 678,
+"y": 713,
 "width": 260,
 "height": 106
 },
@@ -29436,48 +29442,48 @@
 "points": [
 [
 8988,
-1535
+1570
 ],
 [
 8952,
-1549
+1584
 ],
 [
 8913,
-1562
+1597
 ],
 [
 8875,
-1569
+1604
 ],
 [
 8603,
-1626
+1661
 ],
 [
 4143,
-1523
+1557
 ],
 [
 3881,
-1615
+1650
 ],
 [
 3775,
-1653
+1688
 ],
 [
 3677,
-1736
+1771
 ],
 [
 3611,
-1803
+1837
 ]
 ],
 "labelBBox": {
 "x": 3882,
-"y": 1625,
+"y": 1660,
 "width": 255,
 "height": 89
 },
@@ -29497,63 +29503,63 @@
 "label": "CI and release image builds read the \nnode base image index and the BuildKit \nimage by digest, anonymously (#14288, \nADR-351)",
 "points": [
 [
-11466,
-514
+11618,
+549
 ],
 [
-10261,
-518
+10402,
+552
 ],
 [
-3292,
-548
+3300,
+580
 ],
 [
 2866,
-677
+712
 ],
 [
 2339,
-837
+872
 ],
 [
 1833,
-1322
+1357
 ],
 [
 2207,
-1726
+1761
 ],
 [
 2283,
-1808
+1843
 ],
 [
 3102,
-1779
+1814
 ],
 [
 3212,
-1801
+1836
 ],
 [
 3246,
-1807
+1842
 ],
 [
 3281,
-1816
+1851
 ],
 [
 3315,
-1826
+1861
 ]
 ],
 "labelBBox": {
 "x": 2168,
-"y": 1163,
+"y": 1197,
 "width": 251,
-"height": 89
+"height": 90
 },
 "parent": null,
 "relations": [
@@ -29572,48 +29578,48 @@
 "points": [
 [
 10373,
-1980
+2015
 ],
 [
 10348,
-1988
+2023
 ],
 [
 10322,
-1996
+2031
 ],
 [
 10297,
-2001
+2036
 ],
 [
 10196,
-2021
+2056
 ],
 [
 6642,
-2002
+2037
 ],
 [
 6570,
-2076
+2111
 ],
 [
 6506,
-2141
+2176
 ],
 [
 6580,
-2215
+2250
 ],
 [
 6667,
-2272
+2307
 ]
 ],
 "labelBBox": {
 "x": 6571,
-"y": 2077,
+"y": 2112,
 "width": 259,
 "height": 106
 },
@@ -29633,61 +29639,61 @@
 "label": "CI reaches upstream releases twice: \nbuild-inngest-bootstrap-image.yml \ndownloads the same pinned tarball (with \nthe checksums-file verify) when the \nbootstrap image is rebuilt, and the ",
 "points": [
 [
-11718,
-602
+11839,
+637
 ],
 [
-11734,
-625
+11850,
+661
 ],
 [
-11750,
-651
+11859,
+687
 ],
 [
-11760,
-677
+11865,
+712
 ],
 [
-11815,
-815
+11882,
+784
 ],
 [
-12018,
-1895
+11966,
+1983
 ],
 [
 11914,
-2001
+2036
 ],
 [
 11819,
-2098
+2133
 ],
 [
 7142,
-2008
+2043
 ],
 [
 7024,
-2076
+2111
 ],
 [
 6953,
-2117
+2152
 ],
 [
 6907,
-2200
+2234
 ],
 [
 6880,
-2266
+2301
 ]
 ],
 "labelBBox": {
-"x": 11925,
-"y": 1385,
+"x": 11926,
+"y": 1420,
 "width": 254,
 "height": 106
 },
@@ -29707,37 +29713,37 @@
 "label": "image-cve-scan.yml (W3, epic #9601, \nADVISORY — nothing in the release or \ndeploy path depends on it) downloads the \npinned Grype release tarball \n(SHA256-literal verify) and fetches the ",
 "points": [
 [
-11467,
-513
+11617,
+548
 ],
 [
-10522,
-515
+10657,
+549
 ],
 [
-6096,
-530
+6103,
+560
 ],
 [
 5850,
-677
+712
 ],
 [
 5777,
-721
+756
 ],
 [
 5732,
-808
+843
 ],
 [
 5706,
-877
+912
 ]
 ],
 "labelBBox": {
 "x": 5851,
-"y": 678,
+"y": 713,
 "width": 263,
 "height": 106
 },
@@ -29758,48 +29764,48 @@
 "points": [
 [
 7591,
-1056
+1091
 ],
 [
 7567,
-1064
+1099
 ],
 [
 7541,
-1072
+1107
 ],
 [
 7517,
-1078
+1113
 ],
 [
 6951,
-1216
+1251
 ],
 [
 2694,
-1183
+1218
 ],
 [
 2304,
-1615
+1650
 ],
 [
 2138,
-1799
+1834
 ],
 [
 2299,
-2110
+2145
 ],
 [
 2401,
-2268
+2303
 ]
 ],
 "labelBBox": {
 "x": 2305,
-"y": 1616,
+"y": 1651,
 "width": 273,
 "height": 106
 },
@@ -29820,36 +29826,36 @@
 "points": [
 [
 7335,
-1446
+1481
 ],
 [
 6479,
-1474
+1509
 ],
 [
 2744,
-1598
+1633
 ],
 [
 2720,
-1615
+1650
 ],
 [
 2513,
-1769
+1804
 ],
 [
 2475,
-2100
+2135
 ],
 [
 2469,
-2267
+2301
 ]
 ],
 "labelBBox": {
 "x": 2570,
-"y": 1888,
+"y": 1923,
 "width": 25,
 "height": 18
 },
@@ -29869,61 +29875,61 @@
 "label": "RESTORE path, added 2026-08-05 \n(#7277/ADR-169). After the recut \ndestroys the store, a needs:-chained job \ncopies the required pin set GHCR -> zot \nover the CF Tunnel bridge and verifies ",
 "points": [
 [
-11466,
-513
+11617,
+548
 ],
 [
-10107,
-512
+10247,
+546
 ],
 [
-1347,
-510
+1355,
+543
 ],
 [
 818,
-677
+712
 ],
 [
 592,
-749
+783
 ],
 [
 376,
-740
+775
 ],
 [
 376,
-977
+1012
 ],
 [
 376,
-977
+1012
 ],
 [
 376,
-977
+1012
 ],
 [
 376,
-1902
+1937
 ],
 [
 376,
-2290
+2325
 ],
 [
 1768,
-2354
+2389
 ],
 [
 2281,
-2364
+2399
 ]
 ],
 "labelBBox": {
 "x": 377,
-"y": 1385,
+"y": 1420,
 "width": 253,
 "height": 106
 },
@@ -29944,60 +29950,60 @@
 "points": [
 [
 11520,
-1991
+2026
 ],
 [
 11509,
-1995
+2030
 ],
 [
 11499,
-1998
+2033
 ],
 [
 11489,
-2001
+2036
 ],
 [
 11063,
-2114
+2149
 ],
 [
 3960,
-1915
+1950
 ],
 [
 3549,
-2076
+2111
 ],
 [
 3481,
-2103
+2137
 ],
 [
 3493,
-2154
+2189
 ],
 [
 3427,
-2186
+2221
 ],
 [
 3179,
-2309
+2344
 ],
 [
 2856,
-2348
+2383
 ],
 [
 2656,
-2361
+2395
 ]
 ],
 "labelBBox": {
 "x": 3550,
-"y": 2077,
+"y": 2112,
 "width": 304,
 "height": 106
 },
@@ -30018,48 +30024,48 @@
 "points": [
 [
 2292,
-2334
+2369
 ],
 [
 1965,
-2264
+2298
 ],
 [
 1279,
-2061
+2096
 ],
 [
 1044,
-1569
+1604
 ],
 [
 771,
-996
+1031
 ],
 [
 1547,
-837
+872
 ],
 [
 2162,
-677
+712
 ],
 [
-2628,
-556
+2636,
+589
 ],
 [
-10166,
-519
+10305,
+554
 ],
 [
-11456,
-514
+11607,
+549
 ]
 ],
 "labelBBox": {
 "x": 1045,
-"y": 1385,
+"y": 1420,
 "width": 265,
 "height": 106
 },
@@ -30080,84 +30086,84 @@
 "points": [
 [
 16700,
-1479
+1514
 ],
 [
 16582,
-1508
+1543
 ],
 [
 16427,
-1554
+1588
 ],
 [
 16298,
-1615
+1650
 ],
 [
 16220,
-1653
+1688
 ],
 [
 16214,
-1685
+1719
 ],
 [
 16138,
-1726
+1761
 ],
 [
 15665,
-1982
+2017
 ],
 [
 15540,
-2056
+2091
 ],
 [
-15017,
-2186
+15018,
+2221
 ],
 [
-13479,
-2571
+13462,
+2609
 ],
 [
-13038,
-2321
+13013,
+2336
 ],
 [
-11468,
-2542
+11428,
+2577
 ],
 [
-11196,
-2580
+11187,
+2613
 ],
 [
 11133,
-2624
+2659
 ],
 [
-10859,
-2652
+10890,
+2687
 ],
 [
-9580,
-2784
+9606,
+2835
 ],
 [
-5459,
-2819
+5462,
+2857
 ],
 [
 4492,
-2825
+2861
 ]
 ],
 "labelBBox": {
-"x": 15401,
-"y": 2077,
+"x": 15402,
+"y": 2112,
 "width": 251,
 "height": 106
 },
@@ -30178,48 +30184,48 @@
 "points": [
 [
 7335,
-1444
+1479
 ],
 [
 6578,
-1462
+1496
 ],
 [
 3594,
-1534
+1569
 ],
 [
 3412,
-1615
+1650
 ],
 [
 2968,
-1813
+1848
 ],
 [
 2705,
-2321
+2356
 ],
 [
 3061,
-2652
+2687
 ],
 [
 3206,
-2787
+2822
 ],
 [
 3774,
-2818
+2853
 ],
 [
 4084,
-2825
+2860
 ]
 ],
 "labelBBox": {
 "x": 2937,
-"y": 2118,
+"y": 2153,
 "width": 25,
 "height": 18
 },
@@ -30240,48 +30246,48 @@
 "points": [
 [
 10373,
-1980
+2015
 ],
 [
 10348,
-1988
+2023
 ],
 [
 10322,
-1996
+2031
 ],
 [
 10297,
-2001
+2036
 ],
 [
 9472,
-2168
+2202
 ],
 [
 7338,
-1931
+1966
 ],
 [
 6509,
-2076
+2111
 ],
 [
 6105,
-2146
+2181
 ],
 [
 4960,
-2571
+2606
 ],
 [
 4492,
-2748
+2783
 ]
 ],
 "labelBBox": {
 "x": 6053,
-"y": 2313,
+"y": 2347,
 "width": 254,
 "height": 106
 },
@@ -30301,37 +30307,37 @@
 "label": "A queryable second copy of the \nboot-completion signal and gc-fault \nevents, posted by direct curl (NOT a \nVector agent — git-data ships no \nhost_metrics and so structurally cannot ",
 "points": [
 [
-10943,
-2462
-],
-[
-10909,
-2480
-],
-[
-10872,
+10987,
 2496
 ],
 [
-10835,
-2507
+10949,
+2514
 ],
 [
-10213,
-2682
+10908,
+2531
 ],
 [
-5532,
-2798
+10868,
+2542
+],
+[
+10239,
+2708
+],
+[
+5535,
+2831
 ],
 [
 4492,
-2822
+2856
 ]
 ],
 "labelBBox": {
-"x": 10575,
-"y": 2543,
+"x": 10606,
+"y": 2578,
 "width": 247,
 "height": 106
 },
@@ -30352,60 +30358,60 @@
 "points": [
 [
 8439,
-1990
+2025
 ],
 [
 8426,
-1994
+2029
 ],
 [
 8414,
-1998
+2033
 ],
 [
 8401,
-2001
+2036
 ],
 [
-7687,
-2165
+7696,
+2198
 ],
 [
-5832,
-1982
+5864,
+2024
 ],
 [
-5105,
-2076
+5146,
+2111
 ],
 [
-4880,
-2105
+4903,
+2140
 ],
 [
-4786,
-2054
+4802,
+2079
 ],
 [
 4608,
-2194
+2229
 ],
 [
-4435,
-2331
+4433,
+2365
 ],
 [
-4347,
-2587
+4346,
+2621
 ],
 [
 4310,
-2728
+2762
 ]
 ],
 "labelBBox": {
 "x": 4609,
-"y": 2354,
+"y": 2389,
 "width": 25,
 "height": 18
 },
@@ -30426,60 +30432,60 @@
 "points": [
 [
 9003,
-1540
+1575
 ],
 [
 8975,
-1552
+1587
 ],
 [
 8946,
-1562
+1597
 ],
 [
 8918,
-1569
+1604
 ],
 [
 8576,
-1654
+1689
 ],
 [
 7682,
-1583
+1618
 ],
 [
 7331,
-1615
+1650
 ],
 [
 6659,
-1676
+1711
 ],
 [
-4788,
-1580
+4790,
+1616
 ],
 [
-4330,
-2076
+4331,
+2111
 ],
 [
-4165,
-2254
+4166,
+2288
 ],
 [
-4217,
-2568
+4218,
+2603
 ],
 [
-4258,
-2728
+4259,
+2762
 ]
 ],
 "labelBBox": {
-"x": 4331,
-"y": 2077,
+"x": 4332,
+"y": 2112,
 "width": 251,
 "height": 106
 },
@@ -30499,97 +30505,97 @@
 "label": "[...]",
 "points": [
 [
-11467,
-517
+11618,
+552
 ],
 [
-10942,
-531
+11079,
+564
 ],
 [
-9349,
-577
+9411,
+609
 ],
 [
-8031,
-677
+8033,
+712
 ],
 [
-7537,
-715
+7538,
+749
 ],
 [
-7394,
-644
+7395,
+679
 ],
 [
 6922,
-796
+830
 ],
 [
 6679,
-874
+908
 ],
 [
 6668,
-1011
+1046
 ],
 [
 6421,
-1078
+1113
 ],
 [
 5955,
-1205
+1240
 ],
 [
 2531,
-991
+1025
 ],
 [
 2076,
-1153
+1188
 ],
 [
 1728,
-1278
+1313
 ],
 [
 1424,
-1300
+1335
 ],
 [
 1424,
-1670
+1704
 ],
 [
 1424,
-1670
+1704
 ],
 [
 1424,
-1670
+1704
 ],
 [
 1424,
-2368
+2403
 ],
 [
 1424,
-2637
+2672
 ],
 [
 3428,
-2777
+2812
 ],
 [
 4083,
-2815
+2850
 ]
 ],
 "labelBBox": {
 "x": 1427,
-"y": 1658,
+"y": 1693,
 "width": 25,
 "height": 18
 },
@@ -30610,36 +30616,36 @@
 "points": [
 [
 2450,
-2457
+2491
 ],
 [
 2442,
-2520
+2555
 ],
 [
 2444,
-2602
+2637
 ],
 [
 2493,
-2652
+2687
 ],
 [
 2603,
-2764
+2798
 ],
 [
 3637,
-2807
+2842
 ],
 [
 4084,
-2821
+2856
 ]
 ],
 "labelBBox": {
 "x": 2494,
-"y": 2543,
+"y": 2578,
 "width": 264,
 "height": 106
 },
@@ -30660,60 +30666,60 @@
 "points": [
 [
 4482,
-2827
+2862
 ],
 [
-5349,
-2828
+5347,
+2862
 ],
 [
-8954,
-2822
+8931,
+2855
 ],
 [
-11907,
-2652
+11867,
+2687
 ],
 [
-12607,
-2612
+12576,
+2647
 ],
 [
-12781,
-2589
+12753,
+2624
 ],
 [
-13477,
-2507
+13458,
+2542
 ],
 [
-14464,
-2390
+14454,
+2425
 ],
 [
-14749,
-2503
+14740,
+2540
 ],
 [
 15691,
-2186
+2221
 ],
 [
 16129,
-2039
+2074
 ],
 [
 16570,
-1702
+1737
 ],
 [
 16770,
-1536
+1571
 ]
 ],
 "labelBBox": {
 "x": 15950,
-"y": 2077,
+"y": 2112,
 "width": 262,
 "height": 106
 },
@@ -30734,96 +30740,96 @@
 "points": [
 [
 4094,
-2784
+2819
 ],
 [
 3823,
-2713
+2748
 ],
 [
 3341,
-2542
+2576
 ],
 [
 3138,
-2186
-],
-[
-3114,
-2144
-],
-[
-3105,
-2113
-],
-[
-3138,
-2076
-],
-[
-3335,
-1856
-],
-[
-3601,
 2221
 ],
 [
+3114,
+2179
+],
+[
+3105,
+2147
+],
+[
+3138,
+2111
+],
+[
+3335,
+1891
+],
+[
+3601,
+2256
+],
+[
 3798,
-2001
+2036
 ],
 [
 3857,
-1935
+1969
 ],
 [
 3843,
-1877
+1912
 ],
 [
 3798,
-1801
+1836
 ],
 [
 3763,
-1742
+1776
 ],
 [
 3698,
-1785
+1820
 ],
 [
 3663,
-1726
+1761
 ],
 [
 3638,
-1683
+1718
 ],
 [
 3629,
-1651
+1686
 ],
 [
 3663,
-1615
+1650
 ],
 [
 3791,
-1482
+1516
 ],
 [
 6576,
-1448
+1483
 ],
 [
 7324,
-1442
+1477
 ]
 ],
 "labelBBox": {
 "x": 3139,
-"y": 2077,
+"y": 2112,
 "width": 250,
 "height": 106
 },
@@ -30844,60 +30850,60 @@
 "points": [
 [
 4094,
-2826
+2861
 ],
 [
 3257,
-2823
+2858
 ],
 [
 0,
-2785
+2820
 ],
 [
 0,
-2368
+2403
 ],
 [
 0,
-977
+1012
 ],
 [
 0,
-977
+1012
 ],
 [
 0,
-977
+1012
 ],
 [
 0,
-741
+776
 ],
 [
 213,
-749
+783
 ],
 [
 438,
-677
+712
 ],
 [
-712,
-590
+716,
+624
 ],
 [
-10013,
-524
+10155,
+559
 ],
 [
-11456,
-514
+11607,
+549
 ]
 ],
 "labelBBox": {
 "x": 1,
-"y": 1616,
+"y": 1651,
 "width": 261,
 "height": 106
 },
@@ -30918,60 +30924,60 @@
 "points": [
 [
 7681,
-1370
+1405
 ],
 [
 7721,
-1357
+1392
 ],
 [
 7764,
-1346
+1380
 ],
 [
 7805,
-1339
+1373
 ],
 [
-8787,
-1170
+8803,
+1202
 ],
 [
-11311,
-1458
+11369,
+1496
 ],
 [
-12288,
-1264
+12362,
+1298
 ],
 [
-12419,
-1238
+12493,
+1272
 ],
 [
-12437,
-1183
+12511,
+1218
 ],
 [
-12567,
-1153
+12641,
+1188
 ],
 [
-13014,
-1052
+13056,
+1093
 ],
 [
-14414,
-1000
+14346,
+1038
 ],
 [
-14906,
-984
+14815,
+1020
 ]
 ],
 "labelBBox": {
-"x": 12568,
-"y": 1154,
+"x": 12642,
+"y": 1189,
 "width": 237,
 "height": 106
 },
@@ -30992,60 +30998,60 @@
 "points": [
 [
 10719,
-1878
+1913
 ],
 [
 10895,
-1857
+1891
 ],
 [
 11175,
-1824
+1858
 ],
 [
 11418,
-1801
+1836
 ],
 [
 12105,
-1736
+1771
 ],
 [
 13910,
-1904
+1939
 ],
 [
 14514,
-1569
+1604
 ],
 [
 14715,
-1458
+1493
 ],
 [
-14654,
-1312
+14672,
+1364
 ],
 [
 14820,
-1153
+1188
 ],
 [
-14850,
-1125
+14842,
+1162
 ],
 [
-14885,
-1098
+14867,
+1135
 ],
 [
-14920,
-1074
+14891,
+1110
 ]
 ],
 "labelBBox": {
-"x": 14697,
-"y": 1385,
+"x": 14709,
+"y": 1420,
 "width": 261,
 "height": 106
 },
@@ -31065,97 +31071,85 @@
 "label": "Boot-stage fatals and stage markers from \na BAKED DSN, with NO Doppler fallback — \nso the channel still works when Doppler \nis itself the broken stage, which on \nthis host is the most likely one. This ",
 "points": [
 [
-11248,
-2273
+11281,
+2306
 ],
 [
-11311,
-2242
+11334,
+2275
 ],
 [
-11385,
-2210
+11395,
+2245
 ],
 [
 11456,
-2194
+2229
 ],
 [
 11479,
-2189
+2223
 ],
 [
-14837,
-2201
+14836,
+2236
 ],
 [
 14855,
-2186
+2221
 ],
 [
-15075,
-2011
+15077,
+2047
 ],
 [
-14964,
-1849
-],
-[
-14996,
-1569
+14974,
+1885
 ],
 [
 15008,
-1468
+1604
 ],
 [
-15009,
-1440
+15020,
+1502
 ],
 [
-14996,
-1339
+15028,
+1474
 ],
 [
-14992,
-1304
+15008,
+1373
 ],
 [
-14981,
-1298
-],
-[
-14977,
-1264
-],
-[
-14971,
-1215
-],
-[
-14964,
-1201
-],
-[
-14977,
-1153
+15001,
+1338
 ],
 [
 14984,
-1127
+1334
 ],
 [
-14996,
-1101
+14977,
+1298
 ],
 [
-15010,
-1077
+14965,
+1238
+],
+[
+14967,
+1168
+],
+[
+14973,
+1113
 ]
 ],
 "labelBBox": {
-"x": 14993,
-"y": 1616,
+"x": 15004,
+"y": 1651,
 "width": 274,
 "height": 106
 },
@@ -31176,84 +31170,84 @@
 "points": [
 [
 8795,
-1831
+1866
 ],
 [
 8833,
-1819
+1853
 ],
 [
 8873,
-1808
+1842
 ],
 [
 8912,
-1801
+1836
 ],
 [
 9477,
-1700
+1735
 ],
 [
 10923,
-1793
+1828
 ],
 [
 11493,
-1726
+1761
 ],
 [
 11829,
-1686
+1721
 ],
 [
-11919,
-1682
+11916,
+1709
 ],
 [
 12238,
-1569
+1604
 ],
 [
-12521,
-1470
+12551,
+1502
 ],
 [
-12582,
-1417
-],
-[
-12839,
-1264
+12626,
+1461
 ],
 [
 12913,
-1219
+1298
 ],
 [
-12918,
-1182
+12988,
+1256
 ],
 [
-12999,
-1153
+12992,
+1217
 ],
 [
-13349,
-1028
+13073,
+1188
 ],
 [
-14472,
-992
+13391,
+1073
 ],
 [
-14906,
-982
+14407,
+1031
+],
+[
+14815,
+1018
 ]
 ],
 "labelBBox": {
-"x": 12712,
-"y": 1385,
+"x": 12779,
+"y": 1420,
 "width": 261,
 "height": 106
 },
@@ -31274,60 +31268,60 @@
 "points": [
 [
 9373,
-888
+923
 ],
 [
 9420,
-852
+887
 ],
 [
 9478,
-815
+850
 ],
 [
 9538,
-796
+830
 ],
 [
-10066,
-628
+10056,
+666
 ],
 [
-13968,
-735
+13887,
+770
 ],
 [
-14522,
-732
+14431,
+767
 ],
 [
-14630,
+14539,
+766
+],
+[
+14573,
 731
 ],
 [
-14664,
-696
+14675,
+767
 ],
 [
-14766,
-732
+14761,
+797
 ],
 [
-14852,
-762
+14842,
+861
 ],
 [
-14933,
-826
-],
-[
-14990,
-881
+14899,
+916
 ]
 ],
 "labelBBox": {
-"x": 14523,
-"y": 678,
+"x": 14432,
+"y": 713,
 "width": 243,
 "height": 106
 },
@@ -31347,49 +31341,49 @@
 "label": "CI is both an emitter and the applier: \nthe ./.github/actions/sentry-heartbeat \ncomposite posts ok|error check-ins from \n22 workflows, in two groups — 16 \nGHA-`schedule:`-fired (image-cve-scan ",
 "points": [
 [
-11820,
-536
+11971,
+576
 ],
 [
-12328,
-601
+12375,
+640
 ],
 [
-13761,
-786
+13360,
+794
 ],
 [
-13786,
-788
+13695,
+822
 ],
 [
-13889,
-795
+13824,
+833
 ],
 [
-14147,
-784
+13857,
+817
 ],
 [
-14249,
-796
+13985,
+830
 ],
 [
-14479,
-823
+14279,
+861
 ],
 [
-14740,
-885
-],
-[
-14907,
+14617,
 929
+],
+[
+14816,
+973
 ]
 ],
 "labelBBox": {
-"x": 13787,
-"y": 678,
+"x": 13696,
+"y": 713,
 "width": 252,
 "height": 106
 },
@@ -31409,49 +31403,49 @@
 "label": "Pages the operator — the LARGER of two \nindependent exits (betterstack is the \nother; a Sentry outage is survivable BY \nDESIGN). Issue alerts route to email → \ntarget_type issue owners with ",
 "points": [
 [
-15241,
-1002
+15150,
+1033
 ],
 [
-15422,
-1029
+15347,
+1057
 ],
 [
-15721,
-1080
+15688,
+1108
 ],
 [
 15972,
-1153
+1188
 ],
 [
 16100,
-1191
+1224
 ],
 [
 16125,
-1221
+1256
 ],
 [
 16251,
-1264
+1298
 ],
 [
 16397,
-1312
+1347
 ],
 [
 16564,
-1358
+1393
 ],
 [
 16690,
-1391
+1426
 ]
 ],
 "labelBBox": {
 "x": 16252,
-"y": 1154,
+"y": 1189,
 "width": 265,
 "height": 106
 },
@@ -31472,60 +31466,60 @@
 "points": [
 [
 17031,
-1529
+1564
 ],
 [
 17065,
-1546
+1581
 ],
 [
 17101,
-1560
+1595
 ],
 [
 17137,
-1569
+1604
 ],
 [
 17460,
-1652
+1686
 ],
 [
 18310,
-1555
+1589
 ],
 [
 18638,
-1615
+1650
 ],
 [
 18784,
-1642
+1677
 ],
 [
 18809,
-1693
+1728
 ],
 [
 18954,
-1726
+1761
 ],
 [
 19474,
-1842
+1877
 ],
 [
 20102,
-1881
+1916
 ],
 [
 20416,
-1894
+1929
 ]
 ],
 "labelBBox": {
 "x": 18955,
-"y": 1616,
+"y": 1651,
 "width": 262,
 "height": 106
 },
@@ -31546,24 +31540,24 @@
 "points": [
 [
 20948,
-1529
+1564
 ],
 [
 20878,
-1608
+1643
 ],
 [
 20775,
-1722
+1757
 ],
 [
 20703,
-1803
+1838
 ]
 ],
 "labelBBox": {
 "x": 20872,
-"y": 1616,
+"y": 1651,
 "width": 255,
 "height": 106
 },
@@ -31584,36 +31578,36 @@
 "points": [
 [
 20562,
-1811
+1846
 ],
 [
 20477,
-1655
+1690
 ],
 [
 20334,
-1334
+1369
 ],
 [
 20504,
-1153
+1188
 ],
 [
 20519,
-1137
+1172
 ],
 [
 21082,
-1049
+1084
 ],
 [
 21373,
-1005
+1040
 ]
 ],
 "labelBBox": {
 "x": 20457,
-"y": 1385,
+"y": 1420,
 "width": 276,
 "height": 106
 },
@@ -31634,24 +31628,24 @@
 "points": [
 [
 4482,
-2839
+2874
 ],
 [
 5478,
-2894
+2929
 ],
 [
 9997,
-3146
+3181
 ],
 [
 10965,
-3199
+3234
 ]
 ],
 "labelBBox": {
 "x": 8129,
-"y": 3003,
+"y": 3038,
 "width": 214,
 "height": 39
 },
@@ -31672,48 +31666,48 @@
 "points": [
 [
 11319,
-3209
+3243
 ],
 [
 12342,
-3202
+3237
 ],
 [
 17562,
-3150
+3185
 ],
 [
 17562,
-2828
+2863
 ],
 [
 17562,
-1900
+1935
 ],
 [
 17562,
-1900
+1935
 ],
 [
 17562,
-1900
+1935
 ],
 [
 17562,
-1838
+1873
 ],
 [
 17251,
-1650
+1685
 ],
 [
 17049,
-1534
+1569
 ]
 ],
 "labelBBox": {
 "x": 17563,
-"y": 2346,
+"y": 2381,
 "width": 150,
 "height": 39
 },
@@ -31734,60 +31728,60 @@
 "points": [
 [
 25858,
-1049
+1084
 ],
 [
 25821,
-1061
+1096
 ],
 [
 25782,
-1072
+1107
 ],
 [
 25745,
-1078
+1113
 ],
 [
 25332,
-1151
+1186
 ],
 [
 22358,
-999
+1033
 ],
 [
 21968,
-1153
+1188
 ],
 [
 21900,
-1180
+1215
 ],
 [
 21905,
-1221
+1255
 ],
 [
 21846,
-1264
+1298
 ],
 [
 21807,
-1292
+1327
 ],
 [
 21763,
-1320
+1355
 ],
 [
 21721,
-1344
+1379
 ]
 ],
 "labelBBox": {
 "x": 21969,
-"y": 1154,
+"y": 1189,
 "width": 261,
 "height": 106
 },
@@ -31808,74 +31802,74 @@
 "points": [
 [
 17029,
-1529
+1564
 ],
 [
 17064,
-1546
+1581
 ],
 [
 17101,
-1561
+1595
 ],
 [
 17137,
-1569
+1604
 ],
 [
 17354,
-1622
+1657
 ],
 [
 20942,
-1597
+1632
 ],
 [
 21165,
-1615
+1650
 ],
 [
 21494,
-1642
+1677
 ],
 [
 21573,
-1678
+1713
 ],
 [
 21900,
-1726
+1761
 ],
 [
 22137,
-1760
+1795
 ],
 [
 22202,
-1740
+1775
 ],
 [
 22434,
-1801
+1836
 ],
 [
 22455,
-1806
+1841
 ],
 [
 22477,
-1813
+1848
 ],
 [
 22499,
-1820
+1855
 ]
 ],
 "labelBBox": {
 "x": 21901,
-"y": 1652,
+"y": 1687,
 "width": 246,
-"height": 35
+"height": 34
 },
 "parent": null,
 "relations": [
@@ -31892,121 +31886,121 @@
 "label": "CI installs a pinned CLI (versioned \nstatic.devin.ai setup script) and \nasserts it registers the manifest's \ndeclared skill set (harness-discovery, \nADR-245)",
 "points": [
 [
-11820,
-518
+11971,
+555
 ],
 [
-12487,
-534
+12510,
+576
 ],
 [
-14919,
-595
+14185,
+641
 ],
 [
-16923,
-642
-],
-[
-17007,
-644
-],
-[
-18354,
-651
-],
-[
-18434,
+15573,
 677
 ],
 [
-18516,
-704
+15679,
+680
 ],
 [
-18512,
-762
+17388,
+679
 ],
 [
-18594,
-788
+17489,
+712
 ],
 [
-18641,
-802
+17571,
+739
 ],
 [
-22123,
-778
+17567,
+797
+],
+[
+17649,
+822
+],
+[
+17709,
+841
+],
+[
+22110,
+808
 ],
 [
 22169,
-796
+830
 ],
 [
-22347,
-863
+22348,
+898
 ],
 [
 22318,
-1000
+1034
 ],
 [
 22492,
-1078
+1113
 ],
 [
 22724,
-1183
+1218
 ],
 [
 22855,
-1003
+1038
 ],
 [
 23061,
-1153
+1188
 ],
 [
 23135,
-1207
+1242
 ],
 [
 23129,
-1250
+1284
 ],
 [
 23149,
-1339
+1373
 ],
 [
 23172,
-1439
+1474
 ],
 [
 23196,
-1478
+1513
 ],
 [
 23149,
-1569
+1604
 ],
 [
 23092,
-1680
+1715
 ],
 [
 22980,
-1762
+1797
 ],
 [
 22880,
-1817
+1851
 ]
 ],
 "labelBBox": {
 "x": 23135,
-"y": 1154,
+"y": 1189,
 "width": 234,
 "height": 106
 },
@@ -32027,48 +32021,48 @@
 "points": [
 [
 17032,
-1529
+1564
 ],
 [
 17065,
-1546
+1580
 ],
 [
 17101,
-1560
+1595
 ],
 [
 17137,
-1569
+1604
 ],
 [
 17356,
-1627
+1662
 ],
 [
 17941,
-1542
+1577
 ],
 [
 18156,
-1615
+1650
 ],
 [
 18272,
-1655
+1690
 ],
 [
 18384,
-1738
+1773
 ],
 [
 18462,
-1804
+1839
 ]
 ],
 "labelBBox": {
 "x": 18359,
-"y": 1660,
+"y": 1695,
 "width": 241,
 "height": 18
 },
@@ -32088,50 +32082,50 @@
 "points": [
 [
 21383,
-1003
+1038
 ],
 [
 21071,
-1050
+1085
 ],
 [
 20408,
-1149
+1184
 ],
 [
 20403,
-1153
+1188
 ],
 [
 20105,
-1385
+1420
 ],
 [
 20041,
-1785
+1820
 ],
 [
 20351,
-2001
+2036
 ],
 [
 20793,
-2309
+2344
 ],
 [
 22485,
-2357
+2392
 ],
 [
 23075,
-2364
+2399
 ]
 ],
 "labelBBox": {
 "x": 20159,
-"y": 1633,
+"y": 1668,
 "width": 227,
-"height": 73
+"height": 72
 },
 "parent": null,
 "relations": [
@@ -32149,37 +32143,37 @@
 "label": "Bash-path deny routes agent-browser \nsnapshot through the same predicate",
 "points": [
 [
-21103,
-1529
+21105,
+1564
 ],
 [
-21216,
-1656
+21219,
+1689
 ],
 [
-21441,
-1885
+21444,
+1915
 ],
 [
 21684,
-2001
+2036
 ],
 [
-22151,
-2225
+22147,
+2269
 ],
 [
-22762,
-2315
+22761,
+2355
 ],
 [
 23075,
-2348
+2385
 ]
 ],
 "labelBBox": {
 "x": 21685,
-"y": 1872,
+"y": 1907,
 "width": 238,
 "height": 55
 },
@@ -32199,73 +32193,73 @@
 "label": "cron-ux-audit per-fire overlay: \nUNWRAPPED @playwright/mcp@0.0.75, \n--snapshot-mode none only; holds no \ntree- or value-returning tool (PA-31 \n§(g))",
 "points": [
 [
-18373,
-514
-],
-[
-19250,
-519
-],
-[
-23183,
+17023,
 548
 ],
 [
-23711,
-677
+18022,
+547
 ],
 [
-23828,
-706
+23041,
+552
 ],
 [
-23891,
-693
+23708,
+712
+],
+[
+23826,
+740
+],
+[
+23890,
+727
 ],
 [
 23955,
-796
+830
 ],
 [
-24113,
-1048
+24114,
+1083
 ],
 [
-24216,
-1592
+24217,
+1625
 ],
 [
 23850,
-2001
+2036
 ],
 [
 23594,
-2287
+2322
 ],
 [
 23310,
-1958
+1993
 ],
 [
 23008,
-2194
+2229
 ],
 [
 22834,
-2330
+2365
 ],
 [
 22747,
-2587
+2622
 ],
 [
 22710,
-2728
+2762
 ]
 ],
 "labelBBox": {
-"x": 24061,
-"y": 1616,
+"x": 24062,
+"y": 1651,
 "width": 264,
 "height": 106
 },
@@ -32286,24 +32280,24 @@
 "points": [
 [
 23164,
-2457
+2492
 ],
 [
 23063,
-2536
+2570
 ],
 [
 22915,
-2650
+2685
 ],
 [
 22811,
-2731
+2766
 ]
 ],
 "labelBBox": {
 "x": 23055,
-"y": 2551,
+"y": 2586,
 "width": 259,
 "height": 89
 },
@@ -32324,60 +32318,60 @@
 "points": [
 [
 21186,
-1529
+1564
 ],
 [
 21221,
-1545
+1580
 ],
 [
 21258,
-1560
+1595
 ],
 [
 21295,
-1569
+1604
 ],
 [
 21677,
-1667
+1702
 ],
 [
 21791,
-1558
+1593
 ],
 [
 22181,
-1615
+1650
 ],
 [
 23038,
-1740
+1775
 ],
 [
 23258,
-1825
+1860
 ],
 [
 24042,
-2194
+2229
 ],
 [
 24090,
-2217
+2252
 ],
 [
 24140,
-2245
+2280
 ],
 [
 24184,
-2271
+2306
 ]
 ],
 "labelBBox": {
 "x": 23611,
-"y": 1872,
+"y": 1907,
 "width": 229,
 "height": 55
 },
@@ -32398,60 +32392,60 @@
 "points": [
 [
 21185,
-1529
+1564
 ],
 [
 21220,
-1546
+1580
 ],
 [
 21258,
-1560
+1595
 ],
 [
 21295,
-1569
+1604
 ],
 [
 21577,
-1639
+1674
 ],
 [
 22311,
-1596
+1630
 ],
 [
 22600,
-1615
+1650
 ],
 [
 22625,
-1617
+1652
 ],
 [
 24399,
-1789
+1824
 ],
 [
 24421,
-1801
+1836
 ],
 [
 24622,
-1907
+1942
 ],
 [
 24773,
-2136
+2171
 ],
 [
 24846,
-2268
+2303
 ]
 ],
 "labelBBox": {
 "x": 24660,
-"y": 1863,
+"y": 1898,
 "width": 263,
 "height": 73
 },
@@ -32471,37 +32465,37 @@
 "label": "npm-publish.yml publishes \n@soleur/opencode on every release \n(#10723) via OIDC trusted publishing \n(ADR-310): the job's id-token exchanges \nfor a credential bound to this repo + ",
 "points": [
 [
-11466,
-515
+11617,
+550
 ],
 [
-10542,
-527
+10678,
+561
 ],
 [
-6300,
-585
+6303,
+618
 ],
 [
 6201,
-677
+712
 ],
 [
 6148,
-727
+762
 ],
 [
 6144,
-811
+846
 ],
 [
 6151,
-878
+913
 ]
 ],
 "labelBBox": {
 "x": 6202,
-"y": 678,
+"y": 713,
 "width": 256,
 "height": 106
 },
@@ -32525,33 +32519,33 @@
 92
 ],
 [
-24142,
-100
+24010,
+90
 ],
 [
-17947,
-152
+16330,
+88
 ],
 [
-17784,
-255
+16165,
+256
 ],
 [
-17755,
-273
+16135,
+287
 ],
 [
-17732,
-301
+16136,
+326
 ],
 [
-17714,
-331
+16152,
+365
 ]
 ],
 "labelBBox": {
-"x": 20905,
-"y": 29,
+"x": 20047,
+"y": 1,
 "width": 255,
 "height": 106
 },
@@ -32572,48 +32566,48 @@
 "points": [
 [
 22359,
-1972
+2007
 ],
 [
 22384,
-1982
+2017
 ],
 [
 22410,
-1992
+2027
 ],
 [
 22434,
-2001
+2036
 ],
 [
 22660,
-2086
+2121
 ],
 [
 22707,
-2143
+2178
 ],
 [
 22944,
-2186
+2221
 ],
 [
 22975,
-2192
+2227
 ],
 [
 23456,
-2185
+2220
 ],
 [
 23538,
-2193
+2228
 ]
 ],
 "labelBBox": {
 "x": 22642,
-"y": 2077,
+"y": 2112,
 "width": 301,
 "height": 106
 },
@@ -32633,63 +32627,51 @@
 "label": "notifyInboxItem writes inbox_item + GET \n/api/inbox reads the merged feed (RLS \nOwner-scoped)",
 "points": [
 [
-17893,
-642
-],
-[
-17749,
-679
-],
-[
-17700,
-626
-],
-[
-17561,
+16666,
 677
 ],
 [
-17480,
-707
+16565,
+748
 ],
 [
-17483,
-762
+16459,
+821
 ],
 [
-17401,
-788
+16456,
+822
 ],
 [
-17355,
-802
+16417,
+835
 ],
 [
-10554,
-781
+10548,
+817
 ],
 [
 10509,
-796
+830
 ],
 [
 10461,
-812
+846
 ],
 [
 10415,
-841
+876
 ],
 [
 10376,
-872
+907
 ]
 ],
 "labelBBox": {
-"x": 13873,
-"y": 716,
+"x": 13260,
+"y": 750,
 "width": 256,
-"height": 72
+"height": 73
 },
 "parent": null,
 "relations": [
@@ -32708,60 +32690,60 @@
 "points": [
 [
 20405,
-1315
+1350
 ],
 [
 19911,
-1307
+1342
 ],
 [
 19171,
-1368
+1403
 ],
 [
 18857,
-1264
+1298
 ],
 [
 18775,
-1236
+1271
 ],
 [
 18779,
-1179
+1214
 ],
 [
 18697,
-1153
+1188
 ],
 [
 18263,
-1016
+1051
 ],
 [
 10955,
-1167
+1202
 ],
 [
 10509,
-1078
+1113
 ],
 [
 10488,
-1074
+1109
 ],
 [
 10466,
-1068
+1103
 ],
 [
 10444,
-1061
+1095
 ]
 ],
 "labelBBox": {
 "x": 15190,
-"y": 1018,
+"y": 1053,
 "width": 228,
 "height": 73
 },
@@ -32781,61 +32763,49 @@
 "label": "Gated-tool gate creates, polls and \nconsumes an approval request \n(service-role RPCs); the Owner decides \nvia decide_approval as the authenticated \nuser (chat card, inbox landing page, ",
 "points": [
 [
-17893,
-642
-],
-[
-17817,
-665
-],
-[
-17791,
-646
-],
-[
-17718,
+16775,
 677
 ],
 [
-17638,
-711
+16734,
+733
 ],
 [
-17640,
-762
+16679,
+792
 ],
 [
-17558,
-788
+16613,
+822
 ],
 [
-17515,
-801
+16578,
+839
 ],
 [
-11051,
-782
+11045,
+818
 ],
 [
 11008,
-796
+830
 ],
 [
 10959,
-812
+846
 ],
 [
 10912,
-841
+876
 ],
 [
 10871,
-872
+907
 ]
 ],
 "labelBBox": {
-"x": 14118,
-"y": 792,
+"x": 13559,
+"y": 719,
 "width": 259,
 "height": 106
 },
@@ -32856,60 +32826,60 @@
 "points": [
 [
 20405,
-1316
+1350
 ],
 [
 19953,
-1309
+1344
 ],
 [
 19296,
-1358
+1393
 ],
 [
 19014,
-1264
+1298
 ],
 [
 18932,
-1236
+1271
 ],
 [
 18936,
-1179
+1214
 ],
 [
 18854,
-1153
+1188
 ],
 [
 18438,
-1022
+1056
 ],
 [
 11436,
-1162
+1197
 ],
 [
 11008,
-1078
+1113
 ],
 [
 10987,
-1074
+1109
 ],
 [
 10965,
-1068
+1103
 ],
 [
 10943,
-1061
+1096
 ]
 ],
 "labelBBox": {
 "x": 15398,
-"y": 1096,
+"y": 1131,
 "width": 270,
 "height": 106
 },
@@ -32929,61 +32899,61 @@
 "label": "Founder records a decision on a legal \ntext via record_legal_acceptance as the \nauthenticated user; the server issues \nand checks the email-code challenge and \nreads the record through service_role ",
 "points": [
 [
-17893,
-642
-],
-[
-17681,
-693
-],
-[
-17610,
-605
-],
-[
-17404,
+16543,
 677
 ],
 [
-17322,
-706
+16506,
+693
 ],
 [
-17326,
-762
+16495,
+693
 ],
 [
-17244,
-788
+16459,
+712
 ],
 [
-17196,
-803
+16383,
+753
 ],
 [
-10070,
-780
+16381,
+797
+],
+[
+16299,
+822
+],
+[
+16257,
+835
+],
+[
+10063,
+817
 ],
 [
 10022,
-796
+830
 ],
 [
 9974,
-812
+846
 ],
 [
 9928,
-841
+876
 ],
 [
 9889,
-872
+907
 ]
 ],
 "labelBBox": {
-"x": 13624,
-"y": 682,
+"x": 12950,
+"y": 717,
 "width": 262,
 "height": 106
 },
@@ -33003,61 +32973,49 @@
 "label": "GET /api/crm/* RLS-owner-scoped read \nroutes (board/funnel/detail); \ncrm_get_contact_detail logs each PII \nread to beta_contact_access_log (Art. \n5(2))",
 "points": [
 [
-17937,
-642
-],
-[
-17916,
-654
-],
-[
-17895,
-665
-],
-[
-17875,
+16845,
 677
 ],
 [
-17801,
-721
+16836,
+731
 ],
 [
-17797,
-762
+16815,
+789
 ],
 [
-17715,
-788
+16770,
+822
 ],
 [
-17696,
-794
-],
-[
-14861,
-795
-],
-[
-14841,
-796
-],
-[
-13527,
+16759,
 831
 ],
 [
-11946,
-931
+14764,
+830
 ],
 [
-11424,
+14750,
+830
+],
+[
+13474,
+866
+],
+[
+11938,
 965
+],
+[
+11425,
+1000
 ]
 ],
 "labelBBox": {
-"x": 14423,
-"y": 691,
+"x": 13878,
+"y": 742,
 "width": 251,
 "height": 106
 },
@@ -33078,48 +33036,48 @@
 "points": [
 [
 20405,
-1275
+1310
 ],
 [
 19898,
-1183
+1218
 ],
 [
 19654,
-1194
+1228
 ],
 [
 19011,
-1153
+1188
 ],
 [
-17161,
-1037
+17121,
+1069
 ],
 [
-16694,
-1120
+16644,
+1157
 ],
 [
-14841,
-1078
+14750,
+1113
 ],
 [
-13528,
-1048
+13475,
+1084
 ],
 [
-11946,
-1001
+11938,
+1036
 ],
 [
-11424,
-985
+11425,
+1020
 ]
 ],
 "labelBBox": {
-"x": 15757,
-"y": 1016,
+"x": 15692,
+"y": 1051,
 "width": 256,
 "height": 72
 },
@@ -33139,61 +33097,61 @@
 "label": "Inserts eligible non-regulated Beta \nTester applications via service_role \n(deny-all RLS for anon/authenticated, \nlower-cased email, 12-month retention; \nADR-345)",
 "points": [
 [
-17893,
-642
-],
-[
-17685,
-685
-],
-[
-14278,
-613
-],
-[
-14076,
+16543,
 677
 ],
 [
-13994,
-703
+16265,
+735
 ],
 [
-13998,
-762
+14256,
+626
 ],
 [
-13916,
-788
+13985,
+712
 ],
 [
-13880,
-799
+13903,
+738
 ],
 [
-8537,
-784
+13907,
+797
+],
+[
+13825,
+822
+],
+[
+13790,
+833
+],
+[
+8536,
+819
 ],
 [
 8501,
-796
+830
 ],
 [
 8453,
-812
+846
 ],
 [
 8408,
-841
+876
 ],
 [
 8369,
-872
+907
 ]
 ],
 "labelBBox": {
-"x": 12880,
-"y": 682,
+"x": 12205,
+"y": 717,
 "width": 246,
 "height": 106
 },
@@ -33214,60 +33172,60 @@
 "points": [
 [
 7335,
-1361
+1396
 ],
 [
 7283,
-1334
+1369
 ],
 [
 7227,
-1301
+1336
 ],
 [
 7181,
-1264
+1298
 ],
 [
 7011,
-1126
+1160
 ],
 [
 6872,
-952
+987
 ],
 [
 7025,
-796
+830
 ],
 [
-7054,
-766
+7053,
+802
 ],
 [
-12879,
-678
+12817,
+713
 ],
 [
-12920,
-677
+12857,
+712
 ],
 [
-13043,
-675
+13033,
+709
 ],
 [
-17150,
-674
+15808,
+722
 ],
 [
-17409,
-644
+16059,
+679
 ]
 ],
 "labelBBox": {
-"x": 12131,
-"y": 576,
+"x": 11692,
+"y": 617,
 "width": 240,
 "height": 106
 },
@@ -33288,144 +33246,144 @@
 "points": [
 [
 23045,
-2700
+2735
 ],
 [
 22992,
-2686
+2721
 ],
 [
 22955,
-2670
+2705
 ],
 [
 22939,
-2652
+2687
 ],
 [
 22800,
-2500
+2535
 ],
 [
 22875,
-2350
+2385
 ],
 [
 23010,
-2194
+2229
 ],
 [
 23176,
-2002
+2037
 ],
 [
 23402,
-2209
+2244
 ],
 [
 23548,
-2001
+2036
 ],
 [
 23599,
-1928
+1963
 ],
 [
 23558,
-1889
+1924
 ],
 [
 23548,
-1801
+1836
 ],
 [
 23516,
-1508
+1543
 ],
 [
 23625,
-1351
+1386
 ],
 [
 23406,
-1153
+1188
 ],
 [
 23298,
-1056
+1091
 ],
 [
 22888,
-1138
+1173
 ],
 [
 22756,
-1078
+1113
 ],
 [
 22586,
-1001
+1036
 ],
 [
-22618,
-863
+22619,
+898
 ],
 [
 22444,
-796
+830
 ],
 [
-22396,
-777
+22414,
+819
 ],
 [
-18800,
-803
+17837,
+832
 ],
 [
-18751,
-788
+17806,
+822
 ],
 [
-18669,
-762
+17724,
+797
 ],
 [
-18673,
-704
+17728,
+738
 ],
 [
-18591,
+17646,
+712
+],
+[
+17536,
 677
 ],
 [
-18503,
-649
+15688,
+680
 ],
 [
-17016,
-644
+15573,
+677
 ],
 [
-16923,
+14193,
 642
 ],
 [
-14929,
-597
+12531,
+577
 ],
 [
-12512,
-535
-],
-[
-11830,
-518
+11981,
+556
 ]
 ],
 "labelBBox": {
-"x": 17415,
-"y": 622,
+"x": 17773,
+"y": 796,
 "width": 25,
 "height": 18
 },
@@ -33445,61 +33403,61 @@
 "label": "Subscribes opted-in waitlist and Beta \nTester applicants via Buttondown v1 API \n(double opt-in; /api/apply sends email + \ntag only, omitting ip_address; EU SCCs \nModule 2; ADR-345)",
 "points": [
 [
-18413,
-515
+17063,
+549
 ],
 [
-19469,
-527
+18253,
+556
 ],
 [
-24103,
-583
+24035,
+596
 ],
 [
 24393,
-677
+712
 ],
 [
 24475,
-704
+739
 ],
 [
 24471,
-761
-],
-[
-24553,
-788
-],
-[
-24596,
-802
-],
-[
-24918,
-782
-],
-[
-24961,
 796
 ],
 [
+24553,
+822
+],
+[
+24596,
+836
+],
+[
+24918,
+816
+],
+[
+24961,
+830
+],
+[
 25017,
-814
+849
 ],
 [
 25071,
-848
+883
 ],
 [
 25115,
-882
+917
 ]
 ],
 "labelBBox": {
-"x": 21514,
-"y": 457,
+"x": 20839,
+"y": 481,
 "width": 255,
 "height": 106
 },
@@ -33519,49 +33477,61 @@
 "label": "Exceptions + debounced warns via the \n@sentry/nextjs SDK \n(sentry.client.config.ts / \nsentry.server.config.ts / \ninstrumentation.ts, SENTRY_DSN) — the ",
 "points": [
 [
-18195,
-642
+17063,
+613
 ],
 [
-18186,
-696
+17107,
+637
 ],
 [
-18165,
+17149,
+669
+],
+[
+17175,
+712
+],
+[
+17201,
 754
 ],
 [
-18120,
+17210,
 788
 ],
 [
-18106,
-798
+17175,
+822
 ],
 [
-15674,
-793
+17167,
+830
 ],
 [
-15657,
-796
+15577,
+829
 ],
 [
-15517,
-817
+15566,
+830
 ],
 [
-15365,
-866
+15426,
+852
 ],
 [
-15251,
-908
+15274,
+901
+],
+[
+15160,
+943
 ]
 ],
 "labelBBox": {
-"x": 16458,
-"y": 685,
+"x": 15846,
+"y": 720,
 "width": 260,
 "height": 106
 },
@@ -33582,36 +33552,36 @@
 "points": [
 [
 22824,
-1991
+2026
 ],
 [
 22934,
-2058
+2093
 ],
 [
 23097,
-2147
+2182
 ],
 [
 23253,
-2186
+2221
 ],
 [
 23313,
-2202
+2236
 ],
 [
 23469,
-2177
+2211
 ],
 [
 23538,
-2192
+2227
 ]
 ],
 "labelBBox": {
 "x": 22896,
-"y": 2049,
+"y": 2084,
 "width": 265,
 "height": 106
 },
@@ -33632,36 +33602,36 @@
 "points": [
 [
 18733,
-1918
+1953
 ],
 [
 19287,
-1969
+2003
 ],
 [
 21087,
-2127
+2162
 ],
 [
 22580,
-2186
+2221
 ],
 [
 22606,
-2187
+2222
 ],
 [
 23433,
-2186
+2221
 ],
 [
 23538,
-2193
+2228
 ]
 ],
 "labelBBox": {
 "x": 20896,
-"y": 2049,
+"y": 2084,
 "width": 240,
 "height": 56
 },

@@ -1192,7 +1192,6 @@ describe("publication flow — the digest carries the REAL run timestamp (second
 
 describe("publication flow — bot identity gate", () => {
   it("passes the login resolved by getAppSlug() (+ [bot]) to the upsert, ignoring the env slug", async () => {
-    vi.stubEnv("NEXT_PUBLIC_GITHUB_APP_SLUG", "env-slug");
     pub.appSlug = "real-app";
     issues.push({
       number: 8200, title: TITLE, body: "stale", state: "closed",

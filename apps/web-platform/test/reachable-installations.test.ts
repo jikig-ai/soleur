@@ -10,6 +10,7 @@ const {
   mockProbeOrgMembership,
   mockCheckRepoAccess,
   mockReportSilentFallback,
+  mockAssertCustomerInstallationBound,
 } = vi.hoisted(() => ({
   mockFindInstallationForLoginDetailed: vi.fn(),
   mockFindRepoInstallation: vi.fn(),
@@ -18,6 +19,7 @@ const {
   mockProbeOrgMembership: vi.fn(),
   mockCheckRepoAccess: vi.fn(),
   mockReportSilentFallback: vi.fn(),
+  mockAssertCustomerInstallationBound: vi.fn(),
 }));
 
 vi.mock("@/server/github-app", () => ({
@@ -32,6 +34,10 @@ vi.mock("@/server/github-app", () => ({
 vi.mock("@/server/observability", () => ({
   reportSilentFallback: mockReportSilentFallback,
 }));
+vi.mock("@/server/github/customer-bindings", () => ({
+  assertCustomerInstallationBound: mockAssertCustomerInstallationBound,
+}));
+
 
 import {
   resolveReachableInstallationIds,
@@ -40,6 +46,7 @@ import {
   type ReachableSet,
 } from "@/server/reachable-installations";
 import { isCoveredProbeFault } from "@/server/covered-probe";
+import { InstallationNotBoundError } from "@/server/github/installation-errors";
 
 type MembershipRow = {
   workspaces:
@@ -95,6 +102,7 @@ function found(installationId: number, account: { login: string; type: string },
 
 beforeEach(() => {
   vi.clearAllMocks();
+  mockAssertCustomerInstallationBound.mockReset();
   mockFindInstallationForLoginDetailed.mockResolvedValue({ installationId: null, degraded: false });
   mockGenerateInstallationToken.mockResolvedValue("ghs_<<synthetic>>");
 });
@@ -114,7 +122,7 @@ describe("resolveReachableInstallationIdsDetailed", () => {
         { workspaces: null },
       ],
     });
-    const set = await resolveReachableInstallationIdsDetailed(service, USER_ID, "synthetic-user");
+    const set = await resolveReachableInstallationIdsDetailed("customer", service, USER_ID, "synthetic-user");
     expect([...set.ids].sort()).toEqual([901, 902]);
     expect([...set.membershipIds].sort()).toEqual([901, 902]);
     expect(set.membershipDegraded).toBe(false);
@@ -123,13 +131,13 @@ describe("resolveReachableInstallationIdsDetailed", () => {
 
   test("the membership read is scoped by .eq('user_id', userId)", async () => {
     const eqSpy = vi.fn();
-    await resolveReachableInstallationIdsDetailed(makeService({ memberships: [], eqSpy }), USER_ID, "synthetic-user");
+    await resolveReachableInstallationIdsDetailed("customer", makeService({ memberships: [], eqSpy }), USER_ID, "synthetic-user");
     expect(eqSpy).toHaveBeenCalledWith("user_id", USER_ID);
   });
 
   test("a membership read error sets membershipDegraded and reports through the message path", async () => {
     mockFindInstallationForLoginDetailed.mockResolvedValue({ installationId: 903, degraded: false });
-    const set = await resolveReachableInstallationIdsDetailed(
+    const set = await resolveReachableInstallationIdsDetailed("customer",
       makeService({ membershipError: { message: "boom" } }),
       USER_ID,
       "synthetic-user",
@@ -143,7 +151,7 @@ describe("resolveReachableInstallationIdsDetailed", () => {
   });
 
   test("a thrown membership read sets membershipDegraded", async () => {
-    const set = await resolveReachableInstallationIdsDetailed(
+    const set = await resolveReachableInstallationIdsDetailed("customer",
       makeService({ membershipThrows: true }),
       USER_ID,
       "synthetic-user",
@@ -153,14 +161,14 @@ describe("resolveReachableInstallationIdsDetailed", () => {
 
   test("a degraded login lookup sets loginLookupDegraded", async () => {
     mockFindInstallationForLoginDetailed.mockResolvedValue({ installationId: null, degraded: true });
-    const set = await resolveReachableInstallationIdsDetailed(makeService({ memberships: [] }), USER_ID, "synthetic-user");
+    const set = await resolveReachableInstallationIdsDetailed("customer", makeService({ memberships: [] }), USER_ID, "synthetic-user");
     expect(set.loginLookupDegraded).toBe(true);
     expect(set.membershipDegraded).toBe(false);
   });
 
   test("a thrown login lookup sets loginLookupDegraded", async () => {
     mockFindInstallationForLoginDetailed.mockRejectedValue(new Error("network"));
-    const set = await resolveReachableInstallationIdsDetailed(makeService({ memberships: [] }), USER_ID, "synthetic-user");
+    const set = await resolveReachableInstallationIdsDetailed("customer", makeService({ memberships: [] }), USER_ID, "synthetic-user");
     expect(set.loginLookupDegraded).toBe(true);
     expect(mockReportSilentFallback).toHaveBeenCalledWith(
       null,
@@ -170,12 +178,12 @@ describe("resolveReachableInstallationIdsDetailed", () => {
 
   test("passes the caller signal to the login lookup", async () => {
     const ac = new AbortController();
-    await resolveReachableInstallationIdsDetailed(makeService({ memberships: [] }), USER_ID, "synthetic-user", ac.signal);
-    expect(mockFindInstallationForLoginDetailed).toHaveBeenCalledWith("synthetic-user", ac.signal);
+    await resolveReachableInstallationIdsDetailed("customer", makeService({ memberships: [] }), USER_ID, "synthetic-user", ac.signal);
+    expect(mockFindInstallationForLoginDetailed).toHaveBeenCalledWith("customer", "synthetic-user", ac.signal);
   });
 
   test("no login: the login lookup is not called", async () => {
-    const set = await resolveReachableInstallationIdsDetailed(makeService({ memberships: [] }), USER_ID, null);
+    const set = await resolveReachableInstallationIdsDetailed("customer", makeService({ memberships: [] }), USER_ID, null);
     expect(set.ids).toEqual([]);
     expect(mockFindInstallationForLoginDetailed).not.toHaveBeenCalled();
   });
@@ -184,7 +192,7 @@ describe("resolveReachableInstallationIdsDetailed", () => {
 describe("resolveReachableInstallationIds (number[] form for the listing routes)", () => {
   test("returns the ids of the detailed set", async () => {
     mockFindInstallationForLoginDetailed.mockResolvedValue({ installationId: 904, degraded: false });
-    const ids = await resolveReachableInstallationIds(
+    const ids = await resolveReachableInstallationIds("customer",
       makeService({ memberships: [{ workspaces: { github_installation_id: 905 } }] }),
       USER_ID,
       "synthetic-user",
@@ -194,7 +202,7 @@ describe("resolveReachableInstallationIds (number[] form for the listing routes)
 
   test("a membership read error degrades to the login-matched install", async () => {
     mockFindInstallationForLoginDetailed.mockResolvedValue({ installationId: 906, degraded: false });
-    const ids = await resolveReachableInstallationIds(
+    const ids = await resolveReachableInstallationIds("customer",
       makeService({ membershipError: { message: "boom" } }),
       USER_ID,
       "synthetic-user",
@@ -213,11 +221,11 @@ describe("resolveOwningInstallationForRepoDetailed", () => {
   test("object args with callerLogin are required", async () => {
     mockFindRepoInstallation.mockResolvedValue({ status: "not-found" });
     // @ts-expect-error callerLogin is required
-    await resolveOwningInstallationForRepoDetailed({ reachable: reachable(), owner: "o", repo: "r" });
+    await resolveOwningInstallationForRepoDetailed("customer", { reachable: reachable(), owner: "o", repo: "r" });
   });
 
   test("membershipDegraded is indeterminate/membership-degraded with zero GitHub calls", async () => {
-    const r = await resolveOwningInstallationForRepoDetailed({
+    const r = await resolveOwningInstallationForRepoDetailed("customer", {
       ...base,
       reachable: reachable({ membershipDegraded: true, ids: [911], membershipIds: [911] }),
     });
@@ -230,13 +238,14 @@ describe("resolveOwningInstallationForRepoDetailed", () => {
   test("a found installation in membershipIds with write is owned", async () => {
     mockFindRepoInstallation.mockResolvedValue(found(912, { login: "synthetic-org", type: "Organization" }));
     mockCheckCallerRepoWriteAccess.mockResolvedValue("write");
-    const r = await resolveOwningInstallationForRepoDetailed({
+    const r = await resolveOwningInstallationForRepoDetailed("customer", {
       ...base,
       reachable: reachable({ ids: [912], membershipIds: [912] }),
     });
     expect(r).toEqual({ outcome: "owned", installId: 912 });
     expect(mockProbeOrgMembership).not.toHaveBeenCalled();
     expect(mockCheckCallerRepoWriteAccess).toHaveBeenCalledWith(
+      "customer",
       expect.objectContaining({ installationId: 912, owner: "synthetic-org", repo: "synthetic-repo", login: "synthetic-user" }),
     );
   });
@@ -244,14 +253,14 @@ describe("resolveOwningInstallationForRepoDetailed", () => {
   test("a personal account whose login matches case-insensitively is reachable; the write check uses the found id", async () => {
     mockFindRepoInstallation.mockResolvedValue(found(913, { login: "Synthetic-User", type: "User" }));
     mockCheckCallerRepoWriteAccess.mockResolvedValue("write");
-    const r = await resolveOwningInstallationForRepoDetailed({ ...base, reachable: reachable({ ids: [999] }) });
+    const r = await resolveOwningInstallationForRepoDetailed("customer", { ...base, reachable: reachable({ ids: [999] }) });
     expect(r).toEqual({ outcome: "owned", installId: 913 });
-    expect(mockCheckCallerRepoWriteAccess.mock.calls[0][0].installationId).toBe(913);
+    expect(mockCheckCallerRepoWriteAccess.mock.calls[0][1].installationId).toBe(913);
   });
 
   test("a personal account of another login is not-visible with zero permission calls", async () => {
     mockFindRepoInstallation.mockResolvedValue(found(914, { login: "synthetic-other", type: "User" }));
-    const r = await resolveOwningInstallationForRepoDetailed({ ...base, reachable: reachable({ ids: [914] }) });
+    const r = await resolveOwningInstallationForRepoDetailed("customer", { ...base, reachable: reachable({ ids: [914] }) });
     expect(r).toEqual({ outcome: "not-visible" });
     expect(mockCheckCallerRepoWriteAccess).not.toHaveBeenCalled();
   });
@@ -260,16 +269,16 @@ describe("resolveOwningInstallationForRepoDetailed", () => {
     mockFindRepoInstallation.mockResolvedValue(found(915, { login: "synthetic-org", type: "Organization" }));
     mockProbeOrgMembership.mockResolvedValue("member");
     mockCheckCallerRepoWriteAccess.mockResolvedValue("write");
-    const r = await resolveOwningInstallationForRepoDetailed({ ...base, reachable: reachable({ ids: [1] }) });
+    const r = await resolveOwningInstallationForRepoDetailed("customer", { ...base, reachable: reachable({ ids: [1] }) });
     expect(r).toEqual({ outcome: "owned", installId: 915 });
-    expect(mockGenerateInstallationToken.mock.calls[0][0]).toBe(915);
+    expect(mockGenerateInstallationToken.mock.calls[0][1]).toBe(915);
     expect(mockProbeOrgMembership.mock.calls[0].slice(0, 2)).toEqual(["synthetic-org", "synthetic-user"]);
   });
 
   test("org: not-member is not-visible with zero permission calls", async () => {
     mockFindRepoInstallation.mockResolvedValue(found(916, { login: "synthetic-org", type: "Organization" }));
     mockProbeOrgMembership.mockResolvedValue("not-member");
-    const r = await resolveOwningInstallationForRepoDetailed({ ...base, reachable: reachable({ ids: [1] }) });
+    const r = await resolveOwningInstallationForRepoDetailed("customer", { ...base, reachable: reachable({ ids: [1] }) });
     expect(r).toEqual({ outcome: "not-visible" });
     expect(mockCheckCallerRepoWriteAccess).not.toHaveBeenCalled();
   });
@@ -277,7 +286,7 @@ describe("resolveOwningInstallationForRepoDetailed", () => {
   test("org: a probe fault is indeterminate/covered-probe, never deadline", async () => {
     mockFindRepoInstallation.mockResolvedValue(found(917, { login: "synthetic-org", type: "Organization" }));
     mockProbeOrgMembership.mockResolvedValue("indeterminate");
-    const r = await resolveOwningInstallationForRepoDetailed({ ...base, reachable: reachable({ ids: [1] }) });
+    const r = await resolveOwningInstallationForRepoDetailed("customer", { ...base, reachable: reachable({ ids: [1] }) });
     expect(r).toEqual({ outcome: "indeterminate", stage: "covered-probe" });
     expect(isCoveredProbeFault(r)).toBe(true);
     expect(mockCheckCallerRepoWriteAccess).not.toHaveBeenCalled();
@@ -286,7 +295,7 @@ describe("resolveOwningInstallationForRepoDetailed", () => {
   test("org: a mint fault is indeterminate/covered-probe", async () => {
     mockFindRepoInstallation.mockResolvedValue(found(918, { login: "synthetic-org", type: "Organization" }));
     mockGenerateInstallationToken.mockRejectedValue(new Error("mint failed"));
-    const r = await resolveOwningInstallationForRepoDetailed({ ...base, reachable: reachable({ ids: [1] }) });
+    const r = await resolveOwningInstallationForRepoDetailed("customer", { ...base, reachable: reachable({ ids: [1] }) });
     expect(r).toEqual({ outcome: "indeterminate", stage: "covered-probe" });
   });
 
@@ -297,7 +306,7 @@ describe("resolveOwningInstallationForRepoDetailed", () => {
       ctl.abort();
       return "indeterminate";
     });
-    const r = await resolveOwningInstallationForRepoDetailed({
+    const r = await resolveOwningInstallationForRepoDetailed("customer", {
       ...base,
       reachable: reachable({ ids: [1] }),
       signal: ctl.signal,
@@ -309,12 +318,12 @@ describe("resolveOwningInstallationForRepoDetailed", () => {
     const ctl = new AbortController();
     mockFindRepoInstallation.mockResolvedValue(found(922, { login: "synthetic-org", type: "Organization" }));
     mockProbeOrgMembership.mockResolvedValue("not-member");
-    await resolveOwningInstallationForRepoDetailed({
+    await resolveOwningInstallationForRepoDetailed("customer", {
       ...base,
       reachable: reachable({ ids: [1] }),
       signal: ctl.signal,
     });
-    expect(mockGenerateInstallationToken).toHaveBeenCalledWith(922, { signal: ctl.signal });
+    expect(mockGenerateInstallationToken).toHaveBeenCalledWith("customer", 922, { signal: ctl.signal });
   });
 
   test("other indeterminate stages are not covered-probe", () => {
@@ -324,14 +333,14 @@ describe("resolveOwningInstallationForRepoDetailed", () => {
 
   test("another account type is not-visible", async () => {
     mockFindRepoInstallation.mockResolvedValue(found(919, { login: "synthetic-ent", type: "Enterprise" }));
-    const r = await resolveOwningInstallationForRepoDetailed({ ...base, reachable: reachable({ ids: [1] }) });
+    const r = await resolveOwningInstallationForRepoDetailed("customer", { ...base, reachable: reachable({ ids: [1] }) });
     expect(r).toEqual({ outcome: "not-visible" });
   });
 
   test("a degraded login lookup never turns a directly reachable installation into not-visible", async () => {
     mockFindRepoInstallation.mockResolvedValue(found(920, { login: "synthetic-user", type: "User" }));
     mockCheckCallerRepoWriteAccess.mockResolvedValue("write");
-    const r = await resolveOwningInstallationForRepoDetailed({
+    const r = await resolveOwningInstallationForRepoDetailed("customer", {
       ...base,
       reachable: reachable({ ids: [], loginLookupDegraded: true }),
     });
@@ -342,22 +351,22 @@ describe("resolveOwningInstallationForRepoDetailed", () => {
     mockFindRepoInstallation.mockResolvedValue(found(77, { login: "synthetic-org", type: "Organization" }));
     mockProbeOrgMembership.mockResolvedValue("member");
     mockCheckCallerRepoWriteAccess.mockResolvedValue("write");
-    const r = await resolveOwningInstallationForRepoDetailed({ ...base, reachable: reachable({ ids: [42, 77] }) });
+    const r = await resolveOwningInstallationForRepoDetailed("customer", { ...base, reachable: reachable({ ids: [42, 77] }) });
     expect(r).toEqual({ outcome: "owned", installId: 77 });
-    expect(mockGenerateInstallationToken.mock.calls.map((c) => c[0])).toEqual([77]);
-    expect(mockCheckCallerRepoWriteAccess.mock.calls.map((c) => c[0].installationId)).toEqual([77]);
+    expect(mockGenerateInstallationToken.mock.calls.map((c) => c[1])).toEqual([77]);
+    expect(mockCheckCallerRepoWriteAccess.mock.calls.map((c) => c[1].installationId)).toEqual([77]);
   });
 
   test("lookup not-found is not-visible with zero permission calls", async () => {
     mockFindRepoInstallation.mockResolvedValue({ status: "not-found" });
-    const r = await resolveOwningInstallationForRepoDetailed({ ...base, reachable: reachable({ ids: [1] }) });
+    const r = await resolveOwningInstallationForRepoDetailed("customer", { ...base, reachable: reachable({ ids: [1] }) });
     expect(r).toEqual({ outcome: "not-visible" });
     expect(mockCheckCallerRepoWriteAccess).not.toHaveBeenCalled();
   });
 
   test("a suspended installation is not-visible with zero permission calls", async () => {
     mockFindRepoInstallation.mockResolvedValue(found(921, { login: "synthetic-user", type: "User" }, true));
-    const r = await resolveOwningInstallationForRepoDetailed({
+    const r = await resolveOwningInstallationForRepoDetailed("customer", {
       ...base,
       reachable: reachable({ ids: [921], membershipIds: [921] }),
     });
@@ -368,28 +377,28 @@ describe("resolveOwningInstallationForRepoDetailed", () => {
 
   test("lookup indeterminate is indeterminate/lookup", async () => {
     mockFindRepoInstallation.mockResolvedValue({ status: "indeterminate" });
-    const r = await resolveOwningInstallationForRepoDetailed({ ...base, reachable: reachable({ ids: [1] }) });
+    const r = await resolveOwningInstallationForRepoDetailed("customer", { ...base, reachable: reachable({ ids: [1] }) });
     expect(r).toEqual({ outcome: "indeterminate", stage: "lookup" });
   });
 
   test("no-write is no-write", async () => {
     mockFindRepoInstallation.mockResolvedValue(found(922, { login: "synthetic-user", type: "User" }));
     mockCheckCallerRepoWriteAccess.mockResolvedValue("no-write");
-    const r = await resolveOwningInstallationForRepoDetailed({ ...base, reachable: reachable({ ids: [922] }) });
+    const r = await resolveOwningInstallationForRepoDetailed("customer", { ...base, reachable: reachable({ ids: [922] }) });
     expect(r).toEqual({ outcome: "no-write" });
   });
 
   test("a write-check fault is indeterminate/write-check", async () => {
     mockFindRepoInstallation.mockResolvedValue(found(923, { login: "synthetic-user", type: "User" }));
     mockCheckCallerRepoWriteAccess.mockResolvedValue("indeterminate");
-    const r = await resolveOwningInstallationForRepoDetailed({ ...base, reachable: reachable({ ids: [923] }) });
+    const r = await resolveOwningInstallationForRepoDetailed("customer", { ...base, reachable: reachable({ ids: [923] }) });
     expect(r).toEqual({ outcome: "indeterminate", stage: "write-check" });
   });
 
   test("an already-aborted signal is indeterminate/deadline before any lookup", async () => {
     const ac = new AbortController();
     ac.abort();
-    const r = await resolveOwningInstallationForRepoDetailed({ ...base, reachable: reachable({ ids: [1] }), signal: ac.signal });
+    const r = await resolveOwningInstallationForRepoDetailed("customer", { ...base, reachable: reachable({ ids: [1] }), signal: ac.signal });
     expect(r).toEqual({ outcome: "indeterminate", stage: "deadline" });
     expect(mockFindRepoInstallation).not.toHaveBeenCalled();
   });
@@ -400,7 +409,7 @@ describe("resolveOwningInstallationForRepoDetailed", () => {
       ac.abort();
       return { status: "not-found" };
     });
-    const r = await resolveOwningInstallationForRepoDetailed({ ...base, reachable: reachable({ ids: [1] }), signal: ac.signal });
+    const r = await resolveOwningInstallationForRepoDetailed("customer", { ...base, reachable: reachable({ ids: [1] }), signal: ac.signal });
     expect(r).toEqual({ outcome: "indeterminate", stage: "deadline" });
   });
 
@@ -411,7 +420,7 @@ describe("resolveOwningInstallationForRepoDetailed", () => {
       ac.abort();
       return "indeterminate";
     });
-    const r = await resolveOwningInstallationForRepoDetailed({ ...base, reachable: reachable({ ids: [924] }), signal: ac.signal });
+    const r = await resolveOwningInstallationForRepoDetailed("customer", { ...base, reachable: reachable({ ids: [924] }), signal: ac.signal });
     expect(r).toEqual({ outcome: "indeterminate", stage: "deadline" });
   });
 
@@ -420,16 +429,37 @@ describe("resolveOwningInstallationForRepoDetailed", () => {
     mockFindRepoInstallation.mockResolvedValue(found(925, { login: "synthetic-org", type: "Organization" }));
     mockProbeOrgMembership.mockResolvedValue("member");
     mockCheckCallerRepoWriteAccess.mockResolvedValue("write");
-    await resolveOwningInstallationForRepoDetailed({ ...base, reachable: reachable({ ids: [1] }), signal: ac.signal });
-    expect(mockFindRepoInstallation.mock.calls[0][0].signal).toBe(ac.signal);
+    await resolveOwningInstallationForRepoDetailed("customer", { ...base, reachable: reachable({ ids: [1] }), signal: ac.signal });
+    expect(mockFindRepoInstallation.mock.calls[0][1].signal).toBe(ac.signal);
     expect(mockProbeOrgMembership.mock.calls[0][3]).toBe(ac.signal);
-    expect(mockCheckCallerRepoWriteAccess.mock.calls[0][0].signal).toBe(ac.signal);
+    expect(mockCheckCallerRepoWriteAccess.mock.calls[0][1].signal).toBe(ac.signal);
+  });
+
+  test("an unbound installation stops before reachability and write checks", async () => {
+    mockFindRepoInstallation.mockResolvedValue(
+      found(930, { login: "synthetic-org", type: "Organization" }),
+    );
+    mockAssertCustomerInstallationBound.mockRejectedValue(
+      new InstallationNotBoundError(930),
+    );
+    mockProbeOrgMembership.mockResolvedValue("member");
+    mockCheckCallerRepoWriteAccess.mockResolvedValue("write");
+
+    const r = await resolveOwningInstallationForRepoDetailed("customer", {
+      ...base,
+      reachable: reachable({ ids: [930] }),
+    });
+
+    expect(r).toEqual({ outcome: "installation-not-bound" });
+    expect(mockAssertCustomerInstallationBound).toHaveBeenCalledWith(930);
+    expect(mockProbeOrgMembership).not.toHaveBeenCalled();
+    expect(mockCheckCallerRepoWriteAccess).not.toHaveBeenCalled();
   });
 
   test("checkRepoAccess is never called", async () => {
     mockFindRepoInstallation.mockResolvedValue(found(926, { login: "synthetic-user", type: "User" }));
     mockCheckCallerRepoWriteAccess.mockResolvedValue("write");
-    await resolveOwningInstallationForRepoDetailed({ ...base, reachable: reachable({ ids: [926] }) });
+    await resolveOwningInstallationForRepoDetailed("customer", { ...base, reachable: reachable({ ids: [926] }) });
     expect(mockCheckRepoAccess).not.toHaveBeenCalled();
   });
 });

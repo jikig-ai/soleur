@@ -1308,7 +1308,12 @@ export type QueryFactory = (args: QueryFactoryArgs) => Promise<Query> | Query;
  *  closed because its workspace was just re-cloned (all three keep the lease held; the
  *  cold dispatch that follows re-acquires it) from a disconnect grace-abort (checkpoint
  *  in-flight work). */
-export type CloseQueryReason = "disconnected" | "stale-resume" | "auth-failed" | "workspace-recloned";
+export type CloseQueryReason =
+  | "disconnected"
+  | "stale-resume"
+  | "auth-failed"
+  | "workspace-recloned"
+  | "installation-not-bound";
 
 export interface SoleurGoRunnerDeps {
   queryFactory: QueryFactory;

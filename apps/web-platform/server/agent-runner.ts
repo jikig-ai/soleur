@@ -83,6 +83,14 @@ import { buildCrmTools } from "./crm/crm-tools";
 import { getCurrentRepoUrl, getCurrentRepoStatus } from "./current-repo-url";
 import { evaluateRepoReadiness, type RepoReadiness } from "./repo-readiness";
 import {
+  assertActiveWorkspaceBound,
+  isInstallationNotBoundSessionError,
+} from "./workspace-binding-gate";
+import {
+  INSTALLATION_NOT_BOUND_SESSION_MESSAGE,
+  isInstallationNotBoundError,
+} from "./github/installation-errors";
+import {
   resolveActiveWorkspace,
   resolveActiveWorkspacePath,
   isGitDataStoreEnabled,
@@ -1188,6 +1196,9 @@ async function startAgentSessionInner(
       throw new Error(ERR_WORKSPACE_NOT_PROVISIONED);
     }
     const activeWorkspaceId = activeWorkspace.workspaceId;
+    // D2: refuse an unbound stored customer installation before any clone,
+    // sync, SDK query, or direct router egress on this workspace.
+    await assertActiveWorkspaceBound(userId, sessionTenant, activeWorkspaceId);
     // #4672 — ONE per-session execution-grant object, shared by closure between the approval gate (writer) and the three
     // tool builders that re-resolve something at execution (reader): github_push_branch, kb_share_create,
     // workspace_set_autonomous. The model has no handle to it.
@@ -2954,6 +2965,20 @@ are the requirements to implement.`;
         // errors internally (concurrency.ts) — no extra .catch needed.
         await releaseSlot(userId, conversationId);
       }
+    } else if (isInstallationNotBoundSessionError(err) || isInstallationNotBoundError(err)) {
+      log.info(
+        {
+          feature: "agent-runner",
+          op: "session-binding-gate",
+          reason: "installation_not_bound",
+          userIdHash: hashUserId(userId),
+          conversationId,
+          leaderId,
+        },
+        "session binding gate: refused legacy session (installation not bound)",
+      );
+      sendToClient(userId, { type: "error", message: INSTALLATION_NOT_BOUND_SESSION_MESSAGE });
+      await releaseSlot(userId, conversationId);
     } else if (
       resumeSessionId &&
       err instanceof Error &&
@@ -3234,6 +3259,26 @@ async function sendUserMessageInner(
 
   if (convErr || !conv) throw new Error(ERR_CONVERSATION_NOT_FOUND);
 
+  // D2: gate the warm legacy path before its message/attachment writes and
+  // before routeMessage can make a direct Anthropic REST call.
+  try {
+    await assertActiveWorkspaceBound(userId, sendTenant);
+  } catch (err) {
+    if (!isInstallationNotBoundSessionError(err)) throw err;
+    log.info(
+      {
+        feature: "agent-runner",
+        op: "session-binding-gate",
+        reason: err.reason,
+        userIdHash: hashUserId(userId),
+        conversationId,
+      },
+      "session binding gate: refused legacy message (installation not bound)",
+    );
+    sendToClient(userId, { type: "error", message: err.message });
+    return;
+  }
+
   // PR-B §1.5.1: tenant-scoped insert. Post-migration 059, RLS on `messages`
   // requires `workspace_id` to be a workspace the caller is a member of
   // (`messages_workspace_member_insert` WITH CHECK
@@ -3306,6 +3351,20 @@ async function sendUserMessageInner(
   const resumeSessionId = activeSession?.sessionId ?? conv.session_id ?? undefined;
 
   const handleSessionError = async (err: unknown): Promise<void> => {
+    if (isInstallationNotBoundSessionError(err) || isInstallationNotBoundError(err)) {
+      log.info(
+        {
+          feature: "agent-runner",
+          op: "session-binding-gate",
+          reason: "installation_not_bound",
+          userIdHash: hashUserId(userId),
+          conversationId,
+        },
+        "session binding gate: refused legacy session (installation not bound)",
+      );
+      sendToClient(userId, { type: "error", message: INSTALLATION_NOT_BOUND_SESSION_MESSAGE });
+      return;
+    }
     // Phase 3.2 AC-D: MissingByokKeyError fires the info-level breadcrumb
     // BEFORE the generic captureException so the workspace context lands
     // on the trail. Returns; we still surface the WS error event below.

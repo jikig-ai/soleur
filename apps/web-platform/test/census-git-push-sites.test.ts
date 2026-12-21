@@ -218,6 +218,7 @@ const PUSH_TOKEN_SITES = [
   "server/permission-callback-bash-batch.ts push argv@var:NO_BATCH_GIT_VERBS",
   "server/push-branch.ts push argv@call:gitWithInstallationAuth",
   "server/session-sync.ts push arg:autoCommit", // the auto-commit stage name (human text; #12718 D26(1) shared helper)
+  "server/webhooks/github-customer-pipeline.ts push cmp", // customer webhook event-name comparison (event === "push"), not a git push
 ];
 
 /** Edges into server/git-auth from non-test files outside server/: (file role). Each is a named import of another export. */
