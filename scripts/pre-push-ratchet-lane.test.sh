@@ -4132,6 +4132,7 @@ done
 # into R5 and R5b because row 18's hard `main=absent` member would drop row 6's retry=load; R12 and R13 are review
 # round 1's budget rows: the post-add re-check and the budget-killed add).
 printf '== arm 32: main comparison for a measured branch-tier TIMEOUT\n'
+export A32_LANE_SUT="$SUT"  # the timeout shim TERMs its parent only when that parent's argv names the lane under test
 a32_fixture() {  # <name> -> F, FD, the content-keyed shim in $FD/bin, LOADF, A32_LOG and a passing fast member
   new_fixture "$1"
   assert_fixture_dir "$FD"
@@ -4144,7 +4145,7 @@ shift
 case " $* " in
   *" worktree add "*main-baseline*)
     if [[ "${A32_FAIL_MAIN_ADD:-}" == 1 ]]; then exit 1; fi
-    if [[ "${A32_KILL_MAIN_ADD:-}" == 1 ]]; then "$@"; kill -TERM "$PPID"; exit 124; fi
+    if [[ "${A32_KILL_MAIN_ADD:-}" == 1 ]]; then "$@"; c=$(tr '\0' ' ' < "/proc/$PPID/cmdline" 2>/dev/null) || c=; if [[ -n "${A32_LANE_SUT:-}" && "$c" == *"$A32_LANE_SUT"* ]]; then kill -TERM "$PPID"; else echo "A32 REFUSED kill: parent is not the lane under test" >> "$A32_LOG"; exit 125; fi; exit 124; fi
     if [[ "${A32_TIMEOUT_MAIN_ADD:-}" == 1 ]]; then exit 124; fi
     if [[ -n "${A32_ADD_SKEW:-}" ]]; then "$@"; printf '%s\n' "$A32_ADD_SKEW" > "$A32_LOG.skew"; exit 0; fi
     exec "$@" ;;
