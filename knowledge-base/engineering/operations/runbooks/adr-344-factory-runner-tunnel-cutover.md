@@ -1055,6 +1055,20 @@ Cited above as "Diagnosis (no SSH)" with a step number. Run in this order. Every
    host. Query shape: `syslog_identifier = 'systemd' AND unit LIKE 'factory-runner%'`; with the third form below, add
    `--grep systemd` and print `\(.unit)` beside the identifier.**]**
 
+   **[Updated 2026-12-20 (#14326, review fix PR-11):** do not use `--grep systemd`. It matches every runner row,
+   because the allowlist puts a `systemd_unit` key in every event and `betterstack-query.sh` greps the whole `raw`
+   JSON. With `--limit 200`, routine heartbeat and sweeper rows can then push the PID-1 rows out of the result. Grep
+   the message text that only failure rows carry (`LIKE` is case-sensitive, so `Failed` and `failed` are both
+   needed), then keep only the `systemd` identifier in jq:
+
+   ```bash
+   doppler run -p soleur -c prd_terraform -- scripts/betterstack-query.sh --table <RUNNER_BS_TABLE> --since 1h \
+     --grep 'Failed' --grep 'failed' --grep 'Main process exited' --limit 200 \
+     | jq -r '.raw | fromjson | select(.syslog_identifier == "systemd") | "\(.unit) \(.message)"'
+   ```
+
+   The kept PID-1 window is PRIORITY 0-5, so the NOTICE (5) row "Main process exited ... FAILURE" ships too.**]**
+
    ```bash
    doppler run -p soleur -c prd_terraform -- apps/factory-orchestrator/infra/scripts/runner-observability-probe.sh
    doppler run -p soleur -c prd_terraform -- apps/factory-orchestrator/infra/scripts/runner-observability-probe.sh \

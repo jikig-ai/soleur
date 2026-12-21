@@ -260,7 +260,7 @@ function buildDispatchSinkHandler(
         return jsonResponse({ reason: read.reason }, 413);
       }
 
-      const opKey = request.headers.get("soleur-op-key") ?? "";
+      const opKey = request.headers.get(WIRE_HEADERS.opKey) ?? "";
       const headerEpoch = request.headers.get(WIRE_HEADERS.executionEpoch) ?? "";
       const auth = await verifyCanonicalHmacHeader({
         secret: hmacSecret,

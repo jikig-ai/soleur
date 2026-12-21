@@ -696,3 +696,16 @@ describe("Gate 2 Staging Dispatch Sink Worker (dispatch-sink.ts)", () => {
     expect(outcome).toEqual({ kind: "accepted", status: 202 });
   });
 });
+
+describe("dispatch-sink header reads use the shared wire constants (TS-9)", () => {
+  test("no WIRE_HEADERS value is read as a string literal in src or the built bundle", async () => {
+    const { readFileSync } = await import("node:fs");
+    const { WIRE_HEADERS } = await import("../../contract/runner-wire.ts");
+    for (const rel of ["../src/dispatch-sink.ts", "../dist/dispatch-sink.js"]) {
+      const source = readFileSync(new URL(rel, import.meta.url), "utf8");
+      for (const name of Object.values(WIRE_HEADERS)) {
+        expect({ rel, read: source.includes(`headers.get("${name}")`) }).toEqual({ rel, read: false });
+      }
+    }
+  });
+});

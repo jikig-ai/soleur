@@ -108,21 +108,27 @@ for s in "${SELECTORS[@]}"; do
   [ -n "$g" ] || usage
   args+=(--grep "$g")
 done
-# Runs in its own subshell: every exported name but the allowlist and every function is dropped, then the query
-# script is exec'd. The password stays in the environment (betterstack-query.sh reads it there), never on argv.
+# Runs in its own subshell: every exported name but the allowlist is dropped, then the query script runs. The password
+# stays in the environment (betterstack-query.sh reads it there), never on argv.
+# What this closes, and only this (review SR2-01):
+#   - The loops call compgen/read/unset/export through `builtin`, so an imported function of one of those names cannot
+#     empty them.
+#   - The child is started by absolute path (no function lookup) as `/bin/bash -p`. Whatever the loops did, that child
+#     imports no function from the environment and ignores BASH_ENV, ENV, SHELLOPTS and BASHOPTS. PATH and LC_ALL are
+#     prefix assignments on that same command.
+# Not closed here: the probe's OWN start-up (its BASH_ENV, or an imported function named `builtin`) runs before this
+# code and is the caller's trust boundary.
 query_closed() {
   (
-    local n
-    while IFS= read -r n; do unset -f "$n"; done < <(compgen -A function)
-    while IFS= read -r n; do
+    while IFS= builtin read -r n; do builtin unset -f "$n"; done < <(builtin compgen -A function)
+    while IFS= builtin read -r n; do
       # shellcheck disable=SC2163 # indirect on purpose: un-export the variable NAMED by $n (a readonly one)
       case "$n" in
         BETTERSTACK_QUERY_HOST | BETTERSTACK_QUERY_USERNAME | BETTERSTACK_QUERY_PASSWORD) ;;
-        *) unset -v "$n" 2>/dev/null || export -n "$n" 2>/dev/null || exit 64 ;;
+        *) builtin unset -v "$n" 2>/dev/null || builtin export -n "$n" 2>/dev/null || builtin exit 64 ;;
       esac
-    done < <(compgen -e)
-    export PATH="$QUERY_PATH" LC_ALL=C
-    exec /bin/bash "$QUERY" "$@"
+    done < <(builtin compgen -e)
+    PATH="$QUERY_PATH" LC_ALL=C /bin/bash -p "$QUERY" "$@"
   )
 }
 ERRF="$(mktemp -t runner-obs.XXXXXX)" || exit 1

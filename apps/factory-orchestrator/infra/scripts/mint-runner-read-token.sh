@@ -101,7 +101,7 @@ esac
 # pinned request helper (lib/runner-http.sh: DOPPLER_TOKEN_TF goes only to api.doppler.com/v3, curl flag pins,
 # xtrace refusal). The credential rides a process-substitution curl config, the body curl's stdin.
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-# shellcheck source=lib/runner-http.sh
+# shellcheck source=SCRIPTDIR/lib/runner-http.sh
 . "$SCRIPT_DIR/lib/runner-http.sh" || { printf 'mint-runner-read-token: refused: the credential HTTP helper lib/runner-http.sh could not be loaded\n' >&2; exit 2; }
 api() {
   if [ -n "${3:-}" ]; then

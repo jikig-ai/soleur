@@ -1,7 +1,7 @@
 import "./no-network.ts";
 
 import { afterEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { tenantIdHash } from "../../factory-orchestrator/contract/canonical-hmac.ts";
@@ -64,6 +64,57 @@ describe("D8 mount sentinel (FR-11)", () => {
     expect(t.logs.entries().filter((e) => e["reason"] === "state_mount_lost")).toHaveLength(0);
     engine.release("run-a:implement");
     await waitFor(() => t.runner.store!.getOps({ opKey: "run-a:implement", executionEpoch: 1, stageAttempt: 1 })?.state === "completed", "stage completed on the kept handle");
+  });
+
+  test("TS-10/DI-9: a persistent check_failed shows on /health as check_failed with its reason, keeps refusing, and logs sampled lines", async () => {
+    active = await startTestRunner();
+    const t = active;
+    await t.post({ route: "dispatch", body: envelope() });
+    const before = t.runner.store;
+    const checkLines = (): string[] =>
+      t.logs
+        .entries()
+        .map((e) => String(e["reason"] ?? ""))
+        .filter((r) => r.startsWith("state_mount_check_failed_"));
+    const moved = `${t.dirs.stateDir}.moved`;
+    renameSync(t.dirs.stateDir, moved);
+    symlinkSync(t.dirs.stateDir, t.dirs.stateDir); // ELOOP
+    try {
+      for (let i = 0; i < 25; i++) {
+        const health = await rawRequest(t.port, { method: "GET", path: "/health" });
+        expect(health.status).toBe(503);
+        expect(health.json).toMatchObject({ status: "fail", store: "check_failed", store_reason: "state_mount_check_failed_eloop" });
+      }
+      const down = await t.post({ route: "dispatch", body: envelope({ runId: "run-b", opKey: "run-b:implement" }) });
+      expect(down.answer.status).toBe(503);
+      expect(t.runner.store).toBe(before);
+      // Run of 26 same-reason failures: the 1st and the 20th are logged.
+      expect(checkLines()).toEqual(["state_mount_check_failed_eloop", "state_mount_check_failed_eloop"]);
+    } finally {
+      rmSync(t.dirs.stateDir);
+      renameSync(moved, t.dirs.stateDir);
+    }
+    // A reason change starts a new run and logs at once.
+    chmodSync(t.dirs.stateDir, 0o000); // lstat of the sentinel is EACCES
+    try {
+      const health = await rawRequest(t.port, { method: "GET", path: "/health" });
+      expect(health.json).toMatchObject({ store: "check_failed", store_reason: "state_mount_check_failed_eacces" });
+    } finally {
+      chmodSync(t.dirs.stateDir, 0o700);
+    }
+    expect(checkLines().at(-1)).toBe("state_mount_check_failed_eacces");
+    expect(checkLines()).toHaveLength(3);
+    // Recovery clears the label and the run: the next failure logs again.
+    const up = await rawRequest(t.port, { method: "GET", path: "/health" });
+    expect(up.json["store"]).toBe("mounted");
+    expect(Object.keys(up.json)).not.toContain("store_reason");
+    chmodSync(t.dirs.stateDir, 0o000);
+    try {
+      await rawRequest(t.port, { method: "GET", path: "/health" });
+    } finally {
+      chmodSync(t.dirs.stateDir, 0o700);
+    }
+    expect(checkLines()).toHaveLength(4);
   });
 
   test("no database is created when the sentinel is absent; every endpoint answers unsigned 503 state_store_unavailable and /health fails", async () => {

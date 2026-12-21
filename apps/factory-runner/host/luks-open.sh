@@ -163,23 +163,26 @@ esac
 
 # --- mount (fatal, never a fallback to anything but the mapper) ------------------------
 if ! "$MOUNTPOINT" -q "$MNT"; then
+  # Each write names its failure (CQ-06r): a bare `set -e` exit 1 would print no luks_open row,
+  # and after this run's luksFormat the restart would then refuse with a misleading reason.
   if [ ! -d "$MNT" ]; then
-    mkdir -p "$MNT"
+    mkdir -p "$MNT" || open_fail mountpoint_mkdir_failed
   fi
   # Unmounted mountpoint: root-owned, mode 0000, so it can never receive a database.
-  chown 0:0 "$MNT"
-  chmod 0000 "$MNT"
+  chown 0:0 "$MNT" || open_fail mountpoint_chown_failed
+  chmod 0000 "$MNT" || open_fail mountpoint_chmod_failed
   "$MOUNT_BIN" -o nodev,nosuid,noexec "$MAPPER_DEV" "$MNT" || open_fail mount_failed
 fi
 "$MOUNTPOINT" -q "$MNT" || open_fail not_mounted_after_mount
 
 # --- the sentinel rule ------------------------------------------------------------------
 if [ "$_luks_created_now" -eq 1 ]; then
-  chown "$RUNNER_UID_GID" "$MNT"
-  chmod 0700 "$MNT"
+  # Only reached with _luks_created_now=1, so each open_fail below refuses <reason>_after_luks_format.
+  chown "$RUNNER_UID_GID" "$MNT" || open_fail store_chown_failed
+  chmod 0700 "$MNT" || open_fail store_chmod_failed
   assert_fixture_dir "$SENTINEL"
-  : > "$SENTINEL"
-  chmod 0444 "$SENTINEL"
+  : > "$SENTINEL" || open_fail sentinel_write_failed
+  chmod 0444 "$SENTINEL" || open_fail sentinel_chmod_failed
   log "result=created sentinel=written"
 fi
 [ -f "$SENTINEL" ] || refuse sentinel_absent_on_existing_store

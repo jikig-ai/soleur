@@ -69,7 +69,7 @@ esac
 # http / st / bd / ok2xx: the one pinned request helper (credential -> its own vendor base, curl flag pins,
 # xtrace refusal). A request body, if any, comes on stdin (`-`).
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-# shellcheck source=lib/runner-http.sh
+# shellcheck source=SCRIPTDIR/lib/runner-http.sh
 . "$SCRIPT_DIR/lib/runner-http.sh" || { printf 'create-betterstack-source: refused: the credential HTTP helper lib/runner-http.sh could not be loaded\n' >&2; exit 2; }
 
 # Heartbeat: find only (F23). The Terraform resource betteruptime_heartbeat.factory_runner_stg owns it.

@@ -137,7 +137,7 @@ need() {
 
 # http / st / bd: the one pinned request helper (credential -> its own vendor base, curl flag pins, xtrace
 # refusal). The suite copies lib/ beside the sandbox scripts.
-# shellcheck source=lib/runner-http.sh
+# shellcheck source=SCRIPTDIR/lib/runner-http.sh
 . "$SCRIPT_DIR/lib/runner-http.sh" || { printf 'runner-apply: refused: the credential HTTP helper lib/runner-http.sh could not be loaded\n' >&2; exit 2; }
 
 # --- tmpfs work directory -----------------------------------------------------

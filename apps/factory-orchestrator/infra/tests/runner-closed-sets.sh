@@ -22,6 +22,11 @@
 # Every fixture value is synthesized (cq-test-fixtures-synthesized-only).
 
 RCS_DIR="$INFRA_DIR/tests"
+# Case-count floors (TD-10): rows this file adds to the sourced counters, checked before the --guard-only return and at
+# the end. Measured counts; raise with every added row (slack is attack budget).
+RCS_CASES_START=$((pass + fail))
+RCS_MIN_STATIC=62
+RCS_MIN_TOTAL=115
 # Canonical fixture-dir guard (byte-identical to every tracked copy; fixture-relative-assert P1a).
 assert_fixture_dir() {
   case "${1-}" in
@@ -380,6 +385,16 @@ RUNNER_FILE_RE = re.compile(r"^runner-[^/]*\.tf$")
 # kind Terraform adds later are refused outside runner-*.tf.
 NON_RUNNER_KINDS = {"resource", "data", "locals", "variable", "output", "terraform", "provider", "moved", "import", "removed"}
 RUNNER_PROVIDER_DATA = ("hcloud_", "doppler_", "cloudflare_zero_trust_")
+# Round 3 (ST-1): what runs BEFORE plan-shape steady sees the plan, or that no plan row shows, is refused in EVERY root
+# *.tf, runner files included (none uses any of them): provisioner and connection blocks, local-exec/remote-exec text,
+# and the plan-time data sources external and http.
+PROVISIONER_RE = re.compile(r'(?m)^\s*provisioner\s+"')
+CONNECTION_RE = re.compile(r"(?m)^\s*connection\s*\{")
+EXEC_TEXT_RE = re.compile(r"local-exec|remote-exec")
+PLAN_TIME_DATA = ("external", "http")
+# The runner obligation outside runner_owned (scripts/runner-plan-shape.sh OBLIGATIONS, ST-5): no moved/import/removed
+# block may name it (a `removed` block plans a forget, which drops in-flight Art. 17 purge instances).
+OBLIGATION_ADDRS = {"cloudflare_workflow.runner_purge"}
 
 
 def owned_ref_re(owned):
@@ -407,7 +422,8 @@ def runner_names(root_dir, listed):
 def scan_root(root_dir, owned):
     """SA-A1/SB-1/SB-2: the runner window is EVERY *.tf of the root (derived from the directory, never
     hand-listed). Anywhere in the root: no module block, no *.tf.json and no *override.tf (unparsed or
-    merging forms), no heredoc (the comment stripper is line-based, SB-5), no moved/import/removed block
+    merging forms), no heredoc (the comment stripper is line-based, SB-5), no provisioner or connection block,
+    no local-exec/remote-exec text, no data external/http (ST-1), no moved/import/removed block
     naming a runner_owned address, and every column-0 block header the raw text holds is one the
     parser found (SB-8 positive control). Outside runner-*.tf: only NON_RUNNER_KINDS; no hcloud_*; no
     resource/data header that IS a runner_owned address; no data source of a runner provider type; no
@@ -424,6 +440,7 @@ def scan_root(root_dir, owned):
         if n == "override.tf" or n.endswith("_override.tf"):
             v.append(f"{n}: override files are refused in this root (they merge into any block, SB-6)")
     ref = owned_ref_re(owned)
+    obl_ref = owned_ref_re(OBLIGATION_ADDRS)
     rlocals, rvars = runner_names(root_dir, listed)
     name_ref = None
     if rlocals or rvars:
@@ -434,6 +451,12 @@ def scan_root(root_dir, owned):
         runner_file = bool(RUNNER_FILE_RE.match(n))
         if HEREDOC.search(text):
             v.append(f"{n}: heredocs are refused in this root (the line-based comment stripper cannot see inside one, SB-5)")
+        if PROVISIONER_RE.search(text):
+            v.append(f"{n}: provisioner block is refused in this root (it runs with the apply credentials; no plan row shows its effect)")
+        if CONNECTION_RE.search(text):
+            v.append(f"{n}: connection block is refused in this root (provisioner transport)")
+        if EXEC_TEXT_RE.search(text):
+            v.append(f"{n}: local-exec/remote-exec text is refused in this root")
         blocks = top_blocks(text)
         parsed = sum(1 for k, _, _ in blocks if k != "<stray>")
         raw = len(RAW_HEADER.findall(text))
@@ -447,6 +470,10 @@ def scan_root(root_dir, owned):
             if kind in ("moved", "import", "removed"):
                 if ref and ref.search(body):
                     v.append(f"{where}: {kind} block names a runner_owned address")
+                if obl_ref.search(body):
+                    v.append(f"{where}: {kind} block names the runner obligation cloudflare_workflow.runner_purge")
+            if kind == "data" and labels and labels[0] in PLAN_TIME_DATA:
+                v.append(f'{where}: data "{labels[0]}" is refused in this root (it runs at plan time, before plan-shape)')
             if runner_file:
                 continue
             if kind == "<stray>":
@@ -534,6 +561,15 @@ ROOT_MUT = [
     ("R1r25_override_file", {"main_override.tf": 'resource "doppler_project" "factory_runner" {\n  name = "x"\n}\n'}, "override files are refused"),
     ("R1r26_redeclares_runner_owned_address", {"extra.tf": 'resource "cloudflare_zero_trust_tunnel_cloudflared" "factory_runner" {\n  name = "x"\n}\n'}, "redeclares a runner_owned address outside runner-*.tf"),
     ("R1r27_non_runner_local_stays_clean", {"worker.tf": '\nresource "terraform_data" "x" {\n  input = local.workflow_name\n}\n'}, None),
+    # Round 3 (ST-1, ST-5): what runs before plan-shape, in every root file (runner files included). Needles unique per check.
+    ("R1r28_provisioner_in_worker_tf", {"worker.tf": '\nresource "cloudflare_queue" "p" {\n  queue_name = "p"\n  provisioner "file" {\n    source = "a"\n  }\n}\n'}, "provisioner block is refused"),
+    ("R1r29_provisioner_in_runner_file", {"runner-host.tf": '\nresource "random_password" "p" {\n  length = 8\n  provisioner "file" {\n    source = "a"\n  }\n}\n'}, "provisioner block is refused"),
+    ("R1r30_connection_block", {"main.tf": '\nresource "cloudflare_queue" "c" {\n  queue_name = "c"\n  connection {\n    host = "x"\n  }\n}\n'}, "connection block is refused"),
+    ("R1r31_data_external", {"main.tf": '\ndata "external" "x" {\n  program = ["true"]\n}\n'}, 'data "external" is refused'),
+    ("R1r32_data_http_in_runner_file", {"runner-tunnel.tf": '\ndata "http" "x" {\n  url = "https://example.invalid/"\n}\n'}, 'data "http" is refused'),
+    ("R1r33_local_exec_text", {"variables.tf": '\nlocals {\n  how = "local-exec"\n}\n'}, "local-exec/remote-exec text is refused"),
+    ("R1r34_remote_exec_text_in_runner_file", {"runner-volume.tf": '\nlocals {\n  how2 = "remote-exec"\n}\n'}, "local-exec/remote-exec text is refused"),
+    ("R1r35_removed_obligation", {"main.tf": "\nremoved {\n  from = cloudflare_workflow.runner_purge\n\n  lifecycle {\n    destroy = false\n  }\n}\n"}, "names the runner obligation cloudflare_workflow.runner_purge"),
 ]
 with tempfile.TemporaryDirectory(prefix="rcs-root-") as td:
     for label, inject, expect in ROOT_MUT:
@@ -630,6 +666,11 @@ else
   bad "runner: F20: runner_commit_sha in runner.auto.tfvars is neither null nor a 40-hex commit"
 fi
 
+printf 'note runner: closed-sets static rows ran: %d\n' "$((pass + fail - RCS_CASES_START))"
+if [[ $((pass + fail - RCS_CASES_START)) -lt "$RCS_MIN_STATIC" ]]; then
+  printf 'GUARD FAIL: runner-closed-sets.sh static section ran %d cases, expected >= %d\n' "$((pass + fail - RCS_CASES_START))" "$RCS_MIN_STATIC" >&2
+  exit 1
+fi
 if [[ "$GUARD_ONLY" -eq 1 ]]; then
   printf 'note runner: --guard-only: Terraform-backed rows R2-R5 not run\n'
   return 0 2>/dev/null || exit 0
@@ -1046,7 +1087,7 @@ rcs_plan_from_set host 'map(if .address == "hcloud_firewall.factory_runner[0]" t
 rcs_shape_case "G1m9_import_row_refused" host "$RCS_PLANS/m9.json" RED
 printf 'not json\n' >"$RCS_PLANS/m10.json"
 rcs_shape_case "G1m10_unparseable_plan" host "$RCS_PLANS/m10.json" RED
-jq -n '{format_version: "1.2", resource_changes: [{address: "cloudflare_workers_script.factory_orchestrator", mode: "managed", type: "cloudflare_workers_script", change: {actions: ["update"]}}, {address: "hcloud_server.factory_runner[0]", mode: "managed", type: "hcloud_server", change: {actions: ["no-op"]}}]}' >"$RCS_PLANS/s1.json"
+jq -n '{format_version: "1.2", configuration: {root_module: {resources: []}}, resource_changes: [{address: "cloudflare_workers_script.factory_orchestrator", mode: "managed", type: "cloudflare_workers_script", change: {actions: ["update"]}}, {address: "hcloud_server.factory_runner[0]", mode: "managed", type: "hcloud_server", change: {actions: ["no-op"]}}]}' >"$RCS_PLANS/s1.json"
 rcs_shape_case "G1s1_steady_allows_non_runner_change" steady "$RCS_PLANS/s1.json" PASS
 jq -n '{format_version: "1.2", resource_changes: [{address: "terraform_data.runner_host_inputs[0]", mode: "managed", type: "terraform_data", change: {actions: ["update"]}}, {address: "hcloud_server.factory_runner[0]", mode: "managed", type: "hcloud_server", change: {actions: ["delete","create"]}}]}' >"$RCS_PLANS/s2.json"
 rcs_shape_case "G1s2_steady_refuses_unattended_host_replace" steady "$RCS_PLANS/s2.json" RED
@@ -1073,3 +1114,8 @@ fi
 
 rcs_cleanup
 trap - EXIT
+printf 'note runner: closed-sets rows ran: %d\n' "$((pass + fail - RCS_CASES_START))"
+if [[ $((pass + fail - RCS_CASES_START)) -lt "$RCS_MIN_TOTAL" ]]; then
+  printf 'GUARD FAIL: runner-closed-sets.sh ran %d cases, expected >= %d\n' "$((pass + fail - RCS_CASES_START))" "$RCS_MIN_TOTAL" >&2
+  exit 1
+fi

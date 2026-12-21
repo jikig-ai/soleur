@@ -38,7 +38,7 @@ import {
   type RunnerRoute,
 } from "../../factory-orchestrator/contract/runner-wire.ts";
 import { admissionLabel } from "./admission.ts";
-import { CallbackDelivery, createHttpsTransport, systemSleep, type CallbackTransport, type Sleep } from "./callbacks.ts";
+import { CallbackDelivery, createHttpsTransport, shouldLogRetry, systemSleep, type CallbackTransport, type Sleep } from "./callbacks.ts";
 import type { RunnerSecrets, RunnerSettings } from "./config.ts";
 import { decideDispatch, prepareDispatch } from "./dispatch.ts";
 import { SyntheticEngine } from "./engine/synthetic.ts";
@@ -81,12 +81,14 @@ export interface RunnerOptions {
 }
 
 /** `/health` store field. */
-export type HealthStore = "mounted" | "unmounted" | "open_failed";
+export type HealthStore = "mounted" | "unmounted" | "open_failed" | "check_failed";
 
 /** The `/health` body (identifiers never appear in it). */
 export interface HealthBody {
   readonly status: "ok" | "fail";
   readonly store: HealthStore;
+  /** Present only with `store: "check_failed"`: the `state_mount_check_failed_<code>` reason. */
+  readonly store_reason?: string;
   readonly secrets: "loaded" | "missing";
   readonly fresh_store: boolean;
   readonly admission: string;
@@ -150,7 +152,9 @@ export class Runner {
   private readonly deliveries: CallbackDelivery;
   private readonly server: Server;
   private storeHandle: RunnerStore | null = null;
-  private storeState: HealthStore = "unmounted";
+  private storeState: Exclude<HealthStore, "check_failed"> = "unmounted";
+  /** The current run of same-reason sentinel check failures (`null` once a check answers). */
+  private mountCheckFailure: { readonly reason: string; readonly run: number } | null = null;
   private listening = false;
   private sweepTimer: ReturnType<typeof setInterval> | null = null;
   private closing = false;
@@ -216,14 +220,18 @@ export class Runner {
    */
   private ensureStore(): RunnerStore | null {
     const stateDir = this.opts.settings.stateDir;
-    const mount = checkStateMount(stateDir, (code) =>
-      this.log({
-        event: "invariant_violation",
-        reason: `state_mount_check_failed_${code.toLowerCase().replace(/[^a-z0-9_]/g, "")}`.slice(0, 64),
-      }),
-    );
-    // A transient sentinel error refuses this request only; the open handle and its stages stay.
+    const mount = checkStateMount(stateDir, (code) => {
+      const reason = `state_mount_check_failed_${code.toLowerCase().replace(/[^a-z0-9_]/g, "")}`.slice(0, 64);
+      const prior = this.mountCheckFailure;
+      const run = prior !== null && prior.reason === reason ? prior.run + 1 : 1;
+      this.mountCheckFailure = { reason, run };
+      // Sampled like `callback_retry`: first of a run (a reason change starts one), then every Nth.
+      if (shouldLogRetry(run)) this.log({ event: "invariant_violation", reason });
+    });
+    // A sentinel error refuses this request only; the open handle and its stages stay. A
+    // persistent one keeps refusing (fail-closed) and shows as `check_failed` on /health.
     if (mount === "check_failed") return null;
+    this.mountCheckFailure = null;
     if (mount !== "mounted") {
       this.storeState = "unmounted";
       if (this.storeHandle !== null) this.dropStore();
@@ -332,6 +340,14 @@ export class Runner {
     store?.close();
   }
 
+  /** The `/health` `store` label (and `store_reason` while a sentinel check is failing). */
+  private healthStore(store: RunnerStore | null): Pick<HealthBody, "store" | "store_reason"> {
+    if (store !== null) return { store: "mounted" };
+    const failure = this.mountCheckFailure;
+    if (failure !== null) return { store: "check_failed", store_reason: failure.reason };
+    return { store: this.storeState === "mounted" ? "unmounted" : this.storeState };
+  }
+
   /** The `/health` body and whether it is ok. */
   health(): HealthBody {
     const store = this.ensureStore();
@@ -348,7 +364,7 @@ export class Runner {
     const ok = store !== null && secretsLoaded && this.listening && !this.closing;
     return {
       status: ok ? "ok" : "fail",
-      store: store !== null ? "mounted" : this.storeState === "mounted" ? "unmounted" : this.storeState,
+      ...this.healthStore(store),
       secrets: secretsLoaded ? "loaded" : "missing",
       fresh_store: store !== null && now < store.createdAtMs + FRESH_STORE_WINDOW_MS,
       admission: admissionLabel(store?.countRunning() ?? 0),

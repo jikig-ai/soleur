@@ -779,6 +779,12 @@ repository ADR convention. Read each "will" and "PLANNED" in the design text thr
   `unit`. Query shape for these rows: `syslog_identifier = 'systemd' AND unit LIKE 'factory-runner%'`. The filter
   transform was added after the `vector validate` run above and has not been run under Vector; `host.test.sh` pins
   its wiring and threshold.
+- **Correction (2026-12-20, review fix PR-10) to the bullet above.** "The failure rows (PRIORITY 3-4)" understates
+  what ships. The filter keeps every `systemd`-identifier row at PRIORITY 0-5. Within that, "Failed to start" is 3
+  (err), "Dependency failed" and "Failed with result" are 4 (warning), and "Main process exited ... FAILURE" is 5
+  (NOTICE). That is wider than `apps/web-platform/infra/vector.toml`, which admits PID-1 rows at 3-4 (Source 1) plus
+  0-2 (Source 2) and drops NOTICE. It is not "the same window". Narrowing the runner filter to `>= 5` to match would
+  lose the "Main process exited" row. The `vector.toml` comment above the filter now says this.
 
 ### A14 — D14 Infra shape (CTO T11, T12, T15, T17, F5, F5r, F11, F14, F15, F17, F18, F22, F23, F24)
 
@@ -866,6 +872,15 @@ repository ADR convention. Read each "will" and "PLANNED" in the design text thr
   `runner-plan-shape.sh` judges a `steady` plan by value, not by HCL spelling: it refuses a row with no `.type`, any
   module-scoped row, any `hcloud_*` row, any `doppler_*` row whose project is the runner project, and any `doppler_*`
   row outside the runner-owned set whose project is unknown at plan time.
+- **Correction (2026-12-20, review fix PR-10) to the Root closure bullet.** The list above leaves out three things
+  `runner-closed-sets.sh` does (its `scan_root` docstring lists them):
+  - **One allowed literal line.** The `"soleur-factory-runner"` literal refusal has one exception, the line
+    `runner_purge_workflow_name = "soleur-factory-runner-purge-staging"` (`PROJECT_PREFIX_ALLOW`). The guard also
+    checks that this line exists exactly once, so a stale allowlist fails.
+  - **Heredocs.** Any heredoc anywhere in the root is refused. The comment stripper works line by line and cannot see
+    inside one (SB-5).
+  - **Override files.** Any `override.tf` or `*_override.tf` in the root is refused, as `*.tf.json` is. Terraform
+    merges an override file into the root, and the guard does not model the merge.
 
 ### A-Legal — Legal row and Legal posture (CLO ruling)
 

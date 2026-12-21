@@ -4688,7 +4688,7 @@ fi
 # ---------------------------------------------------------------------------
 # Minimum-cardinality guard (an empty/short run must not GREEN).
 # ---------------------------------------------------------------------------
-MIN_CASES=394  # measured TOTAL (385 + 7 PQC-G4-6..12 + 2 MB-P7b); raise with every added case (slack is attack budget)
+MIN_CASES=468  # measured TOTAL at the round-3 head (TD-10; was 394 before CA-44..48 and the MB-L25 arms); raise with every added case (slack is attack budget)
 echo
 echo "PASS=$PASS FAIL=$FAIL TOTAL=$TOTAL"
 if [[ "$TOTAL" -lt "$MIN_CASES" ]]; then

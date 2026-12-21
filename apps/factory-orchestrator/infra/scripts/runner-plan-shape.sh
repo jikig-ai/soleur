@@ -25,6 +25,23 @@
 #     a row with no .type, any module-scoped row, any hcloud_* row, any doppler_* row whose before/after
 #     project (doppler_project: name) is the runner project, and any doppler_* row outside runner_owned
 #     whose project is unknown at plan time (after_unknown.project == true: fail closed);
+#   - round-3 class fix (ST-1/ST-2/ST-4/ST-5), steady only, bound to the plan where the plan can see it:
+#       TYPE ALLOWLIST: a row outside runner_owned is admitted only when its .type is one of NONRUNNER_TYPES,
+#         exactly the resource types the non-runner root files declare (runner-scripts.test.sh derives the set
+#         from the tree and reds on drift). terraform_data, null_resource, doppler_service_account*, any new
+#         type: refused;
+#       DEEP VALUE: every string leaf of .change.before and .change.after of a row outside runner_owned is
+#         walked; one matching factory[-_.]runner (any case: the runner hostname, project, tunnel names) is
+#         refused unless its exact (address, path, value) triple is in DEEP_ALLOW (list indices read as []);
+#         an object KEY matching it is always refused. A value unknown at plan time is absent from .after and
+#         is NOT judged by this rule (an unknown string at an allowlisted path is fine; an unknown elsewhere is
+#         left to the type allowlist and the static root window in tests/runner-closed-sets.sh);
+#       PROVISIONERS: the plan must carry configuration.root_module (a terraform show -json always does), and
+#         no resource in it or in any module call may carry provisioners (they run with the apply's credentials
+#         and no plan row shows their effect);
+#       OBLIGATIONS admit only ["update"] or ["create"]: delete, replace and forget (a `removed` block,
+#         actions ["forget"], Terraform >= 1.7) are refused. runner_owned rows are refused for every action,
+#         forget included;
 #     every other pair is allowed and printed.
 # The plan JSON embeds sensitive values (user_data, HMAC secrets) in cleartext, so this script prints
 # only addresses and action verbs, never a value.
@@ -47,6 +64,26 @@ SETS_FILE="$SCRIPT_DIR/../runner-expected-sets.json"
 OBLIGATIONS='cloudflare_workflow.runner_purge'
 # The runner's Doppler project (runner-variables.tf local.runner_doppler_project; runner-scripts.test.sh pins parity).
 RUNNER_PROJECT='soleur-factory-runner'
+# Steady type allowlist: exactly the `resource "<type>"` headers of the root's non-runner *.tf files (access, dispatch-sink,
+# main, outputs, storage, variables, worker). runner-scripts.test.sh derives this set from the tree and reds on any difference.
+NONRUNNER_TYPES='cloudflare_queue
+cloudflare_queue_consumer
+cloudflare_r2_bucket
+cloudflare_r2_bucket_lifecycle
+cloudflare_workers_custom_domain
+cloudflare_workers_script
+cloudflare_workers_script_subdomain
+cloudflare_workflow
+cloudflare_zero_trust_access_application
+cloudflare_zero_trust_access_policy
+cloudflare_zero_trust_access_service_token
+doppler_config
+doppler_secret
+random_password'
+# Deep-value allowlist: the only (address, path, value) triples outside runner_owned whose value may name factory-runner.
+# Both carry variables.tf local.runner_purge_workflow_name (the Art. 17 purge workflow and the Worker binding to it).
+DEEP_ALLOW='[{"address":"cloudflare_workflow.runner_purge","path":"workflow_name","value":"soleur-factory-runner-purge-staging"},
+{"address":"cloudflare_workers_script.factory_orchestrator","path":"bindings.[].workflow_name","value":"soleur-factory-runner-purge-staging"}]'
 
 refuse() { printf 'runner-plan-shape: REFUSED (%s): %s\n' "$SET" "$1" >&2; exit 1; }
 
@@ -76,11 +113,26 @@ actual="$(jq -r '.resource_changes[]
 if [[ "$SET" == steady ]]; then
   owned="$(jq -r '.runner_owned[]' "$SETS_FILE")"
   bad=0
+  # Provisioners (ST-1): only configuration shows them; a plan without it is refused, never read as provisioner-free.
+  jq -e '(.configuration.root_module | type) == "object"' "$PLAN" >/dev/null 2>&1 \
+    || refuse "the plan carries no configuration.root_module (a terraform show -json always does; provisioners are visible only there)"
+  provs="$(jq -r 'def mods: ., ((.module_calls // {}) | .[] | (.module // {}) | mods);
+    .configuration.root_module | mods | (.resources // [])[] | select(((.provisioners // []) | length) > 0) | .address' "$PLAN")"
+  while IFS= read -r addr; do
+    [[ -n "$addr" ]] || continue
+    printf 'runner-plan-shape: provisioner refused under steady: %s carries provisioners (they run with the apply credentials, no row shows their effect)\n' "$addr" >&2
+    bad=1
+  done <<<"$provs"
   # Runner-class by value: one "<address>[ deposed]<TAB><reason>" line per refused row. In a real
   # `terraform show -json`, an attribute unknown at plan time is ABSENT from .after and true in .after_unknown.
-  classbad="$(jq -r --arg rp "$RUNNER_PROJECT" --slurpfile sets "$SETS_FILE" '
+  classbad="$(jq -r --arg rp "$RUNNER_PROJECT" --slurpfile sets "$SETS_FILE" --arg types "$NONRUNNER_TYPES" --argjson allow "$DEEP_ALLOW" '
     def obj(x): if (x | type) == "object" then x else {} end;
-    $sets[0].runner_owned as $owned
+    def rn: ascii_downcase | test("factory[-_.]?runner");
+    def leafhits(x): [x | paths(type == "string") as $p
+      | {p: ($p | map(if type == "number" then "[]" else tostring end) | join(".")), v: (x | getpath($p))} | select(.v | rn)];
+    def keyhits(x): [x | paths | .[-1] | strings | select(rn)];
+    ($types | split("\n") | map(select(length > 0))) as $tset
+    | $sets[0].runner_owned as $owned
     | .resource_changes[]
     | select(.change.actions != ["no-op"] and .change.actions != ["read"])
     | "\(.address)\(if (.deposed // null) != null then " deposed" else "" end)" as $a
@@ -94,7 +146,13 @@ if [[ "$SET" == steady ]]; then
       elif ($t | startswith("doppler_")) and ($b.project == $rp or $af.project == $rp
              or ($t == "doppler_project" and ($b.name == $rp or $af.name == $rp))) then "\($a)\ta doppler resource bound to the runner project by value"
       elif ($t | startswith("doppler_")) and ($u.project == true or ($t == "doppler_project" and $u.name == true)) then "\($a)\ta doppler resource whose project is unknown at plan time (fail closed: it could be the runner project)"
-      else empty end' "$PLAN")"
+      elif ($tset | index([$t])) == null then "\($a)\ttype \($t) is not one the non-runner root files declare (steady type allowlist)"
+      elif (keyhits($b) + keyhits($af) | length) > 0 then "\($a)\tan object key names factory-runner (deep value)"
+      else ([leafhits($b)[], leafhits($af)[]
+              | select(. as $h | any($allow[]; .address == $base and .path == $h.p and .value == $h.v) | not) | .p] | unique) as $hp
+        | if ($hp | length) > 0 then "\($a)\ta value names factory-runner outside the deep-value allowlist at \($hp | join(","))"
+          else empty end
+      end' "$PLAN")"
   while IFS=$'\t' read -r addr why; do
     [[ -n "$addr" ]] || continue
     printf 'runner-plan-shape: runner-class change refused under steady: %s: %s\n' "$addr" "$why" >&2
@@ -110,14 +168,14 @@ if [[ "$SET" == steady ]]; then
     elif grep -Fqx -- "$base" <<<"$owned"; then
       printf 'runner-plan-shape: runner-owned change refused under steady: %s %s\n' "$addr" "$acts" >&2
       bad=1
-    elif grep -Fqx -- "$base" <<<"$OBLIGATIONS" && [[ ",$acts," == *,delete,* ]]; then
-      printf 'runner-plan-shape: runner obligation delete or replace refused under steady: %s %s\n' "$addr" "$acts" >&2
+    elif grep -Fqx -- "$base" <<<"$OBLIGATIONS" && [[ "$acts" != update && "$acts" != create ]]; then
+      printf 'runner-plan-shape: runner obligation delete, replace or forget refused under steady: %s %s\n' "$addr" "$acts" >&2
       bad=1
     else
       printf 'runner-plan-shape: allowed (not runner-owned): %s %s\n' "$addr" "$acts"
     fi
   done <<<"$actual"
-  [[ "$bad" -eq 0 ]] || refuse "steady admits zero changes to runner-owned or runner-class rows and no delete or replace of a runner obligation"
+  [[ "$bad" -eq 0 ]] || refuse "steady admits zero changes to runner-owned or runner-class rows, no provisioner, and only an update or create of a runner obligation"
   printf 'runner-plan-shape: ADMITTED (steady): no runner-owned change\n'
   exit 0
 fi

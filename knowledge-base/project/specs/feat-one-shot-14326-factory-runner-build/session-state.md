@@ -63,3 +63,18 @@ run_health_dir: .soleur/runs/feat-one-shot-14326-factory-runner-build-20261220T1
 | A4, PR-02, GH-3 | docs present tense / superseded plan bullet | architecture, pattern, git-history | G4 |
 | GH-2 | 429 -> runner_busy unrecorded | git-history | no change: plan FR-16 + lines 369/531 record it |
 | GH-4, GH-5, A1, A5, S-04, S-05, TD-3, TD-4, TD-6, PERF-5 | P3 informational / pre-existing | various | triage at synthesis |
+
+### Fix round 1 (545b07dd10..8bc421e3be; 12 seats; attested cfc8843214)
+
+1 P1 (SB-1), 5 P2 (SB-2, SB-3, SB-4, GH-6/GH-7, PR-06), ~24 P3. Residuals R1-R6 concurred by every owning seat and filed as #14460 (DI-4 gated before A3; S-05 gated before the first real-engine run).
+
+- class=sibling-shapes round=1 class-fix=landed run-time-binding=yes — runner-plan-shape.sh steady judges plan JSON by value (type/project/module/unknown project)
+- class=hand-written-lexer round=1 class-fix=landed run-time-binding=no — runner-closed-sets.sh confines the root to a kind allowlist, refuses heredocs/override files; raw header-count control
+
+### Fix round 2 (cfc8843214..13d87953bf + merge 539d752257; 9 seats + structural rerun)
+
+Fixed in e572984787, 6241f5de08, a0338f5ceb, 13d87953bf. Seats: structural 2/2/1 (ST-1 provisioner/local-exec terraform_data in worker.tf; ST-2 runner hostname on a non-runner access app; ST-3 census recorder only sees curl/wget/env; ST-4 doppler_service_account with workplace_role; ST-5 forget on runner_purge), security 0/0/2, test-design 0/0/3, data-integrity 0/0/1, typescript 0/0/2, pattern 0/0/3, semgrep 0/0/2, code-quality 0/0/1, performance 0/0/0.
+fix-round-cap: escalate escalations=0 cap=2 source=tally post_cap=0 -> third round = structural fix + escalated full class panel over the cumulative fix diff.
+
+- class=sibling-shapes round=3 class-fix=landing run-time-binding=yes — steady type allowlist (drift-checked against the non-runner files), deep-value refusal of `factory-runner` strings with an exact allowlist, plan-configuration provisioner refusal, forget refused on runner-owned; static refusal of provisioner/connection/data external/http (they run at plan time, before steady)
+- class=stand-in-reader round=2 class-fix=landing run-time-binding=partial — census threat model declared accidental regression; any curl/wget spelling refused outside the helper; deliberate bypass (sockets, /dev/tcp) stated as residual R-census

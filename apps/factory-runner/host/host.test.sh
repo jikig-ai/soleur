@@ -609,9 +609,12 @@ STUB
 LPATHSTUB="$SCRATCH/luks-path"
 mkstub "$LPATHSTUB" chown <<'STUB'
 printf "chown %s\n" "$*" >> "$CALLS"; [ "$#" -eq 2 ] || exit 64
+# STUB_CHOWN_FAIL / STUB_CHMOD_FAIL: an exact first argument (owner or mode) that fails, as EROFS would (CQ-06r).
+[ "${STUB_CHOWN_FAIL:-}" != "$1" ] || exit 1
 STUB
 mkstub "$LPATHSTUB" chmod <<'STUB'
 printf "chmod %s\n" "$*" >> "$CALLS"; [ "$#" -eq 2 ] || exit 64
+[ "${STUB_CHMOD_FAIL:-}" != "$1" ] || exit 1
 STUB
 
 luks_case() { # name; env STUB_* set by caller via LUKS_ENV array
@@ -622,6 +625,8 @@ luks_case() { # name; env STUB_* set by caller via LUKS_ENV array
   : > "$LR/calls.log"
   [ "${LUKS_NO_DEVICE:-0}" -eq 1 ] || : > "$LR/dev/disk/by-id/scsi-0HC_Volume_42"
   [ "${LUKS_PRE_SENTINEL:-0}" -eq 1 ] && { mkdir -p "$LR/var/lib/factory-runner"; : > "$LR/var/lib/factory-runner/.luks-mapper"; }
+  # A directory where the sentinel goes makes `: > "$SENTINEL"` fail (CQ-06r L9f).
+  [ "${LUKS_SENTINEL_IS_DIR:-0}" -eq 1 ] && mkdir -p "$LR/var/lib/factory-runner/.luks-mapper"
   LUKS_RC=0
   LUKS_OUT="$(env -i PATH="$LPATHSTUB:/usr/bin:/bin" ROOT="$LR" CALLS="$LR/calls.log" DEV="$LR/dev/disk/by-id/scsi-0HC_Volume_42" \
     STUB_KEY="$SYN_LUKS" FACTORY_RUNNER_VOLUME_ID=42 FACTORY_RUNNER_LUKS_TEST_ROOT="$LR" FACTORY_RUNNER_LUKS_TEST_ATTACH_WAIT="${LUKS_WAIT:-1}" \
@@ -682,6 +687,20 @@ ok "$( [ "$LUKS_RC" -eq 3 ] && called '^mkfs' && grep -qF 'result=refused reason
 LUKS_PRE_SENTINEL=1 LUKS_ENV=(STUB_ISLUKS_RC=0 STUB_BLKID_MAP_RC=0 STUB_BLKID_MAP_TYPE=ext4 STUB_MOUNT_RC=32); luks_case l9e
 LUKS_PRE_SENTINEL=0
 ok "$( [ "$LUKS_RC" -eq 1 ] && ! called 'luksFormat' && grep -qF 'result=failed reason=mount_failed' <<< "$LUKS_OUT"; echo $? )" "LUKS L9e a failed mount on an existing store stays a retry (rc=$LUKS_RC)" "$LUKS_OUT"
+# L9f-i (CQ-06r) the mount-prep and sentinel writes name their failure too, never a bare set -e exit 1:
+# terminal after this run's luksFormat, a retry on an existing container.
+LUKS_SENTINEL_IS_DIR=1 LUKS_ENV=(STUB_ISLUKS_RC=1 STUB_BLKID_DEV_RC=2 STUB_BLKID_MAP_RC=2); luks_case l9f
+LUKS_SENTINEL_IS_DIR=0
+ok "$( [ "$LUKS_RC" -eq 3 ] && called 'luksFormat' && grep -qF 'result=refused reason=sentinel_write_failed_after_luks_format' <<< "$LUKS_OUT"; echo $? )" "LUKS L9f a failed sentinel write after a fresh format is terminal (rc=$LUKS_RC)" "$LUKS_OUT"
+LUKS_ENV=(STUB_ISLUKS_RC=1 STUB_BLKID_DEV_RC=2 STUB_BLKID_MAP_RC=2 STUB_CHMOD_FAIL=0444); luks_case l9g
+ok "$( [ "$LUKS_RC" -eq 3 ] && grep -qF 'result=refused reason=sentinel_chmod_failed_after_luks_format' <<< "$LUKS_OUT"; echo $? )" "LUKS L9g a failed sentinel chmod after a fresh format is terminal (rc=$LUKS_RC)" "$LUKS_OUT"
+LUKS_ENV=(STUB_ISLUKS_RC=1 STUB_BLKID_DEV_RC=2 STUB_BLKID_MAP_RC=2 STUB_CHOWN_FAIL=10001:10001); luks_case l9h
+ok "$( [ "$LUKS_RC" -eq 3 ] && grep -qF 'result=refused reason=store_chown_failed_after_luks_format' <<< "$LUKS_OUT"; echo $? )" "LUKS L9h a failed store chown after a fresh format is terminal (rc=$LUKS_RC)" "$LUKS_OUT"
+LUKS_ENV=(STUB_ISLUKS_RC=1 STUB_BLKID_DEV_RC=2 STUB_BLKID_MAP_RC=2 STUB_CHMOD_FAIL=0000); luks_case l9i
+ok "$( [ "$LUKS_RC" -eq 3 ] && ! called '^mount ' && grep -qF 'result=refused reason=mountpoint_chmod_failed_after_luks_format' <<< "$LUKS_OUT"; echo $? )" "LUKS L9i a failed mountpoint chmod after a fresh format is terminal (rc=$LUKS_RC)" "$LUKS_OUT"
+LUKS_PRE_SENTINEL=1 LUKS_ENV=(STUB_ISLUKS_RC=0 STUB_BLKID_MAP_RC=0 STUB_BLKID_MAP_TYPE=ext4 STUB_CHOWN_FAIL=0:0); luks_case l9j
+LUKS_PRE_SENTINEL=0
+ok "$( [ "$LUKS_RC" -eq 1 ] && ! called 'luksFormat' && grep -qF 'result=failed reason=mountpoint_chown_failed' <<< "$LUKS_OUT"; echo $? )" "LUKS L9j a failed mountpoint chown on an existing store stays a retry (rc=$LUKS_RC)" "$LUKS_OUT"
 # L10 existing store mounted but sentinel missing -> refuse
 LUKS_ENV=(STUB_ISLUKS_RC=0 STUB_BLKID_MAP_RC=0 STUB_BLKID_MAP_TYPE=ext4); luks_case l10
 ok "$( [ "$LUKS_RC" -eq 3 ] && grep -qF 'reason=sentinel_absent_on_existing_store' <<< "$LUKS_OUT"; echo $? )" "LUKS L10 an existing store without the sentinel is refused"
