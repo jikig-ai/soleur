@@ -22,5 +22,13 @@ Plan: `knowledge-base/project/plans/2026-12-18-fix-ratchet-infra-duration-bound-
 
 - [x] ADR-242 amendment (2026-12-20, #14399).
 - [x] R3 rationale correction recorded (decision-challenges.md, ADR, plan).
-- [ ] `bash -n` on changed shell files; affected-test gate; required CI `test` check on the pushed head.
-- [ ] Review (seat-guard preflight + canary first), compound, ship with Review-Evidence.
+- [x] `bash -n` on changed shell files; affected-test gate; required CI `test` check on the pushed head.
+      (post-merge 2026-12-20: `bash -n` rc=0 on scripts/pre-push-ratchet-lane{,.test}.sh at 91e308e3ce; affected gate
+      owned by CI at 91e308e3ce; CI `test` success in run 50643037946:
+      https://github.com/jikig-ai/soleur/actions/runs/50643037946/job/156278020716 (draft run 50642236552 failed only
+      because it skipped its test legs; no test failed).)
+- [x] Review (seat-guard preflight + canary first), compound, ship with Review-Evidence.
+      (Review-Evidence https://github.com/jikig-ai/soleur/pull/14407#issuecomment-7889127493: seat-guard preflight
+      SEAT_GUARD_ACTIVE + canary denied, coverage=full, unresolved-P1-P2=0; compound =
+      knowledge-base/project/learnings/test-failures/2026-12-20-my-mutation-battery-mutated-the-code-and-never-moved-the-fixtures.md;
+      shipped as merge 5c27b395cd.)

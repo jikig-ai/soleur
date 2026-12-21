@@ -6449,6 +6449,9 @@ if want_scripts; then
   # #13198: exit-code and wording harness for the legacy Cloudflare account's final-charge reminder (notify-only;
   # exits 5, 78 under xtrace, never 0 or 1). Registered explicitly (orphan-suite class above).
   run_suite "scripts/legacy-cf-final-charge-13198" bash scripts/followthroughs/legacy-cf-final-charge-13198.test.sh
+  # #14320: exit-code harness for the single-hop required-check probe (0/1/2/3, 78 under xtrace; a violation
+  # outranks a read failure; DEADLINE_DAYS=14). Registered explicitly (orphan-suite class above).
+  run_suite "scripts/required-check-single-hop-14320" bash scripts/followthroughs/required-check-single-hop-14320.test.sh
   # #13505: exit-code and wording harness for the CF_API_TOKEN_R2_SOLEUR expiry warning (notify-only; exits 5,
   # 78 under xtrace, never 0 or 1, no stderr). Registered explicitly (orphan-suite class above).
   run_suite "scripts/r2-soleur-token-expiry-13505" bash scripts/followthroughs/r2-soleur-token-expiry-13505.test.sh
@@ -7335,6 +7338,10 @@ if want_scripts; then
   # out-of-band-added records; nothing under tests/scripts/ is auto-discovered).
   run_suite "tests/scripts/destroy-guard-counter-rundevoo" bash tests/scripts/test-destroy-guard-counter-rundevoo.sh
   run_suite "tests/scripts/rundevoo-destroy-gate-verdict" bash tests/scripts/test-rundevoo-destroy-gate-verdict.sh
+  # #14320 — structural pins for the three single-job, step-gated required
+  # checks (sentry/rundevoo/vendor-pin): exact guard, verdict env/run and
+  # checkout pins, an executed verdict row, and a mutation self-test. Offline.
+  run_suite "tests/scripts/single-job-required-gates" bash tests/scripts/test-single-job-required-gates.sh
   run_suite "tests/scripts/rundevoo-squash-ack-detect" bash tests/scripts/test-rundevoo-squash-ack-detect.sh
   run_suite "tests/scripts/rundevoo-dns-set-equality" bash tests/scripts/test-rundevoo-dns-set-equality.sh
   run_suite "tests/scripts/sentry-create-gate" bash tests/scripts/test-sentry-create-gate.sh
