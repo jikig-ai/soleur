@@ -2505,7 +2505,8 @@ Agent-safe: lock --lock-key (it signs with admin-lock.key, which can do nothing 
 lock; only after a 401 signature refusal does it also read admin-full.key and any .new
 file, signing and verifying a fixed message locally and sending nothing, for the
 rotation hint) and preflight (it reads no keyward key or token file; it reads the
-bucket-scoped read-only R2 state keys from Doppler soleur/prd_terraform as the caller). Every other command uses
+bucket-scoped read-only R2 state keys from Doppler soleur/prd_terraform
+as the caller). Every other command uses
 admin-full.key, the deploy token or the age identity, so it is
 operator-only (ADR-341 D3): status too, though it is non-interactive, and
 rotate-admin-keys, which writes admin keys. Every other command that changes state

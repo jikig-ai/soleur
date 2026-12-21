@@ -4509,12 +4509,33 @@ describe("keyward-admin preflight (CTO D7)", () => {
     expect(code).toBe(0);
     expect(report.preflight).toBe("pass");
     expect(report.state).toEqual({ status: "pass", pinned: true, etag: PIN, lastModified: LM });
+    expect(w.dopplerCalls).toHaveLength(3);
     expect(w.dopplerCalls.every((c) => c.project === "soleur" && c.config === "prd_terraform")).toBe(true);
+    // Negative control: the same denyPrivileged harness blocks deployCore's Tier-B read.
+    await expect(deployCore({}, deployWorld({ pin: PIN, etag: PIN, denyPrivileged: true }).d)).rejects.toThrow(
+      /denied TF_STATE_AWS_ACCESS_KEY_ID from soleur-infra-privileged\/prd/,
+    );
   });
 
-  test.each(["AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"])(
-    "preflight returns unmeasured (exit 2) when soleur/prd_terraform %s fails, without falling back to soleur-infra-privileged (#13822)",
-    async (missingKey) => {
+  test.each([
+    [
+      "AWS_ACCESS_KEY_ID",
+      [
+        { project: "soleur", config: "prd_terraform", name: "KEYWARD_CF_ACCOUNT_ID" },
+        { project: "soleur", config: "prd_terraform", name: "AWS_ACCESS_KEY_ID" },
+      ],
+    ],
+    [
+      "AWS_SECRET_ACCESS_KEY",
+      [
+        { project: "soleur", config: "prd_terraform", name: "KEYWARD_CF_ACCOUNT_ID" },
+        { project: "soleur", config: "prd_terraform", name: "AWS_ACCESS_KEY_ID" },
+        { project: "soleur", config: "prd_terraform", name: "AWS_SECRET_ACCESS_KEY" },
+      ],
+    ],
+  ])(
+    "preflight returns unmeasured (exit 2) when soleur/prd_terraform %s fails, without falling back to soleur-infra-privileged or another config (#13822)",
+    async (missingKey, expectedCalls) => {
       const w = deployWorld({
         pin: PIN,
         etag: PIN,
@@ -4525,7 +4546,7 @@ describe("keyward-admin preflight (CTO D7)", () => {
       expect(report.preflight).toBe("unmeasured");
       expect(report.state.status).toBe("unmeasured");
       expect(report.state.reason).toContain(missingKey);
-      expect(w.dopplerCalls.some((c) => c.project === "soleur-infra-privileged")).toBe(false);
+      expect(w.dopplerCalls).toEqual(expectedCalls);
       expect(w.storeCreds).toEqual([]);
     },
   );
@@ -4533,14 +4554,34 @@ describe("keyward-admin preflight (CTO D7)", () => {
   test("preflight takes no flags; --help and README list it as agent-safe reading Tier-A read-only R2 keys from soleur/prd_terraform (#13822)", () => {
     expect(parseArgs(["preflight"])).toEqual({ cmd: "preflight", flags: {} });
     expect(() => parseArgs(["preflight", "--accept-state-etag", PIN])).toThrow(/unknown flag/);
-    expect(HELP).toMatch(/The state guard reads the\s+bucket-scoped read-only R2 state credentials \(AWS_ACCESS_KEY_ID,\s+AWS_SECRET_ACCESS_KEY\) from Doppler soleur\/prd_terraform/);
-    expect(HELP).toMatch(/and preflight \(it reads no keyward key or token file; it reads the\s+bucket-scoped read-only R2 state keys from Doppler soleur\/prd_terraform\s+as the caller\)/);
-    expect(HELP).toContain("{preflight,env,git,account,pq,state}");
-    expect(HELP).not.toMatch(/preflight[^]{0,300}write-capable/);
-    const readme = readFileSync(join(import.meta.dir, "..", "..", "README.md"), "utf8");
-    expect(readme).toMatch(/preflight`[^]*?bucket-scoped read-only R2 state credentials/);
-    expect(readme).toMatch(/Agent-safe:[\s\S]*?and `preflight`, which reads no keyward key or token file \(it reads the bucket-scoped read-only R2 state keys from Doppler `soleur\/prd_terraform` as the caller\)/);
-    expect(readme).not.toMatch(/preflight[^]{0,300}write-capable/);
+    const preStart = HELP.indexOf("  preflight ");
+    const deployStart = HELP.indexOf("  deploy ");
+    expect(preStart).toBeGreaterThan(0);
+    expect(deployStart).toBeGreaterThan(preStart);
+    const preEntry = HELP.slice(preStart, deployStart);
+    const agentSafeStart = HELP.indexOf("Agent-safe:");
+    expect(agentSafeStart).toBeGreaterThan(deployStart);
+    const agentSafeSentence = HELP.slice(agentSafeStart).split(/\.\s+/)[0] + ".";
+    expect(preEntry).toMatch(/The state guard reads the\s+bucket-scoped read-only R2 state credentials \(AWS_ACCESS_KEY_ID,\s+AWS_SECRET_ACCESS_KEY\) from Doppler soleur\/prd_terraform/);
+    expect(preEntry).toContain("{preflight,env,git,account,pq,state}");
+    expect(preEntry).not.toContain("write-capable");
+    expect(preEntry).not.toMatch(/from Doppler\s+soleur-infra-privileged\/prd/);
+    expect(agentSafeSentence).toMatch(/and preflight \(it reads no keyward key or token file; it reads the\s+bucket-scoped read-only R2 state keys from Doppler soleur\/prd_terraform\s+as the caller\)/);
+    expect(agentSafeSentence).not.toContain("write-capable");
+    expect(agentSafeSentence).not.toContain("soleur-infra-privileged");
+
+    const readmeLines = readFileSync(join(import.meta.dir, "..", "..", "README.md"), "utf8").split("\n");
+    const deployStep2 = readmeLines.find((l) => l.includes("keyward-admin.ts preflight"));
+    const agentSafeLine = readmeLines.find((l) => l.startsWith("Agent-safe:"));
+    expect(deployStep2).toBeDefined();
+    expect(agentSafeLine).toBeDefined();
+    expect(deployStep2).toContain("bucket-scoped read-only R2 state credentials");
+    expect(deployStep2).toContain("`soleur/prd_terraform`");
+    expect(deployStep2).not.toContain("write-capable");
+    expect(deployStep2).not.toContain("from Doppler `soleur-infra-privileged/prd`");
+    expect(agentSafeLine).toContain("and `preflight`, which reads no keyward key or token file (it reads the bucket-scoped read-only R2 state keys from Doppler `soleur/prd_terraform` as the caller)");
+    expect(agentSafeLine).not.toContain("write-capable");
+    expect(agentSafeLine).not.toContain("soleur-infra-privileged");
   });
 });
 

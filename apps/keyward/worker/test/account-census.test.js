@@ -8,7 +8,10 @@
 //     exactly once, exact case, in keyward-admin.ts and infra/main.tf only, and stripped before every
 //     check here runs. The state backend host is a storage location, not a deploy target;
 //   - every Doppler read whose secret name is a string literal (a three-literal getter call, a literal
-//     `["secrets", "get", NAME]` argv, or a shell `doppler secrets get NAME`) is on a reviewed list;
+//     `["secrets", "get", NAME]` argv, or a shell `doppler secrets get NAME`) is on a reviewed list, and
+//     every literal `(project, config, name)` tuple (from three-literal getter calls, literal `["secrets",
+//     "get", ...]` argv arrays, and shell `doppler secrets get` invocations) is pinned to a reviewed list
+//     (#13822, CTO T2);
 //   - every environment read whose name contains ACCOUNT or ZONE (`env.X`, `env["X"]`, a destructuring
 //     of `process.env` / `Bun.env`, a shell `$X` / `${X}`) is on a reviewed per-file list.
 // The Doppler and env extractors run on BOTH the comment-stripped code (exact per-read list) and the raw
@@ -18,8 +21,8 @@
 // Guard 3 (apps/keyward/infra/main.test.sh) pins every Terraform account_id to the local, and the
 // account-owned deploy token is the runtime backstop.
 // RESIDUALS - forms this census does NOT see (stated, not chased):
-//   - a computed id (join/concat/fromCharCode), a computed Doppler name, or an env name without ACCOUNT or
-//     ZONE in it;
+//   - a computed id (join/concat/fromCharCode), a computed Doppler name, project, or config, or an env
+//     name without ACCOUNT or ZONE in it;
 //   - an aliased environment (`const e = process.env; e.CF_ACCOUNT_ID`, `Deno.env.get("X")`, a helper that
 //     takes the name as an argument);
 //   - a multi-name doppler argv (`doppler secrets get A B` captures only A) or a flag-first literal argv
@@ -80,12 +83,12 @@ const ALLOWED_DOPPLER = {
 // file -> exact sorted list of literal (project, config, name) Doppler tuples it reads (#13822, CTO T2).
 const ALLOWED_DOPPLER_TUPLES = {
   [ADMIN]: [
-    "soleur/prd_terraform/AWS_ACCESS_KEY_ID",
-    "soleur/prd_terraform/AWS_SECRET_ACCESS_KEY",
-    "soleur/prd_terraform/KEYWARD_CF_ACCOUNT_ID",
     "soleur-infra-privileged/prd/DOPPLER_TOKEN_TF",
     "soleur-infra-privileged/prd/TF_STATE_AWS_ACCESS_KEY_ID",
     "soleur-infra-privileged/prd/TF_STATE_AWS_SECRET_ACCESS_KEY",
+    "soleur/prd_terraform/AWS_ACCESS_KEY_ID",
+    "soleur/prd_terraform/AWS_SECRET_ACCESS_KEY",
+    "soleur/prd_terraform/KEYWARD_CF_ACCOUNT_ID",
   ].sort(),
 };
 // file -> the distinct ACCOUNT/ZONE env names it may read. The custody audit reads the id deploy passes in
@@ -126,18 +129,37 @@ export const hexLiterals = (src) =>
 // Doppler names read with a literal name: a (project, config, NAME) getter call with any quote style, a
 // literal ["secrets", "get", NAME] argv, or a shell `doppler secrets get NAME`.
 const Q = `["'\`]`;
+const DOPPLER_GET_RE = new RegExp(
+  `\\b(?:dopplerGet|get)\\s*\\(\\s*${Q}([^"'\`]*)${Q}\\s*,\\s*${Q}([^"'\`]*)${Q}\\s*,\\s*${Q}([A-Za-z0-9_]+)${Q}\\s*,?\\s*\\)`,
+  "g",
+);
+const DOPPLER_ARGV_RE = new RegExp(`\\[\\s*${Q}secrets${Q}\\s*,\\s*${Q}get${Q}\\s*,\\s*${Q}([A-Za-z0-9_]+)${Q}([^\\]]*)\\]`, "g");
+const DOPPLER_SHELL_RE = /\bdoppler\s+secrets\s+get\s+([^\n;|&`)]+)/g;
 export const dopplerNames = (src) =>
   [
-    ...src.matchAll(new RegExp(`\\b(?:dopplerGet|get)\\(\\s*${Q}[^"'\`]*${Q}\\s*,\\s*${Q}[^"'\`]*${Q}\\s*,\\s*${Q}([A-Za-z0-9_]+)${Q}\\s*\\)`, "g")),
-    ...src.matchAll(new RegExp(`${Q}secrets${Q}\\s*,\\s*${Q}get${Q}\\s*,\\s*${Q}([A-Za-z0-9_]+)${Q}`, "g")),
-    ...src.matchAll(/\bdoppler\s+secrets\s+get\s+(?:(?:-[pc]|--project|--config)[ =]\S+\s+|-(?!(?:[pc]|-project|-config)[ =])[a-z-]+\s+)*["']?([A-Za-z0-9_]+)/g),
-  ].map((m) => m[1]).sort();
+    ...[...src.matchAll(DOPPLER_GET_RE)].map((m) => m[3]),
+    ...[...src.matchAll(new RegExp(`${Q}secrets${Q}\\s*,\\s*${Q}get${Q}\\s*,\\s*${Q}([A-Za-z0-9_]+)${Q}`, "g"))].map((m) => m[1]),
+    ...[...src.matchAll(/\bdoppler\s+secrets\s+get\s+(?:(?:-[pc]|--project|--config)[ =]\S+\s+|-(?!(?:[pc]|-project|-config)[ =])[a-z-]+\s+)*["']?([A-Za-z0-9_]+)/g)].map((m) => m[1]),
+  ].sort();
+const argvFlag = (rest, shortF, longF) => {
+  const m = rest.match(new RegExp(`${Q}(?:${shortF}|${longF})${Q}\\s*,\\s*${Q}([^"'\`]*)${Q}`));
+  return m ? m[1] : "<unspecified>";
+};
+const shellFlag = (rest, shortF, longF) => {
+  const m = rest.match(new RegExp(`(?:^|\\s)(?:${shortF}|${longF})(?:=|\\s+)["']?([^\\s"']+)["']?`));
+  return m ? m[1] : "<unspecified>";
+};
 export const dopplerTuples = (src) =>
   [
-    ...src.matchAll(
-      new RegExp(`\\b(?:dopplerGet|get)\\(\\s*${Q}([^"'\`]+)${Q}\\s*,\\s*${Q}([^"'\`]+)${Q}\\s*,\\s*${Q}([A-Za-z0-9_]+)${Q}\\s*\\)`, "g"),
-    ),
-  ].map((m) => `${m[1]}/${m[2]}/${m[3]}`).sort();
+    ...[...src.matchAll(DOPPLER_GET_RE)].map((m) => `${m[1]}/${m[2]}/${m[3]}`),
+    ...[...src.matchAll(DOPPLER_ARGV_RE)].map((m) => `${argvFlag(m[2], "-p", "--project")}/${argvFlag(m[2], "-c", "--config")}/${m[1]}`),
+    ...[...src.matchAll(DOPPLER_SHELL_RE)]
+      .map((m) => {
+        const nameMatch = m[1].match(/^(?:(?:-[pc]|--project|--config)[ =]\S+\s+|-(?!(?:[pc]|-project|-config)[ =])[a-z-]+\s+)*["']?([A-Za-z0-9_]+)/);
+        return nameMatch ? `${shellFlag(m[1], "-p", "--project")}/${shellFlag(m[1], "-c", "--config")}/${nameMatch[1]}` : null;
+      })
+      .filter(Boolean),
+  ].sort();
 const ACCT_NAME = /^[A-Za-z0-9_]*(?:ACCOUNT|ZONE)[A-Za-z0-9_]*$/i;
 // Environment reads whose name mentions an account or a zone (any case; `?.` included).
 export const envAccountReads = (src) =>
@@ -156,6 +178,9 @@ const uniq = (a) => [...new Set(a)].sort();
 describe("Guard 1 census: account ids in keyward surfaces", () => {
   test("the scan covers every expected surface (anti-vacuity)", () => {
     for (const f of [...Object.keys(ALLOWED_HEX), ...Object.keys(ALLOWED_DOPPLER), ...Object.keys(ALLOWED_DOPPLER_TUPLES), ...Object.keys(ALLOWED_ENV), ...STATE_URL_FILES]) expect(SURFACES).toContain(f);
+    for (const [f, tuples] of Object.entries(ALLOWED_DOPPLER_TUPLES)) {
+      expect(tuples.map((t) => t.split("/")[2]).sort()).toEqual([...(ALLOWED_DOPPLER[f] ?? [])].sort());
+    }
     expect(SURFACES.length).toBeGreaterThanOrEqual(10);
   });
 
@@ -223,12 +248,28 @@ describe("census extractors (harness rows)", () => {
     expect([envAccountReads(code(f, src)), dopplerNames(code(f, src)), dopplerTuples(code(f, src))]).toEqual([[], [], []]);
     expect([envAccountReads(src), dopplerNames(src), dopplerTuples(src)]).toEqual([["CF_ACCOUNT_ID"], ["CF_ZONE_ID"], ["p/c/CF_ZONE_ID"]]);
   });
-  test("H6: dopplerTuples catches mutated project/config and matches every quote style (#13822)", () => {
+  test("H6: dopplerTuples catches mutated project/config, trailing commas, empty strings, argv arrays, and shell calls (#13822)", () => {
     expect(dopplerTuples(`get("soleur-infra-privileged", "prd", "AWS_ACCESS_KEY_ID")`)).toEqual([
       "soleur-infra-privileged/prd/AWS_ACCESS_KEY_ID",
     ]);
     expect(dopplerTuples(`dopplerGet('soleur', \`prd\`, 'KEYWARD_CF_ACCOUNT_ID')`)).toEqual([
       "soleur/prd/KEYWARD_CF_ACCOUNT_ID",
+    ]);
+    expect(
+      dopplerTuples(`d.dopplerGet(\n  "soleur-infra-privileged",\n  "prd",\n  "AWS_ACCESS_KEY_ID",\n)`),
+    ).toEqual(["soleur-infra-privileged/prd/AWS_ACCESS_KEY_ID"]);
+    expect(dopplerNames(`d.dopplerGet(\n  "soleur-infra-privileged",\n  "prd",\n  "AWS_ACCESS_KEY_ID",\n)`)).toEqual([
+      "AWS_ACCESS_KEY_ID",
+    ]);
+    expect(dopplerTuples(`get("", "prd", "AWS_ACCESS_KEY_ID")`)).toEqual(["/prd/AWS_ACCESS_KEY_ID"]);
+    expect(
+      dopplerTuples(`run("doppler", ["secrets", "get", "AWS_ACCESS_KEY_ID", "-p", "soleur-infra-privileged", "-c", "prd"])`),
+    ).toEqual(["soleur-infra-privileged/prd/AWS_ACCESS_KEY_ID"]);
+    expect(dopplerTuples(`run("doppler", ["secrets", "get", "AWS_ACCESS_KEY_ID", "--plain"])`)).toEqual([
+      "<unspecified>/<unspecified>/AWS_ACCESS_KEY_ID",
+    ]);
+    expect(dopplerTuples(`doppler secrets get -p soleur-infra-privileged -c prd AWS_ACCESS_KEY_ID --plain`)).toEqual([
+      "soleur-infra-privileged/prd/AWS_ACCESS_KEY_ID",
     ]);
     expect(
       dopplerTuples(
