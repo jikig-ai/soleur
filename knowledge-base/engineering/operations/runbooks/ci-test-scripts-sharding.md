@@ -280,7 +280,11 @@ heavy table.
    `bash plugins/soleur/test/scripts-shard-manifest.test.sh`,
    `bash scripts/test-all-corpus-weight-budget.test.sh` and
    `bash scripts/test-all-fast-tier-budget.test.sh`
-   (`grep -l 'suite-durations' scripts/*.test.sh plugins/soleur/test/*.sh` lists the rest). A
+   (`git grep -l 'suite-durations' -- '*.test.sh'` lists the rest, `scripts/followthroughs/`
+   included). A consumer can pin a number summed from several rows, which no grep for the old
+   value finds, so run them all. Replace such a pin with an oracle derived from the tables, not a
+   new literal; see
+   `knowledge-base/project/learnings/2026-12-21-a-test-pin-copied-from-a-priced-table-and-the-three-oracles-it-took-to-replace-it.md`. A
    price that crosses the 600000 ms per-suite cap, or makes a `scripts/suite-weight-exemptions.tsv`
    row stale, reconciles that ledger in the same commit (#12419 deleted one). Commit the row, the
    manifest header lines and, on the `--allow-growth` path, the table's changed header lines
