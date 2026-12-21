@@ -1,7 +1,7 @@
 # Tasks: Promote `:8443`/`:8445` Ledger Rows to `hybrid-mlkem` & Retire `#13769` Probe (`#13840`)
 
 **Branch:** `feat-one-shot-13840-node24-mlkem-ledger-flip`
-**Plan:** [2026-12-21-feat-promote-web-platform-pqc-ledger-retire-13769-probe-plan.md](../../plans/2026-12-21-feat-promote-web-platform-pqc-ledger-retire-13769-probe-plan.md)
+**Plan:** [2026-12-21-feat-promote-web-platform-pqc-ledger-retire-13769-probe-plan.md](../../../plans/2026-12-21-feat-promote-web-platform-pqc-ledger-retire-13769-probe-plan.md)
 **Lane:** `cross-domain` *(Spec lacks valid `lane:` — defaulted to `cross-domain` per TR2 fail-closed)*
 **Decisions:** [decision-challenges.md](./decision-challenges.md)
 
