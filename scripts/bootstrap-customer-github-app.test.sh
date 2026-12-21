@@ -137,11 +137,13 @@ case "\$url" in
     status="\${MOCK_INSTALLATION_STATUS:-200}"
     case "\${MOCK_INSTALLATION_FIXTURE:-valid}" in
       valid) response="\$(cat "$TMP/installation-fixture.json")" ;;
-      user) response='{"id":123456789,"account":{"id":770001,"login":"synth-solo-founder","type":"User"},"suspended_at":null}' ;;
-      org_partner) response='{"id":123456789,"account":{"id":770001,"login":"synth-partner-org","type":"Organization"},"suspended_at":null}' ;;
-      suspended) response='{"id":123456789,"account":{"id":770001,"login":"synth-partner-org","type":"Organization"},"suspended_at":"2026-12-21T00:00:00Z"}' ;;
+      user) response='{"id":123456789,"account":{"id":770001,"login":"synth-solo-founder","type":"User"},"repository_selection":"selected","suspended_at":null}' ;;
+      user_all_repos) response='{"id":123456789,"account":{"id":770001,"login":"synth-solo-founder","type":"User"},"repository_selection":"all","suspended_at":null}' ;;
+      org_partner) response='{"id":123456789,"account":{"id":770001,"login":"synth-partner-org","type":"Organization"},"repository_selection":"selected","suspended_at":null}' ;;
+      wrong_account) response='{"id":123456789,"account":{"id":779999,"login":"synth-wrong-org","type":"Organization"},"repository_selection":"selected","suspended_at":null}' ;;
+      suspended) response='{"id":123456789,"account":{"id":770001,"login":"synth-partner-org","type":"Organization"},"repository_selection":"selected","suspended_at":"2026-12-21T00:00:00Z"}' ;;
       malformed) response='{not-json' ;;
-      mismatch) response='{"id":987654321,"account":{"id":770001,"login":"synth-mismatch-login","type":"Organization"},"suspended_at":null}' ;;
+      mismatch) response='{"id":987654321,"account":{"id":770001,"login":"synth-mismatch-login","type":"Organization"},"repository_selection":"selected","suspended_at":null}' ;;
     esac
     ;;
   */app)
@@ -522,6 +524,7 @@ title: "fixture"
 | DPA-2026-001 | synth-partner-a | Synth A SAS (FR) | v1 | DPA-A | ZDR | 2026-12-21 | 2026-12-21 | P-4 | dpa-signed | partner 1 |
 | DPA-2026-002 | synth-partner-b | Synth B Ltd (UK) | v1 | DPA-B | BYOK | 2026-12-21 | 2026-12-21 | P-4 | active | partner 2 |
 | DPA-2026-003 | synth-partner-c | Synth C GmbH (DE) | v1 | DPA-C | ZDR | 2026-12-21 | 2026-12-21 | P-4 | terminated-deletion-pending | offboarding |
+| DPA-2025-001 | synth-partner-a | Synth A SAS (FR) | v0 | DPA-A0 | ZDR | 2025-12-21 | 2025-12-21 | P-4 | superseded | renewed by DPA-2026-001 |
 
 ## Status Values
 EOF
@@ -532,12 +535,40 @@ VB_BIND_ONE="$TMP/vb-bind-one.json"
 printf '["DPA-2026-001"]\n' > "$VB_BIND_ONE"
 VB_BIND_TWO="$TMP/vb-bind-two.json"
 printf '["DPA-2026-001","DPA-2026-002"]\n' > "$VB_BIND_TWO"
+VB_BIND_BAD_SIB="$TMP/vb-bind-bad-sib.json"
+printf '["DPA-2026-001","DPA-2026-003"]\n' > "$VB_BIND_BAD_SIB"
+VB_REG_MALFORMED="$TMP/vb-register-malformed.md"
+printf '## Wrong Heading\n' > "$VB_REG_MALFORMED"
 
-assert_vb_neutral() {
-  ! grep -qE '770001|770002|770099|145963795|123456789|synth-partner-org|synth-solo-founder|synth-mismatch-login|doppler-internal-secret' "$@"
+write_vb_file() {
+  python3 -I - "$1" "$2" <<'PYW'
+import sys
+with open(sys.argv[1], "wb") as fh:
+    fh.write(sys.argv[2].encode("utf-8"))
+PYW
 }
 
-# T14: live Organization check via real keyed Doppler --json envelope (unpinned + pinned + extra_uncommitted_count)
+check_vb_reject() {
+  local label="$1"
+  local want_rc="$2"
+  local want_err="$3"
+  shift 3
+  local rc=0
+  local out_f="$TMP/vb-case.out"
+  local err_f="$TMP/vb-case.err"
+  : > "$out_f"; : > "$err_f"
+  PATH="$MOCK_BIN:$PATH" BOOTSTRAP_TMPFS_DIR="$MOCK_PEM_DIR" BOOTSTRAP_RETRY_SLEEP=0 \
+    bash "$SUT" --stage verify-binding "$@" >"$out_f" 2>"$err_f" || rc=$?
+  WANT_ERR="$want_err" check "$label" bash -c "
+    [[ '$rc' -eq '$want_rc' ]] \
+      && test ! -s '$out_f' \
+      && grep -qF -- \"\$WANT_ERR\" '$err_f' \
+      && ! grep -qE '770001|770002|770099|779999|145963795|123456789|synth-partner-org|synth-solo-founder|synth-mismatch-login|synth-wrong-org|doppler-internal-secret|BEGIN [A-Z ]*PRIVATE KEY' '$out_f' '$err_f' \
+      && test -z \"\$(ls -A '$MOCK_PEM_DIR')\"
+  "
+}
+
+# T14: live Organization check via real keyed Doppler --json envelope (unpinned + extra_uncommitted_count)
 : > "$MOCK_LOG"
 T14A_RC=0
 PATH="$MOCK_BIN:$PATH" BOOTSTRAP_TMPFS_DIR="$MOCK_PEM_DIR" BOOTSTRAP_RETRY_SLEEP=0 \
@@ -552,6 +583,7 @@ check "T14a: verify-binding live Organization (unpinned) succeeds via keyed Dopp
     && grep -q '^extra_uncommitted_count=1$' '$TMP/t14a.out' \
     && grep -q '^installation_match=unpinned_ok$' '$TMP/t14a.out' \
     && grep -q '^account_type=Organization$' '$TMP/t14a.out' \
+    && grep -q '^repository_selection=selected$' '$TMP/t14a.out' \
     && grep -qF 'DOPPLER secrets get CUSTOMER_GITHUB_APP_BINDINGS --project soleur --config prd --json' '$MOCK_LOG' \
     && test -z \"\$(ls -A '$MOCK_PEM_DIR')\"
 "
@@ -560,65 +592,94 @@ check "T14b: verify-binding stdout/stderr are strictly neutral (no account_id, i
     && ! grep -qE '770001|770099|123456789|synth-partner-org|account_id' '$TMP/t14a.out' '$TMP/t14a.err'
 "
 
-# T15: live User check emits CLO L2 stdout warning and pinned_ok match
+# T14c: positive control for --bindings-json-file without Doppler
+VB_GOOD_FILE="$TMP/vb-good.json"
+write_vb_file "$VB_GOOD_FILE" '{"DPA-2026-001":{"account_id":770001}}'
+: > "$MOCK_LOG"
+T14C_RC=0
+BOOTSTRAP_TMPFS_DIR="$MOCK_PEM_DIR" bash "$SUT" --stage verify-binding --record-id DPA-2026-001 --pre-install \
+  --register "$VB_REG" --bindings "$VB_BIND_ONE" --bindings-json-file "$VB_GOOD_FILE" --require-committed \
+  >"$TMP/t14c.out" 2>"$TMP/t14c.err" || T14C_RC=$?
+check "T14c: --bindings-json-file positive control passes without Doppler and shreds tmpfs" bash -c "
+  [[ '$T14C_RC' -eq 0 ]] && test ! -s '$TMP/t14c.err' \
+    && grep -q '^verify_binding=ok$' '$TMP/t14c.out' \
+    && grep -q '^committed=yes$' '$TMP/t14c.out' \
+    && grep -q '^clo_l2_notice=' '$TMP/t14c.out' \
+    && test ! -s '$MOCK_LOG' && test -z \"\$(ls -A '$MOCK_PEM_DIR')\"
+"
+
+# T15: live User check emits structured CLO L2 stdout warning and pinned_ok match; User+all repos fails closed
 T15_RC=0
 PATH="$MOCK_BIN:$PATH" BOOTSTRAP_TMPFS_DIR="$MOCK_PEM_DIR" BOOTSTRAP_RETRY_SLEEP=0 \
   MOCK_INSTALLATION_FIXTURE=user \
   MOCK_DOPPLER_BINDINGS_RAW='{"DPA-2026-001":{"account_id":770001,"installation_id":123456789}}' \
   bash "$SUT" --stage verify-binding --record-id DPA-2026-001 --installation-id 123456789 \
     --register "$VB_REG" --bindings "$VB_BIND_ONE" >"$TMP/t15.out" 2>"$TMP/t15.err" || T15_RC=$?
-check "T15: verify-binding live User (pinned) prints pinned_ok + CLO L2 stdout warning and keeps output neutral" bash -c "
+check "T15a: verify-binding live User (pinned, selected repos) prints pinned_ok + structured clo_l2_warning neutrally" bash -c "
   [[ '$T15_RC' -eq 0 ]] && test ! -s '$TMP/t15.err' \
     && grep -q '^installation_match=pinned_ok$' '$TMP/t15.out' \
     && grep -q '^account_type=User$' '$TMP/t15.out' \
-    && grep -q 'CLO Ruling L2' '$TMP/t15.out' \
-    && ! grep -qE '770001|123456789|synth-solo-founder|account_id' '$TMP/t15.out' '$TMP/t15.err'
+    && grep -q '^repository_selection=selected$' '$TMP/t15.out' \
+    && grep -q '^clo_l2_warning=.*non-waivable Doppler Inc Art\. 28(3) DPA.*BEFORE writing' '$TMP/t15.out' \
+    && ! grep -qE '770001|123456789|synth-solo-founder' '$TMP/t15.out' '$TMP/t15.err'
 "
+MOCK_INSTALLATION_FIXTURE=user_all_repos \
+  MOCK_DOPPLER_BINDINGS_RAW='{"DPA-2026-001":{"account_id":770001}}' \
+  check_vb_reject "T15b: verify-binding rejects User installation with repository_selection=all (CLO L2)" 1 \
+    "CLO Ruling L2 requires repository_selection=selected for User accounts" \
+    --record-id DPA-2026-001 --installation-id 123456789 --register "$VB_REG" --bindings "$VB_BIND_ONE"
 
-# T16: --pre-install skips Tier-B PEM read and curl, reports pending_pr, and refuses pinned Doppler entry
+# T16: --pre-install skips Tier-B PEM read and curl, emits clo_l2_notice, reports pending_pr, and refuses pinned Doppler entry
 : > "$MOCK_LOG"
 T16A_RC=0
 PATH="$MOCK_BIN:$PATH" BOOTSTRAP_TMPFS_DIR="$MOCK_PEM_DIR" \
   MOCK_DOPPLER_BINDINGS_RAW='{"DPA-2026-001":{"account_id":770001}}' \
   bash "$SUT" --stage verify-binding --record-id DPA-2026-001 --pre-install \
     --register "$VB_REG" --bindings "$VB_BIND_EMPTY" >"$TMP/t16a.out" 2>"$TMP/t16a.err" || T16A_RC=$?
-check "T16a: --pre-install succeeds without reading Tier-B PEM or calling GitHub" bash -c "
+check "T16a: --pre-install succeeds without reading Tier-B PEM or calling GitHub and emits clo_l2_notice" bash -c "
   [[ '$T16A_RC' -eq 0 ]] && test ! -s '$TMP/t16a.err' \
     && grep -q '^committed=pending_pr$' '$TMP/t16a.out' \
     && grep -q '^live_installation_check=skipped_pre_install$' '$TMP/t16a.out' \
+    && grep -q '^clo_l2_notice=' '$TMP/t16a.out' \
     && ! grep -q 'CUSTOMER_GITHUB_APP_PRIVATE_KEY' '$MOCK_LOG' \
     && ! grep -q 'CURL ' '$MOCK_LOG'
 "
-T16B_RC=0
-PATH="$MOCK_BIN:$PATH" BOOTSTRAP_TMPFS_DIR="$MOCK_PEM_DIR" \
-  MOCK_DOPPLER_BINDINGS_RAW='{"DPA-2026-001":{"account_id":770001,"installation_id":123456789}}' \
-  bash "$SUT" --stage verify-binding --record-id DPA-2026-001 --pre-install \
-    --register "$VB_REG" --bindings "$VB_BIND_EMPTY" >"$TMP/t16b.out" 2>"$TMP/t16b.err" || T16B_RC=$?
-check "T16b: --pre-install fails closed if Doppler entry already pins installation_id" test "$T16B_RC" -ne 0
+MOCK_DOPPLER_BINDINGS_RAW='{"DPA-2026-001":{"account_id":770001,"installation_id":123456789}}' \
+  check_vb_reject "T16b: --pre-install fails closed if Doppler entry already pins installation_id" 1 \
+    "already pins installation_id" \
+    --record-id DPA-2026-001 --pre-install --register "$VB_REG" --bindings "$VB_BIND_EMPTY"
 
-# T17: CLI mutual exclusion and cross-stage flag refusal (exit 2)
+# T17: CLI mutual exclusion, empty option values, and cross-stage flag refusal (exit 2)
 T17_BOTH_RC=0; T17_NEITHER_RC=0; T17_CROSS_RC=0
+T17_EMPTY_BJF=0; T17_EMPTY_INST=0; T17_EMPTY_REG=0; T17_EMPTY_BIND=0; T17_EMPTY_REC=0; T17_EMPTY_SUP=0
 bash "$SUT" --stage verify-binding --record-id DPA-2026-001 --pre-install --installation-id 123 >/dev/null 2>&1 || T17_BOTH_RC=$?
 bash "$SUT" --stage verify-binding --record-id DPA-2026-001 >/dev/null 2>&1 || T17_NEITHER_RC=$?
 bash "$SUT" --stage resolve-binding --record-id DPA-2026-001 123 >/dev/null 2>&1 || T17_CROSS_RC=$?
-check "T17: verify-binding enforces mutually exclusive --pre-install/--installation-id and rejects cross-stage flags (rc=2)" bash -c "
-  [[ '$T17_BOTH_RC' -eq 2 && '$T17_NEITHER_RC' -eq 2 && '$T17_CROSS_RC' -eq 2 ]]
+bash "$SUT" --stage verify-binding --record-id DPA-2026-001 --pre-install --bindings-json-file "" >/dev/null 2>&1 || T17_EMPTY_BJF=$?
+bash "$SUT" --stage verify-binding --record-id DPA-2026-001 --pre-install --installation-id "" >/dev/null 2>&1 || T17_EMPTY_INST=$?
+bash "$SUT" --stage verify-binding --record-id DPA-2026-001 --pre-install --register "" >/dev/null 2>&1 || T17_EMPTY_REG=$?
+bash "$SUT" --stage verify-binding --record-id DPA-2026-001 --pre-install --bindings "" >/dev/null 2>&1 || T17_EMPTY_BIND=$?
+bash "$SUT" --stage verify-binding --record-id "" --pre-install >/dev/null 2>&1 || T17_EMPTY_REC=$?
+bash "$SUT" --stage verify-binding --record-id DPA-2026-001 --pre-install --supersedes "" >/dev/null 2>&1 || T17_EMPTY_SUP=$?
+check "T17: verify-binding enforces mutual exclusion, rejects empty flag values, and rejects cross-stage flags (rc=2)" bash -c "
+  [[ '$T17_BOTH_RC' -eq 2 && '$T17_NEITHER_RC' -eq 2 && '$T17_CROSS_RC' -eq 2 ]] \
+    && [[ '$T17_EMPTY_BJF' -eq 2 && '$T17_EMPTY_INST' -eq 2 && '$T17_EMPTY_REG' -eq 2 ]] \
+    && [[ '$T17_EMPTY_BIND' -eq 2 && '$T17_EMPTY_REC' -eq 2 && '$T17_EMPTY_SUP' -eq 2 ]]
 "
 
-# T18: whole-map Doppler rejections via --bindings-json-file (newline, CR, >65536, dup keys, NaN, bool, float, unsafe int, dogfood collision, missing sibling)
-write_vb_file() {
-  python3 -I - "$1" "$2" <<'PYW'
-import sys
-with open(sys.argv[1], "wb") as fh:
-    fh.write(sys.argv[2].encode("utf-8"))
-PYW
-}
+# T18: granular whole-map Doppler rejections via --bindings-json-file (exact stderr + neutrality + tmpfs)
 VB_NL="$TMP/vb-nl.json"; printf '{"DPA-2026-001":\n{"account_id":770001}}' > "$VB_NL"
 VB_CR="$TMP/vb-cr.json"; printf '{"DPA-2026-001":{"account_id":770001}}\r' > "$VB_CR"
 VB_BIG="$TMP/vb-big.json"; python3 -I - "$VB_BIG" <<'PYB'
-import sys
+import json, sys
+# Valid schema entries exceeding 65536 bytes so ONLY MAX_CHARS causes rejection.
+entries = {"DPA-2026-001": {"account_id": 770001}}
+for idx in range(1, 2000):
+    entries[f"DPA-2026-{idx + 1000:04d}"] = {"account_id": 800000 + idx}
+raw = json.dumps(entries, separators=(",", ":"))
+assert len(raw) > 65536
 with open(sys.argv[1], "wb") as fh:
-    fh.write(('{"DPA-2026-001":{"account_id":770001},"X":"' + "a" * 65540 + '"}').encode("utf-8"))
+    fh.write(raw.encode("utf-8"))
 PYB
 VB_DUP="$TMP/vb-dup.json"; write_vb_file "$VB_DUP" '{"DPA-2026-001":{"account_id":770001},"DPA-2026-001":{"account_id":770002}}'
 VB_NAN="$TMP/vb-nan.json"; write_vb_file "$VB_NAN" '{"DPA-2026-001":{"account_id":NaN}}'
@@ -627,50 +688,127 @@ VB_FLOAT="$TMP/vb-float.json"; write_vb_file "$VB_FLOAT" '{"DPA-2026-001":{"acco
 VB_UNSAFE="$TMP/vb-unsafe.json"; write_vb_file "$VB_UNSAFE" '{"DPA-2026-001":{"account_id":9007199254740992}}'
 VB_DOGFOOD="$TMP/vb-dogfood.json"; write_vb_file "$VB_DOGFOOD" '{"DPA-2026-001":{"account_id":145963795}}'
 VB_DUP_ACC="$TMP/vb-dup-acc.json"; write_vb_file "$VB_DUP_ACC" '{"DPA-2026-001":{"account_id":770001},"DPA-2026-002":{"account_id":770001}}'
+VB_DUP_INST="$TMP/vb-dup-inst.json"; write_vb_file "$VB_DUP_INST" '{"DPA-2026-001":{"account_id":770001,"installation_id":880001},"DPA-2026-002":{"account_id":770002,"installation_id":880001}}'
+VB_FORBIDDEN="$TMP/vb-forbidden.json"; write_vb_file "$VB_FORBIDDEN" '{"DPA-2026-001":{"account_id":770001},"__proto__":{"account_id":770002}}'
+VB_EXTRA_KEY="$TMP/vb-extra-key.json"; write_vb_file "$VB_EXTRA_KEY" '{"DPA-2026-001":{"account_id":770001,"unexpected":1}}'
+VB_CASE_DUP="$TMP/vb-case-dup.json"; write_vb_file "$VB_CASE_DUP" '{"DPA-2026-001":{"account_id":770001},"dpa-2026-001":{"account_id":770002}}'
+VB_ESC_NL="$TMP/vb-esc-nl.json"; write_vb_file "$VB_ESC_NL" '{"DPA-2026-001":{"account_id":770001},"DPA-2026-002\n":{"account_id":770002}}'
+VB_SYMLINK="$TMP/vb-symlink.json"; ln -s "$VB_GOOD_FILE" "$VB_SYMLINK"
 VB_MISS_SIB="$TMP/vb-miss-sib.json"; write_vb_file "$VB_MISS_SIB" '{"DPA-2026-001":{"account_id":770001}}'
+VB_TERM_KEY="$TMP/vb-term-key.json"; write_vb_file "$VB_TERM_KEY" '{"DPA-2026-001":{"account_id":770001},"DPA-2026-003":{"account_id":770003}}'
+VB_SUP_UNDECLARED="$TMP/vb-sup-undeclared.json"; write_vb_file "$VB_SUP_UNDECLARED" '{"DPA-2026-001":{"account_id":770001},"DPA-2025-001":{"account_id":770001}}'
+VB_TERM_TARGET="$TMP/vb-term-target.json"; write_vb_file "$VB_TERM_TARGET" '{"DPA-2026-003":{"account_id":770003}}'
 
-T18_OK=1
-for bad_file in "$VB_NL" "$VB_CR" "$VB_BIG" "$VB_DUP" "$VB_NAN" "$VB_BOOL" "$VB_FLOAT" "$VB_UNSAFE" "$VB_DOGFOOD" "$VB_DUP_ACC"; do
-  rc=0
-  BOOTSTRAP_TMPFS_DIR="$MOCK_PEM_DIR" bash "$SUT" --stage verify-binding --record-id DPA-2026-001 --pre-install \
-    --register "$VB_REG" --bindings "$VB_BIND_EMPTY" --bindings-json-file "$bad_file" >"$TMP/t18.out" 2>"$TMP/t18.err" || rc=$?
-  if [[ "$rc" -eq 0 ]] || ! assert_vb_neutral "$TMP/t18.out" "$TMP/t18.err"; then
-    T18_OK=0
-  fi
-done
-rc=0
-BOOTSTRAP_TMPFS_DIR="$MOCK_PEM_DIR" bash "$SUT" --stage verify-binding --record-id DPA-2026-001 --pre-install \
-  --register "$VB_REG" --bindings "$VB_BIND_TWO" --bindings-json-file "$VB_MISS_SIB" >"$TMP/t18s.out" 2>"$TMP/t18s.err" || rc=$?
-if [[ "$rc" -eq 0 ]]; then T18_OK=0; fi
-check "T18: verify-binding rejects newline/CR/oversized/dup-key/NaN/bool/float/unsafe-int/dogfood/dup-account/missing-sibling neutrally" test "$T18_OK" -eq 1
+check_vb_reject "T18a: rejects newline in CUSTOMER_GITHUB_APP_BINDINGS" 1 "compact single-line JSON" \
+  --record-id DPA-2026-001 --pre-install --register "$VB_REG" --bindings "$VB_BIND_EMPTY" --bindings-json-file "$VB_NL"
+check_vb_reject "T18b: rejects CR in CUSTOMER_GITHUB_APP_BINDINGS" 1 "compact single-line JSON" \
+  --record-id DPA-2026-001 --pre-install --register "$VB_REG" --bindings "$VB_BIND_EMPTY" --bindings-json-file "$VB_CR"
+check_vb_reject "T18c: rejects oversized valid-schema CUSTOMER_GITHUB_APP_BINDINGS (>65536)" 1 "exceeds maximum permitted length" \
+  --record-id DPA-2026-001 --pre-install --register "$VB_REG" --bindings "$VB_BIND_EMPTY" --bindings-json-file "$VB_BIG"
+check_vb_reject "T18d: rejects duplicate JSON keys" 1 "duplicate JSON keys" \
+  --record-id DPA-2026-001 --pre-install --register "$VB_REG" --bindings "$VB_BIND_EMPTY" --bindings-json-file "$VB_DUP"
+check_vb_reject "T18e: rejects NaN constant" 1 "malformed JSON" \
+  --record-id DPA-2026-001 --pre-install --register "$VB_REG" --bindings "$VB_BIND_EMPTY" --bindings-json-file "$VB_NAN"
+check_vb_reject "T18f: rejects boolean account_id" 1 "account_id must be a positive safe integer" \
+  --record-id DPA-2026-001 --pre-install --register "$VB_REG" --bindings "$VB_BIND_EMPTY" --bindings-json-file "$VB_BOOL"
+check_vb_reject "T18g: rejects float account_id" 1 "account_id must be a positive safe integer" \
+  --record-id DPA-2026-001 --pre-install --register "$VB_REG" --bindings "$VB_BIND_EMPTY" --bindings-json-file "$VB_FLOAT"
+check_vb_reject "T18h: rejects unsafe integer account_id (9007199254740992)" 1 "account_id must be a positive safe integer" \
+  --record-id DPA-2026-001 --pre-install --register "$VB_REG" --bindings "$VB_BIND_EMPTY" --bindings-json-file "$VB_UNSAFE"
+check_vb_reject "T18i: rejects dogfood account_id collision" 1 "collides with DOGFOOD_ACCOUNT_IDS" \
+  --record-id DPA-2026-001 --pre-install --register "$VB_REG" --bindings "$VB_BIND_EMPTY" --bindings-json-file "$VB_DOGFOOD"
+check_vb_reject "T18j: rejects duplicate account_id across entries" 1 "duplicate account_id across entries" \
+  --record-id DPA-2026-001 --pre-install --register "$VB_REG" --bindings "$VB_BIND_EMPTY" --bindings-json-file "$VB_DUP_ACC"
+check_vb_reject "T18k: rejects duplicate installation_id across entries" 1 "duplicate installation_id across entries" \
+  --record-id DPA-2026-001 --pre-install --register "$VB_REG" --bindings "$VB_BIND_EMPTY" --bindings-json-file "$VB_DUP_INST"
+check_vb_reject "T18l: rejects forbidden __proto__ key" 1 "forbidden JSON key" \
+  --record-id DPA-2026-001 --pre-install --register "$VB_REG" --bindings "$VB_BIND_EMPTY" --bindings-json-file "$VB_FORBIDDEN"
+check_vb_reject "T18m: rejects unexpected extra key in entry" 1 "missing or unexpected keys" \
+  --record-id DPA-2026-001 --pre-install --register "$VB_REG" --bindings "$VB_BIND_EMPTY" --bindings-json-file "$VB_EXTRA_KEY"
+check_vb_reject "T18n: rejects case-insensitive duplicate Record ID keys" 1 "case-insensitive duplicate Record ID keys" \
+  --record-id DPA-2026-001 --pre-install --register "$VB_REG" --bindings "$VB_BIND_EMPTY" --bindings-json-file "$VB_CASE_DUP"
+check_vb_reject "T18o: rejects JSON-escaped trailing newline Record ID key (\\Z anchor)" 1 "invalid Record ID key" \
+  --record-id DPA-2026-001 --pre-install --register "$VB_REG" --bindings "$VB_BIND_EMPTY" --bindings-json-file "$VB_ESC_NL"
+check_vb_reject "T18p: rejects symlinked --bindings-json-file via O_NOFOLLOW" 1 "cannot be opened as a regular non-symlink file" \
+  --record-id DPA-2026-001 --pre-install --register "$VB_REG" --bindings "$VB_BIND_EMPTY" --bindings-json-file "$VB_SYMLINK"
+check_vb_reject "T18q: rejects missing already-committed sibling record" 1 "already-committed Gate-A Record ID is missing" \
+  --record-id DPA-2026-001 --pre-install --register "$VB_REG" --bindings "$VB_BIND_TWO" --bindings-json-file "$VB_MISS_SIB"
+check_vb_reject "T18r: rejects terminated DPA key lingering in Doppler" 1 "still contains a terminated DPA Record ID" \
+  --record-id DPA-2026-001 --pre-install --register "$VB_REG" --bindings "$VB_BIND_ONE" --bindings-json-file "$VB_TERM_KEY"
+check_vb_reject "T18s: rejects undeclared superseded DPA key in Doppler" 1 "undeclared superseded DPA Record ID" \
+  --record-id DPA-2026-001 --pre-install --register "$VB_REG" --bindings "$VB_BIND_ONE" --bindings-json-file "$VB_SUP_UNDECLARED"
 
-# T19: verify-binding rejects non-admissible DPA status, pinned mismatch, suspended install, response id mismatch, and HTTP 404 neutrally
-T19_TERM_RC=0; T19_PIN_RC=0; T19_SUSP_RC=0; T19_IDMIS_RC=0; T19_404_RC=0
-BOOTSTRAP_TMPFS_DIR="$MOCK_PEM_DIR" bash "$SUT" --stage verify-binding --record-id DPA-2026-003 --pre-install \
-  --register "$VB_REG" --bindings "$VB_BIND_EMPTY" --bindings-json-file "$VB_MISS_SIB" >"$TMP/t19a.out" 2>"$TMP/t19a.err" || T19_TERM_RC=$?
-PATH="$MOCK_BIN:$PATH" BOOTSTRAP_TMPFS_DIR="$MOCK_PEM_DIR" MOCK_INSTALLATION_FIXTURE=org_partner \
-  MOCK_DOPPLER_BINDINGS_RAW='{"DPA-2026-001":{"account_id":770001,"installation_id":999999}}' \
-  bash "$SUT" --stage verify-binding --record-id DPA-2026-001 --installation-id 123456789 \
-  --register "$VB_REG" --bindings "$VB_BIND_ONE" >"$TMP/t19b.out" 2>"$TMP/t19b.err" || T19_PIN_RC=$?
-PATH="$MOCK_BIN:$PATH" BOOTSTRAP_TMPFS_DIR="$MOCK_PEM_DIR" MOCK_INSTALLATION_FIXTURE=suspended \
-  MOCK_DOPPLER_BINDINGS_RAW='{"DPA-2026-001":{"account_id":770001}}' \
-  bash "$SUT" --stage verify-binding --record-id DPA-2026-001 --installation-id 123456789 \
-  --register "$VB_REG" --bindings "$VB_BIND_ONE" >"$TMP/t19c.out" 2>"$TMP/t19c.err" || T19_SUSP_RC=$?
-PATH="$MOCK_BIN:$PATH" BOOTSTRAP_TMPFS_DIR="$MOCK_PEM_DIR" MOCK_INSTALLATION_FIXTURE=mismatch \
-  MOCK_DOPPLER_BINDINGS_RAW='{"DPA-2026-001":{"account_id":770001}}' \
-  bash "$SUT" --stage verify-binding --record-id DPA-2026-001 --installation-id 123456789 \
-  --register "$VB_REG" --bindings "$VB_BIND_ONE" >"$TMP/t19d.out" 2>"$TMP/t19d.err" || T19_IDMIS_RC=$?
-PATH="$MOCK_BIN:$PATH" BOOTSTRAP_TMPFS_DIR="$MOCK_PEM_DIR" MOCK_INSTALLATION_STATUS=404 \
-  MOCK_DOPPLER_BINDINGS_RAW='{"DPA-2026-001":{"account_id":770001}}' \
-  bash "$SUT" --stage verify-binding --record-id DPA-2026-001 --installation-id 123456789 \
-  --register "$VB_REG" --bindings "$VB_BIND_ONE" >"$TMP/t19e.out" 2>"$TMP/t19e.err" || T19_404_RC=$?
+# T19: granular register, commitment, Doppler-failure, supersession, and live-GitHub rejections
+check_vb_reject "T19a: rejects non-admissible target DPA status even when Doppler has key" 1 "admissible status check" \
+  --record-id DPA-2026-003 --pre-install --register "$VB_REG" --bindings "$VB_BIND_EMPTY" --bindings-json-file "$VB_TERM_TARGET"
+check_vb_reject "T19b: rejects uncommitted target when --require-committed is set" 1 "not yet committed" \
+  --record-id DPA-2026-001 --pre-install --require-committed --register "$VB_REG" --bindings "$VB_BIND_EMPTY" --bindings-json-file "$VB_GOOD_FILE"
+check_vb_reject "T19c: rejects committed sibling failing assert-parity" 1 "parity check" \
+  --record-id DPA-2026-001 --pre-install --register "$VB_REG" --bindings "$VB_BIND_BAD_SIB" --bindings-json-file "$VB_GOOD_FILE"
+check_vb_reject "T19d: propagates guard exit 2 on malformed register" 2 "::error::customer-dpa-register-guard:" \
+  --record-id DPA-2026-001 --pre-install --register "$VB_REG_MALFORMED" --bindings "$VB_BIND_EMPTY" --bindings-json-file "$VB_GOOD_FILE"
 
-check "T19: verify-binding rejects terminated DPA, pinned mismatch, suspended install, id mismatch, and HTTP 404 with neutral stderr and shredded tmpfs" bash -c "
-  [[ '$T19_TERM_RC' -ne 0 && '$T19_PIN_RC' -ne 0 && '$T19_SUSP_RC' -ne 0 && '$T19_IDMIS_RC' -ne 0 && '$T19_404_RC' -ne 0 ]] \
-    && grep -q '/app/installations/<redacted>' '$TMP/t19e.err' \
-    && ! grep -qE '770001|123456789|synth-partner-org|synth-mismatch-login' '$TMP/t19a.out' '$TMP/t19a.err' '$TMP/t19b.out' '$TMP/t19b.err' '$TMP/t19c.out' '$TMP/t19c.err' '$TMP/t19d.out' '$TMP/t19d.err' '$TMP/t19e.out' '$TMP/t19e.err' \
-    && test -z \"\$(ls -A '$MOCK_PEM_DIR')\"
+T19E_RC=0
+PATH="$MOCK_BIN:$PATH" BOOTSTRAP_TMPFS_DIR="$MOCK_PEM_DIR" MOCK_DOPPLER_FAIL_BINDINGS=1 \
+  bash "$SUT" --stage verify-binding --record-id DPA-2026-001 --pre-install \
+    --register "$VB_REG" --bindings "$VB_BIND_ONE" >"$TMP/t19e-dop.out" 2>"$TMP/t19e-dop.err" || T19E_RC=$?
+check "T19e: Doppler failure emits single clean error line without leaking Doppler stderr" bash -c "
+  [[ '$T19E_RC' -eq 1 ]] && test ! -s '$TMP/t19e-dop.out' \
+    && [[ \$(wc -l < '$TMP/t19e-dop.err') -eq 1 ]] \
+    && grep -qF 'cannot read CUSTOMER_GITHUB_APP_BINDINGS from soleur/prd' '$TMP/t19e-dop.err' \
+    && ! grep -q 'doppler-internal-secret' '$TMP/t19e-dop.err'
 "
 
+MOCK_INSTALLATION_FIXTURE=org_partner \
+  MOCK_DOPPLER_BINDINGS_RAW='{"DPA-2026-001":{"account_id":770001,"installation_id":999999}}' \
+  check_vb_reject "T19f: rejects pinned installation_id mismatch" 1 "does not match pinned installation_id" \
+    --record-id DPA-2026-001 --installation-id 123456789 --register "$VB_REG" --bindings "$VB_BIND_ONE"
+MOCK_INSTALLATION_FIXTURE=org_partner \
+  MOCK_DOPPLER_BINDINGS_RAW='{"DPA-2026-001":{"account_id":770001},"DPA-2026-002":{"account_id":770002,"installation_id":123456789}}' \
+  check_vb_reject "T19g: rejects unpinned installation_id colliding with sibling pinned installation_id" 1 "collides with a sibling entry" \
+    --record-id DPA-2026-001 --installation-id 123456789 --register "$VB_REG" --bindings "$VB_BIND_TWO"
+MOCK_INSTALLATION_FIXTURE=wrong_account \
+  MOCK_DOPPLER_BINDINGS_RAW='{"DPA-2026-001":{"account_id":770001}}' \
+  check_vb_reject "T19h: rejects live GitHub account.id mismatch" 1 "account.id does not match CUSTOMER_GITHUB_APP_BINDINGS" \
+    --record-id DPA-2026-001 --installation-id 123456789 --register "$VB_REG" --bindings "$VB_BIND_ONE"
+MOCK_INSTALLATION_FIXTURE=suspended \
+  MOCK_DOPPLER_BINDINGS_RAW='{"DPA-2026-001":{"account_id":770001}}' \
+  check_vb_reject "T19i: rejects suspended installation" 1 "installation is suspended" \
+    --record-id DPA-2026-001 --installation-id 123456789 --register "$VB_REG" --bindings "$VB_BIND_ONE"
+MOCK_INSTALLATION_FIXTURE=mismatch \
+  MOCK_DOPPLER_BINDINGS_RAW='{"DPA-2026-001":{"account_id":770001}}' \
+  check_vb_reject "T19j: rejects top-level response id mismatch" 1 "top-level installation id mismatch" \
+    --record-id DPA-2026-001 --installation-id 123456789 --register "$VB_REG" --bindings "$VB_BIND_ONE"
+MOCK_INSTALLATION_STATUS=404 \
+  MOCK_DOPPLER_BINDINGS_RAW='{"DPA-2026-001":{"account_id":770001}}' \
+  check_vb_reject "T19k: rejects HTTP 404 with redacted URL stderr" 1 "/app/installations/<redacted>" \
+    --record-id DPA-2026-001 --installation-id 123456789 --register "$VB_REG" --bindings "$VB_BIND_ONE"
+
+# T20: DPA supersession (--supersedes) zero-downtime transition positive & negative controls
+T20A_RC=0
+BOOTSTRAP_TMPFS_DIR="$MOCK_PEM_DIR" bash "$SUT" --stage verify-binding \
+  --record-id DPA-2026-001 --supersedes DPA-2025-001 --pre-install --require-committed \
+  --register "$VB_REG" --bindings "$VB_BIND_ONE" --bindings-json-file "$VB_SUP_UNDECLARED" \
+  >"$TMP/t20a.out" 2>"$TMP/t20a.err" || T20A_RC=$?
+check "T20a: --supersedes allows overlapping account_id when old record is superseded and removed from git" bash -c "
+  [[ '$T20A_RC' -eq 0 ]] && test ! -s '$TMP/t20a.err' \
+    && grep -q '^verify_binding=ok$' '$TMP/t20a.out' \
+    && grep -q '^extra_uncommitted_count=0$' '$TMP/t20a.out'
+"
+check_vb_reject "T20b: --supersedes refuses when named old record is not status superseded" 1 "does not have status 'superseded'" \
+  --record-id DPA-2026-001 --supersedes DPA-2026-002 --pre-install \
+  --register "$VB_REG" --bindings "$VB_BIND_ONE" --bindings-json-file "$VB_GOOD_FILE"
+
 echo "=== Results: $PASS/$TOTAL passed, $FAIL failed ==="
-[[ "$FAIL" -eq 0 ]] && [[ "$TOTAL" -ge 48 ]]
+MIN_TOTAL=80
+if [[ "$TOTAL" -lt "$MIN_TOTAL" ]]; then
+  printf '[FATAL] anti-vacuity floor: only %d/%d checks ran\n' "$TOTAL" "$MIN_TOTAL" >&2
+  exit 1
+fi
+if (( PASS + FAIL != TOTAL )); then
+  printf '[FATAL] accounting conservation violated: PASS(%d) + FAIL(%d) != TOTAL(%d)\n' "$PASS" "$FAIL" "$TOTAL" >&2
+  exit 1
+fi
+if [[ "$FAIL" -ne 0 ]]; then
+  exit 1
+fi

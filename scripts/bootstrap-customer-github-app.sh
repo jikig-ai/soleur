@@ -21,7 +21,7 @@
 #     bash scripts/bootstrap-customer-github-app.sh --stage resolve-binding <installation_id>
 #
 #   Verify a Gate-A partner binding before activation (DPA register + whole-map Doppler JSON + optional live customer-JWT check):
-#     bash scripts/bootstrap-customer-github-app.sh --stage verify-binding --record-id <RECORD_ID> (--installation-id <ID> | --pre-install) [--require-committed] [--register <path>] [--bindings <path>] [--bindings-json-file <path>]
+#     bash scripts/bootstrap-customer-github-app.sh --stage verify-binding --record-id <RECORD_ID> (--installation-id <ID> | --pre-install) [--supersedes <OLD_RECORD_ID>] [--require-committed] [--register <path>] [--bindings <path>] [--bindings-json-file <path>]
 set -euo pipefail
 
 # Refuse shell trace modes that would print secret values to stderr (#7797).
@@ -46,6 +46,7 @@ OUT_HTML=""
 CONVERSION_CODE=""
 INSTALLATION_ID=""
 VERIFY_RECORD_ID=""
+VERIFY_SUPERSEDES=""
 VERIFY_PRE_INSTALL=0
 VERIFY_REQUIRE_COMMITTED=0
 VERIFY_REGISTER="$REPO_ROOT/knowledge-base/legal/customer-dpa-register.md"
@@ -64,7 +65,7 @@ Usage:
   bootstrap-customer-github-app.sh --stage 2 --code <conversion-code> [--domain app.soleur.ai] --apply-doppler [--allow-disk-tmp]
   bootstrap-customer-github-app.sh --stage webhook-align [--domain app.soleur.ai]
   bootstrap-customer-github-app.sh --stage resolve-binding <installation_id>
-  bootstrap-customer-github-app.sh --stage verify-binding --record-id <RECORD_ID> (--installation-id <ID> | --pre-install) [--require-committed] [--register <path>] [--bindings <path>] [--bindings-json-file <path>]
+  bootstrap-customer-github-app.sh --stage verify-binding --record-id <RECORD_ID> (--installation-id <ID> | --pre-install) [--supersedes <OLD_RECORD_ID>] [--require-committed] [--register <path>] [--bindings <path>] [--bindings-json-file <path>]
 EOF
 }
 
@@ -94,13 +95,14 @@ while [[ $# -gt 0 ]]; do
     --domain) [[ $# -ge 2 ]] || { echo "ERROR: --domain requires a value" >&2; exit 2; }; APP_DOMAIN="$2"; shift 2 ;;
     --out) [[ $# -ge 2 ]] || { echo "ERROR: --out requires a value" >&2; exit 2; }; OUT_HTML="$2"; shift 2 ;;
     --code) [[ $# -ge 2 ]] || { echo "ERROR: --code requires a value" >&2; exit 2; }; CONVERSION_CODE="$2"; shift 2 ;;
-    --record-id) [[ $# -ge 2 ]] || { echo "ERROR: --record-id requires a value" >&2; exit 2; }; VERIFY_RECORD_ID="$2"; VERIFY_FLAG_USED=1; shift 2 ;;
-    --installation-id) [[ $# -ge 2 ]] || { echo "ERROR: --installation-id requires a value" >&2; exit 2; }; INSTALLATION_ID="$2"; VERIFY_FLAG_USED=1; shift 2 ;;
+    --record-id) [[ $# -ge 2 && -n "$2" ]] || { echo "ERROR: --record-id requires a non-empty value" >&2; exit 2; }; VERIFY_RECORD_ID="$2"; VERIFY_FLAG_USED=1; shift 2 ;;
+    --supersedes) [[ $# -ge 2 && -n "$2" ]] || { echo "ERROR: --supersedes requires a non-empty value" >&2; exit 2; }; VERIFY_SUPERSEDES="$2"; VERIFY_FLAG_USED=1; shift 2 ;;
+    --installation-id) [[ $# -ge 2 && -n "$2" ]] || { echo "ERROR: --installation-id requires a non-empty value" >&2; exit 2; }; INSTALLATION_ID="$2"; VERIFY_FLAG_USED=1; shift 2 ;;
     --pre-install) VERIFY_PRE_INSTALL=1; VERIFY_FLAG_USED=1; shift ;;
     --require-committed) VERIFY_REQUIRE_COMMITTED=1; VERIFY_FLAG_USED=1; shift ;;
-    --register) [[ $# -ge 2 ]] || { echo "ERROR: --register requires a value" >&2; exit 2; }; VERIFY_REGISTER="$2"; VERIFY_FLAG_USED=1; shift 2 ;;
-    --bindings) [[ $# -ge 2 ]] || { echo "ERROR: --bindings requires a value" >&2; exit 2; }; VERIFY_BINDINGS="$2"; VERIFY_FLAG_USED=1; shift 2 ;;
-    --bindings-json-file) [[ $# -ge 2 ]] || { echo "ERROR: --bindings-json-file requires a value" >&2; exit 2; }; VERIFY_BINDINGS_JSON_FILE="$2"; VERIFY_FLAG_USED=1; shift 2 ;;
+    --register) [[ $# -ge 2 && -n "$2" ]] || { echo "ERROR: --register requires a non-empty value" >&2; exit 2; }; VERIFY_REGISTER="$2"; VERIFY_FLAG_USED=1; shift 2 ;;
+    --bindings) [[ $# -ge 2 && -n "$2" ]] || { echo "ERROR: --bindings requires a non-empty value" >&2; exit 2; }; VERIFY_BINDINGS="$2"; VERIFY_FLAG_USED=1; shift 2 ;;
+    --bindings-json-file) [[ $# -ge 2 && -n "$2" ]] || { echo "ERROR: --bindings-json-file requires a non-empty value" >&2; exit 2; }; VERIFY_BINDINGS_JSON_FILE="$2"; VERIFY_FLAG_USED=1; shift 2 ;;
     --apply-doppler) APPLY_DOPPLER=1; shift ;;
     --allow-ephemeral-conversion) ALLOW_EPHEMERAL=1; shift ;;
     --allow-disk-tmp) ALLOW_DISK_TMP=1; shift ;;
@@ -142,6 +144,16 @@ elif [[ "$STAGE" == "verify-binding" ]]; then
   if [[ -z "$VERIFY_RECORD_ID" ]] || ! is_valid_record_id "$VERIFY_RECORD_ID"; then
     echo "ERROR: --record-id must be a valid opaque DPA register Record ID" >&2
     exit 2
+  fi
+  if [[ -n "$VERIFY_SUPERSEDES" ]]; then
+    if ! is_valid_record_id "$VERIFY_SUPERSEDES"; then
+      echo "ERROR: --supersedes must be a valid opaque DPA register Record ID" >&2
+      exit 2
+    fi
+    if [[ "$(printf '%s' "$VERIFY_SUPERSEDES" | tr '[:upper:]' '[:lower:]')" == "$(printf '%s' "$VERIFY_RECORD_ID" | tr '[:upper:]' '[:lower:]')" ]]; then
+      echo "ERROR: --supersedes must differ from --record-id" >&2
+      exit 2
+    fi
   fi
   if [[ "$VERIFY_PRE_INSTALL" -eq 1 && -n "$INSTALLATION_ID" ]]; then
     echo "ERROR: --pre-install and --installation-id are mutually exclusive" >&2
@@ -274,6 +286,7 @@ setup_customer_work_dir() {
   INSTALL_FILE="$WORK_DIR/installation.json"
   BINDINGS_ENV_FILE="$WORK_DIR/bindings-env.json"
   VERIFY_META_FILE="$WORK_DIR/verify-meta.json"
+  REGISTER_STATUSES_FILE="$WORK_DIR/register-statuses.txt"
 
   # Arm shredding immediately after mktemp and before the first Doppler read.
   trap customer_cleanup EXIT
@@ -566,7 +579,10 @@ if [[ "$STAGE" == "verify-binding" ]]; then
 
   REGISTER_STATUS_LINE=""
   reg_rc=0
-  REGISTER_STATUS_LINE="$(bash "$GUARD_SCRIPT" --register "$VERIFY_REGISTER" check-record "$VERIFY_RECORD_ID" 2>/dev/null)" || reg_rc=$?
+  REGISTER_STATUS_LINE="$(bash "$GUARD_SCRIPT" --register "$VERIFY_REGISTER" check-record "$VERIFY_RECORD_ID")" || reg_rc=$?
+  if [[ "$reg_rc" -eq 2 ]]; then
+    exit 2
+  fi
   if [[ "$reg_rc" -ne 0 || "$REGISTER_STATUS_LINE" != record_status=* ]]; then
     echo "ERROR: target Record ID failed customer-dpa-register.md admissible status check" >&2
     exit 1
@@ -574,9 +590,31 @@ if [[ "$STAGE" == "verify-binding" ]]; then
   REGISTER_STATUS="${REGISTER_STATUS_LINE#record_status=}"
 
   parity_rc=0
-  bash "$GUARD_SCRIPT" --register "$VERIFY_REGISTER" --bindings "$VERIFY_BINDINGS" assert-parity >/dev/null 2>&1 || parity_rc=$?
+  bash "$GUARD_SCRIPT" --register "$VERIFY_REGISTER" --bindings "$VERIFY_BINDINGS" assert-parity >/dev/null || parity_rc=$?
+  if [[ "$parity_rc" -eq 2 ]]; then
+    exit 2
+  fi
   if [[ "$parity_rc" -ne 0 ]]; then
     echo "ERROR: committed gate-a-binding-records.json failed customer-dpa-register.md parity check" >&2
+    exit 1
+  fi
+
+  dump_rc=0
+  bash "$GUARD_SCRIPT" --register "$VERIFY_REGISTER" dump-statuses \
+    | python3 -I -c '
+import os, sys
+out_path = sys.argv[1]
+raw = sys.stdin.read()
+fd = os.open(out_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+os.fchmod(fd, 0o600)
+with os.fdopen(fd, "w", encoding="utf-8") as fh:
+    fh.write(raw)
+' "$REGISTER_STATUSES_FILE" || dump_rc=$?
+  if [[ "$dump_rc" -eq 2 ]]; then
+    exit 2
+  fi
+  if [[ "$dump_rc" -ne 0 ]]; then
+    echo "ERROR: failed reading customer-dpa-register.md statuses" >&2
     exit 1
   fi
 
@@ -592,7 +630,6 @@ out_path = sys.argv[1]
 try:
     raw_stdin = sys.stdin.read()
     if not raw_stdin:
-        sys.stderr.write("ERROR: cannot read CUSTOMER_GITHUB_APP_BINDINGS from soleur/prd\n")
         sys.exit(1)
     envelope = json.loads(raw_stdin)
     if type(envelope) is not dict or "CUSTOMER_GITHUB_APP_BINDINGS" not in envelope:
@@ -620,8 +657,9 @@ except Exception:
   fi
 
   validate_rc=0
-  python3 -I - "$BINDINGS_SOURCE" "$VERIFY_BINDINGS" "$VERIFY_RECORD_ID" "$VERIFY_PRE_INSTALL" "$INSTALLATION_ID" "$VERIFY_REQUIRE_COMMITTED" "$VERIFY_META_FILE" <<'PY' || validate_rc=$?
+  python3 -I - "$BINDINGS_SOURCE" "$VERIFY_BINDINGS" "$VERIFY_RECORD_ID" "$VERIFY_PRE_INSTALL" "$INSTALLATION_ID" "$VERIFY_REQUIRE_COMMITTED" "$VERIFY_META_FILE" "$REGISTER_STATUSES_FILE" "$VERIFY_SUPERSEDES" "$REPO_ROOT" <<'PY' || validate_rc=$?
 import json, os, re, stat, sys
+from pathlib import Path
 
 (
     bindings_source,
@@ -631,8 +669,12 @@ import json, os, re, stat, sys
     target_install_id,
     require_committed_flag,
     meta_out_path,
-) = sys.argv[1:8]
+    register_statuses_path,
+    supersedes_record_id,
+    repo_root_str,
+) = sys.argv[1:11]
 
+REPO_ROOT = Path(repo_root_str).resolve()
 pre_install = pre_install_flag == "1"
 require_committed = require_committed_flag == "1"
 MAX_CHARS = 65536
@@ -640,7 +682,8 @@ MAX_SAFE_INT = 9007199254740991
 # Must match DOGFOOD_ACCOUNT_IDS in apps/web-platform/server/github/customer-bindings.ts.
 DOGFOOD_ACCOUNT_IDS = {145963795}
 FORBIDDEN_KEYS = {"__proto__", "constructor", "prototype"}
-RECORD_ID_RE = re.compile(r"^(?=.*[A-Za-z])[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+RECORD_ID_RE = re.compile(r"\A(?=.*[A-Za-z])[A-Za-z0-9][A-Za-z0-9._-]{0,63}\Z")
+REVOKED_STATUSES = {"terminated-deletion-pending", "terminated-deleted"}
 
 
 def fail(msg: str) -> None:
@@ -648,17 +691,48 @@ def fail(msg: str) -> None:
     sys.exit(1)
 
 
-try:
+def has_symlink_ancestor_under_repo(path: str) -> bool:
+    abs_path = Path(os.path.abspath(path))
     try:
-        st = os.stat(bindings_source)
+        rel = abs_path.relative_to(REPO_ROOT)
+    except ValueError:
+        return False
+    cur = REPO_ROOT
+    for part in rel.parts:
+        cur = cur / part
+        if cur.is_symlink():
+            return True
+    return False
+
+
+def read_regular_bytes(path: str, label: str, max_bytes: int | None = None) -> bytes:
+    if has_symlink_ancestor_under_repo(path):
+        fail(f"{label} traverses a symlink under repo root")
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    fd = None
+    try:
+        fd = os.open(path, flags)
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            fail(f"{label} is not a regular file")
+        with os.fdopen(fd, "rb") as fh:
+            fd = None
+            return fh.read() if max_bytes is None else fh.read(max_bytes)
+    except SystemExit:
+        raise
     except OSError:
-        fail("bindings source file is unreadable")
-    if not stat.S_ISREG(st.st_mode):
-        fail("bindings source path is not a regular file")
-    with open(bindings_source, "rb") as fh:
-        raw_bytes = fh.read()
+        fail(f"{label} cannot be opened as a regular non-symlink file")
+    finally:
+        if fd is not None:
+            os.close(fd)
+
+
+try:
+    raw_bytes = read_regular_bytes(bindings_source, "bindings source", MAX_CHARS + 1)
     if not raw_bytes:
         fail("CUSTOMER_GITHUB_APP_BINDINGS is empty")
+    if len(raw_bytes) > MAX_CHARS:
+        fail("CUSTOMER_GITHUB_APP_BINDINGS exceeds maximum permitted length")
     if b"\n" in raw_bytes or b"\r" in raw_bytes:
         fail("CUSTOMER_GITHUB_APP_BINDINGS must be compact single-line JSON with no newline or CR bytes")
     try:
@@ -700,19 +774,34 @@ try:
     if type(doppler_map) is not dict:
         fail("CUSTOMER_GITHUB_APP_BINDINGS root must be a JSON object")
 
-    with open(committed_path, "r", encoding="utf-8") as fh:
-        committed_ids = json.load(fh)
+    committed_raw = read_regular_bytes(committed_path, "committed bindings file")
+    committed_ids = json.loads(committed_raw.decode("utf-8"))
     if type(committed_ids) is not list:
         fail("committed gate-a-binding-records.json must be a JSON array")
+
+    register_statuses = {}
+    statuses_raw = read_regular_bytes(register_statuses_path, "register statuses file").decode("utf-8")
+    for line in statuses_raw.splitlines():
+        if not line:
+            continue
+        rid, sep, st_val = line.partition("=")
+        if not sep:
+            fail("malformed register statuses output")
+        register_statuses[rid] = st_val
 
     committed_set = set(committed_ids)
     is_committed = target_record_id in committed_set
     if require_committed and not is_committed:
         fail("target Record ID is not yet committed in gate-a-binding-records.json")
 
+    if supersedes_record_id:
+        if register_statuses.get(supersedes_record_id) != "superseded":
+            fail("--supersedes Record ID does not have status 'superseded' in customer-dpa-register.md")
+        if supersedes_record_id in committed_set:
+            fail("--supersedes Record ID must already be removed from gate-a-binding-records.json")
+
     seen_keys_lower = set()
-    seen_accounts = set()
-    seen_installs = set()
+    parsed_entries = {}
 
     for key, val in doppler_map.items():
         if type(key) is not str or not RECORD_ID_RE.match(key) or key in FORBIDDEN_KEYS:
@@ -721,6 +810,12 @@ try:
         if lower in seen_keys_lower:
             fail("CUSTOMER_GITHUB_APP_BINDINGS contains case-insensitive duplicate Record ID keys")
         seen_keys_lower.add(lower)
+
+        reg_status = register_statuses.get(key)
+        if reg_status in REVOKED_STATUSES:
+            fail("CUSTOMER_GITHUB_APP_BINDINGS still contains a terminated DPA Record ID; prune before deploy")
+        if reg_status == "superseded" and key != supersedes_record_id:
+            fail("CUSTOMER_GITHUB_APP_BINDINGS contains an undeclared superseded DPA Record ID; prune or pass --supersedes")
 
         if type(val) is not dict:
             fail("CUSTOMER_GITHUB_APP_BINDINGS entry must be a JSON object")
@@ -733,40 +828,69 @@ try:
             fail("CUSTOMER_GITHUB_APP_BINDINGS account_id must be a positive safe integer")
         if acc_id in DOGFOOD_ACCOUNT_IDS:
             fail("CUSTOMER_GITHUB_APP_BINDINGS account_id collides with DOGFOOD_ACCOUNT_IDS")
-        if acc_id in seen_accounts:
-            fail("CUSTOMER_GITHUB_APP_BINDINGS contains duplicate account_id across entries")
-        seen_accounts.add(acc_id)
 
+        inst_id = None
         if "installation_id" in val:
             inst_id = val["installation_id"]
             if type(inst_id) is not int or not (1 <= inst_id <= MAX_SAFE_INT):
                 fail("CUSTOMER_GITHUB_APP_BINDINGS installation_id must be a positive safe integer")
-            if inst_id in seen_installs:
-                fail("CUSTOMER_GITHUB_APP_BINDINGS contains duplicate installation_id across entries")
-            seen_installs.add(inst_id)
+
+        parsed_entries[key] = {"account_id": acc_id, "installation_id": inst_id}
 
     for cid in committed_ids:
-        if cid not in doppler_map:
+        if cid not in parsed_entries:
             fail("an already-committed Gate-A Record ID is missing from CUSTOMER_GITHUB_APP_BINDINGS")
 
-    if target_record_id not in doppler_map:
+    if target_record_id not in parsed_entries:
         fail("target Record ID is missing from CUSTOMER_GITHUB_APP_BINDINGS")
 
-    target_entry = doppler_map[target_record_id]
+    target_entry = parsed_entries[target_record_id]
+
+    if supersedes_record_id and supersedes_record_id in parsed_entries:
+        sup_entry = parsed_entries[supersedes_record_id]
+        if sup_entry["account_id"] != target_entry["account_id"]:
+            fail("--supersedes Record ID account_id does not match target Record ID account_id")
+
+    seen_accounts = {}
+    seen_installs = {}
+    for key, entry in parsed_entries.items():
+        if key == supersedes_record_id:
+            # Declared superseded record is allowed to overlap strictly with target_record_id
+            # (account_id verified equal above) during zero-downtime DPA renewal.
+            if entry["installation_id"] is not None:
+                t_inst = target_entry["installation_id"]
+                if t_inst is not None and entry["installation_id"] != t_inst:
+                    fail("--supersedes Record ID installation_id conflicts with target Record ID")
+            continue
+        acc_id = entry["account_id"]
+        if acc_id in seen_accounts:
+            fail("CUSTOMER_GITHUB_APP_BINDINGS contains duplicate account_id across entries")
+        seen_accounts[acc_id] = key
+        inst_id = entry["installation_id"]
+        if inst_id is not None:
+            if inst_id in seen_installs:
+                fail("CUSTOMER_GITHUB_APP_BINDINGS contains duplicate installation_id across entries")
+            seen_installs[inst_id] = key
+
     extra_uncommitted_count = sum(
-        1 for k in doppler_map if k not in committed_set and k != target_record_id
+        1
+        for k in parsed_entries
+        if k not in committed_set and k != target_record_id and k != supersedes_record_id
     )
 
     if pre_install:
-        if "installation_id" in target_entry:
+        if target_entry["installation_id"] is not None:
             fail("target Record ID already pins installation_id; re-run with --installation-id instead of --pre-install")
         install_match = "skipped_pre_install"
     else:
-        if "installation_id" in target_entry:
-            if str(target_entry["installation_id"]) != target_install_id:
+        target_inst_int = int(target_install_id)
+        if target_entry["installation_id"] is not None:
+            if target_entry["installation_id"] != target_inst_int:
                 fail("supplied --installation-id does not match pinned installation_id in CUSTOMER_GITHUB_APP_BINDINGS")
             install_match = "pinned_ok"
         else:
+            if target_inst_int in seen_installs:
+                fail("supplied --installation-id collides with a sibling entry's pinned installation_id")
             install_match = "unpinned_ok"
 
     meta = {
@@ -786,6 +910,7 @@ except Exception:
 PY
 
   customer_shred_file "$BINDINGS_ENV_FILE"
+  customer_shred_file "$REGISTER_STATUSES_FILE"
   if [[ "$validate_rc" -ne 0 ]]; then
     exit "$validate_rc"
   fi
@@ -805,7 +930,11 @@ sys.stdout.write("live_installation_check=skipped_pre_install\n")
 sys.stdout.write("account_match=skipped_pre_install\n")
 sys.stdout.write("installation_match=skipped_pre_install\n")
 sys.stdout.write("account_type=skipped_pre_install\n")
+sys.stdout.write("repository_selection=skipped_pre_install\n")
 sys.stdout.write("suspended=skipped_pre_install\n")
+sys.stdout.write(
+    "clo_l2_notice=account.type unchecked in --pre-install mode; confirm Organization vs User before writing any personal User account_id to Doppler (non-waivable CLO Ruling L2 Doppler Inc Art. 28(3) DPA + Chapter V + secret-version-history + sub-processors.md/Schedule 2 alignment required first)\n"
+)
 PY
     customer_shred_file "$VERIFY_META_FILE"
     exit 0
@@ -854,6 +983,11 @@ try:
     account_type = account.get("type")
     if account_type not in ("Organization", "User"):
         fail("unsupported installation account.type")
+    repo_selection = data.get("repository_selection")
+    if repo_selection not in ("selected", "all"):
+        repo_selection = "unknown"
+    if account_type == "User" and repo_selection != "selected":
+        fail("CLO Ruling L2 requires repository_selection=selected for User accounts; scope installation to Selected repositories")
 
     sys.stdout.write("verify_binding=ok\n")
     sys.stdout.write(f"record_id={record_id}\n")
@@ -864,10 +998,11 @@ try:
     sys.stdout.write("account_match=ok\n")
     sys.stdout.write(f"installation_match={meta['installation_match']}\n")
     sys.stdout.write(f"account_type={account_type}\n")
+    sys.stdout.write(f"repository_selection={repo_selection}\n")
     sys.stdout.write("suspended=false\n")
     if account_type == "User":
         sys.stdout.write(
-            "WARN: account.type=User — CLO Ruling L2 requires verified B2B Order Block, Doppler Inc Art. 28(3) DPA + Schedule 2 alignment, Selected-repositories scope, and branch-protection/Environment feasibility before activation\n"
+            "clo_l2_warning=account.type=User; CLO Ruling L2 requires verified B2B Order Block, non-waivable Doppler Inc Art. 28(3) DPA + Chapter V + secret-version-history verification and docs/legal/sub-processors.md + Schedule 2 alignment BEFORE writing any User account_id to CUSTOMER_GITHUB_APP_BINDINGS (stop and prune if unmet), Selected-repositories scope, branch-protection/Environment feasibility, and Art. 28(3)(g)/Art. 17 offboarding pruning\n"
         )
 except SystemExit:
     raise

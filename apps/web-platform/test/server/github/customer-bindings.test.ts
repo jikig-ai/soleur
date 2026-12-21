@@ -153,13 +153,21 @@ describe("customer installation bindings", () => {
     await expect(isCustomerInstallationBound(880002)).resolves.toBe("unbound");
     await expect(isCustomerInstallationBound(880003)).resolves.toBe("unbound");
     expect(mockReportSilentFallback).toHaveBeenCalledTimes(3);
-    for (const id of [880001, 880002, 880003]) {
+    const expectedReasons: ReadonlyArray<
+      [number, "id_mismatch" | "schema_invalid"]
+    > = [
+      [880001, "id_mismatch"],
+      [880002, "schema_invalid"],
+      [880003, "schema_invalid"],
+    ];
+    for (const [id, reason] of expectedReasons) {
       expect(mockReportSilentFallback).toHaveBeenCalledWith(
         null,
         expect.objectContaining({
           feature: "github-app",
           op: "installation-parse",
-          extra: { installationId: id },
+          tags: { reason },
+          extra: { installationId: id, reason },
         }),
       );
     }
@@ -194,7 +202,8 @@ describe("customer installation bindings", () => {
       expect.objectContaining({
         feature: "github-app",
         op: "installation-parse",
-        extra: { installationId: 304 },
+        tags: { reason: "account_null" },
+        extra: { installationId: 304, reason: "account_null" },
       }),
     );
     const [, init] = fetchMock.mock.calls[0] as [string, RequestInit];
@@ -394,7 +403,7 @@ describe("customer installation bindings", () => {
     expect(mockReportSilentFallback).not.toHaveBeenCalled();
   });
 
-  it("rejects non-positive or non-safe-integer accountId/installationId fail-closed", () => {
+  it("rejects non-positive or non-safe-integer accountId/installationId fail-closed and short-circuits lookup without fetch", async () => {
     expect(isAllowedCustomerInstallationAccount(DOGFOOD_ACCOUNT_IDS[0], 0)).toBe(false);
     expect(isAllowedCustomerInstallationAccount(DOGFOOD_ACCOUNT_IDS[0], -1)).toBe(false);
     expect(isAllowedCustomerInstallationAccount(DOGFOOD_ACCOUNT_IDS[0], 1.5)).toBe(false);
@@ -402,6 +411,13 @@ describe("customer installation bindings", () => {
       isAllowedCustomerInstallationAccount(DOGFOOD_ACCOUNT_IDS[0], 9007199254740992),
     ).toBe(false);
     expect(isAllowedCustomerInstallationAccount(0, 1)).toBe(false);
+
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+    for (const badId of [0, -1, 1.5, 9007199254740992]) {
+      await expect(isCustomerInstallationBound(badId)).resolves.toBe("unknown");
+    }
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 });
 
@@ -421,11 +437,16 @@ describe("parseGateABindings pure parser matrix (F2–F3)", () => {
     });
   });
 
-  it("fails closed on oversized env (> 65536 chars)", () => {
+  it("fails closed on oversized env (> 65536 chars), including whitespace-only payloads", () => {
     const huge = `{"DPA-2026-001":"${"a".repeat(65_537)}"}`;
     const res = parseGateABindings(huge, ["DPA-2026-001"]);
     expect(res.byAccountId.size).toBe(0);
     expect(res.warnings.map((w) => w.reason)).toEqual(["env_too_large"]);
+
+    const hugeWhitespace = " ".repeat(65_537);
+    const resWs = parseGateABindings(hugeWhitespace, []);
+    expect(resWs.byAccountId.size).toBe(0);
+    expect(resWs.warnings.map((w) => w.reason)).toEqual(["env_too_large"]);
   });
 
   it.each([
@@ -484,7 +505,7 @@ describe("parseGateABindings pure parser matrix (F2–F3)", () => {
     expect(emptyObj.warnings).toEqual([]);
 
     const tricky = parseGateABindings(
-      '{"DPA-2026-001":{"account_id":770001},"DPA-UNCOMMITTED":{"note":"foo\\\\","chars":":,{}[]\\"\\\\"}}',
+      '{"DPA-2026-001":{"account_id":770001},"DPA-UNCOMMITTED":{"note":"__proto__","k":"k","arr":["__proto__","__proto__"],"slash":"foo\\\\","chars":":,{}[]\\"\\\\"}}',
       ["DPA-2026-001"],
     );
     expect(tricky.byAccountId.get(770001)).toEqual({});
@@ -497,7 +518,7 @@ describe("parseGateABindings pure parser matrix (F2–F3)", () => {
     });
   });
 
-  it("T3/T5: isolates missing or invalid committed entries and malformed uncommitted entries while emitting independent dual warnings", () => {
+  it("T3/T5: isolates missing or invalid committed entries (account_id & installation_id) and malformed uncommitted entries while emitting independent dual warnings", () => {
     const res = parseGateABindings(
       JSON.stringify({
         "DPA-2026-001": { account_id: 770001 },
@@ -507,6 +528,12 @@ describe("parseGateABindings pure parser matrix (F2–F3)", () => {
         "DPA-2026-005": { account_id: -7 },
         "DPA-2026-006": { account_id: "770006" },
         "DPA-2026-007": { account_id: 9007199254740992 },
+        "DPA-2026-008": { account_id: 770008, installation_id: 0 },
+        "DPA-2026-009": { account_id: 770009, installation_id: -1 },
+        "DPA-2026-010": { account_id: 770010, installation_id: 1.5 },
+        "DPA-2026-011": { account_id: 770011, installation_id: "880001" },
+        "DPA-2026-012": { account_id: 770012, installation_id: 9007199254740992 },
+        "DPA-2026-013": { account_id: 770013, installation_id: null },
         "DPA-2026-999": { notValidAtAll: true },
       }),
       [
@@ -517,6 +544,12 @@ describe("parseGateABindings pure parser matrix (F2–F3)", () => {
         "DPA-2026-005",
         "DPA-2026-006",
         "DPA-2026-007",
+        "DPA-2026-008",
+        "DPA-2026-009",
+        "DPA-2026-010",
+        "DPA-2026-011",
+        "DPA-2026-012",
+        "DPA-2026-013",
         "DPA-2026-MISSING",
       ],
     );
@@ -534,7 +567,7 @@ describe("parseGateABindings pure parser matrix (F2–F3)", () => {
     expect(res.warnings[1].extra).toEqual({
       reason: "invalid_or_missing_entries",
       missingCount: 1,
-      invalidCount: 6,
+      invalidCount: 12,
     });
     const serialized = JSON.stringify(res.warnings);
     expect(serialized).not.toContain("DPA-2026");
@@ -698,10 +731,17 @@ describe("Gate-A runtime integration with mocked committed records (T1–T3, Gua
   });
 
   it.each([
-    ["pure numeric ID", ["145963795"]],
-    ["prototype key", ["constructor"]],
-    ["case-insensitive duplicate", ["DPA-2026-001", "dpa-2026-001"]],
-  ])("AC1: rejects invalid committed gate-a-binding-records.json (%s)", async (_label, badRecords) => {
-    await expect(loadWithRecords(badRecords)).rejects.toThrow();
-  });
+    ["pure numeric ID", ["145963795"], /Invalid Gate-A binding record ID/],
+    ["prototype key", ["constructor"], /Invalid Gate-A binding record ID/],
+    [
+      "case-insensitive duplicate",
+      ["DPA-2026-001", "dpa-2026-001"],
+      /Duplicate Gate-A binding record ID/,
+    ],
+  ])(
+    "AC1: rejects invalid committed gate-a-binding-records.json (%s)",
+    async (_label, badRecords, expectedMessage) => {
+      await expect(loadWithRecords(badRecords)).rejects.toThrow(expectedMessage);
+    },
+  );
 });

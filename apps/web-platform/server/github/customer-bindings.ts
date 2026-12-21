@@ -96,19 +96,28 @@ function inspectJsonObjectKeys(
 
     if (ch === '"') {
       let j = i + 1;
+      let hasEscape = false;
       while (j < raw.length) {
         if (raw[j] === "\\") {
+          hasEscape = true;
           j += 2;
           continue;
         }
         if (raw[j] === '"') break;
         j += 1;
       }
-      const token = raw.slice(i, j + 1);
+      const start = i;
       i = j;
       const top = stack[stack.length - 1];
       if (top?.kind === "object" && top.expectKey) {
-        const decodedKey = JSON.parse(token) as string;
+        let decodedKey: string;
+        if (!hasEscape) {
+          decodedKey = raw.slice(start + 1, j);
+        } else {
+          const parsedKey: unknown = JSON.parse(raw.slice(start, j + 1));
+          if (typeof parsedKey !== "string") return "forbidden_key";
+          decodedKey = parsedKey;
+        }
         if (FORBIDDEN_JSON_KEYS.has(decodedKey)) return "forbidden_key";
         if (top.keys.has(decodedKey)) return "duplicate_json_key";
         top.keys.add(decodedKey);
@@ -158,6 +167,14 @@ export function parseGateABindings(
   rawEnv: string | undefined,
   committedRecordIds: readonly string[],
 ): ParsedGateABindings {
+  if (rawEnv !== undefined && rawEnv.length > MAX_BINDINGS_ENV_CHARS) {
+    return emptyBindingsWithWarning(
+      "env_too_large",
+      "CUSTOMER_GITHUB_APP_BINDINGS exceeds maximum permitted length",
+      { length: rawEnv.length, maxLength: MAX_BINDINGS_ENV_CHARS },
+    );
+  }
+
   if (rawEnv === undefined || rawEnv.trim() === "") {
     if (committedRecordIds.length === 0) {
       return { byAccountId: new Map(), warnings: [] };
@@ -166,14 +183,6 @@ export function parseGateABindings(
       "env_missing",
       "CUSTOMER_GITHUB_APP_BINDINGS is unset while Gate-A binding records are committed",
       { committedCount: committedRecordIds.length },
-    );
-  }
-
-  if (rawEnv.length > MAX_BINDINGS_ENV_CHARS) {
-    return emptyBindingsWithWarning(
-      "env_too_large",
-      "CUSTOMER_GITHUB_APP_BINDINGS exceeds maximum permitted length",
-      { length: rawEnv.length, maxLength: MAX_BINDINGS_ENV_CHARS },
     );
   }
 
@@ -195,20 +204,28 @@ export function parseGateABindings(
   }
 
   const keyInspection = inspectJsonObjectKeys(rawEnv);
-  if (keyInspection === "forbidden_key") {
-    return emptyBindingsWithWarning(
-      "forbidden_key",
-      "CUSTOMER_GITHUB_APP_BINDINGS contains a forbidden object key",
-    );
-  }
-  if (keyInspection === "duplicate_json_key") {
-    return emptyBindingsWithWarning(
-      "duplicate_json_key",
-      "CUSTOMER_GITHUB_APP_BINDINGS contains duplicate JSON keys",
-    );
+  switch (keyInspection) {
+    case "ok":
+      break;
+    case "forbidden_key":
+      return emptyBindingsWithWarning(
+        "forbidden_key",
+        "CUSTOMER_GITHUB_APP_BINDINGS contains a forbidden object key",
+      );
+    case "duplicate_json_key":
+      return emptyBindingsWithWarning(
+        "duplicate_json_key",
+        "CUSTOMER_GITHUB_APP_BINDINGS contains duplicate JSON keys",
+      );
+    default: {
+      const _exhaustive: never = keyInspection;
+      return _exhaustive;
+    }
   }
 
   const committedSet = new Set(committedRecordIds);
+  // Safe: `parsed` was narrowed to a non-null, non-array object above; cast avoids
+  // `Object.entries(object)` widening values to `any`.
   const topLevelEntries = new Map<string, unknown>(
     Object.entries(parsed as Record<string, unknown>),
   );
@@ -350,8 +367,9 @@ export function isAllowedCustomerInstallationAccount(
     return false;
   }
   // Always evaluate lazily-memoized Gate-A config BEFORE the dogfood return
-  // (O(1) string-identity hit; 0 Sentry events on clean baseline) so corrupted
-  // Doppler JSON surfaces immediately even on dogfood-only traffic.
+  // (skips re-parsing when the raw env string is unchanged; 0 Sentry events on
+  // clean baseline) so corrupted Doppler JSON surfaces immediately even on
+  // dogfood-only traffic.
   const activeGateA = getActiveGateABindings();
   if (DOGFOOD_ACCOUNT_IDS.some((id) => id === accountId)) {
     return true;
@@ -477,10 +495,17 @@ export async function isCustomerInstallationBound(
       parsed.data.id !== installationId ||
       parsed.data.account === null
     ) {
+      const reason: "schema_invalid" | "id_mismatch" | "account_null" =
+        !parsed.success
+          ? "schema_invalid"
+          : parsed.data.id !== installationId
+            ? "id_mismatch"
+            : "account_null";
       reportSilentFallback(null, {
         feature: "github-app",
         op: "installation-parse",
-        extra: { installationId },
+        tags: { reason },
+        extra: { installationId, reason },
         message: "Customer installation lookup returned an invalid shape",
       });
       return remember(installationId, "unbound");

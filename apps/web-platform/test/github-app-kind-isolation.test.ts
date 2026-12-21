@@ -74,6 +74,7 @@ describe("App-kind token-cache isolation", () => {
   beforeEach(() => {
     _resetTokenCacheForTesting();
     _resetCustomerBindingStateForTesting();
+    delete process.env.CUSTOMER_GITHUB_APP_BINDINGS;
     process.env.GITHUB_APP_ID = "1001";
     process.env.GITHUB_APP_PRIVATE_KEY = privateKey();
     process.env.CUSTOMER_GITHUB_APP_ID = "2002";

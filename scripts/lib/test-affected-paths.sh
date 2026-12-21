@@ -556,6 +556,9 @@ AFFECTED_WEBPLAT_REPO_WIDE_BUNDLE_PATHS=(
   "glob:.github/workflows/*-image-mirror.yml"
   "apps/keyward/worker/src/"  # sentry-keyward-alerts-op-contract.test.ts › reads the worker's emit sites
   "apps/keyward/infra/"  # cron-keyward-deploy-watch.test.ts › reads worker.tf and variables.tf
+  "knowledge-base/legal/customer-dpa-register.md"  # customer-dpa-register-parity.test.ts › live register + frontmatter parity
+  "scripts/customer-dpa-register-guard.sh"  # customer-dpa-register-parity.test.ts › guard invocation + constant parity
+  "scripts/bootstrap-customer-github-app.sh"  # customer-dpa-register-parity.test.ts › constant/regex parity
   "scripts/lib/test-affected-paths.sh"  # THIS FILE
 )
 
@@ -6276,6 +6279,7 @@ AFFECTED_SCRIPTS_BOOTSTRAP_CUSTOMER_GITHUB_APP_PATHS=(
   "scripts/bootstrap-customer-github-app.test.sh"
   "scripts/customer-dpa-register-guard.sh"
   "apps/web-platform/infra/github-app-customer-manifest.json"
+  "apps/web-platform/server/github/customer-bindings.ts"
   "apps/web-platform/server/github/gate-a-binding-records.json"
   "knowledge-base/legal/customer-dpa-register.md"
   "scripts/lib/test-affected-paths.sh"

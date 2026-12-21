@@ -698,6 +698,12 @@ for r in ${REQUIRED_RUNNERS[@]+"${REQUIRED_RUNNERS[@]}"}; do
     fails=$((fails + 1))
   fi
 done
+# Pin the subcommand for customer-dpa-register-guard.sh so mutating `assert-parity` to `--help`
+# cannot leave the live parity gate vacuously green (#14422).
+if ! grep -qE "^[[:space:]]*run_suite .*[[:space:]]bash[[:space:]]+[\"']?scripts/customer-dpa-register-guard\.sh[\"']?[[:space:]]+assert-parity([[:space:]]|\$)" "$RUNNER"; then
+  echo "ERROR: scripts/customer-dpa-register-guard.sh must be invoked with 'assert-parity' in test-all.sh." >&2
+  fails=$((fails + 1))
+fi
 
 # --- Relevance-predicate anti-rot (ADR-181) --------------------------------------------
 # The two checks above answer "is this suite registered?". This answers the question ADR-181

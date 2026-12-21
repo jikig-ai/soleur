@@ -36,12 +36,20 @@ afterAll(() => {
 
 // Import AFTER env and fetch mocking
 import { findInstallationForLogin } from "../server/github-app";
-import { DOGFOOD_ACCOUNT_IDS } from "../server/github/customer-bindings";
+import {
+  DOGFOOD_ACCOUNT_IDS,
+  _resetCustomerBindingStateForTesting,
+} from "../server/github/customer-bindings";
 import { loadGithubFixture } from "./fixtures/github/load";
 
 describe("findInstallationForLogin", () => {
   beforeEach(() => {
     mockFetch.mockReset();
+    _resetCustomerBindingStateForTesting();
+  });
+
+  afterEach(() => {
+    _resetCustomerBindingStateForTesting();
   });
 
   test("returns installation ID when app is installed on user account", async () => {
