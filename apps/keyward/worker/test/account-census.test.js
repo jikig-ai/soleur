@@ -68,7 +68,25 @@ const ALLOWED_HEX = {
 };
 // file -> exact sorted list of the literal Doppler names it reads (one entry per read).
 const ALLOWED_DOPPLER = {
-  [ADMIN]: ["DOPPLER_TOKEN_TF", "KEYWARD_CF_ACCOUNT_ID", "TF_STATE_AWS_ACCESS_KEY_ID", "TF_STATE_AWS_SECRET_ACCESS_KEY"],
+  [ADMIN]: [
+    "AWS_ACCESS_KEY_ID",
+    "AWS_SECRET_ACCESS_KEY",
+    "DOPPLER_TOKEN_TF",
+    "KEYWARD_CF_ACCOUNT_ID",
+    "TF_STATE_AWS_ACCESS_KEY_ID",
+    "TF_STATE_AWS_SECRET_ACCESS_KEY",
+  ],
+};
+// file -> exact sorted list of literal (project, config, name) Doppler tuples it reads (#13822, CTO T2).
+const ALLOWED_DOPPLER_TUPLES = {
+  [ADMIN]: [
+    "soleur/prd_terraform/AWS_ACCESS_KEY_ID",
+    "soleur/prd_terraform/AWS_SECRET_ACCESS_KEY",
+    "soleur/prd_terraform/KEYWARD_CF_ACCOUNT_ID",
+    "soleur-infra-privileged/prd/DOPPLER_TOKEN_TF",
+    "soleur-infra-privileged/prd/TF_STATE_AWS_ACCESS_KEY_ID",
+    "soleur-infra-privileged/prd/TF_STATE_AWS_SECRET_ACCESS_KEY",
+  ].sort(),
 };
 // file -> the distinct ACCOUNT/ZONE env names it may read. The custody audit reads the id deploy passes in
 // (the pinned CF_ACCOUNT_ID), never one of its own choosing.
@@ -114,6 +132,12 @@ export const dopplerNames = (src) =>
     ...src.matchAll(new RegExp(`${Q}secrets${Q}\\s*,\\s*${Q}get${Q}\\s*,\\s*${Q}([A-Za-z0-9_]+)${Q}`, "g")),
     ...src.matchAll(/\bdoppler\s+secrets\s+get\s+(?:(?:-[pc]|--project|--config)[ =]\S+\s+|-(?!(?:[pc]|-project|-config)[ =])[a-z-]+\s+)*["']?([A-Za-z0-9_]+)/g),
   ].map((m) => m[1]).sort();
+export const dopplerTuples = (src) =>
+  [
+    ...src.matchAll(
+      new RegExp(`\\b(?:dopplerGet|get)\\(\\s*${Q}([^"'\`]+)${Q}\\s*,\\s*${Q}([^"'\`]+)${Q}\\s*,\\s*${Q}([A-Za-z0-9_]+)${Q}\\s*\\)`, "g"),
+    ),
+  ].map((m) => `${m[1]}/${m[2]}/${m[3]}`).sort();
 const ACCT_NAME = /^[A-Za-z0-9_]*(?:ACCOUNT|ZONE)[A-Za-z0-9_]*$/i;
 // Environment reads whose name mentions an account or a zone (any case; `?.` included).
 export const envAccountReads = (src) =>
@@ -131,7 +155,7 @@ const uniq = (a) => [...new Set(a)].sort();
 
 describe("Guard 1 census: account ids in keyward surfaces", () => {
   test("the scan covers every expected surface (anti-vacuity)", () => {
-    for (const f of [...Object.keys(ALLOWED_HEX), ...Object.keys(ALLOWED_DOPPLER), ...Object.keys(ALLOWED_ENV), ...STATE_URL_FILES]) expect(SURFACES).toContain(f);
+    for (const f of [...Object.keys(ALLOWED_HEX), ...Object.keys(ALLOWED_DOPPLER), ...Object.keys(ALLOWED_DOPPLER_TUPLES), ...Object.keys(ALLOWED_ENV), ...STATE_URL_FILES]) expect(SURFACES).toContain(f);
     expect(SURFACES.length).toBeGreaterThanOrEqual(10);
   });
 
@@ -153,6 +177,15 @@ describe("Guard 1 census: account ids in keyward surfaces", () => {
       expect({ f, names: dopplerNames(code(f, read(f))) }).toEqual({ f, names: allowed });
       const okNames = new Set(allowed);
       expect({ f, rawExtra: uniq(dopplerNames(read(f))).filter((n) => !okNames.has(n)) }).toEqual({ f, rawExtra: [] });
+    }
+  });
+
+  test("every literal (project, config, name) Doppler tuple is on the reviewed list, per file (code exact; raw file a subset)", () => {
+    for (const f of SURFACES) {
+      const allowed = ALLOWED_DOPPLER_TUPLES[f] ?? [];
+      expect({ f, tuples: dopplerTuples(code(f, read(f))) }).toEqual({ f, tuples: allowed });
+      const okTuples = new Set(allowed);
+      expect({ f, rawExtra: uniq(dopplerTuples(read(f))).filter((t) => !okTuples.has(t)) }).toEqual({ f, rawExtra: [] });
     }
   });
 
@@ -187,8 +220,21 @@ describe("census extractors (harness rows)", () => {
   test("H5: a stripper desync hides a read from code() but not from the raw pass", () => {
     const f = "apps/keyward/bin/x.ts";
     const src = `const r = /"/, s = "// "; const a = process.env.CF_ACCOUNT_ID; dopplerGet("p", "c", "CF_ZONE_ID");\n`;
-    expect([envAccountReads(code(f, src)), dopplerNames(code(f, src))]).toEqual([[], []]);
-    expect([envAccountReads(src), dopplerNames(src)]).toEqual([["CF_ACCOUNT_ID"], ["CF_ZONE_ID"]]);
+    expect([envAccountReads(code(f, src)), dopplerNames(code(f, src)), dopplerTuples(code(f, src))]).toEqual([[], [], []]);
+    expect([envAccountReads(src), dopplerNames(src), dopplerTuples(src)]).toEqual([["CF_ACCOUNT_ID"], ["CF_ZONE_ID"], ["p/c/CF_ZONE_ID"]]);
+  });
+  test("H6: dopplerTuples catches mutated project/config and matches every quote style (#13822)", () => {
+    expect(dopplerTuples(`get("soleur-infra-privileged", "prd", "AWS_ACCESS_KEY_ID")`)).toEqual([
+      "soleur-infra-privileged/prd/AWS_ACCESS_KEY_ID",
+    ]);
+    expect(dopplerTuples(`dopplerGet('soleur', \`prd\`, 'KEYWARD_CF_ACCOUNT_ID')`)).toEqual([
+      "soleur/prd/KEYWARD_CF_ACCOUNT_ID",
+    ]);
+    expect(
+      dopplerTuples(
+        `get("soleur", "prd_terraform", "AWS_ACCESS_KEY_ID"); get("soleur", "prd", "KEYWARD_CF_ACCOUNT_ID")`,
+      ),
+    ).toEqual(["soleur/prd/KEYWARD_CF_ACCOUNT_ID", "soleur/prd_terraform/AWS_ACCESS_KEY_ID"]);
   });
   // #13199 P4 (CTO P4-19, D3): the state backend host is a storage location, not a deploy target.
   test("S1: a second copy of the state URL is refused", () => {
