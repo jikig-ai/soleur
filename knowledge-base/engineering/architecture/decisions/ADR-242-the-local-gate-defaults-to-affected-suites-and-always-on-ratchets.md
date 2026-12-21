@@ -5,6 +5,7 @@ date: 2026-09-18
 amends: ADR-181, ADR-183, ADR-196, ADR-133
 related_adrs: [ADR-181, ADR-183, ADR-196, ADR-133, ADR-177, ADR-312]
 amended_by:
+  - "#14437 (2026-12-21) — window-peak load1 sampling across each ratchet-lane member run (`PREPUSH_LANE_LOAD_SAMPLE_INTERVAL`, default 5 s), shared tree-keyed `--print-selection --paths=<P>` snapshot cache under `<git-common-dir>/soleur-cache/selection/v1/` (`scripts/lib/test-selection-cache.sh`), `_ENUM_WD_PID` deadline watchdog extended to `_PRINT_SELECTION == 1`, and signal-exiting traps in `test-affected-kb-consumers.test.sh`; see ## Amendment — 2026-12-21 (#14437)"
   - "#14319 (2026-12-17) — derived per-member branch bounds from measured durations, the lane hint split, and the ready-path load wait plus one load-gated run, with the ladder state kept per head; see ## Amendment — 2026-12-17 (#14319)"
   - "#14136 (2026-12-14) — the workflow-consumers selector runs its selection in a bounded pool (fixed width 4, chain/free/star over test-suite-lanes.sh tokens, least-loaded in selection order); named rows pass a static cost admission (reason=cost); census-check adds census-wall beside the unchanged 450000 ms work sum; --jobs 1 is the byte-identical serial reference; the lane retains the member log on PASS; see ## Amendment — 2026-12-14 (#14136)"
   - "#12728 (2026-12-12) — delegated runner budget expiry emits AFFECTED_GATE_BUDGET_EXPIRED on stdout for armed rc=124 (including failed-before-budget), prints a stdout deadline explanation on failed-before-budget, and scopes rc=137 'deferral still applies' strictly to budget-deferred; see ## Amendment — 2026-12-12 (#12728)"
@@ -1379,3 +1380,40 @@ retry sequence and the `COND_TIMEOUT` ceiling are unchanged. The rulings (R3-R6)
   the defaults. That is by design (ruled by the CTO agent, 2026-12-20): clamping a member's bound to the remaining
   budget would stop a suite before its measured time and bring back the false timeouts this amendment removes. A
   deadline cap, if one is ever wanted, is a separate change covering both loops.
+
+## Amendment — 2026-12-21 (#14437)
+
+Amends the `#13762` overload check, adds a shared clean-tree selection snapshot cache alongside `#9812` Decision 21,
+extends `#8761`'s enumerate watchdog to `--print-selection`, and fixes `test-affected-kb-consumers.test.sh` signal teardown.
+The binding CTO rulings (T1–T4) are recorded in
+`knowledge-base/project/specs/feat-one-shot-14437-ratchet-lane-overload-and-selection-cache/decision-challenges.md`
+(archived on merge).
+
+- **Window-peak overload sampling (`scripts/pre-push-ratchet-lane.sh`).** Replaces single kill-time `load1` sampling
+  with sampling across each member's execution window: at member start, every `PREPUSH_LANE_LOAD_SAMPLE_INTERVAL`
+  seconds (ASCII-digit validated positive integer, default `5`, 1 s sleep ticks with parent-liveness and wall ceiling),
+  and at kill time. `overloaded=yes` iff `peak_load1 > cores`, preserving exact raw decimal formatting (e.g. `32.00`)
+  and the 7-field `member_line` receipt (`ready-run-wait.md` `members()` and Arm 27/30 stay compatible). Both dispatch
+  loops and `cleanup()` wire the sampler above `cleanup()`.
+- **Shared tree-keyed selection snapshot cache (`scripts/lib/test-selection-cache.sh`).** Caches deterministic
+  `test-all.sh --print-selection --paths=<P>` stdout under `<git-common-dir>/soleur-cache/selection/v1/` (overridable
+  via `SOLEUR_SELECTION_CACHE_DIR`, disabled via `SOLEUR_SELECTION_CACHE=0` or `SOLEUR_AFFECTED_DERIVE_CACHE=0`), keyed
+  on `(schema, HEAD^{tree}, paths, envfp)`. Strictly gated to clean trees (`--ignore-submodules=none` plus zero
+  gitignored `SUITE_GLOBS` matches), `branch` scope, `TEST_GROUP=all`, non-`CI`, non-`VITEST_SHARD`,
+  non-`SOLEUR_INCIDENT_SKIP`, non-`GLOBIGNORE`, non-`BASH_ENV`, non-fallback, and unconditional canonical repo runner
+  and parent-directory identity (`-ef`), with strict single-section framing, `cksum` + `end` validation, zero `mktemp`,
+  pre-commit TOCTOU re-check, and stderr-only `SELECTION_CACHE` telemetry (surfaced in
+  `test-affected-kb-consumers.test.sh` Row 1). Leaves per-worktree `scripts/lib/test-affected-derive-cache.sh` untouched,
+  and `scripts/affected-prepass-bench.sh` sets `SOLEUR_SELECTION_CACHE=0` to preserve Decision 16's derive-CPU benchmark
+  invariant.
+- **`--print-selection` deadline watchdog and signal-exit hygiene.** `scripts/test-all.sh` hoists `_enum_wd_disarm()`
+  and `_wd_descendants()` above `_provisional_scratch_exit()`, disarms inside `_provisional_scratch_exit()` (leaving
+  `trap _provisional_scratch_exit EXIT` unchanged), installs explicit HUP/INT/TERM signal-exiting traps (`129`/`130`/`143`)
+  for `--print-selection`, redirects watchdog `sleep` FDs to `/dev/null`, widens the watchdog arm to
+  `_ENUMERATE == 1 || _PRINT_SELECTION == 1`, and freezes the parent with `SIGSTOP` after announcing the deadline
+  error so transitive descendants escalate (`TERM` -> `SIGKILL`) before `SIGKILL`ing the parent and cleaning up
+  scratch (preventing false-green `exit 0` or partial cache commits on child `SIGTERM`).
+  `scripts/test-affected-kb-consumers.test.sh` replaces `trap cleanup EXIT INT TERM HUP` with explicit signal-exiting
+  traps (`129`/`130`/`143`) plus `trap cleanup EXIT`.
+- **Scope boundary (`branch_bound`).** Per CTO ruling T1 (2026-12-21), Comment 4's slow-host `branch_bound` adjustment
+  is handled exclusively in `#14462` (PR `#14476`) rather than duplicated here.
