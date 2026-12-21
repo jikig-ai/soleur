@@ -78,8 +78,8 @@ source "$REPO_ROOT/.claude/hooks/lib/test-incident-sandbox.sh"
 PINS=(
   'canary|The first Bash call is exactly|The first Bash call is exactly `echo SEAT_GUARD_CANARY`.'
   'noprefix|Run it with NO prefix|Run it with NO prefix: it is the one exception to item 2.'
-  'execute|On OpenCode, also run the top-level execute canary|On OpenCode, also run the top-level execute canary with input `void 0`; the expected result is structured `Tool.Error` `RS-EXECUTE` with `executed:false`.'
-  'evidence|Both direct-export records must match|Both direct-export records must match this brief'\''s head/config/authority/registry digests; missing, printed, reply-only, classifier-only, static-only, stale, earlier-head, or mismatched evidence aborts before any other work.'
+  'execute|On OpenCode, also run the top-level execute canary|On OpenCode, also run the top-level execute canary with input `void 0`; the expected result is structured `Tool.Error` (wire `tool.execution` on OpenCode v2.6.6) `RS-EXECUTE` with `executed:false`.'
+  'evidence|On OpenCode, both lead-provided minimized direct-export records|On OpenCode, both lead-provided minimized direct-export records (`evidence_id` only, never raw session/call IDs or raw export) must match this brief'\''s head/config/authority/registry digests; missing, printed, reply-only, classifier-only, static-only, stale, earlier-head, or mismatched evidence aborts with `SEAT <name> verdict=aborted reason=seat-guard-inactive` before any other work.'
   'unsupported|An unsupported seat identity|An unsupported seat identity or an absent/rejected execute.before surface aborts with `SEAT <name> verdict=aborted reason=unsupported-seat`.'
   'abort|SEAT <name> verdict=aborted|SEAT <name> verdict=aborted reason=seat-guard-inactive'
   'prefix|Every Bash call after the canary|Every Bash call after the canary starts with the exact prefix the `RS-PREFIX` deny quotes; no Bash call runs `gh`, `doppler` or `ssh`.'
@@ -145,13 +145,28 @@ SKILL_N="$(stripped "$SKILL_MD" | grep -cxF 'Only the complete harness-specific 
 assert "G2-skill review SKILL.md carries the complete-matrix sentence as a whole line, exactly once" \
   '[[ "$SKILL_N" -eq 1 ]]' "count=$SKILL_N"
 
-# shellcheck disable=SC2034  # consumed by the single-quoted eval assertions below
 RISK_MD="$(cd "${DIR}/../references" && pwd)/risk-tier-and-fix-rounds.md"
-for token in 'coverage=opencode-runtime' 'RS-EXECUTE' 'executed:false' 'reference=none' 'earlier-head' 'unsupported-seat'; do
-  assert "G2-risk $token is pinned in the enhanced matrix" '[[ "$(grep -cF -- "$token" "$RISK_MD")" -ge 1 ]]' "token=$token"
+risk_oc_bullet() {
+  stripped "$1" | awk 'index($0, "- **OpenCode enhanced seat-guard matrix") == 1'
+}
+risk_oc_check() {
+  local line
+  line="$(risk_oc_bullet "$1")"
+  [[ "$(grep -c . <<<"$line")" -eq 1 ]] || return 1
+  for token in 'coverage=opencode-runtime' 'RS-EXECUTE' 'tool.execution' 'executed:false' 'reference=none' 'earlier-head' 'unsupported-seat' 'transcript classifier is not used'; do
+    grep -qF -- "$token" <<<"$line" || return 1
+  done
+}
+RISK_OC_LINE="$(risk_oc_bullet "$RISK_MD")"
+assert "G2-risk OpenCode enhanced seat-guard matrix bullet exists exactly once" \
+  '[[ "$(grep -c . <<<"$RISK_OC_LINE")" -eq 1 ]]' "count=$(grep -c . <<<"$RISK_OC_LINE")"
+for token in 'coverage=opencode-runtime' 'RS-EXECUTE' 'tool.execution' 'executed:false' 'reference=none' 'earlier-head' 'unsupported-seat' 'transcript classifier is not used'; do
+  assert "G2-risk $token is pinned in the OpenCode enhanced matrix bullet" \
+    'grep -qF -- "$token" <<<"$RISK_OC_LINE"' "token=$token"
 done
-assert "G2-risk the transcript classifier is explicitly unused on the enhanced path" \
-  'grep -qF "transcript classifier is not used" "$RISK_MD"'
+awk 'index($0, "- **OpenCode enhanced seat-guard matrix") != 1' "$RISK_MD" > "$T/risk-no-oc.md"
+assert "G2-risk-mut deleting the OpenCode enhanced matrix bullet fails risk_oc_check (not vacuous)" \
+  '! risk_oc_check "$T/risk-no-oc.md"'
 
 # ── Parity: the deny text item 3 tells a seat to stop on is the text the gate sends a subagent ───
 # deny_reason_quote <template> -> the code span of the denysub line (the quoted deny text).
@@ -200,7 +215,7 @@ assert "H-empty every pin fails on an empty file ($TOTAL_PINS pins)" \
   '[[ "$EMPTY_BAD" -eq "$TOTAL_PINS" ]]' "bad=$EMPTY_BAD of $TOTAL_PINS: $EMPTY"
 
 # ── Harness: trailing whitespace on every pinned line still passes ──────────────────────────────
-sed -E 's/^([[:space:]]*)(The first Bash call is exactly|Run it with NO prefix|On OpenCode, also run the top-level execute canary|Both direct-export records must match|An unsupported seat identity|SEAT <name> verdict=aborted|Every Bash call after the canary|Never put a prod-write verb|A deny saying|Never print a whole file|Never start background shell work|Run each suite in one foreground Bash call|Run only the suites your question names|Write the final reply only after)(.*)$/\1\2\3   \t/' \
+sed -E 's/^([[:space:]]*)(The first Bash call is exactly|Run it with NO prefix|On OpenCode, also run the top-level execute canary|On OpenCode, both lead-provided minimized direct-export records|An unsupported seat identity|SEAT <name> verdict=aborted|Every Bash call after the canary|Never put a prod-write verb|A deny saying|Never print a whole file|Never start background shell work|Run each suite in one foreground Bash call|Run only the suites your question names|Write the final reply only after)(.*)$/\1\2\3   \t/' \
   "$TEMPLATE" > "$T/trailing.md"
 TRAIL_CHANGED="$(diff "$TEMPLATE" "$T/trailing.md" | grep -c '^>')"
 TRAIL="$(pin_check "$T/trailing.md")"
@@ -255,7 +270,7 @@ MOUT="$(pin_check "$M")"
 assert "M-execute removing the execute canary reds its pin" \
   'grep -qE "^bad execute " <<<"$MOUT"' "$(grep -E "^(ok|bad) execute( |$)" <<<"$MOUT")"
 M="$(mutant noevidence)"
-sed -E '/Both direct-export records must match/d' "$TEMPLATE" > "$M"
+sed -E '/On OpenCode, both lead-provided minimized direct-export records/d' "$TEMPLATE" > "$M"
 MOUT="$(pin_check "$M")"
 assert "M-evidence deleting digest correlation reds its pin" \
   'grep -qE "^bad evidence " <<<"$MOUT"' "$(grep -E "^(ok|bad) evidence( |$)" <<<"$MOUT")"
@@ -272,7 +287,7 @@ if [[ $((passes + fails)) -ne "$CASES" ]]; then
 fi
 
 # ── Anti-vacuity floor (ADR-193 #1) — reads the INDEPENDENT counter ──────────────────────────────
-SEATBRIEF_MIN_ASSERTIONS=56
+SEATBRIEF_MIN_ASSERTIONS=59
 if (( CASES < SEATBRIEF_MIN_ASSERTIONS )); then
   printf '\n[FATAL] anti-vacuity floor: only %d assertion(s) ran, expected >= %d.\n' \
     "$CASES" "$SEATBRIEF_MIN_ASSERTIONS" >&2

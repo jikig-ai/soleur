@@ -1,17 +1,20 @@
 import "./lib/opencode-host-effect-mock";
 import { describe, expect, test } from "bun:test";
 import { createHash } from "crypto";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { join, resolve } from "path";
 import {
   PLUGIN_ROOT_TOKEN,
+  openCodeAdapterProblems,
   writeOpenCodeAdapter,
 } from "../scripts/sync-opencode-adapter";
 import {
   UnparseableConfigError,
   installOpenCodeAdapter,
   installProblems,
+  parseRuntimeDocument,
+  runtimeAuthorityDigest,
 } from "../scripts/install-opencode-adapter";
 const { defaultAdapterFreshness } = await import("../opencode/plugin");
 
@@ -70,7 +73,7 @@ function workspace(): { target: string; checkout: string } {
   return { target, checkout };
 }
 
-/** Independent test oracle for the ordered private-authority digest; no installer import. */
+/** Independent test oracle for the canonical sorted-key private-authority digest; matches `jq -cjS`. */
 function authorityDigest(root: string): string {
   const document = JSON.parse(readFileSync(join(root, "opencode", "opencode.json"), "utf-8")) as {
     bashGuards: Array<{ id: string; script: string }>;
@@ -78,12 +81,12 @@ function authorityDigest(root: string): string {
     defaultPolicy: string;
   };
   const projection = {
-    bashGuards: document.bashGuards.map(({ id, script }) => ({ id, script })),
-    agentClassifications: document.agentClassifications.map(({ opencodeId, canonicalId, class: agentClass }) => ({
-      opencodeId,
+    agentClassifications: document.agentClassifications.map(({ canonicalId, class: agentClass, opencodeId }) => ({
       canonicalId,
       class: agentClass,
+      opencodeId,
     })),
+    bashGuards: document.bashGuards.map(({ id, script }) => ({ id, script })),
     defaultPolicy: document.defaultPolicy,
   };
   return createHash("sha256").update(JSON.stringify(projection), "utf-8").digest("hex");
@@ -650,10 +653,123 @@ describe("opencode adapter install — runtime authority and independent freshne
       ]);
       expect(installProblems(target, vendoredRoot, { authorityRoot: vendoredRoot })).toEqual([
         "AUTHORITY-UNVERIFIED: opencode/opencode.json reason=authority-unverified",
+        "INVALID: opencode/opencode.json reason=authority-root",
       ]);
       expect(installProblems(target, vendoredRoot, { authorityRoot: authority })).toEqual([]);
       expect(installProblems(target, vendoredRoot, { expectedAuthorityDigest: authorityDigest(authority) })).toEqual([]);
     } finally {
+      rmSync(join(target, ".."), { recursive: true, force: true });
+    }
+  });
+
+  test("symlink-alias or non-independent --authority-root fails closed and invalid canonical input does not throw", () => {
+    const { target, checkout } = workspace();
+    try {
+      installOpenCodeAdapter(target, checkout, { vendorPayload: true });
+      const vendoredRoot = join(target, "soleur");
+      const alias = join(target, "..", "vendored-alias");
+      symlinkSync(vendoredRoot, alias);
+
+      expect(installProblems(target, vendoredRoot, { authorityRoot: alias })).toContain(
+        "INVALID: opencode/opencode.json reason=authority-root",
+      );
+      expect(installProblems(target, checkout, { authorityRoot: checkout })).toContain(
+        "INVALID: opencode/opencode.json reason=authority-root",
+      );
+
+      // Invalid canonical hooks.json returns reason=canonical-input cleanly instead of throwing
+      writeFileSync(join(checkout, "hooks", "hooks.json"), "{ broken\n");
+      expect(installProblems(target, checkout)).toEqual([
+        "INVALID: opencode/opencode.json reason=canonical-input",
+      ]);
+    } finally {
+      rmSync(join(target, ".."), { recursive: true, force: true });
+    }
+  });
+
+  test("runtimeAuthorityDigest matches seat-guard-preflight authority digest and default XDG tool-surface stays drift-free", async () => {
+    const { target, checkout } = workspace();
+    const stateDir = join(target, "..", "xdg-state");
+    const registryPath = join(target, "..", "registry.json");
+    const priorXdg = process.env["XDG_STATE_HOME"];
+    const priorSurface = process.env["SOLEUR_OPENCODE_TOOL_SURFACE_FILE"];
+    try {
+      mkdirSync(join(checkout, ".claude-plugin"), { recursive: true });
+      const doc = parseRuntimeDocument(readFileSync(join(checkout, "opencode", "opencode.json"), "utf-8"));
+      const manifestAgents = doc.agentClassifications
+        .filter((c) => c.canonicalId !== null)
+        .map((c) => ({
+          id: c.canonicalId,
+          path: `agents/${c.opencodeId}.md`,
+          name: c.opencodeId.split("/").pop(),
+          description: "Fixture",
+          model: "inherit",
+        }));
+      writeFileSync(
+        join(checkout, ".claude-plugin", "agents.manifest.json"),
+        `${JSON.stringify({ schemaVersion: 1, plugin: "soleur", count: manifestAgents.length, agents: manifestAgents }, null, 2)}\n`,
+      );
+      writeFileSync(
+        registryPath,
+        JSON.stringify(
+          doc.agentClassifications.map((c) => ({
+            id: c.opencodeId,
+            mode: c.class === "main" || c.class === "internal-non-review" ? "primary" : "subagent",
+            hidden: c.class === "internal-non-review",
+          })),
+        ),
+      );
+      installOpenCodeAdapter(target, checkout);
+
+      // Simulate plugin setup writing default XDG tool-surface.json (outside opencode/)
+      process.env["XDG_STATE_HOME"] = stateDir;
+      delete process.env["SOLEUR_OPENCODE_TOOL_SURFACE_FILE"];
+      const { createSetup } = await import("../opencode/plugin");
+      const noopCtx = {
+        location: { directory: target },
+        app: { version: "2.6.6" },
+        permission: { async hook() {} },
+        tool: { async hook() {} },
+        session: { async hook() {} },
+        event: {
+          async *subscribe() {
+            // no events
+          },
+        },
+      };
+      await createSetup(undefined, checkout, () => {}, () => {}, () => ({ status: "clean" }))(noopCtx);
+
+      // Generator and installer checks remain completely clean (no EXTRA: opencode/tool-surface.json)
+      expect(openCodeAdapterProblems(checkout)).toEqual([]);
+      expect(installProblems(target, checkout)).toEqual([]);
+
+      const tsDigest = runtimeAuthorityDigest(doc);
+      const preflight = join(resolve(import.meta.dir, ".."), "skills", "review", "scripts", "seat-guard-preflight.sh");
+      const env = { ...process.env, OPENCODE: "1", XDG_STATE_HOME: stateDir };
+      delete env["CLAUDECODE"];
+      delete env["SOLEUR_DISABLE_REVIEW_SEAT_GUARD"];
+      const proc = Bun.spawnSync(
+        [
+          "bash",
+          preflight,
+          "--loaded-root",
+          checkout,
+          "--expected-authority-digest",
+          tsDigest,
+          "--registry-file",
+          registryPath,
+        ],
+        { cwd: target, env, stdout: "pipe", stderr: "pipe" },
+      );
+      expect(proc.exitCode, proc.stderr.toString()).toBe(0);
+      const line = proc.stdout.toString().trim();
+      expect(line).toContain("SEAT_GUARD_ACTIVE coverage=opencode-runtime");
+      expect(line).toContain(`authority=${tsDigest}`);
+    } finally {
+      if (priorXdg === undefined) delete process.env["XDG_STATE_HOME"];
+      else process.env["XDG_STATE_HOME"] = priorXdg;
+      if (priorSurface === undefined) delete process.env["SOLEUR_OPENCODE_TOOL_SURFACE_FILE"];
+      else process.env["SOLEUR_OPENCODE_TOOL_SURFACE_FILE"] = priorSurface;
       rmSync(join(target, ".."), { recursive: true, force: true });
     }
   });

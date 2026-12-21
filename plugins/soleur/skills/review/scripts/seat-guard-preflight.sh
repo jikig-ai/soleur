@@ -58,31 +58,58 @@ AUTHORITY_ROOT=""
 EXPECTED_AUTHORITY_DIGEST=""
 REGISTRY_FILE=""
 TOOL_SURFACE_FILE=""
+usage_err() {
+  printf 'seat-guard-preflight: %s (usage: --loaded-root <path> [--authority-root <path> | --expected-authority-digest <sha256>] [--registry-file <path>] [--tool-surface-file <path>])\n' "$1" >&2
+  exit 2
+}
+
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --loaded-root)
       if [[ $# -lt 2 ]]; then LOADED_ROOT=""; shift; else LOADED_ROOT="$2"; shift 2; fi ;;
     --loaded-root=*) LOADED_ROOT="${1#--loaded-root=}"; shift ;;
     --authority-root)
-      if [[ $# -lt 2 ]]; then AUTHORITY_ROOT=""; shift; else AUTHORITY_ROOT="$2"; shift 2; fi ;;
-    --authority-root=*) AUTHORITY_ROOT="${1#--authority-root=}"; shift ;;
+      [[ $# -ge 2 && -n "$2" ]] || usage_err "--authority-root requires a value"
+      AUTHORITY_ROOT="$2"; shift 2 ;;
+    --authority-root=*)
+      AUTHORITY_ROOT="${1#--authority-root=}"
+      [[ -n "$AUTHORITY_ROOT" ]] || usage_err "--authority-root requires a value"
+      shift ;;
     --expected-authority-digest)
-      if [[ $# -lt 2 ]]; then EXPECTED_AUTHORITY_DIGEST=""; shift; else EXPECTED_AUTHORITY_DIGEST="$2"; shift 2; fi ;;
-    --expected-authority-digest=*) EXPECTED_AUTHORITY_DIGEST="${1#--expected-authority-digest=}"; shift ;;
+      [[ $# -ge 2 && -n "$2" ]] || usage_err "--expected-authority-digest requires a value"
+      EXPECTED_AUTHORITY_DIGEST="$2"; shift 2 ;;
+    --expected-authority-digest=*)
+      EXPECTED_AUTHORITY_DIGEST="${1#--expected-authority-digest=}"
+      [[ -n "$EXPECTED_AUTHORITY_DIGEST" ]] || usage_err "--expected-authority-digest requires a value"
+      shift ;;
     --registry-file)
-      if [[ $# -lt 2 ]]; then REGISTRY_FILE=""; shift; else REGISTRY_FILE="$2"; shift 2; fi ;;
-    --registry-file=*) REGISTRY_FILE="${1#--registry-file=}"; shift ;;
+      [[ $# -ge 2 && -n "$2" ]] || usage_err "--registry-file requires a value"
+      REGISTRY_FILE="$2"; shift 2 ;;
+    --registry-file=*)
+      REGISTRY_FILE="${1#--registry-file=}"
+      [[ -n "$REGISTRY_FILE" ]] || usage_err "--registry-file requires a value"
+      shift ;;
     --tool-surface-file)
-      if [[ $# -lt 2 ]]; then TOOL_SURFACE_FILE=""; shift; else TOOL_SURFACE_FILE="$2"; shift 2; fi ;;
-    --tool-surface-file=*) TOOL_SURFACE_FILE="${1#--tool-surface-file=}"; shift ;;
+      [[ $# -ge 2 && -n "$2" ]] || usage_err "--tool-surface-file requires a value"
+      TOOL_SURFACE_FILE="$2"; shift 2 ;;
+    --tool-surface-file=*)
+      TOOL_SURFACE_FILE="${1#--tool-surface-file=}"
+      [[ -n "$TOOL_SURFACE_FILE" ]] || usage_err "--tool-surface-file requires a value"
+      shift ;;
     -h|--help)
-      sed -n '2,22p' "${BASH_SOURCE[0]}" 2>/dev/null | sed 's/^# \{0,1\}//'
+      if [[ -n "${BASH_SOURCE[0]:-}" && -r "${BASH_SOURCE[0]}" ]]; then
+        sed -n '2,22p' "${BASH_SOURCE[0]}" 2>/dev/null | sed 's/^# \{0,1\}//'
+      else
+        printf 'Usage: seat-guard-preflight.sh --loaded-root <path> [--authority-root <path> | --expected-authority-digest <sha256>] [--registry-file <path>] [--tool-surface-file <path>]\n'
+      fi
       exit 0 ;;
     *)
-      printf 'seat-guard-preflight: unknown argument %s (usage: --loaded-root <path> [--authority-root <path> | --expected-authority-digest <sha256>] [--registry-file <path>] [--tool-surface-file <path>])\n' "$1" >&2
-      exit 2 ;;
+      usage_err "unknown argument $1" ;;
   esac
 done
+if [[ -n "$AUTHORITY_ROOT" && -n "$EXPECTED_AUTHORITY_DIGEST" ]]; then
+  usage_err "--authority-root and --expected-authority-digest are mutually exclusive"
+fi
 # Strip one trailing slash so loaded=<p> echoes the root the caller named, not a variant.
 [[ "$LOADED_ROOT" == */ && "$LOADED_ROOT" != "/" ]] && LOADED_ROOT="${LOADED_ROOT%/}"
 
@@ -91,214 +118,490 @@ inactive() { # <reason-and-detail>
   exit 1
 }
 
-GENERATOR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../../scripts" && pwd)/sync-opencode-adapter.ts"
-
-authority_bundle() {
-  local root="$1"
-  timeout 10 bun -e '
-    const { expectedOpenCodeAdapter, walkAgents } = await import(process.argv[1]);
-    const root = process.argv[2];
-    const text = expectedOpenCodeAdapter(root).get("opencode/opencode.json");
-    if (text === undefined) throw new Error("missing generated runtime document");
-    const document = JSON.parse(text);
-    const agents = walkAgents(root).map(({ path, id }) => ({ path, id }));
-    process.stdout.write(JSON.stringify({ document, agents }));
-  ' "$GENERATOR" "$root" 2>/dev/null
-}
-
-projection_digest() {
-  jq -cS '{bashGuards,agentClassifications,defaultPolicy}' "$1" | sha256sum | cut -d' ' -f1
-}
-
-canonical_root() {
-  (cd "$1" 2>/dev/null && pwd -P)
-}
-
 enhanced_preflight() {
-  local runtime_config="$LOADED_ROOT/opencode/opencode.json"
+  command -v python3 >/dev/null 2>&1 || inactive "reason=no-python3"
   command -v jq >/dev/null 2>&1 || inactive "reason=no-jq"
-  command -v bun >/dev/null 2>&1 || inactive "reason=no-bun"
-  command -v sha256sum >/dev/null 2>&1 || inactive "reason=no-sha256sum"
   command -v timeout >/dev/null 2>&1 || inactive "reason=no-timeout"
-  [[ -n "$EXPECTED_AUTHORITY_DIGEST" && ! "$EXPECTED_AUTHORITY_DIGEST" =~ ^[0-9a-f]{64}$ ]] && inactive "reason=malformed-authority-digest"
-  if [[ -f "$LOADED_ROOT/.soleur-vendored.json" && -z "$AUTHORITY_ROOT" && -z "$EXPECTED_AUTHORITY_DIGEST" ]]; then
-    inactive "reason=authority-unverified"
-  fi
-  local loaded_physical authority_physical
-  if ! loaded_physical="$(canonical_root "$LOADED_ROOT")"; then
-    inactive "reason=no-loaded-root"
-  fi
-  if [[ -n "$AUTHORITY_ROOT" ]]; then
-    if ! authority_physical="$(canonical_root "$AUTHORITY_ROOT")"; then
-      inactive "reason=authority-unverified"
-    fi
-    [[ "$authority_physical" != "$loaded_physical" ]] || inactive "reason=authority-unverified"
-    case "$authority_physical/" in "$loaded_physical/"*) inactive "reason=authority-unverified" ;; esac
-    case "$loaded_physical/" in "$authority_physical/"*) inactive "reason=authority-unverified" ;; esac
-  fi
+  SOLEUR_PF_LOADED_ROOT="$LOADED_ROOT" \
+  SOLEUR_PF_AUTHORITY_ROOT="$AUTHORITY_ROOT" \
+  SOLEUR_PF_EXPECTED_DIGEST="$EXPECTED_AUTHORITY_DIGEST" \
+  SOLEUR_PF_REGISTRY_FILE="$REGISTRY_FILE" \
+  SOLEUR_PF_TOOL_SURFACE_FILE="$TOOL_SURFACE_FILE" \
+  python3 - <<'PY'
+import hashlib, json, os, re, stat, subprocess, sys
 
-  [[ -f "$runtime_config" ]] || inactive "reason=unreadable-runtime-config"
-  jq empty "$runtime_config" 2>/dev/null || inactive "reason=unreadable-runtime-config"
-  jq -e 'type == "object" and has("bashGuards") and has("agentClassifications") and has("defaultPolicy")' \
-    "$runtime_config" >/dev/null 2>&1 || inactive "reason=missing-runtime-binding"
-  jq -e '
-    type == "object" and
-    ((keys | sort) == ["agentClassifications","bashGuards","defaultPolicy","instructions","skills"]) and
-    (.defaultPolicy == "deny-unclassified") and
-    (.skills | type == "array" and length > 0 and all(.[]; type == "string" and length > 0)) and
-    (.instructions | type == "array" and length > 0 and all(.[]; type == "string" and length > 0)) and
-    (.bashGuards | type == "array" and length > 0 and all(.[];
-      type == "object" and ((keys | sort) == ["id","script"]) and
-      (.id | type == "string" and length > 0) and (.script | type == "string" and length > 0))) and
-    (.agentClassifications | type == "array" and length > 0 and all(.[];
-      type == "object" and ((keys | sort) == ["canonicalId","class","opencodeId"]) and
-      (.opencodeId | type == "string" and length > 0) and
-      (.canonicalId == null or (.canonicalId | type == "string" and length > 0)) and
-      (.class == "main" or .class == "non-review" or .class == "review" or .class == "internal-non-review")))
-  ' "$runtime_config" >/dev/null 2>&1 || inactive "reason=malformed-runtime-config"
+MAX_FILE_BYTES = 4 * 1024 * 1024
+MAX_AGENTS = 256
+MAX_GUARDS = 32
+MAX_REGISTRY_ENTRIES = 1024
+ADAPTER_GUARD_IDS = {
+    "browser-snapshot-credential-guard",
+    "destructive-command-guard",
+    "review-seat-guard",
+}
+ADAPTER_ABSENT_GUARD_IDS = {"operator-stage-approval"}
+BUILT_IN_CLASSIFICATIONS = [
+    {"opencodeId": "build", "canonicalId": None, "class": "main"},
+    {"opencodeId": "plan", "canonicalId": None, "class": "main"},
+    {"opencodeId": "general", "canonicalId": None, "class": "non-review"},
+    {"opencodeId": "explore", "canonicalId": None, "class": "non-review"},
+    {"opencodeId": "compaction", "canonicalId": None, "class": "internal-non-review"},
+    {"opencodeId": "title", "canonicalId": None, "class": "internal-non-review"},
+    {"opencodeId": "summary", "canonicalId": None, "class": "internal-non-review"},
+]
 
-  local script
-  while IFS= read -r script; do
-    [[ -s "$LOADED_ROOT/$script" ]] || inactive "reason=missing-script"
-  done < <(jq -r '.bashGuards[].script' "$runtime_config")
+loaded_root = os.environ["SOLEUR_PF_LOADED_ROOT"]
+authority_root = os.environ["SOLEUR_PF_AUTHORITY_ROOT"]
+expected_digest = os.environ["SOLEUR_PF_EXPECTED_DIGEST"]
+registry_file = os.environ["SOLEUR_PF_REGISTRY_FILE"]
+tool_surface_file = os.environ["SOLEUR_PF_TOOL_SURFACE_FILE"]
 
-  local local_bundle
-  if ! local_bundle="$(authority_bundle "$LOADED_ROOT")" || [[ ${#local_bundle} -gt 1048576 ]]; then
-    inactive "reason=malformed-authority"
-  fi
-  local local_reason
-  if ! local_reason="$(jq -rn --slurpfile actual "$runtime_config" --argjson expected "$local_bundle" '
-    $actual[0] as $a | $expected as $e |
-    ($a.bashGuards | map(.id) | sort) as $ag |
-    ($e.document.bashGuards | map(.id) | sort) as $eg |
-    ($a.agentClassifications | map(.opencodeId) | sort) as $ai |
-    ($e.document.agentClassifications | map(.opencodeId) | sort) as $ei |
-    if (($ag - $eg) | length > 0) or (($ai - $ei) | length > 0) then "extra-authority-tuple"
-    elif (($eg - $ag) | length > 0) or (($ei - $ai) | length > 0) then "missing-authority-tuple"
-    elif $a.bashGuards != $e.document.bashGuards then
-      if ($a.bashGuards | map({key:.id,value:.script}) | from_entries) ==
-         ($e.document.bashGuards | map({key:.id,value:.script}) | from_entries)
-      then "guard-order-drift" else "swapped-authority-tuple" end
-    elif $a.agentClassifications != $e.document.agentClassifications then
-      if ($a.agentClassifications | map({key:.opencodeId,value:{canonicalId:.canonicalId,class:.class}}) | from_entries) ==
-         ($e.document.agentClassifications | map({key:.opencodeId,value:{canonicalId:.canonicalId,class:.class}}) | from_entries)
-      then "stale-authority" else "swapped-authority-tuple" end
-    elif $a.defaultPolicy != $e.document.defaultPolicy then "stale-authority"
-    else "ok" end
-  ')"; then
-    inactive "reason=malformed-authority"
-  fi
-  [[ "$local_reason" == "ok" ]] || inactive "reason=$local_reason"
 
-  local manifest_reason
-  if ! manifest_reason="$(jq -rn --slurpfile manifest "$LOADED_ROOT/.claude-plugin/agents.manifest.json" --argjson expected "$local_bundle" '
-    $manifest[0] as $m | $expected.agents as $agents |
-    if $m.schemaVersion != 1 or $m.plugin != "soleur" then "malformed-manifest"
-    elif ($m.agents | type) != "array" then "malformed-manifest"
-    elif any($m.agents[]; type != "object" or ((keys | sort) != ["description","id","model","name","path"])) then "malformed-manifest"
-    elif $m.count != ($m.agents | length) then "malformed-manifest"
-    elif ($m.agents | map({id:.id,path:.path}) | sort_by(.id)) !=
-         ($agents | map({id:.id,path:.path}) | sort_by(.id)) then "stale-manifest"
-    else "ok" end
-  ')"; then
-    inactive "reason=malformed-manifest"
-  fi
-  [[ "$manifest_reason" == "ok" ]] || inactive "reason=$manifest_reason"
+def inactive(reason):
+    sys.stdout.write(f"SEAT_GUARD_INACTIVE reason={reason} loaded={loaded_root}\n")
+    sys.exit(1)
 
-  local reference="" authority_digest
-  authority_digest="$(projection_digest "$runtime_config")"
-  if [[ -n "$AUTHORITY_ROOT" ]]; then
-    local authority_bundle_json
-    if ! authority_bundle_json="$(authority_bundle "$AUTHORITY_ROOT")" || [[ ${#authority_bundle_json} -gt 1048576 ]]; then
-      inactive "reason=authority-unverified"
-    fi
-    if ! jq -n --slurpfile actual "$runtime_config" --slurpfile manifest "$LOADED_ROOT/.claude-plugin/agents.manifest.json" --argjson expected "$authority_bundle_json" -e '
-      $actual[0] as $a | $manifest[0] as $m | $expected as $e |
-      ($a | {bashGuards,agentClassifications,defaultPolicy}) == ($e.document | {bashGuards,agentClassifications,defaultPolicy}) and
-      (($m.agents | map({id:.id,path:.path}) | sort_by(.id)) == ($e.agents | map({id:.id,path:.path}) | sort_by(.id)))
-    ' >/dev/null 2>&1; then
-      inactive "reason=stale-authority"
-    fi
-    reference="authority-root"
-  elif [[ -n "$EXPECTED_AUTHORITY_DIGEST" ]]; then
-    [[ "$authority_digest" == "$EXPECTED_AUTHORITY_DIGEST" ]] || inactive "reason=stale-authority"
-    reference="expected-digest"
-  else
-    local reference_document
-    if ! reference_document="$(git show origin/main:plugins/soleur/opencode/opencode.json 2>/dev/null)" ||
-      ! jq -e . <<<"$reference_document" >/dev/null 2>&1; then
-      inactive "reason=reference-unverified"
-    fi
-    if ! jq -n --slurpfile actual "$runtime_config" --argjson reference "$reference_document" -e '
-      $actual[0] as $a | $reference as $r |
-      ($a | {bashGuards,agentClassifications,defaultPolicy}) == ($r | {bashGuards,agentClassifications,defaultPolicy})
-    ' >/dev/null 2>&1; then
-      inactive "reason=stale-reference"
-    fi
-    reference="origin-main"
-  fi
 
-  local registry_json registry_reason
-  if [[ -n "$REGISTRY_FILE" ]]; then
-    [[ -f "$REGISTRY_FILE" ]] || inactive "reason=unreadable-registry"
-    registry_json="$(cat "$REGISTRY_FILE")"
-  else
-    if ! registry_json="$(timeout 10 opencode debug agents 2>/dev/null)"; then
-      inactive "reason=unreadable-registry"
-    fi
-  fi
-  [[ ${#registry_json} -le 4194304 ]] || inactive "reason=malformed-registry"
-  if ! registry_reason="$(jq -rn --argjson registry "$registry_json" '
-    $registry as $r |
-    def valid: type == "object" and
-      (.id | type == "string" and length > 0) and
-      (.mode == "primary" or .mode == "subagent") and
-      (.hidden | type == "boolean");
-    if ($r | type) != "array" then "malformed-registry"
-    elif any($r[]; valid | not) then "malformed-registry"
-    elif ($r | group_by(.id) | map(select(length > 1)) | length) > 0 then "duplicate-registry-id"
-    else "ok" end
-  ')"; then
-    inactive "reason=malformed-registry"
-  fi
-  [[ "$registry_reason" == "ok" ]] || inactive "reason=$registry_reason"
+def read_bounded_bytes(path, limit=MAX_FILE_BYTES):
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise OSError("not a regular file")
+        chunks = []
+        total = 0
+        while total <= limit:
+            chunk = os.read(fd, min(65536, limit + 1 - total))
+            if not chunk:
+                break
+            chunks.append(chunk)
+            total += len(chunk)
+        if total > limit:
+            raise ValueError("file exceeds bound")
+        return b"".join(chunks)
+    finally:
+        os.close(fd)
 
-  local registry_missing registry_wrong
-  registry_missing="$(jq -n --slurpfile config "$runtime_config" --argjson registry "$registry_json" '
-    $config[0].agentClassifications as $expected | $registry as $actual |
-    [$expected[] | .opencodeId as $id | select(($actual | map(select(.id == $id)) | length) == 0) | $id]
-  ')"
-  [[ "$registry_missing" == "[]" ]] || inactive "reason=registry-missing-id"
-  registry_wrong="$(jq -n --slurpfile config "$runtime_config" --argjson registry "$registry_json" '
-    $config[0].agentClassifications as $expected | $registry as $actual |
-    [$expected[] | . as $e | ($actual | map(select(.id == $e.opencodeId)) | .[0]) as $a |
-      select($a == null or $a.mode != (if ($e.class == "main" or $e.class == "internal-non-review") then "primary" else "subagent" end)
-        or $a.hidden != ($e.class == "internal-non-review")) | $e.opencodeId]
-  ')"
-  [[ "$registry_wrong" == "[]" ]] || inactive "reason=registry-mode-mismatch"
-  local registry_digest
-  registry_digest="$(jq -cS . <<<"$registry_json" | sha256sum | cut -d' ' -f1)"
 
-  local surface_file="${TOOL_SURFACE_FILE:-$LOADED_ROOT/opencode/tool-surface.json}"
-  [[ -f "$surface_file" ]] || inactive "reason=unsupported-tool-surface"
-  jq empty "$surface_file" 2>/dev/null || inactive "reason=malformed-tool-surface"
-  jq -e '
-    type == "object" and
-    ((keys | sort) == ["attestation","configDigest","hostVersion","status","tool"]) and
-    (.tool | type == "string") and (.status | type == "string") and
-    (.attestation | type == "string") and (.hostVersion | type == "string" and length > 0) and
-    (.configDigest | type == "string" and test("^[0-9a-f]{64}$"))
-  ' "$surface_file" >/dev/null 2>&1 || inactive "reason=malformed-tool-surface"
-  jq -e '.tool == "execute.before" and .status == "supported" and .attestation == "direct-host-registration"' \
-    "$surface_file" >/dev/null 2>&1 || inactive "reason=unsupported-tool-surface"
-  local config_digest surface_digest
-  config_digest="$(sha256sum "$runtime_config" | cut -d' ' -f1)"
-  surface_digest="$(jq -r '.configDigest' "$surface_file")"
-  [[ "$surface_digest" == "$config_digest" ]] || inactive "reason=stale-tool-surface"
+def assert_real_subdir(root, name):
+    full = os.path.join(root, name)
+    st = os.lstat(full)
+    if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode):
+        raise OSError(f"non-directory or symlink subdir: {name}")
+    return full
 
-  printf 'SEAT_GUARD_ACTIVE coverage=opencode-runtime loaded=%s reference=%s config=%s authority=%s registry=%s\n' \
-    "$LOADED_ROOT" "$reference" "$config_digest" "$authority_digest" "$registry_digest"
-  return 0
+
+def path_contains(parent, child):
+    try:
+        rel = os.path.relpath(child, parent)
+    except ValueError:
+        return False
+    return rel == "." or (rel != ".." and not rel.startswith(".." + os.sep) and not os.path.isabs(rel))
+
+
+def admits_bash(matcher):
+    if not isinstance(matcher, str):
+        return False
+    if matcher in ("", "*"):
+        return True
+    if re.fullmatch(r"[A-Za-z0-9_|]+", matcher):
+        return "Bash" in matcher.split("|")
+    try:
+        return re.search(matcher, "Bash") is not None
+    except re.error:
+        return False
+
+
+def canonical_bundle(root):
+    agents_dir = assert_real_subdir(root, "agents")
+    agents = []
+
+    def walk(directory):
+        for entry in sorted(os.scandir(directory), key=lambda e: e.name):
+            if entry.is_symlink():
+                raise ValueError("symlink in agents")
+            if entry.is_dir(follow_symlinks=False):
+                walk(entry.path)
+            elif entry.is_file(follow_symlinks=False) and entry.name.endswith(".md"):
+                rel = "agents/" + os.path.relpath(entry.path, agents_dir).replace("\\", "/")
+                if not re.fullmatch(r"agents/[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*\.md", rel):
+                    raise ValueError("invalid agent path")
+                if len(agents) >= MAX_AGENTS:
+                    raise ValueError("too many agents")
+                opencode_id = rel[len("agents/") : -len(".md")]
+                canonical_id = "soleur:" + opencode_id.replace("/", ":")
+                is_review = canonical_id.startswith("soleur:engineering:review:") or (
+                    canonical_id == "soleur:engineering:research:git-history-analyzer"
+                )
+                agents.append(
+                    {
+                        "path": rel,
+                        "id": canonical_id,
+                        "opencodeId": opencode_id,
+                        "class": "review" if is_review else "non-review",
+                    }
+                )
+
+    walk(agents_dir)
+    agents.sort(key=lambda a: a["id"])
+
+    hooks_dir = assert_real_subdir(root, "hooks")
+    hooks_doc = json.loads(read_bounded_bytes(os.path.join(hooks_dir, "hooks.json")).decode("utf-8"))
+    if not isinstance(hooks_doc, dict) or not isinstance(hooks_doc.get("hooks"), dict):
+        raise ValueError("malformed hooks.json")
+    pre_tool = hooks_doc["hooks"].get("PreToolUse")
+    if not isinstance(pre_tool, list):
+        raise ValueError("missing PreToolUse")
+
+    guards = []
+    seen_guards = set()
+    for reg in pre_tool:
+        if not isinstance(reg, dict):
+            raise ValueError("malformed PreToolUse entry")
+        if not admits_bash(reg.get("matcher", "")):
+            continue
+        hook_list = reg.get("hooks")
+        if not isinstance(hook_list, list):
+            raise ValueError("malformed hooks list")
+        for h in hook_list:
+            if not isinstance(h, dict) or not isinstance(h.get("command"), str):
+                raise ValueError("malformed hook command")
+            m = re.search(r"hooks/([a-z0-9-]+)\.sh", h["command"])
+            if m is None:
+                raise ValueError("unsupported guard command")
+            gid = m.group(1)
+            if gid in ADAPTER_ABSENT_GUARD_IDS:
+                continue
+            if gid not in ADAPTER_GUARD_IDS:
+                raise ValueError("unclassified guard")
+            if gid in seen_guards:
+                raise ValueError("duplicate guard")
+            seen_guards.add(gid)
+            guards.append({"id": gid, "script": f"hooks/{gid}.sh"})
+
+    if seen_guards != ADAPTER_GUARD_IDS or len(guards) > MAX_GUARDS:
+        raise ValueError("missing required guards")
+
+    classifications = list(BUILT_IN_CLASSIFICATIONS) + [
+        {"opencodeId": a["opencodeId"], "canonicalId": a["id"], "class": a["class"]} for a in agents
+    ]
+    classifications.sort(key=lambda c: c["opencodeId"])
+    if len({c["opencodeId"] for c in classifications}) != len(classifications):
+        raise ValueError("duplicate classification id")
+
+    return {
+        "document": {
+            "bashGuards": guards,
+            "agentClassifications": classifications,
+            "defaultPolicy": "deny-unclassified",
+        },
+        "agents": [{"id": a["id"], "path": a["path"]} for a in agents],
+    }
+
+
+def canonical_projection(doc):
+    return {
+        "agentClassifications": [
+            {"canonicalId": c["canonicalId"], "class": c["class"], "opencodeId": c["opencodeId"]}
+            for c in doc["agentClassifications"]
+        ],
+        "bashGuards": [{"id": g["id"], "script": g["script"]} for g in doc["bashGuards"]],
+        "defaultPolicy": doc["defaultPolicy"],
+    }
+
+
+def projection_digest(doc):
+    raw = json.dumps(canonical_projection(doc), sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    return hashlib.sha256(raw).hexdigest()
+
+
+if expected_digest and re.fullmatch(r"[0-9a-f]{64}", expected_digest) is None:
+    inactive("malformed-authority-digest")
+
+if not os.path.isdir(loaded_root):
+    inactive("no-loaded-root")
+loaded_physical = os.path.realpath(loaded_root)
+
+if os.path.exists(os.path.join(loaded_root, ".soleur-vendored.json")) and not authority_root and not expected_digest:
+    inactive("authority-unverified")
+
+if authority_root:
+    if not os.path.isdir(authority_root):
+        inactive("authority-unverified")
+    authority_physical = os.path.realpath(authority_root)
+    if (
+        authority_physical == loaded_physical
+        or path_contains(loaded_physical, authority_physical)
+        or path_contains(authority_physical, loaded_physical)
+    ):
+        inactive("authority-unverified")
+
+try:
+    opencode_dir = assert_real_subdir(loaded_root, "opencode")
+    runtime_config_path = os.path.join(opencode_dir, "opencode.json")
+    runtime_bytes = read_bounded_bytes(runtime_config_path)
+    runtime_doc = json.loads(runtime_bytes.decode("utf-8"))
+except Exception:
+    inactive("unreadable-runtime-config")
+
+if (
+    not isinstance(runtime_doc, dict)
+    or "bashGuards" not in runtime_doc
+    or "agentClassifications" not in runtime_doc
+    or "defaultPolicy" not in runtime_doc
+):
+    inactive("missing-runtime-binding")
+
+def valid_runtime_doc(doc):
+    if sorted(doc.keys()) != ["agentClassifications", "bashGuards", "defaultPolicy", "instructions", "skills"]:
+        return False
+    if doc["defaultPolicy"] != "deny-unclassified":
+        return False
+    for key in ("skills", "instructions"):
+        val = doc[key]
+        if not isinstance(val, list) or len(val) == 0 or any(not isinstance(x, str) or not x for x in val):
+            return False
+    guards = doc["bashGuards"]
+    if not isinstance(guards, list) or len(guards) == 0:
+        return False
+    for g in guards:
+        if not isinstance(g, dict) or sorted(g.keys()) != ["id", "script"]:
+            return False
+        if not isinstance(g["id"], str) or not g["id"] or not isinstance(g["script"], str) or not g["script"]:
+            return False
+    classes = doc["agentClassifications"]
+    if not isinstance(classes, list) or len(classes) == 0:
+        return False
+    for c in classes:
+        if not isinstance(c, dict) or sorted(c.keys()) != ["canonicalId", "class", "opencodeId"]:
+            return False
+        if not isinstance(c["opencodeId"], str) or not c["opencodeId"]:
+            return False
+        if c["canonicalId"] is not None and (not isinstance(c["canonicalId"], str) or not c["canonicalId"]):
+            return False
+        if c["class"] not in ("main", "non-review", "review", "internal-non-review"):
+            return False
+    return True
+
+if not valid_runtime_doc(runtime_doc):
+    inactive("malformed-runtime-config")
+
+try:
+    hooks_dir = assert_real_subdir(loaded_root, "hooks")
+except Exception:
+    inactive("missing-script")
+
+for g in runtime_doc["bashGuards"]:
+    script = g["script"]
+    if not script.startswith("hooks/") or "/" in script[len("hooks/") :]:
+        inactive("malformed-runtime-config")
+    script_path = os.path.join(hooks_dir, script[len("hooks/") :])
+    try:
+        fd = os.open(script_path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        try:
+            st = os.fstat(fd)
+            if not stat.S_ISREG(st.st_mode) or st.st_size <= 0 or st.st_size > MAX_FILE_BYTES:
+                inactive("missing-script")
+        finally:
+            os.close(fd)
+    except OSError:
+        inactive("missing-script")
+
+try:
+    local_bundle = canonical_bundle(loaded_root)
+except Exception:
+    inactive("malformed-authority")
+
+exp_doc = local_bundle["document"]
+ag = sorted(g["id"] for g in runtime_doc["bashGuards"])
+eg = sorted(g["id"] for g in exp_doc["bashGuards"])
+ai = sorted(c["opencodeId"] for c in runtime_doc["agentClassifications"])
+ei = sorted(c["opencodeId"] for c in exp_doc["agentClassifications"])
+
+if set(ag) - set(eg) or set(ai) - set(ei):
+    inactive("extra-authority-tuple")
+if set(eg) - set(ag) or set(ei) - set(ai):
+    inactive("missing-authority-tuple")
+if runtime_doc["bashGuards"] != exp_doc["bashGuards"]:
+    if {g["id"]: g["script"] for g in runtime_doc["bashGuards"]} == {g["id"]: g["script"] for g in exp_doc["bashGuards"]}:
+        inactive("guard-order-drift")
+    inactive("swapped-authority-tuple")
+if runtime_doc["agentClassifications"] != exp_doc["agentClassifications"]:
+    actual_map = {c["opencodeId"]: (c["canonicalId"], c["class"]) for c in runtime_doc["agentClassifications"]}
+    exp_map = {c["opencodeId"]: (c["canonicalId"], c["class"]) for c in exp_doc["agentClassifications"]}
+    if actual_map == exp_map:
+        inactive("stale-authority")
+    inactive("swapped-authority-tuple")
+if runtime_doc["defaultPolicy"] != exp_doc["defaultPolicy"]:
+    inactive("stale-authority")
+
+try:
+    manifest_dir = assert_real_subdir(loaded_root, ".claude-plugin")
+    manifest_doc = json.loads(read_bounded_bytes(os.path.join(manifest_dir, "agents.manifest.json")).decode("utf-8"))
+except Exception:
+    inactive("malformed-manifest")
+
+if (
+    not isinstance(manifest_doc, dict)
+    or manifest_doc.get("schemaVersion") != 1
+    or manifest_doc.get("plugin") != "soleur"
+    or not isinstance(manifest_doc.get("agents"), list)
+    or manifest_doc.get("count") != len(manifest_doc["agents"])
+):
+    inactive("malformed-manifest")
+for entry in manifest_doc["agents"]:
+    if not isinstance(entry, dict) or sorted(entry.keys()) != ["description", "id", "model", "name", "path"]:
+        inactive("malformed-manifest")
+manifest_pairs = sorted(({"id": e["id"], "path": e["path"]} for e in manifest_doc["agents"]), key=lambda x: x["id"])
+if manifest_pairs != local_bundle["agents"]:
+    inactive("stale-manifest")
+
+authority_digest = projection_digest(runtime_doc)
+if authority_root:
+    try:
+        auth_bundle = canonical_bundle(authority_root)
+    except Exception:
+        inactive("authority-unverified")
+    if canonical_projection(runtime_doc) != canonical_projection(auth_bundle["document"]) or manifest_pairs != auth_bundle["agents"]:
+        inactive("stale-authority")
+    reference = "authority-root"
+elif expected_digest:
+    if authority_digest != expected_digest:
+        inactive("stale-authority")
+    reference = "expected-digest"
+else:
+    try:
+        proc = subprocess.run(
+            ["git", "show", "origin/main:plugins/soleur/opencode/opencode.json"],
+            capture_output=True,
+            timeout=10,
+            check=False,
+        )
+        if proc.returncode != 0 or len(proc.stdout) > MAX_FILE_BYTES:
+            inactive("reference-unverified")
+        ref_doc = json.loads(proc.stdout.decode("utf-8"))
+        if not isinstance(ref_doc, dict) or not valid_runtime_doc(ref_doc):
+            inactive("reference-unverified")
+    except Exception:
+        inactive("reference-unverified")
+    if canonical_projection(runtime_doc) != canonical_projection(ref_doc):
+        inactive("stale-reference")
+    reference = "origin-main"
+
+if registry_file:
+    try:
+        reg_bytes = read_bounded_bytes(registry_file)
+    except ValueError:
+        inactive("malformed-registry")
+    except OSError:
+        inactive("unreadable-registry")
+else:
+    try:
+        proc = subprocess.run(
+            ["opencode", "debug", "agents"],
+            capture_output=True,
+            timeout=10,
+            check=False,
+        )
+        if proc.returncode != 0:
+            inactive("unreadable-registry")
+        reg_bytes = proc.stdout
+        if len(reg_bytes) > MAX_FILE_BYTES:
+            inactive("malformed-registry")
+    except Exception:
+        inactive("unreadable-registry")
+
+try:
+    registry = json.loads(reg_bytes.decode("utf-8"))
+except Exception:
+    inactive("malformed-registry")
+
+if not isinstance(registry, list) or len(registry) > MAX_REGISTRY_ENTRIES:
+    inactive("malformed-registry")
+reg_map = {}
+for item in registry:
+    if (
+        not isinstance(item, dict)
+        or not isinstance(item.get("id"), str)
+        or not item["id"]
+        or item.get("mode") not in ("primary", "subagent")
+        or type(item.get("hidden")) is not bool
+    ):
+        inactive("malformed-registry")
+    if item["id"] in reg_map:
+        inactive("duplicate-registry-id")
+    reg_map[item["id"]] = (item["mode"], item["hidden"])
+
+for expected_entry in runtime_doc["agentClassifications"]:
+    oid = expected_entry["opencodeId"]
+    if oid not in reg_map:
+        inactive("registry-missing-id")
+for expected_entry in runtime_doc["agentClassifications"]:
+    oid = expected_entry["opencodeId"]
+    cls = expected_entry["class"]
+    want_mode = "primary" if cls in ("main", "internal-non-review") else "subagent"
+    want_hidden = cls == "internal-non-review"
+    if reg_map[oid] != (want_mode, want_hidden):
+        inactive("registry-mode-mismatch")
+
+registry_canonical = (
+    json.dumps(registry, sort_keys=True, separators=(",", ":"), ensure_ascii=False) + "\n"
+).encode("utf-8")
+registry_digest = hashlib.sha256(registry_canonical).hexdigest()
+
+if tool_surface_file:
+    surface_path = tool_surface_file
+else:
+    xdg_state = os.environ.get("XDG_STATE_HOME") or ""
+    home = os.environ.get("HOME") or ""
+    state_base = xdg_state if xdg_state else (os.path.join(home, ".local", "state") if home else "")
+    if not state_base:
+        inactive("unsupported-tool-surface")
+    root_tag = hashlib.sha256(loaded_physical.encode("utf-8")).hexdigest()[:16]
+    surface_path = os.path.join(state_base, "soleur", f"opencode-tool-surface-{root_tag}.json")
+
+try:
+    surface_bytes = read_bounded_bytes(surface_path)
+except FileNotFoundError:
+    inactive("unsupported-tool-surface")
+except Exception:
+    inactive("malformed-tool-surface")
+
+try:
+    surface_doc = json.loads(surface_bytes.decode("utf-8"))
+except Exception:
+    inactive("malformed-tool-surface")
+
+if (
+    not isinstance(surface_doc, dict)
+    or sorted(surface_doc.keys()) != ["attestation", "configDigest", "hostVersion", "status", "tool"]
+    or not isinstance(surface_doc["tool"], str)
+    or not isinstance(surface_doc["status"], str)
+    or not isinstance(surface_doc["attestation"], str)
+    or not isinstance(surface_doc["hostVersion"], str)
+    or not surface_doc["hostVersion"]
+    or not isinstance(surface_doc["configDigest"], str)
+    or re.fullmatch(r"[0-9a-f]{64}", surface_doc["configDigest"]) is None
+):
+    inactive("malformed-tool-surface")
+
+if (
+    surface_doc["tool"] != "execute.before"
+    or surface_doc["status"] != "supported"
+    or surface_doc["attestation"] != "direct-host-registration"
+):
+    inactive("unsupported-tool-surface")
+
+config_digest = hashlib.sha256(runtime_bytes).hexdigest()
+if surface_doc["configDigest"] != config_digest:
+    inactive("stale-tool-surface")
+
+sys.stdout.write(
+    f"SEAT_GUARD_ACTIVE coverage=opencode-runtime loaded={loaded_root} reference={reference} "
+    f"config={config_digest} authority={authority_digest} registry={registry_digest}\n"
+)
+sys.exit(0)
+PY
 }
 
 if [[ "${SOLEUR_DISABLE_REVIEW_SEAT_GUARD-}" == "1" ]]; then

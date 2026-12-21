@@ -49,6 +49,7 @@ import {
   openSync,
   readFileSync,
   readdirSync,
+  realpathSync,
   renameSync,
   rmSync,
   statSync,
@@ -226,6 +227,8 @@ export interface InstallOptions {
   authorityRoot?: string;
   /** Independent SHA-256 of the ordered private-authority projection. */
   expectedAuthorityDigest?: string;
+  /** Require independent authority proof even when pluginRoot lacks `.soleur-vendored.json` (e.g. npm tarball `--check`). */
+  requireIndependentAuthority?: boolean;
 }
 
 function runtimeDocumentPath(root: string): string {
@@ -318,15 +321,19 @@ export function parseRuntimeDocument(raw: string): ConfigFragment {
   };
 }
 
-/** Ordered private authority only; resolved public paths do not change the digest. */
-function authorityProjection(document: ConfigFragment): Pick<ConfigFragment, "bashGuards" | "agentClassifications" | "defaultPolicy"> {
+/** Ordered private authority only, in canonical sorted-key compact JSON matching `seat-guard-preflight.sh`. */
+function authorityProjection(document: ConfigFragment): {
+  agentClassifications: Array<{ canonicalId: string | null; class: AgentClassification["class"]; opencodeId: string }>;
+  bashGuards: Array<{ id: string; script: string }>;
+  defaultPolicy: ConfigFragment["defaultPolicy"];
+} {
   return {
-    bashGuards: document.bashGuards.map(({ id, script }) => ({ id, script })),
-    agentClassifications: document.agentClassifications.map(({ opencodeId, canonicalId, class: agentClass }) => ({
-      opencodeId,
+    agentClassifications: document.agentClassifications.map(({ canonicalId, class: agentClass, opencodeId }) => ({
       canonicalId,
       class: agentClass,
+      opencodeId,
     })),
+    bashGuards: document.bashGuards.map(({ id, script }) => ({ id, script })),
     defaultPolicy: document.defaultPolicy,
   };
 }
@@ -335,8 +342,16 @@ export function runtimeAuthorityDigest(document: ConfigFragment): string {
   return createHash("sha256").update(JSON.stringify(authorityProjection(document)), "utf-8").digest("hex");
 }
 
+function canonicalPhysicalPath(path: string): string {
+  try {
+    return realpathSync(path);
+  } catch {
+    return resolve(path);
+  }
+}
+
 function pathContains(parent: string, child: string): boolean {
-  const rel = relative(resolve(parent), resolve(child));
+  const rel = relative(canonicalPhysicalPath(parent), canonicalPhysicalPath(child));
   return rel === "" || (rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel));
 }
 
@@ -376,19 +391,33 @@ function runtimeDocumentProblems(targetDir: string, pluginRoot: string, options:
 
   let authorityRoot: string | undefined;
   if (options.authorityRoot !== undefined) {
-    const candidate = resolve(options.authorityRoot);
-    const independent =
-      !pathContains(candidate, targetDir) &&
-      !pathContains(targetDir, candidate) &&
-      !pathContains(candidate, pluginRoot) &&
-      !pathContains(pluginRoot, candidate);
-    if (independent) authorityRoot = candidate;
+    let resolvedAuthority: string | undefined;
+    try {
+      resolvedAuthority = realpathSync(options.authorityRoot);
+    } catch {
+      resolvedAuthority = undefined;
+    }
+    if (resolvedAuthority === undefined) {
+      problems.push(`INVALID: ${ADAPTER_DIR}/opencode.json reason=authority-root`);
+    } else {
+      const independent =
+        !pathContains(resolvedAuthority, targetDir) &&
+        !pathContains(targetDir, resolvedAuthority) &&
+        !pathContains(resolvedAuthority, pluginRoot) &&
+        !pathContains(pluginRoot, resolvedAuthority);
+      if (independent) {
+        authorityRoot = resolvedAuthority;
+      } else {
+        problems.push(`INVALID: ${ADAPTER_DIR}/opencode.json reason=authority-root`);
+      }
+    }
   }
   const digest = options.expectedAuthorityDigest;
   const validDigest = digest !== undefined && /^[0-9a-f]{64}$/.test(digest);
   if (digest !== undefined && !validDigest) problems.push(`INVALID: ${ADAPTER_DIR}/opencode.json reason=authority-digest`);
 
-  if (isVendoredRoot(pluginRoot) && authorityRoot === undefined && !validDigest) {
+  const needsIndependentProof = isVendoredRoot(pluginRoot) || options.requireIndependentAuthority === true;
+  if (needsIndependentProof && authorityRoot === undefined && !validDigest) {
     problems.push(`AUTHORITY-UNVERIFIED: ${ADAPTER_DIR}/opencode.json reason=authority-unverified`);
   }
   if (authorityRoot !== undefined) {
@@ -692,6 +721,7 @@ export function installOpenCodeAdapter(
 
 export function installProblems(targetDir: string, pluginRoot = PLUGIN_ROOT, options: InstallOptions = {}): string[] {
   const problems: string[] = runtimeDocumentProblems(targetDir, pluginRoot, options);
+  if (problems.some((problem) => problem.includes("reason=canonical-input"))) return problems.sort();
   const effectiveRoot = resolveEffectiveRoot(targetDir, pluginRoot, options);
   const payload = payloadExpected(targetDir, pluginRoot, effectiveRoot, options);
   const expected = expectedInstalled(targetDir, pluginRoot, undefined, options);
@@ -795,8 +825,9 @@ export function runCli(
   const options: InstallOptions = {
     force: argv.includes("--force"),
     vendorPayload: defaultVendorPayload || argv.includes("--vendor-payload"),
-    authorityRoot: authorityRoot === undefined ? undefined : resolve(authorityRoot),
-    expectedAuthorityDigest,
+    ...(authorityRoot === undefined ? {} : { authorityRoot: resolve(authorityRoot) }),
+    ...(expectedAuthorityDigest === undefined ? {} : { expectedAuthorityDigest }),
+    ...(defaultVendorPayload && argv.includes("--check") ? { requireIndependentAuthority: true } : {}),
   };
   try {
     if (argv.includes("--check")) {

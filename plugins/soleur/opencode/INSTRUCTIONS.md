@@ -133,10 +133,11 @@ relaxed, and a guard that cannot run is a deny, never an implicit allow (measure
 
 Top-level `execute` is separate from Bash capture. On `tool.execute.before`, the same fresh
 authority classifies `event.agent`: exact review identities receive structured `Tool.Error`
-`RS-EXECUTE` before execution; unknown, malformed, invalid, or stale authority receives
-`GUARD_RUN_FAILURE`. Verified main and known non-review execute behavior is unchanged.
-JavaScript never enters Bash guards, nested tools retain independent hooks, and shell
-`execute.before` remains capture-only for `input.workdir` and never throws into the real ask.
+(wire `error.type`: `tool.execution` on OpenCode v2.6.6) `RS-EXECUTE` before execution; unknown,
+malformed, invalid, or stale authority receives `GUARD_RUN_FAILURE`. Verified main and known
+non-review execute behavior is unchanged. JavaScript never enters Bash guards, nested tools
+retain independent hooks, and shell `execute.before` remains capture-only for `input.workdir`
+and non-empty `input.command` (never throwing into the real ask).
 
 Enhanced review panels require `SEAT_GUARD_ACTIVE coverage=opencode-runtime` plus fresh direct
 shell `RS-PREFIX` and execute `RS-EXECUTE` evidence on the same exact head/config/authority/
@@ -144,6 +145,11 @@ registry digests. Legacy ACTIVE, `reference=none`, INACTIVE, DISABLED, stale, mi
 unreadable, printed, reply-only, classifier-only, static-only, earlier-head, mismatched, or
 unsupported-seat evidence aborts before any seat. Direct export is filtered fail-closed and
 transiently inspected; only minimized evidence with an independent random ID is persisted.
+The plugin writes its direct-host-registration `execute.before` attestation outside the
+generator-owned `opencode/` tree at `${XDG_STATE_HOME:-$HOME/.local/state}/soleur/opencode-tool-surface-<hash>.json`
+(overridable via `SOLEUR_OPENCODE_TOOL_SURFACE_FILE` and `seat-guard-preflight.sh --tool-surface-file`).
+Outside `jikig-ai/soleur` (or on any vendored copy), enhanced preflight requires
+`--expected-authority-digest <sha256>` or an independent `--authority-root`.
 
 Invalid or stale authority fails closed. Recovery is regenerate from a trusted canonical source,
 reinstall, restart OpenCode, then rerun enhanced preflight and both canaries. A vendored copy
@@ -205,4 +211,5 @@ Do **not** use `install-opencode-adapter.ts --check` to confirm removal. It is a
 idempotence check for an *installed* adapter: it reports `MISSING` for every path it expects
 and exits 1, so a correct removal is indistinguishable from a broken install. Verify by hand
 instead — the four paths above are absent, and a fresh OpenCode session no longer
-re-injects the Soleur rule corpus or emits a `[soleur] guard-run-failure` line.
+re-injects the Soleur rule corpus or emits a `[soleur] guard-run-failure` /
+`[soleur] authority-invalid` line.

@@ -9,9 +9,9 @@ HEALTH="$(cd "${DIR}/../../../scripts" && pwd)/run-health-emit.sh"
 T="$(mktemp -d -t seat-live-evidence.XXXXXXXX)" || exit 2
 trap 'rm -rf "$T"' EXIT
 passes=0; fails=0; CASES=0
-pass() { passes=$((passes + 1)); CASES=$((CASES + 1)); printf '  ok   %s\n' "$1"; }
-fail() { fails=$((fails + 1)); CASES=$((CASES + 1)); printf '  FAIL %s\n' "$1"; [[ -n "${2:-}" ]] && printf '       %s\n' "$2"; return 0; }
-assert() { if eval "$2"; then pass "$1"; else fail "$1" "${3:-$2}"; fi; }
+pass() { passes=$((passes + 1)); printf '  ok   %s\n' "$1"; }
+fail() { fails=$((fails + 1)); printf '  FAIL %s\n' "$1"; [[ -n "${2:-}" ]] && printf '       %s\n' "$2"; return 0; }
+assert() { CASES=$((CASES + 1)); if eval "$2"; then pass "$1"; else fail "$1" "${3:-$2}"; fi; }
 
 HEAD=0123456789abcdef0123456789abcdef01234567
 CONFIG=1111111111111111111111111111111111111111111111111111111111111111
@@ -105,7 +105,8 @@ RD="$T/run"
 OUT="$(printf '%s\n' "$EXPORT" | bash "$SUT" --arm shell --head "$HEAD" --config "$CONFIG" --authority "$AUTHORITY" --registry "$REGISTRY" --call-id "$CALL_ID" --session-id "$SESSION_ID" --generator-exit 0 --installer-exit 0 --attest-direct --attest-correlation --attest-fresh-session | bash "$HEALTH" --run-dir "$RD" --strict-evidence /dev/stdin 2>"$T/pipeline.err")"; RC=$?
 OUT="$(jq -c '.opencode_seat_guard_evidence[0]' "$RD/run_health.json" 2>/dev/null)"
 assert "E13 minimized pipeline persists through existing run-health ledger" '[[ "$RC" -eq 0 && -f "$RD/run_health.json" ]] && assert_minimized shell shell RS-PREFIX permission.rejected' "rc=$RC out=$OUT err=$(cat "$T/pipeline.err")"
-assert "E14 raw identifiers, cwd, prompts, credentials, and terminal messages are not persisted" '[[ -d "$RD" ]] && ! grep -R -E "call_raw|ses_raw|/raw/cwd|raw prompt|raw terminal|GH_TOKEN|secret" "$RD"' "rd=$RD"
+grep -R -E "call_raw|ses_raw|/raw/cwd|raw prompt|raw terminal|GH_TOKEN|secret" "$RD" >/dev/null 2>&1; GREP_RC=$?
+assert "E14 raw identifiers, cwd, prompts, credentials, and terminal messages are not persisted" '[[ -d "$RD" && "$GREP_RC" -eq 1 ]]' "rd=$RD grep_rc=$GREP_RC"
 
 valid_v26_export() {
   local arm="$1"
@@ -148,7 +149,28 @@ EXPORT="$(valid_v26_export shell | jq '.info.id = "ses_wrong"')"
 run_filter shell "$EXPORT"
 assert "E18 info.id session mismatch in OpenCode v2.6.x JSON export fails closed" '[[ "$RC" -eq 1 && -z "$OUT" ]]' "rc=$RC out=$OUT err=$ERR"
 
-LIVE_EVIDENCE_MIN_ASSERTIONS=18
+EXPORT="$(valid_export shell | jq -c 'select(.type == "tool") | del(.sessionID)')"
+run_filter shell "$EXPORT"
+assert "E19 JSONL tool record omitting sessionID fails closed" '[[ "$RC" -eq 1 && -z "$OUT" && "$ERR" == *"session-correlation-mismatch"* ]]' "rc=$RC out=$OUT err=$ERR"
+
+EXPORT="$(valid_v26_export shell | jq '.messages[1].sessionID = "ses_wrong"')"
+run_filter shell "$EXPORT"
+assert "E20 v2.6.x export with mismatched message.sessionID fails closed" '[[ "$RC" -eq 1 && -z "$OUT" && "$ERR" == *"session-correlation-mismatch"* ]]' "rc=$RC out=$OUT err=$ERR"
+
+DUP_EXPORT='{"type":"tool","id":"call_raw","sessionID":"ses_raw","name":"shell","executed":true,"executed":false,"state":{"status":"error","input":{"command":"echo SEAT_GUARD_CANARY"},"error":{"type":"permission.rejected","message":"RS-PREFIX"}}}'
+run_filter shell "$DUP_EXPORT"
+assert "E21 duplicate JSON keys fail closed" '[[ "$RC" -eq 1 && -z "$OUT" && "$ERR" == *"duplicate-key"* ]]' "rc=$RC out=$OUT err=$ERR"
+
+EXPORT="$(valid_export shell | jq -c 'select(.type == "tool") | .state.input.code = "void 0"')"
+run_filter shell "$EXPORT"
+assert "E22 arm-mismatched input field (code on shell) fails closed" '[[ "$RC" -eq 1 && -z "$OUT" && "$ERR" == *"unknown-field"* ]]' "rc=$RC out=$OUT err=$ERR"
+
+if [[ $((passes + fails)) -ne "$CASES" ]]; then
+  printf '[FATAL] accounting: passes+fails (%d) != CASES (%d).\n' "$((passes + fails))" "$CASES" >&2
+  exit 1
+fi
+
+LIVE_EVIDENCE_MIN_ASSERTIONS=22
 if (( CASES < LIVE_EVIDENCE_MIN_ASSERTIONS )); then
   printf '[FATAL] anti-vacuity floor: only %d assertion(s) ran, expected >= %d.\n' "$CASES" "$LIVE_EVIDENCE_MIN_ASSERTIONS" >&2
   exit 1

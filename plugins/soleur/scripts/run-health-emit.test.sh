@@ -616,8 +616,71 @@ else
   fail "strict minimized execute evidence accepts measured OpenCode tool.execution error type" "rc=$rc err=$(cat "$TMP/strict-exec.err")"
 fi
 
+# Case 45: duplicate evidence_id is refused without modifying the ledger.
+bash "$SUT" --run-dir "$R39" --strict-evidence "$MINIMIZED" >"$TMP/strict-dup.out" 2>"$TMP/strict-dup.err"; rc=$?
+if [[ "$rc" -eq 2 ]] && python3 -c "import json,sys; d=json.load(open(sys.argv[1])); sys.exit(0 if len(d['opencode_seat_guard_evidence'])==1 else 1)" "$R39/run_health.json" 2>/dev/null; then
+  pass "strict minimized evidence rejects duplicate evidence_id"
+else
+  fail "strict minimized evidence rejects duplicate evidence_id" "rc=$rc err=$(cat "$TMP/strict-dup.err")"
+fi
+
+# Case 46: appending a second distinct strict evidence record preserves the first and pre-existing ledger fields.
+R46="$TMP/run-strict-preserve"
+bash "$SUT" --run-dir "$R46" --run-id "custom-run-46" --phase work --status completed 2>/dev/null
+bash "$SUT" --run-dir "$R46" --status completed --seal 2>/dev/null
+bash "$SUT" --run-dir "$R46" --strict-evidence "$MINIMIZED" 2>"$TMP/strict-p1.err"; rc1=$?
+bash "$SUT" --run-dir "$R46" --strict-evidence "$MINIMIZED_EXEC" 2>"$TMP/strict-p2.err"; rc2=$?
+if [[ "$rc1" -eq 0 && "$rc2" -eq 0 ]] && python3 -c "import json,sys
+d=json.load(open(sys.argv[1]))
+e=d.get('opencode_seat_guard_evidence') or []
+ok = (d.get('run_id')=='custom-run-46' and d.get('sealed') is True and d.get('status')=='completed'
+      and len(d.get('phases') or [])==1 and [x['arm'] for x in e]==['shell','execute'])
+sys.exit(0 if ok else 1)" "$R46/run_health.json" 2>/dev/null; then
+  pass "strict minimized evidence appends multiple records and preserves pre-existing ledger fields"
+else
+  fail "strict minimized evidence appends multiple records and preserves pre-existing ledger fields" "rc1=$rc1 rc2=$rc2"
+fi
+
+# Case 47: subsequent normal --phase/--seal write preserves opencode_seat_guard_evidence.
+bash "$SUT" --run-dir "$R46" --phase review --status completed 2>/dev/null
+if python3 -c "import json,sys; d=json.load(open(sys.argv[1])); sys.exit(0 if len(d.get('opencode_seat_guard_evidence') or [])==2 else 1)" "$R46/run_health.json" 2>/dev/null; then
+  pass "normal phase writes preserve opencode_seat_guard_evidence"
+else
+  fail "normal phase writes preserve opencode_seat_guard_evidence"
+fi
+
+# Case 48: trailing-slash symlink run-dir is refused in strict mode.
+mkdir -p "$TMP/strict-real-dir"
+ln -s "$TMP/strict-real-dir" "$TMP/strict-link-dir"
+bash "$SUT" --run-dir "$TMP/strict-link-dir/" --strict-evidence "$MINIMIZED" >"$TMP/strict-slash-link.out" 2>"$TMP/strict-slash-link.err"; rc=$?
+if [[ "$rc" -eq 2 && ! -e "$TMP/strict-real-dir/run_health.json" ]]; then
+  pass "strict minimized evidence refuses trailing-slash symlink run-dir"
+else
+  fail "strict minimized evidence refuses trailing-slash symlink run-dir" "rc=$rc err=$(cat "$TMP/strict-slash-link.err")"
+fi
+
+# Case 49-51: empty --strict-evidence, missing --run-dir value, and mixed flags fail closed with exit 2.
+bash "$SUT" --run-dir "$TMP/run-strict-empty" --strict-evidence "" 2>"$TMP/strict-empty.err"; rc=$?
+if [[ "$rc" -eq 2 && ! -e "$TMP/run-strict-empty/run_health.json" ]]; then
+  pass "empty --strict-evidence fails closed with exit 2"
+else
+  fail "empty --strict-evidence fails closed with exit 2" "rc=$rc"
+fi
+bash "$SUT" --strict-evidence "$MINIMIZED" --run-dir 2>"$TMP/strict-missing-rd.err"; rc=$?
+if [[ "$rc" -eq 2 ]]; then
+  pass "missing --run-dir value in strict mode fails closed with exit 2"
+else
+  fail "missing --run-dir value in strict mode fails closed with exit 2" "rc=$rc"
+fi
+bash "$SUT" --run-dir "$TMP/run-strict-mixed" --strict-evidence "$MINIMIZED" --phase review --status started 2>"$TMP/strict-mixed.err"; rc=$?
+if [[ "$rc" -eq 2 && ! -e "$TMP/run-strict-mixed/run_health.json" ]]; then
+  pass "mixed --strict-evidence and --phase flags fail closed with exit 2"
+else
+  fail "mixed --strict-evidence and --phase flags fail closed with exit 2" "rc=$rc"
+fi
+
 echo "passes=$passes fails=$fails"
-# 59 is every pass() that remains after instrument_self_test restores its
-# counters: 53 prior sites plus six strict-evidence sites. Deleting a site fails.
-[[ "$passes" -eq 59 ]]
+# 66 is every pass() that remains after instrument_self_test restores its
+# counters: 53 prior sites plus 13 strict-evidence sites. Deleting a site fails.
+[[ "$passes" -eq 66 ]]
 [[ "$fails" -eq 0 ]]

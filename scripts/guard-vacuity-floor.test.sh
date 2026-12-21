@@ -1253,8 +1253,8 @@ DEFERRED_DIRS='^(apps/web-platform/infra/|apps/web-platform/scripts/|apps/web-pl
 # `printf >&2` + `exit 1` alongside an instrument self-test and `PASS + FAIL == CASES` conservation check (ADR-193).
 # `plugins/soleur/skills/review/test/seat-guard-live-evidence.test.sh` added by #14415: direct-export
 # allowlist and minimized-persistence suite, born floor-bearing in the deferred review tree. PROMOTED as a
-# FILE (shrink-only ledger): literal `LIVE_EVIDENCE_MIN_ASSERTIONS=14` over `$CASES` via `printf >&2` +
-# `exit 1`, with independent pass/fail accounting and synthesized-only export fixtures.
+# FILE (shrink-only ledger): literal `LIVE_EVIDENCE_MIN_ASSERTIONS=22` over `$CASES` via `printf >&2` +
+# `exit 1`, with independent `$CASES` accounting + `passes + fails == CASES` conservation check (ADR-193) and synthesized-only export fixtures.
 # THE SINGLE CANONICAL PROMOTED_FILES ASSIGNMENT — every promotion edits THIS line; the
 # `apps/web-platform/infra/webhook-tls.test.sh` and `apps/web-platform/infra/firewall-9000-deny.test.sh`
 # (#13782, ADR-346 — Guards 1 & 2 of the deploy.soleur.ai private-network webhook TLS 1.3 terminator).

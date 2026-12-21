@@ -7,6 +7,8 @@
 #   run-health-emit.sh --run-dir <dir> [--run-id <id>] [--issue <N>] [--branch <b>] [--harness <h>]
 #                     --phase <name> --status <token>
 #                     [--prompt-file <path>] [--error <msg>] [--reviewed-coverage <v>] [--seal]
+#   run-health-emit.sh --run-dir <dir> --strict-evidence <path|/dev/stdin>
+#                     (fail-closed mode: exits 2 on validation/argument error, 3 on write failure)
 # Idempotent: re-invoking with the same phase updates the existing entry rather than duplicating.
 # --seal sets sealed only with a terminal status. A phase name never seals by itself.
 # After the seal, sealed, completed_at, status, goto_count, tally_show, unclosed_phases and
@@ -37,6 +39,9 @@ IMPORT_TALLY=0
 SESSION_STATE=""
 DISCOVER=0
 STRICT_EVIDENCE=""
+STRICT_EVIDENCE_SET=0
+STRICT_ARG_ERR=0
+STRICT_MIXED_FLAGS=0
 
 say() {
   python3 -c 'import sys; s=sys.argv[1]
@@ -45,24 +50,36 @@ for ch in ("\n","\r","\u2028","\u2029"):
 sys.stderr.write("run-health-emit: %s\n" % s)' "$1"
 }
 
+for _a in "$@"; do
+  [[ "$_a" == "--strict-evidence" ]] && STRICT_EVIDENCE_SET=1
+done
+
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --run-dir) [[ $# -ge 2 ]] || { echo "run-health-emit: --run-dir requires a value" >&2; exit 0; }; RUN_DIR="$2"; shift 2 ;;
-    --run-id) [[ $# -ge 2 ]] || { echo "run-health-emit: --run-id requires a value" >&2; exit 0; }; RUN_ID="$2"; shift 2 ;;
-    --issue) [[ $# -ge 2 ]] || { echo "run-health-emit: --issue requires a value" >&2; exit 0; }; ISSUE="$2"; shift 2 ;;
-    --branch) [[ $# -ge 2 ]] || { echo "run-health-emit: --branch requires a value" >&2; exit 0; }; BRANCH="$2"; shift 2 ;;
-    --harness) [[ $# -ge 2 ]] || { echo "run-health-emit: --harness requires a value" >&2; exit 0; }; HARNESS="$2"; shift 2 ;;
-    --phase) [[ $# -ge 2 ]] || { echo "run-health-emit: --phase requires a value" >&2; exit 0; }; PHASE="$2"; shift 2 ;;
-    --status) [[ $# -ge 2 ]] || { echo "run-health-emit: --status requires a value" >&2; exit 0; }; STATUS="$2"; shift 2 ;;
-    --prompt-file) [[ $# -ge 2 ]] || { echo "run-health-emit: --prompt-file requires a value" >&2; exit 0; }; PROMPT_FILE="$2"; shift 2 ;;
-    --error) [[ $# -ge 2 ]] || { echo "run-health-emit: --error requires a value" >&2; exit 0; }; ERROR_MSG="$2"; shift 2 ;;
-    --reviewed-coverage) [[ $# -ge 2 ]] || { echo "run-health-emit: --reviewed-coverage requires a value" >&2; exit 0; }; REVIEWED_COVERAGE="$2"; shift 2 ;;
-    --session-state) [[ $# -ge 2 ]] || { echo "run-health-emit: --session-state requires a value" >&2; exit 0; }; SESSION_STATE="$2"; shift 2 ;;
-    --seal) SEAL=1; shift ;;
-    --import-tally) IMPORT_TALLY=1; shift ;;
-    --discover) DISCOVER=1; shift ;;
-    --strict-evidence) [[ $# -ge 2 ]] || { echo "run-health-emit: --strict-evidence requires a value" >&2; exit 2; }; STRICT_EVIDENCE="$2"; shift 2 ;;
-    *) say "unknown arg $1"; shift ;;
+    --run-dir)
+      if [[ $# -lt 2 ]]; then
+        echo "run-health-emit: --run-dir requires a value" >&2
+        [[ "$STRICT_EVIDENCE_SET" == "1" ]] && exit 2
+        exit 0
+      fi
+      RUN_DIR="$2"; shift 2 ;;
+    --run-id) [[ $# -ge 2 ]] || { echo "run-health-emit: --run-id requires a value" >&2; [[ "$STRICT_EVIDENCE_SET" == "1" ]] && exit 2; exit 0; }; RUN_ID="$2"; STRICT_MIXED_FLAGS=1; shift 2 ;;
+    --issue) [[ $# -ge 2 ]] || { echo "run-health-emit: --issue requires a value" >&2; [[ "$STRICT_EVIDENCE_SET" == "1" ]] && exit 2; exit 0; }; ISSUE="$2"; STRICT_MIXED_FLAGS=1; shift 2 ;;
+    --branch) [[ $# -ge 2 ]] || { echo "run-health-emit: --branch requires a value" >&2; [[ "$STRICT_EVIDENCE_SET" == "1" ]] && exit 2; exit 0; }; BRANCH="$2"; STRICT_MIXED_FLAGS=1; shift 2 ;;
+    --harness) [[ $# -ge 2 ]] || { echo "run-health-emit: --harness requires a value" >&2; [[ "$STRICT_EVIDENCE_SET" == "1" ]] && exit 2; exit 0; }; HARNESS="$2"; STRICT_MIXED_FLAGS=1; shift 2 ;;
+    --phase) [[ $# -ge 2 ]] || { echo "run-health-emit: --phase requires a value" >&2; [[ "$STRICT_EVIDENCE_SET" == "1" ]] && exit 2; exit 0; }; PHASE="$2"; STRICT_MIXED_FLAGS=1; shift 2 ;;
+    --status) [[ $# -ge 2 ]] || { echo "run-health-emit: --status requires a value" >&2; [[ "$STRICT_EVIDENCE_SET" == "1" ]] && exit 2; exit 0; }; STATUS="$2"; STRICT_MIXED_FLAGS=1; shift 2 ;;
+    --prompt-file) [[ $# -ge 2 ]] || { echo "run-health-emit: --prompt-file requires a value" >&2; [[ "$STRICT_EVIDENCE_SET" == "1" ]] && exit 2; exit 0; }; PROMPT_FILE="$2"; STRICT_MIXED_FLAGS=1; shift 2 ;;
+    --error) [[ $# -ge 2 ]] || { echo "run-health-emit: --error requires a value" >&2; [[ "$STRICT_EVIDENCE_SET" == "1" ]] && exit 2; exit 0; }; ERROR_MSG="$2"; STRICT_MIXED_FLAGS=1; shift 2 ;;
+    --reviewed-coverage) [[ $# -ge 2 ]] || { echo "run-health-emit: --reviewed-coverage requires a value" >&2; [[ "$STRICT_EVIDENCE_SET" == "1" ]] && exit 2; exit 0; }; REVIEWED_COVERAGE="$2"; STRICT_MIXED_FLAGS=1; shift 2 ;;
+    --session-state) [[ $# -ge 2 ]] || { echo "run-health-emit: --session-state requires a value" >&2; [[ "$STRICT_EVIDENCE_SET" == "1" ]] && exit 2; exit 0; }; SESSION_STATE="$2"; STRICT_MIXED_FLAGS=1; shift 2 ;;
+    --seal) SEAL=1; STRICT_MIXED_FLAGS=1; shift ;;
+    --import-tally) IMPORT_TALLY=1; STRICT_MIXED_FLAGS=1; shift ;;
+    --discover) DISCOVER=1; STRICT_MIXED_FLAGS=1; shift ;;
+    --strict-evidence)
+      [[ $# -ge 2 && -n "$2" ]] || { echo "run-health-emit: --strict-evidence requires a non-empty value" >&2; exit 2; }
+      STRICT_EVIDENCE="$2"; STRICT_EVIDENCE_SET=1; shift 2 ;;
+    *) say "unknown arg $1"; STRICT_ARG_ERR=1; shift ;;
   esac
 done
 
@@ -97,12 +114,15 @@ fi
 
 # Strict minimized evidence is a separate fail-closed mode. It validates before mkdir and
 # never inherits the default writer's best-effort exit-0 behavior.
-if [[ -n "$STRICT_EVIDENCE" ]]; then
-  [[ -n "$RUN_DIR" ]] || { echo "run-health-emit: --run-dir required with --strict-evidence" >&2; exit 2; }
+if [[ "$STRICT_EVIDENCE_SET" == "1" ]]; then
+  [[ "$STRICT_ARG_ERR" == "0" ]] || { echo "run-health-emit: unknown argument rejected in --strict-evidence mode" >&2; exit 2; }
+  [[ "$STRICT_MIXED_FLAGS" == "0" ]] || { echo "run-health-emit: --strict-evidence cannot be combined with phase/seal flags" >&2; exit 2; }
+  [[ -n "$RUN_DIR" && -n "$STRICT_EVIDENCE" ]] || { echo "run-health-emit: --run-dir and --strict-evidence value required" >&2; exit 2; }
   python3 - "$RUN_DIR" "$STRICT_EVIDENCE" 3<&0 <<'PY'
-import json, os, re, sys
+import fcntl, json, os, re, secrets, stat, sys
 
-run_dir, evidence_path = sys.argv[1:3]
+run_dir = sys.argv[1].rstrip("/") or "/"
+evidence_path = sys.argv[2]
 health = os.path.join(run_dir, "run_health.json")
 EXPECTED = {
     "schema_version", "evidence_id", "head_sha", "config_digest", "authority_digest",
@@ -117,13 +137,25 @@ def invalid(message):
 
 def read_bounded(path):
     if path == "/dev/stdin":
-        return os.fdopen(3, "rb").read(65537)
+        try:
+            with os.fdopen(3, "rb") as handle:
+                return handle.read(65537)
+        except OSError:
+            invalid("unreadable evidence")
     if os.path.islink(path):
         invalid("symlink evidence")
     try:
-        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
-        with os.fdopen(fd, "rb") as handle:
-            return handle.read(65537)
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        try:
+            st = os.fstat(fd)
+            if not stat.S_ISREG(st.st_mode):
+                invalid("non-regular evidence")
+            with os.fdopen(fd, "rb") as handle:
+                fd = -1
+                return handle.read(65537)
+        finally:
+            if fd != -1:
+                os.close(fd)
     except OSError:
         invalid("unreadable evidence")
 
@@ -166,25 +198,59 @@ for key in ("direct_inspection", "correlation", "fresh_session"):
 
 if os.path.islink(run_dir) or os.path.islink(health):
     invalid("symlink target")
-data = {}
-if os.path.exists(health):
+if os.path.exists(run_dir) and not os.path.isdir(run_dir):
+    invalid("run_dir not a directory")
+
+def load_existing_ledger():
+    if not os.path.lexists(health):
+        return {}
+    if os.path.islink(health):
+        invalid("symlink target")
     try:
-        with open(health) as handle:
-            data = json.load(handle)
-        if not isinstance(data, dict):
-            invalid("ledger shape")
+        fd = os.open(health, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        try:
+            st = os.fstat(fd)
+            if not stat.S_ISREG(st.st_mode):
+                invalid("unreadable ledger")
+            with os.fdopen(fd, "r", encoding="utf-8") as handle:
+                fd = -1
+                loaded = json.load(handle)
+        finally:
+            if fd != -1:
+                os.close(fd)
     except Exception:
         invalid("unreadable ledger")
-records = data.get("opencode_seat_guard_evidence", [])
-if not isinstance(records, list):
-    invalid("evidence ledger shape")
-if any(isinstance(row, dict) and row.get("evidence_id") == evidence["evidence_id"] for row in records):
-    invalid("duplicate evidence id")
+    if not isinstance(loaded, dict):
+        invalid("ledger shape")
+    if "schema_version" in loaded and (type(loaded["schema_version"]) is not int or loaded["schema_version"] != 1):
+        invalid("ledger schema version")
+    return loaded
 
-temporary = health + ".%d.tmp" % os.getpid()
+def validate_existing_records(loaded):
+    existing = loaded.get("opencode_seat_guard_evidence", [])
+    if not isinstance(existing, list) or any(not isinstance(row, dict) for row in existing):
+        invalid("evidence ledger shape")
+    if any(row.get("evidence_id") == evidence["evidence_id"] for row in existing):
+        invalid("duplicate evidence id")
+    return existing
+
+# Pre-validate any existing ledger before mkdir so invalid/duplicate calls never create directories.
+if os.path.lexists(health):
+    validate_existing_records(load_existing_ledger())
+
+temporary = None
+created_tmp = False
+lock_fd = -1
 try:
     os.makedirs(run_dir, mode=0o700, exist_ok=True)
+    if os.path.islink(run_dir):
+        invalid("symlink target")
     os.chmod(run_dir, 0o700)
+    lock_path = os.path.join(run_dir, ".run_health.lock")
+    lock_fd = os.open(lock_path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    fcntl.flock(lock_fd, fcntl.LOCK_EX)
+    data = load_existing_ledger()
+    records = validate_existing_records(data)
     data["schema_version"] = 1
     data.setdefault("run_id", os.path.basename(run_dir))
     data.setdefault("phases", [])
@@ -192,18 +258,31 @@ try:
     data.setdefault("sealed", False)
     records.append(evidence)
     data["opencode_seat_guard_evidence"] = records
+    temporary = f"{health}.{os.getpid()}.{secrets.token_hex(8)}.tmp"
     fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
-    with os.fdopen(fd, "w") as handle:
+    created_tmp = True
+    with os.fdopen(fd, "w", encoding="utf-8") as handle:
         json.dump(data, handle, indent=2)
         handle.write("\n")
     os.replace(temporary, health)
+    created_tmp = False
+except SystemExit:
+    raise
 except OSError:
-    try:
-        os.remove(temporary)
-    except OSError:
-        pass
+    if created_tmp and temporary:
+        try:
+            os.remove(temporary)
+        except OSError:
+            pass
     print("run-health-emit: strict evidence write failed", file=sys.stderr)
     sys.exit(3)
+finally:
+    if lock_fd != -1:
+        try:
+            fcntl.flock(lock_fd, fcntl.LOCK_UN)
+        except OSError:
+            pass
+        os.close(lock_fd)
 PY
   rc=$?
   exit "$rc"

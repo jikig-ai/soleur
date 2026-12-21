@@ -43,13 +43,28 @@ def fail(code):
     print(code, file=sys.stderr)
     sys.exit(1)
 
-raw = os.fdopen(3, "rb").read(LIMIT + 1)
+try:
+    with os.fdopen(3, "rb") as stream:
+        raw = stream.read(LIMIT + 1)
+except OSError:
+    fail("invalid-export")
 if len(raw) > LIMIT:
     fail("export-too-large")
 try:
     text = raw.decode("utf-8")
 except UnicodeDecodeError:
     fail("invalid-export")
+
+def strict_pairs(pairs):
+    obj = {}
+    for key, value in pairs:
+        if key in obj:
+            fail("duplicate-key")
+        obj[key] = value
+    return obj
+
+def parse_strict_json(payload):
+    return json.loads(payload, object_pairs_hook=strict_pairs)
 
 arm = os.environ["SOLEUR_EVIDENCE_ARM"]
 literal = "echo SEAT_GUARD_CANARY" if arm == "shell" else "void 0"
@@ -76,13 +91,18 @@ allowed_content_item = {
     "reasoning", "signature", "metadata", "files", "source", "mime", "url",
 }
 allowed_state = {"status", "input", "content", "metadata", "error"}
-allowed_input = {"command", "code", "workdir"}
+allowed_input_by_tool = {
+    "shell": {"command", "workdir", "timeout", "description"},
+    "execute": {"code", "workdir"},
+}
 
 def validate_tool_record(record):
     state = record.get("state")
     if not isinstance(state, dict) or any(key not in allowed_state for key in state):
         fail("unknown-field")
     inputs = state.get("input")
+    rec_tool = record.get("name")
+    allowed_input = allowed_input_by_tool.get(rec_tool, {"command", "code", "workdir"})
     if not isinstance(inputs, dict) or any(key not in allowed_input for key in inputs):
         fail("unknown-field")
     error = state.get("error")
@@ -92,9 +112,11 @@ def validate_tool_record(record):
 records = []
 parsed_document = None
 try:
-    candidate_doc = json.loads(text)
+    candidate_doc = parse_strict_json(text)
     if isinstance(candidate_doc, dict) and ("info" in candidate_doc or "messages" in candidate_doc):
         parsed_document = candidate_doc
+except SystemExit:
+    raise
 except Exception:
     parsed_document = None
 
@@ -112,6 +134,8 @@ if parsed_document is not None:
     for message in messages:
         if not isinstance(message, dict) or any(key not in allowed_export_message for key in message):
             fail("unknown-field")
+        if "sessionID" in message and message["sessionID"] != os.environ["SOLEUR_EVIDENCE_SESSION_ID"]:
+            fail("session-correlation-mismatch")
         content = message.get("content")
         if content is None:
             continue
@@ -123,18 +147,24 @@ if parsed_document is not None:
             if item.get("type") == "tool":
                 validate_tool_record(item)
                 records.append(item)
+            elif "state" in item:
+                fail("unknown-field")
 else:
     for line in text.splitlines():
         if not line.strip():
             continue
         try:
-            record = json.loads(line)
+            record = parse_strict_json(line)
+        except SystemExit:
+            raise
         except Exception:
             fail("invalid-export")
         if not isinstance(record, dict) or any(key not in allowed_top for key in record):
             fail("unknown-field")
         if record.get("type") == "tool":
             validate_tool_record(record)
+        elif "state" in record:
+            fail("unknown-field")
         records.append(record)
 
 candidates = []
@@ -151,7 +181,10 @@ if record.get("executed") is not False:
     fail("executed-false-required")
 if record.get("id") != os.environ["SOLEUR_EVIDENCE_CALL_ID"]:
     fail("call-correlation-mismatch")
-if "sessionID" in record and record["sessionID"] != os.environ["SOLEUR_EVIDENCE_SESSION_ID"]:
+if parsed_document is None:
+    if record.get("sessionID") != os.environ["SOLEUR_EVIDENCE_SESSION_ID"]:
+        fail("session-correlation-mismatch")
+elif "sessionID" in record and record["sessionID"] != os.environ["SOLEUR_EVIDENCE_SESSION_ID"]:
     fail("session-correlation-mismatch")
 state = record["state"]
 error = state.get("error")

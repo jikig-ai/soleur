@@ -423,8 +423,8 @@ assert "D1-control the old bare pipe prints nothing there (what D1 guards agains
 R="$(make_repo d-present "$REF_BASE")"
 put_on_main "$R" "$SUT"
 run_doc "$R" "$L" "$DOC_CMD"
-assert "D2 preflight present on origin/main -> its verdict line (ACTIVE reference=origin-main)" \
-  '[[ "$OUT" == "SEAT_GUARD_ACTIVE loaded=$L reference=origin-main" && "$RC" -eq 0 ]]' "rc=$RC out=$OUT err=$ERR"
+assert "D2 preflight present on origin/main -> its verdict line (ACTIVE reference=origin-main) and empty stderr" \
+  '[[ "$OUT" == "SEAT_GUARD_ACTIVE loaded=$L reference=origin-main" && "$RC" -eq 0 && -z "$ERR" ]]' "rc=$RC out=$OUT err=$ERR"
 R="$(make_repo d-empty "$REF_BASE")"
 : > "$T/empty-preflight.sh"
 put_on_main "$R" "$T/empty-preflight.sh"
@@ -438,15 +438,25 @@ assert "S1 the tracked plugins/soleur/hooks/hooks.json reads ACTIVE" \
   '[[ "$OUT" == "SEAT_GUARD_ACTIVE loaded=$REPO_ROOT/plugins/soleur reference=none" && "$RC" -eq 0 ]]' "rc=$RC out=$OUT err=$ERR"
 
 # ── Enhanced OpenCode fixtures ────────────────────────────────────────────────────────────────────
+OC_STATE="$T/oc-xdg-state"
+mkdir -p "$OC_STATE/soleur"
+
+oc_surface_path() {
+  local physical hash
+  physical="$(cd "$1" && pwd -P)"
+  hash="$(printf '%s' "$physical" | sha256sum | cut -c1-16)"
+  printf '%s/soleur/opencode-tool-surface-%s.json' "$OC_STATE" "$hash"
+}
+
 run_oc() {
   local cwd="$1"; shift
-  OUT="$(cd "$cwd" && env -u CLAUDECODE -u SOLEUR_DISABLE_REVIEW_SEAT_GUARD OPENCODE=1 bash "$SUT" "$@" 2>"$ERRF")"; RC=$?
+  OUT="$(cd "$cwd" && env -u CLAUDECODE -u SOLEUR_DISABLE_REVIEW_SEAT_GUARD OPENCODE=1 XDG_STATE_HOME="$OC_STATE" bash "$SUT" "$@" 2>"$ERRF")"; RC=$?
   ERR="$(cat "$ERRF")"
 }
 
 run_oc_marker() {
   local cwd="$1" marker="$2"; shift 2
-  OUT="$(cd "$cwd" && env -u CLAUDECODE -u SOLEUR_DISABLE_REVIEW_SEAT_GUARD OPENCODE="$marker" bash "$SUT" "$@" 2>"$ERRF")"; RC=$?
+  OUT="$(cd "$cwd" && env -u CLAUDECODE -u SOLEUR_DISABLE_REVIEW_SEAT_GUARD OPENCODE="$marker" XDG_STATE_HOME="$OC_STATE" bash "$SUT" "$@" 2>"$ERRF")"; RC=$?
   ERR="$(cat "$ERRF")"
 }
 
@@ -513,15 +523,16 @@ make_oc_root() {
     defaultPolicy:"deny-unclassified"
   }' > "$d/opencode/opencode.json"
   oc_registry_json > "$T/$1-registry.json"
-  local digest
+  local digest surface
   digest="$(sha256sum "$d/opencode/opencode.json" | cut -d' ' -f1)"
+  surface="$(oc_surface_path "$d")"
   jq -n --arg digest "$digest" '{tool:"execute.before",status:"supported",configDigest:$digest,attestation:"direct-host-registration",hostVersion:"2.6.6"}' \
-    > "$d/opencode/tool-surface.json"
+    > "$surface"
   printf '%s' "$d"
 }
 
 oc_authority_digest() {
-  jq -cS '{bashGuards,agentClassifications,defaultPolicy}' "$1/opencode/opencode.json" | sha256sum | cut -d' ' -f1
+  jq -cjS '{bashGuards,agentClassifications,defaultPolicy}' "$1/opencode/opencode.json" | sha256sum | cut -d' ' -f1
 }
 
 L="$(make_oc_root oc-healthy)"
@@ -584,7 +595,7 @@ oc_inactive() {
 
 oc_active() {
   local name="$1" reference="$2"
-  assert "$name" "[[ \"\$RC\" -eq 0 && \"\$OUT\" == *\"SEAT_GUARD_ACTIVE coverage=opencode-runtime\"* && \"\$OUT\" == *\"reference=$reference\"* ]]" "rc=$RC out=$OUT err=$ERR"
+  assert "$name" "[[ \"\$RC\" -eq 0 && \"\$(grep -c . <<<\"\$OUT\")\" -eq 1 && \"\$OUT\" == \"SEAT_GUARD_ACTIVE coverage=opencode-runtime loaded=$L reference=$reference \"* && -z \"\$ERR\" ]]" "rc=$RC out=$OUT err=$ERR"
 }
 
 L="$(make_oc_root oc-bad-config)"; A="$T/oc-bad-config-authority"; cp -a "$L" "$A"
@@ -650,17 +661,19 @@ run_oc "$NOREPO" --loaded-root "$L" --authority-root "$A" --registry-file "$T/oc
 oc_inactive "OC21 malformed live registry entry -> malformed-registry" "malformed-registry"
 
 L="$(make_oc_root oc-no-surface)"; A="$T/oc-no-surface-authority"; cp -a "$L" "$A"
-rm "$L/opencode/tool-surface.json"
+rm "$(oc_surface_path "$L")"
 run_oc "$NOREPO" --loaded-root "$L" --authority-root "$A" --registry-file "$T/oc-no-surface-registry.json"
 oc_inactive "OC22 absent direct execute-surface attestation -> unsupported-tool-surface" "unsupported-tool-surface"
 
 L="$(make_oc_root oc-rejected-surface)"; A="$T/oc-rejected-surface-authority"; cp -a "$L" "$A"
-jq '.status = "rejected"' "$L/opencode/tool-surface.json" > "$L/opencode/tool-surface.tmp" && mv "$L/opencode/tool-surface.tmp" "$L/opencode/tool-surface.json"
+SFILE="$(oc_surface_path "$L")"
+jq '.status = "rejected"' "$SFILE" > "$SFILE.tmp" && mv "$SFILE.tmp" "$SFILE"
 run_oc "$NOREPO" --loaded-root "$L" --authority-root "$A" --registry-file "$T/oc-rejected-surface-registry.json"
 oc_inactive "OC23 rejected execute.before surface -> unsupported-tool-surface" "unsupported-tool-surface"
 
 L="$(make_oc_root oc-stale-surface)"; A="$T/oc-stale-surface-authority"; cp -a "$L" "$A"
-jq '.configDigest = "0000000000000000000000000000000000000000000000000000000000000000"' "$L/opencode/tool-surface.json" > "$L/opencode/tool-surface.tmp" && mv "$L/opencode/tool-surface.tmp" "$L/opencode/tool-surface.json"
+SFILE="$(oc_surface_path "$L")"
+jq '.configDigest = "0000000000000000000000000000000000000000000000000000000000000000"' "$SFILE" > "$SFILE.tmp" && mv "$SFILE.tmp" "$SFILE"
 run_oc "$NOREPO" --loaded-root "$L" --authority-root "$A" --registry-file "$T/oc-stale-surface-registry.json"
 oc_inactive "OC24 stale execute-surface config digest -> stale-tool-surface" "stale-tool-surface"
 
@@ -679,10 +692,9 @@ oc_add_stale_agent() {
   bun "$GENERATOR" --root "$root" >/dev/null
 }
 
-L="$(make_oc_root oc-joint-stale)"; A="$T/oc-joint-stale-authority"; cp -a "$L" "$A"
+L="$(make_oc_root oc-joint-stale)"
 DIGEST="$(oc_authority_digest "$L")"
 oc_add_stale_agent oc-joint-stale
-oc_add_stale_agent oc-joint-stale-authority
 run_oc "$NOREPO" --loaded-root "$L" --expected-authority-digest "$DIGEST" --registry-file "$T/oc-joint-stale-registry.json"
 oc_inactive "OC26 jointly stale canonical and installed copies reject the old independent digest" "stale-authority"
 
@@ -703,7 +715,7 @@ run_oc "$NOREPO" --loaded-root "$L" --expected-authority-digest not-a-digest --r
 oc_inactive "OC28 malformed expected authority digest -> malformed-authority-digest" "malformed-authority-digest"
 
 L="$(make_oc_root oc-malformed-surface)"; A="$T/oc-malformed-surface-authority"; cp -a "$L" "$A"
-printf '{ not json\n' > "$L/opencode/tool-surface.json"
+printf '{ not json\n' > "$(oc_surface_path "$L")"
 run_oc "$NOREPO" --loaded-root "$L" --authority-root "$A" --registry-file "$T/oc-malformed-surface-registry.json"
 oc_inactive "OC29 malformed execute-surface attestation -> malformed-tool-surface" "malformed-tool-surface"
 
@@ -712,6 +724,38 @@ ln -s "$L" "$T/oc-alias-authority-link"
 run_oc "$NOREPO" --loaded-root "$L" --authority-root "$T/oc-alias-authority-link" --registry-file "$T/oc-alias-authority-registry.json"
 oc_inactive "OC30 a symlink alias of the loaded root is not independent authority" "authority-unverified"
 
+L="$(make_oc_root oc-piped)"; A="$T/oc-piped-authority"; cp -a "$L" "$A"
+OUT="$(cd "$NOREPO" && env -u CLAUDECODE -u SOLEUR_DISABLE_REVIEW_SEAT_GUARD OPENCODE=1 XDG_STATE_HOME="$OC_STATE" bash -s -- --loaded-root "$L" --authority-root "$A" --registry-file "$T/oc-piped-registry.json" < "$SUT" 2>"$ERRF")"; RC=$?
+ERR="$(cat "$ERRF")"
+oc_active "OC31 piped bash -s enhanced preflight succeeds with zero stderr and no BASH_SOURCE failure" "authority-root"
+
+L="$(make_oc_root oc-large-registry)"; A="$T/oc-large-registry-authority"; cp -a "$L" "$A"
+python3 - "$T/oc-large-registry-registry.json" "$T/oc-large-registry-big.json" <<'PY'
+import json, sys
+data = json.load(open(sys.argv[1]))
+pad = "x" * 2000
+for i in range(100):
+    data.append({"id": f"custom/extra-{i}", "mode": "subagent", "hidden": False, "description": pad})
+with open(sys.argv[2], "w") as handle:
+    json.dump(data, handle)
+PY
+run_oc "$NOREPO" --loaded-root "$L" --authority-root "$A" --registry-file "$T/oc-large-registry-big.json"
+oc_active "OC32 >150 KiB registry JSON passes without hitting Linux MAX_ARG_STRLEN" "authority-root"
+
+L="$(make_oc_root oc-symlink-surface)"; A="$T/oc-symlink-surface-authority"; cp -a "$L" "$A"
+SFILE="$(oc_surface_path "$L")"
+mv "$SFILE" "$T/oc-symlink-surface-real.json"
+ln -s "$T/oc-symlink-surface-real.json" "$SFILE"
+run_oc "$NOREPO" --loaded-root "$L" --authority-root "$A" --registry-file "$T/oc-symlink-surface-registry.json"
+oc_inactive "OC33 symlinked tool-surface attestation is refused" "malformed-tool-surface"
+
+L="$(make_oc_root oc-flag-errors)"; A="$T/oc-flag-errors-authority"; cp -a "$L" "$A"
+DIGEST="$(oc_authority_digest "$L")"
+run_oc "$NOREPO" --loaded-root "$L" --authority-root "$A" --expected-authority-digest "$DIGEST" --registry-file "$T/oc-flag-errors-registry.json"
+assert "OC34a mutually exclusive --authority-root and --expected-authority-digest -> exit 2" '[[ "$RC" -eq 2 && -z "$OUT" ]]' "rc=$RC out=$OUT err=$ERR"
+run_oc "$NOREPO" --loaded-root "$L" --authority-root "$A" --registry-file
+assert "OC34b missing value for --registry-file -> exit 2" '[[ "$RC" -eq 2 && -z "$OUT" ]]' "rc=$RC out=$OUT err=$ERR"
+
 # ── Accounting conservation (ADR-193 #3) — reported directly, never via verdict helpers ──────────
 if [[ $((passes + fails)) -ne "$CASES" ]]; then
   printf '\n[FATAL] accounting: passes+fails (%d) != CASES (%d).\n' "$((passes + fails))" "$CASES" >&2
@@ -719,7 +763,7 @@ if [[ $((passes + fails)) -ne "$CASES" ]]; then
 fi
 
 # ── Anti-vacuity floor (ADR-193 #1) — reads the INDEPENDENT counter ──────────────────────────────
-PREFLIGHT_MIN_ASSERTIONS=79
+PREFLIGHT_MIN_ASSERTIONS=84
 if (( CASES < PREFLIGHT_MIN_ASSERTIONS )); then
   printf '\n[FATAL] anti-vacuity floor: only %d assertion(s) ran, expected >= %d.\n' \
     "$CASES" "$PREFLIGHT_MIN_ASSERTIONS" >&2

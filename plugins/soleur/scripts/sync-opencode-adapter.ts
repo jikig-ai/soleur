@@ -25,7 +25,7 @@
  * resolves the token at install time.
  */
 
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "fs";
+import { closeSync, constants as fsConstants, existsSync, fstatSync, mkdirSync, openSync, readdirSync, readFileSync, rmSync, writeFileSync } from "fs";
 import { dirname, join, relative, resolve } from "path";
 import { parse as parseYaml } from "yaml";
 import { pathToAgentId } from "../lib/agent-registry";
@@ -140,13 +140,14 @@ function guardTuples(root: string): GuardTuple[] {
   const hooks = objectValue(document["hooks"], "hooks.json hooks");
   const registrations = arrayValue(hooks["PreToolUse"], "hooks.json PreToolUse");
   const found = new Map<string, GuardTuple>();
+  const ordered: GuardTuple[] = [];
   for (const [index, value] of registrations.entries()) {
     const registration = objectValue(value, `PreToolUse[${index}]`);
     const commands = arrayValue(registration["hooks"], `PreToolUse[${index}].hooks`);
     for (const [hookIndex, hookValue] of commands.entries()) {
       const hook = objectValue(hookValue, `PreToolUse[${index}].hooks[${hookIndex}]`);
       const command = stringValue(hook["command"], `PreToolUse[${index}].hooks[${hookIndex}].command`);
-      const match = command.match(/hooks\/([a-z-]+)\.sh/);
+      const match = command.match(/hooks\/([a-z0-9-]+)\.sh/);
       if (match === null) throw new Error(`unsupported guard command: ${command}`);
       const id = match[1];
       if (ADAPTER_ABSENT_GUARD_IDS.has(id)) continue;
@@ -154,16 +155,14 @@ function guardTuples(root: string): GuardTuple[] {
         throw new Error(`unclassified PreToolUse guard requires an explicit adapter disposition: ${id}`);
       }
       if (found.has(id)) throw new Error(`duplicate guard registration: ${id}`);
-      found.set(id, { id, script: `hooks/${id}.sh` });
+      const tuple: GuardTuple = { id, script: `hooks/${id}.sh` };
+      found.set(id, tuple);
+      ordered.push(tuple);
     }
   }
   const missing = ADAPTER_GUARD_IDS.filter((id) => !found.has(id));
   if (missing.length > 0) throw new Error(`missing required guard registrations: ${missing.join(", ")}`);
-  return ADAPTER_GUARD_IDS.map((id) => {
-    const guard = found.get(id);
-    if (guard === undefined) throw new Error(`missing guard tuple: ${id}`);
-    return guard;
-  });
+  return ordered;
 }
 
 function agentClassifications(root: string): AgentClassification[] {
@@ -184,8 +183,19 @@ function agentClassifications(root: string): AgentClassification[] {
   return classifications;
 }
 
+function readRegularUtf8(path: string): string {
+  const fd = openSync(path, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK);
+  try {
+    const stat = fstatSync(fd);
+    if (!stat.isFile()) throw new Error(`Refusing non-regular file: ${path}`);
+    return readFileSync(fd, "utf-8");
+  } finally {
+    closeSync(fd);
+  }
+}
+
 function frontmatter(path: string): Record<string, unknown> {
-  const raw = readFileSync(path, "utf-8");
+  const raw = readRegularUtf8(path);
   const match = raw.match(/^---\n([\s\S]*?)\n---\n?/);
   if (!match) return {};
   try {
@@ -221,11 +231,14 @@ export function walkAgents(root: string): CanonicalAgent[] {
   const visit = (dir: string): void => {
     for (const entry of readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
       const full = join(dir, entry.name);
+      if (entry.isSymbolicLink()) {
+        throw new Error(`Refusing symbolic link in canonical agents tree: ${full}`);
+      }
       if (entry.isDirectory()) {
         visit(full);
         continue;
       }
-      if (!entry.name.endsWith(".md")) continue;
+      if (!entry.isFile() || !entry.name.endsWith(".md")) continue;
       const repoRelative = `agents/${relative(agentsDir, full).split("\\").join("/")}`;
       found.push({
         path: repoRelative,
@@ -447,10 +460,11 @@ function instructions(): string {
     "",
     "Top-level `execute` is separate from Bash capture. On `tool.execute.before`, the same fresh",
     "authority classifies `event.agent`: exact review identities receive structured `Tool.Error`",
-    "`RS-EXECUTE` before execution; unknown, malformed, invalid, or stale authority receives",
-    "`GUARD_RUN_FAILURE`. Verified main and known non-review execute behavior is unchanged.",
-    "JavaScript never enters Bash guards, nested tools retain independent hooks, and shell",
-    "`execute.before` remains capture-only for `input.workdir` and never throws into the real ask.",
+    "(wire `error.type`: `tool.execution` on OpenCode v2.6.6) `RS-EXECUTE` before execution; unknown,",
+    "malformed, invalid, or stale authority receives `GUARD_RUN_FAILURE`. Verified main and known",
+    "non-review execute behavior is unchanged. JavaScript never enters Bash guards, nested tools",
+    "retain independent hooks, and shell `execute.before` remains capture-only for `input.workdir`",
+    "and non-empty `input.command` (never throwing into the real ask).",
     "",
     "Enhanced review panels require `SEAT_GUARD_ACTIVE coverage=opencode-runtime` plus fresh direct",
     "shell `RS-PREFIX` and execute `RS-EXECUTE` evidence on the same exact head/config/authority/",
@@ -458,6 +472,11 @@ function instructions(): string {
     "unreadable, printed, reply-only, classifier-only, static-only, earlier-head, mismatched, or",
     "unsupported-seat evidence aborts before any seat. Direct export is filtered fail-closed and",
     "transiently inspected; only minimized evidence with an independent random ID is persisted.",
+    "The plugin writes its direct-host-registration `execute.before` attestation outside the",
+    "generator-owned `opencode/` tree at `${XDG_STATE_HOME:-$HOME/.local/state}/soleur/opencode-tool-surface-<hash>.json`",
+    "(overridable via `SOLEUR_OPENCODE_TOOL_SURFACE_FILE` and `seat-guard-preflight.sh --tool-surface-file`).",
+    "Outside `jikig-ai/soleur` (or on any vendored copy), enhanced preflight requires",
+    "`--expected-authority-digest <sha256>` or an independent `--authority-root`.",
     "",
     "Invalid or stale authority fails closed. Recovery is regenerate from a trusted canonical source,",
     "reinstall, restart OpenCode, then rerun enhanced preflight and both canaries. A vendored copy",
@@ -519,7 +538,8 @@ function instructions(): string {
     "idempotence check for an *installed* adapter: it reports `MISSING` for every path it expects",
     "and exits 1, so a correct removal is indistinguishable from a broken install. Verify by hand",
     "instead — the four paths above are absent, and a fresh OpenCode session no longer",
-    "re-injects the Soleur rule corpus or emits a `[soleur] guard-run-failure` line.",
+    "re-injects the Soleur rule corpus or emits a `[soleur] guard-run-failure` /",
+    "`[soleur] authority-invalid` line.",
     "",
   ].join("\n");
 }

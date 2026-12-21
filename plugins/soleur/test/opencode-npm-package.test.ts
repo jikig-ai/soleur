@@ -54,6 +54,12 @@ describe("@soleur/opencode npm package", () => {
     expect(installRun.status).toBe(0);
     expect(installRun.stdout).toContain("opencode-adapter installed into");
 
+    const selfCheck = spawnSync("node", [cli, "install", "--check", "--target", target], {
+      encoding: "utf-8",
+    });
+    expect(selfCheck.status).toBe(1);
+    expect(selfCheck.stderr).toContain("AUTHORITY-UNVERIFIED");
+
     const checkRun = spawnSync("node", [cli, "install", "--check", "--target", target, "--authority-root", CANONICAL_PLUGIN_ROOT], {
       encoding: "utf-8",
     });

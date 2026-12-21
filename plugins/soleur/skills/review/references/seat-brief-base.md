@@ -26,8 +26,8 @@ Copy everything under **Brief** below WHOLE into every review seat brief and eve
    ```
 
    The canary counts against the tool-call budget in item 4.
-   On OpenCode, also run the top-level execute canary with input `void 0`; the expected result is structured `Tool.Error` `RS-EXECUTE` with `executed:false`.
-   Both direct-export records must match this brief's head/config/authority/registry digests; missing, printed, reply-only, classifier-only, static-only, stale, earlier-head, or mismatched evidence aborts before any other work.
+   On OpenCode, also run the top-level execute canary with input `void 0`; the expected result is structured `Tool.Error` (wire `tool.execution` on OpenCode v2.6.6) `RS-EXECUTE` with `executed:false`.
+   On OpenCode, both lead-provided minimized direct-export records (`evidence_id` only, never raw session/call IDs or raw export) must match this brief's head/config/authority/registry digests; missing, printed, reply-only, classifier-only, static-only, stale, earlier-head, or mismatched evidence aborts with `SEAT <name> verdict=aborted reason=seat-guard-inactive` before any other work.
    An unsupported seat identity or an absent/rejected execute.before surface aborts with `SEAT <name> verdict=aborted reason=unsupported-seat`.
 2. **Credential-strip prefix** (ADR-339).
    Every Bash call after the canary starts with the exact prefix the `RS-PREFIX` deny quotes; no Bash call runs `gh`, `doppler` or `ssh`.
