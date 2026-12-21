@@ -84,22 +84,24 @@ export async function isCustomerInstallationBound(
   if (pending) return pending;
 
   const lookupPromise = (async (): Promise<CustomerBindingState> => {
-    const url = githubEgressUrl(
-      `https://api.github.com/app/installations/${installationId}`,
-      "github-app",
-    );
     const jwt = createAppJwt("customer");
     let response: Response;
     try {
-      response = await fetch(url, {
-        headers: {
-          Authorization: `Bearer ${jwt}`,
-          Accept: "application/vnd.github+json",
-          "X-GitHub-Api-Version": "2022-11-28",
+      response = await fetch(
+        githubEgressUrl(
+          `https://api.github.com/app/installations/${installationId}`,
+          "github-app",
+        ),
+        {
+          headers: {
+            Authorization: `Bearer ${jwt}`,
+            Accept: "application/vnd.github+json",
+            "X-GitHub-Api-Version": "2022-11-28",
+          },
+          redirect: "manual",
+          signal: AbortSignal.timeout(LOOKUP_TIMEOUT_MS),
         },
-        redirect: "manual",
-        signal: AbortSignal.timeout(LOOKUP_TIMEOUT_MS),
-      });
+      );
     } catch {
       return "unknown";
     }
