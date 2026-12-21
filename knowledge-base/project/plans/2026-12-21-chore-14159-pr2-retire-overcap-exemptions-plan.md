@@ -17,6 +17,61 @@ lane: cross-domain
 
 Spec lacks valid lane: — defaulted to cross-domain (TR2 fail-closed). There is no `spec.md` for this branch.
 
+## Enhancement Summary
+
+**Deepened on:** 2026-12-21. **Mode:** proportionate. This is a mechanical CI-manifest change, so the
+40-agent fan-out was skipped. The plan had already been reviewed by four seats against the live repo:
+architecture-strategist (replayed Phase 1 and the heavy step 4 in scratch), code-simplicity, and the CTO
+twice (once for rulings Q1-Q4, once on the devex lens).
+
+**Halt gates:**
+
+- 4.6 User-Brand Impact: pass (`none`, no sensitive path).
+- 4.7 Observability: pass. All 5 fields are present. The command passes `probe-verb-gate.sh`, finishes
+  instantly, and the expected output is the literal `0`. Today it prints `4`, as it should before the
+  change.
+- 4.8 PAT: no match.
+- 4.12 Scope Check: 1 unfenced section, no `unmapped` or `BLOCKED`.
+- Skipped, with reasons: 4.9 (no UI surface), 4.10 (no store or connection), 4.11 (no new guard; one
+  existing test's literals are re-pinned and one probe is deleted), 4.13 (no new autonomous task; one is
+  retired).
+
+**Live verification:**
+
+- PR #14263 is MERGED and its stat shows the probe files plus the `test-all.sh` registration.
+- #11556, #11679, #14252, #14478, #14480 and #7942 are OPEN. #12780 is CLOSED (recipe PR #13071).
+- Rule ids `hr-never-run-commands-with-unbounded-output`, `wg-after-marking-a-pr-ready-run-gh-pr-merge` and
+  `wg-use-closes-n-in-pr-body-not-title-to` exist in `AGENTS.md`.
+- Verify-the-negative pass:
+  - `regenerate-shard-manifest` appears in workflows only as comments (`ci.yml:1991`,
+    `infra-validation.yml:919`).
+  - The probe holds 0 `curl`, so the argv-bearer census is unaffected.
+  - The sweeper's open query (`sweep-followthroughs.sh:1094`) and closed query (`:1132`) both key on the
+    label.
+
+### Key Improvements (from plan review + deepen)
+
+1. Phase 1's exact expected stdout is now both the stop condition and the evidence (confirmed by a scratch
+   replay).
+2. One download feeds both the light and heavy generators, so both tables share one window and the
+   evidence loop stays clean. Every scratch `--write` carries `--manifest`, and the legs files are copied
+   before the gate runs.
+3. Added the 9323 `dx` PASS precondition (`b+c+d >= 1200000` ms; plan-time margin 146856 ms). The values
+   are read from the probe directly, because the test's failure output is cut at `head -3`. Prose figures
+   are now number-free.
+4. Corrected the header-churn expectations: `generated-at` is kept, the heavy legs file changes exactly
+   3 lines, the light legs file is byte-identical, and the heavy durations table's own headers stay stale on
+   purpose.
+5. Label removal moved before `gh pr ready`. Added hand-off comments on #14252 and #14478. The
+   single-commit AC was dropped because the repo squash-merges; the rule that remains is "never push a
+   half-Phase-2 head".
+
+### New Considerations Discovered
+
+- The full regen the probe prescribes is blocked: 6 drift-gate violations plus 2 new G2 breaches (#14478).
+- Three adjacent pre-existing defects are filed rather than folded in (#14480): the 9323 test's missing
+  durations edge, the runbook's step-4 header prose, and the stale `MIN_PROBES` floor.
+
 ## Overview
 
 This is PR 2 of #14159 (epic #11556). PR 1 (#14263, merged 2026-12-17) brought four corpus suites
