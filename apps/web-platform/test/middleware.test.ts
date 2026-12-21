@@ -264,7 +264,6 @@ const {
   mockRpc,
   mockFrom,
   mockReportEdgeSilentFallback,
-  mockCustomerWebhookPost,
   tcVersionRef,
 } = vi.hoisted(() => ({
   mockGetUser: vi.fn(),
@@ -272,7 +271,6 @@ const {
   mockRpc: vi.fn(),
   mockFrom: vi.fn(),
   mockReportEdgeSilentFallback: vi.fn(),
-  mockCustomerWebhookPost: vi.fn(),
   // Mutable so a single module instance can simulate a TC_VERSION BUMP between
   // requests: the middleware reads the live binding per request, so flipping
   // this ref mid-test reproduces a deploy-time bump without resetModules
@@ -301,10 +299,6 @@ vi.mock("@/lib/observability-edge", () => ({
   reportEdgeSilentFallback: mockReportEdgeSilentFallback,
 }));
 
-vi.mock("@/app/api/webhooks/github-customer/route", () => ({
-  POST: mockCustomerWebhookPost,
-}));
-
 vi.mock("@/lib/legal/tc-version", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/legal/tc-version")>();
   return {
@@ -316,7 +310,6 @@ vi.mock("@/lib/legal/tc-version", async (importOriginal) => {
 });
 
 import { middleware } from "@/middleware";
-import { POST as customerWebhookPost } from "@/app/api/webhooks/github-customer/route";
 
 const SUPABASE_URL = "https://example.supabase.co";
 const SUPABASE_ANON_KEY = "anon-key";

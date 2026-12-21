@@ -38,6 +38,7 @@ import Anthropic, { APIConnectionError } from "@anthropic-ai/sdk";
 import { inngest } from "@/server/inngest/client";
 import { getServiceClient } from "@/lib/supabase/service";
 import { createGitHubAppClient } from "@/server/github/app-client";
+import { assertCustomerInstallationBound } from "@/server/github/customer-bindings";
 import { resolveWorkspaceRepoMetadataForWorkspace } from "@/server/resolve-installation-id-for-workspace";
 import { assertWorkspaceBound } from "@/server/workspace-binding-gate";
 import type { FailureReason } from "@/lib/failure-reason";
@@ -384,6 +385,9 @@ export async function agentOnSpawnRequestedHandler({
       const install = metadata.github_installation_id;
       if (install === null) {
         throw new Error("agent-on-spawn: founder has no github_installation_id");
+      }
+      if (metadata.repo_url === null) {
+        await assertCustomerInstallationBound(install);
       }
       return install;
     });
