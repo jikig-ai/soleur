@@ -627,7 +627,7 @@ if (( EXTRACT_OK )); then
     echo '145 failure' > "$R/gh/runlist"; printf 'test (1/3)\tRun\t[FAIL] hs.test.sh row 3\n' > "$R/gh/log-145"
     full; ! ok_line && grep -qx 'READY_LANE red-on-main member=hs.test.sh: follow red-on-main-quarantine.md; ready waits for the quarantine or the fix on main' <<<"$VERDICT" \
       && ! grep -q 'host-slow\|branch-red' <<<"$VERDICT"
-    row "R46b a main=timeout member also named in main's failed ci.yml log -> red-on-main line, no host-slow line (red-on-main keeps precedence)" $?; fi
+    row "R46b a main=timeout member also named in main's failed CI run log -> red-on-main line, no host-slow line (red-on-main keeps precedence)" $?; fi
   if want R47; then mk_row r47
     lane_says $'RATCHET_LANE member=bo.test.sh tier=branch verdict=TIMEOUT seconds=699 load=2.18/16 overloaded=no main=pass\nRATCHET_LANE verdict=RED members=1 red=1 seconds=699 merge=ok' 1
     echo '146 success' > "$R/gh/runlist"

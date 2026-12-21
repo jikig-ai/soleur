@@ -4189,6 +4189,7 @@ a32_branch() {  # <table rows> — writes the scripts table and commits the stag
 }
 a32_run() {  # <load1> [ENV=val ...]
   local l="$1"; shift
+  assert_fixture_dir "$LOADF"; assert_fixture_dir "$A32_LOG"
   printf '%s 1.00 1.00 1/1 1\n' "$l" > "$LOADF"
   : > "$A32_LOG"; rm -f "$A32_LOG.skew"
   run_lane "$F" "$FD/members.txt" PATH="$FD/bin:$PATH" PREPUSH_LANE_LOADAVG_FILE="$LOADF" PREPUSH_LANE_CORES=16 \
@@ -4244,6 +4245,7 @@ A32_HINT="hint='host overloaded at the timeout: re-launch once with PREPUSH_LANE
 # R1 — rows 1, 15, the must-PASS non-canonical input, and row 14's normal-exit half. Both members time out on main too.
 # a.b-c_d.test.sh is dot-and-dash heavy and keyed by its run_suite label (the stub runner names it), run at 0.50/16.
 a32_fixture a32r1
+assert_fixture_dir "$F"
 g "$F" checkout -q main
 a32_file scripts/r1-host.test.sh 'echo SENTINEL-A32-R1-MAIN' 'echo SLOW-MARKER'
 a32_file scripts/a.b-c_d.test.sh 'echo SLOW-MARKER'
@@ -4601,6 +4603,7 @@ fi
 ASSERTED=$((ASSERTED + 1))
 # Discoverability (the plan's Observability test) and the single producer of the field the ready block reads at $NF.
 _a32_code="$TESTROOT/a32-lane-code.txt"
+assert_fixture_dir "$_a32_code"
 grep -v '^[[:space:]]*#' "$SUT" > "$_a32_code" || true
 if [[ "$(grep -c 'say "main-baseline=degraded reason=' "$SUT")" == 1 ]] \
    && [[ "$(grep -cE '[A-Za-z_]+=\$_mc([^A-Za-z0-9_]|$)' "$_a32_code")" == 1 ]] \
@@ -4618,6 +4621,7 @@ a32_file scripts/r9.test.sh "touch '$FD/main-started'" 'sleep 2' 'exit 0'
 a32_publish_main
 a32_file scripts/r9.test.sh 'echo b' 'echo SLOW-MARKER'
 a32_branch "scripts/r9.test.sh\t$A32_ROW\n"
+assert_fixture_dir "$LOADF"; assert_fixture_dir "$A32_LOG"
 printf '1.00 1.00 1.00 1/1 1\n' > "$LOADF"
 : > "$A32_LOG"
 LANE_OUT="$TESTROOT/lane-out.$((SEQ))"; SEQ=$((SEQ + 1))
