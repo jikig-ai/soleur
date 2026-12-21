@@ -113,9 +113,10 @@ case "$-" in
     ;;
 esac
 # Credential hygiene (#12867 PR 2, F28-F31; hygiene, not a boundary against whoever controls this environment): every
-# function imported from the environment is removed before any function runs (the lint prologue rule keeps the xtrace
-# refusal above, and it calls only builtins), core dumps are off, allexport is off, and no started child inherits a
-# Sentry token: the RO token stays a shell variable for the census reader subshell, the other Sentry names are unset.
+# imported function is removed on the first executable line after the xtrace refusal (the lint prologue rule keeps that
+# refusal first); one shadowing a builtin the sweep itself calls (compgen, unset, read) is not (CTO D6). Core dumps are
+# off, allexport is off, and no started child inherits a Sentry token: the RO token stays a shell variable for the
+# census reader subshell, the other Sentry names are unset.
 while IFS= read -r _f; do unset -f -- "$_f"; done < <(compgen -A function)
 ulimit -c 0 2> /dev/null
 set +a; export -n SENTRY_ISSUE_RO_TOKEN 2> /dev/null; unset SENTRY_ISSUE_RW_TOKEN SENTRY_AUTH_TOKEN SENTRY_API_TOKEN SENTRY_ACTIONS_RO_TOKEN
@@ -128,8 +129,9 @@ unset JFP_RETRY_SLEEP
 JFP_RETRY_SLEEP=1
 ONLY_ITEM=""   # an inherited value must never filter a production run (F33)
 if [[ "${JFP_TEST:-}" == 1 ]]; then
+  # the other four Sentry names were unset by the hygiene line above, before any read (CTO D5)
   for _n in BETTERSTACK_QUERY_PASSWORD BS_TOKEN BETTERSTACK_API_TOKEN_READONLY CF_API_TOKEN_TUNNEL_READ CF_API_TOKEN \
-    SENTRY_ISSUE_RO_TOKEN SENTRY_ISSUE_RW_TOKEN SENTRY_AUTH_TOKEN SENTRY_API_TOKEN SENTRY_ACTIONS_RO_TOKEN; do
+    SENTRY_ISSUE_RO_TOKEN; do
     case "${!_n:-fixture-}" in
       fixture-*) ;;
       *) printf '[FATAL] jump-flip-preflight: the JFP_TEST seam refuses a live-looking credential (%s)\n' "$_n" >&2; exit 78 ;;
@@ -966,8 +968,10 @@ _census_two() { # <live count> <tunnel-connections JSON line>
   local out rc=0 cause
   out="$(_census_sent_id "$LIVE_SERVER")" || rc=$?
   [[ "$rc" != 3 ]] || { unv "identity reader unavailable (guard lib _bhrg_cg_sent_id)"; return; }
+  [[ "$rc" != 78 ]] || { unv "identity reader refused: xtrace or allexport on after loading the guard lib"; return; }
   if [[ "$rc" != 0 || "$out" == unread ]]; then
-    cause="$(grep -oE 'cause=[A-Za-z0-9_]+' "$TMPD/census_sent.err" 2> /dev/null | head -n 1)" || cause=""
+    cause="$(grep -m 1 -oE 'cause=[A-Za-z0-9_]+' "$TMPD/census_sent.err" 2> /dev/null)" || cause=""
+    cause="${cause%%$'\n'*}"
     unv "bastion identity read failed ${cause:-cause=unknown}"
     return
   fi
@@ -1002,8 +1006,9 @@ _census_sent_id() { # <server id>: _bhrg_cg_sent_id's stdout (its stderr to $TMP
     export TMPDIR="$TMPD" HOME="$TMPD"         # the lib's temp body in the trap-cleaned dir; jq loads no ~/.jq (F27)
     source "$lib" > /dev/null 2>&1             # its status is the lib's last statement: judged by declare -F below
     declare -F _bhrg_cg_sent_id > /dev/null || exit 3
-    case $- in *x*) exit 78 ;; esac            # F29: re-check xtrace once foreign code is loaded
-    SENTRY_ACTIONS_RO_TOKEN="$_ro"; unset _ro  # bound last, a plain assignment, never exported (never the prefix form)
+    case $- in *x*|*a*) exit 78 ;; esac        # F29: re-check xtrace and allexport once foreign code is loaded
+    SENTRY_ACTIONS_RO_TOKEN="$_ro"; unset _ro  # bound last, a plain assignment, never the prefix form
+    export -n SENTRY_ACTIONS_RO_TOKEN          # a lib that marked the name for export cannot export the value
     _bhrg_cg_sent_id "$sid"
   ) 2> "$TMPD/census_sent.err"
 }
@@ -1263,7 +1268,7 @@ PY
     web_n="$(tr ',' '\n' <<< "$holders_csv" | grep -cvx bastion)"
     (( web_n <= 1 )) || { bad "committed tunnel_connector_holders=$holders_csv at main=${MAIN_SHA:0:10} name more than one web host (variables.tf validation)"; return; }
     [[ "$lock_n" == 2 && ",$holders_csv," == *,bastion,* && ",$holders_csv," == *,web-2,* ]] \
-      || { bad "committed tunnel_connector_holders=$holders_csv at main=${MAIN_SHA:0:10}, want web-2"; return; }
+      || { bad "committed tunnel_connector_holders=$holders_csv at main=${MAIN_SHA:0:10}, want bastion,web-2"; return; }
   elif [[ "$holders_csv" != web-2 ]]; then
     bad "committed tunnel_connector_holders=$holders_csv at main=${MAIN_SHA:0:10}, want web-2"
     return

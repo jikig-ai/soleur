@@ -1972,7 +1972,31 @@ crow "F2 holders name two web hosts" bad "committed tunnel_connector_holders=web
   m_two_vtf 2 '["web-2", "web-3"]'
 crow "F3 three holders with two web hosts" bad "committed tunnel_connector_holders=bastion,web-2,web-3 at main=@MAIN@ name more than one web host (variables.tf validation)" 0 \
   m_two_vtf 3 '["bastion", "web-2", "web-3"]'
-crow "F4 holders bastion and web-3" bad "committed tunnel_connector_holders=bastion,web-3 at main=@MAIN@, want web-2" 0 m_two_vtf 2 '["bastion", "web-3"]'
+crow "F4 holders bastion and web-3" bad "committed tunnel_connector_holders=bastion,web-3 at main=@MAIN@, want bastion,web-2" 0 m_two_vtf 2 '["bastion", "web-3"]'
+# R1 (review structural S1): the two-holder branch is reached only from lock_n == 2; with committed {web-2} the n=1
+# branch judges the same two live connectors (the bastion's identity is readable) and never attributes them
+crow "R1 committed web-2 only, two live connectors including the bastion's identity" bad \
+  "live=2 expected=1 holder=web-2 main=@MAIN@ client_ids=$CB,$CC" 0 m_two_vtf 1 '["web-2"]'
+# R2 (review TD-1): the prefix twin in the second position
+crow "R2 a prefix twin of the bastion id is live in the second position" bad \
+  "bastion_sent_id_not_live sent=b0000000 sent_at=2026-12-10T09:00:00Z live=c0000000,b0000000 opened_at=2026-12-10T07:00:00Z,2026-12-10T08:00:00Z server=4242" 1 \
+  cf_two "$CC" 2026-12-10T07:00:00Z "$CT" 2026-12-10T08:00:00Z
+# R3 (review DI-1/TD): a live connector opened in the same second as the send is not after it (F19 is strict)
+crow "R3 a live connector opened in the same second as the send" bad \
+  "bastion_sent_id_not_live sent=d0000000 sent_at=2026-12-10T09:00:00Z live=b0000000,c0000000 opened_at=2026-12-10T08:00:00Z,2026-12-10T09:00:00Z server=4242" 1 \
+  eval 'm_ser "$(srow 2026-12-10T09:00:00+00:00 4242 "connector_id=$CD")"; cf_two "$CB" 2026-12-10T08:00:00Z "$CC" 2026-12-10T09:00:00Z'
+# R4, R5 (review TD-2): with two faults the earlier F4 verdict wins over the missing token
+crow "R4 three live connectors and no SENTRY_ISSUE_RO_TOKEN" bad \
+  "live=3 expected=2 holders=bastion,web-2 main=@MAIN@ client_ids=b0000000,c0000000,d0000000 opened_at=2026-12-10T08:00:00Z,2026-12-10T07:00:00Z,2026-12-10T06:00:00Z" 0 \
+  eval 'm_touch no_sentry_cred; cf_conns "$(conn "$CB" 2026-12-10T08:00:00Z)" "$(conn "$CC" 2026-12-10T07:00:00Z)" "$(conn "$CD" 2026-12-10T06:00:00Z)"'
+crow "R5 the latest replace did not report READY and no SENTRY_ISSUE_RO_TOKEN" bad "bastion_replace_not_ready run=9901 (bastion-host.md: Recovering a failed replace)" 0 \
+  eval 'm_touch no_sentry_cred; fx "$A/jobs/7901/logs" "2026-12-07T09:20:00.0000000Z ##[error]bastion-boot-verify: TIMEOUT soleur-bastion did not report fresh_boot_ready"'
+# R6, R7 (review security S1 / CQ-1): a guard lib that turns on allexport, or marks the bound name for export, cannot
+# export the token to the reader's children
+crow "R6 the guard lib turns on allexport" unverified "identity reader refused: xtrace or allexport on after loading the guard lib" 0 \
+  m_lib "set -a; _bhrg_cg_sent_id() { printf '%s\\n' '$CB 1796893200'; }"
+crow "R7 must-PASS the guard lib marks SENTRY_ACTIONS_RO_TOKEN for export; the reader's child does not see it" ok "$CENSUS2_OK" 0 \
+  m_lib "export SENTRY_ACTIONS_RO_TOKEN; _bhrg_cg_sent_id() { if env | grep -q '^SENTRY_ACTIONS_RO_TOKEN='; then echo LEAK; else printf '%s\\n' '$CB 1796893200'; fi; }"
 crow "P1 must-PASS non-canonical (bastion first, lock comments, connectors listed bastion-second)" ok "$CENSUS2_OK" 1 \
   eval 'm_two_vtf 2 "[\"bastion\", \"web-2\"]"; m_cf_lock "$(printf "# fixture lock\n# holders: bastion and web-2\ntunnel_connector_holders 2")"; cf_two "$CC" 2026-12-10T07:00:00Z "$CB" 2026-12-10T08:00:00Z'
 crow "P2 must-PASS the J-log read fails after READY (READY_RUN, not LIVE_ST)" ok "$CENSUS2_OK" 1 \
@@ -1994,8 +2018,10 @@ OUT="$(env -i PATH="$STUB_SLEEP:$STUB:/usr/bin:/bin" HOME="$WORK" JFP_ONLY_ITEM=
   "$BASH" "$SUT" --act jb2-merge --jb2-pr 600 2> "$FX/err")"
 eq "census2 T1: without JFP_TEST=1 the item filter is ignored (every jb2-merge item emits)" "$(items)/$([[ -s "$FX/curl_refused" ]] && echo refused || echo clean)" "$JB2_ITEMS/clean"
 # T2, T2b (F32): the JFP_TEST seam refuses a live-looking credential or a doppler run before any read
-fresh two; m_env SENTRY_ISSUE_RO_TOKEN=live-looking-not-a-secret; act_run jb2-merge
-eq "census2 T2: JFP_TEST=1 with a live-looking SENTRY_ISSUE_RO_TOKEN exits 78, prints nothing, calls no stub" "$RC/$OUT/$(stubcalls)" "78//none"
+for t2_name in SENTRY_ISSUE_RO_TOKEN BETTERSTACK_QUERY_PASSWORD BS_TOKEN BETTERSTACK_API_TOKEN_READONLY CF_API_TOKEN_TUNNEL_READ CF_API_TOKEN; do
+  fresh two; m_env "$t2_name=live-looking-not-a-secret"; act_run jb2-merge
+  eq "census2 T2: JFP_TEST=1 with a live-looking $t2_name exits 78, prints nothing, calls no stub" "$RC/$OUT/$(stubcalls)/$(grep -c "($t2_name)" "$FX/err")" "78//none/1"
+done
 fresh two; m_env DOPPLER_ENVIRONMENT=prd; act_run jb2-merge
 eq "census2 T2b: JFP_TEST=1 under a doppler run (DOPPLER_ENVIRONMENT set) exits 78, prints nothing, calls no stub" "$RC/$OUT/$(stubcalls)" "78//none"
 
@@ -2265,7 +2291,7 @@ ok "zero_drift parity mutant: with that exclude only in a dead heredoc, the scop
   "$([[ "$(zd_excl "$ZD_MUT")" != "$zd_wf" ]]; echo $?)"
 
 echo
-MIN_CASES=726
+MIN_CASES=752
 if [[ "$cases" -lt "$MIN_CASES" ]]; then
   printf 'jump-flip-preflight: FAIL (only %d assertions; floor %d)\n' "$cases" "$MIN_CASES" >&2
   exit 1
