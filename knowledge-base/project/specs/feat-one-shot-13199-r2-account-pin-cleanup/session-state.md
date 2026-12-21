@@ -33,3 +33,8 @@ cto_spawns=2
 - constraint: Keep the guards that REJECT the legacy account, cla-evidence variables.tf, factory-orchestrator FORBIDDEN_LEGACY_ACCOUNT_ID, the tftest fixtures.
 - constraint: This PR must NOT close 13199, use Ref, never Closes.
 - constraint: Later items, T+30 deletions and P7, do not start yet.
+
+## Review / QA / Compound (2026-12-21)
+- Review: 7-seat panel at 7af842397f (0 P1, 0 P2, 19 P3; fixed in 95659fd513), fix-round 1 (test-design, code-quality: 0/0/5, fixed in 5a56c134f5). Review-Evidence comment 7909520408, format ok.
+- QA: skipped (Test Scenarios are prose; covered by the r2-state-move suite, GREEN, mutation-proven).
+- Compound: learning 2026-12-21-a-repinned-validator-changes-only-the-modes-that-read-its-verdict.md; filed #14485 (review evidence block, unexported CLAUDE_PLUGIN_ROOT). Archival deferred to ship Phase 6.45 (ship Phase 6 reads decision-challenges.md from this live dir). After archival, task 7.1 reads epic-13199-body.md from the archived spec path.
