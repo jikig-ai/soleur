@@ -38,6 +38,7 @@ The operator settled the singleton scope and descoped the original attachment `f
 ## Correction checks (2026-12-21)
 
 - `python3 scripts/lint-infra-no-human-steps.py --changed --base origin/main`: **pass**, five scanned files, no ignore region added.
+- `node apps/web-platform/scripts/lint-fixture-content.mjs knowledge-base/project/learnings/workflow-issues/2026-12-19-web1-replacement-planning-recovery.md`: **pass** (fixed real-looking email addresses flagged by `secret-scan` on `d847a93b92`).
 - `bun test plugins/soleur/test/preflight-discoverability-test.test.ts`: **179 pass, 0 fail**, 1197 expectations.
 - Guard Contract: **pass**, three guards. Technical-ruling gate: **pass**, 49 rows examined.
 - Frontmatter assertions: **pass** (`issue: 14081`, expected refs, no `closes`, `single-user incident`, CPO sign-off required). Workflow YAML parse: **123 files passed**.
