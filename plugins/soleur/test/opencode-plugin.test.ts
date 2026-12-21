@@ -2201,6 +2201,28 @@ describe("opencode plugin — live registry authority (RED)", () => {
       }
       expect(listCalls).toBe(2);
       expectStructuredToolError(execError, "RS-EXECUTE");
+
+      // OpenCode v2.6.x strips `unset ...; export ...;` from permission.evaluate resources;
+      // correlated input.command from tool.execute.before preserves the full prefixed command.
+      const fullPrefixed = "unset GH_TOKEN; export HOME=/dev/null/soleur-seat; pwd";
+      const prefixedPerm: PermissionEvaluateEvent = {
+        action: "shell",
+        resources: ["pwd"],
+        agent: "engineering/review/code-simplicity-reviewer",
+        source: { type: "tool", id: "c3", messageID: "m1" },
+        effect: "allow",
+      };
+      await handlers["tool:execute.before"]({
+        tool: "shell",
+        id: "c3",
+        messageID: "m1",
+        agent: "engineering/review/code-simplicity-reviewer",
+        input: { command: fullPrefixed },
+      });
+      await handlers["permission:evaluate"](prefixedPerm);
+      expect(listCalls).toBe(3);
+      const lastEnvelope = JSON.parse(runs[runs.length - 1].stdin) as { tool_input: { command: string } };
+      expect(lastEnvelope.tool_input.command).toBe(fullPrefixed);
     } finally {
       if (priorSurface === undefined) {
         delete process.env["SOLEUR_OPENCODE_TOOL_SURFACE_FILE"];

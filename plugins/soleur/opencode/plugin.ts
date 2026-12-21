@@ -1062,7 +1062,7 @@ export function createSetup(
   registryReader?: RegistryReader,
 ): (ctx: SetupContext) => Promise<void> {
   const sessions = new Map<string, SessionState>();
-  const calls = new Map<string, WorkdirCapture>();
+  const calls = new Map<string, { readonly workdir: WorkdirCapture; readonly command?: string }>();
   let freshnessNotice: string | undefined;
 
   /** Wire-controlled text before it goes into a TSV line: no C0/C1, no line/paragraph separators. */
@@ -1093,7 +1093,7 @@ export function createSetup(
   };
 
   /** Record a capture, keeping the map bounded. Write-once keys: no recency re-ordering. */
-  const recordCall = (key: string, capture: WorkdirCapture): void => {
+  const recordCall = (key: string, capture: { readonly workdir: WorkdirCapture; readonly command?: string }): void => {
     calls.set(key, capture);
     while (calls.size > MAX_CALLS) {
       const oldest = calls.keys().next();
@@ -1143,7 +1143,9 @@ export function createSetup(
      */
     const decisionCwd = (
       event: PermissionEvaluateEvent,
-    ): { kind: "decide"; cwd: string } | { kind: "unusable"; raw: string; message: string } => {
+    ):
+      | { kind: "decide"; cwd: string; command?: string }
+      | { kind: "unusable"; raw: string; message: string; command?: string } => {
       const source = event.source;
       const id = source?.id;
       const idText = typeof id === "string" && id !== "" ? field(id) : "absent";
@@ -1167,8 +1169,8 @@ export function createSetup(
         );
         return { kind: "decide", cwd: sessionCwd };
       }
-      const capture = calls.get(callKey(source.messageID as string, id as string));
-      if (capture === undefined) {
+      const captured = calls.get(callKey(source.messageID as string, id as string));
+      if (captured === undefined) {
         announce(
           "workdir-uncorrelated",
           `id=${idText}\tcause=no-capture`,
@@ -1176,10 +1178,11 @@ export function createSetup(
         );
         return { kind: "decide", cwd: sessionCwd };
       }
-      if (capture.kind === "absent") return { kind: "decide", cwd: sessionCwd };
+      const { workdir: capture, command } = captured;
+      if (capture.kind === "absent") return { kind: "decide", cwd: sessionCwd, ...(command === undefined ? {} : { command }) };
       if (capture.kind === "usable") {
         write(`soleur-opencode\tworkdir-correlated\tcwd=${field(capture.path)}`);
-        return { kind: "decide", cwd: capture.path };
+        return { kind: "decide", cwd: capture.path, ...(command === undefined ? {} : { command }) };
       }
       announce(
         "workdir-unusable",
@@ -1190,6 +1193,7 @@ export function createSetup(
         kind: "unusable",
         raw: capture.raw,
         message: `Soleur: this shell call asked for \`${capture.raw}\`, which is not a usable directory, so it could not be checked against the directory it asked for — the guards ran against the session directory and declined. Re-issue it without \`workdir\` to be checked here, or create that directory first.`,
+        ...(command === undefined ? {} : { command }),
       };
     };
 
@@ -1245,10 +1249,11 @@ export function createSetup(
       // there would lose the workdir before the decision that needs it.
       if (typeof action !== "string" || !decidesBash(action)) return;
       const target = decisionCwd(event);
+      const resources = target.command !== undefined ? [target.command] : (event.resources ?? []);
       if (target.kind === "decide") {
         applyDecision(
           event,
-          decidePermission(action, event.resources ?? [], target.cwd, runner, pluginRoot, {
+          decidePermission(action, resources, target.cwd, runner, pluginRoot, {
             agent: event.agent,
             authorityReader,
             registryReader: activeRegistryReader,
@@ -1263,7 +1268,7 @@ export function createSetup(
       // arriving `deny` is still never relaxed into that prompt.
       applyDecision(
         event,
-        decidePermission(action, event.resources ?? [], sessionCwd, runner, pluginRoot, {
+        decidePermission(action, resources, sessionCwd, runner, pluginRoot, {
           agent: event.agent,
           authorityReader,
           registryReader: activeRegistryReader,
@@ -1306,7 +1311,14 @@ export function createSetup(
           );
           return;
         }
-        recordCall(callKey(event.messageID, id), resolveWorkdir(event.input, sessionCwd));
+        const rawCommand =
+          event.input !== null && typeof event.input === "object" && !Array.isArray(event.input)
+            ? (event.input as Record<string, unknown>)["command"]
+            : undefined;
+        recordCall(callKey(event.messageID, id), {
+          workdir: resolveWorkdir(event.input, sessionCwd),
+          ...(typeof rawCommand === "string" ? { command: rawCommand } : {}),
+        });
       } catch (error) {
         // Containment for the "never throw" promise: with total helpers this is unreachable, and it
         // must stay that way rather than becoming the one path that preempts the real ask.
