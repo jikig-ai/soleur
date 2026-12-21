@@ -14,6 +14,11 @@ Rulings: `knowledge-base/project/specs/feat-one-shot-14462-ratchet-lane-host-slo
 - 2.1 `scripts/pre-push-ratchet-lane.test.sh`: add Arm 32 (Guard 1 rows 1-19 + harness rows, at most 12 lane runs,
   content-keyed shim logging `$PWD` and argv, `A32_FAIL_MAIN_ADD` / `A32_KILL_MAIN_ADD` switches, measured row
   466423 ms).
+  Follow the plan's run-to-row map (Phase 4.1) exactly: R1 rows 1+15+harness (all soft, exact `host_slow=`);
+  R2 row 9 alone; R3 rows 2, 3, 4, 10, 11, 12 (one RED run); R4 row 5 (two measured members); R5 rows 6+16+18;
+  R6 row 19; R7 row 7 (measured member, load 32.00); R8 rows 8+13; R9 row 14 (TERM with a handshake file);
+  R10 row 17 (`A32_KILL_MAIN_ADD`, TERM right after the add); R11 the always-124 harness check (member `*-to.sh`).
+  Pair every absence assertion with a positive control. Row 13 is a source pin, not a behaviour mutant.
 - 2.2 Arm 30: re-baseline row 9 (600 + COND 1800 → 1527 / 1089). Add the per-export 3x rows and the COND-cap row
   (Guard 2).
 - 2.3 `plugins/soleur/test/ready-ratchet-lane-fence.test.sh`: add R42-R50 + R46b, plus GU32 and up.

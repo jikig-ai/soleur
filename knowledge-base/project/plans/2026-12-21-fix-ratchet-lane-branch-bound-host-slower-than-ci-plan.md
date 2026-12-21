@@ -14,6 +14,30 @@ lane: cross-domain
 
 Spec lacks valid lane: — defaulted to cross-domain (TR2 fail-closed). This branch has no spec.md.
 
+## Enhancement Summary
+
+**Deepened on:** 2026-12-21. **Passes run:** verify-negative (sonnet), test-design-reviewer, on top of the plan-time
+advisor, sharp-edges, architecture-strategist, code-simplicity and CTO devex reviews. The full "every agent" fan-out
+was scoped down to these targeted passes. The plan changes one shell lane and its docs, so most domain agents had
+nothing to review.
+
+**Key improvements:**
+
+1. Guard 1 now has an explicit run-to-row map (11 lane runs). Rows share a run only when no verdict can hide
+   another: row 9 runs alone, rows 7 and 8+13 are split by load file, and the all-soft run R1 asserts the exact
+   `host_slow=` count.
+2. Row 17's mutant is now really killed: the shim sends TERM straight after `worktree add`, so the state is never
+   `failed`. A failed add would prune anyway and hide the mutant.
+3. Row 13 is pinned by source (one `main_baseline` call site, in the branch loop). The fast loop runs before
+   `BB_MEASURED` is set, so a behavioural mutant cannot tell it apart.
+4. Every absence assertion now has a positive control in the same run. The harness member is named `*-to.sh`, so
+   the always-124 harness mutant fails row 2 for the right reason (`main=timeout`).
+5. Verify-negative confirmed all 9 claims about existing code (bound formula, `MEMBER_TIMEOUT_EXPLICIT`, `TL_OVER`,
+   tally counters, verdict exit codes, `cleanup`/`SCRATCH_OWNED`, `retain_log` naming, `members()` and R35).
+
+**Precedent:** the scratch worktree's `SCRATCH_OWNED` lifecycle in `cleanup()` is the model for `MAIN_WT_STATE`
+(set before the add, removed and pruned on every exit).
+
 ## Overview
 
 The local ratchet lane (`scripts/pre-push-ratchet-lane.sh`) gives each branch-tier member a bound derived from its
@@ -233,9 +257,28 @@ tests' source of truth.
    row can tell a scratch dispatch from a main dispatch. The branch copy of a suite prints the marker. The main copy
    (committed on the fixture's `origin/main`) prints it or not, per row. Arm 3 builds this fixture shape (a fixture
    repo with an `origin` whose `main` differs from the branch); reuse its helpers. The measured row is
-   `466423 ms`, so the default-bound `BB_BOUND` is 699 and differs from `MEMBER_TIMEOUT` (300) (row 12). Combine
-   rows that only read the receipt into multi-member runs: rows 7 + 8 + 13 in one run (an overloaded member, an
-   unmeasured member, a fast member), and rows 1 + 9 + 15 + the non-canonical harness member in another.
+   `466423 ms`, so the default-bound `BB_BOUND` is 699 and differs from `MEMBER_TIMEOUT` (300) (row 12). Rows share
+   a run only when no member's verdict can hide another's: one load file per run, and at most one deliberately hard
+   member per soft-verdict run. The run-to-row map below is the contract, and the deepen-plan test-design review
+   derived it:
+
+   | Run | Rows | Load | Shape and positive controls |
+   |---|---|---|---|
+   | R1 | 1, 15, harness must-PASS | 1.00/16 | Every member soft: verdict UNMEASURED, exit 3, `host_slow=<exact member count>`. Two different retained paths per member. A shim line with `$PWD` ending `main-baseline` exists |
+   | R2 | 9 | 1.00/16 | Member A `main=timeout` (soft), then member B killed at the flat 300 s bound (no row), nothing else hard. B's line ends `overloaded=no` with no `main=`, verdict RED exit 1 |
+   | R3 | 2, 3, 4, 10, 11, 12 | 1.00/16 | One RED run, each row read from its own member's `main=` field (`pass`, `absent`, `red`, ...). Row 12 compares the main dispatch bound with the branch dispatch bound (699) |
+   | R4 | 5 | 1.00/16 | Two measured TIMEOUT members with `A32_FAIL_MAIN_ADD=1`: exactly one comparison add line in the shim log, one `main-baseline=degraded` line, `main=unavailable` on both members |
+   | R5 | 6, 16, 18 | 1.00/16 | `PREPUSH_LANE_BUDGET=600`. Member A (on main) → `main=unchecked` and the `budget=exceeded` line. Member B (added on the branch, dispatched first) → `main=absent` field. Verdict ABORT `retry=load` |
+   | R6 | 19 | 1.00/16 | `PREPUSH_LANE_BUDGET=1000` → `main=unchecked` |
+   | R7 | 7 | 32.00/16 | One MEASURED member killed overloaded: line ends `overloaded=yes`, no `main=`, exactly one shim line for its path |
+   | R8 | 8, 13 | 1.00/16 | An unmeasured branch member and a fast member, both killed: no `main=`, no main dispatch. The positive control is one branch/fast dispatch line each, with `verdict=TIMEOUT … overloaded=no` as the last fields. Row 13 is also pinned by source (below) |
+   | R9 | 14 (TERM) | 1.00/16 | Handshake: the main copy touches a file and sleeps. The test sends TERM only once that file exists, then asserts no `main-baseline` worktree or registration remains. The normal-exit half of row 14 rides on R1 |
+   | R10 | 17 | 1.00/16 | `A32_KILL_MAIN_ADD=1`: the shim runs the add, then sends `kill -TERM "$PPID"`, so the state stays `attempted` and never reaches `failed`. Assert no `.git/worktrees/main-baseline*` entry remains |
+   | R11 | harness RED | 1.00/16 | R3's row-2 member under Arm 27's always-124 shim (member named `*-to.sh`, so it really times out) must show `main=timeout`, so row 2 goes RED for the right reason |
+
+   Each run costs about 3 s, so 11 runs fit inside Phase 4.4's 40 s growth cap with little to spare. Row 15's
+   mutant can survive if the two `retain_log` calls land in different seconds. That gives a false pass, never a
+   false red, and is accepted.
 2. **Arm 30: every Guard 2 row lives here** (bound rows only read `a30_bound` and never kill a member). Row 9 becomes
    `PREPUSH_LANE_MEMBER_TIMEOUT=600 PREPUSH_LANE_CONDITIONAL_TIMEOUT=1800`: it asserts e-509 → 1527 (3 x 509) and
    e-row → 1089 (3 x 363), and its label names #14462. Row 12 (explicit 300 equals the default → 545) stays as it is:
@@ -413,24 +456,27 @@ the counters: the budget-ABORT `retry=load` predicate and the UNMEASURED predica
 | 2 | Classify every comparison as `timeout` (ignore main's rc) | RED — row "branch-only slowdown: main copy finishes → `main=pass`, verdict RED, exit 1" fails |
 | 3 | Treat a missing main file as `timeout`/soft | RED — row "suite added on the branch → `main=absent`, RED" fails |
 | 4 | Map a main rc 1 to `timeout` | RED — row "main copy exits 1 → `main=red`, RED" fails |
-| 5 | Make a failed `worktree add` soft (`unchecked`) | RED — row "the shim fails the comparison's `worktree add` (`A32_FAIL_MAIN_ADD=1`) → `main=unavailable`, `main-baseline=degraded reason=worktree-add` printed once, RED" fails |
+| 5 | Make a failed `worktree add` soft (`unchecked`), or retry a failed add for the next member | RED — run R4 "two measured TIMEOUT members, the shim fails the comparison's `worktree add` (`A32_FAIL_MAIN_ADD=1`) → one add line in the shim log, one `main-baseline=degraded reason=worktree-add` line, `main=unavailable` on both, RED" fails |
 | 6 | Skip the budget check (run the comparison regardless) | RED — row "`PREPUSH_LANE_BUDGET=600` (non-default, so the bound is min(900, 1398) = 900; 600 < 900 + 300) → `main=unchecked`, `RATCHET_LANE budget=exceeded cap=` printed, `verdict=ABORT … reason=budget-exceeded retry=load`, exit 2, and the shim log has no main dispatch line" fails. Run the "remaining ≥ bound" rows at the default budget |
-| 7 | Run the comparison on an `overloaded=yes` TIMEOUT (the guard's own dispatch predicate widened) | RED — row "load 32.00/16 → member line ends `overloaded=yes` with no `main=`, exactly one shim line for the path" fails |
+| 7 | Run the comparison on an `overloaded=yes` TIMEOUT (the guard's own dispatch predicate widened) | RED — run R7 "a MEASURED member killed at load 32.00/16 → line ends `overloaded=yes` with no `main=`, exactly one shim line for the path" fails. The member must be measured, or the `BB_MEASURED` check would hide the mutant |
 | 8 | Run the comparison for an unmeasured (flat 300 s) member | RED — row "no table row → TIMEOUT stays RED with no `main=` field and no main dispatch" fails |
 | 9 | Reorder: move the `_mc=""` reset out of the branch loop (before it), or pass the global `MB_CLASS` instead of `_mc` (stale lifetime) | RED — row "member A (branch) `main=timeout`, then member B a later branch member killed at the flat bound → B is hard RED with no `main=`" fails (observes B's classification inside the window where A's value is live) |
 | 10 | Second member after a compliant first: stop comparing after the first qualifying member | RED — row "two measured branch members both killed; A's main times out, B's main passes → A `main=timeout`, B `main=pass`, RED, and two main dispatch lines" fails |
 | 11 | Comparison runs `$SCRATCH` instead of `$MAIN_WT` | RED — row 2 fails: the scratch copy prints the marker, so `main=timeout` appears where `main=pass` is required. The shim's `$PWD` field must name `main-baseline` |
 | 12 | Comparison runs under `MEMBER_TIMEOUT` instead of `BB_BOUND` | RED — row "the main dispatch shim line carries the same bound as the branch dispatch: 699" fails. Arm 32's fixture row is `466423 ms`, so the default-bound `BB_BOUND` (699) differs from `MEMBER_TIMEOUT` (300) and the mutant cannot survive |
-| 13 | Call `main_baseline` from the fast/conditional loop too | RED — row "a fast member TIMEOUT at load 1.00/16 → RED, no `main=`, no main dispatch" fails |
+| 13 | Call `main_baseline` from the fast/conditional loop too | RED — a source pin: exactly one `main_baseline` call site in the lane, inside the branch-touched loop (before `__DISPATCH_BLOCK_END__`, after the `branch_bound "$bf"` call). The behaviour row in run R8 is the positive control: a fast member killed at 1.00/16 shows no `main=` and no main dispatch. A behavioural mutant alone is ill-defined, because the fast loop runs before `BB_MEASURED` is ever set |
 | 14 | Delete the `MAIN_WT` arm of `cleanup()` | RED — row "after a run that created the comparison worktree, `git -C <fixture> worktree list --porcelain` names no `main-baseline` path and its registration is pruned" fails; same check after a TERM-signalled run |
 | 15 | Retain the main log under `$bname` (the branch log's name) | RED — row "a `main=timeout` member prints two `retained-log=` lines with two DIFFERENT existing paths, one holding the main copy's sentinel and one the branch copy's" fails |
 | 16 | Drop the caller's `budget=exceeded` say line on the `unchecked` break | RED — row 6 also asserts `RATCHET_LANE budget=exceeded cap=` is printed |
-| 17 | Set `MAIN_WT_STATE=attempted` only after a successful add (or drop the post-`rm -rf` prune) | RED — row "the shim exits 124 on the comparison's `worktree add` AFTER running it (git registered the worktree) → `main=unavailable`, and after exit `git worktree list --porcelain` names no `main-baseline` and `.git/worktrees/` holds no `main-baseline*` entry" fails |
+| 17 | Set `MAIN_WT_STATE=attempted` only after a successful add (or drop the post-`rm -rf` prune) | RED — run R10 "the shim runs the comparison's `worktree add` and then sends `kill -TERM $PPID` (`A32_KILL_MAIN_ADD=1`), so the state is never `failed` → after exit `.git/worktrees/` holds no `main-baseline*` entry" fails. A plain failed add would set `failed` (non-empty) and prune anyway, so it cannot kill this mutant |
 | 18 | Reorder: check the budget before `rev-parse` / `cat-file -e` | RED — row "a suite added on the branch, `PREPUSH_LANE_BUDGET=600` → `main=absent`, RED exit 1 (not `unchecked`/ABORT), and no main worktree was created" fails |
 | 19 | Drop the first-add `MEMBER_TIMEOUT` allowance from the budget check | RED — row "`PREPUSH_LANE_BUDGET=1000` (bound 900, 1000 < 900 + 300) → `main=unchecked`" fails |
 
-**Harness rows.** Suite edit that must RED: replace the content-keyed shim with Arm 27's always-124 shim, and row 2
-must fail (the shim must tell the trees apart, so a non-discriminating harness cannot pass row 2). Must-PASS
+**Harness rows.** Suite edit that must RED: replace the content-keyed shim with Arm 27's always-124 shim (run R11).
+Row 2's member is named `*-to.sh`, so under that shim it really times out on both trees, and row 2 fails because
+`main=timeout` appears where `main=pass` is required. That proves the shim must tell the trees apart. Every
+absence assertion (no `main=`, no main dispatch, no `main-baseline` left) is paired with a positive control in the
+same run (see the run-to-row map). Must-PASS
 non-canonical input: a measured member whose repo path holds a dot-and-dash-heavy name (`scripts/a.b-c_d.test.sh`)
 with its row keyed by run_suite label, not path, run at load `0.50/16`. It must still get `main=timeout` and
 UNMEASURED (it differs from the canonical row only in ways the contract permits).
