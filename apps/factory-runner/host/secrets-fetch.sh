@@ -52,6 +52,13 @@ MAX_ROUNDS="${FACTORY_RUNNER_SECRETS_TEST_MAX_ROUNDS:-0}"
 [[ "$POLL_SEC" =~ ^[0-9]{1,4}$ ]] || exit 2
 [[ "$MAX_ROUNDS" =~ ^[0-9]{1,6}$ ]] || exit 2
 
+# The one in-flight tempfile (a secret or a log copy, beside its target). The EXIT trap removes
+# it if the unit is stopped between mktemp and mv, so no partial secret copy outlives the run.
+_PENDING_TMP=""
+trap '[ -n "$_PENDING_TMP" ] && rm -f "$_PENDING_TMP" 2>/dev/null; :' EXIT
+trap 'exit 143' TERM
+trap 'exit 130' INT
+
 OUT_DIR="$R/run/factory-runner"
 METADATA_URL="http://169.254.169.254/hetzner/v1/userdata"
 DOPPLER_DOWNLOAD="https://api.doppler.com/v3/configs/config/secrets/download?format=json&secrets="
@@ -153,11 +160,14 @@ _atomic_write() {
   local dest="$1" owner="$2" tmp
   assert_fixture_dir "$dest"
   tmp="$(mktemp "${dest}.XXXXXX")" || return 1
+  _PENDING_TMP="$tmp"
   assert_fixture_dir "$tmp"
   if ! chmod 600 "$tmp" || ! cat > "$tmp" || ! chown "$owner" "$tmp" || ! mv -f "$tmp" "$dest"; then
     rm -f "$tmp" 2>/dev/null || true
+    _PENDING_TMP=""
     return 1
   fi
+  _PENDING_TMP=""
 }
 
 # _value NAME  (NAME=value lines on stdin) -> value on stdout
@@ -181,6 +191,7 @@ _shred_cloud_init() {
     assert_fixture_dir "$f"
     local tmp
     tmp="$(mktemp "${f}.XXXXXX")" || continue
+    _PENDING_TMP="$tmp"
     assert_fixture_dir "$tmp"
     chmod 600 "$tmp" || { rm -f "$tmp"; continue; }
     # Drop every line carrying the token (fixed string, read from a pipe, never argv) or the marker.
@@ -196,6 +207,7 @@ _shred_cloud_init() {
     fi
     shred --zero --iterations=1 "$f" 2>/dev/null || true
     mv -f "$tmp" "$f" || rm -f "$tmp"
+    _PENDING_TMP=""
   done
   shopt -u nullglob
   local hits
