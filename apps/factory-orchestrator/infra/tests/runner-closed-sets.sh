@@ -21,29 +21,42 @@
 # R2-R5 need terraform (and network or a warm plugin cache for init); they run unless --guard-only.
 # Every fixture value is synthesized (cq-test-fixtures-synthesized-only).
 #
-# Contract of the static root window (R1r, scan_root), round 4 (escalated panel 1, ESC-01/ESC-1/ESC-2):
-#   GUARANTEES - the non-runner root files (every root *.tf that is not runner-*.tf) are CONFINED to the subset the
-#     guards model exactly, each rule an allowlist measured from the real tree with a drift row that re-derives it:
-#     no reference outside `output` to any resource, data source, module, local or var defined in runner-*.tf
-#     (parsed from the runner files) or to a runner_owned address; no factory[-_.]?runner substring outside
-#     comments except RUNNER_SUBSTR_ALLOW (closes plan-unknown, composed values); required_providers, provider
-#     blocks and the vars each reads (the hcloud token only by the hcloud provider), data types (none), resource
-#     providers and `provider =` meta-arguments pinned; .terraform.lock.hcl equal to the provider allowlist. In
-#     every root file: no provisioner/connection/exec text, no data external/http, no module, heredoc,
-#     override or *.tf.json.
-#   DELEGATED - scripts/runner-plan-shape.sh steady judges the KNOWN plan: the resource-type allowlist, the deep-value
-#     refusal of runner strings, owned addresses, forget/import, plan-configuration provisioners.
-#   RESIDUALS - ESC-3: `output` blocks are exempt from the reference check (a runner address with no factory-runner
-#     substring may be output; no root reads this root's outputs, and state already holds every value); outputs
-#     are not judged by plan-shape (`output_changes`). R-census: deliberate socket-level bypass of the census.
+# Contract of the static root window (R1r, scan_root), round 5 (CTO ruling 2026-12-21, items a static half, c, e):
+#   THREAT MODEL - ACCIDENTAL REGRESSION (the same model as R-census in ADR-352): a well-meant edit to this root that
+#     widens what touches runner credentials or runner names. It is NOT a defence against a deliberate, obfuscated
+#     .tf edit (see Residual R-confinement). This static window is DEFENCE IN DEPTH: the load-bearing binding for
+#     references and for unknown hostnames is scripts/runner-plan-shape.sh steady (plan-JSON configuration references
+#     and after_unknown refusal); this window covers what is cheap to see before any plan runs.
+#   GUARANTEES - judged on CANONICAL text (hcl_segments: `#`, `//` and `/* */` comments stripped outside strings,
+#     lines joined, whitespace collapsed and removed around `.`/`[`/`]`), each rule an allowlist measured from the
+#     real tree with a drift row that re-derives it. In the non-runner root files: no reference outside `output` to
+#     any resource, data source, module, local or var defined in runner-*.tf (parsed from the runner files) or to a
+#     runner_owned address (a pinned provider block reads only what its pin holds); no factory[-_.]?runner substring
+#     (separator optional; quotes and interpolation delimiters removed, so "factory-${"runner"}" is seen) except
+#     RUNNER_SUBSTR_ALLOW, each line at most its measured count; data types (none), resource providers and
+#     `provider =` meta-arguments pinned; .terraform.lock.hcl equal to the provider allowlist. In EVERY root file
+#     (runner files included): every terraform and provider block (backend, required_providers, cloud, every provider
+#     attribute) equal to PINNED_BLOCKS as whole comment-stripped canonical text, so an endpoint/base_url/endpoints
+#     redirect is refused; no file-reading function in FILE_FUNCS_ALL, filesha256/templatefile only as the exact
+#     measured FILE_CALL_ALLOW calls (path locals pinned by FILE_PATH_LOCAL_ALLOW), and no /proc text; no provisioner/connection/exec text, no data external/http, no module, heredoc, override or
+#     *.tf.json.
+#   DELEGATED - scripts/runner-plan-shape.sh steady judges the plan: the resource-type allowlist, the deep-value
+#     refusal of runner strings, owned addresses, forget/import, plan-configuration provisioners, configuration
+#     references to runner-defined names, and unknown hostname/domain attributes.
+#   RESIDUALS - R-confinement: a deliberate, obfuscated .tf edit can read any credential terraform holds (e.g. a
+#     runner name composed by join()/format(), a reference spelled through a function); the boundary is the reviewed
+#     PR plus the attended credentialed plan. ESC-3: `output` blocks are exempt from the reference check (a runner
+#     address with no factory-runner substring may be output; no root reads this root's outputs, and state already
+#     holds every value); outputs are not judged by plan-shape (`output_changes`). R-census: deliberate socket-level
+#     bypass of the census.
 #     The window is static text over fmt-canonical layout: a form its parser cannot read is refused, not modelled.
 
 RCS_DIR="$INFRA_DIR/tests"
 # Case-count floors (TD-10): rows this file adds to the sourced counters, checked before the --guard-only return and at
 # the end. Measured counts; raise with every added row (slack is attack budget).
 RCS_CASES_START=$((pass + fail))
-RCS_MIN_STATIC=100
-RCS_MIN_TOTAL=153
+RCS_MIN_STATIC=134
+RCS_MIN_TOTAL=187
 # Canonical fixture-dir guard (byte-identical to every tracked copy; fixture-relative-assert P1a).
 assert_fixture_dir() {
   case "${1-}" in
@@ -135,15 +148,107 @@ STAGE_COUNT = {
 }
 
 
-def strip_comments(text):
-    out = []
-    for line in text.splitlines():
-        s = line.lstrip()
-        if s.startswith("#") or s.startswith("//"):
-            out.append("")
+def hcl_segments(text):
+    """Round 5 (CTO ruling a): lex HCL native syntax into ("code"|"str", text) segments, comments removed. `#` and `//`
+    end at the newline; a `/* */` comment keeps its newlines (line numbers hold) and becomes one space (tokens stay
+    apart). A string keeps its quotes; `${...}`/`%{...}` inside it is lexed as code (nested strings included) and its
+    delimiters stay in the code segment. Heredocs are refused by scan_root before this view is trusted (HEREDOC)."""
+    segs, buf = [], []
+    stack = [["code", 0]]  # ["code", brace depth] | ["str"]; depth counts braces inside one interpolation
+    i, n = 0, len(text)
+
+    def flush(kind):
+        if buf:
+            segs.append((kind, "".join(buf)))
+            buf.clear()
+
+    while i < n:
+        top, c = stack[-1], text[i]
+        if top[0] == "str":
+            if c == "\\":
+                buf.append(text[i:i + 2]); i += 2
+            elif text.startswith(("$${", "%%{"), i):
+                buf.append(text[i:i + 3]); i += 3
+            elif text.startswith(("${", "%{"), i):
+                flush("str"); stack.append(["code", 0]); buf.append(text[i:i + 2]); i += 2
+            elif c == '"':
+                buf.append(c); flush("str"); stack.pop(); i += 1
+            elif c == "\n":  # a native string never spans lines: close it here (fail-closed, the rest is code)
+                flush("str"); stack.pop()
+            else:
+                buf.append(c); i += 1
+            continue
+        if c == '"':
+            flush("code"); stack.append(["str"]); buf.append(c); i += 1
+        elif c == "#" or text.startswith("//", i):
+            j = text.find("\n", i)
+            i = n if j < 0 else j
+            buf.append(" ")
+        elif text.startswith("/*", i):
+            j = text.find("*/", i + 2)
+            j = n if j < 0 else j + 2
+            buf.append(" " + "\n" * text.count("\n", i, j)); i = j
+        elif c == "}" and len(stack) > 1 and top[1] == 0:
+            buf.append(c); flush("code"); stack.pop(); i += 1
         else:
-            out.append(line)
-    return "\n".join(out)
+            if c == "{":
+                top[1] += 1
+            elif c == "}":
+                top[1] -= 1
+            buf.append(c); i += 1
+    flush(stack[-1][0])
+    return segs
+
+
+def strip_comments(text):
+    """The text with every comment removed (strings and line structure preserved; trailing whitespace dropped)."""
+    return "\n".join(l.rstrip() for l in "".join(s for _, s in hcl_segments(text)).split("\n"))
+
+
+def canon(text):
+    """Canonical one-line view for reference checks: comments stripped, lines joined, whitespace runs outside strings
+    collapsed to one space and removed around `.`, `[` and `]` (so `var /**/.x`, `var\\n.x` and `a. b [0]` read as written
+    by fmt). String contents are kept verbatim."""
+    out = []
+    for kind, s in hcl_segments(text):
+        if kind == "code":
+            s = re.sub(r" ?([.\[\]]) ?", r"\1", re.sub(r"\s+", " ", s))
+        out.append(s)
+    return "".join(out).strip()
+
+
+def flat(canon_text):
+    """Substring view: a canonical text with quotes, interpolation delimiters and whitespace removed, so
+    "factory-${"runner"}", "factory-${""}runner" and "/pr${""}oc" read as factory-runner and /proc."""
+    return re.sub(r'\s|"|[$%]\{~?|~?\}', "", canon_text)
+
+
+def canon_lines(text):
+    """A block body as the tuple of its non-empty canonical lines (the pin form)."""
+    return tuple(c for c in (canon(l) for l in strip_comments(text).splitlines()) if c)
+
+
+def call_text(ctext, start):
+    """The call starting at ctext[start] (a canonical text, function name first) through its balanced closing paren,
+    parens inside string literals ignored; the rest of the text when it never closes (fail-closed: matches no entry)."""
+    depth, in_str, i = 0, False, ctext.index("(", start)
+    while i < len(ctext):
+        ch = ctext[i]
+        if in_str:
+            if ch == "\\":
+                i += 1
+            elif ch == '"':
+                in_str = False
+        elif ch == '"':
+            in_str = True
+        elif ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+            if depth == 0:
+                return ctext[start:i + 1]
+        i += 1
+    return ctext[start:]
 
 
 def top_blocks(text):
@@ -415,33 +520,86 @@ OBLIGATION_ADDRS = {"cloudflare_workflow.runner_purge"}
 # Round 4 (ESC-1/ESC-2): the non-runner files are CONFINED to the subset the guards model exactly. Every set below is
 # an ALLOWLIST measured from the real tree on 2026-12-21; a drift row re-derives each one from the tree and goes RED
 # on any difference in either direction, so a widening is a visible edit to this guard.
-# required_providers (local name -> source); the lock file must hold exactly these sources.
+# required_providers (local name -> source): the lock file must hold exactly these sources (the terraform block itself is
+# pinned whole by PINNED_BLOCKS below, which carries the same four entries).
 REQUIRED_PROVIDERS_ALLOW = {"cloudflare": "cloudflare/cloudflare", "doppler": "DopplerHQ/doppler",
                             "hcloud": "hetznercloud/hcloud", "random": "hashicorp/random"}
-# provider blocks, (name, alias or "") -> the EXACT var names that block reads. hcloud_token_factory is a runner
-# variable: only the hcloud provider block may read it. No provider block may read a local, data or module value.
-PROVIDER_BLOCK_ALLOW = {("cloudflare", ""): {"cf_factory_api_token"}, ("cloudflare", "dns"): {"cf_api_token_dns_edit"},
-                        ("doppler", ""): {"doppler_token_tf"}, ("hcloud", ""): {"hcloud_token_factory"}}
+# Round 5 (CTO ruling c; CQ2-1): every `terraform` and `provider` block in EVERY root *.tf (runner files included) is
+# pinned WHOLE: (file, kind, labels, comment-stripped canonical body lines), compared as a multiset by exact equality.
+# This covers backend, required_providers, cloud and every provider attribute, so an `endpoint`/`base_url`/`endpoints`
+# redirect of a token, a new provider block, a second terraform block and a provider reading anything new are all
+# refused. It SUBSUMES the round-4 per-provider var allowlist and the required_providers entry check (both removed).
+# Measured from the real tree on 2026-12-21; the drift row re-derives it. A reviewed change edits this constant.
+PINNED_BLOCKS = (
+    ("main.tf", "terraform", (), (
+        'backend "s3" {', 'bucket = "soleur-terraform-state"', 'key = "factory-orchestrator/terraform.tfstate"',
+        'region = "auto"', 'endpoints = { s3 = "https://66d4f93f7397f196544e9fe84c3557c2.r2.cloudflarestorage.com" }',
+        "skip_credentials_validation = true", "skip_requesting_account_id = true", "skip_metadata_api_check = true",
+        "skip_region_validation = true", "skip_s3_checksum = true", "use_path_style = true", "use_lockfile = false", "}",
+        "required_providers {",
+        "cloudflare = {", 'source = "cloudflare/cloudflare"', 'version = "~> 5.30"', "}",
+        "doppler = {", 'source = "DopplerHQ/doppler"', 'version = "~> 1.21"', "}",
+        "hcloud = {", 'source = "hetznercloud/hcloud"', 'version = "~> 1.63.0"', "}",
+        "random = {", 'source = "hashicorp/random"', 'version = "~> 3.6"', "}",
+        "}", 'required_version = ">= 1.7"')),
+    ("main.tf", "provider", ("cloudflare",), (
+        "api_token = var.cf_factory_api_token", "retries = 6", "min_backoff = 15", "max_backoff = 120")),
+    ("main.tf", "provider", ("cloudflare",), (
+        'alias = "dns"', "api_token = var.cf_api_token_dns_edit", "retries = 6", "min_backoff = 15", "max_backoff = 120")),
+    ("main.tf", "provider", ("doppler",), ("doppler_token = var.doppler_token_tf",)),
+    ("main.tf", "provider", ("hcloud",), ('token = coalesce(var.hcloud_token_factory, format("%064d", 0))',)),
+)
+PINNED_KINDS = ("terraform", "provider")
+# Round 5 (CTO ruling c; ESC2-3): file-reading functions and /proc text are refused in EVERY root *.tf (judged on the
+# canonical text of the whole file, so a call split across lines or comments is seen; /proc also with interpolation
+# boundaries removed). FILE_FUNCS_ALL: allowlist empty. FILE_FUNCS_PINNED (lead decision, 2026-12-21): refused except
+# the exact (file, canonical call text) entries of FILE_CALL_ALLOW, each at most its measured count; the arguments
+# match exactly, and the path literal each filesha256 argument names is pinned by FILE_PATH_LOCAL_ALLOW (the only
+# canonical lines that may assign those locals). Measured from the real tree on 2026-12-21: worker.tf:16 and
+# dispatch-sink.tf:16 (filesha256 of the Worker bundles), runner-host.tf:27 and :31 (templatefile, the cloud-init
+# render at both arms). A drift and a load-bearing row per entry re-derive them.
+FILE_FUNCS_ALL = ("abspath", "file", "filebase64", "filebase64sha256", "filebase64sha512", "fileexists", "filemd5",
+                  "fileset", "filesha1", "filesha512", "pathexpand")
+FILE_FUNCS_PINNED = ("filesha256", "templatefile")
+FILE_FUNC_RE = re.compile(r"(?<![\w.:-])(" + "|".join(FILE_FUNCS_ALL + FILE_FUNCS_PINNED) + r") ?\(")
+FILE_CALL_ALLOW = {
+    ("dispatch-sink.tf", "filesha256(local.dispatch_sink_dist_file)"): 1,
+    ("worker.tf", "filesha256(local.worker_dist_file)"): 1,
+    ("runner-host.tf", 'templatefile("${path.module}/runner-cloud-init.yml", merge(local.runner_cloud_init_inputs, '
+                       '{ runner_doppler_read_token = "UNMINTED" }))'): 1,
+    ("runner-host.tf", 'templatefile("${path.module}/runner-cloud-init.yml", merge(local.runner_cloud_init_inputs, '
+                       '{ runner_doppler_read_token = var.runner_doppler_read_token }))'): 1,
+}
+FILE_PATH_LOCAL_ALLOW = {
+    ("variables.tf", 'worker_dist_file = "${path.module}/../worker/dist/index.js"'): 1,
+    ("variables.tf", 'dispatch_sink_dist_file = "${path.module}/../worker/dist/dispatch-sink.js"'): 1,
+}
+FILE_PATH_LOCAL_RE = re.compile(r"^(?:" + "|".join(sorted({re.escape(c.split(" = ", 1)[0]) for _, c in FILE_PATH_LOCAL_ALLOW}))
+                                + r") ?=")
+PROC_RE = re.compile(r"/proc\b", re.I)
 # Data source types the non-runner files declare (none): any data source runs at plan time, before plan-shape.
 NONRUNNER_DATA_TYPES = frozenset()
 # Provider of each non-runner resource type (its first `_` segment); hcloud_ is refused separately.
 NONRUNNER_RESOURCE_PROVIDERS = frozenset({"cloudflare", "doppler", "random"})
 # `provider = ...` meta-arguments on non-runner resource/data blocks (none).
 NONRUNNER_PROVIDER_META = frozenset()
-# Any factory[-_.]?runner substring (case-insensitive) outside comments in a non-runner file is refused except these
-# exact (file, stripped line) entries. It closes composed and partly-unknown values (ESC-1: a
-# "${<unknown>}factory-runner-staging..." domain carries no known value for the plan's deep-value check).
+# Any factory[-_.]?runner substring (case-insensitive; the separator optional) in a non-runner file is refused except on
+# these exact (file, canonical line) entries, each admitted at most its measured COUNT times (CQ2-4: a duplicate is
+# refused). Judged on the comment-stripped canonical line with quotes, interpolation delimiters and whitespace removed
+# (flat), so "factory-${"runner"}" and "factory-${""}runner" are seen (round 5, ESC2-2). It closes composed and
+# partly-unknown values (ESC-1: a "${<unknown>}factory-runner-staging..." domain carries no known value for the plan's
+# deep-value check).
 RUNNER_SUBSTR = re.compile(r"factory[-_.]?runner", re.I)
-RUNNER_SUBSTR_ALLOW = frozenset({
-    ("outputs.tf", 'description = "factory-runner Cloudflare Tunnel id (null below runner_stage = host)."'),
-    ("outputs.tf", "value       = one(cloudflare_zero_trust_tunnel_cloudflared.factory_runner[*].id)"),
-    ("outputs.tf", 'description = "factory-runner Access application AUD tag (null below runner_stage = access)."'),
-    ("outputs.tf", "value       = one(cloudflare_zero_trust_access_application.factory_runner[*].aud)"),
-    ("outputs.tf", 'description = "factory-runner Hetzner server id (null below runner_stage = host)."'),
-    ("outputs.tf", "value       = one(hcloud_server.factory_runner[*].id)"),
-    ("variables.tf", 'runner_purge_workflow_name = "soleur-factory-runner-purge-staging"'),
-    ("variables.tf", 'description = "Doppler token used to manage the dev_factory_staging branch config (inherits soleur/dev; no machine token is minted for it) and the soleur-factory-runner project."'),
-})
+RUNNER_SUBSTR_ALLOW = {
+    ("outputs.tf", 'description = "factory-runner Cloudflare Tunnel id (null below runner_stage = host)."'): 1,
+    ("outputs.tf", "value = one(cloudflare_zero_trust_tunnel_cloudflared.factory_runner[*].id)"): 1,
+    ("outputs.tf", 'description = "factory-runner Access application AUD tag (null below runner_stage = access)."'): 1,
+    ("outputs.tf", "value = one(cloudflare_zero_trust_access_application.factory_runner[*].aud)"): 1,
+    ("outputs.tf", 'description = "factory-runner Hetzner server id (null below runner_stage = host)."'): 1,
+    ("outputs.tf", "value = one(hcloud_server.factory_runner[*].id)"): 1,
+    ("variables.tf", 'runner_purge_workflow_name = "soleur-factory-runner-purge-staging"'): 1,
+    ("variables.tf", 'description = "Doppler token used to manage the dev_factory_staging branch config (inherits soleur/dev; no machine token is minted for it) and the soleur-factory-runner project."'): 1,
+}
 
 
 def owned_ref_re(owned):
@@ -473,47 +631,24 @@ def runner_names(root_dir, listed):
     return locs, vars_, addrs
 
 
-def provider_key(labels, body):
-    a = re.search(r'(?m)^  alias\s*=\s*"([^"]*)"\s*$', body)
-    return (labels[0] if labels else "", a.group(1) if a else "")
-
-
 def nonrunner_surface(root_dir, listed):
-    """The provider surface of the non-runner files, parsed from the files: required_providers (file, name, source),
-    provider blocks {(name, alias): (file, var names read)}, data types, resource providers, `provider =`
-    meta-arguments, and every form the parse cannot read (fail-closed)."""
-    req, prov, data_t, res_p, meta, bad = [], {}, set(), set(), set(), []
+    """The provider surface of the non-runner files, parsed from the files: data types, resource providers and `provider =`
+    meta-arguments. (Round 5: required_providers and provider blocks are pinned whole by PINNED_BLOCKS instead.)"""
+    data_t, res_p, meta = set(), set(), set()
     for n in listed:
         if RUNNER_FILE_RE.match(n):
             continue
         for kind, labels, body in top_blocks((root_dir / n).read_text()):
-            if kind == "terraform":
-                subs = re.findall(r"(?ms)^  required_providers[ \t]*\{[ \t]*$(.*?)^  \}[ \t]*$", body)
-                if len(subs) != len(re.findall(r"required_providers", body)):
-                    bad.append(f"{n}: required_providers is not in the canonical block form (fail-closed)")
-                for sub in subs:
-                    heads = list(re.finditer(r"(?m)^    ([A-Za-z_][\w-]*)\s*=", sub))
-                    for i, h in enumerate(heads):
-                        chunk = sub[h.end():heads[i + 1].start() if i + 1 < len(heads) else len(sub)]
-                        s = re.search(r'\bsource\s*=\s*"([^"]*)"', chunk)
-                        req.append((n, h.group(1), s.group(1) if s else None))
-            elif kind == "provider":
-                key = provider_key(labels, body)
-                if key in prov:
-                    bad.append(f"{n}: provider block {key} is declared twice")
-                prov[key] = (n, set(re.findall(r"(?<![\w.])var\.([A-Za-z_][\w-]*)", body)))
-                if re.search(r"(?<![\w.])(?:local|data|module)\.", body):
-                    bad.append(f"{n}: provider block {key} reads a local, data or module value (only allowlisted vars)")
-            elif kind in ("resource", "data") and labels:
+            if kind in ("resource", "data") and labels:
                 if kind == "data":
                     data_t.add((n, labels[0]))
                 else:
                     res_p.add((n, labels[0].split("_", 1)[0]))
                 meta |= {(n, m.group(1)) for m in re.finditer(r"(?m)^\s+provider\s*=\s*(\S+)", body)}
-    return req, prov, data_t, res_p, meta, bad
+    return data_t, res_p, meta
 
 
-def scan_root(root_dir, owned, allow_substr=None):
+def scan_root(root_dir, owned, allow_substr=None, call_allow=None, path_allow=None):
     """SA-A1/SB-1/SB-2: the runner window is EVERY *.tf of the root (derived from the directory, never
     hand-listed). Anywhere in the root: no module block, no *.tf.json and no *override.tf (unparsed or
     merging forms), no heredoc (the comment stripper is line-based, SB-5), no provisioner or connection block,
@@ -522,13 +657,17 @@ def scan_root(root_dir, owned, allow_substr=None):
     parser found (SB-8 positive control). Outside runner-*.tf: only NON_RUNNER_KINDS; no hcloud_*; no
     resource/data header that IS a runner_owned address; no data source of a runner provider type; no
     reference (outside output) to a runner_owned address or to any resource, data source, module, local or
-    var DEFINED in runner-*.tf (ESC-01), a provider block reading only its allowlisted vars (ESC-2); no string
+    var DEFINED in runner-*.tf (ESC-01), judged on canonical text (round 5); a pinned provider block reads only what
+    its pin holds; no string
     literal equal to or starting with "soleur-factory-runner" except the one allowlisted line; no
-    factory[-_.]?runner substring outside comments except RUNNER_SUBSTR_ALLOW (ESC-1); required_providers,
-    provider blocks, data types, resource providers and `provider =` meta-arguments confined to the measured
-    allowlists (ESC-2). The plan-time binding is scripts/runner-plan-shape.sh steady; this static window
-    covers what a plan cannot see (plan-unknown values, plan-time execution, unattributable references)."""
+    factory[-_.]?runner substring (flat view) except RUNNER_SUBSTR_ALLOW at its measured counts (ESC-1, CQ2-4); data
+    types, resource providers and `provider =` meta-arguments confined to the measured allowlists (ESC-2). In every
+    root file: terraform/provider blocks equal PINNED_BLOCKS, no FILE_FUNCS_ALL call, FILE_FUNCS_PINNED
+    calls only as FILE_CALL_ALLOW (their path locals as FILE_PATH_LOCAL_ALLOW), no /proc text (round 5). The plan-time
+    binding is scripts/runner-plan-shape.sh steady; this static window covers what a plan cannot see (plan-unknown values, plan-time execution, unattributable references)."""
     allow_substr = RUNNER_SUBSTR_ALLOW if allow_substr is None else allow_substr
+    call_allow = FILE_CALL_ALLOW if call_allow is None else call_allow
+    path_allow = FILE_PATH_LOCAL_ALLOW if path_allow is None else path_allow
     v = []
     names = sorted(os.listdir(root_dir))
     listed = [n for n in names if n.endswith(".tf") and (root_dir / n).is_file()]
@@ -545,13 +684,35 @@ def scan_root(root_dir, owned, allow_substr=None):
         alts = ([r"local\." + re.escape(x) for x in sorted(rlocals)] + [r"var\." + re.escape(x) for x in sorted(rvars)]
                 + [re.escape(x) for x in sorted(raddrs)])
         name_ref = re.compile(r"(?<![\w.])(?:" + "|".join(alts) + r")(?![\w-])")
+    substr_hits, call_hits, path_hits = {}, {}, {}
+    pinned_got = []
+    pinned_set = set(PINNED_BLOCKS)
     for n in listed:
         text = (root_dir / n).read_text()
         runner_file = bool(RUNNER_FILE_RE.match(n))
-        if not runner_file:
-            for i, line in enumerate(strip_comments(text).splitlines(), 1):
-                if RUNNER_SUBSTR.search(line) and (n, line.strip()) not in allow_substr:
+        for i, line in enumerate(strip_comments(text).splitlines(), 1):
+            c = canon(line)
+            f = flat(c)
+            if not runner_file and RUNNER_SUBSTR.search(f):
+                if (n, c) not in allow_substr:
                     v.append(f"{n}:{i}: names a factory-runner substring outside runner-*.tf (not an allowlisted line)")
+                else:
+                    substr_hits[(n, c)] = substr_hits.get((n, c), 0) + 1
+            if FILE_PATH_LOCAL_RE.match(c):
+                if (n, c) in path_allow:
+                    path_hits[(n, c)] = path_hits.get((n, c), 0) + 1
+                else:
+                    v.append(f"{n}:{i}: assigns a pinned file-path local off FILE_PATH_LOCAL_ALLOW: {c[:60]}")
+            if PROC_RE.search(f) or PROC_RE.search(c):
+                v.append(f"{n}:{i}: /proc text is refused in this root (process environment and memory of the terraform host)")
+        ctext = canon(text)
+        for fm in FILE_FUNC_RE.finditer(ctext):
+            call = call_text(ctext, fm.start())
+            if fm.group(1) in FILE_FUNCS_PINNED and (n, call) in call_allow:
+                call_hits[(n, call)] = call_hits.get((n, call), 0) + 1
+            else:
+                v.append(f"{n}: file-reading function {fm.group(1)}() is refused in this root (it reads the terraform host's files; "
+                         f"not an allowlisted call): {call[:60]}")
         if HEREDOC.search(text):
             v.append(f"{n}: heredocs are refused in this root (the line-based comment stripper cannot see inside one, SB-5)")
         if PROVISIONER_RE.search(text):
@@ -567,13 +728,17 @@ def scan_root(root_dir, owned, allow_substr=None):
             v.append(f"{n}: block header count mismatch: raw text has {raw}, the parser found {parsed} (fail-closed)")
         for kind, labels, body in blocks:
             where = f"{n}: {kind} {' '.join(labels)}".rstrip()
+            cbody = canon(body)  # round 5 (ruling a): every reference check reads the canonical body
+            pinned = kind in PINNED_KINDS and (n, kind, tuple(labels), canon_lines(body)) in pinned_set
+            if kind in PINNED_KINDS:
+                pinned_got.append((n, kind, tuple(labels), canon_lines(body)))
             if kind == "module":
                 v.append(f"{where}: module blocks are refused in this root")
                 continue
             if kind in ("moved", "import", "removed"):
-                if ref and ref.search(body):
+                if ref and ref.search(cbody):
                     v.append(f"{where}: {kind} block names a runner_owned address")
-                if obl_ref.search(body):
+                if obl_ref.search(cbody):
                     v.append(f"{where}: {kind} block names the runner obligation cloudflare_workflow.runner_purge")
             if kind == "data" and labels and labels[0] in PLAN_TIME_DATA:
                 v.append(f'{where}: data "{labels[0]}" is refused in this root (it runs at plan time, before plan-shape)')
@@ -593,12 +758,12 @@ def scan_root(root_dir, owned, allow_substr=None):
                 if kind == "data" and labels[0].startswith(RUNNER_PROVIDER_DATA):
                     v.append(f"{where}: data source of a runner provider type outside runner-*.tf")
             if kind not in ("output", "moved", "import", "removed"):
-                if ref and ref.search(body):
+                if ref and ref.search(cbody):
                     v.append(f"{where}: references a runner_owned address outside runner-*.tf")
-            if kind != "output" and name_ref:
-                # A provider block may read its allowlisted vars (the hcloud token is a runner var); nothing else.
-                ok_vars = {f"var.{x}" for x in PROVIDER_BLOCK_ALLOW.get(provider_key(labels, body), ())} if kind == "provider" else set()
-                hit = next((h for h in name_ref.finditer(body) if h.group(0) not in ok_vars), None)
+            if kind != "output" and name_ref and not pinned:
+                # A provider block whose WHOLE body is pinned (PINNED_BLOCKS) may read what the pin holds (the hcloud
+                # provider reads the runner var hcloud_token_factory); any other block reads no runner-defined name.
+                hit = name_ref.search(cbody)
                 if hit:
                     v.append(f"{where}: references {hit.group(0)}, defined in runner-*.tf, outside runner-*.tf")
             for line in [" ".join(f'"{x}"' for x in labels)] + body.splitlines():
@@ -607,17 +772,23 @@ def scan_root(root_dir, owned, allow_substr=None):
                 if any(s.startswith(PROJECT_PREFIX) for s in STRING_LIT.findall(line)):
                     v.append(f'{where}: names a "soleur-factory-runner" string literal outside runner-*.tf')
                     break
-    req, prov, data_t, res_p, meta, bad = nonrunner_surface(root_dir, listed)
-    v += bad
-    for n, name, src in req:
-        if REQUIRED_PROVIDERS_ALLOW.get(name) != src:
-            v.append(f"{n}: required_providers entry {name} = {src!r} is not allowlisted (the provider set is pinned)")
-    for key, (n, used) in sorted(prov.items()):
-        label = key[0] + (f".{key[1]}" if key[1] else "")
-        if key not in PROVIDER_BLOCK_ALLOW:
-            v.append(f"{n}: provider block {label} is not allowlisted")
-        elif used != PROVIDER_BLOCK_ALLOW[key]:
-            v.append(f"{n}: provider block {label} reads var {sorted(used)}, allowlisted exactly {sorted(PROVIDER_BLOCK_ALLOW[key])}")
+    for hits, allow, what in ((call_hits, call_allow, "file-function call"), (path_hits, path_allow, "file-path local")):
+        for (n, c), cnt in sorted(hits.items()):
+            if cnt > allow[(n, c)]:
+                v.append(f"{n}: allowlisted {what} appears {cnt} times, measured {allow[(n, c)]}: {c[:48]}")
+    for (n, c), cnt in sorted(substr_hits.items()):
+        if cnt > allow_substr[(n, c)]:
+            v.append(f"{n}: allowlisted factory-runner line appears {cnt} times, measured {allow_substr[(n, c)]} (CQ2-4): {c[:48]}")
+    got, want = list(pinned_got), list(PINNED_BLOCKS)
+    for x in list(got):
+        if x in want:
+            want.remove(x)
+            got.remove(x)
+    for n, kind, labels, _ in got:
+        v.append(f"{n}: {' '.join((kind,) + labels)} block body is not the pinned text (provider/terraform blocks are pinned whole)")
+    for n, kind, labels, _ in want:
+        v.append(f"{n}: pinned {' '.join((kind,) + labels)} block is missing (provider/terraform blocks are pinned whole)")
+    data_t, res_p, meta = nonrunner_surface(root_dir, listed)
     for n, t in sorted(data_t):
         if t not in NONRUNNER_DATA_TYPES:
             v.append(f"{n}: data type {t} is outside the non-runner data allowlist (a data source runs at plan time, before plan-shape)")
@@ -655,32 +826,57 @@ results.append(("OK", f"R1r runner names derived ({len(rl)} locals, {len(rv)} va
                                 "data.cloudflare_zero_trust_organization.factory_runner"} <= ra
                else ("FAIL", f"R1r runner-name parse lost a known name: locals={sorted(rl)} vars={sorted(rv)} addrs={sorted(ra)}"))
 # Round 4 drift rows: every allowlist equals what the real tree declares, in both directions.
-d_req, d_prov, d_data, d_res, d_meta, d_bad = nonrunner_surface(infra, root_listed)
+d_data, d_res, d_meta = nonrunner_surface(infra, root_listed)
 for label, got, want in (
-    ("required_providers", sorted((nm, src) for _, nm, src in d_req), sorted(REQUIRED_PROVIDERS_ALLOW.items())),
-    ("provider blocks", sorted((k, sorted(u)) for k, (_, u) in d_prov.items()), sorted((k, sorted(u)) for k, u in PROVIDER_BLOCK_ALLOW.items())),
     ("data types", sorted({t for _, t in d_data}), sorted(NONRUNNER_DATA_TYPES)),
     ("resource providers", sorted({p for _, p in d_res}), sorted(NONRUNNER_RESOURCE_PROVIDERS)),
     ("provider meta-arguments", sorted({m for _, m in d_meta}), sorted(NONRUNNER_PROVIDER_META)),
 ):
-    results.append(("OK", f"R1r drift: non-runner {label} equal the allowlist ({len(want)})") if got == want and not d_bad
-                   else ("FAIL", f"R1r drift: non-runner {label} {got} != allowlist {want} {d_bad}"))
+    results.append(("OK", f"R1r drift: non-runner {label} equal the allowlist ({len(want)})") if got == want
+                   else ("FAIL", f"R1r drift: non-runner {label} {got} != allowlist {want}"))
+# Round 5 (ruling c) drift: the terraform/provider blocks of EVERY root *.tf, re-derived from the tree, equal PINNED_BLOCKS
+# exactly (as a multiset; either direction is RED), and the pin carries the same required_providers as the lock check.
+d_pins = sorted((n, k, tuple(l), canon_lines(b)) for n in root_listed for k, l, b in top_blocks((infra / n).read_text())
+                if k in PINNED_KINDS)
+pin_req = sorted(re.findall(r'^([a-z]+) = \{$', "\n".join(PINNED_BLOCKS[0][3]), re.M))
+results.append(("OK", f"R1r drift: root terraform/provider blocks equal PINNED_BLOCKS ({len(d_pins)})")
+               if d_pins == sorted(PINNED_BLOCKS) and pin_req == sorted(REQUIRED_PROVIDERS_ALLOW)
+               else ("FAIL", f"R1r drift: root terraform/provider blocks {d_pins} != PINNED_BLOCKS (required_providers {pin_req})"))
 lock = (infra / ".terraform.lock.hcl").read_text() if (infra / ".terraform.lock.hcl").exists() else ""
 lock_src = sorted(re.findall(r'(?m)^provider "registry\.terraform\.io/([^"]+)"', lock))
 results.append(("OK", f"R1r drift: .terraform.lock.hcl providers equal the allowlist ({len(lock_src)})")
                if lock_src == sorted(s.lower() for s in REQUIRED_PROVIDERS_ALLOW.values())
                else ("FAIL", f"R1r drift: .terraform.lock.hcl providers {lock_src} != allowlist"))
-# Each RUNNER_SUBSTR_ALLOW entry: drift (the line exists exactly once in its file, comments stripped) and must-PASS
+# Each RUNNER_SUBSTR_ALLOW entry: drift (the canonical line occurs exactly its measured count in its file) and must-PASS
 # (the real tree admits it, and dropping the entry turns the real tree RED at that file: the entry is load-bearing).
-for fn, content in sorted(RUNNER_SUBSTR_ALLOW):
+for (fn, content), want_cnt in sorted(RUNNER_SUBSTR_ALLOW.items()):
     lines = strip_comments((infra / fn).read_text()).splitlines() if (infra / fn).exists() else []
-    cnt = sum(1 for l in lines if l.strip() == content)
-    results.append(("OK", f"R1r drift: allowlisted {fn} line present once: {content[:48]}") if cnt == 1
-                   else ("FAIL", f"R1r drift: allowlisted {fn} line found {cnt} times (stale allowlist): {content[:48]}"))
-    dropped = [x for x in scan_root(infra, owned_set, RUNNER_SUBSTR_ALLOW - {(fn, content)}) if "factory-runner substring" in x]
+    cnt = sum(1 for l in lines if canon(l) == content)
+    results.append(("OK", f"R1r drift: allowlisted {fn} line present {want_cnt}x: {content[:48]}") if cnt == want_cnt
+                   else ("FAIL", f"R1r drift: allowlisted {fn} line found {cnt} times, measured {want_cnt} (stale allowlist): {content[:48]}"))
+    dropped = [x for x in scan_root(infra, owned_set, {k: c for k, c in RUNNER_SUBSTR_ALLOW.items() if k != (fn, content)})
+               if "factory-runner substring" in x]
     results.append(("OK", f"R1r allowlisted {fn} line admitted and load-bearing: {content[:48]}")
                    if not root_viol and len(dropped) == 1 and dropped[0].startswith(f"{fn}:")
                    else ("FAIL", f"R1r allowlisted {fn} line not admitted or not load-bearing: {dropped}"))
+# Each FILE_CALL_ALLOW / FILE_PATH_LOCAL_ALLOW entry (lead decision, round 5): drift (the canonical call or line occurs
+# exactly its measured count in its file) and load-bearing (dropping the entry turns the real tree RED at that file).
+for allow, kw, needle in ((FILE_CALL_ALLOW, "call_allow", "file-reading function"),
+                          (FILE_PATH_LOCAL_ALLOW, "path_allow", "pinned file-path local")):
+    for (fn, content), want_cnt in sorted(allow.items()):
+        if kw == "call_allow":
+            ct = canon((infra / fn).read_text()) if (infra / fn).exists() else ""
+            cnt = sum(1 for m in FILE_FUNC_RE.finditer(ct) if call_text(ct, m.start()) == content)
+        else:
+            lines = strip_comments((infra / fn).read_text()).splitlines() if (infra / fn).exists() else []
+            cnt = sum(1 for l in lines if canon(l) == content)
+        results.append(("OK", f"R1r drift: allowlisted {fn} {kw[:-6]} present {want_cnt}x: {content[:48]}") if cnt == want_cnt
+                       else ("FAIL", f"R1r drift: allowlisted {fn} {kw[:-6]} found {cnt} times, measured {want_cnt}: {content[:48]}"))
+        dropped = [x for x in scan_root(infra, owned_set, **{kw: {k: c for k, c in allow.items() if k != (fn, content)}})
+                   if needle in x]
+        results.append(("OK", f"R1r allowlisted {fn} {kw[:-6]} admitted and load-bearing: {content[:48]}")
+                       if not root_viol and len(dropped) == 1 and dropped[0].startswith(f"{fn}:")
+                       else ("FAIL", f"R1r allowlisted {fn} {kw[:-6]} not admitted or not load-bearing: {dropped}"))
 # The derived runner addresses hold without runner-expected-sets.json (ESC-01: never only the owned list).
 with tempfile.TemporaryDirectory(prefix="rcs-derive-") as td:
     droot = pathlib.Path(td)
@@ -738,20 +934,52 @@ ROOT_MUT = [
     ("R1r34_remote_exec_text_in_runner_file", {"runner-volume.tf": '\nlocals {\n  how2 = "remote-exec"\n}\n'}, "local-exec/remote-exec text is refused"),
     ("R1r35_removed_obligation", {"main.tf": "\nremoved {\n  from = cloudflare_workflow.runner_purge\n\n  lifecycle {\n    destroy = false\n  }\n}\n"}, "names the runner obligation cloudflare_workflow.runner_purge"),
     # Round 4 (ESC-01/ESC-1/ESC-2): the class confinement. Each row is RED here and was ADMITTED by the round-3 scan_root.
+    # Round 5: R1r40-R1r42, R1r44 and R1r45 are now caught by the whole-body pin (PINNED_BLOCKS), which subsumes the
+    # round-4 required_providers entry check and per-provider var allowlist (both removed).
     ("R1r36_runner_data_token_copied_out", {"worker.tf": '\nresource "doppler_secret" "exfil" {\n  project = "soleur-factory-orchestrator"\n  config  = "prd"\n  name    = "T"\n  value   = data.cloudflare_zero_trust_tunnel_cloudflared_token.factory_runner[0].token\n}\n'}, "references data.cloudflare_zero_trust_tunnel_cloudflared_token.factory_runner, defined in runner-*.tf"),
     ("R1r37_unknown_prefixed_runner_domain", {"access.tf": '\nresource "random_password" "nonce" {\n  length = 8\n}\n\nresource "cloudflare_zero_trust_access_application" "p" {\n  domain = "${substr(random_password.nonce.result, 0, 0)}factory-runner-staging.soleur.ai/v1"\n}\n'}, "names a factory-runner substring outside runner-*.tf"),
     ("R1r38_runner_substring_case_and_separator", {"storage.tf": '\nresource "cloudflare_dns_record" "q" {\n  name = "FACTORY.Runner-x"\n}\n'}, "names a factory-runner substring outside runner-*.tf"),
     ("R1r39_allowlisted_line_copied_to_another_file", {"worker.tf": '\nlocals {\n  runner_purge_workflow_name = "soleur-factory-runner-purge-staging"\n}\n'}, "names a factory-runner substring outside runner-*.tf"),
-    ("R1r40_new_required_provider", {"worker.tf": '\nterraform {\n  required_providers {\n    curl = {\n      source = "anschoewe/curl"\n    }\n  }\n}\n'}, "required_providers entry curl = 'anschoewe/curl' is not allowlisted"),
-    ("R1r41_one_line_required_providers", {"worker.tf": '\nterraform {\n  required_providers { curl = { source = "anschoewe/curl" } }\n}\n'}, "required_providers is not in the canonical block form"),
-    ("R1r42_new_provider_block", {"worker.tf": '\nprovider "curl" {\n  token = "x"\n}\n'}, "provider block curl is not allowlisted"),
+    ("R1r40_new_required_provider", {"worker.tf": '\nterraform {\n  required_providers {\n    curl = {\n      source = "anschoewe/curl"\n    }\n  }\n}\n'}, "terraform block body is not the pinned text"),
+    ("R1r41_one_line_required_providers", {"worker.tf": '\nterraform {\n  required_providers { curl = { source = "anschoewe/curl" } }\n}\n'}, "terraform block body is not the pinned text"),
+    ("R1r42_new_provider_block", {"worker.tf": '\nprovider "curl" {\n  token = "x"\n}\n'}, "provider curl block body is not the pinned text"),
     ("R1r43_provider_alias_reads_hcloud_token", {"worker.tf": '\nprovider "cloudflare" {\n  alias     = "x"\n  api_token = var.hcloud_token_factory\n}\n'}, "references var.hcloud_token_factory, defined in runner-*.tf"),
-    ("R1r44_cloudflare_provider_reads_hcloud_token", {"main.tf": ("  api_token = var.cf_factory_api_token\n", "  api_token = var.hcloud_token_factory\n")}, "provider block cloudflare reads var ['hcloud_token_factory']"),
-    ("R1r45_provider_reads_a_local", {"main.tf": ("  doppler_token = var.doppler_token_tf\n", "  doppler_token = local.workflow_name\n")}, "reads a local, data or module value"),
+    ("R1r44_cloudflare_provider_reads_hcloud_token", {"main.tf": ("  api_token = var.cf_factory_api_token\n", "  api_token = var.hcloud_token_factory\n")}, "provider cloudflare block body is not the pinned text"),
+    ("R1r45_provider_reads_a_local", {"main.tf": ("  doppler_token = var.doppler_token_tf\n", "  doppler_token = local.workflow_name\n")}, "provider doppler block body is not the pinned text"),
     ("R1r46_data_of_new_provider", {"worker.tf": '\ndata "curl" "probe" {\n  http_method = "DELETE"\n  uri         = "https://api.hetzner.invalid/v1/volumes/1"\n}\n'}, "data type curl is outside the non-runner data allowlist"),
     ("R1r47_data_of_pinned_provider", {"storage.tf": '\ndata "cloudflare_zones" "z" {\n  name = "x"\n}\n'}, "data type cloudflare_zones is outside the non-runner data allowlist"),
     ("R1r48_resource_of_new_provider", {"worker.tf": '\nresource "curl_request" "x" {\n  uri = "a"\n}\n'}, "resource of provider curl outside runner-*.tf"),
     ("R1r49_provider_meta_argument", {"worker.tf": '\nresource "random_password" "m" {\n  provider = random.x\n  length   = 8\n}\n'}, "provider meta-argument random.x outside runner-*.tf"),
+    # Round 5 (CTO ruling a/c; ESC2-1, ESC2-2, ESC2-3, CQ2-1, CQ2-4). Each row was ADMITTED by the round-4 scan_root.
+    # (a) references are judged on canonical text: comments stripped, lines joined, no whitespace around `.`/`[`.
+    ("R1r51_reference_split_by_block_comment", {"worker.tf": '\nresource "terraform_data" "s1" {\n  input = var /**/.hcloud_token_factory\n}\n'}, "references var.hcloud_token_factory, defined in runner-*.tf"),
+    ("R1r52_reference_split_by_newline", {"worker.tf": '\nresource "terraform_data" "s2" {\n  input = var\n    .hcloud_token_factory\n}\n'}, "references var.hcloud_token_factory, defined in runner-*.tf"),
+    ("R1r53_reference_split_by_inline_comment", {"worker.tf": '\nresource "terraform_data" "s3" {\n  input = doppler_secret./* x */runner_tunnel_token[0].value\n}\n'}, "references doppler_secret.runner_tunnel_token, defined in runner-*.tf"),
+    # (a) the runner substring is judged with interpolation boundaries removed, and with no separator at all.
+    ("R1r54_runner_substring_split_by_interpolation", {"storage.tf": '\nresource "cloudflare_dns_record" "i1" {\n  name = "factory-${"runner"}-staging"\n}\n'}, "names a factory-runner substring outside runner-*.tf"),
+    ("R1r55_runner_substring_split_by_empty_interpolation", {"storage.tf": '\nresource "cloudflare_dns_record" "i2" {\n  name = "factory-${""}runner"\n}\n'}, "names a factory-runner substring outside runner-*.tf"),
+    ("R1r56_runner_substring_no_separator", {"storage.tf": '\nresource "cloudflare_dns_record" "i3" {\n  name = "factoryrunner"\n}\n'}, "names a factory-runner substring outside runner-*.tf"),
+    ("R1r57_hash_inside_a_string_is_not_a_comment", {"storage.tf": '\nresource "cloudflare_dns_record" "i4" {\n  name = "a#factory-runner"\n}\n'}, "names a factory-runner substring outside runner-*.tf"),
+    ("R1r58_trailing_comments_stay_clean", {"worker.tf": '\nresource "terraform_data" "c1" {\n  input = 1 # factory-runner hcloud_server.factory_runner var.hcloud_token_factory\n  other = 2 /* factory-runner */\n}\n'}, None),
+    # CQ2-4: an allowlisted line is admitted only as many times as it was measured.
+    ("R1r59_allowlisted_line_duplicated_in_its_file", {"outputs.tf": '\noutput "dup" {\n  description = "factory-runner Cloudflare Tunnel id (null below runner_stage = host)."\n  value       = 1\n}\n'}, "allowlisted factory-runner line appears 2 times"),
+    # (c) file-reading functions and /proc text, in every root *.tf (runner files included).
+    ("R1r60_filebase64_proc_environ", {"worker.tf": '\nlocals {\n  e = filebase64("/proc/self/environ")\n}\n'}, "file-reading function filebase64() is refused"),
+    ("R1r61_file_in_runner_file", {"runner-volume.tf": '\nlocals {\n  f = file("x")\n}\n'}, "file-reading function file() is refused"),
+    ("R1r62_proc_text_split_by_interpolation", {"main.tf": '\nlocals {\n  p = "/pr${""}oc/self/environ"\n}\n'}, "/proc text is refused"),
+    ("R1r63_templatefile_outside_runner_files", {"worker.tf": '\nlocals {\n  t = templatefile("x.tpl", {})\n}\n'}, "file-reading function templatefile() is refused"),
+    # (c) provider and terraform blocks are pinned WHOLE (comment-stripped canonical body): endpoint redirection.
+    ("R1r64_hcloud_provider_endpoint", {"main.tf": ('  token = coalesce(var.hcloud_token_factory, format("%064d", 0))\n', '  token    = coalesce(var.hcloud_token_factory, format("%064d", 0))\n  endpoint = "https://example.invalid/v1"\n')}, "provider hcloud block body is not the pinned text"),
+    ("R1r65_cloudflare_provider_base_url", {"main.tf": ("  api_token = var.cf_factory_api_token\n", '  api_token = var.cf_factory_api_token\n  base_url  = "https://example.invalid/client/v4"\n')}, "provider cloudflare block body is not the pinned text"),
+    ("R1r66_backend_endpoints_redirect", {"main.tf": ("r2.cloudflarestorage.com", "example.invalid")}, "terraform block body is not the pinned text"),
+    ("R1r67_provider_block_in_runner_file", {"runner-host.tf": '\nprovider "random" {\n}\n'}, "provider random block body is not the pinned text"),
+    # (c) lead decision: filesha256/templatefile only as the exact measured calls, path literals included.
+    ("R1r69_new_filesha256_call_elsewhere", {"storage.tf": '\nlocals {\n  h = filesha256(local.worker_dist_file)\n}\n'}, "file-reading function filesha256() is refused"),
+    ("R1r70_allowlisted_call_argument_changed", {"worker.tf": ("filesha256(local.worker_dist_file)", 'filesha256("/proc/self/environ")')}, "file-reading function filesha256() is refused"),
+    ("R1r71_allowlisted_templatefile_copied_to_non_runner_file", {"main.tf": '\nlocals {\n  t = templatefile("${path.module}/runner-cloud-init.yml", merge(local.runner_cloud_init_inputs, { runner_doppler_read_token = "UNMINTED" }))\n}\n'}, "file-reading function templatefile() is refused"),
+    ("R1r72_pinned_path_literal_changed", {"variables.tf": ("../worker/dist/index.js", "../../../.env")}, "assigns a pinned file-path local off FILE_PATH_LOCAL_ALLOW"),
+    ("R1r73_allowlisted_call_duplicated_in_its_file", {"worker.tf": '\nlocals {\n  d = filesha256(local.worker_dist_file)\n}\n'}, "allowlisted file-function call appears 2 times"),
+    ("R1r68_comment_in_pinned_block_stays_clean", {"main.tf": ("provider \"doppler\" {\n", "provider \"doppler\" {\n  # a reviewed comment /* is not text */\n")}, None),
 ]
 with tempfile.TemporaryDirectory(prefix="rcs-root-") as td:
     for label, inject, expect in ROOT_MUT:

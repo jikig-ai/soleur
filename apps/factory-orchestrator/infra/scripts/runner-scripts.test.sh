@@ -921,6 +921,82 @@ pc_mut M19-sep-no-dot 's/test("factory\[-_\.\]?runner")/test("factory[-_]?runner
 pc_mut M20-sep-required 's/test("factory\[-_\.\]?runner")/test("factory[-_.]runner")/' "$PC29" "at sep_d,sep_n,sep_u"
 PC_CONFIG="$PC22B_CFG" pc_mut M21-no-module-recursion 's/def mods: \., ((\.module_calls \/\/ {}) | \.\[\] | (\.module \/\/ {}) | mods);/def mods: .;/' "" "provisioner refused under steady" 0
 
+# =========================== runner-plan-shape.sh steady: configuration reference binding (round-5 CTO ruling (a)) ===========================
+# Terraform normalises every reference in configuration (`var /**/ . x` plans as "var.x"), so the binding is
+# formatting-independent. PR_BASE mirrors the real tree's runner-name references outside runner-*.tf: the two provider
+# credentials (main.tf) and the three runner outputs (outputs.tf), plus the non-runner local runner_purge_workflow_name
+# (variables.tf; exact names, never a runner_ prefix) and a runner_owned resource reading a runner data source.
+PR_BASE='{"provider_config":{"cloudflare":{"name":"cloudflare","expressions":{"api_token":{"references":["var.cf_api_token"]}}},
+ "cloudflare.dns":{"name":"cloudflare","alias":"dns","expressions":{"api_token":{"references":["var.cf_api_token_dns_edit"]}}},
+ "hcloud":{"name":"hcloud","expressions":{"token":{"references":["var.hcloud_token_factory"]}}}},
+ "root_module":{"resources":[
+ {"address":"cloudflare_workers_script.factory_orchestrator","mode":"managed","type":"cloudflare_workers_script","name":"factory_orchestrator","expressions":{"bindings":[{"name":{"constant_value":"RUNNER_PURGE_WORKFLOW"},"workflow_name":{"references":["local.runner_purge_workflow_name"]}}]},"schema_version":0},
+ {"address":"doppler_secret.runner_tunnel_token","mode":"managed","type":"doppler_secret","name":"runner_tunnel_token","count_expression":{"references":["local.runner_tunnel_up_count"]},"expressions":{"value":{"references":["data.cloudflare_zero_trust_tunnel_cloudflared_token.factory_runner[0].token","data.cloudflare_zero_trust_tunnel_cloudflared_token.factory_runner[0]","data.cloudflare_zero_trust_tunnel_cloudflared_token.factory_runner"]}},"schema_version":0},
+ {"address":"data.cloudflare_zero_trust_tunnel_cloudflared_token.factory_runner","mode":"data","type":"cloudflare_zero_trust_tunnel_cloudflared_token","name":"factory_runner","expressions":{"tunnel_id":{"references":["cloudflare_zero_trust_tunnel_cloudflared.factory_runner[0].id","cloudflare_zero_trust_tunnel_cloudflared.factory_runner[0]","cloudflare_zero_trust_tunnel_cloudflared.factory_runner"]}},"schema_version":0}],
+ "outputs":{"runner_tunnel_id":{"expression":{"references":["cloudflare_zero_trust_tunnel_cloudflared.factory_runner"]}},
+ "runner_access_aud":{"expression":{"references":["cloudflare_zero_trust_access_application.factory_runner"]}},
+ "runner_server_id":{"expression":{"references":["hcloud_server.factory_runner"]}},
+ "worker_name":{"expression":{"references":["cloudflare_workers_script.factory_orchestrator.script_name","cloudflare_workers_script.factory_orchestrator"]}}}}}'
+pr_cfg() { jq -c "$1" <<<"$PR_BASE"; } # $1 jq edit of PR_BASE
+PR_LEAK_RES='{"address":"doppler_secret.leak","mode":"managed","type":"doppler_secret","name":"leak","expressions":{"value":{"references":["var.hcloud_token_factory"]}},"schema_version":0}'
+PR1_CFG="$(pr_cfg ".root_module.resources += [$PR_LEAK_RES]")"
+PR2_CFG="$(pr_cfg '.root_module.resources[0].expressions.bindings += [{"text":{"references":["doppler_secret.runner_tunnel_token[0].value","doppler_secret.runner_tunnel_token[0]","doppler_secret.runner_tunnel_token"]}}]')"
+PR3_CFG="$(pr_cfg '.root_module.resources += [{"address":"cloudflare_queue.q","mode":"managed","type":"cloudflare_queue","name":"q","count_expression":{"references":["data.cloudflare_zero_trust_organization.factory_runner[0].auth_domain"]},"expressions":{},"schema_version":0}]')"
+PR4_CFG="$(pr_cfg '.root_module.resources += [{"address":"cloudflare_r2_bucket.b","mode":"managed","type":"cloudflare_r2_bucket","name":"b","for_each_expression":{"references":["local.runner_hostname"]},"expressions":{},"schema_version":0}]')"
+PR5_CFG="$(pr_cfg '.root_module.module_calls = {"m":{"source":"./m","expressions":{"x":{"references":["var.runner_doppler_read_token"]}},"module":{}}}')"
+PR6_CFG="$(pr_cfg '.root_module.module_calls = {"m":{"source":"./m","module":{"resources":[{"address":"cloudflare_queue.q","mode":"managed","type":"cloudflare_queue","name":"q","expressions":{"x":{"references":["local.runner_doppler_project"]}},"schema_version":0}]}}}')"
+PR7_CFG="$(pr_cfg '.root_module.outputs.leak = {"expression":{"references":["doppler_secret.runner_luks_key"]}}')"
+PR8_CFG="$(pr_cfg '.root_module.outputs.runner_server_id.expression.references += ["doppler_secret.runner_luks_key"]')"
+PR9_CFG="$(pr_cfg '.provider_config.cloudflare.expressions.api_token.references = ["var.hcloud_token_factory"]')"
+PC_CONFIG="$PR_BASE" pc_case "PR0 must-PASS: the real tree's runner-name references (providers, runner outputs, runner-owned reads) are admitted" 0 "ADMITTED (steady)"
+PC_CONFIG="$PR1_CFG" pc_case "PR1 a non-runner doppler_secret reading var.hcloud_token_factory (any HCL spelling) is refused" 1 "resource doppler_secret.leak references var.hcloud_token_factory reason=runner_reference"
+PC_CONFIG="$PR2_CFG" pc_case "PR2 a nested block reading doppler_secret.runner_tunnel_token[0].value is refused" 1 "resource cloudflare_workers_script.factory_orchestrator references doppler_secret.runner_tunnel_token reason=runner_reference"
+PC_CONFIG="$PR3_CFG" pc_case "PR3 a count_expression reading a runner data source (indexed form only) is refused" 1 "resource cloudflare_queue.q references data.cloudflare_zero_trust_organization.factory_runner reason=runner_reference"
+PC_CONFIG="$PR4_CFG" pc_case "PR4 a for_each_expression reading a runner local is refused" 1 "resource cloudflare_r2_bucket.b references local.runner_hostname reason=runner_reference"
+PC_CONFIG="$PR5_CFG" pc_case "PR5 a module call passing a runner variable is refused" 1 "module_call m references var.runner_doppler_read_token reason=runner_reference"
+PC_CONFIG="$PR6_CFG" pc_case "PR6 a resource inside a module body naming a runner local is refused (fail closed)" 1 "resource cloudflare_queue.q references local.runner_doppler_project reason=runner_reference"
+PC_CONFIG="$PR7_CFG" pc_case "PR7 a new output reading a runner secret is refused" 1 "output leak references doppler_secret.runner_luks_key reason=runner_reference"
+PC_CONFIG="$PR8_CFG" pc_case "PR8 an allowlisted runner output reading another runner name is refused (the pair is exact)" 1 "output runner_server_id references doppler_secret.runner_luks_key reason=runner_reference"
+PC_CONFIG="$PR9_CFG" pc_case "PR9 the default cloudflare provider reading the hcloud token is refused (provider pair is exact)" 1 "provider_config cloudflare references var.hcloud_token_factory reason=runner_reference"
+# Drift: RUNNER_NAMES equals the var/local/data/module names declared in runner-*.tf (resources come from runner_owned,
+# which tests/runner-closed-sets.sh pins to the runner resource headers), and REF_ALLOW's names equal the runner names
+# the non-runner *.tf actually reference (comment lines excluded): a new legitimate reference reds here until allowlisted.
+pr_names_script="$(sed -n "/^RUNNER_NAMES='/,/'\$/p" "$INFRA_DIR/scripts/runner-plan-shape.sh" | tr -d "'" | sed 's/^RUNNER_NAMES=//' | LC_ALL=C sort -u | tr '\n' ' ')"
+pr_names_tree="$(for f in "$INFRA_DIR"/runner-*.tf; do
+  sed -n -e 's/^variable "\([a-z0-9_]*\)" .*/var.\1/p' -e 's/^data "\([a-z0-9_]*\)" "\([a-z0-9_]*\)" .*/data.\1.\2/p' -e 's/^module "\([a-z0-9_]*\)" .*/module.\1/p' "$f"
+  awk '/^locals \{/{l=1;next} l&&/^\}/{l=0} l&&/^  [a-z0-9_]+ *=/{print "local." $1}' "$f"
+done | LC_ALL=C sort -u | tr '\n' ' ')"
+check "plan-shape: RUNNER_NAMES equals the var/local/data/module names of runner-*.tf [script: $pr_names_script| tree: $pr_names_tree]" "[ -n '$pr_names_tree' ] && [ '$pr_names_script' = '$pr_names_tree' ]"
+pr_allow_script="$(sed -n "s/^REF_ALLOW='\\(.*\\)'\$/\\1/p" "$INFRA_DIR/scripts/runner-plan-shape.sh" | jq -r '.[].ref' | LC_ALL=C sort -u | tr '\n' ' ')"
+pr_allnames="$(printf '%s\n' $pr_names_script; jq -r '.runner_owned[]' "$INFRA_DIR/runner-expected-sets.json")"
+pr_allow_tree="$(for f in "$INFRA_DIR"/*.tf; do case "$(basename "$f")" in runner-*) ;; *) grep -v '^[[:space:]]*#' "$f" ;; esac; done \
+  | grep -oE '\b(var|local|module)\.[a-z0-9_]+|\bdata\.[a-z0-9_]+\.[a-z0-9_]+|\b[a-z0-9]+_[a-z0-9_]+\.[a-z0-9_]+' | LC_ALL=C sort -u | grep -Fxf <(printf '%s\n' "$pr_allnames") | tr '\n' ' ')"
+check "plan-shape: REF_ALLOW names equal the runner names the non-runner *.tf reference [script: $pr_allow_script| tree: $pr_allow_tree]" "[ -n '$pr_allow_tree' ] && [ '$pr_allow_script' = '$pr_allow_tree' ]"
+# One mutant per leg of the reference walk.
+PC_CONFIG="$PR1_CFG" pc_mut M22-ref-resources 's/select(\.address as \$x | \$rn | index(\[\$x\]) == null) | hit/select(false) | hit/' "" "references var.hcloud_token_factory reason=runner_reference" 0
+PC_CONFIG="$PR7_CFG" pc_mut M23-ref-outputs 's/| \.value | hit("output \\(\$k)"; \$rn)/| empty/' "" "references doppler_secret.runner_luks_key reason=runner_reference" 0
+PC_CONFIG="$PR5_CFG" pc_mut M24-ref-module-calls 's/| \.value | del(\.module) | hit("module_call \\(\$k)"; \$rn)/| empty/' "" "references var.runner_doppler_read_token reason=runner_reference" 0
+PC_CONFIG="$PR9_CFG" pc_mut M25-ref-providers 's/| \.value | hit("provider_config \\(\$k)"; \$rn)/| empty/' "" "references var.hcloud_token_factory reason=runner_reference" 0
+PC_CONFIG="$PR6_CFG" pc_mut M26-ref-module-bodies 's/(\.root_module | mods$/(.root_module/' "" "references local.runner_doppler_project reason=runner_reference" 0
+PC_CONFIG="$PR3_CFG" pc_mut M27-ref-index-strip 's/map(sub("\\\\\[\.\*\$"; ""))/map(.)/' "" "references data.cloudflare_zero_trust_organization.factory_runner reason=runner_reference" 0
+PC_CONFIG="$PR8_CFG" pc_mut M28-ref-allow-pair 's/any(\$allow\[\]; \.at == \$at and \.ref == \$r)/any($allow[]; .at == $at)/' "" "output runner_server_id references doppler_secret.runner_luks_key" 0
+
+# =========================== runner-plan-shape.sh steady: unknown hostname (round-5 CTO ruling (b)) ===========================
+# A hostname-bearing attribute unknown at plan time is absent from .after, so deep value cannot see it: an interpolated
+# or computed runner hostname would pass. Refused on the listed types (mirrors the unknown doppler project rule).
+PH1="$(pc_row cloudflare_zero_trust_access_application.factory_staging_dispatch cloudflare_zero_trust_access_application '["update"]' '{"name":"soleur-factory-staging-dispatch","domain":"dispatch-staging.soleur.ai"}' '{"name":"soleur-factory-staging-dispatch"}' '{"domain":true}')"
+PH2="$(pc_row cloudflare_zero_trust_access_application.factory_staging_dispatch cloudflare_zero_trust_access_application '["update"]' '{"name":"soleur-factory-staging-dispatch","domain":"dispatch-staging.soleur.ai"}' '{"name":"soleur-factory-staging-dispatch","domain":"dispatch-staging.soleur.ai","destinations":[{"type":"public"}]}' '{"destinations":[{"uri":true}]}')"
+PH3="$(pc_row cloudflare_workers_custom_domain.factory_dispatch_sink cloudflare_workers_custom_domain '["delete","create"]' '{"hostname":"dispatch-staging.soleur.ai"}' '{"service":"s"}' '{"id":true,"hostname":true}')"
+PH4="$(pc_row cloudflare_zero_trust_access_application.factory_staging_dispatch cloudflare_zero_trust_access_application '["create"]' null '{"name":"soleur-factory-staging-dispatch","domain":"dispatch-staging.soleur.ai","type":"self_hosted"}' '{"id":true,"aud":true}')"
+pc_case "PH1 an unknown domain on a non-runner access application is refused" 1 "at domain reason=unknown_hostname" "$PH1"
+pc_case "PH2 an unknown destinations[].uri on a non-runner access application is refused" 1 "at destinations.[].uri reason=unknown_hostname" "$PH2"
+pc_case "PH3 an unknown hostname on a workers custom domain is refused" 1 "at hostname reason=unknown_hostname" "$PH3"
+pc_case "PH4 must-PASS: the dispatch access application with a known domain (computed id/aud unknown) is admitted" 0 "ADMITTED (steady)" "$PH4"
+pc_mut M29-unknown-hostname 's/elif (\$hattrs\[\$t\] \/\/ null) != null and/elif false and/' "$PH1" "reason=unknown_hostname" 0
+PH5="$(pc_row cloudflare_zero_trust_access_application.factory_staging_dispatch cloudflare_zero_trust_access_application '["update"]' '{"domain":"dispatch-staging.soleur.ai"}' '{"domain":"dispatch-staging.soleur.ai","self_hosted_domains":["dispatch-staging.soleur.ai"]}' '{"self_hosted_domains":[false,true]}')"
+pc_case "PH5 an unknown element of self_hosted_domains (a list leaf) is refused" 1 "at self_hosted_domains.[] reason=unknown_hostname" "$PH5"
+pc_mut M30-unknown-hostname-list-leaf 's/select((map(strings) | last) as \$k/select((.[-1] | strings) as $k/' "$PH5" "reason=unknown_hostname" 0
+
 # =========================== census: every credential-bearing script (SA-C1) ===========================
 # Population DERIVED by grep, not a hand list: every .sh under infra/scripts/ (suites excluded) whose code names a
 # credential-shaped variable. Each must (a) send through lib/runner-http.sh and call no curl of its own, or pin a
@@ -1156,7 +1232,7 @@ done
 
 # Case-count floor (TD-10): the measured count; an early return or a skipped block that drops rows goes red here.
 # Raise with every added row (slack is attack budget).
-RS_MIN_CASES=236
+RS_MIN_CASES=262
 if [ $((pass + fail)) -lt "$RS_MIN_CASES" ]; then
   printf 'GUARD FAIL: runner-scripts.test.sh ran %d cases, expected >= %d\n' "$((pass + fail))" "$RS_MIN_CASES" >&2
   exit 1

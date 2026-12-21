@@ -994,6 +994,55 @@ Amendments to the 2026-12-18 credential rows (the rows above keep their design-t
 - Not measured: cloudflared `/ready` before connection (A14); the installed `docker.io` version (A14); the negotiated
   group of the first live callback (ledger exception, #14327).
 
+## Addendum — 2026-12-21b (#14442): round 5 guard model
+
+The CTO ruled on 2026-12-21: option 2, amended. This addendum records that ruling. It supersedes the parts of the
+"Addendum (2026-12-21, review rounds 3-4 class fix)" bullet under A14 that it names. The rest of that bullet stands.
+
+- **The load-bearing control is `steady`'s binding to the plan** (`scripts/runner-plan-shape.sh`).
+  - It walks the configuration `.references[]` of every non-runner resource, `count`, `for_each`, nested block,
+    output, module call and `provider_config`. It refuses any reference to a name that a `runner-*.tf` file defines.
+  - On a non-runner resource type that carries a hostname or domain, it refuses a hostname or domain attribute that is
+    unknown at plan time (`after_unknown`). An exact-address allowlist is added only if a fixture needs one.
+  - The round-3 rules stay: the type allowlist, the deep-value refusal, the provisioner refusal and the `forget` rule.
+- **Outputs rule changed.** `steady` now refuses an output that references a runner-defined name. This replaces the
+  "Outputs residual" sub-bullet of the round 3-4 addendum for references. The static window's `RUNNER_SUBSTR_ALLOW`
+  lines for `outputs.tf` are unchanged.
+- **The static window is defense in depth** (`infra/tests/runner-closed-sets.sh`). It is not the boundary.
+  - The reference check and the runner-substring check run on text with comments stripped and whitespace collapsed
+    around `.` and `[`. A reference split by a comment or by whitespace is still seen.
+  - File-reading functions and `/proc` text are refused in every root `*.tf`. Four measured calls are allowed by exact
+    canonical text and count in `FILE_CALL_ALLOW` (`filesha256` in worker.tf and dispatch-sink.tf, `templatefile` in
+    runner-host.tf), and the two path locals they read are pinned in `FILE_PATH_LOCAL_ALLOW`. A provider attribute that
+    reads a file (for example `content_file`) is not a function call; a non-literal path there is inside R-confinement.
+  - The full comment-stripped bodies of the `provider`, `terraform`, `backend` and `required_providers` blocks are
+    pinned. A new attribute in any of them is a visible edit to the guard.
+  - The round-4 rules stay: `.terraform.lock.hcl` must hold exactly the providers in `REQUIRED_PROVIDERS_ALLOW`; data
+    types come from `NONRUNNER_DATA_TYPES` (empty); resource providers come from `NONRUNNER_RESOURCE_PROVIDERS`;
+    `provider =` meta-arguments are refused (`NONRUNNER_PROVIDER_META` is empty); `module`, heredoc, `*override.tf`
+    and `*.tf.json` are refused root-wide; block kinds in non-runner files come from `NON_RUNNER_KINDS` (`check` and
+    `ephemeral` are refused).
+  - **Co-edit points (ARC-3).** Every allowlist in R1r is a co-edit point for a future Worker PR. One new provider means
+    editing `REQUIRED_PROVIDERS_ALLOW`, the lock file, `NONRUNNER_RESOURCE_PROVIDERS`, `PINNED_BLOCKS` and the
+    plan-shape `NONRUNNER_TYPES` in the same PR. An inline script or policy JSON written as a heredoc is refused.
+- **Threat model: accidental regression**, as for R-census. The guards catch a well-meant edit that widens what the
+  non-runner root can reach. They do not claim to stop a deliberate, obfuscated edit.
+- **Residual R-confinement.** A deliberate, obfuscated `.tf` edit can read any credential the terraform process
+  holds: the AWS state keys, the Supabase service-role key, and the Cloudflare and Doppler tokens. The boundary is a
+  reviewed PR plus an attended credentialed plan through `runner-apply.sh`. CI does not run a credentialed plan of this
+  root: `.pr-plan-skip` keeps it out of the `infra-validation.yml` plan matrix, and that workflow runs only
+  `terraform init -backend=false` and `terraform validate`, with no credentials.
+- **Deferred: root split and stage-scoped `TF_VAR` exports.** Filed as #14500. Trigger: before any automated
+  (non-attended) credentialed plan or apply of this root.
+- **Dissent condition.** Flip to a separate root (option 3) before A1 if a well-meant edit passes the guards above, or
+  if an unattended credentialed plan of this root exists.
+- **Apply B (#14327) (ARC-2).** Apply B, and any later PR, that adds a `worker.tf` reference to a runner-defined value
+  must add it to BOTH guards' allowlists in the same PR: the `steady` configuration-reference check in
+  `runner-plan-shape.sh` and the static reference check in `runner-closed-sets.sh`. This is in addition to the
+  `DEEP_ALLOW` and runner-name lines the round 3-4 hand-off already requires.
+- **Other residuals.** The remaining round 5 P2 and P3 findings are filed as #14501. That includes ARC-1, the DNS
+  preflight for the runbook's revert-worker step.
+
 ## References
 
 - Brainstorm: knowledge-base/project/brainstorms/archive/20261218-160504-2026-12-18-factory-runner-execution-engine-brainstorm.md

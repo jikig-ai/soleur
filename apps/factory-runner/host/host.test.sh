@@ -326,7 +326,7 @@ t "CUSTODY heartbeat URL reaches curl through a config on a pipe" cgrep -qF -- "
 t "CUSTODY Doppler fetch is https-only and TLS 1.3" cgrep -qE -- "--proto '=https' --tlsv1\.3" "$H/secrets-fetch.sh"
 t "CUSTODY token alphabet check before use" cgrep -qF '[[ ! "$TOKEN" =~ ^[A-Za-z0-9._-]{8,512}$ ]]' "$H/secrets-fetch.sh"
 # Order on the one atomic-write line: chmod 600, then the content write, then chown, then mv -f.
-t "CUSTODY atomic write: mktemp beside target, chmod 600 before content, then mv -f" awk -v a='! chmod 600 ' -v b='! cat ' -v c='! chown ' -v d='! mv -f ' \
+t "CUSTODY atomic write: mktemp beside target, chmod 600 before content, then mv -f" awk -v a='! chmod 600 ' -v b="! printf '%s' \"\$3\" > \"\$tmp\" " -v c='! chown ' -v d='! mv -f ' \
   'index($0, a) && index($0, d) { n++; if (index($0, a) < index($0, b) && index($0, b) < index($0, c) && index($0, c) < index($0, d)) ok++ } END { exit !(n == 1 && ok == 1) }' "$H/secrets-fetch.sh"
 t "CUSTODY atomic write: the temp file is created beside its target" cgrep -qF 'tmp="$(mktemp "${dest}.XXXXXX")" || return 1' "$H/secrets-fetch.sh"
 t "CUSTODY LUKS key handed to cryptsetup by printf over a pipe" cgrep -qF "printf '%s' \"\$KEY\" | \"\$R\"/usr/sbin/cryptsetup luksOpen --key-file=- \"\$DEV\" \"\$MAPPER_NAME\" \\" "$H/luks-open.sh"
@@ -529,24 +529,39 @@ ok "$( [ "$SF_RC" -eq 4 ] && grep -qF 'reason=doppler_status_503' <<< "$SF_OUT";
 # shell, never as the tail of a pipeline.
 sf_fixture s16
 sf_json "$SFR/doppler/$RUNNER_NAMES.json" TUNNEL_TOKEN "$SYN_TUNNEL" FACTORY_RUNNER_DISPATCH_HMAC_SECRET "$SYN_DISPATCH" CALLBACK_HMAC_SECRET "$SYN_CALLBACK"
+# The stand-in publishes its parent (the secrets-fetch shell) and its own pid (the sleep it
+# execs into) through an atomic rename, so the TERM never depends on a cmdline match (TD-E2-1).
+# `setsid -w` keeps $! waitable whether or not setsid had to fork; the wait polls the ready
+# file OR that pid's exit, bounded at 60 s, and says which one ended it.
 mkstub "$SFR/block" chown <<'STUB'
 [ "$#" -eq 2 ] || exit 64
-: > "$STUB_CHOWN_READY"
-exec /usr/bin/sleep 20
+printf '%s %s\n' "$PPID" "$$" > "$STUB_CHOWN_READY.tmp" && mv -f "$STUB_CHOWN_READY.tmp" "$STUB_CHOWN_READY"
+exec /usr/bin/sleep 60
 STUB
-setsid env -i PATH="$SFR/block:$SFSTUB:/usr/bin:/bin" HOME="$SFR" \
+setsid -w env -i PATH="$SFR/block:$SFSTUB:/usr/bin:/bin" HOME="$SFR" \
   FACTORY_RUNNER_SECRETS_TEST_ROOT="$SFR/root" FACTORY_RUNNER_SECRETS_TEST_POLL_SEC=0 FACTORY_RUNNER_SECRETS_TEST_MAX_ROUNDS=1 \
   STUB_ARGV_LOG="$SFR/argv.log" STUB_KCFG_LOG="$SFR/kcfg.log" STUB_NAMES_LOG="$SFR/names.log" \
   STUB_USERDATA="$SFR/userdata" STUB_DOPPLER_DIR="$SFR/doppler" STUB_DOPPLER_CODE=200 STUB_CHOWN_READY="$SFR/chown.ready" \
-  bash "$SF" --phase runner >/dev/null 2>&1 &
+  bash "$SF" --phase runner > "$SFR/s16.out" 2>&1 &
 _sfpid=$!
-for _i in $(seq 1 100); do [ -e "$SFR/chown.ready" ] && break; /usr/bin/sleep 0.1; done
-_sfpg="$(ps -o pgid= -p "$_sfpid" 2>/dev/null | tr -d ' ' || true)"  # || true: a gone pid must not set -e out of the suite
-_blocked=1; [ -e "$SFR/chown.ready" ] && _blocked=0
-ok "$_blocked" "SECRETS S16 the chown stand-in blocked mid-write (precondition)"
+_why=timeout
+for _i in $(seq 1 600); do
+  [ -e "$SFR/chown.ready" ] && { _why=ready; break; }
+  kill -0 "$_sfpid" 2>/dev/null || { _why=exited; break; }
+  /usr/bin/sleep 0.1
+done
+_sfp=""; _stp=""; [ "$_why" = ready ] && read -r _sfp _stp < "$SFR/chown.ready"
+_blocked=1; [ "$_why" = ready ] && [ -n "$_sfp" ] && [ -n "$_stp" ] && _blocked=0
+ok "$_blocked" "SECRETS S16 the chown stand-in blocked mid-write (precondition, wait=$_why)" "$(tail -n 5 "$SFR/s16.out" 2>/dev/null)"
 _left="$(find "$SFR/root/run/factory-runner" -name '*.secrets.??????' 2>/dev/null | wc -l)"
 ok "$(( _left > 0 ? 0 : 1 ))" "SECRETS S16 a tempfile exists while the write is blocked (precondition, n=$_left)"
-if [ "$_sfpg" = "$_sfpid" ]; then kill -TERM -- "-$_sfpg" 2>/dev/null || true; else kill -TERM "$_sfpid" 2>/dev/null || true; pkill -TERM -f "$SFR/block" 2>/dev/null || true; fi
+_sfpg=""; [ -n "$_sfp" ] && _sfpg="$(ps -o pgid= -p "$_sfp" 2>/dev/null | tr -d ' ' || true)"  # || true: a gone pid must not set -e out of the suite
+if [ -n "$_sfp" ] && [ "$_sfpg" = "$_sfp" ]; then kill -TERM -- "-$_sfpg" 2>/dev/null || true
+else
+  if [ -n "$_sfp" ]; then kill -TERM "$_sfp" 2>/dev/null || true; fi
+  if [ -n "$_stp" ]; then kill -TERM "$_stp" 2>/dev/null || true; fi
+  if [ "$_why" != ready ]; then kill -TERM -- "-$_sfpid" 2>/dev/null || kill -TERM "$_sfpid" 2>/dev/null || true; fi
+fi
 _sfrc=0; wait "$_sfpid" 2>/dev/null || _sfrc=$?
 _left="$(find "$SFR/root/run/factory-runner" -name '*.secrets.??????' 2>/dev/null | wc -l)"
 ok "$( [ "$_left" -eq 0 ] && [ "$_sfrc" -ne 0 ]; echo $? )" "SECRETS S16 a TERM mid-write leaves no secret tempfile (left=$_left rc=$_sfrc)"
@@ -558,10 +573,37 @@ _o="$SFR/root/run/factory-runner"
 printf 'stale\n' > "$_o/runner.secrets.Ab12Cd"; printf 'stale\n' > "$_o/cloudflared.secrets.Qw34Er"
 printf 'keep\n' > "$SFR/keep-target"; ln -s "$SFR/keep-target" "$_o/runner.secrets.Zz99Yy"
 printf 'keep\n' > "$_o/runner.secrets.short"; printf 'keep\n' > "$_o/runner.secrets.toolong"; printf 'keep\n' > "$_o/vector.secrets.Base01"
+chmod 600 "$_o/runner.secrets.Ab12Cd" "$_o/cloudflared.secrets.Qw34Er"
+# ESC2-02: six characters is not the mktemp shape. Outside mktemp's [A-Za-z0-9] alphabet, or not
+# the 0600 mode mktemp creates with (a copied `.backup`), the file is not ours and must survive.
+printf 'keep\n' > "$_o/runner.secrets.bak-01"; printf 'keep\n' > "$_o/cloudflared.secrets.a.b.cd"
+chmod 600 "$_o/runner.secrets.bak-01" "$_o/cloudflared.secrets.a.b.cd"
+printf 'keep\n' > "$_o/runner.secrets.backup"; chmod 644 "$_o/runner.secrets.backup"
 sf_run --phase runner
 ok "$( [ "$SF_RC" -eq 0 ] && [ ! -e "$_o/runner.secrets.Ab12Cd" ] && [ ! -e "$_o/cloudflared.secrets.Qw34Er" ]; echo $? )" "SECRETS S17 a stale mktemp-shaped tempfile beside a target is removed at start (rc=$SF_RC)" "$SF_OUT"
 ok "$( [ -L "$_o/runner.secrets.Zz99Yy" ] && [ -f "$SFR/keep-target" ] && [ -f "$_o/runner.secrets.short" ] && [ -f "$_o/runner.secrets.toolong" ]; echo $? )" "SECRETS S17 the sweep spares a symlink and every name outside the mktemp shape"
 ok "$( [ -f "$_o/vector.secrets.Base01" ]; echo $? )" "SECRETS S17 the runner phase never sweeps the base phase's targets"
+ok "$( [ -f "$_o/runner.secrets.bak-01" ] && [ -f "$_o/cloudflared.secrets.a.b.cd" ]; echo $? )" "SECRETS S17 the sweep spares a six-character suffix outside mktemp's alphabet (ESC2-02)"
+ok "$( [ -f "$_o/runner.secrets.backup" ]; echo $? )" "SECRETS S17 the sweep spares a <target>.backup that is not mode 0600 (ESC2-02)"
+# S18 (DI-11) the content is an argument computed in the main shell, never a process
+# substitution whose exit status bash drops. Empty content installs nothing and fails.
+_aw_defs="$(awk '/^assert_fixture_dir\(\) \{/,/^}/; /^_atomic_write\(\) \{/,/^}/' "$SF")"
+sf_fixture s18
+_o="$SFR/root/run/factory-runner"
+_awrc=0
+env -i PATH="$SFSTUB:/usr/bin:/bin" STUB_ARGV_LOG="$SFR/argv.log" O="$_o" bash -c "set -euo pipefail; _PENDING_TMP=; $_aw_defs"'
+  _atomic_write "$O/runner.secrets" "10001:10001" "" < <(exit 7)' >/dev/null 2>&1 || _awrc=$?
+_n="$(find "$_o" -name 'runner.secrets*' 2>/dev/null | wc -l)"
+ok "$( [ "$_awrc" -ne 0 ] && [ "$_n" -eq 0 ]; echo $? )" "SECRETS S18 a failed or empty producer fails the write and installs nothing (rc=$_awrc n=$_n)"
+_awrc=0
+env -i PATH="$SFSTUB:/usr/bin:/bin" STUB_ARGV_LOG="$SFR/argv.log" O="$_o" C=$'K=v\nL=w\n' bash -c "set -euo pipefail; _PENDING_TMP=; $_aw_defs"'
+  _atomic_write "$O/runner.secrets" "10001:10001" "$C" < /dev/null' >/dev/null 2>&1 || _awrc=$?
+printf 'K=v\nL=w\n' > "$SFR/s18.want"
+ok "$( [ "$_awrc" -eq 0 ] && cmp -s "$SFR/s18.want" "$_o/runner.secrets" && [ "$(stat -c %a "$_o/runner.secrets" 2>/dev/null)" = 600 ]; echo $? )" "SECRETS S18 the content argument is installed byte for byte at mode 0600 (rc=$_awrc)"
+_n="$(sbody "$SF" | grep -cE '^[[:space:]]*_atomic_write "\$OUT_DIR/[a-z]+\.secrets" "[^"]+" "\$[a-z_]+" \|\| \{ REASON=write_failed; return 1; \}$' || true)"
+ok "$(( _n == 4 ? 0 : 1 ))" "SECRETS S18 all four secret writes pass the content as an argument (n=$_n)"
+_n="$(sbody "$SF" | grep -cE '_atomic_write[^|]*< <\(|\|[[:space:]]*_atomic_write' || true)"
+ok "$_n" "SECRETS S18 no secret write is fed by a process substitution or a pipe (n=$_n)"
 
 # =====================================================================================
 # LUKS — Guard 4 (T9)
@@ -943,11 +985,11 @@ ok "$((_r != 1))" "PROVENANCE P8 bootstrap refuses unexpected arguments"
 t "PROVENANCE bootstrap runs verify_provenance before installing anything" awk '/^verify_provenance "\$REPO_DIR" "\$PIN"$/{a=NR} /^_sysuser factory-runner 10001/{b=NR} END{exit !(a && b && a < b)}' "$B"
 
 echo
-# 334 unconditional rows (measured): INSTRUMENT 4, SYNTAX 5, NET 46, NFT 12, UNITS 87, CUSTODY 17,
-# SECRETS 48, LUKS 50, HEARTBEAT 12, LOGS 44, PROVENANCE 9. Shellcheck adds 4 rows when present (SC_RAN).
+# 340 unconditional rows (measured): INSTRUMENT 4, SYNTAX 5, NET 46, NFT 12, UNITS 87, CUSTODY 17,
+# SECRETS 54, LUKS 50, HEARTBEAT 12, LOGS 44, PROVENANCE 9. Shellcheck adds 4 rows when present (SC_RAN).
 # SC_RAN is re-bound here so the floor block stands alone (guard-vacuity-floor mutates only this block).
 SC_RAN="${SC_RAN:-0}"
-MIN_CASES=$((334 + 4 * SC_RAN))
+MIN_CASES=$((340 + 4 * SC_RAN))
 if [[ "$cases" -lt "$MIN_CASES" ]]; then
   printf 'host.test: FAIL (only %d assertions ran; floor %d)\n' "$cases" "$MIN_CASES" >&2; exit 1
 fi

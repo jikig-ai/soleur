@@ -54,9 +54,10 @@ MAX_ROUNDS="${FACTORY_RUNNER_SECRETS_TEST_MAX_ROUNDS:-0}"
 
 # The one in-flight tempfile (a secret or a log copy, beside its target). The EXIT trap removes
 # it if the unit is stopped between mktemp and mv, so no partial secret copy outlives the run.
-# That holds only while _atomic_write runs in THIS shell: every caller feeds it through a
-# redirect from a process substitution (`_atomic_write DEST OWNER < <(printf ...)`), never as the
-# tail of a pipeline, whose subshell would set its own copy of _PENDING_TMP (PE-1/ESC-02).
+# That holds only while _atomic_write runs in THIS shell: every caller passes the content as an
+# argument (`_atomic_write DEST OWNER "$content"`), never as the tail of a pipeline, whose
+# subshell would set its own copy of _PENDING_TMP (PE-1/ESC-02), nor fed from a process
+# substitution, whose exit status bash drops (DI-11).
 # A SIGKILL runs no trap; _sweep_stale removes that residue at the next start (ESC-03).
 _PENDING_TMP=""
 trap '[ -n "$_PENDING_TMP" ] && rm -f "$_PENDING_TMP" 2>/dev/null; :' EXIT
@@ -158,15 +159,19 @@ for n in names:
   esac
 }
 
-# _atomic_write DEST OWNER  (content on stdin). mktemp beside the target, chmod 600 before
-# any byte is written, chown, then mv -f, so a reader never sees a partial or wide file.
+# _atomic_write DEST OWNER CONTENT. mktemp beside the target, chmod 600 before any byte is
+# written, chown, then mv -f, so a reader never sees a partial or wide file. CONTENT is an
+# argument the caller built in this shell with a checked `printf -v`, never a process
+# substitution or pipe whose exit status bash drops (DI-11); the builtin printf writes it
+# (no exec, so no secret in any argv) and its status is checked. Empty content is refused.
 _atomic_write() {
   local dest="$1" owner="$2" tmp
+  [ -n "${3-}" ] || return 1
   assert_fixture_dir "$dest"
   tmp="$(mktemp "${dest}.XXXXXX")" || return 1
   _PENDING_TMP="$tmp"
   assert_fixture_dir "$tmp"
-  if ! chmod 600 "$tmp" || ! cat > "$tmp" || ! chown "$owner" "$tmp" || ! mv -f "$tmp" "$dest"; then
+  if ! chmod 600 "$tmp" || ! printf '%s' "$3" > "$tmp" || ! chown "$owner" "$tmp" || ! mv -f "$tmp" "$dest"; then
     rm -f "$tmp" 2>/dev/null || true
     _PENDING_TMP=""
     return 1
@@ -224,7 +229,7 @@ _shred_cloud_init() {
 }
 
 _round_base() {
-  local got ingest hb
+  local got ingest hb vec hbs
   _read_token || return 1
   _download "BETTERSTACK_INGEST_TOKEN,BETTERSTACK_HEARTBEAT_URL" || return 1
   got="$DL_OUT"; DL_OUT=""
@@ -235,15 +240,18 @@ _round_base() {
      || [[ ! "$hb" =~ ^https://uptime\.betterstack\.com/api/v1/heartbeat/[A-Za-z0-9]{8,128}$ ]]; then
     REASON=secrets_unhealthy; return 1
   fi
-  _atomic_write "$OUT_DIR/vector.secrets" "vector:vector" < <(printf 'BETTERSTACK_INGEST_TOKEN=%s\n' "$ingest") || { REASON=write_failed; return 1; }
-  _atomic_write "$OUT_DIR/heartbeat.secrets" "factory-runner-heartbeat:factory-runner-heartbeat" < <(printf 'BETTERSTACK_HEARTBEAT_URL=%s\n' "$hb") || { REASON=write_failed; return 1; }
+  printf -v vec 'BETTERSTACK_INGEST_TOKEN=%s\n' "$ingest" || { REASON=write_failed; return 1; }
+  printf -v hbs 'BETTERSTACK_HEARTBEAT_URL=%s\n' "$hb" || { REASON=write_failed; return 1; }
   ingest=""; hb=""
+  _atomic_write "$OUT_DIR/vector.secrets" "vector:vector" "$vec" || { REASON=write_failed; return 1; }
+  _atomic_write "$OUT_DIR/heartbeat.secrets" "factory-runner-heartbeat:factory-runner-heartbeat" "$hbs" || { REASON=write_failed; return 1; }
+  vec=""; hbs=""
   _shred_cloud_init
   return 0
 }
 
 _round_runner() {
-  local got tunnel dispatch callback
+  local got tunnel dispatch callback run cfd
   _read_token || return 1
   _download "TUNNEL_TOKEN,FACTORY_RUNNER_DISPATCH_HMAC_SECRET,CALLBACK_HMAC_SECRET" || return 1
   got="$DL_OUT"; DL_OUT=""
@@ -260,18 +268,24 @@ _round_runner() {
     dispatch=""; callback=""; tunnel=""
     REASON=secrets_unhealthy; return 1
   fi
-  _atomic_write "$OUT_DIR/runner.secrets" "10001:10001" \
-    < <(printf 'FACTORY_RUNNER_DISPATCH_HMAC_SECRET=%s\nCALLBACK_HMAC_SECRET=%s\n' "$dispatch" "$callback") || { REASON=write_failed; return 1; }
-  _atomic_write "$OUT_DIR/cloudflared.secrets" "cloudflared:cloudflared" < <(printf 'TUNNEL_TOKEN=%s\n' "$tunnel") || { REASON=write_failed; return 1; }
+  printf -v run 'FACTORY_RUNNER_DISPATCH_HMAC_SECRET=%s\nCALLBACK_HMAC_SECRET=%s\n' "$dispatch" "$callback" || { REASON=write_failed; return 1; }
+  printf -v cfd 'TUNNEL_TOKEN=%s\n' "$tunnel" || { REASON=write_failed; return 1; }
   dispatch=""; callback=""; tunnel=""
+  _atomic_write "$OUT_DIR/runner.secrets" "10001:10001" "$run" || { REASON=write_failed; return 1; }
+  _atomic_write "$OUT_DIR/cloudflared.secrets" "cloudflared:cloudflared" "$cfd" || { REASON=write_failed; return 1; }
+  run=""; cfd=""
   return 0
 }
 
 # _sweep_stale PHASE: remove a tempfile a SIGKILL (stop-timeout escalation, OOM killer) left
-# beside one of THIS phase's targets. Exactly the mktemp shape (`<target>.??????`), regular
-# files only, never a symlink; the other phase's targets are never touched.
+# beside one of THIS phase's targets. Exactly the mktemp shape: `<target>.` plus six characters
+# of mktemp's [A-Za-z0-9] alphabet (ESC2-02), a regular file, never a symlink, and mode 0600
+# (mktemp creates 0600, so a copied `<target>.backup` keeps its own mode and survives). A
+# 0600 alphanumeric six-character name is indistinguishable from a tempfile and is removed.
+# The other phase's targets are never touched.
 _sweep_stale() {
   local t f
+  local -r a='[A-Za-z0-9]'
   case "$1" in
     base) set -- "$OUT_DIR/vector.secrets" "$OUT_DIR/heartbeat.secrets" "$R/var/log/cloud-init.log" "$R/var/log/cloud-init-output.log" ;;
     runner) set -- "$OUT_DIR/runner.secrets" "$OUT_DIR/cloudflared.secrets" ;;
@@ -279,8 +293,8 @@ _sweep_stale() {
   esac
   shopt -s nullglob
   for t in "$@"; do
-    for f in "$t".??????; do
-      if [ -f "$f" ] && [ ! -L "$f" ]; then
+    for f in "$t".$a$a$a$a$a$a; do
+      if [ -f "$f" ] && [ ! -L "$f" ] && [ "$(stat -c %a -- "$f" 2>/dev/null)" = 600 ]; then
         assert_fixture_dir "$f"
         if rm -f "$f"; then marker stale_tempfile_removed "target=${t##*/}"; fi
       fi

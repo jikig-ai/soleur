@@ -42,7 +42,25 @@
 #       OBLIGATIONS admit only ["update"] or ["create"]: delete, replace and forget (a `removed` block,
 #         actions ["forget"], Terraform >= 1.7) are refused. runner_owned rows are refused for every action,
 #         forget included;
+#   - round-5 CTO ruling (2026-12-21), steady only:
+#       (a) REFERENCE BINDING: every `.references[]` array in configuration (provider_config, and at every module level
+#         of root_module: each resource outside runner_owned and RUNNER_NAMES at any depth, count/for_each included;
+#         each output; each module call's own expressions) is read. Terraform normalises references, so the binding is
+#         independent of HCL spelling (`var /**/ . x` plans as "var.x"). A reference naming a runner resource
+#         (runner_owned), or a runner var/local/data source/module (RUNNER_NAMES) is refused (reason=runner_reference)
+#         unless its exact (site, name) pair is in REF_ALLOW (the two provider credentials and the three runner outputs).
+#         Module bodies are walked with the root's names: fail closed, the root has no module calls;
+#       (b) UNKNOWN HOSTNAME: a row of a hostname-bearing type (HOSTNAME_ATTRS) whose hostname, domain, zone-name,
+#         pattern or destination attribute is unknown at plan time (true anywhere in .change.after_unknown under one of
+#         those keys, list leaves included) is refused (reason=unknown_hostname): deep value cannot judge an absent value;
 #     every other pair is allowed and printed.
+# THREAT MODEL (ruling (e), same as R-census in ADR-352): ACCIDENTAL REGRESSION, a well-meant edit of a non-runner
+# file that starts to read, write or name runner state. Steady's plan binding above is the load-bearing control; the
+# static root window in tests/runner-closed-sets.sh is defense in depth (it sees text, this script sees the plan).
+# Residual R-confinement (accepted, not closed here): a deliberate, obfuscated .tf edit can read ANY credential the
+# terraform process holds (AWS state keys, the Supabase service-role key, the cloudflare and doppler tokens, not only
+# the runner's) through paths no plan row or reference shows. Its boundary is a reviewed PR plus an attended
+# credentialed plan through scripts/runner-apply.sh; the root split (ruling (g)) is due before any unattended one.
 # The plan JSON embeds sensitive values (user_data, HMAC secrets) in cleartext, so this script prints
 # only addresses and action verbs, never a value.
 #
@@ -84,6 +102,43 @@ random_password'
 # Both carry variables.tf local.runner_purge_workflow_name (the Art. 17 purge workflow and the Worker binding to it).
 DEEP_ALLOW='[{"address":"cloudflare_workflow.runner_purge","path":"workflow_name","value":"soleur-factory-runner-purge-staging"},
 {"address":"cloudflare_workers_script.factory_orchestrator","path":"bindings.[].workflow_name","value":"soleur-factory-runner-purge-staging"}]'
+# Runner-defined names other than resources (those are runner_owned): exactly the variable, locals, data and module
+# names runner-*.tf declare (runner-scripts.test.sh derives this set from the tree and reds on any difference).
+RUNNER_NAMES='data.cloudflare_zero_trust_organization.factory_runner
+data.cloudflare_zero_trust_tunnel_cloudflared_token.factory_runner
+local.runner_access_count
+local.runner_cf_access_team_name
+local.runner_cloud_init
+local.runner_cloud_init_inputs
+local.runner_cloud_init_keyless
+local.runner_doppler_config
+local.runner_doppler_project
+local.runner_host_count
+local.runner_hostname
+local.runner_stage_ordinal
+local.runner_stage_ordinals
+local.runner_tunnel_name
+local.runner_tunnel_up_count
+local.runner_unstaged_count
+var.cf_api_token_dns_edit
+var.hcloud_token_factory
+var.runner_base_image_digest
+var.runner_betterstack_ingest_host
+var.runner_commit_sha
+var.runner_doppler_read_token
+var.runner_enabled
+var.runner_location
+var.runner_secret_generation
+var.runner_server_type
+var.runner_stage'
+# The only (site, runner name) reference pairs outside runner-*.tf: the cloudflare.dns and hcloud provider credentials
+# (main.tf) and the three runner outputs (outputs.tf). runner-scripts.test.sh reds when the tree's set drifts from these.
+REF_ALLOW='[{"at":"provider_config cloudflare.dns","ref":"var.cf_api_token_dns_edit"},{"at":"provider_config hcloud","ref":"var.hcloud_token_factory"},{"at":"output runner_tunnel_id","ref":"cloudflare_zero_trust_tunnel_cloudflared.factory_runner"},{"at":"output runner_access_aud","ref":"cloudflare_zero_trust_access_application.factory_runner"},{"at":"output runner_server_id","ref":"hcloud_server.factory_runner"}]'
+# Hostname-bearing v5 types present in this root and the after_unknown keys that carry a hostname under each. Only the
+# access application and the workers custom domain are non-runner types; the other two are runner_owned here and are
+# listed so a non-runner copy is refused by this rule as well as by the type allowlist. No exact-address exemption:
+# no committed fixture of a non-runner resource carries an unknown hostname.
+HOSTNAME_ATTRS='{"cloudflare_dns_record":["name","content"],"cloudflare_workers_custom_domain":["hostname","zone_name"],"cloudflare_zero_trust_access_application":["domain","self_hosted_domains","destinations","uri","hostname"],"cloudflare_zero_trust_tunnel_cloudflared_config":["config","ingress","hostname"]}'
 
 refuse() { printf 'runner-plan-shape: REFUSED (%s): %s\n' "$SET" "$1" >&2; exit 1; }
 
@@ -123,10 +178,33 @@ if [[ "$SET" == steady ]]; then
     printf 'runner-plan-shape: provisioner refused under steady: %s carries provisioners (they run with the apply credentials, no row shows their effect)\n' "$addr" >&2
     bad=1
   done <<<"$provs"
+  # Reference binding (round-5 ruling (a)): one "<site><TAB><runner name>" line per refused reference. A reference is
+  # cut to its name (index keys dropped): var.x, local.x, module.x, data.t.n, t.n.
+  refbad="$(jq -r --slurpfile sets "$SETS_FILE" --arg names "$RUNNER_NAMES" --argjson allow "$REF_ALLOW" '
+    def rname: split(".") | map(sub("\\[.*$"; "")) | if .[0] == "data" then "data.\(.[1]).\(.[2])" else "\(.[0]).\(.[1] // "")" end;
+    def refs: [.. | objects | .references? | arrays | .[] | strings | rname] | unique | .[];
+    def mods: ., ((.module_calls // {}) | .[] | (.module // {}) | mods);
+    def hit($at; $rn): refs | select(. as $r | $rn | index([$r]) != null)
+      | select(. as $r | any($allow[]; .at == $at and .ref == $r) | not) | "\($at)\t\(.)";
+    ($sets[0].runner_owned + ($names | split("\n") | map(select(length > 0)))) as $rn
+    | .configuration
+    | (((.provider_config // {}) | to_entries[] | .key as $k | .value | hit("provider_config \($k)"; $rn)),
+       (.root_module | mods
+         | (((.resources // [])[] | select(.address as $x | $rn | index([$x]) == null) | hit("resource \(.address)"; $rn)),
+            ((.outputs // {}) | to_entries[] | .key as $k | .value | hit("output \($k)"; $rn)),
+            ((.module_calls // {}) | to_entries[] | .key as $k | .value | del(.module) | hit("module_call \($k)"; $rn)))))' "$PLAN")" \
+    || refuse "steady evaluation failed reason=plan_parse_failed (reference walk, jq rc $?)"
+  while IFS=$'\t' read -r site name; do
+    [[ -n "$site" ]] || continue
+    printf 'runner-plan-shape: runner reference refused under steady: %s references %s reason=runner_reference\n' "$site" "$name" >&2
+    bad=1
+  done <<<"$refbad"
   # Runner-class by value: one "<address>[ deposed]<TAB><reason>" line per refused row. In a real
   # `terraform show -json`, an attribute unknown at plan time is ABSENT from .after and true in .after_unknown.
-  classbad="$(jq -r --arg rp "$RUNNER_PROJECT" --slurpfile sets "$SETS_FILE" --arg types "$NONRUNNER_TYPES" --argjson allow "$DEEP_ALLOW" '
+  classbad="$(jq -r --arg rp "$RUNNER_PROJECT" --slurpfile sets "$SETS_FILE" --arg types "$NONRUNNER_TYPES" --argjson allow "$DEEP_ALLOW" --argjson hattrs "$HOSTNAME_ATTRS" '
     def obj(x): if (x | type) == "object" then x else {} end;
+    def unkhost(x; $keys): [x | paths(. == true) | select((map(strings) | last) as $k | $keys | index([$k]) != null)
+      | map(if type == "number" then "[]" else tostring end) | join(".")] | unique;
     def rn: ascii_downcase | test("factory[-_.]?runner");
     def leafhits(x): [x | paths(type == "string") as $p
       | {p: ($p | map(if type == "number" then "[]" else tostring end) | join(".")), v: (x | getpath($p))} | select(.v | rn)];
@@ -146,6 +224,7 @@ if [[ "$SET" == steady ]]; then
       elif ($t | startswith("doppler_")) and ($b.project == $rp or $af.project == $rp
              or ($t == "doppler_project" and ($b.name == $rp or $af.name == $rp))) then "\($a)\ta doppler resource bound to the runner project by value"
       elif ($t | startswith("doppler_")) and ($u.project == true or ($t == "doppler_project" and $u.name == true)) then "\($a)\ta doppler resource whose project is unknown at plan time (fail closed: it could be the runner project)"
+      elif ($hattrs[$t] // null) != null and (unkhost($u; $hattrs[$t]) | length) > 0 then "\($a)\ta hostname attribute is unknown at plan time (fail closed: it could be the runner hostname) at \(unkhost($u; $hattrs[$t]) | join(",")) reason=unknown_hostname"
       elif ($tset | index([$t])) == null then "\($a)\ttype \($t) is not one the non-runner root files declare (steady type allowlist)"
       elif (keyhits($b) + keyhits($af) | length) > 0 then "\($a)\tan object key names factory-runner (deep value)"
       else ([leafhits($b)[], leafhits($af)[]
