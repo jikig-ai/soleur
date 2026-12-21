@@ -4,27 +4,36 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 // Mock Supabase before importing the route
 // ---------------------------------------------------------------------------
 
-// ADR-044 PR-2 (#5462): the repo-connection columns are authoritative on the
-// ACTIVE `workspaces` row. The route reads them via
+// ADR-044 PR-2 / #14515: the repo-connection columns are authoritative on the
+// ACTIVE `workspaces` row. The route resolves `activeWorkspaceId` via
+// membership-verified `resolveActiveWorkspace`, reads `workspaces` via
 // `workspaces.select(...).eq("id", activeWorkspaceId).maybeSingle()`
-// (`mockWorkspaceMaybeSingle`) and `health_snapshot` via
+// (`mockWorkspaceMaybeSingle`), reads `health_snapshot` via
 // `users.select("health_snapshot").eq("id", user.id).maybeSingle()`
-// (`mockUserMaybeSingle`), both in a Promise.all. The active id is resolved via
-// the mocked `resolveCurrentWorkspaceId` (defaults to the caller's own id).
+// (`mockUserMaybeSingle`), and threads `activeWorkspaceId` into
+// `resolveActiveWorkspacePath`.
 const {
   mockResolveActiveWorkspacePath,
-  mockResolveCurrentWorkspaceId,
+  mockResolveActiveWorkspace,
   mockExistsSync,
   mockWorkspaceMaybeSingle,
   mockUserMaybeSingle,
   mockConvMaybeSingle,
+  mockWsEq,
+  mockUserEq,
+  mockFrom,
+  mockLoggerInfo,
 } = vi.hoisted(() => ({
   mockResolveActiveWorkspacePath: vi.fn(),
-  mockResolveCurrentWorkspaceId: vi.fn(),
+  mockResolveActiveWorkspace: vi.fn(),
   mockExistsSync: vi.fn((_p?: unknown) => false),
   mockWorkspaceMaybeSingle: vi.fn(),
   mockUserMaybeSingle: vi.fn(),
   mockConvMaybeSingle: vi.fn(),
+  mockWsEq: vi.fn(),
+  mockUserEq: vi.fn(),
+  mockFrom: vi.fn(),
+  mockLoggerInfo: vi.fn(),
 }));
 
 vi.mock("@/lib/supabase/server", () => {
@@ -39,17 +48,17 @@ vi.mock("@/lib/supabase/server", () => {
   // workspaces: select → eq("id", …) → maybeSingle (repo cols)
   const wsChain = {
     select: vi.fn(() => wsChain),
-    eq: vi.fn(() => wsChain),
+    eq: mockWsEq.mockImplementation(() => wsChain),
     maybeSingle: mockWorkspaceMaybeSingle,
   };
   // users: select("health_snapshot") → eq("id", …) → maybeSingle
   const userChain = {
     select: vi.fn(() => userChain),
-    eq: vi.fn(() => userChain),
+    eq: mockUserEq.mockImplementation(() => userChain),
     maybeSingle: mockUserMaybeSingle,
   };
 
-  const mockFrom = vi.fn((table: string) => {
+  mockFrom.mockImplementation((table: string) => {
     if (table === "conversations") return convChain;
     if (table === "workspaces") return wsChain;
     if (table === "users") return userChain;
@@ -70,13 +79,16 @@ vi.mock("@/lib/supabase/server", () => {
   };
 });
 
-// #5005 — `hasKnowledgeBase` is computed from the resolver's ACTIVE workspace
-// path, not the caller's own `users.workspace_path` column. ADR-044 PR-2: the
-// repo cols are read from the active `workspaces` row keyed on
-// `resolveCurrentWorkspaceId` (defaults to the caller's own id here).
+// #5005 / #14515 — `hasKnowledgeBase` is computed from the resolver's ACTIVE
+// workspace path using the pre-resolved membership-verified activeWorkspaceId.
 vi.mock("@/server/workspace-resolver", () => ({
   resolveActiveWorkspacePath: mockResolveActiveWorkspacePath,
-  resolveCurrentWorkspaceId: mockResolveCurrentWorkspaceId,
+  resolveActiveWorkspace: mockResolveActiveWorkspace,
+}));
+
+vi.mock("@/server/logger", () => ({
+  default: { info: mockLoggerInfo, warn: vi.fn(), error: vi.fn() },
+  createChildLogger: () => ({ info: mockLoggerInfo, warn: vi.fn(), error: vi.fn() }),
 }));
 
 vi.mock("fs", async () => {
@@ -84,17 +96,30 @@ vi.mock("fs", async () => {
   return { ...actual, existsSync: mockExistsSync };
 });
 
+import { GET } from "@/app/api/repo/status/route";
+
 // ---------------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------------
 
 describe("GET /api/repo/status — health_snapshot", () => {
+  const TEAM_WS_ID = "00000000-0000-4000-8000-000000000456";
+  const STALE_WS_ID = "00000000-0000-4000-8000-000000000999";
+
   beforeEach(() => {
     vi.clearAllMocks();
     mockExistsSync.mockReturnValue(false);
+    mockWorkspaceMaybeSingle.mockReset();
+    mockUserMaybeSingle.mockReset();
+    mockConvMaybeSingle.mockReset();
+    mockUserMaybeSingle.mockResolvedValue({ data: { health_snapshot: null }, error: null });
+    mockConvMaybeSingle.mockResolvedValue({ data: null, error: null });
     mockResolveActiveWorkspacePath.mockResolvedValue("/workspaces/user-123");
     // Active workspace defaults to the caller's own id (solo).
-    mockResolveCurrentWorkspaceId.mockResolvedValue("user-123");
+    mockResolveActiveWorkspace.mockResolvedValue({
+      ok: true,
+      workspaceId: "user-123",
+    });
   });
 
   it("includes healthSnapshot and syncConversationId in response when stored", async () => {
@@ -131,10 +156,6 @@ describe("GET /api/repo/status — health_snapshot", () => {
       error: null,
     });
 
-    const { GET } = await import(
-      "@/app/api/repo/status/route"
-    );
-
     const res = await GET(new Request("http://localhost/test"));
     const body = await res.json();
 
@@ -143,9 +164,9 @@ describe("GET /api/repo/status — health_snapshot", () => {
     expect(body.status).toBe("ready");
     expect(body.repoUrl).toBe("https://github.com/user/repo");
     expect(body.lastSyncedAt).toBe("2026-04-10T00:00:00.000Z");
-    expect(mockResolveCurrentWorkspaceId).toHaveBeenCalledWith(
+    expect(mockResolveActiveWorkspace).toHaveBeenCalledWith(
       "user-123",
-      expect.anything(),
+      expect.objectContaining({ from: mockFrom }),
     );
   });
 
@@ -159,20 +180,6 @@ describe("GET /api/repo/status — health_snapshot", () => {
       },
       error: null,
     });
-    mockUserMaybeSingle.mockResolvedValue({
-      data: { health_snapshot: null },
-      error: null,
-    });
-
-    // No active sync conversation
-    mockConvMaybeSingle.mockResolvedValue({
-      data: null,
-      error: null,
-    });
-
-    const { GET } = await import(
-      "@/app/api/repo/status/route"
-    );
 
     const res = await GET(new Request("http://localhost/test"));
     const body = await res.json();
@@ -200,13 +207,7 @@ describe("GET /api/repo/status — health_snapshot", () => {
       },
       error: null,
     });
-    mockUserMaybeSingle.mockResolvedValue({
-      data: { health_snapshot: null },
-      error: null,
-    });
-    mockConvMaybeSingle.mockResolvedValue({ data: null, error: null });
 
-    const { GET } = await import("@/app/api/repo/status/route");
     const res = await GET(new Request("http://localhost/test"));
     const body = await res.json();
 
@@ -214,6 +215,118 @@ describe("GET /api/repo/status — health_snapshot", () => {
     expect(mockResolveActiveWorkspacePath).toHaveBeenCalledWith(
       "user-123",
       expect.anything(),
+      "user-123",
     );
+  });
+
+  it("Scenario 9: queries non-solo active workspace and threads activeWorkspaceId into resolveActiveWorkspacePath", async () => {
+    mockResolveActiveWorkspace.mockResolvedValue({
+      ok: true,
+      workspaceId: TEAM_WS_ID,
+    });
+    mockResolveActiveWorkspacePath.mockResolvedValue(`/workspaces/${TEAM_WS_ID}`);
+    mockExistsSync.mockImplementation(
+      (p: unknown) => String(p) === `/workspaces/${TEAM_WS_ID}/knowledge-base`,
+    );
+    mockWorkspaceMaybeSingle.mockResolvedValue({
+      data: {
+        repo_url: "https://github.com/synthetic-org/team-repo",
+        repo_status: "ready",
+        repo_last_synced_at: "2026-12-21T00:00:00.000Z",
+        repo_error: null,
+      },
+      error: null,
+    });
+
+    const res = await GET(new Request("http://localhost/test"));
+    const body = await res.json();
+
+    expect(res.status).toBe(200);
+    expect(body.status).toBe("ready");
+    expect(body.repoName).toBe("synthetic-org/team-repo");
+    expect(body.hasKnowledgeBase).toBe(true);
+    expect(mockWsEq).toHaveBeenCalledWith("id", TEAM_WS_ID);
+    expect(mockUserEq).toHaveBeenCalledWith("id", "user-123");
+    expect(mockResolveActiveWorkspacePath).toHaveBeenCalledWith(
+      "user-123",
+      expect.anything(),
+      TEAM_WS_ID,
+    );
+  });
+
+  it("Scenario 10: returns 503 on resolveActiveWorkspace db-error with zero workspaces or users queries", async () => {
+    mockResolveActiveWorkspace.mockResolvedValue({
+      ok: false,
+      reason: "db-error",
+    });
+
+    const res = await GET(new Request("http://localhost/test"));
+    const body = await res.json();
+
+    expect(res.status).toBe(503);
+    expect(body).toEqual({
+      error: "Could not resolve your active workspace. Please retry.",
+    });
+    expect(mockFrom).not.toHaveBeenCalled();
+    expect(mockResolveActiveWorkspacePath).not.toHaveBeenCalled();
+  });
+
+  it("Scenario 11: stale team claim reset to solo logs reset, reads solo workspace, and threads solo id", async () => {
+    mockResolveActiveWorkspace.mockResolvedValue({
+      ok: true,
+      workspaceId: "user-123",
+      resetFromClaim: STALE_WS_ID,
+    });
+    mockWorkspaceMaybeSingle.mockResolvedValue({
+      data: {
+        repo_url: "https://github.com/synthetic-caller/solo-repo",
+        repo_status: "ready",
+        repo_last_synced_at: null,
+        repo_error: null,
+      },
+      error: null,
+    });
+
+    const res = await GET(new Request("http://localhost/test"));
+
+    expect(res.status).toBe(200);
+    expect(mockLoggerInfo).toHaveBeenCalledWith(
+      { userId: "user-123", staleClaim: STALE_WS_ID },
+      expect.stringContaining("stale team claim reset"),
+    );
+    expect(mockWsEq).toHaveBeenCalledWith("id", "user-123");
+    expect(mockWsEq).not.toHaveBeenCalledWith("id", STALE_WS_ID);
+    expect(mockResolveActiveWorkspacePath).toHaveBeenCalledWith(
+      "user-123",
+      expect.anything(),
+      "user-123",
+    );
+  });
+
+  it("Scenario 17: non-ready error status on non-solo active workspace parses repo_error without calling resolveActiveWorkspacePath", async () => {
+    mockResolveActiveWorkspace.mockResolvedValue({
+      ok: true,
+      workspaceId: TEAM_WS_ID,
+    });
+    mockWorkspaceMaybeSingle.mockResolvedValue({
+      data: {
+        repo_url: "https://github.com/synthetic-org/team-repo",
+        repo_status: "error",
+        repo_last_synced_at: null,
+        repo_error: JSON.stringify({ code: "CLONE_TIMEOUT", message: "clone timed out" }),
+      },
+      error: null,
+    });
+
+    const res = await GET(new Request("http://localhost/test"));
+    const body = await res.json();
+
+    expect(res.status).toBe(200);
+    expect(mockWsEq).toHaveBeenCalledWith("id", TEAM_WS_ID);
+    expect(body.status).toBe("error");
+    expect(body.errorMessage).toBe("clone timed out");
+    expect(body.errorCode).toBe("CLONE_TIMEOUT");
+    expect(body.hasKnowledgeBase).toBe(false);
+    expect(mockResolveActiveWorkspacePath).not.toHaveBeenCalled();
   });
 });
