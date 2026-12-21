@@ -21,9 +21,9 @@ Issue: #13881 (Closes #13881 in PR body). CTO rulings: `decision-challenges.md` 
 
 ## 3. Verify and ship hygiene
 
-- [ ] 3.1 Run the ACs AC1-AC8 (plan). AC7: the discoverability `grep -oP` prints the row.
-- [ ] 3.2 Push in its own Bash call before any `gh` call.
-- [ ] 3.3 `gh issue edit 13881 --remove-label follow-through --remove-label needs-attention` BEFORE `gh pr ready` (CTO Q3).
-- [ ] 3.4 PR body: `Closes #13881`, the probe's verbatim ACTION REQUIRED line, and the commit-B evidence.
-- [ ] 3.5 One-line note on #14478: leg 7 lost ~298 s committed weight, not repacked (CTO Q4).
+- [x] 3.1 Run the ACs AC1-AC8 (plan). AC7: the discoverability `grep -oP` prints the row.
+- [x] 3.2 Push in its own Bash call before any `gh` call.
+- [x] 3.3 `gh issue edit 13881 --remove-label follow-through --remove-label needs-attention` BEFORE `gh pr ready` (CTO Q3).
+- [x] 3.4 PR body: `Closes #13881`, the probe's verbatim ACTION REQUIRED line, and the commit-B evidence.
+- [x] 3.5 One-line note on #14478: leg 7 lost ~298 s committed weight, not repacked (CTO Q4).
 - [ ] 3.6 CI's required `test` check green on the pushed head. If the affected gate refuses with rc 4 (a `scripts/test-all.sh` edit forces the full gate), record that in the PR body.

@@ -379,28 +379,28 @@ and one follow-through probe.
 
 (`MB="$(git merge-base HEAD origin/main)"` in every AC command.)
 
-- [ ] AC1: `git grep -n no-tofu-ssh-mutation-runtime -- ':!knowledge-base'` prints only lines of
+- [x] AC1: `git grep -n no-tofu-ssh-mutation-runtime -- ':!knowledge-base'` prints only lines of
   `plugins/soleur/test/preflight-discoverability-test.test.ts` (the CTO-Q5 ledger comment), and
   `grep -n '# #13881:' scripts/test-all.sh` prints nothing.
-- [ ] AC2: `awk -F'\t' '$1 == "tests/scripts/no-tofu-ssh-mutation"' scripts/suite-durations.tsv` prints
+- [x] AC2: `awk -F'\t' '$1 == "tests/scripts/no-tofu-ssh-mutation"' scripts/suite-durations.tsv` prints
   `tests/scripts/no-tofu-ssh-mutation\t<ms>\tmeasured` with `ms <= 180000`. That ms equals the work-time
   generator row (the step-2 `diff` printed nothing). Commit B's message records the run ids, the per-run
   values (at least 3 non-zero), and the step-3/step-4 stdout lines (`0 moved`, `already in parity — untouched`).
-- [ ] AC3 (scope): `git diff "$MB" -- scripts/suite-durations.tsv | grep -E '^[-+][^-+#]' | cut -f1 | sed 's/^[-+]//' | sort -u`
+- [x] AC3 (scope): `git diff "$MB" -- scripts/suite-durations.tsv | grep -E '^[-+][^-+#]' | cut -f1 | sed 's/^[-+]//' | sort -u`
   prints exactly `scripts/followthroughs/no-tofu-ssh-mutation-runtime-13881` and `tests/scripts/no-tofu-ssh-mutation`.
   `git diff "$MB" -- scripts/suite-shard-legs.tsv | grep -E '^[-+][^-+#]'` prints only the
   `-scripts/followthroughs/no-tofu-ssh-mutation-runtime-13881	6` line.
   `! git diff "$MB" -- scripts/suite-durations.tsv | grep -q growth-acked` exits 0.
 - [ ] AC4: Each of the 15 remaining durations consumers and each legs-table reader in Research Insights exits 0 on the final tree, as does
   `bash scripts/lint-orphan-test-suites.sh`. CI's required `test` check is green on the pushed head.
-- [ ] AC5: `gh issue view 13881 --json labels --jq '[.labels[].name] | (index("follow-through"), index("needs-attention"))'`
+- [x] AC5: `gh issue view 13881 --json labels --jq '[.labels[].name] | (index("follow-through"), index("needs-attention"))'`
   prints `null` twice before `gh pr ready` runs.
-- [ ] AC6: The PR body carries `Closes #13881` (not in the title), the probe's verbatim ACTION REQUIRED
+- [x] AC6: The PR body carries `Closes #13881` (not in the title), the probe's verbatim ACTION REQUIRED
   line, and the commit-B evidence block.
-- [ ] AC7: The Observability `discoverability_test` command prints `tests/scripts/no-tofu-ssh-mutation\t<ms>\tmeasured`
+- [x] AC7: The Observability `discoverability_test` command prints `tests/scripts/no-tofu-ssh-mutation\t<ms>\tmeasured`
   on the final tree. Before the edit it prints nothing and exits 1, which was verified at plan time. This is
   the probe's own pricing predicate (`src == measured`, `ms <= 180000`) without the network half.
-- [ ] AC8: `git diff --name-only "$MB" -- ':!knowledge-base'` lists only the files in Files to Edit and Files
+- [x] AC8: `git diff --name-only "$MB" -- ':!knowledge-base'` lists only the files in Files to Edit and Files
   to Delete. No file under `apps/web-platform/infra/` and no tunnel-connector or `SOLEUR_TEST_JOBS` site
   (#14348 / #14252) appears.
 
