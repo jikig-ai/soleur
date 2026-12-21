@@ -343,7 +343,13 @@ The legacy R2 token `CF_API_TOKEN_R2` and `var.cf_api_token_r2` (second PR, afte
       `scripts/encryption-posture-ledger.json`; `plugins/soleur/skills/admin-ip-refresh/SKILL.md`; the
       `TIER_B_NAMES` list and the G8 opt-in check in `tests/scripts/test-infra-privileged-tier-census.sh`;
       the synthetic `CF_API_TOKEN_R2` seed in `tests/scripts/test-cf-old-login-token-remint-bootstrap.sh`;
-      the `var.cf_api_token_r2` comment in `workspaces-luks-header.tf`. Re-run the census first:
+      the `var.cf_api_token_r2` comment in `workspaces-luks-header.tf`; the `variable "cf_api_token_r2"`
+      declaration in `apps/web-platform/infra/variables.tf`; the three tftest `cf_api_token_r2` inputs
+      (`tests/bastion-jump-locals.tftest.hcl`, `tests/jump-holder-role.tftest.hcl`,
+      `tests/web-hosts-eu-pin.tftest.hcl`); the G3 row-7 mutation in `r2-soleur-account.test.sh`. The
+      `api_token = var.cf_api_token_r2` line in `main.tf` goes away with the `r2` provider alias in the
+      Terraform PR. This list is a snapshot (the census returned 20 files on 2026-12-21); the census is the
+      authority. Re-run the census first:
       `git grep -l 'CF_API_TOKEN_R2\b\|cf_api_token_r2\b' -- . ':!knowledge-base'` (the `\b` keeps the
       `_SOLEUR` names out) and a names-only read of every Doppler config that may hold the key, since the
       census suite seeds it under `soleur-infra-privileged` as well as `soleur-r2-account-tokens`. Removing the
