@@ -445,10 +445,10 @@ None: the ADR addendum is true at merge.
 - [x] AC9 The F10 filter applies only under `JFP_TEST=1` (T1: `items()` == `$JB2_ITEMS`); under `JFP_TEST=1` a live-looking credential value or `DOPPLER_ENVIRONMENT` exits 78 with no stub call (T2, T2b); the seam pin `grep -c 'JFP_TEST:-'` == 1 still passes.
 - [x] AC10 Every M1-M21 mutation and the H2 harness mutation reds its named row (one-time scratch-copy pass; table in the PR body).
 - [ ] AC11 `bash scripts/jump-flip-preflight.test.sh` PASS with `MIN_CASES` raised to the new count and a per-suite duration ≤ 540 s on CI's required `test` check; `bash scripts/sentry-events-dataset-pins.test.sh`, `bash tests/scripts/test-bastion-host-replace-gate.sh`, `bash plugins/soleur/test/fixture-relative-assert.test.sh`, `bun test plugins/soleur/test/components.test.ts` PASS; CI's required `test` check green on the pushed head. Runtime before/after in the PR body.
-- [ ] AC12 ADR-289 has `## Addendum 2026-12-21 (Ref #12867)` (both residuals) and a supersede note on the 2026-12-12 addendum; `git diff` on the ADR shows only additions.
-- [ ] AC13 `bastion-host.md` has a `connector_census` verdict table naming every `bad` and `unverified` reason above with its remedy, no SSH step and no `plan_only` dispatch as a remedy.
+- [x] AC12 ADR-289 has `## Addendum 2026-12-21 (Ref #12867)` (both residuals) and a supersede note on the 2026-12-12 addendum; `git diff` on the ADR shows only additions.
+- [x] AC13 `bastion-host.md` has a `connector_census` verdict table naming every `bad` and `unverified` reason above with its remedy, no SSH step and no `plan_only` dispatch as a remedy.
 - [ ] AC14 Phase 4 live read-only run recorded (connector_census line only) in the PR body; PR body uses `Ref #12867`, no `Closes`.
-- [ ] AC15 No file outside `## Files to Edit` and the plan/spec artifacts changes (`git diff --name-only origin/main...HEAD`).
+- [x] AC15 No file outside `## Files to Edit` and the plan/spec artifacts changes (`git diff --name-only origin/main...HEAD`). Deviation, recorded: soleur:compound added one learning file and one bullet each in two plugin reference files (work-test-harness-sharp-edges.md, risk-tier-and-fix-rounds.md).
 
 ## Domain Review
 
