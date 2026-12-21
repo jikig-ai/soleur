@@ -8,24 +8,26 @@
 # hcloud provider and of the cloudflare.dns alias is measured separately by the real-provider
 # fixture tests/fixtures/hcloud-null-token (driven by tests/runner-closed-sets.sh, CTO ruling F8).
 # Every value below is synthesized.
+#
+# Runs on the CI pin (Terraform 1.10.5), where a mock value is unknown at plan (override_during arrives
+# in 1.11.0). The asserts that need plan-known mock ids (the cloud-init render and its 32,768-byte cap,
+# the keyless/real render split, the DNS CNAME to the tunnel) live in tests/tf-1.11/runner-render.tftest.hcl,
+# which main.test.sh runs with -test-directory when the local Terraform is 1.11 or newer.
 
 mock_provider "cloudflare" {
   mock_data "cloudflare_zero_trust_organization" {
-    override_during = plan
     defaults = {
       auth_domain = "synthetic-team.cloudflareaccess.com"
     }
   }
 
   mock_resource "cloudflare_zero_trust_tunnel_cloudflared" {
-    override_during = plan
     defaults = {
       id = "00000000-0000-4000-8000-000000000001"
     }
   }
 
   mock_resource "cloudflare_zero_trust_access_application" {
-    override_during = plan
     defaults = {
       aud = "synthetic-aud-tag"
     }
@@ -41,19 +43,16 @@ mock_provider "random" {}
 
 mock_provider "hcloud" {
   mock_resource "hcloud_volume" {
-    override_during = plan
     defaults = {
       id = "100000001"
     }
   }
   mock_resource "hcloud_firewall" {
-    override_during = plan
     defaults = {
       id = "100000002"
     }
   }
   mock_resource "hcloud_server" {
-    override_during = plan
     defaults = {
       id = "100000003"
     }
@@ -266,21 +265,6 @@ run "stage_host" {
   }
 
   assert {
-    condition     = length(base64gzip(local.runner_cloud_init)) <= 32768
-    error_message = "runner-cloud-init.yml must stay under Hetzner's 32,768-byte cap as base64gzip (NFR-2)."
-  }
-
-  assert {
-    condition     = local.runner_cloud_init == local.runner_cloud_init_keyless && startswith(local.runner_cloud_init_keyless, "#cloud-config\n# FACTORY_RUNNER_DOPPLER_READ_TOKEN=UNMINTED\n")
-    error_message = "the sentinel arm must render the UNMINTED marker on line 2 and equal the keyless render."
-  }
-
-  assert {
-    condition     = cloudflare_dns_record.factory_runner[0].proxied == true && cloudflare_dns_record.factory_runner[0].type == "CNAME" && cloudflare_dns_record.factory_runner[0].name == "factory-runner-staging.soleur.ai" && endswith(cloudflare_dns_record.factory_runner[0].content, ".cfargotunnel.com")
-    error_message = "the runner DNS record must be a proxied CNAME to the tunnel."
-  }
-
-  assert {
     condition     = cloudflare_zero_trust_tunnel_cloudflared_config.factory_runner[0].config.ingress[0].service == "http://127.0.0.1:8787" && cloudflare_zero_trust_tunnel_cloudflared_config.factory_runner[0].config.ingress[0].origin_request.access.required == true && cloudflare_zero_trust_tunnel_cloudflared_config.factory_runner[0].config.ingress[0].origin_request.access.team_name == "synthetic-team" && cloudflare_zero_trust_tunnel_cloudflared_config.factory_runner[0].config.ingress[1].service == "http_status:404" && length(cloudflare_zero_trust_tunnel_cloudflared_config.factory_runner[0].config.ingress) == 2
     error_message = "the tunnel ingress must route the runner host to 127.0.0.1:8787 with origin Access required, then a 404 catch-all."
   }
@@ -288,35 +272,6 @@ run "stage_host" {
   assert {
     condition     = cloudflare_zero_trust_tunnel_cloudflared.factory_runner[0].config_src == "cloudflare"
     error_message = "the runner tunnel must be remotely managed (config_src = cloudflare)."
-  }
-}
-
-run "stage_host_synthetic_token_arm" {
-  command = plan
-
-  variables {
-    runner_stage                   = "host"
-    runner_enabled                 = true
-    hcloud_token_factory           = "tok0000000000000000000000000000000000000000000000000000000000000"
-    runner_commit_sha              = "0123456789abcdef0123456789abcdef01234567"
-    runner_betterstack_ingest_host = "s000000.eu-nbg-2.betterstackdata.com"
-    cf_api_token_dns_edit          = "synthetic-dns-edit-token"
-    runner_doppler_read_token      = "dp.st.stg.SYNTHETICfixtureToken000000000000"
-  }
-
-  assert {
-    condition     = length(base64gzip(local.runner_cloud_init)) <= 32768
-    error_message = "the synthetic-token arm must stay under the 32,768-byte base64gzip cap."
-  }
-
-  assert {
-    condition     = strcontains(local.runner_cloud_init, "\n# FACTORY_RUNNER_DOPPLER_READ_TOKEN=dp.st.stg.SYNTHETICfixtureToken000000000000\n") && !strcontains(local.runner_cloud_init_keyless, "SYNTHETICfixtureToken")
-    error_message = "the token must reach only the real render, never the keyless render that feeds the replace trigger."
-  }
-
-  assert {
-    condition     = replace(local.runner_cloud_init, "dp.st.stg.SYNTHETICfixtureToken000000000000", "UNMINTED") == local.runner_cloud_init_keyless
-    error_message = "the real render must differ from the keyless render only by the token, so a re-mint never replaces the host."
   }
 }
 

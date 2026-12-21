@@ -567,7 +567,7 @@ CLOUD_INIT_INPUT_KEYS = ('runner_commit_sha = local.runner_cloud_init_inputs.run
                          'runner_base_image_digest = local.runner_cloud_init_inputs.runner_base_image_digest '
                          'worker_origin = local.runner_cloud_init_inputs.worker_origin '
                          'betterstack_ingest_host = local.runner_cloud_init_inputs.betterstack_ingest_host '
-                         'state_volume_id = local.runner_cloud_init_inputs.state_volume_id ')
+                         'state_volume_id = local.runner_unstaged_count == 1 ? hcloud_volume.factory_runner_state[0].id : "" ')
 FILE_CALL_ALLOW = {
     ("dispatch-sink.tf", "filesha256(local.dispatch_sink_dist_file)"): 1,
     ("worker.tf", "filesha256(local.worker_dist_file)"): 1,

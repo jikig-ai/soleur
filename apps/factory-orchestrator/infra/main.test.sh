@@ -80,6 +80,26 @@ if [[ "$GUARD_ONLY" -eq 0 ]]; then
       bad "terraform test -no-color failed (rc=$TF_TEST_RC)"
       printf '%s\n' "$TF_TEST_OUT" >&2
     fi
+    # The render twin needs override_during (Terraform >= 1.11); the CI pin (1.10.5) cannot load it, so it
+    # lives outside tests/ and runs here only on a new enough binary, with a visible skip line otherwise.
+    TF_VER="$(terraform version -json 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin)["terraform_version"])' 2>/dev/null || true)"
+    if [[ "$TF_VER" =~ ^1\.([0-9]+)\. ]] && (( BASH_REMATCH[1] >= 11 )); then
+      TF_RENDER_RC=0
+      TF_RENDER_OUT="$(
+        (
+          unset "${!TF_VAR_@}" "${!TF_CLI_ARGS@}" "${!TF_LOG@}" "${!CLOUDFLARE_@}" "${!DOPPLER_@}" "${!AWS_@}"
+          terraform test -no-color -test-directory=tests/tf-1.11
+        ) 2>&1
+      )" || TF_RENDER_RC=$?
+      if [[ "$TF_RENDER_RC" -eq 0 ]] && grep -qE '^Success![[:space:]]+2[[:space:]]+passed,[[:space:]]+0[[:space:]]+failed\.$' <<<"$TF_RENDER_OUT"; then
+        ok "terraform test -test-directory=tests/tf-1.11 (render twin, Terraform $TF_VER)"
+      else
+        bad "terraform test -test-directory=tests/tf-1.11 failed (rc=$TF_RENDER_RC)"
+        printf '%s\n' "$TF_RENDER_OUT" >&2
+      fi
+    else
+      printf 'note runner: render twin tests/tf-1.11 not run (Terraform %s < 1.11)\n' "${TF_VER:-unknown}"
+    fi
   else
     bad "terraform not installed: fmt/validate/test not run"
   fi

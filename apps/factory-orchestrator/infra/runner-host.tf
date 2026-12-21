@@ -26,12 +26,13 @@ locals {
 
   # Literal maps, not merge(local.runner_cloud_init_inputs, {...}): .github/scripts/validate-infra-templates.sh
   # takes the template's var keys from the call site's literal map, and a merge() hides every inherited key.
+  # state_volume_id names the volume directly: the encryption-posture LUKS key-chain lint reads it from this map.
   runner_cloud_init_keyless = templatefile("${path.module}/runner-cloud-init.yml", {
     runner_commit_sha         = local.runner_cloud_init_inputs.runner_commit_sha
     runner_base_image_digest  = local.runner_cloud_init_inputs.runner_base_image_digest
     worker_origin             = local.runner_cloud_init_inputs.worker_origin
     betterstack_ingest_host   = local.runner_cloud_init_inputs.betterstack_ingest_host
-    state_volume_id           = local.runner_cloud_init_inputs.state_volume_id
+    state_volume_id           = local.runner_unstaged_count == 1 ? hcloud_volume.factory_runner_state[0].id : ""
     runner_doppler_read_token = "UNMINTED"
   })
 
@@ -40,7 +41,7 @@ locals {
     runner_base_image_digest  = local.runner_cloud_init_inputs.runner_base_image_digest
     worker_origin             = local.runner_cloud_init_inputs.worker_origin
     betterstack_ingest_host   = local.runner_cloud_init_inputs.betterstack_ingest_host
-    state_volume_id           = local.runner_cloud_init_inputs.state_volume_id
+    state_volume_id           = local.runner_unstaged_count == 1 ? hcloud_volume.factory_runner_state[0].id : ""
     runner_doppler_read_token = var.runner_doppler_read_token
   })
 }
