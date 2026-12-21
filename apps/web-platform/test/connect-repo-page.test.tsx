@@ -29,6 +29,7 @@ vi.mock("@/lib/supabase/client", () => ({
 }));
 
 import ConnectRepoPage from "@/app/(auth)/connect-repo/page";
+import { ChooseState } from "@/components/connect-repo/choose-state";
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -111,13 +112,44 @@ beforeEach(() => {
     configurable: true,
   });
 
-  mockSearchParams.current = new URLSearchParams();
+  setCallbackParams("");
   mockPush.mockClear();
   sessionStorage.clear();
 });
 
 afterEach(() => {
   vi.restoreAllMocks();
+});
+
+// ===========================================================================
+// S8: repository creation is intentionally not offered by the customer App
+// ===========================================================================
+
+describe("S8 choose state", () => {
+  test("ChooseState renders Connect Existing without Start Fresh or Create Project", () => {
+    render(
+      <ChooseState onConnectExisting={vi.fn()} onSkip={vi.fn()} />,
+    );
+
+    expect(screen.getByRole("button", { name: "Connect Project" })).toBeInTheDocument();
+    expect(screen.queryByText("Start Fresh")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Create Project" })).not.toBeInTheDocument();
+  });
+
+  test("the page choose screen hides the Start Fresh entry point", async () => {
+    setupFetchMock({
+      "/api/repo/detect-installation": () =>
+        Promise.resolve(
+          new Response(JSON.stringify({ installed: false, reason: "not_installed" }), { status: 200 }),
+        ),
+    });
+    render(<ConnectRepoPage />);
+
+    expect(await screen.findByText("Give Your AI Team the Full Picture")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Connect Project" })).toBeInTheDocument();
+    expect(screen.queryByText("Start Fresh")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Create Project" })).not.toBeInTheDocument();
+  });
 });
 
 // ===========================================================================
@@ -221,6 +253,28 @@ describe("Phase 1: Callback handler", () => {
     expect(installCall).toBeDefined();
     const installBody = JSON.parse(installCall![1]!.body as string);
     expect(installBody.installationId).toBe(456);
+  });
+
+  test("processes a pending Start Fresh create after the install callback", async () => {
+    sessionStorage.setItem("soleur_create_flow", "true");
+    sessionStorage.setItem(
+      "soleur_create_project",
+      JSON.stringify({ name: "fresh-project", isPrivate: true }),
+    );
+    setCallbackParams("?installation_id=456&setup_action=install");
+    render(<ConnectRepoPage />);
+
+    expect(await screen.findByText("Cloning repository")).toBeInTheDocument();
+    const createCall = mockFetch.mock.calls.find(
+      (call) =>
+        call[0] === "/api/repo/create" && (call[1] as RequestInit | undefined)?.method === "POST",
+    );
+    expect(createCall).toBeDefined();
+    expect(JSON.parse(createCall![1]!.body as string)).toEqual({
+      name: "fresh-project",
+      private: true,
+    });
+    expect(sessionStorage.getItem("soleur_create_project")).toBeNull();
   });
 
   test("does NOT process callback without setup_action param", async () => {
@@ -331,73 +385,6 @@ describe("Phase 2: Skip redirect via on-click fetch", () => {
 
     await waitFor(() => {
       expect(screen.getByText("No projects found")).toBeInTheDocument();
-    });
-  });
-
-  test("Create New with installation creates repo directly (no redirect)", async () => {
-    // Mock repos to return 200 (installation exists — detected during create)
-    setupFetchMock();
-
-    render(<ConnectRepoPage />);
-
-    // Click "Create Project"
-    const createBtn = await screen.findByText("Create Project");
-    await userEvent.click(createBtn);
-
-    // Fill in project name
-    const nameInput = await screen.findByLabelText("Project Name");
-    await userEvent.type(nameInput, "my-test-project");
-
-    // Submit the form
-    const submitBtn = screen.getByRole("button", { name: /Create Project/i });
-    await userEvent.click(submitBtn);
-
-    // Should call POST /api/repo/create directly (no GitHub redirect)
-    await waitFor(() => {
-      const createCall = mockFetch.mock.calls.find(
-        (call) =>
-          call[0] === "/api/repo/create" && (call[1] as RequestInit | undefined)?.method === "POST",
-      );
-      expect(createCall).toBeDefined();
-    });
-
-    // Should NOT have redirected to GitHub
-    expect(hrefSetter).not.toHaveBeenCalled();
-  });
-
-  test("Create New without installation falls back to redirect", async () => {
-    // Create endpoint returns 400 (no installation) AND detection returns not installed
-    setupFetchMock({
-      "/api/repo/create": () =>
-        Promise.resolve(
-          new Response(
-            JSON.stringify({ error: "GitHub App not installed" }),
-            { status: 400 },
-          ),
-        ),
-      "/api/repo/detect-installation": () =>
-        Promise.resolve(
-          new Response(
-            JSON.stringify({ installed: false, reason: "not_installed" }),
-            { status: 200 },
-          ),
-        ),
-    });
-
-    render(<ConnectRepoPage />);
-
-    const createBtn = await screen.findByText("Create Project");
-    await userEvent.click(createBtn);
-
-    const nameInput = await screen.findByLabelText("Project Name");
-    await userEvent.type(nameInput, "my-test-project");
-
-    const submitBtn = screen.getByRole("button", { name: /Create Project/i });
-    await userEvent.click(submitBtn);
-
-    // Should fall back to GitHub redirect
-    await waitFor(() => {
-      expect(screen.getByText("Connecting to GitHub")).toBeInTheDocument();
     });
   });
 });
@@ -659,78 +646,10 @@ describe("Phase 4: Auto-detect existing installation", () => {
       expect(screen.getByText("Select a Project")).toBeInTheDocument();
     });
   });
-
-  test("Create New: falls back to detect-installation when create returns 400, then retries", async () => {
-    let createCallCount = 0;
-    let detectCallCount = 0;
-    setupFetchMock({
-      "/api/repo/create": () => {
-        createCallCount++;
-        if (createCallCount === 1) {
-          // First call: no installation
-          return Promise.resolve(
-            new Response(
-              JSON.stringify({ error: "GitHub App not installed" }),
-              { status: 400 },
-            ),
-          );
-        }
-        // Retry after detection: succeeds
-        return Promise.resolve(
-          new Response(
-            JSON.stringify({
-              repoUrl: "https://github.com/user/my-project",
-              fullName: "user/my-project",
-            }),
-            { status: 200 },
-          ),
-        );
-      },
-      "/api/repo/detect-installation": () => {
-        detectCallCount++;
-        if (detectCallCount === 1) {
-          // Mount-time detection: not installed (let user reach choose screen)
-          return Promise.resolve(
-            new Response(
-              JSON.stringify({ installed: false, reason: "not_installed" }),
-              { status: 200 },
-            ),
-          );
-        }
-        // Create-flow detection: installed
-        return Promise.resolve(
-          new Response(
-            JSON.stringify({ installed: true, repos: [] }),
-            { status: 200 },
-          ),
-        );
-      },
-    });
-
-    render(<ConnectRepoPage />);
-
-    // Navigate to create screen
-    const createBtn = await screen.findByText("Create Project");
-    await userEvent.click(createBtn);
-
-    const nameInput = await screen.findByLabelText("Project Name");
-    await userEvent.type(nameInput, "my-project");
-
-    const submitBtn = screen.getByRole("button", { name: /Create Project/i });
-    await userEvent.click(submitBtn);
-
-    // Should have retried create after detection, and entered setting_up
-    await waitFor(() => {
-      expect(createCallCount).toBe(2);
-    });
-
-    // Should NOT have redirected to GitHub
-    expect(hrefSetter).not.toHaveBeenCalled();
-  });
 });
 
 // ===========================================================================
-// Phase 5: Email-only users go through GitHub App redirect
+// Phase 5: Email-only users resolve their GitHub identity
 // ===========================================================================
 
 describe("Phase 5: Email-only users", () => {
@@ -747,12 +666,12 @@ describe("Phase 5: Email-only users", () => {
 
     render(<ConnectRepoPage />);
 
-    // Should stay on choose screen — user clicks Connect/Create to proceed
-    await waitFor(() => {
-      expect(
-        screen.getByText("Give Your AI Team the Full Picture"),
-      ).toBeInTheDocument();
-    });
+    expect(
+      await screen.findByText("Give Your AI Team the Full Picture"),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "Continue with GitHub" }),
+    ).not.toBeInTheDocument();
   });
 
   test("Connect Existing: shows github_resolve state when no GitHub identity", async () => {
@@ -768,15 +687,15 @@ describe("Phase 5: Email-only users", () => {
       "/api/repo/detect-installation": () => {
         detectCount++;
         if (detectCount === 1) {
-          // Mount: no identity
+          // Mount: no installation yet, so the choose screen remains available.
           return Promise.resolve(
             new Response(
-              JSON.stringify({ installed: false, reason: "no_github_identity" }),
+              JSON.stringify({ installed: false, reason: "not_installed" }),
               { status: 200 },
             ),
           );
         }
-        // Click: still no identity
+        // Click: the installation belongs to an email-only account.
         return Promise.resolve(
           new Response(
             JSON.stringify({ installed: false, reason: "no_github_identity" }),
@@ -833,18 +752,6 @@ function jsonResponse(body: unknown, status: number) {
   return Promise.resolve(new Response(JSON.stringify(body), { status }));
 }
 
-async function submitCreate(name = "my-project") {
-  const createBtn = await screen.findByText("Create Project");
-  await userEvent.click(createBtn);
-  const nameInput = await screen.findByLabelText("Project Name");
-  await userEvent.type(nameInput, name);
-  await userEvent.click(screen.getByRole("button", { name: /Create Project/i }));
-}
-
-function notInstalledOnMount() {
-  return () => jsonResponse({ installed: false, reason: "not_installed" }, 200);
-}
-
 describe("Repository access refusal and GitHub identity routing", () => {
   beforeEach(() => {
     // window.location.search outlives a test; start each one without callback params.
@@ -883,102 +790,6 @@ describe("Repository access refusal and GitHub identity routing", () => {
     expect(sessionStorage.getItem("soleur_create_flow")).toBeNull();
   });
 
-  test("a create refused with the access code shows the refusal copy, not the create-failed copy", async () => {
-    setupFetchMock({
-      "/api/repo/detect-installation": notInstalledOnMount(),
-      "/api/repo/create": () =>
-        jsonResponse({ error: "refused", code: "repo_access_denied" }, 403),
-    });
-    render(<ConnectRepoPage />);
-    await submitCreate();
-    expect(await screen.findByRole("heading", { name: ACCESS_DENIED_HEADLINE })).toBeInTheDocument();
-    expect(screen.queryByText("Couldn't create your project")).toBeNull();
-  });
-
-  test("a create refused with the identity code routes to the GitHub sign-in step and drops create intent", async () => {
-    setupFetchMock({
-      "/api/repo/detect-installation": notInstalledOnMount(),
-      "/api/repo/create": () =>
-        jsonResponse({ error: "x", code: "github_identity_required" }, 403),
-    });
-    render(<ConnectRepoPage />);
-    await submitCreate();
-    expect(await screen.findByRole("button", { name: "Continue with GitHub" })).toBeInTheDocument();
-    expect(sessionStorage.getItem("soleur_create_flow")).toBeNull();
-    expect(sessionStorage.getItem("soleur_create_project")).toBeNull();
-  });
-
-  test("a retried create refused with the access code shows the refusal, never the GitHub install redirect", async () => {
-    let createCount = 0;
-    let detectCount = 0;
-    setupFetchMock({
-      "/api/repo/create": () => {
-        createCount++;
-        return createCount === 1
-          ? jsonResponse({ error: "GitHub App not installed" }, 400)
-          : jsonResponse({ error: "refused", code: "repo_access_denied" }, 403);
-      },
-      "/api/repo/detect-installation": () => {
-        detectCount++;
-        return detectCount === 1
-          ? jsonResponse({ installed: false, reason: "not_installed" }, 200)
-          : jsonResponse({ installed: true, repos: [] }, 200);
-      },
-    });
-    render(<ConnectRepoPage />);
-    await submitCreate();
-    expect(await screen.findByRole("heading", { name: ACCESS_DENIED_HEADLINE })).toBeInTheDocument();
-    expect(createCount).toBe(2);
-    expect(screen.queryByText("Connecting to GitHub")).toBeNull();
-    expect(hrefSetter).not.toHaveBeenCalled();
-  });
-
-  test("a retried create that fails without a code shows the create-failed copy, never the GitHub install redirect", async () => {
-    let createCount = 0;
-    let detectCount = 0;
-    setupFetchMock({
-      "/api/repo/create": () => {
-        createCount++;
-        return createCount === 1
-          ? jsonResponse({ error: "GitHub App not installed" }, 400)
-          : jsonResponse({ error: "Failed to create repository" }, 500);
-      },
-      "/api/repo/detect-installation": () => {
-        detectCount++;
-        return detectCount === 1
-          ? jsonResponse({ installed: false, reason: "not_installed" }, 200)
-          : jsonResponse({ installed: true, repos: [] }, 200);
-      },
-    });
-    render(<ConnectRepoPage />);
-    await submitCreate();
-    expect(await screen.findByText("Couldn't create your project")).toBeInTheDocument();
-    expect(screen.queryByText("Connecting to GitHub")).toBeNull();
-  });
-
-  test("a retried create refused with the identity code routes to the GitHub sign-in step", async () => {
-    let createCount = 0;
-    let detectCount = 0;
-    setupFetchMock({
-      "/api/repo/create": () => {
-        createCount++;
-        return createCount === 1
-          ? jsonResponse({ error: "GitHub App not installed" }, 400)
-          : jsonResponse({ error: "x", code: "github_identity_required" }, 403);
-      },
-      "/api/repo/detect-installation": () => {
-        detectCount++;
-        return detectCount === 1
-          ? jsonResponse({ installed: false, reason: "not_installed" }, 200)
-          : jsonResponse({ installed: true, repos: [] }, 200);
-      },
-    });
-    render(<ConnectRepoPage />);
-    await submitCreate();
-    expect(await screen.findByRole("button", { name: "Continue with GitHub" })).toBeInTheDocument();
-    expect(sessionStorage.getItem("soleur_create_flow")).toBeNull();
-  });
-
   test("a pending create after the install callback keeps the access code", async () => {
     sessionStorage.setItem("soleur_create_project", JSON.stringify({ name: "fresh", isPrivate: true }));
     setupFetchMock({
@@ -1004,19 +815,26 @@ describe("Repository access refusal and GitHub identity routing", () => {
     expect(sessionStorage.getItem("soleur_create_project")).toBeNull();
   });
 
-  test("choosing a different repository after a refusal clears the create flow and returns to the choice", async () => {
+  test("choosing a different repository after a setup refusal clears the create flow and returns to the S8 choice", async () => {
+    sessionStorage.setItem("soleur_create_flow", "true");
     setupFetchMock({
-      "/api/repo/detect-installation": notInstalledOnMount(),
-      "/api/repo/create": () =>
+      "/api/repo/setup": () =>
         jsonResponse({ error: "refused", code: "repo_access_denied" }, 403),
     });
+    setCallbackParams("?installation_id=456&setup_action=install");
     render(<ConnectRepoPage />);
-    await submitCreate();
+    await screen.findByText("Select a Project");
+    await userEvent.click(screen.getByText("test-repo"));
+    await userEvent.click(screen.getByRole("button", { name: "Connect This Repository" }));
     expect(sessionStorage.getItem("soleur_create_flow")).toBe("true");
+
     await userEvent.click(
       await screen.findByRole("button", { name: "Choose a different repository" }),
     );
-    expect(await screen.findByText("Create Project")).toBeInTheDocument();
+
+    expect(await screen.findByText("Give Your AI Team the Full Picture")).toBeInTheDocument();
+    expect(screen.queryByText("Start Fresh")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Create Project" })).not.toBeInTheDocument();
     expect(sessionStorage.getItem("soleur_create_flow")).toBeNull();
   });
 });

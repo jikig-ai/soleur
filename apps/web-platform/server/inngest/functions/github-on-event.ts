@@ -9,7 +9,10 @@
 // key `event.data.founderId + ':' + event.name` keeps parallel
 // processing of different event classes for the same founder.
 
+import * as Sentry from "@sentry/nextjs";
 import { inngest } from "@/server/inngest/client";
+import { assertCustomerInstallationBound } from "@/server/github/customer-bindings";
+import { isInstallationNotBoundError } from "@/server/github/installation-errors";
 // BYOK Delegations PR-A (#4232): see note at agent-runner.ts.
 import { resolveKeyOwnerThenLease } from "@/server/byok-resolver";
 import { insertDraftCard } from "@/server/messages/insert-draft-card";
@@ -169,6 +172,28 @@ export async function githubOnEventHandler({
 
   const actionClass = event.name as GitHubActionClass;
   const { founderId, installationId, deliveryId } = event.data;
+
+  const binding = await step.run("assert-customer-installation-bound", async () => {
+    try {
+      await assertCustomerInstallationBound(installationId);
+      return { bound: true as const };
+    } catch (err) {
+      if (!isInstallationNotBoundError(err)) throw err;
+      Sentry.addBreadcrumb({
+        category: "github-on-event",
+        message: "installation-not-bound",
+        level: "info",
+        data: {
+          op: "installation-not-bound",
+          reason: "installation_not_bound",
+          installationId,
+          deliveryId,
+        },
+      });
+      return { bound: false as const };
+    }
+  });
+  if (!binding.bound) return { drafted: false, reason: "installation_not_bound" };
 
   // I3: verify-state outside step.run. Parse body once; if rawBody is
   // malformed (post-webhook signing tampering is impossible, but

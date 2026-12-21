@@ -5,12 +5,29 @@ vi.mock("@/server/observability", () => ({
   mirrorWithDebounce: vi.fn(),
 }));
 
+const { mockAssertCustomerInstallationBound } = vi.hoisted(() => ({
+  mockAssertCustomerInstallationBound: vi.fn(),
+}));
+vi.mock("@/server/github/customer-bindings", () => ({
+  assertCustomerInstallationBound: (...args: unknown[]) =>
+    mockAssertCustomerInstallationBound(...args),
+}));
+
 import {
   clearKbSyncHeldCols,
   writeKbSyncHeldCols,
   writeKbSyncPullBlocked,
   writeRepoColsToWorkspace,
 } from "@/server/workspace-repo-mirror";
+import {
+  InstallationNotBoundError,
+  isInstallationNotBoundError,
+} from "@/server/github/installation-errors";
+
+beforeEach(() => {
+  mockAssertCustomerInstallationBound.mockReset();
+  mockAssertCustomerInstallationBound.mockResolvedValue(undefined);
+});
 
 // The write chain is `from("workspaces").update(patch).eq("id", id).select("id")`
 // resolving to `{ data, error }`. `data` is the rows the UPDATE matched — an
@@ -47,6 +64,48 @@ describe("writeRepoColsToWorkspace", () => {
     });
     // Keyed on the supplied (team) id — NOT a hardcoded userId.
     expect(svc.eq).toHaveBeenCalledWith("id", TEAM);
+    expect(mockAssertCustomerInstallationBound).toHaveBeenCalledWith(42);
+  });
+
+  it("checks a non-null installation is bound after match validation and before any database write", async () => {
+    const svc = makeService();
+    await writeRepoColsToWorkspace(svc.client, "ws-1", {
+      github_installation_id: 42,
+    });
+    expect(mockAssertCustomerInstallationBound).toHaveBeenCalledTimes(1);
+    expect(mockAssertCustomerInstallationBound).toHaveBeenCalledWith(42);
+    expect(
+      mockAssertCustomerInstallationBound.mock.invocationCallOrder[0],
+    ).toBeLessThan(svc.from.mock.invocationCallOrder[0]);
+    expect(
+      mockAssertCustomerInstallationBound.mock.invocationCallOrder[0],
+    ).toBeLessThan(svc.update.mock.invocationCallOrder[0]);
+  });
+
+  it("propagates InstallationNotBoundError with throwOnError false and writes nothing", async () => {
+    const svc = makeService();
+    const refusal = new InstallationNotBoundError(42);
+    mockAssertCustomerInstallationBound.mockRejectedValueOnce(refusal);
+    const rejection = await writeRepoColsToWorkspace(
+      svc.client,
+      "ws-1",
+      { github_installation_id: 42 },
+      { throwOnError: false },
+    ).then(
+      () => null,
+      (err: unknown) => err,
+    );
+    expect(rejection).toBe(refusal);
+    expect(isInstallationNotBoundError(rejection)).toBe(true);
+    expect(svc.from).not.toHaveBeenCalled();
+    expect(svc.update).not.toHaveBeenCalled();
+  });
+
+  it("does no binding lookup for a patch without github_installation_id", async () => {
+    const svc = makeService();
+    await writeRepoColsToWorkspace(svc.client, "ws-1", { repo_status: "ready" });
+    expect(mockAssertCustomerInstallationBound).not.toHaveBeenCalled();
+    expect(svc.update).toHaveBeenCalledWith({ repo_status: "ready" });
   });
 
   it("writes keyed on a solo id when that is what the caller resolved", async () => {
@@ -85,6 +144,7 @@ describe("writeRepoColsToWorkspace", () => {
       repo_last_synced_at: null,
       repo_error: null,
     });
+    expect(mockAssertCustomerInstallationBound).not.toHaveBeenCalled();
   });
 
   it("Sentry-mirrors on db error without throwing by default", async () => {
@@ -193,6 +253,7 @@ describe("writeRepoColsToWorkspace with opts.match", () => {
       }),
     ).rejects.toThrow(/names no column/);
     expect(svc.calls.find((c) => c[0] === "update")).toBeUndefined();
+    expect(mockAssertCustomerInstallationBound).not.toHaveBeenCalled();
   });
 
   it("filters on the id plus each match column (null means IS NULL) and reports written:true", async () => {
@@ -214,12 +275,58 @@ describe("writeRepoColsToWorkspace with opts.match", () => {
     ]);
   });
 
-  it("a non-null installation id match is an equality filter", async () => {
+  it("a non-null installation id only in opts.match is a filter, not a write, and does no lookup", async () => {
     const svc = matchChain();
     await writeRepoColsToWorkspace(svc.client as never, "ws-1", { repo_status: "ready" }, {
       match: { github_installation_id: 77 },
     });
     expect(svc.calls).toContainEqual(["eq", "github_installation_id", 77]);
+    expect(mockAssertCustomerInstallationBound).not.toHaveBeenCalled();
+  });
+
+  it("checks the exact cron-shaped patch and preserves its null-id + repo_url match", async () => {
+    const svc = matchChain();
+    const repoUrl = "https://github.com/synthetic-org/synthetic-repo";
+    const result = await writeRepoColsToWorkspace(
+      svc.client as never,
+      "ws-cron",
+      { github_installation_id: 501 },
+      { match: { github_installation_id: null, repo_url: repoUrl } },
+    );
+    expect(result).toEqual({ written: true });
+    expect(mockAssertCustomerInstallationBound).toHaveBeenCalledWith(501);
+    expect(svc.calls).toEqual([
+      ["from", "workspaces"],
+      ["update", { github_installation_id: 501 }],
+      ["eq", "id", "ws-cron"],
+      ["is", "github_installation_id", null],
+      ["eq", "repo_url", repoUrl],
+      ["select", "id"],
+    ]);
+  });
+
+  it("refuses an unbound exact cron-shaped write before any database call", async () => {
+    const svc = matchChain();
+    const refusal = new InstallationNotBoundError(501);
+    mockAssertCustomerInstallationBound.mockRejectedValueOnce(refusal);
+    const rejection = await writeRepoColsToWorkspace(
+      svc.client as never,
+      "ws-cron",
+      { github_installation_id: 501 },
+      {
+        match: {
+          github_installation_id: null,
+          repo_url: "https://github.com/synthetic-org/synthetic-repo",
+        },
+        throwOnError: false,
+      },
+    ).then(
+      () => null,
+      (err: unknown) => err,
+    );
+    expect(rejection).toBe(refusal);
+    expect(isInstallationNotBoundError(rejection)).toBe(true);
+    expect(svc.calls).toEqual([]);
   });
 
   it("a 0-row result under match is an expected race: no Sentry event, written:false", async () => {
@@ -270,6 +377,86 @@ describe("writeRepoColsToWorkspace with opts.match", () => {
       expect.anything(),
       expect.objectContaining({ op: "write-to-workspace.zero-rows" }),
     );
+  });
+});
+
+function cloningChain(
+  result: { data?: { id: string } | null; error?: unknown } = {},
+) {
+  const data = result.data === undefined ? { id: "ws-1" } : result.data;
+  const maybeSingle = vi.fn(async () => ({ data, error: result.error ?? null }));
+  const select = vi.fn(() => ({ maybeSingle }));
+  const neq = vi.fn(() => ({ select }));
+  const eq = vi.fn(() => ({ neq }));
+  const update = vi.fn(() => ({ eq }));
+  const from = vi.fn(() => ({ update }));
+  return { client: { from }, from, update, eq, neq, select, maybeSingle };
+}
+
+describe("writeRepoColsToWorkspace cloning flip", () => {
+  beforeEach(() => vi.clearAllMocks());
+
+  const AT = "2026-12-19T01:00:00.000Z";
+  const PATCH = {
+    repo_url: "https://github.com/synthetic-org/synthetic-repo",
+    github_installation_id: 42,
+    repo_status: "cloning" as const,
+    repo_error: null,
+    repo_last_synced_at: AT,
+  };
+
+  it("checks binding first, then performs ONE combined credential + optimistic-cloning-lock UPDATE", async () => {
+    const svc = cloningChain();
+    await expect(
+      writeRepoColsToWorkspace(svc.client, "ws-1", PATCH, { cloningFlip: true }),
+    ).resolves.toEqual({ data: { id: "ws-1" }, error: null });
+    expect(mockAssertCustomerInstallationBound).toHaveBeenCalledWith(42);
+    expect(
+      mockAssertCustomerInstallationBound.mock.invocationCallOrder[0],
+    ).toBeLessThan(svc.from.mock.invocationCallOrder[0]);
+    expect(svc.update).toHaveBeenCalledTimes(1);
+    expect(svc.update).toHaveBeenCalledWith(PATCH);
+    expect(svc.eq).toHaveBeenCalledWith("id", "ws-1");
+    expect(svc.neq).toHaveBeenCalledWith("repo_status", "cloning");
+    expect(svc.select).toHaveBeenCalledWith("id");
+    expect(svc.maybeSingle).toHaveBeenCalledTimes(1);
+  });
+
+  it("propagates an unbound refusal before the cloning UPDATE", async () => {
+    const svc = cloningChain();
+    const refusal = new InstallationNotBoundError(42);
+    mockAssertCustomerInstallationBound.mockRejectedValueOnce(refusal);
+    const rejection = await writeRepoColsToWorkspace(
+      svc.client,
+      "ws-1",
+      PATCH,
+      { cloningFlip: true },
+    ).then(
+      () => null,
+      (err: unknown) => err,
+    );
+    expect(rejection).toBe(refusal);
+    expect(isInstallationNotBoundError(rejection)).toBe(true);
+    expect(svc.from).not.toHaveBeenCalled();
+  });
+
+  it("returns a database error to the route unchanged (the route keeps its 500 mapping)", async () => {
+    const { reportSilentFallback } = await import("@/server/observability");
+    const error = { message: "synthetic database failure" };
+    const svc = cloningChain({ data: null, error });
+    await expect(
+      writeRepoColsToWorkspace(svc.client, "ws-1", PATCH, { cloningFlip: true }),
+    ).resolves.toEqual({ data: null, error });
+    expect(reportSilentFallback).not.toHaveBeenCalled();
+  });
+
+  it("returns a null lock row to the route unchanged (the route keeps its 409 mapping)", async () => {
+    const { reportSilentFallback } = await import("@/server/observability");
+    const svc = cloningChain({ data: null });
+    await expect(
+      writeRepoColsToWorkspace(svc.client, "ws-1", PATCH, { cloningFlip: true }),
+    ).resolves.toEqual({ data: null, error: null });
+    expect(reportSilentFallback).not.toHaveBeenCalled();
   });
 });
 

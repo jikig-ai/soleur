@@ -1,5 +1,5 @@
 ---
-last_updated: 2026-12-19
+last_updated: 2026-12-21
 ---
 
 # Campaign Calendar
@@ -45,8 +45,8 @@ Rolling view of content distributions. Auto-generated from `distribution-content
 
 | Title | Type | Age (days) | Channels | Status |
 |-------|------|------------|----------|--------|
-| Show HN: Soleur — open-source agents that call APIs, not browsers | hn-show | 232 | unknown | draft |
-| A CLI Hint on Stderr Can Switch Off Your Script's Branches | spoke | 13 | unknown | draft |
+| Show HN: Soleur — open-source agents that call APIs, not browsers | hn-show | 241 | unknown | draft |
+| A CLI Hint on Stderr Can Switch Off Your Script's Branches | spoke | 22 | unknown | draft |
 
 ## Published
 

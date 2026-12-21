@@ -38,7 +38,9 @@ import Anthropic, { APIConnectionError } from "@anthropic-ai/sdk";
 import { inngest } from "@/server/inngest/client";
 import { getServiceClient } from "@/lib/supabase/service";
 import { createGitHubAppClient } from "@/server/github/app-client";
-import { resolveInstallationIdForWorkspace } from "@/server/resolve-installation-id-for-workspace";
+import { assertCustomerInstallationBound } from "@/server/github/customer-bindings";
+import { resolveWorkspaceRepoMetadataForWorkspace } from "@/server/resolve-installation-id-for-workspace";
+import { assertWorkspaceBound } from "@/server/workspace-binding-gate";
 import type { FailureReason } from "@/lib/failure-reason";
 import {
   reportSpawnDeadLetter,
@@ -368,14 +370,24 @@ export async function agentOnSpawnRequestedHandler({
       // (workspaces.github_installation_id keyed id=founderId). Resolver
       // mirrors db-error → null to Sentry; a null result (not-connected,
       // not-found, or read error) throws → github_installation_unauthorized.
-      const install = await resolveInstallationIdForWorkspace(
+      const metadata = await resolveWorkspaceRepoMetadataForWorkspace(
         founderId,
         getServiceClient(),
       );
-      if (install === null) {
+      if (metadata === null) {
         // No founder id in the text: this message reaches Sentry and Better
         // Stack verbatim via the dead-letter report (#8719).
         throw new Error("agent-on-spawn: founder has no github_installation_id");
+      }
+      // D2: repo_url + null is a typed refusal; no-repo + null retains the
+      // existing dead-letter path below. Either way, messages.create is unreached.
+      await assertWorkspaceBound(metadata);
+      const install = metadata.github_installation_id;
+      if (install === null) {
+        throw new Error("agent-on-spawn: founder has no github_installation_id");
+      }
+      if (metadata.repo_url === null) {
+        await assertCustomerInstallationBound(install);
       }
       return install;
     });
@@ -1001,7 +1013,7 @@ async function executeTool(
   tu: ToolUseBlock,
   actionClass: LeaderActionClass,
 ): Promise<ToolExecResult> {
-  const octokit = await createGitHubAppClient(installationId, founderId);
+  const octokit = await createGitHubAppClient("customer", installationId, founderId);
   const input = tu.input;
   try {
     switch (tu.name) {

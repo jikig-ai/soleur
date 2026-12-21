@@ -11,7 +11,7 @@ generated-date: 2026-12-15
 
 **Effective Date:** December 15, 2026
 
-**Last Updated:** December 16, 2026 *(Updated Better Stack entry to verified contracting entity Better Stack, Inc., Europe log storage region eu-central-1a, auto-incorporated DPA via Terms of Service, and EU-US Data Privacy Framework + EU Standard Contractual Clauses transfer mechanism.)* Previous: December 15, 2026
+**Last Updated:** December 20, 2026 *(Updated GitHub DPA reference and transfer wording; customer-App role and safeguard verification remain pending.)* Previous: December 16, 2026
 
 ---
 
@@ -51,7 +51,7 @@ The following service providers support email subscriptions, supply-chain securi
 |---|---|---|---|---|---|
 | Buttondown LLC | Double opt-in newsletter and beta-update mailing lists | United States | EU Standard Contractual Clauses (Module 2 only — not EU-US DPF) | Auto-incorporated — [Buttondown DPA](https://buttondown.com/legal/data-processing-agreement) | Docs & Communications |
 | Google LLC (osv.dev) | Open-source vulnerability advisory lookups (package name, ecosystem, and version metadata only; no personal data) | United States | No personal data transmitted (package metadata only; GDPR Chapter V not engaged) | Non-personal-data public API (no GDPR Article 28 DPA required) — [OSV.dev](https://osv.dev) | Security Scanning |
-| GitHub Inc | Source-code repository hosting, CI/CD workflows, plugin distribution, and GitHub App integrations | United States | EU-US Data Privacy Framework + EU Standard Contractual Clauses (Module 2) | Verification pending — [GitHub DPA](https://docs.github.com/en/site-policy/github-terms/github-dpa-previews) | Operations & Platform |
+| GitHub Inc | Source-code repository hosting, CI/CD workflows, plugin distribution, and operator/legacy GitHub App integrations; no customer-App Jikigai-sub-processor role is asserted while verification is pending | United States | EU-US Data Privacy Framework and/or EU Standard Contractual Clauses (Module 2 or Module 3, as applicable); applicable role and safeguard verification pending | Verification pending — [GitHub DPA](https://github.com/customer-terms/github-data-protection-agreement) | Operations & Platform (operator/legacy roles) |
 | Plausible Analytics (Plausible Insights OÜ) | Privacy-focused aggregate web analytics (no cookies; 24-hour hashed IP processing) | European Union (Estonia entity; EU-hosted) | Intra-EU (no third-country transfer on hosted EU service) | Verification pending — [Plausible DPA](https://plausible.io/dpa) | Operations & Docs |
 | Proton AG | Encrypted mailbox hosting for legal and operational correspondence (`legal@jikigai.com`, `ops@soleur.ai`) | Switzerland | European Commission Adequacy Decision for Switzerland (Article 45 GDPR) | Not executed (no Article 28 DPA in force) — [Proton DPA](https://proton.me/legal/dpa) | Legal & Operations |
 

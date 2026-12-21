@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { normalizeRepoUrl } from "@/lib/repo-url";
+import { InstallationNotBoundError } from "@/server/github/installation-errors";
 
 // ADR-044 — Inngest reconcile on `platform/workspace.reconcile.requested`.
 //
@@ -98,6 +99,12 @@ const serviceFrom = vi.fn((table: string) => {
 
 vi.mock("@/lib/supabase/service", () => ({
   createServiceClient: () => ({ from: serviceFrom }),
+}));
+
+const assertCustomerInstallationBoundSpy = vi.fn();
+vi.mock("@/server/github/customer-bindings", () => ({
+  assertCustomerInstallationBound: (...args: unknown[]) =>
+    assertCustomerInstallationBoundSpy(...args),
 }));
 
 const syncWorkspaceSpy = vi.fn();
@@ -270,6 +277,8 @@ beforeEach(() => {
   EXISTING_DIRS.clear();
   serviceFrom.mockClear();
   repoUrlFilterSpy.mockClear();
+  assertCustomerInstallationBoundSpy.mockReset();
+  assertCustomerInstallationBoundSpy.mockResolvedValue(undefined);
   syncWorkspaceSpy.mockReset();
   appendKbSyncRowSpy.mockClear();
   appendKbSyncRowForWorkspaceSpy.mockClear();
@@ -412,6 +421,59 @@ describe("reconcile — schema gate (v=1 drains)", () => {
       expect.anything(),
       expect.objectContaining({ op: "deadletter-schema-version" }),
     );
+  });
+});
+
+describe("reconcile — customer installation binding", () => {
+  const WS = "77777777-7777-4777-8777-777777777777";
+  const OWNER = "55555555-5555-4555-8555-555555555555";
+
+  it("typed-skips an unbound installation before URL composition or workspace side effects", async () => {
+    WORKSPACE_ROWS = [{ id: WS }];
+    OWNERS.set(WS, OWNER);
+    EXISTING_DIRS.add(wsPath(WS));
+    syncWorkspaceSpy.mockResolvedValue({ ok: true });
+    assertCustomerInstallationBoundSpy.mockRejectedValue(
+      new InstallationNotBoundError(42),
+    );
+
+    const handler = await importHandler();
+    const step = makeStep();
+    const result = await handler({ event: makeEvent(), step, logger });
+
+    expect(result).toEqual({ ok: false, reason: "installation_not_bound" });
+    expect(assertCustomerInstallationBoundSpy).toHaveBeenCalledWith(42);
+    expect(step.calls).toContainEqual({
+      name: "assert-customer-installation-bound",
+    });
+    expect(repoUrlFilterSpy).not.toHaveBeenCalled();
+    expect(serviceFrom).not.toHaveBeenCalled();
+    expect(syncWorkspaceSpy).not.toHaveBeenCalled();
+    expect(ensureWorkspaceRepoClonedSpy).not.toHaveBeenCalled();
+    expect(appendKbSyncRowSpy).not.toHaveBeenCalled();
+    expect(appendKbSyncRowForWorkspaceSpy).not.toHaveBeenCalled();
+    expect(reportSilentFallbackSpy).not.toHaveBeenCalled();
+    expect(warnSilentFallbackSpy).not.toHaveBeenCalled();
+    expect(addBreadcrumbSpy).toHaveBeenCalledTimes(1);
+    expect(addBreadcrumbSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        level: "info",
+        data: expect.objectContaining({ installationId: 42, deliveryId: "delivery-1" }),
+      }),
+    );
+  });
+
+  it("propagates credential and unknown binding-check failures", async () => {
+    assertCustomerInstallationBoundSpy.mockRejectedValue(
+      new Error("synthetic credential unavailable"),
+    );
+    const handler = await importHandler();
+
+    await expect(
+      handler({ event: makeEvent(), step: makeStep(), logger }),
+    ).rejects.toThrow("synthetic credential unavailable");
+    expect(serviceFrom).not.toHaveBeenCalled();
+    expect(syncWorkspaceSpy).not.toHaveBeenCalled();
   });
 });
 

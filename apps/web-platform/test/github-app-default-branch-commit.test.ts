@@ -1,5 +1,5 @@
 /**
- * Unit tests for getDefaultBranchHeadCommitAt() — the #4717 went-quiet probe.
+ * Unit tests for getDefaultBranchHeadCommitAt("ops", ) — the #4717 went-quiet probe.
  * Mocks global fetch (token mint + GET /commits). Verifies: HEAD commit
  * committer.date → epoch ms; empty repo (409 and []) → null; other non-200 →
  * throw. Mirrors the fetch-mock pattern in github-app-token-hardening.test.ts.
@@ -86,22 +86,22 @@ describe("getDefaultBranchHeadCommitAt", () => {
   test("returns the default-branch HEAD commit committer.date as epoch ms", async () => {
     const iso = "2026-05-20T12:00:00Z";
     route({ status: 200, body: [{ commit: { committer: { date: iso } } }] });
-    const at = await getDefaultBranchHeadCommitAt(uid(), "acme", "widget");
+    const at = await getDefaultBranchHeadCommitAt("ops", uid(), "acme", "widget");
     expect(at).toBe(Date.parse(iso));
   });
 
   test("returns null for an empty repo (GitHub 409)", async () => {
     route({ status: 409, body: { message: "Git Repository is empty." } });
-    expect(await getDefaultBranchHeadCommitAt(uid(), "acme", "empty")).toBeNull();
+    expect(await getDefaultBranchHeadCommitAt("ops", uid(), "acme", "empty")).toBeNull();
   });
 
   test("returns null for an empty commit array", async () => {
     route({ status: 200, body: [] });
-    expect(await getDefaultBranchHeadCommitAt(uid(), "acme", "nocommits")).toBeNull();
+    expect(await getDefaultBranchHeadCommitAt("ops", uid(), "acme", "nocommits")).toBeNull();
   });
 
   test("throws on a non-200/409 response (e.g. 404 repo gone / access revoked)", async () => {
     route({ status: 404, body: { message: "Not Found" } });
-    await expect(getDefaultBranchHeadCommitAt(uid(), "acme", "gone")).rejects.toThrow();
+    await expect(getDefaultBranchHeadCommitAt("ops", uid(), "acme", "gone")).rejects.toThrow();
   });
 });

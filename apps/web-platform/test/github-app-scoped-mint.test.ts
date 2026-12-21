@@ -20,6 +20,8 @@ const { privateKey } = generateKeyPairSync("rsa", {
 
 process.env.GITHUB_APP_ID = "12345";
 process.env.GITHUB_APP_PRIVATE_KEY = privateKey;
+process.env.CUSTOMER_GITHUB_APP_ID = "12346";
+process.env.CUSTOMER_GITHUB_APP_PRIVATE_KEY = privateKey;
 
 import { afterAll, beforeEach, describe, expect, test, vi } from "vitest";
 
@@ -45,6 +47,7 @@ import {
   revokeInstallationToken,
   ScopedMintError,
 } from "../server/github-app";
+import { InstallationNotBoundError } from "../server/github/installation-errors";
 
 // The broker's map, spelled here rather than imported: github-app.ts imports nothing from credential-broker/, and this
 // test pins the function against its argument (the session-scope test pins the map itself).
@@ -87,8 +90,8 @@ function good(over: Record<string, unknown> = {}) {
   };
 }
 
-const mint = (id = uniqueId(), over: Partial<Parameters<typeof mintScopedInstallationToken>[1]> = {}) =>
-  mintScopedInstallationToken(id, { repositories: NAMES, allowlist: ALLOW, permissions: PERMS, ...over });
+const mint = (id = uniqueId(), over: Partial<Parameters<typeof mintScopedInstallationToken>[2]> = {}) =>
+  mintScopedInstallationToken("ops", id, { repositories: NAMES, allowlist: ALLOW, permissions: PERMS, ...over });
 
 /** Calls to `fetch` whose method is not DELETE (the mint POSTs). */
 const mintCalls = () => mockFetch.mock.calls.filter(([, init]) => (init as RequestInit | undefined)?.method !== "DELETE");
@@ -149,6 +152,18 @@ describe("mintScopedInstallationToken: the request", () => {
   test("a repository name that is no allowlist entry's repo half mints nothing", async () => {
     await expectRefused(mint(uniqueId(), { repositories: ["widgets", "secret-repo"] }), "scope-mismatch");
     expect(mockFetch).not.toHaveBeenCalled();
+  });
+  test("an unbound customer installation is refused before the access_tokens POST", async () => {
+    mockFetch.mockResolvedValueOnce(reply({}, 404));
+    await expect(
+      mintScopedInstallationToken("customer", uniqueId(), {
+        repositories: NAMES,
+        allowlist: ALLOW,
+        permissions: PERMS,
+      }),
+    ).rejects.toBeInstanceOf(InstallationNotBoundError);
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+    expect(String(mockFetch.mock.calls[0][0])).not.toContain("/access_tokens");
   });
 });
 
@@ -269,7 +284,7 @@ describe("mintScopedInstallationToken: no unscoped fallback, no cache (Guard 13 
     mockFetch.mockResolvedValueOnce(
       reply({ token: "ghs_broadCachedToken", expires_at: new Date(Date.now() + 3_600_000).toISOString() }),
     );
-    expect(await generateInstallationToken(id)).toBe("ghs_broadCachedToken");
+    expect(await generateInstallationToken("ops", id)).toBe("ghs_broadCachedToken");
     mockFetch.mockResolvedValueOnce(reply(good()));
     mockFetch.mockResolvedValueOnce(reply(good()));
     expect((await mint(id)).token).toBe(TOKEN);
@@ -284,7 +299,7 @@ describe("mintScopedInstallationToken: no unscoped fallback, no cache (Guard 13 
     mockFetch.mockResolvedValueOnce(
       reply({ token: "ghs_freshScoped", expires_at: new Date(Date.now() + 3_600_000).toISOString() }),
     );
-    const t = await generateInstallationToken(id, { permissions: { ...PERMS }, repositories: [...NAMES] });
+    const t = await generateInstallationToken("ops", id, { permissions: { ...PERMS }, repositories: [...NAMES] });
     expect(t).toBe("ghs_freshScoped");
     expect(mintCalls()).toHaveLength(2);
   });

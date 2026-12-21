@@ -52,6 +52,11 @@ vi.mock("@/server/resolve-bash-autonomous", () => ({
   resolveBashAutonomous: vi.fn(async () => autonomous.value),
 }));
 
+vi.mock("@/server/workspace-binding-gate", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/server/workspace-binding-gate")>()),
+  assertActiveWorkspaceBound: vi.fn(async () => {}),
+}));
+
 import { dispatchSoleurGo, __resetDispatcherForTests, __setCcRunnerForTests } from "@/server/cc-dispatcher";
 import { BASH_UNAVAILABLE_NOTICE } from "@/server/sandbox-startup-classifier";
 import { flushMicrotasks } from "./helpers/soleur-go-fixtures";

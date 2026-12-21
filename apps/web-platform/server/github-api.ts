@@ -122,7 +122,7 @@ export async function githubApiGet<T = unknown>(
   opts?: GithubGetOpts,
 ): Promise<T> {
   const url = resolveApiUrl(path);
-  const token = await generateInstallationToken(installationId);
+  const token = await generateInstallationToken("customer", installationId);
 
   const response = await fetchWithRetry(
     url,
@@ -157,7 +157,7 @@ export async function githubApiGetText(
   path: string,
 ): Promise<string> {
   const url = resolveApiUrl(path);
-  const token = await generateInstallationToken(installationId);
+  const token = await generateInstallationToken("customer", installationId);
 
   const response = await fetchWithRetry(url, {
     headers: {
@@ -189,7 +189,7 @@ export async function githubApiPost<T = unknown>(
   }
 
   const url = resolveApiUrl(path);
-  const token = await generateInstallationToken(installationId);
+  const token = await generateInstallationToken("customer", installationId);
 
   const response = await fetchWithRetry(url, {
     method: method.toUpperCase(),
@@ -225,7 +225,7 @@ export async function githubApiDelete<T = unknown>(
   body: Record<string, unknown>,
 ): Promise<T | null> {
   const url = resolveApiUrl(path);
-  const token = await generateInstallationToken(installationId);
+  const token = await generateInstallationToken("customer", installationId);
 
   // The assert re-runs at the last line before egress, same invariant as
   // fetchWithRetry — this sink does not pass through it.

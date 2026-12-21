@@ -63,3 +63,45 @@ export async function resolveInstallationIdForWorkspace(
 
   return data?.github_installation_id ?? null;
 }
+
+export interface WorkspaceRepoMetadata {
+  repo_url: string | null;
+  github_installation_id: number | null;
+}
+
+/**
+ * Service-role sibling of resolveInstallationIdForWorkspace for session
+ * entry points that must evaluate repo_url and the STORED installation as one
+ * snapshot. The original resolver above keeps its number|null contract for
+ * existing cron and Inngest consumers.
+ *
+ * A null result means no row or a mirrored DB error; callers preserve their
+ * existing no-install dead-letter path. A row with repo_url set and a null
+ * installation is returned intact so the session gate can refuse it typed.
+ */
+export async function resolveWorkspaceRepoMetadataForWorkspace(
+  workspaceId: string,
+  service: ServiceClient,
+): Promise<WorkspaceRepoMetadata | null> {
+  const chain = service.from("workspaces") as MaybeSingleChain<WorkspaceRepoMetadata>;
+  const { data, error } = await chain
+    .select("repo_url, github_installation_id")
+    .eq("id", workspaceId)
+    .maybeSingle();
+
+  if (error) {
+    reportSilentFallback(error, {
+      feature: "resolve-installation-id-for-workspace",
+      op: "workspaces-read",
+      extra: { workspaceId },
+      message: "workspaces repo metadata service-role read failed",
+    });
+    return null;
+  }
+
+  if (!data) return null;
+  return {
+    repo_url: data.repo_url ?? null,
+    github_installation_id: data.github_installation_id ?? null,
+  };
+}

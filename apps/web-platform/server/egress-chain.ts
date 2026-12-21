@@ -1332,7 +1332,7 @@ export async function spawnEgressChain(input: EgressChainSpawnInput, ioOverrides
     step = "mint";
     let minted: Awaited<ReturnType<typeof mintScopedInstallationToken>>;
     try {
-      minted = await io.mint(input.installationId, {
+      minted = await io.mint("customer", input.installationId, {
         repositories: input.tokenRepositoryNames,
         allowlist: input.repositories,
         permissions: input.permissions,

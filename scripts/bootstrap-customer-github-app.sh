@@ -13,6 +13,12 @@
 #   Stage 2 (preflight -> convert ?code -> 0600 tmpfs PEM -> store PEM in soleur-github-app/prd ->
 #            align webhook secret -> verify GET /app permissions+events -> store App ID last -> shred tmpfs):
 #     bash scripts/bootstrap-customer-github-app.sh --stage 2 --code <GITHUB_CONVERSION_CODE> [--domain app.soleur.ai] --apply-doppler
+#
+#   Webhook alignment (read-only Doppler -> customer JWT -> PATCH /app/hook/config -> shred tmpfs):
+#     bash scripts/bootstrap-customer-github-app.sh --stage webhook-align [--domain app.soleur.ai]
+#
+#   Resolve an installation binding (read-only Doppler -> customer JWT -> GET installation -> three non-secret fields):
+#     bash scripts/bootstrap-customer-github-app.sh --stage resolve-binding <installation_id>
 set -euo pipefail
 
 # Refuse shell trace modes that would print secret values to stderr (#7797).
@@ -35,16 +41,29 @@ APP_ORG="jikig-ai"
 APP_DOMAIN="app.soleur.ai"
 OUT_HTML=""
 CONVERSION_CODE=""
+INSTALLATION_ID=""
 APPLY_DOPPLER=0
 ALLOW_EPHEMERAL=0
 ALLOW_DISK_TMP=0
+POSITIONAL=()
 
 usage() {
   cat <<'EOF'
 Usage:
   bootstrap-customer-github-app.sh --stage 1 [--org jikig-ai] [--domain app.soleur.ai] [--out <path.html>]
   bootstrap-customer-github-app.sh --stage 2 --code <conversion-code> [--domain app.soleur.ai] --apply-doppler [--allow-disk-tmp]
+  bootstrap-customer-github-app.sh --stage webhook-align [--domain app.soleur.ai]
+  bootstrap-customer-github-app.sh --stage resolve-binding <installation_id>
 EOF
+}
+
+is_positive_safe_integer() {
+  local value="$1"
+  [[ "$value" =~ ^[1-9][0-9]*$ ]] || return 1
+  [[ ${#value} -lt 16 ]] && return 0
+  [[ ${#value} -gt 16 ]] && return 1
+  [[ "$value" -gt 9007199054740991 ]] && return 1
+  return 0
 }
 
 while [[ $# -gt 0 ]]; do
@@ -58,12 +77,31 @@ while [[ $# -gt 0 ]]; do
     --allow-ephemeral-conversion) ALLOW_EPHEMERAL=1; shift ;;
     --allow-disk-tmp) ALLOW_DISK_TMP=1; shift ;;
     -h|--help) usage; exit 0 ;;
-    *) echo "ERROR: unknown argument: $1" >&2; usage >&2; exit 2 ;;
+    *) POSITIONAL+=("$1"); shift ;;
   esac
 done
 
-if [[ "$STAGE" != "1" && "$STAGE" != "2" ]]; then
-  echo "ERROR: --stage must be 1 or 2" >&2
+case "$STAGE" in
+  1|2|webhook-align|resolve-binding) ;;
+  *)
+    echo "ERROR: --stage must be 1, 2, webhook-align, or resolve-binding" >&2
+    usage >&2
+    exit 2
+    ;;
+esac
+
+if [[ "$STAGE" == "resolve-binding" ]]; then
+  if [[ ${#POSITIONAL[@]} -ne 1 ]]; then
+    echo "ERROR: --stage resolve-binding requires exactly one <installation_id>" >&2
+    exit 2
+  fi
+  INSTALLATION_ID="${POSITIONAL[0]}"
+  if ! is_positive_safe_integer "$INSTALLATION_ID"; then
+    echo "ERROR: <installation_id> must be one positive safe integer" >&2
+    exit 2
+  fi
+elif [[ ${#POSITIONAL[@]} -gt 0 ]]; then
+  echo "ERROR: unknown argument: ${POSITIONAL[0]}" >&2
   usage >&2
   exit 2
 fi
@@ -117,6 +155,291 @@ PY
   echo "Stage 1 ready: $OUT_HTML"
   echo "Next: verify apply-deploy-pipeline-fix.yml is green on main, open $OUT_HTML in your browser, submit the form, then run:"
   echo "  bash scripts/bootstrap-customer-github-app.sh --stage 2 --domain ${APP_DOMAIN} --code <CODE> --apply-doppler"
+  exit 0
+fi
+
+# ---------------------------------------------------------------------------
+# Shared helpers for the read-only customer credential stages. These are
+# intentionally separate from Stage 2's single-use conversion path.
+# ---------------------------------------------------------------------------
+preflight_customer_stage() {
+  local bin
+  for bin in curl openssl python3 doppler; do
+    if ! command -v "$bin" >/dev/null 2>&1; then
+      echo "ERROR: required command missing: $bin" >&2
+      exit 1
+    fi
+  done
+  if [[ "$GITHUB_API_BASE" != https://* && "${BOOTSTRAP_ALLOW_INSECURE_API_BASE:-0}" != "1" ]]; then
+    echo "ERROR: GITHUB_API_BASE must use https:// (got: $GITHUB_API_BASE)" >&2
+    exit 2
+  fi
+}
+
+customer_shred_file() {
+  local f="$1"
+  if [[ -f "$f" ]]; then
+    if command -v shred >/dev/null 2>&1; then
+      shred -u -z -n 1 "$f" 2>/dev/null || rm -f "$f"
+    else
+      rm -f "$f"
+    fi
+  fi
+}
+
+customer_cleanup() {
+  if [[ -n "${WORK_DIR:-}" && -d "$WORK_DIR" ]]; then
+    local f
+    for f in "$WORK_DIR"/*; do
+      customer_shred_file "$f"
+    done
+    rmdir "$WORK_DIR" 2>/dev/null || true
+  fi
+}
+
+setup_customer_work_dir() {
+  local tmp_base=""
+  if [[ -n "${BOOTSTRAP_TMPFS_DIR:-}" ]]; then
+    tmp_base="$BOOTSTRAP_TMPFS_DIR"
+  elif [[ -d /dev/shm && -w /dev/shm ]]; then
+    tmp_base="/dev/shm"
+  elif [[ -n "${XDG_RUNTIME_DIR:-}" && -w "${XDG_RUNTIME_DIR}" ]]; then
+    tmp_base="$XDG_RUNTIME_DIR"
+  else
+    echo "ERROR: no writable RAM tmpfs (/dev/shm or XDG_RUNTIME_DIR) for customer credentials" >&2
+    exit 1
+  fi
+
+  umask 077
+  WORK_DIR="$(mktemp -d "${tmp_base%/}/soleur-cust-ghapp.XXXXXX")"
+  PEM_FILE="$WORK_DIR/customer-app.pem"
+  HOOK_FILE="$WORK_DIR/hook-payload.json"
+  CURL_CFG="$WORK_DIR/curl-auth.cfg"
+  SECRET_FILE="$WORK_DIR/webhook-secret"
+  INSTALL_FILE="$WORK_DIR/installation.json"
+
+  # Arm shredding immediately after mktemp and before the first Doppler read.
+  trap customer_cleanup EXIT
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  chmod 700 "$WORK_DIR"
+}
+
+read_customer_pem() {
+  if ! doppler secrets get CUSTOMER_GITHUB_APP_PRIVATE_KEY \
+    --project soleur-github-app --config prd --plain > "$PEM_FILE"; then
+    echo "ERROR: cannot read CUSTOMER_GITHUB_APP_PRIVATE_KEY from soleur-github-app/prd" >&2
+    exit 1
+  fi
+  if [[ ! -s "$PEM_FILE" ]]; then
+    echo "ERROR: CUSTOMER_GITHUB_APP_PRIVATE_KEY is empty in soleur-github-app/prd" >&2
+    exit 1
+  fi
+  chmod 600 "$PEM_FILE"
+}
+
+read_customer_app_id() {
+  if ! APP_ID="$(doppler secrets get CUSTOMER_GITHUB_APP_ID --project soleur --config prd --plain)"; then
+    echo "ERROR: cannot read CUSTOMER_GITHUB_APP_ID from soleur/prd" >&2
+    exit 1
+  fi
+  if [[ -z "$APP_ID" ]]; then
+    echo "ERROR: CUSTOMER_GITHUB_APP_ID is empty in soleur/prd" >&2
+    exit 1
+  fi
+  if ! is_positive_safe_integer "$APP_ID"; then
+    echo "ERROR: CUSTOMER_GITHUB_APP_ID in soleur/prd is not a positive safe integer" >&2
+    exit 1
+  fi
+}
+
+read_customer_webhook_secret() {
+  if ! doppler secrets get CUSTOMER_GITHUB_APP_WEBHOOK_SECRET \
+    --project soleur --config prd --plain > "$SECRET_FILE"; then
+    echo "ERROR: cannot read CUSTOMER_GITHUB_APP_WEBHOOK_SECRET from soleur/prd" >&2
+    exit 1
+  fi
+  if [[ ! -s "$SECRET_FILE" ]]; then
+    echo "ERROR: CUSTOMER_GITHUB_APP_WEBHOOK_SECRET is empty in soleur/prd" >&2
+    exit 1
+  fi
+  chmod 600 "$SECRET_FILE"
+}
+
+write_customer_curl_auth_cfg() {
+  python3 -I - "$APP_ID" "$PEM_FILE" "$CURL_CFG" <<'PY'
+import base64, json, os, subprocess, sys, time
+app_id, pem_path, cfg_path = sys.argv[1], sys.argv[2], sys.argv[3]
+def b64u(b: bytes) -> str:
+    return base64.urlsafe_b64encode(b).rstrip(b"=").decode("ascii")
+now = int(time.time())
+hdr = b64u(json.dumps({"alg": "RS256", "typ": "JWT"}, separators=(",", ":")).encode())
+pay = b64u(json.dumps({"iat": now - 60, "exp": now + 300, "iss": app_id}, separators=(",", ":")).encode())
+signing_input = f"{hdr}.{pay}".encode("ascii")
+try:
+    sig = subprocess.check_output(
+        ["openssl", "dgst", "-sha256", "-sign", pem_path],
+        input=signing_input,
+        stderr=subprocess.PIPE,
+    )
+except subprocess.CalledProcessError:
+    sys.stderr.write("ERROR: openssl could not sign the customer App JWT\n")
+    sys.exit(1)
+jwt = f"{hdr}.{pay}.{b64u(sig)}"
+fd = os.open(cfg_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+os.fchmod(fd, 0o600)
+with os.fdopen(fd, "w", encoding="utf-8") as fh:
+    fh.write(f'header = "Authorization: Bearer {jwt}"\n')
+PY
+}
+
+write_customer_hook_payload() {
+  python3 -I - "$APP_DOMAIN" "$HOOK_FILE" "$SECRET_FILE" <<'PY'
+import json, os, sys
+domain, hook_path, secret_path = sys.argv[1], sys.argv[2], sys.argv[3]
+with open(secret_path, "r", encoding="utf-8") as fh:
+    secret = fh.read().rstrip("\r\n")
+if not secret:
+    sys.stderr.write("ERROR: CUSTOMER_GITHUB_APP_WEBHOOK_SECRET is empty\n")
+    sys.exit(1)
+payload = {
+    "url": f"https://{domain}/api/webhooks/github-customer",
+    "content_type": "json",
+    "secret": secret,
+    "insecure_ssl": "0",
+}
+fd = os.open(hook_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+os.fchmod(fd, 0o600)
+with os.fdopen(fd, "w", encoding="utf-8") as fh:
+    json.dump(payload, fh)
+PY
+}
+
+# ---------------------------------------------------------------------------
+# webhook-align: read-only Doppler -> 0600 tmpfs -> customer JWT -> bounded
+# 401-only PATCH retry -> shred. No conversion and no Doppler writes.
+# ---------------------------------------------------------------------------
+if [[ "$STAGE" == "webhook-align" ]]; then
+  preflight_customer_stage
+  setup_customer_work_dir
+  read_customer_pem
+  read_customer_app_id
+  read_customer_webhook_secret
+  write_customer_hook_payload
+  customer_shred_file "$SECRET_FILE"
+
+  attempt=1
+  while :; do
+    write_customer_curl_auth_cfg
+    http_code=""
+    curl_rc=0
+    http_code="$(curl --disable --noproxy '*' -sS -X PATCH \
+      -H "Accept: application/vnd.github+json" \
+      -H "X-GitHub-Api-Version: 2022-11-28" \
+      -H "Content-Type: application/json" \
+      -K "$CURL_CFG" \
+      --data-binary "@${HOOK_FILE}" \
+      --output /dev/null --write-out '%{http_code}' \
+      "${GITHUB_API_BASE}/app/hook/config")" || curl_rc=$?
+
+    if [[ "$curl_rc" -eq 0 && "$http_code" =~ ^2[0-9][0-9]$ ]]; then
+      break
+    fi
+    if [[ "$curl_rc" -eq 0 && "$http_code" == "401" ]]; then
+      if [[ "$attempt" -ge 3 ]]; then
+        echo "ERROR: PATCH /app/hook/config returned HTTP 401 after 3 attempts" >&2
+        exit 1
+      fi
+      sleep $((attempt * RETRY_SLEEP))
+      attempt=$((attempt + 1))
+      continue
+    fi
+    if [[ "$curl_rc" -ne 0 ]]; then
+      echo "ERROR: PATCH /app/hook/config curl failed with exit ${curl_rc} (HTTP ${http_code:-unknown}); not retrying" >&2
+    else
+      echo "ERROR: PATCH /app/hook/config returned HTTP ${http_code:-unknown}; not retrying" >&2
+    fi
+    exit 1
+  done
+
+  customer_shred_file "$HOOK_FILE"
+  customer_shred_file "$CURL_CFG"
+  customer_shred_file "$PEM_FILE"
+  echo "Aligned customer GitHub App webhook for /api/webhooks/github-customer."
+  exit 0
+fi
+
+# ---------------------------------------------------------------------------
+# resolve-binding: validate one installation id, read the customer credential
+# pair, and print only account.id, account.type, and suspended_at.
+# ---------------------------------------------------------------------------
+if [[ "$STAGE" == "resolve-binding" ]]; then
+  preflight_customer_stage
+  setup_customer_work_dir
+  read_customer_pem
+  read_customer_app_id
+  write_customer_curl_auth_cfg
+
+  http_code=""
+  curl_rc=0
+  http_code="$(curl --disable --noproxy '*' -sS -X GET \
+    -H "Accept: application/vnd.github+json" \
+    -H "X-GitHub-Api-Version: 2022-11-28" \
+    -K "$CURL_CFG" \
+    --output "$INSTALL_FILE" --write-out '%{http_code}' \
+    "${GITHUB_API_BASE}/app/installations/${INSTALLATION_ID}")" || curl_rc=$?
+  if [[ "$curl_rc" -ne 0 ]]; then
+    echo "ERROR: GET /app/installations/${INSTALLATION_ID} curl failed with exit ${curl_rc} (HTTP ${http_code:-unknown})" >&2
+    exit 1
+  fi
+  if [[ ! "$http_code" =~ ^2[0-9][0-9]$ ]]; then
+    echo "ERROR: GET /app/installations/${INSTALLATION_ID} returned HTTP ${http_code:-unknown}" >&2
+    exit 1
+  fi
+
+  python3 -I - "$INSTALL_FILE" "$INSTALLATION_ID" <<'PY'
+import json, sys
+response_path, requested_id = sys.argv[1], sys.argv[2]
+def fail(message):
+    sys.stderr.write(f"ERROR: {message}\n")
+    sys.exit(1)
+def has_control_chars(value):
+    return any(ord(char) < 32 or ord(char) == 127 for char in value)
+try:
+    with open(response_path, "r", encoding="utf-8") as fh:
+        data = json.load(fh)
+except (OSError, UnicodeError, json.JSONDecodeError):
+    fail("malformed installation JSON")
+if type(data) is not dict:
+    fail("malformed installation JSON")
+if type(data.get("id")) is not int:
+    fail("malformed top-level installation id")
+if str(data["id"]) != requested_id:
+    fail("top-level installation id mismatch")
+account = data.get("account")
+if type(account) is not dict:
+    fail("malformed installation account")
+account_id = account.get("id")
+if type(account_id) is not int or not 1 <= account_id <= 9007199054740991:
+    fail("malformed account id")
+account_type = account.get("type")
+if type(account_type) is not str or not account_type or has_control_chars(account_type):
+    fail("malformed account type")
+if "suspended_at" not in data:
+    fail("missing suspended_at")
+suspended_at = data["suspended_at"]
+if suspended_at is not None and (
+    type(suspended_at) is not str or not suspended_at or has_control_chars(suspended_at)
+):
+    fail("malformed suspended_at")
+sys.stdout.write(f"account.id={account_id}\n")
+sys.stdout.write(f"account.type={account_type}\n")
+sys.stdout.write(f"suspended_at={'null' if suspended_at is None else suspended_at}\n")
+PY
+
+  customer_shred_file "$INSTALL_FILE"
+  customer_shred_file "$CURL_CFG"
+  customer_shred_file "$PEM_FILE"
   exit 0
 fi
 
