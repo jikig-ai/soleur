@@ -185,6 +185,7 @@ plugins/soleur/skills/review/test/fix-round-cap.test.sh	1768	measured
 plugins/soleur/skills/review/test/fix-round-seats.test.sh	1845	measured
 plugins/soleur/skills/review/test/review-scan-gate.test.sh	31667	measured
 plugins/soleur/skills/review/test/seat-brief-base.test.sh	540	measured
+plugins/soleur/skills/review/test/seat-guard-live-evidence.test.sh	1740	floor
 plugins/soleur/skills/review/test/seat-guard-preflight.test.sh	1114	measured
 plugins/soleur/skills/review/test/seat-stop-classify.test.sh	6334	measured
 plugins/soleur/skills/review/test/semgrep-custom-rules.test.sh	398	measured
