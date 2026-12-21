@@ -86,7 +86,10 @@ readonly -a SHARED_COPY_KEYS=(
 # empty indices are interchangeable to the validator, which reads resources only (CTO P4-4 accepts the
 # empty class; CTO DIG-1: outputs are printed, not validated, and step 0 reads them). The comment names the file.
 # Re-pinned at P2 (2026-12-14T09:47Z Tier-A inventory, resource addresses read from main): indices 3, 4
-# and 5 hold resources == [] (empty); index 8 holds the two cloudflare_api_token resources, not the bucket.
+# and 5 hold resources == [] (empty); index 8 then held the two cloudflare_api_token resources, not the bucket.
+# Re-pinned at P6 (2026-12-21 Tier-A terraform state list of apps/cla-evidence/infra: the bucket and
+# null_resource.cla_evidence_object_lock; the two cloudflare_api_token.cla_evidence_* resources were forgotten by
+# apps/cla-evidence/infra/removed-legacy-tokens.tf). The pre-P6 legacy copy no longer validates at index 8.
 readonly -a SHARED_VALIDATORS=(
   "populated hcloud_network.private"                            # 1 apps/web-platform/infra/network.tf
   "populated sentry_cron_monitor.scheduled_terraform_drift"     # 2 apps/web-platform/infra/sentry/cron-monitors.tf
@@ -95,7 +98,7 @@ readonly -a SHARED_VALIDATORS=(
   "empty"                                                       # 5 apps/web-platform/infra/inngest-provision-rehearsal/, P2: resources == []
   "populated github_repository_ruleset.ci_required"             # 6 infra/github/ruleset-ci-required.tf
   "populated cloudflare_zone.rundevoo_run"                      # 7 infra/rundevoo-run/zone.tf
-  "populated cloudflare_api_token.cla_evidence_object_write"    # 8 apps/cla-evidence/infra/iam.tf
+  "populated cloudflare_r2_bucket.cla_evidence"                 # 8 apps/cla-evidence/infra/bucket.tf
   "populated cloudflare_account_token.keyward_watch"            # 9 apps/keyward/infra/tokens.tf
 )
 # Listed on the legacy side, never copied; index 10.
