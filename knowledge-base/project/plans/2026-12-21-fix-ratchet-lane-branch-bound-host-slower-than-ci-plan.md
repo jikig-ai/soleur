@@ -121,7 +121,7 @@ keyed by the run_suite label, not the path. It is not edited.
   loop (`branch_bound "$bf"`, then `run_bounded "$BB_BOUND" … bash -- "$bf"`); the terminal verdict section (budget
   ABORT `retry=load`, UNMEASURED, RED).
 - `scripts/pre-push-ratchet-lane.test.sh` (4127 lines, last measured 108 s): Arm 27 (TIMEOUT load classification),
-  Arm 30 (derived bounds, `a30_bound` reads the ONE shim line ending ` -- <path>`), Arm 31 (non-default hint loop),
+  Arm 30 (derived bounds, `a30_bound` reads the ONE shim line ending in a space then `-- <path>`), Arm 31 (non-default hint loop),
   floor `MIN_ASSERTED=342`.
 - `plugins/soleur/skills/ship/references/ready-run-wait.md`: the `<!-- ready-ratchet-lane-verdict -->` block
   (`members()`), the UNMEASURED bullet and the "RED with members" bullet.
@@ -172,27 +172,36 @@ tests' source of truth.
 
 1. **Second worktree, one state variable.** Add `MAIN_WT="$PARENT/main-baseline"` and `MAIN_WT_STATE=""`
    (`""` → `attempted` → `ok` | `failed`) beside `SCRATCH`/`SCRATCH_OWNED`. The path always sits under `$PARENT`, so
-   `rm -rf "$PARENT"` removes the tree. `cleanup()` gains one line AFTER that `rm -rf`: `git -C "$REPO_ROOT"
-   worktree prune --expire now` whenever `MAIN_WT_STATE` is non-empty. That ordering matters: today's scratch-arm
-   prune runs BEFORE the `rm -rf`, so it cannot reap a registration whose directory still exists, and a
-   timeout-killed add can leave one (Guard 1 rows 14 and 17). There is no new env seam. Tests force an add failure
+   `rm -rf "$PARENT"` removes the tree. Whenever `MAIN_WT_STATE` is non-empty, `cleanup()` first runs a targeted
+   `git -C "$REPO_ROOT" worktree remove --force --force "$MAIN_WT"` (twice-forced, so a registration an interrupted
+   add left locked goes too), and only when that fails runs `git worktree prune --expire now` AFTER the `rm -rf`
+   (review round 1, SEC-6/ARCH-4: git has no narrower prune, so the global one is the fallback only). That ordering
+   matters: today's scratch-arm prune runs BEFORE the `rm -rf`, so it cannot reap a registration whose directory
+   still exists, and a timeout-killed add can leave one (Guard 1 rows 14 and 17). There is no new env seam. Tests force an add failure
    through the PATH timeout shim (Guard 1 row 5).
 2. **`main_baseline <repo-path> <bound> <bname>`.** Sets the global `MB_CLASS` to
    `timeout|pass|red|absent|unchecked|unavailable`. It is not a capture subshell, in the same style as `branch_bound`.
    Check in this order, cheapest and non-soft first, so a comparison that is impossible is never laundered into the
    soft `unchecked` (architecture review finding 1):
    1. `MAIN_WT_STATE == failed` → `unavailable` (no retry of a failed add).
-   2. `git -C "$REPO_ROOT" rev-parse --verify -q 'origin/main^{commit}'` fails → `unavailable`, reason
-      `no-origin-main`. This can happen: a failed `merge-base origin/main HEAD` only empties `BASE`, and the lane
-      runs on.
-   3. `git -C "$REPO_ROOT" cat-file -e "origin/main:$bf"` fails → `absent`. No worktree is needed to learn that.
-   4. Budget: if `LANE_BUDGET - (now - T0) < bound + (MAIN_WT_STATE == ok ? 0 : MEMBER_TIMEOUT)` → `unchecked`.
-      The add itself can take up to `MEMBER_TIMEOUT` (CTO review finding 6). The function does NOT set `budget_stop`.
-      Its caller does (item 5).
-   5. Lazy add, once per lane run: `assert_fixture_dir "$MAIN_WT"`, set `MAIN_WT_STATE=attempted` BEFORE the add, then
-      `run_bounded "$MEMBER_TIMEOUT" git -C "$REPO_ROOT" -c core.hooksPath=/dev/null worktree add --detach "$MAIN_WT" origin/main >/dev/null 2>&1`.
-      Success → `ok`. Failure → `failed` and `unavailable`, reason `worktree-add`. Send git's output to /dev/null so its
-      "Preparing worktree" lines never reach the receipt or `$D/out`.
+   2. `MAIN_SHA` empty → `unavailable`, reason `no-origin-main`, and `MAIN_WT_STATE=failed` (so the degraded line
+      prints once). `MAIN_SHA` is `git -C "$REPO_ROOT" rev-parse --verify -q 'refs/remotes/origin/main^{commit}'`,
+      resolved once per run right after the merge (review round 1, SEC-2: one commit for the check and the add, and no
+      local ref named `origin/main` can shadow it). This can happen: a failed `merge-base origin/main HEAD` only
+      empties `BASE`, and the lane runs on.
+   3. `git -C "$REPO_ROOT" cat-file -t "$MAIN_SHA:$bf"` is not `blob` → `absent` (a directory is absent, not red).
+      No worktree is needed to learn that.
+   4. Budget (ruling T3): with `rem = LANE_BUDGET - (now - T0)`, `rem < bound` → `unchecked`. The function does NOT
+      set `budget_stop`. Its caller does (item 5).
+   5. Lazy add, once per lane run: the add is bounded by `min(MEMBER_TIMEOUT, rem - bound)`, so the budget is never
+      overrun; an allowance below 1 s is `unchecked` without an add. `assert_fixture_dir "$MAIN_WT"`, set
+      `MAIN_WT_STATE=attempted` BEFORE the add, then
+      `run_bounded "$allowance" git -C "$REPO_ROOT" -c core.hooksPath=/dev/null worktree add --detach "$MAIN_WT" "$MAIN_SHA" >/dev/null 2>&1`.
+      Success → `ok`, then the budget is checked again (`rem < bound` → `unchecked`). An add killed (rc 124/137) at an
+      allowance below `MEMBER_TIMEOUT` ran out of budget → `failed` and `unchecked`. Any other failure → `failed` and
+      `unavailable`, reason `worktree-add`. Send git's output to /dev/null so its "Preparing worktree" lines never
+      reach the receipt or `$D/out`. (Review round 1, ARCH-1/CQ-1: an earlier draft reserved a full `MEMBER_TIMEOUT`
+      for the add on top of the bound, which T3 does not rule and which left the comparison almost never running.)
    6. `assert_fixture_dir "$PARENT/member-main-<bslug>.log"`, then
       `( cd "$MAIN_WT" && run_bounded "$bound" "${LANE_ENV[@]}" bash -- "$bf" ) >"$PARENT/member-main-<bslug>.log" 2>&1`.
       Map rc 0 → `pass`, rc 124/137 → `timeout`, anything else → `red`. When `MB_CLASS != pass`, retain it with
@@ -269,7 +278,9 @@ tests' source of truth.
    | R3 | 2, 3, 4, 10, 11, 12 | 1.00/16 | One RED run, each row read from its own member's `main=` field (`pass`, `absent`, `red`, ...). Row 12 compares the main dispatch bound with the branch dispatch bound (699) |
    | R4 | 5 | 1.00/16 | Two measured TIMEOUT members with `A32_FAIL_MAIN_ADD=1`: exactly one comparison add line in the shim log, one `main-baseline=degraded` line, `main=unavailable` on both members |
    | R5 | 6, 16, 18 | 1.00/16 | `PREPUSH_LANE_BUDGET=600`. Member A (on main) → `main=unchecked` and the `budget=exceeded` line. Member B (added on the branch, dispatched first) → `main=absent` field. Verdict ABORT `retry=load` |
-   | R6 | 19 | 1.00/16 | `PREPUSH_LANE_BUDGET=1000` → `main=unchecked` |
+   | R6 | 19 | 1.00/16 | `PREPUSH_LANE_BUDGET=1000` (bound 900): remaining ≥ bound, so the comparison runs (`main=timeout`), its add bounded by the budget left over the bound (1-100 s), not `MEMBER_TIMEOUT` |
+   | R12 | 19b | 1.00/16 | The same budget, the add moves a fixture clock 200 s ahead: the post-add re-check reads `main=unchecked`, no main dispatch, ABORT `retry=load` |
+   | R13 | 19c | 1.00/16 | The add is scored rc 124: at the ~100 s budget-derived allowance → `main=unchecked`, no degraded line; at the default budget's full 300 s allowance → `main=unavailable` plus `main-baseline=degraded reason=worktree-add` |
    | R7 | 7 | 32.00/16 | One MEASURED member killed overloaded: line ends `overloaded=yes`, no `main=`, exactly one shim line for its path |
    | R8 | 8, 13 | 1.00/16 | An unmeasured branch member and a fast member, both killed: no `main=`, no main dispatch. The positive control is one branch/fast dispatch line each, with `verdict=TIMEOUT … overloaded=no` as the last fields. Row 13 is also pinned by source (below) |
    | R9 | 14 (TERM) | 1.00/16 | Handshake: the main copy touches a file and sleeps. The test sends TERM only once that file exists, then asserts no `main-baseline` worktree or registration remains. The normal-exit half of row 14 rides on R1 |
@@ -308,7 +319,7 @@ tests' source of truth.
    - else → unchanged `READY_LANE branch-red member=$M: fix it on the branch`. This covers `MC=pass|red|absent` and
      legacy lines with no `main=`.
 2. **Host-slow ladder short-circuit (ruling T5).** In the UNMEASURED arm of the verdict `case`, before `echo "$RETRY"`:
-   when the bounds file is non-default (not `""|default`) and `$V` carries ` timeout=0 host_slow=[1-9]`, print
+   when the bounds file is non-default (not `""|default`) and `$V` carries `timeout=0 host_slow=[1-9]` (after a space), print
    `READY_LANE retry spent: host-slow; leave the PR a draft` instead of `$RETRY`, and write `host-slow:<bounds>` to
    `$D/bounds`. The existing `*:*` arms (the `spent()` helper, the verdict block's `case` and the launcher's
    `ladder-spent` refusal) then treat the head as spent, with no new branch. The load-gated run would repeat the
@@ -340,6 +351,7 @@ tests' source of truth.
    fence suite.
 6. `lefthook.yml`: the ratchet-lane comment ("UNMEASURED, exit 3: only members killed at their timeout on an
    overloaded host") adds "or a measured branch member whose suite also times out on origin/main".
+
 ### Phase 6 — ADR-242 amendment
 
 Add `## Amendment — 2026-12-21 (#14462)` to ADR-242, and add its line to the frontmatter amendment list. It says:
@@ -470,7 +482,9 @@ the counters: the budget-ABORT `retry=load` predicate and the UNMEASURED predica
 | 16 | Drop the caller's `budget=exceeded` say line on the `unchecked` break | RED — row 6 also asserts `RATCHET_LANE budget=exceeded cap=` is printed |
 | 17 | Set `MAIN_WT_STATE=attempted` only after a successful add (or drop the post-`rm -rf` prune) | RED — run R10 "the shim runs the comparison's `worktree add` and then sends `kill -TERM $PPID` (`A32_KILL_MAIN_ADD=1`), so the state is never `failed` → after exit `.git/worktrees/` holds no `main-baseline*` entry" fails. A plain failed add would set `failed` (non-empty) and prune anyway, so it cannot kill this mutant |
 | 18 | Reorder: check the budget before `rev-parse` / `cat-file -e` | RED — row "a suite added on the branch, `PREPUSH_LANE_BUDGET=600` → `main=absent`, RED exit 1 (not `unchecked`/ABORT), and no main worktree was created" fails |
-| 19 | Drop the first-add `MEMBER_TIMEOUT` allowance from the budget check | RED — row "`PREPUSH_LANE_BUDGET=1000` (bound 900, 1000 < 900 + 300) → `main=unchecked`" fails |
+| 19 | Reserve `MEMBER_TIMEOUT` for the first add on top of the bound (or bound the add by `MEMBER_TIMEOUT` instead of `min(MEMBER_TIMEOUT, remaining - bound)`) | RED — run R6 "`PREPUSH_LANE_BUDGET=1000` (bound 900, remaining ≥ 900) → `main=timeout`, one add bounded at 1-100 s" fails |
+| 19b | Drop the post-add budget re-check | RED — run R12 "the add leaves less than the bound → `main=unchecked`, no main dispatch" fails |
+| 19c | Class an add killed at its budget-derived bound `unavailable` (or class every killed add `unchecked`) | RED — run R13's first row (`main=unchecked`, no degraded line) fails (or its default-budget row, `main=unavailable` at a 300 s add bound) |
 
 **Harness rows.** Suite edit that must RED: replace the content-keyed shim with Arm 27's always-124 shim (run R11).
 Row 2's member is named `*-to.sh`, so under that shim it really times out on both trees, and row 2 fails because
@@ -622,11 +636,13 @@ CLI/receipt text for an agent-run fence.
   the same per-row cost. A near-bound split is reported, not hidden. The required CI `test` context still decides the
   merge.
 - **Wall clock.** The first run on a slow host spends up to two bounds on that member (699 + 699). At the default
-  `LANE_BUDGET=1800`, the comparison runs only if the lane is at most 1101 s in when the branch member is killed.
+  `LANE_BUDGET=1800`, the comparison runs only if the lane is at most 1100 s in when the branch member is killed (the
+  remaining budget must hold the bound plus at least 1 s for the worktree add, whose bound is the rest of the
+  remainder up to `MEMBER_TIMEOUT`, and still hold the bound once the add finishes).
   Past that the member is `main=unchecked`: still soft, but the lane ends `ABORT … reason=budget-exceeded retry=load`,
   not UNMEASURED. Either verdict sends the ready block to the same `READY_LANE retry:` line, so the Overview's flow
-  holds through either path. Arm 32 pins both paths (remaining budget above vs below the bound). The retry fits 1398 + 1398 inside 3600, provided the member is killed within 804 s of the
-  retry's start.
+  holds through either path. Arm 32 pins both paths (remaining budget above vs below the bound). The retry fits 1398 + 1398 inside 3600, provided the member is killed within 2201 s of the
+  retry's start (it starts within about 803 s).
 - **A host-slow retry ends the ladder (T5).** If the raised-bounds retry is also host-slow (main fails at 1398 s
   too), the verdict block prints `READY_LANE retry spent: host-slow; leave the PR a draft` and skips the load-gated
   run. Such a host cannot finish main within 3x CI and so cannot vouch for the branch (T1 dissent). The PR waits

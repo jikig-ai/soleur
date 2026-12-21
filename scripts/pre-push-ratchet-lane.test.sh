@@ -3903,8 +3903,8 @@ ASSERTED=$((ASSERTED + 1))
 # bound non-default derives 3 x measured_s (not 1.5x), still floored at B and capped at COND_TIMEOUT (Guard 2): e-250
 # (250 s) separates 3x (750) from 1.5x (375) under the 900 cap, e-466 is the AC4 suite (466423 ms -> 1398 at 1800).
 a30_fixture a30e
-a30_suite scripts/e-row.test.sh scripts/e-509.test.sh scripts/e-250.test.sh scripts/e-466.test.sh
-a30_table 'scripts/e-row.test.sh\t363000\tmeasured\nscripts/e-509.test.sh\t509000\tmeasured\nscripts/e-250.test.sh\t250000\tmeasured\nscripts/e-466.test.sh\t466423\tmeasured\n'
+a30_suite scripts/e-row.test.sh scripts/e-509.test.sh scripts/e-250.test.sh scripts/e-466.test.sh scripts/e-150.test.sh
+a30_table 'scripts/e-row.test.sh\t363000\tmeasured\nscripts/e-509.test.sh\t509000\tmeasured\nscripts/e-250.test.sh\t250000\tmeasured\nscripts/e-466.test.sh\t466423\tmeasured\nscripts/e-150.test.sh\t150000\tmeasured\n'
 g "$F" add scripts/suite-durations.tsv
 g "$F" commit -qm e-rows
 a30_run 1.00 PREPUSH_LANE_MEMBER_TIMEOUT=2
@@ -3926,6 +3926,9 @@ done
 a30_run 1.00 PREPUSH_LANE_MEMBER_TIMEOUT=600
 a30_check "#14462 G2 row 6 (explicit 600 only: 3x capped at the default COND 900)" scripts/e-509.test.sh 900
 a30_check "#14462 (explicit 600 only: 250000 ms gives 3x = 750 above the 600 floor)" scripts/e-250.test.sh 750
+# PAT-1 (review round 1): the floor B still raises a 3x derivation below it. 150000 ms gives 3 x 150 = 450, floored at the
+# explicit 600; deleting branch_bound's floor line gives 450. Every other derived-bound row derives at or above B.
+a30_check "#14462 floor (explicit 600 only: 150000 ms gives 3x = 450, floored at B = 600)" scripts/e-150.test.sh 600
 # Guard 2 row 1 / AC4: the ready path's retry exports run a 466423 ms suite under 1398 s.
 a30_run 1.00 PREPUSH_LANE_MEMBER_TIMEOUT=600 PREPUSH_LANE_CONDITIONAL_TIMEOUT=1800 PREPUSH_LANE_BUDGET=3600
 a30_check "#14462 G2 row 1 (retry exports 600/1800/3600: 466423 ms gives 1398)" scripts/e-466.test.sh 1398
@@ -4119,11 +4122,14 @@ done
 # worktree (main-baseline) under the same bound and env; main=timeout|unchecked is soft, main=pass|red|absent|unavailable
 # is hard. The content-keyed timeout shim logs `$PWD<TAB>$*` (so a scratch dispatch and a main dispatch differ), runs an
 # `env ...` argv and scores it rc 124 when its output carries SLOW-MARKER, else its own rc. A32_FAIL_MAIN_ADD=1 fails the
-# comparison's `worktree add` without running it; A32_KILL_MAIN_ADD=1 runs it and then TERMs the lane. The branch copy
+# comparison's `worktree add` without running it; A32_KILL_MAIN_ADD=1 runs it and then TERMs the lane;
+# A32_TIMEOUT_MAIN_ADD=1 scores it rc 124 without running it (an add killed at its bound); A32_ADD_SKEW=<s> runs it and
+# then moves the fixture clock <s> seconds ahead (the a32_clock `date` shim reads $A32_LOG.skew). The branch copy
 # of each suite prints the marker; the main copy (committed on origin/main, the arm-3 shape) prints it or not, per row.
 # The measured row is 466423 ms, so the default-bound BB_BOUND (699) differs from MEMBER_TIMEOUT (300). One load file per
-# run, and at most one deliberately hard member per soft-verdict run (the plan's run-to-row map, R1-R11; R5 is split
-# into R5 and R5b because row 18's hard `main=absent` member would drop row 6's retry=load).
+# run, and at most one deliberately hard member per soft-verdict run (the plan's run-to-row map, R1-R13; R5 is split
+# into R5 and R5b because row 18's hard `main=absent` member would drop row 6's retry=load; R12 and R13 are review
+# round 1's budget rows: the post-add re-check and the budget-killed add).
 printf '== arm 32: main comparison for a measured branch-tier TIMEOUT\n'
 a32_fixture() {  # <name> -> F, FD, the content-keyed shim in $FD/bin, LOADF, A32_LOG and a passing fast member
   new_fixture "$1"
@@ -4138,6 +4144,8 @@ case " $* " in
   *" worktree add "*main-baseline*)
     if [[ "${A32_FAIL_MAIN_ADD:-}" == 1 ]]; then exit 1; fi
     if [[ "${A32_KILL_MAIN_ADD:-}" == 1 ]]; then "$@"; kill -TERM "$PPID"; exit 124; fi
+    if [[ "${A32_TIMEOUT_MAIN_ADD:-}" == 1 ]]; then exit 124; fi
+    if [[ -n "${A32_ADD_SKEW:-}" ]]; then "$@"; printf '%s\n' "$A32_ADD_SKEW" > "$A32_LOG.skew"; exit 0; fi
     exec "$@" ;;
 esac
 [[ "${1:-}" == env ]] || exec "$@"
@@ -4178,9 +4186,9 @@ a32_branch() {  # <table rows> — writes the scripts table and commits the stag
 a32_run() {  # <load1> [ENV=val ...]
   local l="$1"; shift
   printf '%s 1.00 1.00 1/1 1\n' "$l" > "$LOADF"
-  : > "$A32_LOG"
+  : > "$A32_LOG"; rm -f "$A32_LOG.skew"
   run_lane "$F" "$FD/members.txt" PATH="$FD/bin:$PATH" PREPUSH_LANE_LOADAVG_FILE="$LOADF" PREPUSH_LANE_CORES=16 \
-    A32_LOG="$A32_LOG" "$@"
+    A32_LOG="$A32_LOG" A32_REAL_DATE="$A32_REAL_DATE" "$@"
 }
 a32_line() {  # <member name> -> its member receipt line (a name may hold dots, so no regex)
   awk -v m="member=$1" '$1 == "RATCHET_LANE" && $2 == m && $3 ~ /^tier=/' "$LANE_OUT"
@@ -4202,6 +4210,22 @@ a32_b() {  # <cwd suffix> <repo path> -> the bound of the first such dispatch
 a32_main_adds() {  # -> how many shim lines ran the comparison's worktree add
   awk -F'\t' 'index($2, " worktree add ") && index($2, "main-baseline") { n++ } END { print n + 0 }' "$A32_LOG"
 }
+a32_add_bound() {  # -> the bound the comparison's first worktree add ran under (empty when it never ran)
+  awk -F'\t' 'index($2, " worktree add ") && index($2, "main-baseline") { split($2, a, " "); print (a[1] == "-k") ? a[3] : a[1]; exit }' "$A32_LOG"
+}
+a32_clock() {  # installs a `date` shim in $FD/bin: `date +%s` adds the seconds in $A32_LOG.skew (absent: 0); the rest
+  # is the real date. Only the post-add budget row (R12) installs it; A32_REAL_DATE names the real binary.
+  assert_fixture_dir "$FD/bin/date"
+  cat > "$FD/bin/date" <<'SHIM'
+#!/usr/bin/env bash
+if [[ "${1:-}" == +%s && -s "$A32_LOG.skew" ]]; then
+  printf '%s\n' "$(( $("$A32_REAL_DATE" +%s) + $(cat "$A32_LOG.skew") ))"; exit 0
+fi
+exec "$A32_REAL_DATE" "$@"
+SHIM
+  chmod +x "$FD/bin/date"
+}
+A32_REAL_DATE="$(command -v date)"
 a32_no_main_wt() {  # rc 0 when the fixture holds no main-baseline worktree, registered or on disk
   local wl="$FD/wt-list.txt"
   assert_fixture_dir "$wl"
@@ -4277,6 +4301,9 @@ g "$F" checkout -q main
 a32_file scripts/r2-a.test.sh 'echo SLOW-MARKER'
 a32_file scripts/r2-b.test.sh 'exit 0'
 a32_publish_main
+# TD-1 (review round 1): local `main` lags origin/main, so the suite exists only on origin/main. A comparison that read
+# local `main` (or the merge-base's ref name) would say main=absent where origin/main says main=timeout.
+g "$F" branch -f main main~1
 a32_file scripts/r2-a.test.sh 'echo b' 'echo SLOW-MARKER'
 a32_file scripts/r2-b.test.sh 'echo b' 'echo SLOW-MARKER'
 a32_branch "scripts/r2-a.test.sh\t$A32_ROW\n"
@@ -4288,6 +4315,14 @@ if [[ $LANE_RC -eq 1 ]] && grep -qE '^RATCHET_LANE verdict=RED members=3 red=2 '
   pass "arm 32 row 9: a flat-bound member after a main=timeout member stays hard (no main=, RED exit 1)"
 else
   fail "arm 32 row 9: rc=$LANE_RC; $(grep -E '^RATCHET_LANE (verdict|member=r2)' "$LANE_OUT")"
+fi
+ASSERTED=$((ASSERTED + 1))
+if ! git -C "$F" cat-file -e main:scripts/r2-a.test.sh 2>/dev/null \
+   && git -C "$F" cat-file -e origin/main:scripts/r2-a.test.sh 2>/dev/null \
+   && a32_ends r2-a.test 'overloaded=no main=timeout' && [[ "$(a32_n /main-baseline scripts/r2-a.test.sh)" == 1 ]]; then
+  pass "arm 32 TD-1: with local main behind origin/main the comparison still reads origin/main (main=timeout, one main dispatch)"
+else
+  fail "arm 32 TD-1: $(a32_line r2-a.test); main dispatches=$(a32_n /main-baseline scripts/r2-a.test.sh)"
 fi
 ASSERTED=$((ASSERTED + 1))
 
@@ -4365,7 +4400,7 @@ else
 fi
 ASSERTED=$((ASSERTED + 1))
 
-# R5 — rows 6 and 16: PREPUSH_LANE_BUDGET=600 (non-default, so the bound is min(900, 1398) = 900; 600 < 900 + 300).
+# R5 — rows 6 and 16: PREPUSH_LANE_BUDGET=600 (non-default, so the bound is min(900, 1398) = 900; 600 < 900).
 a32_fixture a32r5
 g "$F" checkout -q main
 a32_file scripts/r5-a.test.sh 'echo SLOW-MARKER'
@@ -4404,7 +4439,9 @@ else
 fi
 ASSERTED=$((ASSERTED + 1))
 
-# R6 — row 19: PREPUSH_LANE_BUDGET=1000 (bound 900; 1000 < 900 + 300, the first add's MEMBER_TIMEOUT allowance counts).
+# R6 — row 19 (ruling T3, review round 1): PREPUSH_LANE_BUDGET=1000, bound 900. The remaining budget (about 1000) holds
+# the bound, so the comparison runs; the first worktree add is bounded by min(MEMBER_TIMEOUT, remaining - bound), about
+# 100 s here, not by a MEMBER_TIMEOUT reserved on top of the bound (which would make this member main=unchecked).
 a32_fixture a32r6
 g "$F" checkout -q main
 a32_file scripts/r6.test.sh 'echo SLOW-MARKER'
@@ -4412,10 +4449,58 @@ a32_publish_main
 a32_file scripts/r6.test.sh 'echo b' 'echo SLOW-MARKER'
 a32_branch "scripts/r6.test.sh\t$A32_ROW\n"
 a32_run 1.00 PREPUSH_LANE_BUDGET=1000
-if [[ $LANE_RC -eq 2 ]] && a32_ends r6.test 'overloaded=no main=unchecked' && [[ "$(a32_main_adds)" == 0 ]]; then
-  pass "arm 32 row 19: the budget check counts the worktree add's own bound (1000 < 900 + 300 -> main=unchecked)"
+_a32_ab="$(a32_add_bound)"
+if [[ $LANE_RC -eq 3 ]] && a32_ends r6.test 'overloaded=no main=timeout' && [[ "$(a32_main_adds)" == 1 ]] \
+   && [[ "$_a32_ab" =~ ^[0-9]+$ ]] && (( _a32_ab >= 1 && _a32_ab <= 100 )) \
+   && [[ "$(a32_n /main-baseline scripts/r6.test.sh)" == 1 && "$(a32_b /main-baseline scripts/r6.test.sh)" == 900 ]]; then
+  pass "arm 32 row 19: remaining >= bound runs the comparison; its add is bounded by the budget left over the bound (${_a32_ab}s)"
 else
-  fail "arm 32 row 19: rc=$LANE_RC; $(grep -E '^RATCHET_LANE (verdict|member=r6)' "$LANE_OUT"); adds=$(a32_main_adds)"
+  fail "arm 32 row 19: rc=$LANE_RC add-bound=[$_a32_ab]; $(grep -E '^RATCHET_LANE (verdict|member=r6)' "$LANE_OUT"); adds=$(a32_main_adds)"
+fi
+ASSERTED=$((ASSERTED + 1))
+
+# R12 — row 19b: the budget is re-checked after a successful add. The same 1000 s budget, but the add moves the fixture
+# clock 200 s ahead (A32_ADD_SKEW), so the remaining budget (about 795) no longer holds the 900 s bound.
+a32_fixture a32r12
+a32_clock
+g "$F" checkout -q main
+a32_file scripts/r12.test.sh 'echo SLOW-MARKER'
+a32_publish_main
+a32_file scripts/r12.test.sh 'echo b' 'echo SLOW-MARKER'
+a32_branch "scripts/r12.test.sh\t$A32_ROW\n"
+a32_run 1.00 PREPUSH_LANE_BUDGET=1000 A32_ADD_SKEW=200
+if [[ $LANE_RC -eq 2 ]] && grep -qE '^RATCHET_LANE verdict=ABORT members=2 red=1 seconds=[0-9]+ reason=budget-exceeded retry=load$' "$LANE_OUT" \
+   && a32_ends r12.test 'overloaded=no main=unchecked' && [[ "$(a32_main_adds)" == 1 ]] \
+   && [[ "$(a32_n /main-baseline scripts/r12.test.sh)" == 0 ]] && ! has 'main-baseline=degraded'; then
+  pass "arm 32 row 19b: an add that leaves less than the bound -> main=unchecked with no main dispatch (ABORT retry=load)"
+else
+  fail "arm 32 row 19b: rc=$LANE_RC; $(grep -E '^RATCHET_LANE (verdict|member=r12|main-baseline)' "$LANE_OUT"); adds=$(a32_main_adds) main=$(a32_n /main-baseline scripts/r12.test.sh)"
+fi
+ASSERTED=$((ASSERTED + 1))
+
+# R13 — row 19c: an add killed at its BUDGET-derived bound (rc 124 under the ~100 s allowance) is the budget running
+# out, so main=unchecked (soft), never unavailable; the same rc at the full MEMBER_TIMEOUT allowance (default budget) is
+# a failed add (main=unavailable plus the degraded line).
+a32_fixture a32r13
+g "$F" checkout -q main
+a32_file scripts/r13.test.sh 'echo SLOW-MARKER'
+a32_publish_main
+a32_file scripts/r13.test.sh 'echo b' 'echo SLOW-MARKER'
+a32_branch "scripts/r13.test.sh\t$A32_ROW\n"
+a32_run 1.00 PREPUSH_LANE_BUDGET=1000 A32_TIMEOUT_MAIN_ADD=1
+if [[ $LANE_RC -eq 2 ]] && grep -qE '^RATCHET_LANE verdict=ABORT members=2 red=1 seconds=[0-9]+ reason=budget-exceeded retry=load$' "$LANE_OUT" \
+   && a32_ends r13.test 'overloaded=no main=unchecked' && [[ "$(a32_main_adds)" == 1 ]] && ! has 'main-baseline=degraded'; then
+  pass "arm 32 row 19c: an add killed at its budget-derived bound -> main=unchecked (soft), no degraded line"
+else
+  fail "arm 32 row 19c: rc=$LANE_RC; $(grep -E '^RATCHET_LANE (verdict|member=r13|main-baseline)' "$LANE_OUT"); adds=$(a32_main_adds)"
+fi
+ASSERTED=$((ASSERTED + 1))
+a32_run 1.00 A32_TIMEOUT_MAIN_ADD=1
+if [[ $LANE_RC -eq 1 ]] && has 'RATCHET_LANE verdict=RED' && a32_ends r13.test 'overloaded=no main=unavailable' \
+   && [[ "$(a32_add_bound)" == 300 ]] && grep -qx 'RATCHET_LANE main-baseline=degraded reason=worktree-add' "$LANE_OUT"; then
+  pass "arm 32 row 19c: the same kill at the full MEMBER_TIMEOUT allowance is a failed add (main=unavailable, degraded line)"
+else
+  fail "arm 32 row 19c (default budget): rc=$LANE_RC add-bound=$(a32_add_bound); $(grep -E '^RATCHET_LANE (verdict|member=r13|main-baseline)' "$LANE_OUT")"
 fi
 ASSERTED=$((ASSERTED + 1))
 
@@ -4571,9 +4656,11 @@ printf '\n=== Results: %s passed, %s failed ===\n' "$PASS" "$FAIL"
 # receipt/whole-probe row, (b) bound + receipt row, (c) infra and heavy bounds, (d), (e), (f) parity) + 6 (#14399
 # review round: a30n's second member, (g), (h), (i) x2, (f2) key uniqueness) + 31 (#14462: Arm 30 +5 — row 9 re-baselined
 # in place (net 0), the 2-export loop x1 check, the explicit-600-only pair, the retry-exports 1398 row; Arm 32 +26 straight-
-# line sites — R1 x5, R2, R3 x6, R4 x2, R5 x2, R5b, R6, R7, R8 x2, the row-13 source pin, the emitter pin, R9, R10, R11).
+# line sites — R1 x5, R2, R3 x6, R4 x2, R5 x2, R5b, R6, R7, R8 x2, the row-13 source pin, the emitter pin, R9, R10, R11)
+# + 5 (#14462 review round 1: Arm 30's floor row (PAT-1); Arm 32's TD-1 row in R2, R12 (post-add re-check) and R13 x2
+# (the budget-killed add, and the same kill at the full MEMBER_TIMEOUT allowance); R6 rewritten in place (net 0)).
 # Recount when a row, loop or the shipped member count changes.
-MIN_ASSERTED=373
+MIN_ASSERTED=378
 if (( ASSERTED < MIN_ASSERTED )); then
   printf 'FAIL: only %s assertions ran (expected >= %s) — a suite that measured less certifies less\n' \
     "$ASSERTED" "$MIN_ASSERTED" >&2
