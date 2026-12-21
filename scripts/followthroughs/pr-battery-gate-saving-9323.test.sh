@@ -79,6 +79,24 @@ chmod +x "$TMP/bin/gh"
 # tsv-mode: full = every gated skip_suite label (realized: the full gated skip set, PASS), lite = one cheap label
 # (realized ~0.18, FAIL under the bar), none = an empty artifact listing (evidence_absent → NOT YET).
 # arts-per-run: how many suite-timings-(scripts|scripts-heavy)-N artifacts each run carries (a real run has ~11).
+# The full fixture's label set: every gated skip_suite label, one of them (apps/web-platform [unit]) unpriced.
+FULL_LABELS=("apps/web-platform [unit]" ".github/scripts/test/run-all.sh" "plugins/soleur/test/c4-from-components.test.sh" "scripts/battery-tag-authorship-mutations" "scripts/cf-tunnel-liveness-gate-mutations" "scripts/lint-orphan-test-suites-mutations-a" "scripts/lint-orphan-test-suites-mutations-b" "scripts/orphan-process-reaper-mutations" "scripts/test-all-affected-a" "scripts/test-all-affected-b" "scripts/test-all-affected-c" "scripts/test-all-affected-d" "tests/scripts/registry-gate-mutation-battery")
+# price_sum strict|loose <label>... — the expected realized_saving_min of identical runs carrying <label>... once each,
+# priced from the committed tables by the probe's pricing code (ms/60000 at %.4f per label, summed, %.1f). strict
+# fails on an unpriced label; loose skips it, as the probe does. Derived here so a re-price never re-pins a row.
+price_sum() {
+  local mode="$1"; shift
+  LBL="$(printf '%s\n' "$@")" LC_ALL=C awk -F'\t' -v mode="$mode" '$2 ~ /^[0-9]+$/ { p[$1] = $2 / 60000 }
+    END { n = split(ENVIRON["LBL"], L, "\n")
+          for (i = 1; i <= n; i++) { if (L[i] == "") continue
+            if (!(L[i] in p)) { if (mode == "strict") exit 1; continue }
+            s += sprintf("%.4f", p[L[i]]); hit++ }
+          if (!hit) exit 1; printf "%.1f", s }' "$REPO_ROOT/scripts/suite-durations.tsv" "$REPO_ROOT/scripts/suite-durations-heavy.tsv"
+}
+rsm() { printf '%s\n' "$1" | sed -n 's/^realized_saving_min=\([0-9.]*\) .*/\1/p'; }
+# the probe's own bar, read rather than restated: an expected rc is derived from it
+BAR="$(sed -n 's/^REQUIRED_SAVING_MIN=\([0-9][0-9]*\)$/\1/p' "$PROBE")"
+want_rc() { awk -v m="$1" -v r="$BAR" 'BEGIN { exit !(r != "" && m >= r) }' && echo 0 || echo 1; }
 build_fx() {
   local fx="$1" n="$2" mins="$3" bots="${4:-0}" mach="${5:-0}" esc="${6:-}" tsv_mode="${7:-full}" arts_n="${8:-1}"
   assert_fixture_dir "$fx"
@@ -88,7 +106,7 @@ build_fx() {
   {   # the run's suite-timings artifact: gated skip rows priced by the committed durations TSVs
     local rows=""
     case "$tsv_mode" in
-      full) for L in "apps/web-platform [unit]" ".github/scripts/test/run-all.sh" "plugins/soleur/test/c4-from-components.test.sh" "scripts/battery-tag-authorship-mutations" "scripts/cf-tunnel-liveness-gate-mutations" "scripts/lint-orphan-test-suites-mutations-a" "scripts/lint-orphan-test-suites-mutations-b" "scripts/orphan-process-reaper-mutations" "scripts/test-all-affected-a" "scripts/test-all-affected-b" "scripts/test-all-affected-c" "scripts/test-all-affected-d" "tests/scripts/registry-gate-mutation-battery"; do rows+="$L\t0\tskip=relevance\n"; done ;;
+      full) for L in "${FULL_LABELS[@]}"; do rows+="$L\t0\tskip=relevance\n"; done ;;
       lite) rows="plugins/soleur/test/c4-from-components.test.sh\t0\tskip=relevance\n" ;;
       none) : ;;
     esac
@@ -356,16 +374,17 @@ build_fx "$TMP/e1" 25 40 0 0 "" none; expect "missing suite-timings artifact evi
 # strict name selector, the hostile branch, the unpriced gated label, the wall deadline ---------------------
 build_fx "$TMP/m11" 25 40 0 0 "" full 15
                                     expect "15 suite-timings artifacts per run (the real shape at K=12+3, 16 reads/run): 20 fully evidenced under the 320 cap — the old 60 cap starved this to ~5" 0 "qualifying_runs=25 evidenced_runs=20" "$TMP/m11"
-# The dedupe oracle is the same fixture with ONE artifact per run, not a literal copied from the committed prices: a
-# re-price moves both sides together, and a broken dedupe still reads 15x on the m11 side only (#14159 PR 2 review).
+# Two oracles, neither a literal copied from the committed prices: the same fixture with ONE artifact per run (a broken
+# dedupe reads 15x on the m11 side only), and that 1-artifact value against price_sum over the fixture's labels (a
+# probe whose gated set or pricing drifts moves both runs together and is caught here, #14159 PR 2 review TD-3).
+m_want="$(price_sum loose "${FULL_LABELS[@]}")" || m_want=""
 build_fx "$TMP/m1" 25 40 0 0 "" full 1
-out1="$(env FX="$TMP/m1" PATH="$TMP/bin:$PATH" GH_TOKEN=x bash "$PROBE" 2>&1)"; rc1=$?
-v1="$(printf '%s\n' "$out1" | sed -n 's/^realized_saving_min=\([0-9.]*\) .*/\1/p')"
+v1="$(rsm "$(env FX="$TMP/m1" PATH="$TMP/bin:$PATH" GH_TOKEN=x bash "$PROBE" 2>&1)")"
 out="$(env FX="$TMP/m11" PATH="$TMP/bin:$PATH" GH_TOKEN=x bash "$PROBE" 2>&1)"; rc=$?
-v15="$(printf '%s\n' "$out" | sed -n 's/^realized_saving_min=\([0-9.]*\) .*/\1/p')"
-if [[ "$v1" =~ ^[0-9]+\.[0-9]$ && "$v1" != "0.0" && "$v15" == "$v1" && "$rc" == "$rc1" && "$out" == *"unpriced=apps/web-platform [unit]"* ]]; then
-  pass "15-artifact fixture: cross-artifact dedupe holds (realized_saving_min=$v15 equals the 1-artifact value, not 15x it) and the unpriced gated label is named on the status line"
-else fail "multi-artifact dedupe/unpriced: 1-artifact=$v1 (rc=$rc1) 15-artifact=$v15 (rc=$rc): $(printf '%s' "$out" | head -3 | tr '\n' '|')"; fi
+v15="$(rsm "$out")"
+if [[ "$m_want" =~ ^[0-9]+\.[0-9]$ && "$v1" == "$m_want" && "$v15" == "$v1" && "$rc" == "$(want_rc "$m_want")" && "$out" == *"unpriced=apps/web-platform [unit]"* ]]; then
+  pass "15-artifact fixture: cross-artifact dedupe holds (realized_saving_min=$v15 equals the 1-artifact value and the priced full set, not 15x it) and the unpriced gated label is named on the status line"
+else fail "multi-artifact dedupe/unpriced: want=$m_want 1-artifact=$v1 15-artifact=$v15 rc=$rc: $(printf '%s' "$out" | head -3 | tr '\n' '|')"; fi
 build_fx "$TMP/dx" 25 40 0 0 "" full 2
 mkdir -p "$TMP/dx/zd1" "$TMP/dx/zd2"
 # one gated label priced twice in a run — once inside a single artifact and once across two artifacts: dedupe must
@@ -376,15 +395,10 @@ for i in $(seq 1 25); do
   ( cd "$TMP/dx/zd1" && zip -q "$TMP/dx/art-$((5000 + i * 100 + 1)).zip" suite-timings.tsv )
   ( cd "$TMP/dx/zd2" && zip -q "$TMP/dx/art-$((5000 + i * 100 + 2)).zip" suite-timings.tsv )
 done
-# b+c+d counted once, priced here from the committed tables by the probe's documented rule (ms/60000 at %.4f per
-# label, summed, %.1f), so a re-price never re-pins this row; the rc follows the 20-min bar rather than assuming it.
-dx_want="$(awk -F'\t' '$2 ~ /^[0-9]+$/ { p[$1] = $2 / 60000 }
-  END { n = split("scripts/test-all-affected-b scripts/test-all-affected-c scripts/test-all-affected-d", L, " ")
-        for (i = 1; i <= n; i++) { if (!(L[i] in p)) exit 1; s += sprintf("%.4f", p[L[i]]) }
-        printf "%.1f", s }' "$REPO_ROOT/scripts/suite-durations.tsv" "$REPO_ROOT/scripts/suite-durations-heavy.tsv")" || dx_want=""
+# b+c+d counted once, priced by price_sum; the rc follows the probe's bar rather than assuming it.
+dx_want="$(price_sum strict scripts/test-all-affected-b scripts/test-all-affected-c scripts/test-all-affected-d)" || dx_want=""
 if [[ "$dx_want" =~ ^[0-9]+\.[0-9]$ ]]; then
-  dx_rc=1; awk -v m="$dx_want" 'BEGIN { exit !(m >= 20) }' && dx_rc=0
-  expect "a skip=relevance row priced in two of a run's artifacts (or twice in one) counts once (b+c+d=$dx_want)" "$dx_rc" "realized_saving_min=$dx_want " "$TMP/dx"
+  expect "a skip=relevance row priced in two of a run's artifacts (or twice in one) counts once (b+c+d=$dx_want)" "$(want_rc "$dx_want")" "realized_saving_min=$dx_want " "$TMP/dx"
 else fail "dx oracle: b, c or d is unpriced in the committed durations tables (got '$dx_want')"; fi
 build_fx "$TMP/t1" 25 40; rm -f "$TMP/t1/arts-1.json"
                                     expect "a failed artifact LISTING is CANNOT ESTABLISH, never folded into evidence_absent" 3 "CANNOT ESTABLISH" "$TMP/t1"
