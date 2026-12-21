@@ -428,10 +428,41 @@ describe("CI-red reduced round parity (D5)", () => {
 
 describe("constraint-first remediation contract", () => {
   // Tokenize HTML instead of reviving the incomplete-sanitization regex removed by
-  // fb7f9ca044. Unique operative token source maps bound each section; non-comment
-  // raw HTML omits only its containing block. Residual: negation in a SEPARATE
-  // paragraph is not interpreted as semantics by this pin.
+  // fb7f9ca044. Unique operative token source maps bound each section across every
+  // mapped line; non-comment raw HTML omits only its containing block, and inline
+  // HTML-comment/code spans are masked by MarkdownIt's own inline rules while
+  // preserving source line numbers. Residual: negation in a SEPARATE paragraph is
+  // not interpreted as semantics by this pin.
+  type SpanMeta = { rawSpan?: [number, number] };
+  type InlineRuleEntry = {
+    name: string;
+    fn: (state: { pos: number; tokens: Array<{ type: string; meta: unknown }> }, silent: boolean) => boolean;
+  };
   const markdown = new MarkdownIt({ html: true });
+  const inlineRules = (markdown.inline.ruler as unknown as { __rules__?: InlineRuleEntry[] }).__rules__;
+  if (!Array.isArray(inlineRules)) {
+    throw new Error("markdown-it inline ruler rules unavailable for span tracking");
+  }
+  for (const ruleName of ["backticks", "html_inline"] as const) {
+    const entry = inlineRules.find((rule) => rule.name === ruleName);
+    if (!entry) throw new Error(`missing markdown-it inline rule: ${ruleName}`);
+    const orig = entry.fn;
+    markdown.inline.ruler.at(ruleName, (state, silent) => {
+      const start = state.pos;
+      const before = state.tokens.length;
+      const ok = orig(state as Parameters<typeof orig>[0], silent);
+      if (ok && !silent) {
+        for (let idx = before; idx < state.tokens.length; idx++) {
+          const tok = state.tokens[idx];
+          if (tok && (tok.type === "code_inline" || tok.type === "html_inline")) {
+            const prevMeta = (tok.meta && typeof tok.meta === "object" ? tok.meta : {}) as SpanMeta;
+            tok.meta = { ...prevMeta, rawSpan: [start, state.pos] as [number, number] };
+          }
+        }
+      }
+      return ok;
+    });
+  }
   const normalize = (text: string) => text.replace(/\s+/g, " ").trim();
   const operativeBlocks = (source: string): string[] => {
     const blocks: string[] = [];
@@ -455,27 +486,71 @@ describe("constraint-first remediation contract", () => {
     return blocks;
   };
   const markerLine = (source: string, marker: string): number => {
-    const lines = source.split("\n");
     const wanted = marker.trim();
-    const matches = markdown.parse(source, {}).flatMap((token) => {
-      if (token.type !== "inline" || !token.map) return [];
-      const line = (lines[token.map[0]] ?? "").trim();
-      return line === wanted || (line.startsWith(wanted) && /\s/.test(line[wanted.length] ?? ""))
-        ? [token.map[0]]
-        : [];
-    });
+    const tokens = markdown.parse(source, {});
+    const matchedLines = new Set<number>();
+    for (let i = 0; i < tokens.length; i++) {
+      const token = tokens[i];
+      if (!token || token.type !== "inline" || !token.map) continue;
+      const [mapStart, mapEnd] = token.map;
+      const spans: Array<{ start: number; end: number; mask: "" | "\u0000" }> = [];
+      let excluded = false;
+      for (const child of token.children ?? []) {
+        if (child.type === "html_inline") {
+          if (child.content.startsWith("<!--") && child.content.endsWith("-->")) {
+            const rawSpan = (child.meta as SpanMeta | null | undefined)?.rawSpan;
+            if (!rawSpan) throw new Error("missing rawSpan on html_inline comment");
+            spans.push({ start: rawSpan[0], end: rawSpan[1], mask: "" });
+          } else {
+            excluded = true;
+            break;
+          }
+        } else if (child.type === "code_inline") {
+          const rawSpan = (child.meta as SpanMeta | null | undefined)?.rawSpan;
+          if (!rawSpan) throw new Error("missing rawSpan on code_inline");
+          spans.push({ start: rawSpan[0], end: rawSpan[1], mask: "\u0000" });
+        }
+      }
+      if (excluded) continue;
+      spans.sort((a, b) => a.start - b.start);
+      let masked = "";
+      let cursor = 0;
+      for (const span of spans) {
+        if (span.start < cursor) continue;
+        masked += token.content.slice(cursor, span.start);
+        masked += token.content.slice(span.start, span.end).replace(/[^\n]/g, span.mask);
+        cursor = span.end;
+      }
+      masked += token.content.slice(cursor);
+      const prev = tokens[i - 1];
+      const headingPrefix = prev?.type === "heading_open" && prev.markup.startsWith("#") ? `${prev.markup} ` : "";
+      const maskedLines = masked.split("\n");
+      for (let k = 0; k < maskedLines.length; k++) {
+        const lineNum = mapStart + k;
+        if (lineNum >= mapEnd) break;
+        const line = ((k === 0 ? headingPrefix : "") + (maskedLines[k] ?? "")).trim();
+        if (line === wanted || (line.startsWith(wanted) && /\s/.test(line[wanted.length] ?? ""))) {
+          matchedLines.add(lineNum);
+        }
+      }
+    }
+    const matches = [...matchedLines].sort((a, b) => a - b);
     if (matches.length !== 1) {
-      throw new Error(`expected one operative section marker ${marker}, found ${matches.length}`);
+      throw new Error(
+        `expected one operative section marker ${marker}, found ${matches.length} (lines: ${matches.join(", ") || "none"})`,
+      );
     }
     const [line] = matches;
     if (line === undefined) throw new Error(`unreadable operative section marker ${marker}`);
     return line;
   };
   const between = (source: string, start: string, end: string) => {
-    const lines = source.split("\n");
+    const lines = source.split(/\r?\n/);
     const startLine = markerLine(source, start);
     const endLine = markerLine(source, end);
-    if (endLine <= startLine) throw new Error(`section markers out of order: ${start} / ${end}`);
+    if (endLine <= startLine) {
+      throw new Error(`section markers out of order: ${start} (line ${startLine}) / ${end} (line ${endLine})`);
+    }
     return lines.slice(startLine, endLine).join("\n");
   };
   const count = (hay: string, needle: string) => {
@@ -549,6 +624,8 @@ describe("constraint-first remediation contract", () => {
     const needle = "The plan requires a structural rewrite.";
     const start = "### 2.12. Guard Contract Gate";
     const end = "### 3. SpecFlow Analysis";
+    const paraStart = "**Steps 3-8: Implementation, Review, and Ship**";
+    const paraEnd = "5.5. **Claude:**";
     expect(count(`<!-- ${needle} -->`, needle), "comment-only decoy").toBe(0);
     expect(count(`Rejected: ${needle}`, needle), "rejected-prefix decoy").toBe(0);
     expect(count(`${needle} Except for legacy callers.`, needle), "appended-exception decoy").toBe(0);
@@ -556,6 +633,10 @@ describe("constraint-first remediation contract", () => {
     expect(count(`<del>${needle}</del>`, needle), "raw-HTML deleted decoy").toBe(0);
     expect(count(`\`${needle}\``, needle), "Markdown code-span decoy").toBe(0);
     expect(count(needle, needle), "positive control").toBe(1);
+    expect(
+      count("The plan <!-- synthesized note --> requires a structural rewrite.", needle),
+      "inline-comment removal positive control",
+    ).toBe(1);
 
     const commentMarkers = `<!--\n${start}\n${needle}\n${end}\n-->\n\n${start}\n\nRejected: ${needle}\n\n${end}`;
     expect(count(between(commentMarkers, start, end), needle), "comment-embedded section markers").toBe(0);
@@ -563,6 +644,45 @@ describe("constraint-first remediation contract", () => {
     expect(count(between(fencedMarkers, start, end), needle), "fenced-code section markers").toBe(0);
     expect(() => between(`${start}\n${start}\n${end}`, start, end), "duplicate operative start").toThrow();
     expect(() => between(`${start}\n${end}\n${end}`, start, end), "duplicate operative end").toThrow();
+    expect(
+      () => between(`${paraStart}\n${paraStart}\n\n${needle}\n\n${paraEnd}`, paraStart, paraEnd),
+      "duplicate multiline operative start in one inline token",
+    ).toThrow();
+    expect(
+      () => between(`${paraStart}\n\n${needle}\n\n${paraEnd} a\n${paraEnd} b`, paraStart, paraEnd),
+      "duplicate multiline operative end in one inline token",
+    ).toThrow();
+    expect(
+      count(between(`Lead-in line\n${paraStart}\n\n${needle}\n\n${paraEnd} done`, paraStart, paraEnd), needle),
+      "continuation-line operative start positive control",
+    ).toBe(1);
+    const multilineCommentDecoy = `Lead-in <!--\n${paraStart}\n-->\n\n${paraStart}\n\n${needle}\n\n${paraEnd} done`;
+    expect(
+      count(between(multilineCommentDecoy, paraStart, paraEnd), needle),
+      "multiline inline HTML-comment decoy ignored beside real operative start",
+    ).toBe(1);
+    expect(
+      () => between(`Lead-in <!--\n${paraStart}\n-->\n\n${needle}\n\n${paraEnd} done`, paraStart, paraEnd),
+      "multiline inline HTML-comment cannot supply a missing start marker",
+    ).toThrow();
+    const multilineCodeDecoy = `Lead-in \`code\n${paraStart}\nend\`\n\n${paraStart}\n\n${needle}\n\n${paraEnd} done`;
+    expect(
+      count(between(multilineCodeDecoy, paraStart, paraEnd), needle),
+      "multiline inline code-span decoy ignored beside real operative start",
+    ).toBe(1);
+    expect(
+      () => between(`Lead-in \`code\n${paraStart}\nend\`\n\n${needle}\n\n${paraEnd} done`, paraStart, paraEnd),
+      "multiline inline code-span cannot supply a missing start marker",
+    ).toThrow();
+    const multilineHtmlDecoy = `Lead-in <code>\n${paraStart}\n</code>\n\n${paraStart}\n\n${needle}\n\n${paraEnd} done`;
+    expect(
+      count(between(multilineHtmlDecoy, paraStart, paraEnd), needle),
+      "multiline raw-HTML tag decoy ignored beside real operative start",
+    ).toBe(1);
+    expect(
+      () => between(`Lead-in <span\ntitle="\n${paraStart}\n">x</span>\n\n${needle}\n\n${paraEnd} done`, paraStart, paraEnd),
+      "multiline raw-HTML attribute cannot supply a missing start marker",
+    ).toThrow();
     expect(
       count(between(`${start}\n\n${needle}\n\n${end}`, start, end), needle),
       "operative section positive control",

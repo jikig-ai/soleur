@@ -82,24 +82,62 @@ check() { # check <actual> <expected> <label>
 # override: the --data-urlencode dataset=errors pair.
 # The oracle reads the spy's post-expansion argv through the shared runtime parser; it
 # does not grep a space-joined line, so an option operand cannot masquerade as an option.
+SENTRY_ORACLE_SCRIPT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../lib" && pwd)/sentry-curl-argv-contract.py"
+SENTRY_ORACLE_LAST_DIAG=""
 sentry_argv_contract_ok() { # <nul-separated-argv-file>
-  python3 "$(cd "$(dirname "${BASH_SOURCE[0]}")/../lib" && pwd)/sentry-curl-argv-contract.py" "$1" >/dev/null 2>&1
+  python3 "$SENTRY_ORACLE_SCRIPT" "$1" >/dev/null 2>&1
 }
 sentry_argv_contract_rejects_with() { # <nul-separated-argv-file> <required-diagnostic...>
-  local file="$1" out rc expected
+  local file="$1"
+  local stdout_file="$TMP_ROOT/oracle.stdout" stderr_file="$TMP_ROOT/oracle.stderr"
+  local stdout_val stderr_val rc expected
   shift
-  (( $# > 0 )) || return 2
-  if out="$(python3 "$(cd "$(dirname "${BASH_SOURCE[0]}")/../lib" && pwd)/sentry-curl-argv-contract.py" "$file" 2>&1)"; then
+  SENTRY_ORACLE_LAST_DIAG=""
+  if (( $# == 0 )); then
+    SENTRY_ORACLE_LAST_DIAG="contract helper called with zero expected diagnostics"
+    printf '  oracle-mismatch: %s\n' "$SENTRY_ORACLE_LAST_DIAG" >&2
+    return 2
+  fi
+  if [[ ! -f "$file" ]]; then
+    SENTRY_ORACLE_LAST_DIAG="argv capture missing: ${file}"
+    printf '  oracle-mismatch: %s\n' "$SENTRY_ORACLE_LAST_DIAG" >&2
     return 1
+  fi
+  if python3 "$SENTRY_ORACLE_SCRIPT" "$file" >"$stdout_file" 2>"$stderr_file"; then
+    rc=0
   else
     rc=$?
   fi
-  (( rc == 1 )) || return 1
-  [[ "$out" != *Traceback* ]] || return 1
+  stdout_val="$(cat "$stdout_file")"
+  stderr_val="$(cat "$stderr_file")"
+  if (( rc != 1 )); then
+    SENTRY_ORACLE_LAST_DIAG="expected rc=1 got rc=${rc}; stdout=[${stdout_val}] stderr=[${stderr_val}]"
+    printf '  oracle-mismatch: %s\n' "$SENTRY_ORACLE_LAST_DIAG" >&2
+    return 1
+  fi
+  if [[ -s "$stdout_file" ]]; then
+    SENTRY_ORACLE_LAST_DIAG="expected empty stdout (rc=${rc}); stdout=[${stdout_val}] stderr=[${stderr_val}]"
+    printf '  oracle-mismatch: %s\n' "$SENTRY_ORACLE_LAST_DIAG" >&2
+    return 1
+  fi
+  if [[ "$stderr_val" == *Traceback* ]]; then
+    SENTRY_ORACLE_LAST_DIAG="unexpected traceback on stderr (rc=${rc}); stdout=[${stdout_val}] stderr=[${stderr_val}]"
+    printf '  oracle-mismatch: %s\n' "$SENTRY_ORACLE_LAST_DIAG" >&2
+    return 1
+  fi
   for expected in "$@"; do
-    [[ -n "$expected" ]] || return 2
-    [[ "$out" == *"$expected"* ]] || return 1
+    if [[ -z "$expected" ]]; then
+      SENTRY_ORACLE_LAST_DIAG="empty expected diagnostic conjunct"
+      printf '  oracle-mismatch: %s\n' "$SENTRY_ORACLE_LAST_DIAG" >&2
+      return 2
+    fi
+    if [[ "$stderr_val" != *"$expected"* ]]; then
+      SENTRY_ORACLE_LAST_DIAG="missing conjunct=[${expected}] rc=${rc}; stdout=[${stdout_val}] stderr=[${stderr_val}]"
+      printf '  oracle-mismatch: %s\n' "$SENTRY_ORACLE_LAST_DIAG" >&2
+      return 1
+    fi
   done
+  return 0
 }
 
 # Build a sandbox git repo with a stubbed betterstack-query.sh that replays a
@@ -411,16 +449,26 @@ oracle_expect_reject() { # <label> <argv-file> <required-diagnostic...>
   local label="$1" file="$2"
   shift 2
   oracle_rows=$((oracle_rows + 1))
-  if sentry_argv_contract_rejects_with "$file" "$@"; then pass "$label"; else fail "$label"; fi
+  if sentry_argv_contract_rejects_with "$file" "$@"; then
+    pass "$label"
+  else
+    fail "$label — $SENTRY_ORACLE_LAST_DIAG"
+  fi
 }
 
-# Exercise both oracle wrappers with function-local counters and the new
-# diagnostic-aware reject path. Parent totals and the real floor stay outside.
+# Exercise both oracle wrappers with function-local counters and the stderr-specific
+# diagnostic reject path (including stdout-only, newline-stdout, rc-2, traceback, and
+# missing-conjunct controls). Parent totals and the real floor stay outside.
 run_oracle_controls() {
   local passes=0 fails=0 oracle_rows=0
-  local good bad
+  local SENTRY_ORACLE_SCRIPT="$SENTRY_ORACLE_SCRIPT"
+  local SENTRY_ORACLE_LAST_DIAG=""
+  local orig_oracle="$SENTRY_ORACLE_SCRIPT"
+  local good bad err_file err_text diag
+  diag="curl does not carry exactly one --disable as the first argv option, outside the fixed config-disable contract"
   good="$d/instrument-compliant.argv"
   bad="$d/instrument-noncompliant.argv"
+  err_file="$TMP_ROOT/instrument-oracle.err"
   printf '%s\0' --disable --noproxy '*' -sS --fail --max-time 25 -G --data-urlencode dataset=errors --config - 'https://example.invalid/api/0/organizations/example/events/' > "$good"
   printf '%s\0' --noproxy '*' -sS --fail --max-time 25 -G --data-urlencode dataset=errors --config - 'https://example.invalid/api/0/organizations/example/events/' > "$bad"
   oracle_expect_accept "instrument oracle accept must-pass" "$good"
@@ -433,14 +481,82 @@ run_oracle_controls() {
     printf 'FATAL: oracle accept must-fail counters (passes=%d fails=%d rows=%d, expected 1/1/2)\n' "$passes" "$fails" "$oracle_rows" >&2
     return 1
   fi
-  oracle_expect_reject "instrument oracle reject must-pass" "$bad" "curl does not carry exactly one --disable as the first argv option, outside the fixed config-disable contract"
-  if (( passes != 2 || fails != 1 || oracle_rows != 3 )); then
-    printf 'FATAL: oracle reject must-pass counters (passes=%d fails=%d rows=%d, expected 2/1/3)\n' "$passes" "$fails" "$oracle_rows" >&2
+  oracle_expect_reject "instrument oracle reject must-pass" "$bad" "$diag" 2>"$err_file"
+  if (( passes != 2 || fails != 1 || oracle_rows != 3 )) || [[ -s "$err_file" ]]; then
+    printf 'FATAL: oracle reject must-pass counters (passes=%d fails=%d rows=%d err=%s, expected 2/1/3 empty)\n' "$passes" "$fails" "$oracle_rows" "$(cat "$err_file")" >&2
     return 1
   fi
-  oracle_expect_reject "instrument oracle reject must-fail" "$good" "instrument compliant argv must be accepted"
-  if (( passes != 2 || fails != 2 || oracle_rows != 4 )); then
-    printf 'FATAL: oracle reject must-fail counters (passes=%d fails=%d rows=%d, expected 2/2/4)\n' "$passes" "$fails" "$oracle_rows" >&2
+  oracle_expect_reject "instrument oracle reject must-fail" "$good" "instrument compliant argv must be accepted" 2>"$err_file"
+  err_text="$(cat "$err_file")"
+  if (( passes != 2 || fails != 2 || oracle_rows != 4 )) || [[ "$err_text" != *"expected rc=1 got rc=0"* ]]; then
+    printf 'FATAL: oracle reject must-fail counters (passes=%d fails=%d rows=%d err=%s, expected 2/2/4 rc=0 detail)\n' "$passes" "$fails" "$oracle_rows" "$err_text" >&2
+    return 1
+  fi
+
+  # Stdout-only decoy control through the reject instrument
+  cat > "$TMP_ROOT/stub_stdout_only.py" <<'PY'
+import sys
+print("curl does not carry exactly one --disable as the first argv option, outside the fixed config-disable contract")
+sys.exit(1)
+PY
+  SENTRY_ORACLE_SCRIPT="$TMP_ROOT/stub_stdout_only.py"
+  oracle_expect_reject "instrument oracle reject stdout-only must-fail" "$bad" "$diag" 2>"$err_file"
+  err_text="$(cat "$err_file")"
+  if (( passes != 2 || fails != 3 || oracle_rows != 5 )) || [[ "$err_text" != *"expected empty stdout"* ]] || [[ "$err_text" != *"rc=1"* ]] || [[ "$err_text" != *"stdout=[${diag}]"* ]] || [[ "$err_text" != *"stderr=[]"* ]]; then
+    printf 'FATAL: oracle reject stdout-only control failed (passes=%d fails=%d rows=%d err=%s)\n' "$passes" "$fails" "$oracle_rows" "$err_text" >&2
+    return 1
+  fi
+
+  # Newline-only stdout decoy control (0-byte stdout pin)
+  cat > "$TMP_ROOT/stub_newline_stdout.py" <<'PY'
+import sys
+sys.stdout.write("\n")
+print("curl does not carry exactly one --disable as the first argv option, outside the fixed config-disable contract", file=sys.stderr)
+sys.exit(1)
+PY
+  SENTRY_ORACLE_SCRIPT="$TMP_ROOT/stub_newline_stdout.py"
+  oracle_expect_reject "instrument oracle reject newline-stdout must-fail" "$bad" "$diag" 2>"$err_file"
+  err_text="$(cat "$err_file")"
+  if (( passes != 2 || fails != 4 || oracle_rows != 6 )) || [[ "$err_text" != *"expected empty stdout"* ]]; then
+    printf 'FATAL: oracle reject newline-stdout control failed (passes=%d fails=%d rows=%d err=%s)\n' "$passes" "$fails" "$oracle_rows" "$err_text" >&2
+    return 1
+  fi
+
+  # rc-2 decoy control through the reject instrument
+  cat > "$TMP_ROOT/stub_rc2.py" <<'PY'
+import sys
+print("curl does not carry exactly one --disable as the first argv option, outside the fixed config-disable contract", file=sys.stderr)
+sys.exit(2)
+PY
+  SENTRY_ORACLE_SCRIPT="$TMP_ROOT/stub_rc2.py"
+  oracle_expect_reject "instrument oracle reject rc-2 must-fail" "$bad" "$diag" 2>"$err_file"
+  err_text="$(cat "$err_file")"
+  if (( passes != 2 || fails != 5 || oracle_rows != 7 )) || [[ "$err_text" != *"expected rc=1 got rc=2"* ]] || [[ "$err_text" != *"stdout=[]"* ]] || [[ "$err_text" != *"$diag"* ]]; then
+    printf 'FATAL: oracle reject rc-2 control failed (passes=%d fails=%d rows=%d err=%s)\n' "$passes" "$fails" "$oracle_rows" "$err_text" >&2
+    return 1
+  fi
+
+  # Traceback decoy control through the reject instrument
+  cat > "$TMP_ROOT/stub_traceback.py" <<'PY'
+import sys
+print("Traceback (most recent call last):", file=sys.stderr)
+print("curl does not carry exactly one --disable as the first argv option, outside the fixed config-disable contract", file=sys.stderr)
+sys.exit(1)
+PY
+  SENTRY_ORACLE_SCRIPT="$TMP_ROOT/stub_traceback.py"
+  oracle_expect_reject "instrument oracle reject traceback must-fail" "$bad" "$diag" 2>"$err_file"
+  err_text="$(cat "$err_file")"
+  if (( passes != 2 || fails != 6 || oracle_rows != 8 )) || [[ "$err_text" != *"unexpected traceback"* ]]; then
+    printf 'FATAL: oracle reject traceback control failed (passes=%d fails=%d rows=%d err=%s)\n' "$passes" "$fails" "$oracle_rows" "$err_text" >&2
+    return 1
+  fi
+
+  # Real parser missing-conjunct mismatch-detail control through the reject instrument
+  SENTRY_ORACLE_SCRIPT="$orig_oracle"
+  oracle_expect_reject "instrument oracle reject missing-conjunct must-fail" "$bad" "missing sentinel diagnostic" 2>"$err_file"
+  err_text="$(cat "$err_file")"
+  if (( passes != 2 || fails != 7 || oracle_rows != 9 )) || [[ "$err_text" != *"missing conjunct=[missing sentinel diagnostic]"* ]] || [[ "$err_text" != *"rc=1"* ]] || [[ "$err_text" != *"stdout=[]"* ]] || [[ "$err_text" != *"$diag"* ]]; then
+    printf 'FATAL: oracle reject missing-conjunct control failed (passes=%d fails=%d rows=%d err=%s)\n' "$passes" "$fails" "$oracle_rows" "$err_text" >&2
     return 1
   fi
 }

@@ -61,26 +61,178 @@ run() {  # $1 = SPY_HTTP, rest = SUT args
 }
 rc() { cat "$TMP/rc"; }
 argv() { cat "$ARGV" 2>/dev/null; }
+ORACLE_SCRIPT="$ROOT/scripts/lib/sentry-curl-argv-contract.py"
+ORACLE_LAST_DIAG=""
 argv_contract_ok() {
   [[ -f "${ARGV}.lines" ]] || return 1
-  python3 "$ROOT/scripts/lib/sentry-curl-argv-contract.py" "${ARGV}.lines" >/dev/null 2>&1
+  python3 "$ORACLE_SCRIPT" "${ARGV}.lines" >/dev/null 2>&1
 }
 argv_contract_rejects_with() { # <required-diagnostic...>
-  local out rc expected
-  (( $# > 0 )) || return 2
-  [[ -f "${ARGV}.lines" ]] || return 1
-  if out="$(python3 "$ROOT/scripts/lib/sentry-curl-argv-contract.py" "${ARGV}.lines" 2>&1)"; then
+  local stdout_file="$TMP/oracle.stdout" stderr_file="$TMP/oracle.stderr"
+  local stdout_val stderr_val rc expected
+  ORACLE_LAST_DIAG=""
+  if (( $# == 0 )); then
+    ORACLE_LAST_DIAG="contract helper called with zero expected diagnostics"
+    printf '       oracle-mismatch: %s\n' "$ORACLE_LAST_DIAG" >&2
+    return 2
+  fi
+  if [[ ! -f "${ARGV}.lines" ]]; then
+    ORACLE_LAST_DIAG="argv capture missing: ${ARGV}.lines"
+    printf '       oracle-mismatch: %s\n' "$ORACLE_LAST_DIAG" >&2
+    return 1
+  fi
+  if python3 "$ORACLE_SCRIPT" "${ARGV}.lines" >"$stdout_file" 2>"$stderr_file"; then
+    rc=0
+  else
+    rc=$?
+  fi
+  stdout_val="$(cat "$stdout_file")"
+  stderr_val="$(cat "$stderr_file")"
+  if (( rc != 1 )); then
+    ORACLE_LAST_DIAG="expected rc=1 got rc=${rc}; stdout=[${stdout_val}] stderr=[${stderr_val}]"
+    printf '       oracle-mismatch: %s\n' "$ORACLE_LAST_DIAG" >&2
+    return 1
+  fi
+  if [[ -s "$stdout_file" ]]; then
+    ORACLE_LAST_DIAG="expected empty stdout (rc=${rc}); stdout=[${stdout_val}] stderr=[${stderr_val}]"
+    printf '       oracle-mismatch: %s\n' "$ORACLE_LAST_DIAG" >&2
+    return 1
+  fi
+  if [[ "$stderr_val" == *Traceback* ]]; then
+    ORACLE_LAST_DIAG="unexpected traceback on stderr (rc=${rc}); stdout=[${stdout_val}] stderr=[${stderr_val}]"
+    printf '       oracle-mismatch: %s\n' "$ORACLE_LAST_DIAG" >&2
+    return 1
+  fi
+  for expected in "$@"; do
+    if [[ -z "$expected" ]]; then
+      ORACLE_LAST_DIAG="empty expected diagnostic conjunct"
+      printf '       oracle-mismatch: %s\n' "$ORACLE_LAST_DIAG" >&2
+      return 2
+    fi
+    if [[ "$stderr_val" != *"$expected"* ]]; then
+      ORACLE_LAST_DIAG="missing conjunct=[${expected}] rc=${rc}; stdout=[${stdout_val}] stderr=[${stderr_val}]"
+      printf '       oracle-mismatch: %s\n' "$ORACLE_LAST_DIAG" >&2
+      return 1
+    fi
+  done
+  return 0
+}
+
+run_oracle_channel_controls() {
+  local ARGV="$TMP/ctrl.argv"
+  local ORACLE_SCRIPT="$ORACLE_SCRIPT"
+  local ORACLE_LAST_DIAG=""
+  local diag="curl carries effective -G/--get 0 time(s), wanted exactly one"
+  local err_file="$TMP/ctrl.err" err_text rc
+  printf '%s\n' --disable --noproxy '*' --retry-max-time -G --data-urlencode dataset=errors --config - 'https://example.invalid/api/0/organizations/example/events/' > "${ARGV}.lines"
+
+  # Real parser proper-stderr positive control
+  if ! argv_contract_rejects_with "$diag" 2>"$err_file"; then
+    printf 'FATAL: discover oracle channel control rejected valid stderr diagnostic (%s)\n' "$ORACLE_LAST_DIAG" >&2
+    return 1
+  fi
+  if [[ -s "$err_file" ]]; then
+    printf 'FATAL: discover oracle channel positive control emitted unexpected stderr: %s\n' "$(cat "$err_file")" >&2
+    return 1
+  fi
+
+  # Real parser missing-conjunct mismatch-detail control
+  if argv_contract_rejects_with "missing sentinel diagnostic" 2>"$err_file"; then
+    printf 'FATAL: discover oracle channel control accepted a missing conjunct\n' >&2
     return 1
   else
     rc=$?
   fi
-  (( rc == 1 )) || return 1
-  [[ "$out" != *Traceback* ]] || return 1
-  for expected in "$@"; do
-    [[ -n "$expected" ]] || return 2
-    [[ "$out" == *"$expected"* ]] || return 1
-  done
+  err_text="$(cat "$err_file")"
+  if (( rc != 1 )) || [[ "$err_text" != *"missing conjunct=[missing sentinel diagnostic]"* ]] || [[ "$err_text" != *"rc=1"* ]] || [[ "$err_text" != *"stdout=[]"* ]] || [[ "$err_text" != *"$diag"* ]]; then
+    printf 'FATAL: discover oracle missing-conjunct detail incomplete (rc=%d err=%s)\n' "$rc" "$err_text" >&2
+    return 1
+  fi
+
+  # Stdout-only decoy control
+  cat > "$TMP/stub_stdout_only.py" <<'PY'
+import sys
+print("curl carries effective -G/--get 0 time(s), wanted exactly one")
+sys.exit(1)
+PY
+  ORACLE_SCRIPT="$TMP/stub_stdout_only.py"
+  if argv_contract_rejects_with "$diag" 2>"$err_file"; then
+    printf 'FATAL: discover oracle channel control accepted stdout-only diagnostic\n' >&2
+    return 1
+  else
+    rc=$?
+  fi
+  err_text="$(cat "$err_file")"
+  if (( rc != 1 )) || [[ "$err_text" != *"expected empty stdout"* ]] || [[ "$err_text" != *"rc=1"* ]] || [[ "$err_text" != *"stdout=[${diag}]"* ]] || [[ "$err_text" != *"stderr=[]"* ]]; then
+    printf 'FATAL: discover oracle stdout-only mismatch detail incomplete (rc=%d err=%s)\n' "$rc" "$err_text" >&2
+    return 1
+  fi
+
+  # Newline-only stdout decoy control (0-byte stdout pin, not command-substitution-stripped)
+  cat > "$TMP/stub_newline_stdout.py" <<'PY'
+import sys
+sys.stdout.write("\n")
+print("curl carries effective -G/--get 0 time(s), wanted exactly one", file=sys.stderr)
+sys.exit(1)
+PY
+  ORACLE_SCRIPT="$TMP/stub_newline_stdout.py"
+  if argv_contract_rejects_with "$diag" 2>"$err_file"; then
+    printf 'FATAL: discover oracle channel control accepted newline-only stdout\n' >&2
+    return 1
+  else
+    rc=$?
+  fi
+  err_text="$(cat "$err_file")"
+  if (( rc != 1 )) || [[ "$err_text" != *"expected empty stdout"* ]]; then
+    printf 'FATAL: discover oracle newline-stdout mismatch detail incomplete (rc=%d err=%s)\n' "$rc" "$err_text" >&2
+    return 1
+  fi
+
+  # rc-2 decoy control
+  cat > "$TMP/stub_rc2.py" <<'PY'
+import sys
+print("curl carries effective -G/--get 0 time(s), wanted exactly one", file=sys.stderr)
+sys.exit(2)
+PY
+  ORACLE_SCRIPT="$TMP/stub_rc2.py"
+  if argv_contract_rejects_with "$diag" 2>"$err_file"; then
+    printf 'FATAL: discover oracle channel control accepted rc=2\n' >&2
+    return 1
+  else
+    rc=$?
+  fi
+  err_text="$(cat "$err_file")"
+  if (( rc != 1 )) || [[ "$err_text" != *"expected rc=1 got rc=2"* ]] || [[ "$err_text" != *"stdout=[]"* ]] || [[ "$err_text" != *"$diag"* ]]; then
+    printf 'FATAL: discover oracle rc-2 mismatch detail incomplete (rc=%d err=%s)\n' "$rc" "$err_text" >&2
+    return 1
+  fi
+
+  # Traceback decoy control
+  cat > "$TMP/stub_traceback.py" <<'PY'
+import sys
+print("Traceback (most recent call last):", file=sys.stderr)
+print("curl carries effective -G/--get 0 time(s), wanted exactly one", file=sys.stderr)
+sys.exit(1)
+PY
+  ORACLE_SCRIPT="$TMP/stub_traceback.py"
+  if argv_contract_rejects_with "$diag" 2>"$err_file"; then
+    printf 'FATAL: discover oracle channel control accepted Traceback on stderr\n' >&2
+    return 1
+  else
+    rc=$?
+  fi
+  err_text="$(cat "$err_file")"
+  if (( rc != 1 )) || [[ "$err_text" != *"unexpected traceback"* ]]; then
+    printf 'FATAL: discover oracle traceback mismatch detail incomplete (rc=%d err=%s)\n' "$rc" "$err_text" >&2
+    return 1
+  fi
 }
+channel_p0=$passes; channel_f0=$fails
+run_oracle_channel_controls || exit 1
+if (( passes != channel_p0 || fails != channel_f0 )); then
+  printf 'FATAL: discover oracle channel controls leaked parent counters (before=%d/%d after=%d/%d)\n' "$channel_p0" "$channel_f0" "$passes" "$fails" >&2
+  exit 1
+fi
 
 
 H=soleur-git-data-rehearsal-30649892865
