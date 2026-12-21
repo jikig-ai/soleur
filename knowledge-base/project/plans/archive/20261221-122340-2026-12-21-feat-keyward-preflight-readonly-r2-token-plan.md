@@ -230,9 +230,8 @@ logs:
   retention: "session output and follow-through issue comment when posted by operator/agent"
 
 discoverability_test:
-  command: "bun --no-env-file apps/keyward/bin/keyward-admin.ts preflight"
-  expected_output: "preflight"
-  credentials_required: "Doppler soleur/prd_terraform — live keyward-admin preflight requires caller Doppler auth to read soleur/prd_terraform AWS_ACCESS_KEY_ID/AWS_SECRET_ACCESS_KEY and stat soleur-terraform-state/keyward/terraform.tfstate"
+  command: "bun --no-env-file apps/keyward/bin/keyward-admin.ts --help"
+  expected_output: "soleur/prd_terraform"
 ```
 
 ## Encryption Posture
