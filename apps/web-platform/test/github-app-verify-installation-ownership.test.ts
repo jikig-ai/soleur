@@ -119,7 +119,7 @@ describe("verifyInstallationOwnership", () => {
   test("personal arm: matching login (case-insensitive) is verified", async () => {
     const id = uid();
     route(isDetails(id), details(id, { ...USER, login: "Synthetic-User" }));
-    expect(await settle(verifyInstallationOwnership(id, "synthetic-user"))).toEqual({ verified: true });
+    expect(await settle(verifyInstallationOwnership("ops", id, "synthetic-user"))).toEqual({ verified: true });
   });
 
   test("org arm: a confirmed member is verified", async () => {
@@ -127,7 +127,7 @@ describe("verifyInstallationOwnership", () => {
     route(isDetails(id), details(id, ORG));
     route(isMint(id), tokenOk());
     route(isMembers, bare(204));
-    expect(await settle(verifyInstallationOwnership(id, "synthetic-user"))).toEqual({ verified: true });
+    expect(await settle(verifyInstallationOwnership("ops", id, "synthetic-user"))).toEqual({ verified: true });
   });
 
   describe("refusals share one 403 body", () => {
@@ -151,7 +151,7 @@ describe("verifyInstallationOwnership", () => {
     test.each(cases)("%s", async (_label, setup) => {
       const id = uid();
       setup(id);
-      const r = await settle(verifyInstallationOwnership(id, "synthetic-user"));
+      const r = await settle(verifyInstallationOwnership("ops", id, "synthetic-user"));
       expect(r).toEqual(REFUSAL);
       expect(r).not.toHaveProperty("reason");
       expect(mockReport).not.toHaveBeenCalled();
@@ -177,7 +177,7 @@ describe("verifyInstallationOwnership", () => {
     test.each(cases)("%s", async (_label, setup, reason) => {
       const id = uid();
       setup(id);
-      const r = await settle(verifyInstallationOwnership(id, "synthetic-user"));
+      const r = await settle(verifyInstallationOwnership("ops", id, "synthetic-user"));
       expect(r).toEqual(FAULT);
       expect(r).not.toHaveProperty("reason");
       const own = mockReport.mock.calls.filter(
@@ -195,7 +195,7 @@ describe("verifyInstallationOwnership", () => {
     route(isDetails(id), details(id, ORG, "2026-01-02T00:00:00Z"));
     route(isMint(id), tokenOk());
     route(isMembers, bare(204));
-    await settle(verifyInstallationOwnership(id, "synthetic-user"));
+    await settle(verifyInstallationOwnership("ops", id, "synthetic-user"));
     expect(mockFetch.mock.calls.some((c) => String(c[0]).includes("/access_tokens"))).toBe(false);
   });
 
@@ -204,14 +204,14 @@ describe("verifyInstallationOwnership", () => {
     route(isDetails(id), details(id, ORG, null));
     route(isMint(id), tokenOk());
     route(isMembers, bare(204));
-    await settle(verifyInstallationOwnership(id, "synthetic-user"));
+    await settle(verifyInstallationOwnership("ops", id, "synthetic-user"));
     expect(mockFetch.mock.calls.some((c) => String(c[0]).includes(`/app/installations/${id}/access_tokens`))).toBe(true);
   });
 
   test("an unparseable suspended_at is refused", async () => {
     const id = uid();
     route(isDetails(id), details(id, USER, { not: "a string" }));
-    expect(await settle(verifyInstallationOwnership(id, "synthetic-user"))).toEqual(REFUSAL);
+    expect(await settle(verifyInstallationOwnership("ops", id, "synthetic-user"))).toEqual(REFUSAL);
   });
 
   test("the membership probe retries a transient 5xx before verifying", async () => {
@@ -219,7 +219,7 @@ describe("verifyInstallationOwnership", () => {
     route(isDetails(id), details(id, ORG));
     route(isMint(id), tokenOk());
     route(isMembers, bare(502), bare(204));
-    expect(await settle(verifyInstallationOwnership(id, "synthetic-user"))).toEqual({ verified: true });
+    expect(await settle(verifyInstallationOwnership("ops", id, "synthetic-user"))).toEqual({ verified: true });
     expect(mockFetch.mock.calls.filter((c) => isMembers(String(c[0])))).toHaveLength(2);
   });
 
@@ -228,7 +228,7 @@ describe("verifyInstallationOwnership", () => {
     const saved = process.env.GITHUB_APP_PRIVATE_KEY;
     process.env.GITHUB_APP_PRIVATE_KEY = "not a pem";
     try {
-      const r = await settle(verifyInstallationOwnership(id, "synthetic-user"));
+      const r = await settle(verifyInstallationOwnership("ops", id, "synthetic-user"));
       expect(r).toEqual(FAULT);
     } finally {
       process.env.GITHUB_APP_PRIVATE_KEY = saved;
@@ -252,7 +252,7 @@ describe("verifyInstallationOwnership", () => {
     for (const s of scenarios) {
       const id = uid();
       s(id);
-      await settle(verifyInstallationOwnership(id, "synthetic-caller"));
+      await settle(verifyInstallationOwnership("ops", id, "synthetic-caller"));
     }
     const logged = JSON.stringify([...mockLog.warn.mock.calls, ...mockLog.error.mock.calls]);
     expect(logged).not.toContain("synthetic-caller");

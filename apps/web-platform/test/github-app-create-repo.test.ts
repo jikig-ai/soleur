@@ -118,7 +118,7 @@ describe("createRepo", () => {
       }),
     });
 
-    const result = await createRepo(installationId, "new-repo", true);
+    const result = await createRepo("ops", installationId, "new-repo", true);
 
     expect(result).toEqual({
       repoUrl: "https://github.com/my-org/new-repo",
@@ -156,7 +156,7 @@ describe("createRepo", () => {
       }),
     });
 
-    const result = await createRepo(installationId, "my-repo", true);
+    const result = await createRepo("ops", installationId, "my-repo", true);
 
     expect(result).toEqual({
       repoUrl: "https://github.com/alice/my-repo",
@@ -203,7 +203,7 @@ describe("createRepo", () => {
       }),
     });
 
-    await createRepo(installationId, "public-repo", false);
+    await createRepo("ops", installationId, "public-repo", false);
 
     const [, generateInit] = findFetchCall("/generate");
     const body = JSON.parse(generateInit.body as string);
@@ -230,7 +230,7 @@ describe("createRepo", () => {
     });
 
     await expect(
-      createRepo(installationId, "my-repo", true),
+      createRepo("ops", installationId, "my-repo", true),
     ).rejects.toSatisfy((err: unknown) => {
       expect(err).toBeInstanceOf(GitHubApiError);
       expect((err as GitHubApiError).statusCode).toBe(502);
@@ -256,7 +256,7 @@ describe("createRepo", () => {
     });
 
     await expect(
-      createRepo(installationId, "my-repo", true),
+      createRepo("ops", installationId, "my-repo", true),
     ).rejects.toSatisfy((err: unknown) => {
       expect(err).toBeInstanceOf(GitHubApiError);
       expect((err as GitHubApiError).statusCode).toBe(422);
@@ -281,7 +281,7 @@ describe("createRepo", () => {
     });
 
     await expect(
-      createRepo(installationId, "my-repo", true),
+      createRepo("ops", installationId, "my-repo", true),
     ).rejects.toSatisfy((err: unknown) => {
       expect(err).toBeInstanceOf(GitHubApiError);
       expect((err as GitHubApiError).statusCode).toBe(404);
@@ -310,7 +310,7 @@ describe("createRepo", () => {
     });
 
     await expect(
-      createRepo(installationId, "existing-repo", true),
+      createRepo("ops", installationId, "existing-repo", true),
     ).rejects.toSatisfy((err: unknown) => {
       expect(err).toBeInstanceOf(GitHubApiError);
       expect((err as GitHubApiError).statusCode).toBe(422);
@@ -342,7 +342,7 @@ describe("createRepo", () => {
     });
 
     await expect(
-      createRepo(installationId, "new-repo", true),
+      createRepo("ops", installationId, "new-repo", true),
     ).rejects.toSatisfy((err: unknown) => {
       expect(err).toBeInstanceOf(GitHubApiError);
       expect((err as GitHubApiError).statusCode).toBe(403);
@@ -361,7 +361,7 @@ describe("createRepo", () => {
     });
 
     await expect(
-      createRepo(installationId, "some-repo", true),
+      createRepo("ops", installationId, "some-repo", true),
     ).rejects.toThrow(/Installation not found/);
   });
 });
@@ -388,7 +388,7 @@ describe("getInstallationAccount", () => {
       }),
     });
 
-    const account = await getInstallationAccount(installationId);
+    const account = await getInstallationAccount("ops", installationId);
 
     expect(account).toEqual({
       login: "my-org",
@@ -414,7 +414,7 @@ describe("getInstallationAccount", () => {
     });
 
     await expect(
-      getInstallationAccount(installationId),
+      getInstallationAccount("ops", installationId),
     ).rejects.toThrow(/Installation not found/);
   });
 
@@ -428,7 +428,7 @@ describe("getInstallationAccount", () => {
     });
 
     await expect(
-      getInstallationAccount(installationId),
+      getInstallationAccount("ops", installationId),
     ).rejects.toThrow(/Installation has no account/);
   });
 
@@ -443,7 +443,7 @@ describe("getInstallationAccount", () => {
     });
 
     await expect(
-      getInstallationAccount(installationId),
+      getInstallationAccount("ops", installationId),
     ).rejects.toThrow(/Failed to fetch installation: 500/);
   });
 });

@@ -578,7 +578,9 @@ while IFS= read -r rid; do
     $2 == 0 && $3 == "skip=relevance" && ($1 in gate) && !seen[$1]++ { s += price[$1] }
     END { printf "%.4f", s + 0 }')"
   [[ "$run_saved" =~ ^[0-9.]+$ ]] || { evidence_absent=$((evidence_absent + 1)); continue; }
-  real_sum="$(awk -v a="$real_sum" -v b="$run_saved" 'BEGIN{print a+b}')"
+  # %.4f, not awk's default 6-significant-digit print: the run sum must stay exact so the mean rounds like its
+  # per-run inputs (a 6-digit total could tip the %.1f mean across a tenth, #14159 PR 2 review TD-7)
+  real_sum="$(awk -v a="$real_sum" -v b="$run_saved" 'BEGIN { printf "%.4f", a + b }')"
 done < "$WORK/priced.list"
 evidenced=$((n - evidence_absent))
 if (( evidenced < MIN_RUNS )); then

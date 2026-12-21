@@ -185,6 +185,7 @@ plugins/soleur/skills/review/test/fix-round-cap.test.sh	1768	measured
 plugins/soleur/skills/review/test/fix-round-seats.test.sh	1845	measured
 plugins/soleur/skills/review/test/review-scan-gate.test.sh	31667	measured
 plugins/soleur/skills/review/test/seat-brief-base.test.sh	540	measured
+plugins/soleur/skills/review/test/seat-guard-live-evidence.test.sh	1740	floor
 plugins/soleur/skills/review/test/seat-guard-preflight.test.sh	1114	measured
 plugins/soleur/skills/review/test/seat-stop-classify.test.sh	6334	measured
 plugins/soleur/skills/review/test/semgrep-custom-rules.test.sh	398	measured
@@ -336,6 +337,7 @@ plugins/soleur/test/pr-fanout-ledger.test.sh	40969	measured
 plugins/soleur/test/pr-overlap-preflight.test.sh	97805	measured
 plugins/soleur/test/preflight-check10-suite-integrity.test.sh	29355	measured
 plugins/soleur/test/proc.test.sh	2819	measured
+plugins/soleur/test/r2-cla-evidence-move.test.sh	237105	estimate
 plugins/soleur/test/r2-luks-header-move.test.sh	1740	floor
 plugins/soleur/test/r2-mint-receive.test.sh	1746	floor
 plugins/soleur/test/r2-p4-fence.test.sh	1746	floor
@@ -477,6 +479,7 @@ scripts/cosign-verify-live-8037	900	measured
 scripts/cpx22-invoice-reconcile-7431	785	measured
 scripts/cron-artifact-age	99	measured
 scripts/cwv-field-rum-9178	346	measured
+scripts/dashboard-cold-tiers-8978	1740	floor
 scripts/decompose-check-latency-14041	1740	floor
 scripts/deploy-channel-first-run-log-13587	6152	measured
 scripts/deploy-script-tests-legs-8736	1594	measured
@@ -510,7 +513,6 @@ scripts/followthroughs/inngest-provision-rehearsal-capture	2823	measured
 scripts/followthroughs/kb-semantic-oom-soak-13311	913	measured
 scripts/followthroughs/main-health-monitor-mutations-12626	835	measured
 scripts/followthroughs/mq-lever-e-verdict-12269	765	measured
-scripts/followthroughs/no-tofu-ssh-mutation-runtime-13881	1746	floor
 scripts/followthroughs/parked-green-synthesis-11362	139	measured
 scripts/followthroughs/placement-decision-forward-9137	397	measured
 scripts/followthroughs/post-deploy-incident-soak	1170	measured
@@ -521,7 +523,6 @@ scripts/followthroughs/soleur-repo-owner-13473	96	measured
 scripts/followthroughs/ssh-pq-kex-13771	4105	measured
 scripts/followthroughs/t5-skip-persistence-bound-7510	56829	measured
 scripts/followthroughs/tty-ack-migration-9387	3012	measured
-scripts/followthroughs/web-platform-node24-pqc-13769	1753	measured
 scripts/ga-lb-pool-soak-6027	4768	measured
 scripts/generate-kb-index-live	1303	measured
 scripts/gh-org-transfer-snapshot	4409	measured
@@ -584,6 +585,7 @@ scripts/lib/rows-range.test.sh	23	measured
 scripts/lib/rule-line-regex-parity.test.sh	16	measured
 scripts/lib/scratch-root.test.sh	87	measured
 scripts/lib/supabase-logs-verdict.test.sh	132	measured
+scripts/lib/test-selection-cache.test.sh	1740	floor
 scripts/lib/test-suite-lanes.test.sh	4750	measured
 scripts/lib/trusted-verdict.test.sh	61090	measured
 scripts/lib/tweet-eligibility.test.sh	612	measured
@@ -670,7 +672,6 @@ scripts/monitor-streak-state	11222	measured
 scripts/no-dangling-committed-symlinks	20	measured
 scripts/orphan-process-reaper	8515	measured
 scripts/orphan-process-reaper-mutations	86243	measured
-scripts/overcap-suites-14159	1740	floor
 scripts/plugin-delivery-canary	3009	measured
 scripts/plugin-legacy-resolver-probe	1093	measured
 scripts/pre-push-ratchet-lane	107995	measured
@@ -682,6 +683,7 @@ scripts/raise-tmp-tmpfs-ceiling	1006	measured
 scripts/registry-htpasswd-stdin-10119	1163	measured
 scripts/registry-luks-live-8386	2147	measured
 scripts/rename-guard	13122	measured
+scripts/required-check-single-hop-14320	1740	floor
 scripts/review-reminder-liveness	100	measured
 scripts/rotate-sentry-actions-ro-token	7270	measured
 scripts/rotate-supabase-db-credential	538	measured
@@ -692,6 +694,7 @@ scripts/run-report-exit-first-contact-8076	829	measured
 scripts/seccomp-unenforced-alert	228	measured
 scripts/secret-scan-smoke-gate	13330	measured
 scripts/send-failed-alert-probe-8097	2359	measured
+scripts/sentry-events-dataset-pins	1740	floor
 scripts/sentry-issue	341	measured
 scripts/sentry-issue-discover	181	measured
 scripts/sentry-uptime-billing-12911	1590	measured
@@ -709,13 +712,13 @@ scripts/test-affected-derive-cache	1443	measured
 scripts/test-affected-kb-consumers	281573	measured
 scripts/test-all-affected-a	68850	measured
 scripts/test-all-affected-b	576295	measured
-scripts/test-all-affected-c	1049311	measured
-scripts/test-all-affected-d	866420	measured
+scripts/test-all-affected-c	397415	measured
+scripts/test-all-affected-d	373146	measured
 scripts/test-all-capacity-signal	4375	measured
 scripts/test-all-corpus-weight-budget	856	measured
 scripts/test-all-enumerate-toolchain	17084	measured
 scripts/test-all-fast-tier-budget	592	measured
-scripts/test-all-group-affected	633622	measured
+scripts/test-all-group-affected	11670	measured
 scripts/test-all-infra-coverage-notice	466423	measured
 scripts/test-all-killed-classification	4453	measured
 scripts/test-all-orphan-log-retention	66620	measured
@@ -822,7 +825,7 @@ tests/scripts/lint-rule-bodies	3440	measured
 tests/scripts/lint-rule-ids	930	measured
 tests/scripts/main-duplicate-skip	498	measured
 tests/scripts/no-tofu-ssh	2717	measured
-tests/scripts/no-tofu-ssh-mutation	337702	measured
+tests/scripts/no-tofu-ssh-mutation	39252	measured
 tests/scripts/plan-gate-preamble	161	measured
 tests/scripts/preapply-entrypoint-gate	1645	measured
 tests/scripts/publish-pinned-release	1746	floor
@@ -855,6 +858,7 @@ tests/scripts/sentry-destroy-gate-verdict	25	measured
 tests/scripts/sentry-full-root-apply	526	measured
 tests/scripts/sentry-monitors-audit-class-d	786	measured
 tests/scripts/sentry-squash-ack-detect	79	measured
+tests/scripts/single-job-required-gates	10000	estimate
 tests/scripts/soleur-sandbox	1705	measured
 tests/scripts/stock-preflight-gate	1890	measured
 tests/scripts/supabase-advisor-scan	941	measured

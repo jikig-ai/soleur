@@ -149,6 +149,16 @@ vi.mock("../server/observability", () => ({
   warnSilentFallback: vi.fn(),
 }));
 
+vi.mock("../server/workspace-binding-gate", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../server/workspace-binding-gate")>()),
+  assertActiveWorkspaceBound: vi.fn(async () => {}),
+}));
+
+vi.mock("@/server/github/customer-bindings", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/server/github/customer-bindings")>()),
+  assertCustomerInstallationBound: vi.fn(async () => {}),
+}));
+
 import { startAgentSession } from "../server/agent-runner";
 import { getToolTier, TOOL_TIER_MAP } from "../server/tool-tiers";
 import {

@@ -26,6 +26,11 @@ export const QUIET_WINDOW_CODE = "quiet_window" as const;
 // to the "Continue with GitHub" (github_resolve) state; every other refusal stays "interrupted".
 export const GITHUB_IDENTITY_REQUIRED_CODE = "github_identity_required" as const;
 
+export const INSTALLATION_NOT_BOUND_CODE = "installation_not_bound" as const;
+export const INSTALLATION_NOT_BOUND_ERROR =
+  "This GitHub installation can't be connected to your account.";
+export const REPO_CREATE_UNAVAILABLE_CODE = "repo_create_unavailable" as const;
+
 // POST /api/repo/setup and /api/repo/create answer 403 with this `code` when the caller's GitHub account
 // cannot connect (or create) the repository: no write permission on it, the Soleur GitHub App does not
 // cover it, (create) the caller cannot administer the account the App is installed on, or (setup) a

@@ -340,3 +340,27 @@ account (`66d4f93f7397f196544e9fe84c3557c2`). `local.r2_s3_endpoint` in
   `knowledge-base/project/plans/archive/`.
 
 No status change.
+
+### 2026-12-17 (#13199 P6): the CLA evidence archive bucket is cut over
+
+This takes effect at the merge of PR #14284 (conditioned on that merge, completion of the Strategy F1 live
+cutover, the pre-cutover `L6-4c` signer stop-gate, the bucket-wide 10-year R2 Lock Rule apply + live
+`probe-worm` verification, the 5-target negative `probe-scope`, the 4-step PII-minimized RFC 3161 provenance
+bridge `timestamps/migration-13199-p6/provenance.{jsonl,tsr}`, and the redacted receipt on #13199; void if
+unmerged). From the merge on, `soleur-cla-evidence` (`apps/cla-evidence/infra/`) is read and written on the
+Soleur Cloudflare account (`66d4f93f7397f196544e9fe84c3557c2`), `apps/cla-evidence/infra/variables.tf`
+validates against the legacy account ID, and `soleur/prd_cla` points at the Soleur R2 endpoint and
+single-bucket S3 API token (CTO rulings `P6-1`..`P6-7`, CLO rulings `L6-1`..`L6-5b`).
+
+- Both dead legacy `apps/cla-evidence/infra/iam.tf` tokens (`cla_evidence_object_write` and
+  `cla_evidence_state_write`) are retired from Terraform state via `removed { lifecycle { destroy = false } }`
+  (`Closes #14141`) and revoked on the legacy account during cutover.
+- Under Model B (`L6-3`), the legacy `soleur-cla-evidence` bucket stays frozen and WORM-locked on the legacy
+  account (legacy S3 pair revoked at T0) until a separate CLO-gated T+30 deletion issue runs.
+- `var.cf_r2_account_id`, `provider "cloudflare" { alias = "r2" }`, `check-cloudflare-token-drift.sh`, and
+  the `r2-legacy-endpoint-shrink.test.ts` shrink list stay pinned until P7 (cleanup).
+- Procedure and rollback: `knowledge-base/engineering/operations/runbooks/r2-soleur-account-move-13199.md`
+  (`## P6: the CLA evidence archive bucket`); plan archived in PR #14284 under
+  `knowledge-base/project/plans/archive/`.
+
+No status change.

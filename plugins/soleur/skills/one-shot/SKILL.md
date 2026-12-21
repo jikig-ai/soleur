@@ -264,6 +264,8 @@ terminal and files the issue instead. A re-invocation is a step *within* an arm,
 
    The `--search` flag scopes results to issues from this review session (the review skill's issue template includes `PR #<number>` in the body). If zero issues match, proceed immediately to Step 5.5.
 
+   Before spawning resolver agents for any matching issue that bypasses a guard, scanner, denylist, or security control, apply the constraint-first fix fork in `risk-tier-and-fix-rounds.md`: compare the structural constraint rewrite with incremental hardening before the first fix, and stop one-pattern-at-a-time scanner hardening after repeated sibling escapes. If the fork selects a structural rewrite or an operator/CTO residual ruling, implement that class path instead of dispatching spelling-only resolvers.
+
    For each matching issue (regardless of priority), spawn a parallel `soleur:engineering:workflow:pr-comment-resolver` agent — N issues = N agents, so `gate agent_rounds <N>` first and `incr agent_rounds <N>` after. Register each spawned seat via `bash "${CLAUDE_PLUGIN_ROOT}/scripts/seat-liveness.sh" init --run-dir ".soleur/runs/${RUN_ID:-default}" --seat "resolver-<num>" --writable true` and sweep/decide on completion (`seat-liveness.sh sweep` / `decide`, inspecting `git status --porcelain` before any 1x recovery; never blindly respawn over a dirty diff, ADR-332). Pass the issue body's `## Problem`, `## Proposed Fix`, and `Location:` fields as the agent's input. After all agents return, commit fixes and close each resolved issue:
 
    ```bash

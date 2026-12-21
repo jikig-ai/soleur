@@ -334,6 +334,7 @@ scripts/lint-orphan-test-suites	knowledge-base/legal/audits/2026-09-counsel-revi
 scripts/lint-orphan-test-suites	knowledge-base/legal/audits/2026-10-09-clo-ruling-arm-f-elevation-disposition.md
 scripts/lint-orphan-test-suites	knowledge-base/legal/audits/2026-10-12-8209-k1-nonmain-run-census-addendum.md
 scripts/lint-orphan-test-suites	knowledge-base/legal/audits/2026-10-counsel-review-9601.md
+scripts/lint-orphan-test-suites	knowledge-base/legal/audits/2026-12-counsel-review-13199-p6.md
 scripts/lint-orphan-test-suites	knowledge-base/legal/audits/2026-12-counsel-review-13559.md
 scripts/lint-orphan-test-suites	knowledge-base/legal/audits/2026-12-counsel-review-13634.md
 scripts/lint-orphan-test-suites	knowledge-base/legal/breach-register.md
@@ -361,6 +362,9 @@ scripts/rename-guard	knowledge-base/project/plans/archive
 scripts/rules-loader-stamp-probe	knowledge-base/project/plans/archive/20261013-041741-2026-07-28-chore-collapse-agents-change-class-sidecars-plan.md
 scripts/secret-scan-smoke-gate	knowledge-base
 scripts/secret-scan-smoke-gate	knowledge-base/engineering/operations
+scripts/sentry-events-dataset-pins	knowledge-base/engineering/architecture/decisions/ADR-119-luks-at-rest-for-the-live-workspaces-volume.md
+scripts/sentry-events-dataset-pins	knowledge-base/engineering/operations/runbooks/bastion-host.md
+scripts/sentry-events-dataset-pins	knowledge-base/marketing/distribution-content
 scripts/sentry-uptime-billing-12911	knowledge-base/engineering/architecture/decisions/ADR-207-repo-write-boundary-harm-partition.md
 scripts/sentry-uptime-billing-12911	knowledge-base/operations/expenses.md
 scripts/skill-security-scan-step-body	knowledge-base/engineering/security/skill-overrides

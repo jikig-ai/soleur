@@ -358,7 +358,7 @@ export async function mintInstallationToken(opts: {
     "GET /repos/{owner}/{repo}/installation",
     { owner: REPO_OWNER, repo: REPO_NAME },
   );
-  return generateInstallationToken(installation.id, {
+  return generateInstallationToken("ops", installation.id, {
     minRemainingMs: opts.tokenMinLifetimeMs,
     permissions: opts.permissions,
     repositories: opts.repositories,

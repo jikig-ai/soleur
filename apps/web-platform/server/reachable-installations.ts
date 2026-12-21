@@ -7,6 +7,9 @@ import {
 } from "@/server/github-app";
 import { reportSilentFallback } from "@/server/observability";
 import { COVERED_PROBE_STAGE } from "@/server/covered-probe";
+import type { AppKind } from "@/server/github/app-private-key";
+import { assertCustomerInstallationBound } from "@/server/github/customer-bindings";
+import { isInstallationNotBoundError } from "@/server/github/installation-errors";
 
 interface ServiceClientLike {
   from: (table: string) => unknown; // PostgREST chain
@@ -40,6 +43,7 @@ export type ReachableSet = {
 };
 
 export async function resolveReachableInstallationIdsDetailed(
+  kind: AppKind,
   service: ServiceClientLike,
   userId: string,
   login: string | null,
@@ -53,7 +57,7 @@ export async function resolveReachableInstallationIdsDetailed(
   // (a) login-matched install (personal account or GitHub-reported org member)
   if (login) {
     try {
-      const found = await findInstallationForLoginDetailed(login, signal);
+      const found = await findInstallationForLoginDetailed(kind, login, signal);
       if (found.installationId) ids.add(found.installationId);
       if (found.degraded) loginLookupDegraded = true;
     } catch (err) {
@@ -128,12 +132,13 @@ export async function resolveReachableInstallationIdsDetailed(
  * Returns a deduped number[] (may be empty -> caller surfaces "not installed").
  */
 export async function resolveReachableInstallationIds(
+  kind: AppKind,
   service: ServiceClientLike,
   userId: string,
   githubLogin: string | null,
 ): Promise<number[]> {
   return (
-    await resolveReachableInstallationIdsDetailed(service, userId, githubLogin)
+    await resolveReachableInstallationIdsDetailed(kind, service, userId, githubLogin)
   ).ids;
 }
 
@@ -148,6 +153,7 @@ export type IndeterminateStage =
 
 export type OwningInstallationOutcome =
   | { outcome: "owned"; installId: number }
+  | { outcome: "installation-not-bound" }
   | { outcome: "no-write" }
   | { outcome: "not-visible" }
   | { outcome: "indeterminate"; stage: IndeterminateStage };
@@ -160,6 +166,7 @@ type Reachability = "reachable" | "not-reachable" | "fault";
  * (case-insensitive login match), or a confirmed membership of its org.
  */
 async function checkFoundInstallationReachable(
+  kind: AppKind,
   reachable: ReachableSet,
   found: { installationId: number; account: { login: string; type: string } },
   callerLogin: string,
@@ -175,8 +182,9 @@ async function checkFoundInstallationReachable(
   if (account.type !== "Organization") return "not-reachable";
   let token: string;
   try {
-    token = await generateInstallationToken(found.installationId, { signal });
-  } catch {
+    token = await generateInstallationToken(kind, found.installationId, { signal });
+  } catch (err) {
+    if (isInstallationNotBoundError(err)) throw err;
     return "fault";
   }
   try {
@@ -223,7 +231,7 @@ async function checkFoundInstallationReachable(
  * The id returned in `owned` is the found installation's id — the id that was
  * authorized — never another id from the reachable set.
  */
-export async function resolveOwningInstallationForRepoDetailed(args: {
+export async function resolveOwningInstallationForRepoDetailed(kind: AppKind, args: {
   reachable: ReachableSet;
   owner: string;
   repo: string;
@@ -238,7 +246,7 @@ export async function resolveOwningInstallationForRepoDetailed(args: {
   }
   if (signal?.aborted) return deadline;
 
-  const lookup = await findRepoInstallation({ owner, repo, signal });
+  const lookup = await findRepoInstallation(kind, { owner, repo, signal });
   if (signal?.aborted) return deadline;
   switch (lookup.status) {
     case "not-found":
@@ -253,8 +261,24 @@ export async function resolveOwningInstallationForRepoDetailed(args: {
     }
   }
   if (lookup.suspended) return { outcome: "not-visible" };
+  if (kind === "customer") {
+    try {
+      await assertCustomerInstallationBound(lookup.installationId);
+    } catch (err) {
+      if (isInstallationNotBoundError(err)) {
+        return { outcome: "installation-not-bound" };
+      }
+      throw err;
+    }
+  }
 
-  const reach = await checkFoundInstallationReachable(reachable, lookup, callerLogin, signal);
+  let reach: Awaited<ReturnType<typeof checkFoundInstallationReachable>>;
+  try {
+    reach = await checkFoundInstallationReachable(kind, reachable, lookup, callerLogin, signal);
+  } catch (err) {
+    if (isInstallationNotBoundError(err)) return { outcome: "installation-not-bound" };
+    throw err;
+  }
   switch (reach) {
     case "reachable":
       if (signal?.aborted) return deadline;
@@ -271,13 +295,19 @@ export async function resolveOwningInstallationForRepoDetailed(args: {
     }
   }
 
-  const write = await checkCallerRepoWriteAccess({
-    installationId: lookup.installationId,
-    owner,
-    repo,
-    login: callerLogin,
-    signal,
-  });
+  let write: Awaited<ReturnType<typeof checkCallerRepoWriteAccess>>;
+  try {
+    write = await checkCallerRepoWriteAccess(kind, {
+      installationId: lookup.installationId,
+      owner,
+      repo,
+      login: callerLogin,
+      signal,
+    });
+  } catch (err) {
+    if (isInstallationNotBoundError(err)) return { outcome: "installation-not-bound" };
+    throw err;
+  }
   if (signal?.aborted) return deadline;
   switch (write) {
     case "write":

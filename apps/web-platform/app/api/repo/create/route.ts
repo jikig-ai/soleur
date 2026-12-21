@@ -13,13 +13,19 @@ import { resolveInstallationIdForWorkspace } from "@/server/resolve-installation
 import { resolveActiveWorkspace } from "@/server/workspace-resolver";
 import {
   REPO_ACCESS_CHECK_DEADLINE_MS,
+  customerBindingErrorCode,
   githubIdentityRequired,
   githubIdentityUnavailable,
+  installationNotBoundRefusal,
   repoAccessCheckUnavailable,
+  repoBindRateLimited,
+  repoBindRateLimitResponse,
   repoCreateDenied,
+  repoCreateUnavailable,
 } from "@/server/repo-connect-responses";
 import { reportSilentFallback } from "@/server/observability";
 import { verifiedUserId } from "@/server/request-auth";
+import { isInstallationNotBoundError } from "@/server/github/installation-errors";
 import logger from "@/server/logger";
 
 /**
@@ -42,6 +48,9 @@ export async function POST(request: Request) {
 
   if (!userId) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  }
+  if (repoBindRateLimited("create", userId)) {
+    return repoBindRateLimitResponse();
   }
 
   // #8211 quiet-window (review P2): creating the repo is the first half of a flow whose second half
@@ -126,14 +135,24 @@ export async function POST(request: Request) {
     return githubIdentityRequired({ route: "create", userId });
   }
 
+  if (await customerBindingErrorCode(installationId)) {
+    return installationNotBoundRefusal();
+  }
+
   // Can the caller connect what is created (F12)? Personal installation: the
   // caller is the account; organization installation: the caller is an active
   // org admin. Suspended or any other account type is denied.
-  const createCheck = await checkCallerCanCreateRepoUnder({
-    installationId,
-    callerLogin: identity.login,
-    signal: AbortSignal.timeout(REPO_ACCESS_CHECK_DEADLINE_MS),
-  });
+  let createCheck: Awaited<ReturnType<typeof checkCallerCanCreateRepoUnder>>;
+  try {
+    createCheck = await checkCallerCanCreateRepoUnder("customer", {
+      installationId,
+      callerLogin: identity.login,
+      signal: AbortSignal.timeout(REPO_ACCESS_CHECK_DEADLINE_MS),
+    });
+  } catch (err) {
+    if (isInstallationNotBoundError(err)) return installationNotBoundRefusal();
+    throw err;
+  }
   switch (createCheck.status) {
     case "allowed":
       break;
@@ -149,12 +168,14 @@ export async function POST(request: Request) {
 
   try {
     const result = await createRepo(
+      "customer",
       installationId,
       name,
       isPrivate,
     );
     return NextResponse.json(result);
   } catch (err) {
+    if (isInstallationNotBoundError(err)) return installationNotBoundRefusal();
     if (err instanceof GitHubApiError && (err.statusCode === 422 || err.statusCode === 403)) {
       const status = err.statusCode === 422 ? 409 : 403;
       logger.warn(
@@ -172,6 +193,7 @@ export async function POST(request: Request) {
           extra: { statusCode: 403, userId, repoName: name },
         });
       }
+      if (err.statusCode === 403) return repoCreateUnavailable();
       return NextResponse.json({ error: err.message }, { status });
     }
 

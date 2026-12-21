@@ -8,12 +8,18 @@ import {
   type Repo,
 } from "@/server/github-app";
 import { resolveReachableInstallationIds } from "@/server/reachable-installations";
+import { filterBoundInstallationIds } from "@/server/github/customer-bindings";
+import { isInstallationNotBoundError } from "@/server/github/installation-errors";
+import { INSTALLATION_NOT_BOUND_CODE } from "@/lib/repo-connect-codes";
 import { resolveGithubLogin } from "@/server/github-login";
 import { resolveInstallationIdForWorkspace } from "@/server/resolve-installation-id-for-workspace";
 import { verifiedUserId } from "@/server/request-auth";
 import {
+  customerBindingErrorCode,
   decideInstallationWriteForWorkspace,
   logRepoConnectRefusal,
+  repoBindRateLimited,
+  repoBindRateLimitResponse,
   reportRepoAccessIndeterminate,
 } from "@/server/repo-connect-responses";
 import logger from "@/server/logger";
@@ -31,7 +37,7 @@ async function aggregateReposForInstalls(
   const repos: Repo[] = [];
   for (const id of installationIds) {
     try {
-      const installRepos = await listInstallationRepos(id);
+      const installRepos = await listInstallationRepos("customer", id);
       for (const r of installRepos) {
         if (!seen.has(r.fullName)) {
           seen.add(r.fullName);
@@ -80,6 +86,9 @@ export async function POST(request: Request) {
   if (!userId) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
+  if (repoBindRateLimited("detect", userId)) {
+    return repoBindRateLimitResponse();
+  }
 
   const serviceClient = createServiceClient();
 
@@ -107,15 +116,22 @@ export async function POST(request: Request) {
   );
 
   if (storedInstallationId) {
+    if (await customerBindingErrorCode(storedInstallationId)) {
+      return NextResponse.json({
+        installed: false,
+        reason: INSTALLATION_NOT_BOUND_CODE,
+      });
+    }
     // A stored personal install does not preclude a separate workspace org
     // install — aggregate repos across the full reachable set so org-owned
     // repos appear here too.
-    const reachable = await resolveReachableInstallationIds(
+    const reachable = await resolveReachableInstallationIds("customer",
       serviceClient,
       userId,
       githubLogin,
     );
-    const repos = await aggregateReposForInstalls(reachable, userId);
+    const boundReachable = await filterBoundInstallationIds(reachable);
+    const repos = await aggregateReposForInstalls(boundReachable, userId);
     return NextResponse.json({ installed: true, repos });
   }
 
@@ -129,15 +145,22 @@ export async function POST(request: Request) {
   // Check for a login-matched PERSONAL install (own account or GitHub-reported
   // org member). This is the only install we persist on `users` (the unique
   // constraint forbids storing a membership-only install — ADR-044).
-  const personalInstallationId = await findInstallationForLogin(githubLogin);
+  const personalInstallationId = await findInstallationForLogin("customer", githubLogin);
 
   // `false` when the found installation was NOT written because the solo
   // workspace already has a repository it was not authorized for (G1).
   let bound: false | undefined;
 
   if (personalInstallationId) {
+    if (await customerBindingErrorCode(personalInstallationId)) {
+      return NextResponse.json({
+        installed: false,
+        reason: INSTALLATION_NOT_BOUND_CODE,
+      });
+    }
     // Verify ownership before storing.
     const verification = await verifyInstallationOwnership(
+      "customer",
       personalInstallationId,
       githubLogin,
     );
@@ -152,7 +175,10 @@ export async function POST(request: Request) {
       );
       return NextResponse.json({
         installed: false,
-        reason: "ownership_verification_failed",
+        reason:
+          verification.status === 403
+            ? INSTALLATION_NOT_BOUND_CODE
+            : "ownership_verification_failed",
       });
     }
 
@@ -190,15 +216,25 @@ export async function POST(request: Request) {
       case "no-repo": {
         // Conditional on repo_url still being NULL: a setup that binds a repo
         // between the read and this write must not be completed unchecked.
-        const { written } = await writeRepoColsToWorkspace(
-          serviceClient,
-          userId,
-          { github_installation_id: personalInstallationId },
-          { match: { repo_url: null } },
-        );
-        if (!written) {
-          bound = false;
-          break;
+        try {
+          const { written } = await writeRepoColsToWorkspace(
+            serviceClient,
+            userId,
+            { github_installation_id: personalInstallationId },
+            { match: { repo_url: null } },
+          );
+          if (!written) {
+            bound = false;
+            break;
+          }
+        } catch (writeErr) {
+          if (isInstallationNotBoundError(writeErr)) {
+            return NextResponse.json({
+              installed: false,
+              reason: INSTALLATION_NOT_BOUND_CODE,
+            });
+          }
+          throw writeErr;
         }
         logger.info(
           { userId, installationId: personalInstallationId, githubLogin },
@@ -207,17 +243,38 @@ export async function POST(request: Request) {
         break;
       }
       case "write": {
-        const { written } = await writeRepoColsToWorkspace(
-          serviceClient,
-          userId,
-          { github_installation_id: personalInstallationId },
-          { match: { repo_url: decision.repoUrl } },
-        );
-        if (!written) bound = false;
+        try {
+          const { written } = await writeRepoColsToWorkspace(
+            serviceClient,
+            userId,
+            { github_installation_id: personalInstallationId },
+            { match: { repo_url: decision.repoUrl } },
+          );
+          if (!written) bound = false;
+        } catch (writeErr) {
+          if (isInstallationNotBoundError(writeErr)) {
+            return NextResponse.json({
+              installed: false,
+              reason: INSTALLATION_NOT_BOUND_CODE,
+            });
+          }
+          throw writeErr;
+        }
         break;
       }
       case "refuse":
         logRepoConnectRefusal({ route: "detect", outcome: decision.outcome, userId });
+        if (
+          decision.outcome === "installation-not-bound" ||
+          decision.outcome === "no-write" ||
+          decision.outcome === "not-visible" ||
+          decision.outcome === "other-installation"
+        ) {
+          return NextResponse.json({
+            installed: false,
+            reason: INSTALLATION_NOT_BOUND_CODE,
+          });
+        }
         bound = false;
         break;
       case "indeterminate":
@@ -234,7 +291,7 @@ export async function POST(request: Request) {
   // Aggregate repos across the full reachable set (personal + org-membership
   // installs), so an org-owned repo (org login != user login) appears on the
   // first call — no double-connect.
-  const reachable = await resolveReachableInstallationIds(
+  const reachable = await resolveReachableInstallationIds("customer",
     serviceClient,
     userId,
     githubLogin,
@@ -246,7 +303,15 @@ export async function POST(request: Request) {
     return NextResponse.json({ installed: false, reason: "not_installed" });
   }
 
-  const repos = await aggregateReposForInstalls(reachable, userId);
+  const boundReachable = await filterBoundInstallationIds(reachable);
+  if (boundReachable.length === 0) {
+    return NextResponse.json({
+      installed: false,
+      reason: INSTALLATION_NOT_BOUND_CODE,
+    });
+  }
+
+  const repos = await aggregateReposForInstalls(boundReachable, userId);
   return NextResponse.json({
     installed: true,
     repos,

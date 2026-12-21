@@ -20,7 +20,7 @@
 # fresh-host-boot-trail.sh reads it in production. The org subdomain remains this
 # script's default because it is the repo's convention, not because de. 404s.
 #
-# HOST-SCOPED DISCOVER READS (#7481). Two additional modes, so the git-data rung-2
+# HOST-SCOPED ORGANIZATION-EVENT READS (#7481). Two additional modes, so the git-data rung-2
 # capture route gains a SECOND channel without standing up another reader OF THIS
 # ENDPOINT FAMILY. Scoped deliberately: the repo holds ~23 direct Sentry Web API call
 # sites overall (a runtime TS reader in server/inngest, two inline workflow readers, and
@@ -31,7 +31,7 @@
 #   scripts/sentry-issue.sh --host-events <host_name> [--stage <stage>] [--start ISO --end ISO | --stats-period 90d]
 #   scripts/sentry-issue.sh --liveness <host_name_to_EXCLUDE> [--stats-period 90d]
 #
-# WHY DISCOVER AND NOT /projects/<org>/<proj>/events/. The plan specified the project
+# WHY THE ORGANIZATION EVENTS ENDPOINT AND NOT /projects/<org>/<proj>/events/. The plan specified the project
 # events endpoint. Measured 2026-09-02, it is wrong twice over:
 #   - SENTRY_ISSUE_RO_TOKEN ([event:read, org:read]) gets HTTP 403 there. Only the
 #     broader SENTRY_AUTH_TOKEN reads it, and this route prints into a PUBLIC Actions
@@ -130,7 +130,7 @@ while [[ $# -gt 0 ]]; do
     --start) WIN_START="${2:-}"; shift 2 || shift ;;
     --end) WIN_END="${2:-}"; shift 2 || shift ;;
     --stats-period) STATS_PERIOD="${2:-}"; shift 2 || shift ;;
-    --redact) REDACT=1; shift ;;   # honoured in every mode; see the discover 200-branch
+    --redact) REDACT=1; shift ;;   # honoured in every mode; see the organization-events 200-branch
     --) shift ;;
     -*) echo "unknown flag: $1" >&2; exit 64 ;;
     *) ISSUE_ID="$1"; shift ;;
@@ -239,11 +239,11 @@ if ! _bearer_ok "$TOKEN"; then
 fi
 
 # URL allowlist — read endpoints only, both event:read, built from the fixed method
-# GET with no request body. The discover modes use the PINNED org, never $ORG.
+# GET with no request body. The organization-events modes use the PINNED org, never $ORG.
 # The issue / latest-event modes interpolate HOST and ORG into a Bearer-carrying request, and both
 # are env-overridable (and `prd_terraform` exports SENTRY_API_HOST). Pin each against the live
 # literal and refuse anything else BEFORE any curl runs: a redirected HOST sends the credential to
-# an attacker-chosen origin. The discover modes use PINNED_* and ignore HOST/ORG, so an env
+# an attacker-chosen origin. The organization-events modes use PINNED_* and ignore HOST/ORG, so an env
 # override there stays harmless and is NOT refused (scripts/sentry-issue-discover.test.sh pins that).
 if [[ "$MODE" == "issue" || "$MODE" == "latest-event" || "$MODE" == "tag-values" ]]; then
   case "$HOST" in
@@ -267,9 +267,9 @@ else
   URL="https://${HOST}${PATH_PART}"
 fi
 
-# ── the discover modes (#7481) ──────────────────────────────────────────────────
+# ── the organization-events modes (#7481) ──────────────────────────────────────────────────
 if [[ "$MODE" == "host-events" || "$MODE" == "liveness" ]]; then
-  QARGS=(--data-urlencode "project=${PINNED_PROJECT_ID}")
+  QARGS=(--data-urlencode "dataset=errors" --data-urlencode "project=${PINNED_PROJECT_ID}")
   if [[ -n "$WIN_START" ]]; then
     QARGS+=(--data-urlencode "start=${WIN_START}" --data-urlencode "end=${WIN_END}")
   else
@@ -345,7 +345,7 @@ if [[ "$MODE" == "host-events" || "$MODE" == "liveness" ]]; then
       # never the first thing trusted: a 200 whose body is HTML (a CDN or captive-portal
       # interstitial) or an error object must read as unusable, not as "zero events".
       if ! printf '%s' "$BODY" | jq -e 'type == "object" and ((.data | type) == "array")' >/dev/null 2>&1; then
-        echo "ERROR: Sentry returned HTTP 200 for ${PATH_PART} but the body is not a discover result object with a .data array. The read did NOT run; this is NOT an 'emitted nothing' result." >&2
+        echo "ERROR: Sentry returned HTTP 200 for ${PATH_PART} but the body is not an organization-events result object with a .data array. The read did NOT run; this is NOT an 'emitted nothing' result." >&2
         printf '%s\n' "$BODY" | head -c 400 >&2; echo >&2
         exit 1
       fi
@@ -362,10 +362,10 @@ if [[ "$MODE" == "host-events" || "$MODE" == "liveness" ]]; then
       fi
       exit 0 ;;
     401)
-      echo "ERROR: 401 from Sentry (discover). A 401 is a token-SCOPE / membership signal, not proof the org is unowned (ADR-031 glossary). DETERMINISTIC: identical on every attempt — do NOT retry. Verify SENTRY_ISSUE_RO_TOKEN's org-membership scope for '${PINNED_ORG}'." >&2
+      echo "ERROR: 401 from Sentry (organization-events). A 401 is a token-SCOPE / membership signal, not proof the org is unowned (ADR-031 glossary). DETERMINISTIC: identical on every attempt — do NOT retry. Verify SENTRY_ISSUE_RO_TOKEN's org-membership scope for '${PINNED_ORG}'." >&2
       exit 77 ;;
     403)
-      echo "ERROR: 403 from Sentry (discover) — the token lacks the scope for /organizations/${PINNED_ORG}/events/. Use SENTRY_ISSUE_RO_TOKEN ([event:read, org:read]). NOTE: SENTRY_AUTH_TOKEN also reads this endpoint (measured 200, 2026-09-03) — RO is required here for artifact-hygiene reasons, not capability ones, so a 403 means the token lacks org membership or the scope, not that you picked the wrong one of two working tokens. DETERMINISTIC: identical on every attempt — do NOT retry." >&2
+      echo "ERROR: 403 from Sentry (organization-events) — the token lacks the scope for /organizations/${PINNED_ORG}/events/. Use SENTRY_ISSUE_RO_TOKEN ([event:read, org:read]). NOTE: SENTRY_AUTH_TOKEN also reads this endpoint (measured 200, 2026-09-03) — RO is required here for artifact-hygiene reasons, not capability ones, so a 403 means the token lacks org membership or the scope, not that you picked the wrong one of two working tokens. DETERMINISTIC: identical on every attempt — do NOT retry." >&2
       exit 78 ;;
     *)
       echo "ERROR: Sentry GET ${PATH_PART} returned HTTP ${CODE}." >&2

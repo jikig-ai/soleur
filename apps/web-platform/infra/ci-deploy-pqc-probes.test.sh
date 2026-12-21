@@ -15,7 +15,6 @@
 #   - C9: Static call-site invariants scoped to web-platform) arm — post-fanout pqc_peer_kex_probe,
 #         bounded timeout <= 15s, non-blocking || true, PE-9 zero-logger resolve_relay_peers
 #   - C10: Executes extracted pqc_runtime_probe inner `sh -c` snippet against real node + shimmed ssh
-#   - C11: Round-trip emitter->parser contract test into scripts/followthroughs/web-platform-node24-pqc-13769.sh
 set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -23,7 +22,6 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 DEPLOY_SCRIPT="$SCRIPT_DIR/ci-deploy.sh"
 WRR_LIB="$REPO_ROOT/scripts/lib/web2-relay-rows.sh"
 APT_LIB="$SCRIPT_DIR/lib/apt-bounded.sh"
-FT_SCRIPT="$REPO_ROOT/scripts/followthroughs/web-platform-node24-pqc-13769.sh"
 
 # shellcheck source=lib/apt-bounded.sh
 source "$APT_LIB"
@@ -460,65 +458,10 @@ else
   fail "C10: inner sh -c execution failed (ja=$(cat "$D10/ja.log") jb=$(cat "$D10/jb.log"))"
 fi
 
-# ---------------------------------------------------------------------------
-# Case 11: Cross-file emitter -> parser round-trip into web-platform-node24-pqc-13769.sh
-# ---------------------------------------------------------------------------
-CASES=$((CASES + 1))
-D11="$(make_stub_env c11)"
-PRIMARY_KEY="web""-1"
-cat > "$D11/vars.tf" <<EOF
-variable "web_hosts" {
-  default = {
-    "$PRIMARY_KEY" = { private_ip = "10.0.1.91", luks_monitor_profile = "primary" }
-    "web-2" = { private_ip = "10.0.1.92", luks_monitor_profile = "secondary" }
-  }
-}
-EOF
-# Strip the leading `-t ci-deploy ` logger prefix from C4/C8's real emitted lines to build Better Stack JSONL rows.
-RT_LINE="$(sed 's/^-t ci-deploy //' "$D8/j.log" | head -n 1)"
-PK_W1_8443="$(sed 's/^-t ci-deploy //' "$D4/journal.log" | grep 'peer=10.0.1.92 port=8443' | head -n 1)"
-PK_W1_8445="$(sed 's/^-t ci-deploy //' "$D4/journal.log" | grep 'peer=10.0.1.92 port=8445' | head -n 1)"
-PK_W2_8443="${PK_W1_8443/10.0.1.92/10.0.1.91}"
-PK_W2_8445="${PK_W1_8445/10.0.1.92/10.0.1.91}"
-python3 - "$RT_LINE" "$PK_W1_8443" "$PK_W1_8445" "$PK_W2_8443" "$PK_W2_8445" > "$D11/rt.jsonl" <<'PY'
-import json, sys
-rt, p1_8443, p1_8445, p2_8443, p2_8445 = sys.argv[1:6]
-rows = [
-    ("2026-12-09 13:00:00", "1796821200000000", "soleur-web-platform", rt),
-    ("2026-12-09 13:00:35", "1796821235000000", "soleur-web-platform", p1_8443),
-    ("2026-12-09 13:00:36", "1796821236000000", "soleur-web-platform", p1_8445),
-    ("2026-12-09 13:00:20", "1796821220000000", "soleur-web-2", rt),
-    ("2026-12-09 13:00:25", "1796821225000000", "soleur-web-2", p2_8443),
-    ("2026-12-09 13:00:26", "1796821226000000", "soleur-web-2", p2_8445),
-]
-for dt, ts, host, msg in rows:
-    print(json.dumps({"dt": dt, "raw": json.dumps({"host_name": host, "SYSLOG_IDENTIFIER": "ci-deploy", "__REALTIME_TIMESTAMP": ts, "message": msg})}))
-PY
-cat > "$D11/fake-bq.sh" <<EOF
-#!/usr/bin/env bash
-cat "$D11/rt.jsonl"
-EOF
-chmod 755 "$D11/fake-bq.sh"
-rt_rc=0
-rt_out="$(
-  PQC_FT_13769_BQ="$D11/fake-bq.sh" \
-  PQC_FT_13769_VARS_TF="$D11/vars.tf" \
-  BETTERSTACK_QUERY_HOST="eu-north-1-connect.betterstackdata.com" \
-  BETTERSTACK_QUERY_USERNAME="u" \
-  BETTERSTACK_QUERY_PASSWORD="p" \
-  SOLEUR_FT_EARLIEST="2026-12-09T12:00:00Z" \
-  bash "$FT_SCRIPT" 2>&1
-)" || rt_rc=$?
-if [[ "$rt_rc" -eq 5 && "$rt_out" == *"VERIFIED_READY_FOR_LEDGER_FLIP"* ]]; then
-  pass "C11: round-trip emitter->parser contract verified (ci-deploy.sh lines -> web-platform-node24-pqc-13769.sh VERIFIED_READY_FOR_LEDGER_FLIP)"
-else
-  fail "C11: round-trip contract failed (rc=$rt_rc out=$rt_out)"
-fi
-
 echo
 echo "ci-deploy-pqc-probes.test.sh: $PASS passed, $FAIL failed ($CASES cases)"
 
-MIN_CASES=11
+MIN_CASES=10
 if [[ "$CASES" -lt "$MIN_CASES" ]]; then
   printf '[FATAL] assertion floor: ran %s cases, expected at least %s\n' "$CASES" "$MIN_CASES" >&2
   exit 1

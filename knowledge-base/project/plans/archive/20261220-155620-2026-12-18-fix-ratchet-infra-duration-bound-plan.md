@@ -278,7 +278,7 @@ Row eligibility (`floor`/`estimate`) is pinned by the existing `a3-floor` row; t
 - [x] Bound receipts and `member_line` keep their existing shapes, explicit `PREPUSH_LANE_*` behavior and the `COND_TIMEOUT` ceiling are unchanged, and no new or raised timeout override is introduced.
 - [x] Every new assertion has a Guard 1 mutation row that drives it RED, the timeout-shim dispatch has a positive control, and `MIN_ASSERTED` plus its derivation comment increase by the exact added count.
 - [x] ADR-242 records the declared-table contract in this PR; no duration table, host Doppler call site, cloud-init template, Terraform file, or production dispatch changes.
-- [ ] The complete lane suite, changed-file syntax checks, the affected-test gate, and CI's required `test` check pass on the pushed head; PR #14407 carries its own Review-Evidence.
+- [x] The complete lane suite, changed-file syntax checks, the affected-test gate, and CI's required `test` check pass on the pushed head; PR #14407 carries its own Review-Evidence. (Evidence, ticked post-merge 2026-12-20, all at head 91e308e3ce: CI `test` = required `test` job success in run 50643037946 (https://github.com/jikig-ai/soleur/actions/runs/50643037946/job/156278020716); lane suite = that run's shard `test-scripts (9/12)` (https://github.com/jikig-ai/soleur/actions/runs/50643037946/job/156267534146) runner verdict "[ok] scripts/pre-push-ratchet-lane (112370ms)"; syntax checks = post-merge `bash -n` rc=0 on both changed .sh files; affected-test gate owned by CI at 91e308e3ce; Review-Evidence = https://github.com/jikig-ai/soleur/pull/14407#issuecomment-7889127493. Earlier run 50642236552 on the same head failed only because the draft PR skipped its test legs.)
 
 ## Domain Review
 

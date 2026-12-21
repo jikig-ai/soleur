@@ -92,7 +92,7 @@ describe("generateInstallationToken — least-privilege scope", () => {
     const id = uniqueId();
     mockFetch.mockResolvedValueOnce(okTokenResponse("ghs_broad"));
 
-    const token = await generateInstallationToken(id);
+    const token = await generateInstallationToken("ops", id);
 
     expect(token).toBe("ghs_broad");
     expect(mockFetch).toHaveBeenCalledTimes(1);
@@ -103,7 +103,7 @@ describe("generateInstallationToken — least-privilege scope", () => {
     const id = uniqueId();
     mockFetch.mockResolvedValueOnce(okTokenResponse("ghs_narrow"));
 
-    const token = await generateInstallationToken(id, {
+    const token = await generateInstallationToken("ops", id, {
       permissions: { contents: "write", issues: "write", pull_requests: "write" },
       repositories: ["soleur"],
     });
@@ -120,8 +120,8 @@ describe("generateInstallationToken — least-privilege scope", () => {
     mockFetch.mockResolvedValueOnce(okTokenResponse("ghs_broad"));
     mockFetch.mockResolvedValueOnce(okTokenResponse("ghs_narrow"));
 
-    const broad = await generateInstallationToken(id); // caches under bare id
-    const narrow = await generateInstallationToken(id, {
+    const broad = await generateInstallationToken("ops", id); // caches under bare id
+    const narrow = await generateInstallationToken("ops", id, {
       permissions: { contents: "write", issues: "write", pull_requests: "write" },
       repositories: ["soleur"],
     });
@@ -142,11 +142,11 @@ describe("generateInstallationToken — least-privilege scope", () => {
     mockFetch.mockResolvedValueOnce(okTokenResponse("ghs_narrow"));
     mockFetch.mockResolvedValueOnce(okTokenResponse("ghs_broad"));
 
-    const narrow = await generateInstallationToken(id, {
+    const narrow = await generateInstallationToken("ops", id, {
       permissions: { contents: "write", issues: "write", pull_requests: "write" },
       repositories: ["soleur"],
     });
-    const broad = await generateInstallationToken(id);
+    const broad = await generateInstallationToken("ops", id);
 
     expect(narrow).toBe("ghs_narrow");
     expect(broad).toBe("ghs_broad");
@@ -162,8 +162,8 @@ describe("generateInstallationToken — least-privilege scope", () => {
       permissions: { contents: "write", issues: "write", pull_requests: "write" },
       repositories: ["soleur"],
     };
-    const first = await generateInstallationToken(id, scope);
-    const second = await generateInstallationToken(id, scope);
+    const first = await generateInstallationToken("ops", id, scope);
+    const second = await generateInstallationToken("ops", id, scope);
 
     expect(first).toBe("ghs_narrow");
     expect(second).toBe("ghs_narrow");

@@ -165,7 +165,7 @@ build_template() {
   fg "$TPL_WORK" init -q -b main || return 1
   local f
   for f in \
-    apps/web-platform/infra/keep.tf apps/cla-evidence/infra/keep.tf infra/github/keep.tf apps/web-platform/infra/sentry/keep.tf \
+    apps/web-platform/infra/keep.tf apps/cla-evidence/infra/keep.tf infra/github/keep.tf apps/web-platform/infra/sentry/keep.tf infra/rundevoo-run/keep.tf \
     apps/web-platform/server/keep.ts apps/web-platform/server/dsar-export.ts apps/web-platform/server/agent-env.ts \
     apps/web-platform/app/api/account/export/keep.ts apps/web-platform/Dockerfile \
     plugins/soleur/docs/keep.md plugins/soleur/skills/gdpr-gate/references/keep.md \
@@ -1030,9 +1030,10 @@ STEP_MANIFEST='infra-dirs	infra-validation.yml	detect-changes	dirs
 ci-filter	ci.yml	detect-changes	filter
 ci-canary	ci.yml	guards-advisory	trigger-canary
 ci-propagation	ci.yml	guards-advisory	trigger-propagation
-sentry-filter	apply-sentry-infra.yml	detect-changes	filter
+sentry-filter	apply-sentry-infra.yml	sentry-destroy-required	filter
+rundevoo-filter	apply-rundevoo-infra.yml	rundevoo-destroy-required	filter
 tenant-filter	tenant-integration.yml	detect-changes	filter
-vendor-filter	vendor-pin-verify.yml	detect-changes	filter
+vendor-filter	vendor-pin-verify.yml	vendor-pin-required	filter
 legal-lockstep	pr-quality-guards.yml	quality-guards	enforce-legal-lockstep
 cgate-changed	pr-quality-guards.yml	quality-advisory	constraint-gates-changed
 ss-files-pr	secret-scan.yml	secret-guards	lint-fixture-files-pr
@@ -1041,7 +1042,7 @@ ss-lint	secret-scan.yml	secret-guards	lint-fixture-content
 live-verify-gate	web-platform-release.yml	live-verify	gate
 swm	pr-quality-guards.yml	quality-advisory	stray-worktree-marker-block
 detect-wt	pr-quality-guards.yml	detect	f'
-STEP_FLOOR=15
+STEP_FLOOR=16
 EXTRACTED=0
 
 extract_steps() {
@@ -1244,7 +1245,7 @@ apply_scn() { # <scn> <prefix> <keep>
   esac
 }
 
-ALLROOTS='["apps/cla-evidence/infra","apps/web-platform/infra","infra/github"]'
+ALLROOTS='["apps/cla-evidence/infra","apps/web-platform/infra","infra/github","infra/rundevoo-run"]'
 
 # A flag step: key arm flag on off prefix keep failmode(err|closed|value:<v>)
 flag_step_rows() {
@@ -1774,7 +1775,7 @@ section_steps() {
   new_row || { fail "steps: could not build a row"; return; }
   commit_row
   local k
-  for k in infra-dirs ci-filter ci-canary ci-propagation sentry-filter tenant-filter vendor-filter legal-lockstep cgate-changed ss-files-pr ss-files-nonpr ss-lint live-verify-gate swm detect-wt; do
+  for k in infra-dirs ci-filter ci-canary ci-propagation sentry-filter rundevoo-filter tenant-filter vendor-filter legal-lockstep cgate-changed ss-files-pr ss-files-nonpr ss-lint live-verify-gate swm detect-wt; do
     if [ ! -f "$STEP_DIR/$k.env" ]; then
       fail "$k: no extracted .env file (the step was not extracted)"
     elif grep -q . "$STEP_DIR/$k.env"; then
@@ -1798,6 +1799,7 @@ section_steps() {
   infra_extra_rows push
   flag_step_rows ci-filter pr docs true false plugins/soleur/docs plugins/soleur/docs/keep.md value:true
   flag_step_rows sentry-filter pr sentry true false apps/web-platform/infra/sentry apps/web-platform/infra/sentry/keep.tf err
+  flag_step_rows rundevoo-filter pr rundevoo true false infra/rundevoo-run infra/rundevoo-run/keep.tf err
   flag_step_rows tenant-filter pr tenant true false apps/web-platform/server apps/web-platform/server/keep.ts err
   flag_step_rows vendor-filter pr vendor true false plugins/soleur/skills/gdpr-gate/references plugins/soleur/skills/gdpr-gate/references/keep.md err
   flag_step_rows cgate-changed pr changed true false apps/web-platform/infra apps/web-platform/infra/keep.tf closed
