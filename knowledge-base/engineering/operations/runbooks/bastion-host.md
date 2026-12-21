@@ -607,6 +607,8 @@ gh run view <id> --log | grep -m1 'SOLEUR_JUMP_REHEARSAL v=1 via=web-2 verdict='
 bash scripts/jump-flip-preflight.sh --record-arm <id>   # read-only: the JB_ARM_RUN line J-b2 appends to jump-flip-evidence.md
 ```
 
+A `--act jb2-merge` run's `connector_census` line reads against the two-holder table in "The tunnel connector" below.
+
 Done is `SOLEUR_JUMP_REHEARSAL v=1 via=web-2 verdict=PASS reason=ok hops=3 targets=3 ok=3`; `ok` counts the targets.
 One line per stage comes before it, in order: `stage=via-entry`, `stage=via-web-2`, `stage=jump`, then
 `stage=<target> banner=<b> hostkey=<h>` for web-1, web-2 and git-data. The run prints no `SOLEUR_JUMP_DIAL` line, so a
@@ -753,6 +755,34 @@ naming the verdict. Rehearse with `plan_only=true` (the guard runs in the plan s
 
 After any of these refusals the run summary's "next dispatch" line repeats the refused replace: do not copy it until
 the remedy holds. Design: the ADR-327 addendum and `tests/scripts/lib/bastion-host-replace-gate.sh`'s F8 header.
+
+**The preflight census (`jump-flip-preflight.sh`, two holders).** With committed holders {bastion, web-2}, the
+`connector_census` item of `--act jb2-merge` attributes both live connectors: the bastion's by its latest identity event
+for the current READY bastion server, web-2's by elimination (ADR-289 Addendum 2026-12-21). It is read-only, and every
+line below makes the verdict `STOP`. Run the preflight again after the remedy; never override a line.
+
+| Evidence | Result | Meaning | Remedy |
+|---|---|---|---|
+| `live=<n> expected=2 holders=bastion,web-2` | bad | A connector is missing or extra; the line does not say which holder's | Hold for the owner (no agent remedy): attach the line's `client_ids` and `opened_at` to the hold |
+| `name more than one web host` / `want bastion,web-2` | bad | The committed holders on `main` are not {bastion, web-2} | Hold for the owner: the committed set changes only through a reviewed PR to `tunnel_connector_holders` and the lock |
+| `connector rows unreadable` | unverified | The tunnel-connections answer did not parse into connector rows | Run the preflight again; if it repeats, read the census ("Reading the census" above) |
+| `client_ids not distinct` | unverified | Two live entries share one id (Cloudflare API anomaly) | Run the preflight again |
+| `bastion_replace_not_ready run=<id>` | bad | The latest bastion replace did not report READY | "Recovering a failed replace" above |
+| `bastion server id unread: <reason>` | unverified | The READY run or its server line did not read; `Better Stack query credentials not in the environment` means the run had no Better Stack query credentials | Run under the header's `doppler run` line; any other reason: run again, and if it repeats, hold for the owner |
+| `SENTRY_ISSUE_RO_TOKEN not in the environment` | unverified | The identity read has no credential | Run under the header's `doppler run --only-secrets` line, which names it; if it is set there, Doppler `prd_terraform` lacks it: hold for the owner |
+| `identity reader refused` | unverified | xtrace or allexport was on after the guard lib loaded | Run without `-x`; if it repeats, the guard lib turned on allexport: take it to the owner |
+| `identity reader unavailable` | unverified | `tests/scripts/lib/bastion-host-replace-gate.sh` or its `_bhrg_cg_sent_id` is missing in the checkout | Update the checkout to `main` |
+| `bastion identity read failed cause=<word>` | unverified | The Sentry read failed | `http_000`: no egress to Sentry; on a host that needs a proxy, run from a host with direct egress (the reader strips proxy settings). `http_401` / `http_403`: the token is invalid or lacks scope: hold for the owner. `page_full`: 100 or more identity events in 48 h, so the bastion's connector is restarting repeatedly: read the two `--stage` rows below, then take it to the owner. `SENTRY_ACTIONS_RO_TOKEN_unbound`, `bearer_curl_unloaded`, `mktemp_failed`, `server_id_malformed`, `event_projection_failed`, another `http_<code>` or `unknown`: run again; if it repeats, hold for the owner |
+| `identity reader output malformed` / `bastion identity event time unreadable` | unverified | The reader's answer did not parse | Run again; if it repeats, the guard lib changed: take it to the owner |
+| `bastion_no_identity_48h` | bad | The bastion sent no connector id in 48 h | `scripts/sentry-issue.sh --host-events soleur-bastion --stage tunnel_connector_start` and `--stage tunnel_connector_id`; a warning row names the failure; no row: take it to the owner |
+| `bastion_identity_stale` | bad | A live connector started after the bastion's last send | The later connector may be the web host's after a restart, with the bastion's connector down: first read the two `--stage` rows below (a warning row: take it to the owner). No warning row: wait for the bastion's daily send (up to 25 h), then run again |
+| `bastion_sent_id_not_live` | bad | The bastion's latest id is not live, and no live connector started after it | The bastion's connector is down: read the same two `--stage` rows, then take it to the owner |
+
+An `ok` line prints `bastion=<id8>` and `web2_by_elimination=<id8>` with both `opened_at` times. The second id is
+assumed, not proven: a foreign connector holding the tunnel token, or a second bastion connector, would read the same
+(the accepted residuals). Before asking for the go: if `web2_opened_at` is less than 24 hours before the run, hold
+for the owner and name both times, because a connector that opened recently is the case the residual cannot rule out.
+Otherwise ask for the go.
 
 ## First-boot window
 
