@@ -11,32 +11,32 @@ rulings: `decision-challenges.md` in this directory (Q1-Q4, R1-R6).
 
 ## Phase 1 — Retire the probe (commit A)
 
-- [ ] 1.1 `git rm scripts/followthroughs/overcap-suites-14159.sh scripts/followthroughs/overcap-suites-14159.test.sh`.
-- [ ] 1.2 Delete the two-line `# #14159: post-merge 5-run…` comment and its `run_suite "scripts/overcap-suites-14159"`
+- [x] 1.1 `git rm scripts/followthroughs/overcap-suites-14159.sh scripts/followthroughs/overcap-suites-14159.test.sh`.
+- [x] 1.2 Delete the two-line `# #14159: post-merge 5-run…` comment and its `run_suite "scripts/overcap-suites-14159"`
   line from `scripts/test-all.sh`. Nothing else changes.
-- [ ] 1.3 Run `python3 scripts/regenerate-shard-manifest.py --incremental --write`. The output must show
+- [x] 1.3 Run `python3 scripts/regenerate-shard-manifest.py --incremental --write`. The output must show
   `0 moved, 0 new, 1 no longer registered` and `-1 stale row(s)`. On anything else, stop.
-- [ ] 1.4 Commit A.
+- [x] 1.4 Commit A.
 
 ## Phase 2 — Re-price, exemptions, 9323 re-pin (commit B; never push a half-done head)
 
-- [ ] 2.1 Measure in scratch. Download each of the newest 5 artifact-bearing green merge_group runs once
+- [x] 2.1 Measure in scratch. Download each of the newest 5 artifact-bearing green merge_group runs once
   (`-p 'suite-timings-scripts-*'`). Run the light and `--group heavy` generators into
   `$WORK/fresh{,-heavy}.tsv`, always with `--manifest` pointing at a scratch copy. Print the per-run values
   for the 4 labels. Stop on a row that is not `measured`, has fewer than 3 non-zero runs, or is over
   600000 ms.
-- [ ] 2.2 Edit the ms field of the 3 light rows and the 1 heavy row. Run 4 `diff`s against the generator
+- [x] 2.2 Edit the ms field of the 3 light rows and the 1 heavy row. Run 4 `diff`s against the generator
   rows; each must print nothing.
-- [ ] 2.3 Run the scratch drift gate for both tables (copy the legs files first, use `--baseline-durations`
+- [x] 2.3 Run the scratch drift gate for both tables (copy the legs files first, use `--baseline-durations`
   set to the merge-base). Expected: exit 0 and `0 moved`. Any violation means stop; never `--allow-growth`.
-- [ ] 2.4 Refresh the in-tree headers (`--incremental --durations <table> --write`; heavy with `--group heavy`).
+- [x] 2.4 Refresh the in-tree headers (`--incremental --durations <table> --write`; heavy with `--group heavy`).
   Expected: `already in parity — untouched` and `0 moved`. Heavy legs: 3 header lines change. Light legs:
   byte-identical.
-- [ ] 2.5 Delete the 4 `tracked in #14159` rows from `scripts/suite-weight-exemptions.tsv`.
-- [ ] 2.6 9323. Check `b+c+d >= 1200000` ms first; if it is under, stop and ask the CTO. Get the new values
+- [x] 2.5 Delete the 4 `tracked in #14159` rows from `scripts/suite-weight-exemptions.tsv`.
+- [x] 2.6 9323. Check `b+c+d >= 1200000` ms first; if it is under, stop and ask the CTO. Get the new values
   by running the probe on the m11 and dx fixtures, or by the probe's own formula. Re-pin `:360` and `:373`,
   make the prose at `:79`, `:142`, `:155`, `:361` and `:366` number-free, then run the grep sweep.
-- [ ] 2.7 Commit B. The message carries the run ids, per-run values, the 4 empty diffs, the step-3 and
+- [x] 2.7 Commit B. The message carries the run ids, per-run values, the 4 empty diffs, the step-3 and
   step-4 stdout, and the b+c+d value.
 
 ## Phase 3 — Verify and ship
