@@ -471,7 +471,7 @@ sentry_count() { # <query> -> SC_VAL = the count, or returns 1 with SC_ERR = a v
   SC_VAL="" SC_ERR=""
   code="$(bc_curl git-data-rehearsal-evidence 'Authorization:Bearer :SENTRY_ISSUE_RO_TOKEN' -- -sS --max-time 30 -G \
     -o "$body" -w '%{http_code}' \
-    --data-urlencode "project=${SENTRY_PROJECT_ID}" --data-urlencode "start=${S_START}" --data-urlencode "end=${S_END}" \
+    --data-urlencode "dataset=errors" --data-urlencode "project=${SENTRY_PROJECT_ID}" --data-urlencode "start=${S_START}" --data-urlencode "end=${S_END}" \
     --data-urlencode "field=count()" --data-urlencode "query=$1" \
     "https://${SENTRY_HOST}/api/0/organizations/${SENTRY_ORG}/events/")" || code=000
   case "$code" in

@@ -181,7 +181,7 @@ fi
 # within the newest 10.
 QUERY='feature:"cron-content-publisher" "DISCORD_BLOG_WEBHOOK_URL unset in publisher env"'
 QUERY_ENC=$(printf '%s' "$QUERY" | jq -sRr @uri)
-URL="https://${API_HOST}/api/0/organizations/${ORG}/events/?query=${QUERY_ENC}&statsPeriod=30d&per_page=10&field=title&field=timestamp&sort=-timestamp"
+URL="https://${API_HOST}/api/0/organizations/${ORG}/events/?dataset=errors&query=${QUERY_ENC}&statsPeriod=30d&per_page=10&field=title&field=timestamp&sort=-timestamp"
 # Re-assert the pin on the assembled URL: the bearer must never leave it.
 case "$URL" in
   "https://de.sentry.io/api/0/organizations/jikigai-eu/"*) ;;

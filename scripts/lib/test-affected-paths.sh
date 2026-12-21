@@ -1985,9 +1985,19 @@ AFFECTED_TESTS_HOOKS_INCIDENTS_PATHS=(
 # scripts/sentry-issue-discover — derived edges could not reach its subject; declared from the
 # repo paths its suite file names.
 AFFECTED_SCRIPTS_SENTRY_ISSUE_DISCOVER_PATHS=(
+  "scripts/lib/sentry-curl-argv-contract.py"
   "scripts/lib/test-affected-paths.sh"
   "scripts/sentry-issue-discover.test.sh"
   "scripts/sentry-issue.sh"
+)
+
+# scripts/anthropic-admin-key-6297 — the test reaches the shared curl argv oracle through a
+# computed ../lib path, so declare the runtime dependency instead of relying on token derivation.
+AFFECTED_SCRIPTS_ANTHROPIC_ADMIN_KEY_6297_PATHS=(
+  "scripts/followthroughs/anthropic-admin-key-6297.sh"
+  "scripts/followthroughs/anthropic-admin-key-6297.test.sh"
+  "scripts/lib/sentry-curl-argv-contract.py"
+  "scripts/lib/test-affected-paths.sh"
 )
 
 # scripts/orphan-process-reaper-mutations — declared in scripts/lib/test-relevance-paths.sh since
@@ -6273,5 +6283,35 @@ AFFECTED_SCRIPTS_DECOMPOSE_CHECK_LATENCY_14041_PATHS=(
   "scripts/decompose-check-latency-14041.test.sh"
   "scripts/required-checks.txt"
   "scripts/required-check-wallclock-bounds.tsv"
+  "scripts/lib/test-affected-paths.sh"
+)
+
+# scripts/sentry-events-dataset-pins (#14247) — the static suite's verdict is a fixed
+# multi-file constructor census, so neither its self-edge nor a single name-stem edge can
+# reach the callers whose organization /events/ URLs it pins. Keep this list aligned with
+# the manifest in scripts/sentry-events-dataset-pins.test.sh.
+AFFECTED_SCRIPTS_SENTRY_EVENTS_DATASET_PINS_PATHS=(
+  "scripts/sentry-events-dataset-pins.test.sh"
+  "scripts/lib/sentry-events-dataset-scan.py"
+  "apps/web-platform/infra/scripts/fresh-host-boot-trail.sh"
+  "scripts/sentry-issue.sh"
+  "scripts/rotate-sentry-actions-ro-token.sh"
+  "scripts/followthroughs/ac10-workspace-reconcile-sentry-4246.sh"
+  "scripts/followthroughs/ac8-founder-ambiguous-soak-5673.sh"
+  "scripts/followthroughs/accounted-beacon-live-6462.sh"
+  "scripts/followthroughs/anthropic-admin-key-6297.sh"
+  "scripts/followthroughs/cron-machinery-soak-9272.sh"
+  "scripts/followthroughs/discord-blog-webhook-fallback.sh"
+  "scripts/followthroughs/egress-enforce-probe-11361.sh"
+  "scripts/followthroughs/git-data-rehearsal-evidence.sh"
+  "scripts/followthroughs/kb-semantic-oom-soak-13311.sh"
+  "scripts/followthroughs/phase3-ga-soak-5274.sh"
+  "scripts/followthroughs/reconcile-ff-only-sentry-4977.sh"
+  "scripts/followthroughs/workspaces-luks-soak-6604.sh"
+  "scripts/followthroughs/zot-soak-6122.sh"
+  "scripts/followthroughs/cwv-field-rum-9178.sh"
+  "scripts/followthroughs/dashboard-cold-tiers-8978.sh"
+  "scripts/followthroughs/dispatch-recovery-sweeper-11211.sh"
+  "tests/scripts/lib/bastion-host-replace-gate.sh"
   "scripts/lib/test-affected-paths.sh"
 )

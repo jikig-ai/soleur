@@ -6464,8 +6464,6 @@ if want_scripts; then
   # #13706: exit-code harness for the live-verify runner-pin probe (0 on a pinned RESULT: PASS, else 2; never 1;
   # a strict gh stub refuses any argv the probe is not specified to send). Registered explicitly (orphan-suite class above).
   run_suite "scripts/live-verify-runner-pin-13706" bash scripts/followthroughs/live-verify-runner-pin-13706.test.sh
-  # #14159: post-merge 5-run merge_group verification probe for the 4 over-cap suites.
-  run_suite "scripts/overcap-suites-14159" bash scripts/followthroughs/overcap-suites-14159.test.sh
   # #12008: exit-code harness for the host kernel cadence probe (notify-only; exits 2, 3 or 5, never 0 or 1).
   # Registered explicitly (orphan-suite class above); an unknown row read as within-cadence would turn the
   # tracker's all-clear into a false assurance about host patching.
@@ -6818,6 +6816,10 @@ if want_scripts; then
   # transaction rows carry measurements.{lcp,fcp,cls,inp,ttfb}. Explicit
   # run_suite — scripts/followthroughs/ is covered by no glob here.
   run_suite "scripts/cwv-field-rum-9178" bash scripts/followthroughs/cwv-field-rum-9178.test.sh
+  # #14247 Sentry organization events dataset migration pins. Both suites are explicit:
+  # neither scripts/*.test.sh nor scripts/followthroughs/*.test.sh is auto-discovered here.
+  run_suite "scripts/sentry-events-dataset-pins" bash scripts/sentry-events-dataset-pins.test.sh
+  run_suite "scripts/dashboard-cold-tiers-8978" bash scripts/followthroughs/dashboard-cold-tiers-8978.test.sh
   # #8743: exit-code harness for the web-2 plugin-seed (fchmodat2) soak probe.
   # Registered explicitly — scripts/followthroughs/*.test.sh is not in SUITE_GLOBS,
   # and this probe's exit 0 auto-closes the tracker. The load-bearing arms are the

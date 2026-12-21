@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
+import MarkdownIt from "markdown-it";
 
 // ---------------------------------------------------------------------------
 // Guard 3 (ADR-267, #9399): three-way parity pin —
@@ -20,6 +21,9 @@ const WORKFLOW = read("skills/review/workflows/review.workflow.js");
 const SCRIPT = read("skills/review/scripts/fix-round-seats.sh");
 const PREFLIGHT = read("skills/preflight/SKILL.md");
 const GDPR_SKILL = read("skills/gdpr-gate/SKILL.md");
+const PLAN_SKILL = read("skills/plan/SKILL.md");
+const SECURITY_SENTINEL = read("agents/engineering/review/security-sentinel.md");
+const ONE_SHOT = read("skills/one-shot/SKILL.md");
 
 const TIERS = ["none", "single-user incident", "aggregate pattern"];
 
@@ -418,6 +422,270 @@ describe("CI-red reduced round parity (D5)", () => {
           "`--max-escalations 2` (the ratchet keeps a higher armed cap), so the cap is armed and shown.",
       ),
       "one-shot Step 0d arms the default cap",
+    ).toBe(1);
+  });
+});
+
+describe("constraint-first remediation contract", () => {
+  // Tokenize HTML instead of reviving the incomplete-sanitization regex removed by
+  // fb7f9ca044. Unique operative token source maps bound each section across every
+  // mapped line; non-comment raw HTML omits only its containing block, and inline
+  // HTML-comment/code spans are masked by MarkdownIt's own inline rules while
+  // preserving source line numbers. Residual: negation in a SEPARATE paragraph is
+  // not interpreted as semantics by this pin.
+  type SpanMeta = { rawSpan?: [number, number] };
+  type InlineRuleEntry = {
+    name: string;
+    fn: (state: { pos: number; tokens: Array<{ type: string; meta: unknown }> }, silent: boolean) => boolean;
+  };
+  const markdown = new MarkdownIt({ html: true });
+  const inlineRules = (markdown.inline.ruler as unknown as { __rules__?: InlineRuleEntry[] }).__rules__;
+  if (!Array.isArray(inlineRules)) {
+    throw new Error("markdown-it inline ruler rules unavailable for span tracking");
+  }
+  for (const ruleName of ["backticks", "html_inline"] as const) {
+    const entry = inlineRules.find((rule) => rule.name === ruleName);
+    if (!entry) throw new Error(`missing markdown-it inline rule: ${ruleName}`);
+    const orig = entry.fn;
+    markdown.inline.ruler.at(ruleName, (state, silent) => {
+      const start = state.pos;
+      const before = state.tokens.length;
+      const ok = orig(state as Parameters<typeof orig>[0], silent);
+      if (ok && !silent) {
+        for (let idx = before; idx < state.tokens.length; idx++) {
+          const tok = state.tokens[idx];
+          if (tok && (tok.type === "code_inline" || tok.type === "html_inline")) {
+            const prevMeta = (tok.meta && typeof tok.meta === "object" ? tok.meta : {}) as SpanMeta;
+            tok.meta = { ...prevMeta, rawSpan: [start, state.pos] as [number, number] };
+          }
+        }
+      }
+      return ok;
+    });
+  }
+  const normalize = (text: string) => text.replace(/\s+/g, " ").trim();
+  const operativeBlocks = (source: string): string[] => {
+    const blocks: string[] = [];
+    for (const token of markdown.parse(source, {})) {
+      if (token.type !== "inline") continue;
+      let content = token.content;
+      let excluded = false;
+      for (const child of token.children ?? []) {
+        if (child.type !== "html_inline") continue;
+        if (child.content.startsWith("<!--") && child.content.endsWith("-->")) {
+          content = content.split(child.content).join("");
+        } else {
+          excluded = true;
+          break;
+        }
+      }
+      if (excluded) continue;
+      const normalized = normalize(content);
+      if (normalized) blocks.push(normalized);
+    }
+    return blocks;
+  };
+  const markerLine = (source: string, marker: string): number => {
+    const wanted = marker.trim();
+    const tokens = markdown.parse(source, {});
+    const matchedLines = new Set<number>();
+    for (let i = 0; i < tokens.length; i++) {
+      const token = tokens[i];
+      if (!token || token.type !== "inline" || !token.map) continue;
+      const [mapStart, mapEnd] = token.map;
+      const spans: Array<{ start: number; end: number; mask: "" | "\u0000" }> = [];
+      let excluded = false;
+      for (const child of token.children ?? []) {
+        if (child.type === "html_inline") {
+          if (child.content.startsWith("<!--") && child.content.endsWith("-->")) {
+            const rawSpan = (child.meta as SpanMeta | null | undefined)?.rawSpan;
+            if (!rawSpan) throw new Error("missing rawSpan on html_inline comment");
+            spans.push({ start: rawSpan[0], end: rawSpan[1], mask: "" });
+          } else {
+            excluded = true;
+            break;
+          }
+        } else if (child.type === "code_inline") {
+          const rawSpan = (child.meta as SpanMeta | null | undefined)?.rawSpan;
+          if (!rawSpan) throw new Error("missing rawSpan on code_inline");
+          spans.push({ start: rawSpan[0], end: rawSpan[1], mask: "\u0000" });
+        }
+      }
+      if (excluded) continue;
+      spans.sort((a, b) => a.start - b.start);
+      let masked = "";
+      let cursor = 0;
+      for (const span of spans) {
+        if (span.start < cursor) continue;
+        masked += token.content.slice(cursor, span.start);
+        masked += token.content.slice(span.start, span.end).replace(/[^\n]/g, span.mask);
+        cursor = span.end;
+      }
+      masked += token.content.slice(cursor);
+      const prev = tokens[i - 1];
+      const headingPrefix = prev?.type === "heading_open" && prev.markup.startsWith("#") ? `${prev.markup} ` : "";
+      const maskedLines = masked.split("\n");
+      for (let k = 0; k < maskedLines.length; k++) {
+        const lineNum = mapStart + k;
+        if (lineNum >= mapEnd) break;
+        const line = ((k === 0 ? headingPrefix : "") + (maskedLines[k] ?? "")).trim();
+        if (line === wanted || (line.startsWith(wanted) && /\s/.test(line[wanted.length] ?? ""))) {
+          matchedLines.add(lineNum);
+        }
+      }
+    }
+    const matches = [...matchedLines].sort((a, b) => a - b);
+    if (matches.length !== 1) {
+      throw new Error(
+        `expected one operative section marker ${marker}, found ${matches.length} (lines: ${matches.join(", ") || "none"})`,
+      );
+    }
+    const [line] = matches;
+    if (line === undefined) throw new Error(`unreadable operative section marker ${marker}`);
+    return line;
+  };
+  const between = (source: string, start: string, end: string) => {
+    const lines = source.split(/\r?\n/);
+    const startLine = markerLine(source, start);
+    const endLine = markerLine(source, end);
+    if (endLine <= startLine) {
+      throw new Error(`section markers out of order: ${start} (line ${startLine}) / ${end} (line ${endLine})`);
+    }
+    return lines.slice(startLine, endLine).join("\n");
+  };
+  const count = (hay: string, needle: string) => {
+    const expected = normalize(needle);
+    return operativeBlocks(hay).filter((block) => block === expected).length;
+  };
+  const expectPinnedOnce = (hay: string, needle: string, label: string) => {
+    expect(count(hay, needle), label).toBe(1);
+  };
+
+  test("plan requires the structural-constraint fork before scanner hardening", () => {
+    const paragraph =
+      "**Constraint-first remediation fork (mandatory for general-grammar, credential, or egress guards).** " +
+      "Before widening a lexical scanner/denylist, compare incremental scanner hardening with a structural constraint rewrite. " +
+      "Candidates: a runtime constructor/validator, credential-owning wrapper, or narrowed fail-closed grammar. " +
+      "Record the choice in the contract or class ledger. Scanner hardening must justify structural impossibility/disproportionality, " +
+      "name residuals, and state the stop rule. It does not authorize later instance hardening; the review-time stop rule governs remediation. " +
+      "Lexically scanning an ever-larger subset of shell, SQL, curl, or another general grammar is the exception, not the default.";
+    expectPinnedOnce(
+      between(PLAN_SKILL, "### 2.12. Guard Contract Gate", "### 3. SpecFlow Analysis"),
+      paragraph,
+      "plan pins the complete structural-comparison paragraph",
+    );
+  });
+
+  test("fix rounds require a class ledger before the first fix", () => {
+    const paragraph =
+      "When a finding bypasses a guard, scanner, denylist, or security control and plausibly has sibling arms, the lead MUST write a small class ledger before dispatching the fix. " +
+      "The ledger is the entry decision for the `class=` line required below, not a replacement for it. It names the property being enforced, " +
+      "the assembly/chokepoint the property really covers, at least one structural constraint rewrite (shared runtime constructor/validator, " +
+      "credential-owning wrapper, typed/pinned artifact, or narrowed accepted grammar), the incremental scanner-hardening alternative, the chosen path, " +
+      "the residual channels accepted by that choice, and the family plus round count. A family is one enforcement property plus one bypass mechanism class; " +
+      "its round count increments when a review round reports a new in-contract ordinary bypass in that family. Prefer the structural rewrite when it is feasible; " +
+      "instance hardening is justified only when the structural option is impossible or materially disproportionate, and the ledger must say why. " +
+      "After a second sibling escape in the same family, stop adding one-pattern-at-a-time scanner rules: the next fix is the structural rewrite or an explicit operator/CTO ruling accepting the residual. " +
+      "An operator/CTO ruling resolves the finding only when the contract or test header is narrowed so the accepted residual is outside the property claimed for this PR and a tracking issue is linked; " +
+      "otherwise a residual that bypasses the property this PR adds remains blocking. Record the ledger in the fix-round summary and the feature decision artifacts " +
+      "so the verification seat reviews the class decision rather than only the first repro.";
+    expectPinnedOnce(
+      between(REF, "### Constraint-first fix fork (before the first fix)", "## Briefing fix agents and seats"),
+      paragraph,
+      "fix-round reference pins the complete class-ledger and stop-rule paragraph",
+    );
+  });
+
+  test("review and orchestration surfaces point at the same fork", () => {
+    const oneShotParagraph =
+      "Before spawning resolver agents for any matching issue that bypasses a guard, scanner, denylist, or security control, " +
+      "apply the constraint-first fix fork in `risk-tier-and-fix-rounds.md`: compare the structural constraint rewrite with incremental hardening " +
+      "before the first fix, and stop one-pattern-at-a-time scanner hardening after repeated sibling escapes. If the fork selects a structural rewrite " +
+      "or an operator/CTO residual ruling, implement that class path instead of dispatching spelling-only resolvers.";
+    expectPinnedOnce(
+      between(ONE_SHOT, "**Steps 3-8: Implementation, Review, and Ship**", "5.5. **Claude:**"),
+      oneShotParagraph,
+      "one-shot pins the complete pre-resolver structural-comparison paragraph",
+    );
+
+    const sentinelBullet =
+      "[ ] **Guard/scanner bypasses are reported as a family, not only as the first repro.** For each bypass of a guard, scanner, denylist, or credential/egress control, name the sibling arms you checked, the structural chokepoint that would enforce the property once (runtime constructor/validator, credential-owning wrapper, typed/pinned artifact, or narrowed accepted grammar), and whether the proposed remediation is class closure or instance hardening. " +
+      "Verify the remediation ledger carries the `class=<rule> round=<n> class-fix=<landed|not> run-time-binding=<yes|no — evidence|n/a>` line, the family plus round count, the chosen path, and the residual boundary required by `risk-tier-and-fix-rounds.md`. " +
+      "After repeated sibling escapes in the same family, continued spelling-only scanner hardening without a structural rewrite or an explicit operator/CTO ruling plus a narrowed contract is a P1 finding. " +
+      "Instance hardening without that structural comparison is incomplete review evidence.";
+    expectPinnedOnce(
+      between(SECURITY_SENTINEL, "## Security Requirements Checklist", "## Post-Quantum Cryptography & Crypto-Agility Checklist"),
+      sentinelBullet,
+      "security-sentinel pins the whole guard/scanner family checklist bullet",
+    );
+  });
+
+  test("operative pin controls reject content and section decoys", () => {
+    const needle = "The plan requires a structural rewrite.";
+    const start = "### 2.12. Guard Contract Gate";
+    const end = "### 3. SpecFlow Analysis";
+    const paraStart = "**Steps 3-8: Implementation, Review, and Ship**";
+    const paraEnd = "5.5. **Claude:**";
+    expect(count(`<!-- ${needle} -->`, needle), "comment-only decoy").toBe(0);
+    expect(count(`Rejected: ${needle}`, needle), "rejected-prefix decoy").toBe(0);
+    expect(count(`${needle} Except for legacy callers.`, needle), "appended-exception decoy").toBe(0);
+    expect(count(`<code>${needle}</code>`, needle), "raw-HTML code decoy").toBe(0);
+    expect(count(`<del>${needle}</del>`, needle), "raw-HTML deleted decoy").toBe(0);
+    expect(count(`\`${needle}\``, needle), "Markdown code-span decoy").toBe(0);
+    expect(count(needle, needle), "positive control").toBe(1);
+    expect(
+      count("The plan <!-- synthesized note --> requires a structural rewrite.", needle),
+      "inline-comment removal positive control",
+    ).toBe(1);
+
+    const commentMarkers = `<!--\n${start}\n${needle}\n${end}\n-->\n\n${start}\n\nRejected: ${needle}\n\n${end}`;
+    expect(count(between(commentMarkers, start, end), needle), "comment-embedded section markers").toBe(0);
+    const fencedMarkers = `\`\`\`\n${start}\n${needle}\n${end}\n\`\`\`\n\n${start}\n\nRejected: ${needle}\n\n${end}`;
+    expect(count(between(fencedMarkers, start, end), needle), "fenced-code section markers").toBe(0);
+    expect(() => between(`${start}\n${start}\n${end}`, start, end), "duplicate operative start").toThrow();
+    expect(() => between(`${start}\n${end}\n${end}`, start, end), "duplicate operative end").toThrow();
+    expect(
+      () => between(`${paraStart}\n${paraStart}\n\n${needle}\n\n${paraEnd}`, paraStart, paraEnd),
+      "duplicate multiline operative start in one inline token",
+    ).toThrow();
+    expect(
+      () => between(`${paraStart}\n\n${needle}\n\n${paraEnd} a\n${paraEnd} b`, paraStart, paraEnd),
+      "duplicate multiline operative end in one inline token",
+    ).toThrow();
+    expect(
+      count(between(`Lead-in line\n${paraStart}\n\n${needle}\n\n${paraEnd} done`, paraStart, paraEnd), needle),
+      "continuation-line operative start positive control",
+    ).toBe(1);
+    const multilineCommentDecoy = `Lead-in <!--\n${paraStart}\n-->\n\n${paraStart}\n\n${needle}\n\n${paraEnd} done`;
+    expect(
+      count(between(multilineCommentDecoy, paraStart, paraEnd), needle),
+      "multiline inline HTML-comment decoy ignored beside real operative start",
+    ).toBe(1);
+    expect(
+      () => between(`Lead-in <!--\n${paraStart}\n-->\n\n${needle}\n\n${paraEnd} done`, paraStart, paraEnd),
+      "multiline inline HTML-comment cannot supply a missing start marker",
+    ).toThrow();
+    const multilineCodeDecoy = `Lead-in \`code\n${paraStart}\nend\`\n\n${paraStart}\n\n${needle}\n\n${paraEnd} done`;
+    expect(
+      count(between(multilineCodeDecoy, paraStart, paraEnd), needle),
+      "multiline inline code-span decoy ignored beside real operative start",
+    ).toBe(1);
+    expect(
+      () => between(`Lead-in \`code\n${paraStart}\nend\`\n\n${needle}\n\n${paraEnd} done`, paraStart, paraEnd),
+      "multiline inline code-span cannot supply a missing start marker",
+    ).toThrow();
+    const multilineHtmlDecoy = `Lead-in <code>\n${paraStart}\n</code>\n\n${paraStart}\n\n${needle}\n\n${paraEnd} done`;
+    expect(
+      count(between(multilineHtmlDecoy, paraStart, paraEnd), needle),
+      "multiline raw-HTML tag decoy ignored beside real operative start",
+    ).toBe(1);
+    expect(
+      () => between(`Lead-in <span\ntitle="\n${paraStart}\n">x</span>\n\n${needle}\n\n${paraEnd} done`, paraStart, paraEnd),
+      "multiline raw-HTML attribute cannot supply a missing start marker",
+    ).toThrow();
+    expect(
+      count(between(`${start}\n\n${needle}\n\n${end}`, start, end), needle),
+      "operative section positive control",
     ).toBe(1);
   });
 });
