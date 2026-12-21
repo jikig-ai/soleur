@@ -1996,7 +1996,7 @@ crow "R5 the latest replace did not report READY and no SENTRY_ISSUE_RO_TOKEN" b
 crow "R6 the guard lib turns on allexport" unverified "identity reader refused: xtrace or allexport on after loading the guard lib" 0 \
   m_lib "set -a; _bhrg_cg_sent_id() { printf '%s\\n' '$CB 1796893200'; }"
 crow "R7 must-PASS the guard lib marks SENTRY_ACTIONS_RO_TOKEN for export; the reader's child does not see it" ok "$CENSUS2_OK" 0 \
-  m_lib "export SENTRY_ACTIONS_RO_TOKEN; _bhrg_cg_sent_id() { if env | grep -q '^SENTRY_ACTIONS_RO_TOKEN='; then echo LEAK; else printf '%s\\n' '$CB 1796893200'; fi; }"
+  m_lib "export SENTRY_ACTIONS_RO_TOKEN; _bhrg_cg_sent_id() { if grep -q '^SENTRY_ACTIONS_RO_TOKEN=' < <(env); then echo LEAK; else printf '%s\\n' '$CB 1796893200'; fi; }"
 crow "P1 must-PASS non-canonical (bastion first, lock comments, connectors listed bastion-second)" ok "$CENSUS2_OK" 1 \
   eval 'm_two_vtf 2 "[\"bastion\", \"web-2\"]"; m_cf_lock "$(printf "# fixture lock\n# holders: bastion and web-2\ntunnel_connector_holders 2")"; cf_two "$CC" 2026-12-10T07:00:00Z "$CB" 2026-12-10T08:00:00Z'
 crow "P2 must-PASS the J-log read fails after READY (READY_RUN, not LIVE_ST)" ok "$CENSUS2_OK" 1 \
