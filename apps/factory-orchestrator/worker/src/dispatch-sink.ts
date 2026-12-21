@@ -11,7 +11,8 @@
  * 4. 9-field directional `worker-to-runner` HMAC-SHA256 + `±300s` skew + module-scoped nonce replay (`401`)
  * 5. Unconditional `soleur-op-key` validation + closed-allowlist `assertMinimalOrchestratorPayload()` + canonical `opKey`/`executionEpoch` parity (`400`/`422`)
  * 6. Synthetic staging tenant allowlist (`403` on non-synthetic tenant prior to Gate 3 `L1a` sign-off)
- * 7. Returns HTTP 202 Accepted (`cache-control: no-store`) for valid Gate 2 staging dispatches
+ * 7. Returns HTTP 202 Accepted (`cache-control: no-store`) for valid Gate 2 staging dispatches,
+ *    signed with direction `runner-to-worker-response` over `{ status: 202, opKey, ... }` (ADR-352 T5)
  */
 
 import {
@@ -27,7 +28,12 @@ import {
   type TelemetrySink,
 } from "./contracts.ts";
 import { createDefaultSentrySink } from "./telemetry.ts";
-import { BoundedNonceStore, verifyCanonicalHmacHeader } from "./workflow.ts";
+import {
+  BoundedNonceStore,
+  signCanonicalHmacResponse,
+  verifyCanonicalHmacHeader,
+} from "../../contract/canonical-hmac.ts";
+import { WIRE_HEADERS, buildSignedResponseBody } from "../../contract/runner-wire.ts";
 
 const BASE64URL_SEGMENT_RE = /^[A-Za-z0-9_-]+$/;
 const MAX_ACCESS_JWT_BYTES = 8 * 1024;
@@ -254,19 +260,19 @@ function buildDispatchSinkHandler(
         return jsonResponse({ reason: read.reason }, 413);
       }
 
-      const opKey = request.headers.get("soleur-op-key") ?? "";
-      const headerEpoch = request.headers.get("x-soleur-execution-epoch") ?? "";
+      const opKey = request.headers.get(WIRE_HEADERS.opKey) ?? "";
+      const headerEpoch = request.headers.get(WIRE_HEADERS.executionEpoch) ?? "";
       const auth = await verifyCanonicalHmacHeader({
         secret: hmacSecret,
         direction: "worker-to-runner",
         method: "POST",
         path: url.pathname,
-        timestampSec: request.headers.get("x-soleur-timestamp") ?? "",
-        nonce: request.headers.get("x-soleur-nonce") ?? "",
+        timestampSec: request.headers.get(WIRE_HEADERS.timestamp) ?? "",
+        nonce: request.headers.get(WIRE_HEADERS.nonce) ?? "",
         opKey,
         executionEpoch: headerEpoch,
         bodyBytes: read.bytes,
-        signatureHex: request.headers.get("x-soleur-signature") ?? "",
+        signatureHex: request.headers.get(WIRE_HEADERS.signature) ?? "",
         nowMs: currentNowMs,
         nonceStore,
       });
@@ -336,15 +342,34 @@ function buildDispatchSinkHandler(
         return jsonResponse({ reason: "synthetic_tenant_required" }, 403);
       }
 
-      return jsonResponse(
-        {
-          accepted: true,
-          surface: "factory-dispatch-sink-staging",
-          runId: cleanPayload.runId,
-          opKey: expectedOpKey,
+      // T5: the 202 is signed like the runner's, so the Worker verifies one wire in both modes.
+      const signedBody = buildSignedResponseBody(202, expectedOpKey, {
+        accepted: true,
+        surface: "factory-dispatch-sink-staging",
+        runId: cleanPayload.runId,
+      });
+      const responseTimestampSec = String(Math.floor(currentNowMs / 1000));
+      const responseSignature = await signCanonicalHmacResponse({
+        secret: hmacSecret,
+        request: {
+          method: "POST",
+          path: url.pathname,
+          nonce: request.headers.get(WIRE_HEADERS.nonce) ?? "",
+          opKey,
+          executionEpoch: headerEpoch,
         },
-        202,
-      );
+        timestampSec: responseTimestampSec,
+        bodyBytes: signedBody.bytes,
+      });
+      return new Response(signedBody.text, {
+        status: 202,
+        headers: {
+          "content-type": "application/json",
+          "cache-control": "no-store",
+          [WIRE_HEADERS.timestamp]: responseTimestampSec,
+          [WIRE_HEADERS.signature]: responseSignature,
+        },
+      });
     },
   };
 }

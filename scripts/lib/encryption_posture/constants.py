@@ -230,6 +230,20 @@ SOLEUR_ENDPOINT_ALLOWED_KEYS = frozenset(SOLEUR_ENDPOINT_REQUIRED_KEYS) | {
 
 
 KEY_CHAIN_FIELDS = ("consumer", "token", "secret", "password")
+# CTO ruling F25 (#14326): the second key_chain shape, for a count-gated binding whose host read token
+# is minted outside Terraform by a wrapper script. Chosen by the binding shape, never by this claim.
+WRAPPER_CUSTODY = "wrapper-minted"
+WRAPPER_KEY_CHAIN_FIELDS = (
+    "consumer",
+    "custody",
+    "token_variable",
+    "template_keys",
+    "secret",
+    "password",
+    "mint_script",
+    "wrapper",
+)
+TEMPLATE_KEYS_FIELDS = ("volume", "token")
 
 
 EXCEPTION_ALLOWED_KEYS = frozenset(

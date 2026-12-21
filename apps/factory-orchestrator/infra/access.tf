@@ -1,7 +1,7 @@
 # Dedicated staging Cloudflare Access service token, policy, and application for
-# `dispatch-staging.soleur.ai`, plus isolated Doppler config (`dev_factory_staging`).
+# `dispatch-staging.soleur.ai`, plus the staging Doppler branch config (`dev_factory_staging`).
 #
-# Strictly isolated from the production web-platform deploy trio (`deploy.soleur.ai`,
+# Separate from the production web-platform deploy trio (`deploy.soleur.ai`,
 # ADR-241 / CTO Ruling T4). Zero edits to `apps/web-platform/infra/tunnel.tf`.
 
 resource "cloudflare_zero_trust_access_service_token" "factory_staging_dispatch" {
@@ -48,8 +48,11 @@ resource "cloudflare_zero_trust_access_application" "factory_staging_dispatch" {
   ]
 }
 
-# Isolated staging Doppler config under the `dev` environment so staging Factory
-# Orchestrator secrets never collide with `prd` or `prd_terraform`.
+# Staging Doppler branch config under the `dev` environment so staging Factory
+# Orchestrator secrets never collide with `prd` or `prd_terraform`. As a branch config it
+# inherits every soleur/dev secret (CTO ruling T10). That is acceptable because no machine
+# token is minted for it and only Terraform reads it; main.test.sh asserts this root declares no
+# doppler_service_token.
 # `project = "soleur"` is pinned as a literal (never a variable) so the Tier-B
 # D11 census (`test-infra-privileged-tier-census.sh` G7c/G7k) statically proves
 # no resource targets the narrow privileged projects.

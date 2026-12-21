@@ -286,4 +286,36 @@ assert_eq '["apps/keyward/infra","apps/web-platform/infra"]' \
   "infra + worker diff → apps/keyward/infra once, sorted with the other root"
 echo ""
 
+# --- TS22-TS23: the factory-runner digest append (#14326) — a Dockerfile-only diff validates
+# apps/factory-orchestrator/infra, whose main.test.sh pins runner_base_image_digest to the Dockerfile's node:24
+# digest (T2 parity). These rows run the SHIPPED append block on detect_infra_dirs' output.
+FO_BLOCK=$(awk '/^          if grep -qxF .apps\/web-platform\/Dockerfile./{f=1} f{print} f&&/^          fi$/{exit}' \
+  "$REPO_ROOT/.github/workflows/infra-validation.yml" | sed -E 's/^          //')
+assert_contains "$FO_BLOCK" 'DIRS=$(printf '"'"'%s'"'"' "$DIRS" | jq -c '"'"'. + ["apps/factory-orchestrator/infra"] | unique'"'"')' \
+  "extracted the shipped factory-orchestrator append block"
+FO_SCRIPT="$FIX_PLAN/fo-block.sh"
+printf '%s\nprintf '"'"'%%s'"'"' "$DIRS"\n' "$FO_BLOCK" > "$FO_SCRIPT"
+fo_dirs() {
+  local changed="$1" dirs
+  dirs=$(printf '%s\n' "$changed" | detect_infra_dirs)
+  CHANGED="$changed" DIRS="$dirs" bash -e "$FO_SCRIPT"
+}
+
+echo "TS22: Dockerfile-only diff (apps/web-platform/Dockerfile) → [apps/factory-orchestrator/infra]"
+assert_eq '[]' "$(printf '%s\n' "apps/web-platform/Dockerfile" | detect_infra_dirs)" \
+  "the generic infra filter alone yields [] (why the append exists)"
+assert_eq '["apps/factory-orchestrator/infra"]' "$(fo_dirs "apps/web-platform/Dockerfile")" \
+  "Dockerfile-only diff validates apps/factory-orchestrator/infra"
+assert_eq "1" "$(grep -cF '"$RCS_REPO_ROOT/apps/web-platform/Dockerfile"' "$REPO_ROOT/apps/factory-orchestrator/infra/tests/runner-closed-sets.sh" || true)" \
+  "the parity check that justifies the append reads apps/web-platform/Dockerfile"
+echo ""
+
+echo "TS23: factory append controls — a look-alike path adds nothing; mixed diff dedups"
+assert_eq '[]' "$(fo_dirs "apps/web-platform/Dockerfile.dev")" "apps/web-platform/Dockerfile.dev → []"
+assert_eq '[]' "$(fo_dirs "apps/other/apps/web-platform/Dockerfile")" "a nested look-alike path → []"
+assert_eq '["apps/factory-orchestrator/infra","apps/web-platform/infra"]' \
+  "$(fo_dirs "$(printf '%s\n' "apps/factory-orchestrator/infra/main.tf" "apps/web-platform/Dockerfile" "apps/web-platform/infra/a.tf")")" \
+  "infra + Dockerfile diff → apps/factory-orchestrator/infra once, sorted with the other root"
+echo ""
+
 print_results

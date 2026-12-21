@@ -5767,6 +5767,8 @@ AFFECTED_SCRIPTS_LINT_ENCRYPTION_POSTURE_PATHS=(
   "apps/factory-orchestrator/worker/src/runner-tunnel-bridge.ts"
   "apps/factory-orchestrator/worker/src/supabase-run-repo.ts"
   "apps/factory-orchestrator/worker/src/workflow.ts"
+  "apps/factory-orchestrator/contract/"  # cited by the factory-runner connection rows (#14326)
+  "apps/factory-runner/"                 # host units, secrets-fetch, vector.toml, src/ cited by the ledger (#14326)
   "apps/web-platform/server/account-delete.ts"
   "apps/web-platform/server/factory-orchestrator-privacy.ts"
   "apps/web-platform/supabase/migrations/204_factory_orchestrator_state.sql"
@@ -6204,6 +6206,44 @@ AFFECTED_ACTIONS_CF_TUNNEL_SSH_BRIDGE_BRIDGE_RUN_BODIES_PATHS=(
 # Queues (EU) + R2 (EU) compounding/redaction, and worst-case 3-retry metered COGS.
 AFFECTED_APPS_FACTORY_ORCHESTRATOR_WORKER_PATHS=(
   "apps/factory-orchestrator/"
+  "scripts/lib/test-affected-paths.sh"
+)
+
+# apps/factory-runner (#14326, ADR-352): bun test over the runner imports the shared wire contract in
+# apps/factory-orchestrator/contract/ and reads its golden vectors; config.test.ts reads host/bootstrap.sh and
+# host/secrets-fetch.sh as data (inside apps/factory-runner/ already); test/worker-runner.integration.test.ts
+# imports the Worker's own dispatch, reconcile, purge and callback code from apps/factory-orchestrator/worker/src/
+# and drives it against an in-process runner, so a Worker source change re-runs this suite too.
+AFFECTED_APPS_FACTORY_RUNNER_PATHS=(
+  "apps/factory-runner/"
+  "apps/factory-orchestrator/contract/"
+  "apps/factory-orchestrator/worker/src/"
+  "scripts/lib/test-affected-paths.sh"
+)
+
+# apps/factory-runner/host/host.test.sh (#14326) — reads every unit, script and config under host/ as data,
+# plus apps/web-platform/Dockerfile (the "NET web-platform Dockerfile base is the same family" row).
+AFFECTED_APPS_FACTORY_RUNNER_HOST_HOST_TEST_SH_PATHS=(
+  "apps/factory-runner/host/"
+  "apps/web-platform/Dockerfile"
+  "scripts/lib/test-affected-paths.sh"
+)
+
+# apps/factory-orchestrator/infra/scripts/runner-scripts.test.sh (#14326) — drives every runner wrapper script
+# under infra/scripts/ with stubbed doppler/curl/terraform, and reads runner-expected-sets.json, the runner .tf
+# files and runner-cloud-init.yml as data.
+AFFECTED_APPS_FACTORY_ORCHESTRATOR_INFRA_SCRIPTS_RUNNER_SCRIPTS_TEST_SH_PATHS=(
+  "apps/factory-orchestrator/infra/"
+  "scripts/lib/test-affected-paths.sh"
+)
+
+# apps/factory-runner/node24 (#14326) — node-runtime.test.sh runs the runner, its tests' Node leg and the
+# contract inside the pinned node:24 image; it takes the image digest from apps/web-platform/Dockerfile and its
+# docker mount arguments from host/factory-runner.service.
+AFFECTED_APPS_FACTORY_RUNNER_NODE24_PATHS=(
+  "apps/factory-runner/"
+  "apps/factory-orchestrator/contract/"
+  "apps/web-platform/Dockerfile"
   "scripts/lib/test-affected-paths.sh"
 )
 

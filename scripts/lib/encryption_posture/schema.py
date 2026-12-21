@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+
 from .constants import (
     ASYM_ALLOWED_KEYS,
     ASYM_CLASS_VALUES,
@@ -44,7 +46,10 @@ from .constants import (
     TARGET_DATE_RE,
     TLS_ENDPOINT_ALLOWED_KEYS,
     TLS_ENDPOINT_KEX_VALUES,
+    TEMPLATE_KEYS_FIELDS,
     TRACKING_ISSUE_RE,
+    WRAPPER_CUSTODY,
+    WRAPPER_KEY_CHAIN_FIELDS,
     iso_date,
 )
 
@@ -60,6 +65,39 @@ def _validate_exception(exc: dict, prefix: str, key: str = "exception") -> list[
         f"{prefix}.{key} has unexpected key '{f}'"
         for f in sorted(set(exc) - EXCEPTION_ALLOWED_KEYS)
     ]
+
+
+def _validate_wrapper_key_chain(kc: dict, prefix: str) -> list[str]:
+    """The second key_chain shape (CTO ruling F25): `{consumer, custody: "wrapper-minted",
+    token_variable, template_keys: {volume, token}, secret, password, mint_script, wrapper}`, every
+    key required and no other key allowed (the schema's oneOf branch, additionalProperties false)."""
+    errs: list[str] = []
+    for f in WRAPPER_KEY_CHAIN_FIELDS:
+        if f == "template_keys":
+            continue
+        if not (isinstance(kc.get(f), str) and kc.get(f)):
+            errs.append(f"{prefix}.{f} must be a non-empty string")
+    if kc.get("custody") != WRAPPER_CUSTODY:
+        errs.append(f"{prefix}.custody must be '{WRAPPER_CUSTODY}'")
+    tv = kc.get("token_variable")
+    if isinstance(tv, str) and not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", tv):
+        errs.append(f"{prefix}.token_variable must be a Terraform variable name")
+    pw_ref = kc.get("password")  # a resource address, never a credential value
+    if isinstance(pw_ref, str) and not pw_ref.startswith("random_password."):
+        errs.append(f"{prefix}.password must name a random_password")
+    tk = kc.get("template_keys")
+    if not isinstance(tk, dict):
+        errs.append(f"{prefix}.template_keys must be an object")
+    else:
+        for f in TEMPLATE_KEYS_FIELDS:
+            v = tk.get(f)
+            if not (isinstance(v, str) and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", v)):
+                errs.append(f"{prefix}.template_keys.{f} must be a template variable name")
+        for f in sorted(set(tk) - set(TEMPLATE_KEYS_FIELDS)):
+            errs.append(f"{prefix}.template_keys has unexpected key '{f}'")
+    for f in sorted(set(kc) - set(WRAPPER_KEY_CHAIN_FIELDS)):
+        errs.append(f"{prefix} has unexpected key '{f}'")
+    return errs
 
 
 def _validate_store(s: dict, i: int) -> list[str]:
@@ -138,6 +176,8 @@ def _validate_store(s: dict, i: int) -> list[str]:
                 kc = db["key_chain"]
                 if not isinstance(kc, dict):
                     errs.append(f"{prefix}.device_binding.key_chain must be an object")
+                elif "custody" in kc:
+                    errs.extend(_validate_wrapper_key_chain(kc, f"{prefix}.device_binding.key_chain"))
                 else:
                     for f in KEY_CHAIN_FIELDS:
                         if not (isinstance(kc.get(f), str) and kc.get(f)):

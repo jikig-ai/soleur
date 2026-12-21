@@ -2063,6 +2063,538 @@ run_mutation "MB-L8b" "MB-L8b" "$V_NK" "$LEDGER_NK"
 run_mutation "MB-L10" "MB-L10" "$V_SID" "$WC_LEDGER"
 run_mutation "MB-L11" "MB-L11" "$V_DUP" "$LEDGER_DUP"
 
+# ===========================================================================
+# CTO ruling F25 (#14326) — the count-gated, wrapper-minted key chain arm. A volume whose
+# attachment reads `volume_id = <volume>[0].id`: one host behind `count = <cond> ? 1 : 0`, its
+# Doppler read token minted OUTSIDE Terraform by a wrapper script into a sensitive variable that
+# user_data templates, the apparatus a host script under apps/<app>/host/. Every repo below is
+# SYNTHESIZED (cq-test-fixtures-synthesized-only); each variant changes exactly ONE thing from the
+# canonical count-arm repo, so a FAIL is attributable to that one check (C1-C11).
+# ===========================================================================
+CA_INFRA=apps/orch/infra
+CA_HOST=apps/runner/host
+
+# mk_countarm_repo <dir> — the canonical count-gated arm (mirrors the factory-runner shape).
+mk_countarm_repo() {
+  local i="$1/$CA_INFRA" h="$1/$CA_HOST"
+  write_file "$i/variables.tf" <<'EOF'
+locals {
+  stage_ordinal   = 2
+  host_count      = local.stage_ordinal >= 2 ? 1 : 0
+  unstaged_count  = var.enabled ? 1 : 0
+  doppler_project = "fixture-runner"
+  doppler_config  = "stg"
+}
+
+variable "enabled" {
+  type    = bool
+  default = false
+}
+
+variable "read_token" {
+  description = "minted outside Terraform by scripts/mint.sh"
+  type        = string
+  sensitive   = true
+  default     = "UNMINTED"
+}
+EOF
+  write_file "$i/volume.tf" <<'EOF'
+resource "hcloud_volume" "state" {
+  count = local.unstaged_count
+  name  = "fixture-state"
+}
+EOF
+  write_file "$i/host.tf" <<'EOF'
+locals {
+  init_inputs = {
+    commit    = "fixture"
+    volume_id = local.unstaged_count == 1 ? hcloud_volume.state[0].id : ""
+  }
+
+  init = templatefile("${path.module}/cloud-init.yml", merge(local.init_inputs, {
+    read_token = var.read_token
+  }))
+}
+
+resource "hcloud_server" "host" {
+  count     = local.host_count
+  name      = "fixture-host"
+  user_data = base64gzip(local.init)
+}
+
+resource "hcloud_volume_attachment" "state" {
+  count     = local.host_count
+  volume_id = hcloud_volume.state[0].id
+  server_id = hcloud_server.host[0].id
+  automount = false
+}
+EOF
+  write_file "$i/doppler.tf" <<'EOF'
+resource "doppler_project" "runner" {
+  count = local.unstaged_count
+  name  = local.doppler_project
+}
+
+resource "doppler_environment" "stg" {
+  count   = local.unstaged_count
+  project = doppler_project.runner[0].name
+  name    = "Staging"
+  slug    = local.doppler_config
+}
+
+resource "random_password" "luks" {
+  count   = local.unstaged_count
+  length  = 64
+  special = false
+}
+
+resource "doppler_secret" "luks" {
+  count   = local.unstaged_count
+  project = doppler_project.runner[0].name
+  config  = doppler_environment.stg[0].slug
+  name    = "FIXTURE_LUKS_KEY"
+  value   = random_password.luks[0].result
+}
+EOF
+  write_file "$i/cloud-init.yml" <<'EOF'
+#cloud-config
+# FIXTURE_READ_TOKEN=${read_token}
+runcmd:
+  - - env
+    - -i
+    - FIXTURE_VOLUME_ID=${volume_id}
+    - /bin/bash
+    - /opt/fixture/repo/apps/runner/host/bootstrap.sh
+EOF
+  write_file "$i/scripts/mint.sh" <<'EOF'
+#!/usr/bin/env bash
+API='https://api.example.invalid/tokens'
+PROJECT='fixture-runner'
+CONFIG='stg'
+EOF
+  write_file "$i/scripts/apply.sh" <<'EOF'
+#!/usr/bin/env bash
+MINT="$SCRIPT_DIR/mint.sh"
+TOKEN="$(/bin/bash "$MINT" mint --fd 3 3>&1 1>/dev/null)"
+TF_EXTRA_ENV=("TF_VAR_read_token=$TOKEN")
+EOF
+  write_file "$h/luks-open.sh" <<'EOF'
+#!/bin/bash
+MAPPER_NAME="fixture-state"
+MAPPER=/dev/mapper/fixture-state
+MOUNT=/var/lib/fixture
+printf '%s' "$KEY" | "$R"/usr/sbin/cryptsetup luksFormat --batch-mode --type luks2 \
+  --cipher aes-xts-plain64 --key-size 512 --key-file=- "$DEV" || exit 1
+printf '%s' "$KEY" | "$R"/usr/sbin/cryptsetup luksOpen --key-file=- "$DEV" "$MAPPER_NAME" \
+  || exit 1
+EOF
+  write_file "$h/bootstrap.sh" <<'EOF'
+#!/bin/bash
+for s in luks-open.sh other.sh; do
+  install -m 0755 -o root -g root "$SRC/$s" "$LIBEXEC/$s" || exit 1
+done
+EOF
+  write_file "$h/fixture-luks.service" <<'EOF'
+[Service]
+Type=oneshot
+ExecStart=/usr/local/libexec/fixture/luks-open.sh
+EOF
+}
+
+CA_APP='"apparatus": "apps/runner/host/luks-open.sh",'
+CA_KC='"key_chain": { "consumer": "hcloud_server.host", "custody": "wrapper-minted", "token_variable": "read_token", "template_keys": { "volume": "volume_id", "token": "read_token" }, "secret": "doppler_secret.luks", "password": "random_password.luks", "mint_script": "apps/orch/infra/scripts/mint.sh", "wrapper": "apps/orch/infra/scripts/apply.sh" },'
+
+# mk_countarm_ledger <out> [apparatus] [key_chain] — EMPTY argument omits the key, absent takes the canonical value.
+mk_countarm_ledger() {
+  local out="$1" app="${2-$CA_APP}" kc="${3-$CA_KC}"
+  write_file "$out" <<EOF
+{
+  "schema_version": 1,
+  "store_classes": { "hcloud_volume": { "kind": "guest-luks-volume", "mechanisms": ["luks"] } },
+  "non_store_types": ["hcloud_volume_attachment", "random_password", "doppler_secret", "doppler_service_token", "doppler_project", "doppler_environment", "hcloud_server"],
+  "non_iac_stores": [],
+  "stores": [
+    {
+      "store": "hcloud_volume.state",
+      "kind": "guest-luks-volume",
+      "device_binding": {
+        "volume": "hcloud_volume.state",
+        "attachment": "hcloud_volume_attachment.state",
+        $app
+        $kc
+        "mapper": "fixture-state"
+      },
+      "at_rest": {
+        "mechanism": "luks",
+        "evidence": "apps/runner/host/luks-open.sh",
+        "defends_against": "a seized or RMA'd disk; a raw volume snapshot",
+        "does_not_defend": "a compromised host with the volume already unlocked",
+        "disclosed_as": "not-publicly-claimed",
+        "live_verification": "unavailable:no host probe in this fixture"
+      }
+    }
+  ],
+  "connections": []
+}
+EOF
+}
+
+CA="$TMPDIR_TEST/ca-canonical"
+mk_countarm_repo "$CA"
+CA_LEDGER="$TMPDIR_TEST/ca-canonical-ledger.json"
+mk_countarm_ledger "$CA_LEDGER"
+
+# ca_variant <name> — a copy of the canonical count-arm repo to edit in place.
+ca_variant() {
+  local dst="$TMPDIR_TEST/ca-$1"
+  assert_fixture_dir "$dst"
+  cp -r "$CA" "$dst"
+  printf '%s' "$dst"
+}
+
+# ca_case <name> <expect-exit> <needle> <repo> [ledger]
+ca_case() {
+  run_case_reports "$1" "$2" "$3" --repo-sweep --repo-root "$4" --ledger "${5:-$CA_LEDGER}" --today "$TODAY"
+}
+
+ca_case "CA-1 canonical count-gated row (wrapper-minted chain, host apparatus) -> PASS" 0 "encryption-posture:" "$CA"
+
+# C1 count gate (MB-L15)
+V_CA15A="$(ca_variant c1-count-2)"
+sed -i 's/^  count = local.unstaged_count$/  count = 2/' "$V_CA15A/$CA_INFRA/volume.tf"
+ca_case "CA-2 volume count = 2 -> FAIL count binding" 1 "count binding: the volume count = 2 does not resolve" "$V_CA15A"
+V_CA15B="$(ca_variant c1-mismatch)"
+sed -i 's/^  host_count      = .*$/&\n  other_count     = var.enabled ? 1 : 0/' "$V_CA15B/$CA_INFRA/variables.tf"
+sed -i '/resource "hcloud_server" "host"/,/^}/ s/count     = local.host_count/count     = local.other_count/' "$V_CA15B/$CA_INFRA/host.tf"
+ca_case "CA-3 attachment and server count differ -> FAIL" 1 "the attachment's count 'local.host_count' differs from the consumer's 'local.other_count'" "$V_CA15B"
+V="$(ca_variant c1-foreach)"
+sed -i 's/^  count = local.unstaged_count$/  count = local.unstaged_count\n  dynamic "x" {\n    for_each = []\n    content {}\n  }/' "$V/$CA_INFRA/volume.tf"
+ca_case "CA-4 a for_each in a nested dynamic block of the volume -> FAIL count binding" 1 "count binding: the volume carries a for_each" "$V"
+V="$(ca_variant c1-two-hops)"
+sed -i 's/^  unstaged_count  = var.enabled ? 1 : 0$/  unstaged_count  = local.gate\n  gate            = var.enabled ? 1 : 0/' "$V/$CA_INFRA/variables.tf"
+ca_case "CA-5 count reaching <cond> ? 1 : 0 only through a second local. hop -> FAIL" 1 "count binding: the volume count = local.unstaged_count does not resolve" "$V"
+
+# C2 volume_id (MB-L16)
+V_CA16="$(ca_variant c2-sibling)"
+sed -i 's/^  volume_id = hcloud_volume.state\[0\].id$/  volume_id = hcloud_volume.sibling[0].id/' "$V_CA16/$CA_INFRA/host.tf"
+ca_case "CA-6 attachment attaches a sibling's [0] -> FAIL does not attach" 1 "does not attach device_binding.volume hcloud_volume.state (volume_id = hcloud_volume.sibling[0].id)" "$V_CA16"
+V="$(ca_variant c2-index-1)"
+sed -i 's/^  volume_id = hcloud_volume.state\[0\].id$/  volume_id = hcloud_volume.state[1].id/' "$V/$CA_INFRA/host.tf"
+ca_case "CA-7 attachment indexes the volume by [1] (any other indexed form) -> FAIL" 1 "indexed binding requires one identical for_each" "$V"
+
+# C3 server_id (MB-L10c)
+V_CA10C="$(ca_variant c3-server)"
+sed -i 's/^  server_id = hcloud_server.host\[0\].id$/  server_id = hcloud_server.other[0].id/' "$V_CA10C/$CA_INFRA/host.tf"
+ca_case "CA-8 attachment binds another server -> FAIL not the host the attachment binds" 1 "server_id must be hcloud_server.host[0].id" "$V_CA10C"
+
+# C4 user_data -> templatefile (MB-L17 token, MB-L18 volume)
+V_CA17="$(ca_variant c4-token)"
+sed -i 's/^    read_token = var.read_token$/    read_token = var.other_token/' "$V_CA17/$CA_INFRA/host.tf"
+ca_case "CA-9 the template's token key is not var.<token_variable> -> FAIL" 1 "key_chain token: the templatefile() map's read_token is ['var.other_token']" "$V_CA17"
+V="$(ca_variant c4-token-escaped)"
+sed -i 's/^# FIXTURE_READ_TOKEN=\${read_token}$/# FIXTURE_READ_TOKEN=$${read_token}/' "$V/$CA_INFRA/cloud-init.yml"
+ca_case "CA-10 the template escapes the token interpolation (\$\${...}) -> FAIL" 1 "does not interpolate \${read_token}" "$V"
+V_CA18="$(ca_variant c4-volume)"
+sed -i 's/hcloud_volume.state\[0\].id : ""$/hcloud_volume.sibling[0].id : ""/' "$V_CA18/$CA_INFRA/host.tf"
+ca_case "CA-11 the template's volume key references a sibling -> FAIL" 1 "key_chain volume: the templatefile() map's volume_id" "$V_CA18"
+V="$(ca_variant c4-volume-comment)"
+sed -i 's/^    - FIXTURE_VOLUME_ID=\${volume_id}$/    # FIXTURE_VOLUME_ID=${volume_id}/' "$V/$CA_INFRA/cloud-init.yml"
+ca_case "CA-12 the template uses the volume key only on a comment line -> FAIL" 1 "has no non-comment \${volume_id}" "$V"
+V="$(ca_variant c4-three-hops)"
+sed -i 's/^  user_data = base64gzip(local.init)$/  user_data = base64gzip(local.init_outer)/' "$V/$CA_INFRA/host.tf"
+sed -i 's/^  init_inputs = {$/  init_outer = local.init\n  init_inputs = {/' "$V/$CA_INFRA/host.tf"
+ca_case "CA-13 user_data reaching templatefile() through three local. hops -> FAIL closed" 1 "does not resolve within two local. hops" "$V"
+V="$(ca_variant c4-dup-token)"
+sed -i 's/^    commit    = "fixture"$/    commit    = "fixture"\n    read_token = "dp.st.decoy"/' "$V/$CA_INFRA/host.tf"
+ca_case "CA-14 the token key set twice across merge() maps -> FAIL" 1 "key_chain token: the templatefile() map's read_token is" "$V"
+
+# C5 sensitive token variable (MB-L21)
+V_CA21="$(ca_variant c5-sensitive)"
+sed -i 's/^  sensitive   = true$/  sensitive   = false/' "$V_CA21/$CA_INFRA/variables.tf"
+ca_case "CA-15 the token variable is not sensitive -> FAIL" 1 "is not sensitive = true" "$V_CA21"
+V="$(ca_variant c5-undeclared)"
+sed -i 's/^variable "read_token" {$/variable "read_token_x" {/' "$V/$CA_INFRA/variables.tf"
+ca_case "CA-16 the token variable is not declared in the module -> FAIL" 1 "key_chain token_variable read_token is declared 0 time(s)" "$V"
+
+# C6 static Guard 3 mirror (MB-L12)
+V_CA12="$(ca_variant c6-token-resource)"
+cat >> "$V_CA12/$CA_INFRA/doppler.tf" <<'EOF'
+
+resource "doppler_service_token" "host" {
+  count   = local.unstaged_count
+  project = doppler_project.runner[0].name
+  config  = doppler_environment.stg[0].slug
+  name    = "fixture-host"
+  access  = "read"
+}
+EOF
+ca_case "CA-17 a doppler_service_token resource in the consumer's module -> FAIL" 1 'declares resource "doppler_service_token"' "$V_CA12"
+V="$(ca_variant c6-data-secrets)"
+printf '\ndata "doppler_secrets" "all" {\n  project = "fixture-runner"\n  config  = "stg"\n}\n' >> "$V/$CA_INFRA/doppler.tf"
+ca_case "CA-18 a doppler_secrets data source in the consumer's module -> FAIL" 1 'declares data "doppler_secrets"' "$V"
+
+# C7 mint script PROJECT/CONFIG (MB-L3c)
+V_CA3C="$(ca_variant c7-config)"
+sed -i "s/^CONFIG='stg'\$/CONFIG='prd'/" "$V_CA3C/$CA_INFRA/scripts/mint.sh"
+ca_case "CA-19 the mint script mints for another config -> FAIL" 1 "mints for fixture-runner/prd but the secret is written to fixture-runner/stg" "$V_CA3C"
+V="$(ca_variant c7-two-config)"
+printf "CONFIG='stg'\n" >> "$V/$CA_INFRA/scripts/mint.sh"
+ca_case "CA-20 the mint script assigns CONFIG twice -> FAIL closed" 1 "does not hold exactly one" "$V"
+V="$(ca_variant c7-outside-scripts)"
+mkdir -p "$V/$CA_INFRA/other" && mv "$V/$CA_INFRA/scripts/mint.sh" "$V/$CA_INFRA/other/mint.sh"
+CA_LEDGER_MINT_PATH="$TMPDIR_TEST/ca-mint-path-ledger.json"
+mk_countarm_ledger "$CA_LEDGER_MINT_PATH" "$CA_APP" "${CA_KC//scripts\/mint.sh/other\/mint.sh}"
+ca_case "CA-21 the mint script outside <module>/scripts/ -> FAIL" 1 "is not a canonical relative path to a regular file in apps/orch/infra/scripts/" "$V" "$CA_LEDGER_MINT_PATH"
+# The secret's project as a plain literal (the shape the narrow-D11 census G7c admits for a count-gated
+# secret): resolved directly and still compared with the mint script's PROJECT; config stays reference-only;
+# any other project shape (a local here) fails closed (MB-L3d).
+V_CA3E="$(ca_variant c7-project-literal)"
+sed -i '/resource "doppler_secret" "luks"/,/^}/ s/^  project = doppler_project.runner\[0\].name$/  project = "fixture-runner"/' "$V_CA3E/$CA_INFRA/doppler.tf"
+# TD-6: the PASS below proves nothing unless the sed above actually rewrote the secret's project.
+CA3E_LUKS_SECRET="$(sed -n '/resource "doppler_secret" "luks"/,/^}/p' "$V_CA3E/$CA_INFRA/doppler.tf")"
+if grep -qx '  project = "fixture-runner"' <<<"$CA3E_LUKS_SECRET" \
+  && ! grep -qF 'doppler_project.runner[0].name' <<<"$CA3E_LUKS_SECRET"; then
+  pass "CA-21b-fixture the secret's project was rewritten to the literal"
+else
+  fail "CA-21b-fixture the secret's project was rewritten to the literal" "sed did not change $V_CA3E/$CA_INFRA/doppler.tf"
+fi
+ca_case "CA-21b the secret names its project by the mint script's literal -> PASS" 0 "encryption-posture:" "$V_CA3E"
+V="$(ca_variant c7-project-literal-other)"
+sed -i '/resource "doppler_secret" "luks"/,/^}/ s/^  project = doppler_project.runner\[0\].name$/  project = "other-runner"/' "$V/$CA_INFRA/doppler.tf"
+ca_case "CA-21c the secret's literal project is not the mint script's -> FAIL" 1 "mints for fixture-runner/stg but the secret is written to other-runner/stg" "$V"
+V_CA3D="$(ca_variant c7-project-local)"
+sed -i '/resource "doppler_secret" "luks"/,/^}/ s/^  project = doppler_project.runner\[0\].name$/  project = local.doppler_project/' "$V_CA3D/$CA_INFRA/doppler.tf"
+ca_case "CA-21d the secret's project is a local (neither reference nor literal) -> FAIL closed" 1 "key_chain secret project is 'local.doppler_project', not the" "$V_CA3D"
+V="$(ca_variant c7-config-literal)"
+sed -i '/resource "doppler_secret" "luks"/,/^}/ s/^  config  = doppler_environment.stg\[0\].slug$/  config  = "stg"/' "$V/$CA_INFRA/doppler.tf"
+ca_case "CA-21e the secret's config as a literal (the literal arm is project-only) -> FAIL closed" 1 "key_chain secret config is '\"stg\"', not the" "$V"
+
+# C8 wrapper (MB-L13)
+V_CA13="$(ca_variant c8-wrapper)"
+sed -i 's/^TF_EXTRA_ENV=/# TF_EXTRA_ENV=/' "$V_CA13/$CA_INFRA/scripts/apply.sh"
+ca_case "CA-22 the wrapper sets TF_VAR_<token_variable> only on a comment line -> FAIL" 1 "does not name mint.sh and set TF_VAR_read_token=" "$V_CA13"
+
+# C9 secret value (MB-L4c)
+V_CA4C="$(ca_variant c9-value)"
+sed -i 's/^  value   = random_password.luks\[0\].result$/  value   = random_password.other[0].result/' "$V_CA4C/$CA_INFRA/doppler.tf"
+ca_case "CA-23 the secret is written from another password -> FAIL" 1 "secret value is not random_password.luks[0].result" "$V_CA4C"
+
+# C10 apparatus install hop (MB-L19)
+V_CA19="$(ca_variant c10-bootstrap)"
+sed -i 's/^for s in luks-open.sh other.sh; do$/for s in other.sh; do/' "$V_CA19/$CA_HOST/bootstrap.sh"
+ca_case "CA-24 bootstrap.sh does not install the pinned script -> FAIL not installed" 1 "bootstrap.sh installs luks-open.sh: False" "$V_CA19"
+V="$(ca_variant c10-runcmd)"
+sed -i 's|^    - /opt/fixture/repo/apps/runner/host/bootstrap.sh$|    - /opt/fixture/repo/apps/other/host/bootstrap.sh|' "$V/$CA_INFRA/cloud-init.yml"
+ca_case "CA-25 runcmd runs another directory's bootstrap.sh -> FAIL not installed" 1 "under runcmd: in cloud-init.yml: False" "$V"
+V="$(ca_variant c10-unit)"
+sed -i 's|^ExecStart=.*$|ExecStart=/usr/local/libexec/fixture/other.sh|' "$V/$CA_HOST/fixture-luks.service"
+ca_case "CA-26 no unit in the pin's directory runs it -> FAIL not installed" 1 "ExecStart=<...>/luks-open.sh: False" "$V"
+CA_LEDGER_INFRA_PIN="$TMPDIR_TEST/ca-infra-pin-ledger.json"
+V="$(ca_variant c10-infra-pin)"
+cp "$V/$CA_HOST/luks-open.sh" "$V/$CA_INFRA/luks-open.sh"
+mk_countarm_ledger "$CA_LEDGER_INFRA_PIN" '"apparatus": "apps/orch/infra/luks-open.sh",'
+ca_case "CA-27 a count-gated row pinning a file outside apps/<app>/host/ -> FAIL" 1 "regular file directly under apps/<app>/host/" "$V" "$CA_LEDGER_INFRA_PIN"
+V="$(ca_variant c10-weak-cipher)"
+sed -i 's/--cipher aes-xts-plain64 --key-size 512/--cipher aes-cbc-essiv:sha256 --key-size 256/' "$V/$CA_HOST/luks-open.sh"
+ca_case "CA-28 the pinned host apparatus formats with a weak cipher -> FAIL (Guard 4 reused)" 1 "cryptsetup luksFormat passes weak cipher" "$V"
+V="$(ca_variant c10-no-mount-evidence)"
+sed -i '/^MOUNT=/d' "$V/$CA_HOST/luks-open.sh"
+ca_case "CA-29 the pinned host apparatus lost its MOUNT= line -> FAIL no mount evidence" 1 "has no mount evidence in the pinned apparatus" "$V"
+
+# C11 routing exclusivity (MB-L20 one way; the reverse pinned by message, an equivalent mutant)
+V_CA20="$(ca_variant c11-foreach)"
+sed -i 's/^  stage_ordinal   = 2$/  stage_ordinal   = 2\n  hosts           = { a = 1 }/' "$V_CA20/$CA_INFRA/variables.tf"
+sed -i 's/^  count = local.unstaged_count$/  for_each = local.hosts/' "$V_CA20/$CA_INFRA/volume.tf"
+sed -i -e 's/^  count     = local.host_count$/  for_each  = local.hosts/' \
+  -e 's/hcloud_volume.state\[0\].id/hcloud_volume.state[each.key].id/' \
+  -e 's/hcloud_server.host\[0\].id/hcloud_server.host[each.key].id/' "$V_CA20/$CA_INFRA/host.tf"
+ca_case "CA-30 a wrapper-minted key_chain on a for_each binding -> FAIL" 1 "key_chain custody 'wrapper-minted' on an indexed binding" "$V_CA20"
+CA_LEDGER_TOKEN_KC="$TMPDIR_TEST/ca-token-kc-ledger.json"
+mk_countarm_ledger "$CA_LEDGER_TOKEN_KC" "$CA_APP" '"key_chain": { "consumer": "hcloud_server.host", "token": "doppler_service_token.host", "secret": "doppler_secret.luks", "password": "random_password.luks" },'
+ca_case "WC-F25-R a Terraform-token key_chain on a count-gated binding -> FAIL" 1 "requires key_chain custody 'wrapper-minted'" "$CA" "$CA_LEDGER_TOKEN_KC"
+CA_LEDGER_NO_KC="$TMPDIR_TEST/ca-no-kc-ledger.json"
+mk_countarm_ledger "$CA_LEDGER_NO_KC" "$CA_APP" ""
+ca_case "CA-31 a count-gated row without key_chain -> FAIL requires key_chain" 1 "requires key_chain" "$CA" "$CA_LEDGER_NO_KC"
+CA_LEDGER_NO_APP="$TMPDIR_TEST/ca-no-app-ledger.json"
+mk_countarm_ledger "$CA_LEDGER_NO_APP" ""
+ca_case "CA-32 a count-gated row without apparatus -> FAIL requires apparatus" 1 "requires apparatus" "$CA" "$CA_LEDGER_NO_APP"
+CA_LEDGER_EXTRA="$TMPDIR_TEST/ca-extra-key-ledger.json"
+mk_countarm_ledger "$CA_LEDGER_EXTRA" "$CA_APP" '"key_chain": { "consumer": "hcloud_server.host", "custody": "wrapper-minted", "token": "doppler_service_token.host", "token_variable": "read_token", "template_keys": { "volume": "volume_id", "token": "read_token" }, "secret": "doppler_secret.luks", "password": "random_password.luks", "mint_script": "apps/orch/infra/scripts/mint.sh", "wrapper": "apps/orch/infra/scripts/apply.sh" },'
+ca_case "CA-33 a wrapper-minted key_chain carrying a token key (both oneOf branches) -> FAIL schema" 1 "key_chain has unexpected key 'token'" "$CA" "$CA_LEDGER_EXTRA"
+
+run_mutation "MB-L15/count-2" "MB-L15" "$V_CA15A" "$CA_LEDGER"
+run_mutation "MB-L15/mismatch" "MB-L15" "$V_CA15B" "$CA_LEDGER"
+run_mutation "MB-L16" "MB-L16" "$V_CA16" "$CA_LEDGER"
+run_mutation "MB-L10c" "MB-L10c" "$V_CA10C" "$CA_LEDGER"
+run_mutation "MB-L17" "MB-L17" "$V_CA17" "$CA_LEDGER"
+run_mutation "MB-L18" "MB-L18" "$V_CA18" "$CA_LEDGER"
+run_mutation "MB-L21" "MB-L21" "$V_CA21" "$CA_LEDGER"
+run_mutation "MB-L12" "MB-L12" "$V_CA12" "$CA_LEDGER"
+run_mutation "MB-L3c" "MB-L3c" "$V_CA3C" "$CA_LEDGER"
+run_mutation "MB-L3d" "MB-L3d" "$V_CA3D" "$CA_LEDGER"
+run_mutation_inverse "MB-L3e" "MB-L3e" "$V_CA3E" "$CA_LEDGER"
+run_mutation "MB-L13" "MB-L13" "$V_CA13" "$CA_LEDGER"
+run_mutation "MB-L4c" "MB-L4c" "$V_CA4C" "$CA_LEDGER"
+run_mutation "MB-L19" "MB-L19" "$V_CA19" "$CA_LEDGER"
+run_mutation "MB-L20" "MB-L20" "$V_CA20" "$CA_LEDGER"
+
+# C12 per-host totality (SA-B1, MB-L22): walk from the consumer to EVERY attachment targeting it.
+V_CA22A="$(ca_variant c12-second-attachment)"
+cat >>"$V_CA22A/$CA_INFRA/host.tf" <<'EOF'
+
+resource "hcloud_volume_attachment" "extra" {
+  count     = local.host_count
+  volume_id = hcloud_volume.state[0].id
+  server_id = hcloud_server.host[0].id
+  automount = false
+}
+EOF
+ca_case "CA-40 a second attachment to the count-gated host -> FAIL per-host totality" 1 "per-host totality: hcloud_volume_attachment.extra attaches a volume to the consumer" "$V_CA22A"
+# A plaintext-exception volume (ledgered, so MB-1 stays quiet) that puts itself on the host through
+# its own server_id with automount: no hcloud_volume_attachment at all.
+V_CA22B="$(ca_variant c12-volume-server-id)"
+cat >>"$V_CA22B/$CA_INFRA/volume.tf" <<'EOF'
+
+resource "hcloud_volume" "scratch" {
+  count     = local.host_count
+  name      = "fixture-scratch"
+  size      = 10
+  format    = "ext4"
+  automount = true
+  server_id = hcloud_server.host[0].id
+}
+EOF
+CA_LEDGER_SCRATCH="$TMPDIR_TEST/ca-scratch-exception-ledger.json"
+python3 -I - "$CA_LEDGER" "$CA_LEDGER_SCRATCH" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+d["store_classes"]["hcloud_volume"]["mechanisms"] = ["luks", "plaintext-exception"]
+d["stores"].append({
+    "store": "hcloud_volume.scratch",
+    "kind": "guest-luks-volume",
+    "at_rest": {
+        "mechanism": "plaintext-exception",
+        "evidence": "synthetic fixture: scratch volume left plaintext",
+        "defends_against": "nothing at rest; the scratch data is plaintext ext4",
+        "does_not_defend": "a seized or RMA'd disk; a raw volume snapshot",
+        "disclosed_as": "not-publicly-claimed",
+        "live_verification": "unavailable:no probe in this fixture",
+        "exception": {
+            "justification": "synthetic fixture row for the per-host totality check",
+            "tracking_issue": "#1",
+            "reevaluate_when": "never: fixture only",
+            "expires_on": "2026-09-30",
+        },
+    },
+})
+json.dump(d, open(sys.argv[2], "w"), indent=2)
+PY
+# The control: the same scratch volume WITHOUT server_id/automount is clean under the same ledger.
+V_CA22C="$(ca_variant c12-volume-detached)"
+cp "$V_CA22B/$CA_INFRA/volume.tf" "$V_CA22C/$CA_INFRA/volume.tf"
+sed -i '/resource "hcloud_volume" "scratch"/,/^}/ { /^  automount = true$/d; /^  server_id = hcloud_server.host\[0\].id$/d }' "$V_CA22C/$CA_INFRA/volume.tf"
+if grep -qE '^  (automount|server_id) ' "$V_CA22C/$CA_INFRA/volume.tf" || ! grep -q '"fixture-scratch"' "$V_CA22C/$CA_INFRA/volume.tf"; then
+  fail "CA-41a-fixture the control's scratch volume lost server_id and automount" "sed did not change $V_CA22C/$CA_INFRA/volume.tf"
+else
+  pass "CA-41a-fixture the control's scratch volume lost server_id and automount"
+fi
+ca_case "CA-41a the plaintext-exception scratch volume, detached, is otherwise clean -> PASS" 0 "encryption-posture:" "$V_CA22C" "$CA_LEDGER_SCRATCH"
+ca_case "CA-41 a plaintext-exception volume with server_id = <consumer>[0].id and automount -> FAIL" 1 "hcloud_volume.scratch attaches to the consumer through its own server_id (hcloud_server.host[0].id) with automount = true" "$V_CA22B" "$CA_LEDGER_SCRATCH"
+# SA-B3 (MB-L24): the count-gated binding's directory called as a child module multiplies it.
+V_CA24="$(ca_variant c12-module-call)"
+write_file "$V_CA24/apps/orch/caller/main.tf" <<'EOF'
+module "runner_twice" {
+  source = "../infra"
+}
+EOF
+ca_case "CA-42 the count-gated binding's directory called as a child module -> FAIL" 1 "per-host totality: infra/ is called as a child module" "$V_CA24"
+# SA-B2 (MB-L23): a *.tf.json anywhere in the scan scope is refused (the inventory parses HCL only).
+V_CA23="$(ca_variant c12-tf-json)"
+write_file "$V_CA23/$CA_INFRA/extra.tf.json" <<'EOF'
+{ "resource": { "hcloud_volume": { "json_store": { "size": 10 } } } }
+EOF
+ca_case "CA-43 a *.tf.json in the scan scope -> FAIL unparsed form" 1 "apps/orch/infra/extra.tf.json is a *.tf.json Terraform file" "$V_CA23"
+run_mutation "MB-L22/second-attachment" "MB-L22" "$V_CA22A" "$CA_LEDGER"
+run_mutation "MB-L22/volume-server-id" "MB-L22" "$V_CA22B" "$CA_LEDGER_SCRATCH"
+run_mutation "MB-L24" "MB-L24" "$V_CA24" "$CA_LEDGER"
+run_mutation "MB-L23" "MB-L23" "$V_CA23" "$CA_LEDGER"
+# SB-3 (MB-L25, round 2): the per-host walk is lexical, so its input is confined to what it models: in the
+# count-gated consumer's module every volume placement's server_id is a direct hcloud_server.<name>[<n>].id.
+# Each fixture routes a SECOND attachment (or the scratch volume) to the host through an indirection the walk
+# cannot see; with MB-L25 deleted each one goes green, so each row is a red of the confinement alone.
+V_CA44="$(ca_variant c12-server-id-via-local)"
+cat >>"$V_CA44/$CA_INFRA/host.tf" <<'TF'
+
+locals {
+  sid = hcloud_server.host[0].id
+}
+
+resource "hcloud_volume_attachment" "via_local" {
+  count     = local.host_count
+  volume_id = hcloud_volume.state[0].id
+  server_id = local.sid
+  automount = false
+}
+TF
+ca_case "CA-44 an attachment whose server_id is a local -> FAIL not a direct reference" 1 "hcloud_volume_attachment.via_local server_id (local.sid) is not a direct hcloud_server" "$V_CA44"
+V_CA45="$(ca_variant c12-server-id-via-var)"
+cat >>"$V_CA45/$CA_INFRA/host.tf" <<'TF'
+
+variable "host_id" {
+  type = string
+}
+
+resource "hcloud_volume_attachment" "via_var" {
+  count     = local.host_count
+  volume_id = hcloud_volume.state[0].id
+  server_id = var.host_id
+  automount = false
+}
+TF
+ca_case "CA-45 an attachment whose server_id is a variable -> FAIL not a direct reference" 1 "hcloud_volume_attachment.via_var server_id (var.host_id) is not a direct hcloud_server" "$V_CA45"
+V_CA46="$(ca_variant c12-server-id-via-data)"
+cat >>"$V_CA46/$CA_INFRA/host.tf" <<'TF'
+
+data "hcloud_server" "by_name" {
+  name = "fixture-host"
+}
+
+resource "hcloud_volume_attachment" "via_data" {
+  count     = local.host_count
+  volume_id = hcloud_volume.state[0].id
+  server_id = data.hcloud_server.by_name.id
+  automount = false
+}
+TF
+ca_case "CA-46 an attachment whose server_id is a data source -> FAIL not a direct reference" 1 "hcloud_volume_attachment.via_data server_id (data.hcloud_server.by_name.id) is not a direct hcloud_server" "$V_CA46"
+# The volume-level route through a local: the CA-41a control's scratch volume, given server_id = local.sid.
+V_CA47="$(ca_variant c12-volume-server-id-via-local)"
+cp "$V_CA22C/$CA_INFRA/volume.tf" "$V_CA47/$CA_INFRA/volume.tf"
+sed -i 's/^  name      = "fixture-scratch"$/  name      = "fixture-scratch"\n  server_id = local.scratch_sid/' "$V_CA47/$CA_INFRA/volume.tf"
+printf '\nlocals {\n  scratch_sid = hcloud_server.host[0].id\n}\n' >>"$V_CA47/$CA_INFRA/volume.tf"
+if grep -q '^  server_id = local.scratch_sid$' "$V_CA47/$CA_INFRA/volume.tf"; then
+  pass "CA-47-fixture the scratch volume gained server_id = local.scratch_sid"
+else
+  fail "CA-47-fixture the scratch volume gained server_id = local.scratch_sid" "sed did not change $V_CA47/$CA_INFRA/volume.tf"
+fi
+ca_case "CA-47 a plaintext-exception volume whose server_id is a local -> FAIL not a direct reference" 1 "hcloud_volume.scratch server_id (local.scratch_sid) is not a direct hcloud_server" "$V_CA47" "$CA_LEDGER_SCRATCH"
+run_mutation "MB-L25/local" "MB-L25" "$V_CA44" "$CA_LEDGER"
+run_mutation "MB-L25/var" "MB-L25" "$V_CA45" "$CA_LEDGER"
+run_mutation "MB-L25/data" "MB-L25" "$V_CA46" "$CA_LEDGER"
+run_mutation "MB-L25/volume-local" "MB-L25" "$V_CA47" "$CA_LEDGER_SCRATCH"
+# Positive control on the REAL tree (SB-3 non-vacuity): with the runner row's attachment renamed in a scratch
+# ledger, the walk must name the real runner attachment as the one (count == 1) volume on hcloud_server.factory_runner.
+CA_REAL_LEDGER="$TMPDIR_TEST/ca-real-renamed-attachment-ledger.json"
+jq '(.stores[] | select(.device_binding.key_chain.consumer == "hcloud_server.factory_runner") | .device_binding.attachment) = "hcloud_volume_attachment.not_the_real_one"' \
+  "$SCRIPT_DIR/encryption-posture-ledger.json" >"$CA_REAL_LEDGER"
+ca_real_out="$(python3 "$SUT_EXEC" --repo-sweep --repo-root "$SCRIPT_DIR/.." --ledger "$CA_REAL_LEDGER" 2>&1 || true)"
+ca_real_n="$(grep -cE 'hcloud_server\.factory_runner per-host totality: hcloud_volume_attachment\.[A-Za-z0-9_]+ attaches a volume to the consumer' <<<"$ca_real_out" || true)"
+if [[ "$ca_real_n" == "1" ]] && grep -qF 'per-host totality: hcloud_volume_attachment.factory_runner_state attaches a volume to the consumer' <<<"$ca_real_out"; then
+  pass "CA-48 real tree: the walk finds exactly the runner attachment on hcloud_server.factory_runner (count == 1)"
+else
+  fail "CA-48 real tree: the walk finds exactly the runner attachment on hcloud_server.factory_runner (count == 1)" "found $ca_real_n targeting line(s)"
+fi
+
 # ---------------------------------------------------------------------------
 # Redis client dependency without a redis.* ledger row (ADR-068 Phase 4a store):
 # the session Redis has no *.tf anchor, so the resource partition cannot see it.
@@ -4156,7 +4688,7 @@ fi
 # ---------------------------------------------------------------------------
 # Minimum-cardinality guard (an empty/short run must not GREEN).
 # ---------------------------------------------------------------------------
-MIN_CASES=394  # measured TOTAL (385 + 7 PQC-G4-6..12 + 2 MB-P7b); raise with every added case (slack is attack budget)
+MIN_CASES=468  # measured TOTAL at the round-3 head (TD-10; was 394 before CA-44..48 and the MB-L25 arms); raise with every added case (slack is attack budget)
 echo
 echo "PASS=$PASS FAIL=$FAIL TOTAL=$TOTAL"
 if [[ "$TOTAL" -lt "$MIN_CASES" ]]; then
