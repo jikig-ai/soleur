@@ -202,7 +202,16 @@ tests/scripts/test-apply-github-infra-mint-shape.sh\t1
 tests/scripts/test-jump-holder-gate.sh\t1'
 # 6d, an auto-loading tfvars name or a *.tfvars glob: ignore rules, docs and walkers that name the pattern to SKIP it.
 # Files named .gitignore are exempt by name (an ignore rule reads and writes nothing).
+# The apps/factory-orchestrator entries (#14326, ADR-352) name that root's committed runner.auto.tfvars, the staged
+# runner_stage selector its wrappers and guards read and write; it is a different root from this fixture's.
 PINNED_AUTOLOAD=$'.github/workflows/inngest-provision-rehearsal.yml\t1
+apps/factory-orchestrator/README.md\t2
+apps/factory-orchestrator/infra/runner-guards.tf\t2
+apps/factory-orchestrator/infra/runner-host.tf\t1
+apps/factory-orchestrator/infra/runner-variables.tf\t3
+apps/factory-orchestrator/infra/scripts/create-betterstack-source.sh\t1
+apps/factory-orchestrator/infra/scripts/runner-apply.sh\t8
+apps/factory-orchestrator/infra/tests/runner-closed-sets.sh\t11
 plugins/soleur/agents/engineering/infra/terraform-architect.md\t1
 plugins/soleur/lib/heartbeat-live-reconcile.ts\t1
 plugins/soleur/skills/launch-check/scripts/lib/safe-walk.sh\t1

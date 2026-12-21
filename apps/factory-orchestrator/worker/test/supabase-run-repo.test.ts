@@ -465,6 +465,7 @@ describe("cf-runtime fail-closed wiring (stub runRepo removed)", () => {
         },
         {
           do: async (_name, fn) => fn(),
+          sleep: async () => undefined,
           waitForEvent: async () => {
             throw new Error("should not reach waitForEvent");
           },

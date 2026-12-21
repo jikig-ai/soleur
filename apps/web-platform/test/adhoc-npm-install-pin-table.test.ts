@@ -157,6 +157,11 @@ const MANIFEST_CARVEOUTS: { manifest: string; deps: Record<string, string>; why:
     why: "factory-orchestrator Worker (ADR-344 Gate 1): no dependencies by design; `bun test` runs on bun's built-ins",
   },
   {
+    manifest: "apps/factory-runner/package.json",
+    deps: {},
+    why: "factory runner (ADR-352): zero dependencies by design (node:http, node:sqlite, Web Crypto); `bun test` and Node 24 run src/ as-is, tsc is borrowed from web-platform's lockfile",
+  },
+  {
     manifest: "plugins/soleur/skills/code-to-prd/test/fixture/package.json",
     deps: {},
     why: "synthetic walker fixture, private, never installed",

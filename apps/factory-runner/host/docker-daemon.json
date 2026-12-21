@@ -1,0 +1,6 @@
+{
+  "log-driver": "journald",
+  "ip": "127.0.0.1",
+  "no-new-privileges": true,
+  "live-restore": false
+}

@@ -1,10 +1,16 @@
 # factory-orchestrator (staging): ADR-344 Gate 2 Cloudflare Strangler substrate.
 #
 # Targets ONLY the main `Soleur` Cloudflare account (`66d4f93f7397f196544e9fe84c3557c2`).
-# Strictly isolated from:
+# Isolated from:
 # - `Soleur Keyward` (`ef4cdddb9aae42cb52055c99a4e8b912`, ADR-341 Guard 3)
 # - Retiring legacy account (`4d5ba6f096b2686fbdd404167dd4e125`, #13199)
 # - Production `apps/web-platform/infra/tunnel.tf` and `deploy.soleur.ai` Access trio (ADR-241)
+#
+# NOT isolated from the production zone's DNS (ADR-352 D14, CTO ruling F7): the `cloudflare.dns`
+# alias below holds a Zone.DNS:Edit token for soleur.ai (`soleur/prd_terraform`
+# `CF_API_TOKEN_DNS_EDIT`, read into process memory by scripts/runner-apply.sh) and manages exactly
+# one resource, `cloudflare_dns_record.factory_runner` (main.test.sh pins the count). The runner
+# host lives in its own Hetzner project (`hcloud_token_factory`, ADR-352).
 #
 # Applied ONLY with explicit per-command operator go-ahead (`hr-menu-option-ack-not-prod-write-auth`).
 # No CI workflow applies this root.
@@ -39,6 +45,13 @@ terraform {
       source  = "DopplerHQ/doppler"
       version = "~> 1.21"
     }
+    hcloud = {
+      source = "hetznercloud/hcloud"
+      # Same release as apps/web-platform/infra. The hash-only `user_data` in state
+      # (userDataHashSum) was measured on 1.63.0; raising this pin needs a fresh
+      # measurement recorded with the bump (ADR-352, CTO ruling F12).
+      version = "~> 1.63.0"
+    }
     random = {
       source  = "hashicorp/random"
       version = "~> 3.6"
@@ -57,6 +70,26 @@ provider "cloudflare" {
   max_backoff = 120
 }
 
+# Zone.DNS:Edit on soleur.ai only (F7). Its one consumer is cloudflare_dns_record.factory_runner;
+# runner_guard requires the token from runner_stage = host on. With the token null the provider is
+# never configured, because no resource uses it below that stage.
+provider "cloudflare" {
+  alias     = "dns"
+  api_token = var.cf_api_token_dns_edit
+
+  retries     = 6
+  min_backoff = 15
+  max_backoff = 120
+}
+
 provider "doppler" {
   doppler_token = var.doppler_token_tf
+}
+
+# The 1.63.0 provider refuses a null token (`Missing Hetzner Cloud API token`) and a token that is
+# not 64 characters at configure time, even with zero hcloud resources, so a null or "" token gets
+# a 64-zero placeholder that plans `No changes` while no hcloud resource exists (CTO ruling F8).
+# runner_guard requires a real 64-character token whenever runner_enabled is true.
+provider "hcloud" {
+  token = coalesce(var.hcloud_token_factory, format("%064d", 0))
 }

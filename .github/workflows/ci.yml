@@ -1691,6 +1691,25 @@ jobs:
         run: ./node_modules/.bin/tsc --noEmit
         working-directory: apps/web-platform
 
+      - name: Type-check factory-orchestrator Worker
+        # #14326 (ADR-352): the Worker and the shared runner contract had no type-check. It
+        # borrows web-platform's locked tsc (installed by the npm ci above), so it lives in
+        # this job; ci.yml has no paths filter and the oracle lane lists no factory path, so a
+        # factory-only diff still runs it. The ${{ }} form keeps the bare
+        # `if: strategy.job-index == 0` line unique to the tsc step above, which
+        # scripts/ci-push-dedupe.test.sh's census mutant anchors on.
+        if: ${{ strategy.job-index == 0 }}
+        run: ./node_modules/.bin/tsc -p ../factory-orchestrator/worker/tsconfig.json
+        working-directory: apps/web-platform
+
+      - name: Type-check factory-runner
+        # #14326 (ADR-352): apps/factory-runner/src (and the shared contract it imports) under
+        # its own strict tsconfig, with the same borrowed tsc. Its typeRoots point at
+        # web-platform's @types, installed by the npm ci above.
+        if: ${{ strategy.job-index == 0 }}
+        run: ./node_modules/.bin/tsc --noEmit -p ../factory-runner/tsconfig.json
+        working-directory: apps/web-platform
+
       # --before pins the whole transitive tree, not just likec4 (#9300: npm's CDN 404s a
       # tarball published minutes ago). Version and date are a pair; the bump procedure is
       # under BUMPING LIKEC4 in plugins/soleur/scripts/render-c4-model.sh. The Dockerfile

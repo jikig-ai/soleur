@@ -1,0 +1,29 @@
+[Unit]
+# ADR-352 plan F17/F18: one beat, fired every 60 s by factory-runner-heartbeat.timer. Pings the
+# Better Stack heartbeat only when runner /health is 200 AND cloudflared /ready is 200.
+Description=factory-runner liveness heartbeat (F17, F18)
+After=network-online.target factory-runner-nftables.service
+
+[Service]
+Type=oneshot
+User=factory-runner-heartbeat
+Group=factory-runner-heartbeat
+SyslogIdentifier=factory-runner-heartbeat
+ExecStart=/usr/local/libexec/factory-runner/heartbeat.sh
+TimeoutStartSec=45
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+IPAddressDeny=169.254.169.254/32
+InaccessiblePaths=-/var/lib/cloud -/run/cloud-init
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+LockPersonality=yes
+RestrictSUIDSGID=yes
+LimitCORE=0

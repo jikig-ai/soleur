@@ -1253,6 +1253,7 @@ CZ_CLASSES=(
   '*.test.sh|non-production|test'
   '*.test.js|non-production|test'
   '.github/scripts/test/*|non-production|test'
+  'apps/factory-orchestrator/infra/tests/runner-closed-sets.sh|non-production|test (sourced by apps/factory-orchestrator/infra/main.test.sh; its init runs only in throwaway temp-dir copies and fixtures, never against real state)'
   'apps/web-platform/test/fixtures/destroy-ask-corpus.json|non-production|fixture'
   'apps/web-platform/infra/sentry/README.md|non-production|doc'
   'plugins/soleur/skills/deploy/references/hetzner-setup.md|non-production|doc'
