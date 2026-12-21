@@ -439,6 +439,8 @@ patch_line="$(grep -n '^PATCH https://uptime.betterstack.com/api/v2/heartbeats/4
 apply_line="$(grep -n '^TF apply$' "$T/state/requests.log" | head -n1 | cut -d: -f1)"
 check "apply: host-replace pauses the heartbeat before the apply" "[ $rc -eq 0 ] && [ -n '$patch_line' ] && [ -n '$apply_line' ] && [ '$patch_line' -lt '$apply_line' ]"
 check "apply: host-replace prints the re-arm step (section 3.4 arm form after the new host's heartbeat)" "grep -q 're-arm: once the new host.s heartbeat is ok' <<<\"\$out\" && grep -q 'arm-heartbeats.sh --arm-one' <<<\"\$out\""
+check "apply: the re-arm step is the whole runnable --arm-one command with its success line, not a runbook pointer (AN-3)" \
+  "grep -qF \"exec bash apps/web-platform/infra/arm-heartbeats.sh --arm-one soleur-factory-runner-stg'\" <<<\"\$out\" && grep -q 'arm-one-result .*outcome=armed' <<<\"\$out\" && ! grep -q 'runbook section 3.4 arm form' <<<\"\$out\""
 reset_state; pf_routes 0 tunnel
 replace_plan >"$T/tf/show.json"
 "${apply_env[@]}" bash "$APPLY" host-replace >"$T/state/out" 2>&1
@@ -665,6 +667,29 @@ check "observability: unknown table exit 3" "[ $rc -eq 3 ]"
 qmode cluster
 rc=0; "${obs_env[@]}" bash "$T/obs.sh" >/dev/null 2>&1 || rc=$?
 check "observability: a fresh source's CLUSTER_DOESNT_EXIST is retried within the bound" "[ $rc -eq 0 ] && [ \$(cat '$T/state/q.n') -eq 3 ]"
+# AN-2 / A1: runner-apply's boot_poll keeps the probe's rc and stderr. Only rc 2 ("no rows yet") keeps polling; a probe
+# that cannot answer (rc 3: the table constant lands with the F16 alerts PR; rc 64: host pin or usage) stops the poll at
+# once with a named line, instead of 20 minutes of polling and a wrong cause.
+bp_run() { # <probe script> <polls> [VAR=value...]: boot_poll alone, with its probe helpers, against the given probe
+  local probe="$1" polls="$2"; shift 2
+  rm -f "$T/state/q.calls"
+  "${obs_env[@]}" "$@" bash -c 'OBS="$1" BOOT_POLLS="$2" START=2026-12-20T12:00:00Z
+    say() { printf "runner-apply: %s\n" "$*" >&2; }
+    eval "$(sed -n "/^obs_probe() {/,/^}/p; /^obs_cannot_answer() {/,/^}/p; /^boot_poll() {/,/^}/p" "$3")"
+    boot_poll "$START"' bp "$probe" "$polls" "$SB/scripts/runner-apply.sh" 2>&1
+}
+out="$(bp_run "$SB/scripts/runner-observability-probe.sh" 3)"; rc=$?
+check "boot poll: probe rc 3 (table constant unset before the F16 alerts PR) stops at once with a named line [rc=$rc]" \
+  "[ $rc -ne 0 ] && [ \$(grep -c 'boot: probe_cannot_answer rc=3' <<<\"\$out\") -eq 1 ] && grep -q 'not landed yet' <<<\"\$out\" && grep -q 'alerts PR' <<<\"\$out\" && ! grep -q 'bound expired' <<<\"\$out\""
+out="$(bp_run "$SB/scripts/runner-observability-probe.sh" 3 BETTERSTACK_QUERY_HOST=attacker.betterstackdata.com)"; rc=$?
+check "boot poll: probe rc 64 (query host not the pinned one) stops at once and surfaces the refusal [rc=$rc]" \
+  "[ $rc -ne 0 ] && [ \$(grep -c 'boot: probe_cannot_answer rc=64' <<<\"\$out\") -eq 1 ] && grep -q 'not the pinned query host' <<<\"\$out\" && ! grep -q 'bound expired' <<<\"\$out\""
+qmode empty
+out="$(bp_run "$T/obs.sh" 3)"; rc=$?
+bp_n="$(grep -c secrets_latched "$T/state/q.calls" 2>/dev/null)"
+check "boot poll: probe rc 2 (no rows yet) keeps polling to the bound [rc=$rc polls=$bp_n]" \
+  "[ $rc -ne 0 ] && [ '$bp_n' = 3 ] && grep -q 'bound expired' <<<\"\$out\" && ! grep -q 'probe_cannot_answer' <<<\"\$out\""
+qmode all
 
 # =========================== lib/runner-http.sh: the one pinned request helper (CS-01, TD-1) ===========================
 cat >"$T/routes.sh" <<'EOF'
@@ -838,6 +863,22 @@ PC_CONFIG="$PC22_CFG" pc_case "PC22 a provisioner on a non-runner resource in co
 PC_CONFIG=null pc_case "PC23 a plan without configuration.root_module is refused (provisioners would be invisible)" 1 "carries no configuration.root_module"
 pc_case "PC24 a forget of a runner_owned address is refused" 1 "runner-owned change refused under steady: doppler_project.factory_runner forget" "$PC24"
 pc_case "PC25 a forget of the runner obligation is refused (ST-5)" 1 "runner obligation delete, replace or forget refused" "$PC25"
+# TD-12: one row per conjunct of the deep-value guard (value, path, case, separator class); each has a mutant below.
+PC26="$(pc_row cloudflare_workflow.runner_purge cloudflare_workflow '["update"]' '{"workflow_name":"soleur-factory-runner-purge-staging"}' '{"workflow_name":"soleur-factory-runner-evil"}' '{}')"
+PC27="$(pc_row cloudflare_workflow.runner_purge cloudflare_workflow '["update"]' '{"workflow_name":"soleur-factory-runner-purge-staging"}' '{"workflow_name":"soleur-factory-runner-purge-staging","class_name":"soleur-factory-runner-purge-staging"}' '{}')"
+PC28="$(pc_row cloudflare_queue.q cloudflare_queue '["update"]' '{"queue_name":"q"}' '{"queue_name":"Factory-Runner-x"}' '{}')"
+PC29="$(pc_row cloudflare_queue.q cloudflare_queue '["update"]' '{"queue_name":"q"}' '{"queue_name":"q","sep_u":"factory_runner_x","sep_d":"factory.runner.x","sep_n":"factoryrunner"}' '{}')"
+pc_case "PC26 another value at the allowlisted address and path is refused (value leg of the triple)" 1 "outside the deep-value allowlist at workflow_name" "$PC26"
+pc_case "PC27 the allowlisted value at another path of the allowlisted address is refused (path leg)" 1 "outside the deep-value allowlist at class_name" "$PC27"
+pc_case "PC28 an uppercase runner name is refused (any case)" 1 "outside the deep-value allowlist at queue_name" "$PC28"
+pc_case "PC29 the _ . and empty separators are each refused" 1 "outside the deep-value allowlist at sep_d,sep_n,sep_u" "$PC29"
+# TD-13: a provisioner inside a module call in configuration (the mods recursion).
+PC22B_CFG='{"root_module":{"resources":[],"module_calls":{"m":{"source":"./m","module":{"resources":[{"address":"terraform_data.x","mode":"managed","type":"terraform_data","name":"x","provisioners":[{"type":"local-exec","expressions":{"command":{"constant_value":"true"}}}],"expressions":{},"schema_version":0}]}}}}}'
+PC_CONFIG="$PC22B_CFG" pc_case "PC22b a provisioner inside a module call in configuration is refused (TD-13)" 1 "provisioner refused under steady: terraform_data.x"
+# CQ-E3: a jq evaluation error in the steady block refuses with a named line (exit 1), never jq's own rc.
+PC_CONFIG='{"root_module":{"resources":"x"}}' pc_case "PC30 a configuration jq cannot walk refuses with reason=plan_parse_failed (CQ-E3)" 1 "REFUSED (steady): steady evaluation failed reason=plan_parse_failed"
+pc_case "PC31 a resource_changes row jq cannot evaluate refuses with reason=plan_parse_failed (CQ-E3)" 1 "REFUSED (steady): steady evaluation failed reason=plan_parse_failed" \
+  '{"address":5,"mode":"managed","type":"cloudflare_queue","name":"q","change":{"actions":["update"],"before":{},"after":{},"after_unknown":{}}}'
 # The type allowlist equals the resource types the non-runner root files declare, derived from the tree (no drift).
 pc_types_script="$(sed -n "/^NONRUNNER_TYPES='/,/'\$/p" "$INFRA_DIR/scripts/runner-plan-shape.sh" | tr -d "'" | sed 's/^NONRUNNER_TYPES=//' | LC_ALL=C sort -u | tr '\n' ' ')"
 pc_types_tree="$(for f in "$INFRA_DIR"/*.tf; do case "$(basename "$f")" in runner-*) ;; *) sed -n 's/^resource "\([a-z0-9_]*\)" .*/\1/p' "$f" ;; esac; done | LC_ALL=C sort -u | tr '\n' ' ')"
@@ -870,6 +911,15 @@ pc_mut M10-deepkey 's/elif (keyhits(\$b) + keyhits(\$af) | length) > 0 then/elif
 PC_CONFIG="$PC22_CFG" pc_mut M11-provisioner 's/select(((\.provisioners \/\/ \[\]) | length) > 0)/select(false)/' "" "provisioner refused under steady" 0
 PC_CONFIG=null pc_mut M12-noconfig 's/|| refuse "the plan carries no configuration\.root_module/|| : "/' "" "carries no configuration.root_module" 0
 pc_mut M13-obligation-forget 's/\[\[ "\$acts" != update \&\& "\$acts" != create \]\]/[[ ",$acts," == *,delete,* ]]/' "$PC25" "runner obligation delete, replace or forget refused" 0
+# TD-12/TD-13: one mutant per deep-value conjunct and for the module-call recursion.
+pc_mut M14-allow-value 's/ and \.value == \$h\.v)/)/' "$PC26" "outside the deep-value allowlist" 0
+pc_mut M15-allow-path 's/ and \.path == \$h\.p and / and /' "$PC27" "outside the deep-value allowlist" 0
+pc_mut M16-downcase 's/def rn: ascii_downcase | test/def rn: test/' "$PC28" "outside the deep-value allowlist" 0
+pc_mut M17-sep-hyphen-only 's/test("factory\[-_\.\]?runner")/test("factory-runner")/' "$PC29" "outside the deep-value allowlist" 0
+pc_mut M18-sep-no-underscore 's/test("factory\[-_\.\]?runner")/test("factory[-.]?runner")/' "$PC29" "at sep_d,sep_n,sep_u"
+pc_mut M19-sep-no-dot 's/test("factory\[-_\.\]?runner")/test("factory[-_]?runner")/' "$PC29" "at sep_d,sep_n,sep_u"
+pc_mut M20-sep-required 's/test("factory\[-_\.\]?runner")/test("factory[-_.]runner")/' "$PC29" "at sep_d,sep_n,sep_u"
+PC_CONFIG="$PC22B_CFG" pc_mut M21-no-module-recursion 's/def mods: \., ((\.module_calls \/\/ {}) | \.\[\] | (\.module \/\/ {}) | mods);/def mods: .;/' "" "provisioner refused under steady" 0
 
 # =========================== census: every credential-bearing script (SA-C1) ===========================
 # Population DERIVED by grep, not a hand list: every .sh under infra/scripts/ (suites excluded) whose code names a
@@ -1031,6 +1081,16 @@ fx_probe "$OBS" "$T/fx/mut-src.sh"; sed -e 's/builtin //g' -e 's|/bin/bash -p "\
 fx_mut_out="$(fx_leaks "$T/fx/mut.sh")"
 check "observability RED: without builtin and -p the stray var and the functions leak (SR2-01) [${fx_mut_out}]" \
   "! cmp -s '$T/fx/mut-src.sh' '$T/fx/mut.sh' && grep -q 'STRAY_API_TOKEN' <<<'$fx_mut_out' && grep -qE 'BASH_FUNC_|fn:' <<<'$fx_mut_out'"
+# TD-14: `-p` on its own. With the function-unset loop deleted from the COMMITTED probe, `/bin/bash -p` alone must keep
+# every exported function out of the child; dropping only `-p` from the probe reds this row. The RED twin drops both.
+fx_probe "$OBS" "$T/fx/p-src.sh"; sed '/builtin unset -f "\$n"; done < <(builtin compgen -A function)$/d' "$T/fx/p-src.sh" >"$T/fx/p-only.sh"
+fx_p_out="$(fx_leaks "$T/fx/p-only.sh")"
+check "observability: with the function-unset loop gone, -p alone keeps exported functions out of the query child (TD-14) [${fx_p_out:-clean}]" \
+  "! cmp -s '$T/fx/p-src.sh' '$T/fx/p-only.sh' && [ '$fx_p_out' != no-dump ] && ! grep -q 'fn:' <<<'$fx_p_out'"
+sed 's|/bin/bash -p "\$QUERY"|/bin/bash "$QUERY"|' "$T/fx/p-only.sh" >"$T/fx/p-none.sh"
+fx_pn_out="$(fx_leaks "$T/fx/p-none.sh")"
+check "observability RED: with the loop gone and -p dropped the functions reach the child (TD-14) [${fx_pn_out}]" \
+  "! cmp -s '$T/fx/p-only.sh' '$T/fx/p-none.sh' && grep -q 'fn:' <<<'$fx_pn_out'"
 net_n="$(grep -c . "$T/net/calls.log")"
 net_bad="$(net_audit "$T/net/calls.log" | LC_ALL=C sort -u | tr '\n' ' ')"
 check "census: every network call the suite recorded is pinned: flag vector, base, query host, closed env, no credential on argv [$net_n calls;$net_bad]" "[ $net_n -gt 0 ] && [ -z '$net_bad' ]"
@@ -1096,7 +1156,7 @@ done
 
 # Case-count floor (TD-10): the measured count; an early return or a skipped block that drops rows goes red here.
 # Raise with every added row (slack is attack budget).
-RS_MIN_CASES=215
+RS_MIN_CASES=236
 if [ $((pass + fail)) -lt "$RS_MIN_CASES" ]; then
   printf 'GUARD FAIL: runner-scripts.test.sh ran %d cases, expected >= %d\n' "$((pass + fail))" "$RS_MIN_CASES" >&2
   exit 1

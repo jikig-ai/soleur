@@ -423,6 +423,29 @@ the merge's squash commit.
      resources stay unchanged, and with the old Worker nothing dispatches to the host. To retire the host after that,
      follow §7.3.
 
+  **[Corrected 2026-12-21 (#14326, review fix ARE-1):** step 5 is wrong. `steady` refuses that plan, for two
+  reasons. First, `cloudflare_workflow.runner_purge` is the one `OBLIGATIONS` row in `scripts/runner-plan-shape.sh`,
+  and `steady` admits only an `update` or `create` of an obligation, never a delete. Second, once `worker.tf` no
+  longer declares a `cloudflare_workflow`, the `NONRUNNER_TYPES` drift row in `scripts/runner-scripts.test.sh` forces
+  that type out of the allowlist, so `steady` also refuses the delete row by type. The guard fails closed, so
+  nothing unsafe is applied, but the revert has no committed Guard 1 set. As in §7.3, the revert PR adds its own set.
+  The same PR, on top of steps 1 to 4, also does the following:
+  - In `runner-expected-sets.json`, add the set `revert-worker`, exactly: `cloudflare_workflow.runner_purge`
+    `["delete"]`, `cloudflare_workers_script.factory_dispatch_sink` `["update"]` and
+    `cloudflare_workers_script.factory_orchestrator` `["update"]`.
+  - Add `revert-worker` to `SETS` and the header set list in `scripts/runner-apply.sh`, with no `want` stage row:
+    the set touches no runner-owned address, so it runs at whatever stage is committed. Add it to `want_sets` in
+    `tests/runner-closed-sets.sh`.
+  - In `scripts/runner-plan-shape.sh`, drop `cloudflare_workflow.runner_purge` from `OBLIGATIONS`, drop
+    `cloudflare_workflow` from `NONRUNNER_TYPES`, and drop the `cloudflare_workflow.runner_purge` triple from
+    `DEEP_ALLOW`. Update the rows that pin them: the `NONRUNNER_TYPES` drift row in `runner-scripts.test.sh` and the
+    obligation rows in `tests/runner-closed-sets.sh`.
+  - Run `main.test.sh` and `runner-scripts.test.sh` and fix any pin they still report.
+
+  After the PR merges, step 5 is: run `runner_apply revert-worker`, then `runner_apply revert-worker --apply <path
+  printed by the plan>`. The plan must match the `revert-worker` set exactly. The Apply 0 authorization hold applies.
+  Later Worker deploys go through `runner_apply steady` again.**]**
+
 ### 3.2 A1: Access app, policy and service token, plus the unstaged volume and Doppler project
 
 Preconditions:
@@ -1089,6 +1112,22 @@ Cited above as "Diagnosis (no SSH)" with a step number. Run in this order. Every
    started or the host has no egress). The heartbeat's failed-beat line carries `/health`'s `store`, `secrets`,
    `fresh_store` and `clock_synced` values. A Bot Fight Mode challenge shows as an Access-looking 403 with no runner log
    line; re-run the §2.2 item 4 check. An expired Access token shows the same way; re-run the §2.2 item 5 check.
+
+   **[Updated 2026-12-21 (#14326, review fix AN-1):** the failed-beat line does not tell the whole story for two
+   state-store signals. Read both from Better Stack:
+
+   | Signal | What it means | Where it shows |
+   | --- | --- | --- |
+   | `/health` `store: "check_failed"` with `store_reason: "state_mount_check_failed_<code>"` (`<code>` lowercased: `eacces`, `eloop`, ...) | The `lstat` of the mount sentinel under the state directory failed for a reason other than "absent". While it lasts, each dispatch is refused with `state_store_unavailable`. The open store handle and its stages are kept. `/health` is non-200, so the heartbeat withholds its beat. | The failed-beat line shows `store=check_failed` but not `store_reason`, because `heartbeat.sh` does not copy that key. The reason reaches Better Stack only on the `factory-runner` service's sampled `invariant_violation` line: the first line of a run, then every Nth. |
+   | `invariant_violation` `reason: "state_mount_lost"` | The sentinel vanished under an open store: the volume was unmounted or the LUKS mapping dropped. The runner aborted its in-process stages and deliveries and closed the store. It answers `store: "unmounted"` until a remount reopens the store and reruns startup recovery. | The `factory-runner` log line only. The next failed beat shows `store=unmounted`. Check `factory-runner-luks` rows in the same window. |
+
+   ```bash
+   doppler run -p soleur -c prd_terraform -- scripts/betterstack-query.sh --table <RUNNER_BS_TABLE> --since 1h \
+     --grep state_mount_ --limit 200 \
+     | jq -r '.raw | fromjson | select(.syslog_identifier == "factory-runner") | .message'
+   ```
+
+   **]**
 
 ## References
 

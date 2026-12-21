@@ -54,6 +54,10 @@ MAX_ROUNDS="${FACTORY_RUNNER_SECRETS_TEST_MAX_ROUNDS:-0}"
 
 # The one in-flight tempfile (a secret or a log copy, beside its target). The EXIT trap removes
 # it if the unit is stopped between mktemp and mv, so no partial secret copy outlives the run.
+# That holds only while _atomic_write runs in THIS shell: every caller feeds it through a
+# redirect from a process substitution (`_atomic_write DEST OWNER < <(printf ...)`), never as the
+# tail of a pipeline, whose subshell would set its own copy of _PENDING_TMP (PE-1/ESC-02).
+# A SIGKILL runs no trap; _sweep_stale removes that residue at the next start (ESC-03).
 _PENDING_TMP=""
 trap '[ -n "$_PENDING_TMP" ] && rm -f "$_PENDING_TMP" 2>/dev/null; :' EXIT
 trap 'exit 143' TERM
@@ -231,8 +235,8 @@ _round_base() {
      || [[ ! "$hb" =~ ^https://uptime\.betterstack\.com/api/v1/heartbeat/[A-Za-z0-9]{8,128}$ ]]; then
     REASON=secrets_unhealthy; return 1
   fi
-  printf 'BETTERSTACK_INGEST_TOKEN=%s\n' "$ingest" | _atomic_write "$OUT_DIR/vector.secrets" "vector:vector" || { REASON=write_failed; return 1; }
-  printf 'BETTERSTACK_HEARTBEAT_URL=%s\n' "$hb" | _atomic_write "$OUT_DIR/heartbeat.secrets" "factory-runner-heartbeat:factory-runner-heartbeat" || { REASON=write_failed; return 1; }
+  _atomic_write "$OUT_DIR/vector.secrets" "vector:vector" < <(printf 'BETTERSTACK_INGEST_TOKEN=%s\n' "$ingest") || { REASON=write_failed; return 1; }
+  _atomic_write "$OUT_DIR/heartbeat.secrets" "factory-runner-heartbeat:factory-runner-heartbeat" < <(printf 'BETTERSTACK_HEARTBEAT_URL=%s\n' "$hb") || { REASON=write_failed; return 1; }
   ingest=""; hb=""
   _shred_cloud_init
   return 0
@@ -256,16 +260,39 @@ _round_runner() {
     dispatch=""; callback=""; tunnel=""
     REASON=secrets_unhealthy; return 1
   fi
-  printf 'FACTORY_RUNNER_DISPATCH_HMAC_SECRET=%s\nCALLBACK_HMAC_SECRET=%s\n' "$dispatch" "$callback" \
-    | _atomic_write "$OUT_DIR/runner.secrets" "10001:10001" || { REASON=write_failed; return 1; }
-  printf 'TUNNEL_TOKEN=%s\n' "$tunnel" | _atomic_write "$OUT_DIR/cloudflared.secrets" "cloudflared:cloudflared" || { REASON=write_failed; return 1; }
+  _atomic_write "$OUT_DIR/runner.secrets" "10001:10001" \
+    < <(printf 'FACTORY_RUNNER_DISPATCH_HMAC_SECRET=%s\nCALLBACK_HMAC_SECRET=%s\n' "$dispatch" "$callback") || { REASON=write_failed; return 1; }
+  _atomic_write "$OUT_DIR/cloudflared.secrets" "cloudflared:cloudflared" < <(printf 'TUNNEL_TOKEN=%s\n' "$tunnel") || { REASON=write_failed; return 1; }
   dispatch=""; callback=""; tunnel=""
   return 0
+}
+
+# _sweep_stale PHASE: remove a tempfile a SIGKILL (stop-timeout escalation, OOM killer) left
+# beside one of THIS phase's targets. Exactly the mktemp shape (`<target>.??????`), regular
+# files only, never a symlink; the other phase's targets are never touched.
+_sweep_stale() {
+  local t f
+  case "$1" in
+    base) set -- "$OUT_DIR/vector.secrets" "$OUT_DIR/heartbeat.secrets" "$R/var/log/cloud-init.log" "$R/var/log/cloud-init-output.log" ;;
+    runner) set -- "$OUT_DIR/runner.secrets" "$OUT_DIR/cloudflared.secrets" ;;
+    *) return 0 ;;
+  esac
+  shopt -s nullglob
+  for t in "$@"; do
+    for f in "$t".??????; do
+      if [ -f "$f" ] && [ ! -L "$f" ]; then
+        assert_fixture_dir "$f"
+        if rm -f "$f"; then marker stale_tempfile_removed "target=${t##*/}"; fi
+      fi
+    done
+  done
+  shopt -u nullglob
 }
 
 _poll() {
   local phase="$1" round=0
   [ -d "$OUT_DIR" ] || { errmark secrets_fetch "phase=${phase} reason=out_dir_missing"; exit 1; }
+  _sweep_stale "$phase"
   while :; do
     round=$((round + 1))
     REASON=""

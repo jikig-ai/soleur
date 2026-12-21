@@ -701,11 +701,25 @@ describe("dispatch-sink header reads use the shared wire constants (TS-9)", () =
   test("no WIRE_HEADERS value is read as a string literal in src or the built bundle", async () => {
     const { readFileSync } = await import("node:fs");
     const { WIRE_HEADERS } = await import("../../contract/runner-wire.ts");
+    // TD-16: any quote style (' " `), any spacing. src (comments stripped) may hold no literal of a wire
+    // header at all; the bundle inlines the WIRE_HEADERS object, so there only a `.get(<literal>)` read is refused.
+    const q = "[\"'`]";
+    const esc = (s: string): string => s.replace(/[.*+?^${}()|[\]\\-]/g, "\\$&");
+    const stripComments = (s: string): string => s.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
     for (const rel of ["../src/dispatch-sink.ts", "../dist/dispatch-sink.js"]) {
       const source = readFileSync(new URL(rel, import.meta.url), "utf8");
       for (const name of Object.values(WIRE_HEADERS)) {
-        expect({ rel, read: source.includes(`headers.get("${name}")`) }).toEqual({ rel, read: false });
+        const getRead = new RegExp(`\\.get\\(\\s*${q}${esc(name)}${q}\\s*\\)`, "i");
+        expect({ rel, name, read: getRead.test(source) }).toEqual({ rel, name, read: false });
+        if (rel.startsWith("../src/")) {
+          const literal = new RegExp(`${q}${esc(name)}${q}`, "i");
+          expect({ rel, name, literal: literal.test(stripComments(source)) }).toEqual({ rel, name, literal: false });
+        }
       }
+    }
+    // The matcher itself sees every quote style (non-vacuity).
+    for (const spelled of [`h.get("soleur-op-key")`, `h.get('soleur-op-key')`, "h.get(`soleur-op-key`)", `h.get( 'soleur-op-key' )`]) {
+      expect(new RegExp(`\\.get\\(\\s*${q}${esc(WIRE_HEADERS.opKey)}${q}\\s*\\)`, "i").test(spelled)).toBe(true);
     }
   });
 });

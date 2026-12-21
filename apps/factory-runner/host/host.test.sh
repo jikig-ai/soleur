@@ -523,6 +523,45 @@ ok "$((SF_RC != 2))" "SECRETS S14 an unknown phase is refused"
 sf_fixture s15
 SF_CODE=503 sf_run --phase runner
 ok "$( [ "$SF_RC" -eq 4 ] && grep -qF 'reason=doppler_status_503' <<< "$SF_OUT"; echo $? )" "SECRETS S15 a 503 is doppler_status_503 and keeps polling"
+# S16 (PE-1/ESC-02/DI-10) a stop between mktemp and mv leaves no tempfile. A chown stand-in
+# blocks after the secret bytes are in the tempfile; TERM goes to the whole process group (the
+# systemd stop shape). The EXIT trap only sees _PENDING_TMP when _atomic_write runs in the main
+# shell, never as the tail of a pipeline.
+sf_fixture s16
+sf_json "$SFR/doppler/$RUNNER_NAMES.json" TUNNEL_TOKEN "$SYN_TUNNEL" FACTORY_RUNNER_DISPATCH_HMAC_SECRET "$SYN_DISPATCH" CALLBACK_HMAC_SECRET "$SYN_CALLBACK"
+mkstub "$SFR/block" chown <<'STUB'
+[ "$#" -eq 2 ] || exit 64
+: > "$STUB_CHOWN_READY"
+exec /usr/bin/sleep 20
+STUB
+setsid env -i PATH="$SFR/block:$SFSTUB:/usr/bin:/bin" HOME="$SFR" \
+  FACTORY_RUNNER_SECRETS_TEST_ROOT="$SFR/root" FACTORY_RUNNER_SECRETS_TEST_POLL_SEC=0 FACTORY_RUNNER_SECRETS_TEST_MAX_ROUNDS=1 \
+  STUB_ARGV_LOG="$SFR/argv.log" STUB_KCFG_LOG="$SFR/kcfg.log" STUB_NAMES_LOG="$SFR/names.log" \
+  STUB_USERDATA="$SFR/userdata" STUB_DOPPLER_DIR="$SFR/doppler" STUB_DOPPLER_CODE=200 STUB_CHOWN_READY="$SFR/chown.ready" \
+  bash "$SF" --phase runner >/dev/null 2>&1 &
+_sfpid=$!
+for _i in $(seq 1 100); do [ -e "$SFR/chown.ready" ] && break; /usr/bin/sleep 0.1; done
+_sfpg="$(ps -o pgid= -p "$_sfpid" 2>/dev/null | tr -d ' ' || true)"  # || true: a gone pid must not set -e out of the suite
+_blocked=1; [ -e "$SFR/chown.ready" ] && _blocked=0
+ok "$_blocked" "SECRETS S16 the chown stand-in blocked mid-write (precondition)"
+_left="$(find "$SFR/root/run/factory-runner" -name '*.secrets.??????' 2>/dev/null | wc -l)"
+ok "$(( _left > 0 ? 0 : 1 ))" "SECRETS S16 a tempfile exists while the write is blocked (precondition, n=$_left)"
+if [ "$_sfpg" = "$_sfpid" ]; then kill -TERM -- "-$_sfpg" 2>/dev/null || true; else kill -TERM "$_sfpid" 2>/dev/null || true; pkill -TERM -f "$SFR/block" 2>/dev/null || true; fi
+_sfrc=0; wait "$_sfpid" 2>/dev/null || _sfrc=$?
+_left="$(find "$SFR/root/run/factory-runner" -name '*.secrets.??????' 2>/dev/null | wc -l)"
+ok "$( [ "$_left" -eq 0 ] && [ "$_sfrc" -ne 0 ]; echo $? )" "SECRETS S16 a TERM mid-write leaves no secret tempfile (left=$_left rc=$_sfrc)"
+# S17 (ESC-03) a kill -9 leaves a tempfile no trap removes; the next start sweeps exactly the
+# mktemp shape beside its own targets: regular files only, never a symlink or another name.
+sf_fixture s17
+sf_json "$SFR/doppler/$RUNNER_NAMES.json" TUNNEL_TOKEN "$SYN_TUNNEL" FACTORY_RUNNER_DISPATCH_HMAC_SECRET "$SYN_DISPATCH" CALLBACK_HMAC_SECRET "$SYN_CALLBACK"
+_o="$SFR/root/run/factory-runner"
+printf 'stale\n' > "$_o/runner.secrets.Ab12Cd"; printf 'stale\n' > "$_o/cloudflared.secrets.Qw34Er"
+printf 'keep\n' > "$SFR/keep-target"; ln -s "$SFR/keep-target" "$_o/runner.secrets.Zz99Yy"
+printf 'keep\n' > "$_o/runner.secrets.short"; printf 'keep\n' > "$_o/runner.secrets.toolong"; printf 'keep\n' > "$_o/vector.secrets.Base01"
+sf_run --phase runner
+ok "$( [ "$SF_RC" -eq 0 ] && [ ! -e "$_o/runner.secrets.Ab12Cd" ] && [ ! -e "$_o/cloudflared.secrets.Qw34Er" ]; echo $? )" "SECRETS S17 a stale mktemp-shaped tempfile beside a target is removed at start (rc=$SF_RC)" "$SF_OUT"
+ok "$( [ -L "$_o/runner.secrets.Zz99Yy" ] && [ -f "$SFR/keep-target" ] && [ -f "$_o/runner.secrets.short" ] && [ -f "$_o/runner.secrets.toolong" ]; echo $? )" "SECRETS S17 the sweep spares a symlink and every name outside the mktemp shape"
+ok "$( [ -f "$_o/vector.secrets.Base01" ]; echo $? )" "SECRETS S17 the runner phase never sweeps the base phase's targets"
 
 # =====================================================================================
 # LUKS — Guard 4 (T9)
@@ -760,6 +799,15 @@ HB_PING_RC=0
 ok "$( [ "$HB_RC" -eq 1 ] && grep -qE '^<3>event=runner_heartbeat .*beat=failed curl_rc=22$' <<< "$HB_OUT"; echo $? )" "HEARTBEAT H6 a failed ping logs at error level and fails the unit"
 HB_BODY='{"store":"mounted\nINJECTED x=y"}' hb_case h7 200 200
 ok "$( [ "$(printf '%s\n' "$HB_OUT" | wc -l)" -eq 1 ] && ! grep -q 'INJECTED x=y' <<< "$HB_OUT"; echo $? )" "HEARTBEAT H7 /health values are sanitised to one line"
+# H8 (TS-11/AN-1) store_reason is forwarded when /health carries it, sanitised and capped at 64
+# characters (server.ts slices it to 64); absent, the line carries no store_reason key (H1).
+HB_BODY='{"store":"check_failed","store_reason":"state_mount_check_failed_eio","secrets":"loaded"}' hb_case h8 503 200
+ok "$( grep -qE ' store=check_failed .* store_reason=state_mount_check_failed_eio beat=withheld$' <<< "$HB_OUT"; echo $? )" "HEARTBEAT H8 store_reason is forwarded when present" "$HB_OUT"
+_long="state_mount_check_failed_$(printf 'x%.0s' $(seq 1 80))"
+HB_BODY="{\"store\":\"check_failed\",\"store_reason\":\"${_long}\\nINJECTED x=y\"}" hb_case h8b 503 200
+ok "$( _v="$(grep -oE 'store_reason=[^ ]*' <<< "$HB_OUT")"; [ "$_v" = "store_reason=${_long:0:64}" ] && [ "$(printf '%s\n' "$HB_OUT" | wc -l)" -eq 1 ]; echo $? )" "HEARTBEAT H8 a long store_reason is sanitised and capped at 64" "$HB_OUT"
+HB_BODY='{"store":"mounted","store_reason":null}' hb_case h8c 200 200
+ok "$( ! grep -qF 'store_reason' <<< "$HB_OUT"; echo $? )" "HEARTBEAT H8 no store_reason key when /health omits it or sends null" "$HB_OUT"
 
 # =====================================================================================
 # LOGS — identifiers == include_matches (both directions); scrub fixtures; retention
@@ -895,11 +943,11 @@ ok "$((_r != 1))" "PROVENANCE P8 bootstrap refuses unexpected arguments"
 t "PROVENANCE bootstrap runs verify_provenance before installing anything" awk '/^verify_provenance "\$REPO_DIR" "\$PIN"$/{a=NR} /^_sysuser factory-runner 10001/{b=NR} END{exit !(a && b && a < b)}' "$B"
 
 echo
-# 306 unconditional rows: INSTRUMENT 4, SYNTAX 5, NET 46, NFT 12, UNITS 87, CUSTODY 17, SECRETS 39,
-# LUKS 40, HEARTBEAT 9, LOGS 38, PROVENANCE 9. Shellcheck adds 4 rows when present (SC_RAN).
+# 334 unconditional rows (measured): INSTRUMENT 4, SYNTAX 5, NET 46, NFT 12, UNITS 87, CUSTODY 17,
+# SECRETS 48, LUKS 50, HEARTBEAT 12, LOGS 44, PROVENANCE 9. Shellcheck adds 4 rows when present (SC_RAN).
 # SC_RAN is re-bound here so the floor block stands alone (guard-vacuity-floor mutates only this block).
 SC_RAN="${SC_RAN:-0}"
-MIN_CASES=$((306 + 4 * SC_RAN))
+MIN_CASES=$((334 + 4 * SC_RAN))
 if [[ "$cases" -lt "$MIN_CASES" ]]; then
   printf 'host.test: FAIL (only %d assertions ran; floor %d)\n' "$cases" "$MIN_CASES" >&2; exit 1
 fi

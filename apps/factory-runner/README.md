@@ -24,7 +24,7 @@ gives, runs the stage, and reports the outcome with a signed HTTPS callback.
 | `POST /v1/dispatch` | Admit one stage attempt. Answers 202, or a refusal from the wire table. |
 | `POST /v1/reconcile` | Report the state of the highest attempt for an opKey. |
 | `POST /v1/purge` | Erase one tenant: rows, workspaces, in-flight stages and pending callbacks. |
-| `GET /health` | `status`, `store`, `secrets`, `fresh_store`, `admission`, `workspace_tmpfs_used_pct`. The heartbeat reads it. |
+| `GET /health` | `status`, `store` (`check_failed` adds `store_reason`, an errno-coded reason of at most 64 characters), `secrets`, `fresh_store`, `admission`, `workspace_tmpfs_used_pct`. The heartbeat reads it and forwards `store_reason` when present. |
 
 `RUNNER_WIRE_TABLE` in `runner-wire.ts` says which answers are signed. Signed requests use
 the 9-field canonical HMAC from `canonical-hmac.ts`.

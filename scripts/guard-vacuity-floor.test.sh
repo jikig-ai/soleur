@@ -1276,6 +1276,19 @@ DEFERRED_DIRS='^(apps/web-platform/infra/|apps/web-platform/scripts/|apps/web-pl
 # PROMOTED as a FILE, not by raising shrink-only MAX_DEFERRED. It qualifies: `-lt "$MIN_ASSERTIONS"` over `$PASS`
 # via `printf >&2` + `exit 1` (ADR-193), an instrument self-test driving pass()/fail() once each that exits 1
 # unless both counters moved, and the literal `MIN_ASSERTIONS=59` on the line directly above the `if`.
+# `apps/factory-runner/host/host.test.sh` added by #14326 (ADR-352 commit 4a: the runner host's units, LUKS open,
+# secret fetch and heartbeat). `apps/factory-runner/host/` is a directory in NEITHER scope, so without this line it
+# lands in UNCLASSIFIED; PROMOTED as a FILE, not deferred, and not by raising shrink-only MAX_DEFERRED. It qualifies:
+# `-lt "$MIN_CASES"` over `$cases` via `printf >&2` + `exit 1` (ADR-193), an INSTRUMENT block that drives ok() to one
+# pass and one fail and checks `cases` moved twice, a `passes + fails == cases` conservation check after the floor,
+# and `MIN_CASES=$((334 + 4 * SC_RAN))` (measured 338 with shellcheck present) directly above the `if` (SC_RAN
+# re-bound in the block so it stands alone).
+# `apps/factory-orchestrator/infra/scripts/runner-scripts.test.sh` added by #14326 (PR #14442, 666ab39215: the
+# runner-apply, runner-plan-shape and observability-probe battery). `apps/factory-orchestrator/infra/scripts/` is a
+# directory in NEITHER scope; PROMOTED as a FILE, not deferred, and not by raising shrink-only MAX_DEFERRED. It
+# qualifies: `-lt "$RS_MIN_CASES"` over `pass + fail` via `printf >&2` + `exit 1` (ADR-193, TD-10), and the literal
+# `RS_MIN_CASES=215` on the line directly above the `if`. It has no instrument self-test; the mutation arm is what
+# proves this floor FIRES.
 # count pin below reds ANY second assignment-shaped site: an indented `  PROMOTED_FILES=…`,
 # a double-quoted `PROMOTED_FILES="…"`, or a `PROMOTED_FILES+=` append all count, so a
 # drift site cannot be smuggled past the anchor by shape. (#11899 deleted the three stale

@@ -94,6 +94,9 @@ describe("D8 mount sentinel (FR-11)", () => {
       rmSync(t.dirs.stateDir);
       renameSync(moved, t.dirs.stateDir);
     }
+    // TS-12/TD-17: under uid 0, CAP_DAC_OVERRIDE lets lstat pass a mode-000 directory, so the EACCES legs
+    // below cannot provoke the error; they run only as a non-root user (CI runners are not root).
+    if (process.getuid?.() === 0) return;
     // A reason change starts a new run and logs at once.
     chmodSync(t.dirs.stateDir, 0o000); // lstat of the sentinel is EACCES
     try {

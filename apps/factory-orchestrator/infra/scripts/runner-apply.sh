@@ -311,7 +311,8 @@ changes() { "$JQ" -r '.resource_changes[]? | select(.change.actions != ["no-op"]
 # A set that removes or replaces the host, or updates it in place in a way that powers it off, pauses the heartbeat
 # first, so an armed heartbeat never pages while the attended apply takes the host down (create-betterstack-source.sh
 # --pause, F17).
-REARM_FORM='the runbook section 3.4 arm form (apps/web-platform/infra/arm-heartbeats.sh --arm-one)'
+# The whole runnable command (AN-3): --arm-one resolves the id itself when exactly one monitor carries the name.
+REARM_FORM="this command; success is its last line ::notice::arm-one-result name=soleur-factory-runner-stg id=<n> outcome=armed (or already-up) rc=0: doppler run --no-fallback --only-secrets BETTERSTACK_API_TOKEN -p soleur -c prd_terraform -- env -u SHELLOPTS -u BASH_ENV -u BASHOPTS bash --noprofile --norc -c 'ARMED_UNCONFIRMED=\"\$HOME/.arm-one-books\" BS_TOKEN=\"\$BETTERSTACK_API_TOKEN\" exec bash apps/web-platform/infra/arm-heartbeats.sh --arm-one soleur-factory-runner-stg'"
 HOST_REMOVED=0 # set by pause_heartbeat: a delete, replace or rebooting in-place update of the host paused it
 pause_heartbeat() {
   need BETTERSTACK_API_TOKEN
@@ -368,14 +369,35 @@ quiesce() { # $1 plan.json
   die 1 "quiesce: server $id did not reach status off within the bound; nothing applied"
 }
 
+# The probe's verdict is kept, never swallowed (AN-2): OBS_RC is its exit code (0 rows | 2 no rows yet | 3 table not
+# landed | 10 credentials | 1 query error | 64 usage or host pin | 78 xtrace) and OBS_ERR its last stderr line. Its stderr
+# names reasons and the pinned host only, never a credential.
+obs_probe() {
+  OBS_RC=0
+  OBS_ERR="$(/bin/bash "$OBS" "$@" 2>&1 >/dev/null)" || OBS_RC=$?
+  OBS_ERR="${OBS_ERR##*$'\n'}"
+}
+obs_cannot_answer() { # $1 boot|revoke  $2 since: one named line for a probe rc other than 0/2, and what to check instead
+  local why
+  case "$OBS_RC" in
+    3) why='table_unset_or_missing: RUNNER_BS_TABLE lands with the alerts PR (runbook section 3.2, "Open the alerts PR", F16), which merges before the host apply; merge it, then re-run the probe below' ;;
+    64) why='refused: BETTERSTACK_QUERY_HOST must equal the probe RUNNER_BS_QUERY_HOST pin (or a usage error); fix the prd_terraform value, then re-run the probe below' ;;
+    10) why='no_credentials: run runner-apply.sh under doppler run -p soleur -c prd_terraform so BETTERSTACK_QUERY_{HOST,USERNAME,PASSWORD} are set, or re-run the probe below that way' ;;
+    *) why='query_failed: Better Stack did not answer; re-run the probe below' ;;
+  esac
+  say "$1: probe_cannot_answer rc=$OBS_RC (${OBS_ERR:-no stderr}); stopped, the host is NOT verified. Check: $why: runner-observability-probe.sh --event 'factory-runner-secrets=event=secrets_latched phase=base' --event factory-runner-heartbeat=event=runner_heartbeat --since $2"
+}
+
 token_count_and_revoke() { # $1 new slug (may be empty), $2 apply start (ISO-8601 UTC)
   local count
   count="$(/bin/bash "$MINT" --count 2>/dev/null)" || { say 'token count unavailable (mint-runner-read-token.sh --count failed)'; return 0; }
   say "read tokens on soleur-factory-runner/stg: $count"
   if [ "$count" -gt 1 ] && [ -n "$1" ]; then
-    if /bin/bash "$OBS" --event factory-runner-heartbeat=event=runner_heartbeat --since "$2" >/dev/null 2>&1; then
+    obs_probe --event factory-runner-heartbeat=event=runner_heartbeat --since "$2"
+    if [ "$OBS_RC" -eq 0 ]; then
       /bin/bash "$MINT" --revoke-others "$1" || say "revoke-others failed; pending: mint-runner-read-token.sh --revoke-others $1"
     else
+      [ "$OBS_RC" -eq 2 ] || obs_cannot_answer revoke "$2"
       say "pending revoke: no runner_heartbeat after $2 yet (AP-027); run mint-runner-read-token.sh --revoke-others $1 once one arrives"
     fi
   fi
@@ -384,8 +406,12 @@ token_count_and_revoke() { # $1 new slug (may be empty), $2 apply start (ISO-860
 boot_poll() { # $1 apply start
   local i last=""
   for ((i = 0; i < BOOT_POLLS; i++)); do
-    if /bin/bash "$OBS" --event "factory-runner-secrets=event=secrets_latched phase=base" --since "$1" >/dev/null 2>&1; then say 'boot: phase-1 secrets latched'; return 0; fi
-    if [ -z "$last" ] && /bin/bash "$OBS" --event factory-runner-boot=event=boot --since "$1" >/dev/null 2>&1; then last=factory-runner-boot; say 'boot: factory-runner-boot marker seen'; fi
+    obs_probe --event "factory-runner-secrets=event=secrets_latched phase=base" --since "$1"
+    case "$OBS_RC" in 0) say 'boot: phase-1 secrets latched'; return 0 ;; 2) ;; *) obs_cannot_answer boot "$1"; return 1 ;; esac
+    if [ -z "$last" ]; then
+      obs_probe --event factory-runner-boot=event=boot --since "$1"
+      case "$OBS_RC" in 0) last=factory-runner-boot; say 'boot: factory-runner-boot marker seen' ;; 2) ;; *) obs_cannot_answer boot "$1"; return 1 ;; esac
+    fi
     sleep 30
   done
   say "boot: bound expired; last marker seen: ${last:-none}. Remaining causes: the first secrets phase never latched, Vector never started, or the host has no egress"

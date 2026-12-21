@@ -881,6 +881,49 @@ repository ADR convention. Read each "will" and "PLANNED" in the design text thr
     inside one (SB-5).
   - **Override files.** Any `override.tf` or `*_override.tf` in the root is refused, as `*.tf.json` is. Terraform
     merges an override file into the root, and the guard does not model the merge.
+- **Addendum (2026-12-21, review rounds 3-4 class fix) to the Root closure bullet.** The run-time sentence of the Root
+  closure bullet ("At run time, `runner-plan-shape.sh` judges a `steady` plan by value ...") is **superseded**. It
+  describes the round-2 set only. The guard model is now:
+  - **`steady` is bound to the plan.** Each rule below applies to `steady` only. The exact-compare sets do not use
+    them.
+    - **Type allowlist.** A row outside `runner_owned` is admitted only when its `.type` is in `NONRUNNER_TYPES`.
+      That list is exactly the resource types the non-runner root files declare. `runner-scripts.test.sh` derives it
+      from the tree and fails on drift. `terraform_data`, `null_resource`, `doppler_service_account*` and any new
+      type are refused. This is an evolution constraint on the whole ADR-344 root: a new non-runner resource type
+      means a co-edit of `runner-plan-shape.sh` in the same PR.
+    - **Deep-value refusal.** Every string leaf of `.change.before` and `.change.after` of a row outside
+      `runner_owned` is walked. A leaf matching `factory[-_.]?runner` (any case) is refused unless its exact
+      `(address, path, value)` triple is in `DEEP_ALLOW`. An object key that matches is always refused. A value
+      that is unknown at plan time is left to the type allowlist and the static window.
+    - **Provisioners.** The plan must carry `configuration.root_module`. No resource in it, and none in any module
+      call, may carry provisioners.
+    - **Forget.** A `runner_owned` row is refused for every action, `forget` included. The obligation
+      `cloudflare_workflow.runner_purge` admits only `update` or `create`. Its delete, replace and `forget` are
+      refused.
+  - **The static window confines the non-runner root files to an allowlisted subset.** This is
+    `infra/tests/runner-closed-sets.sh`, and it covers what the plan cannot attribute. It allows:
+    - data-source types from an allowlist, and `required_providers` from an allowlist, each with a drift row against
+      the real tree;
+    - provider blocks that reference only their pinned variables;
+    - no reference to any address or name that a `runner-*.tf` file defines (resource, data, local, var, module);
+    - no `factory[-_.]?runner` substring (any case) outside the exact allowlisted lines.
+
+    Plan-time execution is refused in every root `*.tf`: `provisioner` and `connection` blocks, `local-exec` and
+    `remote-exec` text, and `data "external"` and `data "http"`.
+  - **Census threat model.** The `runner-scripts.test.sh` request census (static leg, recorder and coverage) is
+    scoped to accidental regression: a well-meant edit that adds a request outside `lib/runner-http.sh`. Residual
+    R-census: a deliberate bypass (python sockets, `/dev/tcp`, `openssl s_client`, `nc`/`socat`, a client name built
+    by string assembly) is outside that model. Only the cheap `/dev/tcp`, `/dev/udp` and `openssl s_client` text
+    refusals are kept for it.
+  - **Outputs residual.** `outputs.tf` stays exempt from the runner-name confinement, through exact
+    `RUNNER_SUBSTR_ALLOW` lines. No root reads these outputs (ESC-3).
+  - **Hand-off to Apply B (#14327) (ARE-2).** Apply B adds `FACTORY_RUNNER_*` bindings and the runner tunnel URL to
+    `cloudflare_workers_script.factory_orchestrator`. Those binding names and the runner hostname match the
+    deep-value rule. So Apply B, and every later Worker deploy that carries those values in `.change.before` or
+    `.change.after`, is refused under `steady` unless the same PR extends `DEEP_ALLOW` with the exact triples. The
+    same PR must also lift the runner-name confinement for `worker.tf` in `runner-closed-sets.sh` for those lines.
+    This fails closed by design. A rename of `local.runner_purge_workflow_name` likewise needs its `DEEP_ALLOW`
+    triple updated in the same PR.
 
 ### A-Legal — Legal row and Legal posture (CLO ruling)
 

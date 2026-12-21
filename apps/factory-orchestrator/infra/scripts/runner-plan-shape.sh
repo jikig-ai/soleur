@@ -31,7 +31,7 @@
 #         from the tree and reds on drift). terraform_data, null_resource, doppler_service_account*, any new
 #         type: refused;
 #       DEEP VALUE: every string leaf of .change.before and .change.after of a row outside runner_owned is
-#         walked; one matching factory[-_.]runner (any case: the runner hostname, project, tunnel names) is
+#         walked; one matching factory[-_.]?runner (any case, separator optional: the runner hostname, project, tunnel names) is
 #         refused unless its exact (address, path, value) triple is in DEEP_ALLOW (list indices read as []);
 #         an object KEY matching it is always refused. A value unknown at plan time is absent from .after and
 #         is NOT judged by this rule (an unknown string at an allowlisted path is fine; an unknown elsewhere is
@@ -117,7 +117,7 @@ if [[ "$SET" == steady ]]; then
   jq -e '(.configuration.root_module | type) == "object"' "$PLAN" >/dev/null 2>&1 \
     || refuse "the plan carries no configuration.root_module (a terraform show -json always does; provisioners are visible only there)"
   provs="$(jq -r 'def mods: ., ((.module_calls // {}) | .[] | (.module // {}) | mods);
-    .configuration.root_module | mods | (.resources // [])[] | select(((.provisioners // []) | length) > 0) | .address' "$PLAN")"
+    .configuration.root_module | mods | (.resources // [])[] | select(((.provisioners // []) | length) > 0) | .address' "$PLAN")" || refuse "steady evaluation failed reason=plan_parse_failed (provisioner walk, jq rc $?)"
   while IFS= read -r addr; do
     [[ -n "$addr" ]] || continue
     printf 'runner-plan-shape: provisioner refused under steady: %s carries provisioners (they run with the apply credentials, no row shows their effect)\n' "$addr" >&2
@@ -152,7 +152,7 @@ if [[ "$SET" == steady ]]; then
               | select(. as $h | any($allow[]; .address == $base and .path == $h.p and .value == $h.v) | not) | .p] | unique) as $hp
         | if ($hp | length) > 0 then "\($a)\ta value names factory-runner outside the deep-value allowlist at \($hp | join(","))"
           else empty end
-      end' "$PLAN")"
+      end' "$PLAN")" || refuse "steady evaluation failed reason=plan_parse_failed (runner-class walk, jq rc $?)"
   while IFS=$'\t' read -r addr why; do
     [[ -n "$addr" ]] || continue
     printf 'runner-plan-shape: runner-class change refused under steady: %s: %s\n' "$addr" "$why" >&2

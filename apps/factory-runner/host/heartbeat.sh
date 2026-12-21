@@ -47,6 +47,12 @@ for k in ("store", "secrets", "fresh_store", "admission", "workspace_tmpfs_used_
     v = "absent" if v is None else str(v).lower()
     v = re.sub(r"[^A-Za-z0-9_./-]", "", v)[:32] or "absent"
     out.append(k + "=" + v)
+# store_reason (the check_failed diagnostic) only when /health carries it; server.ts caps it at 64.
+r = doc.get("store_reason") if isinstance(doc, dict) else None
+if r is not None:
+    r = re.sub(r"[^A-Za-z0-9_./-]", "", str(r).lower())[:64]
+    if r:
+        out.append("store_reason=" + r)
 print(" ".join(out))
 ' 2>/dev/null || echo 'fields=unparsed')"
 health_body=""

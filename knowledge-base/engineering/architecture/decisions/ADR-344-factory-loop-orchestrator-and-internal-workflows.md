@@ -550,6 +550,10 @@ recorded before that merge; where it differs from ADR-352, ADR-352 governs.
 runner-owned address or runner name referenced from a non-runner file; `runner-apply.sh steady` refuses runner-class
 changes by plan value. See ADR-352 Addendum A14, "Root closure".]
 
+[**Addendum 2026-12-21 (#14326, review rounds 3-4):** `steady` is now bound to the plan by a type allowlist and a
+deep-value refusal, so every new non-runner resource type in this root, and every Worker value that names the runner
+(Apply B, #14327), needs a same-PR guard edit. See ADR-352 A14, "Addendum (2026-12-21, review rounds 3-4 class fix)".]
+
 [**Superseded 2026-12-20 (#14326), as to the status line that follows:**]
 **Status: Worker-side contract v0 (proposed), to be ratified by the `#14326` runner ADR (ADR-352).** Runner side designed in ADR-352 (proposed, 2026-12-18); ratified when the `#14326` build PR merges. `dispatch-sink.ts` (the Gate 2
 staging sink) is reference behavior only; it is not the runner.
