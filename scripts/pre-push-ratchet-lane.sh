@@ -78,18 +78,19 @@
 # MAIN COMPARISON (#14462). A branch-tier member with a measured bound (see
 # BRANCH-TIER BOUND) killed at `overloaded=no` runs once more, the same suite path
 # from a detached worktree of origin/main's commit (resolved once per run, right
-# after the merge; $PARENT/main-baseline, created lazily once per run, removed on
+# before the merge, which merges that same commit; $PARENT/main-baseline, created lazily once per run, removed on
 # every exit) under the same bound and env. Its
 # TIMEOUT line then ends `main=<class>` AFTER `overloaded=no`, as the line's last
 # field; an `overloaded=yes` line, an unmeasured (flat-bound) branch member and
 # every fast/conditional member never get one. Classes: `timeout` (main also
 # timed out: host-slow, soft), `unchecked` (the remaining LANE_BUDGET is below the
-# bound, before or after the first worktree add, or that add was killed at its
-# budget-derived bound: soft, and dispatch stops with a budget ABORT), `pass` (main
-# finishes: a branch defect), `red` (main exits non-zero itself), `absent` (no such
-# file on origin/main), `unavailable` (origin/main unresolved or the comparison's
-# worktree add failed; a `RATCHET_LANE main-baseline=degraded reason=<r>` line says
-# which). Only timeout and unchecked are soft; when the comparison ran and main did
+# bound, before or after the first worktree add, or the add's allowance is under
+# 1 s or the add was killed at that budget-derived allowance: soft, and dispatch
+# stops with a budget ABORT), `pass` (main finishes: a branch defect), `red` (main
+# exits non-zero itself), `absent` (no such file on origin/main), `unavailable`
+# (origin/main unresolved or the comparison's worktree add failed; a
+# `RATCHET_LANE main-baseline=degraded reason=<r>` line says which). Only timeout
+# and unchecked are soft; when the comparison ran and main did
 # not pass, its log is retained (never tailed) under `<member>.main-baseline`.
 # When every non-PASS member is an overloaded TIMEOUT or a host-slow
 # (`main=timeout`) TIMEOUT, the lane ends `verdict=UNMEASURED` (exit 3, still not
@@ -119,7 +120,7 @@
 # `RATCHET_LANE bound member=<name> measured_s=<n> bound_s=<b>` line before the
 # member runs; the bound is never a member_line field. The only field a member
 # line gains is the trailing `main=<class>` above (the ready verdict block reads
-# member_line's $2, $4 and $NF, and `$NF == "overloaded=yes"` is unchanged
+# member_line's $2, $4, $NF and any `load=` field, and `$NF == "overloaded=yes"` is unchanged
 # because that line never carries it). Fast and conditional members and
 # LANE_BUDGET are unchanged.
 #
@@ -438,9 +439,10 @@ fi
 SCRATCH=""
 SCRATCH_OWNED=0
 # The main comparison's worktree (#14462): always under $PARENT, so the rm -rf below removes its tree. MAIN_WT_STATE is
-# "" (never tried) -> attempted (set BEFORE the add) -> ok | failed (also set when origin/main is unresolved, so the
-# degraded line prints once); any non-empty value makes cleanup remove its registration. MAIN_SHA is origin/main's
-# commit, resolved once after the merge (empty: unresolved).
+# "" (never tried) -> attempted (set BEFORE the add) -> ok | failed; `unresolved` when origin/main does not resolve
+# (no add is ever tried, so the degraded line prints once). Cleanup removes the registration only after an add was
+# attempted (attempted|ok|failed): `unresolved` and "" registered nothing, so they trigger no remove and no prune.
+# MAIN_SHA is origin/main's commit, resolved once right before the merge (empty: unresolved).
 MAIN_WT="$PARENT/main-baseline"
 MAIN_WT_STATE=""
 MAIN_SHA=""
@@ -449,9 +451,10 @@ cleanup() {
   # removes a registration an interrupted add left locked). Only when that fails does the prune after the rm -rf run,
   # and git offers no narrower prune than the whole repository's.
   local _mwt_left=0
-  if [[ -n "${MAIN_WT_STATE:-}" ]]; then
-    git -C "$REPO_ROOT" worktree remove --force --force "$MAIN_WT" >/dev/null 2>&1 || _mwt_left=1
-  fi
+  case "${MAIN_WT_STATE:-}" in
+    attempted|ok|failed)
+      git -C "$REPO_ROOT" worktree remove --force --force "$MAIN_WT" >/dev/null 2>&1 || _mwt_left=1 ;;
+  esac
   # Only ever remove a worktree the lane itself created — an env-pinned
   # PREPUSH_LANE_WORKTREE_DIR that add failed on may be a pre-existing
   # registered worktree of this repo; removing it would destroy that state.
@@ -855,6 +858,11 @@ conditional_reason() {
   return 1
 }
 
+# The main comparison's commit (#14462): origin/main resolved ONCE, by its full ref name (a local branch or tag named
+# origin/main cannot shadow it), right before the merge; the merge takes this same commit, so the merged tree and the
+# comparison see one origin/main even if another session fetches in between. Unresolved (empty), the merge keeps the
+# short name, as before, and the comparison is unavailable.
+MAIN_SHA="$(git -C "$REPO_ROOT" rev-parse --verify -q 'refs/remotes/origin/main^{commit}' 2>/dev/null)" || MAIN_SHA=""
 # __MERGE_BLOCK_BEGIN__
 MERGE_STATE="ok"
 if (( fetch_rc != 0 )); then
@@ -866,7 +874,7 @@ else
   run_bounded "$MEMBER_TIMEOUT" \
     git -C "$SCRATCH" -c user.name=ratchet-lane -c user.email=ratchet-lane@localhost \
       -c commit.gpgsign=false -c core.hooksPath=/dev/null \
-      merge --no-edit --quiet origin/main || merge_rc=$?
+      merge --no-edit --quiet "${MAIN_SHA:-origin/main}" || merge_rc=$?
   if (( merge_rc != 0 )); then
     say "merge=conflict"
     verdict_out "MERGE_CONFLICT members=0 red=0 seconds=$(( $(date +%s) - T0 )) hint='merge origin/main into the branch first'"
@@ -875,9 +883,6 @@ else
 fi
 # __MERGE_BLOCK_END__
 say "merge=$MERGE_STATE base=${BASE:-none}"
-# The main comparison's commit (#14462): origin/main resolved ONCE, by its full ref name (a local branch or tag named
-# origin/main cannot shadow it), right after the merge, so a later fetch cannot move the tree the comparison checks out.
-MAIN_SHA="$(git -C "$REPO_ROOT" rev-parse --verify -q 'refs/remotes/origin/main^{commit}' 2>/dev/null)" || MAIN_SHA=""
 
 # retain_log <name> <log> — non-PASS member logs (plus PASS workflow-consumers
 # logs, per #14136 R8) survive the scratch cleanup under the repo's shared
@@ -1349,23 +1354,25 @@ branch_bound() {
 # killed at overloaded=no. Sets MB_CLASS to timeout|pass|red|absent|unchecked|unavailable; not a capture subshell, the
 # caller reads the global (and copies it into its loop-local _mc at once). Checks run cheapest and non-soft first, so
 # an impossible comparison is never laundered into the soft `unchecked`: a worktree add that already failed this run
-# (unavailable, never retried), origin/main unresolved (unavailable; MAIN_WT_STATE=failed, so the degraded line prints
-# once per run), no such blob on origin/main (absent: a missing path or a directory), then the budget
+# (unavailable, never retried), origin/main unresolved (unavailable; MAIN_WT_STATE=unresolved, so the degraded line
+# prints once per run and cleanup, with no add to undo, removes and prunes nothing), no such blob on origin/main
+# (absent: a missing path or a directory), then the budget
 # (ruling T3: unchecked when the remaining LANE_BUDGET is below the bound; the caller stops dispatch). Then a lazy,
 # hooks-off detached add of MAIN_SHA at $MAIN_WT (once per run; MAIN_WT_STATE is `attempted` before it, so cleanup
-# removes even a killed add), bounded by min(MEMBER_TIMEOUT, remaining - bound) so the budget is never overrun: an
-# allowance below 1 s, or an add killed at an allowance below MEMBER_TIMEOUT (the budget ran out), is unchecked; any
-# other add failure is unavailable. After the add the budget is checked again. Then the same suite path under the same
-# bound and LANE_ENV: rc 0 pass, 124/137 timeout, anything else red. A non-pass comparison log is retained under
-# `<member>.main-baseline` (its own name: retain_log's per-second file name would let the branch log overwrite it); it
-# is never tailed. It is not a member: no member_line, no members_run, no DISPATCHED entry.
+# removes even a killed add), bounded by min(MEMBER_TIMEOUT, remaining - bound), so it starts no work the remaining
+# budget cannot hold (a bounded call may still end up to run_bounded's 10 s kill grace past it): an allowance below
+# 1 s (`timeout 0` would mean no limit), or an add killed at an allowance below MEMBER_TIMEOUT (the budget ran out), is
+# unchecked; any other add failure is unavailable. After the add the budget is checked again. Then the same suite path
+# under the same bound and LANE_ENV: rc 0 pass, 124/137 timeout, anything else red. A non-pass comparison log is
+# retained under `<member>.main-baseline` (its own name: retain_log's per-second file name would let the branch log
+# overwrite it); it is never tailed. It is not a member: no member_line, no members_run, no DISPATCHED entry.
 MB_CLASS=""
 main_baseline() {
   local _bf="$1" _bound="$2" _bn="$3" _why="" _rc=0 _rem _allow _slug _mlog
   MB_CLASS=unavailable
-  if [[ "$MAIN_WT_STATE" == failed ]]; then return 0; fi
+  if [[ "$MAIN_WT_STATE" == failed || "$MAIN_WT_STATE" == unresolved ]]; then return 0; fi
   if [[ -z "$MAIN_SHA" ]]; then
-    _why=no-origin-main; MAIN_WT_STATE=failed
+    _why=no-origin-main; MAIN_WT_STATE=unresolved
   elif [[ "$(git -C "$REPO_ROOT" cat-file -t "$MAIN_SHA:$_bf" 2>/dev/null)" != blob ]]; then
     MB_CLASS=absent; return 0
   else
@@ -1386,6 +1393,8 @@ main_baseline() {
         if (( (_rc == 124 || _rc == 137) && _allow < 10#$MEMBER_TIMEOUT )); then MB_CLASS=unchecked; return 0; fi
         _why=worktree-add
       fi
+      # The re-check: with a `timeout` binary a successful add took under the allowance, so it fires only on a host
+      # without one (run_bounded then runs the add unbounded) or at the 1 s rounding of `date +%s`.
       if [[ -z "$_why" ]] && (( LANE_BUDGET - ($(date +%s) - T0) < 10#$_bound )); then MB_CLASS=unchecked; return 0; fi
     fi
   fi
@@ -1473,8 +1482,8 @@ while IFS= read -r bf; do
   _br_count=$((_br_count + 1))
   mlog="$PARENT/member-branch-${bslug}.log"
   assert_fixture_dir "$mlog"
-  # The bound is its own line, never a member_line field: the ready verdict block's awk reads member_line's $2, $4
-  # and $NF, and the only trailing field a branch TIMEOUT line may gain is `main=<class>` (below).
+  # The bound is its own line, never a member_line field: the ready verdict block's awk reads member_line's $2, $4,
+  # $NF and any `load=` field, and the only trailing field a branch TIMEOUT line may gain is `main=<class>` (below).
   branch_bound "$bf"
   [[ "$BB_BOUND" == "$MEMBER_TIMEOUT" ]] || say "bound member=$(san "$bname") measured_s=$BB_MEASURED bound_s=$BB_BOUND"
   mrc=0

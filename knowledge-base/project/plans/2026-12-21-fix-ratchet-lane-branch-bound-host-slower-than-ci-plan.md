@@ -171,8 +171,10 @@ tests' source of truth.
 ### Phase 1 — main comparison worktree and classification (`scripts/pre-push-ratchet-lane.sh`)
 
 1. **Second worktree, one state variable.** Add `MAIN_WT="$PARENT/main-baseline"` and `MAIN_WT_STATE=""`
-   (`""` → `attempted` → `ok` | `failed`) beside `SCRATCH`/`SCRATCH_OWNED`. The path always sits under `$PARENT`, so
-   `rm -rf "$PARENT"` removes the tree. Whenever `MAIN_WT_STATE` is non-empty, `cleanup()` first runs a targeted
+   (`""` → `attempted` → `ok` | `failed`, or `unresolved` when `origin/main` does not resolve and no add is tried)
+   beside `SCRATCH`/`SCRATCH_OWNED`. The path always sits under `$PARENT`, so `rm -rf "$PARENT"` removes the tree.
+   Whenever an add was attempted (`attempted`, `ok` or `failed`; review round 2, CQ-R1-1: `unresolved` registered
+   nothing, so it triggers no remove and no prune), `cleanup()` first runs a targeted
    `git -C "$REPO_ROOT" worktree remove --force --force "$MAIN_WT"` (twice-forced, so a registration an interrupted
    add left locked goes too), and only when that fails runs `git worktree prune --expire now` AFTER the `rm -rf`
    (review round 1, SEC-6/ARCH-4: git has no narrower prune, so the global one is the fallback only). That ordering
@@ -183,21 +185,24 @@ tests' source of truth.
    `timeout|pass|red|absent|unchecked|unavailable`. It is not a capture subshell, in the same style as `branch_bound`.
    Check in this order, cheapest and non-soft first, so a comparison that is impossible is never laundered into the
    soft `unchecked` (architecture review finding 1):
-   1. `MAIN_WT_STATE == failed` → `unavailable` (no retry of a failed add).
-   2. `MAIN_SHA` empty → `unavailable`, reason `no-origin-main`, and `MAIN_WT_STATE=failed` (so the degraded line
-      prints once). `MAIN_SHA` is `git -C "$REPO_ROOT" rev-parse --verify -q 'refs/remotes/origin/main^{commit}'`,
-      resolved once per run right after the merge (review round 1, SEC-2: one commit for the check and the add, and no
-      local ref named `origin/main` can shadow it). This can happen: a failed `merge-base origin/main HEAD` only
+   1. `MAIN_WT_STATE` is `failed` or `unresolved` → `unavailable` (no retry of a failed add).
+   2. `MAIN_SHA` empty → `unavailable`, reason `no-origin-main`, and `MAIN_WT_STATE=unresolved` (so the degraded
+      line prints once). `MAIN_SHA` is `git -C "$REPO_ROOT" rev-parse --verify -q 'refs/remotes/origin/main^{commit}'`,
+      resolved once per run right before the merge, and the merge takes that same commit (review round 1, SEC-2: one
+      commit for the check and the add, and no local ref named `origin/main` can shadow it; review round 2, CQ-R1-3:
+      the merged tree and the comparison see one commit; unresolved, the merge keeps the short name). This can happen: a failed `merge-base origin/main HEAD` only
       empties `BASE`, and the lane runs on.
    3. `git -C "$REPO_ROOT" cat-file -t "$MAIN_SHA:$bf"` is not `blob` → `absent` (a directory is absent, not red).
       No worktree is needed to learn that.
    4. Budget (ruling T3): with `rem = LANE_BUDGET - (now - T0)`, `rem < bound` → `unchecked`. The function does NOT
       set `budget_stop`. Its caller does (item 5).
-   5. Lazy add, once per lane run: the add is bounded by `min(MEMBER_TIMEOUT, rem - bound)`, so the budget is never
-      overrun; an allowance below 1 s is `unchecked` without an add. `assert_fixture_dir "$MAIN_WT"`, set
+   5. Lazy add, once per lane run: the add is bounded by `min(MEMBER_TIMEOUT, rem - bound)`, so it starts no work the
+      remaining budget cannot hold (a bounded call may still end up to `run_bounded`'s 10 s kill grace past it); an
+      allowance below 1 s is `unchecked` without an add (`timeout 0` would mean no limit). `assert_fixture_dir "$MAIN_WT"`, set
       `MAIN_WT_STATE=attempted` BEFORE the add, then
       `run_bounded "$allowance" git -C "$REPO_ROOT" -c core.hooksPath=/dev/null worktree add --detach "$MAIN_WT" "$MAIN_SHA" >/dev/null 2>&1`.
-      Success → `ok`, then the budget is checked again (`rem < bound` → `unchecked`). An add killed (rc 124/137) at an
+      Success → `ok`, then the budget is checked again (`rem < bound` → `unchecked`; with a `timeout` binary this fires
+      only at the 1 s rounding of `date +%s`, so it guards a host without one, where the add runs unbounded). An add killed (rc 124/137) at an
       allowance below `MEMBER_TIMEOUT` ran out of budget → `failed` and `unchecked`. Any other failure → `failed` and
       `unavailable`, reason `worktree-add`. Send git's output to /dev/null so its "Preparing worktree" lines never
       reach the receipt or `$D/out`. (Review round 1, ARCH-1/CQ-1: an earlier draft reserved a full `MEMBER_TIMEOUT`
@@ -280,7 +285,7 @@ tests' source of truth.
    | R5 | 6, 16, 18 | 1.00/16 | `PREPUSH_LANE_BUDGET=600`. Member A (on main) → `main=unchecked` and the `budget=exceeded` line. Member B (added on the branch, dispatched first) → `main=absent` field. Verdict ABORT `retry=load` |
    | R6 | 19 | 1.00/16 | `PREPUSH_LANE_BUDGET=1000` (bound 900): remaining ≥ bound, so the comparison runs (`main=timeout`), its add bounded by the budget left over the bound (1-100 s), not `MEMBER_TIMEOUT` |
    | R12 | 19b | 1.00/16 | The same budget, the add moves a fixture clock 200 s ahead: the post-add re-check reads `main=unchecked`, no main dispatch, ABORT `retry=load` |
-   | R13 | 19c | 1.00/16 | The add is scored rc 124: at the ~100 s budget-derived allowance → `main=unchecked`, no degraded line; at the default budget's full 300 s allowance → `main=unavailable` plus `main-baseline=degraded reason=worktree-add` |
+   | R13 | 19c | 1.00/16 | The add is scored rc 124: at the ~100 s budget-derived allowance → `main=unchecked`, no degraded line; at the default budget's full 300 s allowance → `main=unavailable` plus `main-baseline=degraded reason=worktree-add`. Review round 2 (TD2-1, TD2-3), on a frozen clock: (a) an rc 1 add at the 100 s allowance → `main=unavailable` (hard); (b) budget 3600, an rc 124 add at the full 300 s allowance → `main=unavailable`; (c) remaining == bound → `main=unchecked` with no add |
    | R7 | 7 | 32.00/16 | One MEASURED member killed overloaded: line ends `overloaded=yes`, no `main=`, exactly one shim line for its path |
    | R8 | 8, 13 | 1.00/16 | An unmeasured branch member and a fast member, both killed: no `main=`, no main dispatch. The positive control is one branch/fast dispatch line each, with `verdict=TIMEOUT … overloaded=no` as the last fields. Row 13 is also pinned by source (below) |
    | R9 | 14 (TERM) | 1.00/16 | Handshake: the main copy touches a file and sleeps. The test sends TERM only once that file exists, then asserts no `main-baseline` worktree or registration remains. The normal-exit half of row 14 rides on R1 |
@@ -484,7 +489,7 @@ the counters: the budget-ABORT `retry=load` predicate and the UNMEASURED predica
 | 18 | Reorder: check the budget before `rev-parse` / `cat-file -e` | RED — row "a suite added on the branch, `PREPUSH_LANE_BUDGET=600` → `main=absent`, RED exit 1 (not `unchecked`/ABORT), and no main worktree was created" fails |
 | 19 | Reserve `MEMBER_TIMEOUT` for the first add on top of the bound (or bound the add by `MEMBER_TIMEOUT` instead of `min(MEMBER_TIMEOUT, remaining - bound)`) | RED — run R6 "`PREPUSH_LANE_BUDGET=1000` (bound 900, remaining ≥ 900) → `main=timeout`, one add bounded at 1-100 s" fails |
 | 19b | Drop the post-add budget re-check | RED — run R12 "the add leaves less than the bound → `main=unchecked`, no main dispatch" fails |
-| 19c | Class an add killed at its budget-derived bound `unavailable` (or class every killed add `unchecked`) | RED — run R13's first row (`main=unchecked`, no degraded line) fails (or its default-budget row, `main=unavailable` at a 300 s add bound) |
+| 19c | Class an add killed at its budget-derived bound `unavailable` (or class every killed add `unchecked`) | RED — run R13's first row (`main=unchecked`, no degraded line) fails (or its default-budget row, `main=unavailable` at a 300 s add bound). Review round 2: dropping the rc 124/137 half reds R13 (a); keying on the bounds mode instead of the allowance reds R13 (b); deleting the allowance-below-1 s guard reds R13 (c) |
 
 **Harness rows.** Suite edit that must RED: replace the content-keyed shim with Arm 27's always-124 shim (run R11).
 Row 2's member is named `*-to.sh`, so under that shim it really times out on both trees, and row 2 fails because

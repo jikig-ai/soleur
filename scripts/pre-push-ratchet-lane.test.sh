@@ -4124,7 +4124,8 @@ done
 # `env ...` argv and scores it rc 124 when its output carries SLOW-MARKER, else its own rc. A32_FAIL_MAIN_ADD=1 fails the
 # comparison's `worktree add` without running it; A32_KILL_MAIN_ADD=1 runs it and then TERMs the lane;
 # A32_TIMEOUT_MAIN_ADD=1 scores it rc 124 without running it (an add killed at its bound); A32_ADD_SKEW=<s> runs it and
-# then moves the fixture clock <s> seconds ahead (the a32_clock `date` shim reads $A32_LOG.skew). The branch copy
+# then moves the fixture clock <s> seconds ahead (the a32_clock `date` shim reads $A32_LOG.skew); A32_TIMEOUT_SKEW=<s>
+# moves it <s> seconds ahead when a branch (non-main-baseline) dispatch times out. The branch copy
 # of each suite prints the marker; the main copy (committed on origin/main, the arm-3 shape) prints it or not, per row.
 # The measured row is 466423 ms, so the default-bound BB_BOUND (699) differs from MEMBER_TIMEOUT (300). One load file per
 # run, and at most one deliberately hard member per soft-verdict run (the plan's run-to-row map, R1-R13; R5 is split
@@ -4152,7 +4153,10 @@ esac
 _o="$A32_LOG.out.$$"; _rc=0
 "$@" > "$_o" 2>&1 || _rc=$?
 cat "$_o"
-if grep -q SLOW-MARKER "$_o"; then _rc=124; fi
+if grep -q SLOW-MARKER "$_o"; then
+  _rc=124
+  if [[ -n "${A32_TIMEOUT_SKEW:-}" && "$PWD" != *main-baseline* ]]; then printf '%s\n' "$A32_TIMEOUT_SKEW" > "$A32_LOG.skew"; fi
+fi
 rm -f "$_o"
 exit "$_rc"
 SHIM
@@ -4213,13 +4217,15 @@ a32_main_adds() {  # -> how many shim lines ran the comparison's worktree add
 a32_add_bound() {  # -> the bound the comparison's first worktree add ran under (empty when it never ran)
   awk -F'\t' 'index($2, " worktree add ") && index($2, "main-baseline") { split($2, a, " "); print (a[1] == "-k") ? a[3] : a[1]; exit }' "$A32_LOG"
 }
-a32_clock() {  # installs a `date` shim in $FD/bin: `date +%s` adds the seconds in $A32_LOG.skew (absent: 0); the rest
-  # is the real date. Only the post-add budget row (R12) installs it; A32_REAL_DATE names the real binary.
+a32_clock() {  # installs a `date` shim in $FD/bin: `date +%s` is the real clock, or the frozen A32_FROZEN=<epoch> when
+  # set, plus the seconds in $A32_LOG.skew (absent: 0); the rest is the real date. Only the budget rows (R12, R13)
+  # install it; A32_REAL_DATE names the real binary. A frozen clock makes `remaining` exact: elapsed is the skew alone.
   assert_fixture_dir "$FD/bin/date"
   cat > "$FD/bin/date" <<'SHIM'
 #!/usr/bin/env bash
-if [[ "${1:-}" == +%s && -s "$A32_LOG.skew" ]]; then
-  printf '%s\n' "$(( $("$A32_REAL_DATE" +%s) + $(cat "$A32_LOG.skew") ))"; exit 0
+if [[ "${1:-}" == +%s && ( -n "${A32_FROZEN:-}" || -s "$A32_LOG.skew" ) ]]; then
+  _sk=0; if [[ -s "$A32_LOG.skew" ]]; then _sk="$(cat "$A32_LOG.skew")"; fi
+  printf '%s\n' "$(( ${A32_FROZEN:-$("$A32_REAL_DATE" +%s)} + _sk ))"; exit 0
 fi
 exec "$A32_REAL_DATE" "$@"
 SHIM
@@ -4503,6 +4509,39 @@ else
   fail "arm 32 row 19c (default budget): rc=$LANE_RC add-bound=$(a32_add_bound); $(grep -E '^RATCHET_LANE (verdict|member=r13|main-baseline)' "$LANE_OUT")"
 fi
 ASSERTED=$((ASSERTED + 1))
+# Review round 2 (TD2-1, TD2-3): the two halves of the budget-kill test vary one at a time, on a frozen clock
+# (a32_clock, A32_FROZEN) so the allowance is exact. (a) A non-timeout add failure (rc 1) under the same 100 s budget
+# allowance stays hard: only a KILL at a budget-derived allowance is the budget running out. (b) A kill at the full
+# MEMBER_TIMEOUT allowance under a non-default budget (3600: bound 900, allowance min(300, 2700) = 300) stays hard: the
+# test keys on the allowance, not on the bounds mode. (c) remaining == bound leaves an allowance of 0: unchecked with
+# no add (`timeout 0` would be no limit at all).
+a32_clock
+a32_run 1.00 PREPUSH_LANE_BUDGET=1000 A32_FROZEN="$(date +%s)" A32_FAIL_MAIN_ADD=1
+if [[ $LANE_RC -eq 1 ]] && has 'RATCHET_LANE verdict=RED' && a32_ends r13.test 'overloaded=no main=unavailable' \
+   && [[ "$(a32_add_bound)" == 100 && "$(a32_main_adds)" == 1 ]] \
+   && grep -qx 'RATCHET_LANE main-baseline=degraded reason=worktree-add' "$LANE_OUT"; then
+  pass "arm 32 row 19c (a): a non-timeout add failure under a budget-derived allowance is hard (main=unavailable, degraded line)"
+else
+  fail "arm 32 row 19c (a): rc=$LANE_RC add-bound=$(a32_add_bound) adds=$(a32_main_adds); $(grep -E '^RATCHET_LANE (verdict|member=r13|main-baseline)' "$LANE_OUT")"
+fi
+ASSERTED=$((ASSERTED + 1))
+a32_run 1.00 PREPUSH_LANE_BUDGET=3600 A32_TIMEOUT_MAIN_ADD=1
+if [[ $LANE_RC -eq 1 ]] && has 'RATCHET_LANE verdict=RED' && a32_ends r13.test 'overloaded=no main=unavailable' \
+   && [[ "$(a32_add_bound)" == 300 ]] && grep -qx 'RATCHET_LANE main-baseline=degraded reason=worktree-add' "$LANE_OUT"; then
+  pass "arm 32 row 19c (b): a kill at the full MEMBER_TIMEOUT allowance under a non-default budget is hard (main=unavailable)"
+else
+  fail "arm 32 row 19c (b): rc=$LANE_RC add-bound=$(a32_add_bound); $(grep -E '^RATCHET_LANE (verdict|member=r13|main-baseline)' "$LANE_OUT")"
+fi
+ASSERTED=$((ASSERTED + 1))
+a32_run 1.00 PREPUSH_LANE_BUDGET=1000 A32_FROZEN="$(date +%s)" A32_TIMEOUT_SKEW=100
+if [[ $LANE_RC -eq 2 ]] && grep -qE '^RATCHET_LANE verdict=ABORT members=2 red=1 seconds=[0-9]+ reason=budget-exceeded retry=load$' "$LANE_OUT" \
+   && a32_ends r13.test 'overloaded=no main=unchecked' && [[ "$(a32_main_adds)" == 0 ]] \
+   && [[ "$(a32_n /main-baseline scripts/r13.test.sh)" == 0 ]] && ! has 'main-baseline=degraded'; then
+  pass "arm 32 row 19c (c): remaining == bound leaves no add allowance -> main=unchecked with no add (never an unbounded add)"
+else
+  fail "arm 32 row 19c (c): rc=$LANE_RC adds=$(a32_main_adds) add-bound=$(a32_add_bound); $(grep -E '^RATCHET_LANE (verdict|member=r13|main-baseline|budget)' "$LANE_OUT")"
+fi
+ASSERTED=$((ASSERTED + 1))
 
 # R7 — row 7: a MEASURED member killed at 32.00/16 is overloaded; no comparison runs for it.
 a32_fixture a32r7
@@ -4658,9 +4697,11 @@ printf '\n=== Results: %s passed, %s failed ===\n' "$PASS" "$FAIL"
 # in place (net 0), the 2-export loop x1 check, the explicit-600-only pair, the retry-exports 1398 row; Arm 32 +26 straight-
 # line sites — R1 x5, R2, R3 x6, R4 x2, R5 x2, R5b, R6, R7, R8 x2, the row-13 source pin, the emitter pin, R9, R10, R11)
 # + 5 (#14462 review round 1: Arm 30's floor row (PAT-1); Arm 32's TD-1 row in R2, R12 (post-add re-check) and R13 x2
-# (the budget-killed add, and the same kill at the full MEMBER_TIMEOUT allowance); R6 rewritten in place (net 0)).
+# (the budget-killed add, and the same kill at the full MEMBER_TIMEOUT allowance); R6 rewritten in place (net 0))
+# + 3 (#14462 review round 2: R13's (a) rc-1 add under a budget allowance, (b) a kill at 300 under budget 3600, (c) the
+# zero allowance).
 # Recount when a row, loop or the shipped member count changes.
-MIN_ASSERTED=378
+MIN_ASSERTED=381
 if (( ASSERTED < MIN_ASSERTED )); then
   printf 'FAIL: only %s assertions ran (expected >= %s) — a suite that measured less certifies less\n' \
     "$ASSERTED" "$MIN_ASSERTED" >&2

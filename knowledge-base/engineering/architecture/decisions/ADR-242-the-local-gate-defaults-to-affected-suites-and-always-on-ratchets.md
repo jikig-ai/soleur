@@ -1394,17 +1394,18 @@ P1, P2, R1, R2) and their reasons are in
 not restated here.
 
 - **Main comparison.** A branch-tier TIMEOUT at `overloaded=no` whose bound is derived from a `measured` row runs the
-  same suite path once more, from a detached worktree of `origin/main`'s commit (resolved once per run, after the
-  merge) that the lane creates lazily (hooks off) and removes on every exit (a targeted, twice-forced
-  `git worktree remove`; a repository-wide prune only when that fails), under the same bound and environment. The member line then ends `main=<class>` after
+  same suite path once more, from a detached worktree of `origin/main`'s commit (resolved once per run, before the
+  merge, which merges that same commit) that the lane creates lazily (hooks off) and removes on every exit (a targeted, twice-forced
+  `git worktree remove` after an attempted add; a repository-wide prune only when that fails), under the same bound and environment. The member line then ends `main=<class>` after
   `overloaded=no` (never after `overloaded=yes`), as its last field. The classes: `timeout` (main also ran past the
   bound: soft, counted as host-slow), `unchecked` (the remaining budget was below the bound, before or after the
-  worktree add, or the add was killed at its budget-derived bound: soft, and the lane stops with an ABORT
+  worktree add, or the add's budget-derived allowance was under 1 s or ran out: soft, and the lane stops with an ABORT
   `reason=budget-exceeded`, which carries `retry=load` only when no member went hard-RED, as the Verdict-fields bullet
   says), and the hard ones, `pass` (a branch-only slowdown), `red`, `absent` (no such file on main) and `unavailable`
   (the worktree could not be created or `origin/main` does not resolve; the lane prints
   `RATCHET_LANE main-baseline=degraded reason=<r>`). The first worktree add is bounded by
-  `min(MEMBER_TIMEOUT, remaining - bound)`, so the comparison never runs the lane past its budget. An overloaded TIMEOUT, a member at the
+  `min(MEMBER_TIMEOUT, remaining - bound)`, so the comparison starts no work the remaining budget cannot hold; a
+  bounded call can still end up to `run_bounded`'s 10 s kill grace past the budget. An overloaded TIMEOUT, a member at the
   flat bound (#14437 owns that case) and every fast or conditional member get no comparison. Every run of the ladder
   (default, raised-bounds, load-gated) applies the same rule under its own bound.
 - **Lifted bound on non-default runs.** This supersedes the 2026-12-17 (#14319) T10 reading "an explicit value at or
