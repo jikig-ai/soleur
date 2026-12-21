@@ -210,6 +210,8 @@ Please provide corrected values.
 
 **GATE ENFORCEMENT:** Do NOT proceed to Step 6 (Create Documentation) until YAML frontmatter passes all validation rules defined in `schema.yaml`.
 
+**Date type check:** Quote ISO date scalars (for example `date: "2026-12-18"`) and validate the parsed YAML type as well as the required enum fields; an unquoted date can load as `datetime.date` and fail the schema's string pattern ([recovery learning](../../../../knowledge-base/project/learnings/2026-12-18-sentry-dataset-migration-constraint-first-scanner-scope.md)).
+
 **Headless mode exception:** If `HEADLESS_MODE=true` and YAML validation fails after auto-correction attempts, skip the problematic learning and continue with remaining work. Log the skipped learning for manual review.
 
 </validation_gate>

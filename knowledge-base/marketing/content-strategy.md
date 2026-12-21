@@ -1,5 +1,5 @@
 ---
-last_updated: 2026-12-17
+last_updated: 2026-12-19
 last_reviewed: 2026-12-12
 review_cadence: weekly
 owner: CMO
@@ -91,6 +91,12 @@ Scheduled proof point for *"All Clear" From Your AI: Did It Actually Check, or D
 - **Developer/CLI write-ups (BSL 1.1 self-hosted plugin):** Live in GitHub PRs, ADRs, and `/getting-started/` — not on the founder blog.
 
 ---
+
+## Distribution Pipeline
+
+| Piece | Type | Timing | Channels | Status | Tracker |
+|---|---|---|---|---|---|
+| A Static Scanner Can Pin a Corpus, Not Prove Runtime Confinement | engineering-deep-dive | Draft; schedule 2–5 days after PR #14248 merges and exact-head verification completes | GitHub/docs, Discord, Bluesky, Hacker News; no founder blog, LinkedIn, or X | draft | #14410 |
 
 ## Guardrails for Automated & Human Content Writers
 

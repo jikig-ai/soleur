@@ -70,6 +70,8 @@ Snapshot the step invocation (step id, child skill, args) to a file. Do not snap
 bash "${CLAUDE_PLUGIN_ROOT}/scripts/run-health-emit.sh" --run-dir "$RUN_DIR" --phase 0d --status started --prompt-file "$STEP_INVOCATION"
 ```
 
+**Prompt snapshot verification:** After every `--prompt-file` emit, read the ledger and assert `prompt_snapshot` names a regular non-empty file under `phase_prompts`; `run-health-emit.sh` currently exits 0 when its input is missing ([recovery learning](../../../../../knowledge-base/project/learnings/2026-12-18-sentry-dataset-migration-constraint-first-scanner-scope.md)).
+
 Use the step id as `--phase` (`1-2`, `3`, `4`, `5`, `5.5`, `6`, `7`, `8`). On every return path after step 0d, including abort and budget-capped, seal once before returning. Do not pass `--phase` on the seal.
 
 Before sealing, resolve `RUN_DIR`. `cleanup-merged` moves a merged worktree's `.soleur/runs/*` to the shared root `$(_session_state_root)/runs/` (`<git-common-dir>/soleur-session-state/runs`) before it removes the worktree (#13384), so the worktree copy can be gone by the time the seal runs:
