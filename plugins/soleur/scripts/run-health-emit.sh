@@ -146,13 +146,13 @@ for key, pattern in (("evidence_id", r"[0-9a-f]{32}"), ("head_sha", r"[0-9a-f]{4
         invalid(key)
 arm = evidence["arm"]
 expected = {
-    "shell": ("echo SEAT_GUARD_CANARY", "shell", "permission.rejected", "RS-PREFIX"),
-    "execute": ("void 0", "execute", "Tool.Error", "RS-EXECUTE"),
+    "shell": ("echo SEAT_GUARD_CANARY", "shell", ("permission.rejected",), "RS-PREFIX"),
+    "execute": ("void 0", "execute", ("tool.execution", "Tool.Error"), "RS-EXECUTE"),
 }.get(arm)
 if expected is None:
     invalid("arm")
-literal, tool, error_type, result = expected
-if (evidence["literal"], evidence["tool"], evidence["error_type"], evidence["result"]) != (literal, tool, error_type, result):
+literal, tool, error_types, result = expected
+if (evidence["literal"], evidence["tool"], evidence["result"]) != (literal, tool, result) or evidence["error_type"] not in error_types:
     invalid("arm tuple")
 if evidence["executed"] is not False:
     invalid("executed")

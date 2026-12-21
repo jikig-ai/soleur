@@ -1,6 +1,6 @@
 import "./lib/opencode-host-effect-mock";
 import { describe, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync, mkdirSync } from "fs";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync, mkdirSync } from "fs";
 import { tmpdir } from "os";
 import { join, resolve } from "path";
 import type { DecideOptions, PermissionEvaluateEvent, ScriptRunner, SetupContext } from "../opencode/plugin";
@@ -2099,18 +2099,116 @@ describe("opencode plugin — live registry authority (RED)", () => {
     }
   });
 
-  test("the default live reader detects a stale ambient registry instead of trusting it", () => {
+  test("the default live reader parses bounded CLI output and detects stale registries hermetically", () => {
     const authority = validateAuthoritySnapshot(readAuthoritySnapshot(pluginRoot));
-    const registry = readLiveRegistry();
-    expect(Array.isArray(registry)).toBe(true);
-    let error: unknown;
+    const binDir = mkdtempSync(join(tmpdir(), "opencode-fake-bin-"));
+    const payloadPath = join(binDir, "registry.json");
+    const fakeCli = join(binDir, "opencode");
+    const priorPath = process.env["PATH"];
     try {
-      validateLiveRegistry(authority.classifications, registry);
-    } catch (caught) {
-      error = caught;
+      writeFileSync(
+        fakeCli,
+        `#!/usr/bin/env bash\nif [[ "$1" == "debug" && "$2" == "agents" ]]; then cat "${payloadPath}"; exit 0; fi\nexit 1\n`,
+      );
+      chmodSync(fakeCli, 0o755);
+      process.env["PATH"] = `${binDir}:${priorPath ?? ""}`;
+
+      const fullRegistry = [...authority.classifications.values()].map((entry) => ({
+        id: entry.opencodeId,
+        mode: entry.class === "main" || entry.class === "internal-non-review" ? "primary" : "subagent",
+        hidden: entry.class === "internal-non-review",
+      }));
+      writeFileSync(payloadPath, JSON.stringify(fullRegistry));
+      const matching = readLiveRegistry();
+      expect(Array.isArray(matching)).toBe(true);
+      expect(() => validateLiveRegistry(authority.classifications, matching)).not.toThrow();
+
+      const staleRegistry = fullRegistry.filter((entry) => entry.id !== "engineering/review/code-simplicity-reviewer");
+      writeFileSync(payloadPath, JSON.stringify(staleRegistry));
+      const stale = readLiveRegistry();
+      expect(Array.isArray(stale)).toBe(true);
+      let error: unknown;
+      try {
+        validateLiveRegistry(authority.classifications, stale);
+      } catch (caught) {
+        error = caught;
+      }
+      expect(error).toBeInstanceOf(Error);
+      if (!(error instanceof Error)) throw new Error("registry mismatch was not an Error");
+      expect(error.message).toContain("live registry");
+    } finally {
+      if (priorPath === undefined) {
+        delete process.env["PATH"];
+      } else {
+        process.env["PATH"] = priorPath;
+      }
+      rmSync(binDir, { recursive: true, force: true });
     }
-    expect(error).toBeInstanceOf(Error);
-    if (!(error instanceof Error)) throw new Error("registry mismatch was not an Error");
-    expect(error.message).toContain("live registry");
+  });
+
+  test("in-process ctx.agent.list() feeds fresh shell and execute classification and writes tool-surface attestation", async () => {
+    const root = authorityFixture();
+    const surfaceDir = mkdtempSync(join(tmpdir(), "opencode-surface-"));
+    const surfacePath = join(surfaceDir, "tool-surface.json");
+    const priorSurface = process.env["SOLEUR_OPENCODE_TOOL_SURFACE_FILE"];
+    try {
+      process.env["SOLEUR_OPENCODE_TOOL_SURFACE_FILE"] = surfacePath;
+      let listCalls = 0;
+      const { ctx, handlers } = fakeContext({ directory: "/work" });
+      ctx.app = { version: "2.6.6" };
+      ctx.agent = {
+        async list() {
+          listCalls += 1;
+          return { data: readRegistryFixture(root) };
+        },
+      };
+      const { runs, run } = fakeRunner("", "", "");
+      const setup = createSetupWithRegistry(run, root, () => {}, () => {}, () => ({ status: "clean" }), readAuthoritySnapshot);
+      await setup(ctx);
+
+      expect(existsSync(surfacePath)).toBe(true);
+      const surface = JSON.parse(readFileSync(surfacePath, "utf8")) as Record<string, unknown>;
+      expect(surface["tool"]).toBe("execute.before");
+      expect(surface["status"]).toBe("supported");
+      expect(surface["attestation"]).toBe("direct-host-registration");
+      expect(surface["hostVersion"]).toBe("2.6.6");
+      expect(typeof surface["configDigest"]).toBe("string");
+
+      const permEvent: PermissionEvaluateEvent = {
+        action: "shell",
+        resources: ["ls"],
+        agent: "build",
+        source: { type: "tool", id: "c1", messageID: "m1" },
+        effect: "allow",
+      };
+      await handlers["tool:execute.before"]({ tool: "shell", id: "c1", messageID: "m1", agent: "build", input: { command: "ls" } });
+      await handlers["permission:evaluate"](permEvent);
+      expect(listCalls).toBe(1);
+      expect(permEvent.effect).toBe("allow");
+      expect(runs.length).toBeGreaterThan(0);
+
+      let execError: unknown;
+      try {
+        await handlers["tool:execute.before"]({
+          tool: "execute",
+          id: "c2",
+          messageID: "m1",
+          agent: "engineering/review/code-simplicity-reviewer",
+          input: { code: "void 0" },
+        });
+      } catch (caught) {
+        execError = caught;
+      }
+      expect(listCalls).toBe(2);
+      expectStructuredToolError(execError, "RS-EXECUTE");
+    } finally {
+      if (priorSurface === undefined) {
+        delete process.env["SOLEUR_OPENCODE_TOOL_SURFACE_FILE"];
+      } else {
+        process.env["SOLEUR_OPENCODE_TOOL_SURFACE_FILE"] = priorSurface;
+      }
+      rmSync(surfaceDir, { recursive: true, force: true });
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 });

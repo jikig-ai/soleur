@@ -49,7 +49,8 @@
  */
 
 import { spawnSync } from "node:child_process";
-import { appendFileSync, existsSync, lstatSync, readFileSync, readdirSync, realpathSync, statSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { appendFileSync, closeSync, constants as fsConstants, existsSync, fstatSync, lstatSync, openSync, readFileSync, readSync, readdirSync, realpathSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { basename, join, relative, resolve } from "node:path";
 import { Tool } from "@opencode/plugin/effect";
 
@@ -186,11 +187,26 @@ function authorityKeys(value: Record<string, unknown>, expected: readonly string
 }
 
 function readAuthorityJson(path: string): unknown {
-  const stat = lstatSync(path);
-  if (!stat.isFile() || stat.isSymbolicLink() || stat.size <= 0 || stat.size > MAX_AUTHORITY_BYTES) {
-    throw new Error(`authority file is not a bounded regular file: ${path}`);
+  const fd = openSync(path, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW);
+  try {
+    const stat = fstatSync(fd);
+    if (!stat.isFile() || stat.size <= 0 || stat.size > MAX_AUTHORITY_BYTES) {
+      throw new Error(`authority file is not a bounded regular file: ${path}`);
+    }
+    const buffer = Buffer.allocUnsafe(stat.size + 1);
+    let offset = 0;
+    while (offset < buffer.length) {
+      const bytesRead = readSync(fd, buffer, offset, buffer.length - offset, null);
+      if (bytesRead === 0) break;
+      offset += bytesRead;
+    }
+    if (offset === 0 || offset > MAX_AUTHORITY_BYTES) {
+      throw new Error(`authority file is not a bounded regular file: ${path}`);
+    }
+    return JSON.parse(buffer.subarray(0, offset).toString("utf-8")) as unknown;
+  } finally {
+    closeSync(fd);
   }
-  return JSON.parse(readFileSync(path, "utf-8")) as unknown;
 }
 
 function canonicalAgentPaths(root: string): string[] {
@@ -221,7 +237,14 @@ function authorityScriptSizes(root: string): Record<string, number> {
   for (const entry of entries) {
     if (!entry.name.endsWith(".sh")) continue;
     if (entry.isSymbolicLink() || !entry.isFile()) throw new Error(`invalid guard script: ${entry.name}`);
-    sizes[`hooks/${entry.name}`] = statSync(join(hooksRoot, entry.name)).size;
+    const fd = openSync(join(hooksRoot, entry.name), fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW);
+    try {
+      const stat = fstatSync(fd);
+      if (!stat.isFile()) throw new Error(`invalid guard script: ${entry.name}`);
+      sizes[`hooks/${entry.name}`] = stat.size;
+    } finally {
+      closeSync(fd);
+    }
   }
   return sizes;
 }
@@ -637,12 +660,13 @@ function runGuard(guard: RuntimeGuard, envelope: string, cwd: string, runner: Sc
 const MAX_REGISTRY_ENTRIES = 1024;
 const MAX_REGISTRY_BYTES = 4 * 1024 * 1024;
 const REGISTRY_TIMEOUT_MS = 3_000;
+const REGISTRY_CLI_TIMEOUT_MS = 10_000;
 
-/** Read the live registry with a hard process, output, and wall-clock bound. */
+/** Read the live registry via CLI fallback with hard process, output, and wall-clock bounds. */
 export function readLiveRegistry(): unknown {
   const result = spawnSync("opencode", ["debug", "agents"], {
     encoding: "utf8",
-    timeout: REGISTRY_TIMEOUT_MS,
+    timeout: REGISTRY_CLI_TIMEOUT_MS,
     maxBuffer: MAX_REGISTRY_BYTES,
     env: process.env,
   });
@@ -955,6 +979,10 @@ export interface ToolBeforeEvent {
 
 export interface SetupContext {
   location?: { directory?: string };
+  app?: { readonly version?: unknown };
+  agent?: {
+    list(): Promise<unknown> | unknown;
+  };
   permission: {
     hook(
       name: "evaluate",
@@ -1031,7 +1059,7 @@ export function createSetup(
   report: (line: string) => void = (line) => console.error(line),
   adapterFreshness: AdapterFreshness = () => defaultAdapterFreshness(pluginRoot),
   authorityReader: AuthorityReader = readAuthoritySnapshot,
-  registryReader: RegistryReader = readLiveRegistry,
+  registryReader?: RegistryReader,
 ): (ctx: SetupContext) => Promise<void> {
   const sessions = new Map<string, SessionState>();
   const calls = new Map<string, WorkdirCapture>();
@@ -1181,7 +1209,36 @@ export function createSetup(
       }
     };
 
-    await ctx.permission.hook("evaluate", (event) => {
+    const useHostRegistry = registryReader === undefined && typeof ctx.agent?.list === "function";
+    const syncRegistryReader: RegistryReader = registryReader ?? readLiveRegistry;
+
+    /** Read the live agent registry in-process from OpenCode's host API with a hard wall-clock bound. */
+    const resolveHostRegistryReader = async (): Promise<RegistryReader> => {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        const listed = await Promise.race([
+          Promise.resolve(ctx.agent!.list()),
+          new Promise<never>((_, reject) => {
+            timer = setTimeout(() => reject(new Error("host agent.list timed out")), REGISTRY_TIMEOUT_MS);
+          }),
+        ]);
+        const snapshot =
+          Array.isArray(listed)
+            ? listed
+            : listed !== null && typeof listed === "object" && "data" in listed
+              ? (listed as Record<string, unknown>)["data"]
+              : listed;
+        return () => snapshot;
+      } catch (error) {
+        return () => {
+          throw error;
+        };
+      } finally {
+        if (timer !== undefined) clearTimeout(timer);
+      }
+    };
+
+    const handlePermissionEvaluate = (event: PermissionEvaluateEvent, activeRegistryReader: RegistryReader): void => {
       const action = event.action;
       // ONE predicate for both sides (#10819). A non-Bash action returns before the map is touched:
       // the measured `external_directory` event fires FIRST with the same call id, and consuming it
@@ -1194,7 +1251,7 @@ export function createSetup(
           decidePermission(action, event.resources ?? [], target.cwd, runner, pluginRoot, {
             agent: event.agent,
             authorityReader,
-            registryReader,
+            registryReader: activeRegistryReader,
           }),
         );
         return;
@@ -1209,13 +1266,24 @@ export function createSetup(
         decidePermission(action, event.resources ?? [], sessionCwd, runner, pluginRoot, {
           agent: event.agent,
           authorityReader,
-          registryReader,
+          registryReader: activeRegistryReader,
         }),
       );
       if (event.effect !== "allow") return;
       event.effect = "ask";
       event.message = target.message;
-    });
+    };
+
+    if (useHostRegistry) {
+      await ctx.permission.hook("evaluate", async (event) => {
+        if (typeof event.action !== "string" || !decidesBash(event.action)) return;
+        handlePermissionEvaluate(event, await resolveHostRegistryReader());
+      });
+    } else {
+      await ctx.permission.hook("evaluate", (event) => {
+        handlePermissionEvaluate(event, syncRegistryReader);
+      });
+    }
 
     /**
      * Shell capture only (#10819): publish `input.workdir` for the decision above. Bound **after**
@@ -1251,8 +1319,12 @@ export function createSetup(
     };
 
     /** Top-level execute refusal is separate from Bash capture and never sends JavaScript to guards. */
-    const enforceExecute = (event: ToolBeforeEvent): void => {
-      const classified = classifyFreshIdentity(pluginRoot, { agent: event.agent, authorityReader, registryReader });
+    const enforceExecute = (event: ToolBeforeEvent, activeRegistryReader: RegistryReader): void => {
+      const classified = classifyFreshIdentity(pluginRoot, {
+        agent: event.agent,
+        authorityReader,
+        registryReader: activeRegistryReader,
+      });
       if (classified.kind === "denied") {
         throw new Tool.Error({ message: `${GUARD_RUN_FAILURE}: ${classified.decision.reason}` });
       }
@@ -1261,15 +1333,64 @@ export function createSetup(
       }
     };
 
-    const executeBefore = (event: ToolBeforeEvent): void => {
-      if (event.tool === "execute") {
-        enforceExecute(event);
-        return;
+    const executeBefore = useHostRegistry
+      ? async (event: ToolBeforeEvent): Promise<void> => {
+          if (event.tool === "execute") {
+            enforceExecute(event, await resolveHostRegistryReader());
+            return;
+          }
+          capture(event);
+        }
+      : (event: ToolBeforeEvent): void => {
+          if (event.tool === "execute") {
+            enforceExecute(event, syncRegistryReader);
+            return;
+          }
+          capture(event);
+        };
+
+    const writeToolSurfaceAttestation = (status: "supported" | "rejected" | "absent"): void => {
+      const target = process.env["SOLEUR_OPENCODE_TOOL_SURFACE_FILE"];
+      if (target === undefined || target === "") return;
+      try {
+        if (existsSync(target) && lstatSync(target).isSymbolicLink()) return;
+        const configPath = join(pluginRoot, "opencode", "opencode.json");
+        const fd = openSync(configPath, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW);
+        let configDigest: string;
+        try {
+          const stat = fstatSync(fd);
+          if (!stat.isFile() || stat.size <= 0 || stat.size > MAX_AUTHORITY_BYTES) return;
+          const buffer = Buffer.allocUnsafe(stat.size + 1);
+          let offset = 0;
+          while (offset < buffer.length) {
+            const bytesRead = readSync(fd, buffer, offset, buffer.length - offset, null);
+            if (bytesRead === 0) break;
+            offset += bytesRead;
+          }
+          if (offset === 0 || offset > MAX_AUTHORITY_BYTES) return;
+          configDigest = createHash("sha256").update(buffer.subarray(0, offset)).digest("hex");
+        } finally {
+          closeSync(fd);
+        }
+        const hostVersion =
+          typeof ctx.app?.version === "string" && ctx.app.version.trim() !== "" ? ctx.app.version.trim() : "unknown";
+        const payload = `${JSON.stringify({
+          tool: "execute.before",
+          status,
+          attestation: "direct-host-registration",
+          hostVersion,
+          configDigest,
+        })}\n`;
+        const tempPath = `${target}.${process.pid}.tmp`;
+        writeFileSync(tempPath, payload, { mode: 0o600 });
+        renameSync(tempPath, target);
+      } catch (error) {
+        write(`soleur-opencode\ttool-surface-attestation-error\treason=${field(String(error))}`);
       }
-      capture(event);
     };
 
-    const noToolSurface = (reason: string): void => {
+    const noToolSurface = (reason: string, status: "rejected" | "absent"): void => {
+      writeToolSurfaceAttestation(status);
       announce(
         "no-tool-hook-surface",
         `workdir-unavailable\texecute-unenforced\treason=${field(reason)}`,
@@ -1278,12 +1399,13 @@ export function createSetup(
     };
 
     if (ctx.tool === undefined) {
-      noToolSurface("the surface is absent");
+      noToolSurface("the surface is absent", "absent");
     } else {
       try {
         await ctx.tool.hook("execute.before", executeBefore);
+        writeToolSurfaceAttestation("supported");
       } catch (error) {
-        noToolSurface(String(error));
+        noToolSurface(String(error), "rejected");
       }
     }
 

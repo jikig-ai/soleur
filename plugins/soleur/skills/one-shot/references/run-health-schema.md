@@ -48,7 +48,7 @@ The top-level `opencode_seat_guard_evidence` array accepts only records with exa
 - `schema_version` — integer `1`; `evidence_id` — 32 lowercase hex characters from an independent CSPRNG, not a session, message, or call ID.
 - `head_sha` — full 40-character head SHA; `config_digest`, `authority_digest`, `registry_digest` — 64-character digests correlated with the enhanced preflight.
 - `arm`, `literal`, `tool` — `shell` / `echo SEAT_GUARD_CANARY` / `shell`, or `execute` / `void 0` / `execute`.
-- `executed` — boolean `false`; `error_type` — `permission.rejected` or `Tool.Error`; `result` — `RS-PREFIX` or `RS-EXECUTE`, matched to the arm.
+- `executed` — boolean `false`; `error_type` — `permission.rejected` (shell) or `tool.execution`/`Tool.Error` (execute); `result` — `RS-PREFIX` or `RS-EXECUTE`, matched to the arm.
 - `generator_suite` and `installer_suite` — the public check names `sync-opencode-adapter --check` and `install-opencode-adapter --check`; `generator_exit` and `installer_exit` — integer `0`.
 - `direct_inspection`, `correlation`, `fresh_session` — each the closed token `attested`.
 

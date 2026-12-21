@@ -6194,3 +6194,13 @@ AFFECTED_SCRIPTS_DECOMPOSE_CHECK_LATENCY_14041_PATHS=(
   "scripts/required-check-wallclock-bounds.tsv"
   "scripts/lib/test-affected-paths.sh"
 )
+
+# plugins/soleur/skills/review/test/seat-guard-live-evidence.test.sh (#14415):
+# scoped to the direct-export evidence filter, its test, and the strict run-health writer.
+AFFECTED_PLUGINS_SOLEUR_SKILLS_REVIEW_TEST_SEAT_GUARD_LIVE_EVIDENCE_TEST_SH_PATHS=(
+  "plugins/soleur/skills/review/scripts/seat-guard-live-evidence.sh"
+  "plugins/soleur/skills/review/test/seat-guard-live-evidence.test.sh"
+  "plugins/soleur/scripts/run-health-emit.sh"
+  "plugins/soleur/skills/one-shot/references/run-health-schema.md"
+  "scripts/lib/test-affected-paths.sh"
+)

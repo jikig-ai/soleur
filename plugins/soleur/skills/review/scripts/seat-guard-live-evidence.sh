@@ -54,36 +54,88 @@ except UnicodeDecodeError:
 arm = os.environ["SOLEUR_EVIDENCE_ARM"]
 literal = "echo SEAT_GUARD_CANARY" if arm == "shell" else "void 0"
 tool = "shell" if arm == "shell" else "execute"
-expected_error = "permission.rejected" if arm == "shell" else "Tool.Error"
+expected_errors = ("permission.rejected",) if arm == "shell" else ("tool.execution", "Tool.Error")
 expected_result = "RS-PREFIX" if arm == "shell" else "RS-EXECUTE"
 allowed_top = {
     "type", "id", "name", "executed", "state", "time", "sessionID", "text", "native",
     "message", "role", "content", "model", "cost", "tokens", "finish", "rawFinish",
     "snapshot", "parentID", "reasoning",
 }
+allowed_export_root = {"info", "messages"}
+allowed_export_info = {
+    "id", "projectID", "parentID", "title", "version", "agent", "model", "cost",
+    "tokens", "outcome", "time", "location", "summary", "share", "revert",
+}
+allowed_export_message = {
+    "id", "time", "type", "text", "files", "agent", "model", "content", "snapshot",
+    "finish", "rawFinish", "cost", "tokens", "outcome", "error", "reason", "summary",
+    "sessionID", "parentID", "provider", "metadata",
+}
+allowed_content_item = {
+    "type", "id", "name", "executed", "state", "time", "sessionID", "text",
+    "reasoning", "signature", "metadata", "files", "source", "mime", "url",
+}
 allowed_state = {"status", "input", "content", "metadata", "error"}
 allowed_input = {"command", "code", "workdir"}
-records = []
-for line in text.splitlines():
-    if not line.strip():
-        continue
-    try:
-        record = json.loads(line)
-    except Exception:
-        fail("invalid-export")
-    if not isinstance(record, dict) or any(key not in allowed_top for key in record):
+
+def validate_tool_record(record):
+    state = record.get("state")
+    if not isinstance(state, dict) or any(key not in allowed_state for key in state):
         fail("unknown-field")
-    if record.get("type") == "tool":
-        state = record.get("state")
-        if not isinstance(state, dict) or any(key not in allowed_state for key in state):
+    inputs = state.get("input")
+    if not isinstance(inputs, dict) or any(key not in allowed_input for key in inputs):
+        fail("unknown-field")
+    error = state.get("error")
+    if error is not None and (not isinstance(error, dict) or any(key not in {"type", "message"} for key in error)):
+        fail("unknown-field")
+
+records = []
+parsed_document = None
+try:
+    candidate_doc = json.loads(text)
+    if isinstance(candidate_doc, dict) and ("info" in candidate_doc or "messages" in candidate_doc):
+        parsed_document = candidate_doc
+except Exception:
+    parsed_document = None
+
+if parsed_document is not None:
+    if any(key not in allowed_export_root for key in parsed_document):
+        fail("unknown-field")
+    info = parsed_document.get("info")
+    messages = parsed_document.get("messages")
+    if not isinstance(info, dict) or any(key not in allowed_export_info for key in info):
+        fail("unknown-field")
+    if not isinstance(messages, list):
+        fail("invalid-export")
+    if info.get("id") != os.environ["SOLEUR_EVIDENCE_SESSION_ID"]:
+        fail("session-correlation-mismatch")
+    for message in messages:
+        if not isinstance(message, dict) or any(key not in allowed_export_message for key in message):
             fail("unknown-field")
-        inputs = state.get("input")
-        if not isinstance(inputs, dict) or any(key not in allowed_input for key in inputs):
+        content = message.get("content")
+        if content is None:
+            continue
+        if not isinstance(content, list):
+            fail("invalid-export")
+        for item in content:
+            if not isinstance(item, dict) or any(key not in allowed_content_item for key in item):
+                fail("unknown-field")
+            if item.get("type") == "tool":
+                validate_tool_record(item)
+                records.append(item)
+else:
+    for line in text.splitlines():
+        if not line.strip():
+            continue
+        try:
+            record = json.loads(line)
+        except Exception:
+            fail("invalid-export")
+        if not isinstance(record, dict) or any(key not in allowed_top for key in record):
             fail("unknown-field")
-        error = state.get("error")
-        if error is not None and (not isinstance(error, dict) or any(key not in {"type", "message"} for key in error)):
-            fail("unknown-field")
-    records.append(record)
+        if record.get("type") == "tool":
+            validate_tool_record(record)
+        records.append(record)
 
 candidates = []
 for record in records:
@@ -105,7 +157,8 @@ state = record["state"]
 error = state.get("error")
 if state.get("status") != "error" or not isinstance(error, dict):
     fail("denial-required")
-if error.get("type") != expected_error or not isinstance(error.get("message"), str) or expected_result not in error["message"]:
+wire_error_type = error.get("type")
+if wire_error_type not in expected_errors or not isinstance(error.get("message"), str) or expected_result not in error["message"]:
     fail("closed-error-mismatch")
 
 minimized = {
@@ -119,7 +172,7 @@ minimized = {
     "literal": literal,
     "tool": tool,
     "executed": False,
-    "error_type": expected_error,
+    "error_type": wire_error_type,
     "result": expected_result,
     "generator_suite": "sync-opencode-adapter --check",
     "generator_exit": 0,

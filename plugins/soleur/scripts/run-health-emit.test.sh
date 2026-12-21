@@ -604,9 +604,20 @@ if [[ "$rc" -ne 0 && ! -e "$R43/run_health.json" ]]; then
 else
   fail "strict minimized evidence rejects raw session identifiers" "rc=$rc"
 fi
+MINIMIZED_EXEC="$TMP/minimized-evidence-execute.json"
+cat > "$MINIMIZED_EXEC" <<'EOF'
+{"schema_version":1,"evidence_id":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","head_sha":"0123456789abcdef0123456789abcdef01234567","config_digest":"1111111111111111111111111111111111111111111111111111111111111111","authority_digest":"2222222222222222222222222222222222222222222222222222222222222222","registry_digest":"3333333333333333333333333333333333333333333333333333333333333333","arm":"execute","literal":"void 0","tool":"execute","executed":false,"error_type":"tool.execution","result":"RS-EXECUTE","generator_suite":"sync-opencode-adapter --check","generator_exit":0,"installer_suite":"install-opencode-adapter --check","installer_exit":0,"direct_inspection":"attested","correlation":"attested","fresh_session":"attested"}
+EOF
+R44="$TMP/run-strict-execute"
+bash "$SUT" --run-dir "$R44" --strict-evidence "$MINIMIZED_EXEC" >"$TMP/strict-exec.out" 2>"$TMP/strict-exec.err"; rc=$?
+if [[ "$rc" -eq 0 ]] && python3 -c "import json,sys; d=json.load(open(sys.argv[1])); e=d['opencode_seat_guard_evidence']; sys.exit(0 if len(e)==1 and e[0]['error_type']=='tool.execution' and e[0]['result']=='RS-EXECUTE' else 1)" "$R44/run_health.json" 2>/dev/null; then
+  pass "strict minimized execute evidence accepts measured OpenCode tool.execution error type"
+else
+  fail "strict minimized execute evidence accepts measured OpenCode tool.execution error type" "rc=$rc err=$(cat "$TMP/strict-exec.err")"
+fi
 
 echo "passes=$passes fails=$fails"
-# 58 is every pass() that remains after instrument_self_test restores its
-# counters: 53 prior sites plus five strict-evidence sites. Deleting a site fails.
-[[ "$passes" -eq 58 ]]
+# 59 is every pass() that remains after instrument_self_test restores its
+# counters: 53 prior sites plus six strict-evidence sites. Deleting a site fails.
+[[ "$passes" -eq 59 ]]
 [[ "$fails" -eq 0 ]]

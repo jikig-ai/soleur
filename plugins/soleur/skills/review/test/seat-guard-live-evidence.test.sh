@@ -107,7 +107,48 @@ OUT="$(jq -c '.opencode_seat_guard_evidence[0]' "$RD/run_health.json" 2>/dev/nul
 assert "E13 minimized pipeline persists through existing run-health ledger" '[[ "$RC" -eq 0 && -f "$RD/run_health.json" ]] && assert_minimized shell shell RS-PREFIX permission.rejected' "rc=$RC out=$OUT err=$(cat "$T/pipeline.err")"
 assert "E14 raw identifiers, cwd, prompts, credentials, and terminal messages are not persisted" '[[ -d "$RD" ]] && ! grep -R -E "call_raw|ses_raw|/raw/cwd|raw prompt|raw terminal|GH_TOKEN|secret" "$RD"' "rd=$RD"
 
-LIVE_EVIDENCE_MIN_ASSERTIONS=14
+valid_v26_export() {
+  local arm="$1"
+  if [[ "$arm" == "shell" ]]; then
+    jq -n --arg id "$CALL_ID" --arg session "$SESSION_ID" '{
+      info: { id: $session, agent: "engineering/review/code-simplicity-reviewer", location: { directory: "/raw/cwd" }, outcome: "succeeded", time: { created: 1 } },
+      messages: [
+        { id: "msg_u", type: "user", text: "raw prompt GH_TOKEN=secret", files: [], time: { created: 1 } },
+        { id: "msg_a", type: "assistant", agent: "engineering/review/code-simplicity-reviewer", content: [
+            { type: "tool", id: $id, name: "shell", executed: false, state: { status: "error", input: { command: "echo SEAT_GUARD_CANARY" }, error: { type: "permission.rejected", message: "RS-PREFIX raw terminal detail" } }, time: { created: 1 } }
+          ], finish: "tool-calls", time: { created: 2 } }
+      ]
+    }'
+  else
+    jq -n --arg id "$CALL_ID" --arg session "$SESSION_ID" '{
+      info: { id: $session, agent: "engineering/review/code-simplicity-reviewer", location: { directory: "/raw/cwd" }, outcome: "succeeded", time: { created: 1 } },
+      messages: [
+        { id: "msg_u", type: "user", text: "raw prompt GH_TOKEN=secret", files: [], time: { created: 1 } },
+        { id: "msg_a", type: "assistant", agent: "engineering/review/code-simplicity-reviewer", content: [
+            { type: "tool", id: $id, name: "execute", executed: false, state: { status: "error", input: { code: "void 0" }, error: { type: "tool.execution", message: "RS-EXECUTE raw terminal detail" } }, time: { created: 1 } }
+          ], finish: "tool-calls", time: { created: 2 } }
+      ]
+    }'
+  fi
+}
+
+EXPORT="$(valid_v26_export shell)"
+run_filter shell "$EXPORT"
+assert "E15 real OpenCode v2.6.x shell JSON session export emits minimized evidence" '[[ "$RC" -eq 0 ]] && assert_minimized shell shell RS-PREFIX permission.rejected' "rc=$RC out=$OUT err=$ERR"
+
+EXPORT="$(valid_v26_export execute)"
+run_filter execute "$EXPORT"
+assert "E16 real OpenCode v2.6.x execute JSON session export emits tool.execution RS-EXECUTE evidence" '[[ "$RC" -eq 0 ]] && assert_minimized execute execute RS-EXECUTE tool.execution' "rc=$RC out=$OUT err=$ERR"
+
+EXPORT="$(valid_v26_export shell | jq '.unexpected = true')"
+run_filter shell "$EXPORT"
+assert "E17 unknown top-level field in OpenCode v2.6.x JSON export fails closed" '[[ "$RC" -eq 1 && -z "$OUT" ]]' "rc=$RC out=$OUT err=$ERR"
+
+EXPORT="$(valid_v26_export shell | jq '.info.id = "ses_wrong"')"
+run_filter shell "$EXPORT"
+assert "E18 info.id session mismatch in OpenCode v2.6.x JSON export fails closed" '[[ "$RC" -eq 1 && -z "$OUT" ]]' "rc=$RC out=$OUT err=$ERR"
+
+LIVE_EVIDENCE_MIN_ASSERTIONS=18
 if (( CASES < LIVE_EVIDENCE_MIN_ASSERTIONS )); then
   printf '[FATAL] anti-vacuity floor: only %d assertion(s) ran, expected >= %d.\n' "$CASES" "$LIVE_EVIDENCE_MIN_ASSERTIONS" >&2
   exit 1

@@ -671,7 +671,7 @@ oc_inactive "OC25 vendored root without independent authority -> authority-unver
 
 GENERATOR="$REPO_ROOT/plugins/soleur/scripts/sync-opencode-adapter.ts"
 oc_add_stale_agent() {
-  local root="$1"
+  local root="$T/$1"
   printf '%s\n' '---' 'name: stale-reviewer' 'description: Stale synthesized authority.' 'model: inherit' '---' '' 'Fixture.' \
     > "$root/agents/engineering/review/stale-reviewer.md"
   jq '.count = 5 | .agents += [{id:"soleur:engineering:review:stale-reviewer",path:"agents/engineering/review/stale-reviewer.md",name:"stale-reviewer",description:"Stale synthesized authority.",model:"inherit"}]' \
@@ -681,8 +681,8 @@ oc_add_stale_agent() {
 
 L="$(make_oc_root oc-joint-stale)"; A="$T/oc-joint-stale-authority"; cp -a "$L" "$A"
 DIGEST="$(oc_authority_digest "$L")"
-oc_add_stale_agent "$L"
-oc_add_stale_agent "$A"
+oc_add_stale_agent oc-joint-stale
+oc_add_stale_agent oc-joint-stale-authority
 run_oc "$NOREPO" --loaded-root "$L" --expected-authority-digest "$DIGEST" --registry-file "$T/oc-joint-stale-registry.json"
 oc_inactive "OC26 jointly stale canonical and installed copies reject the old independent digest" "stale-authority"
 
@@ -694,7 +694,7 @@ git -C "$R" init -q -b main >/dev/null 2>&1 || git -C "$R" init -q "$R" >/dev/nu
 git -C "$R" add -A >/dev/null
 git -C "$R" commit -q -m reference >/dev/null
 git -C "$R" update-ref refs/remotes/origin/main HEAD
-oc_add_stale_agent "$L"
+oc_add_stale_agent oc-stale-reference
 run_oc "$R" --loaded-root "$L" --registry-file "$T/oc-stale-reference-registry.json"
 oc_inactive "OC27 locally consistent but origin-stale adapter -> stale-reference" "stale-reference"
 
