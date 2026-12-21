@@ -107,6 +107,7 @@ census	tests/scripts/test-jump-holder-gate.sh	live-tree: WFDIR=${ROOT}/.github/w
 census	tests/scripts/test-lint-supabase-deprecated-endpoints.sh	live-tree: repo-wide sweep; run_guard on $REPO_ROOT; lint git greps '.'
 census	tests/scripts/test-no-tofu-ssh.sh	live-tree: python globs "$ROOT/.github/workflows"/*.yml
 exclude	tests/scripts/test-registry-d10-workflow-wiring.sh	named-file: WORKFLOW=apply-web-platform-infra.yml; its other workflows path is a fixture mkdir
+census	tests/scripts/test-single-job-required-gates.sh	live-tree: WF_DIR=ROOT/.github/workflows, os.listdir over every *.yml/*.yaml feeds the tree-wide (k) required-context census
 census	tests/scripts/test-trio-baseline-census.sh	live-tree: REPODIR defaults to live ROOT, ls-files scan, ROOTS has .github/workflows
 census	tests/scripts/test-weakness-miner.sh	live-tree: _wm_guard "$REPO_ROOT/.github/workflows" -> os.listdir(WF_DIR)
 census	tests/scripts/test-workspaces-luks-recut-gate.sh	live-tree: WF_DIR=${_PG_DIR}/../../.github/workflows is handed to the Guard 3 python, which scans every workflow for callers of workspaces-luks-recut.yml
