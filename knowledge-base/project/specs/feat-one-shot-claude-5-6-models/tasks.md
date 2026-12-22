@@ -38,3 +38,6 @@ Plan: `knowledge-base/project/plans/2026-12-22-feat-claude-opus-5-6-sonnet-5-6-m
 - [ ] 2.6 Pin the leader prompt, tools and first message
 - [ ] 2.7 Comparisons, once authorized; otherwise hold those surfaces
 - [ ] 2.8 ADR-053, ADR-042, docs, expense note, close #9250
+- [ ] 2.9 Route the 2026-12-22 learning (`the-runbook-case-that-needed-no-deploy`) to the review skill, here because PR 1a and 1b do not release the plugin:
+  - `seat-brief-base.md`: `guard-scope: no` covers every general-purpose seat (`structural-enumeration`, `nextjs-react`), and the test command turns off the npm update check
+  - `risk-tier-and-fix-rounds.md`: when one runbook section draws findings in two rounds, list its cases by remedy and try to delete one before adding a condition
