@@ -26,19 +26,27 @@ PR #14495 (epic #12867 PR 2) was review-clean and CI-green, then took three more
 
 ## Solution
 
-- Run `python3 scripts/lint-skill-body-budget.py --base origin/main` before pushing any edit to a
-  lifecycle SKILL.md, fix rounds included; put the long form in the skill's `references/` file and
-  keep a short pointer in SKILL.md.
-- A baseline constant raised by two PRs is resolved by SUMMING the raises (122 -> 124), keeping both
-  justification comments, and re-running the test that measures it (179 pass).
-- When the arm call fails on a head mismatch right after a hook sync, re-run the arm check: a
-  main-sync merge has no first-parent non-merge commit, so the existing evidence still covers it.
+- Re-run `scripts/pre-push-ratchet-lane.sh` after every fix-round commit, before its push. The lane
+  carries the `skill-body-budget` lint at the merge-base anchor CI uses. Nothing else runs it locally:
+  this checkout's `core.hooksPath` hook runs only gitleaks (CTO ruling, 2026-12-05), so lefthook's
+  `skill-body-budget-lint` never fires, and ship requires the lane only before ready, so a fix round
+  after ready is pushed without it.
+  Put the long form of a SKILL.md addition in the skill's `references/` file and keep a short pointer.
+- A baseline constant raised by two PRs is resolved by recomputing the value the test measures, keeping
+  both justification comments, and re-running that test (179 pass). Here that was 124, the sum, only
+  because each PR added a different plan. Same lesson as
+  `knowledge-base/project/learnings/2026-10-12-resume-after-plugin-load-failure-merge-conflict-on-shared-baseline-literal.md`.
+- When the arm call fails on a head mismatch right after a hook sync, re-run the arm check: a clean
+  main-sync merge has no first-parent non-merge commit, so the existing evidence still covers it. A
+  merge that resolved a conflict by hand is not covered (`review-evidence-comment.md` "Not covered",
+  #13951): review the resolution before arming.
 
 ## Key Insight
 
 A review fix is a change like any other and meets the same gates; the cheapest gate to forget is the
-one the fix's own file is measured by. And a counter that every PR in a class bumps is a merge-queue
-conflict waiting for a second PR: the resolution is arithmetic, not "pick one side".
+one the fix's own file is measured by, and the local net that runs it has to be re-run after the
+fix. A counter every PR in a class bumps collides when two PRs bump it with different justifications;
+recompute it from what the test measures rather than picking one side.
 
 ## Session Errors
 
@@ -50,13 +58,13 @@ conflict waiting for a second PR: the resolution is arithmetic, not "pick one si
 6. **Stray `cd` into the plugin directory.** Recovery: returned to the worktree. **Prevention:** absolute paths only.
 7. **Scan-gate rc masked by `| tail`.** Recovery: re-ran capturing rc. **Prevention:** capture `${PIPESTATUS[0]}`.
 8. **seats-token `seat-in-both`.** Recovery: only seats new to the fix round go in `--fix-round-seats`. **Prevention:** read the script's GENERATE contract.
-9. **Pre-merge hook moved the head inside the arm call.** Recovery: re-ran the arm check and armed the new head. **Prevention:** expect it; the arm check is the arbiter.
-10. **SKILL.md byte ceiling broken by a review fix, found only in CI.** Recovery: disarm, trim, escalation round, re-arm. **Prevention:** bullet in `review/references/risk-tier-and-fix-rounds.md` (this PR).
+9. **Pre-merge hook moved the head inside the arm call.** See Problem 3. **Prevention:** the arm check is the arbiter.
+10. **SKILL.md byte ceiling broken by a review fix, found only in CI.** See Problem 1. **Prevention:** re-run the ratchet lane after each fix-round commit (bullet in `review/references/risk-tier-and-fix-rounds.md`, this PR).
 11. **Disarm chained with other commands was refused.** Recovery: ran `gh pr merge 14495 --disable-auto` alone. **Prevention:** hook-enforced.
 12. **Evidence post refused while commits were unpushed.** Recovery: pushed first. **Prevention:** hook-enforced.
-13. **Merge queue dequeued on a concurrent baseline raise.** Recovery: summed to 124, kept both comments. **Prevention:** this learning; re-check `origin/main`'s constant right before arming.
+13. **Merge queue dequeued on a concurrent baseline raise.** See Problem 2. **Prevention:** re-check `origin/main`'s constant right before arming.
 14. **Staged-scope selection ran past 300 s and selected 405 suites for comment-only runner edits.** Recovery: proved the diff comment-only (`bash -n` plus a non-comment diff filter) and left the battery to CI. **Prevention:** by design (runner edits are edges); disclose it.
-15. **semgrep-sast seat wrote no findings file.** Its agent file says findings go in the reply only, which contradicts the r13707 brief contract. **Prevention:** reconcile the agent file with the seat-brief reply contract (proposal).
+15. **semgrep-sast seat wrote no findings file.** Its agent file says findings go in the reply only, which contradicts the r13707 brief contract. Recovery: took its findings from the reply. **Prevention:** reconcile the agent file with the seat-brief reply contract (proposal).
 16. **Hook blocked `gh` in the merged branch's worktree.** Recovery: postmerge from a detached worktree of origin/main. **Prevention:** hook-enforced; postmerge already says to run from the repo root.
 17. **Postmerge run monitor never drained.** Scheduled workflows keep attaching to main's head sha. Recovery: watched `deploy-arm.sh find` instead. **Prevention:** drain on the merge's push-triggered runs, not every run at the sha.
 
