@@ -48,6 +48,9 @@ keyof() { local p; p="$(printf '%s' "$1" | sed -E 's/([?&])created=[^&]*&?/\1/; 
 if [[ "${1:-}" == __key ]]; then keyof "$2"; exit 0; fi
 FX="${JFP_FX:?}"
 printf '%s\n' "$*" >> "$FX/calls"
+# #12867 PR 2: a Sentry fixture VALUE in gh's own environment is a leak (the preflight unexports/unsets them at the top)
+mapfile -d '' _env < /proc/$$/environ 2> /dev/null
+[[ "${_env[*]}" == *fixture-sentry-* || "${_env[*]}" == *fixture-inherited-actions* ]] && printf 'gh\n' >> "$FX/sentry_leaked"
 [[ -f "$FX/fail_all" ]] && { echo "stub: injected failure" >&2; exit 1; }
 jqf=""; key=""
 if [[ "${1:-}" == api ]]; then
@@ -90,6 +93,41 @@ if [[ -f "$f.rc" ]]; then echo "stub: injected rc" >&2; exit "$(cat "$f.rc")"; f
 if [[ -n "$jqf" ]]; then jq -r "$jqf" "$f"; else cat "$f"; fi
 STUB
 chmod +x "$STUB/gh"
+# #12867 PR 2: a curl stub (F22, F27). bc_curl's real transport reaches it; it refuses any host but de.sentry.io, logs the
+# URL and the -o path, records yes/no only for (a) its own environment keys within the reader allowlist (plus the `_` and
+# SHLVL that bash itself writes into every child it starts), (b) any fixture secret value in its environment or argv,
+# (c) the stdin bearer being the RO token; then writes the fixture body to -o and prints the fixture code for -w. Its
+# paths are absolute (written in here) because the reader subshell unexports JFP_FX; it never records bearer bytes.
+cat > "$STUB/curl" <<CURLSTUB
+#!/usr/bin/env bash
+L='$WORK/fx.row'
+CURLSTUB
+cat >> "$STUB/curl" <<'CURLSTUB'
+url=""; out=""; w=""
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    -o|--output) out="${2:-}"; shift 2 ;;
+    -w|--write-out) w="${2:-}"; shift 2 ;;
+    https://*|http://*) url="$1"; shift ;;
+    *) shift ;;
+  esac
+done
+h="${url#*://}"; h="${h%%/*}"
+if [[ "$h" != de.sentry.io ]]; then printf 'refused host=%s\n' "$h" >> "$L/curl_refused"; exit 64; fi
+printf '%s\n' "$url" >> "$L/sentry_calls"
+printf '%s\n' "$out" >> "$L/sentry_out"
+mapfile -d '' _e < /proc/$$/environ
+mapfile -d '' _c < /proc/$$/cmdline
+k=yes; for kv in "${_e[@]}"; do case "${kv%%=*}" in PATH|LC_ALL|TMPDIR|HOME|SHLVL|_) ;; *) k=no ;; esac; done
+se=no; [[ "${_e[*]}" == *fixture-* ]] && se=yes
+sa=no; [[ "${_c[*]}" == *fixture-* ]] && sa=yes
+cfg="$(cat)"; b=no; [[ "$cfg" == *'Authorization: Bearer fixture-sentry-ro"'* ]] && b=yes
+printf 'keys_in_allowlist=%s secret_in_env=%s secret_in_argv=%s bearer_on_stdin=%s\n' "$k" "$se" "$sa" "$b" >> "$L/curl_iso"
+[[ -n "$out" ]] && cat "$L/sentry_body" > "$out" 2> /dev/null
+[[ -n "$w" ]] && printf '%s' "$(cat "$L/sentry_code" 2> /dev/null || echo 200)"
+exit 0
+CURLSTUB
+chmod +x "$STUB/curl"
 STUB_SLEEP="$WORK/bin-sleep"; mkdir -p "$STUB_SLEEP"
 cat > "$STUB_SLEEP/sleep" <<'STUB'
 #!/usr/bin/env bash
@@ -225,6 +263,8 @@ printf '%s\n' "$*" >> "$JFP_FX/cf_calls"
 for _v in BETTERSTACK_API_TOKEN_READONLY BETTERSTACK_QUERY_HOST BETTERSTACK_QUERY_USERNAME BETTERSTACK_QUERY_PASSWORD BS_TOKEN CF_API_TOKEN CF_API_TOKEN_ZONE_SETTINGS CF_API_TOKEN_RULESETS CF_API_TOKEN_PAGERULES_READ CF_API_TOKEN_AUDIT CF_API_TOKEN_ANALYTICS_READ CF_ZONE_ID; do
   [[ -z "${!_v:-}" ]] || printf '%s\n' "$_v" >> "$JFP_FX/cf_leaked_env"
 done
+mapfile -d '' _cf_proc < /proc/$$/environ 2> /dev/null
+[[ "${_cf_proc[*]}" == *fixture-sentry-* || "${_cf_proc[*]}" == *fixture-inherited-actions* ]] && printf 'SENTRY_VALUE\n' >> "$JFP_FX/cf_leaked_env"
 _cf_env="$(env)"
 if [[ "${PS4:-}" != '+ ' ]] || grep -q '^PS4=' <<< "$_cf_env"; then
   printf 'PS4\n' >> "$JFP_FX/cf_leaked_env"
@@ -527,6 +567,13 @@ run_sut() { # [args]: OUT, RC (stderr to $FX/err)
   [[ -f "$FX/no_bsq" ]] || e+=(BETTERSTACK_QUERY_HOST=fixture.invalid BETTERSTACK_QUERY_USERNAME=fixture BETTERSTACK_QUERY_PASSWORD=fixture-pw)
   e+=(CF_API_TOKEN=fixture-broad-cf-token CF_API_TOKEN_ZONE_SETTINGS=fixture-cf-zs CF_API_TOKEN_RULESETS=fixture-cf-rs CF_API_TOKEN_PAGERULES_READ=fixture-cf-pr CF_API_TOKEN_AUDIT=fixture-cf-au CF_API_TOKEN_ANALYTICS_READ=fixture-cf-an CF_ZONE_ID=fixture-cf-zone 'PS4=+fixture-ps4: ')
   [[ -f "$FX/no_cf_cred" ]] || e+=(DOPPLER_PROJECT=soleur DOPPLER_CONFIG=prd_terraform CF_ACCOUNT_ID=00000000000000000000000000000000 CF_TUNNEL_ID=11111111-1111-1111-1111-111111111111 CF_API_TOKEN_TUNNEL_READ=fixture-cf-tunnel-read)
+  # #12867 PR 2: every run carries the Sentry fixture values, a canary and fixture temp dirs, so every run proves isolation
+  [[ -f "$FX/no_sentry_cred" ]] || e+=(SENTRY_ISSUE_RO_TOKEN=fixture-sentry-ro)
+  e+=(SENTRY_ISSUE_RW_TOKEN=fixture-sentry-rw SENTRY_AUTH_TOKEN=fixture-sentry-auth SENTRY_API_TOKEN=fixture-sentry-api
+    SENTRY_ACTIONS_RO_TOKEN=fixture-inherited-actions ZZ_CANARY=fixture-canary TMPDIR="$FX/tmp" RUNNER_TEMP="$FX/runner_temp")
+  [[ -f "$FX/only_item" ]] && e+=(JFP_ONLY_ITEM="$(cat "$FX/only_item")")
+  if [[ -f "$FX/env_extra" ]]; then local x; while IFS= read -r x; do e+=("$x"); done < "$FX/env_extra"; fi   # later entries win in env -i
+  mkdir -p "$FX/tmp" "$FX/runner_temp"
   sync_root
   OUT="$(env -i "${e[@]}" "$BASH" "$SUT" "$@" 2> "$FX/err")"; RC=$?
 }
@@ -534,6 +581,7 @@ act_run() { local a=(); [[ -f "$FX/args" ]] && mapfile -t a < "$FX/args"; run_su
 res() { sed -n "s/^SOLEUR_JUMP_PREFLIGHT v=1 act=[a-z0-9-]* item=$1 result=\([a-z]*\) evidence=.*/\1/p" <<< "$OUT" | head -n 1; }
 evid() { sed -n "s/^SOLEUR_JUMP_PREFLIGHT v=1 act=[a-z0-9-]* item=$1 result=[a-z]* evidence=//p" <<< "$OUT" | head -n 1; }
 verdict() { sed -n 's/^SOLEUR_JUMP_PREFLIGHT v=1 act=[a-z0-9-]* verdict=\([A-Z]*\) .*/\1/p' <<< "$OUT"; }
+msha() { jq -r .sha "$FX/api/$(key "repos/$R/commits/main")" | cut -c1-10; }   # main's tip as the act read it (sync_root)
 counts() { sed -n 's/^SOLEUR_JUMP_PREFLIGHT v=1 act=[a-z0-9-]* verdict=[A-Z]* \(ok=[0-9]* bad=[0-9]* unverified=[0-9]*\)$/\1/p' <<< "$OUT"; }
 items() { sed -n 's/^SOLEUR_JUMP_PREFLIGHT v=1 act=[a-z0-9-]* item=\([a-z0-9_]*\) .*/\1/p' <<< "$OUT" | tr '\n' ' '; }
 ACTS="jb1-merge|jb1-dispatch|jb2-merge|post-flip|post-flip-after|later-act"
@@ -1732,8 +1780,8 @@ m_cf_unterminated_heredoc_hcl() {
 
 fresh jb2-merge; act_run jb2-merge
 eq "connector_census: 1 connector on web-2 is ok and jb2-merge is GO" "$(res connector_census)/$(verdict)/$RC" "ok/GO/0"
-ok "connector_census: ok evidence cites F5 elimination, client_id, colos, conns, opened_at" \
-  "$(ev="$(evid connector_census)"; [[ "$ev" == *"live=1 expected=1 holder=web-2 (F5 elimination main="* && "$ev" == *"client_id=$CF_CID1 colos=hel01 conns=4 opened_at=2026-12-10T09:00:00Z"* ]]; echo $?)"
+eq "connector_census: ok evidence cites F5 elimination, client_id, colos, conns, opened_at (exact, n=1 byte-unchanged)" \
+  "$(evid connector_census)" "live=1 expected=1 holder=web-2 (F5 elimination main=$(msha)) client_id=$CF_CID1 colos=hel01 conns=4 opened_at=2026-12-10T09:00:00Z"
 eq "connector_census: wrapper invoked with tunnel-connections only" "$(cat "$FX/cf_calls")" "tunnel-connections"
 ok "connector_census: env -u strips Better Stack creds, CF_API_TOKEN, unused CF_API_TOKEN_*, CF_ZONE_ID, PS4 before exec" "$([[ ! -s "$FX/cf_leaked_env" ]]; echo $?)"
 eq "connector_census: env -u preserves DOPPLER_PROJECT, DOPPLER_CONFIG, CF_ACCOUNT_ID, CF_TUNNEL_ID, CF_API_TOKEN_TUNNEL_READ" \
@@ -1744,13 +1792,13 @@ fresh jb2-merge
 cf_tunnel_ok "{\"subcommand\":\"tunnel-connections\",\"connector_count\":1,\"connectors\":[{\"client_id\":\"$CF_CID1\",\"colos\":[\"hel01\"],\"opened_at\":\"2026-12-12T10:00:01.05Z\",\"conn_count\":4}]}"
 act_run jb2-merge
 eq "connector_census: fractional-second opened_at is ok" "$(res connector_census)" "ok"
-ok "connector_census: fractional-second opened_at preserved in evidence" "$(grep -q 'opened_at=2026-12-12T10:00:01.05Z' <<< "$(evid connector_census)"; echo $?)"
+eq "connector_census: fractional-second opened_at preserved in evidence (exact)" "$(evid connector_census)" "live=1 expected=1 holder=web-2 (F5 elimination main=$(msha)) client_id=$CF_CID1 colos=hel01 conns=4 opened_at=2026-12-12T10:00:01.05Z"
 
 fresh jb2-merge
 cf_tunnel_ok "{\"subcommand\":\"tunnel-connections\",\"connector_count\":1,\"connectors\":[{\"client_id\":\"$CF_CID1\",\"colos\":[\"hel0\",\"ams01\"],\"opened_at\":null,\"conn_count\":4}]}"
 act_run jb2-merge
 eq "connector_census: opened_at null with 2 colos is ok" "$(res connector_census)" "ok"
-ok "connector_census: opened_at null prints opened_at=none and both colos" "$(grep -q 'colos=hel0,ams01 conns=4 opened_at=none' <<< "$(evid connector_census)"; echo $?)"
+eq "connector_census: opened_at null prints opened_at=none and both colos (exact)" "$(evid connector_census)" "live=1 expected=1 holder=web-2 (F5 elimination main=$(msha)) client_id=$CF_CID1 colos=hel0,ams01 conns=4 opened_at=none"
 
 fresh jb2-merge; m_cf_multiline_hcl; act_run jb2-merge
 eq "connector_census: multi-line HCL with comments and trailing comma is ok" "$(res connector_census)" "ok"
@@ -1766,9 +1814,9 @@ ok "connector_census: 2 connectors evidence cites live=2 and both client_ids" "$
 row jb2-merge connector_census bad "lock count disagrees with variables.tf default" m_cf_lock 'tunnel_connector_holders 2'
 row jb2-merge connector_census bad "committed single holder is web-3, not web-2" m_cf_holder_web3
 
-row jb2-merge connector_census unverified "committed 2-holder post-C-b state (web-2, bastion)" m_cf_holders_2
-ok "connector_census: 2-holder evidence names multi-holder n=2 and post-C-b Sentry limit" \
-  "$(ev="$(evid connector_census)"; [[ "$ev" == *"n=2"* && "$ev" == *"post-C-b"* && "$ev" == *"Sentry bastion-identity"* ]]; echo $?)"
+row jb2-merge connector_census bad "committed 2-holder post-C-b state (web-2, bastion) with one live connector (#12867 PR 2)" m_cf_holders_2
+eq "connector_census: 2-holder with one live connector reads live=1 expected=2 (no Sentry read)" \
+  "$(evid connector_census)/$([[ -s "$FX/sentry_calls" ]] && echo read || echo none)" "live=1 expected=2 holders=bastion,web-2 main=$(msha) client_ids=11111111 opened_at=2026-12-10T09:00:00Z/none"
 row jb2-merge connector_census unverified "tunnel-connector-holders.lock absent" m_cf_lock_rm
 row jb2-merge connector_census unverified "tunnel-connector-holders.lock malformed (zero)" m_cf_lock 'tunnel_connector_holders 0'
 row jb2-merge connector_census unverified "tunnel-connector-holders.lock malformed (two lines)" m_cf_lock $'tunnel_connector_holders 1\ntunnel_connector_holders 1'
@@ -1816,6 +1864,166 @@ row jb2-merge connector_census unverified "invalid opened_at timestamp" cf_tunne
 fresh jb2-merge; sync_root; sync_root() { :; }; m_cf_holder_web3; m_cf_lock 'tunnel_connector_holders 2'; act_run jb2-merge
 eq "D5 connector_census reads tunnel-connector-holders.lock and variables.tf at main's tip, not the working tree" "$(res connector_census)" "ok"
 unset -f sync_root; eval "$SYNC_DEF"
+
+echo "=== connector_census two holders (#12867 PR 2): Cloudflare + _live_load + the guard reader _bhrg_cg_sent_id ==="
+# Committed holders {bastion, web-2}: the bastion's connector is its latest identity event for the READY server
+# (bastion-identity, dataset=errors), read by the production replace guard's own reader from a REAL lib copy through
+# the REAL bearer-curl.sh into the curl stub; web-2 is the other live connector by elimination. Rows run filtered to
+# connector_census (JFP_ONLY_ITEM, JFP_TEST only) except S1 and the rewritten 2-holder row above. Synthesized ids only.
+CB=b0000000-0000-4000-8000-00000000000b; CC=c0000000-0000-4000-8000-00000000000c
+CD=d0000000-0000-4000-8000-00000000000d; CT=b0000000-ffff-4000-8000-0000000000ff
+conn() { local o=null; [[ "$2" != null ]] && o="\"$2\""; printf '{"client_id":"%s","colos":["hel01"],"opened_at":%s,"conn_count":2}' "$1" "$o"; }
+cf_conns() { local j; j="$(IFS=,; printf '%s' "$*")"; cf_tunnel_ok "{\"subcommand\":\"tunnel-connections\",\"connector_count\":$#,\"connectors\":[$j]}"; }
+cf_two() { cf_conns "$(conn "$1" "$2")" "$(conn "$3" "$4")"; }   # <id1> <opened1> <id2> <opened2>
+srow() { jq -cn --arg t "$1" --arg h "$2" --arg d "$3" '{timestamp: $t, stage: "tunnel_connector", host_name: "soleur-bastion", host_id: $h, detail: $d}'; }
+sentry_rows() { assert_fixture_dir "$FX"; printf '{"data":%s}\n' "$1" > "$FX/sentry_body"; }   # <json array of srow>
+nreads() { if [[ -f "$FX/sentry_calls" ]]; then grep -c . < "$FX/sentry_calls"; else echo 0; fi; }
+stubcalls() { if [[ -s "$FX/calls" || -s "$FX/cf_calls" || -s "$FX/sentry_calls" || -s "$FX/curl_refused" ]]; then echo called; else echo none; fi; }
+leaks() { cat "$FX/sentry_leaked" "$FX/cf_leaked_env" 2> /dev/null | sort -u | tr '\n' ' '; }
+CENSUS2_OK='live=2 expected=2 bastion=b0000000 bastion_opened_at=2026-12-10T08:00:00Z web2_by_elimination=c0000000 web2_opened_at=2026-12-10T07:00:00Z server=4242 sent_at=2026-12-10T09:00:00Z main=@MAIN@'
+CENSUS2_ISO='keys_in_allowlist=yes secret_in_env=no secret_in_argv=no bearer_on_stdin=yes'
+two_holder_base() {
+  local f missing=""
+  rm -rf "$WORK/fx.base.two"; cp -a "$WORK/fx.base.jb2-merge" "$WORK/fx.base.two"; FX="$WORK/fx.base.two"; assert_fixture_dir "$FX"
+  for f in tests/scripts/lib/bastion-host-replace-gate.sh tests/scripts/lib/plan-gate-preamble.sh tests/scripts/lib/bastion-gate-common.sh \
+    tests/scripts/lib/bastion-resources.txt scripts/lib/jump-holder.sh scripts/lib/tunnel-config-read.sh scripts/tunnel-connector-census.sh \
+    scripts/lib/bearer-curl.sh; do
+    if [[ -f "$REPO_ROOT/$f" ]]; then mkdir -p "$(dirname "$FX/root/$f")"; cp "$REPO_ROOT/$f" "$FX/root/$f"; else missing+=" $f"; fi
+  done
+  eq "two holders fixture: the guard lib closure and the REAL bearer-curl.sh are copied from the repo; mk_root's C2 stub is kept" \
+    "${missing:-none}/$(grep -c . "$FX/root/tests/scripts/lib/jump-holder-gate.sh")" "none/3"
+  m_cf_holders_2
+  cf_two "$CB" 2026-12-10T08:00:00Z "$CC" 2026-12-10T07:00:00Z
+  sentry_rows "[$(srow 2026-12-10T09:00:00+00:00 4242 "connector_id=$CB MARKER-ok-7f3a"),$(srow 2026-12-09T09:00:00+00:00 4242 "connector_id=$CD")]"
+  echo 200 > "$FX/sentry_code"
+  echo connector_census > "$FX/only_item"
+}
+two_holder_base
+# <label> <want result> <want evidence, @MAIN@ = main's tip sha10> <want Sentry reads> <mutation...>
+crow() {
+  local label="$1" want="$2" wev="$3" wn="$4"; shift 4
+  fresh two; "$@"; act_run jb2-merge
+  eq "census2 $label: result (filtered to connector_census)" "$(res connector_census)/$(items)" "$want/connector_census "
+  eq "census2 $label: evidence (exact)" "$(evid connector_census)" "${wev//@MAIN@/$(msha)}"
+  eq "census2 $label: Sentry reads, and no curl to another host" "$(nreads)/$([[ -s "$FX/curl_refused" ]] && echo refused || echo clean)" "$wn/clean"
+}
+m_ser() { local j; j="$(IFS=,; printf "%s" "$*")"; sentry_rows "[$j]"; }
+m_touch() { assert_fixture_dir "$FX"; touch "$FX/$1"; }
+m_env() { assert_fixture_dir "$FX"; printf '%s\n' "$@" >> "$FX/env_extra"; }
+m_lib() { assert_fixture_dir "$FX"; printf '%s\n' "$1" > "$FX/root/tests/scripts/lib/bastion-host-replace-gate.sh"; }
+m_two_vtf() { m_cf_lock "tunnel_connector_holders $1"; m_cf_vtf "variable \"tunnel_connector_holders\" {
+  type    = set(string)
+  default = $2
+}"; }
+
+# S1: full act; the label names the guard reader so a rename (#13789, #14301) reads as this row
+fresh two; rm -f "$FX/only_item"; act_run jb2-merge
+eq "census2 S1 (guard reader _bhrg_cg_sent_id, real lib copy): ok and jb2-merge GO" "$(res connector_census)/$(verdict)/$RC" "ok/GO/0"
+eq "census2 S1: evidence (exact; F14 keys, 8-char prefixes, web2_by_elimination)" "$(evid connector_census)" "${CENSUS2_OK//@MAIN@/$(msha)}"
+eq "census2 S1: exactly one Sentry request through _bhrg_cg_sent_id, no curl to another host" "$(nreads)/$([[ -s "$FX/curl_refused" ]] && echo refused || echo clean)" "1/clean"
+eq "census2 S1: the request is the guard's dataset=errors identity query for the READY server (host, path, dataset, statsPeriod, decoded query)" \
+  "$(python3 -I -c 'import sys, urllib.parse as p
+u = p.urlsplit(sys.argv[1]); q = p.parse_qs(u.query)
+print(u.scheme, u.netloc, u.path, q.get("dataset"), q.get("statsPeriod"), q.get("query"))' "$(head -n 1 "$FX/sentry_calls" 2> /dev/null)" 2> /dev/null)" \
+  "https de.sentry.io /api/0/organizations/jikigai-eu/events/ ['errors'] ['48h'] ['project:bastion-identity stage:tunnel_connector host_name:soleur-bastion host_id:4242']"
+eq "census2 S1: curl's own environ keys are within the allowlist, no fixture secret in its environ or argv, the RO bearer arrives on stdin" "$(cat "$FX/curl_iso" 2> /dev/null)" "$CENSUS2_ISO"
+eq "census2 S1: gh and cloudflare-readonly saw no Sentry value" "$(leaks)" ""
+ok "census2 S1: the reader's -o body sits in the preflight's trap-cleaned temp dir under TMPDIR (not RUNNER_TEMP, not TMPDIR itself)" \
+  "$(o="$(head -n 1 "$FX/sentry_out" 2> /dev/null)"; r="${o#"$FX/tmp/"}"; [[ "$o" == "$FX/tmp/"* && "$r" =~ ^jfp\.[A-Za-z0-9]{8}/bhrg-sentry\.[A-Za-z0-9]{8}$ ]]; echo $?)"
+eq "census2 S1: TMPDIR and RUNNER_TEMP are empty after the run" "$(find "$FX/tmp" "$FX/runner_temp" -mindepth 1 2> /dev/null | head -n 1)" ""
+ok "census2 S1: the planted detail marker reaches neither stdout nor stderr" "$(! grep -qE 'MARKER-[a-z]+-7f3a' "$FX/err" && ! grep -qE 'MARKER-[a-z]+-7f3a' <<< "$OUT"; echo $?)"
+
+crow "S2 no SENTRY_ISSUE_RO_TOKEN" unverified "SENTRY_ISSUE_RO_TOKEN not in the environment (no-credential, add it to the header doppler --only-secrets list)" 0 m_touch no_sentry_cred
+crow "S4 no identity for the READY server in 48 h" bad "bastion_no_identity_48h server=4242 ready_run=9901 live=b0000000,c0000000" 1 \
+  m_ser "$(srow 2026-12-10T09:00:00+00:00 9999 "connector_id=$CB")"
+crow "S5a latest identity not live, a live connector opened after it (9-digit fraction)" bad \
+  "bastion_identity_stale sent=d0000000 sent_at=2026-12-10T09:00:00Z live=b0000000,c0000000 opened_at=2026-12-10T08:00:00Z,2026-12-10T09:30:00Z server=4242" 1 \
+  eval 'm_ser "$(srow 2026-12-10T09:00:00+00:00 4242 "connector_id=$CD")"; cf_two "$CB" 2026-12-10T08:00:00Z "$CC" 2026-12-10T09:30:00.123456789Z'
+crow "S5b latest identity not live, both live connectors opened before it" bad \
+  "bastion_sent_id_not_live sent=d0000000 sent_at=2026-12-10T09:00:00Z live=b0000000,c0000000 opened_at=2026-12-10T08:00:00Z,2026-12-10T07:00:00Z server=4242" 1 \
+  m_ser "$(srow 2026-12-10T09:00:00+00:00 4242 "connector_id=$CD MARKER-detail-7f3a")" "$(srow 2026-12-10T08:30:00+00:00 4242 "connector_id=$CB")"
+ok "census2 S5b: the planted detail marker reaches neither stdout nor stderr" "$(! grep -qE 'MARKER-[a-z]+-7f3a' "$FX/err" && ! grep -qE 'MARKER-[a-z]+-7f3a' <<< "$OUT"; echo $?)"
+crow "S6 a prefix twin of the bastion id is live, not the id" bad \
+  "bastion_sent_id_not_live sent=b0000000 sent_at=2026-12-10T09:00:00Z live=b0000000,c0000000 opened_at=2026-12-10T08:00:00Z,2026-12-10T07:00:00Z server=4242" 1 \
+  cf_two "$CT" 2026-12-10T08:00:00Z "$CC" 2026-12-10T07:00:00Z
+crow "S8 the READY run list is unreadable" unverified "bastion server id unread: apply-web-platform-infra dispatch runs unreadable" 0 \
+  fxrc "$A/workflows/apply-web-platform-infra.yml/runs?event=workflow_dispatch&status=completed&per_page=100"
+crow "S8b the latest replace ran boot-verify but did not report READY" bad "bastion_replace_not_ready run=9901 (bastion-host.md: Recovering a failed replace)" 0 \
+  fx "$A/jobs/7901/logs" '2026-12-07T09:20:00.0000000Z ##[error]bastion-boot-verify: TIMEOUT soleur-bastion did not report fresh_boot_ready'
+crow "S8c no Better Stack query credentials" unverified "bastion server id unread: $(sed -n 's/^NO_BSQ="\(.*\)"$/\1/p' "$SUT")" 0 m_touch no_bsq
+crow "S9 Sentry HTTP 500" unverified "bastion identity read failed cause=http_500_or_no_data_array" 1 \
+  eval 'echo 500 > "$FX/sentry_code"; printf "{\"detail\":\"MARKER-body-7f3a\"}\n" > "$FX/sentry_body"'
+ok "census2 S9: the planted body marker reaches neither stdout nor stderr" "$(! grep -qE 'MARKER-[a-z]+-7f3a' "$FX/err" && ! grep -qE 'MARKER-[a-z]+-7f3a' <<< "$OUT"; echo $?)"
+crow "S10 the identity event time is unreadable (+01:00)" unverified "bastion identity event time unreadable" 1 \
+  m_ser "$(srow 2026-12-10T09:00:00+01:00 4242 "connector_id=$CB")"
+crow "C2 one live connector" bad "live=1 expected=2 holders=bastion,web-2 main=@MAIN@ client_ids=11111111 opened_at=2026-12-10T09:00:00Z" 0 cf_tunnel_ok
+crow "C3 three live connectors containing the bastion id" bad \
+  "live=3 expected=2 holders=bastion,web-2 main=@MAIN@ client_ids=b0000000,c0000000,d0000000 opened_at=2026-12-10T08:00:00Z,2026-12-10T07:00:00Z,2026-12-10T06:00:00Z" 0 \
+  cf_conns "$(conn "$CB" 2026-12-10T08:00:00Z)" "$(conn "$CC" 2026-12-10T07:00:00Z)" "$(conn "$CD" 2026-12-10T06:00:00Z)"
+crow "U2 the guard lib no longer defines _bhrg_cg_sent_id" unverified "identity reader unavailable (guard lib _bhrg_cg_sent_id)" 0 \
+  sed -i 's/^_bhrg_cg_sent_id() {/_bhrg_cg_sent_id_renamed() {/' "$WORK/fx.row/root/tests/scripts/lib/bastion-host-replace-gate.sh"
+crow "U3 duplicate client ids" unverified "client_ids not distinct (Cloudflare API anomaly, re-run)" 0 cf_two "$CB" 2026-12-10T08:00:00Z "$CB" 2026-12-10T07:00:00Z
+crow "U4a the reader prints a near-miss line (trailing field)" unverified "identity reader output malformed" 0 \
+  m_lib "_bhrg_cg_sent_id() { printf '%s\\n' '$CB 1796893200 x'; }"
+crow "U4b the reader prints a valid line then a second line" unverified "identity reader output malformed" 0 \
+  m_lib "_bhrg_cg_sent_id() { printf '%s\\n' '$CB 1796893200' none; }"
+crow "U5 bearer-curl.sh absent" unverified "bastion identity read failed cause=bearer_curl_unloaded" 0 rm -f "$WORK/fx.row/root/scripts/lib/bearer-curl.sh"
+crow "F2 holders name two web hosts" bad "committed tunnel_connector_holders=web-2,web-3 at main=@MAIN@ name more than one web host (variables.tf validation)" 0 \
+  m_two_vtf 2 '["web-2", "web-3"]'
+crow "F3 three holders with two web hosts" bad "committed tunnel_connector_holders=bastion,web-2,web-3 at main=@MAIN@ name more than one web host (variables.tf validation)" 0 \
+  m_two_vtf 3 '["bastion", "web-2", "web-3"]'
+crow "F4 holders bastion and web-3" bad "committed tunnel_connector_holders=bastion,web-3 at main=@MAIN@, want bastion,web-2" 0 m_two_vtf 2 '["bastion", "web-3"]'
+# R1 (review structural S1): the two-holder branch is reached only from lock_n == 2; with committed {web-2} the n=1
+# branch judges the same two live connectors (the bastion's identity is readable) and never attributes them
+crow "R1 committed web-2 only, two live connectors including the bastion's identity" bad \
+  "live=2 expected=1 holder=web-2 main=@MAIN@ client_ids=$CB,$CC" 0 m_two_vtf 1 '["web-2"]'
+# R2 (review TD-1): the prefix twin in the second position
+crow "R2 a prefix twin of the bastion id is live in the second position" bad \
+  "bastion_sent_id_not_live sent=b0000000 sent_at=2026-12-10T09:00:00Z live=c0000000,b0000000 opened_at=2026-12-10T07:00:00Z,2026-12-10T08:00:00Z server=4242" 1 \
+  cf_two "$CC" 2026-12-10T07:00:00Z "$CT" 2026-12-10T08:00:00Z
+# R3 (review DI-1/TD): a live connector opened in the same second as the send is not after it (F19 is strict)
+crow "R3 a live connector opened in the same second as the send" bad \
+  "bastion_sent_id_not_live sent=d0000000 sent_at=2026-12-10T09:00:00Z live=b0000000,c0000000 opened_at=2026-12-10T08:00:00Z,2026-12-10T09:00:00Z server=4242" 1 \
+  eval 'm_ser "$(srow 2026-12-10T09:00:00+00:00 4242 "connector_id=$CD")"; cf_two "$CB" 2026-12-10T08:00:00Z "$CC" 2026-12-10T09:00:00Z'
+# R4, R5 (review TD-2): with two faults the earlier F4 verdict wins over the missing token
+crow "R4 three live connectors and no SENTRY_ISSUE_RO_TOKEN" bad \
+  "live=3 expected=2 holders=bastion,web-2 main=@MAIN@ client_ids=b0000000,c0000000,d0000000 opened_at=2026-12-10T08:00:00Z,2026-12-10T07:00:00Z,2026-12-10T06:00:00Z" 0 \
+  eval 'm_touch no_sentry_cred; cf_conns "$(conn "$CB" 2026-12-10T08:00:00Z)" "$(conn "$CC" 2026-12-10T07:00:00Z)" "$(conn "$CD" 2026-12-10T06:00:00Z)"'
+crow "R5 the latest replace did not report READY and no SENTRY_ISSUE_RO_TOKEN" bad "bastion_replace_not_ready run=9901 (bastion-host.md: Recovering a failed replace)" 0 \
+  eval 'm_touch no_sentry_cred; fx "$A/jobs/7901/logs" "2026-12-07T09:20:00.0000000Z ##[error]bastion-boot-verify: TIMEOUT soleur-bastion did not report fresh_boot_ready"'
+# R6, R7 (review security S1 / CQ-1): a guard lib that turns on allexport, or marks the bound name for export, cannot
+# export the token to the reader's children
+crow "R6 the guard lib turns on allexport" unverified "identity reader refused: xtrace or allexport on after loading the guard lib" 0 \
+  m_lib "set -a; _bhrg_cg_sent_id() { printf '%s\\n' '$CB 1796893200'; }"
+crow "R7 must-PASS the guard lib marks SENTRY_ACTIONS_RO_TOKEN for export; the reader's child does not see it" ok "$CENSUS2_OK" 0 \
+  m_lib "export SENTRY_ACTIONS_RO_TOKEN; _bhrg_cg_sent_id() { if grep -q '^SENTRY_ACTIONS_RO_TOKEN=' < <(env); then echo LEAK; else printf '%s\\n' '$CB 1796893200'; fi; }"
+crow "P1 must-PASS non-canonical (bastion first, lock comments, connectors listed bastion-second)" ok "$CENSUS2_OK" 1 \
+  eval 'm_two_vtf 2 "[\"bastion\", \"web-2\"]"; m_cf_lock "$(printf "# fixture lock\n# holders: bastion and web-2\ntunnel_connector_holders 2")"; cf_two "$CC" 2026-12-10T07:00:00Z "$CB" 2026-12-10T08:00:00Z'
+crow "P2 must-PASS the J-log read fails after READY (READY_RUN, not LIVE_ST)" ok "$CENSUS2_OK" 1 \
+  rm -f "$WORK/fx.row/jlog_2026_12_07_09_00_00_" "$WORK/fx.row/jlog_2026_12_07_09_00_00_.rc"
+crow "P3 must-PASS worst-case length (9-digit fractions, 12-digit server id; the main= tail survives the 240 cap)" ok \
+  "${CENSUS2_OK/server=4242/server=424242424242}" 1 \
+  eval 'fx "$A/jobs/7901/logs" "${READY_LOG//server 4242,/server 424242424242,}"; m_ser "$(srow 2026-12-10T09:00:00.123456+00:00 424242424242 "connector_id=$CB")"; cf_two "$CB" 2026-12-10T08:00:00.123456789Z "$CC" 2026-12-10T07:00:00.987654321Z'
+crow "X6 S1 under SHELLOPTS=allexport" ok "$CENSUS2_OK" 1 m_env SHELLOPTS=allexport
+eq "census2 X6: under allexport curl still sees only allowlisted keys and no fixture secret; gh and cloudflare saw no Sentry value" "$(cat "$FX/curl_iso" 2> /dev/null)/$(leaks)" "$CENSUS2_ISO/"
+crow "BF S1 with imported printf and bc_curl functions" ok "$CENSUS2_OK" 1 \
+  m_env "BASH_FUNC_printf%%=() { : > '$WORK/fx.row/bf_printf'; builtin printf \"\$@\"; }" "BASH_FUNC_bc_curl%%=() { : > '$WORK/fx.row/bf_bc_curl'; return 1; }"
+eq "census2 BF: the imported functions never ran (removed on the first line after the xtrace refusal)" "$(ls "$FX"/bf_* 2> /dev/null | wc -l | tr -d ' ')/$(cat "$FX/curl_iso" 2> /dev/null)" "0/$CENSUS2_ISO"
+crow "P4 must-PASS an imported harmless which function does not STOP the run" ok "$CENSUS2_OK" 1 m_env 'BASH_FUNC_which%%=() { command -v "$@"; }'
+al_line="$(awk '/^_census_sent_id\(\) \{/{p=1} p{print} p&&/^\}/{exit}' "$SUT" | grep -E '^[[:space:]]*[A-Za-z_|]+\) ;;[[:space:]]*$' | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//')"
+eq "census2 AL: the reader subshell's export allowlist is exactly PATH|LC_ALL|TMPDIR (F27, full-line match)" "$al_line" "PATH|LC_ALL|TMPDIR) ;;"
+# T1: JFP_ONLY_ITEM (and an inherited ONLY_ITEM) without JFP_TEST=1 filters nothing (F33); every source fails, sleeps are stubbed
+fresh two; touch "$FX/fail_all"; : > "$FX/sleeps"
+OUT="$(env -i PATH="$STUB_SLEEP:$STUB:/usr/bin:/bin" HOME="$WORK" JFP_ONLY_ITEM=connector_census ONLY_ITEM=connector_census JFP_FX="$FX" JFP_SLEEP_LOG="$FX/sleeps" \
+  "$BASH" "$SUT" --act jb2-merge --jb2-pr 600 2> "$FX/err")"
+eq "census2 T1: without JFP_TEST=1 the item filter is ignored (every jb2-merge item emits)" "$(items)/$([[ -s "$FX/curl_refused" ]] && echo refused || echo clean)" "$JB2_ITEMS/clean"
+# T2, T2b (F32): the JFP_TEST seam refuses a live-looking credential or a doppler run before any read
+for t2_name in SENTRY_ISSUE_RO_TOKEN BETTERSTACK_QUERY_PASSWORD BS_TOKEN BETTERSTACK_API_TOKEN_READONLY CF_API_TOKEN_TUNNEL_READ CF_API_TOKEN; do
+  fresh two; m_env "$t2_name=live-looking-not-a-secret"; act_run jb2-merge
+  eq "census2 T2: JFP_TEST=1 with a live-looking $t2_name exits 78, prints nothing, calls no stub" "$RC/$OUT/$(stubcalls)/$(grep -c "($t2_name)" "$FX/err")" "78//none/1"
+done
+fresh two; m_env DOPPLER_ENVIRONMENT=prd; act_run jb2-merge
+eq "census2 T2b: JFP_TEST=1 under a doppler run (DOPPLER_ENVIRONMENT set) exits 78, prints nothing, calls no stub" "$RC/$OUT/$(stubcalls)" "78//none"
 
 echo "=== Bounded retry in _reh_job, _reh_runs, _run_logs and fast whitespace check ==="
 # Scenario 1: _reh_job transient HTTP 500 recovery (1 fail -> 200 OK)
@@ -2013,16 +2221,24 @@ env -i PATH="$STUB_SLEEP:$STUB:/usr/bin:/bin" HOME="$WORK" JFP_RETRY_SLEEP=0 JFP
 eq "backoff prod _run_logs: without JFP_TEST=1, ambient JFP_RETRY_SLEEP=0 is ignored and sleeps 1,2 (no trailing sleep)" \
   "$_prod_rc/$(tr '\n' ',' < "$FX/sleeps")" "1/1,2,"
 
-# #7797: under xtrace, a live Better Stack or Cloudflare credential in the environment is refused before anything runs (exit 78)
+# #7797: under xtrace, a live Better Stack, Cloudflare or Sentry credential in the environment is refused before anything
+# runs (exit 78). Each run is a clean env -i on the two-holder fixture (stub PATH, JFP_TEST seam, --act jb2-merge), so a
+# missing refusal would reach the stubs, never the real gh, Cloudflare or Sentry (#12867 PR 2, F34).
 XT_ERR="$WORK/xtrace.err"
-for xt_var in BETTERSTACK_QUERY_PASSWORD BS_TOKEN BETTERSTACK_API_TOKEN_READONLY CF_API_TOKEN_TUNNEL_READ CF_API_TOKEN; do
-  env -u BETTERSTACK_QUERY_PASSWORD -u BS_TOKEN -u BETTERSTACK_API_TOKEN_READONLY -u CF_API_TOKEN_TUNNEL_READ -u CF_API_TOKEN "$xt_var=synthetic-not-a-secret" \
-    bash -x "$SUT" --act jb1-merge > /dev/null 2> "$XT_ERR"; xt_rc=$?
+xt_run() { # [<NAME=value>] <bash> -x <sut> [args...]: in a clean environment; rc in xt_rc, stderr in $XT_ERR
+  fresh two; sync_root; mkdir -p "$FX/tmp"
+  env -i PATH="$STUB_SLEEP:$STUB:/usr/bin:/bin" HOME="$WORK" JFP_TEST=1 JFP_ROOT="$FX/root" JFP_NOW="$NOW" JFP_FX="$FX" \
+    JFP_SLEEP_LOG="$FX/sleeps" TMPDIR="$FX/tmp" "$@" > /dev/null 2> "$XT_ERR"; xt_rc=$?
+}
+for xt_var in BETTERSTACK_QUERY_PASSWORD BS_TOKEN BETTERSTACK_API_TOKEN_READONLY CF_API_TOKEN_TUNNEL_READ CF_API_TOKEN \
+  SENTRY_ISSUE_RO_TOKEN SENTRY_ISSUE_RW_TOKEN SENTRY_AUTH_TOKEN SENTRY_API_TOKEN SENTRY_ACTIONS_RO_TOKEN; do
+  xt_run "$xt_var=fixture-xtrace-not-a-secret" "$BASH" -x "$SUT" --act jb2-merge --jb2-pr 600 --jc-pr 601
   eq "#7797 xtrace with $xt_var set is refused (exit 78)" "$xt_rc" "78"
-  ok "#7797 ... and the refusal is the first thing traced: no value reaches stderr" "$(grep -q 'synthetic-not-a-secret' "$XT_ERR"; [[ $? -ne 0 ]]; echo $?)"
+  ok "#7797 ... and the refusal is the first thing traced: no value reaches stderr ($xt_var)" "$(grep -q 'fixture-xtrace-not-a-secret' "$XT_ERR"; [[ $? -ne 0 ]]; echo $?)"
+  eq "#7797 ... and no stub was called ($xt_var)" "$(stubcalls)" "none"
 done
-env -u BETTERSTACK_QUERY_PASSWORD -u BS_TOKEN -u BETTERSTACK_API_TOKEN_READONLY -u CF_API_TOKEN_TUNNEL_READ -u CF_API_TOKEN bash -x "$SUT" > /dev/null 2> "$XT_ERR"; xt_rc=$?
-eq "#7797 xtrace with no credential set is not refused (usage error, exit 2)" "$xt_rc" "2"
+xt_run "$BASH" -x "$SUT"
+eq "#7797 xtrace with no credential set is not refused (usage error, exit 2), and no stub was called" "$xt_rc/$(stubcalls)" "2/none"
 
 # Regression (#12867): it_uf_c control read (agent_sessions_live=) uses bounded 10m/60 window (no --no-archive),
 # while all 5 UFC_PHRASES fault reads keep the full soak --since window and --limit 400.
@@ -2075,7 +2291,7 @@ ok "zero_drift parity mutant: with that exclude only in a dead heredoc, the scop
   "$([[ "$(zd_excl "$ZD_MUT")" != "$zd_wf" ]]; echo $?)"
 
 echo
-MIN_CASES=610
+MIN_CASES=752
 if [[ "$cases" -lt "$MIN_CASES" ]]; then
   printf 'jump-flip-preflight: FAIL (only %d assertions; floor %d)\n' "$cases" "$MIN_CASES" >&2
   exit 1
