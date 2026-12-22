@@ -2194,6 +2194,495 @@ else
   check fail "Z10d: light GROUP_SHAPE missing or wrong: $(cat "$FZ10/l-dr-out.txt" "$FZ10/l-dr-err.txt")"
 fi
 
+# === Fixture RM: run-mode stamp — no price from a parallel window (#14252, Guard 2) ===
+# test-all.sh stamps `jobs=<effective width>` on the `__run_boundary_start__`
+# row. Shard prices stay serial (ADR-240 amd.): --write and --durations-out must
+# refuse before opening any output when ANY file of the window is not
+# effectively jobs=1 (stamped jobs=1, or unstamped legacy); a malformed stamp
+# is not serial. --drift-report reads such windows and annotates RUN_MODE. The
+# serial source once ci.yml runs W>1 is main-health-monitor.yml, selected by
+# its scripts-job conclusions and complete artifacts, never by whole-run
+# conclusion (test-infra has kept the monitor red since 2026-12-10).
+# Helpers come FIRST: the relative-operand ratchet bounds a guard's reach at the
+# nearest function head above a site, so top-level sites below need the
+# assert_fixture_dir after the last helper, and each helper guards its own root.
+# rm_leg <dir> <artifact-name> <start-row-extra> [end-row-extra]
+# One leg's suite-timings.tsv in today's shape (bytes probes on both boundary
+# rows); <start-row-extra> is appended to the START row verbatim ('' = legacy).
+rm_leg() {
+  local d=$1 art=$2 sx=$3 ex=${4-}
+  assert_fixture_dir "$d"
+  mkdir -p "$d/$art"
+  {
+    printf '__run_boundary_start__\t0\tbytes_tmp=1\tbytes_tmpdir=2%s\n' "$sx"
+    printf 'rm-a\t100\nrm-b\t200\n'
+    printf '__run_boundary_end__\t0\tbytes_tmp=1\tbytes_tmpdir=2%s\n' "$ex"
+  } > "$d/$art/suite-timings.tsv"
+}
+# rm_gen <tag> [args...] — redirected emission under the dir seam; output to files.
+rm_gen() {
+  local tag=$1; shift
+  assert_fixture_dir "$FRM"
+  python3 "$GEN" --registered-file "$FRM/registered.txt" \
+    --manifest "$FRM/$tag-manifest.tsv" "$@" \
+    > "$FRM/$tag-out.txt" 2> "$FRM/$tag-err.txt"
+}
+# rm_refuse <tag> -- <ERE the stderr must match> [args...]
+rm_refuse() { # rm_refuse <tag> -- <ERE the stderr must match> [args...]
+  # Refused, with the expected message, before any gh call.
+  local tag=$1 ere=$3; shift 3
+  assert_fixture_dir "$FRM"
+  : > "$FRM/calls.log"
+  if FIXTURE_DIR="$FRM" PATH="$FRM/bin:$PATH" python3 "$GEN" "$@" \
+       > "$FRM/$tag-out.txt" 2> "$FRM/$tag-err.txt"; then
+    return 1
+  fi
+  grep -qE -- "$ere" "$FRM/$tag-err.txt" && [[ ! -s "$FRM/calls.log" ]]
+}
+# rm_mon <tag> [args...] — the monitor path under the stub, redirected emission.
+rm_mon() {
+  local tag=$1; shift
+  assert_fixture_dir "$FRM"
+  : > "$FRM/calls.log"
+  FIXTURE_DIR="$FRM" PATH="$FRM/bin:$PATH" python3 "$GEN" "$@" \
+    --registered-file "$FRM/registered-mh.txt" \
+    --manifest "$FRM/$tag-manifest.tsv" --durations-out "$FRM/$tag-durations.tsv" \
+    > "$FRM/$tag-out.txt" 2> "$FRM/$tag-err.txt"
+}
+FRM="$WORK/RM"; mkdir -p "$FRM/bin"; assert_fixture_dir "$FRM"
+REFUSE_PREFIX='ERROR: refusing to price from a non-serial window:'
+# --- gh stub: run list (argv-asserted), paginated jobs API, artifacts list, zips ---
+# expect_argv holds one ` <flag> <value> ` fragment per line; a run-list call
+# missing any of them logs STUB-ARGV-MISMATCH and fails — a stub that ignored
+# its argv would keep the population rows green on a wrong query.
+cat > "$FRM/bin/gh" <<'STUB'
+#!/usr/bin/env bash
+set -u
+printf '%s\n' "$*" >> "$FIXTURE_DIR/calls.log"
+if [[ "${1:-} ${2:-}" == 'run list' ]]; then
+  while IFS= read -r frag; do
+    [[ -z "$frag" ]] && continue
+    if [[ " $* " != *" $frag "* ]]; then
+      echo "STUB-ARGV-MISMATCH: missing '$frag' in: $*" >> "$FIXTURE_DIR/calls.log"
+      echo "stub: run list argv mismatch" >&2; exit 64
+    fi
+  done < "$FIXTURE_DIR/expect_argv"
+  lim="" prev=""
+  for a in "$@"; do [[ "$prev" == "-L" ]] && lim="$a"; prev="$a"; done
+  if [[ "$lim" =~ ^[0-9]+$ ]]; then head -n "$lim" "$FIXTURE_DIR/run_ids"; else cat "$FIXTURE_DIR/run_ids"; fi
+  exit 0
+fi
+url="${2:-}"
+case "$url" in
+  *'/runs/'*'/jobs?'*'&page='*)
+    rid="$(printf '%s' "$url" | sed -nE 's#.*/runs/([0-9]+)/jobs\?.*#\1#p')"
+    pg="$(printf '%s' "$url" | sed -nE 's#.*&page=([0-9]+)$#\1#p')"
+    f="$FIXTURE_DIR/jobs-$rid-p$pg.json"
+    if [[ -f "$f" ]]; then cat "$f"; else echo "STUB-UNEXPECTED: $*" >> "$FIXTURE_DIR/calls.log"; exit 64; fi ;;
+  *'/runs/'*'/artifacts?'*)
+    rid="$(printf '%s' "$url" | sed -nE 's#.*/runs/([0-9]+)/artifacts\?.*#\1#p')"
+    cat "$FIXTURE_DIR/arts-$rid.json" ;;
+  *'/artifacts/'*'/zip')
+    aid="$(printf '%s' "$url" | sed -nE 's#.*/artifacts/([0-9]+)/zip#\1#p')"
+    cat "$FIXTURE_DIR/art-$aid.zip" ;;
+  *) echo "STUB-UNEXPECTED: $*" >> "$FIXTURE_DIR/calls.log"; exit 64 ;;
+esac
+STUB
+chmod +x "$FRM/bin/gh"
+# Until a row arms expect_argv, ANY run-list call is a mismatch: no row of this
+# fixture may ever reach the real gh (the stub is on PATH before the first row).
+printf -- '--no-run-list-expected\n' > "$FRM/expect_argv"
+: > "$FRM/calls.log"
+RUNBOOK_NAME='knowledge-base/engineering/operations/runbooks/ci-test-scripts-sharding.md'
+printf 'rm-a\nrm-b\n' > "$FRM/registered.txt"
+rm_leg "$FRM/serial" suite-timings-scripts-0 $'\tjobs=1'
+rm_leg "$FRM/w2" suite-timings-scripts-0 $'\tjobs=2'
+
+# RM1 (mutation 1: delete the refusal) — a jobs=2 --timings-dir window must not write.
+if rm_gen w2 --timings-dir "$FRM/w2" --write; then
+  check fail "RM1: a jobs=2 --timings-dir window was priced and written"
+elif grep -q "^$REFUSE_PREFIX" "$FRM/w2-err.txt" && [[ ! -e "$FRM/w2-manifest.tsv" ]] \
+     && [[ ! -e "$FRM/w2-manifest.tsv.durations.tsv" ]]; then
+  check pass "RM1: a jobs=2 --timings-dir window refuses with the fixed prefix and writes nothing"
+else
+  check fail "RM1: refusal missing/wrong or an output was opened: $(cat "$FRM/w2-err.txt")"
+fi
+# C3 actionability: each offending dir with its jobs= value, the --timings-dir
+# remedy, and the runbook path.
+if grep -qF "$FRM/w2" "$FRM/w2-err.txt" && grep -qF 'jobs=2' "$FRM/w2-err.txt" \
+   && grep -qF 'serial dirs only' "$FRM/w2-err.txt" \
+   && grep -qF "$RUNBOOK_NAME" "$FRM/w2-err.txt"; then
+  check pass "RM1: the refusal names the offending dir + jobs=2, the --timings-dir remedy and the runbook"
+else
+  check fail "RM1: refusal message not actionable: $(cat "$FRM/w2-err.txt")"
+fi
+
+# RM2 (mutation 2: check only the first file) — two shapes, the jobs=2 file
+# sorting LAST each time: two --timings-dir args (serial first), and one dir
+# whose artifact subdirs sort -12 before -2.
+if rm_gen two --timings-dir "$FRM/serial" --timings-dir "$FRM/w2" --write; then
+  check fail "RM2: a window whose SECOND --timings-dir is jobs=2 was written"
+elif grep -q "^$REFUSE_PREFIX" "$FRM/two-err.txt" && [[ ! -e "$FRM/two-manifest.tsv" ]]; then
+  check pass "RM2: a jobs=2 second --timings-dir refuses (every file is checked, not the first)"
+else
+  check fail "RM2: two-dir window refused for the wrong reason: $(cat "$FRM/two-err.txt")"
+fi
+rm_leg "$FRM/mixed" suite-timings-scripts-12 $'\tjobs=1'
+rm_leg "$FRM/mixed" suite-timings-scripts-2 $'\tjobs=2'
+if rm_gen mixed --timings-dir "$FRM/mixed" --write; then
+  check fail "RM2: a dir whose last-sorted artifact (-2) is jobs=2 was written"
+elif grep -q "^$REFUSE_PREFIX" "$FRM/mixed-err.txt" \
+     && grep -qF 'suite-timings-scripts-2/suite-timings.tsv' "$FRM/mixed-err.txt" \
+     && [[ ! -e "$FRM/mixed-manifest.tsv" ]]; then
+  check pass "RM2: one dir, -12 (jobs=1) sorted before -2 (jobs=2) — refuses and names the -2 file"
+else
+  check fail "RM2: mixed-artifact dir refused for the wrong reason: $(cat "$FRM/mixed-err.txt")"
+fi
+
+# RM3 (mutation 3: refuse on --write but not --durations-out, or open an output
+# before refusing) — both outputs pre-seeded with sentinel bytes stay identical.
+printf 'SENTINEL-MANIFEST\n' > "$FRM/do-manifest.tsv"
+printf 'SENTINEL-DURATIONS\n' > "$FRM/do-durations.tsv"
+cp "$FRM/do-manifest.tsv" "$FRM/do-manifest.orig"
+cp "$FRM/do-durations.tsv" "$FRM/do-durations.orig"
+if rm_gen do --timings-dir "$FRM/w2" --durations-out "$FRM/do-durations.tsv" --write; then
+  check fail "RM3: --durations-out --write priced a jobs=2 window"
+elif grep -q "^$REFUSE_PREFIX" "$FRM/do-err.txt" \
+     && cmp -s "$FRM/do-manifest.tsv" "$FRM/do-manifest.orig" \
+     && cmp -s "$FRM/do-durations.tsv" "$FRM/do-durations.orig"; then
+  check pass "RM3: --durations-out --write refuses and both sentinel outputs are byte-identical"
+else
+  check fail "RM3: refusal missing or an output changed: $(cat "$FRM/do-err.txt")"
+fi
+if rm_gen do2 --timings-dir "$FRM/w2" --durations-out "$FRM/do-durations.tsv"; then
+  check fail "RM3: --durations-out (no --write) accepted a jobs=2 window"
+elif grep -q "^$REFUSE_PREFIX" "$FRM/do2-err.txt" \
+     && cmp -s "$FRM/do-durations.tsv" "$FRM/do-durations.orig"; then
+  check pass "RM3: --durations-out alone refuses a jobs=2 window too"
+else
+  check fail "RM3: --durations-out alone refused for the wrong reason: $(cat "$FRM/do2-err.txt")"
+fi
+
+# RM7 (mutation 7: a malformed stamp read as serial) — jobs=, jobs=x, jobs=0.
+for _rm_bad in '' x 0; do
+  _rm_d="$FRM/bad-${_rm_bad:-empty}"
+  rm_leg "$_rm_d" suite-timings-scripts-0 $'\tjobs='"$_rm_bad"
+  if rm_gen "bad-${_rm_bad:-empty}" --timings-dir "$_rm_d" --write; then
+    check fail "RM7: a malformed stamp 'jobs=$_rm_bad' was read as serial and written"
+  elif grep -q "^$REFUSE_PREFIX" "$FRM/bad-${_rm_bad:-empty}-err.txt"; then
+    check pass "RM7: malformed stamp 'jobs=$_rm_bad' is not serial — refused"
+  else
+    check fail "RM7: 'jobs=$_rm_bad' refused for the wrong reason: $(cat "$FRM/bad-${_rm_bad:-empty}-err.txt")"
+  fi
+done
+
+# H1: jobs=2 on the END row only must not count — the parse reads the START row.
+rm_leg "$FRM/endonly" suite-timings-scripts-0 $'\tjobs=1' $'\tjobs=2'
+if rm_gen endonly --timings-dir "$FRM/endonly" --write \
+   && grep -qF $'rm-a\t100\tmeasured' "$FRM/endonly-manifest.tsv.durations.tsv"; then
+  check pass "RM-H1: jobs=2 on the END boundary row only does not count — window writes"
+else
+  check fail "RM-H1: an end-row-only jobs=2 was read as the run mode: $(cat "$FRM/endonly-err.txt")"
+fi
+# H2 (must-PASS): a legacy unstamped serial window (today's artifact shape) still writes.
+rm_leg "$FRM/legacy" suite-timings-scripts-0 ''
+if rm_gen legacy --timings-dir "$FRM/legacy" --write \
+   && grep -qF $'rm-b\t200\tmeasured' "$FRM/legacy-manifest.tsv.durations.tsv" \
+   && grep -qxF 'RUN_MODE light jobs=1 source=timings-dir files=1' "$FRM/legacy-err.txt"; then
+  check pass "RM-H2: a legacy unstamped window writes and reports RUN_MODE jobs=1 on stderr"
+else
+  check fail "RM-H2: legacy unstamped window refused or RUN_MODE missing: $(cat "$FRM/legacy-err.txt")"
+fi
+
+# RM6 (mutation 6: refuse on --drift-report too) — the W=2 report still runs,
+# prints RUN_MODE on stdout, and emits its leg rows.
+printf 'rm-a\t100\tmeasured\nrm-b\t200\tmeasured\n' > "$FRM/dr-dur.tsv"
+{ printf '# fixture\n# n=2\n'; printf 'rm-a\t1\nrm-b\t2\n'; } > "$FRM/dr-man.tsv"
+if python3 "$GEN" --drift-report --group light --manifest "$FRM/dr-man.tsv" \
+     --durations "$FRM/dr-dur.tsv" --timings-dir "$FRM/w2" \
+     > "$FRM/dr-out.txt" 2> "$FRM/dr-err.txt" \
+   && grep -qxF 'RUN_MODE light jobs=2 source=timings-dir files=1' "$FRM/dr-out.txt" \
+   && grep -qxF 'LEG_OBSERVED light 1 100' "$FRM/dr-out.txt" \
+   && grep -qxF 'LEG_OBSERVED light 2 200' "$FRM/dr-out.txt"; then
+  check pass "RM6: --drift-report over a jobs=2 window runs, prints RUN_MODE light jobs=2 and leg rows"
+else
+  check fail "RM6: --drift-report refused or mis-annotated a W=2 window: $(cat "$FRM/dr-out.txt" "$FRM/dr-err.txt")"
+fi
+if python3 "$GEN" --drift-report --group light --manifest "$FRM/dr-man.tsv" \
+     --durations "$FRM/dr-dur.tsv" --timings-dir "$FRM/serial" --timings-dir "$FRM/w2" \
+     > "$FRM/drm-out.txt" 2> "$FRM/drm-err.txt" \
+   && grep -qxF 'RUN_MODE light jobs=1,2 source=timings-dir files=2' "$FRM/drm-out.txt"; then
+  check pass "RM6: a mixed drift window reports the sorted distinct widths (jobs=1,2 files=2)"
+else
+  check fail "RM6: mixed drift window RUN_MODE wrong: $(cat "$FRM/drm-out.txt" "$FRM/drm-err.txt")"
+fi
+
+# RM10 (mutation 10: accept any --workflow) — closed allow-list; refused with
+# --group infra, --incremental and --drift-report (D1).
+: > "$FRM/calls.log"
+if rm_refuse wf-deploy -- '--workflow deploy\.yml is not an allowed price source' --workflow deploy.yml --runs 1 \
+     --registered-file "$FRM/registered.txt" --manifest "$FRM/x-manifest.tsv"; then
+  check pass "RM10: --workflow deploy.yml is refused (closed allow-list)"
+else
+  check fail "RM10: --workflow deploy.yml not refused: $(cat "$FRM/wf-deploy-err.txt")"
+fi
+if rm_refuse wf-infra -- '--workflow cannot combine with --group infra' --group infra \
+     --workflow main-health-monitor.yml --runs 1 --manifest "$FRM/x-manifest.tsv"; then
+  check pass "RM10: --workflow with --group infra is refused"
+else
+  check fail "RM10: --workflow --group infra not refused: $(cat "$FRM/wf-infra-err.txt")"
+fi
+if rm_refuse wf-inc -- '--incremental fetches no timings .*refusing --workflow' --incremental \
+     --workflow main-health-monitor.yml --registered-file "$FRM/registered.txt" \
+     --manifest "$FRM/x-manifest.tsv"; then
+  check pass "RM10: --workflow with --incremental is refused"
+else
+  check fail "RM10: --workflow --incremental not refused: $(cat "$FRM/wf-inc-err.txt")"
+fi
+if rm_refuse wf-dr -- 'refusing --workflow.*report mode fetches nothing' --drift-report \
+     --workflow main-health-monitor.yml --timings-dir "$FRM/serial"; then
+  check pass "RM10: --workflow with --drift-report is refused (report mode fetches nothing)"
+else
+  check fail "RM10: --workflow --drift-report not refused: $(cat "$FRM/wf-dr-err.txt")"
+fi
+# RM9 (C2): under the monitor workflow an explicit merge_group/push is refused
+# before any gh call.
+for _rm_ev in merge_group push; do
+  if rm_refuse "wf-ev-$_rm_ev" -- "--event $_rm_ev cannot combine with --workflow main-health-monitor\\.yml" \
+       --workflow main-health-monitor.yml --event "$_rm_ev" --runs 1 \
+       --registered-file "$FRM/registered.txt" --manifest "$FRM/x-manifest.tsv"; then
+    check pass "RM9: --workflow main-health-monitor.yml --event $_rm_ev is refused with zero gh calls"
+  else
+    check fail "RM9: --event $_rm_ev under the monitor not refused: $(cat "$FRM/wf-ev-$_rm_ev-err.txt")"
+  fi
+done
+
+# Synthesized runs. Monitor (workflow_dispatch) candidates:
+#   5001 red test-infra, green scripts legs, 12/12 artifacts      -> qualifies (C1)
+#   6001 a red test-scripts leg                                   -> skip
+#   6002 a cancelled test-scripts leg                             -> skip
+#   6004 11/12 light artifacts                                    -> skip
+#   6005 a red test-scripts leg on page 2 of the jobs API         -> skip
+#   6007 one expired light artifact                               -> skip
+#   6003 a red test-scripts-HEAVY leg, green light legs           -> qualifies (exact names, not a prefix)
+#   6006 all green                                                -> qualifies
+# ci.yml merge_group: 7001 one light artifact stamped jobs=2.
+python3 - "$FRM" <<'PYEOF'
+import json, sys, zipfile
+root = sys.argv[1]
+N_LIGHT, N_HEAVY = 12, 3
+
+def leg_zip(aid, k, stamp="\tjobs=1"):
+    body = (f"__run_boundary_start__\t0\tbytes_tmp=1\tbytes_tmpdir=2{stamp}\n"
+            f"mh-l{k}\t{1000 + k}\n"
+            "__run_boundary_end__\t0\tbytes_tmp=1\tbytes_tmpdir=2\n")
+    with zipfile.ZipFile(f"{root}/art-{aid}.zip", "w") as z:
+        z.writestr("suite-timings.tsv", body)
+
+def jobs(rid, light_bad=None, heavy_bad=None, page2_bad=False):
+    js = [{"name": f"test-scripts ({k}/{N_LIGHT})", "status": "completed",
+           "conclusion": "success"} for k in range(1, N_LIGHT + 1)]
+    js += [{"name": f"test-scripts-heavy ({k}/{N_HEAVY})", "status": "completed",
+            "conclusion": "success"} for k in range(1, N_HEAVY + 1)]
+    js += [{"name": "test-infra", "status": "completed", "conclusion": "failure"},
+           {"name": "report", "status": "completed", "conclusion": "success"}]
+    if light_bad:
+        js[4]["conclusion"] = light_bad
+    if heavy_bad:
+        js[N_LIGHT + 1]["conclusion"] = heavy_bad
+    if page2_bad:
+        bad = [j for j in js if j["name"] == f"test-scripts ({N_LIGHT}/{N_LIGHT})"][0]
+        js.remove(bad)
+        bad = dict(bad, conclusion="failure")
+        fill = [{"name": f"filler-job-{i}", "status": "completed",
+                 "conclusion": "success"} for i in range(100 - len(js))]
+        p1 = js + fill
+        json.dump({"total_count": 101, "jobs": p1}, open(f"{root}/jobs-{rid}-p1.json", "w"))
+        json.dump({"total_count": 101, "jobs": [bad]}, open(f"{root}/jobs-{rid}-p2.json", "w"))
+        return
+    json.dump({"total_count": len(js), "jobs": js}, open(f"{root}/jobs-{rid}-p1.json", "w"))
+
+def arts(rid, n_light=N_LIGHT, expire_one=False):
+    a = []
+    for k in range(n_light):
+        aid = rid * 100 + k
+        a.append({"id": aid, "name": f"suite-timings-scripts-{k}",
+                  "expired": bool(expire_one and k == 3)})
+        leg_zip(aid, k)
+    for k in range(N_HEAVY):
+        a.append({"id": rid * 100 + 50 + k, "name": f"suite-timings-scripts-heavy-{k}"})
+    a.append({"id": rid * 100 + 90, "name": "monitor-leg-scripts-0"})
+    json.dump({"total_count": len(a), "artifacts": a}, open(f"{root}/arts-{rid}.json", "w"))
+
+for rid in (5001, 6003, 6006):
+    jobs(rid, heavy_bad=("failure" if rid == 6003 else None)); arts(rid)
+jobs(6001, light_bad="failure"); arts(6001)
+jobs(6002, light_bad="cancelled"); arts(6002)
+jobs(6004); arts(6004, n_light=N_LIGHT - 1)
+jobs(6005, page2_bad=True); arts(6005)
+jobs(6007); arts(6007, expire_one=True)
+# ci.yml merge_group run 7001: one light artifact stamped jobs=2.
+json.dump({"total_count": 1, "artifacts": [{"id": 700100, "name": "suite-timings-scripts-0"}]},
+          open(f"{root}/arts-7001.json", "w"))
+leg_zip(700100, 0, stamp="\tjobs=2")
+with open(f"{root}/registered-mh.txt", "w") as f:
+    f.write("".join(f"mh-l{k}\n" for k in range(N_LIGHT)))
+PYEOF
+MON_ARGV=$'--workflow main-health-monitor.yml\n--branch main\n--event workflow_dispatch\n--status completed'
+
+# RM8 (mutation 8: select monitor runs by whole-run success) + RM9 (argv) +
+# RM12 (RUN_MODE on the fetch path): a run whose test-infra job is red and
+# whose scripts legs are green prices.
+printf '%s\n' "$MON_ARGV" > "$FRM/expect_argv"
+printf '5001\n' > "$FRM/run_ids"
+if rm_mon m1 --workflow main-health-monitor.yml --runs 1 --write \
+   && grep -qxF '# generated-from-runs=5001' "$FRM/m1-durations.tsv" \
+   && grep -qF $'mh-l0\t1000\tmeasured' "$FRM/m1-durations.tsv"; then
+  check pass "RM8: a monitor run with a red test-infra job and green scripts legs prices (whole-run conclusion ignored)"
+else
+  check fail "RM8: the red-test-infra monitor run did not price: $(tail -3 "$FRM/m1-err.txt"; grep STUB "$FRM/calls.log")"
+fi
+if grep -q '^run list' "$FRM/calls.log" && ! grep -q 'STUB-ARGV-MISMATCH' "$FRM/calls.log"; then
+  check pass "RM9: the monitor run-list argv carries --workflow main-health-monitor.yml --branch main --event workflow_dispatch --status completed"
+else
+  check fail "RM9: monitor run-list argv wrong: $(grep -E '^run list|STUB' "$FRM/calls.log")"
+fi
+if grep -qxF 'RUN_MODE light jobs=1 source=main-health-monitor.yml files=12' "$FRM/m1-err.txt" \
+   && ! grep -q '^RUN_MODE' "$FRM/m1-out.txt"; then
+  check pass "RM12: the fetch path prints RUN_MODE light jobs=1 source=main-health-monitor.yml files=12 on stderr"
+else
+  check fail "RM12: fetch-path RUN_MODE missing/wrong: $(grep RUN_MODE "$FRM/m1-out.txt" "$FRM/m1-err.txt")"
+fi
+
+# RM11 (mutation 11: qualify every completed monitor run) — the must-skip set.
+printf '6001\n6002\n6004\n6005\n6007\n6003\n6006\n' > "$FRM/run_ids"
+if rm_mon m2 --workflow main-health-monitor.yml --runs 2 --write \
+   && grep -qxF '# generated-from-runs=6003,6006' "$FRM/m2-durations.tsv"; then
+  check pass "RM11: red/cancelled light leg, 11/12 artifacts, page-2 red leg and expired artifact skipped; red-heavy-only run qualifies (6003,6006)"
+else
+  check fail "RM11: monitor qualification wrong: $(grep generated-from-runs "$FRM/m2-durations.tsv" 2>/dev/null; tail -4 "$FRM/m2-err.txt")"
+fi
+if grep -qE 'runs/6005/jobs\?.*&page=2$' "$FRM/calls.log"; then
+  check pass "RM11: the jobs API was paginated (page 2 of run 6005 fetched)"
+else
+  check fail "RM11: no page=2 jobs call for run 6005 — the jobs listing truncated at page 1"
+fi
+if ! grep -qE '/artifacts/600(1|2|4|5|7)[0-9]{2}/zip' "$FRM/calls.log"; then
+  check pass "RM11: no artifact of a non-qualifying run was downloaded (qualification is list-only)"
+else
+  check fail "RM11: a non-qualifying run's artifact was downloaded: $(grep -E '/artifacts/600(1|2|4|5|7)' "$FRM/calls.log" | head -3)"
+fi
+
+# RM4 (mutation 4: refuse only in fetch_timings_from_dir) — a jobs=2 artifact
+# served by gh refuses on BOTH fetch branches of main(): --runs and --run.
+printf -- '--workflow ci.yml\n--event merge_group\n--status success\n' > "$FRM/expect_argv"
+printf '7001\n' > "$FRM/run_ids"
+for _rm_mode in runs run; do
+  if [[ "$_rm_mode" == runs ]]; then _rm_args=(--runs 1); else _rm_args=(--run 7001); fi
+  printf 'SENTINEL\n' > "$FRM/f-$_rm_mode-durations.tsv"
+  if rm_mon "f-$_rm_mode" "${_rm_args[@]}" --write; then
+    check fail "RM4: --$_rm_mode --write priced a gh-fetched jobs=2 artifact"
+  elif grep -q "^$REFUSE_PREFIX" "$FRM/f-$_rm_mode-err.txt" \
+       && grep -qF 'run 7001' "$FRM/f-$_rm_mode-err.txt" \
+       && grep -qF 'jobs=2' "$FRM/f-$_rm_mode-err.txt" \
+       && grep -qF -- '--workflow main-health-monitor.yml' "$FRM/f-$_rm_mode-err.txt" \
+       && grep -qF "$RUNBOOK_NAME" "$FRM/f-$_rm_mode-err.txt" \
+       && [[ ! -e "$FRM/f-$_rm_mode-manifest.tsv" ]] \
+       && [[ "$(cat "$FRM/f-$_rm_mode-durations.tsv")" == SENTINEL ]]; then
+    check pass "RM4: --$_rm_mode --write refuses a gh-fetched jobs=2 window (run id, jobs=2, fetch remedy, runbook)"
+  else
+    check fail "RM4: --$_rm_mode refusal missing or not actionable: $(cat "$FRM/f-$_rm_mode-err.txt")"
+  fi
+done
+
+# Importable seam: the precondition probe (Guard 3) imports regen via
+# importlib — the import must have no side effects and expose the one
+# qualification function and drift_violations.
+if python3 - "$GEN" > "$FRM/imp-out.txt" 2> "$FRM/imp-err.txt" <<'PYEOF'
+import importlib.util, sys
+sys.dont_write_bytecode = True  # never drop a __pycache__ into scripts/
+spec = importlib.util.spec_from_file_location("regen_under_test", sys.argv[1])
+m = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(m)
+assert callable(getattr(m, "qualifying_runs", None)), "qualifying_runs missing"
+assert callable(getattr(m, "drift_violations", None)), "drift_violations missing"
+PYEOF
+then
+  if [[ ! -s "$FRM/imp-out.txt" && ! -s "$FRM/imp-err.txt" ]]; then
+    check pass "RM: regen imports via importlib silently and exposes qualifying_runs + drift_violations"
+  else
+    check fail "RM: importing regen printed output (side effect): $(cat "$FRM/imp-out.txt" "$FRM/imp-err.txt")"
+  fi
+else
+  check fail "RM: importlib seam broken: $(cat "$FRM/imp-err.txt")"
+fi
+
+# Workflow parity (real files): the monitor uploads timings under regen's own
+# artifact patterns, sets TEST_TIMING_LOG on both scripts runner steps, pins
+# ci.yml's upload-artifact SHA, matches ci.yml's leg counts, and stays serial
+# (no SOLEUR_TEST_JOBS) — the committed regression check for the serial source.
+MON_YML="$REPO_ROOT/.github/workflows/main-health-monitor.yml"
+if python3 - "$GEN" "$CI_YML" "$MON_YML" > "$FRM/par-out.txt" 2>&1 <<'PYEOF'
+import importlib.util, re, sys
+sys.dont_write_bytecode = True  # never drop a __pycache__ into scripts/
+gen, ci, mon = sys.argv[1:4]
+spec = importlib.util.spec_from_file_location("regen_parity", gen)
+m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+probs = []
+ci_t, mon_t = open(ci, encoding="utf-8").read(), open(mon, encoding="utf-8").read()
+
+def block(txt, job):
+    mm = re.search(r"^  %s:\n((?: {4}.*\n| *\n)*)" % re.escape(job), txt, re.M)
+    return mm.group(1) if mm else ""
+
+def steps(blk):
+    return re.split(r"\n(?=      - )", blk)
+
+def timing_upload(blk, name):
+    return [s for s in steps(blk) if re.search(r"^\s+name: %s$" % re.escape(name), s, re.M)]
+
+def sha_of(step):
+    mm = re.search(r"uses: actions/upload-artifact@([0-9a-f]{40})", step)
+    return mm.group(1) if mm else None
+
+for job, name, pat in (
+        ("test-scripts", "suite-timings-scripts-${{ strategy.job-index }}", m.LIGHT_ARTIFACT),
+        ("test-scripts-heavy", "suite-timings-scripts-heavy-${{ strategy.job-index }}", m.HEAVY_ARTIFACT)):
+    mb, cb = block(mon_t, job), block(ci_t, job)
+    if not mb:
+        probs.append(f"monitor job {job} not found"); continue
+    ups = timing_upload(mb, name)
+    if len(ups) != 1:
+        probs.append(f"monitor {job}: expected 1 upload named {name}, found {len(ups)}"); continue
+    up = ups[0]
+    if not pat.match(name.replace("${{ strategy.job-index }}", "0")):
+        probs.append(f"{name} does not match regen's {pat.pattern}")
+    for want in ("if: always()", "path: ${{ runner.temp }}/suite-timings.tsv",
+                 "if-no-files-found: warn", "retention-days: 14"):
+        if want not in up:
+            probs.append(f"monitor {job} upload lacks {want!r}")
+    ci_ups = timing_upload(cb, name)
+    if not ci_ups or sha_of(up) is None or sha_of(up) != sha_of(ci_ups[0]):
+        probs.append(f"monitor {job} upload-artifact SHA {sha_of(up)} != ci.yml's "
+                     f"{sha_of(ci_ups[0]) if ci_ups else None}")
+    runner = [s for s in steps(mb) if "bash scripts/test-all.sh" in s]
+    if len(runner) != 1 or "TEST_TIMING_LOG: ${{ runner.temp }}/suite-timings.tsv" not in runner[0]:
+        probs.append(f"monitor {job}: runner step does not set TEST_TIMING_LOG")
+    if m.read_ci_leg_count(job, mon) != m.read_ci_leg_count(job, ci):
+        probs.append(f"{job}: monitor legs {m.read_ci_leg_count(job, mon)} != "
+                     f"ci.yml legs {m.read_ci_leg_count(job, ci)}")
+code = [l for l in mon_t.splitlines() if not l.lstrip().startswith("#")]
+if any("SOLEUR_TEST_JOBS" in l for l in code):
+    probs.append("monitor sets SOLEUR_TEST_JOBS — the serial price source must stay serial")
+print("\n".join(probs) if probs else "ok")
+sys.exit(1 if probs else 0)
+PYEOF
+then
+  check pass "RM-parity: monitor timing uploads match regen's patterns, ci.yml's SHA and leg counts; TEST_TIMING_LOG set; no SOLEUR_TEST_JOBS"
+else
+  check fail "RM-parity: $(cat "$FRM/par-out.txt")"
+fi
+
 # --- Accounting conservation (ADR-193) -----------------------------------------------------
 # Ordered BEFORE the floor — a neutered helper deflates the verdict counters, and this
 # reports "a verdict was discarded" rather than the misleading "rows were deleted".
