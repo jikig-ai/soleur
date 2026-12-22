@@ -24,3 +24,22 @@ run_health_dir: .soleur/runs/feat-one-shot-claude-5-6-models-20261222T102531Z
 - The deploy smoke in the built image: `pass` with `evidence=in_sandbox`, also with the shim off `PATH`; `shim_bypassed` with the settings file removed.
 - Affected gate: NOT run. It queued behind other sessions for its whole budget (`AFFECTED_GATE_BUDGET_DEFERRED`, rc 6), so CI is the authoritative gate.
 - Issues: #14551 (pins, then the id swap), #14552 (resumed sessions and stale context).
+
+## Review Phase (PR 1a)
+- Panel at 67ab77b0e3: 16 of 16 seats, 0 P1 / 22 P2 / 57 P3 raw. dedup: 79 raw → 40 unique.
+- structural-cause roll-up: a new verdict reason was added, but not every place that explains reasons was updated (runbook, synthetic, deploy row, follow-through). Fixed together in a49b6610c7. The observability seat should have listed them all.
+- cto_spawns=2 (used).
+- Seat prefixes: AN agent-native-reviewer, A architecture-strategist, CQ code-quality-analyst, CS code-simplicity-reviewer, DI data-integrity-guardian, GH git-history-analyzer, OC observability-coverage-reviewer, PR pattern-recognition-specialist, PO performance-oracle, SS security-sentinel, SE structural-enumeration, TD test-design-reviewer, TS typescript-reviewer, UI user-impact-reviewer.
+
+| findings | defect | fix |
+|---|---|---|
+| PR-2 CS-4 / CS-5 / AN-3 / PO-1 / UI-1 / UI-4 A5 / SS-4 SE-9 TS-1 / TD-1 / DI-1 TD-2 TD-3 PR-5 SS-5 | session gate: grouping, throttle, order, sync outcome, copy, shim binary, untested paths | 61edf806bc |
+| CQ-1 SS-2 / CS-3 TD-5 SE-8 GH-2 / CQ-3 SS-3 SE-1 / CS-1 TD-6 / CS-2 / CS-6 / CS-7 / CQ-5 PR-6 | probe verdict order and evidence, build-check red rows, unwired block, wording | 32113c57f6 |
+| AN-1 OC-1 PR-1 / A1 AN-2 DI-3 UI-2 / AN-4 / AN-5 A4 OC-4 PR-3 GH-1 / OC-2 OC-6 PR-4 PR-7 / OC-5 / A6 / A7 CQ-4 DI-2 OC-3 / SS-6 SE-7 / PO-2 / TD-7 PR-8 / A2 / A3 UI-3 / UI-5 | everything that explains or consumes a verdict; rollback; plan text | a49b6610c7 |
+| SS-1 SE-2 | settings source above the admin file | G3: blocking task 1b.1 of PR 1b |
+| A8 | canary that refuses every session is still promoted | advice for PR 1b's deploy gate |
+| SE-3 / SE-4 | call-site census, OpenCode without bwrap | pre-existing: residual recorded in the test; #9773 |
+| CS-8 CQ-2 TD-8 / PO-3 / SE-5 / SE-6 / TD-4 / UI-6 / UI-7 | two-call rows stay in the docker suite; one log row per refusal, like its siblings; by design; the rest is polish | accepted, not fixed |
+
+- Cron allowlist hook: unaffected by the settings file (ADR-075 addendum).
+- Settings-source precedence is still unmeasured: the measuring agent was stopped by the model provider's safeguards. Task 1b.1 stays blocking for PR 1b.
