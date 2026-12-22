@@ -19,7 +19,7 @@
 # also tracks the promotion itself and the operator-authorized agent-sandbox-unix-deny flag enablement, neither of which this script
 # can observe. A complete soak is therefore reported as ACTION REQUIRED (exit 5: the sweeper comments, leaves the issue open and,
 # on a closed issue, comments without reopening), and a human closes the tracker when promotion and the flag decision are done.
-#   5 = ACTION REQUIRED (soak complete: >= 5 consecutive green verdicts over >= 3 days, latest verdict `pass`, coverage
+#   5 = ACTION REQUIRED (soak complete: >= 5 consecutive green verdicts over >= 3 days, latest verdict `pass evidence=in_sandbox`, coverage
 #                   sdk_wrapper_shim_prodtuple. Promote the smoke to blocking (a code change that adds a red-verdict->rollback path in
 #                   run_sdk_bash_smoke AND drops the call-site `|| true`) and decide the agent-sandbox-unix-deny flag enablement, a
 #                   separate operator-authorized step. Status line: `status=PASS`; the exit code is what keeps the tracker open)
@@ -133,14 +133,17 @@ SUMMARY="verdict=$VERDICT coverage=${COVERAGE:-none} consecutive_pass=$CONSEC co
 case "$VERDICT" in
   sdk_bash_smoke_failed)
     _say "status=FAIL $SUMMARY"
-    echo "FAIL: sdk_bash_smoke verdict=$VERDICT (reason=$REASON): a real wrapped Bash call failed in the canary image. Investigate (canary-probe-set.md, SDK Bash smoke section) before promoting the smoke to blocking (do NOT promote)." >&2
+    what="a real wrapped Bash call failed in the canary image. Investigate"
+    [[ "$REASON" == shim_bypassed* ]] && what="Bash WORKS but its isolation is OFF in the image that went to production. Roll production back first, then investigate"
+    echo "FAIL: sdk_bash_smoke verdict=$VERDICT (reason=$REASON): $what (canary-probe-set.md, SDK Bash smoke section) before promoting the smoke to blocking (do NOT promote)." >&2
     exit 1
     ;;
 esac
 
 # The latest verdict must itself be `pass` (`smoke_infra_error` HOLDS counters rather than resetting them, so a stale counter could
-# otherwise PASS while the current verdict is an infra flake), and the coverage must be the shim-and-wrapper tuple.
-if [[ "$VERDICT" == "pass" && "$COVERAGE" == "$FULL_COVERAGE" && "$CONSEC" -ge "$REQUIRED_GREENS" && "$FIRST" -gt 0 && "$SPAN" -ge "$MIN_SPAN_SECS" ]]; then
+# otherwise PASS while the current verdict is an infra flake), it must carry the evidence from inside the sandbox (an image whose
+# probe predates that evidence proves nothing about the shim), and the coverage must be the shim-and-wrapper tuple.
+if [[ "$VERDICT" == "pass" && "$REASON" == *"evidence=in_sandbox"* && "$COVERAGE" == "$FULL_COVERAGE" && "$CONSEC" -ge "$REQUIRED_GREENS" && "$FIRST" -gt 0 && "$SPAN" -ge "$MIN_SPAN_SECS" ]]; then
   # A ledger the host has not touched for more than MAX_LEDGER_AGE_SECS is not evidence that the smoke is still green (a frozen
   # ledger would otherwise comment ACTION REQUIRED forever): refuse to report PASS from it. Only a PRESENT checked_at is judged;
   # a future one (clock skew) is not stale.
@@ -159,7 +162,7 @@ fi
 # journald and Sentry (`SDK_BASH_SMOKE_STALE`), it does not email.
 if [[ "$CIE" -ge "$BLIND_THRESHOLD" ]]; then
   _say "status=FAIL stale=1 $SUMMARY"
-  echo "FAIL: sdk_bash_smoke probe is blind: $CIE consecutive smoke_infra_error verdicts (latest reason=$REASON). The deploy smoke has not exercised Bash on the last $CIE deploys: fix the probe (image missing sdk-bash-probe.mjs? docker exec failing?) before relying on the soak (canary-probe-set.md, SDK Bash smoke section)." >&2
+  echo "FAIL: sdk_bash_smoke probe is blind: $CIE consecutive smoke_infra_error verdicts (latest reason=$REASON). The deploy smoke has not proven Bash and its shim on the last $CIE deploys: fix the probe (image missing sdk-bash-probe.mjs? docker exec failing? shim_evidence_missing: Bash ran but could not measure the shim) before relying on the soak (canary-probe-set.md, SDK Bash smoke section)." >&2
   exit 1
 fi
 

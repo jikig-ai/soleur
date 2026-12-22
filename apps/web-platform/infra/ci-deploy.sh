@@ -4000,7 +4000,8 @@ run_sdk_bash_smoke() {
       if [[ "$ledger_ours" == "1" ]]; then rm -f "$SDK_BASH_SMOKE_STATE_FILE" 2>/dev/null || true; fi
     fi
   fi
-  logger -t "$LOG_TAG" "SDK_BASH_SMOKE: verdict=$verdict reason=$reason coverage=$coverage" || true
+  # image_tag: the row history is how a rollback finds the last version that passed with evidence.
+  logger -t "$LOG_TAG" "SDK_BASH_SMOKE: verdict=$verdict reason=$reason coverage=$coverage image_tag=${TAG:-} elapsed_s=$(( $(date +%s) - t0 ))" || true
   echo "SDK Bash smoke (non-blocking): verdict=$verdict reason=$reason coverage=$coverage"
   if [[ "$verdict" == "sdk_bash_smoke_failed" ]]; then
     # The page: ONE journald row per failed deploy. Verdict `sandbox_broken` + the `sdk_bash_smoke_failed` reason prefix + op

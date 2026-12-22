@@ -16,7 +16,8 @@ esac
 #
 #   pass     the per-run NONCE came back in the real tool_result (verified inside the probe) under the shim-and-wrapper tuple
 #            -> ping the heartbeat.
-#   fail     Bash was dispatched and no verified nonce came back (an error result, no nonce, a hang, a death after dispatch)
+#   fail     Bash was dispatched and no verified nonce came back (an error result, no nonce, a hang, a death after dispatch), OR Bash
+#            worked but not behind our shim (detail=shim_bypassed ...: isolation off, worse than an outage)
 #            -> ping <url>/fail, exit 3 (the unit shows failed; the timer keeps firing).
 #   no_ping  the run could not make a claim either way (reason= says why) -> NO ping; the beat's grace is what pages if this
 #            persists. consecutive_no_ping= in the journal line tells a long deploy lock from a dead host.
@@ -388,7 +389,7 @@ if [ "$SBV_VERDICT" = pass ]; then
   case "$MASKS" in -|0) : ;; *) COV=prodtuple_partial ;; esac
 fi
 case "$SBV_VERDICT" in
-  pass) finish pass ok ;;
+  pass) finish pass ok "$SBV_REASON" ;;
   sdk_bash_smoke_failed) finish fail sdk_bash_smoke_failed "$SBV_REASON" ;;
   *)
     case "$SBV_REASON" in

@@ -33,7 +33,9 @@ function ruleProblems(hcl: string): string[] {
   const conditions = [...block.matchAll(/tagged_event\s*=\s*\{\s*key\s*=\s*"([^"]+)",\s*match\s*=\s*"([^"]+)",\s*value\s*=\s*"([^"]+)"\s*\}/g)]
     .map((m) => m.slice(1).join(" "))
     .sort();
-  if (conditions.join("|") !== `feature eq ${FEATURE}|op eq ${SHIM_NOT_ENFORCED_OP}`) bad.push("conditions");
+  // A condition of another type would narrow the rule without appearing in the list above.
+  const all = block.match(/^\s*conditions\s*=\s*\[([\s\S]*?)^\s*\]/m)?.[1].match(/^\s*\{/gm) ?? [];
+  if (all.length !== 2 || conditions.join("|") !== `feature eq ${FEATURE}|op eq ${SHIM_NOT_ENFORCED_OP}`) bad.push("conditions");
   if (!/^\s*logic_type\s*=\s*"all"/m.test(block)) bad.push("logic_type");
   if (!/^\s*enabled\s*=\s*true/m.test(block)) bad.push("enabled");
   // Sentry refuses a written frequency trigger; the empty group fires on every event (sentry-destroy Guard 5).
@@ -54,6 +56,8 @@ describe("shim-not-enforced alert", () => {
   it("the committed reference carries the same rule", () => {
     const entry = reference[SHIM_NOT_ENFORCED_OP];
     expect(entry).toMatchObject({ enabled: true, name: SHIM_NOT_ENFORCED_OP, triggerConditions: [] });
+    expect(entry.actionFilters).toHaveLength(1);
+    expect(entry.actionFilters[0]).toMatchObject({ logicType: "all" });
     expect(entry.actionFilters[0].conditions.map((c: { comparison: { key: string; value: string } }) => `${c.comparison.key}=${c.comparison.value}`).sort()).toEqual([
       `feature=${FEATURE}`,
       `op=${SHIM_NOT_ENFORCED_OP}`,
@@ -66,6 +70,7 @@ describe("shim-not-enforced alert", () => {
     ["another op", (s) => s.replace(`value = "${SHIM_NOT_ENFORCED_OP}"`, 'value = "shim-off"'), "conditions"],
     ["another feature", (s) => s.replace(`value = "${FEATURE}"`, 'value = "agent"'), "conditions"],
     ["no op condition", (s) => s.replace(/\n[^\n]*key = "op"[^\n]*/, ""), "conditions"],
+    ["a third condition of another type", (s) => s.replace(/(\n[^\n]*key = "op"[^\n]*)/, '$1\n        { level = { match = "eq", level = "fatal" } },'), "conditions"],
     ["any instead of all", (s) => s.replace('"all"', '"any-short"'), "logic_type"],
     ["disabled", (s) => s.replace(/enabled(\s*)= true/, "enabled$1= false"), "enabled"],
     ["a frequency trigger, which Sentry refuses", (s) => s.replace("trigger_conditions = []", 'trigger_conditions = [{ event_frequency_count = { interval = "1h", value = 0 } }]'), "trigger"],

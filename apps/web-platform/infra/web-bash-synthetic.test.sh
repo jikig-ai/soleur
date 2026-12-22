@@ -550,6 +550,7 @@ core_cases() {
   # pass: probe verified -> exactly one ok ping, AFTER the probe returned
   run_case "$sut" "$lib"
   ok_if "pass: verdict=pass" "[[ \"\$(field verdict)\" == pass ]]"
+  ok_if "pass: the probe's own reason is journaled as detail" "grep -q 'verdict=pass reason=ok .* detail=ok' <<<\"\$JOURNAL\""
   ok_if "pass: exactly one ok ping and no fail ping" "[[ \"\$(pings_ok)\" -eq 1 && \"\$(pings_fail)\" -eq 0 ]]"
   ok_if "pass: the ping comes AFTER the probe returned (PROBE_DONE precedes PING ok)" "[[ \"\$(printf '%s\n' \"\$PINGS\" | tr '\n' ' ')\" == 'PROBE_DONE PING ok ' ]]"
   ok_if "pass: curl is reached only through the ping seam (no direct call)" "[[ \"\$(curl_calls_n)\" -eq 0 ]]"

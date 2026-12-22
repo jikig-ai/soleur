@@ -135,13 +135,15 @@ None. 200 open code-review issues were searched for 15 of the planned files.
 - PR 1b: more approval cards. An unanswered card times out after 5 minutes.
 - PR 2: a leader run that dies partway after spending the founder's credits, through a changed prompt or a turn that hits its 4,096-token limit.
 
-**If this leaks, the user's data is exposed via:** a sandboxed command in another tenant's session reading this user's `/proc/<pid>/environ`, including API keys, because the shim was skipped.
+**If this leaks, the user's data is exposed via:** a sandboxed command in another tenant's session reading this user's `/proc/<pid>/environ`, including API keys, because the shim was skipped. The server's own process runs under the same uid, so its secrets are in scope of the same read.
 
 **Founder's own key:** later auto-compact arrives with the pin (1b), and about 10% more cost per task with Sonnet 5.6 (2). Session caps stay at $2 and $5, so a session may reach its cap sooner. Task 1b.4 bounds this.
 
-**Accepted window:** if the shim is bypassed in production while the file is still correct, the runtime synthetic (every 15 minutes) pages but sessions continue until rollback to the previous image. The rollback trigger is the first `shim_bypassed` reason. PR 1b closes the same gap at deploy time.
+**Accepted window:** if the shim is bypassed in production while the file is still correct, the runtime synthetic pages by email within 15 minutes, but sessions continue until someone acts; nothing bounds that time. New sessions can be paused with the `new-sessions-paused` flag, and the fix is a deployed revert (runbook, "Rollback for a bypassed shim"). The trigger is the first `shim_bypassed` reason. PR 1b closes the same gap at deploy time.
 
 **Brand-survival threshold:** single-user incident
+
+**Not covered:** support chat shows its own generic fallback text during a pause, and is left as it is.
 
 CPO sign-off is recorded under Domain Review. `soleur:engineering:review:user-impact-reviewer` runs at review.
 
@@ -167,7 +169,7 @@ Containment rule for every probe in all three PRs: no external network, dummy ke
 - **1a.4 Message.** Throw a typed error and handle it in both error ladders of `server/cc-dispatcher.ts` (Sentry mirror and client frame), in the `server/agent-runner.ts` catch, and in `server/error-sanitizer.ts`, with no second Sentry event.
   - The client frame sits above the generic `else`, which would clear the saved `session_id`.
   - The error text must not contain `bwrap`, `unshare` or `seccomp`, or the startup classifier tags it as another failure.
-  - Copy: "Agent sessions are paused because of a problem on our side. Nothing ran, and your work is safe. Please try again later."
+  - Copy: "Agent sessions are paused because of a problem on our side. No agent ran, and your work is safe. Please try again later."
 - **1a.5 Outer wrap.** Emit a literal `--ro-bind /etc/claude-code`, without the throwing `req()` helper, and let the existing spawn preflight refuse a missing source. Inject the source in tests, in the realized-isolation probe and in `runOuterSmoke`. Refresh `infra/agent-outer-wrap-argv.json`. The flag stays off.
 - **1a.6 Docker suite.** In `infra/sandbox-masked-proc-docker.test.sh`, install the file as root in the existing image-build container, with source, destination and mode parsed from the Dockerfile's `COPY` line. A bind mount would keep the checkout's owner and mode.
   - Evidence arm: no shim on `PATH`, file present. Control arms: file removed, and file pointing at `/usr/bin/bwrap` with the shim first on `PATH`. Both must report the bypass.
@@ -249,7 +251,7 @@ One new `sentry_alert` in the existing root `apps/web-platform/infra/sentry/`, a
 
 ### Apply path
 
-`apply-sentry-infra.yml` applies the Sentry alert on merge, and `apply-web-platform-infra.yml` applies the Better Stack text. The image ships through the normal canary deploy, with no host change and no extra downtime.
+`apply-sentry-infra.yml` applies the Sentry alert on merge, and `apply-web-platform-infra.yml` applies the Better Stack text. The image ships through the normal canary deploy, with no extra downtime. `ci-deploy.sh`, `sdk-bash-verdict.sh` and `web-bash-synthetic.sh` live on the hosts, so the existing deploy-pipeline apply delivers them on merge.
 
 ### Distinctness / drift safeguards
 
