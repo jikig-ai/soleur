@@ -437,6 +437,17 @@ describe("Stage-1 PR B W03 — synthetic OpenRouter route & egress evidence fixt
     ).toThrowError(expect.objectContaining({ code: "opencode_egress_evidence_unavailable" }));
 
     // Synthetic fixture lookup succeeds only for matching exact host + synthetic class
+    const syntheticRecords = [
+      {
+        routeId: "opencode-openrouter-byok",
+        dataClass: "synthetic" as const,
+        endpoint: "https://openrouter.ai/api/v1",
+        vendorDpaStatus: "verified" as const,
+        transferGeography: "scc" as const,
+        deletionSupport: "verified" as const,
+        approvalRequired: false,
+      },
+    ];
     const syntheticEvidence = resolveReviewedOpencodeEgressEvidenceForTest(
       {
         providerId: "openrouter",
@@ -444,19 +455,33 @@ describe("Stage-1 PR B W03 — synthetic OpenRouter route & egress evidence fixt
         authMode: "byok",
         dataClass: "synthetic",
       },
-      [
-        {
-          routeId: "opencode-openrouter-byok",
-          dataClass: "synthetic",
-          endpoint: "https://openrouter.ai/api/v1",
-          vendorDpaStatus: "verified",
-          transferGeography: "scc",
-          deletionSupport: "verified",
-          approvalRequired: false,
-        },
-      ],
+      syntheticRecords,
     );
     expect(syntheticEvidence.allowedHosts).toEqual(["openrouter.ai"]);
     expect(syntheticEvidence.acceptedDataClasses).toEqual(["synthetic"]);
+
+    // Negative controls: customer dataClass and unapproved host both fail closed
+    expect(() =>
+      resolveReviewedOpencodeEgressEvidenceForTest(
+        {
+          providerId: "openrouter",
+          modelId: "openrouter/mistralai/mistral-5-flash",
+          authMode: "byok",
+          dataClass: "customer",
+        },
+        syntheticRecords,
+      ),
+    ).toThrowError(expect.objectContaining({ code: "opencode_egress_evidence_unavailable" }));
+    expect(() =>
+      resolveReviewedOpencodeEgressEvidenceForTest(
+        {
+          providerId: "openrouter",
+          modelId: "openrouter/mistralai/mistral-5-flash",
+          authMode: "byok",
+          dataClass: "synthetic",
+        },
+        [{ ...syntheticRecords[0]!, endpoint: "https://evil.openrouter.ai.example/api/v1" }],
+      ),
+    ).toThrowError(expect.objectContaining({ code: "opencode_egress_evidence_unavailable" }));
   });
 });

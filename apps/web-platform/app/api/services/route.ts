@@ -20,13 +20,13 @@ const tokenLimiter = new SlidingWindowCounter({
 
 function isValidServiceProvider(provider: string): provider is Provider {
   return (
-    provider in PROVIDER_CONFIG &&
+    Object.hasOwn(PROVIDER_CONFIG, provider) &&
     !EXCLUDED_FROM_SERVICES_UI.has(provider as Provider)
   );
 }
 
 function isRolloutHiddenProvider(provider: Provider): boolean {
-  return Boolean(PROVIDER_CONFIG[provider]?.rolloutHidden);
+  return Object.hasOwn(PROVIDER_CONFIG, provider) && Boolean(PROVIDER_CONFIG[provider].rolloutHidden);
 }
 
 export async function POST(request: Request) {

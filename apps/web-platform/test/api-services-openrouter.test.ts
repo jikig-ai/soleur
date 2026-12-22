@@ -78,6 +78,7 @@ vi.mock("@/server/observability", () => ({
 
 vi.mock("@/server/userid-pseudonymize", () => ({
   hashUserIdValue: vi.fn(() => "pseudo-user-01"),
+  renameUserIdToHash: vi.fn((obj: Record<string, unknown>) => obj),
 }));
 
 import { DELETE, GET, POST } from "@/app/api/services/route";
@@ -192,11 +193,27 @@ describe("/api/services — OpenRouter PR B write-gate & safe-lifecycle boundary
     const req = new Request("https://app.soleur.ai/api/keys", {
       method: "POST",
       headers: { "Content-Type": "application/json", origin: "https://app.soleur.ai" },
-      body: JSON.stringify({ provider: "openrouter", apiKey: "decoy-synthetic-key-003" }),
+      body: JSON.stringify({ provider: "openrouter", key: "decoy-synthetic-key-003" }),
     });
 
     const res = await keysPost(req);
+    const json = await res.json();
+    expect(res.status).toBe(400);
+    expect(json).toMatchObject({ code: "unknown_provider" });
+    expect(validateTokenMock).not.toHaveBeenCalled();
+  });
+
+  it("rejects prototype-chain provider names like toString before validation or storage", async () => {
+    const req = new Request("https://app.soleur.ai/api/services", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", origin: "https://app.soleur.ai" },
+      body: JSON.stringify({ provider: "toString", token: "decoy-synthetic-token-004" }),
+    });
+
+    const res = await POST(req);
     expect(res.status).toBe(400);
     expect(validateTokenMock).not.toHaveBeenCalled();
+    expect(encryptKeyMock).not.toHaveBeenCalled();
+    expect(upsertMock).not.toHaveBeenCalled();
   });
 });

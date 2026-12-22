@@ -54,8 +54,8 @@ wbs: knowledge-base/project/specs/feat-openrouter-hosted-opencode/wbs-estimate.m
 ## Phase 7: Quality Gates, Review, Compound & PR B Finalization
 
 - [x] 7.1 Run full PR B verification battery: affected vitest suites, `tsc --noEmit`, `eslint`, `scripts/constraint-gates.sh`, `lint-fixture-content.mjs`, C4 parity tests, `lint-ratchet.py`, and `soleur:gdpr-gate` check
-- [ ] 7.2 Commit & push Stage-1 PR B to `origin/feat-openrouter-hosted-opencode`, run independent `soleur:review` and fix findings inline, run `soleur:compound`, and update `session-state.md`
-- [ ] 7.3 Emit end-of-work Resume Prompt with PR B actuals summary and held PR C/D/vendor-outreach gates
+- [x] 7.2 Commit & push Stage-1 PR B to `origin/feat-openrouter-hosted-opencode`, run independent `soleur:review` and fix findings inline, run `soleur:compound`, and update `session-state.md`
+- [x] 7.3 Emit end-of-work Resume Prompt with PR B actuals summary and held PR C/D/vendor-outreach gates
 
 ## Held Downstream Stages (NOT Authorized in This Task Run)
 

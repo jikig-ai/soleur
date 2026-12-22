@@ -701,12 +701,39 @@ describe("agent-runner MCP tool wiring", () => {
     expect(options.systemPrompt).not.toContain("- Plausible: connected");
   });
 
-  test("CTO T1 / W02: excludes openrouter from legacy Claude service tokens & prompt while keeping OPENROUTER_API_KEY denied in sandbox", async () => {
+  test("CTO T1 / W02: excludes openrouter from getUserServiceTokens (no decryption), buildAgentEnv args, and legacy prompt while keeping OPENROUTER_API_KEY denied in sandbox", async () => {
+    const { getUserServiceTokens } = await import("../server/agent-runner");
+    const { decryptKey } = await import("../server/byok");
+    const { buildAgentEnv } = await import("../server/agent-env");
     const openrouterRow = {
       ...DEFAULT_API_KEY_ROW,
       id: "key-openrouter",
       provider: "openrouter",
     };
+    const cloudflareRow = {
+      ...DEFAULT_API_KEY_ROW,
+      id: "key-cloudflare",
+      provider: "cloudflare",
+    };
+
+    // Direct getUserServiceTokens check: mutation-kills deleting LEGACY_EXCLUDED_SERVICE_PROVIDERS
+    vi.mocked(decryptKey).mockClear();
+    setupSupabaseMock(
+      {
+        workspace_path: "/tmp/test-workspace",
+        repo_status: "ready",
+        github_installation_id: 12345,
+        repo_url: "https://github.com/alice/my-repo",
+      },
+      [DEFAULT_API_KEY_ROW, openrouterRow, cloudflareRow],
+    );
+    const loadedTokens = await getUserServiceTokens("00000000-0000-4000-8000-000000000001");
+    expect(loadedTokens).toEqual({ CLOUDFLARE_API_TOKEN: "sk-test-key" });
+    expect(loadedTokens).not.toHaveProperty("OPENROUTER_API_KEY");
+    expect(decryptKey).toHaveBeenCalledTimes(1);
+
+    // Full startAgentSession check: only openrouter + anthropic -> empty serviceTokens passed to buildAgentEnv & no Connected Services heading
+    vi.mocked(buildAgentEnv).mockClear();
     setupSupabaseMock(
       {
         workspace_path: "/tmp/test-workspace",
@@ -718,10 +745,11 @@ describe("agent-runner MCP tool wiring", () => {
     );
     setupQueryMockImmediate();
 
-    await startAgentSession("11111111-1111-4111-8111-111111111111", "conv-1", "cpo");
+    await startAgentSession("00000000-0000-4000-8000-000000000001", "conv-1", "cpo");
 
+    const buildEnvCall = vi.mocked(buildAgentEnv).mock.calls[0];
+    expect(buildEnvCall?.[1]).toEqual({});
     const options = mockQuery.mock.calls[0][0].options;
-    expect(options.env).not.toHaveProperty("OPENROUTER_API_KEY");
     expect(options.systemPrompt).not.toContain("## Connected Services");
     expect(options.systemPrompt).not.toContain("OpenRouter");
     const sandbox = options.sandbox as {

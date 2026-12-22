@@ -1,6 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import * as tokenValidators from "@/server/token-validators";
 import {
   OPENCODE_DECOY_PORT_ID,
   OPENCODE_DECOY_VALID_PREFIX,
@@ -24,11 +25,12 @@ describe("opencode-broker-decoy (Stage-1 PR B W01 synthetic validation port)", (
     ...over,
   });
 
-  it("validates deterministic synthetic decoy credentials with zero network calls", async () => {
+  it("validates deterministic synthetic decoy credentials with zero network calls and zero direct validateToken calls", async () => {
     const fetchSpy = vi.fn(() => {
       throw new Error("network forbidden in PR B decoy port");
     });
     vi.stubGlobal("fetch", fetchSpy);
+    const validateTokenSpy = vi.spyOn(tokenValidators, "validateToken");
 
     const result = await validateOpencodeCredentialDecoy(validInput());
     expect(result).toEqual({
@@ -41,6 +43,7 @@ describe("opencode-broker-decoy (Stage-1 PR B W01 synthetic validation port)", (
       attempts: 1,
     });
     expect(fetchSpy).not.toHaveBeenCalled();
+    expect(validateTokenSpy).not.toHaveBeenCalled();
   });
 
   it("rejects non-decoy, malformed, empty, wrong-provider, or wrong-scope inputs fail-closed without fallback", async () => {
@@ -48,6 +51,7 @@ describe("opencode-broker-decoy (Stage-1 PR B W01 synthetic validation port)", (
       throw new Error("network forbidden in PR B decoy port");
     });
     vi.stubGlobal("fetch", fetchSpy);
+    const validateTokenSpy = vi.spyOn(tokenValidators, "validateToken");
 
     const cases: [string, Partial<OpencodeDecoyValidationInput>, string][] = [
       ["empty token", { token: "   " }, "decoy_token_invalid"],
@@ -69,28 +73,48 @@ describe("opencode-broker-decoy (Stage-1 PR B W01 synthetic validation port)", (
       });
     }
     expect(fetchSpy).not.toHaveBeenCalled();
+    expect(validateTokenSpy).not.toHaveBeenCalled();
   });
 
-  it("factory port never invokes a direct-validator fallback even on decoy rejection or simulated failure", async () => {
-    const directValidatorSpy = vi.fn(async () => true);
-    const port = createOpencodeBrokerDecoyPort({
-      simulateFailureCode: "decoy_broker_unavailable",
+  it("factory port delegates in default mode and never invokes direct validateToken on rejection or simulated failure", async () => {
+    const validateTokenSpy = vi.spyOn(tokenValidators, "validateToken");
+    const defaultPort = createOpencodeBrokerDecoyPort();
+    expect(await defaultPort.validateCredential(validInput())).toEqual({
+      ok: true,
+      portId: OPENCODE_DECOY_PORT_ID,
+      providerId: "openrouter",
+      candidateId: "cand-synthetic-001",
+      synthetic: true,
+      inferenceAuthorized: false,
+      attempts: 1,
+    });
+    expect(await defaultPort.validateCredential(validInput({ token: "bad-token" }))).toEqual({
+      ok: false,
+      portId: OPENCODE_DECOY_PORT_ID,
+      synthetic: true,
+      code: "decoy_token_rejected",
+      fallbackAttempted: false,
     });
 
-    const result = await port.validateCredential(validInput());
-    expect(result).toEqual({
+    const failingPort = createOpencodeBrokerDecoyPort({
+      simulateFailureCode: "decoy_broker_unavailable",
+    });
+    expect(await failingPort.validateCredential(validInput())).toEqual({
       ok: false,
       portId: OPENCODE_DECOY_PORT_ID,
       synthetic: true,
       code: "decoy_broker_unavailable",
       fallbackAttempted: false,
     });
-    expect(directValidatorSpy).not.toHaveBeenCalled();
+    expect(validateTokenSpy).not.toHaveBeenCalled();
   });
 
-  it("PR B boundary: production composition root does not exist and token-validators.ts stays unchanged for openrouter", () => {
+  it("PR B boundary: production composition root does not exist, decoy never imports token-validators, and token-validators.ts stays unchanged for openrouter", () => {
     const serverDir = join(__dirname, "..", "server");
     expect(existsSync(join(serverDir, "opencode-inference-broker.ts"))).toBe(false);
+    const decoySrc = readFileSync(join(serverDir, "opencode-broker-decoy.ts"), "utf8");
+    const decoyCode = decoySrc.replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/.*$/gm, "");
+    expect(decoyCode).not.toMatch(/token-validators|validateToken|\bfetch\s*\(/);
     const validatorsSrc = readFileSync(join(serverDir, "token-validators.ts"), "utf8");
     expect(validatorsSrc).not.toMatch(/\bopenrouter\b/i);
   });

@@ -4,14 +4,18 @@
  *
  * Security & boundary invariants:
  * - Writes ONLY approved provider/model/baseUrl/routing/managedPluginPolicy shape.
- * - Rejects secrets, fixture models, cross-provider model prefixes, unapproved
- *   egress hosts, relative/traversing plugin paths, invalid SHA-256 digests,
- *   tenant-writable overrides, saved accounts, extra plugins, discovery
- *   substitution, and default-model fallback.
- * - Enforces realpath containment strictly inside `roots.tenantRoot` and refuses
- *   symlinks at `configDir` or target `opencode.json`.
- * - Performs atomic temp-file + fsync + mode 0600 + rename + parent-dir fsync;
- *   on rename failure cleans up the temp file and leaves any prior file intact.
+ * - Rejects secrets, fixture models, cross-provider model prefixes, empty model
+ *   suffixes, URL query/fragment smuggling, unapproved egress hosts, relative or
+ *   traversing plugin paths, invalid SHA-256 digests, tenant-writable overrides,
+ *   saved accounts, extra plugins, discovery substitution, and default fallback.
+ * - Enforces realpath & symlink-free containment from `tenantBase` through
+ *   `tenantRoot` and every segment of `configDir` down to `opencode.json`.
+ * - Performs atomic temp-file (`O_NOFOLLOW`) + `fchmod(0600)` + `fsync` + rename
+ *   + parent-dir `fsync` (`O_DIRECTORY | O_NOFOLLOW`); cleans up temp on failure.
+ * - Strictly parses persisted JSON with null-prototype objects (blocking
+ *   `__proto__` smuggling), duplicate-key rejection at any depth, size/depth
+ *   bounds, and strict canonical equality (no silent re-normalization before
+ *   digest verification).
  * - Records synthetic broker-plugin SHA-256 digest/integrity schema only in PR B
  *   (actual packed plugin digest integration belongs to PR C / W08).
  */
@@ -21,6 +25,7 @@ import {
   closeSync,
   constants,
   fchmodSync,
+  fstatSync,
   fsyncSync,
   lstatSync,
   openSync,
@@ -30,10 +35,11 @@ import {
   unlinkSync,
   writeSync,
 } from "node:fs";
-import { isAbsolute, join, normalize, resolve, sep } from "node:path";
+import { isAbsolute, join, normalize, relative, resolve, sep } from "node:path";
 import type { OpencodeTenantRoots } from "./opencode-launcher";
 import {
   assertOpencodeEndpoint,
+  assertOpencodeTestEnvironment,
   isFixtureOpencodeModelId,
   normalizeOpencodeProviderId,
   opencodeError,
@@ -43,6 +49,17 @@ export const OPENCODE_MODEL_CONFIG_FILENAME = "opencode.json" as const;
 export const OPENCODE_MODEL_CONFIG_SCHEMA_VERSION = "opencode.model-config.v1" as const;
 
 const SHA256_HEX_RE = /^[0-9a-f]{64}$/;
+const MAX_CONFIG_FILE_BYTES = 64 * 1024;
+const MAX_JSON_DEPTH = 16;
+
+function hasAsciiControlOrWhitespace(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code <= 0x20 || code === 0x7f) return true;
+  }
+  return false;
+}
+
 const ALLOWED_INPUT_KEYS = new Set([
   "routeId",
   "providerId",
@@ -126,12 +143,16 @@ export interface OpencodeModelConfigWriteResult {
 }
 
 export interface OpencodeModelConfigWriteOptions {
-  /** Hook invoked after temp write+fsync and immediately before atomic rename (failure-injection testing). */
+  /** Test-only hook invoked after temp write+fsync and before atomic rename (gated by assertOpencodeTestEnvironment). */
   readonly beforeRename?: (tmpPath: string, targetPath: string) => void;
 }
 
 function invalid(message: string): never {
   throw opencodeError(message, "opencode_model_config_invalid");
+}
+
+function containmentFailed(message: string): never {
+  throw opencodeError(message, "opencode_model_config_containment_failed");
 }
 
 function assertExactKeys(obj: Record<string, unknown>, allowed: ReadonlySet<string>, label: string): void {
@@ -152,8 +173,7 @@ function validateManagedPlugin(raw: unknown): OpencodeManagedPluginSpec {
   if (typeof absolutePath !== "string" || !isAbsolute(absolutePath) || absolutePath.includes("\0")) {
     invalid("managedPlugin.absolutePath must be an absolute path");
   }
-  const normalized = normalize(absolutePath);
-  if (normalized !== absolutePath || absolutePath.split("/").includes("..")) {
+  if (normalize(absolutePath) !== absolutePath) {
     invalid("managedPlugin.absolutePath must be normalized without traversal");
   }
   if (typeof sha256 !== "string" || !SHA256_HEX_RE.test(sha256)) {
@@ -175,17 +195,23 @@ export function buildOpencodeModelConfig(input: OpencodeModelConfigInput): Openc
   assertExactKeys(input as unknown as Record<string, unknown>, ALLOWED_INPUT_KEYS, "OpencodeModelConfigInput");
 
   const routeId = typeof input.routeId === "string" ? input.routeId.trim() : "";
-  if (!routeId) invalid("routeId must be a non-empty string");
+  if (!routeId || hasAsciiControlOrWhitespace(routeId)) {
+    invalid("routeId must be a non-empty identifier without whitespace or control characters");
+  }
 
   const providerId = typeof input.providerId === "string" ? normalizeOpencodeProviderId(input.providerId) : "";
-  if (!providerId) invalid("providerId must be a non-empty string");
+  if (!providerId || hasAsciiControlOrWhitespace(providerId)) {
+    invalid("providerId must be a non-empty identifier without whitespace or control characters");
+  }
 
   const modelId = typeof input.modelId === "string" ? input.modelId.trim() : "";
-  if (!modelId || isFixtureOpencodeModelId(modelId)) {
+  if (!modelId || hasAsciiControlOrWhitespace(modelId) || isFixtureOpencodeModelId(modelId)) {
     invalid("modelId must be a non-empty non-fixture model identifier");
   }
   const slashIdx = modelId.indexOf("/");
-  if (slashIdx <= 0) invalid("modelId must carry a provider/model prefix");
+  if (slashIdx <= 0 || modelId.slice(slashIdx + 1).trim().length === 0) {
+    invalid("modelId must carry a non-empty provider/model identifier");
+  }
   const modelProviderPrefix = normalizeOpencodeProviderId(modelId.slice(0, slashIdx));
   if (modelProviderPrefix !== providerId) {
     invalid("modelId provider prefix must match providerId");
@@ -195,6 +221,11 @@ export function buildOpencodeModelConfig(input: OpencodeModelConfigInput): Openc
     invalid("allowedHosts must be a non-empty allowlist");
   }
   const validatedBaseUrl = assertOpencodeEndpoint(input.baseUrl, input.allowedHosts);
+  const parsedUrl = new URL(validatedBaseUrl);
+  if (parsedUrl.search || parsedUrl.hash) {
+    invalid("baseUrl must not include query parameters or fragments");
+  }
+
   const plugin = validateManagedPlugin(input.managedPlugin);
 
   return Object.freeze({
@@ -221,31 +252,26 @@ export function buildOpencodeModelConfig(input: OpencodeModelConfigInput): Openc
   });
 }
 
+function assertNoUnpairedSurrogates(value: string): void {
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = value.charCodeAt(i + 1);
+      if (!(next >= 0xdc00 && next <= 0xdfff)) invalid("unpaired high surrogate forbidden");
+      i += 1;
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      invalid("unpaired low surrogate forbidden");
+    }
+  }
+}
+
 function canonicalizeValue(value: unknown): string {
-  if (value === null || typeof value === "boolean") return JSON.stringify(value);
-  if (typeof value === "number") {
-    if (!Number.isFinite(value) || Object.is(value, -0)) {
-      invalid("non-finite number or -0 forbidden in canonical model config");
-    }
-    return JSON.stringify(value);
-  }
+  if (typeof value === "boolean") return JSON.stringify(value);
   if (typeof value === "string") {
-    for (let i = 0; i < value.length; i++) {
-      const code = value.charCodeAt(i);
-      if (code >= 0xd800 && code <= 0xdbff) {
-        const next = value.charCodeAt(i + 1);
-        if (!(next >= 0xdc00 && next <= 0xdfff)) invalid("unpaired high surrogate forbidden");
-        i += 1;
-      } else if (code >= 0xdc00 && code <= 0xdfff) {
-        invalid("unpaired low surrogate forbidden");
-      }
-    }
+    assertNoUnpairedSurrogates(value);
     return JSON.stringify(value);
   }
-  if (Array.isArray(value)) {
-    return `[${value.map((item) => canonicalizeValue(item)).join(",")}]`;
-  }
-  if (typeof value === "object") {
+  if (value !== null && typeof value === "object" && !Array.isArray(value)) {
     const record = value as Record<string, unknown>;
     const keys = Object.keys(record).sort();
     const parts = keys.map((k) => `${canonicalizeValue(k)}:${canonicalizeValue(record[k])}`);
@@ -265,12 +291,14 @@ export function computeOpencodeModelConfigDigest(doc: OpencodeModelConfigDocumen
 }
 
 /**
- * Strict JSON parser that rejects duplicate object keys at any nesting depth
- * before standard JSON.parse would silently drop earlier keys (Guard 2).
+ * Strict JSON parser with null-prototype objects (blocks `__proto__` smuggling),
+ * duplicate-key rejection at any nesting depth, depth cap, and typed error
+ * wrapping (never leaks raw `SyntaxError` or `RangeError`).
  */
 function parseJsonRejectingDuplicateKeys(raw: string): unknown {
   let i = 0;
   const len = raw.length;
+  const numberRe = /-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?/y;
 
   const skipWs = () => {
     while (i < len && (raw[i] === " " || raw[i] === "\t" || raw[i] === "\n" || raw[i] === "\r")) {
@@ -290,21 +318,27 @@ function parseJsonRejectingDuplicateKeys(raw: string): unknown {
       }
       if (ch === '"') {
         i += 1;
-        return JSON.parse(raw.slice(start, i)) as string;
+        try {
+          return JSON.parse(raw.slice(start, i)) as string;
+        } catch {
+          invalid("invalid JSON string literal");
+        }
       }
       i += 1;
     }
     invalid("unterminated JSON string");
   };
 
-  const parseValue = (): unknown => {
+  const parseValue = (depth: number): unknown => {
+    if (depth > MAX_JSON_DEPTH) invalid("JSON nesting depth exceeded");
     skipWs();
     if (i >= len) invalid("unexpected end of JSON");
     const ch = raw[i];
     if (ch === "{") {
       i += 1;
       skipWs();
-      const obj: Record<string, unknown> = {};
+      // Null-prototype object + defineProperty so "__proto__" is a normal own key rejected by assertExactKeys.
+      const obj = Object.create(null) as Record<string, unknown>;
       const seen = new Set<string>();
       if (raw[i] === "}") {
         i += 1;
@@ -318,7 +352,13 @@ function parseJsonRejectingDuplicateKeys(raw: string): unknown {
         skipWs();
         if (raw[i] !== ":") invalid("expected ':' after object key");
         i += 1;
-        obj[key] = parseValue();
+        const val = parseValue(depth + 1);
+        Object.defineProperty(obj, key, {
+          value: val,
+          enumerable: true,
+          writable: true,
+          configurable: true,
+        });
         skipWs();
         if (raw[i] === ",") {
           i += 1;
@@ -340,7 +380,7 @@ function parseJsonRejectingDuplicateKeys(raw: string): unknown {
         return arr;
       }
       while (true) {
-        arr.push(parseValue());
+        arr.push(parseValue(depth + 1));
         skipWs();
         if (raw[i] === ",") {
           i += 1;
@@ -354,13 +394,13 @@ function parseJsonRejectingDuplicateKeys(raw: string): unknown {
       }
     }
     if (ch === '"') return parseString();
-    const rest = raw.slice(i);
-    if (rest.startsWith("true")) { i += 4; return true; }
-    if (rest.startsWith("false")) { i += 5; return false; }
-    if (rest.startsWith("null")) { i += 4; return null; }
-    const numMatch = /^-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?/.exec(rest);
+    if (raw.startsWith("true", i)) { i += 4; return true; }
+    if (raw.startsWith("false", i)) { i += 5; return false; }
+    if (raw.startsWith("null", i)) { i += 4; return null; }
+    numberRe.lastIndex = i;
+    const numMatch = numberRe.exec(raw);
     if (numMatch) {
-      i += numMatch[0].length;
+      i = numberRe.lastIndex;
       const n = Number(numMatch[0]);
       if (!Number.isFinite(n) || Object.is(n, -0)) invalid("invalid numeric literal");
       return n;
@@ -368,7 +408,7 @@ function parseJsonRejectingDuplicateKeys(raw: string): unknown {
     invalid("unexpected token in JSON");
   };
 
-  const result = parseValue();
+  const result = parseValue(0);
   skipWs();
   if (i !== len) invalid("trailing tokens in JSON");
   return result;
@@ -422,7 +462,7 @@ function validateParsedConfigDocument(raw: unknown): OpencodeModelConfigDocument
   } catch {
     invalid("invalid baseUrl in persisted model config");
   }
-  return buildOpencodeModelConfig({
+  const built = buildOpencodeModelConfig({
     routeId: doc.routeId as string,
     providerId: doc.providerId as string,
     modelId: doc.modelId as string,
@@ -430,42 +470,81 @@ function validateParsedConfigDocument(raw: unknown): OpencodeModelConfigDocument
     allowedHosts: [host],
     managedPlugin: plugin,
   });
+
+  // Strict canonical equality: persisted on-disk strings must never be silently
+  // trimmed, lowercased, or URL-rewritten before digest verification.
+  if (
+    doc.routeId !== built.routeId ||
+    doc.providerId !== built.providerId ||
+    doc.modelId !== built.modelId ||
+    doc.baseUrl !== built.baseUrl
+  ) {
+    invalid("persisted model config fields are non-canonical");
+  }
+
+  return built;
 }
 
 function assertConfigDirContained(roots: OpencodeTenantRoots): { configDirReal: string; targetPath: string } {
+  const lexicalBase = resolve(roots.tenantBase);
   const lexicalRoot = resolve(roots.tenantRoot);
   const lexicalDir = resolve(roots.configDir);
-  if (lexicalDir === lexicalRoot || !lexicalDir.startsWith(lexicalRoot + sep)) {
-    throw opencodeError(
-      "opencode model-config directory escapes tenantRoot",
-      "opencode_model_config_containment_failed",
-    );
+
+  if (lexicalRoot === lexicalBase || !lexicalRoot.startsWith(lexicalBase + sep)) {
+    containmentFailed("opencode tenantRoot escapes tenantBase");
   }
+  if (lexicalDir === lexicalRoot || !lexicalDir.startsWith(lexicalRoot + sep)) {
+    containmentFailed("opencode model-config directory escapes tenantRoot");
+  }
+
+  let baseReal: string;
   let rootReal: string;
   let dirReal: string;
   try {
+    baseReal = realpathSync(lexicalBase);
+    const rootLstat = lstatSync(lexicalRoot);
+    if (rootLstat.isSymbolicLink() || !rootLstat.isDirectory()) {
+      containmentFailed("opencode tenantRoot must be a real directory, not a symlink");
+    }
     rootReal = realpathSync(lexicalRoot);
+  } catch (err) {
+    if ((err as { code?: string })?.code === "opencode_model_config_containment_failed") throw err;
+    containmentFailed("opencode tenantRoot is missing or unresolvable");
+  }
+  if (rootReal === baseReal || !rootReal.startsWith(baseReal + sep)) {
+    containmentFailed("opencode tenantRoot realpath escapes tenantBase");
+  }
+
+  // Walk every path segment from tenantRoot down to configDir rejecting any symlink (even intra-tenantRoot).
+  const relSegments = relative(lexicalRoot, lexicalDir).split(sep).filter(Boolean);
+  let cur = lexicalRoot;
+  for (const seg of relSegments) {
+    cur = join(cur, seg);
+    let segStat;
+    try {
+      segStat = lstatSync(cur);
+    } catch {
+      containmentFailed("opencode model-config directory is missing or unresolvable");
+    }
+    if (segStat.isSymbolicLink() || !segStat.isDirectory()) {
+      containmentFailed("opencode model-config directory path must not traverse symlinks");
+    }
+  }
+
+  try {
     dirReal = realpathSync(lexicalDir);
   } catch {
-    throw opencodeError(
-      "opencode model-config directory is missing or unresolvable",
-      "opencode_model_config_containment_failed",
-    );
+    containmentFailed("opencode model-config directory is missing or unresolvable");
   }
   if (dirReal === rootReal || !dirReal.startsWith(rootReal + sep)) {
-    throw opencodeError(
-      "opencode model-config directory realpath escapes tenantRoot",
-      "opencode_model_config_containment_failed",
-    );
+    containmentFailed("opencode model-config directory realpath escapes tenantRoot");
   }
+
   const targetPath = join(dirReal, OPENCODE_MODEL_CONFIG_FILENAME);
   try {
     const st = lstatSync(targetPath);
     if (st.isSymbolicLink() || !st.isFile()) {
-      throw opencodeError(
-        "opencode model-config target must not be a symlink or non-regular file",
-        "opencode_model_config_containment_failed",
-      );
+      containmentFailed("opencode model-config target must not be a symlink or non-regular file");
     }
   } catch (err) {
     if ((err as NodeJS.ErrnoException)?.code !== "ENOENT") {
@@ -478,7 +557,8 @@ function assertConfigDirContained(roots: OpencodeTenantRoots): { configDirReal: 
 function fsyncDirectoryBestEffort(dirPath: string): void {
   let fd: number | undefined;
   try {
-    fd = openSync(dirPath, constants.O_RDONLY);
+    const flags = constants.O_RDONLY | (constants.O_DIRECTORY ?? 0) | (constants.O_NOFOLLOW ?? 0);
+    fd = openSync(dirPath, flags);
     fsyncSync(fd);
   } catch {
     // Some filesystems disallow directory fsync on O_RDONLY; file fsync already succeeded.
@@ -498,6 +578,9 @@ export function writeOpencodeModelConfig(
   input: OpencodeModelConfigInput,
   options: OpencodeModelConfigWriteOptions = {},
 ): OpencodeModelConfigWriteResult {
+  if (options.beforeRename !== undefined) {
+    assertOpencodeTestEnvironment();
+  }
   const config = buildOpencodeModelConfig(input);
   const configDigest = computeOpencodeModelConfigDigest(config);
   const { configDirReal, targetPath } = assertConfigDirContained(roots);
@@ -507,7 +590,9 @@ export function writeOpencodeModelConfig(
   let fd: number | undefined;
   let tmpCreated = false;
   try {
-    fd = openSync(tmpPath, constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY, 0o600);
+    const openFlags =
+      constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY | (constants.O_NOFOLLOW ?? 0);
+    fd = openSync(tmpPath, openFlags, 0o600);
     tmpCreated = true;
     const buf = Buffer.from(payload, "utf8");
     let offset = 0;
@@ -540,8 +625,9 @@ export function writeOpencodeModelConfig(
 }
 
 /**
- * Reads, strictly parses (rejecting duplicate keys and schema drift), and verifies
- * the on-disk model config against `expectedDigest`.
+ * Reads via O_NOFOLLOW fd, strictly parses (rejecting duplicate keys, `__proto__`
+ * smuggling, non-canonical fields, and schema drift), and verifies the on-disk
+ * model config against `expectedDigest`.
  */
 export function verifyOpencodeModelConfigFile(
   roots: OpencodeTenantRoots,
@@ -551,7 +637,32 @@ export function verifyOpencodeModelConfigFile(
     invalid("expectedDigest must be a 64-character lowercase hex SHA-256 digest");
   }
   const { targetPath } = assertConfigDirContained(roots);
-  const raw = readFileSync(targetPath, "utf8");
+  let fd: number | undefined;
+  let raw: string;
+  try {
+    fd = openSync(targetPath, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+    const st = fstatSync(fd);
+    if (!st.isFile()) {
+      containmentFailed("opencode model-config target is not a regular file");
+    }
+    if (st.size > MAX_CONFIG_FILE_BYTES) {
+      invalid("opencode model-config file exceeds maximum size");
+    }
+    raw = readFileSync(fd, "utf8");
+  } catch (err) {
+    const code = (err as { code?: string })?.code;
+    if (code === "opencode_model_config_containment_failed" || code === "opencode_model_config_invalid") {
+      throw err;
+    }
+    if (code === "ELOOP") {
+      containmentFailed("opencode model-config target must not be a symlink");
+    }
+    invalid(`opencode model-config file unreadable: ${err instanceof Error ? err.message : String(err)}`);
+  } finally {
+    if (fd !== undefined) {
+      try { closeSync(fd); } catch { /* ignore */ }
+    }
+  }
   const parsed = parseJsonRejectingDuplicateKeys(raw);
   const config = validateParsedConfigDocument(parsed);
   const actualDigest = computeOpencodeModelConfigDigest(config);
