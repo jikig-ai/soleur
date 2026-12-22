@@ -8,9 +8,15 @@
 #   grep cannot stand in for a decision. An empty token, an erroring or empty or non-object names list, a
 #   missing doppler/jq, and a failing `get` of a present key all exit 1; xtrace exits 78. A successful read
 #   of any flag value stays exit 0 with its warning, by design.
-# Guard 3 - inngest-flip-read-token.tf: `access = "read"`, by-reference project/config, published under the
-#   secret name the preflight reads with plaintext_value equal to its OWN token's key, and outside the
-#   token-drift map and the config inventory. Pins run on comment-stripped, whitespace-collapsed text.
+#   Delivery (#12158 PR 2): the token comes from Tier B only. The job's one infra-credentials step opts in with
+#   `inngest-flip-read-token: true` and runs before the preflight; no `env:` anywhere in the file binds the token's
+#   name (an empty binding would shadow the loader's value), no other step of the job names it, and nothing under
+#   .github reads a GitHub secret of that name.
+# Guard 3 - inngest-flip-read-token.tf: `access = "read"`, by-reference project/config, outside the token-drift map
+#   and the config inventory, and never published: the only reference to the token resource is the sensitive output's
+#   `.key`, no .tf or .tf.json file under the web-platform root names the secret, and the output's own name appears
+#   nowhere else under apps/ or infra/ (another root can read an output through terraform_remote_state, CTO ruling
+#   C14). Pins run on comment-stripped text; .tf.json has no comments and is read as it is.
 #
 # SCOPE (read before trusting a green): the wiring and scan checks name the SPELLINGS this repo can produce today
 # (a -replace of hcloud_server.inngest in a workflow/action file, a literal or bracket secrets reference, the
@@ -21,6 +27,9 @@
 # shell:, an untrusted or unreadable uses: step, a local composite judged by its own steps). Out of scope: a command
 # split by shell quoting (`"terraform" apply`, `-re""place`), terraform reached through a script the run calls, and a
 # reusable workflow. Each needs an author who could as easily delete the preflight itself; review covers that.
+# Accepted residual of the delivery pins (#12158 PR 2): a script that a step calls, or a name built at run time, can
+# still overwrite the token between the loader and the preflight (an empty value fails closed), and Terraform that
+# passes a whole remote-state `outputs` object on, or builds the output name at run time, is not seen.
 #
 # Harness conventions: code-edit rows run as MUTANTS (copy, sed the copy, assert the edit LANDED on the
 # expected diff-line count, require the NAMED violation); the unmutated control runs first and must be clean;
@@ -43,7 +52,6 @@ INVENTORY_REAL="$DIR/doppler-config-inventory.txt"
 STEP_NAME='Preflight - inherited-done check, fails closed on a blind instrument (#8252, #9927)'
 JOB='inngest_host_replace'
 SECRET_NAME='DOPPLER_TOKEN_INNGEST_FLIP_READ'
-BUNDLE_STEP='Pre-destroy interlocks (#10544, #13204, #13535, #13663)'
 OLD_SECRET='DOPPLER_TOKEN_INNGEST_ARM'
 
 passes=0; fails=0; MUTANTS_RUN=0; ROWS_RUN=0
@@ -130,10 +138,10 @@ PATH_FULL="$(make_path full 1 1)"; PATH_NODOP="$(make_path nodop 0 1)"; PATH_NOJ
 extract_step() {
   local wf="$1" out="$2"; assert_fixture_dir "$out"; mkdir -p "$out"
   python3 - "$wf" "$out" "$STEP_NAME" "$JOB" "${PF_ACTION_ROOT:-$ROOT}" <<'PY'
-import os, sys, yaml
+import json, os, sys, yaml
 wf, out, name, job, root = sys.argv[1:6]
 d = yaml.safe_load(open(wf))
-steps = d["jobs"][job]["steps"]
+steps = ((d.get("jobs") or {}).get(job) or {}).get("steps") or []  # a workflow without the job reads "found 0"
 exact = [s for s in steps if s.get("name") == name]
 pre = [s for s in steps if isinstance(s.get("name"), str) and s["name"].startswith("Preflight")]
 body = exact[0].get("run", "") if len(exact) == 1 else ""
@@ -176,7 +184,7 @@ def plan_like(st, depth=0):
     return any(plan_like(x, depth + 1) for x in sub)
 first_plan = next((i for i, st in enumerate(steps) if (isinstance(st.get("name"), str) and (st["name"].startswith("Terraform plan") or st["name"].startswith("Terraform apply"))) or (i != idx and plan_like(st))), 10**6)
 pat = re.compile(r"-replace(=|[ \t]+)['\"]?[^\s'\"]*hcloud_server\.inngest")
-jb = d["jobs"][job]
+jb = (d.get("jobs") or {}).get(job) or {}
 defaults_bad = "1" if (d.get("defaults") or jb.get("defaults") or any(k in (jb.get("env") or {}) for k in ("BASH_ENV", "ENV", "PATH", "SHELLOPTS"))) else "0"
 rj, bad = 0, []
 for jn, j in d["jobs"].items():
@@ -185,22 +193,46 @@ for jn, j in d["jobs"].items():
         rj += 1
         if sum(1 for s in (j.get("steps") or []) if s.get("name") == name) != 1:
             bad.append(jn)
-env = exact[0].get("env") or {} if len(exact) == 1 else {}
+# --- delivery (#12158 PR 2) ---
+TOKEN = "DOPPLER_TOKEN_INNGEST_FLIP_READ"
+names_token = lambda v: TOKEN in json.dumps(v, default=str).upper()
+# Every env: in the file that binds the token's name, at workflow, job or step level. Any binding is wrong, an empty
+# one included: a step-level env beats the value the loader put in $GITHUB_ENV.
+bound = ["workflow"] if names_token(d.get("env")) else []
+for jn, j in (d.get("jobs") or {}).items():
+    if names_token(j.get("env")):
+        bound.append("job:%s" % jn)
+    bound += ["step:%s/%d" % (jn, i) for i, st in enumerate(j.get("steps") or []) if names_token(st.get("env"))]
+# Every part of the job that names the token, other than the preflight's own run: body.
+touch = [k for k in jb if k != "steps" and names_token(jb[k])]
+for i, st in enumerate(steps):
+    if names_token({k: v for k, v in st.items() if not (i == idx and k == "run")}):
+        touch.append("step%d" % i)
+# The loader step. Scalars are read as the STRINGS the file holds (BaseLoader): YAML 1.1 turns yes/on/True into true,
+# and the runner hands the loader the text, which it refuses.
+raw = yaml.load(open(wf), Loader=yaml.BaseLoader)
+rsteps = ((raw.get("jobs") or {}).get(job) or {}).get("steps") or []
+LOADER = "./.github/actions/infra-credentials"
+li = [i for i, st in enumerate(rsteps) if isinstance(st.get("uses"), str) and st["uses"].rstrip("/") == LOADER]
+ld = rsteps[li[0]] if len(li) == 1 else {}
+lwith = ld.get("with") if isinstance(ld.get("with"), dict) else {}
 lines = [l for l in body.splitlines() if l.strip() and not l.strip().startswith("#")]
 meta = {
     "found": len(exact),
     "preflight_steps": len(pre),
     "coe": "1" if len(exact) == 1 and "continue-on-error" in exact[0] else "0",
-    "env_keys": ",".join(sorted(env)),
-    "env_vals": "|".join(str(env[k]) for k in sorted(env)),
     "body_lines": len(lines),
     "step_keys": ",".join(sorted(exact[0].keys())) if len(exact) == 1 else "",
     "order_ok": "1" if 0 <= idx < first_plan else "0",
     "replace_jobs_n": rj,
     "replace_jobs_bad": ",".join(bad),
     "defaults_bad": defaults_bad,
-    # Every step of the job whose env names the flip-read secret, in order (#13663: the bundle is the second).
-    "flip_steps": "|".join(str(s.get("name", "")) for s in steps if "DOPPLER_TOKEN_INNGEST_FLIP_READ" in str(s.get("env") or {}).upper()),
+    "token_bound": ",".join(bound),
+    "token_touch": ",".join(touch),
+    "loader_n": len(li),
+    "loader_optin": json.dumps(lwith.get("inngest-flip-read-token")),
+    "loader_gate": ",".join(k for k in ("if", "continue-on-error") if k in ld),
+    "loader_order": "1" if len(li) == 1 and li[0] < idx else "0",
 }
 open(out + "/meta", "w").write("\n".join("%s=%s" % kv for kv in meta.items()) + "\n")
 PY
@@ -240,7 +272,11 @@ rows() {
     fi
   }
   local TOK='tok-A1b2C3-synthetic'
-  run_step "$od" "$PATH_FULL" "" ok_key val 'done'; rc=$RUN_RC;                        expect empty-token 1 "$SECRET_NAME"
+  run_step "$od" "$PATH_FULL" "" ok_key val 'done'; rc=$RUN_RC;                        expect empty-token 1 "$SECRET_NAME is empty"
+  # The repair must be the one that works: the repo secret is gone, so re-running the apply repairs nothing.
+  local w; for w in 'Load infra credentials (tiered)' 'relay-tierb-secret' 'verify' 'inngest-server.md'; do
+    grep -qF -- "$w" "$LAST_OUT" || printf 'BAD:empty-token(repair-lacks:%s)\n' "$w"
+  done
   run_step "$od" "$PATH_FULL" "$TOK" empty val 'done'; rc=$RUN_RC;                     expect names-empty-rc0 1
   run_step "$od" "$PATH_FULL" "$TOK" emptyobj val 'done'; rc=$RUN_RC;                  expect names-empty-object 1
   run_step "$od" "$PATH_FULL" "$TOK" invalid val 'done'; rc=$RUN_RC;                   expect names-invalid-json 1
@@ -277,15 +313,18 @@ static_viol() {
   [ "$(meta_get "$od" found)" = "1" ] || printf 'VIOL:step-not-found-once\n'
   [ "$(meta_get "$od" preflight_steps)" = "1" ] || printf 'VIOL:preflight-step-count\n'
   [ "$(meta_get "$od" coe)" = "0" ] || printf 'VIOL:continue-on-error\n'
-  [ "$(meta_get "$od" step_keys)" = "env,name,run" ] || printf 'VIOL:step-keys\n'
+  [ "$(meta_get "$od" step_keys)" = "name,run" ] || printf 'VIOL:step-keys\n'
   [ "$(meta_get "$od" order_ok)" = "1" ] || printf 'VIOL:step-order\n'
   [ -z "$(meta_get "$od" replace_jobs_bad)" ] || printf 'VIOL:replace-job-unguarded\n'
   case "$(meta_get "$od" replace_jobs_n)" in ''|*[!0-9]*|0) printf 'VIOL:replace-job-vacuous\n' ;; esac
   [ "$(meta_get "$od" defaults_bad)" = "0" ] || printf 'VIOL:defaults-or-shell-env\n'
   [ "$(grep -c 'timeout 30 doppler secrets' "$od/body.sh")" = "2" ] || printf 'VIOL:timeout-pin\n'
-  [ "$(meta_get "$od" flip_steps)" = "$STEP_NAME|$BUNDLE_STEP" ] || printf 'VIOL:flip-read-steps\n'
-  [ "$(meta_get "$od" env_keys)" = "$SECRET_NAME" ] || printf 'VIOL:env-keys\n'
-  [ "$(meta_get "$od" env_vals)" = '${{ secrets.'"$SECRET_NAME"' }}' ] || printf 'VIOL:env-value\n'
+  [ -z "$(meta_get "$od" token_bound)" ] || printf 'VIOL:token-env-binding\n'
+  [ -z "$(meta_get "$od" token_touch)" ] || printf 'VIOL:token-overwrite\n'
+  [ "$(meta_get "$od" loader_n)" = "1" ] || printf 'VIOL:loader-count\n'
+  [ "$(meta_get "$od" loader_optin)" = '"true"' ] || printf 'VIOL:loader-optin\n'
+  [ -z "$(meta_get "$od" loader_gate)" ] || printf 'VIOL:loader-gated\n'
+  [ "$(meta_get "$od" loader_order)" = "1" ] || printf 'VIOL:loader-order\n'
   local n; n="$(meta_get "$od" body_lines)"
   case "$n" in ''|*[!0-9]*) n=0 ;; esac
   [ "$n" -ge 60 ] || printf 'VIOL:body-too-short\n'
@@ -302,10 +341,8 @@ scan_viol() {
   f="$(grep -rIlEi 'secrets(\.|\[[^]]*)doppler_token_inngest_arm' "$gh" 2>/dev/null | sed 's#.*/##' | sort | tr '\n' ' ')"
   [ "$f" = "cutover-inngest.yml " ] || printf 'VIOL:arm-secret-readers\n'
   f="$(grep -rIlEi 'secrets(\.|\[[^]]*)doppler_token_inngest_flip_read' "$gh" 2>/dev/null | sed 's#.*/##' | sort | tr '\n' ' ')"
-  [ "$f" = "apply-web-platform-infra.yml " ] || printf 'VIOL:flip-read-secret-readers\n'
-  n="$(grep -rIiEh 'secrets(\.|\[[^]]*)doppler_token_inngest_flip_read' "$gh" 2>/dev/null | grep -vcE '^[[:space:]]*#')"
-  # Two readers: the inherited-done step and the pre-destroy bundle's `names` read (#13663), pinned by flip-read-steps.
-  [ "$n" = "2" ] || printf 'VIOL:flip-read-ref-count\n'
+  # Zero readers, comments included: the repo secret is gone. The arm row above proves this same grep can find one.
+  [ -z "$f" ] || printf 'VIOL:flip-read-secret-readers\n'
   # Dynamic whole-context spellings reach either secret without naming it; no workflow uses them today.
   n="$(grep -rIiEh 'tojson\(secrets\)|join\(secrets|secrets\[[[:space:]]*format\(' "$gh/workflows" "$gh/actions" 2>/dev/null | grep -vcE '^[[:space:]]*#')"
   [ "$n" = "0" ] || printf 'VIOL:dynamic-secrets\n'
@@ -314,39 +351,83 @@ scan_viol() {
   [ "$f" = "apply-web-platform-infra.yml " ] || printf 'VIOL:replace-elsewhere\n'
 }
 
-# tf_viol <tf> <drift> <inventory> <workflow> [infra-dir]: prints one VIOL:<code> per Guard 3 violation.
+# tf_refs <tf> <infra-dir> <tree-root>: who refers to the token resource, the secret name and the output name, in every
+# .tf and .tf.json file (.terraform and node_modules pruned). <tf> stands in for the infra dir's own token file, so a
+# mutated copy is read in its place. A comment is dropped only outside a string and only when it holds no
+# interpolation, so `"https://x", k = ref` on one line and a heredoc's `# ${ref}` line are both still read.
+tf_refs() {
+  python3 - "$1" "$2" "$3" "$SECRET_NAME" <<'PYT'
+import os, re, sys
+tf, infra, tree, secret = sys.argv[1:5]
+infra, tree = os.path.realpath(infra), os.path.realpath(tree)
+OWN = os.path.join(infra, "inngest-flip-read-token.tf")
+def strip(text):
+    out = []
+    for ln in text.split("\n"):
+        q, i = False, 0
+        while i < len(ln):
+            c = ln[i]
+            if q and c == "\\":
+                i += 2; continue
+            if c == '"':
+                q = not q
+            elif not q and (c == "#" or ln.startswith("//", i)) and not re.search(r"[$%]\{", ln[i:]):
+                ln = ln[:i]; break
+            i += 1
+        out.append(ln)
+    return "\n".join(out)
+def walk(top):
+    for dp, dns, fns in os.walk(top):
+        dns[:] = [x for x in dns if x not in (".terraform", "node_modules")]
+        for f in fns:
+            if f.endswith((".tf", ".tf.json")):
+                yield os.path.join(dp, f)
+def read(p):
+    t = open(tf if p == OWN else p, encoding="utf-8").read()
+    return t if p.endswith(".json") else strip(t)
+REF = re.compile(r"doppler_service_token\s*\.\s*inngest_flip_read(?![\w-])")
+NAME = re.compile(r"(?<![\w-])inngest_flip_read_token(?![\w-])")
+v = lambda c: print("VIOL:" + c)
+files = {p: read(p) for p in walk(infra)}
+files[OWN] = strip(open(tf, encoding="utf-8").read())
+wide = {p: read(p) for t in ("apps", "infra") for p in walk(os.path.join(tree, t))}
+wide[OWN] = files[OWN]
+# Both walks must have read something beyond the token file, or "nobody refers to it" is vacuous.
+if len(files) < 2 or not any(not p.startswith(infra + os.sep) for p in wide): v("tf-scan-empty")
+own, others = files[OWN], {p: t for p, t in files.items() if p != OWN}
+if any(REF.search(t) for t in others.values()): v("token-ref-elsewhere")
+if len(REF.findall(own)) != 1: v("token-ref-count")
+m = re.search(r'(?ms)^output\s+"inngest_flip_read_token"\s*\{(.*?)^\}', own)
+blk = m.group(1) if m else ""
+if not re.search(r"(?m)^\s*value\s*=\s*doppler_service_token\.inngest_flip_read\.key\s*$", blk): v("output-not-own-key")
+if not re.search(r"(?m)^\s*sensitive\s*=\s*true\s*$", blk): v("output-not-sensitive")
+if sum(len(NAME.findall(t)) for t in wide.values()) != 1: v("output-name-refs")
+if secret.lower() in own.lower(): v("secret-name")
+if any(secret.lower() in t.lower() for t in others.values()): v("secret-name-elsewhere")
+PYT
+}
+
+# tf_viol <tf> <drift> <inventory> [infra-dir] [tree-root]: prints one VIOL:<code> per Guard 3 violation.
 tf_viol() {
-  local tf="$1" drift="$2" inv="$3" wf="$4" infra="${5:-$DIR}" norm f n
+  local tf="$1" drift="$2" inv="$3" infra="${4:-$DIR}" tree="${5:-$ROOT}" norm f
   if [ ! -s "$tf" ]; then printf 'VIOL:tf-missing\n'; return 0; fi
   norm="$(sed -e 's/#.*//' -e 's#//.*##' "$tf" | tr -s '[:space:]' ' ')"
   case "$norm" in *'resource "doppler_service_token" "inngest_flip_read" {'*) : ;; *) printf 'VIOL:token-resource\n' ;; esac
-  case "$norm" in *'resource "github_actions_secret" "doppler_token_inngest_flip_read" {'*) : ;; *) printf 'VIOL:secret-resource\n' ;; esac
   [ "$(printf '%s' "$norm" | grep -o 'access *=' | wc -l)" = "1" ] || printf 'VIOL:access-count\n'
   case "$norm" in *' access = "read" '*) : ;; *) printf 'VIOL:access-not-read\n' ;; esac
   case "$norm" in *'read/write'*) printf 'VIOL:read-write-literal\n' ;; esac
   case "$norm" in *' project = doppler_project.inngest.name '*) : ;; *) printf 'VIOL:project-ref\n' ;; esac
   case "$norm" in *' config = doppler_environment.inngest_prd.slug '*) : ;; *) printf 'VIOL:config-ref\n' ;; esac
-  [ "$(printf '%s' "$norm" | grep -o 'plaintext_value *=' | wc -l)" = "1" ] || printf 'VIOL:plaintext-count\n'
-  case "$norm" in *' plaintext_value = doppler_service_token.inngest_flip_read.key '*) : ;; *) printf 'VIOL:plaintext-not-own-key\n' ;; esac
-  case "$norm" in *' secret_name = "'"$SECRET_NAME"'" '*) : ;; *) printf 'VIOL:secret-name\n' ;; esac
   if grep -qE 'inngest_flip_read|inngest-ci-flip-read|FLIP_READ' "$drift" "$inv"; then printf 'VIOL:in-drift-inventory\n'; fi
-  case "$norm" in *' repository = "soleur" '*) : ;; *) printf 'VIOL:repository\n' ;; esac
   case "$norm" in *' name = "inngest-ci-flip-read" '*) : ;; *) printf 'VIOL:token-name\n' ;; esac
   case "$norm" in *lifecycle*|*ignore_changes*) printf 'VIOL:lifecycle\n' ;; esac
-  [ "$(printf '%s' "$norm" | grep -o 'resource "github_actions_secret"' | wc -l)" = "1" ] || printf 'VIOL:secret-resource-count\n'
-  n=0
-  for f in "$infra"/*.tf; do
-    case "$(sed -e 's/#.*//' -e 's#//.*##' "$f" | tr -s '[:space:]' ' ')" in
-      *'secret_name = "'"$SECRET_NAME"'"'*) n=$((n + 1)) ;;
-    esac
-  done
-  [ "$n" = "1" ] || printf 'VIOL:secret-name-unique\n'
+  # The repo secret is retired (#12158 PR 2): this file publishes nothing to GitHub.
+  [ "$(printf '%s' "$norm" | grep -o 'resource "github_actions_' | wc -l)" = "0" ] || printf 'VIOL:secret-resource-count\n'
+  tf_refs "$tf" "$infra" "$tree" || printf 'VIOL:tf-scan-failed\n'
   for f in "$infra"/*.tf; do
     case "$(basename "$f")" in inngest-arm-write-token.tf) continue ;; esac
     if grep -q 'doppler_service_token\.inngest_arm_write' < <(sed -e 's/#.*//' -e 's#//.*##' "$f"); then printf 'VIOL:arm-key-elsewhere\n'; fi
   done
-  local od="$SANDBOX/tfwf.$MUTANTS_RUN"; extract_step "$wf" "$od"
-  [ "$(meta_get "$od" env_keys)" = "$SECRET_NAME" ] || printf 'VIOL:preflight-env-name\n'
 }
 
 # mutate <src> <label> <expected-diff-lines> <sed args...>: sets MUT to the mutated copy's path; aborts the
@@ -366,13 +447,13 @@ mutate() {
 # --- control: the unmutated tree must be clean ---
 echo "== Guard 1 control (unmutated workflow)"
 v="$(static_viol "$WF_REAL" real; scan_viol "${PF_GITHUB:-$ROOT/.github}")"
-if [ -z "$v" ]; then pass "G1 static: step found once, no continue-on-error, env pinned, no residual arm reference, xtrace refusal"; else fail "G1 static violations on the real workflow" "$(printf '%s' "$v" | tr '\n' ' ')"; fi
+if [ -z "$v" ]; then pass "G1 static: step found once, no continue-on-error, token delivered by the loader and bound nowhere, no residual arm reference, xtrace refusal"; else fail "G1 static violations on the real workflow" "$(printf '%s' "$v" | tr '\n' ' ')"; fi
 b="$(rows "$WF_REAL" real)"
 if [ -z "$b" ]; then pass "G1 behavioural: every stubbed execution decided as required"; else fail "G1 behavioural rows" "$(printf '%s' "$b" | tr '\n' ' ')"; fi
 CONTROL_ROWS="$(wc -c < "$SANDBOX/rows.count" 2>/dev/null || echo 0)"
 echo "== Guard 3 control (unmutated token file)"
-v="$(tf_viol "$TF_REAL" "$DRIFT_REAL" "$INVENTORY_REAL" "$WF_REAL")"
-if [ -z "$v" ]; then pass "G3: access read, by-reference scope, secret carries its own key, outside the drift map and inventory"; else fail "G3 violations on the real token file" "$(printf '%s' "$v" | tr '\n' ' ')"; fi
+v="$(tf_viol "$TF_REAL" "$DRIFT_REAL" "$INVENTORY_REAL")"
+if [ -z "$v" ]; then pass "G3: access read, by-reference scope, published nowhere, one sensitive output, outside the drift map and inventory"; else fail "G3 violations on the real token file" "$(printf '%s' "$v" | tr '\n' ' ')"; fi
 
 # need_viol <fn-output> <code> <label>
 need() { if grep -qF -- "$2" <<<"$1"; then pass "$3"; else fail "$3" "wanted $2, got: $(printf '%s' "$1" | tr '\n' ' ')"; fi; }
@@ -397,6 +478,24 @@ PYI
 }
 need_only() { if [ "$1" = "$2" ]; then pass "$3"; else fail "$3" "wanted exactly $2, got: $(printf '%s' "$1" | tr '\n' ' ')"; fi; }
 
+# mutate_wf <label>: stdin is Python editing `d` (the parsed workflow) and `j` (the guarded job), dumped to a copy.
+# For edits of structure (moving a step, a job- or workflow-level env); the edit must change the parsed document.
+mutate_wf() {
+  local label="$1" dst="$SANDBOX/mut.$1" code; code="$(cat)"
+  CODE="$code" python3 - "$WF_REAL" "$dst" "$JOB" <<'PYW' || { printf 'FAIL HARNESS: workflow edit failed for %s\n' "$label" >&2; exit 1; }
+import copy, os, sys, yaml
+d = yaml.safe_load(open(sys.argv[1])); before = copy.deepcopy(d); j = d["jobs"][sys.argv[3]]
+def step(prefix):
+    hit = [i for i, s in enumerate(j["steps"]) if str(s.get("name", "")).startswith(prefix)]
+    assert len(hit) == 1, prefix
+    return hit[0]
+exec(os.environ["CODE"])
+assert d != before
+yaml.safe_dump(d, open(sys.argv[2], "w"), sort_keys=False)
+PYW
+  MUTANTS_RUN=$((MUTANTS_RUN + 1)); MUT="$dst"
+}
+
 # The mutants only mean something against a clean control; skip them (and say so) when it is not.
 if [ "${#FAILURES[@]}" -eq 0 ]; then
   echo "== Guard 1 mutants"
@@ -406,7 +505,7 @@ if [ "${#FAILURES[@]}" -eq 0 ]; then
   mutate "$WF_REAL" g1m2 2 "/${SECRET_NAME} is empty/{n;s/exit 1/exit 0/}"; m=$MUT;       need "$(rows "$m" m2)" 'BAD:empty-token' "G1 m2: empty-token arm exit 0 -> RED"
   mutate "$WF_REAL" g1m3 2 "s/$S/Preflight - renamed/"; m=$MUT;                           need "$(static_viol "$m" m3)" 'VIOL:step-not-found-once' "G1 m3: step renamed (dispatch) -> RED, not vacuous"
   mutate "$WF_REAL" g1m4 2 's/|| blind "read of INNGEST_CUTOVER_FLIP exit \${FLAG_RC}"/|| exit 0/'; m=$MUT;        need "$(rows "$m" m4)" 'BAD:get-fails' "G1 m4: present-key get failure exit 0 -> RED"
-  mutate "$WF_REAL" g1m5 2 "/Preflight - inherited-done check/,/Pre-destroy interlocks/{s/secrets\.${SECRET_NAME}/secrets.${OLD_SECRET}/}"; m=$MUT;    need "$(static_viol "$m" m5)" 'VIOL:env-value' "G1 m5: env points back at the arm secret -> RED"
+  mutate "$WF_REAL" g1m5 2 "/$S/a\\        env:\\n          ${SECRET_NAME}: ''"; m=$MUT;             need "$(static_viol "$m" m5)" 'VIOL:token-env-binding' "G1 m5: an empty env binding on the preflight step (shadows the loader's value) -> RED"
   mutate "$WF_REAL" g1m6 2 's/|| blind "names list exit \${NAMES_RC}"/|| exit 0/'; m=$MUT; need "$(rows "$m" m6)" 'BAD:names-rc1' "G1 m6: names-list error treated as absent -> RED"
   mutate "$WF_REAL" g1m7 1 '$a\          X: ${{ secrets.'"$OLD_SECRET"' }}'; m=$MUT;    need "$(static_viol "$m" m7)" 'VIOL:residual-arm-reference' "G1 m7: a second reader of the arm secret -> RED"
   mutate "$WF_REAL" g1m8 3 -e "$RNG{" -e "/jq -e 'type==\"object\" and length>0'/d" -e 's/^\( *\)1)$/\1*)/' -e '}'; m=$MUT; need "$(rows "$m" m8)" 'BAD:names-invalid-json' "G1 m8: jq non-zero treated as absent -> RED"
@@ -417,6 +516,56 @@ if [ "${#FAILURES[@]}" -eq 0 ]; then
   need "$b" 'BAD:names-empty-rc0' "G1 harness: empty-output row is not vacuous (RED when the empty check is removed)"
   need "$b" 'BAD:names-empty-object' "G1 harness: {} row is not vacuous (RED when the object check is removed)"
 
+  echo "== Guard 1 delivery mutants (#12158 PR 2)"
+  LDRNG='/^  inngest_host_replace:$/,/Preflight - inherited-done check/'
+  OPT='inngest-flip-read-token: '
+  mutate "$WF_REAL" g1d1 1 "$LDRNG{/${OPT}true\$/d}"; need_only "$(static_viol "$MUT" d1)" 'VIOL:loader-optin' "G1 d1: the opt-in deleted from the loader step -> RED"
+  mutate "$WF_REAL" g1d2 2 "$LDRNG{s/${OPT}true\$/${OPT}false/}"; need_only "$(static_viol "$MUT" d2)" 'VIOL:loader-optin' "G1 d2: the opt-in set to false -> RED"
+  mutate "$WF_REAL" g1d2x 2 "$LDRNG{s/${OPT}true\$/${OPT}\${{ inputs.plan_only }}/}"; need_only "$(static_viol "$MUT" d2x)" 'VIOL:loader-optin' "G1 d2x: the opt-in made conditional on plan_only -> RED"
+  mutate "$WF_REAL" g1d2b 2 "$LDRNG{s/${OPT}true\$/${OPT}yes/}"; need_only "$(static_viol "$MUT" d2b)" 'VIOL:loader-optin' "G1 d2b: the opt-in spelled yes (YAML true, but the loader gets the text) -> RED"
+  mutate_wf g1d3 <<'EOF'
+i = step("Load infra credentials"); s = j["steps"].pop(i); j["steps"].insert(step("Preflight - inherited-done") + 1, s)
+EOF
+  need_only "$(static_viol "$MUT" d3)" 'VIOL:loader-order' "G1 d3: the loader moved after the inherited-done step -> RED"
+  mutate_wf g1d4 <<'EOF'
+j["steps"][step("Load infra credentials")]["if"] = "${{ false }}"
+EOF
+  need_only "$(static_viol "$MUT" d4)" 'VIOL:loader-gated' "G1 d4: an if: on the loader step -> RED"
+  mutate_wf g1d4b <<'EOF'
+j["steps"][step("Load infra credentials")]["continue-on-error"] = True
+EOF
+  need_only "$(static_viol "$MUT" d4b)" 'VIOL:loader-gated' "G1 d4b: continue-on-error on the loader step -> RED"
+  mutate_wf g1d5 <<'EOF'
+j["steps"][step("Pre-destroy interlocks")]["env"]["DOPPLER_TOKEN_INNGEST_FLIP_READ"] = "x"
+EOF
+  need "$(static_viol "$MUT" d5)" 'VIOL:token-env-binding' "G1 d5: the binding re-added on the interlocks step only -> RED"
+  mutate_wf g1d6 <<'EOF'
+j["env"] = {"DOPPLER_TOKEN_INNGEST_FLIP_READ": ""}
+EOF
+  need "$(static_viol "$MUT" d6)" 'VIOL:token-env-binding' "G1 d6: a job-level env setting the name to an empty string -> RED"
+  mutate_wf g1d6b <<'EOF'
+d.setdefault("env", {})["DOPPLER_TOKEN_INNGEST_FLIP_READ"] = ""
+EOF
+  need_only "$(static_viol "$MUT" d6b)" 'VIOL:token-env-binding' "G1 d6b: a workflow-level env setting the name to an empty string -> RED"
+  mutate_wf g1d9c <<'EOF'
+j["steps"][step("Generate ephemeral SSH")]["run"] += 'printf "DOPPLER_TOKEN_INNGEST_FLIP_READ=\\n" >> "$GITHUB_ENV"\n'
+EOF
+  need_only "$(static_viol "$MUT" d9c)" 'VIOL:token-overwrite' "G1 d9c: another step writes the name to \$GITHUB_ENV between loader and reader -> RED"
+  mutate_wf g1dn <<'EOF'
+i = step("Load infra credentials"); j["steps"].insert(i, dict(j["steps"][i]))
+EOF
+  need "$(static_viol "$MUT" dn)" 'VIOL:loader-count' "G1 dn: a second loader step in the job -> RED"
+  mutate_wf g1d10 <<'EOF'
+del d["jobs"]["inngest_host_replace"]
+EOF
+  need "$(static_viol "$MUT" d10)" 'VIOL:step-not-found-once' "G1 d10: a workflow without the job (own dispatch) -> RED, not vacuous"
+  mutate_wf g1d12 <<'EOF'
+w = j["steps"][step("Load infra credentials")]["with"]; w["inngest-flip-read-token"] = "true"; w["r2-account-tokens"] = True; w["doppler-project"] = "soleur-infra-privileged"
+EOF
+  need_empty "$(static_viol "$MUT" d12)" "G1 d12: extra unrelated loader inputs and a quoted \"true\" stay GREEN"
+  # A static_viol that returns nothing must fail a mutant row: need() is driven on empty output in a subshell.
+  _h="$( (need "" 'VIOL:x' probe >/dev/null; need_only "" 'VIOL:x' probe >/dev/null; printf '%s' "$fails") )"
+  if [ "$_h" = "2" ]; then pass "G1 d11 harness: a check that prints nothing fails the mutant rows"; else fail "G1 d11 harness: a check that prints nothing fails the mutant rows" "fails=$_h, wanted 2"; fi
 
   echo "== Guard 1 wiring + hygiene mutants"
   mutate "$WF_REAL" g1m11 1 -e "$RNG{" -e '/^          set -uo pipefail$/a\          echo "token is $DOPPLER_TOKEN_INNGEST_FLIP_READ"' -e '}'; m=$MUT; need "$(rows "$m" m11)" '(token-in-output)' "G1 m11: the token echoed to the log -> RED"
@@ -549,6 +698,9 @@ PYM
   rm -f "$ghm/workflows/zz-arm.yml"
   printf 'name: zz\non: workflow_dispatch\njobs:\n  j:\n    runs-on: ubuntu-latest\n    env:\n      X: ${{ secrets.DOPPLER_TOKEN_INNGEST_FLIP_READ }}\n    steps:\n      - run: "true"\n' > "$ghm/workflows/zz-flip.yml"
   MUTANTS_RUN=$((MUTANTS_RUN + 1)); need "$(scan_viol "$ghm")" 'VIOL:flip-read-secret-readers' "G1 m20: a new workflow reading the flip-read secret -> RED"
+  printf 'name: zz\non: workflow_dispatch\njobs:\n  j:\n    runs-on: ubuntu-latest\n    env:\n      X: ${{ secrets['"'"'doppler_token_inngest_flip_read'"'"'] }}\n    steps:\n      - run: "true"\n' > "$ghm/workflows/zz-flip.yml"
+  MUTANTS_RUN=$((MUTANTS_RUN + 1)); need "$(scan_viol "$ghm")" 'VIOL:flip-read-secret-readers' "G1 d7: a new workflow reading it by the lowercase bracket spelling -> RED"
+  rm -f "$ghm/workflows/zz-flip.yml"
   printf 'name: zz\non: workflow_dispatch\njobs:\n  j:\n    runs-on: ubuntu-latest\n    env:\n      ALL: ${{ toJSON(secrets) }}\n    steps:\n      - run: "true"\n' > "$ghm/workflows/zz-dyn.yml"
   MUTANTS_RUN=$((MUTANTS_RUN + 1)); need "$(scan_viol "$ghm")" 'VIOL:dynamic-secrets' "G1 m26: a workflow handing the whole secrets context to a job -> RED"
   rm -f "$ghm/workflows/zz-dyn.yml"
@@ -557,35 +709,107 @@ PYM
   rm -rf "$ghm"
 
   echo "== Guard 3 mutants"
-  mutate "$TF_REAL" g3m1 2 's/^  access *= *"read"/  access  = "read\/write"/'; m=$MUT;        need "$(tf_viol "$m" "$DRIFT_REAL" "$INVENTORY_REAL" "$WF_REAL")" 'VIOL:access-not-read' "G3 m1: access widened to read/write -> RED"
-  mutate "$TF_REAL" g3m3 2 "s/^  secret_name *= *\"${SECRET_NAME}\"/  secret_name     = \"DOPPLER_TOKEN_INNGEST_RENAMED\"/"; m=$MUT; need "$(tf_viol "$m" "$DRIFT_REAL" "$INVENTORY_REAL" "$WF_REAL")" 'VIOL:secret-name' "G3 m3: secret renamed away from the preflight's env name -> RED"
+  mutate "$TF_REAL" g3m1 2 's/^  access *= *"read"/  access  = "read\/write"/'; m=$MUT;        need "$(tf_viol "$m" "$DRIFT_REAL" "$INVENTORY_REAL")" 'VIOL:access-not-read' "G3 m1: access widened to read/write -> RED"
+  m="$SANDBOX/mut.g3m3"; cp "$TF_REAL" "$m"; printf '\nresource "%s" "doppler_token_inngest_flip_read" {\n  repository  = "soleur"\n  secret_name = "%s"\n  plaintext_value = "x"\n}\n' github_actions_secret "$SECRET_NAME" >> "$m"; MUTANTS_RUN=$((MUTANTS_RUN + 1))
+  need "$(tf_viol "$m" "$DRIFT_REAL" "$INVENTORY_REAL")" 'VIOL:secret-name' "G3 m3: the retired repo secret re-added to the token file -> RED"
   d="$SANDBOX/drift.mut"; cp "$DRIFT_REAL" "$d"; printf '\n  doppler_service_token.inngest_flip_read\n' >> "$d"; MUTANTS_RUN=$((MUTANTS_RUN + 1))
-  need "$(tf_viol "$TF_REAL" "$d" "$INVENTORY_REAL" "$WF_REAL")" 'VIOL:in-drift-inventory' "G3 m4: token joins the token-drift map -> RED"
-  need "$(tf_viol "$SANDBOX/does-not-exist.tf" "$DRIFT_REAL" "$INVENTORY_REAL" "$WF_REAL")" 'VIOL:tf-missing' "G3 m5: token file path typo -> RED, not vacuous"
+  need "$(tf_viol "$TF_REAL" "$d" "$INVENTORY_REAL")" 'VIOL:in-drift-inventory' "G3 m4: token joins the token-drift map -> RED"
+  need "$(tf_viol "$SANDBOX/does-not-exist.tf" "$DRIFT_REAL" "$INVENTORY_REAL")" 'VIOL:tf-missing' "G3 m5: token file path typo -> RED, not vacuous"
   m="$SANDBOX/mut.g3m6"; cp "$TF_REAL" "$m"; printf '\nresource "doppler_service_token" "extra" {\n  access = "read/write"\n}\n' >> "$m"; MUTANTS_RUN=$((MUTANTS_RUN + 1))
-  need "$(tf_viol "$m" "$DRIFT_REAL" "$INVENTORY_REAL" "$WF_REAL")" 'VIOL:access-count' "G3 m6: a second, read/write resource after the compliant first -> RED"
-  mutate "$TF_REAL" g3m7 2 's/^  plaintext_value *= *doppler_service_token\.inngest_flip_read\.key/  plaintext_value = doppler_service_token.inngest_arm_write.key/'; m=$MUT; need "$(tf_viol "$m" "$DRIFT_REAL" "$INVENTORY_REAL" "$WF_REAL")" 'VIOL:plaintext-not-own-key' "G3 m7: the read-named secret carries the read/write key -> RED"
-  mutate "$TF_REAL" g3m8 2 's/^  project *= *doppler_project\.inngest\.name/  project = "soleur-inngest"/'; m=$MUT; need "$(tf_viol "$m" "$DRIFT_REAL" "$INVENTORY_REAL" "$WF_REAL")" 'VIOL:project-ref' "G3 m8: project as a string literal -> RED"
+  need "$(tf_viol "$m" "$DRIFT_REAL" "$INVENTORY_REAL")" 'VIOL:access-count' "G3 m6: a second, read/write resource after the compliant first -> RED"
+  mutate "$TF_REAL" g3m7 2 's/^  value *= *doppler_service_token\.inngest_flip_read\.key/  value     = doppler_service_token.inngest_arm_write.key/'; m=$MUT; need "$(tf_viol "$m" "$DRIFT_REAL" "$INVENTORY_REAL")" 'VIOL:output-not-own-key' "G3 m7: the output carries the read/write arm key -> RED"
+  mutate "$TF_REAL" g3m8 2 's/^  project *= *doppler_project\.inngest\.name/  project = "soleur-inngest"/'; m=$MUT; need "$(tf_viol "$m" "$DRIFT_REAL" "$INVENTORY_REAL")" 'VIOL:project-ref' "G3 m8: project as a string literal -> RED"
 
-  im="$SANDBOX/infra.mut"; assert_fixture_dir "$im"; mkdir -p "$im"; cp "$DIR"/*.tf "$im/"
+  mutate "$TF_REAL" g3m16 1 '/^  sensitive *= *true$/d'; need_only "$(tf_viol "$MUT" "$DRIFT_REAL" "$INVENTORY_REAL")" 'VIOL:output-not-sensitive' "G3 m16: sensitive removed from the output -> RED"
+  m="$SANDBOX/mut.g3m17"; cp "$TF_REAL" "$m"; printf '\nlocals {\n  k = jsonencode(doppler_service_token.inngest_flip_read)\n}\n' >> "$m"; MUTANTS_RUN=$((MUTANTS_RUN + 1))
+  need_only "$(tf_viol "$m" "$DRIFT_REAL" "$INVENTORY_REAL")" 'VIOL:token-ref-count' "G3 m17: a second, whole-resource reference in the token file itself -> RED"
+
+  # A copy of every .tf and .tf.json under apps/ and infra/, subdirectories included, so the recursive scans have
+  # something to walk; `im` is the copy's web-platform root.
+  imroot="$SANDBOX/infra.mut"; assert_fixture_dir "$imroot"; mkdir -p "$imroot"
+  ( cd "$ROOT" && find apps infra \( -name node_modules -o -name .terraform \) -prune -o -type f \( -name '*.tf' -o -name '*.tf.json' \) -print0 \
+      | xargs -0 cp --parents -t "$imroot" ) || { printf 'FAIL HARNESS: could not copy the Terraform tree\n' >&2; exit 1; }
+  im="$imroot/apps/web-platform/infra"
+  im_viol() { tf_viol "$im/inngest-flip-read-token.tf" "$DRIFT_REAL" "$INVENTORY_REAL" "$im" "$imroot"; }
+  # im_row <relative-path> <code> <label>: stdin is the file's text; the row's violation must be the only one.
+  im_row() {
+    local p="$imroot/$1"; assert_fixture_dir "$imroot"; mkdir -p "$(dirname "$p")"; cat > "$p"
+    MUTANTS_RUN=$((MUTANTS_RUN + 1))
+    if [ -n "$2" ]; then need_only "$(im_viol)" "$2" "$3"; else need_empty "$(im_viol)" "$3"; fi
+    rm -f "$p"
+  }
+  need_empty "$(im_viol)" "G3 harness: the copied Terraform tree is clean before any row edits it"
   printf 'resource "github_actions_secret" "dup" {\n  repository      = "soleur"\n  secret_name     = "%s"\n  plaintext_value = doppler_service_token.inngest_arm_write.key\n}\n' "$SECRET_NAME" > "$im/zz-dup.tf"
-  MUTANTS_RUN=$((MUTANTS_RUN + 1)); g="$(tf_viol "$im/inngest-flip-read-token.tf" "$DRIFT_REAL" "$INVENTORY_REAL" "$WF_REAL" "$im")"
-  need "$g" 'VIOL:secret-name-unique' "G3 m9: a second resource publishing the same secret name -> RED"
+  MUTANTS_RUN=$((MUTANTS_RUN + 1)); g="$(tf_viol "$im/inngest-flip-read-token.tf" "$DRIFT_REAL" "$INVENTORY_REAL" "$im" "$imroot")"
+  need "$g" 'VIOL:secret-name-elsewhere' "G3 m9: another file publishing the same secret name -> RED"
   need "$g" 'VIOL:arm-key-elsewhere' "G3 m10: the arm key referenced outside its own file -> RED"
   rm -f "$im/zz-dup.tf"
   printf 'locals {\n  k = jsonencode(doppler_service_token.inngest_arm_write)\n}\n' > "$im/zz-dup.tf"
-  MUTANTS_RUN=$((MUTANTS_RUN + 1)); need "$(tf_viol "$im/inngest-flip-read-token.tf" "$DRIFT_REAL" "$INVENTORY_REAL" "$WF_REAL" "$im")" 'VIOL:arm-key-elsewhere' "G3 m14: the whole arm token resource referenced outside its own file -> RED"
+  MUTANTS_RUN=$((MUTANTS_RUN + 1)); need "$(tf_viol "$im/inngest-flip-read-token.tf" "$DRIFT_REAL" "$INVENTORY_REAL" "$im" "$imroot")" 'VIOL:arm-key-elsewhere' "G3 m14: the whole arm token resource referenced outside its own file -> RED"
   rm -f "$im/zz-dup.tf"
+  im_row apps/web-platform/infra/zz-low.tf 'VIOL:secret-name-elsewhere' "G3 m18: the secret name published in lower case -> RED" <<'EOF'
+resource "github_actions_secret" "low" {
+  secret_name     = "doppler_token_inngest_flip_read"
+  plaintext_value = "x"
+}
+EOF
+  im_row apps/web-platform/infra/zz-ro.tf 'VIOL:token-ref-elsewhere' "G3 m12: the key published by another file under another name -> RED" <<'EOF'
+resource "github_actions_secret" "ro" {
+  secret_name     = "INNGEST_RO"
+  plaintext_value = doppler_service_token.inngest_flip_read.key
+}
+EOF
+  im_row apps/web-platform/infra/zz-whole.tf 'VIOL:token-ref-elsewhere' "G3 m19: a whole-resource reference, jsonencode(...), in another file -> RED" <<'EOF'
+locals {
+  k = jsonencode(doppler_service_token.inngest_flip_read)
+}
+EOF
+  im_row apps/web-platform/infra/zz-sub/main.tf 'VIOL:token-ref-elsewhere' "G3 m20: a .tf file in a subdirectory naming the token resource -> RED" <<'EOF'
+locals {
+  k = doppler_service_token.inngest_flip_read.key
+}
+EOF
+  im_row apps/web-platform/infra/zz-j.tf.json 'VIOL:token-ref-elsewhere' "G3 m21: a .tf.json file naming it after a URL on the same line -> RED" <<'EOF'
+{"locals": {"u": "https://example.test/x", "k": "${doppler_service_token.inngest_flip_read.key}"}}
+EOF
+  im_row apps/web-platform/infra/zz-url.tf 'VIOL:token-ref-elsewhere' "G3 m22: a .tf line naming it after a URL in a string -> RED" <<'EOF'
+locals { m = { u = "https://example.test/x", k = doppler_service_token.inngest_flip_read.key } }
+EOF
+  im_row apps/web-platform/infra/zz-heredoc.tf 'VIOL:token-ref-elsewhere' "G3 m23: an interpolation inside a heredoc's own # line -> RED" <<'EOF'
+locals {
+  h = <<-T
+    # ${doppler_service_token.inngest_flip_read.key}
+  T
+}
+EOF
+  im_row infra/zz-other/main.tf 'VIOL:output-name-refs' "G3 m24: another root reading outputs.inngest_flip_read_token from remote state -> RED" <<'EOF'
+locals {
+  k = data.terraform_remote_state.web.outputs.inngest_flip_read_token
+}
+EOF
+  im_row apps/zz-other/infra/main.tf 'VIOL:output-name-refs' "G3 m25: another root reading outputs[\"inngest_flip_read_token\"] -> RED" <<'EOF'
+locals {
+  k = data.terraform_remote_state.web.outputs["inngest_flip_read_token"]
+}
+EOF
+  im_row infra/zz-other/main.tf.json 'VIOL:output-name-refs' "G3 m26: another root reading it from a .tf.json file after a URL -> RED" <<'EOF'
+{"locals": {"u": "https://example.test/x", "k": "${data.terraform_remote_state.web.outputs.inngest_flip_read_token}"}}
+EOF
+  im_row apps/web-platform/infra/zz-prose.tf '' "G3 harness: comments naming the token, the output and the secret stay GREEN" <<'EOF'
+# doppler_service_token.inngest_flip_read is read by the relay through inngest_flip_read_token,
+locals { u = "https://example.test/x" } // never published as DOPPLER_TOKEN_INNGEST_FLIP_READ
+EOF
+  MUTANTS_RUN=$((MUTANTS_RUN + 1)); mkdir -p "$SANDBOX/empty.tree"
+  need "$(tf_viol "$TF_REAL" "$DRIFT_REAL" "$INVENTORY_REAL" "$SANDBOX/empty.tree" "$SANDBOX/empty.tree")" 'VIOL:tf-scan-empty' "G3 m27: a scan pointed at an empty tree -> RED, not vacuous"
   m="$SANDBOX/mut.g3m15"; cp "$TF_REAL" "$m"; printf '\nresource "github_actions_secret" "second" {\n  repository      = "soleur"\n  secret_name     = "OTHER"\n  encrypted_value = "x"\n}\n' >> "$m"; MUTANTS_RUN=$((MUTANTS_RUN + 1))
-  need "$(tf_viol "$m" "$DRIFT_REAL" "$INVENTORY_REAL" "$WF_REAL")" 'VIOL:secret-resource-count' "G3 m15: a second github_actions_secret resource in the token file -> RED"
-  mutate "$TF_REAL" g3m11 1 '/^  access  *= *"read"$/a\  lifecycle { ignore_changes = [name] }'; need "$(tf_viol "$MUT" "$DRIFT_REAL" "$INVENTORY_REAL" "$WF_REAL")" 'VIOL:lifecycle' "G3 m11: a lifecycle/ignore_changes block -> RED"
-  mutate "$TF_REAL" g3m12 2 's/^  repository  *= *"soleur"/  repository      = "other"/'; need "$(tf_viol "$MUT" "$DRIFT_REAL" "$INVENTORY_REAL" "$WF_REAL")" 'VIOL:repository' "G3 m12: the secret published to another repository -> RED"
-  mutate "$TF_REAL" g3m13 2 's/^  name  *= *"inngest-ci-flip-read"/  name    = "inngest-boot"/'; need "$(tf_viol "$MUT" "$DRIFT_REAL" "$INVENTORY_REAL" "$WF_REAL")" 'VIOL:token-name' "G3 m13: the token name colliding with an existing token -> RED"
+  need "$(tf_viol "$m" "$DRIFT_REAL" "$INVENTORY_REAL")" 'VIOL:secret-resource-count' "G3 m15: any github_actions_secret resource in the token file -> RED"
+  mutate "$TF_REAL" g3m11 1 '/^  access  *= *"read"$/a\  lifecycle { ignore_changes = [name] }'; need "$(tf_viol "$MUT" "$DRIFT_REAL" "$INVENTORY_REAL")" 'VIOL:lifecycle' "G3 m11: a lifecycle/ignore_changes block -> RED"
+  mutate "$TF_REAL" g3m13 2 's/^  name  *= *"inngest-ci-flip-read"/  name    = "inngest-boot"/'; need "$(tf_viol "$MUT" "$DRIFT_REAL" "$INVENTORY_REAL")" 'VIOL:token-name' "G3 m13: the token name colliding with an existing token -> RED"
   # permitted spellings must stay GREEN
   m="$SANDBOX/ok.g3a"; sed 's/access *= *"read"/access   =\n    "read"/' "$TF_REAL" > "$m"
-  if [ -z "$(tf_viol "$m" "$DRIFT_REAL" "$INVENTORY_REAL" "$WF_REAL")" ]; then pass "G3 harness: access split across lines stays GREEN"; else fail "G3 harness: access split across lines went RED"; fi
+  if [ -z "$(tf_viol "$m" "$DRIFT_REAL" "$INVENTORY_REAL")" ]; then pass "G3 harness: access split across lines stays GREEN"; else fail "G3 harness: access split across lines went RED"; fi
   m="$SANDBOX/ok.g3b"; { cat "$TF_REAL"; printf '# read/write is NOT the access of this token\n'; } > "$m"
-  if [ -z "$(tf_viol "$m" "$DRIFT_REAL" "$INVENTORY_REAL" "$WF_REAL")" ]; then pass "G3 harness: a trailing comment saying read/write stays GREEN"; else fail "G3 harness: a comment containing read/write went RED"; fi
+  if [ -z "$(tf_viol "$m" "$DRIFT_REAL" "$INVENTORY_REAL")" ]; then pass "G3 harness: a trailing comment saying read/write stays GREEN"; else fail "G3 harness: a comment containing read/write went RED"; fi
 else
   fail "mutants skipped: the unmutated control is not clean (fix the control first)"
 fi
@@ -593,12 +817,14 @@ fi
 TOTAL=$((passes + fails))
 printf '\n== %d passed, %d failed (%d assertions, %d stubbed executions in the control, %d mutants)\n' "$passes" "$fails" "$TOTAL" "$CONTROL_ROWS" "$MUTANTS_RUN"
 # Anti-vacuity floors, reported with printf + exit so a neutered pass()/fail() cannot hide them.
-MIN_ASSERTIONS=69
+# 69 -> 99 assertions and 61 -> 89 mutants (2026-12-22, #12158 PR 2; measured). No row was dropped: g1m5, g1m20, g3m3, g3m7,
+# g3m9, g3m12 and g3m15 were re-aimed from the retired repo secret to the Tier-B delivery and the never-published pins.
+MIN_ASSERTIONS=99
 if [ "$passes" -lt "$MIN_ASSERTIONS" ]; then
   printf 'FAIL: assertion floor: only %d assertions passed, floor %d\n' "$passes" "$MIN_ASSERTIONS" >&2
   exit 1
 fi
-MIN_MUTANTS=61
+MIN_MUTANTS=89
 if [ "$fails" -eq 0 ] && [ "$MUTANTS_RUN" -lt "$MIN_MUTANTS" ]; then
   printf 'FAIL: assertion floor: only %d mutants ran, floor %d\n' "$MUTANTS_RUN" "$MIN_MUTANTS" >&2
   exit 1

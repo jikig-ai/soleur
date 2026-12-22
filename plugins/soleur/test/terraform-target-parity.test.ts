@@ -6374,9 +6374,15 @@ describe("inngest dispatch surfaces after the backstop retirement (#8285 PR B)",
     for (const k of NO_GATE_KEYS) expect(k in b, `bundle step key ${k}`).toBe(false);
     expect(b.env).toEqual({
       GH_TOKEN: "${{ secrets.GITHUB_TOKEN }}",
-      DOPPLER_TOKEN_INNGEST_FLIP_READ: "${{ secrets.DOPPLER_TOKEN_INNGEST_FLIP_READ }}",
       INNGEST_PREFLIGHT_REHEARSAL: "${{ inputs.plan_only }}",
     });
+    // #12158 PR 2: the flip-read token reaches both steps through $GITHUB_ENV, from the tiered loader's Tier-B read.
+    // A binding of the name in either step's env would shadow it, so the bundle's env above is exact.
+    const li = idx(j.steps, "Load infra credentials (tiered)");
+    expect(li, "the loader precedes the inherited-done check").toBeLessThan(inherited);
+    expect(j.steps[li].uses).toBe("./.github/actions/infra-credentials");
+    expect(j.steps[li].with, "the loader's flip-read opt-in").toMatchObject({ "inngest-flip-read-token": true });
+    expect("env" in j.steps[inherited], "the inherited-done step binds no env").toBe(false);
     expect(String(b.run).trim()).toBe(`bash ${PREFLIGHT_SH} all`);
     const firstTf = j.steps.findIndex((s) => /terraform/i.test(`${s.name ?? ""} ${s.run ?? ""}`) && !/setup-terraform/.test(String(s.uses ?? "")));
     expect(firstTf, "first terraform step after the bundle").toBeGreaterThan(bi);

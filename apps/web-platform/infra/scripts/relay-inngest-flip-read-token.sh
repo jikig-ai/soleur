@@ -6,13 +6,13 @@
 # ADR-228 amendment log, precedent g1b-ssh-trio-bootstrap.sh).
 #
 # WHAT IT DOES. doppler_service_token.inngest_flip_read (Doppler token name inngest-ci-flip-read,
-# read-only on soleur-inngest/prd) is published today as the repo secret
-# DOPPLER_TOKEN_INNGEST_FLIP_READ, which any workflow on any pushed branch can resolve. This script
-# copies its key from the sensitive Terraform output `inngest_flip_read_token` into the key of the
-# same name in soleur-infra-privileged/prd (Tier B), read only by main-only `infra-privileged` jobs
-# through .github/actions/infra-credentials. That loader withholds every key whose name carries the
-# stem INNGEST_FLIP_READ and delivers the exact name only to a job that sets
-# `inngest-flip-read-token: true` (none in PR 1; PR 2 opts inngest_host_replace in).
+# read-only on soleur-inngest/prd) is what the Inngest host replace reads before it destroys the
+# host. This script copies its key from the sensitive Terraform output `inngest_flip_read_token`
+# into DOPPLER_TOKEN_INNGEST_FLIP_READ in soleur-infra-privileged/prd (Tier B), read only by
+# main-only `infra-privileged` jobs through .github/actions/infra-credentials. That loader
+# withholds every key whose name carries the stem INNGEST_FLIP_READ and delivers the exact name
+# only to a job that sets `inngest-flip-read-token: true`: inngest_host_replace, since #12158 PR 2,
+# which also retired the repo secret of the same name. This copy is the one that job reads.
 #
 # THE SEED ORDER (CTO ruling D1). The write stage refuses unless, measured inside the write stage
 # itself (plan run AND apply run): after `git fetch origin main`, main's loader carries the stem
@@ -37,8 +37,8 @@
 # verify-tls are checked before the first Doppler call that carries a secret.
 #
 # AFTER ANY KEY CHANGE (rotation waits for #14331; a state-loss `-replace`): re-run the write stage
-# and then verify. Between the seed and PR 2 a stale copy breaks nothing (the consumer still reads
-# the repo secret); PR 2's entry gate re-checks equality (D16).
+# and then verify. Until both have run, the Inngest host replace is blocked: its preflight reads
+# this copy and fails closed when it is missing or no longer accepted by Doppler.
 #
 # Usage (an AGENT runs one stage at a time with no terminal; ADR-264):
 #   bash relay-inngest-flip-read-token.sh --list
@@ -67,7 +67,7 @@ set -f
 
 # --- the stage table ---------------------------------------------------------
 # SOLEUR-STAGE preflight|read|Nothing changes: this checks the tools, the seed order on main, the Terraform output and the soleur-infra-privileged/prd name list.|None needed.
-# SOLEUR-STAGE relay-tierb-secret|write|Copies the inngest-ci-flip-read Doppler token key from the Terraform output inngest_flip_read_token into DOPPLER_TOKEN_INNGEST_FLIP_READ in soleur-infra-privileged/prd. The loader withholds that key from every job until PR 2 opts the host-replace job in, so no job changes now.|Delete the key with doppler secrets delete DOPPLER_TOKEN_INNGEST_FLIP_READ -p soleur-infra-privileged -c prd --yes >/dev/null and confirm it is gone with a names-only read; the consumer keeps reading the repo secret until PR 2.
+# SOLEUR-STAGE relay-tierb-secret|write|Copies the inngest-ci-flip-read Doppler token key from the Terraform output inngest_flip_read_token into DOPPLER_TOKEN_INNGEST_FLIP_READ in soleur-infra-privileged/prd. The loader delivers that key to one job, inngest_host_replace, which reads it before every Inngest host replace, and withholds it from every other job.|Revert the pull request that opted inngest_host_replace in (#12158 PR 2) and confirm that its apply published the repo secret again. Only then delete the key with doppler secrets delete DOPPLER_TOKEN_INNGEST_FLIP_READ -p soleur-infra-privileged -c prd --yes >/dev/null and confirm it is gone with a names-only read. Deleting it without the revert blocks every Inngest host replace.
 # SOLEUR-STAGE verify|read|Nothing changes: this compares SHA-256 digests in-process and prints only equal or unequal, then reads the loader logs of the Tier-B runs on main since the seed. Exit 0 only with evidence=confirmed.|None needed.
 
 if [[ "${1:-}" == "--list" ]]; then
@@ -915,7 +915,7 @@ pre_pr1_export() {
 #   key_removal     a post-seed run ran a pre-PR-1 loader (a re-run, or a late start), logged the
 #                   key in the exporting notice, or logged a tier_b notice without the state field
 #   copy_only       a post-seed run reported `withheld_copy`: only a NON-canonical stem-named key
-#                   (a _NEXT or other-case copy) holds a value, so PR 2's consumer will not find
+#                   (a _NEXT or other-case copy) holds a value, so the host replace does not find
 #                   ${TIERB_SECRET}
 #   loader_absent   a post-seed run reported `absent`: the loader read no key from Tier B
 #   absent_undated  the same, with no seed record here, so that run may predate the seed
@@ -999,7 +999,7 @@ verify_evidence() {
       if [[ "$SEED_DATED" -eq 1 ]]; then EVIDENCE="loader_absent"; else EVIDENCE="absent_undated"; fi
       return 0
     fi
-    # `delivered`: an opted-in job (PR 2's consumer) got the key; it proves nothing about the
+    # `delivered`: the opted-in job (inngest_host_replace) got the key; it proves nothing about the
     # withhold on the other jobs, so an older run decides.
     if grep -qE -- ' inngest_flip_read_token=delivered( |$)' <<<"$line"; then continue; fi
     EVIDENCE="key_removal"; return 0
@@ -1008,7 +1008,8 @@ verify_evidence() {
 }
 
 read_verify() {
-  local ok=0 run_note="" undated_note=""
+  local ok=0 run_note="" undated_note="" seed_cmd
+  seed_cmd="bash ${SCRIPT_PATH} --stage relay-tierb-secret"
   env_check || { refuse_read; return 1; }
   tools_check || { refuse_read; return 1; }
   d1_fetch_and_pr1 || { refuse_read; return 1; }
@@ -1029,8 +1030,8 @@ read_verify() {
   TF_VALUE_SHA=""
   case "$TIERB_TARGET" in
     equal) printf 'SOLEUR_RELAY_VERIFY tierb_copy=equal\n' ;;
-    unequal) printf 'SOLEUR_RELAY_VERIFY tierb_copy=unequal\n'; soleur_op_red "  The Tier-B copy differs from the Terraform output: re-run the write stage, then verify."; ok=1 ;;
-    *) printf 'SOLEUR_RELAY_VERIFY tierb_copy=absent\n'; soleur_op_red "  ${TIERB_SECRET} is not in ${TIERB_PROJECT}/${TIERB_CONFIG}: run the write stage first."; ok=1 ;;
+    unequal) printf 'SOLEUR_RELAY_VERIFY tierb_copy=unequal\n'; soleur_op_red "  The Tier-B copy differs from the Terraform output. Until they match, the Inngest host replace is blocked: its preflight reads this copy and stops on a key that Doppler no longer accepts. Plan the write with ${seed_cmd}, run the apply command it prints on the owner's go, then run verify again."; ok=1 ;;
+    *) printf 'SOLEUR_RELAY_VERIFY tierb_copy=absent\n'; soleur_op_red "  ${TIERB_SECRET} is not in ${TIERB_PROJECT}/${TIERB_CONFIG}, so the Inngest host replace is blocked: its loader step stops with verdict=inngest_flip_read_token_absent. Plan the write with ${seed_cmd}, run the apply command it prints on the owner's go, then run verify again."; ok=1 ;;
   esac
   printf 'SOLEUR_RELAY_VERIFY evidence=%s\n' "$EVIDENCE"
   [[ -z "$EVIDENCE_RUN" ]] || { printf 'SOLEUR_RELAY_VERIFY %s\n' "$EVIDENCE_RUN"; run_note=" (${EVIDENCE_RUN})"; }
@@ -1042,15 +1043,15 @@ read_verify() {
     confirmed) : ;;
     pending) soleur_op_yellow "  PENDING: no finished Tier-B run on main since the seed yet. Dispatch one (${DRIFT_DISPATCH}), wait for it (gh run watch <run-id> --repo ${GH_REPO}), then re-run verify." ;;
     key_removal)
-      soleur_op_red "  A Tier-B run on main after the seed${run_note} ran a loader without the withhold, ran on a commit that predates PR 1 (a re-run or a late start), or named the key in its exporting notice, so the key may have reached that job. Remove the key now: doppler secrets delete ${TIERB_SECRET} -p ${TIERB_PROJECT} -c ${TIERB_CONFIG} --yes >/dev/null, confirm with a names-only read, then follow the removal order in infra-credential-tiers-8209.md (Inngest flip-read token section)." ;;
+      soleur_op_red "  A Tier-B run on main after the seed${run_note} ran a loader without the withhold, ran on a commit that predates PR 1 (a re-run or a late start), or named the key in its exporting notice, so the key may have reached that job. Remove the key now: doppler secrets delete ${TIERB_SECRET} -p ${TIERB_PROJECT} -c ${TIERB_CONFIG} --yes >/dev/null, confirm with a names-only read, then follow the removal order in infra-credential-tiers-8209.md (Inngest flip-read token section). From that deletion on, the Inngest host replace is blocked until the key is seeded again with ${seed_cmd}." ;;
     loader_absent)
-      soleur_op_red "  A Tier-B run on main after the seed${run_note} reported inngest_flip_read_token=absent: the loader read no ${TIERB_SECRET} from ${TIERB_PROJECT}/${TIERB_CONFIG}, so PR 2's consumer will not find it. Either the key was deleted after the seed, or DOPPLER_TOKEN_INFRA_PRIVILEGED reads another config than the one this relay wrote (tierb_copy above is read with your login). Check which config that token is scoped to, re-seed if the key is gone, then re-run verify. Do not start PR 2." ;;
+      soleur_op_red "  A Tier-B run on main after the seed${run_note} reported inngest_flip_read_token=absent: the loader read no ${TIERB_SECRET} from ${TIERB_PROJECT}/${TIERB_CONFIG}, so the Inngest host replace is blocked: its loader step stops when the key is missing. Either the key was deleted after the seed, or DOPPLER_TOKEN_INFRA_PRIVILEGED reads another config than the one this relay wrote (tierb_copy above is read with your login). Check which config that token is scoped to, re-seed with ${seed_cmd} if the key is gone, then re-run verify." ;;
     copy_only)
-      soleur_op_red "  A Tier-B run on main${run_note} reported inngest_flip_read_token=withheld_copy: Tier B holds only a non-canonical copy (a key whose name contains ${IFR_STEM} but is not exactly ${TIERB_SECRET}, such as a _NEXT or other-case copy) where the loader reads, so PR 2's consumer will not find ${TIERB_SECRET}. Either DOPPLER_TOKEN_INFRA_PRIVILEGED reads another config than the one this relay wrote (tierb_copy above is read with your login), or the canonical key was deleted or renamed after the seed${undated_note}. Check which config that token is scoped to, re-seed the canonical name, dispatch a fresh run (${DRIFT_DISPATCH}), then re-run verify. Do not start PR 2." ;;
+      soleur_op_red "  A Tier-B run on main${run_note} reported inngest_flip_read_token=withheld_copy: Tier B holds only a non-canonical copy (a key whose name contains ${IFR_STEM} but is not exactly ${TIERB_SECRET}, such as a _NEXT or other-case copy) where the loader reads, so the Inngest host replace is blocked: its loader step looks for ${TIERB_SECRET} only. Either DOPPLER_TOKEN_INFRA_PRIVILEGED reads another config than the one this relay wrote (tierb_copy above is read with your login), or the canonical key was deleted or renamed after the seed${undated_note}. Check which config that token is scoped to, re-seed the canonical name with ${seed_cmd}, dispatch a fresh run (${DRIFT_DISPATCH}), then re-run verify." ;;
     possible_exposure_undated)
-      soleur_op_red "  A Tier-B run on main${run_note} ran on a commit that predates PR 1 and finished after PR 1 landed, and its own log cannot show whether it exported ${TIERB_SECRET} (its loader prints no DOPPLER_-prefixed key notice, its loader jobs cannot be named here, or it logged no tier_b notice). This checkout holds no seed record, so it cannot tell whether that run predates the seed. Decide by time: compare that run's completion (gh run view <run-id> --repo ${GH_REPO} --json updatedAt) with the seed time (the tierb_seeded line in the run ledger of the checkout that seeded, or the key's creation in the Doppler activity log of ${TIERB_PROJECT}/${TIERB_CONFIG}). If it finished before the seed, nothing was exposed: run verify from the seeding checkout, whose seed record dates it. If it finished after the seed, or you cannot tell, treat it as an exposure: remove the key (doppler secrets delete ${TIERB_SECRET} -p ${TIERB_PROJECT} -c ${TIERB_CONFIG} --yes >/dev/null) and follow the removal order in infra-credential-tiers-8209.md (Inngest flip-read token section)." ;;
+      soleur_op_red "  A Tier-B run on main${run_note} ran on a commit that predates PR 1 and finished after PR 1 landed, and its own log cannot show whether it exported ${TIERB_SECRET} (its loader prints no DOPPLER_-prefixed key notice, its loader jobs cannot be named here, or it logged no tier_b notice). This checkout holds no seed record, so it cannot tell whether that run predates the seed. Decide by time: compare that run's completion (gh run view <run-id> --repo ${GH_REPO} --json updatedAt) with the seed time (the tierb_seeded line in the run ledger of the checkout that seeded, or the key's creation in the Doppler activity log of ${TIERB_PROJECT}/${TIERB_CONFIG}). If it finished before the seed, nothing was exposed: run verify from the seeding checkout, whose seed record dates it. If it finished after the seed, or you cannot tell, treat it as an exposure: remove the key (doppler secrets delete ${TIERB_SECRET} -p ${TIERB_PROJECT} -c ${TIERB_CONFIG} --yes >/dev/null) and follow the removal order in infra-credential-tiers-8209.md (Inngest flip-read token section); the Inngest host replace is blocked until the key is seeded again." ;;
     absent_undated)
-      soleur_op_red "  The newest Tier-B run on main that logged the loader's notice${run_note} reported inngest_flip_read_token=absent, and this checkout holds no seed record, so it cannot tell whether that run predates the seed. Dispatch a fresh run (${DRIFT_DISPATCH}), wait for it (gh run watch <run-id> --repo ${GH_REPO}), then re-run verify. If that run reports absent too, Tier B does not hold the key where the loader reads it, and PR 2's consumer will not find it: check which config DOPPLER_TOKEN_INFRA_PRIVILEGED is scoped to." ;;
+      soleur_op_red "  The newest Tier-B run on main that logged the loader's notice${run_note} reported inngest_flip_read_token=absent, and this checkout holds no seed record, so it cannot tell whether that run predates the seed. Dispatch a fresh run (${DRIFT_DISPATCH}), wait for it (gh run watch <run-id> --repo ${GH_REPO}), then re-run verify. If that run reports absent too, Tier B does not hold the key where the loader reads it, and the Inngest host replace is blocked: check which config DOPPLER_TOKEN_INFRA_PRIVILEGED is scoped to." ;;
     *) soleur_op_red "  INCONCLUSIVE: no Tier-B run on main after the seed logged the loader's tier_b notice, or a run head is not held here (run git fetch origin)${run_note}. Dispatch a fresh run (${DRIFT_DISPATCH}), wait for it (gh run watch <run-id> --repo ${GH_REPO}), then re-run verify." ;;
   esac
   return "$ok"
