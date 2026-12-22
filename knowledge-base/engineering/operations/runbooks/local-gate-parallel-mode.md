@@ -6,7 +6,7 @@
 |---|---|
 | `soleur:ship` / `soleur:work` affected gate (`plugins/soleur/scripts/affected-tests.sh`, local) | Nothing — since #12013 the gate hands the runner `SOLEUR_TEST_JOBS=4` itself (not for `--full`, not under `CI`, never over a width you set). A bare `bash scripts/test-all.sh` is still serial. |
 | A long local `--full` or big affected run on a developer workstation with headroom | `SOLEUR_TEST_JOBS=auto bash scripts/test-all.sh --full` (or `--jobs=N`). |
-| CI | Serial by default — unset `SOLEUR_TEST_JOBS` stays silent serial. Explicit `SOLEUR_TEST_JOBS=N` (or `--jobs=N`) is opt-in under truthy `CI=true`/`CI=1` (honored without the cross-worktree advisory lock unless `SOLEUR_DISABLE_SESSION_STATE=1`). `.github/workflows/ci.yml` currently remains serial pending `#14159` + `#14252` (see `ci-test-scripts-sharding.md` and `ADR-238`). |
+| CI | Serial by default — unset `SOLEUR_TEST_JOBS` stays silent serial. Explicit `SOLEUR_TEST_JOBS=N` (or `--jobs=N`) is opt-in under truthy `CI=true`/`CI=1` (honored without the cross-worktree advisory lock unless `SOLEUR_DISABLE_SESSION_STATE=1`). `.github/workflows/ci.yml` currently remains serial pending `#14252` PR-B, which waits on the "PR-B serial-source precondition for #14252" follow-through tracker (5 qualifying serial main-health-monitor runs agreeing with merge_group prices; see `ci-test-scripts-sharding.md` §Serial-only pricing and `ADR-238`/`ADR-240`). |
 | Sharing the host with heavy work, or an unexplained flake you suspect is scheduling | `SOLEUR_TEST_JOBS=1` (or just unset it) — the serial fallback is always one knob away. |
 
 ## What parallel mode guarantees
