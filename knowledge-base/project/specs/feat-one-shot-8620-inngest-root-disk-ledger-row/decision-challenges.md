@@ -1,0 +1,18 @@
+# Decisions: Inngest system-disk ledger row (#8620, #14388)
+
+## Decision Classes
+
+| Item | Class | Ruling |
+|---|---|---|
+| Encrypt the Inngest system disk, or record why not | technical | Ruled by CTO agent, 2026-11-07 and 2026-12-22 (#8620): record why not, in a narrow PR separate from #8626 - no mechanism exists and no unlock route available today is acceptable. |
+| Ledger row id and catalogue entry | technical | Ruled by CTO agent, 2026-12-22: `inngest.baked_credentials_on_host`, no `non_iac_stores` entry - same shape as its two sibling rows; lint passes. |
+| What the time-boxed exception covers | technical | Ruled by CTO agent, 2026-12-22: presence of the credentials on the disk, the passphrase included; reach to the store is recorded without expiry on the LUKS row as "recorded", never "accepted". |
+| Tracker for the unmeasured Doppler fallback file | technical | Ruled by CTO agent, 2026-12-22: #14370, not #14371 - #14371 is git-data only; #14370 owns the image and the replace. |
+| Row expiry | technical | Ruled by CTO agent, 2026-12-22: 2027-03-13 - inside the 90-day cap, one week after the git-data row. |
+| Correct the stale passphrase-writer and key-copy claims in this PR | technical | Ruled by CTO agent and CLO agent, 2026-12-22: yes, in the LUKS row and PA-13 (g)(13) - otherwise the new row contradicts both. |
+| Register text, PA-14 (f) marker, audit file | technical | Ruled by CLO agent, 2026-12-22: D3 text as rewritten; marker on PA-14 (f), none on PA-21 or PA-22; audit file required; no public disclosure needed. |
+| Owner's written acceptance before merge | technical | Ruled by CLO agent, 2026-12-22: not needed - the PR records an existing risk and adds none; records must say "open, not accepted". Ruled again on the final diff; a "needed" ruling there stops the merge. |
+| Owner's acceptance of the residual itself | operator (legal-risk) | Open, not blocking this PR; due by 2027-03-13. Question (CLO wording): "The Inngest server's unencrypted disk holds the key to the encrypted volume storing in-flight jobs, including user prompts and agent output. Anyone with copies of both can read that data; do you accept this until the design changes?" |
+| Take the passphrase off the disk with a post-network reopen | technical | CTO agent dissent on record, 2026-12-22: this is the real fix for that part; it needs a `user_data` change, so it is out of this PR's scope and stays with #8620. |
+| Wording changes after the independent fact check | technical | Ruled by CLO agent, 2026-12-22 (second round): two confirmed, three corrected, all applied; owner acceptance still not needed before merge. |
+| Shorten D1 and D2 by moving repeated sentences | taste | Declined: the brief asks for the joint-seizure exposure to be stated plainly, and both texts are ruled. The CLO may trim at diff review. |
