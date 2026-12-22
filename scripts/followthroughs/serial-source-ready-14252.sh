@@ -30,11 +30,14 @@
 #       the tracker, the output carries both windows' run ids)
 #   1 = FAIL (the windows disagree; offending rows printed; stays open)
 #   2 = NOT YET (fewer than 5 qualifying runs in a window, artifacts expired
-#       mid-sweep, or GH_TOKEN/gh/python3 missing)
-#   3 = CANNOT ESTABLISH (gh/API failure, download failure, a non-zero regen
-#       exit, the internal deadline, an enumerate failure, or a merge_group
-#       window that is no longer serial — after PR-B the precondition can no
-#       longer be established from merge_group)
+#       mid-sweep, or GH_TOKEN missing — a `secrets=` clause fixed later)
+#   3 = CANNOT ESTABLISH (gh or python3 not on PATH — waiting never fixes a
+#       broken environment; gh/API failure, including a malformed response;
+#       download failure, a non-zero regen exit, the internal deadline, an
+#       enumerate failure, any uncaught internal exception (its type name
+#       only, never a traceback), or a merge_group window that is no longer
+#       serial — after PR-B the precondition can no longer be established
+#       from merge_group)
 #   78 = xtrace refusal while GH_TOKEN is set (#7797)
 # Never 0 on an empty or partial window: there is one exit-0 site, at the end.
 #
@@ -68,8 +71,8 @@ ROOT="$(cd "$HERE/../.." && pwd)"
 REGEN="$ROOT/scripts/regenerate-shard-manifest.py"
 
 [ -n "${GH_TOKEN:-}" ] || { echo "NOT YET: GH_TOKEN not set (secrets= clause)" >&2; exit 2; }
-command -v gh      >/dev/null || { echo "NOT YET: gh not on PATH" >&2; exit 2; }
-command -v python3 >/dev/null || { echo "NOT YET: python3 not on PATH" >&2; exit 2; }
+command -v gh      >/dev/null || { echo "CANNOT ESTABLISH (env): gh not on PATH" >&2; exit 3; }
+command -v python3 >/dev/null || { echo "CANNOT ESTABLISH (env): python3 not on PATH" >&2; exit 3; }
 [ -f "$REGEN" ] || { echo "CANNOT ESTABLISH (regen missing): $REGEN" >&2; exit 3; }
 
 export GH_REPO="$REPO"
@@ -116,6 +119,19 @@ def cannot(cls, detail):
     finish(3, f"CANNOT ESTABLISH ({cls}): {detail}")
 
 
+# Python's own exit code for an uncaught exception is 1, which this probe's
+# contract (and the sweeper) reads as FAIL — "the windows disagree" — on a
+# comparison that never ran. Route every uncaught exception (the main thread,
+# and a download worker's re-raised by f.result()) to exit 3 with its type
+# name only: no value, no traceback reaches a public tracker comment.
+# SystemExit never reaches the hook; the probe's own exits use os._exit.
+def on_uncaught(etype, _value, _tb):
+    cannot("internal error", f"uncaught {etype.__name__} — no comparison ran")
+
+
+sys.excepthook = on_uncaught
+
+
 def on_alarm(_sig, _frm):
     cannot("deadline", f"the probe's {DEADLINE} s internal deadline passed "
            f"(the sweeper kills at 300 s)")
@@ -134,12 +150,18 @@ except SystemExit as e:
 
 def api(what, fn, *a):
     """Call an imported regen helper; its die() (ERROR line on stderr,
-    SystemExit 2) is a gh/API failure, never a short window."""
+    SystemExit 2) is a gh/API failure, never a short window. So is a malformed
+    response: gh exiting 0 with a non-JSON body (an HTML 502 page) raises
+    ValueError from json.loads, a missing field KeyError, a local I/O fault
+    OSError — each is CANNOT ESTABLISH, never FAIL."""
     try:
         return fn(*a)
     except SystemExit as e:
         cannot("gh/API failure", f"{what} died (regen exit {e.code}; see the "
                f"ERROR line above)")
+    except (ValueError, KeyError, OSError) as e:
+        cannot("gh/API failure", f"{what} raised {type(e).__name__} (malformed "
+               f"or unreadable response)")
 
 
 # ---- Cheap pass: qualification only, no downloads --------------------------
@@ -154,7 +176,8 @@ for key, wf, desc in WINDOWS:
                   f"{WINDOW} qualifying runs (every test-scripts leg green, "
                   f"all light timing artifacts live): "
                   f"{','.join(map(str, ids[key])) or 'none'}")
-legs = regen.read_ci_leg_count("test-scripts", regen.CI_YML)
+legs = api("ci.yml test-scripts leg count", regen.read_ci_leg_count,
+           "test-scripts", regen.CI_YML)
 
 # ---- Deciding pass ----------------------------------------------------------
 # Re-list each run's light artifacts: one that aged out since qualification is

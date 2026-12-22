@@ -2310,11 +2310,21 @@ fi
 # C3 actionability: each offending dir with its jobs= value, the --timings-dir
 # remedy, and the runbook path.
 if grep -qF "$FRM/w2" "$FRM/w2-err.txt" && grep -qF 'jobs=2' "$FRM/w2-err.txt" \
-   && grep -qF 'serial dirs only' "$FRM/w2-err.txt" \
+   && grep -qF 'no --timings-dir dir is serial' "$FRM/w2-err.txt" \
    && grep -qF "$RUNBOOK_NAME" "$FRM/w2-err.txt"; then
   check pass "RM1: the refusal names the offending dir + jobs=2, the --timings-dir remedy and the runbook"
 else
   check fail "RM1: refusal message not actionable: $(cat "$FRM/w2-err.txt")"
+fi
+# RM-R (AN1/AN2: a remedy that names a flag already passed loops) — every mode
+# prints a full re-runnable `rerun:` command. All dirs non-serial: the rerun
+# drops every --timings-dir and fetches the serial source.
+_rm_rr="$(grep '^rerun: ' "$FRM/w2-err.txt")"
+if [[ "$_rm_rr" == *" --workflow main-health-monitor.yml"* && "$_rm_rr" != *"--timings-dir"* \
+      && "$_rm_rr" == *" --write"* && "$_rm_rr" == "rerun: python3 "*"$GEN"* ]]; then
+  check pass "RM-R1: all --timings-dir dirs non-serial — rerun drops them all and fetches --workflow main-health-monitor.yml"
+else
+  check fail "RM-R1: all-dirs-bad rerun wrong: $(cat "$FRM/w2-err.txt")"
 fi
 
 # RM2 (mutation 2: check only the first file) — two shapes, the jobs=2 file
@@ -2326,6 +2336,16 @@ elif grep -q "^$REFUSE_PREFIX" "$FRM/two-err.txt" && [[ ! -e "$FRM/two-manifest.
   check pass "RM2: a jobs=2 second --timings-dir refuses (every file is checked, not the first)"
 else
   check fail "RM2: two-dir window refused for the wrong reason: $(cat "$FRM/two-err.txt")"
+fi
+# RM-R2: one dir of two non-serial — the remedy names it and the rerun keeps the
+# serial dir only (no --workflow: the serial dirs are the right source).
+_rm_rr="$(grep '^rerun: ' "$FRM/two-err.txt")"
+if grep -qF "drop the non-serial --timings-dir dir(s) $FRM/w2;" "$FRM/two-err.txt" \
+   && [[ "$_rm_rr" == *" --timings-dir $FRM/serial "* && "$_rm_rr" != *"$FRM/w2"* \
+         && "$_rm_rr" != *"--workflow"* ]]; then
+  check pass "RM-R2: a mixed --timings-dir window — remedy names the non-serial dir, rerun keeps only the serial one"
+else
+  check fail "RM-R2: partial --timings-dir remedy/rerun wrong: $(cat "$FRM/two-err.txt")"
 fi
 rm_leg "$FRM/mixed" suite-timings-scripts-12 $'\tjobs=1'
 rm_leg "$FRM/mixed" suite-timings-scripts-2 $'\tjobs=2'
@@ -2363,8 +2383,10 @@ else
   check fail "RM3: --durations-out alone refused for the wrong reason: $(cat "$FRM/do2-err.txt")"
 fi
 
-# RM7 (mutation 7: a malformed stamp read as serial) — jobs=, jobs=x, jobs=0.
-for _rm_bad in '' x 0; do
+# RM7 (mutation 7: a malformed stamp read as serial) — jobs=, jobs=x, jobs=0,
+# and jobs=١ (ARABIC-INDIC DIGIT ONE: a str pattern's \d matches it and int()
+# reads it as 1, so only an ASCII [0-9] check keeps it malformed).
+for _rm_bad in '' x 0 '١'; do
   _rm_d="$FRM/bad-${_rm_bad:-empty}"
   rm_leg "$_rm_d" suite-timings-scripts-0 $'\tjobs='"$_rm_bad"
   if rm_gen "bad-${_rm_bad:-empty}" --timings-dir "$_rm_d" --write; then
@@ -2375,6 +2397,29 @@ for _rm_bad in '' x 0; do
     check fail "RM7: 'jobs=$_rm_bad' refused for the wrong reason: $(cat "$FRM/bad-${_rm_bad:-empty}-err.txt")"
   fi
 done
+if grep -qF 'jobs=١ (malformed stamp — not serial)' "$FRM/bad-١-err.txt"; then
+  check pass "RM7: jobs=١ is labelled a malformed stamp, not a width"
+else
+  check fail "RM7: jobs=١ not labelled malformed: $(cat "$FRM/bad-١-err.txt")"
+fi
+if python3 - "$GEN" > "$FRM/re-out.txt" 2>&1 <<'PYEOF'
+import importlib.util, sys
+sys.dont_write_bytecode = True
+spec = importlib.util.spec_from_file_location("regen_re", sys.argv[1])
+m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+for rx in (m.LIGHT_ARTIFACT, m.HEAVY_ARTIFACT, m.INFRA_ARTIFACT, m.ANY_ARTIFACT):
+    stem = rx.pattern.lstrip("^").split("[")[0].replace("(scripts|scripts-heavy|infra)", "scripts")
+    assert rx.match(stem + "1"), (rx.pattern, "rejects a well-formed name")
+    for bad in (stem + "1\n", stem + "\u0661"):
+        assert not rx.match(bad), (rx.pattern, repr(bad))
+assert m.is_serial_stamp("1") and not m.is_serial_stamp("\u0661") \
+    and not m.is_serial_stamp("1\n")
+PYEOF
+then
+  check pass "RM7: artifact-name regexes and is_serial_stamp reject a trailing newline and non-ASCII digits"
+else
+  check fail "RM7: a regex accepts a trailing newline or a Unicode digit: $(cat "$FRM/re-out.txt")"
+fi
 
 # H1: jobs=2 on the END row only must not count — the parse reads the START row.
 rm_leg "$FRM/endonly" suite-timings-scripts-0 $'\tjobs=1' $'\tjobs=2'
@@ -2502,13 +2547,13 @@ def jobs(rid, light_bad=None, heavy_bad=None, page2_bad=False):
         return
     json.dump({"total_count": len(js), "jobs": js}, open(f"{root}/jobs-{rid}-p1.json", "w"))
 
-def arts(rid, n_light=N_LIGHT, expire_one=False):
+def arts(rid, n_light=N_LIGHT, expire_one=False, w2_leg=None):
     a = []
     for k in range(n_light):
         aid = rid * 100 + k
         a.append({"id": aid, "name": f"suite-timings-scripts-{k}",
                   "expired": bool(expire_one and k == 3)})
-        leg_zip(aid, k)
+        leg_zip(aid, k, stamp=("\tjobs=2" if k == w2_leg else "\tjobs=1"))
     for k in range(N_HEAVY):
         a.append({"id": rid * 100 + 50 + k, "name": f"suite-timings-scripts-heavy-{k}"})
     a.append({"id": rid * 100 + 90, "name": "monitor-leg-scripts-0"})
@@ -2521,6 +2566,8 @@ jobs(6002, light_bad="cancelled"); arts(6002)
 jobs(6004); arts(6004, n_light=N_LIGHT - 1)
 jobs(6005, page2_bad=True); arts(6005)
 jobs(6007); arts(6007, expire_one=True)
+# monitor run 5002: qualifies, but one light leg is stamped jobs=2.
+jobs(5002); arts(5002, w2_leg=4)
 # ci.yml merge_group run 7001: one light artifact stamped jobs=2.
 json.dump({"total_count": 1, "artifacts": [{"id": 700100, "name": "suite-timings-scripts-0"}]},
           open(f"{root}/arts-7001.json", "w"))
@@ -2594,6 +2641,43 @@ for _rm_mode in runs run; do
     check fail "RM4: --$_rm_mode refusal missing or not actionable: $(cat "$FRM/f-$_rm_mode-err.txt")"
   fi
 done
+# RM-R3: --run 7001 — --run wins over --workflow, so the rerun must DROP --run
+# (adding --workflow alone would re-fetch run 7001 and loop).
+_rm_rr="$(grep '^rerun: ' "$FRM/f-run-err.txt")"
+if grep -qF 'run(s) 7001 are not serial, and --run wins over --workflow' "$FRM/f-run-err.txt" \
+   && [[ "$_rm_rr" != *"--run "* && "$_rm_rr" == *" --workflow main-health-monitor.yml"* \
+         && "$_rm_rr" == *" --write"* ]]; then
+  check pass "RM-R3: --run refusal names run 7001 and the rerun drops --run for --workflow main-health-monitor.yml"
+else
+  check fail "RM-R3: --run remedy loops or is not a command: $(cat "$FRM/f-run-err.txt")"
+fi
+# RM-R4: ci.yml --runs — the rerun keeps --runs 1 and points at the monitor.
+_rm_rr="$(grep '^rerun: ' "$FRM/f-runs-err.txt")"
+if grep -qF 'the ci.yml window is not serial' "$FRM/f-runs-err.txt" \
+   && [[ "$_rm_rr" == *" --runs 1 "* && "$_rm_rr" == *" --workflow main-health-monitor.yml"* ]]; then
+  check pass "RM-R4: ci.yml --runs refusal reruns with --runs 1 --workflow main-health-monitor.yml"
+else
+  check fail "RM-R4: ci.yml --runs remedy/rerun wrong: $(cat "$FRM/f-runs-err.txt")"
+fi
+# RM-R5: the monitor window itself non-serial — no flag fix: the remedy says so,
+# gives the exact dispatch command, and the rerun is the same argv.
+printf '%s\n' "$MON_ARGV" > "$FRM/expect_argv"
+printf '5002\n' > "$FRM/run_ids"
+printf 'SENTINEL\n' > "$FRM/mb-durations.tsv"
+if rm_mon mb --workflow main-health-monitor.yml --runs 1 --write; then
+  check fail "RM-R5: a non-serial monitor window was priced"
+else
+  _rm_rr="$(grep '^rerun (once a fresh serial run completes): ' "$FRM/mb-err.txt")"
+  if grep -q "^$REFUSE_PREFIX" "$FRM/mb-err.txt" && grep -qF 'run 5002' "$FRM/mb-err.txt" \
+     && grep -qF 'no flag fixes this' "$FRM/mb-err.txt" \
+     && grep -qxF 'trigger: gh workflow run main-health-monitor.yml --ref main -f dry_run=true' "$FRM/mb-err.txt" \
+     && [[ "$_rm_rr" == *" --workflow main-health-monitor.yml --runs 1 --write"* ]] \
+     && [[ "$(cat "$FRM/mb-durations.tsv")" == SENTINEL && ! -e "$FRM/mb-manifest.tsv" ]]; then
+    check pass "RM-R5: a non-serial monitor window refuses with no flag remedy, the dispatch command and an unchanged rerun"
+  else
+    check fail "RM-R5: monitor-source remedy wrong: $(cat "$FRM/mb-err.txt")"
+  fi
+fi
 
 # Importable seam: the precondition probe (Guard 3) imports regen via
 # importlib — the import must have no side effects and expose the one
@@ -2696,7 +2780,7 @@ fi
 # --- ASSERTION FLOOR (ADR-193) -------------------------------------------------------------
 # printf + exit, NEVER through fail(). MIN_CASES sits on the line directly above its
 # `if` so guard-vacuity-floor's backward slice-widening binds it.
-MIN_CASES=200
+MIN_CASES=208
 if [[ "$cases" -lt "$MIN_CASES" ]]; then
   printf '[FATAL] anti-vacuity floor: only %d check(s) ran, expected >= %d. The suite did not run to completion.\n' "$cases" "$MIN_CASES" >&2
   exit 1

@@ -69,11 +69,17 @@ come only from runs where suites ran one at a time.
   no workflow set `SOLEUR_TEST_JOBS` before this amendment.
 - **Regen refuses a non-serial price window.** `--write` and
   `--durations-out` exit before opening any output when any timing file in
-  the window is not `jobs=1`. A malformed stamp (`jobs=`, non-integer, `0`)
-  counts as not serial. The check sits in `merge_tsv`, which every file
-  passes through from both the fetch path and `--timings-dir`. The message
-  starts `refusing to price from a non-serial window:` and names each
-  offending run or dir. `--drift-report` never refuses: it reports.
+  the window is not `jobs=1`. A malformed stamp (`jobs=`, non-integer, `0`,
+  a non-ASCII digit) counts as not serial. The stamp is parsed in
+  `merge_tsv`, which every file passes through from both the fetch path and
+  `--timings-dir`. The single refusal is `refuse_non_serial`, which `main()`
+  runs over the window's collected stamps before any output opens. A new
+  window-loading source must append to `stamps` and set `window_source`, or
+  it is unguarded. The stderr line starts `ERROR: refusing to price from a
+  non-serial window:`, names each offending run or dir, and gives a remedy
+  for its input mode (`--timings-dir`, `--run`, the ci.yml window, or the
+  monitor window itself) plus a full `rerun:` command. `--drift-report`
+  never refuses: it reports.
 - **Every window-loading mode prints `RUN_MODE <group> jobs=<widths>
   source=<ci.yml|main-health-monitor.yml|timings-dir> files=<n>`**, so a
   reader can see which population a number came from.

@@ -209,8 +209,11 @@ done
 #     must-PASS one. The repo:index body is built so this file's own source carries no repo:index signal.
 _S6_REPO_INDEX_LINE="# git -C \"\$""REPO_ROOT\" status --porcelain  (comment-only: still derives repo:index)"
 s6_fx_n=0
-s6_fixture() {  # <want: pass|fail> <name> <body> <reason>
-  local want="$1" name="$2" body="$3" reason="$4" f got
+# A refused fixture names the rule that must refuse it (<class>), and each body is built so that rule is the ONLY one
+# that can: lock-masking carries a code-line test-all.sh AND the repo:index line with a reason naming repo:index, so
+# deleting the lock branch admits it; deleting the redundant branch leaves reason-names-no-raw-token, the wrong class.
+s6_fixture() {  # <want: pass|fail> <name> <body> <reason> [<class>: redundant|lock-masking|reason-names-no-raw-token]
+  local want="$1" name="$2" body="$3" reason="$4" class="${5:-}" f got
   f="$_LANE_FX_DIR/s6-$name.sh"
   printf '%s\n' "$body" > "$f"
   got="$(lane_declare "s6fx/$name" "" "$reason"; s6_check "s6fx/$name" "" "$reason" "$f")"
@@ -219,14 +222,17 @@ s6_fixture() {  # <want: pass|fail> <name> <body> <reason>
     empty_mask_bad+=("fixture $name must PASS, got: $got")
   elif [[ "$want" == fail && -z "$got" ]]; then
     empty_mask_bad+=("fixture $name must FAIL, the check admitted it")
+  elif [[ "$want" == fail && "$got" != "s6fx/$name:$class("* ]]; then
+    empty_mask_bad+=("fixture $name must be refused by $class, got: $got")
   fi
 }
 s6_fixture pass comment-repo-index "$_S6_REPO_INDEX_LINE"                 "clears the repo:index comment false positive"
-s6_fixture fail redundant          'echo independent'                     "clears the repo:index comment false positive"
+s6_fixture fail redundant          'echo independent'                     "clears the repo:index comment false positive" redundant
 # shellcheck disable=SC2016  # a literal fixture body: $REPO_ROOT must stay unexpanded
-s6_fixture fail lock-masking       'bash "$REPO_ROOT/scripts/test-all.sh" --enumerate' "clears the repo:index comment false positive"
-s6_fixture fail reasonless         "$_S6_REPO_INDEX_LINE"                 "harmless read-only suite"
-s6_fixture fail wrong-token        "$_S6_REPO_INDEX_LINE"                 "clears the cpu:pool comment false positive"
+s6_fixture fail lock-masking       'bash "$REPO_ROOT/scripts/test-all.sh" --enumerate'$'\n'"$_S6_REPO_INDEX_LINE" \
+  "clears the repo:index comment false positive" lock-masking
+s6_fixture fail reasonless         "$_S6_REPO_INDEX_LINE"                 "harmless read-only suite" reason-names-no-raw-token
+s6_fixture fail wrong-token        "$_S6_REPO_INDEX_LINE"                 "clears the cpu:pool comment false positive" reason-names-no-raw-token
 (( s6_fx_n == 5 )) || empty_mask_bad+=("section 6 checked $s6_fx_n fixtures, expected 5")
 if (( ${#empty_mask_bad[@]} == 0 )); then
   pass "empty-token overrides clear only a named non-lock false positive (real table + 5 fixtures: 1 admitted, 4 rejected)"
@@ -318,9 +324,13 @@ printf '#!/usr/bin/env bash\n# drives test-all.sh below\ntest-all.sh --enumerate
   printf '#!/usr/bin/env bash\nbash scripts/test-all.sh --enumerate\n'
   awk 'BEGIN { for (i = 0; i < 16384; i++) print ": filler line padding the body past any pipe buffer ......" }'
 } > "$_S8_DIR/large.sh"
-s8_row() {  # <want: none|lock> <fixture>
-  local want="$1" fx="$2" got
-  got="$(set -o pipefail; _lane_derive bash "$_S8_DIR/$fx")"
+# invalid-utf8.sh: a raw 0xff byte ahead of the code-line mention. Its row derives under LC_ALL=C.UTF-8, where `.*`
+# cannot cross an invalid byte, so a predicate that drops its own LC_ALL=C loses the lock and this row goes red
+# (#14252 S5). On a host without C.UTF-8 the locale falls back to C and the row only checks the plain lock.
+printf '#!/usr/bin/env bash\necho "\xff" ; bash scripts/test-all.sh --enumerate\n'  > "$_S8_DIR/invalid-utf8.sh"
+s8_row() {  # <want: none|lock> <fixture> [<LC_ALL for the derivation>]
+  local want="$1" fx="$2" loc="${3:-}" got
+  got="$(set -o pipefail; [[ -z "$loc" ]] || export LC_ALL="$loc"; _lane_derive bash "$_S8_DIR/$fx")"
   s8_n=$((s8_n + 1))
   if [[ "$want" == none && -n "$got" ]] || { [[ "$want" == lock ]] && [[ " $got " != *" lock:test-all "* ]]; }; then
     printf '  8 row wrong: fixture=%s want=%s got=[%s]\n' "$fx" "$want" "$got"
@@ -334,12 +344,13 @@ s8_row lock code.sh
 s8_row lock trailing.sh
 s8_row lock mixed.sh
 s8_row lock large.sh
-if (( s8_n != 7 )); then
-  printf '  8 checked %s fixtures, expected 7\n' "$s8_n"
+s8_row lock invalid-utf8.sh C.UTF-8
+if (( s8_n != 8 )); then
+  printf '  8 checked %s fixtures, expected 8\n' "$s8_n"
   s8_ok=0
 fi
 if (( s8_ok == 1 )); then
-  pass "full-line comment mentions of test-all.sh derive no lock; code, trailing-comment, mixed and 1 MiB bodies keep lock:test-all (7 fixtures)"
+  pass "full-line comment mentions of test-all.sh derive no lock; code, trailing-comment, mixed, 1 MiB and invalid-UTF-8 bodies keep lock:test-all (8 fixtures)"
 else
   fail "comment-only lock:test-all contract violated"
 fi

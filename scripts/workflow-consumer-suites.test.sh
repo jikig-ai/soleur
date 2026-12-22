@@ -779,6 +779,16 @@ if want S38e; then pool_repo s38e; pstub c1 census token 40000
     && has 'WORKFLOW_CONSUMERS assign worker=0 ms=40000 suites=tests/c1.test.sh' || v=1
   (( v == 0 )) || OUT="--- census-check:"$'\n'"$o1"$'\n'"--- run (rc=$RC):"$'\n'"$OUT"
   row "S38e a tie between worker 0 and the least-loaded free worker goes to the free worker (c1 40000 vs w1 40000): f4 joins f1 on worker 1, worker 0 holds only c1" $v; fi
+# S38f (#14252 P-W1-HEADROOM): census chain rows are placed before free rows whatever their selection order. At J=2
+# with free fa(10000), free fb(10000), chain cc(100000) in that order, selection-order W1 put fb on the empty worker 0
+# and cc on top of it (wall 110000); chain-first gives wall 100000.
+if want S38f; then pool_repo s38f
+  pstub fa census free 10000; pstub fb census free 10000; pstub cc census token 100000; pool_commit
+  psel s38f --base main --run --jobs 2
+  [[ "$RC" == 0 ]] && has 'WORKFLOW_CONSUMERS assign worker=0 ms=100000 suites=tests/cc.test.sh' \
+    && has 'WORKFLOW_CONSUMERS assign worker=1 ms=20000 suites=tests/fa.test.sh,tests/fb.test.sh' \
+    && grep -qE '^WORKFLOW_CONSUMERS pool jobs=2 chain=1 free=2 star=0 ' <<<"$OUT"
+  row "S38f J=2 free fa, free fb, chain cc (selection order): chain-first placement keeps worker 0 to cc alone (100000) and both free rows on worker 1 (20000), so the wall is 100000, not 110000" $?; fi
 # S40 (Guard 4): 3 token-free stubs and 1 token stub record `<pid> <token>` and sleep. The kill fires on an EVENT (all
 # pid files present), as the lane's own group kill: GNU timeout reads SIGALRM as its own expiry.
 s40_fixture() {
@@ -1036,11 +1046,11 @@ fi
 
 # FLOOR is the measured full-run count (named rows plus mutation rows: 88 with M34b, 90 with S15n and M35, 92 with S15o
 # and M36, 94 with S15p and M37; TD-E6; 132 with #14136's initial 20 pool rows + 18 PM rows; 137 after review fixes
-# adding S38c, S42c, M13p, PM3b, PM11b; 141 with #14252 W1's S38d, S38e, PM20, PM21). A one-row
+# adding S38c, S42c, M13p, PM3b, PM11b; 141 with #14252 W1's S38d, S38e, PM20, PM21; 142 with S38f). A one-row
 # (WCS_ONLY) run ends here by design and scores on its label. The two
 # assignments above the `if` stay plain (no `;`, no command substitution) so guard-vacuity-floor can build its mutant.
 TOTAL=$((PASSES + FAILS))
-FLOOR=141
+FLOOR=142
 if (( TOTAL < FLOOR )) && [[ -z "${WCS_ONLY:-}" ]]; then
   printf '[FATAL] only %d assertions ran (floor %d)\n' "$TOTAL" "$FLOOR" >&2; exit 1
 fi

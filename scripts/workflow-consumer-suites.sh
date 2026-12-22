@@ -376,15 +376,33 @@ row_class() {
 # stays <= CENSUS_WALL_MS (including AP_STARMS), else it is cost-dropped and the walk goes on (R1). Sets AP_WORKER[<f>]
 # (a worker index or `star`), AP_CLASS[<f>] (row_class's verdict, which the pool line counts by), AP_LOAD[k], AP_STAR,
 # AP_STARMS, AP_COSTDROP and AP_WALL (largest worker + the star sum).
+# Placement order (#14252 P-W1-HEADROOM): within the census prefix, chain rows go first (given order), then free rows
+# by cost descending (LPT), then star rows (given order); ties keep the given order, so the result is deterministic.
+# Chain-first stops free rows landing on an empty worker 0 before a later chain row stacks on them (J=2: free 10, free
+# 10, chain 100 is wall 100, not 110). The named suffix keeps the cap's take order: R1 admits in that order.
 declare -A AP_WORKER=() AP_CLASS=()
 AP_LOAD=() AP_STAR=() AP_COSTDROP=() AP_STARMS=0 AP_WALL=0
 assign_pool() {
-  local J="$1" nc="$2" i=0 j k f c cur mx
+  local J="$1" nc="$2" i=0 j k f c cur mx rank pre=() order=()
+  local -A pcls=() pms=()
   shift 2
   AP_WORKER=() AP_CLASS=() AP_LOAD=() AP_STAR=() AP_COSTDROP=() AP_STARMS=0 AP_WALL=0
   for (( k = 0; k < J; k++ )); do AP_LOAD[k]=0; done
   for f in "$@"; do
-    row_class "$f"; row_cost_ms "$f"; c=$ROW_MS; AP_CLASS[$f]=$ROW_CLASS
+    (( i < nc )) || break
+    row_class "$f"; row_cost_ms "$f"; pcls[$f]=$ROW_CLASS pms[$f]=$ROW_MS
+    case "$ROW_CLASS" in chain) rank="0"$'\t'"0" ;; free) rank="1"$'\t'"$ROW_MS" ;; *) rank="2"$'\t'"0" ;; esac
+    pre+=("$rank"$'\t'"$i"$'\t'"$f"); i=$((i + 1))
+  done
+  if (( ${#pre[@]} )); then
+    mapfile -t order < <(printf '%s\n' "${pre[@]}" | LC_ALL=C sort -t $'\t' -k1,1n -k2,2nr -k3,3n | cut -f4-)
+  fi
+  order+=("${@:i+1}")
+  i=0
+  for f in ${order[@]+"${order[@]}"}; do
+    if [[ -n "${pcls[$f]:-}" ]]; then ROW_CLASS=${pcls[$f]} c=${pms[$f]}
+    else row_class "$f"; row_cost_ms "$f"; c=$ROW_MS; fi
+    AP_CLASS[$f]=$ROW_CLASS
     if [[ "$ROW_CLASS" == star ]]; then k=star
     elif [[ "$ROW_CLASS" == chain ]]; then k=0
     else k=1; for (( j = 2; j < J; j++ )); do (( AP_LOAD[j] < AP_LOAD[k] )) && k=$j; done

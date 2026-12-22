@@ -8,8 +8,10 @@
 # label sets agree except labels whose registration differs between the two
 # windows' newest head SHAs (S4), and regen's own drift_violations passes in
 # BOTH directions. Exit classes: 2 NOT YET (short window, artifacts expired
-# mid-sweep), 1 disagree, 3 CANNOT ESTABLISH (gh/API, download, non-zero regen,
-# internal deadline, non-serial merge_group window), 78 xtrace refusal.
+# mid-sweep, no GH_TOKEN), 1 disagree, 3 CANNOT ESTABLISH (gh/python3 not on
+# PATH, gh/API incl. a non-JSON body, download, non-zero regen, internal
+# deadline, any uncaught exception, non-serial merge_group window), 78 xtrace
+# refusal.
 #
 # STUB (H1). `gh` is a fixture-backed stub on PATH that answers ONLY the exact
 # argv the probe and regen's imported qualification may issue, and checks that
@@ -36,8 +38,13 @@ REGEN="$ROOT/scripts/regenerate-shard-manifest.py"
 
 fails=0
 passes=0
+cases=0
 pass() { printf '  PASS: %s\n' "$1"; passes=$((passes + 1)); }
 fail() { printf '  FAIL: %s\n' "$1" >&2; fails=$((fails + 1)); }
+# The case counter moves at the CALL site (check, or on entry to expect), never
+# inside a verdict helper — so passes+fails vs cases can diverge, and the
+# accounting check + floor at the tail are real constraints (ADR-193).
+check() { cases=$((cases + 1)); "$@"; }
 
 PYC_BEFORE=0; [ -e "$ROOT/scripts/__pycache__" ] && PYC_BEFORE=1
 # Canonical fixture-dir guard (byte-identical to the tracked copies; P1a pins them).
@@ -90,8 +97,10 @@ unexpected() {
   echo "gh-stub: unexpected argv: $1" >&2
   exit 64
 }
-serve() { # <fixture> — a sibling <fixture>.fail injects an HTTP 500
+serve() { # <fixture> — a sibling <fixture>.fail injects an HTTP 500;
+  # <fixture>.html a non-JSON body with gh exiting 0 (an HTML 502 page)
   if [ -f "$1.fail" ]; then echo "HTTP 500: Internal Server Error (stub)" >&2; exit 1; fi
+  if [ -f "$1.html" ]; then echo "<html><body>502 Bad Gateway (stub)</body></html>"; exit 0; fi
   [ -f "$1" ] || { printf 'STUB-MISSING: %s\n' "$1" >> "$FX/calls.log"; exit 64; }
   cat "$1"
 }
@@ -238,6 +247,7 @@ run_probe() {
 # no argv outside its contract.
 expect() {
   local label="$1" want="$2" stream="$3" needle="$4" p="${5:-$PROBE}" rc
+  cases=$((cases + 1))
   rc="$(run_probe "$p")"
   if [ "$rc" != "$want" ]; then
     fail "$label: rc=$rc, want $want — out: $(tail -3 "$FX/out.log" | tr '\n' '|') err: $(tail -4 "$FX/err.log" | tr '\n' '|')"
@@ -254,10 +264,27 @@ echo "=== serial-source-ready-14252 guard (N=$N light legs) ==="
 
 # --- Preconditions -------------------------------------------------------------
 setup; assert_fixture_dir "$FX"; mk_healthy
-rc="$(PATH="$FX/bin:$PATH" bash "$PROBE" >/dev/null 2>&1; echo $?)"
-if [ "$rc" = 2 ]; then pass "no GH_TOKEN -> NOT YET (rc=2)"; else fail "no GH_TOKEN: rc=$rc want 2"; fi
+rc="$(env -u GH_TOKEN PATH="$FX/bin:$PATH" bash "$PROBE" >/dev/null 2>&1; echo $?)"
+if [ "$rc" = 2 ]; then check pass "no GH_TOKEN -> NOT YET (rc=2)"; else check fail "no GH_TOKEN: rc=$rc want 2"; fi
 rc="$(PATH="$FX/bin:$PATH" GH_TOKEN=fake bash -x "$PROBE" >/dev/null 2>&1; echo $?)"
-if [ "$rc" = 78 ]; then pass "xtrace with a live GH_TOKEN -> refused (rc=78)"; else fail "xtrace: rc=$rc want 78"; fi
+if [ "$rc" = 78 ]; then check pass "xtrace with a live GH_TOKEN -> refused (rc=78)"; else check fail "xtrace: rc=$rc want 78"; fi
+
+# A missing gh or python3 is a broken environment: CANNOT ESTABLISH (3), never
+# NOT YET (2) — waiting does not fix it. PATH holds only what the probe runs
+# before the check (dirname, plus the other binary), under a scrubbed env.
+BASH_BIN="$(command -v bash)"
+mkdir -p "$FX/nogh" "$FX/nopy"
+ln -s "$(command -v dirname)" "$FX/nogh/dirname"; ln -s "$(command -v python3)" "$FX/nogh/python3"
+ln -s "$(command -v dirname)" "$FX/nopy/dirname"; ln -s "$FX/bin/gh" "$FX/nopy/gh"
+for _ssr_t in gh python3; do
+  _ssr_d="$FX/nogh"; [ "$_ssr_t" = python3 ] && _ssr_d="$FX/nopy"
+  rc="$(env -i PATH="$_ssr_d" HOME="$FX" FX="$FX" GH_TOKEN=fake "$BASH_BIN" "$PROBE" >"$FX/out.log" 2>"$FX/err.log"; echo $?)"
+  if [ "$rc" = 3 ] && grep -qF "CANNOT ESTABLISH (env): $_ssr_t not on PATH" "$FX/err.log"; then
+    check pass "$_ssr_t not on PATH -> CANNOT ESTABLISH (env) (rc=3)"
+  else
+    check fail "$_ssr_t not on PATH: rc=$rc want 3 — $(tr '\n' '|' < "$FX/err.log")"
+  fi
+done
 
 # --- H1: the stub asserts its argv ----------------------------------------------
 setup; assert_fixture_dir "$FX"; mk_healthy
@@ -268,9 +295,9 @@ rc2="$(PATH="$FX/bin:$PATH" gh run list --workflow main-health-monitor.yml --bra
       --event workflow_dispatch --status completed -L 20 --json databaseId --jq '.[].databaseId' \
       >/dev/null 2>&1; echo $?)"
 if [ "$rc" = 64 ] && [ "$rc2" = 64 ] && [ "$(grep -c '^STUB-UNEXPECTED' "$FX/calls.log")" = 2 ]; then
-  pass "H1: stub refuses a --status success monitor list and a GH_REPO-less list (64, logged)"
+  check pass "H1: stub refuses a --status success monitor list and a GH_REPO-less list (64, logged)"
 else
-  fail "H1: stub accepted a wrong argv (rc=$rc rc2=$rc2) — a canned stub would keep rows vacuously green"
+  check fail "H1: stub accepted a wrong argv (rc=$rc rc2=$rc2) — a canned stub would keep rows vacuously green"
 fi
 
 # --- PASS: both windows full and agreeing ----------------------------------------
@@ -278,11 +305,11 @@ setup; assert_fixture_dir "$FX"; mk_healthy
 expect "both windows full, identical, same head -> PASS" 0 out "PASS:"
 ids_ok=1
 for i in "${M_IDS[@]}" "${G_IDS[@]}"; do grep -q "\b$i\b" "$FX/out.log" || ids_ok=0; done
-if [ "$ids_ok" = 1 ]; then pass "PASS output carries all 10 run ids (both windows)"
-else fail "PASS output lacks a window run id: $(tr '\n' '|' < "$FX/out.log")"; fi
+if [ "$ids_ok" = 1 ]; then check pass "PASS output carries all 10 run ids (both windows)"
+else check fail "PASS output lacks a window run id: $(tr '\n' '|' < "$FX/out.log")"; fi
 if grep -q -- '--status completed' "$FX/calls.log" && grep -q -- '--event merge_group --status success' "$FX/calls.log"; then
-  pass "both windows were selected through regen's qualification argv"
-else fail "qualification argv missing from calls.log"; fi
+  check pass "both windows were selected through regen's qualification argv"
+else check fail "qualification argv missing from calls.log"; fi
 
 # --- Row 1: empty monitor window -> NOT YET --------------------------------------
 setup; assert_fixture_dir "$FX"; mk_healthy; : > "$FX/runs-monitor.txt"
@@ -312,8 +339,8 @@ mk_enum "$SHA_B" "$FX/reg.txt"           # different head, same registration
 head -n 10 "$FX/prof.tsv" > "$FX/short.tsv"
 mk_window monitor "$SHA_B" "$FX/short.tsv" - 5
 expect "row 4: monitor window missing 2 labels (registration unchanged) -> FAIL" 1 err "fx/suite-11"
-if grep -qF "fx/suite-12" "$FX/err.log"; then pass "row 4: both missing labels are named"
-else fail "row 4: fx/suite-12 not named: $(tr '\n' '|' < "$FX/err.log")"; fi
+if grep -qF "fx/suite-12" "$FX/err.log"; then check pass "row 4: both missing labels are named"
+else check fail "row 4: fx/suite-12 not named: $(tr '\n' '|' < "$FX/err.log")"; fi
 
 # --- H2: a label added between the two heads is listed and does not fail -----------
 setup; assert_fixture_dir "$FX"; mk_healthy
@@ -322,9 +349,9 @@ mk_profile "$FX/prof13.tsv" 100000 13
 mk_window ci "$SHA_B" "$FX/prof13.tsv" 1 5
 expect "H2: label registered only at merge_group head -> PASS, listed" 0 out "fx/suite-13"
 if grep -qx "$SHA_A" "$FX/enum.log" && grep -qx "$SHA_B" "$FX/enum.log"; then
-  pass "H2: the enumerate seam ran at both windows' newest head SHAs"
+  check pass "H2: the enumerate seam ran at both windows' newest head SHAs"
 else
-  fail "H2: enumerate seam calls: $(tr '\n' ' ' < "$FX/enum.log")"
+  check fail "H2: enumerate seam calls: $(tr '\n' ' ' < "$FX/enum.log")"
 fi
 
 # --- Row 5: gh API failure inside regen's qualification -> CANNOT ESTABLISH --------
@@ -332,6 +359,29 @@ setup; assert_fixture_dir "$FX"; mk_healthy; : > "$FX/jobs-7003.json.fail"
 expect "row 5: jobs API 500 during qualification -> CANNOT ESTABLISH" 3 err "CANNOT ESTABLISH (gh/API failure)"
 setup; assert_fixture_dir "$FX"; mk_healthy; : > "$FX/art-800203.zip.fail"
 expect "row 5b: artifact download 500 -> CANNOT ESTABLISH" 3 err "CANNOT ESTABLISH (download failure)"
+
+# --- Row 5c: gh exits 0 with a non-JSON body (an HTML 502 page) -> CANNOT ESTABLISH --
+# json.loads raises ValueError, not regen's SystemExit: it must not escape as
+# Python's exit 1 (= FAIL, "windows disagree") with a traceback.
+setup; assert_fixture_dir "$FX"; mk_healthy; : > "$FX/jobs-7003.json.html"
+expect "row 5c: non-JSON gh body with rc 0 -> CANNOT ESTABLISH" 3 err "raised JSONDecodeError"
+if grep -q 'Traceback' "$FX/err.log"; then
+  check fail "row 5c: a Python traceback reached stderr: $(grep -m1 -A2 Traceback "$FX/err.log" | tr '\n' '|')"
+else
+  check pass "row 5c: no Python traceback on stderr"
+fi
+
+# --- Row 5d: an exception outside api() -> exit 3 via the excepthook ----------------
+# The deciding pass re-lists run 7003 (listing 2) and reads an artifact id that
+# is not an integer: int() raises ValueError in the probe's own code.
+setup; assert_fixture_dir "$FX"; mk_healthy
+python3 -I -B - "$FX/arts-7003.json" <<'PY'
+import json, sys
+p = sys.argv[1]; d = json.load(open(p))
+d["artifacts"][0]["id"] = "not-an-int"
+json.dump(d, open(p + ".2", "w"))
+PY
+expect "row 5d: uncaught ValueError in the probe -> CANNOT ESTABLISH (internal error)" 3 err "CANNOT ESTABLISH (internal error): uncaught ValueError"
 
 # --- Row 6: a non-zero regen exit is never a verdict --------------------------------
 setup; assert_fixture_dir "$FX"; mk_healthy
@@ -345,7 +395,7 @@ PY
 if grep -q "injected regen failure" "$TR"; then
   expect "row 6: stub regen exiting 2 -> CANNOT ESTABLISH, not FAIL" 3 err "CANNOT ESTABLISH (regen exited 2" "$T"
 else
-  fail "row 6: regen stub injection did not land"
+  check fail "row 6: regen stub injection did not land"
 fi
 setup; assert_fixture_dir "$FX"; mk_healthy
 python3 -I -B - "$FX/art-700105.zip" <<'PY'
@@ -370,7 +420,7 @@ sed -i 's/^DRIFT_SUITE_FACTOR = 1\.5$/DRIFT_SUITE_FACTOR = 3.0/' "$TR"
 if grep -q '^DRIFT_SUITE_FACTOR = 3\.0$' "$TR"; then
   expect "row 7b: same windows, copied regen with DRIFT_SUITE_FACTOR=3.0 -> PASS (verdict flips)" 0 out "PASS:" "$T"
 else
-  fail "row 7b: DRIFT_SUITE_FACTOR edit did not land in the copied regen"
+  check fail "row 7b: DRIFT_SUITE_FACTOR edit did not land in the copied regen"
 fi
 
 # --- Row 8: the internal deadline bounds the deciding pass --------------------------
@@ -394,12 +444,25 @@ expect "row 10: jobs=2 merge_group window -> CANNOT ESTABLISH" 3 err "merge_grou
 
 # --- Hygiene: importing regen leaves no bytecode cache --------------------------------
 if [ "$PYC_BEFORE" = 0 ] && [ -e "$ROOT/scripts/__pycache__" ]; then
-  fail "a bytecode cache appeared under scripts/__pycache__ (importlib without dont_write_bytecode)"
+  check fail "a bytecode cache appeared under scripts/__pycache__ (importlib without dont_write_bytecode)"
 else
-  pass "no bytecode cache written under scripts/ by the probe's regen import"
+  check pass "no bytecode cache written under scripts/ by the probe's regen import"
+fi
+
+# --- Accounting + ASSERTION FLOOR (ADR-193) ---------------------------------------
+# printf + exit, NEVER through fail(): a neutered fail(), an early exit 0 or a
+# deleted block of rows cannot keep the suite green.
+if [ "$((passes + fails))" -ne "$cases" ]; then
+  printf '[FATAL] accounting: passes+fails=%d but cases=%d — a verdict was counted or discarded without its pair.\n' "$((passes + fails))" "$cases" >&2
+  exit 1
+fi
+MIN_CASES=30
+if [ "$cases" -lt "$MIN_CASES" ]; then
+  printf '[FATAL] anti-vacuity floor: only %d check(s) ran, expected >= %d. The suite did not run to completion.\n' "$cases" "$MIN_CASES" >&2
+  exit 1
 fi
 
 echo ""
-echo "serial-source-ready-14252.test.sh: $((passes + fails)) checks, $passes passed, $fails failed"
+echo "serial-source-ready-14252.test.sh: $cases checks, $passes passed, $fails failed"
 [ "$fails" -eq 0 ] || exit 1
 echo "All tests passed"

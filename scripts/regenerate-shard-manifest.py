@@ -112,6 +112,7 @@ import io
 import json
 import os
 import re
+import shlex
 import string
 import subprocess
 import sys
@@ -179,19 +180,21 @@ PRICE_DRIFT_MIN_TIMED = 3
 
 # Artifact name patterns, one per group and mutually exclusive: the heavy job's
 # artifacts carry a `-heavy-` infix the light pattern cannot match, and vice versa.
-LIGHT_ARTIFACT = re.compile(r"^suite-timings-scripts-\d+$")
-HEAVY_ARTIFACT = re.compile(r"^suite-timings-scripts-heavy-\d+$")
-INFRA_ARTIFACT = re.compile(r"^suite-timings-infra-\d+$")
+# ASCII `[0-9]` (a str pattern's `\d` matches any Unicode digit) and `\Z`
+# (`$` also matches before a trailing newline) — the names fail closed.
+LIGHT_ARTIFACT = re.compile(r"^suite-timings-scripts-[0-9]+\Z")
+HEAVY_ARTIFACT = re.compile(r"^suite-timings-scripts-heavy-[0-9]+\Z")
+INFRA_ARTIFACT = re.compile(r"^suite-timings-infra-[0-9]+\Z")
 # Union of every group's artifact-name family — used only to recognise "this
 # dir IS a CI-artifact layout" (vs a local dir of arbitrary names like leg1/),
 # so a foreign group's artifact can never launder into a group's sample via
 # the arbitrary-name fallback in fetch_timings_from_dir.
 # scripts/watch-shard-balance-11564.sh mirrors the scripts|scripts-heavy half
 # of this predicate (ARTIFACT_NAME_RE) for its artifact-bearing check — keep
-# the two copies in lockstep: the \d+$ anchor is load-bearing, a non-digit
+# the two copies in lockstep: the [0-9]+ end anchor is load-bearing, a non-digit
 # suffix is not artifact-shaped.
 ANY_ARTIFACT = re.compile(
-    r"^suite-timings-(scripts|scripts-heavy|infra)-\d+$")
+    r"^suite-timings-(scripts|scripts-heavy|infra)-[0-9]+\Z")
 
 
 def die(msg):
@@ -329,9 +332,11 @@ def qualifying_runs(workflow, group, n):
     ci.yml's matrix count; the monitor's matrix must declare the same.
     Scans up to max(4*N, 20) candidates; each skip prints a WARN naming the
     run and reason on stderr. Returns [] when nothing qualifies (the caller
-    decides what a short window means). Any gh/API failure dies via die():
+    decides what a short window means). A gh failure dies via die():
     `ERROR: ...` on stderr and SystemExit(2) — an importer must catch
-    SystemExit to tell an API failure from a short window."""
+    SystemExit to tell an API failure from a short window. A malformed
+    response that gh served with exit 0 (a non-JSON body, a missing field)
+    raises ValueError/KeyError instead — catch those too."""
     if workflow not in WORKFLOW_ALLOWLIST:
         die(f"qualifying_runs: workflow {workflow!r} is not an allowed price "
             f"source (allowed: {', '.join(WORKFLOW_ALLOWLIST)})")
@@ -565,7 +570,7 @@ def merge_tsv(fh, merged, source):
             continue
         if verdict.startswith("skip=") or verdict in ("FAIL", "KILLED", "TRIPWIRE"):
             continue
-        if not re.fullmatch(r"\d+", ms_s or ""):
+        if not re.fullmatch(r"[0-9]+", ms_s or ""):
             die(f"{source}:{lineno}: bad ms field in {line!r}")
         ms = int(ms_s)
         if label in merged:
@@ -578,8 +583,15 @@ def merge_tsv(fh, merged, source):
 
 def is_serial_stamp(v):
     """True only for a well-formed jobs=1 stamp value: a positive integer equal
-    to 1. Empty, non-integer and 0 are malformed — never serial (fail closed)."""
-    return bool(re.fullmatch(r"\d+", v)) and int(v) == 1
+    to 1. Empty, non-integer, 0 and non-ASCII digits (`jobs=١`) are malformed
+    — never serial (fail closed)."""
+    return _is_ascii_int(v) and int(v) == 1
+
+
+def _is_ascii_int(v):
+    """ASCII digits only: a str pattern's `\\d` matches any Unicode decimal digit
+    and int() accepts them, so `jobs=١` would otherwise read as jobs=1."""
+    return bool(re.fullmatch(r"[0-9]+", v))
 
 
 def _stamp_display(v):
@@ -591,33 +603,109 @@ def run_mode_line(group, stamps, source):
     over a window's (where, stamp) pairs; integers sort numerically, malformed
     values after them. `jobs=none` for a zero-file window."""
     vals = sorted({v for _w, v in stamps},
-                  key=lambda v: (0, int(v), v) if re.fullmatch(r"\d+", v)
+                  key=lambda v: (0, int(v), v) if _is_ascii_int(v)
                   else (1, 0, v))
     widths = ",".join(_stamp_display(v) for v in vals) or "none"
     return f"RUN_MODE {group} jobs={widths} source={source} files={len(stamps)}"
 
 
-def refuse_non_serial(stamps, input_mode):
+def _drop_flag(argv, flag, only=None):
+    """ARGV without FLAG's `flag value` / `flag=value` occurrences (only those
+    whose value is in ONLY, when given)."""
+    out, i = [], 0
+    while i < len(argv):
+        a = argv[i]
+        if a == flag and i + 1 < len(argv):
+            if only is None or argv[i + 1] in only:
+                i += 2
+                continue
+        elif a.startswith(flag + "="):
+            if only is None or a[len(flag) + 1:] in only:
+                i += 1
+                continue
+        out.append(a)
+        i += 1
+    return out
+
+
+def _to_monitor(argv):
+    """ARGV re-pointed at the serial price source: any --run, --workflow and
+    --event dropped (--run wins over --workflow; the monitor refuses an
+    explicit --event), `--workflow main-health-monitor.yml` appended."""
+    for flag in ("--run", "--workflow", "--event"):
+        argv = _drop_flag(argv, flag)
+    return argv + ["--workflow", MONITOR_WORKFLOW]
+
+
+def refuse_non_serial(stamps, input_mode, argv=None, timings_dirs=()):
     """THE price-writing refusal (one predicate): die before any output opens
-    when any file of the window is not effectively jobs=1. INPUT_MODE
-    (`timings-dir` | `fetch`) selects the remedy the message gives."""
+    when any file of the window is not effectively jobs=1. INPUT_MODE selects
+    the remedy, and ARGV (default sys.argv[1:]) the full re-runnable command
+    the message prints — a remedy that names a flag the agent already passed
+    would loop:
+      timings-dir   — drop the non-serial dirs of TIMINGS_DIRS (all of them
+                      non-serial: fetch the monitor instead);
+      fetch-run     — an explicit --run wins over --workflow, so drop --run;
+      fetch-ci      — the ci.yml window: fetch --workflow main-health-monitor.yml;
+      fetch-monitor — the serial source itself is not serial: no flag fixes
+                      it; dispatch a fresh serial monitor run, then re-run."""
     bad = [(w, v) for w, v in stamps if not is_serial_stamp(v)]
     if not bad:
         return
+    argv = list(sys.argv[1:] if argv is None else argv)
+    trigger = None
     if input_mode == "timings-dir":
-        remedy = ("pass serial dirs only to --timings-dir (artifacts whose "
-                  "__run_boundary_start__ row is stamped jobs=1, or unstamped "
-                  "legacy artifacts)")
-    else:
-        remedy = (f"fetch the serial price source instead: --workflow "
-                  f"{MONITOR_WORKFLOW} (its legs never set SOLEUR_TEST_JOBS)")
-    lines = [f"{w}: jobs={v}" + ("" if re.fullmatch(r"\d+", v) and int(v) > 1
+        bad_dirs = [d for d in timings_dirs
+                    if any(w.startswith(f"dir {d} (") for w, _v in bad)]
+        if len(bad_dirs) < len(timings_dirs):
+            remedy = (f"drop the non-serial --timings-dir dir(s) "
+                      f"{', '.join(bad_dirs)}; price from the serial ones only "
+                      f"(artifacts whose __run_boundary_start__ row is stamped "
+                      f"jobs=1, or unstamped legacy artifacts)")
+            rerun = _drop_flag(argv, "--timings-dir", only=set(bad_dirs))
+        else:
+            remedy = (f"no --timings-dir dir is serial; fetch the serial price "
+                      f"source instead ({MONITOR_WORKFLOW} — its legs never set "
+                      f"SOLEUR_TEST_JOBS)")
+            rerun = _to_monitor(_drop_flag(argv, "--timings-dir"))
+    elif input_mode == "fetch-run":
+        rids = sorted({w.split(" ", 2)[1] for w, _v in bad})
+        remedy = (f"run(s) {', '.join(rids)} are not serial, and --run wins over "
+                  f"--workflow, so adding --workflow alone re-fetches the same "
+                  f"run. Drop --run: price from the newest qualifying "
+                  f"{MONITOR_WORKFLOW} runs (below), or pass --run <a "
+                  f"{MONITOR_WORKFLOW} run id> instead")
+        rerun = _to_monitor(argv)
+    elif input_mode == "fetch-monitor":
+        remedy = (f"the serial price source itself served a non-serial window "
+                  f"— no flag fixes this, and re-running now refuses again. "
+                  f"Check that {MONITOR_WORKFLOW} sets no SOLEUR_TEST_JOBS on "
+                  f"its test-scripts legs, then dispatch a fresh serial run "
+                  f"(trigger, below). The window is the newest --runs N "
+                  f"qualifying runs, so the run(s) above age out after N fresh "
+                  f"serial runs; or pass --run <a fresh serial "
+                  f"{MONITOR_WORKFLOW} run id>")
+        trigger = ["gh", "workflow", "run", MONITOR_WORKFLOW, "--ref", "main",
+                   "-f", "dry_run=true"]
+        rerun = argv
+    else:  # fetch-ci
+        remedy = (f"the ci.yml window is not serial; fetch the serial price "
+                  f"source instead: --workflow {MONITOR_WORKFLOW} (its legs "
+                  f"never set SOLEUR_TEST_JOBS)")
+        rerun = _to_monitor(argv)
+    lines = [f"{w}: jobs={v}" + ("" if _is_ascii_int(v) and int(v) > 1
                                  else " (malformed stamp — not serial)")
              for w, v in bad]
+    cmd = shlex.join(["python3", sys.argv[0] or "scripts/regenerate-shard-manifest.py"]
+                     + rerun)
     die(f"{NON_SERIAL_PREFIX} {len(bad)} of {len(stamps)} timing file(s) are "
         f"not effectively jobs=1 — shard prices stay serial (ADR-240 amd.)\n  "
         + "\n  ".join(lines)
-        + f"\nremedy: {remedy}\nsee {SHARDING_RUNBOOK}")
+        + f"\nremedy: {remedy}"
+        + (f"\ntrigger: {shlex.join(trigger)}" if trigger else "")
+        + (f"\nrerun (once a fresh serial run completes): {cmd}" if trigger
+           else f"\nrerun: {cmd}")
+        + f"\nsee {SHARDING_RUNBOOK}")
 
 
 def read_ci_leg_count(job, workflow=None, key="shard"):
@@ -1679,8 +1767,15 @@ def main():
     if window_source is not None:
         print(run_mode_line(args.group, stamps, window_source), file=sys.stderr)
         if args.write or args.durations_out:
-            refuse_non_serial(stamps, "timings-dir" if args.timings_dir
-                              else "fetch")
+            if args.timings_dir:
+                mode = "timings-dir"
+            elif args.run is not None:
+                mode = "fetch-run"
+            elif fetch_workflow == MONITOR_WORKFLOW:
+                mode = "fetch-monitor"
+            else:
+                mode = "fetch-ci"
+            refuse_non_serial(stamps, mode, timings_dirs=args.timings_dir or ())
 
     if args.durations:
         measured = weights

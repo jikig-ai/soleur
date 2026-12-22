@@ -127,13 +127,24 @@ problem.
 only from serial runs. `scripts/test-all.sh` stamps the effective pool width
 on the start boundary row of every `suite-timings.tsv`
 (`__run_boundary_start__ ... jobs=<N>`; `1` on any serial fallback; an
-unstamped file is legacy serial). Regen reads the stamp in `merge_tsv` and
-refuses `--write` and `--durations-out` before opening any output when any
-file in the window is not `jobs=1` (a malformed `jobs=`, `jobs=x` or `jobs=0`
-also refuses). The message starts `refusing to price from a non-serial
-window:` and lists each run id or dir with its `jobs=` value. Remedies:
+unstamped file is legacy serial). Regen parses the stamp in `merge_tsv`;
+`refuse_non_serial` in `main()` refuses `--write` and `--durations-out` before
+opening any output when any file in the window is not `jobs=1` (a malformed
+`jobs=`, `jobs=x`, `jobs=0` or a non-ASCII digit also refuses). The message
+starts `ERROR: refusing to price from a non-serial window:`, lists each run id
+or dir with its `jobs=` value, and ends with a `rerun:` line holding the full
+command for the input mode used. Remedies:
 
-- Fetch path: re-run with `--workflow main-health-monitor.yml`. The monitor's
+- `--timings-dir`: drop the non-serial dirs; if none is serial, fetch the
+  monitor instead.
+- `--run <id>`: `--run` wins over `--workflow`, so drop `--run` (or pass a
+  monitor run id).
+- ci.yml fetch: re-run with `--workflow main-health-monitor.yml`.
+- Monitor fetch already: no flag fixes it. Dispatch a fresh serial run
+  (`gh workflow run main-health-monitor.yml --ref main -f dry_run=true`), wait
+  for its scripts legs to succeed, then re-run.
+
+- Monitor as source: the monitor's
   `test-scripts` and `test-scripts-heavy` legs upload the same artifact names
   as ci.yml (`suite-timings-scripts-<k>`, `suite-timings-scripts-heavy-<k>`)
   and never set `SOLEUR_TEST_JOBS`. Under that workflow `--event auto` means

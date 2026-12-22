@@ -290,7 +290,9 @@ _lane_derive() {
   # (`^[[:space:]]*` then an optional run that starts with a non-space non-`#` character). Never `grep -v | grep -q`
   # (under pipefail the early-exiting consumer SIGPIPEs the producer on a large body and the lock silently vanishes),
   # and no capture + here-string either: that costs a subshell and a temp file per lookup (~9 ms vs ~2 ms, measured).
-  grep -qE '^[[:space:]]*([^[:space:]#].*)?test-all\.sh' "$f" 2>/dev/null && toks+="lock:test-all "
+  # LC_ALL=C (byte-wise): under a UTF-8 locale `.*` cannot cross an invalid byte, so the lock silently dropped on such a
+  # line, and comment-heavy bodies ran ~30x slower through the multibyte matcher (105 ms vs 5 ms on 16 K lines).
+  LC_ALL=C grep -qE '^[[:space:]]*([^[:space:]#].*)?test-all\.sh' "$f" 2>/dev/null && toks+="lock:test-all "
   grep -qE 'git -C ["'"'"']?\$[{]?(REPO_ROOT|REPO)["'"'"']? (status|diff|add|commit|checkout|restore|reset|stash|worktree|tag|merge|rebase|push|pull|fetch)' "$f" 2>/dev/null \
     && toks+="repo:index "
   grep -qE 'xargs[^|]*-P|--max-pool-size' "$f" 2>/dev/null && toks+="cpu:pool "
