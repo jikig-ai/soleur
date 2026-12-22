@@ -54,7 +54,7 @@ REPO_ROOT="$(pwd)"
 export REPO_ROOT
 
 PASSES=0; FAILURES=0
-MIN_PASSES_FLOOR=111  # the full green count (100 + 11 for A12 #14131); raise it in the same edit that adds an arm
+MIN_PASSES_FLOOR=113  # the full green count (100 + 11 for A12 #14131 + 2 same-fill rows); raise it in the same edit that adds an arm
 pass() { PASSES=$((PASSES + 1)); printf '[pass] %s\n' "$1"; }
 fail() { FAILURES=$((FAILURES + 1)); printf '[FAIL] %s\n' "$1"; }
 dump() { sed 's/^/    /' <<<"${1:-}"; }
@@ -195,8 +195,10 @@ mk_timeline_fixture indE 0.4
 # HOLD_CAP_TENTHS. Both are margins for a loaded host, not part of what is measured (#14535): the
 # backfill rows assert that independents launched AFTER indA2 (indB, indC) also start before the hold
 # ends, and with a 0.05 s tail and a 2 s cap a host at load ~1x its cores missed that on main and on
-# branches alike. A longer hold cannot hide a regression: a scheduler that serialises independents
-# behind the held token starts them after the hold ends however long it lasts. The cost is the tail
+# branches alike. A longer tail cannot hide a scheduler that serialises independents behind the held
+# token (they start after the hold ends however long it lasts), but it does widen the `S:x<E:holdT`
+# window enough for a scheduler that holds a slot back while the head is blocked to pass it, so the
+# bf1/bf5 arms also check, clock-free, that the independents launch before any reap (same_fill). The cost is the tail
 # per backfill arm, plus the cap on the FIFO-knob arms, where indA2 cannot start until the hold ends.
 HOLD_TAIL_S=1
 HOLD_CAP_TENTHS=50
@@ -249,6 +251,17 @@ started_order() { grep -oE '^\[run\] [^ ]+ started' <<<"$1" | awk '{print $2}' |
 # run_pos <label> <started|done> - line number of the runner's own `[run]` line in ARM_OUT (empty when absent).
 # These lines are written by the runner process itself, so their order is the order of its launch and reap events.
 run_pos() { grep -nE "^\[run\] $1 $2" <<<"$ARM_OUT" | head -1 | cut -d: -f1 || true; }
+# same_fill <label>... - every label's `started` line precedes the runner's FIRST `[run] <any> done` line, i.e. each
+# launched before any reap. A clock-free check: it holds however long the hold tail is and however loaded the host,
+# so it pins what the `S:x<E:holdT` timeline rows can only bound by HOLD_TAIL_S (a scheduler that keeps a slot in
+# reserve while a head is blocked launches the last independent after a reap, inside the tail window). False when
+# a `started` line or the first `done` line is absent.
+same_fill() {
+  local d s l
+  d="$(grep -nE '^\[run\] [^ ]+ done' <<<"$ARM_OUT" | head -1 | cut -d: -f1 || true)"
+  [[ -n "$d" ]] || return 1
+  for l in "$@"; do s="$(run_pos "$l" started)"; [[ -n "$s" ]] && (( s < d )) || return 1; done
+}
 
 # --- Sandbox builder --------------------------------------------------------
 # $1 = out path, $2 = arm name, $3 = lock_held (default 1; 0 omits lock-held marker).
@@ -912,6 +925,11 @@ if tl_check "S:indA2<E:holdT" "S:indB<E:holdT" "S:indC<E:holdT" "S:headT>=E:hold
 else
   fail "A10 — backfill timeline wrong (independents must overlap holdT, headT must follow it)"; dump "$(cat "$FIXTURES/timeline.log")"
 fi
+if same_fill indA indB indC; then
+  pass "A10 — bf1: indA, indB and indC all launch in the first fill, before any reap (no slot held back for the blocked head)"
+else
+  fail "A10 — bf1: an independent launched only after a reap (slot held back while the head was blocked)"; dump "$ARM_OUT"
+fi
 # Solo attribution: backfill overlaps a suite with a LATER launch, so the first one must stop claiming sole
 # ownership of the machine-global tmp delta. The timing row carries the label and the tmp_delta field.
 assert_fixture_dir "$TMP"
@@ -1160,6 +1178,11 @@ if [[ "$ARM_RC" == "0" && "$(verdict_lines "$ARM_OUT" | tr '\n' ' ')" == "holdT 
   pass "A10 — a differently shaped queue (5 independents behind the head) backfills and replays in order"
 else
   fail "A10 — non-canonical backfill shape wrong (rc=$ARM_RC)"; dump "$(cat "$FIXTURES/timeline.log")"
+fi
+if same_fill indA indB indC; then
+  pass "A10 — bf5: indA, indB and indC fill the pool's free slots before any reap"
+else
+  fail "A10 — bf5: an independent launched only after a reap (slot held back while the head was blocked)"; dump "$ARM_OUT"
 fi
 # Cost, without a clock: lane_tokens_conflict calls while 60 suites queue behind a parked `*` suite.
 rm -f "$FIXTURES/conflict.count"
