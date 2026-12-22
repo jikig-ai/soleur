@@ -2,9 +2,10 @@
 # git-data-bootstrap-store-verify.test.sh — Guard 2 for #8211 (ADR-239): an instance proves its
 # layout before any store action is allowed.
 #
-# PROPERTY. Unless the plaintext volume is verified empty or absent, the served store holds
-# nothing unknown, the fence sits on the mapper, and a real erasure succeeds as `git`, (a) no
-# store marker is written and (b) every failure is a named `FATAL:` at stage=bootstrap. The
+# PROPERTY. Unless the plaintext volume is verified empty or absent, the served store's
+# repositories/ is a readable real directory with a verified numeric count (served_repos >= 0),
+# the fence sits on the mapper, and a real erasure succeeds as `git`, (a) no store marker is
+# written and (b) every failure is a named `FATAL:` at stage=bootstrap. The
 # marker is what the four store-acting scripts refuse without (contract C1/C2), so "no marker"
 # IS "no erasure, no provision, no push" — a Delete Account arriving mid-bootstrap is refused
 # and never reported `erased`.
@@ -34,7 +35,7 @@
 # rows (G1-*) run here except row 4 (noload + no post-check) and the COW overflow, which need a
 # real kernel and live in git-data-plaintext-snapshot-loopback.test.sh.
 #
-# Guard 2's mutation matrix rows 1, 2, 3, 5 and 7 are encoded as SELF-TESTS: each mutates a
+# Guard 2's mutation matrix rows 1, 2, 3, 5, 7 and 8 (served_store_unverified) are encoded as SELF-TESTS: each mutates a
 # temp copy of the extracted unit, re-runs the same fixture, and requires the verdict to FLIP.
 # Each carries a landed-check (the mutant is not byte-identical to the pristine unit) and an
 # instrument self-test (the pristine unit against that fixture gives the expected verdict), so
@@ -243,8 +244,8 @@ L_MARK=$(grep -n 'mv -f "\$_marker_tmp" "\$STORE_VERIFIED"' "$UNIT_BODY" | sed -
 _late=0
 while IFS= read -r _l; do
   [ "${_l%%:*}" -lt "${L_MARK:-0}" ] || _late=1
-done < <(grep -nE 'FATAL: (plaintext_unverified|plaintext_residue|luks_residue)' "$UNIT_BODY")
-ok "$_late" "S11 every plaintext_*/luks_residue FATAL precedes the marker writer (marker at line ${L_MARK:-none})"
+done < <(grep -nE 'FATAL: (plaintext_unverified|plaintext_residue|served_store_unverified)' "$UNIT_BODY")
+ok "$_late" "S11 every plaintext_*/served_store_unverified FATAL precedes the marker writer (marker at line ${L_MARK:-none})"
 ok "$(grep -qF 'install -d -m0755 -o root -g root "$(dirname "$STORE_VERIFIED")"' "$UNIT_BODY"; echo $?)" \
   "S12 the marker's parent is created root-owned 0755"
 ok "$(grep -qF 'chmod 0644 "$_marker_tmp"' "$UNIT_BODY"; echo $?)" "S12b the marker is 0644"
@@ -272,7 +273,7 @@ ok "$([ -n "$L_RM" ] && [ -n "$L_PFATAL" ] && [ "$L_RM" -lt "$L_PFATAL" ]; echo 
   "S16b the removal is BEFORE the erasure_probe FATAL (rm at $L_RM, FATAL at $L_PFATAL)"
 # Every new failure pages on a stage Sentry already routes, so issue-alerts.tf is not edited.
 ok "$(grep -qF 'bootstrap fatal' "$BS_BODY"; echo $?)" "S17 log() routes a FATAL: prefix to the emitter at stage=bootstrap"
-for _r in plaintext_unverified plaintext_residue luks_residue 'fence_on_mapper=no' 'erasure_probe=no'; do
+for _r in plaintext_unverified plaintext_residue served_store_unverified 'fence_on_mapper=no' 'erasure_probe=no'; do
   ok "$(grep -qF "FATAL: $_r" "$UNIT_BODY"; echo $?)" "S18 the named FATAL reason '$_r' exists in the unit"
 done
 for _b in fence_on_mapper erasure_probe plaintext_empty plaintext_volume served_repos plaintext_journal; do
@@ -558,9 +559,13 @@ esac
 exec "$REAL_CAT" "$@"
 STUB
 
-  # Pass-through, except that the count of the SNAPSHOT's repositories/ drops the marker above.
+  # Pass-through, except that the count of the SNAPSHOT's repositories/ drops the marker above,
+  # and served_find_fail simulates an unreadable served repositories/.
   mkstub find <<'STUB'
-case "${1:-}" in "$FXD"/shm/*/mnt/repositories) : > "$FXD/counted" ;; esac
+case "${1:-}" in
+  "$FXD"/shm/*/mnt/repositories) : > "$FXD/counted" ;;
+  "$FXD/store/repositories") [ ! -e "$FXD/served_find_fail" ] || exit 1 ;;
+esac
 exec "$REAL_FIND" "$@"
 STUB
 
@@ -1095,14 +1100,48 @@ printf 'lots\n' > "$FX/fx_errcount"
 run_unit "$UNIT"
 fatal_row R11e "plaintext_unverified reason=journal — the $FX/dev/vol superblock's error count is unreadable" -
 
-# --- R6: unknown content on the SERVED store --------------------------------------------
-new_fixture r6-luks-residue
-mkdir -p "$FX/store/repositories/ws-9.git"
+# --- R6: populated adopted LUKS store admitted; non-dir / unreadable store FATALs -------
+new_fixture r6a-populated-adopted
+mkdir -p "$FX/store/repositories/ws-9.git" "$FX/store/repositories/ws-10.git" "$FX/store/repositories/lost+found"
+: > "$FX/store/repositories/.init.lock"
 run_unit "$UNIT"
-ok "$((RC == 0))" "R6 luks_residue is FATAL, not informational (rc=$RC)"
-ok "$(fatal_is 'luks_residue count=1')" "R6 luks_residue count=1" "$(cat "$FX/err")"
-ok "$(marker_absent)" "R6 no marker was written"
-ok "$(absent_in '^remove|' "$FX/calls.log")" "R6 the count ran BEFORE the probe could add its dotfile"
+ok "$((RC != 0))" "R6a populated adopted LUKS store boots cleanly (rc=$RC)" "$(cat "$FX/err")"
+ok "$([ "$(field served_repos)" = 2 ]; echo $?)" "R6a served_repos=2 (excludes .init.lock and lost+found)" "$(field served_repos)"
+ok "$([ "$(field plaintext_empty)" = yes ]; echo $?)" "R6a plaintext_empty=yes"
+ok "$([ "$(field fence_on_mapper)" = yes ]; echo $?)" "R6a fence_on_mapper=yes"
+ok "$([ "$(field erasure_probe)" = yes ]; echo $?)" "R6a erasure_probe=yes"
+ok "$([ "$(marker)" = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee" ]; echo $?)" "R6a marker written with mapper UUID" "$(marker)"
+ok "$([ -z "$(cat "$FX/emit.log")" ]; echo $?)" "R6a zero fatals emitted" "$(cat "$FX/emit.log")"
+ok "$(grep -q '^remove|' "$FX/calls.log"; echo $?)" "R6a erasure probe ran after the count"
+
+new_fixture r6b-served-not-dir
+rm -rf "$FX/store/repositories"
+mkdir -p "$FX/store/alt_repos"
+ln -s alt_repos "$FX/store/repositories"
+run_unit "$UNIT"
+ok "$((RC == 0))" "R6b symlinked served repositories/ is FATAL (rc=$RC)"
+ok "$(fatal_is 'served_store_unverified rc=2')" "R6b FATAL: served_store_unverified rc=2 (not_dir)" "$(cat "$FX/err")"
+ok "$(marker_absent)" "R6b no marker was written"
+ok "$(emit_stage_bootstrap)" "R6b emitted at stage=bootstrap" "$(cat "$FX/emit.log")"
+ok "$(absent_in '^remove|' "$FX/calls.log")" "R6b probe never called when served store is not a directory"
+
+new_fixture r6c-served-unreadable
+: > "$FX/served_find_fail"
+run_unit "$UNIT"
+ok "$((RC == 0))" "R6c unreadable served repositories/ is FATAL (rc=$RC)"
+ok "$(fatal_is 'served_store_unverified rc=1')" "R6c FATAL: served_store_unverified rc=1 (unreadable)" "$(cat "$FX/err")"
+ok "$(marker_absent)" "R6c no marker was written"
+ok "$(emit_stage_bootstrap)" "R6c emitted at stage=bootstrap" "$(cat "$FX/emit.log")"
+ok "$(absent_in '^remove|' "$FX/calls.log")" "R6c probe never called when served store is unreadable"
+
+new_fixture r6d-served-missing
+rm -rf "$FX/store/repositories"
+run_unit "$UNIT"
+ok "$((RC == 0))" "R6d missing served repositories/ is FATAL (rc=$RC)"
+ok "$(fatal_is 'served_store_unverified rc=2')" "R6d FATAL: served_store_unverified rc=2 (missing)" "$(cat "$FX/err")"
+ok "$(marker_absent)" "R6d no marker was written"
+ok "$(emit_stage_bootstrap)" "R6d emitted at stage=bootstrap" "$(cat "$FX/emit.log")"
+ok "$(absent_in '^remove|' "$FX/calls.log")" "R6d probe never called when served store is missing"
 
 # --- R7: the fence is not on the mapper --------------------------------------------------
 new_fixture r7-fence-off-mapper
@@ -1122,7 +1161,7 @@ ok "$(marker_absent)" "R8 the marker written before the probe was REMOVED on its
 ok "$(emit_stage_bootstrap)" "R8 the FATAL was emitted at stage=bootstrap" "$(cat "$FX/emit.log")"
 
 # =====================================================================================
-# GUARD 2 MUTATION MATRIX — rows 1, 2, 3, 5, 7. Each must RED.
+# GUARD 2 MUTATION MATRIX — rows 1, 2, 3, 5, 7, 8. Each must RED.
 # =====================================================================================
 MUT=""
 MUT_RC=0
@@ -1182,6 +1221,21 @@ ok "$MUT_RC" \
   "M5 the mutation landed (a marker write moved ahead of step 2)"
 run_unit "$MUT"
 ok "$([ -n "$(marker)" ]; echo $?)" "M5 ROW 5: an early marker survives the step-2 FATAL (marker='$(marker)') — the arm is live"
+
+# Row 8 — dropping the served_store_unverified refusal lets a non-directory (symlinked)
+# served repositories/ write the marker and exit 0. (Distinct from ADR-239 Row 6, which lives
+# with git-data-luks-reopen.test.sh.)
+new_fixture m8-served-not-dir
+rm -rf "$FX/store/repositories"
+mkdir -p "$FX/store/alt_repos"
+ln -s alt_repos "$FX/store/repositories"
+run_unit "$UNIT"
+ok "$(fatal_is 'served_store_unverified rc=2')" "M8 instrument: the pristine unit FATALs on a symlinked served repositories/" "$(cat "$FX/err")"
+mutate m8 's#log "FATAL: served_store_unverified rc=\$_pt_rc"; exit 1#:#'
+ok "$MUT_RC" "M8 the mutation landed (served_store_unverified refusal neutered)"
+run_unit "$MUT"
+ok "$((RC != 0))" "M8 ROW 8: without served_store_unverified a symlinked served store passes (rc=$RC) — the arm is live"
+ok "$([ -n "$(marker)" ]; echo $?)" "M8 ROW 8: and the mutant writes the marker on an unverified served store"
 
 # Row 7 — the probe runs without `env -i`, so the git-uid process inherits GIT_DATA_LUKS_KEY.
 new_fixture m7-env-i
@@ -1544,7 +1598,10 @@ passes=$_can_p0; fails=$_can_f0; cases=$_can_c0
 # controls), AW2/2b (never appears, zero size: the named FATAL and the measured state), AW6 (the
 # size probe is written AND runs under `timeout -k 2 10`) and mutation rows AM1/AM3/AM5/AM9, each
 # asserting its OWN reason; the floor is the measured total, so slack is zero.
-MIN_ASSERTIONS=462
+# RAISED 462 -> 485 (Ref #13989, PR #14534): replaced old 4-assertion R6 (luks_residue) with
+# R6a (8, populated adopted LUKS), R6b (5, symlinked rc=2), R6c (5, unreadable rc=1), R6d (5,
+# missing rc=2), and Guard 2 mutation row M8 (4, served_store_unverified); +23 net, zero slack.
+MIN_ASSERTIONS=485
 total=$((passes + fails))
 if [ "$cases" -lt "$MIN_ASSERTIONS" ]; then
   printf 'FAIL: ran only %s assertion call sites (floor %s) — suite did not execute fully\n' "$cases" "$MIN_ASSERTIONS" >&2

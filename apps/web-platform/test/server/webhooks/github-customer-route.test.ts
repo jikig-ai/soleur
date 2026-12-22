@@ -16,6 +16,7 @@ const {
   mockReportSilentFallback,
   mockGithubApiGet,
   mockAssertCustomerInstallationBound,
+  mockIsAllowedCustomerInstallationAccount,
 } = vi.hoisted(() => ({
   mockCreateHmac: vi.fn(),
   mockCreateServiceClient: vi.fn(),
@@ -31,6 +32,7 @@ const {
   mockReportSilentFallback: vi.fn(),
   mockGithubApiGet: vi.fn(),
   mockAssertCustomerInstallationBound: vi.fn(),
+  mockIsAllowedCustomerInstallationAccount: vi.fn(),
 }));
 
 // Wrap the real primitive so ordering assertions can distinguish fixture HMACs
@@ -73,7 +75,7 @@ vi.mock("@/server/github-api", () => ({
 }));
 vi.mock("@/server/github/customer-bindings", () => ({
   DOGFOOD_ACCOUNT_IDS: [424242001],
-  isAllowedCustomerAccountId: (id: number) => id === 424242001,
+  isAllowedCustomerInstallationAccount: mockIsAllowedCustomerInstallationAccount,
   assertCustomerInstallationBound: mockAssertCustomerInstallationBound,
 }));
 vi.mock("@/server/session-sync", () => ({
@@ -367,6 +369,9 @@ beforeEach(() => {
   mockInngestSend.mockResolvedValue(undefined);
   mockGithubApiGet.mockResolvedValue([]);
   mockAssertCustomerInstallationBound.mockResolvedValue(undefined);
+  mockIsAllowedCustomerInstallationAccount.mockImplementation(
+    (accountId: number) => accountId === 424242001,
+  );
 });
 
 afterEach(() => {
@@ -655,6 +660,23 @@ describe("POST /api/webhooks/github-customer — owner and binding pre-filters",
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({ received: true });
     expectSanitizedOwnerDrop("push");
+  });
+
+  it("T7: passes both (ownerId, installationId) to isAllowedCustomerInstallationAccount and drops pinned installation_id mismatch pre-network", async () => {
+    mockIsAllowedCustomerInstallationAccount.mockImplementation(
+      (accountId: number, instId: number) =>
+        accountId === OWNER_ID && instId === INSTALLATION_ID + 1,
+    );
+
+    const res = await postBody(sensitiveBody());
+
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ received: true });
+    expect(mockIsAllowedCustomerInstallationAccount).toHaveBeenCalledWith(
+      OWNER_ID,
+      INSTALLATION_ID,
+    );
+    expectSanitizedOwnerDrop();
   });
 
   it.each(["unbound", "unknown"])(

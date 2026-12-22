@@ -556,6 +556,9 @@ AFFECTED_WEBPLAT_REPO_WIDE_BUNDLE_PATHS=(
   "glob:.github/workflows/*-image-mirror.yml"
   "apps/keyward/worker/src/"  # sentry-keyward-alerts-op-contract.test.ts › reads the worker's emit sites
   "apps/keyward/infra/"  # cron-keyward-deploy-watch.test.ts › reads worker.tf and variables.tf
+  "knowledge-base/legal/customer-dpa-register.md"  # customer-dpa-register-parity.test.ts › live register + frontmatter parity
+  "scripts/customer-dpa-register-guard.sh"  # customer-dpa-register-parity.test.ts › guard invocation + constant parity
+  "scripts/bootstrap-customer-github-app.sh"  # customer-dpa-register-parity.test.ts › constant/regex parity
   "scripts/lib/test-affected-paths.sh"  # THIS FILE
 )
 
@@ -5778,6 +5781,8 @@ AFFECTED_SCRIPTS_LINT_ENCRYPTION_POSTURE_PATHS=(
   "apps/factory-orchestrator/worker/src/runner-tunnel-bridge.ts"
   "apps/factory-orchestrator/worker/src/supabase-run-repo.ts"
   "apps/factory-orchestrator/worker/src/workflow.ts"
+  "apps/factory-orchestrator/contract/"  # cited by the factory-runner connection rows (#14326)
+  "apps/factory-runner/"                 # host units, secrets-fetch, vector.toml, src/ cited by the ledger (#14326)
   "apps/web-platform/server/account-delete.ts"
   "apps/web-platform/server/factory-orchestrator-privacy.ts"
   "apps/web-platform/supabase/migrations/204_factory_orchestrator_state.sql"
@@ -6218,6 +6223,44 @@ AFFECTED_APPS_FACTORY_ORCHESTRATOR_WORKER_PATHS=(
   "scripts/lib/test-affected-paths.sh"
 )
 
+# apps/factory-runner (#14326, ADR-352): bun test over the runner imports the shared wire contract in
+# apps/factory-orchestrator/contract/ and reads its golden vectors; config.test.ts reads host/bootstrap.sh and
+# host/secrets-fetch.sh as data (inside apps/factory-runner/ already); test/worker-runner.integration.test.ts
+# imports the Worker's own dispatch, reconcile, purge and callback code from apps/factory-orchestrator/worker/src/
+# and drives it against an in-process runner, so a Worker source change re-runs this suite too.
+AFFECTED_APPS_FACTORY_RUNNER_PATHS=(
+  "apps/factory-runner/"
+  "apps/factory-orchestrator/contract/"
+  "apps/factory-orchestrator/worker/src/"
+  "scripts/lib/test-affected-paths.sh"
+)
+
+# apps/factory-runner/host/host.test.sh (#14326) — reads every unit, script and config under host/ as data,
+# plus apps/web-platform/Dockerfile (the "NET web-platform Dockerfile base is the same family" row).
+AFFECTED_APPS_FACTORY_RUNNER_HOST_HOST_TEST_SH_PATHS=(
+  "apps/factory-runner/host/"
+  "apps/web-platform/Dockerfile"
+  "scripts/lib/test-affected-paths.sh"
+)
+
+# apps/factory-orchestrator/infra/scripts/runner-scripts.test.sh (#14326) — drives every runner wrapper script
+# under infra/scripts/ with stubbed doppler/curl/terraform, and reads runner-expected-sets.json, the runner .tf
+# files and runner-cloud-init.yml as data.
+AFFECTED_APPS_FACTORY_ORCHESTRATOR_INFRA_SCRIPTS_RUNNER_SCRIPTS_TEST_SH_PATHS=(
+  "apps/factory-orchestrator/infra/"
+  "scripts/lib/test-affected-paths.sh"
+)
+
+# apps/factory-runner/node24 (#14326) — node-runtime.test.sh runs the runner, its tests' Node leg and the
+# contract inside the pinned node:24 image; it takes the image digest from apps/web-platform/Dockerfile and its
+# docker mount arguments from host/factory-runner.service.
+AFFECTED_APPS_FACTORY_RUNNER_NODE24_PATHS=(
+  "apps/factory-runner/"
+  "apps/factory-orchestrator/contract/"
+  "apps/web-platform/Dockerfile"
+  "scripts/lib/test-affected-paths.sh"
+)
+
 # scripts/lint-subprocessors-parity-{unit,live} (Wave 3A-1, #4350): bounded 6-file closure
 # (compliance-posture.md, canonical + mirror sub-processors.md, linter + unit suite, and
 # shared encryption_posture provider-table helpers). Edge-selected per ADR-262 / #12348 E5.
@@ -6240,12 +6283,33 @@ AFFECTED_SCRIPTS_LINT_SUBPROCESSORS_PARITY_LIVE_PATHS=(
   "scripts/lib/test-affected-paths.sh"
 )
 
-# scripts/bootstrap-customer-github-app (Wave 3B PR 1, ADR-350): reads and asserts the
-# committed customer manifest alongside the bootstrap script and test.
+# scripts/bootstrap-customer-github-app (Wave 3B PR 1 & #14422, ADR-350): reads and asserts the
+# committed customer manifest, DPA register guard, and Gate-A binding records alongside the bootstrap script and test.
 AFFECTED_SCRIPTS_BOOTSTRAP_CUSTOMER_GITHUB_APP_PATHS=(
   "scripts/bootstrap-customer-github-app.sh"
   "scripts/bootstrap-customer-github-app.test.sh"
+  "scripts/customer-dpa-register-guard.sh"
   "apps/web-platform/infra/github-app-customer-manifest.json"
+  "apps/web-platform/server/github/customer-bindings.ts"
+  "apps/web-platform/server/github/gate-a-binding-records.json"
+  "knowledge-base/legal/customer-dpa-register.md"
+  "scripts/lib/test-affected-paths.sh"
+)
+
+# scripts/customer-dpa-register-guard-{unit,live} (#14422, ADR-350): Gate-A Customer DPA register
+# parity guard over knowledge-base/legal/customer-dpa-register.md and gate-a-binding-records.json.
+AFFECTED_SCRIPTS_CUSTOMER_DPA_REGISTER_GUARD_UNIT_PATHS=(
+  "scripts/customer-dpa-register-guard.sh"
+  "scripts/customer-dpa-register-guard.test.sh"
+  "knowledge-base/legal/customer-dpa-register.md"
+  "apps/web-platform/server/github/gate-a-binding-records.json"
+  "scripts/lib/test-affected-paths.sh"
+)
+
+AFFECTED_SCRIPTS_CUSTOMER_DPA_REGISTER_GUARD_LIVE_PATHS=(
+  "scripts/customer-dpa-register-guard.sh"
+  "knowledge-base/legal/customer-dpa-register.md"
+  "apps/web-platform/server/github/gate-a-binding-records.json"
   "scripts/lib/test-affected-paths.sh"
 )
 

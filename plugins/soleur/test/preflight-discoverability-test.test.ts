@@ -3291,7 +3291,22 @@ describe("#7393 G — credentials_required corpus baseline", () => {
   // PASSWORD}` from Doppler soleur/prd_terraform), a timer-driven row every web host emits in every
   // 30-minute window. NO SUBSTITUTE: `FANOUT: peer` is deploy-driven, so a fixed-window read of it
   // would be flaky, and Better Stack Logs exposes no unauthenticated read surface. Genuine.
-  const BASELINE_DECLARED_PROBES = 122;
+  // 122 -> 123 on 2026-12-20 (#14326, PR #14442; measured by this test before the bump: Expected 122, Received 123,
+  // origin/main still at 122): the new entry is `2026-12-20-feat-factory-runner-build-adr-352-plan.md`. PLACEMENT: a
+  // correctly-indented child of its `discoverability_test:` sub-block, value on one line. TRUTH: the probe
+  // (`bash apps/factory-orchestrator/infra/scripts/runner-observability-probe.sh`, expecting `runner_heartbeat`) reads the
+  // runner's dedicated Better Stack source through the ClickHouse query API with BETTERSTACK_QUERY_{HOST,USERNAME,PASSWORD}
+  // from Doppler soleur/prd_terraform. NO SUBSTITUTE: the runner is zero-inbound and Access-gated by design (ADR-352
+  // D2/D14), so no unauthenticated request reaches any runner-emitted signal, and Better Stack Logs exposes no
+  // unauthenticated read surface. Genuine.
+  // 123 -> 124 on 2026-12-21 (#12867 PR 2, after #14442 landed its own 122 -> 123): the new entry is
+  // `archive/20261221-163009-2026-12-21-feat-preflight-two-connector-census-plan.md`. PLACEMENT: a correctly-indented
+  // child of its `discoverability_test:` sub-block, value on one line. TRUTH: the probe runs
+  // `scripts/jump-flip-preflight.sh` under Doppler soleur/prd_terraform (CF_API_TOKEN_TUNNEL_READ,
+  // SENTRY_ISSUE_RO_TOKEN, Better Stack query creds) to attribute live tunnel connectors to their
+  // committed holders. NO SUBSTITUTE: no unauthenticated source lists a tunnel's connections or the
+  // bastion's private identity events. Genuine.
+  const BASELINE_DECLARED_PROBES = 124;
 
   test("G1 the number of plans declaring credentials_required equals the baseline", () => {
     const plansDir = join(import.meta.dir, "..", "..", "..", "knowledge-base", "project", "plans");

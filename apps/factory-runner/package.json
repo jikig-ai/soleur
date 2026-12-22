@@ -1,0 +1,15 @@
+{
+  "name": "factory-runner",
+  "private": true,
+  "type": "module",
+  "description": "ADR-352 factory runner: a zero-dependency Node 24 service (node:http, node:sqlite, Web Crypto) that executes synthetic stages for the factory-orchestrator Worker over the dedicated Cloudflare Tunnel. Zero dependencies by design.",
+  "engines": {
+    "node": ">=24 <25"
+  },
+  "scripts": {
+    "start": "node src/main.ts",
+    "test": "bun test --preload ./test/no-network.ts",
+    "test:node": "bash test/node-runtime.test.sh",
+    "typecheck": "../web-platform/node_modules/.bin/tsc -p tsconfig.json"
+  }
+}

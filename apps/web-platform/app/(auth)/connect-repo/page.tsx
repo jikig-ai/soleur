@@ -674,8 +674,8 @@ export default function ConnectRepoPage() {
           return;
         }
         if (detectRes.ok) {
-          if (detectData.installed) {
-            // Installation found — retry create
+          if (detectData.installed && detectData.bound !== false) {
+            // Installation found and bound to the active workspace — retry create
             const retryRes = await fetch("/api/repo/create", {
               method: "POST",
               headers: { "Content-Type": "application/json" },
