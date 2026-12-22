@@ -266,7 +266,8 @@ same_fill() {
 }
 # same_fill_row <arm> <labels...> - one row: the arm must exit 0 and the pool must be exactly 4 wide (the runner
 # lowers the requested width to nproc, free memory / per-suite MB, or a cap; run_arm pins the per-suite MB to the
-# runner's 64 floor so only nproc can), else the row fails on that, never blaming the scheduler.
+# runner's 64 floor and scrubs the cap, so only nproc, or free memory under 4 x 64 MB, can), else the row fails on
+# that, never blaming the scheduler.
 same_fill_row() {
   local arm="$1" w; shift
   w="$(sed -n 's/^\[parallel\] mode engaged — width=\([0-9][0-9]*\) .*/\1/p' <<<"$ARM_OUT" | head -1)"
@@ -275,7 +276,7 @@ same_fill_row() {
   elif [[ -z "$w" ]]; then
     fail "A10 — $arm: precondition: no 'mode engaged' line (parallel mode never engaged); same-fill not measured"; dump "$ARM_OUT"
   elif [[ "$w" != 4 ]]; then
-    fail "A10 — $arm: precondition: pool width $w, need 4 (host nproc or a cap lowered it); same-fill not measured"; dump "$ARM_OUT"
+    fail "A10 — $arm: precondition: pool width $w, need 4 (host nproc, or free memory under 256 MB, lowered it); same-fill not measured"; dump "$ARM_OUT"
   elif same_fill "$@"; then
     pass "A10 — $arm: $* all launch in the first fill, before any reap (no slot held back for the blocked head)"
   else
@@ -381,7 +382,7 @@ calls = {
     "bf5":       [("holdT","holdT.sh"),("headT","headT.sh"),("indA","indA2.sh"),("indB","indB.sh"),("indC","indC.sh"),("indD","indD.sh"),("indE","indE.sh")],
     "bf2":       [("holdT","holdT.sh"),("headY","headY.sh"),("xU","xU.sh"),("indA","indA2.sh")],
     "bf3":       [("holdQ","holdQ.sh"),("starS","starS.sh"),("indA","indA2.sh")],
-    "torn":      [("holdT","holdT.sh"),("headT","headT.sh")],
+    "torn":      [("holdT","holdD.sh"),("headT","headT.sh")],   # holdD: holds T 0.3 s, waits on no releaser (holdT.sh would sit out its cap)
     "many":      [("starS","starS.sh")] + [(f"ok{i}","ok.sh") for i in range(60)],
     "a11term":   [("starA11","ok.sh"),("w1","live_wait.sh",f"{fixtures}/a11term.r1"),("w2","live_wait.sh",f"{fixtures}/a11term.r2"),("post1","ok.sh"),("post2","ok.sh")],
     "a11int":    [("starA11","ok.sh"),("w1","live_wait.sh",f"{fixtures}/a11int.r1"),("w2","live_wait.sh",f"{fixtures}/a11int.r2"),("post1","ok.sh"),("post2","ok.sh")],
@@ -524,6 +525,8 @@ ts_filter() { local l; while IFS= read -r l; do printf '%s\t%s\n' "$(date +%s%N)
 
 run_arm() {  # <arm> [jobs-env] — an EMPTY second arg leaves the knob unset (serial arm)
   local arm="$1" jobs="${2-4}" lock_held="${ARM_LOCK_HELD:-1}"
+  # SOLEUR_TEST_SUITE_MEM_MB=64 below is the runner's floor, PINNED (not unset like the other runner calls), so the
+  # same-fill rows' 4-wide pool depends on nproc, not on the host's free memory / the 512 MB default.
   local sb="$TMP/runner-${arm}-${jobs}-lh${lock_held}.sh"
   ARM_OUT=""; ARM_RC=-1
   rm -f "$FIXTURES/timeline.log"
