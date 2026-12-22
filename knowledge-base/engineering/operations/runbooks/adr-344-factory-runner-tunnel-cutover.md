@@ -679,6 +679,11 @@ doppler run --no-fallback --only-secrets BETTERSTACK_API_TOKEN -p soleur -c prd_
   'ARMED_UNCONFIRMED="$HOME/.arm-one-books" BS_TOKEN="$BETTERSTACK_API_TOKEN" exec bash apps/web-platform/infra/arm-heartbeats.sh --arm-one soleur-factory-runner-stg --id <id from status>'
 ```
 
+Then open the A3 flip PR for #14504. It changes the `factory_runner_stg` row of `plugins/soleur/lib/heartbeat-manifest.ts`
+from `feeder: none` to a fed row and cites three pieces of evidence: the `arm-one-result ... outcome=armed` line, a
+`--status` read showing `paused=false`, and a `runner-observability-probe.sh` read with at least two `runner_heartbeat`
+rows since the arm.
+
 Then flip the three runner rows of `knowledge-base/operations/expenses.md` from `approved-not-billing` to `active`.
 
 A failed check stops the sequence. The rollback is a tfvars PR lowering `runner_stage` to `"host"`, then

@@ -1230,9 +1230,89 @@ for b in runner-apply.sh mint-runner-read-token.sh create-betterstack-source.sh 
   if grep -qE 'Authorization: Bearer \$|-H "Authorization|-u [^ ]*:\$' <<<"$(grep -v '^[[:space:]]*#' "$f")"; then bad "static: $b puts a credential on argv"; else ok "static: $b keeps credentials off argv"; fi
 done
 
+# =========================== F23 heartbeat (#14504) ===========================
+# The Terraform heartbeat lives in another root (apps/web-platform/infra) but these scripts find it by name
+# (create-betterstack-source.sh NAME=, runner-apply.sh preflight and pause/re-arm). Pin the name to the literal,
+# require it born paused with paused ignored, and keep it off the per-merge arm list: it is armed only by
+# `arm-heartbeats.sh --arm-one` after A3 (runbook section 3.4). Each verdict names its first failing reason.
+RS_ROOT="$(cd "$INFRA_DIR/../../.." && pwd)"
+HB_TF="$RS_ROOT/apps/web-platform/infra/factory-runner-heartbeat.tf"
+HB_ARM="$RS_ROOT/apps/web-platform/infra/arm-heartbeats.sh"
+# Quote-aware comment strip (copy of apps/web-platform/infra/seo-redirect-monitors.test.sh strip_comments):
+# `#`, `//` and `/* */` outside double or single quotes are dropped, so prose cannot satisfy or trip a match.
+hb_strip() { # <file>
+  awk '
+    {
+      line = $0; out = ""; q = ""; i = 1; n = length(line)
+      while (i <= n) {
+        c = substr(line, i, 1)
+        if (inblock) {
+          if (c == "*" && substr(line, i + 1, 1) == "/") { inblock = 0; i += 2; continue }
+          i++; continue
+        }
+        if (q != "") {
+          if (c == "\\") { out = out c substr(line, i + 1, 1); i += 2; continue }
+          if (c == q) { q = "" }
+          out = out c; i++; continue
+        }
+        if (c == "\"" || c == "'"'"'") { q = c; out = out c; i++; continue }
+        if (c == "#") { break }
+        if (c == "/" && substr(line, i + 1, 1) == "/") { break }
+        if (c == "/" && substr(line, i + 1, 1) == "*") { inblock = 1; i += 2; continue }
+        out = out c; i++
+      }
+      print out
+    }
+  ' "$1"
+}
+hb_count() { # <ERE> <text> -> count, or -1 when grep could not measure
+  local n
+  n="$(grep -cE -- "$1" <<<"$2" || :)"
+  if [[ "$n" =~ ^[0-9]+$ ]]; then printf '%s' "$n"; else printf '%s' -1; fi
+}
+hb_script_name() { # <script> -> the single NAME='x' / NAME="x" literal, [a-z0-9-] only, else empty
+  local n
+  n="$(grep -c '^NAME=' "$1" 2>/dev/null || :)"
+  [[ "$n" =~ ^[0-9]+$ ]] && [ "$n" -eq 1 ] || return 0
+  sed -nE "s/^NAME=(['\"])([a-z0-9][a-z0-9-]*)\\1[[:space:]]*\$/\\2/p" "$1"
+}
+hb_tf_verdict() { # <tf> <script-with-NAME=>
+  local stripped body want got hdr='^resource[[:space:]]+"betteruptime_heartbeat"[[:space:]]+"factory_runner_stg"[[:space:]]*\{'
+  [ -s "$1" ] || { printf 'tf-missing-or-empty'; return; }
+  stripped="$(hb_strip "$1")"
+  [ "$(hb_count "$hdr" "$stripped")" = 1 ] || { printf 'not-exactly-one-resource-block'; return; }
+  body="$(awk -v h="$hdr" '
+    !inb && $0 ~ h { inb = 1; depth = 0 }
+    inb { print; o = gsub(/\{/, "{"); c = gsub(/\}/, "}"); depth += o - c; if (depth <= 0) { inb = 0 } }
+  ' <<<"$stripped")"
+  [ "$(hb_count '^[[:space:]]*name[[:space:]]*=' "$body")" = 1 ] || { printf 'name-not-exactly-once'; return; }
+  got="$(sed -nE 's/^[[:space:]]*name[[:space:]]*=[[:space:]]*"([a-z0-9][a-z0-9-]*)"[[:space:]]*$/\1/p' <<<"$body")"
+  [ -n "$got" ] || { printf 'name-not-a-plain-literal'; return; }
+  want="$(hb_script_name "$2")"
+  [ -n "$want" ] || { printf 'script-NAME-unreadable'; return; }
+  [ "$got" = "$want" ] || { printf 'name-%s-differs-from-script-%s' "$got" "$want"; return; }
+  [ "$(hb_count '^[[:space:]]*paused[[:space:]]*=[[:space:]]*true[[:space:]]*$' "$body")" = 1 ] || { printf 'not-born-paused'; return; }
+  [ "$(hb_count '^[[:space:]]*ignore_changes[[:space:]]*=[[:space:]]*\[[[:space:]]*paused[[:space:]]*\][[:space:]]*$' "$body")" = 1 ] ||
+    { printf 'paused-not-ignored'; return; }
+  printf 'ok'
+}
+hb_arm_verdict() { # <arm-heartbeats.sh>
+  local stripped
+  [ -s "$1" ] || { printf 'arm-script-missing-or-empty'; return; }
+  stripped="$(hb_strip "$1")"
+  # Positive control: a scan that cannot see the arm list would pass anything.
+  [ "$(hb_count '^[[:space:]]*arm_one[[:space:]]' "$stripped")" -ge 1 ] || { printf 'no-arm_one-call-seen'; return; }
+  [ "$(hb_count 'factory[-_.]?runner[-_.]?stg' "$stripped")" = 0 ] || { printf 'factory-runner-stg-on-the-arm-list'; return; }
+  printf 'ok'
+}
+hb_v="$(hb_tf_verdict "$HB_TF" "$SCRIPT_DIR/create-betterstack-source.sh")"
+check "heartbeat: tf name equals create-betterstack-source.sh NAME=, born paused, paused ignored [$hb_v]" "[ \"\$hb_v\" = ok ]"
+hb_a="$(hb_arm_verdict "$HB_ARM")"
+check "heartbeat: soleur-factory-runner-stg is never on the per-merge arm list [$hb_a]" "[ \"\$hb_a\" = ok ]"
+
 # Case-count floor (TD-10): the measured count; an early return or a skipped block that drops rows goes red here.
-# Raise with every added row (slack is attack budget).
-RS_MIN_CASES=262
+# Raise with every added row (slack is attack budget). 262 -> 264: the two F23 heartbeat rows above (#14504).
+RS_MIN_CASES=264
 if [ $((pass + fail)) -lt "$RS_MIN_CASES" ]; then
   printf 'GUARD FAIL: runner-scripts.test.sh ran %d cases, expected >= %d\n' "$((pass + fail))" "$RS_MIN_CASES" >&2
   exit 1

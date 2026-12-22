@@ -1,0 +1,33 @@
+# Mutation results — F23 heartbeat guards (#14504 part 1)
+
+Driven once on 2026-12-22 against the working tree. Each row mutated one file from a pristine copy, ran
+`bash apps/factory-orchestrator/infra/scripts/runner-scripts.test.sh` and restored the file. Unmutated baseline:
+`Summary: 264 passed, 0 failed` (main: 262; the two new rows make 264, `RS_MIN_CASES` 262 -> 264).
+Before the `.tf` existed, the name row was RED (`tf-missing-or-empty`) and the arm-list row GREEN.
+
+## Guard 1 — the `.tf` name equals the scripts' literal, born paused, paused ignored
+
+| # | Mutation | Result | Failing rows (verdict) |
+|---|---|---|---|
+| 1 | `.tf` `name` -> `soleur-factory-runner-stg2` | RED 263/1 | name row `[name-soleur-factory-runner-stg2-differs-from-script-soleur-factory-runner-stg]` |
+| 2 | `create-betterstack-source.sh` `NAME=` -> `...-stgx` | RED 246/18 | name row `[name-...-differs-from-script-...-stgx]` + 17 existing rows (apply, betterstack, decommission, pin, census) |
+| 3 | `runner-apply.sh` preflight `select(... == "...")` literal only | RED 262/2 | existing `preflight host` and `preflight host-replace` rows; new check stays ok (as designed) |
+| 4 | `REARM_FORM` `--arm-one` name only | RED 263/1 | existing `apply: the re-arm step is the whole runnable --arm-one command` row |
+| 5a | resource block deleted (file emptied) | RED 263/1 | `[tf-missing-or-empty]` |
+| 5b | `name = local.x` | RED 263/1 | `[name-not-a-plain-literal]` |
+| 6a | `ignore_changes = [paused]` dropped | RED 263/1 | `[paused-not-ignored]` |
+| 6b | `paused = false` | RED 263/1 | `[not-born-paused]` |
+| H | harness: `name` moved last + header comment naming another heartbeat (must PASS) | PASS 264/0 | — |
+
+Row 3 and 4 confirm the plan's claim that the script-side literals are already pinned by existing fixtures, so no
+extra literal was added to the new check.
+
+## Guard 2 — never on the per-merge arm list
+
+| # | Mutation | Result | Verdict |
+|---|---|---|---|
+| 1 | add `arm_one 'betteruptime_heartbeat.factory_runner_stg' 'factory-runner-stg' 200 \|\| rc=1` | RED 263/1 | `[factory-runner-stg-on-the-arm-list]` |
+| 2 | add an indented line arming by the live name `"soleur-factory-runner-stg"` | RED 263/1 | `[factory-runner-stg-on-the-arm-list]` |
+| 3a | add a comment line naming the heartbeat only (must stay GREEN) | PASS 264/0 | `ok` |
+| 3b | comment line + a real `arm_one` line for it | RED 263/1 | `[factory-runner-stg-on-the-arm-list]` |
+| 4 | arm script emptied | RED 263/1 | `[arm-script-missing-or-empty]` |
