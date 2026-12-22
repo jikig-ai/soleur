@@ -1875,11 +1875,12 @@ resource "sentry_alert" "masked_dir_precreate_failed" {
 }
 
 # server/agent-shim-enforcement.ts refuses a production agent session when /etc/claude-code/managed-settings.json is not exactly the
-# root-owned file the image bakes, because the Claude CLI would then start the system bwrap: Bash works and the seccomp filter, the
-# /proc mask and the descriptor hygiene are gone. Every session on that container is refused until it is fixed, so every event may
-# notify: an empty trigger group always fires, throttled by frequency_minutes per issue (Guard 5, #13559). The emit is `reportSilentFallback(null, { feature: "agent-sandbox", op: "shim-not-enforced", tags: { check } })`, once at
-# boot and then at most once per 5 minutes; the literal `null` keeps it on the MESSAGE path (#8629, see masked_dir_precreate_failed).
-# `check` names the failed property: content | owner | mode | extra_dir | unreadable. The event carries no user content.
+# root-owned file the image bakes, because the Claude CLI could then start the system bwrap (that module says why). Every session on that container is refused until it is fixed, so every event may
+# notify: an empty trigger group always fires, throttled by frequency_minutes per issue (Guard 5, #13559). The emit has
+# feature "agent-sandbox", op "shim-not-enforced" and tag `check`, once at boot and then at most once per fault and 5
+# minutes; the literal `null` keeps it on the MESSAGE path (#8629, see masked_dir_precreate_failed).
+# `check` names the failed property: content | owner | mode | extra_dir | unreadable, or shim_binary (boot only: the settings are right
+# but no usable shim is at the path). It is in the message too, so each fault is its own issue. The event carries no user content.
 # Contract: test/sentry-shim-not-enforced-alert-op-contract.test.ts and test/shim-not-enforced-sentry-path.test.ts.
 # Response: runbooks/canary-probe-set.md, "Sentry rule `shim-not-enforced`". Distinct frequency_minutes = 56 (50-55 are taken).
 resource "sentry_alert" "shim_not_enforced" {

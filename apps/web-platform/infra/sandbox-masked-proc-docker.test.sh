@@ -33,7 +33,8 @@
 #              `apply-seccomp: unshare(CLONE_NEWUSER): Operation not permitted` (the committed RCA reproduction).
 #              TREATMENT (knob set, as the production config sets it): the command's own stdout comes back.
 #   settings   the root-owned /etc/claude-code/managed-settings.json is what makes the Claude CLI start the shim. It is installed as the
-#              production Dockerfile COPY says, the Dockerfile's own assertion is extracted and driven red once per check, and the
+#              production Dockerfile COPY says, the Dockerfile's own assertion is extracted and driven red once per check, the
+#              server's own check (checkShimSettings) accepts the installed file and names a wrong owner, and the
 #              deploy smoke (two real Bash calls, no shim on PATH) reports the shim's effect from inside the sandbox. Controls: without
 #              the file, or with it naming the system bwrap, the same probe reports the bypass; each evidence field flips on its own.
 #   census     (#10445) every pathname socket visible from inside that sandbox is one of the SDK's own proxy bridge
@@ -103,7 +104,7 @@ die() { echo "$1" >&2; echo "FAIL: $1"; exit 1; }
 
 cleanup() {
   assert_fixture_dir "$WORK"
-  docker rm -f "$CTR" "$CTR-build" "$CTR-ctrl" "$CTR-pos" "$CTR-set" >/dev/null 2>&1 || true
+  docker rm -f "$CTR" "$CTR-build" "$CTR-ctrl" "$CTR-pos" "$CTR-set" "$CTR-shim1" "$CTR-shim2" >/dev/null 2>&1 || true
   docker rmi -f "$IMG" >/dev/null 2>&1 || true
   rm -rf "$WORK"
 }
@@ -844,8 +845,8 @@ else
 fi
 
 # ---------------------------------------------------------------------------
-# Settings arms. From CLI 2.1.346 the CLI starts the system bwrap and ignores PATH, and Bash keeps working without the shim, so only
-# the settings file selects it and only evidence from inside the sandbox shows it. `$CTR-set` is the same posture as `$CTR`, and the
+# Settings arms: only the settings file selects the shim, and only evidence from inside the sandbox shows it (server/agent-shim-enforcement.ts
+# says why). `$CTR-set` is the same posture as `$CTR`, and the
 # arms below change its settings file as root; `settings_reset` puts the image's own copy back between arms.
 # ---------------------------------------------------------------------------
 echo "settings arms (/etc/claude-code/managed-settings.json selects the shim):"
@@ -880,16 +881,16 @@ set_root 'cp -a /etc/claude-code /root/claude-code.orig'
 # The Dockerfile's own assertion, extracted (not copied) and run by the same shell and uid as in the image build. Every red row names
 # the value that must appear in the check that stopped it, so a row cannot pass because of another check.
 ASSERT_CMD="$(awk '/^RUN set -eu; d=\/etc\/claude-code;/ { on = 1; sub(/^RUN /, "") } on { more = sub(/\\$/, ""); printf "%s ", $0; if (!more) exit }' "$DOCKERFILE")"
-run_assert() { ASSERT_OUT="$(docker exec -u "$APP_UID" "$CTR-set" sh -xc "$ASSERT_CMD" 2>&1)"; }
+run_assert() { ASSERT_OUT="$(docker exec -u "${2:-$APP_UID}" "${1:-$CTR-set}" sh -xc "$ASSERT_CMD" 2>&1)"; }
 if [[ -n "$ASSERT_CMD" ]] && run_assert; then
   pass "dockerfile assertion: green on the file as the Dockerfile installs it"
 else
   fail "dockerfile assertion: missing from the Dockerfile, or red on the installed file (last: $(tail -n 2 <<<"$ASSERT_OUT" | tr '\n' ' ' | head -c 300))"
 fi
-assert_red() { # <label> <root command> <text of the failing check>
+assert_red() { # <label> <root command> <text of the failing check> [container] [uid]
   settings_reset
   set_root "$2"
-  if run_assert; then
+  if run_assert "${4:-}" "${5:-}"; then
     fail "dockerfile assertion: $1 still builds"
   elif [[ "$(tail -n 2 <<<"$ASSERT_OUT")" == *"$3"* ]]; then
     pass "dockerfile assertion: $1 stops the build"
@@ -902,6 +903,49 @@ assert_red "a file owned by the app user" "chown $APP_UID /etc/claude-code/manag
 assert_red "an owner-writable file" "chmod 0644 /etc/claude-code/managed-settings.json" "0:0:644"
 assert_red "a directory the app user can write" "chmod 0777 /etc/claude-code" "0:0:777"
 assert_red "a managed-settings.d directory" "mkdir /etc/claude-code/managed-settings.d" "managed-settings.d"
+assert_red "running it as root (which can read anything)" "true" "test 0 = 1001" "$CTR-set" 0
+assert_red "no socat" "mv /usr/bin/socat /root/socat.orig" "test -x /usr/bin/socat"
+set_root 'mv /root/socat.orig /usr/bin/socat'
+# The shim is a read-only mount here, so each wrong one gets its own container.
+sed 's/bwrap-shim:/other:/g' "$SHIM" > "$WORK/unmarked-shim"; chmod 755 "$WORK/unmarked-shim"
+SHIM_MOUNT="$WORK/unmarked-shim" start_container "$CTR-shim1"
+assert_red "a binary at the shim's path without the shim's marker" "true" "grep -q bwrap-shim: /usr/local/bin/bwrap" "$CTR-shim1"
+cp "$SHIM" "$WORK/plain-shim"; chmod 644 "$WORK/plain-shim"
+SHIM_MOUNT="$WORK/plain-shim" start_container "$CTR-shim2"
+assert_red "a shim that is not executable" "true" "test -x /usr/local/bin/bwrap" "$CTR-shim2"
+docker rm -f "$CTR-shim1" "$CTR-shim2" >/dev/null 2>&1 || true
+
+# The server's own check over its real filesystem calls, on the file as installed: a false refusal here would stop every session.
+# Bundled inside the container from the TypeScript source; only the Sentry reporter is replaced.
+cat > "$WORK/shim-check.cjs" <<'EOS'
+const { build } = require("/app/node_modules/esbuild");
+build({
+  entryPoints: ["/app/server/agent-shim-enforcement.ts"], bundle: true, platform: "node", format: "cjs", write: false, logLevel: "error",
+  plugins: [{ name: "no-reporter", setup(b) {
+    b.onResolve({ filter: /\/observability$/ }, () => ({ path: "reporter", namespace: "stub" }));
+    b.onLoad({ filter: /.*/, namespace: "stub" }, () => ({ contents: "export const reportSilentFallback = () => {}, mirrorWithDebounce = () => {};" }));
+  } }],
+}).then((r) => {
+  const m = { exports: {} };
+  new Function("module", "exports", "require", r.outputFiles[0].text)(m, m.exports, require);
+  console.log(`SHIM_CHECK=${m.exports.checkShimSettings()}`);
+});
+EOS
+shim_check() { docker exec -i -u "$APP_UID" -w /app "$CTR-set" node - <"$WORK/shim-check.cjs" 2>&1 | tail -1; }
+settings_reset
+SHIM_CHECK="$(shim_check)"
+if [[ "$SHIM_CHECK" == "SHIM_CHECK=null" ]]; then
+  pass "server check: checkShimSettings accepts the file as installed, as the server's uid"
+else
+  fail "server check: checkShimSettings refuses the installed file, so production would refuse every session (got '$(head -c 300 <<<"$SHIM_CHECK")')"
+fi
+set_root "chown $APP_UID /etc/claude-code/managed-settings.json"
+SHIM_CHECK="$(shim_check)"
+if [[ "$SHIM_CHECK" == "SHIM_CHECK=owner" ]]; then
+  pass "server check control: the same file owned by the app user is refused as 'owner'"
+else
+  fail "server check control: wanted 'owner' (got '$(head -c 300 <<<"$SHIM_CHECK")')"
+fi
 
 smoke_set() { # <extra docker exec option...> -> the SDK_BASH_RESULT line of the deploy smoke in $CTR-set (two calls, PATH=/usr/bin:/bin)
   docker exec -u "$APP_UID" "$CTR-set" rm -f /tmp/suite-stage-count
@@ -944,7 +988,7 @@ sdk_bash_set() { # <command> <extra docker exec option...> -> the SDK_BASH_RESUL
 EV_CMD="$(docker exec "$CTR-set" node -e 'import("/app/infra/lib/sdk-bash-probe.mjs").then((m) => process.stdout.write(m.smokeCallCommand("0123456789abcdef")))' 2>"$WORK/evcmd.err")"
 settings_path /usr/bin/bwrap
 SYS_OUT="$(sdk_bash_set "$EV_CMD")"
-if [[ -n "$EV_CMD" && "$SYS_OUT" =~ userns_rc=0\ refused=0\ mask_rc=[0-9]+\ procdir=1\ pids=[1-9] ]]; then
+if [[ -n "$EV_CMD" && "$SYS_OUT" =~ userns_rc=0\ refused=0\ procdir=1\ pids=[1-9] ]]; then
   pass "evidence control: a file naming the system bwrap beats a shim that is first on PATH (${BASH_REMATCH[0]})"
 else
   fail "evidence control: with the file naming /usr/bin/bwrap the shim's effect was still seen, or nothing was measured (out=$(head -c 300 <<<"$SYS_OUT") err=$(head -c 200 "$WORK/smokeset.err"))"
@@ -969,7 +1013,7 @@ fi
 echo ""
 echo "=== Results: $PASS passed, $FAIL failed ==="
 # Anti-vacuity floor: a literal adjacent to its use (guard-vacuity-floor shape).
-MIN_ASSERTIONS=68
+MIN_ASSERTIONS=74
 if (( PASS + FAIL < MIN_ASSERTIONS )); then
   echo "FAIL: only $((PASS + FAIL)) assertions ran (floor $MIN_ASSERTIONS) — the suite did not exercise its arms"
   exit 1

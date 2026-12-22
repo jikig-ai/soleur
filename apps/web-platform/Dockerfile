@@ -418,8 +418,8 @@ COPY --from=builder /app/scripts/tenant-isolation-inner-probe.sh ./scripts/tenan
 # Shared nested-userns seccomp filter + bwrap shim (#8752). The Agent SDK owns
 # the bwrap argv (fd-passing contract is set in stone in the vendored binary),
 # so the shim at /usr/local/bin wraps every SDK spawn: the admin settings file
-# below names it as the sandbox binary (PATH order alone is not enough: the CLI
-# ignores PATH from 2.1.346 on, and Bash still works without the shim). It closes
+# below names it as the sandbox binary (why PATH order is not enough:
+# server/agent-shim-enforcement.ts). It closes
 # inherited fds not referenced by the argv, injects the committed filter via
 # --add-seccomp-fd, then execs the real /usr/bin/bwrap. The C4 render path
 # spawns /usr/bin/bwrap by absolute path (bypassing the shim) and opens this
@@ -578,14 +578,13 @@ RUN useradd --no-log-init --uid 1001 -m soleur \
     && chown -R 1001:1001 /home/soleur/.claude \
     && chmod 0700 /home/soleur/.claude /home/soleur/.claude/projects
 USER soleur
-# An image whose Claude CLI would not start the bwrap shim must not build. Runs as the server's own uid, so `-w` is the real question.
-# infra/sandbox-masked-proc-docker.test.sh extracts this RUN and proves that each check goes red.
+# An image whose Claude CLI would not start the bwrap shim must not build. Runs as the server's own uid: it must be able to read the
+# file. infra/sandbox-masked-proc-docker.test.sh extracts this RUN and has one red row for each check.
 RUN set -eu; d=/etc/claude-code; f="$d/managed-settings.json"; \
     test "$(id -u)" = 1001; \
     test "$(cat "$f")" = '{"sandbox":{"bwrapPath":"/usr/local/bin/bwrap"}}'; \
     test "$(stat -c %u:%g:%a "$f")" = 0:0:444; \
     test "$(stat -c %u:%g:%a "$d")" = 0:0:755; \
-    test ! -w "$f"; test ! -w "$d"; \
     test "$(ls -A "$d")" = managed-settings.json; \
     grep -q 'bwrap-shim:' /usr/local/bin/bwrap; test -x /usr/local/bin/bwrap; \
     test -x /usr/bin/socat

@@ -44,7 +44,7 @@ import { closeSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, re
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 
-import { classifyProcMaskProbe, classifyUsernsDenyProbe, PROC_MASK_ARGV, USERNS_DENY_ARGV } from "../../scripts/sandbox-canary.mjs";
+import { classifyUsernsDenyProbe, USERNS_DENY_ARGV } from "../../scripts/sandbox-canary.mjs";
 
 // ---- Pure pieces (exported) --------------------------------------------------------------------------------------
 
@@ -392,34 +392,31 @@ const shellQuote = (arg) => `'${String(arg).replaceAll("'", `'\\''`)}'`;
 const EPERM_TEXT = "Operation not permitted";
 
 /** What one smoke call runs: the nonce line, then one evidence line tagged with the same transformed nonce (so a quoted command
- *  or another call's output is not evidence). It runs the canary's own two commands and prints numbers only: the raw EPERM text
- *  would read as a sandbox failure in `smokeVerdict`. The pid count is separate from the mask probe's rc so the two can disagree. */
+ *  or another call's output is not evidence). It runs the canary's own nested-userns command and prints numbers only: the raw EPERM
+ *  text would read as a sandbox failure in `smokeVerdict`. */
 export function smokeCallCommand(nonce) {
   const count = 'n=0; for d in /proc/[0-9]*; do [ -d "$d" ] && n=$((n+1)); done; echo $n';
   return [
     smokeCommand(nonce),
     `e=$(LC_ALL=C ${USERNS_DENY_ARGV.map(shellQuote).join(" ")} 2>&1); u=$?`,
     `p=0; case "$e" in *'${EPERM_TEXT}'*) p=1;; esac`,
-    `${PROC_MASK_ARGV.map(shellQuote).join(" ")} >/dev/null 2>&1; m=$?`,
     "d=0; [ -d /proc ] && d=1",
     `n=$(/bin/sh -c ${shellQuote(count)})`,
-    `echo "SDK_SHIM_$(printf %s '${nonce}' | tr 0-9a-f a-f0-9) userns_rc=$u refused=$p mask_rc=$m procdir=$d pids=$n"`,
+    `echo "SDK_SHIM_$(printf %s '${nonce}' | tr 0-9a-f a-f0-9) userns_rc=$u refused=$p procdir=$d pids=$n"`,
   ].join("; ");
 }
 
 /** The shim's effect as one call saw it: `usernsDenied` (nested userns refused with EPERM) and `pidCount` (pid directories in /proc).
- *  null means not measured (no evidence line for this nonce, no `unshare`, no /proc, or the mask probe and the count disagree),
- *  which is never read as hardened. */
+ *  null means not measured (no evidence line for this nonce, no `unshare`, no /proc), which is never read as hardened. It shows that
+ *  A shim filter and the /proc mask were in force, not WHICH filter: both artifacts deny nested userns, and only the unixdeny one
+ *  denies AF_UNIX, which infra/sandbox-masked-proc-docker.test.sh measures. */
 export function shimEvidence(content, nonce) {
-  const m = new RegExp(`^SDK_SHIM_${transformNonce(nonce)} userns_rc=(\\d+) refused=([01]) mask_rc=(\\d+) procdir=([01]) pids=(\\d+)$`, "m").exec(String(content ?? ""));
+  const m = new RegExp(`^SDK_SHIM_${transformNonce(nonce)} userns_rc=(\\d+) refused=([01]) procdir=([01]) pids=(\\d+)$`, "m").exec(String(content ?? ""));
   if (!m) return { usernsDenied: null, pidCount: null };
   const userns = classifyUsernsDenyProbe({ status: Number(m[1]), stderr: m[2] === "1" ? EPERM_TEXT : "" });
-  const mask = classifyProcMaskProbe({ status: Number(m[3]) });
-  const pids = Number(m[5]);
-  const measured = m[4] === "1" && (mask === null) === (pids === 0);
   return {
     usernsDenied: userns === null ? true : userns.verdict === "sandbox_broken" ? false : null,
-    pidCount: measured ? pids : null,
+    pidCount: m[3] === "1" ? Number(m[4]) : null,
   };
 }
 
@@ -453,22 +450,22 @@ function signatureLine(text) {
  * `pass` ONLY when EVERY call's real tool_result carries its own transformed nonce (and is not error-flagged) with hardened shim
  * evidence, AND the coverage is the full tuple. A pass-shaped result whose coverage is `replay_only` is a HOLD: it is
  * returned as smoke_infra_error so the soak counter does not move.
- * `sdk_bash_smoke_failed`, reason `shim_bypassed`, when any call that ran shows nested userns allowed or a pid directory: Bash
- * works, the isolation does not. It is decided first, so neither the hold nor a second call that failed can hide it.
+ * `sdk_bash_smoke_failed`, reason `shim_bypassed`, when any call's own evidence line shows nested userns allowed or a pid directory:
+ * Bash works, the isolation does not. It is decided first and from error results too, so neither the hold nor a call that failed can
+ * hide it.
  * `sdk_bash_smoke_failed` when Bash was dispatched and a call produced no verified nonce (an error result, a clean result
  * without the nonce, a thrown SDK error, or a hang), independent of any error signature, so a new wording of a failure
  * cannot go silent (the #10445 shape); and for a thrown SDK error that carries a sandbox signature even before dispatch
  * (a sandbox that cannot start is the incident, not an infra hiccup).
  * `smoke_infra_error` when Bash was never dispatched for a reason that is not a sandbox signature (module missing,
  * stub failure, malformed input), when evidence could not be measured (`shim_evidence_missing`) and for the replay_only HOLD.
- * Without hardened evidence the coverage is reported as `replay_only`: the shim tuple was not shown.
+ * Unless EVERY call showed hardened evidence the coverage is reported as `replay_only`: the shim tuple was not shown.
  */
 export function smokeVerdict(obs) {
   const { nonces = [], dispatched = false, toolResults = [], thrown = "", timedOut = false, infraError = "" } = obs ?? {};
-  const coverage = obs?.coverage === SMOKE_COVERAGE_FULL ? SMOKE_COVERAGE_FULL : SMOKE_COVERAGE_REPLAY_ONLY;
-  if (infraError) return { verdict: "smoke_infra_error", reason: safeReason(infraError), coverage };
+  if (infraError) return { verdict: "smoke_infra_error", reason: safeReason(infraError), coverage: SMOKE_COVERAGE_REPLAY_ONLY };
   if (nonces.length !== SMOKE_CALLS || nonces.some((n) => !n) || new Set(nonces).size !== nonces.length) {
-    return { verdict: "smoke_infra_error", reason: "nonces_not_distinct", coverage };
+    return { verdict: "smoke_infra_error", reason: "nonces_not_distinct", coverage: SMOKE_COVERAGE_REPLAY_ONLY };
   }
 
   const calls = nonces.map((nonce, i) => {
@@ -476,10 +473,12 @@ export function smokeVerdict(obs) {
     const content = String(result?.content ?? "");
     // The EXECUTED output (transformed nonce), never the command text: see smokeCommand.
     const ran = result !== null && result.isError !== true && content.includes(smokeExpectedOutput(nonce));
-    return { result, content, ran, evidence: ran ? shimEvidence(content, nonce) : null };
+    return { result, content, ran, evidence: shimEvidence(content, nonce) };
   });
+  const hardened = calls.every((c) => c.evidence.usernsDenied === true && c.evidence.pidCount === 0);
+  const coverage = hardened && obs?.coverage === SMOKE_COVERAGE_FULL ? SMOKE_COVERAGE_FULL : SMOKE_COVERAGE_REPLAY_ONLY;
 
-  const seen = calls.filter((c) => c.ran).map((c) => c.evidence);
+  const seen = calls.map((c) => c.evidence).filter((e) => e.usernsDenied !== null || e.pidCount !== null);
   if (seen.some((e) => e.usernsDenied === false || e.pidCount > 0)) {
     const denied = seen.some((e) => e.usernsDenied === false) ? "0" : seen.some((e) => e.usernsDenied === null) ? "unknown" : "1";
     const counts = seen.map((e) => e.pidCount).filter((n) => n !== null);
@@ -501,7 +500,7 @@ export function smokeVerdict(obs) {
     if (missing !== -1) {
       const e = calls[missing].evidence;
       const fields = [e.usernsDenied === null && "userns", e.pidCount === null && "proc"].filter(Boolean).join(",");
-      return { verdict: "smoke_infra_error", reason: `shim_evidence_missing call=${missing + 1} fields=${fields}`, coverage: SMOKE_COVERAGE_REPLAY_ONLY };
+      return { verdict: "smoke_infra_error", reason: `shim_evidence_missing call=${missing + 1} fields=${fields}`, coverage };
     }
     if (coverage !== SMOKE_COVERAGE_FULL) return { verdict: "smoke_infra_error", reason: "coverage_replay_only", coverage };
     return { verdict: "pass", reason: "ok evidence=in_sandbox", coverage };

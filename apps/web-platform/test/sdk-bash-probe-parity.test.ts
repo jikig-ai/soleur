@@ -29,7 +29,7 @@ import {
 } from "@/server/agent-runner-sandbox-config";
 import { AGENT_SESSION_TMP_ROOT } from "@/server/agent-session-tmp";
 import * as probe from "../infra/lib/sdk-bash-probe.mjs";
-import { PROC_MASK_ARGV, USERNS_DENY_ARGV } from "../scripts/sandbox-canary.mjs";
+import { USERNS_DENY_ARGV } from "../scripts/sandbox-canary.mjs";
 
 const APP_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const PROBE_REL = "apps/web-platform/infra/lib/sdk-bash-probe.mjs";
@@ -258,10 +258,10 @@ const FULL = probe.SMOKE_COVERAGE_FULL;
 const REPLAY = probe.SMOKE_COVERAGE_REPLAY_ONLY;
 
 /** The evidence line a hardened call prints, field by field (written out here, not built by the probe). */
-const HARDENED = { userns_rc: 1, refused: 1, mask_rc: 0, procdir: 1, pids: 0 };
+const HARDENED = { userns_rc: 1, refused: 1, procdir: 1, pids: 0 };
 /** What the same command prints when the system bwrap ran it: nested userns works and the container's processes are listed. */
 const NO_USERNS_DENY = { ...HARDENED, userns_rc: 0, refused: 0 };
-const PIDS_VISIBLE = { ...HARDENED, mask_rc: 1, pids: 7 };
+const PIDS_VISIBLE = { ...HARDENED, pids: 7 };
 const evidence = (executed: string, f: Record<string, number> = HARDENED): string =>
   `SDK_SHIM_${executed} ${Object.entries(f).map(([k, v]) => `${k}=${v}`).join(" ")}`;
 const ok = (executed: string, f?: Record<string, number>) => ({ isError: false, content: `SDK_SMOKE_${executed}\n${evidence(executed, f)}\n` });
@@ -280,7 +280,7 @@ interface Row {
 
 const ROWS: Row[] = [
   { name: "pass: both results carry their own nonce and hardened evidence, full coverage", obs: observe({ toolResults: [CALL_1, CALL_2] }), verdict: "pass", reason: /^ok evidence=in_sandbox$/, coverage: FULL },
-  { name: "failed: the #10445 helper EPERM line in an error result", obs: first(HELPER_EPERM, true), verdict: "sdk_bash_smoke_failed", reason: /apply-seccomp: unshare\(CLONE_NEWUSER\)/ },
+  { name: "failed: the #10445 helper EPERM line in an error result", obs: first(HELPER_EPERM, true), verdict: "sdk_bash_smoke_failed", reason: /apply-seccomp: unshare\(CLONE_NEWUSER\)/, coverage: REPLAY },
   { name: "failed: dispatched, clean (non-error) result WITHOUT the nonce (Bash ran nothing we can verify)", obs: first(""), verdict: "sdk_bash_smoke_failed", reason: /^no_nonce/ },
   { name: "failed: dispatched, unknown error wording without any sandbox signature (signature-independent)", obs: first("the widget exploded", true), verdict: "sdk_bash_smoke_failed", reason: /widget exploded/ },
   { name: "failed: dispatched and hung past the internal cap", obs: observe({ timedOut: true }), verdict: "sdk_bash_smoke_failed", reason: /^hung_after_dispatch$/ },
@@ -308,21 +308,23 @@ const ROWS: Row[] = [
   // Shim evidence. Each field flips the verdict on its own, in either call, and a bypass never claims the shim tuple.
   { name: "bypass: nested userns allowed in the first call", obs: observe({ toolResults: [ok(EXECUTED, NO_USERNS_DENY), CALL_2] }), verdict: "sdk_bash_smoke_failed", reason: /^shim_bypassed userns_denied=0 proc_pid_count=0$/, coverage: REPLAY },
   { name: "bypass: pid directories visible in the first call", obs: observe({ toolResults: [ok(EXECUTED, PIDS_VISIBLE), CALL_2] }), verdict: "sdk_bash_smoke_failed", reason: /^shim_bypassed userns_denied=1 proc_pid_count=7$/, coverage: REPLAY },
-  { name: "bypass: the first call is hardened and the second is not", obs: observe({ toolResults: [CALL_1, ok(EXECUTED_2, { ...NO_USERNS_DENY, mask_rc: 1, pids: 3 })] }), verdict: "sdk_bash_smoke_failed", reason: /^shim_bypassed userns_denied=0 proc_pid_count=3$/, coverage: REPLAY },
+  { name: "bypass: the first call is hardened and the second is not", obs: observe({ toolResults: [CALL_1, ok(EXECUTED_2, { ...NO_USERNS_DENY, pids: 3 })] }), verdict: "sdk_bash_smoke_failed", reason: /^shim_bypassed userns_denied=0 proc_pid_count=3$/, coverage: REPLAY },
   { name: "bypass outranks the replay_only hold", obs: observe({ toolResults: [ok(EXECUTED, NO_USERNS_DENY), CALL_2], coverage: REPLAY }), verdict: "sdk_bash_smoke_failed", reason: /^shim_bypassed / },
   { name: "bypass outranks a second call that hung", obs: observe({ toolResults: [ok(EXECUTED, PIDS_VISIBLE)], timedOut: true }), verdict: "sdk_bash_smoke_failed", reason: /^shim_bypassed / },
+  { name: "bypass outranks an error result in the second call", obs: observe({ toolResults: [ok(EXECUTED, NO_USERNS_DENY), { isError: true, content: "the widget exploded" }] }), verdict: "sdk_bash_smoke_failed", reason: /^shim_bypassed userns_denied=0 proc_pid_count=0$/, coverage: REPLAY },
+  { name: "bypass outranks an error result in the first call", obs: observe({ toolResults: [{ isError: true, content: HELPER_EPERM }, ok(EXECUTED_2, PIDS_VISIBLE)] }), verdict: "sdk_bash_smoke_failed", reason: /^shim_bypassed userns_denied=1 proc_pid_count=7$/, coverage: REPLAY },
+  { name: "bypass: an error-flagged call that still printed its own evidence counts", obs: observe({ toolResults: [{ isError: true, content: ok(EXECUTED, PIDS_VISIBLE).content }, CALL_2] }), verdict: "sdk_bash_smoke_failed", reason: /^shim_bypassed userns_denied=1 proc_pid_count=7$/ },
   { name: "bypass on one field while the other could not be measured", obs: observe({ toolResults: [ok(EXECUTED, { ...PIDS_VISIBLE, userns_rc: 127, refused: 0 }), CALL_2] }), verdict: "sdk_bash_smoke_failed", reason: /^shim_bypassed userns_denied=unknown proc_pid_count=7$/ },
   { name: "missing evidence: the nonce came back without an evidence line", obs: first(`SDK_SMOKE_${EXECUTED}\n`), verdict: "smoke_infra_error", reason: /^shim_evidence_missing/, coverage: REPLAY },
   { name: "missing evidence: the evidence line belongs to another call", obs: first(`SDK_SMOKE_${EXECUTED}\n${evidence(EXECUTED_2)}\n`), verdict: "smoke_infra_error", reason: /^shim_evidence_missing/ },
   { name: "missing evidence: no unshare binary (rc 127, no EPERM) proves nothing about the filter", obs: observe({ toolResults: [ok(EXECUTED, { ...HARDENED, userns_rc: 127, refused: 0 }), CALL_2] }), verdict: "smoke_infra_error", reason: /^shim_evidence_missing/ },
-  { name: "missing evidence: no /proc directory at all is not an empty /proc", obs: observe({ toolResults: [CALL_1, ok(EXECUTED_2, { ...HARDENED, mask_rc: 1, procdir: 0 })] }), verdict: "smoke_infra_error", reason: /^shim_evidence_missing/ },
-  { name: "missing evidence: the mask probe and the count disagree", obs: observe({ toolResults: [ok(EXECUTED, { ...HARDENED, mask_rc: 1 }), CALL_2] }), verdict: "smoke_infra_error", reason: /^shim_evidence_missing/ },
+  { name: "missing evidence: no /proc directory at all is not an empty /proc", obs: observe({ toolResults: [CALL_1, ok(EXECUTED_2, { ...HARDENED, procdir: 0 })] }), verdict: "smoke_infra_error", reason: /^shim_evidence_missing/ },
 ];
 
 describe("smokeVerdict classifies every known outcome", () => {
   // Anti-vacuity floor: the table must not be emptied (a verdict suite that runs zero rows passes).
   it("runs at least the floor of rows", () => {
-    expect(ROWS.length).toBeGreaterThanOrEqual(37);
+    expect(ROWS.length).toBeGreaterThanOrEqual(39);
   });
 
   for (const row of ROWS) {
@@ -349,7 +351,7 @@ describe("smokeVerdict classifies every known outcome", () => {
 
 describe("a bypassed shim travels from the probe to the host as a failure", () => {
   const bypass = () =>
-    probe.smokeVerdict(observe({ toolResults: [CALL_1, ok(EXECUTED_2, { ...NO_USERNS_DENY, mask_rc: 1, pids: 7 })] }));
+    probe.smokeVerdict(observe({ toolResults: [CALL_1, ok(EXECUTED_2, { ...NO_USERNS_DENY, pids: 7 })] }));
   const mapResult = (v: unknown) => {
     const r = spawnSync(
       "bash",
@@ -388,10 +390,10 @@ describe("A8: the smoke command's output differs from its text", () => {
     expect(cmd).not.toContain(`SDK_SHIM_${NONCE}`);
   });
 
-  it("runs the canary's own hardening commands, not a copy", () => {
+  it("runs the canary's own nested-userns command, not a copy", () => {
     const cmd = probe.smokeCallCommand(NONCE);
     expect(USERNS_DENY_ARGV).toEqual(["/usr/bin/unshare", "-U", "/usr/bin/true"]);
-    for (const arg of [...USERNS_DENY_ARGV, ...PROC_MASK_ARGV]) expect(cmd).toContain(`'${arg}'`);
+    for (const arg of USERNS_DENY_ARGV) expect(cmd).toContain(`'${arg}'`);
   });
 
   it("really executing it outside any sandbox prints the nonce and one evidence line, and the pid directories read as a bypass", () => {
@@ -400,7 +402,7 @@ describe("A8: the smoke command's output differs from its text", () => {
     const lines = r.stdout.trimEnd().split("\n");
     expect(lines).toHaveLength(2);
     expect(lines[0]).toBe(probe.smokeExpectedOutput(NONCE));
-    expect(lines[1]).toMatch(new RegExp(`^SDK_SHIM_${EXECUTED} userns_rc=\\d+ refused=[01] mask_rc=1 procdir=1 pids=[1-9]\\d*$`));
+    expect(lines[1]).toMatch(new RegExp(`^SDK_SHIM_${EXECUTED} userns_rc=\\d+ refused=[01] procdir=1 pids=[1-9]\\d*$`));
     const v = probe.smokeVerdict(first(r.stdout));
     expect(v).toMatchObject({ verdict: "sdk_bash_smoke_failed" });
     expect(v.reason).toMatch(/^shim_bypassed userns_denied=(0|1|unknown) proc_pid_count=[1-9]\d*$/);

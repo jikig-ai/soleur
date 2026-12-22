@@ -876,8 +876,7 @@ export interface AgentSandboxHardeningProbe {
  * Measure — never throw — whether the agent-sandbox hardening pair is live in
  * this image: the CLI is made to start our shim (closes inherited fds +
  * injects the filter) and the committed seccomp artifact is present and
- * `sock_filter`-shaped. PATH says nothing here: the CLI ignores it from 2.1.346
- * on. Shim identity is a CONTENT marker (`bwrap-shim:`), not the path, so a
+ * `sock_filter`-shaped. PATH says nothing here (agent-shim-enforcement.ts). Shim identity is a CONTENT marker (`bwrap-shim:`), not the path, so a
  * binary swap cannot satisfy it.
  */
 export function probeAgentSandboxHardening(
