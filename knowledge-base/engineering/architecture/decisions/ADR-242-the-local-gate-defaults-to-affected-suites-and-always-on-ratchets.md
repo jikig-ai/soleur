@@ -1276,7 +1276,8 @@ restated here.
 
 - **The pool.** `scripts/workflow-consumer-suites.sh --run` runs the selection 4 wide. It uses the lane tokens of
   test-all's own parallel pool (`scripts/lib/test-suite-lanes.sh`): every token-bearing row runs in turn on one chain
-  worker, token-free rows go least-loaded to three free workers in selection order, and a `*` row runs alone after
+  worker, token-free rows go least-loaded to three free workers in selection order (since #14252, to the chain
+  worker instead when its load is strictly lower; a tie stays on the free worker), and a `*` row runs alone after
   every worker is reaped. Workers stay in the member's process group, forward TERM to their suite, and the selector
   waits for them before it exits, so the lane's group kill and its `-k` KILL still reach every suite. A suite's
   verdict is an rc file that must read exactly `0`. `--jobs N` overrides the width; `--jobs 1` is the old serial loop,

@@ -12,11 +12,19 @@
 #   4. No label appears in the override table twice.
 #   5. The two contract edges: lane_tokens_conflict says `*` conflicts with
 #      everything (the drain barrier) and disjoint token sets do not conflict.
-#   6. Empty-token override masking guard (#12013 pattern, restored by #14136):
-#      empty-token overrides only mask comment-only lock:test-all hits.
+#   6. Empty-token override admissibility (#12013 pattern, rewritten by #14252):
+#      an empty override may only clear a NAMED non-lock false positive — its
+#      suite's RAW derivation (_lane_derive on the file, bypassing the table) is
+#      non-empty, carries no lock:test-all, and the reason names a token the raw
+#      derivation produced. Checked over the real table AND synthetic fixtures.
 #   7. Python interpreter option-skipping & fail-closed contract in
 #      _lane_suite_file (#14131): skips safe leading flags (-I, -B, etc.) while
 #      failing closed to empty (`*`) on -c, unknown flags, and bare `-m pytest`.
+#   8. Comment-only test-all.sh mentions derive no lock:test-all (#14252 AC3):
+#      seven synthetic fixtures (comment-only, indented, tabbed -> none; code,
+#      trailing comment, mixed, ~1 MiB large under pipefail -> lock).
+#   8b. Population census: _lane_derive over every section-1 label prints
+#      `lock_census locked=<n> total=<m>`; locked >= 1, total == section-1 count.
 
 set -euo pipefail
 
@@ -149,9 +157,35 @@ else
   fail "lane_tokens_has_star contract violated"
 fi
 
-# 6. Empty-token override masking guard (#12013 pattern, restored by #14136): because lane_declare replaces the full
-#    derived token set, every entry declaring `""` must derive strictly `lock:test-all` (no repo:index, cpu:pool,
-#    artifact:_site, or `*`) and its suite file's non-comment lines must contain no `test-all.sh` reference.
+# One scratch root for every synthetic fixture below (sections 6, 7, 8), owned by the file's ONE EXIT trap: a second
+# `trap ... EXIT` would replace this one and leak the earlier directory.
+_LANE_FX_DIR="$(mktemp -d)"
+trap 'rm -rf "$_LANE_FX_DIR"' EXIT
+
+# 6. Empty-token override admissibility (#12013 pattern; rewritten by #14252, CTO S1). lane_declare REPLACES the full
+#    derived token set, so an empty override silences everything the classifier saw. It is admissible only when it
+#    clears a NAMED non-lock false positive: the suite's RAW derivation — _lane_derive on the file itself, never
+#    lane_tokens_for, which honours the override and would hide the very derivation under test — is non-empty
+#    (else the override is redundant), carries no lock:test-all (after #14252 a lock is a code-line mention of
+#    test-all.sh by definition, so masking it hides a real dependency), and the entry's reason names a token the raw
+#    derivation produced (repo:index, cpu:pool or artifact:_site).
+# s6_check <label> <tokens> <reason> <file> — prints the entry's violation, nothing when it is admissible.
+s6_check() {
+  local label="$1" tokens="$2" reason="$3" file="$4" raw t named=0
+  local -a raw_toks
+  [[ -z "${tokens//[[:space:]]/}" ]] || return 0
+  raw="$(_lane_derive bash "$file")"
+  if [[ -z "$raw" ]]; then printf '%s:redundant(raw derivation empty)' "$label"; return 0; fi
+  if [[ " $raw " == *" lock:test-all "* ]]; then printf '%s:lock-masking(raw=[%s])' "$label" "$raw"; return 0; fi
+  read -ra raw_toks <<<"$raw"
+  for t in "${raw_toks[@]}"; do
+    case "$t" in
+      repo:index|cpu:pool|artifact:_site) [[ "$reason" == *"$t"* ]] && named=1 ;;
+    esac
+  done
+  (( named == 1 )) || printf '%s:reason-names-no-raw-token(raw=[%s] reason=%q)' "$label" "$raw" "$reason"
+  return 0
+}
 empty_mask_bad=()
 declare -A argv_of=()
 for r in "${rows[@]}"; do
@@ -159,31 +193,51 @@ for r in "${rows[@]}"; do
   [[ -n "${argv_of[${fields[1]}]:-}" ]] && continue
   argv_of[${fields[1]}]="$r"
 done
+# 6a. The real table (zero empty entries after #14252 — so the fixtures below are what keep the check honest).
 for (( i = 0; i < ${#LANE_OVERRIDE_LABELS[@]}; i++ )); do
   [[ -z "${LANE_OVERRIDE_TOKENS[i]//[[:space:]]/}" ]] || continue
   lbl="${LANE_OVERRIDE_LABELS[i]}"
   rec="${argv_of[$lbl]:-}"
   if [[ -z "$rec" ]]; then empty_mask_bad+=("$lbl:not-enumerated"); continue; fi
   IFS=$'\t' read -ra fields <<<"$rec"
-  derived="$(_lane_derive "${fields[@]:2}")"
-  if [[ "$derived" != "lock:test-all" ]]; then
-    empty_mask_bad+=("$lbl:derived=[$derived]")
-    continue
-  fi
   sf="$(_lane_suite_file "${fields[@]:2}")"
-  if [[ -z "$sf" || ! -r "$sf" ]]; then
-    empty_mask_bad+=("$lbl:unreadable($sf)")
-  else
-    _body="$(grep -v '^[[:space:]]*#' "$sf" || true)"
-    if grep -qE 'test-all\.sh' <<<"$_body"; then
-      empty_mask_bad+=("$lbl:non-comment-test-all-hit($sf)")
-    fi
-  fi
+  v="$(s6_check "$lbl" "${LANE_OVERRIDE_TOKENS[i]}" "${LANE_OVERRIDE_REASONS[i]}" "$sf")"
+  [[ -z "$v" ]] || empty_mask_bad+=("$v")
 done
+# 6b. Fixtures, bypassing argv_of. Each is DECLARED as an empty override (inside the subshell, so the real table is
+#     untouched) — a check that read tokens through lane_tokens_for would then see "" for every fixture and fail the
+#     must-PASS one. The repo:index body is built so this file's own source carries no repo:index signal.
+_S6_REPO_INDEX_LINE="# git -C \"\$""REPO_ROOT\" status --porcelain  (comment-only: still derives repo:index)"
+s6_fx_n=0
+# A refused fixture names the rule that must refuse it (<class>), and each body is built so that rule is the ONLY one
+# that can: lock-masking carries a code-line test-all.sh AND the repo:index line with a reason naming repo:index, so
+# deleting the lock branch admits it; deleting the redundant branch leaves reason-names-no-raw-token, the wrong class.
+s6_fixture() {  # <want: pass|fail> <name> <body> <reason> [<class>: redundant|lock-masking|reason-names-no-raw-token]
+  local want="$1" name="$2" body="$3" reason="$4" class="${5:-}" f got
+  f="$_LANE_FX_DIR/s6-$name.sh"
+  printf '%s\n' "$body" > "$f"
+  got="$(lane_declare "s6fx/$name" "" "$reason"; s6_check "s6fx/$name" "" "$reason" "$f")"
+  s6_fx_n=$((s6_fx_n + 1))
+  if [[ "$want" == pass && -n "$got" ]]; then
+    empty_mask_bad+=("fixture $name must PASS, got: $got")
+  elif [[ "$want" == fail && -z "$got" ]]; then
+    empty_mask_bad+=("fixture $name must FAIL, the check admitted it")
+  elif [[ "$want" == fail && "$got" != "s6fx/$name:$class("* ]]; then
+    empty_mask_bad+=("fixture $name must be refused by $class, got: $got")
+  fi
+}
+s6_fixture pass comment-repo-index "$_S6_REPO_INDEX_LINE"                 "clears the repo:index comment false positive"
+s6_fixture fail redundant          'echo independent'                     "clears the repo:index comment false positive" redundant
+# shellcheck disable=SC2016  # a literal fixture body: $REPO_ROOT must stay unexpanded
+s6_fixture fail lock-masking       'bash "$REPO_ROOT/scripts/test-all.sh" --enumerate'$'\n'"$_S6_REPO_INDEX_LINE" \
+  "clears the repo:index comment false positive" lock-masking
+s6_fixture fail reasonless         "$_S6_REPO_INDEX_LINE"                 "harmless read-only suite" reason-names-no-raw-token
+s6_fixture fail wrong-token        "$_S6_REPO_INDEX_LINE"                 "clears the cpu:pool comment false positive" reason-names-no-raw-token
+(( s6_fx_n == 5 )) || empty_mask_bad+=("section 6 checked $s6_fx_n fixtures, expected 5")
 if (( ${#empty_mask_bad[@]} == 0 )); then
-  pass "empty-token overrides mask only comment-only lock:test-all false positives (no other derived tokens or code hits)"
+  pass "empty-token overrides clear only a named non-lock false positive (real table + 5 fixtures: 1 admitted, 4 rejected)"
 else
-  fail "empty-token override masking violation: ${empty_mask_bad[*]}"
+  fail "empty-token override violation: ${empty_mask_bad[*]}"
 fi
 
 # 7. Python interpreter flag-skipping & fail-closed contract in _lane_suite_file (#14131).
@@ -225,8 +279,8 @@ elif lane_tokens_has_star "${tok_of[scripts/lint-cve-safe-status-live]-*}"; then
   py_ok=0
 fi
 # Real readable empty file so any parser leak derives "" instead of passing vacuously on ! -r.
-_PY_S7_DIR="$(mktemp -d)"
-trap 'rm -rf "$_PY_S7_DIR"' EXIT
+_PY_S7_DIR="$_LANE_FX_DIR/s7"   # under the one EXIT-trapped scratch root
+mkdir "$_PY_S7_DIR"
 _PY_S7_FILE="$_PY_S7_DIR/clean.py"
 : > "$_PY_S7_FILE"
 for bad_case in "c" "W" "bare" "pt-c" "pt-multi"; do
@@ -248,9 +302,82 @@ else
   fail "_lane_suite_file python3 flag-skipping / fail-closed contract violated"
 fi
 
+# 8. Comment-only test-all.sh mentions derive no lock:test-all (#14252 AC3; CTO Q5, S2). Only a FULL-LINE comment
+#    (`^[[:space:]]*#`) is stripped: a code line with a trailing comment still locks, and so does any file whose
+#    comment mention is followed by a code mention. tabbed kills a spaces-only predicate; large (~1 MiB of filler
+#    after the code mention on line 2, derived under pipefail) kills a `grep -v | grep -q` pipe, which SIGPIPEs its
+#    producer once the consumer exits early (a small fixture fits the pipe buffer and never trips it).
+s8_ok=1
+s8_n=0
+_S8_DIR="$_LANE_FX_DIR/s8"
+mkdir "$_S8_DIR"
+printf '#!/usr/bin/env bash\n# Auto-globbed by test-all.sh\necho ok\n'           > "$_S8_DIR/comment-only.sh"
+printf '#!/usr/bin/env bash\n    # see scripts/test-all.sh\necho ok\n'           > "$_S8_DIR/indented.sh"
+printf '#!/usr/bin/env bash\n\t# test-all.sh\necho ok\n'                         > "$_S8_DIR/tabbed.sh"
+# shellcheck disable=SC2016  # a literal fixture body: $REPO_ROOT must stay unexpanded
+printf '#!/usr/bin/env bash\nbash "$REPO_ROOT/scripts/test-all.sh" --enumerate\n' > "$_S8_DIR/code.sh"
+printf '#!/usr/bin/env bash\necho hi  # test-all.sh\n'                          > "$_S8_DIR/trailing.sh"
+# mixed.sh's code line STARTS with the mention, so a predicate that demands a non-`#` character ahead of the match
+# (`^[[:space:]]*[^[:space:]#].*test-all`) misses it and this row goes red.
+printf '#!/usr/bin/env bash\n# drives test-all.sh below\ntest-all.sh --enumerate\n' > "$_S8_DIR/mixed.sh"
+{
+  printf '#!/usr/bin/env bash\nbash scripts/test-all.sh --enumerate\n'
+  awk 'BEGIN { for (i = 0; i < 16384; i++) print ": filler line padding the body past any pipe buffer ......" }'
+} > "$_S8_DIR/large.sh"
+# invalid-utf8.sh: a raw 0xff byte ahead of the code-line mention. Its row derives under LC_ALL=C.UTF-8, where `.*`
+# cannot cross an invalid byte, so a predicate that drops its own LC_ALL=C loses the lock and this row goes red
+# (#14252 S5). On a host without C.UTF-8 the locale falls back to C and the row only checks the plain lock.
+printf '#!/usr/bin/env bash\necho "\xff" ; bash scripts/test-all.sh --enumerate\n'  > "$_S8_DIR/invalid-utf8.sh"
+s8_row() {  # <want: none|lock> <fixture> [<LC_ALL for the derivation>]
+  local want="$1" fx="$2" loc="${3:-}" got
+  got="$(set -o pipefail; [[ -z "$loc" ]] || export LC_ALL="$loc"; _lane_derive bash "$_S8_DIR/$fx")"
+  s8_n=$((s8_n + 1))
+  if [[ "$want" == none && -n "$got" ]] || { [[ "$want" == lock ]] && [[ " $got " != *" lock:test-all "* ]]; }; then
+    printf '  8 row wrong: fixture=%s want=%s got=[%s]\n' "$fx" "$want" "$got"
+    s8_ok=0
+  fi
+}
+s8_row none comment-only.sh
+s8_row none indented.sh
+s8_row none tabbed.sh
+s8_row lock code.sh
+s8_row lock trailing.sh
+s8_row lock mixed.sh
+s8_row lock large.sh
+s8_row lock invalid-utf8.sh C.UTF-8
+if (( s8_n != 8 )); then
+  printf '  8 checked %s fixtures, expected 8\n' "$s8_n"
+  s8_ok=0
+fi
+if (( s8_ok == 1 )); then
+  pass "full-line comment mentions of test-all.sh derive no lock; code, trailing-comment, mixed, 1 MiB and invalid-UTF-8 bodies keep lock:test-all (8 fixtures)"
+else
+  fail "comment-only lock:test-all contract violated"
+fi
+
+# 8b. Population census (no second copy of the predicate): _lane_derive over every label section 1 resolved. The
+#     printed line is the PR-body evidence; locked >= 1 proves the derivation still fires on the real population.
+lc_locked=0; lc_total=0
+for lbl in "${!argv_of[@]}"; do
+  IFS=$'\t' read -ra fields <<<"${argv_of[$lbl]}"
+  d="$(_lane_derive "${fields[@]:2}")"
+  lc_total=$((lc_total + 1))
+  [[ " $d " == *" lock:test-all "* ]] && lc_locked=$((lc_locked + 1))
+done
+printf 'lock_census locked=%s total=%s\n' "$lc_locked" "$lc_total"
+# Folded into a flag first: this is a census property, not the file's anti-vacuity floor (that is the PASSES floor
+# below), and guard-vacuity-floor reads an `if` comparing an incremented counter by `>=` as one.
+lc_ok=0
+(( lc_locked > 0 && lc_total == ${#tok_of[@]} )) && lc_ok=1
+if (( lc_ok == 1 )); then
+  pass "lock census: $lc_locked of $lc_total enumerated labels derive lock:test-all (total matches section 1)"
+else
+  fail "lock census: locked=$lc_locked (want >= 1), total=$lc_total (want section-1 count ${#tok_of[@]})"
+fi
+
 # Dispatch floor, reported directly (never through fail()): deleting a block of assertions lowers PASSES.
-# 9 assertions from sections 0-7 (census + seven lane contracts).
-(( PASSES < 9 )) && { printf '[FATAL] only %s assertions passed, expected at least 9\n' "$PASSES"; exit 1; }
+# 11 assertions from sections 0-8b (census + ten lane contracts).
+(( PASSES < 11 )) && { printf '[FATAL] only %s assertions passed, expected at least 11\n' "$PASSES"; exit 1; }
 echo ""
 echo "=== test-suite-lanes: $PASSES passed, $FAILURES failed ==="
 (( FAILURES == 0 )) || exit 1

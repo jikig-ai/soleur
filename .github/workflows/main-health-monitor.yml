@@ -619,6 +619,12 @@ jobs:
         env:
           TEST_GROUP: scripts
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # Serial per-suite timings — the shard price source once ci.yml's legs
+          # run parallel (#14252, ADR-240 amd.): scripts/regenerate-shard-manifest.py
+          # --workflow main-health-monitor.yml prices from these artifacts. These
+          # legs stay serial (no worker-width override here); regen refuses a
+          # window whose start boundary row is not stamped jobs=1.
+          TEST_TIMING_LOG: ${{ runner.temp }}/suite-timings.tsv
         run: |
           set +e
           t0=$SECONDS
@@ -659,6 +665,19 @@ jobs:
           name: monitor-leg-scripts-${{ strategy.job-index }}
           path: ${{ runner.temp }}/leg-report/
           if-no-files-found: error
+          retention-days: 14
+
+      - name: Upload per-suite timings
+        # Same name, SHA, retention and `warn` as ci.yml's step, so regen's
+        # artifact pattern reads both workflows (run ids tell them apart);
+        # `always()`: a failed leg's timings are still serial evidence. The
+        # report job downloads only monitor-leg-*, never these.
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: suite-timings-scripts-${{ strategy.job-index }}
+          path: ${{ runner.temp }}/suite-timings.tsv
+          if-no-files-found: warn
           retention-days: 14
 
   # ---------------------------------------------------------------------------
@@ -719,6 +738,12 @@ jobs:
         env:
           TEST_GROUP: scripts-heavy
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # Serial per-suite timings — the shard price source once ci.yml's legs
+          # run parallel (#14252, ADR-240 amd.): scripts/regenerate-shard-manifest.py
+          # --workflow main-health-monitor.yml prices from these artifacts. These
+          # legs stay serial (no worker-width override here); regen refuses a
+          # window whose start boundary row is not stamped jobs=1.
+          TEST_TIMING_LOG: ${{ runner.temp }}/suite-timings.tsv
         run: |
           set +e
           t0=$SECONDS
@@ -759,6 +784,19 @@ jobs:
           name: monitor-leg-heavy-${{ strategy.job-index }}
           path: ${{ runner.temp }}/leg-report/
           if-no-files-found: error
+          retention-days: 14
+
+      - name: Upload per-suite timings
+        # Same name, SHA, retention and `warn` as ci.yml's step, so regen's
+        # artifact pattern reads both workflows (run ids tell them apart);
+        # `always()`: a failed leg's timings are still serial evidence. The
+        # report job downloads only monitor-leg-*, never these.
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: suite-timings-scripts-heavy-${{ strategy.job-index }}
+          path: ${{ runner.temp }}/suite-timings.tsv
+          if-no-files-found: warn
           retention-days: 14
 
   # ---------------------------------------------------------------------------
