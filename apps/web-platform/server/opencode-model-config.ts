@@ -36,7 +36,6 @@ import {
   writeSync,
 } from "node:fs";
 import { isAbsolute, join, normalize, relative, resolve, sep } from "node:path";
-import type { OpencodeTenantRoots } from "./opencode-launcher";
 import {
   assertOpencodeEndpoint,
   assertOpencodeTestEnvironment,
@@ -93,6 +92,12 @@ const ALLOWED_POLICY_KEYS = new Set([
   "allowProjectPlugins",
   "allowNpmProviders",
 ]);
+
+export interface OpencodeModelConfigRoots {
+  readonly tenantBase: string;
+  readonly tenantRoot: string;
+  readonly configDir: string;
+}
 
 export interface OpencodeManagedPluginSpec {
   readonly absolutePath: string;
@@ -485,7 +490,7 @@ function validateParsedConfigDocument(raw: unknown): OpencodeModelConfigDocument
   return built;
 }
 
-function assertConfigDirContained(roots: OpencodeTenantRoots): { configDirReal: string; targetPath: string } {
+function assertConfigDirContained(roots: OpencodeModelConfigRoots): { configDirReal: string; targetPath: string } {
   const lexicalBase = resolve(roots.tenantBase);
   const lexicalRoot = resolve(roots.tenantRoot);
   const lexicalDir = resolve(roots.configDir);
@@ -574,7 +579,7 @@ function fsyncDirectoryBestEffort(dirPath: string): void {
  * inside `roots.configDir` with mode `0600` and returns its canonical digest.
  */
 export function writeOpencodeModelConfig(
-  roots: OpencodeTenantRoots,
+  roots: OpencodeModelConfigRoots,
   input: OpencodeModelConfigInput,
   options: OpencodeModelConfigWriteOptions = {},
 ): OpencodeModelConfigWriteResult {
@@ -630,7 +635,7 @@ export function writeOpencodeModelConfig(
  * model config against `expectedDigest`.
  */
 export function verifyOpencodeModelConfigFile(
-  roots: OpencodeTenantRoots,
+  roots: OpencodeModelConfigRoots,
   expectedDigest: string,
 ): { readonly ok: true; readonly config: OpencodeModelConfigDocument; readonly configDigest: string } {
   if (!SHA256_HEX_RE.test(expectedDigest)) {

@@ -142,7 +142,8 @@ describe("opencode-model-config (Stage-1 PR B W04 — non-secret atomic constrai
     );
 
     // Mutation 4: __proto__ smuggling (would be invisible to Object.keys on a plain {})
-    const protoSmuggled = validRaw.replace("{", '{"__proto__":{"polluted":true},');
+    expect(validRaw.startsWith("{")).toBe(true);
+    const protoSmuggled = `{"__proto__":{"polluted":true},${validRaw.slice(1)}`;
     writeFileSync(written.path, protoSmuggled);
     expect(() => verifyOpencodeModelConfigFile(roots, written.configDigest)).toThrowError(
       expect.objectContaining({ code: "opencode_model_config_invalid", message: expect.stringMatching(/__proto__/) }),

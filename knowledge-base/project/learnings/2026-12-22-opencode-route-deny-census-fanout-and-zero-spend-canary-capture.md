@@ -28,5 +28,7 @@ Whenever a new `credentialEnvVar` lands in `OPENCODE_PRODUCTION_ROUTES`, update 
 
 ## Prevention
 
-- Include `test/sdk-bash-probe-parity.test.ts`, `test/sandbox-canary.test.ts`, and `test/sandbox-vendored-argv-tail.test.ts` in the mandatory local test run for any PR touching `server/opencode-route-config.ts`, `server/agent-auth-env-vars.ts`, or `server/agent-runner-sandbox-config.ts`.
+- Include `test/sdk-bash-probe-parity.test.ts`, `test/sandbox-canary.test.ts`, `test/sandbox-vendored-argv-tail.test.ts`, and `test/server/session-llm-egress-census.test.ts` in the mandatory local test run for any PR touching `server/opencode-*.ts`, `server/agent-auth-env-vars.ts`, or `server/agent-runner-sandbox-config.ts`.
 - Never use `spawnSync` in the same Node/Bun process that hosts an in-process `http.createServer` test stub.
+- `test/server/session-llm-egress-census.test.ts` counts TypeScript `import type` declarations toward `ENGINE_DEPENDENCY_IMPORTERS`; pure leaf modules (e.g. `server/opencode-model-config.ts`) must declare structural interfaces instead of importing types from `server/opencode-launcher.ts`.
+- Avoid single-occurrence `.replace("{", ...)` in test fixtures (triggers CodeQL `js/incomplete-sanitization`); construct mutated JSON strings via `startsWith("{")` + `slice(1)`.
