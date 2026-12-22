@@ -1,5 +1,5 @@
 import { randomBytes, timingSafeEqual } from "node:crypto";
-import { chmodSync, unlinkSync } from "node:fs";
+import { chmodSync, lstatSync, unlinkSync } from "node:fs";
 import { createServer, type Server, type Socket } from "node:net";
 import path from "node:path";
 import {
@@ -14,6 +14,9 @@ import {
   createBrokerFrameDecoder,
   encodeBrokerFrame,
 } from "./opencode-broker-contract";
+import { hashOpencodeCanonicalPayload } from "./opencode-canonicalization";
+
+const ALLOWED_UPSTREAM_HOSTS = new Set<string>(["openrouter.ai"]);
 
 export interface OpencodeBrokerSidecarWorkerOptions {
   readonly socketDir: string;
@@ -26,6 +29,8 @@ export interface OpencodeBrokerSidecarWorkerOptions {
   };
   readonly envelopeAad: OpencodeBrokerEnvelopeAad;
   readonly allowedUpstreamUrl: string;
+  readonly pinnedModelId?: string;
+  readonly allowLoopbackForTest?: boolean;
   readonly upstreamFetch?: (
     url: string,
     init: RequestInit,
@@ -69,6 +74,11 @@ function sendStreamError(socket: Socket, code: string, message: string): void {
 export async function createOpencodeBrokerSidecarWorker(
   opts: OpencodeBrokerSidecarWorkerOptions,
 ): Promise<OpencodeBrokerSidecarWorkerHandle> {
+  const socketDirStat = lstatSync(opts.socketDir);
+  if (!socketDirStat.isDirectory() || socketDirStat.isSymbolicLink()) {
+    throw new Error("Broker socketDir must be a real directory (not a symlink)");
+  }
+
   const randHex = randomBytes(16).toString("hex");
   // Linux sockaddr_un.sun_path limit is 108 bytes (107 chars + NUL).
   // Reserve space for `a-`, `-<32 hex>.sock` (40 chars) + separator.
@@ -90,12 +100,37 @@ export async function createOpencodeBrokerSidecarWorker(
   }
 
   const allowedUrl = new URL(opts.allowedUpstreamUrl);
+  const isTestLoopback =
+    opts.allowLoopbackForTest === true &&
+    process.env.NODE_ENV === "test" &&
+    (allowedUrl.hostname === "127.0.0.1" || allowedUrl.hostname === "localhost");
+  if (!isTestLoopback) {
+    if (
+      allowedUrl.protocol !== "https:" ||
+      !ALLOWED_UPSTREAM_HOSTS.has(allowedUrl.hostname) ||
+      allowedUrl.username !== "" ||
+      allowedUrl.password !== "" ||
+      allowedUrl.search !== "" ||
+      allowedUrl.hash !== ""
+    ) {
+      throw new Error(
+        "Broker allowedUpstreamUrl must use https:// to an exact allowlisted provider host without query/userinfo",
+      );
+    }
+  }
+
   const fetchFn = opts.upstreamFetch ?? ((u, init) => fetch(u, init));
   let capabilityConsumed = false;
 
   const server: Server = createServer((socket) => {
     const decoder = createBrokerFrameDecoder();
     const upstreamAbort = new AbortController();
+    socket.on("error", () => {
+      upstreamAbort.abort(new Error("socket_error"));
+    });
+    socket.on("close", () => {
+      upstreamAbort.abort(new Error("socket_closed"));
+    });
 
     socket.on("data", (chunk: Buffer) => {
       let frames;
@@ -132,7 +167,8 @@ export async function createOpencodeBrokerSidecarWorker(
           attemptId?: string;
           method?: string;
           path?: string;
-          bodyBase64?: string;
+          bodyBase64?: unknown;
+          effectDigestSha256?: unknown;
         };
         try {
           openReq = JSON.parse(frame.payload.toString("utf8")) as typeof openReq;
@@ -180,9 +216,65 @@ export async function createOpencodeBrokerSidecarWorker(
           );
           return;
         }
+        if (typeof openReq.bodyBase64 !== "string") {
+          sendStreamError(
+            socket,
+            "broker_framing_error",
+            "STREAM_OPEN bodyBase64 must be a string",
+          );
+          return;
+        }
+        if (typeof openReq.effectDigestSha256 !== "string") {
+          sendStreamError(
+            socket,
+            "broker_framing_error",
+            "STREAM_OPEN effectDigestSha256 is required",
+          );
+          return;
+        }
+        const expectedDigest = hashOpencodeCanonicalPayload(
+          "opencode.broker.v1",
+          {
+            attemptId: openReq.attemptId,
+            method: openReq.method,
+            path: openReq.path,
+            bodyBase64: openReq.bodyBase64,
+          },
+        ).sha256Hex;
+        if (!constantTimeTokenEquals(openReq.effectDigestSha256, expectedDigest)) {
+          sendStreamError(
+            socket,
+            "broker_framing_error",
+            "STREAM_OPEN effectDigestSha256 mismatch",
+          );
+          return;
+        }
+        if (opts.pinnedModelId) {
+          let parsedBody: Record<string, unknown>;
+          try {
+            parsedBody = JSON.parse(
+              Buffer.from(openReq.bodyBase64, "base64").toString("utf8"),
+            ) as Record<string, unknown>;
+          } catch {
+            sendStreamError(
+              socket,
+              "broker_framing_error",
+              "STREAM_OPEN JSON body required when pinnedModelId is configured",
+            );
+            return;
+          }
+          if (parsedBody.model !== opts.pinnedModelId) {
+            sendStreamError(
+              socket,
+              "model_substitution_denied",
+              "Request model does not match pinned route model",
+            );
+            return;
+          }
+        }
 
         capabilityConsumed = true;
-        void handleUpstreamOnce(socket, openReq.bodyBase64 ?? "", upstreamAbort);
+        void handleUpstreamOnce(socket, openReq.bodyBase64, upstreamAbort);
       }
     });
   });
@@ -265,11 +357,12 @@ export async function createOpencodeBrokerSidecarWorker(
           ),
         );
       }
-    } catch (err) {
+    } catch {
+      // Never forward raw upstream/crypto error messages to the untrusted sandbox.
       sendStreamError(
         socket,
         "upstream_error",
-        err instanceof Error ? err.message : "Upstream execution failed",
+        "Upstream broker execution failed",
       );
     } finally {
       if (plaintextBuf) {
@@ -278,15 +371,24 @@ export async function createOpencodeBrokerSidecarWorker(
     }
   }
 
+  server.maxConnections = 4;
+
   await new Promise<void>((resolve, reject) => {
     server.once("error", reject);
     server.listen(socketPath, () => {
       try {
         chmodSync(socketPath, 0o660);
-      } catch {
-        // non-fatal on filesystems ignoring chmod
+        resolve();
+      } catch (chmodErr) {
+        server.close(() => {
+          try {
+            unlinkSync(socketPath);
+          } catch {
+            // ignore unlink error on failed chmod
+          }
+          reject(chmodErr);
+        });
       }
-      resolve();
     });
   });
 

@@ -72,11 +72,24 @@ CREATE TABLE IF NOT EXISTS public.opencode_cap_reservations (
   updated_at timestamptz NOT NULL DEFAULT now(), -- LAWFUL_BASIS: Art. 6(1)(f) GDPR — last transition timestamp
   UNIQUE (workspace_id, operation_idempotency_key),
   CONSTRAINT opencode_cap_reservations_cfo_equation_chk CHECK (
-    actual_micro_usd IS NULL
+    (
+      actual_micro_usd IS NULL
+      AND above_reservation_micro_usd IS NULL
+      AND headroom_delta_micro_usd IS NULL
+      AND (
+        (status = 'RELEASED' AND effective_exposure_micro_usd = 0)
+        OR (status IN ('RESERVED', 'DISPATCHED', 'UNKNOWN_EXPOSURE') AND effective_exposure_micro_usd = reserved_micro_usd)
+      )
+    )
     OR (
-      above_reservation_micro_usd = actual_micro_usd - reserved_micro_usd
+      status = 'SETTLED'
+      AND actual_micro_usd IS NOT NULL
+      AND above_reservation_micro_usd IS NOT NULL
+      AND headroom_delta_micro_usd IS NOT NULL
+      AND above_reservation_micro_usd = actual_micro_usd - reserved_micro_usd
       AND headroom_delta_micro_usd = reserved_micro_usd - actual_micro_usd
       AND headroom_delta_micro_usd = -above_reservation_micro_usd
+      AND effective_exposure_micro_usd = actual_micro_usd
     )
   )
 );
@@ -127,10 +140,14 @@ CREATE TABLE IF NOT EXISTS public.opencode_usage_events (
   upstream_attempts integer NOT NULL DEFAULT 1 CHECK (upstream_attempts = 1), -- LAWFUL_BASIS: Art. 6(1)(f) GDPR — enforces single-attempt invariant (attempts>1 forbidden)
   payload_sha256 text NOT NULL CHECK (payload_sha256 ~ '^[0-9a-f]{64}$'), -- LAWFUL_BASIS: Art. 6(1)(c) GDPR — canonical usage digest
   created_at timestamptz NOT NULL DEFAULT now(), -- LAWFUL_BASIS: Art. 6(1)(c) GDPR — append-only timestamp
-  UNIQUE (workspace_id, operation_idempotency_key, event_kind),
+  UNIQUE (workspace_id, operation_idempotency_key, event_kind, payload_sha256),
   CONSTRAINT opencode_usage_events_cost_provenance_chk CHECK (
     (cost_provenance = 'unavailable' AND actual_cost_micro_usd IS NULL)
     OR (cost_provenance IN ('reported', 'estimated') AND actual_cost_micro_usd IS NOT NULL)
+  ),
+  CONSTRAINT opencode_usage_events_tokens_provenance_chk CHECK (
+    (tokens_provenance = 'unavailable' AND input_tokens IS NULL AND output_tokens IS NULL)
+    OR (tokens_provenance IN ('reported', 'estimated') AND input_tokens IS NOT NULL AND output_tokens IS NOT NULL)
   )
 );
 
@@ -152,6 +169,7 @@ REVOKE ALL ON TABLE public.opencode_usage_events FROM PUBLIC, anon, authenticate
 -- soleur:no-data-api: public.opencode_cap_events — service-role RPC-only WORM cap audit log; zero data-API privileges
 -- soleur:no-data-api: public.opencode_cap_events_id_seq — owned by RPC-only WORM cap events table; zero data-API sequence privileges
 -- soleur:no-data-api: public.opencode_usage_events — service-role RPC-only WORM financial usage store; zero data-API privileges
+REVOKE ALL ON SEQUENCE public.opencode_cap_events_id_seq FROM PUBLIC, anon, authenticated, service_role;
 
 CREATE OR REPLACE FUNCTION public.guard_opencode_cap_worm()
   RETURNS trigger
@@ -211,6 +229,14 @@ DECLARE
 BEGIN
   IF auth.uid() IS NOT NULL THEN
     RAISE EXCEPTION 'opencode_cap_ledger: service role only' USING ERRCODE = '42501';
+  END IF;
+
+  IF NOT EXISTS (
+    SELECT 1 FROM public.workspaces
+     WHERE id = p_workspace_id
+       AND organization_id = p_organization_id
+  ) THEN
+    RAISE EXCEPTION 'workspace does not belong to organization' USING ERRCODE = '42501';
   END IF;
 
   PERFORM pg_advisory_xact_lock(hashtext('opencode_budget:' || p_workspace_id::text));
@@ -296,6 +322,32 @@ BEGIN
     RAISE EXCEPTION 'opencode_cap_ledger: service role only' USING ERRCODE = '42501';
   END IF;
 
+  IF NOT EXISTS (
+    SELECT 1 FROM public.workspaces
+     WHERE id = p_workspace_id
+       AND organization_id = p_organization_id
+  ) THEN
+    RAISE EXCEPTION 'workspace does not belong to organization' USING ERRCODE = '42501';
+  END IF;
+
+  IF NOT EXISTS (
+    SELECT 1 FROM public.api_key_versions
+     WHERE id = p_api_key_version_id
+       AND workspace_id = p_workspace_id
+       AND organization_id = p_organization_id
+  ) OR NOT EXISTS (
+    SELECT 1 FROM public.customer_authorization_grants
+     WHERE id = p_authorization_grant_id
+       AND workspace_id = p_workspace_id
+       AND organization_id = p_organization_id
+  ) OR NOT EXISTS (
+    SELECT 1 FROM public.agent_engine_runs
+     WHERE id = p_run_id
+       AND workspace_id = p_workspace_id
+  ) THEN
+    RAISE EXCEPTION 'referenced credential, grant, or run does not belong to workspace/organization' USING ERRCODE = '42501';
+  END IF;
+
   IF p_estimated_micro_usd IS NULL OR p_estimated_micro_usd <= 0 THEN
     RAISE EXCEPTION 'pre-dispatch unknown or non-positive estimate denied without hold' USING ERRCODE = '22023';
   END IF;
@@ -307,6 +359,11 @@ BEGIN
    WHERE workspace_id = p_workspace_id
      AND operation_idempotency_key = p_operation_idempotency_key;
   IF FOUND THEN
+    IF v_existing.reserved_micro_usd IS DISTINCT FROM p_estimated_micro_usd
+       OR v_existing.attempt_id IS DISTINCT FROM p_attempt_id
+       OR v_existing.billing_period_yyyymm IS DISTINCT FROM p_billing_period_yyyymm THEN
+      RAISE EXCEPTION 'reservation idempotency key conflict with distinct payload' USING ERRCODE = '23P01';
+    END IF;
     RETURN v_existing;
   END IF;
 
@@ -478,6 +535,8 @@ CREATE OR REPLACE FUNCTION public.settle_opencode_cap(
   SET search_path = public, pg_temp
 AS $$
 DECLARE
+  v_ws_id uuid;
+  v_period text;
   v_row public.opencode_cap_reservations;
   v_delta bigint;
   v_event_kind text;
@@ -485,6 +544,18 @@ BEGIN
   IF auth.uid() IS NOT NULL THEN
     RAISE EXCEPTION 'opencode_cap_ledger: service role only' USING ERRCODE = '42501';
   END IF;
+
+  -- Lock order parity with reserve_opencode_cap: acquire period advisory lock FIRST, then row FOR UPDATE.
+  SELECT workspace_id, billing_period_yyyymm
+    INTO v_ws_id, v_period
+    FROM public.opencode_cap_reservations
+   WHERE id = p_reservation_id;
+
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'cap reservation not found' USING ERRCODE = 'P0002';
+  END IF;
+
+  PERFORM pg_advisory_xact_lock(hashtext('opencode_cap:' || v_ws_id::text || ':' || v_period));
 
   SELECT * INTO v_row
     FROM public.opencode_cap_reservations
@@ -500,7 +571,15 @@ BEGIN
   END IF;
 
   -- Post-dispatch unknown cost retains DISPATCHED exposure (UNKNOWN_EXPOSURE) and never releases hold.
+  -- Never regress an already-SETTLED reservation back to UNKNOWN_EXPOSURE.
   IF p_cost_provenance = 'unavailable' OR p_actual_micro_usd IS NULL THEN
+    IF v_row.status = 'SETTLED' THEN
+      RAISE EXCEPTION 'cannot regress SETTLED reservation to UNKNOWN_EXPOSURE' USING ERRCODE = '22023';
+    END IF;
+    IF v_row.status = 'UNKNOWN_EXPOSURE' THEN
+      RETURN v_row;
+    END IF;
+
     UPDATE public.opencode_cap_reservations
        SET status = 'UNKNOWN_EXPOSURE',
            effective_exposure_micro_usd = v_row.reserved_micro_usd,
@@ -526,6 +605,15 @@ BEGIN
       p_payload_sha256
     );
 
+    RETURN v_row;
+  END IF;
+
+  -- Short-circuit idempotent replay of an identical settlement or late correction.
+  IF v_row.status = 'SETTLED' AND EXISTS (
+    SELECT 1 FROM public.opencode_usage_events
+     WHERE reservation_id = v_row.id
+       AND payload_sha256 = p_payload_sha256
+  ) THEN
     RETURN v_row;
   END IF;
 
@@ -595,8 +683,7 @@ BEGIN
     p_output_tokens,
     1,
     p_payload_sha256
-  )
-  ON CONFLICT (workspace_id, operation_idempotency_key, event_kind) DO NOTHING;
+  );
 
   RETURN v_row;
 END;
@@ -716,6 +803,7 @@ BEGIN
    WHERE actor_user_id = p_user_id;
   GET DIAGNOSTICS v_tmp = ROW_COUNT;
   v_updated := v_updated + v_tmp;
+  PERFORM set_config('app.worm_bypass', '', true);
 
   RETURN v_updated;
 END;

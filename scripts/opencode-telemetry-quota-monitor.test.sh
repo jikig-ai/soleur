@@ -10,9 +10,10 @@ fails=0
 pass() { passes=$((passes + 1)); printf '[ok] %s\n' "$1"; }
 fail() { fails=$((fails + 1)); printf '[FAIL] %s\n' "$1" >&2; }
 
+# Instrument self-test: drive both pass() and fail() directly and verify both counters move.
 _sp=$passes; _sf=$fails
 pass "selftest-pass"
-fails=$((fails + 1))
+fail "selftest-fail-expected" 2>/dev/null
 if [[ "$passes" -ne $((_sp + 1)) || "$fails" -ne $((_sf + 1)) ]]; then
   printf 'FATAL: instrument self-test failed\n' >&2
   exit 1
@@ -28,25 +29,43 @@ else
   fail "expected OK rc=0 got rc=$rc out=$out"
 fi
 
-# 2. Warn threshold (75%) -> WARN (rc=0)
+# 2. Better Stack warn threshold (75%) -> WARN (rc=0)
 rc=0
 out="$(W18_BETTERSTACK_UTIL_PCT=80 W18_SENTRY_UTIL_PCT=40 W18_DROP_OR_429_COUNT=0 bash "$MON")" || rc=$?
 if [[ "$rc" -eq 0 && "$out" == *"QUOTA_VERDICT=WARN"* ]]; then
-  pass "warn utilization reports WARN"
+  pass "Better Stack warn utilization reports WARN"
 else
   fail "expected WARN rc=0 got rc=$rc out=$out"
 fi
 
-# 3. Critical threshold (>=90%) -> CRITICAL (rc=1)
+# 3. Sentry warn threshold (>=75%) -> WARN (rc=0)
+rc=0
+out="$(W18_BETTERSTACK_UTIL_PCT=20 W18_SENTRY_UTIL_PCT=78 W18_DROP_OR_429_COUNT=0 bash "$MON")" || rc=$?
+if [[ "$rc" -eq 0 && "$out" == *"QUOTA_VERDICT=WARN"* ]]; then
+  pass "Sentry warn utilization reports WARN"
+else
+  fail "expected Sentry WARN rc=0 got rc=$rc out=$out"
+fi
+
+# 4. Better Stack critical threshold (>=90%) -> CRITICAL (rc=1)
 rc=0
 out="$(W18_BETTERSTACK_UTIL_PCT=92 W18_SENTRY_UTIL_PCT=40 W18_DROP_OR_429_COUNT=0 bash "$MON")" || rc=$?
 if [[ "$rc" -eq 1 && "$out" == *"QUOTA_VERDICT=CRITICAL"* ]]; then
-  pass "critical utilization reports CRITICAL"
+  pass "Better Stack critical utilization reports CRITICAL"
 else
   fail "expected CRITICAL rc=1 got rc=$rc out=$out"
 fi
 
-# 4. Any 429/drop (>0) even at low utilization -> CRITICAL (rc=1)
+# 5. Sentry critical threshold (>=90%) -> CRITICAL (rc=1)
+rc=0
+out="$(W18_BETTERSTACK_UTIL_PCT=20 W18_SENTRY_UTIL_PCT=95 W18_DROP_OR_429_COUNT=0 bash "$MON")" || rc=$?
+if [[ "$rc" -eq 1 && "$out" == *"QUOTA_VERDICT=CRITICAL"* ]]; then
+  pass "Sentry critical utilization reports CRITICAL"
+else
+  fail "expected Sentry CRITICAL rc=1 got rc=$rc out=$out"
+fi
+
+# 6. Any 429/drop (>0) even at low utilization -> CRITICAL (rc=1)
 rc=0
 out="$(W18_BETTERSTACK_UTIL_PCT=10 W18_SENTRY_UTIL_PCT=10 W18_DROP_OR_429_COUNT=1 bash "$MON")" || rc=$?
 if [[ "$rc" -eq 1 && "$out" == *"QUOTA_VERDICT=CRITICAL"* ]]; then
@@ -55,7 +74,7 @@ else
   fail "expected CRITICAL on drop got rc=$rc out=$out"
 fi
 
-# 5. Missing or non-numeric metrics -> CANNOT_ESTABLISH (rc=3)
+# 7. Missing or non-numeric metrics/thresholds -> CANNOT_ESTABLISH (rc=3)
 rc=0
 out="$(bash "$MON")" || rc=$?
 if [[ "$rc" -eq 3 && "$out" == *"QUOTA_VERDICT=CANNOT_ESTABLISH"* ]]; then
@@ -72,7 +91,15 @@ else
   fail "expected CANNOT_ESTABLISH on non-numeric got rc=$rc out=$out"
 fi
 
-# 6. Refuses xtrace (-x)
+rc=0
+out="$(W18_BETTERSTACK_UTIL_PCT=10 W18_SENTRY_UTIL_PCT=10 W18_WARN_THRESHOLD_PCT='a[0]' bash "$MON")" || rc=$?
+if [[ "$rc" -eq 3 && "$out" == *"QUOTA_VERDICT=CANNOT_ESTABLISH"* ]]; then
+  pass "non-numeric threshold env rejected before arithmetic evaluation"
+else
+  fail "expected CANNOT_ESTABLISH on non-numeric threshold got rc=$rc out=$out"
+fi
+
+# 8. Refuses xtrace (-x)
 rc=0
 out="$(bash -x "$MON" 2>&1)" || rc=$?
 if [[ "$rc" -eq 2 ]]; then
@@ -82,7 +109,7 @@ else
 fi
 
 SELFTEST_PASSES=1
-MIN_REAL=7
+MIN_REAL=10
 REAL=$((passes - SELFTEST_PASSES))
 if [[ "$REAL" -lt "$MIN_REAL" ]]; then
   printf 'FATAL: anti-vacuity floor tripped (real=%d < min=%d)\n' "$REAL" "$MIN_REAL" >&2

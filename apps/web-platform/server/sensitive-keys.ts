@@ -119,12 +119,17 @@ export const SENSITIVE_KEY_NAMES = [
   // Hosted OpenCode sibling broker & credential lifecycle (#14404 Stage-2 PR C, Security MECH-2):
   "OPENROUTER_API_KEY",
   "OPENCODE_BROKER_ENCRYPTION_KEY",
+  "OPENCODE_TELEMETRY_SYNTHETIC_TOKEN",
   "capabilityId",
   "capabilityToken",
   "rawKey",
   "plaintext",
   "ciphertext",
   "encrypted_key",
+  "authTag",
+  "encryptedKeyBase64",
+  "ivBase64",
+  "authTagBase64",
   // HTTP transport
   "cookie",
   "x-nonce",

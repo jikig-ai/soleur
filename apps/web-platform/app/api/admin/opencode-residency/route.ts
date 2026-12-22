@@ -1,7 +1,11 @@
 import { NextResponse } from "next/server";
 import { validateOrigin, rejectCsrf } from "@/lib/auth/validate-origin";
+import { isOpencodeOpenRouterByokEnabled } from "@/lib/feature-flags/server";
 import { verifiedUserId } from "@/server/request-auth";
-import { readFreshWorkspaceMembershipRoleFromDb } from "@/server/customer-authorization";
+import {
+  readFreshWorkspaceMembershipRoleFromDb,
+  resolveWorkspaceOrganizationIdFromDb,
+} from "@/server/customer-authorization";
 import {
   getDefaultOpencodeResidencyPolicyService,
   type OpencodeAllowedRegion,
@@ -34,18 +38,33 @@ export async function POST(request: Request) {
     return noStoreJson({ error: "Invalid request payload" }, 400);
   }
 
-  const organizationId =
-    typeof body.organizationId === "string" ? body.organizationId : "";
   const workspaceId =
     typeof body.workspaceId === "string" ? body.workspaceId : "";
   const expectedVersion =
     typeof body.expectedVersion === "number" ? body.expectedVersion : -1;
   const dataClass = body.dataClass as OpencodeResidencyDataClass;
   const allowedRegion = body.allowedRegion as OpencodeAllowedRegion;
-  const euEligible = typeof body.euEligible === "boolean" ? body.euEligible : false;
 
-  if (!organizationId || !workspaceId || expectedVersion < 0) {
-    return noStoreJson({ error: "Missing required residency policy fields" }, 400);
+  if (
+    !workspaceId ||
+    !Number.isSafeInteger(expectedVersion) ||
+    expectedVersion < 0 ||
+    typeof body.euEligible !== "boolean"
+  ) {
+    return noStoreJson({ error: "Missing or invalid residency policy fields" }, 400);
+  }
+  const euEligible = body.euEligible;
+
+  // Derive authoritative organizationId server-side from public.workspaces (never trust client).
+  const organizationId = await resolveWorkspaceOrganizationIdFromDb(workspaceId);
+  if (!organizationId || !(await isOpencodeOpenRouterByokEnabled(organizationId))) {
+    return noStoreJson(
+      {
+        error: "OpenRouter hosted OpenCode residency controls are not enabled",
+        code: "provider_rollout_hidden",
+      },
+      403,
+    );
   }
 
   const membership = await readFreshWorkspaceMembershipRoleFromDb(

@@ -105,6 +105,10 @@ export function createOpencodeBrokerPlugin(opts: OpencodeBrokerPluginOptions) {
         }
         if (
           parsedUrl.origin !== pinnedBase.origin ||
+          parsedUrl.search !== "" ||
+          parsedUrl.hash !== "" ||
+          parsedUrl.username !== "" ||
+          parsedUrl.password !== "" ||
           event.method.toUpperCase() !== "POST" ||
           !ALLOWED_INFERENCE_PATHS.has(parsedUrl.pathname)
         ) {

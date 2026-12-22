@@ -17,6 +17,16 @@ if [[ -z "$TARGET_URL" || -z "$TOKEN" ]]; then
   exit 2
 fi
 
+if [[ ! "$CORRELATION_ID" =~ ^[A-Za-z0-9._:-]{1,128}$ ]]; then
+  echo "ERROR: correlationId contains disallowed characters" >&2
+  exit 2
+fi
+
+if [[ "$TOKEN" == *[[:cntrl:]\"\\]* ]]; then
+  echo "ERROR: OPENCODE_TELEMETRY_SYNTHETIC_TOKEN contains disallowed control/quote characters" >&2
+  exit 2
+fi
+
 if [[ ! "$TARGET_URL" =~ ^https://[^[:space:]]+/api/internal/opencode-telemetry-synthetic$ ]]; then
   echo "ERROR: OPENCODE_SYNTHETIC_URL must target /api/internal/opencode-telemetry-synthetic over https" >&2
   exit 2

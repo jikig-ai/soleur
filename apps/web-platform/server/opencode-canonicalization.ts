@@ -451,6 +451,12 @@ class StrictJsonParser {
   }
 
   private parseArray(depth: number): unknown[] {
+    if (depth > MAX_NESTING_DEPTH) {
+      throw new OpencodeCanonicalizationError(
+        "depth_exceeded",
+        `JSON nesting depth exceeds maximum (${MAX_NESTING_DEPTH})`,
+      );
+    }
     this.pos++; // '['
     const arr: unknown[] = [];
     this.skipWhitespace();
@@ -482,6 +488,12 @@ class StrictJsonParser {
   }
 
   private parseObject(depth: number): Record<string, unknown> {
+    if (depth > MAX_NESTING_DEPTH) {
+      throw new OpencodeCanonicalizationError(
+        "depth_exceeded",
+        `JSON nesting depth exceeds maximum (${MAX_NESTING_DEPTH})`,
+      );
+    }
     this.pos++; // '{'
     const obj: Record<string, unknown> = Object.create(null);
     const seenKeys = new Set<string>();

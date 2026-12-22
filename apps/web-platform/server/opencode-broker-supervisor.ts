@@ -42,10 +42,19 @@ export function createOpencodeBrokerSupervisor(
       seenAttemptIds.add(trimmed);
       const rand128 = randomBytes(16).toString("hex");
       const capabilityToken = randomBytes(32).toString("hex");
+      // Linux sockaddr_un.sun_path hard limit is 108 bytes (107 chars + NUL).
+      const maxAttemptChars = Math.max(
+        1,
+        Math.min(48, 104 - opts.socketDir.length - 41),
+      );
+      const safeAttempt = trimmed.slice(0, maxAttemptChars);
       const socketPath = path.join(
         opts.socketDir,
-        `a-${trimmed}-${rand128}.sock`,
+        `a-${safeAttempt}-${rand128}.sock`,
       );
+      if (Buffer.byteLength(socketPath, "utf8") >= 107) {
+        return { ok: false, code: "invalid_attempt_id" };
+      }
       return {
         ok: true,
         attemptId: trimmed,

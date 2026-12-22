@@ -150,7 +150,9 @@ export function createOpencodeResidencyPolicyService(deps: {
         !Number.isInteger(input.expectedVersion) ||
         input.expectedVersion < 0 ||
         (input.euEligible &&
-          (input.dataClass === "UNKNOWN" || input.allowedRegion === "UNKNOWN"))
+          (input.dataClass === "UNKNOWN" ||
+            input.allowedRegion === "UNKNOWN" ||
+            input.allowedRegion === "NON_EU"))
       ) {
         return { ok: false, code: "invalid_policy" };
       }

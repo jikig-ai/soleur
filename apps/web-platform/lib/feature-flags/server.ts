@@ -491,17 +491,24 @@ export function __resetFeatureFlagsForTests(): void {
   _roleCache = new LRUCache<string, RuntimeSnapshot>(maxEntries, CACHE_TTL_MS);
 }
 
+const OPENCODE_OPENROUTER_BYOK_ENV_VAR = "FLAG_OPENCODE_OPENROUTER_BYOK" as const;
+
 /**
- * #14404 Stage-2 PR C (W16): fail-closed rollout gate for OpenRouter customer-BYOK
- * hosted OpenCode enablement. Default OFF (returns false unless explicitly armed via
- * FLAG_OPENCODE_OPENROUTER_BYOK=1 AND the runtime opencode-engine flag is enabled).
+ * #14404 Stage-2 PR C (W16): fail-closed, org-scoped rollout gate for OpenRouter
+ * customer-BYOK hosted OpenCode enablement. Default OFF (returns false unless
+ * orgId is provided, FLAG_OPENCODE_OPENROUTER_BYOK=1 is armed, Flagsmith answered
+ * authoritatively without falling back, and opencode-engine is enabled for that org).
  */
 export async function isOpencodeOpenRouterByokEnabled(
-  identity: Identity = ANON_IDENTITY,
+  orgId: string | null = null,
+  identity: Omit<Identity, "orgId"> = ANON_IDENTITY,
 ): Promise<boolean> {
-  if (process.env.FLAG_OPENCODE_OPENROUTER_BYOK !== "1") {
+  if (!orgId || !envIsOn(OPENCODE_OPENROUTER_BYOK_ENV_VAR)) {
     return false;
   }
-  const snap = await getRuntimeSnapshot(identity.role, identity.orgId);
+  const snap = await getRuntimeSnapshot(identity.role, orgId);
+  if (_fallbackSnapshots.has(snap)) {
+    return false;
+  }
   return snap["opencode-engine"] === true;
 }

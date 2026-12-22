@@ -1,10 +1,18 @@
 import { NextResponse } from "next/server";
 import { validateOrigin, rejectCsrf } from "@/lib/auth/validate-origin";
+import { isOpencodeOpenRouterByokEnabled } from "@/lib/feature-flags/server";
 import { verifiedUserId } from "@/server/request-auth";
-import { readFreshWorkspaceMembershipRoleFromDb } from "@/server/customer-authorization";
+import {
+  readFreshWorkspaceMembershipRoleFromDb,
+  resolveWorkspaceOrganizationIdFromDb,
+} from "@/server/customer-authorization";
 import { getDefaultOpencodeCapLedgerService } from "@/server/opencode-cap-ledger";
 
 export const dynamic = "force-dynamic";
+
+// Server-owned operator/CFO cohort ceiling (OD-10): default $0 while flag-off;
+// customers may never raise the cohort ceiling via client request payload.
+const SERVER_DEFAULT_COHORT_CEILING_MICRO_USD = 0;
 
 function noStoreJson(body: unknown, status: number) {
   return NextResponse.json(body, {
@@ -30,27 +38,44 @@ export async function POST(request: Request) {
     return noStoreJson({ error: "Invalid request payload" }, 400);
   }
 
-  const organizationId =
-    typeof body.organizationId === "string" ? body.organizationId : "";
+  // OD-10: Workspace owners may never self-raise the operator/CFO cohort ceiling.
+  if ("cohortCeilingMicroUsd" in body) {
+    return noStoreJson(
+      {
+        error: "Cohort ceiling is server/operator-controlled and cannot be supplied by workspace owners",
+        code: "cohort_ceiling_forbidden",
+      },
+      400,
+    );
+  }
+
   const workspaceId =
     typeof body.workspaceId === "string" ? body.workspaceId : "";
   const expectedVersion =
     typeof body.expectedVersion === "number" ? body.expectedVersion : -1;
   const monthlyCapMicroUsd =
     typeof body.monthlyCapMicroUsd === "number" ? body.monthlyCapMicroUsd : -1;
-  const cohortCeilingMicroUsd =
-    typeof body.cohortCeilingMicroUsd === "number"
-      ? body.cohortCeilingMicroUsd
-      : -1;
 
   if (
-    !organizationId ||
     !workspaceId ||
+    !Number.isSafeInteger(expectedVersion) ||
     expectedVersion < 0 ||
-    monthlyCapMicroUsd < 0 ||
-    cohortCeilingMicroUsd < 0
+    !Number.isSafeInteger(monthlyCapMicroUsd) ||
+    monthlyCapMicroUsd < 0
   ) {
     return noStoreJson({ error: "Missing or invalid budget policy fields" }, 400);
+  }
+
+  // Derive authoritative organizationId server-side from public.workspaces (never trust client).
+  const organizationId = await resolveWorkspaceOrganizationIdFromDb(workspaceId);
+  if (!organizationId || !(await isOpencodeOpenRouterByokEnabled(organizationId))) {
+    return noStoreJson(
+      {
+        error: "OpenRouter hosted OpenCode budget controls are not enabled",
+        code: "provider_rollout_hidden",
+      },
+      403,
+    );
   }
 
   const membership = await readFreshWorkspaceMembershipRoleFromDb(
@@ -70,7 +95,7 @@ export async function POST(request: Request) {
     workspaceId,
     expectedVersion,
     monthlyCapMicroUsd,
-    cohortCeilingMicroUsd,
+    cohortCeilingMicroUsd: SERVER_DEFAULT_COHORT_CEILING_MICRO_USD,
     actorUserId,
   });
 

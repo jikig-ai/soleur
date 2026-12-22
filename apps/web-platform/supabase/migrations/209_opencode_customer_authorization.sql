@@ -110,6 +110,7 @@ REVOKE ALL ON TABLE public.customer_authorization_receipts FROM PUBLIC, anon, au
 -- soleur:no-data-api: public.customer_authorization_events — RPC-only WORM hash-chained events; zero data-API table privileges
 -- soleur:no-data-api: public.customer_authorization_events_id_seq — owned by RPC-only WORM events table; zero data-API sequence privileges
 -- soleur:no-data-api: public.customer_authorization_receipts — RPC-only WORM receipts; zero data-API table privileges
+REVOKE ALL ON SEQUENCE public.customer_authorization_events_id_seq FROM PUBLIC, anon, authenticated, service_role;
 
 CREATE OR REPLACE FUNCTION public.guard_customer_authorization_worm()
   RETURNS trigger
@@ -199,15 +200,34 @@ DECLARE
   v_grant public.customer_authorization_grants;
   v_event_id bigint;
   v_genesis text := repeat('0', 64);
+  v_chained_hash text;
 BEGIN
-  IF auth.role() <> 'service_role' THEN
-    IF auth.uid() IS NULL OR p_actor_user_id IS DISTINCT FROM auth.uid() THEN
-      RAISE EXCEPTION 'actor_user_id must match authenticated user' USING ERRCODE = '42501';
-    END IF;
-    IF NOT public.is_workspace_member(p_workspace_id, auth.uid()) THEN
-      RAISE EXCEPTION 'workspace membership required' USING ERRCODE = '42501';
-    END IF;
+  IF auth.uid() IS NOT NULL THEN
+    RAISE EXCEPTION 'customer_authorization: service role only' USING ERRCODE = '42501';
   END IF;
+
+  IF NOT EXISTS (
+    SELECT 1 FROM public.workspaces
+     WHERE id = p_workspace_id
+       AND organization_id = p_organization_id
+  ) THEN
+    RAISE EXCEPTION 'workspace does not belong to organization' USING ERRCODE = '42501';
+  END IF;
+
+  IF NOT public.is_workspace_member(p_workspace_id, p_actor_user_id) THEN
+    RAISE EXCEPTION 'workspace membership required' USING ERRCODE = '42501';
+  END IF;
+
+  IF p_residency_policy_id IS NOT NULL AND NOT EXISTS (
+    SELECT 1 FROM public.opencode_residency_policies
+     WHERE id = p_residency_policy_id
+       AND workspace_id = p_workspace_id
+       AND organization_id = p_organization_id
+  ) THEN
+    RAISE EXCEPTION 'residency_policy_id does not belong to workspace/organization' USING ERRCODE = '42501';
+  END IF;
+
+  PERFORM pg_advisory_xact_lock(hashtext('opencode_auth_grant:' || p_workspace_id::text || ':' || p_idempotency_key));
 
   SELECT * INTO v_kv
     FROM public.api_key_versions
@@ -221,6 +241,16 @@ BEGIN
 
   IF v_kv.credential_owner_user_id IS DISTINCT FROM p_actor_user_id THEN
     RAISE EXCEPTION 'credential owner authorization required' USING ERRCODE = '42501';
+  END IF;
+
+  IF p_grant_scope = 'credential_validation'
+     AND v_kv.status NOT IN ('CANDIDATE_UNVALIDATED', 'STORED_INACTIVE') THEN
+    RAISE EXCEPTION 'credential_validation grant requires a live candidate version' USING ERRCODE = '22023';
+  END IF;
+
+  IF p_grant_scope = 'inference'
+     AND v_kv.status NOT IN ('STORED_INACTIVE', 'ACTIVE') THEN
+    RAISE EXCEPTION 'inference grant requires a validated or active credential version' USING ERRCODE = '22023';
   END IF;
 
   IF v_kv.content_scope_id IS DISTINCT FROM p_content_scope_id THEN
@@ -282,6 +312,11 @@ BEGIN
   )
   RETURNING * INTO v_grant;
 
+  v_chained_hash := encode(
+    sha256(convert_to('1|' || v_genesis || '|GRANT_ISSUED|' || p_actor_pseudonym_hmac || '|' || p_payload_sha256 || '|' || p_event_sha256, 'UTF8')),
+    'hex'
+  );
+
   INSERT INTO public.customer_authorization_events (
     grant_id,
     event_sequence,
@@ -301,7 +336,7 @@ BEGIN
     p_actor_pseudonym_hmac,
     'GRANT_ISSUED',
     v_genesis,
-    p_event_sha256
+    v_chained_hash
   )
   RETURNING id INTO v_event_id;
 
@@ -332,10 +367,14 @@ $$;
 REVOKE ALL ON FUNCTION public.issue_customer_authorization_grant(uuid, uuid, uuid, text, uuid, uuid, text, text, text[], text, text, text, text, text, timestamptz)
   FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.issue_customer_authorization_grant(uuid, uuid, uuid, text, uuid, uuid, text, text, text[], text, text, text, text, text, timestamptz)
-  TO authenticated, service_role;
+  TO service_role;
 
 CREATE OR REPLACE FUNCTION public.record_customer_inference_instruction(
   p_grant_id uuid,
+  p_workspace_id uuid,
+  p_credential_id uuid,
+  p_credential_version integer,
+  p_content_scope_id text,
   p_actor_user_id uuid,
   p_actor_pseudonym_hmac text,
   p_payload_sha256 text,
@@ -350,13 +389,14 @@ DECLARE
   v_grant public.customer_authorization_grants;
   v_last_seq integer;
   v_last_hash text;
+  v_next_seq integer;
+  v_prev_hash text;
+  v_chained_hash text;
   v_event_id bigint;
   v_receipt public.customer_authorization_receipts;
 BEGIN
-  IF auth.role() <> 'service_role' THEN
-    IF auth.uid() IS NULL OR p_actor_user_id IS DISTINCT FROM auth.uid() THEN
-      RAISE EXCEPTION 'actor_user_id must match authenticated user' USING ERRCODE = '42501';
-    END IF;
+  IF auth.uid() IS NOT NULL THEN
+    RAISE EXCEPTION 'customer_authorization: service role only' USING ERRCODE = '42501';
   END IF;
 
   SELECT * INTO v_grant
@@ -368,13 +408,23 @@ BEGIN
     RAISE EXCEPTION 'authorization grant not found' USING ERRCODE = '42501';
   END IF;
 
-  IF auth.role() <> 'service_role'
-     AND NOT public.is_workspace_member(v_grant.workspace_id, auth.uid()) THEN
+  IF NOT public.is_workspace_member(v_grant.workspace_id, p_actor_user_id) THEN
     RAISE EXCEPTION 'workspace membership required' USING ERRCODE = '42501';
   END IF;
 
   IF v_grant.actor_user_id IS DISTINCT FROM p_actor_user_id THEN
     RAISE EXCEPTION 'grant owner mismatch' USING ERRCODE = '42501';
+  END IF;
+
+  IF v_grant.grant_scope IS DISTINCT FROM 'inference' THEN
+    RAISE EXCEPTION 'instruction recording requires an inference grant' USING ERRCODE = '22023';
+  END IF;
+
+  IF v_grant.workspace_id IS DISTINCT FROM p_workspace_id
+     OR v_grant.credential_id IS DISTINCT FROM p_credential_id
+     OR v_grant.credential_version IS DISTINCT FROM p_credential_version
+     OR v_grant.content_scope_id IS DISTINCT FROM p_content_scope_id THEN
+    RAISE EXCEPTION 'grant tuple mismatch (workspace/credential/version/content_scope)' USING ERRCODE = '42501';
   END IF;
 
   IF v_grant.status <> 'ACTIVE' OR v_grant.expires_at <= now() THEN
@@ -388,6 +438,13 @@ BEGIN
    ORDER BY event_sequence DESC
    LIMIT 1;
 
+  v_next_seq := COALESCE(v_last_seq, 0) + 1;
+  v_prev_hash := COALESCE(v_last_hash, repeat('0', 64));
+  v_chained_hash := encode(
+    sha256(convert_to(v_next_seq::text || '|' || v_prev_hash || '|INFERENCE_INSTRUCTION_RECORDED|' || p_actor_pseudonym_hmac || '|' || p_payload_sha256 || '|' || p_event_sha256, 'UTF8')),
+    'hex'
+  );
+
   INSERT INTO public.customer_authorization_events (
     grant_id,
     event_sequence,
@@ -400,14 +457,14 @@ BEGIN
     event_sha256
   ) VALUES (
     v_grant.id,
-    COALESCE(v_last_seq, 0) + 1,
+    v_next_seq,
     v_grant.organization_id,
     v_grant.workspace_id,
     p_actor_user_id,
     p_actor_pseudonym_hmac,
     'INFERENCE_INSTRUCTION_RECORDED',
-    COALESCE(v_last_hash, repeat('0', 64)),
-    p_event_sha256
+    v_prev_hash,
+    v_chained_hash
   )
   RETURNING id INTO v_event_id;
 
@@ -436,10 +493,10 @@ BEGIN
 END;
 $$;
 
-REVOKE ALL ON FUNCTION public.record_customer_inference_instruction(uuid, uuid, text, text, text)
+REVOKE ALL ON FUNCTION public.record_customer_inference_instruction(uuid, uuid, uuid, integer, text, uuid, text, text, text)
   FROM PUBLIC, anon, authenticated;
-GRANT EXECUTE ON FUNCTION public.record_customer_inference_instruction(uuid, uuid, text, text, text)
-  TO authenticated, service_role;
+GRANT EXECUTE ON FUNCTION public.record_customer_inference_instruction(uuid, uuid, uuid, integer, text, uuid, text, text, text)
+  TO service_role;
 
 CREATE OR REPLACE FUNCTION public.withdraw_customer_authorization_grant(
   p_grant_id uuid,
@@ -457,12 +514,17 @@ DECLARE
   v_grant public.customer_authorization_grants;
   v_last_seq integer;
   v_last_hash text;
+  v_next_seq integer;
+  v_prev_hash text;
+  v_chained_hash text;
   v_event_id bigint;
 BEGIN
-  IF auth.role() <> 'service_role' THEN
-    IF auth.uid() IS NULL OR p_actor_user_id IS DISTINCT FROM auth.uid() THEN
-      RAISE EXCEPTION 'actor_user_id must match authenticated user' USING ERRCODE = '42501';
-    END IF;
+  IF auth.uid() IS NOT NULL THEN
+    RAISE EXCEPTION 'customer_authorization: service role only' USING ERRCODE = '42501';
+  END IF;
+
+  IF p_actor_user_id IS NULL THEN
+    RAISE EXCEPTION 'actor_user_id is required' USING ERRCODE = '42501';
   END IF;
 
   SELECT * INTO v_grant
@@ -474,14 +536,13 @@ BEGIN
     RAISE EXCEPTION 'authorization grant not found' USING ERRCODE = '42501';
   END IF;
 
-  IF auth.role() <> 'service_role' THEN
-    IF NOT public.is_workspace_member(v_grant.workspace_id, auth.uid()) THEN
-      RAISE EXCEPTION 'workspace membership required' USING ERRCODE = '42501';
-    END IF;
-    IF v_grant.actor_user_id IS DISTINCT FROM auth.uid()
-       AND NOT public.is_workspace_owner(v_grant.workspace_id, auth.uid()) THEN
-      RAISE EXCEPTION 'grant withdrawal requires grant owner or workspace owner' USING ERRCODE = '42501';
-    END IF;
+  -- Unconditional membership + grant-owner/workspace-owner authorization against p_actor_user_id.
+  IF NOT public.is_workspace_member(v_grant.workspace_id, p_actor_user_id) THEN
+    RAISE EXCEPTION 'workspace membership required' USING ERRCODE = '42501';
+  END IF;
+  IF v_grant.actor_user_id IS DISTINCT FROM p_actor_user_id
+     AND NOT public.is_workspace_owner(v_grant.workspace_id, p_actor_user_id) THEN
+    RAISE EXCEPTION 'grant withdrawal requires grant owner or workspace owner' USING ERRCODE = '42501';
   END IF;
 
   IF v_grant.status = 'WITHDRAWN' THEN
@@ -501,6 +562,13 @@ BEGIN
    ORDER BY event_sequence DESC
    LIMIT 1;
 
+  v_next_seq := COALESCE(v_last_seq, 0) + 1;
+  v_prev_hash := COALESCE(v_last_hash, repeat('0', 64));
+  v_chained_hash := encode(
+    sha256(convert_to(v_next_seq::text || '|' || v_prev_hash || '|GRANT_WITHDRAWN|' || p_actor_pseudonym_hmac || '|' || p_payload_sha256 || '|' || p_event_sha256, 'UTF8')),
+    'hex'
+  );
+
   INSERT INTO public.customer_authorization_events (
     grant_id,
     event_sequence,
@@ -513,14 +581,14 @@ BEGIN
     event_sha256
   ) VALUES (
     v_grant.id,
-    COALESCE(v_last_seq, 0) + 1,
+    v_next_seq,
     v_grant.organization_id,
     v_grant.workspace_id,
     p_actor_user_id,
     p_actor_pseudonym_hmac,
     'GRANT_WITHDRAWN',
-    COALESCE(v_last_hash, repeat('0', 64)),
-    p_event_sha256
+    v_prev_hash,
+    v_chained_hash
   )
   RETURNING id INTO v_event_id;
 
@@ -551,7 +619,7 @@ $$;
 REVOKE ALL ON FUNCTION public.withdraw_customer_authorization_grant(uuid, uuid, text, text, text)
   FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.withdraw_customer_authorization_grant(uuid, uuid, text, text, text)
-  TO authenticated, service_role;
+  TO service_role;
 
 CREATE OR REPLACE FUNCTION public.anonymise_opencode_customer_authorization(p_user_id uuid)
   RETURNS integer
@@ -590,6 +658,7 @@ BEGIN
    WHERE actor_user_id = p_user_id;
   GET DIAGNOSTICS v_tmp = ROW_COUNT;
   v_updated := v_updated + v_tmp;
+  PERFORM set_config('app.worm_bypass', '', true);
 
   RETURN v_updated;
 END;

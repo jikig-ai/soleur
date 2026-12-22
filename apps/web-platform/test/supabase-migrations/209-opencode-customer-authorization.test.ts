@@ -51,6 +51,15 @@ describe("migration 209_opencode_customer_authorization (W42/W44)", () => {
     expect(raw).toMatch(/--\s*LAWFUL_BASIS:/i);
   });
 
+  it("restricts all 4 RPCs to service_role only (zero authenticated EXECUTE) and revokes identity sequence grants", () => {
+    expect(up).toMatch(/REVOKE\s+ALL\s+ON\s+SEQUENCE\s+public\.customer_authorization_events_id_seq/i);
+    expect(up).not.toMatch(/GRANT\s+EXECUTE\s+ON\s+FUNCTION\s+public\.(?:issue_customer_authorization_grant|record_customer_inference_instruction|withdraw_customer_authorization_grant|anonymise_opencode_customer_authorization)\b[^;]*\bauthenticated\b/i);
+    expect(up).toMatch(/GRANT\s+EXECUTE\s+ON\s+FUNCTION\s+public\.issue_customer_authorization_grant\b[^;]*\bservice_role\b/i);
+    expect(up).toMatch(/GRANT\s+EXECUTE\s+ON\s+FUNCTION\s+public\.record_customer_inference_instruction\b[^;]*\bservice_role\b/i);
+    expect(up).toMatch(/GRANT\s+EXECUTE\s+ON\s+FUNCTION\s+public\.withdraw_customer_authorization_grant\b[^;]*\bservice_role\b/i);
+    expect(up).toMatch(/GRANT\s+EXECUTE\s+ON\s+FUNCTION\s+public\.anonymise_opencode_customer_authorization\b[^;]*\bservice_role\b/i);
+  });
+
   it("refuses non-empty down migration and provides verify sentinel", () => {
     expect(down).toMatch(/209 down refused/i);
     expect(down).toMatch(/SET\s+LOCAL\s+lock_timeout\s*=\s*'5s'\s*;/i);

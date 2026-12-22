@@ -17,6 +17,11 @@ if [[ -z "$VERDICT" ]]; then
   exit 2
 fi
 
+if [[ ! "$VERDICT" =~ ^(PASS|PARTIAL_OUTAGE|TOTAL_OUTAGE|CANNOT_ESTABLISH)$ ]]; then
+  echo "ERROR: invalid verdict (allowed: PASS, PARTIAL_OUTAGE, TOTAL_OUTAGE, CANNOT_ESTABLISH)" >&2
+  exit 2
+fi
+
 if [[ "$VERDICT" == "PASS" ]]; then
   printf 'ALERT_SKIPPED verdict=PASS\n'
   exit 0
@@ -29,6 +34,16 @@ fi
 
 if [[ -z "$RECIPIENT" || -z "$RESEND_KEY" ]]; then
   echo "ERROR: OPENCODE_DEADMAN_RECIPIENT and RESEND_API_KEY required when armed" >&2
+  exit 2
+fi
+
+if [[ ! "$RECIPIENT" =~ ^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$ ]]; then
+  echo "ERROR: OPENCODE_DEADMAN_RECIPIENT is not a valid email address" >&2
+  exit 2
+fi
+
+if [[ "$RESEND_KEY" == *[[:cntrl:]\"\\]* ]]; then
+  echo "ERROR: RESEND_API_KEY contains disallowed control/quote characters" >&2
   exit 2
 fi
 

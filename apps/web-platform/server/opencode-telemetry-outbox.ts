@@ -1,5 +1,6 @@
 import {
   closeSync,
+  constants as fsConstants,
   fsyncSync,
   mkdirSync,
   openSync,
@@ -9,6 +10,19 @@ import {
 import path from "node:path";
 import { hashOpencodeCanonicalPayload } from "./opencode-canonicalization";
 import { redactEmailAddresses } from "./pii-redact";
+import { SENSITIVE_KEY_NAMES } from "./sensitive-keys";
+import { hashUserIdValue } from "./userid-pseudonymize";
+import { reportSilentFallback } from "./observability";
+
+const SENSITIVE_LOWER = new Set(SENSITIVE_KEY_NAMES.map((k) => k.toLowerCase()));
+const USER_ID_KEYS_LOWER = new Set([
+  "userid",
+  "user_id",
+  "actoruserid",
+  "actor_user_id",
+  "credentialowneruserid",
+  "credential_owner_user_id",
+]);
 
 export const OPENCODE_OUTBOX_LIMIT_VERSION = "w17-outbox-v1" as const;
 export const OPENCODE_OUTBOX_DEFAULT_MAX_BYTES = 64 * 1024 * 1024; // 64 MiB (OD-12 / W10)
@@ -21,6 +35,14 @@ export const OPENCODE_OBSERVABILITY_OP_REGISTRY = Object.freeze([
   Object.freeze({
     feature: "opencode-credential-lifecycle",
     op: "mint-candidate",
+  }),
+  Object.freeze({
+    feature: "opencode-credential-lifecycle",
+    op: "store-candidate",
+  }),
+  Object.freeze({
+    feature: "opencode-credential-lifecycle",
+    op: "promote-version",
   }),
   Object.freeze({
     feature: "opencode-credential-lifecycle",
@@ -40,7 +62,19 @@ export const OPENCODE_OBSERVABILITY_OP_REGISTRY = Object.freeze([
   }),
   Object.freeze({
     feature: "customer-authorization",
-    op: "fresh-membership-check",
+    op: "read-grant",
+  }),
+  Object.freeze({
+    feature: "customer-authorization",
+    op: "fresh-membership-db-error",
+  }),
+  Object.freeze({
+    feature: "customer-authorization",
+    op: "resolve-workspace-org",
+  }),
+  Object.freeze({
+    feature: "opencode-cap-ledger",
+    op: "write-budget-policy",
   }),
   Object.freeze({
     feature: "opencode-cap-ledger",
@@ -48,7 +82,15 @@ export const OPENCODE_OBSERVABILITY_OP_REGISTRY = Object.freeze([
   }),
   Object.freeze({
     feature: "opencode-cap-ledger",
+    op: "mark-dispatched",
+  }),
+  Object.freeze({
+    feature: "opencode-cap-ledger",
     op: "settle-cap",
+  }),
+  Object.freeze({
+    feature: "opencode-cap-ledger",
+    op: "release-cap",
   }),
   Object.freeze({
     feature: "opencode-telemetry-outbox",
@@ -106,7 +148,15 @@ function sanitizeRecursive(value: unknown, depth = 0): unknown {
   }
   const out: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
-    out[sanitizeOutboxJsonlField(k)] = sanitizeRecursive(v, depth + 1);
+    const cleanKey = sanitizeOutboxJsonlField(k);
+    const lowerKey = cleanKey.toLowerCase();
+    if (SENSITIVE_LOWER.has(lowerKey)) {
+      out[cleanKey] = "[REDACTED]";
+    } else if (USER_ID_KEYS_LOWER.has(lowerKey) && typeof v === "string" && v.length > 0) {
+      out[cleanKey] = hashUserIdValue(v);
+    } else {
+      out[cleanKey] = sanitizeRecursive(v, depth + 1);
+    }
   }
   return out;
 }
@@ -154,10 +204,16 @@ export function createOpencodeTelemetryOutbox(
   opts: OpencodeTelemetryOutboxOptions,
 ): OpencodeTelemetryOutbox {
   const maxBytes = opts.maxBytes ?? OPENCODE_OUTBOX_DEFAULT_MAX_BYTES;
-  const filePath = path.join(
-    opts.outboxDir,
-    opts.fileName ?? "opencode-telemetry-outbox.jsonl",
-  );
+  const fileName = opts.fileName ?? "opencode-telemetry-outbox.jsonl";
+  if (
+    !fileName ||
+    fileName.includes("/") ||
+    fileName.includes("\\") ||
+    fileName.includes("..")
+  ) {
+    throw new Error("Invalid outbox fileName (must be a plain basename)");
+  }
+  const filePath = path.join(opts.outboxDir, fileName);
   mkdirSync(opts.outboxDir, { recursive: true, mode: 0o700 });
   let sequence = 0;
 
@@ -195,13 +251,43 @@ export function createOpencodeTelemetryOutbox(
 
       const currentSize = readCurrentSize();
       if (currentSize + lineBuf.length > maxBytes) {
+        reportSilentFallback(null, {
+          feature: "opencode-telemetry-outbox",
+          op: "append-failed",
+          message: "Host-local OpenCode telemetry outbox full; failing closed",
+          extra: { currentBytes: currentSize, maxBytes },
+        });
         throw new OpencodeOutboxFullError(currentSize + lineBuf.length, maxBytes);
       }
 
-      const fd = openSync(filePath, "a", 0o600);
+      const openFlags =
+        fsConstants.O_WRONLY |
+        fsConstants.O_CREAT |
+        fsConstants.O_APPEND |
+        (fsConstants.O_NOFOLLOW ?? 0);
+      let fd: number;
+      try {
+        fd = openSync(filePath, openFlags, 0o600);
+      } catch (err) {
+        reportSilentFallback(null, {
+          feature: "opencode-telemetry-outbox",
+          op: "append-failed",
+          message: "Failed to open host-local OpenCode telemetry outbox",
+          extra: { code: (err as { code?: string })?.code ?? "open_error" },
+        });
+        throw err;
+      }
       try {
         writeSync(fd, lineBuf);
         fsyncSync(fd);
+      } catch (err) {
+        reportSilentFallback(null, {
+          feature: "opencode-telemetry-outbox",
+          op: "append-failed",
+          message: "Failed to write/fsync host-local OpenCode telemetry outbox",
+          extra: { code: (err as { code?: string })?.code ?? "write_error" },
+        });
+        throw err;
       } finally {
         closeSync(fd);
       }

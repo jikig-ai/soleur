@@ -1,9 +1,11 @@
 import { NextResponse } from "next/server";
 import { validateOrigin, rejectCsrf } from "@/lib/auth/validate-origin";
+import { isOpencodeOpenRouterByokEnabled } from "@/lib/feature-flags/server";
 import { verifiedUserId } from "@/server/request-auth";
 import {
   deriveOpencodeContentScope,
   getDefaultCustomerAuthorizationService,
+  resolveWorkspaceOrganizationIdFromDb,
   type OpencodeContentScopeInput,
 } from "@/server/customer-authorization";
 import { getDefaultOpencodeCredentialLifecycleService } from "@/server/opencode-credential-lifecycle";
@@ -56,19 +58,6 @@ export async function POST(request: Request) {
     return noStoreJson({ error: "Unsupported candidate provider" }, 400);
   }
 
-  // Flag-off default in PR C: customer-BYOK candidate minting remains closed until PR D enablement.
-  if (process.env.FLAG_OPENCODE_OPENROUTER_BYOK !== "1") {
-    return noStoreJson(
-      {
-        error: "OpenRouter hosted OpenCode onboarding is not enabled",
-        code: "provider_rollout_hidden",
-      },
-      403,
-    );
-  }
-
-  const organizationId =
-    typeof body.organizationId === "string" ? body.organizationId : "";
   const workspaceId =
     typeof body.workspaceId === "string" ? body.workspaceId : "";
   const credentialId =
@@ -77,8 +66,20 @@ export async function POST(request: Request) {
     typeof body.idempotencyKey === "string" ? body.idempotencyKey : "";
   const scopeInput = body.scope as OpencodeContentScopeInput | undefined;
 
-  if (!organizationId || !workspaceId || !idempotencyKey || !scopeInput) {
+  if (!workspaceId || !idempotencyKey || !scopeInput || typeof scopeInput !== "object") {
     return noStoreJson({ error: "Missing required candidate scope fields" }, 400);
+  }
+
+  // Derive authoritative organizationId server-side and enforce org-scoped flag-off gate.
+  const organizationId = await resolveWorkspaceOrganizationIdFromDb(workspaceId);
+  if (!organizationId || !(await isOpencodeOpenRouterByokEnabled(organizationId))) {
+    return noStoreJson(
+      {
+        error: "OpenRouter hosted OpenCode onboarding is not enabled",
+        code: "provider_rollout_hidden",
+      },
+      403,
+    );
   }
 
   const scope = deriveOpencodeContentScope(scopeInput);

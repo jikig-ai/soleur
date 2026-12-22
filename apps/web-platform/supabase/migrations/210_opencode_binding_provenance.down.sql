@@ -10,20 +10,26 @@ DECLARE
   v_runs bigint := 0;
   v_events bigint := 0;
 BEGIN
+  -- Acquire ACCESS EXCLUSIVE locks before counting to eliminate TOCTOU races prior to DROP COLUMN.
   IF to_regclass('public.agent_engine_runs') IS NOT NULL THEN
+    LOCK TABLE public.agent_engine_runs IN ACCESS EXCLUSIVE MODE;
     SELECT count(*) INTO v_runs
       FROM public.agent_engine_runs
      WHERE binding IS NOT NULL
         OR binding_schema_version IS NOT NULL
-        OR binding_digest IS NOT NULL;
+        OR binding_digest IS NOT NULL
+        OR residency_policy_id IS NOT NULL
+        OR authorization_grant_id IS NOT NULL;
   END IF;
   IF to_regclass('public.agent_engine_events') IS NOT NULL THEN
+    LOCK TABLE public.agent_engine_events IN ACCESS EXCLUSIVE MODE;
     SELECT count(*) INTO v_events
       FROM public.agent_engine_events
      WHERE projection_schema_version IS NOT NULL
         OR attempt_id IS NOT NULL
         OR reservation_id IS NOT NULL
-        OR usage_event_id IS NOT NULL;
+        OR usage_event_id IS NOT NULL
+        OR payload_sha256 IS NOT NULL;
   END IF;
 
   IF v_runs > 0 OR v_events > 0 THEN

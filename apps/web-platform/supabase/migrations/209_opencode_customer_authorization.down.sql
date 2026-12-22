@@ -57,7 +57,7 @@ DROP TRIGGER IF EXISTS customer_authorization_events_worm ON public.customer_aut
 DROP TRIGGER IF EXISTS customer_authorization_grants_monotonic ON public.customer_authorization_grants;
 DROP FUNCTION IF EXISTS public.anonymise_opencode_customer_authorization(uuid);
 DROP FUNCTION IF EXISTS public.withdraw_customer_authorization_grant(uuid, uuid, text, text, text);
-DROP FUNCTION IF EXISTS public.record_customer_inference_instruction(uuid, uuid, text, text, text);
+DROP FUNCTION IF EXISTS public.record_customer_inference_instruction(uuid, uuid, uuid, integer, text, uuid, text, text, text);
 DROP FUNCTION IF EXISTS public.issue_customer_authorization_grant(uuid, uuid, uuid, text, uuid, uuid, text, text, text[], text, text, text, text, text, timestamptz);
 DROP FUNCTION IF EXISTS public.guard_customer_authorization_grant_monotonic();
 DROP FUNCTION IF EXISTS public.guard_customer_authorization_worm();

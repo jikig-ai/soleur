@@ -1,7 +1,11 @@
 import { NextResponse } from "next/server";
 import { validateOrigin, rejectCsrf } from "@/lib/auth/validate-origin";
+import { isOpencodeOpenRouterByokEnabled } from "@/lib/feature-flags/server";
 import { verifiedUserId } from "@/server/request-auth";
-import { getDefaultCustomerAuthorizationService } from "@/server/customer-authorization";
+import {
+  getDefaultCustomerAuthorizationService,
+  resolveWorkspaceOrganizationIdFromDb,
+} from "@/server/customer-authorization";
 
 export const dynamic = "force-dynamic";
 
@@ -41,16 +45,6 @@ export async function POST(
     return noStoreJson({ error: "Missing credentialId" }, 400);
   }
 
-  if (process.env.FLAG_OPENCODE_OPENROUTER_BYOK !== "1") {
-    return noStoreJson(
-      {
-        error: "OpenRouter hosted OpenCode inference authorization is not enabled",
-        code: "provider_rollout_hidden",
-      },
-      403,
-    );
-  }
-
   const body = (await request.json().catch(() => null)) as Record<
     string,
     unknown
@@ -87,6 +81,17 @@ export async function POST(
     return noStoreJson(
       { error: "Missing required inference instruction fields" },
       400,
+    );
+  }
+
+  const organizationId = await resolveWorkspaceOrganizationIdFromDb(workspaceId);
+  if (!organizationId || !(await isOpencodeOpenRouterByokEnabled(organizationId))) {
+    return noStoreJson(
+      {
+        error: "OpenRouter hosted OpenCode inference authorization is not enabled",
+        code: "provider_rollout_hidden",
+      },
+      403,
     );
   }
 

@@ -67,6 +67,7 @@ REVOKE ALL ON TABLE public.opencode_residency_events FROM PUBLIC, anon, authenti
 -- soleur:no-data-api: public.opencode_residency_policies — service-role RPC-only residency policy store; zero data-API privileges
 -- soleur:no-data-api: public.opencode_residency_events — service-role RPC-only WORM residency audit log; zero data-API privileges
 -- soleur:no-data-api: public.opencode_residency_events_id_seq — owned by RPC-only WORM table; zero data-API sequence privileges
+REVOKE ALL ON SEQUENCE public.opencode_residency_events_id_seq FROM PUBLIC, anon, authenticated, service_role;
 
 CREATE OR REPLACE FUNCTION public.guard_opencode_residency_events_worm()
   RETURNS trigger
@@ -123,6 +124,18 @@ DECLARE
 BEGIN
   IF auth.uid() IS NOT NULL THEN
     RAISE EXCEPTION 'opencode_residency_policy: service role only' USING ERRCODE = '42501';
+  END IF;
+
+  IF NOT EXISTS (
+    SELECT 1 FROM public.workspaces
+     WHERE id = p_workspace_id
+       AND organization_id = p_organization_id
+  ) THEN
+    RAISE EXCEPTION 'workspace does not belong to organization' USING ERRCODE = '42501';
+  END IF;
+
+  IF p_allowed_region = 'NON_EU' AND p_eu_eligible IS TRUE THEN
+    RAISE EXCEPTION 'contradictory residency policy: NON_EU cannot be eu_eligible' USING ERRCODE = '22023';
   END IF;
 
   PERFORM pg_advisory_xact_lock(hashtext('opencode_residency:' || p_workspace_id::text || ':' || p_policy_type));
@@ -230,6 +243,7 @@ BEGIN
    WHERE actor_user_id = p_user_id;
   GET DIAGNOSTICS v_tmp = ROW_COUNT;
   v_updated := v_updated + v_tmp;
+  PERFORM set_config('app.worm_bypass', '', true);
 
   RETURN v_updated;
 END;

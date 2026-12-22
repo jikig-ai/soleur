@@ -161,6 +161,20 @@ function isExpired(iso: string | null): boolean {
   return Number.isNaN(ts) || ts <= Date.now();
 }
 
+function mapLifecycleSqlError(
+  error: DbErrorLike | null,
+): CredentialLifecycleErrorCode | null {
+  if (!error) return null;
+  if (error.code === "40001") return "competing_rotation";
+  if (error.code === "42501") return "credential_owner_required";
+  if (error.code === "P0002") return "not_found";
+  if (error.code === "22023") {
+    return error.message.includes("expired") ? "candidate_expired" : "invalid_state";
+  }
+  if (error.message.includes("expired")) return "candidate_expired";
+  return null;
+}
+
 export function createOpencodeCredentialLifecycleService(deps: {
   db: OpencodeCredentialLifecycleDb;
 }) {
@@ -200,6 +214,8 @@ export function createOpencodeCredentialLifecycleService(deps: {
       });
 
       if (error || !data) {
+        const mapped = mapLifecycleSqlError(error);
+        if (mapped) return { ok: false, code: mapped };
         reportSilentFallback(null, {
           feature: "opencode-credential-lifecycle",
           op: "mint-candidate",
@@ -253,10 +269,21 @@ export function createOpencodeCredentialLifecycleService(deps: {
         payloadSha256: digest.sha256Hex,
       });
       if (error || !data) {
-        if (error?.message.includes("expired")) {
-          return { ok: false, code: "candidate_expired" };
-        }
+        const mapped = mapLifecycleSqlError(error);
+        if (mapped) return { ok: false, code: mapped };
+        reportSilentFallback(null, {
+          feature: "opencode-credential-lifecycle",
+          op: "store-candidate",
+          message: "Failed to store validated credential candidate",
+          extra: { code: error?.code ?? "empty" },
+        });
         return { ok: false, code: "read_back_unknown" };
+      }
+      if (
+        data.status === "EXPIRED_UNVALIDATED" ||
+        data.status === "EXPIRED_INACTIVE"
+      ) {
+        return { ok: false, code: "candidate_expired" };
       }
       return { ok: true, version: toSummary(data) };
     },
@@ -303,13 +330,21 @@ export function createOpencodeCredentialLifecycleService(deps: {
       });
 
       if (error || !data) {
-        if (error?.code === "40001") {
-          return { ok: false, code: "competing_rotation" };
-        }
-        if (error?.message.includes("expired")) {
-          return { ok: false, code: "candidate_expired" };
-        }
+        const mapped = mapLifecycleSqlError(error);
+        if (mapped) return { ok: false, code: mapped };
+        reportSilentFallback(null, {
+          feature: "opencode-credential-lifecycle",
+          op: "promote-version",
+          message: "Failed to promote credential candidate",
+          extra: { code: error?.code ?? "empty" },
+        });
         return { ok: false, code: "read_back_unknown" };
+      }
+      if (
+        data.status === "EXPIRED_UNVALIDATED" ||
+        data.status === "EXPIRED_INACTIVE"
+      ) {
+        return { ok: false, code: "candidate_expired" };
       }
       return { ok: true, version: toSummary(data) };
     },
@@ -361,6 +396,8 @@ export function createOpencodeCredentialLifecycleService(deps: {
       });
 
       if (error || !data) {
+        const mapped = mapLifecycleSqlError(error);
+        if (mapped) return { ok: false, code: mapped };
         reportSilentFallback(null, {
           feature: "opencode-credential-lifecycle",
           op: "revoke-or-delete-local",

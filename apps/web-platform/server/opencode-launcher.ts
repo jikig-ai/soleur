@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { spawn as nodeSpawn } from "node:child_process";
-import { accessSync, chmodSync, constants, existsSync, mkdirSync, realpathSync, rmSync } from "fs";
+import { accessSync, chmodSync, constants, existsSync, lstatSync, mkdirSync, realpathSync, rmSync } from "fs";
 import { isAbsolute, join, resolve, sep } from "path";
 import {
   OPENCODE_BINARY_PATH,
@@ -239,6 +239,7 @@ export function buildOpencodeBwrapArgs(
     "--unshare-pid",
     "--unshare-net",
     "--die-with-parent",
+    "--new-session",
     "--cap-drop",
     "ALL",
     "--ro-bind",
@@ -301,11 +302,32 @@ export function buildOpencodeBwrapArgs(
   ];
 
   if (opts.brokerAttemptSocketPath) {
-    args.push(
-      "--bind",
-      opts.brokerAttemptSocketPath,
-      opts.brokerAttemptSocketPath,
-    );
+    const sock = opts.brokerAttemptSocketPath;
+    if (
+      !isAbsolute(sock) ||
+      sock.includes("\0") ||
+      sock.split("/").includes("..")
+    ) {
+      throw opencodeError(
+        "Broker attempt socket path must be a normalized absolute path",
+        "opencode_broker_socket_invalid",
+      );
+    }
+    try {
+      const st = lstatSync(sock);
+      if (st.isSymbolicLink() || st.isDirectory()) {
+        throw opencodeError(
+          "Broker attempt socket path must not be a symlink or directory",
+          "opencode_broker_socket_invalid",
+        );
+      }
+    } catch (err) {
+      const code = (err as { code?: string } | null)?.code;
+      if (code !== "ENOENT") {
+        throw err;
+      }
+    }
+    args.push("--bind", sock, sock);
   }
 
   args.push("--", binaryPath, ...opts.opencodeArgs);

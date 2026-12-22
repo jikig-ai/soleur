@@ -18,7 +18,7 @@ export const REDACTED_EMAIL = "[redacted-email]";
 export const REDACTED_OPENROUTER_KEY = "[redacted-openrouter-key]";
 
 // OpenRouter API key value pattern (Security MECH-2, #14404 Stage-2 PR C).
-const OPENROUTER_KEY_RE = /\bsk-or-(?:v1-)?[A-Za-z0-9_-]{8,}\b/g;
+const OPENROUTER_KEY_RE = /(?<![A-Za-z0-9])sk-or-(?:v1-)?[A-Za-z0-9_-]{8,}/g;
 
 // Characters that may appear in an address local part. Deliberately wide
 // (unicode letters, `'`, `%`, `+`, `!#$`…) so a real recipient is not missed;

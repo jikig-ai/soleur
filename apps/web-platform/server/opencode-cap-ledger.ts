@@ -168,6 +168,8 @@ export function createOpencodeCapLedgerService(deps: {
       | { ok: false; code: "stale_version" | "invalid_transition" | "ledger_error" }
     > {
       if (
+        !Number.isSafeInteger(input.expectedVersion) ||
+        input.expectedVersion < 0 ||
         !Number.isSafeInteger(input.monthlyCapMicroUsd) ||
         input.monthlyCapMicroUsd < 0 ||
         !Number.isSafeInteger(input.cohortCeilingMicroUsd) ||
@@ -193,6 +195,15 @@ export function createOpencodeCapLedgerService(deps: {
         if (error?.code === "40001") {
           return { ok: false, code: "stale_version" };
         }
+        if (error?.code === "22023" || error?.code === "42501") {
+          return { ok: false, code: "invalid_transition" };
+        }
+        reportSilentFallback(null, {
+          feature: "opencode-cap-ledger",
+          op: "write-budget-policy",
+          message: "Failed to write OpenCode budget policy",
+          extra: { code: error?.code ?? "empty" },
+        });
         return { ok: false, code: "ledger_error" };
       }
       return { ok: true, policy: data };
@@ -276,6 +287,12 @@ export function createOpencodeCapLedgerService(deps: {
         if (error?.code === "22023") {
           return { ok: false, code: "invalid_transition" };
         }
+        reportSilentFallback(null, {
+          feature: "opencode-cap-ledger",
+          op: "mark-dispatched",
+          message: "Failed to mark OpenCode cap reservation dispatched",
+          extra: { code: error?.code ?? "empty" },
+        });
         return { ok: false, code: "ledger_error" };
       }
       return { ok: true, reservation: data };
@@ -292,6 +309,19 @@ export function createOpencodeCapLedgerService(deps: {
       | { ok: true; reservation: OpencodeCapReservationRow }
       | { ok: false; code: "invalid_transition" | "ledger_error" }
     > {
+      if (
+        (input.actualMicroUsd !== null &&
+          (!Number.isSafeInteger(input.actualMicroUsd) ||
+            input.actualMicroUsd < 0)) ||
+        (input.inputTokens !== null &&
+          (!Number.isSafeInteger(input.inputTokens) ||
+            input.inputTokens < 0)) ||
+        (input.outputTokens !== null &&
+          (!Number.isSafeInteger(input.outputTokens) ||
+            input.outputTokens < 0))
+      ) {
+        return { ok: false, code: "invalid_transition" };
+      }
       const normalizedCostProvenance: OpencodeMetricProvenance =
         input.actualMicroUsd === null ? "unavailable" : input.costProvenance;
       const digest = hashOpencodeCanonicalPayload("opencode.usage.v1", {
@@ -346,6 +376,12 @@ export function createOpencodeCapLedgerService(deps: {
         if (error?.code === "22023") {
           return { ok: false, code: "invalid_transition" };
         }
+        reportSilentFallback(null, {
+          feature: "opencode-cap-ledger",
+          op: "release-cap",
+          message: "Failed to release OpenCode cap reservation",
+          extra: { code: error?.code ?? "empty" },
+        });
         return { ok: false, code: "ledger_error" };
       }
       return { ok: true, reservation: data };

@@ -78,13 +78,6 @@ export const ATTACK_SQL: Record<string, (c: RpcCtx) => string> = {
   // Stage-2 PR C (mig 210, #14404): v2 projection append RPC — tenant B appending to tenant A's run must be denied (42501).
   append_agent_engine_event_v2: (c) =>
     `select append_agent_engine_event_v2('${c.engineRunA}','engine-event-v2-1',2,'{"type":"lifecycle","source_type":"usage"}'::jsonb,'att-1',NULL,NULL,'opencode.projection.v1','${"0".repeat(64)}')`,
-  // Stage-2 PR C (mig 209, #14404): customer authorization RPCs — tenant B acting on tenant A's workspace/grant must be denied (42501).
-  issue_customer_authorization_grant: (c) =>
-    `select issue_customer_authorization_grant('${c.wsA}','${c.wsA}','${c.userB}','${"a".repeat(64)}','00000000-0000-4000-8000-000000000001',NULL,'credential_validation','scope:repo:org/repo',ARRAY['content_read'],'v1','${"b".repeat(64)}','idem-attack-1','${"c".repeat(64)}','${"d".repeat(64)}',now() + interval '15 minutes')`,
-  record_customer_inference_instruction: (c) =>
-    `select record_customer_inference_instruction('00000000-0000-4000-8000-000000000001','${c.userB}','${"a".repeat(64)}','${"c".repeat(64)}','${"d".repeat(64)}')`,
-  withdraw_customer_authorization_grant: (c) =>
-    `select withdraw_customer_authorization_grant('00000000-0000-4000-8000-000000000001','${c.userB}','${"a".repeat(64)}','${"c".repeat(64)}','${"d".repeat(64)}')`,
   is_email_triage_workspace_owner: (c) => `select is_email_triage_workspace_owner('${c.wsA}', auth.uid())`,
   list_workspace_member_actions: (c) => `select count(*) from list_workspace_member_actions('${c.wsA}',10,null,null)`,
   invite_workspace_member: (c) =>

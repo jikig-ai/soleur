@@ -39,6 +39,7 @@ ALTER TABLE public.agent_engine_events
 
 CREATE UNIQUE INDEX IF NOT EXISTS agent_engine_events_projection_idempotency_uniq
   ON public.agent_engine_events (run_id, attempt_id, reservation_id, usage_event_id, projection_schema_version)
+  NULLS NOT DISTINCT
   WHERE projection_schema_version IS NOT NULL;
 
 CREATE OR REPLACE FUNCTION public.bind_agent_engine_run_v2(
@@ -85,6 +86,24 @@ BEGIN
        AND user_id = p_created_by
   ) THEN
     RAISE EXCEPTION 'conversation ownership required' USING ERRCODE = '42501';
+  END IF;
+
+  IF p_residency_policy_id IS NOT NULL AND NOT EXISTS (
+    SELECT 1
+      FROM public.opencode_residency_policies
+     WHERE id = p_residency_policy_id
+       AND workspace_id = p_workspace_id
+  ) THEN
+    RAISE EXCEPTION 'residency_policy_id does not belong to workspace' USING ERRCODE = '42501';
+  END IF;
+
+  IF p_authorization_grant_id IS NOT NULL AND NOT EXISTS (
+    SELECT 1
+      FROM public.customer_authorization_grants
+     WHERE id = p_authorization_grant_id
+       AND workspace_id = p_workspace_id
+  ) THEN
+    RAISE EXCEPTION 'authorization_grant_id does not belong to workspace' USING ERRCODE = '42501';
   END IF;
 
   IF p_binding IS NULL OR jsonb_typeof(p_binding) IS DISTINCT FROM 'object' THEN

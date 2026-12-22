@@ -287,10 +287,10 @@ export async function* translateOpencodeRunStream(
 export interface OpencodeCodeAdapterTransport {
   start(context: EngineRunContext, input: EngineInput, lease: OpencodeCredentialLease): AsyncIterable<EngineEvent>;
   continue(context: EngineRunContext, session: NativeSessionReference, input: EngineInput, lease: OpencodeCredentialLease): AsyncIterable<EngineEvent>;
-  cancel(context: EngineRunContext, session: NativeSessionReference, lease: OpencodeCredentialLease): Promise<"requested" | "confirmed">;
-  reconcile(context: EngineRunContext, session: NativeSessionReference, lease: OpencodeCredentialLease): Promise<EngineRunStatus>;
-  resumeFromCursor(context: EngineRunContext, cursor: string | null, lease: OpencodeCredentialLease): AsyncIterable<EngineEvent>;
-  respondToApproval(context: EngineRunContext, requestId: string, decision: "allow" | "deny", lease: OpencodeCredentialLease): Promise<void>;
+  cancel(context: EngineRunContext, session: NativeSessionReference): Promise<"requested" | "confirmed">;
+  reconcile(context: EngineRunContext, session: NativeSessionReference): Promise<EngineRunStatus>;
+  resumeFromCursor(context: EngineRunContext, cursor: string | null): AsyncIterable<EngineEvent>;
+  respondToApproval(context: EngineRunContext, requestId: string, decision: "allow" | "deny"): Promise<void>;
   /** Erase takes NO lease (#14178): deletion must not depend on a live credential. */
   erase(context: EngineRunContext, session: NativeSessionReference): Promise<"confirmed" | "unsupported">;
   dispose(): Promise<void>;
@@ -575,20 +575,37 @@ export function createOpencodeCodeAdapter(
       throw sanitizeOpencodeError(error);
     }
   }
+  async function* streamWithoutLease<T extends AsyncIterable<EngineEvent>>(
+    load: () => Promise<T>,
+    runId: string,
+  ): AsyncIterable<EngineEvent> {
+    let lastSequence = 0;
+    try {
+      for await (const event of await load()) {
+        const validated = validateOpencodeEvent(event, runId);
+        if (validated.sequence <= lastSequence) {
+          throw opencodeError("OpenCode event sequence is stale or duplicated", "opencode_event_sequence_invalid");
+        }
+        lastSequence = validated.sequence;
+        yield validated;
+      }
+    } catch (error) {
+      throw sanitizeOpencodeError(error);
+    }
+  }
   const safeLifecycleCall = async <T>(operation: () => Promise<T>): Promise<T> => {
     try {
       return await operation();
     } catch (error) { throw sanitizeOpencodeError(error); }
   };
-  const noLeasePlaceholder = undefined as unknown as OpencodeCredentialLease;
   const adapter: OpencodeCodeAdapter = {
     start: (context, input) => stream(async (lease) => transport.start(context, input, lease), context.runId),
     continue: (context, session, input) => stream(async (lease) => transport.continue(context, session, input, lease), context.runId),
-    // ARCH-02 / W15: cancel, reconcile, respondToApproval, and erase NEVER acquire an inference lease.
-    cancel: async (context, session) => safeLifecycleCall(() => transport.cancel(context, session, noLeasePlaceholder)),
-    reconcile: async (context, session) => safeLifecycleCall(() => transport.reconcile(context, session, noLeasePlaceholder)),
-    resumeFromCursor: (context, cursor) => stream(async (lease) => transport.resumeFromCursor(context, cursor, lease), context.runId),
-    respondToApproval: async (context, requestId, decision) => safeLifecycleCall(() => transport.respondToApproval(context, requestId, decision, noLeasePlaceholder)),
+    // ARCH-02 / W15: cancel, reconcile, resumeFromCursor, respondToApproval, and erase NEVER acquire an inference lease.
+    cancel: async (context, session) => safeLifecycleCall(() => transport.cancel(context, session)),
+    reconcile: async (context, session) => safeLifecycleCall(() => transport.reconcile(context, session)),
+    resumeFromCursor: (context, cursor) => streamWithoutLease(async () => transport.resumeFromCursor(context, cursor), context.runId),
+    respondToApproval: async (context, requestId, decision) => safeLifecycleCall(() => transport.respondToApproval(context, requestId, decision)),
     erase: async (context, session) => safeLifecycleCall(() => transport.erase(context, session)),
     dispose: () => transport.dispose(),
   };

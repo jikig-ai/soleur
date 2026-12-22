@@ -1,9 +1,15 @@
 import { NextResponse } from "next/server";
 import { validateOrigin, rejectCsrf } from "@/lib/auth/validate-origin";
+import { isOpencodeOpenRouterByokEnabled } from "@/lib/feature-flags/server";
 import { verifiedUserId } from "@/server/request-auth";
-import { getDefaultCustomerAuthorizationService } from "@/server/customer-authorization";
+import {
+  getDefaultCustomerAuthorizationService,
+  resolveWorkspaceOrganizationIdFromDb,
+} from "@/server/customer-authorization";
 
 export const dynamic = "force-dynamic";
+
+const POSITIVE_INT_RE = /^[1-9]\d*$/;
 
 function noStoreJson(body: unknown, status: number) {
   return NextResponse.json(body, {
@@ -16,8 +22,9 @@ function noStoreJson(body: unknown, status: number) {
  * Dynamic candidate validation & non-active storage route (ARCH-03 / TS M2).
  *
  * CRITICAL INVARIANT: Authenticates the caller, awaits Next.js 16 `context.params`,
- * and asserts a live `credential_validation` grant with fresh workspace membership
- * BEFORE calling `request.json()` or reading any raw request body bytes.
+ * enforces the org-scoped rollout flag, and asserts a live `credential_validation`
+ * grant with fresh workspace membership BEFORE calling `request.json()` or reading
+ * any raw request body bytes.
  */
 export async function POST(
   request: Request,
@@ -39,18 +46,14 @@ export async function POST(
   // Read required authorization tuple from headers BEFORE touching request body.
   const grantId = request.headers.get("x-soleur-grant-id") ?? "";
   const workspaceId = request.headers.get("x-soleur-workspace-id") ?? "";
-  const organizationId = request.headers.get("x-soleur-organization-id") ?? "";
   const contentScopeId = request.headers.get("x-soleur-content-scope-id") ?? "";
   const rawVersion = request.headers.get("x-soleur-credential-version") ?? "";
-  const credentialVersion = Number.parseInt(rawVersion, 10);
 
   if (
     !grantId ||
     !workspaceId ||
-    !organizationId ||
     !contentScopeId ||
-    !Number.isInteger(credentialVersion) ||
-    credentialVersion < 1
+    !POSITIVE_INT_RE.test(rawVersion)
   ) {
     return noStoreJson(
       {
@@ -58,6 +61,20 @@ export async function POST(
         code: "validation_grant_headers_required",
       },
       400,
+    );
+  }
+  const credentialVersion = Number(rawVersion);
+
+  // Derive authoritative organizationId server-side and enforce flag-off gate
+  // BEFORE membership lookup and strictly BEFORE any raw body read.
+  const organizationId = await resolveWorkspaceOrganizationIdFromDb(workspaceId);
+  if (!organizationId || !(await isOpencodeOpenRouterByokEnabled(organizationId))) {
+    return noStoreJson(
+      {
+        error: "OpenRouter hosted OpenCode validation is not enabled",
+        code: "provider_rollout_hidden",
+      },
+      403,
     );
   }
 
@@ -85,18 +102,7 @@ export async function POST(
     );
   }
 
-  // Flag-off default in PR C: broker live validation stays closed until PR D enablement.
-  if (process.env.FLAG_OPENCODE_OPENROUTER_BYOK !== "1") {
-    return noStoreJson(
-      {
-        error: "OpenRouter hosted OpenCode validation is not enabled",
-        code: "provider_rollout_hidden",
-      },
-      403,
-    );
-  }
-
-  // Raw body is only read after credential_validation grant + rollout gate pass.
+  // Raw body is only read after rollout gate + credential_validation grant pass.
   const body = (await request.json().catch(() => null)) as Record<
     string,
     unknown

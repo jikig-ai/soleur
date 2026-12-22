@@ -19,8 +19,13 @@ if [[ -z "$BS_PCT" || -z "$SENTRY_PCT" ]]; then
   exit 3
 fi
 
-if [[ ! "$BS_PCT" =~ ^[0-9]+$ || ! "$SENTRY_PCT" =~ ^[0-9]+$ || ! "$DROP_COUNT" =~ ^[0-9]+$ ]]; then
+if [[ ! "$BS_PCT" =~ ^[0-9]+$ || ! "$SENTRY_PCT" =~ ^[0-9]+$ || ! "$DROP_COUNT" =~ ^[0-9]+$ || ! "$WARN_PCT" =~ ^[0-9]+$ || ! "$CRIT_PCT" =~ ^[0-9]+$ ]]; then
   printf 'QUOTA_VERDICT=CANNOT_ESTABLISH reason=non_numeric_metric\n'
+  exit 3
+fi
+
+if (( WARN_PCT > CRIT_PCT )); then
+  printf 'QUOTA_VERDICT=CANNOT_ESTABLISH reason=invalid_thresholds\n'
   exit 3
 fi
 

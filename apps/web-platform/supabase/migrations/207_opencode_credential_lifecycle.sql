@@ -181,6 +181,7 @@ GRANT SELECT (
 -- soleur:no-data-api: public.api_key_leases — service-role RPC-only metadata leases; zero data-API table privileges
 -- soleur:no-data-api: public.api_key_lifecycle_events — service-role RPC-only WORM audit log; zero data-API table privileges
 -- soleur:no-data-api: public.api_key_lifecycle_events_id_seq — owned by RPC-only WORM table; zero data-API sequence privileges
+REVOKE ALL ON SEQUENCE public.api_key_lifecycle_events_id_seq FROM PUBLIC, anon, authenticated, service_role;
 
 -- =====================================================================
 -- 3. WORM trigger on api_key_lifecycle_events with Art. 17 column-nulling carve-out
@@ -240,31 +241,83 @@ DECLARE
   v_cred_id uuid := COALESCE(p_credential_id, gen_random_uuid());
   v_next_ver integer;
   v_row public.api_key_versions;
+  v_sup public.api_key_versions;
 BEGIN
   IF auth.uid() IS NOT NULL THEN
     RAISE EXCEPTION 'opencode_credential_lifecycle: service role only' USING ERRCODE = '42501';
   END IF;
 
+  -- Bind workspace to its authoritative organization_id (prevents cross-org spoofing).
+  IF NOT EXISTS (
+    SELECT 1 FROM public.workspaces
+     WHERE id = p_workspace_id
+       AND organization_id = p_organization_id
+  ) THEN
+    RAISE EXCEPTION 'workspace does not belong to organization' USING ERRCODE = '42501';
+  END IF;
+
   -- Serialize candidate mint/rotation per logical credential.
   PERFORM pg_advisory_xact_lock(hashtext('opencode_cred:' || v_cred_id::text || ':' || p_key_purpose));
 
+  -- Cross-tenant / cross-owner credential_id guard when rotating an existing logical credential.
+  IF p_credential_id IS NOT NULL AND EXISTS (
+    SELECT 1 FROM public.api_key_versions
+     WHERE credential_id = v_cred_id
+       AND (
+         organization_id IS DISTINCT FROM p_organization_id
+         OR workspace_id IS DISTINCT FROM p_workspace_id
+         OR credential_owner_user_id IS DISTINCT FROM p_actor_user_id
+       )
+  ) THEN
+    RAISE EXCEPTION 'credential_id belongs to another tenant or owner' USING ERRCODE = '42501';
+  END IF;
+
   -- T45: Single-live-candidate supersession — expire/supersede any existing live candidate and NULL ciphertext.
-  UPDATE public.api_key_versions
-     SET status = 'SUPERSEDED_UNPROMOTED',
-         local_state = 'revoked',
-         encrypted_key = NULL,
-         iv = NULL,
-         auth_tag = NULL,
-         ciphertext_nulled_at = COALESCE(ciphertext_nulled_at, now()),
-         updated_at = now()
-   WHERE credential_id = v_cred_id
-     AND key_purpose = p_key_purpose
-     AND status IN ('CANDIDATE_UNVALIDATED', 'STORED_INACTIVE');
+  FOR v_sup IN
+    UPDATE public.api_key_versions
+       SET status = 'SUPERSEDED_UNPROMOTED',
+           local_state = 'revoked',
+           encrypted_key = NULL,
+           iv = NULL,
+           auth_tag = NULL,
+           ciphertext_nulled_at = COALESCE(ciphertext_nulled_at, now()),
+           updated_at = now()
+     WHERE credential_id = v_cred_id
+       AND organization_id = p_organization_id
+       AND workspace_id = p_workspace_id
+       AND key_purpose = p_key_purpose
+       AND status IN ('CANDIDATE_UNVALIDATED', 'STORED_INACTIVE')
+     RETURNING *
+  LOOP
+    INSERT INTO public.api_key_lifecycle_events (
+      api_key_version_id,
+      credential_id,
+      credential_version,
+      organization_id,
+      workspace_id,
+      actor_user_id,
+      actor_pseudonym_hmac,
+      event_type,
+      payload_sha256
+    ) VALUES (
+      v_sup.id,
+      v_sup.credential_id,
+      v_sup.credential_version,
+      v_sup.organization_id,
+      v_sup.workspace_id,
+      p_actor_user_id,
+      p_actor_pseudonym_hmac,
+      'CANDIDATE_SUPERSEDED_UNPROMOTED',
+      p_payload_sha256
+    );
+  END LOOP;
 
   SELECT COALESCE(MAX(credential_version), 0) + 1
     INTO v_next_ver
     FROM public.api_key_versions
    WHERE credential_id = v_cred_id
+     AND organization_id = p_organization_id
+     AND workspace_id = p_workspace_id
      AND key_purpose = p_key_purpose;
 
   INSERT INTO public.api_key_versions (
@@ -377,8 +430,36 @@ BEGIN
            auth_tag = NULL,
            ciphertext_nulled_at = COALESCE(ciphertext_nulled_at, now()),
            updated_at = now()
-     WHERE id = v_row.id;
-    RAISE EXCEPTION 'credential candidate expired before storage' USING ERRCODE = '22023';
+     WHERE id = v_row.id
+     RETURNING * INTO v_row;
+
+    INSERT INTO public.api_key_lifecycle_events (
+      api_key_version_id,
+      credential_id,
+      credential_version,
+      organization_id,
+      workspace_id,
+      actor_user_id,
+      actor_pseudonym_hmac,
+      event_type,
+      payload_sha256
+    ) VALUES (
+      v_row.id,
+      v_row.credential_id,
+      v_row.credential_version,
+      v_row.organization_id,
+      v_row.workspace_id,
+      p_actor_user_id,
+      p_actor_pseudonym_hmac,
+      'CANDIDATE_EXPIRED',
+      p_payload_sha256
+    );
+
+    -- Return transitioned EXPIRED_UNVALIDATED metadata row without raising so ciphertext NULLing commits.
+    v_row.encrypted_key := NULL;
+    v_row.iv := NULL;
+    v_row.auth_tag := NULL;
+    RETURN v_row;
   END IF;
 
   UPDATE public.api_key_versions
@@ -417,6 +498,10 @@ BEGIN
     p_payload_sha256
   );
 
+  -- Never echo ciphertext/iv/auth_tag back over PostgREST to the web container (T43/T44).
+  v_row.encrypted_key := NULL;
+  v_row.iv := NULL;
+  v_row.auth_tag := NULL;
   RETURN v_row;
 END;
 $$;
@@ -439,12 +524,27 @@ CREATE OR REPLACE FUNCTION public.promote_opencode_credential_version(
   SET search_path = public, pg_temp
 AS $$
 DECLARE
+  v_cred_id uuid;
+  v_purpose text;
   v_row public.api_key_versions;
   v_prev public.api_key_versions;
 BEGIN
   IF auth.uid() IS NOT NULL THEN
     RAISE EXCEPTION 'opencode_credential_lifecycle: service role only' USING ERRCODE = '42501';
   END IF;
+
+  -- Lock order parity with mint_opencode_credential_candidate: read immutable key tuple without
+  -- row lock, acquire advisory xact lock FIRST, then FOR UPDATE (prevents AB-BA deadlock 40P01).
+  SELECT credential_id, key_purpose
+    INTO v_cred_id, v_purpose
+    FROM public.api_key_versions
+   WHERE id = p_api_key_version_id;
+
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'credential candidate not found' USING ERRCODE = 'P0002';
+  END IF;
+
+  PERFORM pg_advisory_xact_lock(hashtext('opencode_cred:' || v_cred_id::text || ':' || v_purpose));
 
   SELECT * INTO v_row
     FROM public.api_key_versions
@@ -454,8 +554,6 @@ BEGIN
   IF NOT FOUND THEN
     RAISE EXCEPTION 'credential candidate not found' USING ERRCODE = 'P0002';
   END IF;
-
-  PERFORM pg_advisory_xact_lock(hashtext('opencode_cred:' || v_row.credential_id::text || ':' || v_row.key_purpose));
 
   IF v_row.credential_owner_user_id IS DISTINCT FROM p_actor_user_id THEN
     RAISE EXCEPTION 'credential owner mismatch' USING ERRCODE = '42501';
@@ -478,14 +576,44 @@ BEGIN
            auth_tag = NULL,
            ciphertext_nulled_at = now(),
            updated_at = now()
-     WHERE id = v_row.id;
-    RAISE EXCEPTION 'stored inactive candidate expired before promotion' USING ERRCODE = '22023';
+     WHERE id = v_row.id
+     RETURNING * INTO v_row;
+
+    INSERT INTO public.api_key_lifecycle_events (
+      api_key_version_id,
+      credential_id,
+      credential_version,
+      organization_id,
+      workspace_id,
+      actor_user_id,
+      actor_pseudonym_hmac,
+      event_type,
+      payload_sha256
+    ) VALUES (
+      v_row.id,
+      v_row.credential_id,
+      v_row.credential_version,
+      v_row.organization_id,
+      v_row.workspace_id,
+      p_actor_user_id,
+      p_actor_pseudonym_hmac,
+      'CANDIDATE_EXPIRED',
+      p_payload_sha256
+    );
+
+    -- Return transitioned EXPIRED_INACTIVE metadata row without raising so ciphertext NULLing commits.
+    v_row.encrypted_key := NULL;
+    v_row.iv := NULL;
+    v_row.auth_tag := NULL;
+    RETURN v_row;
   END IF;
 
-  -- T45: Supersede prior ACTIVE row and NULL its ciphertext immediately in the same transaction.
+  -- T45: Supersede prior ACTIVE row in the same tenant/workspace and NULL its ciphertext immediately.
   FOR v_prev IN
     SELECT * FROM public.api_key_versions
      WHERE credential_id = v_row.credential_id
+       AND organization_id = v_row.organization_id
+       AND workspace_id = v_row.workspace_id
        AND key_purpose = v_row.key_purpose
        AND status = 'ACTIVE'
        AND id <> v_row.id
@@ -555,6 +683,10 @@ BEGIN
     p_payload_sha256
   );
 
+  -- Never echo ciphertext/iv/auth_tag back over PostgREST to the web container (T43/T44).
+  v_row.encrypted_key := NULL;
+  v_row.iv := NULL;
+  v_row.auth_tag := NULL;
   RETURN v_row;
 END;
 $$;
@@ -594,6 +726,15 @@ BEGIN
 
   IF NOT FOUND THEN
     RAISE EXCEPTION 'credential version not found' USING ERRCODE = 'P0002';
+  END IF;
+
+  -- Monotonic terminal-state guard: never regress DELETED, SUPERSEDED, or EXPIRED_* tombstones back to REVOKED_LOCAL.
+  IF v_row.status IN ('DELETED', 'SUPERSEDED', 'SUPERSEDED_UNPROMOTED', 'EXPIRED_UNVALIDATED', 'EXPIRED_INACTIVE')
+     AND p_target_status = 'REVOKED_LOCAL' THEN
+    RAISE EXCEPTION 'cannot downgrade terminal credential version state % to REVOKED_LOCAL', v_row.status USING ERRCODE = '22023';
+  END IF;
+  IF v_row.status = 'DELETED' AND p_target_status = 'DELETED' THEN
+    RETURN v_row;
   END IF;
 
   UPDATE public.api_key_versions
@@ -652,27 +793,53 @@ CREATE OR REPLACE FUNCTION public.expire_opencode_credential_candidates()
 AS $$
 DECLARE
   v_count integer := 0;
+  v_exp public.api_key_versions;
 BEGIN
   IF auth.uid() IS NOT NULL THEN
     RAISE EXCEPTION 'opencode_credential_lifecycle: service role only' USING ERRCODE = '42501';
   END IF;
 
-  UPDATE public.api_key_versions
-     SET status = CASE
-           WHEN status = 'CANDIDATE_UNVALIDATED' THEN 'EXPIRED_UNVALIDATED'
-           ELSE 'EXPIRED_INACTIVE'
-         END,
-         local_state = 'revoked',
-         encrypted_key = NULL,
-         iv = NULL,
-         auth_tag = NULL,
-         ciphertext_nulled_at = COALESCE(ciphertext_nulled_at, now()),
-         updated_at = now()
-   WHERE status IN ('CANDIDATE_UNVALIDATED', 'STORED_INACTIVE')
-     AND candidate_expires_at IS NOT NULL
-     AND candidate_expires_at <= now();
+  FOR v_exp IN
+    UPDATE public.api_key_versions
+       SET status = CASE
+             WHEN status = 'CANDIDATE_UNVALIDATED' THEN 'EXPIRED_UNVALIDATED'
+             ELSE 'EXPIRED_INACTIVE'
+           END,
+           local_state = 'revoked',
+           encrypted_key = NULL,
+           iv = NULL,
+           auth_tag = NULL,
+           ciphertext_nulled_at = COALESCE(ciphertext_nulled_at, now()),
+           updated_at = now()
+     WHERE status IN ('CANDIDATE_UNVALIDATED', 'STORED_INACTIVE')
+       AND candidate_expires_at IS NOT NULL
+       AND candidate_expires_at <= now()
+     RETURNING *
+  LOOP
+    v_count := v_count + 1;
+    INSERT INTO public.api_key_lifecycle_events (
+      api_key_version_id,
+      credential_id,
+      credential_version,
+      organization_id,
+      workspace_id,
+      actor_user_id,
+      actor_pseudonym_hmac,
+      event_type,
+      payload_sha256
+    ) VALUES (
+      v_exp.id,
+      v_exp.credential_id,
+      v_exp.credential_version,
+      v_exp.organization_id,
+      v_exp.workspace_id,
+      NULL,
+      repeat('0', 64),
+      'CANDIDATE_EXPIRED',
+      encode(sha256(convert_to('candidate_expired:' || v_exp.id::text || ':' || v_exp.status, 'UTF8')), 'hex')
+    );
+  END LOOP;
 
-  GET DIAGNOSTICS v_count = ROW_COUNT;
   RETURN v_count;
 END;
 $$;
@@ -730,6 +897,7 @@ BEGIN
    WHERE actor_user_id = p_user_id;
   GET DIAGNOSTICS v_tmp = ROW_COUNT;
   v_updated := v_updated + v_tmp;
+  PERFORM set_config('app.worm_bypass', '', true);
 
   RETURN v_updated;
 END;

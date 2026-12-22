@@ -137,6 +137,10 @@ export interface CustomerAuthorizationDb {
   recordInferenceInstruction(params: {
     grantId: string;
     actorUserId: string;
+    workspaceId: string;
+    credentialId: string;
+    credentialVersion: number;
+    contentScopeId: string;
     actorPseudonymHmac: string;
     payloadSha256: string;
     eventSha256: string;
@@ -277,6 +281,10 @@ export function createCustomerAuthorizationService(deps: {
       const { data, error } = await db.recordInferenceInstruction({
         grantId: input.grantId,
         actorUserId: input.actorUserId,
+        workspaceId: input.workspaceId,
+        credentialId: input.credentialId,
+        credentialVersion: input.credentialVersion,
+        contentScopeId: input.contentScopeId,
         actorPseudonymHmac,
         payloadSha256: payload.sha256Hex,
         eventSha256: event.sha256Hex,
@@ -332,17 +340,17 @@ export function createCustomerAuthorizationService(deps: {
         input.workspaceId,
       );
       if (!membership.ok) {
-        reportSilentFallback(null, {
-          feature: "customer-authorization",
-          op: "fresh-membership-check",
-          message: "Fresh workspace membership check failed closed (MEMBERSHIP_UNKNOWN)",
-          extra: { boundary: input.boundary },
-        });
         return { ok: false, code: "MEMBERSHIP_UNKNOWN" };
       }
 
       const { data: grant, error } = await db.readGrant(input.grantId);
       if (error) {
+        reportSilentFallback(null, {
+          feature: "customer-authorization",
+          op: "read-grant",
+          message: "Failed to read customer authorization grant",
+          extra: { code: error.code ?? "unknown", boundary: input.boundary },
+        });
         return { ok: false, code: "authorization_error" };
       }
       if (!grant) {
@@ -363,6 +371,7 @@ export function createCustomerAuthorizationService(deps: {
         return { ok: false, code: "grant_scope_mismatch" };
       }
       if (
+        grant.actor_user_id !== input.actorUserId ||
         grant.organization_id !== input.organizationId ||
         grant.workspace_id !== input.workspaceId ||
         grant.credential_id !== input.credentialId ||
@@ -399,7 +408,16 @@ export async function readFreshWorkspaceMembershipRoleFromDb(
       .eq("workspace_id", workspaceId)
       .eq("user_id", actorUserId)
       .maybeSingle();
-    if (error || !data) {
+    if (error) {
+      reportSilentFallback(null, {
+        feature: "customer-authorization",
+        op: "fresh-membership-db-error",
+        message: "Database error during fresh workspace membership check",
+        extra: { code: error.code ?? "unknown" },
+      });
+      return { ok: false, code: "MEMBERSHIP_UNKNOWN" };
+    }
+    if (!data) {
       return { ok: false, code: "MEMBERSHIP_UNKNOWN" };
     }
     const role = (data as { role?: unknown }).role;
@@ -408,7 +426,52 @@ export async function readFreshWorkspaceMembershipRoleFromDb(
     }
     return { ok: false, code: "MEMBERSHIP_UNKNOWN" };
   } catch {
+    reportSilentFallback(null, {
+      feature: "customer-authorization",
+      op: "fresh-membership-db-error",
+      message: "Unexpected exception during fresh workspace membership check",
+      extra: { reason: "exception" },
+    });
     return { ok: false, code: "MEMBERSHIP_UNKNOWN" };
+  }
+}
+
+/**
+ * Authoritative server-side lookup of `organization_id` from `public.workspaces`.
+ * Callers must NEVER trust client-supplied `organizationId` for tenant scoping or flag checks.
+ */
+export async function resolveWorkspaceOrganizationIdFromDb(
+  workspaceId: string,
+): Promise<string | null> {
+  if (!UUID_RE.test(workspaceId)) {
+    return null;
+  }
+  try {
+    const service = createServiceClient();
+    const { data, error } = await service
+      .from("workspaces")
+      .select("organization_id")
+      .eq("id", workspaceId)
+      .maybeSingle();
+    if (error) {
+      reportSilentFallback(null, {
+        feature: "customer-authorization",
+        op: "resolve-workspace-org",
+        message: "Database error resolving authoritative workspace organization_id",
+        extra: { code: error.code ?? "unknown" },
+      });
+      return null;
+    }
+    const orgId = (data as { organization_id?: unknown } | null)?.organization_id;
+    return typeof orgId === "string" && UUID_RE.test(orgId) ? orgId : null;
+  } catch {
+    reportSilentFallback(null, {
+      feature: "customer-authorization",
+      op: "resolve-workspace-org",
+      message: "Unexpected exception resolving workspace organization_id",
+      extra: { reason: "exception" },
+    });
+    return null;
   }
 }
 
@@ -450,6 +513,10 @@ function createSupabaseCustomerAuthorizationDb(): CustomerAuthorizationDb {
         {
           p_grant_id: p.grantId,
           p_actor_user_id: p.actorUserId,
+          p_workspace_id: p.workspaceId,
+          p_credential_id: p.credentialId,
+          p_credential_version: p.credentialVersion,
+          p_content_scope_id: p.contentScopeId,
           p_actor_pseudonym_hmac: p.actorPseudonymHmac,
           p_payload_sha256: p.payloadSha256,
           p_event_sha256: p.eventSha256,

@@ -13,7 +13,11 @@ BETTERSTACK_SEEN="${W41_BETTERSTACK_SEEN:-unknown}"
 SENTRY_SEEN="${W41_SENTRY_SEEN:-unknown}"
 OUTBOX_HEALTHY="${W41_OUTBOX_HEALTHY:-unknown}"
 
-if [[ "$BETTERSTACK_SEEN" == "unknown" || "$SENTRY_SEEN" == "unknown" || "$OUTBOX_HEALTHY" == "unknown" ]]; then
+is_yes_or_no() {
+  [[ "$1" == "yes" || "$1" == "no" ]]
+}
+
+if ! is_yes_or_no "$BETTERSTACK_SEEN" || ! is_yes_or_no "$SENTRY_SEEN" || ! is_yes_or_no "$OUTBOX_HEALTHY"; then
   printf 'VERDICT=CANNOT_ESTABLISH betterstack=%s sentry=%s outbox=%s\n' "$BETTERSTACK_SEEN" "$SENTRY_SEEN" "$OUTBOX_HEALTHY"
   exit 3
 fi

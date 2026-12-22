@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { performance } from "node:perf_hooks";
 import path from "node:path";
 import { computeCfoCapAccounting } from "../server/opencode-cap-ledger";
@@ -19,7 +20,7 @@ afterEach(() => {
 
 describe("W10 host-local outbox, broker slot, and cap-ledger accounting capacity", () => {
   it("measures bounded synchronous fsync outbox appends and enforces fail-closed ceiling without leaking bytes", () => {
-    const dir = mkdtempSync(path.join("/tmp", "w10-test-"));
+    const dir = mkdtempSync(path.join(tmpdir(), "w10-test-"));
     cleanupDirs.push(dir);
 
     const outbox = createOpencodeTelemetryOutbox({
@@ -57,7 +58,7 @@ describe("W10 host-local outbox, broker slot, and cap-ledger accounting capacity
   });
 
   it("allocates 500 unique broker attempt slots with zero collisions and verifies CFO cap accounting invariants across 500 settlements", () => {
-    const sup = createOpencodeBrokerSupervisor({ socketDir: "/tmp" });
+    const sup = createOpencodeBrokerSupervisor({ socketDir: tmpdir() });
     const sockets = new Set<string>();
     const tokens = new Set<string>();
 

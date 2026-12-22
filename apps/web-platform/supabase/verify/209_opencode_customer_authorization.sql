@@ -35,16 +35,19 @@ SELECT 'mig209_fks_to_207_and_208',
             )
             THEN 0 ELSE 1 END::int
 UNION ALL
-SELECT 'mig209_anonymise_service_role_only',
-       CASE WHEN EXISTS (
-              SELECT 1
-                FROM pg_proc p
-                JOIN pg_namespace n ON n.oid = p.pronamespace
-               WHERE n.nspname = 'public'
-                 AND p.proname = 'anonymise_opencode_customer_authorization'
-                 AND p.prosecdef = true
-                 AND NOT has_function_privilege('anon', p.oid, 'EXECUTE')
-                 AND NOT has_function_privilege('authenticated', p.oid, 'EXECUTE')
-                 AND has_function_privilege('service_role', p.oid, 'EXECUTE')
-            )
+SELECT 'mig209_rpcs_service_role_only',
+       CASE WHEN (SELECT count(*)
+                    FROM pg_proc p
+                    JOIN pg_namespace n ON n.oid = p.pronamespace
+                   WHERE n.nspname = 'public'
+                     AND p.proname IN (
+                       'issue_customer_authorization_grant',
+                       'record_customer_inference_instruction',
+                       'withdraw_customer_authorization_grant',
+                       'anonymise_opencode_customer_authorization'
+                     )
+                     AND p.prosecdef = true
+                     AND NOT has_function_privilege('anon', p.oid, 'EXECUTE')
+                     AND NOT has_function_privilege('authenticated', p.oid, 'EXECUTE')
+                     AND has_function_privilege('service_role', p.oid, 'EXECUTE')) = 4
             THEN 0 ELSE 1 END::int;

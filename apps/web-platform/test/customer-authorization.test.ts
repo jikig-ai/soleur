@@ -146,6 +146,7 @@ describe("customer-authorization (W42 / F18 / ARCH-03 / ARCH-04)", () => {
       ["expired", { expires_at: new Date(Date.now() - 1000).toISOString() }, "grant_expired"],
       ["wrong_scope", { grant_scope: "credential_validation" }, "grant_scope_mismatch"],
       ["wrong_version", { credential_version: 2 }, "grant_tuple_mismatch"],
+      ["wrong_actor", { actor_user_id: "99999999-9999-4999-8999-999999999999" }, "grant_tuple_mismatch"],
       ["stale_terms", { terms_digest_sha256: "f".repeat(64) }, "terms_changed"],
       ["missing_boundary", { allowed_boundaries: ["content_read"] }, "boundary_not_authorized"],
     ];

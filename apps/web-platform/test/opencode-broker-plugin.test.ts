@@ -85,6 +85,23 @@ describe("opencode-broker-plugin (W08 / ARCH-01 native hooks)", () => {
     await expect(plugin.hooks["session.http.request"](catalogEvent)).rejects.toThrow(
       /egress_path_denied/,
     );
+
+    // Query string, fragment, and userinfo smuggling must be denied fail-closed
+    for (const badUrl of [
+      `${PINNED_BASE_URL}/chat/completions?foo=bar`,
+      `${PINNED_BASE_URL}/chat/completions#frag`,
+      "https://user:pass@openrouter.ai/api/v1/chat/completions",
+    ]) {
+      await expect(
+        plugin.hooks["session.http.request"]({
+          method: "POST",
+          url: badUrl,
+          headers: { authorization: `Bearer ${OPENCODE_BROKER_PLACEHOLDER}` },
+          body: JSON.stringify({ model: PINNED_MODEL }),
+          response: undefined,
+        }),
+      ).rejects.toThrow(/egress_path_denied|baseurl_substitution_denied/);
+    }
   });
 
   it("session.retry unconditionally returns { retry: false } (zero automatic upstream retries)", () => {

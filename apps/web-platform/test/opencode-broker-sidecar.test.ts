@@ -2,6 +2,21 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { hashOpencodeCanonicalPayload } from "../server/opencode-canonicalization";
+
+function effectDigest(
+  attemptId: string,
+  method: string,
+  reqPath: string,
+  body: Buffer,
+): string {
+  return hashOpencodeCanonicalPayload("opencode.broker.v1", {
+    attemptId,
+    method,
+    path: reqPath,
+    bodyBase64: body.toString("base64"),
+  }).sha256Hex;
+}
 import { encryptOpencodeBrokerKey, type OpencodeBrokerEnvelopeAad } from "../server/byok";
 import { createOpencodeBrokerSidecarWorker } from "../server/opencode-broker-sidecar";
 import { createOpencodeBrokerSupervisor } from "../server/opencode-broker-supervisor";
@@ -36,7 +51,7 @@ describe("opencode-broker-sidecar & supervisor (W08 / T43)", () => {
     process.env.OPENCODE_BROKER_ENCRYPTION_KEY = BROKER_KEY_HEX;
     const sealed = encryptOpencodeBrokerKey("sk-or-v1-sidecar-synthesized-key", SAMPLE_AAD);
 
-    const dir = mkdtempSync(path.join("/tmp", "ocb-"));
+    const dir = mkdtempSync(path.join(tmpdir(), "ocb-"));
     cleanupDirs.push(dir);
 
     let capturedAuthHeader = "";
@@ -73,20 +88,34 @@ describe("opencode-broker-sidecar & supervisor (W08 / T43)", () => {
         }),
       ).rejects.toThrow(/capability_rejected/);
 
-      // Valid single-use capability token succeeds once
-      const opened = await client.openStream({
-        capabilityToken: capToken,
-        attemptId: "att-sidecar-1",
-        method: "POST",
-        path: "/api/v1/chat/completions",
-        effectDigestSha256: "b".repeat(64),
-        body: Buffer.from('{"model":"openrouter/deepseek/deepseek-v4.1-flash"}'),
-      });
-      expect(opened.status).toBe(200);
-      expect(capturedAuthHeader).toBe("Bearer sk-or-v1-sidecar-synthesized-key");
-      expect(upstreamFetch).toHaveBeenCalledTimes(1);
+      // Wrong attemptId must be rejected
+      await expect(
+        client.openStream({
+          capabilityToken: capToken,
+          attemptId: "att-sidecar-wrong",
+          method: "POST",
+          path: "/api/v1/chat/completions",
+          effectDigestSha256: "b".repeat(64),
+          body: Buffer.from("{}"),
+        }),
+      ).rejects.toThrow(/attempt_mismatch/);
 
-      // Replaying the same capabilityToken is rejected (single-use / no retry)
+      // Disallowed path must be rejected
+      await expect(
+        client.openStream({
+          capabilityToken: capToken,
+          attemptId: "att-sidecar-1",
+          method: "POST",
+          path: "/api/v1/models",
+          effectDigestSha256: "b".repeat(64),
+          body: Buffer.from("{}"),
+        }),
+      ).rejects.toThrow(/egress_path_denied/);
+
+      // Tampered effectDigestSha256 must be rejected fail-closed
+      const validBody = Buffer.from(
+        '{"model":"openrouter/deepseek/deepseek-v4.1-flash"}',
+      );
       await expect(
         client.openStream({
           capabilityToken: capToken,
@@ -94,9 +123,95 @@ describe("opencode-broker-sidecar & supervisor (W08 / T43)", () => {
           method: "POST",
           path: "/api/v1/chat/completions",
           effectDigestSha256: "b".repeat(64),
-          body: Buffer.from("{}"),
+          body: validBody,
         }),
-      ).rejects.toThrow();
+      ).rejects.toThrow(/effectDigestSha256 mismatch/);
+
+      // Valid single-use capability token with matching effectDigestSha256 succeeds once
+      const opened = await client.openStream({
+        capabilityToken: capToken,
+        attemptId: "att-sidecar-1",
+        method: "POST",
+        path: "/api/v1/chat/completions",
+        effectDigestSha256: effectDigest(
+          "att-sidecar-1",
+          "POST",
+          "/api/v1/chat/completions",
+          validBody,
+        ),
+        body: validBody,
+      });
+      expect(opened.status).toBe(200);
+      expect(capturedAuthHeader).toBe("Bearer sk-or-v1-sidecar-synthesized-key");
+      expect(upstreamFetch).toHaveBeenCalledTimes(1);
+
+      // Replaying the same capabilityToken is rejected with forbidden_retry_attempt (single-use / no retry)
+      const replayBody = Buffer.from("{}");
+      await expect(
+        client.openStream({
+          capabilityToken: capToken,
+          attemptId: "att-sidecar-1",
+          method: "POST",
+          path: "/api/v1/chat/completions",
+          effectDigestSha256: effectDigest(
+            "att-sidecar-1",
+            "POST",
+            "/api/v1/chat/completions",
+            replayBody,
+          ),
+          body: replayBody,
+        }),
+      ).rejects.toThrow(/forbidden_retry_attempt/);
+    } finally {
+      await worker.close();
+    }
+  });
+
+  it("enforces pinnedModelId against substitution and rejects non-openrouter upstream URLs by default", async () => {
+    process.env.OPENCODE_BROKER_ENCRYPTION_KEY = BROKER_KEY_HEX;
+    const sealed = encryptOpencodeBrokerKey("sk-or-v1-sidecar-pinned-key", SAMPLE_AAD);
+    const dir = mkdtempSync(path.join(tmpdir(), "ocb-"));
+    cleanupDirs.push(dir);
+
+    await expect(
+      createOpencodeBrokerSidecarWorker({
+        socketDir: dir,
+        attemptId: "att-bad-host",
+        capabilityToken: "c".repeat(64),
+        sealedEnvelope: sealed,
+        envelopeAad: SAMPLE_AAD,
+        allowedUpstreamUrl: "https://evil.example/api/v1/chat/completions",
+      }),
+    ).rejects.toThrow(/allowlisted provider host/);
+
+    const worker = await createOpencodeBrokerSidecarWorker({
+      socketDir: dir,
+      attemptId: "att-pinned-1",
+      capabilityToken: "d".repeat(64),
+      sealedEnvelope: sealed,
+      envelopeAad: SAMPLE_AAD,
+      allowedUpstreamUrl: "https://openrouter.ai/api/v1/chat/completions",
+      pinnedModelId: "openrouter/deepseek/deepseek-v4.1-flash",
+      upstreamFetch: vi.fn(),
+    });
+    try {
+      const client = createOpencodeBrokerClient({ socketPath: worker.socketPath });
+      const wrongModelBody = Buffer.from('{"model":"openai/gpt-4o"}');
+      await expect(
+        client.openStream({
+          capabilityToken: "d".repeat(64),
+          attemptId: "att-pinned-1",
+          method: "POST",
+          path: "/api/v1/chat/completions",
+          effectDigestSha256: effectDigest(
+            "att-pinned-1",
+            "POST",
+            "/api/v1/chat/completions",
+            wrongModelBody,
+          ),
+          body: wrongModelBody,
+        }),
+      ).rejects.toThrow(/model_substitution_denied/);
     } finally {
       await worker.close();
     }

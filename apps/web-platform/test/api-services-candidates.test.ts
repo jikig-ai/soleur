@@ -4,6 +4,8 @@ const {
   mockVerifiedUserId,
   mockValidateOrigin,
   mockReadFreshRole,
+  mockResolveWorkspaceOrg,
+  mockFlagEnabled,
   mockAssertGrant,
   mockMintCandidate,
   mockRecordInferenceInstruction,
@@ -12,6 +14,8 @@ const {
   mockVerifiedUserId: vi.fn(),
   mockValidateOrigin: vi.fn(),
   mockReadFreshRole: vi.fn(),
+  mockResolveWorkspaceOrg: vi.fn(),
+  mockFlagEnabled: vi.fn(),
   mockAssertGrant: vi.fn(),
   mockMintCandidate: vi.fn(),
   mockRecordInferenceInstruction: vi.fn(),
@@ -27,14 +31,21 @@ vi.mock("@/lib/auth/validate-origin", () => ({
   rejectCsrf: () => new Response(JSON.stringify({ error: "CSRF" }), { status: 403 }),
 }));
 
+vi.mock("@/lib/feature-flags/server", () => ({
+  isOpencodeOpenRouterByokEnabled: (...args: unknown[]) => mockFlagEnabled(...args),
+}));
+
 vi.mock("@/server/customer-authorization", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../server/customer-authorization")>();
   return {
     ...actual,
+    resolveWorkspaceOrganizationIdFromDb: (...args: unknown[]) =>
+      mockResolveWorkspaceOrg(...args),
     getDefaultCustomerAuthorizationService: () => ({
       readFreshMembershipRole: (...args: unknown[]) => mockReadFreshRole(...args),
       assertCustomerAuthorization: (...args: unknown[]) => mockAssertGrant(...args),
-      recordInferenceInstruction: (...args: unknown[]) => mockRecordInferenceInstruction(...args),
+      recordInferenceInstruction: (...args: unknown[]) =>
+        mockRecordInferenceInstruction(...args),
       withdrawGrant: (...args: unknown[]) => mockWithdrawGrant(...args),
       issueValidationGrant: vi.fn(async () => ({
         ok: true,
@@ -63,16 +74,24 @@ import { POST as validateCandidatePost } from "../app/api/services/candidates/[c
 import { POST as inferenceAuthPost } from "../app/api/services/candidates/[credentialId]/inference-authorization/route";
 import { POST as withdrawGrantPost } from "../app/api/services/grants/[grantId]/withdraw/route";
 
+const ORG_ID = "11111111-1111-4111-8111-111111111111";
+const WS_ID = "22222222-2222-4222-8222-222222222222";
+const USER_ID = "33333333-3333-4333-8333-333333333333";
+const CRED_ID = "55555555-5555-4555-8555-555555555555";
+const GRANT_ID = "66666666-6666-4666-8666-666666666666";
+
 describe("api/services/candidates & grants routes (W42 / ARCH-03 / TS M2)", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mockValidateOrigin.mockReturnValue({ valid: true, origin: "https://app.soleur.ai" });
-    mockVerifiedUserId.mockResolvedValue("33333333-3333-4333-8333-333333333333");
+    mockVerifiedUserId.mockResolvedValue(USER_ID);
     mockReadFreshRole.mockResolvedValue({ ok: true, role: "owner" });
+    mockResolveWorkspaceOrg.mockResolvedValue(ORG_ID);
+    mockFlagEnabled.mockResolvedValue(false);
   });
 
-  it("POST /api/services/candidates rejects raw keys in the body and stays flag-off by default", async () => {
-    const req = new Request("https://app.soleur.ai/api/services/candidates", {
+  it("POST /api/services/candidates rejects raw keys and returns 403 provider_rollout_hidden when flag-off", async () => {
+    const rawKeyReq = new Request("https://app.soleur.ai/api/services/candidates", {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({
@@ -80,76 +99,159 @@ describe("api/services/candidates & grants routes (W42 / ARCH-03 / TS M2)", () =
         token: "sk-or-v1-must-never-be-accepted-at-mint",
       }),
     });
-    const res = await mintCandidatePost(req);
-    expect(res.status).toBe(400);
+    const rawKeyRes = await mintCandidatePost(rawKeyReq);
+    expect(rawKeyRes.status).toBe(400);
+    const rawKeyBody = (await rawKeyRes.json()) as { code?: string };
+    expect(rawKeyBody.code).toBe("invalid_candidate_mint_payload");
     expect(mockMintCandidate).not.toHaveBeenCalled();
-  });
 
-  it("POST /api/services/candidates/[credentialId] asserts credential_validation BEFORE reading request body", async () => {
-    mockAssertGrant.mockResolvedValue({ ok: false, code: "grant_scope_mismatch" });
-
-    let bodyRead = false;
-    const req = new Request(
-      "https://app.soleur.ai/api/services/candidates/55555555-5555-4555-8555-555555555555",
-      {
-        method: "POST",
-        headers: {
-          "content-type": "application/json",
-          "x-soleur-grant-id": "grant-val-1",
-          "x-soleur-workspace-id": "22222222-2222-4222-8222-222222222222",
-          "x-soleur-organization-id": "11111111-1111-4111-8111-111111111111",
-          "x-soleur-credential-version": "1",
-          "x-soleur-content-scope-id": "scope:repo:acme/web-app",
-        },
-        body: JSON.stringify({ rawKey: "sk-or-v1-must-not-be-read" }),
-      },
-    );
-    const origJson = req.json.bind(req);
-    req.json = async () => {
-      bodyRead = true;
-      return origJson();
-    };
-
-    const res = await validateCandidatePost(req, {
-      params: Promise.resolve({
-        credentialId: "55555555-5555-4555-8555-555555555555",
+    const flagOffReq = new Request("https://app.soleur.ai/api/services/candidates", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        provider: "openrouter",
+        workspaceId: WS_ID,
+        idempotencyKey: "idem-flag-off-1",
+        scope: { kind: "repository", repositoryFullName: "acme/web-app" },
       }),
     });
-    expect(res.status).toBe(403);
+    const flagOffRes = await mintCandidatePost(flagOffReq);
+    expect(flagOffRes.status).toBe(403);
+    const flagOffBody = (await flagOffRes.json()) as { code?: string };
+    expect(flagOffBody.code).toBe("provider_rollout_hidden");
+  });
+
+  it("POST /api/services/candidates/[credentialId] fails closed flag-off and asserts credential_validation BEFORE reading request body", async () => {
+    let bodyRead = false;
+    const makeReq = () => {
+      bodyRead = false;
+      const req = new Request(
+        `https://app.soleur.ai/api/services/candidates/${CRED_ID}`,
+        {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            "x-soleur-grant-id": "grant-val-1",
+            "x-soleur-workspace-id": WS_ID,
+            "x-soleur-credential-version": "1",
+            "x-soleur-content-scope-id": "scope:repo:acme/web-app",
+          },
+          body: JSON.stringify({ rawKey: "sk-or-v1-must-not-be-read" }),
+        },
+      );
+      const origJson = req.json.bind(req);
+      req.json = async () => {
+        bodyRead = true;
+        return origJson();
+      };
+      return req;
+    };
+
+    // Flag-off fails closed before body read
+    const flagOffRes = await validateCandidatePost(makeReq(), {
+      params: Promise.resolve({ credentialId: CRED_ID }),
+    });
+    expect(flagOffRes.status).toBe(403);
+    expect(((await flagOffRes.json()) as { code?: string }).code).toBe(
+      "provider_rollout_hidden",
+    );
+    expect(bodyRead).toBe(false);
+
+    // Flag-on still asserts credential_validation BEFORE reading body
+    mockFlagEnabled.mockResolvedValueOnce(true);
+    mockAssertGrant.mockResolvedValueOnce({
+      ok: false,
+      code: "grant_scope_mismatch",
+    });
+    const scopeRes = await validateCandidatePost(makeReq(), {
+      params: Promise.resolve({ credentialId: CRED_ID }),
+    });
+    expect(scopeRes.status).toBe(403);
+    expect(((await scopeRes.json()) as { code?: string }).code).toBe(
+      "grant_scope_mismatch",
+    );
     expect(bodyRead).toBe(false);
   });
 
-  it("POST /api/services/candidates/[credentialId]/inference-authorization requires authenticated owner and awaits Next.js 16 params", async () => {
+  it("POST /api/services/candidates/[credentialId]/inference-authorization enforces auth, rejects client terms override, and enforces flag-off", async () => {
     mockVerifiedUserId.mockResolvedValueOnce(null);
-    const req = new Request(
-      "https://app.soleur.ai/api/services/candidates/55555555-5555-4555-8555-555555555555/inference-authorization",
-      { method: "POST", body: JSON.stringify({}) },
+    const unauthRes = await inferenceAuthPost(
+      new Request(
+        `https://app.soleur.ai/api/services/candidates/${CRED_ID}/inference-authorization`,
+        { method: "POST", body: JSON.stringify({}) },
+      ),
+      { params: Promise.resolve({ credentialId: CRED_ID }) },
     );
-    const res = await inferenceAuthPost(req, {
-      params: Promise.resolve({
-        credentialId: "55555555-5555-4555-8555-555555555555",
-      }),
-    });
-    expect(res.status).toBe(401);
+    expect(unauthRes.status).toBe(401);
+
+    const termsOverrideRes = await inferenceAuthPost(
+      new Request(
+        `https://app.soleur.ai/api/services/candidates/${CRED_ID}/inference-authorization`,
+        {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            grantId: GRANT_ID,
+            workspaceId: WS_ID,
+            credentialVersion: 1,
+            contentScope: { kind: "repository", repositoryFullName: "acme/web-app" },
+            termsVersion: "spoofed-v99",
+          }),
+        },
+      ),
+      { params: Promise.resolve({ credentialId: CRED_ID }) },
+    );
+    expect(termsOverrideRes.status).toBe(400);
+    expect(((await termsOverrideRes.json()) as { code?: string }).code).toBe(
+      "client_terms_override_forbidden",
+    );
+
+    const flagOffRes = await inferenceAuthPost(
+      new Request(
+        `https://app.soleur.ai/api/services/candidates/${CRED_ID}/inference-authorization`,
+        {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            grantId: GRANT_ID,
+            workspaceId: WS_ID,
+            credentialVersion: 1,
+            contentScopeId: "scope:repo:acme/web-app",
+          }),
+        },
+      ),
+      { params: Promise.resolve({ credentialId: CRED_ID }) },
+    );
+    expect(flagOffRes.status).toBe(403);
+    expect(((await flagOffRes.json()) as { code?: string }).code).toBe(
+      "provider_rollout_hidden",
+    );
   });
 
-  it("POST /api/services/grants/[grantId]/withdraw allows authenticated withdrawal independent of rollout flag (safe_lifecycle)", async () => {
+  it("POST /api/services/grants/[grantId]/withdraw requires auth and works independent of rollout flag (safe_lifecycle)", async () => {
+    mockVerifiedUserId.mockResolvedValueOnce(null);
+    const unauthRes = await withdrawGrantPost(
+      new Request(`https://app.soleur.ai/api/services/grants/${GRANT_ID}/withdraw`, {
+        method: "POST",
+      }),
+      { params: Promise.resolve({ grantId: GRANT_ID }) },
+    );
+    expect(unauthRes.status).toBe(401);
+
     mockWithdrawGrant.mockResolvedValue({
       ok: true,
       grant: {
-        id: "66666666-6666-4666-8666-666666666666",
+        id: GRANT_ID,
         status: "WITHDRAWN",
         withdrawn_at: "2026-12-22T22:00:00.000Z",
       },
     });
     const req = new Request(
-      "https://app.soleur.ai/api/services/grants/66666666-6666-4666-8666-666666666666/withdraw",
+      `https://app.soleur.ai/api/services/grants/${GRANT_ID}/withdraw`,
       { method: "POST" },
     );
     const res = await withdrawGrantPost(req, {
-      params: Promise.resolve({
-        grantId: "66666666-6666-4666-8666-666666666666",
-      }),
+      params: Promise.resolve({ grantId: GRANT_ID }),
     });
     expect(res.status).toBe(200);
     expect(res.headers.get("cache-control")).toBe("no-store");
