@@ -72,6 +72,7 @@ different justifications; recompute it from what the test measures rather than p
 15. **semgrep-sast seat wrote no findings file.** Its agent file says findings go in the reply only, which contradicts the r13707 brief contract. Recovery: took its findings from the reply. **Prevention:** reconcile the agent file with the seat-brief reply contract (proposal).
 16. **Hook blocked `gh` in the merged branch's worktree.** Recovery: postmerge from a detached worktree of origin/main. **Prevention:** hook-enforced; postmerge already says to run from the repo root.
 17. **Postmerge run monitor never drained.** Scheduled workflows keep attaching to main's head sha. Recovery: watched `deploy-arm.sh find` instead. **Prevention:** drain on the merge's push-triggered runs, not every run at the sha.
+18. **The PR that landed this learning (#14536) failed `plugin-root-anchoring.test.ts` in CI.** Its review fixes added a relative link to a Read-surface doc (W4b) and a CWD-relative `python3 scripts/` anchor (R2), and the ratchet lane does not run that suite. Recovery: named the doc without a link and anchored the command with `git rev-parse --show-toplevel`. **Prevention:** re-run the `ready-repo-guards` block, not only the lane, on a fix that touches plugin Markdown (same bullet in `review/references/risk-tier-and-fix-rounds.md`).
 
 ## Tags
 
