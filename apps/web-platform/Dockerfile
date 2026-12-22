@@ -432,6 +432,8 @@ COPY --from=builder /app/infra/bwrap-userns-clone3-unixdeny.bpf ./infra/bwrap-us
 COPY --from=builder --chmod=0755 /app/infra/bwrap-shim/bwrap /usr/local/bin/bwrap
 # Root-owned and read-only, so nothing the server runs can point the CLI at another sandbox binary. Asserted after `USER soleur`
 # below, again at every session start (server/agent-shim-enforcement.ts), and in the docker suite.
+# The directory comes first: a COPY that has to create it gives it the file's 0444 too, and then the server's uid cannot open the file.
+RUN install -d -o root -g root -m 0755 /etc/claude-code
 COPY --from=builder --chmod=0444 /app/infra/claude-managed-settings.json /etc/claude-code/managed-settings.json
 
 # Deploy-time SDK Bash smoke probe (#10453, ADR-079 addendum 2026-10-19). ci-deploy.sh `docker exec`s it in the CANARY

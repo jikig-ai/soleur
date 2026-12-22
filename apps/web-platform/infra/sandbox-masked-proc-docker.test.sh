@@ -468,21 +468,26 @@ fi
 # expiry routed to FIXTURE_APT_FAILED + exit 100). Never a skip here: any non-zero rc is IMAGE_BUILD_FAILED.
 # The admin settings file goes in the way production ships it: source, destination and mode come from the Dockerfile's COPY line, and
 # root installs it into the image layer (a bind mount would carry this checkout's owner, which is one of the checked properties).
+# The directory is made by the Dockerfile's own RUN line, never by `install -D`: a COPY that creates it yields mode 0444, not 0755.
 SETTINGS_COPY="$(sed -nE 's#^COPY --from=builder --chmod=([0-7]+) /app/(infra/claude-managed-settings\.json) (/etc/claude-code/managed-settings\.json)$#\1 \2 \3#p' "$DOCKERFILE")"
 read -r SETTINGS_MODE SETTINGS_SRC SETTINGS_DEST <<<"$SETTINGS_COPY"
 [[ "$(grep -c . <<<"$SETTINGS_COPY")" == 1 && -n "${SETTINGS_DEST:-}" && -f "$SRC_ROOT/$SETTINGS_SRC" ]] \
   || die "SETTINGS_COPY: $DOCKERFILE has no single COPY of infra/claude-managed-settings.json to /etc/claude-code/managed-settings.json with a --chmod (got '$SETTINGS_COPY')"
+SETTINGS_MKDIR="$(grep -B1 -E '^COPY .* /etc/claude-code/managed-settings\.json$' "$DOCKERFILE" | sed -nE 's#^RUN (install -d -o root -g root -m 0755 /etc/claude-code)$#\1#p')"
+[[ -n "$SETTINGS_MKDIR" ]] \
+  || die "SETTINGS_COPY: $DOCKERFILE does not create /etc/claude-code (root, 0755) on the line before the COPY, so COPY --chmod would leave it unreadable"
 assert_fixture_dir "$WORK"
 APT_BUDGET_S=150
 gd_apt_state_arm "$WORK/aptstate" "$APT_BUDGET_S" || { echo "IMAGE_BUILD_FAILED: the shared apt budget could not be armed" >&2; exit 2; }
 # shellcheck disable=SC2016  # single-quoted on purpose: the script expands inside the container
 docker run --name "$CTR-build" -e "APP_UID=$APP_UID" -v "$GD_APT_STATE:/work/apt" \
-  -e "SETTINGS_MODE=$SETTINGS_MODE" -e "SETTINGS_DEST=$SETTINGS_DEST" -v "$SRC_ROOT/$SETTINGS_SRC:/work/settings.json:ro" "$BASE" bash -c '
+  -e "SETTINGS_MODE=$SETTINGS_MODE" -e "SETTINGS_DEST=$SETTINGS_DEST" -e "SETTINGS_MKDIR=$SETTINGS_MKDIR" -v "$SRC_ROOT/$SETTINGS_SRC:/work/settings.json:ro" "$BASE" bash -c '
   export DEBIAN_FRONTEND=noninteractive
   . /work/apt/apt-bounded.sh || exit 97
   gd_apt_install_bounded --no-install-recommends bubblewrap procps jq openssh-client socat || exit $?
   useradd -m -u "$APP_UID" soleur || exit $?
-  install -D -o root -g root -m "$SETTINGS_MODE" /work/settings.json "$SETTINGS_DEST"
+  $SETTINGS_MKDIR || exit $?
+  install -o root -g root -m "$SETTINGS_MODE" /work/settings.json "$SETTINGS_DEST"
 ' >"$WORK/build.out" 2>&1
 BUILD_RC=$?
 gd_apt_state_summary

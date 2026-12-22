@@ -65,6 +65,9 @@ if need_file "$settings"; then
     "$(grep -cF '"bwrapPath":"/usr/local/bin/bwrap"' "$settings" || true)" 1
   check "Dockerfile installs the admin settings read-only" \
     "$(grep -cxF 'COPY --from=builder --chmod=0444 /app/infra/claude-managed-settings.json /etc/claude-code/managed-settings.json' "$app/Dockerfile" || true)" 1
+  # COPY --chmod=0444 gives a directory it creates 0444 as well, which hides the file from the server's uid.
+  check "Dockerfile creates the settings directory (0755) right before that COPY" \
+    "$(grep -B1 -E '^COPY .* /etc/claude-code/managed-settings\.json$' "$app/Dockerfile" | grep -cxF 'RUN install -d -o root -g root -m 0755 /etc/claude-code' || true)" 1
   check ".dockerignore lets the admin settings into the build" \
     "$(grep -cxF '!infra/claude-managed-settings.json' "$app/.dockerignore" || true)" 1
 fi
