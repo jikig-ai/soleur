@@ -56,11 +56,11 @@ holds stand.
   the new file.
 - [x] 5.2 `bash scripts/test-all.sh --print-selection`: both parity suites and `runner-scripts.test.sh`
   selected.
-- [ ] 5.3 `bash scripts/test-all.sh --affected` once; record wall time. Heavy member:
+- [ ] 5.3 (ship: run by ship Phase 4 under sibling contention; verdict recorded in the PR #14530 Test plan) `bash scripts/test-all.sh --affected` once; record wall time. Heavy member:
   `terraform-target-parity.test.ts`, last measured 155 s (2026-12-22, local, under load; B10/M15d hit
   the 5000 ms per-test timeout on the unchanged tree; re-run alone on an idle machine before calling
   it a regression).
-- [ ] 5.4 `python3 scripts/lint-encryption-posture.py`, `bash plugins/soleur/test/c4-count-parity.test.sh`,
+- [x] 5.4 (ship 2026-12-22: encryption posture PASS, c4 parity PASS, shellcheck 0.9.0 finding set identical to origin/main; the ratchet lane runs at the ready step) `python3 scripts/lint-encryption-posture.py`, `bash plugins/soleur/test/c4-count-parity.test.sh`,
   `bash scripts/pre-push-ratchet-lane.sh`,
   `mise x shellcheck@0.9.0 -- shellcheck apps/factory-orchestrator/infra/scripts/runner-scripts.test.sh`.
 - [x] 5.5 Drive Guard 1 and Guard 2 mutation rows once each; record results in
@@ -71,6 +71,6 @@ holds stand.
 
 ## Phase 6 — Ship
 
-- [ ] 6.1 PR body: merge effects in the first lines (one paused heartbeat; routine release run),
+- [x] 6.1 PR body: merge effects in the first lines (one paused heartbeat; routine release run),
   `Ref #14504`, `## Changelog`, nothing applied/armed/provisioned by this PR.
-- [ ] 6.2 Add the unticked A3 flip checklist item to #14504's issue body (plan Phase 5 step 13).
+- [x] 6.2 Add the unticked A3 flip checklist item to #14504's issue body (plan Phase 5 step 13).
