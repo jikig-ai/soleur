@@ -270,6 +270,7 @@ describe("readWorktreeLeaseCensus & formatWorktreeLeaseCensusLine (Vehicle #3, R
 
   test.each([
     ["malformed heartbeat_at", [{ host_id: "web-1", heartbeat_at: "not-a-timestamp" }]],
+    ["positive infinity heartbeat_at", [{ host_id: "web-1", heartbeat_at: "infinity" }]],
     ["non-ISO heartbeat_at", [{ host_id: "web-1", heartbeat_at: "1" }]],
     ["whitespace host_id", [{ host_id: " web-1 ", heartbeat_at: new Date().toISOString() }]],
     ["empty host_id", [{ host_id: "", heartbeat_at: new Date().toISOString() }]],
@@ -280,6 +281,33 @@ describe("readWorktreeLeaseCensus & formatWorktreeLeaseCensusLine (Vehicle #3, R
       reason: "malformed-row",
     });
     expect(warnSilentFallbackMock).toHaveBeenCalledTimes(1);
+  });
+
+  test("chains abortSignal timeout on both readWorktreeLeaseHolder and readWorktreeLeaseCensus when supported", async () => {
+    const holderAbortSpy = vi.fn();
+    const holderChain: Record<string, unknown> = {};
+    for (const m of ["select", "eq"]) holderChain[m] = () => holderChain;
+    holderChain.abortSignal = (sig: AbortSignal) => {
+      holderAbortSpy(sig);
+      return holderChain;
+    };
+    holderChain.maybeSingle = () => Promise.resolve({ data: null, error: null });
+    fromMock.mockReturnValueOnce(holderChain);
+    expect(await readWorktreeLeaseHolder(WS, WT)).toEqual({ status: "cold" });
+    expect(holderAbortSpy).toHaveBeenCalledWith(expect.any(AbortSignal));
+
+    const censusAbortSpy = vi.fn();
+    const censusChain = {
+      abortSignal: (sig: AbortSignal) => {
+        censusAbortSpy(sig);
+        return Promise.resolve({ data: [], error: null, count: 0 });
+      },
+    };
+    fromMock.mockReturnValueOnce({
+      select: () => ({ gte: () => censusChain }),
+    });
+    expect(await readWorktreeLeaseCensus({ env: ROSTER_ENV })).toMatchObject({ status: "ok" });
+    expect(censusAbortSpy).toHaveBeenCalledWith(expect.any(AbortSignal));
   });
 
   test("formatWorktreeLeaseCensusLine emits boot_id=unknown server_id=unknown when boot fields are null", () => {

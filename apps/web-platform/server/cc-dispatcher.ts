@@ -6660,7 +6660,7 @@ async function dispatchSoleurGoInner(
             }
           }
 
-          void runner
+          await runner
             .dispatch({
               ...dispatchArgs,
               sessionId: undefined,

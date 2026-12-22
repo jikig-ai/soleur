@@ -464,17 +464,11 @@ export function abortActiveSession(userId: string, session: ClientSession): void
 }
 
 /**
- * #8211 quiet-window (review P2): while the kill-switch is on, a new or resumed conversation must not
- * ABORT the user's in-flight legacy session. `abortActiveSession` is the supersede path: running it
- * before any gate killed a running turn and then refused the replacement, so "your existing work is
- * safe" was false. While paused the in-flight session is left alone (it finishes on its own); the new
- * conversation's first message is refused at the gates below. `observe` keeps this read out of the
- * refusal count.
- */
-/**
- * Abort any active session on this socket unless the quiet-window kill-switch is
- * on or unreadable (fail-closed). Returns `true` when an active session WAS
- * preserved because the freeze is on/unknown/throwing, `false` otherwise.
+ * #8211 / Vehicle #3 quiet-window: abort any active session on this socket unless
+ * the quiet-window kill-switch is on or unreadable (fail-closed). Leaving the
+ * in-flight session alone preserves "your existing work is safe". Returns `true`
+ * when an active session WAS preserved during a freeze/unknown/throwing read,
+ * `false` otherwise. `observe` keeps this read out of the refusal count.
  */
 async function abortActiveSessionUnlessPaused(userId: string, session: ClientSession): Promise<boolean> {
   if (!session.conversationId) return false;
@@ -2158,6 +2152,15 @@ export async function handleMessage(userId: string, raw: string): Promise<void> 
           }
         }
 
+        // If a live session was preserved during freeze and a `resumeByContextPath`
+        // lookup found no existing thread (or repo was null), refuse calmly before
+        // `acquireSlot` so free-tier users never hit CONCURRENCY_CAP or detach their
+        // live session.
+        if (preservedDuringFreeze) {
+          sendToClient(userId, { type: "error", message: QUIET_WINDOW_MESSAGE });
+          return;
+        }
+
         // Defer conversation creation: generate UUID but don't insert into DB.
         // The row is created on the first real chat message.
         const pendingId = randomUUID();
@@ -3684,15 +3687,26 @@ export function setupWebSocket(server: HTTPServer, allowNextUpgrades = false) {
                 user.id,
                 tenantBootstrap as never,
               );
-            } catch {
-              // Pre-Phase-1 migration users (no workspace_members row yet)
-              // fall through with no binding — abortAllWorkspaceMemberSessions
-              // becomes a no-op for them which is the safe pre-multi-tenant
-              // behavior.
+            } catch (defaultWsErr) {
+              // Under git-data routing a default-workspace lookup failure MUST
+              // mark workspaceBindFailed so placement fails closed rather than
+              // silently serving locally (security-sentinel P1). Outside
+              // git-data routing, pre-Phase-1 users with no workspace_members
+              // row keep the safe pre-multi-tenant null binding.
+              if (isGitDataStoreEnabled()) {
+                workspaceBindFailed = true;
+                reportSilentFallback(defaultWsErr, {
+                  feature: "ws-handler",
+                  op: "bind-user-workspace.default",
+                  extra: { userIdHash: hashUserId(user.id) },
+                });
+              }
               workspaceId = null;
             }
           }
-          if (workspaceId) setUserWorkspace(user.id, workspaceId);
+          if (workspaceId && ws.readyState === WebSocket.OPEN && sessions.get(user.id)?.ws === ws) {
+            setUserWorkspace(user.id, workspaceId);
+          }
           boundWorkspaceId = workspaceId;
         } catch (workspaceBindErr) {
           workspaceBindFailed = true;
@@ -3705,6 +3719,36 @@ export function setupWebSocket(server: HTTPServer, allowNextUpgrades = false) {
             op: "bind-user-workspace",
             extra: { userId: user.id },
           });
+        }
+
+        const authedUserId = user.id;
+        const teardownPlacement = () => {
+          handedOff = true;
+          ws.off("message", onMessage);
+          clearTimeout(authTimer);
+          if (pingInterval) {
+            clearInterval(pingInterval);
+            pingInterval = undefined;
+          }
+          if (newSession.idleTimer) {
+            clearTimeout(newSession.idleTimer);
+            newSession.idleTimer = undefined;
+          }
+          if (newSession.subscriptionRefreshTimer) {
+            clearInterval(newSession.subscriptionRefreshTimer);
+            newSession.subscriptionRefreshTimer = undefined;
+          }
+          if (sessions.get(authedUserId)?.ws === ws) {
+            sessions.delete(authedUserId);
+            clearUserWorkspace(authedUserId);
+          }
+        };
+
+        // Guard: if the socket closed or was superseded while awaiting workspace
+        // binding, tear down without arming idleTimer/pingInterval (prevents timer leaks).
+        if (ws.readyState !== WebSocket.OPEN || sessions.get(authedUserId)?.ws !== ws) {
+          teardownPlacement();
+          return;
         }
 
         for (const [key, timer] of pendingDisconnects) {
@@ -3748,38 +3792,16 @@ export function setupWebSocket(server: HTTPServer, allowNextUpgrades = false) {
         // auth_ok (no client-visible reconnect — the fly-replay invariant). At a
         // single host every route resolves `local`, so this stays inert until a 2nd
         // host + roster come online at 3.D.
-        const authedUserId = user.id;
-        const teardownPlacement = () => {
-          handedOff = true;
-          ws.off("message", onMessage);
-          clearTimeout(authTimer);
-          if (pingInterval) {
-            clearInterval(pingInterval);
-            pingInterval = undefined;
-          }
-          if (newSession.idleTimer) {
-            clearTimeout(newSession.idleTimer);
-            newSession.idleTimer = undefined;
-          }
-          if (newSession.subscriptionRefreshTimer) {
-            clearInterval(newSession.subscriptionRefreshTimer);
-            newSession.subscriptionRefreshTimer = undefined;
-          }
-          if (sessions.get(authedUserId)?.ws === ws) {
-            sessions.delete(authedUserId);
-            clearUserWorkspace(authedUserId);
-          }
-        };
-
         if (isGitDataStoreEnabled()) {
-          if (workspaceBindFailed) {
+          if (workspaceBindFailed || !boundWorkspaceId) {
             log.warn(
               {
                 feature: "ws-handler",
                 op: "resolveSessionRoute.workspace-bind-error",
+                reason: workspaceBindFailed ? "bind-error" : "workspace-unresolved",
                 userIdHash: hashUserId(authedUserId),
               },
-              "ws-handler: workspace binding failed under git-data routing; closing socket fail-closed",
+              "ws-handler: workspace binding unavailable under git-data routing; closing socket fail-closed",
             );
             teardownPlacement();
             if (ws.readyState === WebSocket.OPEN) {
@@ -3787,18 +3809,19 @@ export function setupWebSocket(server: HTTPServer, allowNextUpgrades = false) {
             }
             return;
           }
-          if (boundWorkspaceId) {
-            const placement = await applyInboundSessionRoute({
-              ws,
-              userId: authedUserId,
-              workspaceId: boundWorkspaceId,
-              onTeardown: teardownPlacement,
-            });
-            if (placement === "handled") return;
-          }
+          const placement = await applyInboundSessionRoute({
+            ws,
+            userId: authedUserId,
+            workspaceId: boundWorkspaceId,
+            onTeardown: teardownPlacement,
+          });
+          if (placement === "handled") return;
         }
 
-        if (ws.readyState !== WebSocket.OPEN || handedOff) return;
+        if (ws.readyState !== WebSocket.OPEN || handedOff) {
+          if (!handedOff) teardownPlacement();
+          return;
+        }
         localServing = true;
         ws.send(JSON.stringify({ type: "auth_ok" }));
         return;

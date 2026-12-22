@@ -303,9 +303,11 @@ export const DEFAULT_REPORT_INTERVAL_MS = 60_000;
 /**
  * Dependencies for {@link startQuietWindowReporter}.
  *
- * `readLeaseCensus`, `formatLeaseCensusLine`, and `hostBootReport` must all be
- * supplied together to emit the companion `worktree_lease_census` WARN line; if
- * any is omitted (e.g. deploy canary / non-prod host), lease census emission is skipped.
+ * `readLeaseCensus` and `hostBootReport` must both be supplied to emit the
+ * companion `worktree_lease_census` WARN line; if either is omitted (e.g. deploy
+ * canary / non-prod host), lease census emission is skipped. `formatLeaseCensusLine`
+ * is optional (injected by `server/index.ts` to keep `worktree-write-lease.ts` out
+ * of App Router static imports, defaulting to the built-in formatter).
  */
 export interface QuietWindowReporterDeps {
   /** Snapshot reader for live Concierge and legacy session counts. */
