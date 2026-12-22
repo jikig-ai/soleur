@@ -468,7 +468,7 @@ No C4 change. Checked against `model.c4`, `views.c4` and `spec.c4` by listing ev
 - [ ] A leader run that spans a prompt change sends the same `system`, `tools` and first message on every turn, including when turn 1 was memoized before the pin step existed.
 - [ ] `MODEL_PRICING` resolves the Sonnet 5.6 row at 2 / 10 / 0.10 / 2.50.
 - [ ] The comparison in 2.7 passed, or hosted chat and the leader loop are held on 5.5.
-- [ ] The PR body says `Closes #9250` and `Ref #12589`.
+- [ ] The PR body says `Closes #9250` and names #12589 as related.
 
 ## Test Scenarios
 
