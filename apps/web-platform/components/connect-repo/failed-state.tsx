@@ -6,6 +6,7 @@ import {
   QUIET_WINDOW_CODE,
   REPO_ACCESS_DENIED_CODE,
   REPO_CONNECT_BLOCKED_CODE,
+  WORKSPACE_OWNER_REQUIRED_CODE,
   WORKSPACE_SWITCH_REQUIRED_CODE,
 } from "@/lib/repo-connect-codes";
 import { XCircleIcon } from "@/components/icons";
@@ -42,7 +43,7 @@ type ErrorCopy = {
   headline: string;
   body: string;
   steps: ErrorStep[];
-  primaryCta: {
+  primaryCta?: {
     label: string;
     action: "retry" | "reinstall" | "choose" | "switch" | "apply";
     href?: string;
@@ -51,6 +52,19 @@ type ErrorCopy = {
     label: string;
     action: "skip";
   };
+  hideStatusPage?: boolean;
+};
+
+const ACCOUNT_INELIGIBLE_BASE: Omit<ErrorCopy, "steps"> = {
+  headline: "Repo connection isn't available for your account yet",
+  body: "Repository connection is currently limited to Soleur Beta Testers. Nothing was connected to your Soleur workspace.",
+  primaryCta: {
+    label: "Apply as a Beta Tester",
+    action: "apply",
+    href: "https://soleur.ai/pricing/#apply",
+  },
+  secondaryCta: { label: "Continue to dashboard", action: "skip" },
+  hideStatusPage: true,
 };
 
 // feat-repo-connect-block-offer-join — connect-time block error codes returned
@@ -128,8 +142,7 @@ const ERROR_COPY: Record<string, ErrorCopy> = {
     primaryCta: { label: "Connect existing repo instead", action: "choose" },
   },
   [INSTALLATION_NOT_BOUND_CODE]: {
-    headline: "Repo connection isn't available for your account yet",
-    body: "Repository connection is currently limited to Soleur Beta Testers. Nothing was connected to your Soleur workspace.",
+    ...ACCOUNT_INELIGIBLE_BASE,
     steps: [
       "Apply as a Beta Tester.",
       "Already accepted: keep the app installed, and reply to your onboarding email or write to hello@soleur.ai.",
@@ -142,26 +155,23 @@ const ERROR_COPY: Record<string, ErrorCopy> = {
         after: ".",
       },
     ],
-    primaryCta: {
-      label: "Apply as a Beta Tester",
-      action: "apply",
-      href: "https://soleur.ai/pricing/#apply",
-    },
-    secondaryCta: { label: "Continue to dashboard", action: "skip" },
   },
   [CONNECT_NOT_ELIGIBLE_CODE]: {
-    headline: "Repo connection isn't available for your account yet",
-    body: "Repository connection is currently limited to Soleur Beta Testers. Nothing was connected to your Soleur workspace.",
+    ...ACCOUNT_INELIGIBLE_BASE,
     steps: [
       "Apply as a Beta Tester.",
       "Already accepted: reply to your onboarding email or write to hello@soleur.ai so we can finish enabling your account.",
     ],
-    primaryCta: {
-      label: "Apply as a Beta Tester",
-      action: "apply",
-      href: "https://soleur.ai/pricing/#apply",
-    },
+  },
+  [WORKSPACE_OWNER_REQUIRED_CODE]: {
+    headline: "Only the workspace owner can connect a repository",
+    body: "Repository connection is managed by the owner of this workspace. Nothing was changed.",
+    steps: [
+      "Ask the workspace owner to connect a repository from Settings.",
+      "Or continue to your dashboard to keep working in this workspace.",
+    ],
     secondaryCta: { label: "Continue to dashboard", action: "skip" },
+    hideStatusPage: true,
   },
   REPO_ACCESS_REVOKED: {
     headline: "Soleur no longer has access",
@@ -287,15 +297,16 @@ export function FailedState({
   });
 
   const handlePrimary = () => {
-    if (!copy || copy.primaryCta.action === "retry") {
+    const primaryAction = copy?.primaryCta?.action;
+    if (!copy || !primaryAction || primaryAction === "retry") {
       onRetry();
       return;
     }
-    if (copy.primaryCta.action === "reinstall") {
+    if (primaryAction === "reinstall") {
       reinstall.run();
       return;
     }
-    if (copy.primaryCta.action === "switch") {
+    if (primaryAction === "switch") {
       switchAction.run();
       return;
     }
@@ -370,7 +381,7 @@ export function FailedState({
       ) : null}
 
       <div className="flex items-center justify-center gap-3">
-        {copy?.primaryCta.href ? (
+        {copy?.primaryCta?.href ? (
           <a
             className="soleur-btn soleur-btn-pad text-soleur-text-on-accent hover:opacity-90"
             style={{ background: GOLD_GRADIENT }}
@@ -379,7 +390,7 @@ export function FailedState({
           >
             {copy.primaryCta.label}
           </a>
-        ) : (
+        ) : !copy || copy.primaryCta ? (
           <Button
             variant="gold"
             type="button"
@@ -387,11 +398,10 @@ export function FailedState({
             disabled={switchAction.pending || reinstall.pending}
             loading={switchAction.pending || reinstall.pending}
           >
-            {copy?.primaryCta.label ?? "Try Again"}
+            {copy?.primaryCta?.label ?? "Try Again"}
           </Button>
-        )}
-        {errorCode !== INSTALLATION_NOT_BOUND_CODE &&
-          errorCode !== CONNECT_NOT_ELIGIBLE_CODE && (
+        ) : null}
+        {!copy?.hideStatusPage && (
           <Button
             variant="outlined"
             type="button"

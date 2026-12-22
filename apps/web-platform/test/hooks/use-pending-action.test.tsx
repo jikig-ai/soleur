@@ -231,4 +231,29 @@ describe("usePendingAction", () => {
     await act(async () => d.resolve());
     expect(document.activeElement).toBe(btn);
   });
+
+  it("releases latched pending state and clears watchdog on bfcache pageshow restore", async () => {
+    vi.useFakeTimers();
+    const fn = vi.fn(() => {
+      action.current.latch();
+    });
+    const { result: action } = renderHook(() => usePendingAction(fn));
+    await act(async () => action.current.run());
+    expect(action.current.pending).toBe(true);
+
+    const persistedEvent = new Event("pageshow");
+    Object.defineProperty(persistedEvent, "persisted", { value: true });
+    act(() => {
+      window.dispatchEvent(persistedEvent);
+    });
+    expect(action.current.pending).toBe(false);
+
+    // Watchdog cleared -> no spurious pending-watchdog-latch-held Sentry report
+    act(() => vi.advanceTimersByTime(PENDING_WATCHDOG_MS + 1000));
+    expect(reportSilentFallback).not.toHaveBeenCalled();
+
+    // Re-running after bfcache restore works normally
+    await act(async () => action.current.run());
+    expect(fn).toHaveBeenCalledTimes(2);
+  });
 });

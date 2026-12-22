@@ -1,4 +1,4 @@
-import { describe, test, expect, vi, beforeEach } from "vitest";
+import { describe, test, expect, vi, beforeEach, afterEach } from "vitest";
 import { render, screen, fireEvent, waitFor } from "@testing-library/react";
 
 vi.mock("next/font/local", () => ({
@@ -34,6 +34,7 @@ import {
   QUIET_WINDOW_CODE,
   REPO_ACCESS_DENIED_CODE,
   REPO_CREATE_UNAVAILABLE_CODE,
+  WORKSPACE_OWNER_REQUIRED_CODE,
 } from "@/lib/repo-connect-codes";
 
 describe("<FailedState> code-mapped copy", () => {
@@ -168,8 +169,38 @@ describe("<FailedState> installation_not_bound", () => {
     );
     expect(onSkip).toHaveBeenCalledTimes(1);
     expect(onRetry).not.toHaveBeenCalled();
+    expect(
+      screen.queryByRole("button", { name: "GitHub Status Page" }),
+    ).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Resume on GitHub" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Try Again" })).not.toBeInTheDocument();
+  });
+
+  test("workspace_owner_required renders truthful non-owner copy with Continue to dashboard and hides GitHub Status Page", () => {
+    const onSkip = vi.fn();
+    render(
+      <FailedState
+        onRetry={vi.fn()}
+        onSkip={onSkip}
+        errorCode={WORKSPACE_OWNER_REQUIRED_CODE}
+      />,
+    );
+
+    expect(
+      screen.getByRole("heading", {
+        name: "Only the workspace owner can connect a repository",
+      }),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "GitHub Status Page" }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "Try Again" }),
+    ).not.toBeInTheDocument();
+    fireEvent.click(
+      screen.getByRole("button", { name: "Continue to dashboard" }),
+    );
+    expect(onSkip).toHaveBeenCalledTimes(1);
   });
 
   test("connect_not_eligible renders truthful 2-step pre-redirect Frame A copy and fires onApply / onSkip", () => {
@@ -229,43 +260,92 @@ describe("<FailedState> installation_not_bound", () => {
     expect(onRetry).not.toHaveBeenCalled();
   });
 
-  test("reinstall and switch CTAs invoke onTerminalNav before navigating", async () => {
-    const onTerminalNav = vi.fn();
-    const assignMock = vi.fn();
-    Object.defineProperty(window.location, "assign", {
-      configurable: true,
-      value: assignMock,
+  describe("onTerminalNav ordering", () => {
+    const originalAssignDescriptor = Object.getOwnPropertyDescriptor(
+      window.location,
+      "assign",
+    );
+    let assignMock: ReturnType<typeof vi.fn>;
+
+    beforeEach(() => {
+      vi.clearAllMocks();
+      assignMock = vi.fn();
+      Object.defineProperty(window.location, "assign", {
+        configurable: true,
+        value: assignMock,
+      });
     });
 
-    const { unmount } = render(
-      <FailedState
-        onRetry={vi.fn()}
-        onTerminalNav={onTerminalNav}
-        errorCode="REPO_ACCESS_REVOKED"
-      />,
-    );
-    fireEvent.click(screen.getByRole("button", { name: /reinstall/i }));
-    await waitFor(() => expect(assignMock).toHaveBeenCalledWith("/api/repo/install"));
-    expect(onTerminalNav).toHaveBeenCalledTimes(1);
-    unmount();
+    afterEach(() => {
+      if (originalAssignDescriptor) {
+        Object.defineProperty(
+          window.location,
+          "assign",
+          originalAssignDescriptor,
+        );
+      }
+    });
 
-    onTerminalNav.mockClear();
-    assignMock.mockClear();
-    mockRpc.mockResolvedValue({ error: null });
-    mockRefreshSession.mockResolvedValue({ data: { session: null }, error: null });
-    render(
-      <FailedState
-        onRetry={vi.fn()}
-        onTerminalNav={onTerminalNav}
-        errorCode="workspace_switch_required"
-        existingWorkspaceId="11111111-1111-1111-1111-111111111111"
-      />,
-    );
-    fireEvent.click(
-      screen.getByRole("button", { name: /switch to that workspace/i }),
-    );
-    await waitFor(() => expect(assignMock).toHaveBeenCalledWith("/dashboard"));
-    expect(onTerminalNav).toHaveBeenCalledTimes(1);
+    test("reinstall CTA invokes onTerminalNav strictly before window.location.assign", async () => {
+      const onTerminalNav = vi.fn();
+      render(
+        <FailedState
+          onRetry={vi.fn()}
+          onTerminalNav={onTerminalNav}
+          errorCode="REPO_ACCESS_REVOKED"
+        />,
+      );
+      fireEvent.click(screen.getByRole("button", { name: /reinstall/i }));
+      await waitFor(() =>
+        expect(assignMock).toHaveBeenCalledWith("/api/repo/install"),
+      );
+      expect(onTerminalNav).toHaveBeenCalledTimes(1);
+      expect(onTerminalNav.mock.invocationCallOrder[0]).toBeLessThan(
+        assignMock.mock.invocationCallOrder[0],
+      );
+    });
+
+    test("switch CTA invokes onTerminalNav strictly before window.location.assign and skips it on RPC failure", async () => {
+      const onTerminalNav = vi.fn();
+      mockRpc.mockResolvedValueOnce({ error: { message: "revoked" } });
+      const { unmount } = render(
+        <FailedState
+          onRetry={vi.fn()}
+          onTerminalNav={onTerminalNav}
+          errorCode="workspace_switch_required"
+          existingWorkspaceId="11111111-1111-1111-1111-111111111111"
+        />,
+      );
+      fireEvent.click(
+        screen.getByRole("button", { name: /switch to that workspace/i }),
+      );
+      await waitFor(() => expect(mockRpc).toHaveBeenCalledTimes(1));
+      expect(onTerminalNav).not.toHaveBeenCalled();
+      expect(assignMock).not.toHaveBeenCalled();
+      unmount();
+
+      mockRpc.mockResolvedValueOnce({ error: null });
+      mockRefreshSession.mockResolvedValueOnce({
+        data: { session: null },
+        error: null,
+      });
+      render(
+        <FailedState
+          onRetry={vi.fn()}
+          onTerminalNav={onTerminalNav}
+          errorCode="workspace_switch_required"
+          existingWorkspaceId="11111111-1111-1111-1111-111111111111"
+        />,
+      );
+      fireEvent.click(
+        screen.getByRole("button", { name: /switch to that workspace/i }),
+      );
+      await waitFor(() => expect(assignMock).toHaveBeenCalledWith("/dashboard"));
+      expect(onTerminalNav).toHaveBeenCalledTimes(1);
+      expect(onTerminalNav.mock.invocationCallOrder[0]).toBeLessThan(
+        assignMock.mock.invocationCallOrder[0],
+      );
+    });
   });
 
   test.each([

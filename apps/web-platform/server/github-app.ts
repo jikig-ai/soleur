@@ -234,11 +234,19 @@ const GITHUB_GENERATE_TIMEOUT_MS = 30_000;
 // are GitHub-controlled but we don't trust upstream regressions.
 const GITHUB_LOGIN_RE = /^[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,38})$/;
 
-interface AppInstallationSummary {
-  id: number;
-  account: { id?: number; login: string; type: string } | null;
-  suspended_at?: string | null;
-}
+const AppInstallationSummarySchema = z.object({
+  id: z.int().positive(),
+  account: z
+    .object({
+      id: z.int().positive().optional(),
+      login: z.string().regex(GITHUB_LOGIN_RE),
+      type: z.string().min(1),
+    })
+    .nullable(),
+  suspended_at: z.string().nullable().optional(),
+});
+
+type AppInstallationSummary = z.infer<typeof AppInstallationSummarySchema>;
 
 function installationEligible(
   kind: AppKind,
@@ -676,6 +684,7 @@ export async function probeOrgMembership(
 
 const MAX_INSTALLATIONS_PAGES = 10;
 const MAX_LINK_HEADER_CHARS = 4_096;
+const ORG_PROBE_CONCURRENCY = 5;
 
 type ParsedNextLink =
   | { status: "none" }
@@ -692,15 +701,24 @@ function parseNextLinkUrl(linkHeader: string | null): ParsedNextLink {
     if (!/(?:^|;)\s*rel\s*=\s*(?:"[^"]*\bnext\b[^"]*"|next(?:\s*;|\s*$))/i.test(params)) {
       continue;
     }
+    if (rawUrl.includes("\\")) return { status: "invalid" };
+    // Reject raw dot-segments before URL normalization collapses them.
+    const rawWithoutQueryOrHash = rawUrl.split(/[?#]/, 1)[0];
+    if (/(?:^|\/)\.\.?(?:\/|$)/.test(rawWithoutQueryOrHash)) {
+      return { status: "invalid" };
+    }
     try {
       const parsed = new URL(rawUrl);
-      if (parsed.protocol !== "https:" || parsed.hostname !== "api.github.com") {
+      if (
+        parsed.origin !== GITHUB_API ||
+        parsed.username !== "" ||
+        parsed.password !== "" ||
+        parsed.hash !== "" ||
+        parsed.pathname !== "/app/installations"
+      ) {
         return { status: "invalid" };
       }
-      if (parsed.pathname !== "/app/installations") {
-        return { status: "invalid" };
-      }
-      return { status: "next", url: rawUrl };
+      return { status: "next", url: parsed.href };
     } catch {
       return { status: "invalid" };
     }
@@ -720,9 +738,9 @@ async function listAppInstallations(
 }> {
   const installations: AppInstallationSummary[] = [];
   const seenUrls = new Set<string>();
-  let nextUrl: string | null = `${GITHUB_API}/app/installations?per_page=100`;
+  let nextUrl = `${GITHUB_API}/app/installations?per_page=100`;
 
-  for (let pageIndex = 0; pageIndex < MAX_INSTALLATIONS_PAGES && nextUrl; pageIndex += 1) {
+  for (let pageIndex = 0; pageIndex < MAX_INSTALLATIONS_PAGES; pageIndex += 1) {
     if (signal?.aborted) {
       return { installations, degraded: true, truncated: false };
     }
@@ -747,10 +765,13 @@ async function listAppInstallations(
       return { installations, degraded: true, truncated: false };
     }
 
+    // Check `typeof response.status === "number"` to stay compatible with
+    // legacy statusless Vitest fetch mocks while rejecting real non-200s (e.g. 3xx).
     if (
       !response.ok ||
       (typeof response.status === "number" && response.status !== 200)
     ) {
+      await response.body?.cancel().catch(() => {});
       log.warn(
         { kind, status: response.status },
         "Failed to list app installations",
@@ -758,9 +779,9 @@ async function listAppInstallations(
       return { installations, degraded: true, truncated: false };
     }
 
-    let page: unknown;
+    let rawPage: unknown;
     try {
-      page = await response.json();
+      rawPage = await response.json();
     } catch (err) {
       log.warn(
         { kind, errMessage: err instanceof Error ? err.message : String(err) },
@@ -769,42 +790,45 @@ async function listAppInstallations(
       return { installations, degraded: true, truncated: false };
     }
 
-    if (!Array.isArray(page)) {
-      log.warn({ kind }, "Non-array payload from /app/installations");
+    const parsedPage = z.array(AppInstallationSummarySchema).safeParse(rawPage);
+    if (!parsedPage.success) {
+      log.warn({ kind }, "Malformed payload from /app/installations");
       return { installations, degraded: true, truncated: false };
     }
 
-    installations.push(...(page as AppInstallationSummary[]));
+    installations.push(...parsedPage.data);
 
     if (stopWhen?.(installations)) {
       return { installations, degraded: false, truncated: false };
     }
 
+    // Guard `headers?.get` for legacy headerless Vitest fetch mocks.
     const linkHeader =
       typeof response.headers?.get === "function"
         ? response.headers.get("link")
         : null;
     const parsedNext = parseNextLinkUrl(linkHeader);
-    if (parsedNext.status === "invalid") {
-      log.warn({ kind, pageIndex }, "Invalid Link header from /app/installations");
-      return { installations, degraded: true, truncated: false };
+    switch (parsedNext.status) {
+      case "invalid":
+        log.warn({ kind, pageIndex }, "Invalid Link header from /app/installations");
+        return { installations, degraded: true, truncated: false };
+      case "none":
+        return { installations, degraded: false, truncated: false };
+      case "next":
+        nextUrl = parsedNext.url;
+        break;
+      default: {
+        const _exhaustive: never = parsedNext;
+        return _exhaustive;
+      }
     }
-    if (parsedNext.status === "none") {
-      return { installations, degraded: false, truncated: false };
-    }
-
-    if (pageIndex === MAX_INSTALLATIONS_PAGES - 1) {
-      log.warn(
-        { kind, maxPages: MAX_INSTALLATIONS_PAGES },
-        "/app/installations pagination cap reached",
-      );
-      return { installations, degraded: false, truncated: true };
-    }
-
-    nextUrl = parsedNext.url;
   }
 
-  return { installations, degraded: false, truncated: false };
+  log.warn(
+    { kind, maxPages: MAX_INSTALLATIONS_PAGES },
+    "/app/installations pagination cap reached",
+  );
+  return { installations, degraded: false, truncated: true };
 }
 
 /**
@@ -942,19 +966,24 @@ export async function checkCustomerPreRedirectEligibility(
     return { status: "indeterminate", reason: "credentials_unavailable" };
   }
 
+  const targetLogin = githubLogin.toLowerCase();
+  const coveredAccountIds = new Set<number>();
+  let scannedIndex = 0;
+
   const stopWhen = (accumulated: readonly AppInstallationSummary[]): boolean => {
-    const covered = new Set<number>();
-    for (const inst of accumulated) {
-      const accountId = inst.account?.id;
-      if (
-        typeof accountId === "number" &&
-        snapshot.accountIds.has(accountId) &&
-        installationEligible(kind, inst)
-      ) {
-        covered.add(accountId);
+    for (; scannedIndex < accumulated.length; scannedIndex += 1) {
+      const inst = accumulated[scannedIndex];
+      if (!installationEligible(kind, inst)) continue;
+      const account = inst.account;
+      if (typeof account?.id === "number" && snapshot.accountIds.has(account.id)) {
+        coveredAccountIds.add(account.id);
+      }
+      // Early-exit immediately when a bound active personal account already matches.
+      if (account?.type === "User" && account.login.toLowerCase() === targetLogin) {
+        return true;
       }
     }
-    return covered.size === snapshot.accountIds.size;
+    return coveredAccountIds.size === snapshot.accountIds.size;
   };
 
   const list = await listAppInstallations(kind, jwt, signal, stopWhen);
@@ -968,17 +997,12 @@ export async function checkCustomerPreRedirectEligibility(
   const eligibleInstallations = list.installations.filter((inst) =>
     installationEligible(kind, inst),
   );
-  const coveredAccountIds = new Set<number>();
-  const targetLogin = githubLogin.toLowerCase();
   const orgCandidates: Array<{ id: number; login: string }> = [];
   let probeDegraded = false;
 
   for (const inst of eligibleInstallations) {
     const account = inst.account;
-    if (typeof account?.id === "number" && snapshot.accountIds.has(account.id)) {
-      coveredAccountIds.add(account.id);
-    }
-    if (!account?.login || !account.type) {
+    if (!account) {
       probeDegraded = true;
       continue;
     }
@@ -996,30 +1020,68 @@ export async function checkCustomerPreRedirectEligibility(
   }
 
   if (orgCandidates.length > 0) {
-    const orgResults = await Promise.all(
-      orgCandidates.map(async (org): Promise<MembershipProbeOutcome> => {
-        if (signal?.aborted) return "indeterminate";
-        let installationToken: string;
-        try {
-          installationToken = await generateInstallationToken(kind, org.id, {
-            signal,
-          });
-        } catch (err) {
-          log.warn(
-            { err, installationId: org.id },
-            "Failed to generate installation token for pre-redirect eligibility check",
+    const matchController = new AbortController();
+    const probeSignal = signal
+      ? AbortSignal.any([signal, matchController.signal])
+      : matchController.signal;
+    let matched = false;
+    let nextCandidateIndex = 0;
+
+    const workerCount = Math.min(ORG_PROBE_CONCURRENCY, orgCandidates.length);
+    await Promise.all(
+      Array.from({ length: workerCount }, async () => {
+        while (!matched) {
+          const idx = nextCandidateIndex;
+          nextCandidateIndex += 1;
+          if (idx >= orgCandidates.length) return;
+          if (probeSignal.aborted) {
+            if (!matched) probeDegraded = true;
+            return;
+          }
+          const org = orgCandidates[idx];
+          let installationToken: string;
+          try {
+            installationToken = await generateInstallationToken(kind, org.id, {
+              permissions: { members: "read" },
+              signal: probeSignal,
+            });
+          } catch (err) {
+            if (!matched) {
+              log.warn(
+                { err, installationId: org.id },
+                "Failed to generate installation token for pre-redirect eligibility check",
+              );
+              probeDegraded = true;
+            }
+            continue;
+          }
+          const outcome = await probeOrgMembership(
+            org.login,
+            githubLogin,
+            installationToken,
+            probeSignal,
           );
-          return "indeterminate";
+          switch (outcome) {
+            case "member":
+              matched = true;
+              matchController.abort();
+              return;
+            case "not-member":
+              break;
+            case "indeterminate":
+              if (!matched) probeDegraded = true;
+              break;
+            default: {
+              const _exhaustive: never = outcome;
+              return _exhaustive;
+            }
+          }
         }
-        return probeOrgMembership(org.login, githubLogin, installationToken, signal);
       }),
     );
 
-    if (orgResults.includes("member")) {
+    if (matched) {
       return { status: "eligible" };
-    }
-    if (orgResults.includes("indeterminate")) {
-      probeDegraded = true;
     }
   }
 
@@ -1059,10 +1121,11 @@ export async function findInstallationByAccountLogin(
   login: string,
 ): Promise<number | null> {
   const jwt = createAppJwt(kind);
-  // Single page of 100 — same cap as findOrgInstallationForUser. If the App
-  // ever exceeds 100 installations, an owner install on a later page is missed
-  // (returns null → caller keeps its installation, fail-safe). Revisit with
-  // Link-header pagination if the App scales past that.
+  // Single page of 100 (`findOrgInstallationForUser` now paginates up to 10
+  // pages via `listAppInstallations`). If the App ever exceeds 100
+  // installations, an owner install on a later page is missed (returns null →
+  // caller keeps its installation, fail-safe). Revisit with `listAppInstallations`
+  // if the App scales past that.
   const response = await githubFetch(
     `${GITHUB_API}/app/installations?per_page=100`,
     { headers: { Authorization: `Bearer ${jwt}` } },
@@ -1247,11 +1310,40 @@ export async function generateInstallationToken(
     signal?: AbortSignal;
   } = {},
 ): Promise<string> {
-  if (kind === "customer") {
-    await assertCustomerInstallationBound(installationId);
-  }
   const minRemainingMs = opts.minRemainingMs ?? TOKEN_SAFETY_MARGIN_MS;
   const { permissions, repositories, signal } = opts;
+  if (kind === "customer") {
+    if (signal?.aborted) {
+      throw signal.reason instanceof Error
+        ? signal.reason
+        : new DOMException("Aborted", "AbortError");
+    }
+    if (signal) {
+      const boundPromise = assertCustomerInstallationBound(installationId);
+      // Avoid unhandled rejection if the caller signal aborts first; the
+      // shared binding lookup completes cleanly in the background for other waiters.
+      boundPromise.catch(() => {});
+      let onAbort: (() => void) | undefined;
+      try {
+        await Promise.race([
+          boundPromise,
+          new Promise<never>((_, reject) => {
+            onAbort = () =>
+              reject(
+                signal.reason instanceof Error
+                  ? signal.reason
+                  : new DOMException("Aborted", "AbortError"),
+              );
+            signal.addEventListener("abort", onAbort, { once: true });
+          }),
+        ]);
+      } finally {
+        if (onAbort) signal.removeEventListener("abort", onAbort);
+      }
+    } else {
+      await assertCustomerInstallationBound(installationId);
+    }
+  }
   const cacheKey = `${kind}:${installationTokenCacheKey(
     installationId,
     permissions,

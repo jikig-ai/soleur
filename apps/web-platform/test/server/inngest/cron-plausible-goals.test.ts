@@ -18,6 +18,7 @@ import {
   cronPlausibleGoals,
   CANONICAL_GOALS,
 } from "@/server/inngest/functions/cron-plausible-goals";
+import { CONNECT_FUNNEL_GOALS } from "@/lib/connect-funnel";
 
 // =============================================================================
 // Registration smoke test
@@ -98,10 +99,9 @@ describe("CANONICAL_GOALS", () => {
     expect(eventNames).toContain("Hero Apply Click");
     expect(eventNames).toContain("Apply Form Start");
     expect(eventNames).toContain("Apply Form Submit");
-    expect(eventNames).toContain("connect.funnel.apply");
-    expect(eventNames).toContain("connect.funnel.install");
-    expect(eventNames).toContain("connect.funnel.refusal");
-    expect(eventNames).toContain("connect.funnel.abandonment");
+    for (const funnelGoal of CONNECT_FUNNEL_GOALS) {
+      expect(eventNames).toContain(funnelGoal);
+    }
   });
 
   it("contains the expected page goals", () => {

@@ -14,6 +14,7 @@
 //   I6 — N/A; this function emits no Inngest events.
 
 import { inngest } from "@/server/inngest/client";
+import { CONNECT_FUNNEL_GOALS } from "@/lib/connect-funnel";
 import { reportSilentFallback } from "@/server/observability";
 import {
   postSentryHeartbeat,
@@ -60,11 +61,9 @@ export const CANONICAL_GOALS: readonly PlausibleGoal[] = [
   { goal_type: "page", value: "/apply/received/" },
   { goal_type: "page", value: "/apply/not-a-fit/" },
   { goal_type: "page", value: "/apply/error/" },
-  // Repo-connect funnel (#14425) — prop-free goals emitted via /api/analytics/track.
-  { goal_type: "event", value: "connect.funnel.apply" },
-  { goal_type: "event", value: "connect.funnel.install" },
-  { goal_type: "event", value: "connect.funnel.refusal" },
-  { goal_type: "event", value: "connect.funnel.abandonment" },
+  // Repo-connect funnel (#14425) — prop-free goals emitted via /api/analytics/track
+  // (connect.funnel.apply, connect.funnel.install, connect.funnel.refusal, connect.funnel.abandonment).
+  ...CONNECT_FUNNEL_GOALS.map((value) => ({ goal_type: "event" as const, value })),
 ] as const;
 
 // =============================================================================

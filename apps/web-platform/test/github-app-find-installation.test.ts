@@ -328,6 +328,8 @@ describe("findInstallationForLogin — customer binding filter", () => {
 });
 
 describe("checkCustomerPreRedirectEligibility & paginated listAppInstallations", () => {
+  const ORIGINAL_BINDINGS = process.env.CUSTOMER_GITHUB_APP_BINDINGS;
+
   beforeEach(() => {
     _resetTokenCacheForTesting();
     _resetCustomerBindingStateForTesting();
@@ -340,6 +342,11 @@ describe("checkCustomerPreRedirectEligibility & paginated listAppInstallations",
   afterEach(() => {
     _resetTokenCacheForTesting();
     _resetCustomerBindingStateForTesting();
+    if (ORIGINAL_BINDINGS === undefined) {
+      delete process.env.CUSTOMER_GITHUB_APP_BINDINGS;
+    } else {
+      process.env.CUSTOMER_GITHUB_APP_BINDINGS = ORIGINAL_BINDINGS;
+    }
     vi.restoreAllMocks();
   });
 
@@ -350,7 +357,15 @@ describe("checkCustomerPreRedirectEligibility & paginated listAppInstallations",
     expect(mockFetch).not.toHaveBeenCalled();
   });
 
-  test("follows Link rel=next pagination across pages and returns eligible for org member", async () => {
+  test("returns config_degraded when Gate-A binding env is malformed without calling GitHub", async () => {
+    process.env.CUSTOMER_GITHUB_APP_BINDINGS = "{malformed";
+    await expect(
+      checkCustomerPreRedirectEligibility("customer", "valid-login"),
+    ).resolves.toEqual({ status: "indeterminate", reason: "config_degraded" });
+    expect(mockFetch).not.toHaveBeenCalled();
+  });
+
+  test("follows Link rel=next pagination across pages and returns eligible for org member with least-privilege members:read token", async () => {
     mockFetch
       .mockResolvedValueOnce({
         ok: true,
@@ -382,7 +397,6 @@ describe("checkCustomerPreRedirectEligibility & paginated listAppInstallations",
           },
         ],
       })
-      // assertCustomerInstallationBound lookup for installation 5002
       .mockResolvedValueOnce({
         ok: true,
         status: 200,
@@ -396,7 +410,6 @@ describe("checkCustomerPreRedirectEligibility & paginated listAppInstallations",
           suspended_at: null,
         }),
       })
-      // generateInstallationToken
       .mockResolvedValueOnce({
         ok: true,
         status: 200,
@@ -407,7 +420,6 @@ describe("checkCustomerPreRedirectEligibility & paginated listAppInstallations",
           expires_at: new Date(Date.now() + 3600000).toISOString(),
         }),
       })
-      // probeOrgMembership -> 204
       .mockResolvedValueOnce({ status: 204 });
 
     await expect(
@@ -417,6 +429,13 @@ describe("checkCustomerPreRedirectEligibility & paginated listAppInstallations",
       "https://api.github.com/app/installations?per_page=100&page=2",
     );
     expect((mockFetch.mock.calls[0][1] as RequestInit).redirect).toBe("manual");
+    const tokenCall = mockFetch.mock.calls.find(([u]) =>
+      String(u).endsWith("/access_tokens"),
+    );
+    expect(tokenCall).toBeDefined();
+    expect(JSON.parse(String((tokenCall![1] as RequestInit).body))).toEqual({
+      permissions: { members: "read" },
+    });
   });
 
   test("stops pagination early on page 1 once every allowed account is covered", async () => {
@@ -496,6 +515,196 @@ describe("checkCustomerPreRedirectEligibility & paginated listAppInstallations",
     ).resolves.toEqual({ status: "not_eligible" });
   });
 
+  test("treats a suspended allowed-account installation as uninstalled_allowed_account (fail-open, not not_eligible)", async () => {
+    mockFetch.mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      headers: new Headers(),
+      json: async () => [
+        {
+          id: 5025,
+          account: {
+            id: DOGFOOD_ACCOUNT_IDS[0],
+            login: "bound-org",
+            type: "Organization",
+          },
+          suspended_at: "2026-12-20T00:00:00Z",
+        },
+      ],
+    });
+
+    await expect(
+      checkCustomerPreRedirectEligibility("customer", "stranger-login"),
+    ).resolves.toEqual({
+      status: "indeterminate",
+      reason: "uninstalled_allowed_account",
+    });
+  });
+
+  test("returns membership_probe_failed when an org token mint fails or caller signal is aborted", async () => {
+    const controller = new AbortController();
+    controller.abort();
+    mockFetch.mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      headers: new Headers(),
+      json: async () => [
+        {
+          id: 5026,
+          account: {
+            id: DOGFOOD_ACCOUNT_IDS[0],
+            login: "bound-org",
+            type: "Organization",
+          },
+          suspended_at: null,
+        },
+      ],
+    });
+    // Pre-aborted signal aborts during listAppInstallations
+    await expect(
+      checkCustomerPreRedirectEligibility("customer", "member-a", controller.signal),
+    ).resolves.toEqual({
+      status: "indeterminate",
+      reason: "installations_fetch_failed",
+    });
+
+    // Token mint failure during org probe -> membership_probe_failed
+    mockFetch.mockReset();
+    mockFetch
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        headers: new Headers(),
+        json: async () => [
+          {
+            id: 5027,
+            account: {
+              id: DOGFOOD_ACCOUNT_IDS[0],
+              login: "bound-org",
+              type: "Organization",
+            },
+            suspended_at: null,
+          },
+        ],
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        json: async () => ({
+          id: 5027,
+          account: {
+            id: DOGFOOD_ACCOUNT_IDS[0],
+            login: "bound-org",
+            type: "Organization",
+          },
+          suspended_at: null,
+        }),
+      })
+      .mockResolvedValueOnce({
+        ok: false,
+        status: 500,
+        text: async () => "boom",
+      });
+    await expect(
+      checkCustomerPreRedirectEligibility("customer", "member-a"),
+    ).resolves.toEqual({
+      status: "indeterminate",
+      reason: "membership_probe_failed",
+    });
+  });
+
+  test("eligible beats indeterminate when one bound org confirms membership and another fails", async () => {
+    const prevBindings = process.env.CUSTOMER_GITHUB_APP_BINDINGS;
+    try {
+      process.env.CUSTOMER_GITHUB_APP_BINDINGS = JSON.stringify({
+        "DPA-2026-001": { account_id: 770001 },
+      });
+      vi.resetModules();
+      vi.doMock("../server/github/gate-a-binding-records.json", () => ({
+        default: ["DPA-2026-001"],
+      }));
+      vi.doMock("@/server/github/gate-a-binding-records.json", () => ({
+        default: ["DPA-2026-001"],
+      }));
+      const { checkCustomerPreRedirectEligibility: checkMod } = await import(
+        "../server/github-app"
+      );
+
+      mockFetch.mockImplementation(async (url: string) => {
+        if (url.includes("/app/installations?per_page=100")) {
+          return {
+            ok: true,
+            status: 200,
+            headers: new Headers(),
+            json: async () => [
+              {
+                id: 5041,
+                account: { id: DOGFOOD_ACCOUNT_IDS[0], login: "org-fail", type: "Organization" },
+                suspended_at: null,
+              },
+              {
+                id: 5042,
+                account: { id: 770001, login: "org-ok", type: "Organization" },
+                suspended_at: null,
+              },
+            ],
+          };
+        }
+        if (url.endsWith("/app/installations/5041")) {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              id: 5041,
+              account: { id: DOGFOOD_ACCOUNT_IDS[0], login: "org-fail", type: "Organization" },
+              suspended_at: null,
+            }),
+          };
+        }
+        if (url.endsWith("/app/installations/5041/access_tokens")) {
+          return { ok: false, status: 500, text: async () => "err" };
+        }
+        if (url.endsWith("/app/installations/5042")) {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              id: 5042,
+              account: { id: 770001, login: "org-ok", type: "Organization" },
+              suspended_at: null,
+            }),
+          };
+        }
+        if (url.endsWith("/app/installations/5042/access_tokens")) {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              ...loadGithubFixture<{ token: string; expires_at: string }>(
+                "installation-access-token",
+              ),
+              expires_at: new Date(Date.now() + 3600000).toISOString(),
+            }),
+          };
+        }
+        if (url.includes("/orgs/org-ok/members/member-ok")) {
+          return { status: 204 };
+        }
+        return { ok: false, status: 404, text: async () => "" };
+      });
+
+      await expect(checkMod("customer", "member-ok")).resolves.toEqual({
+        status: "eligible",
+      });
+    } finally {
+      vi.doUnmock("../server/github/gate-a-binding-records.json");
+      vi.doUnmock("@/server/github/gate-a-binding-records.json");
+      vi.resetModules();
+      if (prevBindings === undefined) delete process.env.CUSTOMER_GITHUB_APP_BINDINGS;
+      else process.env.CUSTOMER_GITHUB_APP_BINDINGS = prevBindings;
+    }
+  });
+
   test("fails open with uninstalled_allowed_account when an allowed Gate-A account has no active installation", async () => {
     const prevBindings = process.env.CUSTOMER_GITHUB_APP_BINDINGS;
     try {
@@ -571,69 +780,86 @@ describe("checkCustomerPreRedirectEligibility & paginated listAppInstallations",
     }
   });
 
-  test("degrades on 3xx redirect, cycle, non-api.github.com link, wrong pathname, or >10-page truncation", async () => {
-    // 3xx redirect
-    mockFetch.mockResolvedValueOnce({ ok: false, status: 302 });
+  test.each([
+    [
+      "3xx redirect",
+      { ok: false, status: 302, body: { cancel: vi.fn().mockResolvedValue(undefined) } },
+    ],
+    [
+      "cycle in Link header",
+      {
+        ok: true,
+        status: 200,
+        headers: new Headers({
+          link: '<https://API.GITHUB.COM:443/app/installations?per_page=100>; rel="next"',
+        }),
+        json: async () => [],
+      },
+    ],
+    [
+      "wrong pathname in Link header",
+      {
+        ok: true,
+        status: 200,
+        headers: new Headers({
+          link: '<https://api.github.com/users/other?page=2>; rel="next"',
+        }),
+        json: async () => [],
+      },
+    ],
+    [
+      "non-api.github.com host in Link header",
+      {
+        ok: true,
+        status: 200,
+        headers: new Headers({
+          link: '<https://evil.example.com/app/installations?page=2>; rel="next"',
+        }),
+        json: async () => [],
+      },
+    ],
+    [
+      "userinfo or port in Link header",
+      {
+        ok: true,
+        status: 200,
+        headers: new Headers({
+          link: '<https://user@api.github.com:8443/app/installations?page=2>; rel="next"',
+        }),
+        json: async () => [],
+      },
+    ],
+    [
+      "malformed null element in page JSON",
+      {
+        ok: true,
+        status: 200,
+        headers: new Headers(),
+        json: async () => [null],
+      },
+    ],
+    [
+      "non-string account.login in page JSON",
+      {
+        ok: true,
+        status: 200,
+        headers: new Headers(),
+        json: async () => [
+          { id: 5099, account: { id: DOGFOOD_ACCOUNT_IDS[0], login: 12345, type: "User" } },
+        ],
+      },
+    ],
+  ])("degrades with installations_fetch_failed on %s", async (_label, response) => {
+    mockFetch.mockResolvedValueOnce(response);
     await expect(
       checkCustomerPreRedirectEligibility("customer", "user-a"),
     ).resolves.toEqual({
       status: "indeterminate",
       reason: "installations_fetch_failed",
     });
+  });
 
-    // Cycle in Link header
-    mockFetch.mockReset();
-    mockFetch.mockResolvedValueOnce({
-      ok: true,
-      status: 200,
-      headers: new Headers({
-        link: '<https://api.github.com/app/installations?per_page=100>; rel="next"',
-      }),
-      json: async () => [],
-    });
-    await expect(
-      checkCustomerPreRedirectEligibility("customer", "user-a"),
-    ).resolves.toEqual({
-      status: "indeterminate",
-      reason: "installations_fetch_failed",
-    });
-
-    // Wrong pathname in Link header (must degrade rather than follow or treat as last page)
-    mockFetch.mockReset();
-    mockFetch.mockResolvedValueOnce({
-      ok: true,
-      status: 200,
-      headers: new Headers({
-        link: '<https://api.github.com/users/other?page=2>; rel="next"',
-      }),
-      json: async () => [],
-    });
-    await expect(
-      checkCustomerPreRedirectEligibility("customer", "user-a"),
-    ).resolves.toEqual({
-      status: "indeterminate",
-      reason: "installations_fetch_failed",
-    });
-
-    // Non-api.github.com host in Link header
-    mockFetch.mockReset();
-    mockFetch.mockResolvedValueOnce({
-      ok: true,
-      status: 200,
-      headers: new Headers({
-        link: '<https://evil.example.com/app/installations?page=2>; rel="next"',
-      }),
-      json: async () => [],
-    });
-    await expect(
-      checkCustomerPreRedirectEligibility("customer", "user-a"),
-    ).resolves.toEqual({
-      status: "indeterminate",
-      reason: "installations_fetch_failed",
-    });
-
-    // Truncation after 10 pages
-    mockFetch.mockReset();
+  test("returns installations_truncated after 10 pagination pages", async () => {
     for (let page = 1; page <= 10; page += 1) {
       mockFetch.mockResolvedValueOnce({
         ok: true,
@@ -658,7 +884,6 @@ describe("checkCustomerPreRedirectEligibility & paginated listAppInstallations",
       .spyOn(observability, "reportSilentFallback")
       .mockImplementation(() => {});
 
-    // Missing customer creds (even while ops creds are set)
     delete process.env.CUSTOMER_GITHUB_APP_ID;
     await expect(
       checkCustomerPreRedirectEligibility("customer", "user-a"),
@@ -668,7 +893,6 @@ describe("checkCustomerPreRedirectEligibility & paginated listAppInstallations",
     });
     expect(mockFetch).not.toHaveBeenCalled();
 
-    // Malformed customer PEM (non-AppCredentialsMissingError -> mirrored via reportSilentFallback with plain object)
     spyReport.mockClear();
     process.env.CUSTOMER_GITHUB_APP_ID = "12346";
     process.env.CUSTOMER_GITHUB_APP_PRIVATE_KEY = "not-a-valid-pem";

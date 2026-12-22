@@ -75,6 +75,7 @@ import { POST } from "@/app/api/repo/eligibility/route";
 import {
   CONNECT_NOT_ELIGIBLE_CODE,
   GITHUB_IDENTITY_REQUIRED_CODE,
+  WORKSPACE_OWNER_REQUIRED_CODE,
 } from "@/lib/repo-connect-codes";
 import { _resetRepoBindRateLimitsForTesting } from "@/server/repo-bind-rate-limit";
 
@@ -147,12 +148,29 @@ describe("POST /api/repo/eligibility", () => {
     expect(sixth.headers.get("retry-after")).toBe("60");
   });
 
-  it("returns 403 without connect_not_eligible for non-owner team workspace members", async () => {
+  it("returns 200 { eligible: true } and logs bound outcome on happy-path eligible caller", async () => {
+    const res = await POST(makeRequest());
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as Record<string, unknown>;
+    expect(body).toEqual({ eligible: true });
+    expect("indeterminate" in body).toBe(false);
+
+    const logs = getEligibilityWarnLogs();
+    expect(logs).toHaveLength(1);
+    expect(Object.keys(logs[0][0]).sort()).toEqual(["event", "outcome", "reason"]);
+    expect(logs[0][0]).toEqual({
+      event: "connect_eligibility_check",
+      outcome: "eligible",
+      reason: "bound",
+    });
+  });
+
+  it("returns 403 workspace_owner_required (without connect_not_eligible) for non-owner team workspace members", async () => {
     mockRpc.mockResolvedValue({ data: false, error: null });
     const res = await POST(makeRequest());
     expect(res.status).toBe(403);
     const body = (await res.json()) as Record<string, unknown>;
-    expect(body.code).toBeUndefined();
+    expect(body.code).toBe(WORKSPACE_OWNER_REQUIRED_CODE);
     expect(body.error).toBe("Only the workspace owner can connect a repository.");
     expect(mockCreateServiceClient).not.toHaveBeenCalled();
 
@@ -166,13 +184,32 @@ describe("POST /api/repo/eligibility", () => {
     });
   });
 
-  it("mirrors is_workspace_owner RPC error to Sentry with workspaceIdHash and fails open with 200 { eligible: true }", async () => {
+  it("fails open with 200 { eligible: true } and workspace_check_failed log when resolveActiveWorkspace fails", async () => {
+    mockResolveActiveWorkspace.mockResolvedValue({ ok: false });
+
+    const res = await POST(makeRequest());
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as Record<string, unknown>;
+    expect(body).toEqual({ eligible: true });
+    expect("indeterminate" in body).toBe(false);
+
+    const logs = getEligibilityWarnLogs();
+    expect(logs).toHaveLength(1);
+    expect(logs[0][0]).toEqual({
+      event: "connect_eligibility_check",
+      outcome: "indeterminate",
+      reason: "workspace_check_failed",
+    });
+  });
+
+  it("mirrors is_workspace_owner RPC error to Sentry with pg_code error object and workspaceIdHash, failing open with 200 { eligible: true }", async () => {
     const teamWsId = "00000000-0000-4000-8000-000000000099";
+    const pgError = { code: "42501", message: "permission denied" };
     mockResolveActiveWorkspace.mockResolvedValue({
       ok: true,
       workspaceId: teamWsId,
     });
-    mockRpc.mockResolvedValue({ data: null, error: { message: "db error" } });
+    mockRpc.mockResolvedValue({ data: null, error: pgError });
 
     const res = await POST(makeRequest());
     expect(res.status).toBe(200);
@@ -181,7 +218,7 @@ describe("POST /api/repo/eligibility", () => {
     expect("indeterminate" in body).toBe(false);
 
     expect(mockReportSilentFallback).toHaveBeenCalledWith(
-      null,
+      pgError,
       expect.objectContaining({
         feature: "repo-eligibility",
         op: "is-workspace-owner",
@@ -196,6 +233,33 @@ describe("POST /api/repo/eligibility", () => {
     ).extra;
     expect("workspaceId" in extraArg).toBe(false);
     expect(JSON.stringify(mockReportSilentFallback.mock.calls)).not.toContain(teamWsId);
+
+    const logs = getEligibilityWarnLogs();
+    expect(logs).toHaveLength(1);
+    expect(logs[0][0]).toEqual({
+      event: "connect_eligibility_check",
+      outcome: "indeterminate",
+      reason: "workspace_check_failed",
+    });
+  });
+
+  it("fails open with 200 { eligible: true } and unexpected_error log when Supabase throws", async () => {
+    mockCreateClient.mockRejectedValue(new Error("boom"));
+
+    const res = await POST(makeRequest());
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ eligible: true });
+    expect(mockReportSilentFallback).toHaveBeenCalledWith(
+      expect.objectContaining({ name: "Error", message: "boom" }),
+      expect.objectContaining({ feature: "repo-eligibility", op: "unexpected-error" }),
+    );
+    const logs = getEligibilityWarnLogs();
+    expect(logs).toHaveLength(1);
+    expect(logs[0][0]).toEqual({
+      event: "connect_eligibility_check",
+      outcome: "indeterminate",
+      reason: "unexpected_error",
+    });
   });
 
   it("returns 403 github_identity_required when caller has no GitHub login", async () => {

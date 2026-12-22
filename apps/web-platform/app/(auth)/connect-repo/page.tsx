@@ -6,7 +6,13 @@ import {
   INSTALLATION_NOT_BOUND_CODE,
   QUIET_WINDOW_CODE,
   REPO_ACCESS_DENIED_CODE,
+  WORKSPACE_OWNER_REQUIRED_CODE,
+  isAccountIneligibleCode,
 } from "@/lib/repo-connect-codes";
+import {
+  connectFunnelGoal,
+  type ConnectFunnelStage,
+} from "@/lib/connect-funnel";
 import { useState, useEffect, useRef, useCallback } from "react";
 import { useSearchParams } from "next/navigation";
 
@@ -44,8 +50,6 @@ type State =
   | "failed"
   | "interrupted";
 
-type ConnectFunnelStage = "apply" | "install" | "refusal" | "abandonment";
-
 type PreRedirectDecision =
   | "allow"
   | "refused"
@@ -56,9 +60,9 @@ type PreRedirectDecision =
 // Constants
 // ---------------------------------------------------------------------------
 const DEFAULT_GITHUB_APP_SLUG = "soleur-customer";
+// Paired with `PRE_REDIRECT_ELIGIBILITY_DEADLINE_MS` (5_000 ms) in
+// `server/repo-connect-responses.ts` so the server finishes before client abort.
 const CLIENT_ELIGIBILITY_TIMEOUT_MS = 6_000;
-const NON_OWNER_ERROR_MESSAGE =
-  "Only the workspace owner can connect a repository.";
 
 // Create-route codes that keep their own FailedState copy. Every other create
 // failure shows the create-flow escape hatch (CREATE_FAILED_ERROR_CODE).
@@ -141,7 +145,16 @@ export default function ConnectRepoPage() {
   const emitConnectFunnel = useCallback((stage: ConnectFunnelStage): void => {
     if (emittedFunnelStagesRef.current.has(stage)) return;
     emittedFunnelStagesRef.current.add(stage);
-    void track(`connect.funnel.${stage}`);
+    void track(connectFunnelGoal(stage));
+  }, []);
+
+  const isAbandonmentExempt = useCallback((): boolean => {
+    return (
+      emittedFunnelStagesRef.current.has("refusal") ||
+      emittedFunnelStagesRef.current.has("apply") ||
+      stateRef.current === "ready" ||
+      stateRef.current === "setting_up"
+    );
   }, []);
 
   const persistReturnTo = useCallback((): void => {
@@ -174,10 +187,7 @@ export default function ConnectRepoPage() {
   const showInstallationNotBound = useCallback(
     (code: string = INSTALLATION_NOT_BOUND_CODE): void => {
       clearPendingCreateFlow();
-      if (
-        code === INSTALLATION_NOT_BOUND_CODE ||
-        code === CONNECT_NOT_ELIGIBLE_CODE
-      ) {
+      if (isAccountIneligibleCode(code)) {
         emitConnectFunnel("refusal");
       }
       // Server messages stay in logs; the client constant owns the displayed copy.
@@ -195,12 +205,20 @@ export default function ConnectRepoPage() {
         method: "POST",
         signal: AbortSignal.timeout(CLIENT_ELIGIBILITY_TIMEOUT_MS),
       });
-      const data = await res.json().catch(() => null);
+      const rawData: unknown = await res.json().catch(() => null);
+      const data =
+        rawData !== null && typeof rawData === "object" && !Array.isArray(rawData)
+          ? (rawData as Record<string, unknown>)
+          : null;
       if (res.status === 403) {
         if (data?.code === GITHUB_IDENTITY_REQUIRED_CODE) {
           return "github_resolve";
         }
-        return "non_owner";
+        if (data?.code === WORKSPACE_OWNER_REQUIRED_CODE) {
+          return "non_owner";
+        }
+        // Fail open on untyped 403s (e.g. CSRF/proxy) instead of falsely blaming workspace role.
+        return "allow";
       }
       if (!res.ok) return "allow";
       if (data?.eligible === false && data?.code === CONNECT_NOT_ELIGIBLE_CODE) {
@@ -214,12 +232,22 @@ export default function ConnectRepoPage() {
   }, []);
 
   const applyPreRedirectDecision = useCallback(
-    (decision: PreRedirectDecision): boolean => {
+    (
+      decision: PreRedirectDecision,
+      refusalCode: string = CONNECT_NOT_ELIGIBLE_CODE,
+    ): boolean => {
+      // Guard against late eligibility responses landing after Skip/pagehide.
+      if (
+        suppressAbandonmentRef.current ||
+        emittedFunnelStagesRef.current.has("abandonment")
+      ) {
+        return false;
+      }
       switch (decision) {
         case "allow":
           return true;
         case "refused":
-          showInstallationNotBound(CONNECT_NOT_ELIGIBLE_CODE);
+          showInstallationNotBound(refusalCode);
           return false;
         case "github_resolve":
           clearCreateIntent();
@@ -227,8 +255,9 @@ export default function ConnectRepoPage() {
           return false;
         case "non_owner":
           clearPendingCreateFlow();
-          setSetupError(NON_OWNER_ERROR_MESSAGE);
-          setSetupErrorCode(null);
+          suppressAbandonmentRef.current = true;
+          setSetupError(null);
+          setSetupErrorCode(WORKSPACE_OWNER_REQUIRED_CODE);
           setExistingWorkspaceId(null);
           setState("failed");
           return false;
@@ -444,26 +473,14 @@ export default function ConnectRepoPage() {
   // Funnel abandonment on pagehide + bfcache pageshow suppression reset (CTO T4).
   useEffect(() => {
     function handlePageHide() {
-      if (
-        suppressAbandonmentRef.current ||
-        emittedFunnelStagesRef.current.has("refusal") ||
-        emittedFunnelStagesRef.current.has("apply") ||
-        stateRef.current === "ready" ||
-        stateRef.current === "setting_up"
-      ) {
+      if (suppressAbandonmentRef.current || isAbandonmentExempt()) {
         return;
       }
       emitConnectFunnel("abandonment");
     }
 
     function handlePageShow(event: PageTransitionEvent) {
-      if (
-        event.persisted &&
-        !emittedFunnelStagesRef.current.has("refusal") &&
-        !emittedFunnelStagesRef.current.has("apply") &&
-        stateRef.current !== "ready" &&
-        stateRef.current !== "setting_up"
-      ) {
+      if (event.persisted && !isAbandonmentExempt()) {
         suppressAbandonmentRef.current = false;
       }
     }
@@ -474,7 +491,7 @@ export default function ConnectRepoPage() {
       window.removeEventListener("pagehide", handlePageHide);
       window.removeEventListener("pageshow", handlePageShow);
     };
-  }, [emitConnectFunnel]);
+  }, [emitConnectFunnel, isAbandonmentExempt]);
 
   // ---------------------------------------------------------------------------
   // Fetch repos
@@ -661,7 +678,7 @@ export default function ConnectRepoPage() {
   // Handlers
   // ---------------------------------------------------------------------------
   async function handleConnectExisting() {
-    if (loadingRef.current) return;
+    if (loadingRef.current || navPending) return;
     loadingRef.current = true;
     setReposLoading(true);
     try {
@@ -761,12 +778,7 @@ export default function ConnectRepoPage() {
   const navPending = hardNav.pending;
 
   function handleSkip() {
-    if (
-      !emittedFunnelStagesRef.current.has("refusal") &&
-      !emittedFunnelStagesRef.current.has("apply") &&
-      stateRef.current !== "ready" &&
-      stateRef.current !== "setting_up"
-    ) {
+    if (!suppressAbandonmentRef.current && !isAbandonmentExempt()) {
       emitConnectFunnel("abandonment");
     }
     suppressAbandonmentRef.current = true;
@@ -778,6 +790,13 @@ export default function ConnectRepoPage() {
     // GAP E (ADR-067 staleTimes): terminal entry into /dashboard (or a
     // safeReturnTo-sanitized invite target) — hard-nav to wipe the Router Cache.
     hardNav.run(returnPath);
+  }
+
+  function redirectToGitHubInstall() {
+    emitConnectFunnel("install");
+    suppressAbandonmentRef.current = true;
+    persistReturnTo();
+    hardNav.run(`https://github.com/apps/${appSlug}/installations/new`);
   }
 
   async function handleCreateSubmit(name: string, isPrivate: boolean) {
@@ -855,17 +874,14 @@ export default function ConnectRepoPage() {
             return;
           }
         }
-        const decision = await runPreRedirectEligibility();
-        if (!applyPreRedirectDecision(decision)) return;
-        setPendingCreate({ name, isPrivate });
-        setState("github_redirect");
+        // Fall through to pre-redirect eligibility check below
+      } else {
+        // Other errors → show failed state with the create-flow escape hatch
+        setSetupError(errorData?.error ?? "Failed to create repository");
+        setSetupErrorCode(passThroughCreateCode(errorData?.code));
+        setState("failed");
         return;
       }
-      // Other errors → show failed state with the create-flow escape hatch
-      setSetupError(errorData?.error ?? "Failed to create repository");
-      setSetupErrorCode(passThroughCreateCode(errorData?.code));
-      setState("failed");
-      return;
     } catch {
       // Network error — fall back to pre-redirect eligibility check
     }
@@ -888,10 +904,7 @@ export default function ConnectRepoPage() {
         // sessionStorage unavailable — proceed anyway
       }
     }
-    emitConnectFunnel("install");
-    suppressAbandonmentRef.current = true;
-    persistReturnTo();
-    hardNav.run(`https://github.com/apps/${appSlug}/installations/new`);
+    redirectToGitHubInstall();
   }
 
   function handleGitHubRedirectBack() {
@@ -908,18 +921,13 @@ export default function ConnectRepoPage() {
   }
 
   function handleUpdateAccess() {
-    emitConnectFunnel("install");
-    suppressAbandonmentRef.current = true;
-    persistReturnTo();
-    hardNav.run(`https://github.com/apps/${appSlug}/installations/new`);
+    redirectToGitHubInstall();
   }
 
   function handleRetry() {
     // Back to the choice screen: a finished or refused create flow must not
-    // keep suppressing auto-detect.
-    try {
-      sessionStorage.removeItem("soleur_create_flow");
-    } catch { /* sessionStorage unavailable */ }
+    // keep suppressing auto-detect or resurrect stale create intent.
+    clearCreateIntent();
     setSetupError(null);
     setSetupErrorCode(null);
     setExistingWorkspaceId(null);
@@ -937,17 +945,15 @@ export default function ConnectRepoPage() {
       eligibilityInFlightRef.current = false;
       setEligibilityPending(false);
     }
-    if (!applyPreRedirectDecision(decision)) return;
-    emitConnectFunnel("install");
-    suppressAbandonmentRef.current = true;
-    persistReturnTo();
-    hardNav.run(`https://github.com/apps/${appSlug}/installations/new`);
+    const refusalCode = searchParams.get("installation_id")
+      ? INSTALLATION_NOT_BOUND_CODE
+      : CONNECT_NOT_ELIGIBLE_CODE;
+    if (!applyPreRedirectDecision(decision, refusalCode)) return;
+    redirectToGitHubInstall();
   }
 
   function handleStartOver() {
-    try {
-      sessionStorage.removeItem("soleur_create_flow");
-    } catch { /* sessionStorage unavailable */ }
+    clearCreateIntent();
     setPendingCreate(null);
     setState("choose");
   }
@@ -993,6 +999,7 @@ export default function ConnectRepoPage() {
               onConnectExisting={handleConnectExisting}
               onSkip={handleSkip}
               navPending={navPending}
+              connecting={reposLoading}
             />
           </>
         )}

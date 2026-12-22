@@ -7,11 +7,14 @@ tags: [plausible, goals, analytics-registry]
 # Plausible Goals Registry
 
 Canonical list of conversion goals provisioned in Plausible Analytics for
-`soleur.ai`. Every goal here is upserted by
-`scripts/provision-plausible-goals.sh` (PUT `/api/v1/sites/goals`, idempotent).
+`soleur.ai`. Goals are provisioned monthly by
+`apps/web-platform/server/inngest/functions/cron-plausible-goals.ts` and kept
+in parity with `scripts/provision-plausible-goals.sh` (PUT `/api/v1/sites/goals`,
+idempotent, verified by `cron-plausible-goals.test.ts`).
 
-Provisioning runs in CI via the script; manual dashboard edits will drift on
-the next CI run, so add/remove goals via the script, not the UI.
+Manual dashboard edits will drift on the next scheduled sync, so add/remove
+goals via `cron-plausible-goals.ts` + `scripts/provision-plausible-goals.sh`,
+not the UI.
 
 ## Goals
 
@@ -25,6 +28,12 @@ the next CI run, so add/remove goals via the script, not the UI.
 | `kb.chat.opened`            | event | web-platform — `components/chat/kb-chat-sidebar.tsx` (on first mount w/ ready session) | Did the user open the KB chat sidebar at least once on a given doc?    |
 | `kb.chat.selection_sent`    | event | web-platform — `components/chat/kb-chat-sidebar.tsx` (`onBeforeSend` when content begins with `>`) | Did the user send a quoted passage as the first block of a message?    |
 | `kb.chat.thread_resumed`    | event | web-platform — `components/chat/kb-chat-sidebar.tsx` (on `resumedFrom` WS event) | Was an existing per-doc thread resumed when the sidebar opened?        |
+| `Hero Apply Click`          | event | marketing site — `index.njk` hero CTA                           | Segment B Beta Tester application entry click.                         |
+| `Apply Form Start`          | event | marketing site — `plugins/soleur/docs/js/apply-form.js`         | Segment B Beta Tester application form started.                        |
+| `Apply Form Submit`         | event | marketing site — `plugins/soleur/docs/js/apply-form.js`         | Segment B Beta Tester application form submitted.                      |
+| `/apply/received/`          | page  | marketing site — `POST /api/apply` 303 target                   | Beta Tester application accepted for review.                           |
+| `/apply/not-a-fit/`         | page  | marketing site — `POST /api/apply` 303 target                   | Beta Tester application routed to not-a-fit page.                      |
+| `/apply/error/`             | page  | marketing site — `POST /api/apply` 303 target                   | Beta Tester application error page.                                    |
 | `connect.funnel.apply`      | event | web-platform — `app/(auth)/connect-repo/page.tsx` (via `POST /api/analytics/track`, prop-free) | Did an ineligible user click "Apply as a Beta Tester" on `/connect-repo`? |
 | `connect.funnel.install`    | event | web-platform — `app/(auth)/connect-repo/page.tsx` (via `POST /api/analytics/track`, prop-free) | Did a user proceed to GitHub App installation from `/connect-repo`? |
 | `connect.funnel.refusal`    | event | web-platform — `app/(auth)/connect-repo/page.tsx` (via `POST /api/analytics/track`, prop-free) | Did a user hit an account-level eligibility refusal on `/connect-repo`? |
@@ -32,21 +41,39 @@ the next CI run, so add/remove goals via the script, not the UI.
 
 ## Emit path (web-platform)
 
-1. Client calls `track(goal, props?)` from `lib/analytics-client.ts`.
-2. Request hits `POST /api/analytics/track` (origin-gated, per-IP rate
-   limited at `ANALYTICS_TRACK_RATE_PER_MIN` req/min, defaulting to 120).
-3. Route forwards to `PLAUSIBLE_EVENTS_URL` (defaulting to
-   `https://plausible.io/api/event`) with the site-id from
-   `PLAUSIBLE_SITE_ID`. `user_id` / `userId` are stripped from props
-   before forwarding.
-4. HTTP 402 from Plausible is a graceful 204 skip (free plans reject
-   custom props). Non-JSON bodies are tolerated — the client is fail-soft
-   either way.
+1. Client calls `track(goal, props?)` from `lib/analytics-client.ts` (`keepalive: true`).
+2. Request hits `POST /api/analytics/track` (browser-only allowlisted `Origin`,
+   per-IP rate limited at `ANALYTICS_TRACK_RATE_PER_MIN` req/min, defaulting to 120).
+3. For allowlisted `connect.funnel.*` goals, the route emits a strictly PII-free
+   pino `warn` (level 40) event `{ event: "connect_funnel", stage }` before checking
+   `PLAUSIBLE_SITE_ID`, gated by a `15/min/IP` + `300/min` global warn-log throttle
+   so Vector's `app_container_warn_filter` ships aggregate funnel transitions to
+   Better Stack Logs without SSH.
+4. Route filters `props` through `ALLOWED_PROP_KEYS` (`Set(["path"])` only — all
+   other keys are dropped, and emails/UUIDs/numeric runs in `path` are scrubbed).
+   When no allowlisted props remain, the `props` key is omitted from the Plausible
+   JSON payload so prop-free goals never trigger Plausible Growth HTTP 402.
+5. Route forwards to `PLAUSIBLE_EVENTS_URL` (defaulting to
+   `https://plausible.io/api/event`) with `PLAUSIBLE_SITE_ID`. HTTP 402 from
+   Plausible is a graceful 204 skip; non-JSON bodies are tolerated.
+
+## Better Stack Queryability (Connect Funnel, No SSH)
+
+- Browser connect-funnel stages (2-key JSON `{ event: "connect_funnel", stage }`):
+  `doppler run -p soleur -c prd_terraform -- scripts/betterstack-query.sh --since 24h --grep connect_funnel`
+- Server pre-redirect eligibility checks (3-key JSON `{ event: "connect_eligibility_check", outcome, reason }` from `POST /api/repo/eligibility`):
+  `doppler run -p soleur -c prd_terraform -- scripts/betterstack-query.sh --since 24h --grep connect_eligibility_check`
+- Reconciliation note: `connect_funnel` `stage: "refusal"` counts both pre-redirect
+  (`connect_not_eligible`) and post-install (`installation_not_bound`) account-level
+  refusals, whereas `connect_eligibility_check` `outcome: "not_eligible"` counts
+  pre-redirect checks only.
 
 ## Invariants
 
-- No PII. Props may contain `path` (e.g. `knowledge-base/...`) but never
-  user identifiers or email addresses.
+- No PII. Props may contain only normalized `path` (never user IDs, emails,
+  logins, installation IDs, or repo URLs); connect-funnel goals are prop-free and
+  use strictly in-memory client state (zero cookies/`localStorage`/`sessionStorage`
+  for analytics).
 - Goal names are immutable once provisioned — renaming breaks historical
   funnels. Only append new goals, never rename.
-- The provisioning script is idempotent (PUT upsert). Running twice is safe.
+- Provisioning is idempotent (PUT upsert). Running twice is safe.

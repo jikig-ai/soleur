@@ -36,6 +36,22 @@ export const INSTALLATION_NOT_BOUND_ERROR =
  */
 export const CONNECT_NOT_ELIGIBLE_CODE = "connect_not_eligible" as const;
 
+/**
+ * Returned by `POST /api/repo/eligibility` (`403`) when the authenticated caller
+ * is a non-owner member of the active workspace (distinct from Beta refusal and
+ * CSRF/proxy `403`s).
+ */
+export const WORKSPACE_OWNER_REQUIRED_CODE = "workspace_owner_required" as const;
+
+/** True when `code` represents an account-level Beta Tester eligibility refusal. */
+export function isAccountIneligibleCode(
+  code: string | null | undefined,
+): code is typeof INSTALLATION_NOT_BOUND_CODE | typeof CONNECT_NOT_ELIGIBLE_CODE {
+  return (
+    code === INSTALLATION_NOT_BOUND_CODE || code === CONNECT_NOT_ELIGIBLE_CODE
+  );
+}
+
 export const REPO_CREATE_UNAVAILABLE_CODE = "repo_create_unavailable" as const;
 
 // POST /api/repo/setup and /api/repo/create answer 403 with this `code` when the caller's GitHub account

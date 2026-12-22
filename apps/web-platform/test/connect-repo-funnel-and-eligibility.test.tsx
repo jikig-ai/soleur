@@ -35,6 +35,7 @@ import {
   CONNECT_NOT_ELIGIBLE_CODE,
   GITHUB_IDENTITY_REQUIRED_CODE,
   INSTALLATION_NOT_BOUND_CODE,
+  WORKSPACE_OWNER_REQUIRED_CODE,
 } from "@/lib/repo-connect-codes";
 
 const FRAME_A_HEADLINE = "Repo connection isn't available for your account yet";
@@ -49,6 +50,15 @@ const mockRepo = {
 };
 
 type FetchHandler = (options?: RequestInit) => Promise<Response>;
+
+const originalAssignDescriptor = Object.getOwnPropertyDescriptor(
+  window.location,
+  "assign",
+);
+const originalSearchDescriptor = Object.getOwnPropertyDescriptor(
+  window.location,
+  "search",
+);
 
 let mockFetch: ReturnType<typeof vi.fn>;
 let assignMock: ReturnType<typeof vi.fn>;
@@ -72,7 +82,8 @@ function setupFetchMock(overrides: Record<string, FetchHandler> = {}) {
     "/api/repo/detect-installation": () =>
       jsonResponse({ installed: false, reason: "not_installed" }),
     "/api/repo/eligibility": () => jsonResponse({ eligible: true }),
-    "/api/analytics/track": () => Promise.resolve(new Response(null, { status: 204 })),
+    "/api/analytics/track": () =>
+      Promise.resolve(new Response(null, { status: 204 })),
   };
   const handlers = { ...defaults, ...overrides };
 
@@ -95,20 +106,22 @@ function callsTo(path: string) {
   return mockFetch.mock.calls.filter((call) => call[0] === path);
 }
 
-function emittedFunnelGoals(): string[] {
+function emittedFunnelPayloads(): Array<{ goal: string; props?: unknown }> {
   return callsTo("/api/analytics/track")
-    .map(([, init]) => {
-      const parsed = JSON.parse(String((init as RequestInit)?.body ?? "{}")) as {
+    .map(([, init]) =>
+      JSON.parse(String((init as RequestInit)?.body ?? "{}")) as {
         goal?: string;
         props?: unknown;
-      };
-      // Every connect-funnel goal must be strictly prop-free
-      if (parsed.goal?.startsWith("connect.funnel.")) {
-        expect(parsed.props).toBeUndefined();
-      }
-      return parsed.goal;
-    })
-    .filter((g): g is string => typeof g === "string" && g.startsWith("connect.funnel."));
+      },
+    )
+    .filter(
+      (p): p is { goal: string; props?: unknown } =>
+        typeof p.goal === "string" && p.goal.startsWith("connect.funnel."),
+    );
+}
+
+function emittedFunnelGoals(): string[] {
+  return emittedFunnelPayloads().map((p) => p.goal);
 }
 
 async function renderChoosePage() {
@@ -141,6 +154,12 @@ beforeEach(() => {
 afterEach(() => {
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
+  if (originalAssignDescriptor) {
+    Object.defineProperty(window.location, "assign", originalAssignDescriptor);
+  }
+  if (originalSearchDescriptor) {
+    Object.defineProperty(window.location, "search", originalSearchDescriptor);
+  }
 });
 
 describe("ConnectRepoPage pre-redirect eligibility & funnel telemetry", () => {
@@ -150,7 +169,7 @@ describe("ConnectRepoPage pre-redirect eligibility & funnel telemetry", () => {
     expect(emittedFunnelGoals()).toEqual([]);
   });
 
-  test("pre-redirect refusal renders 2-step Frame A without navigating, emits refusal once, allows apply, and suppresses abandonment", async () => {
+  test("pre-redirect refusal renders 2-step Frame A without navigating, emits prop-free refusal once, allows apply, and suppresses abandonment", async () => {
     const setItemSpy = vi.spyOn(Storage.prototype, "setItem");
     setupFetchMock({
       "/api/repo/eligibility": () =>
@@ -164,21 +183,23 @@ describe("ConnectRepoPage pre-redirect eligibility & funnel telemetry", () => {
       await screen.findByRole("heading", { name: FRAME_A_HEADLINE }),
     ).toBeInTheDocument();
     expect(document.body.textContent ?? "").not.toMatch(/keep the app installed/i);
-    expect(screen.queryByRole("link", { name: "remove the app" })).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("link", { name: "remove the app" }),
+    ).not.toBeInTheDocument();
     expect(assignMock).not.toHaveBeenCalled();
-    expect(emittedFunnelGoals()).toEqual(["connect.funnel.refusal"]);
+    expect(emittedFunnelPayloads()).toEqual([{ goal: "connect.funnel.refusal" }]);
 
-    // Clicking Apply emits apply once
     const applyLink = screen.getByRole("link", { name: "Apply as a Beta Tester" });
     fireEvent.click(applyLink);
     fireEvent.click(applyLink);
-    expect(emittedFunnelGoals()).toEqual([
-      "connect.funnel.refusal",
-      "connect.funnel.apply",
+    expect(emittedFunnelPayloads()).toEqual([
+      { goal: "connect.funnel.refusal" },
+      { goal: "connect.funnel.apply" },
     ]);
 
-    // Clicking Continue to dashboard or firing pagehide after refusal emits ZERO abandonment
-    await userEvent.click(screen.getByRole("button", { name: "Continue to dashboard" }));
+    await userEvent.click(
+      screen.getByRole("button", { name: "Continue to dashboard" }),
+    );
     window.dispatchEvent(new Event("pagehide"));
     expect(emittedFunnelGoals()).toEqual([
       "connect.funnel.refusal",
@@ -186,13 +207,12 @@ describe("ConnectRepoPage pre-redirect eligibility & funnel telemetry", () => {
     ]);
     expect(assignMock).toHaveBeenCalledWith("/dashboard");
 
-    // Zero analytics writes to sessionStorage/localStorage
     for (const [key] of setItemSpy.mock.calls) {
       expect(String(key)).not.toMatch(/funnel|analytics|abandon|refusal/i);
     }
   });
 
-  test("eligible flow proceeds to github_redirect, emits install once, suppresses pagehide abandonment, and resets on bfcache pageshow", async () => {
+  test("eligible flow proceeds to github_redirect, emits install once, suppresses pagehide abandonment, and unlatches + resets on bfcache pageshow", async () => {
     await renderChoosePage();
     await userEvent.click(screen.getByRole("button", { name: "Connect Project" }));
 
@@ -204,16 +224,20 @@ describe("ConnectRepoPage pre-redirect eligibility & funnel telemetry", () => {
     expect(assignMock).toHaveBeenCalledWith(
       "https://github.com/apps/soleur-customer/installations/new",
     );
-    expect(emittedFunnelGoals()).toEqual(["connect.funnel.install"]);
+    expect(emittedFunnelPayloads()).toEqual([{ goal: "connect.funnel.install" }]);
+    expect(continueBtn).toBeDisabled();
 
-    // Intentional forward redirect suppresses abandonment
     window.dispatchEvent(new Event("pagehide"));
     expect(emittedFunnelGoals()).toEqual(["connect.funnel.install"]);
 
-    // User presses Back from GitHub (bfcache restore -> pageshow persisted: true) then leaves
+    // Browser bfcache restore releases hardNav latch and re-arms abandonment tracking
     const persistedEvent = new Event("pageshow");
     Object.defineProperty(persistedEvent, "persisted", { value: true });
-    window.dispatchEvent(persistedEvent);
+    act(() => {
+      window.dispatchEvent(persistedEvent);
+    });
+    expect(continueBtn).not.toBeDisabled();
+
     window.dispatchEvent(new Event("pagehide"));
     expect(emittedFunnelGoals()).toEqual([
       "connect.funnel.install",
@@ -221,16 +245,51 @@ describe("ConnectRepoPage pre-redirect eligibility & funnel telemetry", () => {
     ]);
   });
 
-  test("fails open into github_redirect when /api/repo/eligibility returns 500 or network error", async () => {
+  test("disables Connect Project and Skip this step while eligibility is in flight", async () => {
+    let resolveEligibility!: (res: Response) => void;
     setupFetchMock({
-      "/api/repo/eligibility": () => jsonResponse({ error: "boom" }, 500),
+      "/api/repo/eligibility": () =>
+        new Promise<Response>((resolve) => {
+          resolveEligibility = resolve;
+        }),
     });
+
     await renderChoosePage();
-    await userEvent.click(screen.getByRole("button", { name: "Connect Project" }));
+    const connectBtn = screen.getByRole("button", { name: "Connect Project" });
+    const skipBtn = screen.getByRole("button", { name: /skip this step/i });
+
+    await userEvent.click(connectBtn);
+    await waitFor(() => expect(connectBtn).toBeDisabled());
+    expect(skipBtn).toBeDisabled();
+
+    act(() => {
+      resolveEligibility(
+        new Response(
+          JSON.stringify({ eligible: false, code: CONNECT_NOT_ELIGIBLE_CODE }),
+          { status: 200 },
+        ),
+      );
+    });
     expect(
-      await screen.findByRole("button", { name: "Continue to GitHub" }),
+      await screen.findByRole("heading", { name: FRAME_A_HEADLINE }),
     ).toBeInTheDocument();
   });
+
+  test.each([
+    ["HTTP 500", () => jsonResponse({ error: "boom" }, 500)],
+    ["untyped HTTP 403 (CSRF/WAF)", () => jsonResponse({ error: "Forbidden" }, 403)],
+    ["network rejection", () => Promise.reject(new TypeError("Failed to fetch"))],
+  ])(
+    "fails open into github_redirect when /api/repo/eligibility returns %s",
+    async (_label, handler) => {
+      setupFetchMock({ "/api/repo/eligibility": handler });
+      await renderChoosePage();
+      await userEvent.click(screen.getByRole("button", { name: "Connect Project" }));
+      expect(
+        await screen.findByRole("button", { name: "Continue to GitHub" }),
+      ).toBeInTheDocument();
+    },
+  );
 
   test("clicking Skip on choose emits abandonment once and suppresses duplicate on pagehide", async () => {
     await renderChoosePage();
@@ -240,22 +299,38 @@ describe("ConnectRepoPage pre-redirect eligibility & funnel telemetry", () => {
     expect(assignMock).toHaveBeenCalledWith("/dashboard");
   });
 
-  test("non-owner 403 from eligibility renders static non-refusal copy with zero refusal event and zero redirect", async () => {
+  test("typed workspace_owner_required 403 renders truthful non-owner FailedState with zero refusal, zero abandonment, and zero redirect", async () => {
     setupFetchMock({
       "/api/repo/eligibility": () =>
-        jsonResponse({ error: "server custom message" }, 403),
+        jsonResponse(
+          {
+            error: "Only the workspace owner can connect a repository.",
+            code: WORKSPACE_OWNER_REQUIRED_CODE,
+          },
+          403,
+        ),
     });
 
     await renderChoosePage();
     await userEvent.click(screen.getByRole("button", { name: "Connect Project" }));
 
     expect(
-      await screen.findByRole("heading", { name: "Project Setup Failed" }),
+      await screen.findByRole("heading", {
+        name: "Only the workspace owner can connect a repository",
+      }),
     ).toBeInTheDocument();
     expect(
-      screen.getByText("Only the workspace owner can connect a repository."),
-    ).toBeInTheDocument();
+      screen.queryByRole("button", { name: "GitHub Status Page" }),
+    ).not.toBeInTheDocument();
     expect(assignMock).not.toHaveBeenCalled();
+
+    window.dispatchEvent(new Event("pagehide"));
+    expect(emittedFunnelGoals()).toEqual([]);
+
+    await userEvent.click(
+      screen.getByRole("button", { name: "Continue to dashboard" }),
+    );
+    expect(assignMock).toHaveBeenCalledWith("/dashboard");
     expect(emittedFunnelGoals()).toEqual([]);
   });
 
@@ -280,7 +355,7 @@ describe("ConnectRepoPage pre-redirect eligibility & funnel telemetry", () => {
     expect(emittedFunnelGoals()).toEqual([]);
   });
 
-  test("Resume on GitHub runs eligibility before redirecting and blocks ineligible users without latching hardNav", async () => {
+  test("Resume on GitHub runs eligibility before redirecting, blocks ineligible users with post-install Frame A copy when installation_id is present, and leaves hardNav unlatched", async () => {
     setSearch("?installation_id=456&setup_action=install");
     setupFetchMock({
       "/api/repo/install": () => jsonResponse({ error: "transient" }, 500),
@@ -297,15 +372,73 @@ describe("ConnectRepoPage pre-redirect eligibility & funnel telemetry", () => {
     expect(
       await screen.findByRole("heading", { name: FRAME_A_HEADLINE }),
     ).toBeInTheDocument();
+    // installation_id was already present in URL -> truthful 3-step copy includes remove the app
+    expect(
+      screen.getByRole("link", { name: "remove the app" }),
+    ).toHaveAttribute("href", "https://github.com/settings/installations");
     expect(assignMock).not.toHaveBeenCalled();
     expect(emittedFunnelGoals()).toEqual(["connect.funnel.refusal"]);
 
-    // Continue to dashboard still works because hardNav was NOT latched
-    await userEvent.click(screen.getByRole("button", { name: "Continue to dashboard" }));
+    await userEvent.click(
+      screen.getByRole("button", { name: "Continue to dashboard" }),
+    );
     expect(assignMock).toHaveBeenCalledWith("/dashboard");
   });
 
-  test("leaving during setting_up or mixed-install setup refusal (repos.length > 0) emits zero refusal and zero abandonment", async () => {
+  test("Resume on GitHub deduplicates double-clicks while eligibility is in flight, then emits install and redirects when eligible", async () => {
+    let resolveEligibility!: (res: Response) => void;
+    setSearch("?installation_id=456&setup_action=install");
+    setupFetchMock({
+      "/api/repo/install": () => jsonResponse({ error: "transient" }, 500),
+      "/api/repo/eligibility": () =>
+        new Promise<Response>((resolve) => {
+          resolveEligibility = resolve;
+        }),
+    });
+
+    render(<ConnectRepoPage />);
+    const resumeBtn = await screen.findByRole("button", {
+      name: "Resume on GitHub",
+    });
+
+    fireEvent.click(resumeBtn);
+    fireEvent.click(resumeBtn);
+    await waitFor(() => expect(callsTo("/api/repo/eligibility")).toHaveLength(1));
+    expect(resumeBtn).toBeDisabled();
+
+    act(() => {
+      resolveEligibility(
+        new Response(JSON.stringify({ eligible: true }), { status: 200 }),
+      );
+    });
+    await waitFor(() =>
+      expect(assignMock).toHaveBeenCalledWith(
+        "https://github.com/apps/soleur-customer/installations/new",
+      ),
+    );
+    expect(emittedFunnelGoals()).toEqual(["connect.funnel.install"]);
+  });
+
+  test("leaving during setting_up emits zero abandonment on pagehide", async () => {
+    setupFetchMock({
+      "/api/repo/detect-installation": () =>
+        jsonResponse({ installed: true, repos: [mockRepo] }),
+      "/api/repo/setup": () => new Promise<Response>(() => {}),
+    });
+
+    render(<ConnectRepoPage />);
+    await screen.findByText("Select a Project");
+    await userEvent.click(screen.getByText("synth-repo"));
+    await userEvent.click(
+      screen.getByRole("button", { name: "Connect This Repository" }),
+    );
+
+    expect(await screen.findByText("Cloning repository")).toBeInTheDocument();
+    window.dispatchEvent(new Event("pagehide"));
+    expect(emittedFunnelGoals()).toEqual([]);
+  });
+
+  test("mixed-install setup refusal (repos.length > 0) renders access-denied copy with zero refusal event", async () => {
     setupFetchMock({
       "/api/repo/detect-installation": () =>
         jsonResponse({ installed: true, repos: [mockRepo] }),
