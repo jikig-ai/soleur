@@ -22,29 +22,40 @@ const code = (p: string) =>
 const idx = (s: string, needle: string, from = 0) => s.indexOf(needle, from);
 
 describe("quiet-window wiring", () => {
-  it("server/index.ts starts the reporter with both count sources, prod-gated lease census, and clears it on shutdown", () => {
+  it("server/index.ts starts the reporter with both count sources, prod-gated lease census, boot WARN line, and clears it on shutdown", () => {
     const src = code("server/index.ts");
+    expect(src).toMatch(/log\.warn\(\s*\{\s*source:\s*boot\.source,\s*bootId:\s*boot\.bootId,\s*serverId:\s*boot\.numericServerId\s*\},\s*boot\.line/);
     expect(src).toMatch(/startQuietWindowReporter\(\{/);
     expect(src).toMatch(/ccQueries:\s*activeCcQueryCount\(\)/);
     expect(src).toMatch(/legacySessions:\s*activeLegacySessionCount\(\)/);
     expect(src).toMatch(/readLeaseCensus:\s*isProdHostRun\(\)\s*\?\s*\(\)\s*=>\s*readWorktreeLeaseCensus\(\)\s*:\s*undefined/);
+    expect(src).toMatch(/formatLeaseCensusLine:\s*formatWorktreeLeaseCensusLine/);
     expect(src).toMatch(/hostBootReport:\s*boot/);
     const sigterm = idx(src, 'process.on("SIGTERM"');
     expect(sigterm).toBeGreaterThan(0);
     expect(idx(src, "clearInterval(quietWindowReporterTimer)")).toBeGreaterThan(sigterm);
   });
 
-  it("the flag is registered with FLAG_NEW_SESSIONS_PAUSED mirror, default 0 in .env.example, and bare isNewAgentSessionsPaused is gone", () => {
-    expect(read("lib/feature-flags/server.ts")).toMatch(
+  it("the flag is registered with FLAG_NEW_SESSIONS_PAUSED mirror, default 0 in .env.example, bare isNewAgentSessionsPaused is gone, and readNewAgentSessionsPausedDetailed is exclusively owned", () => {
+    expect(code("lib/feature-flags/server.ts")).toMatch(
       /"new-sessions-paused":\s*"FLAG_NEW_SESSIONS_PAUSED"/,
     );
     expect(read(".env.example")).toMatch(/^FLAG_NEW_SESSIONS_PAUSED=0$/m);
+    const detailedCallers: Record<string, number> = {};
     for (const dir of ["server", "app", "lib", "components", "hooks"]) {
       for (const rel of readdirSync(join(root, dir), { recursive: true }) as string[]) {
         if (!/\.(ts|tsx)$/.test(rel) || rel.includes("node_modules")) continue;
-        expect(code(join(dir, rel)), `${dir}/${rel}`).not.toMatch(/\bisNewAgentSessionsPaused\b/);
+        const relPath = join(dir, rel);
+        const c = code(relPath);
+        expect(c, relPath).not.toMatch(/\bisNewAgentSessionsPaused\b/);
+        const n = (c.match(/\breadNewAgentSessionsPausedDetailed\(/g) ?? []).length;
+        if (n > 0) detailedCallers[relPath] = n;
       }
     }
+    expect(detailedCallers).toEqual({
+      "lib/feature-flags/server.ts": 1,
+      "server/quiet-window.ts": 2,
+    });
   });
 
   it("the reporter half of quiet-window.ts never names userId or conversationId", () => {
@@ -52,7 +63,9 @@ describe("quiet-window wiring", () => {
     expect(src).toMatch(
       /agentSessionsLive:[\s\S]*ccQueries:[\s\S]*legacySessions:[\s\S]*newSessionsPaused:/,
     );
-    const reporter = src.slice(src.indexOf("export interface LiveAgentSessionCounts"));
+    const split = src.indexOf("export interface LiveAgentSessionCounts");
+    expect(split).toBeGreaterThan(0);
+    const reporter = src.slice(split);
     expect(reporter.length).toBeGreaterThan(0);
     expect(reporter).not.toMatch(/userId|conversationId/);
   });
@@ -104,23 +117,59 @@ describe("quiet-window gate ordering, tracking, WARN levels, and fail-closed wir
     expect(create).toMatch(/finally\s*\{\s*releaseStart\(\);/);
 
     const autoSync = code("server/auto-sync-trigger.ts");
-    const autoTrack = idx(autoSync, "const releaseStart = (seams.trackSessionStart ?? trackSessionStart)();");
+    const autoTrack = idx(autoSync, "const releaseStart = (seams.trackSessionStart ?? quietWindow.trackSessionStart)();");
     const autoGate = idx(autoSync, "isRefused = await refused();");
     expect(autoTrack).toBeGreaterThan(0);
     expect(autoTrack).toBeLessThan(autoGate);
     expect(autoSync).toMatch(/finally\s*\{\s*releaseStart\(\);/);
 
     const ws = code("server/ws-handler.ts");
-    const wsGate = idx(ws, 'op: "refuse-first-message"');
-    const wsBefore = ws.slice(Math.max(0, wsGate - 260), wsGate);
-    expect(wsBefore).toMatch(/const releaseStart = trackSessionStart\(\);/);
-    expect(ws).toMatch(/finally\s*\{\s*releaseStart\(\);/);
+    const handleMsg = idx(ws, "export async function handleMessage(");
+    expect(handleMsg).toBeGreaterThan(0);
+    const wsTrack = idx(ws, "const releaseStart = trackSessionStart();", handleMsg);
+    const wsGate = idx(ws, "await newAgentSessionsRefused({ userId })", handleMsg);
+    const wsCreate = idx(ws, "await createConversation(", wsGate);
+    const wsFinally = idx(ws, "releaseStart();", wsCreate);
+    expect(wsTrack).toBeGreaterThan(handleMsg);
+    expect(wsTrack).toBeLessThan(wsGate);
+    expect(wsGate).toBeLessThan(wsCreate);
+    expect(wsFinally).toBeGreaterThan(wsCreate);
   });
 
-  it("ws-handler routes post-auth placement through applyInboundSessionRoute with zero fail-open local/cold catch fallback", () => {
+  it("ws-handler routes post-auth placement through applyInboundSessionRoute before auth_ok with zero fail-open fallback and exclusive lease/route callers", () => {
     const ws = code("server/ws-handler.ts");
-    expect(ws).toMatch(/await applyInboundSessionRoute\(\{/);
-    expect(ws).not.toMatch(/route = \{ decision: "local"/);
+    const setupWs = idx(ws, "export function setupWebSocket(");
+    expect(setupWs).toBeGreaterThan(0);
+    const callPlacement = idx(ws, "const placement = await applyInboundSessionRoute({", setupWs);
+    const returnHandled = idx(ws, 'if (placement === "handled") return;', callPlacement);
+    const sendAuthOk = idx(ws, 'ws.send(JSON.stringify({ type: "auth_ok" }));', setupWs);
+    expect(callPlacement).toBeGreaterThan(setupWs);
+    expect(returnHandled).toBeGreaterThan(callPlacement);
+    expect(returnHandled).toBeLessThan(sendAuthOk);
+    expect(ws).not.toMatch(/decision:\s*"local",\s*reason:\s*"cold"/);
+
+    // Repo-wide exclusivity for resolveSessionRoute and readWorktreeLeaseHolder
+    const routeCallers: Record<string, number> = {};
+    const leaseHolderCallers: Record<string, number> = {};
+    for (const dir of ["server", "app", "lib"]) {
+      for (const rel of readdirSync(join(root, dir), { recursive: true }) as string[]) {
+        if (!/\.(ts|tsx)$/.test(rel) || rel.includes("node_modules")) continue;
+        const relPath = join(dir, rel);
+        const c = code(relPath);
+        const rc = (c.match(/\bresolveSessionRoute\(/g) ?? []).length;
+        if (rc > 0) routeCallers[relPath] = rc;
+        const lc = (c.match(/\breadWorktreeLeaseHolder\(/g) ?? []).length;
+        if (lc > 0) leaseHolderCallers[relPath] = lc;
+      }
+    }
+    expect(routeCallers).toEqual({
+      "server/session-router.ts": 1,
+      "server/ws-handler.ts": 1,
+    });
+    expect(leaseHolderCallers).toEqual({
+      "server/session-router.ts": 1,
+      "server/worktree-write-lease.ts": 1,
+    });
   });
 
   it("ws-handler never supersede-aborts a running session while paused: the bare abort is called only inside the helper", () => {
@@ -197,28 +246,33 @@ describe("quiet-window gate ordering, tracking, WARN levels, and fail-closed wir
     expect(code("components/repo/use-reconnect.ts")).toMatch(/refusal\?\.code === QUIET_WINDOW_CODE/);
   });
 
-  it("every quiet-window breadcrumb logs at WARN (never info) and carries a hashed user id only (no raw userId or conversationId)", () => {
-    const files = [
-      "server/agent-runner.ts",
-      "server/cc-dispatcher.ts",
-      "server/auto-sync-trigger.ts",
-      "server/quiet-window-http.ts",
-      "server/ws-handler.ts",
-    ];
-    let seen = 0;
-    for (const f of files) {
+  it("every quiet-window breadcrumb logs at WARN (never info/debug/trace) with exact per-file counts and hashed user id only", () => {
+    const expectedPerFile: Record<string, number> = {
+      "server/agent-runner.ts": 2,
+      "server/cc-dispatcher.ts": 1,
+      "server/auto-sync-trigger.ts": 2,
+      "server/quiet-window-http.ts": 2,
+      "server/ws-handler.ts": 3,
+    };
+    const actualPerFile: Record<string, number> = {};
+    for (const f of Object.keys(expectedPerFile)) {
       const src = code(f);
-      // Zero info-level quiet-window logs anywhere (Vector app_container_warn_filter drops info).
-      expect(src, `${f} must not log quiet-window at info`).not.toMatch(
-        /(?:log|logger)\.info\(\s*\{[\s\S]{0,160}?feature:\s*"quiet-window"/,
+      // Zero info/debug/trace quiet-window logs anywhere (Vector app_container_warn_filter drops < 40).
+      expect(src, `${f} must not log quiet-window below warn`).not.toMatch(
+        /(?:log|logger)\.(?:info|debug|trace)\(\s*\{[\s\S]{0,160}?feature:\s*"quiet-window"/,
       );
+      let fileCount = 0;
       for (const m of src.matchAll(/(?:log|logger)\.warn\(\s*\{[\s\S]{0,260}?feature:\s*"quiet-window"[\s\S]{0,260}?\}/g)) {
-        seen += 1;
+        fileCount += 1;
         const payload = m[0].replace(/hashUserId(?:Value)?\([^)]*\)/g, "");
         expect(payload, `${f}: ${payload}`).not.toMatch(/\buserId\b(?!Hash)/);
         expect(payload, `${f}: ${payload}`).not.toMatch(/\bconversationId\b/);
       }
+      actualPerFile[f] = fileCount;
     }
-    expect(seen).toBeGreaterThanOrEqual(9);
+    expect(actualPerFile).toEqual(expectedPerFile);
+
+    // server/quiet-window.ts itself must never log below warn either.
+    expect(code("server/quiet-window.ts")).not.toMatch(/\.(?:info|debug|trace)\(/);
   });
 });

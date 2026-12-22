@@ -24,7 +24,8 @@ const { reportSilentFallbackMock, mirrorWithDebounceMock } = vi.hoisted(() => {
   const mirror = vi.fn((err: unknown, ctx: unknown) => report(err, ctx));
   return { reportSilentFallbackMock: report, mirrorWithDebounceMock: mirror };
 });
-vi.mock("@/server/observability", () => ({
+vi.mock("@/server/observability", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/server/observability")>()),
   reportSilentFallback: reportSilentFallbackMock,
   mirrorWithDebounce: mirrorWithDebounceMock,
 }));
@@ -150,9 +151,13 @@ describe("resolveSessionRoute — fail-closed user-sticky placement", () => {
         ownerHostId: "web-3",
       });
       expect(reportSilentFallbackMock).toHaveBeenCalledTimes(1);
-      expect((reportSilentFallbackMock.mock.calls[0][1] as { op: string }).op).toBe(
-        "resolveSessionRoute.host-ip-unresolved",
-      );
+      const ctx = reportSilentFallbackMock.mock.calls[0][1] as {
+        op: string;
+        extra?: Record<string, unknown>;
+      };
+      expect(ctx.op).toBe("resolveSessionRoute.host-ip-unresolved");
+      expect(ctx.extra).toHaveProperty("workspaceIdHash");
+      expect(JSON.stringify(ctx.extra)).not.toContain(WS);
       expect(mirrorWithDebounceMock).toHaveBeenCalledTimes(1);
       expect(mirrorWithDebounceMock.mock.calls[0].slice(2)).toEqual([WS, "host-ip-unresolved"]);
     },
@@ -189,10 +194,13 @@ describe("loadHostRoster / resolveHostAddress", () => {
     expect(loadHostRoster()).toEqual({});
   });
 
-  test("valid roster resolves a host id to its private ip", () => {
+  test("valid roster resolves a host id to its private ip and rejects Object.prototype keys", () => {
     vi.stubEnv("SOLEUR_HOST_ROSTER", JSON.stringify({ [HOST_1]: "10.0.1.11", [HOST_2]: "10.0.1.12" }));
     expect(resolveHostAddress(HOST_2)).toBe("10.0.1.12");
     expect(resolveHostAddress("host-unknown")).toBeNull();
+    expect(resolveHostAddress("toString")).toBeNull();
+    expect(resolveHostAddress("constructor")).toBeNull();
+    expect(resolveHostAddress("__proto__")).toBeNull();
   });
 });
 

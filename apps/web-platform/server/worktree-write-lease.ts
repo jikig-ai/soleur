@@ -1,7 +1,12 @@
 import { createServiceClient } from "@/lib/supabase/service";
 import { reportSilentFallback, warnSilentFallback } from "./observability";
-import { assertHostIdNotUserId, type HostIdentityBootReport } from "./host-identity";
+import {
+  assertHostIdNotUserId,
+  HOST_KEY_RE,
+  type HostIdentityBootReport,
+} from "./host-identity";
 import { loadHostRoster } from "./host-roster";
+import { hashUserIdValue } from "./userid-pseudonymize";
 
 /**
  * Thin RPC client over the migration-116 worktree-write-lease functions
@@ -99,76 +104,167 @@ export type WorktreeLeaseHolderReadResult =
   | { readonly status: "cold" }
   | { readonly status: "error"; readonly reason: "db-error" | "malformed-row" };
 
+const WORKTREE_LEASE_READ_TIMEOUT_MS = 5_000;
+const WORKTREE_LEASE_CENSUS_TIMEOUT_MS = 10_000;
+// Supabase PostgREST default `max_rows = 1000` (supabase/config.toml): if a census
+// response returns >= this count without an exact count proving completeness, fail
+// closed to `status: "unknown", reason: "truncated"` rather than under-counting.
+const WORKTREE_LEASE_CENSUS_MAX_ROWS = 1_000;
+// Strict ISO-8601 date/time prefix so V8's permissive Date.parse("1") never passes.
+const ISO_TIMESTAMP_PREFIX_RE = /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}/;
+const SAFE_UUID_RE =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const FALLBACK_HETZNER_HOST_RE = /^hetzner-[0-9]+$/;
+const FALLBACK_MACHINE_HOST_RE = /^machine-[0-9a-f]+$/i;
+
+function isRecord(v: unknown): v is Record<string, unknown> {
+  return typeof v === "object" && v !== null && !Array.isArray(v);
+}
+
+/**
+ * Strictly parse `lease_generation` (`bigint not null default 1`, mig 116).
+ * Rejects JS `Number()` coercion traps (`null`, `""`, `"   "`, `false`, `true`, `[]`,
+ * `0`, floats, unsafe integers > `Number.MAX_SAFE_INTEGER`).
+ */
+function parseLeaseGeneration(raw: unknown): number | null {
+  if (typeof raw === "number") {
+    return Number.isSafeInteger(raw) && raw >= 1 ? raw : null;
+  }
+  if (typeof raw === "string") {
+    const trimmed = raw.trim();
+    if (!/^[1-9][0-9]*$/.test(trimmed)) return null;
+    const n = Number(trimmed);
+    return Number.isSafeInteger(n) && n >= 1 ? n : null;
+  }
+  return null;
+}
+
+/**
+ * Classify a `host_id` for off-box logs (CLO M6): returns the id unchanged ONLY
+ * when it matches a closed infra host-id shape (`var.web_hosts` key, `hetzner-<digits>`,
+ * `machine-<hex>`, or `dev-local`) and is not UUID-shaped; otherwise returns
+ * `"unrecognized"` so anomalous or tenant-like DB values never ship off-box.
+ */
+export function classifyHostIdForLog(hostId: string): string {
+  if (
+    hostId.length > 0 &&
+    hostId === hostId.trim() &&
+    !SAFE_UUID_RE.test(hostId) &&
+    (HOST_KEY_RE.test(hostId) ||
+      FALLBACK_HETZNER_HOST_RE.test(hostId) ||
+      FALLBACK_MACHINE_HOST_RE.test(hostId))
+  ) {
+    return hostId;
+  }
+  return "unrecognized";
+}
+
+function hashedLeaseExtra(workspaceId: string, worktreeId: string): {
+  workspaceIdHash: string;
+  worktreeIdHash: string;
+} {
+  return {
+    workspaceIdHash: hashUserIdValue(workspaceId),
+    worktreeIdHash: hashUserIdValue(worktreeId),
+  };
+}
+
 /**
  * Read the CURRENT LIVE holder of the `(workspaceId, worktreeId)` lease.
  *
  * Returns a 3-way discriminated result (`live` | `cold` | `error`):
  *   - `live`: row present with valid fields and heartbeat within {@link LEASE_LIVENESS_WINDOW_MS};
- *   - `cold`: row absent OR tombstoned/expired (valid heartbeat older than liveness window);
- *   - `error`: DB error, thrown exception (`db-error`), or malformed `host_id` /
- *     `heartbeat_at` / `lease_generation` (`malformed-row`) — mirrored to Sentry so
- *     the session router fails closed (`routing-unavailable`) instead of treating a
- *     read fault as a cold local session (CTO Fork T3).
+ *   - `cold`: row absent OR tombstoned (`"-infinity"` from `release_worktree_lease`) /
+ *     expired (valid ISO heartbeat older than liveness window);
+ *   - `error`: DB error, timeout/thrown exception (`db-error`), or malformed `host_id` /
+ *     `heartbeat_at` / `lease_generation` (`malformed-row`) — mirrored to Sentry with
+ *     hashed identifiers only (CLO M6) so the session router fails closed
+ *     (`routing-unavailable`) instead of treating a read fault as a cold local session
+ *     (CTO Fork T3).
  */
 export async function readWorktreeLeaseHolder(
   workspaceId: string,
   worktreeId: string,
 ): Promise<WorktreeLeaseHolderReadResult> {
   let data: unknown;
-  let error: unknown;
   try {
-    const res = await supabase
+    const baseQuery = supabase
       .from("worktree_write_lease")
       .select("host_id, lease_generation, heartbeat_at")
       .eq("workspace_id", workspaceId)
-      .eq("worktree_id", worktreeId)
-      .maybeSingle();
+      .eq("worktree_id", worktreeId);
+    const bounded =
+      typeof (baseQuery as { abortSignal?: unknown }).abortSignal === "function"
+        ? (baseQuery as { abortSignal: (s: AbortSignal) => typeof baseQuery }).abortSignal(
+            AbortSignal.timeout(WORKTREE_LEASE_READ_TIMEOUT_MS),
+          )
+        : baseQuery;
+    const res = await bounded.maybeSingle();
+    if (res.error) throw res.error;
     data = res.data;
-    error = res.error;
   } catch (err) {
     reportSilentFallback(err, {
       feature: "worktree_lease",
       op: "readWorktreeLeaseHolder",
-      extra: { workspaceId, worktreeId },
+      extra: hashedLeaseExtra(workspaceId, worktreeId),
     });
     return { status: "error", reason: "db-error" };
   }
-  if (error) {
-    reportSilentFallback(error, {
-      feature: "worktree_lease",
-      op: "readWorktreeLeaseHolder",
-      extra: { workspaceId, worktreeId },
-    });
-    return { status: "error", reason: "db-error" };
+  if (data === null || data === undefined) return { status: "cold" };
+  if (!isRecord(data)) {
+    reportSilentFallback(
+      new Error("worktree_write_lease row payload is not an object in readWorktreeLeaseHolder"),
+      {
+        feature: "worktree_lease",
+        op: "readWorktreeLeaseHolder.malformed-row",
+        extra: hashedLeaseExtra(workspaceId, worktreeId),
+      },
+    );
+    return { status: "error", reason: "malformed-row" };
   }
-  if (!data) return { status: "cold" };
-  const row = data as {
-    host_id?: unknown;
-    lease_generation?: unknown;
-    heartbeat_at?: unknown;
-  };
-  const hostId = typeof row.host_id === "string" ? row.host_id.trim() : "";
-  const heartbeatAt = typeof row.heartbeat_at === "string" ? row.heartbeat_at : "";
-  const heartbeatMs = heartbeatAt ? Date.parse(heartbeatAt) : Number.NaN;
-  const leaseGeneration = Number(row.lease_generation);
-  if (
-    !hostId ||
-    Number.isNaN(heartbeatMs) ||
-    !Number.isInteger(leaseGeneration) ||
-    leaseGeneration < 0
-  ) {
+  const rawHostId = data.host_id;
+  const hostId =
+    typeof rawHostId === "string" && rawHostId.length > 0 && rawHostId === rawHostId.trim()
+      ? rawHostId
+      : "";
+  const leaseGeneration = parseLeaseGeneration(data.lease_generation);
+  const heartbeatAt = typeof data.heartbeat_at === "string" ? data.heartbeat_at : "";
+
+  if (!hostId || leaseGeneration === null || !heartbeatAt) {
     reportSilentFallback(
       new Error("worktree_write_lease row failed field validation in readWorktreeLeaseHolder"),
       {
         feature: "worktree_lease",
         op: "readWorktreeLeaseHolder.malformed-row",
-        extra: { workspaceId, worktreeId },
+        extra: hashedLeaseExtra(workspaceId, worktreeId),
+      },
+    );
+    return { status: "error", reason: "malformed-row" };
+  }
+
+  // `release_worktree_lease` (mig 116) tombstones released rows with
+  // `heartbeat_at = '-infinity'::timestamptz`, serialized by PostgREST as `"-infinity"`.
+  // That is a valid released/cold lease — never a malformed row.
+  if (heartbeatAt === "-infinity") {
+    return { status: "cold" };
+  }
+
+  const heartbeatMs = ISO_TIMESTAMP_PREFIX_RE.test(heartbeatAt)
+    ? Date.parse(heartbeatAt)
+    : Number.NaN;
+  if (Number.isNaN(heartbeatMs)) {
+    reportSilentFallback(
+      new Error("worktree_write_lease row has invalid heartbeat_at in readWorktreeLeaseHolder"),
+      {
+        feature: "worktree_lease",
+        op: "readWorktreeLeaseHolder.malformed-row",
+        extra: hashedLeaseExtra(workspaceId, worktreeId),
       },
     );
     return { status: "error", reason: "malformed-row" };
   }
   if (Date.now() - heartbeatMs > LEASE_LIVENESS_WINDOW_MS) {
-    return { status: "cold" }; // tombstoned / expired — no live owner
+    return { status: "cold" }; // expired — no live owner
   }
   return {
     status: "live",
@@ -232,7 +328,7 @@ export async function acquireWorktreeLease(
     reportSilentFallback(new Error("worktree lease: host_id failed the not-a-user-id guard"), {
       feature: "worktree_lease",
       op: "acquire.host-id-guard",
-      extra: { workspaceId },
+      extra: { workspaceIdHash: hashUserIdValue(workspaceId) },
     });
     return null;
   }
@@ -262,7 +358,11 @@ export async function acquireWorktreeLease(
       reportSilentFallback(error, {
         feature: "worktree_lease",
         op: "acquireWorktreeLease",
-        extra: { workspaceId, worktreeId, hostId, attempt },
+        extra: {
+          ...hashedLeaseExtra(workspaceId, worktreeId),
+          hostId: classifyHostIdForLog(hostId),
+          attempt,
+        },
       });
       return null; // fail-closed: caller cannot prove it holds → must not write
     }
@@ -280,7 +380,10 @@ export async function acquireWorktreeLease(
     {
       feature: "worktree_lease",
       op: "acquireWorktreeLease",
-      extra: { workspaceId, worktreeId, hostId },
+      extra: {
+        ...hashedLeaseExtra(workspaceId, worktreeId),
+        hostId: classifyHostIdForLog(hostId),
+      },
     },
   );
   return null;
@@ -310,7 +413,11 @@ export async function touchWorktreeLease(
     reportSilentFallback(error, {
       feature: "worktree_lease",
       op: "touchWorktreeLease",
-      extra: { workspaceId, worktreeId, hostId, leaseGeneration },
+      extra: {
+        ...hashedLeaseExtra(workspaceId, worktreeId),
+        hostId: classifyHostIdForLog(hostId),
+        leaseGeneration,
+      },
     });
     return false;
   }
@@ -343,14 +450,22 @@ export async function releaseWorktreeLease(
       reportSilentFallback(error, {
         feature: "worktree_lease",
         op: "releaseWorktreeLease",
-        extra: { workspaceId, worktreeId, hostId, leaseGeneration },
+        extra: {
+          ...hashedLeaseExtra(workspaceId, worktreeId),
+          hostId: classifyHostIdForLog(hostId),
+          leaseGeneration,
+        },
       });
     }
   } catch (err) {
     reportSilentFallback(err, {
       feature: "worktree_lease",
       op: "releaseWorktreeLease",
-      extra: { workspaceId, worktreeId, hostId, leaseGeneration },
+      extra: {
+        ...hashedLeaseExtra(workspaceId, worktreeId),
+        hostId: classifyHostIdForLog(hostId),
+        leaseGeneration,
+      },
     });
   }
 }
@@ -579,10 +694,7 @@ export interface WorktreeLeaseCensusCounts {
 /** Discriminated result of a fleet-wide live `worktree_write_lease` census (Vehicle #3, Ref #14081). */
 export type WorktreeLeaseCensusResult =
   | { readonly status: "ok"; readonly counts: WorktreeLeaseCensusCounts }
-  | { readonly status: "unknown"; readonly reason: "db-error" | "malformed-row" };
-
-const FALLBACK_HETZNER_HOST_RE = /^hetzner-[0-9]+$/;
-const FALLBACK_MACHINE_HOST_RE = /^machine-[0-9a-f]+$/i;
+  | { readonly status: "unknown"; readonly reason: "db-error" | "malformed-row" | "truncated" };
 
 /**
  * Census live `worktree_write_lease` rows across verified `SOLEUR_HOST_ROSTER`
@@ -590,10 +702,11 @@ const FALLBACK_MACHINE_HOST_RE = /^machine-[0-9a-f]+$/i;
  * `SOLEUR_HOST_ID` values (`"hetzner-<id>"`, `"machine-<hex>"`), plus any
  * `unrecognized` host IDs.
  *
- * PII-free by construction: selects ONLY `host_id, heartbeat_at` (never
- * `workspace_id` or `worktree_id`) and returns integer counts only. Fails CLOSED
- * to `{ status: "unknown", reason: "db-error" | "malformed-row" }` on any DB error,
- * throw, or malformed row (never coerces errors to 0).
+ * PII-free by construction: selects ONLY `host_id, heartbeat_at` (with
+ * `{ count: "exact" }` so PostgREST `max_rows` truncation fails closed) and
+ * returns integer counts only. Fails CLOSED to
+ * `{ status: "unknown", reason: "db-error" | "malformed-row" | "truncated" }`
+ * on any DB error, timeout/throw, truncated response, or malformed row.
  */
 export async function readWorktreeLeaseCensus(opts?: {
   env?: NodeJS.ProcessEnv;
@@ -601,25 +714,28 @@ export async function readWorktreeLeaseCensus(opts?: {
 }): Promise<WorktreeLeaseCensusResult> {
   const nowMs = opts?.nowMs ?? Date.now();
   const cutoffIso = new Date(nowMs - LEASE_LIVENESS_WINDOW_MS).toISOString();
-  let data: unknown;
-  let error: unknown;
+  let data: unknown[];
+  let exactCount: number | null = null;
   try {
-    const res = await supabase
+    const baseQuery = supabase
       .from("worktree_write_lease")
-      .select("host_id, heartbeat_at")
+      .select("host_id, heartbeat_at", { count: "exact" })
       .gte("heartbeat_at", cutoffIso);
+    const bounded =
+      typeof (baseQuery as { abortSignal?: unknown }).abortSignal === "function"
+        ? (baseQuery as { abortSignal: (s: AbortSignal) => typeof baseQuery }).abortSignal(
+            AbortSignal.timeout(WORKTREE_LEASE_CENSUS_TIMEOUT_MS),
+          )
+        : baseQuery;
+    const res = await bounded;
+    if (res.error) throw res.error;
+    if (!Array.isArray(res.data)) {
+      throw new Error("worktree_write_lease census returned non-array data");
+    }
     data = res.data;
-    error = res.error;
+    exactCount = typeof res.count === "number" ? res.count : null;
   } catch (err) {
     warnSilentFallback(err, {
-      feature: "worktree_lease",
-      op: "readWorktreeLeaseCensus",
-      message: "worktree_write_lease census query threw; returning status=unknown",
-    });
-    return { status: "unknown", reason: "db-error" };
-  }
-  if (error || !Array.isArray(data)) {
-    warnSilentFallback(error ?? new Error("worktree_write_lease census returned non-array data"), {
       feature: "worktree_lease",
       op: "readWorktreeLeaseCensus",
       message: "worktree_write_lease census query failed; returning status=unknown",
@@ -627,21 +743,67 @@ export async function readWorktreeLeaseCensus(opts?: {
     return { status: "unknown", reason: "db-error" };
   }
 
+  if (
+    (exactCount !== null && exactCount > data.length) ||
+    (exactCount === null && data.length >= WORKTREE_LEASE_CENSUS_MAX_ROWS)
+  ) {
+    warnSilentFallback(
+      new Error("worktree_write_lease census response hit PostgREST row cap; refusing partial count"),
+      {
+        feature: "worktree_lease",
+        op: "readWorktreeLeaseCensus.truncated",
+        message: "worktree_write_lease census truncated; returning status=unknown",
+        extra: { returnedRows: data.length, exactCount },
+      },
+    );
+    return { status: "unknown", reason: "truncated" };
+  }
+
   const rosterKeys = new Set(Object.keys(loadHostRoster(opts?.env ?? process.env)));
-  let web1 = 0;
-  let web2 = 0;
-  let otherRoster = 0;
-  let fallbackHetzner = 0;
-  let fallbackMachine = 0;
-  let unrecognized = 0;
-  let liveTotal = 0;
+  const counts = {
+    web1: 0,
+    web2: 0,
+    otherRoster: 0,
+    fallbackHetzner: 0,
+    fallbackMachine: 0,
+    unrecognized: 0,
+    liveTotal: 0,
+  };
 
   for (const rawRow of data) {
-    const row = rawRow as { host_id?: unknown; heartbeat_at?: unknown } | null;
-    const hostId = typeof row?.host_id === "string" ? row.host_id.trim() : "";
-    const heartbeatAt = typeof row?.heartbeat_at === "string" ? row.heartbeat_at : "";
-    const heartbeatMs = heartbeatAt ? Date.parse(heartbeatAt) : Number.NaN;
-    if (!hostId || Number.isNaN(heartbeatMs)) {
+    if (!isRecord(rawRow)) {
+      warnSilentFallback(
+        new Error("worktree_write_lease census saw non-object row"),
+        {
+          feature: "worktree_lease",
+          op: "readWorktreeLeaseCensus.malformed-row",
+          message: "worktree_write_lease census encountered malformed row; returning status=unknown",
+        },
+      );
+      return { status: "unknown", reason: "malformed-row" };
+    }
+    const rawHostId = rawRow.host_id;
+    const hostId =
+      typeof rawHostId === "string" && rawHostId.length > 0 && rawHostId === rawHostId.trim()
+        ? rawHostId
+        : "";
+    const heartbeatAt = typeof rawRow.heartbeat_at === "string" ? rawRow.heartbeat_at : "";
+    if (!hostId || !heartbeatAt) {
+      warnSilentFallback(
+        new Error("worktree_write_lease census saw malformed host_id or heartbeat_at"),
+        {
+          feature: "worktree_lease",
+          op: "readWorktreeLeaseCensus.malformed-row",
+          message: "worktree_write_lease census encountered malformed row; returning status=unknown",
+        },
+      );
+      return { status: "unknown", reason: "malformed-row" };
+    }
+    if (heartbeatAt === "-infinity") continue;
+    const heartbeatMs = ISO_TIMESTAMP_PREFIX_RE.test(heartbeatAt)
+      ? Date.parse(heartbeatAt)
+      : Number.NaN;
+    if (Number.isNaN(heartbeatMs)) {
       warnSilentFallback(
         new Error("worktree_write_lease census saw malformed host_id or heartbeat_at"),
         {
@@ -653,32 +815,21 @@ export async function readWorktreeLeaseCensus(opts?: {
       return { status: "unknown", reason: "malformed-row" };
     }
     if (nowMs - heartbeatMs > LEASE_LIVENESS_WINDOW_MS) continue;
-    liveTotal += 1;
+    counts.liveTotal += 1;
     if (rosterKeys.has(hostId)) {
-      if (hostId === "web-1") web1 += 1;
-      else if (hostId === "web-2") web2 += 1;
-      else otherRoster += 1;
+      if (hostId === "web-1") counts.web1 += 1;
+      else if (hostId === "web-2") counts.web2 += 1;
+      else counts.otherRoster += 1;
     } else if (FALLBACK_HETZNER_HOST_RE.test(hostId)) {
-      fallbackHetzner += 1;
+      counts.fallbackHetzner += 1;
     } else if (FALLBACK_MACHINE_HOST_RE.test(hostId)) {
-      fallbackMachine += 1;
+      counts.fallbackMachine += 1;
     } else {
-      unrecognized += 1;
+      counts.unrecognized += 1;
     }
   }
 
-  return {
-    status: "ok",
-    counts: {
-      web1,
-      web2,
-      otherRoster,
-      fallbackHetzner,
-      fallbackMachine,
-      unrecognized,
-      liveTotal,
-    },
-  };
+  return { status: "ok", counts };
 }
 
 /**

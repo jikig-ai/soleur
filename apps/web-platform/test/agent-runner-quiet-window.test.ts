@@ -6,8 +6,8 @@
 // spawn. With the flag absent/off the session proceeds exactly as before.
 //
 // Harness lifted from agent-runner-repo-readiness-gate.test.ts (same hoisted-mock
-// set). The flag is driven through the REAL feature-flag module's env-fallback
-// path (no FLAGSMITH_ENVIRONMENT_KEY), so the whole read path is exercised.
+// set). Drives `readNewAgentSessionsPausedDetailed` via a hoisted mock covering
+// authoritative paused/unpaused, unknown/stale/no-client, and disabled exemption.
 
 import { vi, describe, test, expect, beforeEach } from "vitest";
 import type { NewAgentSessionsPausedRead } from "@/lib/feature-flags/server";
@@ -181,6 +181,7 @@ vi.mock("../server/observability", () => ({
   reportSilentFallback: mockReportSilentFallback,
   reportSilentFallbackWarning: vi.fn(),
   warnSilentFallback: vi.fn(),
+  mirrorWarnWithDebounce: vi.fn(),
   hashUserId: vi.fn(() => "hashed-user-id"),
 }));
 vi.mock("../server/vision-helpers", () => ({

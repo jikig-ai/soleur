@@ -224,6 +224,23 @@ describe("cc-dispatcher quiet-window kill-switch (#8211, Vehicle #3 Ref #14081)"
     expect(warnCrumbs[0][0]).not.toHaveProperty("userId");
   });
 
+  it("flag ON + cold start in startingQueries (hasActiveQuery=true, hasWarmQuery=false): still refused, runner never reached", async () => {
+    setPaused(true);
+    const runner = {
+      ...stubRunner({ warm: false }),
+      hasActiveQuery: () => true,
+      hasWarmQuery: () => false,
+    };
+    __setCcRunnerForTests(runner);
+    const sendToClient = vi.fn().mockReturnValue(true);
+
+    await dispatchSoleurGo(args(sendToClient));
+
+    expect(errorFrames(sendToClient)).toHaveLength(1);
+    expect(errorFrames(sendToClient)[0].message).toBe(QUIET_WINDOW_MESSAGE);
+    expect(runner.dispatch).not.toHaveBeenCalled();
+  });
+
   it("flag ON + WARM conversation (live Query): NOT refused, the turn dispatches to the running session", async () => {
     setPaused(true);
     const runner = stubRunner({ warm: true });

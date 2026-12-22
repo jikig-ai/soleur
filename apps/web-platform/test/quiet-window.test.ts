@@ -8,11 +8,13 @@ import type { NewAgentSessionsPausedRead } from "@/lib/feature-flags/server";
 const {
   mockReadPausedDetailed,
   mockWarnSilentFallback,
+  mockMirrorWarnWithDebounce,
   mockInfoSilentFallback,
   mockLogWarn,
 } = vi.hoisted(() => ({
   mockReadPausedDetailed: vi.fn<() => Promise<NewAgentSessionsPausedRead>>(),
   mockWarnSilentFallback: vi.fn(),
+  mockMirrorWarnWithDebounce: vi.fn(),
   mockInfoSilentFallback: vi.fn(),
   mockLogWarn: vi.fn(),
 }));
@@ -23,6 +25,7 @@ vi.mock("@/lib/feature-flags/server", () => ({
 
 vi.mock("@/server/observability", () => ({
   warnSilentFallback: mockWarnSilentFallback,
+  mirrorWarnWithDebounce: mockMirrorWarnWithDebounce,
   infoSilentFallback: mockInfoSilentFallback,
   reportSilentFallback: vi.fn(),
 }));
@@ -69,16 +72,17 @@ describe("newAgentSessionsRefused (fail-closed)", () => {
   });
 
   it.each(["no-client", "fallback", "stale", "error"] as const)(
-    "status=unknown reason=%s fails CLOSED (refuses), mirrors to Sentry, and logs at WARN",
+    "status=unknown reason=%s fails CLOSED (refuses), mirrors debounced to Sentry, and logs at WARN",
     async (reason) => {
       mockReadPausedDetailed.mockResolvedValue({ status: "unknown", reason });
       expect(await newAgentSessionsRefused()).toBe(true);
-      expect(mockWarnSilentFallback).toHaveBeenCalledTimes(1);
-      expect(mockWarnSilentFallback.mock.calls[0][1]).toMatchObject({
+      expect(mockMirrorWarnWithDebounce).toHaveBeenCalledTimes(1);
+      expect(mockMirrorWarnWithDebounce.mock.calls[0][1]).toMatchObject({
         feature: "quiet-window",
         op: "flag-read-unknown",
         extra: { reason },
       });
+      expect(mockMirrorWarnWithDebounce.mock.calls[0][3]).toBe(`quiet-window:flag-read-${reason}`);
       expect(mockLogWarn).toHaveBeenCalledTimes(1);
       expect(mockLogWarn.mock.calls[0][0]).toMatchObject({
         feature: "quiet-window",
@@ -89,11 +93,11 @@ describe("newAgentSessionsRefused (fail-closed)", () => {
     },
   );
 
-  it("a throwing flag read fails CLOSED (refuses), mirrors to Sentry, and logs at WARN", async () => {
+  it("a throwing flag read fails CLOSED (refuses), mirrors debounced to Sentry, and logs at WARN", async () => {
     mockReadPausedDetailed.mockRejectedValue(new Error("flagsmith exploded"));
     expect(await newAgentSessionsRefused()).toBe(true);
-    expect(mockWarnSilentFallback).toHaveBeenCalledTimes(1);
-    expect(mockWarnSilentFallback.mock.calls[0][1]).toMatchObject({
+    expect(mockMirrorWarnWithDebounce).toHaveBeenCalledTimes(1);
+    expect(mockMirrorWarnWithDebounce.mock.calls[0][1]).toMatchObject({
       feature: "quiet-window",
       op: "flag-read",
     });
@@ -164,8 +168,8 @@ describe("newAgentSessionsRefused: synthetic exemption disabled (zero bypass)", 
   it("exemptionConfigured() ALWAYS returns false and warns once with length only (never value) when env is non-empty", () => {
     expect(exemptionConfigured()).toBe(false);
     expect(exemptionConfigured()).toBe(false);
-    expect(mockWarnSilentFallback).toHaveBeenCalledTimes(1);
-    const opts = mockWarnSilentFallback.mock.calls[0][1];
+    expect(mockMirrorWarnWithDebounce).toHaveBeenCalledTimes(1);
+    const opts = mockMirrorWarnWithDebounce.mock.calls[0][1];
     expect(opts).toMatchObject({
       feature: "quiet-window",
       op: "exempt-config-disabled",
@@ -181,7 +185,7 @@ describe("newAgentSessionsRefused: synthetic exemption disabled (zero bypass)", 
     expect(exemptionConfigured()).toBe(false);
     process.env.QUIET_WINDOW_EXEMPT_USER_ID = "";
     expect(exemptionConfigured()).toBe(false);
-    expect(mockWarnSilentFallback).not.toHaveBeenCalled();
+    expect(mockMirrorWarnWithDebounce).not.toHaveBeenCalled();
     expect(mockLogWarn).not.toHaveBeenCalled();
   });
 
@@ -215,10 +219,6 @@ describe("formatLiveSessionsLine (counts only, fail-closed unknown)", () => {
       "agent_sessions_live=3 cc_queries=2 legacy_sessions=1 starting=0 new_sessions_paused=0 refused_since_last=0",
     );
     expect(formatLiveSessionsLine({ ccQueries: 0, legacySessions: 0 }, AUTH_ON)).toBe(
-      "agent_sessions_live=0 cc_queries=0 legacy_sessions=0 starting=0 new_sessions_paused=1 refused_since_last=0",
-    );
-    // Boolean shorthand stays compatible with authoritative readings.
-    expect(formatLiveSessionsLine({ ccQueries: 0, legacySessions: 0 }, true)).toBe(
       "agent_sessions_live=0 cc_queries=0 legacy_sessions=0 starting=0 new_sessions_paused=1 refused_since_last=0",
     );
   });
@@ -532,13 +532,28 @@ describe("startQuietWindowReporter — optional worktree_lease_census tick (Vehi
     await vi.advanceTimersByTimeAsync(0);
     expect(mockLogWarn).toHaveBeenCalledTimes(2);
     expect(String(mockLogWarn.mock.calls[0][1])).toMatch(/^agent_sessions_live=0 /);
+    expect(mockLogWarn.mock.calls[1][0]).toEqual({
+      feature: "quiet-window",
+      op: "lease-census",
+      status: "ok",
+      web1: 1,
+      web2: 0,
+      otherRoster: 0,
+      fallbackHetzner: 0,
+      fallbackMachine: 0,
+      unrecognized: 0,
+      liveTotal: 1,
+      hostSource: "web-host-key",
+      bootId: "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+      serverId: "123931471",
+    });
     expect(String(mockLogWarn.mock.calls[1][1])).toBe(
       "worktree_lease_census status=ok web1=1 web2=0 other_roster=0 fallback_hetzner=0 fallback_machine=0 unrecognized=0 live_total=1 host_source=web-host-key boot_id=aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee server_id=123931471",
     );
     clearInterval(timer);
   });
 
-  it("a throwing readLeaseCensus emits status=unknown at WARN and NEVER suppresses agent_sessions_live", async () => {
+  it("a throwing readLeaseCensus emits status=unknown at WARN with structured payload and NEVER suppresses agent_sessions_live", async () => {
     mockReadPausedDetailed.mockResolvedValue(AUTH_OFF);
     const readLeaseCensus = vi.fn().mockRejectedValue(new Error("lease db down"));
     const timer = startQuietWindowReporter({
@@ -550,8 +565,66 @@ describe("startQuietWindowReporter — optional worktree_lease_census tick (Vehi
     await vi.advanceTimersByTimeAsync(0);
     expect(mockLogWarn).toHaveBeenCalledTimes(2);
     expect(String(mockLogWarn.mock.calls[0][1])).toMatch(/^agent_sessions_live=1 /);
+    expect(mockLogWarn.mock.calls[1][0]).toEqual({
+      feature: "quiet-window",
+      op: "lease-census",
+      status: "unknown",
+      reason: "db-error",
+      hostSource: "web-host-key",
+      bootId: "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+      serverId: "123931471",
+    });
     expect(String(mockLogWarn.mock.calls[1][1])).toMatch(/^worktree_lease_census status=unknown reason=db-error /);
     expect(mockWarnSilentFallback).toHaveBeenCalled();
+    clearInterval(timer);
+  });
+
+  it("mirrors countsStatus=invalid via warnSilentFallback and reporter no-client via mirrorWarnWithDebounce", async () => {
+    mockReadPausedDetailed.mockResolvedValue({ status: "unknown", reason: "no-client" });
+    const timer = startQuietWindowReporter({
+      readCounts: () => ({ ccQueries: Number.NaN, legacySessions: 0 }),
+      intervalMs: 1000,
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(mockWarnSilentFallback).toHaveBeenCalledWith(
+      null,
+      expect.objectContaining({ feature: "quiet-window", op: "read-counts", extra: { countsStatus: "invalid" } }),
+    );
+    expect(mockMirrorWarnWithDebounce).toHaveBeenCalledWith(
+      null,
+      expect.objectContaining({ feature: "quiet-window", op: "reporter-flag-read", extra: { reason: "no-client" } }),
+      "quiet-window:reporter",
+      "quiet-window:reporter-no-client",
+    );
+    clearInterval(timer);
+  });
+
+  it("single-flight guard skips spawning overlapping readLeaseCensus and emits status=unknown immediately on overlap", async () => {
+    mockReadPausedDetailed.mockResolvedValue(AUTH_OFF);
+    let resolveFirst!: (v: { status: "unknown"; reason: "db-error" }) => void;
+    const readLeaseCensus = vi.fn().mockImplementation(
+      () => new Promise((r) => { resolveFirst = r; }),
+    );
+    const timer = startQuietWindowReporter({
+      readCounts: () => ({ ccQueries: 0, legacySessions: 0 }),
+      readLeaseCensus,
+      hostBootReport: BOOT,
+      intervalMs: 1000,
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(readLeaseCensus).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1000);
+    // Second tick must NOT spawn a 2nd overlapping query; emits unknown census immediately.
+    expect(readLeaseCensus).toHaveBeenCalledTimes(1);
+    expect(
+      mockLogWarn.mock.calls.some(
+        ([, line]) =>
+          typeof line === "string" &&
+          line.startsWith("worktree_lease_census status=unknown reason=db-error "),
+      ),
+    ).toBe(true);
+    resolveFirst({ status: "unknown", reason: "db-error" });
+    await vi.advanceTimersByTimeAsync(0);
     clearInterval(timer);
   });
 });

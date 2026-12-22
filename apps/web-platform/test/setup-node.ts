@@ -56,10 +56,10 @@ process.env.WORKSPACES_ROOT ||= join(tmpdir(), "soleur-vitest-workspaces");
 delete process.env.FLAG_NEW_SESSIONS_PAUSED;
 // The env mirror was only HALF of it (PR 10784 cleared it and the push run still failed 3/3): the dev
 // Doppler config ALSO carries FLAGSMITH_ENVIRONMENT_KEY, so `client()` in lib/feature-flags/server.ts
-// is live and `isNewAgentSessionsPaused()` reads the dev Flagsmith environment, where the flag is ON
-// during the rehearsal. A unit suite must never reach a vendor: with no key `client()` returns null and
-// the (now cleared) env mirror answers "allowed". A test that exercises the Flagsmith path mocks the
-// client or sets the key itself, after this setup.
+// is live and `readNewAgentSessionsPausedDetailed()` would dial the dev Flagsmith environment, where
+// the flag may be ON during rehearsal. A unit suite must never reach a vendor: deleting the key keeps
+// `client() === null`, while the partial mock above supplies `{ status: "authoritative", paused: false }`
+// to unrelated unit suites (flag/quiet-window suites `vi.unmock` or override it to test fail-closed).
 delete process.env.FLAGSMITH_ENVIRONMENT_KEY;
 // The rehearsal's exempt synthetic account id (#8211) must never leak in from an ambient Doppler config:
 // a suite that needs it sets it itself, after this setup.

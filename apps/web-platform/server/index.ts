@@ -31,7 +31,11 @@ import { activeLegacySessionCount } from "./agent-session-registry";
 import { startQuietWindowReporter } from "./quiet-window";
 import { startProxyListenerReporter } from "./proxy-listener-status";
 import { hostIdentityBootReport, isProdHostRun } from "./host-identity";
-import { readWorktreeLeaseCensus } from "./worktree-write-lease";
+import {
+  formatWorktreeLeaseCensusLine,
+  readWorktreeLeaseCensus,
+  releaseAllHeldLeases,
+} from "./worktree-write-lease";
 // feat-open-web-egress (#9534) — the orphan-forwarder reaper runs at BOOT,
 // not lazily on first dispatch (getSoleurGoRunner): a dispatcher restart
 // leaves the previous generation's forwarders reparented to init with live
@@ -45,7 +49,6 @@ import { readWorktreeLeaseCensus } from "./worktree-write-lease";
 // dispatcher's live tokens.
 import { reapOrphanEgressForwarders } from "./egress-forwarder";
 import { handleConversationMessages } from "./api-messages";
-import { releaseAllHeldLeases } from "./worktree-write-lease";
 import { createChildLogger } from "./logger";
 import { installCrashHandlers } from "./crash-handlers";
 import { verifyPluginMountOnce } from "./plugin-mount-check";
@@ -274,6 +277,7 @@ app.prepare().then(() => {
       legacySessions: activeLegacySessionCount(),
     }),
     readLeaseCensus: isProdHostRun() ? () => readWorktreeLeaseCensus() : undefined,
+    formatLeaseCensusLine: formatWorktreeLeaseCensusLine,
     hostBootReport: boot,
   });
 

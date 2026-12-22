@@ -961,12 +961,12 @@ async function startAgentSessionInner(
    *  `userMessage` so `selectChapter` routes on the clean live question. */
   replayPrefix?: string,
 ): Promise<void> {
-  // #8211 quiet-window — refuse a NEW agent session while the kill-switch is on.
-  // MUST be the first statement, ABOVE the repo-readiness read and the
-  // supersede-abort below: a refusal never aborts the user's in-flight prior
-  // session and never registers a dangling one. No lease, no clone, no spawn.
-  // Info breadcrumb only (an owner-set window is not an incident); hashed user
-  // id, no conversation id.
+  // #8211 / Vehicle #3 quiet-window — refuse a NEW agent session while the
+  // kill-switch is on or unreadable. MUST be the first statement, ABOVE the
+  // repo-readiness read and the supersede-abort below: a refusal never aborts
+  // the user's in-flight prior session and never registers a dangling one. No
+  // lease, no clone, no spawn. WARN breadcrumb (`level >= 40` to clear Vector
+  // `app_container_warn_filter`); hashed user id, no conversation id.
   if (await newAgentSessionsRefused({ userId })) {
     log.warn(
       {
@@ -3207,13 +3207,13 @@ async function sendUserMessageInner(
   conversationContext?: import("@/lib/types").ConversationContext,
   attachments?: AttachmentRef[],
 ): Promise<void> {
-  // #8211 quiet-window (review P2): refuse BEFORE this function's own writes. The gate in
-  // startAgentSession sits after the messages INSERT, the attachment download into the user's
-  // working tree, the BYOK routing call and the status flip to active, so gating only there left a
-  // stored message, written files and a conversation stuck "active" with no session. No warm
-  // exemption: every message here ends in startAgentSession, whose gate refuses everyone but the one
-  // configured synthetic account (same `userId` rule at both gates), so a warm exemption would only
-  // move the refusal back below the writes. The prior session is never
+  // #8211 / Vehicle #3 quiet-window (review P2): refuse BEFORE this function's own writes.
+  // The gate in startAgentSession sits after the messages INSERT, the attachment download
+  // into the user's working tree, the BYOK routing call and the status flip to active, so
+  // gating only there left a stored message, written files and a conversation stuck "active"
+  // with no session. No warm or synthetic exemption: every message here ends in
+  // startAgentSession, whose gate refuses all accounts uniformly during a freeze, so an
+  // exemption would only move the refusal back below the writes. The prior session is never
   // touched (nothing below runs), so it stays alive and registered.
   if (await newAgentSessionsRefused({ userId })) {
     log.warn(

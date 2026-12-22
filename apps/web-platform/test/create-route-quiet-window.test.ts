@@ -77,6 +77,7 @@ vi.mock("@/server/logger", () => {
 vi.mock("@/server/observability", () => ({
   reportSilentFallback: vi.fn(),
   warnSilentFallback: vi.fn(),
+  mirrorWarnWithDebounce: vi.fn(),
   infoSilentFallback: vi.fn(),
 }));
 vi.mock("@/server/userid-pseudonymize", () => ({
@@ -170,6 +171,22 @@ describe("POST /api/repo/create — fail-closed quiet-window & in-flight trackin
       "unexpected boom",
     );
     expect(inFlightStartCount()).toBe(0);
+  });
+
+  test("synthetic exemption is disabled: QUIET_WINDOW_EXEMPT_USER_ID still returns 503 and releases in-flight count", async () => {
+    const exempt = "11111111-1111-4111-8111-111111111111";
+    const original = process.env.QUIET_WINDOW_EXEMPT_USER_ID;
+    process.env.QUIET_WINDOW_EXEMPT_USER_ID = exempt;
+    try {
+      mockReadPausedDetailed.mockResolvedValue({ status: "authoritative", paused: true });
+      const res = await POST(makeRequest({ name: "new-repo", private: true }));
+      expect(res.status).toBe(503);
+      expect(inFlightStartCount()).toBe(0);
+      expect(mockCreateRepo).not.toHaveBeenCalled();
+    } finally {
+      if (original === undefined) delete process.env.QUIET_WINDOW_EXEMPT_USER_ID;
+      else process.env.QUIET_WINDOW_EXEMPT_USER_ID = original;
+    }
   });
 
   test("unauthenticated still returns 401 before tracking", async () => {

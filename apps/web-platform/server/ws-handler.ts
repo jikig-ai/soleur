@@ -87,8 +87,9 @@ import {
 } from "./workspace-resolver";
 import { sendWorkspaceStorageNotice } from "./workspace-storage-notice";
 import { resolveHostId } from "./host-identity";
-import { resolveSessionRoute } from "./session-router";
+import { resolveSessionRoute, type SessionRouteDecision } from "./session-router";
 import { proxyClientToOwner } from "./session-proxy";
+import { classifyHostIdForLog } from "./worktree-write-lease";
 import {
   restoreInflightCheckpoint,
   CHECKPOINT_REFUSED_MESSAGE,
@@ -470,7 +471,13 @@ export function abortActiveSession(userId: string, session: ClientSession): void
  * conversation's first message is refused at the gates below. `observe` keeps this read out of the
  * refusal count.
  */
-async function abortActiveSessionUnlessPaused(userId: string, session: ClientSession): Promise<void> {
+/**
+ * Abort any active session on this socket unless the quiet-window kill-switch is
+ * on or unreadable (fail-closed). Returns `true` when an active session WAS
+ * preserved because the freeze is on/unknown/throwing, `false` otherwise.
+ */
+async function abortActiveSessionUnlessPaused(userId: string, session: ClientSession): Promise<boolean> {
+  if (!session.conversationId) return false;
   let refused: boolean;
   try {
     refused = await newAgentSessionsRefused({ observe: true, userId });
@@ -484,16 +491,17 @@ async function abortActiveSessionUnlessPaused(userId: string, session: ClientSes
       { feature: "quiet-window", op: "skip-supersede-abort-error", userIdHash: hashUserId(userId) },
       "quiet-window: gate threw; left the in-flight session running (fail-closed)",
     );
-    return;
+    return true;
   }
   if (refused) {
     log.warn(
-      { feature: "quiet-window", op: "skip-supersede-abort" },
+      { feature: "quiet-window", op: "skip-supersede-abort", userIdHash: hashUserId(userId) },
       "quiet-window: left the in-flight session running (new-sessions-paused)",
     );
-    return;
+    return true;
   }
   abortActiveSession(userId, session);
+  return false;
 }
 
 /**
@@ -882,6 +890,13 @@ export async function refreshSubscriptionStatus(
   userId: string,
   session: ClientSession,
 ): Promise<void> {
+  if (session.ws.readyState !== WebSocket.OPEN) {
+    if (session.subscriptionRefreshTimer) {
+      clearInterval(session.subscriptionRefreshTimer);
+      session.subscriptionRefreshTimer = undefined;
+    }
+    return;
+  }
   try {
     // PR-C §2.10 (#3244): tenant-scoped users SELECT + concurrency-slot
     // count. RLS on `users` (auth.uid() = id) + slots_owner_read
@@ -2015,7 +2030,7 @@ export async function handleMessage(userId: string, raw: string): Promise<void> 
           return;
         }
 
-        await abortActiveSessionUnlessPaused(userId, session);
+        const preservedDuringFreeze = await abortActiveSessionUnlessPaused(userId, session);
 
         // Reject invalid resumeByContextPath up-front — see review #2381.
         // The field was previously passed straight into `.eq()` with no
@@ -2030,6 +2045,15 @@ export async function handleMessage(userId: string, raw: string): Promise<void> 
             });
             return;
           }
+        }
+
+        // If a live session was preserved during a freeze/Flagsmith outage and the
+        // user is starting a fresh session (not resuming by contextPath), refuse
+        // calmly before `acquireSlot` so free-tier users do not hit CONCURRENCY_CAP
+        // (4010) or detach their live session.
+        if (preservedDuringFreeze && !validResumePath) {
+          sendToClient(userId, { type: "error", message: QUIET_WINDOW_MESSAGE });
+          return;
         }
 
         // Cross-tab session supersession (#2391): `sessions` is keyed by
@@ -2631,168 +2655,168 @@ export async function handleMessage(userId: string, raw: string): Promise<void> 
         // dispatch handoff. Refusing here keeps session.pending intact with zero writes.
         const releaseStart = trackSessionStart();
         try {
-        if (await newAgentSessionsRefused({ userId })) {
-          log.warn(
-            { feature: "quiet-window", op: "refuse-first-message" },
-            "quiet-window: refused a first message before creating its conversation (new-sessions-paused)",
-          );
-          sendToClient(userId, { type: "error", message: QUIET_WINDOW_MESSAGE });
-          return;
-        }
-
-        try {
-          const {
-            id: pendingId,
-            leaderId: pendingLeader,
-            context: pendingContext,
-            contextPath: pendingContextPath,
-            routing: pendingRouting,
-          } = session.pending;
-          // Stage 2.12 — persist active_workflow at creation time when the
-          // soleur-go flag was on at start_session. The sentinel is
-          // consumed on first dispatch via persistActiveWorkflow.
-          const initialActiveWorkflow: string | null | undefined = pendingRouting
-            ? serializeConversationRouting(pendingRouting)
-            : undefined;
-          // createConversation handles unique-violation on (user_id, context_path)
-          // by resolving to the existing row (two-tab race).
-          // crm-lead stamps `crm-lead/<id>.mode` on the row and the session
-          // cache. A cache hit treats null as defined (`!== undefined`) and
-          // never re-reads the column, so null here would drop the mode.
-          const insertedContextPath =
-            pendingContext?.type === "crm-lead"
-              ? crmLeadModePath(pendingId)
-              : pendingContextPath;
-          const resolvedId = await createConversation(
-            userId,
-            pendingLeader,
-            pendingId,
-            insertedContextPath,
-            initialActiveWorkflow,
-            // feat-wire-concierge-support-chat — a support-context session
-            // materializes a repo-less kind='support' conversation (never throws
-            // on a missing repo; the repo-less support user is exactly who needs help).
-            // crm-lead stays command_center (rail + DSAR filter on that kind).
-            pendingContext?.type === "support" ? "support" : "command_center",
-          );
-          // Two-tab context_path fallback: the row id differs from the pending
-          // id the client uploaded under, so the pipeline prefix check would
-          // fail closed AFTER the user message row was appended to the other
-          // tab's conversation. Fail closed here instead: countable, and no
-          // empty user message. Session state is left untouched (still pending).
-          if (resolvedId !== pendingId && (msg.attachments?.length ?? 0) > 0) {
-            reportSilentFallback(null, {
-              feature: "attachments",
-              op: "attachments-pending-id-diverged",
-              message: "first-message attachments uploaded under a pending id that diverged from the resolved conversation id",
-              extra: { userId, pendingId, resolvedId, attachmentCount: msg.attachments?.length },
-            });
-            sendToClient(userId, {
-              type: "error",
-              message: sanitizeErrorForClient(new Error(ERR_ATTACHMENT_NOT_FOUND)),
-            });
+          if (await newAgentSessionsRefused({ userId })) {
+            log.warn(
+              { feature: "quiet-window", op: "refuse-first-message", userIdHash: hashUserId(userId) },
+              "quiet-window: refused a first message before creating its conversation (new-sessions-paused)",
+            );
+            sendToClient(userId, { type: "error", message: QUIET_WINDOW_MESSAGE });
             return;
           }
-          session.conversationId = resolvedId;
-          session.pending = undefined;
-          // Seed the routing cache so chat-case on subsequent turns
-          // can skip the DB lookup (performance P1-A).
-          session.routing = pendingRouting;
-          // Seed the context path so chat-case follow-up turns can rebuild
-          // ConversationContext. For crm-lead this is the mode sentinel,
-          // not a KB path and not null.
-          session.contextPath = insertedContextPath ?? null;
-          // feat-cc-cap-raise-resume — the materialized row cannot carry
-          // an override yet (createConversation inserts NULL; the
-          // (user_id, context_path) pre-existing-row race could carry one,
-          // in which case a `null` seed is the safe direction: the next
-          // turn's cache-miss SELECT re-reads the real value).
-          session.costCapUsd = null;
 
-          log.info(
-            {
-              conversationId: session.conversationId,
-              leaderId: pendingLeader ?? "auto-route",
-              routingKind: pendingRouting?.kind,
-            },
-            "Conversation materialized on first message",
-          );
+          try {
+            const {
+              id: pendingId,
+              leaderId: pendingLeader,
+              context: pendingContext,
+              contextPath: pendingContextPath,
+              routing: pendingRouting,
+            } = session.pending;
+            // Stage 2.12 — persist active_workflow at creation time when the
+            // soleur-go flag was on at start_session. The sentinel is
+            // consumed on first dispatch via persistActiveWorkflow.
+            const initialActiveWorkflow: string | null | undefined = pendingRouting
+              ? serializeConversationRouting(pendingRouting)
+              : undefined;
+            // createConversation handles unique-violation on (user_id, context_path)
+            // by resolving to the existing row (two-tab race).
+            // crm-lead stamps `crm-lead/<id>.mode` on the row and the session
+            // cache. A cache hit treats null as defined (`!== undefined`) and
+            // never re-reads the column, so null here would drop the mode.
+            const insertedContextPath =
+              pendingContext?.type === "crm-lead"
+                ? crmLeadModePath(pendingId)
+                : pendingContextPath;
+            const resolvedId = await createConversation(
+              userId,
+              pendingLeader,
+              pendingId,
+              insertedContextPath,
+              initialActiveWorkflow,
+              // feat-wire-concierge-support-chat — a support-context session
+              // materializes a repo-less kind='support' conversation (never throws
+              // on a missing repo; the repo-less support user is exactly who needs help).
+              // crm-lead stays command_center (rail + DSAR filter on that kind).
+              pendingContext?.type === "support" ? "support" : "command_center",
+            );
+            // Two-tab context_path fallback: the row id differs from the pending
+            // id the client uploaded under, so the pipeline prefix check would
+            // fail closed AFTER the user message row was appended to the other
+            // tab's conversation. Fail closed here instead: countable, and no
+            // empty user message. Session state is left untouched (still pending).
+            if (resolvedId !== pendingId && (msg.attachments?.length ?? 0) > 0) {
+              reportSilentFallback(null, {
+                feature: "attachments",
+                op: "attachments-pending-id-diverged",
+                message: "first-message attachments uploaded under a pending id that diverged from the resolved conversation id",
+                extra: { userId, pendingId, resolvedId, attachmentCount: msg.attachments?.length },
+              });
+              sendToClient(userId, {
+                type: "error",
+                message: sanitizeErrorForClient(new Error(ERR_ATTACHMENT_NOT_FOUND)),
+              });
+              return;
+            }
+            session.conversationId = resolvedId;
+            session.pending = undefined;
+            // Seed the routing cache so chat-case on subsequent turns
+            // can skip the DB lookup (performance P1-A).
+            session.routing = pendingRouting;
+            // Seed the context path so chat-case follow-up turns can rebuild
+            // ConversationContext. For crm-lead this is the mode sentinel,
+            // not a KB path and not null.
+            session.contextPath = insertedContextPath ?? null;
+            // feat-cc-cap-raise-resume — the materialized row cannot carry
+            // an override yet (createConversation inserts NULL; the
+            // (user_id, context_path) pre-existing-row race could carry one,
+            // in which case a `null` seed is the safe direction: the next
+            // turn's cache-miss SELECT re-reads the real value).
+            session.costCapUsd = null;
 
-          // Stage 2.12 branch: soleur-go routing bypasses the legacy agent
-          // path entirely. The soleur-go runner owns its own Query
-          // lifecycle + canUseTool + sandbox.
-          if (pendingRouting && pendingRouting.kind !== "legacy") {
-            // First-message branch: conversation was just inserted by
-            // `createConversation`; persisted `session_id` is always null
-            // until the runner emits the first `result`. Pass `null`
-            // explicitly so the dispatch signature stays uniform.
-            session.sessionId = null;
-            await dispatchSoleurGoForConversation(
+            log.info(
+              {
+                conversationId: session.conversationId,
+                leaderId: pendingLeader ?? "auto-route",
+                routingKind: pendingRouting?.kind,
+              },
+              "Conversation materialized on first message",
+            );
+
+            // Stage 2.12 branch: soleur-go routing bypasses the legacy agent
+            // path entirely. The soleur-go runner owns its own Query
+            // lifecycle + canUseTool + sandbox.
+            if (pendingRouting && pendingRouting.kind !== "legacy") {
+              // First-message branch: conversation was just inserted by
+              // `createConversation`; persisted `session_id` is always null
+              // until the runner emits the first `result`. Pass `null`
+              // explicitly so the dispatch signature stays uniform.
+              session.sessionId = null;
+              await dispatchSoleurGoForConversation(
+                userId,
+                session.conversationId,
+                userContent,
+                pendingRouting,
+                pendingContext,
+                msg.attachments,
+                null,
+                // feat-cc-cap-raise-resume — first-turn: no cap override
+                // can exist yet (row was just inserted).
+                null,
+              );
+              break;
+            }
+
+            // Legacy path unchanged: boot agent for directed sessions now
+            // that conversation exists.
+            if (pendingLeader) {
+              startAgentSession(userId, session.conversationId, pendingLeader, undefined, undefined, pendingContext).catch(
+                (err) => {
+                  // #11086/#11599: the lease already reported this refusal; no duplicate raw capture.
+                  if (!isLeaseRefusalReported(err)) Sentry.captureException(err);
+                  logSessionFailure(log, err, { userId, conversationId: session.conversationId }, {
+                    refused: "startAgentSession refused: stored subscription credential is not usable",
+                    failed: "startAgentSession error",
+                  });
+                  const errorCode: WSErrorCode | undefined = err instanceof KeyInvalidError
+                    ? "key_invalid"
+                    : err instanceof ByokDelegationError
+                      ? `delegation_${err.reason}` as WSErrorCode
+                      : undefined;
+                  // #11086/#11599 — a lease refusal of an unusable stored credential or an unresolved authentication mode gets its
+                  // typed frame, not the generic text.
+                  const leaseFrame = authFailureFrameFromLeaseError(err);
+                  sendToClient(
+                    userId,
+                    leaseFrame ?? {
+                      type: "error",
+                      message: sanitizeErrorForClient(err),
+                      errorCode,
+                    },
+                  );
+                },
+              );
+            }
+
+            // sendUserMessage handles saveMessage internally — do not double-save
+            await sendUserMessage(
               userId,
               session.conversationId,
               userContent,
-              pendingRouting,
               pendingContext,
               msg.attachments,
-              null,
-              // feat-cc-cap-raise-resume — first-turn: no cap override
-              // can exist yet (row was just inserted).
-              null,
             );
-            break;
+          } catch (err) {
+            Sentry.captureException(err);
+            log.error({ userId, err }, "chat error (deferred creation)");
+            const deferredErrorCode: WSErrorCode | undefined = err instanceof ByokDelegationError
+              ? `delegation_${err.reason}` as WSErrorCode
+              : undefined;
+            sendToClient(userId, {
+              type: "error",
+              message: sanitizeErrorForClient(err),
+              errorCode: deferredErrorCode,
+            });
           }
-
-          // Legacy path unchanged: boot agent for directed sessions now
-          // that conversation exists.
-          if (pendingLeader) {
-            startAgentSession(userId, session.conversationId, pendingLeader, undefined, undefined, pendingContext).catch(
-              (err) => {
-                // #11086/#11599: the lease already reported this refusal; no duplicate raw capture.
-                if (!isLeaseRefusalReported(err)) Sentry.captureException(err);
-                logSessionFailure(log, err, { userId, conversationId: session.conversationId }, {
-                  refused: "startAgentSession refused: stored subscription credential is not usable",
-                  failed: "startAgentSession error",
-                });
-                const errorCode: WSErrorCode | undefined = err instanceof KeyInvalidError
-                  ? "key_invalid"
-                  : err instanceof ByokDelegationError
-                    ? `delegation_${err.reason}` as WSErrorCode
-                    : undefined;
-                // #11086/#11599 — a lease refusal of an unusable stored credential or an unresolved authentication mode gets its
-                // typed frame, not the generic text.
-                const leaseFrame = authFailureFrameFromLeaseError(err);
-                sendToClient(
-                  userId,
-                  leaseFrame ?? {
-                    type: "error",
-                    message: sanitizeErrorForClient(err),
-                    errorCode,
-                  },
-                );
-              },
-            );
-          }
-
-          // sendUserMessage handles saveMessage internally — do not double-save
-          await sendUserMessage(
-            userId,
-            session.conversationId,
-            userContent,
-            pendingContext,
-            msg.attachments,
-          );
-        } catch (err) {
-          Sentry.captureException(err);
-          log.error({ userId, err }, "chat error (deferred creation)");
-          const deferredErrorCode: WSErrorCode | undefined = err instanceof ByokDelegationError
-            ? `delegation_${err.reason}` as WSErrorCode
-            : undefined;
-          sendToClient(userId, {
-            type: "error",
-            message: sanitizeErrorForClient(err),
-            errorCode: deferredErrorCode,
-          });
-        }
         } finally {
           releaseStart();
         }
@@ -3335,7 +3359,22 @@ export async function applyInboundSessionRoute(params: {
   onTeardown: () => void;
 }): Promise<"serve-local" | "handled"> {
   const { ws, userId, workspaceId, onTeardown } = params;
-  let route;
+  const userIdHash = hashUserId(userId);
+  const closeFailClosed = (
+    op: string,
+    message: string,
+    closeReason: string,
+    extra: Record<string, unknown> = {},
+  ): "handled" => {
+    log.warn({ feature: "ws-handler", op, ...extra, userIdHash }, message);
+    onTeardown();
+    if (ws.readyState === WebSocket.OPEN) {
+      ws.close(WS_CLOSE_CODES.ROUTING_UNAVAILABLE, closeReason);
+    }
+    return "handled";
+  };
+
+  let route: SessionRouteDecision;
   try {
     const myHostId = params.myHostId ?? resolveHostId();
     route = await resolveSessionRoute({
@@ -3347,46 +3386,33 @@ export async function applyInboundSessionRoute(params: {
     reportSilentFallback(routeErr, {
       feature: "ws-handler",
       op: "resolveSessionRoute",
-      extra: { userIdHash: hashUserId(userId) },
+      extra: { userIdHash },
     });
-    log.warn(
-      { feature: "ws-handler", op: "resolveSessionRoute.error", userIdHash: hashUserId(userId) },
+    return closeFailClosed(
+      "resolveSessionRoute.error",
       "ws-handler: session route resolution threw; closing socket fail-closed",
+      "session routing unavailable",
     );
+  }
+  if (ws.readyState !== WebSocket.OPEN) {
     onTeardown();
-    if (ws.readyState === WebSocket.OPEN) {
-      ws.close(WS_CLOSE_CODES.ROUTING_UNAVAILABLE, "session routing unavailable");
-    }
     return "handled";
   }
-  if (ws.readyState !== WebSocket.OPEN) return "handled";
   switch (route.decision) {
     case "owner-unresolved":
-      log.warn(
-        {
-          feature: "ws-handler",
-          op: "resolveSessionRoute.owner-unresolved",
-          ownerHostId: route.ownerHostId,
-          userIdHash: hashUserId(userId),
-        },
+      return closeFailClosed(
+        "resolveSessionRoute.owner-unresolved",
         "ws-handler: session owner host unresolved; closing socket fail-closed",
+        "session owner unreachable",
+        { ownerHostId: classifyHostIdForLog(route.ownerHostId) },
       );
-      onTeardown();
-      ws.close(WS_CLOSE_CODES.ROUTING_UNAVAILABLE, "session owner unreachable");
-      return "handled";
     case "routing-unavailable":
-      log.warn(
-        {
-          feature: "ws-handler",
-          op: "resolveSessionRoute.routing-unavailable",
-          reason: route.reason,
-          userIdHash: hashUserId(userId),
-        },
+      return closeFailClosed(
+        "resolveSessionRoute.routing-unavailable",
         "ws-handler: session routing unavailable; closing socket fail-closed",
+        "session routing unavailable",
+        { reason: route.reason },
       );
-      onTeardown();
-      ws.close(WS_CLOSE_CODES.ROUTING_UNAVAILABLE, "session routing unavailable");
-      return "handled";
     case "proxy":
       onTeardown();
       void proxyClientToOwner({
@@ -3394,6 +3420,19 @@ export async function applyInboundSessionRoute(params: {
         ownerAddress: route.ownerAddress,
         userId,
         workspaceId,
+      }).catch((proxyErr) => {
+        reportSilentFallback(proxyErr, {
+          feature: "ws-handler",
+          op: "proxyClientToOwner",
+          extra: { userIdHash },
+        });
+        log.warn(
+          { feature: "ws-handler", op: "proxyClientToOwner.error", userIdHash },
+          "ws-handler: session proxy dial failed; closing socket fail-closed",
+        );
+        if (ws.readyState === WebSocket.OPEN) {
+          ws.close(WS_CLOSE_CODES.ROUTING_UNAVAILABLE, "owner connection error");
+        }
       });
       return "handled";
     case "local":
@@ -3493,6 +3532,8 @@ export function setupWebSocket(server: HTTPServer, allowNextUpgrades = false) {
   // New connection — auth moves to first message
   wss.on("connection", (ws: WebSocket, _req: unknown, clientIp: string) => {
     let authenticated = false;
+    let localServing = false;
+    let handedOff = false;
     let userId: string | null = null;
 
     // ---- Auth timeout: close if no auth message within 5 seconds ----
@@ -3506,7 +3547,8 @@ export function setupWebSocket(server: HTTPServer, allowNextUpgrades = false) {
     let pingInterval: ReturnType<typeof setInterval> | undefined;
 
     // ---- Message handling ----
-    ws.on("message", async (data) => {
+    const onMessage = async (data: WebSocket.RawData) => {
+      if (handedOff) return;
       if (!authenticated) {
         // First message MUST be { type: "auth", token: "..." }
         let msg: { type: string; token?: string };
@@ -3620,6 +3662,7 @@ export function setupWebSocket(server: HTTPServer, allowNextUpgrades = false) {
         // org_id → workspace_id once at WS open.
         // Resolved once here, reused by the session-router placement hook below.
         let boundWorkspaceId: string | null = null;
+        let workspaceBindFailed = false;
         try {
           const orgId = await resolveCurrentOrganizationId(
             user.id,
@@ -3652,9 +3695,11 @@ export function setupWebSocket(server: HTTPServer, allowNextUpgrades = false) {
           if (workspaceId) setUserWorkspace(user.id, workspaceId);
           boundWorkspaceId = workspaceId;
         } catch (workspaceBindErr) {
-          // Silent fallback per cq-silent-fallback-must-mirror-to-sentry: the
-          // session still opens (the binding is for SIGTERM precision, not
-          // auth). Mirror so the on-call sees the drift.
+          workspaceBindFailed = true;
+          // Silent fallback per cq-silent-fallback-must-mirror-to-sentry: when
+          // git-data routing is off the session still opens (binding is for
+          // SIGTERM precision). When git-data routing is ON we fail closed below
+          // rather than skipping session placement.
           reportSilentFallback(workspaceBindErr, {
             feature: "ws-handler",
             op: "bind-user-workspace",
@@ -3703,24 +3748,64 @@ export function setupWebSocket(server: HTTPServer, allowNextUpgrades = false) {
         // auth_ok (no client-visible reconnect — the fly-replay invariant). At a
         // single host every route resolves `local`, so this stays inert until a 2nd
         // host + roster come online at 3.D.
-        if (isGitDataStoreEnabled() && boundWorkspaceId) {
-          const placement = await applyInboundSessionRoute({
-            ws,
-            userId,
-            workspaceId: boundWorkspaceId,
-            onTeardown: () => {
-              clearTimeout(authTimer);
-              if (pingInterval) clearInterval(pingInterval);
-              sessions.delete(userId!);
-              clearUserWorkspace(userId!);
-            },
-          });
-          if (placement === "handled") return;
+        const authedUserId = user.id;
+        const teardownPlacement = () => {
+          handedOff = true;
+          ws.off("message", onMessage);
+          clearTimeout(authTimer);
+          if (pingInterval) {
+            clearInterval(pingInterval);
+            pingInterval = undefined;
+          }
+          if (newSession.idleTimer) {
+            clearTimeout(newSession.idleTimer);
+            newSession.idleTimer = undefined;
+          }
+          if (newSession.subscriptionRefreshTimer) {
+            clearInterval(newSession.subscriptionRefreshTimer);
+            newSession.subscriptionRefreshTimer = undefined;
+          }
+          if (sessions.get(authedUserId)?.ws === ws) {
+            sessions.delete(authedUserId);
+            clearUserWorkspace(authedUserId);
+          }
+        };
+
+        if (isGitDataStoreEnabled()) {
+          if (workspaceBindFailed) {
+            log.warn(
+              {
+                feature: "ws-handler",
+                op: "resolveSessionRoute.workspace-bind-error",
+                userIdHash: hashUserId(authedUserId),
+              },
+              "ws-handler: workspace binding failed under git-data routing; closing socket fail-closed",
+            );
+            teardownPlacement();
+            if (ws.readyState === WebSocket.OPEN) {
+              ws.close(WS_CLOSE_CODES.ROUTING_UNAVAILABLE, "session routing unavailable");
+            }
+            return;
+          }
+          if (boundWorkspaceId) {
+            const placement = await applyInboundSessionRoute({
+              ws,
+              userId: authedUserId,
+              workspaceId: boundWorkspaceId,
+              onTeardown: teardownPlacement,
+            });
+            if (placement === "handled") return;
+          }
         }
 
+        if (ws.readyState !== WebSocket.OPEN || handedOff) return;
+        localServing = true;
         ws.send(JSON.stringify({ type: "auth_ok" }));
         return;
       }
+
+      // Drop pipelined frames arriving while post-auth bootstrap / placement is in flight.
+      if (!localServing) return;
 
       // Authenticated — route to handleMessage
       handleMessage(userId!, data.toString()).catch((err) => {
@@ -3731,7 +3816,8 @@ export function setupWebSocket(server: HTTPServer, allowNextUpgrades = false) {
           message: "Internal server error",
         });
       });
-    });
+    };
+    ws.on("message", onMessage);
 
     // ---- Cleanup on disconnect ----
     ws.on("close", () => {

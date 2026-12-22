@@ -84,6 +84,7 @@ vi.mock("@/server/logger", () => {
 vi.mock("@/server/observability", () => ({
   reportSilentFallback: vi.fn(),
   warnSilentFallback: vi.fn(),
+  mirrorWarnWithDebounce: vi.fn(),
   infoSilentFallback: vi.fn(),
 }));
 vi.mock("@/server/userid-pseudonymize", () => ({

@@ -260,6 +260,22 @@ describe("hostIdentityBootReport (#12910 + Vehicle #3 boot_id/server_id join)", 
       /^host_identity source=[a-z-]+(?: key=[a-z-]+)? boot_id=(?:[0-9a-f-]{36}|unknown) server_id=(?:[0-9]+|unknown)$/,
     );
   });
+
+  it("hostIdentityBootReport validates and lowercases explicit opts.bootId (rejecting whitespace/injection)", () => {
+    const valid = hostIdentityBootReport(
+      { NODE_ENV: "development" } as unknown as NodeJS.ProcessEnv,
+      { bootId: "  AAAAAAAA-BBBB-4CCC-8DDD-EEEEEEEEEEEE  " },
+    );
+    expect(valid.bootId).toBe("aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee");
+    expect(valid.line).toContain("boot_id=aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee");
+
+    const invalid = hostIdentityBootReport(
+      { NODE_ENV: "development" } as unknown as NodeJS.ProcessEnv,
+      { bootId: "bad value server_id=999" },
+    );
+    expect(invalid.bootId).toBeNull();
+    expect(invalid.line).toContain("boot_id=unknown server_id=unknown");
+  });
 });
 
 describe("readKernelBootId & parseNumericServerId (Vehicle #3, Ref #14081)", () => {

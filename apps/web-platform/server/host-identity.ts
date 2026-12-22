@@ -23,8 +23,8 @@
 // exclusion that keeps the worktree_write_lease table out of Art.17 erasure is
 // load-bearing on host_id never being a user id (handoff notes 1 & 4).
 //
-// Imports only the env-only leaves host-roster.ts and host-private-ip.ts: no
-// Sentry, no request-path dependency tree.
+// Imports only `node:fs` and the env-only leaves host-roster.ts and
+// host-private-ip.ts: no Sentry, no request-path dependency tree.
 
 import { readFileSync } from "node:fs";
 import { loadHostRoster } from "./host-roster";
@@ -108,7 +108,7 @@ export type HostIdentityBootSource = HostIdentitySource | "unresolved";
 
 export interface HostIdentityBootReport {
   source: HostIdentityBootSource;
-  /** Closed grammar, enums only, never the id or an address. */
+  /** Closed grammar: enums plus kernel boot_id and numeric Hetzner server_id (never a user id or IP address). */
   line: string;
   /** Send the production Sentry fallback event. */
   reportFallback: boolean;
@@ -144,7 +144,7 @@ export function parseNumericServerId(
 ): string | null {
   const trimmed = raw?.trim() ?? "";
   const m = NUMERIC_SERVER_ID_RE.exec(trimmed);
-  return m ? m[1]! : null;
+  return m?.[1] ?? null;
 }
 
 /**
@@ -175,7 +175,13 @@ export function hostIdentityBootReport(
   env: NodeJS.ProcessEnv = process.env,
   opts?: { bootId?: string | null },
 ): HostIdentityBootReport {
-  const bootId = opts && "bootId" in opts ? (opts.bootId ?? null) : readKernelBootId();
+  let bootId: string | null;
+  if (opts && "bootId" in opts) {
+    const rawBootId = typeof opts.bootId === "string" ? opts.bootId.trim() : "";
+    bootId = UUID_RE.test(rawBootId) ? rawBootId.toLowerCase() : null;
+  } else {
+    bootId = readKernelBootId();
+  }
   const numericServerId = parseNumericServerId(env.SOLEUR_HOST_ID);
   let source: HostIdentityBootSource;
   let prefix: string;

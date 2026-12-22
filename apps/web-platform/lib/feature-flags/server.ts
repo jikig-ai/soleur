@@ -232,7 +232,12 @@ function client(): Flagsmith | null {
 type RuntimeSnapshot = Record<RuntimeFlagName, boolean>;
 
 const CACHE_MAX_ENTRIES = parseInt(process.env.FLAGSMITH_CACHE_MAX_ENTRIES || "1000");
+// Shorter negative-cache TTL for fallback snapshots (5s vs 30s CACHE_TTL_MS):
+// stays 100% fail-closed per CTO Fork T1 while recovering quickly after a brief
+// Flagsmith edge blip without hammering Flagsmith on every request.
+const FALLBACK_CACHE_TTL_MS = 5_000;
 let _roleCache = new LRUCache<string, RuntimeSnapshot>(CACHE_MAX_ENTRIES, CACHE_TTL_MS);
+const _inFlightSnapshots = new Map<string, Promise<RuntimeSnapshot>>();
 
 // Snapshots built from the env mirror because the Flagsmith fetch failed. A WeakSet, not a
 // field, so the snapshot shape every consumer reads is unchanged. `readNewAgentSessionsPausedDetailed`
@@ -290,9 +295,23 @@ async function getRuntimeSnapshot(role: Role, orgId: string | null): Promise<Run
   const cacheKey = `${role}:${orgId ?? "__anon__"}`;
   const hit = _roleCache.get(cacheKey);
   if (hit) return hit;
-  const flags = (await fetchRuntimeFlagsFromFlagsmith(role, orgId)) ?? runtimeEnvFallback();
-  _roleCache.set(cacheKey, flags);
-  return flags;
+  // Single-flight coalescing: concurrent callers on cache expiry share one
+  // Flagsmith fetch so bursts cannot stampede Flagsmith or let an older timed-out
+  // fallback overwrite a fresher authoritative entry.
+  const pending = _inFlightSnapshots.get(cacheKey);
+  if (pending) return pending;
+  const fetchPromise = (async () => {
+    const fetched = await fetchRuntimeFlagsFromFlagsmith(role, orgId);
+    const flags = fetched ?? runtimeEnvFallback();
+    _roleCache.set(cacheKey, flags, fetched ? CACHE_TTL_MS : FALLBACK_CACHE_TTL_MS);
+    return flags;
+  })().finally(() => {
+    if (_inFlightSnapshots.get(cacheKey) === fetchPromise) {
+      _inFlightSnapshots.delete(cacheKey);
+    }
+  });
+  _inFlightSnapshots.set(cacheKey, fetchPromise);
+  return fetchPromise;
 }
 
 export async function getRuntimeFlag(
@@ -513,6 +532,7 @@ export async function readNewAgentSessionsPausedDetailed(): Promise<NewAgentSess
 export function __resetFeatureFlagsForTests(): void {
   _client = null;
   _hadAuthoritativePausedRead = false;
+  _inFlightSnapshots.clear();
   const maxEntries = parseInt(process.env.FLAGSMITH_CACHE_MAX_ENTRIES || "1000");
   _roleCache = new LRUCache<string, RuntimeSnapshot>(maxEntries, CACHE_TTL_MS);
 }

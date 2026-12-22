@@ -294,6 +294,107 @@ describe("ws-handler applyInboundSessionRoute — fail-closed routing (Ref #1408
     },
   );
 
+  it("owner-unresolved classifies raw unrecognized ownerHostId to 'unrecognized' in WARN log (CLO M6)", async () => {
+    const { ws, close } = createFakeWs();
+    mockResolveSessionRoute.mockResolvedValue({
+      decision: "owner-unresolved",
+      ownerHostId: "00000000-0000-4000-8000-000000009999",
+    });
+    const onTeardown = vi.fn();
+
+    const outcome = await applyInboundSessionRoute({
+      ws,
+      userId: "user-1",
+      workspaceId: "ws-1",
+      myHostId: "web-1",
+      onTeardown,
+    });
+
+    expect(outcome).toBe("handled");
+    expect(close).toHaveBeenCalledWith(
+      WS_CLOSE_CODES.ROUTING_UNAVAILABLE,
+      "session owner unreachable",
+    );
+    expect(onTeardown).toHaveBeenCalledTimes(1);
+    expect(mockLogWarn).toHaveBeenCalledWith(
+      expect.objectContaining({
+        feature: "ws-handler",
+        op: "resolveSessionRoute.owner-unresolved",
+        ownerHostId: "unrecognized",
+      }),
+      expect.any(String),
+    );
+    expect(JSON.stringify(mockLogWarn.mock.calls)).not.toContain("00000000-0000-4000-8000-000000009999");
+  });
+
+  it("proxy decision tears down local state, delegates to proxyClientToOwner without closing ws, and catches proxy rejection fail-closed", async () => {
+    const { ws, close } = createFakeWs();
+    mockResolveSessionRoute.mockResolvedValue({
+      decision: "proxy",
+      ownerHostId: "web-2",
+      ownerAddress: "10.0.1.11",
+    });
+    mockProxyClientToOwner.mockRejectedValueOnce(new Error("tls dial failed"));
+    const onTeardown = vi.fn();
+
+    const outcome = await applyInboundSessionRoute({
+      ws,
+      userId: "user-1",
+      workspaceId: "ws-1",
+      myHostId: "web-1",
+      onTeardown,
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(outcome).toBe("handled");
+    expect(onTeardown).toHaveBeenCalledTimes(1);
+    expect(mockProxyClientToOwner).toHaveBeenCalledWith({
+      clientWs: ws,
+      ownerAddress: "10.0.1.11",
+      userId: "user-1",
+      workspaceId: "ws-1",
+    });
+    expect(mockReportSilentFallback).toHaveBeenCalledWith(
+      expect.any(Error),
+      expect.objectContaining({ feature: "ws-handler", op: "proxyClientToOwner" }),
+    );
+    expect(close).toHaveBeenCalledWith(
+      WS_CLOSE_CODES.ROUTING_UNAVAILABLE,
+      "owner connection error",
+    );
+  });
+
+  it("resolveHostId() throwing without explicit myHostId closes fail-closed with ROUTING_UNAVAILABLE", async () => {
+    const origEnv = process.env;
+    process.env = { ...origEnv, NODE_ENV: "production" };
+    delete process.env.SOLEUR_HOST_KEY;
+    delete process.env.SOLEUR_HOST_ID;
+    delete process.env.SOLEUR_HOST_ROSTER;
+    delete process.env.SOLEUR_HOST_PRIVATE_IP;
+    try {
+      const { ws, close } = createFakeWs();
+      const onTeardown = vi.fn();
+
+      const outcome = await applyInboundSessionRoute({
+        ws,
+        userId: "user-1",
+        workspaceId: "ws-1",
+        onTeardown,
+      });
+
+      expect(outcome).toBe("handled");
+      expect(onTeardown).toHaveBeenCalledTimes(1);
+      expect(close).toHaveBeenCalledWith(
+        WS_CLOSE_CODES.ROUTING_UNAVAILABLE,
+        "session routing unavailable",
+      );
+      expect(mockResolveSessionRoute).not.toHaveBeenCalled();
+    } finally {
+      process.env = origEnv;
+    }
+  });
+
   it("local decision returns serve-local without closing WS", async () => {
     const { ws, close } = createFakeWs();
     mockResolveSessionRoute.mockResolvedValue({ decision: "local", reason: "cold" });
@@ -312,7 +413,7 @@ describe("ws-handler applyInboundSessionRoute — fail-closed routing (Ref #1408
 });
 
 describe("ws-handler handleMessage — first-message tracking & WARN refusal + supersede fail-closed", () => {
-  it("pending first message registers trackSessionStart BEFORE gate, releases in finally, and logs WARN on refusal", async () => {
+  it("pending first message registers trackSessionStart BEFORE gate, releases in finally, and logs WARN with hashed userId on refusal", async () => {
     let seenDuringGate = -1;
     mockNewAgentSessionsRefused.mockImplementation(async () => {
       seenDuringGate = inFlightStartCount();
@@ -336,9 +437,14 @@ describe("ws-handler handleMessage — first-message tracking & WARN refusal + s
     expect(inFlightStartCount()).toBe(0);
     expect(sent).toContainEqual({ type: "error", message: QUIET_WINDOW_MESSAGE });
     expect(mockLogWarn).toHaveBeenCalledWith(
-      expect.objectContaining({ feature: "quiet-window", op: "refuse-first-message" }),
+      expect.objectContaining({
+        feature: "quiet-window",
+        op: "refuse-first-message",
+        userIdHash: expect.any(String),
+      }),
       expect.any(String),
     );
+    expect(JSON.stringify(mockLogWarn.mock.calls)).not.toContain('"user-1"');
     expect(
       mockLogInfo.mock.calls.filter(
         ([obj]) => (obj as { feature?: string } | null)?.feature === "quiet-window",
@@ -347,9 +453,33 @@ describe("ws-handler handleMessage — first-message tracking & WARN refusal + s
     expect(mockInsert).not.toHaveBeenCalled();
   });
 
-  it("abortActiveSessionUnlessPaused: throwing gate fails CLOSED (does NOT abort live session) and logs WARN", async () => {
-    mockNewAgentSessionsRefused.mockRejectedValue(new Error("gate boom"));
+  it("pending first message tracks inFlightStartCount across createConversation error and releases in finally", async () => {
+    let seenDuringInsert = -1;
+    mockInsert.mockImplementationOnce(async () => {
+      seenDuringInsert = inFlightStartCount();
+      return { error: { message: "db error" } };
+    });
     const { ws } = createFakeWs();
+    const session: ClientSession = {
+      ws,
+      lastActivity: Date.now(),
+      pending: {
+        id: "00000000-0000-4000-8000-0000000000c2",
+        leaderId: "cto",
+        routing: { kind: "legacy" },
+      } as ClientSession["pending"],
+    };
+    sessions.set("user-1", session);
+
+    await handleMessage("user-1", JSON.stringify({ type: "chat", content: "hello" }));
+
+    expect(seenDuringInsert).toBeGreaterThanOrEqual(1);
+    expect(inFlightStartCount()).toBe(0);
+  });
+
+  it("abortActiveSessionUnlessPaused: paused=true preserves live session, sends QUIET_WINDOW_MESSAGE without acquireSlot, and logs WARN", async () => {
+    mockNewAgentSessionsRefused.mockResolvedValue(true);
+    const { ws, sent } = createFakeWs();
     const session: ClientSession = {
       ws,
       lastActivity: Date.now(),
@@ -360,6 +490,51 @@ describe("ws-handler handleMessage — first-message tracking & WARN refusal + s
     await handleMessage("user-1", JSON.stringify({ type: "start_session", leaderId: "cto" }));
 
     expect(mockAbortSession).not.toHaveBeenCalled();
+    expect(sent).toContainEqual({ type: "error", message: QUIET_WINDOW_MESSAGE });
+    expect(mockLogWarn).toHaveBeenCalledWith(
+      expect.objectContaining({
+        feature: "quiet-window",
+        op: "skip-supersede-abort",
+        userIdHash: expect.any(String),
+      }),
+      expect.any(String),
+    );
+    expect(
+      mockLogInfo.mock.calls.filter(
+        ([obj]) => (obj as { feature?: string } | null)?.feature === "quiet-window",
+      ),
+    ).toHaveLength(0);
+  });
+
+  it("abortActiveSessionUnlessPaused: paused=false aborts prior live session as normal", async () => {
+    mockNewAgentSessionsRefused.mockResolvedValue(false);
+    const { ws } = createFakeWs();
+    const session: ClientSession = {
+      ws,
+      lastActivity: Date.now(),
+      conversationId: "conv-live",
+    };
+    sessions.set("user-1", session);
+
+    await handleMessage("user-1", JSON.stringify({ type: "start_session", leaderId: "cto" }));
+
+    expect(mockAbortSession).toHaveBeenCalledWith("user-1", "conv-live", "superseded");
+  });
+
+  it("abortActiveSessionUnlessPaused: throwing gate fails CLOSED (does NOT abort live session) and logs WARN", async () => {
+    mockNewAgentSessionsRefused.mockRejectedValue(new Error("gate boom"));
+    const { ws, sent } = createFakeWs();
+    const session: ClientSession = {
+      ws,
+      lastActivity: Date.now(),
+      conversationId: "conv-live",
+    };
+    sessions.set("user-1", session);
+
+    await handleMessage("user-1", JSON.stringify({ type: "start_session", leaderId: "cto" }));
+
+    expect(mockAbortSession).not.toHaveBeenCalled();
+    expect(sent).toContainEqual({ type: "error", message: QUIET_WINDOW_MESSAGE });
     expect(mockWarnSilentFallback).toHaveBeenCalledWith(
       expect.any(Error),
       expect.objectContaining({ feature: "quiet-window", op: "skip-supersede-abort-error" }),

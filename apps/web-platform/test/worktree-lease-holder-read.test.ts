@@ -20,7 +20,8 @@ const { reportSilentFallbackMock, warnSilentFallbackMock } = vi.hoisted(() => ({
   reportSilentFallbackMock: vi.fn(),
   warnSilentFallbackMock: vi.fn(),
 }));
-vi.mock("@/server/observability", () => ({
+vi.mock("@/server/observability", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/server/observability")>()),
   reportSilentFallback: reportSilentFallbackMock,
   warnSilentFallback: warnSilentFallbackMock,
 }));
@@ -74,21 +75,38 @@ describe("readWorktreeLeaseHolder (discriminated live | cold | error)", () => {
     expect(await readWorktreeLeaseHolder(WS, WT)).toEqual({ status: "cold" });
   });
 
+  test("returns cold for a valid '-infinity' tombstone written by release_worktree_lease (mig 116)", async () => {
+    stubRow({
+      data: { host_id: "web-1", lease_generation: 4, heartbeat_at: "-infinity" },
+      error: null,
+    });
+    expect(await readWorktreeLeaseHolder(WS, WT)).toEqual({ status: "cold" });
+    expect(reportSilentFallbackMock).not.toHaveBeenCalled();
+  });
+
   test("returns cold when no lease row exists", async () => {
     stubRow({ data: null, error: null });
     expect(await readWorktreeLeaseHolder(WS, WT)).toEqual({ status: "cold" });
   });
 
-  test("fails CLOSED to error/db-error (never cold) and mirrors to Sentry on DB error", async () => {
+  test("fails CLOSED to error/db-error (never cold) and mirrors hashed IDs only (CLO M6)", async () => {
     stubRow({ data: null, error: { code: "57014", message: "canceling statement" } });
     expect(await readWorktreeLeaseHolder(WS, WT)).toEqual({
       status: "error",
       reason: "db-error",
     });
     expect(reportSilentFallbackMock).toHaveBeenCalledTimes(1);
-    const ctx = reportSilentFallbackMock.mock.calls[0][1] as { feature: string; op: string };
+    const ctx = reportSilentFallbackMock.mock.calls[0][1] as {
+      feature: string;
+      op: string;
+      extra?: Record<string, unknown>;
+    };
     expect(ctx.feature).toBe("worktree_lease");
     expect(ctx.op).toBe("readWorktreeLeaseHolder");
+    expect(ctx.extra).toHaveProperty("workspaceIdHash");
+    expect(ctx.extra).toHaveProperty("worktreeIdHash");
+    expect(JSON.stringify(ctx.extra)).not.toContain(WS);
+    expect(JSON.stringify(ctx.extra)).not.toContain(WT);
   });
 
   test("fails CLOSED to error/db-error when the query rejects unexpectedly", async () => {
@@ -102,15 +120,27 @@ describe("readWorktreeLeaseHolder (discriminated live | cold | error)", () => {
       reason: "db-error",
     });
     expect(reportSilentFallbackMock).toHaveBeenCalledTimes(1);
+    expect(JSON.stringify(reportSilentFallbackMock.mock.calls[0][1])).not.toContain(WS);
+    expect(JSON.stringify(reportSilentFallbackMock.mock.calls[0][1])).not.toContain(WT);
   });
 
   test.each([
     ["malformed heartbeat_at", { host_id: "web-1", lease_generation: 4, heartbeat_at: "not-a-date" }],
+    ["positive infinity heartbeat_at", { host_id: "web-1", lease_generation: 4, heartbeat_at: "infinity" }],
+    ["non-ISO numeric heartbeat_at", { host_id: "web-1", lease_generation: 4, heartbeat_at: "1" }],
+    ["null heartbeat_at", { host_id: "web-1", lease_generation: 4, heartbeat_at: null }],
     ["empty host_id", { host_id: "   ", lease_generation: 4, heartbeat_at: new Date().toISOString() }],
-    ["non-integer lease_generation", { host_id: "web-1", lease_generation: Number.NaN, heartbeat_at: new Date().toISOString() }],
+    ["whitespace-padded host_id", { host_id: " web-1 ", lease_generation: 4, heartbeat_at: new Date().toISOString() }],
+    ["non-integer lease_generation (NaN)", { host_id: "web-1", lease_generation: Number.NaN, heartbeat_at: new Date().toISOString() }],
+    ["fractional lease_generation (1.5)", { host_id: "web-1", lease_generation: 1.5, heartbeat_at: new Date().toISOString() }],
     ["negative lease_generation", { host_id: "web-1", lease_generation: -1, heartbeat_at: new Date().toISOString() }],
+    ["zero lease_generation", { host_id: "web-1", lease_generation: 0, heartbeat_at: new Date().toISOString() }],
+    ["null lease_generation (Number coercion trap)", { host_id: "web-1", lease_generation: null, heartbeat_at: new Date().toISOString() }],
+    ["empty string lease_generation (Number coercion trap)", { host_id: "web-1", lease_generation: "", heartbeat_at: new Date().toISOString() }],
+    ["boolean false lease_generation (Number coercion trap)", { host_id: "web-1", lease_generation: false, heartbeat_at: new Date().toISOString() }],
+    ["boolean true lease_generation (Number coercion trap)", { host_id: "web-1", lease_generation: true, heartbeat_at: new Date().toISOString() }],
   ])(
-    "fails CLOSED to error/malformed-row (never cold) on %s",
+    "fails CLOSED to error/malformed-row (never cold) on %s with hashed IDs only (CLO M6)",
     async (_label, badRow) => {
       stubRow({ data: badRow, error: null });
       expect(await readWorktreeLeaseHolder(WS, WT)).toEqual({
@@ -118,9 +148,13 @@ describe("readWorktreeLeaseHolder (discriminated live | cold | error)", () => {
         reason: "malformed-row",
       });
       expect(reportSilentFallbackMock).toHaveBeenCalledTimes(1);
-      expect((reportSilentFallbackMock.mock.calls[0][1] as { op: string }).op).toBe(
-        "readWorktreeLeaseHolder.malformed-row",
-      );
+      const ctx = reportSilentFallbackMock.mock.calls[0][1] as {
+        op: string;
+        extra?: Record<string, unknown>;
+      };
+      expect(ctx.op).toBe("readWorktreeLeaseHolder.malformed-row");
+      expect(JSON.stringify(ctx.extra)).not.toContain(WS);
+      expect(JSON.stringify(ctx.extra)).not.toContain(WT);
     },
   );
 });
@@ -143,7 +177,7 @@ describe("readWorktreeLeaseCensus & formatWorktreeLeaseCensusLine (Vehicle #3, R
     numericServerId: "123931471",
   };
 
-  function stubCensusQuery(result: { data: unknown; error: unknown }) {
+  function stubCensusQuery(result: { data: unknown; error: unknown; count?: number | null }) {
     const selectMock = vi.fn();
     const gteMock = vi.fn().mockResolvedValue(result);
     selectMock.mockReturnValue({ gte: gteMock });
@@ -151,28 +185,27 @@ describe("readWorktreeLeaseCensus & formatWorktreeLeaseCensusLine (Vehicle #3, R
     return { selectMock, gteMock };
   }
 
-  test("selects ONLY host_id, heartbeat_at (zero PII columns) and classifies all live host classes", async () => {
+  test("selects ONLY host_id, heartbeat_at with exact count (zero PII columns) and classifies all live host classes", async () => {
     const nowMs = Date.parse("2026-12-22T22:00:00.000Z");
     const liveAt = new Date(nowMs - 10_000).toISOString();
     const expiredAt = new Date(nowMs - LEASE_LIVENESS_WINDOW_MS - 1_000).toISOString();
-    const { selectMock } = stubCensusQuery({
-      data: [
-        { host_id: "web-1", heartbeat_at: liveAt },
-        { host_id: "web-1", heartbeat_at: liveAt },
-        { host_id: "web-2", heartbeat_at: liveAt },
-        { host_id: "web-3", heartbeat_at: liveAt },
-        { host_id: "hetzner-123931471", heartbeat_at: liveAt },
-        { host_id: "machine-0123456789ab", heartbeat_at: liveAt },
-        { host_id: "raw-unrecognized-host-secret", heartbeat_at: liveAt },
-        { host_id: "web-1", heartbeat_at: expiredAt },
-      ],
-      error: null,
-    });
+    const rows = [
+      { host_id: "web-1", heartbeat_at: liveAt },
+      { host_id: "web-1", heartbeat_at: liveAt },
+      { host_id: "web-2", heartbeat_at: liveAt },
+      { host_id: "web-3", heartbeat_at: liveAt },
+      { host_id: "hetzner-123931471", heartbeat_at: liveAt },
+      { host_id: "machine-0123456789ab", heartbeat_at: liveAt },
+      { host_id: "raw-unrecognized-host-secret", heartbeat_at: liveAt },
+      { host_id: "web-1", heartbeat_at: expiredAt },
+      { host_id: "web-2", heartbeat_at: "-infinity" },
+    ];
+    const { selectMock } = stubCensusQuery({ data: rows, error: null, count: rows.length });
 
     const census = await readWorktreeLeaseCensus({ env: ROSTER_ENV, nowMs });
 
     expect(fromMock).toHaveBeenCalledWith("worktree_write_lease");
-    expect(selectMock).toHaveBeenCalledWith("host_id, heartbeat_at");
+    expect(selectMock).toHaveBeenCalledWith("host_id, heartbeat_at", { count: "exact" });
     expect(census).toEqual({
       status: "ok",
       counts: {
@@ -193,27 +226,84 @@ describe("readWorktreeLeaseCensus & formatWorktreeLeaseCensusLine (Vehicle #3, R
     expect(line).not.toContain("raw-unrecognized-host-secret");
   });
 
-  test("DB error returns status=unknown reason=db-error, mirrors warnSilentFallback, and formats unknown tokens", async () => {
-    stubCensusQuery({ data: null, error: { code: "57014", message: "timeout" } });
-
-    const census = await readWorktreeLeaseCensus({ env: ROSTER_ENV });
-
-    expect(census).toEqual({ status: "unknown", reason: "db-error" });
-    expect(warnSilentFallbackMock).toHaveBeenCalledTimes(1);
-    expect(formatWorktreeLeaseCensusLine(census, BOOT_REPORT)).toBe(
-      "worktree_lease_census status=unknown reason=db-error web1=unknown web2=unknown other_roster=unknown fallback_hetzner=unknown fallback_machine=unknown unrecognized=unknown live_total=unknown host_source=web-host-key boot_id=aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee server_id=123931471",
-    );
-  });
-
-  test("malformed row in census fails CLOSED to status=unknown reason=malformed-row (never silent 0)", async () => {
+  test("PostgREST truncation (exact count > returned rows) fails CLOSED to status=unknown reason=truncated", async () => {
+    const liveAt = new Date().toISOString();
     stubCensusQuery({
-      data: [{ host_id: "web-1", heartbeat_at: "not-a-timestamp" }],
+      data: [{ host_id: "web-1", heartbeat_at: liveAt }],
       error: null,
+      count: 1005,
     });
 
     const census = await readWorktreeLeaseCensus({ env: ROSTER_ENV });
 
-    expect(census).toEqual({ status: "unknown", reason: "malformed-row" });
+    expect(census).toEqual({ status: "unknown", reason: "truncated" });
     expect(warnSilentFallbackMock).toHaveBeenCalledTimes(1);
+    expect(formatWorktreeLeaseCensusLine(census, BOOT_REPORT)).toContain(
+      "worktree_lease_census status=unknown reason=truncated ",
+    );
+  });
+
+  test("DB error, rejected query, or non-array data returns status=unknown reason=db-error", async () => {
+    stubCensusQuery({ data: null, error: { code: "57014", message: "timeout" } });
+    const censusErr = await readWorktreeLeaseCensus({ env: ROSTER_ENV });
+    expect(censusErr).toEqual({ status: "unknown", reason: "db-error" });
+    expect(formatWorktreeLeaseCensusLine(censusErr, BOOT_REPORT)).toBe(
+      "worktree_lease_census status=unknown reason=db-error web1=unknown web2=unknown other_roster=unknown fallback_hetzner=unknown fallback_machine=unknown unrecognized=unknown live_total=unknown host_source=web-host-key boot_id=aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee server_id=123931471",
+    );
+
+    stubCensusQuery({ data: null, error: null });
+    expect(await readWorktreeLeaseCensus({ env: ROSTER_ENV })).toEqual({
+      status: "unknown",
+      reason: "db-error",
+    });
+
+    const selectMock = vi.fn().mockReturnValue({
+      gte: vi.fn().mockRejectedValue(new Error("network reset")),
+    });
+    fromMock.mockReturnValue({ select: selectMock });
+    expect(await readWorktreeLeaseCensus({ env: ROSTER_ENV })).toEqual({
+      status: "unknown",
+      reason: "db-error",
+    });
+    expect(warnSilentFallbackMock).toHaveBeenCalledTimes(3);
+  });
+
+  test.each([
+    ["malformed heartbeat_at", [{ host_id: "web-1", heartbeat_at: "not-a-timestamp" }]],
+    ["non-ISO heartbeat_at", [{ host_id: "web-1", heartbeat_at: "1" }]],
+    ["whitespace host_id", [{ host_id: " web-1 ", heartbeat_at: new Date().toISOString() }]],
+    ["empty host_id", [{ host_id: "", heartbeat_at: new Date().toISOString() }]],
+  ])("malformed row (%s) in census fails CLOSED to status=unknown reason=malformed-row", async (_label, rows) => {
+    stubCensusQuery({ data: rows, error: null, count: rows.length });
+    expect(await readWorktreeLeaseCensus({ env: ROSTER_ENV })).toEqual({
+      status: "unknown",
+      reason: "malformed-row",
+    });
+    expect(warnSilentFallbackMock).toHaveBeenCalledTimes(1);
+  });
+
+  test("formatWorktreeLeaseCensusLine emits boot_id=unknown server_id=unknown when boot fields are null", () => {
+    const line = formatWorktreeLeaseCensusLine(
+      {
+        status: "ok",
+        counts: {
+          web1: 0,
+          web2: 0,
+          otherRoster: 0,
+          fallbackHetzner: 0,
+          fallbackMachine: 0,
+          unrecognized: 0,
+          liveTotal: 0,
+        },
+      },
+      {
+        source: "unresolved",
+        line: "host_identity source=unresolved boot_id=unknown server_id=unknown",
+        reportFallback: true,
+        bootId: null,
+        numericServerId: null,
+      },
+    );
+    expect(line).toMatch(/host_source=unresolved boot_id=unknown server_id=unknown$/);
   });
 });

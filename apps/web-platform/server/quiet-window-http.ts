@@ -13,7 +13,7 @@
 import { NextResponse } from "next/server";
 import { QUIET_WINDOW_CODE } from "@/lib/repo-connect-codes";
 import { newAgentSessionsRefused, QUIET_WINDOW_MESSAGE } from "@/server/quiet-window";
-import { warnSilentFallback } from "@/server/observability";
+import { mirrorWarnWithDebounce } from "@/server/observability";
 import { hashUserIdValue } from "@/server/userid-pseudonymize";
 import logger from "@/server/logger";
 
@@ -34,12 +34,17 @@ export async function quietWindowRefusal(
   try {
     refused = await newAgentSessionsRefused({ userId });
   } catch (err) {
-    warnSilentFallback(err, {
-      feature: "quiet-window",
-      op: "refuse-http-error",
-      message: "quiet-window HTTP gate threw; refusing request (fail-closed)",
-      extra: { surface },
-    });
+    mirrorWarnWithDebounce(
+      err,
+      {
+        feature: "quiet-window",
+        op: "refuse-http-error",
+        message: "quiet-window HTTP gate threw; refusing request (fail-closed)",
+        extra: { surface },
+      },
+      "quiet-window",
+      "quiet-window:refuse-http-error",
+    );
     logger.warn(
       { feature: "quiet-window", op: "refuse-http-error", surface, userIdHash },
       "quiet-window: gate threw; refused HTTP request (fail-closed)",

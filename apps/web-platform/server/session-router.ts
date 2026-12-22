@@ -26,9 +26,14 @@
 // owning host re-verifies membership before serving a proxied session (AP-2).
 
 import { mirrorWithDebounce, reportSilentFallback } from "./observability";
-import { readWorktreeLeaseHolder, resolveWorktreeId } from "./worktree-write-lease";
+import {
+  classifyHostIdForLog,
+  readWorktreeLeaseHolder,
+  resolveWorktreeId,
+} from "./worktree-write-lease";
 import { loadHostRoster } from "./host-roster";
 import { readHostPrivateIp } from "./host-private-ip";
+import { hashUserIdValue } from "./userid-pseudonymize";
 
 /** Minimal structural supabase shape for the membership re-verify (mirrors
  *  workspace-resolver's SupabaseLike). */
@@ -60,9 +65,10 @@ export type SessionRouteDecision =
     };
 
 /** Resolve an owning `host_id` to its private-net address, or `null` when the
- *  host is not in the roster. */
+ *  host is not in the roster. Guards against prototype keys (`Object.hasOwn`). */
 export function resolveHostAddress(hostId: string): string | null {
-  return loadHostRoster()[hostId] ?? null;
+  const roster = loadHostRoster();
+  return Object.hasOwn(roster, hostId) ? roster[hostId]! : null;
 }
 
 /**
@@ -100,16 +106,19 @@ export async function resolveSessionRoute(params: {
 
   // A peer owns it -> proxy to its private address if the roster resolves it.
   const ownerAddress = resolveHostAddress(holder.hostId);
+  const safeOwnerHostId = classifyHostIdForLog(holder.hostId);
+  const safeMyHostId = classifyHostIdForLog(myHostId);
+  const workspaceIdHash = hashUserIdValue(workspaceId);
   if (!ownerAddress) {
     reportSilentFallback(
       new Error(
-        `session-router: owning host '${holder.hostId}' is not in SOLEUR_HOST_ROSTER — ` +
+        `session-router: owning host '${safeOwnerHostId}' is not in SOLEUR_HOST_ROSTER — ` +
           `cannot proxy the session (owner-unresolved)`,
       ),
       {
         feature: "control_plane_route",
         op: "resolveSessionRoute.owner-unresolved",
-        extra: { workspaceId, ownerHostId: holder.hostId, myHostId },
+        extra: { workspaceIdHash, ownerHostId: safeOwnerHostId, myHostId: safeMyHostId },
       },
     );
     return { decision: "owner-unresolved", ownerHostId: holder.hostId };
@@ -122,13 +131,13 @@ export async function resolveSessionRoute(params: {
   if (myPrivateIp === null) {
     mirrorWithDebounce(
       new Error(
-        `session-router: SOLEUR_HOST_PRIVATE_IP is unresolved while routing peer lease '${holder.hostId}' — ` +
+        `session-router: SOLEUR_HOST_PRIVATE_IP is unresolved while routing peer lease '${safeOwnerHostId}' — ` +
           `refusing to proxy without self-proxy guard (host-ip-unresolved)`,
       ),
       {
         feature: "control_plane_route",
         op: "resolveSessionRoute.host-ip-unresolved",
-        extra: { workspaceId, ownerHostId: holder.hostId, myHostId },
+        extra: { workspaceIdHash, ownerHostId: safeOwnerHostId, myHostId: safeMyHostId },
       },
       workspaceId,
       "host-ip-unresolved",
@@ -145,13 +154,13 @@ export async function resolveSessionRoute(params: {
   if (ownerAddress === myPrivateIp) {
     mirrorWithDebounce(
       new Error(
-        `session-router: owning host '${holder.hostId}' maps to this host's own address — ` +
+        `session-router: owning host '${safeOwnerHostId}' maps to this host's own address — ` +
           `this host's lease id changed under a live lease (owner-unresolved)`,
       ),
       {
         feature: "control_plane_route",
         op: "resolveSessionRoute.owner-is-self",
-        extra: { workspaceId, ownerHostId: holder.hostId, myHostId },
+        extra: { workspaceIdHash, ownerHostId: safeOwnerHostId, myHostId: safeMyHostId },
       },
       workspaceId,
       "owner-is-self",
@@ -198,7 +207,10 @@ export async function verifyProxiedSessionMembership(
     reportSilentFallback(error, {
       feature: "control_plane_route",
       op: "verifyProxiedSessionMembership",
-      extra: { userId, workspaceId },
+      extra: {
+        userIdHash: hashUserIdValue(userId),
+        workspaceIdHash: hashUserIdValue(workspaceId),
+      },
     });
     return false; // fail-closed — never serve a session we cannot authorize
   }

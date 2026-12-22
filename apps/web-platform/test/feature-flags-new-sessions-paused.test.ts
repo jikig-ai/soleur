@@ -14,9 +14,10 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 // Override the partial mock in test/setup-node.ts so this suite tests the real implementation.
 vi.unmock("@/lib/feature-flags/server");
 
-const { mockGetIdentityFlags, mockFlagsmithCtor } = vi.hoisted(() => ({
+const { mockGetIdentityFlags, mockFlagsmithCtor, mockMirrorWarnWithDebounce } = vi.hoisted(() => ({
   mockGetIdentityFlags: vi.fn(),
   mockFlagsmithCtor: vi.fn(),
+  mockMirrorWarnWithDebounce: vi.fn(),
 }));
 
 vi.mock("flagsmith-nodejs", () => ({
@@ -29,7 +30,7 @@ vi.mock("flagsmith-nodejs", () => ({
 
 vi.mock("@/server/observability", () => ({
   reportSilentFallback: vi.fn(),
-  mirrorWarnWithDebounce: vi.fn(),
+  mirrorWarnWithDebounce: mockMirrorWarnWithDebounce,
 }));
 
 import * as featureFlagsServer from "@/lib/feature-flags/server";
@@ -46,6 +47,7 @@ beforeEach(() => {
   delete process.env.FLAGSMITH_ENVIRONMENT_KEY;
   mockGetIdentityFlags.mockReset();
   mockFlagsmithCtor.mockReset();
+  mockMirrorWarnWithDebounce.mockReset();
   mockFlagsmithCtor.mockImplementation(function (
     this: Record<string, unknown>,
   ) {
@@ -207,7 +209,7 @@ describe("readNewAgentSessionsPausedDetailed", () => {
     }
   });
 
-  it("unexpected throw during client initialization -> unknown/error", async () => {
+  it("unexpected throw during client initialization -> unknown/error and mirrors debounced to Sentry", async () => {
     process.env.FLAGSMITH_ENVIRONMENT_KEY = "ser.test-key";
     mockFlagsmithCtor.mockImplementationOnce(function () {
       throw new Error("bad flagsmith client config");
@@ -216,5 +218,61 @@ describe("readNewAgentSessionsPausedDetailed", () => {
       status: "unknown",
       reason: "error",
     });
+    expect(mockMirrorWarnWithDebounce).toHaveBeenCalledWith(
+      expect.any(Error),
+      expect.objectContaining({
+        feature: "feature-flags",
+        op: "readNewAgentSessionsPausedDetailed",
+      }),
+      expect.any(String),
+      "flagsmith:new-sessions-paused-error",
+    );
+  });
+
+  it("coalesces concurrent cold fetches (single-flight) and recovers from fallback after 5s negative TTL", async () => {
+    vi.useFakeTimers();
+    try {
+      process.env.FLAGSMITH_ENVIRONMENT_KEY = "ser.test-key";
+      let resolveFetch!: (v: { isFeatureEnabled: () => boolean }) => void;
+      mockGetIdentityFlags.mockImplementationOnce(
+        () => new Promise((r) => { resolveFetch = r; }),
+      );
+
+      const p1 = readNewAgentSessionsPausedDetailed();
+      const p2 = readNewAgentSessionsPausedDetailed();
+      expect(mockGetIdentityFlags).toHaveBeenCalledTimes(1);
+      resolveFetch({ isFeatureEnabled: () => false });
+      await expect(Promise.all([p1, p2])).resolves.toEqual([
+        { status: "authoritative", paused: false },
+        { status: "authoritative", paused: false },
+      ]);
+
+      // Advance past 30s authoritative TTL, fail once -> stale cached only for 5s negative TTL
+      vi.advanceTimersByTime(31_000);
+      mockGetIdentityFlags.mockRejectedValueOnce(new Error("brief blip"));
+      await expect(readNewAgentSessionsPausedDetailed()).resolves.toEqual({
+        status: "unknown",
+        reason: "stale",
+      });
+
+      // Within 5s negative TTL, returns stale without re-dialing Flagsmith
+      vi.advanceTimersByTime(2_000);
+      await expect(readNewAgentSessionsPausedDetailed()).resolves.toEqual({
+        status: "unknown",
+        reason: "stale",
+      });
+      expect(mockGetIdentityFlags).toHaveBeenCalledTimes(2);
+
+      // Past 5s negative TTL, re-probes Flagsmith and recovers to authoritative immediately
+      vi.advanceTimersByTime(4_000);
+      mockGetIdentityFlags.mockResolvedValueOnce({ isFeatureEnabled: () => false });
+      await expect(readNewAgentSessionsPausedDetailed()).resolves.toEqual({
+        status: "authoritative",
+        paused: false,
+      });
+      expect(mockGetIdentityFlags).toHaveBeenCalledTimes(3);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
