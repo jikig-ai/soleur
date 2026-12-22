@@ -3306,7 +3306,15 @@ describe("#7393 G — credentials_required corpus baseline", () => {
   // SENTRY_ISSUE_RO_TOKEN, Better Stack query creds) to attribute live tunnel connectors to their
   // committed holders. NO SUBSTITUTE: no unauthenticated source lists a tunnel's connections or the
   // bastion's private identity events. Genuine.
-  const BASELINE_DECLARED_PROBES = 124;
+  // 124 -> 125 on 2026-12-22 (#14081 replacement-prerequisite planning, rebased over #14442 and #14495):
+  // the new entry is `2026-12-19-feat-web1-immutable-replacement-plan.md`. PLACEMENT: a correctly-indented
+  // child of its `discoverability_test:` sub-block, value on one line. TRUTH: the probe
+  // (`bash scripts/betterstack-query.sh --since 16m --grep SOLEUR_WEBHOOK_TLS_HEALTH --limit 5`)
+  // reads BETTERSTACK_QUERY_{HOST,USERNAME,PASSWORD} from Doppler soleur/prd_terraform for
+  // the private-network webhook TLS health rows. NO SUBSTITUTE: Better Stack Logs exposes no
+  // unauthenticated read surface, and no public endpoint proves those host-local rows without
+  // SSH; the source grep proves only the emitter exists. Genuine.
+  const BASELINE_DECLARED_PROBES = 125;
 
   test("G1 the number of plans declaring credentials_required equals the baseline", () => {
     const plansDir = join(import.meta.dir, "..", "..", "..", "knowledge-base", "project", "plans");
