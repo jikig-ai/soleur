@@ -51,7 +51,7 @@ describe("listPullRequestsForHead (D17)", () => {
         { number: 1, html_url: "https://github.com/acme/widget/pull/1", url: "u1", state: "closed", merged_at: "2026-11-01T00:00:00Z", head: { sha: SHA_B } },
       ],
     });
-    const prs = await listPullRequestsForHead(nextInstallationId++, "acme", "widget", "soleur/kb-sync", "main");
+    const prs = await listPullRequestsForHead("ops", nextInstallationId++, "acme", "widget", "soleur/kb-sync", "main");
     const url = String(mockFetch.mock.calls[1][0]);
     // D23: newest-updated first, one bounded page
     expect(url).toBe("https://api.github.com/repos/acme/widget/pulls?head=acme%3Asoleur%2Fkb-sync&base=main&state=all&sort=updated&direction=desc&per_page=10");
@@ -66,16 +66,16 @@ describe("listPullRequestsForHead (D17)", () => {
   test("a non-OK reply throws (the caller then creates nothing)", async () => {
     tokenReply();
     mockFetch.mockResolvedValueOnce({ ok: false, status: 503, text: async () => "unavailable", json: async () => ({ message: "unavailable" }) });
-    await expect(listPullRequestsForHead(nextInstallationId++, "acme", "widget", "soleur/kb-sync", "main")).rejects.toThrow();
+    await expect(listPullRequestsForHead("ops", nextInstallationId++, "acme", "widget", "soleur/kb-sync", "main")).rejects.toThrow();
   });
 
   test("a malformed body (not an array, or an entry with no state) throws", async () => {
     tokenReply();
     mockFetch.mockResolvedValueOnce({ ok: true, status: 200, json: async () => ({ message: "not a list" }) });
-    await expect(listPullRequestsForHead(nextInstallationId++, "acme", "widget", "soleur/kb-sync", "main")).rejects.toThrow();
+    await expect(listPullRequestsForHead("ops", nextInstallationId++, "acme", "widget", "soleur/kb-sync", "main")).rejects.toThrow();
     tokenReply();
     mockFetch.mockResolvedValueOnce({ ok: true, status: 200, json: async () => [{ number: 1, html_url: "h" }] });
-    await expect(listPullRequestsForHead(nextInstallationId++, "acme", "widget", "soleur/kb-sync", "main")).rejects.toThrow();
+    await expect(listPullRequestsForHead("ops", nextInstallationId++, "acme", "widget", "soleur/kb-sync", "main")).rejects.toThrow();
   });
 
   test("D23: an entry whose head.sha is missing or not 40-hex throws (never a silent empty sha that hides a declined PR)", async () => {
@@ -83,14 +83,14 @@ describe("listPullRequestsForHead (D17)", () => {
     for (const head of [undefined, {}, { sha: "" }, { sha: "A".repeat(40) }, { sha: "a".repeat(39) }, { sha: 42 }]) {
       tokenReply();
       mockFetch.mockResolvedValueOnce({ ok: true, status: 200, json: async () => [{ ...entry, ...(head === undefined ? {} : { head }) }] });
-      await expect(listPullRequestsForHead(nextInstallationId++, "acme", "widget", "soleur/kb-sync", "main"), JSON.stringify(head)).rejects.toThrow();
+      await expect(listPullRequestsForHead("ops", nextInstallationId++, "acme", "widget", "soleur/kb-sync", "main"), JSON.stringify(head)).rejects.toThrow();
     }
   });
 
   test("D23: a non-OK reply logs the helper that failed", async () => {
     tokenReply();
     mockFetch.mockResolvedValueOnce({ ok: false, status: 403, text: async () => "forbidden", json: async () => ({ message: "forbidden" }) });
-    await expect(listPullRequestsForHead(nextInstallationId++, "acme", "widget", "soleur/kb-sync", "main")).rejects.toThrow();
+    await expect(listPullRequestsForHead("ops", nextInstallationId++, "acme", "widget", "soleur/kb-sync", "main")).rejects.toThrow();
     expect(LOG.error).toHaveBeenCalledTimes(1);
     expect(LOG.error.mock.calls[0][0]).toEqual(expect.objectContaining({ helper: "listPullRequestsForHead", status: 403 }));
   });
@@ -113,7 +113,7 @@ describe("findOpenPullRequest (D23)", () => {
         { number: 3, html_url: "https://github.com/acme/widget/pull/3", url: "u3", state: "open", merged_at: null, head: { sha: SHA_B } },
       ],
     });
-    const pr = await findOpenPullRequest(nextInstallationId++, "acme", "widget", "soleur/kb-sync", "main");
+    const pr = await findOpenPullRequest("ops", nextInstallationId++, "acme", "widget", "soleur/kb-sync", "main");
     expect(String(mockFetch.mock.calls[1][0])).toBe(
       "https://api.github.com/repos/acme/widget/pulls?head=acme%3Asoleur%2Fkb-sync&base=main&state=open&sort=updated&direction=desc&per_page=10",
     );
@@ -123,13 +123,13 @@ describe("findOpenPullRequest (D23)", () => {
   test("no open entry -> null; a malformed entry throws; a non-OK reply logs the helper", async () => {
     tokenReply();
     mockFetch.mockResolvedValueOnce({ ok: true, status: 200, json: async () => [] });
-    expect(await findOpenPullRequest(nextInstallationId++, "acme", "widget", "soleur/kb-sync", "main")).toBeNull();
+    expect(await findOpenPullRequest("ops", nextInstallationId++, "acme", "widget", "soleur/kb-sync", "main")).toBeNull();
     tokenReply();
     mockFetch.mockResolvedValueOnce({ ok: true, status: 200, json: async () => [{ number: 1, html_url: "h", state: "open" }] });
-    await expect(findOpenPullRequest(nextInstallationId++, "acme", "widget", "soleur/kb-sync", "main")).rejects.toThrow();
+    await expect(findOpenPullRequest("ops", nextInstallationId++, "acme", "widget", "soleur/kb-sync", "main")).rejects.toThrow();
     tokenReply();
     mockFetch.mockResolvedValueOnce({ ok: false, status: 502, text: async () => "bad gateway", json: async () => ({ message: "bad gateway" }) });
-    await expect(findOpenPullRequest(nextInstallationId++, "acme", "widget", "soleur/kb-sync", "main")).rejects.toThrow();
+    await expect(findOpenPullRequest("ops", nextInstallationId++, "acme", "widget", "soleur/kb-sync", "main")).rejects.toThrow();
     expect(LOG.error.mock.calls.map(([o]) => (o as { helper?: string }).helper)).toEqual(["findOpenPullRequest"]);
   });
 });

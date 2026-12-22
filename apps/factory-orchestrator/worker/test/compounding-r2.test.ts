@@ -16,7 +16,8 @@ import {
   redactAndAssertArtifactPayload,
 } from "../src/compounding-pipeline.ts";
 import { MAIN_GUARD_HMAC_DOMAIN, MainGuardDO } from "../src/main-guard-do.ts";
-import { CloudflareOrchestratorFactory, createCanonicalHmacHeader } from "../src/workflow.ts";
+import { createCanonicalHmacHeader } from "../../contract/canonical-hmac.ts";
+import { CloudflareOrchestratorFactory } from "../src/workflow.ts";
 import {
   FakeClock,
   FakeMainGuardNamespace,

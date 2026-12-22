@@ -183,6 +183,16 @@ vi.mock("@/server/service-tools", () => ({
   plausibleGetStats: vi.fn(),
 }));
 
+vi.mock("@/server/workspace-binding-gate", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/server/workspace-binding-gate")>()),
+  assertActiveWorkspaceBound: vi.fn(async () => {}),
+}));
+
+vi.mock("@/server/github/customer-bindings", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/server/github/customer-bindings")>()),
+  assertCustomerInstallationBound: vi.fn(async () => {}),
+}));
+
 function makeTenantStub() {
   // Thenable builder: the pinned query awaits after .order(...) while the
   // rest/archived queries chain .limit(...) after .order(...) — the builder

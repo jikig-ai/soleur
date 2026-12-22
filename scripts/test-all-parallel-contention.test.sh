@@ -528,7 +528,7 @@ SIGNAL_ALLOW = {
     "orphan-process-reaper.sh": {"pid"},
 }
 
-EXPECTED_FILES = 15
+EXPECTED_FILES = 16
 SIMPLE_WRAPPERS = {"nohup", "time", "!", "if", "then", "do", "else", "elif", "while", "until"}
 EXEC_HEREDOC_CMDS = {"sh", "bash", "eval", "source", "."}
 NON_SHELL_KILL_PATTERNS = {
@@ -1707,7 +1707,7 @@ def check_suite(file_specs):
         "tmpfs-guard.sh", "scratch-root.sh", "test-weight-drift.sh",
         "test-suite-lanes.sh", "repo-write-boundary.sh", "strip-log-injection.sh",
         "test-relevance-paths.sh", "test-affected-paths.sh", "affected-glob.sh",
-        "test-affected-derive-cache.sh", "tmp-classify.sh",
+        "test-affected-derive-cache.sh", "test-selection-cache.sh", "tmp-classify.sh",
     ):
         if all_c[zero_name]["signal"] != 0:
             all_v.append(f"floor violation: {zero_name} signal kills={all_c[zero_name]['signal']} (want ==0)")
@@ -1753,6 +1753,7 @@ C5_LIVE_ARGS=(
   "test-affected-paths.sh=$REPO_ROOT/scripts/lib/test-affected-paths.sh"
   "affected-glob.sh=$REPO_ROOT/scripts/lib/affected-glob.sh"
   "test-affected-derive-cache.sh=$REPO_ROOT/scripts/lib/test-affected-derive-cache.sh"
+  "test-selection-cache.sh=$REPO_ROOT/scripts/lib/test-selection-cache.sh"
   "session-state.sh=$REPO_ROOT/plugins/soleur/scripts/lib/session-state.sh"
   "tmp-classify.sh=$REPO_ROOT/plugins/soleur/scripts/lib/tmp-classify.sh"
 )
@@ -1782,7 +1783,7 @@ c5_assert_red() { # <logical-name> <override-path> <expected-substr>
 
 C5_LIVE_OUT=""
 if C5_LIVE_OUT="$(python3 "$C5_DIR/check_signal_boundary.py" check "${C5_LIVE_ARGS[@]}" 2>&1)"; then
-  pass "C5 — static signal-boundary guard passed on all 15 scripts ($C5_LIVE_OUT)"
+  pass "C5 — static signal-boundary guard passed on all 16 scripts ($C5_LIVE_OUT)"
 else
   fail "C5 — static signal-boundary guard rejected live repo scripts"; dump "$C5_LIVE_OUT"
 fi

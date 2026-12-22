@@ -5,17 +5,28 @@
 // repository listing/creation via the GitHub App API.
 //
 // Environment variables (server-only, NOT in agent allowlist):
-//   GITHUB_APP_ID         — numeric App ID
-//   GITHUB_APP_PRIVATE_KEY — PEM-encoded RSA private key (may have \n escaped)
+//   GITHUB_APP_ID / GITHUB_APP_PRIVATE_KEY                   — internal ops App
+//   CUSTOMER_GITHUB_APP_ID / CUSTOMER_GITHUB_APP_PRIVATE_KEY — customer repo App
 // ---------------------------------------------------------------------------
 
-import { createHash, createSign, randomUUID } from "crypto";
+import { createHash, randomUUID } from "crypto";
 import { z } from "zod/v4";
 import { createChildLogger } from "./logger";
 import { reportSilentFallback } from "./observability";
-import { readAppId } from "./github/app-private-key";
+import {
+  APP_SLUG_LITERAL,
+  appCredentials,
+  createAppJwt,
+  type AppKind,
+} from "./github/app-private-key";
+import {
+  assertCustomerInstallationBound,
+  isAllowedCustomerInstallationAccount,
+} from "./github/customer-bindings";
+import { isInstallationNotBoundError } from "./github/installation-errors";
 import { isRetryable, delay, MAX_RETRIES, BASE_DELAY_MS } from "./github-retry";
 import { githubEgressUrl } from "./github-url";
+import { INSTALLATION_NOT_BOUND_ERROR } from "@/lib/repo-connect-codes";
 
 const log = createChildLogger("github-app");
 
@@ -58,11 +69,15 @@ interface InstallationAccount {
  */
 export type VerifyResult =
   | { verified: true }
-  | { verified: false; status: 403 | 502; error: string };
+  | {
+      verified: false;
+      status: 403 | 502;
+      error: string;
+      code?: "installation_not_bound";
+    };
 
 /** The one body every installation-ownership refusal returns (403). */
-export const INSTALLATION_REFUSAL_ERROR =
-  "This GitHub installation can't be connected to your account.";
+export const INSTALLATION_REFUSAL_ERROR = INSTALLATION_NOT_BOUND_ERROR;
 /** The one body every installation-ownership upstream fault returns (502). */
 export const INSTALLATION_FAULT_ERROR =
   "Couldn't verify the GitHub installation right now. Please retry.";
@@ -119,66 +134,22 @@ interface GitHubRepoResponse {
 // JWT signing (RS256)
 // ---------------------------------------------------------------------------
 
-function getAppId(): string {
-  const appId = process.env.GITHUB_APP_ID;
-  if (!appId) throw new Error("GITHUB_APP_ID is not set");
-  // Trim + numeric-validate before it becomes the JWT `iss`. The hand-rolled
-  // signer reads the same GITHUB_APP_ID as the @octokit/app paths, so the same
-  // whitespace/client-id-confusion class applies here (Sentry 00bdfdf1…: a
-  // trailing-newline App ID). Shared guard keeps every App-JWT path consistent.
-  return readAppId(appId);
+function getAppId(kind: AppKind): string {
+  return appCredentials(kind).appId;
 }
 
-let pemShapeWarned = false;
-
-function getPrivateKey(): string {
-  const raw = process.env.GITHUB_APP_PRIVATE_KEY;
-  if (!raw) throw new Error("GITHUB_APP_PRIVATE_KEY is not set");
-  // Handle escaped newlines from env vars (common in Docker/Doppler)
-  const pem = raw.replace(/\\n/g, "\n");
-  if (!pemShapeWarned && !/^-----BEGIN (RSA )?PRIVATE KEY-----/.test(pem)) {
-    pemShapeWarned = true;
-    log.warn(
-      { rawLength: pem.length, hasBeginMarker: pem.includes("-----BEGIN") },
-      "PEM does not start with expected header — key may be corrupted",
-    );
-  }
-  return pem;
-}
-
-function base64url(input: Buffer): string {
-  return input.toString("base64").replace(/=/g, "").replace(/\+/g, "-").replace(/\//g, "_");
-}
-
-function createAppJwt(): string {
-  const now = Math.floor(Date.now() / 1000);
-  const header = { alg: "RS256", typ: "JWT" };
-  const payload = {
-    iss: getAppId(),
-    iat: now - 60,
-    // 540s — 60s below GitHub's 600s max JWT lifetime to absorb positive
-    // server-clock skew (GitHub rejects exp > now+600 as 401). octokit's
-    // universal-github-app-jwt uses now+570 for the same reason. #122537945.
-    exp: now + 9 * 60,
-  };
-
-  const headerB64 = base64url(Buffer.from(JSON.stringify(header)));
-  const payloadB64 = base64url(Buffer.from(JSON.stringify(payload)));
-  const signingInput = `${headerB64}.${payloadB64}`;
-
-  const signer = createSign("RSA-SHA256");
-  signer.update(signingInput);
-  signer.end();
-  const signature = base64url(signer.sign(getPrivateKey()));
-
-  return `${signingInput}.${signature}`;
+function getPrivateKey(kind: AppKind): string {
+  return appCredentials(kind).privateKey;
 }
 
 // ---------------------------------------------------------------------------
 // App slug resolution (defense-in-depth)
 // ---------------------------------------------------------------------------
 
-let cachedSlug: string | null = null;
+const cachedSlug: Record<AppKind, string | null> = {
+  ops: null,
+  customer: null,
+};
 
 const APP_SLUG_FETCH_TIMEOUT_MS = 5_000;
 // GitHub app slugs: lowercase alphanumerics and single hyphens, no leading or
@@ -186,28 +157,31 @@ const APP_SLUG_FETCH_TIMEOUT_MS = 5_000;
 const APP_SLUG_RE = /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/;
 
 /**
- * Fetch the GitHub App slug from the API (GET /app).
- *
- * ONLY a slug validated from a 2xx GET /app response is cached for the process
- * lifetime. Every fallback (credentials unset, non-2xx, malformed slug) returns
- * NEXT_PUBLIC_GITHUB_APP_SLUG WITHOUT caching, so one transient 5xx/401 cannot pin
- * a wrong slug until restart (the community monitor uses this slug as its
- * PATCH-author gate; a pinned wrong value would duplicate the digest issue daily).
- * The fetch is bounded by AbortSignal.timeout so a hung GitHub call cannot stall
- * the caller.
+ * Return the requested App's slug. Customer uses its static literal; ops may
+ * validate GET /app and caches only a successful, well-formed response.
  */
-export async function getAppSlug(): Promise<string> {
-  if (cachedSlug) return cachedSlug;
+export async function getAppSlug(kind: AppKind): Promise<string> {
+  if (kind === "customer") return APP_SLUG_LITERAL.customer;
+  if (cachedSlug.ops) return cachedSlug.ops;
 
-  const fallback = process.env.NEXT_PUBLIC_GITHUB_APP_SLUG ?? "soleur-ai";
-  const appId = process.env.GITHUB_APP_ID;
-  const privateKey = process.env.GITHUB_APP_PRIVATE_KEY;
-  if (!appId || !privateKey) {
-    log.warn("GITHUB_APP_ID not set — using env var fallback for app slug");
+  const fallback = APP_SLUG_LITERAL.ops;
+  let jwt: string;
+  try {
+    jwt = createAppJwt(kind);
+  } catch (err) {
+    reportSilentFallback(
+      {
+        name: err instanceof Error ? err.name : typeof err,
+        message: err instanceof Error ? err.message : String(err),
+      },
+      {
+        feature: "github-app",
+        op: "app-slug-credentials",
+        message: "App slug credentials unavailable; using the ops literal",
+      },
+    );
     return fallback;
   }
-
-  const jwt = createAppJwt();
   const response = await fetch(`https://api.github.com/app`, {
     headers: {
       Authorization: `Bearer ${jwt}`,
@@ -223,18 +197,23 @@ export async function getAppSlug(): Promise<string> {
   }
 
   const data = (await response.json()) as { slug?: unknown };
-  // Validate slug format to prevent open redirect via path traversal
   if (typeof data.slug !== "string" || !APP_SLUG_RE.test(data.slug)) {
     log.error({ slugType: typeof data.slug }, "Invalid slug format from GitHub API — using fallback (not cached)");
     return fallback;
   }
-  cachedSlug = data.slug;
+  cachedSlug.ops = data.slug;
   return data.slug;
 }
 
 /** @internal Test-only: reset the cached slug so fallback paths can be tested. */
 export function _resetSlugCacheForTesting(): void {
-  cachedSlug = null;
+  cachedSlug.ops = null;
+  cachedSlug.customer = null;
+}
+
+/** @internal Test-only: reset the in-memory installation token cache. */
+export function _resetTokenCacheForTesting(): void {
+  tokenCache.clear();
 }
 
 // ---------------------------------------------------------------------------
@@ -252,6 +231,25 @@ const GITHUB_GENERATE_TIMEOUT_MS = 30_000;
 // leading/trailing hyphens. Defense-in-depth — values from getInstallationAccount
 // are GitHub-controlled but we don't trust upstream regressions.
 const GITHUB_LOGIN_RE = /^[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,38})$/;
+
+interface AppInstallationSummary {
+  id: number;
+  account: { id?: number; login: string; type: string } | null;
+  suspended_at?: string | null;
+}
+
+function installationEligible(
+  kind: AppKind,
+  installation: AppInstallationSummary,
+): boolean {
+  if (kind === "ops") return true;
+  const accountId = installation.account?.id;
+  return (
+    typeof accountId === "number" &&
+    isAllowedCustomerInstallationAccount(accountId, installation.id) &&
+    installation.suspended_at == null
+  );
+}
 
 async function githubFetch(
   url: string,
@@ -319,6 +317,7 @@ interface InstallationDetails {
  * throw (network, abort, JWT signing) propagates.
  */
 async function getInstallationDetails(
+  kind: AppKind,
   installationId: number,
   opts: { signal?: AbortSignal; retry?: boolean } = {},
 ): Promise<InstallationDetails> {
@@ -327,7 +326,7 @@ async function getInstallationDetails(
   if (opts.retry) {
     const res = await fetchWithTransientRetry(
       url,
-      () => ({ headers: { Authorization: `Bearer ${createAppJwt()}` } }),
+      () => ({ headers: { Authorization: `Bearer ${createAppJwt(kind)}` } }),
       { signal: opts.signal },
     );
     if (res === "exhausted") {
@@ -335,7 +334,7 @@ async function getInstallationDetails(
     }
     response = res;
   } else {
-    const jwt = createAppJwt();
+    const jwt = createAppJwt(kind);
     response = await githubFetch(url, {
       headers: { Authorization: `Bearer ${jwt}` },
       ...(opts.signal ? { signal: opts.signal } : {}),
@@ -380,9 +379,10 @@ async function getInstallationDetails(
  * whether the installation is on a user account or an organization.
  */
 export async function getInstallationAccount(
+  kind: AppKind,
   installationId: number,
 ): Promise<InstallationAccount> {
-  return (await getInstallationDetails(installationId)).account;
+  return (await getInstallationDetails(kind, installationId)).account;
 }
 
 // ---------------------------------------------------------------------------
@@ -395,7 +395,8 @@ type VerifyRefusalReason =
   | "invalid-login"
   | "suspended"
   | "org-not-member"
-  | "personal-not-owner";
+  | "personal-not-owner"
+  | "not-bound";
 type VerifyFaultReason =
   | "installation-fetch-failed"
   | "token-mint-failed"
@@ -415,12 +416,18 @@ type VerifyFaultReason =
  *   - it never throws.
  */
 export async function verifyInstallationOwnership(
+  kind: AppKind,
   installationId: number,
   expectedLogin: string,
 ): Promise<VerifyResult> {
   const refuse = (reason: VerifyRefusalReason): VerifyResult => {
     log.warn({ installationId, reason }, "Installation ownership refused");
-    return { verified: false, status: 403, error: INSTALLATION_REFUSAL_ERROR };
+    return {
+      verified: false,
+      status: 403,
+      error: INSTALLATION_REFUSAL_ERROR,
+      ...(kind === "customer" ? { code: "installation_not_bound" as const } : {}),
+    };
   };
   const fault = (reason: VerifyFaultReason, err?: unknown): VerifyResult => {
     log.error(
@@ -439,10 +446,18 @@ export async function verifyInstallationOwnership(
 
   try {
     if (!HELPER_LOGIN_RE.test(expectedLogin)) return refuse("invalid-login");
+    if (kind === "customer") {
+      try {
+        await assertCustomerInstallationBound(installationId);
+      } catch (err) {
+        if (isInstallationNotBoundError(err)) return refuse("not-bound");
+        throw err;
+      }
+    }
 
     let details: InstallationDetails;
     try {
-      details = await getInstallationDetails(installationId);
+      details = await getInstallationDetails(kind, installationId);
     } catch (err) {
       if (err instanceof InstallationError) {
         if (err.code === "NOT_FOUND") return refuse("not-found");
@@ -458,8 +473,9 @@ export async function verifyInstallationOwnership(
     if (account.type === "Organization") {
       let token: string;
       try {
-        token = await generateInstallationToken(installationId);
+        token = await generateInstallationToken(kind, installationId);
       } catch (err) {
+        if (isInstallationNotBoundError(err)) return refuse("not-bound");
         return fault("token-mint-failed", err);
       }
       const outcome = await probeOrgMembership(account.login, expectedLogin, token);
@@ -499,9 +515,10 @@ export async function verifyInstallationOwnership(
  * otherwise. Delegates to {@link findInstallationForLoginDetailed}.
  */
 export async function findInstallationForLogin(
+  kind: AppKind,
   githubLogin: string,
 ): Promise<number | null> {
-  return (await findInstallationForLoginDetailed(githubLogin)).installationId;
+  return (await findInstallationForLoginDetailed(kind, githubLogin)).installationId;
 }
 
 /**
@@ -511,10 +528,11 @@ export async function findInstallationForLogin(
  * `degraded` lets an empty answer be told apart from a clean "no install".
  */
 export async function findInstallationForLoginDetailed(
+  kind: AppKind,
   githubLogin: string,
   signal?: AbortSignal,
 ): Promise<{ installationId: number | null; degraded: boolean }> {
-  const jwt = createAppJwt();
+  const jwt = createAppJwt(kind);
   let degraded = false;
 
   // 1. Check personal account installation
@@ -523,10 +541,28 @@ export async function findInstallationForLoginDetailed(
     { headers: { Authorization: `Bearer ${jwt}` }, ...(signal ? { signal } : {}) },
   );
 
+  let ineligiblePersonalId: number | null = null;
   if (response.ok) {
-    const data = (await response.json()) as { id?: number };
+    const data = (await response.json()) as {
+      id?: number;
+      account?: { id?: number; login?: string; type?: string } | null;
+      suspended_at?: string | null;
+    };
     if (typeof data.id === "number") {
-      return { installationId: data.id, degraded: false };
+      if (
+        kind === "ops" ||
+        (data.account != null &&
+          typeof data.account.id === "number" &&
+          isAllowedCustomerInstallationAccount(data.account.id, data.id) &&
+          data.suspended_at == null)
+      ) {
+        return { installationId: data.id, degraded: false };
+      }
+      // Ineligible personal install on customer kind: check org installations
+      // first so a bound org member is never shadowed by a personal install.
+      // Preserve the ineligible personal ID as a fallback so a user who ONLY
+      // has an unbound personal install still reaches the typed refusal.
+      ineligiblePersonalId = data.id;
     }
   } else if (response.status !== 404) {
     degraded = true;
@@ -538,8 +574,11 @@ export async function findInstallationForLoginDetailed(
 
   // 2. Check org installations — iterate all app installations and look for
   //    orgs where the user is a member
-  const org = await findOrgInstallationForUser(jwt, githubLogin, signal);
-  return { installationId: org.installationId, degraded: degraded || org.degraded };
+  const org = await findOrgInstallationForUser(kind, jwt, githubLogin, signal);
+  if (org.installationId !== null) {
+    return { installationId: org.installationId, degraded: degraded || org.degraded };
+  }
+  return { installationId: ineligiblePersonalId, degraded: degraded || org.degraded };
 }
 
 // ---------------------------------------------------------------------------
@@ -640,6 +679,7 @@ export async function probeOrgMembership(
  * membership probe was inconclusive.
  */
 async function findOrgInstallationForUser(
+  kind: AppKind,
   jwt: string,
   githubLogin: string,
   signal?: AbortSignal,
@@ -657,18 +697,14 @@ async function findOrgInstallationForUser(
     return { installationId: null, degraded: true };
   }
 
-  interface AppInstallation {
-    id: number;
-    account: { login: string; type: string };
-  }
-
-  const installations = (await response.json()) as AppInstallation[];
+  const installations = (await response.json()) as AppInstallationSummary[];
   const orgInstallations = installations.filter(
-    (i) => i.account?.type === "Organization",
+    (i) => i.account?.type === "Organization" && installationEligible(kind, i),
   );
 
   let degraded = false;
   for (const inst of orgInstallations) {
+    if (!inst.account) continue;
     // Past the caller's deadline the remaining orgs are unchecked, not absent.
     if (signal?.aborted) {
       degraded = true;
@@ -678,7 +714,7 @@ async function findOrgInstallationForUser(
     // GET /orgs/{org}/members/{user} requires members:read permission
     let installationToken: string;
     try {
-      installationToken = await generateInstallationToken(inst.id, { signal });
+      installationToken = await generateInstallationToken(kind, inst.id, { signal });
     } catch (err) {
       log.warn(
         { err, installationId: inst.id },
@@ -729,9 +765,10 @@ async function findOrgInstallationForUser(
  * SELECTION, never a permission change — the owning grant already exists.
  */
 export async function findInstallationByAccountLogin(
+  kind: AppKind,
   login: string,
 ): Promise<number | null> {
-  const jwt = createAppJwt();
+  const jwt = createAppJwt(kind);
   // Single page of 100 — same cap as findOrgInstallationForUser. If the App
   // ever exceeds 100 installations, an owner install on a later page is missed
   // (returns null → caller keeps its installation, fail-safe). Revisit with
@@ -749,15 +786,12 @@ export async function findInstallationByAccountLogin(
     return null;
   }
 
-  interface AppInstallation {
-    id: number;
-    account: { login?: string } | null;
-  }
-
-  const installations = (await response.json()) as AppInstallation[];
+  const installations = (await response.json()) as AppInstallationSummary[];
   const target = login.toLowerCase();
   const match = installations.find(
-    (i) => i.account?.login?.toLowerCase() === target,
+    (i) =>
+      installationEligible(kind, i) &&
+      i.account?.login?.toLowerCase() === target,
   );
   return match?.id ?? null;
 }
@@ -802,13 +836,14 @@ export interface RepoOwnerInstallationResolution {
 }
 
 export async function findRepoOwnerInstallationForUser(
+  kind: AppKind,
   owner: string,
   githubLogin: string | null,
 ): Promise<RepoOwnerInstallationResolution> {
   if (!githubLogin)
     return { installationId: null, outcome: "no-github-login" };
 
-  const ownerInstall = await findInstallationByAccountLogin(owner);
+  const ownerInstall = await findInstallationByAccountLogin(kind, owner);
   if (ownerInstall === null)
     return { installationId: null, outcome: "no-owner-install" };
 
@@ -820,7 +855,7 @@ export async function findRepoOwnerInstallationForUser(
   // owner install's token (members:read) and probe membership.
   let installationToken: string;
   try {
-    installationToken = await generateInstallationToken(ownerInstall);
+    installationToken = await generateInstallationToken(kind, ownerInstall);
   } catch (err) {
     log.warn(
       { err, ownerInstall, owner },
@@ -912,6 +947,7 @@ const INSTALL_TOKEN_MAX_RETRIES = 2;
 const INSTALL_TOKEN_BASE_DELAY_MS = 1_000;
 
 export async function generateInstallationToken(
+  kind: AppKind,
   installationId: number,
   opts: {
     minRemainingMs?: number;
@@ -921,13 +957,16 @@ export async function generateInstallationToken(
     signal?: AbortSignal;
   } = {},
 ): Promise<string> {
+  if (kind === "customer") {
+    await assertCustomerInstallationBound(installationId);
+  }
   const minRemainingMs = opts.minRemainingMs ?? TOKEN_SAFETY_MARGIN_MS;
   const { permissions, repositories, signal } = opts;
-  const cacheKey = installationTokenCacheKey(
+  const cacheKey = `${kind}:${installationTokenCacheKey(
     installationId,
     permissions,
     repositories,
-  );
+  )}`;
   const cached = tokenCache.get(cacheKey);
   if (cached && cached.expiresAt > Date.now() + minRemainingMs) {
     return cached.token;
@@ -939,11 +978,11 @@ export async function generateInstallationToken(
     tokenCache.delete(cacheKey);
   }
 
-  const pem = getPrivateKey();
+  const pem = getPrivateKey(kind);
   const pemFingerprint = createHash("sha256").update(pem).digest("hex").slice(0, 8);
 
   function mintAndExchange() {
-    const jwt = createAppJwt();
+    const jwt = createAppJwt(kind);
     // Post a scoped body ONLY when narrowing is requested; an unscoped mint
     // stays bodyless (full installation grant) — byte-for-byte the prior
     // behavior for the ~10 broad-scope callers.
@@ -997,7 +1036,7 @@ export async function generateInstallationToken(
         status: response.status,
         body: body.slice(0, 500),
         installationId,
-        appId: getAppId(),
+        appId: getAppId(kind),
         pemFingerprint,
       },
       "Failed to generate installation token",
@@ -1027,7 +1066,7 @@ export async function generateInstallationToken(
       installationId,
       repositorySelection: data.repository_selection,
       permissionKeys: Object.keys(data.permissions ?? {}).sort(),
-      appId: getAppId(),
+      appId: getAppId(kind),
     },
     "Minted installation token",
   );
@@ -1043,7 +1082,7 @@ export async function generateInstallationToken(
 // ---------------------------------------------------------------------------
 // Repo-setup authorization helpers (authorization hardening on the repo-setup
 // path). Shared rules:
-//   - the JWT comes only from createAppJwt(), the token only from
+//   - the JWT comes only from createAppJwt(kind), the token only from
 //     generateInstallationToken;
 //   - every request goes through fetchWithTransientRetry (redirects are never
 //     followed) and every body through a zod safeParse; a failed parse or a
@@ -1171,7 +1210,7 @@ export type RepoInstallationLookup =
  *   5xx / network failure    → retried, then indeterminate
  *   403 / any other / abort  → indeterminate
  */
-export async function findRepoInstallation(args: {
+export async function findRepoInstallation(kind: AppKind, args: {
   owner: string;
   repo: string;
   signal?: AbortSignal;
@@ -1181,7 +1220,7 @@ export async function findRepoInstallation(args: {
     const url = `${GITHUB_API}/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/installation`;
     const response = await fetchWithTransientRetry(
       url,
-      () => ({ headers: { Authorization: `Bearer ${createAppJwt()}` } }),
+      () => ({ headers: { Authorization: `Bearer ${createAppJwt(kind)}` } }),
       { retryOn401: true, retryOn404: true, signal },
     );
     if (response === "exhausted") return { status: "indeterminate" };
@@ -1218,7 +1257,7 @@ export type CallerRepoWriteStatus = "write" | "no-write" | "indeterminate";
  *   mint failure / 3xx / 401 / 403 / other 4xx → indeterminate
  *   5xx (retried) / network / abort / bad body → indeterminate
  */
-export async function checkCallerRepoWriteAccess(args: {
+export async function checkCallerRepoWriteAccess(kind: AppKind, args: {
   installationId: number;
   owner: string;
   repo: string;
@@ -1231,8 +1270,9 @@ export async function checkCallerRepoWriteAccess(args: {
   try {
     let token: string;
     try {
-      token = await generateInstallationToken(installationId, { signal });
-    } catch {
+      token = await generateInstallationToken(kind, installationId, { signal });
+    } catch (err) {
+      if (isInstallationNotBoundError(err)) throw err;
       return "indeterminate";
     }
     const url = `${GITHUB_API}/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/collaborators/${encodeURIComponent(login)}/permission`;
@@ -1253,6 +1293,7 @@ export async function checkCallerRepoWriteAccess(args: {
     if (response.status === 404) return "no-write";
     return "indeterminate";
   } catch (err) {
+    if (isInstallationNotBoundError(err)) throw err;
     log.warn({ installationId, errName: (err as Error)?.name }, "checkCallerRepoWriteAccess: check failed");
     return "indeterminate";
   }
@@ -1293,7 +1334,7 @@ export interface CallerCreateCheck {
  *   5. any other account type → denied
  * `reasonClass` is returned beside the status for logging only.
  */
-export async function checkCallerCanCreateRepoUnder(args: {
+export async function checkCallerCanCreateRepoUnder(kind: AppKind, args: {
   installationId: number;
   callerLogin: string;
   signal?: AbortSignal;
@@ -1309,7 +1350,7 @@ export async function checkCallerCanCreateRepoUnder(args: {
   try {
     let details: InstallationDetails;
     try {
-      details = await getInstallationDetails(installationId, { signal, retry: true });
+      details = await getInstallationDetails(kind, installationId, { signal, retry: true });
     } catch (err) {
       if (signal?.aborted) return result("indeterminate", "aborted");
       if (
@@ -1336,8 +1377,9 @@ export async function checkCallerCanCreateRepoUnder(args: {
 
     let token: string;
     try {
-      token = await generateInstallationToken(installationId, { signal });
-    } catch {
+      token = await generateInstallationToken(kind, installationId, { signal });
+    } catch (err) {
+      if (isInstallationNotBoundError(err)) throw err;
       return result("indeterminate", "token-mint-failed");
     }
     // uses /memberships because the role is needed
@@ -1361,6 +1403,7 @@ export async function checkCallerCanCreateRepoUnder(args: {
     if (response.status === 404) return result("denied", "org-not-member");
     return result("indeterminate", "org-check-fault");
   } catch (err) {
+    if (isInstallationNotBoundError(err)) throw err;
     log.warn({ installationId, errName: (err as Error)?.name }, "checkCallerCanCreateRepoUnder: check failed");
     return result("indeterminate", signal?.aborted ? "aborted" : "installation-fault");
   }
@@ -1370,10 +1413,10 @@ export async function checkCallerCanCreateRepoUnder(args: {
  * One App-JWT GET /app: true only on a 200. Read-only preflight for the
  * post-deploy re-check; never throws.
  */
-export async function checkAppAuth(): Promise<boolean> {
+export async function checkAppAuth(kind: AppKind): Promise<boolean> {
   try {
     const response = await githubFetch(`${GITHUB_API}/app`, {
-      headers: { Authorization: `Bearer ${createAppJwt()}` },
+      headers: { Authorization: `Bearer ${createAppJwt(kind)}` },
       redirect: "manual",
     });
     await drain(response);
@@ -1451,6 +1494,7 @@ const ScopedTokenReplySchema = z.object({
  * @param opts.permissions The requested map (`BROKER_TOKEN_PERMISSIONS`).
  */
 export async function mintScopedInstallationToken<P extends string>(
+  kind: AppKind,
   installationId: number,
   opts: {
     repositories: readonly string[];
@@ -1458,6 +1502,9 @@ export async function mintScopedInstallationToken<P extends string>(
     permissions: Readonly<Record<P, ScopedPermissionLevel>>;
   },
 ): Promise<ScopedInstallationToken<P>> {
+  if (kind === "customer") {
+    await assertCustomerInstallationBound(installationId);
+  }
   const { repositories, allowlist, permissions } = opts;
   const requested = Object.entries(permissions) as [string, ScopedPermissionLevel][];
   if (repositories.length === 0 || allowlist.length === 0 || requested.length === 0) {
@@ -1473,7 +1520,7 @@ export async function mintScopedInstallationToken<P extends string>(
   const post = () =>
     githubFetch(`${GITHUB_API}/app/installations/${installationId}/access_tokens`, {
       method: "POST",
-      headers: { Authorization: `Bearer ${createAppJwt()}`, "Content-Type": "application/json" },
+      headers: { Authorization: `Bearer ${createAppJwt(kind)}`, "Content-Type": "application/json" },
       body,
     });
 
@@ -1603,14 +1650,16 @@ export type RepoAccessStatus =
  *                                     the real failure if any
  */
 export async function checkRepoAccess(
+  kind: AppKind,
   installationId: number,
   owner: string,
   repo: string,
 ): Promise<RepoAccessStatus> {
   let token: string;
   try {
-    token = await generateInstallationToken(installationId);
+    token = await generateInstallationToken(kind, installationId);
   } catch (err) {
+    if (isInstallationNotBoundError(err)) throw err;
     // Token-gen failure is its own error class and is wrapped upstream;
     // report as degraded so the clone path still runs — the underlying
     // clone will fail loudly if auth is actually broken.
@@ -1660,11 +1709,12 @@ export async function checkRepoAccess(
  * probe error (reportSilentFallback). Mirrors `checkRepoAccess` above.
  */
 export async function getDefaultBranchHeadCommitAt(
+  kind: AppKind,
   installationId: number,
   owner: string,
   repo: string,
 ): Promise<number | null> {
-  const token = await generateInstallationToken(installationId);
+  const token = await generateInstallationToken(kind, installationId);
   // Encode the path segments (defense-in-depth, matching this file's upstream-
   // distrust posture): repo_url is DB-sourced and canonical today, but encoding
   // forecloses any `?`/`#`/`..`-in-segment from reshaping the GitHub API path.
@@ -1694,9 +1744,10 @@ export async function getDefaultBranchHeadCommitAt(
  * List repositories accessible to a GitHub App installation.
  */
 export async function listInstallationRepos(
+  kind: AppKind,
   installationId: number,
 ): Promise<Repo[]> {
-  const token = await generateInstallationToken(installationId);
+  const token = await generateInstallationToken(kind, installationId);
 
   const repos: Repo[] = [];
   let page = 1;
@@ -1789,6 +1840,7 @@ async function parseGitHubError(
  * returns the canonical {repoUrl, fullName} pair.
  */
 async function postRepoCreate(
+  kind: AppKind,
   installationId: number,
   url: string,
   payload: Record<string, unknown>,
@@ -1800,7 +1852,7 @@ async function postRepoCreate(
   // (githubFetch re-asserts at the chokepoint either way.)
   url = githubEgressUrl(url, "github-app");
 
-  const token = await generateInstallationToken(installationId);
+  const token = await generateInstallationToken(kind, installationId);
 
   const response = await githubFetch(url, {
     method: "POST",
@@ -1852,12 +1904,14 @@ async function postRepoCreate(
 }
 
 async function createRepoForOrg(
+  kind: AppKind,
   installationId: number,
   orgLogin: string,
   name: string,
   isPrivate: boolean,
 ): Promise<{ repoUrl: string; fullName: string }> {
   return postRepoCreate(
+    kind,
     installationId,
     `${GITHUB_API}/orgs/${encodeURIComponent(orgLogin)}/repos`,
     {
@@ -1879,12 +1933,14 @@ async function createRepoForOrg(
  * installation tokens — live-verified GitHub API limitation).
  */
 async function createRepoFromTemplate(
+  kind: AppKind,
   installationId: number,
   ownerLogin: string,
   name: string,
   isPrivate: boolean,
 ): Promise<{ repoUrl: string; fullName: string }> {
   return postRepoCreate(
+    kind,
     installationId,
     `${GITHUB_API}/repos/${KB_TEMPLATE_OWNER}/${KB_TEMPLATE_NAME}/generate`,
     {
@@ -1910,20 +1966,21 @@ async function createRepoFromTemplate(
  *    createRepoFromTemplate for details)
  */
 export async function createRepo(
+  kind: AppKind,
   installationId: number,
   name: string,
   isPrivate: boolean,
 ): Promise<{ repoUrl: string; fullName: string }> {
-  const account = await getInstallationAccount(installationId);
+  const account = await getInstallationAccount(kind, installationId);
 
   if (account.type === "Organization") {
-    return createRepoForOrg(installationId, account.login, name, isPrivate);
+    return createRepoForOrg(kind, installationId, account.login, name, isPrivate);
   }
 
   // User installation: template-generate is the only working option.
   // POST /user/repos returns 403 "Resource not accessible by integration"
   // when called with an installation token (live-verified).
-  return createRepoFromTemplate(installationId, account.login, name, isPrivate);
+  return createRepoFromTemplate(kind, installationId, account.login, name, isPrivate);
 }
 
 /**
@@ -1933,6 +1990,7 @@ export async function createRepo(
  * Throws on error with a descriptive message extracted from GitHub's response.
  */
 export async function createPullRequest(
+  kind: AppKind,
   installationId: number,
   owner: string,
   repo: string,
@@ -1941,7 +1999,7 @@ export async function createPullRequest(
   title: string,
   body?: string,
 ): Promise<PullRequestResult> {
-  const token = await generateInstallationToken(installationId);
+  const token = await generateInstallationToken(kind, installationId);
 
   const response = await githubFetch(
     `${GITHUB_API}/repos/${owner}/${repo}/pulls`,
@@ -1996,6 +2054,7 @@ const PR_HEAD_SHA_RE = /^[0-9a-f]{40}$/;
  * dropping an entry a caller decides on; a non-OK reply logs `helper` (the caller's name) and throws.
  */
 async function listPullRequests(
+  kind: AppKind,
   helper: "findOpenPullRequest" | "listPullRequestsForHead",
   installationId: number,
   owner: string,
@@ -2004,7 +2063,7 @@ async function listPullRequests(
   base: string,
   state: "open" | "all",
 ): Promise<PullRequestHeadState[]> {
-  const token = await generateInstallationToken(installationId);
+  const token = await generateInstallationToken(kind, installationId);
   const headParam = encodeURIComponent(`${owner}:${head}`);
   const baseParam = encodeURIComponent(base);
   const response = await githubFetch(
@@ -2054,13 +2113,14 @@ async function listPullRequests(
  * the caller's try/catch preserves writes-on-default for retry rather than silently recreating).
  */
 export async function findOpenPullRequest(
+  kind: AppKind,
   installationId: number,
   owner: string,
   repo: string,
   head: string,
   base: string,
 ): Promise<PullRequestResult | null> {
-  const prs = await listPullRequests("findOpenPullRequest", installationId, owner, repo, head, base, "open");
+  const prs = await listPullRequests(kind, "findOpenPullRequest", installationId, owner, repo, head, base, "open");
   const pr = prs.find((p) => p.state === "open");
   return pr ? { number: pr.number, htmlUrl: pr.htmlUrl, url: pr.url } : null;
 }
@@ -2072,13 +2132,14 @@ export async function findOpenPullRequest(
  * a `head.sha` that is not 40-hex, D23), so the caller fails toward creating nothing.
  */
 export async function listPullRequestsForHead(
+  kind: AppKind,
   installationId: number,
   owner: string,
   repo: string,
   head: string,
   base: string,
 ): Promise<PullRequestHeadState[]> {
-  return listPullRequests("listPullRequestsForHead", installationId, owner, repo, head, base, "all");
+  return listPullRequests(kind, "listPullRequestsForHead", installationId, owner, repo, head, base, "all");
 }
 
 /**
@@ -2089,6 +2150,7 @@ export async function listPullRequestsForHead(
  * descriptive message extracted from GitHub's response.
  */
 export async function createIssue(
+  kind: AppKind,
   installationId: number,
   owner: string,
   repo: string,
@@ -2096,7 +2158,7 @@ export async function createIssue(
   body?: string,
   labels?: string[],
 ): Promise<IssueResult> {
-  const token = await generateInstallationToken(installationId);
+  const token = await generateInstallationToken(kind, installationId);
 
   const response = await githubFetch(
     `${GITHUB_API}/repos/${owner}/${repo}/issues`,

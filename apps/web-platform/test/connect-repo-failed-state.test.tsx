@@ -24,7 +24,16 @@ vi.mock("@/lib/client-observability", () => ({
   reportSilentFallback: (...a: unknown[]) => mockReportSilentFallback(...a),
 }));
 
-import { FailedState } from "@/components/connect-repo/failed-state";
+import {
+  CREATE_FAILED_ERROR_CODE,
+  FailedState,
+} from "@/components/connect-repo/failed-state";
+import {
+  INSTALLATION_NOT_BOUND_CODE,
+  QUIET_WINDOW_CODE,
+  REPO_ACCESS_DENIED_CODE,
+  REPO_CREATE_UNAVAILABLE_CODE,
+} from "@/lib/repo-connect-codes";
 
 describe("<FailedState> code-mapped copy", () => {
   test("REPO_ACCESS_REVOKED renders reinstall copy + CTA", () => {
@@ -117,6 +126,79 @@ describe("<FailedState> code-mapped copy", () => {
     );
     fireEvent.click(screen.getByRole("button", { name: /try again/i }));
     expect(onRetry).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("<FailedState> installation_not_bound", () => {
+  test("renders Frame A copy, apply and inline removal links, and the dashboard callback", () => {
+    const onRetry = vi.fn();
+    const onSkip = vi.fn();
+    render(
+      <FailedState
+        onRetry={onRetry}
+        onSkip={onSkip}
+        errorCode={INSTALLATION_NOT_BOUND_CODE}
+      />,
+    );
+
+    expect(
+      screen.getByRole("heading", {
+        name: "Repo connection isn't available for your account yet",
+      }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        "Repository connection is currently limited to Soleur Beta Testers. Nothing was connected to your Soleur workspace.",
+      ),
+    ).toBeInTheDocument();
+    expect(screen.getByText("Apply as a Beta Tester.")).toBeInTheDocument();
+    expect(
+      screen.getByText(/Already accepted: keep the app installed, and reply to your onboarding email/),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("link", { name: "Apply as a Beta Tester" }),
+    ).toHaveAttribute("href", "https://soleur.ai/pricing/#apply");
+    expect(
+      screen.getByRole("link", { name: "remove the app" }),
+    ).toHaveAttribute("href", "https://github.com/settings/installations");
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "Continue to dashboard" }),
+    );
+    expect(onSkip).toHaveBeenCalledTimes(1);
+    expect(onRetry).not.toHaveBeenCalled();
+    expect(screen.queryByRole("button", { name: "Resume on GitHub" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Try Again" })).not.toBeInTheDocument();
+  });
+
+  test.each([
+    [QUIET_WINDOW_CODE, "Try Again"],
+    [REPO_ACCESS_DENIED_CODE, "Choose a different repository"],
+    [CREATE_FAILED_ERROR_CODE, "Connect existing repo instead"],
+    ["CLONE_TIMEOUT", "Try Again"],
+  ])("%s keeps its existing CTA and GitHub Status action", (errorCode, cta) => {
+    render(<FailedState onRetry={vi.fn()} errorCode={errorCode} />);
+
+    expect(screen.getByRole("button", { name: cta })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "GitHub Status Page" })).toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "Apply as a Beta Tester" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Continue to dashboard" })).not.toBeInTheDocument();
+  });
+
+  test("repo_create_unavailable has no special UI branch", () => {
+    render(
+      <FailedState
+        onRetry={vi.fn()}
+        errorCode={REPO_CREATE_UNAVAILABLE_CODE}
+      />,
+    );
+
+    expect(screen.getByRole("heading", { name: "Project Setup Failed" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Try Again" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "GitHub Status Page" })).toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "Apply as a Beta Tester" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "remove the app" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Continue to dashboard" })).not.toBeInTheDocument();
   });
 });
 

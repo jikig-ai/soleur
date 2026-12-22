@@ -1854,11 +1854,21 @@ function dopplerGet(project: string, config: string, name: string): string {
   return v;
 }
 
-// The R2 keys of the state bucket: read by deploy (backend + guard) and preflight (guard).
+// The write-capable R2 keys of the state bucket (Tier B, soleur-infra-privileged/prd):
+// read by deploy only (backend + guard + post-apply re-pin, CTO T3).
 function stateCreds(get: DopplerGet) {
   return {
     accessKeyId: get("soleur-infra-privileged", "prd", "TF_STATE_AWS_ACCESS_KEY_ID"),
     secretAccessKey: get("soleur-infra-privileged", "prd", "TF_STATE_AWS_SECRET_ACCESS_KEY"),
+  };
+}
+
+// The bucket-scoped read-only R2 keys of the shared state bucket (Tier A, ADR-241 D4, #13822):
+// read by preflight only, from soleur/prd_terraform (never soleur-infra-privileged/prd).
+function preflightStateCreds(get: DopplerGet) {
+  return {
+    accessKeyId: get("soleur", "prd_terraform", "AWS_ACCESS_KEY_ID"),
+    secretAccessKey: get("soleur", "prd_terraform", "AWS_SECRET_ACCESS_KEY"),
   };
 }
 
@@ -2275,11 +2285,12 @@ type Verdict = "pass" | "refused" | "unmeasured" | "skipped";
 type Check = { status: Verdict; reason?: string; [k: string]: unknown };
 const WORST: Record<Verdict, number> = { skipped: 0, pass: 0, unmeasured: 1, refused: 2 };
 
-// D7/E2: the deploy's own checks, without a terminal, a keyward key or a token file,
-// and deleting nothing: the cwd/.env, tfvars and git checks (the init cache is left
+// D7/E2 (#13822): the deploy's own checks, without a terminal, a keyward key or a token
+// file, and deleting nothing: the cwd/.env, tfvars and git checks (the init cache is left
 // in place), the account tripwire, the PQ check, and the state guard (never --accept).
-// The state guard reads the state-backend R2 keys (write-capable) from Doppler
-// soleur-infra-privileged/prd with the caller's own Doppler identity.
+// The state guard reads the bucket-scoped read-only R2 state credentials
+// (AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY) from Doppler soleur/prd_terraform with the
+// caller's own Doppler identity (never soleur-infra-privileged/prd).
 // The environment checks come first and stop everything; git, account and pq stop at
 // the first that does not pass; the read-only state step always runs, so its ETag is
 // reported even when the checkout is behind main. One JSON line
@@ -2326,7 +2337,7 @@ export async function preflightCore(d: Pick<DeployDeps, "env" | "repo" | "infra"
     (await step("account", () => ({ id: resolveDeployAccount(d.dopplerGet) }))) &&
     (await step("pq", async () => (await pqPreflight(d.fetch, d.run, d.env), { kex: PQ_KEX })));
   await step("state", async () => {
-    const creds = stateCreds(d.dopplerGet);
+    const creds = preflightStateCreds(d.dopplerGet);
     const pinPath = join(d.home, "state.etag");
     const g = await stateGuard(d.store(creds.accessKeyId, creds.secretAccessKey), readPin(pinPath), undefined, readPin(pendingPathFor(pinPath)), pinPath);
     return { pinned: g.pin !== null, etag: g.live?.etag ?? null, lastModified: g.live?.lastModified ?? null };
@@ -2453,9 +2464,10 @@ commands:
                                tracked file), the Doppler account tripwire, the
                                X25519MLKEM768 key exchange, and the state guard (no
                                accept), which always runs. The state guard reads the
-                               state-backend R2 credentials (write-capable) from Doppler
-                               soleur-infra-privileged/prd with the caller's own Doppler
-                               identity. Prints one JSON line
+                               bucket-scoped read-only R2 state credentials (AWS_ACCESS_KEY_ID,
+                               AWS_SECRET_ACCESS_KEY) from Doppler soleur/prd_terraform
+                               with the caller's own Doppler identity (never
+                               soleur-infra-privileged/prd). Prints one JSON line
                                {preflight,env,git,account,pq,state}, each check
                                {status,reason?}, state also {pinned,etag,lastModified}
                                (a refused state step reports the live ETag as
@@ -2492,8 +2504,9 @@ Every command refuses a KEYWARD_URL other than ORIGIN.
 Agent-safe: lock --lock-key (it signs with admin-lock.key, which can do nothing but
 lock; only after a 401 signature refusal does it also read admin-full.key and any .new
 file, signing and verifying a fixed message locally and sending nothing, for the
-rotation hint) and preflight (it reads no keyward key or token file; it does read the
-write-capable state-backend R2 keys from Doppler as the caller). Every other command uses
+rotation hint) and preflight (it reads no keyward key or token file; it reads the
+bucket-scoped read-only R2 state keys from Doppler soleur/prd_terraform
+as the caller). Every other command uses
 admin-full.key, the deploy token or the age identity, so it is
 operator-only (ADR-341 D3): status too, though it is non-interactive, and
 rotate-admin-keys, which writes admin keys. Every other command that changes state

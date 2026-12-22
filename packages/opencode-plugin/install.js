@@ -14,14 +14,18 @@ import { runCli } from "./scripts/install-opencode-adapter";
 const PACKAGE_ROOT = resolve(dirname(fileURLToPath(import.meta.url)));
 
 const USAGE = [
-  "Usage: npx @soleur/opencode [install] [--target DIR] [--check] [--force] [--help]",
+  "Usage: npx @soleur/opencode [install] [--target DIR] [--authority-root DIR | --expected-authority-digest SHA256] [--check] [--force] [--help]",
   "",
   "Commands:",
   "  install        Install Soleur into an OpenCode config directory (default)",
   "",
   "Options:",
   "  --target DIR   Config dir to install into (default: $HOME/.config/opencode)",
-  "  --check        Verify the installed tree without writing",
+  "  --authority-root DIR",
+  "                 Independent canonical root proving the vendored runtime document is fresh",
+  "  --expected-authority-digest SHA256",
+  "                 Independent digest of the ordered private-authority projection",
+  "  --check        Verify the installed tree without writing; vendored freshness needs independent authority",
   "  --force        Replace an existing opencode.json that cannot be parsed (writes backup first)",
   "  --help, -h     Show this help message and exit 0",
 ].join("\n");

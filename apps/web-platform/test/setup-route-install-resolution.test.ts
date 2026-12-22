@@ -1,4 +1,5 @@
 import { describe, test, expect, vi, beforeEach, afterEach } from "vitest";
+import { _resetRepoBindRateLimitsForTesting } from "@/server/repo-bind-rate-limit";
 
 // POST /api/repo/setup — which installation a repository is bound with, and
 // who may bind it (authorization hardening on the repo-setup path). The
@@ -15,6 +16,7 @@ const mockServiceFrom = vi.fn();
 const mockValidateOrigin = vi.fn();
 const mockProvisionWorkspaceWithRepo = vi.fn();
 const mockWriteRepoColsToWorkspace = vi.fn();
+const mockWriteRepoCloningFlipToWorkspace = vi.fn();
 const mockResolveReachableDetailed = vi.fn();
 const mockResolveOwningDetailed = vi.fn();
 const mockResolveGithubLoginForUser = vi.fn();
@@ -64,7 +66,9 @@ vi.mock("@/lib/repo-url", () => ({
 vi.mock("@/server/workspace-repo-mirror", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/server/workspace-repo-mirror")>()),
   writeRepoColsToWorkspace: (...a: unknown[]) =>
-    mockWriteRepoColsToWorkspace(...a),
+    (a[3] as { cloningFlip?: boolean } | undefined)?.cloningFlip
+      ? mockWriteRepoCloningFlipToWorkspace(...a)
+      : mockWriteRepoColsToWorkspace(...a),
 }));
 
 // ADR-044 PR-2: the active workspace id is resolved server-side via the
@@ -82,6 +86,12 @@ vi.mock("@/server/git-auth", () => ({
 
 vi.mock("@/server/logger", () => ({
   default: { warn: mockLoggerWarn, error: vi.fn(), info: vi.fn(), debug: vi.fn() },
+  createChildLogger: () => ({
+    warn: mockLoggerWarn,
+    error: vi.fn(),
+    info: vi.fn(),
+    debug: vi.fn(),
+  }),
 }));
 
 vi.mock("@/server/observability", () => ({
@@ -126,6 +136,11 @@ vi.mock("@/server/repo-connect-guard", () => ({
 
 import { POST } from "../app/api/repo/setup/route";
 import { reportSilentFallback } from "@/server/observability";
+import {
+  INSTALLATION_NOT_BOUND_CODE,
+  INSTALLATION_NOT_BOUND_ERROR,
+} from "@/lib/repo-connect-codes";
+import { InstallationNotBoundError } from "@/server/github/installation-errors";
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -142,6 +157,7 @@ let workspacesUpdateCalls: Array<{
   patch: Record<string, unknown>;
   id: string;
 }> = [];
+let workspaceOperationOrder: string[] = [];
 
 function setupServiceClient() {
   mockServiceFrom.mockImplementation((table: string) => {
@@ -186,8 +202,10 @@ function setupServiceClient() {
               workspacesUpdateCalls.push({ patch, id });
               // #12714 (D33(2)): the held clear is `.eq("id", id).select("id")`, resolving to the matched rows.
               if ("kb_sync_held_files" in patch) {
+                workspaceOperationOrder.push("held-clear");
                 return { select: async () => ({ data: heldUpdateError ? null : [{ id }], error: heldUpdateError }) };
               }
+              workspaceOperationOrder.push("direct-repo-write");
               return chain;
             },
             neq: () => chain,
@@ -226,15 +244,20 @@ function reachableSet(overrides: Partial<{
 }
 
 function cloningFlips() {
-  return workspacesUpdateCalls.filter((c) => c.patch.repo_status === "cloning");
+  return mockWriteRepoCloningFlipToWorkspace.mock.calls.map((call) => ({
+    patch: call[2] as Record<string, unknown>,
+    id: call[1] as string,
+  }));
 }
 
 describe("POST /api/repo/setup — install resolution", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    _resetRepoBindRateLimitsForTesting();
     storedInstallationId = null;
     workspacesSelectCalled = false;
     workspacesUpdateCalls = [];
+    workspaceOperationOrder = [];
     heldUpdateError = null;
     mockValidateOrigin.mockReturnValue({
       valid: true,
@@ -245,6 +268,10 @@ describe("POST /api/repo/setup — install resolution", () => {
     });
     mockProvisionWorkspaceWithRepo.mockResolvedValue("/workspaces/user-1");
     mockWriteRepoColsToWorkspace.mockResolvedValue(undefined);
+    mockWriteRepoCloningFlipToWorkspace.mockImplementation(async () => {
+      workspaceOperationOrder.push("cloning-flip");
+      return { data: { id: "user-1" }, error: null };
+    });
     mockRpc.mockResolvedValue({ data: true, error: null });
     mockResolveActiveWorkspace.mockResolvedValue({
       ok: true,
@@ -379,7 +406,7 @@ describe("POST /api/repo/setup — install resolution", () => {
     const res = await POST(makeRequest({ repoUrl: REPO_URL }));
     expect(res.status).toBe(200);
     expect(mockResolveOwningDetailed).toHaveBeenCalledTimes(1);
-    const args = mockResolveOwningDetailed.mock.calls[0][0];
+    const args = mockResolveOwningDetailed.mock.calls[0][1];
     expect(args).toMatchObject({
       reachable: reachableSet(),
       owner: "synthetic-org",
@@ -394,7 +421,65 @@ describe("POST /api/repo/setup — install resolution", () => {
     expect(mockProvisionWorkspaceWithRepo.mock.calls[0][2]).toBe(42);
   });
 
-  test("no-write and not-visible answer byte-identical 403 repo_access_denied bodies", async () => {
+  test("a write-boundary InstallationNotBoundError keeps the typed 403 and provisions nothing", async () => {
+    mockWriteRepoCloningFlipToWorkspace.mockRejectedValueOnce(
+      new InstallationNotBoundError(42),
+    );
+
+    const res = await POST(makeRequest({ repoUrl: REPO_URL }));
+
+    expect(res.status).toBe(403);
+    expect(await res.json()).toEqual({
+      error: INSTALLATION_NOT_BOUND_ERROR,
+      code: INSTALLATION_NOT_BOUND_CODE,
+    });
+    expect(mockProvisionWorkspaceWithRepo).not.toHaveBeenCalled();
+    expect(workspacesUpdateCalls).toEqual([]);
+  });
+
+  test("a cloning-flip database error keeps the 500 response and provisions nothing", async () => {
+    mockWriteRepoCloningFlipToWorkspace.mockResolvedValueOnce({
+      data: null,
+      error: { message: "synthetic database failure" },
+    });
+
+    const res = await POST(makeRequest({ repoUrl: REPO_URL }));
+
+    expect(res.status).toBe(500);
+    expect(await res.json()).toEqual({ error: "Failed to start setup" });
+    expect(mockProvisionWorkspaceWithRepo).not.toHaveBeenCalled();
+    expect(workspacesUpdateCalls).toEqual([]);
+  });
+
+  test("a cloning-flip with no matched row keeps the 409 response and provisions nothing", async () => {
+    mockWriteRepoCloningFlipToWorkspace.mockResolvedValueOnce({
+      data: null,
+      error: null,
+    });
+
+    const res = await POST(makeRequest({ repoUrl: REPO_URL }));
+
+    expect(res.status).toBe(409);
+    expect(await res.json()).toEqual({ error: "Setup already in progress" });
+    expect(mockProvisionWorkspaceWithRepo).not.toHaveBeenCalled();
+    expect(workspacesUpdateCalls).toEqual([]);
+  });
+
+  test("an unbound installation returns the typed refusal without provisioning or writing", async () => {
+    mockResolveOwningDetailed.mockResolvedValue({ outcome: "installation-not-bound" });
+
+    const res = await POST(makeRequest({ repoUrl: REPO_URL }));
+
+    expect(res.status).toBe(403);
+    expect(await res.json()).toEqual({
+      error: INSTALLATION_NOT_BOUND_ERROR,
+      code: INSTALLATION_NOT_BOUND_CODE,
+    });
+    expect(mockProvisionWorkspaceWithRepo).not.toHaveBeenCalled();
+    expect(mockWriteRepoColsToWorkspace).not.toHaveBeenCalled();
+  });
+
+  test("no-write and not-visible answer byte-identical 403 installation_not_bound bodies", async () => {
     mockResolveOwningDetailed.mockResolvedValueOnce({ outcome: "no-write" });
     const a = await POST(makeRequest({ repoUrl: REPO_URL }));
     mockResolveOwningDetailed.mockResolvedValueOnce({ outcome: "not-visible" });
@@ -407,9 +492,8 @@ describe("POST /api/repo/setup — install resolution", () => {
     expect(textA).toBe(textB);
     expect([...a.headers.entries()]).toEqual([...b.headers.entries()]);
     expect(JSON.parse(textA)).toEqual({
-      error:
-        "Soleur can't connect this repository with your GitHub account. Check that the Soleur GitHub App has access to it and that your account has GitHub's Write role or higher on it. If both are already true, GitHub may have been briefly unavailable: try again in a moment.",
-      code: "repo_access_denied",
+      error: INSTALLATION_NOT_BOUND_ERROR,
+      code: INSTALLATION_NOT_BOUND_CODE,
     });
   });
 
@@ -512,7 +596,7 @@ describe("POST /api/repo/setup — install resolution", () => {
     expect(upper.status).toBe(lower.status);
     expect(mockResolveOwningDetailed).toHaveBeenCalledTimes(2);
     const [first, second] = mockResolveOwningDetailed.mock.calls.map((c) => {
-      const { signal: _signal, ...rest } = c[0] as Record<string, unknown>;
+      const { signal: _signal, ...rest } = c[1] as Record<string, unknown>;
       return rest;
     });
     expect(first).toEqual(second);
@@ -524,8 +608,8 @@ describe("POST /api/repo/setup — install resolution", () => {
     await POST(makeRequest({ repoUrl: REPO_URL }));
     expect(timeoutSpy).toHaveBeenCalledTimes(1);
     expect(timeoutSpy).toHaveBeenCalledWith(20_000);
-    const reachableSignal = mockResolveReachableDetailed.mock.calls[0][3];
-    const resolverSignal = mockResolveOwningDetailed.mock.calls[0][0].signal;
+    const reachableSignal = mockResolveReachableDetailed.mock.calls[0][4];
+    const resolverSignal = mockResolveOwningDetailed.mock.calls[0][1].signal;
     expect(reachableSignal).toBeInstanceOf(AbortSignal);
     expect(resolverSignal).toBe(reachableSignal);
     expect(resolverSignal).toBe(timeoutSpy.mock.results[0].value);
@@ -539,7 +623,7 @@ describe("POST /api/repo/setup — install resolution", () => {
       return controller.signal;
     });
     mockResolveOwningDetailed.mockImplementation(
-      ({ signal }: { signal: AbortSignal }) =>
+      (_kind: string, { signal }: { signal: AbortSignal }) =>
         new Promise((resolve) => {
           signal.addEventListener("abort", () =>
             resolve({ outcome: "indeterminate", stage: "deadline" }),
@@ -563,14 +647,17 @@ describe("POST /api/repo/setup — install resolution", () => {
     const res = await POST(makeRequest({ repoUrl: REPO_URL }));
     expect(res.status).toBe(200);
 
-    const flipIdx = workspacesUpdateCalls.findIndex((c) => c.patch.repo_status === "cloning");
-    const heldIdx = workspacesUpdateCalls.findIndex((c) => "kb_sync_held_files" in c.patch);
+    const flipIdx = workspaceOperationOrder.indexOf("cloning-flip");
+    const heldIdx = workspaceOperationOrder.indexOf("held-clear");
+    const flip = cloningFlips()[0];
+    const held = workspacesUpdateCalls.find((c) => "kb_sync_held_files" in c.patch);
     expect(flipIdx).toBeGreaterThanOrEqual(0);
-    expect(workspacesUpdateCalls[flipIdx].patch).not.toHaveProperty("kb_sync_held_files");
-    expect(workspacesUpdateCalls[flipIdx].patch).not.toHaveProperty("kb_sync_held_checked_at");
+    expect(flip).toBeDefined();
+    expect(flip.patch).not.toHaveProperty("kb_sync_held_files");
+    expect(flip.patch).not.toHaveProperty("kb_sync_held_checked_at");
     expect(heldIdx).toBeGreaterThan(flipIdx);
     // checked_at is stamped, never null (verify-data-sec P3-3): a run that read T before the re-clone loses the guard
-    expect(workspacesUpdateCalls[heldIdx]).toEqual({
+    expect(held).toEqual({
       patch: {
         kb_sync_held_files: null,
         kb_sync_held_checked_at: expect.stringMatching(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/),

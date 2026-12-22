@@ -1,5 +1,5 @@
 ---
-last_updated: 2026-12-12
+last_updated: 2026-12-21
 ---
 
 # Campaign Calendar
@@ -31,6 +31,12 @@ Rolling view of content distributions. Auto-generated from `distribution-content
 |-------|------|---------------|----------|--------|
 | AI Agent Platform vs. AI Organization: Which One Runs Your Company? | pillar | 2026-12-08 | discord, x, bluesky, linkedin-company | stale |
 
+## Draft
+
+| Title | Type | Publish Date | Channels | Status |
+|-------|------|--------------|----------|--------|
+| A Static Scanner Can Pin a Corpus, Not Prove Runtime Confinement (#14410) | engineering-deep-dive | 2026-12-23 (tentative; reset after merge and exact-head verification) | github, discord, bluesky, hackernews | draft |
+
 ## Stale Draft — needs approval
 
 > Drafts older than 7 days still awaiting operator approval. The
@@ -39,8 +45,8 @@ Rolling view of content distributions. Auto-generated from `distribution-content
 
 | Title | Type | Age (days) | Channels | Status |
 |-------|------|------------|----------|--------|
-| Show HN: Soleur — open-source agents that call APIs, not browsers | hn-show | 232 | unknown | draft |
-| A CLI Hint on Stderr Can Switch Off Your Script's Branches | spoke | 13 | unknown | draft |
+| Show HN: Soleur — open-source agents that call APIs, not browsers | hn-show | 241 | unknown | draft |
+| A CLI Hint on Stderr Can Switch Off Your Script's Branches | spoke | 22 | unknown | draft |
 
 ## Published
 

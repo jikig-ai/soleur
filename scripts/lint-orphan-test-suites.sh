@@ -672,13 +672,15 @@ REQUIRED_RUNNERS=(
   "scripts/probe-legal-corpus-truth.sh"
   # Added #4350 (Wave 3A-1): live public sub-processors parity gate against compliance-posture.md.
   "scripts/lint-subprocessors-parity.py"
+  # Added #14422 (ADR-350): live Gate-A customer DPA register parity gate against gate-a-binding-records.json.
+  "scripts/customer-dpa-register-guard.sh"
 )
 # FLOOR. `RELEVANCE_ARRAYS` got a derived floor and this list, the same shape, got none --
 # `REQUIRED_RUNNERS=()` exited 0 printing `orphan test suites: none` over zero checks. Absolute and
 # hand-ratcheted: unlike the gate count there is nothing in the runner to derive it from, and the
 # set only ever grows.
-if (( ${#REQUIRED_RUNNERS[@]} < 8 )); then
-  echo "ERROR: REQUIRED_RUNNERS has ${#REQUIRED_RUNNERS[@]} entries, expected >= 8 -- an emptied or trimmed list makes every runner-registration check below pass over nothing." >&2
+if (( ${#REQUIRED_RUNNERS[@]} < 9 )); then
+  echo "ERROR: REQUIRED_RUNNERS has ${#REQUIRED_RUNNERS[@]} entries, expected >= 9 -- an emptied or trimmed list makes every runner-registration check below pass over nothing." >&2
   fails=$((fails + 1))
 fi
 for r in ${REQUIRED_RUNNERS[@]+"${REQUIRED_RUNNERS[@]}"}; do
@@ -696,6 +698,12 @@ for r in ${REQUIRED_RUNNERS[@]+"${REQUIRED_RUNNERS[@]}"}; do
     fails=$((fails + 1))
   fi
 done
+# Pin the subcommand for customer-dpa-register-guard.sh so mutating `assert-parity` to `--help`
+# cannot leave the live parity gate vacuously green (#14422).
+if ! grep -qE "^[[:space:]]*run_suite .*[[:space:]]bash[[:space:]]+[\"']?scripts/customer-dpa-register-guard\.sh[\"']?[[:space:]]+assert-parity([[:space:]]|\$)" "$RUNNER"; then
+  echo "ERROR: scripts/customer-dpa-register-guard.sh must be invoked with 'assert-parity' in test-all.sh." >&2
+  fails=$((fails + 1))
+fi
 
 # --- Relevance-predicate anti-rot (ADR-181) --------------------------------------------
 # The two checks above answer "is this suite registered?". This answers the question ADR-181

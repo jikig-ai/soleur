@@ -615,14 +615,15 @@ describe("C12 token scope and request shape (default mint)", () => {
       { owner: "jikig-ai", repo: "soleur" },
     );
     expect(generateInstallationTokenMock).toHaveBeenCalledTimes(1);
-    expect(generateInstallationTokenMock.mock.calls[0][0]).toBe(4242);
-    expect(generateInstallationTokenMock.mock.calls[0][1]).toMatchObject({
+    expect(generateInstallationTokenMock.mock.calls[0][0]).toBe("ops");
+    expect(generateInstallationTokenMock.mock.calls[0][1]).toBe(4242);
+    expect(generateInstallationTokenMock.mock.calls[0][2]).toMatchObject({
       permissions: { actions: "write" },
       repositories: ["soleur"],
     });
     expect(
       Object.keys(
-        (generateInstallationTokenMock.mock.calls[0][1] as { permissions: object })
+        (generateInstallationTokenMock.mock.calls[0][2] as { permissions: object })
           .permissions,
       ),
     ).toEqual(["actions"]);
@@ -999,11 +1000,27 @@ describe("Guard 2 — the clock never imports the Inngest tree", () => {
       const f = join(dir, "probe.ts");
       writeFileSync(
         f,
-        `const p = "@/server/inngest/client"; void import(p);\nimport "@/server/does-not-exist";\n`,
+        `const p = "@/server/inngest/client"; void import(p);\nimport "@/server/does-not-exist";\nimport "@/server/does-not-exist.json";\n`,
       );
       const { problems } = walk(f);
       expect(problems.some((x) => x.includes("non-literal"))).toBe(true);
       expect(problems.some((x) => x.includes("unresolved local specifier @/server/does-not-exist"))).toBe(true);
+      expect(problems.some((x) => x.includes("unresolved local specifier @/server/does-not-exist.json"))).toBe(true);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("positive control: explicit .json static imports resolve as leaf data modules", () => {
+    const dir = mkdtempSync(join(tmpdir(), "wd-walk-"));
+    try {
+      const dataFile = join(dir, "data.json");
+      const f = join(dir, "probe.ts");
+      writeFileSync(dataFile, `["ok"]\n`);
+      writeFileSync(f, `import data from "./data.json";\nexport const x = data;\n`);
+      const { reach, problems } = walk(f);
+      expect(problems).toEqual([]);
+      expect(reach.has(dataFile)).toBe(true);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

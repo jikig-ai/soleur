@@ -2,7 +2,7 @@
 title: "Soleur vs. CrewAI: AI Agent Framework vs. AI Organization"
 seoTitle: "Soleur vs. CrewAI: Build Custom Multi-Agent Systems vs. Deploy a Ready-Made AI Organization"
 date: 2026-05-07
-description: "CrewAI is a Python framework for building custom multi-agent systems. Soleur is a ready-made AI organization with agents across 8 departments. Choosing between them is choosing between building infrastructure and deploying one."
+description: "CrewAI is a Python framework for building custom multi-agent systems. Soleur is a ready-made AI organization with agents across 8 departments. Build or deploy?"
 ogImage: "blog/og-soleur-vs-crewai.png"
 pillar: soleur-comparisons
 tags:

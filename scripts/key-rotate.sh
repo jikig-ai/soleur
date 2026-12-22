@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # key-rotate.sh - the orchestration body of .github/workflows/key-rotate.yml (#11294, ADR-317; runbook key-rotation.md).
 #
-# Rotates ONE non-tunnel secret per dispatch (all seven keys of the table below; egress_audit_ingest_token became fully
+# Rotates ONE non-tunnel secret per dispatch (all eight keys of the table below; egress_audit_ingest_token became fully
 # rotatable when the no-SSH vector restart lever and the Terraform PREVIOUS secret landed, #11920) by a targeted
 # Terraform -replace, then redeploys the web fleet canary-then-prod - except the keys of the committed KK_NO_REDEPLOY_KEYS column,
 # whose rotation ends green at the apply (rotate_ok_no_redeploy; why: that column's comment below, #11927). It SOURCES
@@ -99,7 +99,7 @@ KR_INFLIGHT_WORKFLOWS=(apply-web-platform-infra.yml apply-deploy-pipeline-fix.ym
 # phase|key|address|flag|actions. flag=replace: targeted AND replaced. flag=target: targeted only; the address changes in place
 # because the replaced random_id feeds it. The four inngest_* secrets and egress_audit_ingest_token_previous carry
 # lifecycle.ignore_changes=[value], so they are replaced
-# with their random_id (replace-both) or written by -replace with the TF_VAR feed (PREVIOUS); the other three have no ignore_changes,
+# with their random_id (replace-both) or written by -replace with the TF_VAR feed (PREVIOUS); the other five have no ignore_changes,
 # so a replaced random_id updates them in place and
 # there is no absent-secret window (CTO ruling 2026-11-02; terraform-target-parity.test.ts derives the flag from the HCL).
 # The egress PREVIOUS row (#11920) sits in the same apply-A: -replace writes the old CURRENT (staged via the
@@ -121,6 +121,8 @@ KR_GATE_TABLE=(
   'B|egress_audit_ingest_token|doppler_secret.egress_audit_ingest_token_previous|replace|delete,create'
   'A|github_webhook_secret|random_id.github_webhook_secret|replace|delete,create'
   'B|github_webhook_secret|doppler_secret.github_app_webhook_secret|target|update'
+  'A|customer_github_webhook_secret|random_id.customer_github_webhook_secret|replace|delete,create'
+  'B|customer_github_webhook_secret|doppler_secret.customer_github_app_webhook_secret|target|update'
 )
 
 # The copies each key's value lives in: key|project|config|name|address (value-silent reads and the gate's per-copy recovery flag).
@@ -133,9 +135,10 @@ KK_COPIES=(
   'kb_drift_ingest_signing_key|soleur|prd|KB_DRIFT_INGEST_SIGNING_KEY|doppler_secret.kb_drift_ingest_signing_key_app_runtime'
   'egress_audit_ingest_token|soleur|prd|EGRESS_AUDIT_INGEST_TOKEN|doppler_secret.egress_audit_ingest_token'
   'github_webhook_secret|soleur|prd|GITHUB_APP_WEBHOOK_SECRET|doppler_secret.github_app_webhook_secret'
+  'customer_github_webhook_secret|soleur|prd|CUSTOMER_GITHUB_APP_WEBHOOK_SECRET|doppler_secret.customer_github_app_webhook_secret'
 )
 KK_KEYS=(inngest_manual_trigger_secret_dev inngest_manual_trigger_secret_prd inngest_signing_key_dev inngest_event_key_dev
-  kb_drift_ingest_signing_key egress_audit_ingest_token github_webhook_secret)
+  kb_drift_ingest_signing_key egress_audit_ingest_token github_webhook_secret customer_github_webhook_secret)
 # THE NO-REDEPLOY COLUMN (#11927, ADR-317 Amendment 2026-12-05). The keys whose rotation skips the production fleet redeploy: no
 # production container reads soleur/dev, so a canary-then-prod redeploy gives them no pickup and only drains the fleet. A committed
 # allow-list of the exception (never a dispatch input): every unlisted key redeploys. INVARIANT: every member is a KK_KEYS member
@@ -318,7 +321,7 @@ kr_converge_cmd() {
   local k="${EFF_KEY:-}" v ok=1 extra=""
   for v in "${KK_KEYS[@]}"; do [[ "$k" == "$v" ]] && ok=0; done
   [[ "$ok" == 0 ]] || k="<key>"
-  [[ "$k" == github_webhook_secret ]] && extra=" -f webhook_patch_ready=true"
+  [[ "$k" == github_webhook_secret || "$k" == customer_github_webhook_secret ]] && extra=" -f webhook_patch_ready=true"
   printf 'gh workflow run %s -f mode=rotate -f key=%s -f confirm=ROTATE-%s-YYYY-MM-DD -f quiet_window=true%s' \
     "$KK_OWN_WORKFLOW" "$k" "$(printf '%s' "$k" | tr '[:lower:]' '[:upper:]')" "$extra"
 }
@@ -351,7 +354,7 @@ kk_consequence() {
     inngest_manual_trigger_secret_dev) printf 'Consequence: no production container reads soleur/dev; a dev shell or server started while the copy is absent has no manual-trigger secret (503 on /api/internal/*).' ;;
     inngest_signing_key_dev|inngest_event_key_dev) printf 'Consequence: no production container reads soleur/dev; a dev server started while the copy is absent boots without the key.' ;;
     kb_drift_ingest_signing_key) printf 'Consequence: the 03:00 UTC kb-drift walker run is rejected with 401 until the copies agree and a redeploy lands; a container started while the prd copy is absent answers 500 on ingest.' ;;
-    github_webhook_secret) printf 'Consequence: GitHub webhook deliveries are rejected with 401 (GitHub does not retry them) while the secrets disagree; a container started while the copy is absent answers 500 on every delivery. Do not update the GitHub App webhook secret until you have read the verdict.' ;;
+    github_webhook_secret|customer_github_webhook_secret) printf 'Consequence: GitHub webhook deliveries are rejected with 401 (GitHub does not retry them) while the secrets disagree; a container started while the copy is absent answers 500 on every delivery. Do not update the GitHub App webhook secret until you have read the verdict.' ;;
     *) printf 'Consequence: depends on the key; read the verdict before restarting anything.' ;;
   esac
 }
@@ -361,8 +364,9 @@ kk_degrade() {
   local k="${EFF_KEY:-${INPUT_KEY:-}}"
   case "$1:$k" in
     owner_step_pending:github_webhook_secret) printf 'Owner step: update the GitHub App webhook secret with the new value of GITHUB_APP_WEBHOOK_SECRET (runbook key-rotation.md, then github-app-provisioning.md Step 4), redeliver failed deliveries from the App advanced settings, then close this issue.' ;;
-    rotated_redeploy_failed:github_webhook_secret) printf 'Do NOT update the GitHub App webhook secret yet; re-dispatch the rotate first.' ;;
-    job_cancelled:github_webhook_secret) printf 'Check the run; do not update the GitHub App webhook secret until you have read the verdict.' ;;
+    owner_step_pending:customer_github_webhook_secret) printf 'Owner step: run bash scripts/bootstrap-customer-github-app.sh --stage webhook-align to align the customer GitHub App webhook secret with the new value of CUSTOMER_GITHUB_APP_WEBHOOK_SECRET, redeliver failed deliveries from the App advanced settings, then close this issue.' ;;
+    rotated_redeploy_failed:github_webhook_secret|rotated_redeploy_failed:customer_github_webhook_secret) printf 'Do NOT update the GitHub App webhook secret yet; re-dispatch the rotate first.' ;;
+    job_cancelled:github_webhook_secret|job_cancelled:customer_github_webhook_secret) printf 'Check the run; do not update the GitHub App webhook secret until you have read the verdict.' ;;
     rotated_redeploy_failed:kb_drift_ingest_signing_key) printf 'Until a redeploy lands, the next 03:00 UTC kb-drift walker run is rejected.' ;;
     rotated_redeploy_failed:inngest_manual_trigger_secret_prd) printf 'Until a redeploy lands, soleur:trigger-cron and the internal routes answer 401 on hosts still on the old value.' ;;
     previous_not_staged:*) printf 'Consequence: every egress send from a host still on the old env is rejected (the old token is accepted nowhere) until the fleet redeploys onto the new CURRENT or PREVIOUS is set by hand.' ;;
@@ -373,7 +377,7 @@ kk_degrade() {
 
 # kr_stop_sentence <what happened, fixed words>: the token is the verdict kr_refuse just set. This is the part that passes through
 # kr_scrub; the tail (the re-dispatch command and the verdict recipe) is appended AFTER the scrub by kk_stop_tail, because the confirm
-# in the command (ROTATE-<KEY>-YYYY-MM-DD) is 41 or more characters of the token class for four of the six keys and would be redacted.
+# in the command (ROTATE-<KEY>-YYYY-MM-DD) is 41 or more characters of the token class for six of the eight keys and would be redacted.
 kr_stop_sentence() {
   printf 'STOP: do not re-run the failed jobs. %s %s %s' \
     "$1" "$(kk_state_row "${KR_VERDICT:-internal_error}")" "$(kk_degrade "${KR_VERDICT:-internal_error}")"
@@ -448,7 +452,7 @@ kk_valid_inputs() { # mode key
   case "${1:-}" in plan|rotate) ;; *) kr_refuse inputs_invalid "mode must be plan or rotate"; return 1 ;; esac
   local k
   for k in "${KK_KEYS[@]}"; do [[ "${2:-}" == "$k" ]] && return 0; done
-  kr_refuse inputs_invalid "key is not one of the seven selectable keys"
+  kr_refuse inputs_invalid "key is not one of the eight selectable keys"
   return 1
 }
 
@@ -508,7 +512,10 @@ kk_chk_approval() {
 }
 
 kk_chk_webhook_ready() {
-  [[ "${INPUT_KEY:-}" != github_webhook_secret ]] && return 0
+  case "${INPUT_KEY:-}" in
+    github_webhook_secret|customer_github_webhook_secret) ;;
+    *) return 0 ;;
+  esac
   [[ "${INPUT_WEBHOOK_PATCH_READY:-}" == true ]] && return 0
   KR_CHECK_TOKEN=webhook_patch_not_ready
   KR_CHECK_DETAIL="webhook_patch_ready must be true: the owner confirms the GitHub App private key and the update step are at hand (readiness, not the authorization)"
@@ -520,7 +527,7 @@ kk_chk_gh() {
   KR_CHECK_TOKEN=credential_absent; KR_CHECK_DETAIL="GH_TOKEN or GITHUB_REPOSITORY is not set"; return 1
 }
 
-kk_chk_owner_step() { # key github only: the label exists and no open owner_step_pending issue is titled for this key
+kk_chk_owner_step() { # webhook keys only: the label exists and no open owner_step_pending issue is titled for this key
   local labels issues n
   labels="$(gh label list --repo "${GITHUB_REPOSITORY:-}" --limit "$KK_ISSUE_LIMIT" --json name 2>/dev/null)" \
     || { KR_CHECK_TOKEN=owner_step_open; KR_CHECK_DETAIL="the label listing failed (fail closed)"; return 1; }
@@ -531,7 +538,7 @@ kk_chk_owner_step() { # key github only: the label exists and no open owner_step
     || { KR_CHECK_TOKEN=owner_step_open; KR_CHECK_DETAIL="the owner_step_pending listing failed (fail closed)"; return 1; }
   n="$(jq 'length' <<<"$issues" 2>/dev/null)" || n=""
   if [[ ! "$n" =~ ^[0-9]+$ || "$n" -ge "$KK_ISSUE_LIMIT" ]]; then KR_CHECK_TOKEN=owner_step_open; KR_CHECK_DETAIL="the owner_step_pending listing is unreadable or truncated (fail closed)"; return 1; fi
-  n="$(jq '[.[] | select(.title | test("^key-rotate github_webhook_secret owner_step_pending \\(run [0-9]+\\)$"))] | length' <<<"$issues" 2>/dev/null)" || n=1
+  n="$(jq --arg k "${INPUT_KEY:-}" '[.[] | select(.title | test("^key-rotate " + $k + " owner_step_pending \\(run [0-9]+\\)$"))] | length' <<<"$issues" 2>/dev/null)" || n=1
   [[ "$n" == 0 ]] && return 0
   KR_CHECK_TOKEN=owner_step_open; KR_CHECK_DETAIL="an owner_step_pending issue for the webhook secret is still open: finish that owner step first"; return 1
 }
@@ -715,7 +722,7 @@ kk_cmd_guard() {
     kk_check webhook_patch_ready kk_chk_webhook_ready || return 1
   fi
   kk_check credentials_present kk_chk_gh || { kk_guard_report; return 1; }
-  [[ "$key" == github_webhook_secret ]] && { kk_check owner_step_clear kk_chk_owner_step || { kk_guard_report; return 1; }; }
+  [[ "$key" == github_webhook_secret || "$key" == customer_github_webhook_secret ]] && { kk_check owner_step_clear kk_chk_owner_step || { kk_guard_report; return 1; }; }
   if [[ "$key" == kb_drift_ingest_signing_key ]]; then
     kk_check kb_drift_window_clear kk_chk_kb_window || { kk_guard_report; return 1; }
     kk_check kb_drift_walker_clear kk_chk_walker || { kk_guard_report; return 1; }
@@ -1139,7 +1146,7 @@ kk_redeploy_verdict() { # the last step: exports a verdict on EVERY path
   if [[ "${EFF_TRACK_OUTCOME:-}" != success ]]; then
     kr_post_write_failure rotated_redeploy_failed "the fleet redeploy did not confirm (outcome ${EFF_TRACK_OUTCOME:-unknown})" "The redeploy did not confirm: the old containers keep the old value."; return 1
   fi
-  if [[ "$key" == github_webhook_secret ]]; then
+  if [[ "$key" == github_webhook_secret || "$key" == customer_github_webhook_secret ]]; then
     kr_post_write_failure owner_step_pending "the redeploy was confirmed by track.sh; the owner step is the only thing left" "The rotation landed and the fleet redeploy was confirmed."; return 1
   fi
   if [[ "$key" == egress_audit_ingest_token ]]; then

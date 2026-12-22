@@ -18,7 +18,7 @@ anywhere in this procedure and none is needed.
 
 `tunnel_secret` is out of scope and stays last: a real rotation replaces the tunnel and rebuilds web-2, roll-forward only
 (ADR-307 amendment of 2026-10-29). The Inngest `signing`/`event` pair of the **production** scheduler has its own route
-(`inngest-key-rotate.yml`, see [inngest-server.md](./inngest-server.md) "Key rotation"). This route covers the seven keys below.
+(`inngest-key-rotate.yml`, see [inngest-server.md](./inngest-server.md) "Key rotation"). This route covers the eight keys below.
 
 > **Rotation hold ruled 2026-12-01: closed the same day, before this note merged.** From `383dc19865` (#13006, 2026-11-30) until
 > `f060db92d4` (PR #13239, 2026-12-01) the `redeploy` job of both rotation workflows would have failed at its deploy-channel load
@@ -34,7 +34,7 @@ anywhere in this procedure and none is needed.
   reads the chosen key's Doppler copies value-silently (hashes only, never printed), plans, and checks the plan against the gate. It
   writes nothing.
 - `mode=rotate` needs the typed confirm `ROTATE-<KEY>-<YYYY-MM-DD>` (the key name upper-cased, the UTC date of the run), the
-  `quiet_window` attestation, and for the webhook secret the `webhook_patch_ready` attestation.
+  `quiet_window` attestation, and for either webhook secret the `webhook_patch_ready` attestation.
 - **The confirm is a fat-finger guard, not an authorization.** The authorization mechanism is the `key-rotate-approval`
   environment: every `mode=rotate` run parks at a credential-free `approve` job in "Waiting" until a listed reviewer approves it
   in the Actions UI — see the approval section below. The guard additionally refuses a ref other than `main` (`ref_refused`), a
@@ -76,7 +76,7 @@ delegated — the owner opens the run and approves it themselves. The approval t
 release-quiet stretch: the apply path re-checks in-flight runs itself, so a run parked at `approve` CAN still refuse
 post-approval if a conflicting run started while it waited.
 
-## The seven keys
+## The eight keys
 
 | `key` input | What changes | Consumer and pickup | Notes |
 |---|---|---|---|
@@ -87,6 +87,7 @@ post-approval if a conflicting run started while it waited.
 | `kb_drift_ingest_signing_key` | `random_id` only; BOTH copies (`soleur/prd_kb_drift_walker` and `soleur/prd`) update in place in the same apply | the walker reads its config at its next run; the `soleur/prd` copy needs the redeploy | refuses inside the 03:00-03:30 UTC window and while a walker run is in flight |
 | `egress_audit_ingest_token` | `random_id`; CURRENT updates in place and `EGRESS_AUDIT_INGEST_TOKEN_PREVIOUS` is `-replace`d with the old value in the SAME apply (apply-A), then `-replace`d back to empty by a later clear apply | the app accepts CURRENT+PREVIOUS after the redeploy; Vector reads CURRENT only at process start, so the run restarts `vector.service` on every web host through the deploy webhook before PREVIOUS is cleared (#11920) | see the egress sequence below; a failed host keeps PREVIOUS — the old token stays valid (lossless) |
 | `github_webhook_secret` | `random_id` only; `soleur/prd GITHUB_APP_WEBHOOK_SECRET` updates in place | the verifier uses ONE secret (a grace window is #11922); deliveries fail 401 until the owner step below | `webhook_patch_ready=true`, ends `owner_step_pending` |
+| `customer_github_webhook_secret` | `random_id` only; `soleur/prd CUSTOMER_GITHUB_APP_WEBHOOK_SECRET` updates in place | the customer-route verifier uses ONE secret; deliveries fail 401 until the distinct customer owner step below | `webhook_patch_ready=true`, ends `owner_step_pending` with the `webhook-align` command |
 
 ## Dispatch order
 
@@ -135,7 +136,8 @@ post-approval if a conflicting run started while it waited.
    run's own readback having raced Doppler propagation, so that run's verdict does not show PREVIOUS is still set. The clear readback
    waits longer since #12486.)
 5. `inngest_manual_trigger_secret_prd`.
-6. `github_webhook_secret` last, in a quiet window, with the App private key at hand.
+6. `github_webhook_secret`, in a quiet window, with the App private key at hand.
+7. `customer_github_webhook_secret` last, after the ops webhook rotation, in a quiet window, with the customer App private key and the `webhook-align` update step at hand.
 
 The plan rehearsal command shape (no confirm):
 
@@ -240,15 +242,15 @@ The four passing verdicts (`guard_ok`, `plan_ok`, `rotate_ok`, `rotate_ok_no_red
 | `rotate_ok_no_redeploy` | passing (the three `soleur/dev` keys only): the apply landed, every copy changed and the copies are equal; no production container reads `soleur/dev`, so no fleet redeploy runs (exit 0). It proves what the rotate-complete verdict above proves, minus the fleet pickup a dev key never had | none: developer shells and dev servers pick up the new value at their next start |
 | `vector_restarted` | passing interim marker (egress only): the fleet redeploy and the per-host vector restart were confirmed; the PREVIOUS clear leg is next — the terminal green is still the rotate-complete verdict above | none unless the run stalls: if it never reaches the terminal green, the clear leg failed — see `previous_not_cleared` below |
 | `ref_refused` | dispatched from a ref other than `main` | dispatch from `main` |
-| `inputs_invalid` | mode not `plan`/`rotate`, or key not one of the seven (an API dispatch bypasses the choice list) | correct the input |
+| `inputs_invalid` | mode not `plan`/`rotate`, or key not one of the eight (an API dispatch bypasses the choice list) | correct the input |
 | `actor_refused` | `github.actor` or `github.triggering_actor` is empty or a `[bot]` | dispatch as the owner, not through a bot |
 | `actor_not_owner` | an actor outside the committed owner allowlist | dispatch as the owner's login (the committed allowlist); under a fresh, per-command owner go an agent may run that dispatch — the approval click stays the owner's |
 | `rerun_refused` | `GITHUB_RUN_ATTEMPT` is not 1 (a re-run would reuse the first attempt's go) | dispatch a fresh run; only `plan` may be re-run |
 | `confirm_mismatch` | the typed confirm is not exactly `ROTATE-<KEY>-<YYYY-MM-DD>` (key upper-cased, UTC date of the run) | retype it for today's UTC date |
 | `quiet_window_missing` | `quiet_window` was not attested | check the attestation conditions, then set `quiet_window=true` |
 | `approval_environment_unprotected` | the `key-rotate-approval` environment is absent, its `protection_rules` lack `required_reviewers` or the branch policy, or the live read failed (fail-closed) | verify with `gh api repos/jikig-ai/soleur/environments/key-rotate-approval --jq '.protection_rules[].type'`; restore it through the infra apply path, then re-dispatch |
-| `webhook_patch_not_ready` | `github_webhook_secret` without `webhook_patch_ready=true` | have the App private key at hand, then set it |
-| `owner_step_open` | an `owner_step_pending` issue for the webhook secret is open, or its label or listing is unreadable (fails closed) | finish the owner step and close that issue |
+| `webhook_patch_not_ready` | `github_webhook_secret` or `customer_github_webhook_secret` without `webhook_patch_ready=true` | have the App private key and the update step at hand, then set it |
+| `owner_step_open` | an `owner_step_pending` issue titled for the dispatched webhook key is open, or its label or listing is unreadable (fails closed); the ops and customer titles are independent | finish that key's owner step and close that issue |
 | `kb_drift_cron_window` | the remaining apply-and-redeploy budget would overlap 03:00-03:30 UTC | dispatch outside roughly 00:45 to 03:30 UTC |
 | `kb_drift_walker_in_flight` | a `kb-drift-walker.yml` run is queued, running or waiting | wait for it to finish |
 | `run_in_flight` | a related workflow, or an EARLIER `key-rotate.yml` run, is running or queued | wait for it, then re-dispatch |
@@ -283,7 +285,7 @@ which retains the old value in `EGRESS_AUDIT_INGEST_TOKEN_PREVIOUS` for the boun
 | `rotated_redeploy_failed` | new | new | old, or a MIXED fleet if the canary swapped and prod did not | fresh `rotate` (kb_drift: the next 03:00 UTC walker run is rejected until a redeploy lands; manual trigger prd: `soleur:trigger-cron` answers 401; egress: the vector-restart leg and the clear apply land here too — PREVIOUS is retained, the old token stays accepted, and the run log names the host that missed its fresh `component=vector` success frame). The new value is landed; the redeploy re-check never refuses on staleness, the kb window or `quiet_window`: it waits up to 480 s (30 s polls) for a blocking related run, an earlier run or a walker to clear, and the verdict names the workflow that blocked it |
 | `previous_not_cleared` (egress) | CURRENT new; `EGRESS_AUDIT_INGEST_TOKEN_PREVIOUS` still set | PREVIOUS populated | new | the old token stays accepted — the lossless direction. Re-dispatch the rotate (the clear leg re-runs); if it refuses again, clear `EGRESS_AUDIT_INGEST_TOKEN_PREVIOUS` by hand in Doppler soleur/prd |
 | `previous_not_staged` (egress) | CURRENT new; `EGRESS_AUDIT_INGEST_TOKEN_PREVIOUS` absent or empty after apply-A (the staged old value did not land, or reads back wrong) | PREVIOUS empty | old | the old token is accepted NOWHERE — the lossy direction: every host still on the old env is rejected. Redeploy the web fleet NOW so hosts pick up the new CURRENT; if old-env hosts must be served first, set `EGRESS_AUDIT_INGEST_TOKEN_PREVIOUS` in Doppler soleur/prd to the prior token value (recoverable from a running host's env or the Doppler audit log — drift-free under `ignore_changes`), then re-dispatch the rotate to land the clear |
-| `owner_step_pending` | new | new | new | the single owner action below (the issue carries no re-dispatch command) |
+| `owner_step_pending` | new | new | new | the single owner action in the ops or customer section below, as titled for the dispatched key (the issue carries no re-dispatch command) |
 | `job_cancelled` | unknown | unknown | unknown | a job was cancelled or killed after a write may have happened and left no stop sentence; the issue says `no write_started marker seen` when the apply never reported one. Read the run, then treat it as the nearest verdict above |
 | `issue_unfiled` | as the verdict that preceded it | as that verdict | as that verdict | the `action-required` issue could not be filed (listing failed or truncated, missing label, create did not stick); the red run is the only record. List it with `gh run list --workflow key-rotate.yml --status failure`, read the verdict with the recipe above, and file the issue by hand |
 | `internal_error` | unknown | unknown | unknown | a setup or fixed-vocabulary failure of the script itself (xtrace refused, a sourced symbol missing, an unknown token, the temp dir); nothing about a key is implied. Read the run log |
@@ -291,7 +293,7 @@ which retains the old value in `EGRESS_AUDIT_INGEST_TOKEN_PREVIOUS` for the boun
 Hold merges to `main` after `apply_failed` or `partial_absent_state` until a recovery `rotate` has landed: a merge triggers the infra
 apply, a full Terraform apply against a state this route left partial.
 
-Restart-while-absent consequence per key: manual trigger, 503 on `/api/internal/*` (old containers: 401); webhook, 500 on every
+Restart-while-absent consequence per key: manual trigger, 503 on `/api/internal/*` (old containers: 401); either webhook key, 500 on every
 delivery (while the secrets disagree, deliveries are rejected 401 and GitHub does not retry them); kb_drift, 500 on ingest (the 03:00
 UTC walker run is rejected 401 until the copies agree and a redeploy lands). The stop sentence and the issue name this per key. On the all-absent recovery path, for every key that redeploys, the redeploy leg is
 mandatory and the log says the old value survives only in running containers. For a `soleur/dev` key the log says instead that no
@@ -345,6 +347,20 @@ doppler run -p soleur -c prd_terraform -- scripts/betterstack-query.sh --since 1
 
 The first is the kb-drift ingest route, the second the GitHub webhook route. The second pattern is the full GitHub string on purpose:
 the bare phrase "signature verification failed" also matches the Stripe and Resend routes.
+
+## The customer GitHub webhook owner step
+
+After a good redeploy, `customer_github_webhook_secret` also ends `owner_step_pending`, but its issue names a distinct owner action from the ops procedure above:
+
+1. Run `bash scripts/bootstrap-customer-github-app.sh --stage webhook-align` to align the customer GitHub App webhook with the new
+   `CUSTOMER_GITHUB_APP_WEBHOOK_SECRET` value in `soleur/prd`. Never paste the secret into argv or a log.
+2. Redeliver failed deliveries from the customer App's Advanced settings, starting at the timestamp of the first container swap in the run.
+   GitHub does not retry them on its own.
+3. Close the customer `owner_step_pending` issue. A second `customer_github_webhook_secret` rotate is refused (`owner_step_open`) while
+   that customer issue is open; an ops `github_webhook_secret` owner issue is independent and does not block the customer rotate.
+
+If the customer redeploy failed (`rotated_redeploy_failed`), do NOT run `webhook-align` yet: re-dispatch the rotate first. If the run was
+cancelled or its verdict is missing (`job_cancelled`), read the run and verdict before running `webhook-align`.
 
 ## Residuals (disclosed)
 

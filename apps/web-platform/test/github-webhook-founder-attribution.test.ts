@@ -16,9 +16,12 @@ import { createHmac } from "node:crypto";
 // release). Cross-tenant misattribution is the brand-survival hazard.
 // ---------------------------------------------------------------------------
 
-const WEBHOOK_SECRET = "test-webhook-secret";
+const CUSTOMER_WEBHOOK_SECRET = "test-customer-webhook-secret";
+const OPS_WEBHOOK_SECRET = "test-ops-webhook-secret-distinct";
+const OWNER_ID = 424242001;
 
 const {
+  mockCreateServiceClient,
   mockInsert,
   mockDeleteEq,
   mockLogger,
@@ -28,7 +31,10 @@ const {
   mockInngestSend,
   mockSendWithRetry,
   mockResolveFounder,
+  mockAssertCustomerInstallationBound,
+  mockReportSilentFallback,
 } = vi.hoisted(() => ({
+  mockCreateServiceClient: vi.fn(),
   mockInsert: vi.fn(),
   mockDeleteEq: vi.fn(),
   mockLogger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
@@ -38,22 +44,12 @@ const {
   mockInngestSend: vi.fn(),
   mockSendWithRetry: vi.fn(),
   mockResolveFounder: vi.fn(),
+  mockAssertCustomerInstallationBound: vi.fn(),
+  mockReportSilentFallback: vi.fn(),
 }));
 
 vi.mock("@/lib/supabase/server", () => ({
-  createServiceClient: () => ({
-    from: (table: string) => {
-      if (table === "processed_github_events") {
-        return {
-          insert: mockInsert,
-          delete: () => ({ eq: mockDeleteEq }),
-        };
-      }
-      // No `users` table access should ever occur in this route after the
-      // cutover; return a throwing chain so any stray `users` read fails loud.
-      throw new Error(`Unexpected table access in webhook route: ${table}`);
-    },
-  }),
+  createServiceClient: mockCreateServiceClient,
 }));
 
 vi.mock("@/server/logger", () => ({
@@ -66,12 +62,27 @@ vi.mock("@sentry/nextjs", () => ({
   captureMessage: mockCaptureMessage,
 }));
 
+vi.mock("@/server/observability", () => ({
+  reportSilentFallback: mockReportSilentFallback,
+}));
+
 vi.mock("@/server/scope-grants/is-granted", () => ({
   isGranted: mockIsGranted,
 }));
 
 vi.mock("@/server/resolve-founder-for-installation", () => ({
   resolveSoloFounderForInstallation: mockResolveFounder,
+}));
+
+vi.mock("@/server/github/customer-bindings", () => ({
+  DOGFOOD_ACCOUNT_IDS: [424242001],
+  isAllowedCustomerInstallationAccount: (id: number) => id === 424242001,
+  assertCustomerInstallationBound: mockAssertCustomerInstallationBound,
+}));
+
+vi.mock("@/server/session-sync", () => ({
+  WORKSPACE_RECONCILE_REQUESTED_EVENT: "platform/workspace.reconcile.requested",
+  WORKSPACE_RECONCILE_SCHEMA_V: "3",
 }));
 
 vi.mock("@/server/inngest/client", () => ({
@@ -90,7 +101,7 @@ vi.mock("@/lib/safety/redaction-allowlist", () => ({
 // Import route handler AFTER mocks
 // ---------------------------------------------------------------------------
 
-import { POST } from "@/app/api/webhooks/github/route";
+import { POST } from "@/app/api/webhooks/github-customer/route";
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -101,7 +112,7 @@ const FOUNDER_ID = "11111111-1111-1111-1111-111111111111";
 const DELIVERY_ID = "delivery-abc";
 
 function sign(body: string): string {
-  const hex = createHmac("sha256", WEBHOOK_SECRET).update(body).digest("hex");
+  const hex = createHmac("sha256", CUSTOMER_WEBHOOK_SECRET).update(body).digest("hex");
   return `sha256=${hex}`;
 }
 
@@ -117,12 +128,20 @@ function makeRequest(
   payload: Record<string, unknown>,
   deliveryId = DELIVERY_ID,
 ): Request {
-  const withRepo =
+  const withRepo: Record<string, unknown> =
     event !== "push" && !("repository" in payload)
       ? { ...payload, repository: { full_name: DEFAULT_FULL_NAME } }
-      : payload;
+      : { ...payload };
+  const repository = withRepo.repository;
+  const installation = withRepo.installation;
+  if (typeof repository === "object" && repository !== null) {
+    withRepo.repository = { ...repository, owner: { id: OWNER_ID } };
+  } else if (typeof installation === "object" && installation !== null) {
+    // ownerIdForDelivery uses installation.account only when repository is absent.
+    withRepo.installation = { ...installation, account: { id: OWNER_ID } };
+  }
   const body = JSON.stringify(withRepo);
-  return new Request("https://app.soleur.ai/api/webhooks/github", {
+  return new Request("https://app.soleur.ai/api/webhooks/github-customer", {
     method: "POST",
     headers: {
       "x-github-event": event,
@@ -133,6 +152,19 @@ function makeRequest(
   });
 }
 
+async function expectPreDbDrop(res: Response): Promise<void> {
+  expect(res.status).toBe(200);
+  expect(await res.json()).toEqual({ received: true });
+  expect(mockCreateServiceClient).not.toHaveBeenCalled();
+  expect(mockInsert).not.toHaveBeenCalled();
+  expect(mockDeleteEq).not.toHaveBeenCalled();
+  expect(mockAssertCustomerInstallationBound).not.toHaveBeenCalled();
+  expect(mockResolveFounder).not.toHaveBeenCalled();
+  expect(mockIsGranted).not.toHaveBeenCalled();
+  expect(mockSendWithRetry).not.toHaveBeenCalled();
+  expect(mockInngestSend).not.toHaveBeenCalled();
+}
+
 // ---------------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------------
@@ -140,7 +172,24 @@ function makeRequest(
 describe("GitHub webhook — founder attribution (ADR-044 amendment)", () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    process.env.GITHUB_APP_WEBHOOK_SECRET = WEBHOOK_SECRET;
+    delete process.env.GITHUB_APP_WEBHOOK_SECRET;
+    delete process.env.CUSTOMER_GITHUB_APP_WEBHOOK_SECRET;
+    process.env.CUSTOMER_GITHUB_APP_WEBHOOK_SECRET = CUSTOMER_WEBHOOK_SECRET;
+    process.env.GITHUB_APP_WEBHOOK_SECRET = OPS_WEBHOOK_SECRET;
+    mockCreateServiceClient.mockImplementation(() => ({
+      from: (table: string) => {
+        if (table === "processed_github_events") {
+          return {
+            insert: mockInsert,
+            delete: () => ({ eq: mockDeleteEq }),
+          };
+        }
+        // No `users` table access should ever occur in this route after the
+        // cutover; return a throwing chain so any stray `users` read fails loud.
+        throw new Error(`Unexpected table access in webhook route: ${table}`);
+      },
+    }));
+    mockAssertCustomerInstallationBound.mockResolvedValue(undefined);
     // Dedup insert succeeds; release delete succeeds.
     mockInsert.mockResolvedValue({ error: null });
     mockDeleteEq.mockResolvedValue({ error: null });
@@ -168,6 +217,7 @@ describe("GitHub webhook — founder attribution (ADR-044 amendment)", () => {
       INSTALLATION_ID,
       DEFAULT_REPO_URL,
       expect.anything(),
+      { appKind: "customer" },
     );
     expect(mockIsGranted).toHaveBeenCalledWith(
       expect.anything(),
@@ -206,6 +256,7 @@ describe("GitHub webhook — founder attribution (ADR-044 amendment)", () => {
     expect(mockCaptureException).toHaveBeenCalledTimes(1);
     const sentryOpts = mockCaptureException.mock.calls[0][1];
     expect(sentryOpts.tags.op).toBe("founder-ambiguous");
+    expect(sentryOpts.tags.appKind).toBe("customer");
     expect(sentryOpts.tags.feature).toBe("github-webhook");
     expect(sentryOpts.level).toBe("error");
     // Ambiguous is a pre-dispatch path: no INSERT, so nothing to release.
@@ -283,14 +334,46 @@ describe("GitHub webhook — founder attribution (ADR-044 amendment)", () => {
       makeRequest("pull_request", { installation: { id: INSTALLATION_ID } }),
     );
     expect(res.status).toBe(404);
-    expect(mockCaptureException.mock.calls[0][1].tags.op).toBe(
-      "founder-ambiguous",
-    );
+    expect(mockCaptureException.mock.calls[0][1].tags).toMatchObject({
+      op: "founder-ambiguous",
+      appKind: "customer",
+    });
     expect(mockSendWithRetry).not.toHaveBeenCalled();
   });
 
-  // Scenario 12 — resolver reached for a non-PR action class (security.cve_alert).
-  test("repository_advisory → resolver fires, dispatch proceeds (all action classes)", async () => {
+  test("customer workflow_run forwards appKind to the draft-CI report path", async () => {
+    mockResolveFounder.mockResolvedValue({ kind: "found", founderId: FOUNDER_ID });
+    const res = await POST(
+      makeRequest("workflow_run", {
+        installation: { id: INSTALLATION_ID },
+        action: "completed",
+        workflow_run: {
+          name: "CI",
+          path: ".github/workflows/ci.yml",
+          event: "pull_request",
+          head_sha: "not-a-sha",
+          conclusion: "failure",
+        },
+        repository: { full_name: "jikig-ai/soleur" },
+      }),
+    );
+
+    expect(res.status).toBe(200);
+    expect(mockReportSilentFallback).toHaveBeenCalledWith(null, {
+      feature: "github-webhook",
+      tags: { appKind: "customer" },
+      op: "draft-ci-input",
+      message: "draft-PR CI-run filter: malformed head_sha — failing open",
+      extra: { installationId: INSTALLATION_ID, hasHeadSha: true },
+    });
+    // The malformed lookup fails open, preserving the existing dispatch path.
+    expect(mockInsert).toHaveBeenCalledWith({ delivery_id: DELIVERY_ID });
+    expect(mockSendWithRetry).toHaveBeenCalledTimes(1);
+  });
+
+  // Out-of-table events are acknowledged by the customer route before owner,
+  // binding, founder, grant, dedup, or dispatch work.
+  test("repository_advisory → acknowledged pre-DB drop with zero pipeline work", async () => {
     mockResolveFounder.mockResolvedValue({ kind: "found", founderId: FOUNDER_ID });
     const res = await POST(
       makeRequest("repository_advisory", {
@@ -298,18 +381,18 @@ describe("GitHub webhook — founder attribution (ADR-044 amendment)", () => {
         action: "published",
       }),
     );
-    expect(res.status).toBe(200);
-    expect(mockResolveFounder).toHaveBeenCalledWith(
-      INSTALLATION_ID,
-      DEFAULT_REPO_URL,
-      expect.anything(),
+    await expectPreDbDrop(res);
+  });
+
+  test("secret_scanning_alert → acknowledged pre-DB drop with zero pipeline work", async () => {
+    mockResolveFounder.mockResolvedValue({ kind: "found", founderId: FOUNDER_ID });
+    const res = await POST(
+      makeRequest("secret_scanning_alert", {
+        installation: { id: INSTALLATION_ID },
+        action: "created",
+      }),
     );
-    expect(mockIsGranted).toHaveBeenCalledWith(
-      expect.anything(),
-      FOUNDER_ID,
-      "security.cve_alert",
-    );
-    expect(mockSendWithRetry).toHaveBeenCalledTimes(1);
+    await expectPreDbDrop(res);
   });
 
   // -------------------------------------------------------------------------
@@ -335,6 +418,7 @@ describe("GitHub webhook — founder attribution (ADR-044 amendment)", () => {
       INSTALLATION_ID,
       "https://github.com/octo-org/service-a",
       expect.anything(),
+      { appKind: "customer" },
     );
     expect(mockSendWithRetry).toHaveBeenCalledTimes(1);
   });
@@ -345,10 +429,10 @@ describe("GitHub webhook — founder attribution (ADR-044 amendment)", () => {
   test("non-push with no repository.full_name → 404, resolver NOT called, NO dedup row written", async () => {
     // Build the request directly to bypass makeRequest's default-repo injection.
     const body = JSON.stringify({
-      installation: { id: INSTALLATION_ID },
+      installation: { id: INSTALLATION_ID, account: { id: OWNER_ID } },
       action: "opened",
     });
-    const req = new Request("https://app.soleur.ai/api/webhooks/github", {
+    const req = new Request("https://app.soleur.ai/api/webhooks/github-customer", {
       method: "POST",
       headers: {
         "x-github-event": "pull_request",
@@ -367,11 +451,7 @@ describe("GitHub webhook — founder attribution (ADR-044 amendment)", () => {
     expect(mockDeleteEq).not.toHaveBeenCalled();
   });
 
-  // AC4b: the ACTUAL prod signal — an UNMAPPED event (`check_suite`) reaches the
-  // resolver BEFORE the actionClass guard. Under a multi-repo org install it now
-  // resolves `found` → falls through the actionClass guard → {received:true} 200
-  // ignore (NOT a 404-storm — the WEB-PLATFORM-3M incident).
-  test("unmapped check_suite under multi-repo org → found → 200 ignore, no dispatch", async () => {
+  test("check_suite under multi-repo org → acknowledged pre-DB drop with zero pipeline work", async () => {
     mockResolveFounder.mockResolvedValue({ kind: "found", founderId: FOUNDER_ID });
     const res = await POST(
       makeRequest("check_suite", {
@@ -380,19 +460,6 @@ describe("GitHub webhook — founder attribution (ADR-044 amendment)", () => {
         repository: { full_name: "octo-org/service-b" },
       }),
     );
-    expect(res.status).toBe(200);
-    expect(mockResolveFounder).toHaveBeenCalledWith(
-      INSTALLATION_ID,
-      "https://github.com/octo-org/service-b",
-      expect.anything(),
-    );
-    // Unmapped → no dispatch, no grant check.
-    expect(mockSendWithRetry).not.toHaveBeenCalled();
-    expect(mockIsGranted).not.toHaveBeenCalled();
-    // Drop-before-dedup: the unmapped-event 200-ignore is a NEW pre-dispatch
-    // drop under this reorder (dedup-first code WOULD have inserted) — no row
-    // is written, so nothing is released either.
-    expect(mockInsert).not.toHaveBeenCalled();
-    expect(mockDeleteEq).not.toHaveBeenCalled();
+    await expectPreDbDrop(res);
   });
 });

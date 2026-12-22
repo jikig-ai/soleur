@@ -26,13 +26,13 @@
 
 import {
   githubIssueToWorkstreamIssue,
+  SOLEUR_BOT_SLUGS,
   WorkstreamDegradedError,
   type BoardIssueInput,
   type WorkstreamBoardMeta,
   type WorkstreamIssue,
 } from "@/lib/workstream";
 import { type WorkstreamFeedEvent } from "@/lib/workstream-feed";
-import { getAppSlug } from "@/server/github-app";
 import { readCurrentRepoUrlResult } from "@/server/current-repo-url";
 import { parseConnectedRepo } from "@/server/github-repo-parse";
 import { resolveInstallationId } from "@/server/resolve-installation-id";
@@ -42,24 +42,6 @@ import { reportSilentFallback } from "@/server/observability";
 import { createChildLogger } from "@/server/logger";
 
 const log = createChildLogger("workstream-issues");
-
-/**
- * Resolve the Soleur GitHub-App bot slug for creator attribution (`<slug>[bot]`
- * detection). NEVER throws — a getAppSlug() failure is a SILENT graceful degrade
- * (the issue's author renders as a plain human) mirrored to Sentry so the degrade
- * is observable without breaking the board.
- */
-async function resolveBotSlug(): Promise<string | null> {
-  try {
-    return await getAppSlug();
-  } catch (err) {
-    reportSilentFallback(err, {
-      feature: "workstream",
-      op: "workstream-botslug-degrade",
-    });
-    return null;
-  }
-}
 
 /**
  * Read the canonical GitHub Project v2 board Status map (issueNumber → Status
@@ -109,7 +91,7 @@ export type BoardReadContext =
       owner: string;
       repo: string;
       installationId: number;
-      botSlug: string | null;
+      botSlug: readonly string[];
       board: WorkstreamBoardMeta;
     };
 
@@ -160,10 +142,7 @@ export async function resolveBoardReadContext(
     return { kind: "empty", userId, board };
   }
 
-  // The bot slug (a cold GitHub /app RT) is independent of installation
-  // resolution — overlap them so the preamble costs max(), not sum().
   const storedP = resolveInstallationId(userId);
-  const botSlugP = resolveBotSlug();
   const stored = await storedP;
   const installationId = await resolveEffectiveInstallationId({
     userId,
@@ -185,17 +164,13 @@ export async function resolveBoardReadContext(
     );
   }
 
-  // Bot slug for creator attribution (Soleur-bot detection). Degrade-safe: a null
-  // slug renders every author as a plain human (no throw, mirrored to Sentry).
-  const botSlug = await botSlugP;
-
   return {
     kind: "ok",
     userId,
     owner: parsed.owner,
     repo: parsed.repo,
     installationId,
-    botSlug,
+    botSlug: SOLEUR_BOT_SLUGS,
     board,
   };
 }
@@ -205,7 +180,7 @@ export async function resolveBoardReadContext(
 function mapBoardIssue(
   input: BoardIssueInput,
   boardMap: Map<number, string> | null | undefined,
-  botSlug: string | null,
+  botSlug: readonly string[],
 ): WorkstreamIssue {
   return githubIssueToWorkstreamIssue(
     boardMap ? { ...input, boardStatus: boardMap.get(input.number) } : input,

@@ -4,5 +4,407 @@
   ],
   "instructions": [
     "__SOLEUR_PLUGIN_ROOT__/opencode/INSTRUCTIONS.md"
-  ]
+  ],
+  "bashGuards": [
+    {
+      "id": "browser-snapshot-credential-guard",
+      "script": "hooks/browser-snapshot-credential-guard.sh"
+    },
+    {
+      "id": "destructive-command-guard",
+      "script": "hooks/destructive-command-guard.sh"
+    },
+    {
+      "id": "review-seat-guard",
+      "script": "hooks/review-seat-guard.sh"
+    }
+  ],
+  "agentClassifications": [
+    {
+      "opencodeId": "build",
+      "canonicalId": null,
+      "class": "main"
+    },
+    {
+      "opencodeId": "compaction",
+      "canonicalId": null,
+      "class": "internal-non-review"
+    },
+    {
+      "opencodeId": "engineering/cto",
+      "canonicalId": "soleur:engineering:cto",
+      "class": "non-review"
+    },
+    {
+      "opencodeId": "engineering/design/ddd-architect",
+      "canonicalId": "soleur:engineering:design:ddd-architect",
+      "class": "non-review"
+    },
+    {
+      "opencodeId": "engineering/discovery/agent-finder",
+      "canonicalId": "soleur:engineering:discovery:agent-finder",
+      "class": "non-review"
+    },
+    {
+      "opencodeId": "engineering/discovery/functional-discovery",
+      "canonicalId": "soleur:engineering:discovery:functional-discovery",
+      "class": "non-review"
+    },
+    {
+      "opencodeId": "engineering/infra/infra-security",
+      "canonicalId": "soleur:engineering:infra:infra-security",
+      "class": "non-review"
+    },
+    {
+      "opencodeId": "engineering/infra/platform-strategist",
+      "canonicalId": "soleur:engineering:infra:platform-strategist",
+      "class": "non-review"
+    },
+    {
+      "opencodeId": "engineering/infra/terraform-architect",
+      "canonicalId": "soleur:engineering:infra:terraform-architect",
+      "class": "non-review"
+    },
+    {
+      "opencodeId": "engineering/prompt-engineer",
+      "canonicalId": "soleur:engineering:prompt-engineer",
+      "class": "non-review"
+    },
+    {
+      "opencodeId": "engineering/research/best-practices-researcher",
+      "canonicalId": "soleur:engineering:research:best-practices-researcher",
+      "class": "non-review"
+    },
+    {
+      "opencodeId": "engineering/research/framework-docs-researcher",
+      "canonicalId": "soleur:engineering:research:framework-docs-researcher",
+      "class": "non-review"
+    },
+    {
+      "opencodeId": "engineering/research/git-history-analyzer",
+      "canonicalId": "soleur:engineering:research:git-history-analyzer",
+      "class": "review"
+    },
+    {
+      "opencodeId": "engineering/research/learnings-researcher",
+      "canonicalId": "soleur:engineering:research:learnings-researcher",
+      "class": "non-review"
+    },
+    {
+      "opencodeId": "engineering/research/repo-research-analyst",
+      "canonicalId": "soleur:engineering:research:repo-research-analyst",
+      "class": "non-review"
+    },
+    {
+      "opencodeId": "engineering/research/session-retrospective-analyst",
+      "canonicalId": "soleur:engineering:research:session-retrospective-analyst",
+      "class": "non-review"
+    },
+    {
+      "opencodeId": "engineering/review/agent-native-reviewer",
+      "canonicalId": "soleur:engineering:review:agent-native-reviewer",
+      "class": "review"
+    },
+    {
+      "opencodeId": "engineering/review/architecture-strategist",
+      "canonicalId": "soleur:engineering:review:architecture-strategist",
+      "class": "review"
+    },
+    {
+      "opencodeId": "engineering/review/code-quality-analyst",
+      "canonicalId": "soleur:engineering:review:code-quality-analyst",
+      "class": "review"
+    },
+    {
+      "opencodeId": "engineering/review/code-simplicity-reviewer",
+      "canonicalId": "soleur:engineering:review:code-simplicity-reviewer",
+      "class": "review"
+    },
+    {
+      "opencodeId": "engineering/review/data-integrity-guardian",
+      "canonicalId": "soleur:engineering:review:data-integrity-guardian",
+      "class": "review"
+    },
+    {
+      "opencodeId": "engineering/review/data-migration-expert",
+      "canonicalId": "soleur:engineering:review:data-migration-expert",
+      "class": "review"
+    },
+    {
+      "opencodeId": "engineering/review/deployment-verification-agent",
+      "canonicalId": "soleur:engineering:review:deployment-verification-agent",
+      "class": "review"
+    },
+    {
+      "opencodeId": "engineering/review/dhh-rails-reviewer",
+      "canonicalId": "soleur:engineering:review:dhh-rails-reviewer",
+      "class": "review"
+    },
+    {
+      "opencodeId": "engineering/review/kieran-rails-reviewer",
+      "canonicalId": "soleur:engineering:review:kieran-rails-reviewer",
+      "class": "review"
+    },
+    {
+      "opencodeId": "engineering/review/legacy-code-expert",
+      "canonicalId": "soleur:engineering:review:legacy-code-expert",
+      "class": "review"
+    },
+    {
+      "opencodeId": "engineering/review/observability-coverage-reviewer",
+      "canonicalId": "soleur:engineering:review:observability-coverage-reviewer",
+      "class": "review"
+    },
+    {
+      "opencodeId": "engineering/review/pattern-recognition-specialist",
+      "canonicalId": "soleur:engineering:review:pattern-recognition-specialist",
+      "class": "review"
+    },
+    {
+      "opencodeId": "engineering/review/performance-oracle",
+      "canonicalId": "soleur:engineering:review:performance-oracle",
+      "class": "review"
+    },
+    {
+      "opencodeId": "engineering/review/security-sentinel",
+      "canonicalId": "soleur:engineering:review:security-sentinel",
+      "class": "review"
+    },
+    {
+      "opencodeId": "engineering/review/semgrep-sast",
+      "canonicalId": "soleur:engineering:review:semgrep-sast",
+      "class": "review"
+    },
+    {
+      "opencodeId": "engineering/review/session-forensics-analyst",
+      "canonicalId": "soleur:engineering:review:session-forensics-analyst",
+      "class": "review"
+    },
+    {
+      "opencodeId": "engineering/review/test-design-reviewer",
+      "canonicalId": "soleur:engineering:review:test-design-reviewer",
+      "class": "review"
+    },
+    {
+      "opencodeId": "engineering/review/typescript-reviewer",
+      "canonicalId": "soleur:engineering:review:typescript-reviewer",
+      "class": "review"
+    },
+    {
+      "opencodeId": "engineering/review/user-impact-reviewer",
+      "canonicalId": "soleur:engineering:review:user-impact-reviewer",
+      "class": "review"
+    },
+    {
+      "opencodeId": "engineering/workflow/pr-comment-resolver",
+      "canonicalId": "soleur:engineering:workflow:pr-comment-resolver",
+      "class": "non-review"
+    },
+    {
+      "opencodeId": "explore",
+      "canonicalId": null,
+      "class": "non-review"
+    },
+    {
+      "opencodeId": "finance/budget-analyst",
+      "canonicalId": "soleur:finance:budget-analyst",
+      "class": "non-review"
+    },
+    {
+      "opencodeId": "finance/cfo",
+      "canonicalId": "soleur:finance:cfo",
+      "class": "non-review"
+    },
+    {
+      "opencodeId": "finance/financial-reporter",
+      "canonicalId": "soleur:finance:financial-reporter",
+      "class": "non-review"
+    },
+    {
+      "opencodeId": "finance/revenue-analyst",
+      "canonicalId": "soleur:finance:revenue-analyst",
+      "class": "non-review"
+    },
+    {
+      "opencodeId": "general",
+      "canonicalId": null,
+      "class": "non-review"
+    },
+    {
+      "opencodeId": "legal/clo",
+      "canonicalId": "soleur:legal:clo",
+      "class": "non-review"
+    },
+    {
+      "opencodeId": "legal/legal-compliance-auditor",
+      "canonicalId": "soleur:legal:legal-compliance-auditor",
+      "class": "non-review"
+    },
+    {
+      "opencodeId": "legal/legal-document-generator",
+      "canonicalId": "soleur:legal:legal-document-generator",
+      "class": "non-review"
+    },
+    {
+      "opencodeId": "marketing/analytics-analyst",
+      "canonicalId": "soleur:marketing:analytics-analyst",
+      "class": "non-review"
+    },
+    {
+      "opencodeId": "marketing/brand-architect",
+      "canonicalId": "soleur:marketing:brand-architect",
+      "class": "non-review"
+    },
+    {
+      "opencodeId": "marketing/cmo",
+      "canonicalId": "soleur:marketing:cmo",
+      "class": "non-review"
+    },
+    {
+      "opencodeId": "marketing/conversion-optimizer",
+      "canonicalId": "soleur:marketing:conversion-optimizer",
+      "class": "non-review"
+    },
+    {
+      "opencodeId": "marketing/copywriter",
+      "canonicalId": "soleur:marketing:copywriter",
+      "class": "non-review"
+    },
+    {
+      "opencodeId": "marketing/fact-checker",
+      "canonicalId": "soleur:marketing:fact-checker",
+      "class": "non-review"
+    },
+    {
+      "opencodeId": "marketing/growth-strategist",
+      "canonicalId": "soleur:marketing:growth-strategist",
+      "class": "non-review"
+    },
+    {
+      "opencodeId": "marketing/paid-media-strategist",
+      "canonicalId": "soleur:marketing:paid-media-strategist",
+      "class": "non-review"
+    },
+    {
+      "opencodeId": "marketing/pricing-strategist",
+      "canonicalId": "soleur:marketing:pricing-strategist",
+      "class": "non-review"
+    },
+    {
+      "opencodeId": "marketing/programmatic-seo-specialist",
+      "canonicalId": "soleur:marketing:programmatic-seo-specialist",
+      "class": "non-review"
+    },
+    {
+      "opencodeId": "marketing/retention-strategist",
+      "canonicalId": "soleur:marketing:retention-strategist",
+      "class": "non-review"
+    },
+    {
+      "opencodeId": "marketing/seo-aeo-analyst",
+      "canonicalId": "soleur:marketing:seo-aeo-analyst",
+      "class": "non-review"
+    },
+    {
+      "opencodeId": "operations/coo",
+      "canonicalId": "soleur:operations:coo",
+      "class": "non-review"
+    },
+    {
+      "opencodeId": "operations/ops-advisor",
+      "canonicalId": "soleur:operations:ops-advisor",
+      "class": "non-review"
+    },
+    {
+      "opencodeId": "operations/ops-provisioner",
+      "canonicalId": "soleur:operations:ops-provisioner",
+      "class": "non-review"
+    },
+    {
+      "opencodeId": "operations/ops-research",
+      "canonicalId": "soleur:operations:ops-research",
+      "class": "non-review"
+    },
+    {
+      "opencodeId": "operations/service-automator",
+      "canonicalId": "soleur:operations:service-automator",
+      "class": "non-review"
+    },
+    {
+      "opencodeId": "plan",
+      "canonicalId": null,
+      "class": "main"
+    },
+    {
+      "opencodeId": "product/business-validator",
+      "canonicalId": "soleur:product:business-validator",
+      "class": "non-review"
+    },
+    {
+      "opencodeId": "product/competitive-intelligence",
+      "canonicalId": "soleur:product:competitive-intelligence",
+      "class": "non-review"
+    },
+    {
+      "opencodeId": "product/cpo",
+      "canonicalId": "soleur:product:cpo",
+      "class": "non-review"
+    },
+    {
+      "opencodeId": "product/design/ux-design-lead",
+      "canonicalId": "soleur:product:design:ux-design-lead",
+      "class": "non-review"
+    },
+    {
+      "opencodeId": "product/spec-flow-analyzer",
+      "canonicalId": "soleur:product:spec-flow-analyzer",
+      "class": "non-review"
+    },
+    {
+      "opencodeId": "sales/cro",
+      "canonicalId": "soleur:sales:cro",
+      "class": "non-review"
+    },
+    {
+      "opencodeId": "sales/deal-architect",
+      "canonicalId": "soleur:sales:deal-architect",
+      "class": "non-review"
+    },
+    {
+      "opencodeId": "sales/outbound-strategist",
+      "canonicalId": "soleur:sales:outbound-strategist",
+      "class": "non-review"
+    },
+    {
+      "opencodeId": "sales/pipeline-analyst",
+      "canonicalId": "soleur:sales:pipeline-analyst",
+      "class": "non-review"
+    },
+    {
+      "opencodeId": "summary",
+      "canonicalId": null,
+      "class": "internal-non-review"
+    },
+    {
+      "opencodeId": "support/cco",
+      "canonicalId": "soleur:support:cco",
+      "class": "non-review"
+    },
+    {
+      "opencodeId": "support/community-manager",
+      "canonicalId": "soleur:support:community-manager",
+      "class": "non-review"
+    },
+    {
+      "opencodeId": "support/ticket-triage",
+      "canonicalId": "soleur:support:ticket-triage",
+      "class": "non-review"
+    },
+    {
+      "opencodeId": "title",
+      "canonicalId": null,
+      "class": "internal-non-review"
+    }
+  ],
+  "defaultPolicy": "deny-unclassified"
 }

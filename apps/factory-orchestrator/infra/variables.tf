@@ -14,6 +14,12 @@ locals {
   dispatch_sink_dist_file   = "${path.module}/../worker/dist/dispatch-sink.js"
 }
 
+# The runner purge Workflow (ADR-352, CTO ruling T7). Its own block so the pinned block above
+# keeps its alignment.
+locals {
+  runner_purge_workflow_name = "soleur-factory-runner-purge-staging"
+}
+
 variable "cf_factory_api_token" {
   description = "Cloudflare API token scoped to the main Soleur account (Workers, Durable Objects, Workflows, Queues, R2, Zero Trust Access)."
   type        = string
@@ -21,7 +27,7 @@ variable "cf_factory_api_token" {
 }
 
 variable "doppler_token_tf" {
-  description = "Doppler token used to manage the isolated dev_factory_staging config and secrets."
+  description = "Doppler token used to manage the dev_factory_staging branch config (inherits soleur/dev; no machine token is minted for it) and the soleur-factory-runner project."
   type        = string
   sensitive   = true
 }
@@ -67,7 +73,9 @@ variable "factory_supabase_service_role_key" {
 
 # Provider-side HMAC secret minting (hr-tf-variable-no-operator-mint-default):
 # eliminates manual operator secret generation while keeping every staging secret
-# isolated from production credentials.
+# distinct from production credentials. dev_factory_staging is a branch config of soleur/dev and
+# inherits its secrets (CTO ruling T10): acceptable because no machine token is minted for it and
+# only Terraform reads it (main.test.sh asserts no doppler_service_token in this root).
 resource "random_password" "callback_hmac_secret" {
   length  = 48
   special = false

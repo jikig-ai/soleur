@@ -1,4 +1,5 @@
 import { describe, test, expect, vi, beforeEach } from "vitest";
+import { _resetRepoBindRateLimitsForTesting } from "@/server/repo-bind-rate-limit";
 
 // #8211 quiet-window (CTO ruling) — POST /api/repo/setup is a NEW-session-class
 // write: it clones a working tree onto the web host. With the kill-switch on it
@@ -13,6 +14,7 @@ const mockServiceFrom = vi.fn();
 const mockValidateOrigin = vi.fn();
 const mockProvisionWorkspaceWithRepo = vi.fn();
 const mockWriteRepoColsToWorkspace = vi.fn();
+const mockWriteRepoCloningFlipToWorkspace = vi.fn();
 const mockClearKbSyncHeldCols = vi.fn(async (..._a: unknown[]) => {});
 const mockResolveReachable = vi.fn();
 const mockResolveOwning = vi.fn();
@@ -46,7 +48,9 @@ vi.mock("@/server/agent-runner", () => ({
 vi.mock("@/lib/repo-url", () => ({ normalizeRepoUrl: (u: string) => u }));
 vi.mock("@/server/workspace-repo-mirror", () => ({
   writeRepoColsToWorkspace: (...a: unknown[]) =>
-    mockWriteRepoColsToWorkspace(...a),
+    (a[3] as { cloningFlip?: boolean } | undefined)?.cloningFlip
+      ? mockWriteRepoCloningFlipToWorkspace(...a)
+      : mockWriteRepoColsToWorkspace(...a),
   clearKbSyncHeldCols: (...a: unknown[]) => mockClearKbSyncHeldCols(...a),
 }));
 vi.mock("@/server/workspace-resolver", () => ({
@@ -57,9 +61,10 @@ vi.mock("@/server/git-auth", () => ({
   GitOperationError: class extends Error {},
   sanitizeGitStderr: (s: string) => s,
 }));
-vi.mock("@/server/logger", () => ({
-  default: { warn: vi.fn(), error: vi.fn(), info: vi.fn() },
-}));
+vi.mock("@/server/logger", () => {
+  const noop = { warn: vi.fn(), error: vi.fn(), info: vi.fn(), debug: vi.fn() };
+  return { default: noop, createChildLogger: vi.fn(() => noop) };
+});
 vi.mock("@/server/observability", () => ({
   reportSilentFallback: vi.fn(),
   warnSilentFallback: vi.fn(),
@@ -117,13 +122,10 @@ function setupServiceClient() {
     }
     if (table === "workspaces") {
       return {
-        update: (patch: Record<string, unknown>) => {
+        update: () => {
           const chain: Record<string, unknown> = {
             eq: () => chain,
-            neq: () => {
-              if (patch.repo_status === "cloning") cloningFlipCalled = true;
-              return chain;
-            },
+            neq: () => chain,
             select: () => chain,
             maybeSingle: async () => ({ data: { id: "user-1" }, error: null }),
           };
@@ -147,6 +149,7 @@ function makeRequest(body: unknown) {
 describe("POST /api/repo/setup — quiet-window kill-switch (#8211)", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    _resetRepoBindRateLimitsForTesting();
     delete process.env.FLAGSMITH_ENVIRONMENT_KEY;
     delete process.env.FLAG_NEW_SESSIONS_PAUSED;
     __resetFeatureFlagsForTests();
@@ -163,6 +166,12 @@ describe("POST /api/repo/setup — quiet-window kill-switch (#8211)", () => {
     mockResolveOwning.mockResolvedValue({ outcome: "owned", installId: 42 });
     mockProvisionWorkspaceWithRepo.mockResolvedValue("/workspaces/user-1");
     mockWriteRepoColsToWorkspace.mockResolvedValue(undefined);
+    mockWriteRepoCloningFlipToWorkspace.mockImplementation(
+      async (_service: unknown, _workspaceId: string, patch: Record<string, unknown>) => {
+        if (patch.repo_status === "cloning") cloningFlipCalled = true;
+        return { data: { id: "user-1" }, error: null };
+      },
+    );
     mockEvaluateRepoConnect.mockResolvedValue({ outcome: "ok" });
     setupServiceClient();
   });

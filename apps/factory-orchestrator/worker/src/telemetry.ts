@@ -88,3 +88,42 @@ export function createDefaultSentrySink(
     },
   };
 }
+
+/**
+ * The ADR-352 runner events the Worker emits (Workers Logs; the sink is console-only, never
+ * Sentry). Runbook Diagnosis step 2 and the #14327 precondition (viii) predicate match these
+ * names exactly; a test pins that every name here is emitted by Worker code.
+ */
+export const RUNNER_TELEMETRY_EVENTS = [
+  "runner_purge_acknowledged",
+  "runner_purge_unacknowledged",
+  "dispatch_response_signature_invalid",
+  "reconcile_response_signature_invalid",
+  "dispatch_runner_busy_exhausted",
+  "dispatch_attempt_in_flight",
+  "timeout_ms_exceeds_hetzner_tunnel_cap",
+] as const;
+
+/** The closed reasons those events (and the matching terminal run reasons) carry. */
+export const RUNNER_TELEMETRY_REASONS = [
+  "runner_purge_acknowledged",
+  "deadline_exceeded",
+  "tombstone_absent",
+  "reschedule_cap_exhausted",
+  "purge_workflow_threw",
+  "purge_config_unresolved",
+  "reconcile_response_signature_invalid",
+  "dispatch_response_signature_invalid",
+  "dispatch_runner_busy_exhausted",
+  "dispatch_attempt_in_flight",
+  "dispatch_retryable_upstream",
+  "dispatch_tenant_not_admitted",
+  "dispatch_stage_timeout_exceeds_runner_cap",
+  "reconcile_stale_epoch_rejected",
+  "timeout_ms_exceeds_hetzner_tunnel_cap",
+  "op_key_required",
+  "identifier_embeds_tenant",
+  "stage_timeout",
+  "stage_failed_runner_restart_aborted",
+  "stage_failed_stage_error",
+] as const;

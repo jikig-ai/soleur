@@ -8,7 +8,24 @@ import {
   createRunnerTunnelBridge,
   resolveRunnerBridgeConfig,
 } from "../src/runner-tunnel-bridge.ts";
-import { BoundedNonceStore, verifyCanonicalHmacHeader } from "../src/workflow.ts";
+import { BoundedNonceStore, tenantIdHash, verifyCanonicalHmacHeader } from "../../contract/canonical-hmac.ts";
+import { signedRunnerResponse } from "./helpers.ts";
+
+/** Signs a reconcile reply against the bridge's own request headers (ADR-352 T5). */
+async function signedReply(
+  url: string,
+  init: RequestInit | undefined,
+  status: number,
+  fields: Record<string, unknown>,
+  secret: string,
+): Promise<Response> {
+  return signedRunnerResponse({
+    request: { url, headers: (init?.headers ?? {}) as Record<string, string> },
+    secret,
+    status,
+    fields,
+  });
+}
 
 // ---------------------------------------------------------------------------
 // Synthesized credential values (cq-test-fixtures-synthesized-only): assembled at
@@ -184,9 +201,12 @@ describe("runner-tunnel-bridge positive hostname allowlist & ExternalReconcilePo
         fetch: async (input, init) => {
           seenUrl = String(input);
           seenInit = init;
-          return new Response(
-            JSON.stringify({ kind: "found_running", opKey: "run-1:implement:1" }),
-            { status: 200, headers: { "content-type": "application/json" } },
+          return signedReply(
+            String(input),
+            init,
+            200,
+            { kind: "found_running", runId: "run-1", executionEpoch: 1, stageAttempt: 1, workspace: "present" },
+            RUNNER_HMAC,
           );
         },
       },
@@ -230,6 +250,11 @@ describe("runner-tunnel-bridge positive hostname allowlist & ExternalReconcilePo
       });
     expect(await verifyWith(RUNNER_HMAC)).toEqual({ ok: true });
     expect(await verifyWith(STAGING_HMAC)).toEqual({ ok: false, reason: "invalid_signature" });
+    // T8 / F1: the reconcile body carries the tenant hash, never the raw tenant, project or repo id.
+    const sentBody = JSON.parse(String(seenInit?.body ?? "{}")) as Record<string, unknown>;
+    expect(Object.keys(sentBody).sort()).toEqual(["executionEpoch", "opKey", "runId", "stage", "stageAttempt", "tenantIdHash"]);
+    expect(sentBody["tenantIdHash"]).toBe(await tenantIdHash("tenant-staging-synthetic"));
+    expect(String(seenInit?.body ?? "")).not.toContain("tenant-staging-synthetic");
   });
 
   test("Guard 3 mutation matrix: refuses trailing-dot prod host, metadata IP, prod reconcileUrl, http://, RFC1918, loopback, and unknown mode (exact reasons)", () => {
@@ -274,52 +299,124 @@ describe("runner-tunnel-bridge positive hostname allowlist & ExternalReconcilePo
     expectRefusal(() => resolve({}), "host_not_in_staging_allowlist");
   });
 
-  test("reconcileByOpKey handles found_completed, not_found, opKey mismatch, HTTP 500, and transport throw", async () => {
-    const cfg = resolve(hetznerEnv());
+  describe("reconcileByOpKey: one test per reconcile branch (signed reply, F2 binding, F3 503s)", () => {
     const probeInput = {
       runId: "run-1",
       tenantId: "tenant-staging-synthetic",
       projectId: "proj-1",
       repoId: "repo-1",
       stage: "implement" as const,
-      stageAttempt: 1,
-      executionEpoch: 1,
-      opKey: "run-1:implement:1",
+      stageAttempt: 2,
+      executionEpoch: 3,
+      opKey: "run-1:implement:2:3",
     };
+    const echo = { runId: "run-1", executionEpoch: 3, stageAttempt: 2, workspace: "present" };
+    const OP = probeInput.opKey;
 
-    const makeBridge = (fetchImpl: (input: string, init?: RequestInit) => Promise<Response>) =>
+    const probe = async (
+      respond: (url: string, init: RequestInit | undefined) => Promise<Response>,
+    ) =>
       createRunnerTunnelBridge({
-        config: cfg,
-        fetcher: { fetch: async (input, init) => fetchImpl(String(input), init) },
+        config: resolve(hetznerEnv()),
+        fetcher: { fetch: async (input, init) => respond(String(input), init) },
+      }).reconciler!.reconcileByOpKey(probeInput);
+    const signed = (status: number, fields: Record<string, unknown>, secret = RUNNER_HMAC) =>
+      (url: string, init: RequestInit | undefined) => signedReply(url, init, status, fields, secret);
+
+    test("found_completed succeeded, same attempt -> found_completed with headSha", async () => {
+      expect(await probe(signed(200, { kind: "found_completed", ...echo, outcome: "succeeded", headSha: "a".repeat(40) }))).toEqual({
+        kind: "found_completed",
+        opKey: OP,
+        outcome: "succeeded",
+        headSha: "a".repeat(40),
       });
+    });
 
-    expect(
-      await makeBridge(async () =>
-        new Response(JSON.stringify({ kind: "found_completed", opKey: "run-1:implement:1", outcome: "succeeded", headSha: "a".repeat(40) }), { status: 200 }),
-      ).reconciler!.reconcileByOpKey(probeInput),
-    ).toEqual({ kind: "found_completed", opKey: "run-1:implement:1", outcome: "succeeded", headSha: "a".repeat(40) });
+    test("found_completed failed with reason timeout, same attempt -> found_completed carrying the reason", async () => {
+      expect(await probe(signed(200, { kind: "found_completed", ...echo, outcome: "failed", reason: "timeout" }))).toEqual({
+        kind: "found_completed",
+        opKey: OP,
+        outcome: "failed",
+        reason: "timeout",
+      });
+    });
 
-    expect(
-      await makeBridge(async () =>
-        new Response(JSON.stringify({ kind: "not_found", opKey: "run-1:implement:1" }), { status: 200 }),
-      ).reconciler!.reconcileByOpKey(probeInput),
-    ).toEqual({ kind: "not_found", opKey: "run-1:implement:1" });
+    test("found_running, same attempt -> found_running", async () => {
+      expect(await probe(signed(200, { kind: "found_running", ...echo }))).toEqual({ kind: "found_running", opKey: OP });
+    });
 
-    expect(
-      await makeBridge(async () =>
-        new Response(JSON.stringify({ kind: "found_running", opKey: "wrong-op" }), { status: 200 }),
-      ).reconciler!.reconcileByOpKey(probeInput),
-    ).toEqual({ kind: "probe_error", reason: "reconcile_op_key_mismatch" });
+    test("not_found echoing the request -> not_found; a non-echoing not_found -> probe_error", async () => {
+      expect(await probe(signed(200, { kind: "not_found", ...echo }))).toEqual({ kind: "not_found", opKey: OP });
+      expect(await probe(signed(200, { kind: "not_found", ...echo, stageAttempt: 1 }))).toEqual({
+        kind: "probe_error",
+        reason: "reconcile_echo_mismatch",
+      });
+    });
 
-    expect(
-      await makeBridge(async () => new Response("err", { status: 500 })).reconciler!.reconcileByOpKey(probeInput),
-    ).toEqual({ kind: "probe_error", reason: "reconcile_http_500" });
+    test("F2: a lower (executionEpoch, stageAttempt), running or completed -> earlier_attempt_active, never its outcome", async () => {
+      expect(await probe(signed(200, { kind: "found_running", ...echo, stageAttempt: 1 }))).toEqual({
+        kind: "earlier_attempt_active",
+        opKey: OP,
+      });
+      expect(await probe(signed(200, { kind: "found_completed", ...echo, executionEpoch: 2, outcome: "succeeded", headSha: "b".repeat(40) }))).toEqual({
+        kind: "earlier_attempt_active",
+        opKey: OP,
+      });
+    });
 
-    expect(
-      await makeBridge(async () => {
-        throw new TypeError("network down");
-      }).reconciler!.reconcileByOpKey(probeInput),
-    ).toEqual({ kind: "probe_error", reason: "TypeError" });
+    test("F2: a higher (executionEpoch, stageAttempt) -> stale_epoch_rejected", async () => {
+      expect(await probe(signed(200, { kind: "found_running", ...echo, executionEpoch: 4 }))).toEqual({
+        kind: "stale_epoch_rejected",
+        opKey: OP,
+      });
+      expect(await probe(signed(200, { kind: "found_completed", ...echo, stageAttempt: 3, outcome: "failed" }))).toEqual({
+        kind: "stale_epoch_rejected",
+        opKey: OP,
+      });
+    });
+
+    test("opKey or runId mismatch in a signed body -> probe_error", async () => {
+      expect(await probe(signed(200, { kind: "found_running", ...echo, opKey: "wrong-op" }))).toEqual({
+        kind: "probe_error",
+        reason: "reconcile_response_signature_invalid",
+      });
+      expect(await probe(signed(200, { kind: "found_running", ...echo, runId: "run-2" }))).toEqual({
+        kind: "probe_error",
+        reason: "reconcile_run_id_mismatch",
+      });
+    });
+
+    test("T5: unsigned 200, a reply signed with another secret, or a body status not bound to the HTTP status -> reconcile_response_signature_invalid", async () => {
+      const invalid = { kind: "probe_error", reason: "reconcile_response_signature_invalid" };
+      expect(
+        await probe(async () => new Response(JSON.stringify({ status: 200, opKey: OP, kind: "found_running", ...echo }), { status: 200 })),
+      ).toEqual(invalid);
+      expect(await probe(signed(200, { kind: "found_running", ...echo }, STAGING_HMAC))).toEqual(invalid);
+      expect(await probe(signed(200, { kind: "found_running", ...echo, status: 202 }))).toEqual(invalid);
+    });
+
+    test("signed 410 tenant_erased -> runner_claimed_tenant_erased; unsigned 410 -> signature invalid", async () => {
+      expect(await probe(signed(410, { code: "tenant_erased" }))).toEqual({ kind: "runner_claimed_tenant_erased", opKey: OP });
+      expect(
+        await probe(async () => new Response(JSON.stringify({ status: 410, opKey: OP, code: "tenant_erased" }), { status: 410 })),
+      ).toEqual({ kind: "probe_error", reason: "reconcile_response_signature_invalid" });
+    });
+
+    test("F3: unsigned 503 nonce_store_fresh / state_store_unavailable -> store_unavailable; other 503 -> probe_error", async () => {
+      for (const code of ["nonce_store_fresh", "state_store_unavailable"] as const) {
+        expect(await probe(async () => new Response(JSON.stringify({ code }), { status: 503 }))).toEqual({ kind: "store_unavailable", code });
+      }
+      expect(await probe(async () => new Response("upstream", { status: 503 }))).toEqual({ kind: "probe_error", reason: "reconcile_http_503" });
+    });
+
+    test("HTTP 500 and transport throw -> probe_error", async () => {
+      expect(await probe(async () => new Response("err", { status: 500 }))).toEqual({ kind: "probe_error", reason: "reconcile_http_500" });
+      expect(
+        await probe(async () => {
+          throw new TypeError("network down");
+        }),
+      ).toEqual({ kind: "probe_error", reason: "TypeError" });
+    });
   });
 });
 
@@ -777,13 +874,20 @@ function stripComments(src: string): string {
 }
 
 const SRC_DIR = join(import.meta.dir, "..", "src");
+const CONTRACT_DIR = join(import.meta.dir, "..", "..", "contract");
 const BRIDGE_FILE = "runner-tunnel-bridge.ts";
 
+/** Worker sources plus the shared contract modules (ADR-352 D4), which the Worker bundles too. */
 function srcFiles(): ReadonlyArray<{ readonly rel: string; readonly code: string }> {
-  return (readdirSync(SRC_DIR, { recursive: true }) as string[])
+  const worker = (readdirSync(SRC_DIR, { recursive: true }) as string[])
     .filter((rel) => rel.endsWith(".ts"))
     .sort()
     .map((rel) => ({ rel, code: stripComments(readFileSync(join(SRC_DIR, rel), "utf8")) }));
+  const contract = readdirSync(CONTRACT_DIR)
+    .filter((name) => name.endsWith(".ts"))
+    .sort()
+    .map((name) => ({ rel: `../contract/${name}`, code: stripComments(readFileSync(join(CONTRACT_DIR, name), "utf8")) }));
+  return [...worker, ...contract];
 }
 
 function countMatches(code: string, re: RegExp): number {
@@ -841,6 +945,7 @@ describe("S2: runner credential and URL chokepoint source scan", () => {
         "FACTORY_RUNNER_ACCESS_CLIENT_ID",
         "FACTORY_RUNNER_ACCESS_CLIENT_SECRET",
         "FACTORY_RUNNER_DISPATCH_HMAC_SECRET",
+        "FACTORY_RUNNER_PURGE_URL",
         "FACTORY_RUNNER_RECONCILE_URL",
         "FACTORY_RUNNER_TUNNEL_URL",
       ].sort(),
@@ -860,9 +965,12 @@ describe("S2: runner credential and URL chokepoint source scan", () => {
     expect(callSites(/\bresolveRunnerBridgeConfig\(/g)).toEqual(["cf-runtime.ts:1"]);
     expect(callSites(/\bcreateRunnerTunnelBridge\(/g)).toEqual(["cf-runtime.ts:1"]);
     expect(callSites(/\bnew FactoryRunWorkflow\(/g)).toEqual(["cf-runtime.ts:1"]);
+    // The purge config (F6) has its own chokepoint: the erase wiring and the purge entrypoint.
+    expect(callSites(/\bresolveRunnerPurgeConfig\(/g)).toEqual(["cf-runtime.ts:2"]);
+    expect(callSites(/\bcreateRunnerPurgeClient\(/g)).toEqual(["cf-runtime.ts:1"]);
     // No non-bridge module reads a runner or sink URL binding.
     expect(
-      callSites(/\.\s*(?:FACTORY_STAGING_DISPATCH_URL|FACTORY_RUNNER_TUNNEL_URL|FACTORY_RUNNER_RECONCILE_URL)\b/g),
+      callSites(/\.\s*(?:FACTORY_STAGING_DISPATCH_URL|FACTORY_RUNNER_TUNNEL_URL|FACTORY_RUNNER_RECONCILE_URL|FACTORY_RUNNER_PURGE_URL)\b/g),
     ).toEqual([]);
 
     const cfRuntime = files.find((f) => f.rel === "cf-runtime.ts")!.code;
@@ -877,8 +985,9 @@ describe("S2: runner credential and URL chokepoint source scan", () => {
 
     const workflow = files.find((f) => f.rel === "workflow.ts")!.code;
     expect(countMatches(workflow, /\bthis\.dispatchUrl = deps\.dispatchUrl;/g)).toBe(1);
-    expect(countMatches(workflow, /\bthis\.dispatchUrl\b/g)).toBe(3);
-    expect(countMatches(workflow, /\bdispatchUrl: this\.dispatchUrl,/g)).toBe(2);
+    // Both dispatch sites go through dispatchWithRetries -> dispatchAttempt, the one fetch site.
+    expect(countMatches(workflow, /\bthis\.dispatchUrl\b/g)).toBe(2);
+    expect(countMatches(workflow, /\bdispatchUrl: this\.dispatchUrl,/g)).toBe(1);
     expect(countMatches(workflow, /\breconcileUrl\b/g)).toBe(0);
   });
 });
