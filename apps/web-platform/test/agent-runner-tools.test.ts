@@ -700,4 +700,36 @@ describe("agent-runner MCP tool wiring", () => {
     expect(options.systemPrompt).toContain("- Cloudflare: connected");
     expect(options.systemPrompt).not.toContain("- Plausible: connected");
   });
+
+  test("CTO T1 / W02: excludes openrouter from legacy Claude service tokens & prompt while keeping OPENROUTER_API_KEY denied in sandbox", async () => {
+    const openrouterRow = {
+      ...DEFAULT_API_KEY_ROW,
+      id: "key-openrouter",
+      provider: "openrouter",
+    };
+    setupSupabaseMock(
+      {
+        workspace_path: "/tmp/test-workspace",
+        repo_status: "ready",
+        github_installation_id: 12345,
+        repo_url: "https://github.com/alice/my-repo",
+      },
+      [DEFAULT_API_KEY_ROW, openrouterRow],
+    );
+    setupQueryMockImmediate();
+
+    await startAgentSession("11111111-1111-4111-8111-111111111111", "conv-1", "cpo");
+
+    const options = mockQuery.mock.calls[0][0].options;
+    expect(options.env).not.toHaveProperty("OPENROUTER_API_KEY");
+    expect(options.systemPrompt).not.toContain("## Connected Services");
+    expect(options.systemPrompt).not.toContain("OpenRouter");
+    const sandbox = options.sandbox as {
+      credentials?: { envVars: { name: string; mode: string }[] };
+    };
+    expect(sandbox.credentials?.envVars).toContainEqual({
+      name: "OPENROUTER_API_KEY",
+      mode: "deny",
+    });
+  });
 });

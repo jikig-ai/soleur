@@ -249,7 +249,11 @@ model {
         }
         opencodeRouteConfig = component "OpenCode Route Config" {
           technology "Default-deny route resolution"
-          description "Mirrors the vendor-confirmation register; denies subscription-billed providers (opencode, opencode-go) by construction; residency and founder-cap pre-checks run pre-spawn in code"
+          description "Mirrors the vendor-confirmation register (including append-only openrouter-register#1 UNVERIFIED row); denies subscription-billed providers (opencode, opencode-go) by construction; residency and founder-cap pre-checks run pre-spawn in code"
+        }
+        opencodeModelConfig = component "OpenCode Model Config Writer" {
+          technology "Atomic 0600 JSON writer + SHA-256 digest (Stage-1 PR B)"
+          description "Non-secret constrained server-owned writer (server/opencode-model-config.ts): temp+fsync+rename with realpath containment, canonical SHA-256 digest, duplicate-key rejection, hard-locked no-fallback/no-saved-accounts policy, and synthetic broker-plugin integrity schema; paired with network-free PR B decoy port (server/opencode-broker-decoy.ts)"
         }
         // #14182: no Credential Proxy component is drawn — the loopback
         // credential-injecting proxy is PLANNED, not built (proxy-shape env
@@ -559,6 +563,7 @@ model {
   platform.engine.opencodeEngine.opencodeAdapter -> platform.engine.opencodeEngine.opencodeRouteConfig "Web-runtime factory resolves provider/model/billing ids against the production route table (single Guard-1 resolver); transport spawn re-checks the branded verdict before spawn"
   platform.engine.opencodeEngine.opencodeAdapter -> platform.engine.opencodeEngine.opencodeLauncher "Spawns the pinned binary per turn (run --standalone --format json)"
   platform.engine.opencodeEngine.opencodeLauncher -> platform.engine.opencodeEngine.opencodeTenantRoots "Per-tenant HOME/XDG roots: session DB, logs, config" { technology "File I/O" }
+  platform.engine.opencodeEngine.opencodeModelConfig -> platform.engine.opencodeEngine.opencodeTenantRoots "Atomically writes constrained non-secret opencode.json (mode 0600, canonical SHA-256 digest, realpath-contained)" { technology "Atomic File I/O" }
   // ADR-344 Factory Orchestrator edges (Ref #14038, CTO T4/T5; all endpoints included in view containers of platform, #7332).
   platform.webapp.api -> platform.infra.factoryOrchestrator "Art. 17 solo-workspace erasure & active-run cancel via 9-field PRIVACY_HMAC_SECRET (disabled no-op while PA-42 NOT LIVE; Art. 15 manifest client staged in factory-orchestrator-privacy.ts)" { technology "HTTPS + HMAC-SHA256" }
   platform.infra.factoryOrchestrator -> platform.infra.factoryArtifactStore "Writes pre-redacted evidence & 30d SHA-256 erased-tenant tombstones" { technology "Cloudflare R2 EU binding" }

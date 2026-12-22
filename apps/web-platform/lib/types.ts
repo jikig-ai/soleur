@@ -767,7 +767,7 @@ export interface User {
 }
 
 export type Provider =
-  | "anthropic" | "openai" | "bedrock" | "vertex"
+  | "anthropic" | "openai" | "openrouter" | "bedrock" | "vertex"
   | "cloudflare" | "stripe" | "plausible" | "hetzner"
   | "github" | "doppler" | "resend"
   | "x" | "linkedin" | "bluesky" | "buttondown";

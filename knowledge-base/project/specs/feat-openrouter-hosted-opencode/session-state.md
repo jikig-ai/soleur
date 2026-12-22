@@ -1,15 +1,24 @@
 ---
-date: 2026-12-21
+date: 2026-12-22
 branch: feat-openrouter-hosted-opencode
 issue: 14404
 pr: 14403
-phase: gate4-delta-v2-4-owner-passed-all-phase0-design-gates-closed
+phase: stage1-pr-b-implemented-verified-awaiting-review
 ---
 
 # Session State — OpenRouter hosted OpenCode
 
 ## Current Checkpoint
 
+On 2026-12-22, following founder go-ahead for Stage-1 PR B (`W01`–`W06` + `T46` pure-leaf `rolloutHidden` guard; flag-off synthetic-only, `$0.00` external spend, zero real/test credentials, zero live OpenRouter/Mistral calls per `#14491`/D10), the branch merged `origin/main` cleanly and completed all Stage-1 PR B deliverables:
+
+- **Stage-1 PR B (`W01`–`W06` + `T46`):**
+  - `tasks.md` generated strictly for Stage-1 PR B with PR C/D/Stage-4 explicitly held; append-only `evidence/actuals.md` shell created and populated with genuine measured `§PR B` rows (`W01`–`W06`, zero fabricated values, zero summed allowances).
+  - **W01 + T46:** Widened `Provider` (`lib/types.ts`) and `PROVIDER_CONFIG` (15→16, `SERVICE_PROVIDERS` 13→14) in pure `VALUE_SAFE_PATH` leaf `server/providers.ts` (`EXCLUDED_FROM_SERVICES_UI` untouched at `bedrock`/`vertex`), added `rolloutHidden?: true` (`openrouter`) and `CONNECTED_SERVICES_UI_PROVIDERS` (13 visible cards), applied the minimal fail-closed filter in `components/settings/connected-services-content.tsx`, added `POST /api/services` `403 provider_rollout_hidden` write-gate before `validateToken`/encryption/upsert while preserving independent owner `DELETE` and leaving `/api/keys` and `server/token-validators.ts` untouched, and created deterministic network-free `server/opencode-broker-decoy.ts` (zero `opencode-inference-broker.ts` in PR B).
+  - **W02:** Added dedicated hosted-OpenCode-only legacy exclusions (`LEGACY_EXCLUDED_SERVICE_PROVIDERS`, `LEGACY_EXCLUDED_SERVICE_ENV_VARS` in dependency-free `server/agent-auth-env-vars.ts`), splitting `ALLOWED_SERVICE_ENV_VARS` (`server/agent-env.ts`), `getUserServiceTokens` + Claude-scoped availability copy (`server/agent-runner.ts`), and the legacy sandbox tool deny census (`server/agent-runner-sandbox-config.ts`, preserving explicit `OPENROUTER_API_KEY` denial in both default and web-egress configs).
+  - **W04:** Created non-secret constrained server-owned atomic versioned model-config writer `server/opencode-model-config.ts` (temp + `fsync` + `0600` + atomic rename + dir `fsync`, realpath/symlink containment, duplicate-key JSON rejection, canonical SHA-256 digest verification, hard-locked no-fallback/no-saved-accounts policy, synthetic `managedPluginPolicy` SHA-256 integrity schema, and rename-failure injection hook).
+  - **W03 + W05 + W06:** Added synthetic `opencode-openrouter-byok` route (`openrouter/mistralai/mistral-5-flash`, `UNVERIFIED`, `openrouter-register#1`, `euEligible: false`, `credentialShape: "env"`, default-deny preserved), created append-only `vendor-confirmations/register.md` (with archived predecessor link; archived register untouched) and draft-only `vendor-confirmations/letters/openrouter.md`, appended dated Stage-1 PR B addenda to `ADR-349` and `ADR-272`, updated C4 (`model.c4`, `views.c4`, `c4-model.md`) and regenerated `model.likec4.json`, updated `web-platform.md` and `README.md`, and passed all local verification gates (32 vitest suites / 528 tests incl. real SDK `bwrap` argv deny test, `tsc --noEmit` exit 0, ESLint 0 errors, `constraint-gates.sh` 1243 modules exit 0, `boundary.test.sh` 38/38, C4 freshness 4/4 & parity 13/13, `markdownlint` exit 0, `lint-infra-no-human-steps.py` exit 0, `lint-fixture-content.mjs` exit 0, `review-scan-gate.sh` 0 findings on new/edited lines, GDPR gate 0 Critical/Important, all 3 `.pen` SHAs byte-identical).
+- **Previous Phase 0 checkpoint (2026-12-21):**
 On 2026-12-21, after all 13 founder OD dispositions (Waves 1–4) passed CI on draft PR #14403 (`cbc92b118ddf7b3119cc8c25f8b0bce94efeeebf`: `CLA Assistant`, `cla-evidence`, `secret-scan`, `PR quality guards`, and `CodeQL` all green; only expected draft-light `CI` failed because PR #14403 remains draft), all **6 domain owners (`CPO`, `CFO`, `CLO`, `COO`, `UX Design Lead`, `CTO`)** completed formal independent co-sign reviews:
 
 - **Gate 1 (Owner Co-Signs + `OD-08` + `OD-07`):** **CLOSED FOR PHASE 0.** All 6 owners co-signed Waves 1–4 (`OD-01`–`OD-13`) with explicit downstream conditions recorded in `decision-challenges.md`, `review-consolidation-2026-12-20.md`, and `byok-exception-charter.md`. Separate `OD-08` public financial-claim remediation tracking issue filed as **[#14514](https://github.com/jikig-ai/soleur/issues/14514)** (hard blocker before PR D customer-BYOK enablement). External `roadmap.md` update (`OD-07`) has CPO's exact surgical text ready for a dedicated single-file docs PR outside PR #14403 before PR C/D starts.

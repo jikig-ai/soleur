@@ -1602,11 +1602,24 @@
 },
 "technology": "Default-deny route resolution",
 "description": {
-"txt": "Mirrors the vendor-confirmation register; denies subscription-billed providers (opencode, opencode-go) by construction; residency and founder-cap pre-checks run pre-spawn in code"
+"txt": "Mirrors the vendor-confirmation register (including append-only openrouter-register#1 UNVERIFIED row); denies subscription-billed providers (opencode, opencode-go) by construction; residency and founder-cap pre-checks run pre-spawn in code"
 },
 "title": "OpenCode Route Config",
 "kind": "component",
 "id": "platform.engine.opencodeEngine.opencodeRouteConfig"
+},
+"platform.engine.opencodeEngine.opencodeModelConfig": {
+"notation": "Component",
+"style": {
+"shape": "component"
+},
+"technology": "Atomic 0600 JSON writer + SHA-256 digest (Stage-1 PR B)",
+"description": {
+"txt": "Non-secret constrained server-owned writer (server/opencode-model-config.ts): temp+fsync+rename with realpath containment, canonical SHA-256 digest, duplicate-key rejection, hard-locked no-fallback/no-saved-accounts policy, and synthetic broker-plugin integrity schema; paired with network-free PR B decoy port (server/opencode-broker-decoy.ts)"
+},
+"title": "OpenCode Model Config Writer",
+"kind": "component",
+"id": "platform.engine.opencodeEngine.opencodeModelConfig"
 },
 "platform.engine.opencodeEngine.opencodeTenantRoots": {
 "notation": "Component",
@@ -2762,6 +2775,17 @@
 },
 "id": "2eeaw1pytdwjh",
 "title": "Hosted agent sessions run the same gated branch of canUseTool in-process and consume an approved request once for a byte-identical re-proposal (the Concierge cc dispatcher registers github_push_branch through the same gate, ADR-309 addendum, #11636); no decide path is imported by the agent tool builders (sentinel-tested; the in-process residual risk is recorded in ADR-309)"
+},
+"2f4mnyhgalfze": {
+"technology": "Atomic File I/O",
+"source": {
+"model": "platform.engine.opencodeEngine.opencodeModelConfig"
+},
+"target": {
+"model": "platform.engine.opencodeEngine.opencodeTenantRoots"
+},
+"id": "2f4mnyhgalfze",
+"title": "Atomically writes constrained non-secret opencode.json (mode 0600, canonical SHA-256 digest, realpath-contained)"
 },
 "2fmazya3lcaum": {
 "technology": "Supabase JS (service_role)",
@@ -39843,7 +39867,7 @@
 "x": 0,
 "y": 0,
 "width": 2212,
-"height": 799
+"height": 1105
 },
 "nodes": [
 {
@@ -39852,6 +39876,7 @@
 "level": 0,
 "children": [
 "platform.engine.opencodeEngine.opencodeAdapter",
+"platform.engine.opencodeEngine.opencodeModelConfig",
 "platform.engine.opencodeEngine.opencodeLauncher",
 "platform.engine.opencodeEngine.opencodeRouteConfig",
 "platform.engine.opencodeEngine.opencodeTenantRoots"
@@ -39875,9 +39900,9 @@
 "kind": "container",
 "depth": 1,
 "x": 60,
-"y": 220,
+"y": 229,
 "width": 2144,
-"height": 571,
+"height": 868,
 "labelBBox": {
 "x": 6,
 "y": 0,
@@ -39911,13 +39936,48 @@
 "technology": "EngineAdapter over run --format json",
 "kind": "component",
 "x": 101,
-"y": 402,
+"y": 736,
 "width": 396,
 "height": 180,
 "labelBBox": {
 "x": 37,
 "y": 19,
 "width": 321,
+"height": 139
+}
+},
+{
+"id": "platform.engine.opencodeEngine.opencodeModelConfig",
+"parent": "platform.engine.opencodeEngine",
+"level": 1,
+"children": [],
+"inEdges": [],
+"outEdges": [
+"13xt45a"
+],
+"title": "OpenCode Model Config Writer",
+"modelRef": "platform.engine.opencodeEngine.opencodeModelConfig",
+"shape": "component",
+"color": "primary",
+"style": {
+"opacity": 15,
+"size": "md"
+},
+"description": {
+"txt": "Non-secret constrained server-owned writer (server/opencode-model-config.ts): temp+fsync+rename with realpath containment, canonical SHA-256 digest, duplicate-key rejection, hard-locked no-fallback/no-saved-accounts policy, and synthetic broker-plugin integrity schema; paired with network-free PR B decoy port (server/opencode-broker-decoy.ts)"
+},
+"tags": [],
+"notation": "Component",
+"technology": "Atomic 0600 JSON writer + SHA-256 digest (Stage-1 PR B)",
+"kind": "component",
+"x": 101,
+"y": 290,
+"width": 396,
+"height": 180,
+"labelBBox": {
+"x": 38,
+"y": 19,
+"width": 320,
 "height": 139
 }
 },
@@ -39948,7 +40008,7 @@
 "technology": "Subprocess spawn, minimal lease env",
 "kind": "component",
 "x": 973,
-"y": 571,
+"y": 877,
 "width": 405,
 "height": 180,
 "labelBBox": {
@@ -39976,20 +40036,20 @@
 "size": "md"
 },
 "description": {
-"txt": "Mirrors the vendor-confirmation register; denies subscription-billed providers (opencode, opencode-go) by construction; residency and founder-cap pre-checks run pre-spawn in code"
+"txt": "Mirrors the vendor-confirmation register (including append-only openrouter-register#1 UNVERIFIED row); denies subscription-billed providers (opencode, opencode-go) by construction; residency and founder-cap pre-checks run pre-spawn in code"
 },
 "tags": [],
 "notation": "Component",
 "technology": "Default-deny route resolution",
 "kind": "component",
-"x": 995,
-"y": 281,
-"width": 361,
+"x": 986,
+"y": 587,
+"width": 380,
 "height": 180,
 "labelBBox": {
-"x": 39,
+"x": 38,
 "y": 19,
-"width": 285,
+"width": 305,
 "height": 139
 }
 },
@@ -39999,7 +40059,8 @@
 "level": 1,
 "children": [],
 "inEdges": [
-"dav6tt"
+"dav6tt",
+"13xt45a"
 ],
 "outEdges": [],
 "title": "Per-Tenant OpenCode Roots",
@@ -40018,7 +40079,7 @@
 "technology": "HOME + XDG config/data/cache/state (0700)",
 "kind": "component",
 "x": 1768,
-"y": 551,
+"y": 445,
 "width": 396,
 "height": 180,
 "labelBBox": {
@@ -40071,24 +40132,36 @@
 "points": [
 [
 497,
-530
+877
 ],
 [
-636,
-557
+549,
+890
 ],
 [
-821,
-593
+605,
+902
+],
+[
+658,
+911
+],
+[
+758,
+928
+],
+[
+869,
+941
 ],
 [
 963,
-620
+950
 ]
 ],
 "labelBBox": {
 "x": 662,
-"y": 523,
+"y": 872,
 "width": 246,
 "height": 35
 },
@@ -40108,24 +40181,24 @@
 "points": [
 [
 497,
-465
+792
 ],
 [
-643,
-445
+640,
+768
 ],
 [
-841,
-417
+832,
+735
 ],
 [
-986,
-397
+976,
+711
 ]
 ],
 "labelBBox": {
 "x": 659,
-"y": 321,
+"y": 636,
 "width": 254,
 "height": 85
 },
@@ -40144,25 +40217,25 @@
 "label": "Per-tenant HOME/XDG roots: session DB, \nlogs, config",
 "points": [
 [
-1379,
-656
+1341,
+877
 ],
 [
-1495,
-653
+1473,
+805
 ],
 [
-1641,
-649
+1658,
+704
 ],
 [
-1758,
-646
+1792,
+630
 ]
 ],
 "labelBBox": {
 "x": 1440,
-"y": 589,
+"y": 628,
 "width": 267,
 "height": 56
 },
@@ -40174,6 +40247,44 @@
 "line": "dashed",
 "head": "normal",
 "technology": "File I/O"
+},
+{
+"id": "13xt45a",
+"source": "platform.engine.opencodeEngine.opencodeModelConfig",
+"target": "platform.engine.opencodeEngine.opencodeTenantRoots",
+"label": "Atomically writes constrained non-secret \nopencode.json (mode 0600, canonical \nSHA-256 digest, realpath-contained)",
+"points": [
+[
+497,
+398
+],
+[
+814,
+428
+],
+[
+1434,
+486
+],
+[
+1758,
+516
+]
+],
+"labelBBox": {
+"x": 1049,
+"y": 369,
+"width": 255,
+"height": 72
+},
+"parent": "platform.engine.opencodeEngine",
+"relations": [
+"2f4mnyhgalfze"
+],
+"color": "gray",
+"line": "dashed",
+"head": "normal",
+"technology": "Atomic File I/O"
 }
 ]
 }

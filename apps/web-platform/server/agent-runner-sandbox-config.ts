@@ -6,7 +6,11 @@ import {
   workspaceEffectiveRoot,
   workspaceTenantDenyRoots,
 } from "./workspace-resolver";
-import { AGENT_AUTH_ENV_VARS, deriveOpencodeCredentialEnvVars } from "./agent-auth-env-vars";
+import {
+  AGENT_AUTH_ENV_VARS,
+  LEGACY_EXCLUDED_SERVICE_ENV_VARS,
+  deriveOpencodeCredentialEnvVars,
+} from "./agent-auth-env-vars";
 import { OPENCODE_PRODUCTION_ROUTES } from "./opencode-route-config";
 import { basename, delimiter, dirname, isAbsolute, join, resolve } from "path";
 import { homedir } from "os";
@@ -29,10 +33,17 @@ import { reportSilentFallback, warnSilentFallback } from "./observability";
 // that stub `createChildLogger` (not the default export) keep working.
 const log = createChildLogger("agent-sandbox");
 
-/** Memoized (#14182, perf F2): the production route table is frozen, so the
- *  derived credential census is computed once at module load, not per config. */
+/** Memoized (#14182, perf F2; CTO T1/W02): union of the production route-table
+ *  derivation and dedicated hosted-OpenCode-only legacy exclusions so excluding
+ *  a provider from `ALLOWED_SERVICE_ENV_VARS` never drops it from the tool deny
+ *  census. */
 const OPENCODE_CREDENTIAL_ENV_VARS: readonly string[] = Object.freeze(
-  deriveOpencodeCredentialEnvVars(OPENCODE_PRODUCTION_ROUTES),
+  Array.from(
+    new Set([
+      ...deriveOpencodeCredentialEnvVars(OPENCODE_PRODUCTION_ROUTES),
+      ...LEGACY_EXCLUDED_SERVICE_ENV_VARS,
+    ]),
+  ).sort(),
 );
 
 // Sandbox config helper extracted from agent-runner.ts so two consumers
@@ -328,6 +339,7 @@ const WEB_EGRESS_ENV_DENY_CENSUS = Object.freeze(
       "ALL_PROXY",
       "all_proxy",
       ...ALLOWED_SERVICE_ENV_VARS,
+      ...LEGACY_EXCLUDED_SERVICE_ENV_VARS,
     ]),
   ),
 );

@@ -86,6 +86,7 @@ describe("opencode route config — default-deny chokepoint (Guard 1)", () => {
       ["opencode-gemini-vertex-backstop", "register_unverified", "UNKNOWN", ["register_unverified", "fixture_model", "cap_exceeded"]],
       ["opencode-xai-model1", "register_unverified", "UNVERIFIED", ["register_unverified", "fixture_model", "residency", "cap_exceeded"]],
       ["opencode-deepseek-model1", "register_unverified", "EXCLUDED", ["register_unverified", "fixture_model", "residency", "cap_exceeded", "credential_shape_env"]],
+      ["opencode-openrouter-byok", "register_unverified", "UNVERIFIED", ["register_unverified", "residency", "cap_exceeded", "credential_shape_env"]],
     ]);
   });
 
@@ -288,11 +289,15 @@ describe("register.md ↔ route-config parity (#14180)", () => {
     __dirname, "..", "..", "..",
     "knowledge-base/project/specs/archive/20261214-182458-feat-cloud-harness-sandbox-eligibility/vendor-confirmations/register.md",
   );
+  const openrouterRegisterPath = join(
+    __dirname, "..", "..", "..",
+    "knowledge-base/project/specs/feat-openrouter-hosted-opencode/vendor-confirmations/register.md",
+  );
 
   /** Outcome-cell leading token per register row #, parsed by column —
    *  never the Effect cell (which contains literal "CONFIRMED →" text). */
-  function outcomeTokenByRow(): Map<number, string> {
-    const md = readFileSync(registerPath, "utf8");
+  function outcomeTokenByRow(path: string): Map<number, string> {
+    const md = readFileSync(path, "utf8");
     const rows = new Map<number, string>();
     for (const line of md.split("\n")) {
       const m = line.match(/^\|\s*(\d+)\s*\|/);
@@ -307,17 +312,29 @@ describe("register.md ↔ route-config parity (#14180)", () => {
   }
 
   it("every register#N-ref'd production route mirrors its register Outcome cell", () => {
-    const outcomes = outcomeTokenByRow();
+    const outcomes = outcomeTokenByRow(registerPath);
+    const openrouterOutcomes = outcomeTokenByRow(openrouterRegisterPath);
     expect(outcomes.size).toBeGreaterThanOrEqual(7);
+    expect(openrouterOutcomes.size).toBeGreaterThanOrEqual(1);
     const tokenToState: Record<string, string> = {
       CONFIRMED: "CONFIRMED",
       EXCLUDED: "EXCLUDED",
+      UNVERIFIED: "UNVERIFIED",
       // SENT/REPLIED = awaiting substantive answer ⇒ still UNVERIFIED.
       SENT: "UNVERIFIED",
       REPLIED: "UNVERIFIED",
     };
     let checked = 0;
     for (const route of OPENCODE_PRODUCTION_ROUTES) {
+      const orMatch = route.registerCellRef.match(/^openrouter-register#(\d+)$/);
+      if (orMatch) {
+        const row = Number(orMatch[1]);
+        const token = openrouterOutcomes.get(row);
+        expect(token, `openrouter register row #${row} outcome token`).toBeTruthy();
+        expect(route.registerCellState, `${route.routeId} vs openrouter-register#${row} (${token})`).toBe(tokenToState[token!] ?? token);
+        checked += 1;
+        continue;
+      }
       const m = route.registerCellRef.match(/^register#(\d+)$/);
       if (!m) {
         // Documented-surface backstop: explicitly no register cell.
@@ -330,7 +347,20 @@ describe("register.md ↔ route-config parity (#14180)", () => {
       expect(route.registerCellState, `${route.routeId} vs register#${row} (${token})`).toBe(tokenToState[token!] ?? token);
       checked += 1;
     }
-    expect(checked).toBeGreaterThanOrEqual(6);
+    expect(checked).toBeGreaterThanOrEqual(7);
+    // OpenRouter BYOK row stays UNVERIFIED and non-EU in PR B.
+    const openrouterRoute = OPENCODE_PRODUCTION_ROUTES.find((r) => r.routeId === "opencode-openrouter-byok");
+    expect(openrouterRoute).toMatchObject({
+      providerId: "openrouter",
+      modelId: "openrouter/mistralai/mistral-5-flash",
+      billingModel: "byok",
+      registerCellState: "UNVERIFIED",
+      registerCellRef: "openrouter-register#1",
+      euEligible: false,
+      credentialEnvVar: "OPENROUTER_API_KEY",
+      credentialShape: "env",
+      egressHosts: ["openrouter.ai"],
+    });
     // OpenAI counter-order pinned: BYOK is #3, Model-1 is #4.
     expect(OPENCODE_PRODUCTION_ROUTES.find((r) => r.providerId === "openai" && r.billingModel === "byok")?.registerCellRef).toBe("register#3");
     expect(OPENCODE_PRODUCTION_ROUTES.find((r) => r.providerId === "openai" && r.billingModel === "model1")?.registerCellRef).toBe("register#4");
@@ -375,5 +405,58 @@ describe("dead-export census (#14188 Phase 6, #14222)", () => {
     walk(join(__dirname, "..", "server"));
     walk(join(__dirname, "..", "app"));
     expect(hits).toEqual([]);
+  });
+});
+
+describe("Stage-1 PR B W03 — synthetic OpenRouter route & egress evidence fixtures", () => {
+  it("production OpenRouter route fails closed (UNVERIFIED + non-EU + env shape) and egress evidence fails closed", async () => {
+    const { resolveReviewedOpencodeEgressEvidence, resolveReviewedOpencodeEgressEvidenceForTest } =
+      await import("@/server/opencode-egress-evidence");
+
+    expect(
+      resolveOpencodeRoute({
+        providerId: "openrouter",
+        modelId: "openrouter/mistralai/mistral-5-flash",
+        billingModel: "byok",
+        euTenant: false,
+        capWithinLimit: true,
+      }),
+    ).toEqual({
+      ok: false,
+      code: "opencode_route_unavailable",
+      reason: "register_unverified",
+    });
+
+    expect(() =>
+      resolveReviewedOpencodeEgressEvidence({
+        providerId: "openrouter",
+        modelId: "openrouter/mistralai/mistral-5-flash",
+        authMode: "byok",
+        dataClass: "synthetic",
+      }),
+    ).toThrowError(expect.objectContaining({ code: "opencode_egress_evidence_unavailable" }));
+
+    // Synthetic fixture lookup succeeds only for matching exact host + synthetic class
+    const syntheticEvidence = resolveReviewedOpencodeEgressEvidenceForTest(
+      {
+        providerId: "openrouter",
+        modelId: "openrouter/mistralai/mistral-5-flash",
+        authMode: "byok",
+        dataClass: "synthetic",
+      },
+      [
+        {
+          routeId: "opencode-openrouter-byok",
+          dataClass: "synthetic",
+          endpoint: "https://openrouter.ai/api/v1",
+          vendorDpaStatus: "verified",
+          transferGeography: "scc",
+          deletionSupport: "verified",
+          approvalRequired: false,
+        },
+      ],
+    );
+    expect(syntheticEvidence.allowedHosts).toEqual(["openrouter.ai"]);
+    expect(syntheticEvidence.acceptedDataClasses).toEqual(["synthetic"]);
   });
 });

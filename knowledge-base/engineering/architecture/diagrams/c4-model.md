@@ -49,3 +49,4 @@ view) to reach it.
 - CTO agent detects architectural decisions and recommends `/soleur:architecture create`
 - Architecture-strategist checks ADR coverage during review as advisory finding
 - 8 review agents run in parallel during `/soleur:review` — only architecture-strategist shown here
+- Hosted OpenCode Engine (`opencodeEngineComponents` view, ADR-349) remains flag-off and synthetic-only; Stage-1 PR B adds the constrained atomic non-secret model-config writer (`opencodeModelConfig`, `server/opencode-model-config.ts`), synthetic `opencode-openrouter-byok` UNVERIFIED route, and network-free decoy validation port (`server/opencode-broker-decoy.ts`)
