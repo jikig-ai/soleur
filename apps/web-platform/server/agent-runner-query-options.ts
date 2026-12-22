@@ -346,7 +346,8 @@ export function buildAgentQueryOptions(
   args: AgentQueryOptionsArgs,
   // biome-ignore lint/suspicious/noExplicitAny: SDK Options has many optional fields not all present in our subset
 ): SDKOptions & Record<string, any> {
-  // Before anything else: no production session starts unless the CLI is made to use the bwrap shim (agent-shim-enforcement.ts).
+  // First, and on the one path every session shares: none starts in production unless the CLI is made to use the bwrap shim
+  // (agent-shim-enforcement.ts). The callers check earlier too, to save the setup work.
   assertShimEnforced();
   // #11303 — before any side effect (temp dirs, env): a pre-approval that would skip canUseTool fails the session start.
   assertAllowedToolsPreApprovalSafe(args);

@@ -34,6 +34,7 @@ vi.mock("@/server/observability", async (importOriginal) => ({
 // `instanceof` discrimination in the helper is exercised, not a stub shape.
 import { RuntimeAuthError } from "@/lib/supabase/tenant";
 import { ByokLeaseError } from "@/server/byok-lease";
+import { AgentSessionsPausedError } from "@/server/agent-shim-enforcement";
 import {
   triggerHeadlessSync,
   type TriggerHeadlessSyncSeams,
@@ -326,6 +327,34 @@ describe("triggerHeadlessSync — quiet-window kill-switch (#8211, CTO ruling: r
     expect(outcome).toBe("started");
     expect(inserts).toHaveLength(1);
     expect(startAgentSession).toHaveBeenCalledTimes(1);
+  });
+
+  test("shim not enforced: returns skipped-sessions-paused, no BYOK read, no INSERT, no session (never 'started')", async () => {
+    const startAgentSession = vi.fn().mockResolvedValue(undefined);
+    const { inserts, seams } = baseSeams(startAgentSession);
+    seams.assertShimEnforced = () => {
+      throw new AgentSessionsPausedError("owner");
+    };
+
+    expect(await triggerHeadlessSync(USER_ID, REPO_URL, seams)).toBe("skipped-sessions-paused");
+    expect(seams.userHasEffectiveByokKey).not.toHaveBeenCalled();
+    expect(inserts).toHaveLength(0);
+    expect(startAgentSession).not.toHaveBeenCalled();
+    expect(mockReportSilentFallback).not.toHaveBeenCalled(); // the gate itself reports
+  });
+
+  test("shim gate DEFAULT binding (production passes no seam): refused in production without the settings file", async () => {
+    const start = vi.fn().mockResolvedValue(undefined);
+    const outside = baseSeams(start);
+    expect(await triggerHeadlessSync(USER_ID, REPO_URL, outside.seams)).toBe("started");
+    vi.stubEnv("NODE_ENV", "production");
+    try {
+      const inside = baseSeams(start);
+      expect(await triggerHeadlessSync(USER_ID, REPO_URL, inside.seams)).toBe("skipped-sessions-paused");
+      expect(inside.inserts).toHaveLength(0);
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   test("keyless user stays distinct from quiet-window: skipped-keyless", async () => {

@@ -16,6 +16,7 @@ const {
   mockReportSilentFallback,
   mockMirrorP0Deduped,
   mockLogInfo,
+  mockLogWarn,
   mockFetchUserWorkspacePath,
   mockMessagesInsert,
   mockUpdateConversationFor,
@@ -28,6 +29,7 @@ const {
   mockReportSilentFallback: vi.fn(),
   mockMirrorP0Deduped: vi.fn(),
   mockLogInfo: vi.fn(),
+  mockLogWarn: vi.fn(),
   mockFetchUserWorkspacePath: vi.fn(),
   mockMessagesInsert: vi.fn().mockResolvedValue({ error: null }),
   mockUpdateConversationFor: vi.fn().mockResolvedValue({ ok: true }),
@@ -110,7 +112,7 @@ vi.mock("@/server/logger", () => ({
   default: { info: mockLogInfo, error: vi.fn(), warn: vi.fn(), debug: vi.fn() },
   createChildLogger: () => ({
     info: mockLogInfo,
-    warn: vi.fn(),
+    warn: mockLogWarn,
     error: vi.fn(),
     debug: vi.fn(),
   }),
@@ -320,11 +322,17 @@ describe("cc-dispatcher repo-readiness gate — dispatch catch (#5394)", () => {
       {
         type: "error",
         message:
-          "Agent sessions are paused because of a problem on our side. Nothing ran, and your work is safe. Please try again later.",
+          "Agent sessions are paused because of a problem on our side. No agent ran, and your work is safe. Please try again later.",
+        errorCode: "agent_sessions_paused",
       },
     ]);
     expect(onSessionIdPersisted).not.toHaveBeenCalledWith(null);
     expect(dispatchMirrorCalls()).toHaveLength(0);
+    // The log row the runbook reads to count refusals (`agent-sessions-paused-gate`): the fault, and no raw user id.
+    const rows = mockLogWarn.mock.calls.filter(([o]) => (o as { op?: string })?.op === "agent-sessions-paused-gate");
+    expect(rows).toHaveLength(1);
+    expect(rows[0][0]).toMatchObject({ check: "extra_dir", conversationId: "conv-1" });
+    expect(JSON.stringify(rows[0])).not.toContain("u-paused");
   });
 
   it("negative control: a generic error DOES clear the session_id (proves survival is RepoNotReadyError-specific)", async () => {

@@ -7,7 +7,7 @@ import { accessSync, constants, lstatSync, readFileSync } from "fs";
 import { join } from "path";
 
 import { ERR_AGENT_SESSIONS_PAUSED } from "./error-messages";
-import { reportSilentFallback } from "./observability";
+import { mirrorWithDebounce, reportSilentFallback, type SilentFallbackOptions } from "./observability";
 
 export const CLAUDE_ADMIN_SETTINGS_DIR = "/etc/claude-code";
 export const BWRAP_SHIM_PATH = "/usr/local/bin/bwrap";
@@ -33,7 +33,8 @@ export interface ShimSettingsFs {
   writable(path: string): boolean;
 }
 
-const realFs: ShimSettingsFs = {
+/** The real filesystem. Exported so its lstat/access semantics are tested on real files, not only on stubs. */
+export const realFs: ShimSettingsFs = {
   lstat: (path) => lstatSync(path),
   readFile: (path) => readFileSync(path, "utf8"),
   writable: (path) => {
@@ -96,28 +97,29 @@ export class AgentSessionsPausedError extends Error {
   }
 }
 
-/** One tagged event. The first argument is the literal `null`, NEVER an Error: an Error is captured first by the logger's own
- *  mirror (feature=pino-mirror), Sentry drops the tagged one as a duplicate, and the alert could never match (#8629 class). */
-export function reportShimNotEnforced(fault: ShimSettingsFault, phase: "boot" | "refusal"): void {
-  reportSilentFallback(null, {
+/** What the boot check and the gate can find: a fault of the settings file, or (boot only) no usable shim at the path it names. */
+export type ShimNotEnforcedCheck = ShimSettingsFault | "shim_binary";
+
+/** One tagged event per call at boot; at most one per fault and 5 minutes for refusals. The first argument is the literal `null`,
+ *  NEVER an Error: an Error is captured first by the logger's own mirror (feature=pino-mirror), Sentry drops the tagged one as a
+ *  duplicate, and the alert could never match (#8629 class). The check is in the message because Sentry groups these by message:
+ *  a second, different fault must open its own issue. */
+export function reportShimNotEnforced(check: ShimNotEnforcedCheck, phase: "boot" | "refusal"): void {
+  const event: SilentFallbackOptions = {
     feature: "agent-sandbox",
     op: SHIM_NOT_ENFORCED_OP,
-    tags: { check: fault },
+    tags: { check },
     extra: { phase, dir: CLAUDE_ADMIN_SETTINGS_DIR },
-    message: "agent-sandbox: the admin settings file does not enforce the shim; production agent sessions are refused",
-  });
+    message: `agent-sandbox: the bwrap shim is not enforced (${check})`,
+  };
+  if (phase === "boot") reportSilentFallback(null, event);
+  else mirrorWithDebounce(null, event, SHIM_NOT_ENFORCED_OP, `${SHIM_NOT_ENFORCED_OP}:${check}`);
 }
-
-const REFUSAL_REPORT_INTERVAL_MS = 5 * 60 * 1000;
 
 /** Builds the production gate. Only a PASS is remembered (the file is root-owned and read-only, so it cannot change under the
  *  process); a fault is measured again on the next call, so a transient read error cannot lock the process out. */
-export function createShimGate(
-  check: () => ShimSettingsFault | null = checkShimSettings,
-  now: () => number = Date.now,
-): () => void {
+export function createShimGate(check: () => ShimSettingsFault | null = checkShimSettings): () => void {
   let passed = false;
-  let reportedAt = Number.NEGATIVE_INFINITY;
   return () => {
     if (passed || process.env.NODE_ENV !== "production") return;
     const fault = check();
@@ -125,13 +127,11 @@ export function createShimGate(
       passed = true;
       return;
     }
-    if (now() - reportedAt >= REFUSAL_REPORT_INTERVAL_MS) {
-      reportedAt = now();
-      reportShimNotEnforced(fault, "refusal");
-    }
+    reportShimNotEnforced(fault, "refusal");
     throw new AgentSessionsPausedError(fault);
   };
 }
 
-/** Throws `AgentSessionsPausedError` in production when the shim is not enforced. Called first by `buildAgentQueryOptions`. */
+/** Throws `AgentSessionsPausedError` in production when the shim is not enforced. `buildAgentQueryOptions` calls it first, so no
+ *  session can skip it; both dispatch paths and the background sync also call it before their own setup work. */
 export const assertShimEnforced = createShimGate();

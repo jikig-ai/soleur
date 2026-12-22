@@ -1440,7 +1440,6 @@ describe("probeAgentSandboxHardening — boot self-check verdicts", () => {
 
   it("enforced shim + shaped artifact ⇒ ok", async () => {
     expect(await run("shim")).toMatchObject({
-      shimEnforced: true,
       shimFault: null,
       shim: true,
       filter: true,
@@ -1450,12 +1449,19 @@ describe("probeAgentSandboxHardening — boot self-check verdicts", () => {
     });
   });
 
-  it("a shim that is installed but not selected by the settings file ⇒ shimEnforced:false, ok:false", async () => {
-    expect(await run("shim", {}, "content")).toMatchObject({ shimEnforced: false, shimFault: "content", shim: true, ok: false });
+  it("a shim that is installed but not selected by the settings file ⇒ shimFault, ok:false", async () => {
+    expect(await run("shim", {}, "content")).toMatchObject({ shimFault: "content", shim: true, ok: false });
   });
 
   it("a shim first on PATH proves nothing: only the selected path is read", async () => {
     expect(await run("plain", { PATH: join(fakeShim("shim"), "..") })).toMatchObject({ shim: false, ok: false });
+  });
+
+  it("the shim without its execute bit ⇒ shim:false, ok:false", async () => {
+    const { probeAgentSandboxHardening } = await import("@/server/agent-runner-sandbox-config");
+    const shimPath = fakeShim("shim");
+    chmodSync(shimPath, 0o600);
+    expect(probeAgentSandboxHardening(env, { checkSettings: () => null, shimPath })).toMatchObject({ shim: false, ok: false });
   });
 
   it("another binary, or none, at the selected path ⇒ shim:false, ok:false", async () => {
@@ -1469,7 +1475,7 @@ describe("probeAgentSandboxHardening — boot self-check verdicts", () => {
       filter: false,
       ok: false,
       bpfBytes: 0,
-      shimEnforced: true,
+      shimFault: null,
     });
     const bad = join(dir, "bad.bpf");
     writeFileSync(bad, Buffer.alloc(7)); // not a multiple of 8
@@ -1478,8 +1484,8 @@ describe("probeAgentSandboxHardening — boot self-check verdicts", () => {
 });
 
 // The emit fork is the only un-pure edge: ok → pino info + Sentry info (the
-// WARN-only Better Stack ship needs the Sentry line); a settings fault → the
-// paged shim-not-enforced report; a missing binary or artifact →
+// WARN-only Better Stack ship needs the Sentry line); a settings fault or a missing
+// shim binary → the paged shim-not-enforced report; a missing artifact →
 // warnSilentFallback. A swapped or dropped branch would page on every boot
 // or silently lose the feature's only runtime tripwire.
 describe("verifyAgentSandboxHardening — emit fork", () => {
@@ -1509,13 +1515,25 @@ describe("verifyAgentSandboxHardening — emit fork", () => {
     expect(obs.reportSilentFallback).not.toHaveBeenCalled();
   });
 
-  it("missing shim binary ⇒ warnSilentFallback with the feature/op tags", async () => {
+  it("missing shim binary ⇒ the paged report, not the unpaged warning", async () => {
     await verify("none", null);
+    expect(obs.reportSilentFallback).toHaveBeenCalledTimes(1);
+    expect(obs.reportSilentFallback.mock.calls[0][1]).toMatchObject({ op: "shim-not-enforced", tags: { check: "shim_binary" } });
+    expect(obs.warnSilentFallback).not.toHaveBeenCalled();
+    expect(childLog.info).not.toHaveBeenCalled();
+  });
+
+  it("missing filter artifact ⇒ warnSilentFallback with the feature/op tags", async () => {
+    const { probeAgentSandboxHardening, verifyAgentSandboxHardening } = await import("@/server/agent-runner-sandbox-config");
+    const shimPath = fakeShim("shim");
+    verifyAgentSandboxHardening(() =>
+      probeAgentSandboxHardening(
+        { SOLEUR_BWRAP_SECCOMP_BPF: join(shimPath, "..", "absent.bpf"), SOLEUR_BWRAP_SECCOMP_BPF_UNIXDENY: BPF_UNIXDENY },
+        { checkSettings: () => null, shimPath },
+      ),
+    );
     expect(obs.warnSilentFallback).toHaveBeenCalledTimes(1);
-    expect(obs.warnSilentFallback.mock.calls[0][1]).toMatchObject({
-      feature: "agent-sandbox",
-      op: "sandbox-hardening-selfprobe",
-    });
+    expect(obs.warnSilentFallback.mock.calls[0][1]).toMatchObject({ feature: "agent-sandbox", op: "sandbox-hardening-selfprobe" });
     expect(obs.reportSilentFallback).not.toHaveBeenCalled();
     expect(childLog.info).not.toHaveBeenCalled();
   });

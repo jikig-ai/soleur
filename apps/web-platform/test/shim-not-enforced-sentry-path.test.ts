@@ -8,12 +8,11 @@ vi.mock("@sentry/nextjs", async (orig) => ({ ...(await orig<typeof import("@sent
 
 import { AgentSessionsPausedError, createShimGate, SHIM_NOT_ENFORCED_OP } from "@/server/agent-shim-enforcement";
 import { type AgentSandboxHardeningProbe, verifyAgentSandboxHardening } from "@/server/agent-runner-sandbox-config";
-import { reportSilentFallback } from "@/server/observability";
+import { __resetMirrorDebounceForTests, reportSilentFallback } from "@/server/observability";
 
 type Call = [string, { level?: string; tags?: Record<string, string>; extra?: Record<string, unknown> }];
 const messages = (op: string) => (sentry.captureMessage.mock.calls as Call[]).filter(([, o]) => o?.tags?.op === op);
 const probe = (over: Partial<AgentSandboxHardeningProbe>): AgentSandboxHardeningProbe => ({
-  shimEnforced: true,
   shimFault: null,
   shim: true,
   bpfPath: "/b",
@@ -29,8 +28,12 @@ const probe = (over: Partial<AgentSandboxHardeningProbe>): AgentSandboxHardening
 describe("shim-not-enforced over the real logger and the real reportSilentFallback", () => {
   beforeEach(() => {
     for (const f of Object.values(sentry)) f.mockClear();
+    __resetMirrorDebounceForTests();
   });
-  afterEach(() => vi.unstubAllEnvs());
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    vi.useRealTimers();
+  });
 
   it("a refusal is ONE tagged error message, and no exception beside it", () => {
     vi.stubEnv("NODE_ENV", "production");
@@ -47,7 +50,7 @@ describe("shim-not-enforced over the real logger and the real reportSilentFallba
   });
 
   it("the boot check sends the same event once, and no self-probe warning when only the settings file is wrong", () => {
-    verifyAgentSandboxHardening(() => probe({ shimEnforced: false, shimFault: "content", ok: false }));
+    verifyAgentSandboxHardening(() => probe({ shimFault: "content", ok: false }));
     expect(messages(SHIM_NOT_ENFORCED_OP)).toHaveLength(1);
     expect(messages(SHIM_NOT_ENFORCED_OP)[0][1]).toMatchObject({ tags: { check: "content" }, extra: { phase: "boot" } });
     expect(messages("sandbox-hardening-selfprobe")).toHaveLength(0);
@@ -55,9 +58,39 @@ describe("shim-not-enforced over the real logger and the real reportSilentFallba
   });
 
   it("two independent boot faults are two events: a missing filter is not hidden behind the settings fault", () => {
-    verifyAgentSandboxHardening(() => probe({ shimEnforced: false, shimFault: "mode", filter: false, ok: false }));
+    verifyAgentSandboxHardening(() => probe({ shimFault: "mode", filter: false, ok: false }));
     expect(messages(SHIM_NOT_ENFORCED_OP)).toHaveLength(1);
     expect(messages("sandbox-hardening-selfprobe")).toHaveLength(1);
+  });
+
+  it("a missing shim binary behind a valid settings file goes to the paged op too, not to the unpaged warning", () => {
+    verifyAgentSandboxHardening(() => probe({ shim: false, ok: false }));
+    expect(messages(SHIM_NOT_ENFORCED_OP).map(([, o]) => o.tags?.check)).toEqual(["shim_binary"]);
+    expect(messages("sandbox-hardening-selfprobe")).toHaveLength(0);
+  });
+
+  // Sentry groups these events by message, and the rule mails per issue: one shared message would hide the second fault.
+  it("two different faults carry two different messages, both inside the 5 minutes", () => {
+    vi.stubEnv("NODE_ENV", "production");
+    expect(createShimGate(() => "owner")).toThrow(AgentSessionsPausedError);
+    expect(createShimGate(() => "extra_dir")).toThrow(AgentSessionsPausedError);
+    const sent = messages(SHIM_NOT_ENFORCED_OP);
+    expect(sent.map(([, o]) => o.tags?.check)).toEqual(["owner", "extra_dir"]);
+    expect(new Set(sent.map(([text]) => text)).size).toBe(2);
+  });
+
+  it("the same fault throws every time but reports once per 5 minutes", () => {
+    vi.stubEnv("NODE_ENV", "production");
+    vi.useFakeTimers({ now: 1_000_000 });
+    const gate = createShimGate(() => "content");
+    for (const at of [1_000_000, 1_001_000, 1_299_999]) {
+      vi.setSystemTime(at);
+      expect(gate).toThrow(AgentSessionsPausedError);
+    }
+    expect(messages(SHIM_NOT_ENFORCED_OP)).toHaveLength(1);
+    vi.setSystemTime(1_300_000);
+    expect(gate).toThrow(AgentSessionsPausedError);
+    expect(messages(SHIM_NOT_ENFORCED_OP)).toHaveLength(2);
   });
 
   it("CONTROL: an Error first argument does reach the logger's own mirror, so the absence above is a finding", () => {

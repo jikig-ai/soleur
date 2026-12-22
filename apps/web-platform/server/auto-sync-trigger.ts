@@ -3,6 +3,7 @@ import { createServiceClient } from "@/lib/supabase/server";
 import { resolveCurrentWorkspaceId } from "@/server/workspace-resolver";
 import { userHasEffectiveByokKey as defaultUserHasEffectiveByokKey } from "@/server/byok-resolver";
 import { RuntimeAuthError } from "@/lib/supabase/tenant";
+import { AgentSessionsPausedError, assertShimEnforced } from "@/server/agent-shim-enforcement";
 import { reportSilentFallback } from "@/server/observability";
 import { AgentEnginePersistenceRepository, type PersistenceClient } from "@/server/agent-engine-persistence";
 import { assertLegacyEngineBinding } from "@/server/agent-engine-route-guard";
@@ -72,6 +73,8 @@ export interface TriggerHeadlessSyncSeams {
    *  Default reads the real flag through a dynamic import so the flag SDK graph
    *  stays out of the `/api/repo/setup` static import graph. */
   newAgentSessionsRefused?: () => Promise<boolean>;
+  /** Throws `AgentSessionsPausedError` when production sessions are refused because the bwrap shim is not enforced. */
+  assertShimEnforced?: () => void;
 }
 
 /** What `triggerHeadlessSync` did. "skipped-*" are NOT successes. */
@@ -79,6 +82,7 @@ export type TriggerHeadlessSyncOutcome =
   | "started"
   | "skipped-keyless"
   | "skipped-quiet-window"
+  | "skipped-sessions-paused"
   | "failed";
 
 const HEADLESS_SYNC_PROMPT = "/soleur:sync --headless";
@@ -162,6 +166,19 @@ export async function triggerHeadlessSync(
       "quiet-window: skipped the auto-sync (new-sessions-paused)",
     );
     return "skipped-quiet-window";
+  }
+
+  // Same place, for the shim gate: `startAgentSession` answers that refusal itself and resolves, which would read here as
+  // "started" and leave a failed conversation behind a page that says the analysis is running. The gate sends the alert.
+  try {
+    (seams.assertShimEnforced ?? assertShimEnforced)();
+  } catch (err) {
+    if (!(err instanceof AgentSessionsPausedError)) throw err;
+    logger.warn(
+      { feature: "repo-setup", op: "agent-sessions-paused-gate", check: err.fault, userIdHash: hashUserIdValue(userId) },
+      "agent sessions paused: skipped the auto-sync",
+    );
+    return "skipped-sessions-paused";
   }
 
   const serviceClient = seams.serviceClient ?? createServiceClient();

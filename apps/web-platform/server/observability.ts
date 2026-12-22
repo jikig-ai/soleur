@@ -535,6 +535,10 @@ export function infoSilentFallback(
  *   env/sandbox disagreement) and `agent-sandbox-unix-deny-unresolved` (resolve-sandbox-unix-deny.ts, the flag read
  *   failed or timed out and the query fell back to the base artifact).
  *
+ * - `agent-sandbox` shim family: `shim-not-enforced:<check>` (agent-shim-enforcement.ts, error-level via `mirrorWithDebounce`,
+ *   always a `null` err; dedup key is the constant op name, an in-process token, NOT a userId): production agent sessions are
+ *   refused. One slot per fault, so a second fault is not hidden behind the first.
+ *
  * - `untrusted-content` family (#4671, ADR-287): `untrusted-content-scorer-error`,
  *   `untrusted-content-shape`, `untrusted-content-hook-error` (dedup key is the
  *   `workspaceId` (or "unknown"), an in-process token, NOT a userId; metadata-only

@@ -196,7 +196,10 @@ export type WSErrorCode =
   // fine and the composer stays enabled): `unresolved` is deterministic (start a new conversation), `unavailable` is
   // transient (send again). Mirrored in `errorSchema.errorCode` (lib/ws-zod-schemas.ts); `_SchemaCovers` proves it.
   | "auth_mode_unresolved"
-  | "auth_mode_unavailable";
+  | "auth_mode_unavailable"
+  // The server refuses every agent session because a safety check on our side failed. Retry later; nothing for the user to fix.
+  // The client shows `message` like any other error; the code is for API clients and agents that observe the conversation.
+  | "agent_sessions_paused";
 
 /** Single predicate for the credential-blocked pair (#11525): the chat is
  *  blocked (composer disabled, sends refused) iff the error code is one of

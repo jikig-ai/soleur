@@ -1,11 +1,12 @@
 // The admin settings file is the only thing that makes the Claude CLI start the bwrap shim, and Bash keeps working without it. These
 // rows prove that each single fault of that file refuses a production session, that a fault heals without a restart, and that nothing
 // outside production changes. The wire to the alert is in shim-not-enforced-sentry-path.test.ts.
-import { readFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const obs = vi.hoisted(() => ({ reportSilentFallback: vi.fn(), warnSilentFallback: vi.fn() }));
+const obs = vi.hoisted(() => ({ reportSilentFallback: vi.fn(), warnSilentFallback: vi.fn(), mirrorWithDebounce: vi.fn() }));
 vi.mock("@/server/observability", async (orig) => ({
   ...(await orig<typeof import("@/server/observability")>()),
   ...obs,
@@ -15,6 +16,7 @@ import {
   AgentSessionsPausedError,
   checkShimSettings,
   createShimGate,
+  realFs,
   type ShimSettingsFault,
   type ShimSettingsFs,
 } from "@/server/agent-shim-enforcement";
@@ -27,7 +29,7 @@ import { resolveWorkspaceMode } from "@/server/workspace-mode";
 const DIR = "/etc/claude-code";
 const FILE = `${DIR}/managed-settings.json`;
 const COMMITTED = readFileSync(join(__dirname, "../infra/claude-managed-settings.json"), "utf8");
-const PAUSED = "Agent sessions are paused because of a problem on our side. Nothing ran, and your work is safe. Please try again later.";
+const PAUSED = "Agent sessions are paused because of a problem on our side. No agent ran, and your work is safe. Please try again later.";
 
 type Node = { uid: number; gid: number; mode: number; kind: "file" | "dir" | "link" };
 interface Host {
@@ -72,6 +74,8 @@ const FAULTS: Array<[string, ShimSettingsFault, (h: Host) => void]> = [
   ["managed-settings.d cannot be examined", "unreadable", (h) => h.denied.push(`${DIR}/managed-settings.d`)],
   ["the file belongs to the server's user", "owner", (h) => (h.nodes[FILE].uid = 1001)],
   ["the file belongs to another group", "owner", (h) => (h.nodes[FILE].gid = 1001)],
+  ["the directory belongs to another group", "owner", (h) => (h.nodes[DIR].gid = 1001)],
+  ["the directory is a symlink", "mode", (h) => (h.nodes[DIR].kind = "link")],
   ["the directory belongs to the server's user", "owner", (h) => (h.nodes[DIR].uid = 1001)],
   ["the file is owner-writable", "mode", (h) => (h.nodes[FILE].mode = 0o100644)],
   ["the directory is world-writable", "mode", (h) => (h.nodes[DIR].mode = 0o040757)],
@@ -105,18 +109,62 @@ describe("checkShimSettings", () => {
   });
 });
 
+// The rows above run on a stub; these run the real calls on real files, where a followed symlink or a wrong access flag would show.
+// The root-owned pass itself is asserted by the image build and in infra/sandbox-masked-proc-docker.test.sh.
+describe("realFs", () => {
+  let dir: string;
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), "shim-settings-"));
+  });
+  afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+  it("judges a symlink itself, never its target", () => {
+    writeFileSync(join(dir, "target"), COMMITTED);
+    symlinkSync(join(dir, "target"), join(dir, "file-link"));
+    mkdirSync(join(dir, "d"));
+    symlinkSync(join(dir, "d"), join(dir, "dir-link"));
+    expect(realFs.lstat(join(dir, "target")).isFile()).toBe(true);
+    expect(realFs.lstat(join(dir, "file-link")).isFile()).toBe(false);
+    expect(realFs.lstat(join(dir, "d")).isDirectory()).toBe(true);
+    expect(realFs.lstat(join(dir, "dir-link")).isDirectory()).toBe(false);
+  });
+
+  it("reports mode bits, and write access for this process", () => {
+    const file = join(dir, "managed-settings.json");
+    writeFileSync(file, COMMITTED);
+    chmodSync(file, 0o644);
+    expect(realFs.lstat(file).mode & 0o777).toBe(0o644);
+    expect(realFs.writable(file)).toBe(true);
+    chmodSync(file, 0o444);
+    expect(realFs.lstat(file).mode & 0o777).toBe(0o444);
+    if (process.getuid?.() !== 0) expect(realFs.writable(file)).toBe(false); // root may write whatever the mode says
+    expect(realFs.readFile(file)).toBe(COMMITTED);
+  });
+
+  it("absent paths throw ENOENT on lstat and are not writable", () => {
+    expect(() => realFs.lstat(join(dir, "absent"))).toThrow(expect.objectContaining({ code: "ENOENT" }));
+    expect(realFs.writable(join(dir, "absent"))).toBe(false);
+  });
+
+  it("a directory of this user is refused for its owner through the default filesystem", () => {
+    writeFileSync(join(dir, "managed-settings.json"), COMMITTED);
+    expect(checkShimSettings(join(dir, "absent"))).toBe("unreadable");
+    if (process.getuid?.() !== 0) expect(checkShimSettings(dir)).toBe("owner");
+  });
+});
+
 describe("createShimGate", () => {
   beforeEach(() => {
     vi.stubEnv("NODE_ENV", "production");
-    obs.reportSilentFallback.mockClear();
+    obs.mirrorWithDebounce.mockClear();
   });
   afterEach(() => vi.unstubAllEnvs());
 
   it.each(FAULTS)("in production, %s: refused, and the report names %s", (_label, fault, change) => {
     const gate = createShimGate(() => check(change));
     expect(gate).toThrow(AgentSessionsPausedError);
-    expect(obs.reportSilentFallback).toHaveBeenCalledTimes(1);
-    const [first, opts] = obs.reportSilentFallback.mock.calls[0];
+    expect(obs.mirrorWithDebounce).toHaveBeenCalledTimes(1);
+    const [first, opts] = obs.mirrorWithDebounce.mock.calls[0];
     expect(first).toBeNull();
     expect(opts).toMatchObject({ feature: "agent-sandbox", op: "shim-not-enforced", tags: { check: fault } });
   });
@@ -137,19 +185,6 @@ describe("createShimGate", () => {
     expect(gate).not.toThrow();
     expect(gate).not.toThrow();
     expect(measure).toHaveBeenCalledTimes(3);
-  });
-
-  it("every refusal throws, but reports at most once per 5 minutes", () => {
-    let now = 1_000;
-    const gate = createShimGate(() => "content", () => now);
-    for (const at of [1_000, 2_000, 300_999]) {
-      now = at;
-      expect(gate).toThrow(AgentSessionsPausedError);
-    }
-    expect(obs.reportSilentFallback).toHaveBeenCalledTimes(1);
-    now = 301_000;
-    expect(gate).toThrow(AgentSessionsPausedError);
-    expect(obs.reportSilentFallback).toHaveBeenCalledTimes(2);
   });
 });
 
@@ -180,6 +215,14 @@ describe("the wire into session options", () => {
     expect(checkShimSettings()).not.toBeNull();
     vi.stubEnv("NODE_ENV", "production");
     expect(() => buildAgentQueryOptions(args)).toThrow(AgentSessionsPausedError);
+  });
+
+  it("the gate runs before the options are read, so nothing is built for a refused session", () => {
+    vi.stubEnv("NODE_ENV", "production");
+    const untouched = new Proxy({}, { get: (_t, key) => { throw new Error(`read ${String(key)}`); } });
+    expect(() => buildAgentQueryOptions(untouched as never)).toThrow(AgentSessionsPausedError);
+    vi.unstubAllEnvs();
+    expect(() => buildAgentQueryOptions(untouched as never)).toThrow(/^read /);
   });
 
   it("the same call succeeds outside production", () => {

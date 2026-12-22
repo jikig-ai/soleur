@@ -856,9 +856,7 @@ export function buildAgentSandboxConfig(
 const BWRAP_SECCOMP_BPF_DEFAULT = SECCOMP_BASE_ARTIFACT;
 
 export interface AgentSandboxHardeningProbe {
-  /** The admin settings file makes the CLI start the shim. `buildAgentQueryOptions` refuses production sessions on this property. */
-  shimEnforced: boolean;
-  /** Which property of that file does not hold (null when `shimEnforced`). */
+  /** Which property of the admin settings file does not hold; null when it selects the shim. Production sessions are refused on it. */
   shimFault: ShimSettingsFault | null;
   /** The file at the selected path is executable and carries the shim's `bwrap-shim:` marker. */
   shim: boolean;
@@ -910,7 +908,6 @@ export function probeAgentSandboxHardening(
   const unixdenyBytes = sizeOf(unixdenyPath);
   const unixdenyFilter = unixdenyBytes > 0 && unixdenyBytes % 8 === 0;
   return {
-    shimEnforced: shimFault === null,
     shimFault,
     shim,
     bpfPath,
@@ -927,9 +924,9 @@ export function probeAgentSandboxHardening(
  * Emit the #8752 self-probe result once at boot: `log.info` + Sentry info on
  * success (the success signal — Vector ships WARN+ to Better Stack, so info
  * goes to Sentry like `c4 render sandbox probe ok`), otherwise one report per
- * fact that does not hold: `shim-not-enforced` (paged, and every session is
- * refused until it is fixed) and `warnSilentFallback` for a missing shim binary
- * or filter artifact. Never throws; called un-awaited from the server `listen`
+ * fact that does not hold: `shim-not-enforced` (paged) for the settings file
+ * (every session is refused until it is fixed) or for the shim binary it names
+ * (Bash cannot start), and `warnSilentFallback` for a filter artifact. Never throws; called un-awaited from the server `listen`
  * callback in production.
  */
 export function verifyAgentSandboxHardening(probe: () => AgentSandboxHardeningProbe = probeAgentSandboxHardening): void {
@@ -952,11 +949,12 @@ export function verifyAgentSandboxHardening(probe: () => AgentSandboxHardeningPr
       return;
     }
     if (p.shimFault !== null) reportShimNotEnforced(p.shimFault, "boot");
-    if (p.shim && p.filter && p.unixdenyFilter) return;
+    if (!p.shim) reportShimNotEnforced("shim_binary", "boot");
+    if (p.filter && p.unixdenyFilter) return;
     warnSilentFallback(null, {
       feature: "agent-sandbox",
       op: "sandbox-hardening-selfprobe",
-      message: "agent sandbox hardening self-probe: shim or filter artifact missing",
+      message: "agent sandbox hardening self-probe: filter artifact missing",
       extra: { ...p },
     });
   } catch (err) {
