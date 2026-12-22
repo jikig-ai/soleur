@@ -968,7 +968,7 @@ async function startAgentSessionInner(
   // Info breadcrumb only (an owner-set window is not an incident); hashed user
   // id, no conversation id.
   if (await newAgentSessionsRefused({ userId })) {
-    log.info(
+    log.warn(
       {
         feature: "quiet-window",
         op: "refuse-new-session",
@@ -3216,7 +3216,7 @@ async function sendUserMessageInner(
   // move the refusal back below the writes. The prior session is never
   // touched (nothing below runs), so it stays alive and registered.
   if (await newAgentSessionsRefused({ userId })) {
-    log.info(
+    log.warn(
       {
         feature: "quiet-window",
         op: "refuse-new-session",

@@ -3,7 +3,8 @@ import { createServiceClient } from "@/lib/supabase/server";
 import { resolveCurrentWorkspaceId } from "@/server/workspace-resolver";
 import { userHasEffectiveByokKey as defaultUserHasEffectiveByokKey } from "@/server/byok-resolver";
 import { RuntimeAuthError } from "@/lib/supabase/tenant";
-import { reportSilentFallback } from "@/server/observability";
+import { reportSilentFallback, warnSilentFallback } from "@/server/observability";
+import { trackSessionStart } from "@/server/quiet-window";
 import { AgentEnginePersistenceRepository, type PersistenceClient } from "@/server/agent-engine-persistence";
 import { assertLegacyEngineBinding } from "@/server/agent-engine-route-guard";
 import { hashUserIdValue } from "@/server/userid-pseudonymize";
@@ -72,6 +73,8 @@ export interface TriggerHeadlessSyncSeams {
    *  Default reads the real flag through a dynamic import so the flag SDK graph
    *  stays out of the `/api/repo/setup` static import graph. */
   newAgentSessionsRefused?: () => Promise<boolean>;
+  /** Vehicle #3: optional in-flight start tracker seam (defaults to `trackSessionStart`). */
+  trackSessionStart?: () => () => void;
 }
 
 /** What `triggerHeadlessSync` did. "skipped-*" are NOT successes. */
@@ -135,34 +138,48 @@ export async function triggerHeadlessSync(
   repoUrl: string,
   seams: TriggerHeadlessSyncSeams,
 ): Promise<TriggerHeadlessSyncOutcome> {
-  // #8211 quiet-window (CTO ruling: refuse, do not exempt). The sync agent acts on
-  // the user's workspace tree, which is exactly what the window protects, and it is
-  // a convenience. FIRST statement: no BYOK read, no conversation row (an orphan
-  // "active" conversation behind the ready screen is what the header warns about),
-  // no repo_status change. Info breadcrumb with a hashed id; no Sentry, no error
-  // frame to the user. The startAgentSession gate stays as the race backstop.
-  const refused =
-    seams.newAgentSessionsRefused ??
-    (async () => (await import("@/server/quiet-window")).newAgentSessionsRefused());
-  // Fail OPEN: a rejected dynamic import or a throwing flag read must never reject the helper (the
-  // route's catch would mark repo_status='error' after a successful clone). Allowed means proceed.
-  let isRefused = false;
+  // Vehicle #3 (Ref #14081, CTO Fork T5): register in-flight start strictly BEFORE
+  // the quiet-window gate and release deterministically in `finally`.
+  const releaseStart = (seams.trackSessionStart ?? trackSessionStart)();
   try {
-    isRefused = await refused();
-  } catch {
-    isRefused = false;
-  }
-  if (isRefused) {
-    logger.info(
-      {
+    // #8211 / Vehicle #3 quiet-window (CTO ruling: fail-closed, refuse, do not exempt).
+    // FIRST statement inside tracked window: no BYOK read, no conversation row, no
+    // repo_status change. Emits WARN (`level >= 40`) with hashed user id only.
+    const refused =
+      seams.newAgentSessionsRefused ??
+      (async () => (await import("@/server/quiet-window")).newAgentSessionsRefused());
+    // Fail CLOSED: a rejected dynamic import or a throwing flag read must never admit
+    // a background agent session during freeze, and must never rethrow into `/api/repo/setup`.
+    let isRefused = false;
+    try {
+      isRefused = await refused();
+    } catch (err) {
+      warnSilentFallback(err, {
         feature: "quiet-window",
-        op: "auto-sync-skipped",
-        userIdHash: hashUserIdValue(userId),
-      },
-      "quiet-window: skipped the auto-sync (new-sessions-paused)",
-    );
-    return "skipped-quiet-window";
-  }
+        op: "auto-sync-gate-error",
+        message: "quiet-window gate failed in auto-sync; refusing auto-sync (fail-closed)",
+      });
+      logger.warn(
+        {
+          feature: "quiet-window",
+          op: "auto-sync-gate-error",
+          userIdHash: hashUserIdValue(userId),
+        },
+        "quiet-window: gate error; skipped the auto-sync (fail-closed)",
+      );
+      return "skipped-quiet-window";
+    }
+    if (isRefused) {
+      logger.warn(
+        {
+          feature: "quiet-window",
+          op: "auto-sync-skipped",
+          userIdHash: hashUserIdValue(userId),
+        },
+        "quiet-window: skipped the auto-sync (new-sessions-paused)",
+      );
+      return "skipped-quiet-window";
+    }
 
   const serviceClient = seams.serviceClient ?? createServiceClient();
   const resolveWorkspaceId = seams.resolveWorkspaceId ?? resolveCurrentWorkspaceId;
@@ -286,4 +303,7 @@ export async function triggerHeadlessSync(
     });
   });
   return "failed";
+  } finally {
+    releaseStart();
+  }
 }

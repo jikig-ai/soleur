@@ -1,21 +1,24 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import type { NewAgentSessionsPausedRead } from "@/lib/feature-flags/server";
 
-// #8211 T2 build 1 — quiet-window control (kill-switch for NEW agent sessions)
-// and the counts-only live-session read.
-//
-// The flag read is mocked at the feature-flag boundary: the unit under test is
-// the decision wrapper (absent/off allows, on refuses, a throwing read allows
-// and is mirrored) and the reporter's output shape (counts only).
+// #8211 / Vehicle #3 (`web1-freeze-admission-prerequisite`, Ref #14081) —
+// fail-closed quiet-window control, zero synthetic exemption, strict count validation,
+// and WARN+ reporter telemetry.
 
-const { mockIsPaused, mockWarnSilentFallback, mockInfoSilentFallback, mockLogWarn } = vi.hoisted(() => ({
-  mockIsPaused: vi.fn(),
+const {
+  mockReadPausedDetailed,
+  mockWarnSilentFallback,
+  mockInfoSilentFallback,
+  mockLogWarn,
+} = vi.hoisted(() => ({
+  mockReadPausedDetailed: vi.fn<() => Promise<NewAgentSessionsPausedRead>>(),
   mockWarnSilentFallback: vi.fn(),
   mockInfoSilentFallback: vi.fn(),
   mockLogWarn: vi.fn(),
 }));
 
 vi.mock("@/lib/feature-flags/server", () => ({
-  isNewAgentSessionsPaused: mockIsPaused,
+  readNewAgentSessionsPausedDetailed: mockReadPausedDetailed,
 }));
 
 vi.mock("@/server/observability", () => ({
@@ -45,38 +48,84 @@ import {
   __resetQuietWindowCountersForTests,
 } from "@/server/quiet-window";
 
-describe("newAgentSessionsRefused", () => {
+const AUTH_OFF: NewAgentSessionsPausedRead = { status: "authoritative", paused: false };
+const AUTH_ON: NewAgentSessionsPausedRead = { status: "authoritative", paused: true };
+
+describe("newAgentSessionsRefused (fail-closed)", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    __resetQuietWindowCountersForTests();
   });
 
-  it("flag off/absent (read returns false) -> sessions allowed", async () => {
-    mockIsPaused.mockResolvedValue(false);
+  it("authoritative paused:false -> sessions allowed", async () => {
+    mockReadPausedDetailed.mockResolvedValue(AUTH_OFF);
     expect(await newAgentSessionsRefused()).toBe(false);
+    expect(mockWarnSilentFallback).not.toHaveBeenCalled();
   });
 
-  it("flag on -> refused", async () => {
-    mockIsPaused.mockResolvedValue(true);
+  it("authoritative paused:true -> refused", async () => {
+    mockReadPausedDetailed.mockResolvedValue(AUTH_ON);
     expect(await newAgentSessionsRefused()).toBe(true);
   });
 
-  it("a throwing flag read fails OPEN (sessions allowed) and is mirrored to Sentry", async () => {
-    mockIsPaused.mockRejectedValue(new Error("flagsmith exploded"));
-    expect(await newAgentSessionsRefused()).toBe(false);
+  it.each(["no-client", "fallback", "stale", "error"] as const)(
+    "status=unknown reason=%s fails CLOSED (refuses), mirrors to Sentry, and logs at WARN",
+    async (reason) => {
+      mockReadPausedDetailed.mockResolvedValue({ status: "unknown", reason });
+      expect(await newAgentSessionsRefused()).toBe(true);
+      expect(mockWarnSilentFallback).toHaveBeenCalledTimes(1);
+      expect(mockWarnSilentFallback.mock.calls[0][1]).toMatchObject({
+        feature: "quiet-window",
+        op: "flag-read-unknown",
+        extra: { reason },
+      });
+      expect(mockLogWarn).toHaveBeenCalledTimes(1);
+      expect(mockLogWarn.mock.calls[0][0]).toMatchObject({
+        feature: "quiet-window",
+        op: "flag-read-unknown",
+        flagStatus: "unknown",
+        flagReason: reason,
+      });
+    },
+  );
+
+  it("a throwing flag read fails CLOSED (refuses), mirrors to Sentry, and logs at WARN", async () => {
+    mockReadPausedDetailed.mockRejectedValue(new Error("flagsmith exploded"));
+    expect(await newAgentSessionsRefused()).toBe(true);
     expect(mockWarnSilentFallback).toHaveBeenCalledTimes(1);
     expect(mockWarnSilentFallback.mock.calls[0][1]).toMatchObject({
       feature: "quiet-window",
+      op: "flag-read",
+    });
+    expect(mockLogWarn).toHaveBeenCalledTimes(1);
+    expect(mockLogWarn.mock.calls[0][0]).toMatchObject({
+      feature: "quiet-window",
+      op: "flag-read",
+      flagStatus: "unknown",
+      flagReason: "error",
     });
   });
 
-  it("only a strict boolean true refuses (truthy non-boolean does not)", async () => {
-    mockIsPaused.mockResolvedValue("1" as unknown as boolean);
-    expect(await newAgentSessionsRefused()).toBe(false);
+  it("observe:true on unknown flag still fails closed (returns true) without incrementing refused_since_last", async () => {
+    mockReadPausedDetailed.mockResolvedValue({ status: "unknown", reason: "fallback" });
+    expect(await newAgentSessionsRefused({ observe: true })).toBe(true);
+    vi.useFakeTimers();
+    try {
+      mockReadPausedDetailed.mockResolvedValue(AUTH_ON);
+      const timer = startQuietWindowReporter({
+        readCounts: () => ({ ccQueries: 0, legacySessions: 0 }),
+        intervalMs: 1000,
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(mockLogWarn.mock.calls.at(-1)?.[1]).toMatch(/refused_since_last=0$/);
+      clearInterval(timer);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 
-// #8211 rehearsal: ONE configured synthetic account passes the pause. Everything else stays refused.
-describe("newAgentSessionsRefused: the single exempt synthetic account", () => {
+describe("newAgentSessionsRefused: synthetic exemption disabled (zero bypass)", () => {
   const EXEMPT = "0b8f6f1e-3c1d-4a53-9a55-5b6f7c8d9e01";
   const OTHER = "1c9a7a2f-4d2e-4b64-8b66-6c7a8d9e0f12";
   const original = process.env.QUIET_WINDOW_EXEMPT_USER_ID;
@@ -84,7 +133,7 @@ describe("newAgentSessionsRefused: the single exempt synthetic account", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     __resetQuietWindowCountersForTests();
-    mockIsPaused.mockResolvedValue(true);
+    mockReadPausedDetailed.mockResolvedValue(AUTH_ON);
     process.env.QUIET_WINDOW_EXEMPT_USER_ID = EXEMPT;
   });
   afterEach(() => {
@@ -92,162 +141,64 @@ describe("newAgentSessionsRefused: the single exempt synthetic account", () => {
     else process.env.QUIET_WINDOW_EXEMPT_USER_ID = original;
   });
 
-  it("pause on: the exempt id passes, mirrored once with the raw id left to the emit-boundary hash", async () => {
-    expect(await newAgentSessionsRefused({ userId: EXEMPT })).toBe(false);
-    expect(mockInfoSilentFallback).toHaveBeenCalledTimes(1);
-    expect(mockInfoSilentFallback.mock.calls[0][1]).toMatchObject({
-      feature: "quiet-window",
-      op: "exempt-pass",
-      extra: { userId: EXEMPT },
-    });
-  });
-
-  it("pause on: any other id is refused and counted", async () => {
-    expect(await newAgentSessionsRefused({ userId: OTHER })).toBe(true);
-    expect(mockInfoSilentFallback).not.toHaveBeenCalled();
-  });
-
-  it("pause on: a call with no userId (the reporter read, auto-sync) is never exempt", async () => {
-    expect(await newAgentSessionsRefused()).toBe(true);
-    expect(await newAgentSessionsRefused({ observe: true })).toBe(true);
-    expect(await newAgentSessionsRefused({ userId: undefined })).toBe(true);
-  });
-
-  it.each([
-    ["uppercase", EXEMPT.toUpperCase()],
-    ["prefix", EXEMPT.slice(0, 35)],
-    ["suffix", `${EXEMPT}0`],
-    ["leading space", ` ${EXEMPT}`],
-    ["trailing space", `${EXEMPT} `],
-    ["empty", ""],
-  ])("pause on: a near-miss id (%s) is refused", async (_n, id) => {
-    expect(await newAgentSessionsRefused({ userId: id })).toBe(true);
-  });
-
-  // The caller's id EQUALS the configured string in every row: a refusal then comes from the pattern, not
-  // from plain inequality, so removing or loosening EXEMPT_USER_PATTERN reds these.
-  it.each([
-    ["empty", ""],
-    ["whitespace around the id", ` ${EXEMPT} `],
-    ["trailing newline", `${EXEMPT}\n`],
-    ["uppercase id", EXEMPT.toUpperCase()],
-    ["a list of two", `${EXEMPT},${OTHER}`],
-    ["not a uuid", "synthetic"],
-    ["a prefix of a uuid", EXEMPT.slice(0, 35)],
-  ])("malformed config (%s) exempts nobody, even a caller whose id equals it", async (_n, cfg) => {
-    process.env.QUIET_WINDOW_EXEMPT_USER_ID = cfg;
-    expect(await newAgentSessionsRefused({ userId: cfg })).toBe(true);
+  it("pause on: even the exact configured UUID is refused and counted (no exempt pass)", async () => {
     expect(await newAgentSessionsRefused({ userId: EXEMPT })).toBe(true);
     expect(await newAgentSessionsRefused({ userId: OTHER })).toBe(true);
-  });
-
-  it("config absent exempts nobody: undefined, null and a real id are all refused", async () => {
-    delete process.env.QUIET_WINDOW_EXEMPT_USER_ID;
-    expect(await newAgentSessionsRefused({ userId: EXEMPT })).toBe(true);
-    expect(await newAgentSessionsRefused({ userId: undefined })).toBe(true);
-    expect(await newAgentSessionsRefused({ userId: null as unknown as string })).toBe(true);
-    expect(await newAgentSessionsRefused()).toBe(true);
-  });
-
-  it("config valid + a runtime null/non-string userId is refused", async () => {
-    expect(await newAgentSessionsRefused({ userId: null as unknown as string })).toBe(true);
-    expect(await newAgentSessionsRefused({ userId: 5 as unknown as string })).toBe(true);
     expect(mockInfoSilentFallback).not.toHaveBeenCalled();
-  });
 
-  it("the exempt-pass mirror is rate-limited: one event per interval carrying the passes it covers", async () => {
     vi.useFakeTimers();
-    vi.setSystemTime(new Date("2026-10-23T10:00:00Z"));
     try {
-      await newAgentSessionsRefused({ userId: EXEMPT });
-      await newAgentSessionsRefused({ userId: EXEMPT });
-      await newAgentSessionsRefused({ userId: EXEMPT });
-      expect(mockInfoSilentFallback).toHaveBeenCalledTimes(1);
-      expect(mockInfoSilentFallback.mock.calls[0][1].extra).toMatchObject({ passes: 1 });
-      vi.setSystemTime(new Date("2026-10-23T10:01:01Z"));
-      await newAgentSessionsRefused({ userId: EXEMPT });
-      expect(mockInfoSilentFallback).toHaveBeenCalledTimes(2);
-      expect(mockInfoSilentFallback.mock.calls[1][1].extra).toMatchObject({ passes: 3 });
+      const timer = startQuietWindowReporter({
+        readCounts: () => ({ ccQueries: 0, legacySessions: 0 }),
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(mockLogWarn.mock.calls.at(-1)?.[1]).toMatch(
+        /new_sessions_paused=1 refused_since_last=2$/,
+      );
+      clearInterval(timer);
     } finally {
       vi.useRealTimers();
     }
   });
 
-  it("exemptionConfigured: true for a well-formed id, false otherwise, and a non-empty malformed value warns ONCE with its length only", () => {
-    expect(exemptionConfigured()).toBe(true);
-    expect(mockWarnSilentFallback).not.toHaveBeenCalled();
-    delete process.env.QUIET_WINDOW_EXEMPT_USER_ID;
-    expect(exemptionConfigured()).toBe(false);
-    expect(mockWarnSilentFallback).not.toHaveBeenCalled(); // unset is the normal state, not a warning
-    process.env.QUIET_WINDOW_EXEMPT_USER_ID = "not-a-uuid-secret-looking-value";
+  it("exemptionConfigured() ALWAYS returns false and warns once with length only (never value) when env is non-empty", () => {
     expect(exemptionConfigured()).toBe(false);
     expect(exemptionConfigured()).toBe(false);
     expect(mockWarnSilentFallback).toHaveBeenCalledTimes(1);
     const opts = mockWarnSilentFallback.mock.calls[0][1];
-    expect(opts).toMatchObject({ feature: "quiet-window", op: "exempt-config-invalid", extra: { length: 31 } });
-    expect(JSON.stringify(opts)).not.toContain("secret-looking");
+    expect(opts).toMatchObject({
+      feature: "quiet-window",
+      op: "exempt-config-disabled",
+      extra: { length: EXEMPT.length },
+    });
+    expect(JSON.stringify(opts)).not.toContain(EXEMPT);
+    expect(mockLogWarn).toHaveBeenCalledTimes(1);
+    expect(JSON.stringify(mockLogWarn.mock.calls[0])).not.toContain(EXEMPT);
   });
 
-  it("pause off: allowed with no exemption event", async () => {
-    mockIsPaused.mockResolvedValue(false);
-    expect(await newAgentSessionsRefused({ userId: EXEMPT })).toBe(false);
-    expect(mockInfoSilentFallback).not.toHaveBeenCalled();
+  it("exemptionConfigured() is silent when env is unset or empty", () => {
+    delete process.env.QUIET_WINDOW_EXEMPT_USER_ID;
+    expect(exemptionConfigured()).toBe(false);
+    process.env.QUIET_WINDOW_EXEMPT_USER_ID = "";
+    expect(exemptionConfigured()).toBe(false);
+    expect(mockWarnSilentFallback).not.toHaveBeenCalled();
+    expect(mockLogWarn).not.toHaveBeenCalled();
   });
 
-  it("an observe read by the exempt id passes without emitting an event", async () => {
-    expect(await newAgentSessionsRefused({ observe: true, userId: EXEMPT })).toBe(false);
-    expect(mockInfoSilentFallback).not.toHaveBeenCalled();
-  });
-
-  it("an exempt pass is not a refusal: refused_since_last stays 0 while a real refusal counts", async () => {
-    await newAgentSessionsRefused({ userId: EXEMPT });
+  it("the reporter ALWAYS publishes exemptConfigured=false even when QUIET_WINDOW_EXEMPT_USER_ID is set", async () => {
     vi.useFakeTimers();
     try {
-      const timer = startQuietWindowReporter({ readCounts: () => ({ ccQueries: 0, legacySessions: 0 }) });
-      await vi.advanceTimersByTimeAsync(0);
-      expect(mockLogWarn.mock.calls.at(-1)?.[1]).toMatch(/new_sessions_paused=1 refused_since_last=0$/);
-      await newAgentSessionsRefused({ userId: OTHER });
-      await vi.advanceTimersByTimeAsync(60_000);
-      expect(mockLogWarn.mock.calls.at(-1)?.[1]).toMatch(/new_sessions_paused=1 refused_since_last=1$/);
-      clearInterval(timer);
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  it("an allowed call (pause off) is never counted as a refusal", async () => {
-    mockIsPaused.mockResolvedValue(false);
-    await newAgentSessionsRefused({ userId: OTHER });
-    await newAgentSessionsRefused();
-    vi.useFakeTimers();
-    try {
-      const timer = startQuietWindowReporter({ readCounts: () => ({ ccQueries: 0, legacySessions: 0 }) });
-      await vi.advanceTimersByTimeAsync(0);
-      expect(mockLogWarn.mock.calls.at(-1)?.[1]).toMatch(/new_sessions_paused=0 refused_since_last=0$/);
-      clearInterval(timer);
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  it("the reporter publishes exemptConfigured=true (a boolean, never the id) when the variable holds a well-formed id", async () => {
-    vi.useFakeTimers();
-    try {
-      const timer = startQuietWindowReporter({ readCounts: () => ({ ccQueries: 0, legacySessions: 0 }) });
+      const timer = startQuietWindowReporter({
+        readCounts: () => ({ ccQueries: 0, legacySessions: 0 }),
+      });
       await vi.advanceTimersByTimeAsync(0);
       const payload = mockLogWarn.mock.calls.at(-1)?.[0] as Record<string, unknown>;
-      expect(payload.exemptConfigured).toBe(true);
+      expect(payload.exemptConfigured).toBe(false);
       expect(JSON.stringify(mockLogWarn.mock.calls.at(-1))).not.toContain(EXEMPT);
       clearInterval(timer);
     } finally {
       vi.useRealTimers();
     }
-  });
-
-  it("a throwing flag read still fails OPEN for everyone (unchanged) and mirrors once", async () => {
-    mockIsPaused.mockRejectedValue(new Error("flagsmith exploded"));
-    expect(await newAgentSessionsRefused({ userId: OTHER })).toBe(false);
-    expect(mockWarnSilentFallback).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -258,43 +209,60 @@ describe("QUIET_WINDOW_MESSAGE", () => {
   });
 });
 
-describe("formatLiveSessionsLine (counts only)", () => {
-  it("renders fixed key=value integers and the paused bit, nothing else", () => {
-    const line = formatLiveSessionsLine(
-      { ccQueries: 2, legacySessions: 1 },
-      false,
-    );
-    expect(line).toBe(
+describe("formatLiveSessionsLine (counts only, fail-closed unknown)", () => {
+  it("renders fixed key=value integers and the paused bit for authoritative valid inputs", () => {
+    expect(formatLiveSessionsLine({ ccQueries: 2, legacySessions: 1 }, AUTH_OFF)).toBe(
       "agent_sessions_live=3 cc_queries=2 legacy_sessions=1 starting=0 new_sessions_paused=0 refused_since_last=0",
     );
-  });
-
-  it("paused=true renders new_sessions_paused=1", () => {
-    expect(
-      formatLiveSessionsLine({ ccQueries: 0, legacySessions: 0 }, true),
-    ).toBe(
+    expect(formatLiveSessionsLine({ ccQueries: 0, legacySessions: 0 }, AUTH_ON)).toBe(
+      "agent_sessions_live=0 cc_queries=0 legacy_sessions=0 starting=0 new_sessions_paused=1 refused_since_last=0",
+    );
+    // Boolean shorthand stays compatible with authoritative readings.
+    expect(formatLiveSessionsLine({ ccQueries: 0, legacySessions: 0 }, true)).toBe(
       "agent_sessions_live=0 cc_queries=0 legacy_sessions=0 starting=0 new_sessions_paused=1 refused_since_last=0",
     );
   });
 
-  it("coerces a non-finite or negative reading to 0, never prints NaN or a sign", () => {
+  it("renders literal unknown (never 0) for NaN, negative, Infinity, non-integer, or non-number counts", () => {
     const line = formatLiveSessionsLine(
       { ccQueries: Number.NaN, legacySessions: -4 },
-      false,
+      AUTH_OFF,
     );
     expect(line).toBe(
-      "agent_sessions_live=0 cc_queries=0 legacy_sessions=0 starting=0 new_sessions_paused=0 refused_since_last=0",
+      "agent_sessions_live=unknown cc_queries=unknown legacy_sessions=unknown starting=0 new_sessions_paused=0 refused_since_last=0",
+    );
+    expect(
+      formatLiveSessionsLine({ ccQueries: 1.5, legacySessions: Number.POSITIVE_INFINITY }, AUTH_ON),
+    ).toBe(
+      "agent_sessions_live=unknown cc_queries=unknown legacy_sessions=unknown starting=0 new_sessions_paused=1 refused_since_last=0",
     );
   });
 
-  it("matches the closed grammar for any input (no ids, no free text)", () => {
+  it("renders unknown for null counts (thrown readCounts) and unknown flag reads", () => {
+    expect(
+      formatLiveSessionsLine(null, { status: "unknown", reason: "fallback" }),
+    ).toBe(
+      "agent_sessions_live=unknown cc_queries=unknown legacy_sessions=unknown starting=unknown new_sessions_paused=unknown refused_since_last=unknown",
+    );
+    expect(
+      formatLiveSessionsLine(
+        { ccQueries: 0, legacySessions: 0, startingSessions: 1, refusedSinceLast: 2 },
+        { status: "unknown", reason: "stale" },
+      ),
+    ).toBe(
+      "agent_sessions_live=1 cc_queries=0 legacy_sessions=0 starting=1 new_sessions_paused=unknown refused_since_last=2",
+    );
+  });
+
+  it("caps valid large integers cleanly without scientific notation", () => {
     const line = formatLiveSessionsLine(
-      { ccQueries: 12, legacySessions: 7 },
-      true,
+      { ccQueries: 5e9, legacySessions: 1, startingSessions: 0, refusedSinceLast: 5e9 },
+      AUTH_OFF,
     );
-    expect(line).toMatch(
-      /^agent_sessions_live=\d+ cc_queries=\d+ legacy_sessions=\d+ starting=\d+ new_sessions_paused=[01] refused_since_last=\d+$/,
+    expect(line).toBe(
+      "agent_sessions_live=1000000001 cc_queries=1000000000 legacy_sessions=1 starting=0 new_sessions_paused=0 refused_since_last=1000000000",
     );
+    expect(line).not.toMatch(/e\+|Infinity|NaN/);
   });
 });
 
@@ -308,8 +276,8 @@ describe("startQuietWindowReporter", () => {
     vi.useRealTimers();
   });
 
-  it("emits once at start and then on every interval, with the paused bit from the same resolution path as the gate", async () => {
-    mockIsPaused.mockResolvedValue(true);
+  it("emits once at start and then on every interval with authoritative flag state", async () => {
+    mockReadPausedDetailed.mockResolvedValue(AUTH_ON);
     const readCounts = vi.fn(() => ({ ccQueries: 1, legacySessions: 0 }));
     const timer = startQuietWindowReporter({ readCounts, intervalMs: 1000 });
 
@@ -324,62 +292,81 @@ describe("startQuietWindowReporter", () => {
     clearInterval(timer);
   });
 
-  it("the structured payload carries counts only (no user id, conversation id or content keys)", async () => {
-    mockIsPaused.mockResolvedValue(false);
-    const timer = startQuietWindowReporter({
-      readCounts: () => ({ ccQueries: 4, legacySessions: 5 }),
-      intervalMs: 1000,
-    });
-    await vi.advanceTimersByTimeAsync(0);
-    const payload = mockLogWarn.mock.calls[0][0] as Record<string, unknown>;
-    expect(Object.keys(payload).sort()).toEqual([
-      "agentSessionsLive",
-      "ccQueries",
-      "exemptConfigured",
-      "legacySessions",
-      "newSessionsPaused",
-      "refusedSinceLast",
-      "startingSessions",
-    ]);
-    for (const v of Object.values(payload)) {
-      expect(["number", "boolean"]).toContain(typeof v);
-    }
-    clearInterval(timer);
-  });
-
-  it("a throwing counts source never takes the process down and is mirrored", async () => {
-    mockIsPaused.mockResolvedValue(false);
+  it("a throwing counts source STILL emits a WARN unknown line (never silently skips emitOnce) and mirrors", async () => {
+    mockReadPausedDetailed.mockResolvedValue(AUTH_OFF);
     const timer = startQuietWindowReporter({
       readCounts: () => {
         throw new Error("registry boom");
       },
       intervalMs: 1000,
     });
-    await expect(vi.advanceTimersByTimeAsync(1000)).resolves.not.toThrow();
-    expect(mockWarnSilentFallback).toHaveBeenCalled();
-    expect(mockLogWarn).not.toHaveBeenCalled();
+    await expect(vi.advanceTimersByTimeAsync(0)).resolves.not.toThrow();
+    expect(mockWarnSilentFallback).toHaveBeenCalledTimes(1);
+    expect(mockLogWarn).toHaveBeenCalledTimes(1);
+    expect(mockLogWarn.mock.calls[0][1]).toBe(
+      "agent_sessions_live=unknown cc_queries=unknown legacy_sessions=unknown starting=0 new_sessions_paused=0 refused_since_last=0",
+    );
+    expect(mockLogWarn.mock.calls[0][0]).toMatchObject({
+      agentSessionsLive: null,
+      ccQueries: null,
+      legacySessions: null,
+      startingSessions: 0,
+      newSessionsPaused: false,
+      refusedSinceLast: 0,
+      exemptConfigured: false,
+      countsStatus: "error",
+      flagStatus: "authoritative",
+    });
     clearInterval(timer);
   });
 
-  it("a throwing flag read in the reporter still emits the counts with paused=0", async () => {
-    mockIsPaused.mockRejectedValue(new Error("flagsmith down"));
+  it("an unknown or throwing flag read in the reporter emits new_sessions_paused=unknown at WARN", async () => {
+    mockReadPausedDetailed.mockRejectedValue(new Error("flagsmith down"));
     const timer = startQuietWindowReporter({
       readCounts: () => ({ ccQueries: 0, legacySessions: 0 }),
       intervalMs: 1000,
     });
     await vi.advanceTimersByTimeAsync(0);
     expect(mockLogWarn).toHaveBeenCalledTimes(1);
-    expect(mockLogWarn.mock.calls[0][1]).toContain("new_sessions_paused=0");
+    expect(mockLogWarn.mock.calls[0][1]).toBe(
+      "agent_sessions_live=0 cc_queries=0 legacy_sessions=0 starting=0 new_sessions_paused=unknown refused_since_last=0",
+    );
+    expect(mockLogWarn.mock.calls[0][0]).toMatchObject({
+      newSessionsPaused: null,
+      flagStatus: "unknown",
+      flagReason: "error",
+      countsStatus: "ok",
+    });
+    clearInterval(timer);
+  });
+
+  it("invalid counts emit countsStatus=invalid and null numeric fields (never 0)", async () => {
+    mockReadPausedDetailed.mockResolvedValue(AUTH_ON);
+    const timer = startQuietWindowReporter({
+      readCounts: () => ({ ccQueries: Number.NaN, legacySessions: 1 }),
+      intervalMs: 1000,
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(mockLogWarn).toHaveBeenCalledTimes(1);
+    expect(mockLogWarn.mock.calls[0][1]).toBe(
+      "agent_sessions_live=unknown cc_queries=unknown legacy_sessions=1 starting=0 new_sessions_paused=1 refused_since_last=0",
+    );
+    expect(mockLogWarn.mock.calls[0][0]).toMatchObject({
+      agentSessionsLive: null,
+      ccQueries: null,
+      legacySessions: 1,
+      countsStatus: "invalid",
+      flagStatus: "authoritative",
+    });
     clearInterval(timer);
   });
 
   it("the interval is unref'd so it cannot block shutdown", () => {
-    mockIsPaused.mockResolvedValue(false);
+    mockReadPausedDetailed.mockResolvedValue(AUTH_OFF);
     const timer = startQuietWindowReporter({
       readCounts: () => ({ ccQueries: 0, legacySessions: 0 }),
       intervalMs: 1000,
     });
-    // fake timers return a Timeout-like object; hasRef() false after unref().
     expect((timer as unknown as { hasRef: () => boolean }).hasRef()).toBe(false);
     clearInterval(timer);
   });
@@ -408,20 +395,22 @@ describe("in-flight starts and refusal counts (review P2)", () => {
   });
 
   it("a start that passed the gate but has not registered keeps agent_sessions_live above 0 in the emitted line", async () => {
-    mockIsPaused.mockResolvedValue(true);
+    mockReadPausedDetailed.mockResolvedValue(AUTH_ON);
     const release = trackSessionStart();
     const timer = startQuietWindowReporter({
       readCounts: () => ({ ccQueries: 0, legacySessions: 0 }),
       intervalMs: 1000,
     });
     await vi.advanceTimersByTimeAsync(0);
-    expect(String(mockLogWarn.mock.calls[0][1])).toMatch(/^agent_sessions_live=[1-9]\d* cc_queries=0 legacy_sessions=0 starting=[1-9]\d* /);
+    expect(String(mockLogWarn.mock.calls[0][1])).toMatch(
+      /^agent_sessions_live=[1-9]\d* cc_queries=0 legacy_sessions=0 starting=[1-9]\d* /,
+    );
     release();
     clearInterval(timer);
   });
 
   it("refused_since_last counts real refusals, resets on each emit, and the reporter's own read is not a refusal", async () => {
-    mockIsPaused.mockResolvedValue(true);
+    mockReadPausedDetailed.mockResolvedValue(AUTH_ON);
     await newAgentSessionsRefused();
     await newAgentSessionsRefused();
     const timer = startQuietWindowReporter({
@@ -436,7 +425,7 @@ describe("in-flight starts and refusal counts (review P2)", () => {
   });
 });
 
-describe("payload values and line grammar (review P2)", () => {
+describe("payload values and line grammar", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     __resetQuietWindowCountersForTests();
@@ -447,7 +436,7 @@ describe("payload values and line grammar (review P2)", () => {
   });
 
   it("the structured payload carries the SAME values as the message line (sum, paused bit, starting)", async () => {
-    mockIsPaused.mockResolvedValue(true);
+    mockReadPausedDetailed.mockResolvedValue(AUTH_ON);
     const release = trackSessionStart();
     const timer = startQuietWindowReporter({
       readCounts: () => ({ ccQueries: 2, legacySessions: 1 }),
@@ -462,6 +451,8 @@ describe("payload values and line grammar (review P2)", () => {
       newSessionsPaused: true,
       refusedSinceLast: 0,
       exemptConfigured: false,
+      countsStatus: "ok",
+      flagStatus: "authoritative",
     });
     expect(mockLogWarn.mock.calls[0][1]).toBe(
       "agent_sessions_live=4 cc_queries=2 legacy_sessions=1 starting=1 new_sessions_paused=1 refused_since_last=0",
@@ -470,10 +461,19 @@ describe("payload values and line grammar (review P2)", () => {
     clearInterval(timer);
   });
 
-  it("every hostile numeric reading renders as a plain non-negative integer (grammar table)", () => {
-    const grammar =
-      /^agent_sessions_live=\d+ cc_queries=\d+ legacy_sessions=\d+ starting=\d+ new_sessions_paused=[01] refused_since_last=\d+$/;
-    const hostile: unknown[] = [1.5, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, Number.MAX_SAFE_INTEGER + 2, "7", null, undefined, -0, 1e21];
+  it("hostile numeric readings render as literal unknown (never NaN, Infinity, sign, or silent 0)", () => {
+    const unknownGrammar =
+      /^agent_sessions_live=(?:\d+|unknown) cc_queries=(?:\d+|unknown) legacy_sessions=(?:\d+|unknown) starting=(?:\d+|unknown) new_sessions_paused=(?:[01]|unknown) refused_since_last=(?:\d+|unknown)$/;
+    const hostile: unknown[] = [
+      1.5,
+      Number.POSITIVE_INFINITY,
+      Number.NEGATIVE_INFINITY,
+      Number.NaN,
+      -3,
+      "7",
+      null,
+      undefined,
+    ];
     for (const v of hostile) {
       const line = formatLiveSessionsLine(
         {
@@ -482,11 +482,76 @@ describe("payload values and line grammar (review P2)", () => {
           startingSessions: v as number,
           refusedSinceLast: v as number,
         },
-        false,
+        AUTH_OFF,
       );
-      expect(line, `input ${String(v)}`).toMatch(grammar);
-      expect(line).not.toMatch(/Infinity|NaN|\.|e\+|-/);
+      expect(line, `input ${String(v)}`).toMatch(unknownGrammar);
+      expect(line, `input ${String(v)}`).toContain("agent_sessions_live=unknown");
+      expect(line).not.toMatch(/Infinity|NaN|\.|e\+/);
     }
   });
 });
 
+describe("startQuietWindowReporter — optional worktree_lease_census tick (Vehicle #3, Ref #14081)", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    __resetQuietWindowCountersForTests();
+    vi.useFakeTimers();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  const BOOT = {
+    source: "web-host-key" as const,
+    line: "host_identity source=web-host-key boot_id=aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee server_id=123931471",
+    reportFallback: false,
+    bootId: "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+    numericServerId: "123931471",
+  };
+
+  it("emits worktree_lease_census at WARN after agent_sessions_live when readLeaseCensus + hostBootReport are wired", async () => {
+    mockReadPausedDetailed.mockResolvedValue(AUTH_ON);
+    const readLeaseCensus = vi.fn().mockResolvedValue({
+      status: "ok",
+      counts: {
+        web1: 1,
+        web2: 0,
+        otherRoster: 0,
+        fallbackHetzner: 0,
+        fallbackMachine: 0,
+        unrecognized: 0,
+        liveTotal: 1,
+      },
+    });
+    const timer = startQuietWindowReporter({
+      readCounts: () => ({ ccQueries: 0, legacySessions: 0 }),
+      readLeaseCensus,
+      hostBootReport: BOOT,
+      intervalMs: 1000,
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(mockLogWarn).toHaveBeenCalledTimes(2);
+    expect(String(mockLogWarn.mock.calls[0][1])).toMatch(/^agent_sessions_live=0 /);
+    expect(String(mockLogWarn.mock.calls[1][1])).toBe(
+      "worktree_lease_census status=ok web1=1 web2=0 other_roster=0 fallback_hetzner=0 fallback_machine=0 unrecognized=0 live_total=1 host_source=web-host-key boot_id=aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee server_id=123931471",
+    );
+    clearInterval(timer);
+  });
+
+  it("a throwing readLeaseCensus emits status=unknown at WARN and NEVER suppresses agent_sessions_live", async () => {
+    mockReadPausedDetailed.mockResolvedValue(AUTH_OFF);
+    const readLeaseCensus = vi.fn().mockRejectedValue(new Error("lease db down"));
+    const timer = startQuietWindowReporter({
+      readCounts: () => ({ ccQueries: 1, legacySessions: 0 }),
+      readLeaseCensus,
+      hostBootReport: BOOT,
+      intervalMs: 1000,
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(mockLogWarn).toHaveBeenCalledTimes(2);
+    expect(String(mockLogWarn.mock.calls[0][1])).toMatch(/^agent_sessions_live=1 /);
+    expect(String(mockLogWarn.mock.calls[1][1])).toMatch(/^worktree_lease_census status=unknown reason=db-error /);
+    expect(mockWarnSilentFallback).toHaveBeenCalled();
+    clearInterval(timer);
+  });
+});

@@ -77,9 +77,13 @@ vi.mock("@/server/logger", () => ({
   createChildLogger: () => ({ warn: vi.fn(), error: vi.fn(), info: vi.fn() }),
 }));
 
-vi.mock("@/server/observability", () => ({
-  reportSilentFallback: mockReportSilentFallback,
-}));
+vi.mock("@/server/observability", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/server/observability")>();
+  return {
+    ...actual,
+    reportSilentFallback: mockReportSilentFallback,
+  };
+});
 
 vi.mock("@/server/github/customer-bindings", () => ({
   assertCustomerInstallationBound: mockAssertCustomerInstallationBound,

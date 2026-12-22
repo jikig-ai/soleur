@@ -40,14 +40,24 @@ interface SupabaseLike {
  * Where an inbound session is served:
  *   - `local` — this host owns the user's lease (or the session is cold and this
  *     host will acquire it on write, becoming owner);
- *   - `proxy` — a PEER host owns it; dial `ownerAddress` over one-way TLS;
+ *   - `proxy` — a PEER host owns it and this host's own private IP is verified
+ *     distinct from `ownerAddress`; dial `ownerAddress` over one-way TLS;
  *   - `owner-unresolved` — a peer owns it but its address is not in the roster
- *     (misconfig / a host not yet enrolled) — fail-loud, do not guess.
+ *     (or maps to this host's own IP) — fail-loud, do not guess;
+ *   - `routing-unavailable` — lease holder read errored (`lease-read-error`) or
+ *     this host's private IP is unset/invalid on a peer-proxy path
+ *     (`host-ip-unresolved`) — fail-closed (Vehicle #3, Ref #14081, CTO Fork T3).
  */
 export type SessionRouteDecision =
-  | { decision: "local"; reason: "owner" | "cold" }
-  | { decision: "proxy"; ownerHostId: string; ownerAddress: string }
-  | { decision: "owner-unresolved"; ownerHostId: string };
+  | { readonly decision: "local"; readonly reason: "owner" | "cold" }
+  | { readonly decision: "proxy"; readonly ownerHostId: string; readonly ownerAddress: string }
+  | { readonly decision: "owner-unresolved"; readonly ownerHostId: string }
+  | { readonly decision: "routing-unavailable"; readonly reason: "lease-read-error" }
+  | {
+      readonly decision: "routing-unavailable";
+      readonly reason: "host-ip-unresolved";
+      readonly ownerHostId: string;
+    };
 
 /** Resolve an owning `host_id` to its private-net address, or `null` when the
  *  host is not in the roster. */
@@ -58,8 +68,8 @@ export function resolveHostAddress(hostId: string): string | null {
 /**
  * Decide where the session for `(workspaceId, userId)` is served, from the LIVE
  * per-user worktree lease holder. Read-only (no acquire) so the router never
- * steals the lease. Deterministic per `(workspaceId, userId)` given a stable
- * holder → sticky, so control ops resolve on the owning host without forwarding.
+ * steals the lease. Fail-closed on DB/malformed lease reads and on null private
+ * IP in the peer-proxy path (CTO Fork T3).
  */
 export async function resolveSessionRoute(params: {
   workspaceId: string;
@@ -68,17 +78,27 @@ export async function resolveSessionRoute(params: {
 }): Promise<SessionRouteDecision> {
   const { workspaceId, userId, myHostId } = params;
   const worktreeId = resolveWorktreeId(userId);
-  const holder = await readWorktreeLeaseHolder(workspaceId, worktreeId);
+  const holderRead = await readWorktreeLeaseHolder(workspaceId, worktreeId);
 
-  // Cold: no live owner → serve here; the write path acquires the lease and this
-  // host becomes the owner (fence-safe: acquireWorktreeLease is fail-closed if a
-  // peer actually holds it live).
-  if (!holder) return { decision: "local", reason: "cold" };
+  switch (holderRead.status) {
+    case "error":
+      return { decision: "routing-unavailable", reason: "lease-read-error" };
+    case "cold":
+      return { decision: "local", reason: "cold" };
+    case "live":
+      break;
+    default: {
+      const _exhaustive: never = holderRead;
+      return _exhaustive;
+    }
+  }
 
-  // We own it → serve locally.
+  const { holder } = holderRead;
+
+  // We own it -> serve locally.
   if (holder.hostId === myHostId) return { decision: "local", reason: "owner" };
 
-  // A peer owns it → proxy to its private address if the roster resolves it.
+  // A peer owns it -> proxy to its private address if the roster resolves it.
   const ownerAddress = resolveHostAddress(holder.hostId);
   if (!ownerAddress) {
     reportSilentFallback(
@@ -94,19 +114,35 @@ export async function resolveSessionRoute(params: {
     );
     return { decision: "owner-unresolved", ownerHostId: holder.hostId };
   }
+
+  // Fail closed when this host cannot prove its own private IP before proxying to
+  // a peer (Vehicle #3, CTO Fork T3): without a known local IP we cannot prove we
+  // are not self-proxying to our own address under a stale lease id.
+  const myPrivateIp = readHostPrivateIp();
+  if (myPrivateIp === null) {
+    mirrorWithDebounce(
+      new Error(
+        `session-router: SOLEUR_HOST_PRIVATE_IP is unresolved while routing peer lease '${holder.hostId}' — ` +
+          `refusing to proxy without self-proxy guard (host-ip-unresolved)`,
+      ),
+      {
+        feature: "control_plane_route",
+        op: "resolveSessionRoute.host-ip-unresolved",
+        extra: { workspaceId, ownerHostId: holder.hostId, myHostId },
+      },
+      workspaceId,
+      "host-ip-unresolved",
+    );
+    return {
+      decision: "routing-unavailable",
+      reason: "host-ip-unresolved",
+      ownerHostId: holder.hostId,
+    };
+  }
+
   // The roster maps the owner to OUR OWN address: this host is the owner under an
-  // id it no longer resolves to (#12910: a fallback off its verified key while a
-  // lease taken under that key outlived the old container's drain). Proxying would
-  // relay the socket to ourselves and read as a healthy route; say what it is.
-  // This guard applies only WHEN THIS HOST KNOWS ITS PRIVATE IP: with a null IP
-  // (unset / empty / `0.0.0.0`) it never matches and a self-owned lease still
-  // routes as `proxy` (pinned in session-router.test.ts, CTO ruling Q2). That
-  // null-IP prod case is covered upstream instead: ci-deploy.sh refuses to
-  // canary a host whose key is `key_unverifiable`, and the boot fallback Sentry
-  // report (`resolveHostId.key-fallback`, server/index.ts) fires on the fallback.
-  // Debounced per workspace (MIRROR_DEBOUNCE_MS): every reconnect and control op
-  // of an affected session lands here, and the boot fallback event is the signal.
-  if (ownerAddress === readHostPrivateIp()) {
+  // id it no longer resolves to (#12910). Proxying would relay to ourselves.
+  if (ownerAddress === myPrivateIp) {
     mirrorWithDebounce(
       new Error(
         `session-router: owning host '${holder.hostId}' maps to this host's own address — ` +

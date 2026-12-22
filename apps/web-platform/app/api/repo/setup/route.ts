@@ -43,6 +43,7 @@ import { triggerHeadlessSync } from "@/server/auto-sync-trigger";
 import { evaluateRepoConnect } from "@/server/repo-connect-guard";
 import { boundedAuthGetUser } from "@/server/request-auth";
 import { quietWindowRefusal } from "@/server/quiet-window-http";
+import { trackSessionStart } from "@/server/quiet-window";
 
 /**
  * POST /api/repo/setup
@@ -67,9 +68,13 @@ export async function POST(request: Request) {
     return repoBindRateLimitResponse();
   }
 
-  // #8211 quiet-window (CTO ruling): connecting a repo clones a working tree onto the web host, so
-  // it is a NEW-session-class write and is refused while the kill-switch is on. After auth and BEFORE
-  // any resolution, lock flip or clone: a refusal leaves repo_status and the filesystem untouched.
+  // #8211 / Vehicle #3 quiet-window (CTO Fork T5): register in-flight start BEFORE
+  // the gate so a clone racing a freeze flip keeps `agent_sessions_live >= 1` until
+  // either an early return/throw (`finally`) OR the unawaited background clone +
+  // `triggerHeadlessSync` settles (`.finally()`).
+  const releaseStart = trackSessionStart();
+  let handedOffToBackground = false;
+  try {
   const quietWindow = await quietWindowRefusal("repo-setup", user.id);
   if (quietWindow) return quietWindow;
 
@@ -516,7 +521,14 @@ export async function POST(request: Request) {
         repo_status: "error",
         repo_error: payload,
       });
+    })
+    .finally(() => {
+      releaseStart();
     });
+  handedOffToBackground = true;
 
   return NextResponse.json({ status: "cloning" });
+  } finally {
+    if (!handedOffToBackground) releaseStart();
+  }
 }

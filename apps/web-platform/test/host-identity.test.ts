@@ -6,9 +6,12 @@ import {
   hostIdentityBootReport,
   HOST_KEY_RE,
   isProdHostRun,
+  readKernelBootId,
+  parseNumericServerId,
 } from "@/server/host-identity";
 import verifyCases from "./fixtures/host-key-verify-cases.json";
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 beforeEach(() => {
@@ -188,30 +191,35 @@ describe("describeHostIdentity (#12910, verified var.web_hosts key)", () => {
   });
 });
 
-describe("hostIdentityBootReport (#12910 boot line + Sentry condition)", () => {
+describe("hostIdentityBootReport (#12910 + Vehicle #3 boot_id/server_id join)", () => {
   const ROSTER = JSON.stringify({ "web-2": "10.0.1.11" });
+  const BOOT_UUID = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
   const PROD = {
     NODE_ENV: "production",
     SOLEUR_HOST_ID: "hetzner-176328334",
     SOLEUR_HOST_ROSTER: ROSTER,
     SOLEUR_PROXY_BIND: "0.0.0.0",
   };
-  const report = (over: Record<string, string | undefined>) =>
-    hostIdentityBootReport({ ...PROD, ...over } as NodeJS.ProcessEnv);
+  const report = (over: Record<string, string | undefined>, bootId: string | null = BOOT_UUID) =>
+    hostIdentityBootReport({ ...PROD, ...over } as NodeJS.ProcessEnv, { bootId });
 
-  it("a verified prod host logs web-host-key and does not report", () => {
+  it("a verified prod host logs web-host-key with boot_id + numeric server_id and does not report", () => {
     expect(report({ SOLEUR_HOST_KEY: "web-2", SOLEUR_HOST_PRIVATE_IP: "10.0.1.11" })).toEqual({
       source: "web-host-key",
-      line: "host_identity source=web-host-key",
+      line: `host_identity source=web-host-key boot_id=${BOOT_UUID} server_id=176328334`,
       reportFallback: false,
+      bootId: BOOT_UUID,
+      numericServerId: "176328334",
     });
   });
 
   it("a prod host with an EMPTY private IP (late NIC) still reports", () => {
     expect(report({ SOLEUR_HOST_KEY: "web-2", SOLEUR_HOST_PRIVATE_IP: "" })).toEqual({
       source: "key-unverified",
-      line: "host_identity source=key-unverified",
+      line: `host_identity source=key-unverified boot_id=${BOOT_UUID} server_id=176328334`,
       reportFallback: true,
+      bootId: BOOT_UUID,
+      numericServerId: "176328334",
     });
   });
 
@@ -221,24 +229,65 @@ describe("hostIdentityBootReport (#12910 boot line + Sentry condition)", () => {
     ).toBe(false);
   });
 
-  it("the first-boot container (no proxy bind, no ids) logs unresolved with the key reason and does not report", () => {
+  it("the first-boot container (no proxy bind, no ids) logs unresolved with unknown boot_id/server_id and does not report", () => {
     expect(
-      report({ SOLEUR_PROXY_BIND: undefined, SOLEUR_HOST_ID: undefined, SOLEUR_HOST_PRIVATE_IP: "10.0.1.11" }),
+      report(
+        { SOLEUR_PROXY_BIND: undefined, SOLEUR_HOST_ID: undefined, SOLEUR_HOST_PRIVATE_IP: "10.0.1.11" },
+        null,
+      ),
     ).toEqual({
       source: "unresolved",
-      line: "host_identity source=unresolved key=key-absent",
+      line: "host_identity source=unresolved key=key-absent boot_id=unknown server_id=unknown",
       reportFallback: false,
+      bootId: null,
+      numericServerId: null,
     });
   });
 
   it("a PROD container (proxy bind 0.0.0.0) with no verified key and no SOLEUR_HOST_ID reports unresolved", () => {
     expect(
       report({ SOLEUR_HOST_ID: undefined, SOLEUR_HOST_KEY: undefined, SOLEUR_HOST_PRIVATE_IP: "10.0.1.11" }),
-    ).toMatchObject({ source: "unresolved", reportFallback: true });
+    ).toMatchObject({ source: "unresolved", reportFallback: true, numericServerId: null });
   });
 
   it("outside production nothing reports", () => {
     expect(report({ NODE_ENV: "development", SOLEUR_HOST_KEY: "" }).reportFallback).toBe(false);
+  });
+
+  it("0-arg hostIdentityBootReport() works cleanly and emits closed-grammar tokens", () => {
+    const r = hostIdentityBootReport();
+    expect(r.line).toMatch(
+      /^host_identity source=[a-z-]+(?: key=[a-z-]+)? boot_id=(?:[0-9a-f-]{36}|unknown) server_id=(?:[0-9]+|unknown)$/,
+    );
+  });
+});
+
+describe("readKernelBootId & parseNumericServerId (Vehicle #3, Ref #14081)", () => {
+  it("readKernelBootId reads and lowercases a valid UUID file and returns null on missing or malformed content", () => {
+    const dir = mkdtempSync(join(tmpdir(), "boot-id-test-"));
+    try {
+      const validFile = join(dir, "valid");
+      writeFileSync(validFile, "AAAAAAAA-BBBB-4CCC-8DDD-EEEEEEEEEEEE\n");
+      expect(readKernelBootId(validFile)).toBe("aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee");
+
+      const invalidFile = join(dir, "invalid");
+      writeFileSync(invalidFile, "not-a-uuid\n");
+      expect(readKernelBootId(invalidFile)).toBeNull();
+
+      expect(readKernelBootId(join(dir, "does-not-exist"))).toBeNull();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("parseNumericServerId parses hetzner-<digits> and bare <digits>, rejecting machine-<hex>, keys, and garbage", () => {
+    expect(parseNumericServerId("hetzner-123931471")).toBe("123931471");
+    expect(parseNumericServerId("  hetzner-181190882  ")).toBe("181190882");
+    expect(parseNumericServerId("123931471")).toBe("123931471");
+    expect(parseNumericServerId("machine-0123456789ab")).toBeNull();
+    expect(parseNumericServerId("web-1")).toBeNull();
+    expect(parseNumericServerId("")).toBeNull();
+    expect(parseNumericServerId(undefined)).toBeNull();
   });
 });
 

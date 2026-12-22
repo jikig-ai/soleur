@@ -1,6 +1,7 @@
 import { createServiceClient } from "@/lib/supabase/service";
-import { reportSilentFallback } from "./observability";
-import { assertHostIdNotUserId } from "./host-identity";
+import { reportSilentFallback, warnSilentFallback } from "./observability";
+import { assertHostIdNotUserId, type HostIdentityBootReport } from "./host-identity";
+import { loadHostRoster } from "./host-roster";
 
 /**
  * Thin RPC client over the migration-116 worktree-write-lease functions
@@ -92,52 +93,90 @@ export interface WorktreeLeaseHolder {
   heartbeatAt: string;
 }
 
+/** Discriminated result of a read-only worktree lease holder lookup (Vehicle #3, Ref #14081). */
+export type WorktreeLeaseHolderReadResult =
+  | { readonly status: "live"; readonly holder: WorktreeLeaseHolder }
+  | { readonly status: "cold" }
+  | { readonly status: "error"; readonly reason: "db-error" | "malformed-row" };
+
 /**
- * Read the CURRENT LIVE holder of the `(workspaceId, worktreeId)` lease, or
- * `null` when there is none — the row is absent (cold session) OR its heartbeat
- * is older than {@link LEASE_LIVENESS_WINDOW_MS} (a tombstoned/expired lease the
- * next acquire will reclaim). READ-ONLY: no acquire side effect, so the router
- * can decide local-serve vs proxy-to-owner without stealing the lease. Uses the
- * service client (the lease table is operational state; this bypasses RLS to read
- * any tenant's row for routing — never returns tenant CONTENT, only a host id +
- * gen).
+ * Read the CURRENT LIVE holder of the `(workspaceId, worktreeId)` lease.
  *
- * Fail-QUIET to `null` on a DB read error (mirrored to Sentry): the placing host
- * then treats the session as cold and acquires — and `acquireWorktreeLease` is
- * itself fail-CLOSED (returns null if another host truly holds it live), with the
- * git-data fence as the ultimate write guard. So a routing read-error degrades to
- * honest-reconnect affinity loss, never a cross-tenant write.
+ * Returns a 3-way discriminated result (`live` | `cold` | `error`):
+ *   - `live`: row present with valid fields and heartbeat within {@link LEASE_LIVENESS_WINDOW_MS};
+ *   - `cold`: row absent OR tombstoned/expired (valid heartbeat older than liveness window);
+ *   - `error`: DB error, thrown exception (`db-error`), or malformed `host_id` /
+ *     `heartbeat_at` / `lease_generation` (`malformed-row`) — mirrored to Sentry so
+ *     the session router fails closed (`routing-unavailable`) instead of treating a
+ *     read fault as a cold local session (CTO Fork T3).
  */
 export async function readWorktreeLeaseHolder(
   workspaceId: string,
   worktreeId: string,
-): Promise<WorktreeLeaseHolder | null> {
-  const { data, error } = await supabase
-    .from("worktree_write_lease")
-    .select("host_id, lease_generation, heartbeat_at")
-    .eq("workspace_id", workspaceId)
-    .eq("worktree_id", worktreeId)
-    .maybeSingle();
+): Promise<WorktreeLeaseHolderReadResult> {
+  let data: unknown;
+  let error: unknown;
+  try {
+    const res = await supabase
+      .from("worktree_write_lease")
+      .select("host_id, lease_generation, heartbeat_at")
+      .eq("workspace_id", workspaceId)
+      .eq("worktree_id", worktreeId)
+      .maybeSingle();
+    data = res.data;
+    error = res.error;
+  } catch (err) {
+    reportSilentFallback(err, {
+      feature: "worktree_lease",
+      op: "readWorktreeLeaseHolder",
+      extra: { workspaceId, worktreeId },
+    });
+    return { status: "error", reason: "db-error" };
+  }
   if (error) {
     reportSilentFallback(error, {
       feature: "worktree_lease",
       op: "readWorktreeLeaseHolder",
       extra: { workspaceId, worktreeId },
     });
-    return null;
+    return { status: "error", reason: "db-error" };
   }
-  const row = data as
-    | { host_id: string; lease_generation: number; heartbeat_at: string }
-    | null;
-  if (!row) return null;
-  const heartbeatMs = Date.parse(row.heartbeat_at);
-  if (Number.isNaN(heartbeatMs) || Date.now() - heartbeatMs > LEASE_LIVENESS_WINDOW_MS) {
-    return null; // tombstoned / expired — no live owner (cold → local acquire)
+  if (!data) return { status: "cold" };
+  const row = data as {
+    host_id?: unknown;
+    lease_generation?: unknown;
+    heartbeat_at?: unknown;
+  };
+  const hostId = typeof row.host_id === "string" ? row.host_id.trim() : "";
+  const heartbeatAt = typeof row.heartbeat_at === "string" ? row.heartbeat_at : "";
+  const heartbeatMs = heartbeatAt ? Date.parse(heartbeatAt) : Number.NaN;
+  const leaseGeneration = Number(row.lease_generation);
+  if (
+    !hostId ||
+    Number.isNaN(heartbeatMs) ||
+    !Number.isInteger(leaseGeneration) ||
+    leaseGeneration < 0
+  ) {
+    reportSilentFallback(
+      new Error("worktree_write_lease row failed field validation in readWorktreeLeaseHolder"),
+      {
+        feature: "worktree_lease",
+        op: "readWorktreeLeaseHolder.malformed-row",
+        extra: { workspaceId, worktreeId },
+      },
+    );
+    return { status: "error", reason: "malformed-row" };
+  }
+  if (Date.now() - heartbeatMs > LEASE_LIVENESS_WINDOW_MS) {
+    return { status: "cold" }; // tombstoned / expired — no live owner
   }
   return {
-    hostId: row.host_id,
-    leaseGeneration: Number(row.lease_generation),
-    heartbeatAt: row.heartbeat_at,
+    status: "live",
+    holder: {
+      hostId,
+      leaseGeneration,
+      heartbeatAt,
+    },
   };
 }
 
@@ -524,6 +563,159 @@ export async function acquireAndHoldWorktreeLease(
       unregisterHeldLease(heldToken);
     },
   };
+}
+
+/** Counts-only, PII-free lease census across verified web-host keys and fallback host IDs. */
+export interface WorktreeLeaseCensusCounts {
+  readonly web1: number;
+  readonly web2: number;
+  readonly otherRoster: number;
+  readonly fallbackHetzner: number;
+  readonly fallbackMachine: number;
+  readonly unrecognized: number;
+  readonly liveTotal: number;
+}
+
+/** Discriminated result of a fleet-wide live `worktree_write_lease` census (Vehicle #3, Ref #14081). */
+export type WorktreeLeaseCensusResult =
+  | { readonly status: "ok"; readonly counts: WorktreeLeaseCensusCounts }
+  | { readonly status: "unknown"; readonly reason: "db-error" | "malformed-row" };
+
+const FALLBACK_HETZNER_HOST_RE = /^hetzner-[0-9]+$/;
+const FALLBACK_MACHINE_HOST_RE = /^machine-[0-9a-f]+$/i;
+
+/**
+ * Census live `worktree_write_lease` rows across verified `SOLEUR_HOST_ROSTER`
+ * web-host keys (`"web-1"`, `"web-2"`, other roster keys) and fallback
+ * `SOLEUR_HOST_ID` values (`"hetzner-<id>"`, `"machine-<hex>"`), plus any
+ * `unrecognized` host IDs.
+ *
+ * PII-free by construction: selects ONLY `host_id, heartbeat_at` (never
+ * `workspace_id` or `worktree_id`) and returns integer counts only. Fails CLOSED
+ * to `{ status: "unknown", reason: "db-error" | "malformed-row" }` on any DB error,
+ * throw, or malformed row (never coerces errors to 0).
+ */
+export async function readWorktreeLeaseCensus(opts?: {
+  env?: NodeJS.ProcessEnv;
+  nowMs?: number;
+}): Promise<WorktreeLeaseCensusResult> {
+  const nowMs = opts?.nowMs ?? Date.now();
+  const cutoffIso = new Date(nowMs - LEASE_LIVENESS_WINDOW_MS).toISOString();
+  let data: unknown;
+  let error: unknown;
+  try {
+    const res = await supabase
+      .from("worktree_write_lease")
+      .select("host_id, heartbeat_at")
+      .gte("heartbeat_at", cutoffIso);
+    data = res.data;
+    error = res.error;
+  } catch (err) {
+    warnSilentFallback(err, {
+      feature: "worktree_lease",
+      op: "readWorktreeLeaseCensus",
+      message: "worktree_write_lease census query threw; returning status=unknown",
+    });
+    return { status: "unknown", reason: "db-error" };
+  }
+  if (error || !Array.isArray(data)) {
+    warnSilentFallback(error ?? new Error("worktree_write_lease census returned non-array data"), {
+      feature: "worktree_lease",
+      op: "readWorktreeLeaseCensus",
+      message: "worktree_write_lease census query failed; returning status=unknown",
+    });
+    return { status: "unknown", reason: "db-error" };
+  }
+
+  const rosterKeys = new Set(Object.keys(loadHostRoster(opts?.env ?? process.env)));
+  let web1 = 0;
+  let web2 = 0;
+  let otherRoster = 0;
+  let fallbackHetzner = 0;
+  let fallbackMachine = 0;
+  let unrecognized = 0;
+  let liveTotal = 0;
+
+  for (const rawRow of data) {
+    const row = rawRow as { host_id?: unknown; heartbeat_at?: unknown } | null;
+    const hostId = typeof row?.host_id === "string" ? row.host_id.trim() : "";
+    const heartbeatAt = typeof row?.heartbeat_at === "string" ? row.heartbeat_at : "";
+    const heartbeatMs = heartbeatAt ? Date.parse(heartbeatAt) : Number.NaN;
+    if (!hostId || Number.isNaN(heartbeatMs)) {
+      warnSilentFallback(
+        new Error("worktree_write_lease census saw malformed host_id or heartbeat_at"),
+        {
+          feature: "worktree_lease",
+          op: "readWorktreeLeaseCensus.malformed-row",
+          message: "worktree_write_lease census encountered malformed row; returning status=unknown",
+        },
+      );
+      return { status: "unknown", reason: "malformed-row" };
+    }
+    if (nowMs - heartbeatMs > LEASE_LIVENESS_WINDOW_MS) continue;
+    liveTotal += 1;
+    if (rosterKeys.has(hostId)) {
+      if (hostId === "web-1") web1 += 1;
+      else if (hostId === "web-2") web2 += 1;
+      else otherRoster += 1;
+    } else if (FALLBACK_HETZNER_HOST_RE.test(hostId)) {
+      fallbackHetzner += 1;
+    } else if (FALLBACK_MACHINE_HOST_RE.test(hostId)) {
+      fallbackMachine += 1;
+    } else {
+      unrecognized += 1;
+    }
+  }
+
+  return {
+    status: "ok",
+    counts: {
+      web1,
+      web2,
+      otherRoster,
+      fallbackHetzner,
+      fallbackMachine,
+      unrecognized,
+      liveTotal,
+    },
+  };
+}
+
+/**
+ * Format the counts-only, PII-free `worktree_lease_census` WARN line joined to
+ * `host_identity` boot source, kernel `boot_id`, and numeric server ID. Never
+ * emits raw unrecognized `host_id`s or tenant identifiers.
+ */
+export function formatWorktreeLeaseCensusLine(
+  census: WorktreeLeaseCensusResult,
+  bootReport: HostIdentityBootReport,
+): string {
+  const bootSuffix =
+    `host_source=${bootReport.source} ` +
+    `boot_id=${bootReport.bootId ?? "unknown"} ` +
+    `server_id=${bootReport.numericServerId ?? "unknown"}`;
+  switch (census.status) {
+    case "ok": {
+      const c = census.counts;
+      return (
+        `worktree_lease_census status=ok ` +
+        `web1=${c.web1} web2=${c.web2} other_roster=${c.otherRoster} ` +
+        `fallback_hetzner=${c.fallbackHetzner} fallback_machine=${c.fallbackMachine} ` +
+        `unrecognized=${c.unrecognized} live_total=${c.liveTotal} ${bootSuffix}`
+      );
+    }
+    case "unknown":
+      return (
+        `worktree_lease_census status=unknown reason=${census.reason} ` +
+        `web1=unknown web2=unknown other_roster=unknown ` +
+        `fallback_hetzner=unknown fallback_machine=unknown ` +
+        `unrecognized=unknown live_total=unknown ${bootSuffix}`
+      );
+    default: {
+      const _exhaustive: never = census;
+      return _exhaustive;
+    }
+  }
 }
 
 /** Test-only registry accessors (the runtime never reads these). */

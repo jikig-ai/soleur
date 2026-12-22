@@ -10,12 +10,16 @@
 // path (no FLAGSMITH_ENVIRONMENT_KEY), so the whole read path is exercised.
 
 import { vi, describe, test, expect, beforeEach } from "vitest";
+import type { NewAgentSessionsPausedRead } from "@/lib/feature-flags/server";
 
 process.env.NEXT_PUBLIC_SUPABASE_URL ??= "https://test.supabase.co";
 process.env.NEXT_PUBLIC_APP_URL ??= "https://app.soleur.ai";
 process.env.WORKSPACES_ROOT = "/tmp/soleur-quiet-window-root";
 
 const {
+  mockReadPausedDetailed,
+  mockLogWarn,
+  mockLogInfo,
   mockFrom,
   mockRpc,
   mockQuery,
@@ -32,6 +36,9 @@ const {
   mockCaptureException,
   mockReportSilentFallback,
 } = vi.hoisted(() => ({
+  mockReadPausedDetailed: vi.fn<() => Promise<NewAgentSessionsPausedRead>>(),
+  mockLogWarn: vi.fn(),
+  mockLogInfo: vi.fn(),
   mockFrom: vi.fn(),
   mockRpc: vi.fn(),
   mockQuery: vi.fn(),
@@ -86,11 +93,16 @@ vi.mock("@/lib/supabase/tenant", () => ({
   },
 }));
 
+vi.mock("@/lib/feature-flags/server", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/feature-flags/server")>()),
+  readNewAgentSessionsPausedDetailed: mockReadPausedDetailed,
+}));
+
 vi.mock("@sentry/nextjs", () => ({ captureException: mockCaptureException }));
 vi.mock("../server/ws-handler", () => ({ sendToClient: mockSendToClient }));
 vi.mock("../server/logger", () => ({
-  default: { info: vi.fn(), error: vi.fn(), warn: vi.fn(), debug: vi.fn() },
-  createChildLogger: () => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn() }),
+  default: { info: mockLogInfo, error: vi.fn(), warn: mockLogWarn, debug: vi.fn() },
+  createChildLogger: () => ({ info: mockLogInfo, warn: mockLogWarn, error: vi.fn() }),
 }));
 vi.mock("../server/byok", () => ({
   decryptKey: vi.fn(() => Buffer.from("sk-test-key", "utf8")),
@@ -266,8 +278,10 @@ function setupSupabaseMock() {
 }
 
 
-import { QUIET_WINDOW_MESSAGE } from "../server/quiet-window";
-import { __resetFeatureFlagsForTests } from "@/lib/feature-flags/server";
+import {
+  QUIET_WINDOW_MESSAGE,
+  __resetQuietWindowCountersForTests,
+} from "../server/quiet-window";
 import {
   registerSession,
   unregisterSession,
@@ -284,9 +298,8 @@ function quietWindowEmits() {
 
 beforeEach(() => {
   vi.clearAllMocks();
-  delete process.env.FLAGSMITH_ENVIRONMENT_KEY;
-  delete process.env.FLAG_NEW_SESSIONS_PAUSED;
-  __resetFeatureFlagsForTests();
+  __resetQuietWindowCountersForTests();
+  mockReadPausedDetailed.mockResolvedValue({ status: "authoritative", paused: false });
   mockReadFileSync.mockImplementation((filePath: string) => {
     if (String(filePath).includes("plugin.json")) return JSON.stringify({ mcpServers: {} });
     throw new Error(`ENOENT: no such file ${filePath}`);
@@ -302,12 +315,11 @@ beforeEach(() => {
   mockGetCurrentRepoStatus.mockResolvedValue({ repoStatus: "ready", repoError: null });
 });
 
-describe("agent-runner leader — quiet-window kill-switch (#8211)", () => {
-  test("flag ON: refuses with the maintenance message and does nothing else", async () => {
+describe("agent-runner leader — quiet-window kill-switch (#8211, Vehicle #3 Ref #14081)", () => {
+  test("flag ON: refuses with maintenance message, logs WARN (never info), and does nothing else", async () => {
     setupSupabaseMock();
     createQueryMock(mockQuery);
-    process.env.FLAG_NEW_SESSIONS_PAUSED = "1";
-    __resetFeatureFlagsForTests();
+    mockReadPausedDetailed.mockResolvedValue({ status: "authoritative", paused: true });
 
     await startAgentSession(MEMBER_ID, "conv-1", "cpo");
 
@@ -316,14 +328,32 @@ describe("agent-runner leader — quiet-window kill-switch (#8211)", () => {
       type: "error",
       message: QUIET_WINDOW_MESSAGE,
     });
-    // Above the repo-readiness read, the clone, the DB and the SDK spawn.
+    expect(mockLogWarn).toHaveBeenCalledWith(
+      expect.objectContaining({ feature: "quiet-window", surface: "agent-runner" }),
+      expect.any(String),
+    );
+    expect(
+      mockLogInfo.mock.calls.filter(
+        ([obj]) => (obj as { feature?: string } | null)?.feature === "quiet-window",
+      ),
+    ).toHaveLength(0);
     expect(mockGetCurrentRepoStatus).not.toHaveBeenCalled();
     expect(mockQuery).not.toHaveBeenCalled();
     expect(mockEnsureWorkspaceRepoCloned).not.toHaveBeenCalled();
     expect(mockFrom).not.toHaveBeenCalled();
-    // An expected maintenance window is not an incident.
     expect(mockCaptureException).not.toHaveBeenCalled();
     expect(mockReportSilentFallback).not.toHaveBeenCalled();
+  });
+
+  test("unknown flag fails CLOSED: refuses with maintenance message", async () => {
+    setupSupabaseMock();
+    createQueryMock(mockQuery);
+    mockReadPausedDetailed.mockResolvedValue({ status: "unknown", reason: "fallback" });
+
+    await startAgentSession(MEMBER_ID, "conv-1", "cpo");
+
+    expect(quietWindowEmits()).toHaveLength(1);
+    expect(mockGetCurrentRepoStatus).not.toHaveBeenCalled();
   });
 
   test("flag ON: an in-flight prior session for the same conversation is NOT aborted and stays registered", async () => {
@@ -335,8 +365,7 @@ describe("agent-runner leader — quiet-window kill-switch (#8211)", () => {
       reviewGateResolvers: new Map(),
       sessionId: null,
     }, "cpo");
-    process.env.FLAG_NEW_SESSIONS_PAUSED = "1";
-    __resetFeatureFlagsForTests();
+    mockReadPausedDetailed.mockResolvedValue({ status: "authoritative", paused: true });
 
     await startAgentSession(MEMBER_ID, "conv-live", "cpo");
 
@@ -345,18 +374,18 @@ describe("agent-runner leader — quiet-window kill-switch (#8211)", () => {
     expect(quietWindowEmits()).toHaveLength(1);
   });
 
-  test("flag ON + the configured exempt account: the start gate admits it (a different account is still refused)", async () => {
+  test("synthetic exemption disabled: even the configured UUID is refused while paused", async () => {
     setupSupabaseMock();
     createQueryMock(mockQuery);
-    process.env.FLAG_NEW_SESSIONS_PAUSED = "1";
+    mockReadPausedDetailed.mockResolvedValue({ status: "authoritative", paused: true });
     process.env.QUIET_WINDOW_EXEMPT_USER_ID = MEMBER_ID;
-    __resetFeatureFlagsForTests();
     try {
       await startAgentSession(MEMBER_ID, "conv-1", "cpo");
-      expect(quietWindowEmits()).toHaveLength(0);
-      expect(mockGetCurrentRepoStatus).toHaveBeenCalled();
+      expect(quietWindowEmits()).toHaveLength(1);
+      expect(mockGetCurrentRepoStatus).not.toHaveBeenCalled();
 
       vi.clearAllMocks();
+      mockReadPausedDetailed.mockResolvedValue({ status: "authoritative", paused: true });
       await startAgentSession("bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", "conv-2", "cpo");
       expect(quietWindowEmits()).toHaveLength(1);
       expect(mockGetCurrentRepoStatus).not.toHaveBeenCalled();
@@ -365,21 +394,9 @@ describe("agent-runner leader — quiet-window kill-switch (#8211)", () => {
     }
   });
 
-  test("flag absent: no maintenance frame, the session proceeds past the gate", async () => {
+  test("authoritative paused:false: no maintenance frame, session proceeds past the gate", async () => {
     setupSupabaseMock();
     createQueryMock(mockQuery);
-
-    await startAgentSession(MEMBER_ID, "conv-1", "cpo");
-
-    expect(quietWindowEmits()).toHaveLength(0);
-    expect(mockGetCurrentRepoStatus).toHaveBeenCalled();
-  });
-
-  test("flag explicitly 0: sessions allowed", async () => {
-    setupSupabaseMock();
-    createQueryMock(mockQuery);
-    process.env.FLAG_NEW_SESSIONS_PAUSED = "0";
-    __resetFeatureFlagsForTests();
 
     await startAgentSession(MEMBER_ID, "conv-1", "cpo");
 
@@ -403,7 +420,7 @@ describe("agent-runner leader — quiet-window kill-switch (#8211)", () => {
 // Last on purpose: the flag-absent case lets sendUserMessage run past its gate, and the async tail it starts
 // must not leak into a neighbouring test's mock-call assertions.
 describe("sendUserMessage — refuses before ITS OWN writes (review P2)", () => {
-  test("flag ON: no conversation read, no message INSERT, no status flip, no spawn; the prior session survives", async () => {
+  test("flag ON: no conversation read, no message INSERT, no status flip, no spawn; logs WARN; prior session survives", async () => {
     setupSupabaseMock();
     createQueryMock(mockQuery);
     const prior = new AbortController();
@@ -412,12 +429,15 @@ describe("sendUserMessage — refuses before ITS OWN writes (review P2)", () => 
       reviewGateResolvers: new Map(),
       sessionId: null,
     }, "cpo");
-    process.env.FLAG_NEW_SESSIONS_PAUSED = "1";
-    __resetFeatureFlagsForTests();
+    mockReadPausedDetailed.mockResolvedValue({ status: "authoritative", paused: true });
 
     await sendUserMessage(MEMBER_ID, "conv-send", "hello");
 
     expect(quietWindowEmits()).toHaveLength(1);
+    expect(mockLogWarn).toHaveBeenCalledWith(
+      expect.objectContaining({ feature: "quiet-window", surface: "agent-runner-send" }),
+      expect.any(String),
+    );
     expect(mockFrom).not.toHaveBeenCalled();
     expect(mockRpc).not.toHaveBeenCalled();
     expect(mockQuery).not.toHaveBeenCalled();
@@ -426,7 +446,7 @@ describe("sendUserMessage — refuses before ITS OWN writes (review P2)", () => 
     unregisterSession(MEMBER_ID, "conv-send", "cpo");
   });
 
-  test("flag absent: the message path reaches its conversation read as before", async () => {
+  test("authoritative paused:false: message path reaches its conversation read as before", async () => {
     setupSupabaseMock();
     createQueryMock(mockQuery);
     await sendUserMessage(MEMBER_ID, "conv-send2", "hello").catch(() => undefined);

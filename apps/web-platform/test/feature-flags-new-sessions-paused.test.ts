@@ -1,16 +1,26 @@
 /**
- * #8211 T2 build 1 — `new-sessions-paused` is the quiet-window kill-switch.
+ * #8211 / Vehicle #3 (`web1-freeze-admission-prerequisite`, Ref #14081) —
+ * `new-sessions-paused` is the quiet-window kill-switch.
  *
- * Contract: default OFF; ABSENT (no Flagsmith feature, no env mirror) means
- * sessions are allowed; the decision is global (identity-independent), so a
- * per-role or per-org override cannot split the fleet.
+ * Contract: pure fail-closed discriminated reader (`readNewAgentSessionsPausedDetailed`).
+ * Bare-boolean `isNewAgentSessionsPaused()` and the 10-minute `_pausedLastKnown` hold
+ * are removed. Only a fresh authoritative Flagsmith answer (`{ status: "authoritative",
+ * paused: false }`) allows new sessions; missing client (`no-client`), cold env-mirror
+ * fallback (`fallback`), expired-cache fallback (`stale`), or unexpected throw (`error`)
+ * return `{ status: "unknown", reason }`.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 
-const mockGetIdentityFlags = vi.fn();
+// Override the partial mock in test/setup-node.ts so this suite tests the real implementation.
+vi.unmock("@/lib/feature-flags/server");
+
+const { mockGetIdentityFlags, mockFlagsmithCtor } = vi.hoisted(() => ({
+  mockGetIdentityFlags: vi.fn(),
+  mockFlagsmithCtor: vi.fn(),
+}));
 
 vi.mock("flagsmith-nodejs", () => ({
-  Flagsmith: vi.fn().mockImplementation(function (
+  Flagsmith: mockFlagsmithCtor.mockImplementation(function (
     this: Record<string, unknown>,
   ) {
     this.getIdentityFlags = mockGetIdentityFlags;
@@ -22,8 +32,9 @@ vi.mock("@/server/observability", () => ({
   mirrorWarnWithDebounce: vi.fn(),
 }));
 
+import * as featureFlagsServer from "@/lib/feature-flags/server";
 import {
-  isNewAgentSessionsPaused,
+  readNewAgentSessionsPausedDetailed,
   __resetFeatureFlagsForTests,
 } from "@/lib/feature-flags/server";
 
@@ -34,6 +45,12 @@ beforeEach(() => {
   delete process.env.FLAG_NEW_SESSIONS_PAUSED;
   delete process.env.FLAGSMITH_ENVIRONMENT_KEY;
   mockGetIdentityFlags.mockReset();
+  mockFlagsmithCtor.mockReset();
+  mockFlagsmithCtor.mockImplementation(function (
+    this: Record<string, unknown>,
+  ) {
+    this.getIdentityFlags = mockGetIdentityFlags;
+  });
   __resetFeatureFlagsForTests();
 });
 
@@ -41,142 +58,163 @@ afterEach(() => {
   process.env = ORIGINAL_ENV;
 });
 
-describe("isNewAgentSessionsPaused", () => {
-  it("absent everywhere (no Flagsmith key, no env) -> false: sessions allowed", async () => {
-    await expect(isNewAgentSessionsPaused()).resolves.toBe(false);
+describe("readNewAgentSessionsPausedDetailed", () => {
+  it("deletes bare-boolean isNewAgentSessionsPaused export completely", () => {
+    expect("isNewAgentSessionsPaused" in featureFlagsServer).toBe(false);
   });
 
-  it("env mirror FLAG_NEW_SESSIONS_PAUSED=1 (Flagsmith outage path) -> true", async () => {
-    process.env.FLAG_NEW_SESSIONS_PAUSED = "1";
-    await expect(isNewAgentSessionsPaused()).resolves.toBe(true);
-  });
+  it.each([
+    ["unset", undefined],
+    ["0", "0"],
+    ["1", "1"],
+  ])(
+    "FLAGSMITH_ENVIRONMENT_KEY unset with FLAG_NEW_SESSIONS_PAUSED=%s -> unknown/no-client (env mirror never authorizes)",
+    async (_label, envVal) => {
+      if (envVal !== undefined) process.env.FLAG_NEW_SESSIONS_PAUSED = envVal;
+      await expect(readNewAgentSessionsPausedDetailed()).resolves.toEqual({
+        status: "unknown",
+        reason: "no-client",
+      });
+    },
+  );
 
-  it("env mirror 0 -> false", async () => {
-    process.env.FLAG_NEW_SESSIONS_PAUSED = "0";
-    await expect(isNewAgentSessionsPaused()).resolves.toBe(false);
-  });
-
-  it("Flagsmith reachable but the feature does not exist there (SDK reports disabled) -> false", async () => {
+  it("Flagsmith reachable and feature disabled/absent -> authoritative paused:false (even if env mirror=1)", async () => {
     process.env.FLAGSMITH_ENVIRONMENT_KEY = "ser.test-key";
-    // Mirrors flagsmith-nodejs Flags.getFlag: an unknown feature name yields
-    // { enabled: false } rather than throwing (no defaultFlagHandler is set).
+    process.env.FLAG_NEW_SESSIONS_PAUSED = "1";
     mockGetIdentityFlags.mockResolvedValue({
       isFeatureEnabled: () => false,
     });
-    await expect(isNewAgentSessionsPaused()).resolves.toBe(false);
+    await expect(readNewAgentSessionsPausedDetailed()).resolves.toEqual({
+      status: "authoritative",
+      paused: false,
+    });
   });
 
-  it("Flagsmith feature enabled -> true, even if the env mirror says 0 (live path wins)", async () => {
+  it("Flagsmith reachable and feature enabled -> authoritative paused:true (even if env mirror=0)", async () => {
     process.env.FLAGSMITH_ENVIRONMENT_KEY = "ser.test-key";
     process.env.FLAG_NEW_SESSIONS_PAUSED = "0";
     mockGetIdentityFlags.mockResolvedValue({
       isFeatureEnabled: (name: string) => name === "new-sessions-paused",
     });
-    await expect(isNewAgentSessionsPaused()).resolves.toBe(true);
+    await expect(readNewAgentSessionsPausedDetailed()).resolves.toEqual({
+      status: "authoritative",
+      paused: true,
+    });
   });
 
   it("asks Flagsmith with the anonymous prd identity (global, never per-user)", async () => {
     process.env.FLAGSMITH_ENVIRONMENT_KEY = "ser.test-key";
     mockGetIdentityFlags.mockResolvedValue({ isFeatureEnabled: () => false });
-    await isNewAgentSessionsPaused();
+    await readNewAgentSessionsPausedDetailed();
     expect(mockGetIdentityFlags).toHaveBeenCalledTimes(1);
     expect(mockGetIdentityFlags.mock.calls[0][0]).toBe("role:prd");
   });
-});
 
-describe("isNewAgentSessionsPaused: a failing Flagsmith never re-opens the gate (review P1)", () => {
-  const live = (on: boolean) => ({ isFeatureEnabled: (n: string) => n === "new-sessions-paused" && on });
+  it("cold start with Flagsmith failing -> unknown/fallback (regardless of env mirror 0 or 1)", async () => {
+    process.env.FLAGSMITH_ENVIRONMENT_KEY = "ser.test-key";
+    process.env.FLAG_NEW_SESSIONS_PAUSED = "0";
+    mockGetIdentityFlags.mockRejectedValue(new Error("down"));
+    await expect(readNewAgentSessionsPausedDetailed()).resolves.toEqual({
+      status: "unknown",
+      reason: "fallback",
+    });
 
-  it("a 200 ms timeout AFTER Flagsmith said ON keeps the gate ON despite a mirror of 0", async () => {
+    __resetFeatureFlagsForTests();
+    process.env.FLAG_NEW_SESSIONS_PAUSED = "1";
+    await expect(readNewAgentSessionsPausedDetailed()).resolves.toEqual({
+      status: "unknown",
+      reason: "fallback",
+    });
+  });
+
+  it("after authoritative paused:false, TTL expiry + Flagsmith timeout -> unknown/stale (NO 10-minute stale hold)", async () => {
     vi.useFakeTimers();
     try {
       process.env.FLAGSMITH_ENVIRONMENT_KEY = "ser.test-key";
       process.env.FLAG_NEW_SESSIONS_PAUSED = "0";
-      mockGetIdentityFlags.mockResolvedValueOnce(live(true));
-      await expect(isNewAgentSessionsPaused()).resolves.toBe(true);
-      // The 30 s snapshot cache expires and the next fetch times out: the env-mirror snapshot is built.
+      mockGetIdentityFlags.mockResolvedValueOnce({
+        isFeatureEnabled: () => false,
+      });
+      await expect(readNewAgentSessionsPausedDetailed()).resolves.toEqual({
+        status: "authoritative",
+        paused: false,
+      });
+
       vi.advanceTimersByTime(31_000);
       mockGetIdentityFlags.mockRejectedValueOnce(new Error("timeout"));
-      await expect(isNewAgentSessionsPaused()).resolves.toBe(true);
+      await expect(readNewAgentSessionsPausedDetailed()).resolves.toEqual({
+        status: "unknown",
+        reason: "stale",
+      });
     } finally {
       vi.useRealTimers();
     }
   });
 
-  it("the held value expires after 10 minutes of continuous failure, then the mirror decides", async () => {
+  it("after authoritative paused:true, TTL expiry + Flagsmith timeout -> unknown/stale", async () => {
     vi.useFakeTimers();
     try {
       process.env.FLAGSMITH_ENVIRONMENT_KEY = "ser.test-key";
       process.env.FLAG_NEW_SESSIONS_PAUSED = "0";
-      mockGetIdentityFlags.mockResolvedValueOnce(live(true));
-      await isNewAgentSessionsPaused();
-      mockGetIdentityFlags.mockRejectedValue(new Error("down"));
-      vi.advanceTimersByTime(31_000);
-      await expect(isNewAgentSessionsPaused()).resolves.toBe(true);
-      vi.advanceTimersByTime(11 * 60_000);
-      await expect(isNewAgentSessionsPaused()).resolves.toBe(false);
-    } finally {
-      vi.useRealTimers();
-    }
-  });
+      mockGetIdentityFlags.mockResolvedValueOnce({
+        isFeatureEnabled: (n: string) => n === "new-sessions-paused",
+      });
+      await expect(readNewAgentSessionsPausedDetailed()).resolves.toEqual({
+        status: "authoritative",
+        paused: true,
+      });
 
-  // #8211 mirror fix (CTO ruling 2026-11-03): a baked mirror of 1 (set while the pause was ON, re-baked by every
-  // deploy until a code fix) must not re-refuse sessions after the owner turned the pause OFF, whenever Flagsmith
-  // blips. A FRESH held value (Flagsmith answered within the 10-minute bound) is authoritative; the mirror only
-  // decides on a cold start or once the held value is stale.
-  it("a held OFF wins over a baked mirror of 1 while Flagsmith is failing (inside the 10-minute bound)", async () => {
-    vi.useFakeTimers();
-    try {
-      process.env.FLAGSMITH_ENVIRONMENT_KEY = "ser.test-key";
-      process.env.FLAG_NEW_SESSIONS_PAUSED = "1";
-      mockGetIdentityFlags.mockResolvedValueOnce(live(false));
-      await expect(isNewAgentSessionsPaused()).resolves.toBe(false);
       vi.advanceTimersByTime(31_000);
       mockGetIdentityFlags.mockRejectedValueOnce(new Error("timeout"));
-      await expect(isNewAgentSessionsPaused()).resolves.toBe(false);
+      await expect(readNewAgentSessionsPausedDetailed()).resolves.toEqual({
+        status: "unknown",
+        reason: "stale",
+      });
     } finally {
       vi.useRealTimers();
     }
   });
 
-  it("a cold start with Flagsmith failing and a mirror of 1 keeps the gate ON (no held value yet)", async () => {
+  it("recovers back to authoritative once Flagsmith answers after a stale window", async () => {
     vi.useFakeTimers();
     try {
       process.env.FLAGSMITH_ENVIRONMENT_KEY = "ser.test-key";
-      process.env.FLAG_NEW_SESSIONS_PAUSED = "1";
-      mockGetIdentityFlags.mockRejectedValue(new Error("down"));
-      await expect(isNewAgentSessionsPaused()).resolves.toBe(true);
-    } finally {
-      vi.useRealTimers();
-    }
-  });
+      mockGetIdentityFlags.mockResolvedValueOnce({
+        isFeatureEnabled: (n: string) => n === "new-sessions-paused",
+      });
+      await expect(readNewAgentSessionsPausedDetailed()).resolves.toEqual({
+        status: "authoritative",
+        paused: true,
+      });
 
-  it("a held OFF older than 10 minutes falls back to the mirror (mirror of 1 turns the gate ON)", async () => {
-    vi.useFakeTimers();
-    try {
-      process.env.FLAGSMITH_ENVIRONMENT_KEY = "ser.test-key";
-      process.env.FLAG_NEW_SESSIONS_PAUSED = "1";
-      mockGetIdentityFlags.mockResolvedValueOnce(live(false));
-      await isNewAgentSessionsPaused();
-      mockGetIdentityFlags.mockRejectedValue(new Error("down"));
-      vi.advanceTimersByTime(11 * 60_000);
-      await expect(isNewAgentSessionsPaused()).resolves.toBe(true);
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  it("when Flagsmith answers OFF after having said ON, OFF wins (the owner turned it off)", async () => {
-    vi.useFakeTimers();
-    try {
-      process.env.FLAGSMITH_ENVIRONMENT_KEY = "ser.test-key";
-      mockGetIdentityFlags.mockResolvedValueOnce(live(true));
-      await expect(isNewAgentSessionsPaused()).resolves.toBe(true);
       vi.advanceTimersByTime(31_000);
-      mockGetIdentityFlags.mockResolvedValueOnce(live(false));
-      await expect(isNewAgentSessionsPaused()).resolves.toBe(false);
+      mockGetIdentityFlags.mockRejectedValueOnce(new Error("blip"));
+      await expect(readNewAgentSessionsPausedDetailed()).resolves.toEqual({
+        status: "unknown",
+        reason: "stale",
+      });
+
+      vi.advanceTimersByTime(31_000);
+      mockGetIdentityFlags.mockResolvedValueOnce({
+        isFeatureEnabled: () => false,
+      });
+      await expect(readNewAgentSessionsPausedDetailed()).resolves.toEqual({
+        status: "authoritative",
+        paused: false,
+      });
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("unexpected throw during client initialization -> unknown/error", async () => {
+    process.env.FLAGSMITH_ENVIRONMENT_KEY = "ser.test-key";
+    mockFlagsmithCtor.mockImplementationOnce(function () {
+      throw new Error("bad flagsmith client config");
+    });
+    await expect(readNewAgentSessionsPausedDetailed()).resolves.toEqual({
+      status: "unknown",
+      reason: "error",
+    });
   });
 });

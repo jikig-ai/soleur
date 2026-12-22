@@ -1,5 +1,9 @@
 import { Server as HTTPServer } from "http";
-import { newAgentSessionsRefused, QUIET_WINDOW_MESSAGE } from "./quiet-window";
+import {
+  newAgentSessionsRefused,
+  QUIET_WINDOW_MESSAGE,
+  trackSessionStart,
+} from "./quiet-window";
 import { WebSocketServer, WebSocket } from "ws";
 import { parse } from "url";
 import { randomUUID } from "crypto";
@@ -467,8 +471,23 @@ export function abortActiveSession(userId: string, session: ClientSession): void
  * refusal count.
  */
 async function abortActiveSessionUnlessPaused(userId: string, session: ClientSession): Promise<void> {
-  if (await newAgentSessionsRefused({ observe: true, userId })) {
-    log.info(
+  let refused: boolean;
+  try {
+    refused = await newAgentSessionsRefused({ observe: true, userId });
+  } catch (err) {
+    warnSilentFallback(err, {
+      feature: "quiet-window",
+      op: "skip-supersede-abort-error",
+      message: "quiet-window gate threw in abortActiveSessionUnlessPaused; preserving live session (fail-closed)",
+    });
+    log.warn(
+      { feature: "quiet-window", op: "skip-supersede-abort-error", userIdHash: hashUserId(userId) },
+      "quiet-window: gate threw; left the in-flight session running (fail-closed)",
+    );
+    return;
+  }
+  if (refused) {
+    log.warn(
       { feature: "quiet-window", op: "skip-supersede-abort" },
       "quiet-window: left the in-flight session running (new-sessions-paused)",
     );
@@ -2607,11 +2626,13 @@ export async function handleMessage(userId: string, raw: string): Promise<void> 
           }
         }
 
-        // #8211 quiet-window (review P2): refuse a FIRST message BEFORE createConversation. Gating only
-        // inside the dispatch left an empty "active" conversation row and a held concurrency slot behind
-        // every refused first message. session.pending is kept so the user can resend after the window.
+        // #8211 / Vehicle #3 quiet-window (CTO Fork T5): register in-flight start BEFORE
+        // the first-message gate and release in `finally` across createConversation and
+        // dispatch handoff. Refusing here keeps session.pending intact with zero writes.
+        const releaseStart = trackSessionStart();
+        try {
         if (await newAgentSessionsRefused({ userId })) {
-          log.info(
+          log.warn(
             { feature: "quiet-window", op: "refuse-first-message" },
             "quiet-window: refused a first message before creating its conversation (new-sessions-paused)",
           );
@@ -2771,6 +2792,9 @@ export async function handleMessage(userId: string, raw: string): Promise<void> 
             message: sanitizeErrorForClient(err),
             errorCode: deferredErrorCode,
           });
+        }
+        } finally {
+          releaseStart();
         }
         break;
       }
@@ -3290,6 +3314,98 @@ export async function handleMessage(userId: string, raw: string): Promise<void> 
 }
 
 // ---------------------------------------------------------------------------
+// Post-auth session placement (Vehicle #3, Ref #14081, CTO Fork T3)
+// ---------------------------------------------------------------------------
+
+/**
+ * Resolve and apply user-sticky session placement for an authenticated inbound
+ * WebSocket when `isGitDataStoreEnabled()` is on.
+ *
+ * Fail-CLOSED: if `resolveHostId()` or `resolveSessionRoute()` throws, or
+ * returns `owner-unresolved` / `routing-unavailable`, tears down local session
+ * state, logs at WARN (`level >= 40`), closes the socket with
+ * `WS_CLOSE_CODES.ROUTING_UNAVAILABLE`, and returns `"handled"` (never falls
+ * back to `local/cold`). Returns `"serve-local"` only on `decision: "local"`.
+ */
+export async function applyInboundSessionRoute(params: {
+  ws: WebSocket;
+  userId: string;
+  workspaceId: string;
+  myHostId?: string;
+  onTeardown: () => void;
+}): Promise<"serve-local" | "handled"> {
+  const { ws, userId, workspaceId, onTeardown } = params;
+  let route;
+  try {
+    const myHostId = params.myHostId ?? resolveHostId();
+    route = await resolveSessionRoute({
+      workspaceId,
+      userId,
+      myHostId,
+    });
+  } catch (routeErr) {
+    reportSilentFallback(routeErr, {
+      feature: "ws-handler",
+      op: "resolveSessionRoute",
+      extra: { userIdHash: hashUserId(userId) },
+    });
+    log.warn(
+      { feature: "ws-handler", op: "resolveSessionRoute.error", userIdHash: hashUserId(userId) },
+      "ws-handler: session route resolution threw; closing socket fail-closed",
+    );
+    onTeardown();
+    if (ws.readyState === WebSocket.OPEN) {
+      ws.close(WS_CLOSE_CODES.ROUTING_UNAVAILABLE, "session routing unavailable");
+    }
+    return "handled";
+  }
+  if (ws.readyState !== WebSocket.OPEN) return "handled";
+  switch (route.decision) {
+    case "owner-unresolved":
+      log.warn(
+        {
+          feature: "ws-handler",
+          op: "resolveSessionRoute.owner-unresolved",
+          ownerHostId: route.ownerHostId,
+          userIdHash: hashUserId(userId),
+        },
+        "ws-handler: session owner host unresolved; closing socket fail-closed",
+      );
+      onTeardown();
+      ws.close(WS_CLOSE_CODES.ROUTING_UNAVAILABLE, "session owner unreachable");
+      return "handled";
+    case "routing-unavailable":
+      log.warn(
+        {
+          feature: "ws-handler",
+          op: "resolveSessionRoute.routing-unavailable",
+          reason: route.reason,
+          userIdHash: hashUserId(userId),
+        },
+        "ws-handler: session routing unavailable; closing socket fail-closed",
+      );
+      onTeardown();
+      ws.close(WS_CLOSE_CODES.ROUTING_UNAVAILABLE, "session routing unavailable");
+      return "handled";
+    case "proxy":
+      onTeardown();
+      void proxyClientToOwner({
+        clientWs: ws,
+        ownerAddress: route.ownerAddress,
+        userId,
+        workspaceId,
+      });
+      return "handled";
+    case "local":
+      return "serve-local";
+    default: {
+      const _exhaustive: never = route;
+      return _exhaustive;
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------
 // Public entry point — called from server/index.ts
 // ---------------------------------------------------------------------------
 
@@ -3588,50 +3704,18 @@ export function setupWebSocket(server: HTTPServer, allowNextUpgrades = false) {
         // single host every route resolves `local`, so this stays inert until a 2nd
         // host + roster come online at 3.D.
         if (isGitDataStoreEnabled() && boundWorkspaceId) {
-          let route;
-          try {
-            route = await resolveSessionRoute({
-              workspaceId: boundWorkspaceId,
-              userId,
-              myHostId: resolveHostId(),
-            });
-          } catch (routeErr) {
-            // Fail-safe: a routing error degrades to local-serve (the lease acquire
-            // on the write path is itself fail-closed, and the git-data fence is the
-            // ultimate write guard) — never a wrong proxy dial. Mirror to Sentry.
-            reportSilentFallback(routeErr, {
-              feature: "ws-handler",
-              op: "resolveSessionRoute",
-              extra: { userId, workspaceId: boundWorkspaceId },
-            });
-            route = { decision: "local" as const, reason: "cold" as const };
-          }
-          if (ws.readyState !== WebSocket.OPEN) return; // closed during the await
-          if (route.decision === "owner-unresolved") {
-            // A peer owns the lease but its address is not resolvable — fail loud
-            // (already Sentry'd in the router). Non-transient close → the client
-            // reconnects and self-heals once the roster/owner recovers.
-            ws.close(WS_CLOSE_CODES.ROUTING_UNAVAILABLE, "session owner unreachable");
-            return;
-          }
-          if (route.decision === "proxy") {
-            // b2: relay this authenticated socket to the owner; the relay owns the
-            // socket lifecycle from here (frames + close forwarded both ways). Tear
-            // down the local pre-session state we set up above so this host holds no
-            // stale binding for a session it is not serving.
-            clearTimeout(authTimer);
-            if (pingInterval) clearInterval(pingInterval);
-            sessions.delete(userId);
-            clearUserWorkspace(userId);
-            void proxyClientToOwner({
-              clientWs: ws,
-              ownerAddress: route.ownerAddress,
-              userId,
-              workspaceId: boundWorkspaceId,
-            });
-            return;
-          }
-          // decision === "local" → fall through and serve here.
+          const placement = await applyInboundSessionRoute({
+            ws,
+            userId,
+            workspaceId: boundWorkspaceId,
+            onTeardown: () => {
+              clearTimeout(authTimer);
+              if (pingInterval) clearInterval(pingInterval);
+              sessions.delete(userId!);
+              clearUserWorkspace(userId!);
+            },
+          });
+          if (placement === "handled") return;
         }
 
         ws.send(JSON.stringify({ type: "auth_ok" }));

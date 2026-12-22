@@ -30,6 +30,20 @@ vi.mock("@/server/host-git", async (importOriginal) => ({
   xdgGitResidualPresent: () => false,
 }));
 
+// Vehicle #3 (`web1-freeze-admission-prerequisite`, Ref #14081; CTO Fork T1):
+// `readNewAgentSessionsPausedDetailed` is strictly fail-closed on `no-client`
+// (`FLAGSMITH_ENVIRONMENT_KEY` is deleted below so unit suites never dial Flagsmith).
+// Partially mock ONLY that reader here so unrelated unit suites stay isolated while
+// dedicated flag/quiet-window suites test the real fail-closed reader via `vi.unmock`
+// or explicit module mocks.
+vi.mock("@/lib/feature-flags/server", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/feature-flags/server")>()),
+  readNewAgentSessionsPausedDetailed: async () => ({
+    status: "authoritative" as const,
+    paused: false,
+  }),
+}));
+
 process.env.WORKSPACES_ROOT ||= join(tmpdir(), "soleur-vitest-workspaces");
 
 // #10734 — the quiet-window kill-switch's env mirror is ON in the dev Doppler config while the

@@ -123,15 +123,15 @@ const RUNTIME_FLAGS = {
   // production write that waits for a green deploy SDK Bash smoke (tracker #10548). Fail-closed:
   // FLAG_AGENT_SANDBOX_UNIX_DENY=0 mirror.
   "agent-sandbox-unix-deny": "FLAG_AGENT_SANDBOX_UNIX_DENY",
-  // #8211 T2 build 1 — quiet-window kill-switch. ON refuses NEW agent sessions
-  // on every web host with a maintenance message (server/quiet-window.ts); a
-  // session already running is never touched. Default OFF, and ABSENT (no
-  // Flagsmith feature, no env mirror) means sessions are allowed. Global, never
-  // per-org: read ONLY through `isNewAgentSessionsPaused` with the anonymous
-  // identity so a segment override cannot split the fleet. The owner creates the
-  // Flagsmith feature (flag-create --flagsmith-only) and mirrors Doppler; the
-  // code ships dark. Fail-OPEN on a Flagsmith outage: FLAG_NEW_SESSIONS_PAUSED=0
-  // mirror, so the live read-back line (new_sessions_paused=) is the proof.
+  // #8211 / Vehicle #3 (Ref #14081) — quiet-window kill-switch. ON refuses NEW agent
+  // sessions on every web host with a maintenance message (server/quiet-window.ts); a
+  // session already running is never touched. Global, never per-org: read ONLY through
+  // `readNewAgentSessionsPausedDetailed` with the anonymous identity so a segment override
+  // cannot split the fleet. Fail-CLOSED: only an authoritative Flagsmith `paused: false`
+  // admits new sessions; missing client (`no-client`), env-mirror fallback (`fallback`),
+  // expired-cache fallback (`stale`), or read error (`error`) return `status: "unknown"`,
+  // which `newAgentSessionsRefused` refuses. FLAG_NEW_SESSIONS_PAUSED=0 mirror stays
+  // registered for `getFeatureFlags` / `flag-set-role` parity.
   "new-sessions-paused": "FLAG_NEW_SESSIONS_PAUSED",
   // #13364 (CTO B-7) — emergency stop for the per-host workspace-tree erasure reconciler
   // (server/workspace-tree-erasure-reconciler.ts). Read every tick with the anonymous identity (fleet-wide,
@@ -235,8 +235,8 @@ const CACHE_MAX_ENTRIES = parseInt(process.env.FLAGSMITH_CACHE_MAX_ENTRIES || "1
 let _roleCache = new LRUCache<string, RuntimeSnapshot>(CACHE_MAX_ENTRIES, CACHE_TTL_MS);
 
 // Snapshots built from the env mirror because the Flagsmith fetch failed. A WeakSet, not a
-// field, so the snapshot shape every consumer reads is unchanged. `isNewAgentSessionsPaused`
-// uses it to tell "Flagsmith said off" from "Flagsmith did not answer".
+// field, so the snapshot shape every consumer reads is unchanged. `readNewAgentSessionsPausedDetailed`
+// uses it to tell "Flagsmith answered authoritatively" from "Flagsmith did not answer".
 const _fallbackSnapshots = new WeakSet<RuntimeSnapshot>();
 
 function runtimeEnvFallback(): RuntimeSnapshot {
@@ -450,43 +450,69 @@ export async function readCredentialBrokerFlagDetailed(
   return client() === null ? { value: r.value, fellBack: true } : r;
 }
 
-/**
- * #8211 T2 build 1 — the quiet-window kill-switch. Global by construction: the
- * anonymous identity means the same answer on every host and for every user, and
- * an absent feature reads `false` (the SDK reports an unknown feature disabled),
- * so the default is "sessions allowed". The 30 s snapshot cache bounds how long
- * a flip takes to reach a host.
- */
-export async function isNewAgentSessionsPaused(): Promise<boolean> {
-  const snap = await getRuntimeSnapshot(ANON_IDENTITY.role, ANON_IDENTITY.orgId);
-  const now = Date.now();
-  if (!_fallbackSnapshots.has(snap)) {
-    // Flagsmith answered: this is the authoritative value, remember it.
-    _pausedLastKnown = { value: snap["new-sessions-paused"], at: now };
-    return snap["new-sessions-paused"];
-  }
-  // Flagsmith did not answer (a 200 ms timeout is routine, not rare). The env-mirror snapshot is
-  // cached for the full TTL, so trusting it would re-open the gate for 30 s on one slow response in
-  // the middle of the flip window. Hold the last value Flagsmith gave, for a bounded time: a fresh held value
-  // is authoritative in BOTH directions. The mirror is baked at deploy time and is 1 whenever the pause was ON at
-  // that deploy (flip.sh writes it), so OR-ing it into a held OFF would re-refuse real users' new sessions on every
-  // Flagsmith blip after the owner turned the pause off (#8211 follow-up, CTO ruling 2026-11-03). The mirror decides
-  // only on a cold start or once the held value is older than the bound. Residual: a re-pause during an outage is
-  // seen by this host only after the bound (the 30 s cache and the run sheet's two-row rule bound the window).
-  const mirrorOn = snap["new-sessions-paused"];
-  if (_pausedLastKnown && now - _pausedLastKnown.at <= PAUSED_STALE_MAX_MS) {
-    return _pausedLastKnown.value;
-  }
-  return mirrorOn;
-}
+/** Reason `readNewAgentSessionsPausedDetailed` could not produce an authoritative Flagsmith answer. */
+export type NewAgentSessionsPausedUnknownReason =
+  | "no-client"
+  | "fallback"
+  | "stale"
+  | "error";
 
-/** How long a last-known value of the kill-switch outlives a failing Flagsmith (10 min). */
-const PAUSED_STALE_MAX_MS = 10 * 60_000;
-let _pausedLastKnown: { value: boolean; at: number } | null = null;
+/** Discriminated quiet-window pause flag read (Vehicle #3, Ref #14081). */
+export type NewAgentSessionsPausedRead =
+  | { readonly status: "authoritative"; readonly paused: boolean }
+  | { readonly status: "unknown"; readonly reason: NewAgentSessionsPausedUnknownReason };
+
+let _hadAuthoritativePausedRead = false;
+
+/**
+ * #8211 / Vehicle #3 (`web1-freeze-admission-prerequisite`, Ref #14081) —
+ * discriminated fail-closed read of the global quiet-window kill-switch
+ * (`new-sessions-paused`, anonymous `role:prd` identity).
+ *
+ * Mirrors `readCredentialBrokerFlagDetailed` / `readAgentSandboxUnixDenyDetailed`:
+ *   - `no-client`: `FLAGSMITH_ENVIRONMENT_KEY` is not configured (env mirror never authorizes).
+ *   - `authoritative`: Flagsmith answered within `CACHE_TTL_MS` (30 s).
+ *   - `fallback`: cold-start Flagsmith failure (no prior authoritative read in this process).
+ *   - `stale`: Flagsmith failed after a prior authoritative read expired out of the 30 s cache.
+ *   - `error`: unexpected throw during client setup or snapshot evaluation.
+ *
+ * No 10-minute stale hold and no env-mirror fail-open bypass.
+ */
+export async function readNewAgentSessionsPausedDetailed(): Promise<NewAgentSessionsPausedRead> {
+  try {
+    if (client() === null) {
+      return { status: "unknown", reason: "no-client" };
+    }
+    const snap = await getRuntimeSnapshot(ANON_IDENTITY.role, ANON_IDENTITY.orgId);
+    if (!_fallbackSnapshots.has(snap)) {
+      _hadAuthoritativePausedRead = true;
+      return {
+        status: "authoritative",
+        paused: snap["new-sessions-paused"] === true,
+      };
+    }
+    return {
+      status: "unknown",
+      reason: _hadAuthoritativePausedRead ? "stale" : "fallback",
+    };
+  } catch (err) {
+    mirrorWarnWithDebounce(
+      err,
+      {
+        feature: "feature-flags",
+        op: "readNewAgentSessionsPausedDetailed",
+        extra: { role: ANON_IDENTITY.role, orgId: ANON_IDENTITY.orgId },
+      },
+      `${ANON_IDENTITY.role}:__anon__:new-sessions-paused`,
+      "flagsmith:new-sessions-paused-error",
+    );
+    return { status: "unknown", reason: "error" };
+  }
+}
 
 export function __resetFeatureFlagsForTests(): void {
   _client = null;
-  _pausedLastKnown = null;
+  _hadAuthoritativePausedRead = false;
   const maxEntries = parseInt(process.env.FLAGSMITH_CACHE_MAX_ENTRIES || "1000");
   _roleCache = new LRUCache<string, RuntimeSnapshot>(maxEntries, CACHE_TTL_MS);
 }

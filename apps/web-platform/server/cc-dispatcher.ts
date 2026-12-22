@@ -5400,7 +5400,7 @@ async function dispatchSoleurGoInner(
   // text as a chat message, same as the repo `cloning` block). Info breadcrumb
   // only, no Sentry: an owner-set maintenance window is not an incident.
   if (!hasWarmCcQuery(conversationId) && (await newAgentSessionsRefused({ userId }))) {
-    log.info(
+    log.warn(
       {
         feature: "quiet-window",
         op: "refuse-new-session",
