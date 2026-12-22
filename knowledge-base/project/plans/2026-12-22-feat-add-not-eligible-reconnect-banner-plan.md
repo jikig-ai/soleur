@@ -16,6 +16,24 @@ lane: cross-domain
 
 > Spec lacks valid `lane:` — defaulted to `cross-domain` (TR2 fail-closed).
 
+## Enhancement Summary
+
+**Deepened on:** 2026-12-22
+**Sections enhanced:** 6 (`Proposed Solution`, `Implementation Phases`, `Files to Edit`, `Technical Considerations`, `Acceptance Criteria`, `Test Scenarios`)
+**Research agents used:** Verify-the-Negative + Precedent-Diff + Post-Edit Self-Audit, Security + Architecture + Observability + Frontend Deep-Dive, Test-Compatibility & Mock-Impact Sweep
+
+### Key Improvements
+
+1. **Zero-breakage `resolveActiveWorkspace` boundary:** Keep `resolveActiveWorkspace`'s public return shape `{ ok: true, workspaceId, resetFromClaim? }` unchanged via a private `resolveActiveWorkspaceWithRole` helper inside `server/workspace-resolver.ts`, propagating `isOwner: boolean` onto `ActiveWorkspaceKbAccess` (`resolveActiveWorkspaceKbRoot`) only — prevents breaking 4 strict `.toEqual` assertions in `test/server/resolve-active-workspace.test.ts` and 6 test mocks.
+2. **Invalid installation-ID guard in `lib/repo-status.ts`:** Add `normalizePositiveSafeInstallId` so `0`, negative, `NaN`, non-integer, or `bigint > Number.MAX_SAFE_INTEGER` values emit `op: "repo-status-binding-error"` (`errorClass: "repo-status-invalid-id"`) instead of being misattributed to a transient GitHub `"unknown"` outage, and use constant debounce key `"repo-status"` with distinct `errorClass` values (`__resetMirrorDebounceForTests()` in unit tests).
+3. **Solar Forge + Solar Radiance WCAG 2.2 AA contrast & undefined token fix:** Use Tailwind v4 light/dark amber pairs (`border-amber-300 bg-amber-50 text-amber-900 dark:border-amber-800 dark:bg-amber-950/50 dark:text-amber-400` and `bg-amber-100 text-amber-900 dark:bg-amber-900/50 dark:text-amber-400`), add `min-h-11 sm:min-h-0` (44px mobile touch target) on `Open Settings`, add `scroll-mt-6` on `<section id="project">`, fix undefined `text-soleur-text-warning` in `components/kb/kb-sync-status.tsx:117` (`text-amber-700 dark:text-amber-400`), and align `KbMobileLayout` browse DOM order (`KbMobilePageHeader` above banner) with committed wireframe `11-not-eligible-kb-banner-mobile.png`.
+4. **Verified test-compatibility & exact code blueprints:** Documented the exact `test/api/kb-tree.test.ts:75` 1-arg → 2-arg `resolveInstallationId` spy update and default `"bound"` mock for `@/server/github/customer-bindings`, verified `probe-verb-gate.sh` exit 0 on `discoverability_test.command`, and added copy-paste-ready TypeScript/TSX reference implementations for `lib/repo-status.ts`, `components/repo/reconnect-notice.tsx`, and `server/workspace-sync.ts`.
+
+### New Considerations Discovered
+
+- **Accepted transient-outage residual on manual `POST /api/kb/sync`:** Because `InstallationNotBoundError` intentionally does not expose `"unbound"` vs `"unknown"` (and `customer-bindings.ts` / `installation-errors.ts` are untouched per AC7/AC8), a transient GitHub `"unknown"` outage during `POST /api/kb/sync` classifies as `"installation_not_bound"` in `kb_sync_history` while the G10 banner stays suppressed; the next `"Sync now"` after recovery writes `{ ok: true }` and clears the chip.
+- **Confirmed `selfHealNonFastForward` reachability:** `mergeHeldCommits` converts git throws to `KbRemoteError`, while `selfHealNonFastForward` runs `gitWithInstallationAuth(["fetch", ...])` directly before `mergeHeldCommits`, so catching `isInstallationNotBoundError(healError)` handles unbound self-heals without touching `server/kb-sync-remote.ts`.
+
 ## Overview
 
 Add the deferred G10 not-eligible variant of `ReconnectNotice` and a typed KB-sync `error_class` (`"installation_not_bound"`) so workspaces whose stored customer GitHub App installation is suspended, offboarded, or otherwise outside the committed binding set receive a clear, actionable in-product notice in Settings and Knowledge Base directing owners to **Settings → Disconnect → Connect**. The banner preserves `DisconnectRepoDialog` in Settings, leaves the fail-closed customer installation binding gate untouched, keeps local Knowledge Base reading and Command Palette search available, and does not implement the cut G1 rebind path.
@@ -49,7 +67,7 @@ Implement the G10 not-eligible notice and typed KB-sync classification strictly 
    - Emit constant-key `mirrorWarnWithDebounce(null, ...)` on `"unknown"` (`op: "repo-status-binding-unknown"`, data-minimized with `{ state: "unknown" }`, omitting `installationId` per Phase 2.7 `gdpr-gate` suggestion) and unexpected throws (`op: "repo-status-binding-error"`, `{ errName }`), with zero duplicate Sentry call on `AppCredentialsMissingError` (already mirrored by `appCredentials("customer")`).
 
 2. **Role-aware surfacing across Settings & KB (T3, SpecFlow P0 #2 & #3):**
-   - **`GET /api/kb/tree` & `server/workspace-resolver.ts`**: Extend `resolveActiveWorkspace` to select `"user_id, role"` on its existing `workspace_members` query and propagate `isOwner: boolean` (`true` on solo, `membership.data.role === "owner"` on team) onto `ActiveWorkspaceKbAccess` — zero extra DB queries and zero new Sentry error branches. In `GET /api/kb/tree`, return additive `connectionNotEligible: boolean` alongside `{ tree, lastSync, needsReconnect }`, calling `resolveRepoConnectionState(access.repoStatus, null, user.id, access.activeWorkspaceId)` ONCE (eliminating the redundant pre-call to `resolveInstallationId`) for solo owners and team workspace owners (`access.isOwner === true`, keeping `lastSync: null` and `needsReconnect: false` on non-solo workspaces). Return `connectionNotEligible: false` for team non-owner members (preserving ADR-044 Q2 so members never hit a Disconnect dead-end).
+   - **`GET /api/kb/tree` & `server/workspace-resolver.ts`**: Extract a private `resolveActiveWorkspaceWithRole` helper inside `server/workspace-resolver.ts` that selects `"user_id, role"` on the existing `workspace_members` query (`isOwner: true` on solo and `resetFromClaim` self-heal, `membership.data.role === "owner"` on team) while keeping `resolveActiveWorkspace`'s public `{ ok: true, workspaceId, resetFromClaim? }` return object unchanged (preserving 4 strict `.toEqual` tests in `test/server/resolve-active-workspace.test.ts` and 6 test mocks). Propagate `isOwner: boolean` onto `ActiveWorkspaceKbAccess` (`resolveActiveWorkspaceKbRoot`) — zero extra DB queries and zero new Sentry error branches. In `GET /api/kb/tree`, return additive `connectionNotEligible: boolean` alongside `{ tree, lastSync, needsReconnect }`, calling `resolveRepoConnectionState(access.repoStatus, null, user.id, access.activeWorkspaceId)` ONCE (eliminating the redundant pre-call to `resolveInstallationId`) for solo owners and team workspace owners (`access.isOwner === true`, keeping `lastSync: null` and `needsReconnect: false` on non-solo workspaces). Return `connectionNotEligible: false` for team non-owner members (preserving ADR-044 Q2 so members never hit a Disconnect dead-end).
    - **`SettingsPage` / `SettingsContent` / `ProjectSetupCard`**:
      - Resolve `{ needsReconnect, connectionNotEligible }` once via `resolveRepoConnectionState`.
      - When `connectionNotEligible === true`, pass `heldRoute = "unavailable"` directly to `SettingsContent` / `ProjectSetupCard` (skipping `resolveCcGithubPushRoute`) so `HeldFilesNotice` and `DisconnectRepoDialog` warn honestly about unpublished local files without instructing the user to ask an agent to push through an unbound installation.
@@ -72,7 +90,7 @@ Implement the G10 not-eligible notice and typed KB-sync classification strictly 
    - In `workspace-sync.ts`, classify `isInstallationNotBoundError(err)` at the top of `classifyGitSyncError(err)` (returning `ERROR_CLASS_INSTALLATION_NOT_BOUND`), handle `errorClass === ERROR_CLASS_INSTALLATION_NOT_BOUND` in `syncLockedInner` and `isInstallationNotBoundError(healError)` in `selfHealNonFastForward` by logging at `log.info` only (no `log.error`, no duplicate `reportSilentFallback`) and returning `{ ok: false, error, errorClass: ERROR_CLASS_INSTALLATION_NOT_BOUND }`.
    - Keep `POST /api/kb/sync` returning HTTP 200 `{ ok: false, at, error_class: syncResult.errorClass }` so `KbSyncStatus` still calls `onSynced` (`refreshTree`), immediately updating both the chip (`"Connection not enabled"`) and the G10 KB banner.
    - Update `KbSyncStatus.discriminate()` (`apps/web-platform/components/kb/kb-sync-status.tsx`) to map `ok === false && error_class === "installation_not_bound"` to `{ variant: "desync", label: "Connection not enabled" }`.
-   - Guard all sibling `syncWorkspace` caller Sentry captures (`app/api/kb/file/[...path]/route.ts` DELETE & PATCH, `server/c4-writer.ts` save & rerender `resync`, `server/inngest/functions/workspace-reconcile-on-push.ts`, `server/inngest/functions/cron-workspace-sync-health.ts`) so expected binding refusals never double-page Sentry (dropping dead re-exports and dead non-capturing breadcrumbs). (Verified all 6 `syncWorkspace` call sites across `apps/web-platform`; `app/api/kb/upload/route.ts` does not call `Sentry.captureException` on `syncWorkspace` failure.)
+   - Guard all sibling `syncWorkspace` caller Sentry captures (`app/api/kb/file/[...path]/route.ts` DELETE & PATCH, `server/c4-writer.ts` save & rerender `resync`, `server/inngest/functions/workspace-reconcile-on-push.ts`, `server/inngest/functions/cron-workspace-sync-health.ts`) so expected binding refusals never double-page Sentry (dropping dead re-exports and dead non-capturing breadcrumbs). (Verified all 8 `syncWorkspace(` production call sites across 6 files in `apps/web-platform`; `app/api/kb/upload/route.ts` does not call `Sentry.captureException` on `syncWorkspace` failure.)
 
 ## Research Insights
 
@@ -112,7 +130,7 @@ Implement the G10 not-eligible notice and typed KB-sync classification strictly 
 - **Installed stack (`apps/web-platform/package.json`):** `next: ~16.4.6` (App Router under `apps/web-platform/app/`), `react: ^19.1.0`, `typescript: ^5.7.0`, `vitest: ^4.1.11`. Scripts: `npm run typecheck` (`tsc --noEmit`), `npm run lint` (`eslint .`), `npm run test:ci` (`vitest run`), `npm run build` (`next build`). Note: `npx next typegen` before `tsc --noEmit` verifies Next.js 16 route types.
 - **Client/server import boundary (`.dependency-cruiser.cjs`, `apps/web-platform/server/README.md`):** `"use client"` files must never value-import `server/**` directly or transitively. `lib/repo-status.ts` dynamically imports `@/server/resolve-installation-id` and `@/server/github/customer-bindings`, so only Server Components (`SettingsPage`) and Route Handlers (`GET /api/kb/tree`) value-import `lib/repo-status.ts`.
 - **Push-free module boundary (`test/census-git-push-sites.test.ts`):** `server/workspace-sync.ts` is in `PUSH_FREE_MODULES` and MUST NOT value-import `server/session-sync.ts` (keep `import type { KbSyncErrorClass }` and local typed `const` literals).
-- **Discriminated union widening (`cq-union-widening-grep-three-patterns`):** Widening `KbSyncErrorClass` has 0 exhaustive switches, 0 membership sets, and 6 equality/fall-through checks (`server/workspace-sync.ts:255`, `app/api/kb/file/[...path]/route.ts:80,346`, `server/c4-writer.ts:162,551`, `workspace-reconcile-on-push.ts:524`, `cron-workspace-sync-health.ts:437`) — every one is guarded so `installation_not_bound` never double-pages Sentry.
+- **Discriminated union widening (`cq-union-widening-grep-three-patterns`):** Widening `KbSyncErrorClass` has 0 exhaustive switches, 0 membership sets, and 7 equality/fall-through checks across 5 files (`server/workspace-sync.ts:255`, `app/api/kb/file/[...path]/route.ts:80,346`, `server/c4-writer.ts:162,551`, `workspace-reconcile-on-push.ts:524`, `cron-workspace-sync-health.ts:437`) — every one is guarded so `installation_not_bound` never double-pages Sentry.
 - **UI & source-census guards to keep green:**
   - `test/components/button-primitive-sweep.test.ts` (`NATIVE_BUTTON_BASELINE=52`)
   - `test/light-theme-tokenization.test.tsx` (enforces `soleur-*` tokens, zero hardcoded Tailwind grays or `text-white` in `project-setup-card.tsx`, `settings-content.tsx`, `kb-desktop-layout.tsx`, `kb-content-header.tsx`)
@@ -139,25 +157,62 @@ Implement the G10 not-eligible notice and typed KB-sync classification strictly 
    - Add `export interface RepoConnectionState { readonly needsReconnect: boolean; readonly connectionNotEligible: boolean; }` and TSDoc-annotated `resolveRepoConnectionState(repoStatus, installationId, userId, activeWorkspaceId?): Promise<RepoConnectionState>`.
    - Keep `repoNeedsReconnect` and `resolveNeedsReconnect` exported unchanged. Keep ZERO top-level `@/server/**` value imports (`mirrorWarnWithDebounce` must also be lazy-imported via `await import("@/server/observability")` inside the warning/error paths only).
    - Short-circuit `repoStatus !== "ready"` -> `{ needsReconnect: false, connectionNotEligible: false }`.
-   - Resolve `effectiveId` once (coerce `bigint` via `Number`, else lazy `await import("@/server/resolve-installation-id")` using `activeWorkspaceId !== undefined ? resolveInstallationId(userId, activeWorkspaceId) : resolveInstallationId(userId)`). If `null`, return `{ needsReconnect: true, connectionNotEligible: false }`.
+   - Resolve `rawId` once (if `installationId != null`, use it; else lazy `await import("@/server/resolve-installation-id")` using `activeWorkspaceId !== undefined ? resolveInstallationId(userId, activeWorkspaceId) : resolveInstallationId(userId)`). If `rawId == null`, return `{ needsReconnect: true, connectionNotEligible: false }`.
+   - Normalize `rawId` with `normalizePositiveSafeInstallId(rawId)` (`bigint`: `raw > 0n && raw <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(raw) : null`; `number`: `Number.isSafeInteger(raw) && raw > 0 ? raw : null`). If `effectiveId === null`, emit lazy `mirrorWarnWithDebounce(null, { feature: "github-app", op: "repo-status-binding-error", extra: { errName: "InvalidInstallationId" }, message: "Invalid installation ID on read surface; suppressing not-eligible banner" }, "repo-status", "repo-status-invalid-id")` and return `{ needsReconnect: false, connectionNotEligible: false }` without calling `isCustomerInstallationBound`.
    - Lazy `await import("@/server/github/customer-bindings")` -> `state = await isCustomerInstallationBound(effectiveId)`, switching exhaustively on `state` (`const _exhaustive: never = state`):
      - `"unbound"` -> `{ needsReconnect: false, connectionNotEligible: true }`
      - `"bound"` -> `{ needsReconnect: false, connectionNotEligible: false }`
-     - `"unknown"` -> lazy `mirrorWarnWithDebounce(null, { feature: "github-app", op: "repo-status-binding-unknown", extra: { state: "unknown" }, message: "Customer installation binding check returned unknown on read surface; suppressing not-eligible banner" }, "repo-status:binding-unknown", "repo-status-binding-unknown")` -> `{ needsReconnect: false, connectionNotEligible: false }`
-   - In `catch (err: unknown)`: narrow cast-free for `AppCredentialsMissingError` (`typeof err === "object" && err !== null && "name" in err && err.name === "AppCredentialsMissingError"`) -> `{ needsReconnect: false, connectionNotEligible: false }` (no duplicate Sentry mirror); for any other error, narrow `errName = err instanceof Error ? err.name : typeof err`, emit lazy `mirrorWarnWithDebounce(null, { feature: "github-app", op: "repo-status-binding-error", extra: { errName }, message: "Customer installation binding check threw on read surface; suppressing not-eligible banner" }, "repo-status:binding-error", "repo-status-binding-error")`, and return `{ needsReconnect: false, connectionNotEligible: false }`.
+     - `"unknown"` -> lazy `mirrorWarnWithDebounce(null, { feature: "github-app", op: "repo-status-binding-unknown", extra: { state: "unknown" }, message: "Customer installation binding check returned unknown on read surface; suppressing not-eligible banner" }, "repo-status", "repo-status-binding-unknown")` -> `{ needsReconnect: false, connectionNotEligible: false }`
+   - In `catch (err: unknown)`: narrow cast-free for `AppCredentialsMissingError` (`typeof err === "object" && err !== null && "name" in err && err.name === "AppCredentialsMissingError"`) -> `{ needsReconnect: false, connectionNotEligible: false }` (no duplicate Sentry mirror); for any other error, narrow `errName = err instanceof Error ? err.name : typeof err`, emit lazy `mirrorWarnWithDebounce(null, { feature: "github-app", op: "repo-status-binding-error", extra: { errName }, message: "Customer installation binding check threw on read surface; suppressing not-eligible banner" }, "repo-status", "repo-status-binding-error")`, and return `{ needsReconnect: false, connectionNotEligible: false }`.
 2. **`apps/web-platform/server/session-sync.ts`**:
    - Export `ERROR_CLASS_INSTALLATION_NOT_BOUND = "installation_not_bound" as const` alongside the existing 3 `ERROR_CLASS_*` constants and widen `KbSyncErrorClass` to include `typeof ERROR_CLASS_INSTALLATION_NOT_BOUND`.
 3. **`apps/web-platform/server/workspace-sync.ts`**:
    - Import `isInstallationNotBoundError` from `@/server/github/installation-errors` (zero-dependency leaf; keeps `PUSH_FREE_MODULES` green with zero runtime import of `session-sync.ts`).
    - Declare local typed literal `const ERROR_CLASS_INSTALLATION_NOT_BOUND: KbSyncErrorClass = "installation_not_bound";` right alongside `ERROR_CLASS_NON_FAST_FORWARD` and `ERROR_CLASS_SYNC_FAILED` (lines 35–36).
    - At the top of `classifyGitSyncError(err)`, return `ERROR_CLASS_INSTALLATION_NOT_BOUND` when `isInstallationNotBoundError(err)` is true.
-   - In `syncLockedInner` catch: when `errorClass === ERROR_CLASS_INSTALLATION_NOT_BOUND`, emit `log.info` with `{ ...who, op: context.op, errorClass }` (skipping `log.error` and `reportSilentFallback`) and return `{ ok: false, error: syncError, errorClass }`. Keep the `if (errorClass === ERROR_CLASS_NON_FAST_FORWARD)` to `return await selfHealNonFastForward` block free of `reportSilentFallback` so `test/server/workspace-sync-no-pre-self-heal-error-mirror.test.ts` stays green.
-   - In `selfHealNonFastForward` catch: if `isInstallationNotBoundError(healError)`, emit the same `log.info` and return `{ ok: false, error: healError, errorClass: ERROR_CLASS_INSTALLATION_NOT_BOUND }` without calling `log.error` or `reportSilentFallback`.
+   - In `syncLockedInner` catch (BEFORE the `if (errorClass === ERROR_CLASS_NON_FAST_FORWARD)` branch so `test/server/workspace-sync-no-pre-self-heal-error-mirror.test.ts`'s slice stays untouched): when `errorClass === ERROR_CLASS_INSTALLATION_NOT_BOUND`, emit `log.info` with `{ ...who, op: context.op, errorClass }` (skipping `log.error` and `reportSilentFallback`) and return `{ ok: false, error: syncError, errorClass }`.
+   - In `selfHealNonFastForward` catch (FIRST check before `log.error` / `reportSilentFallback`): if `isInstallationNotBoundError(healError)`, emit the same `log.info` and return `{ ok: false, error: healError, errorClass: ERROR_CLASS_INSTALLATION_NOT_BOUND }`.
+
+#### Phase 1 Research Insights (Deepen Pass)
+
+**Precedent-Diff (`server/observability.ts:668-676`):**
+
+- `mirrorWarnWithDebounce(err: unknown, ctx: SilentFallbackOptions, key: string, errorClass: string)` deduplicates on `${key}:${errorClass}` for 5 minutes (sharing `_mirrorDebounce` with `mirrorWithDebounce`). Using `key = "repo-status"` with distinct `errorClass` tokens (`"repo-status-binding-unknown"`, `"repo-status-binding-error"`, `"repo-status-invalid-id"`) matches the repo's `"egress-audit-read"` / `"crash-handlers"` convention and has zero key collisions across `observability.ts:417-550`.
+- Passing `null` as the first argument honors `#8629` (`logger.error({ err })` with an `Error` triggers an untagged `feature: "pino-mirror"` capture first).
+
+**Implementation Blueprint (`apps/web-platform/lib/repo-status.ts`):**
+
+```ts
+const MAX_SAFE_BIGINT = BigInt(Number.MAX_SAFE_INTEGER);
+
+function normalizePositiveSafeInstallId(raw: number | bigint): number | null {
+  if (typeof raw === "bigint") {
+    return raw > 0n && raw <= MAX_SAFE_BIGINT ? Number(raw) : null;
+  }
+  return Number.isSafeInteger(raw) && raw > 0 ? raw : null;
+}
+
+function isAppCredentialsMissingError(err: unknown): boolean {
+  return (
+    typeof err === "object" &&
+    err !== null &&
+    "name" in err &&
+    err.name === "AppCredentialsMissingError"
+  );
+}
+```
+
+**Edge Cases:**
+
+- `0`, `-1`, `NaN`, `1.5`, or `9007199254740993n` must NOT call `isCustomerInstallationBound` (which returns `"unknown"` on invalid IDs) or flip `needsReconnect` — `normalizePositiveSafeInstallId` routes them to `repo-status-invalid-id`.
+- In `test/lib/resolve-needs-reconnect.test.ts`, either mock `@/server/observability` or call `__resetMirrorDebounceForTests()` in `beforeEach` so `_mirrorDebounce` does not swallow consecutive warning assertions.
 
 ### Phase 2 — API Routes, Workspace Ownership Propagation & Sibling `syncWorkspace` Caller Guards (RED → GREEN)
 
 1. **`apps/web-platform/server/workspace-resolver.ts` & `apps/web-platform/app/api/kb/tree/route.ts`**:
-   - In `resolveActiveWorkspace` (`server/workspace-resolver.ts:391-405`), select `"user_id, role"` on the `workspace_members` query it already executes and return `isOwner: boolean` (`true` on solo, `membership.data.role === "owner"` on team — safely defaulting to `false` on legacy `{ user_id }` test mocks). Propagate `isOwner` onto `ActiveWorkspaceKbAccess` returned by `resolveActiveWorkspaceKbRoot`.
+   - Extract a private `resolveActiveWorkspaceWithRole(userId, supabase)` helper inside `server/workspace-resolver.ts` that selects `"user_id, role"` on the `workspace_members` query and computes `isOwner: boolean` (`true` on genuine solo `claim === userId` and clean non-member `resetFromClaim` self-heal, `membership.data.role === "owner"` on team — failing closed to `false` on `"member"`, `null`, or legacy `{ user_id }` test mocks).
+   - Keep `resolveActiveWorkspace`'s public return shape `{ ok: true, workspaceId, resetFromClaim? } | { ok: false, reason: "db-error" }` unchanged (preserving all 4 strict `.toEqual` assertions in `test/server/resolve-active-workspace.test.ts` and 6 test mocks).
+   - Propagate `isOwner: boolean` onto `ActiveWorkspaceKbAccess` returned by `resolveActiveWorkspaceKbRoot`.
    - In `app/api/kb/tree/route.ts`, replace `resolveNeedsReconnect` + the pre-call to `resolveInstallationId` with a single `resolveRepoConnectionState(access.repoStatus, null, user.id, access.activeWorkspaceId)` call:
      - Solo (`access.activeWorkspaceId === user.id`): read `lastSync`, call `resolveRepoConnectionState` -> set both `needsReconnect` and `connectionNotEligible`.
      - Non-solo owner (`access.activeWorkspaceId !== user.id && access.isOwner`): call `resolveRepoConnectionState` -> set `connectionNotEligible` ONLY (keep `lastSync = null` and `needsReconnect = false` per CTO T3 / ADR-044 non-solo semantics).
@@ -186,8 +241,8 @@ Implement the G10 not-eligible notice and typed KB-sync classification strictly 
    - Update `ReconnectNoticeProps` to a strict discriminated union on `mode?: "missing-installation" | "not-eligible"`:
      - `"missing-installation"` arm: `variant: "card" | "banner"; mode?: "missing-installation"; onReconnected: () => void; audience?: never; ownerLabel?: never;`
      - `"not-eligible"` arm: `variant: "card" | "banner"; mode: "not-eligible"; audience?: HeldNoticeAudience; ownerLabel?: string | null; onReconnected?: never;`
-   - Accept `props: ReconnectNoticeProps` without pre-destructuring and dispatch to `NotEligibleNotice` vs `MissingInstallationNotice` (`MissingInstallationNotice` calls `useReconnect(onReconnected)` — preserves existing `#4712` behavior and single exempt `<button>` within `NATIVE_BUTTON_BASELINE=52`; `NotEligibleNotice` uses zero hooks and zero `<button>` elements):
-     - `variant === "banner"`: copy `"This project's GitHub connection isn't enabled for Soleur. Open Settings, choose Disconnect, then connect the repository again."` + `<NavLink href="/dashboard/settings#project" ...>Open Settings</NavLink>`.
+   - Accept `props: ReconnectNoticeProps` without pre-destructuring and dispatch to `NotEligibleNotice` vs `MissingInstallationNotice` (`MissingInstallationNotice` calls `useReconnect(onReconnected)` — preserves existing `#4712` behavior and single exempt `<button>` within `NATIVE_BUTTON_BASELINE=52`; `NotEligibleNotice` uses zero hooks and zero `<button>` elements, carries `data-testid="reconnect-notice-not-eligible"` and `role="alert"`, and uses WCAG 2.2 AA light/dark Tailwind v4 amber pairs `border-amber-300 bg-amber-50 text-amber-900 dark:border-amber-800 dark:bg-amber-950/50 dark:text-amber-400` so Solar Forge dark mode is byte-identical while Solar Radiance light mode clears >= 8:1 contrast):
+     - `variant === "banner"`: copy `"This project's GitHub connection isn't enabled for Soleur. Open Settings, choose Disconnect, then connect the repository again."` + `<NavLink href="/dashboard/settings#project" className="inline-flex min-h-11 shrink-0 items-center justify-center rounded-lg border border-amber-400 bg-amber-100/80 px-4 py-2 text-sm font-medium text-amber-950 transition-colors hover:bg-amber-200/80 dark:border-amber-800 dark:bg-amber-950/50 dark:text-amber-300 dark:hover:bg-amber-900/50 dark:hover:text-amber-200 sm:min-h-0">Open Settings</NavLink>` (44px mobile touch minimum; relies on global `globals.css` `:focus-visible` gold ring).
      - `variant === "card"`: zero inline button/link; exhaustive `switch (audience)` (`const _exhaustive: never = audience`):
        - `"owner"` (default): `"This project's GitHub connection isn't enabled for Soleur. Choose Disconnect below, then connect the repository again."`
        - `"member"`: `` `This project's GitHub connection isn't enabled for Soleur. Ask ${ownerLabel?.trim() || HELD_OWNER_LABEL_FALLBACK} to open Settings, choose Disconnect, and connect the repository again.` ``
@@ -196,10 +251,10 @@ Implement the G10 not-eligible notice and typed KB-sync classification strictly 
    - Add `connectionNotEligible?: boolean` (default `false`) to `SettingsContentProps` and pass `connectionNotEligible={connectionNotEligible}` to `<ProjectSetupCard>`.
 3. **`apps/web-platform/components/settings/project-setup-card.tsx`**:
    - Add `connectionNotEligible?: boolean` (default `false`) to `ProjectSetupCardProps`.
-   - Add `id="project"` to both `<section id="project">` returns (owner and member) for anchor navigation from the KB banner.
+   - Add `id="project" className="scroll-mt-6"` to both `<section>` returns (owner and member) for clean anchor navigation from the KB banner.
    - Compute `const showNotEligible = repoStatus === "ready" && Boolean(repoUrl) && !needsReconnect && connectionNotEligible;`.
    - In **Owner** ready block (`repoStatus === "ready" && repoUrl && !needsReconnect`):
-     - Swap green `Connected` pill for amber `Not enabled` pill (`rounded-full bg-amber-900/50 px-2 py-0.5 text-xs font-medium text-amber-400`) when `showNotEligible`.
+     - Swap green `Connected` pill for amber `Not enabled` pill (`rounded-full bg-amber-100 px-2 py-0.5 text-xs font-medium text-amber-900 dark:bg-amber-900/50 dark:text-amber-400`) when `showNotEligible`.
      - Render `{showNotEligible && <ReconnectNotice variant="card" mode="not-eligible" />}` above `{heldText && <HeldFilesNotice text={heldText} />}` and `<DisconnectRepoDialog ... />` (keeping Disconnect, repo name, last-synced date, and held-files notice visible).
    - In **Non-owner (`!isOwner`)** ready block (`repoStatus === "ready" && repoUrl`):
      - Swap green `Connected` pill for amber `Not enabled` pill when `showNotEligible`.
@@ -208,17 +263,26 @@ Implement the G10 not-eligible notice and typed KB-sync classification strictly 
 4. **`apps/web-platform/components/kb/kb-context.tsx` & `apps/web-platform/hooks/use-kb-layout-state.tsx`**:
    - Add optional `connectionNotEligible?: boolean` to `KbContextValue` (keeping all existing `KbContextValue` test fixtures valid without unrelated churn) and `connectionNotEligible: boolean` to `KbTreeData` in `useKbLayoutState`, parsed strictly as `data.connectionNotEligible === true` (default `false`), and include `connectionNotEligible` in both `ctxValue` and its `useMemo` dependency array (`react-hooks/exhaustive-deps` lint ratchet).
 5. **`apps/web-platform/components/kb/kb-mobile-page-header.tsx`, `app/(dashboard)/dashboard/kb/layout.tsx`, `components/kb/kb-desktop-layout.tsx`, `components/kb/kb-mobile-layout.tsx`**:
-   - Add optional `notEligible?: boolean` to `KbMobilePageHeader` rendering the amber `Not enabled` pill when true (1:1 parity with wireframe frame `h2oFw`).
+   - Add optional `notEligible?: boolean` to `KbMobilePageHeader` rendering the amber `Not enabled` pill (`ml-auto shrink-0 rounded-full bg-amber-100 px-2 py-0.5 text-xs font-medium text-amber-900 dark:bg-amber-900/50 dark:text-amber-400`) alongside `min-w-0 truncate` on `<h1>` (1:1 parity with wireframe frame `h2oFw`, safe on 320–375px viewports).
    - Destructure `connectionNotEligible = false` from `useKb()` in `KbDesktopLayout` and `KbMobileLayout`. Render `<ReconnectNotice variant="banner" onReconnected={refreshTree} />` when `needsReconnect` is true, ELSE `<ReconnectNotice variant="banner" mode="not-eligible" />` when `connectionNotEligible` is true (`needsReconnect` takes precedence so at most one banner renders).
-   - In `app/(dashboard)/dashboard/kb/layout.tsx` (`fullWidth`), gate `connectionNotEligible` on `!loading && !error && !ctxValue.needsReconnect && ctxValue.connectionNotEligible` so warm SWR cache never renders the not-eligible banner over `NoProjectState` (404) or `WorkspaceNotReady` (503), and pass `notEligible={!loading && !error && !ctxValue.needsReconnect && Boolean(ctxValue.connectionNotEligible)}` to `KbMobilePageHeader`. Pass `notEligible={!needsReconnect && connectionNotEligible}` to `KbMobilePageHeader` in `KbMobileLayout`.
+   - In `KbMobileLayout`, when `browse` is true, render `<KbMobilePageHeader showBack notEligible={!needsReconnect && connectionNotEligible} />` ABOVE the banner (matching `kb/layout.tsx` and wireframe `11-not-eligible-kb-banner-mobile.png`), keeping the banner above `<KbDocShell>` when `!browse`.
+   - In `app/(dashboard)/dashboard/kb/layout.tsx` (`fullWidth`), gate `connectionNotEligible` on `!loading && !error && !ctxValue.needsReconnect && ctxValue.connectionNotEligible` so warm SWR cache never renders the not-eligible banner over `NoProjectState` (404) or `WorkspaceNotReady` (503), and pass `notEligible={!loading && !error && !ctxValue.needsReconnect && Boolean(ctxValue.connectionNotEligible)}` to `KbMobilePageHeader`.
 6. **`apps/web-platform/components/kb/kb-sync-status.tsx`**:
-   - In `discriminate(row)`, inside `"ok" in row && row.ok === false`, check `"error_class" in row && row.error_class === "installation_not_bound"` -> return `{ variant: "desync", label: "Connection not enabled" }`. Keep HTTP 200 `onSynced` (`refreshTree`) behavior unchanged so clicking "Sync now" refreshes both `lastSync` and `connectionNotEligible`. (Known ADR-044 Q2 boundary: on non-solo team workspaces where `lastSync` stays `null`, `KbSyncStatus` shows `"Workspace ready"` while the G10 banner surfaces the not-eligible state; proactively overriding the chip from `connectionNotEligible` is recorded as a `taste` decision in `decision-challenges.md`.)
+   - In `discriminate(row)`, inside `"ok" in row && row.ok === false`, check `"error_class" in row && row.error_class === "installation_not_bound"` -> return `{ variant: "desync", label: "Connection not enabled" }`.
+   - Fix undefined `text-soleur-text-warning` at line 117 (`app/globals.css` does not define it; zero tests assert it) to `"text-amber-700 dark:text-amber-400"` so desync labels render with genuine warning contrast across both Solar Forge and Solar Radiance.
+   - Keep HTTP 200 `onSynced` (`refreshTree`) behavior unchanged so clicking "Sync now" refreshes both `lastSync` and `connectionNotEligible`. (Known ADR-044 Q2 boundary: on non-solo team workspaces where `lastSync` stays `null`, `KbSyncStatus` shows `"Workspace ready"` while the G10 banner surfaces the not-eligible state; proactively overriding the chip from `connectionNotEligible` is recorded as a `taste` decision in `decision-challenges.md`.)
+
+#### Phase 3 Research Insights (Deepen Pass)
+
+- **Anti-slop & Tailwind v4 (`tier1-scan.ts` + `app/globals.css:14-24`):** Ran `bun plugins/soleur/skills/frontend-anti-slop/scripts/tier1-scan.ts` over all target UI files — 0 blocking findings. `globals.css` binds `@custom-variant dark` to `data-theme="dark"` and system-dark fallback, so light/dark `amber-*` pairs work cleanly in both themes without violating `test/light-theme-tokenization.test.tsx`. Keep synthetic fixture names (e.g., `Acme`) strictly in tests/wireframes, never production `.tsx`.
+- **Accessibility & SSR:** Keep `role="alert"` without redundant `aria-live="assertive"`; rely on global `a[href]:focus-visible` gold ring from `globals.css:191-196` rather than custom `focus-visible:ring-*`; `SettingsPage` is RSC and KB SWR starts with `loading === true` (`connectionNotEligible === false`), guaranteeing zero SSR/hydration mismatch.
 
 ### Phase 4 — Tests, Mock Sweep & Verification Gates
 
 1. Write/update tests covering every scenario in `## Test Scenarios`:
-   - `apps/web-platform/test/lib/resolve-needs-reconnect.test.ts`: add `resolveRepoConnectionState` tests (`bound`, `unbound`, `unknown` + debounced warning, `AppCredentialsMissingError` without duplicate mirror, unexpected error + debounced warning, `null` install -> `needsReconnect: true, connectionNotEligible: false`, non-ready -> both `false`, bigint coercion, `activeWorkspaceId` passthrough).
-   - `apps/web-platform/test/api/kb-tree.test.ts`: mock `@/server/github/customer-bindings`, add solo `unbound`/`bound`/`unknown`, team workspace owner (`role: "owner"`) `unbound`, team non-owner member (`role: "member"`) `connectionNotEligible: false`, and DB error fail-closed tests.
+   - `apps/web-platform/test/lib/resolve-needs-reconnect.test.ts`: call `__resetMirrorDebounceForTests()` (or mock `@/server/observability`) in `beforeEach`; add `resolveRepoConnectionState` tests (`bound`, `unbound`, `unknown` + debounced `op: "repo-status-binding-unknown"` without `installationId`, invalid installation IDs `0`/`-1`/`NaN`/`1.5`/`bigint > MAX_SAFE_INTEGER` -> `op: "repo-status-binding-error"` / `repo-status-invalid-id`, `AppCredentialsMissingError` without duplicate mirror, unexpected error + debounced `op: "repo-status-binding-error"`, `null` install -> `needsReconnect: true, connectionNotEligible: false`, non-ready -> both `false`, valid `bigint` coercion, `activeWorkspaceId` passthrough).
+   - `apps/web-platform/test/api/kb-tree.test.ts`: add `vi.mock("@/server/github/customer-bindings", ...)` defaulting `isCustomerInstallationBound` to `"bound"` in `beforeEach`; update L77 spy expectation from 1-arg `(TEST_USER.id)` to single 2-arg `(TEST_USER.id, TEST_USER.id)` (`toHaveBeenCalledTimes(1)`); add solo `unbound`/`bound`/`unknown`, team workspace owner (`role: "owner"`) `unbound`, team non-owner member (`role: "member"`) `connectionNotEligible: false`, and DB error 503 fail-closed tests.
+   - `apps/web-platform/test/server/kb-active-workspace-scoping.test.ts`: verify `resolveActiveWorkspaceKbRoot` returns `isOwner: true` on solo and team `role: "owner"`, and `isOwner: false` on team `role: "member"` / legacy `{ user_id }` mock (while `test/server/resolve-active-workspace.test.ts` stays untouched and green).
    - `apps/web-platform/test/settings-page-held-files.test.tsx` & `apps/web-platform/test/settings-page-server-oauth.test.tsx`: update `@/lib/repo-status` mocks to export `resolveRepoConnectionState`, and add test verifying `connectionNotEligible: true` forces `heldRoute="unavailable"` and passes `connectionNotEligible` to `SettingsContent`.
    - `apps/web-platform/test/components/repo/reconnect-notice.test.tsx`: test `mode="not-eligible"` for `variant="banner"` (copy + `<NavLink href="/dashboard/settings#project">`, no `Reconnect` button, `useReconnect` never called) and `variant="card"` across `audience: "owner" | "member" | "unknown"` (no button, no Open Settings link).
    - `apps/web-platform/test/project-setup-card.test.tsx` & `apps/web-platform/test/components/settings/project-setup-card.test.tsx`: test `connectionNotEligible={true}` keeps `DisconnectRepoDialog` and `HeldFilesNotice` visible, replaces `Connected` with `Not enabled`, suppresses `Reconnect` button, respects `needsReconnect` precedence, and renders read-only member / unknown-role variants with zero buttons.
@@ -258,6 +322,7 @@ Implement the G10 not-eligible notice and typed KB-sync classification strictly 
 - `apps/web-platform/components/kb/kb-sync-status.tsx`
 - `apps/web-platform/test/lib/resolve-needs-reconnect.test.ts`
 - `apps/web-platform/test/api/kb-tree.test.ts`
+- `apps/web-platform/test/server/kb-active-workspace-scoping.test.ts`
 - `apps/web-platform/test/settings-page-held-files.test.tsx`
 - `apps/web-platform/test/settings-page-server-oauth.test.tsx`
 - `apps/web-platform/test/components/repo/reconnect-notice.test.tsx`
@@ -376,14 +441,14 @@ discoverability_test:
 | `apps/web-platform/server/session-sync.ts`, `server/workspace-sync.ts`, `components/kb/kb-sync-status.tsx` | Ask 2 ("plus KB-sync error_class if warranted by the codebase") | asked |
 | `apps/web-platform/app/api/kb/file/[...path]/route.ts`, `server/c4-writer.ts`, `server/inngest/functions/{workspace-reconcile-on-push,cron-workspace-sync-health}.ts` | — | inferred — justification: widening `KbSyncErrorClass` (`cq-union-widening-grep-three-patterns`) requires guarding all sibling `syncWorkspace` callers so `errorClass: "installation_not_bound"` does not double-capture expected binding refusals to Sentry |
 | `knowledge-base/product/design/settings/not-eligible-reconnect-banner.pen` & 4 PNG screenshots | — | inferred — justification: mandatory UI-surface wireframe deliverable enforced by `wg-ui-feature-requires-pen-wireframe` and `deepen-plan` Phase 4.9 |
-| Test files (`apps/web-platform/test/**`, 17 files) | — | inferred — justification: TDD coverage (`cq-write-failing-tests-before`) and mock updates for `resolveRepoConnectionState` / `customer-bindings` (`2026-06-01-pure-to-server-import-derivation-breaks-route-tests.md`) |
+| Test files (`apps/web-platform/test/**`, 18 files) | — | inferred — justification: TDD coverage (`cq-write-failing-tests-before`) and mock updates for `resolveRepoConnectionState` / `customer-bindings` (`2026-06-01-pure-to-server-import-derivation-breaks-route-tests.md`) |
 
 ### Split Assessment
 
 - Subsystems touched: 2 — `apps/web-platform`, `knowledge-base`
-- Planned files: 42 (37 edited in `apps/web-platform`: 20 production + 17 test files; 5 created wireframe artifacts in `knowledge-base/product/design/settings/`) | Estimated changed lines: ~590
+- Planned files: 43 (38 edited in `apps/web-platform`: 20 production + 18 test files; 5 created wireframe artifacts in `knowledge-base/product/design/settings/`) | Estimated changed lines: ~620
 - Thresholds: >= 4 subsystem roots OR > 25 planned files OR > 800 estimated lines
-- Recommendation: single PR — file count (42) exceeds the 25-file advisory heuristic solely because 17 of the 37 edits are paired test/mock files and 5 are already-committed `.pen`/PNG design artifacts; production code spans 20 tightly coupled small edits (~310 lines) across one coherent feature in `apps/web-platform` that should ship atomically so the UI banner and KB-sync `error_class` cannot drift.
+- Recommendation: single PR — file count (43) exceeds the 25-file advisory heuristic solely because 18 of the 38 edits are paired test/mock files and 5 are already-committed `.pen`/PNG design artifacts; production code spans 20 tightly coupled small edits (~330 lines) across one coherent feature in `apps/web-platform` that should ship atomically so the UI banner and KB-sync `error_class` cannot drift.
 
 ## Acceptance Criteria
 
@@ -445,6 +510,7 @@ discoverability_test:
 - **Mock fan-out risk (`2026-06-01-pure-to-server-import-derivation-breaks-route-tests.md`):** Because `resolveRepoConnectionState` dynamically imports `@/server/github/customer-bindings`, existing tests (`test/api/kb-tree.test.ts`, `test/settings-page-held-files.test.tsx`, `test/settings-page-server-oauth.test.tsx`) must mock `isCustomerInstallationBound` / `resolveRepoConnectionState` explicitly so tests never fail with `AppCredentialsMissingError` or unexpected live fetches.
 - **Push-free module boundary risk (`test/census-git-push-sites.test.ts`):** Importing `ERROR_CLASS_INSTALLATION_NOT_BOUND` as a runtime value from `session-sync.ts` into `workspace-sync.ts` would fail the `PUSH_FREE_MODULES` census; mitigated by keeping `import type { KbSyncErrorClass }` and a local typed literal in `workspace-sync.ts`.
 - **Button ratchet risk (`scripts/check-button-primitive-sweep.sh`):** Adding any native `<button>` exceeds `NATIVE_BUTTON_BASELINE=52`; mitigated by using `<NavLink>` for KB banner CTA and zero buttons in the Settings not-eligible card.
+- **Accepted transient-outage residual on manual `POST /api/kb/sync`:** `InstallationNotBoundError` intentionally does not carry `"unbound"` vs `"unknown"`, and `customer-bindings.ts` / `installation-errors.ts` are untouched per AC7/AC8. If GitHub returns a transient `"unknown"` during manual `POST /api/kb/sync`, `syncWorkspace` classifies it as `"installation_not_bound"` (`KbSyncStatus` shows `"Connection not enabled"`) while the G10 banner stays suppressed; clicking `"Sync now"` after recovery writes `{ ok: true }` and clears the chip.
 - **No external dependencies or migrations:** Zero schema changes, zero lockfile changes, zero infra changes.
 
 ## References & Research
