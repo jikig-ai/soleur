@@ -173,7 +173,8 @@ Phases 2 and 3, by reverting one line each for a moment. Record those runs then.
 - `tf_viol`, scanning `apps/web-platform/infra/` recursively for `.tf` (comments stripped) and `.tf.json` (never stripped: a URL's
   `//` would hide the rest of a one-line file): no file but
   `inngest-flip-read-token.tf` refers to `doppler_service_token.inngest_flip_read`; that file refers to it exactly once in any
-  form, as the output's `.key`; no `.tf` or `.tf.json` file under `apps/` or `infra/` reads `outputs.inngest_flip_read_token`,
+  form, as the output's `.key`; in every `.tf` and `.tf.json` file under `apps/` and `infra/`, the bare name `inngest_flip_read_token` (comments
+  stripped) appears once, as the output declaration (CTO ruling C14; a dotted pattern would miss `outputs["inngest_flip_read_token"]`),
   because another root can reach the value through `terraform_remote_state`, a pattern this repo already uses; no resource publishes the secret name in any case; the output is `sensitive = true`. The
   token-resource pins (`access`, project, config, name, no lifecycle) stay.
 - Existing pins that go red by design. Retire: `secret-resource`, `plaintext-count`, `plaintext-not-own-key`, `repository`,
@@ -556,6 +557,7 @@ output from remote state; both are forbidden.
 | 9e | A `.tf` file in a subdirectory names the token resource | RED |
 | 9f | A `.tf.json` file names it, after a URL on the same line | RED |
 | 9g | Another root reads `outputs.inngest_flip_read_token` | RED |
+| 9h | Another root reads `outputs["inngest_flip_read_token"]` | RED |
 | 10 | Own dispatch: point the suite at a workflow without the job | RED (step not found), not vacuous |
 | 11 | Harness: `static_viol` returns nothing | RED (the mutant rows require named violations) |
 | 12 | Must pass: the loader step carries extra unrelated inputs, with `true` written quoted | GREEN |
