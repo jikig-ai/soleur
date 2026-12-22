@@ -1736,6 +1736,7 @@ PYX
   cp "$REPO_ROOT/scripts/test-all.sh" "$_d1/sbx/test-all.sh"
   cp "$REPO_ROOT/scripts/lib/test-relevance-paths.sh" "$_d1/sbx/lib/"
   cp "$REPO_ROOT/scripts/lib/repo-write-boundary.sh" "$_d1/sbx/lib/"
+  cp "$REPO_ROOT/scripts/lib/infra-triggers.sh" "$_d1/sbx/lib/"
   cp "$REPO_ROOT/scripts/lib/affected-glob.sh" "$_d1/sbx/lib/"
   cp "$REPO_ROOT/scripts/lib/test-affected-paths.sh" "$_d1/sbx/lib/"
   # Execute the exact python snippet from scripts/test-all-affected.test.sh::build_sandbox against our sandbox copy.

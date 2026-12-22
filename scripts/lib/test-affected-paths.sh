@@ -420,7 +420,7 @@ AFFECTED_CONSUMED_EDGES=(
   "apps/web-platform [repo-wide+component]|AFFECTED_WEBPLAT_REPO_WIDE_BUNDLE_PATHS"
   # The infra runner maps to AFFECTED_INFRA_RUNNER_PATHS (declared just below,
   # in THIS lib — the consumed mapping mechanism does not care which file owns
-  # the array). Its edges are the same predicates _infra_in_diff checks.
+  # the array). Its edges are the local infra trigger list, scripts/lib/infra-triggers.sh.
   "apps/web-platform/infra/run-registered-suites.sh|AFFECTED_INFRA_RUNNER_PATHS"
   # ADR-262: the self-test mutation batteries, classified by consumed edge. The first five were
   # withdrawn from ALWAYS_ON_SUITES; the reaper battery was already edge:declared and joins here
@@ -438,8 +438,8 @@ AFFECTED_CONSUMED_EDGES=(
   "scripts/orphan-process-reaper-mutations|AFFECTED_SCRIPTS_ORPHAN_PROCESS_REAPER_MUTATIONS_PATHS"
 )
 
-# The infra runner's edges — the same predicates _infra_in_diff checks
-# (test-all.sh, the block after `_infra_in_diff=0`). Declared so the classifier sees the infra
+# The infra runner's edges — the local infra trigger list, scripts/lib/infra-triggers.sh, which
+# test-all.sh's `_infra_in_diff` reads. Declared so the classifier sees the infra
 # registration as positively edge-derived, never accidentally always-on: an
 # explicit `TEST_GROUP=infra` ask must still EXECUTE it (group rung), and an
 # infra diff must select it without depending on the group ask.
@@ -494,18 +494,31 @@ AFFECTED_CLAUDE_HOOKS_SHIP_UNPUSHED_COMMITS_GATE_TEST_SH_PATHS=(
   ".devin/config.json"  # .claude/hooks/ship-unpushed-commits-gate.test.sh:404
   "scripts/lib/test-affected-paths.sh"  # THIS FILE
 )
+# scripts/lib/infra-triggers.test.sh (#14381): the list, its five consumers (Guard 1 reads each), and the two libs
+# its test-all.sh sandbox copies beside the fixture list. Declared, not derived: a consumer-only diff (battery-owed.sh,
+# say) must select the parity row.
+AFFECTED_SCRIPTS_LIB_INFRA_TRIGGERS_TEST_SH_PATHS=(
+  "scripts/lib/infra-triggers.test.sh"
+  "scripts/lib/infra-triggers.sh"
+  "scripts/test-all.sh"
+  "plugins/soleur/skills/ship/scripts/battery-refusal-wait.sh"
+  "plugins/soleur/skills/ship/scripts/battery-owed.sh"
+  "plugins/soleur/skills/ship/references/battery-refusal-wait.md"
+  "scripts/lib/test-relevance-paths.sh"
+  "scripts/lib/repo-write-boundary.sh"
+  "scripts/lib/test-affected-paths.sh"  # THIS FILE
+)
+# pinned copy of scripts/lib/infra-triggers.sh plus THIS FILE; edit both; infra-triggers.test.sh P4 enforces
+# (a copy, not a spread: the derive-cache key and the sandbox copies of this file must see every edge as a literal;
+# each entry's reason lives in the lib).
 AFFECTED_INFRA_RUNNER_PATHS=(
   "apps/web-platform/infra/"
-  ".github/actions/cf-tunnel-ssh-bridge/write-ssh-config.sh"  # web-hosts-generic.test.sh reads --print-web-targets (#13764)
   ".github/workflows/apply-web-platform-infra.yml"
-  ".github/workflows/workspaces-luks-recut.yml"
-  "tests/scripts/lib/apply-refusals.sh"   # pr-plan-inert-tfvars.test.sh reads it (#13826)
-  # relay-inngest-flip-read-token.test.sh runs the relay's D1 loader check against this file (its
-  # positive control and real-loader mutants, #12158 review A1/TD-4); the relay suite is registered
-  # only through this runner, so a loader-only diff must select it. CI already selects it
-  # (infra-validation.yml's pull_request paths list this file). test-all.sh's `_infra_in_diff`
-  # predicate must list it too, or the runner declines as not_in_diff locally.
+  "tests/scripts/lib/apply-refusals.sh"
   ".github/actions/infra-credentials/action.yml"
+  ".github/actions/cf-tunnel-ssh-bridge/write-ssh-config.sh"
+  "scripts/lib/bearer-curl.sh"
+  "scripts/lib/infra-triggers.sh"
   "scripts/lib/test-affected-paths.sh"   # THIS FILE — see the self-inclusion note above
 )
 # The web-platform [repo-wide+component] bundle's edges. The first NINE entries are
@@ -4314,6 +4327,7 @@ AFFECTED_SCRIPTS_TEST_ALL_PARALLEL_SCHEDULER_PATHS=(
   "scripts/lib/test-contention.sh"
   "scripts/lib/test-relevance-paths.sh"
   "scripts/lib/repo-write-boundary.sh"
+  "scripts/lib/infra-triggers.sh"  # copied beside the runner (#14381)
   "apps/web-platform/infra/run-registered-suites.sh"   # the lane table's `*` override subject
   "scripts/lib/test-affected-paths.sh"
 )
@@ -4324,6 +4338,7 @@ AFFECTED_SCRIPTS_TEST_ALL_PARALLEL_CONTENTION_PATHS=(
   "scripts/lib/test-contention.sh"
   "scripts/lib/test-relevance-paths.sh"
   "scripts/lib/repo-write-boundary.sh"
+  "scripts/lib/infra-triggers.sh"  # copied beside the runner (#14381)
   "scripts/lib/test-selection-cache.sh"
   "apps/web-platform/infra/run-registered-suites.sh"
   "plugins/soleur/scripts/lib/session-state.sh"
@@ -4345,6 +4360,7 @@ AFFECTED_SCRIPTS_TEST_ALL_PARALLEL_BENCHMARK_PATHS=(
   "scripts/lib/test-suite-lanes.sh"
   "scripts/lib/test-relevance-paths.sh"
   "scripts/lib/repo-write-boundary.sh"
+  "scripts/lib/infra-triggers.sh"  # copied beside the runner (#14381)
   "apps/web-platform/infra/run-registered-suites.sh"
   "scripts/lib/test-affected-paths.sh"
 )
@@ -4878,6 +4894,7 @@ AFFECTED_SCRIPTS_LIB_REPO_WRITE_BOUNDARY_TEST_SH_PATHS=(
   "glob:todos/**.sh"
   "scripts/test-all.sh"
   "scripts/lib/repo-write-boundary.sh"
+  "scripts/lib/infra-triggers.sh"  # copied beside the runner (#14381)
   "scripts/lib/repo-write-boundary.test.sh"
   "scripts/lib/test-affected-paths.sh"
 )
@@ -5640,6 +5657,7 @@ AFFECTED_SCRIPTS_TEST_ALL_GROUP_AFFECTED_PATHS=(
   "scripts/lib/affected-glob.sh"
   "scripts/lib/test-affected-derive-cache.sh"
   "scripts/lib/repo-write-boundary.sh"
+  "scripts/lib/infra-triggers.sh"  # copied beside the runner (#14381)
   "plugins/soleur/scripts/lib/session-state.sh"
   "glob:scripts/lib/*.sh"
   "scripts/test-all-group-affected.test.sh"

@@ -127,7 +127,13 @@ The `SOLEUR_SUBAGENT=1` exit-4 path is a deliberate-export convention, not harne
 - `--explain` prints the selection and per-path reasons without running; under
   `test_command` it reports `mode=custom` plus the configured command, and under
   a capable runner it reports `mode=delegated` (the runner's own
-  `scripts/test-all.sh --print-selection` prints its selection).
+  `scripts/test-all.sh --print-selection` prints its selection). In this
+  repository that selection carries exactly one `INFRA_IN_DIFF<TAB><0|1>` line,
+  before `AFFECTED_SUMMARY` (an `AFFECTED_FALLBACK` line may precede it; read it by
+  key, never by position): whether the diff (or `--paths=`) selects the infra
+  runner under the local trigger list `scripts/lib/infra-triggers.sh`, read
+  after test-all.sh's own fail-safes (an unreadable list or an undetectable
+  diff prints `1`). A run without `--print-selection` prints no such line.
 - `--self-check` validates config + toolchain and prints
   `AFFECTED_GATE_SELF_CHECK ok`; a detected stack whose toolchain cannot run
   downgrades it to `AFFECTED_GATE_SELF_CHECK toolchain-missing` with rc 4, and
