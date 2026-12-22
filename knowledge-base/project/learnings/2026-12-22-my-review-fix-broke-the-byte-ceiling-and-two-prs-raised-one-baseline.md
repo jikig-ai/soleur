@@ -32,7 +32,7 @@ PR #14495 (epic #12867 PR 2) was review-clean and CI-green, then took three more
   `review/references/risk-tier-and-fix-rounds.md` (#13974) named only the moment before the
   verification seat, and ship requires the lane only before ready, so the AN-1 fix was pushed and armed
   with no lane run. After ready, in a checkout whose `core.hooksPath` bypasses lefthook (this
-  machine's hook runs gitleaks only), the lane is the only local run of the merge-base byte lint:
+  machine's hook runs gitleaks only), the lane was the only local run of the merge-base byte lint:
   lefthook's pre-commit copy never fires, and ship's ready guards ran before the fix. For a SKILL.md
   edit, `git fetch --no-tags --quiet origin main && python3 scripts/lint-skill-body-budget.py --base
   "$(git merge-base origin/main HEAD)"` is a seconds-long pre-check; leave the 50-byte headroom
@@ -73,7 +73,7 @@ different justifications; recompute it from what the test measures rather than p
 15. **semgrep-sast seat wrote no findings file.** Its agent file says findings go in the reply only, which contradicts the r13707 brief contract. Recovery: took its findings from the reply. **Prevention:** reconcile the agent file with the seat-brief reply contract (proposal).
 16. **Hook blocked `gh` in the merged branch's worktree.** Recovery: postmerge from a detached worktree of origin/main. **Prevention:** hook-enforced; postmerge already says to run from the repo root.
 17. **Postmerge run monitor never drained.** Scheduled workflows keep attaching to main's head sha. Recovery: watched `deploy-arm.sh find` instead. **Prevention:** drain on the merge's push-triggered runs, not every run at the sha.
-18. **The PR that landed this learning (#14536) failed `plugin-root-anchoring.test.ts` in CI.** Its review fixes left a relative link to a Read-surface doc (W4b) and a CWD-relative `python3 scripts/` anchor (R2), and the ratchet lane does not run that suite. Recovery: named the doc without a link and anchored the command with `git rev-parse --show-toplevel`. **Prevention:** on every fix pushed after ready, re-run the `ready-repo-guards` block before the lane, and re-arm only if every line passed (the #13974 bullet in `review/references/risk-tier-and-fix-rounds.md`).
+18. **The PR that landed this learning (#14536) failed `plugin-root-anchoring.test.ts` in CI.** Its review fixes left a relative link to a Read-surface doc (W4b) and a CWD-relative `python3 scripts/` anchor (R2), and the ratchet lane does not run that suite. Recovery: named the doc without a link and anchored the command with `git rev-parse --show-toplevel`. **Prevention:** on every fix pushed after ready, re-run the `ready-repo-guards` block before the lane, and re-arm only if no line failed or gave no result (the #13974 bullet in `review/references/risk-tier-and-fix-rounds.md`).
 
 ## Tags
 
