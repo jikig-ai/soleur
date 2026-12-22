@@ -1,1 +1,1441 @@
-{"version":"2.9","children":[],"variables":{}}
+{
+  "version": "2.21",
+  "children": [
+    {
+      "type": "frame",
+      "id": "VZors",
+      "x": 0,
+      "y": 0,
+      "name": "ProjectSetupCard — not-eligible (Owner)",
+      "width": 560,
+      "fill": "$--bg-base",
+      "layout": "vertical",
+      "gap": 24,
+      "padding": 40,
+      "children": [
+        {
+          "type": "frame",
+          "id": "tqrfh",
+          "name": "Frame header",
+          "width": "fill_container",
+          "layout": "vertical",
+          "gap": 6,
+          "children": [
+            {
+              "type": "text",
+              "id": "qb8IW",
+              "name": "Eyebrow",
+              "fill": "$--accent-gold",
+              "textGrowth": "fixed-width",
+              "width": "fill_container",
+              "content": "SETTINGS · PROJECT · OWNER · NOT ELIGIBLE",
+              "fontFamily": "Inter",
+              "fontSize": 11,
+              "fontWeight": "600",
+              "letterSpacing": 1
+            },
+            {
+              "type": "text",
+              "id": "UayAa",
+              "name": "Frame title",
+              "fill": "$--text-primary",
+              "textGrowth": "fixed-width",
+              "width": "fill_container",
+              "content": "ProjectSetupCard — not-eligible (Owner)",
+              "fontFamily": "Inter",
+              "fontSize": 18,
+              "fontWeight": "600"
+            },
+            {
+              "type": "text",
+              "id": "t0qifT",
+              "name": "Frame subtitle",
+              "fill": "$--text-secondary",
+              "textGrowth": "fixed-width",
+              "width": "fill_container",
+              "content": "Amber Not enabled pill replaces Connected. Reconnect button hidden; Disconnect stays unblocked.",
+              "lineHeight": 1.45,
+              "fontFamily": "Inter",
+              "fontSize": 12,
+              "fontWeight": "normal"
+            }
+          ]
+        },
+        {
+          "type": "frame",
+          "id": "Z33EGs",
+          "name": "Project section",
+          "width": "fill_container",
+          "layout": "vertical",
+          "gap": 14,
+          "children": [
+            {
+              "type": "text",
+              "id": "iECsT",
+              "name": "Section title",
+              "fill": "$--text-primary",
+              "textGrowth": "fixed-width",
+              "width": "fill_container",
+              "content": "Project",
+              "fontFamily": "Inter",
+              "fontSize": 18,
+              "fontWeight": "600"
+            },
+            {
+              "type": "frame",
+              "id": "t7v7rw",
+              "name": "ProjectSetupCard",
+              "width": "fill_container",
+              "fill": "$--bg-surface-1",
+              "cornerRadius": 12,
+              "stroke": "$--border-default",
+              "strokeWidth": 1,
+              "strokeAlignment": "inner",
+              "layout": "vertical",
+              "gap": 16,
+              "padding": 24,
+              "children": [
+                {
+                  "type": "frame",
+                  "id": "Pjvxk",
+                  "name": "Repo header group",
+                  "width": "fill_container",
+                  "layout": "vertical",
+                  "gap": 6,
+                  "children": [
+                    {
+                      "type": "frame",
+                      "id": "SUsEf",
+                      "name": "Repo header row",
+                      "width": "fill_container",
+                      "gap": 10,
+                      "alignItems": "center",
+                      "children": [
+                        {
+                          "type": "text",
+                          "id": "USMeY",
+                          "name": "Repo name",
+                          "fill": "$--text-primary",
+                          "content": "acme/product-app",
+                          "fontFamily": "Inter",
+                          "fontSize": 14,
+                          "fontWeight": "600"
+                        },
+                        {
+                          "type": "frame",
+                          "id": "p85F1H",
+                          "name": "Status pill Not enabled",
+                          "fill": "$--amber-bg",
+                          "cornerRadius": 9999,
+                          "stroke": "$--amber-border",
+                          "strokeWidth": 1,
+                          "strokeAlignment": "inner",
+                          "gap": 5,
+                          "padding": [
+                            3,
+                            10
+                          ],
+                          "alignItems": "center",
+                          "children": [
+                            {
+                              "type": "text",
+                              "id": "J2CrrB",
+                              "name": "Status pill Not enabled text",
+                              "fill": "$--amber-fg",
+                              "content": "Not enabled",
+                              "fontFamily": "Inter",
+                              "fontSize": 11,
+                              "fontWeight": "500"
+                            }
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "type": "text",
+                      "id": "C5pmO1",
+                      "name": "Updated date line",
+                      "fill": "$--text-secondary",
+                      "textGrowth": "fixed-width",
+                      "width": "fill_container",
+                      "content": "Updated from GitHub: Dec 20, 2026",
+                      "fontFamily": "Inter",
+                      "fontSize": 12,
+                      "fontWeight": "normal"
+                    }
+                  ]
+                },
+                {
+                  "type": "frame",
+                  "id": "K11jqy",
+                  "name": "ReconnectNotice (card, not-eligible)",
+                  "width": "fill_container",
+                  "fill": "$--amber-bg",
+                  "cornerRadius": 8,
+                  "stroke": "$--amber-border",
+                  "strokeWidth": 1,
+                  "strokeAlignment": "inner",
+                  "gap": 12,
+                  "padding": 14,
+                  "children": [
+                    {
+                      "type": "icon",
+                      "id": "G41h4",
+                      "name": "Amber alert icon",
+                      "width": 18,
+                      "height": 18,
+                      "icon": "triangle-alert",
+                      "library": "lucide",
+                      "fill": "$--amber-fg"
+                    },
+                    {
+                      "type": "text",
+                      "id": "r3nihT",
+                      "name": "ReconnectNotice copy",
+                      "fill": "$--amber-fg-strong",
+                      "textGrowth": "fixed-width",
+                      "width": "fill_container",
+                      "content": "This project's GitHub connection isn't enabled for Soleur. Choose Disconnect below, then connect the repository again.",
+                      "lineHeight": 1.45,
+                      "fontFamily": "Inter",
+                      "fontSize": 13,
+                      "fontWeight": "500"
+                    }
+                  ]
+                },
+                {
+                  "type": "frame",
+                  "id": "MGuHL",
+                  "name": "HeldFilesNotice (role=note)",
+                  "width": "fill_container",
+                  "fill": "$--bg-surface-2",
+                  "cornerRadius": 8,
+                  "stroke": "$--border-default",
+                  "strokeWidth": 1,
+                  "strokeAlignment": "inner",
+                  "gap": 10,
+                  "padding": 14,
+                  "children": [
+                    {
+                      "type": "icon",
+                      "id": "yuJaO",
+                      "name": "Held files info icon",
+                      "width": 16,
+                      "height": 16,
+                      "icon": "info",
+                      "library": "lucide",
+                      "fill": "$--text-secondary"
+                    },
+                    {
+                      "type": "text",
+                      "id": "k347BC",
+                      "name": "HeldFilesNotice copy",
+                      "fill": "$--text-primary",
+                      "textGrowth": "fixed-width",
+                      "width": "fill_container",
+                      "content": "2 files are held locally and haven't been pushed to GitHub. Disconnecting will remove local copies.",
+                      "lineHeight": 1.45,
+                      "fontFamily": "Inter",
+                      "fontSize": 13,
+                      "fontWeight": "normal"
+                    }
+                  ]
+                },
+                {
+                  "type": "frame",
+                  "id": "KVzyn",
+                  "name": "Card actions row",
+                  "width": "fill_container",
+                  "gap": 12,
+                  "alignItems": "center",
+                  "children": [
+                    {
+                      "type": "frame",
+                      "id": "lGFSY",
+                      "name": "Disconnect button",
+                      "fill": "$--danger-bg",
+                      "cornerRadius": 8,
+                      "stroke": "$--danger-border",
+                      "strokeWidth": 1,
+                      "strokeAlignment": "inner",
+                      "gap": 8,
+                      "padding": [
+                        9,
+                        16
+                      ],
+                      "alignItems": "center",
+                      "children": [
+                        {
+                          "type": "icon",
+                          "id": "fZup6",
+                          "name": "Disconnect icon",
+                          "width": 15,
+                          "height": 15,
+                          "icon": "unlink",
+                          "library": "lucide",
+                          "fill": "$--danger-fg"
+                        },
+                        {
+                          "type": "text",
+                          "id": "D7EjNG",
+                          "name": "Disconnect label",
+                          "fill": "$--danger-fg",
+                          "content": "Disconnect",
+                          "fontFamily": "Inter",
+                          "fontSize": 13,
+                          "fontWeight": "500"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "type": "frame",
+      "id": "C6K2HD",
+      "x": 640,
+      "y": 0,
+      "name": "ProjectSetupCard — not-eligible (Member / Read-only)",
+      "width": 560,
+      "fill": "$--bg-base",
+      "layout": "vertical",
+      "gap": 24,
+      "padding": 40,
+      "children": [
+        {
+          "type": "frame",
+          "id": "IdFHC",
+          "name": "Frame header",
+          "width": "fill_container",
+          "layout": "vertical",
+          "gap": 6,
+          "children": [
+            {
+              "type": "text",
+              "id": "O5uNhD",
+              "name": "Eyebrow",
+              "fill": "$--accent-gold",
+              "textGrowth": "fixed-width",
+              "width": "fill_container",
+              "content": "SETTINGS · PROJECT · MEMBER (READ-ONLY) · NOT ELIGIBLE",
+              "fontFamily": "Inter",
+              "fontSize": 11,
+              "fontWeight": "600",
+              "letterSpacing": 1
+            },
+            {
+              "type": "text",
+              "id": "Gm0g9",
+              "name": "Frame title",
+              "fill": "$--text-primary",
+              "textGrowth": "fixed-width",
+              "width": "fill_container",
+              "content": "ProjectSetupCard — not-eligible (Member / Read-only)",
+              "fontFamily": "Inter",
+              "fontSize": 18,
+              "fontWeight": "600"
+            },
+            {
+              "type": "text",
+              "id": "za7Mo",
+              "name": "Frame subtitle",
+              "fill": "$--text-secondary",
+              "textGrowth": "fixed-width",
+              "width": "fill_container",
+              "content": "Member sees amber Not enabled pill and Owner handoff copy. Zero buttons or Disconnect control.",
+              "lineHeight": 1.45,
+              "fontFamily": "Inter",
+              "fontSize": 12,
+              "fontWeight": "normal"
+            }
+          ]
+        },
+        {
+          "type": "frame",
+          "id": "aR5ti",
+          "name": "Project section",
+          "width": "fill_container",
+          "layout": "vertical",
+          "gap": 14,
+          "children": [
+            {
+              "type": "text",
+              "id": "UlQDB",
+              "name": "Section title",
+              "fill": "$--text-primary",
+              "textGrowth": "fixed-width",
+              "width": "fill_container",
+              "content": "Project",
+              "fontFamily": "Inter",
+              "fontSize": 18,
+              "fontWeight": "600"
+            },
+            {
+              "type": "frame",
+              "id": "IdPWz",
+              "name": "ProjectSetupCard (Member)",
+              "width": "fill_container",
+              "fill": "$--bg-surface-1",
+              "cornerRadius": 12,
+              "stroke": "$--border-default",
+              "strokeWidth": 1,
+              "strokeAlignment": "inner",
+              "layout": "vertical",
+              "gap": 16,
+              "padding": 24,
+              "children": [
+                {
+                  "type": "frame",
+                  "id": "W4WvMX",
+                  "name": "Repo header group",
+                  "width": "fill_container",
+                  "layout": "vertical",
+                  "gap": 6,
+                  "children": [
+                    {
+                      "type": "frame",
+                      "id": "RCm8F",
+                      "name": "Repo header row",
+                      "width": "fill_container",
+                      "gap": 10,
+                      "alignItems": "center",
+                      "children": [
+                        {
+                          "type": "text",
+                          "id": "tWRVM",
+                          "name": "Repo name",
+                          "fill": "$--text-primary",
+                          "content": "acme/product-app",
+                          "fontFamily": "Inter",
+                          "fontSize": 14,
+                          "fontWeight": "600"
+                        },
+                        {
+                          "type": "frame",
+                          "id": "XazUJ",
+                          "name": "Status pill Not enabled",
+                          "fill": "$--amber-bg",
+                          "cornerRadius": 9999,
+                          "stroke": "$--amber-border",
+                          "strokeWidth": 1,
+                          "strokeAlignment": "inner",
+                          "gap": 5,
+                          "padding": [
+                            3,
+                            10
+                          ],
+                          "alignItems": "center",
+                          "children": [
+                            {
+                              "type": "text",
+                              "id": "cdO7O",
+                              "name": "Status pill Not enabled text",
+                              "fill": "$--amber-fg",
+                              "content": "Not enabled",
+                              "fontFamily": "Inter",
+                              "fontSize": 11,
+                              "fontWeight": "500"
+                            }
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "type": "text",
+                      "id": "lWVUc",
+                      "name": "Managed by subtitle",
+                      "fill": "$--text-secondary",
+                      "textGrowth": "fixed-width",
+                      "width": "fill_container",
+                      "content": "managed by Acme",
+                      "fontFamily": "Inter",
+                      "fontSize": 13,
+                      "fontWeight": "normal"
+                    }
+                  ]
+                },
+                {
+                  "type": "frame",
+                  "id": "kQUhY",
+                  "name": "ReconnectNotice (card, not-eligible, member)",
+                  "width": "fill_container",
+                  "fill": "$--amber-bg",
+                  "cornerRadius": 8,
+                  "stroke": "$--amber-border",
+                  "strokeWidth": 1,
+                  "strokeAlignment": "inner",
+                  "gap": 12,
+                  "padding": 14,
+                  "children": [
+                    {
+                      "type": "icon",
+                      "id": "x8IsQq",
+                      "name": "Amber alert icon",
+                      "width": 18,
+                      "height": 18,
+                      "icon": "triangle-alert",
+                      "library": "lucide",
+                      "fill": "$--amber-fg"
+                    },
+                    {
+                      "type": "text",
+                      "id": "z59hN",
+                      "name": "ReconnectNotice member copy",
+                      "fill": "$--amber-fg-strong",
+                      "textGrowth": "fixed-width",
+                      "width": "fill_container",
+                      "content": "This project's GitHub connection isn't enabled for Soleur. Ask Acme to open Settings, choose Disconnect, and connect the repository again.",
+                      "lineHeight": 1.45,
+                      "fontFamily": "Inter",
+                      "fontSize": 13,
+                      "fontWeight": "500"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "type": "frame",
+      "id": "DAKyr",
+      "x": 1280,
+      "y": 0,
+      "name": "KbReconnectNotice — not-eligible banner (Desktop)",
+      "width": 760,
+      "fill": "$--bg-base",
+      "layout": "vertical",
+      "gap": 20,
+      "padding": 40,
+      "children": [
+        {
+          "type": "frame",
+          "id": "PwwzT",
+          "name": "Frame header",
+          "width": "fill_container",
+          "layout": "vertical",
+          "gap": 6,
+          "children": [
+            {
+              "type": "text",
+              "id": "gAW8g",
+              "name": "Eyebrow",
+              "fill": "$--accent-gold",
+              "textGrowth": "fixed-width",
+              "width": "fill_container",
+              "content": "KNOWLEDGE BASE — DESKTOP (OWNER)",
+              "fontFamily": "Inter",
+              "fontSize": 11,
+              "fontWeight": "600",
+              "letterSpacing": 1
+            },
+            {
+              "type": "text",
+              "id": "rmroD",
+              "name": "Frame title",
+              "fill": "$--text-primary",
+              "textGrowth": "fixed-width",
+              "width": "fill_container",
+              "content": "KbReconnectNotice — not-eligible banner (Desktop)",
+              "fontFamily": "Inter",
+              "fontSize": 18,
+              "fontWeight": "600"
+            },
+            {
+              "type": "text",
+              "id": "Psphg",
+              "name": "Frame subtitle",
+              "fill": "$--text-secondary",
+              "textGrowth": "fixed-width",
+              "width": "fill_container",
+              "content": "Banner links directly to Settings (no Reconnect button). Local Knowledge Base remains readable below.",
+              "lineHeight": 1.45,
+              "fontFamily": "Inter",
+              "fontSize": 12,
+              "fontWeight": "normal"
+            }
+          ]
+        },
+        {
+          "type": "frame",
+          "id": "TfZ3Z",
+          "name": "KB workspace preview",
+          "clip": true,
+          "width": "fill_container",
+          "fill": "$--bg-surface-1",
+          "cornerRadius": 12,
+          "stroke": "$--border-default",
+          "strokeWidth": 1,
+          "strokeAlignment": "inner",
+          "layout": "vertical",
+          "children": [
+            {
+              "type": "frame",
+              "id": "sRlPD",
+              "name": "KbReconnectNotice banner (not-eligible)",
+              "width": "fill_container",
+              "fill": "$--amber-bg",
+              "gap": 16,
+              "padding": [
+                14,
+                18
+              ],
+              "alignItems": "center",
+              "children": [
+                {
+                  "type": "frame",
+                  "id": "zJZk4",
+                  "name": "Banner message group",
+                  "width": "fill_container",
+                  "gap": 12,
+                  "children": [
+                    {
+                      "type": "icon",
+                      "id": "QQZ16",
+                      "name": "Banner alert icon",
+                      "width": 18,
+                      "height": 18,
+                      "icon": "triangle-alert",
+                      "library": "lucide",
+                      "fill": "$--amber-fg"
+                    },
+                    {
+                      "type": "text",
+                      "id": "mHsP3",
+                      "name": "Banner copy",
+                      "fill": "$--amber-fg-strong",
+                      "textGrowth": "fixed-width",
+                      "width": "fill_container",
+                      "content": "This project's GitHub connection isn't enabled for Soleur. Open Settings, choose Disconnect, then connect the repository again.",
+                      "lineHeight": 1.45,
+                      "fontFamily": "Inter",
+                      "fontSize": 13,
+                      "fontWeight": "500"
+                    }
+                  ]
+                },
+                {
+                  "type": "frame",
+                  "id": "N325tT",
+                  "name": "Open Settings NavLink",
+                  "fill": "$--amber-btn-bg",
+                  "cornerRadius": 8,
+                  "stroke": "$--amber-border",
+                  "strokeWidth": 1,
+                  "strokeAlignment": "inner",
+                  "gap": 6,
+                  "padding": [
+                    8,
+                    14
+                  ],
+                  "alignItems": "center",
+                  "children": [
+                    {
+                      "type": "text",
+                      "id": "N743v",
+                      "name": "Open Settings label",
+                      "fill": "$--amber-fg",
+                      "content": "Open Settings",
+                      "fontFamily": "Inter",
+                      "fontSize": 13,
+                      "fontWeight": "500"
+                    },
+                    {
+                      "type": "icon",
+                      "id": "leyvY",
+                      "name": "Open Settings arrow",
+                      "width": 14,
+                      "height": 14,
+                      "icon": "arrow-right",
+                      "library": "lucide",
+                      "fill": "$--amber-fg"
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "rectangle",
+              "id": "DqZ2F",
+              "name": "Banner divider",
+              "fill": "$--amber-border",
+              "width": "fill_container",
+              "height": 1
+            },
+            {
+              "type": "frame",
+              "id": "C3Bqn",
+              "name": "KB split view",
+              "width": "fill_container",
+              "height": 244,
+              "children": [
+                {
+                  "type": "frame",
+                  "id": "HMdFC",
+                  "name": "KB file tree",
+                  "width": 196,
+                  "layout": "vertical",
+                  "gap": 6,
+                  "padding": 14,
+                  "children": [
+                    {
+                      "type": "frame",
+                      "id": "n2R9B",
+                      "name": "Tree item docs",
+                      "width": "fill_container",
+                      "cornerRadius": 6,
+                      "gap": 8,
+                      "padding": [
+                        6,
+                        8
+                      ],
+                      "alignItems": "center",
+                      "children": [
+                        {
+                          "type": "icon",
+                          "id": "WsP0G",
+                          "name": "docs icon",
+                          "width": 14,
+                          "height": 14,
+                          "icon": "folder",
+                          "library": "lucide",
+                          "fill": "$--text-tertiary"
+                        },
+                        {
+                          "type": "text",
+                          "id": "PM42g",
+                          "name": "docs name",
+                          "fill": "$--text-secondary",
+                          "content": "docs",
+                          "fontFamily": "Inter",
+                          "fontSize": 12,
+                          "fontWeight": "normal"
+                        }
+                      ]
+                    },
+                    {
+                      "type": "frame",
+                      "id": "fKCGQ",
+                      "name": "Tree item overview.md",
+                      "width": "fill_container",
+                      "fill": "$--bg-surface-2",
+                      "cornerRadius": 6,
+                      "gap": 8,
+                      "padding": [
+                        6,
+                        8,
+                        6,
+                        20
+                      ],
+                      "alignItems": "center",
+                      "children": [
+                        {
+                          "type": "icon",
+                          "id": "uUf8X",
+                          "name": "overview.md icon",
+                          "width": 14,
+                          "height": 14,
+                          "icon": "file-text",
+                          "library": "lucide",
+                          "fill": "$--text-primary"
+                        },
+                        {
+                          "type": "text",
+                          "id": "lcG3F",
+                          "name": "overview.md name",
+                          "fill": "$--text-primary",
+                          "content": "overview.md",
+                          "fontFamily": "Inter",
+                          "fontSize": 12,
+                          "fontWeight": "500"
+                        }
+                      ]
+                    },
+                    {
+                      "type": "frame",
+                      "id": "zIJxN",
+                      "name": "Tree item architecture.md",
+                      "width": "fill_container",
+                      "cornerRadius": 6,
+                      "gap": 8,
+                      "padding": [
+                        6,
+                        8,
+                        6,
+                        20
+                      ],
+                      "alignItems": "center",
+                      "children": [
+                        {
+                          "type": "icon",
+                          "id": "VWmKK",
+                          "name": "architecture.md icon",
+                          "width": 14,
+                          "height": 14,
+                          "icon": "file-text",
+                          "library": "lucide",
+                          "fill": "$--text-tertiary"
+                        },
+                        {
+                          "type": "text",
+                          "id": "ilFlO",
+                          "name": "architecture.md name",
+                          "fill": "$--text-secondary",
+                          "content": "architecture.md",
+                          "fontFamily": "Inter",
+                          "fontSize": 12,
+                          "fontWeight": "normal"
+                        }
+                      ]
+                    },
+                    {
+                      "type": "frame",
+                      "id": "b7rQoX",
+                      "name": "Tree item specs",
+                      "width": "fill_container",
+                      "cornerRadius": 6,
+                      "gap": 8,
+                      "padding": [
+                        6,
+                        8
+                      ],
+                      "alignItems": "center",
+                      "children": [
+                        {
+                          "type": "icon",
+                          "id": "s5U7JZ",
+                          "name": "specs icon",
+                          "width": 14,
+                          "height": 14,
+                          "icon": "folder",
+                          "library": "lucide",
+                          "fill": "$--text-tertiary"
+                        },
+                        {
+                          "type": "text",
+                          "id": "NVIPV",
+                          "name": "specs name",
+                          "fill": "$--text-secondary",
+                          "content": "specs",
+                          "fontFamily": "Inter",
+                          "fontSize": 12,
+                          "fontWeight": "normal"
+                        }
+                      ]
+                    },
+                    {
+                      "type": "frame",
+                      "id": "ufKSt",
+                      "name": "Tree item plan.md",
+                      "width": "fill_container",
+                      "cornerRadius": 6,
+                      "gap": 8,
+                      "padding": [
+                        6,
+                        8,
+                        6,
+                        20
+                      ],
+                      "alignItems": "center",
+                      "children": [
+                        {
+                          "type": "icon",
+                          "id": "D4ixM",
+                          "name": "plan.md icon",
+                          "width": 14,
+                          "height": 14,
+                          "icon": "file-text",
+                          "library": "lucide",
+                          "fill": "$--text-tertiary"
+                        },
+                        {
+                          "type": "text",
+                          "id": "eMfA4",
+                          "name": "plan.md name",
+                          "fill": "$--text-secondary",
+                          "content": "plan.md",
+                          "fontFamily": "Inter",
+                          "fontSize": 12,
+                          "fontWeight": "normal"
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "type": "rectangle",
+                  "id": "FNIer",
+                  "name": "Tree divider",
+                  "fill": "$--border-default",
+                  "width": 1,
+                  "height": "fill_container"
+                },
+                {
+                  "type": "frame",
+                  "id": "es2oa",
+                  "name": "KB document pane",
+                  "width": "fill_container",
+                  "layout": "vertical",
+                  "gap": 14,
+                  "padding": 20,
+                  "children": [
+                    {
+                      "type": "frame",
+                      "id": "e7Jve",
+                      "name": "KbContentHeader",
+                      "width": "fill_container",
+                      "gap": 12,
+                      "justifyContent": "space_between",
+                      "alignItems": "center",
+                      "children": [
+                        {
+                          "type": "text",
+                          "id": "KUJZ4",
+                          "name": "Doc filename",
+                          "fill": "$--text-primary",
+                          "content": "overview.md",
+                          "fontFamily": "Inter",
+                          "fontSize": 15,
+                          "fontWeight": "600"
+                        },
+                        {
+                          "type": "frame",
+                          "id": "U1zcm",
+                          "name": "Sync controls",
+                          "gap": 8,
+                          "alignItems": "center",
+                          "children": [
+                            {
+                              "type": "frame",
+                              "id": "DBV0E",
+                              "name": "KbSyncStatus chip",
+                              "fill": "$--amber-bg",
+                              "cornerRadius": 9999,
+                              "stroke": "$--amber-border",
+                              "strokeWidth": 1,
+                              "strokeAlignment": "inner",
+                              "gap": 5,
+                              "padding": [
+                                3,
+                                10
+                              ],
+                              "alignItems": "center",
+                              "children": [
+                                {
+                                  "type": "icon",
+                                  "id": "s56Ad",
+                                  "name": "KbSyncStatus chip icon",
+                                  "width": 12,
+                                  "height": 12,
+                                  "icon": "triangle-alert",
+                                  "library": "lucide",
+                                  "fill": "$--amber-fg"
+                                },
+                                {
+                                  "type": "text",
+                                  "id": "rcMlY",
+                                  "name": "KbSyncStatus chip text",
+                                  "fill": "$--amber-fg",
+                                  "content": "Connection not enabled",
+                                  "fontFamily": "Inter",
+                                  "fontSize": 11,
+                                  "fontWeight": "500"
+                                }
+                              ]
+                            },
+                            {
+                              "type": "frame",
+                              "id": "c7v5W4",
+                              "name": "Sync now button",
+                              "fill": "$--bg-surface-2",
+                              "cornerRadius": 6,
+                              "stroke": "$--border-default",
+                              "strokeWidth": 1,
+                              "strokeAlignment": "inner",
+                              "gap": 6,
+                              "padding": [
+                                5,
+                                10
+                              ],
+                              "alignItems": "center",
+                              "children": [
+                                {
+                                  "type": "icon",
+                                  "id": "xUQwh",
+                                  "name": "Sync icon",
+                                  "width": 12,
+                                  "height": 12,
+                                  "icon": "refresh-cw",
+                                  "library": "lucide",
+                                  "fill": "$--text-secondary"
+                                },
+                                {
+                                  "type": "text",
+                                  "id": "DlwQr",
+                                  "name": "Sync now label",
+                                  "fill": "$--text-primary",
+                                  "content": "Sync now",
+                                  "fontFamily": "Inter",
+                                  "fontSize": 12,
+                                  "fontWeight": "500"
+                                }
+                              ]
+                            }
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "type": "rectangle",
+                      "id": "nXNUT",
+                      "name": "Doc header divider",
+                      "fill": "$--border-default",
+                      "width": "fill_container",
+                      "height": 1
+                    },
+                    {
+                      "type": "frame",
+                      "id": "NPG9i",
+                      "name": "Readable KB document preview",
+                      "width": "fill_container",
+                      "layout": "vertical",
+                      "gap": 10,
+                      "children": [
+                        {
+                          "type": "text",
+                          "id": "syxpO",
+                          "name": "Doc heading",
+                          "fill": "$--text-primary",
+                          "textGrowth": "fixed-width",
+                          "width": "fill_container",
+                          "content": "Product Overview",
+                          "fontFamily": "Inter",
+                          "fontSize": 14,
+                          "fontWeight": "600"
+                        },
+                        {
+                          "type": "text",
+                          "id": "i9Adqy",
+                          "name": "Doc paragraph",
+                          "fill": "$--text-secondary",
+                          "textGrowth": "fixed-width",
+                          "width": "fill_container",
+                          "content": "Core architecture, onboarding conventions, and operational runbooks for acme/product-app. Local snapshots remain readable while GitHub sync is paused.",
+                          "lineHeight": 1.55,
+                          "fontFamily": "Inter",
+                          "fontSize": 12,
+                          "fontWeight": "normal"
+                        },
+                        {
+                          "type": "rectangle",
+                          "cornerRadius": 4,
+                          "id": "z0iiR",
+                          "name": "Doc skeleton line 1",
+                          "fill": "$--bg-surface-2",
+                          "width": 380,
+                          "height": 8
+                        },
+                        {
+                          "type": "rectangle",
+                          "cornerRadius": 4,
+                          "id": "M59wih",
+                          "name": "Doc skeleton line 2",
+                          "fill": "$--bg-surface-2",
+                          "width": 310,
+                          "height": 8
+                        },
+                        {
+                          "type": "rectangle",
+                          "cornerRadius": 4,
+                          "id": "zqpBB",
+                          "name": "Doc skeleton line 3",
+                          "fill": "$--bg-surface-2",
+                          "width": 220,
+                          "height": 8
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "type": "frame",
+      "id": "h2oFw",
+      "x": 2120,
+      "y": 0,
+      "name": "KbReconnectNotice — not-eligible banner (Mobile 390px)",
+      "width": 390,
+      "fill": "$--bg-base",
+      "layout": "vertical",
+      "gap": 16,
+      "padding": 20,
+      "children": [
+        {
+          "type": "text",
+          "id": "cILeb",
+          "name": "Mobile context label",
+          "fill": "$--accent-gold",
+          "textGrowth": "fixed-width",
+          "width": "fill_container",
+          "content": "KNOWLEDGE BASE — MOBILE (390PX)",
+          "fontFamily": "Inter",
+          "fontSize": 11,
+          "fontWeight": "600",
+          "letterSpacing": 1
+        },
+        {
+          "type": "frame",
+          "id": "Z0xZbS",
+          "name": "Mobile KB shell",
+          "clip": true,
+          "width": "fill_container",
+          "fill": "$--bg-surface-1",
+          "cornerRadius": 12,
+          "stroke": "$--border-default",
+          "strokeWidth": 1,
+          "strokeAlignment": "inner",
+          "layout": "vertical",
+          "children": [
+            {
+              "type": "frame",
+              "id": "y4Bb3B",
+              "name": "Mobile header",
+              "width": "fill_container",
+              "padding": [
+                12,
+                16
+              ],
+              "justifyContent": "space_between",
+              "alignItems": "center",
+              "children": [
+                {
+                  "type": "frame",
+                  "id": "rPfrL",
+                  "name": "Back to Knowledge Base",
+                  "gap": 8,
+                  "alignItems": "center",
+                  "children": [
+                    {
+                      "type": "icon",
+                      "id": "CX3oz",
+                      "name": "Back arrow",
+                      "width": 16,
+                      "height": 16,
+                      "icon": "arrow-left",
+                      "library": "lucide",
+                      "fill": "$--text-secondary"
+                    },
+                    {
+                      "type": "text",
+                      "id": "X5Yxt",
+                      "name": "Mobile header title",
+                      "fill": "$--text-primary",
+                      "content": "Knowledge Base",
+                      "fontFamily": "Inter",
+                      "fontSize": 14,
+                      "fontWeight": "600"
+                    }
+                  ]
+                },
+                {
+                  "type": "frame",
+                  "id": "AutuB",
+                  "name": "Mobile status pill",
+                  "fill": "$--amber-bg",
+                  "cornerRadius": 9999,
+                  "stroke": "$--amber-border",
+                  "strokeWidth": 1,
+                  "strokeAlignment": "inner",
+                  "gap": 5,
+                  "padding": [
+                    3,
+                    10
+                  ],
+                  "alignItems": "center",
+                  "children": [
+                    {
+                      "type": "text",
+                      "id": "W650K",
+                      "name": "Mobile status pill text",
+                      "fill": "$--amber-fg",
+                      "content": "Not enabled",
+                      "fontFamily": "Inter",
+                      "fontSize": 11,
+                      "fontWeight": "500"
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "rectangle",
+              "id": "mqWq5",
+              "name": "Mobile header divider",
+              "fill": "$--border-default",
+              "width": "fill_container",
+              "height": 1
+            },
+            {
+              "type": "frame",
+              "id": "uTqH6",
+              "name": "Stacked amber banner (flex-col)",
+              "width": "fill_container",
+              "fill": "$--amber-bg",
+              "layout": "vertical",
+              "gap": 12,
+              "padding": 14,
+              "children": [
+                {
+                  "type": "frame",
+                  "id": "aRTBj",
+                  "name": "Banner message row",
+                  "width": "fill_container",
+                  "gap": 10,
+                  "children": [
+                    {
+                      "type": "icon",
+                      "id": "q4qKb",
+                      "name": "Mobile alert icon",
+                      "width": 16,
+                      "height": 16,
+                      "icon": "triangle-alert",
+                      "library": "lucide",
+                      "fill": "$--amber-fg"
+                    },
+                    {
+                      "type": "text",
+                      "id": "ZADvb",
+                      "name": "Mobile banner copy",
+                      "fill": "$--amber-fg-strong",
+                      "textGrowth": "fixed-width",
+                      "width": "fill_container",
+                      "content": "This project's GitHub connection isn't enabled for Soleur. Open Settings, choose Disconnect, then connect the repository again.",
+                      "lineHeight": 1.45,
+                      "fontFamily": "Inter",
+                      "fontSize": 13,
+                      "fontWeight": "500"
+                    }
+                  ]
+                },
+                {
+                  "type": "frame",
+                  "id": "Y3ibc",
+                  "name": "Full-width Open Settings CTA",
+                  "width": "fill_container",
+                  "fill": "$--amber-btn-bg",
+                  "cornerRadius": 8,
+                  "stroke": "$--amber-border",
+                  "strokeWidth": 1,
+                  "strokeAlignment": "inner",
+                  "gap": 6,
+                  "padding": [
+                    9,
+                    14
+                  ],
+                  "justifyContent": "center",
+                  "alignItems": "center",
+                  "children": [
+                    {
+                      "type": "text",
+                      "id": "jtYHN",
+                      "name": "Mobile Open Settings label",
+                      "fill": "$--amber-fg",
+                      "content": "Open Settings",
+                      "fontFamily": "Inter",
+                      "fontSize": 13,
+                      "fontWeight": "500"
+                    },
+                    {
+                      "type": "icon",
+                      "id": "ibnUA",
+                      "name": "Mobile Open Settings arrow",
+                      "width": 14,
+                      "height": 14,
+                      "icon": "arrow-right",
+                      "library": "lucide",
+                      "fill": "$--amber-fg"
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "rectangle",
+              "id": "kpHrC",
+              "name": "Mobile banner divider",
+              "fill": "$--amber-border",
+              "width": "fill_container",
+              "height": 1
+            },
+            {
+              "type": "frame",
+              "id": "M3fpw",
+              "name": "Mobile KB doc snippet",
+              "width": "fill_container",
+              "layout": "vertical",
+              "gap": 10,
+              "padding": 16,
+              "children": [
+                {
+                  "type": "frame",
+                  "id": "g9U8J",
+                  "name": "Mobile file breadcrumb",
+                  "width": "fill_container",
+                  "gap": 6,
+                  "alignItems": "center",
+                  "children": [
+                    {
+                      "type": "icon",
+                      "id": "q1Utk",
+                      "name": "Doc file icon",
+                      "width": 14,
+                      "height": 14,
+                      "icon": "file-text",
+                      "library": "lucide",
+                      "fill": "$--text-tertiary"
+                    },
+                    {
+                      "type": "text",
+                      "id": "J5gac",
+                      "name": "Doc path",
+                      "fill": "$--text-secondary",
+                      "content": "docs / overview.md",
+                      "fontFamily": "Inter",
+                      "fontSize": 12,
+                      "fontWeight": "500"
+                    }
+                  ]
+                },
+                {
+                  "type": "text",
+                  "id": "D3A0l0",
+                  "name": "Mobile doc heading",
+                  "fill": "$--text-primary",
+                  "textGrowth": "fixed-width",
+                  "width": "fill_container",
+                  "content": "Product Overview",
+                  "fontFamily": "Inter",
+                  "fontSize": 14,
+                  "fontWeight": "600"
+                },
+                {
+                  "type": "text",
+                  "id": "q5tj8",
+                  "name": "Mobile doc paragraph",
+                  "fill": "$--text-secondary",
+                  "textGrowth": "fixed-width",
+                  "width": "fill_container",
+                  "content": "Core architecture and runbooks for acme/product-app. Local snapshots remain readable while GitHub sync is paused.",
+                  "lineHeight": 1.5,
+                  "fontFamily": "Inter",
+                  "fontSize": 12,
+                  "fontWeight": "normal"
+                },
+                {
+                  "type": "rectangle",
+                  "cornerRadius": 4,
+                  "id": "tTcNy",
+                  "name": "Mobile skeleton line 1",
+                  "fill": "$--bg-surface-2",
+                  "width": 290,
+                  "height": 8
+                },
+                {
+                  "type": "rectangle",
+                  "cornerRadius": 4,
+                  "id": "E1S83",
+                  "name": "Mobile skeleton line 2",
+                  "fill": "$--bg-surface-2",
+                  "width": 230,
+                  "height": 8
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "variables": {
+    "--bg-base": {
+      "type": "color",
+      "value": "#0A0A0B"
+    },
+    "--bg-surface-1": {
+      "type": "color",
+      "value": "#141416"
+    },
+    "--bg-surface-2": {
+      "type": "color",
+      "value": "#1C1C20"
+    },
+    "--border-default": {
+      "type": "color",
+      "value": "#27272A"
+    },
+    "--text-primary": {
+      "type": "color",
+      "value": "#F5F5F7"
+    },
+    "--text-secondary": {
+      "type": "color",
+      "value": "#A1A1AA"
+    },
+    "--text-tertiary": {
+      "type": "color",
+      "value": "#71717A"
+    },
+    "--accent-gold": {
+      "type": "color",
+      "value": "#C9A962"
+    },
+    "--amber-border": {
+      "type": "color",
+      "value": "#92400E"
+    },
+    "--amber-bg": {
+      "type": "color",
+      "value": "#451A0380"
+    },
+    "--amber-btn-bg": {
+      "type": "color",
+      "value": "#451A03"
+    },
+    "--amber-fg": {
+      "type": "color",
+      "value": "#FBBF24"
+    },
+    "--amber-fg-strong": {
+      "type": "color",
+      "value": "#FCD34D"
+    },
+    "--danger-border": {
+      "type": "color",
+      "value": "#991B1B"
+    },
+    "--danger-bg": {
+      "type": "color",
+      "value": "#450A0A"
+    },
+    "--danger-fg": {
+      "type": "color",
+      "value": "#F87171"
+    },
+    "--font-primary": {
+      "type": "string",
+      "value": "Inter"
+    }
+  }
+}
