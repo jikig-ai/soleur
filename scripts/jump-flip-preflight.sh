@@ -4,8 +4,8 @@
 #   bash scripts/jump-flip-preflight.sh --act <act> [--jb1-pr <n>] [--revert-pr <n>] [--jb2-pr <n>] [--jc-pr <n>] [--since <ISO-Z>]
 #   bash scripts/jump-flip-preflight.sh --print-f7 [--workflows-dir <dir>]
 #
-# The Better Stack and Cloudflare tunnel-connections reads need their credentials in the environment; this script never fetches them. Run it as
-#   doppler run -p soleur -c prd_terraform --no-exit-on-missing-only-secrets --only-secrets DOPPLER_PROJECT,DOPPLER_CONFIG,CF_ACCOUNT_ID,CF_TUNNEL_ID,CF_API_TOKEN_TUNNEL_READ,BETTERSTACK_API_TOKEN_READONLY,BETTERSTACK_QUERY_HOST,BETTERSTACK_QUERY_USERNAME,BETTERSTACK_QUERY_PASSWORD -- \
+# The Better Stack, Cloudflare tunnel-connections and Sentry bastion-identity reads need their credentials in the environment; this script never fetches them. Run it as
+#   doppler run -p soleur -c prd_terraform --no-exit-on-missing-only-secrets --only-secrets DOPPLER_PROJECT,DOPPLER_CONFIG,CF_ACCOUNT_ID,CF_TUNNEL_ID,CF_API_TOKEN_TUNNEL_READ,BETTERSTACK_API_TOKEN_READONLY,BETTERSTACK_QUERY_HOST,BETTERSTACK_QUERY_USERNAME,BETTERSTACK_QUERY_PASSWORD,SENTRY_ISSUE_RO_TOKEN -- \
 #     bash scripts/jump-flip-preflight.sh --act <act> ...
 # Without them the items that need them print `unverified`. Every other read is `gh` (REST, GraphQL, job logs) or a file.
 #
@@ -27,8 +27,12 @@
 # The *_after items read only inside the U5 window: from the later of UF-d PASS and the during PASS + 60 min, to the
 # during PASS + 4 h; outside it they are unverified. connector_census reads committed tunnel_connector_holders at
 # main's tip and invokes plugins/soleur/scripts/cloudflare-readonly.sh tunnel-connections (failing closed as unverified
-# until CF_API_TOKEN_TUNNEL_READ and CF_TUNNEL_ID are provisioned in prd_terraform, or when committed holders > 1
-# post-C-b because local preflight lacks Sentry bastion-identity read). UF-b NO_SESSIONS is unverified, never ok.
+# until CF_API_TOKEN_TUNNEL_READ and CF_TUNNEL_ID are provisioned in prd_terraform). With committed holders exactly
+# {bastion, web-2} (#12867 PR 2, ADR-289 addendum 2026-12-21) it wants exactly two live connectors, one of them the
+# bastion's latest identity id for the READY bastion server (the newest replace's ##[notice], via _live_load), read from
+# Sentry bastion-identity (dataset=errors, 48 h) by the production replace guard's own reader _bhrg_cg_sent_id with
+# SENTRY_ISSUE_RO_TOKEN bound only inside an env-scrubbed subshell; the other is web-2 by elimination. A committed set
+# naming more than one web host, or a web host other than web-2, is bad. UF-b NO_SESSIONS is unverified, never ok.
 #
 # THE REVERT (revert_branch_green, revert_on_main_green): `git patch-id --verbatim` (whitespace-exact) of the revert PR's diff (gh pr diff)
 # must equal that of the inverse of J-b1's change. Before the squash: `git diff <J-b1 head> <merge base>` (the merge
@@ -97,16 +101,25 @@
 # MAIN'S TIP (review D5): the F7 workflows, the lock and pins, C2's files and the keeper file are read from main's tip
 # as GitHub reports it (gh api repos/<repo>/commits/main), extracted with git archive from the local clone; a tip not
 # in the clone is unverified (git fetch origin main). Executed readers still run from this checkout.
-# TEST SEAM (JFP_TEST=1 only): JFP_ROOT (repo root), JFP_NOW (epoch seconds), zero-sleep retry backoff.
+# TEST SEAM (JFP_TEST=1 only): JFP_ROOT (repo root), JFP_NOW (epoch seconds), zero-sleep retry backoff, JFP_ONLY_ITEM
+# (emit one item only). The seam refuses (exit 78) a credential whose value does not start with fixture-, or a doppler run.
 set -uo pipefail
 case "$-" in
   *x*)
-    if [ -n "${BETTERSTACK_QUERY_PASSWORD:+x}${BS_TOKEN:+x}${BETTERSTACK_API_TOKEN_READONLY:+x}${CF_API_TOKEN_TUNNEL_READ:+x}${CF_API_TOKEN:+x}" ]; then
+    if [ -n "${BETTERSTACK_QUERY_PASSWORD:+x}${BS_TOKEN:+x}${BETTERSTACK_API_TOKEN_READONLY:+x}${CF_API_TOKEN_TUNNEL_READ:+x}${CF_API_TOKEN:+x}${SENTRY_ISSUE_RO_TOKEN:+x}${SENTRY_ISSUE_RW_TOKEN:+x}${SENTRY_AUTH_TOKEN:+x}${SENTRY_API_TOKEN:+x}${SENTRY_ACTIONS_RO_TOKEN:+x}" ]; then
       printf '[FATAL] jump-flip-preflight: refusing to trace with a live credential set (see #7797)\n' >&2
       exit 78
     fi
     ;;
 esac
+# Credential hygiene (#12867 PR 2, F28-F31; hygiene, not a boundary against whoever controls this environment): every
+# imported function is removed on the first executable line after the xtrace refusal (the lint prologue rule keeps that
+# refusal first); one shadowing a builtin the sweep itself calls (compgen, unset, read) is not (CTO D6). Core dumps are
+# off, allexport is off, and no started child inherits a Sentry token: the RO token stays a shell variable for the
+# census reader subshell, the other Sentry names are unset.
+while IFS= read -r _f; do unset -f -- "$_f"; done < <(compgen -A function)
+ulimit -c 0 2> /dev/null
+set +a; export -n SENTRY_ISSUE_RO_TOKEN 2> /dev/null; unset SENTRY_ISSUE_RW_TOKEN SENTRY_AUTH_TOKEN SENTRY_API_TOKEN SENTRY_ACTIONS_RO_TOKEN
 shopt -s extglob
 export LC_ALL=C
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -114,10 +127,21 @@ ROOT="$(cd "$HERE/.." && pwd)"
 PINNED_NOW=""
 unset JFP_RETRY_SLEEP
 JFP_RETRY_SLEEP=1
+ONLY_ITEM=""   # an inherited value must never filter a production run (F33)
 if [[ "${JFP_TEST:-}" == 1 ]]; then
+  # the other four Sentry names were unset by the hygiene line above, before any read (CTO D5)
+  for _n in BETTERSTACK_QUERY_PASSWORD BS_TOKEN BETTERSTACK_API_TOKEN_READONLY CF_API_TOKEN_TUNNEL_READ CF_API_TOKEN \
+    SENTRY_ISSUE_RO_TOKEN; do
+    case "${!_n:-fixture-}" in
+      fixture-*) ;;
+      *) printf '[FATAL] jump-flip-preflight: the JFP_TEST seam refuses a live-looking credential (%s)\n' "$_n" >&2; exit 78 ;;
+    esac
+  done
+  [[ -z "${DOPPLER_ENVIRONMENT+x}" ]] || { printf '[FATAL] jump-flip-preflight: the JFP_TEST seam refuses a doppler run\n' >&2; exit 78; }
   [[ -n "${JFP_ROOT:-}" ]] && ROOT="$JFP_ROOT"
   [[ "${JFP_NOW:-}" =~ ^[0-9]{1,12}$ ]] && PINNED_NOW="$JFP_NOW"
   JFP_RETRY_SLEEP=0
+  ONLY_ITEM="${JFP_ONLY_ITEM:-}"
 fi
 _now() { if [[ -n "$PINNED_NOW" ]]; then printf '%s\n' "$PINNED_NOW"; else date -u +%s; fi; }
 NOW="$(_now)"
@@ -270,6 +294,7 @@ ok() { emit ok "$1"; }
 bad() { emit bad "$1"; }
 unv() { emit unverified "$1"; }
 item() { # <id> <function> [args]
+  [[ -z "$ONLY_ITEM" || "$ONLY_ITEM" == "$1" ]] || return 0   # JFP_TEST seam only (F33)
   ITEM="$1"; EMITTED=0; local fn="$2"; shift 2
   "$fn" "$@"
   [[ "$EMITTED" == 1 ]] || unv "the check produced no result"
@@ -915,6 +940,78 @@ it_dr2() {
   [[ "${hb%% *}" == ok ]] || { _emit3 "$hb"; return; }
   ok "READY run=$READY_RUN server=$LIVE_SERVER boot=${LIVE_BOOT:0:12} equal the tuple; $acc accept(s) in the PASS window carry ci_ssh_fp (provenance: C2); J-log since $since $v, $(grep -c '^EVENT ' <<< "$out") events inside $(grep -c . <<< "$win") arm window(s); ${hb#ok }"
 }
+# connector_census with committed holders exactly {bastion, web-2} (#12867 PR 2, ADR-289 addendum 2026-12-21, CTO
+# F4/F14-F20/F23/F25). Every printed id is an 8-character prefix; every comparison is the full UUID. opened_at is cut to
+# whole seconds (printed and compared: _epoch takes only :SSZ). web-2 is attributed by elimination (F8/F26 residual).
+_census_csv() { local IFS=,; printf '%s' "$*"; }
+_census_two() { # <live count> <tunnel-connections JSON line>
+  local n="$1" l2="$2" rows cid op ids=() p8=() ops=()
+  rows="$(jq -r '.connectors[] | [.client_id, (.opened_at // "none")] | @tsv' <<< "$l2" 2> /dev/null)" \
+    || { unv "cloudflare-readonly tunnel-connections connector rows unreadable"; return; }
+  while IFS=$'\t' read -r cid op; do
+    [[ -n "$cid" ]] || continue
+    [[ "$op" == none ]] || op="${op%%.*}"; [[ "$op" == none || "$op" == *Z ]] || op+=Z
+    ids+=("$cid"); p8+=("${cid:0:8}"); ops+=("$op")
+  done <<< "$rows"
+  (( n == 2 && ${#ids[@]} == 2 )) || { bad "live=$n expected=2 holders=bastion,web-2 main=${MAIN_SHA:0:10} client_ids=$(_census_csv "${p8[@]}") opened_at=$(_census_csv "${ops[@]}")"; return; }
+  [[ "${ids[0]}" != "${ids[1]}" ]] || { unv "client_ids not distinct (Cloudflare API anomaly, re-run)"; return; }
+  _live_load   # parent shell: memoized, the same READY run staleness_tuple and dr2 read
+  if [[ -z "$READY_RUN" ]]; then
+    if [[ "${LIVE_ST%% *}" == bad && "$LIVE_ST" =~ run=([0-9]+) ]]; then
+      bad "bastion_replace_not_ready run=${BASH_REMATCH[1]} (bastion-host.md: Recovering a failed replace)"
+    else
+      unv "bastion server id unread: ${LIVE_ST#* }"
+    fi
+    return
+  fi
+  [[ -n "${SENTRY_ISSUE_RO_TOKEN:-}" ]] || { unv "SENTRY_ISSUE_RO_TOKEN not in the environment (no-credential, add it to the header doppler --only-secrets list)"; return; }
+  local out rc=0 cause
+  out="$(_census_sent_id "$LIVE_SERVER")" || rc=$?
+  [[ "$rc" != 3 ]] || { unv "identity reader unavailable (guard lib _bhrg_cg_sent_id)"; return; }
+  [[ "$rc" != 78 ]] || { unv "identity reader refused: xtrace or allexport on after loading the guard lib"; return; }
+  if [[ "$rc" != 0 || "$out" == unread ]]; then
+    cause="$(grep -m 1 -oE 'cause=[A-Za-z0-9_]+' "$TMPD/census_sent.err" 2> /dev/null)" || cause=""
+    cause="${cause%%$'\n'*}"
+    unv "bastion identity read failed ${cause:-cause=unknown}"
+    return
+  fi
+  local here="live=$(_census_csv "${p8[@]}")"
+  if [[ "$out" == none ]]; then bad "bastion_no_identity_48h server=$LIVE_SERVER ready_run=$READY_RUN $here"; return; fi
+  local id_re='^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}) ([1-9][0-9]{0,11}|-)$'
+  [[ "$out" =~ $id_re ]] || { unv "identity reader output malformed"; return; }
+  local sent="${BASH_REMATCH[1]}" ep="${BASH_REMATCH[2]}" b w e i stale=0
+  [[ "$ep" != - ]] || { unv "bastion identity event time unreadable"; return; }
+  if [[ "$sent" == "${ids[0]}" ]]; then b=0; w=1
+  elif [[ "$sent" == "${ids[1]}" ]]; then b=1; w=0
+  else
+    for i in 0 1; do e="$(_epoch "${ops[i]}")" && (( e > ep )) && stale=1; done
+    local why="sent=${sent:0:8} sent_at=$(_iso "$ep") $here opened_at=$(_census_csv "${ops[@]}") server=$LIVE_SERVER"
+    if (( stale )); then bad "bastion_identity_stale $why"; else bad "bastion_sent_id_not_live $why"; fi
+    return
+  fi
+  ok "live=2 expected=2 bastion=${p8[b]} bastion_opened_at=${ops[b]} web2_by_elimination=${p8[w]} web2_opened_at=${ops[w]} server=$LIVE_SERVER sent_at=$(_iso "$ep") main=${MAIN_SHA:0:10}"
+}
+_census_sent_id() { # <server id>: _bhrg_cg_sent_id's stdout (its stderr to $TMPD/census_sent.err); rc 3 = reader unavailable
+  local sid="$1" lib="$ROOT/tests/scripts/lib/bastion-host-replace-gate.sh"
+  (
+    set +a                                     # F28: no assignment below may auto-export
+    _ro="${SENTRY_ISSUE_RO_TOKEN-}"            # a shell variable since the top-level export -n
+    unset SENTRY_ISSUE_RO_TOKEN SENTRY_ACTIONS_RO_TOKEN RUNNER_TEMP
+    for _v in $(compgen -e); do
+      case "$_v" in
+      PATH|LC_ALL|TMPDIR) ;;
+      *) export -n "$_v" ;;
+      esac
+    done
+    export TMPDIR="$TMPD" HOME="$TMPD"         # the lib's temp body in the trap-cleaned dir; jq loads no ~/.jq (F27)
+    source "$lib" > /dev/null 2>&1             # its status is the lib's last statement: judged by declare -F below
+    declare -F _bhrg_cg_sent_id > /dev/null || exit 3
+    case $- in *x*|*a*) exit 78 ;; esac        # F29: re-check xtrace and allexport once foreign code is loaded
+    SENTRY_ACTIONS_RO_TOKEN="$_ro"; unset _ro  # bound last, a plain assignment, never the prefix form
+    export -n SENTRY_ACTIONS_RO_TOKEN          # a lib that marked the name for export cannot export the value
+    _bhrg_cg_sent_id "$sid"
+  ) 2> "$TMPD/census_sent.err"
+}
 it_connector_census() {
   _main_load; [[ "${MAIN_ST%% *}" == ok ]] || { _emit3 "$MAIN_ST"; return; }
   local lockf="$MAIN_DIR/apps/web-platform/infra/tunnel-connector-holders.lock"
@@ -1166,11 +1263,13 @@ PY
     bad "committed tunnel-connector-holders.lock (n=$lock_n) disagrees with variables.tf default ($holders_csv) at main=${MAIN_SHA:0:10}"
     return
   fi
-  if (( lock_n > 1 )); then
-    unv "committed tunnel_connector_holders=$holders_csv (n=$lock_n) at main=${MAIN_SHA:0:10}: post-C-b local preflight lacks Sentry bastion-identity read for F5 attribution"
-    return
-  fi
-  if [[ "$holders_csv" != web-2 ]]; then
+  if (( lock_n > 1 )); then   # #12867 PR 2: variables.tf validates exactly one holder other than bastion
+    local web_n
+    web_n="$(tr ',' '\n' <<< "$holders_csv" | grep -cvx bastion)"
+    (( web_n <= 1 )) || { bad "committed tunnel_connector_holders=$holders_csv at main=${MAIN_SHA:0:10} name more than one web host (variables.tf validation)"; return; }
+    [[ "$lock_n" == 2 && ",$holders_csv," == *,bastion,* && ",$holders_csv," == *,web-2,* ]] \
+      || { bad "committed tunnel_connector_holders=$holders_csv at main=${MAIN_SHA:0:10}, want bastion,web-2"; return; }
+  elif [[ "$holders_csv" != web-2 ]]; then
     bad "committed tunnel_connector_holders=$holders_csv at main=${MAIN_SHA:0:10}, want web-2"
     return
   fi
@@ -1184,6 +1283,7 @@ PY
     -u CF_API_TOKEN_ZONE_SETTINGS -u CF_API_TOKEN_RULESETS \
     -u CF_API_TOKEN_PAGERULES_READ -u CF_API_TOKEN_AUDIT \
     -u CF_API_TOKEN_ANALYTICS_READ -u CF_ZONE_ID \
+    -u SENTRY_ISSUE_RO_TOKEN -u SENTRY_ISSUE_RW_TOKEN -u SENTRY_AUTH_TOKEN -u SENTRY_API_TOKEN -u SENTRY_ACTIONS_RO_TOKEN \
     "$cf_ro" tunnel-connections 2> /dev/null; r=$?; printf '.'; exit "$r")" || rc=$?
   out="${out%.}"
   if [[ "$rc" -ne 0 ]]; then
@@ -1213,6 +1313,7 @@ PY
   local n
   n="$(jq -r '.connector_count' <<< "$l2" 2> /dev/null)" || { unv "cloudflare-readonly tunnel-connections connector_count unreadable"; return; }
   [[ "$n" =~ ^(0|[1-9][0-9]*)$ ]] || { unv "cloudflare-readonly tunnel-connections connector_count malformed ($n)"; return; }
+  if (( lock_n == 2 )); then _census_two "$n" "$l2"; return; fi
   if [[ "$n" == 0 ]]; then
     bad "live=0 expected=1 holder=web-2 main=${MAIN_SHA:0:10}: tunnel serves nothing"
   elif (( n > 1 )); then

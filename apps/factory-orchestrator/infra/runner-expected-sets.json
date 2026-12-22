@@ -1,0 +1,517 @@
+{
+  "_comment": [
+    "Guard 1 (ADR-352 D14): the committed (address, actions) set of each runner stage transition.",
+    "scripts/runner-plan-shape.sh compares a saved plan's non-no-op resource_changes with exactly one set;",
+    "tests/runner-stages.tftest.hcl reads the same file (one copy of each stage set).",
+    "Data sources read during plan are not resource_changes rows: the A3 tunnel-token read is not deferred",
+    "because the tunnel has no planned change (measured on Terraform 1.17.3, 2026-12-20).",
+    "steady: zero changes to any runner_owned address; changes elsewhere are allowed and printed (F24).",
+    "Every set except steady must compare at least one row (Guard 1 mutation row 2)."
+  ],
+  "runner_owned": [
+    "cloudflare_dns_record.factory_runner",
+    "cloudflare_zero_trust_access_application.factory_runner",
+    "cloudflare_zero_trust_access_policy.factory_runner",
+    "cloudflare_zero_trust_access_service_token.factory_runner",
+    "cloudflare_zero_trust_tunnel_cloudflared.factory_runner",
+    "cloudflare_zero_trust_tunnel_cloudflared_config.factory_runner",
+    "doppler_environment.factory_runner_stg",
+    "doppler_project.factory_runner",
+    "doppler_secret.runner_callback_hmac_secret",
+    "doppler_secret.runner_dispatch_hmac_secret",
+    "doppler_secret.runner_luks_key",
+    "doppler_secret.runner_tunnel_token",
+    "doppler_secret.runner_worker_access_client_id",
+    "doppler_secret.runner_worker_access_client_secret",
+    "doppler_secret.runner_worker_dispatch_hmac_secret",
+    "hcloud_firewall.factory_runner",
+    "hcloud_server.factory_runner",
+    "hcloud_volume.factory_runner_state",
+    "hcloud_volume_attachment.factory_runner_state",
+    "random_id.runner_tunnel_secret",
+    "random_password.runner_dispatch_hmac_secret",
+    "random_password.runner_luks_key",
+    "terraform_data.runner_guard",
+    "terraform_data.runner_host_inputs"
+  ],
+  "sets": {
+    "none": [
+      {
+        "address": "cloudflare_workers_script.factory_dispatch_sink",
+        "actions": [
+          "update"
+        ]
+      },
+      {
+        "address": "cloudflare_workers_script.factory_orchestrator",
+        "actions": [
+          "update"
+        ]
+      },
+      {
+        "address": "cloudflare_workflow.runner_purge",
+        "actions": [
+          "create"
+        ]
+      },
+      {
+        "address": "terraform_data.runner_guard[0]",
+        "actions": [
+          "create"
+        ]
+      }
+    ],
+    "access": [
+      {
+        "address": "cloudflare_zero_trust_access_application.factory_runner[0]",
+        "actions": [
+          "create"
+        ]
+      },
+      {
+        "address": "cloudflare_zero_trust_access_policy.factory_runner[0]",
+        "actions": [
+          "create"
+        ]
+      },
+      {
+        "address": "cloudflare_zero_trust_access_service_token.factory_runner[0]",
+        "actions": [
+          "create"
+        ]
+      },
+      {
+        "address": "doppler_environment.factory_runner_stg[0]",
+        "actions": [
+          "create"
+        ]
+      },
+      {
+        "address": "doppler_project.factory_runner[0]",
+        "actions": [
+          "create"
+        ]
+      },
+      {
+        "address": "doppler_secret.runner_luks_key[0]",
+        "actions": [
+          "create"
+        ]
+      },
+      {
+        "address": "doppler_secret.runner_worker_access_client_id[0]",
+        "actions": [
+          "create"
+        ]
+      },
+      {
+        "address": "doppler_secret.runner_worker_access_client_secret[0]",
+        "actions": [
+          "create"
+        ]
+      },
+      {
+        "address": "doppler_secret.runner_worker_dispatch_hmac_secret[0]",
+        "actions": [
+          "create"
+        ]
+      },
+      {
+        "address": "hcloud_volume.factory_runner_state[0]",
+        "actions": [
+          "create"
+        ]
+      },
+      {
+        "address": "random_password.runner_dispatch_hmac_secret[0]",
+        "actions": [
+          "create"
+        ]
+      },
+      {
+        "address": "random_password.runner_luks_key[0]",
+        "actions": [
+          "create"
+        ]
+      }
+    ],
+    "host": [
+      {
+        "address": "cloudflare_dns_record.factory_runner[0]",
+        "actions": [
+          "create"
+        ]
+      },
+      {
+        "address": "cloudflare_zero_trust_tunnel_cloudflared.factory_runner[0]",
+        "actions": [
+          "create"
+        ]
+      },
+      {
+        "address": "cloudflare_zero_trust_tunnel_cloudflared_config.factory_runner[0]",
+        "actions": [
+          "create"
+        ]
+      },
+      {
+        "address": "hcloud_firewall.factory_runner[0]",
+        "actions": [
+          "create"
+        ]
+      },
+      {
+        "address": "hcloud_server.factory_runner[0]",
+        "actions": [
+          "create"
+        ]
+      },
+      {
+        "address": "hcloud_volume_attachment.factory_runner_state[0]",
+        "actions": [
+          "create"
+        ]
+      },
+      {
+        "address": "random_id.runner_tunnel_secret[0]",
+        "actions": [
+          "create"
+        ]
+      },
+      {
+        "address": "terraform_data.runner_host_inputs[0]",
+        "actions": [
+          "create"
+        ]
+      }
+    ],
+    "tunnel_up": [
+      {
+        "address": "doppler_secret.runner_callback_hmac_secret[0]",
+        "actions": [
+          "create"
+        ]
+      },
+      {
+        "address": "doppler_secret.runner_dispatch_hmac_secret[0]",
+        "actions": [
+          "create"
+        ]
+      },
+      {
+        "address": "doppler_secret.runner_tunnel_token[0]",
+        "actions": [
+          "create"
+        ]
+      }
+    ],
+    "steady": [],
+    "host-replace": [
+      {
+        "address": "hcloud_server.factory_runner[0]",
+        "actions": [
+          "delete",
+          "create"
+        ]
+      },
+      {
+        "address": "hcloud_volume_attachment.factory_runner_state[0]",
+        "actions": [
+          "delete",
+          "create"
+        ]
+      },
+      {
+        "address": "terraform_data.runner_host_inputs[0]",
+        "actions": [
+          "update"
+        ]
+      }
+    ],
+    "generation-rotation": [
+      {
+        "address": "doppler_secret.runner_dispatch_hmac_secret[0]",
+        "actions": [
+          "update"
+        ]
+      },
+      {
+        "address": "doppler_secret.runner_worker_dispatch_hmac_secret[0]",
+        "actions": [
+          "update"
+        ]
+      },
+      {
+        "address": "hcloud_server.factory_runner[0]",
+        "actions": [
+          "delete",
+          "create"
+        ]
+      },
+      {
+        "address": "hcloud_volume_attachment.factory_runner_state[0]",
+        "actions": [
+          "delete",
+          "create"
+        ]
+      },
+      {
+        "address": "random_password.runner_dispatch_hmac_secret[0]",
+        "actions": [
+          "delete",
+          "create"
+        ]
+      },
+      {
+        "address": "terraform_data.runner_host_inputs[0]",
+        "actions": [
+          "update"
+        ]
+      }
+    ],
+    "callback-rotation": [
+      {
+        "address": "cloudflare_workers_script.factory_orchestrator",
+        "actions": [
+          "update"
+        ]
+      },
+      {
+        "address": "doppler_secret.callback_hmac_secret",
+        "actions": [
+          "update"
+        ]
+      },
+      {
+        "address": "doppler_secret.runner_callback_hmac_secret[0]",
+        "actions": [
+          "update"
+        ]
+      },
+      {
+        "address": "doppler_secret.runner_dispatch_hmac_secret[0]",
+        "actions": [
+          "update"
+        ]
+      },
+      {
+        "address": "doppler_secret.runner_worker_dispatch_hmac_secret[0]",
+        "actions": [
+          "update"
+        ]
+      },
+      {
+        "address": "hcloud_server.factory_runner[0]",
+        "actions": [
+          "delete",
+          "create"
+        ]
+      },
+      {
+        "address": "hcloud_volume_attachment.factory_runner_state[0]",
+        "actions": [
+          "delete",
+          "create"
+        ]
+      },
+      {
+        "address": "random_password.callback_hmac_secret",
+        "actions": [
+          "delete",
+          "create"
+        ]
+      },
+      {
+        "address": "random_password.runner_dispatch_hmac_secret[0]",
+        "actions": [
+          "delete",
+          "create"
+        ]
+      },
+      {
+        "address": "terraform_data.runner_host_inputs[0]",
+        "actions": [
+          "update"
+        ]
+      }
+    ],
+    "rollback-tunnel_up-to-host": [
+      {
+        "address": "doppler_secret.runner_callback_hmac_secret[0]",
+        "actions": [
+          "delete"
+        ]
+      },
+      {
+        "address": "doppler_secret.runner_dispatch_hmac_secret[0]",
+        "actions": [
+          "delete"
+        ]
+      },
+      {
+        "address": "doppler_secret.runner_tunnel_token[0]",
+        "actions": [
+          "delete"
+        ]
+      }
+    ],
+    "rollback-host-to-access": [
+      {
+        "address": "cloudflare_dns_record.factory_runner[0]",
+        "actions": [
+          "delete"
+        ]
+      },
+      {
+        "address": "cloudflare_zero_trust_tunnel_cloudflared.factory_runner[0]",
+        "actions": [
+          "delete"
+        ]
+      },
+      {
+        "address": "cloudflare_zero_trust_tunnel_cloudflared_config.factory_runner[0]",
+        "actions": [
+          "delete"
+        ]
+      },
+      {
+        "address": "hcloud_firewall.factory_runner[0]",
+        "actions": [
+          "delete"
+        ]
+      },
+      {
+        "address": "hcloud_server.factory_runner[0]",
+        "actions": [
+          "delete"
+        ]
+      },
+      {
+        "address": "hcloud_volume_attachment.factory_runner_state[0]",
+        "actions": [
+          "delete"
+        ]
+      },
+      {
+        "address": "random_id.runner_tunnel_secret[0]",
+        "actions": [
+          "delete"
+        ]
+      },
+      {
+        "address": "terraform_data.runner_host_inputs[0]",
+        "actions": [
+          "delete"
+        ]
+      }
+    ],
+    "rollback-access-to-none": [
+      {
+        "address": "cloudflare_zero_trust_access_application.factory_runner[0]",
+        "actions": [
+          "delete"
+        ]
+      },
+      {
+        "address": "cloudflare_zero_trust_access_policy.factory_runner[0]",
+        "actions": [
+          "delete"
+        ]
+      },
+      {
+        "address": "cloudflare_zero_trust_access_service_token.factory_runner[0]",
+        "actions": [
+          "delete"
+        ]
+      },
+      {
+        "address": "doppler_secret.runner_worker_access_client_id[0]",
+        "actions": [
+          "delete"
+        ]
+      },
+      {
+        "address": "doppler_secret.runner_worker_access_client_secret[0]",
+        "actions": [
+          "delete"
+        ]
+      },
+      {
+        "address": "doppler_secret.runner_worker_dispatch_hmac_secret[0]",
+        "actions": [
+          "delete"
+        ]
+      },
+      {
+        "address": "random_password.runner_dispatch_hmac_secret[0]",
+        "actions": [
+          "delete"
+        ]
+      }
+    ]
+  },
+  "stage_instances": {
+    "none": [],
+    "access": [
+      "cloudflare_zero_trust_access_application.factory_runner[0]",
+      "cloudflare_zero_trust_access_policy.factory_runner[0]",
+      "cloudflare_zero_trust_access_service_token.factory_runner[0]",
+      "doppler_environment.factory_runner_stg[0]",
+      "doppler_project.factory_runner[0]",
+      "doppler_secret.runner_luks_key[0]",
+      "doppler_secret.runner_worker_access_client_id[0]",
+      "doppler_secret.runner_worker_access_client_secret[0]",
+      "doppler_secret.runner_worker_dispatch_hmac_secret[0]",
+      "hcloud_volume.factory_runner_state[0]",
+      "random_password.runner_dispatch_hmac_secret[0]",
+      "random_password.runner_luks_key[0]"
+    ],
+    "host": [
+      "cloudflare_dns_record.factory_runner[0]",
+      "cloudflare_zero_trust_access_application.factory_runner[0]",
+      "cloudflare_zero_trust_access_policy.factory_runner[0]",
+      "cloudflare_zero_trust_access_service_token.factory_runner[0]",
+      "cloudflare_zero_trust_tunnel_cloudflared.factory_runner[0]",
+      "cloudflare_zero_trust_tunnel_cloudflared_config.factory_runner[0]",
+      "doppler_environment.factory_runner_stg[0]",
+      "doppler_project.factory_runner[0]",
+      "doppler_secret.runner_luks_key[0]",
+      "doppler_secret.runner_worker_access_client_id[0]",
+      "doppler_secret.runner_worker_access_client_secret[0]",
+      "doppler_secret.runner_worker_dispatch_hmac_secret[0]",
+      "hcloud_firewall.factory_runner[0]",
+      "hcloud_server.factory_runner[0]",
+      "hcloud_volume.factory_runner_state[0]",
+      "hcloud_volume_attachment.factory_runner_state[0]",
+      "random_id.runner_tunnel_secret[0]",
+      "random_password.runner_dispatch_hmac_secret[0]",
+      "random_password.runner_luks_key[0]",
+      "terraform_data.runner_host_inputs[0]"
+    ],
+    "tunnel_up": [
+      "cloudflare_dns_record.factory_runner[0]",
+      "cloudflare_zero_trust_access_application.factory_runner[0]",
+      "cloudflare_zero_trust_access_policy.factory_runner[0]",
+      "cloudflare_zero_trust_access_service_token.factory_runner[0]",
+      "cloudflare_zero_trust_tunnel_cloudflared.factory_runner[0]",
+      "cloudflare_zero_trust_tunnel_cloudflared_config.factory_runner[0]",
+      "doppler_environment.factory_runner_stg[0]",
+      "doppler_project.factory_runner[0]",
+      "doppler_secret.runner_callback_hmac_secret[0]",
+      "doppler_secret.runner_dispatch_hmac_secret[0]",
+      "doppler_secret.runner_luks_key[0]",
+      "doppler_secret.runner_tunnel_token[0]",
+      "doppler_secret.runner_worker_access_client_id[0]",
+      "doppler_secret.runner_worker_access_client_secret[0]",
+      "doppler_secret.runner_worker_dispatch_hmac_secret[0]",
+      "hcloud_firewall.factory_runner[0]",
+      "hcloud_server.factory_runner[0]",
+      "hcloud_volume.factory_runner_state[0]",
+      "hcloud_volume_attachment.factory_runner_state[0]",
+      "random_id.runner_tunnel_secret[0]",
+      "random_password.runner_dispatch_hmac_secret[0]",
+      "random_password.runner_luks_key[0]",
+      "terraform_data.runner_host_inputs[0]"
+    ]
+  }
+}

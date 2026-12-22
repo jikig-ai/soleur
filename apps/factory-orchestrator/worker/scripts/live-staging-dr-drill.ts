@@ -23,7 +23,7 @@ import {
 } from "../src/contracts.ts";
 import { PRIVACY_HMAC_DOMAIN } from "../src/index.ts";
 import { SupabasePostgrestRunStateRepository } from "../src/supabase-run-repo.ts";
-import { createCanonicalHmacHeader } from "../src/workflow.ts";
+import { createCanonicalHmacHeader } from "../../contract/canonical-hmac.ts";
 import {
   ALLOWED_STAGING_ACCOUNT_ID,
   ALLOWED_STAGING_HOST,

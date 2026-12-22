@@ -2,7 +2,7 @@
 # n=12
 # generated-from-run=incremental
 # generated-from-runs=incremental
-# default-weight-ms=1740
+# default-weight-ms=1734
 # generated-at=2026-12-14T09:50:41Z
 # generator=regenerate-shard-manifest.py v3
 # regen: python3 scripts/regenerate-shard-manifest.py --incremental --write   # suite added/removed; --runs 5 --write rebalances
@@ -82,6 +82,9 @@ apps/cla-evidence/scripts/sentinel-pr.test.sh	5
 apps/cla-evidence/scripts/timestamp.test.sh	12
 apps/cla-evidence/scripts/upload-bypass.test.sh	2
 apps/cla-evidence/scripts/upload-evidence.test.sh	7
+apps/factory-orchestrator/infra/scripts/runner-scripts.test.sh	11
+apps/factory-runner/host/host.test.sh	1
+apps/factory-runner/node24	11
 apps/keyward/bin/keyward-custody-audit.test.sh	2
 apps/keyward/infra/main-guard3	2
 apps/web-platform/infra/inngest-luks-sole-copy	12
@@ -481,6 +484,8 @@ scripts/content-publisher-residue	9
 scripts/cosign-verify-live-8037	11
 scripts/cpx22-invoice-reconcile-7431	2
 scripts/cron-artifact-age	12
+scripts/customer-dpa-register-guard-live	8
+scripts/customer-dpa-register-guard-unit	8
 scripts/cwv-field-rum-9178	5
 scripts/dashboard-cold-tiers-8978	6
 scripts/decompose-check-latency-14041	1
@@ -566,7 +571,6 @@ scripts/inngest-zot-boot-7462	12
 scripts/inngest-zot-client-authz-6500	3
 scripts/jobs1-stopgap-7432	11
 scripts/jump-drain-keeper	1
-scripts/jump-flip-preflight	10
 scripts/learning-retrieval-bench	11
 scripts/legacy-cf-final-charge-13198	12
 scripts/legal-acceptance-counts	5

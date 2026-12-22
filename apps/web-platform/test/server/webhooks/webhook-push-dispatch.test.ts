@@ -44,7 +44,7 @@ vi.mock("@/server/resolve-founder-for-installation", () => ({
 
 vi.mock("@/server/github/customer-bindings", () => ({
   DOGFOOD_ACCOUNT_IDS: [424242001],
-  isAllowedCustomerAccountId: (id: number) => id === 424242001,
+  isAllowedCustomerInstallationAccount: (id: number) => id === 424242001,
   assertCustomerInstallationBound: mockAssertCustomerInstallationBound,
 }));
 

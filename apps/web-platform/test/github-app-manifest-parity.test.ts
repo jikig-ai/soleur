@@ -483,10 +483,11 @@ describe("github-app-customer-manifest.json least-privilege parity (ADR-350)", (
     }
   });
 
-  test("github-app.tf never declares CUSTOMER_GITHUB_APP_PRIVATE_KEY or CUSTOMER_GITHUB_APP_ID as doppler_secret", () => {
+  test("github-app.tf never declares CUSTOMER_GITHUB_APP_PRIVATE_KEY, CUSTOMER_GITHUB_APP_ID, or CUSTOMER_GITHUB_APP_BINDINGS as doppler_secret", () => {
     const tf = stripHclComments(readFileSync(TF_PATH, "utf-8"));
     expect(tf).not.toMatch(/name\s*=\s*"CUSTOMER_GITHUB_APP_PRIVATE_KEY"/);
     expect(tf).not.toMatch(/name\s*=\s*"CUSTOMER_GITHUB_APP_ID"/);
+    expect(tf).not.toMatch(/name\s*=\s*"CUSTOMER_GITHUB_APP_BINDINGS"/);
     expect(tf).toMatch(/name\s*=\s*"CUSTOMER_GITHUB_APP_WEBHOOK_SECRET"/);
     expect(tf).toMatch(/random_id\.customer_github_webhook_secret\.hex/);
   });

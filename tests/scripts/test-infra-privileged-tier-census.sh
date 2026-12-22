@@ -2261,10 +2261,10 @@ check("G6c-ifp: no root declares a doppler_secret / doppler_service_token / data
       len(g6_tf) >= 1 and g6_ifp_decl == G6_IFP_DECL_WANT and not g6_ifp_bad,
       "tf=%d missing-declarations=%s bad=%s" % (len(g6_tf), sorted(G6_IFP_DECL_WANT - g6_ifp_decl), g6_ifp_bad[:5]))
 
-# G6c3 (ADR-350) -- customer GitHub App signing key and App ID never enter Terraform state.
+# G6c3 (ADR-350, #14422) -- customer GitHub App signing key, App ID, and Gate-A bindings map never enter Terraform state.
 # Scans comment-scrubbed *.tf (catching inline comments, locals, for_each, github_actions_secret,
 # output, terraform_data, doppler_*) AND *.tf.json across all Terraform roots.
-G6_CUST_IDENTITY = re.compile(r'"CUSTOMER_GITHUB_APP_(?:PRIVATE_KEY|ID)"')
+G6_CUST_IDENTITY = re.compile(r'"CUSTOMER_GITHUB_APP_(?:PRIVATE_KEY|ID|BINDINGS)"')
 g6_bad_c3 = []
 for r, fl in sorted(tf_root_files.items()):
     for p in fl:
@@ -2280,7 +2280,7 @@ for r, fl in sorted(tf_root_files.items()):
             raw = open(os.path.join(root_dir, f), encoding="utf-8", errors="replace").read()
             if G6_CUST_IDENTITY.search(raw):
                 g6_bad_c3.append("%s/%s" % (r, f))
-check("G6c3: no root declares CUSTOMER_GITHUB_APP_PRIVATE_KEY or CUSTOMER_GITHUB_APP_ID in Terraform "
+check("G6c3: no root declares CUSTOMER_GITHUB_APP_PRIVATE_KEY, CUSTOMER_GITHUB_APP_ID, or CUSTOMER_GITHUB_APP_BINDINGS in Terraform "
       "(.tf or .tf.json; customer PEM lives in Tier-B soleur-github-app/prd; ADR-350) [%d .tf files]" % len(g6_tf),
       len(g6_tf) >= 1 and not g6_bad_c3, g6_bad_c3[:5])
 

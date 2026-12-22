@@ -50,6 +50,9 @@ delete process.env.FLAGSMITH_ENVIRONMENT_KEY;
 // The rehearsal's exempt synthetic account id (#8211) must never leak in from an ambient Doppler config:
 // a suite that needs it sets it itself, after this setup.
 delete process.env.QUIET_WINDOW_EXEMPT_USER_ID;
+// #14422 (ADR-350) — ambient Gate-A customer binding maps from `doppler run -c dev` must never leak
+// into unit suites; suites that exercise Gate-A bindings set this env var explicitly.
+delete process.env.CUSTOMER_GITHUB_APP_BINDINGS;
 
 // #5796 — raise vitest's `vi.waitFor` default timeout floor (1s → 10s) for the
 // node/unit project. Must mirror the identical install in setup-dom.ts: a
