@@ -21,7 +21,7 @@ function validInput(over: Partial<OpencodeModelConfigInput> = {}): OpencodeModel
   return {
     routeId: "opencode-openrouter-byok",
     providerId: "openrouter",
-    modelId: "openrouter/mistralai/mistral-5-flash",
+    modelId: "openrouter/deepseek/deepseek-v4.1-flash",
     baseUrl: "https://openrouter.ai/api/v1",
     allowedHosts: ["openrouter.ai"],
     managedPlugin: {
@@ -122,8 +122,8 @@ describe("opencode-model-config (Stage-1 PR B W04 — non-secret atomic constrai
 
     // Mutation 3a: shadowed top-level duplicate key (plain JSON.parse last-key-wins would PASS digest!)
     const shadowedTop = validRaw.replace(
-      '"modelId":"openrouter/mistralai/mistral-5-flash"',
-      '"modelId":"openrouter/evil/shadow","modelId":"openrouter/mistralai/mistral-5-flash"',
+      '"modelId":"openrouter/deepseek/deepseek-v4.1-flash"',
+      '"modelId":"openrouter/evil/shadow","modelId":"openrouter/deepseek/deepseek-v4.1-flash"',
     );
     expect(shadowedTop).not.toBe(validRaw);
     writeFileSync(written.path, shadowedTop);

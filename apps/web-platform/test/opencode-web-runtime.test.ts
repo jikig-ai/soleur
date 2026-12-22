@@ -259,7 +259,7 @@ describe("OpenCode Web runtime composition (Guard 1)", () => {
     const openrouterRoute = route({
       routeId: "fixture-openrouter-byok",
       providerId: "openrouter",
-      modelId: "openrouter/mistralai/mistral-5-flash",
+      modelId: "openrouter/deepseek/deepseek-v4.1-flash",
       billingModel: "byok",
       euEligible: false,
       credentialEnvVar: "OPENROUTER_API_KEY",
@@ -279,7 +279,7 @@ describe("OpenCode Web runtime composition (Guard 1)", () => {
     const orBase = {
       ...base,
       providerId: "openrouter",
-      modelId: "openrouter/mistralai/mistral-5-flash",
+      modelId: "openrouter/deepseek/deepseek-v4.1-flash",
       authMode: "byok" as const,
       byokProvider: orProvider,
       routeTable: [openrouterRoute],

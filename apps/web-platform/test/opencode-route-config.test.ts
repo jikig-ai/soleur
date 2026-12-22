@@ -352,7 +352,7 @@ describe("register.md ↔ route-config parity (#14180)", () => {
     const openrouterRoute = OPENCODE_PRODUCTION_ROUTES.find((r) => r.routeId === "opencode-openrouter-byok");
     expect(openrouterRoute).toMatchObject({
       providerId: "openrouter",
-      modelId: "openrouter/mistralai/mistral-5-flash",
+      modelId: "openrouter/deepseek/deepseek-v4.1-flash",
       billingModel: "byok",
       registerCellState: "UNVERIFIED",
       registerCellRef: "openrouter-register#1",
@@ -416,7 +416,7 @@ describe("Stage-1 PR B W03 — synthetic OpenRouter route & egress evidence fixt
     expect(
       resolveOpencodeRoute({
         providerId: "openrouter",
-        modelId: "openrouter/mistralai/mistral-5-flash",
+        modelId: "openrouter/deepseek/deepseek-v4.1-flash",
         billingModel: "byok",
         euTenant: false,
         capWithinLimit: true,
@@ -430,7 +430,7 @@ describe("Stage-1 PR B W03 — synthetic OpenRouter route & egress evidence fixt
     expect(() =>
       resolveReviewedOpencodeEgressEvidence({
         providerId: "openrouter",
-        modelId: "openrouter/mistralai/mistral-5-flash",
+        modelId: "openrouter/deepseek/deepseek-v4.1-flash",
         authMode: "byok",
         dataClass: "synthetic",
       }),
@@ -451,7 +451,7 @@ describe("Stage-1 PR B W03 — synthetic OpenRouter route & egress evidence fixt
     const syntheticEvidence = resolveReviewedOpencodeEgressEvidenceForTest(
       {
         providerId: "openrouter",
-        modelId: "openrouter/mistralai/mistral-5-flash",
+        modelId: "openrouter/deepseek/deepseek-v4.1-flash",
         authMode: "byok",
         dataClass: "synthetic",
       },
@@ -465,7 +465,7 @@ describe("Stage-1 PR B W03 — synthetic OpenRouter route & egress evidence fixt
       resolveReviewedOpencodeEgressEvidenceForTest(
         {
           providerId: "openrouter",
-          modelId: "openrouter/mistralai/mistral-5-flash",
+          modelId: "openrouter/deepseek/deepseek-v4.1-flash",
           authMode: "byok",
           dataClass: "customer",
         },
@@ -476,7 +476,7 @@ describe("Stage-1 PR B W03 — synthetic OpenRouter route & egress evidence fixt
       resolveReviewedOpencodeEgressEvidenceForTest(
         {
           providerId: "openrouter",
-          modelId: "openrouter/mistralai/mistral-5-flash",
+          modelId: "openrouter/deepseek/deepseek-v4.1-flash",
           authMode: "byok",
           dataClass: "synthetic",
         },
