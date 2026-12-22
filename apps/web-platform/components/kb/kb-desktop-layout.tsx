@@ -6,7 +6,7 @@ import { Group, Panel, Separator } from "react-resizable-panels";
 import type { UseKbLayoutStateResult } from "@/hooks/use-kb-layout-state";
 import { KbDocShell } from "@/components/kb/kb-doc-shell";
 import { useKb } from "@/components/kb/kb-context";
-import { ReconnectNotice } from "@/components/repo/reconnect-notice";
+import { KbReconnectBanner } from "@/components/kb/kb-reconnect-banner";
 
 const KbChatContent = dynamic(
   () =>
@@ -57,15 +57,11 @@ export function KbDesktopLayout({ children, state }: KbDesktopLayoutProps) {
       <Group orientation="horizontal" className="h-full flex-1 min-w-0">
         <Panel minSize="40%">
           <div className="relative min-w-0 flex flex-1 flex-col h-full">
-            {needsReconnect ? (
-              <div className="shrink-0 p-4">
-                <ReconnectNotice variant="banner" onReconnected={refreshTree} />
-              </div>
-            ) : connectionNotEligible ? (
-              <div className="shrink-0 p-4">
-                <ReconnectNotice variant="banner" mode="not-eligible" />
-              </div>
-            ) : null}
+            <KbReconnectBanner
+              needsReconnect={needsReconnect}
+              connectionNotEligible={connectionNotEligible}
+              onReconnected={refreshTree}
+            />
             <KbDocShell isContentView={isContentView}>
               {children}
             </KbDocShell>

@@ -18,7 +18,7 @@ import { KbDesktopLayout } from "@/components/kb/kb-desktop-layout";
 import { KbMobileLayout } from "@/components/kb/kb-mobile-layout";
 import { KbSidebarShell } from "@/components/kb/kb-sidebar-shell";
 import { KbMobilePageHeader } from "@/components/kb/kb-mobile-page-header";
-import { ReconnectNotice } from "@/components/repo/reconnect-notice";
+import { KbReconnectBanner } from "@/components/kb/kb-reconnect-banner";
 import { RailSlotPortal } from "@/components/dashboard/rail-slot";
 
 export default function KbLayout({ children }: { children: ReactNode }) {
@@ -88,18 +88,11 @@ export default function KbLayout({ children }: { children: ReactNode }) {
                 {/* #4712 / #14429 — surface at most one reconnect banner on the
                     fullWidth branch (needsReconnect wins; not-eligible is gated
                     on !loading && !error so warm SWR never flashes over 404/503). */}
-                {!loading && ctxValue.needsReconnect ? (
-                  <div className="shrink-0 p-4">
-                    <ReconnectNotice
-                      variant="banner"
-                      onReconnected={ctxValue.refreshTree}
-                    />
-                  </div>
-                ) : showNotEligible ? (
-                  <div className="shrink-0 p-4">
-                    <ReconnectNotice variant="banner" mode="not-eligible" />
-                  </div>
-                ) : null}
+                <KbReconnectBanner
+                  needsReconnect={!loading && ctxValue.needsReconnect}
+                  connectionNotEligible={showNotEligible}
+                  onReconnected={ctxValue.refreshTree}
+                />
                 {loading && <LoadingSkeleton />}
                 {error === "workspace-not-ready" && <WorkspaceNotReady />}
                 {error === "not-found" && <NoProjectState />}

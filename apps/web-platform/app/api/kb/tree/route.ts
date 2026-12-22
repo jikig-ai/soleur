@@ -25,42 +25,41 @@ async function getHandler(_req: Request, user: VerifiedUser) {
   // #4224/#4712/#14429 — lastSync + needsReconnect remain solo-owner signals;
   // connectionNotEligible surfaces for solo and team workspace owners so owners
   // can navigate to Settings → Disconnect → Connect, while non-owner members
-  // see the KB tree without a Disconnect dead-end (ADR-044 Q2).
-  let lastSync: unknown = null;
-  let needsReconnect = false;
-  let connectionNotEligible = false;
-  if (access.activeWorkspaceId === user.id) {
-    // Intentionally caller-id-scoped: solo own-row sync metadata only (AC2).
-    // `kb_sync_history` stays on `users` (not relocated by ADR-044).
-    const { data: ownRow } = await serviceClient
-      .from("users")
-      .select("kb_sync_history")
-      .eq("id", user.id)
-      .single();
-    const historyArr = Array.isArray(ownRow?.kb_sync_history)
-      ? (ownRow.kb_sync_history as unknown[])
-      : [];
-    lastSync = historyArr.length > 0 ? historyArr[historyArr.length - 1] : null;
-    const connectionState = await resolveRepoConnectionState(
-      access.repoStatus,
-      null,
-      user.id,
-      access.activeWorkspaceId,
-    );
-    needsReconnect = connectionState.needsReconnect;
-    connectionNotEligible = connectionState.connectionNotEligible;
-  } else if (access.isOwner) {
-    const connectionState = await resolveRepoConnectionState(
-      access.repoStatus,
-      null,
-      user.id,
-      access.activeWorkspaceId,
-    );
-    connectionNotEligible = connectionState.connectionNotEligible;
-  }
+  // see the KB tree without a Disconnect dead-end (ADR-044 Q2). Run the
+  // independent DB, binding-state, and filesystem-tree reads concurrently.
+  const isSolo = access.activeWorkspaceId === user.id;
+  const lastSyncPromise: Promise<unknown> = isSolo
+    ? Promise.resolve(
+        serviceClient
+          .from("users")
+          .select("kb_sync_history")
+          .eq("id", user.id)
+          .single(),
+      ).then(({ data: ownRow }) => {
+        const historyArr = Array.isArray(ownRow?.kb_sync_history)
+          ? (ownRow.kb_sync_history as unknown[])
+          : [];
+        return historyArr.length > 0 ? historyArr[historyArr.length - 1] : null;
+      })
+    : Promise.resolve(null);
+
+  const connectionStatePromise = access.isOwner
+    ? resolveRepoConnectionState(
+        access.repoStatus,
+        null,
+        user.id,
+        access.activeWorkspaceId,
+      )
+    : Promise.resolve({ needsReconnect: false, connectionNotEligible: false });
 
   try {
-    const tree = await buildTree(access.kbRoot);
+    const [tree, lastSync, connectionState] = await Promise.all([
+      buildTree(access.kbRoot),
+      lastSyncPromise,
+      connectionStatePromise,
+    ]);
+    const needsReconnect = isSolo ? connectionState.needsReconnect : false;
+    const connectionNotEligible = connectionState.connectionNotEligible;
     return NextResponse.json({
       tree,
       lastSync,

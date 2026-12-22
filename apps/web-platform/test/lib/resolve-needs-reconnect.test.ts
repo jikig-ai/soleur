@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import {
+  __resetRepoStatusCooldownForTests,
   resolveNeedsReconnect,
   resolveRepoConnectionState,
 } from "@/lib/repo-status";
@@ -103,6 +104,7 @@ describe("resolveRepoConnectionState", () => {
     mockResolve.mockReset();
     mockIsBound.mockReset();
     mockMirrorWarn.mockReset();
+    __resetRepoStatusCooldownForTests();
   });
 
   it("returns connectionNotEligible: true when ready + unbound installation", async () => {
@@ -180,7 +182,7 @@ describe("resolveRepoConnectionState", () => {
     );
   });
 
-  it.each([0, -1, Number.NaN, 1.5, 9007199254740993n])(
+  it.each([0, -1, 0n, -1n, Number.NaN, 1.5, 9007199254740993n])(
     "suppresses banner and emits repo-status-invalid-id without calling binding check for invalid id %s",
     async (badId) => {
       expect(await resolveRepoConnectionState("ready", badId, "user-1")).toEqual({
@@ -192,7 +194,7 @@ describe("resolveRepoConnectionState", () => {
         null,
         expect.objectContaining({
           feature: "github-app",
-          op: "repo-status-binding-error",
+          op: "repo-status-invalid-id",
           extra: { errName: "InvalidInstallationId" },
         }),
         "repo-status",
@@ -200,6 +202,44 @@ describe("resolveRepoConnectionState", () => {
       );
     },
   );
+
+  it("enforces read-surface unknown cooldown so repeated calls during an outage skip redundant GitHub lookups", async () => {
+    mockIsBound.mockResolvedValue("unknown");
+
+    expect(await resolveRepoConnectionState("ready", 4242, "user-1")).toEqual({
+      needsReconnect: false,
+      connectionNotEligible: false,
+    });
+    expect(await resolveRepoConnectionState("ready", 4242, "user-1")).toEqual({
+      needsReconnect: false,
+      connectionNotEligible: false,
+    });
+    expect(mockIsBound).toHaveBeenCalledTimes(1);
+  });
+
+  it("bounds slow binding lookups on read surfaces and enters cooldown without hanging", async () => {
+    vi.useFakeTimers();
+    try {
+      mockIsBound.mockReturnValue(new Promise(() => {}));
+      const pending = resolveRepoConnectionState("ready", 4242, "user-1");
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(await pending).toEqual({
+        needsReconnect: false,
+        connectionNotEligible: false,
+      });
+      expect(mockMirrorWarn).toHaveBeenCalledWith(
+        null,
+        expect.objectContaining({
+          feature: "github-app",
+          op: "repo-status-binding-unknown",
+        }),
+        "repo-status",
+        "repo-status-binding-unknown",
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 
   it("coerces valid positive bigint installation ID to number", async () => {
     mockIsBound.mockResolvedValue("unbound");

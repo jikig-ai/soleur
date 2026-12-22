@@ -447,6 +447,25 @@ describe("ProjectSetupCard held-files notice (#12714)", () => {
       screen.queryByTestId("reconnect-notice-not-eligible"),
     ).not.toBeInTheDocument();
   });
+
+  it("#14429: owner branch with heldAudience='unknown' forwards audience='unknown' so ReconnectNotice and HeldFilesNotice stay consistent", async () => {
+    const { ProjectSetupCard } = await import("@/components/settings/project-setup-card");
+    render(
+      <ProjectSetupCard
+        {...READY}
+        heldAudience="unknown"
+        connectionNotEligible
+        heldFiles={2}
+        heldRoute="unavailable"
+      />,
+    );
+    expect(screen.getByTestId("reconnect-notice-not-eligible")).toHaveTextContent(
+      /Your role in this workspace could not be checked right now — reload this page to check again\./,
+    );
+    expect(screen.getByTestId(NOTICE)).toHaveTextContent(
+      /role in this workspace could not be checked/i,
+    );
+  });
 });
 
 // #12704 V8: the Disconnect dialog warns about the held count (caution, never a block).

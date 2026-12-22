@@ -1223,6 +1223,13 @@ describe("syncWorkspace", () => {
       expect(result.errorClass).toBe("installation_not_bound");
       expect(result.error).toBe(notBoundErr);
     }
+    expect(fakeLogger.info).toHaveBeenCalledWith(
+      expect.objectContaining({
+        op: "push",
+        errorClass: "installation_not_bound",
+      }),
+      expect.any(String),
+    );
     expect(fakeLogger.error).not.toHaveBeenCalled();
     expect(mockReportSilentFallback).not.toHaveBeenCalled();
   });

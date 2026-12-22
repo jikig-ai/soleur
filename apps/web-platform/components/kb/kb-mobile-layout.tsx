@@ -7,7 +7,7 @@ import { KbDocShell } from "@/components/kb/kb-doc-shell";
 import { KbSidebarShell } from "@/components/kb/kb-sidebar-shell";
 import { KbMobilePageHeader } from "@/components/kb/kb-mobile-page-header";
 import { useKb } from "@/components/kb/kb-context";
-import { ReconnectNotice } from "@/components/repo/reconnect-notice";
+import { KbReconnectBanner } from "@/components/kb/kb-reconnect-banner";
 
 const KbChatSidebar = dynamic(
   () =>
@@ -41,15 +41,13 @@ export function KbMobileLayout({ children, state }: KbMobileLayoutProps) {
   // content area.
   const browse = treeHost === "content";
   const showNotEligible = !needsReconnect && connectionNotEligible;
-  const banner = needsReconnect ? (
-    <div className="shrink-0 p-4">
-      <ReconnectNotice variant="banner" onReconnected={refreshTree} />
-    </div>
-  ) : showNotEligible ? (
-    <div className="shrink-0 p-4">
-      <ReconnectNotice variant="banner" mode="not-eligible" />
-    </div>
-  ) : null;
+  const banner = (
+    <KbReconnectBanner
+      needsReconnect={needsReconnect}
+      connectionNotEligible={connectionNotEligible}
+      onReconnected={refreshTree}
+    />
+  );
 
   return (
     <div className="flex h-full flex-col">

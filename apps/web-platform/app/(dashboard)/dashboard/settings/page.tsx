@@ -112,6 +112,13 @@ export default async function SettingsPage() {
 
   const repoData = wsRes.data;
 
+  // #4916: start workspace-identity resolution concurrently with the read-surface
+  // binding check so Settings SSR never serializes independent DB and GitHub lookups.
+  const workspaceIdentityPromise = resolveWorkspaceIdentityForSettings(
+    supabase,
+    service,
+  );
+
   const { needsReconnect, connectionNotEligible } =
     await resolveRepoConnectionState(
       repoData?.repo_status ?? null,
@@ -146,10 +153,8 @@ export default async function SettingsPage() {
         })
       : Promise.resolve("unknown" as const);
 
-  // #4916: workspace-identity controls (logo + rename), relocated from the
-  // flag-gated Team page so they are reachable for every user.
   const [workspaceIdentity, heldRoute] = await Promise.all([
-    resolveWorkspaceIdentityForSettings(supabase, service),
+    workspaceIdentityPromise,
     heldRoutePromise,
   ]);
 

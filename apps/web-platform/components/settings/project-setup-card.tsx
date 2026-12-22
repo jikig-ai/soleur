@@ -75,6 +75,21 @@ function HeldFilesNotice({ text }: { text: string }) {
   );
 }
 
+function ConnectionStatusPill({ notEligible }: { notEligible: boolean }) {
+  if (notEligible) {
+    return (
+      <span className="rounded-full bg-amber-100 px-2 py-0.5 text-xs font-medium text-amber-900 dark:bg-amber-900/50 dark:text-amber-400">
+        Not enabled
+      </span>
+    );
+  }
+  return (
+    <span className="rounded-full bg-green-900/50 px-2 py-0.5 text-xs font-medium text-green-400">
+      Connected
+    </span>
+  );
+}
+
 function extractRepoName(url: string): string {
   try {
     const parts = new URL(url).pathname.split("/").filter(Boolean);
@@ -128,15 +143,7 @@ export function ProjectSetupCard({
                   <p className="text-sm font-medium text-soleur-text-primary">
                     {extractRepoName(repoUrl)}
                   </p>
-                  {showNotEligible ? (
-                    <span className="rounded-full bg-amber-100 px-2 py-0.5 text-xs font-medium text-amber-900 dark:bg-amber-900/50 dark:text-amber-400">
-                      Not enabled
-                    </span>
-                  ) : (
-                    <span className="rounded-full bg-green-900/50 px-2 py-0.5 text-xs font-medium text-green-400">
-                      Connected
-                    </span>
-                  )}
+                  <ConnectionStatusPill notEligible={showNotEligible} />
                 </div>
                 <p className="text-sm text-soleur-text-secondary">{managedBy}</p>
               </div>
@@ -193,15 +200,7 @@ export function ProjectSetupCard({
                 <p className="text-sm font-medium text-soleur-text-primary">
                   {extractRepoName(repoUrl)}
                 </p>
-                {showNotEligible ? (
-                  <span className="rounded-full bg-amber-100 px-2 py-0.5 text-xs font-medium text-amber-900 dark:bg-amber-900/50 dark:text-amber-400">
-                    Not enabled
-                  </span>
-                ) : (
-                  <span className="rounded-full bg-green-900/50 px-2 py-0.5 text-xs font-medium text-green-400">
-                    Connected
-                  </span>
-                )}
+                <ConnectionStatusPill notEligible={showNotEligible} />
               </div>
               {/* V2/W5: only the session-start pull stamps this column, so the line says where the update came from. */}
               {repoLastSyncedAt && (
@@ -211,7 +210,12 @@ export function ProjectSetupCard({
               )}
             </div>
             {showNotEligible && (
-              <ReconnectNotice variant="card" mode="not-eligible" />
+              <ReconnectNotice
+                variant="card"
+                mode="not-eligible"
+                audience={audience}
+                ownerLabel={ownerLabel}
+              />
             )}
             {heldText && <HeldFilesNotice text={heldText} />}
             <DisconnectRepoDialog

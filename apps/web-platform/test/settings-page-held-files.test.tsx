@@ -75,7 +75,6 @@ vi.mock("@/server/workspace-identity-resolver", () => ({
   resolveWorkspaceIdentityForSettings: async () => null,
 }));
 vi.mock("@/lib/repo-status", () => ({
-  resolveNeedsReconnect: async () => false,
   resolveRepoConnectionState: resolveConnectionState,
 }));
 vi.mock("@/server/cc-oauth-flag", () => ({ isCcOauthEnabled: () => false }));
@@ -202,6 +201,12 @@ describe("settings/page.tsx — held-files notice (#12714)", () => {
       connectionNotEligible: true,
     });
     const p = await pageProps();
+    expect(resolveConnectionState).toHaveBeenCalledWith(
+      "ready",
+      42,
+      USER_ID,
+      WS_ACTIVE,
+    );
     expect(p.connectionNotEligible).toBe(true);
     expect(p.heldFiles).toBe(2);
     expect(p.heldRoute).toBe("unavailable");

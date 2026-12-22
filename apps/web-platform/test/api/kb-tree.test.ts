@@ -52,6 +52,7 @@ vi.mock("@/server/logger", () => ({
 }));
 
 import { GET } from "@/app/api/kb/tree/route";
+import { __resetRepoStatusCooldownForTests } from "@/lib/repo-status";
 
 function makeRequest(): Request {
   return new Request("https://app.soleur.com/api/kb/tree");
@@ -79,6 +80,7 @@ describe("GET /api/kb/tree — needsReconnect & connectionNotEligible", () => {
     // shape), and any resolved installation is bound unless overridden.
     mockResolveInstallationId.mockResolvedValue(null);
     mockIsCustomerInstallationBound.mockResolvedValue("bound");
+    __resetRepoStatusCooldownForTests();
   });
 
   test("needsReconnect=true for ready repo with null user install AND no workspace credential (#4706 freeze)", async () => {

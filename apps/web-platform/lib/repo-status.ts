@@ -83,6 +83,67 @@ export interface RepoConnectionState {
 }
 
 const MAX_SAFE_BIGINT = BigInt(Number.MAX_SAFE_INTEGER);
+const READ_SURFACE_BINDING_TIMEOUT_MS = 1_000;
+const READ_SURFACE_UNKNOWN_COOLDOWN_MS = 15_000;
+const READ_SURFACE_COOLDOWN_MAX_ENTRIES = 512;
+
+/**
+ * Bounded per-installation cooldown for read-surface `"unknown"` / timeout
+ * outcomes (#14429 review P2-2). Execution gates in `customer-bindings.ts`
+ * remain uncached and fail-closed; this short TTL only prevents repeated 5s
+ * latency cliffs on Settings SSR and tab-focus `GET /api/kb/tree` during a
+ * GitHub API outage.
+ */
+const readSurfaceUnknownUntil = new Map<number, number>();
+
+/** Test-only helper to clear the read-surface unknown cooldown map. */
+export function __resetRepoStatusCooldownForTests(): void {
+  readSurfaceUnknownUntil.clear();
+}
+
+function isInReadSurfaceUnknownCooldown(installationId: number, now: number): boolean {
+  const until = readSurfaceUnknownUntil.get(installationId);
+  if (until === undefined) return false;
+  if (now < until) return true;
+  readSurfaceUnknownUntil.delete(installationId);
+  return false;
+}
+
+function markReadSurfaceUnknownCooldown(installationId: number, now: number): void {
+  if (
+    readSurfaceUnknownUntil.size >= READ_SURFACE_COOLDOWN_MAX_ENTRIES &&
+    !readSurfaceUnknownUntil.has(installationId)
+  ) {
+    const oldestKey = readSurfaceUnknownUntil.keys().next().value;
+    if (oldestKey !== undefined) {
+      readSurfaceUnknownUntil.delete(oldestKey);
+    }
+  }
+  readSurfaceUnknownUntil.set(
+    installationId,
+    now + READ_SURFACE_UNKNOWN_COOLDOWN_MS,
+  );
+}
+
+async function warnReadSurface(
+  op: string,
+  errorClass: string,
+  message: string,
+  extra: Record<string, unknown>,
+): Promise<void> {
+  const { mirrorWarnWithDebounce } = await import("@/server/observability");
+  mirrorWarnWithDebounce(
+    null,
+    {
+      feature: "github-app",
+      op,
+      extra,
+      message,
+    },
+    "repo-status",
+    errorClass,
+  );
+}
 
 function normalizePositiveSafeInstallId(raw: number | bigint): number | null {
   if (typeof raw === "bigint") {
@@ -134,19 +195,17 @@ export async function resolveRepoConnectionState(
 
   const effectiveId = normalizePositiveSafeInstallId(rawId);
   if (effectiveId === null) {
-    const { mirrorWarnWithDebounce } = await import("@/server/observability");
-    mirrorWarnWithDebounce(
-      null,
-      {
-        feature: "github-app",
-        op: "repo-status-binding-error",
-        extra: { errName: "InvalidInstallationId" },
-        message:
-          "Invalid installation ID on read surface; suppressing not-eligible banner",
-      },
-      "repo-status",
+    await warnReadSurface(
       "repo-status-invalid-id",
+      "repo-status-invalid-id",
+      "Invalid installation ID on read surface; suppressing not-eligible banner",
+      { errName: "InvalidInstallationId" },
     );
+    return { needsReconnect: false, connectionNotEligible: false };
+  }
+
+  const now = Date.now();
+  if (isInReadSurfaceUnknownCooldown(effectiveId, now)) {
     return { needsReconnect: false, connectionNotEligible: false };
   }
 
@@ -154,27 +213,37 @@ export async function resolveRepoConnectionState(
     const { isCustomerInstallationBound } = await import(
       "@/server/github/customer-bindings"
     );
-    const state = await isCustomerInstallationBound(effectiveId);
+    const lookupPromise = isCustomerInstallationBound(effectiveId);
+    // Prevent an unhandled rejection if the read-surface budget fires first.
+    lookupPromise.catch(() => {});
+
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const state = await Promise.race([
+      lookupPromise,
+      new Promise<"unknown">((resolve) => {
+        timer = setTimeout(
+          () => resolve("unknown"),
+          READ_SURFACE_BINDING_TIMEOUT_MS,
+        );
+      }),
+    ]).finally(() => {
+      if (timer !== undefined) clearTimeout(timer);
+    });
+
     switch (state) {
       case "unbound":
+        readSurfaceUnknownUntil.delete(effectiveId);
         return { needsReconnect: false, connectionNotEligible: true };
       case "bound":
+        readSurfaceUnknownUntil.delete(effectiveId);
         return { needsReconnect: false, connectionNotEligible: false };
       case "unknown": {
-        const { mirrorWarnWithDebounce } = await import(
-          "@/server/observability"
-        );
-        mirrorWarnWithDebounce(
-          null,
-          {
-            feature: "github-app",
-            op: "repo-status-binding-unknown",
-            extra: { state: "unknown" },
-            message:
-              "Customer installation binding check returned unknown on read surface; suppressing not-eligible banner",
-          },
-          "repo-status",
+        markReadSurfaceUnknownCooldown(effectiveId, Date.now());
+        await warnReadSurface(
           "repo-status-binding-unknown",
+          "repo-status-binding-unknown",
+          "Customer installation binding check returned unknown on read surface; suppressing not-eligible banner",
+          { state: "unknown" },
         );
         return { needsReconnect: false, connectionNotEligible: false };
       }
@@ -188,18 +257,11 @@ export async function resolveRepoConnectionState(
       return { needsReconnect: false, connectionNotEligible: false };
     }
     const errName = err instanceof Error ? err.name : typeof err;
-    const { mirrorWarnWithDebounce } = await import("@/server/observability");
-    mirrorWarnWithDebounce(
-      null,
-      {
-        feature: "github-app",
-        op: "repo-status-binding-error",
-        extra: { errName },
-        message:
-          "Customer installation binding check threw on read surface; suppressing not-eligible banner",
-      },
-      "repo-status",
+    await warnReadSurface(
       "repo-status-binding-error",
+      "repo-status-binding-error",
+      "Customer installation binding check threw on read surface; suppressing not-eligible banner",
+      { errName },
     );
     return { needsReconnect: false, connectionNotEligible: false };
   }

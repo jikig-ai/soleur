@@ -80,7 +80,6 @@ vi.mock("@/server/workspace-identity-resolver", () => ({
   resolveWorkspaceIdentityForSettings: async () => null,
 }));
 vi.mock("@/lib/repo-status", () => ({
-  resolveNeedsReconnect: async () => false,
   resolveRepoConnectionState: async () => ({
     needsReconnect: false,
     connectionNotEligible: false,

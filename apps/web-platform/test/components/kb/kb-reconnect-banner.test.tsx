@@ -163,4 +163,16 @@ describe("KbMobileLayout browse mode — header above not-eligible banner with N
       header.compareDocumentPosition(banner) & Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
   });
+
+  test("suppresses Not enabled pill in browse mode when needsReconnect takes precedence", () => {
+    const browseState = { ...makeState(), treeHost: "content" as const };
+    renderInCtx(
+      <KbMobileLayout state={browseState}>content</KbMobileLayout>,
+      makeCtx({ needsReconnect: true, connectionNotEligible: true }),
+    );
+    expect(screen.getByTestId("kb-page-mobile-header")).not.toHaveTextContent(
+      "Not enabled",
+    );
+    expect(screen.getByText(/can't sync/i)).toBeInTheDocument();
+  });
 });

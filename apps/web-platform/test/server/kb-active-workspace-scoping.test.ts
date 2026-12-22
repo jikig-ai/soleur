@@ -101,6 +101,27 @@ describe("resolveActiveWorkspaceKbRoot — active-workspace KB read scoping (ADR
     expect(result.isOwner).toBe(false);
   });
 
+  it("team workspace membership with null role fails closed to isOwner: false", async () => {
+    const userId = randomUUID();
+    const sharedWs = randomUUID();
+    const orgId = randomUUID();
+    const ownerId = randomUUID();
+
+    const supabase = supabaseMulti({
+      user_session_state: mockQueryChain({ current_workspace_id: sharedWs }),
+      workspace_members: mockQueryChain({ user_id: userId, role: null }),
+      workspaces: mockQueryChain({ repo_status: "ready", organization_id: orgId }),
+      organizations: mockQueryChain({ owner_user_id: ownerId }),
+      users: mockQueryChain({ workspace_status: "ready" }),
+    });
+
+    const result = await resolveActiveWorkspaceKbRoot(userId, supabase);
+
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.isOwner).toBe(false);
+  });
+
   it("null claim falls back to the SOLO workspace (= userId); reads the caller's OWN readiness, no org hop", async () => {
     const userId = randomUUID();
 

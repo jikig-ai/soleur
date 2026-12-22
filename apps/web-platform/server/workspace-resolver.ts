@@ -348,34 +348,15 @@ export type ResolveActiveWorkspaceResult =
   | { ok: true; workspaceId: string; resetFromClaim?: string }
   | { ok: false; reason: "db-error" };
 
-/**
- * Resolve the caller's ACTIVE workspace id (ADR-044) with the membership
- * self-heal made EXPLICIT (PR-1 refactor of the former silent
- * `resolveActiveWorkspaceIdWithMembership`, which fail-closed to solo and
- * swallowed a probe error — the divergence surface this PR kills).
- *
- * Outcomes:
- *   - claim === userId / null/unbound → `ok(userId)` (genuine solo — always a
- *     valid own workspace, safe pre-backfill);
- *   - claim is a team the user IS a member of → `ok(claim)`;
- *   - claim is a team the user is NOT a member of (removed / stale) →
- *     `ok(userId, resetFromClaim=claim)` — reset to own workspace, non-blocking
- *     (own tenant, safe); the dispatch boundary surfaces this;
- *   - membership probe DB error → `{ ok:false, "db-error" }` — transient; do NOT
- *     reset a possibly-real member, do NOT dispatch into an unverified team.
- *
- * This is steps 1-2 of `resolveActiveWorkspaceKbRoot`, shared so the Concierge
- * document resolver and the agent sandbox cwd (`fetchUserWorkspacePath`)
- * resolve the SAME workspace the UI KB file tree renders from (#4543 parity).
- *
- * RLS: `user_session_state` + `workspace_members` reads are self-scoped via
- * `.eq("user_id", userId)`; a tenant client cannot influence the result
- * cross-tenant, and the non-member self-heal is unconditionally solo.
- */
 type ResolveActiveWorkspaceWithRoleResult =
   | { ok: true; workspaceId: string; isOwner: boolean; resetFromClaim?: string }
   | { ok: false; reason: "db-error" };
 
+/**
+ * Internal implementation shared by {@link resolveActiveWorkspace} and
+ * {@link resolveActiveWorkspaceKbRoot}. Piggybacks `role` on the existing
+ * `workspace_members` probe so KB access learns ownership without extra queries.
+ */
 async function resolveActiveWorkspaceWithRole(
   userId: string,
   supabase: SupabaseLike,
@@ -439,6 +420,30 @@ async function resolveActiveWorkspaceWithRole(
   return { ok: true, workspaceId: userId, isOwner: true, resetFromClaim: claim };
 }
 
+/**
+ * Resolve the caller's ACTIVE workspace id (ADR-044) with the membership
+ * self-heal made EXPLICIT (PR-1 refactor of the former silent
+ * `resolveActiveWorkspaceIdWithMembership`, which fail-closed to solo and
+ * swallowed a probe error — the divergence surface this PR kills).
+ *
+ * Outcomes:
+ *   - claim === userId / null/unbound → `ok(userId)` (genuine solo — always a
+ *     valid own workspace, safe pre-backfill);
+ *   - claim is a team the user IS a member of → `ok(claim)`;
+ *   - claim is a team the user is NOT a member of (removed / stale) →
+ *     `ok(userId, resetFromClaim=claim)` — reset to own workspace, non-blocking
+ *     (own tenant, safe); the dispatch boundary surfaces this;
+ *   - membership probe DB error → `{ ok:false, "db-error" }` — transient; do NOT
+ *     reset a possibly-real member, do NOT dispatch into an unverified team.
+ *
+ * This is steps 1-2 of `resolveActiveWorkspaceKbRoot`, shared so the Concierge
+ * document resolver and the agent sandbox cwd (`fetchUserWorkspacePath`)
+ * resolve the SAME workspace the UI KB file tree renders from (#4543 parity).
+ *
+ * RLS: `user_session_state` + `workspace_members` reads are self-scoped via
+ * `.eq("user_id", userId)`; a tenant client cannot influence the result
+ * cross-tenant, and the non-member self-heal is unconditionally solo.
+ */
 export async function resolveActiveWorkspace(
   userId: string,
   supabase: SupabaseLike,

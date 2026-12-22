@@ -584,6 +584,7 @@ export {
   ERROR_CLASS_NON_FAST_FORWARD,
   ERROR_CLASS_WORKSPACE_NOT_READY,
   ERROR_CLASS_SYNC_FAILED,
+  ERROR_CLASS_INSTALLATION_NOT_BOUND,
 };
 
 export const workspaceReconcileOnPush = inngest.createFunction(

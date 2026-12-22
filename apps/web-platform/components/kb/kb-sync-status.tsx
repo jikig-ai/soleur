@@ -120,12 +120,16 @@ export function KbSyncStatus({ lastSync, onSynced, onError }: KbSyncStatusProps)
 
   const chipClass =
     variant === "desync"
-      ? "text-amber-700 dark:text-amber-400"
+      ? "text-amber-800 dark:text-amber-400"
       : "text-soleur-text-secondary";
 
   return (
     <div className="inline-flex items-center gap-2">
-      <span className={`text-xs ${chipClass}`} data-testid="kb-sync-chip">
+      <span
+        className={`text-xs ${chipClass}`}
+        data-testid="kb-sync-chip"
+        data-variant={variant}
+      >
         {label}
       </span>
       <Button

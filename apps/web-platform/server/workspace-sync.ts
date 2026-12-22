@@ -76,10 +76,12 @@ export const SELF_HEAL_BUDGET_MS = { route: 15_000, background: 60_000 } as cons
 export const SELF_HEAL_MERGE_START_MIN_MS = { route: 5_000, background: 20_000 } as const;
 
 /**
- * Classify a failed-git error into a {@link KbSyncErrorClass}. Two distinct
- * `git pull --ff-only` aborts (diverged clone, dirty working tree) are
- * self-healable via the same gated `reset --keep refs/remotes/origin/<default>`,
- * so both map to `non_fast_forward`; everything else is `sync_failed`.
+ * Classify a failed-git error into a {@link KbSyncErrorClass}. An unbound
+ * customer GitHub App installation (`InstallationNotBoundError`) maps first to
+ * `installation_not_bound`; two distinct `git pull --ff-only` aborts (diverged
+ * clone, dirty working tree) are self-healable via the same gated
+ * `reset --keep refs/remotes/origin/<default>` and map to `non_fast_forward`;
+ * everything else maps to `sync_failed`.
  */
 function classifyGitSyncError(err: unknown): KbSyncErrorClass {
   if (isInstallationNotBoundError(err)) {
