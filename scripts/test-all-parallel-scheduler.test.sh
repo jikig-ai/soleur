@@ -255,12 +255,27 @@ run_pos() { grep -nE "^\[run\] $1 $2" <<<"$ARM_OUT" | head -1 | cut -d: -f1 || t
 # launched before any reap. A clock-free check: it holds however long the hold tail is and however loaded the host,
 # so it pins what the `S:x<E:holdT` timeline rows can only bound by HOLD_TAIL_S (a scheduler that keeps a slot in
 # reserve while a head is blocked launches the last independent after a reap, inside the tail window). False when
-# a `started` line or the first `done` line is absent.
+# a `started` line or the first `done` line is absent, or when called with no labels.
 same_fill() {
   local d s l
+  (( $# > 0 )) || return 1
   d="$(grep -nE '^\[run\] [^ ]+ done' <<<"$ARM_OUT" | head -1 | cut -d: -f1 || true)"
   [[ -n "$d" ]] || return 1
   for l in "$@"; do s="$(run_pos "$l" started)"; [[ -n "$s" ]] && (( s < d )) || return 1; done
+}
+# same_fill_row <arm> <labels...> - one row: the pool must be exactly 4 wide (the runner can lower the requested
+# width to nproc, free memory / per-suite MB, or a cap), else a fill of 4 cannot happen and the row fails on the
+# PRECONDITION, never blaming the scheduler.
+same_fill_row() {
+  local arm="$1" w; shift
+  w="$(sed -n 's/^\[parallel\] mode engaged .* width=\([0-9][0-9]*\) .*/\1/p' <<<"$ARM_OUT" | head -1)"
+  if [[ "$w" != 4 ]]; then
+    fail "A10 — $arm: precondition: pool width '${w:-absent}', need 4 (host nproc/free memory or a cap lowered it); same-fill not measured"
+  elif same_fill "$@"; then
+    pass "A10 — $arm: $* all launch in the first fill, before any reap (no slot held back for the blocked head)"
+  else
+    fail "A10 — $arm: an independent launched only after a reap (slot held back while the head was blocked)"; dump "$ARM_OUT"
+  fi
 }
 
 # --- Sandbox builder --------------------------------------------------------
@@ -507,7 +522,7 @@ run_arm() {  # <arm> [jobs-env] — an EMPTY second arg leaves the knob unset (s
   rm -f "$FIXTURES/timeline.log"
   build_sandbox "$sb" "$arm" "$lock_held" >/dev/null || { fail "sandbox build failed: $arm"; return 1; }
   if ARM_OUT=$(cd "$REPO_ROOT" && env -u CI -u SOLEUR_PJ_FIFO -u SOLEUR_DISABLE_SESSION_STATE -u GIT_OPTIONAL_LOCKS \
-            SOLEUR_SUBAGENT= SOLEUR_ALLOW_FULL_GATE= \
+            -u SOLEUR_TEST_JOBS_CAP -u SOLEUR_TEST_SUITE_MEM_MB SOLEUR_SUBAGENT= SOLEUR_ALLOW_FULL_GATE= \
             ${ARM_CI:+CI="$ARM_CI"} ${ARM_DISABLE_SS:+SOLEUR_DISABLE_SESSION_STATE="$ARM_DISABLE_SS"} \
             ${ARM_FIFO:+SOLEUR_PJ_FIFO="$ARM_FIFO"} TEST_TIMING_LOG="${TIMING_FILE:-/dev/null}" TEST_GROUP=all \
             ${jobs:+SOLEUR_TEST_JOBS="$jobs"} timeout 120 bash "$sb" 2>&1 | { if [[ "${ARM_TS:-}" == 1 ]]; then ts_filter; else cat; fi; }); then
@@ -925,11 +940,7 @@ if tl_check "S:indA2<E:holdT" "S:indB<E:holdT" "S:indC<E:holdT" "S:headT>=E:hold
 else
   fail "A10 — backfill timeline wrong (independents must overlap holdT, headT must follow it)"; dump "$(cat "$FIXTURES/timeline.log")"
 fi
-if same_fill indA indB indC; then
-  pass "A10 — bf1: indA, indB and indC all launch in the first fill, before any reap (no slot held back for the blocked head)"
-else
-  fail "A10 — bf1: an independent launched only after a reap (slot held back while the head was blocked)"; dump "$ARM_OUT"
-fi
+same_fill_row bf1 indA indB indC
 # Solo attribution: backfill overlaps a suite with a LATER launch, so the first one must stop claiming sole
 # ownership of the machine-global tmp delta. The timing row carries the label and the tmp_delta field.
 assert_fixture_dir "$TMP"
@@ -1179,11 +1190,7 @@ if [[ "$ARM_RC" == "0" && "$(verdict_lines "$ARM_OUT" | tr '\n' ' ')" == "holdT 
 else
   fail "A10 — non-canonical backfill shape wrong (rc=$ARM_RC)"; dump "$(cat "$FIXTURES/timeline.log")"
 fi
-if same_fill indA indB indC; then
-  pass "A10 — bf5: indA, indB and indC fill the pool's free slots before any reap"
-else
-  fail "A10 — bf5: an independent launched only after a reap (slot held back while the head was blocked)"; dump "$ARM_OUT"
-fi
+same_fill_row bf5 indA indB indC
 # Cost, without a clock: lane_tokens_conflict calls while 60 suites queue behind a parked `*` suite.
 rm -f "$FIXTURES/conflict.count"
 run_arm many 4 || true
@@ -1242,7 +1249,7 @@ s = s.replace(a, 'true "test-all"  # sandbox: lock neutered', 1)
 s = re.sub(r'^tc_preamble\b.*$', 'true  # sandbox: preamble neutered', s, count=1, flags=re.M)
 open(path, 'w').write(s)
 PY
-NL_OUT=$(cd "$REPO_ROOT" && env -u CI SOLEUR_SUBAGENT= SOLEUR_ALLOW_FULL_GATE= \
+NL_OUT=$(cd "$REPO_ROOT" && env -u CI -u SOLEUR_TEST_JOBS_CAP -u SOLEUR_TEST_SUITE_MEM_MB SOLEUR_SUBAGENT= SOLEUR_ALLOW_FULL_GATE= \
         TEST_TIMING_LOG=/dev/null TEST_GROUP=all SOLEUR_TEST_JOBS=8 \
         timeout 60 bash "$sb_nolock" 2>&1) || true
 if grep -q 'serial fallback — reason=lock-not-held' <<<"$NL_OUT"; then
@@ -1282,7 +1289,7 @@ s = s.replace(a, 'true "test-all"  # sandbox: lock neutered', 1)
 s = re.sub(r'^tc_preamble\b.*$', 'true  # sandbox: preamble neutered', s, count=1, flags=re.M)
 open(path, 'w').write(s)
 PY
-SL_OUT=$(cd "$REPO_ROOT" && env -u CI SOLEUR_SUBAGENT= SOLEUR_ALLOW_FULL_GATE= \
+SL_OUT=$(cd "$REPO_ROOT" && env -u CI -u SOLEUR_TEST_JOBS_CAP -u SOLEUR_TEST_SUITE_MEM_MB SOLEUR_SUBAGENT= SOLEUR_ALLOW_FULL_GATE= \
         TEST_TIMING_LOG=/dev/null TEST_GROUP=all SOLEUR_TEST_JOBS=8 \
         timeout 60 bash "$sb_stale" 2>&1) || true
 if grep -q 'serial fallback — reason=lane-table-unavailable' <<<"$SL_OUT" && ! grep -q '\[parallel\] mode engaged' <<<"$SL_OUT"; then
@@ -1294,7 +1301,7 @@ fi
 # jobs validation: malformed values exit 2. The `|| RC=$?` shape is required —
 # a bare `VAR=$(cmd)` under `set -e` aborts on the non-zero before $? is read.
 JB_RC=0
-JB_OUT=$(cd "$REPO_ROOT" && env -u CI SOLEUR_SUBAGENT= SOLEUR_ALLOW_FULL_GATE= \
+JB_OUT=$(cd "$REPO_ROOT" && env -u CI -u SOLEUR_TEST_JOBS_CAP -u SOLEUR_TEST_SUITE_MEM_MB SOLEUR_SUBAGENT= SOLEUR_ALLOW_FULL_GATE= \
         TEST_TIMING_LOG=/dev/null TEST_GROUP=all SOLEUR_TEST_JOBS=banana \
         timeout 60 bash "$sb_nolock" 2>&1) || JB_RC=$?
 if [[ "$JB_RC" == "2" ]]; then
@@ -1303,7 +1310,7 @@ else
   fail "A6 — SOLEUR_TEST_JOBS=banana exited $JB_RC, expected 2"; dump "$JB_OUT"
 fi
 JB2_RC=0
-JB2_OUT=$(cd "$REPO_ROOT" && env -u CI SOLEUR_SUBAGENT= SOLEUR_ALLOW_FULL_GATE= \
+JB2_OUT=$(cd "$REPO_ROOT" && env -u CI -u SOLEUR_TEST_JOBS_CAP -u SOLEUR_TEST_SUITE_MEM_MB SOLEUR_SUBAGENT= SOLEUR_ALLOW_FULL_GATE= \
         TEST_TIMING_LOG=/dev/null TEST_GROUP=all SOLEUR_TEST_JOBS=bogus \
         timeout 60 bash scripts/test-all.sh --enumerate 2>&1) || JB2_RC=$?
 if [[ "${JB2_RC:-0}" == "2" ]]; then
@@ -1326,7 +1333,7 @@ run_arm_split() {  # <arm> [jobs-env]
   rm -f "$outf" "$errf" "$FIXTURES/${arm}.r1" "$FIXTURES/${arm}.r2"
   build_sandbox "$sb" "$arm" >/dev/null || { fail "split sandbox build failed: $arm"; return 1; }
   (
-    cd "$REPO_ROOT" && env -u CI -u SOLEUR_PJ_FIFO SOLEUR_SUBAGENT= SOLEUR_ALLOW_FULL_GATE= \
+    cd "$REPO_ROOT" && env -u CI -u SOLEUR_PJ_FIFO -u SOLEUR_TEST_JOBS_CAP -u SOLEUR_TEST_SUITE_MEM_MB SOLEUR_SUBAGENT= SOLEUR_ALLOW_FULL_GATE= \
       TEST_TIMING_LOG=/dev/null TEST_GROUP=all \
       ${jobs:+SOLEUR_TEST_JOBS="$jobs"} \
       python3 -c 'import os, signal, sys; signal.signal(signal.SIGINT, signal.SIG_DFL); os.execvp(sys.argv[1], sys.argv[1:])' \
