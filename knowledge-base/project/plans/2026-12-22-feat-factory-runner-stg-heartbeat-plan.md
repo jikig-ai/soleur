@@ -18,6 +18,33 @@ requires_cpo_signoff: false
 
 Spec lacks valid lane: — defaulted to cross-domain (TR2 fail-closed).
 
+## Enhancement Summary
+
+**Deepened on:** 2026-12-22
+**Sections enhanced:** 5 (Phase 1, Phase 2, Research Insights, Guard 1, Distinctness / drift safeguards)
+**Research agents used:** soleur:engineering:infra:terraform-architect; general-purpose verify-the-negative
+and stale-symbol sweep (standard tier); general-purpose shell-guard implementation pass (scratch-copy
+measurements). Halt gates 4.6, 4.7, 4.8, 4.10, 4.11 and 4.12 pass; 4.5, 4.55, 4.9 and 4.13 do not fire.
+
+### Key Improvements
+
+1. The resource block was validated against a scratch root pinned to provider 0.20.17 (side-by-side with
+   `git_data_host_prd`: every attribute and type matches), and `ignore_changes = [paused]` was confirmed
+   to keep an API arm across later plans.
+2. The decommission note now carries the measured removal sequence: a bare `-target` on a removed
+   address plans the destroy; without it Terraform plans "No changes" and strands the heartbeat; the
+   destroy guard needs `[ack-destroy]`, so the removal PR ships alone.
+3. Guard 1 has a copy-ready, measured shell sketch (suite idiom, no vacuous GREEN, verdict strings),
+   `RS_MIN_CASES` 262 → 264, and the script-side mutation rows were measured RED on scratch copies (the
+   preflight literal is pinned at ~417/~423, not ~426).
+
+### New Considerations Discovered
+
+- A heartbeat deleted outside Terraform is re-created paused with a new ping URL; the Doppler copy goes
+  stale and the arm is lost. Recovery is re-running the A1 URL copy, then `--arm-one`.
+- `REARM_FORM`'s `name=` success-line literal is unpinned (residual, recorded in Guard 1).
+- `test-all.sh --print-selection` ran past a 300 s cap locally under load; give it room in Phase 4 step 8.
+
 ## Overview
 
 Part 1 of #14504. Declare the factory runner's Better Stack heartbeat as a Terraform resource in the
@@ -58,7 +85,7 @@ It is NOT on the per-merge arm list (`arm-heartbeats.sh --arm`). It is armed onl
 | Claim (issue / brief) | Reality | Plan response |
 |---|---|---|
 | "the same shape as `git_data_prd`" | `git_data_prd` is on the per-merge arm list (`arm-heartbeats.sh` line 947) and has a Terraform `doppler_secret`. This heartbeat must have neither. The born-paused, owner-armed sibling is `git_data_host_prd` (`git-data.tf`, ~line 657). | Copy the attribute set and `lifecycle` (identical in both); do not copy the per-merge arm line or a `doppler_secret`. |
-| "armed with `--arm-one ... --id <id>` (runbook §3.3)" | The arming block is in runbook §3.4 (A3, ~line 669); §3.3 is A2. `runner-apply.sh`'s `REARM_FORM` (line 315) omits `--id`, which `--arm-one` accepts as optional. | No change to either command; cite §3.4. `--arm-one`'s ceiling check passes: 60 + 180 - 40 = 200 >= 150. |
+| "armed with `--arm-one ... --id <id>` (runbook §3.3)" | The arming block is in runbook §3.4 (A3, the `--arm-one` command at ~line 679); §3.3 is A2. `runner-apply.sh`'s `REARM_FORM` (line 315) omits `--id`, which `--arm-one` accepts as optional. | No change to either command; cite §3.4. `--arm-one`'s ceiling check passes: 60 + 180 - 40 = 200 >= 150. |
 | "Add its row to heartbeat-manifest.ts" (implies a fed `timer` row) | A `timer` row fails `evidenceShapeOk` today. `bootstrap.sh` line 183 only enables the timer for later boots; the first-boot start is the `ExecStart=` line of `apps/factory-runner/host/factory-runner-start.service` (line 15), queued by `bootstrap.sh` line 188, and a `.service` file is outside every evidence arm. `dedicated-host-boot` fails the replace-route check (no `apply_target` for a foreign-root host). | CTO R1: `external-probe`. CTO R2 (final): `feeder: none` + `tracking_issue: 14504`; the A3 flip PR picks the evidence line against the measured host. |
 | "verify existing tests that pin heartbeat resources (e.g. a parity test)" | Two parity suites apply: `heartbeat-reprovision-parity.test.ts` (manifest = discovered set, paused parity, exempt_reason, `none`-row inverse probes) and `terraform-target-parity.test.ts` (every managed resource has a `-target`). `c4-count-parity.test.sh` counts Sentry heartbeat workflows, not Better Stack heartbeats. | Both parity suites are satisfied unedited, by the `.tf`, the `-target` line and the row they anchor on. |
 
@@ -100,10 +127,10 @@ It is NOT on the per-merge arm list (`arm-heartbeats.sh --arm`). It is armed onl
 - New `Arming` value / widened `replace_target` → R1 rejected for one case (no protection that
   `runner-scripts.test.sh` does not already give the runner's replace route).
 - Fed `timer` row + `arming_pending` + a third evidence arm in the parity suite + an ADR-117
-  amendment (the advisor-consult P6, "a forgotten re-arm is flagged") → cut at plan review (CTO R2
+  amendment (the advisor-consult property "a forgotten re-arm is flagged", not carried into P1-P5) → cut at plan review (CTO R2
   final): the only candidate evidence line on `bootstrap.sh` is not the line that starts the feeder
   on first boot (H1), the host boots a `runner_commit_sha` copy that is still unset (H2), and before
-  A3 `arming_pending` suppresses `fed-but-paused` anyway. The A3 flip PR owns P6.
+  A3 `arming_pending` suppresses `fed-but-paused` anyway. The A3 flip PR owns that property.
 - Period/grace literal pins and an `ARM_ONE_DEADLINE` bound check → AC1 and `arm-heartbeats.sh`'s
   own fail-closed refusal (lines 820-821) already cover them → cut. One-block check → `terraform
   validate` rejects a duplicate address → cut.
@@ -123,8 +150,8 @@ per-merge apply loudly (the plan step's own `::error::`), never silently.
   ~9913 pins the per-merge `arm_one` deadline array `[200, 440, 200, 440, 200, 300, 300, 30]`.
 - `plugins/soleur/test/heartbeat-reprovision-parity.test.ts`: discovered == manifest (533-547),
   paused parity, exempt_reason for non-boot rows (516-523), inverse probes for `none` rows
-  (`checkFeeders`: no templatefile bake, no Doppler deref).
-- `plugins/soleur/lib/heartbeat-manifest.ts` 459-465: `host_kernel_web_1`, the `none` +
+  (`checkFeeders` inverse probes for `none` rows: a templatefile-bake probe always, a Doppler-deref probe only when `url_secret` is non-null, so only the bake probe runs here).
+- `plugins/soleur/lib/heartbeat-manifest.ts` 458-469: `host_kernel_web_1`, the `none` +
   `external-probe` + `tracking_issue` precedent.
 - `plugins/soleur/lib/heartbeat-live-reconcile.ts` 1037-1048: `absent-live` for any kind;
   `fed-but-paused` only for timer/cron rows.
@@ -134,8 +161,8 @@ per-merge apply loudly (the plan step's own `::error::`), never silently.
   (URL must match `^https://uptime\.betterstack\.com/api/v1/heartbeat/[A-Za-z0-9]{8,128}$`), line 86
   (`curl --proto '=https' --tlsv1.3`).
 - `apps/factory-orchestrator/infra/scripts/runner-scripts.test.sh`: `check` helper line 28; heartbeat
-  fixtures keyed on `soleur-factory-runner-stg` (~404, ~426 preflight FAIL, ~443 `REARM_FORM`,
-  ~525-533); case floor `RS_MIN_CASES=262` near the end ("Raise with every added row").
+  fixtures keyed on `soleur-factory-runner-stg` (~404/~412-420 preflight pass cases, ~426 preflight
+  FAIL, ~443 `REARM_FORM`, ~525-533); case floor `RS_MIN_CASES=262` near the end ("Raise with every added row").
 - Baseline durations measured on this branch before any edit (2026-12-22, local, three review agents
   running in parallel): `terraform-target-parity.test.ts` 155 s, 625 pass / 2 fail, both failures
   bun's 5000 ms per-test timeout (B10, M15d) under load on an unchanged tree;
@@ -202,10 +229,44 @@ credentials or state only.
      `soleur-factory-runner-stg`; the file must exist and be non-empty (no vacuous GREEN).
    - Raise `RS_MIN_CASES` by exactly the number of rows added (run the suite before and after,
      record both counts).
+
+   **Deepen insight (measured on scratch copies, 2026-12-22).** The suite runs `set -uo pipefail`
+   (no `-e`, line 17); `check` `eval`s its second argument, so read values as `\"\$v\"` inside it,
+   never baked in as `'$v'` (an `arm_one` line contains `'`). Baseline `Summary: 262 passed` (measured); with the
+   two rows below, 264, so `RS_MIN_CASES` goes 262 → 264. Reuse the quote-aware `strip_comments` and
+   brace-depth `hcl_block` of `apps/web-platform/infra/seo-redirect-monitors.test.sh` (~80-117),
+   double-quote only, header pinned to this one resource, exit 3 unless exactly one header matches.
+   Each check computes a verdict string (`ok` or the first reason) so a RED row names its cause:
+
+   ```bash
+   RS_ROOT="$(cd "$INFRA_DIR/../../.." && pwd)"
+   HB_TF="$RS_ROOT/apps/web-platform/infra/factory-runner-heartbeat.tf"
+   HB_ARM="$RS_ROOT/apps/web-platform/infra/arm-heartbeats.sh"
+   hb_count() { local n; n="$(grep -cE -- "$1" <<<"$2" || :)"; [[ "$n" =~ ^[0-9]+$ ]] && printf '%s' "$n" || printf '%s' -1; }
+   hb_script_name() {  # NAME='x' or NAME="x", exactly one line, [a-z0-9-] only
+     local n; n="$(grep -c '^NAME=' "$1" 2>/dev/null || :)"
+     [[ "$n" =~ ^[0-9]+$ ]] && [ "$n" -eq 1 ] || return 0
+     sed -nE "s/^NAME=(['\"])([a-z0-9][a-z0-9-]*)\\1[[:space:]]*\$/\\2/p" "$1"
+   }
+   # hb_tf_verdict: [ -s file ] || tf-missing-or-empty; block via hb_block or not-exactly-one-resource-block;
+   #   name attribute exactly once; plain "[a-z0-9-]" literal (local.x / "${...}" -> name-not-a-plain-literal);
+   #   equals hb_script_name; paused = true exactly once; ignore_changes = [paused] exactly once; else ok.
+   # hb_arm_verdict: [ -s file ] || arm-script-missing-or-empty; positive control: >= 1 arm_one line seen
+   #   (a scan blind to the list would pass anything); no non-comment line matches factory[-_.]?runner[-_.]?stg.
+   hb_v="$(hb_tf_verdict "$HB_TF" "$SCRIPT_DIR/create-betterstack-source.sh")"
+   check "heartbeat: tf name equals create-betterstack-source.sh NAME=, born paused, paused ignored [$hb_v]" "[ \"\$hb_v\" = ok ]"
+   hb_a="$(hb_arm_verdict "$HB_ARM")"
+   check "heartbeat: soleur-factory-runner-stg is never on the per-merge arm list [$hb_a]" "[ \"\$hb_a\" = ok ]"
+   ```
+
+   The Guard 1 / Guard 2 mutation rows are driven once by hand and recorded, not added as permanent
+   suite rows (CTO Guard 1 ruling: one new check). With the `.tf` absent the name row reads
+   `tf-missing-or-empty` (RED) and the arm row `ok`; with the Phase 2 HCL both are `ok`.
 2. Run `bash apps/factory-orchestrator/infra/scripts/runner-scripts.test.sh`: the name row is RED (file
    absent), the arm-list row GREEN.
 3. Drive Guard 1 mutations 2, 3 and 4 (script-side literals) once against the existing fixtures. Each
-   is expected RED through the fixtures at ~404, ~426, ~443 and ~525-533. If one stays GREEN, add
+   was measured RED on scratch copies during deepen (row 2: 17 existing rows; row 3: ~417 and ~423;
+   row 4: ~443), so no extra literal is expected; re-confirm once and record in mutation-results.md. If one stays GREEN, add
    exactly that literal to the new name check and record why.
 
 ### Phase 2 — The resource (GREEN)
@@ -215,9 +276,15 @@ credentials or state only.
    `apps/factory-orchestrator/infra`; the URL reaches Doppler `soleur-factory-runner/stg` only via
    `create-betterstack-source.sh` at A1, so no `doppler_secret` here; born paused, NOT on the
    per-merge arm list, armed only by `arm-heartbeats.sh --arm-one` after A3 per runbook §3.4;
-   `runner-apply.sh` pauses it before any host remove/replace; removal: delete the resource and its
-   manifest row, keep the `-target` line for one apply so the destroy runs, then remove the `-target`
-   (runbook §7.3). Then the resource:
+   `runner-apply.sh` pauses it before any host remove/replace; removal (runbook §7.3 step 4): in a PR
+   carrying no other destructive change, delete the resource block, its manifest row and the
+   runner-scripts name check, and KEEP the `-target` line — a bare target on an address with no
+   configuration plans its destroy (precedent: `doppler_secret.zot_heartbeat_url_prd`,
+   `terraform-target-parity.test.ts` ~7578), while without it Terraform plans "No changes" and leaves
+   the heartbeat in state; the destroy guard counts it in `resource_deletes`, so the merge commit
+   needs a line containing exactly `[ack-destroy]` (which acks every delete in that plan, hence the
+   isolated PR); drop the `-target` only after that apply logs
+   `betteruptime_heartbeat.factory_runner_stg: Destruction complete`. Then the resource:
 
    ```hcl
    resource "betteruptime_heartbeat" "factory_runner_stg" {
@@ -229,6 +296,7 @@ credentials or state only.
      email      = true
      push       = false
      team_wait  = 0
+     # Literal name of the only team in this Better Stack workplace (case-sensitive provider lookup).
      team_name  = "Your team"
      policy_id  = var.betterstack_paid_tier ? betteruptime_policy.inngest[0].id : null
      paused     = true
@@ -240,8 +308,17 @@ credentials or state only.
    }
    ```
 
-   `policy_id` is byte-identical to `git_data_host_prd` (`git-data.tf`) and `bastion`; `null` on the
-   free tier (CTO, advisor point 3).
+   `policy_id` is byte-identical to `git_data_host_prd` (`git-data.tf`) and `bastion`
+   (`uptime-alerts.tf` ~921); `null` on the free tier (CTO, advisor point 3). The block above is the
+   intended content; run `terraform fmt` on the real file, since the `team_name` comment splits the
+   alignment group exactly as in `git-data.tf`.
+
+   **Deepen insight (terraform-architect, 2026-12-22).** Validated against a scratch root pinned to
+   provider 0.20.17: every attribute exists with the sibling's type (`policy_id` is a string, so no
+   `tonumber()`, which only the logs-alert policies need); unset optional+computed attributes
+   (`critical_alert`, `heartbeat_group_id`, `maintenance_*`) produce no recurring diff; after an
+   API arm, `ignore_changes = [paused]` keeps the refreshed `false` in every later plan, including
+   one that updates another attribute.
 
 5. Add `-target=betteruptime_heartbeat.factory_runner_stg \` to the bridge-less plan step, directly
    after `-target=doppler_secret.git_data_host_heartbeat_url_prd \` (keep the backslash continuation).
@@ -278,8 +355,9 @@ credentials or state only.
    not contain "Not dedicated-host-boot".
 
    `url_secret: null` is accurate at merge: the Doppler secret is written at A1 by
-   `create-betterstack-source.sh`, and `heartbeat.sh` parses the URL rather than dereferencing a
-   secret by name, so a non-null value would never match the real feeder.
+   `create-betterstack-source.sh`, and `heartbeat.sh` reads the key `BETTERSTACK_HEARTBEAT_URL=` from
+   the on-host secrets file (line 76) without ever expanding `$BETTERSTACK_HEARTBEAT_URL`, so the
+   `url_secret` deref probe (`heartbeat-manifest.ts:103`) would never match the real feeder.
 
 ### Phase 4 — Verification (credential-free, no state)
 
@@ -345,6 +423,11 @@ credentials or state only.
 
 - `lifecycle { ignore_changes = [paused] }`: the attended A3 arm (and `runner-apply.sh`'s pauses) are
   never reverted by a later apply; source `paused = true` is a lower bound only (ADR-117).
+  `ignore_changes` covers updates only: if the heartbeat is deleted outside Terraform, the next
+  per-merge apply re-creates it paused with a NEW ping URL, so the arm is lost and the URL copied into
+  `soleur-factory-runner/stg` at A1 goes stale. Recovery: re-run the A1 URL copy
+  (`create-betterstack-source.sh`), then `--arm-one`. Before the A3 flip the reconcile is silent on it
+  (`none` row); the A3 `--arm-one` measurement (no beat lands) is the detector.
 - Not on the per-merge arm list (guarded by the new runner-scripts check and, for column-0
   single-quoted spellings, by the deadline-array pin in `terraform-target-parity.test.ts`).
 - The ping URL (a capability secret) lands in `terraform.tfstate` on the encrypted R2 backend, as for
@@ -421,18 +504,21 @@ look up, and is born paused with `paused` ignored by later applies.
 `betteruptime_heartbeat.factory_runner_stg` block, `NAME=` in `create-betterstack-source.sh`, the
 `select(.attributes.name == "...")` literal in `runner-apply.sh`'s preflight, and the
 `--arm-one <name>` argument inside `runner-apply.sh`'s `REARM_FORM`. The three script-side literals
-are already pinned by the existing fixtures keyed on `soleur-factory-runner-stg` (~404, ~426, ~443,
-~525-533); the new check ties the one unpinned literal, the `.tf` name, to `NAME=`. Residual: the
-runbook §3.4 copy of the `--status` / `--arm-one` commands is documentation, not pinned.
+are already pinned by the existing fixtures keyed on `soleur-factory-runner-stg` (~404/~412-420,
+~443, ~525-533); the new check ties the one unpinned literal, the `.tf` name, to `NAME=`. `runner-decommission-offtf.sh:51` `NAME=` names the log source and
+its heartbeat pause delegates to `create-betterstack-source.sh --pause`, so it is not a fifth lookup.
+Residuals: the runbook §3.4 copy of the `--status` / `--arm-one` commands is documentation, not
+pinned; the `name=soleur-factory-runner-stg` inside `REARM_FORM`'s success line is unpinned (row
+~443 matches only `arm-one-result .*outcome=armed`).
 
 **Mutation matrix:**
 
 | # | Mutation | Expected |
 |---|---|---|
 | 1 | Change the `.tf` `name` to `soleur-factory-runner-stg2` | RED (new check) |
-| 2 | Change `create-betterstack-source.sh` `NAME=` to a different value | RED (new check and existing fixtures) |
-| 3 | Change only the `runner-apply.sh` preflight `select(... == "...")` literal | RED (existing fixture ~426) |
-| 4 | Change only the `--arm-one` name inside `REARM_FORM` | RED (existing fixture ~443) |
+| 2 | Change `create-betterstack-source.sh` `NAME=` to a different value | RED (new check; measured: 17 existing rows) |
+| 3 | Change only the `runner-apply.sh` preflight `select(... == "...")` literal | RED (measured: existing rows ~417 and ~423; the ~426 FAIL-message row stays GREEN) |
+| 4 | Change only the `--arm-one` name inside `REARM_FORM` | RED (measured: existing row ~443 only) |
 | 5 | Delete the resource block, or replace the literal with `name = local.x` (own dispatch) | RED, never "equal empty strings" |
 | 6 | Drop `ignore_changes = [paused]`, or set `paused = false` | RED |
 

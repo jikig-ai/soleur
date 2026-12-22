@@ -14,11 +14,13 @@ holds stand.
   `ignore_changes = [paused]`; empty or non-literal extraction is RED.
 - [ ] 1.2 Add `heartbeat: never on the per-merge arm list`: comment-stripped `arm-heartbeats.sh` has no
   `factory_runner_stg` / `soleur-factory-runner-stg` line; missing or empty file is RED.
-- [ ] 1.3 Raise `RS_MIN_CASES` by the measured number of added rows (record before/after counts).
+- [ ] 1.3 Raise `RS_MIN_CASES` 262 → 264 (baseline measured `262 passed`; two rows → 264; re-measure
+  and record before/after). Reuse `seo-redirect-monitors.test.sh` ~80-117 `strip_comments`/`hcl_block`
+  (plan Phase 1 deepen sketch); suite is `set -uo pipefail`, `check` `eval`s its 2nd arg.
 - [ ] 1.4 Run `bash apps/factory-orchestrator/infra/scripts/runner-scripts.test.sh`: name row RED (file
   absent), arm-list row GREEN.
-- [ ] 1.5 Drive Guard 1 mutations 2-4 once against the existing fixtures (~404, ~426, ~443, ~525-533);
-  add a literal to 1.1 only for a mutation that stays GREEN.
+- [ ] 1.5 Drive Guard 1 mutations 2-4 once against the existing fixtures (~417, ~423, ~443, ~525-533);
+  deepen measured all three RED (17 rows / ~417+~423 / ~443); re-confirm and record.
 
 ## Phase 2 — Resource (GREEN)
 
