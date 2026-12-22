@@ -16,7 +16,7 @@
 # Credential: DOPPLER_TOKEN_TF (soleur-infra-privileged/prd), read only from this process's environment and
 # handed to curl through a process-substitution config (`-K <(...)`, lib/runner-http.sh), never on argv; a request
 # body rides curl's stdin. Invocation:
-#   doppler run -p soleur-infra-privileged -c prd -- apps/factory-orchestrator/infra/scripts/mint-runner-read-token.sh --count
+#   doppler run --no-fallback -p soleur-infra-privileged -c prd -- apps/factory-orchestrator/infra/scripts/mint-runner-read-token.sh --count
 #
 # CLOSED ENVIRONMENT (the plugins/soleur/scripts/cloudflare-readonly.sh block): after the xtrace refusal the
 # script re-execs itself once under `/usr/bin/env -u <name>...` so only the allowlist below stays readable.
@@ -27,7 +27,8 @@
 # /v3/configs/config/tokens?project&config lists tokens[].slug; DELETE /v3/configs/config/tokens/token
 # {project, config, slug} revokes one.
 #
-# Exit: 0 ok | 10 no credential | 11 401/403 | 14 api or response error | 64 usage | 78 xtrace with a credential.
+# Exit: 0 ok | 10 no credential | 11 401/403 | 14 api or response error |
+#       64 usage or a refused environment or input | 78 xtrace with a credential.
 set -uo pipefail
 
 case "$-" in
@@ -79,10 +80,10 @@ MODE=""
 ARG=""
 case "${1:-}" in
   mint)
-    [ "$#" -eq 3 ] && [ "$2" = --fd ] && [[ "$3" =~ ^[3-9]$ ]] || usage
+    { [ "$#" -eq 3 ] && [ "$2" = --fd ] && [[ "$3" =~ ^[3-9]$ ]]; } || usage
     MODE=mint ARG="$3" ;;
   --revoke-slug | --revoke-others)
-    [ "$#" -eq 2 ] && [[ "$2" =~ $SLUG_RE ]] || usage
+    { [ "$#" -eq 2 ] && [[ "$2" =~ $SLUG_RE ]]; } || usage
     MODE="${1#--}" ARG="$2" ;;
   --count | --revoke-all)
     [ "$#" -eq 1 ] || usage
@@ -90,19 +91,17 @@ case "${1:-}" in
   *) usage ;;
 esac
 
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+# shellcheck source=SCRIPTDIR/lib/runner-http.sh
+. "$SCRIPT_DIR/lib/runner-http.sh" || { printf 'mint-runner-read-token: refused: the credential HTTP helper lib/runner-http.sh could not be loaded\n' >&2; exit 2; }
 [ -n "${DOPPLER_TOKEN_TF:-}" ] || die 10 'no-credential (DOPPLER_TOKEN_TF)'
-# The infra-credentials loader's withheld DOPPLER_TOKEN_TF stand-in (#13626) has the dp.pt. shape on purpose:
-# refused by name, before any use, instead of dying on an opaque Doppler 401.
-[ "$DOPPLER_TOKEN_TF" != 'dp.pt.tierAplaceholderNotARealToken0000000000' ] \
+[ "$DOPPLER_TOKEN_TF" != "$DTF_STANDIN" ] \
   || die 10 "refused: DOPPLER_TOKEN_TF is the infra-credentials loader's withheld stand-in (export the real token)"
 [[ "$DOPPLER_TOKEN_TF" =~ $TOKEN_RE ]] || die 64 'refused: DOPPLER_TOKEN_TF shape'
 
 # api <method> <url> [<json body>]: the response body then a final status line, in memory only, through the one
 # pinned request helper (lib/runner-http.sh: DOPPLER_TOKEN_TF goes only to api.doppler.com/v3, curl flag pins,
 # xtrace refusal). The credential rides a process-substitution curl config, the body curl's stdin.
-SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-# shellcheck source=SCRIPTDIR/lib/runner-http.sh
-. "$SCRIPT_DIR/lib/runner-http.sh" || { printf 'mint-runner-read-token: refused: the credential HTTP helper lib/runner-http.sh could not be loaded\n' >&2; exit 2; }
 api() {
   if [ -n "${3:-}" ]; then
     printf '%s' "$3" | http DOPPLER_TOKEN_TF "$1" "$2" -
@@ -176,13 +175,13 @@ case "$MODE" in
     slugs="$(list_slugs)" || exit $?
     grep -Fqx -- "$ARG" <<<"$slugs" || die 14 "refused: slug $ARG is not on the config; nothing revoked"
     while IFS= read -r s; do
-      [ -n "$s" ] && [ "$s" != "$ARG" ] || continue
+      { [ -n "$s" ] && [ "$s" != "$ARG" ]; } || continue
       [[ "$s" =~ $SLUG_RE ]] || die 14 'bad-response (slug shape)'
       revoke "$s"
       printf 'mint-runner-read-token: revoked slug=%s\n' "$s" >&2
     done <<<"$slugs"
     left="$(list_slugs)" || exit $?
-    [ "$(printf '%s' "$left" | grep -c .)" -eq 1 ] && [ "$left" = "$ARG" ] || die 14 'after revoke: the config does not hold exactly the kept token'
+    { [ "$(printf '%s' "$left" | grep -c .)" -eq 1 ] && [ "$left" = "$ARG" ]; } || die 14 'after revoke: the config does not hold exactly the kept token'
     printf 'mint-runner-read-token: exactly one token remains (slug=%s)\n' "$ARG" >&2
     ;;
 esac

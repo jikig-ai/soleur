@@ -14,7 +14,8 @@
 #   doppler run -p soleur -c dev_factory_staging -- apps/factory-orchestrator/infra/scripts/runner-access-jwt-probe.sh
 #
 # CLOSED ENVIRONMENT as plugins/soleur/scripts/cloudflare-readonly.sh.
-# Exit: 0 both expectations met | 1 an expectation failed | 10 missing credential | 64 usage | 78 xtrace.
+# Exit: 0 both expectations met | 1 an expectation failed | 10 missing credential | 64 usage or a refused
+#       environment or input | 78 xtrace.
 set -uo pipefail
 
 case "$-" in

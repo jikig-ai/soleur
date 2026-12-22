@@ -25,7 +25,7 @@
 # alerts, once create-betterstack-source.sh has printed it. Until then the probe exits 3.
 #
 # Exit: 0 rows found | 2 no rows | 3 unknown table (constant unset or the table does not exist) |
-#       10 missing credentials | 1 query error | 64 usage or a query host other than the pinned one |
+#       10 missing credentials | 1 query error | 64 usage or a refused environment or input (such as a query host other than the pinned one) |
 #       78 xtrace with a credential.
 set -uo pipefail
 
@@ -71,7 +71,7 @@ while [ "$#" -gt 0 ]; do
           exit 64 ;;
       esac
       SELECTORS+=("$2"); shift 2 ;;
-    --since) [ "$#" -ge 2 ] && [ -n "$2" ] || usage; SINCE="$2"; shift 2 ;;
+    --since) { [ "$#" -ge 2 ] && [ -n "$2" ]; } || usage; SINCE="$2"; shift 2 ;;
     *) usage ;;
   esac
 done

@@ -6267,7 +6267,7 @@ AFFECTED_APPS_FACTORY_RUNNER_HOST_HOST_TEST_SH_PATHS=(
 # files and runner-cloud-init.yml as data.
 AFFECTED_APPS_FACTORY_ORCHESTRATOR_INFRA_SCRIPTS_RUNNER_SCRIPTS_TEST_SH_PATHS=(
   "apps/factory-orchestrator/infra/"
-  "apps/web-platform/infra/factory-runner-heartbeat.tf"  # runner-scripts.test.sh reads it (F23 name check, #14504)
+  "glob:apps/web-platform/infra/*.tf"  # runner-scripts.test.sh reads every one (F23: the heartbeat name is declared once, #14504)
   "apps/web-platform/infra/arm-heartbeats.sh"  # runner-scripts.test.sh runs it (F23 arm check, #14504)
   "scripts/lib/test-affected-paths.sh"
 )
