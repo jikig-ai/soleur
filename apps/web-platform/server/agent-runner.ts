@@ -37,6 +37,7 @@ import {
 } from "./notifications";
 import * as Sentry from "@sentry/nextjs";
 import { sanitizeErrorForClient } from "./error-sanitizer";
+import { AgentSessionsPausedError } from "./agent-shim-enforcement";
 import { SDK_STALE_RESUME_SESSION_ID } from "./claude-error-signatures";
 import {
   ERR_ATTACHMENT_NOT_FOUND,
@@ -2978,6 +2979,24 @@ are the requirements to implement.`;
         "session binding gate: refused legacy session (installation not bound)",
       );
       sendToClient(userId, { type: "error", message: INSTALLATION_NOT_BOUND_SESSION_MESSAGE });
+      await releaseSlot(userId, conversationId);
+    } else if (err instanceof AgentSessionsPausedError) {
+      // The gate already sent its own tagged event (op shim-not-enforced); WARN without `err` is not a second one.
+      log.warn(
+        {
+          feature: "agent-runner",
+          op: "agent-sessions-paused-gate",
+          check: err.fault,
+          userIdHash: hashUserId(userId),
+          conversationId,
+          leaderId,
+        },
+        "agent sessions paused: refused session",
+      );
+      sendToClient(userId, { type: "error", message: sanitizeErrorForClient(err) });
+      await updateConversationStatusIfActive(userId, conversationId, "failed").catch((statusErr) => {
+        log.error({ err: statusErr, conversationId }, "Failed to mark conversation as failed");
+      });
       await releaseSlot(userId, conversationId);
     } else if (
       resumeSessionId &&

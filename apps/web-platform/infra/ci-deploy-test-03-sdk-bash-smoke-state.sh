@@ -101,6 +101,22 @@ assert_sdk_bash_smoke() {
   pg=$({ grep -n 'SANDBOX_CANARY_FAIL:' "$d/logger.txt" || true; } | head -n 1 | cut -d: -f1); dg=$({ grep -n 'SOLEUR_CANARY_SANDBOX_DIAG:' "$d/logger.txt" || true; } | head -n 1 | cut -d: -f1)
   sbs_check "SBS-2d" "the bounded DIAG bundle follows the page (every row carries trigger=sdk_smoke)" \
     "$([[ -n "$pg" && -n "$dg" && "$pg" -lt "$dg" && "$(grep -F 'SOLEUR_CANARY_SANDBOX_DIAG:' "$d/logger.txt" | grep -vc 'trigger=sdk_smoke' || true)" == 0 ]] && echo 0 || echo 1)" "page=$pg diag=$dg"
+  # SBS-2e/2f: Bash works but ran without the shim. The line is the probe's own (pinned to its output by
+  # test/sdk-bash-probe-parity.test.ts); it takes the same page and soak reset, and still does not block the deploy.
+  local d2s
+  d2s=$(mktemp -d)
+  run_sbs_deploy "export SDK_BASH_SMOKE_STATE_FILE=\"$d2s/sb.json\"" >/dev/null 2>&1 || true
+  sbs_check "SBS-2e/precondition" "the ledger holds one green before the bypass" \
+    "$([[ "$(sbs_jq "$d2s/sb.json" '.consecutive_pass')" == 1 ]] && echo 0 || echo 1)" "state: $(cat "$d2s/sb.json" 2>/dev/null)"
+  local bypass_line='SDK_BASH_RESULT {"verdict":"sdk_bash_smoke_failed","reason":"shim_bypassed userns_denied=0 proc_pid_count=7","coverage":"replay_only"}'
+  out=$(run_sbs_deploy "export SDK_BASH_SMOKE_STATE_FILE=\"$d2s/sb.json\"; export MOCK_SMOKE_OUT='$bypass_line'") && rc=0 || rc=$?
+  d=$(sbs_dir "$out")
+  sbs_check "SBS-2e" "a bypassed shim is recorded as sdk_bash_smoke_failed with both fields, resets the soak, and the deploy still swaps" \
+    "$([[ "$rc" -eq 0 && "$out" == *"$swap_msg"* && "$(sbs_jq "$d2s/sb.json" '[.verdict,.reason,.coverage,.consecutive_pass,.consecutive_infra_error]|@tsv')" == $'sdk_bash_smoke_failed\tshim_bypassed userns_denied=0 proc_pid_count=7\treplay_only\t0\t0' ]] && echo 0 || echo 1)" \
+    "rc=$rc state: $(cat "$d2s/sb.json" 2>/dev/null)"
+  sbs_check "SBS-2f" "a bypassed shim pages with exactly one row in the alert's shape" \
+    "$([[ "$(sbs_count "$d/logger.txt" 'SANDBOX_CANARY_FAIL:')" == 1 && "$(sbs_count "$d/logger.txt" 'SANDBOX_CANARY_FAIL: verdict=sandbox_broken reason=sdk_bash_smoke_failed: shim_bypassed userns_denied=0 proc_pid_count=7 sdk= (op=sandbox-canary;')" == 1 ]] && echo 0 || echo 1)" \
+    "$({ grep -F 'SANDBOX_CANARY_FAIL:' "$d/logger.txt" || true; } | head -c 400)"
   # SBS-3: a host-timeout (rc 124) is a Bash failure ONLY when the probe printed SDK_BASH_DISPATCHED (Bash was handed to the SDK);
   # before that it is a daemon stall or a wedged node start, which is smoke_infra_error and never pages (the #4941 class).
   out=$(run_sbs_deploy "export MOCK_SMOKE_RC=124; export MOCK_SMOKE_OUT='SDK_BASH_DISPATCHED'") && rc=0 || rc=$?

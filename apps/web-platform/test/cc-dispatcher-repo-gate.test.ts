@@ -122,6 +122,7 @@ import {
   __resetDispatcherForTests,
 } from "@/server/cc-dispatcher";
 import { RepoNotReadyError } from "@/server/repo-readiness";
+import { AgentSessionsPausedError } from "@/server/agent-shim-enforcement";
 import { InstallationNotBoundSessionError } from "@/server/workspace-binding-gate";
 import { INSTALLATION_NOT_BOUND_SESSION_MESSAGE } from "@/server/github/installation-errors";
 
@@ -296,6 +297,34 @@ describe("cc-dispatcher repo-readiness gate — dispatch catch (#5394)", () => {
     // onSessionIdPersisted(null) — a transient cloning block must not nuke a
     // resumable session.
     expect(onSessionIdPersisted).not.toHaveBeenCalledWith(null);
+  });
+
+  it("a paused-sessions refusal: its own copy, the saved session survives, no second report", async () => {
+    __setCcRunnerForTests(stubRunnerThrowing(new AgentSessionsPausedError("extra_dir")));
+    const onSessionIdPersisted = vi.fn();
+    const sendToClient = vi.fn().mockReturnValue(true);
+
+    await dispatchSoleurGo({
+      persona: "command_center",
+      userId: "u-paused",
+      conversationId: "conv-1",
+      userMessage: "hi",
+      currentRouting: { kind: "soleur_go_pending" },
+      sendToClient,
+      persistActiveWorkflow: vi.fn().mockResolvedValue(undefined),
+      sessionId: "sess-123",
+      onSessionIdPersisted,
+    });
+
+    expect(errorFrames(sendToClient)).toEqual([
+      {
+        type: "error",
+        message:
+          "Agent sessions are paused because of a problem on our side. Nothing ran, and your work is safe. Please try again later.",
+      },
+    ]);
+    expect(onSessionIdPersisted).not.toHaveBeenCalledWith(null);
+    expect(dispatchMirrorCalls()).toHaveLength(0);
   });
 
   it("negative control: a generic error DOES clear the session_id (proves survival is RepoNotReadyError-specific)", async () => {

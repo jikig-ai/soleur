@@ -505,6 +505,12 @@ const FD_ENUM_SCRIPT =
   "done; echo $n";
 
 /** The probes, in order; `classify` returns a verdict or null (ok). */
+/** The two commands that show, from INSIDE a sandbox, that the shim is in front of bwrap. Exported because the SDK Bash probe
+ *  (infra/lib/sdk-bash-probe.mjs) runs the same commands through the Agent SDK and judges them with the same classifiers. */
+export const PROC_MASK_ARGV = Object.freeze(["/bin/sh", "-c",
+  `[ -d /proc ] || exit 1; for d in /proc/[0-9]*; do [ -d "$d" ] && exit 1; done; exit 0`]);
+export const USERNS_DENY_ARGV = Object.freeze(["/usr/bin/unshare", "-U", "/usr/bin/true"]);
+
 const HARDENING_PROBES = [
   {
     // #10032 — mask check FIRST: the cheapest tripwire on the vendor tail
@@ -516,12 +522,11 @@ const HARDENING_PROBES = [
     // Glob+test only, no external binaries — safe under the masked /proc.
     // The `[ -d /proc ]` guard is anti-vacuity: a /proc-less namespace
     // would iterate the literal glob and pass without ever discriminating.
-    argv: ["/bin/sh", "-c",
-      `[ -d /proc ] || exit 1; for d in /proc/[0-9]*; do [ -d "$d" ] && exit 1; done; exit 0`],
+    argv: PROC_MASK_ARGV,
     classify: classifyProcMaskProbe,
   },
   {
-    argv: ["/usr/bin/unshare", "-U", "/usr/bin/true"],
+    argv: USERNS_DENY_ARGV,
     classify: classifyUsernsDenyProbe,
   },
   {
@@ -1441,6 +1446,10 @@ async function runOuterSmoke(appRoot) {
     mkdirSync(ws, { recursive: true });
     mkdirSync(home, { recursive: true });
     mkdirSync(plugin, { recursive: true });
+    // The admin settings directory is a strict bind and this environment has none. An empty one is enough: the smoke measures
+    // that the CLI launches inside the table, not which sandbox binary it would pick.
+    const adminSettingsDir = join(root, "claude-code");
+    mkdirSync(adminSettingsDir);
 
     let buildOuterWrapArgv;
     try {
@@ -1463,6 +1472,7 @@ async function runOuterSmoke(appRoot) {
         home,
         pluginPath: plugin,
         appRoot,
+        adminSettingsDir,
       });
     } catch {
       emitVerdict({

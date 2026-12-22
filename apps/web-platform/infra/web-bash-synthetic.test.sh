@@ -563,6 +563,13 @@ core_cases() {
   ok_if "nonce missing: one /fail ping, no ok ping, curl only through the seam" "[[ \"\$(pings_fail)\" -eq 1 && \"\$(pings_ok)\" -eq 0 && \"\$(curl_calls_n)\" -eq 0 ]]"
   ok_if "nonce missing: exit 3 (the unit shows failed)" "[[ '$EC' -eq 3 ]]"
 
+  # Bash works but ran without the shim: the probe's own result line (pinned to its output by test/sdk-bash-probe-parity.test.ts)
+  reset_case_env
+  MOCK_RESULT='{"verdict":"sdk_bash_smoke_failed","reason":"shim_bypassed userns_denied=0 proc_pid_count=7","coverage":"replay_only"}' run_case "$sut" "$lib"
+  ok_if "shim bypassed: verdict=fail, exit 3" "[[ \"\$(field verdict)\" == fail && '$EC' -eq 3 ]]"
+  ok_if "shim bypassed: one /fail ping, no ok ping" "[[ \"\$(pings_fail)\" -eq 1 && \"\$(pings_ok)\" -eq 0 ]]"
+  ok_if "shim bypassed: the journal line carries the reason with both fields" "[[ \"\$(detail_text)\" == 'shim_bypassed userns_denied=0 proc_pid_count=7' ]]"
+
   # a container swapped mid-run is a skip even when the probe says fail
   reset_case_env
   MOCK_ID2=ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff MOCK_RESULT='{"verdict":"sdk_bash_smoke_failed","reason":"x","coverage":"sdk_wrapper_shim_prodtuple"}' run_case "$sut" "$lib"
@@ -1013,7 +1020,7 @@ done
 ok_if "the pristine SUT/lib copies still equal the files under test (no mutation leaked into the tree)" "cmp -s '$SUT' '$PRISTINE_SUT' && cmp -s '$LIB' '$PRISTINE_LIB'"
 
 # Assertion floor (anti-vacuity): reported with printf + exit, never through the helpers it backstops.
-FLOOR=381
+FLOOR=384
 total=$((passes + fails))
 if [[ "$total" -lt "$FLOOR" ]]; then printf 'FAIL: only %s assertions ran (floor %s): the suite lost coverage\n' "$total" "$FLOOR"; exit 1; fi
 echo "=== $passes passed, $fails failed ($total assertions) ==="

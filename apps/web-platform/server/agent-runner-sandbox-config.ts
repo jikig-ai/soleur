@@ -8,7 +8,7 @@ import {
 } from "./workspace-resolver";
 import { AGENT_AUTH_ENV_VARS, deriveOpencodeCredentialEnvVars } from "./agent-auth-env-vars";
 import { OPENCODE_PRODUCTION_ROUTES } from "./opencode-route-config";
-import { basename, delimiter, dirname, isAbsolute, join, resolve } from "path";
+import { basename, dirname, isAbsolute, join, resolve } from "path";
 import { homedir } from "os";
 import * as Sentry from "@sentry/nextjs";
 
@@ -21,6 +21,12 @@ import {
   usesUnixDenyArtifact,
 } from "./agent-sandbox-seccomp";
 import { AGENT_SESSION_TMP_ROOT } from "./agent-session-tmp";
+import {
+  BWRAP_SHIM_PATH,
+  checkShimSettings,
+  reportShimNotEnforced,
+  type ShimSettingsFault,
+} from "./agent-shim-enforcement";
 import { createChildLogger } from "./logger";
 import { reportSilentFallback, warnSilentFallback } from "./observability";
 
@@ -96,8 +102,9 @@ const OPENCODE_CREDENTIAL_ENV_VARS: readonly string[] = Object.freeze(
 //
 // #8752 — the two hardening layers this config cannot express through the SDK
 // (the vendored builder owns the whole bwrap argv, transported on `--args
-// <fd>`) live OUTSIDE this object, at the spawn layer: the PATH shim
-// `infra/bwrap-shim/bwrap` (installed at /usr/local/bin/bwrap) closes
+// <fd>`) live OUTSIDE this object, at the spawn layer: the shim
+// `infra/bwrap-shim/bwrap` (installed at /usr/local/bin/bwrap, selected by
+// the admin settings file: agent-shim-enforcement.ts) closes
 // inherited fds not referenced by the argv and injects the shared
 // nested-userns filter via --add-seccomp-fd before exec'ing the real
 // /usr/bin/bwrap. `probeAgentSandboxHardening` below is the boot-time
@@ -845,28 +852,15 @@ export function buildAgentSandboxConfig(
 
 /** Default path of the committed nested-userns filter artifact inside the
  *  runner image (Dockerfile COPY) — the same default the C4 close-fds prelude
- *  and the bwrap PATH shim resolve via `SOLEUR_BWRAP_SECCOMP_BPF`. */
+ *  and the bwrap shim resolve via `SOLEUR_BWRAP_SECCOMP_BPF`. */
 const BWRAP_SECCOMP_BPF_DEFAULT = SECCOMP_BASE_ARTIFACT;
 
-/** PATH resolution for `name`; returns the first executable hit or null. */
-function resolveOnPath(name: string, env: Record<string, string | undefined>): string | null {
-  for (const dir of (env.PATH ?? "").split(delimiter)) {
-    if (!dir) continue;
-    const p = join(dir, name);
-    try {
-      accessSync(p, constants.X_OK);
-      return p;
-    } catch {
-      // not here / not executable — keep looking
-    }
-  }
-  return null;
-}
-
 export interface AgentSandboxHardeningProbe {
-  /** Resolved PATH location of `bwrap` (null when absent). */
-  bwrapPath: string | null;
-  /** The resolved binary carries the shim's `bwrap-shim:` marker. */
+  /** The admin settings file makes the CLI start the shim. `buildAgentQueryOptions` refuses production sessions on this property. */
+  shimEnforced: boolean;
+  /** Which property of that file does not hold (null when `shimEnforced`). */
+  shimFault: ShimSettingsFault | null;
+  /** The file at the selected path is executable and carries the shim's `bwrap-shim:` marker. */
   shim: boolean;
   bpfPath: string;
   bpfBytes: number;
@@ -882,22 +876,24 @@ export interface AgentSandboxHardeningProbe {
 
 /**
  * Measure — never throw — whether the agent-sandbox hardening pair is live in
- * this image: PATH-resolved `bwrap` is our shim (closes inherited fds +
+ * this image: the CLI is made to start our shim (closes inherited fds +
  * injects the filter) and the committed seccomp artifact is present and
- * `sock_filter`-shaped. Shim identity is a CONTENT marker (`bwrap-shim:`), not
- * the path — a PATH-order or binary-swap drift cannot satisfy it.
+ * `sock_filter`-shaped. PATH says nothing here: the CLI ignores it from 2.1.346
+ * on. Shim identity is a CONTENT marker (`bwrap-shim:`), not the path, so a
+ * binary swap cannot satisfy it.
  */
 export function probeAgentSandboxHardening(
   env: Record<string, string | undefined> = process.env,
+  deps: { checkSettings?: () => ShimSettingsFault | null; shimPath?: string } = {},
 ): AgentSandboxHardeningProbe {
-  const bwrapPath = resolveOnPath("bwrap", env);
+  const shimFault = (deps.checkSettings ?? checkShimSettings)();
+  const shimPath = deps.shimPath ?? BWRAP_SHIM_PATH;
   let shim = false;
-  if (bwrapPath) {
-    try {
-      shim = readFileSync(bwrapPath, "utf8").includes("bwrap-shim:");
-    } catch {
-      shim = false;
-    }
+  try {
+    accessSync(shimPath, constants.X_OK);
+    shim = readFileSync(shimPath, "utf8").includes("bwrap-shim:");
+  } catch {
+    // absent or not executable
   }
   const sizeOf = (path: string): number => {
     try {
@@ -913,7 +909,8 @@ export function probeAgentSandboxHardening(
   const unixdenyBytes = sizeOf(unixdenyPath);
   const unixdenyFilter = unixdenyBytes > 0 && unixdenyBytes % 8 === 0;
   return {
-    bwrapPath,
+    shimEnforced: shimFault === null,
+    shimFault,
     shim,
     bpfPath,
     bpfBytes,
@@ -921,24 +918,26 @@ export function probeAgentSandboxHardening(
     unixdenyPath,
     unixdenyBytes,
     unixdenyFilter,
-    ok: shim && filter && unixdenyFilter,
+    ok: shimFault === null && shim && filter && unixdenyFilter,
   };
 }
 
 /**
  * Emit the #8752 self-probe result once at boot: `log.info` + Sentry info on
  * success (the success signal — Vector ships WARN+ to Better Stack, so info
- * goes to Sentry like `c4 render sandbox probe ok`), `warnSilentFallback`
- * otherwise (Sentry warn + Better Stack). Never throws; called un-awaited
- * from the server `listen` callback in production.
+ * goes to Sentry like `c4 render sandbox probe ok`), otherwise one report per
+ * fact that does not hold: `shim-not-enforced` (paged, and every session is
+ * refused until it is fixed) and `warnSilentFallback` for a missing shim binary
+ * or filter artifact. Never throws; called un-awaited from the server `listen`
+ * callback in production.
  */
-export function verifyAgentSandboxHardening(): void {
+export function verifyAgentSandboxHardening(probe: () => AgentSandboxHardeningProbe = probeAgentSandboxHardening): void {
   try {
-    const p = probeAgentSandboxHardening();
+    const p = probe();
     if (p.ok) {
       log.info(
         { feature: "agent-sandbox", op: "sandbox-hardening-selfprobe", ...p },
-        "agent-sandbox: hardening self-probe ok (shim on PATH + filter artifact present)",
+        "agent-sandbox: hardening self-probe ok (shim enforced + filter artifact present)",
       );
       try {
         Sentry.captureMessage("agent sandbox hardening probe ok", {
@@ -951,6 +950,8 @@ export function verifyAgentSandboxHardening(): void {
       }
       return;
     }
+    if (p.shimFault !== null) reportShimNotEnforced(p.shimFault, "boot");
+    if (p.shim && p.filter && p.unixdenyFilter) return;
     warnSilentFallback(null, {
       feature: "agent-sandbox",
       op: "sandbox-hardening-selfprobe",

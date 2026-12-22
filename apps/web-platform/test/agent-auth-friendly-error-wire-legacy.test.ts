@@ -144,6 +144,7 @@ vi.mock("../server/service-tools", () => ({
 }));
 vi.mock("../server/observability", () => ({
   reportSilentFallback: vi.fn(),
+  hashUserId: vi.fn(() => "hashed"),
   reportSilentFallbackWarning: vi.fn(),
   warnSilentFallback: vi.fn(),
   mirrorWarnWithDebounce: vi.fn(),
@@ -166,6 +167,7 @@ import { startAgentSession } from "../server/agent-runner";
 import { reportSilentFallback } from "../server/observability";
 import * as Sentry from "@sentry/nextjs";
 import { ByokLeaseError } from "../server/byok-lease";
+import { AgentSessionsPausedError } from "../server/agent-shim-enforcement";
 import { authFailureCopy, authModeUnresolvedFrame } from "../server/agent-auth-user-message";
 import {
   PROBE_UNAVAILABLE_WARNING,
@@ -343,6 +345,21 @@ describe("legacy runner — friendly CLI auth-failure reply (#11086)", () => {
       expect(mockLogError).not.toHaveBeenCalled();
     },
   );
+
+  test("a paused-sessions refusal sends one plain error frame, adds no Sentry capture and no ERROR log", async () => {
+    mockQuery.mockImplementation(() => {
+      throw new AgentSessionsPausedError("owner");
+    });
+    await startAgentSession(USER, "conv-paused", "cpo", "session-s");
+    // "error" is this harness's mocked sanitizer; the real copy is pinned in agent-shim-enforcement.test.ts.
+    expect(sent().filter((f) => f.type === "error")).toEqual([{ type: "error", message: "error" }]);
+    expect(vi.mocked(Sentry.captureException)).not.toHaveBeenCalled();
+    expect(mockLogError).not.toHaveBeenCalled();
+    expect(mockLogWarn).toHaveBeenCalledWith(
+      expect.objectContaining({ op: "agent-sessions-paused-gate", check: "owner" }),
+      expect.any(String),
+    );
+  });
 
   test("positive control for the skip: a non-lease error in the same harness IS captured and logged", async () => {
     mockQuery.mockImplementation(() => {

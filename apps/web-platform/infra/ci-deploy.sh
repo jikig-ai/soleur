@@ -3871,9 +3871,11 @@ run_kb_semantic_canary_probe() {
 #
 # Probe contract (infra/lib/sdk-bash-probe.mjs, SMOKE=1): prints one `SDK_BASH_RESULT {verdict,reason,coverage}` line, preceded by
 # one `SDK_BASH_DISPATCHED` line once the Bash tool_use turn has been delivered (the `grep '^SDK_BASH_RESULT '` parse ignores it).
-#   pass                  the per-run NONCE came back in the real tool_result AND coverage is sdk_wrapper_shim_prodtuple
-#   sdk_bash_smoke_failed Bash was dispatched and no verified nonce came back (error, no nonce, hang): signature-independent
-#   smoke_infra_error     Bash was never dispatched; also a pass-shaped result with coverage replay_only (a HOLD)
+#   pass                  two Bash calls each returned their own nonce and in-sandbox proof of the shim (reason
+#                         `ok evidence=in_sandbox`) AND coverage is sdk_wrapper_shim_prodtuple
+#   sdk_bash_smoke_failed Bash was dispatched and no verified nonce came back (error, no nonce, hang): signature-independent; or
+#                         `shim_bypassed ...`: Bash works but ran without the shim, so tenant isolation is off (roll back)
+#   smoke_infra_error     Bash was never dispatched; the shim evidence could not be measured (shim_evidence_missing); also a pass-shaped result with coverage replay_only (a HOLD)
 # docker-exec classification (the #4941 false-rollback guard): a non-zero rc whose output already carries the WHOLE LINE
 # `SDK_BASH_DISPATCHED` (Bash was handed to the SDK, so a hang or a death after that is the #10445 shape) is sdk_bash_smoke_failed:
 # 124 as host_timeout_<N>s, any other rc as probe_rc_<N>_after_dispatch, EXCEPT 137 and 143 (SIGKILL / SIGTERM: the OOM killer, a

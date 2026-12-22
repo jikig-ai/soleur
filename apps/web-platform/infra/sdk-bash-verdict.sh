@@ -18,7 +18,8 @@
 #
 # Mapping (the #4941 false-rollback guard; the #10445 shape):
 #   rc 0      the probe's own SDK_BASH_RESULT line decides; a `pass` needs coverage sdk_wrapper_shim_prodtuple, and an
-#             unparseable or absent result line is smoke_infra_error no_result_line.
+#             unparseable or absent result line is smoke_infra_error no_result_line. The reason passes through unchanged,
+#             including `shim_bypassed ...` (Bash works, isolation off), which is a failure and never a hold.
 #   rc 124    after SDK_BASH_DISPATCHED: sdk_bash_smoke_failed host_timeout_<N>s (Bash hung); before it:
 #             smoke_infra_error host_timeout_before_dispatch (a daemon stall or a wedged node start).
 #   other rc  after SDK_BASH_DISPATCHED: sdk_bash_smoke_failed probe_rc_<N>_after_dispatch, EXCEPT 137/143 (SIGKILL/SIGTERM:
