@@ -1043,6 +1043,53 @@ The CTO ruled on 2026-12-21: option 2, amended. This addendum records that rulin
 - **Other residuals.** The remaining round 5 P2 and P3 findings are filed as #14501. That includes ARC-1, the DNS
   preflight for the runbook's revert-worker step.
 
+## Addendum — 2026-12-22 (#14501): guard corrections and the apply wrapper
+
+This addendum corrects two claims of the 2026-12-21b addendum and records what the apply wrapper now enforces. The CTO
+rulings D1 to D7 are in
+`knowledge-base/project/specs/feat-one-shot-14501-runner-guards-apply-wrapper/decision-challenges.md`. The threat model
+stays accidental regression.
+
+- **Properties that rest on the static window alone (CV-P2-2).** The 2026-12-21b addendum calls the static window
+  "defense in depth" and "not the boundary". That overstates `steady` for four constructs. `steady` reads the plan's
+  `.references[]`, and a runner name reached through one of these does not appear there:
+  - a `locals` body;
+  - a variable `validation` block;
+  - an `import` block;
+  - a `dynamic` block. Terraform 1.10.5 lists none of its references in `show -json`.
+
+  For these four, `infra/tests/runner-closed-sets.sh` and the nested-block rule of `infra/main.test.sh` are the only
+  automated control. The nested-block rule already refused `dynamic` in a non-runner file; a test row now pins that.
+- **Namespaced calls (CV-P2-1).** The 2026-12-21b addendum says that file-reading functions are refused in every root
+  `*.tf`. That was false for the `core::` spellings until this PR: Terraform evaluates `core::file(...)` and
+  `core::templatefile(...)`, and the window did not see them. The call rule now refuses every namespaced spelling. The
+  four allowed calls are unchanged.
+- **The confinement list (ARC-3).** The round-4 rules of the 2026-12-21b addendum stand: the lock file, `provider =`,
+  `module`, heredoc and override files. The list also holds the `dynamic` refusal in non-runner files and the namespaced
+  calls above. The window also refuses `ephemeral` variables and write-only (`*_wo`) arguments, because the credential
+  check below reads the saved plan and a plan does not store those values.
+- **The wrapper's gates.** `infra/scripts/runner-apply.sh` refuses unless `apps/factory-orchestrator` is byte for byte
+  what `origin/main` holds, with no untracked or ignored file except `infra/.terraform/`. It runs the static window
+  before it plans or applies. A saved plan is bound to the app tree it was made from. These are the two conditions under
+  which the root split of #14500 was deferred.
+- **The credential rule.** One function, `set_creds` in `runner-apply.sh`, decides which credential each set hands to
+  `terraform plan`. Read the matrix there. A set gets only what its committed stage needs, with one exception:
+  `rollback-host-to-access` gets the DNS token at stage `access`, because it still deletes the DNS record that is in
+  state. `apply`, `show` and `output` get the AWS state keys only. Before the host is touched, the wrapper checks that
+  the saved plan holds the current credential values.
+- **#14500.** The stage-scoped exports half is done. The root split keeps its trigger and its dissent condition.
+- **`revert-worker` (ARC-1)** is now a committed set, so the runbook's post-A1 Worker revert has a Guard 1 row and a DNS
+  preflight rule. The plan-shape allowlist edits (`OBLIGATIONS`, `DEEP_ALLOW`) stay in the revert PR.
+
+**Known limits.**
+
+- `show`, `output` and `apply` with only the AWS keys are untested against the s3 backend until Apply 0. If one of them
+  fails on credentials, it gets the credentials of `plan` (dissents of D3 and D5).
+- That `apply` needs no provider variable was measured on 2026-12-22 with Terraform 1.10.5 and 1.17.3 and the hcloud
+  provider 1.63.0 against a loopback server. Applying a saved plan with the variable unset sends the planned token.
+- The security gain on `apply` is small, because the plan file holds the same values in the 0700 tmpfs directory.
+- An edit between the last tree check and Terraform's read of the file is not caught.
+
 ## References
 
 - Brainstorm: knowledge-base/project/brainstorms/archive/20261218-160504-2026-12-18-factory-runner-execution-engine-brainstorm.md

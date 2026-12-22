@@ -600,10 +600,42 @@ env -i PATH="$SFSTUB:/usr/bin:/bin" STUB_ARGV_LOG="$SFR/argv.log" O="$_o" C=$'K=
   _atomic_write "$O/runner.secrets" "10001:10001" "$C" < /dev/null' >/dev/null 2>&1 || _awrc=$?
 printf 'K=v\nL=w\n' > "$SFR/s18.want"
 ok "$( [ "$_awrc" -eq 0 ] && cmp -s "$SFR/s18.want" "$_o/runner.secrets" && [ "$(stat -c %a "$_o/runner.secrets" 2>/dev/null)" = 600 ]; echo $? )" "SECRETS S18 the content argument is installed byte for byte at mode 0600 (rc=$_awrc)"
-_n="$(sbody "$SF" | grep -cE '^[[:space:]]*_atomic_write "\$OUT_DIR/[a-z]+\.secrets" "[^"]+" "\$[a-z_]+" \|\| \{ REASON=write_failed; return 1; \}$' || true)"
+AW_CALL='^[[:space:]]*_atomic_write "\$OUT_DIR/[a-z]+\.secrets" "[^"]+" "\$[a-z_]+" \|\| \{ REASON=write_failed; return 1; \}$'
+_n="$(sbody "$SF" | grep -cE "$AW_CALL" || true)"
 ok "$(( _n == 4 ? 0 : 1 ))" "SECRETS S18 all four secret writes pass the content as an argument (n=$_n)"
 _n="$(sbody "$SF" | grep -cE '_atomic_write[^|]*< <\(|\|[[:space:]]*_atomic_write' || true)"
 ok "$_n" "SECRETS S18 no secret write is fed by a process substitution or a pipe (n=$_n)"
+# S19 (PE2-1) both functions that set _PENDING_TMP must run in the main shell, or the EXIT trap misses the
+# tempfile. So a call is a whole line of an allowed shape, and the code line before it does not continue into it.
+# sf_calls FILE: one line per call, "ok" or "bad: <text>".
+sf_calls() {
+  sbody "$1" | grep -v '^[[:space:]]*$' | AW_CALL="$AW_CALL" awk '
+    /(^|[^A-Za-z0-9_])(_atomic_write|_shred_cloud_init)([^A-Za-z0-9_]|$)/ && !/^(_atomic_write|_shred_cloud_init)\(\) \{$/ {
+      good = ($0 ~ ENVIRON["AW_CALL"] || $0 ~ /^[[:space:]]*_shred_cloud_init$/) && prev !~ /[|\\][[:space:]]*$/
+      print (good ? "ok" : "bad: " $0)
+    }
+    { prev = $0 }'
+}
+# sf_pending_setters FILE: the functions that assign _PENDING_TMP; any line outside a function but the empty init is "top-level".
+sf_pending_setters() {
+  sbody "$1" | awk '
+    /^[A-Za-z_][A-Za-z0-9_]*\(\) *\{/ { fn = $0; sub(/\(.*/, "", fn) }
+    /(^|[^A-Za-z0-9_])_PENDING_TMP\+?=/ && !(fn == "" && $0 == "_PENDING_TMP=\"\"") { print (fn == "" ? "top-level" : fn) }
+    /^\}/ || /^[A-Za-z_][A-Za-z0-9_]*\(\) *\{.*\}$/ { fn = "" }' | LC_ALL=C sort -u | tr '\n' ' '
+}
+_c="$(sf_calls "$SF")"
+ok "$( [ "$_c" = $'ok\nok\nok\nok\nok' ]; echo $? )" "SECRETS S19 the four _atomic_write calls and the one _shred_cloud_init call run in the main shell" "$_c"
+_c="$(sf_pending_setters "$SF")"
+ok "$( [ "$_c" = "_atomic_write _shred_cloud_init " ]; echo $? )" "SECRETS S19 only _atomic_write and _shred_cloud_init assign _PENDING_TMP (got: $_c)"
+sf_calls_red() { # name sed-program: the edit lands and exactly the one edited call is refused
+  local m="$SCRATCH/s19.sh"
+  sed -E "$2" "$SF" > "$m"
+  _c="$(sf_calls "$m")"
+  ok "$( ! cmp -s "$SF" "$m" && [ "$(grep -c '^bad: ' <<< "$_c")" -eq 1 ] && [ "$(grep -c '^ok$' <<< "$_c")" -eq 4 ]; echo $? )" "SECRETS S19 RED fixture: $1" "$_c"
+}
+sf_calls_red "x | _atomic_write on one line" 's/^  (_atomic_write "[$]OUT_DIR\/vector\.secrets")/  x | \1/'
+sf_calls_red "x | _atomic_write split over two lines" 's/^  (_atomic_write "[$]OUT_DIR\/vector\.secrets")/  x |\n  \1/'
+sf_calls_red "x | _shred_cloud_init" 's/^  _shred_cloud_init$/  x | _shred_cloud_init/'
 
 # =====================================================================================
 # LUKS — Guard 4 (T9)
@@ -985,11 +1017,11 @@ ok "$((_r != 1))" "PROVENANCE P8 bootstrap refuses unexpected arguments"
 t "PROVENANCE bootstrap runs verify_provenance before installing anything" awk '/^verify_provenance "\$REPO_DIR" "\$PIN"$/{a=NR} /^_sysuser factory-runner 10001/{b=NR} END{exit !(a && b && a < b)}' "$B"
 
 echo
-# 340 unconditional rows (measured): INSTRUMENT 4, SYNTAX 5, NET 46, NFT 12, UNITS 87, CUSTODY 17,
-# SECRETS 54, LUKS 50, HEARTBEAT 12, LOGS 44, PROVENANCE 9. Shellcheck adds 4 rows when present (SC_RAN).
+# 345 unconditional rows (measured): INSTRUMENT 4, SYNTAX 5, NET 46, NFT 12, UNITS 87, CUSTODY 17,
+# SECRETS 59, LUKS 50, HEARTBEAT 12, LOGS 44, PROVENANCE 9. Shellcheck adds 4 rows when present (SC_RAN).
 # SC_RAN is re-bound here so the floor block stands alone (guard-vacuity-floor mutates only this block).
 SC_RAN="${SC_RAN:-0}"
-MIN_CASES=$((340 + 4 * SC_RAN))
+MIN_CASES=$((345 + 4 * SC_RAN))
 if [[ "$cases" -lt "$MIN_CASES" ]]; then
   printf 'host.test: FAIL (only %d assertions ran; floor %d)\n' "$cases" "$MIN_CASES" >&2; exit 1
 fi
