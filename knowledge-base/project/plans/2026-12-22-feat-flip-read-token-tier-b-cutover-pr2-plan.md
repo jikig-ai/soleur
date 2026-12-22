@@ -24,7 +24,8 @@ owner-gated step (Phase 5, G5).
 ## Enhancement Summary
 
 **Deepened on:** 2026-12-22. **Agents:** CTO (two ruling rounds), CPO, terraform-architect, architecture-strategist,
-security-sentinel, learnings-researcher. Reading only; no suite, relay stage or Doppler read was run.
+security-sentinel, learnings-researcher, test-design-reviewer (on the amended text; it also ran the planned census rules in a
+disposable copy: live tree green with all 68 rows). No full suite, relay stage or Doppler read was run.
 
 Changes the reviews forced:
 1. No comment may go inside the `-target` list. It ends the command, and the merge apply would fail with nothing deleted.
@@ -33,6 +34,7 @@ Changes the reviews forced:
 4. SEC-9R is fixed by rejecting undeclared loader inputs, not by another case fold.
 5. The merge command pins the approved head. The gates say what to do when they fail, and the undo order starts with this PR.
 6. The owner-authorized `verify` was recorded on #12158 while this plan was being written. It counts for 24 hours.
+7. Eight existing preflight pins and three existing relay rows go red by design. Phase 1 names them, and says which guard rows can only be seen red after the code change.
 
 ## Overview
 
@@ -155,7 +157,9 @@ one-line summaries plus the current code.
 
 ### Phase 1: Failing tests first
 
-All four suites are edited before the code and must be red for the named reason.
+All four suites are edited before the code and must be red for the named reason. In the census that reason is G8k
+`missing=[inngest_host_replace]`; G4c stays green until the secret block is gone. Guard 2 rows 4, 5 and 6 can only be seen red after
+Phases 2 and 3, by reverting one line each for a moment. Record those runs then.
 
 **1a. `apps/web-platform/infra/inngest-host-replace-preflight.test.sh`** (Guard 1 below)
 - `step_keys` for the inherited-done step becomes `name,run`: no `env:`.
@@ -164,12 +168,17 @@ All four suites are edited before the code and must be red for the named reason.
 - Overwrite pin: among the job's steps, only the inherited-done step's `run:` may contain the token name. No other step's
   `run`, `env` or `with` may, except the loader's own input line. This catches a write to `$GITHUB_ENV` between loader and reader.
 - New wiring pin: the job has exactly one `./.github/actions/infra-credentials` step, its `with:` carries
-  `inngest-flip-read-token` as the literal `true`, it has no `if:` and no `continue-on-error`, and it comes before the inherited-done step.
+  `inngest-flip-read-token` as the raw scalar `true` (`yaml.safe_load` also turns `yes`, `on` and `True` into true, which the loader refuses), it has no `if:` and no `continue-on-error`, and it comes before the inherited-done step.
 - `scan_viol`: zero `secrets.` readers of the flip-read name anywhere under `.github` (today: one file, two references).
-- `tf_viol`, on comment-stripped text, scanning `apps/web-platform/infra/` recursively for `.tf` and `.tf.json`: no file but
+- `tf_viol`, scanning `apps/web-platform/infra/` recursively for `.tf` (comments stripped) and `.tf.json` (never stripped: a URL's
+  `//` would hide the rest of a one-line file): no file but
   `inngest-flip-read-token.tf` refers to `doppler_service_token.inngest_flip_read`; that file refers to it exactly once in any
-  form, as the output's `.key`; no resource publishes the secret name in any case; the output is `sensitive = true`. The
+  form, as the output's `.key`; no `.tf` or `.tf.json` file under `apps/` or `infra/` reads `outputs.inngest_flip_read_token`,
+  because another root can reach the value through `terraform_remote_state`, a pattern this repo already uses; no resource publishes the secret name in any case; the output is `sensitive = true`. The
   token-resource pins (`access`, project, config, name, no lifecycle) stay.
+- Existing pins that go red by design. Retire: `secret-resource`, `plaintext-count`, `plaintext-not-own-key`, `repository`,
+  `preflight-env-name`. Invert to "zero": `secret-name`, `secret-resource-count`, `secret-name-unique`.
+- The fixture copies only top-level `.tf` files; extend it, or the recursive and `.tf.json` scans are untested.
 - Mutants: re-aim g1m5, g1m20, g3m3, g3m7, g3m9, g3m12 and g3m15 at the new properties; add the Guard 1 matrix rows
   that have no mutant. Write the accepted residual into the suite header: a called script, or a name built at run time, could
   still overwrite the value. Set the three floors to the measured counts, never below today's 69, 61 and 19 without a line explaining each retired row.
@@ -183,16 +192,21 @@ and `INNGEST_PREFLIGHT_REHEARSAL`; the loader step's `with` has the opt-in and p
 - `INTENDED_DESTROYS["apps/web-platform/infra"]` gains the secret's address, reason `#12158 D2-3 PR 2`.
 - G8b reads the declared input names from the loader's own `inputs:` and rejects any loader `with:` key not among them, byte for
   byte. An empty declared list is a failure. It replaces the separate spelling check for loader steps. The fixture loader
-  declares only three inputs while its workflows pass more; add the missing names first, or the control goes red.
+  declares only three inputs. First add `github-app-runtime-token`, `r2-account-tokens`, `doppler-token-tf` and
+  `doppler-token-r2-account-tokens`, or the control goes red; `inngest-flip-read-token`, or the two must-pass rows fail; and
+  `doppler-token-legacy`, so that mutants passing it have one cause.
 - New mutant spelling `token` with U+212A: must red G8b. G8k stays green on it, which is expected.
-- Refresh the comments that say "empty in PR 1" and the `REPO_SCOPED_PRIV` comment: the name stays as a re-add guard (N4).
+- Refresh every census comment that describes the PR 1 state (`grep -nE 'PR 1|PR 2'` in the file), the G8k row title "(none in PR 1, #12158)", and the `REPO_SCOPED_PRIV` comment: the name stays as a re-add guard (N4).
 - Raise `MUTANT_FLOOR` and `FLOOR` to the measured counts.
 
 **1d. `apps/web-platform/infra/scripts/relay-inngest-flip-read-token.test.sh`**
 - Newest run `delivered`, older run `withheld`: expect `evidence=confirmed` (PERF-3).
 - Preflight over a newest run reporting `absent`, `withheld`, `withheld_copy`, `delivered`: all accepted (TDR2-3).
 - Rows v.3 and v.4 also require the exact relay command and the words "host replace is blocked" (AN-3, AN-4).
-- Row w.19 also requires the new rollback text (DI-6). Raise `MIN_CASES` from 106 to the measured count.
+- A post-seed `tierb_copy=absent` case pins its remedy the same way; no row covers it today.
+- Row w.19: its rollback pin (`Delete the key`) is **replaced** by the new text (DI-6), which starts with the revert. Its impact pin
+  stays. Stage text must not contain `|`, because the stage table is `|`-delimited.
+- Rows v.9 and v.15 pin "PR 2's consumer will not find", which becomes present tense: the host replace is blocked. Raise `MIN_CASES` from 106 to the measured count.
 
 ### Phase 2: Cutover (`.github/workflows/apply-web-platform-infra.yml`, job `inngest_host_replace`)
 
@@ -201,6 +215,8 @@ and `INNGEST_PREFLIGHT_REHEARSAL`; the loader step's `with` has the opt-in and p
 - Empty-token message: keep the phrase `DOPPLER_TOKEN_INNGEST_FLIP_READ is empty`. Replace the repair with: read the
   verdict in step `Load infra credentials (tiered)`; the owner re-runs the relay's `relay-tierb-secret` stage and then
   `verify`; then re-dispatch the replace. Re-running the apply no longer repairs this.
+  Limits on the text: no `secrets.` and no word "terraform" (both are pinned); "is empty" stays on one line directly followed by
+  `exit 1`; no backticks inside the double-quoted `echo`, where they would run as commands and no test would notice.
 - Job `apply` keeps both `-target` lines unchanged. **Never put a comment inside that backslash-continued list**: it ends the
   command, the next `-target=` runs as a command (rc 127), and this apply and every later one fails. Put the note ("the secret's
   target is kept for the #12158 PR 2 destroy; the follow-up removes it") in the comment block above the step.
@@ -221,7 +237,8 @@ and `INNGEST_PREFLIGHT_REHEARSAL`; the loader step's `with` has the opt-in and p
   `doppler-no-fallback.test.sh` pins two of them and an exact count. This voids any earlier plan digest, which is expected.
 - **`knowledge-base/engineering/operations/runbooks/infra-credential-tiers-8209.md`:** the inventory row; "Who opts in";
   the re-seed paragraph (a stale copy now blocks the host replace); the revert rule; the red-run removal order, which now
-  warns that step 1 blocks the host replace until the re-seed; the SEC-11 line; the A6 reader record; the outage repair order (see Rollback).
+  warns that step 1 blocks the host replace until the re-seed; the SEC-11 line; the A6 reader record; every future-tense "PR 2" sentence in
+  the `verify` states ("PR 2's consumer will not find", "Do not start PR 2"); the outage repair order (see Rollback).
 - **`knowledge-base/engineering/operations/runbooks/inngest-server.md`:** what the preflight reads; repairs 1 to 3
   (missing: relay; dead: `-replace` with one `-target`, then the outage repair order; check: the rehearsal); a dated note superseding the 2026-12-17 one.
 - **`knowledge-base/engineering/operations/runbooks/apply-web-platform-infra-job-rationale.md`:** the inherited-done paragraph names the Tier-B source.
@@ -245,7 +262,7 @@ bash /data/git-repositories/jikig-ai/soleur/.worktrees/owner-12158-tierb-seed/ap
 - Pass: exit 0 with `tierb_copy=equal` and `evidence=confirmed`, recorded on #12158.
 - Void after: any change to the token; any write to `soleur-infra-privileged/prd`; an executable loader change on `main`; a new
   `DOPPLER_TOKEN_INFRA_PRIVILEGED` value; a queued, running or re-run Tier-B run on a commit before PR 1.
-- Otherwise: `pending` means wait for a run (G1). `unequal`, `absent`, `copy_only` or `key_removal` means stop, follow the
+- Otherwise: `pending` means wait for a run (G1). Any other state means stop, follow the
   relay's printed remedy, and re-seed on a new owner go. Declined: the PR waits.
 - The seed worktree stays locked and unmodified until Phase 7 is done.
 
@@ -514,9 +531,10 @@ Both ADR entries describe the state after the merge apply, and say so.
 publishes the token as a GitHub secret or reads it as one.
 
 **Assembly.** Delivery has one chokepoint: the `with:` of the job's loader step. Overrides come from `env:` at step, job or workflow
-level, or from a step that writes `$GITHUB_ENV`; both must contain the token name in this job. Readers: every `secrets` reference
+level, or from a step that writes `$GITHUB_ENV`; both must contain the token name in this job, except the residual stated in the suite header. Readers: every `secrets` reference
 under `.github`, in any case or bracket spelling. Publishers: every reference to the token resource, in any form, in any `.tf` or
-`.tf.json` file under `apps/web-platform/infra/`, because a publisher under another secret name must still name the resource.
+`.tf.json` file under `apps/web-platform/infra/`, because a publisher under another secret name must still name the resource or read the
+output from remote state; both are forbidden.
 
 **Mutation matrix:**
 
@@ -524,6 +542,7 @@ under `.github`, in any case or bracket spelling. Publishers: every reference to
 |---|---|---|
 | 1 | Delete `inngest-flip-read-token: true` from the loader step | RED |
 | 2 | Set it to `false`, or to `${{ inputs.plan_only }}` | RED |
+| 2b | Set it to `yes` | RED |
 | 3 | Move the loader step after the inherited-done step | RED |
 | 4 | Add `if: ${{ false }}` or `continue-on-error: true` to the loader step | RED |
 | 5 | Re-add the binding on the interlocks step only | RED |
@@ -534,6 +553,9 @@ under `.github`, in any case or bracket spelling. Publishers: every reference to
 | 9b | A whole-resource reference, `jsonencode(doppler_service_token.inngest_flip_read)` | RED |
 | 9c | The SSH-key step appends `DOPPLER_TOKEN_INNGEST_FLIP_READ=` to `$GITHUB_ENV` | RED |
 | 9d | Remove `sensitive = true` from the output | RED |
+| 9e | A `.tf` file in a subdirectory names the token resource | RED |
+| 9f | A `.tf.json` file names it, after a URL on the same line | RED |
+| 9g | Another root reads `outputs.inngest_flip_read_token` | RED |
 | 10 | Own dispatch: point the suite at a workflow without the job | RED (step not found), not vacuous |
 | 11 | Harness: `static_viol` returns nothing | RED (the mutant rows require named violations) |
 | 12 | Must pass: the loader step carries extra unrelated inputs, with `true` written quoted | GREEN |
@@ -557,9 +579,9 @@ non-loader steps, second loader steps, and every `with:` key of a loader step ag
 | 2b | A loader step passes a mistyped input name | RED on G8b |
 | 2c | The declared-input list read as empty | RED, not vacuous |
 | 3 | The input key spelled with U+0131 or U+017F | RED (existing mutant) |
-| 4 | Live map left empty while the job opts in | RED (G8k on the live tree; observed in Phase 1) |
-| 5 | Drop the `INTENDED_DESTROYS` entry | RED (G4c on the live tree; observed in Phase 1) |
-| 6 | Drop the `-target` line, keep the entry | RED (G4c: the delete is never planned) |
+| 4 | Live map left empty while the job opts in | RED (G8k `extra=` on the live tree; observed after Phase 2) |
+| 5 | Drop the `INTENDED_DESTROYS` entry | RED (G4c on the live tree; observed after Phase 3) |
+| 6 | Drop the `-target` line, keep the entry | RED (G4c: the delete is never planned; observed after Phase 3) |
 | 7 | Own dispatch: rename the input so the walker finds no opt-in | RED (observed set differs from the map) |
 | 8 | Must pass: the mapped fixture job opted in with `"true"` | GREEN (`g8k-pr2-shaped-map`) |
 
@@ -611,7 +633,7 @@ non-loader steps, second loader steps, and every `with:` key of a loader step ag
 - [ ] `inngest_host_replace` sets `inngest-flip-read-token: true` on its one loader step, and `git grep -niE 'secrets(\.|\[[^]]*)doppler_token_inngest_flip_read' -- .github` prints nothing.
 - [ ] `git grep -n 'resource "github_actions_secret" "doppler_token_inngest_flip_read"' -- apps` prints nothing; the token resource and the output remain.
 - [ ] Job `apply` still has the bare `-target=github_actions_secret.doppler_token_inngest_flip_read`, and `INTENDED_DESTROYS` names the address.
-- [ ] Every row of both mutation matrices has a named mutant or a recorded live-tree red, and each was seen red before the code change.
+- [ ] Every row of both mutation matrices has a named mutant or a recorded live-tree red. Each suite was red before the code change for the reason Phase 1 names; Guard 2 rows 4 to 6 were seen red afterwards.
 - [ ] The four edited suites pass, and so do the loader suite and `inngest-replace-preflight.test.sh`; CI's required `test` check is green on the pushed head.
 - [ ] `git diff origin/main -- .github/actions/infra-credentials/action.yml` changes only the input description.
 - [ ] All 30 P3 IDs have a disposition on #12158; #14335 and #14331 carry their one-line notes.
