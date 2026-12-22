@@ -40,8 +40,10 @@ holds stand.
 
 - [ ] 4.1 `scripts/lib/test-affected-paths.sh`: register `factory-runner-heartbeat.tf` and
   `arm-heartbeats.sh` in `AFFECTED_APPS_FACTORY_ORCHESTRATOR_INFRA_SCRIPTS_RUNNER_SCRIPTS_TEST_SH_PATHS`.
-- [ ] 4.2 `bash scripts/test-all.sh --print-selection --paths=apps/web-platform/infra/factory-runner-heartbeat.tf`;
-  if either parity suite is `0`, also register the `.tf` in `AFFECTED_PLUGINS_SOLEUR_PATHS`.
+- [ ] 4.2 Register `factory-runner-heartbeat.tf` in `AFFECTED_PLUGINS_SOLEUR_PATHS` too (measured: an edit
+  to only that file selects `plugins/soleur` = 0 and `runner-scripts.test.sh` = 0 today). Then
+  `bash scripts/test-all.sh --print-selection --paths=<the .tf>` and `--paths=<arm-heartbeats.sh>` must
+  print `1` for the expected suites (pre-pass ~765 s locally; no short timeout).
 - [ ] 4.3 `plugins/soleur/test/preflight-discoverability-test.test.ts`: re-measure G1 against the merge
   base, bump `BASELINE_DECLARED_PROBES` by 1 with the PLACEMENT / TRUTH / NO SUBSTITUTE comment.
 - [ ] 4.4 Runbook `knowledge-base/engineering/operations/runbooks/adr-344-factory-runner-tunnel-cutover.md`

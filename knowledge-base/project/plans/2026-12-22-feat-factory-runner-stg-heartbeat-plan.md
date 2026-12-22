@@ -43,7 +43,9 @@ measurements). Halt gates 4.6, 4.7, 4.8, 4.10, 4.11 and 4.12 pass; 4.5, 4.55, 4.
 - A heartbeat deleted outside Terraform is re-created paused with a new ping URL; the Doppler copy goes
   stale and the arm is lost. Recovery is re-running the A1 URL copy, then `--arm-one`.
 - `REARM_FORM`'s `name=` success-line literal is unpinned (residual, recorded in Guard 1).
-- `test-all.sh --print-selection` ran past a 300 s cap locally under load; give it room in Phase 4 step 8.
+- `test-all.sh --print-selection` took 765 s locally under load; give it room in Phase 4 step 8.
+- Measured: an edit to only the new `.tf` selects neither the `plugins/soleur` group (both parity
+  suites) nor `runner-scripts.test.sh`, so both registrations are required, not conditional.
 
 ## Overview
 
@@ -202,9 +204,10 @@ credentials or state only.
 - `scripts/lib/test-affected-paths.sh` (`apps/web-platform/infra/factory-runner-heartbeat.tf` and
   `apps/web-platform/infra/arm-heartbeats.sh` into
   `AFFECTED_APPS_FACTORY_ORCHESTRATOR_INFRA_SCRIPTS_RUNNER_SCRIPTS_TEST_SH_PATHS`, each with a one-line
-  `# runner-scripts.test.sh reads it` comment; plus `apps/web-platform/infra/factory-runner-heartbeat.tf`
-  into `AFFECTED_PLUGINS_SOLEUR_PATHS` only if Phase 4 step 8 shows the parity suites are not
-  selected by it)
+  `# runner-scripts.test.sh reads it` comment; and `apps/web-platform/infra/factory-runner-heartbeat.tf`
+  into `AFFECTED_PLUGINS_SOLEUR_PATHS` with a `# heartbeat-reprovision-parity / terraform-target-parity
+  discover it over infra/*.tf` comment — measured during deepen: with `--paths` set to only this file,
+  both the `plugins/soleur` group and `runner-scripts.test.sh` print `AFFECTED_SELECTED ... 0`)
 - `plugins/soleur/test/preflight-discoverability-test.test.ts` (`BASELINE_DECLARED_PROBES` +1, with the
   established PLACEMENT / TRUTH / NO SUBSTITUTE comment for this plan: its own `credentials_required`
   declaration moves the repo-global ratchet; re-measure against the merge base before bumping, the
@@ -367,10 +370,12 @@ credentials or state only.
    `$TF -chdir=apps/web-platform/infra validate` and
    `$TF fmt -check apps/web-platform/infra/factory-runner-heartbeat.tf`. No `plan`, no `apply`, no
    state, no credentials (the provider download uses the network).
-8. `bash scripts/test-all.sh --print-selection` and assert `AFFECTED_SELECTED ... 1` for
-   `heartbeat-reprovision-parity`, `terraform-target-parity` and `runner-scripts.test.sh`; then
-   `bash scripts/test-all.sh --print-selection --paths=apps/web-platform/infra/factory-runner-heartbeat.tf`
-   and register the `.tf` in `AFFECTED_PLUGINS_SOLEUR_PATHS` if either parity suite shows `0`.
+8. After the registry edits, `bash scripts/test-all.sh --print-selection --paths=apps/web-platform/infra/factory-runner-heartbeat.tf`
+   must print `AFFECTED_SELECTED ... 1` for the `plugins/soleur` group and for
+   `apps/factory-orchestrator/infra/scripts/runner-scripts.test.sh` (both measured `0` before the
+   edit, 2026-12-22); repeat with `--paths=apps/web-platform/infra/arm-heartbeats.sh` for
+   `runner-scripts.test.sh`. The pre-pass took 765 s locally under load; run it without a short
+   timeout.
 9. `bash scripts/test-all.sh --affected` once (it selects the parity suites, `heartbeat-live-reconcile`,
    `runner-scripts.test.sh` and `preflight-discoverability-test`; record its wall time; the heavy
    member `terraform-target-parity.test.ts` measured 155 s locally on the unchanged tree). Outside
