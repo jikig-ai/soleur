@@ -584,3 +584,17 @@ The vendored builder carries the same properties this record states at the pinne
 - **`allowAllUnixSockets` mapping.** The 2026-10-16 posture now rests on a reshaped mapping: the optional-chain source form is gone and the knob is read through a settings resolver that a managed policy (`required` or `egress` modes) can drop. Our configuration sets neither mode; the wrapped-command arm shows the helper is still skipped. The static needle is a tripwire only.
 - **One more readable CLI state file (G2 residual list).** B can read `.claude/plugins/store/cc-plugin-agents-md_builtin-<hash>.json`, a 92-byte usage-telemetry queue entry (`{"usage-rows-queued": "<cli session id> <instructionFiles setting> <kind>"}`, from a static read of the bundle). The session id is the value already readable in `sessions/<pid>.json` (a transcript is tmpfs-masked, so it resumes nothing), the middle token is a CLI setting, only the trailing kind reflects how the writing tenant's workspace lays out CLAUDE.md / AGENTS.md, and the key is HOME-wide (last writer wins). Reviewed 2026-11-04: it holds no credential, prompt or tool output, so none of the relocation triggers above fires. It is listed as optional in the G2 pin under its reviewed plugin name (a new builtin plugin store file reds the unlisted-file assertion) and its directory is content-scanned like the others.
 - **New hardening, not a new exposure.** `--unsetenv SRT_ALLOW_NESTED_USERNS` follows the masked-`/proc` bind, and the config-dir `seed-admin` (default `$HOME/.claude/seed-admin`; the private git directories of cloud-session uploads) is covered by a `--tmpfs` in the captured per-command argv.
+
+## Addendum — 2026-12-22 (#9250): the shim is selected by the admin settings file, and sessions are refused without it
+
+**Context.** Every property this record assigns to the shim held because the Claude CLI resolved `bwrap` through `PATH`. From CLI 2.1.346 it starts the system `bwrap` and ignores `PATH`. Bash keeps working, so the loss is silent.
+
+**Decision (Ruled by CTO agent, 2026-12-22, F1/G6).** The image ships a root-owned, read-only `/etc/claude-code/managed-settings.json` holding only `sandbox.bwrapPath`. On the current pins (2.1.321 / 0.3.321) and on 0.3.354 it selects the shim, and it beats `PATH`. Three layers hold it:
+
+1. The `Dockerfile` asserts content, owner, mode and writability as the server's own user, so a wrong image does not build.
+2. `buildAgentQueryOptions` refuses a production session when the file is wrong (`server/agent-shim-enforcement.ts`, Sentry rule `shim-not-enforced`). `buildAgentSandboxConfig` is not gated, because OpenCode sessions use it without the Claude CLI.
+3. The deploy smoke and the runtime synthetic require evidence from inside the sandbox (ADR-079, addendum of the same date).
+
+The dormant outer wrap binds the directory strictly and read-only, so a session inside it reads the same file.
+
+**Consequence.** A fault in the file pauses Claude agent sessions instead of running them with less isolation. A bypass while the file is still correct is detected, not prevented, until the deploy gate of the pin bump lands.

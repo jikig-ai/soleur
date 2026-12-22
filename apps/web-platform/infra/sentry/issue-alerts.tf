@@ -1874,6 +1874,43 @@ resource "sentry_alert" "masked_dir_precreate_failed" {
   }
 }
 
+# server/agent-shim-enforcement.ts refuses a production agent session when /etc/claude-code/managed-settings.json is not exactly the
+# root-owned file the image bakes, because the Claude CLI would then start the system bwrap: Bash works and the seccomp filter, the
+# /proc mask and the descriptor hygiene are gone. Every session on that container is refused until it is fixed, so the first event
+# notifies. The emit is `reportSilentFallback(null, { feature: "agent-sandbox", op: "shim-not-enforced", tags: { check } })`, once at
+# boot and then at most once per 5 minutes; the literal `null` keeps it on the MESSAGE path (#8629, see masked_dir_precreate_failed).
+# `check` names the failed property: content | owner | mode | extra_dir | unreadable. The event carries no user content.
+# Contract: test/sentry-shim-not-enforced-alert-op-contract.test.ts and test/shim-not-enforced-sentry-path.test.ts.
+# Response: runbooks/canary-probe-set.md, "Sentry rule `shim-not-enforced`". Distinct frequency_minutes = 56 (50-55 are taken).
+resource "sentry_alert" "shim_not_enforced" {
+  organization      = var.sentry_org
+  name              = "shim-not-enforced"
+  enabled           = true
+  frequency_minutes = 56
+  monitor_ids       = [data.sentry_project_issue_stream_monitor.web_platform.id]
+
+  trigger_conditions = [
+    { event_frequency_count = { interval = "1h", value = 0 } },
+  ]
+
+  action_filters = [
+    {
+      logic_type = "all"
+      conditions = [
+        { tagged_event = { key = "feature", match = "eq", value = "agent-sandbox" } },
+        { tagged_event = { key = "op", match = "eq", value = "shim-not-enforced" } },
+      ]
+      actions = [
+        { email = { target_type = "issue_owners", fallthrough_type = "ActiveMembers" } },
+      ]
+    },
+  ]
+
+  lifecycle {
+    ignore_changes = [environment]
+  }
+}
+
 # server/agent-auth-failure.ts observes the SDK stream of BOTH runners (legacy agent-runner.ts, cc-dispatcher.ts)
 # and emits ONE event when the Claude CLI replies "Not logged in · Please run /login" (or its structured
 # `authentication_failed` code): `reportSilentFallback(null, { feature: "agent-auth", op: "cli-auth-failure", ... })`.

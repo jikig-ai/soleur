@@ -5,13 +5,13 @@ Plan: `knowledge-base/project/plans/2026-12-22-feat-claude-opus-5-6-sonnet-5-6-m
 
 ## Phase 1a: this branch
 
-- [ ] 1a.1 Gather shim evidence inside two sandboxed calls, with no shim on `PATH`; add reason `shim_bypassed` under `sdk_bash_smoke_failed`
-- [ ] 1a.2 Add the admin settings file, `.dockerignore` re-include, `COPY` and build-time assertion
-- [ ] 1a.3 Pure file check; refuse production sessions in `buildAgentQueryOptions`; cache only a pass; report with a literal `null`
-- [ ] 1a.4 Typed error in both `cc-dispatcher.ts` ladders, `agent-runner.ts` and the sanitizer; keep `session_id`
-- [ ] 1a.5 Bind `/etc/claude-code` in the outer wrap and refresh its fixture
-- [ ] 1a.6 Docker suite: evidence, control, second-call and descriptor arms; Dockerfile assertion green and red; contract script
-- [ ] 1a.7 Sentry alert with contract and real-logger tests, Better Stack text and runbook, ADR-075 and ADR-079, tracking issues for PR 1b, PR 2 and F10
+- [x] 1a.1 Gather shim evidence inside two sandboxed calls, with no shim on `PATH`; add reason `shim_bypassed` under `sdk_bash_smoke_failed`
+- [x] 1a.2 Add the admin settings file, `.dockerignore` re-include, `COPY` and build-time assertion
+- [x] 1a.3 Pure file check; refuse production sessions in `buildAgentQueryOptions`; cache only a pass; report with a literal `null`
+- [x] 1a.4 Typed error in both `cc-dispatcher.ts` ladders, `agent-runner.ts` and the sanitizer; keep `session_id`
+- [x] 1a.5 Bind `/etc/claude-code` in the outer wrap and refresh its fixture
+- [x] 1a.6 Docker suite: evidence, control, second-call and descriptor arms; Dockerfile assertion green and red; contract script
+- [x] 1a.7 Sentry alert with contract and real-logger tests, Better Stack text and runbook, ADR-075 and ADR-079, tracking issues for PR 1b, PR 2 and F10
 - [ ] 1a.8 Build the runner image once before merge; check the production smoke after deploy
 
 ## Phase 1b: next branch, not before 2026-12-24 18:19 UTC

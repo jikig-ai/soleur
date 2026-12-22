@@ -58,6 +58,16 @@ if need_file "$shim"; then
   check "shim refuses a pidns-less merged argv" \
     "$(grep -c 'unshare-pid' "$shim" || true)" 2
 fi
+# The Claude CLI starts the shim only because this root-owned file names it.
+settings="$app/infra/claude-managed-settings.json"
+if need_file "$settings"; then
+  check "admin settings name the shim as the sandbox binary" \
+    "$(grep -cF '"bwrapPath":"/usr/local/bin/bwrap"' "$settings" || true)" 1
+  check "Dockerfile installs the admin settings read-only" \
+    "$(grep -cxF 'COPY --from=builder --chmod=0444 /app/infra/claude-managed-settings.json /etc/claude-code/managed-settings.json' "$app/Dockerfile" || true)" 1
+  check ".dockerignore lets the admin settings into the build" \
+    "$(grep -cxF '!infra/claude-managed-settings.json' "$app/.dockerignore" || true)" 1
+fi
 # Canary probe discriminates on ANY real procfs visibility (/proc/<pid>
 # entries), green only on the legitimately-empty tmpfs mask (#10032).
 canary="$app/scripts/sandbox-canary.mjs"
