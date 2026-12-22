@@ -138,6 +138,23 @@ m = re.search(r'^run_suite\(\) \{.*?^\}', s, re.S | re.M)
 assert m, "could not locate run_suite() definition"
 s = s[:m.start()] + 'run_suite() { suites=$((suites + 1)); echo "RECORDED_SUITE:$1" >> "$SANDBOX_RECORD"; }' + s[m.end():]
 
+# 4. Skip the two whole-repository probes. With run_suite a recorder, no suite runs, so nothing
+#    can write to the repository or leave an orphan process, and neither probe has anything to
+#    measure here. They were most of each arm's cost, and that cost grows with the CALLER's repo,
+#    not with the code under test: the boundary snapshots every ref and worktree twice and diffs
+#    them in bash, about 24 of 25 s per arm on a checkout with ~100 worktrees and ~10k refs (CI's
+#    fresh clone: about 2 s), times ~200 arms. The boundary stub keeps every function the runner's
+#    presence check needs; returning 1 takes the runner's own documented degrade-open path
+#    ("could not read HEAD at run start": a NOTE, no verdict change). No arm here asserts on the
+#    boundary or the reaper; their own suites cover them (repo-write-boundary.test.sh,
+#    orphan-process-reaper tests).
+old4 = 'source "$_RWB_LIB"\n'
+assert s.count(old4) == 1, f"expected exactly one '{old4.strip()}', found {s.count(old4)}"
+s = s.replace(old4, old4 + '_repo_state() { return 1; }  # sandbox: recorder runs no suite\n')
+old5 = 'timeout 10 bash scripts/orphan-process-reaper.sh report'
+assert s.count(old5) == 1, f"expected exactly one '{old5}', found {s.count(old5)}"
+s = s.replace(old5, 'true  # sandbox: recorder runs no suite')
+
 open(path, 'w').write(s)
 print("sandbox built")
 PY
