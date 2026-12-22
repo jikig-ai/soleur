@@ -1,0 +1,405 @@
+#!/usr/bin/env bash
+# Guard 3 for serial-source-ready-14252.sh — the PR-B precondition probe never
+# reports ready on missing evidence (#14252, plan Guard 3, CTO rulings S4/S6/D2).
+#
+# PROPERTY. The probe exits 0 only when window M (newest 5 qualifying
+# main-health-monitor.yml runs) and window G (newest 5 qualifying merge_group
+# ci.yml runs) both hold 5 runs with complete light artifacts, their MEASURED
+# label sets agree except labels whose registration differs between the two
+# windows' newest head SHAs (S4), and regen's own drift_violations passes in
+# BOTH directions. Exit classes: 2 NOT YET (short window, artifacts expired
+# mid-sweep), 1 disagree, 3 CANNOT ESTABLISH (gh/API, download, non-zero regen,
+# internal deadline, non-serial merge_group window), 78 xtrace refusal.
+#
+# STUB (H1). `gh` is a fixture-backed stub on PATH that answers ONLY the exact
+# argv the probe and regen's imported qualification may issue, and checks that
+# `gh run list` (no --repo) sees GH_REPO=jikig-ai/soleur. Any other argv logs
+# STUB-UNEXPECTED and exits 64; every probe row asserts the log holds none, so
+# a stub that ignored its arguments could not keep the zero-run and API-failure
+# rows green (row H1 below proves the stub refuses a wrong argv).
+#
+# SEAMS. SOLEUR_SSR_ENUMERATE_CMD feeds per-SHA label lists (no live `.git`);
+# SOLEUR_SSR_DEADLINE lowers the internal 240 s deadline for row 8. Rows 6 and
+# 7 run a copied tree (probe + regen + the two workflows it reads) whose regen
+# is edited: the probe resolves regen from its own directory.
+#
+# Values are synthesized (cq-test-fixtures-synthesized-only): every run id,
+# SHA, label and timing is fabricated; artifact zips are built by python3 at
+# fixture time, never downloaded.
+set -uo pipefail
+
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ROOT="$(cd "$HERE/../.." && pwd)"
+PROBE_NAME="serial-source-ready-14252.sh"
+PROBE="$HERE/$PROBE_NAME"
+REGEN="$ROOT/scripts/regenerate-shard-manifest.py"
+
+fails=0
+passes=0
+pass() { printf '  PASS: %s\n' "$1"; passes=$((passes + 1)); }
+fail() { printf '  FAIL: %s\n' "$1" >&2; fails=$((fails + 1)); }
+
+PYC_BEFORE=0; [ -e "$ROOT/scripts/__pycache__" ] && PYC_BEFORE=1
+# Canonical fixture-dir guard (byte-identical to the tracked copies; P1a pins them).
+assert_fixture_dir() {
+  case "${1-}" in
+    "") printf 'FATAL: fixture dir is EMPTY; git -C "" would operate on %s\n' "$PWD" >&2; exit 2 ;;
+    */../*|*/..) printf 'FATAL: fixture dir %s contains ..; refusing\n' "$1" >&2; exit 2 ;;
+    /proc/*|/sys/*|/dev/*) printf 'FATAL: fixture dir %s is a synthetic-fs path; refusing\n' "$1" >&2; exit 2 ;;
+    /|//|/.) printf 'FATAL: fixture dir resolves to the filesystem root; refusing\n' >&2; exit 2 ;;
+    /*) : ;;
+    *)  printf 'FATAL: fixture dir %s is RELATIVE; refusing\n' "$1" >&2; exit 2 ;;
+  esac
+}
+
+WORK="$(mktemp -d -t ssr-14252-test.XXXXXX)"
+assert_fixture_dir "$WORK"
+trap 'rm -rf "$WORK"' EXIT
+
+# The light leg count the probe's imported qualification expects — read through
+# regen's own parser, never hardcoded, so a K change moves the fixture with it.
+N="$(python3 -I -B -c '
+import importlib.util, sys
+sys.dont_write_bytecode = True
+s = importlib.util.spec_from_file_location("regen", sys.argv[1])
+m = importlib.util.module_from_spec(s); s.loader.exec_module(m)
+print(m.read_ci_leg_count("test-scripts", m.CI_YML))' "$REGEN" 2>/dev/null || true)"
+if [[ ! "$N" =~ ^[0-9]+$ ]] || (( N < 1 || N > 99 )); then
+  echo "FATAL: cannot derive the light leg count from ci.yml via regen (got '$N')" >&2
+  exit 2
+fi
+
+SHA_A="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+SHA_B="bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+M_IDS=(7005 7004 7003 7002 7001)   # newest first, as gh run list returns them
+G_IDS=(8005 8004 8003 8002 8001)
+
+FX=""
+setup() {
+  FX="$WORK/fx.$((++_SETUP_N))"
+  assert_fixture_dir "$FX"
+  export FX  # the gh stub and the enumerate seam read it
+  mkdir -p "$FX/bin"
+  : > "$FX/calls.log"; : > "$FX/enum.log"
+  cat > "$FX/bin/gh" <<'STUB'
+#!/usr/bin/env bash
+set -u
+printf '%s\n' "$*" >> "$FX/calls.log"
+unexpected() {
+  printf 'STUB-UNEXPECTED: %s\n' "$1" >> "$FX/calls.log"
+  echo "gh-stub: unexpected argv: $1" >&2
+  exit 64
+}
+serve() { # <fixture> — a sibling <fixture>.fail injects an HTTP 500
+  if [ -f "$1.fail" ]; then echo "HTTP 500: Internal Server Error (stub)" >&2; exit 1; fi
+  [ -f "$1" ] || { printf 'STUB-MISSING: %s\n' "$1" >> "$FX/calls.log"; exit 64; }
+  cat "$1"
+}
+A="repos/jikig-ai/soleur/actions"
+re_jobs="^api $A/runs/([0-9]+)/jobs\\?per_page=100&page=1\$"
+re_arts="^api $A/runs/([0-9]+)/artifacts\\?per_page=100&page=1\$"
+re_run="^api $A/runs/([0-9]+)\$"
+re_zip="^api $A/artifacts/([0-9]+)/zip\$"
+case "$*" in
+  "run list --workflow main-health-monitor.yml --branch main --event workflow_dispatch --status completed -L 20 --json databaseId --jq .[].databaseId")
+    [ "${GH_REPO:-}" = "jikig-ai/soleur" ] || unexpected "GH_REPO=${GH_REPO:-unset} $*"
+    serve "$FX/runs-monitor.txt"; exit 0 ;;
+  "run list --workflow ci.yml --event merge_group --status success -L 20 --json databaseId --jq .[].databaseId")
+    [ "${GH_REPO:-}" = "jikig-ai/soleur" ] || unexpected "GH_REPO=${GH_REPO:-unset} $*"
+    serve "$FX/runs-ci.txt"; exit 0 ;;
+esac
+[ "$#" -eq 2 ] && [ "$1" = "api" ] || unexpected "$*"
+if [[ "$*" =~ $re_jobs ]]; then serve "$FX/jobs-${BASH_REMATCH[1]}.json"
+elif [[ "$*" =~ $re_arts ]]; then
+  id="${BASH_REMATCH[1]}"
+  printf 'x\n' >> "$FX/arts-$id.count"   # append-only call counter
+  n=$(wc -l < "$FX/arts-$id.count" | tr -d ' ')
+  # The Nth listing of a run serves arts-<id>.json.<N> when present: the
+  # expired-mid-sweep row ages an artifact between qualification and download.
+  if [ -f "$FX/arts-$id.json.$n" ]; then serve "$FX/arts-$id.json.$n"; else serve "$FX/arts-$id.json"; fi
+elif [[ "$*" =~ $re_run ]]; then serve "$FX/run-${BASH_REMATCH[1]}.json"
+elif [[ "$*" =~ $re_zip ]]; then
+  aid="${BASH_REMATCH[1]}"
+  [ -f "$FX/sleep-$aid" ] && sleep "$(cat "$FX/sleep-$aid")"
+  serve "$FX/art-$aid.zip"
+else unexpected "$*"
+fi
+STUB
+  chmod +x "$FX/bin/gh"
+  cat > "$FX/enum.sh" <<'ENUM'
+#!/usr/bin/env bash
+# Enumerate seam: SUITE_COMMAND rows registered at SHA $1 (fixture-fed).
+printf '%s\n' "$1" >> "$FX/enum.log"
+[ -f "$FX/enum-$1.txt" ] || { echo "enum-stub: no fixture for $1" >&2; exit 1; }
+echo "[shard] noise line the probe must ignore"
+while IFS= read -r l; do printf 'SUITE_COMMAND\t%s\tbash\tfx/%s.test.sh\n' "$l" "$l"; done < "$FX/enum-$1.txt"
+ENUM
+  chmod +x "$FX/enum.sh"
+}
+_SETUP_N=0
+
+# --- Fixture builders --------------------------------------------------------
+# labels <count> -> fx/suite-01 .. fx/suite-<count>, one per line.
+labels() { local i; for i in $(seq 1 "$1"); do printf 'fx/suite-%02d\n' "$i"; done; }
+
+# mk_enum <sha> <label-file>
+mk_enum() { assert_fixture_dir "$FX"; cp "$2" "$FX/enum-$1.txt"; }
+
+# mk_profile <file> <ms> [label-count]: every label priced at <ms>.
+mk_profile() {
+  local out="$1" ms="$2" cnt="${3:-12}"
+  assert_fixture_dir "$out"
+  labels "$cnt" | while IFS= read -r l; do printf '%s\t%s\n' "$l" "$ms"; done > "$out"
+}
+
+# mk_window <monitor|ci> <head-sha> <profile> <stamp|-> <qualifying-count> [disqualified-count]
+# Writes the run list (disqualified runs first in the list are still listed),
+# per-run jobs, artifacts, head SHA and leg zips. A disqualified run carries a
+# red test-scripts leg. Profile rows are dealt round-robin onto the N legs.
+mk_window() {
+  local wf="$1" sha="$2" profile="$3" stamp="$4" q="$5" dq="${6:-0}"
+  local -a ids
+  if [ "$wf" = monitor ]; then ids=("${M_IDS[@]}"); else ids=("${G_IDS[@]}"); fi
+  python3 -I -B - "$FX" "$wf" "$sha" "$profile" "$stamp" "$q" "$dq" "$N" "${ids[@]}" <<'PY'
+import json, os, sys, zipfile
+fx, wf, sha, profile, stamp, q, dq, n = sys.argv[1:9]
+q, dq, n = int(q), int(dq), int(n)
+ids = [int(x) for x in sys.argv[9:]]
+rows = [ln.rstrip("\n").split("\t") for ln in open(profile, encoding="utf-8") if ln.strip()]
+listed = ids[:q + dq]
+with open(os.path.join(fx, f"runs-{wf}.txt"), "w") as f:
+    f.write("".join(f"{i}\n" for i in listed))
+for pos, rid in enumerate(listed):
+    red = pos < dq  # the newest DQ runs are the disqualified ones
+    jobs = [{"name": f"test-scripts ({k}/{n})", "status": "completed",
+             "conclusion": "failure" if (red and k == 1) else "success"}
+            for k in range(1, n + 1)]
+    jobs += [{"name": f"test-scripts-heavy ({k}/3)", "status": "completed",
+              "conclusion": "success"} for k in range(1, 4)]
+    jobs.append({"name": "test-infra", "status": "completed", "conclusion": "failure"})
+    json.dump({"total_count": len(jobs), "jobs": jobs},
+              open(os.path.join(fx, f"jobs-{rid}.json"), "w"))
+    arts = [{"id": rid * 100 + k, "name": f"suite-timings-scripts-{k - 1}",
+             "expired": False} for k in range(1, n + 1)]
+    arts.append({"id": rid * 100 + 99, "name": "suite-timings-scripts-heavy-0",
+                 "expired": False})
+    json.dump({"total_count": len(arts), "artifacts": arts},
+              open(os.path.join(fx, f"arts-{rid}.json"), "w"))
+    json.dump({"id": rid, "head_sha": sha},
+              open(os.path.join(fx, f"run-{rid}.json"), "w"))
+    for k in range(1, n + 1):
+        start = "__run_boundary_start__\t0\tbytes_tmp=1\tbytes_tmpdir=1"
+        if stamp != "-":
+            start += f"\tjobs={stamp}"
+        body = [start]
+        body += [f"{l}\t{ms}" for i, (l, ms) in enumerate(rows) if i % n == k - 1]
+        body.append("__run_boundary_end__\t0\tbytes_tmp=1\tbytes_tmpdir=1")
+        with zipfile.ZipFile(os.path.join(fx, f"art-{rid * 100 + k}.zip"), "w") as z:
+            z.writestr("suite-timings.tsv", "\n".join(body) + "\n")
+PY
+}
+
+# Baseline healthy fixture: both windows full, same head SHA, identical profile.
+mk_healthy() {
+  assert_fixture_dir "$FX"
+  labels 12 > "$FX/reg.txt"; mk_enum "$SHA_A" "$FX/reg.txt"
+  mk_profile "$FX/prof.tsv" 100000
+  mk_window monitor "$SHA_A" "$FX/prof.tsv" - 5
+  mk_window ci "$SHA_A" "$FX/prof.tsv" 1 5
+}
+
+# mk_tree: a copied tree (probe + regen + the two workflows regen reads); echo
+# the copied probe path. The probe resolves regen from its own directory.
+mk_tree() {
+  local t="$FX/tree"
+  assert_fixture_dir "$t"
+  assert_fixture_dir "$ROOT"
+  mkdir -p "$t/scripts/followthroughs" "$t/.github/workflows"
+  cp "$PROBE" "$t/scripts/followthroughs/$PROBE_NAME"
+  cp "$REGEN" "$t/scripts/regenerate-shard-manifest.py"
+  cp "$ROOT/.github/workflows/ci.yml" "$ROOT/.github/workflows/main-health-monitor.yml" \
+     "$t/.github/workflows/"
+  printf '%s\n' "$t/scripts/followthroughs/$PROBE_NAME"
+}
+
+# run_probe [probe-path] -> rc; stdout in $FX/out.log, stderr in $FX/err.log.
+run_probe() {
+  local p="${1:-$PROBE}"
+  assert_fixture_dir "$FX"
+  PATH="$FX/bin:$PATH" GH_TOKEN=fake \
+    SOLEUR_SSR_ENUMERATE_CMD="bash $FX/enum.sh" \
+    SOLEUR_SSR_DEADLINE="${SOLEUR_SSR_DEADLINE:-}" \
+    bash "$p" >"$FX/out.log" 2>"$FX/err.log"
+  echo $?
+}
+
+# expect <label> <want-rc> <stream:out|err> <fixed-string the probe must print> [probe-path]
+# Asserts the exit code AND the probe's own class line, and that the gh stub saw
+# no argv outside its contract.
+expect() {
+  local label="$1" want="$2" stream="$3" needle="$4" p="${5:-$PROBE}" rc
+  rc="$(run_probe "$p")"
+  if [ "$rc" != "$want" ]; then
+    fail "$label: rc=$rc, want $want — out: $(tail -3 "$FX/out.log" | tr '\n' '|') err: $(tail -4 "$FX/err.log" | tr '\n' '|')"
+  elif ! grep -qF -- "$needle" "$FX/$stream.log"; then
+    fail "$label: rc=$rc but $stream lacks '$needle' — $(tail -4 "$FX/$stream.log" | tr '\n' '|')"
+  elif grep -q '^STUB-UNEXPECTED' "$FX/calls.log"; then
+    fail "$label: probe issued an argv outside the stub contract: $(grep '^STUB-UNEXPECTED' "$FX/calls.log" | head -2 | tr '\n' '|')"
+  else
+    pass "$label (rc=$rc)"
+  fi
+}
+
+echo "=== serial-source-ready-14252 guard (N=$N light legs) ==="
+
+# --- Preconditions -------------------------------------------------------------
+setup; assert_fixture_dir "$FX"; mk_healthy
+rc="$(PATH="$FX/bin:$PATH" bash "$PROBE" >/dev/null 2>&1; echo $?)"
+if [ "$rc" = 2 ]; then pass "no GH_TOKEN -> NOT YET (rc=2)"; else fail "no GH_TOKEN: rc=$rc want 2"; fi
+rc="$(PATH="$FX/bin:$PATH" GH_TOKEN=fake bash -x "$PROBE" >/dev/null 2>&1; echo $?)"
+if [ "$rc" = 78 ]; then pass "xtrace with a live GH_TOKEN -> refused (rc=78)"; else fail "xtrace: rc=$rc want 78"; fi
+
+# --- H1: the stub asserts its argv ----------------------------------------------
+setup; assert_fixture_dir "$FX"; mk_healthy
+rc="$(PATH="$FX/bin:$PATH" GH_REPO=jikig-ai/soleur gh run list --workflow main-health-monitor.yml \
+      --branch main --event workflow_dispatch --status success -L 20 --json databaseId --jq '.[].databaseId' \
+      >/dev/null 2>&1; echo $?)"
+rc2="$(PATH="$FX/bin:$PATH" gh run list --workflow main-health-monitor.yml --branch main \
+      --event workflow_dispatch --status completed -L 20 --json databaseId --jq '.[].databaseId' \
+      >/dev/null 2>&1; echo $?)"
+if [ "$rc" = 64 ] && [ "$rc2" = 64 ] && [ "$(grep -c '^STUB-UNEXPECTED' "$FX/calls.log")" = 2 ]; then
+  pass "H1: stub refuses a --status success monitor list and a GH_REPO-less list (64, logged)"
+else
+  fail "H1: stub accepted a wrong argv (rc=$rc rc2=$rc2) — a canned stub would keep rows vacuously green"
+fi
+
+# --- PASS: both windows full and agreeing ----------------------------------------
+setup; assert_fixture_dir "$FX"; mk_healthy
+expect "both windows full, identical, same head -> PASS" 0 out "PASS:"
+ids_ok=1
+for i in "${M_IDS[@]}" "${G_IDS[@]}"; do grep -q "\b$i\b" "$FX/out.log" || ids_ok=0; done
+if [ "$ids_ok" = 1 ]; then pass "PASS output carries all 10 run ids (both windows)"
+else fail "PASS output lacks a window run id: $(tr '\n' '|' < "$FX/out.log")"; fi
+if grep -q -- '--status completed' "$FX/calls.log" && grep -q -- '--event merge_group --status success' "$FX/calls.log"; then
+  pass "both windows were selected through regen's qualification argv"
+else fail "qualification argv missing from calls.log"; fi
+
+# --- Row 1: empty monitor window -> NOT YET --------------------------------------
+setup; assert_fixture_dir "$FX"; mk_healthy; : > "$FX/runs-monitor.txt"
+expect "row 1: zero monitor runs -> NOT YET" 2 out "NOT YET:"
+
+# --- Row 2: four qualifying monitor runs (one red leg run listed) -> NOT YET -------
+setup; assert_fixture_dir "$FX"; mk_healthy
+mk_window monitor "$SHA_A" "$FX/prof.tsv" - 4 1
+expect "row 2: 4 qualifying monitor runs (+1 red-leg run) -> NOT YET" 2 out "NOT YET:"
+setup; assert_fixture_dir "$FX"; mk_healthy
+mk_window ci "$SHA_A" "$FX/prof.tsv" 1 4
+expect "row 2b: 4 qualifying merge_group runs -> NOT YET" 2 out "NOT YET:"
+
+# --- Row 3: one-way comparison (mirror rows) ---------------------------------------
+setup; assert_fixture_dir "$FX"; mk_healthy
+mk_profile "$FX/low.tsv" 80000
+mk_window monitor "$SHA_A" "$FX/low.tsv" - 5
+expect "row 3a: monitor window 20% lower than merge_group -> FAIL" 1 err "total measured weight"
+setup; assert_fixture_dir "$FX"; mk_healthy
+mk_profile "$FX/high.tsv" 120000
+mk_window monitor "$SHA_A" "$FX/high.tsv" - 5
+expect "row 3b: monitor window 20% higher than merge_group -> FAIL" 1 err "total measured weight"
+
+# --- Row 4: a monitor leg missing two labels, registration unchanged -> FAIL -------
+setup; assert_fixture_dir "$FX"; mk_healthy
+mk_enum "$SHA_B" "$FX/reg.txt"           # different head, same registration
+head -n 10 "$FX/prof.tsv" > "$FX/short.tsv"
+mk_window monitor "$SHA_B" "$FX/short.tsv" - 5
+expect "row 4: monitor window missing 2 labels (registration unchanged) -> FAIL" 1 err "fx/suite-11"
+if grep -qF "fx/suite-12" "$FX/err.log"; then pass "row 4: both missing labels are named"
+else fail "row 4: fx/suite-12 not named: $(tr '\n' '|' < "$FX/err.log")"; fi
+
+# --- H2: a label added between the two heads is listed and does not fail -----------
+setup; assert_fixture_dir "$FX"; mk_healthy
+labels 13 > "$FX/reg13.txt"; mk_enum "$SHA_B" "$FX/reg13.txt"
+mk_profile "$FX/prof13.tsv" 100000 13
+mk_window ci "$SHA_B" "$FX/prof13.tsv" 1 5
+expect "H2: label registered only at merge_group head -> PASS, listed" 0 out "fx/suite-13"
+if grep -qx "$SHA_A" "$FX/enum.log" && grep -qx "$SHA_B" "$FX/enum.log"; then
+  pass "H2: the enumerate seam ran at both windows' newest head SHAs"
+else
+  fail "H2: enumerate seam calls: $(tr '\n' ' ' < "$FX/enum.log")"
+fi
+
+# --- Row 5: gh API failure inside regen's qualification -> CANNOT ESTABLISH --------
+setup; assert_fixture_dir "$FX"; mk_healthy; : > "$FX/jobs-7003.json.fail"
+expect "row 5: jobs API 500 during qualification -> CANNOT ESTABLISH" 3 err "CANNOT ESTABLISH (gh/API failure)"
+setup; assert_fixture_dir "$FX"; mk_healthy; : > "$FX/art-800203.zip.fail"
+expect "row 5b: artifact download 500 -> CANNOT ESTABLISH" 3 err "CANNOT ESTABLISH (download failure)"
+
+# --- Row 6: a non-zero regen exit is never a verdict --------------------------------
+setup; assert_fixture_dir "$FX"; mk_healthy
+T="$(mk_tree)"; TR="$FX/tree/scripts/regenerate-shard-manifest.py"
+python3 -I -B - "$TR" <<'PY'
+import sys
+p = sys.argv[1]; s = open(p).read()
+s = s.replace("def main():\n", "def main():\n    die('injected regen failure (stub regen)')\n", 1)
+open(p, "w").write(s)
+PY
+if grep -q "injected regen failure" "$TR"; then
+  expect "row 6: stub regen exiting 2 -> CANNOT ESTABLISH, not FAIL" 3 err "CANNOT ESTABLISH (regen exited 2" "$T"
+else
+  fail "row 6: regen stub injection did not land"
+fi
+setup; assert_fixture_dir "$FX"; mk_healthy
+python3 -I -B - "$FX/art-700105.zip" <<'PY'
+import sys, zipfile
+with zipfile.ZipFile(sys.argv[1], "w") as z:
+    z.writestr("suite-timings.tsv", "fx/suite-05\tnot-a-number\n")
+PY
+expect "row 6b: regen subprocess dies on a malformed timing row -> CANNOT ESTABLISH" 3 err "CANNOT ESTABLISH (regen exited 2"
+
+# --- Row 7: thresholds are regen's, imported — never copied ------------------------
+# fx/suite-01 runs 2.33x and +40 s slower on merge_group (per-suite drift at
+# DRIFT_SUITE_FACTOR=1.5) while the total moves ~3.5% (under DRIFT_TOTAL_PCT).
+setup; assert_fixture_dir "$FX"; mk_healthy
+sed 's/^fx\/suite-01\t.*/fx\/suite-01\t30000/' "$FX/prof.tsv" > "$FX/m7.tsv"
+sed 's/^fx\/suite-01\t.*/fx\/suite-01\t70000/' "$FX/prof.tsv" > "$FX/g7.tsv"
+mk_window monitor "$SHA_A" "$FX/m7.tsv" - 5
+mk_window ci "$SHA_A" "$FX/g7.tsv" 1 5
+expect "row 7a: one suite 2.33x slower under regen's factor 1.5 -> FAIL" 1 err "per-suite drift 'fx/suite-01'"
+rm -f "$FX"/arts-*.count
+T="$(mk_tree)"; TR="$FX/tree/scripts/regenerate-shard-manifest.py"
+sed -i 's/^DRIFT_SUITE_FACTOR = 1\.5$/DRIFT_SUITE_FACTOR = 3.0/' "$TR"
+if grep -q '^DRIFT_SUITE_FACTOR = 3\.0$' "$TR"; then
+  expect "row 7b: same windows, copied regen with DRIFT_SUITE_FACTOR=3.0 -> PASS (verdict flips)" 0 out "PASS:" "$T"
+else
+  fail "row 7b: DRIFT_SUITE_FACTOR edit did not land in the copied regen"
+fi
+
+# --- Row 8: the internal deadline bounds the deciding pass --------------------------
+setup; assert_fixture_dir "$FX"; mk_healthy; echo 8 > "$FX/sleep-800101"
+SOLEUR_SSR_DEADLINE=4 expect "row 8: a download sleeping past a 4 s deadline -> CANNOT ESTABLISH" 3 err "CANNOT ESTABLISH (deadline)"
+
+# --- Row 9: artifacts expired between qualification and download -> NOT YET ---------
+setup; assert_fixture_dir "$FX"; mk_healthy
+python3 -I -B - "$FX/arts-7003.json" <<'PY'
+import json, sys
+p = sys.argv[1]; d = json.load(open(p))
+d["artifacts"][2]["expired"] = True
+json.dump(d, open(p + ".2", "w"))
+PY
+expect "row 9: an artifact expired mid-sweep -> NOT YET" 2 out "expired mid-sweep"
+
+# --- Row 10: a jobs=2 merge_group artifact -> CANNOT ESTABLISH ----------------------
+setup; assert_fixture_dir "$FX"; mk_healthy
+mk_window ci "$SHA_A" "$FX/prof.tsv" 2 5
+expect "row 10: jobs=2 merge_group window -> CANNOT ESTABLISH" 3 err "merge_group window is no longer serial"
+
+# --- Hygiene: importing regen leaves no bytecode cache --------------------------------
+if [ "$PYC_BEFORE" = 0 ] && [ -e "$ROOT/scripts/__pycache__" ]; then
+  fail "a bytecode cache appeared under scripts/__pycache__ (importlib without dont_write_bytecode)"
+else
+  pass "no bytecode cache written under scripts/ by the probe's regen import"
+fi
+
+echo ""
+echo "serial-source-ready-14252.test.sh: $((passes + fails)) checks, $passes passed, $fails failed"
+[ "$fails" -eq 0 ] || exit 1
+echo "All tests passed"

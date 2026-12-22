@@ -311,7 +311,9 @@ printf '#!/usr/bin/env bash\n\t# test-all.sh\necho ok\n'                        
 # shellcheck disable=SC2016  # a literal fixture body: $REPO_ROOT must stay unexpanded
 printf '#!/usr/bin/env bash\nbash "$REPO_ROOT/scripts/test-all.sh" --enumerate\n' > "$_S8_DIR/code.sh"
 printf '#!/usr/bin/env bash\necho hi  # test-all.sh\n'                          > "$_S8_DIR/trailing.sh"
-printf '#!/usr/bin/env bash\n# drives test-all.sh below\nbash scripts/test-all.sh --enumerate\n' > "$_S8_DIR/mixed.sh"
+# mixed.sh's code line STARTS with the mention, so a predicate that demands a non-`#` character ahead of the match
+# (`^[[:space:]]*[^[:space:]#].*test-all`) misses it and this row goes red.
+printf '#!/usr/bin/env bash\n# drives test-all.sh below\ntest-all.sh --enumerate\n' > "$_S8_DIR/mixed.sh"
 {
   printf '#!/usr/bin/env bash\nbash scripts/test-all.sh --enumerate\n'
   awk 'BEGIN { for (i = 0; i < 16384; i++) print ": filler line padding the body past any pipe buffer ......" }'

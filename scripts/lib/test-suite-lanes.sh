@@ -285,13 +285,12 @@ _lane_derive() {
     return 0
   fi
   local toks=""
-  # Full-line comments are stripped for the lock signal only (#14252): a header that merely NAMES the runner is not a
-  # spawner. One capture into a function-local, then a here-string — never `grep -v | grep -q` (under pipefail the
-  # early-exiting consumer SIGPIPEs the producer on a large body and the lock silently vanishes); `local` because
-  # every consumer sources this file and the lanes test uses `_body` itself.
-  local _body
-  _body="$(grep -vE '^[[:space:]]*#' "$f" 2>/dev/null || true)"
-  grep -qE 'test-all\.sh' <<<"$_body" && toks+="lock:test-all "
+  # Full-line comments do not count for the lock signal only (#14252): a header that merely NAMES the runner is not a
+  # spawner. ONE anchored grep on the file: the first non-blank character of the matching line is not `#`
+  # (`^[[:space:]]*` then an optional run that starts with a non-space non-`#` character). Never `grep -v | grep -q`
+  # (under pipefail the early-exiting consumer SIGPIPEs the producer on a large body and the lock silently vanishes),
+  # and no capture + here-string either: that costs a subshell and a temp file per lookup (~9 ms vs ~2 ms, measured).
+  grep -qE '^[[:space:]]*([^[:space:]#].*)?test-all\.sh' "$f" 2>/dev/null && toks+="lock:test-all "
   grep -qE 'git -C ["'"'"']?\$[{]?(REPO_ROOT|REPO)["'"'"']? (status|diff|add|commit|checkout|restore|reset|stash|worktree|tag|merge|rebase|push|pull|fetch)' "$f" 2>/dev/null \
     && toks+="repo:index "
   grep -qE 'xargs[^|]*-P|--max-pool-size' "$f" 2>/dev/null && toks+="cpu:pool "

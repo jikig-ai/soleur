@@ -24,3 +24,9 @@
 - soleur:plan, soleur:plan-review, soleur:deepen-plan; agents: cto (5 batches, 34 rulings), architecture-strategist, code-simplicity-reviewer, test-design-reviewer, repo-research-analyst, learnings-researcher, functional-discovery.
 
 cto_spawns=1
+
+## Work Phase Evidence (for the PR body)
+- Lane census (8b): before locked=197 total=880; after locked=81 total=899.
+- RED on unmodified classifier: section 6 `git-data-root-token-census:lock-masking(raw=[lock:test-all])`; section 8 comment-only/indented/tabbed got `[lock:test-all]`.
+- --census-check wall: before 123,221 ms; after AC3 alone 143,210 ms (over 142,000); after CTO ruling W1 (free rows may take worker 0) 128,211 ms, rc 0.
+- Branch dry run main-health-monitor 51029110268 (head 6cdc76d09e): 15/15 suite-timings-scripts* artifacts, all start rows `jobs=1`; drift report over 12 light dirs: `RUN_MODE light jobs=1 source=timings-dir files=12`, `GROUP_SHAPE light 876 12`. Legs 7/12 and 12/12 red on two PR defects (lint-shell-capture-exit S4 in a13_rows; test-affected-kb-consumers baseline rows for the runbook-path message) — fixed in 6dafed5b7c.
