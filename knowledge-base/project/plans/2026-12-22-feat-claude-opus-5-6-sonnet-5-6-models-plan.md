@@ -16,14 +16,17 @@ requires_cpo_signoff: true
 
 Move Soleur from Opus 5.5 and Sonnet 5.5 to `claude-opus-5-6` and `claude-sonnet-5-6`. The first Claude Code release that knows both ids is 2.1.354 (Agent SDK 0.3.354), so the pins move first.
 
-**That bump is the risky half.** From 2.1.346 the CLI starts the system `bwrap` and ignores `PATH`. Our sandbox hardening is a `bwrap` shim found through `PATH`, so the bump would switch it off while every current check stays green.
+**That bump is the risky part.** From 2.1.346 the CLI starts the system `bwrap` and ignores `PATH`. Our sandbox hardening is a `bwrap` shim found through `PATH`, so the bump would switch it off while every current check stays green.
 
-The work is therefore two PRs:
+The work ships as three PRs:
 
-- **PR 1 (this branch):** pins, shim enforcement, and guards that can read the new binaries. Model ids stay on 5.5.
-- **PR 2 (new branch, after PR 1 is live):** the id swap, explicit effort, the new stop reason, and a pinned leader prompt.
+| PR | Content | Can merge |
+|---|---|---|
+| **1a (this branch)** | Shim selected by an admin settings file, proof that it ran, refusal without it. Pins and ids unchanged. | When green |
+| **1b** | CLI 2.1.354 and SDK 0.3.354, plus guards that can read them. Ids stay on 5.5, but the `opus` and `sonnet` aliases move to 5.6. | After 1a has passed one real deploy, and not before 2026-12-24 18:19 UTC |
+| **2** | The id swap, explicit effort, the new stop reason, a pinned leader prompt. | After 1b is live |
 
-Rulings F1 to F10 are in `knowledge-base/project/specs/feat-one-shot-claude-5-6-models/decision-challenges.md`. Spec lacks valid lane: defaulted to cross-domain (TR2 fail-closed).
+Rulings F1 to F10 and G1 to G8 are in `knowledge-base/project/specs/feat-one-shot-claude-5-6-models/decision-challenges.md`. The branch has no spec, so `lane` defaults to cross-domain.
 
 ## Research Insights
 
@@ -41,8 +44,11 @@ Measured offline on 2026-12-22 with the real binaries, a local stand-in for the 
 | 0.3.354 | `/usr/local/bin` | `/etc/claude-code/managed-settings.json` | yes | succeeds |
 
 - The second and fourth rows were repeated with a matched 0.3.354 wrapper and binary; the others used the 0.3.321 wrapper.
-- `SOLEUR_BWRAP_SECCOMP_BPF` reached the shim in 3 of its 4 invocations. The fourth is unidentified (task 1.3).
-- `measureShimAndFilter` in `infra/lib/sdk-bash-probe.mjs` and `probeAgentSandboxHardening` in `server/agent-runner-sandbox-config.ts` look for the shim on `PATH`, not at what started. The deploy smoke would report `pass`.
+- 0.3.321 also uses the shim with the admin file present, so PR 1a is safe on the current pin.
+- `SOLEUR_BWRAP_SECCOMP_BPF` reached the shim in 3 of its 4 invocations on 0.3.354 (2 of 2 on 0.3.321). The fourth is unidentified (task 1b.3).
+- `measureShimAndFilter` in `infra/lib/sdk-bash-probe.mjs` and `probeAgentSandboxHardening` in `server/agent-runner-sandbox-config.ts` look for the shim on `PATH`, not at what started. The deploy smoke would report `pass`, and it never blocks a deploy anyway (`run_sdk_bash_smoke || true` in `infra/ci-deploy.sh`).
+- Seven test harnesses and probes also put a shim first on `PATH` and would silently test the system `bwrap` (task 1b.6).
+- Vendor docs: `sandbox.bwrapPath` is read from every admin source, and a higher-ranked source wins. Task 1b.1 measures whether any source other than our file can apply in our sessions.
 - `server/agent-outer-wrap.ts` binds a fixed list of `/etc` files. With `AGENT_OUTER_WRAP=1` the admin file would be invisible.
 
 ### What each pin does with each model id
@@ -79,7 +85,7 @@ Not used anywhere: advisor tool, computer use, fast mode, batches, MCP connector
 
 ### Changelog lines from 2.1.322 to 2.1.354 that touch us
 
-Filtered by risk words, not read line by line; task 1.1 finishes the read.
+Filtered by risk words, not read line by line; task 1b.2 finishes the read.
 
 - 2.1.347: read-only Bash with shell syntax now asks the host (`canUseTool`), so users may see more approval cards.
 - 2.1.341: sandboxed commands lose saved credential reads by default. `claude -p` stops when a session continues under another API key (rolling out; a key change on resume still worked offline).
@@ -103,6 +109,8 @@ Filtered by risk words, not read line by line; task 1.1 finishes the read.
 
 - Server-side fallback: serves none of the four properties (F7).
 - A retry on schema failure: existing fallbacks cover it (F6).
+- A standalone model probe and a network namespace: the existing stub covers them (G4).
+- A boot-time effect probe: the deploy gate tests the same image (G2).
 - Replacing `/usr/bin/bwrap`: the C4 render and outer wrap use that path on purpose.
 
 ## Open Code-Review Overlap
@@ -111,93 +119,134 @@ None. 200 open code-review issues were searched for 15 of the planned files.
 
 ## User-Brand Impact
 
-**If this lands broken, the user experiences:** a Command Center chat whose Bash calls all fail, or an agent session that is refused at start.
+**If this lands broken, the user experiences:**
+
+- PR 1a and 1b: a Command Center chat whose Bash calls all fail, or a session refused at start.
+- PR 1b: more approval cards. An unanswered card times out after 5 minutes.
+- PR 2: a leader run that dies partway after spending the founder's credits, through a changed prompt or a turn that hits its 4,096-token limit.
 
 **If this leaks, the user's data is exposed via:** a sandboxed command in another tenant's session reading this user's `/proc/<pid>/environ`, including API keys, because the shim was skipped.
+
+**Founder's own key:** later auto-compact arrives with the pin (1b), and about 10% more cost per task with Sonnet 5.6 (2). Session caps stay at $2 and $5, so a session may reach its cap sooner. Task 1b.4 bounds this.
+
+**Accepted window:** if the shim is bypassed in production while the file is still correct, the runtime synthetic (every 15 minutes) pages but sessions continue until rollback to the previous image. The rollback trigger is the first `shim_bypassed` verdict. PR 1b closes the same gap at deploy time.
 
 **Brand-survival threshold:** single-user incident
 
 CPO sign-off is recorded under Domain Review. `soleur:engineering:review:user-impact-reviewer` runs at review.
 
-## Implementation Phases: PR 1 (this branch)
+## Implementation Phases: PR 1a (this branch)
 
-Containment rule for every probe: no network, dummy key, `HOME` masked, root read-only, never a credentialed shell.
+Containment rule for every probe in all three PRs: no external network, dummy key, `HOME` masked, root read-only, never a credentialed shell. Paths are under `apps/web-platform/` unless noted. Write the failing test before each change.
 
-### Phase 1: finish measuring
+- **1a.1 Evidence.** Export the descriptor, `/proc` and `unshare` commands with their classifiers from `scripts/sandbox-canary.mjs`, and use them in `infra/lib/sdk-bash-probe.mjs` instead of the `PATH` lookup.
+  - Plant a descriptor that reaches `bwrap`. A missing `unshare` binary is an infra error, not a pass. Bind every field to the run's nonce.
+  - The verdict gains the closed reason `shim_bypassed`: Bash was dispatched, the nonce came back, and the evidence shows no hardening. It pages but does not block in this PR.
+- **1a.2 Admin file.** Add `infra/claude-managed-settings.json` containing only `{"sandbox":{"bwrapPath":"/usr/local/bin/bwrap"}}`.
+  - Re-include it by exact path in `.dockerignore`, which excludes `infra/`.
+  - Copy it in the `Dockerfile` to `/etc/claude-code/managed-settings.json`, owner root, mode 0444.
+  - After `USER soleur`, a `RUN` step asserts content, owner, mode, that uid 1001 cannot write it, and that `/usr/bin/socat` exists. A bad image then cannot be built.
+- **1a.3 Refusal.** `probeAgentSandboxHardening` checks the parsed `bwrapPath`, root ownership of file and directory, non-writability, and that no `managed-settings.d` exists. It replaces the `PATH` lookup and runs once per process.
+  - `buildAgentQueryOptions` refuses in production when that check failed. `buildAgentSandboxConfig` stays unchanged, because OpenCode uses it too.
+  - Report with `feature=agent-sandbox`, `op=shim-not-enforced`.
+- **1a.4 Message.** Throw a typed error, handled above the generic `else` in `server/cc-dispatcher.ts` and in `server/error-sanitizer.ts`. Keep the saved `session_id`. Copy: "Agent sessions are paused because of a problem on our side. Nothing ran, and your work is safe. Please try again later."
+- **1a.5 Outer wrap.** Bind `/etc/claude-code` read-only and mandatory, with an injectable source for tests, and refresh `infra/agent-outer-wrap-argv.json`. The flag stays off.
+- **1a.6 Suites.** Mount the file in `infra/sandbox-masked-proc-docker.test.sh`, taking source, destination and mode from the Dockerfile's `COPY` line. Add an evidence arm, and a control arm with no shim at all in which each evidence field must flip on its own. Extend `infra/sandbox-hardening-contract.sh` to check the file, the `COPY` line and the `.dockerignore` line.
+- **1a.7 Alert and records.** Add a Sentry alert for `op=shim-not-enforced` with its contract test. Amend ADR-075 and ADR-079. File the tracking issues for PR 1b, PR 2 and F10 (resumed sessions never see updated context; measured on a mock only).
 
-- 1.1 Read the 2.1.322 to 2.1.354 changelog line by line for *prompt, permission, callback, trust, skip, allow, sandbox*. Measure each hit that reaches us with the production option shape, old pin as control. Cover at least 2.1.347 and 2.1.341.
-- 1.2 Record which of our runs now ask the user more often, and list every `opus`/`sonnet` alias user that the bump alone moves to 5.6.
-- 1.3 Identify the shim invocation that ran without `SOLEUR_BWRAP_SECCOMP_BPF`. If it wraps a user command, stop and fix that first.
+## Implementation Phases: PR 1b
 
-### Phase 2: enforce the shim (tests first)
+Develop against 0.3.354 and 2.1.354 unpacked outside the repo, with the current pins as control. New-pin assertions land in the same commit as the pins.
 
-- 2.1 In `infra/lib/sdk-bash-probe.mjs`, replace the `PATH` inference with evidence gathered inside the sandboxed call: nested `unshare -U` gets EPERM, `/proc` lists no pid directory, and no unexpected file descriptor is open. A bypassed shim is `sdk_bash_smoke_failed`, never `smoke_infra_error`.
-- 2.2 Add `infra/claude-managed-settings.json` containing only `{"sandbox":{"bwrapPath":"/usr/local/bin/bwrap"}}`. Copy it in the `Dockerfile` to `/etc/claude-code/managed-settings.json`, owner root, mode 0444. Leave `socatPath` unset and assert `/usr/bin/socat` exists.
-- 2.3 In `server/agent-runner-sandbox-config.ts`, check exact content, root ownership and non-writability before a production dispatch. On mismatch refuse the session and report `feature=agent-sandbox`, `op=shim-not-enforced`.
-- 2.4 Bind `/etc/claude-code` read-only (mandatory, not `-try`) in `server/agent-outer-wrap.ts` and refresh `infra/agent-outer-wrap-argv.json`.
-- 2.5 Extend `infra/sandbox-masked-proc-docker.test.sh`: the real SDK in the built image as uid 1001, with a control arm that removes the admin file and must go red, and an arm proving the unix-deny selector still makes `AF_UNIX` fail.
-- 2.6 Extend `infra/sandbox-hardening-contract.sh` to check that the file, the `COPY` line and the outer-wrap bind exist.
+- **1b.1 Settings precedence (blocking).** On both pins, measure whether a settings source ranked above our file can apply in our sessions, using the production env.
+  - A custom base URL skips the relevant fetch and gives a false "safe", so intercept the API host offline with a test certificate and include a positive control.
+  - Strings in the new binary suggest that having an admin file may already block other sources. That is not a measurement, so add no sign-in keys to the file before this result.
+  - PR 1b does not merge while the answer is yes. Confirmed detail goes to a private GitHub security advisory, never to this repository.
+- **1b.2 Changelog.** Read 2.1.322 to 2.1.354 line by line for *prompt, permission, callback, trust, skip, allow, sandbox*. Measure each hit that reaches us, including 2.1.347 and 2.1.341.
+- **1b.3 Selector.** Identify the shim invocation that ran without `SOLEUR_BWRAP_SECCOMP_BPF`. If it wraps a user command, fix that before merge.
+- **1b.4 User-visible change.** Replay a fixed set of common read-only commands on both pins and count approval cards. A command that newly asks blocks the merge until it is safely allowlisted or the CPO accepts it. Bound the auto-compact cost and state whether the session caps stay.
+- **1b.5 Model guards.** Expose request bodies from `test/helpers/anthropic-stub.ts` and rewrite Guards 4 to 6 on it for both platform binaries. Reviewed literals carry each alias target and its default effort. `[2b]` in `audit-models.sh` prints "not measured here" and names the test.
+- **1b.6 Harnesses.** Extend `doCapture` and the docker suite's `rec-bwrap` arm to record the vendor argv, every `--args` payload and the shim's output, then delete the builder-text scanners.
+  - Move the seven `PATH`-shim harnesses to a root-owned dispatcher that CI installs. It runs a per-test target, exits non-zero when none is set, and never ships in the image or on a developer machine.
+- **1b.7 Pins.** After 2026-12-24 18:19 UTC, bump both packages in `package.json`, the `Dockerfile`, `scheduled-marketplace-drift.yml` and the pen-cli manifest, and regenerate both lockfiles without an age override. Update or mark historical every hit of `git grep -E '2\.1\.321|0\.3\.321'` outside `knowledge-base`.
+- **1b.8 Re-measure.** Sandbox suites, the cron hook denial probe with the admin file present, the cron-spawn-isolation Phase 0 probe, the pen-cli contract probe, and the `fable` alias probe. Record results in the `sdk-bump-verified:` trailer.
+- **1b.9 Gate.** In `infra/ci-deploy.sh`, `shim_bypassed` alone sets `CANARY_HEALTHY=false`. The call site needs its own return path, because `|| true` swallows every verdict today. Enable it only after 1a's smoke has passed on a real deploy. Other verdicts stay non-blocking (#10548).
 
-### Phase 3: replace the binary-reading guards
+## Implementation Phases: PR 2
 
-- 3.1 Add `apps/web-platform/scripts/cli-model-probe.mjs`: runs a given binary against a loopback mock and prints model, `max_tokens`, effort and alias target per id.
-- 3.2 Rewrite Guards 4 to 6 on top of it for both platform binaries, with reviewed alias targets as literals. Point `[2b]` at the same script; without a namespace it prints UNKNOWN.
-- 3.3 Replace the static argv pins with a recorded argv: what the vendor builder emits (including `--args` payloads) and what the shim passes on, each pinned to the SDK version.
-- 3.4 Move `sandbox-canary.mjs --capture` off its `PATH` shim.
-
-### Phase 4: move the pins
-
-- 4.1 Bump `@anthropic-ai/claude-code` to 2.1.354 and `@anthropic-ai/claude-agent-sdk` to 0.3.354 in `apps/web-platform/package.json`, the `Dockerfile`, `scheduled-marketplace-drift.yml` and the pen-cli manifest. Regenerate both lockfiles after 2026-12-24 18:19 UTC, without an age override.
-- 4.2 Update the version literals in the tests listed below. Re-measure before changing a comment that says "measured".
-- 4.3 Re-run the sandbox suites, the cron hook denial probe (admin file present, old pin as control), the pen-cli contract probe, and the `fable` alias probe from the launch checklist.
-- 4.4 Record results in the `sdk-bump-verified:` trailer.
-
-### Phase 5: record and ship
-
-- 5.1 Addenda to ADR-075 and ADR-079; update the launch skill's `grep` recipes and its "in ONE PR" line.
-- 5.2 File the F10 issue: resumed sessions never see updated connected-services, storage or held-file lines. Include the retry cost, that it was measured on a mock, and that third-party text must be fenced as untrusted.
-- 5.3 File the PR 2 tracking issue with the phases below.
-
-## Implementation Phases: PR 2 (new branch)
-
-Starts when PR 1 is deployed and the new smoke has passed in production.
-
-- 6.1 Add `claude-opus-5-5=claude-opus-5-6` and `claude-sonnet-5-5=claude-sonnet-5-6` to `AUTOFIX_PAIRS`, retarget every same-tier pair, and update the six places in `model-launch-review.test.ts`.
-- 6.2 Add a hold list to `audit-models.sh`, keyed by file and id and naming #12589, for the four workflows and the constraint-scaffold template. `--detect` and `--fix` honour it, print HELD, and fail once the action pin changes.
-- 6.3 Run `--fix`, then update the coupled tests and fixtures it does not touch.
-- 6.4 Add `effort` to `postAnthropicMessage`'s `outputConfig`, merged with `format`, and set the F5 values.
-- 6.5 Add `schema_enforcement_failed` to the known and unusable stops, add the new refusal categories, and parse output only when `stop_reason` is `end_turn` in all four schema callers and `compound-promote.sh`.
-- 6.6 Pin the leader's `systemPrompt`, `tools` and `promptVersion` in one memoized step. Do not pin the model. A tool the new code no longer has returns an error result.
-- 6.7 Compare the leader loop at `high` and `medium` (operator authorization needed). If `high` hits `max_tokens` and `medium` does not, ship `medium`.
-- 6.8 Amend ADR-053, update `plugins/soleur/AGENTS.md` and the expense note, and close #9250.
+- **2.1** Add `claude-opus-5-5=claude-opus-5-6` and `claude-sonnet-5-5=claude-sonnet-5-6` to `AUTOFIX_PAIRS`, retarget every same-tier pair, and update the six places in `model-launch-review.test.ts`.
+- **2.2** Add a `HELD` list of `path=id` entries to `audit-models.sh`, naming #12589, for the four workflows and the constraint-scaffold template. `--detect` and `--fix` skip them and print HELD. Note beside `KNOWN_ACTION_PINS` that a new pin lifts the hold.
+- **2.3** Run `--fix`, then update the coupled tests and fixtures it does not touch.
+- **2.4** Add `effort` to `postAnthropicMessage`'s `outputConfig`, merged with `format`, and set the F5 values.
+- **2.5** Add `schema_enforcement_failed` to the known and unusable stops, add the new refusal categories, and parse output only when `stop_reason` is `end_turn` in every schema caller and in `scripts/compound-promote.sh`.
+- **2.6** Pin the leader run. After the kill-switch check, memoize `systemPrompt`, `tools`, `promptVersion` and the rendered first user message in one step, and build the request, `allowedTools` and `prompt_version` from it.
+  - Do not pin the model. A pinned tool that the new code dropped returns an error result.
+  - PR 2 changes no leader prompt or tool, because runs in flight at that deploy capture the new code's text.
+- **2.7** Compare 5.5 and 5.6, once spending is authorized (at most about $15.30):
+  - Leader loop at `high` and `medium`. If `high` hits `max_tokens` and `medium` does not, ship `medium`.
+  - 12 Command Center tasks per model, each capped at $0.50, covering a Bash call, an approval, a resumed session and a PDF. No new failed run, refusal, `max_tokens` stop or missing approval. Rerun a regression twice; a repeat holds that surface on 5.5. This catches breakage and does not rank quality.
+  - Without authorization, hosted chat and the leader loop stay on 5.5 and the rest ships. Holding the leader loop needs its own model constant, `MODEL_PRICING` row and `HELD` entry.
+- **2.8** Amend ADR-053 and ADR-042, update `plugins/soleur/AGENTS.md`, the launch skill and the expense note, and close #9250.
 
 ## Files to Create
 
-- `apps/web-platform/infra/claude-managed-settings.json`
-- `apps/web-platform/scripts/cli-model-probe.mjs`
-- `apps/web-platform/test/cli-model-probe.test.ts`
+- PR 1a: `apps/web-platform/infra/claude-managed-settings.json`, `apps/web-platform/test/sentry-shim-not-enforced-alert-op-contract.test.ts`
+- PR 1b: `apps/web-platform/test/helpers/bwrap-dispatcher.sh`
 
 ## Files to Edit
 
-**PR 1, code and infra**
+**PR 1a** (under `apps/web-platform/`)
 
-- `apps/web-platform/Dockerfile`, `apps/web-platform/package.json`, `apps/web-platform/package-lock.json`
-- `apps/web-platform/infra/lib/sdk-bash-probe.mjs`, `apps/web-platform/infra/sandbox-hardening-contract.sh`, `apps/web-platform/infra/sandbox-canary-argv.json`, `apps/web-platform/infra/agent-outer-wrap-argv.json`, `apps/web-platform/infra/sentry/issue-alerts.tf`
-- `apps/web-platform/server/agent-runner-sandbox-config.ts`, `apps/web-platform/server/agent-outer-wrap.ts`
-- `apps/web-platform/scripts/sandbox-canary.mjs`, `apps/web-platform/scripts/lib/sandbox-network-cache-verdict.ts`
-- `.github/workflows/scheduled-marketplace-drift.yml`
-- `plugins/soleur/skills/pencil-setup/scripts/pen-cli/package.json` and its `package-lock.json`
-- `plugins/soleur/skills/model-launch-review/SKILL.md`, `plugins/soleur/skills/model-launch-review/scripts/audit-models.sh`
+- `Dockerfile`, `.dockerignore`
+- `infra/lib/sdk-bash-probe.mjs`, `infra/sdk-bash-verdict.sh`, `infra/ci-deploy.sh`, `infra/web-bash-synthetic.sh`, `infra/sandbox-hardening-contract.sh`, `infra/agent-outer-wrap-argv.json`, `infra/sentry/issue-alerts.tf`
+- `scripts/sandbox-canary.mjs`
+- `server/agent-runner-sandbox-config.ts`, `server/agent-runner-query-options.ts`, `server/agent-outer-wrap.ts`, `server/cc-dispatcher.ts`, `server/error-sanitizer.ts`
+- `infra/sandbox-masked-proc-docker.test.sh`, `test/sdk-bash-probe-parity.test.ts`, `test/agent-outer-wrap.test.ts`, `test/agent-runner-query-options.test.ts`
+- ADR-075 and ADR-079 under `knowledge-base/engineering/architecture/decisions/`
 
-**PR 1, tests** (under `apps/web-platform/` unless noted)
+**PR 1b** (under `apps/web-platform/` unless noted)
 
-- `infra/sandbox-masked-proc-docker.test.sh`
-- `test/`: `server/inngest/claude-cli-pin-knows-models.test.ts`, `helpers/vendored-bwrap-tail.ts`, `sandbox-vendored-argv-tail.test.ts`, `sdk-bash-probe-parity.test.ts`, `agent-outer-wrap.test.ts`, `sandbox-canary.test.ts`, `claude-pin-lockstep.test.ts`, `adhoc-npm-install-pin-table.test.ts`, `broker-mechanism-spike.test.ts`, `sandbox-network-cache-verdict.test.ts`, `remeasure-sdk-sandbox-network-cache.test.sh`
-- `plugins/soleur/test/model-launch-review.test.ts`
+- `package.json`, `package-lock.json`, `Dockerfile`, `infra/ci-deploy.sh`, `infra/sandbox-canary-argv.json`, `infra/sandbox-masked-proc-docker.test.sh`, `scripts/lib/sandbox-network-cache-verdict.ts`
+- Scripts that capture in the image: `scripts/sandbox-canary.mjs`, `scripts/sandbox-canary-verify-in-image.sh`, `scripts/plugin-root-propagation-verify-in-image.sh`, `scripts/plugin-root-sandbox-propagation-probe.mjs`
+- Harnesses in `test/`: `sandbox-proc-mask-runtime`, `sandbox-credential-deny-runtime`, `sandbox-credential-deny-argv`, `sandbox-wrapped-command-runtime`, `agent-sandbox-credential-deny-behavioural` (all `.test.ts`), `helpers/netns-egress-harness.mts`
+- Guards in `test/`: `helpers/anthropic-stub.ts`, `helpers/vendored-bwrap-tail.ts`, `sandbox-vendored-argv-tail.test.ts`, `server/inngest/claude-cli-pin-knows-models.test.ts`, `server/inngest/cron-spawn-isolation.test.ts`, `sandbox-startup-classifier.test.ts`, `claude-pin-lockstep.test.ts`, `adhoc-npm-install-pin-table.test.ts`, `broker-mechanism-spike.test.ts`, `sandbox-network-cache-verdict.test.ts`, `remeasure-sdk-sandbox-network-cache.test.sh`
+- `.github/workflows/ci.yml`, `.github/workflows/scheduled-marketplace-drift.yml`
+- `plugins/soleur/AGENTS.md`, `plugins/soleur/skills/model-launch-review/SKILL.md` and its `scripts/audit-models.sh`, `plugins/soleur/test/model-launch-review.test.ts`, `plugins/soleur/skills/pencil-setup/scripts/pen-cli/package.json` and `package-lock.json`
 
-**PR 1, records:** ADR-075 and ADR-079 under `knowledge-base/engineering/architecture/decisions/`
+**PR 2:** every id site found by `git grep -lE 'claude-(opus|sonnet)-5-5'` at that time, plus `_cron-shared.ts`, `cron-weekly-release-digest.ts`, `cron-compound-promote.ts`, `agent-on-spawn-requested.ts` and its `agent-on-spawn-requested-leader-loop.test.ts`, `compound-promote-create-arm.ts`, `anthropic-stop-report.ts`, `scripts/compound-promote.sh`, `audit-models.sh`, ADR-042, ADR-053.
 
-**PR 2:** the id sites found by `git grep -lE 'claude-(opus|sonnet)-5-5'` at that time, plus `_cron-shared.ts`, `cron-weekly-release-digest.ts`, `cron-compound-promote.ts`, `agent-on-spawn-requested.ts`, `leader-prompts/constants.ts`, `model-tiers.ts`, `compound-promote-create-arm.ts`, `anthropic-stop-report.ts`, `agent-model-defaults.ts`, `scripts/compound-promote.sh`, ADR-053.
+## Infrastructure (IaC)
+
+### Terraform changes
+
+One new `sentry_alert` in the existing root `apps/web-platform/infra/sentry/`. No new provider, variable or secret. The admin settings file is part of the container image.
+
+### Apply path
+
+`apply-sentry-infra.yml` applies the alert on merge. The image ships through the normal canary deploy, with no host change and no extra downtime.
+
+### Distinctness / drift safeguards
+
+The alert follows `masked_dir_precreate_failed`, including `ignore_changes = [environment]` and a `frequency_minutes` value no other rule uses.
+
+### Vendor-tier reality check
+
+Same resource type and tier as the existing alerts.
+
+## Encryption Posture
+
+Detection fires on `issue-alerts.tf`. There is no new store and no new connection; this records the unchanged one.
+
+```yaml
+at_rest: []
+in_transit:
+  - connection: "web server -> Sentry ingest (existing)"
+    enforced_at: "apps/web-platform/sentry.server.config.ts (existing Sentry SDK client)"
+    tls: "HTTPS / TLS >= 1.2"
+    cert_verification: on
+    does_not_defend: "a leaked Sentry credential, which would expose event metadata"
+    disclosed_as: "not-publicly-claimed"
+```
 
 ## Observability
 
@@ -209,16 +258,16 @@ liveness_signal:
   configured_in: apps/web-platform/infra/web-bash-synthetic.sh
 error_reporting:
   destination: Sentry web-platform, feature=agent-sandbox op=shim-not-enforced
-  fail_loud: the session is refused and the smoke verdict is sdk_bash_smoke_failed
+  fail_loud: the session is refused with a plain message, and a bypass seen by the smoke pages
 failure_modes:
   - mode: the CLI starts a bwrap other than the shim
-    detection: in-sandbox probe reports userns_denied, proc_pid_count and extra_fd_count as separate fields
-    alert_route: Sentry rule on op=shim-not-enforced
+    detection: in-sandbox probe reports userns_denied, proc_pid_count and extra_fd_count as separate fields with reason shim_bypassed
+    alert_route: Sentry alert on the smoke or synthetic verdict shim_bypassed
   - mode: admin settings file missing, writable or changed
-    detection: pre-dispatch check reports which of content, owner or mode failed
+    detection: the per-process check reports which of content, owner, mode or extra directory failed
     alert_route: Sentry rule on op=shim-not-enforced
   - mode: pinned CLI does not know a model id
-    detection: cli-model-probe in CI returns 32000 tokens for a tier id
+    detection: claude-cli-pin-knows-models.test.ts sees 32000 tokens for a tier id
     alert_route: required CI check
 logs:
   where: Sentry events and the deploy job log
@@ -233,8 +282,8 @@ discoverability_test:
 ### ADR
 
 - Amend ADR-075: the shim is selected by the admin settings file, not by `PATH`, and a session without it is refused.
-- Amend ADR-079: shim coverage is proved from inside the call; the argv fixture is captured, not read from the binary.
-- PR 2 amends ADR-053 with the 5.6 tiers, efforts and held workflows.
+- Amend ADR-079: shim coverage is proved from inside the call (1a); `shim_bypassed` gates a deploy, and the argv fixture is captured, not read from the binary (1b).
+- PR 2 amends ADR-053 with the 5.6 tiers, efforts and held workflows, and ADR-042 with the pinned leader prompt.
 
 ### C4 views
 
@@ -251,28 +300,29 @@ No C4 change. Checked against `model.c4`, `views.c4` and `spec.c4` by listing ev
 
 **Property.** Every sandboxed command in a production agent session runs beneath the hardened shim.
 
-**Assembly.** The chokepoint is the `bwrap` binary the CLI starts. It is reached by hosted chat sessions, leader sessions, support sessions and the PDF router, with the outer wrap on or off. Evidence comes from inside the sandbox, so it does not depend on how the binary was found.
+**Assembly.** The chokepoint is the `bwrap` binary the CLI starts. Every sandboxed session reaches it through `buildAgentQueryOptions`, where the refusal sits. Evidence comes from inside the sandbox, so it does not depend on how the binary was found. The PDF router calls the SDK with no tools and no sandbox, so it never starts `bwrap`.
 
 **Mutation matrix:**
 
 | # | Mutation | Expected |
 |---|---|---|
-| 1 | Remove the admin settings file from the image | RED |
+| 1 | Remove the admin settings file: the image build and the refusal check both fail | RED |
 | 2 | Point `bwrapPath` at `/usr/bin/bwrap` | RED |
-| 3 | Keep the file but drop the outer-wrap bind, then run with `AGENT_OUTER_WRAP=1` | RED |
-| 4 | Make the probe return without running a Bash call | RED |
+| 3 | Drop the outer-wrap bind: the file is not visible inside the wrap | RED |
+| 4 | File intact, but the CLI ignores `bwrapPath` (1b, new pin) | RED |
 | 5 | First Bash call goes through the shim, a second one does not | RED |
-| 6 | Make the file writable by uid 1001 | RED |
-| 7 | Harness: replace the in-sandbox evidence with the old `PATH` check | RED |
-| 8 | Harness, must pass: same JSON with different whitespace in the test's own fixture for the parsed-content check | GREEN |
+| 6 | Make the file or its directory writable by uid 1001, or add `managed-settings.d` | RED |
+| 7 | Harness: the probe returns without running a Bash call | RED |
+| 8 | Harness: replace the in-sandbox evidence with the old `PATH` check | RED |
+| 9 | Harness, must pass: the same JSON with different whitespace | GREEN |
 
-**Anchor.** The control arm runs the real vendor binary without the file and must observe the bypass, so an edit to our own files cannot make both arms agree.
+**Anchor.** A control arm with no shim must make each evidence field flip on its own (userns allowed, pid directories visible, planted descriptor open). A field that does not flip leaves the verdict. In 1b the control is the new pin without the file.
 
 ### Guard 2 - pinned runtimes know the model ids
 
 **Property.** Both pinned binaries send every current model id with its full token budget and reviewed default effort.
 
-**Assembly.** Ids come from the tier files, `agent-model-defaults.ts` and the right-hand side of `AUTOFIX_PAIRS`. The chokepoint is the request body each binary sends.
+**Assembly.** Ids come from the tier files, `agent-model-defaults.ts`, the right-hand side of `AUTOFIX_PAIRS` and every reviewed alias target. The chokepoint is the request body each binary sends.
 
 **Mutation matrix:**
 
@@ -282,8 +332,8 @@ No C4 change. Checked against `model.c4`, `views.c4` and `spec.c4` by listing ev
 | 2 | Empty the id list so that nothing is probed | RED |
 | 3 | First id known, second unknown | RED |
 | 4 | Change a reviewed alias target | RED |
-| 5 | Remove the network namespace | RED |
-| 6 | Harness: mock records nothing | RED |
+| 5 | Drop an alias target from the probed set | RED |
+| 6 | Harness: the stub receives no request, or the binary is missing in CI | RED |
 | 7 | Harness: control id `claude-opus-9-9` reports 128000 | RED |
 | 8 | Harness, must pass: ids supplied in another order | GREEN |
 
@@ -316,9 +366,8 @@ No C4 change. Checked against `model.c4`, `views.c4` and `spec.c4` by listing ev
 |---|---|---|
 | 1 | Add a stale id to a file that is not held | RED |
 | 2 | Add a second stale id to a held file | RED |
-| 3 | Change the action pin while the hold remains | RED |
-| 4 | Scan returns no files | RED |
-| 5 | Harness, must pass: held file with its line moved | GREEN |
+| 3 | Make the hold match every id in a held file | RED |
+| 4 | Harness, must pass: held file with its line moved | GREEN |
 
 ## Scope Check
 
@@ -326,73 +375,86 @@ No C4 change. Checked against `model.c4`, `views.c4` and `spec.c4` by listing ev
 
 | # | User ask (verbatim) | Plan item | Status |
 |---|---|---|---|
-| 1 | "Upgrade Soleur to the latest Anthropic 5.6 models: Claude Opus 5.6 (claude-opus-5-6) and Claude Sonnet 5.6 (claude-sonnet-5-6)." | 6.1 to 6.3 | mapped |
-| 2 | "the pinned claude-code CLI and Agent SDK must know the new ids before the swap" | Phases 3 and 4 | mapped |
-| 3 | "Use the soleur:model-launch-review skill as the per-release checklist (all items" | Research Insights, 4.3, 6.1, 6.2, 6.8 | mapped |
-| 4 | "Preserved thinking" | 5.2, 6.6 | mapped |
+| 1 | "Upgrade Soleur to the latest Anthropic 5.6 models: Claude Opus 5.6 (claude-opus-5-6) and Claude Sonnet 5.6 (claude-sonnet-5-6)." | 2.1 to 2.3 | mapped |
+| 2 | "the pinned claude-code CLI and Agent SDK must know the new ids before the swap" | 1b.5, 1b.7 | mapped |
+| 3 | "Use the soleur:model-launch-review skill as the per-release checklist (all items" | Research Insights, 1b.8, 2.1, 2.2, 2.8 | mapped |
+| 4 | "Preserved thinking" | 1a.7 (F10 issue), 2.6 | mapped |
 | 5 | "Thinking is always on" | Checks table: not affected | mapped |
-| 6 | "Default effort" | 6.4, 6.7 | mapped |
+| 6 | "Default effort" | 2.4, 2.7 | mapped |
 | 7 | "Thinking summaries" | Checks table: not affected | mapped |
-| 8 | "Structured outputs" | 6.5 | mapped |
-| 9 | "Safeguards and fallbacks (beta)" | F7, 6.5 | mapped |
+| 8 | "Structured outputs" | 2.5 | mapped |
+| 9 | "Safeguards and fallbacks (beta)" | F7, 2.5 | mapped |
 
 ### Plan-Item Provenance
 
 | Plan item | User words cited (verbatim quote) | Verdict |
 |---|---|---|
-| Phases 1, 3, 4 | "the pinned claude-code CLI and Agent SDK must know the new ids before the swap" | asked |
-| Phase 2 | — | inferred — justification: the required pin silently disables tenant sandbox hardening |
-| Phase 5 | — | inferred — justification: ADR updates are a plan deliverable, and found problems need a tracking issue |
-| 6.1 to 6.8 | asks 1, 3 to 9 | asked |
+| 1a.1 to 1a.7 | — | inferred — justification: the required pin silently disables tenant sandbox hardening, so enforcement must ship before it |
+| 1b.1, 1b.3, 1b.9 | — | inferred — justification: the bump must not weaken tenant isolation |
+| 1b.2, 1b.4 to 1b.8 | "the pinned claude-code CLI and Agent SDK must know the new ids before the swap" | asked |
+| 2.1 to 2.8 | asks 1 and 3 to 9 | asked |
 
 ### Split Assessment
 
 - Subsystems touched: 5 — `apps/web-platform`, `plugins/soleur`, `.github`, `scripts`, `knowledge-base`
-- Planned files: about 35 in PR 1, about 70 in PR 2 | Estimated changed lines: about 1,500 and 900
+- Planned files: about 23 in PR 1a, 40 in PR 1b, 70 in PR 2 | Estimated changed lines: about 700, 1,200 and 900
 - Thresholds: >= 4 subsystem roots OR > 25 planned files OR > 800 estimated lines
-- Recommendation: split — PR 1 toolchain and sandbox, PR 2 model swap (F1)
+- Recommendation: split — PR 1a enforcement, PR 1b pins and guards, PR 2 model swap (F1, G6)
 
 ## Acceptance Criteria
 
-### PR 1
+### PR 1a
 
-- [ ] In the built image, one Bash call through SDK 0.3.354 shows nested userns denied, no pid directories in `/proc` and no unexpected descriptors; the arm without the admin file goes red.
-- [ ] The unix-deny selector still makes `AF_UNIX` fail on the new pin, and the invocation without the selector is identified and harmless.
-- [ ] A production dispatch with a missing, changed or writable admin file is refused and reported with `op=shim-not-enforced`.
-- [ ] The shim still runs with `AGENT_OUTER_WRAP=1`.
-- [ ] Both binaries send 128000 tokens and effort medium for every tier id and for both 5.6 ids; `claude-opus-9-9` returns 32000 and high.
-- [ ] Aliases resolve to opus 5.6, sonnet 5.6, haiku 5.5 and fable 5.2.
-- [ ] No test reads model rows, alias tables or builder source text from a binary.
-- [ ] The cron hook denial probe refuses a non-allowlisted command on old and new pins with the admin file present.
-- [ ] Every changelog hit from 1.1 has a measured result or a one-line reason in the PR body.
+- [ ] In the docker suite, one Bash call through the real SDK shows nested userns denied, no pid directories in `/proc` and the planted descriptor closed; without the shim, each field flips.
+- [ ] A bypassed shim yields `shim_bypassed`, never `pass` and never `smoke_infra_error`, and does not block the deploy.
+- [ ] The `Dockerfile` assertion fails the build for wrong content, owner or mode, and the full runner image builds from the branch.
+- [ ] A production dispatch with a missing, changed or writable file is refused and reported with `op=shim-not-enforced`. OpenCode sessions are unaffected.
+- [ ] The refusal message appears on both the Command Center and `agent-runner` paths, and the saved `session_id` survives.
+- [ ] The file is readable and identical inside the outer wrap, and a missing source is refused.
 - [ ] `bash apps/web-platform/infra/sandbox-hardening-contract.sh` prints `sandbox-hardening-contract:ok`.
+- [ ] Issues exist for PR 1b, PR 2 and F10.
+- [ ] After deploy, the production smoke reports `pass` with the new evidence.
+
+### PR 1b
+
+- [ ] No settings source other than our file can change the sandbox binary or add a hook in our sessions on 0.3.354, shown with a positive control.
+- [ ] The new pin without the file is reported as `shim_bypassed` and blocks the canary; every other smoke verdict does not block.
+- [ ] The unix-deny selector still makes `AF_UNIX` fail, and the invocation without the selector is identified and harmless.
+- [ ] Both binaries send 128000 tokens and effort medium for every tier id and both 5.6 ids; `claude-opus-9-9` returns 32000 and high.
+- [ ] Aliases resolve to opus 5.6, sonnet 5.6, haiku 5.5 and fable 5.2.
+- [ ] No test reads model rows, alias tables or builder text from a binary, and every shim harness fails if its recorder saw no call.
+- [ ] The cron hook denial probe refuses a non-allowlisted command on both pins with the admin file present.
+- [ ] No common read-only command newly asks for approval, or the CPO accepted it. The auto-compact cost effect is stated.
+- [ ] Every changelog hit has a measured result or a one-line reason in the PR body.
 - [ ] Lockfiles resolve 2.1.354 and 0.3.354 with the 3-day floor in force.
-- [ ] The F10 issue and the PR 2 tracking issue exist.
 
 ### PR 2
 
-- [ ] `audit-models.sh --detect` exits 0 and lists only the held workflow files as HELD.
-- [ ] Every direct Sonnet caller sends the F5 effort, and schema callers send `effort` and `format` together.
+- [ ] `audit-models.sh --detect` exits 0 and lists only the held files as HELD.
+- [ ] Every direct Sonnet caller except the credit probe sends the F5 effort, and schema callers send `effort` and `format` together.
 - [ ] A `schema_enforcement_failed` response is never parsed and is reported in each schema caller.
-- [ ] A leader run that spans a prompt change sends the same `system` and `tools` on every turn.
+- [ ] A leader run that spans a prompt change sends the same `system`, `tools` and first message on every turn, including when turn 1 was memoized before the pin step existed.
 - [ ] `MODEL_PRICING` resolves the Sonnet 5.6 row at 2 / 10 / 0.10 / 2.50.
+- [ ] The comparison in 2.7 passed, or hosted chat and the leader loop are held on 5.5.
 - [ ] The PR body says `Closes #9250` and `Ref #12589`.
 
 ## Test Scenarios
 
-- Given the built image, when the SDK runs Bash, then the in-sandbox evidence shows the shim (integration).
-- Given the image without the admin file, when the same probe runs, then the verdict is `sdk_bash_smoke_failed` (integration).
-- Given a writable admin file, when a session is dispatched, then it is refused before the SDK starts (unit).
-- Given an unknown id, when the model probe runs, then it reports 32000 tokens and the guard fails (integration).
-- Given a run on turn 3 and a changed leader module, when turn 4 is sent, then `system` and `tools` equal turn 3's (unit).
-- Given a 200 response with `schema_enforcement_failed`, when the digest reads it, then it uses the deterministic fallback and reports the stop (unit).
+- Given the real SDK and the admin file, when Bash runs, then the in-sandbox evidence shows the shim (integration).
+- Given no shim, when the same probe runs, then the reason is `shim_bypassed` (integration).
+- Given a writable admin file, when a session is dispatched, then it is refused before the SDK starts and `session_id` is kept (unit).
+- Given an unknown id, when the model guard runs, then it reports 32000 tokens and fails (integration, 1b).
+- Given a run on turn 3 and a changed leader module, when turn 4 is sent, then `system`, `tools` and the first message equal turn 3's (unit, 2).
+- Given a 200 response with `schema_enforcement_failed`, when the digest reads it, then it uses the deterministic fallback and reports the stop (unit, 2).
 
 ## Risks
 
-- **The refusal check locks out every session if the image is wrong.** The deploy smoke runs in the canary container first, and rollback is the previous image.
-- **More approval prompts after the bump.** Task 1.2 measures this. A visible increase goes to the CPO before merge.
-- **Aliases move with the bump.** Plugin agents that say `opus` or `sonnet` reach 5.6 in PR 1. Prices match and both ids are known.
+- **The refusal could lock out every session if the image is wrong.** The build-time assertion blocks such an image. The deploy smoke only pages until 1b.9.
+- **CI does not build the runner image.** A `COPY` that `.dockerignore` excludes would first fail at release, so PR 1a builds the runner target once before merge.
+- **Aliases move with the bump.** Plugin agents that say `opus` or `sonnet` reach 5.6 in PR 1b. Prices match and both ids are known.
 - **2.1.354 is new.** The release-age floor holds; 2.1.355 would need the probes repeated.
+- **`AGENT_OUTER_WRAP=1` must stay off** until the inner sandbox is shown to start under it.
+- **Precedent:** the shim `COPY` and `.dockerignore` re-include follow `infra/bwrap-shim/bwrap`; the alert follows `masked_dir_precreate_failed`; the typed error follows `RepoNotReadyError`. Selecting a binary through admin settings has no precedent here.
 
 ## Domain Review
 
@@ -401,7 +463,12 @@ No C4 change. Checked against `model.c4`, `views.c4` and `spec.c4` by listing ev
 ### Engineering
 
 **Status:** reviewed
-**Assessment:** CTO ruled F1 to F10 and corrected three facts: the shim detectors, the outer wrap, and two missed Sonnet callers.
+**Assessment:** CTO ruled F1 to F10 and G1 to G8. Security, architecture and simplicity reviews of the first draft led to the third PR, the build-time assertion, the private measurement in 1b.1 and the reuse of existing harnesses.
+
+### Product
+
+**Status:** reviewed
+**Assessment:** CPO signed off PR 1a and 1b on condition that the refusal message, the approval-card bar and the founder-key cost are in the plan; they are (1a.4, 1b.4, User-Brand Impact). PR 2 needs a fresh sign-off once 2.7 has run or the surfaces are held. No UI file changes, so no wireframe is needed.
 
 ### Legal
 

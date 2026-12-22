@@ -1,0 +1,38 @@
+# Tasks: Claude Opus 5.6 and Sonnet 5.6
+
+lane: cross-domain
+Plan: `knowledge-base/project/plans/2026-12-22-feat-claude-opus-5-6-sonnet-5-6-models-plan.md` (details, acceptance criteria and guard matrices are there)
+
+## Phase 1a: this branch
+
+- [ ] 1a.1 Gather shim evidence inside the sandboxed call and add the `shim_bypassed` reason
+- [ ] 1a.2 Add the admin settings file, `.dockerignore` re-include, `COPY` and build-time assertion
+- [ ] 1a.3 Check the file once per process and refuse production sessions in `buildAgentQueryOptions`
+- [ ] 1a.4 Typed error with a plain message; keep `session_id`
+- [ ] 1a.5 Bind `/etc/claude-code` in the outer wrap and refresh its fixture
+- [ ] 1a.6 Docker suite evidence and control arms; extend the contract script
+- [ ] 1a.7 Sentry alert and contract test, ADR-075 and ADR-079, tracking issues for PR 1b, PR 2 and F10
+- [ ] 1a.8 Build the runner image once before merge; check the production smoke after deploy
+
+## Phase 1b: next branch, not before 2026-12-24 18:19 UTC
+
+- [ ] 1b.1 Settings precedence measurement (blocking)
+- [ ] 1b.2 Changelog read with a measured result per hit
+- [ ] 1b.3 Identify the invocation without the selector variable
+- [ ] 1b.4 Approval-card count and auto-compact cost
+- [ ] 1b.5 Rewrite Guards 4 to 6 on the stub; `[2b]` says "not measured here"
+- [ ] 1b.6 Argv capture and dispatcher for the `PATH`-shim harnesses
+- [ ] 1b.7 Move the pins and lockfiles together with the new-pin assertions
+- [ ] 1b.8 Re-measure the suites and probes; write the trailer
+- [ ] 1b.9 Let `shim_bypassed` block the canary
+
+## Phase 2: model swap
+
+- [ ] 2.1 `AUTOFIX_PAIRS` and its test
+- [ ] 2.2 `HELD` list for #12589
+- [ ] 2.3 Run `--fix`; update coupled tests
+- [ ] 2.4 Explicit effort on direct callers
+- [ ] 2.5 `schema_enforcement_failed` and refusal categories
+- [ ] 2.6 Pin the leader prompt, tools and first message
+- [ ] 2.7 Comparisons, once authorized; otherwise hold those surfaces
+- [ ] 2.8 ADR-053, ADR-042, docs, expense note, close #9250
