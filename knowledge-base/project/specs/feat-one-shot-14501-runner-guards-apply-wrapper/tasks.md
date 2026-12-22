@@ -28,6 +28,8 @@ No Terraform against real state; no Doppler, Hetzner or Cloudflare calls; no sec
 - [ ] 2.1 CV-P2-1: `core::` spellings refused by the call rule (Guard 4)
 - [ ] 2.2 A2a: `tree_check` in `stage_check`, around `terraform plan`, and before the host change and `apply`; tree id in the plan directory name; `errored.tfstate` refusal (Guard 1)
 - [ ] 2.3 A2b: `static_window`, fmt and window under `env -i`, before plan, mint and apply (Guard 2)
+- [ ] 2.2a D6: id validated as 40 hex before `mktemp`, whole-path match, symlinks refused, one creation helper; rows for old id, old format, empty id, renamed to a non-id
+- [ ] 2.2b D7: rows for an edit during `plan` and during the `--apply` `show`; every state row asserts its own message; control row for the doppler canary
 - [ ] 2.4 Preflight runs the tree check before its disposable writes
 
 ## Phase 3: scoped credentials

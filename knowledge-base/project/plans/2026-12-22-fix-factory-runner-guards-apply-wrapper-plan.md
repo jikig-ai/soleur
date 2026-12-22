@@ -116,7 +116,7 @@ Terraform root, and no registry component or outside source could replace them.
 
 ### Order of gates in `runner-apply.sh`
 
-Rulings D1 to D5 are in `knowledge-base/project/specs/feat-one-shot-14501-runner-guards-apply-wrapper/decision-challenges.md`.
+Rulings D1 to D7 are in `knowledge-base/project/specs/feat-one-shot-14501-runner-guards-apply-wrapper/decision-challenges.md`.
 
 **Every invocation:** close the environment; parse arguments; check tmpfs; then `stage_check`: fetch, resolve
 `origin/main` to one SHA (`MAIN_SHA`), check the tree, parse the stage and enabled flag, apply the set-to-stage rule,
@@ -158,7 +158,11 @@ comparisons run with `GIT_CONFIG_GLOBAL=/dev/null` and `core.fsmonitor=false`; t
    `differs from origin/main`.
 3. `git ls-files --others -- $APP`, **without** exclude rules, lists nothing outside `$APP/infra/.terraform/`.
 
-The app tree id is `git rev-parse $MAIN_SHA:$APP`, never the one of `HEAD`.
+The app tree id is `git rev-parse $MAIN_SHA:$APP`, never the one of `HEAD`. Ruling D6: refuse unless it is 40 lowercase
+hex characters, before any `mktemp`. `--apply` matches the whole path (`$WORK_ROOT/plan.<current id>.` + six
+alphanumerics + `/plan.tfplan`) instead of a glob, refuses symlinks, and says "re-plan" before `show`. One helper creates
+the directory for both the reviewed plan and the minted re-plan. Suite rows: old id, old format, empty id, renamed to a
+non-id.
 
 | Path | Treatment |
 |---|---|
@@ -366,7 +370,7 @@ already the reduced one. Never move A1, A2 or CV-P2-1.
 review matter. An evader can edit these tests too, so evasion shapes are not chased.
 
 In each matrix, a **state** row stays in the suite. A **code** row is an edit to the guard itself: it is run once during
-the work phase, killed by the named state row, and listed in the PR body.
+the work phase, shown to have landed (`cmp`), killed by the named state row, and listed in the PR body (D7).
 
 ### Guard 1 — tree equality
 
@@ -396,8 +400,12 @@ name binds the saved plan. The anchor is `origin/main`, which a local commit can
 | 9 | `origin/main` moves inside the app between plan and `--apply`, checkout updated | state | RED (tree id) |
 | 10 | `--preflight` on an edited tree | state | RED, request log empty |
 | 11 | `infra/errored.tfstate` present | state | RED with the push line, no "delete" advice |
-| 12 | Restore `--exclude-standard`; drop any one check site; move the preflight check after the writes | code | RED (rows 3, 5, 6, 7, 10) |
+| 12 | Restore `--exclude-standard`; drop any one check site; move the preflight check after the writes | code | RED (rows 3, 5, 6, 7, 10, 14, 15) |
 | 13 | Must pass: an edit outside the app, an empty directory, `infra/.terraform/` present | state | PASS |
+| 14 | The Terraform stub edits a file during `plan` (D7) | state | RED, plan directory deleted |
+| 15 | The Terraform stub edits a file during the `--apply` `show` (D7) | state | RED, no pause request |
+
+Each state row asserts its own refusal message, not only the exit code (D7).
 
 ### Guard 2 — static window before Terraform
 
@@ -443,6 +451,7 @@ plan, the minted `host` apply (reviewed `show`, re-plan, minted `show`, `apply`)
 | 7 | An `ephemeral` variable or a `*_wo` argument in this root (D5 depends on there being none) | state | RED in the static window |
 | 8 | Export Hetzner at `none`; drop the rollback exception; leave a raw name; drop `--only-secrets`; export an empty string; give `apply`, `show` or `output` a `TF_VAR_*`; move the credential check after the pause | code | RED (table, name sets, canary, row 4) |
 | 9 | Must pass: `none` with neither Hetzner nor DNS token set; `access` with no DNS token | state | PASS |
+| 10 | Control: the doppler stub emits its canary when `--only-secrets` is missing (D7) | state | canary seen |
 
 ### Guard 4 — root window additions
 

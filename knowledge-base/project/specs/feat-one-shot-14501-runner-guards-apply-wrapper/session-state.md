@@ -27,3 +27,7 @@ run_health_dir: .soleur/runs/feat-one-shot-14501-runner-guards-apply-wrapper-202
 - constraint: A Doppler probe uses an invalid token (dp.st.invalid) against a non-existent name, never an empty token.
 - constraint: Review seats make no live credentialed probes and run no gh, doppler or ssh.
 - constraint: Merge holds: use Ref #N for #14504 until its last part merges.
+
+## CTO Spawns
+
+cto_spawns=1
