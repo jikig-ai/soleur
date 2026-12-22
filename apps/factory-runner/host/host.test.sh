@@ -637,6 +637,14 @@ sf_calls_red "x | _atomic_write on one line" 's/^  (_atomic_write "[$]OUT_DIR\/v
 sf_calls_red "x | _atomic_write split over two lines" 's/^  (_atomic_write "[$]OUT_DIR\/vector\.secrets")/  x |\n  \1/'
 sf_calls_red "x | _shred_cloud_init" 's/^  _shred_cloud_init$/  x | _shred_cloud_init/'
 
+# S20 _value reads its input to the end. Returning at the first match closes the pipe on the printf that feeds it, and
+# under pipefail that SIGPIPE reads as "secrets_missing" for a complete set. The sleep makes the late write certain.
+_vdef="$(sed -n '/^_value() {/,/^}/p' "$SF")"
+_vrc=0; _v="$(V="$_vdef" bash -c 'set -euo pipefail; eval "$V"; { printf "A=one=1\n"; sleep 0.3; printf "B=two\n"; } | _value A' 2>/dev/null)" || _vrc=$?
+ok "$( [ "$_vrc" -eq 0 ] && [ "$_v" = "one=1" ]; echo $? )" "SECRETS S20 a value found on the first line survives a writer that is still writing (rc=$_vrc, got '$_v')"
+_vrc=0; _v="$(V="$_vdef" bash -c 'set -euo pipefail; eval "$V"; printf "A=1\nB=2\n" | _value C' 2>/dev/null)" || _vrc=$?
+ok "$( [ "$_vrc" -eq 1 ] && [ -z "$_v" ]; echo $? )" "SECRETS S20 an absent name is still rc 1 with no output (rc=$_vrc)"
+
 # =====================================================================================
 # LUKS — Guard 4 (T9)
 # =====================================================================================
@@ -1017,11 +1025,11 @@ ok "$((_r != 1))" "PROVENANCE P8 bootstrap refuses unexpected arguments"
 t "PROVENANCE bootstrap runs verify_provenance before installing anything" awk '/^verify_provenance "\$REPO_DIR" "\$PIN"$/{a=NR} /^_sysuser factory-runner 10001/{b=NR} END{exit !(a && b && a < b)}' "$B"
 
 echo
-# 345 unconditional rows (measured): INSTRUMENT 4, SYNTAX 5, NET 46, NFT 12, UNITS 87, CUSTODY 17,
-# SECRETS 59, LUKS 50, HEARTBEAT 12, LOGS 44, PROVENANCE 9. Shellcheck adds 4 rows when present (SC_RAN).
+# 347 unconditional rows (measured): INSTRUMENT 4, SYNTAX 5, NET 46, NFT 12, UNITS 87, CUSTODY 17,
+# SECRETS 61, LUKS 50, HEARTBEAT 12, LOGS 44, PROVENANCE 9. Shellcheck adds 4 rows when present (SC_RAN).
 # SC_RAN is re-bound here so the floor block stands alone (guard-vacuity-floor mutates only this block).
 SC_RAN="${SC_RAN:-0}"
-MIN_CASES=$((345 + 4 * SC_RAN))
+MIN_CASES=$((347 + 4 * SC_RAN))
 if [[ "$cases" -lt "$MIN_CASES" ]]; then
   printf 'host.test: FAIL (only %d assertions ran; floor %d)\n' "$cases" "$MIN_CASES" >&2; exit 1
 fi
