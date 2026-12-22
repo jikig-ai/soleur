@@ -3,7 +3,7 @@ title: "You Built Your SaaS MVP With Lovable or Bolt. Now What? How to Take It t
 type: pillar
 publish_date: 2026-12-22
 channels: discord, x, bluesky, linkedin-company
-status: scheduled
+status: published
 ---
 
 ## Discord
