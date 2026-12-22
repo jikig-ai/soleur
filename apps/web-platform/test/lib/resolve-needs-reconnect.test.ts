@@ -217,10 +217,10 @@ describe("resolveRepoConnectionState", () => {
     expect(mockIsBound).toHaveBeenCalledTimes(1);
   });
 
-  it("bounds slow binding lookups on read surfaces and enters cooldown without hanging", async () => {
+  it("bounds slow binding lookups on read surfaces, enters cooldown, and recovers after TTL expiry", async () => {
     vi.useFakeTimers();
     try {
-      mockIsBound.mockReturnValue(new Promise(() => {}));
+      mockIsBound.mockReturnValueOnce(new Promise(() => {}));
       const pending = resolveRepoConnectionState("ready", 4242, "user-1");
       await vi.advanceTimersByTimeAsync(1_000);
       expect(await pending).toEqual({
@@ -236,6 +236,22 @@ describe("resolveRepoConnectionState", () => {
         "repo-status",
         "repo-status-binding-unknown",
       );
+
+      // Immediate follow-up stays in cooldown without re-hitting GitHub.
+      expect(await resolveRepoConnectionState("ready", 4242, "user-1")).toEqual({
+        needsReconnect: false,
+        connectionNotEligible: false,
+      });
+      expect(mockIsBound).toHaveBeenCalledTimes(1);
+
+      // After the 15s cooldown window expires, lookup resumes normally.
+      mockIsBound.mockResolvedValueOnce("unbound");
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect(await resolveRepoConnectionState("ready", 4242, "user-1")).toEqual({
+        needsReconnect: false,
+        connectionNotEligible: true,
+      });
+      expect(mockIsBound).toHaveBeenCalledTimes(2);
     } finally {
       vi.useRealTimers();
     }

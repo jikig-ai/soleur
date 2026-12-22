@@ -112,51 +112,54 @@ export default async function SettingsPage() {
 
   const repoData = wsRes.data;
 
-  // #4916: start workspace-identity resolution concurrently with the read-surface
-  // binding check so Settings SSR never serializes independent DB and GitHub lookups.
-  const workspaceIdentityPromise = resolveWorkspaceIdentityForSettings(
-    supabase,
-    service,
-  );
-
-  const { needsReconnect, connectionNotEligible } =
-    await resolveRepoConnectionState(
-      repoData?.repo_status ?? null,
-      repoData?.github_installation_id ?? null,
-      user.id,
-      active.ok ? active.workspaceId : undefined,
-    );
-
-  // #12714 (D29(3), D29(5)): the held-files notice and the Disconnect warning (V8). The count is display-only; the
-  // publish-route predicate is asked for the VIEWER (a member's agent is the one that would push) and only when a notice can
-  // render. When the stored installation is not eligible (#14429), pushing through an agent is guaranteed to fail, so force
+  // #4916 + #12714 (D29(3), D29(5)): run workspace-identity resolution concurrently with
+  // the read-surface binding check + held-files push-route predicate inside a single
+  // Promise.all so Settings SSR neither serializes independent lookups nor leaves an
+  // unattached promise across an intermediate await. When the stored installation is not
+  // eligible (#14429), pushing through an agent is guaranteed to fail, so force
   // "unavailable" directly instead of telling owners to cancel Disconnect and ask an agent to push.
   const rawHeldFiles: unknown = heldRes.error ? null : heldRes.data?.kb_sync_held_files;
   const heldFiles = isRenderableHeldCount(rawHeldFiles) ? rawHeldFiles : null;
-  const heldRoutePromise: Promise<HeldRouteState> = connectionNotEligible
-    ? Promise.resolve("unavailable" as const)
-    : active.ok && repoData?.repo_status === "ready" && heldFiles !== null
-      ? resolveCcGithubPushRoute({ userId: user.id, workspaceId: active.workspaceId, feature: "settings" }).catch((err: unknown) => {
-          mirrorWarnWithDebounce(
-            null,
-            {
-              feature: "settings",
-              op: "cc-push-route-check",
-              tags: { failed: "threw" },
-              extra: { userId: user.id, errName: err instanceof Error ? err.name : undefined },
-              message: "publish-route check could not be completed; the transient copy is shown",
-            },
-            "settings:held-files-route-predicate",
-            "cc-push-route-check",
-          );
-          return "unknown" as const;
-        })
-      : Promise.resolve("unknown" as const);
 
-  const [workspaceIdentity, heldRoute] = await Promise.all([
-    workspaceIdentityPromise,
-    heldRoutePromise,
-  ]);
+  const [{ needsReconnect, connectionNotEligible, heldRoute }, workspaceIdentity] =
+    await Promise.all([
+      resolveRepoConnectionState(
+        repoData?.repo_status ?? null,
+        repoData?.github_installation_id ?? null,
+        user.id,
+        active.ok ? active.workspaceId : undefined,
+      ).then(async (connectionState) => {
+        const nextHeldRoute: HeldRouteState = connectionState.connectionNotEligible
+          ? "unavailable"
+          : active.ok && repoData?.repo_status === "ready" && heldFiles !== null
+            ? await resolveCcGithubPushRoute({
+                userId: user.id,
+                workspaceId: active.workspaceId,
+                feature: "settings",
+              }).catch((err: unknown) => {
+                mirrorWarnWithDebounce(
+                  null,
+                  {
+                    feature: "settings",
+                    op: "cc-push-route-check",
+                    tags: { failed: "threw" },
+                    extra: {
+                      userId: user.id,
+                      errName: err instanceof Error ? err.name : undefined,
+                    },
+                    message:
+                      "publish-route check could not be completed; the transient copy is shown",
+                  },
+                  "settings:held-files-route-predicate",
+                  "cc-push-route-check",
+                );
+                return "unknown" as const;
+              })
+            : "unknown";
+        return { ...connectionState, heldRoute: nextHeldRoute };
+      }),
+      resolveWorkspaceIdentityForSettings(supabase, service),
+    ]);
 
   // feat-operator-cc-oauth — show the subscription-token toggle ONLY for an
   // operator/internal account (ADMIN_USER_IDS) with the kill-switch on.

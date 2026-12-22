@@ -127,7 +127,6 @@ function markReadSurfaceUnknownCooldown(installationId: number, now: number): vo
 
 async function warnReadSurface(
   op: string,
-  errorClass: string,
   message: string,
   extra: Record<string, unknown>,
 ): Promise<void> {
@@ -141,7 +140,7 @@ async function warnReadSurface(
       message,
     },
     "repo-status",
-    errorClass,
+    op,
   );
 }
 
@@ -197,7 +196,6 @@ export async function resolveRepoConnectionState(
   if (effectiveId === null) {
     await warnReadSurface(
       "repo-status-invalid-id",
-      "repo-status-invalid-id",
       "Invalid installation ID on read surface; suppressing not-eligible banner",
       { errName: "InvalidInstallationId" },
     );
@@ -241,7 +239,6 @@ export async function resolveRepoConnectionState(
         markReadSurfaceUnknownCooldown(effectiveId, Date.now());
         await warnReadSurface(
           "repo-status-binding-unknown",
-          "repo-status-binding-unknown",
           "Customer installation binding check returned unknown on read surface; suppressing not-eligible banner",
           { state: "unknown" },
         );
@@ -258,7 +255,6 @@ export async function resolveRepoConnectionState(
     }
     const errName = err instanceof Error ? err.name : typeof err;
     await warnReadSurface(
-      "repo-status-binding-error",
       "repo-status-binding-error",
       "Customer installation binding check threw on read surface; suppressing not-eligible banner",
       { errName },
