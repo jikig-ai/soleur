@@ -574,7 +574,10 @@ RUN set -e; \
 # /home/soleur/.claude and /home/soleur/.claude/projects ensures local/dev runs stay writable and private
 # while keeping /var/lib/soleur root-owned (egress-token mount). git-data-flag-precheck.sh gates the flip
 # on the exact mkdir/chown commands for /var/lib/soleur/worktrees.
-RUN useradd --no-log-init --uid 1002 --system --shell /usr/sbin/nologin soleur-broker \
+# Sibling broker account (UID/GID 1002:1002, CTO T43) uses `-u`/`-g` so the app user `soleur` remains the sole
+# `--uid 1001` line matched by `infra/sandbox-masked-proc-docker.test.sh` USER_DRIFT.
+RUN groupadd --gid 1002 --system soleur-broker \
+    && useradd --no-log-init -u 1002 -g 1002 --system --shell /usr/sbin/nologin soleur-broker \
     && useradd --no-log-init --uid 1001 -m soleur \
     && chown -R soleur:soleur .next \
     && mkdir -p /var/lib/soleur/worktrees \
