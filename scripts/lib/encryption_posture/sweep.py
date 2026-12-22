@@ -31,6 +31,7 @@ from .infra import (
     check_live_coverage_floor,
     check_positive_work_floor,
     check_redis_client_dependency,
+    check_no_tf_json,
     check_resource_partition,
     find_infra_files,
     find_tf_files,
@@ -40,6 +41,7 @@ from .infra import (
 from .luks import (
     check_apparatus_pins,
     check_bind_mounted_luks_row,
+    check_consumer_attachment_totality,
     check_luks_row,
     check_password_claims,
 )
@@ -413,6 +415,7 @@ def run_sweep(
 
     cache: dict = {}
     tf_files = find_tf_files(repo_root)
+    check_no_tf_json(repo_root, fails)
     infra_files = find_infra_files(repo_root)
     tf_inventory = scan_tf_inventory(tf_files, cache)
     tf_store_count = check_resource_partition(ledger, tf_inventory, fails)
@@ -464,6 +467,8 @@ def run_sweep(
         check_at_rest(
             row, today, repo_root, fails, cache=cache, cited_line_spans=cited_line_spans
         )
+
+    check_consumer_attachment_totality(ledger, tf_files, cache, fails)
 
     # Belt-and-suspenders Guard 4 sweep across remaining non-test infra files
     check_luks_cipher_flags(

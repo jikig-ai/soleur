@@ -45,6 +45,7 @@ import {
   ERROR_CLASS_NON_FAST_FORWARD,
   ERROR_CLASS_WORKSPACE_NOT_READY,
   ERROR_CLASS_SYNC_FAILED,
+  ERROR_CLASS_INSTALLATION_NOT_BOUND,
   appendKbSyncRow,
   appendKbSyncRowForWorkspace,
 } from "@/server/session-sync";
@@ -517,9 +518,13 @@ export async function workspaceReconcileOnPushHandler({
       const at = new Date(completedAt).toISOString();
 
       if (!syncResult.ok) {
-        // #12600 D23: a designed hold (`held`) is already emitted, tagged and debounced per workspace by the self-heal;
-        // capturing it here too would add one undebounced event per upstream push. The audit row below stays.
-        if (!syncResult.held) {
+        // #12600 D23 / #14429: designed holds (`held`) and expected binding refusals
+        // (`installation_not_bound`) are already emitted once upstream; skip duplicate
+        // per-push Sentry capture while keeping the audit row below.
+        if (
+          !syncResult.held &&
+          syncResult.errorClass !== ERROR_CLASS_INSTALLATION_NOT_BOUND
+        ) {
           reportSilentFallback(syncResult.error, {
             feature: WORKSPACE_RECONCILE_SENTRY_FEATURE,
             op: "sync",
@@ -579,6 +584,7 @@ export {
   ERROR_CLASS_NON_FAST_FORWARD,
   ERROR_CLASS_WORKSPACE_NOT_READY,
   ERROR_CLASS_SYNC_FAILED,
+  ERROR_CLASS_INSTALLATION_NOT_BOUND,
 };
 
 export const workspaceReconcileOnPush = inngest.createFunction(

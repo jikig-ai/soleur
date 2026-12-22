@@ -3,7 +3,7 @@ title: "A Static Scanner Can Pin a Corpus, Not Prove Runtime Confinement"
 type: engineering-deep-dive
 publish_date: 2026-12-22
 channels: github, discord, bluesky, hackernews
-status: scheduled
+status: published
 pr_reference: "#14248"
 issue_reference: "#14410"
 ---

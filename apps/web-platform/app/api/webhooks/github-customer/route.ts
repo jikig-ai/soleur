@@ -15,7 +15,7 @@ import {
 } from "@/server/webhooks/github-customer-pipeline";
 import {
   assertCustomerInstallationBound,
-  isAllowedCustomerAccountId,
+  isAllowedCustomerInstallationAccount,
 } from "@/server/github/customer-bindings";
 import { isInstallationNotBoundError } from "@/server/github/installation-errors";
 
@@ -115,7 +115,10 @@ export async function POST(request: Request) {
   }
 
   const ownerId = ownerIdForDelivery(body);
-  if (ownerId === null || !isAllowedCustomerAccountId(ownerId)) {
+  if (
+    ownerId === null ||
+    !isAllowedCustomerInstallationAccount(ownerId, installationId)
+  ) {
     logger.info(
       { deliveryId, githubEvent, installationId, reason: "installation_not_bound" },
       "Customer GitHub webhook: owner pre-filter declined delivery",

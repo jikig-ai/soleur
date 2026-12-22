@@ -21,7 +21,7 @@ import {
 } from "./github/app-private-key";
 import {
   assertCustomerInstallationBound,
-  isAllowedCustomerAccountId,
+  isAllowedCustomerInstallationAccount,
 } from "./github/customer-bindings";
 import { isInstallationNotBoundError } from "./github/installation-errors";
 import { isRetryable, delay, MAX_RETRIES, BASE_DELAY_MS } from "./github-retry";
@@ -246,7 +246,7 @@ function installationEligible(
   const accountId = installation.account?.id;
   return (
     typeof accountId === "number" &&
-    isAllowedCustomerAccountId(accountId) &&
+    isAllowedCustomerInstallationAccount(accountId, installation.id) &&
     installation.suspended_at == null
   );
 }
@@ -553,7 +553,7 @@ export async function findInstallationForLoginDetailed(
         kind === "ops" ||
         (data.account != null &&
           typeof data.account.id === "number" &&
-          isAllowedCustomerAccountId(data.account.id) &&
+          isAllowedCustomerInstallationAccount(data.account.id, data.id) &&
           data.suspended_at == null)
       ) {
         return { installationId: data.id, degraded: false };

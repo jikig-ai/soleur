@@ -837,4 +837,16 @@ describe("Repository access refusal and GitHub identity routing", () => {
     expect(screen.queryByRole("button", { name: "Create Project" })).not.toBeInTheDocument();
     expect(sessionStorage.getItem("soleur_create_flow")).toBeNull();
   });
+
+  test("disconnected non-solo workspace detect-installation response with bound:false renders Select a Project (#14515)", async () => {
+    setupFetchMock({
+      "/api/repo/detect-installation": () =>
+        jsonResponse({ installed: true, repos: [mockRepo], bound: false }, 200),
+    });
+
+    render(<ConnectRepoPage />);
+
+    expect(await screen.findByText("Select a Project")).toBeInTheDocument();
+    expect(screen.getByText("test-repo")).toBeInTheDocument();
+  });
 });

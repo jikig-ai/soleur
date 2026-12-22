@@ -181,7 +181,10 @@ describe("install route behavioral enforcement", () => {
     mockFetch.mockResolvedValue({
       ok: true,
       status: 200,
-      json: async () => ({ account: { login: "mallory", id: DOGFOOD_ACCOUNT_IDS[0], type: "User" } }),
+      json: async () => ({
+        id: 42,
+        account: { login: "mallory", id: DOGFOOD_ACCOUNT_IDS[0], type: "User" },
+      }),
     });
 
     const response = await POST(installRequest(42));
@@ -197,7 +200,10 @@ describe("install route behavioral enforcement", () => {
     mockFetch.mockResolvedValue({
       ok: true,
       status: 200,
-      json: async () => ({ account: { login: "alice", id: DOGFOOD_ACCOUNT_IDS[0], type: "User" } }),
+      json: async () => ({
+        id: 42,
+        account: { login: "alice", id: DOGFOOD_ACCOUNT_IDS[0], type: "User" },
+      }),
     });
 
     const response = await POST(installRequest(42));
