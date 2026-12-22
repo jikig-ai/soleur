@@ -347,10 +347,7 @@ other `target` is a FAIL. The capture's `HOST_SQL` reads the column, and
 
 **Informational to the birth poll, but gating HERE:** `plaintext_volume` and `plaintext_journal`
 (#5274) — the capture PASSes only when every `boot_complete` row reads `plaintext_volume=present`
-**and** `plaintext_journal=dirty`; see *The three-boot run*. **Informational everywhere:**
-`served_repos=<n>`. A non-zero
-`served_repos` is not informational — it ends the boot as `FATAL: luks_residue count=<n>`, so it
-never reaches a `boot_complete` a capture would accept.
+**and** `plaintext_journal=dirty`; see *The three-boot run*. **Informational everywhere:** `served_repos=<n>` (emitted as an integer count `>= 0` in `boot_complete`; post-cutover host replaces legitimately adopt a populated LUKS volume, while a non-directory, unreadable, or non-numeric count still ends the boot as `FATAL: served_store_unverified`, and `git-data-host-rotate` still requires `served_repos=0`).
 
 ## The three-boot run (#5274)
 

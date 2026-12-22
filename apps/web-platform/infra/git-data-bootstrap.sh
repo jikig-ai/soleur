@@ -625,11 +625,13 @@ if [ -n "$_pt_id" ]; then
 fi
 # ---- END plaintext-count unit ----
 _plaintext_empty=yes
-# 3. THE SERVED STORE HOLDS NOTHING UNKNOWN (luks_residue). Counted with the same exclusions,
-#    BEFORE the probe writes its lock dotfile. Unknown content on an adopted volume blocks the
-#    host rather than being served.
-_served_repos="$(_repo_count "$GIT_DATA_ROOT")" || _served_repos=unreadable
-[ "$_served_repos" = 0 ] || { log "FATAL: luks_residue count=$_served_repos — $REPO_ROOT on the served store is not empty"; exit 1; }
+# 3. THE SERVED STORE IS READABLE AND COUNTED (served_repos). Counted with the same exclusions,
+#    BEFORE the probe writes its lock dotfile. Post-cutover (2026-11-05, run 42042079868), an
+#    adopted LUKS volume legitimately holds user repositories on a ForceNew replace; a numeric
+#    count >= 0 is admitted and emitted in stage=boot_complete. A non-directory or unreadable
+#    repositories/ still FATALs closed before the marker is written.
+_sr=0; _served_repos="$(_repo_count "$GIT_DATA_ROOT")" || _sr=$?
+[ "$_sr" -eq 0 ] && [[ "$_served_repos" =~ ^[0-9]+$ ]] || { log "FATAL: served_store_unverified rc=$_sr count=${_served_repos:-unreadable}"; exit 1; }
 # 4. THE FENCE SITS ON THE MAPPER. The hook was installed at step 5 above; -T resolves the mount
 #    that CONTAINS it, so a hook on the root disk (an unmounted store) reads as not-the-mapper.
 _fence_src="$(findmnt -n -o SOURCE -T "$PRE_RECEIVE" 2>/dev/null || true)"
