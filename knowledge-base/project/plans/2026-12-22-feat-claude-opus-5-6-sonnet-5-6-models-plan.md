@@ -432,16 +432,16 @@ No C4 change. Checked against `model.c4`, `views.c4` and `spec.c4` by listing ev
 
 ### PR 1a
 
-- [ ] In the docker suite, with no shim on `PATH`, two Bash calls through the real SDK show nested userns denied and no pid directories. Each control arm reports the bypass, and each field flips on its own.
-- [ ] The planted descriptor reads closed through the shim and open through the system `bwrap`.
-- [ ] A bypass yields `sdk_bash_smoke_failed` with reason `shim_bypassed` from the probe through to the alert query and the heartbeat, and does not block the deploy.
-- [ ] The Dockerfile assertion goes red for wrong content, owner, mode, a writable directory and an extra directory, and the full runner image builds from the branch.
-- [ ] A production dispatch is refused for each single fault, with the failed field in the report. A later good read lifts the refusal. OpenCode sessions are unaffected.
-- [ ] The refusal sends one tagged event that matches the alert, and no second event.
-- [ ] The refusal message appears on both the Command Center and `agent-runner` paths, and the Command Center path keeps `session_id`.
-- [ ] The outer-wrap argv contains the bind, the file is readable and identical inside the wrap, and a missing source is refused.
-- [ ] `bash apps/web-platform/infra/sandbox-hardening-contract.sh` prints `sandbox-hardening-contract:ok`.
-- [ ] Issues exist for PR 1b, PR 2 and F10.
+- [x] In the docker suite, with no shim on `PATH`, two Bash calls through the real SDK show nested userns denied and no pid directories. Each control arm reports the bypass, and each field flips on its own.
+- [x] The planted descriptor reads closed through the shim and open through the system `bwrap`.
+- [x] A bypass yields `sdk_bash_smoke_failed` with reason `shim_bypassed` from the probe through to the alert query and the heartbeat, and does not block the deploy.
+- [x] The Dockerfile assertion goes red for wrong content, owner, mode, a writable directory and an extra directory, and the full runner image builds from the branch.
+- [x] A production dispatch is refused for each single fault, with the failed field in the report. A later good read lifts the refusal. OpenCode sessions are unaffected.
+- [x] The refusal sends one tagged event that matches the alert, and no second event.
+- [x] The refusal message appears on both the Command Center and `agent-runner` paths, and the Command Center path keeps `session_id`.
+- [x] The outer-wrap argv contains the bind, the file is readable and identical inside the wrap, and a missing source is refused.
+- [x] `bash apps/web-platform/infra/sandbox-hardening-contract.sh` prints `sandbox-hardening-contract:ok`.
+- [x] Issues exist for PR 1b, PR 2 and F10. (#14551 tracks both PRs, #14552 is F10.)
 - [ ] After deploy, the production smoke reports `pass` with `evidence=in_sandbox`.
 
 ### PR 1b

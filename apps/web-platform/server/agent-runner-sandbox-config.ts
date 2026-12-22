@@ -890,8 +890,9 @@ export function probeAgentSandboxHardening(
   const shimPath = deps.shimPath ?? BWRAP_SHIM_PATH;
   let shim = false;
   try {
+    const marked = readFileSync(shimPath, "utf8").includes("bwrap-shim:");
     accessSync(shimPath, constants.X_OK);
-    shim = readFileSync(shimPath, "utf8").includes("bwrap-shim:");
+    shim = marked;
   } catch {
     // absent or not executable
   }

@@ -36,7 +36,8 @@ function ruleProblems(hcl: string): string[] {
   if (conditions.join("|") !== `feature eq ${FEATURE}|op eq ${SHIM_NOT_ENFORCED_OP}`) bad.push("conditions");
   if (!/^\s*logic_type\s*=\s*"all"/m.test(block)) bad.push("logic_type");
   if (!/^\s*enabled\s*=\s*true/m.test(block)) bad.push("enabled");
-  if (!/event_frequency_count\s*=\s*\{\s*interval\s*=\s*"1h",\s*value\s*=\s*0\s*\}/.test(block)) bad.push("trigger");
+  // Sentry refuses a written frequency trigger; the empty group fires on every event (sentry-destroy Guard 5).
+  if (!/^\s*trigger_conditions\s*=\s*\[\]\s*$/m.test(block)) bad.push("trigger");
   if (!/email\s*=\s*\{\s*target_type\s*=\s*"issue_owners",\s*fallthrough_type\s*=\s*"ActiveMembers"\s*\}/.test(block)) bad.push("email");
   if (!/^\s*monitor_ids\s*=\s*\[data\.sentry_project_issue_stream_monitor\.web_platform\.id\]/m.test(block)) bad.push("monitor");
   const frequency = block.match(/^\s*frequency_minutes\s*=\s*(\d+)/m)?.[1];
@@ -52,7 +53,7 @@ describe("shim-not-enforced alert", () => {
 
   it("the committed reference carries the same rule", () => {
     const entry = reference[SHIM_NOT_ENFORCED_OP];
-    expect(entry).toMatchObject({ enabled: true, name: SHIM_NOT_ENFORCED_OP });
+    expect(entry).toMatchObject({ enabled: true, name: SHIM_NOT_ENFORCED_OP, triggerConditions: [] });
     expect(entry.actionFilters[0].conditions.map((c: { comparison: { key: string; value: string } }) => `${c.comparison.key}=${c.comparison.value}`).sort()).toEqual([
       `feature=${FEATURE}`,
       `op=${SHIM_NOT_ENFORCED_OP}`,
@@ -67,7 +68,7 @@ describe("shim-not-enforced alert", () => {
     ["no op condition", (s) => s.replace(/\n[^\n]*key = "op"[^\n]*/, ""), "conditions"],
     ["any instead of all", (s) => s.replace('"all"', '"any-short"'), "logic_type"],
     ["disabled", (s) => s.replace(/enabled(\s*)= true/, "enabled$1= false"), "enabled"],
-    ["a threshold above the first event", (s) => s.replace("value = 0", "value = 5"), "trigger"],
+    ["a frequency trigger, which Sentry refuses", (s) => s.replace("trigger_conditions = []", 'trigger_conditions = [{ event_frequency_count = { interval = "1h", value = 0 } }]'), "trigger"],
     ["a fallthrough to nobody", (s) => s.replace("ActiveMembers", "NoOne"), "email"],
     ["a shared frequency", (s) => `${s}\n  frequency_minutes = 56\n`, "frequency not unique"],
     ["commented out", (s) => s.replace(/^/gm, "# "), "no live rule"],

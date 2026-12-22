@@ -17,3 +17,10 @@ run_health_dir: .soleur/runs/feat-one-shot-claude-5-6-models-20261222T102531Z
 
 ### Components Invoked
 - soleur:plan, soleur:deepen-plan, soleur:model-launch-review, claude-api, CTO, CPO and five review agents
+
+## Work Phase (PR 1a)
+- Status: code complete at b02d2d8f2f; only the post-deploy half of 1a.8 is open.
+- Local image build found a real defect: `COPY --chmod=0444` made `/etc/claude-code` unreadable to uid 1001. Fixed, and guarded in the docker suite and the contract script.
+- The deploy smoke in the built image: `pass` with `evidence=in_sandbox`, also with the shim off `PATH`; `shim_bypassed` with the settings file removed.
+- Affected gate: NOT run. It queued behind other sessions for its whole budget (`AFFECTED_GATE_BUDGET_DEFERRED`, rc 6), so CI is the authoritative gate.
+- Issues: #14551 (pins, then the id swap), #14552 (resumed sessions and stale context).

@@ -1876,8 +1876,8 @@ resource "sentry_alert" "masked_dir_precreate_failed" {
 
 # server/agent-shim-enforcement.ts refuses a production agent session when /etc/claude-code/managed-settings.json is not exactly the
 # root-owned file the image bakes, because the Claude CLI would then start the system bwrap: Bash works and the seccomp filter, the
-# /proc mask and the descriptor hygiene are gone. Every session on that container is refused until it is fixed, so the first event
-# notifies. The emit is `reportSilentFallback(null, { feature: "agent-sandbox", op: "shim-not-enforced", tags: { check } })`, once at
+# /proc mask and the descriptor hygiene are gone. Every session on that container is refused until it is fixed, so every event may
+# notify: an empty trigger group always fires, throttled by frequency_minutes per issue (Guard 5, #13559). The emit is `reportSilentFallback(null, { feature: "agent-sandbox", op: "shim-not-enforced", tags: { check } })`, once at
 # boot and then at most once per 5 minutes; the literal `null` keeps it on the MESSAGE path (#8629, see masked_dir_precreate_failed).
 # `check` names the failed property: content | owner | mode | extra_dir | unreadable. The event carries no user content.
 # Contract: test/sentry-shim-not-enforced-alert-op-contract.test.ts and test/shim-not-enforced-sentry-path.test.ts.
@@ -1889,9 +1889,7 @@ resource "sentry_alert" "shim_not_enforced" {
   frequency_minutes = 56
   monitor_ids       = [data.sentry_project_issue_stream_monitor.web_platform.id]
 
-  trigger_conditions = [
-    { event_frequency_count = { interval = "1h", value = 0 } },
-  ]
+  trigger_conditions = []
 
   action_filters = [
     {
