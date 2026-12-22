@@ -632,17 +632,17 @@ non-loader steps, second loader steps, and every `with:` key of a loader step ag
 
 ### Pre-merge (PR)
 
-- [ ] `inngest_host_replace` sets `inngest-flip-read-token: true` on its one loader step, and `git grep -niE 'secrets(\.|\[[^]]*)doppler_token_inngest_flip_read' -- .github` prints nothing.
-- [ ] `git grep -n 'resource "github_actions_secret" "doppler_token_inngest_flip_read"' -- apps` prints nothing; the token resource and the output remain.
-- [ ] Job `apply` still has the bare `-target=github_actions_secret.doppler_token_inngest_flip_read`, and `INTENDED_DESTROYS` names the address.
-- [ ] Every row of both mutation matrices has a named mutant or a recorded live-tree red. Each suite was red before the code change for the reason Phase 1 names; Guard 2 rows 4 to 6 were seen red afterwards.
+- [x] `inngest_host_replace` sets `inngest-flip-read-token: true` on its one loader step, and `git grep -niE 'secrets(\.|\[[^]]*)doppler_token_inngest_flip_read' -- .github` prints nothing.
+- [x] `git grep -n 'resource "github_actions_secret" "doppler_token_inngest_flip_read"' -- apps` prints nothing; the token resource and the output remain.
+- [x] Job `apply` still has the bare `-target=github_actions_secret.doppler_token_inngest_flip_read`, and `INTENDED_DESTROYS` names the address.
+- [x] Every row of both mutation matrices has a named mutant or a recorded live-tree red. Each suite was red before the code change for the reason Phase 1 names; Guard 2 rows 4 to 6 were seen red afterwards.
 - [ ] The four edited suites pass, and so do the loader suite and `inngest-replace-preflight.test.sh`; CI's required `test` check is green on the pushed head.
-- [ ] `git diff origin/main -- .github/actions/infra-credentials/action.yml` changes only the input description.
+- [x] `git diff origin/main -- .github/actions/infra-credentials/action.yml` changes only the input description.
 - [ ] All 30 P3 IDs have a disposition on #12158; #14335 and #14331 carry their one-line notes.
-- [ ] No line inside the `-target` list is a comment: `actionlint` or ShellCheck reports no SC2215 on the workflow.
-- [ ] ADR-241 and ADR-282 entries are appended with no status change; `model.likec4.json` is regenerated.
-- [ ] No runbook, relay, Terraform or ADR sentence still says the consumer reads the repo secret, except dated history.
-- [ ] The revert was simulated: in a scratch worktree, `git revert --no-commit` of this branch's commits, then the four suites pass.
+- [x] No line inside the `-target` list is a comment: `actionlint` or ShellCheck reports no SC2215 on the workflow.
+- [x] ADR-241 and ADR-282 entries are appended with no status change; `model.likec4.json` is regenerated.
+- [x] No runbook, relay, Terraform or ADR sentence still says the consumer reads the repo secret, except dated history.
+- [x] The revert was simulated: in a scratch worktree, `git revert --no-commit` of this branch's commits, then the four suites pass.
 - [ ] G1 to G4 are recorded on #12158 for the head SHA named in the go, and G2 is not expired or void at landing.
 - [ ] G5: the owner typed the exact merge command. G6 was read immediately before it ran.
 

@@ -10,33 +10,33 @@ Ref #12158, Ref #9927, Ref #10390. Never `Closes`. The plan holds the detail; ph
 Every task marked **OWNER GO** waits for a typed message quoting the exact command. No standing delegation is in force.
 
 ## 0. Preconditions
-- [ ] 0.1 Merge `origin/main`. Confirm no open PR adds or deletes a resource in `apps/web-platform/infra/`.
-- [ ] 0.2 Confirm the loader input `inngest-flip-read-token` exists. Run the reference grep in plan Phase 0; its output is the work list.
+- [x] 0.1 Merge `origin/main`. Confirm no open PR adds or deletes a resource in `apps/web-platform/infra/`.
+- [x] 0.2 Confirm the loader input `inngest-flip-read-token` exists. Run the reference grep in plan Phase 0; its output is the work list.
 
 ## 1. Failing tests first (each seen red for the named reason)
-- [ ] 1.1 `apps/web-platform/infra/inngest-host-replace-preflight.test.sh`: step keys `name,run`; no `env:` names the token; overwrite pin; loader wiring pin; `scan_viol` zero readers; `tf_viol` single reference to the token resource, recursive, `.tf.json` unstripped, plus no remote-state read of the output; retire five and invert three existing pins named in plan Phase 1a
-- [ ] 1.2 Same suite: re-aim the seven named mutants; add every Guard 1 row, including `INNGEST_RO`, `jsonencode`, `$GITHUB_ENV`, `yes`, subdirectory, `.tf.json` and remote state; extend the fixture copy; write the residual in the header; set floors to measured counts
-- [ ] 1.3 `plugins/soleur/test/terraform-target-parity.test.ts`, test I1
-- [ ] 1.4 `tests/scripts/test-infra-privileged-tier-census.sh`: live and fixture split of `IFR_OPTIN_EXPECTED`; `INTENDED_DESTROYS` entry; G8b undeclared-input check (add the six fixture loader inputs first); U+212A, typo and empty-list mutants; `ci_key()` unchanged; floors
-- [ ] 1.5 `apps/web-platform/infra/scripts/relay-inngest-flip-read-token.test.sh`: `delivered` over `withheld`; four-state preflight; blocked wording on v.3 and v.4; `tierb_copy=absent` case; w.19 rollback pin replaced; v.9 and v.15 reworded; `MIN_CASES`
+- [x] 1.1 `apps/web-platform/infra/inngest-host-replace-preflight.test.sh`: step keys `name,run`; no `env:` names the token; overwrite pin; loader wiring pin; `scan_viol` zero readers; `tf_viol` single reference to the token resource, recursive, `.tf.json` unstripped, plus no remote-state read of the output; retire five and invert three existing pins named in plan Phase 1a
+- [x] 1.2 Same suite: re-aim the seven named mutants; add every Guard 1 row, including `INNGEST_RO`, `jsonencode`, `$GITHUB_ENV`, `yes`, subdirectory, `.tf.json` and remote state; extend the fixture copy; write the residual in the header; set floors to measured counts
+- [x] 1.3 `plugins/soleur/test/terraform-target-parity.test.ts`, test I1
+- [x] 1.4 `tests/scripts/test-infra-privileged-tier-census.sh`: live and fixture split of `IFR_OPTIN_EXPECTED`; `INTENDED_DESTROYS` entry; G8b undeclared-input check (add the six fixture loader inputs first); U+212A, typo and empty-list mutants; `ci_key()` unchanged; floors
+- [x] 1.5 `apps/web-platform/infra/scripts/relay-inngest-flip-read-token.test.sh`: `delivered` over `withheld`; four-state preflight; blocked wording on v.3 and v.4; `tierb_copy=absent` case; w.19 rollback pin replaced; v.9 and v.15 reworded; `MIN_CASES`
 
 ## 2. Cutover workflow
-- [ ] 2.1 Add `inngest-flip-read-token: true` to the loader step of `inngest_host_replace`
-- [ ] 2.2 Remove both step-level bindings; rewrite the empty-token repair and keep its first phrase; obey the four text limits in plan Phase 2
-- [ ] 2.3 Keep both `-target` lines. Put the note in the comment block ABOVE the step, never inside the `-target` list
-- [ ] 2.4 Loader `action.yml`: input description only
+- [x] 2.1 Add `inngest-flip-read-token: true` to the loader step of `inngest_host_replace`
+- [x] 2.2 Remove both step-level bindings; rewrite the empty-token repair and keep its first phrase; obey the four text limits in plan Phase 2
+- [x] 2.3 Keep both `-target` lines. Put the note in the comment block ABOVE the step, never inside the `-target` list
+- [x] 2.4 Loader `action.yml`: input description only
 
 ## 3. Terraform
-- [ ] 3.1 Remove `github_actions_secret.doppler_token_inngest_flip_read`; keep the token resource and the output; rewrite the header
+- [x] 3.1 Remove `github_actions_secret.doppler_token_inngest_flip_read`; keep the token resource and the output; rewrite the header
 
-- [ ] 3.2 See Guard 2 rows 4, 5 and 6 red by reverting one line each for a moment; record the output
+- [x] 3.2 See Guard 2 rows 4, 5 and 6 red by reverting one line each for a moment; record the output
 
 ## 4. Records
-- [ ] 4.1 Relay script: only the sentences the cutover makes false; no `doppler run` string changes
-- [ ] 4.2 Runbooks: `infra-credential-tiers-8209.md`, `inngest-server.md`, `apply-web-platform-infra-job-rationale.md`
-- [ ] 4.3 Append to ADR-241 and ADR-282, no status change
-- [ ] 4.4 Two edges in `model.c4`; run `bash scripts/regenerate-c4-model.sh`
-- [ ] 4.5 The four edited suites, the loader suite and `inngest-replace-preflight.test.sh` pass; simulate the revert in a scratch worktree
+- [x] 4.1 Relay script: only the sentences the cutover makes false; no `doppler run` string changes
+- [x] 4.2 Runbooks: `infra-credential-tiers-8209.md`, `inngest-server.md`, `apply-web-platform-infra-job-rationale.md`
+- [x] 4.3 Append to ADR-241 and ADR-282, no status change
+- [x] 4.4 Two edges in `model.c4`; run `bash scripts/regenerate-c4-model.sh`
+- [x] 4.5 The four edited suites, the loader suite and `inngest-replace-preflight.test.sh` pass; simulate the revert in a scratch worktree
 - [ ] 4.6 Issue comments: P3 table on #12158, one line each on #14335 and #14331
 
 ## 5. Pre-merge gates
