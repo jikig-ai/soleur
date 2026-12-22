@@ -1288,7 +1288,7 @@ hb_script_name() { # <script> -> its NAME literal, else empty
   # shellcheck disable=SC2016 # a sed program matching the literal text $SCRIPT_DIR
   while IFS= read -r lib; do
     [ -r "$(dirname "$1")/$lib" ] || return 0
-    ! grep -vE '^[[:space:]]*#' "$(dirname "$1")/$lib" | grep -qE "$HB_NAME_WRITE" || return 0
+    if grep -qE "$HB_NAME_WRITE" < <(grep -vE '^[[:space:]]*#' "$(dirname "$1")/$lib"); then return 0; fi
   done < <(sed -nE 's/^\. "\$SCRIPT_DIR\/([^"]+)".*/\1/p' "$1")
   sed -nE "s/^NAME=(['\"])([a-z0-9][a-z0-9-]*)\\1[[:space:]]*\$/\\2/p" <<<"$refs"
 }
