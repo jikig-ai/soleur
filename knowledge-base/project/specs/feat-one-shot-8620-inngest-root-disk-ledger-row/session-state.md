@@ -28,3 +28,9 @@ run_health_dir: .soleur/runs/feat-one-shot-8620-inngest-root-disk-ledger-row-202
 - constraint: V4 is OUT of scope: ruled by the CTO agent on 2026-12-20 and filed as #14448. Do not add the infra-credentials loader to any apply workflow on.push.paths.
 - constraint: Any host replace, op=resume, op=rollback or arm-token revoke is production-mutating and needs a typed owner go naming the exact command. A menu pick is not authorization.
 - constraint: #14448 and #14449 are separate and not part of this epic.
+
+## Review, QA and Compound (2026-12-22)
+
+- Review: 7 of 7 seats, one fix round (6 seats), one verification seat; no open P1 or P2. Evidence comment 7969925929. CLO approved the merge as committed in 4cc926c874; the ledger and legal files must not change after it.
+- QA: skipped, the plan has no `Browser:` or `API verify:` steps.
+- Compound: one learning; no rule or skill text added (existing rules cover it). Archival is left to ship Phase 6.45, because ship reads this directory.
