@@ -70,3 +70,9 @@ run_health_dir: .soleur/runs/feat-one-shot-claude-5-6-models-20261222T102531Z
 | R2-CQ-4 | the two script comments keep one cause as the example; the runbook row has both |
 
 - cto_spawns=2 (used). No finding contradicts a ruling.
+
+### Verification pass (head 9d176fdff6)
+- One seat: 0 P1, 2 P2, 5 P3, all in the runbook text, no defect in code or tests. Every round-2 finding is closed or accepted with a true reason, except one phrase (V-7).
+- V-1 to V-7 are fixed in the commit after it. The separate "flag was changed" case is gone (V-1, V-2, V-6): a filter that fails is in the image, so the container is always replaced. Step 4 asks for a new `container=` instead of the drain row (V-4), the window is 14 days (V-5), and a revert of PR #14533 also needs a passing faithful canary (V-3).
+- A fix after the verification pass goes to an escalated class panel: `fix-round-cap: escalate escalations=0 cap=2`.
+- Pre-push ratchet lane at 9d176fdff6: PASS, 18 members.
