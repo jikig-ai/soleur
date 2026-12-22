@@ -65,3 +65,142 @@ export async function resolveNeedsReconnect(
   const wsInstall = await resolveInstallationId(userId);
   return wsInstall == null;
 }
+
+/**
+ * Orthogonal read-surface connection state for a connected repository (#14429).
+ *
+ * - `needsReconnect`: missing installation ID on a `ready` workspace (#4706/#4712),
+ *   recoverable via `useReconnect`.
+ * - `connectionNotEligible`: `ready` workspace with a resolved installation ID that
+ *   is explicitly `"unbound"` under the customer GitHub App binding gate (suspended,
+ *   uninstalled, or offboarded). Transient `"unknown"`, credential errors, and
+ *   unexpected errors stay `false` on read surfaces so active workspaces are never
+ *   instructed to Disconnect; execution gates remain fail-closed.
+ */
+export interface RepoConnectionState {
+  readonly needsReconnect: boolean;
+  readonly connectionNotEligible: boolean;
+}
+
+const MAX_SAFE_BIGINT = BigInt(Number.MAX_SAFE_INTEGER);
+
+function normalizePositiveSafeInstallId(raw: number | bigint): number | null {
+  if (typeof raw === "bigint") {
+    return raw > 0n && raw <= MAX_SAFE_BIGINT ? Number(raw) : null;
+  }
+  return Number.isSafeInteger(raw) && raw > 0 ? raw : null;
+}
+
+function isAppCredentialsMissingError(err: unknown): boolean {
+  return (
+    typeof err === "object" &&
+    err !== null &&
+    "name" in err &&
+    err.name === "AppCredentialsMissingError"
+  );
+}
+
+/**
+ * Derive `{ needsReconnect, connectionNotEligible }` in a single installation
+ * resolution pass for read surfaces (`SettingsPage`, `GET /api/kb/tree`).
+ *
+ * Keeps all `@/server/*` imports lazy so client-reachable helpers in this file
+ * stay free of server-only dependencies.
+ */
+export async function resolveRepoConnectionState(
+  repoStatus: string | null,
+  installationId: number | bigint | null | undefined,
+  userId: string,
+  activeWorkspaceId?: string,
+): Promise<RepoConnectionState> {
+  if (repoStatus !== "ready") {
+    return { needsReconnect: false, connectionNotEligible: false };
+  }
+
+  let rawId: number | bigint | null | undefined = installationId;
+  if (rawId == null) {
+    const { resolveInstallationId } = await import(
+      "@/server/resolve-installation-id"
+    );
+    rawId =
+      activeWorkspaceId !== undefined
+        ? await resolveInstallationId(userId, activeWorkspaceId)
+        : await resolveInstallationId(userId);
+  }
+
+  if (rawId == null) {
+    return { needsReconnect: true, connectionNotEligible: false };
+  }
+
+  const effectiveId = normalizePositiveSafeInstallId(rawId);
+  if (effectiveId === null) {
+    const { mirrorWarnWithDebounce } = await import("@/server/observability");
+    mirrorWarnWithDebounce(
+      null,
+      {
+        feature: "github-app",
+        op: "repo-status-binding-error",
+        extra: { errName: "InvalidInstallationId" },
+        message:
+          "Invalid installation ID on read surface; suppressing not-eligible banner",
+      },
+      "repo-status",
+      "repo-status-invalid-id",
+    );
+    return { needsReconnect: false, connectionNotEligible: false };
+  }
+
+  try {
+    const { isCustomerInstallationBound } = await import(
+      "@/server/github/customer-bindings"
+    );
+    const state = await isCustomerInstallationBound(effectiveId);
+    switch (state) {
+      case "unbound":
+        return { needsReconnect: false, connectionNotEligible: true };
+      case "bound":
+        return { needsReconnect: false, connectionNotEligible: false };
+      case "unknown": {
+        const { mirrorWarnWithDebounce } = await import(
+          "@/server/observability"
+        );
+        mirrorWarnWithDebounce(
+          null,
+          {
+            feature: "github-app",
+            op: "repo-status-binding-unknown",
+            extra: { state: "unknown" },
+            message:
+              "Customer installation binding check returned unknown on read surface; suppressing not-eligible banner",
+          },
+          "repo-status",
+          "repo-status-binding-unknown",
+        );
+        return { needsReconnect: false, connectionNotEligible: false };
+      }
+      default: {
+        const _exhaustive: never = state;
+        return _exhaustive;
+      }
+    }
+  } catch (err: unknown) {
+    if (isAppCredentialsMissingError(err)) {
+      return { needsReconnect: false, connectionNotEligible: false };
+    }
+    const errName = err instanceof Error ? err.name : typeof err;
+    const { mirrorWarnWithDebounce } = await import("@/server/observability");
+    mirrorWarnWithDebounce(
+      null,
+      {
+        feature: "github-app",
+        op: "repo-status-binding-error",
+        extra: { errName },
+        message:
+          "Customer installation binding check threw on read surface; suppressing not-eligible banner",
+      },
+      "repo-status",
+      "repo-status-binding-error",
+    );
+    return { needsReconnect: false, connectionNotEligible: false };
+  }
+}

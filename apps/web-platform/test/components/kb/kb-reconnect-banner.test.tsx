@@ -123,4 +123,44 @@ describe.each([
     const passed = mockUseReconnect.mock.calls.at(-1)?.[0];
     expect(passed).toBe(refreshTree);
   });
+
+  test("renders the not-eligible banner with Open Settings link when connectionNotEligible is true", () => {
+    renderInCtx(
+      <Layout state={makeState()}>content</Layout>,
+      makeCtx({ needsReconnect: false, connectionNotEligible: true }),
+    );
+    expect(screen.getByTestId("reconnect-notice-not-eligible")).toBeInTheDocument();
+    expect(
+      screen.getByRole("link", { name: /^open settings$/i }),
+    ).toHaveAttribute("href", "/dashboard/settings#project");
+    expect(screen.queryByRole("button", { name: /^reconnect$/i })).not.toBeInTheDocument();
+    expect(mockUseReconnect).not.toHaveBeenCalled();
+  });
+
+  test("needsReconnect takes precedence over connectionNotEligible so at most one banner renders", () => {
+    renderInCtx(
+      <Layout state={makeState()}>content</Layout>,
+      makeCtx({ needsReconnect: true, connectionNotEligible: true }),
+    );
+    expect(screen.getByText(/can't sync/i)).toBeInTheDocument();
+    expect(
+      screen.queryByTestId("reconnect-notice-not-eligible"),
+    ).not.toBeInTheDocument();
+  });
+});
+
+describe("KbMobileLayout browse mode — header above not-eligible banner with Not enabled pill", () => {
+  test("renders KbMobilePageHeader with Not enabled pill above the not-eligible banner", () => {
+    const browseState = { ...makeState(), treeHost: "content" as const };
+    renderInCtx(
+      <KbMobileLayout state={browseState}>content</KbMobileLayout>,
+      makeCtx({ needsReconnect: false, connectionNotEligible: true }),
+    );
+    const header = screen.getByTestId("kb-page-mobile-header");
+    const banner = screen.getByTestId("reconnect-notice-not-eligible");
+    expect(header).toHaveTextContent("Not enabled");
+    expect(
+      header.compareDocumentPosition(banner) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+  });
 });

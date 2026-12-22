@@ -1,15 +1,30 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { resolveNeedsReconnect } from "@/lib/repo-status";
+import {
+  resolveNeedsReconnect,
+  resolveRepoConnectionState,
+} from "@/lib/repo-status";
 import { resolveInstallationId } from "@/server/resolve-installation-id";
+import { isCustomerInstallationBound } from "@/server/github/customer-bindings";
+import { mirrorWarnWithDebounce } from "@/server/observability";
 
-// `resolveNeedsReconnect` resolves the workspace-scoped install credential via
-// a dynamic `import("@/server/resolve-installation-id")`. vitest intercepts the
-// dynamic import too, so mocking the module controls the credential read.
+// `resolveNeedsReconnect` and `resolveRepoConnectionState` resolve server
+// dependencies via dynamic imports. vitest intercepts dynamic imports too, so
+// mocking the modules controls credential reads and observability mirrors.
 vi.mock("@/server/resolve-installation-id", () => ({
   resolveInstallationId: vi.fn(),
 }));
 
+vi.mock("@/server/github/customer-bindings", () => ({
+  isCustomerInstallationBound: vi.fn(),
+}));
+
+vi.mock("@/server/observability", () => ({
+  mirrorWarnWithDebounce: vi.fn(),
+}));
+
 const mockResolve = vi.mocked(resolveInstallationId);
+const mockIsBound = vi.mocked(isCustomerInstallationBound);
+const mockMirrorWarn = vi.mocked(mirrorWarnWithDebounce);
 
 describe("resolveNeedsReconnect", () => {
   beforeEach(() => {
@@ -81,4 +96,156 @@ describe("resolveNeedsReconnect", () => {
     expect(await resolveNeedsReconnect(null, null, "user-1")).toBe(false);
     expect(mockResolve).not.toHaveBeenCalled();
   });
+});
+
+describe("resolveRepoConnectionState", () => {
+  beforeEach(() => {
+    mockResolve.mockReset();
+    mockIsBound.mockReset();
+    mockMirrorWarn.mockReset();
+  });
+
+  it("returns connectionNotEligible: true when ready + unbound installation", async () => {
+    mockIsBound.mockResolvedValue("unbound");
+
+    expect(await resolveRepoConnectionState("ready", 4242, "user-1")).toEqual({
+      needsReconnect: false,
+      connectionNotEligible: true,
+    });
+    expect(mockResolve).not.toHaveBeenCalled();
+    expect(mockIsBound).toHaveBeenCalledWith(4242);
+    expect(mockMirrorWarn).not.toHaveBeenCalled();
+  });
+
+  it("returns both false when ready + bound installation", async () => {
+    mockIsBound.mockResolvedValue("bound");
+
+    expect(await resolveRepoConnectionState("ready", 4242, "user-1")).toEqual({
+      needsReconnect: false,
+      connectionNotEligible: false,
+    });
+    expect(mockIsBound).toHaveBeenCalledWith(4242);
+    expect(mockMirrorWarn).not.toHaveBeenCalled();
+  });
+
+  it("suppresses banner and emits debounced warning without installationId on unknown", async () => {
+    mockIsBound.mockResolvedValue("unknown");
+
+    expect(await resolveRepoConnectionState("ready", 4242, "user-1")).toEqual({
+      needsReconnect: false,
+      connectionNotEligible: false,
+    });
+    expect(mockMirrorWarn).toHaveBeenCalledWith(
+      null,
+      expect.objectContaining({
+        feature: "github-app",
+        op: "repo-status-binding-unknown",
+        extra: { state: "unknown" },
+      }),
+      "repo-status",
+      "repo-status-binding-unknown",
+    );
+    const extra = mockMirrorWarn.mock.calls[0]?.[1]?.extra as Record<string, unknown>;
+    expect(extra).not.toHaveProperty("installationId");
+  });
+
+  it("suppresses banner without duplicate Sentry mirror on AppCredentialsMissingError", async () => {
+    const credErr = new Error("missing creds");
+    credErr.name = "AppCredentialsMissingError";
+    mockIsBound.mockRejectedValue(credErr);
+
+    expect(await resolveRepoConnectionState("ready", 4242, "user-1")).toEqual({
+      needsReconnect: false,
+      connectionNotEligible: false,
+    });
+    expect(mockMirrorWarn).not.toHaveBeenCalled();
+  });
+
+  it("suppresses banner and emits debounced warning on unexpected binding error", async () => {
+    mockIsBound.mockRejectedValue(new TypeError("boom"));
+
+    expect(await resolveRepoConnectionState("ready", 4242, "user-1")).toEqual({
+      needsReconnect: false,
+      connectionNotEligible: false,
+    });
+    expect(mockMirrorWarn).toHaveBeenCalledWith(
+      null,
+      expect.objectContaining({
+        feature: "github-app",
+        op: "repo-status-binding-error",
+        extra: { errName: "TypeError" },
+      }),
+      "repo-status",
+      "repo-status-binding-error",
+    );
+  });
+
+  it.each([0, -1, Number.NaN, 1.5, 9007199254740993n])(
+    "suppresses banner and emits repo-status-invalid-id without calling binding check for invalid id %s",
+    async (badId) => {
+      expect(await resolveRepoConnectionState("ready", badId, "user-1")).toEqual({
+        needsReconnect: false,
+        connectionNotEligible: false,
+      });
+      expect(mockIsBound).not.toHaveBeenCalled();
+      expect(mockMirrorWarn).toHaveBeenCalledWith(
+        null,
+        expect.objectContaining({
+          feature: "github-app",
+          op: "repo-status-binding-error",
+          extra: { errName: "InvalidInstallationId" },
+        }),
+        "repo-status",
+        "repo-status-invalid-id",
+      );
+    },
+  );
+
+  it("coerces valid positive bigint installation ID to number", async () => {
+    mockIsBound.mockResolvedValue("unbound");
+
+    expect(await resolveRepoConnectionState("ready", 98765n, "user-1")).toEqual({
+      needsReconnect: false,
+      connectionNotEligible: true,
+    });
+    expect(mockIsBound).toHaveBeenCalledWith(98765);
+  });
+
+  it("returns needsReconnect: true without binding check when installation resolves to null", async () => {
+    mockResolve.mockResolvedValue(null);
+
+    expect(await resolveRepoConnectionState("ready", null, "user-1")).toEqual({
+      needsReconnect: true,
+      connectionNotEligible: false,
+    });
+    expect(mockResolve).toHaveBeenCalledWith("user-1");
+    expect(mockIsBound).not.toHaveBeenCalled();
+  });
+
+  it("passes activeWorkspaceId through to resolveInstallationId once when provided", async () => {
+    mockResolve.mockResolvedValue(555);
+    mockIsBound.mockResolvedValue("unbound");
+
+    expect(
+      await resolveRepoConnectionState("ready", null, "user-1", "ws-team-1"),
+    ).toEqual({
+      needsReconnect: false,
+      connectionNotEligible: true,
+    });
+    expect(mockResolve).toHaveBeenCalledTimes(1);
+    expect(mockResolve).toHaveBeenCalledWith("user-1", "ws-team-1");
+    expect(mockIsBound).toHaveBeenCalledWith(555);
+  });
+
+  it.each(["not_connected", "error", "cloning", null])(
+    "returns both false for non-ready status %s without RPC or binding check",
+    async (status) => {
+      expect(await resolveRepoConnectionState(status, 4242, "user-1")).toEqual({
+        needsReconnect: false,
+        connectionNotEligible: false,
+      });
+      expect(mockResolve).not.toHaveBeenCalled();
+      expect(mockIsBound).not.toHaveBeenCalled();
+    },
+  );
 });

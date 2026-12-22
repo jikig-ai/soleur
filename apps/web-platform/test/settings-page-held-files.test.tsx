@@ -23,6 +23,9 @@ const wsCalls: Array<{ select: string; eq: [string, unknown] | null }> = [];
 const predicate = vi.hoisted(() => vi.fn());
 const mirror = vi.hoisted(() => vi.fn());
 const warn = vi.hoisted(() => vi.fn());
+const resolveConnectionState = vi.hoisted(() =>
+  vi.fn(async () => ({ needsReconnect: false, connectionNotEligible: false })),
+);
 
 vi.mock("@/lib/supabase/server", () => ({
   createClient: async () => ({
@@ -73,6 +76,7 @@ vi.mock("@/server/workspace-identity-resolver", () => ({
 }));
 vi.mock("@/lib/repo-status", () => ({
   resolveNeedsReconnect: async () => false,
+  resolveRepoConnectionState: resolveConnectionState,
 }));
 vi.mock("@/server/cc-oauth-flag", () => ({ isCcOauthEnabled: () => false }));
 vi.mock("@/server/cc-github-push", () => ({ resolveCcGithubPushRoute: predicate }));
@@ -101,6 +105,11 @@ beforeEach(() => {
   wsCalls.length = 0;
   predicate.mockReset();
   mirror.mockReset();
+  resolveConnectionState.mockReset();
+  resolveConnectionState.mockResolvedValue({
+    needsReconnect: false,
+    connectionNotEligible: false,
+  });
 });
 
 describe("settings/page.tsx — held-files notice (#12714)", () => {
@@ -183,6 +192,19 @@ describe("settings/page.tsx — held-files notice (#12714)", () => {
     expect(wsCalls).toHaveLength(0);
     expect(p.heldFiles).toBeNull();
     expect(mirror).not.toHaveBeenCalled();
+    expect(predicate).not.toHaveBeenCalled();
+  });
+
+  it("forces heldRoute='unavailable' and skips resolveCcGithubPushRoute when connectionNotEligible is true (#14429)", async () => {
+    state.ws = { ...READY, kb_sync_held_files: 2 };
+    resolveConnectionState.mockResolvedValue({
+      needsReconnect: false,
+      connectionNotEligible: true,
+    });
+    const p = await pageProps();
+    expect(p.connectionNotEligible).toBe(true);
+    expect(p.heldFiles).toBe(2);
+    expect(p.heldRoute).toBe("unavailable");
     expect(predicate).not.toHaveBeenCalled();
   });
 });

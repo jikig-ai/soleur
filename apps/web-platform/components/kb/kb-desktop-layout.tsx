@@ -46,7 +46,8 @@ export function KbDesktopLayout({ children, state }: KbDesktopLayoutProps) {
     closeSidebar,
     isContentView,
   } = state;
-  const { needsReconnect, refreshTree } = useKb();
+  const { needsReconnect, connectionNotEligible = false, refreshTree } =
+    useKb();
 
   return (
     <div className="flex h-full">
@@ -56,11 +57,15 @@ export function KbDesktopLayout({ children, state }: KbDesktopLayoutProps) {
       <Group orientation="horizontal" className="h-full flex-1 min-w-0">
         <Panel minSize="40%">
           <div className="relative min-w-0 flex flex-1 flex-col h-full">
-            {needsReconnect && (
+            {needsReconnect ? (
               <div className="shrink-0 p-4">
                 <ReconnectNotice variant="banner" onReconnected={refreshTree} />
               </div>
-            )}
+            ) : connectionNotEligible ? (
+              <div className="shrink-0 p-4">
+                <ReconnectNotice variant="banner" mode="not-eligible" />
+              </div>
+            ) : null}
             <KbDocShell isContentView={isContentView}>
               {children}
             </KbDocShell>

@@ -24,6 +24,12 @@ interface ProjectSetupCardProps {
    */
   needsReconnect?: boolean;
   /**
+   * #14429 — `ready` workspace whose stored customer GitHub App installation is
+   * explicitly `"unbound"` (suspended/offboarded). Keeps Disconnect visible and
+   * renders the G10 not-eligible notice instead of the green Connected pill.
+   */
+  connectionNotEligible?: boolean;
+  /**
    * ADR-044 PR-1 (FR3) — whether the caller OWNS the active workspace. Members
    * (non-owners) see a READ-ONLY connection summary with NO connect/disconnect/
    * reconnect controls: they don't own the connection, and a control would
@@ -83,6 +89,7 @@ export function ProjectSetupCard({
   repoStatus,
   repoLastSyncedAt,
   needsReconnect = false,
+  connectionNotEligible = false,
   isOwner = true,
   ownerLabel = null,
   heldFiles = null,
@@ -91,6 +98,11 @@ export function ProjectSetupCard({
 }: ProjectSetupCardProps) {
   const router = useRouter();
   const audience: HeldNoticeAudience = heldAudience ?? (isOwner ? "owner" : "member");
+  const showNotEligible =
+    repoStatus === "ready" &&
+    Boolean(repoUrl) &&
+    !needsReconnect &&
+    connectionNotEligible;
   // V6: n = 0, null or a repo that is not `ready` shows nothing; the Owner's reconnect state shows ReconnectNotice only.
   const heldText =
     repoStatus === "ready" && repoUrl
@@ -104,7 +116,7 @@ export function ProjectSetupCard({
       ? `managed by ${ownerLabel}`
       : "managed by your workspace owner";
     return (
-      <section>
+      <section id="project" className="scroll-mt-6">
         <h2 className="mb-4 text-lg font-semibold text-soleur-text-primary">
           Project
         </h2>
@@ -116,12 +128,26 @@ export function ProjectSetupCard({
                   <p className="text-sm font-medium text-soleur-text-primary">
                     {extractRepoName(repoUrl)}
                   </p>
-                  <span className="rounded-full bg-green-900/50 px-2 py-0.5 text-xs font-medium text-green-400">
-                    Connected
-                  </span>
+                  {showNotEligible ? (
+                    <span className="rounded-full bg-amber-100 px-2 py-0.5 text-xs font-medium text-amber-900 dark:bg-amber-900/50 dark:text-amber-400">
+                      Not enabled
+                    </span>
+                  ) : (
+                    <span className="rounded-full bg-green-900/50 px-2 py-0.5 text-xs font-medium text-green-400">
+                      Connected
+                    </span>
+                  )}
                 </div>
                 <p className="text-sm text-soleur-text-secondary">{managedBy}</p>
               </div>
+              {showNotEligible && (
+                <ReconnectNotice
+                  variant="card"
+                  mode="not-eligible"
+                  audience={audience}
+                  ownerLabel={ownerLabel}
+                />
+              )}
               {heldText && <HeldFilesNotice text={heldText} />}
             </div>
           ) : (
@@ -135,7 +161,7 @@ export function ProjectSetupCard({
   }
 
   return (
-    <section>
+    <section id="project" className="scroll-mt-6">
       <h2 className="mb-4 text-lg font-semibold text-soleur-text-primary">Project</h2>
       <div className="rounded-xl border border-soleur-border-default bg-soleur-bg-surface-1/50 p-4 sm:p-6">
         {repoStatus === "not_connected" && (
@@ -167,9 +193,15 @@ export function ProjectSetupCard({
                 <p className="text-sm font-medium text-soleur-text-primary">
                   {extractRepoName(repoUrl)}
                 </p>
-                <span className="rounded-full bg-green-900/50 px-2 py-0.5 text-xs font-medium text-green-400">
-                  Connected
-                </span>
+                {showNotEligible ? (
+                  <span className="rounded-full bg-amber-100 px-2 py-0.5 text-xs font-medium text-amber-900 dark:bg-amber-900/50 dark:text-amber-400">
+                    Not enabled
+                  </span>
+                ) : (
+                  <span className="rounded-full bg-green-900/50 px-2 py-0.5 text-xs font-medium text-green-400">
+                    Connected
+                  </span>
+                )}
               </div>
               {/* V2/W5: only the session-start pull stamps this column, so the line says where the update came from. */}
               {repoLastSyncedAt && (
@@ -178,6 +210,9 @@ export function ProjectSetupCard({
                 </p>
               )}
             </div>
+            {showNotEligible && (
+              <ReconnectNotice variant="card" mode="not-eligible" />
+            )}
             {heldText && <HeldFilesNotice text={heldText} />}
             <DisconnectRepoDialog
               repoName={extractRepoName(repoUrl)}

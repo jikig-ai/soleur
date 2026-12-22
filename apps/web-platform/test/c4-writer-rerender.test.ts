@@ -583,6 +583,31 @@ describe("writeC4Diagram — a designed workspace hold after the commit (#12600 
     expect(Sentry.captureException).not.toHaveBeenCalled();
   });
 
+  it("an installation_not_bound refusal on save or post-render resync skips duplicate Sentry capture", async () => {
+    mocks.syncWorkspace.mockResolvedValueOnce({
+      ok: false,
+      error: new Error("not bound"),
+      errorClass: "installation_not_bound",
+    });
+    const saveRes = await writeC4Diagram(source(C4));
+    expect(saveRes).toEqual(expect.objectContaining({ ok: false, status: 500, code: "SYNC_FAILED" }));
+    expect(Sentry.captureException).not.toHaveBeenCalled();
+
+    mocks.syncWorkspace
+      .mockResolvedValueOnce({ ok: true })
+      .mockResolvedValueOnce({
+        ok: false,
+        error: new Error("not bound"),
+        errorClass: "installation_not_bound",
+      });
+    const resyncRes = await writeC4Diagram(source(C4));
+    expect(resyncRes).toEqual(expect.objectContaining({ ok: true, rerendered: false }));
+    expect(mocks.reportSilentFallback).not.toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ feature: "c4-rerender", op: "resync" }),
+    );
+  });
+
   it("a sync_failed is still captured", async () => {
     mocks.syncWorkspace.mockResolvedValueOnce({ ok: false, error: new Error("boom"), errorClass: "sync_failed" });
     await writeC4Diagram(source(C4));

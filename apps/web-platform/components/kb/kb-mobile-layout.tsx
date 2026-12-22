@@ -29,7 +29,8 @@ export function KbMobileLayout({ children, state }: KbMobileLayoutProps) {
     treeHost,
     showChat,
   } = state;
-  const { needsReconnect, refreshTree } = useKb();
+  const { needsReconnect, connectionNotEligible = false, refreshTree } =
+    useKb();
 
   // #7186 — list → detail drill-in. `treeHost` is the single authority (derived
   // in useKbLayoutState); it is "content" only on a populated mobile landing
@@ -39,14 +40,20 @@ export function KbMobileLayout({ children, state }: KbMobileLayoutProps) {
   // behaviour: the tree stays portaled into the drawer and the doc fills the
   // content area.
   const browse = treeHost === "content";
+  const showNotEligible = !needsReconnect && connectionNotEligible;
+  const banner = needsReconnect ? (
+    <div className="shrink-0 p-4">
+      <ReconnectNotice variant="banner" onReconnected={refreshTree} />
+    </div>
+  ) : showNotEligible ? (
+    <div className="shrink-0 p-4">
+      <ReconnectNotice variant="banner" mode="not-eligible" />
+    </div>
+  ) : null;
 
   return (
     <div className="flex h-full flex-col">
-      {needsReconnect && (
-        <div className="shrink-0 p-4">
-          <ReconnectNotice variant="banner" onReconnected={refreshTree} />
-        </div>
-      )}
+      {!browse && banner}
       <div className="flex min-h-0 flex-1">
         <div className="flex min-w-0 flex-1 flex-col">
           {browse ? (
@@ -57,7 +64,8 @@ export function KbMobileLayout({ children, state }: KbMobileLayoutProps) {
                   mobile KB landing has no reachable in-page back at all. It
                   lives HERE — on the populated browse view only — never in the
                   shared fullWidth block, which must stay viewport-invariant. */}
-              <KbMobilePageHeader showBack />
+              <KbMobilePageHeader showBack notEligible={showNotEligible} />
+              {banner}
               <div className="min-h-0 flex-1">
                 <KbSidebarShell host={treeHost} />
               </div>

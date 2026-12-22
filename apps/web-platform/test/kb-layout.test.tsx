@@ -404,4 +404,62 @@ describe("#7186 — file-tree host table (exactly one tree, in the named host)",
     expect(screen.getByTestId("rail-slot-harness")).toContainElement(navs[0]);
     expect(screen.queryByTestId("kb-browse-tree")).not.toBeInTheDocument();
   });
+
+  it("#14429: renders not-eligible banner and mobile Not enabled pill on empty state when connectionNotEligible is true", async () => {
+    mockPathname = "/dashboard/kb";
+    global.fetch = vi.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: () =>
+        Promise.resolve({
+          tree: { name: "root", type: "directory", path: "", children: [] },
+          needsReconnect: false,
+          connectionNotEligible: true,
+        }),
+    });
+
+    const { default: KbLayout } = await import(
+      "@/app/(dashboard)/dashboard/kb/layout"
+    );
+
+    render(
+      <SwrTestProvider>
+        <KbLayout>
+          <div>content</div>
+        </KbLayout>
+      </SwrTestProvider>,
+    );
+
+    await screen.findByText(/nothing here yet/i);
+    expect(screen.getByTestId("reconnect-notice-not-eligible")).toBeInTheDocument();
+    expect(screen.getByTestId("kb-page-mobile-header")).toHaveTextContent(
+      "Not enabled",
+    );
+  });
+
+  it("#14429: suppresses not-eligible banner when /api/kb/tree returns 404 or 503", async () => {
+    mockPathname = "/dashboard/kb";
+    global.fetch = vi.fn().mockResolvedValue({
+      ok: false,
+      status: 404,
+      json: () => Promise.resolve({ error: "Workspace not found" }),
+    });
+
+    const { default: KbLayout } = await import(
+      "@/app/(dashboard)/dashboard/kb/layout"
+    );
+
+    render(
+      <SwrTestProvider>
+        <KbLayout>
+          <div>content</div>
+        </KbLayout>
+      </SwrTestProvider>,
+    );
+
+    await screen.findByText(/no project/i);
+    expect(
+      screen.queryByTestId("reconnect-notice-not-eligible"),
+    ).not.toBeInTheDocument();
+  });
 });

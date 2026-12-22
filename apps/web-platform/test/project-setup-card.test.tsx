@@ -413,6 +413,40 @@ describe("ProjectSetupCard held-files notice (#12714)", () => {
     render(<ProjectSetupCard {...READY} heldAudience="member" ownerLabel="Acme Co" heldFiles={3} heldRoute="unavailable" />);
     expect(screen.getByTestId(NOTICE).textContent).toBe(copy.heldMemberNoRoute(3));
   });
+
+  it("#14429: connectionNotEligible swaps Connected for Not enabled, preserves HeldFilesNotice and Disconnect, and renders no Reconnect button", async () => {
+    const { ProjectSetupCard } = await import("@/components/settings/project-setup-card");
+    const { container } = render(
+      <ProjectSetupCard
+        {...READY}
+        connectionNotEligible
+        heldFiles={2}
+        heldRoute="unavailable"
+      />,
+    );
+    expect(container.querySelector("section#project")).toBeTruthy();
+    expect(screen.getByText("Not enabled")).toBeInTheDocument();
+    expect(screen.queryByText("Connected")).not.toBeInTheDocument();
+    expect(screen.getByTestId("reconnect-notice-not-eligible")).toBeInTheDocument();
+    expect(screen.getByTestId(NOTICE)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /disconnect/i })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /reconnect/i })).not.toBeInTheDocument();
+  });
+
+  it("#14429: needsReconnect takes precedence over connectionNotEligible so only one notice renders", async () => {
+    const { ProjectSetupCard } = await import("@/components/settings/project-setup-card");
+    render(
+      <ProjectSetupCard
+        {...READY}
+        needsReconnect
+        connectionNotEligible
+      />,
+    );
+    expect(screen.getByText(/can't sync/i)).toBeInTheDocument();
+    expect(
+      screen.queryByTestId("reconnect-notice-not-eligible"),
+    ).not.toBeInTheDocument();
+  });
 });
 
 // #12704 V8: the Disconnect dialog warns about the held count (caution, never a block).

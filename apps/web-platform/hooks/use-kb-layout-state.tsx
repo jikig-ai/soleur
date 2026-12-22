@@ -23,6 +23,7 @@ interface KbTreeData {
   tree: TreeNode | null;
   lastSync: KbSyncHistoryRow | null;
   needsReconnect: boolean;
+  connectionNotEligible: boolean;
 }
 
 // Carries which render error a /api/kb/tree response maps to, so SWR's single
@@ -122,6 +123,7 @@ export function useKbLayoutState(): UseKbLayoutStateResult {
         tree: (data.tree as TreeNode | null) ?? null,
         lastSync: (data.lastSync as KbSyncHistoryRow | null) ?? null,
         needsReconnect: data.needsReconnect === true,
+        connectionNotEligible: data.connectionNotEligible === true,
       };
     } catch (err) {
       // 200-with-malformed-body must not silently null needsReconnect (#4712).
@@ -139,6 +141,7 @@ export function useKbLayoutState(): UseKbLayoutStateResult {
   const tree = treeData?.tree ?? null;
   const lastSync = treeData?.lastSync ?? null;
   const needsReconnect = treeData?.needsReconnect ?? false;
+  const connectionNotEligible = treeData?.connectionNotEligible ?? false;
   // First-load skeleton gates on absence of BOTH data and error (GAP F) — a
   // background revalidation of a warm cache keeps treeData defined, so the
   // skeleton never re-shows. The 401 case (KbTreeError kind===null) keeps
@@ -252,11 +255,13 @@ export function useKbLayoutState(): UseKbLayoutStateResult {
       refreshTree,
       lastSync,
       needsReconnect,
+      connectionNotEligible,
     }),
     [
       tree,
       lastSync,
       needsReconnect,
+      connectionNotEligible,
       loading,
       error,
       expanded,

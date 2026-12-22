@@ -1170,4 +1170,60 @@ describe("syncWorkspace", () => {
     );
     expect(verbs).toEqual(["pull"]);
   });
+
+  test("InstallationNotBoundError on initial pull → errorClass installation_not_bound, log.info only, zero error/Sentry mirror", async () => {
+    const { InstallationNotBoundError } = await import(
+      "@/server/github/installation-errors"
+    );
+    const notBoundErr = new InstallationNotBoundError(TEST_INSTALLATION_ID);
+    mockGitWithAuth.mockRejectedValueOnce(notBoundErr);
+
+    const result = await syncWorkspace(
+      TEST_INSTALLATION_ID,
+      TEST_WORKSPACE_PATH,
+      fakeLogger,
+      { userId: TEST_USER_ID, workspaceId: TEST_WORKSPACE_ID, op: "manual" },
+    );
+
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.errorClass).toBe("installation_not_bound");
+      expect(result.error).toBe(notBoundErr);
+    }
+    expect(fakeLogger.info).toHaveBeenCalledWith(
+      expect.objectContaining({
+        op: "manual",
+        errorClass: "installation_not_bound",
+      }),
+      expect.any(String),
+    );
+    expect(fakeLogger.error).not.toHaveBeenCalled();
+    expect(mockReportSilentFallback).not.toHaveBeenCalled();
+  });
+
+  test("InstallationNotBoundError during self-heal fetch → errorClass installation_not_bound, log.info only, zero self-heal-failed Sentry mirror", async () => {
+    const { InstallationNotBoundError } = await import(
+      "@/server/github/installation-errors"
+    );
+    const notBoundErr = new InstallationNotBoundError(TEST_INSTALLATION_ID);
+    scriptGit({
+      pull: () => Promise.reject(new Error(NON_FF_STDERR)),
+      fetch: () => Promise.reject(notBoundErr),
+    });
+
+    const result = await syncWorkspace(
+      TEST_INSTALLATION_ID,
+      TEST_WORKSPACE_PATH,
+      fakeLogger,
+      { userId: TEST_USER_ID, workspaceId: TEST_WORKSPACE_ID, op: "push" },
+    );
+
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.errorClass).toBe("installation_not_bound");
+      expect(result.error).toBe(notBoundErr);
+    }
+    expect(fakeLogger.error).not.toHaveBeenCalled();
+    expect(mockReportSilentFallback).not.toHaveBeenCalled();
+  });
 });
