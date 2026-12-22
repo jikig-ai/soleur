@@ -1703,6 +1703,7 @@ AFFECTED_PLUGINS_SOLEUR_PATHS=(
   ".github/workflows/apply-web-platform-infra.yml"  # plugins/soleur/scripts/delegation-verify.test.sh:386
   ".github/workflows/workspaces-luks-recut.yml"  # plugins/soleur/test/terraform-target-parity.test.ts + web-host-escrow-preflight-census.test.ts (#13782)
   "apps/web-platform/infra/webhook-tls.tf"  # plugins/soleur/test/terraform-target-parity.test.ts BRIDGE_REACHED (#13782)
+  "apps/web-platform/infra/factory-runner-heartbeat.tf"  # heartbeat-reprovision-parity / terraform-target-parity discover it over infra/*.tf (#14504)
   ".github/workflows/apply-deploy-pipeline-fix.yml"  # plugins/soleur/test/ship-deploy-pipeline-fix-gate.test.ts:24
   ".github/actions/notify-ops-email/action.yml"  # plugins/soleur/scripts/admin-merge-ready.test.sh:345
   ".devin/config.json"  # plugins/soleur/skills/constraint-scaffold/test/bite-proof.test.sh:286
@@ -6266,6 +6267,8 @@ AFFECTED_APPS_FACTORY_RUNNER_HOST_HOST_TEST_SH_PATHS=(
 # files and runner-cloud-init.yml as data.
 AFFECTED_APPS_FACTORY_ORCHESTRATOR_INFRA_SCRIPTS_RUNNER_SCRIPTS_TEST_SH_PATHS=(
   "apps/factory-orchestrator/infra/"
+  "apps/web-platform/infra/factory-runner-heartbeat.tf"  # runner-scripts.test.sh reads it (F23 name check, #14504)
+  "apps/web-platform/infra/arm-heartbeats.sh"  # runner-scripts.test.sh runs it (F23 arm check, #14504)
   "scripts/lib/test-affected-paths.sh"
 )
 

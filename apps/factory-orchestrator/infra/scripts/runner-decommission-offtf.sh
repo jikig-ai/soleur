@@ -88,4 +88,4 @@ if [ "$n" -gt 0 ]; then
 fi
 [ "$(/bin/bash "$MINT" --count)" = 0 ] || die 1 'step 3: tokens remain on soleur-factory-runner/stg'
 printf 'read tokens on soleur-factory-runner/stg: 0\n'
-printf 'next: remove betteruptime_heartbeat.factory_runner_stg through an apps/web-platform/infra diff (F23); then the two runner-apply.sh decommission applies (runbook section 7.3)\n'
+printf 'next: the two runner-apply.sh decommission applies, then remove betteruptime_heartbeat.factory_runner_stg through an apps/web-platform/infra diff, last (F23; runbook section 7.3)\n'

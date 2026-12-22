@@ -679,6 +679,11 @@ doppler run --no-fallback --only-secrets BETTERSTACK_API_TOKEN -p soleur -c prd_
   'ARMED_UNCONFIRMED="$HOME/.arm-one-books" BS_TOKEN="$BETTERSTACK_API_TOKEN" exec bash apps/web-platform/infra/arm-heartbeats.sh --arm-one soleur-factory-runner-stg --id <id from status>'
 ```
 
+Then open the A3 flip PR for #14504. It changes the `factory_runner_stg` row of `plugins/soleur/lib/heartbeat-manifest.ts`
+from `feeder: none` to a fed row and cites three pieces of evidence: the `arm-one-result ... outcome=armed` line, a
+`--status` read showing `paused=false`, and a `runner-observability-probe.sh` read with at least two `runner_heartbeat`
+rows since the arm.
+
 Then flip the three runner rows of `knowledge-base/operations/expenses.md` from `approved-not-billing` to `active`.
 
 A failed check stops the sequence. The rollback is a tfvars PR lowering `runner_stage` to `"host"`, then
@@ -976,8 +981,17 @@ code PR (step 5) plus its attended run, and each completed step is a safe resume
    3. Code PR 2 removes `prevent_destroy` from the unstaged resources and sets `runner_enabled = false` in
       `runner.auto.tfvars`. Its apply deletes the volume, the LUKS key and its Doppler secret, the `stg` environment
       and the runner Doppler project.
-   4. A web-root diff removes `betteruptime_heartbeat.factory_runner_stg`, its `heartbeat-manifest.ts` row and the
-      two log alerts. The three expense rows become `retired`.
+   4. A web-root code PR removes the heartbeat, last, after the applies of code PRs 1 and 2. It deletes the
+      `betteruptime_heartbeat.factory_runner_stg` block (`apps/web-platform/infra/factory-runner-heartbeat.tf`), its
+      `heartbeat-manifest.ts` row, the two log alerts once #14504 part 2 has added them, and the
+      `F23 heartbeat (#14504)` section of `runner-scripts.test.sh`, lowering `RS_MIN_CASES` by the rows it deletes.
+      It KEEPS the `-target` line of every resource it deletes in `apply-web-platform-infra.yml`: a bare `-target` on
+      an address with no configuration plans its destroy, while without it Terraform plans "No changes" and leaves the
+      resource in state. The destroy guard counts those deletes, so the merge commit carries a line containing exactly
+      `[ack-destroy]`, which acks every delete the apply's plan counts. So the PR must delete nothing else, and the
+      operator confirms that the deletes the apply reports are exactly `betteruptime_heartbeat.factory_runner_stg`
+      (plus the two log alerts, once part 2 has added them). A follow-up PR drops those `-target` lines only after
+      that apply logs `Destruction complete` for each. The three expense rows become `retired`.
 
    No committed Guard 1 set covers the applies of code PRs 1 and 2 today: `steady` allows no runner-owned change,
    and no `decommission-*` set exists in `runner-expected-sets.json` or in `runner-apply.sh`'s set list. Each of the
