@@ -108,7 +108,9 @@ The work phase uses this text as ruled by the CLO and CTO.
 
 ### D2. Appended to `hcloud_volume.inngest_redis_luks` `does_not_defend`
 
-"ADDED 2026-12-22 (#14388, #8620): whether the running host holds a Doppler fallback file is tracked on #14370. The passphrase is held in plaintext on the system disk beside this volume, so a joint seizure of the disk and this volume defeats this encryption, with or without a valid Doppler token. Not accepted by the owner; reviewed with inngest.baked_credentials_on_host by 2027-03-13; inngest.baked_credentials_on_host lists what that disk holds and why it is not encrypted. SUPERSEDED 2026-12-22, as to 'the host boot token inngest-boot' as a writer of the Doppler copy: since the host replace of 2026-11-11 (run 43115757996, PR #11815) that token is read-only. The writers of the Doppler copy now include the arm token, the token inngest-cutover-write (its environment secret dates from 2026-11-17), DOPPLER_TOKEN_TF and the on-host flip token inngest-flip; the boot token still reads the passphrase. SUPERSEDED 2026-12-22, as to 'the only copy of the passphrase the host reads': the host also keeps the cached copy in /etc/default/inngest-luks and reads it at every reboot. SUPERSEDED 2026-12-22, as to 'unreadable without the Doppler-held LUKS passphrase' in defends_against: the copies in Terraform state and on the host's system disk open the volume too. SUPERSEDED 2026-12-22, as to 'losing both passphrase copies is the same': while the host's system disk survives, its cached copy is a third; it is not a backup, because a host replace destroys it."
+The CLO's diff review (2026-12-22) moved one marker, on "unreadable without the Doppler-held LUKS passphrase", from here into the row's `defends_against`, beside the sentence it corrects.
+
+"ADDED 2026-12-22 (#14388, #8620): whether the running host holds a Doppler fallback file is tracked on #14370. The passphrase is held in plaintext on the system disk beside this volume, so a joint seizure of the disk and this volume defeats this encryption, with or without a valid Doppler token. Not accepted by the owner; review due with inngest.baked_credentials_on_host by 2027-03-13; inngest.baked_credentials_on_host lists what that disk holds and why it is not encrypted. SUPERSEDED 2026-12-22, as to 'the host boot token inngest-boot' as a writer of the Doppler copy: since the host replace of 2026-11-11 (run 43115757996, PR #11815) that token is read-only. The writers of the Doppler copy now include the arm token, the token inngest-cutover-write (its environment secret dates from 2026-11-17), DOPPLER_TOKEN_TF and the on-host flip token inngest-flip; the boot token still reads the passphrase. SUPERSEDED 2026-12-22, as to 'the only copy of the passphrase the host reads': the host also keeps the cached copy in /etc/default/inngest-luks and reads it at every reboot. SUPERSEDED 2026-12-22, as to 'losing both passphrase copies is the same': while the host's system disk survives, its cached copy is a third; it is not a backup, because a host replace destroys it."
 
 ### D3. Register PA-13 (g)(13), appended directly after "(the enumeration reads the live store, not Postgres)." (CLO text, verbatim)
 
@@ -116,7 +118,7 @@ The work phase uses this text as ruled by the CLO and CTO.
 
 ### D3b. Register PA-14 (f), appended directly after "used only when the Postgres backend is not ready" and its parenthesis (CLO text)
 
-**[Superseded 2026-12-22 (#14388), as to "used only when the Postgres backend is not ready": the fail-safe is used when Redis is not ready, or on a deliberate diagnostic boot (`inngest-bootstrap.sh`).]**
+**[Superseded 2026-12-22 (#14388), as to "used only when the Postgres backend is not ready": the fail-safe is used when Redis is not ready, or on a deliberate diagnostic boot (`inngest-bootstrap.sh`); and as to "the Art. 32 exposure is bounded by the host-local nftables chain and the `hcloud_firewall.inngest` boundary recorded at PA-13 (e)": those controls bound network access only. They do not protect a copy of the system disk, which is not encrypted; what the SQLite directory holds is not measured.]**
 
 ### D4. Item added to #14370, and to its close criterion
 
@@ -141,6 +143,7 @@ The work phase uses this text as ruled by the CLO and CTO.
 
 - `scripts/encryption-posture-ledger.json`: insert D1 after `git_data.baked_credentials_on_host`; append D2 to the LUKS row
 - `knowledge-base/legal/article-30-register.md`: insert D3 and D3b
+- `scripts/lint-legal-registers.sh`, `knowledge-base/legal/breach-register.md`, `scripts/test-affected-kb-consumers.baseline.txt`: one line each to register the audit file (added at the CLO's diff review, condition C3)
 
 ## Files to Create
 
