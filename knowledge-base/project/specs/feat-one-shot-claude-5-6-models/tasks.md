@@ -26,6 +26,7 @@ Plan: `knowledge-base/project/plans/2026-12-22-feat-claude-opus-5-6-sonnet-5-6-m
 - [ ] 1b.8 Re-measure the suites and probes; write the trailer
 - [ ] 1b.9 Let `shim_bypassed` block the canary
 - [ ] 1b.10 Send `errorCode: "agent_sessions_paused"` on the two refusal frames
+- [ ] 1b.11 Fix the nine minor review notes from PR #14533 (list in the #14551 comment); the runbook step 2 item blocks the unix-deny flag (#10548)
 
 ## Phase 2: model swap
 
