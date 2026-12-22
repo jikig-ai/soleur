@@ -22,11 +22,11 @@ plan: knowledge-base/project/plans/2026-12-22-docs-inngest-root-disk-ledger-row-
 
 ## 4. CLO gate (before merge)
 
-- [ ] 4.1 `soleur:legal:clo` reviews the committed diff and rules again on owner acceptance.
-- [ ] 4.2 Write `knowledge-base/legal/audits/2026-12-counsel-review-14388.md` and update `decision-challenges.md` (AC8).
-- [ ] 4.3 If acceptance is ruled necessary before merge: stop, leave the PR unmerged, and name that one owner action.
+- [x] 4.1 `soleur:legal:clo` reviews the committed diff and rules again on owner acceptance.
+- [x] 4.2 Write `knowledge-base/legal/audits/2026-12-counsel-review-14388.md` and update `decision-challenges.md` (AC8).
+- [x] 4.3 If acceptance is ruled necessary before merge: stop, leave the PR unmerged, and name that one owner action. (Ruled not necessary, 2026-12-22.)
 
 ## 5. Ship
 
-- [ ] 5.1 PR body: `Closes #14388`, `Ref #8620`, `Ref #10390`; fifth rebuild, stale-writer correction, DPD wording follow-up (AC9).
+- [x] 5.1 PR body: `Closes #14388`, `Ref #8620`, `Ref #10390`; fifth rebuild, stale-writer correction, DPD wording follow-up (AC9).
 - [ ] 5.2 After merge: comment on #8620 with the recorded residual (open, not accepted, review due by 2027-03-13) and the corrected rebuild count.
