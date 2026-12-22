@@ -29,6 +29,13 @@ export const GITHUB_IDENTITY_REQUIRED_CODE = "github_identity_required" as const
 export const INSTALLATION_NOT_BOUND_CODE = "installation_not_bound" as const;
 export const INSTALLATION_NOT_BOUND_ERROR =
   "This GitHub installation can't be connected to your account.";
+
+/**
+ * Returned by `POST /api/repo/eligibility` when the caller is deterministically
+ * ineligible for the customer GitHub App BEFORE being redirected to GitHub.
+ */
+export const CONNECT_NOT_ELIGIBLE_CODE = "connect_not_eligible" as const;
+
 export const REPO_CREATE_UNAVAILABLE_CODE = "repo_create_unavailable" as const;
 
 // POST /api/repo/setup and /api/repo/create answer 403 with this `code` when the caller's GitHub account

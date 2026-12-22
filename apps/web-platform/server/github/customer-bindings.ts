@@ -351,6 +351,32 @@ function getActiveGateABindings(): ParsedGateABindings {
 }
 
 /**
+ * Read-only snapshot of GitHub account IDs admitted by DOGFOOD_ACCOUNT_IDS or
+ * active reviewed Gate-A bindings, plus whether Gate-A config parsing reported
+ * a degrading warning (`uncommitted_doppler_keys` is safely ignored).
+ */
+export interface AllowedCustomerAccountSnapshot {
+  readonly accountIds: ReadonlySet<number>;
+  readonly configDegraded: boolean;
+}
+
+/**
+ * Return the current allowed customer GitHub account IDs and whether Gate-A
+ * binding configuration parsing reported a degrading warning.
+ */
+export function getAllowedCustomerAccountSnapshot(): AllowedCustomerAccountSnapshot {
+  const activeGateA = getActiveGateABindings();
+  const accountIds = new Set<number>(DOGFOOD_ACCOUNT_IDS);
+  for (const accountId of activeGateA.byAccountId.keys()) {
+    accountIds.add(accountId);
+  }
+  const configDegraded = activeGateA.warnings.some(
+    (w) => w.reason !== "uncommitted_doppler_keys",
+  );
+  return { accountIds, configDegraded };
+}
+
+/**
  * Single encapsulated predicate for whether a (GitHub account ID, installation ID)
  * pair is admitted by either the immutable dogfood set or an active reviewed Gate-A binding.
  */

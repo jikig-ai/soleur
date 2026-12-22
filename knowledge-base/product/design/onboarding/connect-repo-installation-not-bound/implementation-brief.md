@@ -56,3 +56,12 @@ Cover all five typed-code sources and assert:
 - a non-refusal failure still renders the interrupted state;
 - Start Fresh is absent;
 - the mixed-installation setup refusal offers repository choice when that alternative exists.
+
+## Pre-redirect variant (`connect_not_eligible`)
+
+When `POST /api/repo/eligibility` determines pre-redirect that the caller is ineligible (before any GitHub App installation occurs), reuse Frame A's layout, headline, body, primary `"Apply as a Beta Tester"` CTA, and secondary `"Continue to dashboard"` CTA with two truthful steps:
+
+1. "Apply as a Beta Tester."
+2. "Already accepted: reply to your onboarding email or write to `hello@soleur.ai` so we can finish enabling your account."
+
+Omit "keep the app installed", "remove the app", "GitHub Status Page", "Resume on GitHub", and "Try Again". Post-install `installation_not_bound` keeps its three-step copy unchanged.

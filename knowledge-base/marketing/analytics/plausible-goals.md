@@ -25,6 +25,10 @@ the next CI run, so add/remove goals via the script, not the UI.
 | `kb.chat.opened`            | event | web-platform — `components/chat/kb-chat-sidebar.tsx` (on first mount w/ ready session) | Did the user open the KB chat sidebar at least once on a given doc?    |
 | `kb.chat.selection_sent`    | event | web-platform — `components/chat/kb-chat-sidebar.tsx` (`onBeforeSend` when content begins with `>`) | Did the user send a quoted passage as the first block of a message?    |
 | `kb.chat.thread_resumed`    | event | web-platform — `components/chat/kb-chat-sidebar.tsx` (on `resumedFrom` WS event) | Was an existing per-doc thread resumed when the sidebar opened?        |
+| `connect.funnel.apply`      | event | web-platform — `app/(auth)/connect-repo/page.tsx` (via `POST /api/analytics/track`, prop-free) | Did an ineligible user click "Apply as a Beta Tester" on `/connect-repo`? |
+| `connect.funnel.install`    | event | web-platform — `app/(auth)/connect-repo/page.tsx` (via `POST /api/analytics/track`, prop-free) | Did a user proceed to GitHub App installation from `/connect-repo`? |
+| `connect.funnel.refusal`    | event | web-platform — `app/(auth)/connect-repo/page.tsx` (via `POST /api/analytics/track`, prop-free) | Did a user hit an account-level eligibility refusal on `/connect-repo`? |
+| `connect.funnel.abandonment`| event | web-platform — `app/(auth)/connect-repo/page.tsx` (via `POST /api/analytics/track`, prop-free) | Did a user skip or leave `/connect-repo` without connecting, being refused, or applying? |
 
 ## Emit path (web-platform)
 

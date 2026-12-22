@@ -1,6 +1,7 @@
 "use client";
 
 import {
+  CONNECT_NOT_ELIGIBLE_CODE,
   INSTALLATION_NOT_BOUND_CODE,
   QUIET_WINDOW_CODE,
   REPO_ACCESS_DENIED_CODE,
@@ -19,6 +20,8 @@ import type { GitErrorCode } from "@/server/git-auth";
 interface FailedStateProps {
   onRetry: () => void;
   onSkip?: () => void;
+  onApply?: () => void;
+  onTerminalNav?: () => void;
   errorMessage?: string | null;
   errorCode?: GitErrorCode | string | null;
   // feat-repo-connect-block-offer-join: present ONLY for the switch state
@@ -146,6 +149,20 @@ const ERROR_COPY: Record<string, ErrorCopy> = {
     },
     secondaryCta: { label: "Continue to dashboard", action: "skip" },
   },
+  [CONNECT_NOT_ELIGIBLE_CODE]: {
+    headline: "Repo connection isn't available for your account yet",
+    body: "Repository connection is currently limited to Soleur Beta Testers. Nothing was connected to your Soleur workspace.",
+    steps: [
+      "Apply as a Beta Tester.",
+      "Already accepted: reply to your onboarding email or write to hello@soleur.ai so we can finish enabling your account.",
+    ],
+    primaryCta: {
+      label: "Apply as a Beta Tester",
+      action: "apply",
+      href: "https://soleur.ai/pricing/#apply",
+    },
+    secondaryCta: { label: "Continue to dashboard", action: "skip" },
+  },
   REPO_ACCESS_REVOKED: {
     headline: "Soleur no longer has access",
     body: "The Soleur GitHub App no longer has access to this repository. Reinstall the app and try again.",
@@ -197,6 +214,8 @@ const ERROR_COPY: Record<string, ErrorCopy> = {
 export function FailedState({
   onRetry,
   onSkip,
+  onApply,
+  onTerminalNav,
   errorMessage,
   errorCode,
   existingWorkspaceId,
@@ -251,6 +270,7 @@ export function FailedState({
           "refreshSession failed after set_current_workspace_id committed — converging forward via hard nav",
       });
     }
+    onTerminalNav?.();
     switchAction.latch();
     window.location.assign("/dashboard");
     },
@@ -261,6 +281,7 @@ export function FailedState({
   // armed through the OAuth redirect commit (double-click fires two kicks,
   // zero visual feedback). Same latch contract: nav owns teardown.
   const reinstall = usePendingAction(async () => {
+    onTerminalNav?.();
     reinstall.latch();
     window.location.assign("/api/repo/install");
   });
@@ -354,6 +375,7 @@ export function FailedState({
             className="soleur-btn soleur-btn-pad text-soleur-text-on-accent hover:opacity-90"
             style={{ background: GOLD_GRADIENT }}
             href={copy.primaryCta.href}
+            onClick={copy.primaryCta.action === "apply" ? onApply : undefined}
           >
             {copy.primaryCta.label}
           </a>
@@ -368,7 +390,8 @@ export function FailedState({
             {copy?.primaryCta.label ?? "Try Again"}
           </Button>
         )}
-        {errorCode !== INSTALLATION_NOT_BOUND_CODE && (
+        {errorCode !== INSTALLATION_NOT_BOUND_CODE &&
+          errorCode !== CONNECT_NOT_ELIGIBLE_CODE && (
           <Button
             variant="outlined"
             type="button"

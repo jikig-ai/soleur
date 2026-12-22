@@ -478,4 +478,95 @@ describe("POST /api/analytics/track", () => {
     expect(res.status).toBe(400);
     expect(mockFetch).not.toHaveBeenCalled();
   });
+
+  test("omits props key in Plausible payload when no allowlisted props are present", async () => {
+    mockFetch.mockResolvedValue(new Response("", { status: 202 }));
+    const { POST } = await importRoute();
+    const res = await POST(
+      makeRequest("https://app.soleur.ai/api/analytics/track", {
+        origin: "https://app.soleur.ai",
+        body: { goal: "connect.funnel.apply" },
+      }),
+    );
+    expect(res.status).toBe(204);
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+    const [, init] = mockFetch.mock.calls[0];
+    const payload = JSON.parse(String((init as RequestInit).body)) as Record<string, unknown>;
+    expect(payload.name).toBe("connect.funnel.apply");
+    expect("props" in payload).toBe(false);
+  });
+
+  test("emits exact-key 2-field PII-free connect_funnel warn log before PLAUSIBLE_SITE_ID skip", async () => {
+    delete process.env.PLAUSIBLE_SITE_ID;
+    const { POST } = await importRoute();
+    const res = await POST(
+      makeRequest("https://app.soleur.ai/api/analytics/track", {
+        origin: "https://app.soleur.ai",
+        forwardedFor: "203.0.113.10",
+        body: { goal: "connect.funnel.refusal" },
+      }),
+    );
+    expect(res.status).toBe(204);
+    expect(mockFetch).not.toHaveBeenCalled();
+
+    const funnelCalls = logWarn.mock.calls.filter(
+      ([ctx]) =>
+        typeof ctx === "object" &&
+        ctx !== null &&
+        (ctx as Record<string, unknown>).event === "connect_funnel",
+    );
+    expect(funnelCalls).toHaveLength(1);
+    const [ctx] = funnelCalls[0] as [Record<string, unknown>, string];
+    expect(Object.keys(ctx).sort()).toEqual(["event", "stage"]);
+    expect(ctx).toEqual({ event: "connect_funnel", stage: "refusal" });
+    expect(JSON.stringify(ctx)).not.toContain("203.0.113.10");
+  });
+
+  test("throttles connect_funnel warn logs at 15/min/IP while still returning 204", async () => {
+    process.env.ANALYTICS_TRACK_RATE_PER_MIN = "30";
+    delete process.env.PLAUSIBLE_SITE_ID;
+    const { POST } = await importRoute();
+    const { __resetConnectFunnelLogThrottleForTest } = await import(
+      "@/app/api/analytics/track/connect-funnel"
+    );
+    __resetConnectFunnelLogThrottleForTest();
+
+    for (let i = 0; i < 18; i += 1) {
+      const res = await POST(
+        makeRequest("https://app.soleur.ai/api/analytics/track", {
+          origin: "https://app.soleur.ai",
+          cfConnectingIp: "198.51.100.42",
+          body: { goal: "connect.funnel.install" },
+        }),
+      );
+      expect(res.status).toBe(204);
+    }
+
+    const funnelCalls = logWarn.mock.calls.filter(
+      ([ctx]) =>
+        typeof ctx === "object" &&
+        ctx !== null &&
+        (ctx as Record<string, unknown>).event === "connect_funnel",
+    );
+    expect(funnelCalls).toHaveLength(15);
+  });
+
+  test("does not emit connect_funnel warn log for non-funnel goals", async () => {
+    delete process.env.PLAUSIBLE_SITE_ID;
+    const { POST } = await importRoute();
+    const res = await POST(
+      makeRequest("https://app.soleur.ai/api/analytics/track", {
+        origin: "https://app.soleur.ai",
+        body: { goal: "kb.chat.opened" },
+      }),
+    );
+    expect(res.status).toBe(204);
+    const funnelCalls = logWarn.mock.calls.filter(
+      ([ctx]) =>
+        typeof ctx === "object" &&
+        ctx !== null &&
+        (ctx as Record<string, unknown>).event === "connect_funnel",
+    );
+    expect(funnelCalls).toHaveLength(0);
+  });
 });

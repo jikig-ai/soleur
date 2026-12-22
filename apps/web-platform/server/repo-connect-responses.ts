@@ -43,6 +43,8 @@ import {
 
 /** One deadline shared by every GitHub check of a single request (R3). */
 export const REPO_ACCESS_CHECK_DEADLINE_MS = 20_000;
+/** Tighter deadline for the interactive pre-redirect eligibility check. */
+export const PRE_REDIRECT_ELIGIBILITY_DEADLINE_MS = 5_000;
 /** `Retry-After` (seconds) on every inconclusive 503. */
 export const REPO_ACCESS_RETRY_AFTER_SECONDS = "30";
 
@@ -85,7 +87,12 @@ export function installationNotBoundRefusal(): NextResponse {
 }
 
 /** The route a repo-connect response or report belongs to. */
-export type RepoConnectRoute = "connect" | "create" | "install" | "detect";
+export type RepoConnectRoute =
+  | "connect"
+  | "create"
+  | "install"
+  | "detect"
+  | "eligibility";
 
 // Literal Sentry feature/op per route. `caller-write-indeterminate` is the op
 // for every binding check; `caller-create-indeterminate` for Start Fresh.
@@ -97,6 +104,7 @@ const INDETERMINATE_REPORT: Record<
   install: { feature: "repo-install", op: "caller-write-indeterminate" },
   detect: { feature: "repo-detect", op: "caller-write-indeterminate" },
   create: { feature: "repo-create", op: "caller-create-indeterminate" },
+  eligibility: { feature: "repo-eligibility", op: "caller-write-indeterminate" },
 };
 
 /** Why a repo-connect request was refused — logged, never returned. */

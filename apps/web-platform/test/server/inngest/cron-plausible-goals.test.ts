@@ -75,8 +75,8 @@ describe("source contains key constants", () => {
 // =============================================================================
 
 describe("CANONICAL_GOALS", () => {
-  it("exports exactly 14 canonical goals", () => {
-    expect(CANONICAL_GOALS).toHaveLength(14);
+  it("exports exactly 18 canonical goals", () => {
+    expect(CANONICAL_GOALS).toHaveLength(18);
   });
 
   it("contains both event and page goal types", () => {
@@ -98,6 +98,10 @@ describe("CANONICAL_GOALS", () => {
     expect(eventNames).toContain("Hero Apply Click");
     expect(eventNames).toContain("Apply Form Start");
     expect(eventNames).toContain("Apply Form Submit");
+    expect(eventNames).toContain("connect.funnel.apply");
+    expect(eventNames).toContain("connect.funnel.install");
+    expect(eventNames).toContain("connect.funnel.refusal");
+    expect(eventNames).toContain("connect.funnel.abandonment");
   });
 
   it("contains the expected page goals", () => {

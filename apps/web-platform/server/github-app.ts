@@ -15,12 +15,14 @@ import { createChildLogger } from "./logger";
 import { reportSilentFallback } from "./observability";
 import {
   APP_SLUG_LITERAL,
+  AppCredentialsMissingError,
   appCredentials,
   createAppJwt,
   type AppKind,
 } from "./github/app-private-key";
 import {
   assertCustomerInstallationBound,
+  getAllowedCustomerAccountSnapshot,
   isAllowedCustomerInstallationAccount,
 } from "./github/customer-bindings";
 import { isInstallationNotBoundError } from "./github/installation-errors";
@@ -672,6 +674,139 @@ export async function probeOrgMembership(
   return "indeterminate";
 }
 
+const MAX_INSTALLATIONS_PAGES = 10;
+const MAX_LINK_HEADER_CHARS = 4_096;
+
+type ParsedNextLink =
+  | { status: "none" }
+  | { status: "next"; url: string }
+  | { status: "invalid" };
+
+function parseNextLinkUrl(linkHeader: string | null): ParsedNextLink {
+  if (!linkHeader) return { status: "none" };
+  if (linkHeader.length > MAX_LINK_HEADER_CHARS) return { status: "invalid" };
+  for (const segment of linkHeader.split(",")) {
+    const match = /^\s*<([^>\s]+)>\s*;(.*)$/.exec(segment);
+    if (!match) continue;
+    const [, rawUrl, params] = match;
+    if (!/(?:^|;)\s*rel\s*=\s*(?:"[^"]*\bnext\b[^"]*"|next(?:\s*;|\s*$))/i.test(params)) {
+      continue;
+    }
+    try {
+      const parsed = new URL(rawUrl);
+      if (parsed.protocol !== "https:" || parsed.hostname !== "api.github.com") {
+        return { status: "invalid" };
+      }
+      if (parsed.pathname !== "/app/installations") {
+        return { status: "invalid" };
+      }
+      return { status: "next", url: rawUrl };
+    } catch {
+      return { status: "invalid" };
+    }
+  }
+  return { status: "none" };
+}
+
+async function listAppInstallations(
+  kind: AppKind,
+  jwt: string,
+  signal?: AbortSignal,
+  stopWhen?: (accumulated: readonly AppInstallationSummary[]) => boolean,
+): Promise<{
+  installations: AppInstallationSummary[];
+  degraded: boolean;
+  truncated: boolean;
+}> {
+  const installations: AppInstallationSummary[] = [];
+  const seenUrls = new Set<string>();
+  let nextUrl: string | null = `${GITHUB_API}/app/installations?per_page=100`;
+
+  for (let pageIndex = 0; pageIndex < MAX_INSTALLATIONS_PAGES && nextUrl; pageIndex += 1) {
+    if (signal?.aborted) {
+      return { installations, degraded: true, truncated: false };
+    }
+    if (seenUrls.has(nextUrl)) {
+      log.warn({ kind, pageIndex }, "Cycle detected in /app/installations pagination");
+      return { installations, degraded: true, truncated: false };
+    }
+    seenUrls.add(nextUrl);
+
+    let response: Response;
+    try {
+      response = await githubFetch(nextUrl, {
+        headers: { Authorization: `Bearer ${jwt}` },
+        redirect: "manual",
+        ...(signal ? { signal } : {}),
+      });
+    } catch (err) {
+      log.warn(
+        { kind, errMessage: err instanceof Error ? err.message : String(err) },
+        "Failed to list app installations",
+      );
+      return { installations, degraded: true, truncated: false };
+    }
+
+    if (
+      !response.ok ||
+      (typeof response.status === "number" && response.status !== 200)
+    ) {
+      log.warn(
+        { kind, status: response.status },
+        "Failed to list app installations",
+      );
+      return { installations, degraded: true, truncated: false };
+    }
+
+    let page: unknown;
+    try {
+      page = await response.json();
+    } catch (err) {
+      log.warn(
+        { kind, errMessage: err instanceof Error ? err.message : String(err) },
+        "Malformed JSON from /app/installations",
+      );
+      return { installations, degraded: true, truncated: false };
+    }
+
+    if (!Array.isArray(page)) {
+      log.warn({ kind }, "Non-array payload from /app/installations");
+      return { installations, degraded: true, truncated: false };
+    }
+
+    installations.push(...(page as AppInstallationSummary[]));
+
+    if (stopWhen?.(installations)) {
+      return { installations, degraded: false, truncated: false };
+    }
+
+    const linkHeader =
+      typeof response.headers?.get === "function"
+        ? response.headers.get("link")
+        : null;
+    const parsedNext = parseNextLinkUrl(linkHeader);
+    if (parsedNext.status === "invalid") {
+      log.warn({ kind, pageIndex }, "Invalid Link header from /app/installations");
+      return { installations, degraded: true, truncated: false };
+    }
+    if (parsedNext.status === "none") {
+      return { installations, degraded: false, truncated: false };
+    }
+
+    if (pageIndex === MAX_INSTALLATIONS_PAGES - 1) {
+      log.warn(
+        { kind, maxPages: MAX_INSTALLATIONS_PAGES },
+        "/app/installations pagination cap reached",
+      );
+      return { installations, degraded: false, truncated: true };
+    }
+
+    nextUrl = parsedNext.url;
+  }
+
+  return { installations, degraded: false, truncated: false };
+}
+
 /**
  * Iterate all app installations looking for org installations where the
  * given user is a member. Returns the first matching installation ID, plus a
@@ -684,25 +819,16 @@ async function findOrgInstallationForUser(
   githubLogin: string,
   signal?: AbortSignal,
 ): Promise<{ installationId: number | null; degraded: boolean }> {
-  const response = await githubFetch(
-    `${GITHUB_API}/app/installations?per_page=100`,
-    { headers: { Authorization: `Bearer ${jwt}` }, ...(signal ? { signal } : {}) },
-  );
-
-  if (!response.ok) {
-    log.warn(
-      { status: response.status },
-      "Failed to list app installations for org detection",
-    );
+  const list = await listAppInstallations(kind, jwt, signal);
+  if (list.degraded && list.installations.length === 0) {
     return { installationId: null, degraded: true };
   }
 
-  const installations = (await response.json()) as AppInstallationSummary[];
-  const orgInstallations = installations.filter(
+  const orgInstallations = list.installations.filter(
     (i) => i.account?.type === "Organization" && installationEligible(kind, i),
   );
 
-  let degraded = false;
+  let degraded = list.degraded || list.truncated;
   for (const inst of orgInstallations) {
     if (!inst.account) continue;
     // Past the caller's deadline the remaining orgs are unchecked, not absent.
@@ -744,6 +870,170 @@ async function findOrgInstallationForUser(
   }
 
   return { installationId: null, degraded };
+}
+
+/** Reason a pre-redirect customer eligibility check stayed fail-open. */
+export type PreRedirectIndeterminateReason =
+  | "invalid_login"
+  | "config_degraded"
+  | "credentials_unavailable"
+  | "installations_fetch_failed"
+  | "installations_truncated"
+  | "membership_probe_failed"
+  | "uninstalled_allowed_account";
+
+/** Outcome of {@link checkCustomerPreRedirectEligibility}. */
+export type CustomerPreRedirectEligibilityResult =
+  | { status: "eligible" }
+  | { status: "not_eligible" }
+  | { status: "indeterminate"; reason: PreRedirectIndeterminateReason };
+
+/**
+ * Determine whether `githubLogin` can connect via the customer GitHub App
+ * BEFORE redirecting the user to GitHub App installation.
+ *
+ * Returns `not_eligible` ONLY when:
+ *   1. `githubLogin` is well-formed and customer Gate-A config is non-degraded;
+ *   2. paginated `GET /app/installations` via the customer App JWT completes
+ *      without fault or truncation;
+ *   3. every account in `DOGFOOD_ACCOUNT_IDS ∪ activeGateA.byAccountId` already
+ *      has an active non-suspended bound customer App installation; AND
+ *   4. `githubLogin` matches none of those bound personal/org accounts (with
+ *      zero degraded membership probes).
+ *
+ * Fails open (`indeterminate`) in every other case so a first-time Gate-A
+ * partner or an upstream outage is never falsely blocked pre-redirect;
+ * `POST /api/repo/install` stays fail-closed after installation. Never falls
+ * back to `"ops"`.
+ */
+export async function checkCustomerPreRedirectEligibility(
+  kind: "customer",
+  githubLogin: string,
+  signal?: AbortSignal,
+): Promise<CustomerPreRedirectEligibilityResult> {
+  if (!HELPER_LOGIN_RE.test(githubLogin)) {
+    return { status: "indeterminate", reason: "invalid_login" };
+  }
+
+  const snapshot = getAllowedCustomerAccountSnapshot();
+  if (snapshot.configDegraded) {
+    return { status: "indeterminate", reason: "config_degraded" };
+  }
+
+  let jwt: string;
+  try {
+    jwt = createAppJwt(kind);
+  } catch (err) {
+    if (!(err instanceof AppCredentialsMissingError)) {
+      reportSilentFallback(
+        {
+          name: err instanceof Error ? err.name : typeof err,
+          message: err instanceof Error ? err.message : String(err),
+        },
+        {
+          feature: "github-app",
+          op: "app-credentials-invalid",
+          tags: { kind: "customer" },
+          message:
+            "Customer GitHub App credentials unusable during pre-redirect eligibility check",
+        },
+      );
+    }
+    return { status: "indeterminate", reason: "credentials_unavailable" };
+  }
+
+  const stopWhen = (accumulated: readonly AppInstallationSummary[]): boolean => {
+    const covered = new Set<number>();
+    for (const inst of accumulated) {
+      const accountId = inst.account?.id;
+      if (
+        typeof accountId === "number" &&
+        snapshot.accountIds.has(accountId) &&
+        installationEligible(kind, inst)
+      ) {
+        covered.add(accountId);
+      }
+    }
+    return covered.size === snapshot.accountIds.size;
+  };
+
+  const list = await listAppInstallations(kind, jwt, signal, stopWhen);
+  if (list.degraded) {
+    return { status: "indeterminate", reason: "installations_fetch_failed" };
+  }
+  if (list.truncated) {
+    return { status: "indeterminate", reason: "installations_truncated" };
+  }
+
+  const eligibleInstallations = list.installations.filter((inst) =>
+    installationEligible(kind, inst),
+  );
+  const coveredAccountIds = new Set<number>();
+  const targetLogin = githubLogin.toLowerCase();
+  const orgCandidates: Array<{ id: number; login: string }> = [];
+  let probeDegraded = false;
+
+  for (const inst of eligibleInstallations) {
+    const account = inst.account;
+    if (typeof account?.id === "number" && snapshot.accountIds.has(account.id)) {
+      coveredAccountIds.add(account.id);
+    }
+    if (!account?.login || !account.type) {
+      probeDegraded = true;
+      continue;
+    }
+    if (account.type === "User") {
+      if (account.login.toLowerCase() === targetLogin) {
+        return { status: "eligible" };
+      }
+      continue;
+    }
+    if (account.type === "Organization") {
+      orgCandidates.push({ id: inst.id, login: account.login });
+      continue;
+    }
+    probeDegraded = true;
+  }
+
+  if (orgCandidates.length > 0) {
+    const orgResults = await Promise.all(
+      orgCandidates.map(async (org): Promise<MembershipProbeOutcome> => {
+        if (signal?.aborted) return "indeterminate";
+        let installationToken: string;
+        try {
+          installationToken = await generateInstallationToken(kind, org.id, {
+            signal,
+          });
+        } catch (err) {
+          log.warn(
+            { err, installationId: org.id },
+            "Failed to generate installation token for pre-redirect eligibility check",
+          );
+          return "indeterminate";
+        }
+        return probeOrgMembership(org.login, githubLogin, installationToken, signal);
+      }),
+    );
+
+    if (orgResults.includes("member")) {
+      return { status: "eligible" };
+    }
+    if (orgResults.includes("indeterminate")) {
+      probeDegraded = true;
+    }
+  }
+
+  if (probeDegraded) {
+    return { status: "indeterminate", reason: "membership_probe_failed" };
+  }
+
+  for (const allowedAccountId of snapshot.accountIds) {
+    if (!coveredAccountIds.has(allowedAccountId)) {
+      return { status: "indeterminate", reason: "uninstalled_allowed_account" };
+    }
+  }
+
+  return { status: "not_eligible" };
 }
 
 /**

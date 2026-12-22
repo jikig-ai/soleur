@@ -60,6 +60,11 @@ export const CANONICAL_GOALS: readonly PlausibleGoal[] = [
   { goal_type: "page", value: "/apply/received/" },
   { goal_type: "page", value: "/apply/not-a-fit/" },
   { goal_type: "page", value: "/apply/error/" },
+  // Repo-connect funnel (#14425) — prop-free goals emitted via /api/analytics/track.
+  { goal_type: "event", value: "connect.funnel.apply" },
+  { goal_type: "event", value: "connect.funnel.install" },
+  { goal_type: "event", value: "connect.funnel.refusal" },
+  { goal_type: "event", value: "connect.funnel.abandonment" },
 ] as const;
 
 // =============================================================================

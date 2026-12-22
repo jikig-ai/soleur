@@ -3,6 +3,10 @@ import { createChildLogger } from "@/server/logger";
 import { validateOrigin, rejectCsrf } from "@/lib/auth/validate-origin";
 import { extractClientIpFromHeaders } from "@/server/rate-limiter";
 import { analyticsTrackThrottle } from "./throttle";
+import {
+  connectFunnelLogThrottle,
+  resolveConnectFunnelStage,
+} from "./connect-funnel";
 import { sanitizeProps, sanitizeForLog } from "./sanitize";
 
 // Same-origin-checked, per-IP rate-limited Plausible forwarder. No session
@@ -78,6 +82,18 @@ export async function POST(req: Request): Promise<Response> {
     return NextResponse.json({ error: "invalid_body" }, { status: 400 });
   }
 
+  const funnelStage = resolveConnectFunnelStage(parsed.goal);
+  if (funnelStage !== null && connectFunnelLogThrottle.isAllowed(ip)) {
+    // Emit at warn (level 40) so Vector's app_container_warn_filter ships
+    // aggregate funnel transitions to Better Stack Logs without SSH or
+    // vector.toml edits, and without Sentry exceptions. Strictly 2 keys —
+    // zero PII, IP, userId, repo, or installation identifiers.
+    log.warn(
+      { event: "connect_funnel", stage: funnelStage },
+      "connect-funnel event",
+    );
+  }
+
   const siteId = process.env.PLAUSIBLE_SITE_ID;
   const eventsUrl = process.env.PLAUSIBLE_EVENTS_URL ?? "https://plausible.io/api/event";
   if (!siteId) {
@@ -101,7 +117,7 @@ export async function POST(req: Request): Promise<Response> {
     name: parsed.goal,
     domain: siteId,
     url: origin ?? "",
-    props: safeProps,
+    ...(Object.keys(safeProps).length > 0 ? { props: safeProps } : {}),
   };
 
   try {

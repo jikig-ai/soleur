@@ -29,6 +29,7 @@ import {
   FailedState,
 } from "@/components/connect-repo/failed-state";
 import {
+  CONNECT_NOT_ELIGIBLE_CODE,
   INSTALLATION_NOT_BOUND_CODE,
   QUIET_WINDOW_CODE,
   REPO_ACCESS_DENIED_CODE,
@@ -169,6 +170,102 @@ describe("<FailedState> installation_not_bound", () => {
     expect(onRetry).not.toHaveBeenCalled();
     expect(screen.queryByRole("button", { name: "Resume on GitHub" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Try Again" })).not.toBeInTheDocument();
+  });
+
+  test("connect_not_eligible renders truthful 2-step pre-redirect Frame A copy and fires onApply / onSkip", () => {
+    const onRetry = vi.fn();
+    const onSkip = vi.fn();
+    const onApply = vi.fn();
+    render(
+      <FailedState
+        onRetry={onRetry}
+        onSkip={onSkip}
+        onApply={onApply}
+        errorCode={CONNECT_NOT_ELIGIBLE_CODE}
+      />,
+    );
+
+    expect(
+      screen.getByRole("heading", {
+        name: "Repo connection isn't available for your account yet",
+      }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        "Repository connection is currently limited to Soleur Beta Testers. Nothing was connected to your Soleur workspace.",
+      ),
+    ).toBeInTheDocument();
+    expect(screen.getByText("Apply as a Beta Tester.")).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        "Already accepted: reply to your onboarding email or write to hello@soleur.ai so we can finish enabling your account.",
+      ),
+    ).toBeInTheDocument();
+    expect(document.body.textContent ?? "").not.toMatch(/keep the app installed/i);
+    expect(
+      screen.queryByRole("link", { name: "remove the app" }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "GitHub Status Page" }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "Resume on GitHub" }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "Try Again" }),
+    ).not.toBeInTheDocument();
+
+    const applyLink = screen.getByRole("link", {
+      name: "Apply as a Beta Tester",
+    });
+    expect(applyLink).toHaveAttribute("href", "https://soleur.ai/pricing/#apply");
+    fireEvent.click(applyLink);
+    expect(onApply).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "Continue to dashboard" }),
+    );
+    expect(onSkip).toHaveBeenCalledTimes(1);
+    expect(onRetry).not.toHaveBeenCalled();
+  });
+
+  test("reinstall and switch CTAs invoke onTerminalNav before navigating", async () => {
+    const onTerminalNav = vi.fn();
+    const assignMock = vi.fn();
+    Object.defineProperty(window.location, "assign", {
+      configurable: true,
+      value: assignMock,
+    });
+
+    const { unmount } = render(
+      <FailedState
+        onRetry={vi.fn()}
+        onTerminalNav={onTerminalNav}
+        errorCode="REPO_ACCESS_REVOKED"
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: /reinstall/i }));
+    await waitFor(() => expect(assignMock).toHaveBeenCalledWith("/api/repo/install"));
+    expect(onTerminalNav).toHaveBeenCalledTimes(1);
+    unmount();
+
+    onTerminalNav.mockClear();
+    assignMock.mockClear();
+    mockRpc.mockResolvedValue({ error: null });
+    mockRefreshSession.mockResolvedValue({ data: { session: null }, error: null });
+    render(
+      <FailedState
+        onRetry={vi.fn()}
+        onTerminalNav={onTerminalNav}
+        errorCode="workspace_switch_required"
+        existingWorkspaceId="11111111-1111-1111-1111-111111111111"
+      />,
+    );
+    fireEvent.click(
+      screen.getByRole("button", { name: /switch to that workspace/i }),
+    );
+    await waitFor(() => expect(assignMock).toHaveBeenCalledWith("/dashboard"));
+    expect(onTerminalNav).toHaveBeenCalledTimes(1);
   });
 
   test.each([
