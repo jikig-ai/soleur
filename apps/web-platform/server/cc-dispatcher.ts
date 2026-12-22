@@ -2505,7 +2505,7 @@ async function readCcMergeBlockedReason(
 export const realSdkQueryFactory: QueryFactory = async (
   args: QueryFactoryArgs,
 ): Promise<Query> => {
-  // Before the key lease, the worktree lease and the egress processes, so a refused session does no work.
+  // Before the key lease, the worktree lease and the egress processes, so a refused session starts none of them.
   assertShimEnforced();
   // PR-C §2.11 (#3244): wrap body in `runWithByokLease` so the plaintext
   // Anthropic key is zeroized on exit and captured-leak attempts throw
@@ -5248,7 +5248,8 @@ async function reportDispatchSoleurGoError(
     });
   } else if (err instanceof AgentSessionsPausedError) {
     // MUST sit ABOVE the generic `else`: nothing ran, so the saved session stays resumable once the fault is fixed.
-    ctx.sendToClient(ctx.userId, { type: "error", message: err.message, errorCode: "agent_sessions_paused" });
+    // No errorCode yet: a tab opened before this release drops a frame whose code it does not know (lib/types.ts, #14551).
+    ctx.sendToClient(ctx.userId, { type: "error", message: err.message });
   } else {
     // #3266 R7 — stale-resume cleanup. The dispatch was attempted with
     // a persisted session_id but the runner rejected for a reason

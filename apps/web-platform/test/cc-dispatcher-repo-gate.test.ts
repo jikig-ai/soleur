@@ -323,11 +323,14 @@ describe("cc-dispatcher repo-readiness gate — dispatch catch (#5394)", () => {
         type: "error",
         message:
           "Agent sessions are paused because of a problem on our side. No agent ran, and your work is safe. Please try again later.",
-        errorCode: "agent_sessions_paused",
       },
     ]);
     expect(onSessionIdPersisted).not.toHaveBeenCalledWith(null);
     expect(dispatchMirrorCalls()).toHaveLength(0);
+    // The conversation is closed as failed, and only if no other writer has moved it on.
+    expect(mockUpdateConversationFor.mock.calls.filter(([, , patch]) => (patch as { status?: string }).status === "failed")).toEqual([
+      ["u-paused", "conv-1", { status: "failed" }, expect.objectContaining({ onlyIfStatusIn: ["active"] })],
+    ]);
     // The log row the runbook reads to count refusals (`agent-sessions-paused-gate`): the fault, and no raw user id.
     const rows = mockLogWarn.mock.calls.filter(([o]) => (o as { op?: string })?.op === "agent-sessions-paused-gate");
     expect(rows).toHaveLength(1);

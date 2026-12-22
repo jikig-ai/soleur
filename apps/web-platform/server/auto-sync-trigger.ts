@@ -73,8 +73,6 @@ export interface TriggerHeadlessSyncSeams {
    *  Default reads the real flag through a dynamic import so the flag SDK graph
    *  stays out of the `/api/repo/setup` static import graph. */
   newAgentSessionsRefused?: () => Promise<boolean>;
-  /** Throws `AgentSessionsPausedError` when production sessions are refused because the bwrap shim is not enforced. */
-  assertShimEnforced?: () => void;
 }
 
 /** What `triggerHeadlessSync` did. "skipped-*" are NOT successes. */
@@ -171,9 +169,13 @@ export async function triggerHeadlessSync(
   // Same place, for the shim gate: `startAgentSession` answers that refusal itself and resolves, which would read here as
   // "started" and leave a failed conversation behind a page that says the analysis is running. The gate sends the alert.
   try {
-    (seams.assertShimEnforced ?? assertShimEnforced)();
+    assertShimEnforced();
   } catch (err) {
-    if (!(err instanceof AgentSessionsPausedError)) throw err;
+    if (!(err instanceof AgentSessionsPausedError)) {
+      // Never rethrow: the setup route would record the finished clone as failed.
+      reportSilentFallback(err, { feature: "repo-setup", op: "auto-sync-shim-gate", extra: { userId } });
+      return "failed";
+    }
     logger.warn(
       { feature: "repo-setup", op: "agent-sessions-paused-gate", check: err.fault, userIdHash: hashUserIdValue(userId) },
       "agent sessions paused: skipped the auto-sync",

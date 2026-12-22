@@ -119,7 +119,7 @@ else PASSES=$((PASSES + 1)); echo "  ok: the non-numeric infra counter is refuse
 run 2 TRANSIENT "first_pass_at 0 with 9 greens -> TRANSIENT" "$(body pass 9 0 $((FIRST + 4 * DAY)) "$FULL")"
 run 1 FAIL "a recorded sdk_bash_smoke_failed -> FAIL" "$(body sdk_bash_smoke_failed 0 0 $((FIRST + 4 * DAY)) "$FULL" 'apply-seccomp: unshare(CLONE_NEWUSER): Operation not permitted')"
 run 1 FAIL "a recorded shim_bypassed -> FAIL" "$(body sdk_bash_smoke_failed 0 0 $((FIRST + 4 * DAY)) replay_only 'shim_bypassed userns_denied=0 proc_pid_count=7')"
-if grep -qF 'isolation is OFF' <<<"$LAST_ERR" && ! grep -qF 'Bash call failed' <<<"$LAST_ERR"; then PASSES=$((PASSES + 1)); echo "  ok: the bypass is reported as isolation off, not as a Bash failure"
+if grep -qF 'isolation OFF' <<<"$LAST_ERR" && grep -qF 'FIRST follow the runbook section "Rollback for a bypassed shim"' <<<"$LAST_ERR" && ! grep -qF 'Bash call failed' <<<"$LAST_ERR"; then PASSES=$((PASSES + 1)); echo "  ok: the bypass is reported as isolation off, not as a Bash failure"
 else FAIL_N=$((FAIL_N + 1)); FAILURES+=("shim_bypassed text: $LAST_ERR"); echo "  FAIL: shim_bypassed text"; fi
 run 1 FAIL "sdk_bash_smoke_failed wins over a high held counter" "$(body sdk_bash_smoke_failed 7 "$FIRST" $((FIRST + 9 * DAY)) "$FULL")"
 run 2 TRANSIENT "verdict unknown (no deploy has reached the smoke) -> TRANSIENT" "$(body unknown 0 0 0 "")"

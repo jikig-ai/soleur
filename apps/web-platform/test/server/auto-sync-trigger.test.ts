@@ -19,9 +19,15 @@ import { describe, test, expect, vi, beforeEach, afterEach } from "vitest";
 // Mocking strategy mirrors account-delete-sentry-mirror.test.ts: mock
 // `@/server/observability` directly and assert on helper input args.
 
-const { mockReportSilentFallback } = vi.hoisted(() => ({
+const { mockReportSilentFallback, mockLogWarn } = vi.hoisted(() => ({
   mockReportSilentFallback: vi.fn(),
+  mockLogWarn: vi.fn(),
 }));
+
+vi.mock("@/server/logger", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/server/logger")>();
+  return { ...actual, default: Object.assign(Object.create(actual.default), { warn: mockLogWarn }) };
+});
 
 // Override only `reportSilentFallback`; keep the rest (notably `hashUserId`,
 // which `userid-pseudonymize` re-imports for the Sentry user-scope hash).
@@ -34,7 +40,6 @@ vi.mock("@/server/observability", async (importOriginal) => ({
 // `instanceof` discrimination in the helper is exercised, not a stub shape.
 import { RuntimeAuthError } from "@/lib/supabase/tenant";
 import { ByokLeaseError } from "@/server/byok-lease";
-import { AgentSessionsPausedError } from "@/server/agent-shim-enforcement";
 import {
   triggerHeadlessSync,
   type TriggerHeadlessSyncSeams,
@@ -329,21 +334,7 @@ describe("triggerHeadlessSync — quiet-window kill-switch (#8211, CTO ruling: r
     expect(startAgentSession).toHaveBeenCalledTimes(1);
   });
 
-  test("shim not enforced: returns skipped-sessions-paused, no BYOK read, no INSERT, no session (never 'started')", async () => {
-    const startAgentSession = vi.fn().mockResolvedValue(undefined);
-    const { inserts, seams } = baseSeams(startAgentSession);
-    seams.assertShimEnforced = () => {
-      throw new AgentSessionsPausedError("owner");
-    };
-
-    expect(await triggerHeadlessSync(USER_ID, REPO_URL, seams)).toBe("skipped-sessions-paused");
-    expect(seams.userHasEffectiveByokKey).not.toHaveBeenCalled();
-    expect(inserts).toHaveLength(0);
-    expect(startAgentSession).not.toHaveBeenCalled();
-    expect(mockReportSilentFallback).not.toHaveBeenCalled(); // the gate itself reports
-  });
-
-  test("shim gate DEFAULT binding (production passes no seam): refused in production without the settings file", async () => {
+  test("shim not enforced: refused in production without the settings file, with no key read, no INSERT and no session", async () => {
     const start = vi.fn().mockResolvedValue(undefined);
     const outside = baseSeams(start);
     expect(await triggerHeadlessSync(USER_ID, REPO_URL, outside.seams)).toBe("started");
@@ -352,6 +343,13 @@ describe("triggerHeadlessSync — quiet-window kill-switch (#8211, CTO ruling: r
       const inside = baseSeams(start);
       expect(await triggerHeadlessSync(USER_ID, REPO_URL, inside.seams)).toBe("skipped-sessions-paused");
       expect(inside.inserts).toHaveLength(0);
+      expect(inside.seams.userHasEffectiveByokKey).not.toHaveBeenCalled();
+      expect(start).toHaveBeenCalledTimes(1); // the control above
+      // The only per-user trace of a skipped sync (the setup route ignores the outcome); no raw user id in it.
+      const rows = mockLogWarn.mock.calls.filter(([o]) => (o as { op?: string })?.op === "agent-sessions-paused-gate");
+      expect(rows).toHaveLength(1);
+      expect(rows[0][0]).toMatchObject({ feature: "repo-setup", check: "unreadable" });
+      expect(JSON.stringify(rows[0])).not.toContain(USER_ID);
     } finally {
       vi.unstubAllEnvs();
     }

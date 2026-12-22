@@ -9,15 +9,15 @@ case "$-" in
 esac
 # --- Runtime Bash synthetic (follow-up to #10445 via #10455; ADR-079 "Addendum — 2026-10-22 (#10455 b)") --------------------------
 # The deploy-time SDK Bash smoke only runs at deploy, so a sandbox that breaks BETWEEN deploys was invisible: the 2026-10-06..16
-# outage lasted ten days. Every 15 minutes this runs ONE real wrapped Bash call, end to end (the real Agent SDK, the shipped
+# outage lasted ten days. Every 15 minutes this runs TWO real wrapped Bash calls, end to end (the real Agent SDK, the shipped
 # bwrap shim, the production sandbox config), inside the RUNNING web container, and pings this host's own Better Stack
 # heartbeat ONLY on a verified pass. Absence of the ping (a stopped timer, a dark host, a failed unit, a broken Doppler token)
 # alarms through the heartbeat's grace; a verified FAIL pings <url>/fail for an immediate incident.
 #
 #   pass     the per-run NONCE came back in the real tool_result (verified inside the probe) under the shim-and-wrapper tuple
 #            -> ping the heartbeat.
-#   fail     Bash was dispatched and no verified nonce came back (an error result, no nonce, a hang, a death after dispatch), OR Bash
-#            worked but not behind our shim (detail=shim_bypassed ...: isolation off, worse than an outage)
+#   fail     Bash was dispatched and no verified nonce came back (an error result, no nonce, a hang, a death after dispatch), OR a Bash
+#            call ran without our shim (detail=shim_bypassed ...: isolation off, worse than an outage)
 #            -> ping <url>/fail, exit 3 (the unit shows failed; the timer keeps firing).
 #   no_ping  the run could not make a claim either way (reason= says why) -> NO ping; the beat's grace is what pages if this
 #            persists. consecutive_no_ping= in the journal line tells a long deploy lock from a dead host.
@@ -168,7 +168,7 @@ finish() {  # <pass|fail|no_ping> <reason> [detail]
   # stray `08` is a number, not an invalid octal that aborts the run before it journals anything.
   if [ "$verdict" = no_ping ]; then n=$((10#$prev + 1)); fi
   if [ -w "$STATE_DIR" ]; then printf '%s\n' "$n" | tee "$cnt" >/dev/null 2>&1 || true; fi
-  echo "SOLEUR_WEB_BASH_SYNTHETIC verdict=$verdict reason=$reason selector=$SEL coverage=$COV masks_missing=$MASKS masks_created=$MCREATED masks_note=$MNOTE consecutive_no_ping=$n detail=${detail:--}" >&2
+  echo "SOLEUR_WEB_BASH_SYNTHETIC verdict=$verdict reason=$reason selector=$SEL coverage=$COV masks_missing=$MASKS masks_created=$MCREATED masks_note=$MNOTE consecutive_no_ping=$n elapsed_s=${_elapsed:--} detail=${detail:--}" >&2
   case "$verdict" in
     pass) ping_heartbeat ok ;;
     fail) ping_heartbeat fail ;;

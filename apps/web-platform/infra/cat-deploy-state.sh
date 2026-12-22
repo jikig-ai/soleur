@@ -386,10 +386,10 @@ workspace_isolation_json() {
 # DURABLE path, MUST match ci-deploy.sh SDK_BASH_SMOKE_STATE_FILE.
 sdk_bash_smoke_json() {
   local f="${SDK_BASH_SMOKE_STATE_FILE:-/mnt/data/ci-deploy-sdk-bash-smoke.json}" base cov="" cie=0 stamp
-  base="$(canary_state_json "$f" "sdk-bash-smoke")"
+  base="$(canary_state_json "$f" "sdk-bash-smoke-shim")"
   if [[ -f "$f" ]]; then
     stamp="$(jq -r '.ledger // ""' "$f" 2>/dev/null || echo '')"
-    if [[ -z "$stamp" || "$stamp" == "sdk-bash-smoke" ]]; then
+    if [[ -z "$stamp" || "$stamp" == "sdk-bash-smoke-shim" ]]; then
       cov="$(jq -r '.coverage // ""' "$f" 2>/dev/null || echo '')"
       cie="$(jq -r '.consecutive_infra_error // 0' "$f" 2>/dev/null || echo 0)"
     fi

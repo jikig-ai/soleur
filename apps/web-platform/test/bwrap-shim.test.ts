@@ -1,5 +1,5 @@
-// Contract for infra/bwrap-shim/bwrap (#8752), the PATH shim the Agent SDK's
-// PATH-resolved `bwrap` spawn lands on. Two obligations, tested against a fake
+// Contract for infra/bwrap-shim/bwrap (#8752), the shim the Claude CLI starts as
+// `bwrap` (`sandbox.bwrapPath` in infra/claude-managed-settings.json, else PATH). Two obligations, tested against a fake
 // "real bwrap" (SOLEUR_BWRAP_REAL) that records what it received, plus one
 // real-bwrap end-to-end row under the C4_BWRAP_REQUIRED convention:
 //

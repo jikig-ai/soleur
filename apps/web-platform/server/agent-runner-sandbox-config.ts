@@ -925,7 +925,8 @@ export function probeAgentSandboxHardening(
  * goes to Sentry like `c4 render sandbox probe ok`), otherwise one report per
  * fact that does not hold: `shim-not-enforced` (paged) for the settings file
  * (every session is refused until it is fixed) or for the shim binary it names
- * (Bash cannot start), and `warnSilentFallback` for a filter artifact. Never throws; called un-awaited from the server `listen`
+ * (missing: Bash cannot start; present without our marker: Bash can run WITHOUT
+ * isolation, and sessions are not refused), and `warnSilentFallback` for a filter artifact. Never throws; called un-awaited from the server `listen`
  * callback in production.
  */
 export function verifyAgentSandboxHardening(probe: () => AgentSandboxHardeningProbe = probeAgentSandboxHardening): void {

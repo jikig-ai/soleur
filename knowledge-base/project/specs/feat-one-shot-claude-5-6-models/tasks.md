@@ -25,6 +25,7 @@ Plan: `knowledge-base/project/plans/2026-12-22-feat-claude-opus-5-6-sonnet-5-6-m
 - [ ] 1b.7 Move the pins and lockfiles together with the new-pin assertions
 - [ ] 1b.8 Re-measure the suites and probes; write the trailer
 - [ ] 1b.9 Let `shim_bypassed` block the canary
+- [ ] 1b.10 Send `errorCode: "agent_sessions_paused"` on the two refusal frames
 
 ## Phase 2: model swap
 

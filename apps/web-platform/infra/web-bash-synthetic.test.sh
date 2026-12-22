@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Tests the runtime Bash synthetic (web-bash-synthetic.sh; follow-up to #10445 via #10455, ADR-079 "Addendum — 2026-10-22 (#10455 b)").
 #
-# The synthetic `docker exec`s ONE real wrapped Bash call into the RUNNING web container and pings a per-host dead-man heartbeat
+# The synthetic `docker exec`s TWO real wrapped Bash calls into the RUNNING web container and pings a per-host dead-man heartbeat
 # ONLY on a verified pass. This suite drives the real script against a mock `docker` that copies the real output shapes and
 # preserves exit statuses, and pins GUARD 1 of the plan (no false green, no false red on a deploy):
 #   - a `no_ping` run never pings; a failed run pings /fail; a run overlapped by a container swap is never a `fail`;
@@ -137,7 +137,7 @@ case "${1:-}" in
       [[ -n "${MOCK_PRE_OUT:-}" ]] && printf '%b' "$MOCK_PRE_OUT"
       [[ "${MOCK_DISPATCHED:-1}" == 1 && -z "${MOCK_PROBE_DELAY:-}" ]] && echo SDK_BASH_DISPATCHED
       [[ -n "${MOCK_MID_LINE:-}" ]] && printf 'noise SDK_BASH_RESULT %s trailing\n' "$MOCK_MID_LINE"
-      [[ "${MOCK_NO_RESULT:-0}" == 1 ]] || printf 'SDK_BASH_RESULT %s\n' "${MOCK_RESULT:-{\"verdict\":\"pass\",\"reason\":\"ok\",\"coverage\":\"sdk_wrapper_shim_prodtuple\",\"selector\":\"base\",\"masks_missing\":0\}}"
+      [[ "${MOCK_NO_RESULT:-0}" == 1 ]] || printf 'SDK_BASH_RESULT %s\n' "${MOCK_RESULT:-{\"verdict\":\"pass\",\"reason\":\"ok evidence=in_sandbox\",\"coverage\":\"sdk_wrapper_shim_prodtuple\",\"selector\":\"base\",\"masks_missing\":0\}}"
       [[ -n "${MOCK_POST_OUT:-}" ]] && printf '%b' "$MOCK_POST_OUT"
       [[ -n "${MOCK_PING_LOG:-}" ]] && printf 'PROBE_DONE\n' >> "$MOCK_PING_LOG"
       [[ -z "${MOCK_PROBE_STDERR:-}" ]] || echo "$MOCK_PROBE_STDERR" >&2
@@ -550,7 +550,7 @@ core_cases() {
   # pass: probe verified -> exactly one ok ping, AFTER the probe returned
   run_case "$sut" "$lib"
   ok_if "pass: verdict=pass" "[[ \"\$(field verdict)\" == pass ]]"
-  ok_if "pass: the probe's own reason is journaled as detail" "grep -q 'verdict=pass reason=ok .* detail=ok' <<<\"\$JOURNAL\""
+  ok_if "pass: the probe's own reason is journaled as detail" "grep -qE 'verdict=pass reason=ok .* elapsed_s=[0-9]+ detail=ok evidence=in_sandbox' <<<\"\$JOURNAL\""
   ok_if "pass: exactly one ok ping and no fail ping" "[[ \"\$(pings_ok)\" -eq 1 && \"\$(pings_fail)\" -eq 0 ]]"
   ok_if "pass: the ping comes AFTER the probe returned (PROBE_DONE precedes PING ok)" "[[ \"\$(printf '%s\n' \"\$PINGS\" | tr '\n' ' ')\" == 'PROBE_DONE PING ok ' ]]"
   ok_if "pass: curl is reached only through the ping seam (no direct call)" "[[ \"\$(curl_calls_n)\" -eq 0 ]]"

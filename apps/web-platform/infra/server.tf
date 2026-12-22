@@ -1080,7 +1080,7 @@ resource "terraform_data" "private_nic_guard_install" {
   }
 }
 
-# Runtime Bash synthetic (#10455 b, ADR-079 addendum 2026-10-22) on web-1: one real wrapped Bash call in the RUNNING container every
+# Runtime Bash synthetic (#10455 b, ADR-079 addendum 2026-10-22) on web-1: two real wrapped Bash calls in the RUNNING container every
 # 15 minutes, heartbeat web_bash_synthetic pinged only on a verified pass. Shape of private_nic_guard_install (same connection, trigger
 # hash, probe-first Vector ordering). web-2 is a RUNNING cattle host whose cloud-init never re-runs, so it has its own twin below.
 resource "terraform_data" "web_bash_synthetic_install" {

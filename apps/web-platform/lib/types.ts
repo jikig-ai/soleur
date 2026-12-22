@@ -198,7 +198,8 @@ export type WSErrorCode =
   | "auth_mode_unresolved"
   | "auth_mode_unavailable"
   // The server refuses every agent session because a safety check on our side failed. Retry later; nothing for the user to fix.
-  // The client shows `message` like any other error; the code is for API clients and agents that observe the conversation.
+  // Accepted here but NOT sent yet: a tab opened before this release rejects a frame with an unknown code and would show nothing.
+  // The two send sites (agent-runner.ts, cc-dispatcher.ts) add it one release later (#14551).
   | "agent_sessions_paused";
 
 /** Single predicate for the credential-blocked pair (#11525): the chat is

@@ -314,17 +314,18 @@ const ROWS: Row[] = [
   { name: "bypass outranks an error result in the second call", obs: observe({ toolResults: [ok(EXECUTED, NO_USERNS_DENY), { isError: true, content: "the widget exploded" }] }), verdict: "sdk_bash_smoke_failed", reason: /^shim_bypassed userns_denied=0 proc_pid_count=0$/, coverage: REPLAY },
   { name: "bypass outranks an error result in the first call", obs: observe({ toolResults: [{ isError: true, content: HELPER_EPERM }, ok(EXECUTED_2, PIDS_VISIBLE)] }), verdict: "sdk_bash_smoke_failed", reason: /^shim_bypassed userns_denied=1 proc_pid_count=7$/, coverage: REPLAY },
   { name: "bypass: an error-flagged call that still printed its own evidence counts", obs: observe({ toolResults: [{ isError: true, content: ok(EXECUTED, PIDS_VISIBLE).content }, CALL_2] }), verdict: "sdk_bash_smoke_failed", reason: /^shim_bypassed userns_denied=1 proc_pid_count=7$/ },
+  { name: "bypass: a clean result with open evidence but no nonce line still counts", obs: first(`${evidence(EXECUTED, PIDS_VISIBLE)}\n`), verdict: "sdk_bash_smoke_failed", reason: /^shim_bypassed userns_denied=1 proc_pid_count=7$/, coverage: REPLAY },
   { name: "bypass on one field while the other could not be measured", obs: observe({ toolResults: [ok(EXECUTED, { ...PIDS_VISIBLE, userns_rc: 127, refused: 0 }), CALL_2] }), verdict: "sdk_bash_smoke_failed", reason: /^shim_bypassed userns_denied=unknown proc_pid_count=7$/ },
   { name: "missing evidence: the nonce came back without an evidence line", obs: first(`SDK_SMOKE_${EXECUTED}\n`), verdict: "smoke_infra_error", reason: /^shim_evidence_missing/, coverage: REPLAY },
   { name: "missing evidence: the evidence line belongs to another call", obs: first(`SDK_SMOKE_${EXECUTED}\n${evidence(EXECUTED_2)}\n`), verdict: "smoke_infra_error", reason: /^shim_evidence_missing/ },
-  { name: "missing evidence: no unshare binary (rc 127, no EPERM) proves nothing about the filter", obs: observe({ toolResults: [ok(EXECUTED, { ...HARDENED, userns_rc: 127, refused: 0 }), CALL_2] }), verdict: "smoke_infra_error", reason: /^shim_evidence_missing/ },
-  { name: "missing evidence: no /proc directory at all is not an empty /proc", obs: observe({ toolResults: [CALL_1, ok(EXECUTED_2, { ...HARDENED, procdir: 0 })] }), verdict: "smoke_infra_error", reason: /^shim_evidence_missing/ },
+  { name: "missing evidence: no unshare binary (rc 127, no EPERM) proves nothing about the filter", obs: observe({ toolResults: [ok(EXECUTED, { ...HARDENED, userns_rc: 127, refused: 0 }), CALL_2] }), verdict: "smoke_infra_error", reason: /^shim_evidence_missing call=1 fields=userns$/ },
+  { name: "missing evidence: no /proc directory at all is not an empty /proc", obs: observe({ toolResults: [CALL_1, ok(EXECUTED_2, { ...HARDENED, procdir: 0 })] }), verdict: "smoke_infra_error", reason: /^shim_evidence_missing call=2 fields=proc$/ },
 ];
 
 describe("smokeVerdict classifies every known outcome", () => {
   // Anti-vacuity floor: the table must not be emptied (a verdict suite that runs zero rows passes).
   it("runs at least the floor of rows", () => {
-    expect(ROWS.length).toBeGreaterThanOrEqual(39);
+    expect(ROWS.length).toBeGreaterThanOrEqual(40);
   });
 
   for (const row of ROWS) {

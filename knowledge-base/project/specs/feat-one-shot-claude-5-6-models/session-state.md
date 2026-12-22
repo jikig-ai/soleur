@@ -43,3 +43,16 @@ run_health_dir: .soleur/runs/feat-one-shot-claude-5-6-models-20261222T102531Z
 
 - Cron allowlist hook: unaffected by the settings file (ADR-075 addendum).
 - Settings-source precedence is still unmeasured: the measuring agent was stopped by the model provider's safeguards. Task 1b.1 stays blocking for PR 1b.
+
+### Fix round 1 (range 67ab77b0e3..67f84c0668)
+- 13 of 13 seats, 0 P1. The lasting causes: the runbook told responders to act on the latest event or on the settings file, neither of which separates the cases; and a new client code was sent in the same release that taught the client to accept it.
+- All findings are fixed in the round-1 commit except the rows below. Corrections to the table above: DI-2/A7 were only partly fixed there (the soak kept old passes); the new ledger stamp `sdk-bash-smoke-shim` restarts it. PO-2 lacked the synthetic half; added.
+
+| finding | outcome |
+|---|---|
+| R1-UI-1 R1-TS-2 | client accepts `agent_sessions_paused` now; sending it is task 1b.10 (#14551) |
+| R1-UI-3 R1-UI-4 | accepted for PR 1a: a skipped first analysis is not rerun, and a bypass pause shows the maintenance text. Both are named in the plan and runbook |
+| R1-PR-8 | `plugins/soleur/lib/heartbeat-manifest.ts` still says one Bash call: a comment only, left out so this PR does not release the plugin |
+| R1-PR-5 | dated ADR records keep their wording; the 2026-12-22 addenda supersede them |
+
+- Found by the pre-push lane, not by a seat: three unguarded fixture writes in `sandbox-masked-proc-docker.test.sh` (`fixture-relative-assert`); guarded.

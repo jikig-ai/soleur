@@ -1114,7 +1114,7 @@ async function startAgentSessionInner(
   }> = [];
 
   try {
-    // Before the key lease and the session setup, so a refused session does no work. The catch below answers it.
+    // Before the key lease and the session setup, so a refused session costs neither. The catch below answers it.
     assertShimEnforced();
     // PR-B §1.5.3 (#3244): wrap session body in runWithByokLease.
     // The lease zeroizes the plaintext-key buffer in `finally`, even if
@@ -2995,7 +2995,8 @@ are the requirements to implement.`;
         },
         "agent sessions paused: refused session",
       );
-      sendToClient(userId, { type: "error", message: sanitizeErrorForClient(err), errorCode: "agent_sessions_paused" });
+      // No errorCode yet: a tab opened before this release drops a frame whose code it does not know (lib/types.ts, #14551).
+      sendToClient(userId, { type: "error", message: sanitizeErrorForClient(err) });
       await updateConversationStatusIfActive(userId, conversationId, "failed").catch((statusErr) => {
         log.error({ err: statusErr, conversationId }, "Failed to mark conversation as failed");
       });

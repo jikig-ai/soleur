@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Follow-through verification for #10548 (deploy-time SDK Bash smoke, dark -> blocking soak; ADR-079 addendum 2026-10-19).
 #
-# #10453 dark-launched `run_sdk_bash_smoke` NON-BLOCKING: each deploy runs ONE real Bash call through the real Agent SDK, the
+# #10453 dark-launched `run_sdk_bash_smoke` NON-BLOCKING: each deploy runs TWO real Bash calls through the real Agent SDK, the
 # shipped shim and the production sandbox config inside the canary container and records a verdict in its own ledger
 # (/mnt/data/ci-deploy-sdk-bash-smoke.json, surfaced on /hooks/deploy-status as `.sdk_bash_smoke`). Promotion to a BLOCKING gate is
 # soak-gated by ADR-079: 5 consecutive green verdicts spanning >= 3 days of real deploys, with the coverage field present and
@@ -134,7 +134,7 @@ case "$VERDICT" in
   sdk_bash_smoke_failed)
     _say "status=FAIL $SUMMARY"
     what="a real wrapped Bash call failed in the canary image. Investigate"
-    [[ "$REASON" == shim_bypassed* ]] && what="Bash WORKS but its isolation is OFF in the image that went to production. Roll production back first, then investigate"
+    [[ "$REASON" == shim_bypassed* ]] && what="at least one Bash call ran with its isolation OFF in the image that went to production. FIRST follow the runbook section \"Rollback for a bypassed shim\", then investigate"
     echo "FAIL: sdk_bash_smoke verdict=$VERDICT (reason=$REASON): $what (canary-probe-set.md, SDK Bash smoke section) before promoting the smoke to blocking (do NOT promote)." >&2
     exit 1
     ;;

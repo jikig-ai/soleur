@@ -135,15 +135,15 @@ None. 200 open code-review issues were searched for 15 of the planned files.
 - PR 1b: more approval cards. An unanswered card times out after 5 minutes.
 - PR 2: a leader run that dies partway after spending the founder's credits, through a changed prompt or a turn that hits its 4,096-token limit.
 
-**If this leaks, the user's data is exposed via:** a sandboxed command in another tenant's session reading this user's `/proc/<pid>/environ`, including API keys, because the shim was skipped. The server's own process runs under the same uid, so its secrets are in scope of the same read.
+**If this leaks, the user's data is exposed via:** a sandboxed command in another tenant's session reading this user's `/proc/<pid>/environ`, including API keys, because the shim was skipped. The server's own process runs under the same uid, so its secrets are in scope of the same read, above all `SUPABASE_SERVICE_ROLE_KEY`, which reads every user's data. Whether that read works without the shim is not measured; the conservative reading is that it does.
 
-**Founder's own key:** later auto-compact arrives with the pin (1b), and about 10% more cost per task with Sonnet 5.6 (2). Session caps stay at $2 and $5, so a session may reach its cap sooner. Task 1b.4 bounds this.
+**Founder's own key:** later auto-compact arrives with the pin (1b), and about 10% more cost per task with Sonnet 5.6 (2). Session caps stay at $2 and $5, so a session may reach its cap sooner. Task 1b.4 bounds this. In PR 1a a refused auto-routed message still costs one small Haiku routing call per try.
 
 **Accepted window:** if the shim is bypassed in production while the file is still correct, the runtime synthetic pages by email within 15 minutes, but sessions continue until someone acts; nothing bounds that time. New sessions can be paused with the `new-sessions-paused` flag, and the fix is a deployed revert (runbook, "Rollback for a bypassed shim"). The trigger is the first `shim_bypassed` reason. PR 1b closes the same gap at deploy time.
 
 **Brand-survival threshold:** single-user incident
 
-**Not covered:** support chat shows its own generic fallback text during a pause, and is left as it is.
+**Not covered:** support chat shows its own generic fallback text during a pause, and is left as it is. A first analysis skipped during a pause does not run later by itself and the page does not say so; the `agent-sessions-paused-gate` rows with `feature=repo-setup` name the affected users. A pause for a bypass shows the maintenance text, which promises "a few minutes".
 
 CPO sign-off is recorded under Domain Review. `soleur:engineering:review:user-impact-reviewer` runs at review.
 
@@ -176,7 +176,7 @@ Containment rule for every probe in all three PRs: no external network, dummy ke
   - Second-call arm: the target uses the shim for the first call and the system `bwrap` for the second.
   - Descriptor arm: `bwrapPath` names a planter that opens fd 7 and runs the shim (must read closed) or the system `bwrap` (must read open).
   - Extract the Dockerfile's assertion and run it once green, then red for wrong content, owner, mode, a writable directory and an extra directory.
-  - Raise `MIN_ASSERTIONS`. Extend `infra/sandbox-hardening-contract.sh` to check the file, the `COPY` line and the `.dockerignore` line.
+  - Raise `MIN_ASSERTIONS`. (A check in `infra/sandbox-hardening-contract.sh` was removed in review, CS-2: the `Dockerfile` assertion covers it.)
 - **1a.7 Alerts and records.** Add a Sentry alert for `op=shim-not-enforced` that fires on the first event, with a contract test that reads the emitted constant and a real-logger test. Extend `incident_cause` of the Better Stack alert `faithful_canary_sandbox_broken` and the runbook: `shim_bypassed` means Bash works but isolation is off, so roll back.
   - Amend ADR-075 and ADR-079. File the tracking issues for PR 1b, PR 2 and F10 (resumed sessions never see updated context; measured on a mock only).
 - **1a.8 Image build.** Build the runner target from the `apps/web-platform` context once before merge, because CI never builds it.
@@ -196,7 +196,8 @@ Develop against 0.3.354 and 2.1.354 unpacked outside the repo, with the current 
   - Move the seven `PATH`-shim harnesses to a root-owned dispatcher that CI installs. It runs a per-test target, exits non-zero when none is set, and never ships in the image or on a developer machine.
 - **1b.7 Pins.** After 2026-12-24 18:19 UTC, bump both packages in `package.json`, the `Dockerfile`, `scheduled-marketplace-drift.yml` and the pen-cli manifest, and regenerate both lockfiles without an age override. Update or mark historical every hit of `git grep -E '2\.1\.321|0\.3\.321'` outside `knowledge-base`.
 - **1b.8 Re-measure.** Sandbox suites, the cron hook denial probe with the admin file present, the cron-spawn-isolation Phase 0 probe, one sandboxed Bash turn followed by host git on that workspace (the vendor's mount anchor once broke host git, #13347), the pen-cli contract probe, and the `fable` alias probe. Record results in the `sdk-bump-verified:` trailer.
-- **1b.9 Gate.** In `infra/ci-deploy.sh`, `shim_bypassed` alone sets `CANARY_HEALTHY=false`. The call site needs its own return path, because `|| true` swallows every verdict today. It matches `sdk_bash_smoke_failed` plus the reason prefix `shim_bypassed`. Enable it only after a deploy-status record shows `verdict=pass` with `evidence=in_sandbox`, and restart the #10548 soak at the first such pass. Other verdicts stay non-blocking.
+- **1b.9 Gate.** In `infra/ci-deploy.sh`, `shim_bypassed` alone sets `CANARY_HEALTHY=false`. The call site needs its own return path, because `|| true` swallows every verdict today. It matches `sdk_bash_smoke_failed` plus the reason prefix `shim_bypassed`. Enable it only after a deploy-status record shows `verdict=pass` with `evidence=in_sandbox`, and only from the #10548 soak that PR 1a restarted (new ledger stamp `sdk-bash-smoke-shim`). Other verdicts stay non-blocking.
+- **1b.10 Send the pause code.** Add `errorCode: "agent_sessions_paused"` to the two refusal frames (`agent-runner.ts`, `cc-dispatcher.ts`). PR 1a only teaches the client the code, because a tab opened before that release drops a frame with an unknown code.
 
 ## Implementation Phases: PR 2
 
@@ -251,7 +252,7 @@ One new `sentry_alert` in the existing root `apps/web-platform/infra/sentry/`, a
 
 ### Apply path
 
-`apply-sentry-infra.yml` applies the Sentry alert on merge, and `apply-web-platform-infra.yml` applies the Better Stack text. The image ships through the normal canary deploy, with no extra downtime. `ci-deploy.sh`, `sdk-bash-verdict.sh` and `web-bash-synthetic.sh` live on the hosts, so the existing deploy-pipeline apply delivers them on merge.
+`apply-sentry-infra.yml` applies the Sentry alert on merge, and `apply-web-platform-infra.yml` applies the Better Stack text. The image ships through the normal canary deploy, with no extra downtime. `ci-deploy.sh`, `sdk-bash-verdict.sh` and `web-bash-synthetic.sh` live on the hosts, so two applies deliver them on merge: `apply-deploy-pipeline-fix.yml` for `ci-deploy.sh` and `cat-deploy-state.sh`, `apply-web-platform-infra.yml` for the other two.
 
 ### Distinctness / drift safeguards
 

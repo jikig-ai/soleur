@@ -32,7 +32,7 @@
 //                          SDK_BASH_RESULT {"verdict":"pass|sdk_bash_smoke_failed|smoke_infra_error","reason":"...",
 //                                           "coverage":"sdk_wrapper_shim_prodtuple|replay_only"}
 //                          A pass reads `ok evidence=in_sandbox`; `shim_bypassed userns_denied=<0|1|unknown> proc_pid_count=<n|unknown>`
-//                          under sdk_bash_smoke_failed means Bash works but the shim's isolation is off.
+//                          under sdk_bash_smoke_failed means at least one Bash call ran without the shim's isolation.
 //                          and exits 0 for every verdict (the caller classifies rc only for docker/node failures).
 //
 // The module has no top-level side effects: the pure pieces are exported for the unit tests and main() runs only when
@@ -451,7 +451,7 @@ function signatureLine(text) {
  * evidence, AND the coverage is the full tuple. A pass-shaped result whose coverage is `replay_only` is a HOLD: it is
  * returned as smoke_infra_error so the soak counter does not move.
  * `sdk_bash_smoke_failed`, reason `shim_bypassed`, when any call's own evidence line shows nested userns allowed or a pid directory:
- * Bash works, the isolation does not. It is decided first and from error results too, so neither the hold nor a call that failed can
+ * at least one call ran without isolation (the other may also have failed). It is decided first and from error results too, so neither the hold nor a call that failed can
  * hide it.
  * `sdk_bash_smoke_failed` when Bash was dispatched and a call produced no verified nonce (an error result, a clean result
  * without the nonce, a thrown SDK error, or a hang), independent of any error signature, so a new wording of a failure
@@ -532,7 +532,8 @@ export function filterUsable(bpfPath) {
 }
 
 /** `sdk_wrapper_shim_prodtuple` only when the run used the artifact that was asked for: the deploy smoke's pinned unixdeny
- *  path by default, the resolver-selected path in runtime mode (`expectedPath`). That the shim applied it is `shimEvidence`'s job.
+ *  path by default, the resolver-selected path in runtime mode (`expectedPath`). That a shim filter was in force is
+ *  `shimEvidence`'s job; which artifact it loaded is measured only by infra/sandbox-masked-proc-docker.test.sh.
  *  @param {{ filter: boolean, bpfPath: string, expectedPath?: string }} o */
 export function smokeCoverage({ filter, bpfPath, expectedPath = smokeSelectorPath() }) {
   return filter && bpfPath === expectedPath ? SMOKE_COVERAGE_FULL : SMOKE_COVERAGE_REPLAY_ONLY;

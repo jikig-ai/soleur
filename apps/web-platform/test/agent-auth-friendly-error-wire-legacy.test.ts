@@ -367,11 +367,13 @@ describe("legacy runner — friendly CLI auth-failure reply (#11086)", () => {
     await startAgentSession(USER, "conv-paused", "cpo", "session-s");
     // "error" is this harness's mocked sanitizer; the real copy is pinned in agent-shim-enforcement.test.ts.
     expect(sent().filter((f) => f.type === "error")).toEqual([
-      { type: "error", message: "error", errorCode: "agent_sessions_paused" },
+      { type: "error", message: "error" },
     ]);
     // The user can send again: the conversation is closed as failed and its concurrency slot is free.
     expect(statusWrites.at(-1)).toMatchObject({ status: "failed" });
-    expect(mockRpc).toHaveBeenCalledWith("release_conversation_slot", { p_user_id: USER, p_conversation_id: "conv-paused" });
+    expect(mockRpc.mock.calls.filter(([name]) => name === "release_conversation_slot")).toEqual([
+      ["release_conversation_slot", { p_user_id: USER, p_conversation_id: "conv-paused" }],
+    ]);
     expect(vi.mocked(Sentry.captureException)).not.toHaveBeenCalled();
     expect(mockLogError).not.toHaveBeenCalled();
     expect(mockLogWarn).toHaveBeenCalledWith(
@@ -388,7 +390,7 @@ describe("legacy runner — friendly CLI auth-failure reply (#11086)", () => {
       vi.unstubAllEnvs();
     }
     expect(sent().filter((f) => f.type === "error")).toEqual([
-      { type: "error", message: "error", errorCode: "agent_sessions_paused" },
+      { type: "error", message: "error" },
     ]);
     expect(mockMakeConversationAuthModeResolver).not.toHaveBeenCalled();
     expect(mockQuery).not.toHaveBeenCalled();

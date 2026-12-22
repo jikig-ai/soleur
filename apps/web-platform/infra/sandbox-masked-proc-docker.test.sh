@@ -621,7 +621,7 @@ docker rm -f "$CTR-pos" >/dev/null 2>&1 || true
 echo "treatment arm (the shipped shim, docker default masks, no systempaths override):"
 start_container "$CTR"
 
-# Live PATH arm: the shim must be what `bwrap` resolves to for the app uid (the SDK spawns PATH-resolved bwrap).
+# Live PATH arm: the shim must be what `bwrap` resolves to for the app uid (a CLI below 2.1.346, and the replays, find it there).
 LIVE_BWRAP="$(docker exec -u "$APP_UID" "$CTR" bash -c 'command -v bwrap' 2>&1 | tail -1)"
 LIVE_FIRST="$(docker exec -u "$APP_UID" "$CTR" bash -c 'type -a bwrap | head -1' 2>&1 | tail -1)"
 if [[ "$LIVE_BWRAP" == "/usr/local/bin/bwrap" && "$LIVE_FIRST" == "bwrap is /usr/local/bin/bwrap" ]]; then
@@ -907,6 +907,7 @@ assert_red "running it as root (which can read anything)" "true" "test 0 = 1001"
 assert_red "no socat" "mv /usr/bin/socat /root/socat.orig" "test -x /usr/bin/socat"
 set_root 'mv /root/socat.orig /usr/bin/socat'
 # The shim is a read-only mount here, so each wrong one gets its own container.
+assert_fixture_dir "$WORK"
 sed 's/bwrap-shim:/other:/g' "$SHIM" > "$WORK/unmarked-shim"; chmod 755 "$WORK/unmarked-shim"
 SHIM_MOUNT="$WORK/unmarked-shim" start_container "$CTR-shim1"
 assert_red "a binary at the shim's path without the shim's marker" "true" "grep -q bwrap-shim: /usr/local/bin/bwrap" "$CTR-shim1"

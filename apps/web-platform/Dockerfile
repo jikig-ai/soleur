@@ -437,7 +437,7 @@ RUN install -d -o root -g root -m 0755 /etc/claude-code
 COPY --from=builder --chmod=0444 /app/infra/claude-managed-settings.json /etc/claude-code/managed-settings.json
 
 # Deploy-time SDK Bash smoke probe (#10453, ADR-079 addendum 2026-10-19). ci-deploy.sh `docker exec`s it in the CANARY
-# container (SMOKE=1, under `env -i`) to run one real wrapped Bash call through the real Agent SDK, the shim above and the
+# container (SMOKE=1, under `env -i`) to run two real wrapped Bash calls through the real Agent SDK, the shim above and the
 # production sandbox config. Plain ESM with no build step; it needs only the SDK already in node_modules. An image that
 # predates this line is reported as `smoke_infra_error reason=probe_absent` (never a rollback). Its literal sandbox config
 # is pinned to the production builder by test/sdk-bash-probe-parity.test.ts. The exact-path bang in .dockerignore is the
