@@ -17,7 +17,7 @@ PR #14495 (epic #12867 PR 2) was review-clean and CI-green, then took three more
 1. A fix-round finding (AN-1) asked for a clause in `plugins/soleur/skills/review/SKILL.md`. The
    clause was correct and 268 bytes long. `guards-ruleset` (`scripts/lint-skill-body-budget.py`)
    refused it 143 bytes over the ceiling, after the push and after auto-merge was armed. Recovery:
-   disarm, trim to 94 bytes, an escalation round (one seat), new evidence, re-arm.
+   disarm, trim to 94 bytes (31 bytes under the ceiling, short of the 50-byte headroom), an escalation round (one seat), new evidence, re-arm.
 2. The merge queue dequeued the PR with `merge_conflict`: #14442 had landed its own
    `BASELINE_DECLARED_PROBES` 122 -> 123 in `plugins/soleur/test/preflight-discoverability-test.test.ts`
    while this PR carried the same 122 -> 123 for a different plan.
