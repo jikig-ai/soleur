@@ -38,7 +38,7 @@ lane: cross-domain
 
 Add the deferred G10 not-eligible variant of `ReconnectNotice` and a typed KB-sync `error_class` (`"installation_not_bound"`) so workspaces whose stored customer GitHub App installation is suspended, offboarded, or otherwise outside the committed binding set receive a clear, actionable in-product notice in Settings and Knowledge Base directing owners to **Settings → Disconnect → Connect**. The banner preserves `DisconnectRepoDialog` in Settings, leaves the fail-closed customer installation binding gate untouched, keeps local Knowledge Base reading and Command Palette search available, and does not implement the cut G1 rebind path.
 
-All visual states are specified in the committed Pencil wireframe [not-eligible-reconnect-banner.pen](../../../product/design/settings/not-eligible-reconnect-banner.pen) and its four 3× PNG exports under `knowledge-base/product/design/settings/screenshots/` (`08-` through `11-`).
+All visual states are specified in the committed Pencil wireframe [not-eligible-reconnect-banner.pen](../../../../product/design/settings/not-eligible-reconnect-banner.pen) and its four 3× PNG exports under `knowledge-base/product/design/settings/screenshots/` (`08-` through `11-`).
 
 ## Stack Skills
 
