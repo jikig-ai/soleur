@@ -1538,10 +1538,13 @@ fi
 # a13_rows <timing-file> <expected-start-jobs> — exactly one start row stamped jobs=<N> and one UNSTAMPED end row.
 a13_rows() {
   local f="$1" n="$2" t=$'\t'
-  [[ "$(grep -cE "^__run_boundary_start__${t}" "$f" || true)" == "1" ]] \
+  if [[ "$(grep -cE "^__run_boundary_start__${t}" "$f" || true)" == "1" ]] \
     && grep -qE "^__run_boundary_start__${t}0${t}bytes_tmp=[0-9]+${t}bytes_tmpdir=[0-9]+${t}jobs=${n}\$" "$f" \
     && [[ "$(grep -cE "^__run_boundary_end__${t}" "$f" || true)" == "1" ]] \
-    && grep -qE "^__run_boundary_end__${t}0${t}bytes_tmp=[0-9]+${t}bytes_tmpdir=[0-9]+\$" "$f"
+    && grep -qE "^__run_boundary_end__${t}0${t}bytes_tmp=[0-9]+${t}bytes_tmpdir=[0-9]+\$" "$f"; then
+    return 0
+  fi
+  return 1
 }
 assert_fixture_dir "$TMP"
 # Engaged: request 2, read N back from the banner (a small host narrows the width, so never assume a literal 2).
