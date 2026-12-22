@@ -2319,7 +2319,7 @@ fi
 # RM-R (AN1/AN2: a remedy that names a flag already passed loops) — every mode
 # prints a full re-runnable `rerun:` command. All dirs non-serial: the rerun
 # drops every --timings-dir and fetches the serial source.
-_rm_rr="$(grep '^rerun: ' "$FRM/w2-err.txt")"
+_rm_rr="$(grep '^rerun: ' "$FRM/w2-err.txt" || true)"
 if [[ "$_rm_rr" == *" --workflow main-health-monitor.yml"* && "$_rm_rr" != *"--timings-dir"* \
       && "$_rm_rr" == *" --write"* && "$_rm_rr" == "rerun: python3 "*"$GEN"* ]]; then
   check pass "RM-R1: all --timings-dir dirs non-serial — rerun drops them all and fetches --workflow main-health-monitor.yml"
@@ -2339,7 +2339,7 @@ else
 fi
 # RM-R2: one dir of two non-serial — the remedy names it and the rerun keeps the
 # serial dir only (no --workflow: the serial dirs are the right source).
-_rm_rr="$(grep '^rerun: ' "$FRM/two-err.txt")"
+_rm_rr="$(grep '^rerun: ' "$FRM/two-err.txt" || true)"
 if grep -qF "drop the non-serial --timings-dir dir(s) $FRM/w2;" "$FRM/two-err.txt" \
    && [[ "$_rm_rr" == *" --timings-dir $FRM/serial "* && "$_rm_rr" != *"$FRM/w2"* \
          && "$_rm_rr" != *"--workflow"* ]]; then
@@ -2365,7 +2365,7 @@ printf 'SENTINEL-MANIFEST\n' > "$FRM/do-manifest.tsv"
 printf 'SENTINEL-DURATIONS\n' > "$FRM/do-durations.tsv"
 cp "$FRM/do-manifest.tsv" "$FRM/do-manifest.orig"
 cp "$FRM/do-durations.tsv" "$FRM/do-durations.orig"
-if rm_gen do --timings-dir "$FRM/w2" --durations-out "$FRM/do-durations.tsv" --write; then
+if rm_gen "do" --timings-dir "$FRM/w2" --durations-out "$FRM/do-durations.tsv" --write; then
   check fail "RM3: --durations-out --write priced a jobs=2 window"
 elif grep -q "^$REFUSE_PREFIX" "$FRM/do-err.txt" \
      && cmp -s "$FRM/do-manifest.tsv" "$FRM/do-manifest.orig" \
@@ -2643,7 +2643,7 @@ for _rm_mode in runs run; do
 done
 # RM-R3: --run 7001 — --run wins over --workflow, so the rerun must DROP --run
 # (adding --workflow alone would re-fetch run 7001 and loop).
-_rm_rr="$(grep '^rerun: ' "$FRM/f-run-err.txt")"
+_rm_rr="$(grep '^rerun: ' "$FRM/f-run-err.txt" || true)"
 if grep -qF 'run(s) 7001 are not serial, and --run wins over --workflow' "$FRM/f-run-err.txt" \
    && [[ "$_rm_rr" != *"--run "* && "$_rm_rr" == *" --workflow main-health-monitor.yml"* \
          && "$_rm_rr" == *" --write"* ]]; then
@@ -2652,7 +2652,7 @@ else
   check fail "RM-R3: --run remedy loops or is not a command: $(cat "$FRM/f-run-err.txt")"
 fi
 # RM-R4: ci.yml --runs — the rerun keeps --runs 1 and points at the monitor.
-_rm_rr="$(grep '^rerun: ' "$FRM/f-runs-err.txt")"
+_rm_rr="$(grep '^rerun: ' "$FRM/f-runs-err.txt" || true)"
 if grep -qF 'the ci.yml window is not serial' "$FRM/f-runs-err.txt" \
    && [[ "$_rm_rr" == *" --runs 1 "* && "$_rm_rr" == *" --workflow main-health-monitor.yml"* ]]; then
   check pass "RM-R4: ci.yml --runs refusal reruns with --runs 1 --workflow main-health-monitor.yml"
@@ -2667,7 +2667,7 @@ printf 'SENTINEL\n' > "$FRM/mb-durations.tsv"
 if rm_mon mb --workflow main-health-monitor.yml --runs 1 --write; then
   check fail "RM-R5: a non-serial monitor window was priced"
 else
-  _rm_rr="$(grep '^rerun (once a fresh serial run completes): ' "$FRM/mb-err.txt")"
+  _rm_rr="$(grep '^rerun (once a fresh serial run completes): ' "$FRM/mb-err.txt" || true)"
   if grep -q "^$REFUSE_PREFIX" "$FRM/mb-err.txt" && grep -qF 'run 5002' "$FRM/mb-err.txt" \
      && grep -qF 'no flag fixes this' "$FRM/mb-err.txt" \
      && grep -qxF 'trigger: gh workflow run main-health-monitor.yml --ref main -f dry_run=true' "$FRM/mb-err.txt" \
