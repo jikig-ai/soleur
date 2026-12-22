@@ -243,8 +243,8 @@ None. No open `code-review` issue names either file (200 issues searched).
 
 ## Acceptance Criteria
 
-- [ ] AC1. `python3 scripts/lint-encryption-posture.py` prints `0 failing checks -> PASS`, with one more store than the merge base. (Dry run of this row on 2026-12-22: 30 stores, PASS.)
-- [ ] AC2. The new row exists once, names all credentials and all rebuilds:
+- [x] AC1. `python3 scripts/lint-encryption-posture.py` prints `0 failing checks -> PASS`, with one more store than the merge base. (Dry run of this row on 2026-12-22: 30 stores, PASS.)
+- [x] AC2. The new row exists once, names all credentials and all rebuilds:
 
   ```bash
   jq -e '[.stores[]|select(.store=="inngest.baked_credentials_on_host")] as $r | ($r|length)==1 and
@@ -254,16 +254,16 @@ None. No open `code-review` issue names either file (200 issues searched).
     ($r[0].at_rest.does_not_defend|contains("that disk opens the volume offline")) and
     $r[0].at_rest.exception.expires_on=="2027-03-13"' scripts/encryption-posture-ledger.json
   ```
-- [ ] AC3. `jq -e '.stores[8]|.store=="hcloud_volume.inngest_redis_luks" and (.at_rest.does_not_defend|contains("is tracked on #14370") and contains("Not accepted by the owner") and contains("that token is read-only") and contains("reads it at every reboot"))' scripts/encryption-posture-ledger.json` exits 0.
-- [ ] AC4. The register edit only inserts text: deleting the D3 and D3b markers from the changed register reproduces the merge-base file byte for byte, and each of these prints 1:
+- [x] AC3. `jq -e '.stores[8]|.store=="hcloud_volume.inngest_redis_luks" and (.at_rest.does_not_defend|contains("is tracked on #14370") and contains("Not accepted by the owner") and contains("that token is read-only") and contains("reads it at every reboot"))' scripts/encryption-posture-ledger.json` exits 0.
+- [x] AC4. The register edit only inserts text: deleting the D3 and D3b markers from the changed register reproduces the merge-base file byte for byte, and each of these prints 1:
 
   ```bash
   grep -cF '[Added 2026-12-22 (#14388, #8620;' knowledge-base/legal/article-30-register.md
   grep -cF '[Superseded 2026-12-22 (#14388), as to "used only when' knowledge-base/legal/article-30-register.md
   ```
 - [ ] AC5. `git diff --name-only origin/main...HEAD` lists only the files named under Files to Edit, Files to Create and Pipeline-written.
-- [ ] AC6. `bash scripts/lint-legal-registers.sh` exits 0.
-- [ ] AC7. #14370's body carries D4 and its close criterion names the fallback-file result, before merge.
+- [x] AC6. `bash scripts/lint-legal-registers.sh` exits 0.
+- [x] AC7. #14370's body carries D4 and its close criterion names the fallback-file result, before merge.
 - [ ] AC8. The audit file records the CLO's diff review and its owner-acceptance ruling. If that ruling is "needed before merge", the PR is not merged.
 - [ ] AC9. The PR body has `Closes #14388`, `Ref #8620` and `Ref #10390`, and no closing keyword before #8620 or #10390.
 

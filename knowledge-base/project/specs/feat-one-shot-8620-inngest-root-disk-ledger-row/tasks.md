@@ -7,18 +7,18 @@ plan: knowledge-base/project/plans/2026-12-22-docs-inngest-root-disk-ledger-row-
 
 ## 1. Refresh the facts
 
-- [ ] 1.1 Merge `origin/main` if it moved; re-run the rebuild count (plan Phase 1.1). A sixth replace changes D1 and D3 and goes to the CLO.
-- [ ] 1.2 Confirm #14370 is open and no other open PR edits the Inngest text in either file.
+- [x] 1.1 Merge `origin/main` if it moved; re-run the rebuild count (plan Phase 1.1). A sixth replace changes D1 and D3 and goes to the CLO.
+- [x] 1.2 Confirm #14370 is open and no other open PR edits the Inngest text in either file.
 
 ## 2. Write the records
 
-- [ ] 2.1 Ledger: insert D1 after `git_data.baked_credentials_on_host`; append D2 to `hcloud_volume.inngest_redis_luks`. Textual edit only. No `attestation_url` or `retrieved_on` on the new row.
-- [ ] 2.2 Register: insert D3 in PA-13 (g)(13) and D3b in PA-14 (f). Insert only.
-- [ ] 2.3 Run AC1 to AC6.
+- [x] 2.1 Ledger: insert D1 after `git_data.baked_credentials_on_host`; append D2 to `hcloud_volume.inngest_redis_luks`. Textual edit only. No `attestation_url` or `retrieved_on` on the new row.
+- [x] 2.2 Register: insert D3 in PA-13 (g)(13) and D3b in PA-14 (f). Insert only.
+- [x] 2.3 Run AC1 to AC6.
 
 ## 3. Name the tracker
 
-- [ ] 3.1 Add D4 to #14370's body and close criterion (AC7).
+- [x] 3.1 Add D4 to #14370's body and close criterion (AC7).
 
 ## 4. CLO gate (before merge)
 
