@@ -110,6 +110,46 @@ describe("ProjectSetupCard — member read-only variant (ADR-044 FR3)", () => {
     ).not.toBeInTheDocument();
     expect(screen.getByText(/managed by your workspace owner/i)).toBeInTheDocument();
   });
+
+  test("non-owner with connectionNotEligible → amber Not enabled pill + member read-only notice, zero controls", () => {
+    const { container } = render(
+      <ProjectSetupCard
+        repoUrl={REPO_URL}
+        repoStatus="ready"
+        repoLastSyncedAt={null}
+        isOwner={false}
+        ownerLabel="Acme Eng"
+        connectionNotEligible
+      />,
+    );
+    expect(container.querySelector("section#project")).toBeTruthy();
+    expect(screen.getByText("Not enabled")).toBeInTheDocument();
+    expect(screen.queryByText("Connected")).not.toBeInTheDocument();
+    expect(screen.getByTestId("reconnect-notice-not-eligible")).toHaveTextContent(
+      /Ask Acme Eng to open Settings, choose Disconnect, and connect the repository again\./,
+    );
+    expect(screen.queryByRole("button")).not.toBeInTheDocument();
+    expect(screen.queryByRole("link")).not.toBeInTheDocument();
+  });
+
+  test("non-owner with failed role check (heldAudience='unknown') and connectionNotEligible → reload copy, zero controls", () => {
+    render(
+      <ProjectSetupCard
+        repoUrl={REPO_URL}
+        repoStatus="ready"
+        repoLastSyncedAt={null}
+        isOwner={false}
+        heldAudience="unknown"
+        connectionNotEligible
+      />,
+    );
+    expect(screen.getByText("Not enabled")).toBeInTheDocument();
+    expect(screen.getByTestId("reconnect-notice-not-eligible")).toHaveTextContent(
+      /reload this page to check again\./,
+    );
+    expect(screen.queryByRole("button")).not.toBeInTheDocument();
+    expect(screen.queryByRole("link")).not.toBeInTheDocument();
+  });
 });
 
 describe("ProjectSetupCard — error-branch re-setup recovery (FIX 1b)", () => {
