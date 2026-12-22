@@ -581,6 +581,7 @@ scripts/lib/git-data-rotate-stamp.test.sh	10
 scripts/lib/git-data-store-dirty-scan.test.sh	9
 scripts/lib/git-data-wipe-runs.test.sh	1
 scripts/lib/incidents-roots.test.sh	10
+scripts/lib/infra-triggers.test.sh	11
 scripts/lib/inngest-probe-row.test.sh	9
 scripts/lib/jump-holder.test.sh	10
 scripts/lib/legal-base-ref.test.sh	7

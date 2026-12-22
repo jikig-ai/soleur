@@ -272,6 +272,7 @@ build_sandbox() {  # build_sandbox <out-dir> <arm>
   # (row 28) enumerates runner-relocating suites by this literal shape and a
   # loop-carried copy reads as an undeclared sandbox.
   cp "$REPO_ROOT/scripts/lib/repo-write-boundary.sh" "$dir/lib/" || return 1
+  cp "$REPO_ROOT/scripts/lib/infra-triggers.sh" "$dir/lib/" || return 1
   for lib in test-relevance-paths.sh scratch-root.sh test-contention.sh; do
     [[ -f "$REPO_ROOT/scripts/lib/$lib" ]] && cp "$REPO_ROOT/scripts/lib/$lib" "$dir/lib/" || true
   done

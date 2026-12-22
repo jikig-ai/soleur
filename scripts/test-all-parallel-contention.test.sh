@@ -136,6 +136,7 @@ build_sandbox() {  # <out> <python-body-file>
   cp "$TARGET" "$out" || return 1
   mkdir -p "$(dirname "$out")/lib" || return 1
   cp "$REPO_ROOT/scripts/lib/repo-write-boundary.sh" "$(dirname "$out")/lib/" || return 1
+  cp "$REPO_ROOT/scripts/lib/infra-triggers.sh" "$(dirname "$out")/lib/" || return 1
   for _lib in test-relevance-paths.sh test-suite-lanes.sh; do
     cp "$REPO_ROOT/scripts/lib/$_lib" "$(dirname "$out")/lib/" || return 1
   done
@@ -343,6 +344,7 @@ stage_c4_worktree() { # <wt-dir> <body-file>
   cp "$TARGET" "$wt/scripts/test-all.sh"
   cp "$REPO_ROOT/scripts/orphan-process-reaper.sh" "$wt/scripts/orphan-process-reaper.sh"
   cp "$REPO_ROOT/scripts/lib/repo-write-boundary.sh" "$wt/scripts/lib/"
+  cp "$REPO_ROOT/scripts/lib/infra-triggers.sh" "$wt/scripts/lib/"
   for _lib in test-contention.sh test-relevance-paths.sh test-suite-lanes.sh; do
     cp "$REPO_ROOT/scripts/lib/$_lib" "$wt/scripts/lib/"
   done
