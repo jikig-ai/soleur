@@ -31,3 +31,14 @@ extra literal was added to the new check.
 | 3a | add a comment line naming the heartbeat only (must stay GREEN) | PASS 264/0 | `ok` |
 | 3b | comment line + a real `arm_one` line for it | RED 263/1 | `[factory-runner-stg-on-the-arm-list]` |
 | 4 | arm script emptied | RED 263/1 | `[arm-script-missing-or-empty]` |
+
+## Addendum — 2026-12-22 (review panel on 5b4ccc4)
+
+The panel found the arm guard vacuous on a bash shape the matrix above never tried (test-design TD-1/TD-2/TD-4,
+pattern PAT-1, structural S1/S2): the HCL comment strip read a bash `/*` glob or `${#x}` as a comment, the
+positive control was met by the indented `--arm-one` dispatcher, and an address built from a variable passed.
+The rows above stand as measured against 5b4ccc4. The rewritten block replaces them with committed fixture rows
+that drive both helpers in both directions inside the suite: five `.tf` fixtures (unmodified, `paused = false`,
+paused only in a comment, `ignore_changes` dropped, renamed), a second file reusing the name, and five arm-script
+fixtures (unmodified, listed, listed after a glob and `${#x}`, variable address, extra indented call). Measured:
+`runner-scripts.test.sh` 275 passed, 0 failed; `RS_MIN_CASES` 264 -> 275.

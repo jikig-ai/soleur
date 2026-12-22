@@ -2,22 +2,17 @@
 #
 # Feeder: factory-runner-heartbeat.timer on the factory-runner host (apps/factory-runner/host), whose
 # Terraform root is apps/factory-orchestrator/infra, not this one. The ping URL reaches Doppler
-# soleur-factory-runner/stg only through scripts/create-betterstack-source.sh at stage A1, so this file
-# declares no doppler_secret.
+# soleur-factory-runner/stg only through apps/factory-orchestrator/infra/scripts/create-betterstack-source.sh
+# at stage A1, so this file declares no doppler_secret.
 #
 # Born paused and NOT on the per-merge arm list (arm-heartbeats.sh): it is armed only by
 # `arm-heartbeats.sh --arm-one soleur-factory-runner-stg --id <id>` after the A3 verification
 # (runbook adr-344-factory-runner-tunnel-cutover.md section 3.4). runner-apply.sh pauses it before any
 # host remove or replace and prints the re-arm form. runner-scripts.test.sh pins `name` to
-# create-betterstack-source.sh NAME= and keeps it off the arm list.
+# create-betterstack-source.sh NAME= and runner-apply.sh, and keeps it off every arm path but --arm-one.
 #
-# Removal (runbook section 7.3 step 4): in a PR carrying no other destructive change, delete this block,
-# its heartbeat-manifest.ts row and the runner-scripts.test.sh name check, but KEEP the -target line in
-# apply-web-platform-infra.yml. A bare -target on an address with no configuration plans its destroy;
-# without it Terraform plans "No changes" and leaves the heartbeat in state. The destroy guard counts it,
-# so the merge commit needs a line containing exactly [ack-destroy] (which acks every delete in that plan,
-# hence the isolated PR). Drop the -target only after that apply logs
-# `betteruptime_heartbeat.factory_runner_stg: Destruction complete`.
+# Removal: runbook adr-344-factory-runner-tunnel-cutover.md section 7.3, step 5.4 (an isolated PR that keeps the
+# -target line until the destroy has applied).
 resource "betteruptime_heartbeat" "factory_runner_stg" {
   name      = "soleur-factory-runner-stg"
   period    = 60

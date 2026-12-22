@@ -1231,15 +1231,16 @@ for b in runner-apply.sh mint-runner-read-token.sh create-betterstack-source.sh 
 done
 
 # =========================== F23 heartbeat (#14504) ===========================
-# The Terraform heartbeat lives in another root (apps/web-platform/infra) but these scripts find it by name
-# (create-betterstack-source.sh NAME=, runner-apply.sh preflight and pause/re-arm). Pin the name to the literal,
-# require it born paused with paused ignored, and keep it off the per-merge arm list: it is armed only by
-# `arm-heartbeats.sh --arm-one` after A3 (runbook section 3.4). Each verdict names its first failing reason.
+# The Terraform heartbeat lives in another root (apps/web-platform/infra), but these scripts find it by name:
+# create-betterstack-source.sh NAME= at A1, and runner-apply.sh's preflight, pause and re-arm lines. Pin every one of
+# those spellings to the .tf literal, require it born paused with paused ignored, and keep it off every arm path in
+# arm-heartbeats.sh except the by-name `--arm-one` dispatcher (runbook section 3.4). Each verdict names its first
+# failing reason; the fixture rows below drive both helpers in both directions.
 RS_ROOT="$(cd "$INFRA_DIR/../../.." && pwd)"
 HB_TF="$RS_ROOT/apps/web-platform/infra/factory-runner-heartbeat.tf"
 HB_ARM="$RS_ROOT/apps/web-platform/infra/arm-heartbeats.sh"
-# Quote-aware comment strip (copy of apps/web-platform/infra/seo-redirect-monitors.test.sh strip_comments):
-# `#`, `//` and `/* */` outside double or single quotes are dropped, so prose cannot satisfy or trip a match.
+# HCL comment strip (copy of apps/web-platform/infra/seo-redirect-monitors.test.sh strip_comments): `#`, `//` and
+# `/* */` outside quotes are dropped. HCL only: bash has `$#`, `${#x}` and `/*` globs, so the arm scan never uses it.
 hb_strip() { # <file>
   awk '
     {
@@ -1265,54 +1266,100 @@ hb_strip() { # <file>
     }
   ' "$1"
 }
-hb_count() { # <ERE> <text> -> count, or -1 when grep could not measure
+hb_need() { # <want> <ERE> <text> <reason>: silent when the count equals want; else prints reason (or unmeasurable-<reason>)
   local n
-  n="$(grep -cE -- "$1" <<<"$2" || :)"
-  if [[ "$n" =~ ^[0-9]+$ ]]; then printf '%s' "$n"; else printf '%s' -1; fi
+  n="$(grep -cE -- "$2" <<<"$3" || :)"
+  [[ "$n" =~ ^[0-9]+$ ]] || { printf 'unmeasurable-%s' "$4"; return 1; }
+  [ "$n" -eq "$1" ] || { printf '%s' "$4"; return 1; }
 }
-hb_script_name() { # <script> -> the single NAME='x' / NAME="x" literal, [a-z0-9-] only, else empty
+hb_script_name() { # <script> -> its single NAME='x' / NAME="x" literal, [a-z0-9-] only, else empty
   local n
-  n="$(grep -c '^NAME=' "$1" 2>/dev/null || :)"
+  # Every assignment form counts (indented, export/readonly/declare/local), so a second NAME= cannot rename at runtime.
+  n="$(grep -vE '^[[:space:]]*#' "$1" 2>/dev/null | grep -cE '(^|[;[:space:]])((export|readonly|local|declare)[[:space:]]+(-[a-zA-Z]+[[:space:]]+)?)?NAME=' || :)"
   [[ "$n" =~ ^[0-9]+$ ]] && [ "$n" -eq 1 ] || return 0
   sed -nE "s/^NAME=(['\"])([a-z0-9][a-z0-9-]*)\\1[[:space:]]*\$/\\2/p" "$1"
 }
-hb_tf_verdict() { # <tf> <script-with-NAME=>
-  local stripped body want got hdr='^resource[[:space:]]+"betteruptime_heartbeat"[[:space:]]+"factory_runner_stg"[[:space:]]*\{'
+hb_tf_verdict() { # <tf> <script-with-NAME=> <runner-apply.sh>
+  local stripped body want got all toks f hdr='^resource[[:space:]]+"betteruptime_heartbeat"[[:space:]]+"factory_runner_stg"[[:space:]]*\{'
   [ -s "$1" ] || { printf 'tf-missing-or-empty'; return; }
   stripped="$(hb_strip "$1")"
-  [ "$(hb_count "$hdr" "$stripped")" = 1 ] || { printf 'not-exactly-one-resource-block'; return; }
-  body="$(awk -v h="$hdr" '
-    !inb && $0 ~ h { inb = 1; depth = 0 }
+  hb_need 1 "$hdr" "$stripped" not-exactly-one-resource-block || return
+  # ENVIRON, not -v: awk -v processes escapes and warns on `\{`.
+  body="$(HB_H="$hdr" awk '
+    !inb && $0 ~ ENVIRON["HB_H"] { inb = 1; depth = 0 }
     inb { print; o = gsub(/\{/, "{"); c = gsub(/\}/, "}"); depth += o - c; if (depth <= 0) { inb = 0 } }
   ' <<<"$stripped")"
-  [ "$(hb_count '^[[:space:]]*name[[:space:]]*=' "$body")" = 1 ] || { printf 'name-not-exactly-once'; return; }
+  hb_need 1 '^[[:space:]]*name[[:space:]]*=' "$body" name-not-exactly-once || return
   got="$(sed -nE 's/^[[:space:]]*name[[:space:]]*=[[:space:]]*"([a-z0-9][a-z0-9-]*)"[[:space:]]*$/\1/p' <<<"$body")"
   [ -n "$got" ] || { printf 'name-not-a-plain-literal'; return; }
   want="$(hb_script_name "$2")"
   [ -n "$want" ] || { printf 'script-NAME-unreadable'; return; }
   [ "$got" = "$want" ] || { printf 'name-%s-differs-from-script-%s' "$got" "$want"; return; }
-  [ "$(hb_count '^[[:space:]]*paused[[:space:]]*=[[:space:]]*true[[:space:]]*$' "$body")" = 1 ] || { printf 'not-born-paused'; return; }
-  [ "$(hb_count '^[[:space:]]*ignore_changes[[:space:]]*=[[:space:]]*\[[[:space:]]*paused[[:space:]]*\][[:space:]]*$' "$body")" = 1 ] ||
-    { printf 'paused-not-ignored'; return; }
+  hb_need 1 '^[[:space:]]*paused[[:space:]]*=[[:space:]]*true[[:space:]]*$' "$body" not-born-paused || return
+  hb_need 1 '^[[:space:]]*ignore_changes[[:space:]]*=[[:space:]]*\[[[:space:]]*paused[[:space:]]*\][[:space:]]*$' "$body" paused-not-ignored || return
+  # Population: no second heartbeat block or file in this root may carry the same name.
+  all=""
+  for f in "$(dirname "$1")"/*.tf; do all+="$(hb_strip "$f")"$'\n'; done
+  hb_need 1 "^[[:space:]]*name[[:space:]]*=[[:space:]]*\"$want\"" "$all" name-declared-more-than-once-in-the-root || return
+  hb_need 1 '^resource[[:space:]]+"betteruptime_heartbeat"[[:space:]]+"factory_runner_stg"' "$all" address-declared-more-than-once-in-the-root || return
+  # runner-apply.sh's preflight, pause and re-arm lines spell the name too: every spelling must be the literal.
+  toks="$(grep -oE 'soleur-factory-runner-[a-z0-9-]+' "$3" 2>/dev/null | sort -u || :)"
+  [ "$toks" = "$want" ] || { printf 'runner-apply-names-%s-not-%s' "$(tr '\n' ',' <<<"$toks")" "$want"; return; }
   printf 'ok'
 }
 hb_arm_verdict() { # <arm-heartbeats.sh>
-  local stripped
+  local code calls permerge other
   [ -s "$1" ] || { printf 'arm-script-missing-or-empty'; return; }
-  stripped="$(hb_strip "$1")"
-  # Positive control: a scan that cannot see the arm list would pass anything.
-  [ "$(hb_count '^[[:space:]]*arm_one[[:space:]]' "$stripped")" -ge 1 ] || { printf 'no-arm_one-call-seen'; return; }
-  [ "$(hb_count 'factory[-_.]?runner[-_.]?stg' "$stripped")" = 0 ] || { printf 'factory-runner-stg-on-the-arm-list'; return; }
+  code="$(grep -vE '^[[:space:]]*#' "$1")"
+  # Every arm_one call in command position. Closed set: the column-0 per-merge list plus one by-name dispatcher.
+  calls="$(grep -E '(^[[:space:]]*|[;&|(!][[:space:]]*|(^|[[:space:]])(if|then|else|do|elif|while|until)[[:space:]]+)arm_one([[:space:]]|$)' <<<"$code" || :)"
+  permerge="$(grep -E '^arm_one[[:space:]]' <<<"$calls" || :)"
+  other="$(grep -vE '^arm_one[[:space:]]' <<<"$calls" || :)"
+  [ -n "$permerge" ] || { printf 'no-per-merge-arm_one-line-seen'; return; }
+  hb_need 0 "^arm_one[[:space:]]+[^'[:space:]]" "$permerge" per-merge-address-not-single-quoted || return
+  hb_need 0 "^arm_one[[:space:]]+'[^']*\\$" "$permerge" per-merge-address-not-a-literal || return
+  hb_need 1 '.' "$other" not-exactly-one-other-arm_one-call || return
+  # shellcheck disable=SC2016 # a literal "$NAME" is the dispatcher spelling being matched
+  hb_need 1 'arm_one[[:space:]]+"\(by name\)"[[:space:]]+"\$NAME"' "$other" other-arm_one-call-is-not-the-by-name-dispatcher || return
+  hb_need 0 '[Ff][Aa][Cc][Tt][Oo][Rr][Yy][-_.]?[Rr][Uu][Nn][Nn][Ee][Rr]' "$permerge" factory-runner-stg-on-the-arm-list || return
   printf 'ok'
 }
-hb_v="$(hb_tf_verdict "$HB_TF" "$SCRIPT_DIR/create-betterstack-source.sh")"
-check "heartbeat: tf name equals create-betterstack-source.sh NAME=, born paused, paused ignored [$hb_v]" "[ \"\$hb_v\" = ok ]"
+hb_v="$(hb_tf_verdict "$HB_TF" "$SCRIPT_DIR/create-betterstack-source.sh" "$SCRIPT_DIR/runner-apply.sh")"
+check "heartbeat: tf name equals create-betterstack-source.sh NAME= and runner-apply.sh, declared once, born paused, paused ignored [$hb_v]" "[ \"\$hb_v\" = ok ]"
 hb_a="$(hb_arm_verdict "$HB_ARM")"
-check "heartbeat: soleur-factory-runner-stg is never on the per-merge arm list [$hb_a]" "[ \"\$hb_a\" = ok ]"
+check "heartbeat: soleur-factory-runner-stg is on no arm path but the by-name --arm-one dispatcher [$hb_a]" "[ \"\$hb_a\" = ok ]"
+# Both directions: each fixture breaks one property of a copy of the real file and must get its own reason back.
+HBF="$T/hb"; mkdir -p "$HBF/tf" "$HBF/arm"
+hb_tf_fx() { # <label> <want-verdict> <sed-expr>
+  rm -f "$HBF/tf"/*.tf; sed -E "$3" "$HB_TF" >"$HBF/tf/factory-runner-heartbeat.tf"
+  local v; v="$(hb_tf_verdict "$HBF/tf/factory-runner-heartbeat.tf" "$SCRIPT_DIR/create-betterstack-source.sh" "$SCRIPT_DIR/runner-apply.sh")"
+  check "heartbeat fixture: $1 -> $2 [$v]" "[ \"\$v\" = \"$2\" ]"
+}
+hb_tf_fx 'unmodified copy' ok 's/^$//'
+hb_tf_fx 'paused = false' not-born-paused 's/^([[:space:]]*paused[[:space:]]*=[[:space:]]*)true/\1false/'
+hb_tf_fx 'paused = true only in a comment' not-born-paused 's/^([[:space:]]*)paused([[:space:]]*=[[:space:]]*true)/\1# paused\2/'
+hb_tf_fx 'ignore_changes dropped' paused-not-ignored 's/ignore_changes[[:space:]]*=[[:space:]]*\[paused\]/ignore_changes = []/'
+hb_tf_fx 'renamed' name-soleur-factory-runner-staging-differs-from-script-soleur-factory-runner-stg 's/"soleur-factory-runner-stg"/"soleur-factory-runner-staging"/'
+sed -E 's/"factory_runner_stg"/"factory_runner_stg_dup"/' "$HB_TF" >"$HBF/tf/dup.tf"
+cp "$HB_TF" "$HBF/tf/factory-runner-heartbeat.tf"
+v="$(hb_tf_verdict "$HBF/tf/factory-runner-heartbeat.tf" "$SCRIPT_DIR/create-betterstack-source.sh" "$SCRIPT_DIR/runner-apply.sh")"
+check "heartbeat fixture: a second file declares the same name -> name-declared-more-than-once-in-the-root [$v]" "[ \"\$v\" = name-declared-more-than-once-in-the-root ]"
+hb_arm_fx() { # <label> <want-verdict> <line inserted before the first per-merge arm_one line>
+  HB_L="$3" awk 'BEGIN { l = ENVIRON["HB_L"] } !d && /^arm_one[[:space:]]/ { print l; d = 1 } { print }' "$HB_ARM" >"$HBF/arm/arm-heartbeats.sh"
+  local v; v="$(hb_arm_verdict "$HBF/arm/arm-heartbeats.sh")"
+  check "heartbeat fixture: arm script $1 -> $2 [$v]" "[ \"\$v\" = \"$2\" ]"
+}
+hb_arm_fx 'unmodified copy' ok ''
+hb_arm_fx 'lists the stg heartbeat' factory-runner-stg-on-the-arm-list "arm_one 'betteruptime_heartbeat.factory_runner_stg' 'factory-runner-stg' 200 || rc=1"
+# shellcheck disable=SC2016 # the row label names ${#x} literally
+hb_arm_fx 'lists it after a bash glob and ${#x}' factory-runner-stg-on-the-arm-list "ls \"\$TMPDIR\"/*.lock \${#ARR[@]} >/dev/null 2>&1 || :
+arm_one 'betteruptime_heartbeat.factory_runner_stg' 'factory-runner-stg' 200 || rc=1"
+hb_arm_fx 'builds an address from a variable' per-merge-address-not-a-literal "arm_one 'betteruptime_heartbeat.\${_fr}_stg' 'x' 200 || rc=1"
+hb_arm_fx 'adds an indented arm_one call' not-exactly-one-other-arm_one-call "if true; then arm_one 'betteruptime_heartbeat.x' 'x' 200 || rc=1; fi"
 
 # Case-count floor (TD-10): the measured count; an early return or a skipped block that drops rows goes red here.
-# Raise with every added row (slack is attack budget). 262 -> 264: the two F23 heartbeat rows above (#14504).
-RS_MIN_CASES=264
+# Raise with every added row (slack is attack budget). 262 -> 275: the two F23 heartbeat rows and their 11 fixture rows (#14504).
+RS_MIN_CASES=275
 if [ $((pass + fail)) -lt "$RS_MIN_CASES" ]; then
   printf 'GUARD FAIL: runner-scripts.test.sh ran %d cases, expected >= %d\n' "$((pass + fail))" "$RS_MIN_CASES" >&2
   exit 1
