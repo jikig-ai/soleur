@@ -370,6 +370,7 @@ build_sandbox() {
   cp "$TARGET" "$out" || return 1
   cp "$REPO_ROOT/scripts/lib/test-relevance-paths.sh" "$SB/lib/" || return 1
   cp "$REPO_ROOT/scripts/lib/repo-write-boundary.sh" "$SB/lib/" || return 1
+  cp "$REPO_ROOT/scripts/lib/infra-triggers.sh" "$SB/lib/" || return 1
   if [[ -f "$LIB" ]]; then
     cp "$LIB" "$SB/lib/test-weight-drift.sh" || return 1
   fi

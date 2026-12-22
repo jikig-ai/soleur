@@ -578,6 +578,7 @@ scripts/lib/git-data-rotate-stamp.test.sh	678	measured
 scripts/lib/git-data-store-dirty-scan.test.sh	9430	measured
 scripts/lib/git-data-wipe-runs.test.sh	1247	measured
 scripts/lib/incidents-roots.test.sh	166	measured
+scripts/lib/infra-triggers.test.sh	1740	floor
 scripts/lib/inngest-probe-row.test.sh	10034	measured
 scripts/lib/jump-holder.test.sh	252	measured
 scripts/lib/legal-base-ref.test.sh	258	measured

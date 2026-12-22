@@ -46,7 +46,7 @@ The line states what did not happen. It never says the tests passed, and it is n
 
 ## Where CI is not the gate
 
-The `apps/web-platform/infra/` tree has no required CI check (#6480), so a diff touching it (or `.github/workflows/apply-web-platform-infra.yml`, `tests/scripts/lib/apply-refusals.sh` or `.github/actions/infra-credentials/action.yml`, the other three infra triggers; an empty or unresolvable diff; or any git failure resolving it) never gets 42: after the budget the script answers 12 and the local run is queued inside the lock. The same holds for an explicit `--full`, and for a log carrying `AFFECTED_FALLBACK reason=force-all` (the operator's whole-battery lever).
+The `apps/web-platform/infra/` tree has no required CI check (#6480), so a diff touching any entry of the local infra trigger list, `scripts/lib/infra-triggers.sh` (the list `scripts/test-all.sh` reads too), never gets 42: after the budget the script answers 12 and the local run is queued inside the lock. So does an empty or unresolvable diff, any git failure resolving it, and a trigger list that cannot be read (missing, empty, failing to source, or an entry outside `^[A-Za-z0-9._/-]+$`; the verdict reason is `trigger-set-unreadable`). On a branch cut before `scripts/lib/infra-triggers.sh` existed (the plugin is newer than the branch) the exit-12 action is unchanged, and the queued `--full` run covers it; never copy the lib into that branch. The same holds for an explicit `--full`, and for a log carrying `AFFECTED_FALLBACK reason=force-all` (the operator's whole-battery lever).
 
 ## Known limits
 

@@ -279,6 +279,9 @@ scripts/guard-vacuity-floor	knowledge-base/project/specs/archive
 scripts/inngest-flip-canary-retired-12878	knowledge-base/engineering/operations/runbooks/infra-credential-tiers-8209.md
 scripts/inngest-probe-heartbeat-feeder	knowledge-base/engineering/operations/runbooks/betterstack-log-query.md
 scripts/lib/incidents-roots.test.sh	knowledge-base/project
+scripts/lib/infra-triggers.test.sh	knowledge-base
+scripts/lib/infra-triggers.test.sh	knowledge-base/engineering/architecture/diagrams
+scripts/lib/infra-triggers.test.sh	knowledge-base/project
 scripts/lib/inngest-probe-row.test.sh	knowledge-base
 scripts/lib/inngest-probe-row.test.sh	knowledge-base/engineering/operations/runbooks/betterstack-log-query.md
 scripts/lib/inngest-probe-row.test.sh	knowledge-base/engineering/operations/runbooks/inngest-server.md

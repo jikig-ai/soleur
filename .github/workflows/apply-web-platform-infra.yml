@@ -612,6 +612,7 @@ jobs:
               -target=doppler_secret.git_data_heartbeat_url_prd \
               -target=betteruptime_heartbeat.git_data_host_prd \
               -target=doppler_secret.git_data_host_heartbeat_url_prd \
+              -target=betteruptime_heartbeat.factory_runner_stg \
               -target=hcloud_primary_ip.git_data_v4 \
               -target=betteruptime_heartbeat.bastion \
               -target=doppler_secret.zot_heartbeat_url_prd \

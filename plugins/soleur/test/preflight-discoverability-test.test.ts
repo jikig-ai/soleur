@@ -3306,7 +3306,14 @@ describe("#7393 G — credentials_required corpus baseline", () => {
   // SENTRY_ISSUE_RO_TOKEN, Better Stack query creds) to attribute live tunnel connectors to their
   // committed holders. NO SUBSTITUTE: no unauthenticated source lists a tunnel's connections or the
   // bastion's private identity events. Genuine.
-  const BASELINE_DECLARED_PROBES = 124;
+  // 124 -> 125 on 2026-12-22 (#14504 part 1; measured by this test before the bump: Expected 124, Received 125,
+  // origin/main still at 124): the new entry is `2026-12-22-feat-factory-runner-stg-heartbeat-plan.md`. PLACEMENT: a
+  // correctly-indented child of its `discoverability_test:` sub-block, value on one line. TRUTH: the probe
+  // (`bash apps/web-platform/infra/arm-heartbeats.sh --status soleur-factory-runner-stg`) reads the heartbeat's
+  // existence and paused state from the Better Stack Uptime API with BETTERSTACK_API_TOKEN_READONLY from Doppler
+  // soleur/prd_terraform. NO SUBSTITUTE: a heartbeat's state lives only in Better Stack's API, which has no
+  // unauthenticated read surface. Genuine.
+  const BASELINE_DECLARED_PROBES = 125;
 
   test("G1 the number of plans declaring credentials_required equals the baseline", () => {
     const plansDir = join(import.meta.dir, "..", "..", "..", "knowledge-base", "project", "plans");
