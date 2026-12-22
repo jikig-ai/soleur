@@ -507,13 +507,12 @@ export const MANIFEST: ManifestEntry[] = [
     name: "factory_runner_stg",
     // #14504 / ADR-352 F23: beat from factory-runner-heartbeat.timer on the factory-runner host
     // (apps/factory-runner/host, root apps/factory-orchestrator/infra). Born paused; armed only by
-    // `arm-heartbeats.sh --arm-one` after A3. `none` until the A3 flip PR makes it a fed row with
-    // evidence chosen against the measured host (first candidate: the factory-runner-start.service
-    // ExecStart line).
+    // `arm-heartbeats.sh --arm-one` after A3. `none` until the A3 flip PR (tracked on #14504) makes it
+    // a fed row.
     arming: "external-probe",
     paused: true,
     feeder: { kind: "none", url_secret: null, tracking_issue: 14504 },
     exempt_reason:
-      "on-host probe feeder (factory-runner-heartbeat.timer, apps/factory-runner/host) on the dedicated factory-runner host, which belongs to a different Terraform root (apps/factory-orchestrator/infra). The host's only delivery and reprovision path is the attended runner-apply.sh (stages host and host-replace, committed expected sets), which pauses this heartbeat before any host remove or replace and prints the re-arm form. The host is not an apply-web-platform-infra.yml apply_target, so ADR-103's replace_target cannot express it; runner-scripts.test.sh guards that route. In substance a dedicated host boot in another root, classified external-probe because the manifest models only this root's replace routes.",
+      "on-host probe feeder (factory-runner-heartbeat.timer, apps/factory-runner/host) on the dedicated factory-runner host, which belongs to a different Terraform root (apps/factory-orchestrator/infra). The host's only delivery and reprovision path is the attended runner-apply.sh (stages host and host-replace, committed expected sets), which pauses this heartbeat before any apply that removes, replaces or powers off the host. The host is not an apply-web-platform-infra.yml apply_target, so ADR-103's replace_target cannot express it; runner-scripts.test.sh guards that route. In substance a dedicated host boot in another root, classified external-probe because the manifest models only this root's replace routes.",
   },
 ];

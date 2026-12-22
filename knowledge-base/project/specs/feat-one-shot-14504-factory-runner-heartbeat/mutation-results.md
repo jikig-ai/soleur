@@ -42,3 +42,17 @@ that drive both helpers in both directions inside the suite: five `.tf` fixtures
 paused only in a comment, `ignore_changes` dropped, renamed), a second file reusing the name, and five arm-script
 fixtures (unmodified, listed, listed after a glob and `${#x}`, variable address, extra indented call). Measured:
 `runner-scripts.test.sh` 275 passed, 0 failed; `RS_MIN_CASES` 264 -> 275.
+
+## Addendum — 2026-12-22 (fix round 1 on cbaffe9)
+
+The fix round found the rewritten arm guard still a spelling scan (structural S-B1..S-B6, test-design FR1-1/FR1-2,
+security FR1-SEC-B, pattern PAT-5): a brace group, `eval`, a built or split-quoted address, a fourth positional id or
+a direct `hb_patch_paused` armed the heartbeat with the guard green. The guard now RUNS `arm-heartbeats.sh --arm`
+under a fake `curl` with this heartbeat as the only resource in state and fails on any request (its id, or any request
+at all). The NAME check counts every non-read mention of `NAME` in the script and the libs it sources, and the
+runner-apply.sh token check matches any case, separator or ending. Every `hb_tf_verdict` reason now has a row.
+Measured: `runner-scripts.test.sh` 281 passed, 0 failed; `RS_MIN_CASES` 275 -> 281. Three mutations of the new
+helpers each went red (the id check off: 3 FAIL; the any-request check off: 2 FAIL; the `/` filter replaced: 1 FAIL).
+
+Residual, by design: an arm path outside the per-merge `--arm` run (another script, a workflow step) is not run by
+this guard; the workflow invokes only `--arm` and `--sweep`, and `--sweep` acts only on ids already on the books.

@@ -8,11 +8,11 @@
 # Born paused and NOT on the per-merge arm list (arm-heartbeats.sh): it is armed only by
 # `arm-heartbeats.sh --arm-one soleur-factory-runner-stg --id <id>` after the A3 verification
 # (runbook adr-344-factory-runner-tunnel-cutover.md section 3.4). runner-apply.sh pauses it before any
-# host remove or replace and prints the re-arm form. runner-scripts.test.sh pins `name` to
-# create-betterstack-source.sh NAME= and runner-apply.sh, and keeps it off every arm path but --arm-one.
+# apply that removes, replaces or powers off the host. Guarded by the F23 block of
+# apps/factory-orchestrator/infra/scripts/runner-scripts.test.sh.
 #
-# Removal: runbook adr-344-factory-runner-tunnel-cutover.md section 7.3, step 5.4 (an isolated PR that keeps the
-# -target line until the destroy has applied).
+# Removal: runbook adr-344-factory-runner-tunnel-cutover.md section 7.3, the "Decommission" step (an isolated PR,
+# last, that keeps the -target line until the destroy has applied).
 resource "betteruptime_heartbeat" "factory_runner_stg" {
   name      = "soleur-factory-runner-stg"
   period    = 60
