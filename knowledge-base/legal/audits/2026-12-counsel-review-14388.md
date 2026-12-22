@@ -7,7 +7,7 @@ pr: 14560
 status: "SIGNED-OFF (CLO-agent-attested, Soleur-as-tenant-zero v1)"
 signed_off_at: 2026-12-22
 signed_off_by: "CLO agent function run via subagent (attestation authority for the Soleur-as-tenant-zero v1 posture; the operator retains an optional veto)"
-disposition: "DISCHARGED for the merge of PR #14560, with three in-PR conditions (C1 to C3), all applied. Internal sign-off, not external legal advice. No user-facing legal document changes (zero diff under docs/legal/, plugins/soleur/docs/pages/legal/ and apps/web-platform/lib/legal/)."
+disposition: "DISCHARGED for the merge of PR #14560, with three in-PR conditions (C1 to C3) and four later corrections (T1 to T4, see \"Third look\"), all applied. Internal sign-off, not external legal advice. No user-facing legal document changes (zero diff under docs/legal/, plugins/soleur/docs/pages/legal/ and apps/web-platform/lib/legal/)."
 owner_acceptance: "NOT needed before merge. Needed by 2027-03-13. The residual is recorded as open, not accepted."
 in_pr_conditions:
   - "C1 (applied) — scripts/encryption-posture-ledger.json, row hcloud_volume.inngest_redis_luks: the marker superseding 'unreadable without the Doppler-held LUKS passphrase' sat in does_not_defend while the sentence stood unmarked in defends_against. Moved into defends_against, beside the sentence it corrects."
@@ -26,6 +26,8 @@ Pre-merge review by the CLO agent of commit `47fb057122` on PR #14560. The revie
 
 ## Rulings
 
+These are the rulings on commit `47fb057122`. Later changes are ruled on under "Third look".
+
 | Artifact | Ruling |
 |---|---|
 | Ledger row `inngest.baked_credentials_on_host` | Accurate where checked; no change. |
@@ -38,17 +40,23 @@ Pre-merge review by the CLO agent of commit `47fb057122` on PR #14560. The revie
 
 **Limit on what may be said:** nobody may tell a customer that this store's encryption resists seizure of the host.
 
+## Third look
+
+After the code review, the CLO agent reviewed the further changes to these records as committed in 8e95ff11e3: the PA-13 (g)(13) marker, the `compliance-posture.md` marker, this file and the two ledger rows. It ruled them accurate and acceptable with four corrections, all applied: PA-16 and PA-17 are named (T1); the marker states the reach to the Redis password and, from the disk alone, to the Postgres store (T2); the breach screening cites the earlier records that bear on access, not one (T3); and the sentence for the owner covers that wider reach (T4). The `compliance-posture.md` marker now points to the ledger for the review date. The acceptance ruling and the breach-screening result did not change. The ADR-282 addendum and the runbook edits were read for consistency only; they are engineering text.
+
+**Confirmation:** the CLO agent confirms these records as committed in 8e95ff11e3 with the edits above applied verbatim. Any other wording needs a new review.
+
 ## Owner acceptance
 
 Not needed before this merge. The PR creates no risk and extends no acceptance: it records an existing state as open, and holding it back would leave the register less accurate. The owner's 2026-12-06 acceptance covers the git-data host only. "accepted 2026-10-15, #10018" in the PA-13 (g)(13) heading is the status of ADR-282, not an acceptance of this leg.
 
 It is needed by 2027-03-13. The recommended moment is the dispatch of the #14370 host replace, which boots another host with the key on its disk. Sentence to put to the owner then:
 
-> "The Inngest server's unencrypted disk holds the key to the encrypted volume that stores in-flight jobs, including user prompts and agent output. Anyone with copies of both can read that data. I accept this until the design changes."
+> "The Inngest server's unencrypted disk holds the key to the encrypted volume that stores in-flight jobs, including user prompts and agent output. Anyone with copies of both can read that data. Until its access tokens are revoked, a copy of the disk alone also opens the separate database of past job records, and any program running on that server can get the same keys. I accept this until the design changes."
 
 ## Breach screening
 
-Not a determination. No access to the disk, the key or the volume is known or suspected. That rests on there being no record or signal of one, not on a log review. The one earlier record about access to this host is the 2026-09-25 firewall determination (#8754), which found no successful login where the SSH logs could be read and was inconclusive for 2026-07-09 to 2026-07-31, before the code that puts the passphrase on this disk landed (2026-09-04). The unencrypted disk is a gap in a technical measure, not a personal data breach under Art. 4(12), so Art. 33 and Art. 34 are not triggered.
+Not a determination. No access to the disk, the key or the volume is known or suspected. That rests on there being no record or signal of one, not on a log review. Three earlier records bear on this, and none establishes access to this disk, the key or the volume. (i) The 2026-09-25 firewall determination (#8754, with its 2026-09-27 addendum) found no successful SSH login on this host in the logs read for 2026-08-12 to 2026-09-27, when the firewall was restored; later SSH logs were not read for this review. It is inconclusive for 2026-07-09 to 2026-07-31 and provisional on the July 2026 key exposure (#8867); both periods end before the code that puts the passphrase on this disk landed (2026-09-04). (ii) The breach register's 2026-09-23 row (#8209) records that credentials able to read every Doppler project, or to control any host, were reachable from this repository's CI. It is a provisional, reachability-only assessment, and its evidence limbs are inconclusive. (iii) In the 2026-11-07 record on the LUKS key material, the owner states no awareness of external access to it. This list is not presented as complete. The unencrypted disk is a gap in a technical measure, not a personal data breach under Art. 4(12), so Art. 33 and Art. 34 are not triggered.
 
 ## Checked against source
 
