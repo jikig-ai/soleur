@@ -43,4 +43,4 @@ Issue: Ref `#14081` (NEVER auto-close `#14081`)
   - `bash scripts/followthroughs/git-data-replication-signal.test.sh`
   - `bash apps/web-platform/infra/git-data-cutover-access.test.sh`
   - `bun test plugins/soleur/test/preflight-discoverability-test.test.ts`
-- [ ] **T5.4:** Route PR through full `single-user incident` review panel including mandatory **CLO M6 diff re-review**, CPO sign-off, `user-impact-reviewer`, `typescript-reviewer`, and `observability-coverage-reviewer`.
+- [x] **T5.4:** Route PR through full `single-user incident` review panel including mandatory **CLO M6 diff re-review**, CPO sign-off, `user-impact-reviewer`, `typescript-reviewer`, and `observability-coverage-reviewer`.
