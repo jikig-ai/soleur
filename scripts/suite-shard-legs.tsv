@@ -2,7 +2,7 @@
 # n=12
 # generated-from-run=incremental
 # generated-from-runs=incremental
-# default-weight-ms=1740
+# default-weight-ms=1734
 # generated-at=2026-12-14T09:50:41Z
 # generator=regenerate-shard-manifest.py v3
 # regen: python3 scripts/regenerate-shard-manifest.py --incremental --write   # suite added/removed; --runs 5 --write rebalances
@@ -483,6 +483,8 @@ scripts/content-publisher-residue	9
 scripts/cosign-verify-live-8037	11
 scripts/cpx22-invoice-reconcile-7431	2
 scripts/cron-artifact-age	12
+scripts/customer-dpa-register-guard-live	8
+scripts/customer-dpa-register-guard-unit	8
 scripts/cwv-field-rum-9178	5
 scripts/dashboard-cold-tiers-8978	6
 scripts/decompose-check-latency-14041	1

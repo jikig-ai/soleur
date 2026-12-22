@@ -1000,11 +1000,27 @@ describe("Guard 2 — the clock never imports the Inngest tree", () => {
       const f = join(dir, "probe.ts");
       writeFileSync(
         f,
-        `const p = "@/server/inngest/client"; void import(p);\nimport "@/server/does-not-exist";\n`,
+        `const p = "@/server/inngest/client"; void import(p);\nimport "@/server/does-not-exist";\nimport "@/server/does-not-exist.json";\n`,
       );
       const { problems } = walk(f);
       expect(problems.some((x) => x.includes("non-literal"))).toBe(true);
       expect(problems.some((x) => x.includes("unresolved local specifier @/server/does-not-exist"))).toBe(true);
+      expect(problems.some((x) => x.includes("unresolved local specifier @/server/does-not-exist.json"))).toBe(true);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("positive control: explicit .json static imports resolve as leaf data modules", () => {
+    const dir = mkdtempSync(join(tmpdir(), "wd-walk-"));
+    try {
+      const dataFile = join(dir, "data.json");
+      const f = join(dir, "probe.ts");
+      writeFileSync(dataFile, `["ok"]\n`);
+      writeFileSync(f, `import data from "./data.json";\nexport const x = data;\n`);
+      const { reach, problems } = walk(f);
+      expect(problems).toEqual([]);
+      expect(reach.has(dataFile)).toBe(true);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
