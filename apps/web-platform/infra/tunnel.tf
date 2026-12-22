@@ -38,7 +38,7 @@ resource "cloudflare_zero_trust_tunnel_cloudflared" "web" {
 # edit of it. scripts/lib/jump-holder.sh reads the same line for the bridge, DR-1 and C2: keep exactly one top-level
 # `  jump_holder = "<bastion|web-N>"` line in a locals block of this file (the `terraform fmt` shape).
 locals {
-  jump_holder            = "bastion"
+  jump_holder            = "web-1"
   jump_role_private_ips  = merge({ for k, h in var.web_hosts : k => h.private_ip }, { bastion = local.bastion_private_ip })
   jump_holder_private_ip = local.jump_role_private_ips[local.jump_holder]
 }
