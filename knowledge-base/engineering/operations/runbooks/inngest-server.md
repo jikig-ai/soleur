@@ -194,11 +194,12 @@ preventing a SECOND prod scheduler, not malfunctioning. Measured: two replaces, 
 live scheduler, and the cause stayed invisible until the host journal was read. The step exists so
 that the recovery is known BEFORE the outage rather than after.
 
-**What it reads, and with which credential.** The read uses the read-only repo secret
-`DOPPLER_TOKEN_INNGEST_FLIP_READ` (Doppler service token `inngest-ci-flip-read`, `access = "read"`,
-project `soleur-inngest`, config `prd`; Terraform: `doppler_service_token.inngest_flip_read` and
-`github_actions_secret.doppler_token_inngest_flip_read` in `apps/web-platform/infra/inngest-flip-read-token.tf`,
-minted by the standard per-merge `apply-web-platform-infra` run). Before #9927 item 8 the same read
+**What it reads, and with which credential.** The read uses the read-only Doppler service token
+`inngest-ci-flip-read` (`access = "read"`, project `soleur-inngest`, config `prd`; Terraform:
+`doppler_service_token.inngest_flip_read` in `apps/web-platform/infra/inngest-flip-read-token.tf`).
+The job gets it as `DOPPLER_TOKEN_INNGEST_FLIP_READ` from its step `Load infra credentials (tiered)`,
+which reads the Tier-B key of that name in `soleur-infra-privileged/prd` (#12158 PR 2). It is no
+longer a repo secret. Before #9927 item 8 the same read
 used the read/write arm token and silently skipped when that secret was empty. A read token still
 reaches the WHOLE config (`INNGEST_REDIS_LUKS_KEY`, `INNGEST_TLS_KEY`, `INNGEST_SIGNING_KEY` and
 `INNGEST_EVENT_KEY` live there), so the token bounds writes, not reads.
@@ -206,7 +207,8 @@ reaches the WHOLE config (`INNGEST_REDIS_LUKS_KEY`, `INNGEST_TLS_KEY`, `INNGEST_
 **What "fails closed" covers.** The step fails the job (exit 1, `continue-on-error` removed) when
 the instrument cannot be trusted, and only then:
 
-- `DOPPLER_TOKEN_INNGEST_FLIP_READ` is empty (the secret is not published yet, or a bad rotation);
+- `DOPPLER_TOKEN_INNGEST_FLIP_READ` is empty (the loader step delivered nothing; normally that step has already
+  stopped the job with `inngest_flip_read_token_absent`);
 - the names list (`doppler secrets --only-names --json -p soleur-inngest -c prd`) cannot be
   trusted: `doppler` or `jq` missing, a non-zero exit, empty or non-JSON output, or an empty object;
 - `INNGEST_CUTOVER_FLIP` is present in the names list but the `get` of it fails.
@@ -249,31 +251,30 @@ until a cutover sets it.
 a trustworthy read: a recovery `inngest-host-replace` (for example after a host loss) cannot proceed
 while the instrument is blind. This is document-only; there is no bypass input. Two exact repairs:
 
-**Repair line: `DOPPLER_TOKEN_INNGEST_FLIP_READ` dead or missing.** A dispatch of
-`apply_target=inngest-host-replace` that fails at this step naming the missing secret means the
-per-merge apply has not (yet) minted it, or a rotation went wrong.
+**Repair line: `DOPPLER_TOKEN_INNGEST_FLIP_READ` dead or missing.** Read the verdict in the job's step
+`Load infra credentials (tiered)` first. `inngest_flip_read_token=delivered` followed by a "names list
+exit" at the preflight means the token is dead (repair 2). `inngest_flip_read_token_absent` means the
+copy is missing (repair 1). Re-running the apply repairs neither: the value comes from Tier B. Each
+write or dispatch below needs its own owner go that names the command.
 
-1. Secret MISSING (the merge window between the merge and its push-triggered apply, or a partial
-   apply where the token was created and the repo secret was not): either re-run the failed
-   `apply-web-platform-infra` push run on `main` (the apply is idempotent on retry), or dispatch
-   `apply-web-platform-infra.yml` with its default target (`apply_target=manual-rerun`, plus the
-   required `reason` input, for example `gh workflow run apply-web-platform-infra.yml -f reason='mint
-   DOPPLER_TOKEN_INNGEST_FLIP_READ'`). Then re-dispatch the replace. When `main` has moved since the
-   failed run, dispatch from current `main`; never re-run an old-sha run, which would apply stale
-   state. **Never `-replace` the token on a partial apply**: that orphans a live key.
-2. Token DEAD (revoked, wrong config; the secret exists but the read fails): the owner
-   runs the operator-local rotation from the header of `inngest-flip-read-token.tf`:
-   `terraform apply -replace=doppler_service_token.inngest_flip_read` with `-target` on BOTH
-   `doppler_service_token.inngest_flip_read` and `github_actions_secret.doppler_token_inngest_flip_read`
-   (`-target` selects dependencies, never dependents, so both must be named for the new key to reach
-   the repo secret in the same apply). The orphaned old key is revoked by slug with
-   `doppler configs tokens revoke --project soleur-inngest --config prd --slug <slug>`. There is no
-   CI rotation path for this token (the family-wide gap is tracked at #7263).
-3. Verify with metadata only: `gh secret list --repo jikig-ai/soleur | grep DOPPLER_TOKEN_INNGEST_FLIP_READ`
-   and `doppler configs tokens -p soleur-inngest -c prd --json | jq -r '.[]|"\(.name)\t\(.access)"'`
-   showing `inngest-ci-flip-read` with access `read`. No key material is ever read. **These two checks
-   prove existence, not that the token works**: a revoked token still lists. The proof of a working
-   token is the preflight itself reading the names list on the next replace dispatch.
+1. Copy MISSING or stale: re-run the relay
+   `apps/web-platform/infra/scripts/relay-inngest-flip-read-token.sh`, stage `relay-tierb-secret`
+   (plan, then the apply command it prints), then stage `verify`, which must print `tierb_copy=equal`.
+2. Token DEAD (revoked, or the wrong config): the owner runs the operator-local rotation from the
+   header of `inngest-flip-read-token.tf`: `terraform apply -replace=doppler_service_token.inngest_flip_read
+   -target=doppler_service_token.inngest_flip_read`. One `-target` is enough, because nothing in Terraform
+   carries the key any further. **Never `-replace` the token on a partial apply**: that orphans a live
+   key. The orphaned old key is revoked by slug with
+   `doppler configs tokens revoke --project soleur-inngest --config prd --slug <slug>`. Then do repair 1.
+   There is no CI rotation path for this token (the family-wide gap is tracked at #7263).
+3. Check with the plan-only rehearsal, which applies nothing: `gh workflow run apply-web-platform-infra.yml
+   -f apply_target=inngest-host-replace -f confirm=REPLACE-INNGEST-HOST -f plan_only=true -f reason="rehearsal"`.
+   It passes when the loader notice says `inngest_flip_read_token=delivered` and the inherited-done step
+   is green. A listing of the token (`doppler configs tokens`) or a relay `equal` proves existence or a
+   match, **not that the token works**: a revoked token still lists.
+
+The full order, with the evidence each step needs, is the outage repair order in
+`infra-credential-tiers-8209.md`, §Inngest flip-read token: withheld by default (#12158).
 <!-- lint-infra-ignore end -->
 
 *Dated note, 2026-12-17 (#12158, #9927 step D2-3 PR 1):* the token is becoming seed-capable in Tier B. After PR 1
@@ -286,6 +287,11 @@ standalone rotation of this token before #14331: a `-replace` writes the new key
 state, so it burns nothing (ADR-241 amendment 2026-12-17). Repair 2 stays the recovery for a **dead** token only.
 Operating detail, verdicts and the seed order: `infra-credential-tiers-8209.md`, §Inngest flip-read token:
 withheld by default (#12158).
+
+*Dated note, 2026-12-22 (#12158, #9927 step D2-3 PR 2), supersedes the note of 2026-12-17 above:* the owner seeded
+the Tier-B copy on 2026-12-22, and PR 2 moved the preflight to it and retired the repo secret. The secret is gone once
+PR 2's merge apply has logged the destroy. A stale or missing Tier-B copy now blocks the host replace, so the repairs
+above run through the relay. Still true from the older note: there is no standalone rotation before #14331.
 
 **Measured 2026-09-17:** two replaces and 76 minutes with no live scheduler, because the cause
 was invisible until the host journal was read — see
