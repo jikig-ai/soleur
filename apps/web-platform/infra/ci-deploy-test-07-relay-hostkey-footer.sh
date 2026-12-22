@@ -972,10 +972,12 @@ echo "=== Results: $PASS/$TOTAL passed, $FAIL failed ==="
 # soleur-host-bootstrap.sh). T-9795-1 now pins the whole argv and T-14081-h became the multi-file dial-site census, both
 # in place (+0). 870 is computed from the added row, not yet measured (the full run timed out under host load; the fan-out
 # slice of test-06 ran 13/13 in isolation).
+# #9250 (shim evidence): 870 -> 873 (+3), SBS-2e precondition, SBS-2e and SBS-2f (a shim_bypassed verdict pages and does not block),
+# measured 873/873.
 # A root run skips exactly the T-14081-d mode-000 row (CI_DEPLOY_ROOT_SKIPS, set in test-06), so the floor drops by
 # the rows it SKIPPED, never more.
 (( ${CI_DEPLOY_ROOT_SKIPS:-0} <= 1 )) || { printf 'FAIL: CI_DEPLOY_ROOT_SKIPS=%s exceeds the one root-skippable row\n' "$CI_DEPLOY_ROOT_SKIPS"; exit 1; }
-CI_DEPLOY_ASSERT_FLOOR=$((870 - ${CI_DEPLOY_ROOT_SKIPS:-0}))
+CI_DEPLOY_ASSERT_FLOOR=$((873 - ${CI_DEPLOY_ROOT_SKIPS:-0}))
 if [[ "$TOTAL" -lt "$CI_DEPLOY_ASSERT_FLOOR" || $((PASS + FAIL)) -ne "$TOTAL" ]]; then
   printf 'FAIL: assertion-count floor: TOTAL=%s (PASS+FAIL=%s), expected TOTAL >= %s and PASS+FAIL == TOTAL — the suite narrowed or a row miscounted.\n' \
     "$TOTAL" "$((PASS + FAIL))" "$CI_DEPLOY_ASSERT_FLOOR"
