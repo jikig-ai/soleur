@@ -390,7 +390,16 @@ describe("exportFactoryTenantManifest & buildFactoryOrchestratorDsarArtifact", (
     );
     expect(workerIndex).toContain(`export const PRIVACY_HMAC_DOMAIN = "${PRIVACY_HMAC_DOMAIN}"`);
     expect(workerIndex).toContain(`direction: "${PRIVACY_HMAC_DIRECTION}"`);
-    expect(workerContracts).toContain(`export const SEGMENT_ID_RE = ${SEGMENT_ID_RE.toString()};`);
+    // ADR-352 D4: the Worker's SEGMENT_ID_RE is defined once in the shared runner contract and
+    // imported (then re-exported) by contracts.ts, so the literal is pinned where it lives and the
+    // import is pinned at the consumer.
+    const runnerWire = readFileSync(
+      path.join(repoRoot, "apps/factory-orchestrator/contract/runner-wire.ts"),
+      "utf8",
+    );
+    expect(runnerWire).toContain(`export const SEGMENT_ID_RE = ${SEGMENT_ID_RE.toString()};`);
+    expect(workerContracts).toMatch(/import \{[^}]*\bSEGMENT_ID_RE,[^}]*\} from "\.\.\/\.\.\/contract\/runner-wire\.ts";/);
+    expect(workerContracts).not.toMatch(/(?:const|let|var)\s+SEGMENT_ID_RE\s*=/);
     const extractQuotedLiterals = (src: string, anchor: string): string[] => {
       const idx = src.indexOf(anchor);
       expect(idx).toBeGreaterThan(-1);

@@ -7643,7 +7643,8 @@ describe("#8754 PR-B standing tail converges on the per-merge saved plan", () =>
     const vars = tf("variables.tf");
     const req = requiredList(sh);
     expect(req, "REQUIRED must parse (non-vacuity)").toContain("NEXT_PUBLIC_APP_URL");
-    expect(req.length).toBeGreaterThanOrEqual(8);
+    // Seven after NEXT_PUBLIC_GITHUB_APP_SLUG left the build; additions remain allowed.
+    expect(req.length).toBeGreaterThanOrEqual(7);
     expect(defaultsTrue(vars), "the flag default must parse as true today (non-vacuity of the iff)").toBe(true);
     expect(req).toContain("PROXY_HELLO_HMAC_KEY");
     expect(flagCoupled(sh, vars)).toBe(true);
@@ -12022,7 +12023,7 @@ describe("#10136 inngest link TLS: key material, merge targets, flag actuator", 
 // (rows, copies, hcl texts) so the mutation rows can feed synthetic inputs through the same code the real rows use.
 const KEY_ROTATE_WORKFLOW = resolve(REPO_ROOT, ".github/workflows/key-rotate.yml");
 const KEY_ROTATE_SCRIPT = resolve(REPO_ROOT, "scripts/key-rotate.sh");
-const KR_OUT_OF_SCOPE_RANDOM_IDS = ["tunnel_secret", "inngest_signing_key_prd", "inngest_event_key_prd", "customer_github_webhook_secret"]; // tunnel: ADR-307 amendment; _prd pair: RETIRED state-only (#11293); customer_github_webhook_secret: ADR-350 PR 1 pre-provisioned (route activates + rotation enrolls in Wave 3B PR 2)
+const KR_OUT_OF_SCOPE_RANDOM_IDS = ["tunnel_secret", "inngest_signing_key_prd", "inngest_event_key_prd"]; // tunnel: ADR-307 amendment; _prd pair: RETIRED state-only (#11293)
 
 interface KrRow { phase: string; key: string; address: string; flag: string; actions: string }
 interface KrCopy { key: string; project: string; config: string; name: string; address: string }
@@ -12124,7 +12125,8 @@ describe("key-rotate route: the gate table versus the HCL (Guard 5, #11294)", ()
   test("the real table, copies and HCL are conformant (closure over every referencing block, flags follow ignore_changes, every random_id has a disposition)", () => {
     // 15 -> 16 (#11920): the egress_audit_ingest_token_previous satellite row — a phase-B
     // doppler_secret admitted into the table without a random_id referrer or a KK_COPIES member.
-    expect(real.rows.length).toBe(16);
+    // 16 -> 18 (Wave 3B PR 2): the customer webhook random_id and its doppler_secret enroll.
+    expect(real.rows.length).toBe(18);
     expect(keyRotateViolations(real.rows, real.copies, real.sibling, hclTexts())).toEqual([]);
   });
 

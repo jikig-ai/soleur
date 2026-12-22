@@ -103,7 +103,7 @@ afterEach(() => vi.clearAllMocks());
 describe("createWorkstreamIssue", () => {
   it("routes through the audited client with founderId=userId + workspace owner/repo (AC3/AC5)", async () => {
     await createWorkstreamIssue("user-1", { title: "Ship it" });
-    expect(createGitHubAppClient).toHaveBeenCalledWith(555, "user-1");
+    expect(createGitHubAppClient).toHaveBeenCalledWith("customer", 555, "user-1");
     const arg = octo.rest.issues.create.mock.calls[0][0];
     expect(arg.owner).toBe("acme");
     expect(arg.repo).toBe("widgets");
@@ -310,7 +310,7 @@ describe("updateWorkstreamIssueFields — assignees + milestone", () => {
 
   it("routes through the AUDITED client + workspace owner/repo (AC3/AC5)", async () => {
     await updateWorkstreamIssueFields("user-1", 42, { assignees: [] });
-    expect(createGitHubAppClient).toHaveBeenCalledWith(555, "user-1");
+    expect(createGitHubAppClient).toHaveBeenCalledWith("customer", 555, "user-1");
     const upd = octo.rest.issues.update.mock.calls[0][0];
     expect(upd.owner).toBe("acme");
     expect(upd.repo).toBe("widgets");

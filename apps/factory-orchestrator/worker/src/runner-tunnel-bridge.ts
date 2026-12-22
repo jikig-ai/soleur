@@ -13,6 +13,10 @@
  *   (`runner_credentials_not_configured` / `runner_credentials_reused`) when missing,
  *   padded, shorter than 32 UTF-8 bytes, or equal to any other Worker secret.
  *
+ * Every runner answer the ADR-352 wire table marks signed is verified over its raw bytes
+ * against this request (T5) before it is parsed; reconcile replies are bound per F2, and the
+ * purge client (`createRunnerPurgeClient`) counts only a verified signed 200 as acknowledgement.
+ *
  * `factory-runner.soleur.ai` (production runner) is refused with
  * `production_tunnel_forbidden` in every mode via `RUNNER_PRODUCTION_HOSTS`.
  * `resolveRunnerBridgeConfig()` is the single chokepoint choosing mode, URLs and
@@ -26,14 +30,34 @@ import {
   RAW_DOT_SEGMENT_RE,
   UTF8_ENCODER,
   isRecord,
+  readBoundedResponseBytes,
   readBoundedResponseText,
 } from "./contracts.ts";
 import type { CfRuntimeEnv } from "./cf-runtime.ts";
 import {
   createCanonicalHmacHeader,
-  type ExternalReconcilePort,
-  type ExternalReconcileResult,
-  type TunnelFetcher,
+  tenantIdHash as hashTenantId,
+  verifyCanonicalHmacResponse,
+} from "../../contract/canonical-hmac.ts";
+import {
+  PURGE_CLIENT_TIMEOUT_MS,
+  PURGE_EXECUTION_EPOCH,
+  RUNNER_RESPONSE_BODY_CAP_BYTES,
+  WIRE_HEADERS,
+  isSignedResponse,
+  isSha256Hex,
+  parsePurgeReply,
+  parseReconcileReply,
+  parseRunnerResponse,
+  purgeOpKey,
+  type RunnerResponse,
+  type RunnerRoute,
+} from "../../contract/runner-wire.ts";
+import type {
+  DispatchMode,
+  ExternalReconcilePort,
+  ExternalReconcileResult,
+  TunnelFetcher,
 } from "./workflow.ts";
 
 export const STAGING_SINK_HOST = ALLOWED_STAGING_HOST;
@@ -76,7 +100,6 @@ export const RUNNER_CREDENTIAL_REUSE_BINDINGS = [
   "FACTORY_SUPABASE_SERVICE_ROLE_KEY",
 ] as const;
 const DEFAULT_RECONCILE_TIMEOUT_MS = 10_000;
-const MAX_RECONCILE_RESPONSE_BYTES = 64 * 1024;
 
 /** Credentials for every Worker -> runner request (dispatch and reconcile). */
 export interface RunnerCredentials {
@@ -105,6 +128,7 @@ export type RunnerBridgeEnvLike = Pick<
   | "FACTORY_STAGING_DISPATCH_URL"
   | "FACTORY_RUNNER_TUNNEL_URL"
   | "FACTORY_RUNNER_RECONCILE_URL"
+  | "FACTORY_RUNNER_PURGE_URL"
   | RunnerCredentialBinding
   | (typeof RUNNER_CREDENTIAL_REUSE_BINDINGS)[number]
 >;
@@ -112,7 +136,7 @@ export type RunnerBridgeEnvLike = Pick<
 function assertRunnerEndpointAllowed(
   rawUrl: string | undefined,
   mode: RunnerBridgeConfig["mode"],
-  expectedPath: "/v1/dispatch" | "/v1/reconcile",
+  expectedPath: "/v1/dispatch" | "/v1/reconcile" | "/v1/purge",
 ): string {
   if (rawUrl === undefined || rawUrl.trim().length === 0) {
     throw new GuardRefusalError(
@@ -342,6 +366,249 @@ export function resolveRunnerBridgeConfig(env: RunnerBridgeEnvLike): RunnerBridg
   }
 }
 
+/**
+ * The resolved dispatch mode name for `/health` (`dispatchMode`) and the Worker env: the raw
+ * `FACTORY_DISPATCH_MODE` (empty means `staging_sink`), or `unresolved` for any other value.
+ * It reads no URL or credential, so `/health` never throws on a misconfigured runner binding.
+ */
+export function resolveDispatchModeName(
+  env: Pick<RunnerBridgeEnvLike, "FACTORY_DISPATCH_MODE">,
+): DispatchMode | "unresolved" {
+  const rawMode = env.FACTORY_DISPATCH_MODE?.trim();
+  if (rawMode === undefined || rawMode.length === 0 || rawMode === "staging_sink") return "staging_sink";
+  if (rawMode === "hetzner_tunnel") return "hetzner_tunnel";
+  return "unresolved";
+}
+
+/** The runner purge endpoint and credentials (ADR-352 D9, F6). */
+export interface RunnerPurgeConfig {
+  readonly purgeUrl: string;
+  readonly credentials: RunnerCredentials;
+}
+
+/**
+ * Resolves the runner purge config whatever the dispatch mode (F6): `null` when neither
+ * `FACTORY_RUNNER_TUNNEL_URL` nor `FACTORY_RUNNER_PURGE_URL` is bound (no runner exists, the
+ * erase handler schedules nothing). Otherwise the purge URL (`FACTORY_RUNNER_PURGE_URL`, or
+ * `/v1/purge` on the tunnel origin) passes the same host allowlist as dispatch, must share the
+ * dispatch origin when both are bound, and the runner credentials are resolved with the same
+ * presence and reuse rules. Throws `GuardRefusalError` on a misconfigured binding.
+ */
+export function resolveRunnerPurgeConfig(env: RunnerBridgeEnvLike): RunnerPurgeConfig | null {
+  const tunnel = env.FACTORY_RUNNER_TUNNEL_URL?.trim() ?? "";
+  const override = env.FACTORY_RUNNER_PURGE_URL?.trim() ?? "";
+  if (tunnel.length === 0 && override.length === 0) {
+    return null;
+  }
+  let dispatchOrigin: string | null = null;
+  if (tunnel.length > 0) {
+    dispatchOrigin = new URL(
+      assertRunnerEndpointAllowed(env.FACTORY_RUNNER_TUNNEL_URL, "hetzner_tunnel", "/v1/dispatch"),
+    ).origin;
+  }
+  const rawPurge = override.length > 0 ? env.FACTORY_RUNNER_PURGE_URL : `${dispatchOrigin ?? ""}/v1/purge`;
+  const purgeUrl = assertRunnerEndpointAllowed(rawPurge, "hetzner_tunnel", "/v1/purge");
+  if (dispatchOrigin !== null && new URL(purgeUrl).origin !== dispatchOrigin) {
+    throw new GuardRefusalError(
+      "host_not_in_staging_allowlist",
+      403,
+      "Purge origin must match dispatch origin",
+    );
+  }
+  return { purgeUrl, credentials: resolveRunnerCredentials(env) };
+}
+
+/** Result of {@link readVerifiedRunnerResponse}. */
+export type VerifiedRunnerResponse =
+  | { readonly ok: true; readonly response: RunnerResponse }
+  | { readonly ok: false; readonly failure: "signature"; readonly reason: string }
+  | { readonly ok: false; readonly failure: "parse"; readonly reason: string };
+
+/**
+ * Reads a runner answer whose status the wire table marks signed, verifies the signature over
+ * the raw bytes against this request (T5), binds `body.status` and `body.opKey`, and checks the
+ * `(route, status, code)` row is signed. A missing or invalid signature, an unreadable body or
+ * a body not bound to this request is `failure: "signature"`; a verified body outside the
+ * table is `failure: "parse"`.
+ */
+export async function readVerifiedRunnerResponse(input: {
+  readonly res: Response;
+  readonly route: RunnerRoute;
+  readonly hmacSecret: string;
+  readonly path: string;
+  readonly nonce: string;
+  readonly opKey: string;
+  readonly executionEpoch: string;
+  readonly nowMs: number;
+}): Promise<VerifiedRunnerResponse> {
+  const status = input.res.status;
+  const read = await readBoundedResponseBytes(input.res, RUNNER_RESPONSE_BODY_CAP_BYTES);
+  if (!read.ok) {
+    return { ok: false, failure: "signature", reason: read.reason };
+  }
+  const verified = await verifyCanonicalHmacResponse({
+    secret: input.hmacSecret,
+    request: {
+      method: "POST",
+      path: input.path,
+      nonce: input.nonce,
+      opKey: input.opKey,
+      executionEpoch: input.executionEpoch,
+    },
+    status,
+    timestampSec: input.res.headers.get(WIRE_HEADERS.timestamp),
+    signatureHex: input.res.headers.get(WIRE_HEADERS.signature),
+    bodyBytes: read.bytes,
+    nowMs: input.nowMs,
+  });
+  if (!verified.ok) {
+    return { ok: false, failure: "signature", reason: verified.reason };
+  }
+  const parsed = parseRunnerResponse(read.bytes, { status, opKey: input.opKey });
+  if (!parsed.ok) {
+    return { ok: false, failure: "parse", reason: parsed.code };
+  }
+  if (!isSignedResponse(input.route, status, parsed.value.code)) {
+    return { ok: false, failure: "parse", reason: "not_in_wire_table" };
+  }
+  return { ok: true, response: parsed.value };
+}
+
+/** Reads an unsigned runner 503 body's `code` (exact compare; "" when absent or unreadable). */
+async function readUnsigned503Code(res: Response): Promise<string> {
+  const bodyRead = await readBoundedResponseText(res, RUNNER_RESPONSE_BODY_CAP_BYTES);
+  if (!bodyRead.ok) return "";
+  try {
+    const parsed: unknown = JSON.parse(bodyRead.text);
+    return isRecord(parsed) && typeof parsed["code"] === "string" ? parsed["code"] : "";
+  } catch {
+    return "";
+  }
+}
+
+/**
+ * Builds the signed Worker -> runner request headers shared by reconcile, purge and the
+ * `live-runner-dr-drill.ts` probes: CF Access service token, 9-field `worker-to-runner` HMAC,
+ * and the bound `soleur-op-key` / `x-soleur-execution-epoch` headers.
+ */
+export async function signedRunnerHeaders(input: {
+  readonly credentials: RunnerCredentials;
+  readonly path: string;
+  readonly nonce: string;
+  readonly timestampSec: string;
+  readonly opKey: string;
+  readonly executionEpoch: string;
+  readonly bodyBytes: Uint8Array;
+}): Promise<Record<string, string>> {
+  const signature = await createCanonicalHmacHeader({
+    secret: input.credentials.hmacSecret,
+    direction: "worker-to-runner",
+    method: "POST",
+    path: input.path,
+    timestampSec: input.timestampSec,
+    nonce: input.nonce,
+    opKey: input.opKey,
+    executionEpoch: input.executionEpoch,
+    bodyBytes: input.bodyBytes,
+  });
+  return {
+    "content-type": "application/json",
+    "cf-access-client-id": input.credentials.accessClientId,
+    "cf-access-client-secret": input.credentials.accessClientSecret,
+    [WIRE_HEADERS.opKey]: input.opKey,
+    [WIRE_HEADERS.timestamp]: input.timestampSec,
+    [WIRE_HEADERS.nonce]: input.nonce,
+    [WIRE_HEADERS.executionEpoch]: input.executionEpoch,
+    [WIRE_HEADERS.signature]: signature,
+  };
+}
+
+/** Result of one runner purge call. */
+export type RunnerPurgeCallResult =
+  | { readonly kind: "acknowledged"; readonly erasedOps: number; readonly workspacesDeleted: number }
+  | { readonly kind: "unacknowledged"; readonly reason: string };
+
+/** Signed `/v1/purge` client: a verified, parsed signed 200 is the only acknowledgement (D9). */
+export interface RunnerPurgeClient {
+  purge(tenantIdHash: string): Promise<RunnerPurgeCallResult>;
+}
+
+/**
+ * Creates the purge client. The canonical input uses opKey `purge:<tenantIdHash>` and epoch
+ * `"0"`; the body is exactly `{ tenantIdHash }`, so no raw tenant id reaches the runner. The
+ * call never throws: transport errors and every non-acknowledging answer are `unacknowledged`.
+ */
+export function createRunnerPurgeClient(deps: {
+  readonly config: RunnerPurgeConfig;
+  readonly fetcher: TunnelFetcher;
+  readonly nowMs?: () => number;
+  readonly timeoutMs?: number;
+}): RunnerPurgeClient {
+  const nowMs = deps.nowMs ?? (() => Date.now());
+  const timeoutMs = deps.timeoutMs ?? PURGE_CLIENT_TIMEOUT_MS;
+  const purgePath = new URL(deps.config.purgeUrl).pathname;
+  return {
+    async purge(tenantIdHash: string): Promise<RunnerPurgeCallResult> {
+      if (!isSha256Hex(tenantIdHash)) {
+        return { kind: "unacknowledged", reason: "invalid_tenant_id_hash" };
+      }
+      const opKey = purgeOpKey(tenantIdHash);
+      const nonce = crypto.randomUUID();
+      const bodyText = JSON.stringify({ tenantIdHash });
+      const headers = await signedRunnerHeaders({
+        credentials: deps.config.credentials,
+        path: purgePath,
+        nonce,
+        timestampSec: String(Math.floor(nowMs() / 1000)),
+        opKey,
+        executionEpoch: PURGE_EXECUTION_EPOCH,
+        bodyBytes: UTF8_ENCODER.encode(bodyText),
+      });
+      let res: Response;
+      try {
+        res = await deps.fetcher.fetch(deps.config.purgeUrl, {
+          method: "POST",
+          redirect: "error",
+          signal: AbortSignal.timeout(timeoutMs),
+          headers,
+          body: bodyText,
+        });
+      } catch (err) {
+        return { kind: "unacknowledged", reason: err instanceof Error ? err.name : "purge_transport_error" };
+      }
+      if (res.status !== 200) {
+        await res.body?.cancel().catch(() => undefined);
+        return { kind: "unacknowledged", reason: `purge_http_${res.status}` };
+      }
+      const verified = await readVerifiedRunnerResponse({
+        res,
+        route: "purge",
+        hmacSecret: deps.config.credentials.hmacSecret,
+        path: purgePath,
+        nonce,
+        opKey,
+        executionEpoch: PURGE_EXECUTION_EPOCH,
+        nowMs: nowMs(),
+      });
+      if (!verified.ok) {
+        return {
+          kind: "unacknowledged",
+          reason: verified.failure === "signature" ? "purge_response_signature_invalid" : `purge_${verified.reason}`,
+        };
+      }
+      const reply = parsePurgeReply(verified.response.body, { tenantIdHash });
+      if (!reply.ok) {
+        return { kind: "unacknowledged", reason: `purge_${reply.code}` };
+      }
+      return {
+        kind: "acknowledged",
+        erasedOps: reply.value.erasedOps,
+        workspacesDeleted: reply.value.workspacesDeleted,
+      };
+    },
+  };
+}
+
 export interface RunnerTunnelBridge {
   readonly mode: RunnerBridgeConfig["mode"];
   readonly dispatchUrl: string;
@@ -364,29 +631,25 @@ export function createRunnerTunnelBridge(deps: {
     const reconcilePath = new URL(reconcileUrl).pathname;
     reconciler = {
       async reconcileByOpKey(params): Promise<ExternalReconcileResult> {
-        const timestampSec = String(Math.floor(nowMs() / 1000));
         const nonce = crypto.randomUUID();
+        const executionEpoch = String(params.executionEpoch);
+        // T8 / F1: the tenant travels as its hash; projectId and repoId are not sent.
         const bodyText = JSON.stringify({
           runId: params.runId,
-          tenantId: params.tenantId,
-          projectId: params.projectId,
-          repoId: params.repoId,
+          tenantIdHash: await hashTenantId(params.tenantId),
           stage: params.stage,
           stageAttempt: params.stageAttempt,
           executionEpoch: params.executionEpoch,
           opKey: params.opKey,
         });
-        const bodyBytes = UTF8_ENCODER.encode(bodyText);
-        const signature = await createCanonicalHmacHeader({
-          secret: credentials.hmacSecret,
-          direction: "worker-to-runner",
-          method: "POST",
+        const headers = await signedRunnerHeaders({
+          credentials,
           path: reconcilePath,
-          timestampSec,
           nonce,
+          timestampSec: String(Math.floor(nowMs() / 1000)),
           opKey: params.opKey,
-          executionEpoch: String(params.executionEpoch),
-          bodyBytes,
+          executionEpoch,
+          bodyBytes: UTF8_ENCODER.encode(bodyText),
         });
 
         let res: Response;
@@ -395,16 +658,7 @@ export function createRunnerTunnelBridge(deps: {
             method: "POST",
             redirect: "error",
             signal: AbortSignal.timeout(reconcileTimeoutMs),
-            headers: {
-              "content-type": "application/json",
-              "cf-access-client-id": credentials.accessClientId,
-              "cf-access-client-secret": credentials.accessClientSecret,
-              "soleur-op-key": params.opKey,
-              "x-soleur-timestamp": timestampSec,
-              "x-soleur-nonce": nonce,
-              "x-soleur-execution-epoch": String(params.executionEpoch),
-              "x-soleur-signature": signature,
-            },
+            headers,
             body: bodyText,
           });
         } catch (err) {
@@ -414,59 +668,85 @@ export function createRunnerTunnelBridge(deps: {
           };
         }
 
-        if (res.status !== 200) {
+        if (res.status === 503) {
+          // F3: unsigned store refusals are retried by the Workflow's step loop.
+          const code = await readUnsigned503Code(res);
+          if (code === "nonce_store_fresh" || code === "state_store_unavailable") {
+            return { kind: "store_unavailable", code };
+          }
+          return { kind: "probe_error", reason: "reconcile_http_503" };
+        }
+        if (res.status !== 200 && res.status !== 410) {
           await res.body?.cancel().catch(() => undefined);
           return { kind: "probe_error", reason: `reconcile_http_${res.status}` };
         }
 
-        const bodyRead = await readBoundedResponseText(res, MAX_RECONCILE_RESPONSE_BYTES);
-        if (!bodyRead.ok) {
+        const verified = await readVerifiedRunnerResponse({
+          res,
+          route: "reconcile",
+          hmacSecret: credentials.hmacSecret,
+          path: reconcilePath,
+          nonce,
+          opKey: params.opKey,
+          executionEpoch,
+          nowMs: nowMs(),
+        });
+        if (!verified.ok) {
+          if (verified.failure === "signature") {
+            return { kind: "probe_error", reason: "reconcile_response_signature_invalid" };
+          }
+          return { kind: "probe_error", reason: verified.reason === "op_key_mismatch" ? "reconcile_op_key_mismatch" : `reconcile_${verified.reason}` };
+        }
+        if (verified.response.status === 410) {
+          // isSignedResponse admitted only `tenant_erased` for a reconcile 410.
+          return { kind: "runner_claimed_tenant_erased", opKey: params.opKey };
+        }
+        const reply = parseReconcileReply(verified.response.body, {
+          opKey: params.opKey,
+          runId: params.runId,
+          executionEpoch: params.executionEpoch,
+          stageAttempt: params.stageAttempt,
+        });
+        if (!reply.ok) {
           return {
             kind: "probe_error",
-            reason:
-              bodyRead.reason === "response_too_large"
-                ? "reconcile_response_too_large"
-                : "reconcile_body_read_error",
+            reason: reply.code === "op_key_mismatch" ? "reconcile_op_key_mismatch" : `reconcile_${reply.code}`,
           };
         }
-        const rawText = bodyRead.text;
-
-        let parsed: unknown;
-        try {
-          parsed = JSON.parse(rawText) as unknown;
-        } catch {
-          return { kind: "probe_error", reason: "reconcile_invalid_json" };
-        }
-        if (!isRecord(parsed)) {
-          return { kind: "probe_error", reason: "reconcile_malformed_body" };
-        }
-
-        const kind = parsed["kind"];
-        const opKey = parsed["opKey"];
-        if (typeof opKey !== "string" || opKey !== params.opKey) {
-          return { kind: "probe_error", reason: "reconcile_op_key_mismatch" };
-        }
-
-        switch (kind) {
-          case "found_running":
-            return { kind: "found_running", opKey };
+        const value = reply.value;
+        switch (value.kind) {
           case "not_found":
-            return { kind: "not_found", opKey };
+            return { kind: "not_found", opKey: params.opKey };
+          case "found_running":
           case "found_completed": {
-            const outcome = parsed["outcome"];
-            const headSha = parsed["headSha"];
-            if (outcome !== "succeeded" && outcome !== "failed") {
-              return { kind: "probe_error", reason: "reconcile_invalid_outcome" };
+            switch (value.attempt) {
+              case "earlier":
+                return { kind: "earlier_attempt_active", opKey: params.opKey };
+              case "later":
+                return { kind: "stale_epoch_rejected", opKey: params.opKey };
+              case "same":
+                break;
+              default: {
+                const _exhaustiveAttempt: never = value.attempt;
+                throw new Error(`Unhandled reconcile attempt order: ${String(_exhaustiveAttempt)}`);
+              }
             }
-            return {
-              kind: "found_completed",
-              opKey,
-              outcome,
-              ...(typeof headSha === "string" && headSha.length > 0 ? { headSha } : {}),
-            };
+            if (value.kind === "found_running") {
+              return { kind: "found_running", opKey: params.opKey };
+            }
+            return value.outcome === "succeeded"
+              ? { kind: "found_completed", opKey: params.opKey, outcome: "succeeded", headSha: value.headSha }
+              : {
+                  kind: "found_completed",
+                  opKey: params.opKey,
+                  outcome: "failed",
+                  ...(value.reason !== null ? { reason: value.reason } : {}),
+                };
           }
-          default:
-            return { kind: "probe_error", reason: "reconcile_unknown_kind" };
+          default: {
+            const _exhaustive: never = value;
+            throw new Error(`Unhandled reconcile reply: ${JSON.stringify(_exhaustive)}`);
+          }
         }
       },
     };

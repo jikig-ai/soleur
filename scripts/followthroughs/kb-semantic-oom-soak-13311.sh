@@ -183,7 +183,7 @@ check_sentry_zero() {
   fi
   # Rule 6 (#11553): start=, end=, and sort=-timestamp on the same logical line as /events/.
   # (#7873 Rule D / #9597): 6-arg transport confinement prefix + hard-pinned destination + stdin Bearer header.
-  resp=$(curl --disable --noproxy '*' --proto '=https' -g -sS --max-time 20 -w '\nHTTP_STATUS:%{http_code}' -H "Accept: application/json" --config - "https://jikigai-eu.sentry.io/api/0/organizations/jikigai-eu/events/?query=${query_enc}&start=${START_ISO}&end=${END_ISO}&per_page=10&field=title&field=timestamp&sort=-timestamp" < <(printf 'header = "Authorization: Bearer %s"\n' "$SENTRY_ACTIONS_RO_TOKEN")) || rc=$?
+  resp=$(curl --disable --noproxy '*' --proto '=https' -g -sS --max-time 20 -w '\nHTTP_STATUS:%{http_code}' -H "Accept: application/json" --config - "https://jikigai-eu.sentry.io/api/0/organizations/jikigai-eu/events/?dataset=errors&query=${query_enc}&start=${START_ISO}&end=${END_ISO}&per_page=10&field=title&field=timestamp&sort=-timestamp" < <(printf 'header = "Authorization: Bearer %s"\n' "$SENTRY_ACTIONS_RO_TOKEN")) || rc=$?
   if [[ "$rc" -ne 0 ]]; then
     echo "TRANSIENT: Sentry curl failed for ${label} (rc=${rc})" >&2
     return 3

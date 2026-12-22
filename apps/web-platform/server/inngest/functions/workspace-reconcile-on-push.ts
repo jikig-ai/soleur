@@ -19,6 +19,8 @@
 
 import * as Sentry from "@sentry/nextjs";
 import { inngest } from "@/server/inngest/client";
+import { assertCustomerInstallationBound } from "@/server/github/customer-bindings";
+import { isInstallationNotBoundError } from "@/server/github/installation-errors";
 import {
   reportSilentFallback,
   warnSilentFallback,
@@ -146,6 +148,28 @@ export async function workspaceReconcileOnPushHandler({
     });
     return { ok: false, reason: gate.reason };
   }
+
+  const binding = await step.run("assert-customer-installation-bound", async () => {
+    try {
+      await assertCustomerInstallationBound(installationId);
+      return { bound: true as const };
+    } catch (err) {
+      if (!isInstallationNotBoundError(err)) throw err;
+      Sentry.addBreadcrumb({
+        category: "workspace-reconcile-push",
+        message: "installation-not-bound",
+        level: "info",
+        data: {
+          op: "installation-not-bound",
+          reason: "installation_not_bound",
+          installationId,
+          deliveryId,
+        },
+      });
+      return { bound: false as const };
+    }
+  });
+  if (!binding.bound) return { ok: false, reason: "installation_not_bound" };
 
   // Compose-before-normalize (ADR-044 P0): repository.full_name is a bare
   // `owner/repo` slug; workspaces.repo_url stores a full URL. Compose the

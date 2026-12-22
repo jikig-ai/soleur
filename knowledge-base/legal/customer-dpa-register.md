@@ -18,6 +18,8 @@ Append-only register recording every bilateral Customer Data Processing Agreemen
 
 **Scope boundary:** This register governs **Customer-facing Web Platform and Segment B Design Partner DPAs** (`#4330`, `Ref #13980`). The separate `knowledge-base/legal/tenant-dpa-register.md` remains dedicated exclusively to the `#3723` non-Soleur deploy-substrate flow (guarded by `scripts/tenant-dpa-register-guard.sh`).
 
+**Gate-A CI parity guard (conditioned on merge of PR `#14517`, `#14422`; void if unmerged):** `scripts/customer-dpa-register-guard.sh` (`assert-parity`, `check-record`) and `apps/web-platform/test/customer-dpa-register-parity.test.ts` enforce that every opaque `Record ID` committed in `apps/web-platform/server/github/gate-a-binding-records.json` (`GATE_A_CUSTOMER_BINDING_RECORD_IDS`) matches a unique non-placeholder row below with `Status` in `{dpa-signed, active}`. Moving a row to `superseded`, `terminated-deletion-pending`, or `terminated-deleted` requires removing its `Record ID` from `gate-a-binding-records.json` in the same PR.
+
 **Baseline state at 2026-12-16:** **0 executed rows.** No Customer or Design Partner DPA has been executed. Better Stack `#7529`/`#7825` was verified and closed `2026-12-16`. The first row is appended only after Anthropic Commercial + ZDR is verified and both parties counter-sign the bilateral Design Partner Agreement + Customer DPA (simultaneously opening Processing Record `P-4` in `knowledge-base/legal/article-30-2-register.md`). Paid external French-counsel review triggers before Paid Customer #2 or first enterprise DPA request (whichever comes first).
 
 ## Executed Customer DPAs (Append-Only)

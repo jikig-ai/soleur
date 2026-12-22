@@ -35,6 +35,8 @@
 /scripts/lib/umbrella-member.sh                         @deruelle
 /scripts/followthroughs/ci-push-dedupe-soak-9512.sh     @deruelle
 /scripts/followthroughs/ci-push-dedupe-soak-9512.test.sh @deruelle
+/scripts/followthroughs/required-check-single-hop-14320.sh      @deruelle
+/scripts/followthroughs/required-check-single-hop-14320.test.sh @deruelle
 /scripts/followthroughs/dispatch-recovery-sweeper-11211.sh      @deruelle
 /scripts/followthroughs/dispatch-recovery-sweeper-11211.test.sh @deruelle
 /scripts/followthroughs/inngest-luks-keeper-dark-11265.sh      @deruelle

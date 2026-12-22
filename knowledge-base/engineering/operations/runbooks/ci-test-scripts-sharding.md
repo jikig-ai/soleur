@@ -13,7 +13,7 @@ triggers: []
 timing artifacts (ADR-240). The runner only looks labels up; labels the
 table does not know hash onto a leg deterministically, and an absent/stale/
 n-mismatched table degrades to the old positional round-robin — coverage
-never depends on the table. The three heaviest suites live in the dedicated
+never depends on the table. The four heavy suites live in the dedicated
 `test-scripts-heavy` matrix (#8006) with their own manifest
 `scripts/suite-shard-legs-heavy.tsv` under the identical contract; the
 light group runs K=12. Regenerate the manifests when legs skew or when
@@ -34,7 +34,8 @@ rows; for leg-balance corrections use the full
 
 Heavy legs (manifest-assigned, sticky-LPT over measured durations):
 `1/3` → `tests/scripts/registry-gate-mutation-battery`,
-`2/3` → `scripts/battery-tag-authorship-mutations`,
+`2/3` → `scripts/battery-tag-authorship-mutations` + `scripts/jump-flip-preflight`
+(moved from the light group by #12867 PR 2: ~8.5 min, too slow for the ratchet lane),
 `3/3` → `.github/scripts/test/run-all.sh`. If `want_scripts_heavy` gains a
 registration the untabled label hash-falls onto a leg — total but
 unbalanced until a regen; widen the matrix deliberately, and let
@@ -280,7 +281,11 @@ heavy table.
    `bash plugins/soleur/test/scripts-shard-manifest.test.sh`,
    `bash scripts/test-all-corpus-weight-budget.test.sh` and
    `bash scripts/test-all-fast-tier-budget.test.sh`
-   (`grep -l 'suite-durations' scripts/*.test.sh plugins/soleur/test/*.sh` lists the rest). A
+   (`git grep -l 'suite-durations' -- '*.test.sh'` lists the rest, `scripts/followthroughs/`
+   included). A consumer can pin a number summed from several rows, which no grep for the old
+   value finds, so run them all. Replace such a pin with an oracle derived from the tables, not a
+   new literal; see
+   `knowledge-base/project/learnings/2026-12-21-a-test-pin-copied-from-a-priced-table-and-the-three-oracles-it-took-to-replace-it.md`. A
    price that crosses the 600000 ms per-suite cap, or makes a `scripts/suite-weight-exemptions.tsv`
    row stale, reconciles that ledger in the same commit (#12419 deleted one). Commit the row, the
    manifest header lines and, on the `--allow-growth` path, the table's changed header lines

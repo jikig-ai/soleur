@@ -9,3 +9,5 @@ crash.log
 crash.*.log
 override.tf
 override.tf.json
+# The one committed tfvars file: non-secret factory-runner inputs (ADR-352 F11, F24).
+!runner.auto.tfvars

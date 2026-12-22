@@ -5,6 +5,9 @@ date: 2026-09-18
 amends: ADR-181, ADR-183, ADR-196, ADR-133
 related_adrs: [ADR-181, ADR-183, ADR-196, ADR-133, ADR-177, ADR-312]
 amended_by:
+  - "#14462 (2026-12-21) — a measured branch-tier TIMEOUT at overloaded=no is compared against origin/main under the same bound (main=timeout|unchecked soft, host_slow= on UNMEASURED; pass|red|absent|unavailable hard); non-default runs lift the derived bound to 3x measured; the ready path prints host-slow and spends the ladder on a host-slow retry; see ## Amendment — 2026-12-21 (#14462)"
+  - "#14437 (2026-12-21) — window-peak load1 sampling across each ratchet-lane member run (`PREPUSH_LANE_LOAD_SAMPLE_INTERVAL`, default 5 s), shared tree-keyed `--print-selection --paths=<P>` snapshot cache under `<git-common-dir>/soleur-cache/selection/v1/` (`scripts/lib/test-selection-cache.sh`), `_ENUM_WD_PID` deadline watchdog extended to `_PRINT_SELECTION == 1`, and signal-exiting traps in `test-affected-kb-consumers.test.sh`; see ## Amendment — 2026-12-21 (#14437)"
+  - "#14399 (2026-12-20) — the branch-tier bound lookup reads every declared suite-durations table (scripts, infra, heavy) in declared order, an exact path row in any table winning over every label row; see ## Amendment — 2026-12-20 (#14399)"
   - "#14319 (2026-12-17) — derived per-member branch bounds from measured durations, the lane hint split, and the ready-path load wait plus one load-gated run, with the ladder state kept per head; see ## Amendment — 2026-12-17 (#14319)"
   - "#14136 (2026-12-14) — the workflow-consumers selector runs its selection in a bounded pool (fixed width 4, chain/free/star over test-suite-lanes.sh tokens, least-loaded in selection order); named rows pass a static cost admission (reason=cost); census-check adds census-wall beside the unchanged 450000 ms work sum; --jobs 1 is the byte-identical serial reference; the lane retains the member log on PASS; see ## Amendment — 2026-12-14 (#14136)"
   - "#12728 (2026-12-12) — delegated runner budget expiry emits AFFECTED_GATE_BUDGET_EXPIRED on stdout for armed rc=124 (including failed-before-budget), prints a stdout deadline explanation on failed-before-budget, and scopes rc=137 'deferral still applies' strictly to budget-deferred; see ## Amendment — 2026-12-12 (#12728)"
@@ -1345,3 +1348,122 @@ not restated here.
   cap (3600 s first run, 7200 s raised or load-gated) is read from its recorded start, never counted in conversation. Worst case for the ready path is about 5.5 h of wall clock.
 - **Unchanged.** A RED run is never retried. Ready still requires `RATCHET_LANE verdict=PASS`, and the required
   `test` context stays the only merge gate. `COND_TIMEOUT` stays 900 s.
+
+## Amendment — 2026-12-20 (#14399)
+
+The 2026-12-17 (#14319) amendment above names one table: `measured_s` came from `scripts/suite-durations.tsv`
+only. That left every infra and heavy suite at the flat 300 s bound, because their measured rows live in their own
+tables. This amendment widens the lookup; the formula, the explicit override (T10), the hint split, the ready-path
+retry sequence and the `COND_TIMEOUT` ceiling are unchanged. The rulings (R3-R6) and their reasons are in
+`knowledge-base/project/specs/archive/20261220-155620-feat-one-shot-14399-ratchet-infra-duration-bound/decision-challenges.md`.
+
+- **Declared tables.** The lane declares one array, `SUITE_DURATION_TABLES`, in this order:
+  `scripts/suite-durations.tsv` (group=light), `apps/web-platform/infra/suite-durations.tsv` (group=infra),
+  `scripts/suite-durations-heavy.tsv` (group=heavy). Heavy is included so that every tracked table has a reader
+  (the parity row below). Today it changes no bound: `run-all.sh` is never a branch member, and its other rows are
+  `run_suite` labels of heavy-group suites, which the lane skips as `needs-deps` while the probe is whole and cannot
+  key by label when it is degraded.
+- **Precedence.** An exact repo-path row in any table wins over every `run_suite` label row. With no path row, the
+  first label row in declared order is used. A key present in two tables resolves in declared order.
+- **Readable tables only.** Each readable table is passed to the one lookup; a missing table is skipped and does not
+  hide the others. No readable table leaves the flat member timeout.
+- **Parity.** Arm 30 of `scripts/pre-push-ratchet-lane.test.sh` fails when the tracked `*suite-durations*.tsv` set
+  and the declared array differ, so a new per-group table cannot be committed without a lane reader. The check sees
+  only names matching that glob: a duration table committed under another name has no parity check.
+- **One key, one table.** Arm 30 also fails when any key appears in more than one tracked table (ruled by the CTO
+  agent, 2026-12-20). `scripts/workflow-consumer-suites.sh` reads `scripts/suite-durations*.tsv` first-wins in glob
+  order (heavy before scripts), so without this check the two readers could pick different rows for a duplicate.
+  With it, lookup order cannot change the value either reader gets. Two differences remain on purpose: that reader
+  prices `estimate` rows and does not read the infra table (infra-registered suites are skipped there and cost
+  nothing), while `branch_bound` reads `measured` rows only.
+- **Budget.** The 1800 s `LANE_BUDGET` is unchanged. Longer derived bounds can spend more of it, and
+  `PREPUSH_LANE_BUDGET` stays the only budget control. The budget is checked only before each dispatch, in the
+  conditional and branch loops alike, so the worst-case lane time is `LANE_BUDGET + COND_TIMEOUT`, about 2700 s at
+  the defaults. That is by design (ruled by the CTO agent, 2026-12-20): clamping a member's bound to the remaining
+  budget would stop a suite before its measured time and bring back the false timeouts this amendment removes. A
+  deadline cap, if one is ever wanted, is a separate change covering both loops.
+
+## Amendment — 2026-12-21 (#14437)
+
+Amends the `#13762` overload check, adds a shared clean-tree selection snapshot cache alongside `#9812` Decision 21,
+extends `#8761`'s enumerate watchdog to `--print-selection`, and fixes `test-affected-kb-consumers.test.sh` signal teardown.
+The binding CTO rulings (T1–T4) are recorded in
+`knowledge-base/project/specs/feat-one-shot-14437-ratchet-lane-overload-and-selection-cache/decision-challenges.md`
+(archived on merge).
+
+- **Window-peak overload sampling (`scripts/pre-push-ratchet-lane.sh`).** Replaces single kill-time `load1` sampling
+  with sampling across each member's execution window: at member start, every `PREPUSH_LANE_LOAD_SAMPLE_INTERVAL`
+  seconds (ASCII-digit validated positive integer, default `5`, 1 s sleep ticks with parent-liveness and wall ceiling),
+  and at kill time. `overloaded=yes` iff `peak_load1 > cores`, preserving exact raw decimal formatting (e.g. `32.00`)
+  and the 7-field `member_line` receipt (`ready-run-wait.md` `members()` and Arm 27/30 stay compatible). Both dispatch
+  loops and `cleanup()` wire the sampler above `cleanup()`.
+- **Shared tree-keyed selection snapshot cache (`scripts/lib/test-selection-cache.sh`).** Caches deterministic
+  `test-all.sh --print-selection --paths=<P>` stdout under `<git-common-dir>/soleur-cache/selection/v1/` (overridable
+  via `SOLEUR_SELECTION_CACHE_DIR`, disabled via `SOLEUR_SELECTION_CACHE=0` or `SOLEUR_AFFECTED_DERIVE_CACHE=0`), keyed
+  on `(schema, HEAD^{tree}, paths, envfp)`. Strictly gated to clean trees (`--ignore-submodules=none` plus zero
+  gitignored `SUITE_GLOBS` matches), `branch` scope, `TEST_GROUP=all`, non-`CI`, non-`VITEST_SHARD`,
+  non-`SOLEUR_INCIDENT_SKIP`, non-`GLOBIGNORE`, non-`BASH_ENV`, non-fallback, and unconditional canonical repo runner
+  and parent-directory identity (`-ef`), with strict single-section framing, `cksum` + `end` validation, zero `mktemp`,
+  pre-commit TOCTOU re-check, and stderr-only `SELECTION_CACHE` telemetry (surfaced in
+  `test-affected-kb-consumers.test.sh` Row 1). Leaves per-worktree `scripts/lib/test-affected-derive-cache.sh` untouched,
+  and `scripts/affected-prepass-bench.sh` sets `SOLEUR_SELECTION_CACHE=0` to preserve Decision 16's derive-CPU benchmark
+  invariant.
+- **`--print-selection` deadline watchdog and signal-exit hygiene.** `scripts/test-all.sh` hoists `_enum_wd_disarm()`
+  and `_wd_descendants()` above `_provisional_scratch_exit()`, disarms inside `_provisional_scratch_exit()` (leaving
+  `trap _provisional_scratch_exit EXIT` unchanged), installs explicit HUP/INT/TERM signal-exiting traps (`129`/`130`/`143`)
+  for `--print-selection`, redirects watchdog `sleep` FDs to `/dev/null`, widens the watchdog arm to
+  `_ENUMERATE == 1 || _PRINT_SELECTION == 1`, and freezes the parent with `SIGSTOP` after announcing the deadline
+  error so transitive descendants escalate (`TERM` -> `SIGKILL`) before `SIGKILL`ing the parent and cleaning up
+  scratch (preventing false-green `exit 0` or partial cache commits on child `SIGTERM`).
+  `scripts/test-affected-kb-consumers.test.sh` replaces `trap cleanup EXIT INT TERM HUP` with explicit signal-exiting
+  traps (`129`/`130`/`143`) plus `trap cleanup EXIT`.
+- **Scope boundary (`branch_bound`).** Per CTO ruling T1 (2026-12-21), Comment 4's slow-host `branch_bound` adjustment
+  is handled exclusively in `#14462` (PR `#14476`) rather than duplicated here.
+
+## Amendment — 2026-12-21 (#14462)
+
+On a host slower than CI, a heavy branch-tier suite ran past its derived bound on `origin/main` as well as on the
+branch (`scripts/test-all-infra-coverage-notice.test.sh`, measured 466 s in CI, killed at 699 s). The lane scored the
+kill as hard red, the ready block printed `branch-red`, and the raised-bounds retry could not help: an explicit
+`PREPUSH_LANE_MEMBER_TIMEOUT` only raised the floor, so the bound stayed at 1.5x the CI time, and a RED run is never
+retried. This amendment adds a main comparison and lifts the bound on non-default runs. The rulings (T1-T5, E1-E3,
+P1, P2, R1, R2) and their reasons are in
+`knowledge-base/project/specs/archive/20261221-131120-feat-one-shot-14462-ratchet-lane-host-slow-timeout/decision-challenges.md`; they are
+not restated here.
+
+- **Main comparison.** A branch-tier TIMEOUT at `overloaded=no` whose bound is derived from a `measured` row runs the
+  same suite path once more, from a detached worktree of `origin/main`'s commit (resolved once per run, before the
+  merge, which merges that same commit) that the lane creates lazily (hooks off) and removes on every exit (a targeted, twice-forced
+  `git worktree remove` after an attempted add; a repository-wide prune only when that fails), under the same bound and environment. The member line then ends `main=<class>` after
+  `overloaded=no` (never after `overloaded=yes`), as its last field. The classes: `timeout` (main also ran past the
+  bound: soft, counted as host-slow), `unchecked` (the remaining budget was below the bound, before or after the
+  worktree add, or the add's budget-derived allowance was under 1 s or ran out: soft, and the lane stops with an ABORT
+  `reason=budget-exceeded`, which carries `retry=load` only when no member went hard-RED, as the Verdict-fields bullet
+  says), and the hard ones, `pass` (a branch-only slowdown), `red`, `absent` (no such file on main) and `unavailable`
+  (the worktree could not be created or `origin/main` does not resolve; the lane prints
+  `RATCHET_LANE main-baseline=degraded reason=<r>`). The first worktree add is bounded by
+  `min(MEMBER_TIMEOUT, remaining - bound)`, so the comparison starts no work the remaining budget cannot hold; a
+  bounded call can still end up to `run_bounded`'s 10 s kill grace past the budget. An overloaded TIMEOUT, a member at the
+  flat bound (#14437 owns that case) and every fast or conditional member get no comparison. Every run of the ladder
+  (default, raised-bounds, load-gated) applies the same rule under its own bound.
+- **Lifted bound on non-default runs.** This supersedes the 2026-12-17 (#14319) T10 reading "an explicit value at or
+  above `B` is only a floor" for non-default runs. When any of `PREPUSH_LANE_MEMBER_TIMEOUT`,
+  `PREPUSH_LANE_CONDITIONAL_TIMEOUT` or `PREPUSH_LANE_BUDGET` is non-default, a measured branch member's bound is
+  `min(COND_TIMEOUT, max(B, 3 x measured_s))`: 1398 s for 466 s at the retry's `COND_TIMEOUT` of 1800. Default runs
+  keep `min(COND_TIMEOUT, max(B, ceil(1.5 x measured_s)))`, and an explicit value below `B` still wins verbatim. The
+  retry exports (600/1800/3600) are unchanged.
+- **Verdict fields.** The UNMEASURED verdict carries `host_slow=<n>` after `timeout=` when n > 0; its `hint=` text is
+  byte-identical to before. A budget ABORT carries `retry=load` when an overloaded or host-slow member is soft and no
+  member went hard-RED.
+- **Ready path.** `ready-run-wait.md`'s verdict block reads the class from the member line's `$NF`, after the
+  overloaded-TIMEOUT and red-on-main checks (red-on-main keeps precedence): `main=timeout` prints
+  `READY_LANE host-slow member=<m>: …` (not a branch defect), `main=unchecked` prints the `unmeasured … main=unchecked`
+  line (no retry now), `main=unavailable` prints a branch-red line that says the comparison could not run, and every
+  other class still prints the plain branch-red line. A raised-bounds run that ends UNMEASURED with `timeout=0` and a
+  `host_slow=` field prints `READY_LANE retry spent: host-slow; leave the PR a draft` and records `host-slow:<bounds>`,
+  so the launcher refuses `ladder-spent` for that head: a load-gated run would repeat the same 3x bounds on a host
+  whose load is already fine. The pull request then waits for CI or a faster host: it stays a draft and is marked
+  ready from a host that can run the member in time. The verdict block reads each member line on its own (one pass
+  over the lines, never a lookup by name), so two suites that share a basename are classified separately.
+- **Unchanged.** A RED run is never retried. Ready still requires `RATCHET_LANE verdict=PASS`, the required `test`
+  context stays the only merge gate, and `scripts/suite-durations.tsv` is not hand-edited.

@@ -1,5 +1,6 @@
 # Staging Factory Orchestrator Worker, SQLite Durable Objects (`MainGuardDOEntrypoint`,
-# `CallbackInboxDOEntrypoint`), and EU-pinned Cloudflare Workflow (`FactoryRunWorkflowEntrypoint`).
+# `CallbackInboxDOEntrypoint`), and EU-pinned Cloudflare Workflows (`FactoryRunWorkflowEntrypoint`,
+# `RunnerPurgeWorkflowEntrypoint`).
 #
 # Modeled on apps/keyward/infra/worker.tf:
 # - Compiled ESM bundle (`worker/dist/index.js`) pinned by content_sha256 and checked by main.test.sh
@@ -38,6 +39,12 @@ resource "cloudflare_workers_script" "factory_orchestrator" {
       name          = "FACTORY_WORKFLOW"
       workflow_name = local.workflow_name
       class_name    = "FactoryRunWorkflowEntrypoint"
+    },
+    {
+      type          = "workflow"
+      name          = "RUNNER_PURGE_WORKFLOW"
+      workflow_name = local.runner_purge_workflow_name
+      class_name    = "RunnerPurgeWorkflowEntrypoint"
     },
     {
       type         = "r2_bucket"
@@ -135,6 +142,17 @@ resource "cloudflare_workflow" "factory_run" {
   workflow_name = local.workflow_name
   script_name   = cloudflare_workers_script.factory_orchestrator.script_name
   class_name    = "FactoryRunWorkflowEntrypoint"
+  jurisdiction  = "eu"
+}
+
+# Durable Art. 17 runner purge (CTO rulings T7, F6, F19): one instance per erased tenant hash,
+# created whenever a runner purge config resolves, whatever the dispatch mode. Ungated by
+# runner_stage: Apply 0 creates it. Params are the tenant hash and deadline only.
+resource "cloudflare_workflow" "runner_purge" {
+  account_id    = local.cf_account_id
+  workflow_name = local.runner_purge_workflow_name
+  script_name   = cloudflare_workers_script.factory_orchestrator.script_name
+  class_name    = "RunnerPurgeWorkflowEntrypoint"
   jurisdiction  = "eu"
 }
 

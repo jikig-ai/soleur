@@ -18,6 +18,7 @@ const {
   mockQuietWindowRefusal,
   mockReportSilentFallback,
   mockLoggerWarn,
+  mockAssertCustomerInstallationBound,
   calls,
 } = vi.hoisted(() => ({
   mockGetUser: vi.fn(),
@@ -31,6 +32,7 @@ const {
   mockQuietWindowRefusal: vi.fn(),
   mockReportSilentFallback: vi.fn(),
   mockLoggerWarn: vi.fn(),
+  mockAssertCustomerInstallationBound: vi.fn(),
   calls: [] as string[],
 }));
 
@@ -96,6 +98,13 @@ vi.mock("@/server/github-app", async (importOriginal) => ({
 vi.mock("@/server/observability", () => ({
   reportSilentFallback: mockReportSilentFallback,
 }));
+vi.mock("@/server/github/customer-bindings", () => ({
+  assertCustomerInstallationBound: (...a: unknown[]) => {
+    calls.push("binding");
+    return mockAssertCustomerInstallationBound(...a);
+  },
+}));
+
 
 vi.mock("@/server/logger", () => {
   const log = { warn: mockLoggerWarn, error: vi.fn(), info: vi.fn(), debug: vi.fn() };
@@ -112,6 +121,16 @@ vi.mock("@sentry/nextjs", () => ({
 }));
 
 import { POST } from "../app/api/repo/create/route";
+import { _resetRepoBindRateLimitsForTesting } from "@/server/repo-bind-rate-limit";
+import { InstallationNotBoundError } from "../server/github/installation-errors";
+import {
+  INSTALLATION_NOT_BOUND_CODE,
+  INSTALLATION_NOT_BOUND_ERROR,
+} from "../lib/repo-connect-codes";
+
+beforeEach(() => {
+  _resetRepoBindRateLimitsForTesting();
+});
 
 const CALLER_LOGIN = "synthetic-caller";
 
@@ -133,6 +152,7 @@ describe("POST /api/repo/create — caller check", () => {
     mockRpc.mockResolvedValue({ data: true, error: null });
     mockResolveInstallationIdForWorkspace.mockResolvedValue(42);
     mockResolveGithubLoginForUser.mockResolvedValue({ ok: true, login: CALLER_LOGIN });
+    mockAssertCustomerInstallationBound.mockResolvedValue(undefined);
     mockCheckCallerCanCreateRepoUnder.mockResolvedValue({
       status: "allowed",
       reasonClass: "personal-owner",
@@ -152,9 +172,34 @@ describe("POST /api/repo/create — caller check", () => {
       "owner-gate",
       "installation",
       "identity",
+      "binding",
       "create-check",
       "create",
     ]);
+  });
+
+  test("an unbound installation stops after identity and before the create check", async () => {
+    mockAssertCustomerInstallationBound.mockRejectedValue(
+      new InstallationNotBoundError(42),
+    );
+
+    const res = await POST(makeRequest());
+
+    expect(res.status).toBe(403);
+    expect(await res.json()).toEqual({
+      error: INSTALLATION_NOT_BOUND_ERROR,
+      code: INSTALLATION_NOT_BOUND_CODE,
+    });
+    expect(calls).toEqual([
+      "quiet-window",
+      "active-workspace",
+      "owner-gate",
+      "installation",
+      "identity",
+      "binding",
+    ]);
+    expect(mockCheckCallerCanCreateRepoUnder).not.toHaveBeenCalled();
+    expect(mockCreateRepo).not.toHaveBeenCalled();
   });
 
   test("the owner gate and the installation refer to the same resolved workspace", async () => {
@@ -173,13 +218,13 @@ describe("POST /api/repo/create — caller check", () => {
     const timeoutSpy = vi.spyOn(AbortSignal, "timeout");
     const res = await POST(makeRequest());
     expect(res.status).toBe(200);
-    expect(mockCheckCallerCanCreateRepoUnder).toHaveBeenCalledWith({
+    expect(mockCheckCallerCanCreateRepoUnder).toHaveBeenCalledWith("customer", {
       installationId: 42,
       callerLogin: CALLER_LOGIN,
       signal: expect.any(AbortSignal),
     });
     expect(timeoutSpy).toHaveBeenCalledWith(20_000);
-    expect(mockCreateRepo).toHaveBeenCalledWith(42, "synthetic-repo", true);
+    expect(mockCreateRepo).toHaveBeenCalledWith("customer", 42, "synthetic-repo", true);
     timeoutSpy.mockRestore();
   });
 

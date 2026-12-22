@@ -188,6 +188,11 @@ packages/opencode-plugin/providers.lock.json
 # cloudflare-readonly.test.sh scratch (in-worktree by design; removed by its trap, ignored if a kill leaves one)
 .cf-readonly-test.*
 
+# web-platform mutation battery sandboxes (in-worktree by design to stay on hardlink mount and outside orphan reaper)
+.approval-g1-mut.*
+.destroy-ask-mut.*
+.home-census-mut.*
+
 # Local Doppler CLI files (any directory) — keep out of git.
 # Pinned by plugins/soleur/test/gitleaks-rules.test.sh T13.
 doppler.json

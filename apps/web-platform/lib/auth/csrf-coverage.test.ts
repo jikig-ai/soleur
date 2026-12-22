@@ -18,6 +18,10 @@ const EXEMPT_ROUTES = new Set([
   // verification (constant-time timingSafeEqual), not cookies. Routes
   // called by GitHub.com (no browser session). See ADR-034.
   "app/api/webhooks/github/route.ts",
+  // ADR-350 — customer GitHub App webhook uses its own X-Hub-Signature-256
+  // HMAC secret (constant-time timingSafeEqual), not cookies. Called by
+  // GitHub.com with no browser session; no cross-App secret fallback.
+  "app/api/webhooks/github-customer/route.ts",
   // PR-H (#3244) — KB-drift ingest is called by the nightly GH Actions
   // cron job ONLY, authenticated via HMAC-SHA256 against
   // KB_DRIFT_INGEST_SIGNING_KEY. No cookies; not browser-reachable.

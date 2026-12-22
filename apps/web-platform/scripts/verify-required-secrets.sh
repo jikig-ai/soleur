@@ -24,7 +24,6 @@ REQUIRED=(
   NEXT_PUBLIC_SUPABASE_ANON_KEY
   NEXT_PUBLIC_SENTRY_DSN
   NEXT_PUBLIC_VAPID_PUBLIC_KEY
-  NEXT_PUBLIC_GITHUB_APP_SLUG
   # Management-API token for the post-migration PostgREST reload (#8028).
   # Currently in the prd root; its absence is soaked by the reload hook as
   # "never opted in", so this list is where prd drift goes red. REQUIRED only

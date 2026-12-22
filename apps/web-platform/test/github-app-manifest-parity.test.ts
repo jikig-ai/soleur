@@ -420,6 +420,7 @@ const EXPECTED_CUSTOMER_PERMISSIONS: Record<string, string> = {
   checks: "write",
   contents: "write",
   issues: "write",
+  members: "read",
   metadata: "read",
   pull_requests: "write",
 };
@@ -457,7 +458,7 @@ describe("github-app-customer-manifest.json least-privilege parity (ADR-350)", (
     expect(m.hook_attributes?.url).toBe(
       `https://${APP_DOMAIN_PLACEHOLDER}/api/webhooks/github-customer`,
     );
-    expect(m.setup_url).toBe(`https://${APP_DOMAIN_PLACEHOLDER}/dashboard/repos`);
+    expect(m.setup_url).toBe(`https://${APP_DOMAIN_PLACEHOLDER}/connect-repo`);
     expect(m.redirect_url).toBe(
       `https://${APP_DOMAIN_PLACEHOLDER}/internal/github-app-init`,
     );
@@ -482,10 +483,11 @@ describe("github-app-customer-manifest.json least-privilege parity (ADR-350)", (
     }
   });
 
-  test("github-app.tf never declares CUSTOMER_GITHUB_APP_PRIVATE_KEY or CUSTOMER_GITHUB_APP_ID as doppler_secret", () => {
+  test("github-app.tf never declares CUSTOMER_GITHUB_APP_PRIVATE_KEY, CUSTOMER_GITHUB_APP_ID, or CUSTOMER_GITHUB_APP_BINDINGS as doppler_secret", () => {
     const tf = stripHclComments(readFileSync(TF_PATH, "utf-8"));
     expect(tf).not.toMatch(/name\s*=\s*"CUSTOMER_GITHUB_APP_PRIVATE_KEY"/);
     expect(tf).not.toMatch(/name\s*=\s*"CUSTOMER_GITHUB_APP_ID"/);
+    expect(tf).not.toMatch(/name\s*=\s*"CUSTOMER_GITHUB_APP_BINDINGS"/);
     expect(tf).toMatch(/name\s*=\s*"CUSTOMER_GITHUB_APP_WEBHOOK_SECRET"/);
     expect(tf).toMatch(/random_id\.customer_github_webhook_secret\.hex/);
   });

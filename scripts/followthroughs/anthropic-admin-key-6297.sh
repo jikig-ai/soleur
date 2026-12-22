@@ -154,6 +154,7 @@ if (( ROWS == 0 )); then
     # Ordering pin exempt (lint rule 6): field=count() is a one-row aggregate
     # select -- no ordering to pin, and `sort` on an unselected field risks a 400.
     SC=$(curl --disable --noproxy '*' -sS --fail --max-time 25 -G \
+      --data-urlencode 'dataset=errors' \
       --data-urlencode 'field=count()' \
       --data-urlencode 'query=op:anthropic-admin-key-missing' \
       --data-urlencode 'statsPeriod=48h' \

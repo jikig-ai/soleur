@@ -178,6 +178,7 @@ function fetchSites(rel: string): { src: string; sites: FetchSite[] } {
 const GUARDED_FILES: Array<[string, number]> = [
   ["server/github-api.ts", 2],
   ["server/github-app.ts", 2],
+  ["server/github/customer-bindings.ts", 1],
   ["server/release-notes.ts", 1],
   ["server/inngest/functions/cron-weekly-release-digest.ts", 1],
 ];

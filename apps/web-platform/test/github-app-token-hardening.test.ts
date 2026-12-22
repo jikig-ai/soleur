@@ -1,5 +1,5 @@
 /**
- * Tests for generateInstallationToken() hardening:
+ * Tests for generateInstallationToken("ops", ) hardening:
  * - PEM shape validation warning (AC3)
  * - Enhanced error logging with appId, PEM fingerprint (AC2)
  * - Retry-on-401 with fresh JWT (AC5)
@@ -69,6 +69,7 @@ vi.mock("../server/logger", () => ({
 
 // Import AFTER env and mocking
 import { generateInstallationToken } from "../server/github-app";
+import { normalizeAppPrivateKey } from "../server/github/app-private-key";
 import { loadGithubFixture } from "./fixtures/github/load";
 
 // Unique installation IDs to avoid token cache interference
@@ -139,7 +140,7 @@ describe("generateInstallationToken hardening", () => {
         .mockResolvedValueOnce(mock401())
         .mockResolvedValueOnce(mockTokenSuccess());
 
-      const promise = generateInstallationToken(id);
+      const promise = generateInstallationToken("ops", id);
       await vi.advanceTimersByTimeAsync(1_000);
       const token = await promise;
 
@@ -158,7 +159,7 @@ describe("generateInstallationToken hardening", () => {
         .mockResolvedValueOnce(mock401())
         .mockResolvedValueOnce(mock401());
 
-      const promise = generateInstallationToken(id);
+      const promise = generateInstallationToken("ops", id);
       // Suppress unhandled rejection — assertion below still catches the error
       promise.catch(() => {});
       await vi.advanceTimersByTimeAsync(1_000); // attempt 0 backoff
@@ -177,7 +178,7 @@ describe("generateInstallationToken hardening", () => {
         .mockResolvedValueOnce(mock401())
         .mockResolvedValueOnce(mockTokenSuccess());
 
-      const promise = generateInstallationToken(id);
+      const promise = generateInstallationToken("ops", id);
       await vi.advanceTimersByTimeAsync(1_000);
       await vi.advanceTimersByTimeAsync(2_000);
       const token = await promise;
@@ -190,7 +191,7 @@ describe("generateInstallationToken hardening", () => {
       const id = uniqueId();
       mockFetch.mockResolvedValueOnce(mock403());
 
-      await expect(generateInstallationToken(id)).rejects.toThrow(/403/);
+      await expect(generateInstallationToken("ops", id)).rejects.toThrow(/403/);
       expect(mockFetch).toHaveBeenCalledTimes(1);
     });
 
@@ -200,7 +201,7 @@ describe("generateInstallationToken hardening", () => {
         .mockResolvedValueOnce(mock401())
         .mockResolvedValueOnce(mockTokenSuccess());
 
-      const promise = generateInstallationToken(id);
+      const promise = generateInstallationToken("ops", id);
       await vi.advanceTimersByTimeAsync(1_000);
       await promise;
 
@@ -227,7 +228,7 @@ describe("generateInstallationToken hardening", () => {
         .mockResolvedValueOnce(mock401())
         .mockResolvedValueOnce(mock500());
 
-      const promise = generateInstallationToken(id);
+      const promise = generateInstallationToken("ops", id);
       // Suppress unhandled rejection — assertion below still catches the error
       promise.catch(() => {});
       await vi.advanceTimersByTimeAsync(1_000);
@@ -246,7 +247,7 @@ describe("generateInstallationToken hardening", () => {
         .mockResolvedValueOnce(mock401())
         .mockResolvedValueOnce(mock401());
 
-      const promise = generateInstallationToken(id);
+      const promise = generateInstallationToken("ops", id);
       // Suppress unhandled rejection — assertion below still catches the error
       promise.catch(() => {});
       await vi.advanceTimersByTimeAsync(1_000);
@@ -271,7 +272,7 @@ describe("generateInstallationToken hardening", () => {
         .mockResolvedValueOnce(mock401())
         .mockResolvedValueOnce(mock401());
 
-      const promise = generateInstallationToken(id);
+      const promise = generateInstallationToken("ops", id);
       // Suppress unhandled rejection — assertion below still catches the error
       promise.catch(() => {});
       await vi.advanceTimersByTimeAsync(1_000);
@@ -279,7 +280,7 @@ describe("generateInstallationToken hardening", () => {
       await expect(promise).rejects.toThrow();
 
       const expectedFingerprint = createHash("sha256")
-        .update(validPem)
+        .update(normalizeAppPrivateKey(validPem))
         .digest("hex")
         .slice(0, 8);
 
@@ -310,7 +311,7 @@ describe("getPrivateKey PEM shape validation (AC3)", () => {
     const id = uniqueId();
     mockFetch.mockResolvedValueOnce(mockTokenSuccess());
 
-    await generateInstallationToken(id);
+    await generateInstallationToken("ops", id);
 
     const pemWarnings = mockLogWarn.mock.calls.filter(
       (args) => typeof args[1] === "string" && args[1].includes("PEM"),
@@ -327,7 +328,7 @@ describe("getPrivateKey PEM shape validation (AC3)", () => {
       mockLogWarn.mockReset();
       try {
         mockFetch.mockResolvedValueOnce(mockTokenSuccess());
-        await generateInstallationToken(id);
+        await generateInstallationToken("ops", id);
       } catch {
         // Expected — invalid PEM can't sign
       }
@@ -360,7 +361,7 @@ describe("JWT exp margin (clock-skew tolerance, #122537945)", () => {
     const id = uniqueId();
     mockFetch.mockResolvedValueOnce(mockTokenSuccess());
 
-    await generateInstallationToken(id);
+    await generateInstallationToken("ops", id);
 
     const auth = mockFetch.mock.calls[0][1].headers.Authorization as string;
     expect(auth).toMatch(/^Bearer /);

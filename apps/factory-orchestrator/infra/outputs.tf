@@ -47,6 +47,23 @@ output "access_application_domain" {
 }
 
 output "doppler_config" {
-  description = "Isolated Doppler config holding staging Factory Orchestrator secrets."
+  description = "Staging Doppler branch config (inherits soleur/dev) holding staging Factory Orchestrator secrets."
   value       = doppler_config.factory_staging.name
+}
+
+# factory-runner (ADR-352) identifiers: non-secret, null below the stage that creates them.
+
+output "runner_tunnel_id" {
+  description = "factory-runner Cloudflare Tunnel id (null below runner_stage = host)."
+  value       = one(cloudflare_zero_trust_tunnel_cloudflared.factory_runner[*].id)
+}
+
+output "runner_access_aud" {
+  description = "factory-runner Access application AUD tag (null below runner_stage = access)."
+  value       = one(cloudflare_zero_trust_access_application.factory_runner[*].aud)
+}
+
+output "runner_server_id" {
+  description = "factory-runner Hetzner server id (null below runner_stage = host)."
+  value       = one(hcloud_server.factory_runner[*].id)
 }
