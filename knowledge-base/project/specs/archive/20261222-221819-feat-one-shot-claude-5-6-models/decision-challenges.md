@@ -26,4 +26,4 @@ Evidence for every row is in the plan's `## Research Insights`.
 | G8 comparison size | technical | Ruled by CTO agent, 2026-12-22: 12 Command Center tasks, one run per model, as a regression check; without authorization hosted chat and the leader loop stay on 5.5 - twelve pairs catch breakage but cannot rank quality. |
 | The model swap ships in PR 2, not in this branch's PR | operator (scope) | Default taken: all three PRs are planned here and nothing is dropped. This branch alone does not put Soleur on 5.6. |
 | npm 3-day release-age floor | operator (schedule) | Default taken: no waiver. PR 1b cannot merge before 2026-12-24 18:19 UTC. PR 1a does not wait for it. |
-| PR 2 comparisons (leader loop and Command Center) | operator (money) | Needs authorization before they run: at most about $15.30 ($3.30 plus 24 runs capped at $0.50). Without it, hosted chat and the leader loop stay on 5.5. |
+| PR 2 comparisons (leader loop and Command Center) | operator (money) | Approved by the owner on 2026-12-22 (#14563): at most about $15.30 ($3.30 plus 24 runs capped at $0.50). Hosted chat and the leader loop move only if the comparison passes. |
