@@ -130,6 +130,7 @@ build_runner() {
   # before any arm runs. The `cp -R` above carries it, and this line states the dependency where the
   # relocation-without-the-lib scan in scripts/lib/repo-write-boundary.test.sh can read it.
   cp "$SRC_LIB/repo-write-boundary.sh" "$dir/scripts/lib/" || return 1
+  cp "$SRC_LIB/infra-triggers.sh" "$dir/scripts/lib/" || return 1
   cp "$REPO_ROOT"/scripts/suite-shard-legs*.tsv "$dir/scripts/" || return 1
   python3 - "$dir/scripts/test-all.sh" "$recorder" <<'PY' || return 1
 import re, sys

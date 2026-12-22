@@ -65,3 +65,200 @@ export async function resolveNeedsReconnect(
   const wsInstall = await resolveInstallationId(userId);
   return wsInstall == null;
 }
+
+/**
+ * Orthogonal read-surface connection state for a connected repository (#14429).
+ *
+ * - `needsReconnect`: missing installation ID on a `ready` workspace (#4706/#4712),
+ *   recoverable via `useReconnect`.
+ * - `connectionNotEligible`: `ready` workspace with a resolved installation ID that
+ *   is explicitly `"unbound"` under the customer GitHub App binding gate (suspended,
+ *   uninstalled, or offboarded). Transient `"unknown"`, credential errors, and
+ *   unexpected errors stay `false` on read surfaces so active workspaces are never
+ *   instructed to Disconnect; execution gates remain fail-closed.
+ */
+export interface RepoConnectionState {
+  readonly needsReconnect: boolean;
+  readonly connectionNotEligible: boolean;
+}
+
+const MAX_SAFE_BIGINT = BigInt(Number.MAX_SAFE_INTEGER);
+const READ_SURFACE_BINDING_TIMEOUT_MS = 1_000;
+const READ_SURFACE_UNKNOWN_COOLDOWN_MS = 15_000;
+const READ_SURFACE_COOLDOWN_MAX_ENTRIES = 512;
+
+/**
+ * Bounded per-installation cooldown for read-surface `"unknown"` / timeout
+ * outcomes (#14429 review P2-2). Execution gates in `customer-bindings.ts`
+ * remain uncached and fail-closed; this short TTL only prevents repeated 5s
+ * latency cliffs on Settings SSR and tab-focus `GET /api/kb/tree` during a
+ * GitHub API outage.
+ */
+const readSurfaceUnknownUntil = new Map<number, number>();
+
+/** Test-only helper to clear the read-surface unknown cooldown map. */
+export function __resetRepoStatusCooldownForTests(): void {
+  readSurfaceUnknownUntil.clear();
+}
+
+function isInReadSurfaceUnknownCooldown(installationId: number, now: number): boolean {
+  const until = readSurfaceUnknownUntil.get(installationId);
+  if (until === undefined) return false;
+  if (now < until) return true;
+  readSurfaceUnknownUntil.delete(installationId);
+  return false;
+}
+
+function markReadSurfaceUnknownCooldown(installationId: number, now: number): void {
+  if (
+    readSurfaceUnknownUntil.size >= READ_SURFACE_COOLDOWN_MAX_ENTRIES &&
+    !readSurfaceUnknownUntil.has(installationId)
+  ) {
+    const oldestKey = readSurfaceUnknownUntil.keys().next().value;
+    if (oldestKey !== undefined) {
+      readSurfaceUnknownUntil.delete(oldestKey);
+    }
+  }
+  readSurfaceUnknownUntil.set(
+    installationId,
+    now + READ_SURFACE_UNKNOWN_COOLDOWN_MS,
+  );
+}
+
+async function warnReadSurface(
+  op: string,
+  message: string,
+  extra: Record<string, unknown>,
+): Promise<void> {
+  const { mirrorWarnWithDebounce } = await import("@/server/observability");
+  mirrorWarnWithDebounce(
+    null,
+    {
+      feature: "github-app",
+      op,
+      extra,
+      message,
+    },
+    "repo-status",
+    op,
+  );
+}
+
+function normalizePositiveSafeInstallId(raw: number | bigint): number | null {
+  if (typeof raw === "bigint") {
+    return raw > 0n && raw <= MAX_SAFE_BIGINT ? Number(raw) : null;
+  }
+  return Number.isSafeInteger(raw) && raw > 0 ? raw : null;
+}
+
+function isAppCredentialsMissingError(err: unknown): boolean {
+  return (
+    typeof err === "object" &&
+    err !== null &&
+    "name" in err &&
+    err.name === "AppCredentialsMissingError"
+  );
+}
+
+/**
+ * Derive `{ needsReconnect, connectionNotEligible }` in a single installation
+ * resolution pass for read surfaces (`SettingsPage`, `GET /api/kb/tree`).
+ *
+ * Keeps all `@/server/*` imports lazy so client-reachable helpers in this file
+ * stay free of server-only dependencies.
+ */
+export async function resolveRepoConnectionState(
+  repoStatus: string | null,
+  installationId: number | bigint | null | undefined,
+  userId: string,
+  activeWorkspaceId?: string,
+): Promise<RepoConnectionState> {
+  if (repoStatus !== "ready") {
+    return { needsReconnect: false, connectionNotEligible: false };
+  }
+
+  let rawId: number | bigint | null | undefined = installationId;
+  if (rawId == null) {
+    const { resolveInstallationId } = await import(
+      "@/server/resolve-installation-id"
+    );
+    rawId =
+      activeWorkspaceId !== undefined
+        ? await resolveInstallationId(userId, activeWorkspaceId)
+        : await resolveInstallationId(userId);
+  }
+
+  if (rawId == null) {
+    return { needsReconnect: true, connectionNotEligible: false };
+  }
+
+  const effectiveId = normalizePositiveSafeInstallId(rawId);
+  if (effectiveId === null) {
+    await warnReadSurface(
+      "repo-status-invalid-id",
+      "Invalid installation ID on read surface; suppressing not-eligible banner",
+      { errName: "InvalidInstallationId" },
+    );
+    return { needsReconnect: false, connectionNotEligible: false };
+  }
+
+  const now = Date.now();
+  if (isInReadSurfaceUnknownCooldown(effectiveId, now)) {
+    return { needsReconnect: false, connectionNotEligible: false };
+  }
+
+  try {
+    const { isCustomerInstallationBound } = await import(
+      "@/server/github/customer-bindings"
+    );
+    const lookupPromise = isCustomerInstallationBound(effectiveId);
+    // Prevent an unhandled rejection if the read-surface budget fires first.
+    lookupPromise.catch(() => {});
+
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const state = await Promise.race([
+      lookupPromise,
+      new Promise<"unknown">((resolve) => {
+        timer = setTimeout(
+          () => resolve("unknown"),
+          READ_SURFACE_BINDING_TIMEOUT_MS,
+        );
+      }),
+    ]).finally(() => {
+      if (timer !== undefined) clearTimeout(timer);
+    });
+
+    switch (state) {
+      case "unbound":
+        readSurfaceUnknownUntil.delete(effectiveId);
+        return { needsReconnect: false, connectionNotEligible: true };
+      case "bound":
+        readSurfaceUnknownUntil.delete(effectiveId);
+        return { needsReconnect: false, connectionNotEligible: false };
+      case "unknown": {
+        markReadSurfaceUnknownCooldown(effectiveId, Date.now());
+        await warnReadSurface(
+          "repo-status-binding-unknown",
+          "Customer installation binding check returned unknown on read surface; suppressing not-eligible banner",
+          { state: "unknown" },
+        );
+        return { needsReconnect: false, connectionNotEligible: false };
+      }
+      default: {
+        const _exhaustive: never = state;
+        return _exhaustive;
+      }
+    }
+  } catch (err: unknown) {
+    if (isAppCredentialsMissingError(err)) {
+      return { needsReconnect: false, connectionNotEligible: false };
+    }
+    const errName = err instanceof Error ? err.name : typeof err;
+    await warnReadSurface(
+      "repo-status-binding-error",
+      "Customer installation binding check threw on read surface; suppressing not-eligible banner",
+      { errName },
+    );
+    return { needsReconnect: false, connectionNotEligible: false };
+  }
+}

@@ -1501,4 +1501,31 @@ describe("cron-workspace-sync-health — arm-1 immediate re-sync after backfill 
       }),
     );
   });
+
+  it("installation_not_bound keeps the ok:false audit row but skips duplicate op:reconcile-backfill-sync capture", async () => {
+    WORKSPACE_ROWS = [{ id: "solo-1", repo_url: "https://github.com/synthetic-owner/repo" }];
+    USERS_ROWS = [{ id: "solo-1", github_username: "synthetic-owner" }];
+    resolveOwningDetailedSpy.mockResolvedValue({ outcome: "owned", installId: 501 });
+    syncWorkspaceSpy.mockResolvedValueOnce({
+      ok: false,
+      error: new Error("not bound"),
+      errorClass: "installation_not_bound",
+    });
+    const handler = await importHandler();
+    await handler({ step: makeStep(), logger });
+
+    expect(reportSilentFallbackSpy).not.toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ op: "reconcile-backfill-sync" }),
+    );
+    expect(appendKbSyncRowForWorkspaceSpy).toHaveBeenCalledWith(
+      expect.anything(),
+      "solo-1",
+      expect.objectContaining({
+        trigger: "reconcile_backfill",
+        ok: false,
+        error_class: "installation_not_bound",
+      }),
+    );
+  });
 });

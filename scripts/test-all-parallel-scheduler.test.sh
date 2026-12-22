@@ -59,7 +59,7 @@ REPO_ROOT="$(pwd)"
 export REPO_ROOT
 
 PASSES=0; FAILURES=0
-MIN_PASSES_FLOOR=119  # the full green count (100 + 11 for A12 #14131 + 8 for A13 #14252); raise it in the same edit that adds an arm
+MIN_PASSES_FLOOR=121  # the full green count (100 + 11 for A12 #14131 + 2 same-fill rows + 8 for A13 #14252); raise it in the same edit that adds an arm
 pass() { PASSES=$((PASSES + 1)); printf '[pass] %s\n' "$1"; }
 fail() { FAILURES=$((FAILURES + 1)); printf '[FAIL] %s\n' "$1"; }
 dump() { sed 's/^/    /' <<<"${1:-}"; }
@@ -196,15 +196,27 @@ EOF
 }
 mk_timeline_fixture indD 0.4
 mk_timeline_fixture indE 0.4
-mk_rel_fixture holdT  0.05 rel.indA2 none 20   # holds token T until indA2 has STARTED (or 2 s elapse)
+# The four holders below keep their token for HOLD_TAIL_S after the release, and give up waiting after
+# HOLD_CAP_TENTHS. Both are margins for a loaded host, not part of what is measured (#14535): the
+# backfill rows assert that independents launched AFTER indA2 (indB, indC) also start before the hold
+# ends, and with a 0.05 s tail and a 2 s cap a host at load ~1x its cores missed that on main and on
+# branches alike. A longer tail cannot hide a scheduler that serialises independents behind the held
+# token (they start after the hold ends however long it lasts), but it does widen the `S:x<E:holdT`
+# window enough for a scheduler that holds a slot back while the head is blocked to pass it, so the
+# bf1/bf5 arms also check, clock-free, that the independents launch before any reap (same_fill). The cost is the tail
+# per arm that runs one of these holders (backfill, parked-star and accumulation arms), plus the cap on the
+# FIFO-knob arms, where indA2 cannot start until the hold ends. (indA2 is the fixture the runner labels indA.)
+HOLD_TAIL_S=1
+HOLD_CAP_TENTHS=50
+mk_rel_fixture holdT  "$HOLD_TAIL_S" rel.indA2 none "$HOLD_CAP_TENTHS"   # holds token T until indA2 has STARTED (or the cap elapses)
 mk_rel_fixture headT  0.2  -        none
 mk_rel_fixture headY  0.3  -        none
 mk_rel_fixture xU     0.3  -        none
 mk_rel_fixture indA2  0.4  -        start      # independent that releases holdT/holdQ when it starts
-mk_rel_fixture holdQ  0.05 rel.indA2 none 20   # holds T for the parked-star arms; released by indA2 starting
+mk_rel_fixture holdQ  "$HOLD_TAIL_S" rel.indA2 none "$HOLD_CAP_TENTHS"   # holds T for the parked-star arms; released by indA2 starting
 mk_rel_fixture holdD  0.3  -        none       # holds T for 0.3 s without waiting on anyone (drain-order and torn star arms)
-mk_rel_fixture holdX  0.05 rel.indA2 none 20   # accumulation arm: live holder of X
-mk_rel_fixture holdY  0.05 rel.indA2 none 20   # accumulation arm: live holder of Y
+mk_rel_fixture holdX  "$HOLD_TAIL_S" rel.indA2 none "$HOLD_CAP_TENTHS"   # accumulation arm: live holder of X
+mk_rel_fixture holdY  "$HOLD_TAIL_S" rel.indA2 none "$HOLD_CAP_TENTHS"   # accumulation arm: live holder of Y
 mk_rel_fixture qA     0.3  -        none
 mk_rel_fixture qB     0.3  -        none
 mk_rel_fixture s1     0.3  -        none
@@ -245,6 +257,37 @@ started_order() { grep -oE '^\[run\] [^ ]+ started' <<<"$1" | awk '{print $2}' |
 # run_pos <label> <started|done> - line number of the runner's own `[run]` line in ARM_OUT (empty when absent).
 # These lines are written by the runner process itself, so their order is the order of its launch and reap events.
 run_pos() { grep -nE "^\[run\] $1 $2" <<<"$ARM_OUT" | head -1 | cut -d: -f1 || true; }
+# same_fill <label>... - every label's `started` line precedes the runner's FIRST `[run] <any> done` line, i.e. each
+# launched before any reap. A clock-free check: it holds however long the hold tail is and however loaded the host,
+# so it pins what the `S:x<E:holdT` timeline rows can only bound by HOLD_TAIL_S (a scheduler that keeps a slot in
+# reserve while a head is blocked launches the last independent after a reap, inside the tail window). False when
+# a `started` line or the first `done` line is absent, or when called with no labels.
+same_fill() {
+  local d s l
+  (( $# > 0 )) || return 1
+  d="$(grep -nE '^\[run\] [^ ]+ done' <<<"$ARM_OUT" | head -1 | cut -d: -f1 || true)"
+  [[ -n "$d" ]] || return 1
+  for l in "$@"; do s="$(run_pos "$l" started)"; [[ -n "$s" ]] && (( s < d )) || return 1; done
+}
+# same_fill_row <arm> <labels...> - one row: the arm must exit 0 and the pool must be exactly 4 wide (the runner
+# lowers the requested width to nproc, free memory / per-suite MB, or a cap; run_arm pins the per-suite MB to the
+# runner's 64 floor and scrubs the cap, so only nproc, or free memory under 4 x 64 MB, can), else the row fails on
+# that, never blaming the scheduler.
+same_fill_row() {
+  local arm="$1" w; shift
+  w="$(sed -n 's/^\[parallel\] mode engaged — width=\([0-9][0-9]*\) .*/\1/p' <<<"$ARM_OUT" | head -1)"
+  if [[ "$ARM_RC" != 0 ]]; then
+    fail "A10 — $arm: arm exited rc=$ARM_RC (timeout or crash); same-fill not measured"; dump "$ARM_OUT"
+  elif [[ -z "$w" ]]; then
+    fail "A10 — $arm: precondition: no 'mode engaged' line (parallel mode never engaged); same-fill not measured"; dump "$ARM_OUT"
+  elif [[ "$w" != 4 ]]; then
+    fail "A10 — $arm: precondition: pool width $w, need 4 (host nproc, or free memory under 256 MB, lowered it); same-fill not measured"; dump "$ARM_OUT"
+  elif same_fill "$@"; then
+    pass "A10 — $arm: $* all launch in the first fill, before any reap (no slot held back for the blocked head)"
+  else
+    fail "A10 — $arm: an independent launched only after a reap (slot held back while the head was blocked)"; dump "$ARM_OUT"
+  fi
+}
 
 # --- Sandbox builder --------------------------------------------------------
 # $1 = out path, $2 = arm name, $3 = lock_held (default 1; 0 omits lock-held marker).
@@ -256,6 +299,7 @@ build_sandbox() {
   # keys on that form. The others go through the variable loop so the file list
   # lives in one place.
   cp "$REPO_ROOT/scripts/lib/repo-write-boundary.sh" "$(dirname "$out")/lib/" || return 1
+  cp "$REPO_ROOT/scripts/lib/infra-triggers.sh" "$(dirname "$out")/lib/" || return 1
   for _lib in test-relevance-paths.sh test-suite-lanes.sh; do
     cp "$REPO_ROOT/scripts/lib/$_lib" "$(dirname "$out")/lib/" || return 1
   done
@@ -343,7 +387,7 @@ calls = {
     "bf5":       [("holdT","holdT.sh"),("headT","headT.sh"),("indA","indA2.sh"),("indB","indB.sh"),("indC","indC.sh"),("indD","indD.sh"),("indE","indE.sh")],
     "bf2":       [("holdT","holdT.sh"),("headY","headY.sh"),("xU","xU.sh"),("indA","indA2.sh")],
     "bf3":       [("holdQ","holdQ.sh"),("starS","starS.sh"),("indA","indA2.sh")],
-    "torn":      [("holdT","holdT.sh"),("headT","headT.sh")],
+    "torn":      [("holdT","holdD.sh"),("headT","headT.sh")],   # holdD: holds T 0.3 s, waits on no releaser (holdT.sh would sit out its cap)
     "many":      [("starS","starS.sh")] + [(f"ok{i}","ok.sh") for i in range(60)],
     "a11term":   [("starA11","ok.sh"),("w1","live_wait.sh",f"{fixtures}/a11term.r1"),("w2","live_wait.sh",f"{fixtures}/a11term.r2"),("post1","ok.sh"),("post2","ok.sh")],
     "a11int":    [("starA11","ok.sh"),("w1","live_wait.sh",f"{fixtures}/a11int.r1"),("w2","live_wait.sh",f"{fixtures}/a11int.r2"),("post1","ok.sh"),("post2","ok.sh")],
@@ -480,6 +524,8 @@ s = s[:i] + body + s[j:]
 s = sub_once(s, 'tc_acquire "test-all"', 'true "test-all"  # sandbox: lock neutered', 'tc_acquire call')
 import re
 s = re.sub(r'^tc_preamble\b.*$', 'true  # sandbox: preamble neutered', s, count=1, flags=re.M)
+# The orphan-process report scans every live process (3-6 s under load) once per arm; no row reads its output.
+s = sub_once(s, 'timeout 10 bash scripts/orphan-process-reaper.sh report', 'true', 'orphan reaper report call')
 
 open(path, 'w').write(s)
 print("sandbox built")
@@ -492,12 +538,14 @@ ts_filter() { local l; while IFS= read -r l; do printf '%s\t%s\n' "$(date +%s%N)
 
 run_arm() {  # <arm> [jobs-env] — an EMPTY second arg leaves the knob unset (serial arm)
   local arm="$1" jobs="${2-4}" lock_held="${ARM_LOCK_HELD:-1}"
+  # SOLEUR_TEST_SUITE_MEM_MB=64 below is the runner's floor, PINNED (not unset like the other runner calls), so the
+  # same-fill rows' 4-wide pool depends on nproc, not on the host's free memory / the 512 MB default.
   local sb="$TMP/runner-${arm}-${jobs}-lh${lock_held}.sh"
   ARM_OUT=""; ARM_RC=-1
   rm -f "$FIXTURES/timeline.log"
   build_sandbox "$sb" "$arm" "$lock_held" >/dev/null || { fail "sandbox build failed: $arm"; return 1; }
   if ARM_OUT=$(cd "$REPO_ROOT" && env -u CI -u SOLEUR_PJ_FIFO -u SOLEUR_DISABLE_SESSION_STATE -u GIT_OPTIONAL_LOCKS \
-            SOLEUR_SUBAGENT= SOLEUR_ALLOW_FULL_GATE= \
+            -u SOLEUR_TEST_JOBS_CAP SOLEUR_TEST_SUITE_MEM_MB=64 SOLEUR_SUBAGENT= SOLEUR_ALLOW_FULL_GATE= \
             ${ARM_CI:+CI="$ARM_CI"} ${ARM_DISABLE_SS:+SOLEUR_DISABLE_SESSION_STATE="$ARM_DISABLE_SS"} \
             ${ARM_FIFO:+SOLEUR_PJ_FIFO="$ARM_FIFO"} TEST_TIMING_LOG="${TIMING_FILE:-/dev/null}" TEST_GROUP=all \
             ${jobs:+SOLEUR_TEST_JOBS="$jobs"} timeout 120 bash "$sb" 2>&1 | { if [[ "${ARM_TS:-}" == 1 ]]; then ts_filter; else cat; fi; }); then
@@ -915,6 +963,7 @@ if tl_check "S:indA2<E:holdT" "S:indB<E:holdT" "S:indC<E:holdT" "S:headT>=E:hold
 else
   fail "A10 — backfill timeline wrong (independents must overlap holdT, headT must follow it)"; dump "$(cat "$FIXTURES/timeline.log")"
 fi
+same_fill_row bf1 indA indB indC
 # Solo attribution: backfill overlaps a suite with a LATER launch, so the first one must stop claiming sole
 # ownership of the machine-global tmp delta. The timing row carries the label and the tmp_delta field.
 assert_fixture_dir "$TMP"
@@ -1098,7 +1147,12 @@ fi
 # The knob: SOLEUR_PJ_FIFO=1 reproduces strict FIFO exactly - independents wait behind the blocked head, and the
 # launch order equals the frozen order recorded from main.
 ARM_FIFO=1 run_arm bf1 4 || true
-if [[ "$ARM_RC" == "0" ]] && tl_check "S:indA2>=E:holdT" "S:indB>=S:headT"; then
+# `S:indB>=E:holdT`, not `S:indB>=S:headT`: under FIFO headT and indB are launched in the same fill,
+# milliseconds apart, and each writes its own start stamp, so their order is process-start jitter
+# (measured: indB 3.4 ms first at load 8.6/16, #14535). Idling behind the blocked head means not
+# starting before the hold ends, which backfill violates and FIFO cannot; the launch ORDER itself is
+# pinned by the frozen-order row below, from the scheduler's own output rather than child stamps.
+if [[ "$ARM_RC" == "0" ]] && tl_check "S:indA2>=E:holdT" "S:indB>=E:holdT"; then
   pass "A10 — SOLEUR_PJ_FIFO=1 restores strict FIFO (independents idle behind the blocked head)"
 else
   fail "A10 — FIFO knob did not reproduce strict FIFO"; dump "$(cat "$FIXTURES/timeline.log")"
@@ -1159,6 +1213,7 @@ if [[ "$ARM_RC" == "0" && "$(verdict_lines "$ARM_OUT" | tr '\n' ' ')" == "holdT 
 else
   fail "A10 — non-canonical backfill shape wrong (rc=$ARM_RC)"; dump "$(cat "$FIXTURES/timeline.log")"
 fi
+same_fill_row bf5 indA indB indC
 # Cost, without a clock: lane_tokens_conflict calls while 60 suites queue behind a parked `*` suite.
 rm -f "$FIXTURES/conflict.count"
 run_arm many 4 || true
@@ -1194,6 +1249,7 @@ sb_nolock="$TMP/runner-nolock.sh"
 cp "$TARGET" "$sb_nolock"
 mkdir -p "$TMP/lib"
 cp "$REPO_ROOT/scripts/lib/repo-write-boundary.sh" "$TMP/lib/"
+cp "$REPO_ROOT/scripts/lib/infra-triggers.sh" "$TMP/lib/"
 for _lib in test-relevance-paths.sh test-suite-lanes.sh; do
   cp "$REPO_ROOT/scripts/lib/$_lib" "$TMP/lib/"
 done
@@ -1214,9 +1270,11 @@ _pj_drain
 s = s[:i] + body + s[j:]
 s = s.replace(a, 'true "test-all"  # sandbox: lock neutered', 1)
 s = re.sub(r'^tc_preamble\b.*$', 'true  # sandbox: preamble neutered', s, count=1, flags=re.M)
+_r = 'timeout 10 bash scripts/orphan-process-reaper.sh report'  # 3-6 s per arm under load; no row reads it
+assert s.count(_r) == 1; s = s.replace(_r, 'true')
 open(path, 'w').write(s)
 PY
-NL_OUT=$(cd "$REPO_ROOT" && env -u CI SOLEUR_SUBAGENT= SOLEUR_ALLOW_FULL_GATE= \
+NL_OUT=$(cd "$REPO_ROOT" && env -u CI -u SOLEUR_TEST_JOBS_CAP -u SOLEUR_TEST_SUITE_MEM_MB SOLEUR_SUBAGENT= SOLEUR_ALLOW_FULL_GATE= \
         TEST_TIMING_LOG=/dev/null TEST_GROUP=all SOLEUR_TEST_JOBS=8 \
         timeout 60 bash "$sb_nolock" 2>&1) || true
 if grep -q 'serial fallback — reason=lock-not-held' <<<"$NL_OUT"; then
@@ -1256,11 +1314,13 @@ _emit_bytes_probe "__run_boundary_end__"
 s = s[:i] + body + s[j:]
 s = s.replace(a, 'true "test-all"  # sandbox: lock neutered', 1)
 s = re.sub(r'^tc_preamble\b.*$', 'true  # sandbox: preamble neutered', s, count=1, flags=re.M)
+_r = 'timeout 10 bash scripts/orphan-process-reaper.sh report'  # 3-6 s per arm under load; no row reads it
+assert s.count(_r) == 1; s = s.replace(_r, 'true')
 open(path, 'w').write(s)
 PY
 assert_fixture_dir "$TMP"
 SL_TIMING="$TMP/stalelib-timing.tsv"; : > "$SL_TIMING"   # a REAL file: the A13 fallback stamp is read back from it
-SL_OUT=$(cd "$REPO_ROOT" && env -u CI SOLEUR_SUBAGENT= SOLEUR_ALLOW_FULL_GATE= \
+SL_OUT=$(cd "$REPO_ROOT" && env -u CI -u SOLEUR_TEST_JOBS_CAP -u SOLEUR_TEST_SUITE_MEM_MB SOLEUR_SUBAGENT= SOLEUR_ALLOW_FULL_GATE= \
         TEST_TIMING_LOG="$SL_TIMING" TEST_GROUP=all SOLEUR_TEST_JOBS=8 \
         timeout 60 bash "$sb_stale" 2>&1) || true
 if grep -q 'serial fallback — reason=lane-table-unavailable' <<<"$SL_OUT" && ! grep -q '\[parallel\] mode engaged' <<<"$SL_OUT"; then
@@ -1281,7 +1341,7 @@ fi
 # jobs validation: malformed values exit 2. The `|| RC=$?` shape is required —
 # a bare `VAR=$(cmd)` under `set -e` aborts on the non-zero before $? is read.
 JB_RC=0
-JB_OUT=$(cd "$REPO_ROOT" && env -u CI SOLEUR_SUBAGENT= SOLEUR_ALLOW_FULL_GATE= \
+JB_OUT=$(cd "$REPO_ROOT" && env -u CI -u SOLEUR_TEST_JOBS_CAP -u SOLEUR_TEST_SUITE_MEM_MB SOLEUR_SUBAGENT= SOLEUR_ALLOW_FULL_GATE= \
         TEST_TIMING_LOG=/dev/null TEST_GROUP=all SOLEUR_TEST_JOBS=banana \
         timeout 60 bash "$sb_nolock" 2>&1) || JB_RC=$?
 if [[ "$JB_RC" == "2" ]]; then
@@ -1290,7 +1350,7 @@ else
   fail "A6 — SOLEUR_TEST_JOBS=banana exited $JB_RC, expected 2"; dump "$JB_OUT"
 fi
 JB2_RC=0
-JB2_OUT=$(cd "$REPO_ROOT" && env -u CI SOLEUR_SUBAGENT= SOLEUR_ALLOW_FULL_GATE= \
+JB2_OUT=$(cd "$REPO_ROOT" && env -u CI -u SOLEUR_TEST_JOBS_CAP -u SOLEUR_TEST_SUITE_MEM_MB SOLEUR_SUBAGENT= SOLEUR_ALLOW_FULL_GATE= \
         TEST_TIMING_LOG=/dev/null TEST_GROUP=all SOLEUR_TEST_JOBS=bogus \
         timeout 60 bash scripts/test-all.sh --enumerate 2>&1) || JB2_RC=$?
 if [[ "${JB2_RC:-0}" == "2" ]]; then
@@ -1313,7 +1373,7 @@ run_arm_split() {  # <arm> [jobs-env]
   rm -f "$outf" "$errf" "$FIXTURES/${arm}.r1" "$FIXTURES/${arm}.r2"
   build_sandbox "$sb" "$arm" >/dev/null || { fail "split sandbox build failed: $arm"; return 1; }
   (
-    cd "$REPO_ROOT" && env -u CI -u SOLEUR_PJ_FIFO SOLEUR_SUBAGENT= SOLEUR_ALLOW_FULL_GATE= \
+    cd "$REPO_ROOT" && env -u CI -u SOLEUR_PJ_FIFO -u SOLEUR_TEST_JOBS_CAP -u SOLEUR_TEST_SUITE_MEM_MB SOLEUR_SUBAGENT= SOLEUR_ALLOW_FULL_GATE= \
       TEST_TIMING_LOG=/dev/null TEST_GROUP=all \
       ${jobs:+SOLEUR_TEST_JOBS="$jobs"} \
       python3 -c 'import os, signal, sys; signal.signal(signal.SIGINT, signal.SIG_DFL); os.execvp(sys.argv[1], sys.argv[1:])' \

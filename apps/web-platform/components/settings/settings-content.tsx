@@ -19,6 +19,8 @@ interface SettingsContentProps {
   repoStatus: RepoStatus;
   repoLastSyncedAt: string | null;
   needsReconnect: boolean;
+  /** #14429 — `ready` workspace whose stored customer installation is unbound. */
+  connectionNotEligible?: boolean;
   /**
    * feat-operator-cc-oauth — operator+kill-switch gated; surfaces the
    * subscription-token toggle in the key form. Default false (non-operator).
@@ -66,6 +68,7 @@ export function SettingsContent({
   repoStatus,
   repoLastSyncedAt,
   needsReconnect,
+  connectionNotEligible = false,
   canUseOauthCredential = false,
   hasOauthToken = false,
   oauthInEffect = false,
@@ -126,6 +129,7 @@ export function SettingsContent({
         repoStatus={repoStatus}
         repoLastSyncedAt={repoLastSyncedAt}
         needsReconnect={needsReconnect}
+        connectionNotEligible={connectionNotEligible}
         // ADR-044 PR-1 (FR3): members of a team workspace see the read-only
         // connection summary (no connect/disconnect). Solo users (no identity,
         // or owner of their own workspace) keep the full controls.
