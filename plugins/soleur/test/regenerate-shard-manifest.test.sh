@@ -2324,7 +2324,7 @@ if [[ "$_rm_rr" == *" --workflow main-health-monitor.yml"* && "$_rm_rr" != *"--t
       && "$_rm_rr" == *" --write"* && "$_rm_rr" == "rerun: python3 "*"$GEN"* ]]; then
   check pass "RM-R1: all --timings-dir dirs non-serial — rerun drops them all and fetches --workflow main-health-monitor.yml"
 else
-  check fail "RM-R1: all-dirs-bad rerun wrong: $(cat "$FRM/w2-err.txt")"
+  check fail "RM-R1: all-dirs-bad rerun wrong: (rerun line: ${_rm_rr:-<absent>}) $(cat "$FRM/w2-err.txt")"
 fi
 
 # RM2 (mutation 2: check only the first file) — two shapes, the jobs=2 file
@@ -2345,7 +2345,7 @@ if grep -qF "drop the non-serial --timings-dir dir(s) $FRM/w2;" "$FRM/two-err.tx
          && "$_rm_rr" != *"--workflow"* ]]; then
   check pass "RM-R2: a mixed --timings-dir window — remedy names the non-serial dir, rerun keeps only the serial one"
 else
-  check fail "RM-R2: partial --timings-dir remedy/rerun wrong: $(cat "$FRM/two-err.txt")"
+  check fail "RM-R2: partial --timings-dir remedy/rerun wrong: (rerun line: ${_rm_rr:-<absent>}) $(cat "$FRM/two-err.txt")"
 fi
 rm_leg "$FRM/mixed" suite-timings-scripts-12 $'\tjobs=1'
 rm_leg "$FRM/mixed" suite-timings-scripts-2 $'\tjobs=2'
@@ -2649,7 +2649,7 @@ if grep -qF 'run(s) 7001 are not serial, and --run wins over --workflow' "$FRM/f
          && "$_rm_rr" == *" --write"* ]]; then
   check pass "RM-R3: --run refusal names run 7001 and the rerun drops --run for --workflow main-health-monitor.yml"
 else
-  check fail "RM-R3: --run remedy loops or is not a command: $(cat "$FRM/f-run-err.txt")"
+  check fail "RM-R3: --run remedy loops or is not a command: (rerun line: ${_rm_rr:-<absent>}) $(cat "$FRM/f-run-err.txt")"
 fi
 # RM-R4: ci.yml --runs — the rerun keeps --runs 1 and points at the monitor.
 _rm_rr="$(grep '^rerun: ' "$FRM/f-runs-err.txt" || true)"
@@ -2657,7 +2657,7 @@ if grep -qF 'the ci.yml window is not serial' "$FRM/f-runs-err.txt" \
    && [[ "$_rm_rr" == *" --runs 1 "* && "$_rm_rr" == *" --workflow main-health-monitor.yml"* ]]; then
   check pass "RM-R4: ci.yml --runs refusal reruns with --runs 1 --workflow main-health-monitor.yml"
 else
-  check fail "RM-R4: ci.yml --runs remedy/rerun wrong: $(cat "$FRM/f-runs-err.txt")"
+  check fail "RM-R4: ci.yml --runs remedy/rerun wrong: (rerun line: ${_rm_rr:-<absent>}) $(cat "$FRM/f-runs-err.txt")"
 fi
 # RM-R5: the monitor window itself non-serial — no flag fix: the remedy says so,
 # gives the exact dispatch command, and the rerun is the same argv.
@@ -2675,7 +2675,7 @@ else
      && [[ "$(cat "$FRM/mb-durations.tsv")" == SENTINEL && ! -e "$FRM/mb-manifest.tsv" ]]; then
     check pass "RM-R5: a non-serial monitor window refuses with no flag remedy, the dispatch command and an unchanged rerun"
   else
-    check fail "RM-R5: monitor-source remedy wrong: $(cat "$FRM/mb-err.txt")"
+    check fail "RM-R5: monitor-source remedy wrong: (rerun line: ${_rm_rr:-<absent>}) $(cat "$FRM/mb-err.txt")"
   fi
 fi
 
