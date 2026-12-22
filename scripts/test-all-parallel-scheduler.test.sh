@@ -199,7 +199,8 @@ mk_timeline_fixture indE 0.4
 # token (they start after the hold ends however long it lasts), but it does widen the `S:x<E:holdT`
 # window enough for a scheduler that holds a slot back while the head is blocked to pass it, so the
 # bf1/bf5 arms also check, clock-free, that the independents launch before any reap (same_fill). The cost is the tail
-# per backfill arm, plus the cap on the FIFO-knob arms, where indA2 cannot start until the hold ends.
+# per arm that runs one of these holders (backfill, parked-star and accumulation arms), plus the cap on the
+# FIFO-knob arms, where indA2 cannot start until the hold ends. (indA2 is the fixture the runner labels indA.)
 HOLD_TAIL_S=1
 HOLD_CAP_TENTHS=50
 mk_rel_fixture holdT  "$HOLD_TAIL_S" rel.indA2 none "$HOLD_CAP_TENTHS"   # holds token T until indA2 has STARTED (or the cap elapses)
@@ -263,14 +264,18 @@ same_fill() {
   [[ -n "$d" ]] || return 1
   for l in "$@"; do s="$(run_pos "$l" started)"; [[ -n "$s" ]] && (( s < d )) || return 1; done
 }
-# same_fill_row <arm> <labels...> - one row: the pool must be exactly 4 wide (the runner can lower the requested
-# width to nproc, free memory / per-suite MB, or a cap), else a fill of 4 cannot happen and the row fails on the
-# PRECONDITION, never blaming the scheduler.
+# same_fill_row <arm> <labels...> - one row: the arm must exit 0 and the pool must be exactly 4 wide (the runner
+# lowers the requested width to nproc, free memory / per-suite MB, or a cap; run_arm pins the per-suite MB to the
+# runner's 64 floor so only nproc can), else the row fails on that, never blaming the scheduler.
 same_fill_row() {
   local arm="$1" w; shift
-  w="$(sed -n 's/^\[parallel\] mode engaged .* width=\([0-9][0-9]*\) .*/\1/p' <<<"$ARM_OUT" | head -1)"
-  if [[ "$w" != 4 ]]; then
-    fail "A10 — $arm: precondition: pool width '${w:-absent}', need 4 (host nproc/free memory or a cap lowered it); same-fill not measured"
+  w="$(sed -n 's/^\[parallel\] mode engaged — width=\([0-9][0-9]*\) .*/\1/p' <<<"$ARM_OUT" | head -1)"
+  if [[ "$ARM_RC" != 0 ]]; then
+    fail "A10 — $arm: arm exited rc=$ARM_RC (timeout or crash); same-fill not measured"; dump "$ARM_OUT"
+  elif [[ -z "$w" ]]; then
+    fail "A10 — $arm: precondition: no 'mode engaged' line (parallel mode never engaged); same-fill not measured"; dump "$ARM_OUT"
+  elif [[ "$w" != 4 ]]; then
+    fail "A10 — $arm: precondition: pool width $w, need 4 (host nproc or a cap lowered it); same-fill not measured"; dump "$ARM_OUT"
   elif same_fill "$@"; then
     pass "A10 — $arm: $* all launch in the first fill, before any reap (no slot held back for the blocked head)"
   else
@@ -505,6 +510,8 @@ s = s[:i] + body + s[j:]
 s = sub_once(s, 'tc_acquire "test-all"', 'true "test-all"  # sandbox: lock neutered', 'tc_acquire call')
 import re
 s = re.sub(r'^tc_preamble\b.*$', 'true  # sandbox: preamble neutered', s, count=1, flags=re.M)
+# The orphan-process report scans every live process (3-6 s under load) once per arm; no row reads its output.
+s = sub_once(s, 'timeout 10 bash scripts/orphan-process-reaper.sh report', 'true', 'orphan reaper report call')
 
 open(path, 'w').write(s)
 print("sandbox built")
@@ -522,7 +529,7 @@ run_arm() {  # <arm> [jobs-env] — an EMPTY second arg leaves the knob unset (s
   rm -f "$FIXTURES/timeline.log"
   build_sandbox "$sb" "$arm" "$lock_held" >/dev/null || { fail "sandbox build failed: $arm"; return 1; }
   if ARM_OUT=$(cd "$REPO_ROOT" && env -u CI -u SOLEUR_PJ_FIFO -u SOLEUR_DISABLE_SESSION_STATE -u GIT_OPTIONAL_LOCKS \
-            -u SOLEUR_TEST_JOBS_CAP -u SOLEUR_TEST_SUITE_MEM_MB SOLEUR_SUBAGENT= SOLEUR_ALLOW_FULL_GATE= \
+            -u SOLEUR_TEST_JOBS_CAP SOLEUR_TEST_SUITE_MEM_MB=64 SOLEUR_SUBAGENT= SOLEUR_ALLOW_FULL_GATE= \
             ${ARM_CI:+CI="$ARM_CI"} ${ARM_DISABLE_SS:+SOLEUR_DISABLE_SESSION_STATE="$ARM_DISABLE_SS"} \
             ${ARM_FIFO:+SOLEUR_PJ_FIFO="$ARM_FIFO"} TEST_TIMING_LOG="${TIMING_FILE:-/dev/null}" TEST_GROUP=all \
             ${jobs:+SOLEUR_TEST_JOBS="$jobs"} timeout 120 bash "$sb" 2>&1 | { if [[ "${ARM_TS:-}" == 1 ]]; then ts_filter; else cat; fi; }); then
@@ -1247,6 +1254,8 @@ _pj_drain
 s = s[:i] + body + s[j:]
 s = s.replace(a, 'true "test-all"  # sandbox: lock neutered', 1)
 s = re.sub(r'^tc_preamble\b.*$', 'true  # sandbox: preamble neutered', s, count=1, flags=re.M)
+_r = 'timeout 10 bash scripts/orphan-process-reaper.sh report'  # 3-6 s per arm under load; no row reads it
+assert s.count(_r) == 1; s = s.replace(_r, 'true')
 open(path, 'w').write(s)
 PY
 NL_OUT=$(cd "$REPO_ROOT" && env -u CI -u SOLEUR_TEST_JOBS_CAP -u SOLEUR_TEST_SUITE_MEM_MB SOLEUR_SUBAGENT= SOLEUR_ALLOW_FULL_GATE= \
@@ -1287,6 +1296,8 @@ _pj_drain
 s = s[:i] + body + s[j:]
 s = s.replace(a, 'true "test-all"  # sandbox: lock neutered', 1)
 s = re.sub(r'^tc_preamble\b.*$', 'true  # sandbox: preamble neutered', s, count=1, flags=re.M)
+_r = 'timeout 10 bash scripts/orphan-process-reaper.sh report'  # 3-6 s per arm under load; no row reads it
+assert s.count(_r) == 1; s = s.replace(_r, 'true')
 open(path, 'w').write(s)
 PY
 SL_OUT=$(cd "$REPO_ROOT" && env -u CI -u SOLEUR_TEST_JOBS_CAP -u SOLEUR_TEST_SUITE_MEM_MB SOLEUR_SUBAGENT= SOLEUR_ALLOW_FULL_GATE= \

@@ -114,7 +114,7 @@ assert s.count(old) == 1, f"expected exactly one {old.strip()!r}, found {s.count
 s = s.replace(old, old + '_repo_state() { return 1; }  # sandbox: recorder runs no suite\n')
 old = 'timeout 10 bash scripts/orphan-process-reaper.sh report'
 assert s.count(old) == 1, f"expected exactly one {old!r}, found {s.count(old)}"
-s = s.replace(old, 'true  # sandbox: recorder runs no suite')
+s = s.replace(old, 'true')  # sandbox: recorder runs no suite; `|| _orphan_rc=$?` stays live
 
 open(path, 'w').write(s)
 PY
