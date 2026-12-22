@@ -318,10 +318,12 @@ export const WORKSPACE_RECONCILE_SENTRY_FEATURE =
 export const ERROR_CLASS_NON_FAST_FORWARD = "non_fast_forward" as const;
 export const ERROR_CLASS_WORKSPACE_NOT_READY = "workspace_not_ready" as const;
 export const ERROR_CLASS_SYNC_FAILED = "sync_failed" as const;
+export const ERROR_CLASS_INSTALLATION_NOT_BOUND = "installation_not_bound" as const;
 export type KbSyncErrorClass =
   | typeof ERROR_CLASS_NON_FAST_FORWARD
   | typeof ERROR_CLASS_WORKSPACE_NOT_READY
-  | typeof ERROR_CLASS_SYNC_FAILED;
+  | typeof ERROR_CLASS_SYNC_FAILED
+  | typeof ERROR_CLASS_INSTALLATION_NOT_BOUND;
 
 /**
  * Rich kb_sync_history row shape used by webhook-push reconcile (#4224)
