@@ -56,3 +56,20 @@ helpers each went red (the id check off: 3 FAIL; the any-request check off: 2 FA
 
 Residual, by design: an arm path outside the per-merge `--arm` run (another script, a workflow step) is not run by
 this guard; the workflow invokes only `--arm` and `--sweep`, and `--sweep` acts only on ids already on the books.
+
+## Addendum — 2026-12-22 (fix round 2 on f9ece94)
+
+Round 2 showed the run alone misses arm code gated on an environment value, a state shape, a clock or an earlier
+successful request, and that the "script appends to NAME" row passed only because its lib was absent. Ruled by CTO
+agent, 2026-12-22: the threat model is accidental drift; ship the run hardened (`env -i`, the workflow's push-to-main
+`GITHUB_*` values, a full state record) plus a literal check that no non-comment line of `arm-heartbeats.sh` names
+the factory runner. Name side: `${NAME:=x}` counts as a write, libs are found by `.` or `source` with `$SCRIPT_DIR`
+or `${SCRIPT_DIR}` at any indent, `script-NAME-*` names its branch, and the script rows run beside the real lib with
+an unmodified-copy row that must pass. Measured: `runner-scripts.test.sh` 288 passed, 0 failed; `RS_MIN_CASES`
+281 -> 288. Five mutations each went red on exactly the row named for them (the one-write count off, the literal
+check off, `:=` read as a read, the lib-unreadable branch off, the lib-write branch off).
+
+Accepted residuals (deliberate evasion, a review matter per the ruling): a split-literal address behind an env,
+state, clock or post-success gate; curl reached outside PATH; obfuscated NAME writes (`printf -v 'NA''ME'`, nested
+sourcing) and jq-concatenated names, which fail closed at runtime (create-betterstack-source.sh refuses at A1 and
+runner-apply.sh's preflight refuses when no heartbeat matches).

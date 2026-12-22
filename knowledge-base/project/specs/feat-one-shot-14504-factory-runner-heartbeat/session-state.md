@@ -5,7 +5,7 @@
 - Plan file: knowledge-base/project/plans/2026-12-22-feat-factory-runner-stg-heartbeat-plan.md
 - Status: complete
 - run_health_dir: .soleur/runs/feat-one-shot-14504-factory-runner-heartbeat-20261222T101611Z
-- cto_spawns=0 (pipeline-level; planning-phase CTO rulings recorded in decision-challenges.md)
+- cto_spawns=1 (pipeline-level; fix round 2 arm-guard evidence bar; planning-phase CTO rulings recorded in decision-challenges.md)
 
 ### Errors
 

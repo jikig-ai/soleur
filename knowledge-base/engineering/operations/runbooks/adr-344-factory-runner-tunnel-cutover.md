@@ -981,19 +981,17 @@ code PR (step 5) plus its attended run, and each completed step is a safe resume
    3. Code PR 2 removes `prevent_destroy` from the unstaged resources and sets `runner_enabled = false` in
       `runner.auto.tfvars`. Its apply deletes the volume, the LUKS key and its Doppler secret, the `stg` environment
       and the runner Doppler project.
-   4. A web-root code PR removes the heartbeat, last: `runner-apply.sh` needs it to exist for its pause and its
-      preflight, so it goes only after the applies of code PRs 1 and 2. It deletes the
+   4. A web-root code PR removes the heartbeat, last, after the applies of code PRs 1 and 2. It deletes the
       `betteruptime_heartbeat.factory_runner_stg` block (`apps/web-platform/infra/factory-runner-heartbeat.tf`), its
-      `heartbeat-manifest.ts` row, the two log alerts once #14504 part 2 has added them, and the F23 block of
-      `runner-scripts.test.sh` (the `hb_*` helpers, their two checks and their fixture rows), lowering `RS_MIN_CASES`
-      by the rows it deletes. It KEEPS the `-target` line of every resource it deletes in
-      `apply-web-platform-infra.yml`: a bare `-target` on an address with no configuration plans its destroy, while
-      without it Terraform plans "No changes" and leaves the resource in state. The destroy guard counts those
-      deletes, so the merge commit carries a line containing exactly `[ack-destroy]`. That line acks every delete in
-      the apply's `-target` scope, including one an earlier failed or skipped apply left pending, so the PR deletes
-      nothing else and merges only after the last `apply-web-platform-infra` run on `main` succeeded. A follow-up PR
-      drops those `-target` lines only after that apply logs `Destruction complete` for each. The three expense rows
-      become `retired`.
+      `heartbeat-manifest.ts` row, the two log alerts once #14504 part 2 has added them, and the
+      `F23 heartbeat (#14504)` section of `runner-scripts.test.sh`, lowering `RS_MIN_CASES` by the rows it deletes.
+      It KEEPS the `-target` line of every resource it deletes in `apply-web-platform-infra.yml`: a bare `-target` on
+      an address with no configuration plans its destroy, while without it Terraform plans "No changes" and leaves the
+      resource in state. The destroy guard counts those deletes, so the merge commit carries a line containing exactly
+      `[ack-destroy]`, which acks every delete the apply's plan counts. So the PR must delete nothing else, and the
+      operator confirms that the deletes the apply reports are exactly `betteruptime_heartbeat.factory_runner_stg`
+      (plus the two log alerts, once part 2 has added them). A follow-up PR drops those `-target` lines only after
+      that apply logs `Destruction complete` for each. The three expense rows become `retired`.
 
    No committed Guard 1 set covers the applies of code PRs 1 and 2 today: `steady` allows no runner-owned change,
    and no `decommission-*` set exists in `runner-expected-sets.json` or in `runner-apply.sh`'s set list. Each of the

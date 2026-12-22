@@ -1234,9 +1234,11 @@ done
 # The Terraform heartbeat lives in another root (apps/web-platform/infra), but these scripts find it by name:
 # create-betterstack-source.sh NAME= at A1, and runner-apply.sh's preflight, pause and re-arm lines. Pin every one of
 # those spellings to the .tf literal and require it born paused with paused ignored (hb_tf_verdict). The per-merge
-# arm is checked by RUNNING it (hb_arm_verdict): a spelling scan of arm-heartbeats.sh cannot see every way bash can
-# reach an id, and a run with only this heartbeat in state shows whether any path does. Each verdict names its first
-# failing reason; the fixture rows below drive every reason both ways.
+# arm (hb_arm_verdict) is RUN under a clean, workflow-like environment with this heartbeat as the only resource in
+# state, and its text may not name the factory runner at all: the run catches unconditional paths however they are
+# spelled, the literal check catches a gated one written the obvious way. Threat model (CTO ruling 2026-12-22):
+# accidental drift. Deliberate evasion is a review matter, since an evader can edit this test too. Each verdict names
+# its first failing reason; the fixture rows below drive every reason both ways.
 RS_ROOT="$(cd "$INFRA_DIR/../../.." && pwd)"
 HB_TF="$RS_ROOT/apps/web-platform/infra/factory-runner-heartbeat.tf"
 HB_ARM="$RS_ROOT/apps/web-platform/infra/arm-heartbeats.sh"
@@ -1277,20 +1279,26 @@ hb_need() { # <want> <ERE> <text> <reason>: silent when the count equals want; e
   [[ "$n" =~ ^[0-9]+$ ]] || { printf 'unmeasurable-%s' "$4"; return 1; }
   [ "$n" -eq "$1" ] || { printf '%s' "$4"; return 1; }
 }
-# shellcheck disable=SC2016 # an ERE: the $ characters are matched, never expanded
-HB_NAME_WRITE='(^|[^$A-Za-z0-9_{#])NAME([^A-Za-z0-9_]|$)' # NAME not read as $NAME, ${NAME} or ${#NAME}
-hb_script_name() { # <script> -> its NAME literal, else empty
-  # The script's only non-read mention of NAME must be its NAME='x' line (so NAME+=, read NAME, printf -v NAME and
-  # eval "NAME=..." all count), and no file it sources from $SCRIPT_DIR may mention NAME outside a read.
-  local refs lib
-  refs="$(grep -vE '^[[:space:]]*#' "$1" 2>/dev/null | grep -E "$HB_NAME_WRITE" || :)"
-  [ "$(grep -c . <<<"$refs")" -eq 1 ] || return 0
-  # shellcheck disable=SC2016 # a sed program matching the literal text $SCRIPT_DIR
+hb_name_writes() { # <file> -> its non-comment lines that mention NAME other than as a pure read
+  # Reads removed first: $NAME, ${NAME}, ${#NAME}, ${NAME:-x}/${NAME-x}/${NAME:?x}/${NAME+x}. What is left (NAME=,
+  # NAME+=, ${NAME:=x}, read NAME, printf -v NAME, eval "NAME=...") is a write.
+  # shellcheck disable=SC2016 # sed programs: the $ characters are matched, never expanded
+  grep -vE '^[[:space:]]*#' "$1" 2>/dev/null \
+    | sed -E 's/\$\{#?NAME\}//g; s/\$\{NAME:?[-?+][^}]*\}//g; s/\$NAME([^A-Za-z0-9_]|$)/\1/g' \
+    | grep -E '(^|[^A-Za-z0-9_])NAME([^A-Za-z0-9_]|$)' || :
+}
+hb_script_name() { # <script>: sets HB_SN to its NAME literal, else HB_SN="" and HB_SN_WHY to the reason
+  local refs lib d
+  HB_SN=""; HB_SN_WHY=""; d="$(dirname "$1")"
+  refs="$(hb_name_writes "$1")"
+  [ "$(grep -c . <<<"$refs")" -eq 1 ] || { HB_SN_WHY=name-not-written-exactly-once; return; }
+  # A lib it sources from $SCRIPT_DIR (`.` or `source`, any indent) may not write NAME either.
   while IFS= read -r lib; do
-    [ -r "$(dirname "$1")/$lib" ] || return 0
-    if grep -qE "$HB_NAME_WRITE" < <(grep -vE '^[[:space:]]*#' "$(dirname "$1")/$lib"); then return 0; fi
-  done < <(sed -nE 's/^\. "\$SCRIPT_DIR\/([^"]+)".*/\1/p' "$1")
-  sed -nE "s/^NAME=(['\"])([a-z0-9][a-z0-9-]*)\\1[[:space:]]*\$/\\2/p" <<<"$refs"
+    [ -r "$d/$lib" ] || { HB_SN_WHY=sourced-lib-unreadable; return; }
+    [ -z "$(hb_name_writes "$d/$lib")" ] || { HB_SN_WHY=sourced-lib-writes-NAME; return; }
+  done < <(sed -nE 's/^[[:space:]]*(\.|source)[[:space:]]+"\$\{?SCRIPT_DIR\}?\/([^"]+)".*/\2/p' "$1")
+  HB_SN="$(sed -nE "s/^NAME=(['\"])([a-z0-9][a-z0-9-]*)\\1[[:space:]]*\$/\\2/p" <<<"$refs")"
+  [ -n "$HB_SN" ] || HB_SN_WHY=not-a-plain-literal
 }
 hb_tf_verdict() { # <tf> <script-with-NAME=> <runner-apply.sh>
   local stripped body want got all toks f hdr='^resource[[:space:]]+"betteruptime_heartbeat"[[:space:]]+"factory_runner_stg"[[:space:]]*\{'
@@ -1305,8 +1313,8 @@ hb_tf_verdict() { # <tf> <script-with-NAME=> <runner-apply.sh>
   hb_need 1 '^[[:space:]]*name[[:space:]]*=' "$body" name-not-exactly-once || return
   got="$(sed -nE 's/^[[:space:]]*name[[:space:]]*=[[:space:]]*"([a-z0-9][a-z0-9-]*)"[[:space:]]*$/\1/p' <<<"$body")"
   [ -n "$got" ] || { printf 'name-not-a-plain-literal'; return; }
-  want="$(hb_script_name "$2")"
-  [ -n "$want" ] || { printf 'script-NAME-unreadable'; return; }
+  hb_script_name "$2"; want="$HB_SN"
+  [ -n "$want" ] || { printf 'script-NAME-%s' "$HB_SN_WHY"; return; }
   [ "$got" = "$want" ] || { printf 'name-%s-differs-from-script-%s' "$got" "$want"; return; }
   hb_need 1 '^[[:space:]]*paused[[:space:]]*=[[:space:]]*true[[:space:]]*$' "$body" not-born-paused || return
   hb_need 1 '^[[:space:]]*ignore_changes[[:space:]]*=[[:space:]]*\[[[:space:]]*paused[[:space:]]*\][[:space:]]*$' "$body" paused-not-ignored || return
@@ -1321,34 +1329,37 @@ hb_tf_verdict() { # <tf> <script-with-NAME=> <runner-apply.sh>
   [ "$toks" = "$want" ] || { printf 'runner-apply-names-%s-not-%s' "$(tr '\n' ',' <<<"$toks")" "$want"; return; }
   printf 'ok'
 }
-hb_arm_verdict() { # <arm-heartbeats.sh> -> ok when a per-merge --arm run with only this heartbeat in state sends no request
+hb_arm_verdict() { # <arm-heartbeats.sh> -> ok when a per-merge --arm run sends no request and the text never names the runner
   local d="$HBF/run" out rc
   [ -s "$1" ] || { printf 'arm-script-missing-or-empty'; return; }
   rm -rf "$d"; mkdir -p "$d/bin"; : >"$d/curl.log"
-  # shellcheck disable=SC2016 # the fake curl's own text: $* expands when the fake runs, not here
   printf '#!/bin/bash\nprintf "%%s\\n" "$*" >>"%s/curl.log"\nexit 22\n' "$d" >"$d/bin/curl"; chmod +x "$d/bin/curl"
   # The stg heartbeat is the only resource in state, so every per-merge arm_one finds nothing and skips: any request
   # at all means some path reached a heartbeat the per-merge list does not own.
-  printf '{"values":{"root_module":{"resources":[{"address":"betteruptime_heartbeat.factory_runner_stg","values":{"id":"%s","name":"soleur-factory-runner-stg","paused":true}}]}}}\n' "$HB_ID" >"$d/tfstate.json"
-  out="$(PATH="$d/bin:$PATH" BS_TOKEN=fake-token TFSTATE_JSON="$d/tfstate.json" ARMED_UNCONFIRMED="$d/books" \
-    ARM_POLL_INTERVAL_S=10 timeout 120 bash "$1" --arm 2>&1)"; rc=$?
+  printf '{"values":{"root_module":{"resources":[{"address":"betteruptime_heartbeat.factory_runner_stg","mode":"managed","type":"betteruptime_heartbeat","name":"factory_runner_stg","values":{"id":"%s","name":"soleur-factory-runner-stg","paused":true}}]}}}\n' "$HB_ID" >"$d/tfstate.json"
+  # env -i: no exported function, BASH_ENV or caller variable reaches the run; the GITHUB_* values are the push to main
+  # the apply workflow runs on.
+  out="$(env -i PATH="$d/bin:$(dirname "$(command -v jq)"):/usr/bin:/bin" HOME="$d" TMPDIR="$d" \
+    CI=true GITHUB_ACTIONS=true GITHUB_EVENT_NAME=push GITHUB_REF=refs/heads/main \
+    BS_TOKEN=fake-token TFSTATE_JSON="$d/tfstate.json" ARMED_UNCONFIRMED="$d/books" ARM_POLL_INTERVAL_S=10 \
+    timeout 120 bash "$1" --arm 2>&1)"; rc=$?
   grep -qF "$HB_ID" "$d/curl.log" && { printf 'factory-runner-stg-reached-by-the-per-merge-arm'; return; }
   [ ! -s "$d/curl.log" ] || { printf 'per-merge-arm-sent-a-request'; return; }
   [ "$rc" -eq 0 ] || { printf 'unmeasurable-arm-run-rc-%s' "$rc"; return; }
   grep -q 'not present in tfstate' <<<"$out" || { printf 'unmeasurable-no-per-merge-arm_one-ran'; return; }
+  hb_need 0 '[Ff][Aa][Cc][Tt][Oo][Rr][Yy][-_.]?[Rr][Uu][Nn][Nn][Ee][Rr]' "$(grep -vE '^[[:space:]]*#' "$1")" factory-runner-named-in-the-arm-script || return
   printf 'ok'
 }
 hb_v="$(hb_tf_verdict "$HB_TF" "$HB_SRC" "$HB_RA")"
 check "heartbeat: tf name equals create-betterstack-source.sh NAME= and runner-apply.sh, declared once, born paused, paused ignored [$hb_v]" "[ \"\$hb_v\" = ok ]"
 hb_a="$(hb_arm_verdict "$HB_ARM")"
-check "heartbeat: a per-merge --arm run with only soleur-factory-runner-stg in state sends no request [$hb_a]" "[ \"\$hb_a\" = ok ]"
+check "heartbeat: a per-merge --arm run with only soleur-factory-runner-stg in state sends no request, and arm-heartbeats.sh never names the runner [$hb_a]" "[ \"\$hb_a\" = ok ]"
 # Both directions: each fixture breaks one property of a copy of a real file and must get its own reason back.
-hb_tf_fx() { # <label> <want-verdict glob> <sed-expr on the .tf> [<script>] [<runner-apply.sh>]
+hb_tf_fx() { # <label> <want-verdict> <sed-expr on the .tf> [<script>] [<runner-apply.sh>]
   rm -f "$HBF/tf"/*.tf; sed -E "$3" "$HB_TF" >"$HBF/tf/factory-runner-heartbeat.tf"
-  local v; v="$(hb_tf_verdict "$HBF/tf/factory-runner-heartbeat.tf" "${4:-$HB_SRC}" "${5:-$HB_RA}")"
-  local v_ok=0
-  # shellcheck disable=SC2053,SC2034 # the right side is a glob on purpose; v_ok is read by check's eval
-  [[ "$v" == $2 ]] && v_ok=1
+  local v v_ok=0; v="$(hb_tf_verdict "$HBF/tf/factory-runner-heartbeat.tf" "${4:-$HB_SRC}" "${5:-$HB_RA}")"
+  # shellcheck disable=SC2034 # v_ok is read by check's eval (a verdict may hold a literal ${...})
+  [ "$v" = "$2" ] && v_ok=1
   check "heartbeat fixture: $1 -> $2 [$v]" "[ \"\$v_ok\" = 1 ]"
 }
 hb_tf_fx 'unmodified copy' ok 's/^$//'
@@ -1360,13 +1371,28 @@ hb_tf_fx 'paused = false' not-born-paused 's/^([[:space:]]*paused[[:space:]]*=[[
 hb_tf_fx 'paused = true only in a comment' not-born-paused 's/^([[:space:]]*)paused([[:space:]]*=[[:space:]]*true)/\1# paused\2/'
 hb_tf_fx 'ignore_changes dropped' paused-not-ignored 's/ignore_changes[[:space:]]*=[[:space:]]*\[paused\]/ignore_changes = []/'
 hb_tf_fx 'renamed' name-soleur-factory-runner-staging-differs-from-script-soleur-factory-runner-stg 's/"soleur-factory-runner-stg"/"soleur-factory-runner-staging"/'
-sed -E 's/^NAME=.*/&\nNAME+=-x/' "$HB_SRC" >"$HBF/src/create-betterstack-source.sh"
-hb_tf_fx 'script appends to NAME' script-NAME-unreadable 's/^$//' "$HBF/src/create-betterstack-source.sh"
-cp "$HB_SRC" "$HBF/src/create-betterstack-source.sh"; printf 'NAME=soleur-other\n' >"$HBF/src/lib/runner-http.sh"
-hb_tf_fx 'a sourced lib sets NAME' script-NAME-unreadable 's/^$//' "$HBF/src/create-betterstack-source.sh"
+# The script fixtures run from a copy of the script dir with its real lib, so each row fails for its own reason only.
+hb_src_fx() { # <label> <want-verdict> <sed-expr on the script> [<lib content, or - to leave the lib out>]
+  rm -f "$HBF/src/lib"/*; sed -E "$3" "$HB_SRC" >"$HBF/src/create-betterstack-source.sh"
+  case "${4:-}" in
+    -) ;;
+    '') cp "$SCRIPT_DIR/lib/runner-http.sh" "$HBF/src/lib/runner-http.sh" ;;
+    *) printf '%s\n' "$4" >"$HBF/src/lib/runner-http.sh" ;;
+  esac
+  hb_tf_fx "script $1" "$2" 's/^$//' "$HBF/src/create-betterstack-source.sh"
+}
+hb_src_fx 'unmodified copy with its lib' ok 's/^$//'
+hb_src_fx 'appends to NAME' script-NAME-name-not-written-exactly-once 's/^NAME=.*/&\nNAME+=-x/'
+# shellcheck disable=SC2016 # the literal text the mutation writes
+hb_src_fx 'defaults NAME with :=' script-NAME-name-not-written-exactly-once 's/^NAME=.*/&\n: "${NAME:=soleur-other}"/'
+# shellcheck disable=SC2016 # the literal text the mutation writes
+hb_src_fx 'sets NAME from a variable' script-NAME-not-a-plain-literal 's/^NAME=.*/NAME="${HB_NAME_IN}"/'
+hb_src_fx 'its lib sets NAME' script-NAME-sourced-lib-writes-NAME 's/^$//' 'NAME=soleur-other'
+hb_src_fx 'its lib is missing' script-NAME-sourced-lib-unreadable 's/^$//' -
 # shellcheck disable=SC2016 # ${STAGE} is the literal text the mutation writes
 sed -E '0,/soleur-factory-runner-stg/s//soleur-factory-runner-${STAGE}/' "$HB_RA" >"$HBF/ra.sh"
-hb_tf_fx 'runner-apply.sh builds one name from a variable' 'runner-apply-names-*' 's/^$//' "$HB_SRC" "$HBF/ra.sh"
+# shellcheck disable=SC2016 # the verdict holds the literal text ${STAGE}
+hb_tf_fx 'runner-apply.sh builds one name from a variable' 'runner-apply-names-soleur-factory-runner-${STAGE},soleur-factory-runner-stg,-not-soleur-factory-runner-stg' 's/^$//' "$HB_SRC" "$HBF/ra.sh"
 rm -f "$HBF/tf"/*.tf
 sed -E 's/"factory_runner_stg"/"factory_runner_stg_dup"/' "$HB_TF" >"$HBF/tf/dup.tf"
 cp "$HB_TF" "$HBF/tf/factory-runner-heartbeat.tf"
@@ -1382,10 +1408,13 @@ hb_arm_fx 'lists the stg heartbeat' factory-runner-stg-reached-by-the-per-merge-
 # shellcheck disable=SC2016 # literal bash text inserted into the copy
 hb_arm_fx 'arms it from a brace group with a built address' factory-runner-stg-reached-by-the-per-merge-arm '{ _fr=factory_runner; arm_one "betteruptime_heartbeat.${_fr}_stg" x 200 || rc=1; }'
 hb_arm_fx 'resolves a heartbeat by name' per-merge-arm-sent-a-request 'hb_resolve_name soleur-factory-runner-stg || :'
+hb_arm_fx 'arms it only when a variable the run leaves unset is set' factory-runner-named-in-the-arm-script "[ \"\${HB_NEVER_SET:-}\" = 1 ] && arm_one 'betteruptime_heartbeat.factory_runner_stg' x 200"
+hb_arm_fx 'exits non-zero before the list' unmeasurable-arm-run-rc-3 'exit 3'
+hb_arm_fx 'exits before any arm_one runs' unmeasurable-no-per-merge-arm_one-ran 'exit 0'
 
 # Case-count floor (TD-10): the measured count; an early return or a skipped block that drops rows goes red here.
-# Raise with every added row (slack is attack budget). 262 -> 281: the two F23 heartbeat rows and their 17 fixture rows (#14504).
-RS_MIN_CASES=281
+# Raise with every added row (slack is attack budget). 262 -> 288: the two F23 heartbeat rows and their 24 fixture rows (#14504).
+RS_MIN_CASES=288
 if [ $((pass + fail)) -lt "$RS_MIN_CASES" ]; then
   printf 'GUARD FAIL: runner-scripts.test.sh ran %d cases, expected >= %d\n' "$((pass + fail))" "$RS_MIN_CASES" >&2
   exit 1

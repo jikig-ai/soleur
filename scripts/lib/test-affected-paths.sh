@@ -6239,7 +6239,7 @@ AFFECTED_APPS_FACTORY_RUNNER_HOST_HOST_TEST_SH_PATHS=(
 AFFECTED_APPS_FACTORY_ORCHESTRATOR_INFRA_SCRIPTS_RUNNER_SCRIPTS_TEST_SH_PATHS=(
   "apps/factory-orchestrator/infra/"
   "apps/web-platform/infra/factory-runner-heartbeat.tf"  # runner-scripts.test.sh reads it (F23 name check, #14504)
-  "apps/web-platform/infra/arm-heartbeats.sh"  # runner-scripts.test.sh reads it (F23 arm-list check, #14504)
+  "apps/web-platform/infra/arm-heartbeats.sh"  # runner-scripts.test.sh runs it (F23 arm check, #14504)
   "scripts/lib/test-affected-paths.sh"
 )
 
