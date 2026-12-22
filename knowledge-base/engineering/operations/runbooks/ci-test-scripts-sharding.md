@@ -124,6 +124,57 @@ suite that lands on a crowded leg stays put until the next full regen —
 reach for `--runs 5 --write` when leg balance, not membership, is the
 problem.
 
+**Serial-only pricing (#14252, ADR-240 amendment 2026-12-21).** Prices come
+only from serial runs. `scripts/test-all.sh` stamps the effective pool width
+on the start boundary row of every `suite-timings.tsv`
+(`__run_boundary_start__ ... jobs=<N>`; `1` on any serial fallback; an
+unstamped file is legacy serial). Regen parses the stamp in `merge_tsv`;
+`refuse_non_serial` in `main()` refuses `--write` and `--durations-out` before
+opening any output when any file in the window is not `jobs=1` (a malformed
+`jobs=`, `jobs=x`, `jobs=0` or a non-ASCII digit also refuses). The message
+starts `ERROR: refusing to price from a non-serial window:`, lists each run id
+or dir with its `jobs=` value, and ends with a `rerun:` line holding the full
+command for the input mode used. Remedies:
+
+- `--timings-dir`: drop the non-serial dirs; if none is serial, fetch the
+  monitor instead.
+- `--run <id>`: `--run` wins over `--workflow`, so drop `--run` (or pass a
+  monitor run id).
+- ci.yml fetch: re-run with `--workflow main-health-monitor.yml`.
+- Monitor fetch already: no flag fixes it. Dispatch a fresh serial run
+  (`gh workflow run main-health-monitor.yml --ref main -f dry_run=true`), wait
+  for its scripts legs to succeed, then re-run.
+
+- Monitor as source: the monitor's
+  `test-scripts` and `test-scripts-heavy` legs upload the same artifact names
+  as ci.yml (`suite-timings-scripts-<k>`, `suite-timings-scripts-heavy-<k>`)
+  and never set `SOLEUR_TEST_JOBS`. Under that workflow `--event auto` means
+  `--branch main --event workflow_dispatch`; `--event merge_group` or `push`
+  is refused. A monitor run qualifies when every scripts leg concluded
+  `success` and all its artifacts are listed and unexpired; the whole-run
+  conclusion is ignored (`test-infra` has kept it red since 2026-12-10).
+  `--workflow` is refused with `--group infra`, `--incremental` and
+  `--drift-report`.
+- `--timings-dir`: pass serial dirs only. Same-named artifacts of the two
+  workflows are told apart only by run id, so record the run id with each
+  dir. Never pass the `ab-14131-*` A/B dirs: they ran at W=2 before the stamp
+  existed and read as legacy serial.
+
+Every window-loading mode prints `RUN_MODE <group> jobs=<widths>
+source=<ci.yml|main-health-monitor.yml|timings-dir> files=<n>` (stdout for
+`--drift-report`, stderr otherwise). `--drift-report` never refuses. Once
+ci.yml runs W>1, every full regen must pass `--workflow
+main-health-monitor.yml`; until then the newest merge_group runs stay serial
+and priceable.
+
+**Lane derivation (#14252).** A suite derives `lock:test-all` only when
+`test-all.sh` appears on a line that is not a full-line `#` comment
+(`^[[:space:]]*#`). "Auto-globbed by test-all.sh" notes no longer serialize a
+suite. The other three signals (`repo:index`, `cpu:pool`, `artifact:_site`)
+still match comments. If `--census-check` goes over budget, move the
+`test-all.sh` mention off a code line or move the heaviest row to `exclude`
+with `cost: <ms> ms`; never raise `CENSUS_WALL_MS`.
+
 **Floor rule (#9232).** A registered label absent from every timing input is
 still tabled — at `floor_ms`, the median of the group's measured labels, or
 `DEFAULT_SUITE_MS = 60000` when nothing measured at all (an all-floor,

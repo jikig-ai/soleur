@@ -62,6 +62,7 @@ import { syncWorkspace } from "@/server/workspace-sync";
 import { workspacePathForWorkspaceId } from "@/server/workspace-resolver";
 import {
   ERROR_CLASS_WORKSPACE_NOT_READY,
+  ERROR_CLASS_INSTALLATION_NOT_BOUND,
   appendKbSyncRowForWorkspace,
 } from "@/server/session-sync";
 
@@ -433,9 +434,13 @@ export async function cronWorkspaceSyncHealthHandler({
                 });
                 didSync = true;
               } else {
-                // #12600 D23: a designed hold (`held`) is already emitted, tagged and debounced by the self-heal;
-                // skip the duplicate capture and keep the audit row.
-                if (!syncResult.held) {
+                // #12600 D23 / #14429: designed holds (`held`) and expected binding refusals
+                // (`installation_not_bound`) are already emitted upstream; skip duplicate capture
+                // and keep the audit row.
+                if (
+                  !syncResult.held &&
+                  syncResult.errorClass !== ERROR_CLASS_INSTALLATION_NOT_BOUND
+                ) {
                   reportSilentFallback(syncResult.error, {
                     feature: SENTRY_FEATURE,
                     op: "reconcile-backfill-sync",

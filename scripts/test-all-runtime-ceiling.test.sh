@@ -83,6 +83,7 @@ build_sandbox() {
   # the form the guard reads is the fix; widening a guard written narrow on
   # purpose is not.
   cp "$REPO_ROOT/scripts/lib/repo-write-boundary.sh" "$(dirname "$out")/lib/" || return 2
+  cp "$REPO_ROOT/scripts/lib/infra-triggers.sh" "$(dirname "$out")/lib/" || return 2
   for f in test-relevance-paths.sh test-contention.sh; do
     cp "$REPO_ROOT/scripts/lib/$f" "$(dirname "$out")/lib/" || return 2
   done

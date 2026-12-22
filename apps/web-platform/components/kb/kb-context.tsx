@@ -20,6 +20,10 @@ export interface KbContextValue {
   // `refreshTree()` after a successful reconnect (client-fetched state — NOT
   // `router.refresh()`).
   needsReconnect: boolean;
+  // #14429 — `ready` workspace whose stored customer installation is unbound
+  // (surfaced by `/api/kb/tree` for solo and team owners). Gates the G10
+  // not-eligible banner without blocking local KB reading or Command Palette.
+  connectionNotEligible?: boolean;
 }
 
 export const KbContext = createContext<KbContextValue | null>(null);

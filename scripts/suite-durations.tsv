@@ -578,6 +578,7 @@ scripts/lib/git-data-rotate-stamp.test.sh	678	measured
 scripts/lib/git-data-store-dirty-scan.test.sh	9430	measured
 scripts/lib/git-data-wipe-runs.test.sh	1247	measured
 scripts/lib/incidents-roots.test.sh	166	measured
+scripts/lib/infra-triggers.test.sh	1740	floor
 scripts/lib/inngest-probe-row.test.sh	10034	measured
 scripts/lib/jump-holder.test.sh	252	measured
 scripts/lib/legal-base-ref.test.sh	258	measured
@@ -701,6 +702,7 @@ scripts/sentry-events-dataset-pins	1740	floor
 scripts/sentry-issue	341	measured
 scripts/sentry-issue-discover	181	measured
 scripts/sentry-uptime-billing-12911	1590	measured
+scripts/serial-source-ready-14252	1734	floor
 scripts/ship-incident-pir-gate-mutations	2069	measured
 scripts/ship-merge-mergebase-verdict-8151	124	measured
 scripts/skill-freshness-aggregate	420	measured
